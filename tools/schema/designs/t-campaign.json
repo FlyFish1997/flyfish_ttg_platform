@@ -8,7 +8,6 @@
     { "name": "campaign_name", "desc": "战役名", "type": "字符型", "length": 200 },
     { "name": "shop_id", "desc": "所属店家（存用户表的 user_id，该用户 user_type = SHOP）", "type": "字符型", "length": 32 },
     { "name": "scenario_id", "desc": "使用的剧本（存剧本的 scenario_id）", "type": "字符型", "length": 32 },
-    { "name": "current_chapter_id", "desc": "当前进度：进行到哪一章（存章节的 chapter_id；未开始留空）", "type": "字符型", "length": 32 },
     { "name": "status", "desc": "状态：筹备中 / 进行中 / 已完结 / 已取消（取字典 CAMPAIGN_STATUS）", "type": "字符型", "length": 64 },
     { "name": "start_date", "desc": "开团日期", "type": "日期型" },
     { "name": "end_date", "desc": "结团日期（未结团留空）", "type": "日期型" },

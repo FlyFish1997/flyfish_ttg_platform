@@ -307,13 +307,26 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'CAMPAIGN_MEMBER_STATUS' order by sort_no",
                 String.class)).containsExactly("在团", "已退团");
 
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'SESSION_STATUS' order by sort_no",
+                String.class)).containsExactly("计划中", "已结束", "已取消");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'ATTENDANCE_STATUS' order by sort_no",
+                String.class)).containsExactly("到场", "迟到", "缺席", "请假");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'SHARE_STATUS' order by sort_no",
+                String.class)).containsExactly("有效", "已撤回");
+
         Integer n = jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
                         + "('USER_TYPE', 'USER_STATUS', 'GENDER', 'SCENARIO_STATUS', 'CHAPTER_STATUS',"
                         + " 'BOOKSHELF_STATUS', 'SHELF_SCENARIO_STATUS', 'CAMPAIGN_STATUS',"
-                        + " 'CAMPAIGN_MEMBER_STATUS')",
+                        + " 'CAMPAIGN_MEMBER_STATUS', 'SESSION_STATUS', 'ATTENDANCE_STATUS',"
+                        + " 'SHARE_STATUS')",
                 Integer.class);
-        assertThat(n).isEqualTo(24);
+        assertThat(n).isEqualTo(33);
     }
 
     /**
@@ -575,7 +588,6 @@ class SchemaInitTest {
                 "战役名",
                 "所属店家（存用户表的 user_id，该用户 user_type = SHOP）",
                 "使用的剧本（存剧本的 scenario_id）",
-                "当前进度：进行到哪一章（存章节的 chapter_id；未开始留空）",
                 "状态：筹备中 / 进行中 / 已完结 / 已取消（取字典 CAMPAIGN_STATUS）",
                 "开团日期",
                 "结团日期（未结团留空）",
@@ -621,31 +633,36 @@ class SchemaInitTest {
     }
 
     /**
-     * 「进度」这个字段必须真的能用：战役的 current_chapter_id 指向章节后，
-     * 要能 join 出章节名来显示「当前跑到第几章」。没进度时该字段为空。
+     * 进度改成「看最新场次」之后（明确口径），战役表里**不该再有** current_chapter_id——
+     * 留着它同一件事就有两个来源，正是选这个方案要避免的。
+     * 这条既验证新路径能查，也防止那一列偷偷长回来。
      */
     @Test
-    void campaignProgressPointsToAChapter() {
+    void campaignProgressIsDerivedFromLatestSession() {
+        Integer legacyColumn = jdbc.queryForObject(
+                "select count(*) from information_schema.columns "
+                        + "where table_name = 'T_CAMPAIGN' and column_name = 'CURRENT_CHAPTER_ID'",
+                Integer.class);
+        assertThat(legacyColumn).as("战役表不该再有 current_chapter_id").isZero();
+
         jdbc.update("insert into public.t_scenario (scenario_id, scenario_name, status) "
                 + "values ('it-cp-sc', '进度测试剧本', 'PUBLISHED')");
         insertChapter("it-cp-ch1", "it-cp-sc", 1, "第一章");
         insertChapter("it-cp-ch2", "it-cp-sc", 2, "第二章");
-
         insertCampaign("it-cp-1", "it-cp-shop", "it-cp-sc");
 
-        assertThat(jdbc.queryForObject(
-                "select current_chapter_id from public.t_campaign where campaign_id = 'it-cp-1'",
-                String.class)).isNull();
+        insertSession("it-s-1", "it-cp-1", 1, "it-cp-ch1", "FINISHED");
+        insertSession("it-s-2", "it-cp-1", 2, "it-cp-ch2", "FINISHED");
 
-        jdbc.update("update public.t_campaign set current_chapter_id = ? where campaign_id = 'it-cp-1'",
-                "it-cp-ch2");
-
+        // 「当前进度」= 这个战役里场次号最大的那一场的 progress_chapter_id
         assertThat(jdbc.queryForObject(
-                "select c.chapter_name from public.t_campaign cp "
-                        + "join public.t_chapter c on c.chapter_id = cp.current_chapter_id "
-                        + "where cp.campaign_id = 'it-cp-1'",
+                "select c.chapter_name from public.t_session s "
+                        + "join public.t_chapter c on c.chapter_id = s.progress_chapter_id "
+                        + "where s.campaign_id = 'it-cp-1' "
+                        + "order by s.session_no desc limit 1",
                 String.class)).isEqualTo("第二章");
 
+        jdbc.update("delete from public.t_session where campaign_id = 'it-cp-1'");
         jdbc.update("delete from public.t_campaign where campaign_id = 'it-cp-1'");
         jdbc.update("delete from public.t_chapter where scenario_id = 'it-cp-sc'");
         jdbc.update("delete from public.t_scenario where scenario_id = 'it-cp-sc'");
@@ -656,6 +673,182 @@ class SchemaInitTest {
                         + "(campaign_id, campaign_name, shop_id, scenario_id, status) "
                         + "values (?, '测试战役', ?, ?, 'PREPARING')",
                 id, shopId, scenarioId);
+    }
+
+    // ---------------- T_SESSION 场次 ----------------
+
+    @Test
+    void sessionTableIsCreatedByStartupScript() {
+        assertThat(tableExists("T_SESSION")).isTrue();
+    }
+
+    @Test
+    void sessionChineseCommentsLandedVerbatim() {
+        assertThat(columnRemarks("T_SESSION")).containsExactly(
+                "场次ID",
+                "所属战役（存战役的 campaign_id）",
+                "本战役的第几场",
+                "本场结束时跑到哪一章（存章节的 chapter_id；未推进留空）——进度的唯一真源",
+                "计划开始时间",
+                "计划结束时间",
+                "实际开始时间（未开团留空）",
+                "实际结束时间（未结束留空）",
+                "状态：计划中 / 已结束 / 已取消（取字典 SESSION_STATUS）",
+                "本场纪要：这一场发生了什么",
+                "创建时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        assertThat(jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_SESSION'",
+                String.class)).isEqualTo("场次（一次实际开团）");
+    }
+
+    @Test
+    void sessionNoCannotRepeatWithinOneCampaign() {
+        insertSession("it-s-a", "it-s-cp", 1, null, "PLANNED");
+
+        assertThatThrownBy(() -> insertSession("it-s-b", "it-s-cp", 1, null, "PLANNED"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_session where campaign_id = ?", "it-s-cp");
+    }
+
+    /** 反过来的守卫：不同战役当然可以都有「第 1 场」。 */
+    @Test
+    void sameSessionNoInDifferentCampaignsIsAllowed() {
+        insertSession("it-s-c", "it-s-cp1", 1, null, "PLANNED");
+        insertSession("it-s-d", "it-s-cp2", 1, null, "PLANNED");
+
+        Integer n = jdbc.queryForObject(
+                "select count(*) from public.t_session "
+                        + "where session_no = 1 and campaign_id in ('it-s-cp1', 'it-s-cp2')",
+                Integer.class);
+        assertThat(n).isEqualTo(2);
+
+        jdbc.update("delete from public.t_session where campaign_id in ('it-s-cp1', 'it-s-cp2')");
+    }
+
+    private void insertSession(String id, String campaignId, int no, String chapterId, String status) {
+        jdbc.update("insert into public.t_session "
+                        + "(session_id, campaign_id, session_no, progress_chapter_id, status) "
+                        + "values (?, ?, ?, ?, ?)",
+                id, campaignId, no, chapterId, status);
+    }
+
+    // ---------------- T_SESSION_ATTENDANCE 出勤 ----------------
+
+    @Test
+    void attendanceTableIsCreatedByStartupScript() {
+        assertThat(tableExists("T_SESSION_ATTENDANCE")).isTrue();
+    }
+
+    @Test
+    void attendanceChineseCommentsLandedVerbatim() {
+        assertThat(columnRemarks("T_SESSION_ATTENDANCE")).containsExactly(
+                "出勤记录ID",
+                "所属场次（存场次的 session_id）",
+                "玩家（存用户表的 user_id）",
+                "出勤状态：到场 / 迟到 / 缺席 / 请假（取字典 ATTENDANCE_STATUS）",
+                "创建时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        assertThat(jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_SESSION_ATTENDANCE'",
+                String.class)).isEqualTo("出勤（场次 × 玩家）");
+    }
+
+    @Test
+    void samePlayerCannotBeMarkedTwiceInOneSession() {
+        insertAttendance("it-at-1", "it-at-s", "it-at-u");
+
+        assertThatThrownBy(() -> insertAttendance("it-at-2", "it-at-s", "it-at-u"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_session_attendance where session_id = ?", "it-at-s");
+    }
+
+    /** 反过来的守卫：同一个玩家当然可以出现在不同场次的出勤里。 */
+    @Test
+    void samePlayerCanAttendDifferentSessions() {
+        insertAttendance("it-at-3", "it-at-s1", "it-at-u9");
+        insertAttendance("it-at-4", "it-at-s2", "it-at-u9");
+
+        Integer n = jdbc.queryForObject(
+                "select count(*) from public.t_session_attendance "
+                        + "where user_id = ? and session_id in ('it-at-s1', 'it-at-s2')",
+                Integer.class, "it-at-u9");
+        assertThat(n).isEqualTo(2);
+
+        jdbc.update("delete from public.t_session_attendance where user_id = ?", "it-at-u9");
+    }
+
+    private void insertAttendance(String id, String sessionId, String userId) {
+        jdbc.update("insert into public.t_session_attendance "
+                        + "(attendance_id, session_id, user_id, status) values (?, ?, ?, 'PRESENT')",
+                id, sessionId, userId);
+    }
+
+    // ---------------- T_SCENARIO_SHARE 剧本分享 ----------------
+
+    @Test
+    void scenarioShareTableIsCreatedByStartupScript() {
+        assertThat(tableExists("T_SCENARIO_SHARE")).isTrue();
+    }
+
+    @Test
+    void scenarioShareChineseCommentsLandedVerbatim() {
+        assertThat(columnRemarks("T_SCENARIO_SHARE")).containsExactly(
+                "分享记录ID",
+                "被分享的剧本（存剧本的 scenario_id）",
+                "分享者（存用户表的 user_id，通常就是剧本作者）",
+                "接收者（存用户表的 user_id；拿到后可上架到自己书架）",
+                "状态：有效 / 已撤回（取字典 SHARE_STATUS）",
+                "创建时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        assertThat(jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_SCENARIO_SHARE'",
+                String.class)).isEqualTo("剧本分享（作者把剧本授权给别的店家上架）");
+    }
+
+    @Test
+    void sameScenarioCannotBeSharedTwiceToSameShop() {
+        insertShare("it-sh-1", "it-sh-sc", "it-sh-from", "it-sh-to");
+
+        assertThatThrownBy(() -> insertShare("it-sh-2", "it-sh-sc", "it-sh-from", "it-sh-to"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_scenario_share where scenario_id = ?", "it-sh-sc");
+    }
+
+    /** 反过来的守卫：同一个剧本可以分享给**不同**的店家。 */
+    @Test
+    void sameScenarioCanBeSharedToDifferentShops() {
+        insertShare("it-sh-3", "it-sh-sc2", "it-sh-from", "it-sh-to1");
+        insertShare("it-sh-4", "it-sh-sc2", "it-sh-from", "it-sh-to2");
+
+        Integer n = jdbc.queryForObject(
+                "select count(*) from public.t_scenario_share where scenario_id = ?",
+                Integer.class, "it-sh-sc2");
+        assertThat(n).isEqualTo(2);
+
+        jdbc.update("delete from public.t_scenario_share where scenario_id = ?", "it-sh-sc2");
+    }
+
+    private void insertShare(String id, String scenarioId, String fromUser, String toUser) {
+        jdbc.update("insert into public.t_scenario_share "
+                        + "(share_id, scenario_id, from_user_id, to_user_id, status) "
+                        + "values (?, ?, ?, ?, 'ACTIVE')",
+                id, scenarioId, fromUser, toUser);
     }
 
     // ---------------- 索引冗余守卫 ----------------

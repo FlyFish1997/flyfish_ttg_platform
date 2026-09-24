@@ -75,11 +75,53 @@
       "label": "玩家参与"
     },
     {
-      "parent": "T_CHAPTER",
-      "child": "T_CAMPAIGN",
+      "parent": "T_CAMPAIGN",
+      "child": "T_SESSION",
       "cardinality": "1:N",
-      "via": "T_CAMPAIGN.current_chapter_id",
-      "label": "被作为当前进度"
+      "via": "T_SESSION.campaign_id",
+      "label": "包含场次"
+    },
+    {
+      "parent": "T_CHAPTER",
+      "child": "T_SESSION",
+      "cardinality": "1:N",
+      "via": "T_SESSION.progress_chapter_id",
+      "label": "被作为本场进度"
+    },
+    {
+      "parent": "T_SESSION",
+      "child": "T_SESSION_ATTENDANCE",
+      "cardinality": "1:N",
+      "via": "T_SESSION_ATTENDANCE.session_id",
+      "label": "记录出勤"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_SESSION_ATTENDANCE",
+      "cardinality": "1:N",
+      "via": "T_SESSION_ATTENDANCE.user_id",
+      "label": "玩家出勤"
+    },
+    {
+      "parent": "T_SCENARIO",
+      "child": "T_SCENARIO_SHARE",
+      "cardinality": "1:N",
+      "via": "T_SCENARIO_SHARE.scenario_id",
+      "label": "被分享"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_SCENARIO_SHARE",
+      "cardinality": "1:N",
+      "via": "T_SCENARIO_SHARE.from_user_id",
+      "label": "分享者"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_SCENARIO_SHARE",
+      "cardinality": "1:N",
+      "via": "T_SCENARIO_SHARE.to_user_id",
+      "label": "接收者"
     }
   ]
 }

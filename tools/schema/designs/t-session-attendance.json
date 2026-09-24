@@ -1,0 +1,22 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_SESSION_ATTENDANCE",
+  "tableDesc": "出勤（场次 × 玩家）",
+  "fields": [
+    { "name": "attendance_id", "desc": "出勤记录ID", "type": "字符型", "length": 32 },
+    { "name": "session_id", "desc": "所属场次（存场次的 session_id）", "type": "字符型", "length": 32 },
+    { "name": "user_id", "desc": "玩家（存用户表的 user_id）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "出勤状态：到场 / 迟到 / 缺席 / 请假（取字典 ATTENDANCE_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["attendance_id"] },
+  "indexes": [
+    { "fields": ["user_id"] },
+    { "name": "uq_t_session_attendance", "fields": ["session_id", "user_id"], "unique": true }
+  ]
+}

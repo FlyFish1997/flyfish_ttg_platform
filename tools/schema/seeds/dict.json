@@ -82,6 +82,34 @@
         { "itemCode": "ACTIVE", "itemLabel": "在团", "sortNo": 1, "colorValue": "#67C23A" },
         { "itemCode": "LEFT", "itemLabel": "已退团", "sortNo": 2, "colorValue": "#909399" }
       ]
+    },
+    {
+      "_typeName": "场次状态",
+      "dictType": "SESSION_STATUS",
+      "items": [
+        { "itemCode": "PLANNED", "itemLabel": "计划中", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "FINISHED", "itemLabel": "已结束", "sortNo": 2, "colorValue": "#67C23A" },
+        { "itemCode": "CANCELLED", "itemLabel": "已取消", "sortNo": 3, "colorValue": "#F56C6C" }
+      ]
+    },
+    {
+      "_typeName": "出勤状态",
+      "dictType": "ATTENDANCE_STATUS",
+      "items": [
+        { "itemCode": "PRESENT", "itemLabel": "到场", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "LATE", "itemLabel": "迟到", "sortNo": 2, "colorValue": "#E6A23C" },
+        { "itemCode": "ABSENT", "itemLabel": "缺席", "sortNo": 3, "colorValue": "#F56C6C" },
+        { "itemCode": "LEAVE", "itemLabel": "请假", "sortNo": 4, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "剧本分享状态",
+      "_typeName注意": "按「单向授权」设计：分享即刻生效，不需要接收方点同意。要改成待接受流程，在这里加码值即可。",
+      "dictType": "SHARE_STATUS",
+      "items": [
+        { "itemCode": "ACTIVE", "itemLabel": "有效", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "REVOKED", "itemLabel": "已撤回", "sortNo": 2, "colorValue": "#909399" }
+      ]
     }
   ]
 }

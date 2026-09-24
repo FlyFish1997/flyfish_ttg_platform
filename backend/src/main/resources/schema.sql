@@ -99,7 +99,6 @@ create table if not exists public.t_campaign (
     campaign_name varchar(200),
     shop_id varchar(32),
     scenario_id varchar(32),
-    current_chapter_id varchar(32),
     status varchar(64),
     start_date date,
     end_date date,
@@ -117,7 +116,6 @@ comment on column public.t_campaign.campaign_id is '战役ID';
 comment on column public.t_campaign.campaign_name is '战役名';
 comment on column public.t_campaign.shop_id is '所属店家（存用户表的 user_id，该用户 user_type = SHOP）';
 comment on column public.t_campaign.scenario_id is '使用的剧本（存剧本的 scenario_id）';
-comment on column public.t_campaign.current_chapter_id is '当前进度：进行到哪一章（存章节的 chapter_id；未开始留空）';
 comment on column public.t_campaign.status is '状态：筹备中 / 进行中 / 已完结 / 已取消（取字典 CAMPAIGN_STATUS）';
 comment on column public.t_campaign.start_date is '开团日期';
 comment on column public.t_campaign.end_date is '结团日期（未结团留空）';
@@ -211,6 +209,38 @@ alter table public.t_dict_item add constraint if not exists pk_t_dict_item prima
 
 create unique index if not exists uq_t_dict_item_type_code on public.t_dict_item (dict_type, item_code);
 
+-- ======== t-scenario-share.json ========
+create table if not exists public.t_scenario_share (
+    share_id varchar(32) not null,
+    scenario_id varchar(32),
+    from_user_id varchar(32),
+    to_user_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_scenario_share is '剧本分享（作者把剧本授权给别的店家上架）';
+comment on column public.t_scenario_share.share_id is '分享记录ID';
+comment on column public.t_scenario_share.scenario_id is '被分享的剧本（存剧本的 scenario_id）';
+comment on column public.t_scenario_share.from_user_id is '分享者（存用户表的 user_id，通常就是剧本作者）';
+comment on column public.t_scenario_share.to_user_id is '接收者（存用户表的 user_id；拿到后可上架到自己书架）';
+comment on column public.t_scenario_share.status is '状态：有效 / 已撤回（取字典 SHARE_STATUS）';
+comment on column public.t_scenario_share.created_at is '创建时间';
+comment on column public.t_scenario_share.updated_at is '最后修改时间';
+comment on column public.t_scenario_share.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_scenario_share.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_scenario_share.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_scenario_share add constraint if not exists pk_t_scenario_share primary key (share_id);
+
+create index if not exists idx_t_scenario_share_01 on public.t_scenario_share (to_user_id);
+
+create unique index if not exists uq_t_scenario_share on public.t_scenario_share (scenario_id, to_user_id);
+
 -- ======== t-scenario.json ========
 create table if not exists public.t_scenario (
     scenario_id varchar(32) not null,
@@ -240,6 +270,78 @@ comment on column public.t_scenario.reserve_3 is '备用字段3（用途待定�
 alter table public.t_scenario add constraint if not exists pk_t_scenario primary key (scenario_id);
 
 create index if not exists idx_t_scenario_01 on public.t_scenario (creator_id);
+
+-- ======== t-session-attendance.json ========
+create table if not exists public.t_session_attendance (
+    attendance_id varchar(32) not null,
+    session_id varchar(32),
+    user_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_session_attendance is '出勤（场次 × 玩家）';
+comment on column public.t_session_attendance.attendance_id is '出勤记录ID';
+comment on column public.t_session_attendance.session_id is '所属场次（存场次的 session_id）';
+comment on column public.t_session_attendance.user_id is '玩家（存用户表的 user_id）';
+comment on column public.t_session_attendance.status is '出勤状态：到场 / 迟到 / 缺席 / 请假（取字典 ATTENDANCE_STATUS）';
+comment on column public.t_session_attendance.created_at is '创建时间';
+comment on column public.t_session_attendance.updated_at is '最后修改时间';
+comment on column public.t_session_attendance.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_session_attendance.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_session_attendance.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_session_attendance add constraint if not exists pk_t_session_attendance primary key (attendance_id);
+
+create index if not exists idx_t_session_attendance_01 on public.t_session_attendance (user_id);
+
+create unique index if not exists uq_t_session_attendance on public.t_session_attendance (session_id, user_id);
+
+-- ======== t-session.json ========
+create table if not exists public.t_session (
+    session_id varchar(32) not null,
+    campaign_id varchar(32),
+    session_no int,
+    progress_chapter_id varchar(32),
+    planned_start_at timestamp,
+    planned_end_at timestamp,
+    actual_start_at timestamp,
+    actual_end_at timestamp,
+    status varchar(64),
+    summary varchar(2000),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_session is '场次（一次实际开团）';
+comment on column public.t_session.session_id is '场次ID';
+comment on column public.t_session.campaign_id is '所属战役（存战役的 campaign_id）';
+comment on column public.t_session.session_no is '本战役的第几场';
+comment on column public.t_session.progress_chapter_id is '本场结束时跑到哪一章（存章节的 chapter_id；未推进留空）——进度的唯一真源';
+comment on column public.t_session.planned_start_at is '计划开始时间';
+comment on column public.t_session.planned_end_at is '计划结束时间';
+comment on column public.t_session.actual_start_at is '实际开始时间（未开团留空）';
+comment on column public.t_session.actual_end_at is '实际结束时间（未结束留空）';
+comment on column public.t_session.status is '状态：计划中 / 已结束 / 已取消（取字典 SESSION_STATUS）';
+comment on column public.t_session.summary is '本场纪要：这一场发生了什么';
+comment on column public.t_session.created_at is '创建时间';
+comment on column public.t_session.updated_at is '最后修改时间';
+comment on column public.t_session.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_session.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_session.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_session add constraint if not exists pk_t_session primary key (session_id);
+
+create unique index if not exists uq_t_session_campaign_no on public.t_session (campaign_id, session_no);
+
+create index if not exists idx_t_session_02 on public.t_session (planned_start_at);
 
 -- ======== t-user.json ========
 create table if not exists public.t_user (
@@ -432,3 +534,48 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_CAMPAIGN_MEMBER_STATUS_LEFT', 'CAMPAIGN_MEMBER_STATUS', 'LEFT', '已退团', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_MEMBER_STATUS' and item_code = 'LEFT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SESSION_STATUS_PLANNED', 'SESSION_STATUS', 'PLANNED', '计划中', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SESSION_STATUS' and item_code = 'PLANNED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SESSION_STATUS_FINISHED', 'SESSION_STATUS', 'FINISHED', '已结束', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SESSION_STATUS' and item_code = 'FINISHED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SESSION_STATUS_CANCELLED', 'SESSION_STATUS', 'CANCELLED', '已取消', null, 3, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SESSION_STATUS' and item_code = 'CANCELLED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ATTENDANCE_STATUS_PRESENT', 'ATTENDANCE_STATUS', 'PRESENT', '到场', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ATTENDANCE_STATUS' and item_code = 'PRESENT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ATTENDANCE_STATUS_LATE', 'ATTENDANCE_STATUS', 'LATE', '迟到', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ATTENDANCE_STATUS' and item_code = 'LATE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ATTENDANCE_STATUS_ABSENT', 'ATTENDANCE_STATUS', 'ABSENT', '缺席', null, 3, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ATTENDANCE_STATUS' and item_code = 'ABSENT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ATTENDANCE_STATUS_LEAVE', 'ATTENDANCE_STATUS', 'LEAVE', '请假', null, 4, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ATTENDANCE_STATUS' and item_code = 'LEAVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SHARE_STATUS_ACTIVE', 'SHARE_STATUS', 'ACTIVE', '有效', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SHARE_STATUS' and item_code = 'ACTIVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SHARE_STATUS_REVOKED', 'SHARE_STATUS', 'REVOKED', '已撤回', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SHARE_STATUS' and item_code = 'REVOKED');

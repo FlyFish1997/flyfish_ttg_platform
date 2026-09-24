@@ -1,0 +1,28 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_SESSION",
+  "tableDesc": "场次（一次实际开团）",
+  "fields": [
+    { "name": "session_id", "desc": "场次ID", "type": "字符型", "length": 32 },
+    { "name": "campaign_id", "desc": "所属战役（存战役的 campaign_id）", "type": "字符型", "length": 32 },
+    { "name": "session_no", "desc": "本战役的第几场", "type": "整型" },
+    { "name": "progress_chapter_id", "desc": "本场结束时跑到哪一章（存章节的 chapter_id；未推进留空）——进度的唯一真源", "type": "字符型", "length": 32 },
+    { "name": "planned_start_at", "desc": "计划开始时间", "type": "时间戳" },
+    { "name": "planned_end_at", "desc": "计划结束时间", "type": "时间戳" },
+    { "name": "actual_start_at", "desc": "实际开始时间（未开团留空）", "type": "时间戳" },
+    { "name": "actual_end_at", "desc": "实际结束时间（未结束留空）", "type": "时间戳" },
+    { "name": "status", "desc": "状态：计划中 / 已结束 / 已取消（取字典 SESSION_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "summary", "desc": "本场纪要：这一场发生了什么", "type": "字符型", "length": 2000 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["session_id"] },
+  "indexes": [
+    { "name": "uq_t_session_campaign_no", "fields": ["campaign_id", "session_no"], "unique": true },
+    { "fields": ["planned_start_at"] }
+  ]
+}
