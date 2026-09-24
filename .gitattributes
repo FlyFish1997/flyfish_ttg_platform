@@ -1,0 +1,17 @@
+# 统一用 LF，跨平台一致。
+#
+# 为什么必须钉死：本机 core.autocrlf=true，检出时会把 LF 换成 CRLF。
+# 而 backend/src/main/resources/schema.sql 与 docs/表设计总览.md 是**生成物**，
+# 由 tools/schema/generate.mjs --check 做逐字节比对——
+# 一旦检出变成 CRLF，全新克隆上会立刻误报「漂移」。
+* text=auto eol=lf
+
+# 将来若加入 Windows 批处理，它们必须是 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制
+*.jar binary
+*.xls binary
+*.mv.db binary
+*.trace.db binary

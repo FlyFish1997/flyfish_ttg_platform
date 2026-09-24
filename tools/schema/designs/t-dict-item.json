@@ -1,0 +1,28 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_DICT_ITEM",
+  "tableDesc": "数据字典项（码值与中文含义对照）",
+  "fields": [
+    { "name": "dict_id", "desc": "字典项ID", "type": "字符型", "length": 32 },
+    { "name": "dict_type", "desc": "字典类型编码，如 CAMPAIGN_STATUS", "type": "字符型", "length": 64 },
+    { "name": "item_code", "desc": "代码，如 IN_PROGRESS", "type": "字符型", "length": 64 },
+    { "name": "item_label", "desc": "中文含义", "type": "字符型", "length": 200 },
+    { "name": "item_short", "desc": "简称", "type": "字符型", "length": 64 },
+    { "name": "sort_no", "desc": "同类型内排序号，升序", "type": "整型" },
+    { "name": "status", "desc": "0 停用 / 1 启用", "type": "整型" },
+    { "name": "color_value", "desc": "显示颜色，约定存 #RRGGBB", "type": "字符型", "length": 32 },
+    { "name": "num_value", "desc": "参与计算的数值", "type": "数值型", "precision": 18, "scale": 2 },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "parent_code", "desc": "上级代码，非树形字典留空", "type": "字符型", "length": 64 },
+    { "name": "remark", "desc": "备注", "type": "字符型", "length": 500 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "更新时间", "type": "时间戳" }
+  ],
+  "pk": { "fields": ["dict_id"] },
+  "indexes": [
+    { "name": "uq_t_dict_item_type_code", "fields": ["dict_type", "item_code"], "unique": true }
+  ]
+}

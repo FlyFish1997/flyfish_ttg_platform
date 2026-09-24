@@ -1,0 +1,85 @@
+{
+  "_说明": "表间关系声明，只用于生成 docs/表设计总览.md 的 ER 图，**不产生任何 DDL**。本项目明确不使用外键（表设计约定第 7 条），数据库不做任何拦截——这张图表达的是逻辑关系。",
+  "_为什么单独一个文件": "基数（一对多/多对多）从表结构里推不出来：'一个战役有多个成员' 和 '一个剧本上架到多个书架' 在库里长得一模一样。列名也靠不住（creator_id / shop_id / user_id 都指向 T_USER，含义不同）。所以必须有人声明。放这里而不是塞进 designs/*.json，是因为那是依赖 ctdutil 对多余字段的宽容，属于把我们的概念绑到别人的实现上。",
+  "_基数写法": "1:N = 一个 parent 对应多个 child（最常用）；1:1 = 一对一；N:1 = 多个 parent 对应一个 child。多对多在本项目里一律落成中间表，所以这里只会看到两条 1:N。",
+  "_via": "关系靠哪一列承载，写成 表名.列名。生成器会校验：这张表和这一列必须真实存在。同时 ER 图只画「主键 + 唯一键 + via 列」，完整字段见下方字段明细。",
+  "relations": [
+    {
+      "parent": "T_SCENARIO",
+      "child": "T_CHAPTER",
+      "cardinality": "1:N",
+      "via": "T_CHAPTER.scenario_id",
+      "label": "包含章节"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_SCENARIO",
+      "cardinality": "1:N",
+      "via": "T_SCENARIO.creator_id",
+      "label": "创建剧本"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_CHAPTER",
+      "cardinality": "1:N",
+      "via": "T_CHAPTER.creator_id",
+      "label": "创建章节"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_BOOKSHELF",
+      "cardinality": "1:N",
+      "via": "T_BOOKSHELF.shop_id",
+      "label": "店家拥有书架"
+    },
+    {
+      "parent": "T_BOOKSHELF",
+      "child": "T_BOOKSHELF_SCENARIO",
+      "cardinality": "1:N",
+      "via": "T_BOOKSHELF_SCENARIO.bookshelf_id",
+      "label": "书架收录"
+    },
+    {
+      "parent": "T_SCENARIO",
+      "child": "T_BOOKSHELF_SCENARIO",
+      "cardinality": "1:N",
+      "via": "T_BOOKSHELF_SCENARIO.scenario_id",
+      "label": "被收录到书架"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_CAMPAIGN",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN.shop_id",
+      "label": "店家组织并主持"
+    },
+    {
+      "parent": "T_SCENARIO",
+      "child": "T_CAMPAIGN",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN.scenario_id",
+      "label": "被战役使用"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_CAMPAIGN_MEMBER",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_MEMBER.campaign_id",
+      "label": "包含成员"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_CAMPAIGN_MEMBER",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_MEMBER.user_id",
+      "label": "玩家参与"
+    },
+    {
+      "parent": "T_CHAPTER",
+      "child": "T_CAMPAIGN",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN.current_chapter_id",
+      "label": "被作为当前进度"
+    }
+  ]
+}

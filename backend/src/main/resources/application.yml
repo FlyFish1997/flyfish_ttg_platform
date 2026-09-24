@@ -1,0 +1,37 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: flyfish-prd
+
+  datasource:
+    # H2 文件模式：库文件落在 backend/data/ 下（已 gitignore）
+    url: jdbc:h2:file:./data/flyfish;AUTO_SERVER=TRUE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+
+  sql:
+    init:
+      # always：文件模式也要执行；脚本由 tools/schema/generate.mjs 生成并保证幂等
+      mode: always
+      schema-locations: classpath:schema.sql
+      # 不吞错：建表失败必须让启动失败，否则会带着坏库继续跑
+      continue-on-error: false
+
+  jpa:
+    hibernate:
+      # 表结构唯一真源是 tools/schema/designs/*.json -> schema.sql
+      # 因此禁止 Hibernate 反向改表，避免两套真源互相打架
+      ddl-auto: none
+    open-in-view: false
+
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+
+logging:
+  level:
+    org.springframework.jdbc.datasource.init: INFO

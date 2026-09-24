@@ -1,0 +1,22 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_SCENARIO",
+  "tableDesc": "剧本（多个章节构成一个剧本）",
+  "fields": [
+    { "name": "scenario_id", "desc": "剧本ID", "type": "字符型", "length": 32 },
+    { "name": "scenario_name", "desc": "剧本名", "type": "字符型", "length": 200 },
+    { "name": "scenario_summary", "desc": "剧本简介", "type": "字符型", "length": 1000 },
+    { "name": "creator_id", "desc": "创建人（存用户表里的 user_id）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：草稿 / 已发布 / 已归档（取字典 SCENARIO_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["scenario_id"] },
+  "indexes": [
+    { "fields": ["creator_id"] }
+  ]
+}

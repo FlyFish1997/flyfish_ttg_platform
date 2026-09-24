@@ -1,0 +1,30 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_USER",
+  "tableDesc": "用户（玩家 / 店家 / 管理员统一身份）",
+  "fields": [
+    { "name": "user_id", "desc": "用户ID", "type": "字符型", "length": 32 },
+    { "name": "user_type", "desc": "用户类型：玩家 / 店家 / 管理员（取字典 USER_TYPE）", "type": "字符型", "length": 64 },
+    { "name": "login_name", "desc": "登录账号", "type": "字符型", "length": 64 },
+    { "name": "password_hash", "desc": "密码（加密后的串，绝不存明文）", "type": "字符型", "length": 100 },
+    { "name": "nickname", "desc": "昵称，界面上显示的名字", "type": "字符型", "length": 100 },
+    { "name": "phone", "desc": "手机号（可重复，一个号可绑定多个账号）", "type": "字符型", "length": 32 },
+    { "name": "avatar_url", "desc": "头像图片地址", "type": "字符型", "length": 500 },
+    { "name": "gender", "desc": "性别（取字典 GENDER）", "type": "字符型", "length": 64 },
+    { "name": "birthday", "desc": "生日", "type": "日期型" },
+    { "name": "intro", "desc": "个人简介", "type": "字符型", "length": 1000 },
+    { "name": "status", "desc": "状态：正常 / 禁用 / 注销（取字典 USER_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "last_login_at", "desc": "最后一次登录时间", "type": "时间戳" },
+    { "name": "created_at", "desc": "注册时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "资料最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["user_id"] },
+  "indexes": [
+    { "fields": ["phone"] },
+    { "name": "uq_t_user_login_name", "fields": ["login_name"], "unique": true }
+  ]
+}

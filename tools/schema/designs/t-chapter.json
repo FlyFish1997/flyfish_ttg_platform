@@ -1,0 +1,24 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CHAPTER",
+  "tableDesc": "章节（属于某个剧本）",
+  "fields": [
+    { "name": "chapter_id", "desc": "章节ID", "type": "字符型", "length": 32 },
+    { "name": "scenario_id", "desc": "所属剧本（存剧本的 scenario_id）", "type": "字符型", "length": 32 },
+    { "name": "chapter_no", "desc": "章节序号", "type": "整型" },
+    { "name": "chapter_name", "desc": "章节名", "type": "字符型", "length": 200 },
+    { "name": "chapter_content", "desc": "章节内容", "type": "字符型", "length": 20000 },
+    { "name": "creator_id", "desc": "创建人（存用户表里的 user_id）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：草稿 / 已发布（取字典 CHAPTER_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["chapter_id"] },
+  "indexes": [
+    { "name": "uq_t_chapter_scenario_no", "fields": ["scenario_id", "chapter_no"], "unique": true }
+  ]
+}

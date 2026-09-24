@@ -1,0 +1,10 @@
+{
+  "_说明": "本文件锚定项目所依赖的 ctdutil 版本。ctdutil 是独立项目、仍在演进，因此这里做版本锚定而非复制源码：升级 ctdutil 后必须显式更新 expectedVersion 并复核 DDL 差异。",
+  "_升级记录": "2026-09-23 2.1.0 → 2.2.0（新增索引 unique:true 支持）。已复核：自测 520/520；对已有 6 份设计源的输出逐字节未变（仅新增战役表段落）；unique 关键字在 H2 2.4.240 上实测生效。",
+  "tool": "ctdutil",
+  "expectedVersion": "2.2.0",
+  "home": "D:/DISK/CODE/dsh/ctdutil",
+  "entry": "src/cli.js",
+  "targetDb": "h2",
+  "homeEnvOverride": "CTDUTIL_HOME"
+}

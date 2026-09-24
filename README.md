@@ -1,0 +1,125 @@
+# flyfish_prd
+
+前后端分离系统。后端 Spring Boot + Maven + H2（文件模式）；前端 Vue 3 + Vite。
+
+> **当前状态：基础设施已就绪并通过验证；业务实体尚未建立**（业务范围待确认）。
+> 已落地的是「表结构设计 → H2 建表脚本 → 后端启动建库」这条可验证的链路。
+
+---
+
+## 目录结构
+
+```
+flyfish_prd/
+├── backend/                         Spring Boot 后端（Maven）
+│   ├── pom.xml
+│   └── src/
+│       ├── main/java/com/flyfish/prd/
+│       │   ├── FlyfishPrdApplication.java
+│       │   ├── config/WebCorsConfig.java      前后端分离的 CORS 白名单
+│       │   └── web/HealthController.java      GET /api/health
+│       ├── main/resources/
+│       │   ├── application.yml
+│       │   └── schema.sql           ← 生成物，勿手工编辑
+│       └── test/java/com/flyfish/prd/
+│           └── SchemaInitTest.java  设计→建库链路的可执行一致性检查
+├── tools/schema/                    ctdutil 接入点
+│   ├── designs/*.json               表结构设计源（唯一真源）
+│   ├── relations.json               ER 图的关系与基数声明（只生成文档，不产 DDL）
+│   ├── manual/constraints.sql       逃生口：ctdutil 表达不了的约束（当前为空）
+│   ├── seeds/dict.json              字典初始码值
+│   ├── generate.mjs                 生成器（含 --check 漂移检查）
+│   ├── ctdutil.lock.json            版本锚定
+│   └── README.md                    ★ 改表结构看这里
+├── docs/
+│   ├── 表设计总览.md                 ★ 有哪些表、什么关系、为什么这么设计
+│   └── 环境约束清单.md               本机环境实测报告
+├── .sandbox/settings.xml            本机沙箱构建用（其他机器不需要）
+└── .gitignore
+```
+
+## 技术栈（均为本机实测版本）
+
+| 层 | 选型 | 版本 |
+|---|---|---|
+| JDK | Oracle OpenJDK | 26.0.2.1（Spring Boot 4.1.1 官方支持 17–26） |
+| 构建 | Maven | 3.9.16 |
+| 后端 | Spring Boot / Hibernate | 4.1.1 / 7.4.5 |
+| 数据库 | H2 文件模式 | 2.4.240 |
+| 建表脚本生成 | ctdutil | 2.2.0（H2 分支） |
+| 前端（待建） | Vue 3 + TS + Vite + Element Plus | 见 `docs/环境约束清单.md` |
+
+## 快速开始（后端）
+
+```bash
+cd backend
+mvn spring-boot:run
+```
+
+- 服务：http://127.0.0.1:8080
+- 健康检查：http://127.0.0.1:8080/api/health
+- H2 控制台：http://127.0.0.1:8080/h2-console（JDBC URL `jdbc:h2:file:./data/flyfish`，用户 `sa`，空密码）
+
+跑测试：
+
+```bash
+cd backend
+mvn test
+```
+
+> 本机沙箱内构建需带 `-s`：`mvn -s ../.sandbox/settings.xml test`
+> （原因见 `docs/环境约束清单.md` 第 4 节；你自己的机器上直接用 `mvn test` 即可）
+
+## 改表结构
+
+**不要直接改 `schema.sql`**（它是生成物）。走设计源：
+
+```bash
+# 1) 改 tools/schema/designs/*.json
+# 2) 重新生成
+node tools/schema/generate.mjs
+# 3) 补/改 backend/src/test/.../SchemaInitTest.java 的结构断言
+# 4) 验证
+cd backend && mvn test
+```
+
+详见 [`tools/schema/README.md`](tools/schema/README.md)。
+
+⚠️ 改字段后，**已有的 H2 文件库不会自动变更**（幂等脚本对已存在的表会跳过）。开发期请删掉 `backend/data/` 下的库文件重建。
+
+## 已验证 / 未验证
+
+**已实测通过：**
+
+- `mvn clean test` → 34/34，退出码 0
+- 8 张表（`T_DICT_ITEM` / `T_USER` / `T_SCENARIO` / `T_CHAPTER` / `T_BOOKSHELF` / `T_BOOKSHELF_SCENARIO` /
+  `T_CAMPAIGN` / `T_CAMPAIGN_MEMBER`）
+  由 `designs/*.json` 经 ctdutil 2.2.0 生成，在 H2 2.4.240 上落地：列类型/长度/精度全对，中文注释逐字一致
+- **ctdutil 升级 2.1.0 → 2.2.0 已复核**：版本锚定触发 → 自测 520/520 → 对已有 6 张表的输出**逐字节未变**
+  （只多出战役表段落）→ `unique: true` 在 H2 2.4.240 上实测生效 → 才更新锚定
+- 字典种子 24 条按「不存在才插入」落库；并已反向验证——改成覆盖式写入时该测试立刻变红
+- 战役「进度」可用：`current_chapter_id` 能 join 出章节名（测试里推进到第二章并读回「第二章」）
+- 战役名单可用：成员表 join 用户表能读出玩家昵称
+- 唯一约束写进设计源后**新路径也验过**：把 `"unique": true` 改成 false → 生成的变普通索引 → 重复加入测试立刻变红
+- **唯一约束真的拦得住**，且每条都做过反向验证（抽掉约束 → 对应测试变红）：
+  - 字典 `(类型, 代码)`、用户 `登录账号`、章节 `(剧本, 章节序号)`、书架 `(书架, 剧本)`
+- **同时防「约束加过头」**，四条反向守卫都验证过：不同剧本同章节序号、不同书架同剧本、
+  同一店家多个书架、同一手机号多账号 —— 偷加约束它们会变红
+- 章节内容长度受控：正好 20000 字能存，20001 字被库拦下（**不会静默截断**）
+- 脚本幂等：连续执行两次不报错；并已反向验证——拆掉 `if not exists` 后测试确实变红
+- `generate.mjs --check` 漂移检查（并已反向验证：注入漂移 → 退出码 1）
+- 沙箱约束（工作区外写入被拒；`-Dmaven.repo.local` 实测**未能**覆盖 settings.xml 的 `<localRepository>`，必须用 `-s`）见环境清单第 4 节
+
+**尚未验证 / 未做：**
+
+- 前端工程（`frontend/`）尚未创建
+- 业务表目前 8 张（字典、用户、剧本、章节、书架、书架剧本、战役、战役成员），其余实体逐张讨论中
+- 4 条唯一约束已从 `manual/constraints.sql` **迁回设计源**（`"unique": true`）；
+  该文件保留为空逃生口。迁移时顺手清掉了 `T_DICT_ITEM` 上一处**同列重复索引**的既有冗余
+- **不使用外键**（项目口径，见 `tools/schema/README.md` 约定 7）。表之间的关系全部由应用层保证，
+  数据库不做拦截——写实体和 Service 时必须显式校验，不能指望数据库兜底
+- 真实浏览器端的跨域行为只验证过服务端响应头，未在浏览器里跑过（对应 `docs/环境约束清单.md` 第 5 节第 3 条）
+
+## 遗留的临时目录（均已 gitignore，可随时删除）
+
+`.env-probe/`（环境实测最小闭环）、`.ctdutil-probe/`（ctdutil 早期探针产物）、`.m2repo/`（沙箱用 Maven 本地仓库）、`.sandbox/`。

@@ -1,0 +1,28 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN",
+  "tableDesc": "战役（必须挂在店家名下，一个店家可持有多个）",
+  "fields": [
+    { "name": "campaign_id", "desc": "战役ID", "type": "字符型", "length": 32 },
+    { "name": "campaign_name", "desc": "战役名", "type": "字符型", "length": 200 },
+    { "name": "shop_id", "desc": "所属店家（存用户表的 user_id，该用户 user_type = SHOP）", "type": "字符型", "length": 32 },
+    { "name": "scenario_id", "desc": "使用的剧本（存剧本的 scenario_id）", "type": "字符型", "length": 32 },
+    { "name": "current_chapter_id", "desc": "当前进度：进行到哪一章（存章节的 chapter_id；未开始留空）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：筹备中 / 进行中 / 已完结 / 已取消（取字典 CAMPAIGN_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "start_date", "desc": "开团日期", "type": "日期型" },
+    { "name": "end_date", "desc": "结团日期（未结团留空）", "type": "日期型" },
+    { "name": "player_limit", "desc": "计划人数上限", "type": "整型" },
+    { "name": "summary", "desc": "战役简介", "type": "字符型", "length": 1000 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["campaign_id"] },
+  "indexes": [
+    { "fields": ["shop_id"] },
+    { "fields": ["scenario_id"] }
+  ]
+}

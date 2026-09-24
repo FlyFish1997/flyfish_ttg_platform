@@ -1,0 +1,762 @@
+package com.flyfish.prd;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+
+import javax.sql.DataSource;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * 设计源 -> schema.sql -> 运行时库 这条链路的可执行一致性检查。
+ *
+ * 为什么必须有这一层：generate.mjs 为了让脚本可重复执行，把 DDL 改写成
+ * `create table if not exists`。而 if not exists 对"表已存在但结构不同"会**静默跳过**——
+ * 也就是说脚本执行成功不等于库结构与设计一致。这里直接读 information_schema 反向核对，
+ * 覆盖 create table 语句本身的成功所证明不了的东西。
+ *
+ * 断言里的期望值来自 tools/schema/designs/*.json，改设计必须同步改这里。
+ */
+@SpringBootTest(properties = {
+        // 用文件模式（与实际运行一致），落在 target/ 下，mvn clean 即重置
+        "spring.datasource.url=jdbc:h2:file:./target/it-db/flyfish;AUTO_SERVER=TRUE"
+})
+class SchemaInitTest {
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private DataSource dataSource;
+
+    /**
+     * H2 对 information_schema 的数值列返回 Long（实测 32L / 18L），不是 Integer。
+     * 统一按 Number 取值比较，避免把 JDBC 的装箱类型写进断言。
+     */
+    private int number(Map<String, Object> row, String key) {
+        Object value = row.get(key);
+        assertThat(value).as("%s 应为数值", key).isInstanceOf(Number.class);
+        return ((Number) value).intValue();
+    }
+
+    /**
+     * 幂等性：Spring 启动时已经执行过一次 schema.sql，这里再执行一次。
+     * 关键点：**这个测试必须能失败**——把 schema.sql 里的 if not exists 去掉，
+     * 它就会抛 "Table ... already exists"。已按此做过反向验证。
+     */
+    @Test
+    void schemaScriptCanRunRepeatedly() {
+        ResourceDatabasePopulator populator =
+                new ResourceDatabasePopulator(new ClassPathResource("schema.sql"));
+        populator.execute(dataSource);
+
+        Integer tables = jdbc.queryForObject(
+                "select count(*) from information_schema.tables where table_name = 'T_DICT_ITEM'",
+                Integer.class);
+        assertThat(tables).isEqualTo(1);
+    }
+
+    // ---------------- T_DICT_ITEM 数据字典项 ----------------
+
+    private Map<String, Object> dictColumn(String name) {
+        return jdbc.queryForMap(
+                "select data_type, character_maximum_length, numeric_precision, numeric_scale, remarks "
+                        + "from information_schema.columns where table_name = 'T_DICT_ITEM' and column_name = ?",
+                name);
+    }
+
+    @Test
+    void dictTableIsCreatedByStartupScript() {
+        Integer tables = jdbc.queryForObject(
+                "select count(*) from information_schema.tables "
+                        + "where table_schema = 'PUBLIC' and table_name = 'T_DICT_ITEM'",
+                Integer.class);
+        assertThat(tables).isEqualTo(1);
+    }
+
+    @Test
+    void dictColumnTypesMatchDesign() {
+        Map<String, Object> dictType = dictColumn("DICT_TYPE");
+        assertThat(dictType.get("DATA_TYPE")).isEqualTo("CHARACTER VARYING");
+        assertThat(number(dictType, "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(64);
+
+        Map<String, Object> numValue = dictColumn("NUM_VALUE");
+        assertThat(numValue.get("DATA_TYPE")).isEqualTo("NUMERIC");
+        assertThat(number(numValue, "NUMERIC_PRECISION")).isEqualTo(18);
+        assertThat(number(numValue, "NUMERIC_SCALE")).isEqualTo(2);
+
+        assertThat(number(dictColumn("COLOR_VALUE"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
+        assertThat(number(dictColumn("RESERVE_1"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
+        assertThat(number(dictColumn("RESERVE_2"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
+        assertThat(number(dictColumn("RESERVE_3"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
+        assertThat(number(dictColumn("REMARK"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(500);
+
+        assertThat(dictColumn("SORT_NO").get("DATA_TYPE")).isEqualTo("INTEGER");
+        assertThat(dictColumn("STATUS").get("DATA_TYPE")).isEqualTo("INTEGER");
+        assertThat(dictColumn("CREATED_AT").get("DATA_TYPE")).isEqualTo("TIMESTAMP");
+        assertThat(dictColumn("UPDATED_AT").get("DATA_TYPE")).isEqualTo("TIMESTAMP");
+    }
+
+    /**
+     * 16 个字段的中文注释逐字核对。改设计源必须同步改这里，
+     * 否则「字段说明改了但库里没跟上」这种漂移不会被任何人发现。
+     */
+    @Test
+    void dictChineseCommentsLandedVerbatim() {
+        List<String> remarks = jdbc.queryForList(
+                "select remarks from information_schema.columns "
+                        + "where table_name = 'T_DICT_ITEM' order by ordinal_position",
+                String.class);
+
+        assertThat(remarks).containsExactly(
+                "字典项ID",
+                "字典类型编码，如 CAMPAIGN_STATUS",
+                "代码，如 IN_PROGRESS",
+                "中文含义",
+                "简称",
+                "同类型内排序号，升序",
+                "0 停用 / 1 启用",
+                "显示颜色，约定存 #RRGGBB",
+                "参与计算的数值",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）",
+                "上级代码，非树形字典留空",
+                "备注",
+                "创建时间",
+                "更新时间");
+
+        String tableRemarks = jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_DICT_ITEM'",
+                String.class);
+        assertThat(tableRemarks).isEqualTo("数据字典项（码值与中文含义对照）");
+    }
+
+    /**
+     * 唯一性是这张表的命根子，而它**不在 ctdutil 的生成物里**（工具表达不了 unique），
+     * 是 manual/constraints.sql 追加进来的。
+     * 所以这条必须真的验证「重复被拦」，否则那段人工 SQL 写错了也没人知道。
+     */
+    @Test
+    void sameCodeCannotRepeatWithinOneDictType() {
+        insertDict("it-dup-1", "IT_DICT_TYPE", "A", "甲");
+
+        assertThatThrownBy(() -> insertDict("it-dup-2", "IT_DICT_TYPE", "A", "甲二号"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        // 换个代码能插进去——证明不是整张表被锁死
+        insertDict("it-dup-3", "IT_DICT_TYPE", "B", "乙");
+
+        jdbc.update("delete from public.t_dict_item where dict_type = ?", "IT_DICT_TYPE");
+    }
+
+    private void insertDict(String id, String type, String code, String label) {
+        jdbc.update(
+                "insert into public.t_dict_item "
+                        + "(dict_id, dict_type, item_code, item_label, sort_no, status) "
+                        + "values (?, ?, ?, ?, 1, 1)",
+                id, type, code, label);
+    }
+
+    // ---------------- T_USER 用户 ----------------
+
+    private Map<String, Object> userColumn(String name) {
+        return jdbc.queryForMap(
+                "select data_type, character_maximum_length, numeric_precision, numeric_scale, remarks "
+                        + "from information_schema.columns where table_name = 'T_USER' and column_name = ?",
+                name);
+    }
+
+    @Test
+    void userTableIsCreatedByStartupScript() {
+        Integer tables = jdbc.queryForObject(
+                "select count(*) from information_schema.tables "
+                        + "where table_schema = 'PUBLIC' and table_name = 'T_USER'",
+                Integer.class);
+        assertThat(tables).isEqualTo(1);
+    }
+
+    @Test
+    void userColumnTypesMatchDesign() {
+        assertThat(number(userColumn("USER_ID"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
+        assertThat(number(userColumn("LOGIN_NAME"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(64);
+        assertThat(number(userColumn("PASSWORD_HASH"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(100);
+        assertThat(number(userColumn("AVATAR_URL"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(500);
+        assertThat(number(userColumn("INTRO"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(1000);
+        assertThat(number(userColumn("RESERVE_1"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
+        assertThat(number(userColumn("RESERVE_2"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
+        assertThat(number(userColumn("RESERVE_3"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
+
+        assertThat(userColumn("BIRTHDAY").get("DATA_TYPE")).isEqualTo("DATE");
+        assertThat(userColumn("LAST_LOGIN_AT").get("DATA_TYPE")).isEqualTo("TIMESTAMP");
+        assertThat(userColumn("CREATED_AT").get("DATA_TYPE")).isEqualTo("TIMESTAMP");
+        assertThat(userColumn("UPDATED_AT").get("DATA_TYPE")).isEqualTo("TIMESTAMP");
+    }
+
+    @Test
+    void userChineseCommentsLandedVerbatim() {
+        List<String> remarks = jdbc.queryForList(
+                "select remarks from information_schema.columns "
+                        + "where table_name = 'T_USER' order by ordinal_position",
+                String.class);
+
+        assertThat(remarks).containsExactly(
+                "用户ID",
+                "用户类型：玩家 / 店家 / 管理员（取字典 USER_TYPE）",
+                "登录账号",
+                "密码（加密后的串，绝不存明文）",
+                "昵称，界面上显示的名字",
+                "手机号（可重复，一个号可绑定多个账号）",
+                "头像图片地址",
+                "性别（取字典 GENDER）",
+                "生日",
+                "个人简介",
+                "状态：正常 / 禁用 / 注销（取字典 USER_STATUS）",
+                "最后一次登录时间",
+                "注册时间",
+                "资料最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        String tableRemarks = jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_USER'",
+                String.class);
+        assertThat(tableRemarks).isEqualTo("用户（玩家 / 店家 / 管理员统一身份）");
+    }
+
+    @Test
+    void loginNameCannotRepeat() {
+        insertUser("it-u-1", "it_login", "13800000001");
+
+        assertThatThrownBy(() -> insertUser("it-u-2", "it_login", "13800000002"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_user where login_name = ?", "it_login");
+    }
+
+    /**
+     * 反过来的守卫：手机号**故意没有**唯一约束（明确要求一个手机号能绑多个账号）。
+     * 这条测试防止将来有人「顺手」给 phone 补上唯一约束，把需求悄悄改掉。
+     */
+    @Test
+    void onePhoneCanBindMultipleAccounts() {
+        insertUser("it-u-3", "it_login_a", "13800000009");
+        insertUser("it-u-4", "it_login_b", "13800000009");
+
+        Integer n = jdbc.queryForObject(
+                "select count(*) from public.t_user where phone = ?", Integer.class, "13800000009");
+        assertThat(n).isEqualTo(2);
+
+        jdbc.update("delete from public.t_user where phone = ?", "13800000009");
+    }
+
+    private void insertUser(String id, String loginName, String phone) {
+        jdbc.update(
+                "insert into public.t_user "
+                        + "(user_id, user_type, login_name, password_hash, nickname, phone, status) "
+                        + "values (?, 'PLAYER', ?, 'x', '测试用户', ?, 'ACTIVE')",
+                id, loginName, phone);
+    }
+
+    // ---------------- 字典种子数据（seeds/dict.json） ----------------
+
+    @Test
+    void dictSeedRowsAreLoaded() {
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'USER_TYPE' order by sort_no",
+                String.class)).containsExactly("玩家", "店家", "管理员");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'USER_STATUS' order by sort_no",
+                String.class)).containsExactly("正常", "禁用", "注销");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'GENDER' order by sort_no",
+                String.class)).containsExactly("男", "女", "未指定");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'SCENARIO_STATUS' order by sort_no",
+                String.class)).containsExactly("草稿", "已发布", "已归档");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'CHAPTER_STATUS' order by sort_no",
+                String.class)).containsExactly("草稿", "已发布");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'BOOKSHELF_STATUS' order by sort_no",
+                String.class)).containsExactly("启用", "停用");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'SHELF_SCENARIO_STATUS' order by sort_no",
+                String.class)).containsExactly("上架", "下架");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'CAMPAIGN_STATUS' order by sort_no",
+                String.class)).containsExactly("筹备中", "进行中", "已完结", "已取消");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'CAMPAIGN_MEMBER_STATUS' order by sort_no",
+                String.class)).containsExactly("在团", "已退团");
+
+        Integer n = jdbc.queryForObject(
+                "select count(*) from public.t_dict_item where dict_type in "
+                        + "('USER_TYPE', 'USER_STATUS', 'GENDER', 'SCENARIO_STATUS', 'CHAPTER_STATUS',"
+                        + " 'BOOKSHELF_STATUS', 'SHELF_SCENARIO_STATUS', 'CAMPAIGN_STATUS',"
+                        + " 'CAMPAIGN_MEMBER_STATUS')",
+                Integer.class);
+        assertThat(n).isEqualTo(24);
+    }
+
+    /**
+     * 种子是「初始化」不是「同步」：库里已有的值，重跑 schema.sql **不许覆盖**。
+     *
+     * 这条盯的是真实风险——等字典管理界面做出来，管理员改过的叫法
+     * 不能在下次重启时被种子数据冲回去。
+     * 如果哪天有人把种子改成 MERGE / upsert，这条会立刻变红。
+     */
+    @Test
+    void seedDoesNotOverwriteChangedLabel() {
+        final String update = "update public.t_dict_item set item_label = ? "
+                + "where dict_type = 'GENDER' and item_code = 'U'";
+        try {
+            jdbc.update(update, "保密");
+
+            new ResourceDatabasePopulator(new ClassPathResource("schema.sql")).execute(dataSource);
+
+            String label = jdbc.queryForObject(
+                    "select item_label from public.t_dict_item "
+                            + "where dict_type = 'GENDER' and item_code = 'U'",
+                    String.class);
+            assertThat(label).isEqualTo("保密");
+        } finally {
+            jdbc.update(update, "未指定");
+        }
+    }
+
+    /** 种子重跑不许长出重复行。 */
+    @Test
+    void seedDoesNotDuplicateOnRestart() {
+        Integer before = jdbc.queryForObject("select count(*) from public.t_dict_item", Integer.class);
+
+        new ResourceDatabasePopulator(new ClassPathResource("schema.sql")).execute(dataSource);
+
+        Integer after = jdbc.queryForObject("select count(*) from public.t_dict_item", Integer.class);
+        assertThat(after).isEqualTo(before);
+    }
+
+    // ---------------- T_SCENARIO 剧本 / T_CHAPTER 章节 ----------------
+
+    private boolean tableExists(String table) {
+        Integer n = jdbc.queryForObject(
+                "select count(*) from information_schema.tables "
+                        + "where table_schema = 'PUBLIC' and table_name = ?",
+                Integer.class, table);
+        return n != null && n == 1;
+    }
+
+    private List<String> columnRemarks(String table) {
+        return jdbc.queryForList(
+                "select remarks from information_schema.columns "
+                        + "where table_name = ? order by ordinal_position",
+                String.class, table);
+    }
+
+    @Test
+    void scenarioAndChapterTablesAreCreatedByStartupScript() {
+        assertThat(tableExists("T_SCENARIO")).isTrue();
+        assertThat(tableExists("T_CHAPTER")).isTrue();
+    }
+
+    @Test
+    void scenarioAndChapterChineseCommentsLandedVerbatim() {
+        assertThat(columnRemarks("T_SCENARIO")).containsExactly(
+                "剧本ID",
+                "剧本名",
+                "剧本简介",
+                "创建人（存用户表里的 user_id）",
+                "状态：草稿 / 已发布 / 已归档（取字典 SCENARIO_STATUS）",
+                "创建时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        assertThat(columnRemarks("T_CHAPTER")).containsExactly(
+                "章节ID",
+                "所属剧本（存剧本的 scenario_id）",
+                "章节序号",
+                "章节名",
+                "章节内容",
+                "创建人（存用户表里的 user_id）",
+                "状态：草稿 / 已发布（取字典 CHAPTER_STATUS）",
+                "创建时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        assertThat(jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_SCENARIO'", String.class))
+                .isEqualTo("剧本（多个章节构成一个剧本）");
+        assertThat(jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_CHAPTER'", String.class))
+                .isEqualTo("章节（属于某个剧本）");
+    }
+
+    @Test
+    void chapterNoCannotRepeatWithinOneScenario() {
+        insertChapter("it-c-1", "it-sc-1", 1, "第一章");
+
+        assertThatThrownBy(() -> insertChapter("it-c-2", "it-sc-1", 1, "又一个第一章"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_chapter where scenario_id = ?", "it-sc-1");
+    }
+
+    /** 反过来的守卫：**不同**剧本当然可以有相同的章节序号，别把约束加过头。 */
+    @Test
+    void sameChapterNoInDifferentScenariosIsAllowed() {
+        insertChapter("it-c-3", "it-sc-a", 1, "第一章");
+        insertChapter("it-c-4", "it-sc-b", 1, "第一章");
+
+        Integer n = jdbc.queryForObject(
+                "select count(*) from public.t_chapter "
+                        + "where chapter_no = 1 and scenario_id in ('it-sc-a', 'it-sc-b')",
+                Integer.class);
+        assertThat(n).isEqualTo(2);
+
+        jdbc.update("delete from public.t_chapter where scenario_id in ('it-sc-a', 'it-sc-b')");
+    }
+
+    /**
+     * 章节内容长度实测：正好 20000 能存，20001 被数据库拦下。
+     * 这条防的是「超长被静默截断」——截断不报错，只会悄悄丢内容，最难发现。
+     */
+    @Test
+    void chapterContentAccepts20000AndRejectsOverflow() {
+        jdbc.update("insert into public.t_chapter "
+                        + "(chapter_id, scenario_id, chapter_no, chapter_name, chapter_content) "
+                        + "values ('it-c-len', 'it-sc-len', 1, '长度测试', ?)",
+                "字".repeat(20000));
+
+        Integer stored = jdbc.queryForObject(
+                "select length(chapter_content) from public.t_chapter where chapter_id = 'it-c-len'",
+                Integer.class);
+        assertThat(stored).isEqualTo(20000);
+
+        assertThatThrownBy(() -> jdbc.update(
+                "insert into public.t_chapter "
+                        + "(chapter_id, scenario_id, chapter_no, chapter_name, chapter_content) "
+                        + "values ('it-c-len2', 'it-sc-len', 2, '超长测试', ?)",
+                "字".repeat(20001)))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_chapter where scenario_id = ?", "it-sc-len");
+    }
+
+    private void insertChapter(String id, String scenarioId, int no, String name) {
+        jdbc.update("insert into public.t_chapter "
+                        + "(chapter_id, scenario_id, chapter_no, chapter_name, status) "
+                        + "values (?, ?, ?, ?, 'DRAFT')",
+                id, scenarioId, no, name);
+    }
+
+    // ---------------- T_BOOKSHELF 书架 / T_BOOKSHELF_SCENARIO 书架上的剧本 ----------------
+
+    @Test
+    void bookshelfTablesAreCreatedByStartupScript() {
+        assertThat(tableExists("T_BOOKSHELF")).isTrue();
+        assertThat(tableExists("T_BOOKSHELF_SCENARIO")).isTrue();
+    }
+
+    @Test
+    void bookshelfChineseCommentsLandedVerbatim() {
+        assertThat(columnRemarks("T_BOOKSHELF")).containsExactly(
+                "书架ID",
+                "所属店家（存用户表的 user_id，该用户 user_type = SHOP）",
+                "书架名，如「本店恐怖本专区」",
+                "状态：启用 / 停用（取字典 BOOKSHELF_STATUS）",
+                "创建时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        assertThat(columnRemarks("T_BOOKSHELF_SCENARIO")).containsExactly(
+                "记录ID",
+                "所属书架（存书架的 bookshelf_id）",
+                "剧本（存剧本的 scenario_id）",
+                "状态：上架 / 下架（取字典 SHELF_SCENARIO_STATUS）",
+                "上架时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        assertThat(jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_BOOKSHELF'",
+                String.class)).isEqualTo("书架（一个店家可以有多个书架）");
+        assertThat(jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_BOOKSHELF_SCENARIO'",
+                String.class)).isEqualTo("书架上的剧本（书架与剧本的多对多关系）");
+    }
+
+    /** 一个店家可以有多个书架——别把约束加过头成「一个店家只能有一个书架」。 */
+    @Test
+    void oneShopCanHaveMultipleBookshelves() {
+        insertBookshelf("it-bs-1", "it-shop-1", "恐怖本专区");
+        insertBookshelf("it-bs-2", "it-shop-1", "欢乐本专区");
+
+        Integer n = jdbc.queryForObject(
+                "select count(*) from public.t_bookshelf where shop_id = ?", Integer.class, "it-shop-1");
+        assertThat(n).isEqualTo(2);
+
+        jdbc.update("delete from public.t_bookshelf where shop_id = ?", "it-shop-1");
+    }
+
+    @Test
+    void sameScenarioCannotSitTwiceOnOneShelf() {
+        insertShelfScenario("it-bss-1", "it-bs-x", "it-sc-x");
+
+        assertThatThrownBy(() -> insertShelfScenario("it-bss-2", "it-bs-x", "it-sc-x"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_bookshelf_scenario where bookshelf_id = ?", "it-bs-x");
+    }
+
+    /** 反过来的守卫：同一个剧本可以同时摆在**不同**书架上（多对多的另一半）。 */
+    @Test
+    void sameScenarioCanSitOnDifferentShelves() {
+        insertShelfScenario("it-bss-3", "it-bs-p", "it-sc-y");
+        insertShelfScenario("it-bss-4", "it-bs-q", "it-sc-y");
+
+        Integer n = jdbc.queryForObject(
+                "select count(*) from public.t_bookshelf_scenario "
+                        + "where scenario_id = ? and bookshelf_id in ('it-bs-p', 'it-bs-q')",
+                Integer.class, "it-sc-y");
+        assertThat(n).isEqualTo(2);
+
+        jdbc.update("delete from public.t_bookshelf_scenario where scenario_id = ?", "it-sc-y");
+    }
+
+    private void insertBookshelf(String id, String shopId, String name) {
+        jdbc.update("insert into public.t_bookshelf "
+                        + "(bookshelf_id, shop_id, bookshelf_name, status) values (?, ?, ?, 'ENABLED')",
+                id, shopId, name);
+    }
+
+    private void insertShelfScenario(String id, String bookshelfId, String scenarioId) {
+        jdbc.update("insert into public.t_bookshelf_scenario "
+                        + "(bookshelf_scenario_id, bookshelf_id, scenario_id, status) "
+                        + "values (?, ?, ?, 'SHELVED')",
+                id, bookshelfId, scenarioId);
+    }
+
+    // ---------------- T_CAMPAIGN 战役 ----------------
+
+    @Test
+    void campaignTableIsCreatedByStartupScript() {
+        assertThat(tableExists("T_CAMPAIGN")).isTrue();
+    }
+
+    @Test
+    void campaignChineseCommentsLandedVerbatim() {
+        assertThat(columnRemarks("T_CAMPAIGN")).containsExactly(
+                "战役ID",
+                "战役名",
+                "所属店家（存用户表的 user_id，该用户 user_type = SHOP）",
+                "使用的剧本（存剧本的 scenario_id）",
+                "当前进度：进行到哪一章（存章节的 chapter_id；未开始留空）",
+                "状态：筹备中 / 进行中 / 已完结 / 已取消（取字典 CAMPAIGN_STATUS）",
+                "开团日期",
+                "结团日期（未结团留空）",
+                "计划人数上限",
+                "战役简介",
+                "创建时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        assertThat(jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_CAMPAIGN'",
+                String.class)).isEqualTo("战役（必须挂在店家名下，一个店家可持有多个）");
+    }
+
+    /** 一个店家可以持有多个战役——别把约束加过头。 */
+    @Test
+    void oneShopCanHoldMultipleCampaigns() {
+        insertCampaign("it-cp-c", "it-cp-shop-9", "it-cp-sc-p");
+        insertCampaign("it-cp-d", "it-cp-shop-9", "it-cp-sc-q");
+
+        Integer n = jdbc.queryForObject(
+                "select count(*) from public.t_campaign where shop_id = ?",
+                Integer.class, "it-cp-shop-9");
+        assertThat(n).isEqualTo(2);
+
+        jdbc.update("delete from public.t_campaign where shop_id = ?", "it-cp-shop-9");
+    }
+
+    /** 同一个剧本可以被很多家店反复开团——战役表上不该有 scenario_id 的唯一约束。 */
+    @Test
+    void sameScenarioCanBeRunByManyCampaigns() {
+        insertCampaign("it-cp-a", "it-cp-shop-1", "it-cp-sc-x");
+        insertCampaign("it-cp-b", "it-cp-shop-2", "it-cp-sc-x");
+
+        Integer n = jdbc.queryForObject(
+                "select count(*) from public.t_campaign where scenario_id = ?",
+                Integer.class, "it-cp-sc-x");
+        assertThat(n).isEqualTo(2);
+
+        jdbc.update("delete from public.t_campaign where scenario_id = ?", "it-cp-sc-x");
+    }
+
+    /**
+     * 「进度」这个字段必须真的能用：战役的 current_chapter_id 指向章节后，
+     * 要能 join 出章节名来显示「当前跑到第几章」。没进度时该字段为空。
+     */
+    @Test
+    void campaignProgressPointsToAChapter() {
+        jdbc.update("insert into public.t_scenario (scenario_id, scenario_name, status) "
+                + "values ('it-cp-sc', '进度测试剧本', 'PUBLISHED')");
+        insertChapter("it-cp-ch1", "it-cp-sc", 1, "第一章");
+        insertChapter("it-cp-ch2", "it-cp-sc", 2, "第二章");
+
+        insertCampaign("it-cp-1", "it-cp-shop", "it-cp-sc");
+
+        assertThat(jdbc.queryForObject(
+                "select current_chapter_id from public.t_campaign where campaign_id = 'it-cp-1'",
+                String.class)).isNull();
+
+        jdbc.update("update public.t_campaign set current_chapter_id = ? where campaign_id = 'it-cp-1'",
+                "it-cp-ch2");
+
+        assertThat(jdbc.queryForObject(
+                "select c.chapter_name from public.t_campaign cp "
+                        + "join public.t_chapter c on c.chapter_id = cp.current_chapter_id "
+                        + "where cp.campaign_id = 'it-cp-1'",
+                String.class)).isEqualTo("第二章");
+
+        jdbc.update("delete from public.t_campaign where campaign_id = 'it-cp-1'");
+        jdbc.update("delete from public.t_chapter where scenario_id = 'it-cp-sc'");
+        jdbc.update("delete from public.t_scenario where scenario_id = 'it-cp-sc'");
+    }
+
+    private void insertCampaign(String id, String shopId, String scenarioId) {
+        jdbc.update("insert into public.t_campaign "
+                        + "(campaign_id, campaign_name, shop_id, scenario_id, status) "
+                        + "values (?, '测试战役', ?, ?, 'PREPARING')",
+                id, shopId, scenarioId);
+    }
+
+    // ---------------- 索引冗余守卫 ----------------
+
+    /**
+     * T_DICT_ITEM 上不该有「同一组列」的两条索引。
+     *
+     * 背景：唯一约束原先写在 manual/constraints.sql，而设计源里还留着一条同列的普通索引
+     * `(dict_type, item_code)`。两条索引列完全相同——唯一索引已经能替代普通索引做检索，
+     * 多出来的那条只是白白拖慢写入。是个一直没被发现的既有冗余，随迁移一并清掉。
+     * 这条守卫防止它再长回来。
+     */
+    @Test
+    void dictTableHasNoRedundantIndexOnSameColumns() {
+        List<String> indexes = jdbc.queryForList(
+                "select index_name from information_schema.indexes where table_name = 'T_DICT_ITEM'",
+                String.class);
+
+        // 主键自带的索引 + (dict_type, item_code) 唯一索引，就这两条
+        assertThat(indexes).hasSize(2);
+        assertThat(indexes).anyMatch(n -> n.toUpperCase().contains("UQ_T_DICT_ITEM_TYPE_CODE"));
+    }
+
+    // ---------------- T_CAMPAIGN_MEMBER 战役成员 ----------------
+
+    @Test
+    void campaignMemberTableIsCreatedByStartupScript() {
+        assertThat(tableExists("T_CAMPAIGN_MEMBER")).isTrue();
+    }
+
+    @Test
+    void campaignMemberChineseCommentsLandedVerbatim() {
+        assertThat(columnRemarks("T_CAMPAIGN_MEMBER")).containsExactly(
+                "成员记录ID",
+                "所属战役（存战役的 campaign_id）",
+                "玩家（存用户表的 user_id）",
+                "状态：在团 / 已退团（取字典 CAMPAIGN_MEMBER_STATUS）",
+                "加入时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        assertThat(jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_CAMPAIGN_MEMBER'",
+                String.class)).isEqualTo("战役成员（只记玩家；主持人即店家，见 T_CAMPAIGN.shop_id）");
+    }
+
+    @Test
+    void samePlayerCannotJoinOneCampaignTwice() {
+        insertCampaignMember("it-cm-1", "it-cm-campaign", "it-cm-player");
+
+        assertThatThrownBy(() -> insertCampaignMember("it-cm-2", "it-cm-campaign", "it-cm-player"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        // 换个玩家能进来——证明不是整张表被锁死
+        insertCampaignMember("it-cm-3", "it-cm-campaign", "it-cm-player2");
+
+        jdbc.update("delete from public.t_campaign_member where campaign_id = ?", "it-cm-campaign");
+    }
+
+    /** 反过来的守卫：同一个玩家可以参加多个战役。 */
+    @Test
+    void samePlayerCanJoinDifferentCampaigns() {
+        insertCampaignMember("it-cm-4", "it-cm-ca", "it-cm-player9");
+        insertCampaignMember("it-cm-5", "it-cm-cb", "it-cm-player9");
+
+        Integer n = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_member "
+                        + "where user_id = ? and campaign_id in ('it-cm-ca', 'it-cm-cb')",
+                Integer.class, "it-cm-player9");
+        assertThat(n).isEqualTo(2);
+
+        jdbc.update("delete from public.t_campaign_member where user_id = ?", "it-cm-player9");
+    }
+
+    /**
+     * 名单真的能查：一个战役里的玩家，能 join 出昵称来显示。
+     * 这是这张表存在的唯一理由，所以要有一条端到端的断言。
+     */
+    @Test
+    void campaignRosterJoinsBackToUserNickname() {
+        jdbc.update("insert into public.t_user "
+                + "(user_id, user_type, login_name, password_hash, nickname, status) "
+                + "values ('it-cm-u1', 'PLAYER', 'it_cm_login', 'x', '张三', 'ACTIVE')");
+        insertCampaignMember("it-cm-6", "it-cm-roster", "it-cm-u1");
+
+        List<String> nicknames = jdbc.queryForList(
+                "select u.nickname from public.t_campaign_member m "
+                        + "join public.t_user u on u.user_id = m.user_id "
+                        + "where m.campaign_id = ? and m.status = 'ACTIVE'",
+                String.class, "it-cm-roster");
+        assertThat(nicknames).containsExactly("张三");
+
+        jdbc.update("delete from public.t_campaign_member where campaign_id = ?", "it-cm-roster");
+        jdbc.update("delete from public.t_user where user_id = ?", "it-cm-u1");
+    }
+
+    private void insertCampaignMember(String id, String campaignId, String userId) {
+        jdbc.update("insert into public.t_campaign_member "
+                        + "(member_id, campaign_id, user_id, status) values (?, ?, ?, 'ACTIVE')",
+                id, campaignId, userId);
+    }
+}

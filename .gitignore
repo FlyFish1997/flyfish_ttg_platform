@@ -1,0 +1,24 @@
+# ---- 构建产物 ----
+backend/target/
+frontend/dist/
+frontend/node_modules/
+
+# ---- 沙箱/本地环境（不属于项目内容）----
+.m2repo/
+.sandbox/
+.pnpm-cache/
+node_modules/
+.probe/
+.ctdutil-probe/
+.env-probe/
+tools/schema/.tmp/
+
+# ---- 运行时数据（H2 文件库）----
+backend/data/
+*.mv.db
+*.trace.db
+
+# ---- IDE ----
+.idea/
+.vscode/
+*.iml

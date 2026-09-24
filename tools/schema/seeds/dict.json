@@ -1,0 +1,87 @@
+{
+  "_说明": "字典初始码值。生成器会把它们渲染成「不存在才插入」的语句追加到 schema.sql 末尾。语义是初始化，不是同步：库里已有这条就一个字都不动。",
+  "_为什么不做覆盖": "等字典管理界面做出来，管理员改过的叫法不该在下次重启时被种子数据冲回去。代价是：改了这里的值，已有库不会自动更新——要让改动生效，需先手工删掉那一行，或删库重建。",
+  "dictTypes": [
+    {
+      "_typeName": "用户类型",
+      "_typeName注意": "字典表本身没有存「类型中文名」的列（当初定的是单表方案），这一行只是给维护者看的说明，不进数据库。",
+      "dictType": "USER_TYPE",
+      "items": [
+        { "itemCode": "PLAYER", "itemLabel": "玩家", "itemShort": "玩家", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "SHOP", "itemLabel": "店家", "itemShort": "店家", "sortNo": 2, "colorValue": "#E6A23C" },
+        { "itemCode": "ADMIN", "itemLabel": "管理员", "itemShort": "管理", "sortNo": 99, "colorValue": "#F56C6C" }
+      ]
+    },
+    {
+      "_typeName": "用户状态",
+      "dictType": "USER_STATUS",
+      "items": [
+        { "itemCode": "ACTIVE", "itemLabel": "正常", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "DISABLED", "itemLabel": "禁用", "sortNo": 2, "colorValue": "#E6A23C" },
+        { "itemCode": "CLOSED", "itemLabel": "注销", "sortNo": 3, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "性别",
+      "dictType": "GENDER",
+      "items": [
+        { "itemCode": "M", "itemLabel": "男", "sortNo": 1 },
+        { "itemCode": "F", "itemLabel": "女", "sortNo": 2 },
+        { "itemCode": "U", "itemLabel": "未指定", "sortNo": 3 }
+      ]
+    },
+    {
+      "_typeName": "剧本状态",
+      "dictType": "SCENARIO_STATUS",
+      "items": [
+        { "itemCode": "DRAFT", "itemLabel": "草稿", "sortNo": 1, "colorValue": "#909399" },
+        { "itemCode": "PUBLISHED", "itemLabel": "已发布", "sortNo": 2, "colorValue": "#67C23A" },
+        { "itemCode": "ARCHIVED", "itemLabel": "已归档", "sortNo": 3, "colorValue": "#E6A23C" }
+      ]
+    },
+    {
+      "_typeName": "章节状态",
+      "_typeName注意": "与剧本状态分开：章节可能先于剧本完稿，两者状态机不一定同步。",
+      "dictType": "CHAPTER_STATUS",
+      "items": [
+        { "itemCode": "DRAFT", "itemLabel": "草稿", "sortNo": 1, "colorValue": "#909399" },
+        { "itemCode": "PUBLISHED", "itemLabel": "已发布", "sortNo": 2, "colorValue": "#67C23A" }
+      ]
+    },
+    {
+      "_typeName": "书架状态",
+      "dictType": "BOOKSHELF_STATUS",
+      "items": [
+        { "itemCode": "ENABLED", "itemLabel": "启用", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "DISABLED", "itemLabel": "停用", "sortNo": 2, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "书架剧本状态",
+      "dictType": "SHELF_SCENARIO_STATUS",
+      "items": [
+        { "itemCode": "SHELVED", "itemLabel": "上架", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "UNSHELVED", "itemLabel": "下架", "sortNo": 2, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "战役状态",
+      "dictType": "CAMPAIGN_STATUS",
+      "items": [
+        { "itemCode": "PREPARING", "itemLabel": "筹备中", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "ONGOING", "itemLabel": "进行中", "sortNo": 2, "colorValue": "#67C23A" },
+        { "itemCode": "COMPLETED", "itemLabel": "已完结", "sortNo": 3, "colorValue": "#909399" },
+        { "itemCode": "CANCELLED", "itemLabel": "已取消", "sortNo": 4, "colorValue": "#F56C6C" }
+      ]
+    },
+    {
+      "_typeName": "战役成员状态",
+      "_typeName注意": "只有两个码值：加入审核由业务层控制，不在表结构里表达（明确口径）。",
+      "dictType": "CAMPAIGN_MEMBER_STATUS",
+      "items": [
+        { "itemCode": "ACTIVE", "itemLabel": "在团", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "LEFT", "itemLabel": "已退团", "sortNo": 2, "colorValue": "#909399" }
+      ]
+    }
+  ]
+}

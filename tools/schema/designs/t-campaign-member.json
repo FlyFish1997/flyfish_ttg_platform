@@ -1,0 +1,22 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_MEMBER",
+  "tableDesc": "战役成员（只记玩家；主持人即店家，见 T_CAMPAIGN.shop_id）",
+  "fields": [
+    { "name": "member_id", "desc": "成员记录ID", "type": "字符型", "length": 32 },
+    { "name": "campaign_id", "desc": "所属战役（存战役的 campaign_id）", "type": "字符型", "length": 32 },
+    { "name": "user_id", "desc": "玩家（存用户表的 user_id）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：在团 / 已退团（取字典 CAMPAIGN_MEMBER_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "加入时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["member_id"] },
+  "indexes": [
+    { "fields": ["user_id"] },
+    { "name": "uq_t_campaign_member", "fields": ["campaign_id", "user_id"], "unique": true }
+  ]
+}
