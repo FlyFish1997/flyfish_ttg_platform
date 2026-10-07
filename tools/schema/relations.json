@@ -27,6 +27,13 @@
     },
     {
       "parent": "T_USER",
+      "child": "T_CHARACTER",
+      "cardinality": "1:N",
+      "via": "T_CHARACTER.user_id",
+      "label": "拥有角色卡"
+    },
+    {
+      "parent": "T_USER",
       "child": "T_BOOKSHELF",
       "cardinality": "1:N",
       "via": "T_BOOKSHELF.shop_id",
@@ -122,6 +129,62 @@
       "cardinality": "1:N",
       "via": "T_SCENARIO_SHARE.to_user_id",
       "label": "接收者"
+    },
+    {
+      "parent": "T_RACE",
+      "child": "T_CHARACTER",
+      "cardinality": "1:N",
+      "via": "T_CHARACTER.race_id",
+      "label": "被角色选用"
+    },
+    {
+      "parent": "T_PROFESSION",
+      "child": "T_CHARACTER",
+      "cardinality": "1:N",
+      "via": "T_CHARACTER.profession_id",
+      "label": "被角色选用"
+    },
+    {
+      "parent": "T_CHARACTER",
+      "child": "T_CHARACTER_ITEM",
+      "cardinality": "1:N",
+      "via": "T_CHARACTER_ITEM.character_id",
+      "label": "持有物品"
+    },
+    {
+      "parent": "T_ITEM",
+      "child": "T_CHARACTER_ITEM",
+      "cardinality": "1:N",
+      "via": "T_CHARACTER_ITEM.item_id",
+      "label": "被角色持有"
+    },
+    {
+      "parent": "T_CHARACTER",
+      "child": "T_CHARACTER_TALENT",
+      "cardinality": "1:N",
+      "via": "T_CHARACTER_TALENT.character_id",
+      "label": "拥有天赋"
+    },
+    {
+      "parent": "T_TALENT",
+      "child": "T_CHARACTER_TALENT",
+      "cardinality": "1:N",
+      "via": "T_CHARACTER_TALENT.talent_id",
+      "label": "被角色拥有"
+    },
+    {
+      "parent": "T_CHARACTER",
+      "child": "T_CHARACTER_SKILL",
+      "cardinality": "1:N",
+      "via": "T_CHARACTER_SKILL.character_id",
+      "label": "拥有技能"
+    },
+    {
+      "parent": "T_SKILL",
+      "child": "T_CHARACTER_SKILL",
+      "cardinality": "1:N",
+      "via": "T_CHARACTER_SKILL.skill_id",
+      "label": "被角色拥有"
     }
   ]
 }

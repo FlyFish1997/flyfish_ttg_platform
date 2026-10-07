@@ -1,0 +1,22 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CHARACTER_SKILL",
+  "tableDesc": "角色拥有的技能（技能不唯一、且可拆装）",
+  "fields": [
+    { "name": "character_skill_id", "desc": "记录ID", "type": "字符型", "length": 32 },
+    { "name": "character_id", "desc": "角色（存角色卡的 character_id）", "type": "字符型", "length": 32 },
+    { "name": "skill_id", "desc": "技能（存技能表的 skill_id）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：已装配 / 已拆下（取字典 SKILL_HOLD_STATUS）——技能可拆装", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["character_skill_id"] },
+  "indexes": [
+    { "name": "uq_t_character_skill", "fields": ["character_id", "skill_id"], "unique": true },
+    { "fields": ["skill_id"] }
+  ]
+}

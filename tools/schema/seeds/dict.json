@@ -110,6 +110,97 @@
         { "itemCode": "ACTIVE", "itemLabel": "有效", "sortNo": 1, "colorValue": "#67C23A" },
         { "itemCode": "REVOKED", "itemLabel": "已撤回", "sortNo": 2, "colorValue": "#909399" }
       ]
+    },
+    {
+      "_typeName": "角色卡状态",
+      "_typeName注意": "只有「草稿 / 启用 / 停用」三个与规则无关的码值。「阵亡」「退役」这类是否存在的状态取决于自研规则，等规则文档定稿后在这里加码值即可——表结构不用动。",
+      "dictType": "CHARACTER_STATUS",
+      "items": [
+        { "itemCode": "DRAFT", "itemLabel": "草稿", "sortNo": 1, "colorValue": "#909399" },
+        { "itemCode": "ACTIVE", "itemLabel": "启用", "sortNo": 2, "colorValue": "#67C23A" },
+        { "itemCode": "DISABLED", "itemLabel": "停用", "sortNo": 3, "colorValue": "#E6A23C" }
+      ]
+    },
+    {
+      "_typeName": "角色类别",
+      "_typeName注意": "玩家角色与 NPC 共用一张角色卡表，靠这个码值区分；user_id 对两者都表示「这张卡归谁」。",
+      "dictType": "CHARACTER_KIND",
+      "items": [
+        { "itemCode": "PLAYER", "itemLabel": "玩家角色", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "NPC", "itemLabel": "NPC", "sortNo": 2, "colorValue": "#E6A23C" }
+      ]
+    },
+    {
+      "_typeName": "物品类型",
+      "_typeName注意": "背包也在其中——按明确口径，背包是一种可以装物品的特殊物品；武器与防具同样是物品。",
+      "dictType": "ITEM_TYPE",
+      "items": [
+        { "itemCode": "WEAPON", "itemLabel": "武器", "sortNo": 1, "colorValue": "#F56C6C" },
+        { "itemCode": "ARMOR", "itemLabel": "防具", "sortNo": 2, "colorValue": "#409EFF" },
+        { "itemCode": "BACKPACK", "itemLabel": "背包", "sortNo": 3, "colorValue": "#E6A23C" },
+        { "itemCode": "CONSUMABLE", "itemLabel": "消耗品", "sortNo": 4, "colorValue": "#67C23A" },
+        { "itemCode": "MATERIAL", "itemLabel": "材料", "sortNo": 5, "colorValue": "#909399" },
+        { "itemCode": "OTHER", "itemLabel": "其他", "sortNo": 99, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "防具部位",
+      "_typeName注意": "只给防具用；判断「这顶头盔能不能戴在头部槽」要靠它——数据库不做拦截，属于应用层校验。",
+      "dictType": "ARMOR_PART",
+      "items": [
+        { "itemCode": "HEAD", "itemLabel": "头部", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "BODY", "itemLabel": "上身", "sortNo": 2, "colorValue": "#67C23A" },
+        { "itemCode": "LEG", "itemLabel": "下身", "sortNo": 3, "colorValue": "#E6A23C" }
+      ]
+    },
+    {
+      "_typeName": "装备位置",
+      "_typeName注意": "角色卡上的六个位置不是六列，而是本字典的码值。放在背包里「散装」的物品，其 equip_slot 留空——这也是「同一个装备槽最多一件」那条唯一约束不拦散装物品的原因（NULL 不参与唯一比较）。",
+      "dictType": "EQUIP_SLOT",
+      "items": [
+        { "itemCode": "BACKPACK", "itemLabel": "背包", "sortNo": 1, "colorValue": "#E6A23C" },
+        { "itemCode": "LEFT_HAND", "itemLabel": "左手武器", "sortNo": 2, "colorValue": "#F56C6C" },
+        { "itemCode": "RIGHT_HAND", "itemLabel": "右手武器", "sortNo": 3, "colorValue": "#F56C6C" },
+        { "itemCode": "HEAD", "itemLabel": "头部防具", "sortNo": 4, "colorValue": "#409EFF" },
+        { "itemCode": "BODY", "itemLabel": "上身防具", "sortNo": 5, "colorValue": "#409EFF" },
+        { "itemCode": "LEG", "itemLabel": "下身防具", "sortNo": 6, "colorValue": "#409EFF" }
+      ]
+    },
+    {
+      "_typeName": "定义启用状态",
+      "_typeName注意": "种族 / 职业 / 物品 / 天赋 / 技能这五张「定义表」共用同一组码值——它们的状态是同一件事（这条定义还能不能用），没必要各造一套同义词。若将来某张表长出真正的生命周期（如草稿 / 上架 / 下架），再为它单独建一个字典。",
+      "dictType": "ENABLE_STATUS",
+      "items": [
+        { "itemCode": "ENABLED", "itemLabel": "启用", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "DISABLED", "itemLabel": "停用", "sortNo": 2, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "角色持有物品状态",
+      "_typeName注意": "「装备 / 卸下」由 equip_slot 表达，「还拥有 / 已移除」由这个状态表达——两个维度分开，避免同一件事两个来源。",
+      "dictType": "HOLD_STATUS",
+      "items": [
+        { "itemCode": "HELD", "itemLabel": "持有中", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "REMOVED", "itemLabel": "已移除", "sortNo": 2, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "角色天赋状态",
+      "_typeName注意": "刻意没有「已拆下」：天赋不可拆装。要拆装天赋，先回来改这里的码值并重新讨论表结构。",
+      "dictType": "TALENT_HOLD_STATUS",
+      "items": [
+        { "itemCode": "EFFECTIVE", "itemLabel": "生效", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "INVALID", "itemLabel": "失效", "sortNo": 2, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "角色技能状态",
+      "_typeName注意": "「已拆下」就是技能可拆装的落点：拆下不删行，改状态。",
+      "dictType": "SKILL_HOLD_STATUS",
+      "items": [
+        { "itemCode": "EQUIPPED", "itemLabel": "已装配", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "UNEQUIPPED", "itemLabel": "已拆下", "sortNo": 2, "colorValue": "#909399" }
+      ]
     }
   ]
 }

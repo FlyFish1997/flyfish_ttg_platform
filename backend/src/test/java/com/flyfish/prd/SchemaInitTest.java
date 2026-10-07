@@ -319,14 +319,52 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'SHARE_STATUS' order by sort_no",
                 String.class)).containsExactly("有效", "已撤回");
 
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'CHARACTER_STATUS' order by sort_no",
+                String.class)).containsExactly("草稿", "启用", "停用");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'CHARACTER_KIND' order by sort_no",
+                String.class)).containsExactly("玩家角色", "NPC");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'ITEM_TYPE' order by sort_no",
+                String.class)).containsExactly("武器", "防具", "背包", "消耗品", "材料", "其他");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'ARMOR_PART' order by sort_no",
+                String.class)).containsExactly("头部", "上身", "下身");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'EQUIP_SLOT' order by sort_no",
+                String.class)).containsExactly("背包", "左手武器", "右手武器", "头部防具", "上身防具", "下身防具");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'ENABLE_STATUS' order by sort_no",
+                String.class)).containsExactly("启用", "停用");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'HOLD_STATUS' order by sort_no",
+                String.class)).containsExactly("持有中", "已移除");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'TALENT_HOLD_STATUS' order by sort_no",
+                String.class)).containsExactly("生效", "失效");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'SKILL_HOLD_STATUS' order by sort_no",
+                String.class)).containsExactly("已装配", "已拆下");
+
         Integer n = jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
                         + "('USER_TYPE', 'USER_STATUS', 'GENDER', 'SCENARIO_STATUS', 'CHAPTER_STATUS',"
                         + " 'BOOKSHELF_STATUS', 'SHELF_SCENARIO_STATUS', 'CAMPAIGN_STATUS',"
                         + " 'CAMPAIGN_MEMBER_STATUS', 'SESSION_STATUS', 'ATTENDANCE_STATUS',"
-                        + " 'SHARE_STATUS')",
+                        + " 'SHARE_STATUS', 'CHARACTER_STATUS', 'CHARACTER_KIND', 'ITEM_TYPE',"
+                        + " 'ARMOR_PART', 'EQUIP_SLOT', 'ENABLE_STATUS', 'HOLD_STATUS',"
+                        + " 'TALENT_HOLD_STATUS', 'SKILL_HOLD_STATUS')",
                 Integer.class);
-        assertThat(n).isEqualTo(33);
+        assertThat(n).isEqualTo(61);
     }
 
     /**
@@ -951,5 +989,384 @@ class SchemaInitTest {
         jdbc.update("insert into public.t_campaign_member "
                         + "(member_id, campaign_id, user_id, status) values (?, ?, ?, 'ACTIVE')",
                 id, campaignId, userId);
+    }
+
+    // ---------------- T_CHARACTER 角色卡 ----------------
+
+    private Map<String, Object> characterColumn(String name) {
+        return jdbc.queryForMap(
+                "select data_type, character_maximum_length, numeric_precision, numeric_scale, remarks "
+                        + "from information_schema.columns where table_name = 'T_CHARACTER' and column_name = ?",
+                name);
+    }
+
+    @Test
+    void characterTableIsCreatedByStartupScript() {
+        assertThat(tableExists("T_CHARACTER")).isTrue();
+    }
+
+    @Test
+    void characterColumnTypesMatchDesign() {
+        assertThat(number(characterColumn("CHARACTER_ID"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
+        assertThat(number(characterColumn("USER_ID"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
+        assertThat(number(characterColumn("CHARACTER_KIND"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(64);
+        assertThat(number(characterColumn("CHARACTER_NAME"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
+        assertThat(number(characterColumn("RACE_ID"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
+        assertThat(number(characterColumn("GENDER"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(64);
+        assertThat(number(characterColumn("PROFESSION_ID"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
+        assertThat(number(characterColumn("BACKGROUND"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(2000);
+        assertThat(number(characterColumn("PORTRAIT_URL"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(500);
+        assertThat(number(characterColumn("STATUS"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(64);
+        assertThat(number(characterColumn("RESERVE_1"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
+        assertThat(number(characterColumn("RESERVE_2"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
+        assertThat(number(characterColumn("RESERVE_3"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
+
+        // 等级、经验、五种资源点、五项属性在设计源里全是「整型」
+        for (String numeric : List.of(
+                "LEVEL", "EXP", "PROFESSION_LEVEL", "PROFESSION_EXP",
+                "HEALTH_POINT", "SPIRIT_POINT", "MIND_POINT", "PROFESSION_POINT", "STAMINA_POINT",
+                "STRENGTH", "CONSTITUTION", "SPIRIT", "AGILITY", "CHARM")) {
+            assertThat(characterColumn(numeric).get("DATA_TYPE"))
+                    .as("%s 应为整型", numeric).isEqualTo("INTEGER");
+        }
+
+        assertThat(characterColumn("CREATED_AT").get("DATA_TYPE")).isEqualTo("TIMESTAMP");
+        assertThat(characterColumn("UPDATED_AT").get("DATA_TYPE")).isEqualTo("TIMESTAMP");
+    }
+
+    @Test
+    void characterChineseCommentsLandedVerbatim() {
+        assertThat(columnRemarks("T_CHARACTER")).containsExactly(
+                "角色卡ID",
+                "卡主（存用户表的 user_id；玩家角色的卡主是玩家，NPC 的卡主是创建它的店家）",
+                "角色类别：玩家角色 / NPC（取字典 CHARACTER_KIND）",
+                "角色名（姓名）",
+                "种族（存种族表的 race_id）",
+                "性别（取字典 GENDER）",
+                "等级",
+                "现有经验值",
+                "职业（存职业表的 profession_id）",
+                "职业等级",
+                "职业现有经验值",
+                "生命值",
+                "精神值（与「精神属性 spirit」是两回事）",
+                "心灵点",
+                "职业点",
+                "体力点",
+                "力量属性",
+                "体质属性",
+                "精神属性（与「精神值 spirit_point」是两回事）",
+                "敏捷属性",
+                "魅力属性",
+                "角色介绍",
+                "立绘图片地址",
+                "状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）",
+                "创建时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        assertThat(jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_CHARACTER'",
+                String.class)).isEqualTo("角色卡（玩家角色与 NPC 共用一张表；卡片是卡主的全局资产，可跨战役复用）");
+    }
+
+    /**
+     * 口径守卫：角色卡是**卡主名下的全局资产**，可跨战役复用（讨论中明确选择）。
+     * 所以这张表里不该出现 campaign_id / member_id —— 一旦把卡挂回某个战役，
+     * 「同一张卡在两个战役里各有一份数值」这个矛盾就会回来，而它正是当初否掉
+     * 「把卡挂到战役成员上」的理由。
+     *
+     * 这条防的是「为了查着方便，把战役列挂回卡上」这种回退。
+     * 代价要说清楚：**「本战役用的是哪张卡」目前无处存放**——那需要一张
+     * 「战役成员 × 角色卡」的关联表，尚未落地（见 docs/表设计总览.md 的待办）。
+     */
+    @Test
+    void characterCardIsGlobalNotBoundToCampaign() {
+        List<String> boundColumns = jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_CHARACTER' "
+                        + "and column_name in ('CAMPAIGN_ID', 'MEMBER_ID')",
+                String.class);
+        assertThat(boundColumns).as("角色卡上不该有战役 / 成员的挂载列").isEmpty();
+    }
+
+    /**
+     * 口径守卫（两条都是讨论中明确定下的，实测把任意一列加回设计源都会立刻变红）：
+     *
+     * 1. 六个装备位置（背包 / 左手 / 右手 / 头部 / 上身 / 下身）走 `T_CHARACTER_ITEM` 的字典槽位，
+     *    卡上**不该**出现 `xxx_item_id` 这类列。理由不是「规范化更好看」，而是：
+     *    背包内容物本来就必须用关联表表达，若再把装备做成卡上的列，
+     *    「角色持有什么物品」这同一个事实就有了两个来源。
+     *
+     * 2. 「升级所需经验值」与「职业升级所需经验值」**不存**，由规则推导
+     *    （明确选择），所以卡上不该有对应的列。
+     */
+    @Test
+    void characterCardCarriesNoEquipmentColumnsAndNoExpCurve() {
+        List<String> forbidden = jdbc.queryForList(
+                "select column_name from information_schema.columns where table_name = 'T_CHARACTER' "
+                        + "and column_name in ('BACKPACK_ITEM_ID', 'LEFT_HAND_ITEM_ID', 'RIGHT_HAND_ITEM_ID',"
+                        + " 'HEAD_ITEM_ID', 'BODY_ITEM_ID', 'LEG_ITEM_ID',"
+                        + " 'EXP_TO_NEXT', 'PROFESSION_EXP_TO_NEXT')",
+                String.class);
+        assertThat(forbidden).as("角色卡上不该有装备列，也不该有升级经验曲线列").isEmpty();
+    }
+
+    /**
+     * 反过来的守卫：一个卡主可以有多张角色卡（明确口径），
+     * 所以 `user_id` 上**不该有**唯一约束——加了就变成「一人一卡」。
+     */
+    @Test
+    void oneUserCanOwnMultipleCharacters() {
+        insertCharacter("it-ch-1", "it-ch-user-1", "阿尔法");
+        insertCharacter("it-ch-2", "it-ch-user-1", "贝塔");
+
+        Integer n = jdbc.queryForObject(
+                "select count(*) from public.t_character where user_id = ?",
+                Integer.class, "it-ch-user-1");
+        assertThat(n).isEqualTo(2);
+
+        jdbc.update("delete from public.t_character where user_id = ?", "it-ch-user-1");
+    }
+
+    /**
+     * 卡真的能查：卡主的角色卡列表 join 回用户表能读出昵称与状态。
+     */
+    @Test
+    void characterCardJoinsBackToPlayerNickname() {
+        jdbc.update("insert into public.t_user "
+                + "(user_id, user_type, login_name, password_hash, nickname, status) "
+                + "values ('it-ch-u1', 'PLAYER', 'it_ch_login', 'x', '李四', 'ACTIVE')");
+        insertCharacter("it-ch-3", "it-ch-u1", "伽马");
+
+        List<String> names = jdbc.queryForList(
+                "select c.character_name from public.t_character c "
+                        + "join public.t_user u on u.user_id = c.user_id "
+                        + "where u.nickname = ? and c.status = 'ACTIVE'",
+                String.class, "李四");
+        assertThat(names).containsExactly("伽马");
+
+        jdbc.update("delete from public.t_character where user_id = ?", "it-ch-u1");
+        jdbc.update("delete from public.t_user where user_id = ?", "it-ch-u1");
+    }
+
+    /** NPC 与玩家角色共用一张表：靠 character_kind 区分（明确口径）。 */
+    @Test
+    void npcAndPlayerCharactersShareOneTable() {
+        insertCharacterOfKind("it-ch-p", "it-ch-owner", "PLAYER", "玩家角色甲");
+        insertCharacterOfKind("it-ch-n", "it-ch-owner", "NPC", "同一个卡主名下的 NPC 乙");
+
+        assertThat(jdbc.queryForList(
+                "select character_kind from public.t_character where user_id = ? order by character_kind",
+                String.class, "it-ch-owner")).containsExactly("NPC", "PLAYER");
+
+        jdbc.update("delete from public.t_character where user_id = ?", "it-ch-owner");
+    }
+
+    private void insertCharacter(String id, String userId, String name) {
+        jdbc.update("insert into public.t_character "
+                        + "(character_id, user_id, character_name, status) values (?, ?, ?, 'ACTIVE')",
+                id, userId, name);
+    }
+
+    private void insertCharacterOfKind(String id, String userId, String kind, String name) {
+        jdbc.update("insert into public.t_character "
+                        + "(character_id, user_id, character_kind, character_name, status) "
+                        + "values (?, ?, ?, ?, 'ACTIVE')",
+                id, userId, kind, name);
+    }
+
+    // ---------------- 种族 / 职业 / 物品 / 天赋 / 技能 与三张关联表 ----------------
+
+    /**
+     * 八张新表的「表注释 + 字段注释逐字」一次性核对。
+     *
+     * 为什么写成一表一行的数据、而不是八段抄下来的断言：改设计源时漏改其中一张是最容易发生的事，
+     * 而失败信息里带表名（`as(...)`）就够定位。列类型/长度由各表自己的断言覆盖。
+     */
+    @Test
+    void newTablesChineseCommentsLandedVerbatim() {
+        record ExpectedTable(String table, String tableRemark, List<String> columnRemarks) {}
+
+        List<ExpectedTable> expected = List.of(
+                new ExpectedTable("T_RACE", "种族（角色卡可选的种族定义）", List.of(
+                        "种族ID", "种族名", "种族说明",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_PROFESSION", "职业（角色卡可选，带独立的职业等级与职业经验）", List.of(
+                        "职业ID", "职业名", "职业说明",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_ITEM", "物品（武器 / 防具 / 背包 / 消耗品 / 材料都是物品）", List.of(
+                        "物品ID", "物品名",
+                        "物品类型：武器 / 防具 / 背包 / 消耗品 / 材料 / 其他（取字典 ITEM_TYPE）",
+                        "防具部位：头部 / 上身 / 下身（仅防具填写，其余留空；取字典 ARMOR_PART）",
+                        "物品描述", "效果说明（规则相关，先用文本描述）",
+                        "是否可以堆叠：0 不可 / 1 可",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_TALENT", "天赋（角色身上的天赋定义；天赋不可拆装）", List.of(
+                        "天赋ID", "天赋名", "天赋描述", "效果说明（规则相关，先用文本描述）",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_SKILL", "技能（角色身上的技能定义；技能可拆装）", List.of(
+                        "技能ID", "技能名", "技能描述", "效果说明（规则相关，先用文本描述）",
+                        "消耗说明（规则相关，先用文本描述）",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_CHARACTER_ITEM", "角色持有的物品（装备在哪个位置，或散放在背包里）", List.of(
+                        "记录ID", "角色（存角色卡的 character_id）", "物品（存物品表的 item_id）",
+                        "装备位置：背包 / 左手武器 / 右手武器 / 头部防具 / 上身防具 / 下身防具；"
+                                + "散放在背包里的物品留空（取字典 EQUIP_SLOT）",
+                        "数量（可堆叠物品用）",
+                        "状态：持有中 / 已移除（取字典 HOLD_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_CHARACTER_TALENT", "角色拥有的天赋（天赋不唯一、且不可拆装）", List.of(
+                        "记录ID", "角色（存角色卡的 character_id）", "天赋（存天赋表的 talent_id）",
+                        "状态：生效 / 失效（取字典 TALENT_HOLD_STATUS）——天赋不可拆装，故没有「已拆下」",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_CHARACTER_SKILL", "角色拥有的技能（技能不唯一、且可拆装）", List.of(
+                        "记录ID", "角色（存角色卡的 character_id）", "技能（存技能表的 skill_id）",
+                        "状态：已装配 / 已拆下（取字典 SKILL_HOLD_STATUS）——技能可拆装",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
+
+        for (ExpectedTable t : expected) {
+            assertThat(tableExists(t.table())).as("%s 应由启动脚本建出", t.table()).isTrue();
+            assertThat(columnRemarks(t.table())).as("%s 的字段注释", t.table())
+                    .containsExactlyElementsOf(t.columnRemarks());
+            assertThat(jdbc.queryForObject(
+                    "select remarks from information_schema.tables where table_name = ?",
+                    String.class, t.table())).as("%s 的表注释", t.table()).isEqualTo(t.tableRemark());
+        }
+    }
+
+    /** 每个装备位置最多一件物品——唯一约束真的拦得住。 */
+    @Test
+    void oneItemPerEquipSlot() {
+        insertCharacterItem("it-ci-1", "it-ci-ch", "it-ci-item-1", "LEFT_HAND", 1);
+
+        assertThatThrownBy(() -> insertCharacterItem("it-ci-2", "it-ci-ch", "it-ci-item-2", "LEFT_HAND", 1))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_character_item where character_id = ?", "it-ci-ch");
+    }
+
+    /**
+     * 散放在背包里的物品（`equip_slot` 为空）可以有很多件。
+     *
+     * 这条同时**验证了这个设计所依赖的 H2 语义**：唯一索引里多行 NULL 互不相等。
+     * 若哪天 H2 改了这条语义、或有人把约束换成别的写法，这里会立刻变红——
+     * 而不是等运行时才发现「背包只能放一件东西」。
+     */
+    @Test
+    void manyLooseItemsCanSitInBackpack() {
+        insertCharacterItem("it-ci-3", "it-ci-ch2", "it-ci-item-3", null, 1);
+        insertCharacterItem("it-ci-4", "it-ci-ch2", "it-ci-item-4", null, 3);
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_item "
+                        + "where character_id = ? and equip_slot is null",
+                Integer.class, "it-ci-ch2")).isEqualTo(2);
+
+        jdbc.update("delete from public.t_character_item where character_id = ?", "it-ci-ch2");
+    }
+
+    /** 反过来的守卫：占位只在这一个角色的这一个槽，别的角色占同一个槽不受影响。 */
+    @Test
+    void sameSlotOnDifferentCharactersIsIndependent() {
+        insertCharacterItem("it-ci-5", "it-ci-cha", "it-ci-item-5", "HEAD", 1);
+        insertCharacterItem("it-ci-6", "it-ci-chb", "it-ci-item-5", "HEAD", 1);
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_item where equip_slot = 'HEAD' "
+                        + "and character_id in (?, ?)",
+                Integer.class, "it-ci-cha", "it-ci-chb")).isEqualTo(2);
+
+        jdbc.update("delete from public.t_character_item where character_id in (?, ?)", "it-ci-cha", "it-ci-chb");
+    }
+
+    @Test
+    void sameTalentCannotBeTakenTwiceByOneCharacter() {
+        insertCharacterTalent("it-ct-1", "it-ct-ch", "it-ct-talent");
+
+        assertThatThrownBy(() -> insertCharacterTalent("it-ct-2", "it-ct-ch", "it-ct-talent"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_character_talent where character_id = ?", "it-ct-ch");
+    }
+
+    @Test
+    void sameSkillCannotBeTakenTwiceByOneCharacter() {
+        insertCharacterSkill("it-cs-1", "it-cs-ch", "it-cs-skill");
+
+        assertThatThrownBy(() -> insertCharacterSkill("it-cs-2", "it-cs-ch", "it-cs-skill"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_character_skill where character_id = ?", "it-cs-ch");
+    }
+
+    /** 反过来的守卫：同一个天赋 / 技能当然可以被不同角色分别拥有（「不唯一」的另一半含义）。 */
+    @Test
+    void differentCharactersCanShareOneTalentAndOneSkill() {
+        insertCharacterTalent("it-ct-3", "it-ct-cha", "it-ct-talent2");
+        insertCharacterTalent("it-ct-4", "it-ct-chb", "it-ct-talent2");
+        insertCharacterSkill("it-cs-3", "it-cs-cha", "it-cs-skill2");
+        insertCharacterSkill("it-cs-4", "it-cs-chb", "it-cs-skill2");
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_talent where talent_id = ?",
+                Integer.class, "it-ct-talent2")).isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_skill where skill_id = ?",
+                Integer.class, "it-cs-skill2")).isEqualTo(2);
+
+        jdbc.update("delete from public.t_character_talent where talent_id = ?", "it-ct-talent2");
+        jdbc.update("delete from public.t_character_skill where skill_id = ?", "it-cs-skill2");
+    }
+
+    /** 卡能一路查到它装了什么：角色 → 关联表 → 物品定义（这条链路是关联表存在的理由）。 */
+    @Test
+    void characterEquipmentJoinsBackToItemDefinition() {
+        jdbc.update("insert into public.t_item (item_id, item_name, item_type, status) "
+                + "values ('it-eq-item', '测试长剑', 'WEAPON', 'ENABLED')");
+        insertCharacterItem("it-eq-1", "it-eq-ch", "it-eq-item", "RIGHT_HAND", 1);
+
+        assertThat(jdbc.queryForList(
+                "select i.item_name from public.t_character_item ci "
+                        + "join public.t_item i on i.item_id = ci.item_id "
+                        + "where ci.character_id = ? and ci.equip_slot = 'RIGHT_HAND'",
+                String.class, "it-eq-ch")).containsExactly("测试长剑");
+
+        jdbc.update("delete from public.t_character_item where character_id = ?", "it-eq-ch");
+        jdbc.update("delete from public.t_item where item_id = ?", "it-eq-item");
+    }
+
+    private void insertCharacterItem(String id, String characterId, String itemId, String slot, int quantity) {
+        jdbc.update("insert into public.t_character_item "
+                        + "(character_item_id, character_id, item_id, equip_slot, quantity, status) "
+                        + "values (?, ?, ?, ?, ?, 'HELD')",
+                id, characterId, itemId, slot, quantity);
+    }
+
+    private void insertCharacterTalent(String id, String characterId, String talentId) {
+        jdbc.update("insert into public.t_character_talent "
+                        + "(character_talent_id, character_id, talent_id, status) values (?, ?, ?, 'EFFECTIVE')",
+                id, characterId, talentId);
+    }
+
+    private void insertCharacterSkill(String id, String characterId, String skillId) {
+        jdbc.update("insert into public.t_character_skill "
+                        + "(character_skill_id, character_id, skill_id, status) values (?, ?, ?, 'EQUIPPED')",
+                id, characterId, skillId);
     }
 }

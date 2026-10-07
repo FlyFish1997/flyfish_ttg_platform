@@ -1,0 +1,24 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CHARACTER_ITEM",
+  "tableDesc": "角色持有的物品（装备在哪个位置，或散放在背包里）",
+  "fields": [
+    { "name": "character_item_id", "desc": "记录ID", "type": "字符型", "length": 32 },
+    { "name": "character_id", "desc": "角色（存角色卡的 character_id）", "type": "字符型", "length": 32 },
+    { "name": "item_id", "desc": "物品（存物品表的 item_id）", "type": "字符型", "length": 32 },
+    { "name": "equip_slot", "desc": "装备位置：背包 / 左手武器 / 右手武器 / 头部防具 / 上身防具 / 下身防具；散放在背包里的物品留空（取字典 EQUIP_SLOT）", "type": "字符型", "length": 64 },
+    { "name": "quantity", "desc": "数量（可堆叠物品用）", "type": "整型" },
+    { "name": "status", "desc": "状态：持有中 / 已移除（取字典 HOLD_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["character_item_id"] },
+  "indexes": [
+    { "name": "uq_t_character_item_slot", "fields": ["character_id", "equip_slot"], "unique": true },
+    { "fields": ["item_id"] }
+  ]
+}

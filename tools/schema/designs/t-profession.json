@@ -1,0 +1,19 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_PROFESSION",
+  "tableDesc": "职业（角色卡可选，带独立的职业等级与职业经验）",
+  "fields": [
+    { "name": "profession_id", "desc": "职业ID", "type": "字符型", "length": 32 },
+    { "name": "profession_name", "desc": "职业名", "type": "字符型", "length": 200 },
+    { "name": "profession_desc", "desc": "职业说明", "type": "字符型", "length": 2000 },
+    { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["profession_id"] },
+  "indexes": []
+}

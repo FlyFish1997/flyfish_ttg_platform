@@ -167,6 +167,168 @@ alter table public.t_chapter add constraint if not exists pk_t_chapter primary k
 
 create unique index if not exists uq_t_chapter_scenario_no on public.t_chapter (scenario_id, chapter_no);
 
+-- ======== t-character-item.json ========
+create table if not exists public.t_character_item (
+    character_item_id varchar(32) not null,
+    character_id varchar(32),
+    item_id varchar(32),
+    equip_slot varchar(64),
+    quantity int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_character_item is '角色持有的物品（装备在哪个位置，或散放在背包里）';
+comment on column public.t_character_item.character_item_id is '记录ID';
+comment on column public.t_character_item.character_id is '角色（存角色卡的 character_id）';
+comment on column public.t_character_item.item_id is '物品（存物品表的 item_id）';
+comment on column public.t_character_item.equip_slot is '装备位置：背包 / 左手武器 / 右手武器 / 头部防具 / 上身防具 / 下身防具；散放在背包里的物品留空（取字典 EQUIP_SLOT）';
+comment on column public.t_character_item.quantity is '数量（可堆叠物品用）';
+comment on column public.t_character_item.status is '状态：持有中 / 已移除（取字典 HOLD_STATUS）';
+comment on column public.t_character_item.created_at is '创建时间';
+comment on column public.t_character_item.updated_at is '最后修改时间';
+comment on column public.t_character_item.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_character_item.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_character_item.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_character_item add constraint if not exists pk_t_character_item primary key (character_item_id);
+
+create unique index if not exists uq_t_character_item_slot on public.t_character_item (character_id, equip_slot);
+
+create index if not exists idx_t_character_item_02 on public.t_character_item (item_id);
+
+-- ======== t-character-skill.json ========
+create table if not exists public.t_character_skill (
+    character_skill_id varchar(32) not null,
+    character_id varchar(32),
+    skill_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_character_skill is '角色拥有的技能（技能不唯一、且可拆装）';
+comment on column public.t_character_skill.character_skill_id is '记录ID';
+comment on column public.t_character_skill.character_id is '角色（存角色卡的 character_id）';
+comment on column public.t_character_skill.skill_id is '技能（存技能表的 skill_id）';
+comment on column public.t_character_skill.status is '状态：已装配 / 已拆下（取字典 SKILL_HOLD_STATUS）——技能可拆装';
+comment on column public.t_character_skill.created_at is '创建时间';
+comment on column public.t_character_skill.updated_at is '最后修改时间';
+comment on column public.t_character_skill.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_character_skill.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_character_skill.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_character_skill add constraint if not exists pk_t_character_skill primary key (character_skill_id);
+
+create unique index if not exists uq_t_character_skill on public.t_character_skill (character_id, skill_id);
+
+create index if not exists idx_t_character_skill_02 on public.t_character_skill (skill_id);
+
+-- ======== t-character-talent.json ========
+create table if not exists public.t_character_talent (
+    character_talent_id varchar(32) not null,
+    character_id varchar(32),
+    talent_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_character_talent is '角色拥有的天赋（天赋不唯一、且不可拆装）';
+comment on column public.t_character_talent.character_talent_id is '记录ID';
+comment on column public.t_character_talent.character_id is '角色（存角色卡的 character_id）';
+comment on column public.t_character_talent.talent_id is '天赋（存天赋表的 talent_id）';
+comment on column public.t_character_talent.status is '状态：生效 / 失效（取字典 TALENT_HOLD_STATUS）——天赋不可拆装，故没有「已拆下」';
+comment on column public.t_character_talent.created_at is '创建时间';
+comment on column public.t_character_talent.updated_at is '最后修改时间';
+comment on column public.t_character_talent.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_character_talent.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_character_talent.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_character_talent add constraint if not exists pk_t_character_talent primary key (character_talent_id);
+
+create unique index if not exists uq_t_character_talent on public.t_character_talent (character_id, talent_id);
+
+create index if not exists idx_t_character_talent_02 on public.t_character_talent (talent_id);
+
+-- ======== t-character.json ========
+create table if not exists public.t_character (
+    character_id varchar(32) not null,
+    user_id varchar(32),
+    character_kind varchar(64),
+    character_name varchar(200),
+    race_id varchar(32),
+    gender varchar(64),
+    level int,
+    exp int,
+    profession_id varchar(32),
+    profession_level int,
+    profession_exp int,
+    health_point int,
+    spirit_point int,
+    mind_point int,
+    profession_point int,
+    stamina_point int,
+    strength int,
+    constitution int,
+    spirit int,
+    agility int,
+    charm int,
+    background varchar(2000),
+    portrait_url varchar(500),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_character is '角色卡（玩家角色与 NPC 共用一张表；卡片是卡主的全局资产，可跨战役复用）';
+comment on column public.t_character.character_id is '角色卡ID';
+comment on column public.t_character.user_id is '卡主（存用户表的 user_id；玩家角色的卡主是玩家，NPC 的卡主是创建它的店家）';
+comment on column public.t_character.character_kind is '角色类别：玩家角色 / NPC（取字典 CHARACTER_KIND）';
+comment on column public.t_character.character_name is '角色名（姓名）';
+comment on column public.t_character.race_id is '种族（存种族表的 race_id）';
+comment on column public.t_character.gender is '性别（取字典 GENDER）';
+comment on column public.t_character.level is '等级';
+comment on column public.t_character.exp is '现有经验值';
+comment on column public.t_character.profession_id is '职业（存职业表的 profession_id）';
+comment on column public.t_character.profession_level is '职业等级';
+comment on column public.t_character.profession_exp is '职业现有经验值';
+comment on column public.t_character.health_point is '生命值';
+comment on column public.t_character.spirit_point is '精神值（与「精神属性 spirit」是两回事）';
+comment on column public.t_character.mind_point is '心灵点';
+comment on column public.t_character.profession_point is '职业点';
+comment on column public.t_character.stamina_point is '体力点';
+comment on column public.t_character.strength is '力量属性';
+comment on column public.t_character.constitution is '体质属性';
+comment on column public.t_character.spirit is '精神属性（与「精神值 spirit_point」是两回事）';
+comment on column public.t_character.agility is '敏捷属性';
+comment on column public.t_character.charm is '魅力属性';
+comment on column public.t_character.background is '角色介绍';
+comment on column public.t_character.portrait_url is '立绘图片地址';
+comment on column public.t_character.status is '状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）';
+comment on column public.t_character.created_at is '创建时间';
+comment on column public.t_character.updated_at is '最后修改时间';
+comment on column public.t_character.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_character.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_character.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_character add constraint if not exists pk_t_character primary key (character_id);
+
+create index if not exists idx_t_character_01 on public.t_character (user_id);
+
 -- ======== t-dict-item.json ========
 create table if not exists public.t_dict_item (
     dict_id varchar(32) not null,
@@ -208,6 +370,92 @@ comment on column public.t_dict_item.updated_at is '更新时间';
 alter table public.t_dict_item add constraint if not exists pk_t_dict_item primary key (dict_id);
 
 create unique index if not exists uq_t_dict_item_type_code on public.t_dict_item (dict_type, item_code);
+
+-- ======== t-item.json ========
+create table if not exists public.t_item (
+    item_id varchar(32) not null,
+    item_name varchar(200),
+    item_type varchar(64),
+    armor_part varchar(64),
+    item_desc varchar(2000),
+    effect_desc varchar(2000),
+    stackable int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_item is '物品（武器 / 防具 / 背包 / 消耗品 / 材料都是物品）';
+comment on column public.t_item.item_id is '物品ID';
+comment on column public.t_item.item_name is '物品名';
+comment on column public.t_item.item_type is '物品类型：武器 / 防具 / 背包 / 消耗品 / 材料 / 其他（取字典 ITEM_TYPE）';
+comment on column public.t_item.armor_part is '防具部位：头部 / 上身 / 下身（仅防具填写，其余留空；取字典 ARMOR_PART）';
+comment on column public.t_item.item_desc is '物品描述';
+comment on column public.t_item.effect_desc is '效果说明（规则相关，先用文本描述）';
+comment on column public.t_item.stackable is '是否可以堆叠：0 不可 / 1 可';
+comment on column public.t_item.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_item.created_at is '创建时间';
+comment on column public.t_item.updated_at is '最后修改时间';
+comment on column public.t_item.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_item.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_item.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_item add constraint if not exists pk_t_item primary key (item_id);
+
+-- ======== t-profession.json ========
+create table if not exists public.t_profession (
+    profession_id varchar(32) not null,
+    profession_name varchar(200),
+    profession_desc varchar(2000),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_profession is '职业（角色卡可选，带独立的职业等级与职业经验）';
+comment on column public.t_profession.profession_id is '职业ID';
+comment on column public.t_profession.profession_name is '职业名';
+comment on column public.t_profession.profession_desc is '职业说明';
+comment on column public.t_profession.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_profession.created_at is '创建时间';
+comment on column public.t_profession.updated_at is '最后修改时间';
+comment on column public.t_profession.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_profession.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_profession.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_profession add constraint if not exists pk_t_profession primary key (profession_id);
+
+-- ======== t-race.json ========
+create table if not exists public.t_race (
+    race_id varchar(32) not null,
+    race_name varchar(200),
+    race_desc varchar(2000),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_race is '种族（角色卡可选的种族定义）';
+comment on column public.t_race.race_id is '种族ID';
+comment on column public.t_race.race_name is '种族名';
+comment on column public.t_race.race_desc is '种族说明';
+comment on column public.t_race.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_race.created_at is '创建时间';
+comment on column public.t_race.updated_at is '最后修改时间';
+comment on column public.t_race.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_race.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_race.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_race add constraint if not exists pk_t_race primary key (race_id);
 
 -- ======== t-scenario-share.json ========
 create table if not exists public.t_scenario_share (
@@ -342,6 +590,64 @@ alter table public.t_session add constraint if not exists pk_t_session primary k
 create unique index if not exists uq_t_session_campaign_no on public.t_session (campaign_id, session_no);
 
 create index if not exists idx_t_session_02 on public.t_session (planned_start_at);
+
+-- ======== t-skill.json ========
+create table if not exists public.t_skill (
+    skill_id varchar(32) not null,
+    skill_name varchar(200),
+    skill_desc varchar(2000),
+    effect_desc varchar(2000),
+    cost_desc varchar(500),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_skill is '技能（角色身上的技能定义；技能可拆装）';
+comment on column public.t_skill.skill_id is '技能ID';
+comment on column public.t_skill.skill_name is '技能名';
+comment on column public.t_skill.skill_desc is '技能描述';
+comment on column public.t_skill.effect_desc is '效果说明（规则相关，先用文本描述）';
+comment on column public.t_skill.cost_desc is '消耗说明（规则相关，先用文本描述）';
+comment on column public.t_skill.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_skill.created_at is '创建时间';
+comment on column public.t_skill.updated_at is '最后修改时间';
+comment on column public.t_skill.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_skill.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_skill.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_skill add constraint if not exists pk_t_skill primary key (skill_id);
+
+-- ======== t-talent.json ========
+create table if not exists public.t_talent (
+    talent_id varchar(32) not null,
+    talent_name varchar(200),
+    talent_desc varchar(2000),
+    effect_desc varchar(2000),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_talent is '天赋（角色身上的天赋定义；天赋不可拆装）';
+comment on column public.t_talent.talent_id is '天赋ID';
+comment on column public.t_talent.talent_name is '天赋名';
+comment on column public.t_talent.talent_desc is '天赋描述';
+comment on column public.t_talent.effect_desc is '效果说明（规则相关，先用文本描述）';
+comment on column public.t_talent.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_talent.created_at is '创建时间';
+comment on column public.t_talent.updated_at is '最后修改时间';
+comment on column public.t_talent.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_talent.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_talent.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_talent add constraint if not exists pk_t_talent primary key (talent_id);
 
 -- ======== t-user.json ========
 create table if not exists public.t_user (
@@ -579,3 +885,143 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_SHARE_STATUS_REVOKED', 'SHARE_STATUS', 'REVOKED', '已撤回', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'SHARE_STATUS' and item_code = 'REVOKED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CHARACTER_STATUS_DRAFT', 'CHARACTER_STATUS', 'DRAFT', '草稿', null, 1, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_STATUS' and item_code = 'DRAFT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CHARACTER_STATUS_ACTIVE', 'CHARACTER_STATUS', 'ACTIVE', '启用', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_STATUS' and item_code = 'ACTIVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CHARACTER_STATUS_DISABLED', 'CHARACTER_STATUS', 'DISABLED', '停用', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_STATUS' and item_code = 'DISABLED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CHARACTER_KIND_PLAYER', 'CHARACTER_KIND', 'PLAYER', '玩家角色', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_KIND' and item_code = 'PLAYER');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CHARACTER_KIND_NPC', 'CHARACTER_KIND', 'NPC', 'NPC', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_KIND' and item_code = 'NPC');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ITEM_TYPE_WEAPON', 'ITEM_TYPE', 'WEAPON', '武器', null, 1, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_TYPE' and item_code = 'WEAPON');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ITEM_TYPE_ARMOR', 'ITEM_TYPE', 'ARMOR', '防具', null, 2, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_TYPE' and item_code = 'ARMOR');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ITEM_TYPE_BACKPACK', 'ITEM_TYPE', 'BACKPACK', '背包', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_TYPE' and item_code = 'BACKPACK');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ITEM_TYPE_CONSUMABLE', 'ITEM_TYPE', 'CONSUMABLE', '消耗品', null, 4, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_TYPE' and item_code = 'CONSUMABLE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ITEM_TYPE_MATERIAL', 'ITEM_TYPE', 'MATERIAL', '材料', null, 5, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_TYPE' and item_code = 'MATERIAL');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ITEM_TYPE_OTHER', 'ITEM_TYPE', 'OTHER', '其他', null, 99, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_TYPE' and item_code = 'OTHER');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ARMOR_PART_HEAD', 'ARMOR_PART', 'HEAD', '头部', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ARMOR_PART' and item_code = 'HEAD');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ARMOR_PART_BODY', 'ARMOR_PART', 'BODY', '上身', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ARMOR_PART' and item_code = 'BODY');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ARMOR_PART_LEG', 'ARMOR_PART', 'LEG', '下身', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ARMOR_PART' and item_code = 'LEG');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_EQUIP_SLOT_BACKPACK', 'EQUIP_SLOT', 'BACKPACK', '背包', null, 1, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'EQUIP_SLOT' and item_code = 'BACKPACK');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_EQUIP_SLOT_LEFT_HAND', 'EQUIP_SLOT', 'LEFT_HAND', '左手武器', null, 2, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'EQUIP_SLOT' and item_code = 'LEFT_HAND');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_EQUIP_SLOT_RIGHT_HAND', 'EQUIP_SLOT', 'RIGHT_HAND', '右手武器', null, 3, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'EQUIP_SLOT' and item_code = 'RIGHT_HAND');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_EQUIP_SLOT_HEAD', 'EQUIP_SLOT', 'HEAD', '头部防具', null, 4, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'EQUIP_SLOT' and item_code = 'HEAD');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_EQUIP_SLOT_BODY', 'EQUIP_SLOT', 'BODY', '上身防具', null, 5, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'EQUIP_SLOT' and item_code = 'BODY');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_EQUIP_SLOT_LEG', 'EQUIP_SLOT', 'LEG', '下身防具', null, 6, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'EQUIP_SLOT' and item_code = 'LEG');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ENABLE_STATUS_ENABLED', 'ENABLE_STATUS', 'ENABLED', '启用', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ENABLE_STATUS' and item_code = 'ENABLED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ENABLE_STATUS_DISABLED', 'ENABLE_STATUS', 'DISABLED', '停用', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ENABLE_STATUS' and item_code = 'DISABLED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_HOLD_STATUS_HELD', 'HOLD_STATUS', 'HELD', '持有中', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'HOLD_STATUS' and item_code = 'HELD');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_HOLD_STATUS_REMOVED', 'HOLD_STATUS', 'REMOVED', '已移除', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'HOLD_STATUS' and item_code = 'REMOVED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_c8e47ef8204f2e47e9f177b3472', 'TALENT_HOLD_STATUS', 'EFFECTIVE', '生效', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TALENT_HOLD_STATUS' and item_code = 'EFFECTIVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TALENT_HOLD_STATUS_INVALID', 'TALENT_HOLD_STATUS', 'INVALID', '失效', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TALENT_HOLD_STATUS' and item_code = 'INVALID');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_HOLD_STATUS_EQUIPPED', 'SKILL_HOLD_STATUS', 'EQUIPPED', '已装配', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_HOLD_STATUS' and item_code = 'EQUIPPED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_d8512ae147929554533f5dbba07', 'SKILL_HOLD_STATUS', 'UNEQUIPPED', '已拆下', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_HOLD_STATUS' and item_code = 'UNEQUIPPED');

@@ -1,0 +1,22 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CHARACTER_TALENT",
+  "tableDesc": "角色拥有的天赋（天赋不唯一、且不可拆装）",
+  "fields": [
+    { "name": "character_talent_id", "desc": "记录ID", "type": "字符型", "length": 32 },
+    { "name": "character_id", "desc": "角色（存角色卡的 character_id）", "type": "字符型", "length": 32 },
+    { "name": "talent_id", "desc": "天赋（存天赋表的 talent_id）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：生效 / 失效（取字典 TALENT_HOLD_STATUS）——天赋不可拆装，故没有「已拆下」", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["character_talent_id"] },
+  "indexes": [
+    { "name": "uq_t_character_talent", "fields": ["character_id", "talent_id"], "unique": true },
+    { "fields": ["talent_id"] }
+  ]
+}

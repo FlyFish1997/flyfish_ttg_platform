@@ -1,0 +1,41 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CHARACTER",
+  "tableDesc": "角色卡（玩家角色与 NPC 共用一张表；卡片是卡主的全局资产，可跨战役复用）",
+  "fields": [
+    { "name": "character_id", "desc": "角色卡ID", "type": "字符型", "length": 32 },
+    { "name": "user_id", "desc": "卡主（存用户表的 user_id；玩家角色的卡主是玩家，NPC 的卡主是创建它的店家）", "type": "字符型", "length": 32 },
+    { "name": "character_kind", "desc": "角色类别：玩家角色 / NPC（取字典 CHARACTER_KIND）", "type": "字符型", "length": 64 },
+    { "name": "character_name", "desc": "角色名（姓名）", "type": "字符型", "length": 200 },
+    { "name": "race_id", "desc": "种族（存种族表的 race_id）", "type": "字符型", "length": 32 },
+    { "name": "gender", "desc": "性别（取字典 GENDER）", "type": "字符型", "length": 64 },
+    { "name": "level", "desc": "等级", "type": "整型" },
+    { "name": "exp", "desc": "现有经验值", "type": "整型" },
+    { "name": "profession_id", "desc": "职业（存职业表的 profession_id）", "type": "字符型", "length": 32 },
+    { "name": "profession_level", "desc": "职业等级", "type": "整型" },
+    { "name": "profession_exp", "desc": "职业现有经验值", "type": "整型" },
+    { "name": "health_point", "desc": "生命值", "type": "整型" },
+    { "name": "spirit_point", "desc": "精神值（与「精神属性 spirit」是两回事）", "type": "整型" },
+    { "name": "mind_point", "desc": "心灵点", "type": "整型" },
+    { "name": "profession_point", "desc": "职业点", "type": "整型" },
+    { "name": "stamina_point", "desc": "体力点", "type": "整型" },
+    { "name": "strength", "desc": "力量属性", "type": "整型" },
+    { "name": "constitution", "desc": "体质属性", "type": "整型" },
+    { "name": "spirit", "desc": "精神属性（与「精神值 spirit_point」是两回事）", "type": "整型" },
+    { "name": "agility", "desc": "敏捷属性", "type": "整型" },
+    { "name": "charm", "desc": "魅力属性", "type": "整型" },
+    { "name": "background", "desc": "角色介绍", "type": "字符型", "length": 2000 },
+    { "name": "portrait_url", "desc": "立绘图片地址", "type": "字符型", "length": 500 },
+    { "name": "status", "desc": "状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["character_id"] },
+  "indexes": [
+    { "fields": ["user_id"] }
+  ]
+}
