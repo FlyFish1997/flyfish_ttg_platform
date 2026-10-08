@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>flyfish_prd · 体验页</title>
+<style>
+  :root { --line:#e3e6ea; --muted:#6b7280; --accent:#2563eb; --ok:#16a34a; --bad:#dc2626; --warn:#b45309; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px; font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif; color:#111827; background:#f7f8fa; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin-bottom:20px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(360px,1fr)); gap:16px; align-items:start; }
+  section { background:#fff; border:1px solid var(--line); border-radius:8px; padding:16px; }
+  section h2 { font-size:15px; margin:0 0 12px; display:flex; align-items:center; gap:8px; }
+  section h2 .n { width:20px; height:20px; border-radius:50%; background:var(--accent); color:#fff; font-size:12px;
+                  display:inline-flex; align-items:center; justify-content:center; }
+  label { display:block; font-size:12px; color:var(--muted); margin:8px 0 4px; }
+  input, select { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; font:inherit; background:#fff; }
+  button { padding:7px 12px; border:1px solid var(--line); border-radius:6px; background:#fff; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--accent); color:var(--accent); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.primary:hover { filter:brightness(1.08); color:#fff; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+  ul { list-style:none; margin:0; padding:0; }
+  li { padding:7px 9px; border:1px solid var(--line); border-radius:6px; margin-bottom:6px; display:flex;
+       justify-content:space-between; align-items:center; gap:8px; font-size:13px; }
+  li.sel { border-color:var(--accent); background:#eff6ff; }
+  .tag { font-size:11px; padding:1px 7px; border-radius:99px; border:1px solid var(--line); color:var(--muted); white-space:nowrap; }
+  .tag.DRAFT { color:var(--warn); border-color:#fcd34d; }
+  .tag.PUBLISHED, .tag.SHELVED, .tag.ACTIVE, .tag.ENABLED, .tag.OWN { color:var(--ok); border-color:#86efac; }
+  .tag.ARCHIVED, .tag.UNSHELVED, .tag.REVOKED, .tag.DISABLED { color:var(--muted); }
+  .tag.SHARED { color:var(--accent); border-color:#93c5fd; }
+  .empty { color:var(--muted); font-size:13px; padding:6px 0; }
+  #who { font-size:13px; color:var(--muted); margin-top:10px; }
+  #who b { color:#111827; }
+  #log { background:#0f172a; color:#cbd5e1; font:12px/1.55 ui-monospace,Consolas,monospace; border-radius:8px;
+         padding:12px; height:220px; overflow:auto; white-space:pre-wrap; word-break:break-all; }
+  #log .s2 { color:#4ade80; } #log .s4 { color:#f87171; } #log .m { color:#94a3b8; }
+  .hint { font-size:12px; color:var(--muted); margin-top:8px; }
+</style>
+</head>
+<body>
+
+<h1>flyfish_prd · 体验页</h1>
+<div class="sub">
+  后端已跑起来时打开这个页面即可点完整条内容链：<b>建剧本 → 加章节 → 发布 → 上架 / 分享</b>。
+  这不是正式前端，只是为了不写代码也能看一眼。
+</div>
+
+<div class="grid">
+
+  <section>
+    <h2><span class="n">1</span>登录</h2>
+    <label>登录账号</label>
+    <input id="loginName" value="demo_shop">
+    <label>密码</label>
+    <input id="password" type="password" value="Demo12345">
+    <div class="row">
+      <button class="primary" onclick="doLogin('demo_shop')">以店家身份登录</button>
+      <button onclick="doLogin('demo_player')">以玩家身份登录</button>
+      <button onclick="doLogin('admin', 'Admin12345')">以管理员登录</button>
+    </div>
+    <div id="who">未登录</div>
+    <div class="hint">换身份登录就能看到权限差异（例如玩家建剧本会被拒 40300）。</div>
+  </section>
+
+  <section>
+    <h2><span class="n">2</span>我的剧本</h2>
+    <ul id="scenarios"></ul>
+    <label>新剧本名</label>
+    <input id="newScenarioName" placeholder="例如：雾港疑云">
+    <div class="row">
+      <button class="primary" onclick="createScenario()">建剧本</button>
+      <button onclick="loadScenarios()">刷新</button>
+    </div>
+    <div class="hint">点一行选中它，第 3 步就会切到那个剧本。</div>
+  </section>
+
+  <section>
+    <h2><span class="n">3</span>章节与发布</h2>
+    <div id="selInfo" class="empty">还没选中剧本</div>
+    <ul id="chapters"></ul>
+    <label>章节名</label>
+    <input id="newChapterName" placeholder="例如：第四章·暗流">
+    <label>正文（可留空）</label>
+    <input id="newChapterContent" placeholder="≤ 20000 字">
+    <div class="row">
+      <button onclick="createChapter()">加章节</button>
+      <button onclick="publishScenario()">发布剧本</button>
+    </div>
+    <div class="hint">草稿状态下上架会被拒（<code>40903</code>），发布后才能上架——这就是校验第 15 条。</div>
+  </section>
+
+  <section>
+    <h2><span class="n">4</span>书架与上架</h2>
+    <ul id="shelves"></ul>
+    <label>新书架名</label>
+    <input id="newShelfName" placeholder="例如：本店恐怖本专区">
+    <div class="row">
+      <button onclick="createShelf()">建书架</button>
+      <button onclick="loadShelves()">刷新</button>
+    </div>
+    <label>把「第 3 步选中的剧本」上架到</label>
+    <select id="shelfPick"></select>
+    <div class="row">
+      <button class="primary" onclick="shelveSelected()">上架</button>
+      <button onclick="delistSelected()">下架</button>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="n">5</span>我能上架的剧本</h2>
+    <ul id="shelvable"></ul>
+    <div class="row"><button onclick="loadShelvable()">刷新</button></div>
+    <div class="hint">
+      <span class="tag OWN">OWN</span> 自己创作的 ·
+      <span class="tag SHARED">SHARED</span> 别人分享给我的。
+      这就是校验第 3 条的可见形态；草稿不会出现在这里。
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="n">6</span>请求日志</h2>
+    <div id="log"></div>
+    <div class="row"><button onclick="document.getElementById('log').textContent=''">清空</button></div>
+  </section>
+
+</div>
+
+<script>
+const TOKEN_KEY = 'flyfish_demo_token';
+let token = sessionStorage.getItem(TOKEN_KEY) || null;
+let currentUserId = null;
+let selectedScenarioId = null;
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function log(line, cls) {
+  const el = $('log');
+  const span = document.createElement('div');
+  if (cls) span.className = cls;
+  span.textContent = line;
+  el.appendChild(span);
+  el.scrollTop = el.scrollHeight;
+}
+
+async function call(method, path, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['Authorization'] = 'Bearer ' + token;
+  let res, json;
+  try {
+    res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    json = await res.json().catch(() => null);
+  } catch (e) {
+    log(method + ' ' + path + ' → 连不上后端：' + e.message, 's4');
+    return { status: 0, json: null };
+  }
+  const code = json && json.code !== undefined ? ' code=' + json.code : '';
+  const msg = json && json.message ? ' ' + json.message : '';
+  log(method + ' ' + path + ' → HTTP ' + res.status + code + msg,
+      res.status >= 400 ? 's4' : (res.status >= 200 && res.status < 300 ? 's2' : 'm'));
+  return { status: res.status, json };
+}
+
+// ---------- 登录 ----------
+
+async function doLogin(loginName, password) {
+  if (password) { $('loginName').value = loginName; $('password').value = password; }
+  else { loginName = $('loginName').value; password = $('password').value; }
+  const r = await call('POST', '/api/auth/login', { loginName, password });
+  if (r.status !== 200) { $('who').textContent = '登录失败'; token = null; return; }
+  token = r.json.data.token;
+  sessionStorage.setItem(TOKEN_KEY, token);
+  currentUserId = r.json.data.userId;
+  $('who').innerHTML = '已登录：<b>' + esc(r.json.data.nickname) + '</b>（' + esc(r.json.data.userType) + '）';
+  selectedScenarioId = null;
+  await refreshAll();
+}
+
+async function refreshAll() {
+  await loadScenarios();
+  await loadShelves();
+  await loadShelvable();
+}
+
+// ---------- 剧本 ----------
+
+async function loadScenarios() {
+  const r = await call('GET', '/api/scenarios/mine');
+  const ul = $('scenarios');
+  ul.innerHTML = '';
+  if (r.status !== 200) { ul.innerHTML = '<div class="empty">需要先登录</div>'; return; }
+  const list = r.json.data || [];
+  if (!list.length) { ul.innerHTML = '<div class="empty">还没有剧本</div>'; return; }
+  list.forEach(s => {
+    const li = document.createElement('li');
+    if (s.scenarioId === selectedScenarioId) li.className = 'sel';
+    li.innerHTML = '<span>' + esc(s.scenarioName) + '</span><span class="tag ' + esc(s.status) + '">' + esc(s.status) + '</span>';
+    li.onclick = () => selectScenario(s.scenarioId, s.scenarioName);
+    ul.appendChild(li);
+  });
+}
+
+async function selectScenario(id, name) {
+  selectedScenarioId = id;
+  $('selInfo').innerHTML = '已选中：<b>' + esc(name) + '</b>';
+  await loadScenarios();
+  await loadChapters();
+}
+
+async function createScenario() {
+  const name = $('newScenarioName').value.trim();
+  if (!name) { alert('填个剧本名'); return; }
+  const r = await call('POST', '/api/scenarios', { scenarioName: name, scenarioSummary: '体验页创建' });
+  if (r.status === 200) { $('newScenarioName').value = ''; selectScenario(r.json.data.scenarioId, r.json.data.scenarioName); }
+}
+
+async function publishScenario() {
+  if (!selectedScenarioId) { alert('先选中一个剧本'); return; }
+  await call('POST', '/api/scenarios/' + selectedScenarioId + '/publish', null);
+  await loadScenarios();
+  await loadShelvable();
+}
+
+// ---------- 章节 ----------
+
+async function loadChapters() {
+  const ul = $('chapters');
+  ul.innerHTML = '';
+  if (!selectedScenarioId) { return; }
+  const r = await call('GET', '/api/scenarios/' + selectedScenarioId + '/chapters');
+  if (r.status !== 200) return;
+  const list = r.json.data || [];
+  if (!list.length) { ul.innerHTML = '<div class="empty">这个剧本还没有章节</div>'; return; }
+  list.forEach(c => {
+    const li = document.createElement('li');
+    li.innerHTML = '<span>' + esc(c.chapterNo) + '. ' + esc(c.chapterName) + '</span>'
+      + '<span><span class="tag ' + esc(c.status) + '">' + esc(c.status) + '</span> '
+      + '<span class="tag">' + esc(c.contentLength) + ' 字</span></span>';
+    ul.appendChild(li);
+  });
+}
+
+async function createChapter() {
+  if (!selectedScenarioId) { alert('先选中一个剧本'); return; }
+  const name = $('newChapterName').value.trim();
+  if (!name) { alert('填个章节名'); return; }
+  const list = await call('GET', '/api/scenarios/' + selectedScenarioId + '/chapters');
+  const nextNo = (list.status === 200 && list.json.data.length)
+    ? Math.max(...list.json.data.map(c => c.chapterNo)) + 1 : 1;
+  const r = await call('POST', '/api/scenarios/' + selectedScenarioId + '/chapters',
+    { chapterNo: nextNo, chapterName: name, chapterContent: $('newChapterContent').value || '' });
+  if (r.status === 200) { $('newChapterName').value = ''; $('newChapterContent').value = ''; await loadChapters(); }
+}
+
+// ---------- 书架 ----------
+
+async function loadShelves() {
+  const ul = $('shelves'), pick = $('shelfPick');
+  ul.innerHTML = ''; pick.innerHTML = '';
+  const r = await call('GET', '/api/bookshelves/mine');
+  if (r.status !== 200) { ul.innerHTML = '<div class="empty">需要店家身份</div>'; return; }
+  const list = r.json.data || [];
+  if (!list.length) { ul.innerHTML = '<div class="empty">还没有书架</div>'; return; }
+  list.forEach(b => {
+    const li = document.createElement('li');
+    li.innerHTML = '<span>' + esc(b.bookshelfName) + '</span><span class="tag ' + esc(b.status) + '">' + esc(b.status) + '</span>';
+    ul.appendChild(li);
+    const opt = document.createElement('option');
+    opt.value = b.bookshelfId; opt.textContent = b.bookshelfName;
+    pick.appendChild(opt);
+  });
+}
+
+async function createShelf() {
+  const name = $('newShelfName').value.trim();
+  if (!name) { alert('填个书架名'); return; }
+  const r = await call('POST', '/api/bookshelves', { bookshelfName: name });
+  if (r.status === 200) { $('newShelfName').value = ''; await loadShelves(); }
+}
+
+async function shelveSelected() {
+  if (!selectedScenarioId) { alert('先在第 2 步选中一个剧本'); return; }
+  const shelfId = $('shelfPick').value;
+  if (!shelfId) { alert('先建一个书架'); return; }
+  await call('POST', '/api/bookshelves/' + shelfId + '/scenarios', { scenarioId: selectedScenarioId });
+  await loadShelvable();
+}
+
+async function delistSelected() {
+  if (!selectedScenarioId) { alert('先在第 2 步选中一个剧本'); return; }
+  const shelfId = $('shelfPick').value;
+  if (!shelfId) return;
+  await call('POST', '/api/bookshelves/' + shelfId + '/scenarios/' + selectedScenarioId + '/delist', null);
+}
+
+// ---------- 可上架的剧本 ----------
+
+async function loadShelvable() {
+  const ul = $('shelvable');
+  ul.innerHTML = '';
+  const r = await call('GET', '/api/shelvable-scenarios');
+  if (r.status !== 200) { ul.innerHTML = '<div class="empty">需要店家身份</div>'; return; }
+  const list = r.json.data || [];
+  if (!list.length) { ul.innerHTML = '<div class="empty">暂时没有可上架的剧本</div>'; return; }
+  list.forEach(s => {
+    const li = document.createElement('li');
+    li.innerHTML = '<span>' + esc(s.scenarioName) + '</span><span class="tag ' + esc(s.source) + '">' + esc(s.source) + '</span>';
+    ul.appendChild(li);
+  });
+}
+
+// 首次进入：若已有令牌就直接拉一遍
+(async function boot() {
+  if (token) {
+    const r = await call('GET', '/api/users/me');
+    if (r.status === 200) {
+      currentUserId = r.json.data.userId;
+      $('who').innerHTML = '已登录：<b>' + esc(r.json.data.nickname) + '</b>（' + esc(r.json.data.userType) + '）';
+      await refreshAll();
+      return;
+    }
+    token = null; sessionStorage.removeItem(TOKEN_KEY);
+  }
+  log('提示：点「以店家身份登录」开始（演示数据由启动参数 app.demo.enabled=true 生成）', 'm');
+})();
+</script>
+</body>
+</html>

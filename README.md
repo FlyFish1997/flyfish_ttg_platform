@@ -25,6 +25,7 @@ flyfish_prd/
 │       │   ├── user/                          用户实体·仓储·服务·接口 + 预设管理员引导
 │       │   ├── scenario/                      剧本与章节（内容链，应用层校验第 16 条的落点）
 │       │   ├── shelf/                          书架 / 上架 / 分享（应用层校验第 3、4、15 条的落点）
+│       │   ├── demo/DemoDataSeeder.java        演示数据（仅 app.demo.enabled=true 时生效）
 │       │   ├── config/WebCorsConfig.java      前后端分离的 CORS 白名单
 │       │   └── web/HealthController.java      GET /api/health
 │       ├── main/resources/
@@ -44,10 +45,12 @@ flyfish_prd/
 │   ├── generate.mjs                 生成器（含 --check 漂移检查）
 │   ├── ctdutil.lock.json            版本锚定
 │   └── README.md                    ★ 改表结构看这里
+├── start.ps1                         一键启动（见 docs/部署与启动.md）
 ├── docs/
 │   ├── 业务规则契约.md               ★ 这个系统有谁、做什么、什么规则（待确认问题在这里）
 │   ├── 表设计总览.md                 ★ 有哪些表、什么关系、为什么这么设计
 │   ├── 接口契约.md                   ★ 提供哪些接口、怎么调、错了长什么样
+│   ├── 部署与启动.md                 ★ 怎么跑起来、体验页、上线前必须做的事
 │   ├── 待办事项.md                   ★ 还没做的事的唯一清单
 │   └── 环境约束清单.md               本机环境实测报告
 ├── .sandbox/settings.xml            本机沙箱构建用（其他机器不需要）
@@ -67,20 +70,24 @@ flyfish_prd/
 
 ## 快速开始（后端）
 
-```bash
-cd backend
-mvn spring-boot:run
+```powershell
+.\start.ps1 -Demo -Reset     # 一键：生成 schema.sql → 重建开发库 → 起后端（带演示数据）
 ```
 
-- 服务：http://127.0.0.1:8080
-- 健康检查：http://127.0.0.1:8080/api/health
-- H2 控制台：http://127.0.0.1:8080/h2-console（JDBC URL `jdbc:h2:file:./data/flyfish`，用户 `sa`，空密码）
+起来后打开 **http://localhost:8080/** —— 那是一个**开发期临时体验页**，
+能把内容链点一遍（建剧本 → 加章节 → 发布 → 上架 → 分享）。
+演示账号：`demo_shop` / `demo_player`，密码都是 `Demo12345`。
 
-跑测试：
+> **完整说明见 [`docs/部署与启动.md`](docs/部署与启动.md)**：
+> 一键启动的四个开关、手动分步、**改过表结构必须重建开发库**、
+> H2 控制台、生产打包形态（已实测）、上线前必须做的 6 件事、排错表。
+
+手动跑：
 
 ```bash
 cd backend
-mvn test
+mvn spring-boot:run          # 服务 http://127.0.0.1:8080
+mvn test                     # 跑测试
 ```
 
 > 本机沙箱内构建需带 `-s`：`mvn -s ../.sandbox/settings.xml test`

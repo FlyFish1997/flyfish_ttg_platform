@@ -59,6 +59,9 @@ public class SecurityConfig {
                         .requestMatchers("/api/health", "/api/auth/register", "/api/auth/login").permitAll()
                         // H2 控制台是开发工具；生产必须关掉（见 application.yml 的开关）
                         .requestMatchers("/h2-console/**").permitAll()
+                        // 静态体验页（开发期临时件，见 docs/部署与启动.md）。
+                        // 页面本身不含任何数据，数据全靠带令牌的接口拿，所以可以公开。
+                        .requestMatchers("/", "/index.html", "/demo.html", "/favicon.ico").permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint((req, res, e) -> writeError(res, ErrorCode.UNAUTHORIZED))
