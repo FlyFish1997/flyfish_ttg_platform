@@ -1,0 +1,94 @@
+package com.flyfish.prd.user;
+
+import com.flyfish.prd.common.BizException;
+import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.security.JwtService;
+import com.flyfish.prd.security.Roles;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+@Service
+public class UserService {
+
+    private final UserRepository repository;
+    private final PasswordEncoder passwordEncoder;
+    private final JwtService jwtService;
+
+    public UserService(UserRepository repository, PasswordEncoder passwordEncoder, JwtService jwtService) {
+        this.repository = repository;
+        this.passwordEncoder = passwordEncoder;
+        this.jwtService = jwtService;
+    }
+
+    /** 主键由程序生成：varchar(32)，取 UUID 去掉横杠正好 32 位。 */
+    public static String newId() {
+        return UUID.randomUUID().toString().replace("-", "");
+    }
+
+    /**
+     * 注册。
+     *
+     * **只产生玩家账号**（{@link Roles#PLAYER}）——店家与管理员账号怎么产生还没有口径，
+     * 所以这里不开放 {@code userType} 入参，免得先造出一个将来要废掉的公开接口。
+     * 需要建店家账号时走 {@link #createUser}。
+     */
+    @Transactional
+    public UserEntity register(String loginName, String rawPassword, String nickname) {
+        return createUser(loginName, rawPassword, nickname, Roles.PLAYER);
+    }
+
+    /** 创建指定类型的用户。给"管理员建店家账号"那类场景用；目前还没有对外的入口。 */
+    @Transactional
+    public UserEntity createUser(String loginName, String rawPassword, String nickname, String userType) {
+        if (repository.existsByLoginName(loginName)) {
+            throw new BizException(ErrorCode.LOGIN_NAME_TAKEN);
+        }
+        UserEntity user = new UserEntity();
+        user.setUserId(newId());
+        user.setUserType(userType);
+        user.setLoginName(loginName);
+        user.setPasswordHash(passwordEncoder.encode(rawPassword));
+        user.setNickname(nickname == null || nickname.isBlank() ? loginName : nickname);
+        user.setStatus(UserStatuses.ACTIVE);
+        LocalDateTime now = LocalDateTime.now();
+        user.setCreatedAt(now);
+        user.setUpdatedAt(now);
+        return repository.save(user);
+    }
+
+    /**
+     * 登录。
+     *
+     * **账号不存在与密码错误返回同一个错误码**（{@link ErrorCode#BAD_CREDENTIALS}）——
+     * 区分开就等于给了一个"这个账号存不存在"的探测接口。
+     */
+    @Transactional
+    public UserDtos.TokenResponse login(String loginName, String rawPassword) {
+        UserEntity user = repository.findByLoginName(loginName)
+                .orElseThrow(() -> new BizException(ErrorCode.BAD_CREDENTIALS));
+
+        if (!passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
+            throw new BizException(ErrorCode.BAD_CREDENTIALS);
+        }
+        if (!UserStatuses.ACTIVE.equals(user.getStatus())) {
+            throw new BizException(ErrorCode.USER_DISABLED);
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        user.setLastLoginAt(now);
+        user.setUpdatedAt(now);
+
+        String token = jwtService.issue(user.getUserId(), user.getUserType(), user.getNickname());
+        return new UserDtos.TokenResponse(token, user.getUserId(), user.getUserType(), user.getNickname());
+    }
+
+    @Transactional(readOnly = true)
+    public UserEntity requireById(String userId) {
+        return repository.findById(userId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "用户不存在"));
+    }
+}

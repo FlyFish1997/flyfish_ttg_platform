@@ -35,3 +35,15 @@ spring:
 logging:
   level:
     org.springframework.jdbc.datasource.init: INFO
+
+app:
+  cors:
+    # 前端开发源白名单（与 WebCorsConfig 的默认值一致）
+    allowed-origins: http://localhost:5173,http://127.0.0.1:5173
+
+  jwt:
+    # ⚠️ 开发默认值，**上线前必须换掉**（换成从环境变量注入的长随机串）。
+    # 长度自检在 JwtConfig：不足 32 字节直接启动失败，不会悄悄降级成弱密钥。
+    secret: ${APP_JWT_SECRET:flyfish-dev-only-secret-please-replace-me-0123456789}
+    # 令牌有效期（分钟）。默认 12 小时。
+    ttl-minutes: 720

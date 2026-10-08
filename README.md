@@ -2,7 +2,8 @@
 
 前后端分离系统。后端 Spring Boot + Maven + H2（文件模式）；前端 Vue 3 + Vite。
 
-> **当前状态：基础设施已就绪并通过验证；业务实体逐张讨论中**（已落地 21 张表）。
+> **当前状态：表结构已就绪（22 张表），后端开始写业务代码**——身份链路（注册 / 登录 / 当前用户）已跑通；
+> 其余模块逐张推进中。
 > 已落地的是「表结构设计 → H2 建表脚本 → 后端启动建库」这条可验证的链路。
 
 **从哪读起**：业务规则与待确认问题 → [`docs/业务规则契约.md`](docs/业务规则契约.md)；
@@ -19,13 +20,17 @@ flyfish_prd/
 │   └── src/
 │       ├── main/java/com/flyfish/prd/
 │       │   ├── FlyfishPrdApplication.java
+│       │   ├── common/                        统一响应 / 错误码 / 业务异常 / 全局异常出口
+│       │   ├── security/                      JWT 签发校验 / 角色常量 / 当前用户 / 安全配置
+│       │   ├── user/                          用户实体·仓储·服务·接口
 │       │   ├── config/WebCorsConfig.java      前后端分离的 CORS 白名单
 │       │   └── web/HealthController.java      GET /api/health
 │       ├── main/resources/
 │       │   ├── application.yml
 │       │   └── schema.sql           ← 生成物，勿手工编辑
 │       └── test/java/com/flyfish/prd/
-│           └── SchemaInitTest.java  设计→建库链路的可执行一致性检查
+│           ├── SchemaInitTest.java  设计→建库链路的可执行一致性检查
+│           └── AuthFlowTest.java    身份链路的端到端检查（真实 HTTP）
 ├── tools/schema/                    ctdutil 接入点
 │   ├── designs/*.json               表结构设计源（唯一真源）
 │   ├── relations.json               ER 图的关系与基数声明（只生成文档，不产 DDL）
@@ -37,6 +42,7 @@ flyfish_prd/
 ├── docs/
 │   ├── 业务规则契约.md               ★ 这个系统有谁、做什么、什么规则（待确认问题在这里）
 │   ├── 表设计总览.md                 ★ 有哪些表、什么关系、为什么这么设计
+│   ├── 接口契约.md                   ★ 提供哪些接口、怎么调、错了长什么样
 │   ├── 待办事项.md                   ★ 还没做的事的唯一清单
 │   └── 环境约束清单.md               本机环境实测报告
 ├── .sandbox/settings.xml            本机沙箱构建用（其他机器不需要）
@@ -96,7 +102,7 @@ cd backend && mvn test
 
 **已实测通过：**
 
-- `mvn clean test` → 69/69，退出码 0
+- `mvn clean test` → 81/81，退出码 0（69 条表结构检查 + 12 条身份链路端到端）
 - 22 张表 / **263 个字段**（字典 / 用户 / 剧本 / 章节 / 角色卡 / 种族 / 职业 / 职业等级经验 / 物品 /
   天赋 / 技能 / 角色持有物品 / 角色天赋 / 角色技能 / 战役角色卡 / 书架 / 书架剧本 / 战役 / 战役成员 /
   场次 / 出勤 / 剧本分享）
@@ -130,6 +136,12 @@ cd backend && mvn test
   反向验证：抽掉该约束 → 重复插入测试变红。**反过来的守卫**也验过——不同职业各有「1 级」曲线不会被拦
 - **背包容量按体积算，所以物品也必须有体积**：`T_ITEM` 加了 `volume` / `capacity` 两列；
   反向验证：把 `volume` 故意改成字符型 → `itemVolumeAndCapacityAreIntegers` 立刻变红（退出码 1）
+- **身份链路已跑通并做了反向验证**（Spring Security 7 + 无状态 JWT，真实 HTTP 打到随机端口）：
+  12 条端到端用例，其中三条是"必须被拒"（密码错、账号不存在、无令牌）；
+  反向验证两组——把 `Roles.SHOP_OR_ADMIN` 退回 `hasRole('SHOP')` → **管理员放行那条红**；
+  去掉 resource-server 的 401 出口 → **无效令牌那条红**（而缺失令牌那条仍过，说明两处出口各管一段，只改一处会漏一半）
+- 密码 BCrypt 落库（测试断言 `password_hash` 以 `$2` 开头且不等于明文）；
+  **账号不存在与密码错误返回逐个字段相同**的响应，防账号枚举
 - `generate.mjs --check` 漂移检查（并已反向验证：注入漂移 → 退出码 1）
 - 沙箱约束（工作区外写入被拒；`-Dmaven.repo.local` 实测**未能**覆盖 settings.xml 的 `<localRepository>`，必须用 `-s`）见环境清单第 4 节
 
