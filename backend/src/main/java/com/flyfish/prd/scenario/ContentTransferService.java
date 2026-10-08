@@ -2,6 +2,7 @@ package com.flyfish.prd.scenario;
 
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.shelf.ScenarioShareService;
 import com.flyfish.prd.user.UserService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,13 +30,16 @@ public class ContentTransferService {
     private final ChapterRepository chapterRepository;
     private final UserService userService;
     private final ScenarioService scenarioService;
+    private final ScenarioShareService shareService;
 
     public ContentTransferService(ChapterRepository chapterRepository,
                                   UserService userService,
-                                  ScenarioService scenarioService) {
+                                  ScenarioService scenarioService,
+                                  ScenarioShareService shareService) {
         this.chapterRepository = chapterRepository;
         this.userService = userService;
         this.scenarioService = scenarioService;
+        this.shareService = shareService;
     }
 
     @Transactional
@@ -63,6 +67,14 @@ public class ContentTransferService {
             chapter.setCreatorId(toUserId);
             chapter.setUpdatedAt(LocalDateTime.now());
         }
+
+        // 旧作者给出的分享一并作废：授权是作者给的，作者换人了，旧授权不再代表新作者的意愿。
+        //
+        // ⚠️ 同样是**数据卫生、不是拦截**——真正的拦截在 ScenarioShareService.effectiveShareTo 的
+        // 读取时判定里（它要求 fromUserId == 剧本当前作者）。所以**删掉这一行，权限测试照样全绿**，
+        // 只有查库断言能验到它。
+        shareService.revokeAllForScenario(scenarioId);
+
         return scenario;
     }
 

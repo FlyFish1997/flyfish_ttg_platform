@@ -22,14 +22,19 @@ public enum ErrorCode {
     FORBIDDEN(40300, HttpStatus.FORBIDDEN, "没有权限"),
     USER_DISABLED(40301, HttpStatus.FORBIDDEN, "账号已被禁用或注销"),
     NOT_OWNER(40302, HttpStatus.FORBIDDEN, "只能修改自己创建的内容"),
+    SCENARIO_NOT_SHELVABLE(40303, HttpStatus.FORBIDDEN, "只能上架自己创作的、或别人分享给你的剧本"),
 
     NOT_FOUND(40400, HttpStatus.NOT_FOUND, "资源不存在"),
     SCENARIO_NOT_FOUND(40401, HttpStatus.NOT_FOUND, "剧本不存在"),
     CHAPTER_NOT_FOUND(40402, HttpStatus.NOT_FOUND, "章节不存在"),
+    BOOKSHELF_NOT_FOUND(40403, HttpStatus.NOT_FOUND, "书架不存在"),
+    SHARE_NOT_FOUND(40404, HttpStatus.NOT_FOUND, "分享记录不存在"),
+    SHELF_ENTRY_NOT_FOUND(40405, HttpStatus.NOT_FOUND, "这个剧本不在该书架上"),
 
     CONFLICT(40900, HttpStatus.CONFLICT, "状态冲突"),
     CHAPTER_NO_TAKEN(40901, HttpStatus.CONFLICT, "该剧本下已存在这个章节序号"),
     STATUS_TRANSITION_NOT_ALLOWED(40902, HttpStatus.CONFLICT, "当前状态不允许这个操作"),
+    SCENARIO_NOT_PUBLISHED(40903, HttpStatus.CONFLICT, "剧本必须先「已发布」才能上架"),
 
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
