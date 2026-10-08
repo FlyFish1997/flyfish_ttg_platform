@@ -1,0 +1,22 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_CHARACTER",
+  "tableDesc": "战役角色卡（某个战役里出现的角色；玩家的卡与 NPC 共用这张表）",
+  "fields": [
+    { "name": "campaign_character_id", "desc": "记录ID", "type": "字符型", "length": 32 },
+    { "name": "campaign_id", "desc": "所属战役（存战役的 campaign_id）", "type": "字符型", "length": 32 },
+    { "name": "character_id", "desc": "角色卡（存角色卡的 character_id；玩家角色与 NPC 都是角色卡）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "加入本战役的时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["campaign_character_id"] },
+  "indexes": [
+    { "name": "uq_t_campaign_character", "fields": ["campaign_id", "character_id"], "unique": true },
+    { "fields": ["character_id"] }
+  ]
+}

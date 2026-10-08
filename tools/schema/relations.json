@@ -185,6 +185,20 @@
       "cardinality": "1:N",
       "via": "T_CHARACTER_SKILL.skill_id",
       "label": "被角色拥有"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_CAMPAIGN_CHARACTER",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_CHARACTER.campaign_id",
+      "label": "包含角色"
+    },
+    {
+      "parent": "T_CHARACTER",
+      "child": "T_CAMPAIGN_CHARACTER",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_CHARACTER.character_id",
+      "label": "被战役使用"
     }
   ]
 }

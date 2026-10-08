@@ -355,6 +355,11 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'SKILL_HOLD_STATUS' order by sort_no",
                 String.class)).containsExactly("已装配", "已拆下");
 
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item "
+                        + "where dict_type = 'CAMPAIGN_CHARACTER_STATUS' order by sort_no",
+                String.class)).containsExactly("在用", "已停用");
+
         Integer n = jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
                         + "('USER_TYPE', 'USER_STATUS', 'GENDER', 'SCENARIO_STATUS', 'CHAPTER_STATUS',"
@@ -362,9 +367,9 @@ class SchemaInitTest {
                         + " 'CAMPAIGN_MEMBER_STATUS', 'SESSION_STATUS', 'ATTENDANCE_STATUS',"
                         + " 'SHARE_STATUS', 'CHARACTER_STATUS', 'CHARACTER_KIND', 'ITEM_TYPE',"
                         + " 'ARMOR_PART', 'EQUIP_SLOT', 'ENABLE_STATUS', 'HOLD_STATUS',"
-                        + " 'TALENT_HOLD_STATUS', 'SKILL_HOLD_STATUS')",
+                        + " 'TALENT_HOLD_STATUS', 'SKILL_HOLD_STATUS', 'CAMPAIGN_CHARACTER_STATUS')",
                 Integer.class);
-        assertThat(n).isEqualTo(61);
+        assertThat(n).isEqualTo(63);
     }
 
     /**
@@ -1184,9 +1189,9 @@ class SchemaInitTest {
     // ---------------- 种族 / 职业 / 物品 / 天赋 / 技能 与三张关联表 ----------------
 
     /**
-     * 八张新表的「表注释 + 字段注释逐字」一次性核对。
+     * 九张新表的「表注释 + 字段注释逐字」一次性核对。
      *
-     * 为什么写成一表一行的数据、而不是八段抄下来的断言：改设计源时漏改其中一张是最容易发生的事，
+     * 为什么写成一表一行的数据、而不是九段抄下来的断言：改设计源时漏改其中一张是最容易发生的事，
      * 而失败信息里带表名（`as(...)`）就够定位。列类型/长度由各表自己的断言覆盖。
      */
     @Test
@@ -1241,6 +1246,13 @@ class SchemaInitTest {
                         "记录ID", "角色（存角色卡的 character_id）", "技能（存技能表的 skill_id）",
                         "状态：已装配 / 已拆下（取字典 SKILL_HOLD_STATUS）——技能可拆装",
                         "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_CAMPAIGN_CHARACTER",
+                        "战役角色卡（某个战役里出现的角色；玩家的卡与 NPC 共用这张表）", List.of(
+                        "记录ID", "所属战役（存战役的 campaign_id）",
+                        "角色卡（存角色卡的 character_id；玩家角色与 NPC 都是角色卡）",
+                        "状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）",
+                        "加入本战役的时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
 
         for (ExpectedTable t : expected) {
@@ -1371,5 +1383,78 @@ class SchemaInitTest {
         jdbc.update("insert into public.t_character_skill "
                         + "(character_skill_id, character_id, skill_id, status) values (?, ?, ?, 'EQUIPPED')",
                 id, characterId, skillId);
+    }
+
+    // ---------------- T_CAMPAIGN_CHARACTER 战役角色卡 ----------------
+
+    @Test
+    void sameCharacterCannotBeRegisteredTwiceInOneCampaign() {
+        insertCampaignCharacter("it-cc-1", "it-cc-campaign", "it-cc-char");
+
+        assertThatThrownBy(() -> insertCampaignCharacter("it-cc-2", "it-cc-campaign", "it-cc-char"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_campaign_character where campaign_id = ?", "it-cc-campaign");
+    }
+
+    /**
+     * 反过来的守卫：同一张角色卡当然可以被**不同**战役登记。
+     * NPC 更是明确允许同时出现在多个战役里（Q-13），所以「一张卡同时只能占用一个未结束的战役」
+     * 这条应用层规则**只约束玩家角色**——这里用两行同时存在来守住这条区分。
+     */
+    @Test
+    void sameCharacterCanBeRegisteredInDifferentCampaigns() {
+        insertCampaignCharacter("it-cc-3", "it-cc-ca", "it-cc-char9");
+        insertCampaignCharacter("it-cc-4", "it-cc-cb", "it-cc-char9");
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_campaign_character where character_id = ?",
+                Integer.class, "it-cc-char9")).isEqualTo(2);
+
+        jdbc.update("delete from public.t_campaign_character where character_id = ?", "it-cc-char9");
+    }
+
+    /** 一个战役里可以有多张角色卡（玩家的 + NPC 的），所以 `campaign_id` 上不该有唯一约束。 */
+    @Test
+    void oneCampaignCanHoldMultipleCharacters() {
+        insertCampaignCharacter("it-cc-5", "it-cc-campaign2", "it-cc-chara");
+        insertCampaignCharacter("it-cc-6", "it-cc-campaign2", "it-cc-charb");
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_campaign_character where campaign_id = ?",
+                Integer.class, "it-cc-campaign2")).isEqualTo(2);
+
+        jdbc.update("delete from public.t_campaign_character where campaign_id = ?", "it-cc-campaign2");
+    }
+
+    /**
+     * 口径守卫：两条讨论中被明确否掉的回头路。
+     *
+     * 1. 关联表**不存卡主快照**（`user_id` 之类）——「这卡是谁的」由 `T_CHARACTER.user_id` 推出，
+     *    一列一义；存一份就会出现「卡主、快照、转让」三处要对齐。前提是**转让只发生在战役之外**（Q-44）。
+     * 2. 「哪张卡在用」**不挪到 `T_CAMPAIGN_MEMBER` 上**（乙案）——那会让 NPC 没有落点，
+     *    并把「退团」与「当前用哪张卡」耦合起来。
+     *
+     * 实测：把任意一列加回设计源，这条立刻变红。
+     */
+    @Test
+    void campaignCharacterDesignDoesNotRegress() {
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_CAMPAIGN_CHARACTER' "
+                        + "and column_name in ('USER_ID', 'OWNER_ID', 'PLAYER_ID')",
+                String.class)).as("关联表不该存卡主快照").isEmpty();
+
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_CAMPAIGN_MEMBER' and column_name = 'ACTIVE_CHARACTER_ID'",
+                String.class)).as("「哪张卡在用」不该挪到成员表上").isEmpty();
+    }
+
+    private void insertCampaignCharacter(String id, String campaignId, String characterId) {
+        jdbc.update("insert into public.t_campaign_character "
+                        + "(campaign_character_id, campaign_id, character_id, status) "
+                        + "values (?, ?, ?, 'ACTIVE')",
+                id, campaignId, characterId);
     }
 }

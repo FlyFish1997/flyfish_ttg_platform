@@ -201,6 +201,15 @@
         { "itemCode": "EQUIPPED", "itemLabel": "已装配", "sortNo": 1, "colorValue": "#67C23A" },
         { "itemCode": "UNEQUIPPED", "itemLabel": "已拆下", "sortNo": 2, "colorValue": "#909399" }
       ]
+    },
+    {
+      "_typeName": "战役角色状态",
+      "_typeName注意": "刻意只有两态：「阵亡」这类是**角色卡自己的状态**（CHARACTER_STATUS），不混进这张关联表——同「装备/卸下」与「还拥有/已移除」分开记是同一条道理。「同时只有一张在用」这条约束数据库表达不了（H2 没有部分唯一索引），写在应用层。",
+      "dictType": "CAMPAIGN_CHARACTER_STATUS",
+      "items": [
+        { "itemCode": "ACTIVE", "itemLabel": "在用", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "INACTIVE", "itemLabel": "已停用", "sortNo": 2, "colorValue": "#909399" }
+      ]
     }
   ]
 }

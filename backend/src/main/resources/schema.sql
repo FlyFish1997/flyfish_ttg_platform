@@ -63,6 +63,36 @@ alter table public.t_bookshelf add constraint if not exists pk_t_bookshelf prima
 
 create index if not exists idx_t_bookshelf_01 on public.t_bookshelf (shop_id);
 
+-- ======== t-campaign-character.json ========
+create table if not exists public.t_campaign_character (
+    campaign_character_id varchar(32) not null,
+    campaign_id varchar(32),
+    character_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_character is '战役角色卡（某个战役里出现的角色；玩家的卡与 NPC 共用这张表）';
+comment on column public.t_campaign_character.campaign_character_id is '记录ID';
+comment on column public.t_campaign_character.campaign_id is '所属战役（存战役的 campaign_id）';
+comment on column public.t_campaign_character.character_id is '角色卡（存角色卡的 character_id；玩家角色与 NPC 都是角色卡）';
+comment on column public.t_campaign_character.status is '状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）';
+comment on column public.t_campaign_character.created_at is '加入本战役的时间';
+comment on column public.t_campaign_character.updated_at is '最后修改时间';
+comment on column public.t_campaign_character.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_character.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_character.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_character add constraint if not exists pk_t_campaign_character primary key (campaign_character_id);
+
+create unique index if not exists uq_t_campaign_character on public.t_campaign_character (campaign_id, character_id);
+
+create index if not exists idx_t_campaign_character_02 on public.t_campaign_character (character_id);
+
 -- ======== t-campaign-member.json ========
 create table if not exists public.t_campaign_member (
     member_id varchar(32) not null,
@@ -1029,3 +1059,13 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_d8512ae147929554533f5dbba07', 'SKILL_HOLD_STATUS', 'UNEQUIPPED', '已拆下', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_HOLD_STATUS' and item_code = 'UNEQUIPPED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_690a57eae68c0fd0ca79b561c36', 'CAMPAIGN_CHARACTER_STATUS', 'ACTIVE', '在用', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_CHARACTER_STATUS' and item_code = 'ACTIVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_a8255ce3aac97b70329eefd2de7', 'CAMPAIGN_CHARACTER_STATUS', 'INACTIVE', '已停用', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_CHARACTER_STATUS' and item_code = 'INACTIVE');
