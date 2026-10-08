@@ -284,6 +284,151 @@ class ScenarioFlowTest extends AbstractApiTest {
         assertThat(ids).doesNotContain(theirScenarioId);
     }
 
+    // ---------- 可见性（Q-53：拥有者看全部，其他人只看已发布）----------
+
+    @Test
+    void draftScenarioIsInvisibleToOthers() {
+        String owner = createShopAndLogin("it_vis_o1_" + suffix);
+        String other = createShopAndLogin("it_vis_x1_" + suffix);
+        String scenarioId = createScenario(owner, "草稿不可见");
+
+        assertThat(get("/api/scenarios/" + scenarioId, owner).getStatusCode()).isEqualTo(HttpStatus.OK);
+        ResponseEntity<Map> asOther = get("/api/scenarios/" + scenarioId, other);
+        // 404 而不是 403 —— 403 等于承认"这东西存在"，而草稿的存在本身就不该被外人知道
+        assertThat(asOther.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(asOther.getBody().get("code")).isEqualTo(ErrorCode.SCENARIO_NOT_FOUND.code());
+    }
+
+    @Test
+    void publishedScenarioIsVisibleToOthers() {
+        String owner = createShopAndLogin("it_vis_o2_" + suffix);
+        String other = createShopAndLogin("it_vis_x2_" + suffix);
+        String scenarioId = createScenario(owner, "已发布可见");
+        post("/api/scenarios/" + scenarioId + "/publish", null, owner);
+
+        assertThat(get("/api/scenarios/" + scenarioId, other).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    /** 「其他人只能看到已发布」——**已归档不在其列**。 */
+    @Test
+    void archivedScenarioIsInvisibleToOthers() {
+        String owner = createShopAndLogin("it_vis_o3_" + suffix);
+        String other = createShopAndLogin("it_vis_x3_" + suffix);
+        String scenarioId = createScenario(owner, "已归档不可见");
+        post("/api/scenarios/" + scenarioId + "/publish", null, owner);
+        post("/api/scenarios/" + scenarioId + "/archive", null, owner);
+
+        assertThat(get("/api/scenarios/" + scenarioId, other).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(get("/api/scenarios/" + scenarioId, owner).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void othersOnlySeePublishedChapters() {
+        String owner = createShopAndLogin("it_vis_o4_" + suffix);
+        String other = createShopAndLogin("it_vis_x4_" + suffix);
+        String scenarioId = createScenario(owner, "章节可见性");
+        String publishedChapter = createChapter(owner, scenarioId, 1, "已发布章", "正文一");
+        String draftChapter = createChapter(owner, scenarioId, 2, "草稿章", "正文二");
+        post("/api/scenarios/" + scenarioId + "/publish", null, owner);
+        post("/api/chapters/" + publishedChapter + "/publish", null, owner);
+
+        // 拥有者看得到全部
+        assertThat(dataList(get("/api/scenarios/" + scenarioId + "/chapters", owner))).hasSize(2);
+
+        // 其他人只看得到已发布那一章
+        List<Map<String, Object>> visible = dataList(get("/api/scenarios/" + scenarioId + "/chapters", other));
+        assertThat(visible).hasSize(1);
+        assertThat(visible.get(0).get("chapterId")).isEqualTo(publishedChapter);
+
+        // 草稿章节的详情对其他人是 404
+        assertThat(get("/api/chapters/" + draftChapter, other).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    /** 剧本没发布时，它的章节列表对其他人也应当是 404（剧本都看不到，章节更不该看到）。 */
+    @Test
+    void chaptersOfDraftScenarioAreInvisibleToOthers() {
+        String owner = createShopAndLogin("it_vis_o5_" + suffix);
+        String other = createShopAndLogin("it_vis_x5_" + suffix);
+        String scenarioId = createScenario(owner, "草稿剧本的章节");
+        String chapterId = createChapter(owner, scenarioId, 1, "第一章", "正文");
+
+        assertThat(get("/api/scenarios/" + scenarioId + "/chapters", other).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(get("/api/chapters/" + chapterId, other).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    // ---------- 状态回退（Q-52：状态可回退）----------
+
+    @Test
+    void publishedScenarioCanBeRevertedToDraft() {
+        String owner = createShopAndLogin("it_rev_1_" + suffix);
+        String other = createShopAndLogin("it_rev_1x_" + suffix);
+        String scenarioId = createScenario(owner, "回退测试");
+        post("/api/scenarios/" + scenarioId + "/publish", null, owner);
+        assertThat(get("/api/scenarios/" + scenarioId, other).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/unpublish", null, owner);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("status")).isEqualTo("DRAFT");
+        // 可见性跟着状态走：回退成草稿后，别人又看不到了
+        assertThat(get("/api/scenarios/" + scenarioId, other).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void archivedScenarioCanBeRestored() {
+        String owner = createShopAndLogin("it_rev_2_" + suffix);
+        String scenarioId = createScenario(owner, "恢复测试");
+        post("/api/scenarios/" + scenarioId + "/publish", null, owner);
+        post("/api/scenarios/" + scenarioId + "/archive", null, owner);
+
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/unarchive", null, owner);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("status")).isEqualTo("PUBLISHED");
+    }
+
+    @Test
+    void draftCannotBeUnpublished() {
+        String owner = createShopAndLogin("it_rev_3_" + suffix);
+        String scenarioId = createScenario(owner, "草稿撤回");
+
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/unpublish", null, owner);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED.code());
+    }
+
+    /**
+     * 状态图是「草稿 ←→ 已发布 ←→ 已归档」，**相邻之间才可走**。
+     * 所以已归档不能直接撤回成草稿——要先恢复成已发布，再撤回。
+     */
+    @Test
+    void archivedCannotBeUnpublishedDirectly() {
+        String owner = createShopAndLogin("it_rev_4_" + suffix);
+        String scenarioId = createScenario(owner, "归档不能直接撤回");
+        post("/api/scenarios/" + scenarioId + "/publish", null, owner);
+        post("/api/scenarios/" + scenarioId + "/archive", null, owner);
+
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/unpublish", null, owner);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    @Test
+    void chapterCanBeUnpublished() {
+        String owner = createShopAndLogin("it_rev_5_" + suffix);
+        String scenarioId = createScenario(owner, "章节回退");
+        String chapterId = createChapter(owner, scenarioId, 1, "第一章", "正文");
+        post("/api/chapters/" + chapterId + "/publish", null, owner);
+
+        ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/unpublish", null, owner);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("status")).isEqualTo("DRAFT");
+    }
+
     // ---------- 辅助 ----------
 
     private String createScenario(String token, String name) {

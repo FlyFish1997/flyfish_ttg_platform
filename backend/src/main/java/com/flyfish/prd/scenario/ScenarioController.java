@@ -22,7 +22,8 @@ import java.util.List;
  * （「只有店家能创建剧本与章节」）的落点。店家自己不能改别人的剧本，那是服务层的
  * {@link ScenarioService#requireOwnedBy} 判的（错误码 40302，与"不是店家"40300 区分开）。
  *
- * 读接口只要求登录——**草稿剧本别人能不能看还没口径**（Q-53），暂时不设可见性限制。
+ * 读接口要求登录，并按**可见性口径**（Q-53）过滤：拥有者看得到全部，其他人只看得到已发布。
+ * 看不到时返回 **404 而不是 403**——403 等于承认"这东西存在"。
  */
 @RestController
 @RequestMapping("/api")
@@ -57,7 +58,8 @@ public class ScenarioController {
 
     @GetMapping("/scenarios/{scenarioId}")
     public ApiResponse<ScenarioDtos.ScenarioView> get(@PathVariable String scenarioId) {
-        return ApiResponse.ok(ScenarioDtos.ScenarioView.of(scenarioService.requireById(scenarioId)));
+        return ApiResponse.ok(ScenarioDtos.ScenarioView.of(
+                scenarioService.requireVisibleBy(scenarioId, CurrentUser.id())));
     }
 
     @PutMapping("/scenarios/{scenarioId}")
@@ -84,6 +86,22 @@ public class ScenarioController {
                 scenarioService.archive(scenarioId, CurrentUser.id())));
     }
 
+    /** 状态可回退（Q-52）：已发布 → 草稿。 */
+    @PostMapping("/scenarios/{scenarioId}/unpublish")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<ScenarioDtos.ScenarioView> unpublish(@PathVariable String scenarioId) {
+        return ApiResponse.ok(ScenarioDtos.ScenarioView.of(
+                scenarioService.unpublish(scenarioId, CurrentUser.id())));
+    }
+
+    /** 状态可回退（Q-52）：已归档 → 已发布。 */
+    @PostMapping("/scenarios/{scenarioId}/unarchive")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<ScenarioDtos.ScenarioView> unarchive(@PathVariable String scenarioId) {
+        return ApiResponse.ok(ScenarioDtos.ScenarioView.of(
+                scenarioService.unarchive(scenarioId, CurrentUser.id())));
+    }
+
     // ---------- 章节 ----------
 
     @PostMapping("/scenarios/{scenarioId}/chapters")
@@ -96,17 +114,18 @@ public class ScenarioController {
         return ApiResponse.ok(ScenarioDtos.ChapterView.of(chapter));
     }
 
-    /** 列表**不带正文**——一章两万字，列表带上它纯属自伤。 */
+    /** 列表**不带正文**——一章两万字，列表带上它纯属自伤。也只返回调用方看得到的那些。 */
     @GetMapping("/scenarios/{scenarioId}/chapters")
     public ApiResponse<List<ScenarioDtos.ChapterSummary>> listChapters(@PathVariable String scenarioId) {
-        return ApiResponse.ok(chapterService.listByScenario(scenarioId).stream()
+        return ApiResponse.ok(chapterService.listVisibleByScenario(scenarioId, CurrentUser.id()).stream()
                 .map(ScenarioDtos.ChapterSummary::of)
                 .toList());
     }
 
     @GetMapping("/chapters/{chapterId}")
     public ApiResponse<ScenarioDtos.ChapterView> getChapter(@PathVariable String chapterId) {
-        return ApiResponse.ok(ScenarioDtos.ChapterView.of(chapterService.requireById(chapterId)));
+        return ApiResponse.ok(ScenarioDtos.ChapterView.of(
+                chapterService.requireVisibleBy(chapterId, CurrentUser.id())));
     }
 
     @PutMapping("/chapters/{chapterId}")
@@ -123,5 +142,13 @@ public class ScenarioController {
     public ApiResponse<ScenarioDtos.ChapterView> publishChapter(@PathVariable String chapterId) {
         return ApiResponse.ok(ScenarioDtos.ChapterView.of(
                 chapterService.publish(chapterId, CurrentUser.id())));
+    }
+
+    /** 状态可回退（Q-52）：章节 已发布 → 草稿。 */
+    @PostMapping("/chapters/{chapterId}/unpublish")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<ScenarioDtos.ChapterView> unpublishChapter(@PathVariable String chapterId) {
+        return ApiResponse.ok(ScenarioDtos.ChapterView.of(
+                chapterService.unpublish(chapterId, CurrentUser.id())));
     }
 }
