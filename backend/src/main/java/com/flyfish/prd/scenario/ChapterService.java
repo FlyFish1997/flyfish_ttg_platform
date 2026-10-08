@@ -13,53 +13,83 @@ import java.util.List;
 /**
  * 章节。
  *
- * **归属判定一律看「剧本的创建者」，不看章节自己的 `creator_id`。**
- * 理由：章节是剧本的一部分，能改这份内容的权威在剧本上；
- * `creator_id` 只记「这一章是谁写的」，是事实记录，不是权限依据。
- * 这条在将来支持「转让剧本」时尤其重要——转让剧本，它的章节自然跟着走。
+ * **归属判定分两种情况**（Q-55）：
  *
- * 可见性（Q-53）：拥有者看得到全部；其他人**只能看到已发布的章节**，
- * 而且**剧本本身也必须已发布**（剧本都看不到，它的章节更不该看到）。
+ * | 情况 | 谁是它的主人 |
+ * |---|---|
+ * | **已构成剧本**（`scenario_id` 有值） | **剧本的创建者**——章节是剧本的一部分，权威在剧本上 |
+ * | **未构成剧本**（独立章节） | **章节自己的 `creator_id`** |
+ *
+ * 这条区分是「章节可以先于剧本创建」带来的：独立章节还没有剧本可依附，只能自己表达归属。
+ *
+ * 可见性（Q-53）：拥有者看得到全部；其他人**只能看到已发布的**。
+ * 另外，构成剧本的章节还要求**剧本本身也可见**（剧本都看不到，它的章节更不该看到）。
  */
 @Service
 public class ChapterService {
 
     private final ChapterRepository chapterRepository;
     private final ScenarioService scenarioService;
+    private final UserService userService;
 
-    public ChapterService(ChapterRepository chapterRepository, ScenarioService scenarioService) {
+    public ChapterService(ChapterRepository chapterRepository,
+                          ScenarioService scenarioService,
+                          UserService userService) {
         this.chapterRepository = chapterRepository;
         this.scenarioService = scenarioService;
+        this.userService = userService;
     }
 
+    // ---------- 创建 ----------
+
+    /** 直接建在某个剧本下（剧本必须是自己建的），序号须在该剧本内唯一。 */
     @Transactional
     public ChapterEntity create(String scenarioId, String userId, int chapterNo, String name, String content) {
-        // 剧本必须存在、且当前用户是它的创建者（校验第 8 条 + 归属）
         scenarioService.requireOwnedBy(scenarioId, userId);
         assertContentWithinLimit(content);
 
-        ChapterEntity chapter = new ChapterEntity();
-        chapter.setChapterId(UserService.newId());
+        ChapterEntity chapter = newChapter(userId, name, content);
         chapter.setScenarioId(scenarioId);
         chapter.setChapterNo(chapterNo);
+
+        return saveTranslatingDuplicateNo(chapter);
+    }
+
+    /**
+     * 建**独立章节**（Q-55）：先于剧本存在，`scenario_id` 与 `chapter_no` 都为空。
+     * 之后可以用 {@link #attach} 挂到某个剧本上。
+     */
+    @Transactional
+    public ChapterEntity createStandalone(String userId, String name, String content) {
+        assertContentWithinLimit(content);
+        ChapterEntity chapter = newChapter(userId, name, content);
+        // scenarioId / chapterNo 刻意留空——「未构成剧本」就是靠这两个空值表达的
+        return chapterRepository.save(chapter);
+    }
+
+    private ChapterEntity newChapter(String creatorId, String name, String content) {
+        ChapterEntity chapter = new ChapterEntity();
+        chapter.setChapterId(UserService.newId());
         chapter.setChapterName(name);
         chapter.setChapterContent(content);
-        chapter.setCreatorId(userId);
+        chapter.setCreatorId(creatorId);
         chapter.setStatus(ContentStatuses.CHAPTER_DRAFT);
         LocalDateTime now = LocalDateTime.now();
         chapter.setCreatedAt(now);
         chapter.setUpdatedAt(now);
+        return chapter;
+    }
 
+    /** saveAndFlush + 把唯一约束违例翻译成人话（并发下"先查后插"可能双双通过，唯一约束才是最终防线）。 */
+    private ChapterEntity saveTranslatingDuplicateNo(ChapterEntity chapter) {
         try {
-            // saveAndFlush：让唯一约束在这里就炸，而不是等到事务提交时才炸——
-            // 那样就没机会把它翻译成一个人能看懂的错误码了
             return chapterRepository.saveAndFlush(chapter);
         } catch (DataIntegrityViolationException ex) {
-            // 唯一约束是最终防线（并发下两次"先查后插"可能双双通过），必须接住它。
-            // 实测：去掉这里的翻译，重复序号会变成 500 而不是 409。
             throw new BizException(ErrorCode.CHAPTER_NO_TAKEN);
         }
     }
+
+    // ---------- 读 ----------
 
     @Transactional(readOnly = true)
     public ChapterEntity requireById(String chapterId) {
@@ -67,31 +97,54 @@ public class ChapterService {
                 .orElseThrow(() -> new BizException(ErrorCode.CHAPTER_NOT_FOUND));
     }
 
+    /** 章节归属人：构成剧本时看剧本的创建者，独立章节看自己的 creator_id。 */
+    @Transactional(readOnly = true)
+    public String ownerOf(ChapterEntity chapter) {
+        return chapter.getScenarioId() == null
+                ? chapter.getCreatorId()
+                : scenarioService.requireById(chapter.getScenarioId()).getCreatorId();
+    }
+
+    @Transactional(readOnly = true)
+    public ChapterEntity requireOwnedBy(String chapterId, String userId) {
+        ChapterEntity chapter = requireById(chapterId);
+        if (!ownerOf(chapter).equals(userId)) {
+            throw new BizException(ErrorCode.NOT_OWNER);
+        }
+        return chapter;
+    }
+
     /**
-     * 读章节的入口，带可见性判定（Q-53）。
-     *
-     * 看不到时返回 **404 而不是 403**——与剧本一致：403 等于承认"这东西存在"。
+     * 读章节的入口，带可见性判定（Q-53）。看不到时返回 **404 而不是 403**——
+     * 403 等于承认"这东西存在"。
      */
     @Transactional(readOnly = true)
     public ChapterEntity requireVisibleBy(String chapterId, String viewerId) {
         ChapterEntity chapter = requireById(chapterId);
-        ScenarioEntity scenario = scenarioService.requireById(chapter.getScenarioId());
-
-        if (scenario.getCreatorId().equals(viewerId)) {
-            return chapter;   // 拥有者看得到自己剧本下的全部章节
-        }
-        boolean scenarioVisible = ContentStatuses.SCENARIO_PUBLISHED.equals(scenario.getStatus());
-        boolean chapterVisible = ContentStatuses.CHAPTER_PUBLISHED.equals(chapter.getStatus());
-        if (!scenarioVisible || !chapterVisible) {
+        if (!isVisibleTo(chapter, viewerId)) {
             throw new BizException(ErrorCode.CHAPTER_NOT_FOUND);
         }
         return chapter;
     }
 
-    /** 列表：拥有者拿到全部；其他人只拿到**已发布**的那些（Q-53）。 */
+    private boolean isVisibleTo(ChapterEntity chapter, String viewerId) {
+        if (ownerOf(chapter).equals(viewerId)) {
+            return true;
+        }
+        if (!ContentStatuses.CHAPTER_PUBLISHED.equals(chapter.getStatus())) {
+            return false;
+        }
+        // 独立章节没有剧本要过；构成剧本的，剧本本身也得是可见的
+        if (chapter.getScenarioId() == null) {
+            return true;
+        }
+        return ContentStatuses.SCENARIO_PUBLISHED.equals(
+                scenarioService.requireById(chapter.getScenarioId()).getStatus());
+    }
+
+    /** 某个剧本下的章节列表：拥有者拿到全部，其他人只拿到已发布的。 */
     @Transactional(readOnly = true)
     public List<ChapterEntity> listVisibleByScenario(String scenarioId, String viewerId) {
-        // 剧本不可见就直接 404，而不是"空列表"——空列表会让人以为剧本是空的
         ScenarioEntity scenario = scenarioService.requireVisibleBy(scenarioId, viewerId);
         List<ChapterEntity> all = chapterRepository.findByScenarioIdOrderByChapterNoAsc(scenarioId);
 
@@ -103,10 +156,17 @@ public class ChapterService {
                 .toList();
     }
 
+    /** 我创建的、**还没被任何剧本使用**的独立章节（Q-55）。 */
+    @Transactional(readOnly = true)
+    public List<ChapterEntity> listMyStandalone(String userId) {
+        return chapterRepository.findByScenarioIdIsNullAndCreatorIdOrderByUpdatedAtDesc(userId);
+    }
+
+    // ---------- 写 ----------
+
     @Transactional
     public ChapterEntity update(String chapterId, String userId, String name, String content) {
-        ChapterEntity chapter = requireById(chapterId);
-        scenarioService.requireOwnedBy(chapter.getScenarioId(), userId);
+        ChapterEntity chapter = requireOwnedBy(chapterId, userId);
         if (content != null) {
             assertContentWithinLimit(content);
             chapter.setChapterContent(content);
@@ -116,6 +176,26 @@ public class ChapterService {
         }
         chapter.setUpdatedAt(LocalDateTime.now());
         return chapter;
+    }
+
+    /**
+     * 把**独立章节**挂到某个剧本上（Q-55）：设置 `scenario_id` 与 `chapter_no`。
+     *
+     * 两道前提：这一章还没被任何剧本使用；目标剧本必须是自己的（不能往别人的剧本里塞章节）。
+     * 挂上去之后，它的归属就从"自己"变成"剧本的创建者"了——因为 {@link #ownerOf} 的分支变了。
+     */
+    @Transactional
+    public ChapterEntity attach(String chapterId, String userId, String scenarioId, int chapterNo) {
+        ChapterEntity chapter = requireOwnedBy(chapterId, userId);
+        if (chapter.getScenarioId() != null) {
+            throw new BizException(ErrorCode.CONFLICT, "这一章已经属于某个剧本了，不能重复挂载");
+        }
+        scenarioService.requireOwnedBy(scenarioId, userId);
+
+        chapter.setScenarioId(scenarioId);
+        chapter.setChapterNo(chapterNo);
+        chapter.setUpdatedAt(LocalDateTime.now());
+        return saveTranslatingDuplicateNo(chapter);
     }
 
     // ---------- 状态流转（Q-52：可回退，章节只有两态）----------
@@ -133,13 +213,39 @@ public class ChapterService {
     }
 
     private ChapterEntity transit(String chapterId, String userId, String from, String to, String hint) {
-        ChapterEntity chapter = requireById(chapterId);
-        scenarioService.requireOwnedBy(chapter.getScenarioId(), userId);
+        ChapterEntity chapter = requireOwnedBy(chapterId, userId);
         if (!from.equals(chapter.getStatus())) {
             throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
                     "章节当前状态是 " + chapter.getStatus() + "，" + hint);
         }
         chapter.setStatus(to);
+        chapter.setUpdatedAt(LocalDateTime.now());
+        return chapter;
+    }
+
+    // ---------- 转让 ----------
+
+    /**
+     * 单独转让**独立章节**（Q-51 / Q-55）。
+     *
+     * **已构成剧本的章节不能单独转让**——那种情况请转让整个剧本（见 {@link ContentTransferService}），
+     * 否则会出现「章节归 A、它的剧本归 B」这种自相矛盾。
+     */
+    @Transactional
+    public ChapterEntity transferStandalone(String chapterId, String fromUserId, String toUserId) {
+        ChapterEntity chapter = requireOwnedBy(chapterId, fromUserId);
+
+        if (chapter.getScenarioId() != null) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "这一章已经构成剧本，不能单独转让——请转让它所属的剧本");
+        }
+        if (!ContentStatuses.CHAPTER_PUBLISHED.equals(chapter.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "只有已发布的章节才能转让，当前状态是 " + chapter.getStatus());
+        }
+        userService.requireShopAccount(toUserId);
+
+        chapter.setCreatorId(toUserId);
         chapter.setUpdatedAt(LocalDateTime.now());
         return chapter;
     }

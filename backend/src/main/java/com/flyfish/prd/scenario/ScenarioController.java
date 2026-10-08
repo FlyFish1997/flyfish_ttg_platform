@@ -138,34 +138,4 @@ public class ScenarioController {
                 .map(ScenarioDtos.ChapterSummary::of)
                 .toList());
     }
-
-    @GetMapping("/chapters/{chapterId}")
-    public ApiResponse<ScenarioDtos.ChapterView> getChapter(@PathVariable String chapterId) {
-        return ApiResponse.ok(ScenarioDtos.ChapterView.of(
-                chapterService.requireVisibleBy(chapterId, CurrentUser.id())));
-    }
-
-    @PutMapping("/chapters/{chapterId}")
-    @PreAuthorize(Roles.SHOP_OR_ADMIN)
-    public ApiResponse<ScenarioDtos.ChapterView> updateChapter(
-            @PathVariable String chapterId,
-            @Valid @RequestBody ScenarioDtos.UpdateChapterRequest request) {
-        return ApiResponse.ok(ScenarioDtos.ChapterView.of(chapterService.update(
-                chapterId, CurrentUser.id(), request.chapterName(), request.chapterContent())));
-    }
-
-    @PostMapping("/chapters/{chapterId}/publish")
-    @PreAuthorize(Roles.SHOP_OR_ADMIN)
-    public ApiResponse<ScenarioDtos.ChapterView> publishChapter(@PathVariable String chapterId) {
-        return ApiResponse.ok(ScenarioDtos.ChapterView.of(
-                chapterService.publish(chapterId, CurrentUser.id())));
-    }
-
-    /** 状态可回退（Q-52）：章节 已发布 → 草稿。 */
-    @PostMapping("/chapters/{chapterId}/unpublish")
-    @PreAuthorize(Roles.SHOP_OR_ADMIN)
-    public ApiResponse<ScenarioDtos.ChapterView> unpublishChapter(@PathVariable String chapterId) {
-        return ApiResponse.ok(ScenarioDtos.ChapterView.of(
-                chapterService.unpublish(chapterId, CurrentUser.id())));
-    }
 }

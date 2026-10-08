@@ -2,8 +2,6 @@ package com.flyfish.prd.scenario;
 
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
-import com.flyfish.prd.security.Roles;
-import com.flyfish.prd.user.UserEntity;
 import com.flyfish.prd.user.UserService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -57,7 +55,7 @@ public class ContentTransferService {
         // 章节一并跟随：连同它们的 creatorId 一起改，
         // 免得出现「剧本归新店、章节还记着老店」这种数据上的自相矛盾。
         //
-        // 注意这段**不是**权限所必需的：章节的权限判定本来就看剧本的创建者（见 ChapterService），
+        // 注意这段**不是**权限所必需的：章节的权限判定本来就看剧本的创建者（见 ChapterService.ownerOf），
         // 所以就算不改这里，新拥有者照样能改章节。它保的是**数据自洽**，
         // 因此必须用「查库断言」来验，靠权限测试是照不到它的。
         List<ChapterEntity> chapters = chapterRepository.findByScenarioIdOrderByChapterNoAsc(scenarioId);
@@ -69,11 +67,7 @@ public class ContentTransferService {
     }
 
     private void assertTransferTargetIsShop(String toUserId) {
-        // 引用存在性：接收方必须是真实用户（校验第 8 条）
-        UserEntity target = userService.requireById(toUserId);
-        boolean isShop = Roles.SHOP.equals(target.getUserType()) || Roles.ADMIN.equals(target.getUserType());
-        if (!isShop) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "转让对象必须是店家账号");
-        }
+        // 引用存在性（校验第 8 条）+ 「管理员算店家」（决策 24）都在这个方法里，只此一处
+        userService.requireShopAccount(toUserId);
     }
 }

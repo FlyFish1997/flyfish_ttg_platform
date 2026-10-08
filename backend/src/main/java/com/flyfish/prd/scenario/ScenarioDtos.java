@@ -74,6 +74,25 @@ public final class ScenarioDtos {
             @jakarta.validation.constraints.Size(max = ChapterEntity.MAX_CONTENT_LENGTH) String chapterContent) {
     }
 
+    /**
+     * 建**独立章节**（Q-55）：先于剧本存在，所以**没有 `chapterNo`、也没有剧本**。
+     * 序号要等它被挂到某个剧本上时才有意义（见 {@link AttachChapterRequest}）。
+     */
+    public record CreateStandaloneChapterRequest(
+            @jakarta.validation.constraints.NotBlank
+            @jakarta.validation.constraints.Size(max = 200) String chapterName,
+
+            @jakarta.validation.constraints.Size(max = ChapterEntity.MAX_CONTENT_LENGTH) String chapterContent) {
+    }
+
+    /** 把独立章节挂到某个剧本上：这时才需要序号（在同一剧本内唯一）。 */
+    public record AttachChapterRequest(
+            @jakarta.validation.constraints.NotBlank String scenarioId,
+
+            @jakarta.validation.constraints.NotNull
+            @jakarta.validation.constraints.Min(1) Integer chapterNo) {
+    }
+
     /** 列表用：**不含正文**，只给长度，够列表页显示"约 N 字"。 */
     public record ChapterSummary(
             String chapterId,

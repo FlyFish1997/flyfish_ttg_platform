@@ -93,6 +93,22 @@ public class UserService {
     }
 
     /**
+     * 取出来并断言「这是个店家账号」。
+     *
+     * 抽成公共方法是因为它有两处调用（转让剧本、转让独立章节）——
+     * 各写一遍迟早会漂移成两种判定，而「管理员算店家」这条口径（决策 24）正是靠这里保证的。
+     */
+    @Transactional(readOnly = true)
+    public UserEntity requireShopAccount(String userId) {
+        UserEntity user = requireById(userId);
+        boolean isShop = Roles.SHOP.equals(user.getUserType()) || Roles.ADMIN.equals(user.getUserType());
+        if (!isShop) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "目标账号必须是店家");
+        }
+        return user;
+    }
+
+    /**
      * 管理员创建店家账号（明确口径，Q-48）。**店家不能自行注册**。
      *
      * 手机号只是联系方式、可以重复（「一个手机号可绑多个账号」仍然成立），所以这里不做唯一性检查。

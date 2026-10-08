@@ -538,7 +538,153 @@ class ScenarioFlowTest extends AbstractApiTest {
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.NOT_OWNER.code());
     }
 
+    // ---------- 独立章节（Q-55：先于剧本创建，之后才被剧本使用）----------
+
+    @Test
+    void standaloneChapterCanBeCreatedWithoutScenario() {
+        String token = createShopAndLogin("it_sa_1_" + suffix);
+
+        ResponseEntity<Map> resp = post("/api/chapters",
+                Map.of("chapterName", "还没归属的章节", "chapterContent", "正文"), token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map<String, Object> body = data(resp);
+        // 「未构成剧本」就是靠这两个空值表达的
+        assertThat(body.get("scenarioId")).isNull();
+        assertThat(body.get("chapterNo")).isNull();
+        assertThat(body.get("status")).isEqualTo("DRAFT");
+    }
+
+    @Test
+    void standaloneChaptersAppearInMine() {
+        String token = createShopAndLogin("it_sa_2_" + suffix);
+        String chapterId = createStandaloneChapter(token, "独立的一章");
+
+        List<String> ids = dataList(get("/api/chapters/mine", token)).stream()
+                .map(row -> row.get("chapterId").toString())
+                .toList();
+
+        assertThat(ids).contains(chapterId);
+    }
+
+    @Test
+    void standaloneChapterCanBeAttachedToOwnScenario() {
+        String token = createShopAndLogin("it_sa_3_" + suffix);
+        String scenarioId = createScenario(token, "接收独立章节");
+        String chapterId = createStandaloneChapter(token, "准备挂载");
+
+        ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/attach",
+                Map.of("scenarioId", scenarioId, "chapterNo", 1), token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("scenarioId")).isEqualTo(scenarioId);
+        assertThat(data(resp).get("chapterNo")).isEqualTo(1);
+        // 挂上去之后就出现在剧本的章节列表里了
+        assertThat(dataList(get("/api/scenarios/" + scenarioId + "/chapters", token))).hasSize(1);
+    }
+
+    @Test
+    void cannotAttachToSomeoneElsesScenario() {
+        String owner = createShopAndLogin("it_sa_4a_" + suffix);
+        String other = createShopAndLogin("it_sa_4b_" + suffix);
+        String scenarioId = createScenario(owner, "别人的剧本");
+        String chapterId = createStandaloneChapter(other, "想塞进去");
+
+        ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/attach",
+                Map.of("scenarioId", scenarioId, "chapterNo", 1), other);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.NOT_OWNER.code());
+    }
+
+    @Test
+    void attachedChapterCannotBeAttachedAgain() {
+        String token = createShopAndLogin("it_sa_5_" + suffix);
+        String scenarioId = createScenario(token, "重复挂载");
+        String chapterId = createStandaloneChapter(token, "挂一次就好");
+        post("/api/chapters/" + chapterId + "/attach",
+                Map.of("scenarioId", scenarioId, "chapterNo", 1), token);
+
+        ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/attach",
+                Map.of("scenarioId", scenarioId, "chapterNo", 2), token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    @Test
+    void attachingWithDuplicateChapterNoIsRejected() {
+        String token = createShopAndLogin("it_sa_6_" + suffix);
+        String scenarioId = createScenario(token, "序号冲突");
+        createChapter(token, scenarioId, 1, "已有的第一章", "正文");
+        String chapterId = createStandaloneChapter(token, "也想当第一章");
+
+        ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/attach",
+                Map.of("scenarioId", scenarioId, "chapterNo", 1), token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.CHAPTER_NO_TAKEN.code());
+    }
+
+    /**
+     * **独立章节的归属看它自己的 `creator_id`**（没有剧本可依附）——
+     * 转让之后原主人立刻失效。这与「已构成剧本的章节归属看剧本」是两条不同的分支。
+     */
+    @Test
+    void standaloneChapterOwnershipFollowsItsOwnCreator() {
+        String from = createShopAndLogin("it_sa_7a_" + suffix);
+        String to = createShopAndLogin("it_sa_7b_" + suffix);
+        String chapterId = createStandaloneChapter(from, "待转让的独立章节");
+        post("/api/chapters/" + chapterId + "/publish", null, from);
+
+        ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/transfer",
+                Map.of("toUserId", userIdOf(to)), from);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(put("/api/chapters/" + chapterId, Map.of("chapterName", "新主人改名"), to).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(put("/api/chapters/" + chapterId, Map.of("chapterName", "老主人改名"), from).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    /** **已构成剧本的章节不能单独转让**——否则会出现「章节归 A、它的剧本归 B」这种自相矛盾。 */
+    @Test
+    void attachedChapterCannotBeTransferredAlone() {
+        String owner = createShopAndLogin("it_sa_8a_" + suffix);
+        String to = createShopAndLogin("it_sa_8b_" + suffix);
+        String scenarioId = createScenario(owner, "有自己的剧本");
+        String chapterId = createChapter(owner, scenarioId, 1, "第一章", "正文");
+        post("/api/scenarios/" + scenarioId + "/publish", null, owner);
+        post("/api/chapters/" + chapterId + "/publish", null, owner);
+
+        ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/transfer",
+                Map.of("toUserId", userIdOf(to)), owner);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+    }
+
+    /** 独立章节的可见性同样跟着状态走（Q-53）：草稿别人看不到，发布后才看得到。 */
+    @Test
+    void standaloneChapterVisibilityFollowsStatus() {
+        String owner = createShopAndLogin("it_sa_9a_" + suffix);
+        String other = createShopAndLogin("it_sa_9b_" + suffix);
+        String chapterId = createStandaloneChapter(owner, "可见性");
+
+        assertThat(get("/api/chapters/" + chapterId, other).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+
+        post("/api/chapters/" + chapterId + "/publish", null, owner);
+
+        assertThat(get("/api/chapters/" + chapterId, other).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
     // ---------- 辅助 ----------
+
+    private String createStandaloneChapter(String token, String name) {
+        ResponseEntity<Map> resp = post("/api/chapters",
+                Map.of("chapterName", name, "chapterContent", "正文"), token);
+        assertThat(resp.getStatusCode()).as("建独立章节应当成功").isEqualTo(HttpStatus.OK);
+        return data(resp).get("chapterId").toString();
+    }
 
     private String userIdOf(String token) {
         return data(get("/api/users/me", token)).get("userId").toString();
