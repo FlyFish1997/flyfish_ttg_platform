@@ -31,10 +31,14 @@ public class ScenarioController {
 
     private final ScenarioService scenarioService;
     private final ChapterService chapterService;
+    private final ContentTransferService transferService;
 
-    public ScenarioController(ScenarioService scenarioService, ChapterService chapterService) {
+    public ScenarioController(ScenarioService scenarioService,
+                              ChapterService chapterService,
+                              ContentTransferService transferService) {
         this.scenarioService = scenarioService;
         this.chapterService = chapterService;
+        this.transferService = transferService;
     }
 
     // ---------- 剧本 ----------
@@ -100,6 +104,19 @@ public class ScenarioController {
     public ApiResponse<ScenarioDtos.ScenarioView> unarchive(@PathVariable String scenarioId) {
         return ApiResponse.ok(ScenarioDtos.ScenarioView.of(
                 scenarioService.unarchive(scenarioId, CurrentUser.id())));
+    }
+
+    /**
+     * 转让（Q-51 / Q-54）：**即刻生效**，不需要对方接受；只有已发布的能转让；
+     * 接收方必须是店家；**它的章节一并跟随**。
+     */
+    @PostMapping("/scenarios/{scenarioId}/transfer")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<ScenarioDtos.ScenarioView> transfer(
+            @PathVariable String scenarioId,
+            @Valid @RequestBody ScenarioDtos.TransferRequest request) {
+        return ApiResponse.ok(ScenarioDtos.ScenarioView.of(
+                transferService.transferScenario(scenarioId, CurrentUser.id(), request.toUserId())));
     }
 
     // ---------- 章节 ----------

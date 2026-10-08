@@ -46,6 +46,16 @@ public final class ScenarioDtos {
         }
     }
 
+    /**
+     * 转让请求（Q-51 / Q-54）。
+     *
+     * `toUserId` 是**接收方的用户ID**，必须是店家账号；转让**即刻生效**，不需要对方接受。
+     * 只有已发布的内容能转让。
+     */
+    public record TransferRequest(
+            @jakarta.validation.constraints.NotBlank String toUserId) {
+    }
+
     // ---------- 章节 ----------
 
     public record CreateChapterRequest(

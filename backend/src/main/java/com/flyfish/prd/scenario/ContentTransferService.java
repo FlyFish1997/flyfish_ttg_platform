@@ -1,0 +1,79 @@
+package com.flyfish.prd.scenario;
+
+import com.flyfish.prd.common.BizException;
+import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.security.Roles;
+import com.flyfish.prd.user.UserEntity;
+import com.flyfish.prd.user.UserService;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * 内容转让（Q-51 / Q-54）。
+ *
+ * 明确口径：
+ * - **只有「已发布」的内容能转让**——草稿与已归档都不行；
+ * - **即刻生效**，不需要接收方接受（与「剧本分享」同一套风格）；
+ * - **任何状态都不可复制**——所以这里只有 transfer，没有 copy；
+ * - 接收方**必须是店家账号**；
+ * - **转让剧本时，它的章节一并跟随**——章节是剧本的一部分，「谁能改这份内容」的权威在剧本上。
+ *
+ * 为什么单独一个类：这是**跨两个聚合**的操作（改剧本的归属，同时改它所有章节的归属）。
+ * 塞进 {@link ScenarioService} 会让它去依赖章节的持久化；塞进 {@link ChapterService} 更别扭。
+ * 放在这里，两边的服务各自保持单一职责。
+ */
+@Service
+public class ContentTransferService {
+
+    private final ChapterRepository chapterRepository;
+    private final UserService userService;
+    private final ScenarioService scenarioService;
+
+    public ContentTransferService(ChapterRepository chapterRepository,
+                                  UserService userService,
+                                  ScenarioService scenarioService) {
+        this.chapterRepository = chapterRepository;
+        this.userService = userService;
+        this.scenarioService = scenarioService;
+    }
+
+    @Transactional
+    public ScenarioEntity transferScenario(String scenarioId, String fromUserId, String toUserId) {
+        // 只有当前拥有者能发起
+        ScenarioEntity scenario = scenarioService.requireOwnedBy(scenarioId, fromUserId);
+
+        if (!ContentStatuses.SCENARIO_PUBLISHED.equals(scenario.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "只有已发布的剧本才能转让，当前状态是 " + scenario.getStatus());
+        }
+        assertTransferTargetIsShop(toUserId);
+
+        scenario.setCreatorId(toUserId);
+        scenario.setUpdatedAt(LocalDateTime.now());
+
+        // 章节一并跟随：连同它们的 creatorId 一起改，
+        // 免得出现「剧本归新店、章节还记着老店」这种数据上的自相矛盾。
+        //
+        // 注意这段**不是**权限所必需的：章节的权限判定本来就看剧本的创建者（见 ChapterService），
+        // 所以就算不改这里，新拥有者照样能改章节。它保的是**数据自洽**，
+        // 因此必须用「查库断言」来验，靠权限测试是照不到它的。
+        List<ChapterEntity> chapters = chapterRepository.findByScenarioIdOrderByChapterNoAsc(scenarioId);
+        for (ChapterEntity chapter : chapters) {
+            chapter.setCreatorId(toUserId);
+            chapter.setUpdatedAt(LocalDateTime.now());
+        }
+        return scenario;
+    }
+
+    private void assertTransferTargetIsShop(String toUserId) {
+        // 引用存在性：接收方必须是真实用户（校验第 8 条）
+        UserEntity target = userService.requireById(toUserId);
+        boolean isShop = Roles.SHOP.equals(target.getUserType()) || Roles.ADMIN.equals(target.getUserType());
+        if (!isShop) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "转让对象必须是店家账号");
+        }
+    }
+}

@@ -429,7 +429,120 @@ class ScenarioFlowTest extends AbstractApiTest {
         assertThat(data(resp).get("status")).isEqualTo("DRAFT");
     }
 
+    // ---------- 转让（Q-51 / Q-54：即刻生效、章节跟随）----------
+
+    @Test
+    void transferMovesOwnershipImmediatelyAndChaptersFollow() {
+        String from = createShopAndLogin("it_tr_a1_" + suffix);
+        String to = createShopAndLogin("it_tr_b1_" + suffix);
+        String scenarioId = createScenario(from, "待转让");
+        String chapterId = createChapter(from, scenarioId, 1, "第一章", "正文");
+        post("/api/scenarios/" + scenarioId + "/publish", null, from);
+
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/transfer",
+                Map.of("toUserId", userIdOf(to)), from);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("creatorId")).isEqualTo(userIdOf(to));
+
+        // 新拥有者能改剧本，也能改它下面的章节——**章节跟随**，不是只换了剧本的表头
+        assertThat(put("/api/scenarios/" + scenarioId, Map.of("scenarioName", "改名"), to).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(put("/api/chapters/" + chapterId, Map.of("chapterName", "改章节名"), to).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+
+        // 原拥有者立刻失去修改权
+        assertThat(put("/api/scenarios/" + scenarioId, Map.of("scenarioName", "还想改"), from).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(put("/api/chapters/" + chapterId, Map.of("chapterName", "还想改"), from).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+
+        // **数据也要跟着改**，只换剧本的表头不算数。
+        //
+        // 这条断言不能省：上面那些权限断言**照不到**这里的同步——章节的权限判定看的是
+        // 剧本的创建者，所以就算不更新章节的 creatorId，新拥有者照样改得动。
+        // 真正会露馅的是数据本身：剧本归了新店、章节却还记着老店。
+        assertThat(jdbc.queryForObject(
+                "select creator_id from public.t_chapter where chapter_id = ?", String.class, chapterId))
+                .as("章节的创建人必须随剧本一起改").isEqualTo(userIdOf(to));
+    }
+
+    /** 转让之后，可见性也跟着走：内容回退成草稿，只有**新**拥有者看得到。 */
+    @Test
+    void afterTransferOnlyNewOwnerSeesDraft() {
+        String from = createShopAndLogin("it_tr_a2_" + suffix);
+        String to = createShopAndLogin("it_tr_b2_" + suffix);
+        String scenarioId = createScenario(from, "转让后可见性");
+        post("/api/scenarios/" + scenarioId + "/publish", null, from);
+        post("/api/scenarios/" + scenarioId + "/transfer", Map.of("toUserId", userIdOf(to)), from);
+        post("/api/scenarios/" + scenarioId + "/unpublish", null, to);
+
+        assertThat(get("/api/scenarios/" + scenarioId, to).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(get("/api/scenarios/" + scenarioId, from).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    /** 只有已发布的内容能转让（Q-51）。 */
+    @Test
+    void draftCannotBeTransferred() {
+        String from = createShopAndLogin("it_tr_d1_" + suffix);
+        String to = createShopAndLogin("it_tr_d2_" + suffix);
+        String scenarioId = createScenario(from, "草稿不能转让");
+
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/transfer",
+                Map.of("toUserId", userIdOf(to)), from);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED.code());
+    }
+
+    @Test
+    void archivedCannotBeTransferred() {
+        String from = createShopAndLogin("it_tr_e1_" + suffix);
+        String to = createShopAndLogin("it_tr_e2_" + suffix);
+        String scenarioId = createScenario(from, "已归档不能转让");
+        post("/api/scenarios/" + scenarioId + "/publish", null, from);
+        post("/api/scenarios/" + scenarioId + "/archive", null, from);
+
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/transfer",
+                Map.of("toUserId", userIdOf(to)), from);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    /** 接收方必须是店家——转给玩家不行。 */
+    @Test
+    void cannotTransferToPlayer() {
+        String from = createShopAndLogin("it_tr_p1_" + suffix);
+        String playerToken = createUserAndLogin("it_tr_p2_" + suffix, Roles.PLAYER);
+        String scenarioId = createScenario(from, "转给玩家");
+        post("/api/scenarios/" + scenarioId + "/publish", null, from);
+
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/transfer",
+                Map.of("toUserId", userIdOf(playerToken)), from);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+    }
+
+    @Test
+    void onlyOwnerCanInitiateTransfer() {
+        String owner = createShopAndLogin("it_tr_o1_" + suffix);
+        String other = createShopAndLogin("it_tr_o2_" + suffix);
+        String scenarioId = createScenario(owner, "别人不能转让我的");
+        post("/api/scenarios/" + scenarioId + "/publish", null, owner);
+
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/transfer",
+                Map.of("toUserId", userIdOf(other)), other);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.NOT_OWNER.code());
+    }
+
     // ---------- 辅助 ----------
+
+    private String userIdOf(String token) {
+        return data(get("/api/users/me", token)).get("userId").toString();
+    }
 
     private String createScenario(String token, String name) {
         ResponseEntity<Map> resp = post("/api/scenarios",
