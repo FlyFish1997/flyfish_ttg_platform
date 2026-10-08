@@ -35,6 +35,24 @@ public final class UserDtos {
             @jakarta.validation.constraints.NotBlank String password) {
     }
 
+    /**
+     * 管理员创建店家账号（明确口径，Q-48）。
+     *
+     * **店家不能自行注册**——注册接口只产生玩家账号，店家账号只能由管理员建。
+     * 手机号是**可重复的联系方式**（一个手机号可绑多个账号仍成立），不是登录凭据。
+     */
+    public record CreateShopRequest(
+            @jakarta.validation.constraints.NotBlank
+            @jakarta.validation.constraints.Size(max = 64) String loginName,
+
+            @jakarta.validation.constraints.NotBlank
+            @com.flyfish.prd.common.validation.ValidPassword String password,
+
+            @jakarta.validation.constraints.Size(max = 100) String nickname,
+
+            @jakarta.validation.constraints.Size(max = 32) String phone) {
+    }
+
     public record TokenResponse(String token, String userId, String userType, String nickname) {
     }
 

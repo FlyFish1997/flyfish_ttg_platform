@@ -91,4 +91,17 @@ public class UserService {
         return repository.findById(userId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "用户不存在"));
     }
+
+    /**
+     * 管理员创建店家账号（明确口径，Q-48）。**店家不能自行注册**。
+     *
+     * 手机号只是联系方式、可以重复（「一个手机号可绑多个账号」仍然成立），所以这里不做唯一性检查。
+     */
+    @Transactional
+    public UserEntity createShop(String loginName, String rawPassword, String nickname, String phone) {
+        UserEntity shop = createUser(loginName, rawPassword, nickname, Roles.SHOP);
+        shop.setPhone(phone);
+        shop.setUpdatedAt(LocalDateTime.now());
+        return shop;
+    }
 }

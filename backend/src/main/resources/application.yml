@@ -47,3 +47,13 @@ app:
     secret: ${APP_JWT_SECRET:flyfish-dev-only-secret-please-replace-me-0123456789}
     # 令牌有效期（分钟）。默认 12 小时。
     ttl-minutes: 720
+
+  # 预设管理员账号（Q-48）：先有管理员，再由管理员创建店家账号。
+  # 语义是"不存在才创建"，**绝不覆盖**——管理员改过的密码不会被这里的值冲回去。
+  bootstrap-admin:
+    login-name: admin
+    # 优先用这个（走环境变量）；留空则退回下面的默认密码
+    password: ${APP_BOOTSTRAP_ADMIN_PASSWORD:}
+    # ⚠️ 开发默认密码，**上线前必须替换**；启动时会打 WARN 提醒。
+    # 它必须满足密码强度策略（9~13 位、字母+数字、无特殊字符），否则启动直接失败。
+    default-password: Admin12345

@@ -44,4 +44,14 @@ public class PasswordStrengthValidator implements ConstraintValidator<ValidPassw
     private boolean isAsciiLetter(char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
     }
+
+    /**
+     * 供**非 Bean Validation 场景**复用，例如启动时校验预设管理员密码。
+     *
+     * 抽成静态方法的理由：如果启动引导只写一遍"长度够不够"，它和这里的规则就会各自漂移——
+     * 而"预设密码不符合自己定的策略"这种问题不该等到用户登录时才发现。
+     */
+    public static boolean isStrong(String value) {
+        return new PasswordStrengthValidator().isValid(value, null);
+    }
 }

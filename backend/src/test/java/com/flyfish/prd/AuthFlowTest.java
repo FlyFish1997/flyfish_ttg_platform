@@ -3,10 +3,12 @@ package com.flyfish.prd;
 import com.flyfish.prd.common.ApiResponse;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.security.Roles;
+import com.flyfish.prd.user.AdminBootstrap;
 import com.flyfish.prd.user.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -18,6 +20,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.RestClient;
@@ -54,9 +57,29 @@ class AuthFlowTest {
     @Autowired
     private JdbcTemplate jdbc;
 
+    @Autowired
+    private AdminBootstrap adminBootstrap;
+
+    @Autowired
+    private PasswordEncoder passwordEncoder;
+
+    @Value("${app.bootstrap-admin.login-name}")
+    private String adminLogin;
+
+    /** 与 AdminBootstrap 用同一套取值逻辑：配了就用配的，没配就用默认密码。 */
+    @Value("${app.bootstrap-admin.password:}")
+    private String adminConfiguredPassword;
+
+    @Value("${app.bootstrap-admin.default-password}")
+    private String adminDefaultPassword;
+
     private RestClient client;
 
     private final String suffix = UUID.randomUUID().toString().substring(0, 8);
+
+    private String adminPassword() {
+        return adminConfiguredPassword.isBlank() ? adminDefaultPassword : adminConfiguredPassword;
+    }
 
     @BeforeEach
     void setUp() {
@@ -272,7 +295,120 @@ class AuthFlowTest {
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
+    // ---------- 预设管理员 + 店家账号（Q-48） ----------
+
+    /** 预设管理员账号由启动引导创建，可以直接登录。 */
+    @Test
+    void bootstrapAdminCanLogin() {
+        ResponseEntity<Map> resp = post("/api/auth/login",
+                Map.of("loginName", adminLogin, "password", adminPassword()), null);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("userType")).isEqualTo(Roles.ADMIN);
+    }
+
+    /**
+     * **引导"不存在才创建"，绝不覆盖。**
+     *
+     * 改掉密码后再跑一次引导，新密码必须仍然可登录——否则管理员改过的密码
+     * 会在下次重启时被配置里的默认值冲回去（与字典种子同一条纪律）。
+     */
+    @Test
+    void bootstrapDoesNotOverwriteExistingAdmin() {
+        String originalHash = jdbc.queryForObject(
+                "select password_hash from public.t_user where login_name = ?", String.class, adminLogin);
+
+        try {
+            String changed = "Changed1234";
+            jdbc.update("update public.t_user set password_hash = ? where login_name = ?",
+                    passwordEncoder.encode(changed), adminLogin);
+
+            adminBootstrap.run(null);   // 再跑一次引导
+
+            ResponseEntity<Map> resp = post("/api/auth/login",
+                    Map.of("loginName", adminLogin, "password", changed), null);
+            assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        } finally {
+            // 上下文在同类各用例间共享，改过的密码必须还原，否则会污染其它用例
+            jdbc.update("update public.t_user set password_hash = ? where login_name = ?", originalHash, adminLogin);
+        }
+    }
+
+    /** 管理员建店家账号 → 店家能登录，且类型是 SHOP。 */
+    @Test
+    void adminCreatesShopAndShopCanLogin() {
+        String adminToken = login(adminLogin, adminPassword());
+        String shopLogin = "it_shopacc_" + suffix;
+
+        ResponseEntity<Map> created = exchange(HttpMethod.POST, "/api/admin/shops",
+                Map.of("loginName", shopLogin, "password", "Shop12345",
+                        "nickname", "测试店家", "phone", "13800000000"),
+                adminToken);
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(created).get("userType")).isEqualTo(Roles.SHOP);
+
+        ResponseEntity<Map> loginResp = post("/api/auth/login",
+                Map.of("loginName", shopLogin, "password", "Shop12345"), null);
+        assertThat(loginResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(loginResp).get("userType")).isEqualTo(Roles.SHOP);
+    }
+
+    /** **只有管理员**能建店家账号——店家自己也不行，玩家更不行。 */
+    @Test
+    void onlyAdminCanCreateShop() {
+        String playerToken = registerAndGetToken("it_p_" + suffix, Roles.PLAYER);
+        String shopToken = registerAndGetToken("it_s_" + suffix, Roles.SHOP);
+
+        for (String token : List.of(playerToken, shopToken)) {
+            ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/admin/shops",
+                    Map.of("loginName", "it_nope_" + suffix, "password", "Nope12345"), token);
+            assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.FORBIDDEN.code());
+        }
+    }
+
+    /** 建店家账号也要守密码强度策略——管理员不能成为绕过策略的后门。 */
+    @Test
+    void createShopAlsoEnforcesPasswordPolicy() {
+        String adminToken = login(adminLogin, adminPassword());
+
+        ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/admin/shops",
+                Map.of("loginName", "it_weakshop_" + suffix, "password", "abc"), adminToken);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+    }
+
+    /**
+     * **手机号登录撤回后，这条既有口径完好无损**：一个手机号仍可绑多个账号。
+     * 它同时也证明「撤回」没有被顺手扩大成"把 phone 也一起改了"。
+     */
+    @Test
+    void onePhoneCanStillBindMultipleAccounts() {
+        String adminToken = login(adminLogin, adminPassword());
+        String phone = "139" + suffix.replaceAll("[^0-9]", "0");
+
+        for (int i = 0; i < 2; i++) {
+            ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/admin/shops",
+                    Map.of("loginName", "it_share" + i + "_" + suffix,
+                            "password", "Shop12345", "phone", phone),
+                    adminToken);
+            assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        }
+
+        Integer bound = jdbc.queryForObject(
+                "select count(*) from public.t_user where phone = ?", Integer.class, phone);
+        assertThat(bound).isEqualTo(2);
+    }
+
     // ---------- 辅助 ----------
+
+    private String login(String loginName, String password) {
+        ResponseEntity<Map> resp = post("/api/auth/login",
+                Map.of("loginName", loginName, "password", password), null);
+        assertThat(resp.getStatusCode()).as("登录应当成功：%s", loginName).isEqualTo(HttpStatus.OK);
+        return data(resp).get("token").toString();
+    }
 
     private String registerAndGetToken(String login, String userType) {
         userService.createUser(login, "secret123", login, userType);
