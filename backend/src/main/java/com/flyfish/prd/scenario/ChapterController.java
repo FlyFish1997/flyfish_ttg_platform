@@ -80,6 +80,17 @@ public class ChapterController {
                 chapterId, CurrentUser.id(), request.scenarioId(), request.chapterNo())));
     }
 
+    /**
+     * 把已挂载的章节**摘下来**，变回独立章节（Q-56）。
+     * 摘除不改变归属人——已挂载章节的主人是剧本的创建者，摘下来之后还是同一个。
+     */
+    @PostMapping("/{chapterId}/detach")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<ScenarioDtos.ChapterView> detach(@PathVariable String chapterId) {
+        return ApiResponse.ok(ScenarioDtos.ChapterView.of(
+                chapterService.detach(chapterId, CurrentUser.id())));
+    }
+
     @PostMapping("/{chapterId}/publish")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<ScenarioDtos.ChapterView> publish(@PathVariable String chapterId) {

@@ -178,6 +178,8 @@ public class ChapterService {
         return chapter;
     }
 
+    // ---------- 挂载 / 摘除（Q-55 / Q-56）----------
+
     /**
      * 把**独立章节**挂到某个剧本上（Q-55）：设置 `scenario_id` 与 `chapter_no`。
      *
@@ -196,6 +198,29 @@ public class ChapterService {
         chapter.setChapterNo(chapterNo);
         chapter.setUpdatedAt(LocalDateTime.now());
         return saveTranslatingDuplicateNo(chapter);
+    }
+
+    /**
+     * 把已挂载的章节**摘下来**，变回独立章节（Q-56）：`scenario_id` 与 `chapter_no` 一起置空。
+     *
+     * **刻意不加状态限制**——与 {@link #attach} 对称（那边也没有状态限制）。
+     * ❓ 但"从**已发布**的剧本里摘章节要不要拦"还没有口径 → **Q-57**：
+     * 摘走一章会让已开团场次的「进度章节归属」失效（应用层校验第 5 条）。
+     *
+     * 摘除**不改变归属人**：已挂载章节的主人本来就是剧本的创建者，而它的 `creator_id`
+     * 在转让剧本时也一并更新过，所以摘下来之后主人还是同一个。
+     */
+    @Transactional
+    public ChapterEntity detach(String chapterId, String userId) {
+        ChapterEntity chapter = requireOwnedBy(chapterId, userId);
+        if (chapter.getScenarioId() == null) {
+            throw new BizException(ErrorCode.CONFLICT, "这一章本来就是独立章节，没有被任何剧本使用");
+        }
+
+        chapter.setScenarioId(null);
+        chapter.setChapterNo(null);
+        chapter.setUpdatedAt(LocalDateTime.now());
+        return chapter;
     }
 
     // ---------- 状态流转（Q-52：可回退，章节只有两态）----------

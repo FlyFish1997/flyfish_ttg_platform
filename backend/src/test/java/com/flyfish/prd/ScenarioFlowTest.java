@@ -677,6 +677,82 @@ class ScenarioFlowTest extends AbstractApiTest {
         assertThat(get("/api/chapters/" + chapterId, other).getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
+    // ---------- 摘除（Q-56：已挂载的章节可以摘下来变回独立章节）----------
+
+    @Test
+    void attachedChapterCanBeDetached() {
+        String token = createShopAndLogin("it_dt_1_" + suffix);
+        String scenarioId = createScenario(token, "会被摘掉一章");
+        String chapterId = createChapter(token, scenarioId, 1, "第一章", "正文");
+
+        ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/detach", null, token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map<String, Object> body = data(resp);
+        assertThat(body.get("scenarioId")).isNull();
+        assertThat(body.get("chapterNo")).isNull();
+
+        // 从剧本的章节列表里消失了……
+        assertThat(dataList(get("/api/scenarios/" + scenarioId + "/chapters", token))).isEmpty();
+        // ……回到了「我的独立章节」里
+        List<String> standalone = dataList(get("/api/chapters/mine", token)).stream()
+                .map(row -> row.get("chapterId").toString())
+                .toList();
+        assertThat(standalone).contains(chapterId);
+    }
+
+    /** 摘除**不改变归属人**：摘完还是同一个人改得动。 */
+    @Test
+    void detachKeepsTheSameOwner() {
+        String token = createShopAndLogin("it_dt_2_" + suffix);
+        String scenarioId = createScenario(token, "归属不变");
+        String chapterId = createChapter(token, scenarioId, 1, "第一章", "正文");
+
+        post("/api/chapters/" + chapterId + "/detach", null, token);
+
+        assertThat(put("/api/chapters/" + chapterId, Map.of("chapterName", "摘完还能改"), token).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+    }
+
+    /** 摘下来之后还能再挂回去（往返）。 */
+    @Test
+    void detachedChapterCanBeAttachedAgain() {
+        String token = createShopAndLogin("it_dt_3_" + suffix);
+        String scenarioId = createScenario(token, "往返");
+        String chapterId = createChapter(token, scenarioId, 1, "第一章", "正文");
+        post("/api/chapters/" + chapterId + "/detach", null, token);
+
+        ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/attach",
+                Map.of("scenarioId", scenarioId, "chapterNo", 5), token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("chapterNo")).isEqualTo(5);
+    }
+
+    @Test
+    void standaloneChapterCannotBeDetached() {
+        String token = createShopAndLogin("it_dt_4_" + suffix);
+        String chapterId = createStandaloneChapter(token, "本来就是独立的");
+
+        ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/detach", null, token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    /** 别人的剧本里的章节，摘不动。 */
+    @Test
+    void otherShopCannotDetach() {
+        String owner = createShopAndLogin("it_dt_5a_" + suffix);
+        String other = createShopAndLogin("it_dt_5b_" + suffix);
+        String scenarioId = createScenario(owner, "别人摘不动");
+        String chapterId = createChapter(owner, scenarioId, 1, "第一章", "正文");
+
+        ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/detach", null, other);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.NOT_OWNER.code());
+    }
+
     // ---------- 辅助 ----------
 
     private String createStandaloneChapter(String token, String name) {
