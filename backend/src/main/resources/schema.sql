@@ -275,7 +275,9 @@ create table if not exists public.t_character (
     profession_level int,
     profession_exp int,
     health_point int,
+    max_health_point int,
     spirit_point int,
+    max_spirit_point int,
     mind_point int,
     profession_point int,
     stamina_point int,
@@ -306,8 +308,10 @@ comment on column public.t_character.exp is '现有经验值';
 comment on column public.t_character.profession_id is '职业（存职业表的 profession_id）';
 comment on column public.t_character.profession_level is '职业等级';
 comment on column public.t_character.profession_exp is '职业现有经验值';
-comment on column public.t_character.health_point is '生命值';
-comment on column public.t_character.spirit_point is '精神值（与「精神属性 spirit」是两回事）';
+comment on column public.t_character.health_point is '当前生命值（上限见 max_health_point）';
+comment on column public.t_character.max_health_point is '生命值上限';
+comment on column public.t_character.spirit_point is '当前精神值（与「精神属性 spirit」是两回事；上限见 max_spirit_point）';
+comment on column public.t_character.max_spirit_point is '精神值上限';
 comment on column public.t_character.mind_point is '心灵点';
 comment on column public.t_character.profession_point is '职业点';
 comment on column public.t_character.stamina_point is '体力点';

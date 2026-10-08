@@ -1021,10 +1021,11 @@ class SchemaInitTest {
         assertThat(number(characterColumn("RESERVE_2"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
         assertThat(number(characterColumn("RESERVE_3"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
 
-        // 等级、经验、五种资源点、五项属性在设计源里全是「整型」
+        // 等级、经验、七种资源点（当前+上限）、五项属性在设计源里全是「整型」
         for (String numeric : List.of(
                 "LEVEL", "EXP", "PROFESSION_LEVEL", "PROFESSION_EXP",
-                "HEALTH_POINT", "SPIRIT_POINT", "MIND_POINT", "PROFESSION_POINT", "STAMINA_POINT",
+                "HEALTH_POINT", "MAX_HEALTH_POINT", "SPIRIT_POINT", "MAX_SPIRIT_POINT",
+                "MIND_POINT", "PROFESSION_POINT", "STAMINA_POINT",
                 "STRENGTH", "CONSTITUTION", "SPIRIT", "AGILITY", "CHARM")) {
             assertThat(characterColumn(numeric).get("DATA_TYPE"))
                     .as("%s 应为整型", numeric).isEqualTo("INTEGER");
@@ -1048,8 +1049,10 @@ class SchemaInitTest {
                 "职业（存职业表的 profession_id）",
                 "职业等级",
                 "职业现有经验值",
-                "生命值",
-                "精神值（与「精神属性 spirit」是两回事）",
+                "当前生命值（上限见 max_health_point）",
+                "生命值上限",
+                "当前精神值（与「精神属性 spirit」是两回事；上限见 max_spirit_point）",
+                "精神值上限",
                 "心灵点",
                 "职业点",
                 "体力点",
