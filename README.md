@@ -20,17 +20,20 @@ flyfish_prd/
 │   └── src/
 │       ├── main/java/com/flyfish/prd/
 │       │   ├── FlyfishPrdApplication.java
-│       │   ├── common/                        统一响应 / 错误码 / 业务异常 / 全局异常出口
+│       │   ├── common/                        统一响应 / 错误码 / 业务异常 / 全局异常出口 / 密码策略
 │       │   ├── security/                      JWT 签发校验 / 角色常量 / 当前用户 / 安全配置
-│       │   ├── user/                          用户实体·仓储·服务·接口
+│       │   ├── user/                          用户实体·仓储·服务·接口 + 预设管理员引导
+│       │   ├── scenario/                      剧本与章节（内容链，应用层校验第 16 条的落点）
 │       │   ├── config/WebCorsConfig.java      前后端分离的 CORS 白名单
 │       │   └── web/HealthController.java      GET /api/health
 │       ├── main/resources/
 │       │   ├── application.yml
 │       │   └── schema.sql           ← 生成物，勿手工编辑
 │       └── test/java/com/flyfish/prd/
-│           ├── SchemaInitTest.java  设计→建库链路的可执行一致性检查
-│           └── AuthFlowTest.java    身份链路的端到端检查（真实 HTTP）
+│           ├── SchemaInitTest.java    设计→建库链路的可执行一致性检查
+│           ├── AbstractApiTest.java   端到端接口测试的公共基座（真实 HTTP）
+│           ├── AuthFlowTest.java      身份链路
+│           └── ScenarioFlowTest.java  内容链
 ├── tools/schema/                    ctdutil 接入点
 │   ├── designs/*.json               表结构设计源（唯一真源）
 │   ├── relations.json               ER 图的关系与基数声明（只生成文档，不产 DDL）
@@ -102,7 +105,7 @@ cd backend && mvn test
 
 **已实测通过：**
 
-- `mvn clean test` → 90/90，退出码 0（69 条表结构检查 + 21 条身份链路端到端）
+- `mvn clean test` → 110/110，退出码 0（69 条表结构检查 + 21 条身份链路 + 20 条内容链端到端）
 - 22 张表 / **263 个字段**（字典 / 用户 / 剧本 / 章节 / 角色卡 / 种族 / 职业 / 职业等级经验 / 物品 /
   天赋 / 技能 / 角色持有物品 / 角色天赋 / 角色技能 / 战役角色卡 / 书架 / 书架剧本 / 战役 / 战役成员 /
   场次 / 出勤 / 剧本分享）
@@ -153,6 +156,12 @@ cd backend && mvn test
 - **「手机号登录」口径已撤回**（Q-50：它与「一个手机号可绑多个账号」不可能同时成立）。
   手机号仍是可重复的联系方式——**盯着"不许给 phone 加唯一约束"的反向守卫一行代码都没改**，
   并补了一条端到端用例证明撤回没被扩大成"顺手把 phone 也改了"
+- **内容链已跑通**（剧本 / 章节，20 条端到端用例），**应用层校验第 16 条首次真正落地**：
+  「只有店家（含管理员）能创建内容」写在接口上，「店家也不能改别人的内容」写在服务层（错误码 40302 与 40300 分开）。
+  反向验证三组——去掉 `@PreAuthorize` → 玩家能建剧本（红）；去掉归属判定 → 能改别人的剧本（红）；
+  去掉唯一约束的错误翻译 → 重复章节序号变成 **500 而不是 409**（红）
+- **测试基座抽出来了**（`AbstractApiTest`）：所有端到端测试共用同一个 Spring 上下文，
+  内容链那 20 条用例只花 5.8 秒；后面还有四个模块，不必再复制一遍 HTTP 辅助方法
 - `generate.mjs --check` 漂移检查（并已反向验证：注入漂移 → 退出码 1）
 - 沙箱约束（工作区外写入被拒；`-Dmaven.repo.local` 实测**未能**覆盖 settings.xml 的 `<localRepository>`，必须用 `-s`）见环境清单第 4 节
 

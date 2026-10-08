@@ -21,9 +21,16 @@ public enum ErrorCode {
 
     FORBIDDEN(40300, HttpStatus.FORBIDDEN, "没有权限"),
     USER_DISABLED(40301, HttpStatus.FORBIDDEN, "账号已被禁用或注销"),
+    NOT_OWNER(40302, HttpStatus.FORBIDDEN, "只能修改自己创建的内容"),
 
     NOT_FOUND(40400, HttpStatus.NOT_FOUND, "资源不存在"),
+    SCENARIO_NOT_FOUND(40401, HttpStatus.NOT_FOUND, "剧本不存在"),
+    CHAPTER_NOT_FOUND(40402, HttpStatus.NOT_FOUND, "章节不存在"),
+
     CONFLICT(40900, HttpStatus.CONFLICT, "状态冲突"),
+    CHAPTER_NO_TAKEN(40901, HttpStatus.CONFLICT, "该剧本下已存在这个章节序号"),
+    STATUS_TRANSITION_NOT_ALLOWED(40902, HttpStatus.CONFLICT, "当前状态不允许这个操作"),
+
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
     private final int code;

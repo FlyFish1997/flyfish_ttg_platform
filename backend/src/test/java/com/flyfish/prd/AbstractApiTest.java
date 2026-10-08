@@ -1,0 +1,145 @@
+package com.flyfish.prd;
+
+import com.flyfish.prd.user.UserService;
+import org.junit.jupiter.api.BeforeEach;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.client.RestClient;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 端到端接口测试的公共基座。
+ *
+ * 抽出来的理由很实际：每加一个业务模块就要再写一套 HTTP 辅助方法，
+ * 而这个项目会有内容、上架、开团、角色四个模块。复制五遍之后没人会去改它们。
+ *
+ * 三个刻意的选择：
+ *
+ * 1. **真实 HTTP（RANDOM_PORT），不是 MockMvc**——要验的恰恰是**安全过滤器链**
+ *    （401/403 的统一响应、令牌解析、权限映射），这些都挂在过滤器链上。
+ *    MockMvc 得额外配置才能把链装进去，配错了就会出现"测试绿着、真实请求是另一回事"。
+ * 2. **所有子类共用同一个库**（`target/it-db/api`）——这样 Spring 只建**一个**上下文，
+ *    测试快很多；代价是库在同一个 `mvn test` 内是共享的，所以数据要**用随机后缀隔离**，
+ *    不能假设"库是空的"。
+ * 3. **`@SpringBootTest` 挂在这里**——子类不用重复声明；想换库的子类自行覆盖 properties。
+ *
+ * 注意 Spring Boot 4 已经移除了 `TestRestTemplate`，所以这里用 {@link RestClient}。
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "spring.datasource.url=jdbc:h2:file:./target/it-db/api;AUTO_SERVER=TRUE"
+})
+abstract class AbstractApiTest {
+
+    /** 测试里造账号统一用这个密码：9 位、字母+数字，符合密码强度策略。 */
+    protected static final String DEFAULT_PASSWORD = "secret123";
+
+    @LocalServerPort
+    protected int port;
+
+    @Autowired
+    protected UserService userService;
+
+    @Autowired
+    protected JdbcTemplate jdbc;
+
+    protected RestClient client;
+
+    /** 每个用例一个新后缀：库是共享的，靠它保证重复执行不冲突。 */
+    protected final String suffix = UUID.randomUUID().toString().substring(0, 8);
+
+    @BeforeEach
+    void setUpApiClient() {
+        client = RestClient.builder().baseUrl("http://localhost:" + port).build();
+    }
+
+    // ---------- 发请求 ----------
+
+    protected ResponseEntity<Map> post(String path, Map<String, Object> body, String token) {
+        return exchange(HttpMethod.POST, path, body, token);
+    }
+
+    protected ResponseEntity<Map> put(String path, Map<String, Object> body, String token) {
+        return exchange(HttpMethod.PUT, path, body, token);
+    }
+
+    protected ResponseEntity<Map> get(String path, String token) {
+        return exchange(HttpMethod.GET, path, null, token);
+    }
+
+    /**
+     * {@code onStatus(predicate, noop)} 是关键：RestClient 默认把 4xx/5xx 当异常抛，
+     * 而我们**要断言的就是那些错误响应**，所以显式压掉默认处理、自己看状态码。
+     */
+    protected ResponseEntity<Map> exchange(HttpMethod method, String path, Map<String, Object> body, String token) {
+        RestClient.RequestBodySpec spec = client.method(method).uri(path)
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON);
+        if (token != null && !token.isBlank()) {
+            spec.header(HttpHeaders.AUTHORIZATION, "Bearer " + token);
+        }
+        if (body != null) {
+            spec.body(body);
+        }
+        return spec.retrieve()
+                .onStatus(status -> true, (request, response) -> {
+                    // 故意留空：错误响应也要原样返回给断言
+                })
+                .toEntity(Map.class);
+    }
+
+    // ---------- 读响应 ----------
+
+    @SuppressWarnings("unchecked")
+    protected Map<String, Object> data(ResponseEntity<Map> resp) {
+        Object data = resp.getBody() == null ? null : resp.getBody().get("data");
+        assertThat(data).as("响应里应当有 data").isInstanceOf(Map.class);
+        return new HashMap<>((Map<String, Object>) data);
+    }
+
+    /** 取 data 里的一个数组字段（列表类接口用）。 */
+    @SuppressWarnings("unchecked")
+    protected List<Map<String, Object>> dataList(ResponseEntity<Map> resp) {
+        Object data = resp.getBody() == null ? null : resp.getBody().get("data");
+        assertThat(data).as("响应里应当有 data 数组").isInstanceOf(List.class);
+        return (List<Map<String, Object>>) data;
+    }
+
+    // ---------- 造身份 ----------
+
+    protected String login(String loginName, String password) {
+        ResponseEntity<Map> resp = post("/api/auth/login",
+                Map.of("loginName", loginName, "password", password), null);
+        assertThat(resp.getStatusCode()).as("登录应当成功：%s", loginName).isEqualTo(HttpStatus.OK);
+        return data(resp).get("token").toString();
+    }
+
+    /**
+     * 直接建一个指定类型的账号并登录。
+     *
+     * **不走注册接口是有意的**：注册只产生玩家账号（店家只能由管理员创建），
+     * 而权限类测试需要店家与管理员。这里用服务层建，属于"造数据"，不是"测注册"。
+     * 注册接口本身的行为由 AuthFlowTest 单独覆盖。
+     */
+    protected String createUserAndLogin(String loginName, String userType) {
+        userService.createUser(loginName, DEFAULT_PASSWORD, loginName, userType);
+        return login(loginName, DEFAULT_PASSWORD);
+    }
+
+    /** 造一个店家并登录——开团、建剧本这类用例都用得上。 */
+    protected String createShopAndLogin(String loginName) {
+        return createUserAndLogin(loginName, com.flyfish.prd.security.Roles.SHOP);
+    }
+}

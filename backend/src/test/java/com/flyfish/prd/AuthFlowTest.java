@@ -43,19 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * 登录名带随机后缀，保证**重复执行不冲突**（库文件在 target/ 下，不 clean 也不炸）。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "spring.datasource.url=jdbc:h2:file:./target/it-db/auth;AUTO_SERVER=TRUE"
-})
-class AuthFlowTest {
-
-    @LocalServerPort
-    private int port;
-
-    @Autowired
-    private UserService userService;
-
-    @Autowired
-    private JdbcTemplate jdbc;
+class AuthFlowTest extends AbstractApiTest {
 
     @Autowired
     private AdminBootstrap adminBootstrap;
@@ -73,17 +61,8 @@ class AuthFlowTest {
     @Value("${app.bootstrap-admin.default-password}")
     private String adminDefaultPassword;
 
-    private RestClient client;
-
-    private final String suffix = UUID.randomUUID().toString().substring(0, 8);
-
     private String adminPassword() {
         return adminConfiguredPassword.isBlank() ? adminDefaultPassword : adminConfiguredPassword;
-    }
-
-    @BeforeEach
-    void setUp() {
-        client = RestClient.builder().baseUrl("http://localhost:" + port).build();
     }
 
     // ---------- 注册 / 登录 / 我是谁 ----------
@@ -265,7 +244,7 @@ class AuthFlowTest {
 
     @Test
     void playerTokenCannotReachShopOnlyEndpoint() {
-        String token = registerAndGetToken("it_player_" + suffix, Roles.PLAYER);
+        String token = createUserAndLogin("it_player_" + suffix, Roles.PLAYER);
 
         ResponseEntity<Map> resp = exchange(HttpMethod.GET, "/api/_probe/shop-only", null, token);
 
@@ -275,7 +254,7 @@ class AuthFlowTest {
 
     @Test
     void shopTokenReachesShopOnlyEndpoint() {
-        String token = registerAndGetToken("it_shop_" + suffix, Roles.SHOP);
+        String token = createUserAndLogin("it_shop_" + suffix, Roles.SHOP);
 
         ResponseEntity<Map> resp = exchange(HttpMethod.GET, "/api/_probe/shop-only", null, token);
 
@@ -288,7 +267,7 @@ class AuthFlowTest {
      */
     @Test
     void adminAlsoReachesShopOnlyEndpoint() {
-        String token = registerAndGetToken("it_admin_" + suffix, Roles.ADMIN);
+        String token = createUserAndLogin("it_admin_" + suffix, Roles.ADMIN);
 
         ResponseEntity<Map> resp = exchange(HttpMethod.GET, "/api/_probe/shop-only", null, token);
 
@@ -356,8 +335,8 @@ class AuthFlowTest {
     /** **只有管理员**能建店家账号——店家自己也不行，玩家更不行。 */
     @Test
     void onlyAdminCanCreateShop() {
-        String playerToken = registerAndGetToken("it_p_" + suffix, Roles.PLAYER);
-        String shopToken = registerAndGetToken("it_s_" + suffix, Roles.SHOP);
+        String playerToken = createUserAndLogin("it_p_" + suffix, Roles.PLAYER);
+        String shopToken = createUserAndLogin("it_s_" + suffix, Roles.SHOP);
 
         for (String token : List.of(playerToken, shopToken)) {
             ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/admin/shops",
@@ -402,55 +381,7 @@ class AuthFlowTest {
     }
 
     // ---------- 辅助 ----------
-
-    private String login(String loginName, String password) {
-        ResponseEntity<Map> resp = post("/api/auth/login",
-                Map.of("loginName", loginName, "password", password), null);
-        assertThat(resp.getStatusCode()).as("登录应当成功：%s", loginName).isEqualTo(HttpStatus.OK);
-        return data(resp).get("token").toString();
-    }
-
-    private String registerAndGetToken(String login, String userType) {
-        userService.createUser(login, "secret123", login, userType);
-        ResponseEntity<Map> loginResp = post("/api/auth/login",
-                Map.of("loginName", login, "password", "secret123"), null);
-        assertThat(loginResp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        return data(loginResp).get("token").toString();
-    }
-
-    private ResponseEntity<Map> post(String path, Map<String, Object> body, String token) {
-        return exchange(HttpMethod.POST, path, body, token);
-    }
-
-    /**
-     * 发真实请求。
-     *
-     * {@code onStatus(predicate, noop)} 是关键：RestClient 默认把 4xx/5xx 当异常抛，
-     * 而我们**要断言的就是那些错误响应**，所以显式压掉默认处理、自己看状态码。
-     */
-    private ResponseEntity<Map> exchange(HttpMethod method, String path, Map<String, Object> body, String token) {
-        RestClient.RequestBodySpec spec = client.method(method).uri(path)
-                .contentType(MediaType.APPLICATION_JSON)
-                .accept(MediaType.APPLICATION_JSON);
-        if (token != null && !token.isBlank()) {
-            spec.header(HttpHeaders.AUTHORIZATION, "Bearer " + token);
-        }
-        if (body != null) {
-            spec.body(body);
-        }
-        return spec.retrieve()
-                .onStatus(status -> true, (request, response) -> {
-                    // 故意留空：错误响应也要原样返回给断言
-                })
-                .toEntity(Map.class);
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> data(ResponseEntity<Map> resp) {
-        Object data = resp.getBody() == null ? null : resp.getBody().get("data");
-        assertThat(data).as("响应里应当有 data").isInstanceOf(Map.class);
-        return new HashMap<>((Map<String, Object>) data);
-    }
+    // 发请求 / 读响应 / 造身份这些方法已抽到 AbstractApiTest（所有端到端测试共用）
 
     /**
      * 只为测试存在的一个「店家专用」接口。

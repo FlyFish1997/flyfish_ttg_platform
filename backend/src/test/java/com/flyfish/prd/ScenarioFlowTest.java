@@ -1,0 +1,302 @@
+package com.flyfish.prd;
+
+import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.security.Roles;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 内容链的端到端测试：剧本与章节。
+ *
+ * 这是**应用层校验第 16 条**（只有店家与管理员能创建内容）第一次真正落地的地方——
+ * 无外键 + 校验写在服务层这套模式，从这里开始被验证。
+ */
+class ScenarioFlowTest extends AbstractApiTest {
+
+    // ---------- 创建：谁能建 ----------
+
+    @Test
+    void shopCanCreateScenario() {
+        String token = createShopAndLogin("it_sc_shop_" + suffix);
+
+        ResponseEntity<Map> resp = post("/api/scenarios",
+                Map.of("scenarioName", "测试剧本", "scenarioSummary", "简介"), token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map<String, Object> body = data(resp);
+        assertThat(body.get("scenarioName")).isEqualTo("测试剧本");
+        assertThat(body.get("status")).isEqualTo("DRAFT");
+        // 创建人由服务端填，不是请求里给的
+        assertThat(body.get("creatorId")).isNotNull();
+    }
+
+    /** **校验第 16 条**：玩家不能创建剧本。 */
+    @Test
+    void playerCannotCreateScenario() {
+        String token = createUserAndLogin("it_sc_player_" + suffix, Roles.PLAYER);
+
+        ResponseEntity<Map> resp = post("/api/scenarios", Map.of("scenarioName", "玩家想建的剧本"), token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.FORBIDDEN.code());
+    }
+
+    /** 管理员是特殊的店家（决策 24），所以能创建内容。 */
+    @Test
+    void adminCanCreateScenario() {
+        String token = createUserAndLogin("it_sc_admin_" + suffix, Roles.ADMIN);
+
+        ResponseEntity<Map> resp = post("/api/scenarios", Map.of("scenarioName", "管理员建的剧本"), token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void anonymousCannotCreateScenario() {
+        ResponseEntity<Map> resp = post("/api/scenarios", Map.of("scenarioName", "匿名"), null);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
+    void blankNameIsRejected() {
+        String token = createShopAndLogin("it_sc_blank_" + suffix);
+
+        ResponseEntity<Map> resp = post("/api/scenarios", Map.of("scenarioName", "  "), token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+    }
+
+    // ---------- 归属：只能改自己的 ----------
+
+    @Test
+    void otherShopCannotUpdateScenario() {
+        String owner = createShopAndLogin("it_sc_owner_" + suffix);
+        String other = createShopAndLogin("it_sc_other_" + suffix);
+        String scenarioId = createScenario(owner, "归属测试");
+
+        ResponseEntity<Map> resp = put("/api/scenarios/" + scenarioId,
+                Map.of("scenarioName", "被改了"), other);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        // 40302「只能修改自己创建的内容」——与 40300「不是店家」区分开，前端才能给不同提示
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.NOT_OWNER.code());
+    }
+
+    @Test
+    void ownerCanUpdateScenario() {
+        String owner = createShopAndLogin("it_sc_own2_" + suffix);
+        String scenarioId = createScenario(owner, "原名");
+
+        ResponseEntity<Map> resp = put("/api/scenarios/" + scenarioId,
+                Map.of("scenarioName", "新名", "scenarioSummary", "新简介"), owner);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("scenarioName")).isEqualTo("新名");
+    }
+
+    @Test
+    void updatingMissingScenarioIs404() {
+        String owner = createShopAndLogin("it_sc_miss_" + suffix);
+
+        ResponseEntity<Map> resp = put("/api/scenarios/it_does_not_exist",
+                Map.of("scenarioName", "x"), owner);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.SCENARIO_NOT_FOUND.code());
+    }
+
+    // ---------- 状态流转 ----------
+
+    @Test
+    void ownerCanPublishThenArchive() {
+        String owner = createShopAndLogin("it_sc_pub_" + suffix);
+        String scenarioId = createScenario(owner, "状态流转");
+
+        ResponseEntity<Map> published = post("/api/scenarios/" + scenarioId + "/publish", null, owner);
+        assertThat(published.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(published).get("status")).isEqualTo("PUBLISHED");
+
+        ResponseEntity<Map> archived = post("/api/scenarios/" + scenarioId + "/archive", null, owner);
+        assertThat(archived.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(archived).get("status")).isEqualTo("ARCHIVED");
+    }
+
+    /** 已发布的不能再发布一次——状态流转只走单向。 */
+    @Test
+    void publishingTwiceIsRejected() {
+        String owner = createShopAndLogin("it_sc_dup_" + suffix);
+        String scenarioId = createScenario(owner, "重复发布");
+        post("/api/scenarios/" + scenarioId + "/publish", null, owner);
+
+        ResponseEntity<Map> again = post("/api/scenarios/" + scenarioId + "/publish", null, owner);
+
+        assertThat(again.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(again.getBody().get("code")).isEqualTo(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED.code());
+    }
+
+    /** 草稿不能直接归档（口径是「草稿 → 已发布 → 已归档」，见 Q-52）。 */
+    @Test
+    void draftCannotBeArchived() {
+        String owner = createShopAndLogin("it_sc_draft_" + suffix);
+        String scenarioId = createScenario(owner, "草稿归档");
+
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/archive", null, owner);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED.code());
+    }
+
+    // ---------- 章节 ----------
+
+    @Test
+    void ownerCanAddChaptersAndListThemWithoutContent() {
+        String owner = createShopAndLogin("it_ch_owner_" + suffix);
+        String scenarioId = createScenario(owner, "章节测试");
+
+        post("/api/scenarios/" + scenarioId + "/chapters",
+                Map.of("chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文一"), owner);
+        post("/api/scenarios/" + scenarioId + "/chapters",
+                Map.of("chapterNo", 2, "chapterName", "第二章", "chapterContent", "正文二"), owner);
+
+        ResponseEntity<Map> list = get("/api/scenarios/" + scenarioId + "/chapters", owner);
+        assertThat(list.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        List<Map<String, Object>> chapters = dataList(list);
+        assertThat(chapters).hasSize(2);
+        assertThat(chapters.get(0).get("chapterNo")).isEqualTo(1);
+        // 列表**必须不带正文**——一章两万字，带上纯属自伤
+        assertThat(chapters.get(0)).doesNotContainKey("chapterContent");
+        assertThat(chapters.get(0).get("contentLength")).isEqualTo(3);
+    }
+
+    @Test
+    void chapterDetailContainsContent() {
+        String owner = createShopAndLogin("it_ch_detail_" + suffix);
+        String scenarioId = createScenario(owner, "章节详情");
+        String chapterId = createChapter(owner, scenarioId, 1, "第一章", "这是正文");
+
+        ResponseEntity<Map> resp = get("/api/chapters/" + chapterId, owner);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("chapterContent")).isEqualTo("这是正文");
+    }
+
+    /** 章节序号在同一剧本内唯一——唯一约束拦得住，且错误码是人话。 */
+    @Test
+    void duplicateChapterNoIsRejected() {
+        String owner = createShopAndLogin("it_ch_dup_" + suffix);
+        String scenarioId = createScenario(owner, "重复序号");
+        createChapter(owner, scenarioId, 1, "第一章", "正文");
+
+        ResponseEntity<Map> again = post("/api/scenarios/" + scenarioId + "/chapters",
+                Map.of("chapterNo", 1, "chapterName", "又一个第一章"), owner);
+
+        assertThat(again.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(again.getBody().get("code")).isEqualTo(ErrorCode.CHAPTER_NO_TAKEN.code());
+    }
+
+    /** 反过来的守卫：不同剧本当然可以都有「第 1 章」。 */
+    @Test
+    void sameChapterNoInDifferentScenariosIsFine() {
+        String owner = createShopAndLogin("it_ch_two_" + suffix);
+        String a = createScenario(owner, "剧本甲");
+        String b = createScenario(owner, "剧本乙");
+
+        assertThat(createChapter(owner, a, 1, "第一章", "甲")).isNotNull();
+        assertThat(createChapter(owner, b, 1, "第一章", "乙")).isNotNull();
+    }
+
+    /** 正文上限 20000：正好放行，20001 被应用层拦下（库那一层是最后防线，不能静默截断）。 */
+    @Test
+    void chapterContentLengthBoundary() {
+        String owner = createShopAndLogin("it_ch_len_" + suffix);
+        String scenarioId = createScenario(owner, "长度边界");
+
+        ResponseEntity<Map> ok = post("/api/scenarios/" + scenarioId + "/chapters",
+                Map.of("chapterNo", 1, "chapterName", "两万字", "chapterContent", "字".repeat(20000)), owner);
+        assertThat(ok.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<Map> tooLong = post("/api/scenarios/" + scenarioId + "/chapters",
+                Map.of("chapterNo", 2, "chapterName", "超长", "chapterContent", "字".repeat(20001)), owner);
+        assertThat(tooLong.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(tooLong.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+    }
+
+    /** 给不存在的剧本加章节 → 404，而不是"建成功了但挂在一个不存在的剧本上"（校验第 8 条）。 */
+    @Test
+    void cannotAddChapterToMissingScenario() {
+        String owner = createShopAndLogin("it_ch_miss_" + suffix);
+
+        ResponseEntity<Map> resp = post("/api/scenarios/it_does_not_exist/chapters",
+                Map.of("chapterNo", 1, "chapterName", "孤儿章节"), owner);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.SCENARIO_NOT_FOUND.code());
+    }
+
+    /** 别人不能往我的剧本里加章节。 */
+    @Test
+    void otherShopCannotAddChapter() {
+        String owner = createShopAndLogin("it_ch_own_" + suffix);
+        String other = createShopAndLogin("it_ch_oth_" + suffix);
+        String scenarioId = createScenario(owner, "别人的剧本");
+
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/chapters",
+                Map.of("chapterNo", 1, "chapterName", "插一脚"), other);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.NOT_OWNER.code());
+    }
+
+    @Test
+    void chapterCanBePublished() {
+        String owner = createShopAndLogin("it_ch_pub_" + suffix);
+        String scenarioId = createScenario(owner, "章节发布");
+        String chapterId = createChapter(owner, scenarioId, 1, "第一章", "正文");
+
+        ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/publish", null, owner);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("status")).isEqualTo("PUBLISHED");
+    }
+
+    /** 「我的剧本」只包含自己创建的——别人的不能出现在列表里。 */
+    @Test
+    void myScenariosOnlyContainMine() {
+        String mine = createShopAndLogin("it_sc_mine_" + suffix);
+        String theirs = createShopAndLogin("it_sc_theirs_" + suffix);
+        String myScenarioId = createScenario(mine, "我的剧本");
+        String theirScenarioId = createScenario(theirs, "别人的剧本");
+
+        List<String> ids = dataList(get("/api/scenarios/mine", mine)).stream()
+                .map(row -> row.get("scenarioId").toString())
+                .toList();
+
+        assertThat(ids).contains(myScenarioId);
+        assertThat(ids).doesNotContain(theirScenarioId);
+    }
+
+    // ---------- 辅助 ----------
+
+    private String createScenario(String token, String name) {
+        ResponseEntity<Map> resp = post("/api/scenarios",
+                Map.of("scenarioName", name, "scenarioSummary", "自动化测试创建"), token);
+        assertThat(resp.getStatusCode()).as("建剧本应当成功").isEqualTo(HttpStatus.OK);
+        return data(resp).get("scenarioId").toString();
+    }
+
+    private String createChapter(String token, String scenarioId, int no, String name, String content) {
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/chapters",
+                Map.of("chapterNo", no, "chapterName", name, "chapterContent", content), token);
+        assertThat(resp.getStatusCode()).as("建章节应当成功").isEqualTo(HttpStatus.OK);
+        return data(resp).get("chapterId").toString();
+    }
+}
