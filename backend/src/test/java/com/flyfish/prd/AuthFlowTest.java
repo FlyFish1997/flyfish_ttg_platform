@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.RestClient;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -163,6 +164,60 @@ class AuthFlowTest {
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+    }
+
+    /**
+     * 密码强度策略（Q-49）：**9 ~ 13 位、必须同时含英文字母和数字、不得含特殊字符**。
+     *
+     * 每条子规则一个用例——只拿一个"非法密码"去测的话，删掉其中任何一条检查它都可能还是绿的。
+     */
+    @Test
+    void passwordPolicyRejectsEachBrokenRule() {
+        record Bad(String password, String why) {
+        }
+        List<Bad> invalid = List.of(
+                new Bad("abc1234", "7 位，太短"),
+                new Bad("abc12345", "8 位——「大于 8 位」意味着最少 9 位"),
+                new Bad("abc12345678901", "14 位，超过 13 位"),
+                new Bad("abcdefghi", "只有字母，没有数字"),
+                new Bad("123456789", "只有数字，没有字母"),
+                new Bad("abc123!@#", "含特殊字符"),
+                new Bad("abc 123456", "含空格"));
+
+        int i = 0;
+        for (Bad bad : invalid) {
+            ResponseEntity<Map> resp = post("/api/auth/register",
+                    Map.of("loginName", "it_pw" + (i++) + "_" + suffix, "password", bad.password()), null);
+
+            assertThat(resp.getStatusCode()).as("应被拒（%s）", bad.why()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(resp.getBody().get("code")).as("应被拒（%s）", bad.why())
+                    .isEqualTo(ErrorCode.PARAM_INVALID.code());
+        }
+    }
+
+    /** 边界：正好 9 位与正好 13 位都必须放行——否则规则就从「9~13」缩成了「10~12」。 */
+    @Test
+    void passwordPolicyAcceptsBothBoundaries() {
+        for (String password : List.of("abcdefg12", "abcdefghijk12")) {
+            ResponseEntity<Map> resp = post("/api/auth/register",
+                    Map.of("loginName", "it_pwok" + password.length() + "_" + suffix, "password", password), null);
+
+            assertThat(resp.getStatusCode()).as("应放行（%d 位）", password.length()).isEqualTo(HttpStatus.OK);
+        }
+    }
+
+    /**
+     * 登录**不套密码强度策略**：策略是"设置密码时"的规则。
+     * 拿它卡登录会把"密码不合法"与"密码错误"搅成两种错，还会把历史密码挡在门外。
+     * 所以一个"不合策略"的密码在登录时得到的应当是**凭据错误**，而不是参数错误。
+     */
+    @Test
+    void loginDoesNotApplyPasswordPolicy() {
+        ResponseEntity<Map> resp = post("/api/auth/login",
+                Map.of("loginName", "it_ghost_" + suffix, "password", "123"), null);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.BAD_CREDENTIALS.code());
     }
 
     /** 不带令牌访问受保护接口 → 401，且**响应形状与业务错误一致**（统一包装）。 */

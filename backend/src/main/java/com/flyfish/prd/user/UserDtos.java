@@ -16,15 +16,16 @@ public final class UserDtos {
     /**
      * 注册请求。
      *
-     * ⚠️ 密码长度下限 6 是**我的假设**，不是已定口径（密码强度策略未定）。
-     * 定下来后改这里的注解即可，不影响其它代码。
+     * 密码强度走 {@code @ValidPassword}（9~13 位、字母+数字、无特殊字符）——**明确口径，见 Q-49**。
+     * 登录请求**刻意不套这条**：策略是"设置密码时"的规则，不是"校验密码时"的；
+     * 拿它去卡登录只会把"密码不合法"和"密码错误"搅成两种错，还会把历史密码挡在门外。
      */
     public record RegisterRequest(
             @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 64) String loginName,
 
             @jakarta.validation.constraints.NotBlank
-            @jakarta.validation.constraints.Size(min = 6, max = 64) String password,
+            @com.flyfish.prd.common.validation.ValidPassword String password,
 
             @jakarta.validation.constraints.Size(max = 100) String nickname) {
     }
