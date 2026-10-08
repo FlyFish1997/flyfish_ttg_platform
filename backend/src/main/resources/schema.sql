@@ -411,6 +411,8 @@ create table if not exists public.t_item (
     item_name varchar(200),
     item_type varchar(64),
     armor_part varchar(64),
+    volume int,
+    capacity int,
     item_desc varchar(2000),
     effect_desc varchar(2000),
     stackable int,
@@ -427,6 +429,8 @@ comment on column public.t_item.item_id is '物品ID';
 comment on column public.t_item.item_name is '物品名';
 comment on column public.t_item.item_type is '物品类型：武器 / 防具 / 背包 / 消耗品 / 材料 / 其他（取字典 ITEM_TYPE）';
 comment on column public.t_item.armor_part is '防具部位：头部 / 上身 / 下身（仅防具填写，其余留空；取字典 ARMOR_PART）';
+comment on column public.t_item.volume is '本物品每件占用的体积';
+comment on column public.t_item.capacity is '可容纳的体积上限（仅背包类物品填写，其余留空）';
 comment on column public.t_item.item_desc is '物品描述';
 comment on column public.t_item.effect_desc is '效果说明（规则相关，先用文本描述）';
 comment on column public.t_item.stackable is '是否可以堆叠：0 不可 / 1 可';
@@ -438,6 +442,36 @@ comment on column public.t_item.reserve_2 is '备用字段2（用途待定）';
 comment on column public.t_item.reserve_3 is '备用字段3（用途待定）';
 
 alter table public.t_item add constraint if not exists pk_t_item primary key (item_id);
+
+-- ======== t-profession-level-exp.json ========
+create table if not exists public.t_profession_level_exp (
+    profession_level_exp_id varchar(32) not null,
+    profession_id varchar(32),
+    profession_level int,
+    required_exp int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_profession_level_exp is '职业等级经验曲线（每个职业一条曲线，一行一个等级；由管理员维护）';
+comment on column public.t_profession_level_exp.profession_level_exp_id is '记录ID';
+comment on column public.t_profession_level_exp.profession_id is '职业（存职业表的 profession_id）';
+comment on column public.t_profession_level_exp.profession_level is '职业等级';
+comment on column public.t_profession_level_exp.required_exp is '从该职业等级升到下一级所需的经验值';
+comment on column public.t_profession_level_exp.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_profession_level_exp.created_at is '创建时间';
+comment on column public.t_profession_level_exp.updated_at is '最后修改时间';
+comment on column public.t_profession_level_exp.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_profession_level_exp.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_profession_level_exp.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_profession_level_exp add constraint if not exists pk_t_profession_level_exp primary key (profession_level_exp_id);
+
+create unique index if not exists uq_t_profession_level_exp on public.t_profession_level_exp (profession_id, profession_level);
 
 -- ======== t-profession.json ========
 create table if not exists public.t_profession (

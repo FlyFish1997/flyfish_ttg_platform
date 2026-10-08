@@ -199,6 +199,13 @@
       "cardinality": "1:N",
       "via": "T_CAMPAIGN_CHARACTER.character_id",
       "label": "被战役使用"
+    },
+    {
+      "parent": "T_PROFESSION",
+      "child": "T_PROFESSION_LEVEL_EXP",
+      "cardinality": "1:N",
+      "via": "T_PROFESSION_LEVEL_EXP.profession_id",
+      "label": "有等级经验曲线"
     }
   ]
 }

@@ -1189,9 +1189,9 @@ class SchemaInitTest {
     // ---------------- 种族 / 职业 / 物品 / 天赋 / 技能 与三张关联表 ----------------
 
     /**
-     * 九张新表的「表注释 + 字段注释逐字」一次性核对。
+     * 十张新表的「表注释 + 字段注释逐字」一次性核对。
      *
-     * 为什么写成一表一行的数据、而不是九段抄下来的断言：改设计源时漏改其中一张是最容易发生的事，
+     * 为什么写成一表一行的数据、而不是十段抄下来的断言：改设计源时漏改其中一张是最容易发生的事，
      * 而失败信息里带表名（`as(...)`）就够定位。列类型/长度由各表自己的断言覆盖。
      */
     @Test
@@ -1213,6 +1213,8 @@ class SchemaInitTest {
                         "物品ID", "物品名",
                         "物品类型：武器 / 防具 / 背包 / 消耗品 / 材料 / 其他（取字典 ITEM_TYPE）",
                         "防具部位：头部 / 上身 / 下身（仅防具填写，其余留空；取字典 ARMOR_PART）",
+                        "本物品每件占用的体积",
+                        "可容纳的体积上限（仅背包类物品填写，其余留空）",
                         "物品描述", "效果说明（规则相关，先用文本描述）",
                         "是否可以堆叠：0 不可 / 1 可",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
@@ -1253,6 +1255,13 @@ class SchemaInitTest {
                         "角色卡（存角色卡的 character_id；玩家角色与 NPC 都是角色卡）",
                         "状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）",
                         "加入本战役的时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_PROFESSION_LEVEL_EXP",
+                        "职业等级经验曲线（每个职业一条曲线，一行一个等级；由管理员维护）", List.of(
+                        "记录ID", "职业（存职业表的 profession_id）", "职业等级",
+                        "从该职业等级升到下一级所需的经验值",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                        "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
 
         for (ExpectedTable t : expected) {
@@ -1456,5 +1465,54 @@ class SchemaInitTest {
                         + "(campaign_character_id, campaign_id, character_id, status) "
                         + "values (?, ?, ?, 'ACTIVE')",
                 id, campaignId, characterId);
+    }
+
+    // ---------------- T_PROFESSION_LEVEL_EXP 职业等级经验曲线 ----------------
+
+    /** 「职业 + 职业等级」一行一条——同一个职业的同一个等级只能有一条。 */
+    @Test
+    void oneRowPerProfessionLevel() {
+        insertProfessionLevelExp("it-ple-1", "it-ple-prof", 1, 100);
+
+        assertThatThrownBy(() -> insertProfessionLevelExp("it-ple-2", "it-ple-prof", 1, 200))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_profession_level_exp where profession_id = ?", "it-ple-prof");
+    }
+
+    /** 反过来的守卫：不同职业当然可以各自有「1 级」这条曲线，别把约束加过头。 */
+    @Test
+    void differentProfessionsCanHaveTheirOwnCurve() {
+        insertProfessionLevelExp("it-ple-3", "it-ple-pa", 1, 100);
+        insertProfessionLevelExp("it-ple-4", "it-ple-pb", 1, 300);
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_profession_level_exp "
+                        + "where profession_level = 1 and profession_id in (?, ?)",
+                Integer.class, "it-ple-pa", "it-ple-pb")).isEqualTo(2);
+
+        jdbc.update("delete from public.t_profession_level_exp where profession_id in (?, ?)",
+                "it-ple-pa", "it-ple-pb");
+    }
+
+    /**
+     * 背包容量的单位是**体积**（Q-41），所以每个物品也必须能记体积——
+     * 否则「不得超过容量」这条规则根本算不出来。两个列都必须是整型。
+     */
+    @Test
+    void itemVolumeAndCapacityAreIntegers() {
+        for (String col : List.of("VOLUME", "CAPACITY")) {
+            assertThat(jdbc.queryForMap(
+                    "select data_type from information_schema.columns "
+                            + "where table_name = 'T_ITEM' and column_name = ?", col)
+                    .get("DATA_TYPE")).as("%s 应为整型", col).isEqualTo("INTEGER");
+        }
+    }
+
+    private void insertProfessionLevelExp(String id, String professionId, int level, int requiredExp) {
+        jdbc.update("insert into public.t_profession_level_exp "
+                        + "(profession_level_exp_id, profession_id, profession_level, required_exp, status) "
+                        + "values (?, ?, ?, ?, 'ENABLED')",
+                id, professionId, level, requiredExp);
     }
 }
