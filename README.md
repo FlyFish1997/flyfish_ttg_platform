@@ -26,6 +26,7 @@ flyfish_prd/
 │       │   ├── scenario/                      剧本与章节（内容链，应用层校验第 16 条的落点）
 │       │   ├── shelf/                          书架 / 上架 / 分享（应用层校验第 3、4、15 条的落点）
 │       │   ├── demo/DemoDataSeeder.java        演示数据（仅 app.demo.enabled=true 时生效）
+│       │   ├── mcp/McpTools.java               MCP 适配层：暴露给 AI 客户端的只读工具
 │       │   ├── config/WebCorsConfig.java      前后端分离的 CORS 白名单
 │       │   └── web/HealthController.java      GET /api/health
 │       ├── main/resources/
@@ -36,7 +37,8 @@ flyfish_prd/
 │           ├── AbstractApiTest.java   端到端接口测试的公共基座（真实 HTTP）
 │           ├── AuthFlowTest.java      身份链路
 │           ├── ScenarioFlowTest.java  内容链
-│           └── ShelfFlowTest.java     上架与授权
+│           ├── ShelfFlowTest.java     上架与授权
+│           └── McpFlowTest.java       MCP 适配层（匿名必须 401）
 ├── tools/schema/                    ctdutil 接入点
 │   ├── designs/*.json               表结构设计源（唯一真源）
 │   ├── relations.json               ER 图的关系与基数声明（只生成文档，不产 DDL）
@@ -51,6 +53,7 @@ flyfish_prd/
 │   ├── 表设计总览.md                 ★ 有哪些表、什么关系、为什么这么设计
 │   ├── 接口契约.md                   ★ 提供哪些接口、怎么调、错了长什么样
 │   ├── 部署与启动.md                 ★ 怎么跑起来、体验页、上线前必须做的事
+│   ├── MCP适配层.md                  ★ 暴露给 AI 客户端的工具、以及为什么必须自己接鉴权
 │   ├── 待办事项.md                   ★ 还没做的事的唯一清单
 │   └── 环境约束清单.md               本机环境实测报告
 ├── .sandbox/settings.xml            本机沙箱构建用（其他机器不需要）
@@ -114,7 +117,7 @@ cd backend && mvn test
 
 **已实测通过：**
 
-- `mvn clean test` → 162/162，退出码 0（69 表结构 + 21 身份 + 50 内容 + 22 上架与授权）
+- `mvn clean test` → 167/167，退出码 0（69 表结构 + 21 身份 + 50 内容 + 22 上架与授权 + 5 MCP）
 - 22 张表 / **263 个字段**（字典 / 用户 / 剧本 / 章节 / 角色卡 / 种族 / 职业 / 职业等级经验 / 物品 /
   天赋 / 技能 / 角色持有物品 / 角色天赋 / 角色技能 / 战役角色卡 / 书架 / 书架剧本 / 战役 / 战役成员 /
   场次 / 出勤 / 剧本分享）
@@ -171,6 +174,13 @@ cd backend && mvn test
   去掉唯一约束的错误翻译 → 重复章节序号变成 **500 而不是 409**（红）
 - **测试基座抽出来了**（`AbstractApiTest`）：所有端到端测试共用同一个 Spring 上下文，
   内容链那 20 条用例只花 5.8 秒；后面还有四个模块，不必再复制一遍 HTTP 辅助方法
+- **MCP 适配层已接入**（Spring AI 2.0.1 + `spring-ai-starter-mcp-server-webmvc`，协议 `STREAMABLE`，端点 `POST /mcp`）：
+  暴露 **3 个只读工具**，全部是既有 Service 的一层包装，**规则不重写**。
+  官方文档明确这个 starter **自己不提供任何鉴权**（默认"任何能连到端口的客户端都能调用全部工具"），
+  所以鉴权由 `SecurityConfig` 兜住——实测**匿名 401**。
+  反向验证一条：把 `/mcp` 加进 `permitAll` 名单 → `anonymousCannotReachMcpEndpoint` **红**。
+  值得记的是**伪造令牌那条测试照不到这个回归**（资源服务器先拦了），只有匿名那条能抓到。
+  详见 [`docs/MCP适配层.md`](docs/MCP适配层.md)
 - **内容的可见性与状态机已落地**（Q-52 / Q-53）：拥有者看得到全部、其他人只看得到「已发布」，
   **不可见返回 404 而不是 403**（403 等于承认这东西存在）；状态在相邻状态间**双向可走**（草稿 ←→ 已发布 ←→ 已归档）。
   反向验证**分两层各验一次**——去掉剧本层可见性判定 → 3 条红；去掉章节层过滤 → 另 2 条红

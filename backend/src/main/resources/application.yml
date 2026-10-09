@@ -32,6 +32,26 @@ spring:
       enabled: true
       path: /h2-console
 
+  # MCP 适配层（把业务动作暴露成 AI 客户端可调用的工具）
+  ai:
+    mcp:
+      server:
+        # STREAMABLE：WebMVC 下能力最全的传输（SSE 自 2.0.0 起已弃用；STATELESS 不支持回问客户端）
+        protocol: STREAMABLE
+        name: flyfish-prd
+        version: 0.1.0
+        type: SYNC
+        instructions: >
+          战棋桌游跑团系统的内容管理。所有工具都以**调用者令牌的身份**执行，
+          权限规则与 REST 接口完全一致（只有店家能创建内容、只能改自己创建的、可见性看状态）。
+        # 只暴露工具：资源与提示词一个都没注册——能力开得越少越好
+        capabilities:
+          resource: false
+          prompt: false
+          completion: false
+        streamable-http:
+          mcp-endpoint: /mcp
+
 logging:
   level:
     org.springframework.jdbc.datasource.init: INFO

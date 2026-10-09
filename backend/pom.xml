@@ -21,7 +21,22 @@
     <!-- 实测：Spring Boot 4.1.1 官方支持 Java 17 至含 26；本机 JDK 26 编译通过 -->
     <java.version>26</java.version>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!-- Spring AI 版本。官方文档：Spring AI 2.0.x supports Spring Boot 4.0.x and 4.1.x -->
+    <spring-ai.version>2.0.1</spring-ai.version>
   </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <!-- Spring AI 的 BOM。与 parent 一样：版本集中在一处，模块不各自写版本号 -->
+      <dependency>
+        <groupId>org.springframework.ai</groupId>
+        <artifactId>spring-ai-bom</artifactId>
+        <version>${spring-ai.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 
   <dependencies>
     <dependency>
@@ -51,6 +66,16 @@
       <groupId>com.h2database</groupId>
       <artifactId>h2</artifactId>
       <scope>runtime</scope>
+    </dependency>
+    <!--
+      MCP 适配层：把业务动作暴露成 MCP 工具，供 AI 客户端调用。
+      选 webmvc 版是因为本项目就是 Spring MVC（不是 WebFlux）。
+      ⚠️ 这个 starter **不提供任何认证**——MCP 端点由 SecurityConfig 自己保护，
+      详见 docs/MCP适配层.md。
+    -->
+    <dependency>
+      <groupId>org.springframework.ai</groupId>
+      <artifactId>spring-ai-starter-mcp-server-webmvc</artifactId>
     </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>

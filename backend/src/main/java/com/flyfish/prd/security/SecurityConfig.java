@@ -62,6 +62,11 @@ public class SecurityConfig {
                         // 静态体验页（开发期临时件，见 docs/部署与启动.md）。
                         // 页面本身不含任何数据，数据全靠带令牌的接口拿，所以可以公开。
                         .requestMatchers("/", "/index.html", "/demo.html", "/favicon.ico").permitAll()
+                        // ⚠️ MCP 端点**必须**要令牌。Spring AI 的 MCP starter 自己不提供任何认证，
+                        // 官方文档原话是"默认接受所有请求，任何能连到端口的客户端都能列出并调用全部工具"。
+                        // 下面这行其实是多余的（anyRequest().authenticated() 已经覆盖它）——
+                        // **写出来是为了让它显式、能被测试盯住，也不会被人误加进上面的 permitAll 名单。**
+                        .requestMatchers("/mcp", "/mcp/**").authenticated()
                         .anyRequest().authenticated())
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint((req, res, e) -> writeError(res, ErrorCode.UNAUTHORIZED))
