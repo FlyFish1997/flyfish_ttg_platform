@@ -2,10 +2,10 @@
 
 前后端分离系统。后端 Spring Boot + Maven + H2（文件模式）；前端 Vue 3 + Vite。
 
-> **当前状态：表结构已就绪（30 张表），后端业务代码按批次推进**——
-> 身份链路（注册 / 登录 / 当前用户）、内容链（剧本 / 章节）、上架与授权、**NPC 角色卡 / 地图 / 建筑与落位**
-> 都已跑通并有端到端测试（**265/265**）；**开团（战役 / 场次 / 出勤）与前端 `frontend/` 还没做**。
-> 已落地的是「表结构设计 → H2 建表脚本 → 后端启动建库」这条可验证的链路。
+> **当前状态：后端表结构与主要业务模块就绪，前端可用**——
+> 身份链路、内容链（剧本 / 章节）、上架与授权、NPC 角色卡 / 地图 / 建筑与落位、字典查询都已跑通
+> （后端 **274/274**，前端 `vite build` 通过 + **真浏览器冒烟 14/14**）；
+> **还没做**：开团（战役 / 场次 / 出勤）、**图形化地图编辑器**、验收单。
 
 **从哪读起**：业务规则与待确认问题 → [`docs/业务规则契约.md`](docs/业务规则契约.md)；
 表结构 → [`docs/表设计总览.md`](docs/表设计总览.md)；还没做的事 → [`docs/待办事项.md`](docs/待办事项.md)。
@@ -47,6 +47,17 @@ flyfish_prd/
 │           ├── BuildingFlowTest.java  建筑 / 落位 / 摧毁 / 撤下 / 授权复制
 │           ├── HealthApiTest.java     健康检查的包装形状 + 表数与 schema.sql 一致
 │           └── McpFlowTest.java       MCP 适配层（匿名必须 401）
+├── frontend/                        前端（Vue 3 + TS + Vite + Element Plus）
+│   ├── .npmrc                       pnpm store/cache 指到工作区内（本机沙箱要求）
+│   ├── vite.config.ts               ★ dev/preview 的 /api 代理 + 显式绑 127.0.0.1（两个坑都在这）
+│   ├── src/
+│   │   ├── api/                     ★ 冻结契约：client（统一响应解包/401）/ types（后端 DTO 镜像）/
+│   │   │                              endpoints（**唯一 URL 出口**）/ token
+│   │   ├── stores/                  auth（登录态）/ dict（字典缓存，枚举中文的唯一来源）
+│   │   ├── router/index.ts          路由表 + 守卫（public / adminOnly）
+│   │   ├── layouts/AppLayout.vue    侧边菜单 + 头部
+│   │   └── views/                   15 个页面：auth / admin / content / shelf / character / map / building
+│   └── e2e/smoke.mjs                ★ 真浏览器冒烟（playwright-core + 本机 Edge，不下载浏览器）
 ├── tools/schema/                    ctdutil 接入点
 │   ├── designs/*.json               表结构设计源（唯一真源）
 │   ├── relations.json               ER 图的关系与基数声明（只生成文档，不产 DDL）
@@ -104,6 +115,26 @@ mvn test                     # 跑测试
 > 本机沙箱内构建需带 `-s`：`mvn -s ../.sandbox/settings.xml test`
 > （原因见 `docs/环境约束清单.md` 第 4 节；你自己的机器上直接用 `mvn test` 即可）
 
+## 快速开始（前端）
+
+```powershell
+cd frontend
+pnpm.cmd install                     # store/cache 由 frontend/.npmrc 指到工作区内（本机沙箱要求）
+pnpm.cmd run dev                     # http://127.0.0.1:5173（/api 走 Vite 代理到 8080，同源不涉及 CORS）
+pnpm.cmd run build                   # vue-tsc --noEmit && vite build
+pnpm.cmd run preview                 # 用构建产物起服务（preview.proxy 已配，别再踩 404 那个坑）
+```
+
+**真浏览器冒烟**（需要后端带演示数据在跑）：
+
+```powershell
+node frontend/e2e/smoke.mjs           # 13 条：登录/错密码/7 个页面无异常/管理员守卫/刷新保登录/退出
+```
+
+> 它用 **playwright-core 驱动本机已安装的 Edge/Chrome**（`E2E_BROWSER` 可指定路径），**不下载浏览器**；
+> 截图落在 `.probe/e2e-shots/`。**为什么必须真浏览器**：HTTP 级断言证明不了 Vue 挂载、路由守卫、
+> Element Plus 渲染与控制台异常——而这正是本次踩到两个坑（preview 不继承 proxy、IPv6 绑定）的地方。
+
 ## 改表结构
 
 **不要直接改 `schema.sql`**（它是生成物）。走设计源：
@@ -125,8 +156,29 @@ cd backend && mvn test
 
 **已实测通过：**
 
-- `mvn clean test` → **265/265**，退出码 0（90 表结构 + 21 身份 + 50 内容 + 22 上架与授权 + 5 MCP
-  + **24 NPC 角色卡 + 15 地图 + 36 建筑与落位 + 2 健康检查**）
+- `mvn clean test` → **274/274**，退出码 0（90 表结构 + 21 身份 + 50 内容 + 22 上架与授权 + 5 MCP
+  + **24 NPC 角色卡 + 15 地图 + 36 建筑与落位 + 9 字典 + 2 健康检查**）
+- **批次 2（前端 + 字典接口）已落地**：
+  - 后端新增 `GET /api/dicts` / `GET /api/dicts/{dictType}`：只返回启用项、组内按 `sortNo` + `itemCode` 升序、
+    未知类型返回**空数组不是 404**（前端下拉框与枚举文案的唯一来源，约定 6 不写死中文）
+  - 前端 `frontend/`：Vue 3.5 + TS 5.9 + Vite 8.3 + Element Plus 2.14 + Vue Router，**15 个页面**
+    （登录 / 注册 / 建店家 / 剧本 / 章节 / 独立章节 / 书架 / 上架 / 分享收件箱 / NPC / 地图 / 建筑 / 落位操作），
+    `vue-tsc --noEmit` + `vite build` **exit 0**
+  - **真浏览器冒烟**（`frontend/e2e/smoke.mjs`，playwright-core 驱动**本机 Edge**，**不下载浏览器**）**14/14**：
+    登录页渲染、错密码被拒且不跳转、登录后进主界面、刷新保登录、7 个页面**零未捕获异常**、管理员守卫、
+    **失效令牌首次导航即被送回登录页**、退出登录
+- **批次 2 的独立验证**（[`docs/批次2-验证报告.md`](docs/批次2-验证报告.md)，含复验章节）：验证者在**新构建**上自跑
+  `pnpm build`（exit 0）、我方冒烟 14/14、**它自己的真浏览器探针 19/19**（Edge 141 + playwright-core，
+  全程 `pageerror` = 0）、后端 274/274（沿用——后端源码本轮未变）；**2 条注入式验证**
+  （把 `dict.label` 改成返回码值 → B3 红；去掉 `adminOnly` → B5a/B5b 红）之后
+  **30 个文件 SHA256 全量一致**才认定还原。
+  **它抓到一个真缺陷、已修**：失效令牌**首次**导航会被放行到受保护页（要第二次导航才回登录页）——
+  修法是路由守卫在 `refreshMe()` 之后**重判一次登录态**，并把该场景固化成冒烟第 14 条（修复后 B8b 红→绿）。
+  效力边界（报告里写明）：**无**像素级视觉验收、**无**多浏览器矩阵、**无**性能压测、写入成功路径未逐条点击、
+  **真实跨域 CORS 仍未验**（D3 仍开放）。
+- **两条环境坑（实测，都已修）**：① `vite preview` **不继承** `server.proxy`——少了 `preview.proxy`，
+    preview 模式下 `/api` 全 404、登录必失败；② Vite 默认绑 `localhost` 在本机**只落 IPv6**，
+    `http://127.0.0.1:5173` 拒连（第一轮冒烟 13 条全 FAIL 的真因）→ 已显式 `host: '127.0.0.1'`
 - **批次 1（NPC 角色卡 / 地图 / 建筑与落位）已落地**，共 29 个接口、75 条端到端用例：
   - **NPC 角色卡**：只落身份类字段（数值列不写、不进响应），卡主与 `kind=NPC` 由服务端填；
     别人的卡 40406、非卡主 40302、玩家写接口 40300；数值列零写入由查库断言钉住

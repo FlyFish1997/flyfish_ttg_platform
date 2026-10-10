@@ -1,0 +1,298 @@
+/**
+ * 后端 DTO 的前端镜像（本项目的「契约 = 文档 + 共享类型 + 可执行检查」里的**共享类型**）。
+ *
+ * 真源是后端 `*Dtos.java` 的 record 与 [`docs/接口契约.md`](../../../docs/接口契约.md)：
+ * **改后端出参就要改这里**，否则页面会因为读不到字段而静默显示空白——这类错最难查。
+ * 名字与后端逐字对齐（含 `null` 字段：后端没值就是 `null`，所以可选字段用 `| null`）。
+ */
+
+// ---------- 身份 ----------
+
+/** `POST /api/auth/login` 的出参。**注意没有过期时间字段**（后端现未返回）。 */
+export interface TokenResponse {
+  token: string
+  userId: string
+  userType: UserType
+  nickname: string
+}
+
+/** 字典 `USER_TYPE`。管理员是**特殊的店家**（跨表决策 24）。 */
+export type UserType = 'PLAYER' | 'SHOP' | 'ADMIN'
+
+export interface UserProfile {
+  userId: string
+  userType: UserType
+  loginName: string
+  nickname: string | null
+  phone: string | null
+  avatarUrl: string | null
+  gender: string | null
+  intro: string | null
+  status: string | null
+  lastLoginAt: string | null
+  createdAt: string | null
+}
+
+// ---------- 内容：剧本与章节 ----------
+
+export interface ScenarioView {
+  scenarioId: string
+  scenarioName: string
+  scenarioSummary: string | null
+  creatorId: string
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 列表用：**不含正文**，只给长度。 */
+export interface ChapterSummary {
+  chapterId: string
+  scenarioId: string | null
+  chapterNo: number | null
+  chapterName: string
+  status: string
+  contentLength: number
+  updatedAt: string | null
+}
+
+export interface ChapterView {
+  chapterId: string
+  scenarioId: string | null
+  chapterNo: number | null
+  chapterName: string
+  chapterContent: string | null
+  creatorId: string
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+// ---------- 上架与授权 ----------
+
+export interface BookshelfView {
+  bookshelfId: string
+  shopId: string
+  bookshelfName: string
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export interface ShelfItemView {
+  bookshelfScenarioId: string
+  bookshelfId: string
+  scenarioId: string
+  scenarioName: string | null
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 书架详情：书架本身 + 它上面的条目（平铺成两个字段，不是嵌套资源）。 */
+export interface BookshelfDetailView {
+  bookshelf: BookshelfView
+  items: ShelfItemView[]
+}
+
+/** `source` 就是应用层校验第 3 条「自己创作的 ∪ 别人分享给我的」的直接体现。 */
+export interface ShelvableScenarioView {
+  scenarioId: string
+  scenarioName: string
+  creatorId: string
+  source: 'OWN' | 'SHARED'
+}
+
+export interface ShareView {
+  shareId: string
+  scenarioId: string
+  fromUserId: string
+  toUserId: string
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export interface SharedToMeView {
+  shareId: string
+  scenarioId: string
+  scenarioName: string | null
+  fromUserId: string
+  status: string
+}
+
+// ---------- NPC 角色卡（本期只做 NPC，数值列恒为空故不出现在出参里）----------
+
+export interface NpcCharacterView {
+  characterId: string
+  userId: string
+  characterKind: string
+  characterName: string
+  gender: string | null
+  raceId: string | null
+  professionId: string | null
+  portraitUrl: string | null
+  background: string | null
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+// ---------- 地图 ----------
+
+export interface MapView {
+  mapId: string
+  chapterId: string
+  mapName: string
+  rowCount: number
+  colCount: number
+  mapType: string
+  effectDesc: string | null
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export interface MapCellView {
+  mapCellId: string
+  mapId: string
+  rowNo: number
+  colNo: number
+  cellType: string | null
+  passable: number | null
+  moveCost: number | null
+  effectDesc: string | null
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 一个格子的写入意图：除行列号外**都可选**，`null`/不传 = 这一项不改。 */
+export interface CellUpsert {
+  rowNo: number
+  colNo: number
+  cellType?: string | null
+  passable?: number | null
+  moveCost?: number | null
+  effectDesc?: string | null
+}
+
+export interface UpsertCellsResponse {
+  updated: number
+}
+
+// ---------- 建筑与落位 ----------
+
+export interface BuildingCellView {
+  buildingCellId: string
+  rowNo: number
+  colNo: number
+  cellType: string | null
+  passable: number | null
+  moveCost: number | null
+  effectDesc: string | null
+  isEntrance: number | null
+  status: string
+}
+
+/** 建筑形状的一个格子（**局部坐标**，从 0 起）。 */
+export interface CellSpec {
+  rowNo: number
+  colNo: number
+  cellType?: string | null
+  passable?: number | null
+  moveCost?: number | null
+  effectDesc?: string | null
+  isEntrance?: number | null
+}
+
+export interface BuildingView {
+  buildingId: string
+  ownerId: string
+  buildingName: string
+  buildingDesc: string | null
+  destructible: number | null
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 详情：元信息 + 形状 `cells`（**平铺**，不是 `{ building: {...} }`）。 */
+export interface BuildingDetailView extends BuildingView {
+  cells: BuildingCellView[]
+}
+
+export interface BuildingShareView {
+  shareId: string
+  buildingId: string
+  fromUserId: string
+  toUserId: string
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 「被授权给我复制」的建筑：带 `shareId` 方便直接撤回。 */
+export interface CopyableBuildingView {
+  buildingId: string
+  buildingName: string
+  buildingDesc: string | null
+  ownerId: string
+  destructible: number | null
+  status: string
+  shareId: string
+}
+
+/** 落位（**不含物化格子**）。 */
+export interface MapBuildingView {
+  mapBuildingId: string
+  mapId: string
+  buildingId: string
+  originRow: number
+  originCol: number
+  status: MapBuildingStatus
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 字典 `MAP_BUILDING_STATUS`：完好 / 已摧毁 / 已撤下。 */
+export type MapBuildingStatus = 'INTACT' | 'DESTROYED' | 'REMOVED'
+
+/** 落位物化出来的一格（**地图上的绝对坐标**）。 */
+export interface MapBuildingCellView {
+  mapBuildingCellId: string
+  rowNo: number
+  colNo: number
+  cellType: string | null
+  passable: number | null
+  moveCost: number | null
+  effectDesc: string | null
+  isEntrance: number | null
+  status: string
+}
+
+/** 落位详情：落位 + 物化格子。`GET /api/maps/{mapId}/buildings` 每项都是这个形状。 */
+export interface MapBuildingDetailView extends MapBuildingView {
+  cells: MapBuildingCellView[]
+}
+
+// ---------- 字典 ----------
+
+export interface DictItemView {
+  dictId: string
+  dictType: string
+  itemCode: string
+  itemLabel: string
+  itemShort: string | null
+  sortNo: number | null
+  status: number | null
+  colorValue: string | null
+  numValue: number | null
+  parentCode: string | null
+  remark: string | null
+}
+
+export interface DictGroupView {
+  dictType: string
+  items: DictItemView[]
+}
