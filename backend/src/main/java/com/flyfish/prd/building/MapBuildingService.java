@@ -1,0 +1,281 @@
+package com.flyfish.prd.building;
+
+import com.flyfish.prd.common.BizException;
+import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.map.MapEntity;
+import com.flyfish.prd.map.MapRepository;
+import com.flyfish.prd.scenario.ChapterEntity;
+import com.flyfish.prd.scenario.ChapterService;
+import com.flyfish.prd.user.UserService;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 建筑落位（地图侧）：落位、列表、摧毁、撤下。
+ *
+ * **权限口径与建筑定义侧是两件事（Q-65）**：这里判的始终是**地图的归属方**——
+ * 地图的编辑权 = 章节的归属方（复用 {@link ChapterService#ownerOf}），
+ * 与建筑归谁所有无关。所以「我的地图上摆了一栋你的建筑」这种事只能通过
+ * **先经授权复制成自己的建筑**再摆来发生（校验第 24 条）。
+ *
+ * **物化在服务端做**（§7.2）：落位行 INTACT + 逐格 {@code T_MAP_BUILDING_CELL}
+ * （绝对坐标 = 原点 + 局部坐标，属性从模板复制）。请求体里根本不收格子。
+ */
+@Service
+public class MapBuildingService {
+
+    private final MapRepository mapRepository;
+    private final MapBuildingRepository placementRepository;
+    private final MapBuildingCellRepository placementCellRepository;
+    private final BuildingRepository buildingRepository;
+    private final BuildingCellRepository buildingCellRepository;
+    private final BuildingService buildingService;
+    private final ChapterService chapterService;
+
+    public MapBuildingService(MapRepository mapRepository,
+                              MapBuildingRepository placementRepository,
+                              MapBuildingCellRepository placementCellRepository,
+                              BuildingRepository buildingRepository,
+                              BuildingCellRepository buildingCellRepository,
+                              BuildingService buildingService,
+                              ChapterService chapterService) {
+        this.mapRepository = mapRepository;
+        this.placementRepository = placementRepository;
+        this.placementCellRepository = placementCellRepository;
+        this.buildingRepository = buildingRepository;
+        this.buildingCellRepository = buildingCellRepository;
+        this.buildingService = buildingService;
+        this.chapterService = chapterService;
+    }
+
+    // ---------- 落位 ----------
+
+    /**
+     * 落位：校验五条（§7.2）→ 写落位行 + 逐格物化。
+     *
+     * ```
+     * ① 该地图必须对我可见（= 我是归属方）→ 40407
+     * ② 建筑必须对我可见                    → 40408；可见但不是我的 → 40302
+     * ③ 建筑是启用的                        → 40902
+     * ④ 不越界（原点 + 形状尺寸 ≤ 行列数）  → 40004
+     * ⑤ 不与同地图上 INTACT 的落位重叠      → 40905
+     * ```
+     * 判法统一为「**不可见 → 404，可见但无写权 → 403**」（§7.2 的口径冲突裁定）：
+     * 地图本期只对归属方可见，所以非归属方拿到的是 40407、不是 403；
+     * 建筑对所有者与被授权者可见，所以"拿到了授权却没先复制就直摆"是 40302，
+     * 而跟我毫无关系的人拿到的是 40408。
+     *
+     * 五条全部通过才写第一行——所以「校验失败留下半栋楼」在事务上也不可能。
+     */
+    @Transactional
+    public BuildingDtos.MapBuildingDetailView place(String mapId, String userId,
+                                                    BuildingDtos.PlaceBuildingRequest request) {
+        MapEntity map = requireOwnedMap(mapId, userId);
+
+        if (request.originRow() == null || request.originCol() == null) {
+            // 正常路径走不到（@Valid + @NotNull 挡在前面）；留下这句是为了不产生 500
+            throw new BizException(ErrorCode.PARAM_INVALID, "落位原点不能为空");
+        }
+
+        BuildingEntity building = buildingRepository.findById(request.buildingId())
+                .orElseThrow(() -> new BizException(ErrorCode.BUILDING_NOT_FOUND));
+        boolean mine = building.getOwnerId().equals(userId);
+        if (!mine && !buildingService.hasEffectiveShare(building, userId)) {
+            // 压根看不见这个建筑——403 等于承认它存在
+            throw new BizException(ErrorCode.BUILDING_NOT_FOUND,
+                    "建筑不存在或对调用方不可见");
+        }
+        if (!mine) {
+            // 看得见（我拿到了复制授权）但不是我名下的：必须先复制成自己的再摆
+            throw new BizException(ErrorCode.NOT_OWNER,
+                    "只能在地图上摆放自己名下的建筑；别人的建筑要先经授权复制成自己的");
+        }
+        if (!BuildingStatuses.ENABLED.equals(building.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "建筑当前状态是 " + building.getStatus() + "，停用的建筑不能落位");
+        }
+
+        List<BuildingCellEntity> shape = buildingCellRepository
+                .findByBuildingIdOrderByRowNoAscColNoAsc(building.getBuildingId());
+        if (shape.isEmpty()) {
+            // 正常路径走不到：建建筑时就要求形状非空。留下这句是为了不产生"零格落位"这种脏数据
+            throw new BizException(ErrorCode.PARAM_INVALID, "建筑没有形状格子，无法落位");
+        }
+
+        int originRow = request.originRow();
+        int originCol = request.originCol();
+        int shapeRows = shape.stream().mapToInt(BuildingCellEntity::getRowNo).max().orElse(0) + 1;
+        int shapeCols = shape.stream().mapToInt(BuildingCellEntity::getColNo).max().orElse(0) + 1;
+        // 形状尺寸按**包围盒**算：局部坐标是相对左上角的，0..(size-1) 里没被占的格子不占地图位置
+        if (originRow < 0 || originCol < 0
+                || originRow + shapeRows > map.getRowCount()
+                || originCol + shapeCols > map.getColCount()) {
+            throw new BizException(ErrorCode.PLACEMENT_OUT_OF_BOUNDS,
+                    "建筑落位超出地图范围：地图 " + map.getRowCount() + "×" + map.getColCount()
+                            + "，落位原点 " + originRow + "," + originCol
+                            + "，形状 " + shapeRows + "×" + shapeCols);
+        }
+
+        Set<String> absoluteCoords = new HashSet<>();
+        for (BuildingCellEntity cell : shape) {
+            absoluteCoords.add((originRow + cell.getRowNo()) + ":" + (originCol + cell.getColNo()));
+        }
+        assertNoOverlap(mapId, absoluteCoords);
+
+        LocalDateTime now = LocalDateTime.now();
+        MapBuildingEntity placement = new MapBuildingEntity();
+        placement.setMapBuildingId(UserService.newId());
+        placement.setMapId(mapId);
+        placement.setBuildingId(building.getBuildingId());
+        placement.setOriginRow(originRow);
+        placement.setOriginCol(originCol);
+        placement.setStatus(MapBuildingStatuses.INTACT);
+        placement.setCreatedAt(now);
+        placement.setUpdatedAt(now);
+        placementRepository.save(placement);
+
+        List<MapBuildingCellEntity> materialized = new ArrayList<>();
+        for (BuildingCellEntity cell : shape) {
+            materialized.add(MapBuildingCellEntity.materialize(cell, placement.getMapBuildingId(),
+                    originRow + cell.getRowNo(), originCol + cell.getColNo()));
+        }
+        placementCellRepository.saveAll(materialized);
+
+        return BuildingDtos.MapBuildingDetailView.of(placement, materialized);
+    }
+
+    /**
+     * 重叠判定：**只看同一张地图上状态为 {@code INTACT} 的落位**。
+     *
+     * 已摧毁 / 已撤下的落位不再占格子——所以撤下一栋之后，同一个位置可以重新摆
+     * （这正是「撤下 = 让位、露出地图底色」在数据上的含义）。
+     */
+    private void assertNoOverlap(String mapId, Set<String> absoluteCoords) {
+        for (MapBuildingEntity existing : placementRepository.findByMapIdOrderByCreatedAtAsc(mapId)) {
+            if (!MapBuildingStatuses.INTACT.equals(existing.getStatus())) {
+                continue;
+            }
+            for (MapBuildingCellEntity cell : placementCellRepository
+                    .findByMapBuildingIdOrderByRowNoAscColNoAsc(existing.getMapBuildingId())) {
+                if (absoluteCoords.contains(cell.getRowNo() + ":" + cell.getColNo())) {
+                    throw new BizException(ErrorCode.PLACEMENT_OVERLAPS,
+                            "落位与已有的完好建筑重叠：" + cell.getRowNo() + "," + cell.getColNo());
+                }
+            }
+        }
+    }
+
+    // ---------- 读 ----------
+
+    /**
+     * 某张地图上的落位列表，**每个落位带着它的物化格子 `cells`**（§7.1）。
+     *
+     * 为什么列表要带格子：{@code T_MAP_BUILDING_CELL} 是**物化层**，摧毁后的 `RUINS`、
+     * 出入口 `is_entrance` 都只存在这里。列表不带出来，前端编辑器与验证者就只能直接查库。
+     * 一张图上的落位数与格数都很小，一次带出来比让调用方逐个再发请求划算。
+     *
+     * 列表**不过滤状态**：已摧毁 / 已撤下的照样返回，状态摆在数据里由调用方决定怎么显示
+     * （撤下之后「露出地图底色」是读取端按状态合成的，见跨表决策 29）。
+     */
+    @Transactional(readOnly = true)
+    public List<BuildingDtos.MapBuildingDetailView> list(String mapId, String userId) {
+        requireOwnedMap(mapId, userId);
+        // ⚠️ 每个落位一次格子查询（N+1）。契约明确"一张图上的落位数与格数都很小"，
+        // 先换可读性；真变大再改成一次批量取（与 ScenarioShareService 里同样的取舍）。
+        return placementRepository.findByMapIdOrderByCreatedAtAsc(mapId).stream()
+                .map(placement -> BuildingDtos.MapBuildingDetailView.of(placement,
+                        placementCellRepository.findByMapBuildingIdOrderByRowNoAscColNoAsc(
+                                placement.getMapBuildingId())))
+                .toList();
+    }
+
+    // ---------- 摧毁 / 撤下 ----------
+
+    /**
+     * 摧毁：{@code INTACT → DESTROYED}，并把该落位**所有格子的 `cell_type` 改写为「废墟」**。
+     *
+     * **其余列（passable / move_cost / effect_desc / is_entrance）一概不动**——
+     * 「废墟的通行性与消耗怎么定」是 **Q-62 未定**，这里不猜。
+     * 「只有 destructible=1 才能摧毁」按**建筑当前的**那一列判定（否则 40906）。
+     */
+    @Transactional
+    public BuildingDtos.MapBuildingView destroy(String mapId, String mapBuildingId, String userId) {
+        requireOwnedMap(mapId, userId);
+        MapBuildingEntity placement = requireIntactPlacement(mapId, mapBuildingId);
+
+        BuildingEntity building = buildingRepository.findById(placement.getBuildingId())
+                .orElseThrow(() -> new BizException(ErrorCode.BUILDING_NOT_FOUND));
+        if (!Integer.valueOf(1).equals(building.getDestructible())) {
+            throw new BizException(ErrorCode.BUILDING_NOT_DESTRUCTIBLE,
+                    "建筑「" + building.getBuildingName() + "」标记为不可摧毁");
+        }
+
+        placement.setStatus(MapBuildingStatuses.DESTROYED);
+        placement.setUpdatedAt(LocalDateTime.now());
+        for (MapBuildingCellEntity cell : placementCellRepository
+                .findByMapBuildingIdOrderByRowNoAscColNoAsc(mapBuildingId)) {
+            cell.ruin();
+        }
+        return BuildingDtos.MapBuildingView.of(placement);
+    }
+
+    /**
+     * 撤下：{@code INTACT → REMOVED}，**不动格子数据**（§7.2）。
+     *
+     * 格子留着是为了「撤下只是一次让位」——读取时按落位状态决定是否采用（跨表决策 29），
+     * 于是地图底色自然露出来；真把格子删掉，就再也说不清这里原本是什么了。
+     */
+    @Transactional
+    public BuildingDtos.MapBuildingView remove(String mapId, String mapBuildingId, String userId) {
+        requireOwnedMap(mapId, userId);
+        MapBuildingEntity placement = requireIntactPlacement(mapId, mapBuildingId);
+        placement.setStatus(MapBuildingStatuses.REMOVED);
+        placement.setUpdatedAt(LocalDateTime.now());
+        return BuildingDtos.MapBuildingView.of(placement);
+    }
+
+    /**
+     * 摧毁与撤下的公共前置：落位必须存在、必须属于这张地图、必须是 {@code INTACT}。
+     *
+     * 两个终态都回不去 → 40902（重复摧毁 / 重复撤下 / 撤下后再摧毁，都是这一条）。
+     */
+    private MapBuildingEntity requireIntactPlacement(String mapId, String mapBuildingId) {
+        MapBuildingEntity placement = placementRepository.findById(mapBuildingId)
+                // 路径参数 (mapId, mapBuildingId) 必须自洽：拿别人的地图 id 拼我的落位 id 是矛盾的
+                .filter(p -> p.getMapId().equals(mapId))
+                .orElseThrow(() -> new BizException(ErrorCode.PLACEMENT_NOT_FOUND));
+        if (!MapBuildingStatuses.INTACT.equals(placement.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "落位当前状态是 " + placement.getStatus() + "，只有完好的落位能摧毁或撤下");
+        }
+        return placement;
+    }
+
+    // ---------- 地图归属（Q-65：编辑权始终归地图归属方）----------
+
+    /**
+     * 取地图并断言「调用方是这张图的归属方」；**不是归属方 → 40407**。
+     *
+     * 地图本期只对归属方可见（§6.2），所以按「不可见 → 404」的统一判法，
+     * 非归属方连"这张图存在"都不该知道——这正是 §7.2 口径冲突裁定后的写法
+     * （原先的 40302 与 §6.3 的 40407 冲突）。
+     *
+     * 归属判定复用 {@link ChapterService#ownerOf}：构成剧本时看剧本创建者，独立章节看自己的
+     * `creator_id`。**不在这里重写一遍**——地图模块与章节模块已经各有一份，第三份迟早漂移。
+     */
+    private MapEntity requireOwnedMap(String mapId, String userId) {
+        MapEntity map = mapRepository.findById(mapId)
+                .orElseThrow(() -> new BizException(ErrorCode.MAP_NOT_FOUND));
+        ChapterEntity chapter = chapterService.requireById(map.getChapterId());
+        if (!chapterService.ownerOf(chapter).equals(userId)) {
+            throw new BizException(ErrorCode.MAP_NOT_FOUND, "地图不存在或不是我的");
+        }
+        return map;
+    }
+}

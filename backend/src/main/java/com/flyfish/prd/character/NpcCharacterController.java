@@ -1,0 +1,107 @@
+package com.flyfish.prd.character;
+
+import com.flyfish.prd.common.ApiResponse;
+import com.flyfish.prd.security.CurrentUser;
+import com.flyfish.prd.security.Roles;
+import jakarta.validation.Valid;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+
+/**
+ * NPC 角色卡接口（契约 §5，批次 1）。7 个端点：
+ *
+ * | 方法 | 路径 | 谁 |
+ * |---|---|---|
+ * | POST | `/api/npc-characters` | 店家（含管理员） |
+ * | GET | `/api/npc-characters` | 登录用户（只看得到自己的） |
+ * | GET | `/api/npc-characters/{id}` | 卡主，不是我的 → 404 |
+ * | PUT | `/api/npc-characters/{id}` | 卡主 |
+ * | POST | `/api/npc-characters/{id}/enable` `/disable` | 卡主 |
+ * | POST | `/api/npc-characters/{id}/transfer` | 卡主 |
+ *
+ * **5 个写接口都挂 {@code @PreAuthorize(Roles.SHOP_OR_ADMIN)}**：玩家调写接口一律 40300。
+ * 「店家改别人的卡」是另一回事，由服务层的 {@link CharacterService#requireOwnedBy} 判成 40302。
+ *
+ * 卡主（`user_id`）与类别（`character_kind`）由服务端填，请求体里没有这两项；
+ * **数值列不进响应**（见 {@link CharacterDtos.NpcCharacterView}）。
+ */
+@RestController
+@RequestMapping("/api")
+public class NpcCharacterController {
+
+    private final CharacterService characterService;
+
+    public NpcCharacterController(CharacterService characterService) {
+        this.characterService = characterService;
+    }
+
+    @PostMapping("/npc-characters")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CharacterDtos.NpcCharacterView> create(
+            @Valid @RequestBody CharacterDtos.CreateNpcCharacterRequest request) {
+        // 卡主按当前登录用户填、类别写死 NPC，两者都不从请求体收
+        CharacterEntity character = characterService.create(
+                CurrentUser.id(),
+                request.characterName(), request.gender(), request.raceId(),
+                request.professionId(), request.portraitUrl(), request.background());
+        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(character));
+    }
+
+    /** 我的 NPC：卡主=我 且 `kind=NPC`。玩家也能调（只是他名下不会有 NPC），所以不挂权限注解。 */
+    @GetMapping("/npc-characters")
+    public ApiResponse<List<CharacterDtos.NpcCharacterView>> mine() {
+        return ApiResponse.ok(characterService.listMine(CurrentUser.id()).stream()
+                .map(CharacterDtos.NpcCharacterView::of)
+                .toList());
+    }
+
+    /** 详情。**不是我的卡 → 40406**（不可见即 404，不泄露存在性）。 */
+    @GetMapping("/npc-characters/{characterId}")
+    public ApiResponse<CharacterDtos.NpcCharacterView> get(@PathVariable String characterId) {
+        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(
+                characterService.requireVisibleTo(characterId, CurrentUser.id())));
+    }
+
+    @PutMapping("/npc-characters/{characterId}")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CharacterDtos.NpcCharacterView> update(
+            @PathVariable String characterId,
+            @Valid @RequestBody CharacterDtos.UpdateNpcCharacterRequest request) {
+        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.update(
+                characterId, CurrentUser.id(),
+                request.characterName(), request.gender(), request.raceId(),
+                request.professionId(), request.portraitUrl(), request.background())));
+    }
+
+    @PostMapping("/npc-characters/{characterId}/enable")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CharacterDtos.NpcCharacterView> enable(@PathVariable String characterId) {
+        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.setStatus(
+                characterId, CurrentUser.id(), CharacterStatuses.CHARACTER_ACTIVE)));
+    }
+
+    @PostMapping("/npc-characters/{characterId}/disable")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CharacterDtos.NpcCharacterView> disable(@PathVariable String characterId) {
+        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.setStatus(
+                characterId, CurrentUser.id(), CharacterStatuses.CHARACTER_DISABLED)));
+    }
+
+    /** 转让（Q-45）：接收方必须是店家账号。 */
+    @PostMapping("/npc-characters/{characterId}/transfer")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CharacterDtos.NpcCharacterView> transfer(
+            @PathVariable String characterId,
+            @Valid @RequestBody CharacterDtos.TransferNpcCharacterRequest request) {
+        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.transfer(
+                characterId, CurrentUser.id(), request.toUserId())));
+    }
+}

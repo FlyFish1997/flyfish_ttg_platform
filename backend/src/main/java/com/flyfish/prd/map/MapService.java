@@ -1,0 +1,361 @@
+package com.flyfish.prd.map;
+
+import com.flyfish.prd.common.BizException;
+import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.scenario.ChapterRepository;
+import com.flyfish.prd.scenario.ChapterService;
+import com.flyfish.prd.scenario.ScenarioEntity;
+import com.flyfish.prd.scenario.ScenarioRepository;
+import com.flyfish.prd.user.UserService;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 地图与格子。
+ *
+ * **归属口径**：地图的编辑权 = **章节的归属方**（构成剧本时看剧本创建者、独立章节看自己的
+ * `creator_id`）——直接复用 {@link ChapterService#ownerOf}，不在这里再写一遍判定。
+ * 本期地图**不对外开放**：只有归属方看得到，其他人一律 **404（40407）而不是 403**——
+ * 403 等于承认"这东西存在"，而"地图存不存在"本身就不该告诉外人。
+ *
+ * 两处错误码刻意不同，别写混：
+ * - **建图**时校验章节归属 → 走 `ChapterService.requireOwnedBy`，给 **40402 / 40302**（章节是主角）；
+ * - **已存在的地图**做任何读写 → 不是我的给 **40407**（地图是主角）。
+ *
+ * 本类落地的口径（§6.2）：
+ * - 建图一次性生成 n×m 行 {@code T_MAP_CELL}，默认值全部来自 {@link MapDefaults}；
+ * - 尺寸 `1..200` 且 `n×m ≤ 40000`，越界 → 40005；
+ * - 格子批量 upsert：按 `(map_id, row_no, col_no)` 存在则更新、不存在则建；坐标越界 → 40003；
+ *   `passable` 只收 0/1、`move_cost ≥ 0`，否则 40000。
+ *
+ * ⚠️ **`T_ATTR_VALUE` 本期不开放接口**（Q-60 / Q-67）：地图与格子的战斗数值**没有写入口**，
+ * 所以这里既没有属性实体、也没有属性读写——是"没做"，不是"忘了"。
+ */
+@Service
+public class MapService {
+
+    private final MapRepository mapRepository;
+    private final MapCellRepository cellRepository;
+    private final ChapterService chapterService;
+    private final ChapterRepository chapterRepository;
+    private final ScenarioRepository scenarioRepository;
+
+    public MapService(MapRepository mapRepository,
+                      MapCellRepository cellRepository,
+                      ChapterService chapterService,
+                      ChapterRepository chapterRepository,
+                      ScenarioRepository scenarioRepository) {
+        this.mapRepository = mapRepository;
+        this.cellRepository = cellRepository;
+        this.chapterService = chapterService;
+        this.chapterRepository = chapterRepository;
+        this.scenarioRepository = scenarioRepository;
+    }
+
+    // ---------- 建图 ----------
+
+    /**
+     * 建图：校验章节归属 → 一章一张 → 尺寸 → 落库 + **一次性生成 n×m 个格子**。
+     *
+     * 顺序是有讲究的：先认领主角（章节），再判状态冲突（409），最后判参数（400）。
+     * 这样"给别人的章节建图"永远给 40302，而不是因为尺寸写错先给 40005——
+     * 权限判定不该被参数校验盖过去。
+     */
+    @Transactional
+    public MapEntity create(String userId, String chapterId, String mapName,
+                            Integer rowCount, Integer colCount, String mapType, String effectDesc) {
+        // 40402 章节不存在 / 40302 不是该章节的归属方
+        chapterService.requireOwnedBy(chapterId, userId);
+
+        // 一章一张图：先查是给人话的错误码，唯一约束 uq_t_map_chapter 才是并发下的最终防线
+        if (mapRepository.findByChapterId(chapterId).isPresent()) {
+            throw new BizException(ErrorCode.CHAPTER_MAP_EXISTS);
+        }
+
+        assertDimensions(rowCount, colCount);
+        assertTextWithinLimit(mapName, MapDefaults.MAX_NAME_LENGTH, "地图名");
+        assertTextWithinLimit(mapType, MapDefaults.MAX_TYPE_LENGTH, "地图类型");
+        assertTextWithinLimit(effectDesc, MapDefaults.MAX_EFFECT_DESC_LENGTH, "地图效果说明");
+
+        LocalDateTime now = LocalDateTime.now();
+        MapEntity map = new MapEntity();
+        map.setMapId(UserService.newId());
+        map.setChapterId(chapterId);
+        map.setMapName(mapName);
+        map.setRowCount(rowCount);
+        map.setColCount(colCount);
+        map.setMapType(mapType);
+        map.setEffectDesc(effectDesc);
+        map.setStatus(MapDefaults.MAP_STATUS);
+        map.setCreatedAt(now);
+        map.setUpdatedAt(now);
+
+        try {
+            // saveAndFlush：把唯一约束违例**当场**变成异常，好在下面翻成 40904，
+            // 而不是等到事务提交时才炸出一句看不懂的 500
+            mapRepository.saveAndFlush(map);
+        } catch (DataIntegrityViolationException ex) {
+            throw new BizException(ErrorCode.CHAPTER_MAP_EXISTS);
+        }
+
+        // 「一次性生成 n×m 行」：一次 saveAll，不做逐格插入
+        cellRepository.saveAll(generateCells(map.getMapId(), rowCount, colCount, now));
+        return map;
+    }
+
+    /** 生成整张图的默认格。默认值集中在 {@link MapDefaults}，这里只负责铺满。 */
+    private List<MapCellEntity> generateCells(String mapId, int rowCount, int colCount, LocalDateTime now) {
+        List<MapCellEntity> cells = new ArrayList<>(rowCount * colCount);
+        for (int rowNo = 0; rowNo < rowCount; rowNo++) {
+            for (int colNo = 0; colNo < colCount; colNo++) {
+                cells.add(defaultCell(mapId, rowNo, colNo, now));
+            }
+        }
+        return cells;
+    }
+
+    /** 一个默认格。批量 upsert 里"不存在则建"也走这里，保证两条路径的默认值只有一份。 */
+    private MapCellEntity defaultCell(String mapId, int rowNo, int colNo, LocalDateTime now) {
+        MapCellEntity cell = new MapCellEntity();
+        cell.setMapCellId(UserService.newId());
+        cell.setMapId(mapId);
+        cell.setRowNo(rowNo);
+        cell.setColNo(colNo);
+        cell.setCellType(MapDefaults.CELL_TYPE);
+        cell.setPassable(MapDefaults.PASSABLE);
+        cell.setMoveCost(MapDefaults.MOVE_COST);
+        cell.setStatus(MapDefaults.CELL_STATUS);
+        cell.setCreatedAt(now);
+        cell.setUpdatedAt(now);
+        return cell;
+    }
+
+    // ---------- 读 ----------
+
+    /**
+     * 取出来并断言「当前用户是这张图的归属方」——**地图读写接口的统一入口**。
+     *
+     * 地图不存在、或存在但不是我的，**都给 40407**：两者对外应当是同一个答案，
+     * 否则 404 与 403 的差别就成了一条"这个 mapId 存不存在"的探测通道。
+     */
+    @Transactional(readOnly = true)
+    public MapEntity requireOwnedBy(String mapId, String userId) {
+        MapEntity map = mapRepository.findById(mapId)
+                .orElseThrow(() -> new BizException(ErrorCode.MAP_NOT_FOUND));
+        if (!isOwnedBy(map, userId)) {
+            throw new BizException(ErrorCode.MAP_NOT_FOUND);
+        }
+        return map;
+    }
+
+    /** 地图的归属看它的章节（构成剧本时看剧本创建者，独立章节看自己的 creator_id）。 */
+    private boolean isOwnedBy(MapEntity map, String userId) {
+        return chapterRepository.findById(map.getChapterId())
+                .map(chapter -> {
+                    try {
+                        return chapterService.ownerOf(chapter).equals(userId);
+                    } catch (BizException ex) {
+                        // 章节的剧本已经不在了（数据被外力改坏）：归属无从判定 → 对外一致地"看不到"。
+                        // 不让 40401 漏出去，是为了守住「地图对外只有 40407 一种否定答案」这条不变式。
+                        return false;
+                    }
+                })
+                // 章节不在了 → 地图没有主人可言 → 对外就是"看不到"
+                .orElse(false);
+    }
+
+    /**
+     * 「我名下章节的地图」：先算我名下的章节（我建的剧本下的章节 ∪ 我建的独立章节），
+     * 再按章节取地图。**不含格子**。
+     *
+     * 不用"把全表地图捞出来逐个判归属"的写法：那既慢又把别人的数据读进了内存。
+     */
+    @Transactional(readOnly = true)
+    public List<MapEntity> listMine(String userId) {
+        List<String> chapterIds = new ArrayList<>();
+
+        for (ScenarioEntity scenario : scenarioRepository.findByCreatorIdOrderByCreatedAtDesc(userId)) {
+            chapterRepository.findByScenarioIdOrderByChapterNoAsc(scenario.getScenarioId())
+                    .forEach(chapter -> chapterIds.add(chapter.getChapterId()));
+        }
+        chapterRepository.findByScenarioIdIsNullAndCreatorIdOrderByUpdatedAtDesc(userId)
+                .forEach(chapter -> chapterIds.add(chapter.getChapterId()));
+
+        if (chapterIds.isEmpty()) {
+            return List.of();
+        }
+        return mapRepository.findByChapterIdInOrderByCreatedAtDesc(chapterIds);
+    }
+
+    /** 整张图的格子，按行列升序。 */
+    @Transactional(readOnly = true)
+    public List<MapCellEntity> cellsOf(String mapId, String userId) {
+        requireOwnedBy(mapId, userId);
+        return cellRepository.findByMapIdOrderByRowNoAscColNoAsc(mapId);
+    }
+
+    // ---------- 改地图属性 ----------
+
+    /**
+     * 改名称 / 类型 / 效果说明。`null` = 不改；显式空白串 → 40000（而不是静默忽略，
+     * 那会让调用方以为改成功了）。
+     *
+     * **尺寸不可改**：改尺寸要增删格子，而"删掉的格子上原来有落位建筑怎么办"没有口径。
+     */
+    @Transactional
+    public MapEntity update(String mapId, String userId, String mapName, String mapType, String effectDesc) {
+        MapEntity map = requireOwnedBy(mapId, userId);
+
+        if (mapName != null) {
+            assertNotBlank(mapName, "地图名");
+            assertTextWithinLimit(mapName, MapDefaults.MAX_NAME_LENGTH, "地图名");
+            map.setMapName(mapName);
+        }
+        if (mapType != null) {
+            assertNotBlank(mapType, "地图类型");
+            assertTextWithinLimit(mapType, MapDefaults.MAX_TYPE_LENGTH, "地图类型");
+            map.setMapType(mapType);
+        }
+        if (effectDesc != null) {
+            assertTextWithinLimit(effectDesc, MapDefaults.MAX_EFFECT_DESC_LENGTH, "地图效果说明");
+            map.setEffectDesc(effectDesc);
+        }
+
+        map.setUpdatedAt(LocalDateTime.now());
+        return map;
+    }
+
+    // ---------- 格子批量 upsert ----------
+
+    /**
+     * 批量 upsert 格子。
+     *
+     * 按 `(map_id, row_no, col_no)` 定位：**存在则更新、不存在则建**。
+     * 正常流程下建图已经把 n×m 格铺满了，所以"不存在则建"是**兜底**——
+     * 数据被别的手段改过（少了一行）时，这条路径保证接口仍然自洽。
+     *
+     * 返回值 = **本次处理的条数**（新建的也算）。响应体是 `{"updated": N}`。
+     *
+     * 整批在**一个事务**里：任何一条不合法都整体回滚，不会出现"前 3 格写进去了、
+     * 第 4 格报错"的半截状态。
+     */
+    @Transactional
+    public int upsertCells(String mapId, String userId, List<MapDtos.CellUpsert> cells) {
+        MapEntity map = requireOwnedBy(mapId, userId);
+        int rowCount = map.getRowCount();
+        int colCount = map.getColCount();
+
+        // 一次把整张图读进来定位，避免每条一次查询（N+1）；
+        // 事务内取出的都是受管实体，改完由脏检查落库，只有新建的才需要 saveAll。
+        Map<String, MapCellEntity> byCoord = new HashMap<>();
+        for (MapCellEntity cell : cellRepository.findByMapIdOrderByRowNoAscColNoAsc(mapId)) {
+            byCoord.put(coordKey(cell.getRowNo(), cell.getColNo()), cell);
+        }
+
+        List<MapCellEntity> created = new ArrayList<>();
+        LocalDateTime now = LocalDateTime.now();
+
+        for (MapDtos.CellUpsert entry : cells) {
+            if (entry.rowNo() == null || entry.colNo() == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "格子的 rowNo / colNo 必填");
+            }
+            int rowNo = entry.rowNo();
+            int colNo = entry.colNo();
+
+            // 坐标必须落在 0..n-1 / 0..m-1
+            if (rowNo < 0 || rowNo >= rowCount || colNo < 0 || colNo >= colCount) {
+                throw new BizException(ErrorCode.CELL_COORD_OUT_OF_RANGE,
+                        "坐标 (" + rowNo + "," + colNo + ") 超出地图范围 "
+                                + rowCount + "×" + colCount);
+            }
+            if (entry.passable() != null && entry.passable() != 0 && entry.passable() != 1) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "passable 只接受 0 或 1");
+            }
+            if (entry.moveCost() != null && entry.moveCost() < 0) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "moveCost 不能为负");
+            }
+            // 显式给空白格类型是"字段非法"（漏传 null 才是"不改"）——避免调用方以为改成功了
+            if (entry.cellType() != null && entry.cellType().isBlank()) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "cellType 不能为空串");
+            }
+            assertTextWithinLimit(entry.cellType(), MapDefaults.MAX_TYPE_LENGTH, "格子类型");
+            assertTextWithinLimit(entry.effectDesc(), MapDefaults.MAX_EFFECT_DESC_LENGTH, "格子效果说明");
+
+            String key = coordKey(rowNo, colNo);
+            MapCellEntity cell = byCoord.get(key);
+            if (cell == null) {
+                cell = defaultCell(mapId, rowNo, colNo, now);
+                byCoord.put(key, cell);
+                created.add(cell);
+            }
+
+            if (entry.cellType() != null) {
+                cell.setCellType(entry.cellType());
+            }
+            if (entry.passable() != null) {
+                cell.setPassable(entry.passable());
+            }
+            if (entry.moveCost() != null) {
+                cell.setMoveCost(entry.moveCost());
+            }
+            if (entry.effectDesc() != null) {
+                cell.setEffectDesc(entry.effectDesc());
+            }
+            cell.setUpdatedAt(now);
+        }
+
+        if (!created.isEmpty()) {
+            cellRepository.saveAll(created);
+        }
+        return cells.size();
+    }
+
+    private static String coordKey(Integer rowNo, Integer colNo) {
+        return rowNo + ":" + colNo;
+    }
+
+    // ---------- 校验 ----------
+
+    /** 尺寸 `1..200` 且 `n×m ≤ 40000`；任何越界都归 40005（尺寸问题的统一出口）。 */
+    private void assertDimensions(Integer rowCount, Integer colCount) {
+        if (rowCount == null || colCount == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "行数与列数必填");
+        }
+        if (rowCount < MapDefaults.MIN_DIMENSION || rowCount > MapDefaults.MAX_DIMENSION
+                || colCount < MapDefaults.MIN_DIMENSION || colCount > MapDefaults.MAX_DIMENSION) {
+            throw new BizException(ErrorCode.MAP_TOO_LARGE,
+                    "行数与列数必须在 " + MapDefaults.MIN_DIMENSION + ".." + MapDefaults.MAX_DIMENSION + " 之间");
+        }
+        // 先转 long 再乘：虽然是 Integer 相乘不会溢出，但"尺寸相乘"这个动作本身就该防溢出
+        if ((long) rowCount * colCount > MapDefaults.MAX_CELLS) {
+            throw new BizException(ErrorCode.MAP_TOO_LARGE,
+                    "格子总数不能超过 " + MapDefaults.MAX_CELLS + "，当前 " + ((long) rowCount * colCount));
+        }
+    }
+
+    private void assertNotBlank(String value, String field) {
+        if (value.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, field + "不能为空");
+        }
+    }
+
+    /**
+     * 文本长度上限。
+     *
+     * **数据库那一层才是真防线**（列长度），这里判一次是为了给 40000 而不是让 H2 抛出
+     * 一句 500——与章节正文长度校验同一条道理。
+     */
+    private void assertTextWithinLimit(String value, int max, String field) {
+        if (value != null && value.length() > max) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    field + "最长 " + max + " 字，当前 " + value.length() + " 字");
+        }
+    }
+}

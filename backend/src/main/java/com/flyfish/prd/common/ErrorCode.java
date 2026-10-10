@@ -15,6 +15,10 @@ public enum ErrorCode {
 
     PARAM_INVALID(40000, HttpStatus.BAD_REQUEST, "参数不合法"),
     LOGIN_NAME_TAKEN(40001, HttpStatus.CONFLICT, "登录账号已被占用"),
+    BUILDING_NEEDS_ENTRANCE(40002, HttpStatus.BAD_REQUEST, "建筑至少要有一个出入口"),
+    CELL_COORD_OUT_OF_RANGE(40003, HttpStatus.BAD_REQUEST, "格子坐标超出地图范围"),
+    PLACEMENT_OUT_OF_BOUNDS(40004, HttpStatus.BAD_REQUEST, "建筑落位超出地图范围"),
+    MAP_TOO_LARGE(40005, HttpStatus.BAD_REQUEST, "地图尺寸超出上限"),
 
     UNAUTHORIZED(40100, HttpStatus.UNAUTHORIZED, "未登录或登录已失效"),
     BAD_CREDENTIALS(40101, HttpStatus.UNAUTHORIZED, "账号或密码不正确"),
@@ -23,6 +27,7 @@ public enum ErrorCode {
     USER_DISABLED(40301, HttpStatus.FORBIDDEN, "账号已被禁用或注销"),
     NOT_OWNER(40302, HttpStatus.FORBIDDEN, "只能修改自己创建的内容"),
     SCENARIO_NOT_SHELVABLE(40303, HttpStatus.FORBIDDEN, "只能上架自己创作的、或别人分享给你的剧本"),
+    BUILDING_NOT_SHARED(40304, HttpStatus.FORBIDDEN, "没有这个建筑的复制授权"),
 
     NOT_FOUND(40400, HttpStatus.NOT_FOUND, "资源不存在"),
     SCENARIO_NOT_FOUND(40401, HttpStatus.NOT_FOUND, "剧本不存在"),
@@ -30,11 +35,18 @@ public enum ErrorCode {
     BOOKSHELF_NOT_FOUND(40403, HttpStatus.NOT_FOUND, "书架不存在"),
     SHARE_NOT_FOUND(40404, HttpStatus.NOT_FOUND, "分享记录不存在"),
     SHELF_ENTRY_NOT_FOUND(40405, HttpStatus.NOT_FOUND, "这个剧本不在该书架上"),
+    CHARACTER_NOT_FOUND(40406, HttpStatus.NOT_FOUND, "角色卡不存在"),
+    MAP_NOT_FOUND(40407, HttpStatus.NOT_FOUND, "地图不存在"),
+    BUILDING_NOT_FOUND(40408, HttpStatus.NOT_FOUND, "建筑不存在"),
+    PLACEMENT_NOT_FOUND(40409, HttpStatus.NOT_FOUND, "建筑落位不存在"),
 
     CONFLICT(40900, HttpStatus.CONFLICT, "状态冲突"),
     CHAPTER_NO_TAKEN(40901, HttpStatus.CONFLICT, "该剧本下已存在这个章节序号"),
     STATUS_TRANSITION_NOT_ALLOWED(40902, HttpStatus.CONFLICT, "当前状态不允许这个操作"),
     SCENARIO_NOT_PUBLISHED(40903, HttpStatus.CONFLICT, "剧本必须先「已发布」才能上架"),
+    CHAPTER_MAP_EXISTS(40904, HttpStatus.CONFLICT, "该章节已经有地图了"),
+    PLACEMENT_OVERLAPS(40905, HttpStatus.CONFLICT, "落位与已有建筑重叠"),
+    BUILDING_NOT_DESTRUCTIBLE(40906, HttpStatus.CONFLICT, "这个建筑不可被摧毁"),
 
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
