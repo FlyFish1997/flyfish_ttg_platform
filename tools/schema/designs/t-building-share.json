@@ -1,0 +1,23 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_BUILDING_SHARE",
+  "tableDesc": "建筑授权（建筑所有者允许别的店家复制自己的建筑）",
+  "fields": [
+    { "name": "share_id", "desc": "授权记录ID", "type": "字符型", "length": 32 },
+    { "name": "building_id", "desc": "被授权的建筑（存建筑的 building_id）", "type": "字符型", "length": 32 },
+    { "name": "from_user_id", "desc": "授权者（存用户表的 user_id，必须是建筑所有者）", "type": "字符型", "length": 32 },
+    { "name": "to_user_id", "desc": "被授权者（存用户表的 user_id；拿到后可复制一份归自己）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：有效 / 已撤回（取字典 SHARE_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["share_id"] },
+  "indexes": [
+    { "fields": ["to_user_id"] },
+    { "name": "uq_t_building_share", "fields": ["building_id", "to_user_id"], "unique": true }
+  ]
+}

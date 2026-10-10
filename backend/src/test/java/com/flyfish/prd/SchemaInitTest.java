@@ -360,6 +360,27 @@ class SchemaInitTest {
                         + "where dict_type = 'CAMPAIGN_CHARACTER_STATUS' order by sort_no",
                 String.class)).containsExactly("在用", "已停用");
 
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'MAP_TYPE' order by sort_no",
+                String.class)).containsExactly("室内", "室外", "地下", "其他");
+
+        // 「废墟」是 Q-62/Q-63 的落点：建筑被摧毁后落位格子降到这个类型
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' order by sort_no",
+                String.class)).containsExactly("地面", "墙", "障碍", "水域", "废墟");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'MAP_BUILDING_STATUS' order by sort_no",
+                String.class)).containsExactly("完好", "已摧毁", "已撤下");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'ATTR_OWNER_TYPE' order by sort_no",
+                String.class)).containsExactly("地图", "地图格子", "建筑格子", "落位格子");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'MAP_ATTR' order by sort_no",
+                String.class)).containsExactly("命中修正", "伤害修正", "防御修正");
+
         Integer n = jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
                         + "('USER_TYPE', 'USER_STATUS', 'GENDER', 'SCENARIO_STATUS', 'CHAPTER_STATUS',"
@@ -367,9 +388,10 @@ class SchemaInitTest {
                         + " 'CAMPAIGN_MEMBER_STATUS', 'SESSION_STATUS', 'ATTENDANCE_STATUS',"
                         + " 'SHARE_STATUS', 'CHARACTER_STATUS', 'CHARACTER_KIND', 'ITEM_TYPE',"
                         + " 'ARMOR_PART', 'EQUIP_SLOT', 'ENABLE_STATUS', 'HOLD_STATUS',"
-                        + " 'TALENT_HOLD_STATUS', 'SKILL_HOLD_STATUS', 'CAMPAIGN_CHARACTER_STATUS')",
+                        + " 'TALENT_HOLD_STATUS', 'SKILL_HOLD_STATUS', 'CAMPAIGN_CHARACTER_STATUS',"
+                        + " 'MAP_TYPE', 'MAP_CELL_TYPE', 'MAP_BUILDING_STATUS', 'ATTR_OWNER_TYPE', 'MAP_ATTR')",
                 Integer.class);
-        assertThat(n).isEqualTo(63);
+        assertThat(n).isEqualTo(82);
     }
 
     /**
@@ -1026,11 +1048,12 @@ class SchemaInitTest {
         assertThat(number(characterColumn("RESERVE_2"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
         assertThat(number(characterColumn("RESERVE_3"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
 
-        // 等级、经验、七种资源点（当前+上限）、五项属性在设计源里全是「整型」
+        // 等级、经验、八种资源点（生命 / 精神 / 体力各有当前+上限，心灵 / 职业只有单值）、五项属性
+        // 在设计源里全是「整型」
         for (String numeric : List.of(
                 "LEVEL", "EXP", "PROFESSION_LEVEL", "PROFESSION_EXP",
                 "HEALTH_POINT", "MAX_HEALTH_POINT", "SPIRIT_POINT", "MAX_SPIRIT_POINT",
-                "MIND_POINT", "PROFESSION_POINT", "STAMINA_POINT",
+                "MIND_POINT", "PROFESSION_POINT", "STAMINA_POINT", "MAX_STAMINA_POINT",
                 "STRENGTH", "CONSTITUTION", "SPIRIT", "AGILITY", "CHARM")) {
             assertThat(characterColumn(numeric).get("DATA_TYPE"))
                     .as("%s 应为整型", numeric).isEqualTo("INTEGER");
@@ -1060,7 +1083,8 @@ class SchemaInitTest {
                 "精神值上限",
                 "心灵点",
                 "职业点",
-                "体力点",
+                "当前体力点（上限见 max_stamina_point）",
+                "体力点上限",
                 "力量属性",
                 "体质属性",
                 "精神属性（与「精神值 spirit_point」是两回事）",
@@ -1514,5 +1538,434 @@ class SchemaInitTest {
                         + "(profession_level_exp_id, profession_id, profession_level, required_exp, status) "
                         + "values (?, ?, ?, ?, 'ENABLED')",
                 id, professionId, level, requiredExp);
+    }
+
+    // ---------------- 地图与建筑（T_MAP / T_MAP_CELL / T_BUILDING / T_BUILDING_CELL /
+    //                                T_MAP_BUILDING / T_MAP_BUILDING_CELL / T_BUILDING_SHARE） ----------------
+
+    /**
+     * 这七张表的「表注释 + 字段注释逐字」一次性核对——写法与上面那批新表一致，
+     * 理由相同：改设计源时漏改其中一张最容易发生，而失败信息里带表名就够定位。
+     */
+    @Test
+    void mapAndBuildingChineseCommentsLandedVerbatim() {
+        record ExpectedTable(String table, String tableRemark, List<String> columnRemarks) {}
+
+        List<ExpectedTable> expected = List.of(
+                new ExpectedTable("T_MAP", "地图（章节的地图；n 行 × m 列的格子网格，一个章节一张地图）", List.of(
+                        "地图ID",
+                        "所属章节（存章节的 chapter_id；一个章节一张地图）",
+                        "地图名", "行数 n", "列数 m", "地图类型（取字典 MAP_TYPE）",
+                        "地图属性对战斗的影响（规则相关，先用文本描述）",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_MAP_CELL",
+                        "地图格子（地图自身的每一格；一行一格，指落位建筑之前的地形）", List.of(
+                        "格子ID", "所属地图（存地图的 map_id）", "行号（从 0 起）", "列号（从 0 起）",
+                        "格子类型（取字典 MAP_CELL_TYPE）",
+                        "是否可以到达：0 不可到达 / 1 可通行",
+                        "进入这一格消耗的体力点（不可到达的格子该值无意义）",
+                        "这一格的属性对战斗的影响（规则相关，先用文本描述）",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_BUILDING",
+                        "建筑（店家创建的可复用建筑；由若干格子构成，可跨地图复用）", List.of(
+                        "建筑ID",
+                        "所有者（存用户表的 user_id，该用户 user_type = SHOP 或 ADMIN）",
+                        "建筑名", "建筑说明",
+                        "是否可被摧毁：0 不可摧毁 / 1 可摧毁",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_BUILDING_CELL",
+                        "建筑格子（建筑的形状定义：相对建筑左上角的坐标；落位时逐格复制到地图上）", List.of(
+                        "格子ID", "所属建筑（存建筑的 building_id）",
+                        "局部行号（相对建筑左上角，从 0 起）",
+                        "局部列号（相对建筑左上角，从 0 起）",
+                        "格子类型（取字典 MAP_CELL_TYPE）",
+                        "是否可以到达：0 不可到达 / 1 可通行",
+                        "进入这一格消耗的体力点（不可到达的格子该值无意义）",
+                        "这一格的属性对战斗的影响（规则相关，先用文本描述）",
+                        "是否出入口：0 不是 / 1 是（建筑至少要有一个格子是出入口）",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_MAP_BUILDING",
+                        "建筑落位（某个建筑摆到某张地图上的一次摆放；格子由落位时物化，整栋一起被摧毁）", List.of(
+                        "落位ID", "所在地图（存地图的 map_id）", "建筑（存建筑的 building_id）",
+                        "落位左上角所在行号", "落位左上角所在列号",
+                        "状态：完好 / 已摧毁 / 已撤下（取字典 MAP_BUILDING_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_MAP_BUILDING_CELL",
+                        "落位格子（建筑落位时逐格物化出来的格子；摆放那一刻从建筑复制，之后与建筑定义脱钩）",
+                        List.of(
+                        "格子ID", "所属落位（存落位的 map_building_id）",
+                        "行号（地图上的绝对行号）", "列号（地图上的绝对列号）",
+                        "格子类型（取字典 MAP_CELL_TYPE）",
+                        "是否可以到达：0 不可到达 / 1 可通行",
+                        "进入这一格消耗的体力点（不可到达的格子该值无意义）",
+                        "这一格的属性对战斗的影响（规则相关，先用文本描述）",
+                        "是否出入口：0 不是 / 1 是（物化时从建筑格子复制）",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_BUILDING_SHARE",
+                        "建筑授权（建筑所有者允许别的店家复制自己的建筑）", List.of(
+                        "授权记录ID", "被授权的建筑（存建筑的 building_id）",
+                        "授权者（存用户表的 user_id，必须是建筑所有者）",
+                        "被授权者（存用户表的 user_id；拿到后可复制一份归自己）",
+                        "状态：有效 / 已撤回（取字典 SHARE_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
+
+        for (ExpectedTable t : expected) {
+            assertThat(tableExists(t.table())).as("%s 应由启动脚本建出", t.table()).isTrue();
+            assertThat(columnRemarks(t.table())).as("%s 的字段注释", t.table())
+                    .containsExactlyElementsOf(t.columnRemarks());
+            assertThat(jdbc.queryForObject(
+                    "select remarks from information_schema.tables where table_name = ?",
+                    String.class, t.table())).as("%s 的表注释", t.table()).isEqualTo(t.tableRemark());
+        }
+    }
+
+    @Test
+    void mapAndBuildingTablesAreCreatedByStartupScript() {
+        for (String table : List.of("T_MAP", "T_MAP_CELL", "T_BUILDING", "T_BUILDING_CELL",
+                "T_MAP_BUILDING", "T_MAP_BUILDING_CELL", "T_BUILDING_SHARE")) {
+            assertThat(tableExists(table)).as("%s 应由启动脚本建出", table).isTrue();
+        }
+    }
+
+    /** 「每一个章节都应该有一张地图」——唯一约束真的拦得住。 */
+    @Test
+    void oneChapterHasExactlyOneMap() {
+        insertMap("it-map-1", "it-map-ch");
+
+        assertThatThrownBy(() -> insertMap("it-map-2", "it-map-ch"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_map where chapter_id = ?", "it-map-ch");
+    }
+
+    /** 反过来的守卫：不同章节各有各的地图，别把约束加过头。 */
+    @Test
+    void differentChaptersCanHaveTheirOwnMaps() {
+        insertMap("it-map-3", "it-map-cha");
+        insertMap("it-map-4", "it-map-chb");
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_map where chapter_id in (?, ?)",
+                Integer.class, "it-map-cha", "it-map-chb")).isEqualTo(2);
+
+        jdbc.update("delete from public.t_map where chapter_id in (?, ?)", "it-map-cha", "it-map-chb");
+    }
+
+    /** 「地图是 n×m 的格子」：同一张地图里同一个坐标只能有一格。 */
+    @Test
+    void oneCellPerCoordinateOnAMap() {
+        insertMapCell("it-mc-1", "it-mc-map", 0, 0, "FLOOR", 1, 1);
+
+        assertThatThrownBy(() -> insertMapCell("it-mc-2", "it-mc-map", 0, 0, "WALL", 0, 0))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_map_cell where map_id = ?", "it-mc-map");
+    }
+
+    /** 反过来的守卫：同一个坐标在不同地图上各有一格，互不影响。 */
+    @Test
+    void sameCoordinateOnDifferentMapsIsIndependent() {
+        insertMapCell("it-mc-3", "it-mc-mapa", 0, 0, "FLOOR", 1, 1);
+        insertMapCell("it-mc-4", "it-mc-mapb", 0, 0, "WALL", 0, 0);
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_map_cell where row_no = 0 and col_no = 0 "
+                        + "and map_id in (?, ?)",
+                Integer.class, "it-mc-mapa", "it-mc-mapb")).isEqualTo(2);
+
+        jdbc.update("delete from public.t_map_cell where map_id in (?, ?)", "it-mc-mapa", "it-mc-mapb");
+    }
+
+    /** 建筑的形状里，同一个局部坐标只能有一格。 */
+    @Test
+    void oneCellPerCoordinateInABuilding() {
+        insertBuildingCell("it-bc-1", "it-bc-bld", 0, 0, 1);
+
+        assertThatThrownBy(() -> insertBuildingCell("it-bc-2", "it-bc-bld", 0, 0, 0))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_building_cell where building_id = ?", "it-bc-bld");
+    }
+
+    /**
+     * 口径守卫：建筑**跨地图复用**——所以建筑模板上不该出现地图 / 章节 / 地图格子的列。
+     * 与「角色卡是卡主名下的全局资产」那条守卫同源：挂到某一张图上，就退化成只能用于那一张。
+     */
+    @Test
+    void buildingIsReusableAcrossMaps() {
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns where table_name = 'T_BUILDING' "
+                        + "and column_name in ('MAP_ID', 'CHAPTER_ID', 'MAP_CELL_ID', 'MAP_BUILDING_ID')",
+                String.class)).as("建筑上不该有地图 / 章节的挂载列").isEmpty();
+    }
+
+    /**
+     * 口径守卫：**落位不因为「这个建筑在别处摆过」而被拦**——同一个建筑可以摆到多张地图上，
+     * 同一张地图上不同位置也能各摆一份。这条守的是「别把唯一约束加过头」。
+     */
+    @Test
+    void oneBuildingCanBePlacedManyTimes() {
+        insertMapBuilding("it-mb-1", "it-mb-map1", "it-mb-bld", 0, 0);
+        insertMapBuilding("it-mb-2", "it-mb-map1", "it-mb-bld", 5, 5);
+        insertMapBuilding("it-mb-3", "it-mb-map2", "it-mb-bld", 0, 0);
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_map_building where building_id = ?",
+                Integer.class, "it-mb-bld")).isEqualTo(3);
+
+        jdbc.update("delete from public.t_map_building where building_id = ?", "it-mb-bld");
+    }
+
+    /** 落位物化：同一个落位里同一个坐标只能有一格。 */
+    @Test
+    void oneMaterializedCellPerCoordinateInAPlacement() {
+        insertMapBuildingCell("it-mbc-1", "it-mbc-mb", 0, 0);
+
+        assertThatThrownBy(() -> insertMapBuildingCell("it-mbc-2", "it-mbc-mb", 0, 0))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_map_building_cell where map_building_id = ?", "it-mbc-mb");
+    }
+
+    /**
+     * 口径守卫：地图格子与落位格子是**两层**（跨表决策 29）——
+     * 地图自身地形在 `T_MAP_CELL`，落位物化的结果在 `T_MAP_BUILDING_CELL`。
+     * 往 `T_MAP_CELL` 加建筑列，会让「这一格是什么」立刻有两个来源，
+     * 而「同一件事只留一个来源」正是当初删掉 `T_CAMPAIGN.current_chapter_id` 的理由。
+     */
+    @Test
+    void mapCellCarriesNoBuildingColumns() {
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns where table_name = 'T_MAP_CELL' "
+                        + "and column_name in ('BUILDING_ID', 'MAP_BUILDING_ID', 'IS_ENTRANCE')",
+                String.class)).as("地图格子上不该有建筑列").isEmpty();
+    }
+
+    /**
+     * 口径守卫：落位格子**不存 `map_id`**（「它属于哪张地图」由落位推出）。
+     * 与「关联表不存卡主快照」同源：存一份就多一处要对齐。
+     */
+    @Test
+    void materializedCellDoesNotDuplicateMapId() {
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_MAP_BUILDING_CELL' "
+                        + "and column_name in ('MAP_ID', 'MAP_ROW_NO', 'MAP_COL_NO')",
+                String.class)).as("落位格子不该重复存地图标识").isEmpty();
+    }
+
+    /** 同一建筑授权给同一店家只留一条（撤回后重新授权是改状态，不新增行——与剧本分享同型）。 */
+    @Test
+    void buildingCannotBeSharedTwiceToTheSameShop() {
+        insertBuildingShare("it-bs-1", "it-bs-bld", "it-bs-owner", "it-bs-shop");
+
+        assertThatThrownBy(() -> insertBuildingShare("it-bs-2", "it-bs-bld", "it-bs-owner", "it-bs-shop"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_building_share where building_id = ?", "it-bs-bld");
+    }
+
+    /** 反过来的守卫：同一建筑当然可以授权给不同店家。 */
+    @Test
+    void sameBuildingCanBeSharedToDifferentShops() {
+        insertBuildingShare("it-bs-3", "it-bs-bld2", "it-bs-owner", "it-bs-shop-a");
+        insertBuildingShare("it-bs-4", "it-bs-bld2", "it-bs-owner", "it-bs-shop-b");
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_building_share where building_id = ?",
+                Integer.class, "it-bs-bld2")).isEqualTo(2);
+
+        jdbc.update("delete from public.t_building_share where building_id = ?", "it-bs-bld2");
+    }
+
+    /**
+     * 口径守卫（Q-42 这一轮**只答了体力点**）：体力点拆成了当前 + 上限，
+     * 而心灵点 / 职业点仍是单值——顺手把另外两个也拆开就是加过头，这里守住。
+     */
+    @Test
+    void onlyStaminaPointGotSplitInThisRound() {
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns where table_name = 'T_CHARACTER' "
+                        + "and column_name in ('MAX_MIND_POINT', 'MAX_PROFESSION_POINT')",
+                String.class)).as("心灵点 / 职业点这一轮没有被拆分").isEmpty();
+
+        // 反过来：体力点确实拆了，两列都是整型
+        for (String col : List.of("STAMINA_POINT", "MAX_STAMINA_POINT")) {
+            assertThat(jdbc.queryForMap(
+                    "select data_type from information_schema.columns "
+                            + "where table_name = 'T_CHARACTER' and column_name = ?", col)
+                    .get("DATA_TYPE")).as("%s 应为整型", col).isEqualTo("INTEGER");
+        }
+    }
+
+    /** 格子的三个属性（可通行 / 移动消耗 / 是否出入口）都是整型——移动消耗这一轮明确是逐格不同。 */
+    @Test
+    void cellAttributesAreIntegers() {
+        for (String table : List.of("T_MAP_CELL", "T_BUILDING_CELL", "T_MAP_BUILDING_CELL")) {
+            for (String col : List.of("PASSABLE", "MOVE_COST")) {
+                assertThat(jdbc.queryForMap(
+                        "select data_type from information_schema.columns "
+                                + "where table_name = ? and column_name = ?", table, col)
+                        .get("DATA_TYPE")).as("%s.%s 应为整型", table, col).isEqualTo("INTEGER");
+            }
+        }
+
+        for (String table : List.of("T_BUILDING_CELL", "T_MAP_BUILDING_CELL")) {
+            assertThat(jdbc.queryForMap(
+                    "select data_type from information_schema.columns "
+                            + "where table_name = ? and column_name = 'IS_ENTRANCE'", table)
+                    .get("DATA_TYPE")).as("%s.IS_ENTRANCE 应为整型", table).isEqualTo("INTEGER");
+        }
+    }
+
+    private void insertMap(String id, String chapterId) {
+        jdbc.update("insert into public.t_map "
+                        + "(map_id, chapter_id, map_name, row_count, col_count, map_type, status) "
+                        + "values (?, ?, '测试地图', 3, 3, 'OUTDOOR', 'ENABLED')",
+                id, chapterId);
+    }
+
+    private void insertMapCell(String id, String mapId, int row, int col,
+                               String cellType, int passable, int moveCost) {
+        jdbc.update("insert into public.t_map_cell "
+                        + "(map_cell_id, map_id, row_no, col_no, cell_type, passable, move_cost, status) "
+                        + "values (?, ?, ?, ?, ?, ?, ?, 'ENABLED')",
+                id, mapId, row, col, cellType, passable, moveCost);
+    }
+
+    private void insertBuildingCell(String id, String buildingId, int row, int col, int entrance) {
+        jdbc.update("insert into public.t_building_cell "
+                        + "(building_cell_id, building_id, row_no, col_no, cell_type, passable, move_cost,"
+                        + " is_entrance, status) values (?, ?, ?, ?, 'FLOOR', 1, 1, ?, 'ENABLED')",
+                id, buildingId, row, col, entrance);
+    }
+
+    private void insertMapBuilding(String id, String mapId, String buildingId, int row, int col) {
+        jdbc.update("insert into public.t_map_building "
+                        + "(map_building_id, map_id, building_id, origin_row, origin_col, status) "
+                        + "values (?, ?, ?, ?, ?, 'INTACT')",
+                id, mapId, buildingId, row, col);
+    }
+
+    private void insertMapBuildingCell(String id, String mapBuildingId, int row, int col) {
+        jdbc.update("insert into public.t_map_building_cell "
+                        + "(map_building_cell_id, map_building_id, row_no, col_no, cell_type, passable,"
+                        + " move_cost, is_entrance, status) values (?, ?, ?, ?, 'FLOOR', 1, 1, 0, 'ENABLED')",
+                id, mapBuildingId, row, col);
+    }
+
+    private void insertBuildingShare(String id, String buildingId, String fromUser, String toUser) {
+        jdbc.update("insert into public.t_building_share "
+                        + "(share_id, building_id, from_user_id, to_user_id, status) "
+                        + "values (?, ?, ?, ?, 'ACTIVE')",
+                id, buildingId, fromUser, toUser);
+    }
+
+    // ---------------- T_ATTR_VALUE 属性值（地图与格子的属性 × 数值） ----------------
+
+    /**
+     * 通用属性值子表（Q-60 的落点）：**属性是一列码值，不是一个列名**——
+     * 规则定稿后要加「士气修正」这类属性，只加一条字典码值，不用迁移表。
+     *
+     * 它是**多态**的（`owner_type` + `owner_id` 指向四处「带属性的东西」），所以在 ER 图里
+     * **只是一张孤立实体、不连任何关系线**：一条 `owner_id` 连到四张表，硬连线会误导人
+     * ——与「字典只在图下方用一句话说明」是同一条理由。
+     */
+    @Test
+    void attrValueTableIsCreatedByStartupScript() {
+        assertThat(tableExists("T_ATTR_VALUE")).isTrue();
+
+        assertThat(columnRemarks("T_ATTR_VALUE")).containsExactly(
+                "记录ID",
+                "主体类型：地图 / 地图格子 / 建筑格子 / 落位格子（取字典 ATTR_OWNER_TYPE）",
+                "主体ID（按 owner_type 指向 T_MAP / T_MAP_CELL / T_BUILDING_CELL / T_MAP_BUILDING_CELL 的主键）",
+                "属性（取字典 MAP_ATTR，如命中修正 / 伤害修正）",
+                "属性数值（可为负）",
+                "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+
+        assertThat(jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = 'T_ATTR_VALUE'",
+                String.class)).isEqualTo(
+                "属性值（地图与格子的属性 × 数值；规则定稿后加属性只加字典码值，不用迁移表）");
+
+        Map<String, Object> numValue = jdbc.queryForMap(
+                "select data_type, numeric_precision, numeric_scale from information_schema.columns "
+                        + "where table_name = 'T_ATTR_VALUE' and column_name = 'NUM_VALUE'");
+        assertThat(numValue.get("DATA_TYPE")).as("属性数值应为数值型").isEqualTo("NUMERIC");
+        assertThat(number(numValue, "NUMERIC_PRECISION")).isEqualTo(18);
+        assertThat(number(numValue, "NUMERIC_SCALE")).isEqualTo(2);
+    }
+
+    /** 同一个主体上的同一个属性只留一条——改数值是改这一行，不是新增一行。 */
+    @Test
+    void oneValuePerSubjectAndAttribute() {
+        insertAttrValue("it-av-1", "MAP_CELL", "it-av-cell", "HIT", 2);
+
+        assertThatThrownBy(() -> insertAttrValue("it-av-2", "MAP_CELL", "it-av-cell", "HIT", 3))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_attr_value where owner_id = ?", "it-av-cell");
+    }
+
+    /** 反过来的守卫：不同主体 / 不同属性 / 不同主体类型各能各有一条，别把约束加过头。 */
+    @Test
+    void differentSubjectsAndAttributesCoexist() {
+        insertAttrValue("it-av-3", "MAP_CELL", "it-av-cell2", "HIT", 1);
+        insertAttrValue("it-av-4", "MAP_CELL", "it-av-cell2", "DAMAGE", 2);
+        insertAttrValue("it-av-5", "MAP", "it-av-cell2", "HIT", 3);
+        insertAttrValue("it-av-6", "MAP_BUILDING_CELL", "it-av-cell2", "HIT", 4);
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_attr_value where owner_id = ?",
+                Integer.class, "it-av-cell2")).isEqualTo(4);
+
+        jdbc.update("delete from public.t_attr_value where owner_id = ?", "it-av-cell2");
+    }
+
+    /**
+     * 口径守卫：属性表用**两列**（`owner_type` + `owner_id`）表达「挂在谁身上」，
+     * 不是给四张表各开一列（`map_cell_id` / `building_cell_id` / …）——
+     * 那样每多一处「带属性的东西」就要加一列、改一次表。
+     */
+    @Test
+    void attrValueUsesPolymorphicOwnerInsteadOfFourColumns() {
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns where table_name = 'T_ATTR_VALUE' "
+                        + "and column_name in ('MAP_ID', 'MAP_CELL_ID', 'BUILDING_CELL_ID',"
+                        + " 'MAP_BUILDING_CELL_ID', 'BUILDING_ID')",
+                String.class)).as("属性表不该给四张表各开一列").isEmpty();
+    }
+
+    /**
+     * 口径守卫：**移动消耗不在属性表里**——它已经有格子上的 `move_cost` 列（决策 30），
+     * 再放一个「移动消耗修正」就是同一个事实两个来源。
+     */
+    @Test
+    void movementCostIsNotAnAttributeCode() {
+        assertThat(jdbc.queryForList(
+                "select item_code from public.t_dict_item where dict_type = 'MAP_ATTR' "
+                        + "and (item_code like '%MOVE%' or item_code like '%COST%')",
+                String.class)).as("移动消耗该走 move_cost 列，不该进属性字典").isEmpty();
+    }
+
+    private void insertAttrValue(String id, String ownerType, String ownerId, String attrCode, int numValue) {
+        jdbc.update("insert into public.t_attr_value "
+                        + "(attr_value_id, owner_type, owner_id, attr_code, num_value, status) "
+                        + "values (?, ?, ?, ?, ?, 'ENABLED')",
+                id, ownerType, ownerId, attrCode, numValue);
     }
 }

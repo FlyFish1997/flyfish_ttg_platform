@@ -1,0 +1,23 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_BUILDING",
+  "tableDesc": "建筑（店家创建的可复用建筑；由若干格子构成，可跨地图复用）",
+  "fields": [
+    { "name": "building_id", "desc": "建筑ID", "type": "字符型", "length": 32 },
+    { "name": "owner_id", "desc": "所有者（存用户表的 user_id，该用户 user_type = SHOP 或 ADMIN）", "type": "字符型", "length": 32 },
+    { "name": "building_name", "desc": "建筑名", "type": "字符型", "length": 200 },
+    { "name": "building_desc", "desc": "建筑说明", "type": "字符型", "length": 2000 },
+    { "name": "destructible", "desc": "是否可被摧毁：0 不可摧毁 / 1 可摧毁", "type": "整型" },
+    { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["building_id"] },
+  "indexes": [
+    { "fields": ["owner_id"] }
+  ]
+}

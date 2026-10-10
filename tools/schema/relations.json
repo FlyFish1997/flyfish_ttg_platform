@@ -206,6 +206,76 @@
       "cardinality": "1:N",
       "via": "T_PROFESSION_LEVEL_EXP.profession_id",
       "label": "有等级经验曲线"
+    },
+    {
+      "parent": "T_CHAPTER",
+      "child": "T_MAP",
+      "cardinality": "1:1",
+      "via": "T_MAP.chapter_id",
+      "label": "有一张地图"
+    },
+    {
+      "parent": "T_MAP",
+      "child": "T_MAP_CELL",
+      "cardinality": "1:N",
+      "via": "T_MAP_CELL.map_id",
+      "label": "由格子构成"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_BUILDING",
+      "cardinality": "1:N",
+      "via": "T_BUILDING.owner_id",
+      "label": "店家创建建筑"
+    },
+    {
+      "parent": "T_BUILDING",
+      "child": "T_BUILDING_CELL",
+      "cardinality": "1:N",
+      "via": "T_BUILDING_CELL.building_id",
+      "label": "由格子构成"
+    },
+    {
+      "parent": "T_MAP",
+      "child": "T_MAP_BUILDING",
+      "cardinality": "1:N",
+      "via": "T_MAP_BUILDING.map_id",
+      "label": "摆着落位"
+    },
+    {
+      "parent": "T_BUILDING",
+      "child": "T_MAP_BUILDING",
+      "cardinality": "1:N",
+      "via": "T_MAP_BUILDING.building_id",
+      "label": "被落位复用"
+    },
+    {
+      "parent": "T_MAP_BUILDING",
+      "child": "T_MAP_BUILDING_CELL",
+      "cardinality": "1:N",
+      "via": "T_MAP_BUILDING_CELL.map_building_id",
+      "label": "物化出格子"
+    },
+    {
+      "parent": "T_BUILDING",
+      "child": "T_BUILDING_SHARE",
+      "cardinality": "1:N",
+      "via": "T_BUILDING_SHARE.building_id",
+      "label": "被授权复制"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_BUILDING_SHARE",
+      "cardinality": "1:N",
+      "via": "T_BUILDING_SHARE.from_user_id",
+      "label": "授权者"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_BUILDING_SHARE",
+      "cardinality": "1:N",
+      "via": "T_BUILDING_SHARE.to_user_id",
+      "label": "被授权者"
     }
   ]
 }

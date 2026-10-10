@@ -210,6 +210,60 @@
         { "itemCode": "ACTIVE", "itemLabel": "在用", "sortNo": 1, "colorValue": "#67C23A" },
         { "itemCode": "INACTIVE", "itemLabel": "已停用", "sortNo": 2, "colorValue": "#909399" }
       ]
+    },
+    {
+      "_typeName": "地图类型",
+      "_typeName注意": "地图自身的属性之一。**四个码值是占位**——「地图属性到底有哪些、怎么影响战斗」还没定（Q-60、Q-61），定稿后在这里增删码值即可，不用迁移表（这正是枚举走字典的理由）。",
+      "dictType": "MAP_TYPE",
+      "items": [
+        { "itemCode": "INDOOR", "itemLabel": "室内", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "OUTDOOR", "itemLabel": "室外", "sortNo": 2, "colorValue": "#67C23A" },
+        { "itemCode": "UNDERGROUND", "itemLabel": "地下", "sortNo": 3, "colorValue": "#E6A23C" },
+        { "itemCode": "OTHER", "itemLabel": "其他", "sortNo": 99, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "地图格子类型",
+      "_typeName注意": "格子的「类型」是给人和规则看的标签：可不可到达由同一行的 `passable` 单独表达，不靠类型推（类型与可通行性不是一回事：水域可能可涉水、也可能不可）。四个码值同样是**占位**，见 Q-61。",
+      "dictType": "MAP_CELL_TYPE",
+      "items": [
+        { "itemCode": "FLOOR", "itemLabel": "地面", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "WALL", "itemLabel": "墙", "sortNo": 2, "colorValue": "#909399" },
+        { "itemCode": "OBSTACLE", "itemLabel": "障碍", "sortNo": 3, "colorValue": "#E6A23C" },
+        { "itemCode": "WATER", "itemLabel": "水域", "sortNo": 4, "colorValue": "#409EFF" },
+        { "itemCode": "RUINS", "itemLabel": "废墟", "sortNo": 5, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "建筑落位状态",
+      "_typeName注意": "「可不可被摧毁」是**建筑**的属性（T_BUILDING.destructible），「这一栋被打掉了没有」是**落位**的状态——两个不同的东西，分开放（跨表决策 27）。三态里刻意有「已撤下」：项目口径不物理删除（约定 2），店家把自己的建筑从地图上撤下来就是改状态，行留着。",
+      "dictType": "MAP_BUILDING_STATUS",
+      "items": [
+        { "itemCode": "INTACT", "itemLabel": "完好", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "DESTROYED", "itemLabel": "已摧毁", "sortNo": 2, "colorValue": "#F56C6C" },
+        { "itemCode": "REMOVED", "itemLabel": "已撤下", "sortNo": 3, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "属性主体类型",
+      "_typeName注意": "T_ATTR_VALUE 的 owner_type：属性值挂在谁身上。**多态外键**（项目不用外键，所以这里只是一列类型码值 + 一列 ID）。四个码值对应项目里四处「带属性的东西」：地图、地图自身格子、建筑形状格子（模板）、落位物化格子。",
+      "dictType": "ATTR_OWNER_TYPE",
+      "items": [
+        { "itemCode": "MAP", "itemLabel": "地图", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "MAP_CELL", "itemLabel": "地图格子", "sortNo": 2, "colorValue": "#67C23A" },
+        { "itemCode": "BUILDING_CELL", "itemLabel": "建筑格子", "sortNo": 3, "colorValue": "#E6A23C" },
+        { "itemCode": "MAP_BUILDING_CELL", "itemLabel": "落位格子", "sortNo": 4, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "地图与格子属性",
+      "_typeName注意": "**三个码值是占位**（Q-61）：通用属性值子表 T_ATTR_VALUE 的「加哪几维」由这里维护——规则定稿后在这里增删码值即可，不用迁移表。刻意**没有**「移动消耗修正」：移动消耗已经有格子上的 move_cost 列，再放一个属性就是同一个事实两个来源。",
+      "dictType": "MAP_ATTR",
+      "items": [
+        { "itemCode": "HIT", "itemLabel": "命中修正", "sortNo": 1 },
+        { "itemCode": "DAMAGE", "itemLabel": "伤害修正", "sortNo": 2 },
+        { "itemCode": "DEFENSE", "itemLabel": "防御修正", "sortNo": 3 }
+      ]
     }
   ]
 }

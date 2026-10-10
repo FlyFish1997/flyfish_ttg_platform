@@ -1,0 +1,26 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_MAP_CELL",
+  "tableDesc": "地图格子（地图自身的每一格；一行一格，指落位建筑之前的地形）",
+  "fields": [
+    { "name": "map_cell_id", "desc": "格子ID", "type": "字符型", "length": 32 },
+    { "name": "map_id", "desc": "所属地图（存地图的 map_id）", "type": "字符型", "length": 32 },
+    { "name": "row_no", "desc": "行号（从 0 起）", "type": "整型" },
+    { "name": "col_no", "desc": "列号（从 0 起）", "type": "整型" },
+    { "name": "cell_type", "desc": "格子类型（取字典 MAP_CELL_TYPE）", "type": "字符型", "length": 64 },
+    { "name": "passable", "desc": "是否可以到达：0 不可到达 / 1 可通行", "type": "整型" },
+    { "name": "move_cost", "desc": "进入这一格消耗的体力点（不可到达的格子该值无意义）", "type": "整型" },
+    { "name": "effect_desc", "desc": "这一格的属性对战斗的影响（规则相关，先用文本描述）", "type": "字符型", "length": 2000 },
+    { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["map_cell_id"] },
+  "indexes": [
+    { "name": "uq_t_map_cell_coord", "fields": ["map_id", "row_no", "col_no"], "unique": true }
+  ]
+}

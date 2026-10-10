@@ -1,0 +1,23 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_ATTR_VALUE",
+  "tableDesc": "属性值（地图与格子的属性 × 数值；规则定稿后加属性只加字典码值，不用迁移表）",
+  "fields": [
+    { "name": "attr_value_id", "desc": "记录ID", "type": "字符型", "length": 32 },
+    { "name": "owner_type", "desc": "主体类型：地图 / 地图格子 / 建筑格子 / 落位格子（取字典 ATTR_OWNER_TYPE）", "type": "字符型", "length": 64 },
+    { "name": "owner_id", "desc": "主体ID（按 owner_type 指向 T_MAP / T_MAP_CELL / T_BUILDING_CELL / T_MAP_BUILDING_CELL 的主键）", "type": "字符型", "length": 32 },
+    { "name": "attr_code", "desc": "属性（取字典 MAP_ATTR，如命中修正 / 伤害修正）", "type": "字符型", "length": 64 },
+    { "name": "num_value", "desc": "属性数值（可为负）", "type": "数值型", "precision": 18, "scale": 2 },
+    { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["attr_value_id"] },
+  "indexes": [
+    { "name": "uq_t_attr_value", "fields": ["owner_type", "owner_id", "attr_code"], "unique": true }
+  ]
+}

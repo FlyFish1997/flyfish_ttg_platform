@@ -5,6 +5,38 @@
 -- 目标库：H2（文件模式） | 生成器：ctdutil 2.2.0
 -- 已改写为幂等形态（if not exists），可被 Spring Boot 在每次启动时安全重复执行。
 
+-- ======== t-attr-value.json ========
+create table if not exists public.t_attr_value (
+    attr_value_id varchar(32) not null,
+    owner_type varchar(64),
+    owner_id varchar(32),
+    attr_code varchar(64),
+    num_value numeric(18,2),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_attr_value is '属性值（地图与格子的属性 × 数值；规则定稿后加属性只加字典码值，不用迁移表）';
+comment on column public.t_attr_value.attr_value_id is '记录ID';
+comment on column public.t_attr_value.owner_type is '主体类型：地图 / 地图格子 / 建筑格子 / 落位格子（取字典 ATTR_OWNER_TYPE）';
+comment on column public.t_attr_value.owner_id is '主体ID（按 owner_type 指向 T_MAP / T_MAP_CELL / T_BUILDING_CELL / T_MAP_BUILDING_CELL 的主键）';
+comment on column public.t_attr_value.attr_code is '属性（取字典 MAP_ATTR，如命中修正 / 伤害修正）';
+comment on column public.t_attr_value.num_value is '属性数值（可为负）';
+comment on column public.t_attr_value.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_attr_value.created_at is '创建时间';
+comment on column public.t_attr_value.updated_at is '最后修改时间';
+comment on column public.t_attr_value.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_attr_value.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_attr_value.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_attr_value add constraint if not exists pk_t_attr_value primary key (attr_value_id);
+
+create unique index if not exists uq_t_attr_value on public.t_attr_value (owner_type, owner_id, attr_code);
+
 -- ======== t-bookshelf-scenario.json ========
 create table if not exists public.t_bookshelf_scenario (
     bookshelf_scenario_id varchar(32) not null,
@@ -62,6 +94,110 @@ comment on column public.t_bookshelf.reserve_3 is '备用字段3（用途待定�
 alter table public.t_bookshelf add constraint if not exists pk_t_bookshelf primary key (bookshelf_id);
 
 create index if not exists idx_t_bookshelf_01 on public.t_bookshelf (shop_id);
+
+-- ======== t-building-cell.json ========
+create table if not exists public.t_building_cell (
+    building_cell_id varchar(32) not null,
+    building_id varchar(32),
+    row_no int,
+    col_no int,
+    cell_type varchar(64),
+    passable int,
+    move_cost int,
+    effect_desc varchar(2000),
+    is_entrance int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_building_cell is '建筑格子（建筑的形状定义：相对建筑左上角的坐标；落位时逐格复制到地图上）';
+comment on column public.t_building_cell.building_cell_id is '格子ID';
+comment on column public.t_building_cell.building_id is '所属建筑（存建筑的 building_id）';
+comment on column public.t_building_cell.row_no is '局部行号（相对建筑左上角，从 0 起）';
+comment on column public.t_building_cell.col_no is '局部列号（相对建筑左上角，从 0 起）';
+comment on column public.t_building_cell.cell_type is '格子类型（取字典 MAP_CELL_TYPE）';
+comment on column public.t_building_cell.passable is '是否可以到达：0 不可到达 / 1 可通行';
+comment on column public.t_building_cell.move_cost is '进入这一格消耗的体力点（不可到达的格子该值无意义）';
+comment on column public.t_building_cell.effect_desc is '这一格的属性对战斗的影响（规则相关，先用文本描述）';
+comment on column public.t_building_cell.is_entrance is '是否出入口：0 不是 / 1 是（建筑至少要有一个格子是出入口）';
+comment on column public.t_building_cell.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_building_cell.created_at is '创建时间';
+comment on column public.t_building_cell.updated_at is '最后修改时间';
+comment on column public.t_building_cell.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_building_cell.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_building_cell.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_building_cell add constraint if not exists pk_t_building_cell primary key (building_cell_id);
+
+create unique index if not exists uq_t_building_cell_coord on public.t_building_cell (building_id, row_no, col_no);
+
+-- ======== t-building-share.json ========
+create table if not exists public.t_building_share (
+    share_id varchar(32) not null,
+    building_id varchar(32),
+    from_user_id varchar(32),
+    to_user_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_building_share is '建筑授权（建筑所有者允许别的店家复制自己的建筑）';
+comment on column public.t_building_share.share_id is '授权记录ID';
+comment on column public.t_building_share.building_id is '被授权的建筑（存建筑的 building_id）';
+comment on column public.t_building_share.from_user_id is '授权者（存用户表的 user_id，必须是建筑所有者）';
+comment on column public.t_building_share.to_user_id is '被授权者（存用户表的 user_id；拿到后可复制一份归自己）';
+comment on column public.t_building_share.status is '状态：有效 / 已撤回（取字典 SHARE_STATUS）';
+comment on column public.t_building_share.created_at is '创建时间';
+comment on column public.t_building_share.updated_at is '最后修改时间';
+comment on column public.t_building_share.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_building_share.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_building_share.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_building_share add constraint if not exists pk_t_building_share primary key (share_id);
+
+create index if not exists idx_t_building_share_01 on public.t_building_share (to_user_id);
+
+create unique index if not exists uq_t_building_share on public.t_building_share (building_id, to_user_id);
+
+-- ======== t-building.json ========
+create table if not exists public.t_building (
+    building_id varchar(32) not null,
+    owner_id varchar(32),
+    building_name varchar(200),
+    building_desc varchar(2000),
+    destructible int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_building is '建筑（店家创建的可复用建筑；由若干格子构成，可跨地图复用）';
+comment on column public.t_building.building_id is '建筑ID';
+comment on column public.t_building.owner_id is '所有者（存用户表的 user_id，该用户 user_type = SHOP 或 ADMIN）';
+comment on column public.t_building.building_name is '建筑名';
+comment on column public.t_building.building_desc is '建筑说明';
+comment on column public.t_building.destructible is '是否可被摧毁：0 不可摧毁 / 1 可摧毁';
+comment on column public.t_building.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_building.created_at is '创建时间';
+comment on column public.t_building.updated_at is '最后修改时间';
+comment on column public.t_building.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_building.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_building.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_building add constraint if not exists pk_t_building primary key (building_id);
+
+create index if not exists idx_t_building_01 on public.t_building (owner_id);
 
 -- ======== t-campaign-character.json ========
 create table if not exists public.t_campaign_character (
@@ -311,6 +447,7 @@ create table if not exists public.t_character (
     mind_point int,
     profession_point int,
     stamina_point int,
+    max_stamina_point int,
     strength int,
     constitution int,
     spirit int,
@@ -344,7 +481,8 @@ comment on column public.t_character.spirit_point is '当前精神值（与「�
 comment on column public.t_character.max_spirit_point is '精神值上限';
 comment on column public.t_character.mind_point is '心灵点';
 comment on column public.t_character.profession_point is '职业点';
-comment on column public.t_character.stamina_point is '体力点';
+comment on column public.t_character.stamina_point is '当前体力点（上限见 max_stamina_point）';
+comment on column public.t_character.max_stamina_point is '体力点上限';
 comment on column public.t_character.strength is '力量属性';
 comment on column public.t_character.constitution is '体质属性';
 comment on column public.t_character.spirit is '精神属性（与「精神值 spirit_point」是两回事）';
@@ -442,6 +580,154 @@ comment on column public.t_item.reserve_2 is '备用字段2（用途待定）';
 comment on column public.t_item.reserve_3 is '备用字段3（用途待定）';
 
 alter table public.t_item add constraint if not exists pk_t_item primary key (item_id);
+
+-- ======== t-map-building-cell.json ========
+create table if not exists public.t_map_building_cell (
+    map_building_cell_id varchar(32) not null,
+    map_building_id varchar(32),
+    row_no int,
+    col_no int,
+    cell_type varchar(64),
+    passable int,
+    move_cost int,
+    effect_desc varchar(2000),
+    is_entrance int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_map_building_cell is '落位格子（建筑落位时逐格物化出来的格子；摆放那一刻从建筑复制，之后与建筑定义脱钩）';
+comment on column public.t_map_building_cell.map_building_cell_id is '格子ID';
+comment on column public.t_map_building_cell.map_building_id is '所属落位（存落位的 map_building_id）';
+comment on column public.t_map_building_cell.row_no is '行号（地图上的绝对行号）';
+comment on column public.t_map_building_cell.col_no is '列号（地图上的绝对列号）';
+comment on column public.t_map_building_cell.cell_type is '格子类型（取字典 MAP_CELL_TYPE）';
+comment on column public.t_map_building_cell.passable is '是否可以到达：0 不可到达 / 1 可通行';
+comment on column public.t_map_building_cell.move_cost is '进入这一格消耗的体力点（不可到达的格子该值无意义）';
+comment on column public.t_map_building_cell.effect_desc is '这一格的属性对战斗的影响（规则相关，先用文本描述）';
+comment on column public.t_map_building_cell.is_entrance is '是否出入口：0 不是 / 1 是（物化时从建筑格子复制）';
+comment on column public.t_map_building_cell.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_map_building_cell.created_at is '创建时间';
+comment on column public.t_map_building_cell.updated_at is '最后修改时间';
+comment on column public.t_map_building_cell.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_map_building_cell.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_map_building_cell.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_map_building_cell add constraint if not exists pk_t_map_building_cell primary key (map_building_cell_id);
+
+create unique index if not exists uq_t_map_building_cell_coord on public.t_map_building_cell (map_building_id, row_no, col_no);
+
+-- ======== t-map-building.json ========
+create table if not exists public.t_map_building (
+    map_building_id varchar(32) not null,
+    map_id varchar(32),
+    building_id varchar(32),
+    origin_row int,
+    origin_col int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_map_building is '建筑落位（某个建筑摆到某张地图上的一次摆放；格子由落位时物化，整栋一起被摧毁）';
+comment on column public.t_map_building.map_building_id is '落位ID';
+comment on column public.t_map_building.map_id is '所在地图（存地图的 map_id）';
+comment on column public.t_map_building.building_id is '建筑（存建筑的 building_id）';
+comment on column public.t_map_building.origin_row is '落位左上角所在行号';
+comment on column public.t_map_building.origin_col is '落位左上角所在列号';
+comment on column public.t_map_building.status is '状态：完好 / 已摧毁 / 已撤下（取字典 MAP_BUILDING_STATUS）';
+comment on column public.t_map_building.created_at is '创建时间';
+comment on column public.t_map_building.updated_at is '最后修改时间';
+comment on column public.t_map_building.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_map_building.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_map_building.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_map_building add constraint if not exists pk_t_map_building primary key (map_building_id);
+
+create index if not exists idx_t_map_building_01 on public.t_map_building (map_id);
+
+create index if not exists idx_t_map_building_02 on public.t_map_building (building_id);
+
+-- ======== t-map-cell.json ========
+create table if not exists public.t_map_cell (
+    map_cell_id varchar(32) not null,
+    map_id varchar(32),
+    row_no int,
+    col_no int,
+    cell_type varchar(64),
+    passable int,
+    move_cost int,
+    effect_desc varchar(2000),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_map_cell is '地图格子（地图自身的每一格；一行一格，指落位建筑之前的地形）';
+comment on column public.t_map_cell.map_cell_id is '格子ID';
+comment on column public.t_map_cell.map_id is '所属地图（存地图的 map_id）';
+comment on column public.t_map_cell.row_no is '行号（从 0 起）';
+comment on column public.t_map_cell.col_no is '列号（从 0 起）';
+comment on column public.t_map_cell.cell_type is '格子类型（取字典 MAP_CELL_TYPE）';
+comment on column public.t_map_cell.passable is '是否可以到达：0 不可到达 / 1 可通行';
+comment on column public.t_map_cell.move_cost is '进入这一格消耗的体力点（不可到达的格子该值无意义）';
+comment on column public.t_map_cell.effect_desc is '这一格的属性对战斗的影响（规则相关，先用文本描述）';
+comment on column public.t_map_cell.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_map_cell.created_at is '创建时间';
+comment on column public.t_map_cell.updated_at is '最后修改时间';
+comment on column public.t_map_cell.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_map_cell.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_map_cell.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_map_cell add constraint if not exists pk_t_map_cell primary key (map_cell_id);
+
+create unique index if not exists uq_t_map_cell_coord on public.t_map_cell (map_id, row_no, col_no);
+
+-- ======== t-map.json ========
+create table if not exists public.t_map (
+    map_id varchar(32) not null,
+    chapter_id varchar(32),
+    map_name varchar(200),
+    row_count int,
+    col_count int,
+    map_type varchar(64),
+    effect_desc varchar(2000),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_map is '地图（章节的地图；n 行 × m 列的格子网格，一个章节一张地图）';
+comment on column public.t_map.map_id is '地图ID';
+comment on column public.t_map.chapter_id is '所属章节（存章节的 chapter_id；一个章节一张地图）';
+comment on column public.t_map.map_name is '地图名';
+comment on column public.t_map.row_count is '行数 n';
+comment on column public.t_map.col_count is '列数 m';
+comment on column public.t_map.map_type is '地图类型（取字典 MAP_TYPE）';
+comment on column public.t_map.effect_desc is '地图属性对战斗的影响（规则相关，先用文本描述）';
+comment on column public.t_map.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_map.created_at is '创建时间';
+comment on column public.t_map.updated_at is '最后修改时间';
+comment on column public.t_map.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_map.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_map.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_map add constraint if not exists pk_t_map primary key (map_id);
+
+create unique index if not exists uq_t_map_chapter on public.t_map (chapter_id);
 
 -- ======== t-profession-level-exp.json ========
 create table if not exists public.t_profession_level_exp (
@@ -1103,3 +1389,98 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_a8255ce3aac97b70329eefd2de7', 'CAMPAIGN_CHARACTER_STATUS', 'INACTIVE', '已停用', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_CHARACTER_STATUS' and item_code = 'INACTIVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_TYPE_INDOOR', 'MAP_TYPE', 'INDOOR', '室内', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_TYPE' and item_code = 'INDOOR');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_TYPE_OUTDOOR', 'MAP_TYPE', 'OUTDOOR', '室外', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_TYPE' and item_code = 'OUTDOOR');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_TYPE_UNDERGROUND', 'MAP_TYPE', 'UNDERGROUND', '地下', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_TYPE' and item_code = 'UNDERGROUND');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_TYPE_OTHER', 'MAP_TYPE', 'OTHER', '其他', null, 99, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_TYPE' and item_code = 'OTHER');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_CELL_TYPE_FLOOR', 'MAP_CELL_TYPE', 'FLOOR', '地面', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'FLOOR');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_CELL_TYPE_WALL', 'MAP_CELL_TYPE', 'WALL', '墙', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'WALL');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_CELL_TYPE_OBSTACLE', 'MAP_CELL_TYPE', 'OBSTACLE', '障碍', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'OBSTACLE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_CELL_TYPE_WATER', 'MAP_CELL_TYPE', 'WATER', '水域', null, 4, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'WATER');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_CELL_TYPE_RUINS', 'MAP_CELL_TYPE', 'RUINS', '废墟', null, 5, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'RUINS');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_BUILDING_STATUS_INTACT', 'MAP_BUILDING_STATUS', 'INTACT', '完好', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_BUILDING_STATUS' and item_code = 'INTACT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_2bfa22dff97634db60c82cf1092', 'MAP_BUILDING_STATUS', 'DESTROYED', '已摧毁', null, 2, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_BUILDING_STATUS' and item_code = 'DESTROYED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_BUILDING_STATUS_REMOVED', 'MAP_BUILDING_STATUS', 'REMOVED', '已撤下', null, 3, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_BUILDING_STATUS' and item_code = 'REMOVED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ATTR_OWNER_TYPE_MAP', 'ATTR_OWNER_TYPE', 'MAP', '地图', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ATTR_OWNER_TYPE' and item_code = 'MAP');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ATTR_OWNER_TYPE_MAP_CELL', 'ATTR_OWNER_TYPE', 'MAP_CELL', '地图格子', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ATTR_OWNER_TYPE' and item_code = 'MAP_CELL');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_07449451d5282505c2fc11d9c27', 'ATTR_OWNER_TYPE', 'BUILDING_CELL', '建筑格子', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ATTR_OWNER_TYPE' and item_code = 'BUILDING_CELL');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_0bf96cf696a3797e3d68f272dc4', 'ATTR_OWNER_TYPE', 'MAP_BUILDING_CELL', '落位格子', null, 4, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ATTR_OWNER_TYPE' and item_code = 'MAP_BUILDING_CELL');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_ATTR_HIT', 'MAP_ATTR', 'HIT', '命中修正', null, 1, 1, null, null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_ATTR' and item_code = 'HIT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_ATTR_DAMAGE', 'MAP_ATTR', 'DAMAGE', '伤害修正', null, 2, 1, null, null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_ATTR' and item_code = 'DAMAGE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_ATTR_DEFENSE', 'MAP_ATTR', 'DEFENSE', '防御修正', null, 3, 1, null, null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_ATTR' and item_code = 'DEFENSE');

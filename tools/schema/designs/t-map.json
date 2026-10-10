@@ -1,0 +1,25 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_MAP",
+  "tableDesc": "地图（章节的地图；n 行 × m 列的格子网格，一个章节一张地图）",
+  "fields": [
+    { "name": "map_id", "desc": "地图ID", "type": "字符型", "length": 32 },
+    { "name": "chapter_id", "desc": "所属章节（存章节的 chapter_id；一个章节一张地图）", "type": "字符型", "length": 32 },
+    { "name": "map_name", "desc": "地图名", "type": "字符型", "length": 200 },
+    { "name": "row_count", "desc": "行数 n", "type": "整型" },
+    { "name": "col_count", "desc": "列数 m", "type": "整型" },
+    { "name": "map_type", "desc": "地图类型（取字典 MAP_TYPE）", "type": "字符型", "length": 64 },
+    { "name": "effect_desc", "desc": "地图属性对战斗的影响（规则相关，先用文本描述）", "type": "字符型", "length": 2000 },
+    { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["map_id"] },
+  "indexes": [
+    { "name": "uq_t_map_chapter", "fields": ["chapter_id"], "unique": true }
+  ]
+}

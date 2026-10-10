@@ -2,7 +2,7 @@
 
 前后端分离系统。后端 Spring Boot + Maven + H2（文件模式）；前端 Vue 3 + Vite。
 
-> **当前状态：表结构已就绪（22 张表），后端开始写业务代码**——身份链路（注册 / 登录 / 当前用户）已跑通；
+> **当前状态：表结构已就绪（30 张表），后端开始写业务代码**——身份链路（注册 / 登录 / 当前用户）已跑通；
 > 其余模块逐张推进中。
 > 已落地的是「表结构设计 → H2 建表脚本 → 后端启动建库」这条可验证的链路。
 
@@ -117,15 +117,15 @@ cd backend && mvn test
 
 **已实测通过：**
 
-- `mvn clean test` → 167/167，退出码 0（69 表结构 + 21 身份 + 50 内容 + 22 上架与授权 + 5 MCP）
-- 22 张表 / **263 个字段**（字典 / 用户 / 剧本 / 章节 / 角色卡 / 种族 / 职业 / 职业等级经验 / 物品 /
+- `mvn clean test` → 188/188，退出码 0（90 表结构 + 21 身份 + 50 内容 + 22 上架与授权 + 5 MCP）
+- 30 张表 / **364 个字段**（字典 / 用户 / 剧本 / 章节 / 角色卡 / 种族 / 职业 / 职业等级经验 / 物品 /
   天赋 / 技能 / 角色持有物品 / 角色天赋 / 角色技能 / 战役角色卡 / 书架 / 书架剧本 / 战役 / 战役成员 /
-  场次 / 出勤 / 剧本分享）
+  场次 / 出勤 / 剧本分享 / **地图 / 地图格子 / 建筑 / 建筑格子 / 建筑落位 / 落位格子 / 建筑授权 / 属性值**）
   由 `designs/*.json` 经 ctdutil 2.2.0 生成，在 H2 2.4.240 上落地：列类型/长度/精度全对，中文注释逐字一致
-  （其中角色卡 `T_CHARACTER` **31 列**）
+  （其中角色卡 `T_CHARACTER` **32 列**）
 - **ctdutil 升级 2.1.0 → 2.2.0 已复核**：版本锚定触发 → 自测 520/520 → 对已有 6 张表的输出**逐字节未变**
   （只多出战役表段落）→ `unique: true` 在 H2 2.4.240 上实测生效 → 才更新锚定
-- 字典种子 63 条按「不存在才插入」落库；并已反向验证——改成覆盖式写入时该测试立刻变红
+- 字典种子 82 条按「不存在才插入」落库；并已反向验证——改成覆盖式写入时该测试立刻变红
 - 战役「进度」按口径**只从最新场次推导**：战役表里已无 `current_chapter_id`（有守卫断言其不存在，
   实测把它加回去测试立刻变红）；查进度走「场次号最大的那一场」
 - 战役名单可用：成员表 join 用户表能读出玩家昵称
@@ -212,6 +212,29 @@ cd backend && mvn test
   固化它的理由很具体：这类错误**已经犯过两次**（重写文档时丢掉 Q-14、把 Q-55 标成已答却忘删行），
   而用临时手敲的命令来查本身也会错——固化前那条手敲命令就把变更日志里的 `**Q-55**` 当成了清单项，报出一个假红。
   脚本本身也做了反向验证：删掉一条已答的 Q，它报「编号不连续，缺：15」并退出码 1
+- **地图与建筑 7 张表已落地**（跨表决策 25–31）：`T_MAP` / `T_MAP_CELL` / `T_BUILDING` / `T_BUILDING_CELL` /
+  `T_MAP_BUILDING` / `T_MAP_BUILDING_CELL` / `T_BUILDING_SHARE`；角色卡 `T_CHARACTER` 加 `max_stamina_point`
+  （体力点拆成当前 + 上限）。四条明确口径：**一章一张地图**、**落位即逐格物化**（改建筑模板不影响已落位）、
+  **整栋一起被摧毁**（状态记在落位 `T_MAP_BUILDING` 上，不逐格）、移动消耗**逐格不同**（落在格子的 `move_cost`）。
+  注入式反向验证**一次打 6 处回退**，恰好红到对应的 6 条守卫（外加 2 条注释守卫连带）：
+  抽掉 `uq_t_map_chapter` → `oneChapterHasExactlyOneMap` 红；把 `map_id` 加回建筑 → `buildingIsReusableAcrossMaps` 红；
+  把 `building_id` 加回地图格子 → `mapCellCarriesNoBuildingColumns` 红；把 `map_id` 加回落位格子 →
+  `materializedCellDoesNotDuplicateMapId` 红；把 `max_mind_point` 加回角色卡 → `onlyStaminaPointGotSplitInThisRound` 红；
+  给落位加「一张图一个建筑」唯一约束 → `oneBuildingCanBePlacedManyTimes` 红（这条防的是**约束加过头**）
+- **Q-60 ~ Q-66 一次拍完并落地**：新增通用属性值子表 `T_ATTR_VALUE`
+  （`owner_type` + `owner_id` + `attr_code` + `num_value`；属性走字典 `MAP_ATTR`，**加属性不用迁移表**）、
+  字典 `ATTR_OWNER_TYPE`（地图 / 地图格子 / 建筑格子 / 落位格子）、`MAP_CELL_TYPE` 加「**废墟**」。
+  四条口径：**同图可摆多份**（Q-64）、**转让不影响已落位的落位——它归地图方**（Q-65）、
+  **免消耗先用文本**（Q-66）、**移动消耗不进属性表**（否则与 `move_cost` 两个来源）。
+  拍板后待确认净减 5 条（42 → **38**），并发现一处新空白：**战斗规则本身还没定义** → 登记 **Q-67**
+- **这一轮的反向验证（4 处注入，先 `clean`）**，恰好红到 4 条目标守卫 + 1 条注释守卫连带：
+  抽掉 `uq_t_attr_value` → `oneValuePerSubjectAndAttribute` 红；给属性表加 `map_cell_id` 列 →
+  `attrValueUsesPolymorphicOwnerInsteadOfFourColumns` 红；给 `MAP_ATTR` 加 `MOVE_COST` 码值 →
+  `movementCostIsNotAnAttributeCode` 红；从 `MAP_CELL_TYPE` 抽掉「废墟」→ `dictSeedRowsAreLoaded` 红
+- **反向验证必须先 `clean`**：这次注入第一次跑是 `Errors: 85`，根因是
+  `comment on column public.t_building.map_id` 报 `Column "MAP_ID" not found`——
+  因为 `create table if not exists` **不会给已存在的表加列**（同一个坑，本文件下面「改表结构」一节也写了）。
+  第二次带 `clean` 重建库，才拿到上面那 6 条精确变红
 - `generate.mjs --check` 漂移检查（并已反向验证：注入漂移 → 退出码 1）
 - 沙箱约束（工作区外写入被拒；`-Dmaven.repo.local` 实测**未能**覆盖 settings.xml 的 `<localRepository>`，必须用 `-s`）见环境清单第 4 节
 
@@ -221,7 +244,8 @@ cd backend && mvn test
 
 属于**设计约束**（不是待办，留在这里）：
 
-- 11 条唯一约束写在各设计源里（`"unique": true`）；`manual/constraints.sql` 保留为空逃生口。
+- 19 条唯一约束写在各设计源里（`"unique": true`；地图与建筑那一轮加了 5 条、属性值表加了 1 条，实测计数）；
+  `manual/constraints.sql` 保留为空逃生口。
   迁移时顺手清掉了 `T_DICT_ITEM` 上一处**同列重复索引**的既有冗余
 - **不使用外键**（项目口径，见 `tools/schema/README.md` 约定 7）。表之间的关系全部由应用层保证
 

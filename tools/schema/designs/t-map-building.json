@@ -1,0 +1,24 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_MAP_BUILDING",
+  "tableDesc": "建筑落位（某个建筑摆到某张地图上的一次摆放；格子由落位时物化，整栋一起被摧毁）",
+  "fields": [
+    { "name": "map_building_id", "desc": "落位ID", "type": "字符型", "length": 32 },
+    { "name": "map_id", "desc": "所在地图（存地图的 map_id）", "type": "字符型", "length": 32 },
+    { "name": "building_id", "desc": "建筑（存建筑的 building_id）", "type": "字符型", "length": 32 },
+    { "name": "origin_row", "desc": "落位左上角所在行号", "type": "整型" },
+    { "name": "origin_col", "desc": "落位左上角所在列号", "type": "整型" },
+    { "name": "status", "desc": "状态：完好 / 已摧毁 / 已撤下（取字典 MAP_BUILDING_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["map_building_id"] },
+  "indexes": [
+    { "fields": ["map_id"] },
+    { "fields": ["building_id"] }
+  ]
+}
