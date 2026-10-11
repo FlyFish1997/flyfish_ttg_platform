@@ -18,12 +18,16 @@ import java.util.List;
 /**
  * 内容接口：剧本与章节。
  *
- * **所有写接口都挂 {@code @PreAuthorize(Roles.SHOP_OR_ADMIN)}**——这就是应用层校验第 16 条
- * （「只有店家能创建剧本与章节」）的落点。店家自己不能改别人的剧本，那是服务层的
- * {@link ScenarioService#requireOwnedBy} 判的（错误码 40302，与"不是店家"40300 区分开）。
+ * **读写接口都挂 {@code @PreAuthorize(Roles.SHOP_OR_ADMIN)}**：
+ * - 写：这是应用层校验第 16 条（「只有店家能创建剧本与章节」）的落点；
+ * - 读：2026-10-11 用户要求「**玩家不能有这些权限**」后收紧的（原来只要求登录）。
+ *   店家自己不能改别人的剧本，那是服务层的 {@link ScenarioService#requireOwnedBy} 判的
+ *   （错误码 40302，与"不是店家"40300 区分开）；读的可见性口径（Q-53）不变——
+ *   拥有者看得到全部，其他人只看得到已发布，看不到时 **404 而不是 403**。
  *
- * 读接口要求登录，并按**可见性口径**（Q-53）过滤：拥有者看得到全部，其他人只看得到已发布。
- * 看不到时返回 **404 而不是 403**——403 等于承认"这东西存在"。
+ * ⚠️ **已知推论（用户已知悉）**：玩家**看不到剧本内容**——包括他自己参与的战役所用的剧本。
+ * 将来若要"玩家可读剧本"，请**另开一个只读口**（例如 `/api/player/scenarios/{id}`），
+ * **不要把这里重新放开**：这两个接口是按店家的编辑视角设计的，放开会把整条内容链都暴露给玩家。
  */
 @RestController
 @RequestMapping("/api")
@@ -53,14 +57,18 @@ public class ScenarioController {
         return ApiResponse.ok(ScenarioDtos.ScenarioView.of(scenario));
     }
 
+    /** 我创建的剧本。玩家 → 40300（店家专属模块，读也收紧）。 */
     @GetMapping("/scenarios/mine")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<ScenarioDtos.ScenarioView>> mine() {
         return ApiResponse.ok(scenarioService.listMine(CurrentUser.id()).stream()
                 .map(ScenarioDtos.ScenarioView::of)
                 .toList());
     }
 
+    /** 剧本详情。玩家 → 40300；店家不是作者且未发布 → 404。 */
     @GetMapping("/scenarios/{scenarioId}")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<ScenarioDtos.ScenarioView> get(@PathVariable String scenarioId) {
         return ApiResponse.ok(ScenarioDtos.ScenarioView.of(
                 scenarioService.requireVisibleBy(scenarioId, CurrentUser.id())));
@@ -131,8 +139,12 @@ public class ScenarioController {
         return ApiResponse.ok(ScenarioDtos.ChapterView.of(chapter));
     }
 
-    /** 列表**不带正文**——一章两万字，列表带上它纯属自伤。也只返回调用方看得到的那些。 */
+    /**
+     * 列表**不带正文**——一章两万字，列表带上它纯属自伤。也只返回调用方看得到的那些。
+     * 玩家 → 40300（剧本内容对玩家不可读，见类注释的已知推论）。
+     */
     @GetMapping("/scenarios/{scenarioId}/chapters")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<ScenarioDtos.ChapterSummary>> listChapters(@PathVariable String scenarioId) {
         return ApiResponse.ok(chapterService.listVisibleByScenario(scenarioId, CurrentUser.id()).stream()
                 .map(ScenarioDtos.ChapterSummary::of)

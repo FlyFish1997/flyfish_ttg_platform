@@ -21,14 +21,19 @@ import java.util.List;
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
  * | POST | `/api/npc-characters` | 店家（含管理员） |
- * | GET | `/api/npc-characters` | 登录用户（只看得到自己的） |
- * | GET | `/api/npc-characters/{id}` | 卡主，不是我的 → 404 |
+ * | GET | `/api/npc-characters` | **店家**（只看得到自己的） |
+ * | GET | `/api/npc-characters/{id}` | **店家**，不是我的 → 404 |
  * | PUT | `/api/npc-characters/{id}` | 卡主 |
  * | POST | `/api/npc-characters/{id}/enable` `/disable` | 卡主 |
  * | POST | `/api/npc-characters/{id}/transfer` | 卡主 |
  *
- * **5 个写接口都挂 {@code @PreAuthorize(Roles.SHOP_OR_ADMIN)}**：玩家调写接口一律 40300。
- * 「店家改别人的卡」是另一回事，由服务层的 {@link CharacterService#requireOwnedBy} 判成 40302。
+ * **7 个端点全部挂 {@code @PreAuthorize(Roles.SHOP_OR_ADMIN)}**：
+ * 5 个写接口是应用层校验第 16 条；**2 个读接口是 2026-10-11 用户要求「玩家不能有这些权限」
+ * 之后收紧的**（原来只要求登录）。「店家改别人的卡」是另一回事，由服务层的
+ * {@link CharacterService#requireOwnedBy} 判成 40302。
+ *
+ * ⚠️ **玩家角色卡走的是另一条路**：`/api/characters/**`（§14.2，`character_kind = PLAYER`），
+ * 那里是玩家自己的卡、**不收紧**。所以"NPC 这条线"整体是店家专属的。
  *
  * 卡主（`user_id`）与类别（`character_kind`）由服务端填，请求体里没有这两项；
  * **数值列不进响应**（见 {@link CharacterDtos.NpcCharacterView}）。
@@ -55,16 +60,22 @@ public class NpcCharacterController {
         return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(character));
     }
 
-    /** 我的 NPC：卡主=我 且 `kind=NPC`。玩家也能调（只是他名下不会有 NPC），所以不挂权限注解。 */
+    /**
+     * 我的 NPC：卡主=我 且 `kind=NPC`。
+     *
+     * 玩家 → **40300**（2026-10-11 收紧；玩家的卡走 `/api/characters`，不在这条线上）。
+     */
     @GetMapping("/npc-characters")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<CharacterDtos.NpcCharacterView>> mine() {
         return ApiResponse.ok(characterService.listMine(CurrentUser.id()).stream()
                 .map(CharacterDtos.NpcCharacterView::of)
                 .toList());
     }
 
-    /** 详情。**不是我的卡 → 40406**（不可见即 404，不泄露存在性）。 */
+    /** 详情。玩家 → 40300；店家不是我的卡 → **40406**（不可见即 404，不泄露存在性）。 */
     @GetMapping("/npc-characters/{characterId}")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<CharacterDtos.NpcCharacterView> get(@PathVariable String characterId) {
         return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(
                 characterService.requireVisibleTo(characterId, CurrentUser.id())));

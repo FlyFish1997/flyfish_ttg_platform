@@ -1,5 +1,6 @@
 package com.flyfish.prd.common;
 
+import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
@@ -8,6 +9,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
  * 全局异常出口。
@@ -53,6 +56,42 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleMissingParam(MissingServletRequestParameterException ex) {
         return ResponseEntity.status(ErrorCode.PARAM_INVALID.httpStatus())
                 .body(ApiResponse.fail(ErrorCode.PARAM_INVALID, "缺少必填参数 " + ex.getParameterName()));
+    }
+
+    /**
+     * 方法参数上的 Bean Validation 失败（2026-10-11 补，批次 6 实现者发现）。
+     *
+     * `@RequestParam` / `@PathVariable` 上挂校验注解时，抛的是这一类而**不是**
+     * {@code MethodArgumentNotValidException}（那只管 `@RequestBody`）——不接它就会掉进兜底报成
+     * `50000 服务器内部错误`，而"关键字太短"明明是调用方的问题。
+     */
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ResponseEntity<ApiResponse<Void>> handleConstraint(ConstraintViolationException ex) {
+        String detail = ex.getConstraintViolations().stream()
+                .findFirst()
+                .map(v -> v.getPropertyPath() + " " + v.getMessage())
+                .orElse(null);
+        return ResponseEntity.status(ErrorCode.PARAM_INVALID.httpStatus())
+                .body(ApiResponse.fail(ErrorCode.PARAM_INVALID, detail));
+    }
+
+    /** 路径变量类型不对（如 `rowNo=abc`）——同样是调用方的问题，不该报 50000。 */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiResponse<Void>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        return ResponseEntity.status(ErrorCode.PARAM_INVALID.httpStatus())
+                .body(ApiResponse.fail(ErrorCode.PARAM_INVALID, "参数类型不对：" + ex.getName()));
+    }
+
+    /**
+     * **没有匹配的路由**（2026-10-11 补）。
+     *
+     * 不接它的话，访问一个不存在的路径会掉进兜底 → `50000`；而"这个地址不存在"应该是 **404**。
+     * 注意这不改变静态资源的行为（原来也是 404，只是响应体不是统一包装）。
+     */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNoResource(NoResourceFoundException ex) {
+        return ResponseEntity.status(ErrorCode.NOT_FOUND.httpStatus())
+                .body(ApiResponse.fail(ErrorCode.NOT_FOUND));
     }
 
     /**

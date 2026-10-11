@@ -4,46 +4,73 @@ import { useRoute, useRouter } from 'vue-router'
 import { auth } from '../stores/auth'
 import { dict } from '../stores/dict'
 
+/** 菜单可见性口径（`docs/接口契约.md` §14.1 权限矩阵 + §14.6 裁定）。 */
+type MenuAudience =
+  /** `SHOP_OR_ADMIN`：管理员算店家（跨表决策 24）。 */
+  | 'shop'
+  /** 仅 `ADMIN`。 */
+  | 'admin'
+  /** 仅 `PLAYER`。 */
+  | 'player'
+  /** 任何已登录用户（本布局只在登录后渲染）。 */
+  | 'login'
+
 interface MenuItem {
   /** 菜单项的 index 就是它的路径**前缀**：`/maps` 同时高亮 `/maps/{id}`。 */
   index: string
   label: string
-  /** 只有店家（含管理员）才用得上的功能——依据 `docs/接口契约.md` §2 各接口的权限列。 */
-  shopOnly?: boolean
-  /** 只有管理员（`hasRole('ADMIN')`）。 */
-  adminOnly?: boolean
+  audience: MenuAudience
 }
 
 /**
- * 菜单表的角色口径来自契约的权限列：`/api/bookshelves/mine` 与 `/api/shares/mine` 要「店家 / 管理员」，
- * `/api/scenarios/mine`、`/api/chapters/mine`、`/api/npc-characters`、`/api/maps/mine`、
- * `/api/buildings/mine` 只要「登录用户」——所以后者对玩家也显示（藏起来反而让人找不到能看的页面）。
+ * 菜单表。§14.1 把剧本/章节/NPC/地图/建筑/书架/分享**全部收紧为 `SHOP_OR_ADMIN`**
+ * （原来它们是"登录即可"）——所以玩家名下只剩自己那三项，店家侧九项 + 管理员一项。
+ * 玩家侧页面本身是"登录即可进"（§14.2/§14.3），菜单只是不给店家显示。
+ *
+ * 一处例外（§14.6 裁定）：「我的角色卡」用 `login`——玩家卡「玩家与店家都能建」（task-26），
+ * 只给玩家看会让店家找不到自己建的卡；而「我的战役 / 历史对局」仍是 `player`（店家不会是成员）。
  */
 const MENUS: MenuItem[] = [
-  { index: '/scenarios', label: '剧本' },
-  { index: '/chapters', label: '独立章节' },
-  { index: '/bookshelves', label: '书架', shopOnly: true },
-  { index: '/shares', label: '别人分享给我的', shopOnly: true },
-  { index: '/npc-characters', label: 'NPC 角色卡' },
-  { index: '/maps', label: '地图' },
-  { index: '/buildings', label: '建筑' },
-  // 路径保持 `/admin/shops`（同一路由另有别名 `/admin/users`，见 router）；
-  // 页面本身已从「建店家」扩成「账号管理」= 列表 + 启停 + 建店家，所以文案跟着换。
-  { index: '/admin/shops', label: '账号管理', adminOnly: true }
+  // —— 店家侧（§14.1 全部 `SHOP_OR_ADMIN`）——
+  { index: '/scenarios', label: '剧本', audience: 'shop' },
+  { index: '/chapters', label: '独立章节', audience: 'shop' },
+  { index: '/bookshelves', label: '书架', audience: 'shop' },
+  { index: '/shares', label: '别人分享给我的', audience: 'shop' },
+  { index: '/npc-characters', label: 'NPC 角色卡', audience: 'shop' },
+  { index: '/maps', label: '地图', audience: 'shop' },
+  { index: '/buildings', label: '建筑', audience: 'shop' },
+  { index: '/campaigns', label: '战役管理', audience: 'shop' },
+  { index: '/campaigns/history', label: '历史战役', audience: 'shop' },
+  // —— 玩家侧（§14.2 / §14.3）：放在店家项之后，店家看到的才是"自己的活 + 一张自己的玩家卡"——
+  { index: '/my-characters', label: '我的角色卡', audience: 'login' },
+  { index: '/my-campaigns', label: '我的战役', audience: 'player' },
+  { index: '/my-campaigns/history', label: '历史对局', audience: 'player' },
+  // —— 管理员额外 ——（路径保持 `/admin/shops`，同一路由另有别名 `/admin/users`，见 router）
+  { index: '/admin/shops', label: '账号管理', audience: 'admin' }
 ]
 
 const route = useRoute()
 const router = useRouter()
 
+/**
+ * 玩家判定。`stores/auth` 只导出 `isShop` / `isAdmin`（`src/stores/**` 是冻结契约，我不越界加 `isPlayer`）：
+ * `USER_TYPE` 只有 PLAYER / SHOP / ADMIN 三个码值，所以「**已登录** 且 不是店家(含管理员)」**等价于** PLAYER。
+ */
+const isPlayer = computed(() => auth.state.user !== null && !auth.isShop.value)
+
 const menus = computed(() =>
   MENUS.filter((m) => {
-    if (m.adminOnly) {
+    if (m.audience === 'admin') {
       return auth.isAdmin.value
     }
-    if (m.shopOnly) {
+    if (m.audience === 'shop') {
       // 「管理员是特殊的店家」（跨表决策 24）：一律用 isShop，别在别处写 `=== 'SHOP'`
       return auth.isShop.value
     }
+    if (m.audience === 'player') {
+      return isPlayer.value
+    }
+    // 'login'：本布局只在登录后渲染，进来就是已登录
     return true
   })
 )

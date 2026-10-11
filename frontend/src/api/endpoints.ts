@@ -5,6 +5,10 @@ import type {
   BuildingDetailView,
   BuildingShareView,
   BuildingView,
+  CampaignHistoryView,
+  CampaignMemberView,
+  CampaignSessionView,
+  CampaignView,
   CellSpec,
   CellUpsert,
   ChapterSummary,
@@ -12,12 +16,17 @@ import type {
   CopyableBuildingView,
   DictGroupView,
   DictItemView,
+  JoinedCampaignView,
   MapBuildingDetailView,
   MapBuildingView,
   MapCellView,
   MapView,
+  MyAttendanceView,
   NpcCharacterView,
+  PlayerBriefView,
+  PlayerCharacterView,
   ScenarioView,
+  SessionAttendanceView,
   ShareView,
   SharedToMeView,
   ShelvableScenarioView,
@@ -188,8 +197,136 @@ export const npcApi = {
     http.post<NpcCharacterView>(`/api/npc-characters/${characterId}/transfer`, { toUserId })
 }
 
-export const mapApi = {
-  /** 建图：服务端**一次性生成 n×m 个格子**（默认值在 MapDefaults）。 */
+/**
+ * 玩家角色卡（契约 §14.2）。
+ *
+ * **与 `npcApi` 分开**：`/api/npc-characters` 是**店家专属**（读也已收紧为 `SHOP_OR_ADMIN`），
+ * 而 `/api/characters` 登录即可、只能操作**自己的**卡；`characterKind` 由后端强制 `PLAYER`，
+ * 请求体里没有 `characterKind` / `userId` 这两项。
+ */
+export const characterApi = {
+  create: (body: {
+    characterName: string
+    gender?: string
+    raceId?: string
+    professionId?: string
+    portraitUrl?: string
+    background?: string
+  }) => http.post<PlayerCharacterView>('/api/characters', body),
+
+  listMine: () => http.get<PlayerCharacterView[]>('/api/characters/mine'),
+  get: (characterId: string) => http.get<PlayerCharacterView>(`/api/characters/${characterId}`),
+
+  update: (
+    characterId: string,
+    body: {
+      characterName?: string
+      gender?: string
+      raceId?: string
+      professionId?: string
+      portraitUrl?: string
+      background?: string
+    }
+  ) => http.put<PlayerCharacterView>(`/api/characters/${characterId}`, body),
+
+  enable: (characterId: string) => http.post<PlayerCharacterView>(`/api/characters/${characterId}/enable`),
+  disable: (characterId: string) => http.post<PlayerCharacterView>(`/api/characters/${characterId}/disable`),
+
+  /** **只能转给另一个玩家账号**：转给店家 / 管理员 / 自己都会被后端拒 `40000`。 */
+  transfer: (characterId: string, toUserId: string) =>
+    http.post<PlayerCharacterView>(`/api/characters/${characterId}/transfer`, { toUserId })
+}
+
+/**
+ * 选人（契约 §14.5）：玩家转让自己的卡、店家拉人，共用这一个下拉。
+ * **登录即可**；`keyword` 必须 ≥ 2 字（否则 `40000`），最多返回 20 条。
+ */
+export const playerApi = {
+  search: (keyword: string) => http.get<PlayerBriefView[]>(`/api/players?keyword=${encodeURIComponent(keyword)}`)
+}
+
+/**
+ * 开团（契约 §14.3）。同一个对象里既有店家侧（`SHOP_OR_ADMIN`）也有玩家侧（登录即可、限自己参加的）——
+ * 权限由后端按端点判定，前端按角色决定要不要渲染入口。
+ */
+export const campaignApi = {
+  // ---------- 店家侧：战役管理 ----------
+  create: (body: {
+    campaignName: string
+    scenarioId: string
+    summary?: string
+    playerLimit?: number
+    startDate?: string
+    endDate?: string
+  }) => http.post<CampaignView>('/api/campaigns', body),
+
+  /** **只返回未结束的**（筹备中 / 进行中）；已完结 / 已取消走 `history`。 */
+  listMine: () => http.get<CampaignView[]>('/api/campaigns/mine'),
+
+  /** **历史战役**（含出勤概况）。 */
+  history: () => http.get<CampaignHistoryView[]>('/api/campaigns/history'),
+
+  get: (campaignId: string) => http.get<CampaignView>(`/api/campaigns/${campaignId}`),
+
+  /** **不允许换剧本**（会让已有场次的进度章节悬空）。 */
+  update: (
+    campaignId: string,
+    body: { campaignName?: string; summary?: string; playerLimit?: number; startDate?: string; endDate?: string }
+  ) => http.put<CampaignView>(`/api/campaigns/${campaignId}`, body),
+
+  finish: (campaignId: string) => http.post<CampaignView>(`/api/campaigns/${campaignId}/finish`),
+  cancel: (campaignId: string) => http.post<CampaignView>(`/api/campaigns/${campaignId}/cancel`),
+
+  // ---------- 店家侧：成员（拉人只能店家拉）----------
+  members: (campaignId: string) => http.get<CampaignMemberView[]>(`/api/campaigns/${campaignId}/members`),
+
+  addMember: (campaignId: string, userId: string) =>
+    http.post<CampaignMemberView>(`/api/campaigns/${campaignId}/members`, { userId }),
+
+  /** 移出成员 = **改状态（已退团），不删记录**（约定 2）。 */
+  removeMember: (campaignId: string, memberId: string) =>
+    http.post<CampaignMemberView>(`/api/campaigns/${campaignId}/members/${memberId}/remove`),
+
+  // ---------- 店家侧：场次 ----------
+  sessions: (campaignId: string) => http.get<CampaignSessionView[]>(`/api/campaigns/${campaignId}/sessions`),
+
+  createSession: (campaignId: string, body: { plannedStartAt?: string; plannedEndAt?: string }) =>
+    http.post<CampaignSessionView>(`/api/campaigns/${campaignId}/sessions`, body),
+
+  updateSession: (
+    sessionId: string,
+    body: { plannedStartAt?: string; plannedEndAt?: string; summary?: string }
+  ) => http.put<CampaignSessionView>(`/api/sessions/${sessionId}`, body),
+
+  /** 开始：只写 `actualStartAt`，**状态仍是「计划中」**（字典 `SESSION_STATUS` 没有「进行中」）。 */
+  startSession: (sessionId: string) => http.post<CampaignSessionView>(`/api/sessions/${sessionId}/start`),
+
+  /** 结束：两个字段**都可选**（不传 = 本场没推进）。 */
+  finishSession: (sessionId: string, body: { progressChapterId?: string; summary?: string }) =>
+    http.post<CampaignSessionView>(`/api/sessions/${sessionId}/finish`, body),
+
+  cancelSession: (sessionId: string) => http.post<CampaignSessionView>(`/api/sessions/${sessionId}/cancel`),
+
+  // ---------- 店家侧：出勤 ----------
+  /** 列出该战役**在团成员**；**这场还没记的人 `status` 为 `null`**。 */
+  attendance: (sessionId: string) => http.get<SessionAttendanceView[]>(`/api/sessions/${sessionId}/attendance`),
+
+  /** 批量 upsert，返回保存后的全量。 */
+  saveAttendance: (
+    sessionId: string,
+    records: { userId: string; status: string }[]
+  ) => http.put<SessionAttendanceView[]>(`/api/sessions/${sessionId}/attendance`, { records }),
+
+  // ---------- 玩家侧（登录即可，只看自己参加的）----------
+  joinedMine: () => http.get<JoinedCampaignView[]>('/api/campaigns/joined'),
+
+  /** 我的**历史对局**：`myAttendance` 在这里才有值。 */
+  joinedHistory: () => http.get<JoinedCampaignView[]>('/api/campaigns/joined/history'),
+
+  myAttendance: (sessionId: string) => http.get<MyAttendanceView>(`/api/sessions/${sessionId}/attendance/me`)
+}
+
+export const mapApi = {  /** 建图：服务端**一次性生成 n×m 个格子**（默认值在 MapDefaults）。 */
   create: (body: {
     chapterId: string
     mapName: string

@@ -457,9 +457,9 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(cellAt(owner, mapId, 0, 0).get("cellType")).isEqualTo(MapCellTypes.FLOOR);
     }
 
-    /** 玩家调**任何写接口**都是 40300（在进服务层之前就被挡下）。 */
+    /** 玩家调地图接口（**读写都算**）一律 40300（2026-10-11 起读接口也收紧）。 */
     @Test
-    void playerCannotCallMapWriteEndpoints() {
+    void playerCannotCallMapEndpoints() {
         String shop = createShopAndLogin("it_map_p0_" + suffix);
         String player = createUserAndLogin("it_map_p1_" + suffix, Roles.PLAYER);
         String chapterId = createStandaloneChapter(shop, "店家的章节");
@@ -480,9 +480,10 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(cells.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(cells.getBody().get("code")).isEqualTo(ErrorCode.FORBIDDEN.code());
 
-        // 读接口不拦角色，但**不是归属方就看不到**：玩家同样 40407
-        assertThat(get("/api/maps/" + mapId, player).getBody().get("code"))
-                .isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+        // 读接口同样拒玩家：地图是店家专属模块（2026-10-11 收紧，原来是"登录即可 + 非归属方 40407"）
+        ResponseEntity<Map> read = get("/api/maps/" + mapId, player);
+        assertThat(read.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(read.getBody().get("code")).isEqualTo(ErrorCode.FORBIDDEN.code());
     }
 
     /** 改地图属性：名称 / 类型 / 效果说明；显式空白 → 40000。 */

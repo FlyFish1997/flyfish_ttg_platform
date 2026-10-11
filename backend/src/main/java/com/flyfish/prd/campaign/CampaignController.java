@@ -1,0 +1,147 @@
+package com.flyfish.prd.campaign;
+
+import com.flyfish.prd.common.ApiResponse;
+import com.flyfish.prd.security.CurrentUser;
+import com.flyfish.prd.security.Roles;
+import jakarta.validation.Valid;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+
+/**
+ * 战役接口（§14.3 店家侧 + 玩家侧的战役部分）。
+ *
+ * 权限分两层，别写混：
+ * - **写接口一律 {@code Roles.SHOP_OR_ADMIN}**（建战役 / 改战役 / 拉人 / 移人 / 排场次 /
+ *   结束 / 取消）——玩家调 → **40300**，在进服务层之前就被挡下；
+ * - **读接口**里，店家侧的两个列表（`/mine`、`/history`）也挂 {@code SHOP_OR_ADMIN}；
+ *   而**玩家要用的三个**（`/joined`、`/joined/history`、`/{campaignId}`）只要求登录——
+ *   能看到什么由**归属与成员关系**决定：不是自己的战役 → **40411**
+ *   （不可见即 404，与 §14.1 的判法一致）。
+ *
+ * ⚠️ **`/history` 与 `/{campaignId}` 的声明顺序**在本类里是安全的：Spring 的路径匹配
+ * **字面量优先于模板变量**，`/mine`、`/history`、`/joined` 不会被 `/{campaignId}` 吃掉。
+ * （§14.6 提醒的是前端路由顺序，那是另一回事。）
+ */
+@RestController
+@RequestMapping("/api/campaigns")
+public class CampaignController {
+
+    private final CampaignService campaignService;
+
+    public CampaignController(CampaignService campaignService) {
+        this.campaignService = campaignService;
+    }
+
+    /** 建战役：`shop_id` = 当前店家；剧本必须在这个店家的书架上（校验 2）。 */
+    @PostMapping
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignDtos.CampaignView> create(
+            @Valid @RequestBody CampaignDtos.CreateCampaignRequest request) {
+        return ApiResponse.ok(campaignService.create(CurrentUser.id(), request));
+    }
+
+    /** 我的战役：**只返回未结束的**（筹备中 / 进行中，§14.6）；历史走 {@code /history}。 */
+    @GetMapping("/mine")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<List<CampaignDtos.CampaignView>> mine() {
+        return ApiResponse.ok(campaignService.listMine(CurrentUser.id()));
+    }
+
+    /**
+     * 我的**历史战役**（含场次数与出勤概况）——用户要的"管理历史战役"就是它。
+     * 必须在 `/{campaignId}` 之前被匹配到；Spring 按字面量优先，无需手工排序。
+     */
+    @GetMapping("/history")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<List<CampaignDtos.CampaignHistoryView>> history() {
+        return ApiResponse.ok(campaignService.listHistory(CurrentUser.id()));
+    }
+
+    /** 玩家侧：我参加的战役（在团 + 战役未结束），`myAttendance` 为 null。 */
+    @GetMapping("/joined")
+    public ApiResponse<List<CampaignDtos.JoinedCampaignView>> joined() {
+        return ApiResponse.ok(campaignService.listJoined(CurrentUser.id()));
+    }
+
+    /** 玩家侧：我的历史对局（含我在其中的出勤）。 */
+    @GetMapping("/joined/history")
+    public ApiResponse<List<CampaignDtos.JoinedCampaignView>> joinedHistory() {
+        return ApiResponse.ok(campaignService.listMyHistory(CurrentUser.id()));
+    }
+
+    /** 详情：店家或**成员**可见，其他人 → 40411。 */
+    @GetMapping("/{campaignId}")
+    public ApiResponse<CampaignDtos.CampaignView> detail(@PathVariable String campaignId) {
+        return ApiResponse.ok(campaignService.detail(campaignId, CurrentUser.id()));
+    }
+
+    /** 改战役：名字 / 简介 / 人数上限 / 起止日期（**换剧本不做**）。 */
+    @PutMapping("/{campaignId}")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignDtos.CampaignView> update(
+            @PathVariable String campaignId,
+            @Valid @RequestBody CampaignDtos.UpdateCampaignRequest request) {
+        return ApiResponse.ok(campaignService.update(campaignId, CurrentUser.id(), request));
+    }
+
+    /** **拉人**：只有该战役的店家能拉；目标必须是玩家；重复拉 → 40912。 */
+    @PostMapping("/{campaignId}/members")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignDtos.CampaignMemberView> addMember(
+            @PathVariable String campaignId,
+            @Valid @RequestBody CampaignDtos.AddMemberRequest request) {
+        return ApiResponse.ok(campaignService.addMember(campaignId, CurrentUser.id(), request.userId()));
+    }
+
+    /** 成员列表（含登录名与昵称）。店家或成员可见。 */
+    @GetMapping("/{campaignId}/members")
+    public ApiResponse<List<CampaignDtos.CampaignMemberView>> members(@PathVariable String campaignId) {
+        return ApiResponse.ok(campaignService.listMembers(campaignId, CurrentUser.id()));
+    }
+
+    /** 移出成员：状态 → 已退团，**不删行**。 */
+    @PostMapping("/{campaignId}/members/{memberId}/remove")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignDtos.CampaignMemberView> removeMember(
+            @PathVariable String campaignId,
+            @PathVariable String memberId) {
+        return ApiResponse.ok(campaignService.removeMember(campaignId, CurrentUser.id(), memberId));
+    }
+
+    /** 排一场：`session_no` 服务端自增。 */
+    @PostMapping("/{campaignId}/sessions")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignDtos.SessionView> createSession(
+            @PathVariable String campaignId,
+            @Valid @RequestBody CampaignDtos.CreateSessionRequest request) {
+        return ApiResponse.ok(campaignService.createSession(campaignId, CurrentUser.id(), request));
+    }
+
+    /** 场次列表。店家或成员可见。 */
+    @GetMapping("/{campaignId}/sessions")
+    public ApiResponse<List<CampaignDtos.SessionView>> sessions(@PathVariable String campaignId) {
+        return ApiResponse.ok(campaignService.listSessions(campaignId, CurrentUser.id()));
+    }
+
+    /** 结束战役（→ 已完结 + `end_date`）。 */
+    @PostMapping("/{campaignId}/finish")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignDtos.CampaignView> finish(@PathVariable String campaignId) {
+        return ApiResponse.ok(campaignService.finish(campaignId, CurrentUser.id()));
+    }
+
+    /** 取消战役（→ 已取消 + `end_date`）。 */
+    @PostMapping("/{campaignId}/cancel")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignDtos.CampaignView> cancel(@PathVariable String campaignId) {
+        return ApiResponse.ok(campaignService.cancel(campaignId, CurrentUser.id()));
+    }
+}

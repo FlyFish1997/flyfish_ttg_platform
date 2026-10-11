@@ -1,0 +1,113 @@
+package com.flyfish.prd.character;
+
+import com.flyfish.prd.common.ApiResponse;
+import com.flyfish.prd.security.CurrentUser;
+import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+
+/**
+ * 玩家角色卡接口（契约 §14.2）。6 个端点，前缀 **`/api/characters`**：
+ *
+ * | 方法 | 路径 | 说明 |
+ * |---|---|---|
+ * | POST | `/api/characters` | 新建：类别强制 `PLAYER`、卡主 = 当前登录者 |
+ * | GET | `/api/characters/mine` | 我名下的玩家卡 |
+ * | GET | `/api/characters/{characterId}` | 详情（不可见 → 40406） |
+ * | PUT | `/api/characters/{characterId}` | 编辑（**只身份类字段**） |
+ * | POST | `/api/characters/{characterId}/enable` `/disable` | 启用 / 停用 |
+ * | POST | `/api/characters/{characterId}/transfer` | 转让给**另一个玩家账号** |
+ *
+ * ## 为什么与 `/api/npc-characters` 分成两个前缀
+ *
+ * 那一套是**店家专属**（§14.1：读与写都收紧为 `SHOP_OR_ADMIN`），而玩家卡是**玩家自己的东西**
+ * （用户原话：「玩家只能新建自己的角色卡、转让角色卡」）。把两者挤进同一个前缀，迟早要在
+ * 同一个方法里判两种角色——分开之后，这里**一个 `@PreAuthorize` 都不需要**：
+ * 权限轴只有一条，就是**归属**（服务层判：读不可见 → 40406、写非归属方 → 40302）。
+ *
+ * ⚠️ **没有复制端点**：应用层校验第 20 条——NPC 复制要经拥有者允许（还缺授权表 + Q-46），
+ * **玩家卡一律不可复制**。所以这里不是"先开着以后再说"，而是压根没有这个方法。
+ *
+ * 类别与卡主都由服务端填，请求体里没有这两项；**数值列不进响应**
+ * （见 {@link CharacterDtos.NpcCharacterView}——那份视图两类卡共用）。
+ */
+@RestController
+@RequestMapping("/api/characters")
+public class PlayerCharacterController {
+
+    private final CharacterService characterService;
+
+    public PlayerCharacterController(CharacterService characterService) {
+        this.characterService = characterService;
+    }
+
+    /** 新建玩家卡。**玩家与店家都能建自己的卡**——所以这里不挂角色注解，归属就是自己。 */
+    @PostMapping
+    public ApiResponse<CharacterDtos.NpcCharacterView> create(
+            @Valid @RequestBody CharacterDtos.CreatePlayerCharacterRequest request) {
+        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.createPlayer(
+                CurrentUser.id(),
+                request.characterName(), request.gender(), request.raceId(),
+                request.professionId(), request.portraitUrl(), request.background())));
+    }
+
+    /**
+     * 我名下的玩家卡。
+     *
+     * `mine` 是字面路径，比 `{characterId}` 更具体——Spring 会优先匹配它，
+     * 与 `/api/scenarios/mine` + `/api/scenarios/{scenarioId}` 是同一个写法。
+     */
+    @GetMapping("/mine")
+    public ApiResponse<List<CharacterDtos.NpcCharacterView>> mine() {
+        return ApiResponse.ok(characterService.listMine(CurrentUser.id(), CharacterKinds.PLAYER).stream()
+                .map(CharacterDtos.NpcCharacterView::of)
+                .toList());
+    }
+
+    /** 详情。**别人的卡 → 40406**（不可见即 404，不泄露存在性）。 */
+    @GetMapping("/{characterId}")
+    public ApiResponse<CharacterDtos.NpcCharacterView> get(@PathVariable String characterId) {
+        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.requireVisibleTo(
+                characterId, CurrentUser.id(), CharacterKinds.PLAYER)));
+    }
+
+    @PutMapping("/{characterId}")
+    public ApiResponse<CharacterDtos.NpcCharacterView> update(
+            @PathVariable String characterId,
+            @Valid @RequestBody CharacterDtos.UpdatePlayerCharacterRequest request) {
+        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.updateOfKind(
+                CharacterKinds.PLAYER, characterId, CurrentUser.id(),
+                request.characterName(), request.gender(), request.raceId(),
+                request.professionId(), request.portraitUrl(), request.background())));
+    }
+
+    @PostMapping("/{characterId}/enable")
+    public ApiResponse<CharacterDtos.NpcCharacterView> enable(@PathVariable String characterId) {
+        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.setStatusOfKind(
+                CharacterKinds.PLAYER, characterId, CurrentUser.id(),
+                CharacterStatuses.CHARACTER_ACTIVE)));
+    }
+
+    @PostMapping("/{characterId}/disable")
+    public ApiResponse<CharacterDtos.NpcCharacterView> disable(@PathVariable String characterId) {
+        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.setStatusOfKind(
+                CharacterKinds.PLAYER, characterId, CurrentUser.id(),
+                CharacterStatuses.CHARACTER_DISABLED)));
+    }
+
+    /** 转让（§14.2）：接收方必须是**玩家账号**；转给自己 → 40000。 */
+    @PostMapping("/{characterId}/transfer")
+    public ApiResponse<CharacterDtos.NpcCharacterView> transfer(
+            @PathVariable String characterId,
+            @Valid @RequestBody CharacterDtos.TransferPlayerCharacterRequest request) {
+        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.transferToPlayer(
+                characterId, CurrentUser.id(), request.toUserId())));
+    }
+}

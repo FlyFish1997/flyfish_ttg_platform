@@ -200,6 +200,55 @@ await check('失效令牌首次导航被送回登录页（且令牌被清掉）'
   await page.screenshot({ path: path.join(OUT, '99-stale-token.png') })
 })
 
+/**
+ * 回归判据（批次 6，用户验收要求）：**权限分离**——玩家只能看到/进入自己的三项，
+ * 且**直接敲店家专属 URL 会被挡回**（"只把菜单藏起来"不算数）。
+ *
+ * 两条设计要点：
+ * 1. 用**另一个 browser context** 跑玩家流程，不动主流程（演示店家）的登录态；
+ * 2. 断言**菜单条数 + 三个菜单名都在 + 被挡回后的落点**，而不是"菜单里没有某个字"——
+ *    后者碰上改文案就假绿（本项目已经吃过"看着绿其实没验到"的亏）。
+ */
+await check('权限分离：玩家只有三项菜单，且敲店家 URL 被挡回（批次 6）', async () => {
+  const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const playerPage = await playerContext.newPage()
+  const playerErrors = []
+  playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+  try {
+    const playerUser = process.env.E2E_PLAYER_USER ?? 'demo_player'
+    const playerPassword = process.env.E2E_PLAYER_PASSWORD ?? 'Demo12345'
+
+    await playerPage.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    const inputs = playerPage.locator('input')
+    await inputs.nth(0).fill(playerUser)
+    await inputs.nth(1).fill(playerPassword)
+    await playerPage.getByRole('button', { name: '登录' }).click()
+    await playerPage.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
+    await playerPage.waitForSelector('.el-menu', { timeout: 15000 })
+
+    const menuTexts = await playerPage.locator('.el-menu > .el-menu-item').allInnerTexts()
+    const joined = menuTexts.map((t) => t.trim()).join(' | ')
+    must(
+      menuTexts.length === 3,
+      `玩家菜单应恰好 3 项（我的角色卡 / 我的战役 / 历史对局），实际 ${menuTexts.length} 项：${joined}`
+    )
+    for (const expected of ['我的角色卡', '我的战役', '历史对局']) {
+      must(joined.includes(expected), `玩家菜单缺「${expected}」，实际：${joined}`)
+    }
+
+    // 敲店家专属 URL：必须被**挡回**玩家首页（不是只隐藏菜单）
+    await playerPage.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+    await playerPage.waitForFunction(() => !location.pathname.startsWith('/scenarios'), null, { timeout: 15000 })
+    const landed = new URL(playerPage.url()).pathname
+    must(landed === '/my-characters', `玩家访问 /scenarios 应落到 /my-characters，实际：${landed}`)
+
+    await playerPage.screenshot({ path: path.join(OUT, '05-player-home.png') })
+    must(playerErrors.length === 0, `玩家页面不该有未捕获异常：${playerErrors.join(' | ')}`)
+  } finally {
+    await playerContext.close()
+  }
+})
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

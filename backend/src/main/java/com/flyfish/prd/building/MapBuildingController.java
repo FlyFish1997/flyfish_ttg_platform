@@ -20,9 +20,11 @@ import java.util.List;
  * 与地图模块的 `/api/maps/**` 按**完整路径**分工：那边管地图与地图格子，
  * 这里管"摆在地图上的建筑"，`/buildings` 这一段不重叠。
  *
- * 四条都要求**调用方是地图归属方**；地图本期只对归属方可见，所以非归属方拿到的是
+ * 六条都要求**调用方是地图归属方**；地图本期只对归属方可见，所以非归属方拿到的是
  * **40407**（不是 403——403 等于承认这张图存在，§7.2 判法总纲「不可见 → 404」）。
- * 写接口额外用 {@code SHOP_OR_ADMIN} 挡住玩家账号（40300）。
+ * 另外六条都挂了 {@code SHOP_OR_ADMIN}：写是应用层校验第 16 条；**读（落位列表）是
+ * 2026-10-11 用户要求「玩家不能有这些权限」后收紧的**（原来只要求登录）。
+ * 两者的先后关系是"先看角色、再看归属"：玩家一律 **40300**，店家才轮到 40407。
  */
 @RestController
 @RequestMapping("/api/maps")
@@ -43,8 +45,12 @@ public class MapBuildingController {
         return ApiResponse.ok(mapBuildingService.place(mapId, CurrentUser.id(), request));
     }
 
-    /** 该地图的落位列表：**每个落位带它的物化格子 `cells`**（否则物化层没有读出口）。 */
+    /**
+     * 该地图的落位列表：**每个落位带它的物化格子 `cells`**（否则物化层没有读出口）。
+     * 玩家 → 40300；店家不是地图归属方 → 40407。
+     */
     @GetMapping("/{mapId}/buildings")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<BuildingDtos.MapBuildingDetailView>> list(@PathVariable String mapId) {
         return ApiResponse.ok(mapBuildingService.list(mapId, CurrentUser.id()));
     }

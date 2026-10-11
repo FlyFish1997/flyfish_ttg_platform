@@ -5,14 +5,36 @@ declare module 'vue-router' {
   interface RouteMeta {
     /** 不需要登录（登录 / 注册）。 */
     public?: boolean
-    /** 只有管理员能进（如「建店家账号」）。 */
+    /** 只有管理员能进（如「账号管理」）。 */
     adminOnly?: boolean
+    /** 店家专属：只有 `SHOP_OR_ADMIN` 能进（§14.1 权限矩阵）。玩家敲 URL 会被挡回玩家首页。 */
+    shopOnly?: boolean
   }
+}
+
+/** 首页按角色分流（§14.1）：店家 / 管理员 → 剧本；玩家 → 我的角色卡。 */
+const SHOP_HOME = '/scenarios'
+const PLAYER_HOME = '/my-characters'
+
+/**
+ * 玩家判定。`stores/auth` 只导出 `isShop` / `isAdmin`（`src/stores/**` 是冻结契约，不越界加 `isPlayer`）：
+ * `USER_TYPE` 只有 PLAYER / SHOP / ADMIN 三个码值，所以「**已登录** 且 不是店家(含管理员)」**等价于** PLAYER。
+ */
+function isPlayer(): boolean {
+  return auth.state.user !== null && !auth.isShop.value
+}
+
+function homeOf(): string {
+  return isPlayer() ? PLAYER_HOME : SHOP_HOME
 }
 
 /**
  * 路由表。**布局是父路由**（`AppLayout`），页面都是它的子路由——
  * 这样导航栏只写一次，登录/注册页则在布局之外（不显示侧边菜单）。
+ *
+ * 角色口径（§14.1）：店家侧模块标 `shopOnly`，管理员页面标 `adminOnly`，
+ * 玩家侧（我的角色卡 / 我的战役 / 历史对局）**不标**——§14.2/§14.3 把它们定为「归属方 / 登录即可」，
+ * 且玩家卡「玩家与店家都能建」（task-26），所以不给它们加互斥标记（店家手敲 URL 也能进，只是菜单不显示）。
  */
 const routes: RouteRecordRaw[] = [
   {
@@ -31,56 +53,136 @@ const routes: RouteRecordRaw[] = [
     path: '/',
     component: () => import('../layouts/AppLayout.vue'),
     children: [
-      { path: '', redirect: '/scenarios' },
+      {
+        path: '',
+        /**
+         * 首页按角色分流。**不能写成静态 `redirect: '/scenarios'`**：玩家会被多挡一跳。
+         * 硬刷新时 `auth.state.user` 还是 `null` → 这里先给 `SHOP_HOME`；等守卫 `refreshMe()` 拿到角色后，
+         * 若发现是玩家，下面 `shopOnly` 那道检查会把他送到 `PLAYER_HOME`——最终落点仍然正确。
+         */
+        redirect: () => homeOf()
+      },
 
-      { path: 'scenarios', name: 'scenarios', component: () => import('../views/content/ScenarioListView.vue') },
+      // —— 店家侧（§14.1 全部收紧为 `SHOP_OR_ADMIN`）——
+      {
+        path: 'scenarios',
+        name: 'scenarios',
+        component: () => import('../views/content/ScenarioListView.vue'),
+        meta: { shopOnly: true }
+      },
       {
         path: 'scenarios/:scenarioId',
         name: 'scenario-detail',
         component: () => import('../views/content/ScenarioDetailView.vue'),
-        props: true
+        props: true,
+        meta: { shopOnly: true }
       },
       {
         path: 'chapters',
         name: 'chapters',
-        component: () => import('../views/content/StandaloneChapterView.vue')
+        component: () => import('../views/content/StandaloneChapterView.vue'),
+        meta: { shopOnly: true }
       },
 
-      { path: 'bookshelves', name: 'bookshelves', component: () => import('../views/shelf/BookshelfListView.vue') },
+      {
+        path: 'bookshelves',
+        name: 'bookshelves',
+        component: () => import('../views/shelf/BookshelfListView.vue'),
+        meta: { shopOnly: true }
+      },
       {
         path: 'bookshelves/:bookshelfId',
         name: 'bookshelf-detail',
         component: () => import('../views/shelf/BookshelfDetailView.vue'),
-        props: true
+        props: true,
+        meta: { shopOnly: true }
       },
-      { path: 'shares', name: 'shares', component: () => import('../views/shelf/ShareInboxView.vue') },
+      {
+        path: 'shares',
+        name: 'shares',
+        component: () => import('../views/shelf/ShareInboxView.vue'),
+        meta: { shopOnly: true }
+      },
 
       {
         path: 'npc-characters',
         name: 'npc-list',
-        component: () => import('../views/character/NpcListView.vue')
+        component: () => import('../views/character/NpcListView.vue'),
+        meta: { shopOnly: true }
       },
       {
         path: 'npc-characters/:characterId',
         name: 'npc-detail',
         component: () => import('../views/character/NpcDetailView.vue'),
-        props: true
+        props: true,
+        meta: { shopOnly: true }
       },
 
-      { path: 'maps', name: 'maps', component: () => import('../views/map/MapListView.vue') },
+      {
+        path: 'maps',
+        name: 'maps',
+        component: () => import('../views/map/MapListView.vue'),
+        meta: { shopOnly: true }
+      },
       {
         path: 'maps/:mapId',
         name: 'map-detail',
         component: () => import('../views/map/MapDetailView.vue'),
-        props: true
+        props: true,
+        meta: { shopOnly: true }
       },
 
-      { path: 'buildings', name: 'buildings', component: () => import('../views/building/BuildingListView.vue') },
+      {
+        path: 'buildings',
+        name: 'buildings',
+        component: () => import('../views/building/BuildingListView.vue'),
+        meta: { shopOnly: true }
+      },
       {
         path: 'buildings/:buildingId',
         name: 'building-detail',
         component: () => import('../views/building/BuildingDetailView.vue'),
-        props: true
+        props: true,
+        meta: { shopOnly: true }
+      },
+
+      // —— 店家侧 · 战役管理（页面文件归 fe-content / task-30，路由条目由本文件统一持有）——
+      {
+        path: 'campaigns',
+        name: 'campaign-list',
+        component: () => import('../views/campaign/shop/CampaignListView.vue'),
+        meta: { shopOnly: true }
+      },
+      // 静态段写在参数段前面：`/campaigns/history` 不该落进 `:campaignId`
+      {
+        path: 'campaigns/history',
+        name: 'campaign-history',
+        component: () => import('../views/campaign/shop/CampaignHistoryView.vue'),
+        meta: { shopOnly: true }
+      },
+      {
+        path: 'campaigns/:campaignId',
+        name: 'campaign-detail',
+        component: () => import('../views/campaign/shop/CampaignDetailView.vue'),
+        props: true,
+        meta: { shopOnly: true }
+      },
+
+      // —— 玩家侧（§14.2 / §14.3 玩家侧）：登录即可，无角色互斥标记 ——
+      {
+        path: 'my-characters',
+        name: 'my-characters',
+        component: () => import('../views/character/MyCharacterListView.vue')
+      },
+      {
+        path: 'my-campaigns',
+        name: 'my-campaigns',
+        component: () => import('../views/campaign/MyCampaignView.vue')
+      },
+      {
+        path: 'my-campaigns/history',
+        name: 'my-campaign-history',
+        component: () => import('../views/campaign/MyCampaignHistoryView.vue')
       },
 
       {
@@ -109,9 +211,10 @@ export const router = createRouter({
 })
 
 /**
- * 守卫：**未登录先去登录页**（带回跳地址）；管理员页面再挡一道。
- * 令牌是 localStorage 里的字符串，所以这里只看有没有——**真正的权限由后端判**，
- * 前端守卫只是省一次必然失败的请求，不是安全边界。
+ * 守卫：**未登录先去登录页**（带回跳地址）；角色不对再挡一道。
+ * 令牌是 localStorage 里的字符串，所以这里只看有没有——**真正的权限由后端判**
+ * （§14.1 的读收紧落在 `@PreAuthorize(SHOP_OR_ADMIN)`），前端守卫只是省一次必然 40300 的请求，
+ * **不是安全边界**。
  */
 router.beforeEach(async (to) => {
   if (to.meta.public) {
@@ -129,8 +232,13 @@ router.beforeEach(async (to) => {
   if (!auth.isLoggedIn.value) {
     return { path: '/login', query: { redirect: to.fullPath } }
   }
+  // 玩家敲店家专属 URL → 挡回他自己的首页（**不只是隐藏菜单**）。
+  if (to.meta.shopOnly && isPlayer()) {
+    return { path: PLAYER_HOME }
+  }
   if (to.meta.adminOnly && !auth.isAdmin.value) {
-    return { path: '/scenarios' }
+    // 店家 → 它的首页（`/scenarios`）；玩家 → 玩家首页
+    return { path: homeOf() }
   }
   return true
 })

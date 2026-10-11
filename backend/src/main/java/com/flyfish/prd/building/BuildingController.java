@@ -21,6 +21,10 @@ import java.util.List;
  * 落位那四条在 `/api/maps/{mapId}/buildings/**`，归 {@link MapBuildingController}——
  * 按**路径前缀**分工，两边不会互相抢路由。
  *
+ * **读写都要求店家/管理员**：写是应用层校验第 16 条；读是 2026-10-11 用户要求
+ * 「**玩家不能有这些权限**」后收紧的（原来只要求登录）。玩家调这里一律 **40300**；
+ * 「店家看不到别人的建筑」仍由服务层的可见性判定给 **40408**（不可见即 404）。
+ *
  * 类里没有一处从请求体读 `ownerId`：归属由服务端按当前登录用户填（校验第 8 条），
  * 从根上就没有"把建筑建到别人名下"这条路。
  */
@@ -43,22 +47,25 @@ public class BuildingController {
                 buildingService.create(CurrentUser.id(), request)));
     }
 
-    /** 我创建的建筑（不含形状格子）。 */
+    /** 我创建的建筑（不含形状格子）。玩家 → 40300。 */
     @GetMapping("/mine")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<BuildingDtos.BuildingView>> mine() {
         return ApiResponse.ok(buildingService.listMine(CurrentUser.id()).stream()
                 .map(BuildingDtos.BuildingView::of)
                 .toList());
     }
 
-    /** **被授权给我复制**的建筑。 */
+    /** **被授权给我复制**的建筑。玩家 → 40300。 */
     @GetMapping("/copyable")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<BuildingDtos.CopyableBuildingView>> copyable() {
         return ApiResponse.ok(buildingService.listCopyable(CurrentUser.id()));
     }
 
-    /** 详情（含形状）。所有者或被授权者可见；其他人 404。 */
+    /** 详情（含形状）。玩家 → 40300；店家（所有者或被授权者之外）→ 404。 */
     @GetMapping("/{buildingId}")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<BuildingDtos.BuildingDetailView> get(@PathVariable String buildingId) {
         return ApiResponse.ok(buildingService.detail(
                 buildingService.requireVisibleBy(buildingId, CurrentUser.id())));
@@ -110,7 +117,7 @@ public class BuildingController {
                 buildingService.share(buildingId, CurrentUser.id(), request.toUserId())));
     }
 
-    /** 授权列表（只有所有者能看）。 */
+    /** 授权列表（店家专属，且只有所有者能看 —— 别人 40302）。 */
     @GetMapping("/{buildingId}/shares")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<BuildingDtos.BuildingShareView>> shares(@PathVariable String buildingId) {

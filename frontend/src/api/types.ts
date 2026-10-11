@@ -138,6 +138,129 @@ export interface NpcCharacterView {
   updatedAt: string | null
 }
 
+// ---------- 玩家角色卡 / 开团（批次 6） ----------
+
+/**
+ * 玩家角色卡：**与 `NpcCharacterView` 完全同构**（同一张 `T_CHARACTER`，靠 `characterKind` 区分）——
+ * 数值列一律不出现在出参里（等 Q-04/05/06/08）。
+ */
+export type PlayerCharacterView = NpcCharacterView
+
+/** `GET /api/players?keyword=` 的返回项（选人下拉用：玩家转让自己的卡、店家拉人）。 */
+export interface PlayerBriefView {
+  userId: string
+  loginName: string
+  nickname: string | null
+}
+
+/** 出勤四项计数。**一处定义两处用**：战役历史概况、玩家自己的历史出勤。 */
+export interface AttendanceSummary {
+  present: number
+  late: number
+  absent: number
+  leave: number
+}
+
+/** 字典 `CAMPAIGN_STATUS`：PREPARING 筹备中 / ONGOING 进行中 / COMPLETED 已完结 / CANCELLED 已取消。 */
+export interface CampaignView {
+  campaignId: string
+  campaignName: string
+  shopId: string
+  scenarioId: string
+  /** 派生：后端 join 带出（**本批禁止前端自己拼装**）。 */
+  scenarioName: string | null
+  status: string
+  startDate: string | null
+  endDate: string | null
+  playerLimit: number | null
+  summary: string | null
+  /** 派生：在团成员数。 */
+  memberCount: number
+  /** 派生：场次数。 */
+  sessionCount: number
+  /** 派生：`计划中` 场次里计划开始时间最早的一个；没有则 null。 */
+  nextSessionAt: string | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** `GET /api/campaigns/history`：在 `CampaignView` 之上补「出勤概况」。 */
+export interface CampaignHistoryView extends CampaignView {
+  attendanceSummary: AttendanceSummary
+}
+
+/** 字典 `CAMPAIGN_MEMBER_STATUS`：ACTIVE 在团 / LEFT 已退团。 */
+export interface CampaignMemberView {
+  memberId: string
+  campaignId: string
+  userId: string
+  loginName: string | null
+  nickname: string | null
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 字典 `SESSION_STATUS`：PLANNED 计划中 / FINISHED 已结束 / CANCELLED 已取消。**没有「进行中」**。 */
+export interface CampaignSessionView {
+  sessionId: string
+  campaignId: string
+  sessionNo: number
+  progressChapterId: string | null
+  /** 派生：章节名（可空）。 */
+  progressChapterName: string | null
+  plannedStartAt: string | null
+  plannedEndAt: string | null
+  actualStartAt: string | null
+  actualEndAt: string | null
+  status: string
+  summary: string | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 字典 `ATTENDANCE_STATUS`：PRESENT 到场 / LATE 迟到 / ABSENT 缺席 / LEAVE 请假。
+ * `status = null` 表示**这一场还没记这个人**（列表仍会把他列出来）。
+ */
+export interface SessionAttendanceView {
+  attendanceId: string | null
+  sessionId: string
+  userId: string
+  loginName: string | null
+  nickname: string | null
+  status: string | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 玩家侧「我参加的战役」/「历史对局」。 */
+export interface JoinedCampaignView {
+  campaignId: string
+  campaignName: string
+  status: string
+  scenarioId: string
+  /** 名字可见、**内容不可见**（玩家不能调剧本接口）。 */
+  scenarioName: string | null
+  shopId: string
+  shopName: string | null
+  memberCount: number
+  sessionCount: number
+  startDate: string | null
+  endDate: string | null
+  nextSessionAt: string | null
+  /** **只有 `/joined/history` 有值**；进行中的列表里为 null。 */
+  myAttendance: AttendanceSummary | null
+}
+
+/** 玩家看自己的单场出勤。 */
+export interface MyAttendanceView {
+  sessionId: string
+  sessionNo: number
+  status: string | null
+  plannedStartAt: string | null
+}
+
 // ---------- 地图 ----------
 
 export interface MapView {

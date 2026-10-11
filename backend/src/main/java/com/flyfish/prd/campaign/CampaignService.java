@@ -1,0 +1,869 @@
+package com.flyfish.prd.campaign;
+
+import com.flyfish.prd.common.BizException;
+import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.scenario.ChapterEntity;
+import com.flyfish.prd.scenario.ChapterRepository;
+import com.flyfish.prd.scenario.ContentStatuses;
+import com.flyfish.prd.scenario.ScenarioEntity;
+import com.flyfish.prd.scenario.ScenarioRepository;
+import com.flyfish.prd.scenario.ScenarioService;
+import com.flyfish.prd.security.Roles;
+import com.flyfish.prd.shelf.BookshelfEntity;
+import com.flyfish.prd.shelf.BookshelfRepository;
+import com.flyfish.prd.shelf.BookshelfScenarioEntity;
+import com.flyfish.prd.shelf.BookshelfScenarioRepository;
+import com.flyfish.prd.shelf.ShelfStatuses;
+import com.flyfish.prd.user.UserEntity;
+import com.flyfish.prd.user.UserRepository;
+import com.flyfish.prd.user.UserService;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * 开团：战役 / 成员 / 场次 / 出勤（§14.3 端点、§14.4 字段、§14.6 裁定）。
+ *
+ * **最容易做错的四条，这里是明确落地的口径**：
+ *
+ * 1. **开团的剧本必须在这个店家的书架上**（应用层校验第 2 条）：判据是
+ *    `T_BOOKSHELF_SCENARIO` 里存在一条 **`SHELVED`** 的行（**已下架不算**，§14.6）——
+ *    不是"剧本是不是我创建的"（别人分享给我上架的剧本，我照样能开）。
+ *    另沿用校验第 15 条 / Q-22：**剧本必须已发布**。
+ * 2. **拉人只能店家拉**（用户明确口径）：只有该战役的 `shop_id` 能调，**不做玩家自助报名**；
+ *    目标必须是**玩家**；重复拉 → **40912**。
+ * 3. **战役进度从最新一场已结束场次推导**（`T_SESSION.progress_chapter_id` 是唯一真源）——
+ *    战役表上**没有**进度列，也不加；进度章节必须属于该战役的剧本（校验第 5 条）。
+ * 4. **出勤以"是该战役在团成员"为前提**（校验第 6 条）；结束 / 取消战役是**改状态**，不删行。
+ *
+ * **可见性**（§14.1 判法：不可见 → **40411**）：
+ * 店家看自己的战役；玩家看**自己参加的**（有成员行）；其余人一律
+ * {@link ErrorCode#CAMPAIGN_NOT_FOUND}。写接口是店家专属，在 Controller 上用
+ * {@code Roles.SHOP_OR_ADMIN} 挡住玩家（→ 40300），进服务层后再判"是不是我的战役"
+ * （不是我的 → 同样 40411——对非归属方这张战役根本不可见，不该用 403 承认它存在）。
+ *
+ * **本类刻意不发明规则**：所有"契约里没写"的地方都在方法注释里点名，集中汇报给 Lead 裁定。
+ */
+@Service
+public class CampaignService {
+
+    private final CampaignRepository campaignRepository;
+    private final CampaignMemberRepository memberRepository;
+    private final SessionRepository sessionRepository;
+    private final SessionAttendanceRepository attendanceRepository;
+
+    private final BookshelfRepository bookshelfRepository;
+    private final BookshelfScenarioRepository shelfScenarioRepository;
+    private final ScenarioRepository scenarioRepository;
+    private final ScenarioService scenarioService;
+    private final ChapterRepository chapterRepository;
+    private final UserRepository userRepository;
+
+    public CampaignService(CampaignRepository campaignRepository,
+                           CampaignMemberRepository memberRepository,
+                           SessionRepository sessionRepository,
+                           SessionAttendanceRepository attendanceRepository,
+                           BookshelfRepository bookshelfRepository,
+                           BookshelfScenarioRepository shelfScenarioRepository,
+                           ScenarioRepository scenarioRepository,
+                           ScenarioService scenarioService,
+                           ChapterRepository chapterRepository,
+                           UserRepository userRepository) {
+        this.campaignRepository = campaignRepository;
+        this.memberRepository = memberRepository;
+        this.sessionRepository = sessionRepository;
+        this.attendanceRepository = attendanceRepository;
+        this.bookshelfRepository = bookshelfRepository;
+        this.shelfScenarioRepository = shelfScenarioRepository;
+        this.scenarioRepository = scenarioRepository;
+        this.scenarioService = scenarioService;
+        this.chapterRepository = chapterRepository;
+        this.userRepository = userRepository;
+    }
+
+    // ---------- 战役 ----------
+
+    /**
+     * 建战役：`shop_id` = 当前店家（请求体里没有这一项，也**不可能**替别人开团）。
+     *
+     * 三道校验，顺序即优先级：**剧本存在**（40401）→ **在我书架上**（40405，校验 2）→
+     * **已发布**（40903，校验 15 / Q-22）。先"有没有这个剧本"、再"我能不能开它"、
+     * 最后才判状态——错误信息才不会把人引到错的方向。
+     */
+    @Transactional
+    public CampaignDtos.CampaignView create(String shopId, CampaignDtos.CreateCampaignRequest request) {
+        ScenarioEntity scenario = scenarioService.requireById(request.scenarioId());   // 40401
+        requireScenarioOnMyShelf(shopId, scenario.getScenarioId());                    // 40405（校验 2）
+        if (!ContentStatuses.SCENARIO_PUBLISHED.equals(scenario.getStatus())) {        // 40903（校验 15）
+            throw new BizException(ErrorCode.SCENARIO_NOT_PUBLISHED,
+                    "剧本必须先「已发布」才能开团，当前状态是 " + scenario.getStatus());
+        }
+        assertPlayerLimit(request.playerLimit());
+        assertDateOrder(request.startDate(), request.endDate());
+
+        LocalDateTime now = LocalDateTime.now();
+        CampaignEntity campaign = new CampaignEntity();
+        campaign.setCampaignId(UserService.newId());
+        campaign.setCampaignName(request.campaignName());
+        campaign.setShopId(shopId);
+        campaign.setScenarioId(scenario.getScenarioId());
+        campaign.setStatus(CampaignStatuses.PREPARING);
+        campaign.setStartDate(request.startDate());
+        campaign.setEndDate(request.endDate());
+        campaign.setPlayerLimit(request.playerLimit());
+        campaign.setSummary(request.summary());
+        campaign.setCreatedAt(now);
+        campaign.setUpdatedAt(now);
+        campaignRepository.save(campaign);
+
+        return toViews(List.of(campaign)).get(0);
+    }
+
+    /**
+     * 我的战役：**只返回未结束的**（筹备中 / 进行中，§14.6 明确不让前端自己筛）。
+     * 已完结 / 已取消走 {@link #listHistory}。
+     */
+    @Transactional(readOnly = true)
+    public List<CampaignDtos.CampaignView> listMine(String shopId) {
+        return toViews(campaignRepository
+                .findByShopIdAndStatusInOrderByCreatedAtDesc(shopId, CampaignStatuses.OPEN));
+    }
+
+    /**
+     * 店家的**历史战役**（用户要的"管理历史战役"）：已完结 ∪ 已取消，
+     * 每个团带 `attendanceSummary`——**只统计已结束场次**的出勤（§14.4 明确）。
+     */
+    @Transactional(readOnly = true)
+    public List<CampaignDtos.CampaignHistoryView> listHistory(String shopId) {
+        List<CampaignEntity> campaigns = campaignRepository
+                .findByShopIdAndStatusInOrderByCreatedAtDesc(shopId, CampaignStatuses.TERMINAL);
+        List<CampaignDtos.CampaignView> views = toViews(campaigns);
+
+        List<CampaignDtos.CampaignHistoryView> result = new ArrayList<>(campaigns.size());
+        for (int i = 0; i < campaigns.size(); i++) {
+            List<SessionEntity> finished = finishedSessionsOf(campaigns.get(i).getCampaignId());
+            result.add(CampaignDtos.CampaignHistoryView.of(views.get(i),
+                    CampaignDtos.AttendanceSummary.of(attendanceOfSessions(finished))));
+        }
+        return result;
+    }
+
+    /** 详情：**店家或成员**可见，其余人 → 40411。 */
+    @Transactional(readOnly = true)
+    public CampaignDtos.CampaignView detail(String campaignId, String viewerId) {
+        return toViews(List.of(requireVisible(campaignId, viewerId))).get(0);
+    }
+
+    /**
+     * 改名字 / 简介 / 人数上限 / 起止日期（`null` = 不改）。**换剧本改不了**（§14.6）。
+     *
+     * ❓ 契约没写"历史战役能不能改"——**这里不拦**：用户明确要的是"管理历史战役"，
+     * 把改错的日期/简介补回来是管理的正当动作（要冻结历史的话得另定口径）。
+     */
+    @Transactional
+    public CampaignDtos.CampaignView update(String campaignId, String shopId,
+                                            CampaignDtos.UpdateCampaignRequest request) {
+        CampaignEntity campaign = requireOwned(campaignId, shopId);
+        if (request.campaignName() != null) {
+            if (request.campaignName().isBlank()) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "战役名不能为空");
+            }
+            campaign.setCampaignName(request.campaignName());
+        }
+        if (request.summary() != null) {
+            campaign.setSummary(request.summary());
+        }
+        if (request.playerLimit() != null) {
+            assertPlayerLimit(request.playerLimit());
+            campaign.setPlayerLimit(request.playerLimit());
+        }
+        LocalDate startDate = request.startDate() != null ? request.startDate() : campaign.getStartDate();
+        LocalDate endDate = request.endDate() != null ? request.endDate() : campaign.getEndDate();
+        assertDateOrder(startDate, endDate);
+        campaign.setStartDate(startDate);
+        campaign.setEndDate(endDate);
+        campaign.setUpdatedAt(LocalDateTime.now());
+
+        return toViews(List.of(campaign)).get(0);
+    }
+
+    /** 结束战役：状态 → 已完结 + `end_date` = 今天。**改状态，不删行**（约定 2）。 */
+    @Transactional
+    public CampaignDtos.CampaignView finish(String campaignId, String shopId) {
+        return transitToTerminal(campaignId, shopId, CampaignStatuses.COMPLETED);
+    }
+
+    /** 取消战役：状态 → 已取消 + `end_date`。与结束同一套守卫。 */
+    @Transactional
+    public CampaignDtos.CampaignView cancel(String campaignId, String shopId) {
+        return transitToTerminal(campaignId, shopId, CampaignStatuses.CANCELLED);
+    }
+
+    private CampaignDtos.CampaignView transitToTerminal(String campaignId, String shopId, String target) {
+        CampaignEntity campaign = requireOwned(campaignId, shopId);
+        if (CampaignStatuses.isTerminal(campaign.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役已经是 " + campaign.getStatus() + "，不能再" +
+                            (CampaignStatuses.COMPLETED.equals(target) ? "结束" : "取消"));
+        }
+        campaign.setStatus(target);
+        campaign.setEndDate(LocalDate.now());
+        campaign.setUpdatedAt(LocalDateTime.now());
+        return toViews(List.of(campaign)).get(0);
+    }
+
+    // ---------- 玩家侧（只读） ----------
+
+    /** 我参加的战役：**在团** + 战役还没结束。`myAttendance` 为 null（§14.4）。 */
+    @Transactional(readOnly = true)
+    public List<CampaignDtos.JoinedCampaignView> listJoined(String userId) {
+        List<String> campaignIds = activeCampaignIdsOf(userId);
+        if (campaignIds.isEmpty()) {
+            return List.of();
+        }
+        return toJoinedViews(campaignRepository.findByCampaignIdIn(campaignIds).stream()
+                .filter(campaign -> CampaignStatuses.OPEN.contains(campaign.getStatus()))
+                .sorted((a, b) -> b.getCreatedAt().compareTo(a.getCreatedAt()))
+                .toList(), userId, false);
+    }
+
+    /**
+     * 我的**历史对局**：我**参加过的**（只要有成员行，含已退团——退团不该抹掉打过的那几场）
+     * 已完结 / 已取消战役，带 `myAttendance` = **我在其中的出勤**。
+     */
+    @Transactional(readOnly = true)
+    public List<CampaignDtos.JoinedCampaignView> listMyHistory(String userId) {
+        List<String> campaignIds = memberRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
+                .map(CampaignMemberEntity::getCampaignId)
+                .distinct()
+                .toList();
+        if (campaignIds.isEmpty()) {
+            return List.of();
+        }
+        return toJoinedViews(campaignRepository.findByCampaignIdIn(campaignIds).stream()
+                .filter(campaign -> CampaignStatuses.TERMINAL.contains(campaign.getStatus()))
+                .sorted((a, b) -> b.getUpdatedAt().compareTo(a.getUpdatedAt()))
+                .toList(), userId, true);
+    }
+
+    /**
+     * 我在这一场里的出勤。
+     *
+     * **没记过就返回 `status = null` 的 200**（不是 404）：与店家侧
+     * `GET /sessions/{id}/attendance` 的"还没记的人 status = null"是同一个表达，
+     * 前端才能显示"未记录"而不是把页面打成错误页（§14.6 的意图）。
+     * 看不到这一场（不是这个战役的店家 / 成员）→ 40411。
+     */
+    @Transactional(readOnly = true)
+    public CampaignDtos.MyAttendanceView myAttendance(String sessionId, String userId) {
+        SessionEntity session = requireSession(sessionId);
+        requireVisible(session.getCampaignId(), userId);
+        String status = attendanceRepository.findBySessionIdAndUserId(sessionId, userId)
+                .map(SessionAttendanceEntity::getStatus)
+                .orElse(null);
+        return new CampaignDtos.MyAttendanceView(session.getSessionId(), session.getSessionNo(),
+                status, session.getPlannedStartAt());
+    }
+
+    // ---------- 成员 ----------
+
+    /**
+     * 拉人进战役。**只有该战役的店家能拉**（用户明确口径）；**目标必须是玩家**；
+     * **不做玩家自助报名**（没有"我加入"的接口，这是有意的）。
+     *
+     * 重复拉 → **40912**。"重复"指**他还在这团**（`ACTIVE`）：一个已退团的人再被拉回来，
+     * 是**复用那一行**改回在团——唯一约束 `(campaign_id, user_id)` 不允许插新行
+     * （与"下架后再上架"同一类 upsert），否则这一团就成了"退一次就永远回不来"的死路。
+     */
+    @Transactional
+    public CampaignDtos.CampaignMemberView addMember(String campaignId, String shopId, String targetUserId) {
+        CampaignEntity campaign = requireOwned(campaignId, shopId);
+        if (CampaignStatuses.isTerminal(campaign.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役已经是 " + campaign.getStatus() + "，不能再拉人");
+        }
+        UserEntity target = userRepository.findById(targetUserId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "用户不存在"));
+        if (!Roles.PLAYER.equals(target.getUserType())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "只能拉玩家账号进战役");
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        CampaignMemberEntity member = memberRepository
+                .findByCampaignIdAndUserId(campaignId, targetUserId)
+                .orElse(null);
+        if (member != null && MemberStatuses.ACTIVE.equals(member.getStatus())) {
+            throw new BizException(ErrorCode.CAMPAIGN_MEMBER_EXISTS);
+        }
+        if (member == null) {
+            member = new CampaignMemberEntity();
+            member.setMemberId(UserService.newId());
+            member.setCampaignId(campaignId);
+            member.setUserId(targetUserId);
+            member.setCreatedAt(now);
+        }
+        member.setStatus(MemberStatuses.ACTIVE);
+        member.setUpdatedAt(now);
+        try {
+            memberRepository.saveAndFlush(member);
+        } catch (DataIntegrityViolationException ex) {
+            // 并发下"先查后插"可能双双通过：唯一约束才是最终防线（与章节序号同一套处理）
+            throw new BizException(ErrorCode.CAMPAIGN_MEMBER_EXISTS);
+        }
+        return CampaignDtos.CampaignMemberView.of(member, target.getLoginName(), target.getNickname());
+    }
+
+    /**
+     * 成员列表（含登录名与昵称）。**店家或成员**可见；
+     * **已退团的行也返回**（状态里有"已退团"，店家要看得见谁退过、玩家看得见谁走了）。
+     */
+    @Transactional(readOnly = true)
+    public List<CampaignDtos.CampaignMemberView> listMembers(String campaignId, String viewerId) {
+        requireVisible(campaignId, viewerId);
+        List<CampaignMemberEntity> members = memberRepository.findByCampaignIdOrderByCreatedAtAsc(campaignId);
+        Map<String, UserEntity> users = usersOf(members.stream().map(CampaignMemberEntity::getUserId).toList());
+        return members.stream()
+                .map(member -> {
+                    UserEntity user = users.get(member.getUserId());
+                    return CampaignDtos.CampaignMemberView.of(member,
+                            user == null ? null : user.getLoginName(),
+                            user == null ? null : user.getNickname());
+                })
+                .toList();
+    }
+
+    /**
+     * 移出成员：状态 → 已退团，**不删行**（约定 2）。已经退过 → 40902。
+     *
+     * ❓ "已完结 / 已取消的战役能不能移人"契约没写：这里拦（→ 40902），理由是
+     * 终结态的成员名单是历史对局的一部分（Q-18 未定，先按不退历史的读法）。
+     */
+    @Transactional
+    public CampaignDtos.CampaignMemberView removeMember(String campaignId, String shopId, String memberId) {
+        CampaignEntity campaign = requireOwned(campaignId, shopId);
+        if (CampaignStatuses.isTerminal(campaign.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役已经是 " + campaign.getStatus() + "，成员名单冻结");
+        }
+        CampaignMemberEntity member = memberRepository.findById(memberId)
+                .filter(row -> row.getCampaignId().equals(campaignId))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "这个成员不在该战役里"));
+        if (!MemberStatuses.ACTIVE.equals(member.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED, "这个人已经退团了");
+        }
+        member.setStatus(MemberStatuses.LEFT);
+        member.setUpdatedAt(LocalDateTime.now());
+        UserEntity user = userRepository.findById(member.getUserId()).orElse(null);
+        return CampaignDtos.CampaignMemberView.of(member,
+                user == null ? null : user.getLoginName(),
+                user == null ? null : user.getNickname());
+    }
+
+    // ---------- 场次 ----------
+
+    /** 排一场：`session_no` = 该战役已有最大 + 1（服务端给，请求体里没有）。 */
+    @Transactional
+    public CampaignDtos.SessionView createSession(String campaignId, String shopId,
+                                                  CampaignDtos.CreateSessionRequest request) {
+        CampaignEntity campaign = requireOwned(campaignId, shopId);
+        if (CampaignStatuses.isTerminal(campaign.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役已经是 " + campaign.getStatus() + "，不能再排场次");
+        }
+        int nextNo = sessionRepository.findFirstByCampaignIdOrderBySessionNoDesc(campaignId)
+                .map(last -> last.getSessionNo() + 1)
+                .orElse(1);
+
+        LocalDateTime now = LocalDateTime.now();
+        SessionEntity session = new SessionEntity();
+        session.setSessionId(UserService.newId());
+        session.setCampaignId(campaignId);
+        session.setSessionNo(nextNo);
+        session.setPlannedStartAt(request.plannedStartAt());
+        session.setPlannedEndAt(request.plannedEndAt());
+        session.setStatus(SessionStatuses.PLANNED);
+        session.setCreatedAt(now);
+        session.setUpdatedAt(now);
+        try {
+            sessionRepository.saveAndFlush(session);
+        } catch (DataIntegrityViolationException ex) {
+            // 唯一约束 (campaign_id, session_no)：并发下"取最大 +1"可能撞车
+            throw new BizException(ErrorCode.CONFLICT, "该战役下已存在这个场次序号，请重试");
+        }
+        return CampaignDtos.SessionView.of(session, null);
+    }
+
+    /** 场次列表。**店家或成员**可见。 */
+    @Transactional(readOnly = true)
+    public List<CampaignDtos.SessionView> listSessions(String campaignId, String viewerId) {
+        requireVisible(campaignId, viewerId);
+        return toSessionViews(sessionRepository.findByCampaignIdOrderBySessionNoAsc(campaignId));
+    }
+
+    /**
+     * 改场次：计划起止时间 / 纪要（`null` = 不改）。
+     * ❓ 契约没写"已结束 / 已取消的场次能不能改"：这里**不拦**——补一句纪要、
+     * 修一个记错的时间都是正当动作，而拦了也没有可依据的口径。
+     */
+    @Transactional
+    public CampaignDtos.SessionView updateSession(String sessionId, String shopId,
+                                                  CampaignDtos.UpdateSessionRequest request) {
+        SessionEntity session = requireOwnedSession(sessionId, shopId);
+        if (request.plannedStartAt() != null) {
+            session.setPlannedStartAt(request.plannedStartAt());
+        }
+        if (request.plannedEndAt() != null) {
+            session.setPlannedEndAt(request.plannedEndAt());
+        }
+        if (request.summary() != null) {
+            session.setSummary(request.summary());
+        }
+        session.setUpdatedAt(LocalDateTime.now());
+        return toSessionViews(List.of(session)).get(0);
+    }
+
+    /**
+     * 开始本场：写 `actual_start_at`。**状态仍是 `PLANNED`**（§14.6：`SESSION_STATUS`
+     * 没有"进行中"，界面靠"开始了没结束"自己加标签）。
+     *
+     * 顺带把战役从**筹备中**推到**进行中**（状态图里的「筹备中 → 进行中」没有别的落点，
+     * "开始一场"是唯一的触发动作）；已经是进行中 / 终态的战役不动。
+     */
+    @Transactional
+    public CampaignDtos.SessionView startSession(String sessionId, String shopId) {
+        SessionEntity session = requireOwnedSession(sessionId, shopId);
+        requirePlanned(session, "开始");
+        session.setActualStartAt(LocalDateTime.now());
+        session.setUpdatedAt(LocalDateTime.now());
+
+        CampaignEntity campaign = requireById(session.getCampaignId());
+        if (CampaignStatuses.PREPARING.equals(campaign.getStatus())) {
+            campaign.setStatus(CampaignStatuses.ONGOING);
+            campaign.setUpdatedAt(LocalDateTime.now());
+        }
+        return toSessionViews(List.of(session)).get(0);
+    }
+
+    /**
+     * 结束本场：`actual_end_at` + **进度章节** + 本场纪要。
+     *
+     * 进度章节必须**属于该战役的剧本**（校验第 5 条）——对这个战役而言它就是"不存在的章节"，
+     * 所以给 **40402**。章节与纪要都可选（§14.6）：不传就是"本场没推进 / 没写纪要"。
+     */
+    @Transactional
+    public CampaignDtos.SessionView finishSession(String sessionId, String shopId,
+                                                  CampaignDtos.FinishSessionRequest request) {
+        SessionEntity session = requireOwnedSession(sessionId, shopId);
+        requirePlanned(session, "结束");
+        CampaignEntity campaign = requireById(session.getCampaignId());
+        if (request.progressChapterId() != null && !request.progressChapterId().isBlank()) {
+            requireChapterOfScenario(request.progressChapterId(), campaign.getScenarioId());
+            session.setProgressChapterId(request.progressChapterId());
+        }
+        if (request.summary() != null) {
+            session.setSummary(request.summary());
+        }
+        session.setStatus(SessionStatuses.FINISHED);
+        session.setActualEndAt(LocalDateTime.now());
+        session.setUpdatedAt(LocalDateTime.now());
+        return toSessionViews(List.of(session)).get(0);
+    }
+
+    /** 取消本场：计划中 → 已取消。已经结束 / 已取消 → 40902。 */
+    @Transactional
+    public CampaignDtos.SessionView cancelSession(String sessionId, String shopId) {
+        SessionEntity session = requireOwnedSession(sessionId, shopId);
+        requirePlanned(session, "取消");
+        session.setStatus(SessionStatuses.CANCELLED);
+        session.setUpdatedAt(LocalDateTime.now());
+        return toSessionViews(List.of(session)).get(0);
+    }
+
+    /**
+     * 一个"计划中"的场次才允许开始 / 结束 / 取消。
+     *
+     * 注意**开始过的场次状态仍是 `PLANNED`**（§14.6），所以"开始 → 结束"这条路是通的；
+     * 结束过的再结束、取消过的再取消都落在这条守卫上（40902）。
+     */
+    private void requirePlanned(SessionEntity session, String action) {
+        if (!SessionStatuses.PLANNED.equals(session.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "场次当前状态是 " + session.getStatus() + "，不能" + action);
+        }
+    }
+
+    // ---------- 出勤 ----------
+
+    /**
+     * 某一场的出勤名单（**店家侧**，§14.6 新增）：列出该战役**在团成员**，
+     * **这一场还没记的人 `status = null`**。
+     *
+     * ❓ 名单以**在团成员**为准（§14.6 原话）：已经退团的人，即使库里还有他的出勤行，
+     * 也不再出现在这份名单里（他的行还在，只是这份"当前名单"不含他）。
+     */
+    @Transactional(readOnly = true)
+    public List<CampaignDtos.AttendanceView> listAttendance(String sessionId, String shopId) {
+        SessionEntity session = requireOwnedSession(sessionId, shopId);
+        return attendanceRoster(session);
+    }
+
+    /**
+     * 批量记出勤：`status` 只收四个码值；`userId` **必须是这个战役的在团成员**（校验第 6 条）。
+     *
+     * 与地图格子同一套写法：**先整批校验、再落值**——任何一条不合法都整批拒绝，
+     * 不会出现"前两个人的出勤写进去了、第三个人报错"的半截状态。
+     * 按 `(session_id, user_id)` upsert（唯一约束决定不能插新行）。
+     * **返回保存后的全量名单**（§14.6），与 GET 同一个形状。
+     */
+    @Transactional
+    public List<CampaignDtos.AttendanceView> recordAttendance(String sessionId, String shopId,
+                                                              List<CampaignDtos.AttendanceEntry> records) {
+        SessionEntity session = requireOwnedSession(sessionId, shopId);
+        if (!records.isEmpty()) {
+            Set<String> activeUserIds = new HashSet<>();
+            memberRepository
+                    .findByCampaignIdAndStatusOrderByCreatedAtAsc(session.getCampaignId(), MemberStatuses.ACTIVE)
+                    .forEach(member -> activeUserIds.add(member.getUserId()));
+
+            // ---- 第一段：整批校验 ----
+            for (CampaignDtos.AttendanceEntry entry : records) {
+                if (!AttendanceStatuses.isValid(entry.status())) {
+                    throw new BizException(ErrorCode.PARAM_INVALID,
+                            "出勤状态只接受 " + AttendanceStatuses.ALL + "，收到 " + entry.status());
+                }
+                if (!activeUserIds.contains(entry.userId())) {
+                    throw new BizException(ErrorCode.PARAM_INVALID,
+                            "用户 " + entry.userId() + " 不是这个战役的在团成员，不能记出勤");
+                }
+            }
+
+            // ---- 第二段：落值 ----
+            Map<String, SessionAttendanceEntity> byUser = new HashMap<>();
+            for (SessionAttendanceEntity record
+                    : attendanceRepository.findBySessionIdOrderByCreatedAtAsc(sessionId)) {
+                byUser.put(record.getUserId(), record);
+            }
+            LocalDateTime now = LocalDateTime.now();
+            for (CampaignDtos.AttendanceEntry entry : records) {
+                SessionAttendanceEntity record = byUser.get(entry.userId());
+                if (record == null) {
+                    record = new SessionAttendanceEntity();
+                    record.setAttendanceId(UserService.newId());
+                    record.setSessionId(sessionId);
+                    record.setUserId(entry.userId());
+                    record.setCreatedAt(now);
+                    byUser.put(entry.userId(), record);
+                }
+                record.setStatus(entry.status());
+                record.setUpdatedAt(now);
+                attendanceRepository.save(record);
+            }
+        }
+        return attendanceRoster(session);
+    }
+
+    /** 名单 = 在团成员 × 这一场的出勤行；没记的行用 {@code status = null} 占位。 */
+    private List<CampaignDtos.AttendanceView> attendanceRoster(SessionEntity session) {
+        List<CampaignMemberEntity> activeMembers = memberRepository
+                .findByCampaignIdAndStatusOrderByCreatedAtAsc(session.getCampaignId(), MemberStatuses.ACTIVE);
+        Map<String, SessionAttendanceEntity> recorded = new HashMap<>();
+        for (SessionAttendanceEntity record
+                : attendanceRepository.findBySessionIdOrderByCreatedAtAsc(session.getSessionId())) {
+            recorded.put(record.getUserId(), record);
+        }
+        Map<String, UserEntity> users = usersOf(activeMembers.stream()
+                .map(CampaignMemberEntity::getUserId).toList());
+
+        List<CampaignDtos.AttendanceView> roster = new ArrayList<>(activeMembers.size());
+        for (CampaignMemberEntity member : activeMembers) {
+            UserEntity user = users.get(member.getUserId());
+            String loginName = user == null ? null : user.getLoginName();
+            String nickname = user == null ? null : user.getNickname();
+            SessionAttendanceEntity record = recorded.get(member.getUserId());
+            roster.add(record == null
+                    ? CampaignDtos.AttendanceView.unrecorded(session.getSessionId(), member.getUserId(),
+                            loginName, nickname)
+                    : CampaignDtos.AttendanceView.of(record, loginName, nickname));
+        }
+        return roster;
+    }
+
+    // ---------- 校验 ----------
+
+    /**
+     * **应用层校验第 2 条**：这个剧本必须挂在这个店家的一张书架上，且那一条是**上架**状态
+     * （§14.6：已下架不算）。
+     *
+     * 刻意不用"剧本是我创建的"代替：**别人分享给我上架的剧本，我照样能开团**；
+     * 反过来，我自己创作的剧本只要没上架就不能开团——书架是"我现在在卖什么"的清单，
+     * 不是"我历史上写过什么"。
+     */
+    private void requireScenarioOnMyShelf(String shopId, String scenarioId) {
+        for (BookshelfEntity shelf : bookshelfRepository.findByShopIdOrderByCreatedAtAsc(shopId)) {
+            Optional<BookshelfScenarioEntity> entry = shelfScenarioRepository
+                    .findByBookshelfIdAndScenarioId(shelf.getBookshelfId(), scenarioId);
+            if (entry.isPresent() && ShelfStatuses.SHELF_SHELVED.equals(entry.get().getStatus())) {
+                return;
+            }
+        }
+        throw new BizException(ErrorCode.SHELF_ENTRY_NOT_FOUND, "这个剧本不在你的书架上，不能开团");
+    }
+
+    /** 进度章节必须属于这个战役的剧本（校验第 5 条）。 */
+    private void requireChapterOfScenario(String chapterId, String scenarioId) {
+        ChapterEntity chapter = chapterRepository.findById(chapterId)
+                .orElseThrow(() -> new BizException(ErrorCode.CHAPTER_NOT_FOUND, "进度章节不存在"));
+        if (!scenarioId.equals(chapter.getScenarioId())) {
+            throw new BizException(ErrorCode.CHAPTER_NOT_FOUND, "进度章节不属于这个战役所用的剧本");
+        }
+    }
+
+    private void assertPlayerLimit(Integer playerLimit) {
+        if (playerLimit != null && playerLimit < 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "人数上限不能为负");
+        }
+    }
+
+    /**
+     * ❓ 契约没写"结团日期不能早于开团日期"——这里判一次（40000）：两个日期都给了还倒着，
+     * 是明确的输入错误，放过去只会在历史列表里显示成负时长。
+     */
+    private void assertDateOrder(LocalDate startDate, LocalDate endDate) {
+        if (startDate != null && endDate != null && endDate.isBefore(startDate)) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "结团日期不能早于开团日期");
+        }
+    }
+
+    /**
+     * 取战役并断言"这是我开的"。**不是我的 → 40411**（不是 40302）：战役对非归属方不可见，
+     * 而 §14.1 的判法是「不可见 → 404」。玩家连写接口都进不来（Controller 上 40300）。
+     */
+    private CampaignEntity requireOwned(String campaignId, String shopId) {
+        CampaignEntity campaign = campaignRepository.findById(campaignId)
+                .orElseThrow(() -> new BizException(ErrorCode.CAMPAIGN_NOT_FOUND));
+        if (!campaign.getShopId().equals(shopId)) {
+            throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);
+        }
+        return campaign;
+    }
+
+    /** 读接口的入口：店家（自己的战役）或**成员**（自己参加的）可见，其余人 40411。 */
+    private CampaignEntity requireVisible(String campaignId, String viewerId) {
+        CampaignEntity campaign = campaignRepository.findById(campaignId)
+                .orElseThrow(() -> new BizException(ErrorCode.CAMPAIGN_NOT_FOUND));
+        if (campaign.getShopId().equals(viewerId)
+                || memberRepository.existsByCampaignIdAndUserId(campaignId, viewerId)) {
+            return campaign;
+        }
+        throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);
+    }
+
+    private CampaignEntity requireById(String campaignId) {
+        return campaignRepository.findById(campaignId)
+                .orElseThrow(() -> new BizException(ErrorCode.CAMPAIGN_NOT_FOUND));
+    }
+
+    /**
+     * 取场次。❓ 不存在的 sessionId 给 **40400**（通用的"资源不存在"）而不是 40411
+     * （那个码的定义是"**战役**不存在或不可见"）；而"别人的场次"会经过
+     * {@link #requireOwned} 拿到 **40411** —— 两种情形在码上可区分。
+     */
+    private SessionEntity requireSession(String sessionId) {
+        return sessionRepository.findById(sessionId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "场次不存在"));
+    }
+
+    /** 取场次并断言"它属于我开的战役"——场次的写权限全部来自它所属的战役。 */
+    private SessionEntity requireOwnedSession(String sessionId, String shopId) {
+        SessionEntity session = requireSession(sessionId);
+        requireOwned(session.getCampaignId(), shopId);
+        return session;
+    }
+
+    // ---------- 装配（批量取名字与计数，绝不 N+1 到前端） ----------
+
+    /**
+     * 战役视图。`memberCount` 只数**在团**；`sessionCount` 数全部场次
+     * （含已取消——"我们排过几场"是事实）；`nextSessionAt` = 计划中场次里最早的计划开始时间。
+     */
+    private List<CampaignDtos.CampaignView> toViews(List<CampaignEntity> campaigns) {
+        if (campaigns.isEmpty()) {
+            return List.of();
+        }
+        List<String> campaignIds = campaigns.stream().map(CampaignEntity::getCampaignId).toList();
+        Map<String, String> scenarioNames = scenarioNamesOf(campaigns.stream()
+                .map(CampaignEntity::getScenarioId).toList());
+
+        Map<String, Long> activeMembers = new HashMap<>();
+        for (CampaignMemberEntity member : memberRepository.findByCampaignIdIn(campaignIds)) {
+            if (MemberStatuses.ACTIVE.equals(member.getStatus())) {
+                activeMembers.merge(member.getCampaignId(), 1L, Long::sum);
+            }
+        }
+        Map<String, List<SessionEntity>> sessionsByCampaign = new HashMap<>();
+        for (SessionEntity session : sessionRepository.findByCampaignIdInOrderBySessionNoAsc(campaignIds)) {
+            sessionsByCampaign.computeIfAbsent(session.getCampaignId(), key -> new ArrayList<>()).add(session);
+        }
+
+        List<CampaignDtos.CampaignView> views = new ArrayList<>(campaigns.size());
+        for (CampaignEntity campaign : campaigns) {
+            List<SessionEntity> sessions = sessionsByCampaign.getOrDefault(campaign.getCampaignId(), List.of());
+            views.add(new CampaignDtos.CampaignView(
+                    campaign.getCampaignId(), campaign.getCampaignName(), campaign.getShopId(),
+                    campaign.getScenarioId(), scenarioNames.get(campaign.getScenarioId()),
+                    campaign.getStatus(), campaign.getStartDate(), campaign.getEndDate(),
+                    campaign.getPlayerLimit(), campaign.getSummary(),
+                    activeMembers.getOrDefault(campaign.getCampaignId(), 0L),
+                    sessions.size(), nextSessionAt(sessions),
+                    campaign.getCreatedAt(), campaign.getUpdatedAt()));
+        }
+        return views;
+    }
+
+    /** 下一场 = **计划中**场次里 `planned_start_at` 最早的一个；没有（或都没填时间）则 null。 */
+    private LocalDateTime nextSessionAt(List<SessionEntity> sessions) {
+        LocalDateTime earliest = null;
+        for (SessionEntity session : sessions) {
+            if (!SessionStatuses.PLANNED.equals(session.getStatus())
+                    || session.getPlannedStartAt() == null) {
+                continue;
+            }
+            if (earliest == null || session.getPlannedStartAt().isBefore(earliest)) {
+                earliest = session.getPlannedStartAt();
+            }
+        }
+        return earliest;
+    }
+
+    /**
+     * 玩家侧视图（§14.4 `JoinedCampaignView`）：多带 `shopName`（店家的昵称）；
+     * `myAttendance` 只在历史对局时给值。
+     */
+    private List<CampaignDtos.JoinedCampaignView> toJoinedViews(List<CampaignEntity> campaigns,
+                                                                String userId,
+                                                                boolean withMyAttendance) {
+        if (campaigns.isEmpty()) {
+            return List.of();
+        }
+        List<String> campaignIds = campaigns.stream().map(CampaignEntity::getCampaignId).toList();
+        Map<String, String> scenarioNames = scenarioNamesOf(campaigns.stream()
+                .map(CampaignEntity::getScenarioId).toList());
+        Map<String, UserEntity> shops = usersOf(campaigns.stream().map(CampaignEntity::getShopId).toList());
+
+        Map<String, Long> activeMembers = new HashMap<>();
+        for (CampaignMemberEntity member : memberRepository.findByCampaignIdIn(campaignIds)) {
+            if (MemberStatuses.ACTIVE.equals(member.getStatus())) {
+                activeMembers.merge(member.getCampaignId(), 1L, Long::sum);
+            }
+        }
+        Map<String, List<SessionEntity>> sessionsByCampaign = new HashMap<>();
+        for (SessionEntity session : sessionRepository.findByCampaignIdInOrderBySessionNoAsc(campaignIds)) {
+            sessionsByCampaign.computeIfAbsent(session.getCampaignId(), key -> new ArrayList<>()).add(session);
+        }
+
+        List<CampaignDtos.JoinedCampaignView> views = new ArrayList<>(campaigns.size());
+        for (CampaignEntity campaign : campaigns) {
+            List<SessionEntity> sessions = sessionsByCampaign.getOrDefault(campaign.getCampaignId(), List.of());
+            CampaignDtos.AttendanceSummary myAttendance = null;
+            if (withMyAttendance) {
+                // 与店家的 attendanceSummary **同一口径**（§14.6 裁定）：只数**已结束**场次——
+                // `/joined/history` 是"历史对局"，取消 / 计划中的场次不是对局。
+                // 两处口径若不一致，下次一定有人问"为什么差一场"。
+                myAttendance = CampaignDtos.AttendanceSummary.of(attendanceOfSessions(finishedOnly(sessions)).stream()
+                        .filter(record -> record.getUserId().equals(userId))
+                        .toList());
+            }
+            UserEntity shop = shops.get(campaign.getShopId());
+            views.add(new CampaignDtos.JoinedCampaignView(
+                    campaign.getCampaignId(), campaign.getCampaignName(), campaign.getStatus(),
+                    campaign.getScenarioId(), scenarioNames.get(campaign.getScenarioId()),
+                    campaign.getShopId(), shop == null ? null : shop.getNickname(),
+                    activeMembers.getOrDefault(campaign.getCampaignId(), 0L), sessions.size(),
+                    campaign.getStartDate(), campaign.getEndDate(), nextSessionAt(sessions),
+                    myAttendance));
+        }
+        return views;
+    }
+
+    /** 场次视图：`progressChapterName` 派生（一次批量取章节名，不逐条查）。 */
+    private List<CampaignDtos.SessionView> toSessionViews(List<SessionEntity> sessions) {
+        if (sessions.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> chapterNames = chapterNamesOf(sessions.stream()
+                .map(SessionEntity::getProgressChapterId)
+                .filter(java.util.Objects::nonNull)
+                .toList());
+        return sessions.stream()
+                .map(session -> CampaignDtos.SessionView.of(session,
+                        session.getProgressChapterId() == null
+                                ? null
+                                : chapterNames.get(session.getProgressChapterId())))
+                .toList();
+    }
+
+    /**
+     * 已结束的场次——**出勤统计的统一口径**（§14.4 的 `attendanceSummary` 与 §14.6 裁定的
+     * `myAttendance` 都只数它们；计划中 / 已取消的场次不是"对局"）。
+     */
+    private List<SessionEntity> finishedOnly(List<SessionEntity> sessions) {
+        return sessions.stream()
+                .filter(session -> SessionStatuses.FINISHED.equals(session.getStatus()))
+                .toList();
+    }
+
+    /** 某战役的已结束场次。 */
+    private List<SessionEntity> finishedSessionsOf(String campaignId) {
+        return finishedOnly(sessionRepository.findByCampaignIdOrderBySessionNoAsc(campaignId));
+    }
+
+    private List<SessionAttendanceEntity> attendanceOfSessions(List<SessionEntity> sessions) {
+        if (sessions.isEmpty()) {
+            return List.of();
+        }
+        return attendanceRepository.findBySessionIdIn(
+                sessions.stream().map(SessionEntity::getSessionId).toList());
+    }
+
+    private List<String> activeCampaignIdsOf(String userId) {
+        return memberRepository.findByUserIdAndStatusOrderByCreatedAtDesc(userId, MemberStatuses.ACTIVE).stream()
+                .map(CampaignMemberEntity::getCampaignId)
+                .distinct()
+                .toList();
+    }
+
+    private Map<String, String> scenarioNamesOf(Collection<String> scenarioIds) {
+        Map<String, String> names = new HashMap<>();
+        for (ScenarioEntity scenario : scenarioRepository.findAllById(scenarioIds.stream().distinct().toList())) {
+            names.put(scenario.getScenarioId(), scenario.getScenarioName());
+        }
+        return names;
+    }
+
+    private Map<String, String> chapterNamesOf(Collection<String> chapterIds) {
+        Map<String, String> names = new HashMap<>();
+        for (ChapterEntity chapter : chapterRepository.findAllById(chapterIds.stream().distinct().toList())) {
+            names.put(chapter.getChapterId(), chapter.getChapterName());
+        }
+        return names;
+    }
+
+    private Map<String, UserEntity> usersOf(Collection<String> userIds) {
+        Map<String, UserEntity> users = new HashMap<>();
+        for (UserEntity user : userRepository.findAllById(userIds.stream().distinct().toList())) {
+            users.put(user.getUserId(), user);
+        }
+        return users;
+    }
+}

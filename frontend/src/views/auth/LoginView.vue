@@ -22,7 +22,9 @@ async function onSubmit(): Promise<void> {
   try {
     await auth.login(form.loginName.trim(), form.password)
     ElMessage.success('登录成功')
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/scenarios'
+    // 默认回「首页」而不是写死 `/scenarios`：`/` 由 router 按角色分流
+    // （玩家 → 我的角色卡、店家 → 剧本），否则玩家登录要多被守卫挡一跳（批次 6 权限分离）。
+    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
     await router.push(redirect)
   } catch (e) {
     // 后端的「账号不存在」与「密码错误」返回**同一个** code（防账号枚举），照原样显示

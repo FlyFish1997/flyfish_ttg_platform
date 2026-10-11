@@ -76,4 +76,21 @@ public final class UserDtos {
                     user.getStatus(), user.getLastLoginAt(), user.getCreatedAt());
         }
     }
+
+    /**
+     * 选人下拉用的一行（契约 §14.5）。**只有三个字段**：`userId` / `loginName` / `nickname`。
+     *
+     * 刻意**不带** `phone` / `status` / `createdAt` 等：选人（转让玩家卡、店家拉人）只需要
+     * "认出是谁"，多一个字段就多一处泄露面。这个 record 本身就是那条口径的落点——
+     * 想"顺手多返回一个手机号"的人必须先改这里，改不动就说明没漏。
+     *
+     * 与 {@link UserProfile} 分开而不是复用它：`UserProfile` 是**自己的资料**（11 个字段），
+     * 而这是**别人的**一行摘要——两者的可见范围根本不是一回事，共用一个 record 迟早出事。
+     */
+    public record PlayerBriefView(String userId, String loginName, String nickname) {
+
+        public static PlayerBriefView of(UserEntity user) {
+            return new PlayerBriefView(user.getUserId(), user.getLoginName(), user.getNickname());
+        }
+    }
 }

@@ -18,11 +18,14 @@ import java.util.List;
 /**
  * 地图接口（§6.1 的 6 个端点）。
  *
- * 权限分成两层，别写混：
- * - **写接口一律 {@code Roles.SHOP_OR_ADMIN}**（建图 / 改地图 / 批量写格子）——
- *   玩家账号调写接口是 **40300**，在进服务层之前就被挡下（应用层校验第 1、16 条）；
- * - **读接口只要求登录**，能不能看到由**归属**决定：不是归属方一律 **404（40407）**。
+ * 权限分两层，别写混：
+ * - **读写接口都要求 {@code Roles.SHOP_OR_ADMIN}**：写是应用层校验第 1、16 条；
+ *   读是 2026-10-11 用户要求「**玩家不能有这些权限**」后收紧的（原来只要求登录）；
+ * - **在"是店家"之上还有归属**：不是归属方一律 **404（40407）**。
  *   地图本期不对外开放，所以这里没有"已发布就对所有人可见"那种分支（Q-58 定了再说）。
+ *
+ * ⚠️ 玩家调这些接口是 **40300**（连"图存不存在"都不告诉他）——与"店家调别人的图是 40407"
+ * 分得开：40300 说的是"你这个角色不许碰地图"，40407 说的是"这张图不是你的"。
  *
  * PUT `/cells` 是**批量 upsert**，刻意不做逐格 PATCH：一张图几百上千格，
  * 逐格请求会把 HTTP 往返变成主要成本。
@@ -46,22 +49,25 @@ public class MapController {
                 request.rowCount(), request.colCount(), request.mapType(), request.effectDesc())));
     }
 
-    /** 我名下章节的地图列表（**不含格子**）。 */
+    /** 我名下章节的地图列表（**不含格子**）。玩家 → 40300。 */
     @GetMapping("/mine")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<MapDtos.MapView>> mine() {
         return ApiResponse.ok(mapService.listMine(CurrentUser.id()).stream()
                 .map(MapDtos.MapView::of)
                 .toList());
     }
 
-    /** 地图元信息（**不含格子**）。不是我的 → 40407。 */
+    /** 地图元信息（**不含格子**）。玩家 → 40300；店家不是我的 → 40407。 */
     @GetMapping("/{mapId}")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<MapDtos.MapView> get(@PathVariable String mapId) {
         return ApiResponse.ok(MapDtos.MapView.of(mapService.requireOwnedBy(mapId, CurrentUser.id())));
     }
 
-    /** 全部格子，按行列升序。 */
+    /** 全部格子，按行列升序。玩家 → 40300。 */
     @GetMapping("/{mapId}/cells")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<MapDtos.MapCellView>> cells(@PathVariable String mapId) {
         return ApiResponse.ok(mapService.cellsOf(mapId, CurrentUser.id()).stream()
                 .map(MapDtos.MapCellView::of)

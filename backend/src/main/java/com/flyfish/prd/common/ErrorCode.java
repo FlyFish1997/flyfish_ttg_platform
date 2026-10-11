@@ -44,6 +44,7 @@ public enum ErrorCode {
     BUILDING_NOT_FOUND(40408, HttpStatus.NOT_FOUND, "建筑不存在"),
     PLACEMENT_NOT_FOUND(40409, HttpStatus.NOT_FOUND, "建筑落位不存在"),
     POSITION_NOT_FOUND(40410, HttpStatus.NOT_FOUND, "角色在这张地图上没有位置记录"),
+    CAMPAIGN_NOT_FOUND(40411, HttpStatus.NOT_FOUND, "战役不存在（或不可见）"),
 
     CONFLICT(40900, HttpStatus.CONFLICT, "状态冲突"),
     CHAPTER_NO_TAKEN(40901, HttpStatus.CONFLICT, "该剧本下已存在这个章节序号"),
@@ -57,6 +58,7 @@ public enum ErrorCode {
     OUTSIDE_CANNOT_WALK_BUILDING(40909, HttpStatus.CONFLICT, "还没进入建筑，不能在建筑格上行动"),
     INSIDE_CANNOT_LEAVE_BUILDING(40910, HttpStatus.CONFLICT, "正在建筑内，不能走到建筑外（要从出入口格出去）"),
     MUST_USE_ENTRANCE(40911, HttpStatus.CONFLICT, "进出建筑必须经过出入口格"),
+    CAMPAIGN_MEMBER_EXISTS(40912, HttpStatus.CONFLICT, "这个玩家已经在这个战役里了"),
 
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

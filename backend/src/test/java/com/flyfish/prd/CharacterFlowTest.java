@@ -153,9 +153,12 @@ class CharacterFlowTest extends AbstractApiTest {
 
     // ---------- 谁能写 ----------
 
-    /** **5 个写接口全部 {@code @PreAuthorize(Roles.SHOP_OR_ADMIN)}**：玩家一律 40300。 */
+    /**
+     * NPC 这条线**读写都拒玩家**（40300）：5 个写接口一直是；**2 个读接口从 2026-10-11 起也收紧**
+     * （用户要求「玩家不能有这些权限」）。玩家的卡走 `/api/characters`，不在这条线上。
+     */
     @Test
-    void playerIsRejectedOnEveryWriteEndpoint() {
+    void playerIsRejectedOnEveryNpcEndpoint() {
         String shop = createShopAndLogin("it_npc_pw1_" + suffix);
         String player = createUserAndLogin("it_npc_pw2_" + suffix, Roles.PLAYER);
         String cardId = createNpc(shop, "玩家的目标");
@@ -168,10 +171,9 @@ class CharacterFlowTest extends AbstractApiTest {
         assertForbidden(post("/api/npc-characters/" + cardId + "/transfer",
                 Map.of("toUserId", shopUserId), player));
 
-        // 读接口不拦玩家——只是他名下没有 NPC，且看不到别人的卡
-        assertThat(get("/api/npc-characters", player).getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(get("/api/npc-characters/" + cardId, player).getStatusCode())
-                .isEqualTo(HttpStatus.NOT_FOUND);
+        // 读接口同样拒玩家——NPC 是店家专属模块
+        assertForbidden(get("/api/npc-characters", player));
+        assertForbidden(get("/api/npc-characters/" + cardId, player));
     }
 
     @Test

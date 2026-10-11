@@ -23,6 +23,11 @@ import java.util.List;
  * 仍然留在 ScenarioController（它们的路径是 `/api/scenarios/{id}/chapters`）。
  *
  * Q-55 带来的独立章节在这里：**章节可以先于剧本创建**，之后再挂到剧本上。
+ *
+ * **读写都要求店家/管理员**：写是应用层校验第 16 条；读是 2026-10-11 用户要求
+ * 「**玩家不能有这些权限**」后收紧的（原来只要求登录）。玩家读得到章节等于读得到剧本内容，
+ * 而按 §14.1 的口径玩家**看不到剧本内容**（含自己参与的战役所用的剧本）——
+ * 将来若要"玩家可读剧本"，**另开只读口**，不要把这些接口重新放开。
  */
 @RestController
 @RequestMapping("/api/chapters")
@@ -47,15 +52,18 @@ public class ChapterController {
                         request.chapterName(), request.chapterContent())));
     }
 
-    /** 我创建的、**还没被任何剧本使用**的独立章节。 */
+    /** 我创建的、**还没被任何剧本使用**的独立章节。玩家 → 40300。 */
     @GetMapping("/mine")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<ScenarioDtos.ChapterSummary>> mine() {
         return ApiResponse.ok(chapterService.listMyStandalone(CurrentUser.id()).stream()
                 .map(ScenarioDtos.ChapterSummary::of)
                 .toList());
     }
 
+    /** 章节详情。玩家 → 40300；店家看不到的章节 → 404。 */
     @GetMapping("/{chapterId}")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<ScenarioDtos.ChapterView> get(@PathVariable String chapterId) {
         return ApiResponse.ok(ScenarioDtos.ChapterView.of(
                 chapterService.requireVisibleBy(chapterId, CurrentUser.id())));

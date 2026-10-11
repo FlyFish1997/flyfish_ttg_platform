@@ -1,6 +1,7 @@
 package com.flyfish.prd;
 
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.security.Roles;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -9,6 +10,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.client.RestClient;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -94,6 +96,56 @@ class McpFlowTest extends AbstractApiTest {
                 "{\"scenarioId\":\"" + draftId + "\"}");
         // 别人看不到 → 服务层抛 404，MCP 把它变成错误结果
         assertThat(otherResult).contains("\"isError\":true");
+    }
+
+    /**
+     * **玩家调任何 MCP 读工具都被拒**（2026-10-11：MCP 与 REST 同源收紧）。
+     *
+     * 断言 `isError=true` **且**文案里带 `40300`——要的是**可读的错误**，不是空列表：
+     * 空列表会让调用方（或 AI）以为"查过了、确实没数据"，把权限问题伪装成数据问题。
+     * 三个工具**逐个**覆盖，不抽样。
+     */
+    @Test
+    void playerTokenIsRejectedByEveryReadTool() {
+        String shop = createShopAndLogin("it_mcp_gate1_" + suffix);
+        String player = createUserAndLogin("it_mcp_gate2_" + suffix, Roles.PLAYER);
+        String scenarioId = createDraftScenario(shop, "MCP 权限闸门");
+
+        String session = initialize(player);
+        for (String[] call : readToolCalls(scenarioId)) {
+            String result = callTool(player, session, call[0], call[1]);
+            assertThat(result).as("%s 应当对玩家报错", call[0]).contains("\"isError\":true");
+            assertThat(result).as("%s 的错误应当可读（带 40300）", call[0]).contains("40300");
+        }
+    }
+
+    /**
+     * **正对照**：同一个招呼下，店家令牌调这三个工具都正常返回。
+     *
+     * 没有这一条，"玩家被拒"可能只是因为工具本身就坏了（那样两条都会绿／都会红），
+     * 分不清是权限生效还是功能没通。
+     */
+    @Test
+    void shopTokenStillUsesEveryReadTool() {
+        String shop = createShopAndLogin("it_mcp_gate3_" + suffix);
+        String scenarioId = createDraftScenario(shop, "MCP 权限闸门正向");
+        ResponseEntity<Map> chapter = post("/api/scenarios/" + scenarioId + "/chapters",
+                Map.of("chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文"), shop);
+        assertThat(chapter.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        String session = initialize(shop);
+        for (String[] call : readToolCalls(scenarioId)) {
+            String result = callTool(shop, session, call[0], call[1]);
+            assertThat(result).as("%s 店家应当正常返回", call[0]).doesNotContain("\"isError\":true");
+        }
+    }
+
+    /** 三个读工具及其参数——权限用例对三个都要覆盖，所以抽出来共用。 */
+    private List<String[]> readToolCalls(String scenarioId) {
+        return List.of(
+                new String[]{"list_my_scenarios", "{}"},
+                new String[]{"list_scenario_chapters", "{\"scenarioId\":\"" + scenarioId + "\"}"},
+                new String[]{"list_shelvable_scenarios", "{}"});
     }
 
     // ---------- MCP 协议辅助（手写 JSON-RPC，不引客户端 SDK）----------
