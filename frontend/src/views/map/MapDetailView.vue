@@ -137,6 +137,7 @@ async function loadPlacements(): Promise<void> {
     // 摧毁 / 撤下之后必须重新拉列表：destroy/remove 的出参是落位行本身（没有 cells），
     // 而格子变成 RUINS 之后要**从落位列表的 cells 里看到**（契约 §7.1）
     placements.value = await placementApi.list(props.mapId)
+    syncSelectionVisibility()
   } catch (e) {
     ElMessage.error(e instanceof ApiError ? e.message : '重新加载落位失败')
   }
@@ -374,9 +375,50 @@ async function submitPlace(): Promise<void> {
 
 // ---------- 落位：选中 / 摧毁 / 撤下 ----------
 
+/**
+ * 「已撤下」是**状态**、不是删除（约定 2：不物理删除，`T_MAP_BUILDING` 行照旧保留）；
+ * 但它已经让位、对地图零影响，所以**默认不进列表、画布也不画覆盖层**：
+ * - 列表 / 画布默认只显示 `INTACT`（生效中）+ `DESTROYED`（废墟还在图上、仍占格子，必须能看到）；
+ * - `REMOVED` 由「显示已撤下（历史）」开关控制，打开才列出（画布上只给虚线轮廓提示）。
+ * 这是**纯 UI 过滤**，数据一行都不动。
+ */
+const showRemoved = ref(false)
+
+const intactCount = computed(() => placements.value.filter((p) => p.status === 'INTACT').length)
+const destroyedCount = computed(() => placements.value.filter((p) => p.status === 'DESTROYED').length)
+const removedCount = computed(() => placements.value.filter((p) => p.status === 'REMOVED').length)
+
+const visiblePlacements = computed(() =>
+  showRemoved.value ? placements.value : placements.value.filter((p) => p.status !== 'REMOVED')
+)
+
+/** 计数文案：让人一眼看出「生效中 / 已摧毁 / 已撤下」各有多少，不会以为数据丢了。 */
+const placementSummary = computed(() => {
+  const base = `生效中 ${intactCount.value} 个 · 已摧毁 ${destroyedCount.value} 个`
+  return removedCount.value > 0
+    ? `${base} · 已撤下 ${removedCount.value} 个（默认不显示）`
+    : base
+})
+
 const selectedPlacement = computed(
   () => placements.value.find((p) => p.mapBuildingId === selectedPlacementId.value) ?? null
 )
+
+/** 选中的落位可能因为「撤下 + 默认不显示」离开可见集合 → 清掉选中态，别让操作栏指向看不见的东西。 */
+function syncSelectionVisibility(): void {
+  const id = selectedPlacementId.value
+  if (!id) {
+    return
+  }
+  if (!visiblePlacements.value.some((p) => p.mapBuildingId === id)) {
+    selectedPlacementId.value = ''
+    canvasRef.value?.select(null)
+  }
+}
+
+function onShowRemovedChange(): void {
+  syncSelectionVisibility()
+}
 
 /** 画布只看得到落位，`destructible` 在建筑上 → 禁用原因由这一层算好再传下去。 */
 const selectionBlocked = computed(() => {
@@ -648,7 +690,7 @@ onMounted(load)
         <MapCanvasEditor
           ref="canvasRef"
           :cells="cells"
-          :placements="placements"
+          :placements="visiblePlacements"
           :row-count="rowCountSafe"
           :col-count="colCountSafe"
           :place-shape="placeShape"
@@ -737,8 +779,19 @@ onMounted(load)
     <el-card v-if="map">
       <template #header>
         <div class="head">
-          <span>建筑落位（格子由服务端物化，列表每项自带 cells）</span>
-          <el-button type="primary" @click="openPlace">落位一个建筑</el-button>
+          <span>
+            建筑落位
+            <el-text size="small" type="info">{{ placementSummary }}</el-text>
+          </span>
+          <div class="placement-tools">
+            <el-switch
+              v-model="showRemoved"
+              size="small"
+              active-text="显示已撤下（历史）"
+              @change="onShowRemovedChange"
+            />
+            <el-button type="primary" @click="openPlace">落位一个建筑</el-button>
+          </div>
         </div>
       </template>
 
@@ -746,10 +799,10 @@ onMounted(load)
         type="info"
         :closable="false"
         class="alert"
-        title="落位只传「建筑 + 左上角坐标」；越界 40004、与完好落位重叠 40905、建筑已停用 40902。摧毁后格子的 cellType 变 RUINS（字典显示为「废墟」）；撤下后状态变 REMOVED，格子数据仍在。"
+        title="落位只传「建筑 + 左上角坐标」；越界 40004、与完好落位重叠 40905、建筑已停用 40902。摧毁后格子的 cellType 变 RUINS（字典显示为「废墟」）——废墟仍在图上、仍占格子，所以列表照旧显示；「已撤下（REMOVED）」只是状态变化、不是删除：数据一行都没少，只是它已让位、对地图零影响，所以默认不列出、画布也不画覆盖层，需要时用上面的开关查看。"
       />
 
-      <el-table v-loading="acting" :data="placements" border :row-class-name="rowClassName">
+      <el-table v-loading="acting" :data="visiblePlacements" border :row-class-name="rowClassName">
         <el-table-column type="expand">
           <template #default="{ row }">
             <div class="sub">
@@ -815,31 +868,31 @@ onMounted(load)
         </el-table-column>
         <el-table-column label="操作" width="260" fixed="right">
           <template #default="{ $index }">
-            <el-button link type="primary" @click="focusPlacement(placements[$index])">选中</el-button>
+            <el-button link type="primary" @click="focusPlacement(visiblePlacements[$index])">选中</el-button>
             <el-tooltip
-              :disabled="!destroyBlockedReason(placements[$index])"
-              :content="destroyBlockedReason(placements[$index])"
+              :disabled="!destroyBlockedReason(visiblePlacements[$index])"
+              :content="destroyBlockedReason(visiblePlacements[$index])"
             >
               <span>
                 <el-button
                   size="small"
                   type="danger"
-                  :disabled="destroyBlockedReason(placements[$index]) !== ''"
-                  @click="destroyPlacement(placements[$index])"
+                  :disabled="destroyBlockedReason(visiblePlacements[$index]) !== ''"
+                  @click="destroyPlacement(visiblePlacements[$index])"
                 >
                   摧毁
                 </el-button>
               </span>
             </el-tooltip>
             <el-tooltip
-              :disabled="!removeBlockedReason(placements[$index])"
-              :content="removeBlockedReason(placements[$index])"
+              :disabled="!removeBlockedReason(visiblePlacements[$index])"
+              :content="removeBlockedReason(visiblePlacements[$index])"
             >
               <span>
                 <el-button
                   size="small"
-                  :disabled="removeBlockedReason(placements[$index]) !== ''"
-                  @click="removePlacement(placements[$index])"
+                  :disabled="removeBlockedReason(visiblePlacements[$index]) !== ''"
+                  @click="removePlacement(visiblePlacements[$index])"
                 >
                   撤下
                 </el-button>
@@ -849,7 +902,13 @@ onMounted(load)
         </el-table-column>
 
         <template #empty>
-          <el-empty description="这张图上还没有落位建筑" />
+          <el-empty
+            :description="
+              removedCount > 0
+                ? `没有生效中的落位（另有 ${removedCount} 个已撤下，打开「显示已撤下（历史）」可见）`
+                : '这张图上还没有落位建筑'
+            "
+          />
         </template>
       </el-table>
     </el-card>
@@ -906,6 +965,12 @@ onMounted(load)
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+.placement-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   flex-wrap: wrap;
 }
 .editor-toolbar {

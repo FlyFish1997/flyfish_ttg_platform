@@ -20,7 +20,9 @@ import type { CellUpsert, MapBuildingDetailView, MapCellView } from '../../api/t
  * - `update:pending` 只发**与原始值不同**的格子（null/不传 = 这一项不改，所以字段级 diff）；
  * - 擦除 = 恢复默认格（FLOOR / 可通行 / 消耗 1），口径同后端 `MapDefaults`；
  * - 落位覆盖层：`INTACT` 半透明底 + 描边 + 出入口 ▲；`DESTROYED` 用 RUINS 字典色 + 深色斜纹；
- *   `REMOVED` 只画虚线轮廓（不填充 = 让位给地图底色）。
+ *   `REMOVED` 只画虚线轮廓（不填充 = 让位给地图底色），且**默认由父层过滤掉、根本不传进来**；
+ * - **生效格优先**（跨表决策 29）：通行性 / 消耗标记按「有完好 / 已摧毁覆盖就用覆盖值，否则用底色格」
+ *   画在**覆盖层之上**——否则 RUINS 实填会把底色的「不可通行叉」整片盖掉（用户验收缺陷 B）。
  */
 
 /** 父层传进来的「待摆放建筑」：只需要建筑 ID、显示名与**局部坐标**集合。 */
@@ -210,6 +212,28 @@ const intactCells = computed(() => {
   return s
 })
 
+/**
+ * 「当前生效格」的通行性 / 消耗（跨表决策 29：通行性属于「这一格现在能不能走」）：
+ * 有 `INTACT` / `DESTROYED` 覆盖就用落位物化格的值，否则用地图底色格。
+ * `REMOVED` 不算覆盖——它已让位，露出的就是地图底色（只在开关打开时画虚线轮廓）。
+ * 后建的落位覆盖先建的，与绘制层叠顺序一致。
+ */
+const overlayValues = computed(() => {
+  const m = new Map<string, { passable: number; moveCost: number }>()
+  for (const p of props.placements ?? []) {
+    if (p.status !== 'INTACT' && p.status !== 'DESTROYED') {
+      continue
+    }
+    for (const cell of p.cells ?? []) {
+      m.set(keyOf(cell.rowNo, cell.colNo), {
+        passable: cell.passable ?? DEFAULT_PASSABLE,
+        moveCost: cell.moveCost ?? DEFAULT_MOVE_COST
+      })
+    }
+  }
+  return m
+})
+
 const selectedPlacement = computed(() => {
   const id = selectedId.value
   if (!id) {
@@ -265,10 +289,16 @@ const hoverInfo = computed(() => {
     return null
   }
   const key = keyOf(h.row, h.col)
+  const mapv = valuesAt(h.row, h.col)
+  const cover = overlayValues.value.get(key)
   return {
     row: h.row,
     col: h.col,
-    cur: valuesAt(h.row, h.col),
+    // 通行性 / 消耗显示**生效值**（与画布上画的叉 / 消耗一致）；类型仍按底色格（填充色就是它画的）
+    cur: cover
+      ? { ...mapv, passable: cover.passable, moveCost: cover.moveCost }
+      : mapv,
+    covered: cover !== undefined,
     changed: pendingCells.value.has(key),
     placement: placementCells.value.get(key) ?? null
   }
@@ -681,7 +711,11 @@ function draw(): void {
       const key = keyOf(r, c)
       const cur = pending.get(key) ?? base.get(key)
       const cellType = cur?.cellType ?? DEFAULT_CELL_TYPE
-      const passable = cur?.passable ?? DEFAULT_PASSABLE
+      // 生效值（跨表决策 29）：有「完好 / 已摧毁」覆盖就用落位物化格的通行性 / 消耗，
+      // 否则用地图底色格；已撤下 = 让位，不算覆盖（它只在开关打开时画虚线轮廓）。
+      const cover = overlayValues.value.get(key)
+      const passable = cover ? cover.passable : (cur?.passable ?? DEFAULT_PASSABLE)
+      const moveCost = cover ? cover.moveCost : (cur?.moveCost ?? DEFAULT_MOVE_COST)
       const x = c * size
       const y = r * size
       let color = colorCache.get(cellType)
@@ -698,8 +732,8 @@ function draw(): void {
       if (passable === 0) {
         blocked.push([x, y])
       }
-      if (size >= 20 && cur) {
-        costs.push([x, y, cur.moveCost])
+      if (size >= 20) {
+        costs.push([x, y, moveCost])
       }
       if (diff.has(key)) {
         changed.push([x, y])
@@ -715,22 +749,7 @@ function draw(): void {
     }
   }
 
-  // 2) 不可通行：画叉（斜纹，语义同「不可到达」）
-  if (blocked.length > 0) {
-    const inset = Math.max(1, size * 0.2)
-    ctx.strokeStyle = 'rgba(30,30,30,0.75)'
-    ctx.lineWidth = Math.max(1, Math.round(size / 10))
-    ctx.beginPath()
-    for (const [x, y] of blocked) {
-      ctx.moveTo(x + inset, y + inset)
-      ctx.lineTo(x + size - inset, y + size - inset)
-      ctx.moveTo(x + size - inset, y + inset)
-      ctx.lineTo(x + inset, y + size - inset)
-    }
-    ctx.stroke()
-  }
-
-  // 3) 网格线：cellSize ≥ 8 才有意义
+  // 2) 网格线：cellSize ≥ 8 才有意义
   if (size >= 8) {
     ctx.strokeStyle = 'rgba(0,0,0,0.14)'
     ctx.lineWidth = 1
@@ -748,7 +767,27 @@ function draw(): void {
     ctx.stroke()
   }
 
-  // 4) 单元格内的移动消耗：cellSize ≥ 20 才放得下；画在右下角，别糊住格心
+  // 3) 落位覆盖层
+  drawPlacements(ctx, size)
+
+  // 4) **生效格**的通行性 / 消耗标记必须画在覆盖层之上：
+  //    已摧毁的 RUINS 是实填，画在它下面的「不可通行叉」会被整片盖掉——用户验收缺陷 B
+  //    （同一片废墟里 passable=0 / 1 看不出区别）。斜纹仍避开格心，不破坏定点取色。
+  if (blocked.length > 0) {
+    const inset = Math.max(1, size * 0.2)
+    ctx.strokeStyle = 'rgba(30,30,30,0.75)'
+    ctx.lineWidth = Math.max(1, Math.round(size / 10))
+    ctx.beginPath()
+    for (const [x, y] of blocked) {
+      ctx.moveTo(x + inset, y + inset)
+      ctx.lineTo(x + size - inset, y + size - inset)
+      ctx.moveTo(x + size - inset, y + inset)
+      ctx.lineTo(x + inset, y + size - inset)
+    }
+    ctx.stroke()
+  }
+
+  // 5) 单元格内的移动消耗：cellSize ≥ 20 才放得下；画在右下角，别糊住格心
   if (size >= 20 && costs.length > 0) {
     ctx.fillStyle = 'rgba(0,0,0,0.62)'
     ctx.font = `${Math.max(9, Math.min(12, Math.round(size / 2.4)))}px sans-serif`
@@ -758,9 +797,6 @@ function draw(): void {
       ctx.fillText(String(cost), x + size - 2, y + size - 1)
     }
   }
-
-  // 5) 落位覆盖层
-  drawPlacements(ctx, size)
 
   // 6) 待保存改动：红框（与「已保存」一眼区分）
   if (changed.length > 0) {
@@ -1105,6 +1141,7 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
           </div>
           <div class="line">
             通行：{{ hoverInfo.cur.passable === 1 ? '可通行' : '不可通行' }} · 消耗：{{ hoverInfo.cur.moveCost }}
+            <span v-if="hoverInfo.covered" class="mono">（通行/消耗取落位覆盖的生效值）</span>
           </div>
           <div v-if="hoverInfo.cur.effectDesc" class="line">说明：{{ hoverInfo.cur.effectDesc }}</div>
           <div v-if="hoverInfo.changed" class="line pending">待保存：这一格已改动（还没提交）</div>
