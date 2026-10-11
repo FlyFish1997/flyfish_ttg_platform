@@ -192,9 +192,12 @@ const gridCells = computed<GridCell[]>(() => {
   return out
 })
 
+/** 单格边长（px）：批次 3 用户验收里 26px 偏小、点起来费劲 → 调到 34px（12×12 上限也放得下）。 */
+const CELL_PX = 34
+
 const gridStyle = computed<Record<string, string>>(() => ({
-  gridTemplateColumns: `repeat(${gridCols.value}, 26px)`,
-  gridTemplateRows: `repeat(${gridRows.value}, 26px)`
+  gridTemplateColumns: `repeat(${gridCols.value}, ${CELL_PX}px)`,
+  gridTemplateRows: `repeat(${gridRows.value}, ${CELL_PX}px)`
 }))
 
 const hoveredCell = computed(() => (hovered.value ? (shape.value.get(hovered.value) ?? null) : null))
@@ -456,8 +459,8 @@ onBeforeUnmount(() => {
 }
 .cell {
   position: relative;
-  width: 26px;
-  height: 26px;
+  width: 34px;
+  height: 34px;
   border: 1px dashed var(--el-border-color);
   background: var(--el-bg-color);
   box-sizing: border-box;
@@ -484,7 +487,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: 15px;
   line-height: 1;
   color: #f59e0b;
   text-shadow: 0 0 2px rgba(0, 0, 0, 0.6);

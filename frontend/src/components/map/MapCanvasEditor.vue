@@ -52,8 +52,18 @@ const PENDING_COLOR = '#e11d48'
 /** 选区/预览用的界面色（不是枚举色，属于界面 chrome）。 */
 const HOVER_COLOR = 'rgba(64,158,255,0.95)'
 const SELECT_COLOR = '#7c3aed'
-/** canvas 后备存储的像素上限：200×200 拉到 32px 时也不能把显存/内存打爆。 */
+/** canvas 后备存储的像素上限：大图 + 大格子时也不能把显存/内存打爆。 */
 const MAX_BACKING_PIXELS = 40_000_000
+
+// ---- 格子大小（批次 3 用户验收：原来的 12px 默认 / 32px 上限在大屏上太小，没法点）----
+
+/** 滑杆范围：下限 4，**上限 32 → 128**。 */
+const CELL_MIN = 4
+const CELL_MAX = 128
+/** 自动适配的下限：再小就点不准；200×200 的图此时是「整图 1600px」那个量级。 */
+const AUTO_MIN = 8
+/** 浏览器 canvas 单边 CSS 尺寸的安全上限（自动值再夹一道，避免撑爆画布）。 */
+const CANVAS_MAX_CSS = 8192
 
 const props = withDefaults(
   defineProps<{
@@ -79,7 +89,12 @@ const emit = defineEmits<{
 
 // ---------- 状态 ----------
 
+/** 首帧占位值：挂载后立刻按容器宽度自动适配（见 `applyAutoCellSize`）。 */
 const cellSize = ref(12)
+/** 自动适配模式：默认开；用户一动滑杆就转手动，之后不再被自动值覆盖（「适配宽度」恢复）。 */
+const autoFit = ref(true)
+/** 自动适配被上下限夹过 / 被画布上限限制时的说明文案。 */
+const autoFitNote = ref('')
 const tool = ref<Tool>('brush')
 const brush = reactive({
   cellType: DEFAULT_CELL_TYPE,
@@ -120,6 +135,117 @@ const hasCells = computed(() => (props.cells ?? []).length > 0)
 const cellTypeItems = computed(() => dict.items('MAP_CELL_TYPE'))
 const ruinLabel = computed(() => dict.label('MAP_CELL_TYPE', 'RUINS'))
 const ruinColor = computed(() => dict.color('MAP_CELL_TYPE', 'RUINS') ?? FALLBACK_COLOR)
+
+// ---------- 格子大小：默认「自动适配容器宽度」 ----------
+
+/**
+ * 画布安全上限换算成「每格最多多少 px」：单边 CSS 尺寸不超 {@link CANVAS_MAX_CSS}。
+ * 200×200 时是 40px/格 —— 滑杆上限与自动适配都要服从它，否则画布会被撑到浏览器上限外。
+ */
+const canvasCellCap = computed(() => {
+  const c = cols.value
+  const r = rows.value
+  if (c <= 0 || r <= 0) {
+    return CELL_MAX
+  }
+  const byCol = Math.floor(CANVAS_MAX_CSS / c)
+  const byRow = Math.floor(CANVAS_MAX_CSS / r)
+  return Math.max(CELL_MIN, Math.min(byCol, byRow))
+})
+
+/** 滑杆上限：`CELL_MAX` 再受画布上限约束（动态 max，用户手动也撑不爆画布）。 */
+const sliderMax = computed(() => Math.max(CELL_MIN, Math.min(CELL_MAX, canvasCellCap.value)))
+
+/** 被画布上限限制时的说明（一直显示，免得让人以为滑杆坏了）。 */
+const sizeNote = computed(() => {
+  if (autoFitNote.value) {
+    return autoFitNote.value
+  }
+  if (canvasCellCap.value < CELL_MAX) {
+    return `已按画布上限限制：${cols.value}×${rows.value} 时每格最多 ${canvasCellCap.value}px（画布单边 ≤ ${CANVAS_MAX_CSS}px）`
+  }
+  return ''
+})
+
+/** 碰到 128 滑杆上限时的中性说明（正常现象，不是警告）。 */
+const sizeInfo = computed(() =>
+  !sizeNote.value && cellSize.value >= CELL_MAX ? `已是最大格 ${CELL_MAX}px（容器更宽也不会再放大）` : ''
+)
+
+/** 自动值 = clamp(floor(可用宽度 / 列数), 8, 128)，再夹画布上限；只有「被画布上限压住」才给提示。 */
+function computeAutoCellSize(available: number): { value: number; note: string } {
+  const colCount = cols.value
+  const rowCount = rows.value
+  if (colCount <= 0 || rowCount <= 0) {
+    return { value: AUTO_MIN, note: '' }
+  }
+  const raw = Math.floor(available / colCount)
+  const cap = canvasCellCap.value
+  const upper = Math.min(CELL_MAX, cap)
+  if (raw < AUTO_MIN) {
+    return {
+      value: AUTO_MIN,
+      note: `已按最小格 ${AUTO_MIN}px 显示：${colCount} 列按容器宽度算每格只有 ${raw}px，再小就点不准了`
+    }
+  }
+  if (raw > upper) {
+    return {
+      value: upper,
+      note:
+        cap < CELL_MAX
+          ? `已按画布上限限制为 ${upper}px/格：${colCount}×${rowCount} 时画布单边最多 ${CANVAS_MAX_CSS}px`
+          : ''
+    }
+  }
+  return { value: raw, note: '' }
+}
+
+/** 按当前容器宽度自动适配一次（手动模式下不做任何事——用户的选择优先）。 */
+function applyAutoCellSize(): void {
+  if (!autoFit.value) {
+    return
+  }
+  const vp = viewportRef.value
+  if (!vp) {
+    return
+  }
+  const available = vp.clientWidth
+  if (available <= 0 || cols.value <= 0) {
+    return
+  }
+  const next = computeAutoCellSize(available)
+  autoFitNote.value = next.note
+  if (cellSize.value !== next.value) {
+    cellSize.value = next.value
+  }
+}
+
+/** 用户动过滑杆 → 手动模式（自动适配不再覆盖）。 */
+function onCellSizeChange(): void {
+  autoFit.value = false
+  autoFitNote.value = ''
+}
+
+/** 「适配宽度」按钮：回到自动模式并立刻按容器宽度算一次。 */
+function resetAutoFit(): void {
+  autoFit.value = true
+  applyAutoCellSize()
+  scheduleDraw()
+}
+
+/** 尺寸变化时也要守住画布上限（手动模式下同样夹一次，避免越界把画布撑爆）。 */
+function clampCellSizeToLimits(): void {
+  const max = sliderMax.value
+  if (cellSize.value > max) {
+    cellSize.value = max
+    if (!autoFitNote.value) {
+      autoFitNote.value = `已按画布上限限制为 ${max}px/格（画布单边 ≤ ${CANVAS_MAX_CSS}px）`
+    }
+  }
+  if (cellSize.value < CELL_MIN) {
+    cellSize.value = CELL_MIN
+  }
+}
 
 function keyOf(rowNo: number, colNo: number): string {
   return `${rowNo}:${colNo}`
@@ -978,7 +1104,11 @@ function observeViewport(el: HTMLDivElement | null): void {
   if (!el || ro || typeof ResizeObserver === 'undefined') {
     return
   }
-  ro = new ResizeObserver(() => scheduleDraw())
+  ro = new ResizeObserver(() => {
+    // 容器尺寸变了：自动模式下重算格子大小，然后重绘
+    applyAutoCellSize()
+    scheduleDraw()
+  })
   ro.observe(el)
 }
 
@@ -987,6 +1117,13 @@ watch(pendingCells, (next) => {
 })
 
 watch(hasGrid, () => scheduleDraw())
+
+// 地图尺寸变化：先守住画布上限，再（自动模式下）重新适配宽度
+watch([rows, cols], () => {
+  clampCellSizeToLimits()
+  applyAutoCellSize()
+  scheduleDraw()
+})
 
 watch(
   () => props.cells,
@@ -1021,6 +1158,8 @@ watch(
   viewportRef,
   (el) => {
     observeViewport(el)
+    // 视口是量「可用宽度」的唯一依据：拿到它就立刻自动适配一次
+    applyAutoCellSize()
     scheduleDraw()
   },
   { flush: 'post' }
@@ -1030,6 +1169,8 @@ onMounted(() => {
   void dict.load()
   window.addEventListener('mouseup', onWindowMouseUp)
   observeViewport(viewportRef.value)
+  // 首帧就用自动适配的值画（否则会先闪一下 12px 的占位值）
+  applyAutoCellSize()
   scheduleDraw()
 })
 
@@ -1089,9 +1230,21 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
       <span class="spacer" />
       <span class="size-box">
         <el-text size="small" type="info">格子大小</el-text>
-        <el-slider v-model="cellSize" :min="4" :max="32" :step="1" class="slider" />
+        <el-slider
+          v-model="cellSize"
+          :min="CELL_MIN"
+          :max="sliderMax"
+          :step="1"
+          class="slider"
+          @input="onCellSizeChange"
+          @change="onCellSizeChange"
+        />
         <el-text size="small" class="mono">{{ cellSize }}px</el-text>
+        <el-button size="small" :type="autoFit ? 'primary' : 'default'" @click="resetAutoFit">适配宽度</el-button>
+        <el-text v-if="!autoFit" size="small" type="info">（手动）</el-text>
       </span>
+      <el-text v-if="sizeNote" size="small" type="warning" class="size-note">{{ sizeNote }}</el-text>
+      <el-text v-else-if="sizeInfo" size="small" type="info" class="size-note">{{ sizeInfo }}</el-text>
     </div>
 
     <div class="legend">
@@ -1214,8 +1367,13 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
   align-items: center;
   gap: 8px;
 }
+/* 说明占满一整行（.toolbar 是 flex-wrap），别把工具行挤变形 */
+.size-note {
+  flex-basis: 100%;
+}
 .slider {
-  width: 140px;
+  /* 12 个数量级的步进（4~128）要拖得准，给宽一点 */
+  width: 180px;
 }
 .legend {
   display: flex;
