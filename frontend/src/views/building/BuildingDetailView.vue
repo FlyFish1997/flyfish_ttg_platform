@@ -6,7 +6,8 @@ import { buildingApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
-import type { BuildingDetailView, BuildingShareView } from '../../api/types'
+import BuildingShapeEditor from '../../components/building/BuildingShapeEditor.vue'
+import type { BuildingDetailView, BuildingShareView, CellSpec } from '../../api/types'
 
 /**
  * 建筑详情（契约 §7）：形状**只读** + 改名/说明/可摧毁 + 启停 + 转让 + 授权某店家复制。
@@ -61,8 +62,22 @@ const shapeSummary = computed(() => {
       entrances += 1
     }
   }
-  return `包围盒 ${maxRow + 1} × ${maxCol + 1} · 格子 ${list.length} 个 · 出入口 ${entrances} 个`
+  // 措辞刻意与只读网格里的「格子 N 个 / 出入口 N 个」区分开，避免同一页出现两段一模一样的文案
+  return `包围盒 ${maxRow + 1} × ${maxCol + 1}；形状 ${list.length} 格；入口 ${entrances} 处`
 })
+
+/** 只读网格编辑器要的形状（CellSpec[]，与 BuildingCellView 同形；网格只读不改数据）。 */
+const shapeSpecs = computed<CellSpec[]>(() =>
+  cells.value.map((c) => ({
+    rowNo: c.rowNo,
+    colNo: c.colNo,
+    cellType: c.cellType,
+    passable: c.passable,
+    moveCost: c.moveCost,
+    effectDesc: c.effectDesc,
+    isEntrance: c.isEntrance
+  }))
+)
 
 async function load(): Promise<void> {
   loading.value = true
@@ -339,7 +354,16 @@ onMounted(load)
         title="形状不可改：改形状会让已经物化过的落位与模板不一致，而「不一致怎么办」没有口径。要新形状就新建一个建筑。"
       />
 
-      <el-table :data="cells" border>
+      <el-text size="small" type="info" class="hint">
+        只读网格：颜色取字典 MAP_CELL_TYPE（colorValue），<b>▲ = 出入口</b>；悬停任一格看坐标与属性。
+      </el-text>
+
+      <BuildingShapeEditor :model-value="shapeSpecs" readonly />
+
+      <el-collapse class="detail-collapse">
+        <el-collapse-item name="cells">
+          <template #title>坐标明细（表格）</template>
+          <el-table :data="cells" border>
         <el-table-column prop="rowNo" label="行" width="70" />
         <el-table-column prop="colNo" label="列" width="70" />
         <el-table-column label="格子类型" width="140">
@@ -375,7 +399,9 @@ onMounted(load)
         <template #empty>
           <el-empty description="这个建筑没有形状格子（创建时就该有，且至少一个出入口）" />
         </template>
-      </el-table>
+          </el-table>
+        </el-collapse-item>
+      </el-collapse>
     </el-card>
 
     <el-card v-if="detail && isOwner">
@@ -433,6 +459,14 @@ onMounted(load)
 }
 .alert {
   margin-bottom: 12px;
+}
+.hint {
+  display: block;
+  margin-bottom: 10px;
+}
+.detail-collapse {
+  margin-top: 12px;
+  border-top: none;
 }
 .meta {
   margin-bottom: 16px;

@@ -1,0 +1,1279 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { dict } from '../../stores/dict'
+import type { CellUpsert, MapBuildingDetailView, MapCellView } from '../../api/types'
+
+/**
+ * 图形化地图格子编辑器（批次 3，**canvas 渲染**）。
+ *
+ * 为什么必须是 canvas：地图上限 200×200 = 40000 格，一DOM节点一格会直接卡死。
+ * 但 canvas 有三层尺寸，必须一起算对，否则会「看得见但点不准」：
+ * - **CSS 尺寸** = `colCount*cellSize × rowCount*cellSize`（滚动容器 `overflow:auto` 承载大图）；
+ * - **内部像素尺寸（attr）** = CSS × `devicePixelRatio`（Retina 不处理就发虚）；
+ * - 鼠标坐标一律用 `getBoundingClientRect()` 反算，**滚动偏移天然包含在 rect 里**。
+ *
+ * 重绘只走 `requestAnimationFrame`（`scheduleDraw`），mousemove / scroll 不触发重排；
+ * 且每帧只画**可视窗口**（外扩一屏），所以 4 万格的大图也只在可见范围内循环。
+ *
+ * 口径（都不在这里改契约）：
+ * - 颜色/文案全部走 `dict.color` / `dict.label`（`MAP_CELL_TYPE`），组件里不写死枚举色；
+ * - `update:pending` 只发**与原始值不同**的格子（null/不传 = 这一项不改，所以字段级 diff）；
+ * - 擦除 = 恢复默认格（FLOOR / 可通行 / 消耗 1），口径同后端 `MapDefaults`；
+ * - 落位覆盖层：`INTACT` 半透明底 + 描边 + 出入口 ▲；`DESTROYED` 用 RUINS 字典色 + 深色斜纹；
+ *   `REMOVED` 只画虚线轮廓（不填充 = 让位给地图底色）。
+ */
+
+/** 父层传进来的「待摆放建筑」：只需要建筑 ID、显示名与**局部坐标**集合。 */
+interface PlaceShape {
+  buildingId: string
+  label: string
+  cells: Array<{ rowNo: number; colNo: number }>
+}
+
+type Tool = 'brush' | 'erase' | 'rect' | 'place' | 'select'
+
+interface CellValues {
+  cellType: string
+  passable: number
+  moveCost: number
+  effectDesc: string
+}
+
+/** 与后端 `MapDefaults` 同口径：擦除就是恢复这三项。 */
+const DEFAULT_CELL_TYPE = 'FLOOR'
+const DEFAULT_PASSABLE = 1
+const DEFAULT_MOVE_COST = 1
+/** 字典没给 colorValue 时的兜底（刻意不用任何字典色值，避免和枚举色混淆）。 */
+const FALLBACK_COLOR = '#e8eaed'
+/** 「待保存」标记色：与已保存的格子一眼区分开。 */
+const PENDING_COLOR = '#e11d48'
+/** 选区/预览用的界面色（不是枚举色，属于界面 chrome）。 */
+const HOVER_COLOR = 'rgba(64,158,255,0.95)'
+const SELECT_COLOR = '#7c3aed'
+/** canvas 后备存储的像素上限：200×200 拉到 32px 时也不能把显存/内存打爆。 */
+const MAX_BACKING_PIXELS = 40_000_000
+
+const props = withDefaults(
+  defineProps<{
+    cells: MapCellView[]
+    placements: MapBuildingDetailView[]
+    rowCount: number
+    colCount: number
+    /** 可选：当前要摆放的建筑模板（父层用 buildingApi.get 取到它的局部坐标格子）。 */
+    placeShape?: PlaceShape | null
+    /** 可选：选中落位的操作禁用原因（父层按建筑 destructible / 状态算出来）。空串 = 可用。 */
+    selectionBlocked?: { destroy: string; remove: string } | null
+  }>(),
+  { placeShape: null, selectionBlocked: null }
+)
+
+const emit = defineEmits<{
+  (e: 'update:pending', pending: Map<string, CellUpsert>): void
+  (e: 'place', payload: { buildingId: string; originRow: number; originCol: number }): void
+  (e: 'destroy', mapBuildingId: string): void
+  (e: 'remove', mapBuildingId: string): void
+  (e: 'select', mapBuildingId: string | null): void
+}>()
+
+// ---------- 状态 ----------
+
+const cellSize = ref(12)
+const tool = ref<Tool>('brush')
+const brush = reactive({
+  cellType: DEFAULT_CELL_TYPE,
+  passable: DEFAULT_PASSABLE as number,
+  moveCost: DEFAULT_MOVE_COST as number
+})
+const localHint = ref('')
+const hover = ref<{ row: number; col: number } | null>(null)
+const selectedId = ref<string | null>(null)
+const scrollLeft = ref(0)
+const scrollTop = ref(0)
+const viewW = ref(0)
+const viewH = ref(0)
+
+/** 本地编辑（含尚未产生差异的项）；对外只发 diff 后的结果。 */
+const pendingRaw = ref<Map<string, CellValues>>(new Map())
+
+const dragging = ref(false)
+const rectAnchor = ref<{ row: number; col: number } | null>(null)
+const rectEnd = ref<{ row: number; col: number } | null>(null)
+const lastPaint = ref<{ row: number; col: number } | null>(null)
+
+const viewportRef = ref<HTMLDivElement | null>(null)
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+
+const passableOptions = [
+  { label: '可通行', value: 1 },
+  { label: '不可通行', value: 0 }
+]
+
+// ---------- 基础数据 ----------
+
+const rows = computed(() => Math.max(0, Math.floor(props.rowCount ?? 0)))
+const cols = computed(() => Math.max(0, Math.floor(props.colCount ?? 0)))
+const hasGrid = computed(() => rows.value > 0 && cols.value > 0)
+const hasCells = computed(() => (props.cells ?? []).length > 0)
+
+const cellTypeItems = computed(() => dict.items('MAP_CELL_TYPE'))
+const ruinLabel = computed(() => dict.label('MAP_CELL_TYPE', 'RUINS'))
+const ruinColor = computed(() => dict.color('MAP_CELL_TYPE', 'RUINS') ?? FALLBACK_COLOR)
+
+function keyOf(rowNo: number, colNo: number): string {
+  return `${rowNo}:${colNo}`
+}
+
+/** 服务端原值（判定「这一格到底改没改」的基准）。 */
+const baseByKey = computed(() => {
+  const m = new Map<string, CellValues>()
+  for (const c of props.cells ?? []) {
+    m.set(keyOf(c.rowNo, c.colNo), {
+      cellType: c.cellType ?? DEFAULT_CELL_TYPE,
+      passable: c.passable ?? DEFAULT_PASSABLE,
+      moveCost: c.moveCost ?? DEFAULT_MOVE_COST,
+      effectDesc: c.effectDesc ?? ''
+    })
+  }
+  return m
+})
+
+function defaultValues(): CellValues {
+  return {
+    cellType: DEFAULT_CELL_TYPE,
+    passable: DEFAULT_PASSABLE,
+    moveCost: DEFAULT_MOVE_COST,
+    effectDesc: ''
+  }
+}
+
+/** 当前该显示的值：本地编辑优先，其次服务端原值，都没有就按默认格。 */
+function valuesAt(rowNo: number, colNo: number): CellValues {
+  const key = keyOf(rowNo, colNo)
+  return pendingRaw.value.get(key) ?? baseByKey.value.get(key) ?? defaultValues()
+}
+
+/** 对外提交用的集合：**逐字段 diff**，与原始值相同的格子不进集合。 */
+const pendingCells = computed<Map<string, CellUpsert>>(() => {
+  const out = new Map<string, CellUpsert>()
+  for (const [key, cur] of pendingRaw.value) {
+    const parts = key.split(':')
+    const rowNo = Number(parts[0])
+    const colNo = Number(parts[1])
+    const base = baseByKey.value.get(key) ?? defaultValues()
+    const patch: CellUpsert = { rowNo, colNo }
+    let dirty = false
+    if (cur.cellType !== base.cellType) {
+      patch.cellType = cur.cellType
+      dirty = true
+    }
+    if (cur.passable !== base.passable) {
+      patch.passable = cur.passable
+      dirty = true
+    }
+    if (cur.moveCost !== base.moveCost) {
+      patch.moveCost = cur.moveCost
+      dirty = true
+    }
+    if (cur.effectDesc !== base.effectDesc) {
+      patch.effectDesc = cur.effectDesc
+      dirty = true
+    }
+    if (dirty) {
+      out.set(key, patch)
+    }
+  }
+  return out
+})
+
+/** 落位覆盖：格子 → 落位（用于命中测试与悬停说明；后建的落位在上层）。 */
+const placementCells = computed(() => {
+  const m = new Map<string, MapBuildingDetailView>()
+  for (const p of props.placements ?? []) {
+    for (const cell of p.cells ?? []) {
+      m.set(keyOf(cell.rowNo, cell.colNo), p)
+    }
+  }
+  return m
+})
+
+/** 完好落位占用的格子（后端重叠判定 40905 只看 INTACT；撤下 / 摧毁让位）。 */
+const intactCells = computed(() => {
+  const s = new Set<string>()
+  for (const p of props.placements ?? []) {
+    if (p.status !== 'INTACT') {
+      continue
+    }
+    for (const cell of p.cells ?? []) {
+      s.add(keyOf(cell.rowNo, cell.colNo))
+    }
+  }
+  return s
+})
+
+const selectedPlacement = computed(() => {
+  const id = selectedId.value
+  if (!id) {
+    return null
+  }
+  return (props.placements ?? []).find((p) => p.mapBuildingId === id) ?? null
+})
+
+const blockedDestroyReason = computed(() => props.selectionBlocked?.destroy ?? '')
+const blockedRemoveReason = computed(() => props.selectionBlocked?.remove ?? '')
+
+function statusStyle(status: string): Record<string, string> {
+  const color = dict.color('MAP_BUILDING_STATUS', status)
+  return color ? { backgroundColor: color, borderColor: color, color: '#fff' } : {}
+}
+
+function entranceCountOf(p: MapBuildingDetailView): number {
+  return (p.cells ?? []).filter((c) => c.isEntrance === 1).length
+}
+
+/** 摆放预览：包围盒越界（40004）或压到完好落位（40905）都要能看出来。 */
+const placePreview = computed(() => {
+  const shape = props.placeShape
+  const h = hover.value
+  if (!shape || !h || (shape.cells ?? []).length === 0) {
+    return null
+  }
+  let boxRows = 0
+  let boxCols = 0
+  const abs: string[] = []
+  for (const cell of shape.cells) {
+    boxRows = Math.max(boxRows, cell.rowNo + 1)
+    boxCols = Math.max(boxCols, cell.colNo + 1)
+    abs.push(keyOf(h.row + cell.rowNo, h.col + cell.colNo))
+  }
+  const outOfBounds = h.row + boxRows > rows.value || h.col + boxCols > cols.value
+  const overlap = abs.some((k) => intactCells.value.has(k))
+  return {
+    originRow: h.row,
+    originCol: h.col,
+    boxRows,
+    boxCols,
+    abs,
+    outOfBounds,
+    overlap,
+    ok: !outOfBounds && !overlap
+  }
+})
+
+const hoverInfo = computed(() => {
+  const h = hover.value
+  if (!h) {
+    return null
+  }
+  const key = keyOf(h.row, h.col)
+  return {
+    row: h.row,
+    col: h.col,
+    cur: valuesAt(h.row, h.col),
+    changed: pendingCells.value.has(key),
+    placement: placementCells.value.get(key) ?? null
+  }
+})
+
+const hoverInfoStyle = computed<Record<string, string>>(() => {
+  const h = hover.value
+  if (!h) {
+    // 必须显式断言：直接写 `return {}` 时 TS 会把它推成 `{ left?: undefined; top?: undefined }`，
+    // 联合上另一支后不满足 `Record<string, string>`（vue-tsc 实测报 TS2769）。
+    return {} as Record<string, string>
+  }
+  const size = cellSize.value
+  const left = Math.min((h.col + 1) * size - scrollLeft.value + 8, Math.max(4, viewW.value - 270))
+  const top = Math.min((h.row + 1) * size - scrollTop.value + 8, Math.max(4, viewH.value - 170))
+  return { left: `${Math.max(4, left)}px`, top: `${Math.max(4, top)}px` }
+})
+
+const canvasCursor = computed(() => (tool.value === 'select' ? 'pointer' : 'crosshair'))
+
+// ---------- 编辑 ----------
+
+function paintMany(list: Array<{ row: number; col: number }>, mode: 'brush' | 'erase'): void {
+  if (list.length === 0) {
+    return
+  }
+  const next = new Map(pendingRaw.value)
+  for (const pos of list) {
+    if (pos.row < 0 || pos.col < 0 || pos.row >= rows.value || pos.col >= cols.value) {
+      continue
+    }
+    const key = keyOf(pos.row, pos.col)
+    const cur = valuesAt(pos.row, pos.col)
+    if (mode === 'erase') {
+      // 口径：擦除只恢复默认的「类型 / 通行 / 消耗」，说明列不动（不丢已有文本）
+      next.set(key, { ...cur, cellType: DEFAULT_CELL_TYPE, passable: DEFAULT_PASSABLE, moveCost: DEFAULT_MOVE_COST })
+    } else {
+      next.set(key, { ...cur, cellType: brush.cellType, passable: brush.passable, moveCost: brush.moveCost })
+    }
+  }
+  pendingRaw.value = next
+}
+
+/** 拖动时补齐两点之间的格子（否则鼠标跳格会画成虚线）。 */
+function lineCells(a: { row: number; col: number }, b: { row: number; col: number }): Array<{ row: number; col: number }> {
+  const steps = Math.max(Math.abs(b.row - a.row), Math.abs(b.col - a.col))
+  const out: Array<{ row: number; col: number }> = []
+  for (let i = 0; i <= steps; i++) {
+    const t = steps === 0 ? 0 : i / steps
+    out.push({ row: Math.round(a.row + (b.row - a.row) * t), col: Math.round(a.col + (b.col - a.col) * t) })
+  }
+  return out
+}
+
+function rectCells(a: { row: number; col: number }, b: { row: number; col: number }): Array<{ row: number; col: number }> {
+  const out: Array<{ row: number; col: number }> = []
+  const r0 = Math.min(a.row, b.row)
+  const r1 = Math.max(a.row, b.row)
+  const c0 = Math.min(a.col, b.col)
+  const c1 = Math.max(a.col, b.col)
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      out.push({ row: r, col: c })
+    }
+  }
+  return out
+}
+
+function clearPending(): void {
+  pendingRaw.value = new Map()
+}
+
+/**
+ * 给父层「表格视图」用的按字段微调入口：**同一个待保存集合**，所以 diff / 保存口径完全一致
+ * （包括格子说明 effectDesc —— 画布的笔刷不画说明，但表格能填）。
+ */
+function paintCell(
+  rowNo: number,
+  colNo: number,
+  patch: { cellType?: string; passable?: number; moveCost?: number; effectDesc?: string }
+): void {
+  if (rowNo < 0 || colNo < 0 || rowNo >= rows.value || colNo >= cols.value) {
+    return
+  }
+  const key = keyOf(rowNo, colNo)
+  const cur = valuesAt(rowNo, colNo)
+  const next = new Map(pendingRaw.value)
+  next.set(key, {
+    cellType: patch.cellType ?? cur.cellType,
+    passable: patch.passable ?? cur.passable,
+    moveCost: patch.moveCost ?? cur.moveCost,
+    effectDesc: patch.effectDesc ?? cur.effectDesc
+  })
+  pendingRaw.value = next
+}
+
+function setTool(next: Tool): void {
+  tool.value = next
+}
+
+function selectPlacement(id: string | null): void {
+  selectedId.value = id
+  emit('select', id)
+  scheduleDraw()
+}
+
+function selectAt(rowNo: number, colNo: number): void {
+  const owner = placementCells.value.get(keyOf(rowNo, colNo))
+  selectPlacement(owner ? owner.mapBuildingId : null)
+}
+
+/** 选中落位的操作：写成函数而不是模板内联，避免在事件回调里对可空值做窄化。 */
+function destroySelected(): void {
+  const id = selectedId.value
+  if (id) {
+    emit('destroy', id)
+  }
+}
+
+function removeSelected(): void {
+  const id = selectedId.value
+  if (id) {
+    emit('remove', id)
+  }
+}
+
+/** 摆放前的前端预校验：越界 / 重叠都不发请求，直接给可读提示（后端还会 40004 / 40905 兜底）。 */
+function placeAt(rowNo: number, colNo: number): void {
+  const shape = props.placeShape
+  if (!shape) {
+    localHint.value = '还没有选择要摆放的建筑：先在上方「选建筑 → 点画布定左上角」下拉里选一栋我名下的建筑。'
+    return
+  }
+  const probe = hoverPreviewAt(rowNo, colNo)
+  if (!probe) {
+    localHint.value = '这个建筑没有形状格子，无法落位。'
+    return
+  }
+  if (probe.outOfBounds) {
+    localHint.value =
+      `落位越界：形状 ${probe.boxRows}×${probe.boxCols}，左上角 (${rowNo}, ${colNo}) 放不进 ${rows.value}×${cols.value} 的地图（后端会返回 40004）。`
+    return
+  }
+  if (probe.overlap) {
+    localHint.value = `落位与已有「完好」落位重叠（后端会返回 40905）——撤下或摧毁那栋后才能同位置再摆。`
+    return
+  }
+  localHint.value = ''
+  emit('place', { buildingId: shape.buildingId, originRow: rowNo, originCol: colNo })
+}
+
+function hoverPreviewAt(rowNo: number, colNo: number) {
+  const shape = props.placeShape
+  if (!shape || (shape.cells ?? []).length === 0) {
+    return null
+  }
+  let boxRows = 0
+  let boxCols = 0
+  const abs: string[] = []
+  for (const cell of shape.cells) {
+    boxRows = Math.max(boxRows, cell.rowNo + 1)
+    boxCols = Math.max(boxCols, cell.colNo + 1)
+    abs.push(keyOf(rowNo + cell.rowNo, colNo + cell.colNo))
+  }
+  const outOfBounds = rowNo + boxRows > rows.value || colNo + boxCols > cols.value
+  const overlap = abs.some((k) => intactCells.value.has(k))
+  return { boxRows, boxCols, abs, outOfBounds, overlap }
+}
+
+// ---------- 鼠标 ----------
+
+/** 事件坐标 → 格子。用 rect 反算，所以滚动偏移自动算进去了。 */
+function cellFromEvent(ev: MouseEvent): { row: number; col: number } | null {
+  const canvas = canvasRef.value
+  if (!canvas) {
+    return null
+  }
+  const rect = canvas.getBoundingClientRect()
+  const size = cellSize.value
+  if (size <= 0) {
+    return null
+  }
+  const col = Math.floor((ev.clientX - rect.left) / size)
+  const row = Math.floor((ev.clientY - rect.top) / size)
+  if (row < 0 || col < 0 || row >= rows.value || col >= cols.value) {
+    return null
+  }
+  return { row, col }
+}
+
+function onMouseDown(ev: MouseEvent): void {
+  if (ev.button !== 0) {
+    return
+  }
+  const pos = cellFromEvent(ev)
+  if (!pos) {
+    return
+  }
+  hover.value = pos
+  if (tool.value === 'select') {
+    selectAt(pos.row, pos.col)
+    return
+  }
+  if (tool.value === 'place') {
+    placeAt(pos.row, pos.col)
+    scheduleDraw()
+    return
+  }
+  if (tool.value === 'rect') {
+    dragging.value = true
+    rectAnchor.value = pos
+    rectEnd.value = pos
+    localHint.value = ''
+    scheduleDraw()
+    return
+  }
+  dragging.value = true
+  lastPaint.value = pos
+  paintMany([pos], tool.value === 'erase' ? 'erase' : 'brush')
+  scheduleDraw()
+}
+
+function onMouseMove(ev: MouseEvent): void {
+  const pos = cellFromEvent(ev)
+  if (!pos) {
+    if (hover.value) {
+      hover.value = null
+      scheduleDraw()
+    }
+    return
+  }
+  const moved = !hover.value || hover.value.row !== pos.row || hover.value.col !== pos.col
+  if (moved) {
+    hover.value = pos
+    scheduleDraw()
+  }
+  if (!dragging.value) {
+    return
+  }
+  if (tool.value === 'rect') {
+    if (!rectEnd.value || rectEnd.value.row !== pos.row || rectEnd.value.col !== pos.col) {
+      rectEnd.value = pos
+      scheduleDraw()
+    }
+    return
+  }
+  if (tool.value === 'brush' || tool.value === 'erase') {
+    const from = lastPaint.value ?? pos
+    lastPaint.value = pos
+    paintMany(lineCells(from, pos), tool.value === 'erase' ? 'erase' : 'brush')
+    scheduleDraw()
+  }
+}
+
+function onMouseLeave(): void {
+  if (hover.value) {
+    hover.value = null
+    scheduleDraw()
+  }
+}
+
+/** 松开鼠标在 window 上收口：拖到画布外再松手也能正确结束。 */
+function onWindowMouseUp(): void {
+  if (tool.value === 'rect' && dragging.value && rectAnchor.value && rectEnd.value) {
+    paintMany(rectCells(rectAnchor.value, rectEnd.value), 'brush')
+  }
+  dragging.value = false
+  lastPaint.value = null
+  rectAnchor.value = null
+  rectEnd.value = null
+  scheduleDraw()
+}
+
+function onScroll(): void {
+  const vp = viewportRef.value
+  if (!vp) {
+    return
+  }
+  scrollLeft.value = vp.scrollLeft
+  scrollTop.value = vp.scrollTop
+  scheduleDraw()
+}
+
+// ---------- 绘制 ----------
+
+let rafId = 0
+let appliedCssW = -1
+let appliedCssH = -1
+let prevWinX = 0
+let prevWinY = 0
+let prevWinR = 0
+let prevWinB = 0
+let hasPrevWin = false
+
+function scheduleDraw(): void {
+  if (rafId !== 0) {
+    return
+  }
+  rafId = requestAnimationFrame(() => {
+    rafId = 0
+    draw()
+  })
+}
+
+/** 后备存储倍率：默认跟 dpr，但超大画布按像素预算降倍（不至于把内存打爆）。 */
+function backingScale(cssW: number, cssH: number): number {
+  const dpr = window.devicePixelRatio || 1
+  const area = cssW * cssH
+  if (area <= 0) {
+    return dpr
+  }
+  const cap = Math.sqrt(MAX_BACKING_PIXELS / area)
+  return Math.max(1, Math.min(dpr, cap))
+}
+
+function draw(): void {
+  const canvas = canvasRef.value
+  const vp = viewportRef.value
+  if (!canvas || !vp) {
+    return
+  }
+  const rowCount = rows.value
+  const colCount = cols.value
+  if (rowCount <= 0 || colCount <= 0) {
+    return
+  }
+  const size = cellSize.value
+  const cssW = colCount * size
+  const cssH = rowCount * size
+  const clientW = vp.clientWidth
+  const clientH = vp.clientHeight
+  viewW.value = clientW
+  viewH.value = clientH
+  if (clientW <= 0 || clientH <= 0) {
+    // 视图被 v-show 隐藏时不画（clientWidth 为 0），切回来由 ResizeObserver 触发重绘
+    return
+  }
+
+  const scale = backingScale(cssW, cssH)
+  const attrW = Math.round(cssW * scale)
+  const attrH = Math.round(cssH * scale)
+  const resized = canvas.width !== attrW || canvas.height !== attrH
+  if (resized) {
+    canvas.width = attrW
+    canvas.height = attrH
+  }
+  if (appliedCssW !== cssW) {
+    canvas.style.width = `${cssW}px`
+    appliedCssW = cssW
+  }
+  if (appliedCssH !== cssH) {
+    canvas.style.height = `${cssH}px`
+    appliedCssH = cssH
+  }
+
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    return
+  }
+  // 内部像素 = CSS × scale：画的时候仍按 CSS 像素写坐标
+  ctx.setTransform(scale, 0, 0, scale, 0, 0)
+
+  const sl = vp.scrollLeft
+  const st = vp.scrollTop
+  scrollLeft.value = sl
+  scrollTop.value = st
+
+  // 只画可视窗口，外扩半屏（滚动时不至于先露白，又不至于在 4 万格图上做无用功）
+  const marginX = clientW * 0.5
+  const marginY = clientH * 0.5
+  const winX = Math.max(0, sl - marginX)
+  const winY = Math.max(0, st - marginY)
+  const winR = Math.min(cssW, sl + clientW + marginX)
+  const winB = Math.min(cssH, st + clientH + marginY)
+  const winW = Math.max(0, winR - winX)
+  const winH = Math.max(0, winB - winY)
+  if (winW <= 0 || winH <= 0) {
+    return
+  }
+  if (resized || !hasPrevWin) {
+    ctx.clearRect(winX, winY, winW, winH)
+  } else {
+    const cx = Math.min(prevWinX, winX)
+    const cy = Math.min(prevWinY, winY)
+    ctx.clearRect(cx, cy, Math.max(prevWinR, winR) - cx, Math.max(prevWinB, winB) - cy)
+  }
+  prevWinX = winX
+  prevWinY = winY
+  prevWinR = winR
+  prevWinB = winB
+  hasPrevWin = true
+
+  const c0 = Math.max(0, Math.floor(winX / size))
+  const c1 = Math.min(colCount, Math.ceil((winX + winW) / size))
+  const r0 = Math.max(0, Math.floor(winY / size))
+  const r1 = Math.min(rowCount, Math.ceil((winY + winH) / size))
+
+  const buckets = new Map<string, Array<[number, number]>>()
+  const blocked: Array<[number, number]> = []
+  const costs: Array<[number, number, number]> = []
+  const changed: Array<[number, number]> = []
+  const pending = pendingRaw.value
+  const base = baseByKey.value
+  const diff = pendingCells.value
+  // 每帧的颜色缓存：4 万格时 dict.color 的线性查找不该按格重复做
+  const colorCache = new Map<string, string>()
+
+  for (let r = r0; r < r1; r++) {
+    for (let c = c0; c < c1; c++) {
+      const key = keyOf(r, c)
+      const cur = pending.get(key) ?? base.get(key)
+      const cellType = cur?.cellType ?? DEFAULT_CELL_TYPE
+      const passable = cur?.passable ?? DEFAULT_PASSABLE
+      const x = c * size
+      const y = r * size
+      let color = colorCache.get(cellType)
+      if (color === undefined) {
+        color = dict.color('MAP_CELL_TYPE', cellType) ?? FALLBACK_COLOR
+        colorCache.set(cellType, color)
+      }
+      let list = buckets.get(color)
+      if (!list) {
+        list = []
+        buckets.set(color, list)
+      }
+      list.push([x, y])
+      if (passable === 0) {
+        blocked.push([x, y])
+      }
+      if (size >= 20 && cur) {
+        costs.push([x, y, cur.moveCost])
+      }
+      if (diff.has(key)) {
+        changed.push([x, y])
+      }
+    }
+  }
+
+  // 1) 底色（按颜色分组批填充，减少 fillStyle 切换）
+  for (const [color, list] of buckets) {
+    ctx.fillStyle = color
+    for (const [x, y] of list) {
+      ctx.fillRect(x, y, size, size)
+    }
+  }
+
+  // 2) 不可通行：画叉（斜纹，语义同「不可到达」）
+  if (blocked.length > 0) {
+    const inset = Math.max(1, size * 0.2)
+    ctx.strokeStyle = 'rgba(30,30,30,0.75)'
+    ctx.lineWidth = Math.max(1, Math.round(size / 10))
+    ctx.beginPath()
+    for (const [x, y] of blocked) {
+      ctx.moveTo(x + inset, y + inset)
+      ctx.lineTo(x + size - inset, y + size - inset)
+      ctx.moveTo(x + size - inset, y + inset)
+      ctx.lineTo(x + inset, y + size - inset)
+    }
+    ctx.stroke()
+  }
+
+  // 3) 网格线：cellSize ≥ 8 才有意义
+  if (size >= 8) {
+    ctx.strokeStyle = 'rgba(0,0,0,0.14)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    for (let c = c0; c <= c1; c++) {
+      const x = c * size + 0.5
+      ctx.moveTo(x, winY)
+      ctx.lineTo(x, Math.min(winY + winH, cssH))
+    }
+    for (let r = r0; r <= r1; r++) {
+      const y = r * size + 0.5
+      ctx.moveTo(winX, y)
+      ctx.lineTo(Math.min(winX + winW, cssW), y)
+    }
+    ctx.stroke()
+  }
+
+  // 4) 单元格内的移动消耗：cellSize ≥ 20 才放得下；画在右下角，别糊住格心
+  if (size >= 20 && costs.length > 0) {
+    ctx.fillStyle = 'rgba(0,0,0,0.62)'
+    ctx.font = `${Math.max(9, Math.min(12, Math.round(size / 2.4)))}px sans-serif`
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'bottom'
+    for (const [x, y, cost] of costs) {
+      ctx.fillText(String(cost), x + size - 2, y + size - 1)
+    }
+  }
+
+  // 5) 落位覆盖层
+  drawPlacements(ctx, size)
+
+  // 6) 待保存改动：红框（与「已保存」一眼区分）
+  if (changed.length > 0) {
+    ctx.strokeStyle = PENDING_COLOR
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    for (const [x, y] of changed) {
+      ctx.rect(x + 1, y + 1, Math.max(1, size - 2), Math.max(1, size - 2))
+    }
+    ctx.stroke()
+  }
+
+  // 7) 选中的落位
+  drawSelection(ctx, size)
+
+  // 8) 矩形填充预览
+  if (tool.value === 'rect' && dragging.value && rectAnchor.value && rectEnd.value) {
+    const a = rectAnchor.value
+    const b = rectEnd.value
+    const x = Math.min(a.col, b.col) * size
+    const y = Math.min(a.row, b.row) * size
+    const w = (Math.abs(a.col - b.col) + 1) * size
+    const h = (Math.abs(a.row - b.row) + 1) * size
+    ctx.fillStyle = 'rgba(64,158,255,0.22)'
+    ctx.fillRect(x, y, w, h)
+    ctx.strokeStyle = HOVER_COLOR
+    ctx.lineWidth = 2
+    ctx.setLineDash([4, 3])
+    ctx.strokeRect(x + 1, y + 1, Math.max(1, w - 2), Math.max(1, h - 2))
+    ctx.setLineDash([])
+  }
+
+  // 9) 摆放建筑预览
+  if (tool.value === 'place' && placePreview.value) {
+    const pv = placePreview.value
+    const okColor = 'rgba(22,163,74,0.30)'
+    const badColor = 'rgba(220,38,38,0.34)'
+    ctx.fillStyle = pv.ok ? okColor : badColor
+    for (const k of pv.abs) {
+      const parts = k.split(':')
+      const r = Number(parts[0])
+      const c = Number(parts[1])
+      ctx.fillRect(c * size, r * size, size, size)
+    }
+    ctx.strokeStyle = pv.ok ? '#16a34a' : '#dc2626'
+    ctx.lineWidth = 2
+    ctx.setLineDash([6, 3])
+    ctx.strokeRect(pv.originCol * size + 1, pv.originRow * size + 1, Math.max(1, pv.boxCols * size - 2), Math.max(1, pv.boxRows * size - 2))
+    ctx.setLineDash([])
+  }
+
+  // 10) 悬停高亮：只描边（不动格心像素）
+  if (hover.value) {
+    ctx.strokeStyle = HOVER_COLOR
+    ctx.lineWidth = 2
+    ctx.strokeRect(hover.value.col * size + 1, hover.value.row * size + 1, Math.max(1, size - 2), Math.max(1, size - 2))
+  }
+}
+
+function drawPlacements(ctx: CanvasRenderingContext2D, size: number): void {
+  for (const p of props.placements ?? []) {
+    const cells = p.cells ?? []
+    if (cells.length === 0) {
+      continue
+    }
+    const own = new Set<string>()
+    for (const cell of cells) {
+      own.add(keyOf(cell.rowNo, cell.colNo))
+    }
+
+    if (p.status === 'DESTROYED') {
+      // 深色斜纹 + RUINS 字典色（字典改色这里跟着变）
+      ctx.fillStyle = dict.color('MAP_CELL_TYPE', 'RUINS') ?? FALLBACK_COLOR
+      for (const cell of cells) {
+        ctx.fillRect(cell.colNo * size, cell.rowNo * size, size, size)
+      }
+      ctx.strokeStyle = 'rgba(0,0,0,0.45)'
+      ctx.lineWidth = Math.max(1, Math.round(size / 12))
+      ctx.beginPath()
+      for (const cell of cells) {
+        const x = cell.colNo * size
+        const y = cell.rowNo * size
+        // 两段 45° 斜纹贴角走，避开格心（定点取色不会被纹理污染）
+        ctx.moveTo(x + 1, y + size * 0.55)
+        ctx.lineTo(x + size * 0.45, y + 1)
+        ctx.moveTo(x + size * 0.55, y + size - 1)
+        ctx.lineTo(x + size - 1, y + size * 0.45)
+      }
+      ctx.stroke()
+    } else if (p.status === 'INTACT') {
+      // 半透明底：让「覆盖层是否存在」在像素上可辨（底色仍透出来）
+      ctx.fillStyle = 'rgba(15,23,42,0.20)'
+      for (const cell of cells) {
+        ctx.fillRect(cell.colNo * size, cell.rowNo * size, size, size)
+      }
+    }
+
+    // 边界描边（只画不与同落位相邻的边）：INTACT 实线、REMOVED 虚线
+    ctx.save()
+    ctx.lineWidth = 2
+    if (p.status === 'REMOVED') {
+      ctx.setLineDash([Math.max(3, size / 3), Math.max(3, size / 4)])
+      ctx.strokeStyle = 'rgba(90,100,115,0.95)'
+    } else if (p.status === 'DESTROYED') {
+      ctx.strokeStyle = 'rgba(60,66,75,0.95)'
+    } else {
+      ctx.strokeStyle = 'rgba(31,45,61,0.95)'
+    }
+    ctx.beginPath()
+    for (const cell of cells) {
+      const x = cell.colNo * size
+      const y = cell.rowNo * size
+      if (!own.has(keyOf(cell.rowNo - 1, cell.colNo))) {
+        ctx.moveTo(x, y + 0.5)
+        ctx.lineTo(x + size, y + 0.5)
+      }
+      if (!own.has(keyOf(cell.rowNo + 1, cell.colNo))) {
+        ctx.moveTo(x, y + size - 0.5)
+        ctx.lineTo(x + size, y + size - 0.5)
+      }
+      if (!own.has(keyOf(cell.rowNo, cell.colNo - 1))) {
+        ctx.moveTo(x + 0.5, y)
+        ctx.lineTo(x + 0.5, y + size)
+      }
+      if (!own.has(keyOf(cell.rowNo, cell.colNo + 1))) {
+        ctx.moveTo(x + size - 0.5, y)
+        ctx.lineTo(x + size - 0.5, y + size)
+      }
+    }
+    ctx.stroke()
+    ctx.restore()
+
+    // 出入口标记：只在完好落位上画 ▲
+    if (p.status === 'INTACT') {
+      for (const cell of cells) {
+        if (cell.isEntrance !== 1) {
+          continue
+        }
+        const cx = cell.colNo * size + size / 2
+        const cy = cell.rowNo * size + size / 2
+        const rr = Math.max(1.5, size * 0.3)
+        ctx.fillStyle = '#f59e0b'
+        ctx.beginPath()
+        ctx.moveTo(cx, cy - rr)
+        ctx.lineTo(cx + rr, cy + rr * 0.85)
+        ctx.lineTo(cx - rr, cy + rr * 0.85)
+        ctx.closePath()
+        ctx.fill()
+      }
+    }
+  }
+}
+
+function drawSelection(ctx: CanvasRenderingContext2D, size: number): void {
+  const p = selectedPlacement.value
+  if (!p) {
+    return
+  }
+  const cells = p.cells ?? []
+  if (cells.length === 0) {
+    return
+  }
+  ctx.save()
+  ctx.strokeStyle = SELECT_COLOR
+  ctx.lineWidth = 3
+  ctx.setLineDash([])
+  for (const cell of cells) {
+    ctx.strokeRect(cell.colNo * size + 1.5, cell.rowNo * size + 1.5, Math.max(1, size - 3), Math.max(1, size - 3))
+  }
+  ctx.restore()
+}
+
+// ---------- 生命周期 ----------
+
+let ro: ResizeObserver | null = null
+
+/** 视口可能是后来才出现的（地图数据到位前整块是 el-empty），所以拿到元素就挂尺寸监听。 */
+function observeViewport(el: HTMLDivElement | null): void {
+  if (!el || ro || typeof ResizeObserver === 'undefined') {
+    return
+  }
+  ro = new ResizeObserver(() => scheduleDraw())
+  ro.observe(el)
+}
+
+watch(pendingCells, (next) => {
+  emit('update:pending', new Map(next))
+})
+
+watch(hasGrid, () => scheduleDraw())
+
+watch(
+  () => props.cells,
+  () => {
+    // 服务端值刷新（保存后重新拉取）＝本地待保存集合清零
+    clearPending()
+    scheduleDraw()
+  }
+)
+
+watch(() => props.placements, () => scheduleDraw(), { deep: true })
+watch(pendingRaw, () => scheduleDraw())
+watch(cellSize, () => scheduleDraw())
+watch(tool, () => {
+  localHint.value = ''
+  scheduleDraw()
+})
+watch(selectedId, () => scheduleDraw())
+watch(
+  () => props.placeShape,
+  () => {
+    localHint.value = ''
+    scheduleDraw()
+  },
+  { deep: true }
+)
+watch(
+  () => dict.state.loaded,
+  () => scheduleDraw()
+)
+watch(
+  viewportRef,
+  (el) => {
+    observeViewport(el)
+    scheduleDraw()
+  },
+  { flush: 'post' }
+)
+
+onMounted(() => {
+  void dict.load()
+  window.addEventListener('mouseup', onWindowMouseUp)
+  observeViewport(viewportRef.value)
+  scheduleDraw()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('mouseup', onWindowMouseUp)
+  if (ro) {
+    ro.disconnect()
+    ro = null
+  }
+  if (rafId !== 0) {
+    cancelAnimationFrame(rafId)
+    rafId = 0
+  }
+})
+
+defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
+</script>
+
+<template>
+  <div class="editor">
+    <div class="toolbar">
+      <el-radio-group v-model="tool" size="small">
+        <el-radio-button value="brush">画笔</el-radio-button>
+        <el-radio-button value="erase">擦除</el-radio-button>
+        <el-radio-button value="rect">矩形填充</el-radio-button>
+        <el-radio-button value="place">摆放建筑</el-radio-button>
+        <el-radio-button value="select">选择</el-radio-button>
+      </el-radio-group>
+
+      <template v-if="tool === 'brush' || tool === 'rect'">
+        <el-select v-model="brush.cellType" size="small" class="w130" placeholder="格子类型">
+          <el-option
+            v-for="item in cellTypeItems"
+            :key="item.itemCode"
+            :label="item.itemLabel"
+            :value="item.itemCode"
+          />
+        </el-select>
+        <el-select v-model="brush.passable" size="small" class="w110">
+          <el-option v-for="opt in passableOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+        <el-input-number v-model="brush.moveCost" size="small" :min="0" :max="9999" :controls="false" class="w80" />
+        <el-text size="small" type="info">笔刷：类型 / 通行 / 消耗</el-text>
+      </template>
+      <el-text v-else-if="tool === 'erase'" size="small" type="info">
+        擦除 = 恢复默认格（FLOOR / 可通行 / 消耗 1）
+      </el-text>
+      <el-text v-else-if="tool === 'place'" size="small" :type="placeShape ? 'info' : 'warning'">
+        {{
+          placeShape
+            ? `已载入「${placeShape.label}」（${placeShape.cells.length} 格）：点画布定左上角；绿框可放、红框 = 越界或压到完好落位`
+            : '还没选建筑：先在上方「选建筑 → 点画布定左上角」下拉里选一栋我名下已启用的建筑'
+        }}
+      </el-text>
+      <el-text v-else size="small" type="info">点落位格子选中，下方出现「摧毁 / 撤下」按钮</el-text>
+
+      <span class="spacer" />
+      <span class="size-box">
+        <el-text size="small" type="info">格子大小</el-text>
+        <el-slider v-model="cellSize" :min="4" :max="32" :step="1" class="slider" />
+        <el-text size="small" class="mono">{{ cellSize }}px</el-text>
+      </span>
+    </div>
+
+    <div class="legend">
+      <span v-for="item in cellTypeItems" :key="item.itemCode" class="legend-item">
+        <i class="swatch" :style="{ backgroundColor: dict.color('MAP_CELL_TYPE', item.itemCode) ?? FALLBACK_COLOR }" />
+        {{ item.itemLabel }}
+      </span>
+      <span class="legend-item"><i class="swatch swatch-cross" />不可通行（叉）</span>
+      <span class="legend-item"><i class="swatch swatch-pending" />未保存改动（红框）</span>
+      <span class="legend-item"><i class="swatch swatch-intact" />完好落位（描边 + ▲ 出入口）</span>
+      <span class="legend-item">
+        <i class="swatch" :style="{ backgroundColor: ruinColor }" />{{ ruinLabel }}（已摧毁）
+      </span>
+      <span class="legend-item"><i class="swatch swatch-removed" />已撤下（虚线轮廓）</span>
+      <el-text size="small" type="info" class="grid-size">
+        {{ hasGrid ? `${cols} × ${rows} = ${cols * rows} 格` : '0 格' }}
+      </el-text>
+    </div>
+
+    <el-empty v-if="!hasGrid" description="这张图没有格子（0 行 / 0 列），没有可编辑的画布" />
+    <template v-else>
+      <el-alert
+        v-if="!hasCells"
+        type="info"
+        :closable="false"
+        class="alert"
+        title="还没有读到格子数据（可能未加载完成）：画布先按默认格显示，绘制后保存即可。"
+      />
+
+      <div class="canvas-wrap">
+        <div ref="viewportRef" class="viewport" @scroll="onScroll">
+          <canvas
+            ref="canvasRef"
+            class="canvas"
+            :style="{ cursor: canvasCursor }"
+            @mousedown.prevent="onMouseDown"
+            @mousemove="onMouseMove"
+            @mouseleave="onMouseLeave"
+          />
+        </div>
+
+        <div v-if="hoverInfo" class="hover-info" :style="hoverInfoStyle">
+          <div class="line">坐标 ({{ hoverInfo.row }}, {{ hoverInfo.col }})</div>
+          <div class="line">
+            类型：{{ dict.label('MAP_CELL_TYPE', hoverInfo.cur.cellType) }}
+            <span class="mono">{{ hoverInfo.cur.cellType }}</span>
+          </div>
+          <div class="line">
+            通行：{{ hoverInfo.cur.passable === 1 ? '可通行' : '不可通行' }} · 消耗：{{ hoverInfo.cur.moveCost }}
+          </div>
+          <div v-if="hoverInfo.cur.effectDesc" class="line">说明：{{ hoverInfo.cur.effectDesc }}</div>
+          <div v-if="hoverInfo.changed" class="line pending">待保存：这一格已改动（还没提交）</div>
+          <div v-else class="line">已保存：与服务端一致</div>
+          <div v-if="hoverInfo.placement" class="line">
+            落位 {{ hoverInfo.placement.mapBuildingId }} ·
+            {{ dict.label('MAP_BUILDING_STATUS', hoverInfo.placement.status) }}
+          </div>
+        </div>
+      </div>
+
+      <el-alert v-if="localHint" :title="localHint" type="warning" :closable="false" class="alert" />
+
+      <div v-if="selectedPlacement" class="selection-bar">
+        <el-text size="small">已选落位 <span class="mono">{{ selectedPlacement.mapBuildingId }}</span></el-text>
+        <el-tag size="small" :style="statusStyle(selectedPlacement.status)">
+          {{ dict.label('MAP_BUILDING_STATUS', selectedPlacement.status) }}
+        </el-tag>
+        <el-text size="small" type="info">
+          左上角 ({{ selectedPlacement.originRow }}, {{ selectedPlacement.originCol }}) ·
+          物化 {{ selectedPlacement.cells.length }} 格 · 出入口 {{ entranceCountOf(selectedPlacement) }} 个
+        </el-text>
+        <el-tooltip :disabled="!blockedDestroyReason" :content="blockedDestroyReason">
+          <span>
+            <el-button
+              size="small"
+              type="danger"
+              :disabled="blockedDestroyReason !== ''"
+              @click="destroySelected"
+            >
+              摧毁
+            </el-button>
+          </span>
+        </el-tooltip>
+        <el-tooltip :disabled="!blockedRemoveReason" :content="blockedRemoveReason">
+          <span>
+            <el-button
+              size="small"
+              :disabled="blockedRemoveReason !== ''"
+              @click="removeSelected"
+            >
+              撤下
+            </el-button>
+          </span>
+        </el-tooltip>
+        <el-text v-if="blockedDestroyReason" size="small" type="danger">摧毁被挡住：{{ blockedDestroyReason }}</el-text>
+        <el-button size="small" link @click="selectPlacement(null)">取消选中</el-button>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.spacer {
+  flex: 1 1 auto;
+}
+.size-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.slider {
+  width: 140px;
+}
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 2px;
+}
+.swatch-cross {
+  background: repeating-linear-gradient(45deg, #d0d3d9 0 3px, #6b7280 3px 4px);
+}
+.swatch-pending {
+  background: #fff;
+  border: 2px solid #e11d48;
+}
+.swatch-intact {
+  background: rgba(15, 23, 42, 0.2);
+  border: 2px solid #1f2d3d;
+}
+.swatch-removed {
+  background: #fff;
+  border: 2px dashed #5a6473;
+}
+.grid-size {
+  margin-left: auto;
+}
+.alert {
+  margin-top: 4px;
+}
+.canvas-wrap {
+  position: relative;
+}
+.viewport {
+  overflow: auto;
+  max-height: 640px;
+  border: 1px solid var(--el-border-color);
+  background: var(--el-fill-color-blank);
+}
+.canvas {
+  display: block;
+}
+.hover-info {
+  position: absolute;
+  z-index: 5;
+  max-width: 260px;
+  padding: 6px 8px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 4px;
+  background: var(--el-bg-color-overlay);
+  box-shadow: var(--el-box-shadow-light);
+  font-size: 12px;
+  line-height: 1.6;
+  pointer-events: none;
+}
+.hover-info .line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hover-info .pending {
+  color: #e11d48;
+}
+.selection-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border: 1px dashed var(--el-border-color);
+  border-radius: 4px;
+  background: var(--el-fill-color-lighter);
+}
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.w80 {
+  width: 80px;
+}
+.w110 {
+  width: 110px;
+}
+.w130 {
+  width: 130px;
+}
+</style>

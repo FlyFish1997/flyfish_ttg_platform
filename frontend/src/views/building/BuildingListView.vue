@@ -5,15 +5,18 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { buildingApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
+import BuildingShapeEditor from '../../components/building/BuildingShapeEditor.vue'
 import type { BuildingView, CellSpec, CopyableBuildingView } from '../../api/types'
 
 /**
  * 建筑列表 + 新建（契约 §7）。
  *
- * 形状用**坐标表格**填（本批是表单式，图形化编辑器属批次 3）：每行一个格子
- * `rowNo / colNo / cellType / passable / moveCost / isEntrance`，局部坐标从 0 起、
- * **不可为负、不可重复**，且**至少一个出入口**（否则后端 40002）。
- * 建筑没有独立的尺寸入参——尺寸由形状的包围盒推出（见下方汇总）。
+ * 形状用**点格子编辑器**画（批次 3；原来的坐标表格保留为「坐标表」页签）：
+ * 局部坐标从 0 起、**不可为负、不可重复**，且**至少一个出入口**（否则后端 40002）。
+ * 建筑没有独立的尺寸入参——尺寸由形状的包围盒推出。
+ *
+ * 两个页签**共用同一份 `rows`**（单一数据源）：点格子编辑器绑的是由 `rows` 派生并写回的
+ * `shapeCells`，所以不会出现「画了但提交的是另一份数据」。
  */
 const router = useRouter()
 
@@ -45,6 +48,8 @@ interface BuildingForm {
 
 const form = reactive<BuildingForm>({ buildingName: '', buildingDesc: '', destructible: 1 })
 const rows = ref<ShapeRow[]>([])
+/** 新建弹窗里形状区域的页签（点格子编辑器 / 坐标表）。 */
+const shapeTab = ref('grid')
 
 /** 形状格子的默认值：与后端 `BuildingService` 的缺省常量同口径（FLOOR / 1 / 1）。 */
 function newShapeRow(rowNo: number, colNo: number): ShapeRow {
@@ -58,6 +63,45 @@ function newShapeRow(rowNo: number, colNo: number): ShapeRow {
     effectDesc: ''
   }
 }
+
+/**
+ * 点格子编辑器的 `v-model`：读 = 从 `rows` 派生 `CellSpec[]`；写 = 把编辑器给的形状**写回 `rows`**。
+ * 「格子说明」只有坐标表能填，所以写回时按坐标把旧值带过去，不会被编辑器清掉。
+ */
+const shapeCells = computed<CellSpec[]>({
+  get: () =>
+    rows.value
+      .filter((r) => r.rowNo !== undefined && r.colNo !== undefined)
+      .map((r) => ({
+        rowNo: r.rowNo as number,
+        colNo: r.colNo as number,
+        cellType: r.cellType || undefined,
+        passable: r.passable,
+        moveCost: r.moveCost,
+        isEntrance: r.isEntrance,
+        effectDesc: r.effectDesc.trim() || undefined
+      })),
+  set: (next) => {
+    const keepDesc = new Map<string, string>()
+    for (const r of rows.value) {
+      if (r.rowNo !== undefined && r.colNo !== undefined) {
+        keepDesc.set(`${r.rowNo}:${r.colNo}`, r.effectDesc)
+      }
+    }
+    rows.value = next
+      .slice()
+      .sort((a, b) => a.rowNo - b.rowNo || a.colNo - b.colNo)
+      .map((cell) => ({
+        rowNo: cell.rowNo,
+        colNo: cell.colNo,
+        cellType: cell.cellType || 'FLOOR',
+        passable: cell.passable ?? 1,
+        moveCost: cell.moveCost ?? 1,
+        isEntrance: cell.isEntrance ?? 0,
+        effectDesc: keepDesc.get(`${cell.rowNo}:${cell.colNo}`) ?? cell.effectDesc ?? ''
+      }))
+  }
+})
 
 const cellTypeItems = computed(() => dict.items('MAP_CELL_TYPE'))
 const passableOptions = [
@@ -74,22 +118,6 @@ const destructibleOptions = [
 ]
 
 /** 包围盒是**推出来的**（建筑没有独立尺寸入参）：最大行/列 + 1。 */
-const shapeSummary = computed(() => {
-  if (rows.value.length === 0) {
-    return '形状为空'
-  }
-  let maxRow = 0
-  let maxCol = 0
-  let entrances = 0
-  for (const r of rows.value) {
-    maxRow = Math.max(maxRow, r.rowNo ?? 0)
-    maxCol = Math.max(maxCol, r.colNo ?? 0)
-    if (r.isEntrance === 1) {
-      entrances += 1
-    }
-  }
-  return `包围盒 ${maxRow + 1} × ${maxCol + 1} · 格子 ${rows.value.length} 个 · 出入口 ${entrances} 个`
-})
 
 const quickRows = ref<number | undefined>(2)
 const quickCols = ref<number | undefined>(2)
@@ -119,7 +147,9 @@ function openCreate(): void {
   form.buildingName = ''
   form.buildingDesc = ''
   form.destructible = 1
-  rows.value = [newShapeRow(0, 0)]
+  // 从空形状开始：点格子编辑器里点几格就是几格（0 格 / 没有出入口都会被本地校验拦住）
+  rows.value = []
+  shapeTab.value = 'grid'
   dialogVisible.value = true
 }
 
@@ -398,7 +428,7 @@ onMounted(() => {
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" title="新建建筑（形状用坐标表格填）" width="1000px">
+    <el-dialog v-model="dialogVisible" title="新建建筑（形状用点格子编辑器画）" width="1000px">
       <el-form label-width="110px">
         <el-form-item label="建筑名" required>
           <el-input v-model="form.buildingName" maxlength="200" show-word-limit class="w360" />
@@ -416,9 +446,15 @@ onMounted(() => {
         </el-form-item>
       </el-form>
 
-      <el-divider content-position="left">形状（局部坐标从 0 起，不可重复，至少一个出入口）</el-divider>
+      <el-divider content-position="left">形状（至少一个出入口；局部坐标从 0 起）</el-divider>
 
-      <div class="shape-tools">
+      <el-tabs v-model="shapeTab">
+        <el-tab-pane label="点格子编辑器" name="grid">
+          <BuildingShapeEditor v-model="shapeCells" />
+        </el-tab-pane>
+
+        <el-tab-pane label="坐标表" name="table">
+          <div class="shape-tools">
         <el-button size="small" @click="addRow">加一行</el-button>
         <el-button size="small" @click="addEntranceRow">加一行（标为出入口）</el-button>
         <span class="quick">
@@ -427,7 +463,7 @@ onMounted(() => {
           <el-input-number v-model="quickCols" size="small" :min="1" :max="20" />
           <el-button size="small" @click="fillGrid">按网格生成（覆盖）</el-button>
         </span>
-        <el-text size="small" type="info">{{ shapeSummary }}</el-text>
+        <el-text size="small" type="info">坐标表与「点格子编辑器」是同一份数据（这里能填每格的说明）</el-text>
       </div>
 
       <el-table :data="rows" border size="small" max-height="320">
@@ -494,6 +530,8 @@ onMounted(() => {
         class="alert shape-note"
         title="坐标是相对左上角的局部坐标（从 0 起）。缺省值：地面 / 可通行 / 消耗 1；出入口至少一个。形状创建后不可改。"
       />
+        </el-tab-pane>
+      </el-tabs>
 
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>

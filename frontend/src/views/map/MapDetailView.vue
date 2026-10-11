@@ -1,33 +1,48 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { buildingApi, chapterApi, mapApi, placementApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
+import MapCanvasEditor from '../../components/map/MapCanvasEditor.vue'
 import type { BuildingView, CellUpsert, MapBuildingDetailView, MapCellView, MapView } from '../../api/types'
 
 /**
- * 地图详情（契约 §6 / §7）：地图属性 + 格子批量编辑 + 建筑落位（落位 / 摧毁 / 撤下）。
+ * 地图详情（契约 §6 / §7）：**图形化 canvas 编辑器**是主编辑面（批次 3），
+ * 原来的分页表格降级成「表格视图（只读核对）」——编辑只有一个入口，避免两套状态各说各话。
  *
- * 这一页把几条冻结口径直接做进交互里：
- * - **尺寸不可改**：只读展示（后端 `PUT /api/maps/{id}` 的入参里根本没有尺寸字段）；
- * - **格子表必须分页**：上限 200×200 = 40000 行，一次渲染会卡死，所以用 `el-pagination` 切片；
- * - **只提交改动过的格子**：`PUT /cells` 的语义是 `null`/不传 = 不改，所以这里按格 diff，
- *   连"改成原值又改回来"都不会提交；
+ * 冻结口径继续成立：
+ * - **尺寸不可改**（`PUT /api/maps/{id}` 的入参里没有尺寸字段）；
+ * - **只提交改动过的格子**：待保存集合由画布按格 diff 给出（`null`/不传 = 这一项不改），
+ *   保存时原样交给 `mapApi.upsertCells`，不会退化成「提交全部」；
  * - **落位只传建筑 + 左上角坐标**，格子由服务端物化；落位列表每项自带 `cells`；
- * - **摧毁**：`destructible=0` 的建筑按钮直接禁用并说明原因（后端会给 40906）；
- *   摧毁后格子的 `cellType` 变 `RUINS`（字典 MAP_CELL_TYPE → 「废墟」）；
- * - **撤下**：状态变 `REMOVED`，格子数据仍在。
- *
- * 本批是**表单式**：图形化网格编辑器属批次 3，不在这里做。
+ * - **摧毁**后物化格子降级为 `RUINS`（字典 MAP_CELL_TYPE）；**撤下**后状态 `REMOVED`、格子数据仍在。
  */
+
+interface PlaceShape {
+  buildingId: string
+  label: string
+  cells: Array<{ rowNo: number; colNo: number }>
+}
+
+interface TableRow {
+  rowNo: number
+  colNo: number
+  cellType: string
+  passable: number | null
+  moveCost: number | null
+  effectDesc: string
+  pending: boolean
+}
+
 const props = defineProps<{ mapId: string }>()
 
 const router = useRouter()
 
 const map = ref<MapView | null>(null)
 const chapterLabel = ref('')
+const cells = ref<MapCellView[]>([])
 const placements = ref<MapBuildingDetailView[]>([])
 const myBuildings = ref<BuildingView[]>([])
 
@@ -37,110 +52,36 @@ const savingMeta = ref(false)
 const savingCells = ref(false)
 const acting = ref(false)
 const placing = ref(false)
+const loadingShape = ref(false)
 
 const meta = reactive({ mapName: '', mapType: '', effectDesc: '' })
+const metaOpen = ref<string[]>([])
+
+/** 主编辑面：canvas（默认）/ 表格（只读核对，分页）。 */
+const view = ref<'canvas' | 'table'>('canvas')
+
+/** 画布给出的「与原始值不同」的格子集合。 */
+const pendingCells = ref<Map<string, CellUpsert>>(new Map())
+const pendingCount = computed(() => pendingCells.value.size)
+const rowCountSafe = computed(() => map.value?.rowCount ?? 0)
+const colCountSafe = computed(() => map.value?.colCount ?? 0)
+
+const canvasRef = ref<InstanceType<typeof MapCanvasEditor> | null>(null)
+const selectedPlacementId = ref('')
+const placeShape = ref<PlaceShape | null>(null)
+const placeBuildingId = ref('')
+
+const page = ref(1)
+const pageSize = ref(50)
 
 const mapTypeItems = computed(() => dict.items('MAP_TYPE'))
 const cellTypeItems = computed(() => dict.items('MAP_CELL_TYPE'))
 
-/** `passable` / `isEntrance` 是 0/1 开关列，**不是字典枚举**（schema 里没有对应 dict_type），
- *  所以这里的两个中文选项是标签而不是码值映射。 */
+/** `passable` 是 0/1 开关列，**不是字典枚举**（schema 里没有对应 dict_type）。 */
 const passableOptions = [
   { label: '可通行', value: 1 },
   { label: '不可通行', value: 0 }
 ]
-
-// ---------- 格子：分页 + 逐格 diff ----------
-
-interface CellRow {
-  rowNo: number
-  colNo: number
-  cellType: string
-  passable: number | undefined
-  moveCost: number | undefined
-  effectDesc: string
-}
-
-const rows = ref<CellRow[]>([])
-/** 服务端原值，用来判"这一格改过没有"。 */
-const originByKey = new Map<string, MapCellView>()
-const edits = ref<Map<string, CellUpsert>>(new Map())
-
-const page = ref(1)
-const pageSize = ref(50)
-const pagedRows = computed(() => rows.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
-const editCount = computed(() => edits.value.size)
-
-function keyOf(rowNo: number, colNo: number): string {
-  return `${rowNo}:${colNo}`
-}
-
-function setRows(list: MapCellView[]): void {
-  originByKey.clear()
-  const next: CellRow[] = []
-  for (const c of list) {
-    originByKey.set(keyOf(c.rowNo, c.colNo), c)
-    next.push({
-      rowNo: c.rowNo,
-      colNo: c.colNo,
-      cellType: c.cellType ?? '',
-      passable: c.passable ?? undefined,
-      moveCost: c.moveCost ?? undefined,
-      effectDesc: c.effectDesc ?? ''
-    })
-  }
-  rows.value = next
-  edits.value = new Map()
-  page.value = 1
-}
-
-/** 单格改动 → 与它的服务端原值比较，只把**真正变化的字段**放进提交集合。 */
-function onCellChange(row: CellRow): void {
-  const origin = originByKey.get(keyOf(row.rowNo, row.colNo))
-  if (!origin) {
-    return
-  }
-  // 后端：显式空串 cellType → 40000（"清空类型"本期没有口径）→ 还原成原值
-  if (row.cellType === '') {
-    row.cellType = origin.cellType ?? ''
-  }
-  // el-input-number 被清空时给的是 null（`valueOnClear` 缺省），而"不传 = 不改"，
-  // 所以这里把它归回原值，避免出现"界面空了但服务端没变"的错觉
-  if (row.moveCost == null) {
-    row.moveCost = origin.moveCost ?? undefined
-  }
-
-  const patch: CellUpsert = { rowNo: row.rowNo, colNo: row.colNo }
-  let dirty = false
-  if (row.cellType !== (origin.cellType ?? '')) {
-    patch.cellType = row.cellType
-    dirty = true
-  }
-  if (row.passable !== (origin.passable ?? undefined)) {
-    patch.passable = row.passable
-    dirty = true
-  }
-  if (row.moveCost !== (origin.moveCost ?? undefined)) {
-    patch.moveCost = row.moveCost
-    dirty = true
-  }
-  if (row.effectDesc !== (origin.effectDesc ?? '')) {
-    patch.effectDesc = row.effectDesc
-    dirty = true
-  }
-
-  const next = new Map(edits.value)
-  if (dirty) {
-    next.set(keyOf(row.rowNo, row.colNo), patch)
-  } else {
-    next.delete(keyOf(row.rowNo, row.colNo))
-  }
-  edits.value = next
-}
-
-function onSizeChange(): void {
-  page.value = 1
-}
 
 // ---------- 加载 ----------
 
@@ -158,9 +99,11 @@ async function load(): Promise<void> {
     meta.mapName = m.mapName
     meta.mapType = m.mapType
     meta.effectDesc = m.effectDesc ?? ''
-    setRows(cellList)
+    cells.value = cellList
+    pendingCells.value = new Map()
     placements.value = ps
     myBuildings.value = bs
+    page.value = 1
     void loadChapterLabel(m.chapterId)
   } catch (e) {
     // 地图不存在或不是我的 → 40407（契约 §6：地图本期只对归属方可见）
@@ -181,7 +124,9 @@ async function loadChapterLabel(chapterId: string): Promise<void> {
 
 async function loadCells(): Promise<void> {
   try {
-    setRows(await mapApi.cells(props.mapId))
+    cells.value = await mapApi.cells(props.mapId)
+    pendingCells.value = new Map()
+    page.value = 1
   } catch (e) {
     ElMessage.error(e instanceof ApiError ? e.message : '重新加载格子失败')
   }
@@ -195,6 +140,22 @@ async function loadPlacements(): Promise<void> {
   } catch (e) {
     ElMessage.error(e instanceof ApiError ? e.message : '重新加载落位失败')
   }
+}
+
+/** 刷新会丢掉未保存的改动，所以有待保存时先确认。 */
+async function refreshAll(): Promise<void> {
+  if (pendingCount.value > 0) {
+    try {
+      await ElMessageBox.confirm(
+        `还有 ${pendingCount.value} 个格子的改动没有保存，刷新会丢弃它们。继续？`,
+        '放弃未保存的改动',
+        { type: 'warning' }
+      )
+    } catch {
+      return
+    }
+  }
+  await load()
 }
 
 // ---------- 地图属性 ----------
@@ -236,10 +197,15 @@ async function saveMeta(): Promise<void> {
   }
 }
 
-// ---------- 格子批量保存 ----------
+// ---------- 格子：画布给的待保存集合 ----------
+
+function onPending(next: Map<string, CellUpsert>): void {
+  pendingCells.value = next
+}
 
 async function saveCells(): Promise<void> {
-  const payload = Array.from(edits.value.values())
+  // 只提交画布 diff 出来的格子（这就是「只提交改动过的格子」的落点）
+  const payload = Array.from(pendingCells.value.values())
   if (payload.length === 0) {
     ElMessage.info('没有改动过的格子')
     return
@@ -248,6 +214,8 @@ async function saveCells(): Promise<void> {
   try {
     const res = await mapApi.upsertCells(props.mapId, payload)
     ElMessage.success(`已提交 ${payload.length} 个改动过的格子（服务端处理 ${res.updated} 格）`)
+    pendingCells.value = new Map()
+    canvasRef.value?.clearPending()
     await loadCells()
   } catch (e) {
     // 坐标越界 → 40003；passable 非 0/1 或 moveCost 为负 → 40000
@@ -257,7 +225,54 @@ async function saveCells(): Promise<void> {
   }
 }
 
-// ---------- 落位 ----------
+function revertPending(): void {
+  canvasRef.value?.clearPending()
+  pendingCells.value = new Map()
+}
+
+/** 表格视图（只读）= 服务端原值 + 画布上还没保存的改动。 */
+const tableRows = computed<TableRow[]>(() => {
+  const diff = pendingCells.value
+  return cells.value.map((c) => {
+    const patch = diff.get(`${c.rowNo}:${c.colNo}`)
+    return {
+      rowNo: c.rowNo,
+      colNo: c.colNo,
+      cellType: patch?.cellType ?? c.cellType ?? '',
+      passable: patch?.passable ?? c.passable ?? null,
+      moveCost: patch?.moveCost ?? c.moveCost ?? null,
+      effectDesc: patch?.effectDesc ?? c.effectDesc ?? '',
+      pending: patch !== undefined
+    }
+  })
+})
+
+const pagedRows = computed(() =>
+  tableRows.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value)
+)
+
+function onSizeChange(): void {
+  page.value = 1
+}
+
+/**
+ * 表格视图里的字段改动**交给画布**（`paintCell`）：两处编辑共用一个待保存集合，
+ * 所以「只提交改动过的格子」的 diff 口径不会因为从哪个视图改而不同。
+ */
+function onCellEdit(row: TableRow): void {
+  canvasRef.value?.paintCell(row.rowNo, row.colNo, {
+    cellType: row.cellType || undefined,
+    passable: row.passable ?? undefined,
+    moveCost: row.moveCost ?? undefined,
+    effectDesc: row.effectDesc
+  })
+}
+
+watch(cells, () => {
+  page.value = 1
+})
+
+// ---------- 摆放建筑 ----------
 
 const placeForm = reactive<{ buildingId: string; originRow: number | undefined; originCol: number | undefined }>({
   buildingId: '',
@@ -281,6 +296,44 @@ function buildingLabel(buildingId: string): string {
     return `${buildingId}（已不在我名下，看不到名称）`
   }
   return b.buildingName
+}
+
+/** 画布上摆放：建筑模板（形状）要先取下来，画布才能画预览包围盒/出入口。 */
+async function onPlaceBuildingChange(buildingId: string): Promise<void> {
+  placeShape.value = null
+  if (!buildingId) {
+    return
+  }
+  loadingShape.value = true
+  try {
+    const detail = await buildingApi.get(buildingId)
+    placeShape.value = {
+      buildingId: detail.buildingId,
+      label: detail.buildingName,
+      cells: (detail.cells ?? []).map((c) => ({ rowNo: c.rowNo, colNo: c.colNo }))
+    }
+    canvasRef.value?.setTool('place')
+  } catch (e) {
+    ElMessage.error(e instanceof ApiError ? e.message : '读取建筑形状失败')
+  } finally {
+    loadingShape.value = false
+  }
+}
+
+/** 画布点击指定的左上角 → 真正落位（格子由服务端物化）。 */
+async function onCanvasPlace(payload: { buildingId: string; originRow: number; originCol: number }): Promise<void> {
+  placing.value = true
+  try {
+    const created = await placementApi.place(props.mapId, payload)
+    ElMessage.success(`落位成功，服务端已物化 ${created.cells.length} 个格子`)
+    await loadPlacements()
+  } catch (e) {
+    // 越界 → 40004；与完好落位重叠 → 40905；建筑不是我的 → 40302；建筑已停用 → 40902
+    // （前端在画布上已预校验越界/重叠并给出提示，这里兜住其余情况）
+    ElMessage.error(e instanceof ApiError ? `${e.message}（错误码 ${e.code}）` : '落位失败，请稍后再试')
+  } finally {
+    placing.value = false
+  }
 }
 
 function openPlace(): void {
@@ -313,10 +366,39 @@ async function submitPlace(): Promise<void> {
     await loadPlacements()
   } catch (e) {
     // 越界 → 40004；与完好落位重叠 → 40905；建筑不是我的 → 40302；建筑已停用 → 40902
-    ElMessage.error(e instanceof ApiError ? e.message : '落位失败，请稍后再试')
+    ElMessage.error(e instanceof ApiError ? `${e.message}（错误码 ${e.code}）` : '落位失败，请稍后再试')
   } finally {
     placing.value = false
   }
+}
+
+// ---------- 落位：选中 / 摧毁 / 撤下 ----------
+
+const selectedPlacement = computed(
+  () => placements.value.find((p) => p.mapBuildingId === selectedPlacementId.value) ?? null
+)
+
+/** 画布只看得到落位，`destructible` 在建筑上 → 禁用原因由这一层算好再传下去。 */
+const selectionBlocked = computed(() => {
+  const p = selectedPlacement.value
+  return {
+    destroy: p ? destroyBlockedReason(p) : '未选中落位',
+    remove: p ? removeBlockedReason(p) : '未选中落位'
+  }
+})
+
+function onSelectPlacement(mapBuildingId: string | null): void {
+  selectedPlacementId.value = mapBuildingId ?? ''
+}
+
+/** 表格里点「选中」→ 画布同步高亮（画布组件始终挂载，只是可能被 v-show 隐藏）。 */
+function focusPlacement(p: MapBuildingDetailView): void {
+  selectedPlacementId.value = p.mapBuildingId
+  canvasRef.value?.select(p.mapBuildingId)
+}
+
+function rowClassName({ row }: { row: MapBuildingDetailView }): string {
+  return row.mapBuildingId === selectedPlacementId.value ? 'row-selected' : ''
 }
 
 /** 摧毁被挡住的原因；空串 = 可以摧毁。`destructible=0` 是契约 §7.2 的 40906。 */
@@ -339,6 +421,11 @@ function removeBlockedReason(p: MapBuildingDetailView): string {
 }
 
 async function destroyPlacement(p: MapBuildingDetailView): Promise<void> {
+  const reason = destroyBlockedReason(p)
+  if (reason) {
+    ElMessage.warning(reason)
+    return
+  }
   try {
     await ElMessageBox.confirm(
       `确认摧毁落位 ${p.mapBuildingId}？整栋会变成「已摧毁」，它物化出来的格子 cellType 全部改写为「废墟」，` +
@@ -362,6 +449,11 @@ async function destroyPlacement(p: MapBuildingDetailView): Promise<void> {
 }
 
 async function removePlacement(p: MapBuildingDetailView): Promise<void> {
+  const reason = removeBlockedReason(p)
+  if (reason) {
+    ElMessage.warning(reason)
+    return
+  }
   try {
     await ElMessageBox.confirm(
       `确认撤下落位 ${p.mapBuildingId}？状态会变成「已撤下」——让位给地图底色，` +
@@ -382,6 +474,25 @@ async function removePlacement(p: MapBuildingDetailView): Promise<void> {
   } finally {
     acting.value = false
   }
+}
+
+/** 画布面板发来的 id → 复用同一条摧毁 / 撤下路径（含二次确认与错误提示）。 */
+async function onCanvasDestroy(mapBuildingId: string): Promise<void> {
+  const p = placements.value.find((x) => x.mapBuildingId === mapBuildingId)
+  if (!p) {
+    ElMessage.warning('找不到这个落位，请刷新后再试')
+    return
+  }
+  await destroyPlacement(p)
+}
+
+async function onCanvasRemove(mapBuildingId: string): Promise<void> {
+  const p = placements.value.find((x) => x.mapBuildingId === mapBuildingId)
+  if (!p) {
+    ElMessage.warning('找不到这个落位，请刷新后再试')
+    return
+  }
+  await removePlacement(p)
 }
 
 // ---------- 小工具 ----------
@@ -418,7 +529,7 @@ onMounted(load)
           </span>
           <div>
             <el-button @click="router.push('/maps')">返回列表</el-button>
-            <el-button :loading="loading" @click="load">刷新全部</el-button>
+            <el-button :loading="loading" @click="refreshAll">刷新全部</el-button>
           </div>
         </div>
       </template>
@@ -426,124 +537,201 @@ onMounted(load)
       <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
       <el-empty v-else-if="!map && !loading" description="没有读到地图（不存在，或这张图不是你的 → 40407）" />
 
-      <template v-else-if="map">
-        <el-form label-width="96px" class="meta-form">
-          <el-form-item label="地图名">
-            <el-input v-model="meta.mapName" maxlength="200" show-word-limit class="w360" />
-          </el-form-item>
-          <el-form-item label="地图类型">
-            <el-select v-model="meta.mapType" class="w240">
-              <el-option
-                v-for="item in mapTypeItems"
-                :key="item.itemCode"
-                :label="item.itemLabel"
-                :value="item.itemCode"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="尺寸(只读)">
-            <el-input :model-value="`${map?.rowCount} × ${map?.colCount}`" disabled class="w180" />
-            <el-text size="small" type="info" class="tip">
-              尺寸不可改（后端改地图的入参里没有尺寸字段）——要改尺寸就另建一张图
-            </el-text>
-          </el-form-item>
-          <el-form-item label="效果说明">
-            <el-input v-model="meta.effectDesc" type="textarea" :rows="2" class="w520" />
-          </el-form-item>
-          <el-form-item>
-            <el-button type="primary" :loading="savingMeta" @click="saveMeta">保存地图属性</el-button>
-            <el-tag size="small" class="tip" :style="dictTagStyle('ENABLE_STATUS', map?.status)">
-              状态：{{ dict.label('ENABLE_STATUS', map?.status) }}
-            </el-tag>
-          </el-form-item>
-        </el-form>
-      </template>
+      <el-collapse v-else-if="map" v-model="metaOpen" class="meta-collapse">
+        <el-collapse-item name="meta">
+          <template #title>
+            <span class="collapse-title">
+              地图属性（名称 / 类型 / 效果）
+              <el-text size="small" type="info">
+                尺寸 {{ rowCountSafe }} × {{ colCountSafe }} 不可改（后端改地图的入参里没有尺寸字段）
+              </el-text>
+            </span>
+          </template>
+
+          <el-form label-width="96px" class="meta-form">
+            <el-form-item label="地图名">
+              <el-input v-model="meta.mapName" maxlength="200" show-word-limit class="w360" />
+            </el-form-item>
+            <el-form-item label="地图类型">
+              <el-select v-model="meta.mapType" class="w240">
+                <el-option
+                  v-for="item in mapTypeItems"
+                  :key="item.itemCode"
+                  :label="item.itemLabel"
+                  :value="item.itemCode"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="尺寸(只读)">
+              <el-input :model-value="`${rowCountSafe} × ${colCountSafe}`" disabled class="w180" />
+              <el-text size="small" type="info" class="tip">要改尺寸就另建一张图</el-text>
+            </el-form-item>
+            <el-form-item label="效果说明">
+              <el-input v-model="meta.effectDesc" type="textarea" :rows="2" class="w520" />
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" :loading="savingMeta" @click="saveMeta">保存地图属性</el-button>
+              <el-tag size="small" class="tip" :style="dictTagStyle('ENABLE_STATUS', map?.status)">
+                状态：{{ dict.label('ENABLE_STATUS', map?.status) }}
+              </el-tag>
+            </el-form-item>
+          </el-form>
+        </el-collapse-item>
+      </el-collapse>
     </el-card>
 
     <el-card v-if="map">
       <template #header>
         <div class="head">
           <span>
-            地图格子（本批表单式；图形化网格编辑器属批次 3）
+            图形化格子编辑（canvas 主编辑面）
             <el-text size="small" type="info">
-              共 {{ rows.length }} 格 · 改动 {{ editCount }} 格
+              {{ rowCountSafe }} × {{ colCountSafe }} = {{ rowCountSafe * colCountSafe }} 格
             </el-text>
           </span>
-          <div>
-            <el-button :disabled="editCount === 0" :loading="savingCells" type="primary" @click="saveCells">
-              保存改动（{{ editCount }} 格）
+          <div class="pending-panel">
+            <el-tag :type="pendingCount > 0 ? 'warning' : 'info'" size="small" effect="dark">
+              待保存改动 {{ pendingCount }} 格
+            </el-tag>
+            <el-button
+              type="primary"
+              size="small"
+              :disabled="pendingCount === 0"
+              :loading="savingCells"
+              @click="saveCells"
+            >
+              保存改动（{{ pendingCount }} 格）
             </el-button>
-            <el-button :disabled="editCount === 0" @click="loadCells">撤销改动</el-button>
+            <el-button size="small" :disabled="pendingCount === 0" @click="revertPending">撤销改动</el-button>
           </div>
         </div>
       </template>
 
-      <el-alert
-        type="info"
-        :closable="false"
-        class="alert"
-        title="只提交改动过的格子：PUT /cells 的口径是「null / 不传 = 这一项不改」。表格分页显示，不会一次渲染几万行。"
-      />
+      <div class="editor-toolbar">
+        <el-radio-group v-model="view" size="small">
+          <el-radio-button value="canvas">图形画布</el-radio-button>
+          <el-radio-button value="table">表格视图（按字段）</el-radio-button>
+        </el-radio-group>
 
-      <el-table :data="pagedRows" border size="small">
-        <el-table-column prop="rowNo" label="行" width="70" />
-        <el-table-column prop="colNo" label="列" width="70" />
-        <el-table-column label="格子类型" width="160">
-          <template #default="{ row, $index }">
-            <el-select v-model="row.cellType" size="small" @change="onCellChange(pagedRows[$index])">
-              <el-option
-                v-for="item in cellTypeItems"
-                :key="item.itemCode"
-                :label="item.itemLabel"
-                :value="item.itemCode"
-              />
-            </el-select>
-          </template>
-        </el-table-column>
-        <el-table-column label="可通行" width="130">
-          <template #default="{ row, $index }">
-            <el-select v-model="row.passable" size="small" @change="onCellChange(pagedRows[$index])">
-              <el-option v-for="opt in passableOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
-            </el-select>
-          </template>
-        </el-table-column>
-        <el-table-column label="移动消耗" width="130">
-          <template #default="{ row, $index }">
-            <el-input-number
-              v-model="row.moveCost"
-              size="small"
-              :min="0"
-              :controls="false"
-              class="w100"
-              @change="onCellChange(pagedRows[$index])"
+        <template v-if="view === 'canvas'">
+          <el-select
+            v-model="placeBuildingId"
+            size="small"
+            class="w260"
+            clearable
+            :loading="loadingShape"
+            placeholder="选建筑 → 点画布定左上角"
+            @change="onPlaceBuildingChange"
+          >
+            <el-option
+              v-for="b in myBuildings"
+              :key="b.buildingId"
+              :label="`${b.buildingName}（${dict.label('ENABLE_STATUS', b.status)}）`"
+              :value="b.buildingId"
+              :disabled="b.status !== 'ENABLED'"
             />
-          </template>
-        </el-table-column>
-        <el-table-column label="格子说明" min-width="220">
-          <template #default="{ row, $index }">
-            <el-input
-              v-model="row.effectDesc"
-              size="small"
-              placeholder="可留空"
-              @change="onCellChange(pagedRows[$index])"
-            />
-          </template>
-        </el-table-column>
-
-        <template #empty>
-          <el-empty description="这张图没有格子（建图时应当一次性生成 n×m 个）" />
+          </el-select>
+          <el-text v-if="placeShape" size="small" type="info">
+            已载入形状：{{ placeShape.label }}（{{ placeShape.cells.length }} 格）
+          </el-text>
+          <el-text v-else size="small" type="info">还没有载入建筑形状</el-text>
+          <el-button size="small" @click="openPlace">用坐标落位</el-button>
         </template>
-      </el-table>
 
-      <el-pagination
-        v-model:current-page="page"
-        v-model:page-size="pageSize"
-        :total="rows.length"
-        :page-sizes="[20, 50, 100, 200]"
-        layout="total, sizes, prev, pager, next, jumper"
-        class="pager"
-        @size-change="onSizeChange"
-      />
+        <el-text size="small" type="info" class="tip">
+          只提交改动过的格子：PUT /cells 的口径是「null / 不传 = 这一项不改」
+        </el-text>
+      </div>
+
+      <!-- 画布始终挂载（v-show）：切到表格视图再切回来不该丢掉待保存集合 -->
+      <div v-show="view === 'canvas'">
+        <MapCanvasEditor
+          ref="canvasRef"
+          :cells="cells"
+          :placements="placements"
+          :row-count="rowCountSafe"
+          :col-count="colCountSafe"
+          :place-shape="placeShape"
+          :selection-blocked="selectionBlocked"
+          @update:pending="onPending"
+          @place="onCanvasPlace"
+          @destroy="onCanvasDestroy"
+          @remove="onCanvasRemove"
+          @select="onSelectPlacement"
+        />
+      </div>
+
+      <div v-if="view === 'table'">
+        <el-alert
+          type="info"
+          :closable="false"
+          class="alert"
+          title="表格视图与画布共用同一个「待保存改动」集合：这里能按字段微调（包括画布笔刷画不到的「格子说明」），保存与 diff 口径完全一致；大图请用画布。"
+        />
+        <el-table :data="pagedRows" border size="small" max-height="520">
+          <el-table-column prop="rowNo" label="行" width="70" />
+          <el-table-column prop="colNo" label="列" width="70" />
+          <el-table-column label="格子类型" width="210">
+            <template #default="{ row, $index }">
+              <el-select v-model="row.cellType" size="small" @change="onCellEdit(pagedRows[$index])">
+                <el-option
+                  v-for="item in cellTypeItems"
+                  :key="item.itemCode"
+                  :label="item.itemLabel"
+                  :value="item.itemCode"
+                />
+              </el-select>
+            </template>
+          </el-table-column>
+          <el-table-column label="可通行" width="130">
+            <template #default="{ row, $index }">
+              <el-select v-model="row.passable" size="small" @change="onCellEdit(pagedRows[$index])">
+                <el-option v-for="opt in passableOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+              </el-select>
+            </template>
+          </el-table-column>
+          <el-table-column label="消耗" width="120">
+            <template #default="{ row, $index }">
+              <el-input-number
+                v-model="row.moveCost"
+                size="small"
+                :min="0"
+                :controls="false"
+                class="w90"
+                @change="onCellEdit(pagedRows[$index])"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="说明" min-width="220">
+            <template #default="{ row, $index }">
+              <el-input
+                v-model="row.effectDesc"
+                size="small"
+                placeholder="可留空"
+                @change="onCellEdit(pagedRows[$index])"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="改动" width="110">
+            <template #default="{ row }">
+              <el-tag v-if="row.pending" size="small" type="danger">待保存</el-tag>
+              <span v-else>已保存</span>
+            </template>
+          </el-table-column>
+          <template #empty>
+            <el-empty description="这张图没有格子（建图时应当一次性生成 n×m 个）" :image-size="60" />
+          </template>
+        </el-table>
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :total="tableRows.length"
+          :page-sizes="[20, 50, 100, 200]"
+          layout="total, sizes, prev, pager, next, jumper"
+          class="pager"
+          @size-change="onSizeChange"
+        />
+      </div>
     </el-card>
 
     <el-card v-if="map">
@@ -561,7 +749,7 @@ onMounted(load)
         title="落位只传「建筑 + 左上角坐标」；越界 40004、与完好落位重叠 40905、建筑已停用 40902。摧毁后格子的 cellType 变 RUINS（字典显示为「废墟」）；撤下后状态变 REMOVED，格子数据仍在。"
       />
 
-      <el-table v-loading="acting" :data="placements" border>
+      <el-table v-loading="acting" :data="placements" border :row-class-name="rowClassName">
         <el-table-column type="expand">
           <template #default="{ row }">
             <div class="sub">
@@ -598,7 +786,7 @@ onMounted(load)
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="建筑" min-width="220">
+        <el-table-column label="建筑" min-width="200">
           <template #default="{ row }">{{ buildingLabel(row.buildingId) }}</template>
         </el-table-column>
         <el-table-column label="状态" width="110">
@@ -625,8 +813,9 @@ onMounted(load)
         <el-table-column label="落位时间" width="170">
           <template #default="{ row }">{{ fmt(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="180" fixed="right">
+        <el-table-column label="操作" width="260" fixed="right">
           <template #default="{ $index }">
+            <el-button link type="primary" @click="focusPlacement(placements[$index])">选中</el-button>
             <el-tooltip
               :disabled="!destroyBlockedReason(placements[$index])"
               :content="destroyBlockedReason(placements[$index])"
@@ -665,7 +854,7 @@ onMounted(load)
       </el-table>
     </el-card>
 
-    <el-dialog v-model="placeDialogVisible" title="落位一个建筑" width="560px">
+    <el-dialog v-model="placeDialogVisible" title="用坐标落位一个建筑" width="560px">
       <el-form label-width="130px">
         <el-form-item label="建筑" required>
           <el-select v-model="placeForm.buildingId" filterable placeholder="选我名下的建筑" class="w360">
@@ -689,7 +878,7 @@ onMounted(load)
       <el-alert
         type="info"
         :closable="false"
-        title="只传建筑与左上角坐标——格子（含出入口、绝对坐标）全部由服务端从建筑模板物化；此后与模板脱钩。形状放不下会越界（40004），压到完好的落位会重叠（40905）。"
+        title="只传建筑与左上角坐标——格子（含出入口、绝对坐标）全部由服务端从建筑模板物化；此后与模板脱钩。形状放不下会越界（40004），压到完好的落位会重叠（40905）。图形化摆放请用「图形画布」里的「摆放建筑」工具。"
       />
 
       <template #footer>
@@ -713,6 +902,27 @@ onMounted(load)
   gap: 12px;
   flex-wrap: wrap;
 }
+.pending-panel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.editor-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.meta-collapse {
+  border-top: none;
+}
+.collapse-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
 .alert {
   margin-bottom: 12px;
 }
@@ -734,19 +944,22 @@ onMounted(load)
 .tip {
   margin-left: 12px;
 }
-.w100 {
-  width: 100px;
-}
 .w180 {
   width: 180px;
 }
 .w240 {
   width: 240px;
 }
+.w260 {
+  width: 260px;
+}
 .w360 {
   width: 360px;
 }
 .w520 {
   width: 520px;
+}
+:deep(.row-selected) td {
+  background: var(--el-color-primary-light-9) !important;
 }
 </style>
