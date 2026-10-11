@@ -19,6 +19,9 @@ public enum ErrorCode {
     CELL_COORD_OUT_OF_RANGE(40003, HttpStatus.BAD_REQUEST, "格子坐标超出地图范围"),
     PLACEMENT_OUT_OF_BOUNDS(40004, HttpStatus.BAD_REQUEST, "建筑落位超出地图范围"),
     MAP_TOO_LARGE(40005, HttpStatus.BAD_REQUEST, "地图尺寸超出上限"),
+    ENTRANCE_NO_PASSABLE_NEIGHBOUR(40006, HttpStatus.BAD_REQUEST, "出入口格在建筑内没有可通行的相邻格（进门后进不了楼里）"),
+    ENTRANCE_NOT_ON_EDGE(40007, HttpStatus.BAD_REQUEST, "出入口格必须在建筑边缘（四周都被自己的格子包住就没人能踏上它）"),
+    ENTRANCE_NOT_PASSABLE(40008, HttpStatus.BAD_REQUEST, "出入口格自身必须可通行（门口是你要踏上去的那一格）"),
 
     UNAUTHORIZED(40100, HttpStatus.UNAUTHORIZED, "未登录或登录已失效"),
     BAD_CREDENTIALS(40101, HttpStatus.UNAUTHORIZED, "账号或密码不正确"),

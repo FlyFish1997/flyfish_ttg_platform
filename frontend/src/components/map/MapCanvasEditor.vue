@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { dict } from '../../stores/dict'
 import type { CellUpsert, MapBuildingDetailView, MapCellView } from '../../api/types'
 
@@ -375,7 +375,7 @@ function isOccupied(rowNo: number, colNo: number): boolean {
   return overlayValues.value.has(keyOf(rowNo, colNo))
 }
 
-/** 选中的占用格（含它属于哪个落位、当前生效类型），给下面两个逐格动作面板用。 */
+/** 选中的占用格（含它属于哪个落位、当前生效类型），给浮层里的两个逐格动作面板用。 */
 const selectedCellInfo = computed(() => {
   const c = selectedCell.value
   if (!c) {
@@ -387,14 +387,18 @@ const selectedCellInfo = computed(() => {
   if (!owner || !cover) {
     return null
   }
+  const cell = (owner.cells ?? []).find((x) => x.rowNo === c.row && x.colNo === c.col)
   return {
     row: c.row,
     col: c.col,
     mapBuildingId: owner.mapBuildingId,
+    /** §13.3：落位视图自带的建筑名（可能为 null：后端若还没带出来就退回 ID） */
+    buildingName: owner.buildingName ?? '',
     status: owner.status,
     cellType: cover.cellType,
     passable: cover.passable,
     moveCost: cover.moveCost,
+    isEntrance: cell?.isEntrance === 1,
     /** 已经是废墟 → 「变成废墟」没有意义（禁用并说明） */
     isRuins: cover.cellType === 'RUINS'
   }
@@ -482,9 +486,68 @@ const hoverInfoStyle = computed<Record<string, string>>(() => {
     return {} as Record<string, string>
   }
   const size = cellSize.value
-  const left = Math.min((h.col + 1) * size - scrollLeft.value + 8, Math.max(4, viewW.value - 270))
-  const top = Math.min((h.row + 1) * size - scrollTop.value + 8, Math.max(4, viewH.value - 170))
+  // §13.3 之后浮层多了「建筑名 + 说明」两行，底部留出的余量跟着放大一点
+  const left = Math.min((h.col + 1) * size - scrollLeft.value + 8, Math.max(4, viewW.value - 280))
+  const top = Math.min((h.row + 1) * size - scrollTop.value + 8, Math.max(4, viewH.value - 210))
   return { left: `${Math.max(4, left)}px`, top: `${Math.max(4, top)}px` }
+})
+
+// ---------- 逐格操作浮层（§13.5）：跟着选中的格走 + 贴边自动翻侧 ----------
+
+const cellPanelRef = ref<HTMLDivElement | null>(null)
+/** 浮层实测尺寸（先按估值定位，量到真值后再纠正一次，避免被裁掉）。 */
+const cellPanelSize = ref({ w: 300, h: 168 })
+
+async function measureCellPanel(): Promise<void> {
+  await nextTick()
+  const el = cellPanelRef.value
+  if (!el) {
+    return
+  }
+  const w = el.offsetWidth
+  const h = el.offsetHeight
+  if (w !== cellPanelSize.value.w || h !== cellPanelSize.value.h) {
+    cellPanelSize.value = { w, h }
+  }
+}
+
+/**
+ * 浮层位置：以「格在可视区里的位置」为锚。
+ * - 默认贴在格的右侧、与格顶对齐；
+ * - 右侧放不下就翻到左侧，上方/下方放不下就翻到另一侧；
+ * - 最后再夹进可视区（画布滚动、格子缩放后依然跟着走，且不会被裁掉）。
+ */
+const cellPanelStyle = computed<Record<string, string>>(() => {
+  const c = selectedCell.value
+  const vp = viewportRef.value
+  if (!c) {
+    return {} as Record<string, string>
+  }
+  const size = cellSize.value
+  const vieww = viewW.value || vp?.clientWidth || 0
+  const viewh = viewH.value || vp?.clientHeight || 0
+  const pw = cellPanelSize.value.w
+  const ph = cellPanelSize.value.h
+  const gap = 10
+  const cellLeft = c.col * size - scrollLeft.value
+  const cellTop = c.row * size - scrollTop.value
+  let left = cellLeft + size + gap
+  if (left + pw > vieww) {
+    left = cellLeft - gap - pw
+  }
+  left = Math.max(4, Math.min(left, Math.max(4, vieww - pw - 4)))
+  let top = cellTop
+  if (top + ph > viewh) {
+    top = cellTop + size - ph
+  }
+  top = Math.max(4, Math.min(top, Math.max(4, viewh - ph - 4)))
+  return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` }
+})
+
+// 浮层出现 / 内容变化（例如逐格操作后建筑名回来、出入口与否变了）时量一次尺寸。
+// 只量尺寸，不量位置：位置由 cellPanelStyle 按「格的位置 + 滚动 + 缩放」算，滚动时不强制重排。
+watch(selectedCellInfo, () => {
+  void measureCellPanel()
 })
 
 const canvasCursor = computed(() => {
@@ -982,10 +1045,12 @@ function draw(): void {
     for (let c = c0; c < c1; c++) {
       const key = keyOf(r, c)
       const cur = pending.get(key) ?? base.get(key)
-      const cellType = cur?.cellType ?? DEFAULT_CELL_TYPE
-      // 生效值（跨表决策 29）：有「完好 / 已摧毁」覆盖就用落位物化格的通行性 / 消耗，
+      // 生效值（跨表决策 29 + §13.4）：有「完好 / 已摧毁」覆盖就用落位物化格的值，
       // 否则用地图底色格；已撤下 = 让位，不算覆盖（它只在开关打开时画虚线轮廓）。
+      // **类型也走生效值**——这是批次 5 的真缺陷修复：逐格变废墟 / 恢复原状要立刻在画面上生效，
+      // 而不是"整栋是什么状态就整栋画什么"。
       const cover = overlayValues.value.get(key)
+      const cellType = cover ? cover.cellType : (cur?.cellType ?? DEFAULT_CELL_TYPE)
       const passable = cover ? cover.passable : (cur?.passable ?? DEFAULT_PASSABLE)
       const moveCost = cover ? cover.moveCost : (cur?.moveCost ?? DEFAULT_MOVE_COST)
       const x = c * size
@@ -1145,6 +1210,18 @@ function draw(): void {
   }
 }
 
+/**
+ * 落位覆盖层（§13.4 的口径）：
+ * - **每一格按它自己的生效 `cellType` 渲染**（底色的填充已经在主循环里按生效值画好了），
+ *   所以「逐格变废墟 / 恢复原状」会**立刻**在画面上生效——某格是 `RUINS` 就加废墟斜纹，
+ *   恢复后斜纹消失、回到该格自己的颜色；
+ * - **整栋状态只决定外框与整体标记**：
+ *   `INTACT` = 实线描边 + ▲（出入口）、半透明底（只压非废墟格，废墟格保持本色）；
+ *   `DESTROYED` = 深色描边（"废墟基调"由各格自己的 RUINS 值呈现，不再整栋刷色）；
+ *   `REMOVED` = 虚线轮廓、不填充（让位给地图底色）。
+ * - ▲ 按**格**判（`isEntrance === 1` 且该格不是废墟）：整栋摧毁后对出入口格「恢复原状」，
+ *   ▲ 会跟着回来。
+ */
 function drawPlacements(ctx: CanvasRenderingContext2D, size: number): void {
   for (const p of props.placements ?? []) {
     const cells = p.cells ?? []
@@ -1155,38 +1232,43 @@ function drawPlacements(ctx: CanvasRenderingContext2D, size: number): void {
     for (const cell of cells) {
       own.add(keyOf(cell.rowNo, cell.colNo))
     }
+    const removed = p.status === 'REMOVED'
 
-    if (p.status === 'DESTROYED') {
-      // 深色斜纹 + RUINS 字典色（字典改色这里跟着变）
-      ctx.fillStyle = dict.color('MAP_CELL_TYPE', 'RUINS') ?? FALLBACK_COLOR
-      for (const cell of cells) {
-        ctx.fillRect(cell.colNo * size, cell.rowNo * size, size, size)
-      }
-      ctx.strokeStyle = 'rgba(0,0,0,0.45)'
-      ctx.lineWidth = Math.max(1, Math.round(size / 12))
-      ctx.beginPath()
-      for (const cell of cells) {
-        const x = cell.colNo * size
-        const y = cell.rowNo * size
-        // 两段 45° 斜纹贴角走，避开格心（定点取色不会被纹理污染）
-        ctx.moveTo(x + 1, y + size * 0.55)
-        ctx.lineTo(x + size * 0.45, y + 1)
-        ctx.moveTo(x + size * 0.55, y + size - 1)
-        ctx.lineTo(x + size - 1, y + size * 0.45)
-      }
-      ctx.stroke()
-    } else if (p.status === 'INTACT') {
-      // 半透明底：让「覆盖层是否存在」在像素上可辨（底色仍透出来）
+    // 1) 半透明底：完整落位的"整体标记"（只压非废墟格；废墟格保持 RUINS 本色，便于定点取色）
+    if (p.status === 'INTACT') {
       ctx.fillStyle = 'rgba(15,23,42,0.20)'
       for (const cell of cells) {
+        if (cell.cellType === 'RUINS') {
+          continue
+        }
         ctx.fillRect(cell.colNo * size, cell.rowNo * size, size, size)
       }
     }
 
-    // 边界描边（只画不与同落位相邻的边）：INTACT 实线、REMOVED 虚线
+    // 2) 逐格废墟斜纹：某格自己是 RUINS 就加（与整栋状态无关）；已撤下让位，不画
+    if (!removed) {
+      const ruins = cells.filter((cell) => cell.cellType === 'RUINS')
+      if (ruins.length > 0) {
+        ctx.strokeStyle = 'rgba(0,0,0,0.45)'
+        ctx.lineWidth = Math.max(1, Math.round(size / 12))
+        ctx.beginPath()
+        for (const cell of ruins) {
+          const x = cell.colNo * size
+          const y = cell.rowNo * size
+          // 两段 45° 斜纹贴角走，避开格心（定点取色不会被纹理污染）
+          ctx.moveTo(x + 1, y + size * 0.55)
+          ctx.lineTo(x + size * 0.45, y + 1)
+          ctx.moveTo(x + size * 0.55, y + size - 1)
+          ctx.lineTo(x + size - 1, y + size * 0.45)
+        }
+        ctx.stroke()
+      }
+    }
+
+    // 3) 边界描边（只画不与同落位相邻的边）：整栋状态决定线型与颜色
     ctx.save()
     ctx.lineWidth = 2
-    if (p.status === 'REMOVED') {
+    if (removed) {
       ctx.setLineDash([Math.max(3, size / 3), Math.max(3, size / 4)])
       ctx.strokeStyle = 'rgba(90,100,115,0.95)'
     } else if (p.status === 'DESTROYED') {
@@ -1218,10 +1300,11 @@ function drawPlacements(ctx: CanvasRenderingContext2D, size: number): void {
     ctx.stroke()
     ctx.restore()
 
-    // 出入口标记：只在完好落位上画 ▲
-    if (p.status === 'INTACT') {
+    // 4) 出入口 ▲：**按格判**（逐格恢复把 is_entrance 抄回来了，▲ 就该回来）；
+    //    废墟格不画（那一刻门口是瓦砾）。已撤下只留虚线轮廓，不画 ▲
+    if (!removed) {
       for (const cell of cells) {
-        if (cell.isEntrance !== 1) {
+        if (cell.isEntrance !== 1 || cell.cellType === 'RUINS') {
           continue
         }
         const cx = cell.colNo * size + size / 2
@@ -1485,47 +1568,64 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
             落位 {{ hoverInfo.placement.mapBuildingId }} ·
             {{ dict.label('MAP_BUILDING_STATUS', hoverInfo.placement.status) }}
           </div>
+          <!-- §13.3：落位视图自带建筑名与说明（建筑可被转让，前端按 buildingId 查不到） -->
+          <div v-if="hoverInfo.placement && hoverInfo.placement.buildingName" class="line wrap">
+            建筑：{{ hoverInfo.placement.buildingName }}
+          </div>
+          <div v-if="hoverInfo.placement && hoverInfo.placement.buildingDesc" class="line wrap muted">
+            说明：{{ hoverInfo.placement.buildingDesc }}
+          </div>
+        </div>
+
+        <!-- §13.5 逐格操作浮层：跟着选中的格走，贴边自动翻侧（替代原来跑到页面底部去点） -->
+        <div v-if="selectedCellInfo" ref="cellPanelRef" class="cell-panel" :style="cellPanelStyle">
+          <div class="cell-panel-head">
+            <el-tag size="small" type="warning" effect="plain">只动这一格</el-tag>
+            <span class="mono">({{ selectedCellInfo.row }}, {{ selectedCellInfo.col }})</span>
+            <el-tag size="small" :style="statusStyle(selectedCellInfo.status)">
+              {{ dict.label('MAP_BUILDING_STATUS', selectedCellInfo.status) }}
+            </el-tag>
+          </div>
+          <div class="cell-panel-line">
+            类型：{{ dict.label('MAP_CELL_TYPE', selectedCellInfo.cellType) }}
+            <span class="mono">{{ selectedCellInfo.cellType }}</span>
+          </div>
+          <div class="cell-panel-line">
+            通行：{{ selectedCellInfo.passable === 1 ? '可通行' : '不可通行' }} · 消耗 {{ selectedCellInfo.moveCost }}
+            · 出入口：{{ selectedCellInfo.isEntrance ? '是' : '否' }}
+          </div>
+          <div v-if="selectedCellInfo.buildingName" class="cell-panel-line wrap">
+            建筑：{{ selectedCellInfo.buildingName }}
+          </div>
+          <div class="cell-panel-actions">
+            <el-tooltip :disabled="!selectedCellInfo.isRuins" content="这一格已经是废墟了">
+              <span>
+                <el-button
+                  size="small"
+                  type="warning"
+                  :disabled="selectedCellInfo.isRuins"
+                  @click="ruinSelected"
+                >
+                  变成废墟
+                </el-button>
+              </span>
+            </el-tooltip>
+            <el-button size="small" @click="restoreSelected">恢复原状</el-button>
+            <el-button size="small" link @click="selectPlacement(null)">关闭</el-button>
+          </div>
+          <div class="cell-panel-note">只改这一格、不动整栋状态；整栋操作在下面那条</div>
         </div>
       </div>
 
       <el-alert v-if="localHint" :title="localHint" type="warning" :closable="false" class="alert" />
 
-      <!-- 逐格动作面板：被建筑占用的格子只能走这两个动作（§12.3） -->
-      <div v-if="selectedCellInfo" class="selection-bar cell-bar">
-        <el-tag size="small" type="warning" effect="plain">只动这一格</el-tag>
-        <el-text size="small">
-          已选格 ({{ selectedCellInfo.row }}, {{ selectedCellInfo.col }})
-        </el-text>
-        <el-tag size="small" :style="statusStyle(selectedCellInfo.status)">
-          {{ dict.label('MAP_BUILDING_STATUS', selectedCellInfo.status) }}
-        </el-tag>
-        <el-text size="small" type="info">
-          落位 <span class="mono">{{ selectedCellInfo.mapBuildingId }}</span> ·
-          当前类型 {{ dict.label('MAP_CELL_TYPE', selectedCellInfo.cellType) }}
-          <span class="mono">{{ selectedCellInfo.cellType }}</span> ·
-          {{ selectedCellInfo.passable === 1 ? '可通行' : '不可通行' }} · 消耗 {{ selectedCellInfo.moveCost }}
-        </el-text>
-        <el-tooltip :disabled="!selectedCellInfo.isRuins" content="这一格已经是废墟了">
-          <span>
-            <el-button
-              size="small"
-              type="warning"
-              :disabled="selectedCellInfo.isRuins"
-              @click="ruinSelected"
-            >
-              变成废墟
-            </el-button>
-          </span>
-        </el-tooltip>
-        <el-button size="small" @click="restoreSelected">恢复原状</el-button>
-        <el-text size="small" type="info">
-          「变成废墟 / 恢复原状」只改这一格、不动整栋状态（已摧毁的整栋要每一格都恢复才回「完好」）；整栋状态用下面那条的「摧毁 / 撤下」
-        </el-text>
-      </div>
-
       <div v-if="selectedPlacement" class="selection-bar">
         <el-tag size="small" type="info" effect="plain">动整栋状态</el-tag>
-        <el-text size="small">已选落位 <span class="mono">{{ selectedPlacement.mapBuildingId }}</span></el-text>
+        <el-text size="small">
+          已选落位
+          <span v-if="selectedPlacement.buildingName">{{ selectedPlacement.buildingName }}</span>
+          <span class="mono">{{ selectedPlacement.mapBuildingId }}</span>
+        </el-text>
         <el-tag size="small" :style="statusStyle(selectedPlacement.status)">
           {{ dict.label('MAP_BUILDING_STATUS', selectedPlacement.status) }}
         </el-tag>
@@ -1656,7 +1756,9 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
 .hover-info {
   position: absolute;
   z-index: 5;
-  max-width: 260px;
+  max-width: 280px;
+  max-height: 260px;
+  overflow: hidden;
   padding: 6px 8px;
   border: 1px solid var(--el-border-color);
   border-radius: 4px;
@@ -1670,6 +1772,14 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 建筑名 / 说明这种长文本允许换行，别被省略号吃掉 */
+.hover-info .line.wrap {
+  white-space: normal;
+  word-break: break-word;
+}
+.hover-info .muted {
+  color: var(--el-text-color-secondary);
 }
 .hover-info .pending {
   color: #e11d48;
@@ -1687,10 +1797,45 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
   border-radius: 4px;
   background: var(--el-fill-color-lighter);
 }
-/* 逐格动作（变废墟 / 恢复原状）那条：描边用警示色，与「整栋操作」一眼区分 */
-.cell-bar {
-  border-color: var(--el-color-warning);
-  background: var(--el-color-warning-light-9);
+/* §13.5 逐格操作浮层：贴着选中的格走，所以绝对定位在画布容器里 */
+.cell-panel {
+  position: absolute;
+  z-index: 6;
+  width: 300px;
+  padding: 8px 10px;
+  border: 1px solid var(--el-color-warning);
+  border-radius: 6px;
+  background: var(--el-bg-color-overlay);
+  box-shadow: var(--el-box-shadow);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.cell-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.cell-panel-line {
+  color: var(--el-text-color-regular);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cell-panel-line.wrap {
+  white-space: normal;
+  word-break: break-word;
+}
+.cell-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.cell-panel-note {
+  margin-top: 4px;
+  color: var(--el-text-color-secondary);
 }
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

@@ -9,8 +9,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -44,6 +46,12 @@ public class BuildingService {
     /** 形状格子的占位默认值：与建图默认格同一套（`MapDefaults` 的口径）。 */
     private static final int DEFAULT_PASSABLE = 1;
     private static final int DEFAULT_MOVE_COST = 1;
+
+    /**
+     * **4 邻**：上下左右。**刻意不含对角**（§13.1 明写）——斜着贴在一起的两格不叫相邻，
+     * 否则"门口"会从墙角钻出来。
+     */
+    private static final int[][] NEIGHBOURS_4 = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
 
     private final BuildingRepository buildingRepository;
     private final BuildingCellRepository cellRepository;
@@ -93,7 +101,8 @@ public class BuildingService {
     }
 
     /**
-     * 形状校验：非空、局部坐标非负且不重复、**每格必须有 `cellType`**、至少一个出入口。
+     * 形状校验：非空、局部坐标非负且不重复、**每格必须有 `cellType`**、至少一个出入口、
+     * 且**每个出入口都可用**（§13.1）。
      *
      * `cellType` 从批次 4 起**必填**（用户要求「格子不许无类型」）：空白或缺失一律 40000。
      * `passable` / `moveCost` 仍可缺省（默认 1 / 1）——它们是数值属性，有天然默认值；
@@ -107,6 +116,7 @@ public class BuildingService {
             throw new BizException(ErrorCode.PARAM_INVALID, "建筑形状不能为空");
         }
         Set<String> seen = new HashSet<>();
+        Map<String, Integer> passableAt = new HashMap<>();
         boolean hasEntrance = false;
         for (BuildingDtos.CellSpec spec : cells) {
             Integer row = spec.rowNo();
@@ -126,6 +136,8 @@ public class BuildingService {
             if (spec.moveCost() != null && spec.moveCost() < 0) {
                 throw new BizException(ErrorCode.PARAM_INVALID, "moveCost 不能为负");
             }
+            // 缺省值与 newCell 同一套：判定用的通行性必须和落库的一致
+            passableAt.put(key(row, col), spec.passable() == null ? DEFAULT_PASSABLE : spec.passable());
             if (Integer.valueOf(1).equals(spec.isEntrance())) {
                 hasEntrance = true;
             }
@@ -134,6 +146,80 @@ public class BuildingService {
             throw new BizException(ErrorCode.BUILDING_NEEDS_ENTRANCE,
                     "形状里至少有一个格子要标 isEntrance=1");
         }
+        assertEntrancesUsable(cells, passableAt);
+    }
+
+    /**
+     * 出入口可用性（§13.1）：**只看形状自己**——模板看不到地图周围，
+     * 「门外那一格在地图上到底能不能走」由**摆放时的地图校验**负责。
+     *
+     * 三条判据，按**错误码的优先顺序**分三趟扫（不是逐格判到哪算哪）：
+     *
+     * 1. **出入口格自身必须可通行**（`passable` 缺省按 1，所以只拒显式 `passable = 0`）
+     *    → 否则 `40008`：「门口是你要踏上去的那一格」；
+     * 2. 出入口在形状内至少要有一个**可通行**的相邻格 → 否则 `40006`（进门后进不了楼里）；
+     * 3. 出入口的 4 邻里至少有一个**不在形状内** → 否则 `40007`
+     *    （门口被自己的格子包住，地图上没有任何位置能踏上它）。
+     *
+     * 而在这三条之前，`cellType` 的逐格必填校验（`40000`）已经在形状主循环里跑过了。
+     *
+     * 「在不在形状内」是**按格子集合的成员判定**，不是包围盒：稀疏 / 凹形形状里
+     * "不在包围盒边缘、但旁边恰好是空位"的出入口应当**通过**——空位本来就没人，谈不上"包住"。
+     *
+     * **4 邻只有上下左右，不含对角**（斜着贴在一起不算相邻，否则门口能从墙角钻出来）。
+     */
+    private void assertEntrancesUsable(List<BuildingDtos.CellSpec> cells, Map<String, Integer> passableAt) {
+        List<BuildingDtos.CellSpec> entrances = cells.stream()
+                .filter(spec -> Integer.valueOf(1).equals(spec.isEntrance()))
+                .toList();
+
+        for (BuildingDtos.CellSpec entrance : entrances) {
+            if (!isPassableAt(passableAt, entrance.rowNo(), entrance.colNo())) {
+                throw new BizException(ErrorCode.ENTRANCE_NOT_PASSABLE,
+                        "出入口 " + entrance.rowNo() + "," + entrance.colNo()
+                                + " 自身不可通行：门口是你要踏上去的那一格");
+            }
+        }
+        for (BuildingDtos.CellSpec entrance : entrances) {
+            if (!hasPassableNeighbourInShape(passableAt, entrance)) {
+                throw new BizException(ErrorCode.ENTRANCE_NO_PASSABLE_NEIGHBOUR,
+                        "出入口 " + entrance.rowNo() + "," + entrance.colNo() + " 在建筑内没有可通行的相邻格");
+            }
+        }
+        for (BuildingDtos.CellSpec entrance : entrances) {
+            if (!hasNeighbourOutsideShape(passableAt, entrance)) {
+                throw new BizException(ErrorCode.ENTRANCE_NOT_ON_EDGE,
+                        "出入口 " + entrance.rowNo() + "," + entrance.colNo() + " 四周都被自己的格子包住，没人能踏上它");
+            }
+        }
+    }
+
+    private boolean isPassableAt(Map<String, Integer> passableAt, int row, int col) {
+        // 表里存的就是"缺省按 1"之后的通行性，所以没填 passable 的格子在这里是可通行的
+        return Integer.valueOf(1).equals(passableAt.get(key(row, col)));
+    }
+
+    private boolean hasPassableNeighbourInShape(Map<String, Integer> passableAt, BuildingDtos.CellSpec entrance) {
+        for (int[] offset : NEIGHBOURS_4) {
+            if (isPassableAt(passableAt, entrance.rowNo() + offset[0], entrance.colNo() + offset[1])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasNeighbourOutsideShape(Map<String, Integer> passableAt, BuildingDtos.CellSpec entrance) {
+        for (int[] offset : NEIGHBOURS_4) {
+            // 「不在形状里」= 这一格根本没进过成员表
+            if (!passableAt.containsKey(key(entrance.rowNo() + offset[0], entrance.colNo() + offset[1]))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String key(int row, int col) {
+        return row + ":" + col;
     }
 
     private void assertFlag(Integer value, String field) {
@@ -347,15 +433,14 @@ public class BuildingService {
     }
 
     /**
-     * 「生效落位」= 完好 + 已摧毁。**已撤下不算**（它已经让位）。
+     * 「生效落位」= 完好 ∪ 已摧毁（{@link MapBuildingStatuses#isLive}，**与落位重叠判定同一份定义**）。
+     * **已撤下不算**（它已经让位）。
      *
      * 遍历的是这栋楼在**所有地图**上的落位，不是某一张图上的——删建筑是全局动作。
      */
     private void assertNoLivePlacement(String buildingId) {
         for (MapBuildingEntity placement : placementRepository.findByBuildingId(buildingId)) {
-            boolean live = MapBuildingStatuses.INTACT.equals(placement.getStatus())
-                    || MapBuildingStatuses.DESTROYED.equals(placement.getStatus());
-            if (live) {
+            if (MapBuildingStatuses.isLive(placement.getStatus())) {
                 String state = MapBuildingStatuses.INTACT.equals(placement.getStatus()) ? "完好" : "已摧毁";
                 throw new BizException(ErrorCode.BUILDING_IN_USE,
                         "这栋建筑在地图 " + placement.getMapId() + " 上还有" + state

@@ -6,6 +6,8 @@ import { buildingApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import BuildingShapeEditor from '../../components/building/BuildingShapeEditor.vue'
+import { entranceIssuesOf } from '../../components/building/shapeRules'
+import type { ShapeCellLike, ShapeIssue } from '../../components/building/shapeRules'
 import type { BuildingView, CellSpec, CopyableBuildingView } from '../../api/types'
 
 /**
@@ -14,6 +16,14 @@ import type { BuildingView, CellSpec, CopyableBuildingView } from '../../api/typ
  * 形状用**点格子编辑器**画（批次 3；原来的坐标表格保留为「坐标表」页签）：
  * 局部坐标从 0 起、**不可为负、不可重复**，且**至少一个出入口**（否则后端 40002）。
  * 建筑没有独立的尺寸入参——尺寸由形状的包围盒推出。
+ *
+ * 批次 5（契约 §13.1）：每个出入口格还要满足三条——**自己可通行**（显式 `passable=0` → `40008`）、
+ * **4 邻里要有本建筑 `passable=1` 的格子**（否则 `40006`：进门后进不了楼里）、**至少一侧不在形状内**
+ * （否则 `40007`：门口被自己的格子包住）。**报码顺序与后端逐字对齐**：规则优先
+ * （40008 → 40006 → 40007，后端就是按这三条分三趟全扫）→ 同规则内按 (行, 列)；
+ * 提交时 payload 也按 (行, 列) 排序，所以「后端第一个抛的码」= 用户看到的第一条。
+ * 规则实现在 `components/building/shapeRules.ts`：点格子编辑器实时报警、坐标表上方实时列问题、
+ * 提交前 `validateShape` 再拦一道，三处**共用同一个函数**（不各写一份）。
  *
  * 两个页签**共用同一份 `rows`**（单一数据源）：点格子编辑器绑的是由 `rows` 派生并写回的
  * `shapeCells`，所以不会出现「画了但提交的是另一份数据」。
@@ -156,6 +166,34 @@ async function loadCopyable(): Promise<void> {
   }
 }
 
+/** 错误码 → 一句「该怎么办」（后端为准，这里只补上下文；风格同 shelf / content 各页的 `hintOf`）。 */
+function hintOf(code: number): string {
+  switch (code) {
+    case 40000:
+      return '形状不合法：坐标要从 0 起的非负整数且不重复，每格 cellType 必填，moveCost 不能为负'
+    case 40002:
+      return '形状里至少要有一个出入口（isEntrance=1）'
+    case 40006:
+      return '出入口在建筑内没有可通行的相邻格（进门后进不了楼里）：把它的上下左右某格设为可通行，或换个出入口位置'
+    case 40007:
+      return '出入口不在建筑边缘（上下左右都被自己的格子包住，地图上没人能踏上它）：把它挪到形状边缘'
+    case 40008:
+      return '出入口自己不可通行（门口就是你要踏上去的那一格）：把这一格改成可通行，或换个出入口位置'
+    case 40300:
+      return '需要店家（或管理员）账号才能创建建筑'
+    default:
+      return ''
+  }
+}
+
+function errText(e: unknown): string {
+  if (e instanceof ApiError) {
+    const hint = hintOf(e.code)
+    return `${e.message}（错误码 ${e.code}）${hint ? '，' + hint : ''}`
+  }
+  return e instanceof Error ? e.message : '创建建筑失败，请稍后再试'
+}
+
 function openCreate(): void {
   form.buildingName = ''
   form.buildingDesc = ''
@@ -214,7 +252,24 @@ async function fillGrid(): Promise<void> {
   rows.value = next
 }
 
-/** 提交前的本地校验，逐条对应后端的 40000 / 40002。 */
+/**
+ * 坐标表当前形状的 §13.1 出入口问题（**实时**，与点格子编辑器共用同一个规则函数）。
+ * 坐标表这一侧没有点格子编辑器那种格子标红，所以直接在表上方把问题列出来。
+ */
+const shapeIssues = computed<ShapeIssue[]>(() => {
+  const normalized: ShapeCellLike[] = []
+  for (const r of rows.value) {
+    const rowNo = r.rowNo
+    const colNo = r.colNo
+    if (rowNo === undefined || colNo === undefined) {
+      continue
+    }
+    normalized.push({ rowNo, colNo, passable: r.passable, isEntrance: r.isEntrance })
+  }
+  return entranceIssuesOf(normalized)
+})
+
+/** 提交前的本地校验，逐条对应后端的 40000 / 40002 / 40006 / 40007。 */
 function validateShape(): string {
   if (rows.value.length === 0) {
     return '形状至少要有 1 个格子（后端 40000）'
@@ -244,6 +299,12 @@ function validateShape(): string {
   if (!rows.value.some((r) => r.isEntrance === 1)) {
     return '至少一个出入口（isEntrance=1），否则后端 40002'
   }
+  // 契约 §13.1：每个出入口格都要「楼里能走进去」（40006）且「至少一侧在建筑边缘」（40007）
+  const issues = shapeIssues.value
+  if (issues.length > 0) {
+    const more = issues.length > 1 ? `；另有 ${issues.length - 1} 条，见形状下面的清单` : ''
+    return `出入口不满足规则：${issues[0].text}${more}`
+  }
   return ''
 }
 
@@ -258,8 +319,15 @@ async function submit(): Promise<void> {
     return
   }
 
+  // 按 (行, 列) 排序后再提交：后端是「**按规则分三趟全扫**（40008 → 40006 → 40007）、
+  // 每趟按请求里的格子顺序」，所以把请求顺序固定成 (行, 列) 之后，
+  // 「后端第一个抛的码」= 「前端清单里的第一条」（清单本身就是规则优先 + 同规则按行列）。
+  const ordered = rows.value
+    .slice()
+    .sort((a, b) => (a.rowNo ?? 0) - (b.rowNo ?? 0) || (a.colNo ?? 0) - (b.colNo ?? 0))
+
   const cells: CellSpec[] = []
-  for (const r of rows.value) {
+  for (const r of ordered) {
     const rowNo = r.rowNo
     const colNo = r.colNo
     if (rowNo === undefined || colNo === undefined) {
@@ -290,7 +358,8 @@ async function submit(): Promise<void> {
     await load()
     await router.push(`/buildings/${created.buildingId}`)
   } catch (e) {
-    ElMessage.error(e instanceof ApiError ? e.message : '创建建筑失败，请稍后再试')
+    // 本地已拦一道（validateShape），这里兜底：后端仍返回 40006 / 40007 时给可读提示
+    ElMessage.error(errText(e))
   } finally {
     saving.value = false
   }
@@ -431,8 +500,12 @@ onMounted(() => {
       </template>
 
       <el-text size="small" type="info" class="hint">
-        建筑是「可复用的整体」：形状 = 相对左上角的坐标集合，<b>至少一个出入口</b>；
-        <b>形状一经创建不可改</b>（要新形状就新建一个建筑）。落位到地图上时格子由服务端物化。
+        建筑是「可复用的整体」：形状 = 相对左上角的坐标集合，<b>至少一个出入口</b>，而且每个出入口
+        <b>自己必须可通行</b>（本身是墙就进不去，后端 40008）、<b>4 邻里要有本建筑可通行的格子</b>
+        （否则进门后进不了楼里，后端 40006）、<b>至少一侧要在建筑边缘</b>
+        （否则门口被自己的格子包住，后端 40007）——推论：<b>建筑至少要 2 格</b>（门口旁边要有能站的一格），
+        单格形状必然命中 40006；<b>形状一经创建不可改</b>（要新形状就新建一个建筑）。
+        落位到地图上时格子由服务端物化。
         「删除」是把状态改成「已删除」<b>不是抹掉数据</b>：删掉后不再出现在本列表；但若它还摆在地图上
         （落位是「完好」或「已摧毁」），删除会被后端拒（40907）——要先到那张地图上把这些落位<b>「撤下」</b>
         （撤下对「完好」和「已摧毁」都可以），只有<b>「已撤下」才算让位</b>。
@@ -564,7 +637,9 @@ onMounted(() => {
         </el-form-item>
       </el-form>
 
-      <el-divider content-position="left">形状（至少一个出入口；局部坐标从 0 起）</el-divider>
+      <el-divider content-position="left">
+        形状（至少一个出入口；出入口须「自己可通行」「楼里能走进去」「在建筑边缘」；局部坐标从 0 起）
+      </el-divider>
 
       <el-tabs v-model="shapeTab">
         <el-tab-pane label="点格子编辑器" name="grid">
@@ -643,10 +718,21 @@ onMounted(() => {
       </el-table>
 
       <el-alert
+        v-if="shapeIssues.length > 0"
+        type="error"
+        :closable="false"
+        class="alert shape-note"
+        :title="
+          `出入口不满足规则（${shapeIssues.length} 条）：` +
+          shapeIssues.map((issue) => issue.text).join('；')
+        "
+      />
+
+      <el-alert
         type="info"
         :closable="false"
         class="alert shape-note"
-        title="坐标是相对左上角的局部坐标（从 0 起）。缺省值：地面 / 可通行 / 消耗 1；出入口至少一个。形状创建后不可改。"
+        title="坐标是相对左上角的局部坐标（从 0 起）。缺省值：地面 / 可通行 / 消耗 1；出入口至少一个，且每个出入口「自己可通行」「4 邻里要有本建筑可通行的格子」「至少一侧在建筑边缘」（否则后端 40008 / 40006 / 40007）。形状创建后不可改。"
       />
         </el-tab-pane>
       </el-tabs>

@@ -188,18 +188,28 @@ public final class BuildingDtos {
         }
     }
 
+    /**
+     * 落位视图。
+     *
+     * `buildingName` / `buildingDesc` 是**冗余带出来**的（§13.3）：落位归地图方，而建筑可以被
+     * 转让——前端拿 `buildingId` 去查很可能查不到（那栋楼已经不是他的了），所以名字必须由
+     * 后端在落位查询里一并给出，前端才能在地图详情与画布悬浮上显示"这是哪栋楼"。
+     */
     public record MapBuildingView(
             String mapBuildingId,
             String mapId,
             String buildingId,
+            String buildingName,
+            String buildingDesc,
             Integer originRow,
             Integer originCol,
             String status,
             LocalDateTime createdAt,
             LocalDateTime updatedAt) {
 
-        public static MapBuildingView of(MapBuildingEntity entity) {
+        public static MapBuildingView of(MapBuildingEntity entity, BuildingEntity building) {
             return new MapBuildingView(entity.getMapBuildingId(), entity.getMapId(), entity.getBuildingId(),
+                    building.getBuildingName(), building.getBuildingDesc(),
                     entity.getOriginRow(), entity.getOriginCol(), entity.getStatus(),
                     entity.getCreatedAt(), entity.getUpdatedAt());
         }
@@ -209,11 +219,14 @@ public final class BuildingDtos {
      * 落位详情：落位行 + 物化出来的格子（同样平铺）。
      *
      * 落位接口返回它，前端一次就能拿到"摆在哪、整栋有哪些格"——不用再发一次请求。
+     * 同样带建筑名与说明（§13.3，理由见 {@link MapBuildingView}）。
      */
     public record MapBuildingDetailView(
             String mapBuildingId,
             String mapId,
             String buildingId,
+            String buildingName,
+            String buildingDesc,
             Integer originRow,
             Integer originCol,
             String status,
@@ -221,9 +234,11 @@ public final class BuildingDtos {
             LocalDateTime updatedAt,
             List<MapBuildingCellView> cells) {
 
-        public static MapBuildingDetailView of(MapBuildingEntity entity, List<MapBuildingCellEntity> cells) {
+        public static MapBuildingDetailView of(MapBuildingEntity entity, BuildingEntity building,
+                                               List<MapBuildingCellEntity> cells) {
             return new MapBuildingDetailView(entity.getMapBuildingId(), entity.getMapId(),
-                    entity.getBuildingId(), entity.getOriginRow(), entity.getOriginCol(), entity.getStatus(),
+                    entity.getBuildingId(), building.getBuildingName(), building.getBuildingDesc(),
+                    entity.getOriginRow(), entity.getOriginCol(), entity.getStatus(),
                     entity.getCreatedAt(), entity.getUpdatedAt(),
                     cells.stream().map(MapBuildingCellView::of).toList());
         }

@@ -13,12 +13,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
- * 建筑落位（地图侧）：落位、列表、摧毁、撤下。
+ * 建筑落位（地图侧）：落位、列表、摧毁、撤下、逐格废墟 / 恢复。
  *
  * **权限口径与建筑定义侧是两件事（Q-65）**：这里判的始终是**地图的归属方**——
  * 地图的编辑权 = 章节的归属方（复用 {@link ChapterService#ownerOf}），
@@ -27,6 +29,11 @@ import java.util.Set;
  *
  * **物化在服务端做**（§7.2）：落位行 INTACT + 逐格 {@code T_MAP_BUILDING_CELL}
  * （绝对坐标 = 原点 + 局部坐标，属性从模板复制）。请求体里根本不收格子。
+ *
+ * **重叠只看「生效落位」（完好 ∪ 已摧毁，{@link MapBuildingStatuses#isLive}）**（§13.2）：
+ * 已摧毁的落位仍占着格子，已撤下的才算让位。
+ *
+ * **落位视图带上建筑名与说明**（§13.3）：落位归地图方、建筑可被转让，名字只能由这里带出来。
  */
 @Service
 public class MapBuildingService {
@@ -148,25 +155,29 @@ public class MapBuildingService {
         }
         placementCellRepository.saveAll(materialized);
 
-        return BuildingDtos.MapBuildingDetailView.of(placement, materialized);
+        return BuildingDtos.MapBuildingDetailView.of(placement, building, materialized);
     }
 
     /**
-     * 重叠判定：**只看同一张地图上状态为 {@code INTACT} 的落位**。
+     * 重叠判定：**与同一张地图上的「生效落位」（完好 ∪ 已摧毁）不得重叠**（§13.2）。
      *
-     * 已摧毁 / 已撤下的落位不再占格子——所以撤下一栋之后，同一个位置可以重新摆
-     * （这正是「撤下 = 让位、露出地图底色」在数据上的含义）。
+     * 已摧毁的落位**仍然占着格子**——它的物化格还在图上（多半是废墟），在它上面再摆一栋
+     * 会叠在一起。只有**已撤下**不算：它已经让位、不再占格子，所以撤下一栋之后同一个位置
+     * 可以重新摆（这正是「撤下 = 让位、露出地图底色」在数据上的含义）。
+     *
+     * 「生效落位」的判据只有 {@link MapBuildingStatuses#isLive} 一份，与删除建筑的 40907 共用。
      */
     private void assertNoOverlap(String mapId, Set<String> absoluteCoords) {
         for (MapBuildingEntity existing : placementRepository.findByMapIdOrderByCreatedAtAsc(mapId)) {
-            if (!MapBuildingStatuses.INTACT.equals(existing.getStatus())) {
+            if (!MapBuildingStatuses.isLive(existing.getStatus())) {
                 continue;
             }
             for (MapBuildingCellEntity cell : placementCellRepository
                     .findByMapBuildingIdOrderByRowNoAscColNoAsc(existing.getMapBuildingId())) {
                 if (absoluteCoords.contains(cell.getRowNo() + ":" + cell.getColNo())) {
                     throw new BizException(ErrorCode.PLACEMENT_OVERLAPS,
-                            "落位与已有的完好建筑重叠：" + cell.getRowNo() + "," + cell.getColNo());
+                            "落位与已有的生效落位（" + existing.getStatus() + "）重叠："
+                                    + cell.getRowNo() + "," + cell.getColNo());
                 }
             }
         }
@@ -175,7 +186,8 @@ public class MapBuildingService {
     // ---------- 读 ----------
 
     /**
-     * 某张地图上的落位列表，**每个落位带着它的物化格子 `cells`**（§7.1）。
+     * 某张地图上的落位列表，**每个落位带着它的物化格子 `cells`**（§7.1），
+     * 并带**建筑名与说明**（§13.3——落位归地图方、建筑可被转让，名字只能由后端带出来）。
      *
      * 为什么列表要带格子：{@code T_MAP_BUILDING_CELL} 是**物化层**，摧毁后的 `RUINS`、
      * 出入口 `is_entrance` 都只存在这里。列表不带出来，前端编辑器与验证者就只能直接查库。
@@ -187,13 +199,45 @@ public class MapBuildingService {
     @Transactional(readOnly = true)
     public List<BuildingDtos.MapBuildingDetailView> list(String mapId, String userId) {
         requireOwnedMap(mapId, userId);
-        // ⚠️ 每个落位一次格子查询（N+1）。契约明确"一张图上的落位数与格数都很小"，
-        // 先换可读性；真变大再改成一次批量取（与 ScenarioShareService 里同样的取舍）。
-        return placementRepository.findByMapIdOrderByCreatedAtAsc(mapId).stream()
-                .map(placement -> BuildingDtos.MapBuildingDetailView.of(placement,
-                        placementCellRepository.findByMapBuildingIdOrderByRowNoAscColNoAsc(
-                                placement.getMapBuildingId())))
-                .toList();
+        List<MapBuildingEntity> placements = placementRepository.findByMapIdOrderByCreatedAtAsc(mapId);
+        // 建筑一次批量取回（不做 N+1）；格子仍按落位逐个取——契约明确"格数都很小"
+        Map<String, BuildingEntity> buildings = loadBuildings(placements);
+        List<BuildingDtos.MapBuildingDetailView> views = new ArrayList<>();
+        for (MapBuildingEntity placement : placements) {
+            views.add(BuildingDtos.MapBuildingDetailView.of(placement,
+                    requireBuildingFrom(buildings, placement),
+                    placementCellRepository.findByMapBuildingIdOrderByRowNoAscColNoAsc(
+                            placement.getMapBuildingId())));
+        }
+        return views;
+    }
+
+    /** 这批落位引用的建筑，一次取回；用于落位视图里的 `buildingName` / `buildingDesc`（§13.3）。 */
+    private Map<String, BuildingEntity> loadBuildings(List<MapBuildingEntity> placements) {
+        Set<String> buildingIds = new HashSet<>();
+        for (MapBuildingEntity placement : placements) {
+            buildingIds.add(placement.getBuildingId());
+        }
+        Map<String, BuildingEntity> byId = new HashMap<>();
+        for (BuildingEntity building : buildingRepository.findAllById(buildingIds)) {
+            byId.put(building.getBuildingId(), building);
+        }
+        return byId;
+    }
+
+    private BuildingEntity requireBuildingFrom(Map<String, BuildingEntity> buildings, MapBuildingEntity placement) {
+        BuildingEntity building = buildings.get(placement.getBuildingId());
+        if (building == null) {
+            // 正常路径走不到：建筑是软删除（DELETED 仍是行），没有物理删行这条路
+            throw new BizException(ErrorCode.BUILDING_NOT_FOUND);
+        }
+        return building;
+    }
+
+    /** 取落位引用的建筑（名字 / 说明要用，也保证视图里不会出现空名字）。 */
+    private BuildingEntity requireBuildingOf(MapBuildingEntity placement) {
+        return buildingRepository.findById(placement.getBuildingId())
+                .orElseThrow(() -> new BizException(ErrorCode.BUILDING_NOT_FOUND));
     }
 
     // ---------- 摧毁 / 撤下 ----------
@@ -210,8 +254,7 @@ public class MapBuildingService {
         requireOwnedMap(mapId, userId);
         MapBuildingEntity placement = requireIntactPlacement(mapId, mapBuildingId);
 
-        BuildingEntity building = buildingRepository.findById(placement.getBuildingId())
-                .orElseThrow(() -> new BizException(ErrorCode.BUILDING_NOT_FOUND));
+        BuildingEntity building = requireBuildingOf(placement);
         if (!Integer.valueOf(1).equals(building.getDestructible())) {
             throw new BizException(ErrorCode.BUILDING_NOT_DESTRUCTIBLE,
                     "建筑「" + building.getBuildingName() + "」标记为不可摧毁");
@@ -223,7 +266,7 @@ public class MapBuildingService {
                 .findByMapBuildingIdOrderByRowNoAscColNoAsc(mapBuildingId)) {
             cell.ruin();
         }
-        return BuildingDtos.MapBuildingView.of(placement);
+        return BuildingDtos.MapBuildingView.of(placement, building);
     }
 
     /**
@@ -244,9 +287,10 @@ public class MapBuildingService {
     public BuildingDtos.MapBuildingView remove(String mapId, String mapBuildingId, String userId) {
         requireOwnedMap(mapId, userId);
         MapBuildingEntity placement = requireRemovablePlacement(mapId, mapBuildingId);
+        BuildingEntity building = requireBuildingOf(placement);
         placement.setStatus(MapBuildingStatuses.REMOVED);
         placement.setUpdatedAt(LocalDateTime.now());
-        return BuildingDtos.MapBuildingView.of(placement);
+        return BuildingDtos.MapBuildingView.of(placement, building);
     }
 
     /** 落位必须存在、且属于这张地图——否则 40409（路径参数自洽性）。 */
@@ -371,9 +415,9 @@ public class MapBuildingService {
                 && cells.stream().noneMatch(cell -> MapCellTypes.RUINS.equals(cell.getCellType()));
     }
 
-    /** 落位详情（落位行 + 它的物化格子）——逐格操作的响应，让调用方一次拿到状态与整栋。 */
+    /** 落位详情（落位行 + 建筑名/说明 + 物化格子）——逐格操作的响应，一次拿到状态与整栋。 */
     private BuildingDtos.MapBuildingDetailView placementDetail(MapBuildingEntity placement) {
-        return BuildingDtos.MapBuildingDetailView.of(placement,
+        return BuildingDtos.MapBuildingDetailView.of(placement, requireBuildingOf(placement),
                 placementCellRepository.findByMapBuildingIdOrderByRowNoAscColNoAsc(
                         placement.getMapBuildingId()));
     }

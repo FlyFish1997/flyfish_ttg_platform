@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { dict } from '../../stores/dict'
+import { DEFAULT_PASSABLE, entranceIssuesOf, shortReason } from './shapeRules'
+import type { ShapeIssue } from './shapeRules'
 import type { CellSpec } from '../../api/types'
 
 /**
@@ -9,6 +11,13 @@ import type { CellSpec } from '../../api/types'
  * `v-model` 直接绑 `CellSpec[]`（局部坐标从 0 起）——「没有被点亮的格子」= 不在数组里，
  * 不是「类型为空」。口径与后端 `BuildingService.assertShapeValid` 对齐：
  * 形状非空、坐标非负不重复、**至少一个出入口**（否则 40002）。
+ *
+ * 批次 5（契约 §13.1）再加三条出入口规则，**本地实时报警**（规则在 `./shapeRules`，
+ * 与提交前的本地校验同一个函数）：每个出入口格
+ * 1. **自己必须可通行**（显式 `passable=0` → 40008：门口就是你要踏上去的那一格，进不去）；
+ * 2. 形状内至少有一个 `passable=1` 的 4 邻格（否则 40006：进门后进不了楼里）；
+ * 3. 至少有一个 4 邻位置不在形状内（否则 40007：门口被自己的格子包住）。
+ * **只读模式不报警**（详情页只展示形状）。
  *
  * 网格尺寸只决定「画布范围」：默认 4×4、输入上限 12×12；
  * 但已有形状的包围盒更大时（例如坐标表填出来的 20×20），网格会自动长大到装得下——
@@ -24,13 +33,14 @@ interface GridCell {
   painted: boolean
   entrance: boolean
   impassable: boolean
+  /** 这个出入口格不满足 §13.1 的某条规则（网格上要标出来）。 */
+  bad: boolean
   style: Record<string, string>
   title: string
 }
 
-/** 与后端 `MapDefaults` / `BuildingService` 的缺省格同口径。 */
+/** 与后端 `BuildingService` 的缺省格同口径；`passable` 的缺省值来自 `./shapeRules`（与校验共用）。 */
 const DEFAULT_CELL_TYPE = 'FLOOR'
-const DEFAULT_PASSABLE = 1
 const DEFAULT_MOVE_COST = 1
 /** 字典没给 colorValue 时的兜底（刻意不用任何字典色值）。 */
 const FALLBACK_COLOR = '#e8eaed'
@@ -143,9 +153,36 @@ const clipped = computed(
   () => bboxRows.value > gridRows.value || bboxCols.value > gridCols.value
 )
 
+/**
+ * 出入口的 §13.1 本地校验结果（**实时**：`shape` 一变就重算；只读模式恒为空）。
+ * 规则与提交前的本地校验共用 `entranceIssuesOf`，不两处各写一份。
+ */
+const entranceIssues = computed<ShapeIssue[]>(() => {
+  if (props.readonly) {
+    return []
+  }
+  return entranceIssuesOf(Array.from(shape.value.values()))
+})
+
+/** key "r:c" → 这一格的问题列表（网格标红 + tooltip 用）。 */
+const entranceIssueMap = computed(() => {
+  const m = new Map<string, ShapeIssue[]>()
+  for (const issue of entranceIssues.value) {
+    const key = keyOf(issue.rowNo, issue.colNo)
+    const list = m.get(key)
+    if (list) {
+      list.push(issue)
+    } else {
+      m.set(key, [issue])
+    }
+  }
+  return m
+})
+
 function visualOf(rowNo: number, colNo: number): GridCell {
   const key = keyOf(rowNo, colNo)
   const cell = shape.value.get(key)
+  const problems = entranceIssueMap.value.get(key) ?? []
   if (!cell) {
     return {
       key,
@@ -154,6 +191,7 @@ function visualOf(rowNo: number, colNo: number): GridCell {
       painted: false,
       entrance: false,
       impassable: false,
+      bad: false,
       style: {},
       title: `(${rowNo}, ${colNo}) 空格`
     }
@@ -170,6 +208,10 @@ function visualOf(rowNo: number, colNo: number): GridCell {
   if (cell.effectDesc) {
     parts.push(cell.effectDesc)
   }
+  if (problems.length > 0) {
+    // tooltip 里就说清「哪一格、哪一条不满足」，不用用户去对照下面的清单
+    parts.push('⚠ ' + problems.map((p) => shortReason(p.kind)).join('；'))
+  }
   return {
     key,
     rowNo,
@@ -177,6 +219,7 @@ function visualOf(rowNo: number, colNo: number): GridCell {
     painted: true,
     entrance: cell.isEntrance === 1,
     impassable: cell.passable === 0,
+    bad: problems.length > 0,
     style: { backgroundColor: dict.color('MAP_CELL_TYPE', cell.cellType) ?? FALLBACK_COLOR },
     title: parts.join(' · ')
   }
@@ -359,6 +402,9 @@ onBeforeUnmount(() => {
       <el-tag size="small" type="info">包围盒 {{ bboxRows }} × {{ bboxCols }}</el-tag>
       <el-tag size="small" type="info">格子 {{ cellCount }} 个</el-tag>
       <el-tag size="small" :type="entranceCount > 0 ? 'success' : 'danger'">出入口 {{ entranceCount }} 个</el-tag>
+      <el-tag v-if="!readonly && entranceIssues.length > 0" size="small" type="danger">
+        出入口规则不满足 {{ entranceIssues.length }} 条
+      </el-tag>
       <el-text v-if="hoveredCell" size="small" type="info">
         悬停 ({{ hoveredCell.rowNo }}, {{ hoveredCell.colNo }}) ·
         {{ dict.label('MAP_CELL_TYPE', hoveredCell.cellType) }}
@@ -372,8 +418,9 @@ onBeforeUnmount(() => {
       </el-text>
     </div>
 
-    <!-- 固定高度的槽位：报警出现 / 消失都不改变网格位置（网格上移会让指针底下换成另一格）。
-         onCellEnter 另加了「指针必须真的动过」的闸，这里再把诱因消掉。 -->
+    <!-- 固定最小高度的槽位：报警出现 / 消失都不改变网格位置（网格上移会让指针底下换成另一格）。
+         onCellEnter 另加了「指针必须真的动过」的闸，这里再把诱因消掉。
+         多条出入口问题时给内部滚动，避免把网格一直往下推。 -->
     <div v-if="!readonly" class="alert-slot">
       <el-alert
         v-if="entranceCount === 0"
@@ -382,6 +429,19 @@ onBeforeUnmount(() => {
         class="alert"
         title="形状里还没有出入口：至少一个格子要标 isEntrance=1，否则后端会返回 40002（BUILDING_NEEDS_ENTRANCE）。"
       />
+      <template v-else-if="entranceIssues.length > 0">
+        <el-alert
+          type="error"
+          :closable="false"
+          class="alert"
+          :title="`出入口不满足规则（${entranceIssues.length} 条）：出入口自己必须可通行，4 邻里要有本建筑可通行的格子，并且至少一侧要在建筑边缘——否则后端会返回 40008 / 40006 / 40007（单格形状必然命中 40006：门口旁边要有能站的一格）。`"
+        />
+        <ul class="issues">
+          <li v-for="issue in entranceIssues" :key="`${issue.rowNo}:${issue.colNo}:${issue.kind}`">
+            {{ issue.text }}
+          </li>
+        </ul>
+      </template>
     </div>
 
     <div class="grid-wrap">
@@ -394,6 +454,7 @@ onBeforeUnmount(() => {
             painted: cell.painted,
             entrance: cell.entrance,
             impassable: cell.impassable,
+            bad: cell.bad,
             readonly
           }"
           :style="cell.style"
@@ -402,6 +463,7 @@ onBeforeUnmount(() => {
           @mouseenter="onCellEnter(cell.rowNo, cell.colNo, $event)"
         >
           <span v-if="cell.entrance" class="tri">▲</span>
+          <span v-if="cell.bad" class="badge">!</span>
         </div>
       </div>
     </div>
@@ -438,11 +500,23 @@ onBeforeUnmount(() => {
 .alert-slot {
   /* 单行 el-alert 的实测高度量级：留够，报警出现 / 消失都不推动网格 */
   min-height: 48px;
+  /* 多条问题时给内部滚动，别把网格一路往下推 */
+  max-height: 150px;
+  overflow: auto;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
 }
 .alert-slot .alert {
   width: 100%;
+}
+.issues {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-color-danger);
 }
 .grid-wrap {
   overflow: auto;
@@ -480,6 +554,22 @@ onBeforeUnmount(() => {
 }
 .cell.readonly {
   cursor: default;
+}
+/* 不满足 §13.1 的出入口格：红色内描边 + 角标，和右侧清单一一对应 */
+.cell.bad {
+  box-shadow: inset 0 0 0 2px var(--el-color-danger);
+}
+.cell.bad .tri {
+  color: var(--el-color-danger);
+}
+.badge {
+  position: absolute;
+  top: 0;
+  right: 1px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--el-color-danger);
 }
 .tri {
   position: absolute;

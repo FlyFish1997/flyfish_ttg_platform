@@ -287,8 +287,11 @@ class MapFlowTest extends AbstractApiTest {
     void occupiedCellBlocksTheWholeBatch() {
         String token = createShopAndLogin("it_map_occ_" + suffix);
         String mapId = createMap(token, createStandaloneChapter(token, "有建筑的图"), "3×3", 3, 3);
-        String buildingId = newBuilding(token, "酒馆", 1, List.of(shapeCell(0, 0, 1)));
-        placeBuilding(token, mapId, buildingId, 1, 1);   // 建筑占住 (1,1)
+        String buildingId = newBuilding(token, "酒馆", 1,
+                // 形状至少两格：门口 (0,0) + 一格可通行内室 (0,1)。
+                // §13.1 起单格（1×1）建筑必然 40006——门口 4 邻里不可能有本形状内的可通行格。
+                List.of(shapeCell(0, 0, 1), shapeCell(0, 1, 0)));
+        placeBuilding(token, mapId, buildingId, 1, 1);   // 两格形状落在 (1,1) 与 (1,2)：都在 3×3 内
 
         // ① 只写被占用那一格 → 40908
         ResponseEntity<Map> onlyOccupied = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
@@ -339,7 +342,8 @@ class MapFlowTest extends AbstractApiTest {
     void removedPlacementDoesNotOccupyCells() {
         String token = createShopAndLogin("it_map_rem_" + suffix);
         String mapId = createMap(token, createStandaloneChapter(token, "撤下后的图"), "3×3", 3, 3);
-        String buildingId = newBuilding(token, "可撤下的酒馆", 1, List.of(shapeCell(0, 0, 1)));
+        String buildingId = newBuilding(token, "可撤下的酒馆", 1,
+                List.of(shapeCell(0, 0, 1), shapeCell(0, 1, 0)));   // 门口 + 内室（§13.1）
         String placementId = placeBuilding(token, mapId, buildingId, 1, 1);
 
         // 撤下前先证明"同一坐标确实是被占用的"——否则"撤下后能写"可能只是因为占用判定压根没生效
@@ -368,7 +372,8 @@ class MapFlowTest extends AbstractApiTest {
     void destroyedPlacementStillOccupiesCells() {
         String token = createShopAndLogin("it_map_des_" + suffix);
         String mapId = createMap(token, createStandaloneChapter(token, "被摧毁的图"), "3×3", 3, 3);
-        String buildingId = newBuilding(token, "能拆的酒馆", 1, List.of(shapeCell(0, 0, 1)));
+        String buildingId = newBuilding(token, "能拆的酒馆", 1,
+                List.of(shapeCell(0, 0, 1), shapeCell(0, 1, 0)));   // 门口 + 内室（§13.1）
         String placementId = placeBuilding(token, mapId, buildingId, 1, 1);
 
         ResponseEntity<Map> destroyed = post(
@@ -388,7 +393,8 @@ class MapFlowTest extends AbstractApiTest {
         String token = createShopAndLogin("it_map_scope_" + suffix);
         String withBuilding = createMap(token, createStandaloneChapter(token, "有建筑的图"), "3×3", 3, 3);
         String withoutBuilding = createMap(token, createStandaloneChapter(token, "没建筑的图"), "3×3", 3, 3);
-        String buildingId = newBuilding(token, "只摆在一张图上", 1, List.of(shapeCell(0, 0, 1)));
+        String buildingId = newBuilding(token, "只摆在一张图上", 1,
+                List.of(shapeCell(0, 0, 1), shapeCell(0, 1, 0)));   // 门口 + 内室（§13.1）
         placeBuilding(token, withBuilding, buildingId, 1, 1);
 
         assertThat(put("/api/maps/" + withBuilding + "/cells", Map.of("cells", List.of(

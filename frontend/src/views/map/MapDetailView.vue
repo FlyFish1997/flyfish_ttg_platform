@@ -354,6 +354,19 @@ function buildingLabel(buildingId: string): string {
   return b.buildingName
 }
 
+/**
+ * 列表里显示建筑名：**优先用落位视图自带的 `buildingName`**（§13.3 批次 5 新增）。
+ *
+ * 为什么不能只查 `myBuildings`：落位归地图方、建筑可以被转让——转让之后我按 `buildingId`
+ * 就查不到名字了；后端在落位查询里带出来的名字才是权威。查不到才退回旧文案。
+ */
+function placementBuildingLabel(p: MapBuildingDetailView): string {
+  if (p.buildingName) {
+    return p.buildingName
+  }
+  return buildingLabel(p.buildingId)
+}
+
 /** 画布上摆放：建筑模板（形状）要先取下来，画布才能画预览包围盒/出入口。 */
 async function onPlaceBuildingChange(buildingId: string): Promise<void> {
   placeShape.value = null
@@ -1006,7 +1019,11 @@ onMounted(load)
           </template>
         </el-table-column>
         <el-table-column label="建筑" min-width="200">
-          <template #default="{ row }">{{ buildingLabel(row.buildingId) }}</template>
+          <template #default="{ row }">
+            <el-tooltip :disabled="!row.buildingDesc" :content="row.buildingDesc ?? ''">
+              <span>{{ placementBuildingLabel(row) }}</span>
+            </el-tooltip>
+          </template>
         </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">

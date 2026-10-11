@@ -248,6 +248,15 @@ export interface MapBuildingView {
   mapBuildingId: string
   mapId: string
   buildingId: string
+  /**
+   * 建筑名与说明（批次 5 新增，`docs/接口契约.md` §13.3）。
+   *
+   * **为什么放在落位视图里**：落位归地图方，而建筑可以被转让——前端按 `buildingId` 再去查
+   * 建筑详情会查不到（对当前用户不可见）。所以由后端在落位查询里带出来。
+   * 用途：地图列表与**画布悬浮**显示"这是哪栋楼、它是什么"。
+   */
+  buildingName: string | null
+  buildingDesc: string | null
   originRow: number
   originCol: number
   status: MapBuildingStatus

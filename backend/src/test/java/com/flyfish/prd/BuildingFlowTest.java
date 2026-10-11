@@ -25,6 +25,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 5. **批次 4**（§12.2 / §12.3）：建筑删除（有生效落位 40907、删后不可见）、被授权者放弃授权、
  *    创建时 `cellType` 必填、逐格废墟 / 恢复（含「已摧毁的落位全格恢复后回到完好」）；
  *    以及 2026-10-11 的放宽——**撤下允许作用在「已摧毁」的落位上**（解掉"有废墟的建筑删不掉"的死路）。
+ * 6. **批次 5**（§13.1 / §13.2 / §13.3）：出入口的 **3 条**校验（`40008` 自身可通行 →
+ *    `40006` 形状内要有可通行的 4 邻 → `40007` 要有 4 邻在形状外；对角不算相邻）、
+ *    重叠范围扩到「完好 ∪ 已摧毁」、落位视图带建筑名与说明。
+ *
+ * ⚠️ 批次 5 起**"孤零零一格"不再是合法建筑**（§13.1 的第 1、3 条它都过不了→ 先 40008），
+ * 所以不关心形状细节的用例统一用 {@code minimalShape()}（门口 + 一格内室）。
  *
  * 有几类事实**权限测试照不到**（比如"摧毁只改 cell_type"、"撤下没删格子"），
  * 所以这里有一批 **jdbc 查库断言**——那些才是它们的真凭据。摧毁后的 `RUINS` 与撤下后的
@@ -113,7 +119,7 @@ class BuildingFlowTest extends AbstractApiTest {
         String token = createUserAndLogin("it_bd6_" + suffix, Roles.PLAYER);
 
         ResponseEntity<Map> resp = post("/api/buildings", Map.of(
-                "buildingName", "玩家的房子", "cells", List.of(cell(0, 0, 1))), token);
+                "buildingName", "玩家的房子", "cells", minimalShape()), token);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.FORBIDDEN.code());
@@ -156,7 +162,7 @@ class BuildingFlowTest extends AbstractApiTest {
     @Test
     void disabledBuildingCannotBePlaced() {
         String token = createShopAndLogin("it_bd8_" + suffix);
-        String buildingId = newBuilding(token, "停用楼", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(token, "停用楼", minimalShape());
         String mapId = newMap(token, 3, 3);
 
         ResponseEntity<Map> disabled = post("/api/buildings/" + buildingId + "/disable", null, token);
@@ -179,13 +185,17 @@ class BuildingFlowTest extends AbstractApiTest {
      * effect_desc）与 `is_entrance` 从模板逐格复制。
      *
      * 请求体里只有建筑 id 与原点，格子一格都没传——这就是"物化在服务端"的证据。
+     *
+     * 门口用 `WATER`（`passable=1`）：§13.1 第 3 条要求**出入口自身可通行**，
+     * 所以门口不能再是 `passable=0` 的墙；两种 `cell_type` 仍然不同，
+     * 逐列断言照样能证明"每一列都是照抄模板、不是重新生成的默认值"（尤其 `move_cost=3`）。
      */
     @Test
     void placementMaterializesAbsoluteCellsFromTemplate() {
         String token = createShopAndLogin("it_bd9_" + suffix);
-        String buildingId = newBuilding(token, "带外墙的门厅", 1, List.of(
-                Map.of("rowNo", 0, "colNo", 0, "cellType", "WALL", "passable", 0, "moveCost", 0,
-                        "effectDesc", "外墙", "isEntrance", 1),
+        String buildingId = newBuilding(token, "带涉水门口的门厅", 1, List.of(
+                Map.of("rowNo", 0, "colNo", 0, "cellType", "WATER", "passable", 1, "moveCost", 3,
+                        "effectDesc", "涉水门口", "isEntrance", 1),
                 Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "passable", 1, "moveCost", 2,
                         "effectDesc", "门厅", "isEntrance", 0)));
         String mapId = newMap(token, 5, 5);
@@ -209,13 +219,16 @@ class BuildingFlowTest extends AbstractApiTest {
         // 属性从模板复制（落库口径，逐列断言）
         assertThat(jdbc.queryForObject(
                 "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 1 and col_no = 2",
-                String.class, placementId)).isEqualTo("WALL");
+                String.class, placementId)).isEqualTo("WATER");
         assertThat(jdbc.queryForObject(
                 "select passable from public.t_map_building_cell where map_building_id = ? and row_no = 1 and col_no = 2",
-                Integer.class, placementId)).isEqualTo(0);
+                Integer.class, placementId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select move_cost from public.t_map_building_cell where map_building_id = ? and row_no = 1 and col_no = 2",
+                Integer.class, placementId)).isEqualTo(3);
         assertThat(jdbc.queryForObject(
                 "select effect_desc from public.t_map_building_cell where map_building_id = ? and row_no = 1 and col_no = 2",
-                String.class, placementId)).isEqualTo("外墙");
+                String.class, placementId)).isEqualTo("涉水门口");
         // is_entrance 一并复制
         assertThat(jdbc.queryForObject(
                 "select is_entrance from public.t_map_building_cell where map_building_id = ? and row_no = 1 and col_no = 2",
@@ -244,9 +257,10 @@ class BuildingFlowTest extends AbstractApiTest {
     @Test
     void placementListShowsPlacedBuildingWithMaterializedCells() {
         String token = createShopAndLogin("it_bd10_" + suffix);
-        String buildingId = newBuilding(token, "列表楼", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(token, "列表楼", minimalShape());
         String mapId = newMap(token, 3, 3);
-        String placementId = placeBuilding(token, mapId, buildingId, 2, 2);
+        // 形状是 1×2（门口在左），摆在 (2,1)：北边留一行、东边留一列，正好不越界
+        String placementId = placeBuilding(token, mapId, buildingId, 2, 1);
 
         List<Map<String, Object>> list = dataList(get("/api/maps/" + mapId + "/buildings", token));
 
@@ -258,11 +272,16 @@ class BuildingFlowTest extends AbstractApiTest {
         assertThat(row.get("buildingId")).isEqualTo(buildingId);
 
         List<Map<String, Object>> cells = cellsOf(row);
-        assertThat(cells).hasSize(1);
-        assertThat(cells.get(0).get("rowNo")).isEqualTo(2);
-        assertThat(cells.get(0).get("colNo")).isEqualTo(2);
-        assertThat(cells.get(0).get("cellType")).isEqualTo("FLOOR");
-        assertThat(cells.get(0).get("isEntrance")).isEqualTo(1);
+        assertThat(cells).hasSize(2);
+        assertThat(cells).extracting(c -> c.get("rowNo") + ":" + c.get("colNo"))
+                .containsExactlyInAnyOrder("2:1", "2:2");
+        assertThat(cells).extracting(c -> c.get("cellType")).containsOnly("FLOOR");
+        // 出入口标记跟着物化格走到绝对坐标 (2,1)
+        Map<String, Object> entrance = cells.stream()
+                .filter(c -> Integer.valueOf(1).equals(c.get("isEntrance")))
+                .findFirst().orElseThrow();
+        assertThat(entrance.get("rowNo")).isEqualTo(2);
+        assertThat(entrance.get("colNo")).isEqualTo(1);
     }
 
     // ==================== 落位：校验 ====================
@@ -272,7 +291,7 @@ class BuildingFlowTest extends AbstractApiTest {
     void placementRequiresMapOwner() {
         String owner = createShopAndLogin("it_bd11a_" + suffix);
         String other = createShopAndLogin("it_bd11b_" + suffix);
-        String buildingId = newBuilding(other, "别人家的楼", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(other, "别人家的楼", minimalShape());
         String mapId = newMap(owner, 3, 3);
 
         ResponseEntity<Map> resp = post("/api/maps/" + mapId + "/buildings",
@@ -290,7 +309,7 @@ class BuildingFlowTest extends AbstractApiTest {
     void cannotPlaceInvisibleBuildingIs40408() {
         String mine = createShopAndLogin("it_bd12a_" + suffix);
         String theirs = createShopAndLogin("it_bd12b_" + suffix);
-        String theirBuilding = newBuilding(theirs, "没分享给我的楼", List.of(cell(0, 0, 1)));
+        String theirBuilding = newBuilding(theirs, "没分享给我的楼", minimalShape());
         String myMap = newMap(mine, 3, 3);
 
         ResponseEntity<Map> resp = post("/api/maps/" + myMap + "/buildings",
@@ -309,7 +328,7 @@ class BuildingFlowTest extends AbstractApiTest {
     void placingVisibleButNotOwnedBuildingIs40302() {
         String mine = createShopAndLogin("it_bd12c_" + suffix);
         String theirs = createShopAndLogin("it_bd12d_" + suffix);
-        String theirBuilding = newBuilding(theirs, "授权给我复制的楼", List.of(cell(0, 0, 1)));
+        String theirBuilding = newBuilding(theirs, "授权给我复制的楼", minimalShape());
         shareBuilding(theirs, theirBuilding, mine);
         String myMap = newMap(mine, 3, 3);
 
@@ -366,7 +385,7 @@ class BuildingFlowTest extends AbstractApiTest {
     @Test
     void removedPlacementFreesItsSpot() {
         String token = createShopAndLogin("it_bd15_" + suffix);
-        String buildingId = newBuilding(token, "可撤下的楼", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(token, "可撤下的楼", minimalShape());
         String mapId = newMap(token, 3, 3);
         String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
 
@@ -382,7 +401,7 @@ class BuildingFlowTest extends AbstractApiTest {
     @Test
     void placementMissingMapOrBuildingIs404() {
         String token = createShopAndLogin("it_bd16_" + suffix);
-        String buildingId = newBuilding(token, "正常楼", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(token, "正常楼", minimalShape());
         String mapId = newMap(token, 3, 3);
 
         ResponseEntity<Map> noMap = post("/api/maps/it_no_such_map_" + suffix + "/buildings",
@@ -416,13 +435,16 @@ class BuildingFlowTest extends AbstractApiTest {
     /**
      * 摧毁：`INTACT → DESTROYED`，该落位**所有格子的 `cell_type` 改 RUINS**，
      * **其余列（passable / move_cost / effect_desc / is_entrance）一概不动**（Q-62 未定，不猜）。
+     *
+     * 门口用 `WATER`（`passable=1`）满足 §13.1 第 3 条；`move_cost=7` 是特有值，
+     * 这样"摧毁没把它顺手重置"才验得出来。
      */
     @Test
     void destroyTurnsAllCellsToRuinsAndKeepsOtherColumns() {
         String token = createShopAndLogin("it_bd18_" + suffix);
         String buildingId = newBuilding(token, "能拆的楼", 1, List.of(
-                Map.of("rowNo", 0, "colNo", 0, "cellType", "WALL", "passable", 0, "moveCost", 0,
-                        "effectDesc", "承重墙", "isEntrance", 1),
+                Map.of("rowNo", 0, "colNo", 0, "cellType", "WATER", "passable", 1, "moveCost", 7,
+                        "effectDesc", "涉水门口", "isEntrance", 1),
                 Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "passable", 1, "moveCost", 3,
                         "effectDesc", "大厅", "isEntrance", 0)));
         String mapId = newMap(token, 4, 4);
@@ -444,7 +466,10 @@ class BuildingFlowTest extends AbstractApiTest {
         // 其余列不动
         assertThat(jdbc.queryForObject(
                 "select passable from public.t_map_building_cell where map_building_id = ? and row_no = 1 and col_no = 1",
-                Integer.class, placementId)).isEqualTo(0);
+                Integer.class, placementId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select move_cost from public.t_map_building_cell where map_building_id = ? and row_no = 1 and col_no = 1",
+                Integer.class, placementId)).isEqualTo(7);
         assertThat(jdbc.queryForObject(
                 "select move_cost from public.t_map_building_cell where map_building_id = ? and row_no = 1 and col_no = 2",
                 Integer.class, placementId)).isEqualTo(3);
@@ -466,7 +491,7 @@ class BuildingFlowTest extends AbstractApiTest {
     @Test
     void destroyNonDestructibleBuildingIs40906() {
         String token = createShopAndLogin("it_bd19_" + suffix);
-        String buildingId = newBuilding(token, "不可摧毁的楼", 0, List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(token, "不可摧毁的楼", 0, minimalShape());
         String mapId = newMap(token, 3, 3);
         String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
 
@@ -479,7 +504,7 @@ class BuildingFlowTest extends AbstractApiTest {
                 "select status from public.t_map_building where map_building_id = ?",
                 String.class, placementId)).isEqualTo("INTACT");
         assertThat(jdbc.queryForObject(
-                "select cell_type from public.t_map_building_cell where map_building_id = ?",
+                "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
                 String.class, placementId)).isEqualTo("FLOOR");
     }
 
@@ -595,7 +620,7 @@ class BuildingFlowTest extends AbstractApiTest {
     @Test
     void destroyTwiceIs40902() {
         String token = createShopAndLogin("it_bd21_" + suffix);
-        String buildingId = newBuilding(token, "拆两次", 1, List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(token, "拆两次", 1, minimalShape());
         String mapId = newMap(token, 3, 3);
         String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
 
@@ -629,7 +654,7 @@ class BuildingFlowTest extends AbstractApiTest {
         String mapOwner = createShopAndLogin("it_bd23a_" + suffix);
         String buildingOwner = createShopAndLogin("it_bd23b_" + suffix);
         // 建筑所有者把建筑授权给地图归属方，对方复制成自己的，再摆到自己的图上
-        String source = newBuilding(buildingOwner, "授权楼", List.of(cell(0, 0, 1)));
+        String source = newBuilding(buildingOwner, "授权楼", minimalShape());
         shareBuilding(buildingOwner, source, mapOwner);
         String copiedId = copyBuilding(mapOwner, source);
         String mapId = newMap(mapOwner, 3, 3);
@@ -656,7 +681,7 @@ class BuildingFlowTest extends AbstractApiTest {
     void copyInvisibleBuildingIs40408() {
         String author = createShopAndLogin("it_bd24a_" + suffix);
         String other = createShopAndLogin("it_bd24b_" + suffix);
-        String buildingId = newBuilding(author, "没授权的楼", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(author, "没授权的楼", minimalShape());
 
         ResponseEntity<Map> resp = post("/api/buildings/" + buildingId + "/copy", null, other);
 
@@ -675,7 +700,7 @@ class BuildingFlowTest extends AbstractApiTest {
     @Test
     void ownerCopyingOwnBuildingIs40304() {
         String author = createShopAndLogin("it_bd24c_" + suffix);
-        String buildingId = newBuilding(author, "自己的楼", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(author, "自己的楼", minimalShape());
 
         ResponseEntity<Map> resp = post("/api/buildings/" + buildingId + "/copy", null, author);
 
@@ -733,7 +758,7 @@ class BuildingFlowTest extends AbstractApiTest {
     void revokedShareBlocksCopyAndDisappearsFromCopyableList() {
         String author = createShopAndLogin("it_bd26a_" + suffix);
         String recipient = createShopAndLogin("it_bd26b_" + suffix);
-        String buildingId = newBuilding(author, "先授权再撤回", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(author, "先授权再撤回", minimalShape());
         String shareId = shareBuilding(author, buildingId, recipient);
 
         assertThat(dataList(get("/api/buildings/copyable", recipient)))
@@ -763,7 +788,7 @@ class BuildingFlowTest extends AbstractApiTest {
     void shareListShowsAuthorizationRecords() {
         String author = createShopAndLogin("it_bd27a_" + suffix);
         String recipient = createShopAndLogin("it_bd27b_" + suffix);
-        String buildingId = newBuilding(author, "带授权列表的楼", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(author, "带授权列表的楼", minimalShape());
         shareBuilding(author, buildingId, recipient);
 
         List<Map<String, Object>> shares = dataList(get("/api/buildings/" + buildingId + "/shares", author));
@@ -783,7 +808,7 @@ class BuildingFlowTest extends AbstractApiTest {
     void cannotShareToSelfOrToPlayer() {
         String author = createShopAndLogin("it_bd28_" + suffix);
         String player = createUserAndLogin("it_bd28p_" + suffix, Roles.PLAYER);
-        String buildingId = newBuilding(author, "授权目标校验", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(author, "授权目标校验", minimalShape());
 
         ResponseEntity<Map> toSelf = post("/api/buildings/" + buildingId + "/shares",
                 Map.of("toUserId", uidOf(author)), author);
@@ -801,7 +826,7 @@ class BuildingFlowTest extends AbstractApiTest {
     void revokedShareIsReactivatedNotDuplicated() {
         String author = createShopAndLogin("it_bd29a_" + suffix);
         String recipient = createShopAndLogin("it_bd29b_" + suffix);
-        String buildingId = newBuilding(author, "撤回再授权", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(author, "撤回再授权", minimalShape());
         String shareId = shareBuilding(author, buildingId, recipient);
         post("/api/buildings/" + buildingId + "/shares/" + shareId + "/revoke", null, author);
 
@@ -868,7 +893,7 @@ class BuildingFlowTest extends AbstractApiTest {
         String author = createShopAndLogin("it_bd31a_" + suffix);
         String recipient = createShopAndLogin("it_bd31b_" + suffix);
         String newOwner = createShopAndLogin("it_bd31c_" + suffix);
-        String buildingId = newBuilding(author, "转让后旧授权失效", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(author, "转让后旧授权失效", minimalShape());
         shareBuilding(author, buildingId, recipient);
         post("/api/buildings/" + buildingId + "/transfer", Map.of("toUserId", uidOf(newOwner)), author);
 
@@ -896,7 +921,7 @@ class BuildingFlowTest extends AbstractApiTest {
         String owner = createShopAndLogin("it_bd32a_" + suffix);
         String recipient = createShopAndLogin("it_bd32b_" + suffix);
         String stranger = createShopAndLogin("it_bd32c_" + suffix);
-        String buildingId = newBuilding(owner, "只给被授权者看", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(owner, "只给被授权者看", minimalShape());
 
         ResponseEntity<Map> hidden = get("/api/buildings/" + buildingId, stranger);
         assertThat(hidden.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
@@ -906,7 +931,7 @@ class BuildingFlowTest extends AbstractApiTest {
         ResponseEntity<Map> visible = get("/api/buildings/" + buildingId, recipient);
         assertThat(visible.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(data(visible).get("buildingId")).isEqualTo(buildingId);
-        assertThat(nestedList(visible, "cells")).hasSize(1);
+        assertThat(nestedList(visible, "cells")).hasSize(2);
     }
 
     /**
@@ -920,7 +945,7 @@ class BuildingFlowTest extends AbstractApiTest {
         String author = createShopAndLogin("it_bd34a_" + suffix);
         String recipient = createShopAndLogin("it_bd34b_" + suffix);
         String stranger = createShopAndLogin("it_bd34c_" + suffix);
-        String buildingId = newBuilding(author, "写权限分档", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(author, "写权限分档", minimalShape());
         shareBuilding(author, buildingId, recipient);
 
         // 被授权者看得见、但没有写权 → 40302
@@ -958,8 +983,8 @@ class BuildingFlowTest extends AbstractApiTest {
     void mineListOnlyContainsMyBuildings() {
         String me = createShopAndLogin("it_bd33a_" + suffix);
         String other = createShopAndLogin("it_bd33b_" + suffix);
-        String myBuilding = newBuilding(me, "我的楼", List.of(cell(0, 0, 1)));
-        String theirBuilding = newBuilding(other, "别人的楼", List.of(cell(0, 0, 1)));
+        String myBuilding = newBuilding(me, "我的楼", minimalShape());
+        String theirBuilding = newBuilding(other, "别人的楼", minimalShape());
 
         List<String> ids = dataList(get("/api/buildings/mine", me)).stream()
                 .map(row -> row.get("buildingId").toString())
@@ -978,7 +1003,7 @@ class BuildingFlowTest extends AbstractApiTest {
         String mapId = newMap(token, 3, 3);
 
         // 完好落位
-        String intactBuilding = newBuilding(token, "有完好落位", 1, List.of(cell(0, 0, 1)));
+        String intactBuilding = newBuilding(token, "有完好落位", 1, minimalShape());
         placeBuilding(token, mapId, intactBuilding, 0, 0);
         ResponseEntity<Map> blocked = post("/api/buildings/" + intactBuilding + "/delete", null, token);
         assertThat(blocked.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
@@ -987,7 +1012,7 @@ class BuildingFlowTest extends AbstractApiTest {
                 String.class, intactBuilding)).as("删失败不能改状态").isEqualTo("ENABLED");
 
         // 已摧毁的落位也算「生效落位」——它还在图上占着格子
-        String destroyedBuilding = newBuilding(token, "有摧毁落位", 1, List.of(cell(0, 0, 1)));
+        String destroyedBuilding = newBuilding(token, "有摧毁落位", 1, minimalShape());
         String destroyedPlacement = placeBuilding(token, mapId, destroyedBuilding, 1, 0);
         post("/api/maps/" + mapId + "/buildings/" + destroyedPlacement + "/destroy", null, token);
         ResponseEntity<Map> blockedByDestroyed =
@@ -1000,7 +1025,7 @@ class BuildingFlowTest extends AbstractApiTest {
     @Test
     void deleteAllowedWhenNoLivePlacementRemains() {
         String token = createShopAndLogin("it_bd41_" + suffix);
-        String buildingId = newBuilding(token, "撤下后可删", 1, List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(token, "撤下后可删", 1, minimalShape());
         String mapId = newMap(token, 3, 3);
         String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
         post("/api/maps/" + mapId + "/buildings/" + placementId + "/remove", null, token);
@@ -1030,7 +1055,7 @@ class BuildingFlowTest extends AbstractApiTest {
     @Test
     void destroyedPlacementCanBeRemovedSoBuildingBecomesDeletable() {
         String token = createShopAndLogin("it_bd54_" + suffix);
-        String buildingId = newBuilding(token, "废墟死路", 1, List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(token, "废墟死路", 1, minimalShape());
         String mapId = newMap(token, 3, 3);
         String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
 
@@ -1062,7 +1087,7 @@ class BuildingFlowTest extends AbstractApiTest {
     void deletedBuildingIsInvisibleAndUnplaceable() {
         String owner = createShopAndLogin("it_bd42a_" + suffix);
         String recipient = createShopAndLogin("it_bd42b_" + suffix);
-        String buildingId = newBuilding(owner, "待删除的楼", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(owner, "待删除的楼", minimalShape());
         shareBuilding(owner, buildingId, recipient);
         String mapId = newMap(owner, 3, 3);
 
@@ -1113,7 +1138,7 @@ class BuildingFlowTest extends AbstractApiTest {
     void recipientCanAbandonShare() {
         String author = createShopAndLogin("it_bd43a_" + suffix);
         String recipient = createShopAndLogin("it_bd43b_" + suffix);
-        String buildingId = newBuilding(author, "放弃授权", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(author, "放弃授权", minimalShape());
         String shareId = shareBuilding(author, buildingId, recipient);
         assertThat(dataList(get("/api/buildings/copyable", recipient)))
                 .extracting(row -> row.get("buildingId").toString()).contains(buildingId);
@@ -1145,7 +1170,7 @@ class BuildingFlowTest extends AbstractApiTest {
         String author = createShopAndLogin("it_bd44a_" + suffix);
         String recipient = createShopAndLogin("it_bd44b_" + suffix);
         String stranger = createShopAndLogin("it_bd44c_" + suffix);
-        String buildingId = newBuilding(author, "谁能放弃", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(author, "谁能放弃", minimalShape());
         String shareId = shareBuilding(author, buildingId, recipient);
 
         // 作者该走 revoke；用 abandon → 看得见但不许写 → 40302
@@ -1167,7 +1192,7 @@ class BuildingFlowTest extends AbstractApiTest {
         assertThat(missing.getBody().get("code")).isEqualTo(ErrorCode.SHARE_NOT_FOUND.code());
 
         // 记录不属于这个建筑（路径参数自相矛盾）→ 40404
-        String otherBuilding = newBuilding(author, "另一栋楼", List.of(cell(0, 0, 1)));
+        String otherBuilding = newBuilding(author, "另一栋楼", minimalShape());
         ResponseEntity<Map> mismatch = post(
                 "/api/buildings/" + otherBuilding + "/shares/" + shareId + "/abandon", null, recipient);
         assertThat(mismatch.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
@@ -1202,7 +1227,13 @@ class BuildingFlowTest extends AbstractApiTest {
 
     // ==================== 批次 4：cellType 必填（§12.3）====================
 
-    /** `cellType` 缺失 / 空白 → 40000（批次 4 起必填）。 */
+    /**
+     * `cellType` 缺失 / 空白 → 40000（批次 4 起必填）。
+     *
+     * 这里的载荷故意还是**单格**（批次 5 起单格本身也不合法）：`cellType` 是**逐格**校验的，
+     * 排在出入口相邻规则**之前**——所以缺类型先撞 40000，而不是 40006。
+     * 这条顺序本身也值得钉住：用户填了空类型时，该告诉他"类型没填"，不是"门口没邻居"。
+     */
     @Test
     void createBuildingWithoutCellTypeIs40000() {
         String token = createShopAndLogin("it_bd46_" + suffix);
@@ -1225,27 +1256,37 @@ class BuildingFlowTest extends AbstractApiTest {
     void passableAndMoveCostStillDefaultWhenOmitted() {
         String token = createShopAndLogin("it_bd47_" + suffix);
 
+        // 只给 cellType（与是否出入口）：形状是 §13.1 要求的最小合法形状（门口 + 一格内室）
         ResponseEntity<Map> resp = post("/api/buildings", Map.of(
                 "buildingName", "只给类型",
-                "cells", List.of(Map.of("rowNo", 0, "colNo", 0, "cellType", "FLOOR", "isEntrance", 1))), token);
+                "cells", List.of(
+                        Map.of("rowNo", 0, "colNo", 0, "cellType", "FLOOR", "isEntrance", 1),
+                        Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "isEntrance", 0))), token);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         String buildingId = data(resp).get("buildingId").toString();
-        assertThat(jdbc.queryForObject("select passable from public.t_building_cell where building_id = ?",
+        assertThat(jdbc.queryForObject(
+                "select passable from public.t_building_cell where building_id = ? and row_no = 0 and col_no = 0",
                 Integer.class, buildingId)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("select move_cost from public.t_building_cell where building_id = ?",
+        assertThat(jdbc.queryForObject(
+                "select move_cost from public.t_building_cell where building_id = ? and row_no = 0 and col_no = 0",
                 Integer.class, buildingId)).isEqualTo(1);
     }
 
     // ==================== 批次 4：逐格废墟 / 恢复（§12.3）====================
 
-    /** 逐格废墟：只改这一格的 `cellType`，其余属性不动，**落位状态不变**。 */
+    /**
+     * 逐格废墟：只改这一格的 `cellType`，其余属性不动，**落位状态不变**。
+     *
+     * 门口用 `WATER`（`passable=1`）满足 §13.1 第 3 条；`move_cost=7`、`effect_desc=涉水门口`
+     * 都是"特有的值"，这样"其余列没被顺手重置成默认值"才验得出来。
+     */
     @Test
     void ruinOneCellKeepsPlacementIntactAndOtherColumns() {
         String token = createShopAndLogin("it_bd48_" + suffix);
         String buildingId = newBuilding(token, "逐格废墟", 1, List.of(
-                Map.of("rowNo", 0, "colNo", 0, "cellType", "WALL", "passable", 0, "moveCost", 0,
-                        "effectDesc", "外墙", "isEntrance", 1),
+                Map.of("rowNo", 0, "colNo", 0, "cellType", "WATER", "passable", 1, "moveCost", 7,
+                        "effectDesc", "涉水门口", "isEntrance", 1),
                 Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "passable", 1, "moveCost", 2,
                         "effectDesc", "门厅", "isEntrance", 0)));
         String mapId = newMap(token, 3, 3);
@@ -1262,10 +1303,13 @@ class BuildingFlowTest extends AbstractApiTest {
         // 其余列一概不动（Q-62 未定，不猜）
         assertThat(jdbc.queryForObject(
                 "select passable from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
-                Integer.class, placementId)).isEqualTo(0);
+                Integer.class, placementId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select move_cost from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                Integer.class, placementId)).isEqualTo(7);
         assertThat(jdbc.queryForObject(
                 "select effect_desc from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
-                String.class, placementId)).isEqualTo("外墙");
+                String.class, placementId)).isEqualTo("涉水门口");
         assertThat(jdbc.queryForObject(
                 "select is_entrance from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
                 Integer.class, placementId)).isEqualTo(1);
@@ -1277,18 +1321,32 @@ class BuildingFlowTest extends AbstractApiTest {
         assertThat(placementRow(token, mapId, placementId).get("status")).isEqualTo("INTACT");
     }
 
-    /** 逐格恢复：从**建筑模板**的同局部坐标抄回五项（形状不可改 ⇒ 模板就是原状）。 */
+    /**
+     * 逐格恢复：从**建筑模板**的同局部坐标抄回五项（形状不可改 ⇒ 模板就是原状）。
+     *
+     * 为了证明"五项**都**被抄回来了"而不是碰巧没变，这里分两步制造差异：
+     * ① 用 `ruin` 把 `cell_type` 改成废墟（接口能做的那一步）；
+     * ② 剩下的四项没有任何接口能改，就用 jdbc 直接改成另一组值（**注入**）——
+     *    然后 `restore` 必须把它们全部还原成模板值。
+     *
+     * 门口用 `WATER`（`passable=1`）满足 §13.1 第 3 条。
+     */
     @Test
     void restoreCellCopiesTemplateValuesBack() {
         String token = createShopAndLogin("it_bd49_" + suffix);
         String buildingId = newBuilding(token, "逐格恢复", 1, List.of(
-                Map.of("rowNo", 0, "colNo", 0, "cellType", "WALL", "passable", 0, "moveCost", 0,
-                        "effectDesc", "外墙", "isEntrance", 1),
+                Map.of("rowNo", 0, "colNo", 0, "cellType", "WATER", "passable", 1, "moveCost", 7,
+                        "effectDesc", "涉水门口", "isEntrance", 1),
                 Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "passable", 1, "moveCost", 2,
                         "effectDesc", "门厅", "isEntrance", 0)));
         String mapId = newMap(token, 3, 3);
         String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
         post("/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/0/ruin", null, token);
+        // 注入：把这一格改成"处处都不是原状"，看 restore 能不能全抄回来
+        jdbc.update("update public.t_map_building_cell set cell_type = 'OBSTACLE', passable = 0, "
+                        + "move_cost = 99, effect_desc = '被外因改过', is_entrance = 0 "
+                        + "where map_building_id = ? and row_no = 0 and col_no = 0",
+                placementId);
 
         ResponseEntity<Map> resp = post(
                 "/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/0/restore", null, token);
@@ -1297,16 +1355,16 @@ class BuildingFlowTest extends AbstractApiTest {
         assertThat(data(resp).get("status")).isEqualTo("INTACT");
         assertThat(jdbc.queryForObject(
                 "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
-                String.class, placementId)).isEqualTo("WALL");
+                String.class, placementId)).isEqualTo("WATER");
         assertThat(jdbc.queryForObject(
                 "select passable from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
-                Integer.class, placementId)).isEqualTo(0);
+                Integer.class, placementId)).isEqualTo(1);
         assertThat(jdbc.queryForObject(
                 "select move_cost from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
-                Integer.class, placementId)).isEqualTo(0);
+                Integer.class, placementId)).isEqualTo(7);
         assertThat(jdbc.queryForObject(
                 "select effect_desc from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
-                String.class, placementId)).isEqualTo("外墙");
+                String.class, placementId)).isEqualTo("涉水门口");
         assertThat(jdbc.queryForObject(
                 "select is_entrance from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
                 Integer.class, placementId)).isEqualTo(1);
@@ -1358,7 +1416,7 @@ class BuildingFlowTest extends AbstractApiTest {
     void cellOpsCheckOwnerAndCoordinates() {
         String owner = createShopAndLogin("it_bd51a_" + suffix);
         String other = createShopAndLogin("it_bd51b_" + suffix);
-        String buildingId = newBuilding(owner, "逐格权限", List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(owner, "逐格权限", minimalShape());
         String mapId = newMap(owner, 3, 3);
         String placementId = placeBuilding(owner, mapId, buildingId, 0, 0);
 
@@ -1388,7 +1446,7 @@ class BuildingFlowTest extends AbstractApiTest {
 
         // 这几下都没改到那一格
         assertThat(jdbc.queryForObject(
-                "select cell_type from public.t_map_building_cell where map_building_id = ?",
+                "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
                 String.class, placementId)).isEqualTo("FLOOR");
     }
 
@@ -1401,7 +1459,7 @@ class BuildingFlowTest extends AbstractApiTest {
     @Test
     void ruinOnRemovedPlacementKeepsRemovedStatus() {
         String token = createShopAndLogin("it_bd52_" + suffix);
-        String buildingId = newBuilding(token, "撤下后逐格", 1, List.of(cell(0, 0, 1)));
+        String buildingId = newBuilding(token, "撤下后逐格", 1, minimalShape());
         String mapId = newMap(token, 3, 3);
         String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
         post("/api/maps/" + mapId + "/buildings/" + placementId + "/remove", null, token);
@@ -1416,8 +1474,229 @@ class BuildingFlowTest extends AbstractApiTest {
         assertThat(restored.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(data(restored).get("status")).isEqualTo("REMOVED");
         assertThat(jdbc.queryForObject(
-                "select cell_type from public.t_map_building_cell where map_building_id = ?",
+                "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
                 String.class, placementId)).isEqualTo("FLOOR");
+    }
+
+    // ==================== 批次 5：出入口相邻校验（§13.1）====================
+
+    /**
+     * 门口在形状内**没有可通行的相邻格** → `40006`（进门后进不了楼里）。
+     *
+     * 这里门口的邻居是一堵墙（`passable=0`），所以形状"有邻居"但不"走得动"。
+     */
+    @Test
+    void entranceWithoutPassableNeighbourIs40006() {
+        String token = createShopAndLogin("it_bd56_" + suffix);
+
+        ResponseEntity<Map> resp = post("/api/buildings", Map.of(
+                "buildingName", "门口被墙堵死",
+                "cells", List.of(
+                        cell(0, 0, 1),
+                        Map.of("rowNo", 0, "colNo", 1, "cellType", "WALL", "passable", 0,
+                                "isEntrance", 0))), token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.ENTRANCE_NO_PASSABLE_NEIGHBOUR.code());
+    }
+
+    /**
+     * 门口**四周都被自己的格子包住** → `40007`（地图上没有任何位置能踏上它）。
+     *
+     * 3×3 实心块、正中间一格是门：4 邻全在形状内（且都可通行，所以能过 40006 那一关）。
+     */
+    @Test
+    void entranceWalledInByOwnCellsIs40007() {
+        String token = createShopAndLogin("it_bd57_" + suffix);
+
+        ResponseEntity<Map> resp = post("/api/buildings", Map.of(
+                "buildingName", "包在正中间的门",
+                "cells", List.of(
+                        cell(0, 0, 0), cell(0, 1, 0), cell(0, 2, 0),
+                        cell(1, 0, 0), cell(1, 1, 1), cell(1, 2, 0),
+                        cell(2, 0, 0), cell(2, 1, 0), cell(2, 2, 0))), token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.ENTRANCE_NOT_ON_EDGE.code());
+    }
+
+    /**
+     * **对角不算相邻**（否证「用了 8 邻」）：
+     * 门口唯一的同伴在斜角上 → 仍然 `40006`；把同伴挪到正下方（4 邻）→ 通过。
+     *
+     * 两条放在一起才是否证：只看第一条，"任何形状都 40006"也能让它变绿。
+     */
+    @Test
+    void diagonalNeighbourDoesNotCountAsAdjacent() {
+        String token = createShopAndLogin("it_bd58_" + suffix);
+
+        ResponseEntity<Map> diagonalOnly = post("/api/buildings", Map.of(
+                "buildingName", "只有斜角邻居",
+                "cells", List.of(cell(0, 0, 1), cell(1, 1, 0))), token);
+        assertThat(diagonalOnly.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(diagonalOnly.getBody().get("code"))
+                .as("斜角相邻不算相邻：门口还是没有可通行的 4 邻")
+                .isEqualTo(ErrorCode.ENTRANCE_NO_PASSABLE_NEIGHBOUR.code());
+
+        ResponseEntity<Map> orthogonal = post("/api/buildings", Map.of(
+                "buildingName", "正下方有内室",
+                "cells", List.of(cell(0, 0, 1), cell(1, 0, 0))), token);
+        assertThat(orthogonal.getStatusCode()).as("4 邻有可通行格就通过：%s", orthogonal.getBody())
+                .isEqualTo(HttpStatus.OK);
+    }
+
+    /**
+     * 出入口格**自身**必须可通行 → `40008`（门口是你要踏上去的那一格）。
+     *
+     * 两条载荷都**同时**踩中别的毛病，用来钉住错误码的**优先顺序**：
+     * 单格形状（同时也撞 40006）、3×3 实心块正中间的门（同时也撞 40007）——都必须**先报 40008**。
+     */
+    @Test
+    void entranceNotPassableIs40008() {
+        String token = createShopAndLogin("it_bd62_" + suffix);
+
+        ResponseEntity<Map> single = post("/api/buildings", Map.of(
+                "buildingName", "门自己就过不去",
+                "cells", List.of(Map.of("rowNo", 0, "colNo", 0, "cellType", "WALL",
+                        "passable", 0, "isEntrance", 1))), token);
+        assertThat(single.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(single.getBody().get("code"))
+                .as("自身不可通行排在 40006 之前")
+                .isEqualTo(ErrorCode.ENTRANCE_NOT_PASSABLE.code());
+
+        ResponseEntity<Map> walled = post("/api/buildings", Map.of(
+                "buildingName", "包在中间又不可通行的门",
+                "cells", List.of(
+                        cell(0, 0, 0), cell(0, 1, 0), cell(0, 2, 0),
+                        cell(1, 0, 0), Map.of("rowNo", 1, "colNo", 1, "cellType", "WALL",
+                                "passable", 0, "isEntrance", 1), cell(1, 2, 0),
+                        cell(2, 0, 0), cell(2, 1, 0), cell(2, 2, 0))), token);
+        assertThat(walled.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(walled.getBody().get("code"))
+                .as("自身不可通行排在 40007 之前")
+                .isEqualTo(ErrorCode.ENTRANCE_NOT_PASSABLE.code());
+
+        // 对照：门口可通行、且有可通行内室 → 通过
+        ResponseEntity<Map> fine = post("/api/buildings", Map.of(
+                "buildingName", "门口可通行",
+                "cells", List.of(cell(0, 0, 1), cell(0, 1, 0))), token);
+        assertThat(fine.getStatusCode()).as("门口可通行就通过：%s", fine.getBody()).isEqualTo(HttpStatus.OK);
+    }
+
+    /**
+     * 出入口的 `passable` **缺省按 1**：不传就是可通行，不会被 `40008` 拦。
+     *
+     * 与 `newCell` 的 `passable == null ? 1` 同口径——判定用的通行性必须和落库的一致。
+     */
+    @Test
+    void entranceWithDefaultPassableIsAccepted() {
+        String token = createShopAndLogin("it_bd63_" + suffix);
+
+        ResponseEntity<Map> resp = post("/api/buildings", Map.of(
+                "buildingName", "门口没写 passable",
+                "cells", List.of(
+                        Map.of("rowNo", 0, "colNo", 0, "cellType", "FLOOR", "isEntrance", 1),
+                        Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "isEntrance", 0))), token);
+
+        assertThat(resp.getStatusCode()).as("缺省按 1：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        String buildingId = data(resp).get("buildingId").toString();
+        assertThat(jdbc.queryForObject(
+                "select passable from public.t_building_cell where building_id = ? and row_no = 0 and col_no = 0",
+                Integer.class, buildingId)).isEqualTo(1);
+    }
+
+    // ==================== 批次 5：重叠含已摧毁（§13.2）====================
+
+    /**
+     * 与**已摧毁**落位重叠也拒 `40905`（§13.2）：废墟还占着格子。
+     *
+     * 同一用例里对照"不重叠照摆"与"撤下后位置让出来"，证明这不是"有废墟就全图禁摆"。
+     */
+    @Test
+    void placementOverlappingDestroyedIs40905() {
+        String token = createShopAndLogin("it_bd59_" + suffix);
+        String buildingId = newBuilding(token, "废墟也占位", 1, minimalShape());
+        String mapId = newMap(token, 3, 3);
+        String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
+        post("/api/maps/" + mapId + "/buildings/" + placementId + "/destroy", null, token);
+
+        // 与废墟的物化格 (0,1) 重叠 → 40905
+        ResponseEntity<Map> overlap = post("/api/maps/" + mapId + "/buildings",
+                Map.of("buildingId", buildingId, "originRow", 0, "originCol", 1), token);
+        assertThat(overlap.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(overlap.getBody().get("code")).isEqualTo(ErrorCode.PLACEMENT_OVERLAPS.code());
+
+        // 不重叠的那一行照摆
+        placeBuilding(token, mapId, buildingId, 1, 0);
+
+        // 撤下废墟 → 让位 → 原位置可以重新摆
+        post("/api/maps/" + mapId + "/buildings/" + placementId + "/remove", null, token);
+        placeBuilding(token, mapId, buildingId, 0, 0);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_map_building where map_id = ?",
+                Integer.class, mapId)).isEqualTo(3);
+    }
+
+    // ==================== 批次 5：落位视图带建筑名（§13.3）====================
+
+    /** 落位（与它的详情）都带 `buildingName` / `buildingDesc`。 */
+    @Test
+    void placementViewCarriesBuildingNameAndDesc() {
+        String token = createShopAndLogin("it_bd60_" + suffix);
+        String buildingId = newBuilding(token, "观星台", 1, minimalShape());
+        String mapId = newMap(token, 3, 3);
+
+        ResponseEntity<Map> placed = post("/api/maps/" + mapId + "/buildings",
+                Map.of("buildingId", buildingId, "originRow", 0, "originCol", 0), token);
+        assertThat(placed.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(placed).get("buildingName")).isEqualTo("观星台");
+        assertThat(data(placed).get("buildingDesc")).isEqualTo("测试建筑");
+        String placementId = data(placed).get("mapBuildingId").toString();
+
+        // 列表（详情视图）也带
+        Map<String, Object> row = placementRow(token, mapId, placementId);
+        assertThat(row.get("buildingName")).isEqualTo("观星台");
+        assertThat(row.get("buildingDesc")).isEqualTo("测试建筑");
+
+        // 逐格操作的响应（详情形状）与摧毁 / 撤下（视图形状）同样带
+        assertThat(data(post("/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/0/ruin",
+                null, token)).get("buildingName")).isEqualTo("观星台");
+        assertThat(data(post("/api/maps/" + mapId + "/buildings/" + placementId + "/destroy",
+                null, token)).get("buildingName")).isEqualTo("观星台");
+        assertThat(data(post("/api/maps/" + mapId + "/buildings/" + placementId + "/remove",
+                null, token)).get("buildingName")).isEqualTo("观星台");
+    }
+
+    /**
+     * **转让之后地图上仍能读到建筑名**——这正是把 `buildingName` 放后端的理由（§13.3）。
+     *
+     * 转让之后：① 地图归属方**已经不是**建筑所有者、也没有授权 → `GET /api/buildings/{id}` 是 40408；
+     * ② 新所有者**不是**地图归属方 → 他连这张图的落位列表都读不到（40407）。
+     * 所以前端无论站在哪一边，都不可能自己"按 buildingId 查名字"——名字只能由落位视图带出来。
+     */
+    @Test
+    void placementStillShowsBuildingNameAfterTransfer() {
+        String mapOwner = createShopAndLogin("it_bd61a_" + suffix);
+        String newOwner = createShopAndLogin("it_bd61b_" + suffix);
+        String buildingId = newBuilding(mapOwner, "转让后仍显示", 1, minimalShape());
+        String mapId = newMap(mapOwner, 3, 3);
+        String placementId = placeBuilding(mapOwner, mapId, buildingId, 0, 0);
+
+        ResponseEntity<Map> transferred = post("/api/buildings/" + buildingId + "/transfer",
+                Map.of("toUserId", uidOf(newOwner)), mapOwner);
+        assertThat(transferred.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        // 地图归属方仍读得到落位，且名字还在
+        Map<String, Object> row = placementRow(mapOwner, mapId, placementId);
+        assertThat(row.get("buildingId")).isEqualTo(buildingId);
+        assertThat(row.get("buildingName")).isEqualTo("转让后仍显示");
+
+        // 而他自己去查那栋建筑已经查不到了（40408）——前端 join 的路走不通
+        assertThat(get("/api/buildings/" + buildingId, mapOwner).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        // 新所有者也不是地图归属方，读不到这张图的落位列表（40407）
+        assertThat(get("/api/maps/" + mapId + "/buildings", newOwner).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     // ==================== 辅助 ====================
@@ -1426,6 +1705,17 @@ class BuildingFlowTest extends AbstractApiTest {
     private Map<String, Object> cell(int rowNo, int colNo, int isEntrance) {
         return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", "FLOOR",
                 "passable", 1, "moveCost", 1, "isEntrance", isEntrance);
+    }
+
+    /**
+     * **最小的合法形状**（§13.1 之后）：一格门口 + 一格可通行的内室。
+     *
+     * 批次 5 起"孤零零一格"不再是合法建筑——门口既要在形状内有一个可通行的相邻格（否则 40006），
+     * 又要有一个 4 邻在形状外（否则 40007）；1 格形状连第一个条件都过不了。
+     * 所以凡是不关心形状细节的用例，都用这个 2 格形状。
+     */
+    private List<Map<String, Object>> minimalShape() {
+        return List.of(cell(0, 0, 1), cell(0, 1, 0));
     }
 
     private String newBuilding(String token, String name, List<Map<String, Object>> cells) {
