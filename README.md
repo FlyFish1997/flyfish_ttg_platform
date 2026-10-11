@@ -93,8 +93,15 @@ flyfish_prd/
 ## 快速开始（后端）
 
 ```powershell
-.\start.ps1 -Demo -Reset     # 一键：生成 schema.sql → 重建开发库 → 起后端（带演示数据）
+# 一键：生成 schema.sql → 重建开发库 → 起后端（带演示数据）
+.\start.ps1 -Demo -Reset
+
+# 本机（PowerShell 5.1 + 执行策略全为 Undefined）请用这行，否则报「因为在此系统上禁止运行脚本」
+powershell -ExecutionPolicy Bypass -File .\start.ps1 -Demo -Reset
 ```
+
+> ⚠️ `start.ps1` **必须带 UTF-8 BOM**：PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI 读，中文被毁的同时
+> **吞掉引号**导致解析失败（2026-10-11 实测并已修复）。改这个文件请保持带 BOM，详见 [`部署与启动.md`](docs/部署与启动.md) §3。
 
 起来后打开 **http://localhost:8080/** —— 那是一个**开发期临时体验页**，
 能把内容链点一遍（建剧本 → 加章节 → 发布 → 上架 → 分享）。
