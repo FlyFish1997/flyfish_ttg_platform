@@ -22,6 +22,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *    撤下**完全不动格子数据**；两个终态都不再接受摧毁/撤下 → 40902。
  * 4. **判法总纲**（§7.2）：不可见 → 404（`40408`/`40407`），看得见但不许写 → 403（`40302`）——
  *    **读接口与写接口同一套**，落位列表还带物化格子（`data[].cells[]`）。
+ * 5. **批次 4**（§12.2 / §12.3）：建筑删除（有生效落位 40907、删后不可见）、被授权者放弃授权、
+ *    创建时 `cellType` 必填、逐格废墟 / 恢复（含「已摧毁的落位全格恢复后回到完好」）。
  *
  * 有几类事实**权限测试照不到**（比如"摧毁只改 cell_type"、"撤下没删格子"），
  * 所以这里有一批 **jdbc 查库断言**——那些才是它们的真凭据。摧毁后的 `RUINS` 与撤下后的
@@ -922,6 +924,419 @@ class BuildingFlowTest extends AbstractApiTest {
 
         assertThat(ids).contains(myBuilding);
         assertThat(ids).doesNotContain(theirBuilding);
+    }
+
+    // ==================== 批次 4：删除建筑（§12.2）====================
+
+    /** 有「生效落位」（完好 / 已摧毁）时不能删 → 40907；「已撤下」不算。 */
+    @Test
+    void deleteBlockedWhileLivePlacementExists() {
+        String token = createShopAndLogin("it_bd40_" + suffix);
+        String mapId = newMap(token, 3, 3);
+
+        // 完好落位
+        String intactBuilding = newBuilding(token, "有完好落位", 1, List.of(cell(0, 0, 1)));
+        placeBuilding(token, mapId, intactBuilding, 0, 0);
+        ResponseEntity<Map> blocked = post("/api/buildings/" + intactBuilding + "/delete", null, token);
+        assertThat(blocked.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(blocked.getBody().get("code")).isEqualTo(ErrorCode.BUILDING_IN_USE.code());
+        assertThat(jdbc.queryForObject("select status from public.t_building where building_id = ?",
+                String.class, intactBuilding)).as("删失败不能改状态").isEqualTo("ENABLED");
+
+        // 已摧毁的落位也算「生效落位」——它还在图上占着格子
+        String destroyedBuilding = newBuilding(token, "有摧毁落位", 1, List.of(cell(0, 0, 1)));
+        String destroyedPlacement = placeBuilding(token, mapId, destroyedBuilding, 1, 0);
+        post("/api/maps/" + mapId + "/buildings/" + destroyedPlacement + "/destroy", null, token);
+        ResponseEntity<Map> blockedByDestroyed =
+                post("/api/buildings/" + destroyedBuilding + "/delete", null, token);
+        assertThat(blockedByDestroyed.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(blockedByDestroyed.getBody().get("code")).isEqualTo(ErrorCode.BUILDING_IN_USE.code());
+    }
+
+    /** 落位撤下之后（已让位）就能删；删除是状态不是删行。 */
+    @Test
+    void deleteAllowedWhenNoLivePlacementRemains() {
+        String token = createShopAndLogin("it_bd41_" + suffix);
+        String buildingId = newBuilding(token, "撤下后可删", 1, List.of(cell(0, 0, 1)));
+        String mapId = newMap(token, 3, 3);
+        String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
+        post("/api/maps/" + mapId + "/buildings/" + placementId + "/remove", null, token);
+
+        ResponseEntity<Map> resp = post("/api/buildings/" + buildingId + "/delete", null, token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("status")).isEqualTo("DELETED");
+        // 约定 2：行留着
+        assertThat(jdbc.queryForObject("select count(*) from public.t_building where building_id = ?",
+                Integer.class, buildingId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select status from public.t_building where building_id = ?",
+                String.class, buildingId)).isEqualTo("DELETED");
+        // 删了就不在「我的建筑」里了
+        assertThat(dataList(get("/api/buildings/mine", token)))
+                .extracting(row -> row.get("buildingId").toString()).doesNotContain(buildingId);
+    }
+
+    /** 删除之后对所有人不可见：读 40408、写 40408、不能再摆放 40902、授权与复制一并失效。 */
+    @Test
+    void deletedBuildingIsInvisibleAndUnplaceable() {
+        String owner = createShopAndLogin("it_bd42a_" + suffix);
+        String recipient = createShopAndLogin("it_bd42b_" + suffix);
+        String buildingId = newBuilding(owner, "待删除的楼", List.of(cell(0, 0, 1)));
+        shareBuilding(owner, buildingId, recipient);
+        String mapId = newMap(owner, 3, 3);
+
+        ResponseEntity<Map> deleted = post("/api/buildings/" + buildingId + "/delete", null, owner);
+        assertThat(deleted.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        // 读接口 → 40408（所有者也不例外：删了就是"不可见"）
+        ResponseEntity<Map> read = get("/api/buildings/" + buildingId, owner);
+        assertThat(read.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(read.getBody().get("code")).isEqualTo(ErrorCode.BUILDING_NOT_FOUND.code());
+
+        // 写接口 → 40408
+        assertThat(put("/api/buildings/" + buildingId, Map.of("buildingName", "删了还想改名"), owner)
+                .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(post("/api/buildings/" + buildingId + "/enable", null, owner).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(post("/api/buildings/" + buildingId + "/transfer",
+                Map.of("toUserId", uidOf(recipient)), owner).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(post("/api/buildings/" + buildingId + "/shares",
+                Map.of("toUserId", uidOf(recipient)), owner).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(get("/api/buildings/" + buildingId + "/shares", owner).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+
+        // 不能再被摆放 → 40902（它不再是 ENABLED）
+        ResponseEntity<Map> place = post("/api/maps/" + mapId + "/buildings",
+                Map.of("buildingId", buildingId, "originRow", 0, "originCol", 0), owner);
+        assertThat(place.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(place.getBody().get("code")).isEqualTo(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED.code());
+
+        // 被授权者：复制 → 40408；可复制列表里也没有它
+        ResponseEntity<Map> copy = post("/api/buildings/" + buildingId + "/copy", null, recipient);
+        assertThat(copy.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(copy.getBody().get("code")).isEqualTo(ErrorCode.BUILDING_NOT_FOUND.code());
+        assertThat(dataList(get("/api/buildings/copyable", recipient)))
+                .extracting(row -> row.get("buildingId").toString()).doesNotContain(buildingId);
+        // 数据卫生：删除时把还"有效"的授权顺手作废（拦截本身在读取时判定）
+        assertThat(jdbc.queryForObject(
+                "select status from public.t_building_share where building_id = ?",
+                String.class, buildingId)).isEqualTo("REVOKED");
+    }
+
+    // ==================== 批次 4：放弃授权（§12.2）====================
+
+    /** 被授权者本人可以放弃：`/copyable` 不再返回，之后也复制不了了。 */
+    @Test
+    void recipientCanAbandonShare() {
+        String author = createShopAndLogin("it_bd43a_" + suffix);
+        String recipient = createShopAndLogin("it_bd43b_" + suffix);
+        String buildingId = newBuilding(author, "放弃授权", List.of(cell(0, 0, 1)));
+        String shareId = shareBuilding(author, buildingId, recipient);
+        assertThat(dataList(get("/api/buildings/copyable", recipient)))
+                .extracting(row -> row.get("buildingId").toString()).contains(buildingId);
+
+        ResponseEntity<Map> resp = post(
+                "/api/buildings/" + buildingId + "/shares/" + shareId + "/abandon", null, recipient);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("status")).isEqualTo("REVOKED");
+        assertThat(data(resp).get("toUserId")).isEqualTo(uidOf(recipient));
+        assertThat(dataList(get("/api/buildings/copyable", recipient)))
+                .extracting(row -> row.get("buildingId").toString()).doesNotContain(buildingId);
+        // 唯一约束决定：还是那一行，只是状态变了
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_building_share where building_id = ? and to_user_id = ?",
+                Integer.class, buildingId, uidOf(recipient))).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select status from public.t_building_share where building_id = ? and to_user_id = ?",
+                String.class, buildingId, uidOf(recipient))).isEqualTo("REVOKED");
+        // 放弃之后就不在可见面上了 → 复制 40408
+        ResponseEntity<Map> copy = post("/api/buildings/" + buildingId + "/copy", null, recipient);
+        assertThat(copy.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(copy.getBody().get("code")).isEqualTo(ErrorCode.BUILDING_NOT_FOUND.code());
+    }
+
+    /** 只有被授权者本人能放弃：作者 40302、陌生人 40408、记录不存在 / 不匹配 40404。 */
+    @Test
+    void onlyRecipientCanAbandonShare() {
+        String author = createShopAndLogin("it_bd44a_" + suffix);
+        String recipient = createShopAndLogin("it_bd44b_" + suffix);
+        String stranger = createShopAndLogin("it_bd44c_" + suffix);
+        String buildingId = newBuilding(author, "谁能放弃", List.of(cell(0, 0, 1)));
+        String shareId = shareBuilding(author, buildingId, recipient);
+
+        // 作者该走 revoke；用 abandon → 看得见但不许写 → 40302
+        ResponseEntity<Map> byAuthor = post(
+                "/api/buildings/" + buildingId + "/shares/" + shareId + "/abandon", null, author);
+        assertThat(byAuthor.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(byAuthor.getBody().get("code")).isEqualTo(ErrorCode.NOT_OWNER.code());
+
+        // 陌生人看不见这栋楼 → 40408
+        ResponseEntity<Map> byStranger = post(
+                "/api/buildings/" + buildingId + "/shares/" + shareId + "/abandon", null, stranger);
+        assertThat(byStranger.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(byStranger.getBody().get("code")).isEqualTo(ErrorCode.BUILDING_NOT_FOUND.code());
+
+        // 分享记录不存在 → 40404
+        ResponseEntity<Map> missing = post(
+                "/api/buildings/" + buildingId + "/shares/it_no_such_share/abandon", null, recipient);
+        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(missing.getBody().get("code")).isEqualTo(ErrorCode.SHARE_NOT_FOUND.code());
+
+        // 记录不属于这个建筑（路径参数自相矛盾）→ 40404
+        String otherBuilding = newBuilding(author, "另一栋楼", List.of(cell(0, 0, 1)));
+        ResponseEntity<Map> mismatch = post(
+                "/api/buildings/" + otherBuilding + "/shares/" + shareId + "/abandon", null, recipient);
+        assertThat(mismatch.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(mismatch.getBody().get("code")).isEqualTo(ErrorCode.SHARE_NOT_FOUND.code());
+
+        // 这几下都没把授权弄掉
+        assertThat(jdbc.queryForObject("select status from public.t_building_share where share_id = ?",
+                String.class, shareId)).isEqualTo("ACTIVE");
+    }
+
+    /** 放弃授权**不影响已经复制出来的副本**：副本是独立的新建筑。 */
+    @Test
+    void abandonLeavesExistingCopyUntouched() {
+        String author = createShopAndLogin("it_bd45a_" + suffix);
+        String recipient = createShopAndLogin("it_bd45b_" + suffix);
+        String sourceId = newBuilding(author, "先复制再放弃", 1, List.of(cell(0, 0, 1), cell(0, 1, 0)));
+        String shareId = shareBuilding(author, sourceId, recipient);
+        String copiedId = copyBuilding(recipient, sourceId);
+
+        post("/api/buildings/" + sourceId + "/shares/" + shareId + "/abandon", null, recipient);
+
+        ResponseEntity<Map> copied = get("/api/buildings/" + copiedId, recipient);
+        assertThat(copied.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(copied).get("ownerId")).isEqualTo(uidOf(recipient));
+        assertThat(nestedList(copied, "cells")).hasSize(2);
+        assertThat(dataList(get("/api/buildings/mine", recipient)))
+                .extracting(row -> row.get("buildingId").toString()).contains(copiedId);
+        // 但不能再复制第二次了（授权已放弃）
+        ResponseEntity<Map> second = post("/api/buildings/" + sourceId + "/copy", null, recipient);
+        assertThat(second.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    // ==================== 批次 4：cellType 必填（§12.3）====================
+
+    /** `cellType` 缺失 / 空白 → 40000（批次 4 起必填）。 */
+    @Test
+    void createBuildingWithoutCellTypeIs40000() {
+        String token = createShopAndLogin("it_bd46_" + suffix);
+
+        ResponseEntity<Map> missing = post("/api/buildings", Map.of(
+                "buildingName", "没有类型的格子",
+                "cells", List.of(Map.of("rowNo", 0, "colNo", 0, "isEntrance", 1))), token);
+        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(missing.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+
+        ResponseEntity<Map> blank = post("/api/buildings", Map.of(
+                "buildingName", "空白类型的格子",
+                "cells", List.of(Map.of("rowNo", 0, "colNo", 0, "cellType", "   ", "isEntrance", 1))), token);
+        assertThat(blank.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(blank.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+    }
+
+    /** `passable` / `moveCost` 仍可缺省：默认 1 / 1。 */
+    @Test
+    void passableAndMoveCostStillDefaultWhenOmitted() {
+        String token = createShopAndLogin("it_bd47_" + suffix);
+
+        ResponseEntity<Map> resp = post("/api/buildings", Map.of(
+                "buildingName", "只给类型",
+                "cells", List.of(Map.of("rowNo", 0, "colNo", 0, "cellType", "FLOOR", "isEntrance", 1))), token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String buildingId = data(resp).get("buildingId").toString();
+        assertThat(jdbc.queryForObject("select passable from public.t_building_cell where building_id = ?",
+                Integer.class, buildingId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select move_cost from public.t_building_cell where building_id = ?",
+                Integer.class, buildingId)).isEqualTo(1);
+    }
+
+    // ==================== 批次 4：逐格废墟 / 恢复（§12.3）====================
+
+    /** 逐格废墟：只改这一格的 `cellType`，其余属性不动，**落位状态不变**。 */
+    @Test
+    void ruinOneCellKeepsPlacementIntactAndOtherColumns() {
+        String token = createShopAndLogin("it_bd48_" + suffix);
+        String buildingId = newBuilding(token, "逐格废墟", 1, List.of(
+                Map.of("rowNo", 0, "colNo", 0, "cellType", "WALL", "passable", 0, "moveCost", 0,
+                        "effectDesc", "外墙", "isEntrance", 1),
+                Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "passable", 1, "moveCost", 2,
+                        "effectDesc", "门厅", "isEntrance", 0)));
+        String mapId = newMap(token, 3, 3);
+        String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
+
+        ResponseEntity<Map> resp = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/0/ruin", null, token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("status")).as("逐格操作不改落位状态").isEqualTo("INTACT");
+        assertThat(jdbc.queryForObject(
+                "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                String.class, placementId)).isEqualTo("RUINS");
+        // 其余列一概不动（Q-62 未定，不猜）
+        assertThat(jdbc.queryForObject(
+                "select passable from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                Integer.class, placementId)).isEqualTo(0);
+        assertThat(jdbc.queryForObject(
+                "select effect_desc from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                String.class, placementId)).isEqualTo("外墙");
+        assertThat(jdbc.queryForObject(
+                "select is_entrance from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                Integer.class, placementId)).isEqualTo(1);
+        // 另一格没被牵连
+        assertThat(jdbc.queryForObject(
+                "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 1",
+                String.class, placementId)).isEqualTo("FLOOR");
+        // 接口层：列表里也还是完好（状态与 cells 一起给）
+        assertThat(placementRow(token, mapId, placementId).get("status")).isEqualTo("INTACT");
+    }
+
+    /** 逐格恢复：从**建筑模板**的同局部坐标抄回五项（形状不可改 ⇒ 模板就是原状）。 */
+    @Test
+    void restoreCellCopiesTemplateValuesBack() {
+        String token = createShopAndLogin("it_bd49_" + suffix);
+        String buildingId = newBuilding(token, "逐格恢复", 1, List.of(
+                Map.of("rowNo", 0, "colNo", 0, "cellType", "WALL", "passable", 0, "moveCost", 0,
+                        "effectDesc", "外墙", "isEntrance", 1),
+                Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "passable", 1, "moveCost", 2,
+                        "effectDesc", "门厅", "isEntrance", 0)));
+        String mapId = newMap(token, 3, 3);
+        String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
+        post("/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/0/ruin", null, token);
+
+        ResponseEntity<Map> resp = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/0/restore", null, token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("status")).isEqualTo("INTACT");
+        assertThat(jdbc.queryForObject(
+                "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                String.class, placementId)).isEqualTo("WALL");
+        assertThat(jdbc.queryForObject(
+                "select passable from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                Integer.class, placementId)).isEqualTo(0);
+        assertThat(jdbc.queryForObject(
+                "select move_cost from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                Integer.class, placementId)).isEqualTo(0);
+        assertThat(jdbc.queryForObject(
+                "select effect_desc from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                String.class, placementId)).isEqualTo("外墙");
+        assertThat(jdbc.queryForObject(
+                "select is_entrance from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                Integer.class, placementId)).isEqualTo(1);
+    }
+
+    /**
+     * 「已摧毁」的落位：逐格恢复**不立刻**改状态；只有当**全格**都恢复成非 RUINS 之后，
+     * 状态才回到「完好」（§12.3 的例外条款）。
+     */
+    @Test
+    void fullCellRestoreBringsDestroyedPlacementBackToIntact() {
+        String token = createShopAndLogin("it_bd50_" + suffix);
+        String buildingId = newBuilding(token, "整栋拆了再逐格修", 1, List.of(cell(0, 0, 1), cell(0, 1, 0)));
+        String mapId = newMap(token, 3, 3);
+        String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
+        post("/api/maps/" + mapId + "/buildings/" + placementId + "/destroy", null, token);
+
+        // 全格废墟之后再"废墟"一格：还是已摧毁（逐格操作不改状态）
+        ResponseEntity<Map> ruinAgain = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/0/ruin", null, token);
+        assertThat(data(ruinAgain).get("status")).isEqualTo("DESTROYED");
+
+        // 恢复一格：另一格还是废墟 → 仍是已摧毁
+        ResponseEntity<Map> firstRestore = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/0/restore", null, token);
+        assertThat(data(firstRestore).get("status")).isEqualTo("DESTROYED");
+        assertThat(jdbc.queryForObject(
+                "select status from public.t_map_building where map_building_id = ?",
+                String.class, placementId)).isEqualTo("DESTROYED");
+
+        // 恢复最后一格 → 全格非废墟 → 回到完好
+        ResponseEntity<Map> secondRestore = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/1/restore", null, token);
+        assertThat(data(secondRestore).get("status")).isEqualTo("INTACT");
+        assertThat(jdbc.queryForObject("select status from public.t_map_building where map_building_id = ?",
+                String.class, placementId)).isEqualTo("INTACT");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_map_building_cell where map_building_id = ? and cell_type = 'RUINS'",
+                Integer.class, placementId)).isZero();
+        // 接口层同样能看到回到完好
+        assertThat(placementRow(token, mapId, placementId).get("status")).isEqualTo("INTACT");
+    }
+
+    /**
+     * 逐格操作的权限与坐标校验（**路径最外层的资源决定 404 给哪个码**）：
+     * 地图不可见 / 不存在 → **40407**；地图是我的、落位不在其中 → **40409**；坐标不属于落位 → **40003**。
+     */
+    @Test
+    void cellOpsCheckOwnerAndCoordinates() {
+        String owner = createShopAndLogin("it_bd51a_" + suffix);
+        String other = createShopAndLogin("it_bd51b_" + suffix);
+        String buildingId = newBuilding(owner, "逐格权限", List.of(cell(0, 0, 1)));
+        String mapId = newMap(owner, 3, 3);
+        String placementId = placeBuilding(owner, mapId, buildingId, 0, 0);
+
+        // 不是我的图 → 地图对外不可见 → 40407（与批次 1 的 destroy / remove 同一判法）
+        ResponseEntity<Map> byOther = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/0/ruin", null, other);
+        assertThat(byOther.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(byOther.getBody().get("code")).isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+
+        // 地图不存在 → 也是最外层资源的问题 → 40407
+        ResponseEntity<Map> noMap = post(
+                "/api/maps/it_no_such_map_" + suffix + "/buildings/" + placementId + "/cells/0/0/ruin", null, owner);
+        assertThat(noMap.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(noMap.getBody().get("code")).isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+
+        // 地图是我的、但落位不在其中 → 40409
+        ResponseEntity<Map> missing = post(
+                "/api/maps/" + mapId + "/buildings/it_no_such_placement/cells/0/0/restore", null, owner);
+        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(missing.getBody().get("code")).isEqualTo(ErrorCode.PLACEMENT_NOT_FOUND.code());
+
+        // 坐标不属于这个落位 → 40003
+        ResponseEntity<Map> badCoord = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/cells/2/2/ruin", null, owner);
+        assertThat(badCoord.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(badCoord.getBody().get("code")).isEqualTo(ErrorCode.CELL_COORD_OUT_OF_RANGE.code());
+
+        // 这几下都没改到那一格
+        assertThat(jdbc.queryForObject(
+                "select cell_type from public.t_map_building_cell where map_building_id = ?",
+                String.class, placementId)).isEqualTo("FLOOR");
+    }
+
+    /**
+     * 已撤下的落位：逐格操作**允许，但状态不变**。
+     *
+     * 契约只写了「逐格操作不改落位状态」+「全格恢复后已摧毁→完好」这一条例外，
+     * 没有说已撤下要拦——所以按字面读法：允许，状态仍是 REMOVED。
+     */
+    @Test
+    void ruinOnRemovedPlacementKeepsRemovedStatus() {
+        String token = createShopAndLogin("it_bd52_" + suffix);
+        String buildingId = newBuilding(token, "撤下后逐格", 1, List.of(cell(0, 0, 1)));
+        String mapId = newMap(token, 3, 3);
+        String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
+        post("/api/maps/" + mapId + "/buildings/" + placementId + "/remove", null, token);
+
+        ResponseEntity<Map> ruined = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/0/ruin", null, token);
+        assertThat(ruined.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(ruined).get("status")).as("逐格操作不改落位状态").isEqualTo("REMOVED");
+
+        ResponseEntity<Map> restored = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/0/restore", null, token);
+        assertThat(restored.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(restored).get("status")).isEqualTo("REMOVED");
+        assertThat(jdbc.queryForObject(
+                "select cell_type from public.t_map_building_cell where map_building_id = ?",
+                String.class, placementId)).isEqualTo("FLOOR");
     }
 
     // ==================== 辅助 ====================

@@ -129,6 +129,33 @@ public class BuildingController {
                 buildingService.revoke(buildingId, shareId, CurrentUser.id())));
     }
 
+    /**
+     * 删除建筑：`status = DELETED`（**状态不是删行**）。
+     *
+     * 这栋楼在**任何地图**上还有「生效落位」（完好 / 已摧毁）→ 40907；
+     * 删了之后对所有人不可见（`/mine` 不再返回、`GET` → 40408）、不能再摆放（40902）。
+     */
+    @PostMapping("/{buildingId}/delete")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<BuildingDtos.BuildingView> delete(@PathVariable String buildingId) {
+        return ApiResponse.ok(BuildingDtos.BuildingView.of(
+                buildingService.delete(buildingId, CurrentUser.id())));
+    }
+
+    /**
+     * **被授权者放弃**这条复制授权（与作者「撤回」是同一件事的两侧）。
+     *
+     * 放弃不影响已经复制出来的副本——副本是独立的新建筑。
+     */
+    @PostMapping("/{buildingId}/shares/{shareId}/abandon")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<BuildingDtos.BuildingShareView> abandon(
+            @PathVariable String buildingId,
+            @PathVariable String shareId) {
+        return ApiResponse.ok(BuildingDtos.BuildingShareView.of(
+                buildingService.abandon(buildingId, shareId, CurrentUser.id())));
+    }
+
     /** 复制成自己的新建筑（独立、不记来源）。 */
     @PostMapping("/{buildingId}/copy")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)

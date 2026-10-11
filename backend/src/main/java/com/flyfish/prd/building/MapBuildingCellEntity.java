@@ -100,6 +100,23 @@ public class MapBuildingCellEntity {
         this.updatedAt = LocalDateTime.now();
     }
 
+    /**
+     * 从建筑模板的**同局部坐标**那一格恢复原状（§12.3）。
+     *
+     * 抄回 `cellType / passable / moveCost / effectDesc / isEntrance` 五项——
+     * 契约点名的就是这五项（`status` 不在此列，它从来不是"原状"的一部分，也没有接口能改它）。
+     *
+     * 「原状」不需要新列：**形状不可改**，模板里那一格永远是最初的值。
+     */
+    public void restoreFrom(BuildingCellEntity template) {
+        this.cellType = template.getCellType();
+        this.passable = template.getPassable();
+        this.moveCost = template.getMoveCost();
+        this.effectDesc = template.getEffectDesc();
+        this.isEntrance = template.getIsEntrance();
+        this.updatedAt = LocalDateTime.now();
+    }
+
     public String getMapBuildingCellId() {
         return mapBuildingCellId;
     }

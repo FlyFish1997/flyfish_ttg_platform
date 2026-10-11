@@ -2,12 +2,16 @@ package com.flyfish.prd.security;
 
 import com.flyfish.prd.common.ApiResponse;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.user.UserEntity;
+import com.flyfish.prd.user.UserRepository;
+import com.flyfish.prd.user.UserStatuses;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.convert.converter.Converter;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -28,11 +32,15 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
- * 安全配置：**无状态 JWT**。
+ * 安全配置：**无状态 JWT + 令牌版本号吊销**。
  *
  * 为什么无状态而不是服务端会话：前后端分离 + 已有 CORS 白名单，无状态令牌不需要新增令牌表、
- * 不需要会话存储；代价是无法主动吊销单个令牌（只能等过期）——在开发期这个代价可以接受，
- * 真要吊销时再引入"令牌版本号"字段并重新讨论。
+ * 不需要会话存储。
+ *
+ * ⚠️ **2026-10-11 起多了一次读库**：用户要求「管理员禁用店家要立即生效」，
+ * 而无状态令牌本身无法吊销 → 每个请求都要拿令牌里的 `ver` 与 `T_USER.token_version` 比对。
+ * 这是"可吊销"必然的代价（原注释里写的"真要吊销时再引入令牌版本号"就是这一步）。
+ * 仍然**不**从库里读角色：权限继续只由令牌里的 `userType` 推导（改了角色不会影响已有令牌）。
  *
  * 两个出口都自建：**401 与 403 也必须走统一响应包装**。
  * 用 Spring 默认出口的话，同一套接口会出现两种错误响应形状，前端得写两套判断。
@@ -43,9 +51,11 @@ import java.util.List;
 public class SecurityConfig {
 
     private final ObjectMapper objectMapper;
+    private final UserRepository userRepository;
 
-    public SecurityConfig(ObjectMapper objectMapper) {
+    public SecurityConfig(ObjectMapper objectMapper, UserRepository userRepository) {
         this.objectMapper = objectMapper;
+        this.userRepository = userRepository;
     }
 
     @Bean
@@ -89,13 +99,25 @@ public class SecurityConfig {
     }
 
     /**
-     * 把令牌里的 {@code userType} 变成 Spring Security 的权限。
+     * 把令牌里的 {@code userType} 变成 Spring Security 的权限，并**顺手校验令牌是否已被吊销**。
      *
      * 映射成 {@code ROLE_<TYPE>}，于是方法上可以写 {@code @PreAuthorize(Roles.SHOP_OR_ADMIN)}。
      * 刻意**不**再从数据库读角色：类型是注册时定的、极少变，读库会让每个请求多一次查询。
+     *
+     * 但**令牌版本号必须读库**（一次按主键的查询）：禁用 / 改密会把版本 +1，
+     * 这里不一致就抛 {@link BadCredentialsException}，由资源服务器的 401 出口包成统一响应。
      */
     private Converter<Jwt, AbstractAuthenticationToken> toAuthorities() {
         return jwt -> {
+            UserEntity user = userRepository.findById(jwt.getSubject())
+                    .orElseThrow(() -> new BadCredentialsException("令牌对应的账号不存在"));
+            if (!UserStatuses.ACTIVE.equals(user.getStatus())) {
+                throw new BadCredentialsException("账号已被禁用或注销");
+            }
+            if (JwtService.tokenVersionOf(jwt) != user.tokenVersionOrDefault()) {
+                throw new BadCredentialsException("令牌已被吊销（账号被禁用或改过密码）");
+            }
+
             String userType = jwt.getClaimAsString(JwtService.CLAIM_USER_TYPE);
             List<GrantedAuthority> authorities = (userType == null || userType.isBlank())
                     ? List.of()

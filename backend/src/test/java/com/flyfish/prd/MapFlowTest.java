@@ -275,6 +275,133 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(cellAt(token, mapId, 0, 0).get("moveCost")).isEqualTo(0);
     }
 
+    // ---------- 批次 4：被建筑占用的格子不许普通写入（§12.3）----------
+
+    /**
+     * 占用格被拒 → **整批 40908**；并且**全或无**：同一批里那格合法格**一格都没被改动**。
+     *
+     * 这条用例的否证力全在最后那几条"读回默认值"的断言上——
+     * 只断言 40908 的话，"先写了一半再报错"的实现照样能通过。
+     */
+    @Test
+    void occupiedCellBlocksTheWholeBatch() {
+        String token = createShopAndLogin("it_map_occ_" + suffix);
+        String mapId = createMap(token, createStandaloneChapter(token, "有建筑的图"), "3×3", 3, 3);
+        String buildingId = newBuilding(token, "酒馆", 1, List.of(shapeCell(0, 0, 1)));
+        placeBuilding(token, mapId, buildingId, 1, 1);   // 建筑占住 (1,1)
+
+        // ① 只写被占用那一格 → 40908
+        ResponseEntity<Map> onlyOccupied = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
+                Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.WATER))), token);
+        assertThat(onlyOccupied.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(onlyOccupied.getBody().get("code")).isEqualTo(ErrorCode.CELL_OCCUPIED_BY_BUILDING.code());
+
+        // ② 一格合法 (0,0) + 一格被占用 (1,1) → 40908，**合法那格一格都没被写**
+        ResponseEntity<Map> mixed = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
+                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.WALL,
+                        "passable", 0, "moveCost", 0, "effectDesc", "不该被写进去"),
+                Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.WATER))), token);
+
+        assertThat(mixed.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(mixed.getBody().get("code")).isEqualTo(ErrorCode.CELL_OCCUPIED_BY_BUILDING.code());
+
+        Map<String, Object> legal = cellAt(token, mapId, 0, 0);
+        assertThat(legal.get("cellType")).as("被拒时一格都不许写").isEqualTo(MapCellTypes.FLOOR);
+        assertThat(legal.get("passable")).isEqualTo(MapDefaults.PASSABLE);
+        assertThat(legal.get("moveCost")).isEqualTo(MapDefaults.MOVE_COST);
+        assertThat(legal.get("effectDesc")).isNull();
+        // 占用格自己也没被改：物化不动 T_MAP_CELL，所以它还是建图时的 FLOOR（若写成功会变 WATER）
+        assertThat(cellAt(token, mapId, 1, 1).get("cellType")).isEqualTo(MapCellTypes.FLOOR);
+
+        // ③ 没被占用的格子照旧能写（拒绝不能连累正常编辑）
+        ResponseEntity<Map> freeCell = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
+                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.WALL, "passable", 0, "moveCost", 0))), token);
+        assertThat(freeCell.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(freeCell).get("updated")).isEqualTo(1);
+        assertThat(cellAt(token, mapId, 0, 0).get("cellType")).isEqualTo(MapCellTypes.WALL);
+
+        // ④ 全或无也要盖住"不存在则建"那条路径：先挖掉一格，再用「被占用格」把整批打回，
+        //    被挖掉的那格**不许**被悄悄建回来（只回滚更新、放过新建的实现会在这里露馅）
+        jdbc.update("delete from public.t_map_cell where map_id = ? and row_no = ? and col_no = ?",
+                mapId, 2, 2);
+        assertThat(countCells(mapId)).isEqualTo(8);
+
+        ResponseEntity<Map> createBlocked = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
+                Map.of("rowNo", 2, "colNo", 2, "cellType", MapCellTypes.WALL),
+                Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.WATER))), token);
+
+        assertThat(createBlocked.getBody().get("code")).isEqualTo(ErrorCode.CELL_OCCUPIED_BY_BUILDING.code());
+        assertThat(countCells(mapId)).as("被拒时连新建的格子都不许落库").isEqualTo(8);
+    }
+
+    /** **已撤下的落位不算占用**（验收口径：让位、对地图零影响）→ 那格照旧能写。 */
+    @Test
+    void removedPlacementDoesNotOccupyCells() {
+        String token = createShopAndLogin("it_map_rem_" + suffix);
+        String mapId = createMap(token, createStandaloneChapter(token, "撤下后的图"), "3×3", 3, 3);
+        String buildingId = newBuilding(token, "可撤下的酒馆", 1, List.of(shapeCell(0, 0, 1)));
+        String placementId = placeBuilding(token, mapId, buildingId, 1, 1);
+
+        // 撤下前先证明"同一坐标确实是被占用的"——否则"撤下后能写"可能只是因为占用判定压根没生效
+        assertThat(put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
+                Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.WATER))), token)
+                .getBody().get("code")).isEqualTo(ErrorCode.CELL_OCCUPIED_BY_BUILDING.code());
+
+        ResponseEntity<Map> removed = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/remove", null, token);
+        assertThat(removed.getStatusCode()).as("撤下应当成功：%s", removed.getBody()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<Map> write = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
+                Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.WATER,
+                        "passable", 0, "moveCost", 2))), token);
+
+        assertThat(write.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(write).get("updated")).isEqualTo(1);
+        Map<String, Object> cell = cellAt(token, mapId, 1, 1);
+        assertThat(cell.get("cellType")).isEqualTo(MapCellTypes.WATER);
+        assertThat(cell.get("passable")).isEqualTo(0);
+        assertThat(cell.get("moveCost")).isEqualTo(2);
+    }
+
+    /** **已摧毁的落位仍然算占用**：整栋成了废墟，格子还是"建筑的格子"，只能逐格恢复。 */
+    @Test
+    void destroyedPlacementStillOccupiesCells() {
+        String token = createShopAndLogin("it_map_des_" + suffix);
+        String mapId = createMap(token, createStandaloneChapter(token, "被摧毁的图"), "3×3", 3, 3);
+        String buildingId = newBuilding(token, "能拆的酒馆", 1, List.of(shapeCell(0, 0, 1)));
+        String placementId = placeBuilding(token, mapId, buildingId, 1, 1);
+
+        ResponseEntity<Map> destroyed = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/destroy", null, token);
+        assertThat(destroyed.getStatusCode()).as("摧毁应当成功：%s", destroyed.getBody()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<Map> write = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
+                Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.FLOOR))), token);
+
+        assertThat(write.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(write.getBody().get("code")).isEqualTo(ErrorCode.CELL_OCCUPIED_BY_BUILDING.code());
+    }
+
+    /** 占用判定**只对本图**生效：别的图上的落位不该把这张图的同坐标也锁住。 */
+    @Test
+    void occupancyIsScopedToTheMapWithTheBuilding() {
+        String token = createShopAndLogin("it_map_scope_" + suffix);
+        String withBuilding = createMap(token, createStandaloneChapter(token, "有建筑的图"), "3×3", 3, 3);
+        String withoutBuilding = createMap(token, createStandaloneChapter(token, "没建筑的图"), "3×3", 3, 3);
+        String buildingId = newBuilding(token, "只摆在一张图上", 1, List.of(shapeCell(0, 0, 1)));
+        placeBuilding(token, withBuilding, buildingId, 1, 1);
+
+        assertThat(put("/api/maps/" + withBuilding + "/cells", Map.of("cells", List.of(
+                Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.WATER))), token)
+                .getBody().get("code")).isEqualTo(ErrorCode.CELL_OCCUPIED_BY_BUILDING.code());
+
+        // 同样的坐标在另一张图上没有落位 → 照旧能写
+        assertThat(put("/api/maps/" + withoutBuilding + "/cells", Map.of("cells", List.of(
+                Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.WATER))), token)
+                .getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(cellAt(token, withoutBuilding, 1, 1).get("cellType")).isEqualTo(MapCellTypes.WATER);
+    }
+
     // ---------- 端点 2 / 3 / 5 ----------
 
     /** 「我的地图」只含我名下章节的地图；元信息**不含格子**。 */
@@ -489,6 +616,35 @@ class MapFlowTest extends AbstractApiTest {
                 .findFirst()
                 .orElseThrow(() -> new AssertionError(
                         "地图 " + mapId + " 上找不到格子 (" + rowNo + "," + colNo + ")"));
+    }
+
+    /**
+     * 建一个建筑（§7）——占用判定要用**真实落位**，不能靠 jdbc 塞几行假装。
+     * 用真接口的好处是：万一 building 模块的物化没落进 `T_MAP_BUILDING_CELL`，
+     * 这里的 40908 就不会出现，缺陷会当场暴露，而不是被一个假 fixture 掩盖过去。
+     */
+    private String newBuilding(String token, String name, int destructible, List<Map<String, Object>> cells) {
+        ResponseEntity<Map> resp = post("/api/buildings", Map.of(
+                "buildingName", name + "_" + suffix,
+                "buildingDesc", "地图格子写入限制用例",
+                "destructible", destructible,
+                "cells", cells), token);
+        assertThat(resp.getStatusCode()).as("建建筑应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("buildingId").toString();
+    }
+
+    /** 形状里的一格：默认 FLOOR / passable=1 / moveCost=1，只区分是否出入口。 */
+    private Map<String, Object> shapeCell(int rowNo, int colNo, int isEntrance) {
+        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", MapCellTypes.FLOOR,
+                "passable", 1, "moveCost", 1, "isEntrance", isEntrance);
+    }
+
+    /** 落位（服务端逐格物化）→ 返回 mapBuildingId。 */
+    private String placeBuilding(String token, String mapId, String buildingId, int originRow, int originCol) {
+        ResponseEntity<Map> resp = post("/api/maps/" + mapId + "/buildings",
+                Map.of("buildingId", buildingId, "originRow", originRow, "originCol", originCol), token);
+        assertThat(resp.getStatusCode()).as("落位应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("mapBuildingId").toString();
     }
 
     private int countCells(String mapId) {

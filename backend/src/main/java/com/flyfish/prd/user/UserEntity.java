@@ -57,6 +57,14 @@ public class UserEntity {
     @Column(name = "STATUS", length = 64, nullable = false)
     private String status;
 
+    /**
+     * 令牌版本号（2026-10-11 新增）：签发令牌时把它写进 claim，每次请求与这里比对。
+     * **禁用 / 改密时 +1**，于是「已经发出去的令牌」立刻作废——无状态令牌本身无法吊销，
+     * 这是让管理员的「禁用」立即生效的那把钥匙。老数据为 null 时按 0 处理。
+     */
+    @Column(name = "TOKEN_VERSION")
+    private Integer tokenVersion;
+
     @Column(name = "LAST_LOGIN_AT")
     private LocalDateTime lastLoginAt;
 
@@ -156,6 +164,19 @@ public class UserEntity {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public Integer getTokenVersion() {
+        return tokenVersion;
+    }
+
+    public void setTokenVersion(Integer tokenVersion) {
+        this.tokenVersion = tokenVersion;
+    }
+
+    /** 取版本号，null（历史行 / 未设过）按 0 算——别让"没设过"与"版本 0"变成两种意思。 */
+    public int tokenVersionOrDefault() {
+        return tokenVersion == null ? 0 : tokenVersion;
     }
 
     public LocalDateTime getLastLoginAt() {

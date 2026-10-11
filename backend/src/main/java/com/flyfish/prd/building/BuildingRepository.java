@@ -13,5 +13,11 @@ import java.util.List;
  */
 public interface BuildingRepository extends JpaRepository<BuildingEntity, String> {
 
-    List<BuildingEntity> findByOwnerIdOrderByCreatedAtDesc(String ownerId);
+    /**
+     * 「我创建的、**还没被我删掉**的」建筑（`/mine` 的口径）。
+     *
+     * `DELETED` 是状态不是删行（约定 2），所以排除它必须写成查询条件——
+     * 行还在库里，只是从店家的列表里隐藏。
+     */
+    List<BuildingEntity> findByOwnerIdAndStatusNotOrderByCreatedAtDesc(String ownerId, String status);
 }

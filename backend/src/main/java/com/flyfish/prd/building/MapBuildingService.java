@@ -2,6 +2,7 @@ package com.flyfish.prd.building;
 
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.map.MapCellTypes;
 import com.flyfish.prd.map.MapEntity;
 import com.flyfish.prd.map.MapRepository;
 import com.flyfish.prd.scenario.ChapterEntity;
@@ -257,6 +258,98 @@ public class MapBuildingService {
         return placement;
     }
 
+    // ---------- 逐格废墟 / 恢复（§12.3）----------
+
+    /**
+     * 把**这一格**变成废墟：`cellType = RUINS`，其余属性不动。
+     *
+     * **不改落位状态**（§12.3 写死的口径）：能改落位状态的只有两个动作——整栋摧毁、撤下。
+     * 「已经全格废墟」也不自动变成"已摧毁"：整栋摧毁是一个显式动作，逐格敲不出它来。
+     */
+    @Transactional
+    public BuildingDtos.MapBuildingDetailView ruinCell(String mapId, String mapBuildingId,
+                                                       int rowNo, int colNo, String userId) {
+        MapBuildingEntity placement = requireCellOpPlacement(mapId, mapBuildingId, userId);
+        requirePlacementCell(placement, rowNo, colNo).ruin();
+        return placementDetail(placement);
+    }
+
+    /**
+     * 恢复这一格的**原状**：从建筑模板 {@code T_BUILDING_CELL} 的**同局部坐标**
+     * （绝对坐标 − 落位原点）复制回 `cellType / passable / moveCost / effectDesc / isEntrance`。
+     *
+     * 「原状」不需要新列：**形状不可改**，所以模板里那一格永远是最初的值（§12.3）。
+     *
+     * **唯一一处逐格操作会改落位状态的情形**：一个「已摧毁」的落位，当它的**所有**物化格
+     * 都被恢复成非 RUINS 之后，状态回到「完好」（§12.3 的例外条款）。非"已摧毁"的落位，
+     * 逐格操作一律不动状态。
+     */
+    @Transactional
+    public BuildingDtos.MapBuildingDetailView restoreCell(String mapId, String mapBuildingId,
+                                                          int rowNo, int colNo, String userId) {
+        MapBuildingEntity placement = requireCellOpPlacement(mapId, mapBuildingId, userId);
+        MapBuildingCellEntity cell = requirePlacementCell(placement, rowNo, colNo);
+
+        // 绝对坐标 → 局部坐标，回模板取原状
+        BuildingCellEntity template = buildingCellRepository
+                .findByBuildingIdAndRowNoAndColNo(placement.getBuildingId(),
+                        cell.getRowNo() - placement.getOriginRow(),
+                        cell.getColNo() - placement.getOriginCol())
+                // 正常路径走不到：落位是从模板逐格物化出来的，形状又不可改。
+                // 留下这句是为了不产生 500，也不静默把格子改错。
+                .orElseThrow(() -> new BizException(ErrorCode.CELL_COORD_OUT_OF_RANGE,
+                        "建筑模板里没有这个局部坐标，无法恢复"));
+        cell.restoreFrom(template);
+
+        if (MapBuildingStatuses.DESTROYED.equals(placement.getStatus()) && allCellsNonRuins(placement)) {
+            placement.setStatus(MapBuildingStatuses.INTACT);
+            placement.setUpdatedAt(LocalDateTime.now());
+        }
+        return placementDetail(placement);
+    }
+
+    /**
+     * 逐格操作的公共前置：**先地图、后落位**——路径最外层的资源决定 404 给哪个码。
+     *
+     * ```
+     * /api/maps/{mapId}/buildings/{mapBuildingId}/cells/{rowNo}/{colNo}/ruin
+     *            ↑ 最外层：地图不可见 / 不存在 → 40407
+     *                              ↓ 地图是我的，但这个落位不在其中 → 40409
+     * ```
+     *
+     * 与批次 1 的 destroy / remove 是**同一套判法**（当时已冻结：非归属方拿 40407），
+     * 所以四个落位动作在外层不可见时的返回码完全一致（§12.5 把这条写死）。
+     */
+    private MapBuildingEntity requireCellOpPlacement(String mapId, String mapBuildingId, String userId) {
+        requireOwnedMap(mapId, userId);
+        return placementRepository.findById(mapBuildingId)
+                .filter(p -> p.getMapId().equals(mapId))
+                .orElseThrow(() -> new BizException(ErrorCode.PLACEMENT_NOT_FOUND));
+    }
+
+    /** 坐标必须属于这个落位（= 是它物化出来的某一格），否则 40003。 */
+    private MapBuildingCellEntity requirePlacementCell(MapBuildingEntity placement, int rowNo, int colNo) {
+        return placementCellRepository
+                .findByMapBuildingIdAndRowNoAndColNo(placement.getMapBuildingId(), rowNo, colNo)
+                .orElseThrow(() -> new BizException(ErrorCode.CELL_COORD_OUT_OF_RANGE,
+                        "坐标 " + rowNo + "," + colNo + " 不属于这个落位"));
+    }
+
+    /** 整栋格子是不是都"不再是废墟"了（§12.3 的例外：全恢复了就回到完好）。 */
+    private boolean allCellsNonRuins(MapBuildingEntity placement) {
+        List<MapBuildingCellEntity> cells = placementCellRepository
+                .findByMapBuildingIdOrderByRowNoAscColNoAsc(placement.getMapBuildingId());
+        return !cells.isEmpty()
+                && cells.stream().noneMatch(cell -> MapCellTypes.RUINS.equals(cell.getCellType()));
+    }
+
+    /** 落位详情（落位行 + 它的物化格子）——逐格操作的响应，让调用方一次拿到状态与整栋。 */
+    private BuildingDtos.MapBuildingDetailView placementDetail(MapBuildingEntity placement) {
+        return BuildingDtos.MapBuildingDetailView.of(placement,
+                placementCellRepository.findByMapBuildingIdOrderByRowNoAscColNoAsc(
+                        placement.getMapBuildingId()));
+    }
+
     // ---------- 地图归属（Q-65：编辑权始终归地图归属方）----------
 
     /**
@@ -272,10 +365,21 @@ public class MapBuildingService {
     private MapEntity requireOwnedMap(String mapId, String userId) {
         MapEntity map = mapRepository.findById(mapId)
                 .orElseThrow(() -> new BizException(ErrorCode.MAP_NOT_FOUND));
-        ChapterEntity chapter = chapterService.requireById(map.getChapterId());
-        if (!chapterService.ownerOf(chapter).equals(userId)) {
+        if (!isMapOwner(map, userId)) {
             throw new BizException(ErrorCode.MAP_NOT_FOUND, "地图不存在或不是我的");
         }
         return map;
+    }
+
+    /**
+     * 「这张图是不是他的」——归属判定**只有这一份实现**，三处入口（落位 / 摧毁撤下 / 逐格操作）
+     * 共用；返回码的差别留给各自的调用点（40407 还是 40409）。
+     *
+     * 复用 {@link ChapterService#ownerOf}：构成剧本时看剧本创建者，独立章节看自己的
+     * `creator_id`。**不在这里重写一遍**——地图模块与章节模块已经各有一份，第三份迟早漂移。
+     */
+    private boolean isMapOwner(MapEntity map, String userId) {
+        ChapterEntity chapter = chapterService.requireById(map.getChapterId());
+        return chapterService.ownerOf(chapter).equals(userId);
     }
 }

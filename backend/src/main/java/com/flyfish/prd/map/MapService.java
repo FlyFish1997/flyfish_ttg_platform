@@ -1,5 +1,10 @@
 package com.flyfish.prd.map;
 
+import com.flyfish.prd.building.MapBuildingCellEntity;
+import com.flyfish.prd.building.MapBuildingCellRepository;
+import com.flyfish.prd.building.MapBuildingEntity;
+import com.flyfish.prd.building.MapBuildingRepository;
+import com.flyfish.prd.building.MapBuildingStatuses;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.scenario.ChapterRepository;
@@ -14,8 +19,10 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 地图与格子。
@@ -35,6 +42,11 @@ import java.util.Map;
  * - 格子批量 upsert：按 `(map_id, row_no, col_no)` 存在则更新、不存在则建；坐标越界 → 40003；
  *   `passable` 只收 0/1、`move_cost ≥ 0`，否则 40000。
  *
+ * 批次 4 追加一条（§12.3 第一行）：**被建筑占用的格子不许普通写入**——
+ * 坐标若落在该地图上「生效落位」的物化格上 → 整批 **40908**（这类格子只能走
+ * 「逐格变废墟」或「恢复原状」两个动作，接口在 building 模块）。占用口径见
+ * {@link #occupiedCoords}。
+ *
  * ⚠️ **`T_ATTR_VALUE` 本期不开放接口**（Q-60 / Q-67）：地图与格子的战斗数值**没有写入口**，
  * 所以这里既没有属性实体、也没有属性读写——是"没做"，不是"忘了"。
  */
@@ -47,16 +59,30 @@ public class MapService {
     private final ChapterRepository chapterRepository;
     private final ScenarioRepository scenarioRepository;
 
+    /**
+     * 落位相关的两个仓储**跨包只读**：占用判定要问 building 模块「这格被谁占着」。
+     *
+     * 沿用本项目的既有做法——直接注入别的模块的仓储，而不为"读一下"再包一层服务
+     * （{@code BookshelfService} 注入 {@code ScenarioRepository} 也是这个模式）。
+     * 本类对这两个仓储**只调查询，一行都不写**：落位的物化/摧毁/撤下全部归 building 模块。
+     */
+    private final MapBuildingRepository mapBuildingRepository;
+    private final MapBuildingCellRepository mapBuildingCellRepository;
+
     public MapService(MapRepository mapRepository,
                       MapCellRepository cellRepository,
                       ChapterService chapterService,
                       ChapterRepository chapterRepository,
-                      ScenarioRepository scenarioRepository) {
+                      ScenarioRepository scenarioRepository,
+                      MapBuildingRepository mapBuildingRepository,
+                      MapBuildingCellRepository mapBuildingCellRepository) {
         this.mapRepository = mapRepository;
         this.cellRepository = cellRepository;
         this.chapterService = chapterService;
         this.chapterRepository = chapterRepository;
         this.scenarioRepository = scenarioRepository;
+        this.mapBuildingRepository = mapBuildingRepository;
+        this.mapBuildingCellRepository = mapBuildingCellRepository;
     }
 
     // ---------- 建图 ----------
@@ -243,15 +269,31 @@ public class MapService {
      *
      * 返回值 = **本次处理的条数**（新建的也算）。响应体是 `{"updated": N}`。
      *
-     * 整批在**一个事务**里：任何一条不合法都整体回滚，不会出现"前 3 格写进去了、
-     * 第 4 格报错"的半截状态。
+     * **全或无**：校验与写入刻意分成两段（{@link #assertCellEntry} 只判不写，第二段才落值）。
+     * 任何一格不合法都在**尚未改动任何一格**时就整批拒绝，"先写一半再报错"在结构上不可能发生；
+     * 事务回滚只是第二道保险。
+     *
+     * **被建筑占用的格子不许普通写入**（§12.3）：坐标落在生效落位的物化格上 → 整批 40908，
+     * 这类格子只能走 building 模块的「逐格变废墟 / 恢复原状」。
      */
     @Transactional
     public int upsertCells(String mapId, String userId, List<MapDtos.CellUpsert> cells) {
         MapEntity map = requireOwnedBy(mapId, userId);
+        if (cells.isEmpty()) {
+            return 0;
+        }
         int rowCount = map.getRowCount();
         int colCount = map.getColCount();
 
+        // 生效落位占用的绝对坐标（完好 / 已摧毁；已撤下不算）。整批只需要算一次。
+        Set<String> occupied = occupiedCoords(mapId);
+
+        // ---- 第一段：整批校验，一格都不写 ----
+        for (MapDtos.CellUpsert entry : cells) {
+            assertCellEntry(entry, rowCount, colCount, occupied);
+        }
+
+        // ---- 第二段：落值 ----
         // 一次把整张图读进来定位，避免每条一次查询（N+1）；
         // 事务内取出的都是受管实体，改完由脏检查落库，只有新建的才需要 saveAll。
         Map<String, MapCellEntity> byCoord = new HashMap<>();
@@ -263,32 +305,10 @@ public class MapService {
         LocalDateTime now = LocalDateTime.now();
 
         for (MapDtos.CellUpsert entry : cells) {
-            if (entry.rowNo() == null || entry.colNo() == null) {
-                throw new BizException(ErrorCode.PARAM_INVALID, "格子的 rowNo / colNo 必填");
-            }
             int rowNo = entry.rowNo();
             int colNo = entry.colNo();
-
-            // 坐标必须落在 0..n-1 / 0..m-1
-            if (rowNo < 0 || rowNo >= rowCount || colNo < 0 || colNo >= colCount) {
-                throw new BizException(ErrorCode.CELL_COORD_OUT_OF_RANGE,
-                        "坐标 (" + rowNo + "," + colNo + ") 超出地图范围 "
-                                + rowCount + "×" + colCount);
-            }
-            if (entry.passable() != null && entry.passable() != 0 && entry.passable() != 1) {
-                throw new BizException(ErrorCode.PARAM_INVALID, "passable 只接受 0 或 1");
-            }
-            if (entry.moveCost() != null && entry.moveCost() < 0) {
-                throw new BizException(ErrorCode.PARAM_INVALID, "moveCost 不能为负");
-            }
-            // 显式给空白格类型是"字段非法"（漏传 null 才是"不改"）——避免调用方以为改成功了
-            if (entry.cellType() != null && entry.cellType().isBlank()) {
-                throw new BizException(ErrorCode.PARAM_INVALID, "cellType 不能为空串");
-            }
-            assertTextWithinLimit(entry.cellType(), MapDefaults.MAX_TYPE_LENGTH, "格子类型");
-            assertTextWithinLimit(entry.effectDesc(), MapDefaults.MAX_EFFECT_DESC_LENGTH, "格子效果说明");
-
             String key = coordKey(rowNo, colNo);
+
             MapCellEntity cell = byCoord.get(key);
             if (cell == null) {
                 cell = defaultCell(mapId, rowNo, colNo, now);
@@ -315,6 +335,78 @@ public class MapService {
             cellRepository.saveAll(created);
         }
         return cells.size();
+    }
+
+    /**
+     * 一个格子的写入意图是否合法（**只判不写**）。
+     *
+     * 判定顺序：坐标（必填 → 越界 → 被占用）先于字段（passable → moveCost → cellType → 长度）。
+     * 这是有意的：坐标是"这一格是谁的"，字段是"要把它改成什么"——连格子都指不明白时，
+     * 报字段错误会把人引到错的方向。三条坐标错误码也各有分工：
+     * 缺坐标 40000 / 越界 40003 / 被建筑占用 40908。
+     */
+    private void assertCellEntry(MapDtos.CellUpsert entry, int rowCount, int colCount, Set<String> occupied) {
+        if (entry.rowNo() == null || entry.colNo() == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "格子的 rowNo / colNo 必填");
+        }
+        int rowNo = entry.rowNo();
+        int colNo = entry.colNo();
+
+        // 坐标必须落在 0..n-1 / 0..m-1
+        if (rowNo < 0 || rowNo >= rowCount || colNo < 0 || colNo >= colCount) {
+            throw new BizException(ErrorCode.CELL_COORD_OUT_OF_RANGE,
+                    "坐标 (" + rowNo + "," + colNo + ") 超出地图范围 "
+                            + rowCount + "×" + colCount);
+        }
+        // 被生效落位物化的格子：只能逐格变废墟 / 恢复原状，普通写入整批拒绝
+        if (occupied.contains(coordKey(rowNo, colNo))) {
+            throw new BizException(ErrorCode.CELL_OCCUPIED_BY_BUILDING,
+                    "坐标 (" + rowNo + "," + colNo + ") 被建筑占用，只能逐格变废墟或恢复原状");
+        }
+        if (entry.passable() != null && entry.passable() != 0 && entry.passable() != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "passable 只接受 0 或 1");
+        }
+        if (entry.moveCost() != null && entry.moveCost() < 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "moveCost 不能为负");
+        }
+        // 显式给空白格类型是"字段非法"（漏传 null 才是"不改"）——避免调用方以为改成功了
+        if (entry.cellType() != null && entry.cellType().isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "cellType 不能为空串");
+        }
+        assertTextWithinLimit(entry.cellType(), MapDefaults.MAX_TYPE_LENGTH, "格子类型");
+        assertTextWithinLimit(entry.effectDesc(), MapDefaults.MAX_EFFECT_DESC_LENGTH, "格子效果说明");
+    }
+
+    /**
+     * 这张地图上**被生效落位占用的格子**（绝对坐标键集合）。
+     *
+     * 占用口径（§12.3，用户验收时定的）：
+     * - **完好（INTACT）与已摧毁（DESTROYED）都算占用**——已摧毁的整栋虽已降级为废墟，
+     *   格子仍然是"建筑的格子"，只能逐格恢复，不能被地图编辑顺手改掉；
+     * - **已撤下（REMOVED）不算**——撤下就是让位、对地图零影响，地图底色该露出来就该露出来。
+     *
+     * 用**显式允许清单**而不是"非 REMOVED 即占用"：将来若多出别的落位状态，
+     * "算不算占用"必须是一次显式决定，不能靠一个否定式顺手带上。
+     *
+     * 两步查询是刻意的：`T_MAP_BUILDING_CELL` 上**没有 map_id**（只有 map_building_id +
+     * 绝对坐标），所以必须经 `T_MAP_BUILDING` 拿到这张图上的落位，再取它们的物化格。
+     */
+    private Set<String> occupiedCoords(String mapId) {
+        Set<String> occupied = new HashSet<>();
+        for (MapBuildingEntity placement : mapBuildingRepository.findByMapIdOrderByCreatedAtAsc(mapId)) {
+            if (!isEffectivePlacement(placement.getStatus())) {
+                continue;
+            }
+            for (MapBuildingCellEntity cell : mapBuildingCellRepository
+                    .findByMapBuildingIdOrderByRowNoAscColNoAsc(placement.getMapBuildingId())) {
+                occupied.add(coordKey(cell.getRowNo(), cell.getColNo()));
+            }
+        }
+        return occupied;
+    }
+
+    private static boolean isEffectivePlacement(String status) {
+        return MapBuildingStatuses.INTACT.equals(status) || MapBuildingStatuses.DESTROYED.equals(status);
     }
 
     private static String coordKey(Integer rowNo, Integer colNo) {

@@ -66,4 +66,36 @@ public class MapBuildingController {
             @PathVariable String mapBuildingId) {
         return ApiResponse.ok(mapBuildingService.remove(mapId, mapBuildingId, CurrentUser.id()));
     }
+
+    /**
+     * 逐格变废墟：这一格 `cellType = RUINS`，其余属性不动。
+     *
+     * **不改落位状态**——要整栋变废墟走 `/destroy`。
+     */
+    @PostMapping("/{mapId}/buildings/{mapBuildingId}/cells/{rowNo}/{colNo}/ruin")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<BuildingDtos.MapBuildingDetailView> ruinCell(
+            @PathVariable String mapId,
+            @PathVariable String mapBuildingId,
+            @PathVariable int rowNo,
+            @PathVariable int colNo) {
+        return ApiResponse.ok(mapBuildingService.ruinCell(
+                mapId, mapBuildingId, rowNo, colNo, CurrentUser.id()));
+    }
+
+    /**
+     * 逐格恢复原状：从建筑模板的同局部坐标抄回那一格（§12.3）。
+     *
+     * 「已摧毁」的落位在**全格**都恢复成非 RUINS 之后，会回到「完好」。
+     */
+    @PostMapping("/{mapId}/buildings/{mapBuildingId}/cells/{rowNo}/{colNo}/restore")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<BuildingDtos.MapBuildingDetailView> restoreCell(
+            @PathVariable String mapId,
+            @PathVariable String mapBuildingId,
+            @PathVariable int rowNo,
+            @PathVariable int colNo) {
+        return ApiResponse.ok(mapBuildingService.restoreCell(
+                mapId, mapBuildingId, rowNo, colNo, CurrentUser.id()));
+    }
 }

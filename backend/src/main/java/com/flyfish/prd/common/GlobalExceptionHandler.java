@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -37,6 +38,21 @@ public class GlobalExceptionHandler {
                 .orElse(null);
         return ResponseEntity.status(ErrorCode.PARAM_INVALID.httpStatus())
                 .body(ApiResponse.fail(ErrorCode.PARAM_INVALID, detail));
+    }
+
+    /**
+     * 缺必填的查询参数 / 路径变量（2026-10-11 补）。
+     *
+     * 为什么必须显式接这一类：`@RequestParam` 少了会让 Spring 抛
+     * {@link MissingServletRequestParameterException}，它**不属于**上面那条
+     * {@code MethodArgumentNotValidException}，于是掉进最后的兜底分支 → 对外报
+     * `50000 服务器内部错误`。而"你没传 mapId"明明是**调用方**的问题，报成"服务器坏了"会
+     * 让前端与排错的人都找错方向（这条是批次 4 位置模块的实现者发现的真缺口）。
+     */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMissingParam(MissingServletRequestParameterException ex) {
+        return ResponseEntity.status(ErrorCode.PARAM_INVALID.httpStatus())
+                .body(ApiResponse.fail(ErrorCode.PARAM_INVALID, "缺少必填参数 " + ex.getParameterName()));
     }
 
     /**

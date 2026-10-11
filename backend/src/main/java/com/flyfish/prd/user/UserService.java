@@ -54,6 +54,8 @@ public class UserService {
         user.setPasswordHash(passwordEncoder.encode(rawPassword));
         user.setNickname(nickname == null || nickname.isBlank() ? loginName : nickname);
         user.setStatus(UserStatuses.ACTIVE);
+        // 令牌版本号从 0 起：禁用 / 改密时 +1，让已签发的令牌立刻作废
+        user.setTokenVersion(0);
         LocalDateTime now = LocalDateTime.now();
         user.setCreatedAt(now);
         user.setUpdatedAt(now);
@@ -82,7 +84,8 @@ public class UserService {
         user.setLastLoginAt(now);
         user.setUpdatedAt(now);
 
-        String token = jwtService.issue(user.getUserId(), user.getUserType(), user.getNickname());
+        String token = jwtService.issue(
+                user.getUserId(), user.getUserType(), user.getNickname(), user.tokenVersionOrDefault());
         return new UserDtos.TokenResponse(token, user.getUserId(), user.getUserType(), user.getNickname());
     }
 
@@ -119,5 +122,69 @@ public class UserService {
         shop.setPhone(phone);
         shop.setUpdatedAt(LocalDateTime.now());
         return shop;
+    }
+
+    // ---------- 管理员账号管理（2026-10-11，契约 §12.1）----------
+
+    /**
+     * 管理员：按类型列出账号。
+     *
+     * **刻意不含管理员**——管理员之间互不管，否则谁都能把别的管理员（甚至预设管理员）禁掉，
+     * 一条误操作就能把系统锁死。管理对象只有店家与玩家，且**玩家只读**（见 {@link #setShopStatus}）。
+     */
+    @Transactional(readOnly = true)
+    public java.util.List<UserEntity> listShopAndPlayerAccounts(String userType, String keyword) {
+        java.util.List<String> types = (userType == null || userType.isBlank())
+                ? java.util.List.of(Roles.SHOP, Roles.PLAYER)
+                : java.util.List.of(userType);
+        for (String type : types) {
+            if (!Roles.SHOP.equals(type) && !Roles.PLAYER.equals(type)) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "userType 只能是 SHOP 或 PLAYER");
+            }
+        }
+        String kw = keyword == null ? "" : keyword.trim().toLowerCase();
+        return repository.findByUserTypeInOrderByCreatedAtDesc(types).stream()
+                .filter(u -> kw.isEmpty()
+                        || (u.getLoginName() != null && u.getLoginName().toLowerCase().contains(kw))
+                        || (u.getNickname() != null && u.getNickname().toLowerCase().contains(kw)))
+                .toList();
+    }
+
+    /**
+     * 管理员查看一个账号（店家 / 玩家）。
+     * 管理员账号**不在管理范围内**——按「不可见即 404」的判法返回 `40400`，不泄露"它存在但不能管"。
+     */
+    @Transactional(readOnly = true)
+    public UserEntity requireManagedAccount(String userId) {
+        UserEntity user = repository.findById(userId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "账号不存在"));
+        boolean managed = Roles.SHOP.equals(user.getUserType()) || Roles.PLAYER.equals(user.getUserType());
+        if (!managed) {
+            throw new BizException(ErrorCode.NOT_FOUND, "账号不存在");
+        }
+        return user;
+    }
+
+    /**
+     * 管理员启用 / 禁用**店家**账号。
+     *
+     * - 玩家只读 → {@link ErrorCode#ADMIN_PLAYER_READONLY}（管理员能看，但不能动）；
+     * - **禁用时 `token_version + 1`**：他手里已有的令牌下一次请求就失效（契约 §12.1 的核心判据）。
+     *   启用**不**加版本号（旧令牌早就失效了，再加只是徒增混乱）。
+     */
+    @Transactional
+    public UserEntity setShopStatus(String userId, boolean enabled) {
+        UserEntity user = requireManagedAccount(userId);
+        if (!Roles.SHOP.equals(user.getUserType())) {
+            throw new BizException(ErrorCode.ADMIN_PLAYER_READONLY);
+        }
+        if (enabled) {
+            user.setStatus(UserStatuses.ACTIVE);
+        } else {
+            user.setStatus(UserStatuses.DISABLED);
+            user.setTokenVersion(user.tokenVersionOrDefault() + 1);
+        }
+        user.setUpdatedAt(LocalDateTime.now());
+        return user;
     }
 }

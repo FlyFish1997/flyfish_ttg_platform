@@ -2,7 +2,6 @@ package com.flyfish.prd.building;
 
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
-import com.flyfish.prd.map.MapCellTypes;
 import com.flyfish.prd.shelf.ShelfStatuses;
 import com.flyfish.prd.user.UserService;
 import org.springframework.stereotype.Service;
@@ -15,15 +14,17 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 建筑（定义侧）：建、改、启停、转让、授权、复制。
+ * 建筑（定义侧）：建、改、启停、转让、授权、复制、删除。
  *
- * 本类落地的口径（{@code docs/接口契约.md} §7.2）：
- * - **形状非空、局部坐标不重复、至少一个出入口**（否则 40002）——建建筑时一次验完；
+ * 本类落地的口径（{@code docs/接口契约.md} §7.2 / §12.2）：
+ * - **形状非空、局部坐标不重复、每格 `cellType` 必填、至少一个出入口**（否则 40002）——建建筑时一次验完；
  * - **形状不可改**：{@link #update} 只碰名称 / 说明 / 是否可摧毁，字符上就没有改形状的入口；
  * - **授权 / 撤回 / 复制**照 {@code shelf.ScenarioShareService} 的范式：
  *   授权是 upsert（唯一约束 {@code building_id, to_user_id}），**有效性在读取时判定**
- *   （状态为「有效」且授权者仍是当前所有者）——所以建筑转让之后旧授权自动失效，
- *   不依赖转让时有没有顺手清理数据。
+ *   （建筑没被删除、状态为「有效」、且授权者仍是当前所有者）——所以建筑转让之后旧授权
+ *   自动失效、建筑删除之后授权与复制一并失效，都不依赖转让/删除时有没有顺手清理数据；
+ * - **删除是状态不是删行**（`BUILDING_STATUS = DELETED`）：删之前先看这栋楼在**所有地图**上
+ *   还有没有生效落位（完好 / 已摧毁），有就 40907；删了之后对所有人不可见。
  *
  * 建筑落位到地图上的事**不在这里**，在 {@link MapBuildingService}：
  * 那边判的是地图归属方，与这里的 `owner_id` 是两件事（Q-65）。
@@ -47,15 +48,19 @@ public class BuildingService {
     private final BuildingRepository buildingRepository;
     private final BuildingCellRepository cellRepository;
     private final BuildingShareRepository shareRepository;
+    /** 只有「删除建筑」要读它：判这栋楼在**所有地图**上还有没有生效落位（§12.2）。 */
+    private final MapBuildingRepository placementRepository;
     private final UserService userService;
 
     public BuildingService(BuildingRepository buildingRepository,
                            BuildingCellRepository cellRepository,
                            BuildingShareRepository shareRepository,
+                           MapBuildingRepository placementRepository,
                            UserService userService) {
         this.buildingRepository = buildingRepository;
         this.cellRepository = cellRepository;
         this.shareRepository = shareRepository;
+        this.placementRepository = placementRepository;
         this.userService = userService;
     }
 
@@ -88,10 +93,14 @@ public class BuildingService {
     }
 
     /**
-     * 形状校验：非空、局部坐标非负且不重复、至少一个出入口。
+     * 形状校验：非空、局部坐标非负且不重复、**每格必须有 `cellType`**、至少一个出入口。
+     *
+     * `cellType` 从批次 4 起**必填**（用户要求「格子不许无类型」）：空白或缺失一律 40000。
+     * `passable` / `moveCost` 仍可缺省（默认 1 / 1）——它们是数值属性，有天然默认值；
+     * 「类型」没有，缺了就没法渲染、也没法判通行。
      *
      * 「至少一个出入口」单独用一个错误码（{@link ErrorCode#BUILDING_NEEDS_ENTRANCE}）——
-     * 它是**业务规则**，而坐标重复/为空是参数错误，两者前端要给不同的提示。
+     * 它是**业务规则**，而坐标重复/为空/无类型是参数错误，两者前端要给不同的提示。
      */
     private void assertShapeValid(List<BuildingDtos.CellSpec> cells) {
         if (cells == null || cells.isEmpty()) {
@@ -104,6 +113,10 @@ public class BuildingService {
             Integer col = spec.colNo();
             if (row == null || col == null || row < 0 || col < 0) {
                 throw new BizException(ErrorCode.PARAM_INVALID, "局部坐标必须是从 0 起的非负整数");
+            }
+            if (spec.cellType() == null || spec.cellType().isBlank()) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "格子的 cellType 必填：" + row + "," + col);
             }
             if (!seen.add(row + ":" + col)) {
                 throw new BizException(ErrorCode.PARAM_INVALID, "同一建筑里局部坐标不可重复：" + row + "," + col);
@@ -135,13 +148,13 @@ public class BuildingService {
         cell.setBuildingId(buildingId);
         cell.setRowNo(spec.rowNo());
         cell.setColNo(spec.colNo());
-        cell.setCellType(spec.cellType() == null || spec.cellType().isBlank()
-                ? MapCellTypes.FLOOR : spec.cellType());
+        // 不设默认值：cellType 已在 assertShapeValid 里强制必填（批次 4）
+        cell.setCellType(spec.cellType());
         cell.setPassable(spec.passable() == null ? DEFAULT_PASSABLE : spec.passable());
         cell.setMoveCost(spec.moveCost() == null ? DEFAULT_MOVE_COST : spec.moveCost());
         cell.setEffectDesc(spec.effectDesc());
         cell.setIsEntrance(spec.isEntrance() == null ? 0 : spec.isEntrance());
-        cell.setStatus(BuildingStatuses.ENABLED);
+        cell.setStatus(BuildingStatuses.CELL_ENABLED);
         cell.setCreatedAt(now);
         cell.setUpdatedAt(now);
         return cell;
@@ -159,6 +172,7 @@ public class BuildingService {
 
     // ---------- 读 ----------
 
+    /** **原始取行**：不判删除、不判可见（内部用）。对外入口一律走 {@link #requireLiveById}。 */
     @Transactional(readOnly = true)
     public BuildingEntity requireById(String buildingId) {
         return buildingRepository.findById(buildingId)
@@ -166,8 +180,23 @@ public class BuildingService {
     }
 
     /**
+     * 取一栋**还没被删除**的建筑。
+     *
+     * 删除是状态不是删行（约定 2），而「已删除的建筑对所有人不可见」（§12.2）——
+     * 于是 `DELETED` 与「不存在」对任何调用方都是同一件事：**40408**。
+     * 所有对外入口（读、写、授权、复制）都先过这一关。
+     */
+    private BuildingEntity requireLiveById(String buildingId) {
+        BuildingEntity building = requireById(buildingId);
+        if (BuildingStatuses.DELETED.equals(building.getStatus())) {
+            throw new BizException(ErrorCode.BUILDING_NOT_FOUND, "建筑不存在或对调用方不可见");
+        }
+        return building;
+    }
+
+    /**
      * 写接口的入口：所有者放行；**看得见（持有有效授权）但不许写 → 40302；
-     * 压根看不见 → 40408**。
+     * 压根看不见 → 40408**（已删除的建筑也归入"看不见"）。
      *
      * 这就是 §7.2 判法总纲「**不可见 → 404；看得见但不许写 → 403**」在**写接口**上的落地：
      * 建筑的可见面 = 所有者 + 持有有效授权的店家，其余人对这栋楼连"它存在"都不该知道，
@@ -175,7 +204,7 @@ public class BuildingService {
      */
     @Transactional(readOnly = true)
     public BuildingEntity requireOwnedBy(String buildingId, String userId) {
-        BuildingEntity building = requireById(buildingId);
+        BuildingEntity building = requireLiveById(buildingId);
         if (building.getOwnerId().equals(userId)) {
             return building;
         }
@@ -186,7 +215,7 @@ public class BuildingService {
     }
 
     /**
-     * 读接口的入口，带可见性判定：**所有者或被有效授权者**。
+     * 读接口的入口，带可见性判定：**所有者或被有效授权者**（已删除的建筑对所有人不可见）。
      *
      * 看不到时返回 **404 而不是 403**（{@link ErrorCode#BUILDING_NOT_FOUND} 的口径就是
      * 「不存在**或对调用方不可见**」）——403 等于承认"这个建筑存在"。
@@ -194,16 +223,18 @@ public class BuildingService {
      */
     @Transactional(readOnly = true)
     public BuildingEntity requireVisibleBy(String buildingId, String viewerId) {
-        BuildingEntity building = requireById(buildingId);
+        BuildingEntity building = requireLiveById(buildingId);
         if (!building.getOwnerId().equals(viewerId) && !hasEffectiveShare(building, viewerId)) {
             throw new BizException(ErrorCode.BUILDING_NOT_FOUND);
         }
         return building;
     }
 
+    /** 「我创建的、还没被我删掉的」建筑（§12.2：删除后 `/mine` 不再返回）。 */
     @Transactional(readOnly = true)
     public List<BuildingEntity> listMine(String ownerId) {
-        return buildingRepository.findByOwnerIdOrderByCreatedAtDesc(ownerId);
+        return buildingRepository.findByOwnerIdAndStatusNotOrderByCreatedAtDesc(
+                ownerId, BuildingStatuses.DELETED);
     }
 
     @Transactional(readOnly = true)
@@ -286,6 +317,53 @@ public class BuildingService {
         return building;
     }
 
+    // ---------- 删除（§12.2：是状态不是删行）----------
+
+    /**
+     * 删除建筑：`status = DELETED`（**不删行**，约定 2）。
+     *
+     * **该建筑上有任何「生效落位」（完好 / 已摧毁）→ 40907**——先把那些落位撤下或摧毁，
+     * 或者连着处理掉。「已撤下」的落位不算：它已经让位、不再占格子，那栋楼被删掉
+     * 不会让地图上多出或少掉任何东西（用户验收时定的口径）。
+     *
+     * 删除之后对所有人不可见（§12.2）：`/mine` 不再返回、`GET /{id}` → 40408、
+     * 摆放 → 40902（它不再是 ENABLED 了）、授权 / 复制 → 40408。
+     */
+    @Transactional
+    public BuildingEntity delete(String buildingId, String userId) {
+        BuildingEntity building = requireOwnedBy(buildingId, userId);
+        assertNoLivePlacement(buildingId);
+
+        building.setStatus(BuildingStatuses.DELETED);
+        building.setUpdatedAt(LocalDateTime.now());
+
+        // 数据卫生：还「有效」的授权一并作废。
+        //
+        // ⚠️ 与转让那里同理——真正的拦截在 hasEffectiveShare 的**读取时判定**里
+        // （「已删除 → 没有有效授权」），所以删掉这一段，权限测试照样全绿，
+        // 只有查库断言能验到它。
+        revokeAllShares(buildingId);
+        return building;
+    }
+
+    /**
+     * 「生效落位」= 完好 + 已摧毁。**已撤下不算**（它已经让位）。
+     *
+     * 遍历的是这栋楼在**所有地图**上的落位，不是某一张图上的——删建筑是全局动作。
+     */
+    private void assertNoLivePlacement(String buildingId) {
+        for (MapBuildingEntity placement : placementRepository.findByBuildingId(buildingId)) {
+            boolean live = MapBuildingStatuses.INTACT.equals(placement.getStatus())
+                    || MapBuildingStatuses.DESTROYED.equals(placement.getStatus());
+            if (live) {
+                String state = MapBuildingStatuses.INTACT.equals(placement.getStatus()) ? "完好" : "已摧毁";
+                throw new BizException(ErrorCode.BUILDING_IN_USE,
+                        "这栋建筑在地图 " + placement.getMapId() + " 上还有" + state
+                                + "的落位，先撤下它再删除建筑");
+            }
+        }
+    }
+
     // ---------- 授权 ----------
 
     /**
@@ -341,36 +419,74 @@ public class BuildingService {
     }
 
     /**
-     * **有效授权** = 状态为「有效」**且** 授权者等于建筑**当前**的所有者。
+     * **被授权者放弃**这条复制授权（§12.2）。
      *
-     * 后半句就是「建筑转让之后旧授权自动失效」——判定放在**读取时**，所以它不依赖转让时
+     * 与「撤回」落到**同一个状态**（`REVOKED`）：语义差别只在**谁发起的**——
+     * 作者收回 vs 接收方不要了。库里不必为两者各存一个码值。
+     *
+     * 谁能调：
+     * - **被授权者本人** → 允许（重复放弃是幂等的，还是 REVOKED）；
+     * - 别人（包括作者——他该用 revoke）→ 看得见 `40302`、看不见 `40408`（§7.2 判法总纲）；
+     * - 分享记录不存在、或不属于这个建筑 → `40404`。
+     *
+     * 放弃**不影响已经复制出来的副本**：副本是独立的新建筑（新 id、owner = 复制者），
+     * 授权只是"能不能复制"的许可，收回了也拿不走已经拿到手的东西。
+     */
+    @Transactional
+    public BuildingShareEntity abandon(String buildingId, String shareId, String userId) {
+        BuildingShareEntity share = shareRepository.findById(shareId)
+                // (buildingId, shareId) 必须自洽，否则这组路径参数是矛盾的
+                .filter(s -> s.getBuildingId().equals(buildingId))
+                .orElseThrow(() -> new BizException(ErrorCode.SHARE_NOT_FOUND));
+
+        if (!share.getToUserId().equals(userId)) {
+            // 不是被授权者：先过可见性，看得见才是 40302，看不见是 40408
+            requireVisibleBy(buildingId, userId);
+            throw new BizException(ErrorCode.NOT_OWNER, "只有被授权者本人能放弃这条授权");
+        }
+
+        share.setStatus(ShelfStatuses.SHARE_REVOKED);
+        share.setUpdatedAt(LocalDateTime.now());
+        return share;
+    }
+
+    /**
+     * **有效授权** = 建筑**还没被删除**、分享状态为「有效」**且** 授权者等于建筑**当前**的所有者。
+     *
+     * 第二句就是「建筑转让之后旧授权自动失效」——判定放在**读取时**，所以它不依赖转让时
      * 有没有顺手清理数据（那条清理在 {@link #transfer} 里，只是数据卫生）。
-     * 与 {@code ScenarioShareService.effectiveShareTo} 是同一套判法，只是对象换成了建筑。
+     *
+     * 第一句是 §12.2：**已删除的建筑不能授权 / 复制**。同样放在读取时判定，
+     * 所以就算库里还留着一条看起来「有效」的授权行，被授权者也复制不了
+     * （删除时顺手作废那些授权只是数据卫生，见 {@link #delete}）。
      */
     @Transactional(readOnly = true)
     public boolean hasEffectiveShare(BuildingEntity building, String userId) {
+        if (BuildingStatuses.DELETED.equals(building.getStatus())) {
+            return false;
+        }
         return shareRepository.findByBuildingIdAndToUserId(building.getBuildingId(), userId)
                 .filter(share -> ShelfStatuses.SHARE_ACTIVE.equals(share.getStatus()))
                 .filter(share -> share.getFromUserId().equals(building.getOwnerId()))
                 .isPresent();
     }
 
-    /** 别人授权给我复制的建筑（校验：授权有效且授权者仍是当前所有者）。 */
+    /**
+     * 别人授权给我复制的建筑（校验：授权有效且授权者仍是当前所有者）。
+     *
+     * 刻意**复用 {@link #hasEffectiveShare}** 而不是把条件抄一遍：这样「已删除的建筑
+     * 不能复制」这条口径只有一处实现，列表与复制动作不会漂移成两种判法。
+     */
     @Transactional(readOnly = true)
     public List<BuildingDtos.CopyableBuildingView> listCopyable(String userId) {
         List<BuildingDtos.CopyableBuildingView> views = new ArrayList<>();
         for (BuildingShareEntity share : shareRepository.findByToUserIdOrderByCreatedAtDesc(userId)) {
-            if (!ShelfStatuses.SHARE_ACTIVE.equals(share.getStatus())) {
-                continue;
-            }
-            buildingRepository.findById(share.getBuildingId()).ifPresent(building -> {
-                if (share.getFromUserId().equals(building.getOwnerId())) {
-                    views.add(new BuildingDtos.CopyableBuildingView(
+            buildingRepository.findById(share.getBuildingId())
+                    .filter(building -> hasEffectiveShare(building, userId))
+                    .ifPresent(building -> views.add(new BuildingDtos.CopyableBuildingView(
                             building.getBuildingId(), building.getBuildingName(), building.getBuildingDesc(),
                             building.getOwnerId(), building.getDestructible(), building.getStatus(),
-                            share.getShareId()));
-                }
-            });
+                            share.getShareId())));
         }
         return views;
     }
@@ -381,17 +497,19 @@ public class BuildingService {
      * 复制成**自己的新建筑**：须有有效授权。
      *
      * 不能复制的人按 §7.2 判法总纲分两档：
-     * - **不可见**（陌生人，或授权已撤回 / 已因转让失效）→ **40408**——403 等于承认这栋楼存在；
+     * - **不可见**（陌生人、授权已撤回 / 已因转让失效、**建筑已被删除**）→ **40408**
+     *   ——403 等于承认这栋楼存在；
      * - **看得见但没有复制权**——即**所有者自己复制自己**（授权是给出去了才有的，
      *   所有者身上本来就没有授权记录）→ **40304**。语义收窄为「复制是给别人的」。
      *
      * 复制品是**独立的新建筑**：新 `building_id`、`owner_id` = 我、形状复制一份新格子。
      * **不记来源**——{@code T_BUILDING} 里没有「来源建筑」这一列，这里也刻意不往 `reserve_*`
-     * 里塞来源 id：授权到期或原建筑被改/被停用，都不该影响我已经复制出来的东西。
+     * 里塞来源 id：授权到期、原建筑被改/被停用/被删除，都不该影响我已经复制出来的东西。
      */
     @Transactional
     public BuildingEntity copy(String sourceBuildingId, String userId) {
-        BuildingEntity source = requireById(sourceBuildingId);
+        // 已删除的建筑对所有人不可见（§12.2：不能复制）→ 这里就 40408
+        BuildingEntity source = requireLiveById(sourceBuildingId);
         if (!hasEffectiveShare(source, userId)) {
             if (!source.getOwnerId().equals(userId)) {
                 throw new BizException(ErrorCode.BUILDING_NOT_FOUND, "建筑不存在或对调用方不可见");
