@@ -367,6 +367,44 @@ create unique index if not exists uq_t_character_item_slot on public.t_character
 
 create index if not exists idx_t_character_item_02 on public.t_character_item (item_id);
 
+-- ======== t-character-position.json ========
+create table if not exists public.t_character_position (
+    position_id varchar(32) not null,
+    character_id varchar(32),
+    map_id varchar(32),
+    row_no int,
+    col_no int,
+    map_building_id varchar(32),
+    status varchar(64),
+    entered_at timestamp,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_character_position is '角色在地图上的当前位置（含是否在某栋建筑内）——「进出建筑 / 建筑内外行动」规则的落点';
+comment on column public.t_character_position.position_id is '位置ID';
+comment on column public.t_character_position.character_id is '角色ID（存 T_CHARACTER.character_id）';
+comment on column public.t_character_position.map_id is '所在地图ID（存 T_MAP.map_id）';
+comment on column public.t_character_position.row_no is '当前所在行号（地图上的绝对行号）';
+comment on column public.t_character_position.col_no is '当前所在列号（地图上的绝对列号）';
+comment on column public.t_character_position.map_building_id is '所在建筑落位ID（为空=不在任何建筑内；非空=在建筑内，值必须是该地图上一栋生效（完好）的落位）';
+comment on column public.t_character_position.status is '状态：在图上 / 已离场（取字典 POSITION_STATUS）。已离场用来表达「这个角色曾经在这张图上，现在不在」——不物理删除行（约定 2）';
+comment on column public.t_character_position.entered_at is '进入当前建筑的时间（不在建筑内时为空）';
+comment on column public.t_character_position.created_at is '创建时间';
+comment on column public.t_character_position.updated_at is '最后修改时间';
+comment on column public.t_character_position.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_character_position.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_character_position.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_character_position add constraint if not exists pk_t_character_position primary key (position_id);
+
+create unique index if not exists uq_t_character_position_char_map on public.t_character_position (character_id, map_id);
+
+create index if not exists idx_t_character_position_02 on public.t_character_position (map_id);
+
 -- ======== t-character-skill.json ========
 create table if not exists public.t_character_skill (
     character_skill_id varchar(32) not null,
@@ -1016,6 +1054,7 @@ create table if not exists public.t_user (
     birthday date,
     intro varchar(1000),
     status varchar(64),
+    token_version int,
     last_login_at timestamp,
     created_at timestamp,
     updated_at timestamp,
@@ -1036,6 +1075,7 @@ comment on column public.t_user.gender is '性别（取字典 GENDER）';
 comment on column public.t_user.birthday is '生日';
 comment on column public.t_user.intro is '个人简介';
 comment on column public.t_user.status is '状态：正常 / 禁用 / 注销（取字典 USER_STATUS）';
+comment on column public.t_user.token_version is '令牌版本号：每次「禁用 / 改密 / 强制下线」就 +1。校验令牌时与库里的值比对，不一致即拒绝（401）——无状态令牌本来无法吊销，靠这一列才能让管理员「禁用」立即生效';
 comment on column public.t_user.last_login_at is '最后一次登录时间';
 comment on column public.t_user.created_at is '注册时间';
 comment on column public.t_user.updated_at is '资料最后修改时间';
@@ -1349,6 +1389,31 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_ENABLE_STATUS_DISABLED', 'ENABLE_STATUS', 'DISABLED', '停用', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'ENABLE_STATUS' and item_code = 'DISABLED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_BUILDING_STATUS_ENABLED', 'BUILDING_STATUS', 'ENABLED', '启用', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BUILDING_STATUS' and item_code = 'ENABLED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_BUILDING_STATUS_DISABLED', 'BUILDING_STATUS', 'DISABLED', '停用', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BUILDING_STATUS' and item_code = 'DISABLED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_BUILDING_STATUS_DELETED', 'BUILDING_STATUS', 'DELETED', '已删除', null, 3, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BUILDING_STATUS' and item_code = 'DELETED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_POSITION_STATUS_ON_MAP', 'POSITION_STATUS', 'ON_MAP', '在图上', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'POSITION_STATUS' and item_code = 'ON_MAP');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_POSITION_STATUS_OFF_MAP', 'POSITION_STATUS', 'OFF_MAP', '已离场', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'POSITION_STATUS' and item_code = 'OFF_MAP');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)

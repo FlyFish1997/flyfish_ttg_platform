@@ -28,6 +28,7 @@ public enum ErrorCode {
     NOT_OWNER(40302, HttpStatus.FORBIDDEN, "只能修改自己创建的内容"),
     SCENARIO_NOT_SHELVABLE(40303, HttpStatus.FORBIDDEN, "只能上架自己创作的、或别人分享给你的剧本"),
     BUILDING_NOT_SHARED(40304, HttpStatus.FORBIDDEN, "没有这个建筑的复制授权"),
+    ADMIN_PLAYER_READONLY(40305, HttpStatus.FORBIDDEN, "玩家账号只能查看，不能启用 / 禁用"),
 
     NOT_FOUND(40400, HttpStatus.NOT_FOUND, "资源不存在"),
     SCENARIO_NOT_FOUND(40401, HttpStatus.NOT_FOUND, "剧本不存在"),
@@ -39,6 +40,7 @@ public enum ErrorCode {
     MAP_NOT_FOUND(40407, HttpStatus.NOT_FOUND, "地图不存在"),
     BUILDING_NOT_FOUND(40408, HttpStatus.NOT_FOUND, "建筑不存在"),
     PLACEMENT_NOT_FOUND(40409, HttpStatus.NOT_FOUND, "建筑落位不存在"),
+    POSITION_NOT_FOUND(40410, HttpStatus.NOT_FOUND, "角色在这张地图上没有位置记录"),
 
     CONFLICT(40900, HttpStatus.CONFLICT, "状态冲突"),
     CHAPTER_NO_TAKEN(40901, HttpStatus.CONFLICT, "该剧本下已存在这个章节序号"),
@@ -47,6 +49,11 @@ public enum ErrorCode {
     CHAPTER_MAP_EXISTS(40904, HttpStatus.CONFLICT, "该章节已经有地图了"),
     PLACEMENT_OVERLAPS(40905, HttpStatus.CONFLICT, "落位与已有建筑重叠"),
     BUILDING_NOT_DESTRUCTIBLE(40906, HttpStatus.CONFLICT, "这个建筑不可被摧毁"),
+    BUILDING_IN_USE(40907, HttpStatus.CONFLICT, "这栋建筑上有生效的落位（完好 / 已摧毁），不能删除"),
+    CELL_OCCUPIED_BY_BUILDING(40908, HttpStatus.CONFLICT, "这个格子被建筑占用：只能逐格变废墟或恢复原状"),
+    OUTSIDE_CANNOT_WALK_BUILDING(40909, HttpStatus.CONFLICT, "还没进入建筑，不能在建筑格上行动"),
+    INSIDE_CANNOT_LEAVE_BUILDING(40910, HttpStatus.CONFLICT, "正在建筑内，不能走到建筑外（要从出入口格出去）"),
+    MUST_USE_ENTRANCE(40911, HttpStatus.CONFLICT, "进出建筑必须经过出入口格"),
 
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

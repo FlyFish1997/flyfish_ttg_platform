@@ -176,6 +176,25 @@
       ]
     },
     {
+      "_typeName": "建筑状态",
+      "_typeName注意": "建筑原本与其它「定义表」共用 ENABLE_STATUS，2026-10-11 用户要求「建筑可删除」，它就此长出真正的生命周期（启用 / 停用 / 已删除），于是按 ENABLE_STATUS 注释里写好的办法**单独建一个字典**——不往共用的 ENABLE_STATUS 里塞「已删除」，否则地图格子、种族、职业那些地方的状态下拉会冒出这个码值。「已删除」是**状态**不是物理删除（约定 2）：行留着，只是从店家的列表里隐藏。",
+      "dictType": "BUILDING_STATUS",
+      "items": [
+        { "itemCode": "ENABLED", "itemLabel": "启用", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "DISABLED", "itemLabel": "停用", "sortNo": 2, "colorValue": "#909399" },
+        { "itemCode": "DELETED", "itemLabel": "已删除", "sortNo": 3, "colorValue": "#F56C6C" }
+      ]
+    },
+    {
+      "_typeName": "角色位置状态",
+      "_typeName注意": "角色在某张地图上的位置只有两种状态：还在图上 / 已离场。已离场保留行（约定 2），表达「这个角色曾经在这张图上」——将来要做行程履历也是从这里长出去。",
+      "dictType": "POSITION_STATUS",
+      "items": [
+        { "itemCode": "ON_MAP", "itemLabel": "在图上", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "OFF_MAP", "itemLabel": "已离场", "sortNo": 2, "colorValue": "#909399" }
+      ]
+    },
+    {
       "_typeName": "角色持有物品状态",
       "_typeName注意": "「装备 / 卸下」由 equip_slot 表达，「还拥有 / 已移除」由这个状态表达——两个维度分开，避免同一件事两个来源。",
       "dictType": "HOLD_STATUS",

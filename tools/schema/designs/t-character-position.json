@@ -1,0 +1,26 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CHARACTER_POSITION",
+  "tableDesc": "角色在地图上的当前位置（含是否在某栋建筑内）——「进出建筑 / 建筑内外行动」规则的落点",
+  "fields": [
+    { "name": "position_id", "desc": "位置ID", "type": "字符型", "length": 32 },
+    { "name": "character_id", "desc": "角色ID（存 T_CHARACTER.character_id）", "type": "字符型", "length": 32 },
+    { "name": "map_id", "desc": "所在地图ID（存 T_MAP.map_id）", "type": "字符型", "length": 32 },
+    { "name": "row_no", "desc": "当前所在行号（地图上的绝对行号）", "type": "整型" },
+    { "name": "col_no", "desc": "当前所在列号（地图上的绝对列号）", "type": "整型" },
+    { "name": "map_building_id", "desc": "所在建筑落位ID（为空=不在任何建筑内；非空=在建筑内，值必须是该地图上一栋生效（完好）的落位）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：在图上 / 已离场（取字典 POSITION_STATUS）。已离场用来表达「这个角色曾经在这张图上，现在不在」——不物理删除行（约定 2）", "type": "字符型", "length": 64 },
+    { "name": "entered_at", "desc": "进入当前建筑的时间（不在建筑内时为空）", "type": "时间戳" },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["position_id"] },
+  "indexes": [
+    { "name": "uq_t_character_position_char_map", "fields": ["character_id", "map_id"], "unique": true },
+    { "fields": ["map_id"] }
+  ]
+}

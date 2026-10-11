@@ -15,6 +15,7 @@
     { "name": "birthday", "desc": "生日", "type": "日期型" },
     { "name": "intro", "desc": "个人简介", "type": "字符型", "length": 1000 },
     { "name": "status", "desc": "状态：正常 / 禁用 / 注销（取字典 USER_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "token_version", "desc": "令牌版本号：每次「禁用 / 改密 / 强制下线」就 +1。校验令牌时与库里的值比对，不一致即拒绝（401）——无状态令牌本来无法吊销，靠这一列才能让管理员「禁用」立即生效", "type": "整型" },
     { "name": "last_login_at", "desc": "最后一次登录时间", "type": "时间戳" },
     { "name": "created_at", "desc": "注册时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "资料最后修改时间", "type": "时间戳" },
