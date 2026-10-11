@@ -85,6 +85,10 @@ const emit = defineEmits<{
   (e: 'destroy', mapBuildingId: string): void
   (e: 'remove', mapBuildingId: string): void
   (e: 'select', mapBuildingId: string | null): void
+  /** 逐格变废墟（§12.3）：被建筑占用的格子只能走这两个动作。 */
+  (e: 'ruin', payload: { mapBuildingId: string; rowNo: number; colNo: number }): void
+  /** 逐格恢复原状（§12.3）。 */
+  (e: 'restore', payload: { mapBuildingId: string; rowNo: number; colNo: number }): void
 }>()
 
 // ---------- 状态 ----------
@@ -104,6 +108,8 @@ const brush = reactive({
 const localHint = ref('')
 const hover = ref<{ row: number; col: number } | null>(null)
 const selectedId = ref<string | null>(null)
+/** 选中的「被建筑占用」的格：只能逐格变废墟 / 恢复原状（§12.3）。 */
+const selectedCell = ref<{ row: number; col: number } | null>(null)
 const scrollLeft = ref(0)
 const scrollTop = ref(0)
 const viewW = ref(0)
@@ -343,21 +349,55 @@ const intactCells = computed(() => {
  * 有 `INTACT` / `DESTROYED` 覆盖就用落位物化格的值，否则用地图底色格。
  * `REMOVED` 不算覆盖——它已让位，露出的就是地图底色（只在开关打开时画虚线轮廓）。
  * 后建的落位覆盖先建的，与绘制层叠顺序一致。
+ *
+ * 这个集合同时也是批次 4 的「**被建筑占用的格子**」：与后端 `MapService.occupiedCoords`
+ * 同一口径（完好 ∪ 已摧毁；已撤下不算）——普通笔刷一律不许写这些格子（40908）。
  */
 const overlayValues = computed(() => {
-  const m = new Map<string, { passable: number; moveCost: number }>()
+  const m = new Map<string, { cellType: string; passable: number; moveCost: number }>()
   for (const p of props.placements ?? []) {
     if (p.status !== 'INTACT' && p.status !== 'DESTROYED') {
       continue
     }
     for (const cell of p.cells ?? []) {
       m.set(keyOf(cell.rowNo, cell.colNo), {
+        cellType: cell.cellType ?? DEFAULT_CELL_TYPE,
         passable: cell.passable ?? DEFAULT_PASSABLE,
         moveCost: cell.moveCost ?? DEFAULT_MOVE_COST
       })
     }
   }
   return m
+})
+
+/** 这一格是否被生效落位占用（占用格只能逐格变废墟 / 恢复原状）。 */
+function isOccupied(rowNo: number, colNo: number): boolean {
+  return overlayValues.value.has(keyOf(rowNo, colNo))
+}
+
+/** 选中的占用格（含它属于哪个落位、当前生效类型），给下面两个逐格动作面板用。 */
+const selectedCellInfo = computed(() => {
+  const c = selectedCell.value
+  if (!c) {
+    return null
+  }
+  const key = keyOf(c.row, c.col)
+  const owner = placementCells.value.get(key)
+  const cover = overlayValues.value.get(key)
+  if (!owner || !cover) {
+    return null
+  }
+  return {
+    row: c.row,
+    col: c.col,
+    mapBuildingId: owner.mapBuildingId,
+    status: owner.status,
+    cellType: cover.cellType,
+    passable: cover.passable,
+    moveCost: cover.moveCost,
+    /** 已经是废墟 → 「变成废墟」没有意义（禁用并说明） */
+    isRuins: cover.cellType === 'RUINS'
+  }
 })
 
 const selectedPlacement = computed(() => {
@@ -420,11 +460,15 @@ const hoverInfo = computed(() => {
   return {
     row: h.row,
     col: h.col,
-    // 通行性 / 消耗显示**生效值**（与画布上画的叉 / 消耗一致）；类型仍按底色格（填充色就是它画的）
+    // 通行性 / 消耗 / 类型都显示**生效值**（与画布上画的叉、消耗、覆盖色一致）
     cur: cover
-      ? { ...mapv, passable: cover.passable, moveCost: cover.moveCost }
+      ? { ...mapv, cellType: cover.cellType, passable: cover.passable, moveCost: cover.moveCost }
       : mapv,
+    /** 底色格类型：被覆盖且与生效类型不同时，浮层里单独说明一句 */
+    mapCellType: mapv.cellType,
     covered: cover !== undefined,
+    /** 被生效落位占用 = 普通笔刷改不了（只能逐格变废墟 / 恢复原状） */
+    occupied: cover !== undefined,
     changed: pendingCells.value.has(key),
     placement: placementCells.value.get(key) ?? null
   }
@@ -443,7 +487,18 @@ const hoverInfoStyle = computed<Record<string, string>>(() => {
   return { left: `${Math.max(4, left)}px`, top: `${Math.max(4, top)}px` }
 })
 
-const canvasCursor = computed(() => (tool.value === 'select' ? 'pointer' : 'crosshair'))
+const canvasCursor = computed(() => {
+  if (tool.value === 'select') {
+    return 'pointer'
+  }
+  // 普通笔刷不许改被建筑占用的格子 → 光标直接给禁止反馈（悬停浮层另有文字说明）
+  const paintTool = tool.value === 'brush' || tool.value === 'erase' || tool.value === 'rect'
+  const h = hover.value
+  if (paintTool && h && isOccupied(h.row, h.col)) {
+    return 'not-allowed'
+  }
+  return 'crosshair'
+})
 
 // ---------- 编辑 ----------
 
@@ -452,8 +507,14 @@ function paintMany(list: Array<{ row: number; col: number }>, mode: 'brush' | 'e
     return
   }
   const next = new Map(pendingRaw.value)
+  let wrote = false
   for (const pos of list) {
     if (pos.row < 0 || pos.col < 0 || pos.row >= rows.value || pos.col >= cols.value) {
+      continue
+    }
+    // 被生效落位（完好 / 已摧毁）占用的格子：**普通笔刷 / 擦除 / 矩形一律不写**
+    // ——后端对这种格子整批 40908，只能逐格走 ruin / restore（§12.3）
+    if (isOccupied(pos.row, pos.col)) {
       continue
     }
     const key = keyOf(pos.row, pos.col)
@@ -464,6 +525,10 @@ function paintMany(list: Array<{ row: number; col: number }>, mode: 'brush' | 'e
     } else {
       next.set(key, { ...cur, cellType: brush.cellType, passable: brush.passable, moveCost: brush.moveCost })
     }
+    wrote = true
+  }
+  if (!wrote) {
+    return
   }
   pendingRaw.value = next
 }
@@ -509,6 +574,10 @@ function paintCell(
   if (rowNo < 0 || colNo < 0 || rowNo >= rows.value || colNo >= cols.value) {
     return
   }
+  // 最后一道闸：被建筑占用的格子连「按字段微调」也不许进待保存集合（父层还会先拦一次）
+  if (isOccupied(rowNo, colNo)) {
+    return
+  }
   const key = keyOf(rowNo, colNo)
   const cur = valuesAt(rowNo, colNo)
   const next = new Map(pendingRaw.value)
@@ -527,12 +596,18 @@ function setTool(next: Tool): void {
 
 function selectPlacement(id: string | null): void {
   selectedId.value = id
+  if (!id) {
+    // 「取消选中」要连占用格的选中一起清掉，否则下面的逐格动作面板会指向看不见的目标
+    selectedCell.value = null
+  }
   emit('select', id)
   scheduleDraw()
 }
 
 function selectAt(rowNo: number, colNo: number): void {
   const owner = placementCells.value.get(keyOf(rowNo, colNo))
+  // 自由格：只切落位选中，占用格的选中在 onMouseDown 里处理（它要连带给出两个逐格动作）
+  selectedCell.value = null
   selectPlacement(owner ? owner.mapBuildingId : null)
 }
 
@@ -549,6 +624,63 @@ function removeSelected(): void {
   if (id) {
     emit('remove', id)
   }
+}
+
+/** 逐格变废墟（占用格专用；模板里写成函数，别在事件回调里做可空窄化）。 */
+function ruinSelected(): void {
+  const info = selectedCellInfo.value
+  if (info && !info.isRuins) {
+    emit('ruin', { mapBuildingId: info.mapBuildingId, rowNo: info.row, colNo: info.col })
+  }
+}
+
+/** 逐格恢复原状（占用格专用）。 */
+function restoreSelected(): void {
+  const info = selectedCellInfo.value
+  if (info) {
+    emit('restore', { mapBuildingId: info.mapBuildingId, rowNo: info.row, colNo: info.col })
+  }
+}
+
+/**
+ * 落位变化后，待保存集合里可能混进「刚被建筑占用」的格子（先画、后落位）：
+ * 留着只会让整批保存吃 40908，所以就地移出并**明确告知**（不是静默丢改动）。
+ */
+function dropOccupiedPending(): void {
+  if (pendingRaw.value.size === 0 || overlayValues.value.size === 0) {
+    return
+  }
+  const next = new Map(pendingRaw.value)
+  let dropped = 0
+  for (const key of Array.from(next.keys())) {
+    if (overlayValues.value.has(key)) {
+      next.delete(key)
+      dropped += 1
+    }
+  }
+  if (dropped > 0) {
+    pendingRaw.value = next
+    localHint.value =
+      `有 ${dropped} 个待保存改动落在建筑占用的格子上，已移出待保存集合：` +
+      '这类格子只能逐格「变成废墟」或「恢复原状」（后端 40908）。'
+  }
+}
+
+/** 占用格的选中：同时给出「整栋（摧毁/撤下）」与「这一格（变废墟/恢复原状）」两组动作。 */
+function selectOccupiedCell(rowNo: number, colNo: number): void {
+  const owner = placementCells.value.get(keyOf(rowNo, colNo))
+  if (!owner) {
+    return
+  }
+  selectedCell.value = { row: rowNo, col: colNo }
+  if (selectedId.value !== owner.mapBuildingId) {
+    selectPlacement(owner.mapBuildingId)
+  } else {
+    scheduleDraw()
+  }
+  localHint.value =
+    `这一格 (${rowNo}, ${colNo}) 被建筑占用：普通笔刷 / 擦除 / 矩形填充都改不了它，` +
+    '只能逐格「变成废墟」或「恢复原状」（后端 40908）。'
 }
 
 /** 摆放前的前端预校验：越界 / 重叠都不发请求，直接给可读提示（后端还会 40004 / 40905 兜底）。 */
@@ -624,20 +756,34 @@ function onMouseDown(ev: MouseEvent): void {
     return
   }
   hover.value = pos
-  if (tool.value === 'select') {
-    selectAt(pos.row, pos.col)
-    return
-  }
+  localHint.value = ''
+
+  // 「摆放建筑」先走它自己的预校验：点在**被占用的格子**上是合法试探，
+  // 必须照旧给出「越界 40004 / 与完好落位重叠 40905」的提示（别被下面的占用格分支抢走）。
   if (tool.value === 'place') {
     placeAt(pos.row, pos.col)
     scheduleDraw()
+    return
+  }
+
+  // 被生效落位占用的格子：**任何工具下都不写地图格**（后端整批 40908）。
+  // 顺手把它选中——下面会给出「变成废墟 / 恢复原状」两个逐格动作，点了不是没反应。
+  if (isOccupied(pos.row, pos.col)) {
+    selectOccupiedCell(pos.row, pos.col)
+    return
+  }
+  if (selectedCell.value) {
+    selectedCell.value = null
+  }
+
+  if (tool.value === 'select') {
+    selectAt(pos.row, pos.col)
     return
   }
   if (tool.value === 'rect') {
     dragging.value = true
     rectAnchor.value = pos
     rectEnd.value = pos
-    localHint.value = ''
     scheduleDraw()
     return
   }
@@ -938,7 +1084,19 @@ function draw(): void {
   // 7) 选中的落位
   drawSelection(ctx, size)
 
-  // 8) 矩形填充预览
+  // 7.5) 选中的「被占用格」：警示色描边，与下面两个逐格动作面板一一对应
+  if (selectedCell.value) {
+    ctx.strokeStyle = '#f59e0b'
+    ctx.lineWidth = 3
+    ctx.strokeRect(
+      selectedCell.value.col * size + 1.5,
+      selectedCell.value.row * size + 1.5,
+      Math.max(1, size - 3),
+      Math.max(1, size - 3)
+    )
+  }
+
+  // 8) 矩形填充预览：**按格画**，被建筑占用的格子不填（预览与实际写入口径一致）
   if (tool.value === 'rect' && dragging.value && rectAnchor.value && rectEnd.value) {
     const a = rectAnchor.value
     const b = rectEnd.value
@@ -947,7 +1105,12 @@ function draw(): void {
     const w = (Math.abs(a.col - b.col) + 1) * size
     const h = (Math.abs(a.row - b.row) + 1) * size
     ctx.fillStyle = 'rgba(64,158,255,0.22)'
-    ctx.fillRect(x, y, w, h)
+    for (const cell of rectCells(a, b)) {
+      if (isOccupied(cell.row, cell.col)) {
+        continue
+      }
+      ctx.fillRect(cell.col * size, cell.row * size, size, size)
+    }
     ctx.strokeStyle = HOVER_COLOR
     ctx.lineWidth = 2
     ctx.setLineDash([4, 3])
@@ -1134,7 +1297,15 @@ watch(
   }
 )
 
-watch(() => props.placements, () => scheduleDraw(), { deep: true })
+watch(
+  () => props.placements,
+  () => {
+    // 落位一变，「占用格」集合就变了：把待保存集合里刚被占用的格子移出（否则保存整批 40908）
+    dropOccupiedPending()
+    scheduleDraw()
+  },
+  { deep: true }
+)
 watch(pendingRaw, () => scheduleDraw())
 watch(cellSize, () => scheduleDraw())
 watch(tool, () => {
@@ -1225,7 +1396,9 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
             : '还没选建筑：先在上方「选建筑 → 点画布定左上角」下拉里选一栋我名下已启用的建筑'
         }}
       </el-text>
-      <el-text v-else size="small" type="info">点落位格子选中，下方出现「摧毁 / 撤下」按钮</el-text>
+      <el-text v-else size="small" type="info">
+        点落位格子选中：整栋给「摧毁 / 撤下」，被建筑占用的那一格给「变成废墟 / 恢复原状」
+      </el-text>
 
       <span class="spacer" />
       <span class="size-box">
@@ -1259,6 +1432,7 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
         <i class="swatch" :style="{ backgroundColor: ruinColor }" />{{ ruinLabel }}（已摧毁）
       </span>
       <span class="legend-item"><i class="swatch swatch-removed" />已撤下（虚线轮廓）</span>
+      <span class="legend-item"><i class="swatch swatch-locked" />被建筑占用（普通笔刷改不了）</span>
       <el-text size="small" type="info" class="grid-size">
         {{ hasGrid ? `${cols} × ${rows} = ${cols * rows} 格` : '0 格' }}
       </el-text>
@@ -1291,12 +1465,20 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
           <div class="line">
             类型：{{ dict.label('MAP_CELL_TYPE', hoverInfo.cur.cellType) }}
             <span class="mono">{{ hoverInfo.cur.cellType }}</span>
+            <span v-if="hoverInfo.covered" class="mono">（落位覆盖的生效值）</span>
+          </div>
+          <div v-if="hoverInfo.covered && hoverInfo.mapCellType !== hoverInfo.cur.cellType" class="line">
+            底色格：{{ dict.label('MAP_CELL_TYPE', hoverInfo.mapCellType) }}
+            <span class="mono">{{ hoverInfo.mapCellType }}</span>
           </div>
           <div class="line">
             通行：{{ hoverInfo.cur.passable === 1 ? '可通行' : '不可通行' }} · 消耗：{{ hoverInfo.cur.moveCost }}
             <span v-if="hoverInfo.covered" class="mono">（通行/消耗取落位覆盖的生效值）</span>
           </div>
           <div v-if="hoverInfo.cur.effectDesc" class="line">说明：{{ hoverInfo.cur.effectDesc }}</div>
+          <div v-if="hoverInfo.occupied" class="line locked">
+            这一格被建筑占用：普通笔刷 / 擦除 / 矩形都改不了，只能逐格「变成废墟」或「恢复原状」（后端 40908）
+          </div>
           <div v-if="hoverInfo.changed" class="line pending">待保存：这一格已改动（还没提交）</div>
           <div v-else class="line">已保存：与服务端一致</div>
           <div v-if="hoverInfo.placement" class="line">
@@ -1308,7 +1490,41 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
 
       <el-alert v-if="localHint" :title="localHint" type="warning" :closable="false" class="alert" />
 
+      <!-- 逐格动作面板：被建筑占用的格子只能走这两个动作（§12.3） -->
+      <div v-if="selectedCellInfo" class="selection-bar cell-bar">
+        <el-tag size="small" type="warning" effect="plain">只动这一格</el-tag>
+        <el-text size="small">
+          已选格 ({{ selectedCellInfo.row }}, {{ selectedCellInfo.col }})
+        </el-text>
+        <el-tag size="small" :style="statusStyle(selectedCellInfo.status)">
+          {{ dict.label('MAP_BUILDING_STATUS', selectedCellInfo.status) }}
+        </el-tag>
+        <el-text size="small" type="info">
+          落位 <span class="mono">{{ selectedCellInfo.mapBuildingId }}</span> ·
+          当前类型 {{ dict.label('MAP_CELL_TYPE', selectedCellInfo.cellType) }}
+          <span class="mono">{{ selectedCellInfo.cellType }}</span> ·
+          {{ selectedCellInfo.passable === 1 ? '可通行' : '不可通行' }} · 消耗 {{ selectedCellInfo.moveCost }}
+        </el-text>
+        <el-tooltip :disabled="!selectedCellInfo.isRuins" content="这一格已经是废墟了">
+          <span>
+            <el-button
+              size="small"
+              type="warning"
+              :disabled="selectedCellInfo.isRuins"
+              @click="ruinSelected"
+            >
+              变成废墟
+            </el-button>
+          </span>
+        </el-tooltip>
+        <el-button size="small" @click="restoreSelected">恢复原状</el-button>
+        <el-text size="small" type="info">
+          「变成废墟 / 恢复原状」只改这一格、不动整栋状态（已摧毁的整栋要每一格都恢复才回「完好」）；整栋状态用下面那条的「摧毁 / 撤下」
+        </el-text>
+      </div>
+
       <div v-if="selectedPlacement" class="selection-bar">
+        <el-tag size="small" type="info" effect="plain">动整栋状态</el-tag>
         <el-text size="small">已选落位 <span class="mono">{{ selectedPlacement.mapBuildingId }}</span></el-text>
         <el-tag size="small" :style="statusStyle(selectedPlacement.status)">
           {{ dict.label('MAP_BUILDING_STATUS', selectedPlacement.status) }}
@@ -1341,6 +1557,11 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
           </span>
         </el-tooltip>
         <el-text v-if="blockedDestroyReason" size="small" type="danger">摧毁被挡住：{{ blockedDestroyReason }}</el-text>
+        <el-text size="small" type="info">
+          「摧毁 / 撤下」动的是整栋状态：摧毁 → 已摧毁（全格变废墟）；撤下 → 已撤下（让位、格子数据保留）。
+          完好与已摧毁都能撤下，只有「已撤下」不能再撤
+        </el-text>
+        <el-text v-if="blockedRemoveReason" size="small" type="danger">撤下被挡住：{{ blockedRemoveReason }}</el-text>
         <el-button size="small" link @click="selectPlacement(null)">取消选中</el-button>
       </div>
     </template>
@@ -1410,6 +1631,10 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
   background: #fff;
   border: 2px dashed #5a6473;
 }
+.swatch-locked {
+  background: repeating-linear-gradient(45deg, #cfd4dc 0 3px, #9aa2ae 3px 4px);
+  border: 1px solid #7c8593;
+}
 .grid-size {
   margin-left: auto;
 }
@@ -1449,6 +1674,9 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
 .hover-info .pending {
   color: #e11d48;
 }
+.hover-info .locked {
+  color: #b45309;
+}
 .selection-bar {
   display: flex;
   align-items: center;
@@ -1458,6 +1686,11 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
   border: 1px dashed var(--el-border-color);
   border-radius: 4px;
   background: var(--el-fill-color-lighter);
+}
+/* 逐格动作（变废墟 / 恢复原状）那条：描边用警示色，与「整栋操作」一眼区分 */
+.cell-bar {
+  border-color: var(--el-color-warning);
+  background: var(--el-color-warning-light-9);
 }
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

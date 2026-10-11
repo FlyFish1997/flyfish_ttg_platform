@@ -44,7 +44,35 @@ export const authApi = {
 
 export const adminApi = {
   createShop: (body: { loginName: string; password: string; nickname?: string; phone?: string }) =>
-    http.post<UserProfile>('/api/admin/shops', body)
+    http.post<UserProfile>('/api/admin/shops', body),
+
+  /**
+   * 账号管理（契约 §12.1）：列出**店家与玩家**，**不含管理员**（管理员之间互不管，避免自锁）。
+   * `keyword` 同时匹配登录名与昵称；`userType` 缺省 = 两类都返回。
+   *
+   * `http.get` 不收 params，所以这里手工拼 query（不引第三方库）。
+   */
+  listUsers: (query: { userType?: 'SHOP' | 'PLAYER'; keyword?: string } = {}) => {
+    const qs = new URLSearchParams()
+    if (query.userType) {
+      qs.set('userType', query.userType)
+    }
+    if (query.keyword) {
+      qs.set('keyword', query.keyword)
+    }
+    const suffix = qs.toString()
+    return http.get<UserProfile[]>(`/api/admin/users${suffix ? `?${suffix}` : ''}`)
+  },
+
+  /** 查看一个账号（只读）。目标不存在、或本身就是管理员 → `40400`（不可见即不存在）。 */
+  getUser: (userId: string) => http.get<UserProfile>(`/api/admin/users/${userId}`),
+
+  /**
+   * 启用 / 禁用账号。**只对店家**：对象是玩家 → `40305`（管理员对玩家只读）。
+   * 禁用还会把令牌版本 +1 → **该账号手里已签发的令牌立刻失效**（界面上要写清这个后果）。
+   */
+  enableUser: (userId: string) => http.post<UserProfile>(`/api/admin/users/${userId}/enable`),
+  disableUser: (userId: string) => http.post<UserProfile>(`/api/admin/users/${userId}/disable`)
 }
 
 export const scenarioApi = {
@@ -220,7 +248,21 @@ export const buildingApi = {
     http.post<BuildingShareView>(`/api/buildings/${buildingId}/shares/${shareId}/revoke`),
 
   /** 复制成**我自己的新建筑**（须有有效授权）。 */
-  copy: (buildingId: string) => http.post<BuildingDetailView>(`/api/buildings/${buildingId}/copy`)
+  copy: (buildingId: string) => http.post<BuildingDetailView>(`/api/buildings/${buildingId}/copy`),
+
+  /**
+   * 删除建筑（契约 §12.2）：**是改状态（`DELETED`）不是删行**——项目口径里没有物理删除。
+   * 有「生效落位」（完好 / 已摧毁）时会被拒 **`40907`**（「已撤下」不算，它已让位）。
+   * 删除后：`/mine` 不再返回、`GET /{id}` → `40408`、不可摆放（`40902`）、不可授权 / 复制。
+   */
+  delete: (buildingId: string) => http.post<BuildingView>(`/api/buildings/${buildingId}/delete`),
+
+  /**
+   * **被授权者**放弃这条复制授权（作者那一侧是 {@link revoke}）。
+   * 放弃后 `/copyable` 不再返回它；**已经复制出来的副本不受影响**。
+   */
+  abandon: (buildingId: string, shareId: string) =>
+    http.post<BuildingShareView>(`/api/buildings/${buildingId}/shares/${shareId}/abandon`)
 }
 
 export const placementApi = {
@@ -235,7 +277,26 @@ export const placementApi = {
     http.post<MapBuildingView>(`/api/maps/${mapId}/buildings/${mapBuildingId}/destroy`),
 
   remove: (mapId: string, mapBuildingId: string) =>
-    http.post<MapBuildingView>(`/api/maps/${mapId}/buildings/${mapBuildingId}/remove`)
+    http.post<MapBuildingView>(`/api/maps/${mapId}/buildings/${mapBuildingId}/remove`),
+
+  /**
+   * 逐格变废墟（契约 §12.3）：**只改这一格的 `cellType`**，其余属性不动，**不改落位状态**。
+   * 返回落位详情（含 `cells`），所以「状态变没变 + 哪一格变了」一个响应就能看清。
+   */
+  ruinCell: (mapId: string, mapBuildingId: string, rowNo: number, colNo: number) =>
+    http.post<MapBuildingDetailView>(
+      `/api/maps/${mapId}/buildings/${mapBuildingId}/cells/${rowNo}/${colNo}/ruin`
+    ),
+
+  /**
+   * 逐格恢复原状：从**建筑模板**（`T_BUILDING_CELL` 同局部坐标）抄回
+   * `cellType / passable / moveCost / effectDesc / isEntrance`。
+   * 一个「已摧毁」落位的**所有**格子都被恢复成非 RUINS 后，落位状态回到「完好」。
+   */
+  restoreCell: (mapId: string, mapBuildingId: string, rowNo: number, colNo: number) =>
+    http.post<MapBuildingDetailView>(
+      `/api/maps/${mapId}/buildings/${mapBuildingId}/cells/${rowNo}/${colNo}/restore`
+    )
 }
 
 export const dictApi = {

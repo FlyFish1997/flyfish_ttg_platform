@@ -9,7 +9,7 @@ import BuildingShapeEditor from '../../components/building/BuildingShapeEditor.v
 import type { BuildingView, CellSpec, CopyableBuildingView } from '../../api/types'
 
 /**
- * 建筑列表 + 新建（契约 §7）。
+ * 建筑列表 + 新建（契约 §7）+ **删除**与**放弃复制授权**（契约 §12.2）。
  *
  * 形状用**点格子编辑器**画（批次 3；原来的坐标表格保留为「坐标表」页签）：
  * 局部坐标从 0 起、**不可为负、不可重复**，且**至少一个出入口**（否则后端 40002）。
@@ -17,6 +17,16 @@ import type { BuildingView, CellSpec, CopyableBuildingView } from '../../api/typ
  *
  * 两个页签**共用同一份 `rows`**（单一数据源）：点格子编辑器绑的是由 `rows` 派生并写回的
  * `shapeCells`，所以不会出现「画了但提交的是另一份数据」。
+ *
+ * 批次 4 的两件事（§12.2）：
+ * - **删除 = 改状态 `DELETED`**，不是删行；有「生效落位」（完好 / 已摧毁）→ `40907`
+ *   （**只有「已撤下」才算让位**；撤下对「完好」与「已摧毁」两种状态都允许——task-20 放宽后
+ *   「撤下就是让位，不论完好还是废墟」），前端给可读说明而不是只弹错误码；
+ * - **放弃授权**是**被授权者**那一侧的动作（作者那侧是详情页的「撤回」）；放弃后
+ *   `/copyable` 不再返回它，但**已经复制出来的副本不受影响**。
+ *
+ * 建筑状态走**新字典 `BUILDING_STATUS`**（启用 / 停用 / **已删除**）；建筑**格子**的
+ * `status` 仍走 `ENABLE_STATUS`（见后端 `BuildingStatuses` 的注释：两组字典别混用）。
  */
 const router = useRouter()
 
@@ -27,6 +37,9 @@ const errorText = ref('')
 const copyableErrorText = ref('')
 const saving = ref(false)
 const copyingId = ref('')
+/** 正在删除的建筑 id / 正在放弃的授权 id：只用来做行内 loading，避免连点。 */
+const deletingId = ref('')
+const abandoningId = ref('')
 
 const dialogVisible = ref(false)
 
@@ -307,6 +320,91 @@ async function copyBuilding(item: CopyableBuildingView): Promise<void> {
   }
 }
 
+/**
+ * 删除建筑（契约 §12.2）：**是改状态（DELETED）不是删行**。
+ *
+ * 有「生效落位」（完好 / 已摧毁）→ 后端 `40907`：给**可读提示**——
+ * **先到地图上把这些落位「撤下」**（撤下对「完好」和「已摧毁」都可以；**「已撤下」才算让位**），
+ * 并把后端原文一起显示出来。
+ */
+async function removeBuilding(item: BuildingView): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确认删除「${item.buildingName}」？` +
+        '删除是把状态改成「已删除」，不是抹掉数据——行还留在库里，只是之后不再出现在列表里，' +
+        '也不能再被摆放 / 授权 / 复制。若这栋楼还摆在地图上（落位是「完好」或「已摧毁」），后端会拒绝（40907）：' +
+        '要先到那张地图上把落位「撤下」（撤下对「完好」和「已摧毁」都可以），只有「已撤下」才算让位。',
+      '删除建筑',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  deletingId.value = item.buildingId
+  try {
+    const updated = await buildingApi.delete(item.buildingId)
+    ElMessage.success(
+      `已删除「${updated.buildingName}」（状态：${dict.label('BUILDING_STATUS', updated.status)}）—— 只是改了状态，数据没被抹掉`
+    )
+    await load()
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 40907) {
+      // 只弹错误码等于没说：这里给「为什么不能删 + 该怎么办 + 后端原文」。
+      // 口径（task-20 放宽后，与后端实现逐条对齐）：
+      // 后端把「完好」与「已摧毁」都算**生效落位** → 删除前必须先把落位**撤下**；
+      // 而**撤下对「完好」与「已摧毁」两种状态都允许**（「撤下就是让位，不论完好还是废墟」），
+      // 「已撤下」才是唯一的不占用状态。
+      // 另外：ElMessageBox 的 message 走 `toDisplayString`，**传 VNode 会被当成对象处理**，
+      // 所以这里用纯文本（不会误渲染成 [object Object] / JSON）。
+      void ElMessageBox.alert(
+        '这栋建筑上还有「生效中的落位」（完好 / 已摧毁），所以不能删除。' +
+          '请先到它所在的地图上把这些落位「撤下」——撤下对「完好」和「已摧毁」都可以，' +
+          '只有「已撤下」才算让位。' +
+          `后端说明：${e.message}`,
+        '不能删除（40907）',
+        { type: 'warning', confirmButtonText: '知道了' }
+      ).catch(() => undefined)
+    } else if (e instanceof ApiError && e.code === 40408) {
+      ElMessage.warning(`${e.message}（也可能这栋建筑刚刚已被删除——删除后对所有人不可见）`)
+    } else {
+      ElMessage.error(e instanceof ApiError ? e.message : '删除失败，请稍后再试')
+    }
+  } finally {
+    deletingId.value = ''
+  }
+}
+
+/**
+ * **被授权者**放弃这条复制授权（契约 §12.2）。
+ *
+ * 放弃后 `/copyable` 不再返回它；**已经复制出来的副本不受影响**（副本是独立的建筑）。
+ */
+async function abandonShare(item: CopyableBuildingView): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确认放弃对「${item.buildingName}」的复制授权？放弃后它不再出现在这一区块，` +
+        '但已经复制出来的副本不受影响（副本是你名下独立的建筑）。',
+      '放弃复制授权',
+      { type: 'warning', confirmButtonText: '放弃', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  abandoningId.value = item.shareId
+  try {
+    const updated = await buildingApi.abandon(item.buildingId, item.shareId)
+    ElMessage.success(
+      `已放弃复制授权（状态：${dict.label('SHARE_STATUS', updated.status)}）—— 已经复制出来的副本不受影响`
+    )
+    await loadCopyable()
+  } catch (e) {
+    // 不是被授权者 → 40302；授权记录不存在 / 不属于这个建筑 → 40404；建筑不可见 → 40408
+    ElMessage.error(e instanceof ApiError ? e.message : '放弃授权失败，请稍后再试')
+  } finally {
+    abandoningId.value = ''
+  }
+}
+
 function fmt(t: string | null): string {
   return t ? t.replace('T', ' ').slice(0, 19) : '—'
 }
@@ -335,6 +433,9 @@ onMounted(() => {
       <el-text size="small" type="info" class="hint">
         建筑是「可复用的整体」：形状 = 相对左上角的坐标集合，<b>至少一个出入口</b>；
         <b>形状一经创建不可改</b>（要新形状就新建一个建筑）。落位到地图上时格子由服务端物化。
+        「删除」是把状态改成「已删除」<b>不是抹掉数据</b>：删掉后不再出现在本列表；但若它还摆在地图上
+        （落位是「完好」或「已摧毁」），删除会被后端拒（40907）——要先到那张地图上把这些落位<b>「撤下」</b>
+        （撤下对「完好」和「已摧毁」都可以），只有<b>「已撤下」才算让位</b>。
       </el-text>
 
       <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
@@ -352,8 +453,8 @@ onMounted(() => {
         </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-tag size="small" :style="dictTagStyle('ENABLE_STATUS', row.status)">
-              {{ dict.label('ENABLE_STATUS', row.status) }}
+            <el-tag size="small" :style="dictTagStyle('BUILDING_STATUS', row.status)">
+              {{ dict.label('BUILDING_STATUS', row.status) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -370,9 +471,17 @@ onMounted(() => {
         <el-table-column label="更新时间" width="170">
           <template #default="{ row }">{{ fmt(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="110" fixed="right">
-          <template #default="{ row }">
+        <el-table-column label="操作" width="180" fixed="right">
+          <template #default="{ row, $index }">
             <el-button link type="primary" @click="router.push(`/buildings/${row.buildingId}`)">详情</el-button>
+            <el-button
+              link
+              type="danger"
+              :loading="deletingId === row.buildingId"
+              @click="removeBuilding(buildings[$index])"
+            >
+              删除
+            </el-button>
           </template>
         </el-table-column>
 
@@ -388,7 +497,8 @@ onMounted(() => {
       <el-alert v-if="copyableErrorText" :title="copyableErrorText" type="error" :closable="false" class="alert" />
       <el-text size="small" type="info" class="hint">
         这里是别人（店家）授权给我复制的建筑。<b>必须先复制成我自己的建筑</b>，才能把它落位到地图上
-        ——拿着授权直接落位会被后端拒（40302）。
+        ——拿着授权直接落位会被后端拒（40302）。不想要这条授权可以「放弃授权」：放弃后本区块不再显示它，
+        <b>已经复制出来的副本不受影响</b>（副本是你名下独立的建筑）。
       </el-text>
 
       <el-table :data="copyable" border>
@@ -404,12 +514,12 @@ onMounted(() => {
         </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-tag size="small" :style="dictTagStyle('ENABLE_STATUS', row.status)">
-              {{ dict.label('ENABLE_STATUS', row.status) }}
+            <el-tag size="small" :style="dictTagStyle('BUILDING_STATUS', row.status)">
+              {{ dict.label('BUILDING_STATUS', row.status) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120" fixed="right">
+        <el-table-column label="操作" width="210" fixed="right">
           <template #default="{ row, $index }">
             <el-button
               link
@@ -418,6 +528,14 @@ onMounted(() => {
               @click="copyBuilding(copyable[$index])"
             >
               复制成我的
+            </el-button>
+            <el-button
+              link
+              type="danger"
+              :loading="abandoningId === row.shareId"
+              @click="abandonShare(copyable[$index])"
+            >
+              放弃授权
             </el-button>
           </template>
         </el-table-column>

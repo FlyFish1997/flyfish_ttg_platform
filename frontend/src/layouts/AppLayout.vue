@@ -27,7 +27,9 @@ const MENUS: MenuItem[] = [
   { index: '/npc-characters', label: 'NPC 角色卡' },
   { index: '/maps', label: '地图' },
   { index: '/buildings', label: '建筑' },
-  { index: '/admin/shops', label: '建店家账号', adminOnly: true }
+  // 路径保持 `/admin/shops`（同一路由另有别名 `/admin/users`，见 router）；
+  // 页面本身已从「建店家」扩成「账号管理」= 列表 + 启停 + 建店家，所以文案跟着换。
+  { index: '/admin/shops', label: '账号管理', adminOnly: true }
 ]
 
 const route = useRoute()

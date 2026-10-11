@@ -17,6 +17,10 @@ import type { BuildingDetailView, BuildingShareView, CellSpec } from '../../api/
  * - **至少一个出入口**是创建时的约束，这里只把 `isEntrance` 显示出来；
  * - 写操作只有**所有者**能做（不是所有者 → 40302）；被授权者在这里只能看形状，
  *   要「用」就回列表页复制一份（复制须有有效授权，否则 40304）。
+ *
+ * 批次 4（§12.2）：建筑状态走**新字典 `BUILDING_STATUS`**（启用 / 停用 / 已删除）；
+ * 被删除的建筑对所有人不可见，所以本页会拿到 `40408`——提示里点明「也可能已被删除」。
+ * 建筑**格子**的 `status` 仍走 `ENABLE_STATUS`（后端 `BuildingStatuses`：两组字典别混用）。
  */
 const props = defineProps<{ buildingId: string }>()
 
@@ -95,8 +99,12 @@ async function load(): Promise<void> {
       sharesErrorText.value = '你不是这个建筑的所有者：授权列表只有所有者能看（后端 40302）'
     }
   } catch (e) {
-    // 建筑不存在或对调用方不可见 → 40408
-    errorText.value = e instanceof ApiError ? e.message : '加载建筑失败，请稍后再试'
+    // 建筑不存在、已删除（§12.2：删了之后对所有人不可见）、或对调用方不可见 → 40408
+    if (e instanceof ApiError && e.code === 40408) {
+      errorText.value = `${e.message}（也可能是这栋建筑已被删除——「已删除」的建筑对所有人不可见）`
+    } else {
+      errorText.value = e instanceof ApiError ? e.message : '加载建筑失败，请稍后再试'
+    }
   } finally {
     loading.value = false
   }
@@ -277,8 +285,8 @@ onMounted(load)
         <el-descriptions :column="3" border class="meta">
           <el-descriptions-item label="所有者">{{ detail?.ownerId }}</el-descriptions-item>
           <el-descriptions-item label="状态">
-            <el-tag size="small" :style="dictTagStyle('ENABLE_STATUS', detail?.status)">
-              {{ dict.label('ENABLE_STATUS', detail?.status) }}
+            <el-tag size="small" :style="dictTagStyle('BUILDING_STATUS', detail?.status)">
+              {{ dict.label('BUILDING_STATUS', detail?.status) }}
             </el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="可摧毁">

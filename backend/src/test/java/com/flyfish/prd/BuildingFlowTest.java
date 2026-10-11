@@ -23,7 +23,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 4. **判法总纲**（§7.2）：不可见 → 404（`40408`/`40407`），看得见但不许写 → 403（`40302`）——
  *    **读接口与写接口同一套**，落位列表还带物化格子（`data[].cells[]`）。
  * 5. **批次 4**（§12.2 / §12.3）：建筑删除（有生效落位 40907、删后不可见）、被授权者放弃授权、
- *    创建时 `cellType` 必填、逐格废墟 / 恢复（含「已摧毁的落位全格恢复后回到完好」）。
+ *    创建时 `cellType` 必填、逐格废墟 / 恢复（含「已摧毁的落位全格恢复后回到完好」）；
+ *    以及 2026-10-11 的放宽——**撤下允许作用在「已摧毁」的落位上**（解掉"有废墟的建筑删不掉"的死路）。
  *
  * 有几类事实**权限测试照不到**（比如"摧毁只改 cell_type"、"撤下没删格子"），
  * 所以这里有一批 **jdbc 查库断言**——那些才是它们的真凭据。摧毁后的 `RUINS` 与撤下后的
@@ -488,7 +489,8 @@ class BuildingFlowTest extends AbstractApiTest {
      * 「露出地图底色」在数据上的两层含义：① 落位状态是 REMOVED（读取时不再采用，跨表决策 29）；
      * ② 地图自己的格子（T_MAP_CELL）从头到尾没被落位改过。**查库与走接口各验一遍**：
      * 落位列表（带 `cells`）证明格子还在、还是 FLOOR，map 的格子接口给出合成底色所需的底图。
-     * 撤下是终态：再撤一次、或撤下后摧毁，都 40902。
+     * 撤下之后它自己就是终态：再撤一次、或撤下后摧毁，都 40902。
+     * （**已摧毁**的落位现在也允许撤下，见 `removeDestroyedPlacementIsAllowed`。）
      */
     @Test
     void removeLeavesCellsUntouchedAndExposesMapBackground() {
@@ -546,6 +548,47 @@ class BuildingFlowTest extends AbstractApiTest {
                 "/api/maps/" + mapId + "/buildings/" + placementId + "/destroy", null, token);
         assertThat(destroyAfterRemove.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(destroyAfterRemove.getBody().get("code")).isEqualTo(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED.code());
+    }
+
+    /**
+     * **撤下允许作用在「已摧毁」的落位上**（2026-10-11 放宽）：撤下 = 让位，废墟也该能清掉。
+     *
+     * 放宽之前只允许完好，于是"被打成废墟的建筑"既删不掉（40907 把已摧毁也算生效落位）
+     * 也撤不掉（40902）——这条与 `destroyedPlacementCanBeRemovedSoBuildingBecomesDeletable`
+     * 一起把新语义钉住。
+     */
+    @Test
+    void removeDestroyedPlacementIsAllowed() {
+        String token = createShopAndLogin("it_bd53_" + suffix);
+        String buildingId = newBuilding(token, "废墟也能撤下", 1, List.of(cell(0, 0, 1), cell(0, 1, 0)));
+        String mapId = newMap(token, 3, 3);
+        String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
+        post("/api/maps/" + mapId + "/buildings/" + placementId + "/destroy", null, token);
+
+        ResponseEntity<Map> resp = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/remove", null, token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(resp).get("status")).isEqualTo("REMOVED");
+        assertThat(jdbc.queryForObject("select status from public.t_map_building where map_building_id = ?",
+                String.class, placementId)).isEqualTo("REMOVED");
+        // 撤下不动格子数据：两格照样是废墟
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_map_building_cell where map_building_id = ?",
+                Integer.class, placementId)).isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_map_building_cell where map_building_id = ? and cell_type = 'RUINS'",
+                Integer.class, placementId)).isEqualTo(2);
+        // 接口层：列表里是 REMOVED，cells 还在
+        Map<String, Object> listed = placementRow(token, mapId, placementId);
+        assertThat(listed.get("status")).isEqualTo("REMOVED");
+        assertThat(cellsOf(listed)).extracting(c -> c.get("cellType")).containsOnly("RUINS");
+        // 撤下 = 让位：同一位置可以重新落位；但 REMOVED 仍是终态，不能重复撤下
+        placeBuilding(token, mapId, buildingId, 0, 0);
+        ResponseEntity<Map> again = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/remove", null, token);
+        assertThat(again.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(again.getBody().get("code")).isEqualTo(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED.code());
     }
 
     /** 重复摧毁 → 40902（第一个终态之后状态不再变）。 */
@@ -974,6 +1017,44 @@ class BuildingFlowTest extends AbstractApiTest {
         // 删了就不在「我的建筑」里了
         assertThat(dataList(get("/api/buildings/mine", token)))
                 .extracting(row -> row.get("buildingId").toString()).doesNotContain(buildingId);
+    }
+
+    /**
+     * **用户选"改行为"要解决的那条死路，端到端钉住**：
+     * 楼摆上 → 打成废墟 → （新）撤下废墟 → 建筑就能删了。
+     *
+     * 旧行为下这条链是断的：删除要求"没有生效落位"，而**已摧毁也算生效落位**（40907）；
+     * 撤下又只允许完好（40902）——一栋在地图上被打成废墟的建筑两边都走不通，
+     * 只剩"逐格恢复成完好再撤下"这条弯路。
+     */
+    @Test
+    void destroyedPlacementCanBeRemovedSoBuildingBecomesDeletable() {
+        String token = createShopAndLogin("it_bd54_" + suffix);
+        String buildingId = newBuilding(token, "废墟死路", 1, List.of(cell(0, 0, 1)));
+        String mapId = newMap(token, 3, 3);
+        String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
+
+        // 完好落位 → 删不掉（生效落位还占着）
+        assertThat(post("/api/buildings/" + buildingId + "/delete", null, token).getBody().get("code"))
+                .isEqualTo(ErrorCode.BUILDING_IN_USE.code());
+
+        // 打成废墟 → 照样删不掉——死路的前一半
+        post("/api/maps/" + mapId + "/buildings/" + placementId + "/destroy", null, token);
+        assertThat(post("/api/buildings/" + buildingId + "/delete", null, token).getBody().get("code"))
+                .isEqualTo(ErrorCode.BUILDING_IN_USE.code());
+
+        // （新）撤下废墟 → 生效落位清空 → 能删了（死路的后一半被打通）
+        ResponseEntity<Map> removed = post(
+                "/api/maps/" + mapId + "/buildings/" + placementId + "/remove", null, token);
+        assertThat(removed.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(removed).get("status")).isEqualTo("REMOVED");
+
+        ResponseEntity<Map> deleted = post("/api/buildings/" + buildingId + "/delete", null, token);
+        assertThat(deleted.getStatusCode()).as("撤下之后 40907 不再拦：%s", deleted.getBody())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(data(deleted).get("status")).isEqualTo("DELETED");
+        assertThat(jdbc.queryForObject("select status from public.t_building where building_id = ?",
+                String.class, buildingId)).isEqualTo("DELETED");
     }
 
     /** 删除之后对所有人不可见：读 40408、写 40408、不能再摆放 40902、授权与复制一并失效。 */

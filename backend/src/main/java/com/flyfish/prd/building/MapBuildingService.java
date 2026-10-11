@@ -227,33 +227,61 @@ public class MapBuildingService {
     }
 
     /**
-     * 撤下：{@code INTACT → REMOVED}，**不动格子数据**（§7.2）。
+     * 撤下：**完好或已摧毁**都 → {@code REMOVED}，**不动格子数据**（§7.2）。
+     *
+     * 「撤下 = 把这栋从地图上**让位**」——不论它完好，还是已经成了一片废墟。
+     *
+     * ⚠️ **2026-10-11 放宽了作用范围**：此前只允许 {@code INTACT}，于是"一栋在地图上被打成
+     * 废墟的建筑"**既删不掉**（删除要求没有生效落位，而已摧毁也算生效落位 → 40907）
+     * **也撤不掉**（已摧毁 → 40902），只剩"逐格恢复成完好再撤下"这条弯路。
+     * 「已撤下」仍拒绝（重复撤下 → 40902）。
      *
      * 格子留着是为了「撤下只是一次让位」——读取时按落位状态决定是否采用（跨表决策 29），
      * 于是地图底色自然露出来；真把格子删掉，就再也说不清这里原本是什么了。
+     * 这也正是"已撤下不算占用、不算建筑格"能成立的根据。
      */
     @Transactional
     public BuildingDtos.MapBuildingView remove(String mapId, String mapBuildingId, String userId) {
         requireOwnedMap(mapId, userId);
-        MapBuildingEntity placement = requireIntactPlacement(mapId, mapBuildingId);
+        MapBuildingEntity placement = requireRemovablePlacement(mapId, mapBuildingId);
         placement.setStatus(MapBuildingStatuses.REMOVED);
         placement.setUpdatedAt(LocalDateTime.now());
         return BuildingDtos.MapBuildingView.of(placement);
     }
 
-    /**
-     * 摧毁与撤下的公共前置：落位必须存在、必须属于这张地图、必须是 {@code INTACT}。
-     *
-     * 两个终态都回不去 → 40902（重复摧毁 / 重复撤下 / 撤下后再摧毁，都是这一条）。
-     */
-    private MapBuildingEntity requireIntactPlacement(String mapId, String mapBuildingId) {
-        MapBuildingEntity placement = placementRepository.findById(mapBuildingId)
+    /** 落位必须存在、且属于这张地图——否则 40409（路径参数自洽性）。 */
+    private MapBuildingEntity requirePlacementOnMap(String mapId, String mapBuildingId) {
+        return placementRepository.findById(mapBuildingId)
                 // 路径参数 (mapId, mapBuildingId) 必须自洽：拿别人的地图 id 拼我的落位 id 是矛盾的
                 .filter(p -> p.getMapId().equals(mapId))
                 .orElseThrow(() -> new BizException(ErrorCode.PLACEMENT_NOT_FOUND));
+    }
+
+    /**
+     * **摧毁**的前置：必须是 {@code INTACT}。
+     *
+     * 已摧毁 / 已撤下都不能再摧毁 → 40902（重复摧毁也是一条）。
+     */
+    private MapBuildingEntity requireIntactPlacement(String mapId, String mapBuildingId) {
+        MapBuildingEntity placement = requirePlacementOnMap(mapId, mapBuildingId);
         if (!MapBuildingStatuses.INTACT.equals(placement.getStatus())) {
             throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
-                    "落位当前状态是 " + placement.getStatus() + "，只有完好的落位能摧毁或撤下");
+                    "落位当前状态是 " + placement.getStatus() + "，只有完好的落位能摧毁");
+        }
+        return placement;
+    }
+
+    /**
+     * **撤下**的前置：完好或已摧毁都行，**只有"已撤下"拒绝** → 40902。
+     *
+     * 与 {@link #requireIntactPlacement} 的差别就是 2026-10-11 那次放宽：撤下是"让位"，
+     * 废墟也该能从地图上清掉。
+     */
+    private MapBuildingEntity requireRemovablePlacement(String mapId, String mapBuildingId) {
+        MapBuildingEntity placement = requirePlacementOnMap(mapId, mapBuildingId);
+        if (MapBuildingStatuses.REMOVED.equals(placement.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "这个落位已经撤下过了，不能重复撤下");
         }
         return placement;
     }

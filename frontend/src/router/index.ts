@@ -85,6 +85,13 @@ const routes: RouteRecordRaw[] = [
 
       {
         path: 'admin/shops',
+        /**
+         * 这一页已经扩成「账号管理」，`/admin/users` 是更贴切的名字，但**不能把旧路径换掉**：
+         * `frontend/e2e/smoke.mjs` 的「非管理员访问 /admin/shops 被路由守卫挡回」正是走旧路径，
+         * 换成新路径后那次访问会落到兜底重定向——断言照样通过，但守卫其实没被验到（空转通过）。
+         * 所以：保留旧路径为规范路径 + `alias` 双通；菜单指向 `/admin/shops`（高亮才对得上）。
+         */
+        alias: '/admin/users',
         name: 'admin-shops',
         component: () => import('../views/admin/AdminShopView.vue'),
         meta: { adminOnly: true }

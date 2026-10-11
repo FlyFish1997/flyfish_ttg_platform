@@ -34,6 +34,8 @@ interface TableRow {
   moveCost: number | null
   effectDesc: string
   pending: boolean
+  /** 被生效落位（完好 / 已摧毁）占用：普通编辑一律不许写（后端 40908），只能逐格变废墟 / 恢复原状。 */
+  occupied: boolean
 }
 
 const props = defineProps<{ mapId: string }>()
@@ -70,6 +72,28 @@ const canvasRef = ref<InstanceType<typeof MapCanvasEditor> | null>(null)
 const selectedPlacementId = ref('')
 const placeShape = ref<PlaceShape | null>(null)
 const placeBuildingId = ref('')
+
+/**
+ * 「被建筑占用的格子」= 生效落位（完好 ∪ 已摧毁）的物化格（§12.3）。
+ * 与后端 `MapService.occupiedCoords` 同一口径：**已撤下（REMOVED）不算占用**。
+ * 普通格子编辑（画布笔刷 / 表格按字段改）一律不许写这些格子 → 后端会整批 40908。
+ */
+const occupiedKeys = computed(() => {
+  const s = new Set<string>()
+  for (const p of placements.value) {
+    if (p.status !== 'INTACT' && p.status !== 'DESTROYED') {
+      continue
+    }
+    for (const c of p.cells ?? []) {
+      s.add(`${c.rowNo}:${c.colNo}`)
+    }
+  }
+  return s
+})
+
+function isOccupiedCell(rowNo: number, colNo: number): boolean {
+  return occupiedKeys.value.has(`${rowNo}:${colNo}`)
+}
 
 const page = ref(1)
 const pageSize = ref(50)
@@ -211,16 +235,38 @@ async function saveCells(): Promise<void> {
     ElMessage.info('没有改动过的格子')
     return
   }
+  // 兜一道：被建筑占用的格子提交上去会让**整批** 40908（后端一格都不写），
+  // 所以先把它们剔除，只提交其余；剔除的数量明确告诉用户（不是静默丢改动）。
+  const blocked = payload.filter((c) => isOccupiedCell(c.rowNo, c.colNo))
+  const submittable = payload.filter((c) => !isOccupiedCell(c.rowNo, c.colNo))
+  if (submittable.length === 0) {
+    ElMessage.warning(
+      `待保存的 ${blocked.length} 个格子都被建筑占用：普通保存改不了它们，只能逐格「变成废墟」或「恢复原状」（后端 40908）`
+    )
+    return
+  }
+  if (blocked.length > 0) {
+    ElMessage.warning(
+      `有 ${blocked.length} 个被建筑占用的格子已从这一批里剔除（只能逐格「变成废墟」或「恢复原状」），其余 ${submittable.length} 格照常提交`
+    )
+  }
   savingCells.value = true
   try {
-    const res = await mapApi.upsertCells(props.mapId, payload)
-    ElMessage.success(`已提交 ${payload.length} 个改动过的格子（服务端处理 ${res.updated} 格）`)
+    const res = await mapApi.upsertCells(props.mapId, submittable)
+    ElMessage.success(`已提交 ${submittable.length} 个改动过的格子（服务端处理 ${res.updated} 格）`)
     pendingCells.value = new Map()
     canvasRef.value?.clearPending()
     await loadCells()
   } catch (e) {
-    // 坐标越界 → 40003；passable 非 0/1 或 moveCost 为负 → 40000
-    ElMessage.error(e instanceof ApiError ? e.message : '保存格子失败，请稍后再试')
+    if (e instanceof ApiError && e.code === 40908) {
+      // 竞态兜底：落位是在我这边算完之后才出现的（例如刚摆放成功、落位列表还没刷新）
+      ElMessage.error(
+        '这一批里有格子被建筑占用：普通保存一格都写不进去，请用画布上那一格的「变成废墟 / 恢复原状」逐格处理（后端 40908）'
+      )
+    } else {
+      // 坐标越界 → 40003；passable 非 0/1 或 moveCost 为负 → 40000
+      ElMessage.error(e instanceof ApiError ? e.message : '保存格子失败，请稍后再试')
+    }
   } finally {
     savingCells.value = false
   }
@@ -231,9 +277,10 @@ function revertPending(): void {
   pendingCells.value = new Map()
 }
 
-/** 表格视图（只读）= 服务端原值 + 画布上还没保存的改动。 */
+/** 表格视图（只读核对）= 服务端原值 + 画布上还没保存的改动；被建筑占用的行不可编辑。 */
 const tableRows = computed<TableRow[]>(() => {
   const diff = pendingCells.value
+  const occupied = occupiedKeys.value
   return cells.value.map((c) => {
     const patch = diff.get(`${c.rowNo}:${c.colNo}`)
     return {
@@ -243,7 +290,8 @@ const tableRows = computed<TableRow[]>(() => {
       passable: patch?.passable ?? c.passable ?? null,
       moveCost: patch?.moveCost ?? c.moveCost ?? null,
       effectDesc: patch?.effectDesc ?? c.effectDesc ?? '',
-      pending: patch !== undefined
+      pending: patch !== undefined,
+      occupied: occupied.has(`${c.rowNo}:${c.colNo}`)
     }
   })
 })
@@ -261,6 +309,13 @@ function onSizeChange(): void {
  * 所以「只提交改动过的格子」的 diff 口径不会因为从哪个视图改而不同。
  */
 function onCellEdit(row: TableRow): void {
+  if (row.occupied) {
+    // 表格视图不该成为绕过「被占用格」限制的口子（后端整批 40908）
+    ElMessage.warning(
+      `(${row.rowNo}, ${row.colNo}) 被建筑占用：这里改不了它，请用画布上选中这一格后的「变成废墟 / 恢复原状」（后端 40908）`
+    )
+    return
+  }
   canvasRef.value?.paintCell(row.rowNo, row.colNo, {
     cellType: row.cellType || undefined,
     passable: row.passable ?? undefined,
@@ -445,8 +500,11 @@ function rowClassName({ row }: { row: MapBuildingDetailView }): string {
 
 /** 摧毁被挡住的原因；空串 = 可以摧毁。`destructible=0` 是契约 §7.2 的 40906。 */
 function destroyBlockedReason(p: MapBuildingDetailView): string {
-  if (p.status !== 'INTACT') {
-    return '落位当前不是「完好」，已摧毁 / 已撤下的不能再操作（后端 40902）'
+  if (p.status === 'DESTROYED') {
+    return '这栋已经是「已摧毁」了，不能再摧毁一次（想恢复请逐格「恢复原状」，想让位请用「撤下」）'
+  }
+  if (p.status === 'REMOVED') {
+    return '这栋已经撤下过了（当前状态是「已撤下」），不能再摧毁'
   }
   const b = buildingById.value.get(p.buildingId)
   if (b && b.destructible === 0) {
@@ -455,9 +513,15 @@ function destroyBlockedReason(p: MapBuildingDetailView): string {
   return ''
 }
 
+/**
+ * 撤下被挡住的原因；空串 = 可以撤下。
+ *
+ * 口径变化（用户拍板）：**完好（INTACT）与已摧毁（DESTROYED）都能撤下**——
+ * 否则"已成废墟的建筑既删不掉（40907）又撤不掉"是死路。只有「已撤下」不能再撤。
+ */
 function removeBlockedReason(p: MapBuildingDetailView): string {
-  if (p.status !== 'INTACT') {
-    return '落位当前不是「完好」，已摧毁 / 已撤下的不能再操作（后端 40902）'
+  if (p.status === 'REMOVED') {
+    return '这栋已经撤下过了（当前状态是「已撤下」），不能再撤一次'
   }
   return ''
 }
@@ -498,8 +562,9 @@ async function removePlacement(p: MapBuildingDetailView): Promise<void> {
   }
   try {
     await ElMessageBox.confirm(
-      `确认撤下落位 ${p.mapBuildingId}？状态会变成「已撤下」——让位给地图底色，` +
-        '但物化出来的格子数据仍然保留（列表里还能看到）。',
+      `确认撤下落位 ${p.mapBuildingId}？撤下 = 把这栋从地图上让位，不论它完好还是已成废墟：` +
+        '状态变成「已撤下」、露出地图底色；物化出来的格子数据仍然保留，' +
+        '撤下后它不再算占用（普通笔刷可以改它覆盖过的格子）。',
       '撤下建筑',
       { type: 'warning' }
     )
@@ -509,7 +574,7 @@ async function removePlacement(p: MapBuildingDetailView): Promise<void> {
   acting.value = true
   try {
     await placementApi.remove(props.mapId, p.mapBuildingId)
-    ElMessage.success('已撤下（REMOVED），格子数据仍在')
+    ElMessage.success('已撤下（REMOVED）：这栋让位了，格子数据仍在')
     await loadPlacements()
   } catch (e) {
     ElMessage.error(e instanceof ApiError ? e.message : '撤下失败，请稍后再试')
@@ -535,6 +600,86 @@ async function onCanvasRemove(mapBuildingId: string): Promise<void> {
     return
   }
   await removePlacement(p)
+}
+
+// ---------- 逐格：变废墟 / 恢复原状（§12.3，被建筑占用的格子只能走这两条） ----------
+
+/** 撤销不掉的操作统一先二次确认；顺带提示会丢弃未保存的地图改动（逐格操作后要重拉真值）。 */
+async function confirmCellOp(title: string, message: string): Promise<boolean> {
+  const pendingTip =
+    pendingCount.value > 0
+      ? `\n\n当前还有 ${pendingCount.value} 个未保存的地图格子改动：逐格操作后会重新拉取格子与落位，这些改动会被丢弃。`
+      : ''
+  try {
+    await ElMessageBox.confirm(`${message}${pendingTip}`, title, { type: 'warning' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 逐格变废墟：`cellType = RUINS`，其余属性不动、**落位状态不变**（§12.3）。
+ * 成功后同时重拉格子与落位（画布与表格共用同一份真值）。
+ */
+async function onCanvasRuin(payload: { mapBuildingId: string; rowNo: number; colNo: number }): Promise<void> {
+  const ok = await confirmCellOp(
+    '变成废墟',
+    `确认把 (${payload.rowNo}, ${payload.colNo}) 这一格变成废墟（RUINS）？这一步会改地图上的建筑格，不能撤销。`
+  )
+  if (!ok) {
+    return
+  }
+  acting.value = true
+  try {
+    const updated = await placementApi.ruinCell(props.mapId, payload.mapBuildingId, payload.rowNo, payload.colNo)
+    ElMessage.success(
+      `已把 (${payload.rowNo}, ${payload.colNo}) 变成废墟（RUINS）；逐格操作不改落位状态，` +
+        `当前仍是「${dict.label('MAP_BUILDING_STATUS', updated.status)}」`
+    )
+    await Promise.all([loadCells(), loadPlacements()])
+  } catch (e) {
+    // 地图不是我的 → 40407；落位不在本图 → 40409；坐标不属于该落位 → 40003
+    ElMessage.error(e instanceof ApiError ? `${e.message}（错误码 ${e.code}）` : '变成废墟失败，请稍后再试')
+  } finally {
+    acting.value = false
+  }
+}
+
+/**
+ * 逐格恢复原状：从建筑模板同局部坐标抄回（§12.3）。
+ * 「已摧毁」的落位**只有全部格子都恢复**才回到「完好」——部分恢复仍是「已摧毁」，
+ * 所以这里用响应里的 `cells` 直接算还剩几格废墟，把中间态说清楚。
+ */
+async function onCanvasRestore(payload: { mapBuildingId: string; rowNo: number; colNo: number }): Promise<void> {
+  const ok = await confirmCellOp(
+    '恢复原状',
+    `确认把 (${payload.rowNo}, ${payload.colNo}) 恢复成建筑模板里的原状？` +
+      '（cellType / passable / moveCost / effectDesc / isEntrance 都会按模板抄回）这一步不能撤销。'
+  )
+  if (!ok) {
+    return
+  }
+  acting.value = true
+  try {
+    const updated = await placementApi.restoreCell(props.mapId, payload.mapBuildingId, payload.rowNo, payload.colNo)
+    const ruinsLeft = (updated.cells ?? []).filter((c) => c.cellType === 'RUINS').length
+    if (updated.status === 'DESTROYED' && ruinsLeft > 0) {
+      ElMessage.success(
+        `已恢复 (${payload.rowNo}, ${payload.colNo})；这栋还有 ${ruinsLeft} 格是废墟，落位状态仍是「已摧毁」` +
+          '（全部格子都恢复后才会回到「完好」）'
+      )
+    } else {
+      ElMessage.success(
+        `已恢复 (${payload.rowNo}, ${payload.colNo})；落位状态：${dict.label('MAP_BUILDING_STATUS', updated.status)}`
+      )
+    }
+    await Promise.all([loadCells(), loadPlacements()])
+  } catch (e) {
+    ElMessage.error(e instanceof ApiError ? `${e.message}（错误码 ${e.code}）` : '恢复原状失败，请稍后再试')
+  } finally {
+    acting.value = false
+  }
 }
 
 // ---------- 小工具 ----------
@@ -681,7 +826,8 @@ onMounted(load)
         </template>
 
         <el-text size="small" type="info" class="tip">
-          只提交改动过的格子：PUT /cells 的口径是「null / 不传 = 这一项不改」
+          只提交改动过的格子：PUT /cells 的口径是「null / 不传 = 这一项不改」。被建筑占用（完好 / 已摧毁）的格子普通编辑改不了，
+          只能逐格「变成废墟 / 恢复原状」（后端 40908；已撤下的不算占用）
         </el-text>
       </div>
 
@@ -699,6 +845,8 @@ onMounted(load)
           @place="onCanvasPlace"
           @destroy="onCanvasDestroy"
           @remove="onCanvasRemove"
+          @ruin="onCanvasRuin"
+          @restore="onCanvasRestore"
           @select="onSelectPlacement"
         />
       </div>
@@ -708,14 +856,19 @@ onMounted(load)
           type="info"
           :closable="false"
           class="alert"
-          title="表格视图与画布共用同一个「待保存改动」集合：这里能按字段微调（包括画布笔刷画不到的「格子说明」），保存与 diff 口径完全一致；大图请用画布。"
+          title="表格视图与画布共用同一个「待保存改动」集合：这里能按字段微调（包括画布笔刷画不到的「格子说明」），保存与 diff 口径完全一致；大图请用画布。被建筑占用的格子在表格里禁编辑（只能走画布上的「变成废墟 / 恢复原状」，后端会整批 40908）。"
         />
         <el-table :data="pagedRows" border size="small" max-height="520">
           <el-table-column prop="rowNo" label="行" width="70" />
           <el-table-column prop="colNo" label="列" width="70" />
           <el-table-column label="格子类型" width="210">
             <template #default="{ row, $index }">
-              <el-select v-model="row.cellType" size="small" @change="onCellEdit(pagedRows[$index])">
+              <el-select
+                v-model="row.cellType"
+                size="small"
+                :disabled="row.occupied"
+                @change="onCellEdit(pagedRows[$index])"
+              >
                 <el-option
                   v-for="item in cellTypeItems"
                   :key="item.itemCode"
@@ -727,7 +880,12 @@ onMounted(load)
           </el-table-column>
           <el-table-column label="可通行" width="130">
             <template #default="{ row, $index }">
-              <el-select v-model="row.passable" size="small" @change="onCellEdit(pagedRows[$index])">
+              <el-select
+                v-model="row.passable"
+                size="small"
+                :disabled="row.occupied"
+                @change="onCellEdit(pagedRows[$index])"
+              >
                 <el-option v-for="opt in passableOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
               </el-select>
             </template>
@@ -739,6 +897,7 @@ onMounted(load)
                 size="small"
                 :min="0"
                 :controls="false"
+                :disabled="row.occupied"
                 class="w90"
                 @change="onCellEdit(pagedRows[$index])"
               />
@@ -750,13 +909,20 @@ onMounted(load)
                 v-model="row.effectDesc"
                 size="small"
                 placeholder="可留空"
+                :disabled="row.occupied"
                 @change="onCellEdit(pagedRows[$index])"
               />
             </template>
           </el-table-column>
-          <el-table-column label="改动" width="110">
+          <el-table-column label="改动 / 占用" width="150">
             <template #default="{ row }">
-              <el-tag v-if="row.pending" size="small" type="danger">待保存</el-tag>
+              <el-tooltip
+                v-if="row.occupied"
+                content="这一格被生效落位（完好 / 已摧毁）占用：普通编辑改不了，只能逐格变废墟 / 恢复原状（后端 40908）"
+              >
+                <span><el-tag size="small" type="warning">建筑占用</el-tag></span>
+              </el-tooltip>
+              <el-tag v-else-if="row.pending" size="small" type="danger">待保存</el-tag>
               <span v-else>已保存</span>
             </template>
           </el-table-column>
@@ -799,7 +965,7 @@ onMounted(load)
         type="info"
         :closable="false"
         class="alert"
-        title="落位只传「建筑 + 左上角坐标」；越界 40004、与完好落位重叠 40905、建筑已停用 40902。摧毁后格子的 cellType 变 RUINS（字典显示为「废墟」）——废墟仍在图上、仍占格子，所以列表照旧显示；「已撤下（REMOVED）」只是状态变化、不是删除：数据一行都没少，只是它已让位、对地图零影响，所以默认不列出、画布也不画覆盖层，需要时用上面的开关查看。"
+        title="落位只传「建筑 + 左上角坐标」；越界 40004、与完好落位重叠 40905、建筑已停用 40902。摧毁后格子的 cellType 变 RUINS（字典显示为「废墟」）——废墟仍在图上、仍占格子，所以列表照旧显示；「已撤下（REMOVED）」只是状态变化、不是删除：数据一行都没少，只是它已让位、对地图零影响，所以默认不列出、画布也不画覆盖层，需要时用上面的开关查看。撤下对「完好」和「已成废墟」都能用（撤下 = 让位），只有「已撤下」不能重复撤。"
       />
 
       <el-table v-loading="acting" :data="visiblePlacements" border :row-class-name="rowClassName">
