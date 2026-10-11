@@ -122,6 +122,33 @@ await check('刷新页面后仍保持登录（token 持久化）', async () => {
   must(!page.url().includes('/login'), '刷新后不该被踢回登录页')
 })
 
+/**
+ * 回归判据（2026-10-11 用户验收时发现）：**身份与退出按钮必须在右上角**。
+ * 原实现把内层 `el-container` 也绑成了窄屏方向，宽屏下 `el-header` 变成「侧栏与内容之间的一列」，
+ * 身份与退出按钮垂直居中地漂在页面左侧中部（看起来像跑到了左下角）。
+ * 只断言"页面能渲染、无异常"照不到这类问题——所以要量**几何位置**。
+ */
+await check('顶部身份栏在右上角（不是侧边中部）', async () => {
+  const header = await page.locator('.el-header').boundingBox()
+  must(header, '找不到 .el-header')
+  must(header.y <= 12, `身份栏应贴顶，实际 y=${header.y}`)
+  must(header.height <= 100, `身份栏应只有一行高，实际 height=${header.height}`)
+
+  const sidebar = await page.locator('.el-aside').boundingBox()
+  if (sidebar) {
+    must(
+      header.x >= sidebar.x + sidebar.width - 2,
+      `身份栏应在侧栏右侧，实际 header.x=${header.x}、侧栏右缘=${sidebar.x + sidebar.width}`
+    )
+  }
+
+  const logout = await page.getByRole('button', { name: '退出登录' }).boundingBox()
+  must(logout, '找不到「退出登录」按钮')
+  must(logout.y <= 100, `退出登录按钮应在页面顶部，实际 y=${logout.y}`)
+  must(logout.x > page.viewportSize().width / 2, `退出登录按钮应在右半屏，实际 x=${logout.x}`)
+  await page.screenshot({ path: path.join(OUT, '04-header-position.png') })
+})
+
 const authedRoutes = [
   ['/scenarios', '剧本'],
   ['/chapters', '独立章节'],

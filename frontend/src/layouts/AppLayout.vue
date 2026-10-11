@@ -100,7 +100,13 @@ function onLogout(): void {
       </el-menu>
     </el-aside>
 
-    <el-container :direction="layoutDirection">
+    <!--
+      ⚠️ 内层容器**必须始终 vertical**：它装的是 `el-header` + `el-main`。
+      2026-10-11 用户验收时发现：这里原来绑了 `layoutDirection`，宽屏（非窄屏）时它是 **horizontal**，
+      于是 header 被摆成「侧栏与内容之间的一列」，身份与退出按钮垂直居中地漂在页面左侧中部——
+      看起来像是跑到了左下角。外层容器才需要按窄屏切 horizontal/vertical。
+    -->
+    <el-container direction="vertical">
       <el-header class="header">
         <span class="who">
           <span class="name">{{ displayName }}</span>
@@ -140,11 +146,13 @@ function onLogout(): void {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  /* 身份与退出放**右上角**（常规位置）：内容右对齐，不再被 space-between 推成一左一右 */
+  justify-content: flex-end;
+  gap: 12px;
   height: auto;
-  min-height: 60px;
-  padding: 8px 16px;
+  min-height: 56px;
+  padding: 8px 24px;
+  background: var(--el-fill-color-blank);
   border-bottom: 1px solid var(--el-border-color-light);
 }
 .who {
