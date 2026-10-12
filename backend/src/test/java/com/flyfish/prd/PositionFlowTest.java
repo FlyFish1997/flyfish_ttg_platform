@@ -502,6 +502,166 @@ class PositionFlowTest extends AbstractApiTest {
                 Integer.class, f.characterId)).as("移动不该往角色卡上写数值").isZero();
     }
 
+    // ---------- 批次 7：玩家角色的位置可用性（契约 §15.1 / §15.2）----------
+    //
+    // 这一节只盯"**谁能调**、**能在哪张图上调**"。玩法判定不在这里重验（它在上面那批规则用例里），
+    // 唯一例外是最后一条 ⑨：§15.3 要求玩家与 NPC **同规则**，所以用玩家卡再验一次"未进门踩建筑格"，
+    // 防止"开放入口时把玩法判定一起放过了"。
+
+    /** §15.1：**玩家卡（kind=PLAYER）也能用位置**——批次 4 时这里会因为"卡不是 NPC"而 40406。 */
+    @Test
+    void playerCardWorksOnMapOwnedByCaller() {
+        String shop = createShopAndLogin(login("p7own"));
+        String playerCard = newPlayerCard(shop, "店家名下的玩家卡");
+        String mapId = newMap(shop, "店家自己的图", 5, 5);
+
+        Map<String, Object> view = moveOk(shop, playerCard, mapId, 0, 0);
+
+        assertThat(view.get("characterId")).isEqualTo(playerCard);
+        assertThat(view.get("status")).isEqualTo("ON_MAP");
+    }
+
+    /** §15.2 玩家侧：**在团战役所挂剧本的章节下的地图**能用（这是本批新开的那条路）。 */
+    @Test
+    void playerCanUsePositionOnTheirCampaignScenarioMap() {
+        CampaignAccess access = newCampaignAccess();
+
+        Map<String, Object> view = moveOk(access.playerToken(), access.playerCard(), access.mapId(), 0, 0);
+
+        assertThat(view.get("status")).isEqualTo("ON_MAP");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_position where character_id = ? and map_id = ?",
+                Integer.class, access.playerCard(), access.mapId())).as("位置真的落库了").isEqualTo(1);
+    }
+
+    /** 同一个店家的**别的图**（不在参战剧本下）→ 40407。 */
+    @Test
+    void playerCannotUseMapsOutsideTheirCampaign() {
+        CampaignAccess access = newCampaignAccess();
+        String unrelatedMap = newMap(access.shopToken(), "不参战的图", 3, 3);
+
+        ResponseEntity<Map> resp = move(access.playerToken(), access.playerCard(), unrelatedMap, 0, 0);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+    }
+
+    /** **已退团**（`LEFT`）不再授予图上权限（与批次 6 的 D5b 同口径）。 */
+    @Test
+    void leftMemberLosesMapAccess() {
+        CampaignAccess access = newCampaignAccess();
+        post("/api/campaigns/" + access.campaignId() + "/members/" + access.memberId() + "/remove",
+                null, access.shopToken());
+
+        ResponseEntity<Map> resp = move(access.playerToken(), access.playerCard(), access.mapId(), 0, 0);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+    }
+
+    /** **战役已结束**（已完结 / 已取消）也不授予图上权限——保守取法，避免"历史权限"长期挂着。 */
+    @Test
+    void finishedCampaignDoesNotGrantMapAccess() {
+        CampaignAccess access = newCampaignAccess();
+        ResponseEntity<Map> finished = post(
+                "/api/campaigns/" + access.campaignId() + "/finish", null, access.shopToken());
+        assertThat(finished.getStatusCode()).as("结束战役应当成功：%s", finished.getBody())
+                .isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<Map> resp = move(access.playerToken(), access.playerCard(), access.mapId(), 0, 0);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+    }
+
+    /** 店家的判法**照旧**：自己的图 200、别人的图 40407（本批没有放松店家那一侧）。 */
+    @Test
+    void shopAccessIsUnchangedByBatch7() {
+        String mine = createShopAndLogin(login("p7m1"));
+        String other = createShopAndLogin(login("p7m2"));
+        String myCard = newNpc(mine, "我的NPC");
+        String myMap = newMap(mine, "我的图", 3, 3);
+        String otherMap = newMap(other, "别人的图", 3, 3);
+
+        assertThat(moveOk(mine, myCard, myMap, 0, 0).get("status")).isEqualTo("ON_MAP");
+
+        ResponseEntity<Map> denied = move(mine, myCard, otherMap, 0, 0);
+        assertThat(denied.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(denied.getBody().get("code")).isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+    }
+
+    /** §15.1 的两个错误码在**玩家卡**上同样成立：读不可见 → 40406；可见但非卡主 → 40302。 */
+    @Test
+    void otherPlayerCannotReadOrWriteMyPlayerCardsPosition() {
+        CampaignAccess access = newCampaignAccess();
+        String stranger = createUserAndLogin("it_pos_p7s_" + suffix, Roles.PLAYER);
+        moveOk(access.playerToken(), access.playerCard(), access.mapId(), 0, 0);
+
+        ResponseEntity<Map> read = readPosition(stranger, access.playerCard(), access.mapId());
+        assertThat(read.getStatusCode()).as("别人的卡不可见 → 40406").isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(read.getBody().get("code")).isEqualTo(ErrorCode.CHARACTER_NOT_FOUND.code());
+
+        // 写：卡存在、但不是他的 → 40302（**在取图之前**判，所以不是 40407）
+        ResponseEntity<Map> write = move(stranger, access.playerCard(), access.mapId(), 0, 0);
+        assertThat(write.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(write.getBody().get("code")).isEqualTo(ErrorCode.NOT_OWNER.code());
+    }
+
+    /**
+     * ⑨ §15.3：**玩法规则对玩家同一条**——开放入口不等于放过玩法判定。
+     *
+     * 先验"未进门踩建筑格 → 40909"，再验整条链对玩家是通的（从门口进去会被判定为"在建筑内"）；
+     * 只验前者的话，"把玩法判定整个跳过"也能通过，所以两条一起才说明问题。
+     */
+    @Test
+    void buildingRulesStillApplyToPlayerCards() {
+        CampaignAccess access = newCampaignAccess();
+        // 店家在自己的参战图上摆一栋楼：形状 2×1 —— (1,1) 普通格、(1,2) 出入口
+        String building = newBuilding(access.shopToken(), "参战图上的楼",
+                List.of(shapeCell(0, 0, 0), shapeCell(0, 1, 1)));
+        placeBuilding(access.shopToken(), access.mapId(), building, 1, 1);
+        moveOk(access.playerToken(), access.playerCard(), access.mapId(), 0, 0);
+
+        ResponseEntity<Map> ontoBuildingCell = move(
+                access.playerToken(), access.playerCard(), access.mapId(), 1, 1);
+        assertThat(ontoBuildingCell.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(ontoBuildingCell.getBody().get("code"))
+                .isEqualTo(ErrorCode.OUTSIDE_CANNOT_WALK_BUILDING.code());
+
+        Map<String, Object> entered = moveOk(
+                access.playerToken(), access.playerCard(), access.mapId(), 1, 2);
+        assertThat(entered.get("insideBuilding")).as("从门口进去照样自动判定进入").isEqualTo(true);
+        assertThat(entered.get("mapBuildingId")).isNotNull();
+    }
+
+    /** §15.2 的玩家侧场景：剧本（已上架）→ 战役（玩家在团）→ 章节 → 图，外加玩家自己的卡。 */
+    private record CampaignAccess(String shopToken, String playerToken, String playerId,
+                                  String campaignId, String memberId, String scenarioId,
+                                  String mapId, String playerCard) {
+    }
+
+    private CampaignAccess newCampaignAccess() {
+        String shop = createShopAndLogin(login("cf"));
+        String player = createUserAndLogin("it_pos_cfp_" + suffix, Roles.PLAYER);
+        String playerId = userIdOf(player);
+
+        // 剧本 → 发布 → 挂上自己的书架（建战役的前置是校验 2「剧本必须在本店家书架上」）
+        String scenarioId = newScenario(shop, "参战剧本");
+        post("/api/scenarios/" + scenarioId + "/publish", null, shop);
+        shelveScenario(shop, scenarioId, "参战书架");
+
+        // 章节 + 图：图挂在**该剧本下的章节**上，§15.2 的链路才成立
+        String chapterId = newChapter(shop, scenarioId, 1, "参战章节");
+        String mapId = newMapForChapter(shop, chapterId, "参战图", 5, 5);
+
+        // 战役 + 拉人（在团 = ACTIVE），玩家自己的卡
+        String campaignId = newCampaign(shop, scenarioId, "参战战役");
+        String memberId = addMember(shop, campaignId, playerId);
+        String playerCard = newPlayerCard(player, "玩家的卡");
+
+        return new CampaignAccess(shop, player, playerId, campaignId, memberId, scenarioId, mapId, playerCard);
+    }
+
     // ---------- 固定场景 ----------
 
     /** 一个「一图两栋楼」的场景。 */
@@ -627,5 +787,68 @@ class PositionFlowTest extends AbstractApiTest {
         return LocalDateTime.parse(isoLocalDateTime.toString())
                 .truncatedTo(ChronoUnit.MILLIS)
                 .toString();
+    }
+
+    private String userIdOf(String token) {
+        return data(get("/api/users/me", token)).get("userId").toString();
+    }
+
+    /** 建玩家卡（§14.2）：店家与玩家都能建，卡主就是调用者。 */
+    private String newPlayerCard(String token, String name) {
+        ResponseEntity<Map> resp = post("/api/characters",
+                Map.of("characterName", name + "_" + suffix), token);
+        assertThat(resp.getStatusCode()).as("建玩家卡应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("characterId").toString();
+    }
+
+    private String newScenario(String token, String label) {
+        ResponseEntity<Map> resp = post("/api/scenarios",
+                Map.of("scenarioName", "位置测试剧本_" + label + "_" + suffix), token);
+        assertThat(resp.getStatusCode()).as("建剧本应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("scenarioId").toString();
+    }
+
+    /** 建**剧本下的**章节（与 {@link #newMap} 的独立章节不同——§15.2 的链路需要它挂在剧本上）。 */
+    private String newChapter(String token, String scenarioId, int chapterNo, String label) {
+        ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/chapters",
+                Map.of("chapterNo", chapterNo, "chapterName", "位置测试章节_" + label + "_" + suffix,
+                        "chapterContent", "正文"), token);
+        assertThat(resp.getStatusCode()).as("建章节应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("chapterId").toString();
+    }
+
+    private String newMapForChapter(String token, String chapterId, String label, int rowCount, int colCount) {
+        ResponseEntity<Map> resp = post("/api/maps", Map.of(
+                "chapterId", chapterId, "mapName", "位置测试图_" + label + "_" + suffix,
+                "rowCount", rowCount, "colCount", colCount, "mapType", "INDOOR"), token);
+        assertThat(resp.getStatusCode()).as("建图应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("mapId").toString();
+    }
+
+    /** 把剧本挂上自己的书架——建战役的前置（§14.3 校验 2）。 */
+    private void shelveScenario(String token, String scenarioId, String label) {
+        ResponseEntity<Map> shelf = post("/api/bookshelves",
+                Map.of("bookshelfName", "位置测试书架_" + label + "_" + suffix), token);
+        assertThat(shelf.getStatusCode()).as("建书架应当成功：%s", shelf.getBody()).isEqualTo(HttpStatus.OK);
+        String bookshelfId = data(shelf).get("bookshelfId").toString();
+
+        ResponseEntity<Map> shelve = post("/api/bookshelves/" + bookshelfId + "/scenarios",
+                Map.of("scenarioId", scenarioId), token);
+        assertThat(shelve.getStatusCode()).as("上架应当成功：%s", shelve.getBody()).isEqualTo(HttpStatus.OK);
+    }
+
+    private String newCampaign(String token, String scenarioId, String label) {
+        ResponseEntity<Map> resp = post("/api/campaigns", Map.of(
+                "campaignName", "位置测试战役_" + label + "_" + suffix, "scenarioId", scenarioId), token);
+        assertThat(resp.getStatusCode()).as("建战役应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("campaignId").toString();
+    }
+
+    /** 店家拉人进战役（玩家自己报名不做）——返回 memberId，退团用例要用。 */
+    private String addMember(String shopToken, String campaignId, String userId) {
+        ResponseEntity<Map> resp = post("/api/campaigns/" + campaignId + "/members",
+                Map.of("userId", userId), shopToken);
+        assertThat(resp.getStatusCode()).as("拉人应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("memberId").toString();
     }
 }

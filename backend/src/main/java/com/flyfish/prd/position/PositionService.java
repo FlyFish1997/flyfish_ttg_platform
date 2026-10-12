@@ -5,18 +5,30 @@ import com.flyfish.prd.building.MapBuildingCellRepository;
 import com.flyfish.prd.building.MapBuildingEntity;
 import com.flyfish.prd.building.MapBuildingRepository;
 import com.flyfish.prd.building.MapBuildingStatuses;
+import com.flyfish.prd.campaign.CampaignEntity;
+import com.flyfish.prd.campaign.CampaignMemberEntity;
+import com.flyfish.prd.campaign.CampaignMemberRepository;
+import com.flyfish.prd.campaign.CampaignRepository;
+import com.flyfish.prd.campaign.CampaignStatuses;
+import com.flyfish.prd.campaign.MemberStatuses;
 import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.map.MapCellTypes;
 import com.flyfish.prd.map.MapEntity;
+import com.flyfish.prd.map.MapRepository;
 import com.flyfish.prd.map.MapService;
+import com.flyfish.prd.scenario.ChapterRepository;
+import com.flyfish.prd.security.Roles;
+import com.flyfish.prd.user.UserRepository;
 import com.flyfish.prd.user.UserService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 角色位置与「建筑内外行动」（契约 §12.4，应用层校验第 33 条）。
@@ -53,6 +65,21 @@ import java.util.List;
  * 这里按**错误码文案**做了唯一化分配：40909 给"还没进门就想踩进楼里"（文案正是这句），
  * 40911 留给"楼到楼没走两侧门口"这个规则 5 的反面——**已由 Lead 拍板并写入契约 §12.5**。
  *
+ * # 权限与"能在哪些图上用"（批次 7 起，契约 §15）
+ *
+ * 本类只做两件事的判定，**玩法判定不掺进来**：
+ *
+ * 1. **谁能调**（§15.1）：**角色卡的归属方**——不再要求卡是 NPC（玩家卡同规则）。
+ *    错误码照旧：读不可见（不存在 / **类别非法** / 不是我的）→ `40406`；写非卡主 → `40302`；
+ * 2. **能在哪些图上调**（§15.2）：
+ *    - 店家 / 管理员 → **自己的图**（`MapService.requireOwnedBy`，批次 4 的判法；管理员不特殊）；
+ *    - **玩家** → 自己**在团**（`MemberStatuses.ACTIVE`）且战役**未结束**（`CampaignStatuses.OPEN`）
+ *      的战役所挂剧本的章节下的地图（链路见 {@link #campaignChapterIdsOf}）。
+ *
+ * 两者任一不成立都是 **`40407`**（"图不存在 / 不是你的 / 不在你参战剧本下"对外同一个答案）。
+ * ⚠️ §15.3：**玩法判定（`40909`–`40911`、进出建筑、废墟不受限）玩家与 NPC 完全同规则**，
+ * 本批一个字都没改——判定表就在上面。
+ *
  * # 不做什么
  *
  * - **不扣体力**（应用层校验第 27 条 = Q-67）：本类没有任何数值写入，实体上也没有那些列；
@@ -66,17 +93,33 @@ public class PositionService {
     private final PositionRepository repository;
     private final CharacterService characterService;
     private final MapService mapService;
+    /** 只为分派"店家 / 管理员"还是"玩家"（§15.2 的表格是按调用者类型分的）。 */
+    private final UserRepository userRepository;
+    private final MapRepository mapRepository;
+    private final CampaignMemberRepository memberRepository;
+    private final CampaignRepository campaignRepository;
+    private final ChapterRepository chapterRepository;
     private final MapBuildingRepository placementRepository;
     private final MapBuildingCellRepository placementCellRepository;
 
     public PositionService(PositionRepository repository,
                            CharacterService characterService,
                            MapService mapService,
+                           UserRepository userRepository,
+                           MapRepository mapRepository,
+                           CampaignMemberRepository memberRepository,
+                           CampaignRepository campaignRepository,
+                           ChapterRepository chapterRepository,
                            MapBuildingRepository placementRepository,
                            MapBuildingCellRepository placementCellRepository) {
         this.repository = repository;
         this.characterService = characterService;
         this.mapService = mapService;
+        this.userRepository = userRepository;
+        this.mapRepository = mapRepository;
+        this.memberRepository = memberRepository;
+        this.campaignRepository = campaignRepository;
+        this.chapterRepository = chapterRepository;
         this.placementRepository = placementRepository;
         this.placementCellRepository = placementCellRepository;
     }
@@ -91,7 +134,7 @@ public class PositionService {
      */
     @Transactional(readOnly = true)
     public PositionDtos.PositionView view(String characterId, String viewerId, String mapId) {
-        characterService.requireVisibleTo(characterId, viewerId);   // 40406
+        requireCardVisible(characterId, viewerId);   // 40406（§15.1：归属方即可，不限类别）
         MapEntity map = requireMap(mapId, viewerId);                 // 40407
         PositionEntity position = repository.findByCharacterIdAndMapId(characterId, mapId)
                 .orElseThrow(() -> new BizException(ErrorCode.POSITION_NOT_FOUND));   // 40410
@@ -109,7 +152,7 @@ public class PositionService {
     @Transactional
     public PositionDtos.PositionView place(String characterId, String userId,
                                            String mapId, Integer rowNo, Integer colNo) {
-        characterService.requireOwnedBy(characterId, userId);   // 40406 / 40302
+        requireCardOwned(characterId, userId);   // 40406 / 40302（§15.1：归属方即可，不限类别）
         MapEntity map = requireMap(mapId, userId);              // 40407
         assertInBounds(map, rowNo, colNo);                      // 40000 / 40003
 
@@ -205,7 +248,7 @@ public class PositionService {
      */
     @Transactional
     public List<PositionDtos.PositionView> leave(String characterId, String userId, String mapId) {
-        characterService.requireOwnedBy(characterId, userId);   // 40406 / 40302
+        requireCardOwned(characterId, userId);   // 40406 / 40302（§15.1：归属方即可，不限类别）
 
         List<PositionEntity> rows;
         if (mapId != null && !mapId.isBlank()) {
@@ -303,15 +346,101 @@ public class PositionService {
         return cell.getIsEntrance() != null && cell.getIsEntrance() == 1;
     }
 
-    // ---------- 校验 ----------
+    // ---------- 取卡（§15.1：归属方即可，不限卡类别）----------
+    //
+    // 两个入口都直接走 CharacterService 的 `*AnyKind`：**类别不再是门槛，但也不是不看**
+    // （白名单 `NPC` / `PLAYER` 由那边一处判），**归属判定也只有那一份实现**——
+    // 本模块因此不需要注入 CharacterRepository，也不该把同一行卡在一个请求里读两次。
 
+    /** **读**入口：卡不存在 / 类别不在白名单 / 不是我的 → 40406（不可见即 404）。 */
+    private void requireCardVisible(String characterId, String viewerId) {
+        characterService.requireVisibleToAnyKind(characterId, viewerId);
+    }
+
+    /** **写**入口：卡不存在 / 类别不在白名单 → 40406；卡存在但不是调用者的 → 40302。 */
+    private void requireCardOwned(String characterId, String userId) {
+        characterService.requireOwnedByAnyKind(characterId, userId);
+    }
+
+    // ---------- 取图（§15.2：店家看自己的图，玩家看参战剧本下的图）----------
+
+    /**
+     * 取图并断言"这张图**对调用者可用**"（§15.2 的表格）：
+     *
+     * | 调用者 | 允许的图 |
+     * |---|---|
+     * | 店家 / 管理员 | **自己的图**（`MapService.requireOwnedBy`，批次 4 的判法） |
+     * | **玩家** | 自己**在团**且战役**未结束**的战役所挂剧本的章节下的地图 |
+     *
+     * 分派按**库里的 `user_type`** 而不是令牌里的 claim：这里的答案决定"你能动哪张图"，
+     * 用账号的权威值更稳（令牌只是登录那一刻的投影）。管理员落在店家一侧——§15.2 明确"管理员不特殊"。
+     *
+     * 三种否定（图不存在 / 不是我的 / 不在参战剧本下）**统一 40407**：不可见即 404。
+     */
     private MapEntity requireMap(String mapId, String userId) {
         if (mapId == null || mapId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "mapId 必填");
         }
-        // 不存在、或不是我的 → 一律 40407（不可见即 404，§6 的口径）
+        if (isPlayer(userId)) {
+            return requireCampaignMap(mapId, userId);
+        }
         return mapService.requireOwnedBy(mapId, userId);
     }
+
+    /**
+     * 调用者是不是**玩家**——§15.2 那张表的分派依据。
+     *
+     * **账号查不到就按"不是玩家"处理**（落到店家那一侧 → 最终 40407），而不是让
+     * `UserService.requireById` 的 40400 冒出去：这样"地图对外只有 40407 一种否定答案"这条
+     * 不变式不会被捅破（与 {@code MapService} 处理"章节已经不在"时是同一个手法）。
+     */
+    private boolean isPlayer(String userId) {
+        return userRepository.findById(userId)
+                .map(user -> Roles.PLAYER.equals(user.getUserType()))
+                .orElse(false);
+    }
+
+    /** 玩家：目标图必须落在"我在团且未结束"的战役所挂剧本的章节下，否则 40407。 */
+    private MapEntity requireCampaignMap(String mapId, String userId) {
+        MapEntity map = mapRepository.findById(mapId)
+                .orElseThrow(() -> new BizException(ErrorCode.MAP_NOT_FOUND));
+        if (campaignChapterIdsOf(userId).contains(map.getChapterId())) {
+            return map;
+        }
+        throw new BizException(ErrorCode.MAP_NOT_FOUND);
+    }
+
+    /**
+     * 我在团战役所挂剧本的**全部章节 id**——链路照 §15.2 原样：
+     * `T_CAMPAIGN_MEMBER(在团)` → `T_CAMPAIGN.scenario_id`（且战役未结束）→ `T_CHAPTER.scenario_id`。
+     *
+     * 两个"算不算"的口径**都复用 campaign 包的常量**，不在本模块重新定义：
+     * - 在团 = {@link MemberStatuses#ACTIVE}（与批次 6 的 D5b 同口径）；
+     * - 未结束 = {@link CampaignStatuses#OPEN}（筹备中 / 进行中）——**已完结 / 已取消不授予图上权限**
+     *   （保守取法），与 {@code CampaignService.listJoined} 的判法完全一致。
+     */
+    private Set<String> campaignChapterIdsOf(String userId) {
+        List<String> campaignIds = memberRepository
+                .findByUserIdAndStatusOrderByCreatedAtDesc(userId, MemberStatuses.ACTIVE).stream()
+                .map(CampaignMemberEntity::getCampaignId)
+                .distinct()
+                .toList();
+        if (campaignIds.isEmpty()) {
+            return Set.of();
+        }
+
+        Set<String> chapterIds = new HashSet<>();
+        for (CampaignEntity campaign : campaignRepository.findByCampaignIdIn(campaignIds)) {
+            if (!CampaignStatuses.OPEN.contains(campaign.getStatus())) {
+                continue;
+            }
+            chapterRepository.findByScenarioIdOrderByChapterNoAsc(campaign.getScenarioId())
+                    .forEach(chapter -> chapterIds.add(chapter.getChapterId()));
+        }
+        return chapterIds;
+    }
+
+    // ---------- 参数校验 ----------
 
     /** 坐标必须落在 `0..n-1 / 0..m-1`；越界（含负数）→ 40003。 */
     private void assertInBounds(MapEntity map, Integer rowNo, Integer colNo) {

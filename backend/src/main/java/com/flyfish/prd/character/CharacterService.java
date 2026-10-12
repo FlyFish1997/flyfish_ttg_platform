@@ -23,9 +23,15 @@ import java.util.List;
  * | `/api/characters` | 恒 {@link CharacterKinds#PLAYER} | **玩家与店家都能建自己的卡** |
  *
  * 两类卡真正的差别只有 **`character_kind` 这一个字面量**，外加"转让接收方要什么类型的账号"；
- * 其余规则**只有一份**：本类把每种操作都收敛到一个按 `kind` 参数化的方法上，而不带 `kind` 的
- * 那些公开方法是**留给既有 NPC 控制器的薄壳**（那批签名不能动——同一批里另一位成员正在改
- * `NpcCharacterController`）。这样"玩家卡另起一套"在结构上就写不出来。
+ * 其余规则**只有一份**：本类把每种操作都收敛到一个按 `kind` 参数化的方法上，于是公开入口只有三种形态：
+ *
+ * | 形态 | 谁用 | 类别怎么判 |
+ * |---|---|---|
+ * | 不带 `kind`（`create` / `requireVisibleTo(id, viewer)` …）| NPC 控制器（签名冻结）| 恒 `NPC` |
+ * | 带 `kind`（`requireVisibleTo(id, viewer, kind)` …）| 两个控制器各传自己那一种 | 必须等于 `kind` |
+ * | `*AnyKind`（`requireVisibleToAnyKind` …）| 位置模块（§15.1）| **白名单**：`NPC` / `PLAYER`，其它一律 40406 |
+ *
+ * 这样"玩家卡另起一套"在结构上就写不出来——也正因如此，位置模块**不需要**自己去读卡判类别。
  *
  * 落地的应用层校验：
  * - **第 8 条**：`user_id` / `race_id` / `profession_id` 必须真实存在——`user_id` 由服务端按
@@ -164,6 +170,50 @@ public class CharacterService {
         CharacterEntity character = requireOfKind(characterId, kind);
         if (!character.getUserId().equals(userId)) {
             throw new BizException(ErrorCode.NOT_OWNER);
+        }
+        return character;
+    }
+
+    // ---------- "任意已知类别"入口（契约 §15.1，位置模块使用）----------
+
+    /**
+     * **读入口**：卡存在、**类别是已知的那两种之一**、且卡主是调用者 → 返回；否则一律 `40406`。
+     *
+     * ⚠️ 这**不是**"不看类别"：白名单是 {@link CharacterKinds#NPC} 与 {@link CharacterKinds#PLAYER}，
+     * 其它任何值（含 `null`）都按"不存在"处理。**将来新增类别时，必须在这里显式决定它能不能用位置**
+     * （§15.1 的原话：位置不把类别当门槛，但不等于可以不看类别）。
+     */
+    @Transactional(readOnly = true)
+    public CharacterEntity requireVisibleToAnyKind(String characterId, String viewerId) {
+        CharacterEntity character = requireKnownKind(characterId);
+        if (!character.getUserId().equals(viewerId)) {
+            throw new BizException(ErrorCode.CHARACTER_NOT_FOUND);
+        }
+        return character;
+    }
+
+    /** **写入口**：卡不存在 / 类别不是已知的两种 → `40406`；卡存在但不是调用者的 → `40302`。 */
+    @Transactional(readOnly = true)
+    public CharacterEntity requireOwnedByAnyKind(String characterId, String userId) {
+        CharacterEntity character = requireKnownKind(characterId);
+        if (!character.getUserId().equals(userId)) {
+            throw new BizException(ErrorCode.NOT_OWNER);
+        }
+        return character;
+    }
+
+    /**
+     * 取出来并断言它的类别是**已知的两种之一**（见 {@link #requireVisibleToAnyKind}）。
+     *
+     * 用 `equals` 逐个比而**不是** `List.contains`：`contains(null)` 在不可变列表上会抛 NPE，
+     * 那就把"数据里类别为空"报成了 `50000`——它是数据问题，不该表现为"服务器坏了"。
+     */
+    private CharacterEntity requireKnownKind(String characterId) {
+        CharacterEntity character = repository.findById(characterId)
+                .orElseThrow(() -> new BizException(ErrorCode.CHARACTER_NOT_FOUND));
+        String kind = character.getCharacterKind();
+        if (!CharacterKinds.NPC.equals(kind) && !CharacterKinds.PLAYER.equals(kind)) {
+            throw new BizException(ErrorCode.CHARACTER_NOT_FOUND);
         }
         return character;
     }
