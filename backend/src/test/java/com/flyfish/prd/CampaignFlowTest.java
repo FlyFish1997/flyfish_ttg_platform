@@ -308,6 +308,67 @@ class CampaignFlowTest extends AbstractApiTest {
                 .getBody().get("code")).isEqualTo(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED.code());
     }
 
+    /**
+     * **§14.6 裁定 D5b**：移出成员（`LEFT`）之后——
+     * ① **详情 / 成员 / 场次 / 我的出勤四个读口子全部 40411**（移出的语义就是"他不再参与"，
+     *    否则等于没移出：人还在群里看排期）；
+     * ② **但 `/joined/history` 仍看得到他打过的那场已结束战役与自己的出勤**——
+     *    那是历史数据，不该被退团抹掉。
+     *
+     * 这条用例的两半**必须同时成立**：只验①会把历史一起收紧（误伤），只验②漏掉移出的真实效果。
+     * 先断言"移出前他看得到"，才能证明后面的 40411 是**移出造成的**，而不是别的原因。
+     */
+    @Test
+    void removedMemberLosesDetailButKeepsHistory() {
+        String owner = createShopAndLogin("it_cp_d5b1_" + suffix);
+        String player = createUserAndLogin("it_cp_d5b2_" + suffix, Roles.PLAYER);
+        String campaignId = createCampaign(owner, shelveNewScenario(owner, "退团后的可见性"), "退团可见性");
+        String memberId = addMember(owner, campaignId, userIdOf(player));
+        String sessionId = createSession(owner, campaignId, "2026-11-20T19:00:00");
+        put("/api/sessions/" + sessionId + "/attendance",
+                Map.of("records", List.of(Map.of("userId", userIdOf(player), "status", AttendanceStatuses.PRESENT))), owner);
+        post("/api/sessions/" + sessionId + "/finish", null, owner);
+
+        // 移出**之前**：在团 → 四个读口子都看得到（这是后面 40411 的对照）
+        assertThat(get("/api/campaigns/" + campaignId, player).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(get("/api/campaigns/" + campaignId + "/members", player).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(get("/api/campaigns/" + campaignId + "/sessions", player).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(get("/api/sessions/" + sessionId + "/attendance/me", player)).get("status"))
+                .isEqualTo(AttendanceStatuses.PRESENT);
+
+        post("/api/campaigns/" + campaignId + "/members/" + memberId + "/remove", null, owner);
+
+        // ① 移出之后：四个读口子全部 40411
+        for (String path : List.of(
+                "/api/campaigns/" + campaignId,
+                "/api/campaigns/" + campaignId + "/members",
+                "/api/campaigns/" + campaignId + "/sessions",
+                "/api/sessions/" + sessionId + "/attendance/me")) {
+            ResponseEntity<Map> afterRemove = get(path, player);
+            assertThat(afterRemove.getStatusCode()).as("移出后 %s 应当 404", path).isEqualTo(HttpStatus.NOT_FOUND);
+            assertThat(afterRemove.getBody().get("code")).as("移出后 %s 的错误码", path)
+                    .isEqualTo(ErrorCode.CAMPAIGN_NOT_FOUND.code());
+        }
+        // 店家自己不受影响
+        assertThat(get("/api/campaigns/" + campaignId, owner).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        // ② 战役结束之后：他**仍然**在「历史对局」里看得到这一场与自己的出勤
+        post("/api/campaigns/" + campaignId + "/finish", null, owner);
+
+        List<Map<String, Object>> history = dataList(get("/api/campaigns/joined/history", player));
+        Map<String, Object> row = history.stream()
+                .filter(item -> campaignId.equals(item.get("campaignId").toString())).findFirst()
+                .orElseThrow(() -> new AssertionError("退团不该抹掉历史对局"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> mine = (Map<String, Object>) row.get("myAttendance");
+        assertThat(mine.get("present")).as("他自己的历史出勤不该被退团抹掉").isEqualTo(1);
+        assertThat(row.get("status")).isEqualTo(CampaignStatuses.COMPLETED);
+
+        // 而「我参加的战役（在团）」里不该再有它——他已经退团了
+        assertThat(dataList(get("/api/campaigns/joined", player)).stream()
+                .map(item -> item.get("campaignId").toString()).toList()).doesNotContain(campaignId);
+    }
+
     // ==================== 场次 ====================
 
     /** 编号自增 + 派生字段（`nextSessionAt` / `progressChapterName`）。 */

@@ -48,8 +48,11 @@ import java.util.Set;
  * 4. **出勤以"是该战役在团成员"为前提**（校验第 6 条）；结束 / 取消战役是**改状态**，不删行。
  *
  * **可见性**（§14.1 判法：不可见 → **40411**）：
- * 店家看自己的战役；玩家看**自己参加的**（有成员行）；其余人一律
- * {@link ErrorCode#CAMPAIGN_NOT_FOUND}。写接口是店家专属，在 Controller 上用
+ * 店家看自己的战役；玩家看**自己参加的、且还在团（`ACTIVE`）的**——判定只有一处
+ * （{@link #requireVisibleCampaign}）。**已退团（`LEFT`）→ 40411**：移出的语义就是"他不再参与"，
+ * 还留着能看排期与名单等于没移出（§14.6 裁定 D5b）；但**他的历史对局不回收**
+ * （{@link #listMyHistory} 按"有没有成员行"取，含已退团）。
+ * 其余人一律 {@link ErrorCode#CAMPAIGN_NOT_FOUND}。写接口是店家专属，在 Controller 上用
  * {@code Roles.SHOP_OR_ADMIN} 挡住玩家（→ 40300），进服务层后再判"是不是我的战役"
  * （不是我的 → 同样 40411——对非归属方这张战役根本不可见，不该用 403 承认它存在）。
  *
@@ -162,7 +165,7 @@ public class CampaignService {
     /** 详情：**店家或成员**可见，其余人 → 40411。 */
     @Transactional(readOnly = true)
     public CampaignDtos.CampaignView detail(String campaignId, String viewerId) {
-        return toViews(List.of(requireVisible(campaignId, viewerId))).get(0);
+        return toViews(List.of(requireVisibleCampaign(campaignId, viewerId))).get(0);
     }
 
     /**
@@ -268,7 +271,7 @@ public class CampaignService {
     @Transactional(readOnly = true)
     public CampaignDtos.MyAttendanceView myAttendance(String sessionId, String userId) {
         SessionEntity session = requireSession(sessionId);
-        requireVisible(session.getCampaignId(), userId);
+        requireVisibleCampaign(session.getCampaignId(), userId);
         String status = attendanceRepository.findBySessionIdAndUserId(sessionId, userId)
                 .map(SessionAttendanceEntity::getStatus)
                 .orElse(null);
@@ -330,7 +333,7 @@ public class CampaignService {
      */
     @Transactional(readOnly = true)
     public List<CampaignDtos.CampaignMemberView> listMembers(String campaignId, String viewerId) {
-        requireVisible(campaignId, viewerId);
+        requireVisibleCampaign(campaignId, viewerId);
         List<CampaignMemberEntity> members = memberRepository.findByCampaignIdOrderByCreatedAtAsc(campaignId);
         Map<String, UserEntity> users = usersOf(members.stream().map(CampaignMemberEntity::getUserId).toList());
         return members.stream()
@@ -404,10 +407,10 @@ public class CampaignService {
         return CampaignDtos.SessionView.of(session, null);
     }
 
-    /** 场次列表。**店家或成员**可见。 */
+    /** 场次列表。**店家或在团成员**可见（已退团者 40411，§14.6 D5b）。 */
     @Transactional(readOnly = true)
     public List<CampaignDtos.SessionView> listSessions(String campaignId, String viewerId) {
-        requireVisible(campaignId, viewerId);
+        requireVisibleCampaign(campaignId, viewerId);
         return toSessionViews(sessionRepository.findByCampaignIdOrderBySessionNoAsc(campaignId));
     }
 
@@ -658,15 +661,29 @@ public class CampaignService {
         return campaign;
     }
 
-    /** 读接口的入口：店家（自己的战役）或**成员**（自己参加的）可见，其余人 40411。 */
-    private CampaignEntity requireVisible(String campaignId, String viewerId) {
+    /**
+     * **读接口唯一的可见性入口**：店家（自己开的战役）或**在团成员**可见，其余人一律 **40411**。
+     *
+     * 四个读口子全部走它：详情、成员名单、场次列表、`attendance/me`——**只有这一处判定**，
+     * 口径不可能在四个端点之间漂移。
+     *
+     * ⚠️ **在团**是关键（§14.6 裁定 D5b）：**已退团者（`LEFT`）看不到**详情 / 名单 / 排期，
+     * 否则"移出成员"这个动作等于没做（他还留在群里看排期）。
+     * 但**历史数据不回收**：「我的历史对局」`/joined/history` 走
+     * {@link #listMyHistory} 的"有没有成员行"口径，退团者照样看得到他打过的那几场与自己的出勤。
+     */
+    private CampaignEntity requireVisibleCampaign(String campaignId, String viewerId) {
         CampaignEntity campaign = campaignRepository.findById(campaignId)
                 .orElseThrow(() -> new BizException(ErrorCode.CAMPAIGN_NOT_FOUND));
-        if (campaign.getShopId().equals(viewerId)
-                || memberRepository.existsByCampaignIdAndUserId(campaignId, viewerId)) {
+        if (campaign.getShopId().equals(viewerId) || isActiveMember(campaignId, viewerId)) {
             return campaign;
         }
         throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);
+    }
+
+    /** 是不是这个战役的**在团**成员——"能看什么"的统一判据。 */
+    private boolean isActiveMember(String campaignId, String userId) {
+        return memberRepository.existsByCampaignIdAndUserIdAndStatus(campaignId, userId, MemberStatuses.ACTIVE);
     }
 
     private CampaignEntity requireById(String campaignId) {
