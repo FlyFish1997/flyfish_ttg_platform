@@ -173,7 +173,7 @@ cd backend && mvn test
 
 **已实测通过：**
 
-- `mvn clean test` → **446/446**，退出码 0（冻结提交 `b78eca1`；批次 8 新增 **战斗 25 条 + 移动与占位 14 条**）
+- `mvn clean test` → **451/451**，退出码 0（批次 9 冻结提交 `d65fdce`；批次 8 新增 39 条、批次 9 新增 5 条）
 - **批次 2（前端 + 字典接口）已落地**：
   - 后端新增 `GET /api/dicts` / `GET /api/dicts/{dictType}`：只返回启用项、组内按 `sortNo` + `itemCode` 升序、
     未知类型返回**空数组不是 404**（前端下拉框与枚举文案的唯一来源，约定 6 不写死中文）
@@ -261,6 +261,12 @@ cd backend && mvn test
   6. **临时体验页删除**（D10）：`static/demo.html`、`static/index.html` 与 `SecurityConfig` 里为它开的放行一并收掉。
   7. **新错误码 9 个**：`40009 / 40412 / 40413 / 40913 / 40914 / 40915 / 40916 / 40917 / 40918`；接口 69 → **77**。
   8. **契约新增小节**：`业务规则契约.md` §3.5 战斗 + §4.2 修正取值；`接口契约.md` §16（8 个端点）；新登记 Q-70 ~ Q-76（待确认 39 → **37 条**）。
+- **批次 9（上线收口，用户选「跨域 + CORS 白名单」）已完成并独立验证**（[`docs/批次9-验证报告.md`](docs/批次9-验证报告.md)：**判定通过**、**真浏览器跨域 26/26**（Edge + 无代理静态服务 + 绝对 `VITE_API_BASE`，`pageerror=0`；11/11 条 `/api` 打在后端端口）、接口层 **52/52**、**白名单外的源被拒**（CDP 原始头 `OPTIONS → 403、ACAO=null`）、未认证入口恰三条；`mvn clean test` **451/451**）：
+  1. **CORS 收紧**：允许头 `*` → **`Authorization` + `Content-Type`**；`allowCredentials` `true` → **`false`**（前端用 Bearer 头 + `localStorage`，不带 cookie）；白名单来自 `${APP_CORS_ALLOWED_ORIGINS:开发默认值}`，**不硬编码**。
+  2. **删掉 H2 控制台的三处死配置**（本批发现的**既有缺陷**）：Spring Boot 4 把控制台拆成独立模块 `spring-boot-h2console`，本项目从未声明 → `spring.h2.console.enabled`、`/h2-console/**` 放行、`frameOptions(sameOrigin)` **全是死配置**，`GET /h2-console/` 一直 **404**（文档里的控制台指引是错的）。裁定**不加依赖**，改为删配置 + 文档写清「本项目没有内置控制台，看库请用库文件 + H2 客户端」。
+  3. **生产取值路径实测**：`APP_JWT_SECRET`（换密钥后旧令牌 401）、`APP_BOOTSTRAP_ADMIN_PASSWORD`（该口令可登录、默认口令 401）、`APP_CORS_ALLOWED_ORIGINS`（多源列表生效、覆盖不 merge）——**开发默认值全部保留**，本地不设环境变量照跑。
+  4. **新文档**：`接口契约.md` **§17 生产形态**；`部署与启动.md` **§13 生产部署 + 十项上线检查单**；`验收单.md` **§6 生产形态验收**。
+  5. **新测试**：`CorsAndProductionConfigTest`（5 条，含**否证判据**「白名单外的源不得拿到 `Access-Control-Allow-Origin`」与「未认证入口只有三条」）。
 - **验收期间发现并修复 4 个缺陷**（都由用户点出来的；每个都补了回归判据，避免"修好又漂回去"）：
   1. **身份与退出按钮漂在页面左侧中部**——`AppLayout` 的**内层** `el-container` 被错绑成窄屏方向，
      宽屏下 `el-header` 变成「侧栏与内容之间的一列」；修为内层恒 vertical，并在冒烟里新增
