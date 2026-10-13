@@ -67,8 +67,13 @@ public class SecurityConfig {
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/health", "/api/auth/register", "/api/auth/login").permitAll()
-                        // H2 控制台是开发工具；生产必须关掉（见 application.yml 的开关）
-                        .requestMatchers("/h2-console/**").permitAll()
+                        // ⚠️ 2026-10-13 批次 9：这里原有 `.requestMatchers("/h2-console/**").permitAll()`——
+                        // **已删除**。它放行的是一个**从来不存在**的路径：Spring Boot 4 的 H2 控制台
+                        // 自动配置在独立模块 `spring-boot-h2console` 里，本项目从未声明该依赖，
+                        // 所以 `/h2-console/**` 一直是 404（详见 application.yml 同处注释与
+                        // `.probe/BATCH9-KICKOFF.md` §9 修订 1）。一句放行不存在的路径的 permitAll，
+                        // 唯一的实际作用就是：**将来有人补上依赖时，它会顺手把无认证的库入口放出去**。
+                        // 删掉它，匿名可达面就只剩下面这三条（由 CorsAndProductionConfigTest 盯住）。
                         // ⚠️ 2026-10-13 批次 8（D10）：`/` / `/index.html` / `/demo.html` 的放行**已删除**——
                         // 那是「没前端也能看一眼」的临时体验页，连同 `static/` 目录一起删了。
                         // 正式前端是 `frontend/`（Vite 自己的端口），不依赖 Spring 的静态资源。
@@ -83,9 +88,13 @@ public class SecurityConfig {
                         .accessDeniedHandler((req, res, e) -> writeError(res, ErrorCode.FORBIDDEN)))
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .authenticationEntryPoint((req, res, e) -> writeError(res, ErrorCode.UNAUTHORIZED))
-                        .jwt(jwt -> jwt.jwtAuthenticationConverter(toAuthorities())))
-                // 只为 H2 控制台放行同源 iframe；业务接口不依赖它
-                .headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()));
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(toAuthorities())));
+                        // ⚠️ 2026-10-13 批次 9：这里原有
+                        // `.headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()))`——**已删除**。
+                        // 它唯一的用途是让 H2 控制台能在同源 iframe 里打开，而那个控制台不存在
+                        // （见上面 authorizeHttpRequests 的注释）；`backend/src/main/resources/` 下
+                        // 也没有任何 HTML（D10 已删 `static/`），所以不需要放宽 frameOptions。
+                        // 删掉后 Spring Security 默认的 `X-Frame-Options: DENY` 生效，是更紧的一侧。
         return http.build();
     }
 

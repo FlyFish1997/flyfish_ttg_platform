@@ -27,10 +27,11 @@ spring:
       ddl-auto: none
     open-in-view: false
 
-  h2:
-    console:
-      enabled: true
-      path: /h2-console
+  # ⚠️ 批次 9（2026-10-13）：这里原有一个 `spring.h2.console` 段（`enabled: true` / `path: /h2-console`）。
+  # 实测证明它**从来没生效过**：Spring Boot 4 把 autoconfigure 拆成独立模块，H2 控制台的自动配置
+  # 在 `org.springframework.boot:spring-boot-h2console` 里，本项目从未声明该依赖（本地仓库 `.m2repo` 里没有这个 jar，
+  # 全仓 pom 也没有引用它）⇒ `/h2-console/**` 一直是 404。既然控制台不存在，"开关"就是给一个
+  # 不存在的东西加开关，于是**删掉死配置**，而不是新增一个没有作用的开关。详见 `.probe/BATCH9-KICKOFF.md` §9 修订 1。
 
   # MCP 适配层（把业务动作暴露成 AI 客户端可调用的工具）
   ai:
@@ -58,8 +59,10 @@ logging:
 
 app:
   cors:
-    # 前端开发源白名单（与 WebCorsConfig 的默认值一致）
-    allowed-origins: http://localhost:5173,http://127.0.0.1:5173
+    # 前端源白名单（与 WebCorsConfig 的默认值一致）。**默认值不得删**（用户约束 1）。
+    # 新增前端域名**只改这一项、不改代码**（用户约束 2/3）：生产与新端口用环境变量
+    # `APP_CORS_ALLOWED_ORIGINS`（逗号分隔、**含端口**）覆盖——清单见 docs/接口契约.md §17。
+    allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
 
   jwt:
     # ⚠️ 开发默认值，**上线前必须换掉**（换成从环境变量注入的长随机串）。
