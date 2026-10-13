@@ -439,6 +439,7 @@ cd backend && mvn test
   迁移时顺手清掉了 `T_DICT_ITEM` 上一处**同列重复索引**的既有冗余
 - **不使用外键**（项目口径，见 `tools/schema/README.md` 约定 7）。表之间的关系全部由应用层保证
 
-## 遗留的临时目录（均已 gitignore，可随时删除）
+## 遗留的临时目录（均已 gitignore）
 
-`.env-probe/`（环境实测最小闭环）、`.ctdutil-probe/`（ctdutil 早期探针产物）、`.m2repo/`（沙箱用 Maven 本地仓库）、`.sandbox/`。
+`.env-probe/` 与 `.ctdutil-probe/` **已于 2026-10-13 删除**（D5，释放约 220 MB）。
+**保留两个不要删**：`.m2repo/`（构建用的 Maven 本地仓库，删了要重新下载）与 `.sandbox/settings.xml`（构建命令的 `-s` 参数要用）。
