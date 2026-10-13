@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -74,9 +75,12 @@ public class MapBuildingController {
     }
 
     /**
-     * 逐格变废墟：这一格 `cellType = RUINS`，其余属性不动。
+     * 逐格变废墟：这一格 `cellType = RUINS`，并按批次 8 的 F1 落这一格的**通行性**。
      *
-     * **不改落位状态**——要整栋变废墟走 `/destroy`。
+     * `passable` 是**可选 query 参数**（`0` / `1`），**缺省 0 = 不可通行**——与既有"ruin 没有请求体"
+     * 的形状一致，所以不新开请求体 DTO；别的值 → `40000`（§16.4 / §16.5）。
+     *
+     * **不改落位状态**——要整栋变废墟走 `/destroy`（那条路径**不动** `passable`）。
      */
     @PostMapping("/{mapId}/buildings/{mapBuildingId}/cells/{rowNo}/{colNo}/ruin")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
@@ -84,9 +88,10 @@ public class MapBuildingController {
             @PathVariable String mapId,
             @PathVariable String mapBuildingId,
             @PathVariable int rowNo,
-            @PathVariable int colNo) {
+            @PathVariable int colNo,
+            @RequestParam(required = false) Integer passable) {
         return ApiResponse.ok(mapBuildingService.ruinCell(
-                mapId, mapBuildingId, rowNo, colNo, CurrentUser.id()));
+                mapId, mapBuildingId, rowNo, colNo, passable, CurrentUser.id()));
     }
 
     /**

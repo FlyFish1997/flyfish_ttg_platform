@@ -33,6 +33,13 @@ public final class PositionDtos {
             @jakarta.validation.constraints.NotNull Integer colNo) {
     }
 
+    /**
+     * 位置出参。批次 8 起补两列**体力**（§16.4）：移动会扣体力，扣了就得让调用方看得见
+     * （否则前端只能"猜"为什么下一步走不动）。
+     *
+     * 这两列取自 `T_CHARACTER`，**不是**位置表自己的列——所以它们是**派生值**，
+     * 与 `insideBuilding` 一样在服务层拼好；位置行上不存第二份（同一个事实两个来源的陷阱）。
+     */
     public record PositionView(
             String positionId,
             String characterId,
@@ -44,14 +51,18 @@ public final class PositionDtos {
             String status,
             LocalDateTime enteredAt,
             LocalDateTime createdAt,
-            LocalDateTime updatedAt) {
+            LocalDateTime updatedAt,
+            Integer staminaPoint,
+            Integer maxStaminaPoint) {
 
-        public static PositionView of(PositionEntity entity, boolean insideBuilding) {
+        public static PositionView of(PositionEntity entity, boolean insideBuilding,
+                                      Integer staminaPoint, Integer maxStaminaPoint) {
             return new PositionView(
                     entity.getPositionId(), entity.getCharacterId(), entity.getMapId(),
                     entity.getRowNo(), entity.getColNo(), entity.getMapBuildingId(),
                     insideBuilding, entity.getStatus(), entity.getEnteredAt(),
-                    entity.getCreatedAt(), entity.getUpdatedAt());
+                    entity.getCreatedAt(), entity.getUpdatedAt(),
+                    staminaPoint, maxStaminaPoint);
         }
     }
 }

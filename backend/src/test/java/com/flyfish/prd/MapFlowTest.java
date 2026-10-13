@@ -24,6 +24,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * - 格子批量 upsert：**存在则更新、不存在则建**（两个分支都真的走到）、坐标越界 40003、
  *   passable / moveCost 非法 40000、整批原子；
  * - 归属：地图编辑权 = 章节归属方（含**剧本转让后归属跟着走**），别人的图一律 40407；
+ * - 批次 8：**废墟格通行性逐格可选、缺省不可通行**，且移动真的按它判（`ruin` 缺省 → 40009；
+ *   `ruin?passable=1` → 能走进去且 `insideBuilding = false`）；
  * - `T_ATTR_VALUE` 没有任何写入口。
  *
  * 数据用 {@link AbstractApiTest#suffix} 隔离：库是同一个 `mvn test` 内共享的。
@@ -573,6 +575,67 @@ class MapFlowTest extends AbstractApiTest {
                 .as("格子不该被写入任何属性值").isZero();
     }
 
+    // ---------- 批次 8：废墟格的通行性（F1 / 应用层校验第 37 条）----------
+    //
+    // 分工（同一契约只留一个最强边界的主 owner）：
+    // - **BuildingFlowTest** 自己那两条钉「`ruin` 把哪个值写进 `passable`」（缺省 0 / 显式 1 / 非法 40000，库层断言）；
+    // - **这里**钉「写进去之后，移动到底读不读它」——两个端点串起来的**端到端**行为，
+    //   顺带把「不算建筑格 ≠ 能走进去」这条分开判的口径逼出来。
+
+    /**
+     * `ruin` 缺省（= `passable 0`，F1）之后，这一格**走不进去** → `40009`。
+     *
+     * ⚠️ 这一格 `cellType = RUINS` 已经**不算建筑格**（§12.4 规则 4），所以拿到的不是
+     * 40909/40911 那类建筑错误码，而是"这一格自己不可通行"的 **40009**——
+     * 把"不算建筑格"误当成"一定能走"的实现会在这里变红（§16.4 最后一句）。
+     */
+    @Test
+    void ruinedCellDefaultsToImpassableAndCannotBeEntered() {
+        RuinsFixture f = newRuinsFixture("it_map_ruin1");
+
+        ruinCell(f.token(), f.mapId(), f.placementId(), 1, 2, null);   // 缺省 = 不可通行
+
+        ResponseEntity<Map> resp = move(f.token(), f.characterId(), f.mapId(), 1, 2);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.TARGET_CELL_NOT_PASSABLE.code());
+        assertThat(countPositions(f.characterId(), f.mapId())).as("被拒的移动不留位置行").isZero();
+    }
+
+    /**
+     * `ruin?passable=1`（逐格可选通行）之后，同一格**能走进去**，且落位时 `insideBuilding = false`
+     * ——"可通行"不代表"进了建筑"：这一格是废墟，**不算建筑格**。
+     */
+    @Test
+    void ruinedCellWithPassableOneCanBeWalkedInto() {
+        RuinsFixture f = newRuinsFixture("it_map_ruin2");
+
+        ruinCell(f.token(), f.mapId(), f.placementId(), 1, 2, 1);
+
+        ResponseEntity<Map> resp = move(f.token(), f.characterId(), f.mapId(), 1, 2);
+
+        assertThat(resp.getStatusCode()).as("可通行的废墟格应当能走进去：%s", resp.getBody())
+                .isEqualTo(HttpStatus.OK);
+        Map<String, Object> view = data(resp);
+        assertThat(view.get("rowNo")).isEqualTo(1);
+        assertThat(view.get("colNo")).isEqualTo(2);
+        assertThat(view.get("insideBuilding")).as("废墟格不算建筑格：踩上去不等于进门").isEqualTo(false);
+        assertThat(view.get("mapBuildingId")).isNull();
+    }
+
+    /** 端到端场景：一栋 2 格楼摆在 (1,1)——(1,1) 是门、(1,2) 是内室；外加一个 NPC 角色卡。 */
+    private record RuinsFixture(String token, String mapId, String placementId, String characterId) {
+    }
+
+    private RuinsFixture newRuinsFixture(String loginLabel) {
+        String token = createShopAndLogin(loginLabel + "_" + suffix);
+        String mapId = createMap(token, createStandaloneChapter(token, "废墟通行性"), "废墟图", 4, 4);
+        String buildingId = newBuilding(token, "两格楼", 1,
+                List.of(shapeCell(0, 0, 1), shapeCell(0, 1, 0)));
+        String placementId = placeBuilding(token, mapId, buildingId, 1, 1);
+        return new RuinsFixture(token, mapId, placementId, newNpc(token, "废墟试走"));
+    }
+
     // ---------- 辅助 ----------
 
     private String createStandaloneChapter(String token, String name) {
@@ -671,5 +734,41 @@ class MapFlowTest extends AbstractApiTest {
 
     private String userIdOf(String token) {
         return data(get("/api/users/me", token)).get("userId").toString();
+    }
+
+    // ---------- 批次 8 的辅助 ----------
+
+    /**
+     * 逐格变废墟（§12.3 的 `ruin` 端点）。批次 8 起它带可选 `passable`：
+     * `null` = 不传 = 缺省 **0（不可通行）**，`1` = 这一格废墟可以走进去。
+     */
+    private void ruinCell(String token, String mapId, String placementId,
+                          int rowNo, int colNo, Integer passable) {
+        String path = "/api/maps/" + mapId + "/buildings/" + placementId
+                + "/cells/" + rowNo + "/" + colNo + "/ruin";
+        if (passable != null) {
+            path = path + "?passable=" + passable;
+        }
+        ResponseEntity<Map> resp = post(path, null, token);
+        assertThat(resp.getStatusCode()).as("逐格变废墟应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+    }
+
+    /** 建 NPC 角色卡——位置接口要一张卡，这里只借它的宿主（位置自身的权限在 PositionFlowTest 覆盖）。 */
+    private String newNpc(String token, String name) {
+        ResponseEntity<Map> resp = post("/api/npc-characters",
+                Map.of("characterName", name + "_" + suffix), token);
+        assertThat(resp.getStatusCode()).as("建 NPC 应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("characterId").toString();
+    }
+
+    private ResponseEntity<Map> move(String token, String characterId, String mapId, int rowNo, int colNo) {
+        return put("/api/characters/" + characterId + "/position",
+                Map.of("mapId", mapId, "rowNo", rowNo, "colNo", colNo), token);
+    }
+
+    private int countPositions(String characterId, String mapId) {
+        return jdbc.queryForObject(
+                "select count(*) from public.t_character_position where character_id = ? and map_id = ?",
+                Integer.class, characterId, mapId);
     }
 }

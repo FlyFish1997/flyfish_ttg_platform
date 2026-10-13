@@ -14,7 +14,9 @@ import com.flyfish.prd.campaign.MemberStatuses;
 import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.map.MapCellRepository;
 import com.flyfish.prd.map.MapCellTypes;
+import com.flyfish.prd.map.MapDefaults;
 import com.flyfish.prd.map.MapEntity;
 import com.flyfish.prd.map.MapRepository;
 import com.flyfish.prd.map.MapService;
@@ -32,6 +34,8 @@ import java.util.Set;
 
 /**
  * 角色位置与「建筑内外行动」（契约 §12.4，应用层校验第 33 条）。
+ * 批次 8 起同一个端点上追加「按格扣体力 / 通行性 / 同格占位唯一」（契约 §16.4，
+ * 应用层校验第 27、35、37 条）——见下面的「批次 8 追加的三道关」。
  *
  * # 核心概念：两个"建筑身份"
  *
@@ -82,10 +86,33 @@ import java.util.Set;
  *
  * # 不做什么
  *
- * - **不扣体力**（应用层校验第 27 条 = Q-67）：本类没有任何数值写入，实体上也没有那些列；
- * - **不判通行性**（`passable` / `move_cost`）：契约没有这条，本批不发明；
  * - **不判断"路径"**：接口是"目标坐标"，没有多步寻路，所以规则 4 的"穿过"只体现在
- *   "踩上去不触发规则"（见判定表）。
+ *   "踩上去不触发规则"（见判定表）；
+ * - **不回满体力**：探索移动只扣（§16.4）。"进入战斗时回满 / 每回合回满"是战斗模块的动作
+ *   （`rounds/next`），本类**一行回满代码都没有**；
+ * - **不做「例外失效后的同格排斥」结算**：例外只能由物品 / 技能 / 天赋声明，那三个模块本批
+ *   不做，所以排斥（默认按敏捷顺序分配邻格 / 由店家指定）**本批不产出**——`40914` 先定义、
+ *   暂不产出（§16.5、表设计总览第 36 条）。本类只做"同格已有别人 → 拒绝"这一半：
+ *   **拒绝时必须报错，不得静默丢人**。
+ *
+ * # 批次 8 追加的三道关（§16.4，落在同一个端点上）
+ *
+ * | 关 | 判什么 | 错误码 |
+ * |---|---|---|
+ * | ① 通行性 | 目标格这一格的 `passable` 必须是 1 | `40009` |
+ * | ② 同格唯一 | 同一张图上 `ON_MAP` 且坐标相同的**别的**角色 | `40913` |
+ * | ③ 体力 | 按目标格 `move_cost` 扣；非 NULL 且不足则拒绝，**扣不成负数** | `40915` |
+ *
+ * 顺序是 ① → ② → ③（坐标越界 `40003` 在 ① 之前）：与 §16.2 里 `MOVE` 行动的字段说明
+ * 逐字一致（"越界 → `40003`；`passable = 0` → `40009`；已被别的角色占着 → `40913`；
+ * 体力不足 → `40915`"）。三条都通过之后才轮到既有的建筑内外判定（`40909` / `40910` / `40911`）。
+ *
+ * ⚠️ **「不算建筑格」与「能不能走」是两件事，刻意分开判**（§16.4 的最后一句话）：
+ * - 建筑身份 = {@link #buildingRefAt}，只看 `INTACT` 落位的**非 RUINS** 物化格；
+ * - 能不能走 = {@link #cellTraitsAt}，只看这一格的 `passable`，**一行都不看 `cellType`**。
+ *
+ * 于是"废墟格"自然落在两件事之间：它不再是建筑格（进出限制失效），但可不可走仍由它自己的
+ * `passable` 决定（`ruin` 缺省写 0 = 不可通行，F1）。
  */
 @Service
 public class PositionService {
@@ -101,6 +128,10 @@ public class PositionService {
     private final ChapterRepository chapterRepository;
     private final MapBuildingRepository placementRepository;
     private final MapBuildingCellRepository placementCellRepository;
+    /** 地图地形（普通格）——批次 8 起移动要读它的 `passable` / `move_cost`。 */
+    private final MapCellRepository cellRepository;
+    /** 角色体力（`T_CHARACTER` 的两个数值列），见 {@link CharacterStaminaStore}。 */
+    private final CharacterStaminaStore staminaStore;
 
     public PositionService(PositionRepository repository,
                            CharacterService characterService,
@@ -111,7 +142,9 @@ public class PositionService {
                            CampaignRepository campaignRepository,
                            ChapterRepository chapterRepository,
                            MapBuildingRepository placementRepository,
-                           MapBuildingCellRepository placementCellRepository) {
+                           MapBuildingCellRepository placementCellRepository,
+                           MapCellRepository cellRepository,
+                           CharacterStaminaStore staminaStore) {
         this.repository = repository;
         this.characterService = characterService;
         this.mapService = mapService;
@@ -122,6 +155,8 @@ public class PositionService {
         this.chapterRepository = chapterRepository;
         this.placementRepository = placementRepository;
         this.placementCellRepository = placementCellRepository;
+        this.cellRepository = cellRepository;
+        this.staminaStore = staminaStore;
     }
 
     // ---------- 查位置 ----------
@@ -138,7 +173,7 @@ public class PositionService {
         MapEntity map = requireMap(mapId, viewerId);                 // 40407
         PositionEntity position = repository.findByCharacterIdAndMapId(characterId, mapId)
                 .orElseThrow(() -> new BizException(ErrorCode.POSITION_NOT_FOUND));   // 40410
-        return PositionDtos.PositionView.of(position, insideRef(position, map) != null);
+        return viewOf(position, insideRef(position, map) != null);
     }
 
     // ---------- 放置 / 移动 ----------
@@ -146,8 +181,12 @@ public class PositionService {
     /**
      * 放置或移动。服务端按 8 条规则校验，并**自动判定进出建筑**（没有任何"进入/离开"入参）。
      *
-     * 顺序：权限 → 地图 → 参数 → 规则。权限在最前面是刻意的：不该被参数错误盖过去
-     * （与 {@code MapService.create} 同一条道理）。
+     * 顺序：权限 → 地图 → 参数 → **批次 8 的三道关（通行性 / 同格唯一 / 体力）** → 建筑内外规则。
+     * 权限在最前面是刻意的：不该被参数错误盖过去（与 {@code MapService.create} 同一条道理）。
+     *
+     * 全部校验通过之后才落两处写：位置行（`T_CHARACTER_POSITION`）与**体力扣减**（`T_CHARACTER`）。
+     * 任何一个"拒绝"都在**尚未改动任何一行**时就抛出，所以"拒绝却不留痕"是结构上的结果，
+     * 不是靠记得回滚。
      */
     @Transactional
     public PositionDtos.PositionView place(String characterId, String userId,
@@ -157,6 +196,19 @@ public class PositionService {
         assertInBounds(map, rowNo, colNo);                      // 40000 / 40003
 
         PositionEntity position = repository.findByCharacterIdAndMapId(characterId, mapId).orElse(null);
+
+        // ---- 批次 8 ①：目标格这一格能不能走（40009）。只看 passable，不看 cellType ----
+        CellTraits traits = cellTraitsAt(map.getMapId(), rowNo, colNo);
+        assertTargetPassable(traits, rowNo, colNo);
+
+        // ---- 批次 8 ②：同格占位唯一（40913，应用层校验第 35 条）----
+        assertCellNotOccupied(map.getMapId(), rowNo, colNo, characterId);
+
+        // ---- 批次 8 ③：体力（40915）。"进入目标格"才扣：原地重放同一格不算进入 ----
+        boolean entersCell = isEntering(position, rowNo, colNo);
+        CharacterStaminaStore.Stamina stamina = entersCell ? staminaStore.of(characterId) : null;
+        assertStaminaEnough(stamina, traits, rowNo, colNo);
+
         if (position == null) {
             position = new PositionEntity();
             position.setPositionId(UserService.newId());
@@ -174,7 +226,30 @@ public class PositionService {
         position.setStatus(PositionStatuses.ON_MAP);
         position.setUpdatedAt(LocalDateTime.now());
 
-        return PositionDtos.PositionView.of(repository.save(position), position.getMapBuildingId() != null);
+        PositionEntity saved = repository.save(position);
+
+        // 扣体力放在"这步移动已经被接受"之后：拒绝的路径一行都不写，不用靠回滚兜底。
+        // 它仍在同一个事务里，落库失败会一起回滚。扣减本身由 CharacterStaminaStore 负责
+        // （体力读写的唯一实现：当前值与上限两列一起写）。
+        if (stamina != null && traits.moveCost() > 0) {
+            staminaStore.deduct(characterId, traits.moveCost());
+        }
+
+        return viewOf(saved, saved.getMapBuildingId() != null);
+    }
+
+    /** 这次 PUT 是不是"进入"一个格子：没有位置行 / 已离场 / 坐标与当前不同 都算。 */
+    private boolean isEntering(PositionEntity position, int rowNo, int colNo) {
+        return position == null
+                || !PositionStatuses.ON_MAP.equals(position.getStatus())
+                || !Integer.valueOf(rowNo).equals(position.getRowNo())
+                || !Integer.valueOf(colNo).equals(position.getColNo());
+    }
+
+    /** 出参：把体力两列（`T_CHARACTER`）与"在不在建筑内"一起拼好——DB 里只有一份真源。 */
+    private PositionDtos.PositionView viewOf(PositionEntity position, boolean insideBuilding) {
+        CharacterStaminaStore.Stamina stamina = staminaStore.of(position.getCharacterId());
+        return PositionDtos.PositionView.of(position, insideBuilding, stamina.current(), stamina.cap());
     }
 
     /**
@@ -272,7 +347,7 @@ public class PositionService {
             row.setUpdatedAt(now);
         }
         return rows.stream()
-                .map(row -> PositionDtos.PositionView.of(row, false))
+                .map(row -> viewOf(row, false))
                 .toList();
     }
 
@@ -344,6 +419,125 @@ public class PositionService {
 
     private boolean isEntrance(MapBuildingCellEntity cell) {
         return cell.getIsEntrance() != null && cell.getIsEntrance() == 1;
+    }
+
+    // ---------- 批次 8：地形（能不能走 / 走一格多少体力）----------
+
+    /**
+     * 一个坐标上的**地形**：`passable` + `move_cost` + 这一格是谁（供格子加成读取定位）。
+     *
+     * `ownerType` / `ownerId` 指向 `T_ATTR_VALUE` 的 `owner_type` / `owner_id`
+     * （`MAP_CELL` → `T_MAP_CELL`，`MAP_BUILDING_CELL` → `T_MAP_BUILDING_CELL`）。
+     */
+    private record CellTraits(int passable, int moveCost, String ownerType, String ownerId) {
+    }
+
+    /**
+     * 取一个坐标的**地形**（批次 8 起移动要判的两列）。
+     *
+     * 口径与 §12.3 的占用判定**同一套**：
+     * - **生效落位**（完好 ∪ 已摧毁）的物化格是这一格的物理地形——建筑一旦落位，格子就物化出来了，
+     *   它的 `passable` / `move_cost`（以及逐格 `ruin` 改过的值）就是这一格的真值；
+     * - **已撤下**（`REMOVED`）不算：撤下 = 让位、露出地图底色，于是回落到 `T_MAP_CELL`。
+     *
+     * ⚠️ **本方法一行都不看 `cellType`**——废墟格照样取物化格的地形值。"不算建筑格"
+     * （{@link #buildingRefAt}）与"能不能走"（本方法）是两件事，§16.4 要求分开判。
+     *
+     * 数据缺格（`T_MAP_CELL` 少了这一行）时按 **passable=1 / move_cost=缺省** 处理（fail-open）：
+     * 与 §12.5「占用判定的失效方向」同一条取舍——宁可让人走得动，也不把人锁死在一张
+     * 说不清的图上。
+     */
+    private CellTraits cellTraitsAt(String mapId, int rowNo, int colNo) {
+        for (MapBuildingEntity placement : placementRepository.findByMapIdOrderByCreatedAtAsc(mapId)) {
+            if (!isEffectivePlacement(placement.getStatus())) {
+                continue;
+            }
+            for (MapBuildingCellEntity cell : placementCellRepository
+                    .findByMapBuildingIdOrderByRowNoAscColNoAsc(placement.getMapBuildingId())) {
+                if (Integer.valueOf(rowNo).equals(cell.getRowNo())
+                        && Integer.valueOf(colNo).equals(cell.getColNo())) {
+                    return new CellTraits(passableOrDefault(cell.getPassable()),
+                            moveCostOrDefault(cell.getMoveCost()),
+                            "MAP_BUILDING_CELL", cell.getMapBuildingCellId());
+                }
+            }
+        }
+        return cellRepository.findByMapIdAndRowNoAndColNo(mapId, rowNo, colNo)
+                .map(cell -> new CellTraits(passableOrDefault(cell.getPassable()),
+                        moveCostOrDefault(cell.getMoveCost()),
+                        "MAP_CELL", cell.getMapCellId()))
+                .orElse(new CellTraits(MapDefaults.PASSABLE, MapDefaults.MOVE_COST, null, null));
+    }
+
+    /** 生效落位 = 完好 ∪ 已摧毁（已撤下不算）。与 {@code MapService.occupiedCoords} 同口径。 */
+    private static boolean isEffectivePlacement(String status) {
+        return MapBuildingStatuses.INTACT.equals(status) || MapBuildingStatuses.DESTROYED.equals(status);
+    }
+
+    /**
+     * 两列的**缺省口径**都是"没有来源时按 1 / 1"：与建图默认格、建筑形状格子的缺省值同一条
+     * （契约 §6.2 / §13.1 第 3 条「`passable` 缺省按 1」）。列本身可空，所以这里要各判一次。
+     */
+    private static int passableOrDefault(Integer passable) {
+        return passable == null ? MapDefaults.PASSABLE : passable;
+    }
+
+    private static int moveCostOrDefault(Integer moveCost) {
+        return moveCost == null ? MapDefaults.MOVE_COST : moveCost;
+    }
+
+    /** 目标格 `passable = 0` → **40009**（校验第 27 条）。 */
+    private void assertTargetPassable(CellTraits traits, int rowNo, int colNo) {
+        if (traits.passable() != 1) {
+            throw new BizException(ErrorCode.TARGET_CELL_NOT_PASSABLE,
+                    "坐标 (" + rowNo + "," + colNo + ") 不可通行（passable = " + traits.passable() + "）");
+        }
+    }
+
+    // ---------- 批次 8：同格占位唯一（应用层校验第 35 条）----------
+
+    /**
+     * 同一张图上、同一个坐标**已有别的在图角色** → **40913**。
+     *
+     * - 判定对象是 `T_CHARACTER_POSITION` 里 `status = ON_MAP` 的行：离场的人不占格；
+     * - **排除正在移动的角色自己**：原地重放一次 PUT 不该把自己判成占位者；
+     * - **刻意不加数据库唯一约束**（`(map_id, row_no, col_no)`）：物品 / 技能 / 天赋要能声明
+     *   「允许同格」的例外，唯一约束会把合法例外一起拦掉（§16.6 的钉子）。
+     *   例外的来源本批为空，所以这里**恒为"没有例外"**——将来有来源时在本方法里接，
+     *   **不要**改成靠数据库拦。例外失效后的**排斥结算**本批不做（`40914` 暂不产出）。
+     */
+    private void assertCellNotOccupied(String mapId, int rowNo, int colNo, String movingCharacterId) {
+        boolean takenByOther = repository
+                .findByMapIdAndRowNoAndColNoAndStatus(mapId, rowNo, colNo, PositionStatuses.ON_MAP)
+                .stream()
+                .anyMatch(row -> !movingCharacterId.equals(row.getCharacterId()));
+        if (takenByOther) {
+            throw new BizException(ErrorCode.CELL_OCCUPIED_BY_CHARACTER,
+                    "坐标 (" + rowNo + "," + colNo + ") 已经有别的角色了");
+        }
+    }
+
+    // ---------- 批次 8：按格扣体力（应用层校验第 27 条）----------
+
+    /**
+     * 体力够不够。三条口径逐字来自 §16.4 与验收边界：
+     *
+     * - **未初始化**（库里 `stamina_point` 为 NULL）→ 视为满值（见 {@link CharacterStaminaStore}）；
+     * - **恰好等于消耗** → 允许，扣完是 0；
+     * - **差 1** → **40915**，且**一行都不写**（所以体力不会被扣成负数）。
+     *
+     * 扣减本身在移动被接受之后做（见 {@link #place}）——这里只判。
+     */
+    private void assertStaminaEnough(CharacterStaminaStore.Stamina stamina, CellTraits traits,
+                                     int rowNo, int colNo) {
+        if (stamina == null) {
+            return;
+        }
+        if (traits.moveCost() > stamina.current()) {
+            throw new BizException(ErrorCode.STAMINA_NOT_ENOUGH,
+                    "体力点不足：进入 (" + rowNo + "," + colNo + ") 需要 " + traits.moveCost()
+                            + " 点，当前 " + stamina.current() + " 点");
+        }
     }
 
     // ---------- 取卡（§15.1：归属方即可，不限卡类别）----------

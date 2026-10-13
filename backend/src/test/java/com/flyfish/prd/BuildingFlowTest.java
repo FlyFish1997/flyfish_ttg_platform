@@ -1276,10 +1276,14 @@ class BuildingFlowTest extends AbstractApiTest {
     // ==================== 批次 4：逐格废墟 / 恢复（§12.3）====================
 
     /**
-     * 逐格废墟：只改这一格的 `cellType`，其余属性不动，**落位状态不变**。
+     * 逐格废墟：`cellType → RUINS`，并按批次 8 的 F1 落这一格的通行性——**缺省 0（不可通行）**；
+     * 其余属性（`move_cost` / `effect_desc` / `is_entrance`）一律不动，**落位状态仍是完好**。
      *
      * 门口用 `WATER`（`passable=1`）满足 §13.1 第 3 条；`move_cost=7`、`effect_desc=涉水门口`
      * 都是"特有的值"，这样"其余列没被顺手重置成默认值"才验得出来。
+     *
+     * ⚠️ 批次 8 之前这里断言"`passable` 仍是 1"（Q-62 未定、不猜）；§16.4 把缺省定成 **0**，
+     * 所以这条断言按新契约改成 0 ——**改的是被推翻的旧期望，不是产品行为回归**。
      */
     @Test
     void ruinOneCellKeepsPlacementIntactAndOtherColumns() {
@@ -1300,10 +1304,11 @@ class BuildingFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject(
                 "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
                 String.class, placementId)).isEqualTo("RUINS");
-        // 其余列一概不动（Q-62 未定，不猜）
+        // 批次 8：ruin 缺省 `passable = 0`（废墟默认不可通行，F1）
         assertThat(jdbc.queryForObject(
                 "select passable from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
-                Integer.class, placementId)).isEqualTo(1);
+                Integer.class, placementId)).as("缺省 = 不可通行").isEqualTo(0);
+        // 其余列一概不动
         assertThat(jdbc.queryForObject(
                 "select move_cost from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
                 Integer.class, placementId)).isEqualTo(7);
@@ -1319,6 +1324,56 @@ class BuildingFlowTest extends AbstractApiTest {
                 String.class, placementId)).isEqualTo("FLOOR");
         // 接口层：列表里也还是完好（状态与 cells 一起给）
         assertThat(placementRow(token, mapId, placementId).get("status")).isEqualTo("INTACT");
+    }
+
+    /**
+     * `passable` 是**逐格可选**的（F1 / 应用层校验第 37 条）：显式给 1 就是"这一格废墟可通行"。
+     *
+     * 与上一条的分工：上一条钉**缺省 0**，这一条钉**显式 1 真的落库**。两条一起才说明
+     * "可选"不是"碰巧缺省值"。
+     */
+    @Test
+    void ruinWithExplicitPassableOneMarksTheCellPassable() {
+        String token = createShopAndLogin("it_bd50_" + suffix);
+        String buildingId = newBuilding(token, "废墟可选通行", minimalShape());
+        String mapId = newMap(token, 3, 3);
+        String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
+
+        ResponseEntity<Map> resp = post("/api/maps/" + mapId + "/buildings/" + placementId
+                + "/cells/0/0/ruin?passable=1", null, token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(jdbc.queryForObject(
+                "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                String.class, placementId)).isEqualTo("RUINS");
+        assertThat(jdbc.queryForObject(
+                "select passable from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                Integer.class, placementId)).as("显式 1 = 这一格废墟可以走进去").isEqualTo(1);
+        assertThat(data(resp).get("status")).isEqualTo("INTACT");
+    }
+
+    /**
+     * `passable` 只收 `0` / `1`，别的值 → **40000**（§16.4 最后一行），且**一行都不写**
+     * （不会"先变废墟再报参数错"）。
+     */
+    @Test
+    void ruinWithInvalidPassableIs40000() {
+        String token = createShopAndLogin("it_bd51_" + suffix);
+        String buildingId = newBuilding(token, "废墟非法通行性", minimalShape());
+        String mapId = newMap(token, 3, 3);
+        String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
+
+        ResponseEntity<Map> resp = post("/api/maps/" + mapId + "/buildings/" + placementId
+                + "/cells/0/0/ruin?passable=2", null, token);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+        assertThat(jdbc.queryForObject(
+                "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                String.class, placementId)).as("参数不合法时不该已经变废墟").isEqualTo("FLOOR");
+        assertThat(jdbc.queryForObject(
+                "select passable from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
+                Integer.class, placementId)).isEqualTo(1);
     }
 
     /**

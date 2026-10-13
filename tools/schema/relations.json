@@ -276,6 +276,55 @@
       "cardinality": "1:N",
       "via": "T_BUILDING_SHARE.to_user_id",
       "label": "被授权者"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_BATTLE",
+      "cardinality": "1:N",
+      "via": "T_BATTLE.campaign_id",
+      "label": "包含战斗"
+    },
+    {
+      "parent": "T_MAP",
+      "child": "T_BATTLE",
+      "cardinality": "1:N",
+      "via": "T_BATTLE.map_id",
+      "label": "战斗在这张图上发生"
+    },
+    {
+      "parent": "T_BATTLE",
+      "child": "T_BATTLE_PARTICIPANT",
+      "cardinality": "1:N",
+      "via": "T_BATTLE_PARTICIPANT.battle_id",
+      "label": "包含参战者"
+    },
+    {
+      "parent": "T_CAMPAIGN_CHARACTER",
+      "child": "T_BATTLE_PARTICIPANT",
+      "cardinality": "1:N",
+      "via": "T_BATTLE_PARTICIPANT.campaign_character_id",
+      "label": "被作为参战者"
+    },
+    {
+      "parent": "T_BATTLE",
+      "child": "T_BATTLE_ACTION",
+      "cardinality": "1:N",
+      "via": "T_BATTLE_ACTION.battle_id",
+      "label": "记录行动"
+    },
+    {
+      "parent": "T_BATTLE_PARTICIPANT",
+      "child": "T_BATTLE_ACTION",
+      "cardinality": "1:N",
+      "via": "T_BATTLE_ACTION.actor_participant_id",
+      "label": "作为行动者"
+    },
+    {
+      "parent": "T_BATTLE_PARTICIPANT",
+      "child": "T_BATTLE_ACTION",
+      "cardinality": "1:N",
+      "via": "T_BATTLE_ACTION.target_participant_id",
+      "label": "作为目标"
     }
   ]
 }

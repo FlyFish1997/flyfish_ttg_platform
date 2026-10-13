@@ -92,11 +92,32 @@ public class MapBuildingCellEntity {
     /**
      * 降级为废墟：**只改 `cell_type`，其余列（passable / move_cost / effect_desc）不动**。
      *
-     * 「废墟的通行性与消耗怎么定」是 **Q-62 未定**，所以这里刻意不猜，只把类型落成
-     * {@link MapCellTypes#RUINS}。
+     * 整栋 `destroy` 走这一条——契约 §12.3 明文「摧毁只把 `cell_type` 改写为 RUINS，其余列不动」，
+     * 所以**不要**把"逐格废墟可选通行性"塞进这个方法里（那会让整栋摧毁顺手改了通行性）。
+     * 逐格 `ruin` 走 {@link #ruin(Integer)}。
      */
     public void ruin() {
         this.cellType = MapCellTypes.RUINS;
+        this.updatedAt = LocalDateTime.now();
+    }
+
+    /**
+     * 逐格降级为废墟（§12.3 的逐格 `ruin`，批次 8 起带可选通行性）：`cellType = RUINS`，
+     * 并**把这一格的 `passable` 落成给定值**。
+     *
+     * 口径来自 F1 / 应用层校验第 37 条：废墟格的通行性**逐格可选、默认不可通行**——
+     * 缺省由服务层归一成 `0` 再传进来（这里只管落值，不猜缺省）。
+     * `null` = 不改 `passable`（只有整栋摧毁那条路径会用到，见 {@link #ruin()}）。
+     *
+     * ⚠️ 「`cellType = RUINS`」与「能不能走」是**两件事**：前者只让"建筑格"这个身份失效
+     * （进出建筑的限制不再适用），后者完全由 `passable` 决定。所以这里既不删格、也不动
+     * `move_cost / effect_desc / is_entrance`。
+     */
+    public void ruin(Integer passable) {
+        this.cellType = MapCellTypes.RUINS;
+        if (passable != null) {
+            this.passable = passable;
+        }
         this.updatedAt = LocalDateTime.now();
     }
 

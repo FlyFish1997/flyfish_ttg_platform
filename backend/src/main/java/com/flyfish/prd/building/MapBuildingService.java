@@ -333,16 +333,27 @@ public class MapBuildingService {
     // ---------- 逐格废墟 / 恢复（§12.3）----------
 
     /**
-     * 把**这一格**变成废墟：`cellType = RUINS`，其余属性不动。
+     * 把**这一格**变成废墟：`cellType = RUINS`，并按批次 8 的 F1 **落这一格的可通行性**。
      *
      * **不改落位状态**（§12.3 写死的口径）：能改落位状态的只有两个动作——整栋摧毁、撤下。
      * 「已经全格废墟」也不自动变成"已摧毁"：整栋摧毁是一个显式动作，逐格敲不出它来。
+     *
+     * `passable` 是**可选入参**：`null` = 缺省 = **0（不可通行）**，只收 `0` / `1`，
+     * 别的值 → `40000`（§16.4 的最后一行 / §16.5）。判序沿用 §12.5「坐标类先于字段类」：
+     * 权限与归属 → 坐标属于这个落位（`40003`）→ `passable` 合法性（`40000`）。
+     *
+     * ⚠️ 「变废墟」与「能不能走」不是一件事（§16.4）：这里只让这一格不再是建筑格
+     * （进出建筑的限制失效），能不能走**仍看 `passable`**——缺省 0 就是"废墟默认不可通行"。
      */
     @Transactional
     public BuildingDtos.MapBuildingDetailView ruinCell(String mapId, String mapBuildingId,
-                                                       int rowNo, int colNo, String userId) {
+                                                       int rowNo, int colNo, Integer passable, String userId) {
         MapBuildingEntity placement = requireCellOpPlacement(mapId, mapBuildingId, userId);
-        requirePlacementCell(placement, rowNo, colNo).ruin();
+        MapBuildingCellEntity cell = requirePlacementCell(placement, rowNo, colNo);
+        if (passable != null && passable != 0 && passable != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "passable 只接受 0 或 1");
+        }
+        cell.ruin(passable == null ? 0 : passable);
         return placementDetail(placement);
     }
 

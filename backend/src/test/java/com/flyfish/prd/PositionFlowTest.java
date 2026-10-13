@@ -9,6 +9,7 @@ import org.springframework.http.ResponseEntity;
 
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,10 +39,16 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class PositionFlowTest extends AbstractApiTest {
 
-    /** 位置出参的完整字段集——多一个少一个都要被这条哨兵看见。 */
+    /**
+     * 位置出参的完整字段集——多一个少一个都要被这条哨兵看见。
+     *
+     * 批次 8 追加 `staminaPoint` / `maxStaminaPoint` 两列（§16.4：移动会扣体力，
+     * 扣了就得让调用方看得见）。这两列取自 `T_CHARACTER`，是**派生值**。
+     */
     private static final Set<String> POSITION_FIELDS = Set.of(
             "positionId", "characterId", "mapId", "rowNo", "colNo", "mapBuildingId",
-            "insideBuilding", "status", "enteredAt", "createdAt", "updatedAt");
+            "insideBuilding", "status", "enteredAt", "createdAt", "updatedAt",
+            "staminaPoint", "maxStaminaPoint");
 
     // ---------- 放置：新行 / 唯一约束 ----------
 
@@ -474,32 +481,223 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(data(readPosition(token, npc, map2)).get("status")).isEqualTo("OFF_MAP");
     }
 
-    // ---------- 规则 8：本批不扣体力 ----------
+    // ---------- 规则 8：移动写哪些数值列（批次 8 改写）----------
 
     /**
-     * 「移动扣体力」（应用层校验第 27 条 = Q-67）**明确不在本批**。这条用例是它的**否证对象**：
+     * ⚠️ **本用例是批次 4 `movingDoesNotDeductStamina` 的改写版**：那条口径（"本批不扣体力"）
+     * 已被 §16.4 明文推翻——批次 8 起**探索移动按格扣体力**。这里保留它**仍然成立的那一半**：
+     * 移动**只**动体力那两列（`stamina_point` / `max_stamina_point`），角色卡上别的数值列一行都不碰
+     * （"移动顺手把角色卡改了"仍然是要防的越界）。
      *
-     * 1. 来回进出 5 次（10 步）一次都不该被拒——真扣体力且体力有限的话，这里迟早会红；
-     * 2. 出参字段集固定，没有 `cost` / `stamina` 这类"消耗"字段；
-     * 3. 角色卡的数值列一行都没被写——体力若落库，最可能落在 `T_CHARACTER` 的那些列上。
+     * 夹具（{@link #newNpc}）给角色写上 `level=10 / agility=0 / 体力 20/20` → 上限 20。
+     * 三条断言各有分工：
+     * 1. 出参字段集固定（哨兵：多一个少一个都要被看见）；
+     * 2. `stamina_point` 真的被扣了（不是"响应里算了个数、库里没写"）；
+     * 3. `exp / health_point / spirit_point / strength / constitution / spirit / charm` **一个都没写**，
+     *    `level` / `agility` / `max_stamina_point` 保持夹具给的值。
      */
     @Test
-    void movingDoesNotDeductStamina() {
+    void movingTouchesOnlyStaminaAmongNumericColumns() {
         Fixture f = newFixture();
 
-        for (int i = 0; i < 5; i++) {
-            moveOk(f.token, f.characterId, f.mapId, 1, 2);   // 从门口进
-            moveOk(f.token, f.characterId, f.mapId, 0, 0);   // 从门口出
-        }
+        moveOk(f.token, f.characterId, f.mapId, 0, 0);
 
         assertThat(data(readPosition(f.token, f.characterId, f.mapId)).keySet())
                 .containsExactlyInAnyOrderElementsOf(POSITION_FIELDS);
+        assertThat(staminaInDb(f.characterId)).as("走一步扣该格的 move_cost（默认 1）").isEqualTo(19);
         assertThat(jdbc.queryForObject(
                 "select count(*) from public.t_character where character_id = ? and ("
-                        + " level is not null or exp is not null or health_point is not null"
-                        + " or stamina_point is not null or max_stamina_point is not null"
-                        + " or strength is not null or agility is not null)",
-                Integer.class, f.characterId)).as("移动不该往角色卡上写数值").isZero();
+                        + " exp is not null or health_point is not null or spirit_point is not null"
+                        + " or strength is not null or constitution is not null"
+                        + " or spirit is not null or charm is not null)",
+                Integer.class, f.characterId)).as("移动只该动体力那两列").isZero();
+        assertThat(maxStaminaInDb(f.characterId)).as("上限不该被移动改掉").isEqualTo(20);
+    }
+
+    /**
+     * **未初始化 = 满值**（Lead 裁定 Q2 / kickoff 修订 3）：库里 `stamina_point` 为 NULL 时
+     * 不是"体力是 0"，而是按公式取满值——**上限 = 等级 × 2 + 敏捷修正**（`level` NULL→1、
+     * `agility` NULL→0），所以一个什么数值都没写的角色满值 = **2**。
+     *
+     * 一条用例钉三件事：① 第一次移动**能**发生（不是 `40915`）；② 扣减时**当前值与上限两列一起落库**
+     * （角色因此被初始化）；③ 扣到 0 之后再走一步才 `40915`，且**不会被扣成负数**。
+     */
+    @Test
+    void uninitializedStaminaIsFullAndBothColumnsAreWritten() {
+        Fixture f = newFixture();
+        clearStamina(f.characterId);   // 数值列全清空 = 出厂状态
+
+        Map<String, Object> first = moveOk(f.token, f.characterId, f.mapId, 0, 0);
+
+        assertThat(first.get("staminaPoint")).as("满值 = 1×2+0 = 2，扣 1").isEqualTo(1);
+        assertThat(first.get("maxStaminaPoint")).as("上限也在这一次扣减里落库了").isEqualTo(2);
+        assertThat(staminaInDb(f.characterId)).isEqualTo(1);
+        assertThat(maxStaminaInDb(f.characterId)).as("两列一起写").isEqualTo(2);
+
+        Map<String, Object> second = moveOk(f.token, f.characterId, f.mapId, 0, 1);
+        assertThat(second.get("staminaPoint")).isEqualTo(0);
+
+        ResponseEntity<Map> third = move(f.token, f.characterId, f.mapId, 0, 2);
+        assertThat(third.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(third.getBody().get("code")).isEqualTo(ErrorCode.STAMINA_NOT_ENOUGH.code());
+        assertThat(staminaInDb(f.characterId)).as("拒绝时一行不写，更不可能是负数").isEqualTo(0);
+    }
+
+    // ---------- 批次 8：按格扣体力（§16.4 / 应用层校验第 27 条）----------
+
+    /**
+     * 进入目标格扣**该格** `move_cost`，且**不回满**（探索与战斗的区别，kickoff §3.4）。
+     *
+     * "不回满"是用**连续两步的读数**证明的：走完第一步是 8，第二步扣 1 之后必须是 7——
+     * 只要服务端在每次移动后回满，读数就会是 10。
+     */
+    @Test
+    void enterCellDeductsItsMoveCostAndExplorationDoesNotRefill() {
+        Fixture f = newFixture();
+        seedStamina(f.characterId, 10, 5, 0);   // 上限 = 5×2+0 = 10
+        setCellTraits(f.token, f.mapId, 0, 0, null, 2);
+
+        Map<String, Object> first = moveOk(f.token, f.characterId, f.mapId, 0, 0);
+
+        assertThat(first.get("staminaPoint")).as("出参看得见扣完的体力").isEqualTo(8);
+        assertThat(first.get("maxStaminaPoint")).isEqualTo(10);
+        assertThat(staminaInDb(f.characterId)).as("落库也要是 8").isEqualTo(8);
+        assertThat(maxStaminaInDb(f.characterId)).as("上限同一次落库").isEqualTo(10);
+
+        Map<String, Object> second = moveOk(f.token, f.characterId, f.mapId, 0, 1);   // 默认格 cost=1
+
+        assertThat(second.get("staminaPoint")).as("探索移动不回满：8-1=7，而不是 10").isEqualTo(7);
+        assertThat(staminaInDb(f.characterId)).isEqualTo(7);
+    }
+
+    /** 边界：体力**恰好等于**消耗 → 允许，扣到 0（不是负数，也不是"差一点点就拒绝"）。 */
+    @Test
+    void staminaExactlyEqualToCostIsAcceptedAndLandsOnZero() {
+        Fixture f = newFixture();
+        seedStamina(f.characterId, 2, 1, 0);   // 上限 = 1×2+0 = 2
+        setCellTraits(f.token, f.mapId, 0, 0, null, 2);
+
+        Map<String, Object> view = moveOk(f.token, f.characterId, f.mapId, 0, 0);
+
+        assertThat(view.get("staminaPoint")).isEqualTo(0);
+        assertThat(staminaInDb(f.characterId)).as("恰好够就是 0，不是负数").isEqualTo(0);
+        assertThat(maxStaminaInDb(f.characterId)).isEqualTo(2);
+        assertThat(view.get("rowNo")).isEqualTo(0);
+    }
+
+    /**
+     * 边界：体力**差 1** → `40915`，且**拒绝不留痕**（体力原样、上限仍是未写、没有位置行）。
+     * 这条同时钉住"不得扣成负数"：真扣了的话库里会看到 -1。
+     */
+    @Test
+    void staminaOneShortIs40915AndNothingIsWritten() {
+        Fixture f = newFixture();
+        seedStamina(f.characterId, 1, 1, 0);   // 上限 2、当前 1；目标格要 2
+        setCellTraits(f.token, f.mapId, 0, 0, null, 2);
+
+        ResponseEntity<Map> resp = move(f.token, f.characterId, f.mapId, 0, 0);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.STAMINA_NOT_ENOUGH.code());
+        assertThat(staminaInDb(f.characterId)).as("拒绝时体力不该被扣成负数").isEqualTo(1);
+        assertThat(maxStaminaInDb(f.characterId)).as("拒绝时上限也不写（一行都不写）").isNull();
+        assertThat(countPositions(f.characterId, f.mapId)).as("拒绝不留痕").isZero();
+    }
+
+    /** 目标格 `passable = 0` → **40009**（校验第 27 条的前半句）。 */
+    @Test
+    void impassableTargetCellIs40009() {
+        Fixture f = newFixture();
+        setCellTraits(f.token, f.mapId, 0, 0, 0, null);
+
+        ResponseEntity<Map> resp = move(f.token, f.characterId, f.mapId, 0, 0);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.TARGET_CELL_NOT_PASSABLE.code());
+        assertThat(countPositions(f.characterId, f.mapId)).isZero();
+    }
+
+    /** `passable = 0` 在**建筑格**上同样先报 `40009`：地形先于建筑内外规则（§16.2 的字段顺序）。 */
+    @Test
+    void impassableBuildingCellIs40009BeforeBuildingRules() {
+        Fixture f = newFixture();
+        // 楼 A 的 (1,1) 是一格墙：把它的物化格改成不可通行（这是逐格废墟端点之外的注入，
+        // 只为把"两个判定谁先谁后"逼出来）
+        jdbc.update("update public.t_map_building_cell set passable = 0 "
+                + "where map_building_id = ? and row_no = ? and col_no = ?", f.placementA, 1, 1);
+
+        ResponseEntity<Map> resp = move(f.token, f.characterId, f.mapId, 1, 1);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).as("先判能不能走，再判建筑内外").isEqualTo(40009);
+    }
+
+    // ---------- 批次 8：同格占位唯一（§16.4 / 应用层校验第 35 条）----------
+
+    /** 一格只能站一个角色：第二个人被 `40913` 拒绝，**且不留痕、不静默丢人**。 */
+    @Test
+    void secondCharacterOnTheSameCellIs40913() {
+        Fixture f = newFixture();
+        String second = newNpc(f.token, "第二个人");
+        moveOk(f.token, f.characterId, f.mapId, 0, 0);
+
+        ResponseEntity<Map> resp = move(f.token, second, f.mapId, 0, 0);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.CELL_OCCUPIED_BY_CHARACTER.code());
+        assertThat(countPositions(second, f.mapId)).as("被拒的人不该有位置行（不得静默丢人）").isZero();
+        assertThat(data(readPosition(f.token, f.characterId, f.mapId)).get("rowNo")).as("先到的人不动")
+                .isEqualTo(0);
+    }
+
+    /** 占位判定要**排除自己**：原地重放一次 PUT 不该把自己判成"这一格已经有角色了"。 */
+    @Test
+    void reenteringMyOwnCellIsNotASelfConflict() {
+        Fixture f = newFixture();
+        moveOk(f.token, f.characterId, f.mapId, 0, 0);
+
+        Map<String, Object> again = moveOk(f.token, f.characterId, f.mapId, 0, 0);
+
+        assertThat(again.get("rowNo")).isEqualTo(0);
+        assertThat(countPositions(f.characterId, f.mapId)).as("还是一行").isEqualTo(1);
+    }
+
+    /** 占位只数**在图上**（`ON_MAP`）的行：离场的人不占格。 */
+    @Test
+    void offMapCharacterDoesNotOccupyTheCell() {
+        Fixture f = newFixture();
+        String second = newNpc(f.token, "第二个人");
+        moveOk(f.token, f.characterId, f.mapId, 0, 0);
+        post("/api/characters/" + f.characterId + "/position/leave?mapId=" + f.mapId, null, f.token);
+
+        Map<String, Object> view = moveOk(f.token, second, f.mapId, 0, 0);
+
+        assertThat(view.get("rowNo")).isEqualTo(0);
+        assertThat(data(readPosition(f.token, f.characterId, f.mapId)).get("status"))
+                .as("先到的人仍是离场").isEqualTo("OFF_MAP");
+    }
+
+    // ---------- 批次 8：废墟格的通行性（F1 / 应用层校验第 37 条）----------
+    //
+    // 这里**不**再自造废墟格："逐格 ruin（缺省 0 / 显式 1）→ 移动读不读它"这条端到端契约
+    // 由 MapFlowTest 的两个用例 own（`ruinedCellDefaultsToImpassableAndCannotBeEntered` /
+    // `ruinedCellWithPassableOneCanBeWalkedInto`）。同一契约不留两个 owner。
+    //
+    // 本类只留既有的 `rule4_*`：它们盯的是**位置规则**怎么读废墟格（`cellType = RUINS` 不算建筑格），
+    // 用 jdbc 造状态正是为了不把两件事耦在一起。
+
+    // ---------- 批次 8：探索移动不是战斗行动 ----------
+
+    /** §16.4：探索移动**不写** `T_BATTLE_ACTION`（那是战斗中 `MOVE` 的事）。 */
+    @Test
+    void explorationMoveWritesNoBattleAction() {
+        Fixture f = newFixture();
+        long before = countBattleActions();
+
+        moveOk(f.token, f.characterId, f.mapId, 0, 0);
+        moveOk(f.token, f.characterId, f.mapId, 0, 1);
+
+        assertThat(countBattleActions()).as("探索移动不该写战斗行动记录").isEqualTo(before);
     }
 
     // ---------- 批次 7：玩家角色的位置可用性（契约 §15.1 / §15.2）----------
@@ -755,24 +953,113 @@ class PositionFlowTest extends AbstractApiTest {
         return data(resp).get("mapBuildingId").toString();
     }
 
+    /**
+     * 建 NPC 角色卡。**顺手给它写上数值列**（`level=10 / agility=0 / 体力 20/20` → 上限 20）。
+     *
+     * 为什么要给：批次 8 起"未初始化 = 满值"，而 `level`/`agility` 都为 NULL 时满值只有 **2**——
+     * 位置规则用例（同格、进出建筑、废墟……）本来就不该被体力边界干扰。体力口径由专门的用例负责，
+     * 需要"出厂状态"的那条自己 {@link #clearStamina}。
+     */
     private String newNpc(String token, String name) {
         ResponseEntity<Map> resp = post("/api/npc-characters",
                 Map.of("characterName", name + "_" + suffix), token);
         assertThat(resp.getStatusCode()).as("建 NPC 应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
-        return data(resp).get("characterId").toString();
+        String characterId = data(resp).get("characterId").toString();
+        seedFullStamina(characterId);
+        return characterId;
     }
 
     /**
      * 把**单独一格**物化格改成废墟。
      *
-     * 为什么用 jdbc 而不是接口：§12.3 的逐格 `ruin` 端点属同批另一块工作，
-     * 本测试**不依赖同批未完成的东西**，所以这里直接改库造出"一格废墟"这个状态。
+     * 为什么用 jdbc 而不是（批次 8 已经做好的）`ruin` 端点：本类要验的是**位置规则怎么读**废墟格
+     * （`cellType = RUINS` 不算建筑格），不是 `ruin` 端点本身——`ruin` 的契约由 MapFlowTest 的
+     * 端到端用例与 BuildingFlowTest 的两条 own。用 jdbc 造状态，两件事就不互相绑架。
      */
     private void ruinOneCell(String mapBuildingId, int rowNo, int colNo) {
         int updated = jdbc.update("update public.t_map_building_cell set cell_type = ? "
                         + "where map_building_id = ? and row_no = ? and col_no = ?",
                 MapCellTypes.RUINS, mapBuildingId, rowNo, colNo);
         assertThat(updated).as("应当恰好改到一格物化格").isEqualTo(1);
+    }
+
+    // ---------- 批次 8 的夹具 ----------
+
+    /**
+     * 给角色写上"够用"的数值：`level=10 / agility=0 / stamina_point=20 / max_stamina_point=20`
+     * （上限 = 等级 × 2 + 敏捷 = 20）。见 {@link #newNpc} 的理由。
+     */
+    private void seedFullStamina(String characterId) {
+        int updated = jdbc.update(
+                "update public.t_character set level = 10, agility = 0, "
+                        + "stamina_point = 20, max_stamina_point = 20 where character_id = ?",
+                characterId);
+        assertThat(updated).as("应当恰好写到一张角色卡").isEqualTo(1);
+    }
+
+    /**
+     * 给角色写上**具体数值**（当前体力 + 上限的原料：等级 / 敏捷）。
+     *
+     * 为什么是"原料"而不是直接给上限：上限 = 等级 × 2 + 敏捷修正**由公式算**（决策 35：
+     * 上限能算出来就不存第二份），所以夹具只能给等级与敏捷，`max_stamina_point` 由被测代码落。
+     * 本批没有任何写角色数值列的接口，所以这一步只能走 jdbc——它是**夹具**，不是被测行为。
+     */
+    private void seedStamina(String characterId, int current, int level, int agility) {
+        int updated = jdbc.update(
+                "update public.t_character set stamina_point = ?, level = ?, agility = ?, "
+                        + "max_stamina_point = null where character_id = ?",
+                current, level, agility, characterId);
+        assertThat(updated).as("应当恰好写到一张角色卡").isEqualTo(1);
+    }
+
+    /** 清空角色的数值列 = **出厂状态**（未初始化：`stamina_point` 为 NULL）。 */
+    private void clearStamina(String characterId) {
+        jdbc.update("update public.t_character set stamina_point = null, max_stamina_point = null, "
+                + "level = null, agility = null where character_id = ?", characterId);
+    }
+
+    private Integer staminaInDb(String characterId) {
+        return jdbc.queryForObject(
+                "select stamina_point from public.t_character where character_id = ?",
+                Integer.class, characterId);
+    }
+
+    private Integer maxStaminaInDb(String characterId) {
+        return jdbc.queryForObject(
+                "select max_stamina_point from public.t_character where character_id = ?",
+                Integer.class, characterId);
+    }
+
+    /**
+     * 改一格地形（`passable` / `moveCost`，`null` = 不改）。
+     *
+     * 走**真实端点** `PUT /api/maps/{mapId}/cells`：地形是被测行为要读的输入，
+     * 用接口造它才能证明"读的是落库的那一列"。
+     */
+    private void setCellTraits(String token, String mapId, int rowNo, int colNo,
+                               Integer passable, Integer moveCost) {
+        Map<String, Object> cell = new HashMap<>();
+        cell.put("rowNo", rowNo);
+        cell.put("colNo", colNo);
+        if (passable != null) {
+            cell.put("passable", passable);
+        }
+        if (moveCost != null) {
+            cell.put("moveCost", moveCost);
+        }
+        ResponseEntity<Map> resp = put("/api/maps/" + mapId + "/cells",
+                Map.of("cells", List.of(cell)), token);
+        assertThat(resp.getStatusCode()).as("改格子应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+    }
+
+    private int countPositions(String characterId, String mapId) {
+        return jdbc.queryForObject(
+                "select count(*) from public.t_character_position where character_id = ? and map_id = ?",
+                Integer.class, characterId, mapId);
+    }
+
+    private long countBattleActions() {
+        return jdbc.queryForObject("select count(*) from public.t_battle_action", Long.class);
     }
 
     /** 直接读库里那一行的 `entered_at`（用字符串读，避开 Timestamp → 纳秒/微秒的转换噪音）。 */
@@ -793,12 +1080,14 @@ class PositionFlowTest extends AbstractApiTest {
         return data(get("/api/users/me", token)).get("userId").toString();
     }
 
-    /** 建玩家卡（§14.2）：店家与玩家都能建，卡主就是调用者。 */
+    /** 建玩家卡（§14.2）：店家与玩家都能建，卡主就是调用者；数值列同样给足（见 {@link #newNpc}）。 */
     private String newPlayerCard(String token, String name) {
         ResponseEntity<Map> resp = post("/api/characters",
                 Map.of("characterName", name + "_" + suffix), token);
         assertThat(resp.getStatusCode()).as("建玩家卡应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
-        return data(resp).get("characterId").toString();
+        String characterId = data(resp).get("characterId").toString();
+        seedFullStamina(characterId);
+        return characterId;
     }
 
     private String newScenario(String token, String label) {

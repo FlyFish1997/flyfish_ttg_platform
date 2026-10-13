@@ -24,4 +24,18 @@ public interface PositionRepository extends JpaRepository<PositionEntity, String
      * （Q-11），所以同一个角色可能在不同地图上各有一行。
      */
     List<PositionEntity> findByCharacterIdOrderByUpdatedAtDesc(String characterId);
+
+    /**
+     * 同一张图上、同一个坐标、且**在图上**（`status = ON_MAP`）的所有位置行。
+     *
+     * 用途只有一个：**同格占位唯一**（应用层校验第 35 条）。刻意**不加**数据库唯一约束
+     * `(map_id, row_no, col_no)`——物品 / 技能 / 天赋要能声明「允许同格」这种例外，
+     * 唯一约束会把合法例外一起拦掉（§16.6 的钉子）。离场（`OFF_MAP`）的行不算占位：
+     * 人已经不在图上，格子不该被他占着。
+     *
+     * 返回**行列表**而不是 `count`：调用方要排除"正在移动的那个角色自己"（原地重放的 PUT
+     * 不该把自己判成占位者）。
+     */
+    List<PositionEntity> findByMapIdAndRowNoAndColNoAndStatus(String mapId, Integer rowNo, Integer colNo,
+                                                             String status);
 }
