@@ -276,12 +276,42 @@
     },
     {
       "_typeName": "地图与格子属性",
-      "_typeName注意": "**三个码值是占位**（Q-61）：通用属性值子表 T_ATTR_VALUE 的「加哪几维」由这里维护——规则定稿后在这里增删码值即可，不用迁移表。刻意**没有**「移动消耗修正」：移动消耗已经有格子上的 move_cost 列，再放一个属性就是同一个事实两个来源。",
+      "_typeName注意": "通用属性值子表 T_ATTR_VALUE 的「加哪几维」由这里维护——规则定稿后在这里增删码值即可，不用迁移表。**整份清单仍是占位**（Q-61 定稿正式的码值清单）；批次 8 起参与战斗计算的是 HIT / DAMAGE（出手方所在格）与 DODGE / DAMAGE_REDUCTION（目标所在格），**DEFENSE 仍是无落点的占位**。刻意**没有**「移动消耗修正」：移动消耗已经有格子上的 move_cost 列，再放一个属性就是同一个事实两个来源。",
       "dictType": "MAP_ATTR",
       "items": [
         { "itemCode": "HIT", "itemLabel": "命中修正", "sortNo": 1 },
         { "itemCode": "DAMAGE", "itemLabel": "伤害修正", "sortNo": 2 },
-        { "itemCode": "DEFENSE", "itemLabel": "防御修正", "sortNo": 3 }
+        { "itemCode": "DEFENSE", "itemLabel": "防御修正", "sortNo": 3 },
+        { "itemCode": "DODGE", "itemLabel": "躲避修正", "sortNo": 4 },
+        { "itemCode": "DAMAGE_REDUCTION", "itemLabel": "减伤", "sortNo": 5 }
+      ]
+    },
+    {
+      "_typeName": "战役内战斗状态",
+      "_typeName注意": "「不可战斗」**按战役记**（用户在批次 8 明确：生命值归零 → 该角色在本场战役进入不可战斗，可由物品 / 技能恢复）。刻意**只有两个码值**：用户明确**不要**阵亡 / 退役，所以这里不塞那类状态；将来要加也在这里加码值，不用迁移表。放在 T_CAMPAIGN_CHARACTER 上而不是角色卡上——同一次「不可战斗」只对本场战役成立。",
+      "dictType": "CAMPAIGN_COMBAT_STATUS",
+      "items": [
+        { "itemCode": "FIGHTABLE", "itemLabel": "可战斗", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "UNFIGHTABLE", "itemLabel": "不可战斗", "sortNo": 2, "colorValue": "#F56C6C" }
+      ]
+    },
+    {
+      "_typeName": "战斗状态",
+      "_typeName注意": "一场战斗只有两态：还在打 / 打完了。「谁先手」不在这里，它记在参战者的 initiative_order 上（先手是对人算出来的，不是战斗自身的属性）。",
+      "dictType": "BATTLE_STATUS",
+      "items": [
+        { "itemCode": "ONGOING", "itemLabel": "进行中", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "FINISHED", "itemLabel": "已结束", "sortNo": 2, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "战斗行动类型",
+      "_typeName注意": "批次 8 只产出 MOVE 与 SKILL_DAMAGE 两种。**WEAPON_DAMAGE 先占位**：用户口径是「武器伤害留到物品批次」，但公式已在契约里定义、接口留位，所以码值先登记，本批不产生这种记录——删掉它以后再补就要动种子数据。",
+      "dictType": "BATTLE_ACTION_TYPE",
+      "items": [
+        { "itemCode": "MOVE", "itemLabel": "移动", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "SKILL_DAMAGE", "itemLabel": "技能伤害", "sortNo": 2, "colorValue": "#F56C6C" },
+        { "itemCode": "WEAPON_DAMAGE", "itemLabel": "武器伤害", "sortNo": 3, "colorValue": "#E6A23C" }
       ]
     }
   ]

@@ -381,7 +381,29 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'MAP_ATTR' order by sort_no",
-                String.class)).containsExactly("命中修正", "伤害修正", "防御修正");
+                String.class)).containsExactly("命中修正", "伤害修正", "防御修正", "躲避修正", "减伤");
+
+        // 批次 8：不可战斗按战役记（字典 CAMPAIGN_COMBAT_STATUS）、战斗两态、行动类型三态
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item "
+                        + "where dict_type = 'CAMPAIGN_COMBAT_STATUS' order by sort_no",
+                String.class)).containsExactly("可战斗", "不可战斗");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'BATTLE_STATUS' order by sort_no",
+                String.class)).containsExactly("进行中", "已结束");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' order by sort_no",
+                String.class)).containsExactly("移动", "技能伤害", "武器伤害");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'BUILDING_STATUS' order by sort_no",
+                String.class)).containsExactly("启用", "停用", "已删除");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'POSITION_STATUS' order by sort_no",
+                String.class)).containsExactly("在图上", "已离场");
 
         Integer n = jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
@@ -391,9 +413,11 @@ class SchemaInitTest {
                         + " 'SHARE_STATUS', 'CHARACTER_STATUS', 'CHARACTER_KIND', 'ITEM_TYPE',"
                         + " 'ARMOR_PART', 'EQUIP_SLOT', 'ENABLE_STATUS', 'HOLD_STATUS',"
                         + " 'TALENT_HOLD_STATUS', 'SKILL_HOLD_STATUS', 'CAMPAIGN_CHARACTER_STATUS',"
-                        + " 'MAP_TYPE', 'MAP_CELL_TYPE', 'MAP_BUILDING_STATUS', 'ATTR_OWNER_TYPE', 'MAP_ATTR')",
+                        + " 'MAP_TYPE', 'MAP_CELL_TYPE', 'MAP_BUILDING_STATUS', 'ATTR_OWNER_TYPE', 'MAP_ATTR',"
+                        + " 'BUILDING_STATUS', 'POSITION_STATUS', 'CAMPAIGN_COMBAT_STATUS',"
+                        + " 'BATTLE_STATUS', 'BATTLE_ACTION_TYPE')",
                 Integer.class);
-        assertThat(n).isEqualTo(82);
+        assertThat(n).isEqualTo(96);
     }
 
     /**
@@ -1280,6 +1304,8 @@ class SchemaInitTest {
                         "记录ID", "所属战役（存战役的 campaign_id）",
                         "角色卡（存角色卡的 character_id；玩家角色与 NPC 都是角色卡）",
                         "状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）",
+                        // 2026-10-13 批次 8：「不可战斗」按战役记（生命值归零 → 不可战斗，不新增阵亡 / 退役）
+                        "战斗状态：可战斗 / 不可战斗（取字典 CAMPAIGN_COMBAT_STATUS）。生命值归零 → 不可战斗，可由物品 / 技能恢复；刻意不引入阵亡 / 退役",
                         "加入本战役的时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_PROFESSION_LEVEL_EXP",
@@ -1969,5 +1995,176 @@ class SchemaInitTest {
                         + "(attr_value_id, owner_type, owner_id, attr_code, num_value, status) "
                         + "values (?, ?, ?, ?, ?, 'ENABLED')",
                 id, ownerType, ownerId, attrCode, numValue);
+    }
+
+    // ---------------- 批次 8：战斗 3 表 + 「不可战斗」状态列 ----------------
+
+    private String tableRemark(String table) {
+        return jdbc.queryForObject(
+                "select remarks from information_schema.tables where table_name = ?", String.class, table);
+    }
+
+    /**
+     * 表的数量与字段总数也要钉住。
+     *
+     * **owner 边界**：`node tools/schema/generate.mjs --check` 管「设计源 ↔ schema.sql」，
+     * 这条管「schema.sql ↔ 运行时库」——它是 `create table if not exists` 那句静默跳过
+     * （tools/schema/README.md 的约束 2：表已存在但结构不同时不报错）在**库这一侧**的唯一判据。
+     * 两个数来自 `tools/schema/designs/*.json`（34 份设计源、424 个字段），改设计源必须同步改这里。
+     */
+    @Test
+    void publicTableAndFieldCountsMatchDesign() {
+        assertThat(jdbc.queryForObject(
+                "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(34);
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(424);
+    }
+
+    @Test
+    void battleTablesAreCreatedByStartupScript() {
+        assertThat(tableExists("T_BATTLE")).isTrue();
+        assertThat(tableExists("T_BATTLE_PARTICIPANT")).isTrue();
+        assertThat(tableExists("T_BATTLE_ACTION")).isTrue();
+    }
+
+    /**
+     * 批次 8 三张新表的中文说明逐字核对（表注释 + 全部字段注释）。
+     *
+     * 表结构本身是规则口径的落点：先手在参战者上、随机种子在战斗上、
+     * 「不可战斗」不在这三张表里（它在 T_CAMPAIGN_CHARACTER，见下一条）——
+     * 这些取舍写在代码里没人看得见，只有注释能留住。
+     */
+    @Test
+    void battleChineseCommentsLandedVerbatim() {
+        assertThat(tableRemark("T_BATTLE"))
+                .isEqualTo("战斗（一场战役里的一次战斗：回合进度与随机种子的容器）");
+        assertThat(tableRemark("T_BATTLE_PARTICIPANT"))
+                .isEqualTo("参战者（一场战斗里的一个参战角色；先手顺序记在这里）");
+        assertThat(tableRemark("T_BATTLE_ACTION"))
+                .isEqualTo("行动记录（一场战斗里每一次行动的结果：移动 / 命中检定 / 伤害与骰值，供重放与审计）");
+
+        assertThat(columnRemarks("T_BATTLE")).containsExactly(
+                "战斗ID",
+                "所属战役（存战役的 campaign_id）",
+                "战斗发生的地图（存地图的 map_id；战斗中的移动都在这张图上结算）",
+                "状态：进行中 / 已结束（取字典 BATTLE_STATUS）",
+                "当前回合序号（从 1 起；「回合」只指战斗中的一回合，探索不按回合算）",
+                "随机种子（服务端掷骰的可复现来源；一场战斗一个值，测试注入同一个种子就能重放同一串骰值）",
+                "战斗开始时间",
+                "战斗结束时间（未结束留空）",
+                "创建时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        assertThat(columnRemarks("T_BATTLE_PARTICIPANT")).containsExactly(
+                "参战者ID",
+                "所属战斗（存战斗的 battle_id）",
+                "参战的战役角色卡（存战役角色卡的 campaign_character_id；「不可战斗」状态记在它身上，不在这张表）",
+                "先手顺序（1 最小、先行动；按先手规则算定后固定不变；为空=先手尚未结算）",
+                "加入这场战斗的时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+
+        assertThat(columnRemarks("T_BATTLE_ACTION")).containsExactly(
+                "行动记录ID",
+                "所属战斗（存战斗的 battle_id）",
+                "第几回合（从 1 起，与行动发生时战斗的回合号一致）",
+                "行动类型：移动 / 技能伤害 / 武器伤害（取字典 BATTLE_ACTION_TYPE；批次 8 只产出移动与技能伤害）",
+                "行动者（存参战者表的 participant_id）",
+                "目标（存参战者表的 participant_id；移动与无目标行动留空）",
+                "移动起点行号（非移动行动留空）",
+                "移动起点列号（非移动行动留空）",
+                "移动终点行号（非移动行动留空）",
+                "移动终点列号（非移动行动留空）",
+                "本次移动消耗的体力点（= 进入的目标格的 move_cost；非移动行动留空）",
+                "使用的技能（存技能表的 skill_id；非技能行动留空）",
+                "命中值（10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正，再加格子加成；非攻击行动留空）",
+                "命中骰值（用本场战斗的 random_seed 掷出并写入，重放时逐值对齐；非攻击行动留空）",
+                "是否命中：0 未命中 / 1 命中（非攻击行动留空）",
+                "伤害值（技能基础伤害 + 各修正 − 目标各减免；未命中或非攻击行动留空）",
+                "目标受击前的生命值（非攻击行动留空）",
+                "目标受击后的生命值（归零即把该角色在本战役置为「不可战斗」；非攻击行动留空）",
+                "行动发生时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+    }
+
+    /**
+     * 「不可战斗」按战役记（用户 2026-10-12 明确）——它落在既有的战役角色卡表上，**不新建表、不落角色卡**。
+     *
+     * 这里只管**列的形态**（`varchar(64)`）：中文说明的逐字核对归
+     * {@link #newTablesChineseCommentsLandedVerbatim()}（同一契约只有一个 owner）。
+     * 「没有阵亡 / 退役码值」由 `dictSeedRowsAreLoaded` 里的 `CHARACTER_STATUS` 断言盯着。
+     */
+    @Test
+    void combatStatusColumnLandedOnCampaignCharacter() {
+        Map<String, Object> column = jdbc.queryForMap(
+                "select data_type, character_maximum_length from information_schema.columns "
+                        + "where table_name = 'T_CAMPAIGN_CHARACTER' and column_name = 'COMBAT_STATUS'");
+
+        assertThat(column.get("DATA_TYPE")).isEqualTo("CHARACTER VARYING");
+        assertThat(number(column, "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(64);
+    }
+
+    /**
+     * 同一角色在同一场战斗里只参战一次——唯一约束 `(battle_id, campaign_character_id)` 真的拦得住；
+     * 反过来同一张卡当然可以参加**不同**战斗（别把约束加过头）。两半写在一个用例里：同一契约一个 owner。
+     */
+    @Test
+    void characterCannotFightTwiceInOneBattle() {
+        insertBattleParticipant("it-bp-1", "it-bp-battle", "it-bp-cc");
+
+        assertThatThrownBy(() -> insertBattleParticipant("it-bp-2", "it-bp-battle", "it-bp-cc"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        // 两端各放一只腿：换个角色能进同一场战斗、同一张卡能进另一场战斗
+        insertBattleParticipant("it-bp-3", "it-bp-battle", "it-bp-cc2");
+        insertBattleParticipant("it-bp-4", "it-bp-battle2", "it-bp-cc");
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_battle_participant where campaign_character_id = ?",
+                Integer.class, "it-bp-cc")).isEqualTo(2);
+
+        jdbc.update("delete from public.t_battle_participant where battle_id like 'it-bp-battle%'");
+    }
+
+    /**
+     * 口径守卫：**「一个格只站一个角色」必须留在应用层**（用户 2026-10-12，F3）。
+     *
+     * 理由：物品 / 技能 / 天赋都要能声明「允许同格」的**例外**，一旦给
+     * `T_CHARACTER_POSITION` 加上 `(map_id, row_no, col_no)` 唯一约束，合法的例外会被一起拦掉。
+     * 这条盯着「顺手补一条唯一约束」的回头路——实测：把那条唯一约束加回设计源，这条立刻变红。
+     */
+    @Test
+    void sameCellOccupancyIsNotEnforcedByDatabase() {
+        List<Map<String, Object>> offenders = jdbc.queryForList(
+                "select i.index_name, count(*) as n from information_schema.indexes i "
+                        + "join information_schema.index_columns c "
+                        + "on c.index_name = i.index_name and c.table_name = i.table_name "
+                        + "where i.table_name = 'T_CHARACTER_POSITION' "
+                        + "and i.index_type_name = 'UNIQUE INDEX' "
+                        + "group by i.index_name "
+                        + "having count(*) = 3 "
+                        + "and sum(case when c.column_name in ('MAP_ID', 'ROW_NO', 'COL_NO')"
+                        + " then 1 else 0 end) = 3");
+
+        assertThat(offenders)
+                .as("T_CHARACTER_POSITION 上不该有 (map_id, row_no, col_no) 唯一约束")
+                .isEmpty();
+    }
+
+    private void insertBattleParticipant(String id, String battleId, String campaignCharacterId) {
+        jdbc.update("insert into public.t_battle_participant "
+                        + "(participant_id, battle_id, campaign_character_id) values (?, ?, ?)",
+                id, battleId, campaignCharacterId);
     }
 }

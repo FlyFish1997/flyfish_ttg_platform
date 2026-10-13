@@ -22,6 +22,8 @@ public enum ErrorCode {
     ENTRANCE_NO_PASSABLE_NEIGHBOUR(40006, HttpStatus.BAD_REQUEST, "出入口格在建筑内没有可通行的相邻格（进门后进不了楼里）"),
     ENTRANCE_NOT_ON_EDGE(40007, HttpStatus.BAD_REQUEST, "出入口格必须在建筑边缘（四周都被自己的格子包住就没人能踏上它）"),
     ENTRANCE_NOT_PASSABLE(40008, HttpStatus.BAD_REQUEST, "出入口格自身必须可通行（门口是你要踏上去的那一格）"),
+    /** 批次 8：移动时目标格不可通行（`passable = 0`）。 */
+    TARGET_CELL_NOT_PASSABLE(40009, HttpStatus.BAD_REQUEST, "目标格不可通行"),
 
     UNAUTHORIZED(40100, HttpStatus.UNAUTHORIZED, "未登录或登录已失效"),
     BAD_CREDENTIALS(40101, HttpStatus.UNAUTHORIZED, "账号或密码不正确"),
@@ -45,6 +47,10 @@ public enum ErrorCode {
     PLACEMENT_NOT_FOUND(40409, HttpStatus.NOT_FOUND, "建筑落位不存在"),
     POSITION_NOT_FOUND(40410, HttpStatus.NOT_FOUND, "角色在这张地图上没有位置记录"),
     CAMPAIGN_NOT_FOUND(40411, HttpStatus.NOT_FOUND, "战役不存在（或不可见）"),
+    /** 批次 8：战斗（不可见也走这一条，不承认它存在）。 */
+    BATTLE_NOT_FOUND(40412, HttpStatus.NOT_FOUND, "战斗不存在（或不可见）"),
+    /** 批次 8：参战者不存在，或不属于这场战斗。 */
+    BATTLE_PARTICIPANT_NOT_FOUND(40413, HttpStatus.NOT_FOUND, "参战者不存在（或不属于这场战斗）"),
 
     CONFLICT(40900, HttpStatus.CONFLICT, "状态冲突"),
     CHAPTER_NO_TAKEN(40901, HttpStatus.CONFLICT, "该剧本下已存在这个章节序号"),
@@ -59,6 +65,18 @@ public enum ErrorCode {
     INSIDE_CANNOT_LEAVE_BUILDING(40910, HttpStatus.CONFLICT, "正在建筑内，不能走到建筑外（要从出入口格出去）"),
     MUST_USE_ENTRANCE(40911, HttpStatus.CONFLICT, "进出建筑必须经过出入口格"),
     CAMPAIGN_MEMBER_EXISTS(40912, HttpStatus.CONFLICT, "这个玩家已经在这个战役里了"),
+    /** 批次 8：一般情况下一个格只站一个角色（应用层校验第 35 条；刻意不加数据库唯一约束）。 */
+    CELL_OCCUPIED_BY_CHARACTER(40913, HttpStatus.CONFLICT, "这一格已经有角色了"),
+    /** 批次 8：例外失效后的同格排斥——争格或无处可放，必须由店家指定（本批只定义、暂不产出）。 */
+    CELL_ASSIGN_NEEDS_SHOP(40914, HttpStatus.CONFLICT, "同格排斥后争格或无处可放，必须由店家指定"),
+    /** 批次 8：按目标格的 move_cost 扣体力点，不足则拒绝（应用层校验第 27 条）。 */
+    STAMINA_NOT_ENOUGH(40915, HttpStatus.CONFLICT, "体力点不足，走不进这一格"),
+    /** 批次 8：生命值归零 → 本场战役「不可战斗」，不得再发起战斗行动（应用层校验第 39 条）。 */
+    CHARACTER_NOT_FIGHTABLE(40916, HttpStatus.CONFLICT, "这个角色已进入「不可战斗」，不能发起战斗行动"),
+    /** 批次 8：已结束的战斗不能再行动。 */
+    BATTLE_ENDED(40917, HttpStatus.CONFLICT, "这场战斗已经结束"),
+    /** 批次 8：同一角色在同一场战斗里只参战一次（唯一约束 (battle_id, campaign_character_id) 的业务码）。 */
+    BATTLE_PARTICIPANT_EXISTS(40918, HttpStatus.CONFLICT, "这张角色卡已经在这场战斗的参战名单里"),
 
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

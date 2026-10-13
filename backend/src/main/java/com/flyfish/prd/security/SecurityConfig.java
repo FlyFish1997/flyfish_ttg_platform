@@ -69,9 +69,9 @@ public class SecurityConfig {
                         .requestMatchers("/api/health", "/api/auth/register", "/api/auth/login").permitAll()
                         // H2 控制台是开发工具；生产必须关掉（见 application.yml 的开关）
                         .requestMatchers("/h2-console/**").permitAll()
-                        // 静态体验页（开发期临时件，见 docs/部署与启动.md）。
-                        // 页面本身不含任何数据，数据全靠带令牌的接口拿，所以可以公开。
-                        .requestMatchers("/", "/index.html", "/demo.html", "/favicon.ico").permitAll()
+                        // ⚠️ 2026-10-13 批次 8（D10）：`/` / `/index.html` / `/demo.html` 的放行**已删除**——
+                        // 那是「没前端也能看一眼」的临时体验页，连同 `static/` 目录一起删了。
+                        // 正式前端是 `frontend/`（Vite 自己的端口），不依赖 Spring 的静态资源。
                         // ⚠️ MCP 端点**必须**要令牌。Spring AI 的 MCP starter 自己不提供任何认证，
                         // 官方文档原话是"默认接受所有请求，任何能连到端口的客户端都能列出并调用全部工具"。
                         // 下面这行其实是多余的（anyRequest().authenticated() 已经覆盖它）——
