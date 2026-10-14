@@ -1,10 +1,15 @@
 import { http } from './client'
 import type {
+  BattleActionView,
+  BattleDetailView,
+  BattleParticipantView,
+  BattleView,
   BookshelfDetailView,
   BookshelfView,
   BuildingDetailView,
   BuildingShareView,
   BuildingView,
+  CampaignCharacterView,
   CampaignHistoryView,
   CampaignMemberView,
   CampaignSessionView,
@@ -441,4 +446,85 @@ export const dictApi = {
   all: () => http.get<DictGroupView[]>('/api/dicts'),
 
   byType: (dictType: string) => http.get<DictItemView[]>(`/api/dicts/${dictType}`)
+}
+
+/**
+ * 战役角色卡（契约 **§18**，批次 10 后端落地、批次 11 前端首次消费）。
+ *
+ * 三条必须由界面体现的口径：
+ * 1. **谁放哪类卡**（§18.3 R3）：**店家放自己名下的 NPC 卡；在团玩家放自己的玩家卡**——
+ *    店家页只给 NPC 卡的下拉，玩家区只给玩家卡的下拉；
+ * 2. **加卡不报错、只降级**（R6）：同战役已有在用卡、或这张卡在别的未结束战役里已用时，
+ *    新加入的行落 `INACTIVE`——界面**照响应里的 `status` 显示**，不要自己猜；
+ * 3. **启停只有卡主能做**（R9）：不是卡主 → `40302`，所以**店家页不给玩家卡**启停按钮。
+ */
+export const campaignCharacterApi = {
+  add: (campaignId: string, characterId: string) =>
+    http.post<CampaignCharacterView>(`/api/campaigns/${campaignId}/characters`, { characterId }),
+
+  /** 该战役**全部**角色卡（含已停用）。店家或在团成员可见。 */
+  list: (campaignId: string) =>
+    http.get<CampaignCharacterView[]>(`/api/campaigns/${campaignId}/characters`),
+
+  /** **我自己**放进这个战役的卡（店家 = 自己的 NPC 卡；玩家 = 自己的玩家卡）。 */
+  mine: (campaignId: string) =>
+    http.get<CampaignCharacterView[]>(`/api/campaigns/${campaignId}/characters/mine`),
+
+  /** 在用 → 已停用（**幂等**）。 */
+  deactivate: (campaignId: string, campaignCharacterId: string) =>
+    http.post<CampaignCharacterView>(
+      `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/deactivate`
+    ),
+
+  /** 已停用 → 在用（**幂等**）；违反校验 19 / 14 → `40921` / `40919`。 */
+  activate: (campaignId: string, campaignCharacterId: string) =>
+    http.post<CampaignCharacterView>(
+      `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/activate`
+    )
+}
+
+/**
+ * 战斗（契约 **§16**）。**写接口全部是「该战役的店家 / 管理员」**（`@PreAuthorize` → 玩家调拿 `40300`），
+ * 读接口登录即可、按战役可见性判。
+ *
+ * ⚠️ **本批界面只做 `MOVE`**：`SKILL_DAMAGE` 需要 `skillId`，而该技能必须是角色**已装配**的技能；
+ * 技能与天赋模块尚未建（无包、无端点、种子为 0），所以**界面留位、不放假输入**。
+ * `WEAPON_DAMAGE` 批次 8 起就返回 `40000`。
+ */
+export const battleApi = {
+  /** 建战斗：`mapId` 必须是**该战役所用剧本**下章节的地图，否则 `40407`。 */
+  create: (campaignId: string, mapId: string) =>
+    http.post<BattleView>(`/api/campaigns/${campaignId}/battles`, { mapId }),
+
+  list: (campaignId: string) => http.get<BattleView[]>(`/api/campaigns/${campaignId}/battles`),
+
+  /** 详情：战斗 + 参战者（含先手顺序）。 */
+  get: (battleId: string) => http.get<BattleDetailView>(`/api/battles/${battleId}`),
+
+  /** 加参战者：只能加**本战役里「在用」**的角色卡；重复加 → `40918`。 */
+  addParticipant: (battleId: string, campaignCharacterId: string) =>
+    http.post<BattleParticipantView>(`/api/battles/${battleId}/participants`, { campaignCharacterId }),
+
+  /** 结算先手顺序（**可重复调用**，重算覆盖）。 */
+  initiative: (battleId: string) =>
+    http.post<BattleParticipantView[]>(`/api/battles/${battleId}/initiative`),
+
+  /** 执行一次行动：本批界面只发 `MOVE`（要坐标）。返回该次行动的结果。 */
+  act: (
+    battleId: string,
+    body: {
+      actionType: 'MOVE' | 'SKILL_DAMAGE'
+      actorCampaignCharacterId: string
+      toRowNo?: number
+      toColNo?: number
+      targetCampaignCharacterId?: string
+      skillId?: string
+    }
+  ) => http.post<BattleActionView>(`/api/battles/${battleId}/actions`, body),
+
+  /** 进入下一回合：`roundNo + 1`，全体参战者体力点与职业点回满。 */
+  nextRound: (battleId: string) => http.post<BattleView>(`/api/battles/${battleId}/rounds/next`),
+
+  /** 结束战斗（**不判胜负**）。 */
+  finish: (battleId: string) => http.post<BattleView>(`/api/battles/${battleId}/finish`)
 }

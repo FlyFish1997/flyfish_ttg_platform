@@ -428,3 +428,90 @@ export interface DictGroupView {
   dictType: string
   items: DictItemView[]
 }
+
+// ---------- 战役角色卡（契约 §18，批次 11 前端首次消费）----------
+
+/**
+ * 战役角色卡的一行（**§18.2 冻结的 11 个字段**，三个读口子与两个写口子共用这一个形状）。
+ *
+ * ⚠️ **不要自己再 join 一次**：`characterName` / `characterKind` / `ownerUserId` / `ownerNickname`
+ * 都是后端**批量拼好**的（§18.2）。
+ * `ownerNickname` 取不到时是 `null`（不是空串）。
+ */
+export interface CampaignCharacterView {
+  campaignCharacterId: string
+  campaignId: string
+  characterId: string
+  characterName: string | null
+  characterKind: string | null
+  ownerUserId: string | null
+  ownerNickname: string | null
+  /** 字典 `CAMPAIGN_CHARACTER_STATUS` 的码值：`ACTIVE`（在用）/ `INACTIVE`（已停用）。**文案走字典**。 */
+  status: string
+  /** 字典 `CAMPAIGN_COMBAT_STATUS`：`FIGHTABLE` / `UNFIGHTABLE`（批次 8 起由战斗写）。 */
+  combatStatus: string | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+// ---------- 战斗（契约 §16，批次 11 前端首次消费）----------
+
+/**
+ * 一场战斗（§16.2）。
+ *
+ * `randomSeed` 进响应是有意的（测试要能读到它）：界面上只读展示，**不要让用户编辑**。
+ * 「不适用的字段一律 `null`」是后端纪律，所以这里的整型全部可空。
+ */
+export interface BattleView {
+  battleId: string
+  campaignId: string
+  mapId: string
+  /** 字典 `BATTLE_STATUS` 的码值（文案走字典）。 */
+  status: string
+  roundNo: number | null
+  randomSeed: number | null
+  startedAt: string | null
+  endedAt: string | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 参战者（§16.2）：`characterName` 与 `combatStatus` 由后端派生；`initiativeOrder` 结算先手前为 `null`。 */
+export interface BattleParticipantView {
+  participantId: string
+  battleId: string
+  campaignCharacterId: string
+  characterName: string | null
+  combatStatus: string | null
+  initiativeOrder: number | null
+  createdAt: string | null
+}
+
+/** 战斗详情 = 战斗（10 个字段摊平）+ 参战者。 */
+export interface BattleDetailView extends BattleView {
+  participants: BattleParticipantView[]
+}
+
+/** 一次行动的结果（§16.2）：不适用本行动的字段都是 `null`——界面上显示为「—」，不要当 0。 */
+export interface BattleActionView {
+  actionId: string
+  battleId: string
+  roundNo: number | null
+  /** 字典 `BATTLE_ACTION_TYPE`：本批只产出 `MOVE`（`SKILL_DAMAGE` 需要已装配的技能，技能模块未建）。 */
+  actionType: string
+  actorParticipantId: string | null
+  targetParticipantId: string | null
+  fromRowNo: number | null
+  fromColNo: number | null
+  toRowNo: number | null
+  toColNo: number | null
+  staminaCost: number | null
+  skillId: string | null
+  hitValue: number | null
+  hitRoll: number | null
+  isHit: number | null
+  damageValue: number | null
+  healthBefore: number | null
+  healthAfter: number | null
+  createdAt: string | null
+}
