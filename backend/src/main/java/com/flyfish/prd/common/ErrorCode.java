@@ -81,7 +81,7 @@ public enum ErrorCode {
     BATTLE_PARTICIPANT_EXISTS(40918, HttpStatus.CONFLICT, "这张角色卡已经在这场战斗的参战名单里"),
     /** 批次 10（校验 14）：这张玩家卡已在**另一个未结束的战役**里在用（§18.5）。 */
     CARD_IN_OTHER_OPEN_CAMPAIGN(40919, HttpStatus.CONFLICT, "这张玩家卡已在另一个未结束的战役里在用"),
-    /** 批次 10（校验 5 / R5）：这张卡已经在这个战役里了（唯一约束 uq_t_campaign_character 的业务码）。 */
+    /** 批次 10（R5）：这张卡已经在这个战役里了（唯一约束 uq_t_campaign_character 的业务码）。 */
     CARD_ALREADY_IN_CAMPAIGN(40920, HttpStatus.CONFLICT, "这张卡已经在这个战役里了"),
     /** 批次 10（校验 19）：这个战役里，同一卡主已有一张在用的玩家卡（§18.5）。 */
     CARD_ALREADY_ACTIVE_IN_CAMPAIGN(40921, HttpStatus.CONFLICT, "这个战役里你已有一张在用的卡"),
