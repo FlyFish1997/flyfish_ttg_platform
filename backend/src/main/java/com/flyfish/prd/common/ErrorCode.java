@@ -51,6 +51,8 @@ public enum ErrorCode {
     BATTLE_NOT_FOUND(40412, HttpStatus.NOT_FOUND, "战斗不存在（或不可见）"),
     /** 批次 8：参战者不存在，或不属于这场战斗。 */
     BATTLE_PARTICIPANT_NOT_FOUND(40413, HttpStatus.NOT_FOUND, "参战者不存在（或不属于这场战斗）"),
+    /** 批次 10：战役角色卡（`T_CAMPAIGN_CHARACTER` 的一行）不存在，或不属于这个战役（§18.5）。 */
+    CAMPAIGN_CHARACTER_NOT_FOUND(40414, HttpStatus.NOT_FOUND, "战役角色卡不存在（或不属于这个战役）"),
 
     CONFLICT(40900, HttpStatus.CONFLICT, "状态冲突"),
     CHAPTER_NO_TAKEN(40901, HttpStatus.CONFLICT, "该剧本下已存在这个章节序号"),
@@ -77,6 +79,12 @@ public enum ErrorCode {
     BATTLE_ENDED(40917, HttpStatus.CONFLICT, "这场战斗已经结束"),
     /** 批次 8：同一角色在同一场战斗里只参战一次（唯一约束 (battle_id, campaign_character_id) 的业务码）。 */
     BATTLE_PARTICIPANT_EXISTS(40918, HttpStatus.CONFLICT, "这张角色卡已经在这场战斗的参战名单里"),
+    /** 批次 10（校验 14）：这张玩家卡已在**另一个未结束的战役**里在用（§18.5）。 */
+    CARD_IN_OTHER_OPEN_CAMPAIGN(40919, HttpStatus.CONFLICT, "这张玩家卡已在另一个未结束的战役里在用"),
+    /** 批次 10（校验 5 / R5）：这张卡已经在这个战役里了（唯一约束 uq_t_campaign_character 的业务码）。 */
+    CARD_ALREADY_IN_CAMPAIGN(40920, HttpStatus.CONFLICT, "这张卡已经在这个战役里了"),
+    /** 批次 10（校验 19）：这个战役里，同一卡主已有一张在用的玩家卡（§18.5）。 */
+    CARD_ALREADY_ACTIVE_IN_CAMPAIGN(40921, HttpStatus.CONFLICT, "这个战役里你已有一张在用的卡"),
 
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

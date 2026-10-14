@@ -1,5 +1,6 @@
 package com.flyfish.prd.campaign;
 
+import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.scenario.ChapterEntity;
@@ -65,6 +66,13 @@ public class CampaignService {
     private final CampaignMemberRepository memberRepository;
     private final SessionRepository sessionRepository;
     private final SessionAttendanceRepository attendanceRepository;
+    /**
+     * 批次 10 只为一件事注入它：**退团时把该成员的玩家卡置停用**（§18.3 R10）。
+     *
+     * ⚠️ 依赖方向是单向的：{@link CampaignCharacterService} 依赖本服务（借可见性），
+     * 本服务**只注入它的仓储**、绝不注入那个服务——否则两个 bean 互相注入，Spring 起不来。
+     */
+    private final CampaignCharacterRepository campaignCharacterRepository;
 
     private final BookshelfRepository bookshelfRepository;
     private final BookshelfScenarioRepository shelfScenarioRepository;
@@ -77,6 +85,7 @@ public class CampaignService {
                            CampaignMemberRepository memberRepository,
                            SessionRepository sessionRepository,
                            SessionAttendanceRepository attendanceRepository,
+                           CampaignCharacterRepository campaignCharacterRepository,
                            BookshelfRepository bookshelfRepository,
                            BookshelfScenarioRepository shelfScenarioRepository,
                            ScenarioRepository scenarioRepository,
@@ -87,6 +96,7 @@ public class CampaignService {
         this.memberRepository = memberRepository;
         this.sessionRepository = sessionRepository;
         this.attendanceRepository = attendanceRepository;
+        this.campaignCharacterRepository = campaignCharacterRepository;
         this.bookshelfRepository = bookshelfRepository;
         this.shelfScenarioRepository = shelfScenarioRepository;
         this.scenarioRepository = scenarioRepository;
@@ -349,6 +359,14 @@ public class CampaignService {
     /**
      * 移出成员：状态 → 已退团，**不删行**（约定 2）。已经退过 → 40902。
      *
+     * **顺带把该成员在本战役的玩家卡全部置 `INACTIVE`**（§18.3 R10，批次 10 补）：
+     * 校验 14 只看"未结束战役里的 `ACTIVE` 行"，而退团者已经**看不到这个战役**
+     * （{@link #requireVisibleCampaign} → 40411），**没法自行停用**——不自动停用，
+     * 他的卡就被一个他已看不见的战役永久占住。
+     *
+     * ⚠️ 这里**调仓储的一条批量 update**，不是调 {@link CampaignCharacterService}：
+     * 那个服务依赖本服务的可见性，再反向注入就成了循环依赖。
+     *
      * ❓ "已完结 / 已取消的战役能不能移人"契约没写：这里拦（→ 40902），理由是
      * 终结态的成员名单是历史对局的一部分（Q-18 未定，先按不退历史的读法）。
      */
@@ -365,8 +383,12 @@ public class CampaignService {
         if (!MemberStatuses.ACTIVE.equals(member.getStatus())) {
             throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED, "这个人已经退团了");
         }
+        LocalDateTime now = LocalDateTime.now();
         member.setStatus(MemberStatuses.LEFT);
-        member.setUpdatedAt(LocalDateTime.now());
+        member.setUpdatedAt(now);
+        // R10：只停用**玩家卡**——店家的 NPC 卡不随某个玩家的去留而变（`character_kind` 在卡上）
+        campaignCharacterRepository.deactivatePlayerCardsOf(campaignId, member.getUserId(),
+                CharacterKinds.PLAYER, CampaignCharacterStatuses.INACTIVE, now);
         UserEntity user = userRepository.findById(member.getUserId()).orElse(null);
         return CampaignDtos.CampaignMemberView.of(member,
                 user == null ? null : user.getLoginName(),
@@ -671,8 +693,12 @@ public class CampaignService {
      * 否则"移出成员"这个动作等于没做（他还留在群里看排期）。
      * 但**历史数据不回收**：「我的历史对局」`/joined/history` 走
      * {@link #listMyHistory} 的"有没有成员行"口径，退团者照样看得到他打过的那几场与自己的出勤。
+     *
+     * ⚠️ 批次 10 起**放宽为包内可见**（不加 `public`）：角色卡服务
+     * （{@code CampaignCharacterService}）的 5 个端点**也用它**做 R1 判定——
+     * §18.3 R1 明写"判定必须复用，不得写第二份实现"，两份实现迟早漂移。
      */
-    private CampaignEntity requireVisibleCampaign(String campaignId, String viewerId) {
+    CampaignEntity requireVisibleCampaign(String campaignId, String viewerId) {
         CampaignEntity campaign = campaignRepository.findById(campaignId)
                 .orElseThrow(() -> new BizException(ErrorCode.CAMPAIGN_NOT_FOUND));
         if (campaign.getShopId().equals(viewerId) || isActiveMember(campaignId, viewerId)) {
@@ -681,8 +707,13 @@ public class CampaignService {
         throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);
     }
 
-    /** 是不是这个战役的**在团**成员——"能看什么"的统一判据。 */
-    private boolean isActiveMember(String campaignId, String userId) {
+    /**
+     * 是不是这个战役的**在团**成员——"能看什么"的统一判据。
+     *
+     * ⚠️ 批次 10 起**放宽为包内可见**：角色卡服务用它判"玩家能不能把玩家卡放进这个战役"
+     * （§18.3 R3 / 校验 18），同样是"只此一份实现"。
+     */
+    boolean isActiveMember(String campaignId, String userId) {
         return memberRepository.existsByCampaignIdAndUserIdAndStatus(campaignId, userId, MemberStatuses.ACTIVE);
     }
 
