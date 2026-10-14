@@ -4,7 +4,9 @@ import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -17,7 +19,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
  *
  * 三条纪律：
  * 1. **业务异常不吞**：原样带出 ErrorCode，前端与测试按 code 断言；
- * 2. **框架异常要翻译**：参数校验、权限不足都翻成自己的错误码，不让 Spring 默认体漏出去——
+ * 2. **框架异常要翻译**：参数校验、请求体不可读、权限不足都翻成自己的错误码，不让 Spring 默认体漏出去——
  *    否则同一套接口会出现两种错误响应形状；
  * 3. **未知异常记日志、对外只给通用文案**：内部细节不外泄，但服务端必须留痕。
  */
@@ -73,6 +75,43 @@ public class GlobalExceptionHandler {
                 .orElse(null);
         return ResponseEntity.status(ErrorCode.PARAM_INVALID.httpStatus())
                 .body(ApiResponse.fail(ErrorCode.PARAM_INVALID, detail));
+    }
+
+    /**
+     * **请求体读不出来**（2026-10-14 补，批次 10.1）。
+     *
+     * 为什么必须显式接这一类：body 不是合法 JSON（`{not json`）或干脆是空的时，Jackson 在
+     * {@code @RequestBody} 的反序列化阶段就抛 {@link HttpMessageNotReadableException}，
+     * 走不到 {@code @Valid} 那一档，于是掉进最后的兜底 → 对外报 `50000 服务器内部错误`。
+     * 而"你的 JSON 语法错了"明明是**调用方**的问题，报成"服务器坏了"会让前端与排障的人都找错方向
+     * （这条是批次 10 独立验证者的 F1；同形状的畸形 JSON 打到批次 6 的既有端点也是 50000，
+     * 所以根因在**所有写端点共用**的异常出口，不属任何单个模块）。
+     *
+     * 注意与 {@code MethodArgumentNotValidException} 的分工：那一档管"JSON 合法但字段值不过关"，
+     * 这一档只管"body 根本不是能读的 JSON"。两者都落 `40000`，但 detail 不同。
+     */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleUnreadableBody(HttpMessageNotReadableException ex) {
+        // 刻意不把 Jackson 的原始报错外泄（里面带类名与位置），但服务端留一条 warn 便于排错。
+        log.warn("请求体不可读：{}", ex.getMessage());
+        return ResponseEntity.status(ErrorCode.PARAM_INVALID.httpStatus())
+                .body(ApiResponse.fail(ErrorCode.PARAM_INVALID, "请求体不是合法 JSON"));
+    }
+
+    /**
+     * **`Content-Type` 不是 JSON**（2026-10-14 补，批次 10.1）。
+     *
+     * 改前实测：`text/plain` 打到 `POST /api/auth/login` 同样掉进兜底报 `50000`（见
+     * `.probe/b101-impl-red.log`）。HTTP 语义上这一类的正解是 **415**，与 400 不是一回事，
+     * 所以单给 {@link ErrorCode#UNSUPPORTED_MEDIA_TYPE}（`41500`）而不是并进 `40000`。
+     * 契约 §19.1 把这一行写成条件式（"若也是 50000 才补 41500"），这里是**先实测后落档**。
+     */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleUnsupportedMediaType(HttpMediaTypeNotSupportedException ex) {
+        log.warn("Content-Type 不受支持：{}", ex.getContentType());
+        return ResponseEntity.status(ErrorCode.UNSUPPORTED_MEDIA_TYPE.httpStatus())
+                .body(ApiResponse.fail(ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+                        "Content-Type 必须是 application/json"));
     }
 
     /** 路径变量类型不对（如 `rowNo=abc`）——同样是调用方的问题，不该报 50000。 */

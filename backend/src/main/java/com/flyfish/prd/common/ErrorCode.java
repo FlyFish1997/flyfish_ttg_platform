@@ -25,6 +25,16 @@ public enum ErrorCode {
     /** 批次 8：移动时目标格不可通行（`passable = 0`）。 */
     TARGET_CELL_NOT_PASSABLE(40009, HttpStatus.BAD_REQUEST, "目标格不可通行"),
 
+    /**
+     * 批次 10.1（契约 §19.1 第三行）：`Content-Type` 不是 JSON（如 `text/plain`）。
+     *
+     * 为什么单独给 415 而不是并进 40000：HTTP 语义上「媒体类型不受支持」与「参数不合法」
+     * 不是一回事，前端据此能区分"我该换个 Content-Type"和"我的字段值不对"。
+     * 这个码是**实测后**才加的（改前实测：`text/plain` 打到 `POST /api/auth/login` 得
+     * `500` / `50000`，见 `.probe/b101-impl-red.log`），不是凭推测加的。
+     */
+    UNSUPPORTED_MEDIA_TYPE(41500, HttpStatus.UNSUPPORTED_MEDIA_TYPE, "请求的媒体类型不受支持"),
+
     UNAUTHORIZED(40100, HttpStatus.UNAUTHORIZED, "未登录或登录已失效"),
     BAD_CREDENTIALS(40101, HttpStatus.UNAUTHORIZED, "账号或密码不正确"),
 
