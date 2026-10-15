@@ -58,14 +58,40 @@ const addCharacterId = ref('')
 const actorId = ref('')
 const toRowNo = ref<number | undefined>(undefined)
 const toColNo = ref<number | undefined>(undefined)
+/**
+ * 这场战斗所用地图的行列数。
+ *
+ * **为什么要有它**：地图坐标是 **0 起**的（契约 §6 地图「坐标必须落在 `0..n-1 / 0..m-1`」，
+ * §16.2 的 `toRowNo/toColNo` 越界即 `40003`）——所以合法行号是 `0..rowCount-1`。
+ * 之前这里把坐标当成 1 起（`min=1`）：第 0 行 / 第 0 列**永远走不到**，按提示填 `rowCount` 必得 `40003`。
+ *
+ * `BattleDetailView` 只带 `mapId`（不带行列数），所以行列数要自己取（见 `resolveMapSize`）；
+ * **取不到就不给 `:max`**（上界给错比不给更坏），但 `:min="0"` 无条件。
+ */
+const battleMapSize = ref<{ rowCount: number; colCount: number } | null>(null)
 const actionResult = ref<BattleActionView | null>(null)
+
+/** 移动表单的上下界：行 `0..rowCount-1`、列 `0..colCount-1`（拿不到行列数时不给上界）。 */
+const toRowMax = computed(() => (battleMapSize.value ? battleMapSize.value.rowCount - 1 : undefined))
+const toColMax = computed(() => (battleMapSize.value ? battleMapSize.value.colCount - 1 : undefined))
+const coordRangeNote = computed(() => {
+  const size = battleMapSize.value
+  return size
+    ? `地图坐标从 0 开始：行列必须在 0..${size.rowCount - 1}（行）/ 0..${size.colCount - 1}（列）之内`
+    : '地图坐标从 0 开始：行列必须在 0..行数−1 / 0..列数−1 之内'
+})
 
 function hintOf(code: number): string {
   switch (code) {
     case 40000:
-      return '参数不合法：本批只支持 MOVE（技能伤害需要已装配的技能，技能模块未建）'
+      /**
+       * ⚠️ `40000` 在本项目里是通用「参数不合法 / 前置不满足」，**不能**只归因到技能模块：
+       * 移动（本批唯一做出来的行动）最常见的失败其实是**行动者在这张战斗地图上还没有「在图中」的位置记录**
+       * （后端原文），所以这里把真实常见原因写在前面。
+       */
+      return '请求被拒（参数不合法或前置不满足）：可能是行动者在这张战斗地图上还没有「在图中」的位置记录（移动前要先放位），也可能是行动类型 / 参数不合法（本批行动类型只做了 MOVE）'
     case 40003:
-      return '目标格坐标超出地图范围——行列必须在 1..地图行列数之内'
+      return '坐标超出地图范围——行列必须在 0..(地图行/列数 − 1) 之内（地图坐标 0 起，不是 1 起）'
     case 40009:
       return '目标格不可通行（passable = 0）'
     case 40300:
@@ -244,17 +270,44 @@ async function loadCampaignCharacters(): Promise<void> {
   }
 }
 
+/**
+ * 取这场战斗所用地图的行列数（给移动表单的 `:max` 用）。
+ *
+ * 两条路：先在本页已经读到的地图列表里按 `mapId` 找（**不额外发请求**，`selectableMaps`
+ * 就是本战役剧本下章节里我名下的地图）；找不到再 `GET /api/maps/{id}`。
+ * **两条路都拿不到就返回 `null`**（→ 不给 `:max`，但 `:min="0"` 不变），不猜、不拿别的图的尺寸顶替。
+ */
+async function resolveMapSize(mapId: string | undefined): Promise<{ rowCount: number; colCount: number } | null> {
+  if (!mapId) {
+    return null
+  }
+  const known = selectableMaps.value.find((m) => m.mapId === mapId)
+  if (known) {
+    return { rowCount: known.rowCount, colCount: known.colCount }
+  }
+  try {
+    const fetched = await mapApi.get(mapId)
+    return fetched ? { rowCount: fetched.rowCount, colCount: fetched.colCount } : null
+  } catch {
+    return null
+  }
+}
+
 async function loadDetail(): Promise<void> {
   const battleId = selectedBattleId.value
   if (!battleId) {
     detail.value = null
+    battleMapSize.value = null
     return
   }
   detailLoading.value = true
   try {
-    detail.value = await battleApi.get(battleId)
+    const loaded = await battleApi.get(battleId)
+    detail.value = loaded
+    battleMapSize.value = await resolveMapSize(loaded.mapId)
   } catch (e) {
     detail.value = null
+    battleMapSize.value = null
     fail(e)
   } finally {
     detailLoading.value = false
@@ -279,6 +332,7 @@ async function loadAll(): Promise<void> {
     selectableMaps.value = []
     campaignCharacters.value = []
     detail.value = null
+    battleMapSize.value = null
     errorText.value = errText(e)
   } finally {
     loading.value = false
@@ -614,6 +668,10 @@ watch(
 
       <el-divider content-position="left">移动（本批唯一的行动类型）</el-divider>
 
+      <!--
+        ⚠️ **坐标是 0 起的**（契约 §6 地图 / §16.2）：`:min="0"` 是硬要求——写成 1 会让
+        第 0 行 / 第 0 列永远走不到。`:max` 取这场战斗地图的行列数 − 1（拿不到就不给）。
+      -->
       <div class="row">
         <el-select
           v-model="actorId"
@@ -631,11 +689,40 @@ watch(
             :value="p.campaignCharacterId"
           />
         </el-select>
-        <el-input-number v-model="toRowNo" :min="1" :disabled="finished" data-testid="bt-to-row" placeholder="目标行" />
-        <el-input-number v-model="toColNo" :min="1" :disabled="finished" data-testid="bt-to-col" placeholder="目标列" />
+        <el-input-number
+          v-model="toRowNo"
+          :min="0"
+          :max="toRowMax"
+          :disabled="finished"
+          data-testid="bt-to-row"
+          placeholder="目标行"
+        />
+        <el-input-number
+          v-model="toColNo"
+          :min="0"
+          :max="toColMax"
+          :disabled="finished"
+          data-testid="bt-to-col"
+          placeholder="目标列"
+        />
         <el-button type="primary" :loading="acting" :disabled="finished" data-testid="bt-move-button" @click="doMove">
           移动
         </el-button>
+      </div>
+
+      <div class="row mt8">
+        <el-text size="small" type="info" data-testid="bt-coord-base-note">{{ coordRangeNote }}</el-text>
+      </div>
+
+      <!--
+        D2：`40000` 的**真实常见原因**是行动者在这张图上没有位置记录——这条前置以前页面上没写，
+        只靠一句"技能模块未建"会把人引错方向。位置接口本批没有界面，所以这里写明要先用它放位。
+      -->
+      <div class="row mt8">
+        <el-text size="small" type="warning" data-testid="bt-move-precondition">
+          移动的前置：行动者必须在这张战斗地图上<b>已有「在图中」的位置记录</b>——位置接口本批没有界面，
+          需先用 <code>PUT /api/characters/{id}/position</code> 放位（坐标同样是 0 起），否则移动会被拒 40000。
+        </el-text>
       </div>
 
       <div class="row mt12">
@@ -719,6 +806,9 @@ watch(
 }
 .mt12 {
   margin-top: 12px;
+}
+.mt8 {
+  margin-top: 8px;
 }
 .note {
   display: block;

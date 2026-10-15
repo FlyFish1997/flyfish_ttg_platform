@@ -87,6 +87,47 @@ page.on('console', (m) => {
   if (m.type() === 'error') consoleErrors.push(m.text())
 })
 
+/**
+ * 记录运行期出现的 401。`frontend/src/api/client.ts` 遇 401 会 `clearToken()`，
+ * 主 context 就此掉登录，后面所有判据会连着红一片。
+ * 以前这类间歇红只能靠猜；现在失败时至少能看到是**哪个请求**返回的 401。
+ */
+const auth401 = []
+page.on('response', (r) => {
+  if (r.status() === 401) auth401.push(`${r.request().method()} ${new URL(r.url()).pathname}`)
+})
+
+/**
+ * 需要**店家会话**的判据先过这一关：令牌没了、或已被服务端拒（非 200）就重新登录。
+ *
+ * 为什么必须有它（2026-10-15 实测）：整轮冒烟要跑几十条判据、好几分钟；期间一旦令牌失效，
+ * 批次 11 返工期的 6 次运行里有 3 次出现「先红在既有判据上、再连累后面的判据」的间歇红，
+ * 而失败点全是「reload 后等不到 `.el-menu`」——即页面已被踢回 `/login`。
+ * 它**只恢复会话，不改变任何判据的断言语义**（断言仍是原来那些）。
+ */
+async function ensureShopSession(target = page) {
+  const status = await target.evaluate(async () => {
+    const token = localStorage.getItem('flyfish.token')
+    if (!token) {
+      return 0
+    }
+    const resp = await fetch('/api/users/me', {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store'
+    })
+    return resp.status
+  })
+  if (status === 200) {
+    return
+  }
+  await target.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  const inputs = target.locator('input')
+  await inputs.nth(0).fill(USER)
+  await inputs.nth(1).fill(PASSWORD)
+  await target.getByRole('button', { name: '登录' }).click()
+  await target.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
+}
+
 await check('登录页渲染出表单（Vue 已挂载）', async () => {
   await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('input', { timeout: 15000 })
@@ -164,6 +205,7 @@ const authedRoutes = [
 
 for (const [route, label] of authedRoutes) {
   await check(`页面可打开且无未捕获异常：${label}（${route}）`, async () => {
+    await ensureShopSession()
     const before = pageErrors.length
     await page.goto(`${BASE}${route}`, { waitUntil: 'domcontentloaded' })
     await page.waitForSelector('.el-main', { timeout: 15000 })
@@ -467,6 +509,7 @@ async function apiProbe(pageRef, path, method, body) {
 
 // ---- 判据 1：两个新入口 + 两页可打开 ----
 await check('批次11：战役详情有「战役角色卡」「战斗」两个入口，两页都能打开且无异常', async () => {
+  await ensureShopSession()
   const before = pageErrors.length
 
   // 演示数据里只有剧本、没有战役（战役页只列「我开的 / 我参加的」），所以这一轮自己建一个
@@ -578,6 +621,7 @@ async function placeCampaignCharacter(campaignId, characterId, characterName) {
 
 // ---- 判据 2：战役角色卡（店家侧）放卡 / 停用 / 启用 / 重复加 ----
 await check('批次11：店家建 NPC 卡并放卡，停用→启用可来回，玩家的卡不给启停按钮', async () => {
+  await ensureShopSession()
   const before = pageErrors.length
 
   // ① 界面建一张 NPC 卡并启用，然后放进判据 1 建好的那个战役
@@ -639,6 +683,7 @@ await check('批次11：店家建 NPC 卡并放卡，停用→启用可来回，
 
 // ---- 判据 3：战斗生命周期（含「没有地图」的负判据） ----
 await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 → 加参战者 → 先手 → 移动 → 下一回合 → 结束', async () => {
+  await ensureShopSession()
   const before = pageErrors.length
   const battleCampaignId = e2eCampaignId
   must(!!battleCampaignId, '判据 1 应该已经建好一个战役（campaignId 为空说明上一条没跑到）')
@@ -894,6 +939,7 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
 
 // ---- 判据 4：玩家带卡进团（新开 browser context，照「权限分离」那条的写法） ----
 await check('批次11：玩家带自己的玩家卡进团，第二张降级为已停用，启用被拒 40921', async () => {
+  await ensureShopSession()
   const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const playerPage = await playerContext.newPage()
   const playerErrors = []
@@ -971,6 +1017,7 @@ await check('批次11：玩家带自己的玩家卡进团，第二张降级为�
 
 // ---- 判据 5：权限——玩家敲两条店家专属 URL 都被守卫挡回 ----
 await check('批次11：玩家敲 /campaigns/{id}/characters 与 /battles 都被挡回 /my-characters', async () => {
+  await ensureShopSession()
   const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const playerPage = await playerContext.newPage()
   const playerErrors = []
@@ -1005,6 +1052,7 @@ await check('批次11：玩家敲 /campaigns/{id}/characters 与 /battles 都被
 
 // ---- 判据 6：深链接与刷新 ----
 await check('批次11：店家直接 goto 两条新路由并 reload，页面仍渲染且无异常', async () => {
+  await ensureShopSession()
   const before = pageErrors.length
 
   await page.goto(`${BASE}/campaigns/${e2eCampaignId}/characters`, { waitUntil: 'domcontentloaded' })
@@ -1029,6 +1077,84 @@ await check('批次11：店家直接 goto 两条新路由并 reload，页面仍�
   await page.screenshot({ path: path.join(OUT, '15-deeplink-reload.png') })
 })
 
+// ---- 判据 7：移动表单的坐标基准必须是 0 起（D1 的直接指纹） ----
+/**
+ * 本条**只打「界面坐标基准 vs 后端 0 起」这一个缺陷**：不落位置、不发移动、不要求目标格可达，
+ * 所以不受「位置接口本批没有界面」「格子可通行 / 体力点够不够」这些前置影响。
+ *
+ * 为什么要在**新开一场战斗**上验：判据 3 的最后一步把它的战斗「结束」了（那条判据要的正是
+ * 「结束后写操作全禁用」），结束后的坐标输入框是 `disabled`，**「往终点行输入 0」这个行为断言做不了**。
+ * 于是本条在同一张地图上再开一场（`POST /api/campaigns/{id}/battles` 只要求地图属于该战役的剧本，
+ * 服务端不限制同一张图只能有一场），并**从接口读地图真值**来比对 `max`——不依赖演示库累积的数据。
+ */
+await check('批次11：移动表单坐标基准 0 起（min=0、填 0 不被夹成 1、文案写 0..）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  const mine = await apiProbe(page, '/api/campaigns/mine', 'GET')
+  const campaignRow = (mine.body.data ?? []).find((c) => c.campaignName === NO_MAP_CAMPAIGN_NAME)
+  must(
+    !!campaignRow,
+    `判据 3 应该已经建好「${NO_MAP_CAMPAIGN_NAME}」这个战役（它没跑到 / 跑挂了，本条无法在它上面成立）`
+  )
+  const battleCampaignId = campaignRow.campaignId
+  const existing = await apiProbe(page, `/api/campaigns/${battleCampaignId}/battles`, 'GET')
+  const existingBattles = existing.body.data ?? []
+  must(existingBattles.length > 0, `这个战役里应该有判据 3 建的那场战斗：${JSON.stringify(existing.body)}`)
+  const mapId = existingBattles[0].mapId
+
+  // 判据 3 那场是「已结束」，这里再开一场**未结束**的（同一张地图、无参战者、不发移动）
+  const opened = await apiProbe(page, `/api/campaigns/${battleCampaignId}/battles`, 'POST', { mapId })
+  must(opened.body.code === 0, `在同一张地图上再开一场战斗失败：${JSON.stringify(opened.body)}`)
+
+  await page.goto(`${BASE}/campaigns/${battleCampaignId}/battles`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('[data-testid="bt-table"]', { timeout: 15000 })
+  // 同一张地图在列表里有两行（mapId 分不开），用状态文案把「进行中」那一行挑出来
+  const ongoingRow = page.locator('[data-testid="bt-table"] .el-table__row').filter({ hasText: '进行中' }).first()
+  await ongoingRow.waitFor({ state: 'visible', timeout: 15000 })
+  await ongoingRow.locator('button').first().click()
+
+  const toRow = page.locator('[data-testid="bt-to-row"] input')
+  const toCol = page.locator('[data-testid="bt-to-col"] input')
+  await toRow.waitFor({ state: 'visible', timeout: 15000 })
+
+  // ① 两个数字框的 `min` 必须是 "0"（后端地图坐标 0 起；写成 1 → 第 0 行 / 第 0 列永远走不到）
+  const rowMin = await toRow.getAttribute('min')
+  const colMin = await toCol.getAttribute('min')
+  must(rowMin === '0' && colMin === '0', `终点行/列的 min 应为 "0"（后端坐标 0 起），实际 "${rowMin}"/"${colMin}"`)
+
+  // ①b 能拿到行列数时 `:max` 必须是 行列数 − 1（拿不到才算「不给上界」；这里从接口读真值比对）
+  const mapInfo = await apiProbe(page, `/api/maps/${mapId}`, 'GET')
+  must(mapInfo.body.code === 0, `读地图失败：${JSON.stringify(mapInfo.body)}`)
+  const rowCount = mapInfo.body.data.rowCount
+  const colCount = mapInfo.body.data.colCount
+  const rowMax = await toRow.getAttribute('max')
+  const colMax = await toCol.getAttribute('max')
+  must(
+    rowMax === String(rowCount - 1) && colMax === String(colCount - 1),
+    `终点行/列的 max 应为 行数−1 / 列数−1 = "${rowCount - 1}"/"${colCount - 1}"，实际 "${rowMax}"/"${colMax}"`
+  )
+
+  // ② 行为指纹：往「终点行」填 0，它必须**仍是 0**
+  //    （缺陷版 `:min="1"` 会在 change/blur 时把它夹成 "1" → 第 0 行永远输入不了）
+  await typeInto(toRow, 0)
+  await toRow.blur()
+  await page.waitForTimeout(300)
+  const readBack = await toRow.inputValue()
+  must(
+    readBack === '0',
+    `终点行填 0 后应仍是 "0"（缺陷版会被 min=1 夹成 "1"），实际 "${readBack}"`
+  )
+
+  // ③ 移动表单旁必须给出 0 起口径的文案（含 "0.."）
+  const note = (await page.locator('[data-testid="bt-coord-base-note"]').innerText()).trim()
+  must(note.includes('0..'), `移动表单旁应写明 0 起坐标（文案要含 "0.."），实际：${note}`)
+
+  const fresh = pageErrors.slice(before)
+  must(fresh.length === 0, `战斗页抛了未捕获异常：${fresh.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '16-move-coordinate-base.png') })
+})
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')
@@ -1038,6 +1164,10 @@ for (const r of results) {
 if (consoleErrors.length > 0) {
   console.log(`\n（提示）控制台 error 共 ${consoleErrors.length} 条，未计入判据：`)
   for (const c of consoleErrors.slice(0, 10)) console.log(`  - ${c}`)
+}
+if (auth401.length > 0) {
+  console.log(`\n（诊断）本轮出现 ${auth401.length} 次 401——主 context 会因此掉登录：`)
+  for (const a of auth401.slice(0, 10)) console.log(`  - ${a}`)
 }
 console.log(`\n共 ${results.length} 条，失败 ${failures} 条；截图在 ${OUT}`)
 process.exit(failures === 0 ? 0 : 1)
