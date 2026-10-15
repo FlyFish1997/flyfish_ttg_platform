@@ -27,6 +27,9 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const BASE = process.env.E2E_BASE ?? 'http://127.0.0.1:5173'
 const USER = process.env.E2E_USER ?? 'demo_shop'
 const PASSWORD = process.env.E2E_PASSWORD ?? 'Demo12345'
+/** 玩家侧流程（批次 6 的权限分离与批次 11 的带卡进团）用的账号，与店家分开。 */
+const PLAYER_USER = process.env.E2E_PLAYER_USER ?? 'demo_player'
+const PLAYER_USER_PASSWORD = process.env.E2E_PLAYER_PASSWORD ?? 'Demo12345'
 const OUT = process.env.E2E_OUT ?? path.resolve(here, '../../.probe/e2e-shots')
 
 const browserCandidates = [
@@ -189,6 +192,11 @@ await check('退出登录回到登录页', async () => {
  * 回归判据（2026-10-11 独立验证者发现）：**失效令牌首次导航必须被送回登录页**。
  * 原实现里路由守卫先判"有没有令牌"、再 `refreshMe()`，而 `refreshMe` 是在 401 之后才清令牌的——
  * 少一次重判就会放行到受保护页面，要第二次导航才回登录页。
+ *
+ * ⚠️ 这一条跑完，主 context 是**未登录**状态（它故意把令牌写成垃圾值）。
+ * 所以紧接着要**重新登录店家**：批次 11 之前，这条判据后面没有别的主 context 判据，
+ * 缺这一步不会被打红；批次 11 的三条店家判据加在后面，漏了就会全部假红
+ * （2026-10-14 实测：6 条新判据全红，根因就在这一处）。
  */
 await check('失效令牌首次导航被送回登录页（且令牌被清掉）', async () => {
   await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
@@ -198,6 +206,19 @@ await check('失效令牌首次导航被送回登录页（且令牌被清掉）'
   const left = await page.evaluate(() => localStorage.getItem('flyfish.token'))
   must(left === null, `失效令牌应被清掉，实际还在：${String(left)}`)
   await page.screenshot({ path: path.join(OUT, '99-stale-token.png') })
+})
+
+/** 把主 context 重新登成演示店家（给后面所有店家判据用；见上一条的提醒）。 */
+await check('恢复主 context 的店家登录态（后续店家判据的前置）', async () => {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  const inputs = page.locator('input')
+  await inputs.nth(0).fill(USER)
+  await inputs.nth(1).fill(PASSWORD)
+  await page.getByRole('button', { name: '登录' }).click()
+  await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
+  await page.waitForSelector('.el-menu', { timeout: 15000 })
+  const left = await page.evaluate(() => localStorage.getItem('flyfish.token'))
+  must(left !== null && left !== '', '重新登录后令牌应回到 localStorage')
 })
 
 /**
@@ -247,6 +268,765 @@ await check('权限分离：玩家只有三项菜单，且敲店家 URL 被挡�
   } finally {
     await playerContext.close()
   }
+})
+
+/**
+ * =====================================================================================
+ * 批次 11（契约 §18 战役角色卡 / §16 战斗）：店家侧两个新页 + 玩家侧「带卡进团」
+ *
+ * 纪律与前面各条一致：
+ * - **每轮用 `Date.now()` 命名新建对象**：演示库会累积，判据只看本轮创建的那几条；
+ * - **一条判据一个 `check()`**，每条都断言 `pageerror` 增量为 0；
+ * - 负判据（没有地图时「建战斗」禁用、玩家的卡在店家页没有启停按钮、玩家敲店家 URL 被挡回）
+ *   与正判据同等对待，不打折。
+ * =====================================================================================
+ */
+
+const RUN = Date.now()
+const CAMPAIGN_NAME = `批次11冒烟战役-${RUN}`
+const NPC_NAME = `批次11冒烟NPC-${RUN}`
+/**
+ * 判据 3 用**另外两张互不同名**的 NPC 卡。
+ *
+ * 为什么必须分开命名：判据 3 也要往判据 1/2 那个战役里放一张卡，而判据 2 已经往同一个战役里
+ * 放过一张 `NPC_NAME`；同名的第二张卡会让"按卡名找表格行"分不清是哪一张（实测：旧行本来就
+ * 在列表里，`.first()` 找到的是旧行，判据拿到的是**别人的状态**，等于没验）。
+ */
+const NPC_NAME_3 = `批次11冒烟NPC3-${RUN}`
+const NPC_NAME_4 = `批次11冒烟NPC4-${RUN}`
+const PLAYER_CARD_NAME = `批次11冒烟玩家卡-${RUN}`
+const PLAYER_CARD2_NAME = `批次11冒烟玩家卡2-${RUN}`
+const MAP_NAME = `批次11冒烟地图-${RUN}`
+/** 「没有地图」这条负判据要用一个**全新的剧本**：演示剧本的章节只能有一张图，重跑时就没了。 */
+const FRESH_SCENARIO_NAME = `批次11冒烟剧本-${RUN}`
+const FRESH_CHAPTER_NAME = `批次11冒烟章节-${RUN}`
+const NO_MAP_CAMPAIGN_NAME = `批次11无图冒烟战役-${RUN}`
+
+let e2eCampaignId = ''
+let e2eNpcCharacterId = ''
+
+/** 等一个包含某段文字的表行出现（别拿刚渲染一半的列表做断言）。 */
+async function waitForRowText(target, text, timeout = 15000) {
+  await target
+    .locator('.el-table__row')
+    .filter({ hasText: text })
+    .first()
+    .waitFor({ state: 'visible', timeout })
+}
+
+/** 在 Element Plus 的输入框（含 `el-input-number` 内部的 `input`）里整体替换成新值。 */
+async function typeInto(locator, value) {
+  await locator.click()
+  await locator.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
+  await locator.pressSequentially(String(value), { delay: 10 })
+}
+
+/**
+ * 从战役列表点进「迷雾灯塔」那条战役的详情页（这条演示数据是 seeder 保证存在的）。
+ *
+ * ⚠️ **别用它做批次 11 的前置**：演示数据里**只有剧本**，一场战役都没有
+ * （`DemoDataSeeder` 不建战役），而战役页只列「我参加的 / 我开的」战役。
+ * 批次 11 的判据因此**自己在界面里新建战役**（见 `createCampaign`）。
+ */
+async function openDemoCampaignDetail() {
+  await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.el-table__row', { timeout: 15000 })
+  const row = page.locator('.el-table__row').filter({ hasText: '迷雾灯塔' }).first()
+  await row.waitFor({ state: 'visible', timeout: 15000 })
+  await row.locator('button', { hasText: '详情' }).first().click()
+  await page.waitForURL(/\/campaigns\/[^/]+$/, { timeout: 15000 })
+  await page.waitForSelector('[data-testid="enter-campaign-characters"]', { timeout: 15000 })
+  return new URL(page.url()).pathname.split('/')[2]
+}
+
+/**
+ * 在界面里新建一个战役（剧本挑演示数据里那个已发布的「迷雾灯塔」——它已在 demo_shop 的书架上），
+ * 停在它的**战役详情页**，返回它的 `campaignId`。
+ */
+async function createCampaign(campaignName) {
+  await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.el-card', { timeout: 15000 })
+  await page.getByRole('button', { name: '新建战役' }).click()
+  const dialog = page.locator('.el-dialog').filter({ hasText: '新建战役' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await dialog.getByPlaceholder('必填，≤ 200 字').fill(campaignName)
+  await dialog.locator('.el-select').first().click()
+  const option = page.locator('.el-select-dropdown__item').filter({ hasText: '迷雾灯塔' }).first()
+  await option.waitFor({ state: 'visible', timeout: 15000 })
+  await option.click()
+  await dialog.locator('.el-select').first().press('Escape')
+  await dialog.getByRole('button', { name: '创建' }).click()
+  await waitForRowText(page, campaignName)
+  const row = page.locator('.el-table__row').filter({ hasText: campaignName }).first()
+  await row.locator('button', { hasText: '详情' }).first().click()
+  await page.waitForURL(/\/campaigns\/[^/]+$/, { timeout: 15000 })
+  await page.waitForSelector('[data-testid="enter-campaign-characters"]', { timeout: 15000 })
+  return new URL(page.url()).pathname.split('/')[2]
+}
+
+/**
+ * 打开某个页内 `el-select` 并选一项（`root` = page 或某个容器，`selectTestId` = 选择器的 data-testid）。
+ * 打开后**只在那个 select 自己的下拉里**找（见 `pickDropdownItemByText` 的说明）。
+ */
+async function pickOptionByText(root, selectTestId, text) {
+  await root.locator(`[data-testid="${selectTestId}"]`).click()
+  await pickDropdownItemByText(root, text)
+  await root.locator(`[data-testid="${selectTestId}"]`).press('Escape')
+}
+
+/**
+ * 从**当前可见的** `el-select` 下拉里按 option 的**文案**选一项。
+ *
+ * 两个实测得来的写法（2026-10-14）：
+ * 1. 不按 `value` 选：Element Plus 渲染出来的 `<li class="el-select-dropdown__item">`
+ *    **不带 `value` 属性**（只有 id / class / role），`[value="..."]` 恒为空 → 必然超时；
+ * 2. 按**卡名**做包含匹配即可：本轮新建的对象名里带 `Date.now()`，天然唯一，
+ *    所以不必（也不该）把页面上的后缀文案抄进判据——抄了就会因为"
+ *    店家页是「卡名（角色状态）」、战斗页是「卡名（角色类别）」"而假红。
+ */
+async function pickDropdownItemByText(pageRef, textPart) {
+  const dropdown = pageRef.locator('.el-select-dropdown:visible').first()
+  await dropdown.waitFor({ state: 'visible', timeout: 15000 })
+  const option = dropdown.getByRole('option', { name: textPart }).first()
+  await option.waitFor({ state: 'visible', timeout: 15000 }).catch(async () => {
+    const all = await dropdown.getByRole('option').allInnerTexts()
+    throw new Error(`下拉里没有「${textPart}」，实际选项：${JSON.stringify(all)}`)
+  })
+  // 选项已经**解析到元素**之后仍可能点不下去：Element Plus 的下拉在展开动画里会重排，
+  // 实测出现过 `is-hovering` 状态下 click 一直等不到可点击（30s 超时）。先正常点，
+  // 超时再用 `force`（元素确实存在且可见，这里只是绕开可点击性判定，不是放宽判据）。
+  try {
+    await option.click({ timeout: 5000 })
+  } catch {
+    await option.click({ force: true })
+  }
+}
+
+/**
+ * 读 `el-descriptions` 里某个标签同一行的值格。
+ * 用在「回合号」上：`rounds/next` 之后要断言它**真的 +1**，不是"页面没崩"就算过。
+ */
+async function descriptionsValue(pageRef, label) {
+  return pageRef.evaluate((labelText) => {
+    const rows = Array.from(document.querySelectorAll('.el-descriptions__body tbody tr'))
+    for (const tr of rows) {
+      const cells = Array.from(tr.children)
+      for (let i = 0; i < cells.length - 1; i += 1) {
+        if ((cells[i].textContent ?? '').trim() === labelText) {
+          return (cells[i + 1].textContent ?? '').trim()
+        }
+      }
+    }
+    return null
+  }, label)
+}
+
+/** 打开「我的战役」里某条战役的「我的角色卡（本战役）」对话框。 */
+async function openMyCardsDialog(pageRef, campaignName) {
+  await pageRef.goto(`${BASE}/my-campaigns`, { waitUntil: 'domcontentloaded' })
+  const row = pageRef.locator('.el-table__row').filter({ hasText: campaignName }).first()
+  await row.waitFor({ state: 'visible', timeout: 15000 })
+  await row.locator('[data-testid="my-cards-button"]').click()
+  const dialog = pageRef.locator('.el-dialog').filter({ hasText: '我的角色卡（本战役）' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  return dialog
+}
+/** 在对话框里放一张卡，等这一行出现。 */
+async function addCardInDialog(pageRef, dialog, characterName) {
+  const select = dialog.locator('[data-testid="my-cards-add-select"]')
+  await select.click()
+  await pickDropdownItemByText(pageRef, characterName)
+  await select.press('Escape')
+  await dialog.locator('[data-testid="my-cards-add-button"]').click()
+  await waitForRowText(dialog, characterName)
+}
+
+/**
+ * 一次直连接口的探针（令牌从 localStorage 取，与页面同源同代理）。
+ *
+ * `cache: 'no-store'`：GET 一律不走浏览器缓存。实测（2026-10-15，Chromium）本机后端给
+ * `/api/**` 发的就是 `Cache-Control: no-cache, no-store, max-age=0, must-revalidate`，
+ * 所以这行不是当前假红的成因，只是**别让探针的读值依赖缓存策略**这道保险；对
+ * POST / PUT 无副作用，对其它判据是向后兼容的（它们要的都是"刚读到的服务端真值"）。
+ */
+async function apiProbe(pageRef, path, method, body) {
+  return pageRef.evaluate(
+    async (req) => {
+      const token = localStorage.getItem('flyfish.token')
+      const resp = await fetch(req.path, {
+        method: req.method,
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: req.body === null ? undefined : JSON.stringify(req.body)
+      })
+      return { status: resp.status, body: await resp.json() }
+    },
+    { path, method, body: body ?? null }
+  )
+}
+
+// ---- 判据 1：两个新入口 + 两页可打开 ----
+await check('批次11：战役详情有「战役角色卡」「战斗」两个入口，两页都能打开且无异常', async () => {
+  const before = pageErrors.length
+
+  // 演示数据里只有剧本、没有战役（战役页只列「我开的 / 我参加的」），所以这一轮自己建一个
+  e2eCampaignId = await createCampaign(CAMPAIGN_NAME)
+  must(!!e2eCampaignId, `没从战役详情页 URL 拿到 campaignId：${page.url()}`)
+
+  const entryChars = page.locator('[data-testid="enter-campaign-characters"]')
+  const entryBattles = page.locator('[data-testid="enter-campaign-battles"]')
+  must((await entryChars.innerText()).includes('战役角色卡'), '入口按钮文案应是「战役角色卡」')
+  must((await entryBattles.innerText()).includes('战斗'), '入口按钮文案应是「战斗」')
+
+  await entryChars.click()
+  await page.waitForURL(/\/campaigns\/[^/]+\/characters$/, { timeout: 15000 })
+  await page.waitForSelector('[data-testid="cc-page-title"]', { timeout: 15000 })
+  must(
+    (await page.locator('[data-testid="cc-page-title"]').innerText()).includes('战役角色卡'),
+    '角色卡页应渲染出标题'
+  )
+  await page.screenshot({ path: path.join(OUT, '11-campaign-characters-page.png') })
+
+  await page.goto(`${BASE}/campaigns/${e2eCampaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('[data-testid="enter-campaign-battles"]', { timeout: 15000 })
+  await page.locator('[data-testid="enter-campaign-battles"]').click()
+  await page.waitForURL(/\/campaigns\/[^/]+\/battles$/, { timeout: 15000 })
+  await page.waitForSelector('[data-testid="bt-table"]', { timeout: 15000 })
+
+  const fresh = pageErrors.slice(before)
+  must(fresh.length === 0, `两个新页抛了未捕获异常：${fresh.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '11-campaign-battles-page.png') })
+})
+
+/**
+ * 在界面里建一张 NPC 卡并**启用**（新建出来是「草稿」，草稿卡加进战役会被拒 `40902`）。
+ * `characterId` 从详情页 URL 取——走界面，不直插库。
+ */
+async function createAndEnableNpc(npcName) {
+  await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: '新建 NPC' }).click()
+  const npcDialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
+  await npcDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await npcDialog.getByPlaceholder('角色名（必填）').fill(npcName)
+  await npcDialog.getByRole('button', { name: '创建' }).click()
+  const npcRow = page.locator('.el-table__row').filter({ hasText: npcName }).first()
+  await npcRow.waitFor({ state: 'visible', timeout: 15000 })
+  await npcRow.locator('button', { hasText: npcName }).first().click()
+  await page.waitForURL(/\/npc-characters\/[^/]+$/, { timeout: 15000 })
+  const characterId = new URL(page.url()).pathname.split('/')[2]
+  must(!!characterId, `没从详情页 URL 拿到 characterId：${page.url()}`)
+  await page.getByRole('button', { name: '启用' }).click()
+  await page.getByRole('button', { name: '停用' }).waitFor({ state: 'visible', timeout: 15000 })
+  return characterId
+}
+
+/**
+ * 在战役角色卡页把一张卡放进来（下拉里按卡名选；卡名带时间戳，本轮唯一）。
+ *
+ * **断言按 `characterId` 做——不按卡名、也不按列表长度**（2026-10-15 返工点）：
+ *
+ * 1. **不按长度**：点击「放进这个战役」只是发出一次 POST；紧跟其后的 GET 会**跑在 POST 前面**
+ *    （实测：POST 与 GET 各约 10ms，GET 稳定读到写入之前的列表），于是"长度 +1"是个看时序的断言；
+ * 2. **不按卡名等行**：同一轮里可能有多张同名卡，旧行本来就在列表里，`waitFor` 会立刻通过，
+ *    证明不了"这次点击真的把它加进去了"；
+ * 3. 于是：先记下调用前该战役的 `characterId` 集合 → 点击 → **轮询**接口（`apiProbe` 已禁用缓存）
+ *    直到这个 `characterId` **由无到有**；超时才红，并把两侧的 id 列表打出来。
+ */
+async function placeCampaignCharacter(campaignId, characterId, characterName) {
+  must(!!characterId, `placeCampaignCharacter 需要 characterId（卡名不是标识：同名卡分不清是哪一张）`)
+  const listPath = `/api/campaigns/${campaignId}/characters`
+  /** 读该战役当前的 `characterId` 集合（`apiProbe` 带 `cache: 'no-store'`，读的是服务端真值）。 */
+  const placedIds = async () =>
+    ((await apiProbe(page, listPath, 'GET')).body.data ?? []).map((r) => r.characterId)
+
+  await page.goto(`${BASE}/campaigns/${campaignId}/characters`, { waitUntil: 'domcontentloaded' })
+  const ccSelect = page.locator('[data-testid="cc-add-select"]')
+  await ccSelect.waitFor({ state: 'visible', timeout: 15000 })
+
+  const beforeIds = await placedIds()
+  must(
+    !beforeIds.includes(characterId),
+    `这张卡（${characterId}）在点击之前就已经在战役 ${campaignId} 里了，那样验不到"放进去"这一步：` +
+      `${JSON.stringify(beforeIds)}`
+  )
+
+  await ccSelect.click()
+  await pickDropdownItemByText(page, characterName)
+  await ccSelect.press('Escape')
+  await page.locator('[data-testid="cc-add-button"]').click()
+
+  // 点击之后落库 + 刷新都在**点击之后**发生，所以这里轮询到它真的出现为止（不是"点完立刻读一次"）。
+  const deadline = Date.now() + 15000
+  let afterIds = beforeIds
+  for (;;) {
+    afterIds = await placedIds()
+    if (afterIds.includes(characterId)) break
+    if (Date.now() > deadline) {
+      throw new Error(
+        `放卡没有落到战役 ${campaignId}（characterId=${characterId}，卡名=${characterName}，URL=${page.url()}；` +
+          `放之前 ${JSON.stringify(beforeIds)}，放之后 ${JSON.stringify(afterIds)}）`
+      )
+    }
+    await page.waitForTimeout(200)
+  }
+
+  // 接口已经确认落库；界面上这一行也必须真的渲染出来（界面侧的覆盖照旧保留，不放宽）。
+  const row = page.locator('.el-table__row').filter({ hasText: characterName }).first()
+  await row.waitFor({ state: 'visible', timeout: 15000 })
+  return row
+}
+
+// ---- 判据 2：战役角色卡（店家侧）放卡 / 停用 / 启用 / 重复加 ----
+await check('批次11：店家建 NPC 卡并放卡，停用→启用可来回，玩家的卡不给启停按钮', async () => {
+  const before = pageErrors.length
+
+  // ① 界面建一张 NPC 卡并启用，然后放进判据 1 建好的那个战役
+  e2eNpcCharacterId = await createAndEnableNpc(NPC_NAME)
+  const ccRow = await placeCampaignCharacter(e2eCampaignId, e2eNpcCharacterId, NPC_NAME)
+  must(
+    (await ccRow.locator('[data-testid="cc-status"]').first().innerText()).trim() === '在用',
+    'NPC 卡进战役后状态应是「在用」（字典 CAMPAIGN_CHARACTER_STATUS.ACTIVE）'
+  )
+
+  // ③ 停用 → 「已停用」
+  await ccRow.locator('[data-testid="cc-deactivate"]').click()
+  await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+  await page
+    .locator('.el-table__row')
+    .filter({ hasText: NPC_NAME })
+    .first()
+    .locator('[data-testid="cc-status"]')
+    .filter({ hasText: '已停用' })
+    .waitFor({ state: 'visible', timeout: 15000 })
+
+  // ④ 再启用 → 回到「在用」
+  await page.locator('.el-table__row').filter({ hasText: NPC_NAME }).first().locator('[data-testid="cc-activate"]').click()
+  await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+  await page
+    .locator('.el-table__row')
+    .filter({ hasText: NPC_NAME })
+    .first()
+    .locator('[data-testid="cc-status"]')
+    .filter({ hasText: '在用' })
+    .waitFor({ state: 'visible', timeout: 15000 })
+
+  // ⑤ 重复加同一张卡：界面上它已从下拉里消失（不给自己必然失败的选项），
+  //    真实路径由**接口**重复加验证 → 必须回 40920（后端 §18.3 R5），且 HTTP 是 409
+  const ccSelectAgain = page.locator('[data-testid="cc-add-select"]')
+  await ccSelectAgain.click()
+  await page.waitForTimeout(400)
+  const stillListed = await page
+    .locator('.el-select-dropdown:visible')
+    .first()
+    .getByRole('option', { name: NPC_NAME })
+    .count()
+  must(stillListed === 0, '已在该战役的卡不该再出现在放卡下拉里（免得摆一个必然被拒的选项）')
+  await ccSelectAgain.press('Escape')
+
+  // 因为下拉已经把它排除了，界面上**点不出**这条重复加；所以这里用真实端点再打一次，
+  // 断言后端确实回 40920（`§18.5`），并断言前端把这个码翻译成了可读中文
+  // （`CampaignCharactersView.hintOf(40920)` 的文案在那里，页面按 code 分支渲染）。
+  const dup = await apiProbe(page, `/api/campaigns/${e2eCampaignId}/characters`, 'POST', {
+    characterId: e2eNpcCharacterId
+  })
+  must(dup.body.code === 40920, `重复加同一张卡应回 40920，实际 ${dup.body.code}：${dup.body.message}`)
+  must(dup.status === 409, `重复加应回 HTTP 409，实际 ${dup.status}`)
+
+  const fresh = pageErrors.slice(before)
+  must(fresh.length === 0, `角色卡页抛了未捕获异常：${fresh.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '12-campaign-characters.png') })
+})
+
+// ---- 判据 3：战斗生命周期（含「没有地图」的负判据） ----
+await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 → 加参战者 → 先手 → 移动 → 下一回合 → 结束', async () => {
+  const before = pageErrors.length
+  const battleCampaignId = e2eCampaignId
+  must(!!battleCampaignId, '判据 1 应该已经建好一个战役（campaignId 为空说明上一条没跑到）')
+
+  // ① 拉 demo_player 进团（判据 4 的「带卡进团」要用到这个成员身份），
+  //    并给这个战役放一张「在用」的 NPC 卡（判据 2 那张卡放的是判据 1 的战役，不是这个）
+  await page.goto(`${BASE}/campaigns/${battleCampaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('[data-testid="enter-campaign-characters"]', { timeout: 15000 })
+  await page.getByRole('button', { name: '拉人进战役' }).click()
+  const addDialog = page.locator('.el-dialog').filter({ hasText: '拉人进战役' }).first()
+  await addDialog.waitFor({ state: 'visible', timeout: 15000 })
+  // 这是 `el-select`：placeholder 是 DOM 文案（`<span class="el-select__placeholder">`）而**不是**
+  // `input[placeholder]`，所以 `getByPlaceholder()` 一个也匹配不到（实测）；直接打它的搜索输入框。
+  await addDialog.locator('input.el-select__input').fill(PLAYER_USER)
+  const playerOption = page.locator('.el-select-dropdown__item').filter({ hasText: PLAYER_USER }).first()
+  await playerOption.waitFor({ state: 'visible', timeout: 15000 })
+  await playerOption.click()
+  await addDialog.getByRole('button', { name: '拉入' }).click()
+  await waitForRowText(page, PLAYER_USER)
+  // 判据 2 已经往这个战役里放过一张 `NPC_NAME`，这里换一张**别的名字**的卡：
+  // 同名卡会让"按卡名找行"分不清是哪一张（判据会读到别人那一行）。
+  const battleCampaignNpcId = await createAndEnableNpc(NPC_NAME_3)
+  const battleCardRow = await placeCampaignCharacter(battleCampaignId, battleCampaignNpcId, NPC_NAME_3)
+  must(
+    (await battleCardRow.locator('[data-testid="cc-status"]').first().innerText()).trim() === '在用',
+    '参战用的 NPC 卡在这个战役里必须是「在用」（否则加参战者会被拒 40400）'
+  )
+  const placedCheck = await apiProbe(page, `/api/campaigns/${battleCampaignId}/characters`, 'GET')
+  must(
+    (placedCheck.body.data ?? []).some((r) => r.characterId === battleCampaignNpcId && r.status === 'ACTIVE'),
+    `放卡没有落到这个战役里：实际 ${JSON.stringify(
+      (placedCheck.body.data ?? []).map((r) => `${r.characterName}/${r.characterId}/${r.status}`)
+    )}`
+  )
+
+  /**
+   * ② 「没有地图」这条负判据要用一个**全新的剧本**。
+   *
+   * 为什么不能直接用演示剧本：**一个章节只能有一张图**（`uq_t_map_chapter` → 重复建 `40904`），
+   * 而演示剧本的章节是固定的、演示库会累积——第一轮以后那一章就永远有图了，"没有地图"这条
+   * 负判据再也跑不到（实测：第二轮开始就在这一步假红）。所以这一轮**自己造一个剧本**：
+   * 建剧本 → 建章节 → 发布 → 上架 → 建战役，全部走真实端点（界面用的就是这些端点）。
+   * 新建的章节天然没有地图，于是「禁用 + 说明文案」这一段每轮都是真的在验。
+   */
+  const freshScenario = await apiProbe(page, '/api/scenarios', 'POST', {
+    scenarioName: FRESH_SCENARIO_NAME,
+    scenarioSummary: '批次 11 冒烟自动创建：用来验证「剧本下还没有地图」这条负判据'
+  })
+  must(freshScenario.body.code === 0, `建剧本失败：${JSON.stringify(freshScenario.body)}`)
+  const freshScenarioId = freshScenario.body.data.scenarioId
+  const freshChapter = await apiProbe(page, `/api/scenarios/${freshScenarioId}/chapters`, 'POST', {
+    chapterNo: 1,
+    chapterName: FRESH_CHAPTER_NAME,
+    chapterContent: '批次 11 冒烟自动创建'
+  })
+  must(freshChapter.body.code === 0, `建章节失败：${JSON.stringify(freshChapter.body)}`)
+  must(
+    (await apiProbe(page, `/api/scenarios/${freshScenarioId}/publish`, 'POST')).body.code === 0,
+    '发布剧本失败'
+  )
+  const shelves = await apiProbe(page, '/api/bookshelves/mine', 'GET')
+  must(shelves.body.code === 0 && (shelves.body.data ?? []).length > 0, '店家应该至少有一个书架')
+  const shelve = await apiProbe(page, `/api/bookshelves/${shelves.body.data[0].bookshelfId}/scenarios`, 'POST', {
+    scenarioId: freshScenarioId
+  })
+  must(shelve.body.code === 0, `上架剧本失败：${JSON.stringify(shelve.body)}`)
+  const noMapCampaign = await apiProbe(page, '/api/campaigns', 'POST', {
+    campaignName: NO_MAP_CAMPAIGN_NAME,
+    scenarioId: freshScenarioId
+  })
+  must(noMapCampaign.body.code === 0, `建战役失败：${JSON.stringify(noMapCampaign.body)}`)
+  const noMapCampaignId = noMapCampaign.body.data.campaignId
+
+  // ③ 进那个「剧本下还没有地图」的战役的战斗页 → 「建战斗」必须禁用，并写明原因
+  await page.goto(`${BASE}/campaigns/${noMapCampaignId}/battles`, { waitUntil: 'domcontentloaded' })
+  const btCreate = page.locator('[data-testid="bt-create-button"]')
+  await btCreate.waitFor({ state: 'visible', timeout: 15000 })
+  await page.waitForSelector('[data-testid="bt-create-reason"]', { timeout: 15000 })
+  must(await btCreate.isDisabled(), '没有地图时「建战斗」必须是禁用状态')
+  // 地图列表是异步读回来的：先等 loading 文案过去，再断言"没有地图"这句原因（否则会读到 loading 态）
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('[data-testid="bt-create-reason"]')
+      const text = el?.textContent ?? ''
+      return text.includes('还没有地图') || text.includes('都已经被别的战斗用了')
+    },
+    null,
+    { timeout: 15000 }
+  )
+  const reason = (await page.locator('[data-testid="bt-create-reason"]').innerText()).trim()
+  must(reason.includes('还没有地图'), `没有地图时要说清原因，实际提示：${reason}`)
+  must(
+    await page.locator('[data-testid="bt-skill-damage"]').isDisabled(),
+    '「技能伤害（待技能模块）」按钮必须是禁用的（技能模块未建）'
+  )
+  await page.screenshot({ path: path.join(OUT, '13-battles-no-map.png') })
+
+  // ④ 去地图页给这个新剧本的章节建一张图（一个章节只能有一张，但这一章是本轮新建的，必然为空）
+  await page.goto(`${BASE}/maps`, { waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: '建图' }).click()
+  const mapDialog = page.locator('.el-dialog').filter({ hasText: '建图' }).first()
+  await mapDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await mapDialog.locator('.el-select').first().click()
+  const chapterOption = page.locator('.el-select-dropdown__item').filter({ hasText: FRESH_CHAPTER_NAME }).first()
+  await chapterOption.waitFor({ state: 'visible', timeout: 15000 })
+  await chapterOption.click()
+  await mapDialog.locator('.el-select').first().press('Escape')
+  // ⚠️ **不能写 `.locator('input').first()`**：`el-select` 的 DOM 里也有一个 `input`，
+  //   `.first()` 会选到「章节」那个下拉的输入框，地图名就永远填不上（实测：提交时报「地图名必填」）。
+  await mapDialog.getByPlaceholder('地图名').fill(MAP_NAME)
+  await mapDialog.getByRole('button', { name: /建图（生成/ }).click()
+  await page.waitForURL(/\/maps\/[^/]+$/, { timeout: 15000 }).catch(async () => {
+    const alerts = (await page.locator('.el-message, .el-alert').allInnerTexts()).join(' | ')
+    throw new Error(`建图后没有跳到地图详情页：${page.url()}；页面提示：${alerts}`)
+  })
+
+  // ⑤ 回战斗页：地图下拉不再为空 → 建战斗
+  await page.goto(`${BASE}/campaigns/${noMapCampaignId}/battles`, { waitUntil: 'domcontentloaded' })
+  await btCreate.waitFor({ state: 'visible', timeout: 15000 })
+  await page.waitForFunction(
+    () => {
+      const btn = document.querySelector('[data-testid="bt-create-button"]')
+      return btn !== null && !btn.hasAttribute('disabled')
+    },
+    null,
+    { timeout: 15000 }
+  )
+  await page.locator('[data-testid="bt-map-select"]').click()
+  await pickDropdownItemByText(page, MAP_NAME)
+  await page.locator('[data-testid="bt-map-select"]').press('Escape')
+  await btCreate.click()
+
+  // ⑤ 加参战者。参战者只接受**本战役里「在用」**的卡（否则 40400）。
+  //    用刚建的那张 NPC 卡（**它有自己的名字**：判据 3 前面那张 `NPC_NAME_3` 是另一张卡，
+  //    若同名，这里的下拉与参战者行都会分不清是哪一张）。
+  //    它的位置由第 ⑦ 步在 MOVE 之前设置（位置是批次 7 的模块）。
+  const battleCardCharacterId = await createAndEnableNpc(NPC_NAME_4)
+  await placeCampaignCharacter(noMapCampaignId, battleCardCharacterId, NPC_NAME_4)
+  await page.goto(`${BASE}/campaigns/${noMapCampaignId}/battles`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="bt-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+  const participantSelect = page.locator('[data-testid="bt-participant-select"]')
+  await participantSelect.waitFor({ state: 'visible', timeout: 15000 })
+  await participantSelect.click()
+  await pickDropdownItemByText(page, NPC_NAME_4)
+  await participantSelect.press('Escape')
+  await page.locator('[data-testid="bt-add-participant"]').click()
+  await waitForRowText(page.locator('[data-testid="bt-participants"]'), NPC_NAME_4).catch(async () => {
+    const flash = (await page.locator('.el-message').allInnerTexts()).join(' | ')
+    const cards = await apiProbe(page, `/api/campaigns/${noMapCampaignId}/characters`, 'GET')
+    throw new Error(
+      `参战者没加上：页面提示=${flash}；本战役角色卡=${JSON.stringify(
+        (cards.body.data ?? []).map((r) => `${r.characterName}/${r.status}`)
+      )}`
+    )
+  })
+
+  // ⑥ 结算先手：断言拿到 1..n 的序号（结算前是「—」，不是 0）
+  await page.locator('[data-testid="bt-initiative-button"]').click()
+  await page.waitForFunction(
+    () => {
+      const cells = Array.from(document.querySelectorAll('[data-testid="bt-initiative"]'))
+      return cells.length > 0 && cells.every((c) => /^\d+$/.test((c.textContent ?? '').trim()))
+    },
+    null,
+    { timeout: 15000 }
+  )
+  const orders = await page.locator('[data-testid="bt-initiative"]').allInnerTexts()
+  const numbers = orders.map((t) => Number(t.trim())).sort((a, b) => a - b)
+  must(
+    numbers.length >= 1 && numbers[0] === 1 && numbers.every((n, i) => n === i + 1),
+    `先手序号应是 1..n 的连续整数，实际：${orders.join(',')}`
+  )
+
+  // ⑦ 移动：选行动者 + 填目标格 → 断言出现行动结果
+  //
+  // 前置：**行动者必须先在这张图上有「在图中」的位置记录**，否则 `MOVE` 直接 `40000`
+  // （实测文案：「行动者在这张战斗地图上没有「在图中」的位置记录，无法结算移动」）。
+  // 位置是**批次 7 的模块**（§12.4 / §15），本批不重做它的界面——所以这里用它的真实端点把角色
+  // 放到左上角，再用**战斗页的界面**发这次移动（判据要验的是后者）。
+  const battleListForMap = await apiProbe(page, `/api/campaigns/${noMapCampaignId}/battles`, 'GET')
+  must(
+    (battleListForMap.body.data ?? []).length > 0,
+    `建战斗后列表里应有这场战斗：${JSON.stringify(battleListForMap.body)}`
+  )
+  const battleMapId = battleListForMap.body.data[0].mapId
+  const placePosition = await apiProbe(page, `/api/characters/${battleCardCharacterId}/position`, 'PUT', {
+    mapId: battleMapId,
+    rowNo: 0,
+    colNo: 0
+  })
+  must(
+    placePosition.body.code === 0,
+    `给行动者放位置失败（MOVE 的前置）：${JSON.stringify(placePosition.body)}`
+  )
+  const actorSelect = page.locator('[data-testid="bt-actor-select"]')
+  await actorSelect.click()
+  await pickDropdownItemByText(page, NPC_NAME_4)
+  await actorSelect.press('Escape')
+  await typeInto(page.locator('[data-testid="bt-to-row"] input'), 1)
+  await typeInto(page.locator('[data-testid="bt-to-col"] input'), 2)
+  await page.locator('[data-testid="bt-move-button"]').click()
+  const resultPanel = page.locator('[data-testid="bt-action-result"]')
+  await resultPanel
+    .locator('.el-descriptions__body')
+    .waitFor({ state: 'visible', timeout: 15000 })
+    .catch(async () => {
+      const flash = (await page.locator('.el-message').allInnerTexts()).join(' | ')
+      throw new Error(`移动没有产出行动结果；页面提示=${flash}`)
+    })
+  const resultText = await resultPanel.innerText()
+  must(resultText.includes('移动'), `行动结果里应显示行动类型「移动」（字典 BATTLE_ACTION_TYPE.MOVE），实际：${resultText}`)
+  must(resultText.includes('行动ID'), '行动结果里应有行动ID')
+
+  // ⑧ 下一回合：回合号 +1
+  const roundBefore = Number(await descriptionsValue(page, '回合号'))
+  must(Number.isInteger(roundBefore), `读不到移动前的回合号，实际：${String(roundBefore)}`)
+  await page.locator('[data-testid="bt-next-round"]').click()
+  await page.waitForFunction(
+    (before2) => {
+      const rows = Array.from(document.querySelectorAll('.el-descriptions__body tbody tr'))
+      for (const tr of rows) {
+        const cells = Array.from(tr.children)
+        for (let i = 0; i < cells.length - 1; i += 1) {
+          if ((cells[i].textContent ?? '').trim() === '回合号') {
+            return Number((cells[i + 1].textContent ?? '').trim()) === before2 + 1
+          }
+        }
+      }
+      return false
+    },
+    roundBefore,
+    { timeout: 15000 }
+  )
+
+  // ⑨ 结束战斗：二次确认 → 状态变「已结束」，写操作全部禁用
+  await page.locator('[data-testid="bt-finish-button"]').click()
+  await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+  await page
+    .locator('[data-testid="bt-detail"]')
+    .locator('.el-tag')
+    .filter({ hasText: '已结束' })
+    .first()
+    .waitFor({ state: 'visible', timeout: 15000 })
+  must(await page.locator('[data-testid="bt-move-button"]').isDisabled(), '战斗结束后「移动」必须禁用')
+  must(await page.locator('[data-testid="bt-next-round"]').isDisabled(), '战斗结束后「下一回合」必须禁用')
+  must(await page.locator('[data-testid="bt-finish-button"]').isDisabled(), '战斗结束后「结束战斗」必须禁用')
+
+  const fresh = pageErrors.slice(before)
+  must(fresh.length === 0, `战斗页抛了未捕获异常：${fresh.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '13-battles-lifecycle.png') })
+})
+
+// ---- 判据 4：玩家带卡进团（新开 browser context，照「权限分离」那条的写法） ----
+await check('批次11：玩家带自己的玩家卡进团，第二张降级为已停用，启用被拒 40921', async () => {
+  const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const playerPage = await playerContext.newPage()
+  const playerErrors = []
+  playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+  try {
+    await playerPage.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    const inputs = playerPage.locator('input')
+    await inputs.nth(0).fill(PLAYER_USER)
+    await inputs.nth(1).fill(PLAYER_USER_PASSWORD)
+    await playerPage.getByRole('button', { name: '登录' }).click()
+    await playerPage.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
+    await playerPage.waitForSelector('.el-menu', { timeout: 15000 })
+
+    // ① 这一轮**自己建两张**已启用的玩家卡（演示库会累积：不建新的，`activeCards` 里可能是
+    //    上一轮留下的卡，那样"第二张降级"这条判据就不成立——它依赖"先有在用、再加第二张"）
+    const created = []
+    for (const name of [PLAYER_CARD_NAME, PLAYER_CARD2_NAME]) {
+      const made = await apiProbe(playerPage, '/api/characters', 'POST', { characterName: name })
+      must(made.body.code === 0, `建玩家卡失败：${JSON.stringify(made.body)}`)
+      const enabled = await apiProbe(playerPage, `/api/characters/${made.body.data.characterId}/enable`, 'POST')
+      must(enabled.body.code === 0, `启用玩家卡失败：${JSON.stringify(enabled.body)}`)
+      created.push({ characterId: made.body.data.characterId, characterName: name })
+    }
+
+    // ② 「我的战役」→ 带卡进团
+    const dialog = await openMyCardsDialog(playerPage, CAMPAIGN_NAME)
+
+    // 先把这个战役里**已有的**我的卡全部停用（重跑时上一轮会留下在用卡，否则第一张就不是「在用」）
+    const existingMine = await apiProbe(playerPage, `/api/campaigns/${e2eCampaignId}/characters/mine`, 'GET')
+    for (const row of existingMine.body.data ?? []) {
+      if (row.status === 'ACTIVE') {
+        const off = await apiProbe(
+          playerPage,
+          `/api/campaigns/${e2eCampaignId}/characters/${row.campaignCharacterId}/deactivate`,
+          'POST'
+        )
+        must(off.body.code === 0, `停用历史卡失败：${JSON.stringify(off.body)}`)
+      }
+    }
+
+    const firstCard = created[0]
+    await addCardInDialog(playerPage, dialog, firstCard.characterName)
+    let firstRow = dialog.locator('.el-table__row').filter({ hasText: firstCard.characterName }).first()
+    must(
+      (await firstRow.locator('[data-testid="my-cards-status"]').first().innerText()).trim() === '在用',
+      '第一张玩家卡放进战役后应是「在用」'
+    )
+
+    // ③ 再放第二张 → 服务端降级为「已停用」（校验 19），界面要看得出来
+    const secondCard = created[1]
+    await addCardInDialog(playerPage, dialog, secondCard.characterName)
+    const secondRow = dialog.locator('.el-table__row').filter({ hasText: secondCard.characterName }).first()
+    must(
+      (await secondRow.locator('[data-testid="my-cards-status"]').first().innerText()).trim() === '已停用',
+      '同战役已有在用卡时，第二张玩家卡应被降级为「已停用」（校验 19）'
+    )
+    const hint = (await dialog.locator('[data-testid="my-cards-added-hint"]').innerText()).trim()
+    must(hint.includes('已停用'), `降级必须给得出原因，实际提示：${hint}`)
+
+    // ④ 点第二张的「启用」→ 后端 40921 → 界面给可读中文
+    await secondRow.locator('[data-testid="my-cards-activate"]').click()
+    await playerPage.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+    const errBox = dialog.locator('[data-testid="my-cards-error"]')
+    await errBox.waitFor({ state: 'visible', timeout: 15000 })
+    const errText = (await errBox.innerText()).trim()
+    must(errText.includes('40921'), `应显示 40921 的可读提示，实际：${errText}`)
+    must(errText.includes('已有一张在用的卡'), `40921 的提示要说人话，实际：${errText}`)
+
+    await playerPage.screenshot({ path: path.join(OUT, '14-player-cards.png') })
+    must(playerErrors.length === 0, `玩家页不该有未捕获异常：${playerErrors.join(' | ')}`)
+  } finally {
+    await playerContext.close()
+  }
+})
+
+// ---- 判据 5：权限——玩家敲两条店家专属 URL 都被守卫挡回 ----
+await check('批次11：玩家敲 /campaigns/{id}/characters 与 /battles 都被挡回 /my-characters', async () => {
+  const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const playerPage = await playerContext.newPage()
+  const playerErrors = []
+  playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+  try {
+    await playerPage.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    const inputs = playerPage.locator('input')
+    await inputs.nth(0).fill(PLAYER_USER)
+    await inputs.nth(1).fill(PLAYER_USER_PASSWORD)
+    await playerPage.getByRole('button', { name: '登录' }).click()
+    await playerPage.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
+    await playerPage.waitForSelector('.el-menu', { timeout: 15000 })
+
+    for (const suffix of ['characters', 'battles']) {
+      await playerPage.goto(`${BASE}/campaigns/${e2eCampaignId}/${suffix}`, { waitUntil: 'domcontentloaded' })
+      await playerPage.waitForFunction(
+        () => location.pathname === '/my-characters' || !/\/campaigns\/[^/]+\/(characters|battles)$/.test(location.pathname),
+        null,
+        { timeout: 15000 }
+      )
+      const landed = new URL(playerPage.url()).pathname
+      must(
+        landed === '/my-characters',
+        `玩家访问 /campaigns/{id}/${suffix} 应被挡回 /my-characters（不是只藏菜单），实际：${landed}`
+      )
+    }
+    must(playerErrors.length === 0, `玩家页不该有未捕获异常：${playerErrors.join(' | ')}`)
+  } finally {
+    await playerContext.close()
+  }
+})
+
+// ---- 判据 6：深链接与刷新 ----
+await check('批次11：店家直接 goto 两条新路由并 reload，页面仍渲染且无异常', async () => {
+  const before = pageErrors.length
+
+  await page.goto(`${BASE}/campaigns/${e2eCampaignId}/characters`, { waitUntil: 'domcontentloaded' })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  // 刷新后令牌还在、但 `auth.state.user` 还没拉回来：页面会先渲染"非店家"那一支，
+  // `refreshMe()` 落地后才换成店家内容。所以这里**先等身份确认**（`.el-menu` 出现），
+  // 再断言页面元素——否则会读到一个还没换过来的空态（实测偶发假红）。
+  await page.waitForSelector('.el-menu', { timeout: 15000 })
+  await page.waitForSelector('[data-testid="cc-page-title"]', { timeout: 15000 })
+  const title = await page.locator('[data-testid="cc-page-title"]').innerText()
+  must(title.includes('战役角色卡'), `刷新后角色卡页应仍渲染标题，实际：${title}`)
+  must(!page.url().includes('/login'), '刷新后不该被踢回登录页')
+
+  await page.goto(`${BASE}/campaigns/${e2eCampaignId}/battles`, { waitUntil: 'domcontentloaded' })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.el-menu', { timeout: 15000 })
+  await page.waitForSelector('[data-testid="bt-create-button"]', { timeout: 15000 })
+  must(await page.locator('[data-testid="bt-table"]').isVisible(), '刷新后战斗页应仍渲染出战斗列表')
+
+  const fresh = pageErrors.slice(before)
+  must(fresh.length === 0, `刷新两条新路由时抛了未捕获异常：${fresh.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '15-deeplink-reload.png') })
 })
 
 await browser.close()

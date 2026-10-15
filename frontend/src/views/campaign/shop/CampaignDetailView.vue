@@ -640,6 +640,15 @@ watch(
           <div class="actions">
             <el-button @click="router.push('/campaigns')">返回战役列表</el-button>
             <el-button @click="router.push('/campaigns/history')">历史战役</el-button>
+            <el-button
+              data-testid="enter-campaign-characters"
+              @click="router.push(`/campaigns/${campaignId}/characters`)"
+            >
+              战役角色卡
+            </el-button>
+            <el-button data-testid="enter-campaign-battles" @click="router.push(`/campaigns/${campaignId}/battles`)">
+              战斗
+            </el-button>
             <el-button :disabled="readonly" @click="openEdit">编辑信息</el-button>
             <el-button v-if="!readonly" type="warning" :loading="acting" @click="doFinishCampaign">
               结束战役

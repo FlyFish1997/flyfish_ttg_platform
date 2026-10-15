@@ -167,6 +167,22 @@ const routes: RouteRecordRaw[] = [
         props: true,
         meta: { shopOnly: true }
       },
+      // 战役角色卡（契约 §18）：店家放自己名下的 NPC 卡 + 启停
+      {
+        path: 'campaigns/:campaignId/characters',
+        name: 'campaign-characters',
+        component: () => import('../views/campaign/shop/CampaignCharactersView.vue'),
+        props: true,
+        meta: { shopOnly: true }
+      },
+      // 战斗控制台（契约 §16）：建战斗 / 加参战者 / 先手 / 移动 / 下一回合 / 结束（写接口店家专属）
+      {
+        path: 'campaigns/:campaignId/battles',
+        name: 'campaign-battles',
+        component: () => import('../views/campaign/shop/CampaignBattlesView.vue'),
+        props: true,
+        meta: { shopOnly: true }
+      },
 
       // —— 玩家侧（§14.2 / §14.3 玩家侧）：登录即可，无角色互斥标记 ——
       {
