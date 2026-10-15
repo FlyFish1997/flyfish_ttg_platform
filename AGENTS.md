@@ -1,0 +1,44 @@
+# AGENTS.md — 在本仓库工作的 Agent 必读（本机环境硬规则）
+
+> 本文件只记「不知道就会踩、踩了很贵」的机器级规则。项目口径与待办见
+> [`docs/待办事项.md`](docs/待办事项.md) 与 [`docs/环境约束清单.md`](docs/环境约束清单.md)。
+
+## 1. 不要用 `Invoke-WebRequest` / `Invoke-RestMethod`（本机是 PowerShell 5.1）
+
+2025-12 的 Windows 安全补丁（**KB5071546**）给 Windows PowerShell 5.1 的这两个命令加了
+「**安全提醒**」模态框。它会**挂住进程**，必须人工点「是」。
+
+- 取 HTTP 一律用 **node**（`node -e "fetch(...)"`，或写 `.mjs` 脚本）——本机 node 的 TLS 正常。
+- 本机地址可用 `curl.exe`；**HTTPS 不要用系统 curl**（schannel 证书问题，实测失败）。
+- 万不得已必须用 `Invoke-WebRequest` 时，**每一处都必须带 `-UseBasicParsing`**。
+- 兜底：`tools/dev/dismiss-ps51-warning.ps1`（`-Once` 或 `-Watch -Minutes N`）会自动点掉该框。
+  **它是保险，不是许可**：仍然按上面三条做。
+
+## 2. Maven 必须带 `-s`（本地仓库在项目内）
+
+- 命令：`cd backend; mvn -B -ntp -s ../.sandbox/settings.xml clean test`
+- `-Dmaven.repo.local` **覆盖不了** settings.xml 里的 `<localRepository>`（实测）。
+- `.sandbox/settings.xml` 在 `.gitignore` 内，**丢了无法从 git 恢复**；重建内容见
+  [`docs/环境约束清单.md`](docs/环境约束清单.md) §4。
+- 本机 DSH 会把带 `2>&1 |` 的命令报成 exit code 1（真实退出码可能为 0）：
+  **判成败看日志里的 `BUILD SUCCESS` 与 `Tests run:`**。
+
+## 3. PowerShell 5.1 的文本编码
+
+- 仓库里的 `.ps1` **必须带 UTF-8 BOM**，否则中文被当 ANSI 读、还会吞引号。
+- 一次性脚本（`.probe/` 下）建议 **ASCII-only**。
+- 「行数」在本机不可靠（同一份字节 node 与 PowerShell 数出来不同）：引用位置用
+  **函数名 / 内容模式 + SHA256**，不要用行号。
+
+## 4. 清理目录的纪律
+
+- `.probe/`、`.m2repo/`、`.sandbox/`、`backend/target/`、`backend/data/` 都在 `.gitignore` 里。
+- 清理时**只删显式列出的路径**，逐条校验绝对路径；**不要用通配**。
+- 删 `.probe/` 里的 worktree 要用 `git worktree remove`。
+- 2026-10-14 实测：清理 `.probe/` 时误删 `.sandbox/settings.xml`，全部 `mvn` 立刻失败。
+
+## 5. 完成判据是「测试跑绿」
+
+- 后端：`mvn clean test` 全绿（退出码 0）才算完；前端：`vue-tsc --noEmit` 与 `vite build` 退出码 0，
+  界面改动还要跑 `node frontend/e2e/smoke.mjs`（真浏览器）。
+- 不得用「引用上游结论」代替在最终版本上复跑。
