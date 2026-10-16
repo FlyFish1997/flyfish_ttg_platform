@@ -1478,6 +1478,84 @@ await check('批次14：改密后旧令牌立刻失效、新密码可登录，�
   }
 })
 
+/**
+ * 回归判据（批次 15，待办 D22）：**改密时填错「当前密码」不得把登录态清掉**。
+ *
+ * 根因：`api/client.ts` 原先写 `if (resp.status === 401) { clearToken() }` —— **按 HTTP 状态码判**。
+ * 而批次 14 新增的 `40103`（原密码不正确，契约 §22.1）**故意也用 HTTP 401**（它属于"未通过认证"这一类）。
+ * 于是用户把当前密码打错一次：弹窗提示是对的，但**本地令牌已被清** → 下一次导航被守卫送回 `/login`；
+ * 而服务端那个令牌其实仍然有效（契约 §23.1）。
+ *
+ * 判据分三步，缺一不可：① 表单给出「原密码不正确」；② 弹窗还开着（没被当成登录失效而关掉）；
+ * ③ **localStorage 的令牌仍在**，且**下一次受保护导航不被踢回 `/login`**（这条才是用户真正看到的事）。
+ *
+ * 用独立 context、用**原密码登录**、**不真改密码**（错误分支不会改），所以不碰演示账号的口径。
+ */
+await check('批次15：改密时填错当前密码不得清掉登录态、不得被踢回登录页（D22）', async () => {
+  const wrongOldContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const wrongOldPage = await wrongOldContext.newPage()
+  const wrongOldErrors = []
+  wrongOldPage.on('pageerror', (e) => wrongOldErrors.push(e.message))
+  try {
+    // ① 前置：用原密码登录（不改密码，所以不留后遗症）
+    await wrongOldPage.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    const inputs = wrongOldPage.locator('input')
+    await inputs.nth(0).fill(USER)
+    await inputs.nth(1).fill(PASSWORD)
+    await wrongOldPage.getByRole('button', { name: '登录' }).click()
+    await wrongOldPage.waitForSelector('.el-menu', { timeout: 15000 })
+    const tokenBefore = await wrongOldPage.evaluate(() => localStorage.getItem('flyfish.token'))
+    must(!!tokenBefore, '前置不成立：登录后应有令牌')
+
+    // ② 打开改密弹窗，把「当前密码」写错（新密码合法，这样卡点只可能是 40103）
+    await wrongOldPage.getByRole('button', { name: '修改密码' }).click()
+    const dialog = wrongOldPage.locator('.el-dialog')
+    await dialog.waitFor({ state: 'visible', timeout: 10000 })
+    const dialogInputs = dialog.locator('input')
+    await dialogInputs.nth(0).fill('definitelyWrong1')
+    await dialogInputs.nth(1).fill(TEMP_PASSWORD)
+    await dialogInputs.nth(2).fill(TEMP_PASSWORD)
+    await dialog.getByRole('button', { name: '确认修改' }).click()
+
+    // ③ 表单必须报「原密码不正确」，且弹窗不能被关掉
+    await wrongOldPage
+      .locator('.el-alert')
+      .filter({ hasText: '原密码不正确' })
+      .first()
+      .waitFor({ state: 'visible', timeout: 10000 })
+      .catch(async () => {
+        const alerts = (await wrongOldPage.locator('.el-alert').allInnerTexts()).join(' | ')
+        throw new Error(`填错当前密码应提示「原密码不正确」，实际提示：${alerts || '（无）'}`)
+      })
+    must(
+      await dialog.isVisible(),
+      '填错当前密码只是表单错误，弹窗不该被关掉（关掉说明被当成了登录失效）'
+    )
+
+    // ④ 令牌必须还在，且下一次受保护导航不被踢回 /login（修前：令牌被清 → 守卫送 /login）
+    const tokenAfter = await wrongOldPage.evaluate(() => localStorage.getItem('flyfish.token'))
+    must(
+      tokenAfter === tokenBefore,
+      `填错当前密码不得清令牌（D22）：实际变成 ${String(tokenAfter)}（服务端令牌其实仍然有效）`
+    )
+    await wrongOldPage.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+    await wrongOldPage.waitForSelector('.el-menu', { timeout: 15000 }).catch(() => {})
+    const landed = new URL(wrongOldPage.url()).pathname
+    must(
+      !landed.startsWith('/login'),
+      `令牌仍在时不该被送回登录页：实际落点 ${landed}`
+    )
+
+    // ⑤ 收尾：关掉弹窗（不留状态；本判据未改任何密码）
+    await dialog.locator('.el-dialog__headerbtn').click().catch(() => {})
+
+    must(wrongOldErrors.length === 0, `这条判据的页面不该有未捕获异常：${wrongOldErrors.join(' | ')}`)
+    await wrongOldPage.screenshot({ path: path.join(OUT, '20-wrong-old-password.png') })
+  } finally {
+    await wrongOldContext.close()
+  }
+})
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')
