@@ -1213,6 +1213,75 @@ await check('批次12：localStorage 残留陈旧令牌时，密码正确仍能�
   }
 })
 
+/**
+ * 回归判据（批次 13，待办 D19）：**被 abort 的 `GET /api/users/me` 不得把令牌清掉**。
+ *
+ * 原实现（`stores/auth.ts` 的 `refreshMe()`）对**任何**异常都 `clearToken()`：`page.reload()`
+ * 打断在飞的 `GET /api/users/me` 会得到 `net::ERR_ABORTED`，于是令牌被清、守卫把人送回 `/login`——
+ * **全程没有任何 401**。批次 12 的验证者用「延迟 500ms + 在飞时 reload」确定性复现过这个症状，
+ * 并把它登记为 D19（当轮 6 次冒烟里有 1 次就是被它弄红的）。
+ *
+ * 为什么这样写判据：
+ * 1. **令牌从当前 context 里读**（不预置垃圾值）——这样「修好后令牌仍在」与「页面停在目标页」
+ *    两个事实才自洽；垃圾令牌会让"令牌还在"变成假绿。
+ * 2. `route` 里**先开会话探针再延迟响应**：不依赖固定 sleep 去猜"请求是否已在飞"。
+ * 3. 断言用**令牌是否还在**为主（确定性），页面落点是辅助证据。
+ *
+ * 用**独立 browser context**：这条判据要求「一开始是登录态」，不能假定主 context 此刻的状态。
+ */
+await check('批次13：被 abort 的 /api/users/me 不得清掉令牌、不得把人踢回登录页（D19）', async () => {
+  const abortContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const abortPage = await abortContext.newPage()
+  const abortErrors = []
+  abortPage.on('pageerror', (e) => abortErrors.push(e.message))
+  try {
+    // 前置①：先把本 context 登成店家（此时令牌是真的）
+    await abortPage.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    const loginInputs = abortPage.locator('input')
+    await loginInputs.nth(0).fill(USER)
+    await loginInputs.nth(1).fill(PASSWORD)
+    await abortPage.getByRole('button', { name: '登录' }).click()
+    await abortPage.waitForSelector('.el-menu', { timeout: 15000 })
+    const tokenBefore = await abortPage.evaluate(() => localStorage.getItem('flyfish.token'))
+    must(!!tokenBefore, '前置不成立：登录后应有令牌')
+
+    // 前置②：延迟 `GET /api/users/me` —— 让它在"在飞"的状态下被打断
+    let routeCalls = 0
+    await abortContext.route('**/api/users/me', async (route) => {
+      routeCalls += 1
+      await new Promise((r) => setTimeout(r, 1500))
+      await route.continue().catch(() => {})
+    })
+
+    // 触发：进入受保护页面（守卫会调 refreshMe），随后在请求在飞时 reload
+    const navigation = abortPage.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' }).catch(() => {})
+    await abortPage.waitForTimeout(300)
+    await abortPage.reload({ waitUntil: 'domcontentloaded' }).catch(() => {})
+    await navigation
+    await abortPage.waitForTimeout(1500)
+
+    const tokenAfter = await abortPage.evaluate(() => localStorage.getItem('flyfish.token'))
+    const landed = new URL(abortPage.url()).pathname
+    must(
+      routeCalls > 0,
+      '前置不成立：`/api/users/me` 的拦截未被触发（refreshMe 没发起请求）'
+    )
+    must(
+      tokenAfter === tokenBefore,
+      `被 abort 的 /api/users/me 不得清令牌（D19）：实际令牌变成 ${String(tokenAfter)}，落点 ${landed}` +
+        `（拦截触发 ${routeCalls} 次）；修前行为=令牌被清→守卫送 /login`
+    )
+    must(
+      !landed.startsWith('/login'),
+      `令牌仍在时不该被送回登录页：实际落点 ${landed}`
+    )
+    must(abortErrors.length === 0, `这条判据的页面不该有未捕获异常：${abortErrors.join(' | ')}`)
+    await abortPage.screenshot({ path: path.join(OUT, '18-aborted-refresh.png') })
+  } finally {
+    await abortContext.close()
+  }
+})
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

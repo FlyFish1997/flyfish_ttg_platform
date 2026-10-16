@@ -1,7 +1,11 @@
 import { computed, reactive } from 'vue'
+import { ApiError } from '../api/client'
 import { authApi } from '../api/endpoints'
 import { clearToken, getToken, setToken } from '../api/token'
 import type { UserProfile } from '../api/types'
+
+/** 后端"未登录或登录已失效"的业务码（契约 §8）。只有它代表**令牌被服务端拒绝**。 */
+const UNAUTHORIZED_CODE = 40100
 
 /**
  * 登录态。**没有引入 Pinia**：本批只有一个全局状态（谁登录了），
@@ -48,11 +52,19 @@ async function refreshMe(): Promise<void> {
   }
   try {
     state.user = await authApi.me()
-  } catch {
-    // 令牌失效（401 已由 client 清掉 localStorage）→ 回到未登录态
-    clearToken()
-    state.token = null
-    state.user = null
+  } catch (e) {
+    // 只有**服务端明确拒绝令牌**（401 / 40100）才是"登录失效"。
+    // `client.ts` 已在 401 那一层清掉 localStorage，这里把内存态对齐。
+    if (e instanceof ApiError && e.code === UNAUTHORIZED_CODE) {
+      clearToken()
+      state.token = null
+      state.user = null
+    } else {
+      // 被 abort（`page.reload()` / 导航打断）、断网、`5xx` 等**都不是令牌失效**：
+      // 清令牌是破坏性动作，会把**可恢复的失败**升级成掉登录——批次 12 那 1/6 次偶发红就是这么来的
+      // （待办 D19）。令牌保留、`user` 留空：守卫按"有没有令牌"放行，页面自己的请求失败会自己报错。
+      state.user = null
+    }
   } finally {
     state.ready = true
   }
