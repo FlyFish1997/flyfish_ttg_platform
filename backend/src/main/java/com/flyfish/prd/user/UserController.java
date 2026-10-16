@@ -42,4 +42,30 @@ public class UserController {
     public ApiResponse<UserDtos.UserProfile> me() {
         return ApiResponse.ok(UserDtos.UserProfile.of(userService.requireById(CurrentUser.id())));
     }
+
+    /**
+     * 改自己的密码（批次 14，契约 §22.1 / 待办 D8）。
+     *
+     * **路径里没有用户 ID**：改谁一律由令牌里的 `sub` 决定（{@link CurrentUser}），
+     * 所以"改别人的密码"这件事在形式上不存在。
+     *
+     * ⚠️ **改密后当前令牌也失效**（`token_version + 1`）：调用方拿到 200 之后必须重新登录。
+     */
+    @PostMapping("/users/me/password")
+    public ApiResponse<Void> changePassword(@Valid @RequestBody UserDtos.ChangePasswordRequest request) {
+        userService.changePassword(CurrentUser.id(), request.oldPassword(), request.newPassword());
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 登出（批次 14，契约 §22.1）：让手里这个令牌失效（`token_version + 1`）。
+     *
+     * 无请求体；**幂等**——令牌已经失效时再调，安全链会先给 `401/40100`，前端把 401 也当登出成功
+     * （本地清令牌 + 回登录页），所以这里不需要为"重复登出"再补一条成功路径。
+     */
+    @PostMapping("/auth/logout")
+    public ApiResponse<Void> logout() {
+        userService.logout(CurrentUser.id());
+        return ApiResponse.ok();
+    }
 }

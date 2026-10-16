@@ -76,7 +76,19 @@ if ($WithFrontend) {
     $probeDir    = Join-Path $repoRoot '.probe'
     $frontendUrl = 'http://127.0.0.1:5173'
 
-    $listening = Get-NetTCPConnection -State Listen -LocalPort 5173 -ErrorAction SilentlyContinue
+    # D21（契约 §22.2）：Get-NetTCPConnection 属于 NetTCPIP 模块。缺该模块的机器上
+    # 「命令不存在」在这里是**终止性**错误（$ErrorActionPreference='Stop'），
+    # -ErrorAction SilentlyContinue 抑制不了它。所以先探测可用性，不可用就降级为
+    # 「直接尝试起前端」——绝不 throw、绝不连累后端启动。
+    $hasPortProbe = $false
+    try { $hasPortProbe = [bool](Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) } catch { $hasPortProbe = $false }
+
+    if (-not $hasPortProbe) {
+        Write-Host '      无法探测端口（缺 NetTCPIP 模块 / Get-NetTCPConnection 不可用），已直接尝试启动前端' -ForegroundColor Yellow
+        $listening = $null
+    } else {
+        $listening = Get-NetTCPConnection -State Listen -LocalPort 5173 -ErrorAction SilentlyContinue
+    }
     if ($listening) {
         Write-Host "      5173 已在运行，跳过启动（$frontendUrl）" -ForegroundColor Yellow
     } elseif (-not (Test-Path (Join-Path $frontendDir 'node_modules'))) {

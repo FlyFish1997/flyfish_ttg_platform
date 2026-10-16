@@ -187,4 +187,44 @@ public class UserService {
         user.setUpdatedAt(LocalDateTime.now());
         return user;
     }
+
+    // ---------- 改密与登出（2026-10-16 批次 14，契约 §22.1 / 待办 D8）----------
+
+    /**
+     * 改密。**成功即 `token_version + 1`** → 该账号**所有已签发令牌立刻失效**（含发起改密的这个会话）。
+     *
+     * 为什么连当前会话也踢：契约 §12.1 早就冻结「禁用 / 改密都要 +1」。要"保留当前会话"就得区分
+     * "当前令牌"与"其它令牌"，那需要给 JWT 加令牌 ID —— 属新机制，本批不做。
+     *
+     * 两条否证要求（判据在 `AuthFlowTest`）：
+     * - 原密码不对 → `40103`，**且密码一个字没改**（不能"报错了却已经改了"）；
+     * - 新旧相同 → `40922`，**且令牌仍然有效**（不能把"没改"变成掉登录）。
+     */
+    @Transactional
+    public void changePassword(String userId, String oldPassword, String newPassword) {
+        UserEntity user = requireById(userId);
+        if (!passwordEncoder.matches(oldPassword, user.getPasswordHash())) {
+            throw new BizException(ErrorCode.OLD_PASSWORD_WRONG);
+        }
+        // 用 matches 判定"相同"而不是字符串相等：库里存的是 BCrypt 哈希，明文比不了。
+        if (passwordEncoder.matches(newPassword, user.getPasswordHash())) {
+            throw new BizException(ErrorCode.SAME_AS_OLD_PASSWORD);
+        }
+        user.setPasswordHash(passwordEncoder.encode(newPassword));
+        user.setTokenVersion(user.tokenVersionOrDefault() + 1);
+        user.setUpdatedAt(LocalDateTime.now());
+    }
+
+    /**
+     * 登出（单设备登出）。**`token_version + 1`** → 手里这个令牌立刻失效。
+     *
+     * 计数器是**账号级**的，所以同一账号的其它设备也会一起下线；真"只退一台"要令牌级标识（`jti`），
+     * 本批不做（契约 §22.3 效力边界）。
+     */
+    @Transactional
+    public void logout(String userId) {
+        UserEntity user = requireById(userId);
+        user.setTokenVersion(user.tokenVersionOrDefault() + 1);
+        user.setUpdatedAt(LocalDateTime.now());
+    }
 }

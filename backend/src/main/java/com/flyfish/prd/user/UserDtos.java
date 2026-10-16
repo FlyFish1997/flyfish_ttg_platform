@@ -56,6 +56,20 @@ public final class UserDtos {
     public record TokenResponse(String token, String userId, String userType, String nickname) {
     }
 
+    /**
+     * 改密请求（批次 14，契约 §22.1）。
+     *
+     * 两个字段都必填：`oldPassword` 用 {@code @NotBlank}（**刻意不套强度策略**——它是"当前密码"，
+     * 历史密码可能不满足现在的策略，套上去会把合法用户挡在门外）；
+     * `newPassword` 用 {@code @ValidPassword}（强度策略只约束"设置新密码"，同注册 / 建店家）。
+     */
+    public record ChangePasswordRequest(
+            @jakarta.validation.constraints.NotBlank String oldPassword,
+
+            @jakarta.validation.constraints.NotBlank
+            @com.flyfish.prd.common.validation.ValidPassword String newPassword) {
+    }
+
     public record UserProfile(
             String userId,
             String userType,

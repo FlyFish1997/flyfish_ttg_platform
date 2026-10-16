@@ -70,11 +70,61 @@ async function refreshMe(): Promise<void> {
   }
 }
 
-function logout(): void {
+/**
+ * **纯本地清态**（不调任何接口）：把 localStorage 与内存态一起回到未登录。
+ *
+ * 这就是改动前 `logout()` 的那三行——单独抽出来保留，供**不需要（或不能）调接口**的路径复用
+ * （如 401 之后的对齐、改密成功后的强制下线），也保证「登出流程」与「本地清态」两件事
+ * 各自可以单独理解、单独测试。
+ */
+function clearSession(): void {
   clearToken()
   state.token = null
   state.user = null
   state.ready = false
 }
 
-export const auth = { state, isLoggedIn, isAdmin, isShop, login, register, refreshMe, logout }
+/**
+ * 登出（契约 §22.1 / D8）：**先调接口、再清本地**。
+ *
+ * `POST /api/auth/logout` 让服务端把 `token_version + 1`——**手里这个令牌当场失效**。
+ * 契约明确：令牌已失效时该端点仍回 `401/40100`，且「前端据此也当登出成功处理」，
+ * 所以这里**无论成功还是失败都继续清本地**：网络层失败更不能把人留在「看起来已登录」的状态。
+ * 换句话说，前端不需要为登出做专门的成功判断。
+ */
+async function logout(): Promise<void> {
+  try {
+    await authApi.logout()
+  } catch {
+    // 有意吞掉：401（幂等）/ 网络失败都不该阻断「清本地 + 回登录页」。
+  } finally {
+    clearSession()
+  }
+}
+
+/**
+ * 改自己的密码（契约 §22.1 / D8；端点与错误码见 `api/endpoints.ts`）。
+ *
+ * ⚠️ **成功后立刻清本地**：后端 `token_version + 1`，**全部设备**（含发起改密的这个会话）
+ * 的下一次请求都会 `40100`。留着本地令牌只会让界面显示「已登录」而实际处处 401，
+ * 所以这里直接回到未登录态——调用方接着提示「密码已修改，请重新登录」并送 `/login`。
+ *
+ * 失败（`40103` / `40922` / `40000`）原样抛出 `ApiError`，由表单按 `code` 分支显示。
+ */
+async function changePassword(oldPassword: string, newPassword: string): Promise<void> {
+  await authApi.changePassword(oldPassword, newPassword)
+  clearSession()
+}
+
+export const auth = {
+  state,
+  isLoggedIn,
+  isAdmin,
+  isShop,
+  login,
+  register,
+  refreshMe,
+  logout,
+  changePassword,
+  clearSession
+}

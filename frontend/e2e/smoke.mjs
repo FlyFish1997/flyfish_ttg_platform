@@ -1282,6 +1282,202 @@ await check('批次13：被 abort 的 /api/users/me 不得清掉令牌、不得�
   }
 })
 
+/**
+ * =====================================================================================
+ * 批次 14（契约 §22.1 / D8）：改密的**版本闸**必须真的生效，且演示账号必须被复原
+ *
+ * 这一条故意放在**最后**：它会 `token_version + 1`，把**所有设备**（含主 context 此刻手里的
+ * 令牌）一起踢下线——放中间会让后面所有店家判据成片假红。既有 26 条的语义一个字没改。
+ *
+ * 它验四件事（一件都不少）：
+ * 1. 界面上改密成功 → 提示「密码已修改，请重新登录」+ 回 `/login`（当前令牌也失效）；
+ * 2. **旧令牌是服务端吊销的**：直接拿改密前的令牌打 `GET /api/users/me` → `401/40100`
+ *    （只看"本地被清了"证明不了版本闸，因为本地清态在客户端也能发生）；
+ * 3. 旧密码不能再登录（`40101`）、**新密码能登录**；
+ * 4. **把密码改回原值**，并再登录一次确认——不复原的话，下一次运行第 3 条判据就会红。
+ *
+ * 用**独立 browser context**：这条判据要求「一开始是演示账号的登录态」，不假定主 context 的状态。
+ * =====================================================================================
+ */
+/** 临时密码：9~13 位、含字母与数字、无特殊字符（Q-49 的密码策略）。 */
+const TEMP_PASSWORD = process.env.E2E_TEMP_PASSWORD ?? 'Demo123456'
+
+/**
+ * **兜底复原**演示账号密码（`finally` 里调）。
+ *
+ * 为什么必须有它：这条判据中途任何一步失败都会让 demo_shop 停在临时密码上，而演示账号的密码
+ * 是**后续所有冒烟运行的入口**——不复原就是把一次红变成"以后每次都红"。
+ *
+ * 直接打接口而不是走界面：此时页面可能已经不在登录态、也不该再依赖界面能否渲染。
+ * 先试原密码（说明没改成功或已经复原），再试临时密码（真改了，就改回来）。
+ */
+async function restoreDemoPassword(target) {
+  return target.evaluate(
+    async ({ user, original, temporary }) => {
+      const post = async (path, body, token) => {
+        const headers = { 'Content-Type': 'application/json' }
+        if (token) {
+          headers.Authorization = `Bearer ${token}`
+        }
+        const resp = await fetch(path, {
+          method: 'POST',
+          headers,
+          cache: 'no-store',
+          body: JSON.stringify(body)
+        })
+        return { status: resp.status, body: await resp.json().catch(() => null) }
+      }
+
+      for (const candidate of [original, temporary]) {
+        const login = await post('/api/auth/login', { loginName: user, password: candidate })
+        if (login.body?.code !== 0 || !login.body?.data?.token) {
+          continue
+        }
+        if (candidate === original) {
+          return { ok: true, via: 'original' }
+        }
+        const back = await post(
+          '/api/users/me/password',
+          { oldPassword: candidate, newPassword: original },
+          login.body.data.token
+        )
+        return { ok: back.body?.code === 0, via: 'temporary', detail: back.body }
+      }
+      return { ok: false, via: 'none', detail: '原密码与临时密码都登不进去' }
+    },
+    { user: USER, original: PASSWORD, temporary: TEMP_PASSWORD }
+  )
+}
+
+await check('批次14：改密后旧令牌立刻失效、新密码可登录，并把演示账号改回原密码（D8）', async () => {
+  const pwContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const pwPage = await pwContext.newPage()
+  const pwErrors = []
+  pwPage.on('pageerror', (e) => pwErrors.push(e.message))
+  try {
+    // ① 前置：用演示账号的**原密码**登录
+    await pwPage.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    const loginInputs = pwPage.locator('input')
+    await loginInputs.nth(0).fill(USER)
+    await loginInputs.nth(1).fill(PASSWORD)
+    await pwPage.getByRole('button', { name: '登录' }).click()
+    await pwPage.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
+    await pwPage.waitForSelector('.el-menu', { timeout: 15000 })
+    const oldToken = await pwPage.evaluate(() => localStorage.getItem('flyfish.token'))
+    must(!!oldToken, '前置不成立：改密前 localStorage 里应有令牌')
+
+    // ② 走界面改密：入口在布局右上角，弹窗标题「修改密码」
+    await pwPage.getByRole('button', { name: '修改密码' }).click()
+    const dialog = pwPage.locator('.el-dialog').filter({ hasText: '修改密码' }).first()
+    await dialog.waitFor({ state: 'visible', timeout: 15000 })
+    await dialog.getByPlaceholder('当前密码').fill(PASSWORD)
+    // `exact`：不加它会连「再输一遍新密码」一起匹配到（两个占位符互为子串）
+    await dialog.getByPlaceholder('新密码', { exact: true }).fill(TEMP_PASSWORD)
+    await dialog.getByPlaceholder('再输一遍新密码').fill(TEMP_PASSWORD)
+    await dialog.getByRole('button', { name: '确认修改' }).click()
+
+    // ③ 成功 = 提示「密码已修改，请重新登录」+ 回 /login，且本地令牌被清（当前令牌也失效）
+    await pwPage
+      .locator('.el-message')
+      .filter({ hasText: '密码已修改，请重新登录' })
+      .first()
+      .waitFor({ state: 'visible', timeout: 15000 })
+      .catch(async () => {
+        const alerts = (await pwPage.locator('.el-alert').allInnerTexts()).join(' | ')
+        throw new Error(`改密成功后应提示「密码已修改，请重新登录」，实际页面提示：${alerts || '（无）'}`)
+      })
+    await pwPage.waitForURL((u) => u.pathname.startsWith('/login'), { timeout: 15000 })
+    const tokenAfterChange = await pwPage.evaluate(() => localStorage.getItem('flyfish.token'))
+    must(tokenAfterChange === null, `改密成功后本地令牌应被清掉，实际 ${String(tokenAfterChange)}`)
+
+    // ④ **旧令牌是服务端吊销的**：拿改密前的令牌直接打需认证端点 → 401 / 40100
+    //    （版本闸 +1；"本地被清了"证明不了这件事，本地清态在客户端也能发生）
+    const oldTokenProbe = await pwPage.evaluate(async (token) => {
+      const resp = await fetch('/api/users/me', {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store'
+      })
+      return { status: resp.status, body: await resp.json().catch(() => null) }
+    }, oldToken)
+    must(
+      oldTokenProbe.status === 401,
+      `改密后旧令牌应被服务端拒（HTTP 401），实际 ${oldTokenProbe.status}：${JSON.stringify(oldTokenProbe.body)}`
+    )
+    must(
+      oldTokenProbe.body?.code === 40100,
+      `改密后旧令牌应回 40100，实际：${JSON.stringify(oldTokenProbe.body)}`
+    )
+
+    // ⑤ 旧密码不能再登录（40101）
+    const oldPasswordLogin = await pwPage.evaluate(
+      async (req) => {
+        const resp = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          body: JSON.stringify(req)
+        })
+        return { status: resp.status, body: await resp.json().catch(() => null) }
+      },
+      { loginName: USER, password: PASSWORD }
+    )
+    must(
+      oldPasswordLogin.body?.code === 40101,
+      `改密后旧密码不该还能登录（应回 40101），实际：${JSON.stringify(oldPasswordLogin.body)}`
+    )
+
+    // ⑥ 把旧令牌写回 localStorage（模拟「另一台设备上还留着旧令牌」）→ 下一次受保护导航必须落 /login
+    await pwPage.evaluate((token) => localStorage.setItem('flyfish.token', token), oldToken)
+    await pwPage.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+    await pwPage.waitForURL((u) => u.pathname.startsWith('/login'), { timeout: 15000 })
+    const tokenAfterKick = await pwPage.evaluate(() => localStorage.getItem('flyfish.token'))
+    must(tokenAfterKick === null, `服务端拒绝旧令牌后应清掉本地令牌，实际 ${String(tokenAfterKick)}`)
+
+    // ⑦ 用**新密码**重新登录成功
+    await pwPage.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    const newLoginInputs = pwPage.locator('input')
+    await newLoginInputs.nth(0).fill(USER)
+    await newLoginInputs.nth(1).fill(TEMP_PASSWORD)
+    await pwPage.getByRole('button', { name: '登录' }).click()
+    await pwPage.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
+    await pwPage.waitForSelector('.el-menu', { timeout: 15000 })
+
+    // ⑧ **必须把演示账号改回原密码**：否则下一次运行的旧密码登录（第 3 条判据起）全红
+    await pwPage.getByRole('button', { name: '修改密码' }).click()
+    const restoreDialog = pwPage.locator('.el-dialog').filter({ hasText: '修改密码' }).first()
+    await restoreDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await restoreDialog.getByPlaceholder('当前密码').fill(TEMP_PASSWORD)
+    await restoreDialog.getByPlaceholder('新密码', { exact: true }).fill(PASSWORD)
+    await restoreDialog.getByPlaceholder('再输一遍新密码').fill(PASSWORD)
+    await restoreDialog.getByRole('button', { name: '确认修改' }).click()
+    await pwPage.waitForURL((u) => u.pathname.startsWith('/login'), { timeout: 15000 })
+
+    // ⑨ 复原判据：**原密码又能登录**（这一步才真正证明演示账号没被改坏）
+    await pwPage.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    const backInputs = pwPage.locator('input')
+    await backInputs.nth(0).fill(USER)
+    await backInputs.nth(1).fill(PASSWORD)
+    await pwPage.getByRole('button', { name: '登录' }).click()
+    await pwPage.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 }).catch(async () => {
+      const alerts = (await pwPage.locator('.el-alert').allInnerTexts()).join(' | ')
+      throw new Error(`改回原密码后旧密码应能登录，实际停在 ${new URL(pwPage.url()).pathname}；页面提示：${alerts}`)
+    })
+    await pwPage.waitForSelector('.el-menu', { timeout: 15000 })
+
+    must(pwErrors.length === 0, `改密流程不该有未捕获异常：${pwErrors.join(' | ')}`)
+    await pwPage.screenshot({ path: path.join(OUT, '19-change-password.png') })
+  } finally {
+    // 兜底复原：中途失败也必须把演示账号弄回原密码，否则下一次冒烟从第 3 条起全红
+    const fix = await restoreDemoPassword(pwPage).catch((e) => ({ ok: false, via: 'error', detail: String(e) }))
+    if (!fix.ok) {
+      console.error(
+        `WARN  演示账号密码复原未确认（${JSON.stringify(fix)}）——请手工把 ${USER} 的密码改回 ${PASSWORD}`
+      )
+    }
+    await pwContext.close()
+  }
+})
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

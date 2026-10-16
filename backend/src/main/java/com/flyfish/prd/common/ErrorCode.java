@@ -48,6 +48,13 @@ public enum ErrorCode {
 
     UNAUTHORIZED(40100, HttpStatus.UNAUTHORIZED, "未登录或登录已失效"),
     BAD_CREDENTIALS(40101, HttpStatus.UNAUTHORIZED, "账号或密码不正确"),
+    /**
+     * 批次 14（契约 §22.1）：改密时 `oldPassword` 与当前密码不一致。
+     *
+     * 为什么单给一个码而不是复用 {@link #BAD_CREDENTIALS}：改密是**已登录**状态的校验——
+     * 调用方必须能区分「原密码填错了」与「登录失效了（40100）」，前者是表单错误、后者要跳登录页。
+     */
+    OLD_PASSWORD_WRONG(40103, HttpStatus.UNAUTHORIZED, "原密码不正确"),
 
     FORBIDDEN(40300, HttpStatus.FORBIDDEN, "没有权限"),
     USER_DISABLED(40301, HttpStatus.FORBIDDEN, "账号已被禁用或注销"),
@@ -106,6 +113,13 @@ public enum ErrorCode {
     CARD_ALREADY_IN_CAMPAIGN(40920, HttpStatus.CONFLICT, "这张卡已经在这个战役里了"),
     /** 批次 10（校验 19）：这个战役里，同一卡主已有一张在用的玩家卡（§18.5）。 */
     CARD_ALREADY_ACTIVE_IN_CAMPAIGN(40921, HttpStatus.CONFLICT, "这个战役里你已有一张在用的卡"),
+    /**
+     * 批次 14（契约 §22.1）：改密时新密码与原密码相同。
+     *
+     * 相同就是"没改"，而改密会 `token_version + 1` 把用户踢下线——那等于**把无操作变成掉登录**，
+     * 所以这里直接拒绝（否证判据：报这个码时令牌必须仍然有效）。
+     */
+    SAME_AS_OLD_PASSWORD(40922, HttpStatus.CONFLICT, "新密码与原密码相同"),
 
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

@@ -57,7 +57,27 @@ export const authApi = {
   register: (loginName: string, password: string, nickname?: string) =>
     http.post<UserProfile>('/api/auth/register', { loginName, password, nickname }, true),
 
-  me: () => http.get<UserProfile>('/api/users/me')
+  me: () => http.get<UserProfile>('/api/users/me'),
+
+  /**
+   * 改自己的密码（契约 §22.1 / D8）。**带令牌**（服务端从令牌取 `sub`，路径里没有用户 ID，
+   * 所以「改别人的密码」在形式上不存在）。
+   *
+   * 成功 `data` 为 `null`。错误按 `code` 分支：
+   * `40103` 原密码不正确 / `40922` 新旧相同 / `40000` 新密码不满足强度（`message` 带字段名）。
+   *
+   * ⚠️ **成功 = 当前令牌也失效**（后端 `token_version + 1`，契约 §22.1）：调用方必须把本地清态并回登录页。
+   */
+  changePassword: (oldPassword: string, newPassword: string) =>
+    http.post<null>('/api/users/me/password', { oldPassword, newPassword }),
+
+  /**
+   * 登出（契约 §22.1 / D8）：让**手里这一个令牌**失效（后端 `token_version + 1`）。**带令牌**；无请求体。
+   *
+   * **幂等**：令牌已失效时后端仍回 `401/40100`——前端据此也当登出成功处理
+   * （见 `stores/auth.ts` 的 `logout()`：无论成功还是 401 都继续清本地）。
+   */
+  logout: () => http.post<null>('/api/auth/logout')
 }
 
 export const adminApi = {

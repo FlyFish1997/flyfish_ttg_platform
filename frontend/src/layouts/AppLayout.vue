@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { auth } from '../stores/auth'
 import { dict } from '../stores/dict'
+import ChangePasswordDialog from '../views/auth/ChangePasswordDialog.vue'
 
 /** 菜单可见性口径（`docs/接口契约.md` §14.1 权限矩阵 + §14.6 裁定）。 */
 type MenuAudience =
@@ -114,8 +115,24 @@ const displayName = computed(
 )
 const userTypeLabel = computed(() => dict.label('USER_TYPE', auth.state.user?.userType))
 
-function onLogout(): void {
-  auth.logout()
+/**
+ * 登出（契约 §22.1 / D8）：**先调 `POST /api/auth/logout`、再清本地**——
+ * 只清本地的话服务端那个令牌仍然有效（无状态 JWT 的固有缺口，本批补的就是这个触发点）。
+ * `auth.logout()` 无论成功还是 401 都会清本地，所以这里只管接着把人送回登录页。
+ */
+async function onLogout(): Promise<void> {
+  await auth.logout()
+  void router.push('/login')
+}
+
+/** 「修改密码」弹窗（契约 §22.1 / D8）。 */
+const showChangePassword = ref(false)
+
+/**
+ * 改密成功 = 后端 `token_version + 1` = **全部设备（含当前会话）的令牌都失效**，
+ * `auth.changePassword()` 已经把本地登出态清干净，这里只负责把人送回 `/login`。
+ */
+function onPasswordChanged(): void {
   void router.push('/login')
 }
 </script>
@@ -143,6 +160,9 @@ function onLogout(): void {
           <el-tag v-if="auth.state.user" size="small" type="info">{{ userTypeLabel }}</el-tag>
         </span>
         <!-- 未登录态不给退出按钮：登录 / 注册页在布局之外，这里出现未登录只可能是令牌刚失效 -->
+        <el-button v-if="auth.isLoggedIn.value" link type="primary" @click="showChangePassword = true">
+          修改密码
+        </el-button>
         <el-button v-if="auth.isLoggedIn.value" link type="primary" @click="onLogout">退出登录</el-button>
       </el-header>
 
@@ -150,6 +170,9 @@ function onLogout(): void {
         <router-view />
       </el-main>
     </el-container>
+
+    <!-- 改密与登出是两件事：这里只挂弹窗，成功后由 `onPasswordChanged` 统一送 `/login` -->
+    <ChangePasswordDialog v-model="showChangePassword" @changed="onPasswordChanged" />
   </el-container>
 </template>
 

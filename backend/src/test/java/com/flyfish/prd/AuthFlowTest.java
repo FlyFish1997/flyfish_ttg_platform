@@ -240,6 +240,144 @@ class AuthFlowTest extends AbstractApiTest {
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.UNAUTHORIZED.code());
     }
 
+    // ---------- 改密与登出（批次 14，契约 §22.1 / 待办 D8） ----------
+
+    /**
+     * **核心判据（两步）**：改密成功后，用**改密前**的令牌再打一次需认证端点 → `40100`。
+     *
+     * 为什么必须"两步"：只断言改密接口返回 200，证明不了"旧令牌真的失效了"——
+     * 而这正是「令牌主动吊销收尾」这项的全部意义（契约 §22.1）。
+     */
+    @Test
+    void changePasswordInvalidatesOldToken() {
+        String loginName = "it_cp_" + suffix;
+        String oldPassword = DEFAULT_PASSWORD;
+        String newPassword = "newsecret456";
+        userService.createUser(loginName, oldPassword, loginName, Roles.PLAYER);
+        String oldToken = login(loginName, oldPassword);
+
+        // 前置：改密前这个令牌是好用的
+        assertThat(exchange(HttpMethod.GET, "/api/users/me", null, oldToken).getStatusCode())
+                .as("前置不成立：改密前令牌应当有效")
+                .isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<Map> changed = exchange(HttpMethod.POST, "/api/users/me/password",
+                Map.of("oldPassword", oldPassword, "newPassword", newPassword), oldToken);
+        assertThat(changed.getStatusCode()).as("body %s", changed.getBody()).isEqualTo(HttpStatus.OK);
+
+        // 第一步：改密前的令牌立刻失效
+        ResponseEntity<Map> afterOld = exchange(HttpMethod.GET, "/api/users/me", null, oldToken);
+        assertThat(afterOld.getStatusCode())
+                .as("改密后旧令牌必须立刻失效（版本闸 +1）：body %s", afterOld.getBody())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(afterOld.getBody().get("code")).isEqualTo(ErrorCode.UNAUTHORIZED.code());
+
+        // 第二步：新密码能登录、旧密码不能
+        assertThat(login(loginName, newPassword)).as("新密码应当能登录").isNotBlank();
+        ResponseEntity<Map> withOldPassword = exchange(HttpMethod.POST, "/api/auth/login",
+                Map.of("loginName", loginName, "password", oldPassword), null);
+        assertThat(withOldPassword.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(withOldPassword.getBody().get("code")).isEqualTo(ErrorCode.BAD_CREDENTIALS.code());
+    }
+
+    /** 否证①：原密码错 → `40103`，**且密码没被改**（用旧密码仍能登录）。 */
+    @Test
+    void wrongOldPasswordIsRejectedAndPasswordUnchanged() {
+        String loginName = "it_cpw_" + suffix;
+        String token = createUserAndLogin(loginName, Roles.PLAYER);
+
+        ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/users/me/password",
+                Map.of("oldPassword", "wrongpass123", "newPassword", "newsecret456"), token);
+
+        assertThat(resp.getStatusCode()).as("body %s", resp.getBody()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.OLD_PASSWORD_WRONG.code());
+
+        // 否证：不能"报错了却已经改了"
+        assertThat(login(loginName, DEFAULT_PASSWORD)).as("原密码报错后，旧密码必须仍然可用").isNotBlank();
+    }
+
+    /** 否证②：新旧相同 → `40922`，**且令牌仍然有效**（不得把"没改"变成掉登录）。 */
+    @Test
+    void sameNewPasswordIsRejectedAndTokenStillValid() {
+        String loginName = "it_cps_" + suffix;
+        String token = createUserAndLogin(loginName, Roles.PLAYER);
+
+        ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/users/me/password",
+                Map.of("oldPassword", DEFAULT_PASSWORD, "newPassword", DEFAULT_PASSWORD), token);
+
+        assertThat(resp.getStatusCode()).as("body %s", resp.getBody()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.SAME_AS_OLD_PASSWORD.code());
+
+        assertThat(exchange(HttpMethod.GET, "/api/users/me", null, token).getStatusCode())
+                .as("被拒的改密不得消耗令牌版本号")
+                .isEqualTo(HttpStatus.OK);
+    }
+
+    /** 否证③：新密码不满足强度策略 → `40000`，且 message 带字段名。 */
+    @Test
+    void weakNewPasswordIsRejected() {
+        String loginName = "it_cpk_" + suffix;
+        String token = createUserAndLogin(loginName, Roles.PLAYER);
+
+        ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/users/me/password",
+                Map.of("oldPassword", DEFAULT_PASSWORD, "newPassword", "short"), token);
+
+        assertThat(resp.getStatusCode()).as("body %s", resp.getBody()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+        assertThat(resp.getBody().get("message").toString()).contains("newPassword");
+    }
+
+    /** 否证④：没带令牌改密 → `40100`（新端点不属于 `permitAll`）。 */
+    @Test
+    void changePasswordRequiresToken() {
+        ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/users/me/password",
+                Map.of("oldPassword", DEFAULT_PASSWORD, "newPassword", "newsecret456"), null);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.UNAUTHORIZED.code());
+    }
+
+    /** 登出后同一令牌立刻失效（核心判据）。 */
+    @Test
+    void logoutInvalidatesSameToken() {
+        String loginName = "it_lo_" + suffix;
+        String token = createUserAndLogin(loginName, Roles.PLAYER);
+
+        ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/auth/logout", null, token);
+        assertThat(resp.getStatusCode()).as("body %s", resp.getBody()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<Map> after = exchange(HttpMethod.GET, "/api/users/me", null, token);
+        assertThat(after.getStatusCode()).as("登出后同一令牌必须失效：body %s", after.getBody())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(after.getBody().get("code")).isEqualTo(ErrorCode.UNAUTHORIZED.code());
+    }
+
+    /** 否证⑤：无效令牌登出 → 同样 `40100`（幂等；前端把 401 也当登出成功）。 */
+    @Test
+    void logoutWithGarbageTokenIsUnauthorized() {
+        ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/auth/logout", null, "not-a-real-token");
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.UNAUTHORIZED.code());
+    }
+
+    /** 否证⑥：改密 / 登出**不得**影响别的账号的令牌（版本闸是账号级的）。 */
+    @Test
+    void changingOneAccountDoesNotAffectAnother() {
+        String loginA = "it_iso_a_" + suffix;
+        String loginB = "it_iso_b_" + suffix;
+        String tokenA = createUserAndLogin(loginA, Roles.PLAYER);
+        String tokenB = createUserAndLogin(loginB, Roles.PLAYER);
+
+        ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/users/me/password",
+                Map.of("oldPassword", DEFAULT_PASSWORD, "newPassword", "newsecret456"), tokenA);
+        assertThat(resp.getStatusCode()).as("body %s", resp.getBody()).isEqualTo(HttpStatus.OK);
+
+        assertThat(exchange(HttpMethod.GET, "/api/users/me", null, tokenB).getStatusCode())
+                .as("别的账号的令牌不得被连累")
+                .isEqualTo(HttpStatus.OK);
+    }
+
     // ---------- 方法级权限 + 「管理员是特殊的店家」 ----------
 
     @Test
