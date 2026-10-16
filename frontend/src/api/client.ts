@@ -27,14 +27,24 @@ export class ApiError extends Error {
 /** 开发期走 Vite 代理（同源，`BASE` 为空）；要指向别的后端就在 .env 里给 VITE_API_BASE。 */
 const BASE: string = import.meta.env.VITE_API_BASE ?? ''
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/**
+ * `noAuth = true` = **公开端点，不带 `Authorization`**（契约 §20.2 / D17）。
+ *
+ * 为什么需要它：后端安全过滤器在匹配 `permitAll` **之前**先处理 `Authorization` 头，
+ * 任何非法令牌一律先回 `401/40100`。所以 `POST /api/auth/login` 若带上 localStorage 里
+ * 残留的陈旧令牌，**密码正确也登不进去**（批次 11 复验报告 L1，确定性 3/3）。
+ * 默认 `false`：需认证的端点照旧带令牌，行为一个字不变。
+ */
+async function request<T>(method: string, path: string, body?: unknown, noAuth = false): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json'
   }
-  const token = getToken()
-  if (token) {
-    headers.Authorization = `Bearer ${token}`
+  if (!noAuth) {
+    const token = getToken()
+    if (token) {
+      headers.Authorization = `Bearer ${token}`
+    }
   }
 
   const resp = await fetch(`${BASE}${path}`, {
@@ -68,6 +78,6 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export const http = {
   get: <T>(path: string) => request<T>('GET', path),
-  post: <T>(path: string, body?: unknown) => request<T>('POST', path, body ?? {}),
-  put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body ?? {})
+  post: <T>(path: string, body?: unknown, noAuth?: boolean) => request<T>('POST', path, body ?? {}, noAuth),
+  put: <T>(path: string, body?: unknown, noAuth?: boolean) => request<T>('PUT', path, body ?? {}, noAuth)
 }

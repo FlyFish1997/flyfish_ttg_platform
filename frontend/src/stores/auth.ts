@@ -22,6 +22,12 @@ const isAdmin = computed(() => state.user?.userType === 'ADMIN')
 const isShop = computed(() => state.user?.userType === 'SHOP' || state.user?.userType === 'ADMIN')
 
 async function login(loginName: string, password: string): Promise<void> {
+  // 治「陈旧令牌 + 登录竞态」的另一半（契约 §20.2 / D17）：
+  // 提交**之前**无条件清掉旧令牌，让 localStorage 与 `state` 同步地回到未登录态。
+  // 另一半在 `api/endpoints.ts`：登录接口本身也不带 `Authorization`（`noAuth`）。
+  // 只清 localStorage 不清 `state.token` 会留下「界面以为已登录、实际没有令牌」的不一致。
+  clearToken()
+  state.token = null
   const token = await authApi.login(loginName, password)
   setToken(token.token)
   state.token = token.token

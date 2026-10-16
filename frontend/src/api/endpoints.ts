@@ -46,12 +46,16 @@ import type {
  */
 
 export const authApi = {
+  /**
+   * ⚠️ **公开端点，不带 `Authorization`**（契约 §20.2 / D17）——第三个实参 `true` 就是 `noAuth`。
+   * 带上陈旧令牌会让后端安全过滤器先回 `401/40100`，密码正确也登不进去。
+   */
   login: (loginName: string, password: string) =>
-    http.post<TokenResponse>('/api/auth/login', { loginName, password }),
+    http.post<TokenResponse>('/api/auth/login', { loginName, password }, true),
 
-  /** 注册**只产生玩家账号**（Q-48）；店家账号只能由管理员建。 */
+  /** 注册**只产生玩家账号**（Q-48）；店家账号只能由管理员建。同样**不带 `Authorization`**（§20.2）。 */
   register: (loginName: string, password: string, nickname?: string) =>
-    http.post<UserProfile>('/api/auth/register', { loginName, password, nickname }),
+    http.post<UserProfile>('/api/auth/register', { loginName, password, nickname }, true),
 
   me: () => http.get<UserProfile>('/api/users/me')
 }

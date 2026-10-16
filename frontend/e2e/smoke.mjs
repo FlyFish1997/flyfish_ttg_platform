@@ -1155,6 +1155,64 @@ await check('批次11：移动表单坐标基准 0 起（min=0、填 0 不被夹
   await page.screenshot({ path: path.join(OUT, '16-move-coordinate-base.png') })
 })
 
+// ---- 判据 8（批次 12 · D17）：陈旧令牌仍在 localStorage 时，密码正确必须能登进去 ----
+/**
+ * 缺陷（D17，批次 11 复验者发现，契约 §20.2）：`frontend/src/api/client.ts` 的 `request()`
+ * **无条件**给每个请求加 `Authorization`——包括 `POST /api/auth/login`；后端安全过滤器
+ * 在匹配 `permitAll` **之前**先处理 `Authorization`，非法令牌一律先回 `401/40100`。
+ * 于是「旧令牌还在、`refreshMe()` 的 401 还没回来就提交登录」→ 密码正确也提示「未登录或登录已失效」。
+ *
+ * 为什么这条判据不是「看时序的投机断言」：`/login` 是 `meta.public` 路由，守卫在
+ * `to.meta.public` 处**直接放行**、不会调 `refreshMe()`；应用启动时也没有别的地方拉 `/api/users/me`
+ * （`refreshMe()` 只有路由守卫与 `auth.login()` 两处调用方）。所以只要令牌是**预置**进去的，
+ * 「提交那一刻它仍在 localStorage」是确定的，不是概率——修前必红。
+ *
+ * 用**独立 browser context**：这条判据故意往 localStorage 写垃圾令牌，主 context 的登录态不能被动到。
+ */
+await check('批次12：localStorage 残留陈旧令牌时，密码正确仍能登进去（D17）', async () => {
+  const staleContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const stalePage = await staleContext.newPage()
+  const staleErrors = []
+  stalePage.on('pageerror', (e) => staleErrors.push(e.message))
+  try {
+    // 每个文档加载前预置陈旧令牌（贴近「上次没退干净」的真实场景；不用导航后再 setItem 这种时序写法）
+    await staleContext.addInitScript(() => {
+      localStorage.setItem('flyfish.token', 'garbage.token.value')
+    })
+    await stalePage.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    const tokenAtLoad = await stalePage.evaluate(() => localStorage.getItem('flyfish.token'))
+    must(
+      tokenAtLoad === 'garbage.token.value',
+      `前置不成立：/login 上陈旧令牌应仍在 localStorage，实际 ${String(tokenAtLoad)}`
+    )
+
+    const inputs = stalePage.locator('input')
+    await inputs.nth(0).fill(USER)
+    await inputs.nth(1).fill(PASSWORD)
+    await stalePage.getByRole('button', { name: '登录' }).click()
+
+    await stalePage
+      .waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
+      .catch(async () => {
+        const alerts = (await stalePage.locator('.el-alert').allInnerTexts()).join(' | ')
+        throw new Error(
+          `陈旧令牌下正确密码登录应成功（离开 /login），实际停在 ${new URL(stalePage.url()).pathname}；` +
+            `页面提示：${alerts}（根因：POST /api/auth/login 带上了 localStorage 里的陈旧 Authorization）`
+        )
+      })
+    await stalePage.waitForSelector('.el-menu', { timeout: 15000 })
+    const saved = await stalePage.evaluate(() => localStorage.getItem('flyfish.token'))
+    must(
+      !!saved && saved !== 'garbage.token.value',
+      `登录成功后 localStorage 里应是新令牌，实际 ${String(saved)}`
+    )
+    must(staleErrors.length === 0, `这条判据的页面不该有未捕获异常：${staleErrors.join(' | ')}`)
+    await stalePage.screenshot({ path: path.join(OUT, '17-stale-token-login.png') })
+  } finally {
+    await staleContext.close()
+  }
+})
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')
