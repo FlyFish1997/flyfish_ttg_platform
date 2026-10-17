@@ -18,7 +18,8 @@
 > 并顺带修掉验证者发现的错误路径 `500` 零字节 body）与**陈旧令牌下登录失败**（公开端点不带 `Authorization`）。
 > **还没做**：这里不列（同一件事只留一个来源）——唯一清单见 [`docs/待办事项.md`](docs/待办事项.md)。
 
-**从哪读起**：业务规则与待确认问题 → [`docs/业务规则契约.md`](docs/业务规则契约.md)；
+**从哪读起**：架构 / 选型 / 模块 / 文档边界 → [`docs/技术方案.md`](docs/技术方案.md)；
+业务规则与待确认问题 → [`docs/业务规则契约.md`](docs/业务规则契约.md)；
 表结构 → [`docs/表设计总览.md`](docs/表设计总览.md)；还没做的事 → [`docs/待办事项.md`](docs/待办事项.md)。
 
 ---
@@ -80,6 +81,7 @@ flyfish_prd/
 │   └── README.md                    ★ 改表结构看这里
 ├── start.ps1                         一键启动（见 docs/部署与启动.md）
 ├── docs/
+│   ├── 技术方案.md                   ★ 架构 / 选型 / 模块 / 横切机制 / 文档边界（先读这份）
 │   ├── 业务规则契约.md               ★ 这个系统有谁、做什么、什么规则（待确认问题在这里）
 │   ├── 表设计总览.md                 ★ 有哪些表、什么关系、为什么这么设计
 │   ├── 接口契约.md                   ★ 提供哪些接口、怎么调、错了长什么样
@@ -92,16 +94,9 @@ flyfish_prd/
 └── .gitignore
 ```
 
-## 技术栈（均为本机实测版本）
+## 技术栈
 
-| 层 | 选型 | 版本 |
-|---|---|---|
-| JDK | Oracle OpenJDK | 26.0.2.1（Spring Boot 4.1.1 官方支持 17–26） |
-| 构建 | Maven | 3.9.16 |
-| 后端 | Spring Boot / Hibernate | 4.1.1 / 7.4.5 |
-| 数据库 | H2 文件模式 | 2.4.240 |
-| 建表脚本生成 | ctdutil | 2.2.0（H2 分支） |
-| 前端（待建） | Vue 3 + TS + Vite + Element Plus | 见 `docs/环境约束清单.md` |
+选型、版本与实测依据见 [`docs/技术方案.md`](docs/技术方案.md) **§4**。本文件不再抄一份，避免两处版本读数漂移。
 
 ## 快速开始（后端）
 
@@ -162,20 +157,9 @@ node frontend/e2e/smoke.mjs           # 13 条：登录/错密码/7 个页面无
 
 ## 改表结构
 
-**不要直接改 `schema.sql`**（它是生成物）。走设计源：
-
-```bash
-# 1) 改 tools/schema/designs/*.json
-# 2) 重新生成
-node tools/schema/generate.mjs
-# 3) 补/改 backend/src/test/.../SchemaInitTest.java 的结构断言
-# 4) 验证
-cd backend && mvn test
-```
-
-详见 [`tools/schema/README.md`](tools/schema/README.md)。
-
-⚠️ 改字段后，**已有的 H2 文件库不会自动变更**（幂等脚本对已存在的表会跳过）。开发期请删掉 `backend/data/` 下的库文件重建。
+唯一真源是 `tools/schema/designs/*.json`；**不要直接改 `schema.sql`（它是生成物）**。
+操作步骤、幂等与重建约束见 [`tools/schema/README.md`](tools/schema/README.md)；
+表、字段与跨表决策见 [`docs/表设计总览.md`](docs/表设计总览.md)。本文件不重复这些步骤。
 
 ## 已验证 / 未验证
 
