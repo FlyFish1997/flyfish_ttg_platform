@@ -50,4 +50,4 @@
 - 若某个 `.ps1` 报 **`not digitally signed`**（不是「禁止运行脚本」），是**该文件带 Low 完整性标签**：
   `icacls <文件>` 的 `Mandatory Label` 行会显示 `Low`（`-ExecutionPolicy Bypass` 能跑、`Unrestricted` 报
   `AuthorizationManager check failed`）。**新建文件会继承所在目录的标签**，所以别在带 Low 标签的目录里新建 `.ps1`。
-  修法与残留见 [`docs/环境约束清单.md`](docs/环境约束清单.md) §4.2。
+  修法与清法见 [`docs/环境约束清单.md`](docs/环境约束清单.md) §4.2。
