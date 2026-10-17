@@ -34,7 +34,9 @@ import type {
   NpcCharacterView,
   PlayerBriefView,
   PlayerCharacterView,
+  ProfessionView,
   RaceAttrView,
+  RaceView,
   ScenarioView,
   SessionAttendanceView,
   ShareView,
@@ -242,6 +244,31 @@ export const npcApi = {
 export const raceAttrApi = {
   /** **登录即可**（店家建卡要用）。无行或 NULL 的项返回 `null`，调用方按 0 读。 */
   list: () => http.get<RaceAttrView[]>('/api/race-attrs')
+}
+
+/**
+ * 种族 / 职业**定义**（契约 **§27.2**，批次 20）。别和上面的 `raceAttrApi` 混：
+ * `raceAttrApi` 是种族**值**（五项属性修正），这里是种族 / 职业的**名称 / 说明 / 启停状态**。
+ *
+ * 本批前端**只读**：建卡表单改用启用项下拉、列表 / 详情显示名称（§27.6）。
+ * **管理员维护界面本批不做**（待办 D30），所以这里**没有** `create` / `update` /
+ * `enable` / `disable` —— 没有消费方的写入口不进这个文件（与 `raceAttrApi` 注释同一口径）。
+ *
+ * 两个列表**默认只返回启用项**（§27.1），正好是建卡下拉要的；`status=DISABLED` 只有管理员
+ * 有意义且本批无界面，所以 `list` 不暴露 `status` 参数。
+ */
+export const raceApi = {
+  list: () => http.get<RaceView[]>('/api/races'),
+
+  /** 详情：**任意状态**都可读；不存在 → `40417`。 */
+  get: (raceId: string) => http.get<RaceView>(`/api/races/${raceId}`)
+}
+
+/** 职业定义（契约 §27.2），与 {@link raceApi} 一一对应；不存在 → `40418`。 */
+export const professionApi = {
+  list: () => http.get<ProfessionView[]>('/api/professions'),
+
+  get: (professionId: string) => http.get<ProfessionView>(`/api/professions/${professionId}`)
 }
 
 /**

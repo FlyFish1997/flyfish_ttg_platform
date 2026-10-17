@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { characterApi, playerApi } from '../../api/endpoints'
+import { characterApi, playerApi, professionApi, raceApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
-import type { PlayerBriefView, PlayerCharacterView } from '../../api/types'
+import type { PlayerBriefView, PlayerCharacterView, ProfessionView, RaceView } from '../../api/types'
 
 /**
  * 我的角色卡（`docs/接口契约.md` §14.2，`/api/characters`）。**玩家侧主页面**。
@@ -22,6 +22,9 @@ import type { PlayerBriefView, PlayerCharacterView } from '../../api/types'
  * 4. **物品面板复用 `CharacterItemsPanel`**（§26.5，批次 19 补上）：玩家卡与 NPC 卡共用同一条
  *    `/api/characters/{id}/items`（§26.3），权限按卡主由后端判；本页只在行上加「物品」入口，
  *    弹窗里挂同一个组件、**关闭即卸载**——再次打开重新拉取，避免展示上一次的陈旧行。
+ * 5. **种族 / 职业是启用项下拉**（批次 20 · §27.6）：建卡表单不再手填 ID，选项显示名称、值用 ID；
+ *    列表 / 详情显示名称，**拿不到名称回退 ID**。两个定义列表默认只返回启用项（§27.1）；
+ *    加载失败时降级为手填 ID，**不挡建卡**。
  *
  * ⚠️ 交接点：本页 import 的 `characterApi` / `playerApi` / `PlayerCharacterView` / `PlayerBriefView`
  * 由 Lead 串行加进 `src/api/endpoints.ts` + `types.ts`（该目录是冻结契约，我不动）。
@@ -67,6 +70,65 @@ const playerSearchHint = ref('')
 
 const genderItems = computed(() => dict.items('GENDER'))
 
+/**
+ * 种族 / 职业**定义**（批次 20 · 契约 §27）：建卡下拉的数据源，列表 / 详情也用它把 ID 显示成名称。
+ *
+ * 两个列表默认只返回**启用项**（§27.1）。加载失败**不挡建卡**：那一项降级成手填 ID
+ * （§27.6「加载失败时降级为可手填输入」），显示处按「拿不到名称回退 ID」。
+ */
+const raceDefs = ref<RaceView[]>([])
+const professionDefs = ref<ProfessionView[]>([])
+const defsLoading = ref(false)
+const raceDefsError = ref('')
+const professionDefsError = ref('')
+
+const raceDefById = computed(() => {
+  const m = new Map<string, RaceView>()
+  for (const r of raceDefs.value) {
+    m.set(r.raceId, r)
+  }
+  return m
+})
+const professionDefById = computed(() => {
+  const m = new Map<string, ProfessionView>()
+  for (const p of professionDefs.value) {
+    m.set(p.professionId, p)
+  }
+  return m
+})
+
+/** 下拉选项文案：**显示名称，值用 ID**（§27.6）；名称取不到退成 ID。 */
+function raceLabel(r: RaceView): string {
+  return r.raceName?.trim() || r.raceId
+}
+
+function professionLabel(p: ProfessionView): string {
+  return p.professionName?.trim() || p.professionId
+}
+
+/** 列表 / 详情显示用：先查名称，**拿不到名称回退 ID**（§27.6）。 */
+function raceNameOf(raceId: string | null | undefined): string {
+  if (!raceId) {
+    return '—'
+  }
+  const def = raceDefById.value.get(raceId)
+  return def ? raceLabel(def) : raceId
+}
+
+function professionNameOf(professionId: string | null | undefined): string {
+  if (!professionId) {
+    return '—'
+  }
+  const def = professionDefById.value.get(professionId)
+  return def ? professionLabel(def) : professionId
+}
+
+/** 定义列表读不到时，在弹窗里说清「已降级为手填、不影响建卡」（§27.6）。 */
+const defsErrorText = computed(() => {
+  const parts = [raceDefsError.value, professionDefsError.value].filter(Boolean)
+  return parts.length > 0 ? `${parts.join('；')}（已降级为手填 ID，不影响建卡）` : ''
+})
+
 const detailRows = computed<{ label: string; value: string }[]>(() => {
   const c = detail.value
   if (!c) {
@@ -79,8 +141,8 @@ const detailRows = computed<{ label: string; value: string }[]>(() => {
     { label: '状态', value: dict.label('CHARACTER_STATUS', c.status) },
     { label: '角色名', value: c.characterName },
     { label: '性别', value: dict.label('GENDER', c.gender) || '—' },
-    { label: '种族ID', value: c.raceId ?? '—' },
-    { label: '职业ID', value: c.professionId ?? '—' },
+    { label: '种族', value: raceNameOf(c.raceId) },
+    { label: '职业', value: professionNameOf(c.professionId) },
     { label: '立绘地址', value: c.portraitUrl ?? '—' },
     { label: '角色介绍', value: c.background ?? '—' },
     { label: '创建时间', value: fmt(c.createdAt) },
@@ -134,6 +196,34 @@ async function load(): Promise<void> {
     errorText.value = errText(e)
   } finally {
     loading.value = false
+  }
+}
+
+/**
+ * 拉种族 / 职业**定义**（批次 20 · 契约 §27.2 的 `GET /api/races` 与 `/api/professions`）：
+ * 建卡下拉 + 列表 / 详情显示名称都靠它。
+ *
+ * 加载失败**不挡建卡**：那一项降级成手填 ID（§27.6）。两个请求互不牵连。
+ */
+async function loadDefinitions(): Promise<void> {
+  defsLoading.value = true
+  raceDefsError.value = ''
+  professionDefsError.value = ''
+  try {
+    try {
+      raceDefs.value = (await raceApi.list()) ?? []
+    } catch (e) {
+      raceDefs.value = []
+      raceDefsError.value = e instanceof ApiError ? e.message : '读取种族列表失败'
+    }
+    try {
+      professionDefs.value = (await professionApi.list()) ?? []
+    } catch (e) {
+      professionDefs.value = []
+      professionDefsError.value = e instanceof ApiError ? e.message : '读取职业列表失败'
+    }
+  } finally {
+    defsLoading.value = false
   }
 }
 
@@ -385,6 +475,7 @@ async function doTransfer(): Promise<void> {
 onMounted(() => {
   void dict.load()
   void load()
+  void loadDefinitions()
 })
 </script>
 
@@ -409,6 +500,12 @@ onMounted(() => {
         <el-table-column prop="characterName" label="角色名" min-width="160" />
         <el-table-column label="性别" width="100">
           <template #default="{ row }">{{ dict.label('GENDER', row.gender) || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="种族" min-width="110">
+          <template #default="{ row }">{{ raceNameOf(row.raceId) }}</template>
+        </el-table-column>
+        <el-table-column label="职业" min-width="110">
+          <template #default="{ row }">{{ professionNameOf(row.professionId) }}</template>
         </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
@@ -454,11 +551,57 @@ onMounted(() => {
             <el-option v-for="item in genderItems" :key="item.itemCode" :label="item.itemLabel" :value="item.itemCode" />
           </el-select>
         </el-form-item>
-        <el-form-item label="种族ID">
-          <el-input v-model="form.raceId" maxlength="32" placeholder="选填；须真实存在，否则 40400" />
+        <!--
+          种族 / 职业：**启用项下拉**（批次 20 · 契约 §27.6）。选项显示名称、值用 ID，可清空。
+          列表默认只返回启用项（§27.1）；**加载失败时降级为手填 ID**——建卡不能被列表接口挡住。
+          编辑态同样用下拉：只提交改动过的字段，清空仍按「后端只改非空项」给提示。
+        -->
+        <el-form-item label="种族">
+          <el-select
+            v-if="!raceDefsError"
+            v-model="form.raceId"
+            clearable
+            filterable
+            :loading="defsLoading"
+            placeholder="选启用中的种族（选填，可清空）"
+            class="w240"
+            data-testid="my-card-race-select"
+          >
+            <el-option v-for="r in raceDefs" :key="r.raceId" :label="raceLabel(r)" :value="r.raceId" />
+          </el-select>
+          <el-input
+            v-else
+            v-model="form.raceId"
+            maxlength="32"
+            placeholder="种族列表没读到：可手填种族ID（选填；须真实存在，否则 40400）"
+            data-testid="my-card-race-id"
+          />
         </el-form-item>
-        <el-form-item label="职业ID">
-          <el-input v-model="form.professionId" maxlength="32" placeholder="选填；须真实存在，否则 40400" />
+        <el-form-item label="职业">
+          <el-select
+            v-if="!professionDefsError"
+            v-model="form.professionId"
+            clearable
+            filterable
+            :loading="defsLoading"
+            placeholder="选启用中的职业（选填，可清空）"
+            class="w240"
+            data-testid="my-card-profession-select"
+          >
+            <el-option
+              v-for="p in professionDefs"
+              :key="p.professionId"
+              :label="professionLabel(p)"
+              :value="p.professionId"
+            />
+          </el-select>
+          <el-input
+            v-else
+            v-model="form.professionId"
+            maxlength="32"
+            placeholder="职业列表没读到：可手填职业ID（选填；须真实存在，否则 40400）"
+            data-testid="my-card-profession-id"
+          />
         </el-form-item>
         <el-form-item label="立绘地址">
           <el-input v-model="form.portraitUrl" maxlength="500" placeholder="选填" />
@@ -474,6 +617,14 @@ onMounted(() => {
           />
         </el-form-item>
       </el-form>
+      <el-alert
+        v-if="defsErrorText"
+        :title="defsErrorText"
+        type="warning"
+        :closable="false"
+        class="alert"
+        data-testid="my-card-defs-error"
+      />
       <el-text v-if="editingId" size="small" type="info">编辑只提交改动过的字段（后端「只改非空项」）。</el-text>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>

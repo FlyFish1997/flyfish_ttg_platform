@@ -11,9 +11,12 @@ import java.time.LocalDateTime;
  * 种族定义。对应 {@code T_RACE}——真源是 {@code tools/schema/designs/t-race.json}，这里只映射，
  * 不靠 JPA 反改表（{@code ddl-auto: none}）。
  *
- * 本类只为本批的**种族数值接口**服务：`GET /api/race-attrs` 要返回「全部种族」，
- * 所以需要把 {@code T_RACE} 读出来（此前它只被 {@code ReferenceValidator} 用 SQL 查存在性）。
- * 种族自身的维护接口不在本批（契约 §25.9），所以这里没有任何写方法。
+ * 两条使用线，别混：
+ * - **批次 17**：`GET /api/race-attrs` 要返回「全部种族」，所以 {@code RaceAttrService} 用它读；
+ * - **批次 20**（契约 §27）：种族定义自身的维护接口用 {@link RaceService} 读写本表。
+ *
+ * 种族值 `T_RACE_ATTR` **不在本实体上**：一张种族行配一行数值（{@link RaceAttrEntity}），
+ * 新建种族时**不写数值行**——「没配 = 五项按 0 读」是批次 17 的冻结口径（§27.5）。
  */
 @Entity
 @Table(name = "T_RACE")
@@ -42,6 +45,15 @@ public class RaceEntity {
     protected RaceEntity() {
     }
 
+    /** 新建一个种族定义：主键与审计时间由服务层给，状态由服务层定（启用）。 */
+    static RaceEntity create(String raceId, LocalDateTime now) {
+        RaceEntity race = new RaceEntity();
+        race.raceId = raceId;
+        race.createdAt = now;
+        race.updatedAt = now;
+        return race;
+    }
+
     public String getRaceId() {
         return raceId;
     }
@@ -50,12 +62,24 @@ public class RaceEntity {
         return raceName;
     }
 
+    public void setRaceName(String raceName) {
+        this.raceName = raceName;
+    }
+
     public String getRaceDesc() {
         return raceDesc;
     }
 
+    public void setRaceDesc(String raceDesc) {
+        this.raceDesc = raceDesc;
+    }
+
     public String getStatus() {
         return status;
+    }
+
+    public void setStatus(String status) {
+        this.status = status;
     }
 
     public LocalDateTime getCreatedAt() {
@@ -64,5 +88,9 @@ public class RaceEntity {
 
     public LocalDateTime getUpdatedAt() {
         return updatedAt;
+    }
+
+    public void setUpdatedAt(LocalDateTime updatedAt) {
+        this.updatedAt = updatedAt;
     }
 }

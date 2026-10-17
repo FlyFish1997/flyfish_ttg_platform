@@ -223,6 +223,43 @@ export interface RaceAttrView {
   charm: number | null
 }
 
+// ---------- 种族 / 职业定义（契约 §27，批次 20）----------
+
+/**
+ * 种族**定义**（`GET /api/races` 列表项 / `GET /api/races/{raceId}` 详情）。
+ *
+ * 与上面的 {@link RaceAttrView} 不是一回事：那个是种族**值**（五项属性修正），这个是种族本身的
+ * 名称 / 说明 / 启停状态。本批前端**只读**（建卡下拉 + 列表 / 详情显示名称）：
+ * 管理员的写接口界面留下一批（待办 D30）。
+ *
+ * 响应字段按契约 §27.3「`raceId`、名称、说明、`status`、`createdAt`、`updatedAt`」——
+ * 名称 / 说明取与请求字段同名的 `raceName` / `raceDesc`（`T_RACE` 的列名也是这两个，
+ * 与 `ItemView.itemName` / `itemDesc` 同一套命名习惯）。
+ *
+ * `raceName` 契约里是**必填**（≤ 200），但显示处一律按「名称取不到回退 ID」写
+ * （见各页的 `raceNameOf`），所以不假设它一定有值。
+ */
+export interface RaceView {
+  raceId: string
+  raceName: string
+  raceDesc: string | null
+  /** 字典 `ENABLE_STATUS`：ENABLED / DISABLED。列表**默认只返回启用项**（§27.1）。 */
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 职业**定义**（契约 **§27.2 / §27.3**），字段形状与 {@link RaceView} 一一对应。 */
+export interface ProfessionView {
+  professionId: string
+  professionName: string
+  professionDesc: string | null
+  /** 字典 `ENABLE_STATUS`；列表默认只返回启用项。 */
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
 /** `GET /api/players?keyword=` 的返回项（选人下拉用：玩家转让自己的卡、店家拉人）。 */
 export interface PlayerBriefView {
   userId: string

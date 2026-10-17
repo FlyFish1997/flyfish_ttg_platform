@@ -118,6 +118,15 @@ public enum ErrorCode {
     ITEM_NOT_FOUND(40415, HttpStatus.NOT_FOUND, "物品不存在"),
     /** 批次 18（契约 §26.4）：角色物品记录（`T_CHARACTER_ITEM` 的一行）不存在，或不属于这个角色。 */
     CHARACTER_ITEM_NOT_FOUND(40416, HttpStatus.NOT_FOUND, "角色物品记录不存在（或不属于这个角色）"),
+    /**
+     * 批次 20（契约 §27.4）：种族定义（`T_RACE`）不存在。
+     *
+     * 与通用的 {@link #NOT_FOUND} 分开：建卡时 `raceId` 指向不存在的种族仍是 `40400`
+     * （引用校验第 8 条不变，§27.7），只有**种族定义维护接口自己**找不到这一行时才是本码。
+     */
+    RACE_NOT_FOUND(40417, HttpStatus.NOT_FOUND, "种族不存在"),
+    /** 批次 20（契约 §27.4）：职业定义（`T_PROFESSION`）不存在（与 {@link #RACE_NOT_FOUND} 同理）。 */
+    PROFESSION_NOT_FOUND(40418, HttpStatus.NOT_FOUND, "职业不存在"),
 
     CONFLICT(40900, HttpStatus.CONFLICT, "状态冲突"),
     CHAPTER_NO_TAKEN(40901, HttpStatus.CONFLICT, "该剧本下已存在这个章节序号"),

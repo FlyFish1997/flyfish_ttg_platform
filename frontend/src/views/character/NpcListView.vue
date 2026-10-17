@@ -2,10 +2,16 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { npcApi, raceAttrApi } from '../../api/endpoints'
+import { npcApi, professionApi, raceApi, raceAttrApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
-import type { NpcCharacterCreateRequest, NpcCharacterView, RaceAttrView } from '../../api/types'
+import type {
+  NpcCharacterCreateRequest,
+  NpcCharacterView,
+  ProfessionView,
+  RaceAttrView,
+  RaceView
+} from '../../api/types'
 import {
   FREE_ATTR_POINTS,
   NPC_ATTR_KEYS,
@@ -32,8 +38,11 @@ import type { NpcAttrKey } from './attrRules'
  * 1. **旧行为一字不变**：数值一个都不填 = 请求里一个字不传 → 17 个数值字段全 `null`（§25.2 第 6 条）；
  * 2. **五项属性同给同省**：填一项就得五项都填，每项 ≥ 该种族族值，`Σ(属性−种族值)` 正好 10 点，
  *    否则点「创建」先被拦（同 §25.2 第 2/3/4/5 条，报文带 `40000` / `40010`，服务端仍兜底）；
- * 3. **种族值只是显示用的**：`raceId` 仍是自由文本，`GET /api/race-attrs` 按 `raceId` **精确匹配**，
+ * 3. **种族值只是显示用的**：`raceId` 仍是请求字段（批次 20 起由**启用项下拉**选出的 ID，
+ *    加载失败时降级为手填），`GET /api/race-attrs` 按 `raceId` **精确匹配**，
  *    匹配不到（或该种族没有种族值行、列为 NULL）一律按 **0** 算（§25.1 的读法）。
+ * 4. **种族 / 职业显示名称**（批次 20 · §27.6）：下拉选项显示名称、值用 ID；列表列显示名称，
+ *    拿不到名称（定义列表没读到 / 该定义已停用）就回退显示 ID。
  */
 const router = useRouter()
 
@@ -48,6 +57,18 @@ const saving = ref(false)
 const raceAttrs = ref<RaceAttrView[]>([])
 const raceLoading = ref(false)
 const raceErrorText = ref('')
+
+/**
+ * 种族 / 职业**定义**（批次 20 · 契约 §27）：建卡表单的下拉数据源，列表也用它把 ID 显示成名称。
+ *
+ * 两个列表**默认只返回启用项**（§27.1），正是建卡要的；加载失败**不挡建卡**：
+ * 对应下拉降级成手填 ID（§27.6 的「加载失败时降级为可手填输入」）。
+ */
+const raceDefs = ref<RaceView[]>([])
+const professionDefs = ref<ProfessionView[]>([])
+const defsLoading = ref(false)
+const raceDefsError = ref('')
+const professionDefsError = ref('')
 
 interface NpcCreateForm {
   characterName: string
@@ -85,6 +106,60 @@ const raceById = computed(() => {
   return m
 })
 
+/** 定义（名称 / 状态）按 ID 索引：列表列显示名称用；列表默认只含启用项。 */
+const raceDefById = computed(() => {
+  const m = new Map<string, RaceView>()
+  for (const r of raceDefs.value) {
+    m.set(r.raceId, r)
+  }
+  return m
+})
+const professionDefById = computed(() => {
+  const m = new Map<string, ProfessionView>()
+  for (const p of professionDefs.value) {
+    m.set(p.professionId, p)
+  }
+  return m
+})
+
+/**
+ * 下拉选项文案：**显示名称，值用 ID**（§27.6）。名称取不到时退成 ID——
+ * 契约把名称写成必填，但显示处不假设它一定有值（拿到 `null` / 空串就回退）。
+ */
+function raceLabel(r: RaceView): string {
+  return r.raceName?.trim() || r.raceId
+}
+
+function professionLabel(p: ProfessionView): string {
+  return p.professionName?.trim() || p.professionId
+}
+
+/**
+ * 列表 / 详情显示用：先查名称，**拿不到名称就回退 ID**（§27.6）。
+ * 拿不到有两种：定义列表没读到（降级），或这一行引用的定义已停用（列表默认只回启用项）。
+ */
+function raceNameOf(raceId: string | null | undefined): string {
+  if (!raceId) {
+    return '—'
+  }
+  const def = raceDefById.value.get(raceId)
+  return def ? raceLabel(def) : raceId
+}
+
+function professionNameOf(professionId: string | null | undefined): string {
+  if (!professionId) {
+    return '—'
+  }
+  const def = professionDefById.value.get(professionId)
+  return def ? professionLabel(def) : professionId
+}
+
+/** 定义列表读不到时，在弹窗里说清「已降级为手填、不影响建卡」（§27.6）。 */
+const defsErrorText = computed(() => {
+  const parts = [raceDefsError.value, professionDefsError.value].filter(Boolean)
+  return parts.length > 0 ? `${parts.join('；')}（已降级为手填 ID，不影响建卡）` : ''
+})
+
 /** 按 `raceId` **精确匹配**（不去空格以外做任何模糊匹配，也不拿 raceName 猜）。 */
 const matchedRace = computed<RaceAttrView | null>(() => {
   const id = form.raceId.trim()
@@ -104,11 +179,11 @@ const raceNote = computed(() => {
   }
   const id = form.raceId.trim()
   if (!id) {
-    return '还没填种族ID：五项种族值按 0 算。'
+    return '还没选种族：五项种族值按 0 算。'
   }
   const matched = matchedRace.value
   if (!matched) {
-    return `种族ID「${id}」不在种族表里 → 五项种族值按 0 算。`
+    return `所选种族「${id}」不在种族表里 → 五项种族值按 0 算。`
   }
   // 后端说「无行或列为 NULL → null」（§25.5）：T_RACE_ATTR 本批种子为空，所以多数种族会落在这里。
   // 计算仍按 0（§25.1 的读法），但要把"还没配"说出来，别让人以为真值就是 0。
@@ -164,6 +239,35 @@ async function loadRaceAttrs(): Promise<void> {
     raceErrorText.value = e instanceof ApiError ? e.message : '读取种族值失败'
   } finally {
     raceLoading.value = false
+  }
+}
+
+/**
+ * 拉种族 / 职业**定义**（批次 20 · 契约 §27.2 的 `GET /api/races` 与 `/api/professions`）：建卡下拉的数据源。
+ *
+ * 两个列表默认只返回**启用项**（§27.1）。任一失败都**不挡建卡**：那一项的下拉降级成手填 ID
+ * （§27.6「加载失败时降级为可手填输入」），列表列则按「拿不到名称回退 ID」显示。
+ * 两个请求**互不牵连**：一个挂了不能让另一个也降级。
+ */
+async function loadDefinitions(): Promise<void> {
+  defsLoading.value = true
+  raceDefsError.value = ''
+  professionDefsError.value = ''
+  try {
+    try {
+      raceDefs.value = (await raceApi.list()) ?? []
+    } catch (e) {
+      raceDefs.value = []
+      raceDefsError.value = e instanceof ApiError ? e.message : '读取种族列表失败'
+    }
+    try {
+      professionDefs.value = (await professionApi.list()) ?? []
+    } catch (e) {
+      professionDefs.value = []
+      professionDefsError.value = e instanceof ApiError ? e.message : '读取职业列表失败'
+    }
+  } finally {
+    defsLoading.value = false
   }
 }
 
@@ -247,6 +351,7 @@ function dictTagStyle(dictType: string, code: string | null | undefined): Record
 onMounted(() => {
   void load()
   void loadRaceAttrs()
+  void loadDefinitions()
 })
 </script>
 
@@ -282,11 +387,11 @@ onMounted(() => {
         <el-table-column label="性别" width="90">
           <template #default="{ row }">{{ dict.label('GENDER', row.gender) || '—' }}</template>
         </el-table-column>
-        <el-table-column label="种族ID" min-width="120">
-          <template #default="{ row }">{{ row.raceId || '—' }}</template>
+        <el-table-column label="种族" min-width="120">
+          <template #default="{ row }">{{ raceNameOf(row.raceId) }}</template>
         </el-table-column>
-        <el-table-column label="职业ID" min-width="120">
-          <template #default="{ row }">{{ row.professionId || '—' }}</template>
+        <el-table-column label="职业" min-width="120">
+          <template #default="{ row }">{{ professionNameOf(row.professionId) }}</template>
         </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
@@ -333,16 +438,56 @@ onMounted(() => {
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="种族ID">
+        <!--
+          种族 / 职业：**启用项下拉**（批次 20 · 契约 §27.6）。选项显示名称、值用 ID，可清空。
+          两个列表默认只返回启用项（§27.1）；**加载失败时降级为手填 ID**——建卡不能被列表接口挡住。
+        -->
+        <el-form-item label="种族">
+          <el-select
+            v-if="!raceDefsError"
+            v-model="form.raceId"
+            clearable
+            filterable
+            :loading="defsLoading"
+            placeholder="选启用中的种族（可清空）"
+            class="w240"
+            data-testid="npc-race-select"
+          >
+            <el-option v-for="r in raceDefs" :key="r.raceId" :label="raceLabel(r)" :value="r.raceId" />
+          </el-select>
           <el-input
+            v-else
             v-model="form.raceId"
             maxlength="32"
-            placeholder="种族ID（须在种族表中真实存在，否则 40400）"
+            placeholder="种族列表没读到：可手填种族ID（须真实存在，否则 40400）"
             data-testid="npc-race-id"
           />
         </el-form-item>
-        <el-form-item label="职业ID">
-          <el-input v-model="form.professionId" maxlength="32" placeholder="职业ID（须在职业表中真实存在，否则 40400）" />
+        <el-form-item label="职业">
+          <el-select
+            v-if="!professionDefsError"
+            v-model="form.professionId"
+            clearable
+            filterable
+            :loading="defsLoading"
+            placeholder="选启用中的职业（可清空）"
+            class="w240"
+            data-testid="npc-profession-select"
+          >
+            <el-option
+              v-for="p in professionDefs"
+              :key="p.professionId"
+              :label="professionLabel(p)"
+              :value="p.professionId"
+            />
+          </el-select>
+          <el-input
+            v-else
+            v-model="form.professionId"
+            maxlength="32"
+            placeholder="职业列表没读到：可手填职业ID（须真实存在，否则 40400）"
+            data-testid="npc-profession-id"
+          />
         </el-form-item>
 
         <el-divider content-position="left">数值（可选；不填就是空）</el-divider>
@@ -404,6 +549,14 @@ onMounted(() => {
         </el-form-item>
       </el-form>
 
+      <el-alert
+        v-if="defsErrorText"
+        :title="defsErrorText"
+        type="warning"
+        :closable="false"
+        class="alert"
+        data-testid="npc-defs-error"
+      />
       <el-alert
         v-if="raceErrorText"
         :title="`${raceErrorText}（种族值算不出来，五项按 0 显示；提交仍以服务端为准）`"

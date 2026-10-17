@@ -425,7 +425,11 @@ async function pickOptionByText(root, selectTestId, text) {
 }
 
 /**
- * 从**当前可见的** `el-select` 下拉里按 option 的**文案**选一项。
+ * 从 `el-select` 的下拉里按 option 的**文案**选一项。
+ *
+ * `dropdownLocator`（可选）：调用方已经绑定好的「这次点开的那个 select **自己的**下拉」，
+ * 由 `openSelectOwnDropdown` 返回。批 20 P1 修法的入口——不传时仍按原来的「当前可见下拉」取，
+ * 既有直接调用点（批次 3 / 11 / 19 里没传的）行为一字不变。
  *
  * 两个实测得来的写法（2026-10-14）：
  * 1. 不按 `value` 选：Element Plus 渲染出来的 `<li class="el-select-dropdown__item">`
@@ -434,8 +438,8 @@ async function pickOptionByText(root, selectTestId, text) {
  *    所以不必（也不该）把页面上的后缀文案抄进判据——抄了就会因为"
  *    店家页是「卡名（角色状态）」、战斗页是「卡名（角色类别）」"而假红。
  */
-async function pickDropdownItemByText(pageRef, textPart) {
-  const dropdown = pageRef.locator('.el-select-dropdown:visible').first()
+async function pickDropdownItemByText(pageRef, textPart, dropdownLocator) {
+  const dropdown = dropdownLocator ?? pageRef.locator('.el-select-dropdown:visible').first()
   await dropdown.waitFor({ state: 'visible', timeout: 15000 })
   const option = dropdown.getByRole('option', { name: textPart }).first()
   await option.waitFor({ state: 'visible', timeout: 15000 }).catch(async () => {
@@ -1889,22 +1893,122 @@ async function loginOn(target, loginName, password) {
 }
 
 /**
+ * 等「当前没有任何可见的 `el-select` 下拉」这个条件成立（最多等 `timeout` 毫秒，超时**不抛**）。
+ *
+ * 为什么必须有它（批次 20 独立验证的 P1，见 `docs/批次20-验证报告.md` §5）：
+ * Element Plus 关闭旧下拉有约 200ms 的 **leave 过渡**；过渡期内旧下拉仍然有**非零高度的盒子**
+ * （实测高度从 110px 收缩到 0），Playwright 的 `:visible` 会把它算成可见，而 DOM 顺序上旧下拉在**前**。
+ * 于是「点开新下拉后取第一个可见下拉」会拿到上一个 select 的选项。
+ * 打开下一个下拉前先把这个条件等成立，后面「恰好一个可见下拉」的降级判据才有确定性。
+ */
+async function waitForNoVisibleDropdown(target, timeout = 3000) {
+  await target
+    .waitForFunction(
+      () => {
+        const isVisible = (el) => {
+          const rect = el.getBoundingClientRect()
+          return rect.width > 0 && rect.height > 0
+        }
+        return !Array.from(document.querySelectorAll('.el-select-dropdown')).some(isVisible)
+      },
+      null,
+      { timeout }
+    )
+    .catch(() => {})
+}
+
+/**
+ * 点开 `selectLocator` 这个 `el-select`，返回**它自己的**下拉（`.el-select-dropdown` 定位器）。
+ *
+ * 根因与修法（批次 20 P1）：旧实现用 `.el-select-dropdown:visible`.first() **按位置猜**「第几个
+ * 可见下拉」，在上一个下拉的 leave 过渡期里会猜错。这里改成**按 ARIA 绑定认人**：
+ * Element Plus 给每个 select 的 combobox 输入框渲染 `aria-controls=<contentId>`，而下拉内部那个
+ * 滚动容器（`role="listbox"`）的 id 就是同一个 contentId（每个 option 的 id 是 `${contentId}-索引`），
+ * 所以 `#contentId` 最近的 `.el-select-dropdown` 祖先必然属于**被点的这个** select。
+ * 这样不管页面上同时有几个可见/收缩中的下拉，读到的都只是这个 select 自己的选项。
+ *
+ * 降级：万一这个 DOM 版本没有 aria 绑定，就退回「打开前已确认 0 个可见下拉 → 打开后恰好 1 个」，
+ * 仍然是等**条件成立**，不是固定 sleep。
+ */
+async function openSelectOwnDropdown(target, selectLocator) {
+  // ① 先把上一个下拉的 leave 过渡等完（否则降级判据「恰好 1 个可见」会被旧下拉污染）。
+  await waitForNoVisibleDropdown(target)
+  await selectLocator.click()
+
+  // ② 从被点的这个 select 自己的 combobox 输入框读 `aria-controls`，拿到它自己下拉的 contentId。
+  //    只认「能解析回 .el-select-dropdown 的那个 id」：避免误拿这个 select 里别的组件的 aria 关联
+  //    （拿不到就返回 null，走下面的降级分支，不会带着一个解不开的 id 干等）。
+  const contentId = await selectLocator.evaluate((el) => {
+    const root = el.closest('.el-select') ?? el
+    const nodes = [root, ...Array.from(root.querySelectorAll('[aria-controls]'))]
+    const ids = nodes.map((node) => node.getAttribute('aria-controls')).filter(Boolean)
+    for (const id of ids) {
+      const content = document.getElementById(id)
+      if (content && content.closest('.el-select-dropdown')) {
+        return id
+      }
+    }
+    return null
+  })
+
+  if (contentId) {
+    const ownDropdown = target
+      .locator('.el-select-dropdown')
+      .filter({ has: target.locator(`[id="${contentId}"]`) })
+      .first()
+    // 等「这个下拉真的打开」这个条件成立：用几何盒判可见（`getBoundingClientRect` 非零），
+    // 不靠 DOM 里有没有元素——关闭中的下拉元素一直留在 DOM 里，只是高度在收缩。
+    await target.waitForFunction(
+      (id) => {
+        const content = document.getElementById(id)
+        const dropdown = content ? content.closest('.el-select-dropdown') : null
+        if (!dropdown) {
+          return false
+        }
+        const rect = dropdown.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0
+      },
+      contentId,
+      { timeout: 15000 }
+    )
+    return ownDropdown
+  }
+
+  // ③ 降级：没有 aria 绑定可用时，只认「恰好一个可见下拉」（打开前已把旧下拉等干净了）。
+  await target.waitForFunction(
+    () => {
+      const visible = Array.from(document.querySelectorAll('.el-select-dropdown')).filter((el) => {
+        const rect = el.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0
+      })
+      return visible.length === 1
+    },
+    null,
+    { timeout: 15000 }
+  )
+  return target.locator('.el-select-dropdown:visible').first()
+}
+
+/**
  * 点开一个 `el-select`（用 `selectLocator` 定位）并按 option 的**可见文案**选一项。
  * 不按 `value` 选：Element Plus 的 `<li>` 不带 `value` 属性（见 `pickDropdownItemByText` 的说明）。
+ * 下拉用 `openSelectOwnDropdown` **绑到这个 select 自己**，不按「第几个可见下拉」猜（批次 20 P1）。
  * 末尾那次 `Escape` 与既有 `createCampaign` 的写法一致：收掉下拉，不会关掉外层弹窗。
  */
 async function pickSelectByText(target, selectLocator, optionText) {
-  await selectLocator.click()
-  await pickDropdownItemByText(target, optionText)
+  const ownDropdown = await openSelectOwnDropdown(target, selectLocator)
+  await pickDropdownItemByText(target, optionText, ownDropdown)
   await selectLocator.press('Escape')
 }
 
-/** 打开下拉、读全部 option 文案、再收起来（用于断言「槽位下拉按类型过滤」）。 */
+/**
+ * 打开下拉、读全部 option 文案、再收起来（用于断言「槽位下拉按类型过滤」）。
+ * 与 `pickSelectByText` 同一条纪律：读的是**被点的这个 select 自己的**下拉（批次 20 P1）。
+ */
 async function selectOptionTexts(target, selectLocator) {
-  await selectLocator.click()
-  const dropdown = target.locator('.el-select-dropdown:visible').first()
-  await dropdown.waitFor({ state: 'visible', timeout: 15000 })
-  const texts = await dropdown.getByRole('option').allInnerTexts()
+  const ownDropdown = await openSelectOwnDropdown(target, selectLocator)
+  await ownDropdown.waitFor({ state: 'visible', timeout: 15000 })
+  const texts = await ownDropdown.getByRole('option').allInnerTexts()
   await selectLocator.press('Escape')
   return texts.map((t) => t.trim()).filter((t) => t !== '')
 }
@@ -2633,6 +2737,193 @@ await check('批次19：我的角色卡「物品」弹窗可加背包/武器并�
   } finally {
     await playerContext.close()
   }
+})
+
+// =====================================================================================
+// 批次 20（契约 §27）：种族 / 职业定义下拉（第 33 条）
+//
+// 契约 §27.6 原文：「NPC 建卡表单、玩家卡建卡表单：`raceId` / `professionId` 由**手填文本框**
+// 改成**启用项下拉**（可清空）；列表 / 详情展示种族、职业的**名称**（拿不到名称时回退显示 ID）」。
+// 本条验的是这条口径在**真浏览器**里的可观察事实，不是"页面没崩"：
+//   1. 店家登录 → 新建 NPC 弹窗里，种族 / 职业下拉**出现演示定义**（§27.5：人类 / 战士）；
+//   2. 下拉**显示名称、值是 ID**：选中后建卡成功，列表与详情页显示名称，且接口里写进去的
+//      `raceId` / `professionId` 正是 `GET /api/races` / `/api/professions` 里对应定义的 ID
+//      （证明提交的是 ID 而不是名称，也不是空）；
+//   3. 引用校验不变（§27.7）：直打 `POST /api/npc-characters` 带**不存在的** `raceId` /
+//      `professionId` → 仍 `40400`（种族 / 职业不存在是本批新增的 40417 / 40418 **查询**码，
+//      建卡引用校验用的仍是既有的 40400，两者不能混）。
+//
+// 演示定义**按名找**，不把 seeder 里的 32 位 ID 抄进判据（ID 由服务端生成）。
+// "下拉有没有真的出现演示项"必须查下拉选项文案；接口只读得到数据、证明不了界面渲染了它。
+// =====================================================================================
+
+const B20_NPC_NAME = `批次20冒烟NPC-${RUN}`
+/** `DemoDataSeeder` 的演示定义名（§27.5：按名幂等，所以名字是稳定的）。 */
+const B20_DEMO_RACE = '人类'
+const B20_DEMO_PROFESSION = '战士'
+
+await check('批次20：NPC 建卡种族/职业下拉出现演示定义、选中建卡后列表与详情显示名称、不存在 ID 仍 40400（§27）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  // ---------- ① 下拉的数据源：演示定义在接口里存在（读登录即可，§27.1）----------
+  const racesProbe = await apiProbe(page, '/api/races', 'GET')
+  must(
+    racesProbe.status === 200 && racesProbe.body?.code === 0,
+    `店家读种族列表应成功（§27.1：登录即可）：实际 ${racesProbe.status}/${racesProbe.body?.code}`
+  )
+  const demoRace = (racesProbe.body.data ?? []).find((r) => r.raceName === B20_DEMO_RACE)
+  must(
+    !!demoRace && !!demoRace.raceId,
+    `演示种族「${B20_DEMO_RACE}」应存在（§27.5 DemoDataSeeder）：实际 ${JSON.stringify(
+      (racesProbe.body.data ?? []).map((r) => r.raceName)
+    )}`
+  )
+  const professionsProbe = await apiProbe(page, '/api/professions', 'GET')
+  must(
+    professionsProbe.status === 200 && professionsProbe.body?.code === 0,
+    `店家读职业列表应成功（§27.1）：实际 ${professionsProbe.status}/${professionsProbe.body?.code}`
+  )
+  const demoProfession = (professionsProbe.body.data ?? []).find((p) => p.professionName === B20_DEMO_PROFESSION)
+  must(
+    !!demoProfession && !!demoProfession.professionId,
+    `演示职业「${B20_DEMO_PROFESSION}」应存在（§27.5）：实际 ${JSON.stringify(
+      (professionsProbe.body.data ?? []).map((p) => p.professionName)
+    )}`
+  )
+
+  // ---------- ② 新建 NPC 弹窗：两个下拉里各出现演示项（查的是**界面渲染出来的选项文案**）----------
+  // 下拉的数据是页面挂载后**异步拉**的（`GET /api/races` / `/api/professions`）：先等这两个请求
+  // 真的完成再开弹窗，否则会拿到空选项（那时红的是时序，不是口径）。监听器要在 goto 之前装。
+  const raceListLoaded = page.waitForResponse(
+    (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/races',
+    { timeout: 15000 }
+  )
+  const professionListLoaded = page.waitForResponse(
+    (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/professions',
+    { timeout: 15000 }
+  )
+  await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+  const [raceListResp, professionListResp] = await Promise.all([raceListLoaded, professionListLoaded])
+  must(
+    raceListResp.ok() && professionListResp.ok(),
+    `列表页拉种族 / 职业定义应成功：实际 HTTP ${raceListResp.status()} / ${professionListResp.status()}`
+  )
+
+  await page.getByRole('button', { name: '新建 NPC' }).click()
+  const b20Dialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
+  await b20Dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await b20Dialog.getByPlaceholder('角色名（必填）').fill(B20_NPC_NAME)
+
+  const raceSelect = b20Dialog.locator('[data-testid="npc-race-select"]')
+  const professionSelect = b20Dialog.locator('[data-testid="npc-profession-select"]')
+  // 契约 §27.6 允许「加载失败时降级为手填」——但降级时本条要验的下拉就不在了，所以这里
+  // 要给出**明确的失败原因**（不是一句 waitFor 超时）。
+  await raceSelect.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+  must(
+    await raceSelect.isVisible().catch(() => false),
+    '建卡表单里没有种族下拉（降级成手填 ID 了）：本判据要验「启用项下拉」，先确认 GET /api/races 在前端可用'
+  )
+  const raceOptions = await selectOptionTexts(page, raceSelect)
+  must(
+    raceOptions.includes(B20_DEMO_RACE),
+    `种族下拉应出现演示种族「${B20_DEMO_RACE}」（§27.6 启用项下拉）：实际选项 ${JSON.stringify(raceOptions)}`
+  )
+
+  await professionSelect.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+  must(
+    await professionSelect.isVisible().catch(() => false),
+    '建卡表单里没有职业下拉（降级成手填 ID 了）：先确认 GET /api/professions 在前端可用'
+  )
+  const professionOptions = await selectOptionTexts(page, professionSelect)
+  must(
+    professionOptions.includes(B20_DEMO_PROFESSION),
+    `职业下拉应出现演示职业「${B20_DEMO_PROFESSION}」（§27.6）：实际选项 ${JSON.stringify(professionOptions)}`
+  )
+
+  // ---------- ③ 按名称选中两项：下拉上显示的是**名称** ----------
+  await pickSelectByText(page, raceSelect, B20_DEMO_RACE)
+  await pickSelectByText(page, professionSelect, B20_DEMO_PROFESSION)
+  must(
+    (await raceSelect.innerText()).includes(B20_DEMO_RACE),
+    `选中后种族下拉应显示名称「${B20_DEMO_RACE}」：实际「${(await raceSelect.innerText()).trim()}」`
+  )
+  must(
+    (await professionSelect.innerText()).includes(B20_DEMO_PROFESSION),
+    `选中后职业下拉应显示名称「${B20_DEMO_PROFESSION}」：实际「${(await professionSelect.innerText()).trim()}」`
+  )
+
+  // ---------- ④ 提交建卡：列表列显示名称（不是 32 位 ID）----------
+  await b20Dialog.locator('[data-testid="npc-create-submit"]').click()
+  await b20Dialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await waitForRowText(page, B20_NPC_NAME)
+  const b20Row = page.locator('.el-table__row').filter({ hasText: B20_NPC_NAME }).first()
+  const b20RowText = (await b20Row.innerText()).trim()
+  must(
+    b20RowText.includes(B20_DEMO_RACE) && b20RowText.includes(B20_DEMO_PROFESSION),
+    `列表应展示种族 / 职业的**名称**（§27.6）：实际行文本「${b20RowText}」`
+  )
+
+  // ---------- ⑤ 详情页显示名称；接口里的 ID 正是演示定义的 ID（证明提交的是 ID，不是名称）----------
+  await b20Row.locator('button', { hasText: B20_NPC_NAME }).first().click()
+  await page.waitForURL(/\/npc-characters\/[^/]+$/, { timeout: 15000 })
+  const b20CharacterId = new URL(page.url()).pathname.split('/')[2]
+  must(!!b20CharacterId, `没从详情页 URL 拿到 characterId：${page.url()}`)
+
+  const raceNameCell = page.locator('[data-testid="npc-race-name"]')
+  const professionNameCell = page.locator('[data-testid="npc-profession-name"]')
+  await raceNameCell.waitFor({ state: 'visible', timeout: 15000 })
+  // 名称由**另一个请求**（`GET /api/races`）填进来：轮询到出现名称为止，不拿「元素在」当断言。
+  await page.waitForFunction(
+    ([race, profession]) => {
+      const r = document.querySelector('[data-testid="npc-race-name"]')?.textContent ?? ''
+      const p = document.querySelector('[data-testid="npc-profession-name"]')?.textContent ?? ''
+      return r.includes(race) && p.includes(profession)
+    },
+    [B20_DEMO_RACE, B20_DEMO_PROFESSION],
+    { timeout: 15000 }
+  )
+  const shownRaceName = (await raceNameCell.innerText()).trim()
+  const shownProfessionName = (await professionNameCell.innerText()).trim()
+  must(shownRaceName.includes(B20_DEMO_RACE), `详情页种族应显示名称「${B20_DEMO_RACE}」：实际「${shownRaceName}」`)
+  must(
+    shownProfessionName.includes(B20_DEMO_PROFESSION),
+    `详情页职业应显示名称「${B20_DEMO_PROFESSION}」：实际「${shownProfessionName}」`
+  )
+
+  const createdDetail = await apiProbe(page, `/api/npc-characters/${b20CharacterId}`, 'GET')
+  const createdCard = createdDetail.body?.data ?? {}
+  must(
+    createdDetail.status === 200 &&
+      createdCard.raceId === demoRace.raceId &&
+      createdCard.professionId === demoProfession.professionId,
+    `建卡写进去的必须是下拉选中项的 **ID**：期望 raceId=${demoRace.raceId} / professionId=${
+      demoProfession.professionId
+    }，实际 raceId=${createdCard.raceId} / professionId=${createdCard.professionId}`
+  )
+
+  // ---------- ⑥ 引用校验不变（§27.7）：不存在的 raceId / professionId 仍 40400 ----------
+  // 注意不是本批新增的 40417 / 40418（那两个是**查定义**的码，见 §27.4）。
+  const badRaceRef = await apiProbe(page, '/api/npc-characters', 'POST', {
+    characterName: `${B20_NPC_NAME}-坏种族`,
+    raceId: `NO-SUCH-RACE-${RUN}`
+  })
+  must(
+    badRaceRef.status === 404 && badRaceRef.body?.code === 40400,
+    `建 NPC 带不存在的 raceId 必须仍 40400（§27.7 / 应用层校验第 8 条）：实际 ${badRaceRef.status}/${badRaceRef.body?.code}`
+  )
+  const badProfessionRef = await apiProbe(page, '/api/npc-characters', 'POST', {
+    characterName: `${B20_NPC_NAME}-坏职业`,
+    professionId: `NO-SUCH-PROFESSION-${RUN}`
+  })
+  must(
+    badProfessionRef.status === 404 && badProfessionRef.body?.code === 40400,
+    `建 NPC 带不存在的 professionId 必须仍 40400（§27.7）：实际 ${badProfessionRef.status}/${badProfessionRef.body?.code}`
+  )
+
+  await page.screenshot({ path: path.join(OUT, '33-race-profession-dropdown.png') })
+  const fresh = pageErrors.slice(before)
+  must(fresh.length === 0, `种族 / 职业下拉这条链路不该有未捕获异常：${fresh.join(' | ')}`)
 })
 
 await browser.close()

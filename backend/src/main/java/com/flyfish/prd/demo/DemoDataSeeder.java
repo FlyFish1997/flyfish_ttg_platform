@@ -3,6 +3,10 @@ package com.flyfish.prd.demo;
 import com.flyfish.prd.item.ItemDtos;
 import com.flyfish.prd.item.ItemService;
 import com.flyfish.prd.item.ItemTypes;
+import com.flyfish.prd.profession.ProfessionDtos;
+import com.flyfish.prd.profession.ProfessionService;
+import com.flyfish.prd.race.RaceDtos;
+import com.flyfish.prd.race.RaceService;
 import com.flyfish.prd.scenario.ChapterService;
 import com.flyfish.prd.scenario.ScenarioEntity;
 import com.flyfish.prd.scenario.ScenarioService;
@@ -28,12 +32,14 @@ import java.util.List;
  * 目的是让"把项目跑起来看一眼"这件事**不用先手工点二十次接口**：
  * 造好一个店家、一个玩家、一本带三章的已发布剧本、一个书架，并把它上架；
  * 批次 18 起再补四件演示物品（武器 / 防具 / 背包 / 消耗品各一件），
- * 否则物品界面与冒烟脚本没有可选项（契约 §26.6）。
+ * 否则物品界面与冒烟脚本没有可选项（契约 §26.6）；
+ * 批次 20 起再补三条演示种族与三条演示职业（契约 §27.5），
+ * 否则建卡表单的种族 / 职业下拉是空的。
  *
  * 三条纪律：
  * 1. **幂等**：`demo_shop` 已存在就跳过账号与内容的创建——重复启动不会造出第二套演示数据；
- *    **物品按物品名单独判存在**（见 {@link #seedItems()}），因为它要在"老演示库升级到本批"
- *    时补上——那时 `demo_shop` 已经存在，整体跳过就永远补不出来；
+ *    **物品 / 种族 / 职业按名字单独判存在**（见 {@link #seedItems()} / {@link #seedDefinitions()}），
+ *    因为它们要在"老演示库升级到本批"时补上——那时 `demo_shop` 已经存在，整体跳过就永远补不出来；
  * 2. **只用公开的服务接口造数据**，不直接写库——顺带证明了这些服务在 Web 之外也能用；
  * 3. **绝不覆盖**已存在的账号（与字典种子、预设管理员同一条纪律）。
  */
@@ -71,6 +77,27 @@ public class DemoDataSeeder implements ApplicationRunner {
                     "演示·治疗药水", "CONSUMABLE", null, 1, null,
                     "喝下去会好受一点。", null, 1, List.of())));
 
+    /**
+     * 三条演示种族（契约 §27.5：人类 / 精灵 / 矮人）。
+     *
+     * 名字就是幂等键（`T_RACE` 没有唯一约束，按名判存在），所以**不要改名**——
+     * 改了会被当成新数据再插一遍。说明只是给人看的，不参与任何校验。
+     */
+    private static final List<RaceDtos.SaveRaceRequest> DEMO_RACES = List.of(
+            new RaceDtos.SaveRaceRequest("人类", "适应力最强的种族，什么都学得会。"),
+            new RaceDtos.SaveRaceRequest("精灵", "长寿而敏感，天生与魔法亲近。"),
+            new RaceDtos.SaveRaceRequest("矮人", "生于石下，手艺与酒量都硬。"));
+
+    /**
+     * 三条演示职业（契约 §27.5：战士 / 法师 / 盗贼）。
+     *
+     * 同样按名幂等。**不补职业等级经验曲线**（`T_PROFESSION_LEVEL_EXP` 属成长批次，§27.8）。
+     */
+    private static final List<ProfessionDtos.SaveProfessionRequest> DEMO_PROFESSIONS = List.of(
+            new ProfessionDtos.SaveProfessionRequest("战士", "正面接战、以力破巧。"),
+            new ProfessionDtos.SaveProfessionRequest("法师", "以知识为刃，操纵元素。"),
+            new ProfessionDtos.SaveProfessionRequest("盗贼", "开锁、潜行、翻墙，样样精通。"));
+
     private final UserRepository userRepository;
     private final UserService userService;
     private final ScenarioService scenarioService;
@@ -78,6 +105,8 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final BookshelfService bookshelfService;
     private final ScenarioShareService shareService;
     private final ItemService itemService;
+    private final RaceService raceService;
+    private final ProfessionService professionService;
 
     public DemoDataSeeder(UserRepository userRepository,
                           UserService userService,
@@ -85,7 +114,9 @@ public class DemoDataSeeder implements ApplicationRunner {
                           ChapterService chapterService,
                           BookshelfService bookshelfService,
                           ScenarioShareService shareService,
-                          ItemService itemService) {
+                          ItemService itemService,
+                          RaceService raceService,
+                          ProfessionService professionService) {
         this.userRepository = userRepository;
         this.userService = userService;
         this.scenarioService = scenarioService;
@@ -93,12 +124,15 @@ public class DemoDataSeeder implements ApplicationRunner {
         this.bookshelfService = bookshelfService;
         this.shareService = shareService;
         this.itemService = itemService;
+        this.raceService = raceService;
+        this.professionService = professionService;
     }
 
     @Override
     public void run(ApplicationArguments args) {
-        // 物品先补：老演示库里 demo_shop 已经存在时，下面的整体跳过会让物品永远补不出来
+        // 物品 / 种族 / 职业先补：老演示库里 demo_shop 已经存在时，下面的整体跳过会让它们永远补不出来
         seedItems();
+        seedDefinitions();
 
         if (userRepository.existsByLoginName(SHOP_LOGIN)) {
             log.info("演示数据已存在（{}），跳过账号与内容", SHOP_LOGIN);
@@ -149,5 +183,40 @@ public class DemoDataSeeder implements ApplicationRunner {
 
     /** 一件演示物品：名字（幂等键）+ 建它的请求体。 */
     private record DemoItem(String itemName, ItemDtos.SaveItemRequest request) {
+    }
+
+    /**
+     * 补三条演示种族与三条演示职业（契约 §27.5，批次 20）。
+     *
+     * **按名字不存在才插**，两份数据各自独立判存在——重复启动、重复调用都不会插第二遍。
+     * 与 {@link #seedItems()} 同一条理由：这些是后加的演示数据，不能挂在 `demo_shop` 的整体跳过后面。
+     *
+     * ⚠️ **不写 `T_RACE_ATTR`**：种族值保持留空，建卡时五项按 0 读（批次 17 冻结口径，§27.5）。
+     * 本方法只调定义维护服务，连 `RaceAttrService` 都不注入——从结构上避免「顺手补一行数值」。
+     */
+    private void seedDefinitions() {
+        int racesCreated = 0;
+        for (RaceDtos.SaveRaceRequest demo : DEMO_RACES) {
+            if (raceService.existsByName(demo.raceName())) {
+                continue;
+            }
+            raceService.create(demo);
+            racesCreated++;
+        }
+        if (racesCreated > 0) {
+            log.info("演示种族已补 {} 条（共 {} 条）", racesCreated, DEMO_RACES.size());
+        }
+
+        int professionsCreated = 0;
+        for (ProfessionDtos.SaveProfessionRequest demo : DEMO_PROFESSIONS) {
+            if (professionService.existsByName(demo.professionName())) {
+                continue;
+            }
+            professionService.create(demo);
+            professionsCreated++;
+        }
+        if (professionsCreated > 0) {
+            log.info("演示职业已补 {} 条（共 {} 条）", professionsCreated, DEMO_PROFESSIONS.size());
+        }
     }
 }
