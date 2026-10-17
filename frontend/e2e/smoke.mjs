@@ -32,6 +32,13 @@ const PLAYER_USER = process.env.E2E_PLAYER_USER ?? 'demo_player'
 const PLAYER_USER_PASSWORD = process.env.E2E_PLAYER_PASSWORD ?? 'Demo12345'
 const OUT = process.env.E2E_OUT ?? path.resolve(here, '../../.probe/e2e-shots')
 
+/**
+ * 后端"未登录或登录已失效"的业务码（契约 §8）。
+ * ⚠️ **与 `src/api/apiCodes.ts` 的 `AUTH_EXPIRED_CODE` 必须同值**（e2e 脚本不 import `src/`，
+ * 避免依赖 `vite dev` 的模块路径，所以这里留一份；改一处就要改两处）。
+ */
+const AUTH_EXPIRED_CODE = 40100
+
 const browserCandidates = [
   process.env.E2E_BROWSER,
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
@@ -88,8 +95,9 @@ page.on('console', (m) => {
 })
 
 /**
- * 记录运行期出现的 401。`frontend/src/api/client.ts` 遇 401 会 `clearToken()`，
- * 主 context 就此掉登录，后面所有判据会连着红一片。
+ * 记录运行期出现的 401。**只有业务码 `40100` 会**触发 `frontend/src/api/client.ts` 的 `clearToken()`
+ * （批次 15 / D22 之后按业务码判，不再按 HTTP 状态码判——`40103` 那类同样走 401，但只抛错、不清令牌），
+ * 那时主 context 会掉登录，后面所有判据会连着红一片。
  * 以前这类间歇红只能靠猜；现在失败时至少能看到是**哪个请求**返回的 401。
  */
 const auth401 = []
@@ -1404,7 +1412,7 @@ await check('批次14：改密后旧令牌立刻失效、新密码可登录，�
       `改密后旧令牌应被服务端拒（HTTP 401），实际 ${oldTokenProbe.status}：${JSON.stringify(oldTokenProbe.body)}`
     )
     must(
-      oldTokenProbe.body?.code === 40100,
+      oldTokenProbe.body?.code === AUTH_EXPIRED_CODE,
       `改密后旧令牌应回 40100，实际：${JSON.stringify(oldTokenProbe.body)}`
     )
 
@@ -1556,6 +1564,138 @@ await check('批次15：改密时填错当前密码不得清掉登录态、不�
   }
 })
 
+/**
+ * 回归判据（批次 16，待办 D23）：**服务端吊销令牌后，`client.ts` 必须清掉 localStorage 的令牌**。
+ *
+ * 为什么需要它（批次 15 验证者的发现）：把 `client.ts` 的 401 分支改成"**永不清令牌**"，
+ * 冒烟**仍然全绿** —— 因为既有两条 401 判据都不经过 `client.ts`：
+ * 第 14 条的令牌是 `stores/auth.ts` 的 `refreshMe()` 清的；第 25 条走 `noAuth` 登录。
+ * 也就是说「`401` + `40100` 必须清 localStorage 令牌」这条性质**没有交付判据盯住**。
+ *
+ * 判据怎么造（关键在"**同一文档里**打一次受保护接口"）：
+ * 1. 独立 context 登录，记下令牌；
+ * 2. 点侧边菜单「**战役管理**」做一次**真正的 SPA 导航**（`el-menu` 是 `router` 模式），并放两个
+ *    "无整页重载"守卫；
+ * 3. **导航之后**用服务端出口吊销令牌：`POST /api/auth/logout` —— **不**走前端代码，避免本地被清而掩盖事实。
+ *    （顺序反了不影响判据正确性，但报错会落在下一步的等待超时上、看不到"整页重载"这个真因）
+ * 4. **在同一文档里，让应用的 `http` 客户端**（动态 import `src/api/client.ts`）打一次受保护接口
+ *    （带那个已失效的令牌）→ 服务端回 `401/40100` → 这一步才能命中 `client.ts` 的 401 分支。
+ *    ⚠️ 用原生 `fetch` 会绕过 `client.ts`，断言永远假绿（本判据第一版就踩过这个坑）。
+ * 5. 断言：① 导航**真的发生了**（URL 变成 `/campaigns`）；② 没有整页重载（两条守卫）；③ 令牌**已被清**；④ 落点 `/login`。
+ *
+ * ⚠️ **"无整页重载"怎么证明（本判据第二版的坑，批次 16 验证者实测纠正）**：
+ * 我第一版用 `sessionStorage` 放标记，**错了** —— `sessionStorage` 是**会话级、跨文档保留**，
+ * `page.goto` 整页重载后标记仍在，等于什么也没挡。改用两条真正有效的守卫：
+ * - **`window.__spaMark`**：SPA 导航后仍在；一旦整页重载，`window` 换新对象 → 变成 `null`。
+ * - **Playwright 侧 `page.on('load')` 计数**：SPA 导航 0 次，整页重载 +1。
+ * 这两条合起来才有牙：若有人把第 3 步改成 `page.goto`，二者必有一条红。
+ *
+ * 把 `client.ts` 改回"永不清令牌"时，第 4 步的令牌仍在 → ① 红。**这就是批次 15 缺的那颗牙。**
+ */
+await check('批次16：服务端吊销令牌后，同一文档里打一次受保护接口必须让 client.ts 清掉令牌（D23）', async () => {
+  const revokeContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const revokePage = await revokeContext.newPage()
+  const revokeErrors = []
+  revokePage.on('pageerror', (e) => revokeErrors.push(e.message))
+  try {
+    // ① 登录，记下令牌
+    await revokePage.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    const inputs = revokePage.locator('input')
+    await inputs.nth(0).fill(USER)
+    await inputs.nth(1).fill(PASSWORD)
+    await revokePage.getByRole('button', { name: '登录' }).click()
+    await revokePage.waitForSelector('.el-menu', { timeout: 15000 })
+    const revoked = await revokePage.evaluate(() => localStorage.getItem('flyfish.token'))
+    must(!!revoked, '前置不成立：登录后应有令牌')
+
+    // ② 先做一次**真正的 SPA 导航**（点侧边菜单「战役管理」；`el-menu` 是 `router` 模式），
+    //    并放两个"无整页重载"守卫。
+    //    ⚠️ 必须点**与当前页不同**的菜单：登录后已落在 `/scenarios`，点同一个「剧本」会被
+    //    Vue Router 当重复导航短路（`history` 调用 0 次、pathname 不变）—— 那样"SPA 导航"名不副实，
+    //    守卫也就没东西可守（批次 16 验证者 v2 实测指出）。
+    //    ⚠️ 顺序：先导航、后吊销。顺序反了不影响判据正确性，但报错会落在下一步 `waitForSelector`
+    //    超时上、看不到"整页重载"这个真因（诊断质量更差）。
+    //    `window` 属性跨 SPA 导航保留、整页重载后消失；`load` 事件只在整页加载时触发。
+    let loadCount = 0
+    revokePage.on('load', () => {
+      loadCount += 1
+    })
+    const loadsBeforeNav = loadCount
+    await revokePage.evaluate(() => {
+      window.__spaMark = '1'
+    })
+    await revokePage.getByRole('menuitem', { name: '战役管理' }).click()
+    await revokePage.waitForURL((u) => u.pathname.startsWith('/campaigns'), { timeout: 15000 })
+    await revokePage.waitForSelector('.el-menu', { timeout: 15000 })
+    await revokePage.waitForTimeout(500)
+
+    // ③ 立刻验"这次导航是**真的 SPA 导航**"（两件事都要成立）：
+    //    (a) 导航真的发生了（URL 变了）——否则守卫无事可守；
+    //    (b) 没有整页重载（两个守卫都成立）。
+    const landedAfterNav = new URL(revokePage.url()).pathname
+    must(
+      landedAfterNav.startsWith('/campaigns'),
+      `第 ② 步必须是真正的导航（点「战役管理」后 URL 应变成 /campaigns）：实际 ${landedAfterNav}`
+    )
+    const spaMark = await revokePage.evaluate(() => window.__spaMark ?? null)
+    must(
+      spaMark === '1',
+      '第 ② 步必须是 SPA 导航：`window.__spaMark` 消失了，说明发生了整页重载（整页重载会换掉 window 对象）'
+    )
+    must(
+      loadCount === loadsBeforeNav,
+      `第 ② 步必须是 SPA 导航：整页重载计数从 ${loadsBeforeNav} 变成 ${loadCount}`
+    )
+
+    // ④ 用服务端出口吊销令牌（不走前端代码）
+    const revokedByServer = await revokePage.evaluate(async (token) => {
+      const resp = await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+        body: '{}'
+      })
+      return resp.status
+    }, revoked)
+    must(revokedByServer === 200, `前置不成立：服务端吊销应成功，实际 HTTP ${revokedByServer}`)
+
+    // ⑤ 同一文档里，让**应用的 `http` 客户端**发一次受保护请求（带已失效的令牌）
+    //    → 服务端回 401/40100 → 只有这时才真正经过 `client.ts` 的 401 分支。
+    //    为什么必须用应用的客户端：原生 `fetch` 不走 `client.ts`，那样断言永远是假绿
+    //    （本判据第一版就踩了这个坑）。模块用页面地址动态 import——`vite dev` 直接服务源码。
+    const probe = await revokePage.evaluate(async (token) => {
+      const mod = await import(/* @vite-ignore */ `${location.origin}/src/api/client.ts`)
+      try {
+        await mod.http.get('/api/users/me')
+        return { threw: false }
+      } catch (e) {
+        return { threw: true, code: e?.code, name: e?.name }
+      }
+    }, revoked)
+    must(
+      probe.threw && probe.code === AUTH_EXPIRED_CODE,
+      `前置不成立：应用客户端带已失效令牌请求应抛 ApiError(40100)，实际 ${JSON.stringify(probe)}`
+    )
+
+    // ⑥ 剩下两条断言：令牌被清 + 落回登录页
+    const afterRevoke = await revokePage.evaluate(() => localStorage.getItem('flyfish.token'))
+    must(
+      afterRevoke === null,
+      `服务端吊销后，client.ts 必须清掉 localStorage 令牌（D23）：实际仍是 ${String(afterRevoke)}` +
+        '（修前症状：令牌留着，界面看起来"还登录着"，直到下一次请求才被拒）'
+    )
+    await revokePage.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+    await revokePage.waitForURL((u) => u.pathname.startsWith('/login'), { timeout: 15000 }).catch(() => {})
+    const landed = new URL(revokePage.url()).pathname
+    must(landed.startsWith('/login'), `令牌已失效时应被送回登录页：实际落点 ${landed}`)
+
+    must(revokeErrors.length === 0, `这条判据的页面不该有未捕获异常：${revokeErrors.join(' | ')}`)
+    await revokePage.screenshot({ path: path.join(OUT, '21-revoked-token-spa.png') })
+  } finally {
+    await revokeContext.close()
+  }
+})
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')
@@ -1567,7 +1707,7 @@ if (consoleErrors.length > 0) {
   for (const c of consoleErrors.slice(0, 10)) console.log(`  - ${c}`)
 }
 if (auth401.length > 0) {
-  console.log(`\n（诊断）本轮出现 ${auth401.length} 次 401——主 context 会因此掉登录：`)
+  console.log(`\n（诊断）本轮出现 ${auth401.length} 次 401（只有业务码 40100 会清令牌、导致主 context 掉登录）：`)
   for (const a of auth401.slice(0, 10)) console.log(`  - ${a}`)
 }
 console.log(`\n共 ${results.length} 条，失败 ${failures} 条；截图在 ${OUT}`)

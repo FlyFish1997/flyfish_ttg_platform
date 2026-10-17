@@ -1,11 +1,9 @@
 import { computed, reactive } from 'vue'
+import { AUTH_EXPIRED_CODE } from '../api/apiCodes'
 import { ApiError } from '../api/client'
 import { authApi } from '../api/endpoints'
 import { clearToken, getToken, setToken } from '../api/token'
 import type { UserProfile } from '../api/types'
-
-/** 后端"未登录或登录已失效"的业务码（契约 §8）。只有它代表**令牌被服务端拒绝**。 */
-const UNAUTHORIZED_CODE = 40100
 
 /**
  * 登录态。**没有引入 Pinia**：本批只有一个全局状态（谁登录了），
@@ -55,7 +53,7 @@ async function refreshMe(): Promise<void> {
   } catch (e) {
     // 只有**服务端明确拒绝令牌**（401 / 40100）才是"登录失效"。
     // `client.ts` 已在 401 那一层清掉 localStorage，这里把内存态对齐。
-    if (e instanceof ApiError && e.code === UNAUTHORIZED_CODE) {
+    if (e instanceof ApiError && e.code === AUTH_EXPIRED_CODE) {
       clearToken()
       state.token = null
       state.user = null

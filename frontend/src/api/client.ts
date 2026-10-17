@@ -1,3 +1,4 @@
+import { AUTH_EXPIRED_CODE } from './apiCodes'
 import { clearToken, getToken } from './token'
 
 /**
@@ -26,14 +27,6 @@ export class ApiError extends Error {
 
 /** 开发期走 Vite 代理（同源，`BASE` 为空）；要指向别的后端就在 .env 里给 VITE_API_BASE。 */
 const BASE: string = import.meta.env.VITE_API_BASE ?? ''
-
-/**
- * "登录失效"的**业务码**（契约 §8）。**只有它**代表"服务端不认这个令牌"。
- *
- * 为什么不能按 HTTP 状态码判：`401` 下有两个含义——`40100`（失效，该清令牌）与
- * `40103`（改密时原密码不正确，是表单错误，令牌仍然有效）。契约 §23.1 / 待办 D22。
- */
-const AUTH_EXPIRED_CODE = 40100
 
 /**
  * `noAuth = true` = **公开端点，不带 `Authorization`**（契约 §20.2 / D17）。

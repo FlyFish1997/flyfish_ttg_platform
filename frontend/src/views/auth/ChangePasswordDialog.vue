@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import { AUTH_EXPIRED_CODE } from '../../api/apiCodes'
 import { ApiError } from '../../api/client'
 import { auth } from '../../stores/auth'
 
@@ -63,7 +64,7 @@ function messageOf(e: unknown): string {
   if (e.code === 40000) {
     return `新密码不符合强度要求（${e.message}）`
   }
-  if (e.code === 40100) {
+  if (e.code === AUTH_EXPIRED_CODE) {
     return '登录已失效，请重新登录'
   }
   return e.message
@@ -109,7 +110,7 @@ async function onSubmit(): Promise<void> {
   } catch (e) {
     errorText.value = messageOf(e)
     // 令牌本身失效（40100）时后端没改过密码，但本地也没法继续用了——统一走「重新登录」这一条路。
-    if (e instanceof ApiError && e.code === 40100) {
+    if (e instanceof ApiError && e.code === AUTH_EXPIRED_CODE) {
       auth.clearSession()
       emit('update:modelValue', false)
       emit('changed')
