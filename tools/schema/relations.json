@@ -138,6 +138,13 @@
       "label": "被角色选用"
     },
     {
+      "parent": "T_RACE",
+      "child": "T_RACE_ATTR",
+      "cardinality": "1:1",
+      "via": "T_RACE_ATTR.race_id",
+      "label": "种族数值"
+    },
+    {
       "parent": "T_PROFESSION",
       "child": "T_CHARACTER",
       "cardinality": "1:N",

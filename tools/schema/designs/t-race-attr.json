@@ -1,0 +1,21 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_RACE_ATTR",
+  "tableDesc": "种族数值（五项属性的种族初始值；每种族一行，行或列为空按 0 读；由管理员维护）",
+  "fields": [
+    { "name": "race_id", "desc": "种族（存种族表的 race_id；一种族一行）", "type": "字符型", "length": 32 },
+    { "name": "strength", "desc": "力量种族值（为空按 0 读）", "type": "整型" },
+    { "name": "constitution", "desc": "体质种族值（为空按 0 读）", "type": "整型" },
+    { "name": "spirit", "desc": "精神种族值（为空按 0 读）", "type": "整型" },
+    { "name": "agility", "desc": "敏捷种族值（为空按 0 读）", "type": "整型" },
+    { "name": "charm", "desc": "魅力种族值（为空按 0 读）", "type": "整型" },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["race_id"] },
+  "indexes": []
+}

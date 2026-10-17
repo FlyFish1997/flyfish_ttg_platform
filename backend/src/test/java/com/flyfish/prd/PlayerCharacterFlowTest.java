@@ -25,10 +25,20 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class PlayerCharacterFlowTest extends AbstractApiTest {
 
-    /** 身份类字段的完整集合——**多一个少一个都要被这条哨兵看见**（数值列绝不能溜进来）。 */
-    private static final Set<String> IDENTITY_FIELDS = Set.of(
+    /**
+     * 角色卡视图的完整字段集合——**多一个少一个都要被这条哨兵看见**。
+     *
+     * 批次 17（契约 §25.4）起是「身份类 12 + 数值 17」：数值项在**玩家卡**上恒为 `null`
+     * （玩家卡建卡不写数值），但字段本身**在响应形状里**。所以这里把它们列进来，
+     * 精确集合的断言才仍然有意义——它现在守的是「不多出一个来路不明的字段」。
+     */
+    private static final Set<String> CARD_FIELDS = Set.of(
             "characterId", "userId", "characterKind", "characterName", "gender", "raceId",
-            "professionId", "portraitUrl", "background", "status", "createdAt", "updatedAt");
+            "professionId", "portraitUrl", "background", "status", "createdAt", "updatedAt",
+            "level", "professionLevel", "exp", "professionExp",
+            "strength", "constitution", "spirit", "agility", "charm",
+            "healthPoint", "maxHealthPoint", "spiritPoint", "maxSpiritPoint",
+            "staminaPoint", "maxStaminaPoint", "mindPoint", "professionPoint");
 
     // ---------- 建卡 ----------
 
@@ -51,7 +61,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
         assertThat(body.get("userId")).as("卡主就是当前登录者").isEqualTo(userIdOf(token));
         assertThat(body.get("status")).isEqualTo("DRAFT");
         assertThat(body.get("raceId")).isEqualTo(raceId);
-        assertThat(body.keySet()).as("只有身份类字段").containsExactlyInAnyOrderElementsOf(IDENTITY_FIELDS);
+        assertThat(body.keySet()).as("身份类 + 数值类字段，一个不多一个不少")
+                .containsExactlyInAnyOrderElementsOf(CARD_FIELDS);
 
         // 库里那 17 个数值列一个都没被写（Q-04/05/06/08 未定，本批一律不写）
         assertThat(numericColumnsWritten(body.get("characterId").toString())).isZero();
@@ -232,7 +243,10 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
         assertThat(body.get("characterKind")).isEqualTo("PLAYER");
     }
 
-    /** **数值字段不接收**：请求体里塞 `level` / `exp` / `strength` 也不进库、不进响应。 */
+    /**
+     * **数值字段不接收**：请求体里塞 `level` / `exp` / `strength` / `healthPoint` 也不进库、不进值
+     * （§25.9：改卡接口不收数值字段）。响应里那 17 项仍在形状内，但值恒 `null`。
+     */
     @Test
     void updateDoesNotAcceptNumericFields() {
         String token = newPlayer("num");
@@ -245,7 +259,9 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
         assertThat(body.get("characterName")).isEqualTo("改名了");
-        assertThat(body.keySet()).as("数值列不该出现在响应里").containsExactlyInAnyOrderElementsOf(IDENTITY_FIELDS);
+        assertThat(body.keySet()).as("字段集合不变").containsExactlyInAnyOrderElementsOf(CARD_FIELDS);
+        assertThat(body.get("level")).as("请求里的数值字段不被读取").isNull();
+        assertThat(body.get("strength")).isNull();
         assertThat(numericColumnsWritten(cardId)).as("数值列也不该被写进库").isZero();
     }
 

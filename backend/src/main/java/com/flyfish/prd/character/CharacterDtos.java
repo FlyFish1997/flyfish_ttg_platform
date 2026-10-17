@@ -9,8 +9,9 @@ import java.time.LocalDateTime;
  * **入参里没有 `userId`、没有 `characterKind`、也没有 `status`**——
  * 卡主、类别、状态由服务端决定，绝不让调用方声明（校验第 8 条从根上断掉）。
  *
- * 出参也只有**身份类字段**：数值列（等级 / 经验 / 属性 / 资源点）不进响应——
- * 它们恒为空，返回它们只会让前端以为可以填。
+ * 出参是**身份类 12 项 + 数值 17 项**（批次 17，契约 §25.4）：数值项对玩家卡恒为 `null`
+ * （玩家卡建卡不写数值），对不带数值的旧请求同样恒为 `null`；只有 NPC 建卡带了数值才会非空。
+ * 请求**入参**里仍然没有 `max_*` 与资源点当前值——那是服务端推导的（§25.2 末段）。
  *
  * 请求 record 两个前缀**各有一套**（`CreateNpcCharacterRequest` / `CreatePlayerCharacterRequest` …）：
  * 请求体是**每个端点自己的契约**（§5 与 §14.2 是两个契约，今天字段恰好一样，将来可能分叉）。
@@ -23,6 +24,17 @@ public final class CharacterDtos {
 
     // ---------- NPC 角色卡（§5）----------
 
+    /**
+     * 建 NPC 卡（契约 §5 + §25.2）。
+     *
+     * 身份类 6 项之外，批次 17 新增**可选**数值输入：等级 + 五项属性。
+     * 注意这里**没有** `max_*`、也没有三种资源点的当前值——契约 §25.2 明说
+     * 「客户端不得提交上限与当前值」，它们由服务端按 §25.3 推导。
+     *
+     * 六项都不挂 Bean Validation：等级为负 / 属性只给一部分 / 属性为负都报 `40000`，
+     * 而「哪一条先判」是契约 §25.2 的**顺序**要求（1→2→3→4→5），
+     * 交给 `@Min` 会把顺序交给框架，报出的 message 也不再是契约里那几句。
+     */
     public record CreateNpcCharacterRequest(
             @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 200) String characterName,
@@ -35,7 +47,65 @@ public final class CharacterDtos {
 
             @jakarta.validation.constraints.Size(max = 500) String portraitUrl,
 
-            @jakarta.validation.constraints.Size(max = 2000) String background) {
+            @jakarta.validation.constraints.Size(max = 2000) String background,
+
+            Integer level,
+
+            Integer strength,
+
+            Integer constitution,
+
+            Integer spirit,
+
+            Integer agility,
+
+            Integer charm) {
+
+        /** 把请求里的数值 6 项打包给服务层（服务层只认这个值对象，不认 DTO）。 */
+        public CharacterNumbers numbers() {
+            return new CharacterNumbers(level, strength, constitution, spirit, agility, charm);
+        }
+    }
+
+    /**
+     * 建卡时的数值输入（契约 §25.2）。**六项全可空**，`null` 表示"这次没给"。
+     *
+     * 放在这里而不是散成 6 个方法参数：`CharacterService.create` 的签名已经很长，
+     * 再摊开 6 个 Integer 之后「哪一项是体质、哪一项是精神」就只能靠顺序，
+     * 而这两项在字段名上只差一个字母。
+     */
+    public record CharacterNumbers(
+            Integer level,
+            Integer strength,
+            Integer constitution,
+            Integer spirit,
+            Integer agility,
+            Integer charm) {
+
+        /** 一项都没给（玩家卡建卡恒用这个——§25.4：玩家卡不写数值）。 */
+        public static final CharacterNumbers NONE =
+                new CharacterNumbers(null, null, null, null, null, null);
+
+        /** 五项属性给了几项——契约 §25.2 第 2 条要判「只给一部分」。 */
+        public int attributeCount() {
+            int count = 0;
+            if (strength != null) {
+                count++;
+            }
+            if (constitution != null) {
+                count++;
+            }
+            if (spirit != null) {
+                count++;
+            }
+            if (agility != null) {
+                count++;
+            }
+            if (charm != null) {
+                count++;
+            }
+            return count;
+        }
     }
 
     /**
@@ -105,14 +175,16 @@ public final class CharacterDtos {
     // ---------- 出参（两类卡共用）----------
 
     /**
-     * 角色卡视图：**NPC 与玩家卡共用同一份字段定义**（就是身份类那 11 个，契约 §5.2 / §14.2）。
+     * 角色卡视图：**NPC 与玩家卡共用同一份字段定义**——身份类 12 项 + 数值 17 项
+     * （契约 §5.2 / §14.2 / §25.4）。
      *
      * 名字里的 `Npc` 是历史原因（§5 先落地），**不是"只能给 NPC 用"**：玩家卡接口直接复用它。
-     * 为什么不分两个 record：这份视图正是"**数值列不进响应**"这条硬要求的落点，
-     * 复制成两份迟早会有一份被人加上 `level`——那时候"玩家卡也不写数值列"就悄悄失效了。
+     * 为什么不分两个 record：一旦复制成两份，迟早有一份被人加上 `level`、另一份没加，
+     * 于是同一个「角色卡」在两个端点上的形状悄悄分叉。共用之后，§25.4 的
+     * 「玩家卡这 17 个字段恒 null」就是**同一条代码路径**的自然结果，而不是两份代码的约定。
      *
-     * （`NpcCharacterController` 同一批由另一位成员在改，所以现在也不宜为了改名去动它；
-     * 等那个文件空下来，可以整体改名成 `CharacterView`，那是纯重命名。）
+     * 数值 17 项的顺序与契约 §25.4 一致：等级 / 职业等级 / 经验 / 职业经验 / 五属性 /
+     * 生命（当前 + 上限）/ 精神（当前 + 上限）/ 体力（当前 + 上限）/ 心灵点 / 职业点。
      */
     public record NpcCharacterView(
             String characterId,
@@ -126,14 +198,38 @@ public final class CharacterDtos {
             String background,
             String status,
             LocalDateTime createdAt,
-            LocalDateTime updatedAt) {
+            LocalDateTime updatedAt,
+            Integer level,
+            Integer professionLevel,
+            Integer exp,
+            Integer professionExp,
+            Integer strength,
+            Integer constitution,
+            Integer spirit,
+            Integer agility,
+            Integer charm,
+            Integer healthPoint,
+            Integer maxHealthPoint,
+            Integer spiritPoint,
+            Integer maxSpiritPoint,
+            Integer staminaPoint,
+            Integer maxStaminaPoint,
+            Integer mindPoint,
+            Integer professionPoint) {
 
         public static NpcCharacterView of(CharacterEntity entity) {
             return new NpcCharacterView(
                     entity.getCharacterId(), entity.getUserId(), entity.getCharacterKind(),
                     entity.getCharacterName(), entity.getGender(), entity.getRaceId(),
                     entity.getProfessionId(), entity.getPortraitUrl(), entity.getBackground(),
-                    entity.getStatus(), entity.getCreatedAt(), entity.getUpdatedAt());
+                    entity.getStatus(), entity.getCreatedAt(), entity.getUpdatedAt(),
+                    entity.getLevel(), entity.getProfessionLevel(), entity.getExp(),
+                    entity.getProfessionExp(), entity.getStrength(), entity.getConstitution(),
+                    entity.getSpirit(), entity.getAgility(), entity.getCharm(),
+                    entity.getHealthPoint(), entity.getMaxHealthPoint(),
+                    entity.getSpiritPoint(), entity.getMaxSpiritPoint(),
+                    entity.getStaminaPoint(), entity.getMaxStaminaPoint(),
+                    entity.getMindPoint(), entity.getProfessionPoint());
         }
     }
 }

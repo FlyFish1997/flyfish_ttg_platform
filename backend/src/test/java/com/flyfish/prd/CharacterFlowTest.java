@@ -50,8 +50,9 @@ class CharacterFlowTest extends AbstractApiTest {
         assertThat(body.get("characterKind")).isEqualTo("NPC");
         assertThat(body.get("characterId")).isNotNull();
         assertThat(body.get("createdAt")).isNotNull();
-        // 数值列一个都不在响应里——它们恒为空，返回它们只会让前端以为可以填
-        assertThat(body.keySet()).doesNotContain(
+        // 批次 17（契约 §25.4）：数值 17 项**进响应**；不带数值的旧请求里它们恒 null。
+        // 逐项的 null 判定归 NpcCharacterNumericFlowTest 的 B2，这里只钉「形状里有它们」。
+        assertThat(body.keySet()).contains(
                 "level", "exp", "professionLevel", "professionExp",
                 "healthPoint", "maxHealthPoint", "spiritPoint", "maxSpiritPoint",
                 "mindPoint", "professionPoint", "staminaPoint", "maxStaminaPoint",

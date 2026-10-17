@@ -1696,6 +1696,123 @@ await check('批次16：服务端吊销令牌后，同一文档里打一次受�
   }
 })
 
+// ---- 判据 30：批次 17 角色数值字段（建卡表单 + 详情 + 服务端兜底）----
+await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值建卡后详情显示等级与三类上限（§25）', async () => {
+  await ensureShopSession()
+  const numericNpcName = `批次17冒烟NPC-${RUN}`
+
+  // ① 界面上先填一组**非法**分配（合计 11 点），提交必须被前端拦下（§25.2 第 5 条的镜像）
+  await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: '新建 NPC' }).click()
+  const numDialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
+  await numDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await numDialog.getByPlaceholder('角色名（必填）').fill(numericNpcName)
+  const numInput = (testId) => numDialog.locator(`[data-testid="${testId}"] input`)
+  await typeInto(numInput('npc-level-input'), '3')
+  for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+    await typeInto(numInput(`npc-attr-${key}`), '2')
+  }
+  await typeInto(numInput('npc-attr-charm'), '3') // 合计 11 点
+
+  // 拦截必须发生在「请求发出之前」——`npc-precheck-error` 是 computed 常驻红字，
+  // 单看「红字可见」证明不了没发请求（独立验证者 I3 指出：去掉 submit 拦截后红字照样在、30/30 照样绿）。
+  let numericCreatePosts = 0
+  const countCreatePost = (request) => {
+    if (request.method() === 'POST' && request.url().includes('/api/npc-characters')) numericCreatePosts += 1
+  }
+  page.on('request', countCreatePost)
+  const postsBeforeInvalid = numericCreatePosts
+
+  await numDialog.locator('[data-testid="npc-create-submit"]').click()
+  const precheck = numDialog.locator('[data-testid="npc-precheck-error"]')
+  await precheck.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+  must(
+    await precheck.isVisible(),
+    '属性自由分配合计 11 点（≠10）必须被前端在提交前拦下（§25.2 第 5 条）——现在看不到拦截提示'
+  )
+  const precheckText = (await precheck.innerText()).trim()
+  must(
+    /40010|10 点|剩余/.test(precheckText),
+    `拦截文案必须说清「合计 10 点 / 40010」：实际「${precheckText}」`
+  )
+  must(await numDialog.isVisible(), '被拦下时建卡弹窗必须还在（不能把非法请求发出去）')
+  must(
+    numericCreatePosts === postsBeforeInvalid,
+    `非法分配被拦下时**不得发出建卡请求**：点击前 ${postsBeforeInvalid} 次、点击后 ${numericCreatePosts} 次`
+  )
+
+  // ② 服务端兜底：直接打接口提交同样的非法分配，必须 400 + 40010（不靠前端拦）
+  const serverReject = await apiProbe(page, '/api/npc-characters', 'POST', {
+    characterName: `${numericNpcName}-非法`,
+    level: 3,
+    strength: 2,
+    constitution: 2,
+    spirit: 2,
+    agility: 2,
+    charm: 3
+  })
+  must(
+    serverReject.status === 400 && serverReject.body?.code === 40010,
+    `服务端必须自己拦下合计 11 点：期望 400/40010，实际 ${serverReject.status}/${serverReject.body?.code}`
+  )
+  // ②的请求确实发出去了 → 计数器自证「它真的在数」（否则 ① 的「0 次」可能是监听没生效）
+  must(
+    numericCreatePosts === postsBeforeInvalid + 1,
+    `直打接口那次必须被计数到（自证计数器没静默失效）：期望 +1，实际 ${postsBeforeInvalid} → ${numericCreatePosts}`
+  )
+
+  // ③ 改回合法分配（合计 10 点）并提交
+  await typeInto(numInput('npc-attr-charm'), '2')
+  await numDialog.locator('[data-testid="npc-create-submit"]').click()
+  await numDialog.waitFor({ state: 'hidden', timeout: 15000 })
+  must(
+    numericCreatePosts === postsBeforeInvalid + 2,
+    `合法提交必须真的发出一次建卡请求：期望 +2（直打接口 +1、本次 +1），实际 ${postsBeforeInvalid} → ${numericCreatePosts}`
+  )
+  page.off('request', countCreatePost)
+
+  // ④ 进详情页核对数值：等级 3；生命 = 体质 2；精神 = 精神属性 2；体力 = 3×2 + 敏捷 2 = 8；
+  //    三类当前值都初始化为上限（§25.3）
+  await waitForRowText(page, numericNpcName)
+  const numericRow = page.locator('.el-table__row').filter({ hasText: numericNpcName }).first()
+  await numericRow.locator('button', { hasText: numericNpcName }).first().click()
+  await page.waitForURL(/\/npc-characters\/[^/]+$/, { timeout: 15000 })
+  await page.waitForSelector('[data-testid="npc-level"]', { timeout: 15000 })
+  const shownLevel = (await page.locator('[data-testid="npc-level"]').innerText()).trim()
+  must(shownLevel === '3', `详情页等级应为 3：实际「${shownLevel}」`)
+  const shownHealth = (await page.locator('[data-testid="npc-health"]').innerText()).trim()
+  const shownSpirit = (await page.locator('[data-testid="npc-spirit"]').innerText()).trim()
+  const shownStamina = (await page.locator('[data-testid="npc-stamina"]').innerText()).trim()
+  must(shownHealth === '2 / 2', `生命（当前 / 上限）应为 2 / 2（= 体质值）：实际「${shownHealth}」`)
+  must(shownSpirit === '2 / 2', `精神点（当前 / 上限）应为 2 / 2（= 精神属性）：实际「${shownSpirit}」`)
+  must(shownStamina === '8 / 8', `体力（当前 / 上限）应为 8 / 8（= 等级×2 + 敏捷）：实际「${shownStamina}」`)
+
+  // ⑤ 接口数值与页面一致（页面不得自己算出一份）
+  const numericId = new URL(page.url()).pathname.split('/')[2]
+  const numericDetail = await apiProbe(page, `/api/npc-characters/${numericId}`, 'GET')
+  const serverCard = numericDetail.body?.data ?? {}
+  must(
+    numericDetail.status === 200 &&
+      serverCard.level === 3 &&
+      serverCard.maxHealthPoint === 2 &&
+      serverCard.healthPoint === 2 &&
+      serverCard.maxSpiritPoint === 2 &&
+      serverCard.spiritPoint === 2 &&
+      serverCard.maxStaminaPoint === 8 &&
+      serverCard.staminaPoint === 8,
+    `接口数值与页面应一致（等级 3 / 生命 2 / 精神 2 / 体力 8）：实际 ${JSON.stringify({
+      status: numericDetail.status,
+      level: serverCard.level,
+      maxHealthPoint: serverCard.maxHealthPoint,
+      healthPoint: serverCard.healthPoint,
+      maxSpiritPoint: serverCard.maxSpiritPoint,
+      spiritPoint: serverCard.spiritPoint,
+      maxStaminaPoint: serverCard.maxStaminaPoint,
+      staminaPoint: serverCard.staminaPoint
+    })}`
+  )
+})
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

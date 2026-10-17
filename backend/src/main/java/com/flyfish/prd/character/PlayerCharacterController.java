@@ -35,8 +35,9 @@ import java.util.List;
  * ⚠️ **没有复制端点**：应用层校验第 20 条——NPC 复制要经拥有者允许（还缺授权表 + Q-46），
  * **玩家卡一律不可复制**。所以这里不是"先开着以后再说"，而是压根没有这个方法。
  *
- * 类别与卡主都由服务端填，请求体里没有这两项；**数值列不进响应**
- * （见 {@link CharacterDtos.NpcCharacterView}——那份视图两类卡共用）。
+ * 类别与卡主都由服务端填，请求体里没有这两项；数值 17 项在响应里**恒为 `null`**
+ * （玩家卡建卡不写数值，契约 §14.2 / §25.4；见 {@link CharacterDtos.NpcCharacterView}——
+ * 那份视图两类卡共用）。
  */
 @RestController
 @RequestMapping("/api/characters")

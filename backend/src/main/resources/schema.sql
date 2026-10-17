@@ -951,6 +951,36 @@ comment on column public.t_profession.reserve_3 is '备用字段3（用途待定
 
 alter table public.t_profession add constraint if not exists pk_t_profession primary key (profession_id);
 
+-- ======== t-race-attr.json ========
+create table if not exists public.t_race_attr (
+    race_id varchar(32) not null,
+    strength int,
+    constitution int,
+    spirit int,
+    agility int,
+    charm int,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_race_attr is '种族数值（五项属性的种族初始值；每种族一行，行或列为空按 0 读；由管理员维护）';
+comment on column public.t_race_attr.race_id is '种族（存种族表的 race_id；一种族一行）';
+comment on column public.t_race_attr.strength is '力量种族值（为空按 0 读）';
+comment on column public.t_race_attr.constitution is '体质种族值（为空按 0 读）';
+comment on column public.t_race_attr.spirit is '精神种族值（为空按 0 读）';
+comment on column public.t_race_attr.agility is '敏捷种族值（为空按 0 读）';
+comment on column public.t_race_attr.charm is '魅力种族值（为空按 0 读）';
+comment on column public.t_race_attr.created_at is '创建时间';
+comment on column public.t_race_attr.updated_at is '最后修改时间';
+comment on column public.t_race_attr.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_race_attr.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_race_attr.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_race_attr add constraint if not exists pk_t_race_attr primary key (race_id);
+
 -- ======== t-race.json ========
 create table if not exists public.t_race (
     race_id varchar(32) not null,

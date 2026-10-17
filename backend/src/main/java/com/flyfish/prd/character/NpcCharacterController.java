@@ -36,7 +36,8 @@ import java.util.List;
  * 那里是玩家自己的卡、**不收紧**。所以"NPC 这条线"整体是店家专属的。
  *
  * 卡主（`user_id`）与类别（`character_kind`）由服务端填，请求体里没有这两项；
- * **数值列不进响应**（见 {@link CharacterDtos.NpcCharacterView}）。
+ * **数值 17 项进响应但不进改卡请求**（批次 17，契约 §25.4 / §25.9）：
+ * 建卡时可以带等级 + 五属性，改卡接口一个字都不收。
  */
 @RestController
 @RequestMapping("/api")
@@ -52,11 +53,13 @@ public class NpcCharacterController {
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<CharacterDtos.NpcCharacterView> create(
             @Valid @RequestBody CharacterDtos.CreateNpcCharacterRequest request) {
-        // 卡主按当前登录用户填、类别写死 NPC，两者都不从请求体收
+        // 卡主按当前登录用户填、类别写死 NPC，两者都不从请求体收；
+        // 数值 6 项（等级 + 五属性）打包给服务层，校验与派生值都在那里（契约 §25.2 / §25.3）
         CharacterEntity character = characterService.create(
                 CurrentUser.id(),
                 request.characterName(), request.gender(), request.raceId(),
-                request.professionId(), request.portraitUrl(), request.background());
+                request.professionId(), request.portraitUrl(), request.background(),
+                request.numbers());
         return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(character));
     }
 

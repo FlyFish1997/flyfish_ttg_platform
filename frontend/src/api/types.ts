@@ -121,9 +121,20 @@ export interface SharedToMeView {
   status: string
 }
 
-// ---------- NPC 角色卡（本期只做 NPC，数值列恒为空故不出现在出参里）----------
+// ---------- NPC 角色卡 ----------
 
+/**
+ * NPC 角色卡（契约 §5 + **§25.4** 的 17 个数值字段）。
+ *
+ * 数值字段的读法（批次 17 起；不是我发明的，是 §25.2 第 6/7 条与 §25.4 末段冻结的）：
+ * - **建卡不给数值** → 17 个字段全 `null`（旧请求行为不变）；
+ * - **只给等级** → 只有 `level` 有值，上限与当前值仍 `null`（上限由属性推导，缺属性不猜）；
+ * - **玩家卡**建卡不写数值 → 同样全 `null`（共用一套视图，不做两份）。
+ *
+ * 所以界面上 `null` 一律显示「—」，**不要当 0**。
+ */
 export interface NpcCharacterView {
+  // ---- 身份类 12 字段 ----
   characterId: string
   userId: string
   characterKind: string
@@ -136,15 +147,81 @@ export interface NpcCharacterView {
   status: string
   createdAt: string | null
   updatedAt: string | null
+  // ---- 数值类 17 字段（§25.4，全部可空）----
+  level: number | null
+  professionLevel: number | null
+  exp: number | null
+  professionExp: number | null
+  strength: number | null
+  constitution: number | null
+  spirit: number | null
+  agility: number | null
+  charm: number | null
+  healthPoint: number | null
+  maxHealthPoint: number | null
+  spiritPoint: number | null
+  maxSpiritPoint: number | null
+  staminaPoint: number | null
+  maxStaminaPoint: number | null
+  mindPoint: number | null
+  professionPoint: number | null
+}
+
+/**
+ * NPC 建卡请求体（契约 §5 的身份字段 + **§25.2 的数值字段**）。
+ *
+ * 数值字段**只在建卡时能填**：`PUT /api/npc-characters/{id}` 不收它们（§25.9），
+ * 所以这张类型只给 `npcApi.create` 用，改卡请求另写。
+ *
+ * 服务端校验顺序（§25.2）：等级为负 → `40000`；五项属性只给一部分 → `40000`；
+ * 任一项为负 → `40000`；任一项低于种族值 → `40010`；`Σ(属性 − 种族值) ≠ 10` → `40010`。
+ * 请求体里**没有**上限与资源点当前值字段（§25.2 末段）。
+ */
+export interface NpcCharacterCreateRequest {
+  characterName: string
+  gender?: string
+  raceId?: string
+  professionId?: string
+  portraitUrl?: string
+  background?: string
+  /** 等级；不填 → 后端存 `null`（战斗按 1 读）。**不得为负**。 */
+  level?: number
+  /** 五项属性**同给同省**：给了就必须五项都给，且每项 ≥ 该种族族值（缺行 / NULL 按 0）。 */
+  strength?: number
+  constitution?: number
+  spirit?: number
+  agility?: number
+  charm?: number
 }
 
 // ---------- 玩家角色卡 / 开团（批次 6） ----------
 
 /**
- * 玩家角色卡：**与 `NpcCharacterView` 完全同构**（同一张 `T_CHARACTER`，靠 `characterKind` 区分）——
- * 数值列一律不出现在出参里（等 Q-04/05/06/08）。
+ * 玩家角色卡：**与 `NpcCharacterView` 完全同构**（同一张 `T_CHARACTER`，靠 `characterKind` 区分）。
+ *
+ * 批次 17 起数值字段进了共享视图，但**玩家卡建卡不写数值**（§14.2 / §25.4 末段）：
+ * 玩家卡的 17 个数值字段**恒为 `null`**——这是后端口径，不是"没填到"。
  */
 export type PlayerCharacterView = NpcCharacterView
+
+// ---------- 种族数值（契约 §25.5，批次 17）----------
+
+/**
+ * `GET /api/race-attrs` 的返回项：一个种族 + 五项种族值。
+ *
+ * **无行或列为 `NULL` → `null`**（§25.1）——前端按 **0** 读（`views/character/attrRules.ts`
+ * 的 `raceNumbersOf` 是唯一读法），不要把 `null` 当"未知"再猜。
+ */
+export interface RaceAttrView {
+  raceId: string
+  /** 取自 `T_RACE`，方便前端显示；理论上不空，写成可空以防后端省略。 */
+  raceName: string | null
+  strength: number | null
+  constitution: number | null
+  spirit: number | null
+  agility: number | null
+  charm: number | null
+}
 
 /** `GET /api/players?keyword=` 的返回项（选人下拉用：玩家转让自己的卡、店家拉人）。 */
 export interface PlayerBriefView {

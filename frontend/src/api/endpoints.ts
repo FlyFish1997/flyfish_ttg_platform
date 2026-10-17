@@ -27,9 +27,11 @@ import type {
   MapCellView,
   MapView,
   MyAttendanceView,
+  NpcCharacterCreateRequest,
   NpcCharacterView,
   PlayerBriefView,
   PlayerCharacterView,
+  RaceAttrView,
   ScenarioView,
   SessionAttendanceView,
   ShareView,
@@ -195,14 +197,14 @@ export const shareApi = {
 }
 
 export const npcApi = {
-  create: (body: {
-    characterName: string
-    gender?: string
-    raceId?: string
-    professionId?: string
-    portraitUrl?: string
-    background?: string
-  }) => http.post<NpcCharacterView>('/api/npc-characters', body),
+  /**
+   * 建卡（契约 §5 + **§25.2**）。请求体里有**可选的数值字段**（等级 + 五项属性）——
+   * **不填就一个字都不传**，旧请求行为不变（`40010` 只在填了数值时才可能出现）。
+   *
+   * 五项属性由服务端校验「同给同省 + 每项 ≥ 种族值 + `Σ(属性−种族值) = 10`」；
+   * 上限与资源点当前值**由服务端推导**，请求体里根本没有这些字段。
+   */
+  create: (body: NpcCharacterCreateRequest) => http.post<NpcCharacterView>('/api/npc-characters', body),
 
   listMine: () => http.get<NpcCharacterView[]>('/api/npc-characters'),
   get: (characterId: string) => http.get<NpcCharacterView>(`/api/npc-characters/${characterId}`),
@@ -224,6 +226,19 @@ export const npcApi = {
 
   transfer: (characterId: string, toUserId: string) =>
     http.post<NpcCharacterView>(`/api/npc-characters/${characterId}/transfer`, { toUserId })
+}
+
+/**
+ * 种族数值（契约 **§25.5**，批次 17，接口数 84 → 86 的那两个里前端只用 `GET`）。
+ *
+ * **干什么用**：店家建 NPC 时要显示「种族值 / 已分配 X 点 / 剩余 Y 点」，缺了它算不出来。
+ *
+ * `PUT /api/race-attrs/{raceId}`（管理员维护）**本批不做界面**（§25.9），所以这里没有对应方法——
+ * 接口契约里有、前端没有消费方，就**不存在于这个文件**，避免半成品入口。
+ */
+export const raceAttrApi = {
+  /** **登录即可**（店家建卡要用）。无行或 NULL 的项返回 `null`，调用方按 0 读。 */
+  list: () => http.get<RaceAttrView[]>('/api/race-attrs')
 }
 
 /**

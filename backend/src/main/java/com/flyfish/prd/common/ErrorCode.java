@@ -24,6 +24,15 @@ public enum ErrorCode {
     ENTRANCE_NOT_PASSABLE(40008, HttpStatus.BAD_REQUEST, "出入口格自身必须可通行（门口是你要踏上去的那一格）"),
     /** 批次 8：移动时目标格不可通行（`passable = 0`）。 */
     TARGET_CELL_NOT_PASSABLE(40009, HttpStatus.BAD_REQUEST, "目标格不可通行"),
+    /**
+     * 批次 17（契约 §25.2 / §25.6）：建卡时**属性自由分配点不合法**——
+     * 某一项低于该种族的种族值，或者 `Σ(属性 − 种族值) ≠ 10`。
+     *
+     * 为什么单给一个码而不是复用 {@link #PARAM_INVALID}：这是**业务规则**不满足
+     * （10 点是口径，不是格式），前端要据此把提示打到属性区、并显示「剩余几点」；
+     * 而 40000 是「字段本身不合法」（负值、只给一部分）。两者混用会让表单错误定位变模糊。
+     */
+    ATTRIBUTE_ALLOCATION_INVALID(40010, HttpStatus.BAD_REQUEST, "属性自由分配点必须合计 10"),
 
     /**
      * 批次 10.1（契约 §19.1 第三行）：`Content-Type` 不是 JSON（如 `text/plain`）。

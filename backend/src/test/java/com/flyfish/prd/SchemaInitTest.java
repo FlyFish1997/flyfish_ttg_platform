@@ -1997,6 +1997,66 @@ class SchemaInitTest {
                 id, ownerType, ownerId, attrCode, numValue);
     }
 
+    // ---------------- 批次 17：T_RACE_ATTR 种族数值 ----------------
+
+    /**
+     * 批次 17 的新表（契约 §25.1 / §25.7）：建表存在、五列 `INTEGER`、主键是 `race_id`。
+     *
+     * 为什么连「可空」也钉住：§4.5 第 1 条的口径是「行不存在**或列为 NULL**按 0 读」，
+     * 一旦有人把某列改成 `not null` 并顺手补个默认值 0，「没填过」与「填了 0」就分不开，
+     * 维护接口的「缺省 = NULL」（§25.5）也再写不出来。
+     */
+    @Test
+    void raceAttrTableIsCreatedByStartupScript() {
+        assertThat(tableExists("T_RACE_ATTR")).isTrue();
+
+        for (String column : List.of("STRENGTH", "CONSTITUTION", "SPIRIT", "AGILITY", "CHARM")) {
+            Map<String, Object> meta = jdbc.queryForMap(
+                    "select data_type, is_nullable from information_schema.columns "
+                            + "where table_name = 'T_RACE_ATTR' and column_name = ?",
+                    column);
+            assertThat(meta.get("DATA_TYPE")).as("%s 应为整型", column).isEqualTo("INTEGER");
+            assertThat(meta.get("IS_NULLABLE")).as("%s 应可空（NULL 按 0 读）", column).isEqualTo("YES");
+        }
+
+        assertThat(jdbc.queryForList(
+                "select k.column_name from information_schema.key_column_usage k "
+                        + "join information_schema.table_constraints t "
+                        + "on t.constraint_name = k.constraint_name and t.table_name = k.table_name "
+                        + "where t.table_name = 'T_RACE_ATTR' and t.constraint_type = 'PRIMARY KEY' "
+                        + "order by k.ordinal_position",
+                String.class)).as("主键应当只有 race_id 一列").containsExactly("RACE_ID");
+    }
+
+    /** 一种族一行：`race_id` 是主键，重复插入必须被数据库拦下（不是靠应用层记得先查）。 */
+    @Test
+    void oneAttrRowPerRace() {
+        jdbc.update("insert into public.t_race_attr (race_id, strength) values (?, ?)", "it-ra-1", 5);
+
+        assertThatThrownBy(() -> jdbc.update(
+                "insert into public.t_race_attr (race_id, strength) values (?, ?)", "it-ra-1", 6))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        jdbc.update("delete from public.t_race_attr where race_id = ?", "it-ra-1");
+    }
+
+    /** 新表的中文说明逐字核对（照 `newTablesChineseCommentsLandedVerbatim` 的同一条纪律）。 */
+    @Test
+    void raceAttrChineseCommentsLandedVerbatim() {
+        assertThat(tableRemark("T_RACE_ATTR")).isEqualTo(
+                "种族数值（五项属性的种族初始值；每种族一行，行或列为空按 0 读；由管理员维护）");
+
+        assertThat(columnRemarks("T_RACE_ATTR")).containsExactly(
+                "种族（存种族表的 race_id；一种族一行）",
+                "力量种族值（为空按 0 读）",
+                "体质种族值（为空按 0 读）",
+                "精神种族值（为空按 0 读）",
+                "敏捷种族值（为空按 0 读）",
+                "魅力种族值（为空按 0 读）",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+    }
+
     // ---------------- 批次 8：战斗 3 表 + 「不可战斗」状态列 ----------------
 
     private String tableRemark(String table) {
@@ -2010,17 +2070,18 @@ class SchemaInitTest {
      * **owner 边界**：`node tools/schema/generate.mjs --check` 管「设计源 ↔ schema.sql」，
      * 这条管「schema.sql ↔ 运行时库」——它是 `create table if not exists` 那句静默跳过
      * （tools/schema/README.md 的约束 2：表已存在但结构不同时不报错）在**库这一侧**的唯一判据。
-     * 两个数来自 `tools/schema/designs/*.json`（34 份设计源、424 个字段），改设计源必须同步改这里。
+     * 两个数来自 `tools/schema/designs/*.json`（批次 17 起 35 份设计源、435 个字段；
+     * 批次 17 新增的是 `T_RACE_ATTR` 的 11 个字段），改设计源必须同步改这里。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(34);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(35);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(424);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(435);
     }
 
     @Test

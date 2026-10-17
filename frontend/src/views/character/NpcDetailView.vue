@@ -8,13 +8,15 @@ import { dict } from '../../stores/dict'
 import type { NpcCharacterView } from '../../api/types'
 
 /**
- * NPC 角色卡详情（契约 §5）：改身份类字段 / 启用停用 / 转让。
+ * NPC 角色卡详情（契约 §5 + **§25.4** 的数值展示）：改身份类字段 / 启用停用 / 转让。
  *
- * 三条口径直接体现在实现里：
+ * 四条口径直接体现在实现里：
  * 1. **只改非空项**：`PUT` 里没传的字段保持原样，所以这里**只提交真正改动过的字段**；
  *    清空一个原来有值的字段在后端没有口径（传空串会被当成值写进去），所以本页给出明确提示而不是静默失败。
- * 2. **数值列不存在**：等级 / 属性 / 资源点既没有出参也没有入参，本页不提供输入框。
- * 3. **转让后就不是我的卡了**：读接口对非卡主返回 40406，所以转让成功后回列表页。
+ * 2. **数值只读**：等级 / 五项属性 / 三类资源点及上限**都只在建卡时写**（§25.9：改卡接口不收数值字段），
+ *    所以本页把它们**显示出来但不给输入框**——放了输入框就是骗人。
+ * 3. **`null` 显示「—」不是 0**：建卡没填数值、或这是玩家卡时后端给 `null`（§25.4），别当 0 看。
+ * 4. **转让后就不是我的卡了**：读接口对非卡主返回 40406，所以转让成功后回列表页。
  */
 const props = defineProps<{ characterId: string }>()
 
@@ -198,6 +200,22 @@ function fmt(t: string | null): string {
   return t ? t.replace('T', ' ').slice(0, 19) : '—'
 }
 
+/** 数值字段一律可空：**`null` 显示「—」，不要当 0**（§25.4）。 */
+function num(value: number | null | undefined): string {
+  return value === null || value === undefined ? '—' : String(value)
+}
+
+/**
+ * 「当前 / 上限」成对显示（三类资源点都是这个形状，§25.3：当前值建卡时初始化为上限）。
+ * 两边都没值 → 一个「—」；只有一边有值 → 缺的那边也显示「—」，免得误读成 0。
+ */
+function pair(current: number | null | undefined, max: number | null | undefined): string {
+  if ((current === null || current === undefined) && (max === null || max === undefined)) {
+    return '—'
+  }
+  return `${num(current)} / ${num(max)}`
+}
+
 /** 字典色值 → 标签内联样式；字典没给颜色就用 Element Plus 默认样式。 */
 function dictTagStyle(dictType: string, code: string | null | undefined): Record<string, string> {
   const color = dict.color(dictType, code)
@@ -238,6 +256,45 @@ onMounted(load)
           <el-descriptions-item label="创建时间">{{ fmt(detail?.createdAt ?? null) }}</el-descriptions-item>
           <el-descriptions-item label="更新时间">{{ fmt(detail?.updatedAt ?? null) }}</el-descriptions-item>
         </el-descriptions>
+
+        <!--
+          数值区（§25.4 的 17 个字段）。**只读**：本批数值只在建卡时写入（§25.9），
+          所以这里一个输入框都没有——不是"忘了加"，是加了就是错的。
+        -->
+        <el-descriptions :column="4" border class="meta" data-testid="npc-numbers">
+          <el-descriptions-item label="等级">
+            <span data-testid="npc-level">{{ num(detail?.level) }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="职业等级">{{ num(detail?.professionLevel) }}</el-descriptions-item>
+          <el-descriptions-item label="经验">{{ num(detail?.exp) }}</el-descriptions-item>
+          <el-descriptions-item label="职业经验">{{ num(detail?.professionExp) }}</el-descriptions-item>
+          <el-descriptions-item label="力量">{{ num(detail?.strength) }}</el-descriptions-item>
+          <el-descriptions-item label="体质">{{ num(detail?.constitution) }}</el-descriptions-item>
+          <el-descriptions-item label="精神">{{ num(detail?.spirit) }}</el-descriptions-item>
+          <el-descriptions-item label="敏捷">{{ num(detail?.agility) }}</el-descriptions-item>
+          <el-descriptions-item label="魅力">{{ num(detail?.charm) }}</el-descriptions-item>
+          <el-descriptions-item label="心灵点">{{ num(detail?.mindPoint) }}</el-descriptions-item>
+          <el-descriptions-item label="职业点">{{ num(detail?.professionPoint) }}</el-descriptions-item>
+        </el-descriptions>
+
+        <el-descriptions :column="3" border class="meta" data-testid="npc-resource-points">
+          <el-descriptions-item label="生命（当前 / 上限）">
+            <span data-testid="npc-health">{{ pair(detail?.healthPoint, detail?.maxHealthPoint) }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="精神点（当前 / 上限）">
+            <span data-testid="npc-spirit">{{ pair(detail?.spiritPoint, detail?.maxSpiritPoint) }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="体力点（当前 / 上限）">
+            <span data-testid="npc-stamina">{{ pair(detail?.staminaPoint, detail?.maxStaminaPoint) }}</span>
+          </el-descriptions-item>
+        </el-descriptions>
+
+        <el-alert
+          type="info"
+          :closable="false"
+          class="alert"
+          title="数值只在建卡时写入（上限与资源点当前值由服务端按属性推导）；改卡表单不收数值字段，所以上面这些值本页不可编辑。显示「—」= 后端返回 null（建卡没填数值，或这是玩家卡）。"
+        />
 
         <el-form label-width="96px" class="form">
           <el-form-item label="角色名" required>

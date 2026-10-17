@@ -12,10 +12,15 @@ import java.time.LocalDateTime;
  *
  * 真源是 {@code tools/schema/designs/t-character.json}，这里只映射，不靠 JPA 反改表。
  *
- * ⚠️ **本类刻意只映射「身份类」列**：等级 / 经验 / 职业等级 / 职业经验 / 五项属性 / 四种资源点
- * **一个字段都不映射**。这不是漏了，而是本期口径「数值列一律不写」的直接落点——
- * 实体上没有这个字段，就没有写入口，比"写了之后记得别赋值"可靠得多
- * （数值规则未定：Q-04 / Q-05 / Q-06 / Q-08）。
+ * ⚠️ **数值列的地位在批次 17 变了**（契约 §25）：列**早就在表里**，本批开始把它们映射出来，
+ * 但**只有 NPC 建卡这一条路会写**，而且只写等级 + 五项属性 + 由服务端推导的三种上限与当前值
+ * （见 {@code CharacterService}）。以下仍然**一个都不写**：
+ *
+ * - 经验 / 职业等级 / 职业经验：经验结算规则未定（业务规则契约 §4.3）；
+ * - 心灵点 / 职业点：发放端点属于 Q-76 续项。
+ *
+ * 改卡接口 {@code PUT /api/npc-characters/{id}} **不收**数值字段，所以映射出这些列
+ * 不等于它们能被改（§25.9 效力边界）；玩家卡建卡也**不写**数值（§4.5 第 3 条）。
  */
 @Entity
 @Table(name = "T_CHARACTER")
@@ -45,8 +50,82 @@ public class CharacterEntity {
     @Column(name = "PROFESSION_ID", length = 32)
     private String professionId;
 
+    // ----- 批次 17：数值列（契约 §25；列早已存在，本批只是打开写入与校验）-----
+    //
+    // 全部用 Integer（可空）而不是 int：不填就是「没初始化」，与填了 0 是两回事
+    // （战斗那边把 NULL 的 level 按 1 读，见 BattleService.DEFAULT_LEVEL）。
+
+    /** 等级。不填存 NULL；战斗按 1 读。**本批不给等级加上限**（契约没写）。 */
+    @Column(name = "LEVEL")
+    private Integer level;
+
+    /** 职业等级。本批不写（§4.5 第 5 条）。 */
+    @Column(name = "PROFESSION_LEVEL")
+    private Integer professionLevel;
+
+    /** 现有经验值。本批不写（经验结算规则未定）。 */
+    @Column(name = "EXP")
+    private Integer exp;
+
+    /** 职业现有经验值。本批不写。 */
+    @Column(name = "PROFESSION_EXP")
+    private Integer professionExp;
+
+    /** 力量属性（最终值，已含种族值 + 自由分配点）。 */
+    @Column(name = "STRENGTH")
+    private Integer strength;
+
+    /** 体质属性。生命值上限由它推导。 */
+    @Column(name = "CONSTITUTION")
+    private Integer constitution;
+
+    /** 精神属性（与「精神值 spirit_point」是两回事）。精神值上限由它推导。 */
+    @Column(name = "SPIRIT")
+    private Integer spirit;
+
+    /** 敏捷属性。体力点上限的公式里用到它。 */
+    @Column(name = "AGILITY")
+    private Integer agility;
+
+    /** 魅力属性。 */
+    @Column(name = "CHARM")
+    private Integer charm;
+
+    /** 当前生命值。本批**一律初始化为上限**（§25.3）。 */
+    @Column(name = "HEALTH_POINT")
+    private Integer healthPoint;
+
+    /** 生命值上限 = 体质值。 */
+    @Column(name = "MAX_HEALTH_POINT")
+    private Integer maxHealthPoint;
+
+    /** 当前精神值。本批一律初始化为上限。 */
+    @Column(name = "SPIRIT_POINT")
+    private Integer spiritPoint;
+
+    /** 精神值上限 = 精神属性值。 */
+    @Column(name = "MAX_SPIRIT_POINT")
+    private Integer maxSpiritPoint;
+
+    /** 心灵点。本批不写（§4.5 第 5 条）。 */
+    @Column(name = "MIND_POINT")
+    private Integer mindPoint;
+
+    /** 职业点。本批不写。 */
+    @Column(name = "PROFESSION_POINT")
+    private Integer professionPoint;
+
+    /** 当前体力点。本批一律初始化为上限。 */
+    @Column(name = "STAMINA_POINT")
+    private Integer staminaPoint;
+
+    /** 体力点上限 = `(level ?? 1) × 2 + 敏捷值`（§25.3）。 */
+    @Column(name = "MAX_STAMINA_POINT")
+    private Integer maxStaminaPoint;
+
     @Column(name = "BACKGROUND", length = 2000)
     private String background;
+
 
     @Column(name = "PORTRAIT_URL", length = 500)
     private String portraitUrl;
@@ -158,5 +237,143 @@ public class CharacterEntity {
 
     public void setUpdatedAt(LocalDateTime updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    // ----- 批次 17：数值列的读写（写入口只在 CharacterService 建 NPC 卡那一条路上被调用）-----
+
+    public Integer getLevel() {
+        return level;
+    }
+
+    public void setLevel(Integer level) {
+        this.level = level;
+    }
+
+    public Integer getProfessionLevel() {
+        return professionLevel;
+    }
+
+    public void setProfessionLevel(Integer professionLevel) {
+        this.professionLevel = professionLevel;
+    }
+
+    public Integer getExp() {
+        return exp;
+    }
+
+    public void setExp(Integer exp) {
+        this.exp = exp;
+    }
+
+    public Integer getProfessionExp() {
+        return professionExp;
+    }
+
+    public void setProfessionExp(Integer professionExp) {
+        this.professionExp = professionExp;
+    }
+
+    public Integer getStrength() {
+        return strength;
+    }
+
+    public void setStrength(Integer strength) {
+        this.strength = strength;
+    }
+
+    public Integer getConstitution() {
+        return constitution;
+    }
+
+    public void setConstitution(Integer constitution) {
+        this.constitution = constitution;
+    }
+
+    public Integer getSpirit() {
+        return spirit;
+    }
+
+    public void setSpirit(Integer spirit) {
+        this.spirit = spirit;
+    }
+
+    public Integer getAgility() {
+        return agility;
+    }
+
+    public void setAgility(Integer agility) {
+        this.agility = agility;
+    }
+
+    public Integer getCharm() {
+        return charm;
+    }
+
+    public void setCharm(Integer charm) {
+        this.charm = charm;
+    }
+
+    public Integer getHealthPoint() {
+        return healthPoint;
+    }
+
+    public void setHealthPoint(Integer healthPoint) {
+        this.healthPoint = healthPoint;
+    }
+
+    public Integer getMaxHealthPoint() {
+        return maxHealthPoint;
+    }
+
+    public void setMaxHealthPoint(Integer maxHealthPoint) {
+        this.maxHealthPoint = maxHealthPoint;
+    }
+
+    public Integer getSpiritPoint() {
+        return spiritPoint;
+    }
+
+    public void setSpiritPoint(Integer spiritPoint) {
+        this.spiritPoint = spiritPoint;
+    }
+
+    public Integer getMaxSpiritPoint() {
+        return maxSpiritPoint;
+    }
+
+    public void setMaxSpiritPoint(Integer maxSpiritPoint) {
+        this.maxSpiritPoint = maxSpiritPoint;
+    }
+
+    public Integer getMindPoint() {
+        return mindPoint;
+    }
+
+    public void setMindPoint(Integer mindPoint) {
+        this.mindPoint = mindPoint;
+    }
+
+    public Integer getProfessionPoint() {
+        return professionPoint;
+    }
+
+    public void setProfessionPoint(Integer professionPoint) {
+        this.professionPoint = professionPoint;
+    }
+
+    public Integer getStaminaPoint() {
+        return staminaPoint;
+    }
+
+    public void setStaminaPoint(Integer staminaPoint) {
+        this.staminaPoint = staminaPoint;
+    }
+
+    public Integer getMaxStaminaPoint() {
+        return maxStaminaPoint;
+    }
+
+    public void setMaxStaminaPoint(Integer maxStaminaPoint) {
+        this.maxStaminaPoint = maxStaminaPoint;
     }
 }

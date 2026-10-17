@@ -3,6 +3,8 @@ package com.flyfish.prd.character;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.common.ReferenceValidator;
+import com.flyfish.prd.race.RaceAttrService;
+import com.flyfish.prd.race.RaceAttrs;
 import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.user.UserEntity;
 import com.flyfish.prd.user.UserService;
@@ -41,44 +43,59 @@ import java.util.List;
  * - **第 20 条**：**复制一律没有落点**——NPC 复制要授权表 + Q-46 未定，玩家卡**明确不可复制**；
  *   所以本类与两个控制器里**没有任何复制方法**（不是忘了，是校验第 20 条的另一半）。
  *
- * ⚠️ **数值列一个都不写**：本服务从不给等级 / 经验 / 属性 / 资源点赋值
- * （`CharacterEntity` 上根本没有那些字段），数值规则未定（Q-04/05/06/08）。
+ * ⚠️ **数值列的写入面只有一处**（批次 17，契约 §25）：`create` 里的 {@link #applyNumbers}
+ * 只在**建立 NPC 卡**时被调用，写等级 + 五项属性 + 由服务端推导的三种上限与当前值。
+ * 玩家卡建卡（{@code createPlayer}）传 {@link CharacterDtos.CharacterNumbers#NONE}，**不写数值**；
+ * 改卡接口（{@code update} / {@code updateOfKind}）**签名里没有数值字段**，不是"忘了判"。
  */
 @Service
 public class CharacterService {
 
+    /** 属性自由分配**固定 10 点**、不随种族变化（业务规则契约 §4.5 第 2 条）。 */
+    private static final int FREE_ATTRIBUTE_POINTS = 10;
+
+    /**
+     * 等级未填时按 **1** 读——与 {@code BattleService.DEFAULT_LEVEL} / {@code CharacterStaminaStore}
+     * 同一读法（契约 §25.3「全队一条读法」）。
+     */
+    private static final int DEFAULT_LEVEL = 1;
+
     private final CharacterRepository repository;
     private final UserService userService;
     private final ReferenceValidator referenceValidator;
+    private final RaceAttrService raceAttrService;
 
     public CharacterService(CharacterRepository repository,
                             UserService userService,
-                            ReferenceValidator referenceValidator) {
+                            ReferenceValidator referenceValidator,
+                            RaceAttrService raceAttrService) {
         this.repository = repository;
         this.userService = userService;
         this.referenceValidator = referenceValidator;
+        this.raceAttrService = raceAttrService;
     }
 
     // ---------- 建卡 ----------
 
     /**
-     * 建 NPC 卡（§5）。
+     * 建 NPC 卡（§5 + 批次 17 §25.2 的数值输入）。
      *
-     * ⚠️ **签名一个字都不能动**：`NpcCharacterController` 同一批里由另一位成员在改（加读权限注解）。
+     * `numbers` 六项全可空：全空时行为与批次 17 之前**一字不变**（§25.2 第 6 条）。
      */
     @Transactional
     public CharacterEntity create(String ownerId,
-                                 String characterName,
-                                 String gender,
-                                 String raceId,
-                                 String professionId,
-                                 String portraitUrl,
-                                 String background) {
+                                  String characterName,
+                                  String gender,
+                                  String raceId,
+                                  String professionId,
+                                  String portraitUrl,
+                                  String background,
+                                  CharacterDtos.CharacterNumbers numbers) {
         return createOfKind(CharacterKinds.NPC, ownerId,
-                characterName, gender, raceId, professionId, portraitUrl, background);
+                characterName, gender, raceId, professionId, portraitUrl, background, numbers);
     }
 
-    /** 建玩家卡（§14.2）：类别强制 {@code PLAYER}，其余与 NPC **走同一条路径**。 */
+    /** 建玩家卡（§14.2）：类别强制 {@code PLAYER}，**数值一个都不写**（§4.5 第 3 条 / §25.4）。 */
     @Transactional
     public CharacterEntity createPlayer(String ownerId,
                                         String characterName,
@@ -88,13 +105,16 @@ public class CharacterService {
                                         String portraitUrl,
                                         String background) {
         return createOfKind(CharacterKinds.PLAYER, ownerId,
-                characterName, gender, raceId, professionId, portraitUrl, background);
+                characterName, gender, raceId, professionId, portraitUrl, background,
+                CharacterDtos.CharacterNumbers.NONE);
     }
 
     /**
      * 建卡的**唯一实现**。两类卡只差一个 `kind` 字面量：
-     * 卡主由服务端按当前登录者填、引用的种族/职业照第 8 条校验、状态从草稿起步、
-     * **数值列一个都不碰**——这些都不该有两份。
+     * 卡主由服务端按当前登录者填、引用的种族/职业照第 8 条校验、状态从草稿起步。
+     *
+     * 数值只在 `kind = NPC` 时由 {@link #applyNumbers} 写入——把判断放在这里而不是让调用方"记得别传"，
+     * 玩家卡不写数值就成了结构上的事实（改卡与玩家卡建卡都没有别的写入口）。
      */
     private CharacterEntity createOfKind(String kind,
                                          String ownerId,
@@ -103,7 +123,8 @@ public class CharacterService {
                                          String raceId,
                                          String professionId,
                                          String portraitUrl,
-                                         String background) {
+                                         String background,
+                                         CharacterDtos.CharacterNumbers numbers) {
         // 校验第 8 条：卡主必须真实存在（由服务端按当前登录者填，请求体里没有这一项）
         userService.requireById(ownerId);
         // 校验第 8 条：引用的种族 / 职业必须真实存在（传空 = 不引用，直接放行）
@@ -121,6 +142,10 @@ public class CharacterService {
         character.setProfessionId(professionId);
         character.setPortraitUrl(portraitUrl);
         character.setBackground(background);
+        // 数值只写 NPC 卡；玩家卡即便将来有人传了 numbers 也不会落库（§25.4）
+        if (CharacterKinds.NPC.equals(kind)) {
+            applyNumbers(character, numbers, raceId);
+        }
         // 新卡从「草稿」起步，由卡主调 /enable 启用。沿用批次 1 已批准的口径
         // （「草稿态什么时候用」是 Q-14，契约 §5/§14.2 都没规定初始状态）——两类卡一致。
         character.setStatus(CharacterStatuses.CHARACTER_DRAFT);
@@ -128,6 +153,103 @@ public class CharacterService {
         character.setCreatedAt(now);
         character.setUpdatedAt(now);
         return repository.save(character);
+    }
+
+    /**
+     * 校验并按 §25.3 写入数值列（**只在 NPC 建卡时调用**）。
+     *
+     * 校验顺序照契约 §25.2 逐条落地，**顺序本身是判据**（同一条错误码可能对应多处问题时，
+     * 先报哪一条由契约固定）：
+     *
+     * 1. `level < 0` → `40000`；
+     * 2. 五项属性**只给一部分** → `40000`；
+     * 3. 任一项属性 `< 0` → `40000`；
+     * 4. 任一项属性 `< 该种族族值`（缺行 / NULL 按 0）→ `40010`；
+     * 5. `Σ(属性 − 种族值) ≠ 10` → `40010`；
+     * 6. 五项都不给 → 数值列**全部保持 NULL**（提前返回，旧请求一字不变）；
+     * 7. 只给 `level` → 只写 `level`，上限与当前值不写（缺属性不猜）。
+     *
+     * 派生值（§25.3）：
+     * `max_health_point = 体质`、`max_spirit_point = 精神`、
+     * `max_stamina_point = (level ?? 1) × 2 + 敏捷`，三个当前值**一律初始化为对应上限**。
+     * 等级未填按 **1** 读，与 {@code BattleService.DEFAULT_LEVEL} 同一读法。
+     */
+    private void applyNumbers(CharacterEntity character,
+                              CharacterDtos.CharacterNumbers numbers,
+                              String raceId) {
+        Integer level = numbers.level();
+
+        // 第 1 条：等级不得为负
+        if (level != null && level < 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "等级不得为负");
+        }
+
+        int attributeCount = numbers.attributeCount();
+        // 第 2 条：五项属性必须同时提供（0 项 = 都不给，走第 6 条，不算"只给一部分"）
+        if (attributeCount > 0 && attributeCount < 5) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "五项属性必须同时提供");
+        }
+
+        // 第 6 / 7 条：等级给了就写；属性一项都没给就到此为止（上限与当前值留空，不猜）
+        if (level != null) {
+            character.setLevel(level);
+        }
+        if (attributeCount == 0) {
+            return;
+        }
+
+        int strength = numbers.strength();
+        int constitution = numbers.constitution();
+        int spirit = numbers.spirit();
+        int agility = numbers.agility();
+        int charm = numbers.charm();
+
+        // 第 3 条：任一项为负
+        if (strength < 0 || constitution < 0 || spirit < 0 || agility < 0 || charm < 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "属性不得为负");
+        }
+
+        // 第 4 条：不得低于种族值（没有种族行 / 列为 NULL → 按 0，见 RaceAttrs）
+        RaceAttrs race = raceAttrService.raceValues(raceId);
+        if (strength < race.strength()
+                || constitution < race.constitution()
+                || spirit < race.spirit()
+                || agility < race.agility()
+                || charm < race.charm()) {
+            throw new BizException(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID,
+                    "属性不得低于种族值（" + race.strength() + " / " + race.constitution()
+                            + " / " + race.spirit() + " / " + race.agility() + " / " + race.charm() + "）");
+        }
+
+        // 第 5 条：自由分配点必须正好 10 点（固定 10，不随种族变化）
+        int allocated = (strength - race.strength())
+                + (constitution - race.constitution())
+                + (spirit - race.spirit())
+                + (agility - race.agility())
+                + (charm - race.charm());
+        if (allocated != FREE_ATTRIBUTE_POINTS) {
+            throw new BizException(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID);
+        }
+
+        character.setStrength(strength);
+        character.setConstitution(constitution);
+        character.setSpirit(spirit);
+        character.setAgility(agility);
+        character.setCharm(charm);
+
+        // §25.3：上限由属性推导（种族 / 职业 / 天赋 / 物品修正本批取 0），当前值 = 上限
+        int maxHealthPoint = constitution;
+        character.setMaxHealthPoint(maxHealthPoint);
+        character.setHealthPoint(maxHealthPoint);
+
+        int maxSpiritPoint = spirit;
+        character.setMaxSpiritPoint(maxSpiritPoint);
+        character.setSpiritPoint(maxSpiritPoint);
+
+        int levelForFormula = level == null ? DEFAULT_LEVEL : level;
+        int maxStaminaPoint = levelForFormula * 2 + agility;
+        character.setMaxStaminaPoint(maxStaminaPoint);
+        character.setStaminaPoint(maxStaminaPoint);
     }
 
     // ---------- 取卡：读与写两个入口，错误码不同 ----------
