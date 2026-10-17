@@ -42,3 +42,12 @@
 - 后端：`mvn clean test` 全绿（退出码 0）才算完；前端：`vue-tsc --noEmit` 与 `vite build` 退出码 0，
   界面改动还要跑 `node frontend/e2e/smoke.mjs`（真浏览器）。
 - 不得用「引用上游结论」代替在最终版本上复跑。
+
+## 6. 执行策略与完整性标签（2026-10-18 已修，别退回）
+
+- 本机 PowerShell 5.1 执行策略已设 **`CurrentUser = RemoteSigned`**（待办 E1 已修）：`.ps1` 可直接跑，
+  `pnpm` / `npm` 的 `.ps1` 包装也能加载。**不要把执行策略改回 `Undefined`**，否则脚本与 `pnpm.ps1` 立刻被拒。
+- 若某个 `.ps1` 报 **`not digitally signed`**（不是「禁止运行脚本」），是**该文件带 Low 完整性标签**：
+  `icacls <文件>` 的 `Mandatory Label` 行会显示 `Low`（`-ExecutionPolicy Bypass` 能跑、`Unrestricted` 报
+  `AuthorizationManager check failed`）。**新建文件会继承所在目录的标签**，所以别在带 Low 标签的目录里新建 `.ps1`。
+  修法与残留见 [`docs/环境约束清单.md`](docs/环境约束清单.md) §4.2。

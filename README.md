@@ -102,9 +102,10 @@ flyfish_prd/
 
 ```powershell
 # 一键：生成 schema.sql → 重建开发库 → 起后端（带演示数据）
+# 2026-10-18 已修本机执行策略（CurrentUser=RemoteSigned，见待办 E1）→ 这行可直接跑
 .\start.ps1 -Demo -Reset
 
-# 本机（PowerShell 5.1 + 执行策略全为 Undefined）请用这行，否则报「因为在此系统上禁止运行脚本」
+# 其它机器若报「因为在此系统上禁止运行脚本」，用这行兜底
 powershell -ExecutionPolicy Bypass -File .\start.ps1 -Demo -Reset
 ```
 
