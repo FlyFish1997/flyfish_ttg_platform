@@ -139,13 +139,16 @@ class RaceAttrFlowTest extends AbstractApiTest {
         assertThat(data(putResp).get("raceId")).isEqualTo(raceId);
         assertThat(data(putResp).get("raceName")).isEqualTo("种族-b12");
 
-        // 低于种族值（4 < 5）→ 40010
+        // 低于种族值（4 < 5）→ 40010；**分配合计恰好 10**（(4−5) + 11 = 10），
+        // 这样只有第 4 条会拒绝——若第 4 条被摘掉，第 5 条不会顶上来（判据可判别，D26）
         ResponseEntity<Map> below = post("/api/npc-characters", Map.of(
                 "characterName", "低于种族值",
                 "raceId", raceId,
-                "strength", 4, "constitution", 6, "spirit", 0, "agility", 0, "charm", 0), shop);
+                "strength", 4, "constitution", 11, "spirit", 0, "agility", 0, "charm", 0), shop);
         assertThat(below.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(below.getBody().get("code")).isEqualTo(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID.code());
+        // 文案必须点到「种族值」：否则「合计 ≠ 10」也返回同一个码，这条判据就分不清两支
+        assertThat(String.valueOf(below.getBody().get("message"))).contains("种族值");
 
         // 恰好「种族值 + 10 点」→ 成功：力量 5 正好等于种族值（分配 0），体质 10 分到 10 点；
         // 其余四项种族值按 0 读，所以合计正好 10

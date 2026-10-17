@@ -7,9 +7,11 @@ import { dict } from '../../stores/dict'
 import type { CharacterItemView, CharacterItemsView, ItemView } from '../../api/types'
 
 /**
- * NPC 角色卡详情的**物品面板**（`docs/接口契约.md` **§26.3 / §26.5**，批次 18）。
+ * 角色卡的**物品面板**（`docs/接口契约.md` **§26.3 / §26.5**）。
  *
- * 本批只挂在 **NPC 详情页**（卡主 = 店家）；玩家卡物品界面明确不做（§26.7 / §26.5）。
+ * 同一个组件挂两处：**NPC 详情页**（卡主 = 店家，批次 18）与**「我的角色卡」列表的「物品」弹窗**
+ * （卡主 = 玩家，批次 19 补上，§26.5）。本组件没有任何针对卡类别的分支——
+ * 权限一律由后端按「卡主」判（不可见 `40406` / 非卡主 `40302`），前端只按错误码展示。
  *
  * 口径与后端逐条对应，别在前端另算一份：
  * 1. **汇总由后端算**：`backpackCapacity`（已装备背包的容量）与 `looseVolume`
@@ -17,7 +19,9 @@ import type { CharacterItemView, CharacterItemsView, ItemView } from '../../api/
  * 2. **加物品一律散放**（`equipSlot = null`）：没有背包时加**非背包**物品 → `40013`；
  *    背包类**豁免**（否则无法起步）。加完背包还得**装备**它，`backpackCapacity` 才不是 0。
  * 3. **装备槽按物品类型过滤**（校验 9）：手部槽只给武器、头 / 上身 / 下身只给**对应部位**防具、
- *    背包槽只给背包；**可堆叠物品不能上槽**（`40015`），所以本页直接不给它「装备」按钮。
+ *    背包槽只给背包；**可堆叠物品不能上槽**（`40015`）——但「装备」按钮**照常渲染**
+ *    （模板条件 = `isHeld(row) && row.equipSlot === null`，与 `stackable` 无关），
+ *    点下去由 `openEquip` 前端拦下并提示 `40015`，服务端也兜底。
  *    槽位下拉过滤掉不匹配的项 = 让用户点不出必然 `40011` 的操作；后端的 `40011` 仍是最终防线。
  * 4. **同槽重复 `40923`、超容量 `40014`、背包里还有散放物品时卸下 / 移除背包 `40016`**：
  *    这些后端会拒，本页按**后端错误码 + 文案**原样展示（见 `errText`），不自己编一套。
@@ -102,7 +106,12 @@ function isHeld(row: CharacterItemView): boolean {
   return row.status === 'HELD'
 }
 
-/** 六槽里这件物品**能**上哪些槽（校验 9 + Q-29）。空数组 = 本页不给「装备」按钮。 */
+/**
+ * 六槽里这件物品**能**上哪些槽（校验 9 + Q-29）。
+ *
+ * 空数组 = **没有可选的槽**，但「装备」按钮仍然渲染（模板条件 = `isHeld(row) && equipSlot === null`）：
+ * 点下去由 {@link openEquip} 前端拦下并提示（可堆叠 `40015` / 类型部位不匹配 `40011`），不发请求。
+ */
 function allowedSlotCodes(row: CharacterItemView): string[] {
   if (row.stackable === 1) {
     return [] // 可堆叠物品不得上槽（40015）
@@ -209,6 +218,10 @@ const equipSlotOptions = computed(() => {
   }))
 })
 
+/**
+ * 点「装备」：先看有没有可上的槽——没有就**前端拦截**（可堆叠 `40015` / 类型部位不匹配 `40011`），
+ * 不开弹窗、不发请求；有才打开装备弹窗。前端拦一次 + 服务端兜底，与契约 §26.3 的校验 9 / Q-29 一致。
+ */
 function openEquip(row: CharacterItemView): void {
   errorText.value = ''
   const codes = allowedSlotCodes(row)

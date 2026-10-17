@@ -2408,6 +2408,233 @@ await check('批次18：管理员建物品 → NPC 无背包 40013 → 背包/�
   must(shopErrors.length === 0, `物品面板这条链路不该有未捕获异常：${shopErrors.join(' | ')}`)
 })
 
+// =====================================================================================
+// 批次 19（契约 §26.5）：**玩家卡物品界面**（第 32 条）
+//
+// 契约 §26.5 原文：「玩家卡的『我的角色卡』列表提供同一物品面板（复用 `CharacterItemsPanel`，
+// 接口不变）」。所以本条验的是**入口 + 复用 + 重新加载**，不是把第 31 条的错误码矩阵在玩家卡上
+// 重抄一遍（那条已经在 NPC 卡上验过 40013 / 40011 / 40923 / 40014 / 移除清槽）：
+//   1. 玩家登录 → `/my-characters` 列表里点自己那张卡的「物品」→ 弹窗 + 面板出现；
+//   2. 面板正常加载（新卡：0 行、容量 0）；
+//   3. 加背包（散放）→ 装备背包 → 汇总「背包容量」变成该背包定义里的 `capacity`；
+//   4. 加武器 → 装备到左手槽 → 面板该行「装备槽」显示「左手武器」，接口里是 HELD / LEFT_HAND；
+//   5. 移除这件**已装备**的物品 → 行从面板消失、接口里该行不再持有、左手槽空出；
+//   6. 关掉弹窗再打开 → 面板重新挂载并重新拉取（只剩背包 1 行）——只验「页面没崩」不算过。
+//
+// 用**独立 browser context** 登玩家：主 context 是店家（整轮判据靠它），与批次 6 / 11 同一条理由。
+// 物品用 `DemoDataSeeder` 保证存在的演示物品（§26.6），不依赖第 31 条本轮新建的 4 件；
+// 卡是本轮新建的玩家卡（演示库会累积，名字带 `RUN` 才能定位到本轮那一张）。
+// =====================================================================================
+
+const B19_PLAYER_CARD_NAME = `批次19冒烟玩家卡-${RUN}`
+/** `DemoDataSeeder` 的演示物品名（§26.6：按名不存在才插，所以名字是稳定的）。 */
+const B19_DEMO_BACKPACK = '演示·行囊'
+const B19_DEMO_WEAPON = '演示·铁剑'
+
+await check('批次19：我的角色卡「物品」弹窗可加背包/武器并装备、移除已装备物品后槽位空出且重开会重新加载（§26.5）', async () => {
+  const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const playerPage = await playerContext.newPage()
+  const playerErrors = []
+  playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+  try {
+    // ---------- ① 玩家登录 → 本轮建一张自己的玩家卡 → 在列表里找到它 ----------
+    await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+    const made = await apiProbe(playerPage, '/api/characters', 'POST', { characterName: B19_PLAYER_CARD_NAME })
+    must(made.body.code === 0, `建玩家卡失败：${JSON.stringify(made.body)}`)
+    const b19CharacterId = made.body.data.characterId
+
+    await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+    await playerPage.waitForSelector('.el-table__row', { timeout: 15000 })
+    const cardRow = playerPage.locator('.el-table__row').filter({ hasText: B19_PLAYER_CARD_NAME }).first()
+    await cardRow.waitFor({ state: 'visible', timeout: 15000 })
+
+    // 演示物品定义（容量从接口读，不把 seeder 里的 20 抄进判据）
+    const itemsProbe = await apiProbe(playerPage, '/api/items', 'GET')
+    must(itemsProbe.body.code === 0, `玩家读物品列表失败（§26.2：登录用户可读）：${JSON.stringify(itemsProbe.body)}`)
+    const enabledItems = itemsProbe.body.data ?? []
+    const backpackDef = enabledItems.find((it) => it.itemName === B19_DEMO_BACKPACK)
+    const weaponDef = enabledItems.find((it) => it.itemName === B19_DEMO_WEAPON)
+    must(
+      !!backpackDef && !!weaponDef,
+      `演示物品应存在（§26.6 DemoDataSeeder）：需要「${B19_DEMO_BACKPACK}」「${B19_DEMO_WEAPON}」，` +
+        `实际 ${JSON.stringify(enabledItems.map((it) => it.itemName))}`
+    )
+    must(backpackDef.itemType === 'BACKPACK', `「${B19_DEMO_BACKPACK}」应是 BACKPACK：实际 ${backpackDef.itemType}`)
+    must(weaponDef.itemType === 'WEAPON', `「${B19_DEMO_WEAPON}」应是 WEAPON：实际 ${weaponDef.itemType}`)
+    must(
+      typeof backpackDef.capacity === 'number',
+      `演示背包必须有 capacity（§26.2 BACKPACK 必填）：实际 ${JSON.stringify(backpackDef.capacity)}`
+    )
+    const expectedCapacity = String(backpackDef.capacity)
+
+    // ---------- ② 点「物品」→ 弹窗里出现**复用的**物品面板 ----------
+    await cardRow.locator('[data-testid="my-card-items-button"]').click()
+    const itemsDialog = playerPage.locator('[data-testid="player-items-dialog"]')
+    await itemsDialog.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await itemsDialog.innerText()).includes('持有物品'),
+      '弹窗里应挂出 CharacterItemsPanel（标题「持有物品（物品与装备）」）'
+    )
+    const panel = playerPage.locator('[data-testid="player-items-panel"]')
+    await panel.waitFor({ state: 'visible', timeout: 15000 })
+    await panel.locator('[data-testid="npc-items-summary"]').waitFor({ state: 'visible', timeout: 15000 })
+
+    // 面板内部沿用组件既有的 `npc-items-*` testid：组件是**复用**的、接口不变，testid 只是内部锚点。
+    const panelRows = () => panel.locator('.npc-items-row')
+    const rowNamed = (name) => panelRows().filter({ hasText: name }).first()
+    const capacityText = async () =>
+      ((await panel.locator('[data-testid="npc-items-capacity"]').innerText()) ?? '').trim()
+    const usedText = async () => ((await panel.locator('[data-testid="npc-items-used"]').innerText()) ?? '').trim()
+
+    must((await panelRows().count()) === 0, `新玩家卡不该有持有行：实际 ${await panelRows().count()} 行`)
+    must((await capacityText()) === '0', `新玩家卡没有背包，汇总容量应为 0：实际「${await capacityText()}」`)
+
+    // 面板操作小工具：加物品 / 装备都走**界面**（不在本条直打写接口替界面作弊）
+    const addItemViaUi = async (itemName) => {
+      const before = await panelRows().count()
+      await pickSelectByText(playerPage, panel.locator('[data-testid="npc-items-add-select"]'), itemName)
+      await panel.locator('[data-testid="npc-items-add-button"]').click()
+      await playerPage.waitForFunction(
+        (n) => document.querySelectorAll('.npc-items-row').length > n,
+        before,
+        { timeout: 15000 }
+      )
+      await rowNamed(itemName).waitFor({ state: 'visible', timeout: 15000 })
+    }
+    // 装备弹窗是外层 `player-items-dialog` 的 **DOM 后代**（没有 append-to-body），内层标题
+    // 「装备「…」」因此也进了外层弹窗的 textContent：`.el-dialog` + `hasText: '装备「'` + `.first()`
+    // 会按文档顺序解析到**外层**弹窗，随后 `waitFor({ state: 'hidden' })` 永远等不到（首跑红点，
+    // 见 docs/批次19-验证报告.md §4(a)）。改为「槽位下拉最近的 `div.el-dialog` 祖先」精确取内层弹窗：
+    // class 用精确 token 匹配，避免同时命中 `el-overlay-dialog`（§4(a) 修复建议）。
+    const equipViaUi = async (rowLocator, slotText) => {
+      await rowLocator.locator('[data-testid="npc-items-equip"]').click()
+      const slotSelect = playerPage.locator('[data-testid="npc-items-slot-select"]:visible')
+      await slotSelect.waitFor({ state: 'visible', timeout: 15000 })
+      const equipDialog = slotSelect.locator(
+        "xpath=ancestor::div[contains(concat(' ', normalize-space(@class), ' '), ' el-dialog ')][1]"
+      )
+      // 选槽位**不按 Escape**：Escape 会冒泡到 el-dialog 把装备弹窗关掉，「确认装备」就变成靠
+      // 淡出时序的竞态（§4(b)）；Element Plus 选完 option 会自己收起下拉，无需额外按键。
+      await slotSelect.click()
+      await pickDropdownItemByText(playerPage, slotText)
+      await equipDialog.locator('[data-testid="npc-items-equip-submit"]').click()
+      await equipDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    }
+
+    // ---------- ③ 加背包（散放）→ 装备背包 → 容量变成定义里的 capacity ----------
+    await addItemViaUi(B19_DEMO_BACKPACK)
+    const backpackRow = rowNamed(B19_DEMO_BACKPACK)
+    must(
+      ((await backpackRow.locator('[data-testid="npc-items-slot"]').innerText()) ?? '').trim() === '散放',
+      '新加的背包应是「散放」（§26.3：加物品一律散放）'
+    )
+    must((await capacityText()) === '0', '背包只是散放、还没装备时，可用容量应仍是 0（接口那个值是 null）')
+    await equipViaUi(backpackRow, '背包')
+    await playerPage.waitForFunction(
+      (expected) => document.querySelector('[data-testid="npc-items-capacity"]')?.textContent?.trim() === expected,
+      expectedCapacity,
+      { timeout: 15000 }
+    )
+    must(
+      (await capacityText()) === expectedCapacity,
+      `装备背包后面板容量应为 ${expectedCapacity}：实际「${await capacityText()}」`
+    )
+    must((await usedText()) === '0', '装备背包后散放体积应为 0（背包自己不算散放）')
+
+    // ---------- ④ 加武器 → 装备到左手槽（界面 + 接口两面一致）----------
+    await addItemViaUi(B19_DEMO_WEAPON)
+    must((await panelRows().count()) === 2, `此时应有 2 行（背包 + 武器）：实际 ${await panelRows().count()}`)
+    const weaponRow = rowNamed(B19_DEMO_WEAPON)
+    await equipViaUi(weaponRow, '左手武器')
+    await playerPage.waitForFunction(
+      (name) =>
+        Array.from(document.querySelectorAll('.npc-items-row')).some(
+          (r) => (r.textContent ?? '').includes(name) && (r.textContent ?? '').includes('左手武器')
+        ),
+      B19_DEMO_WEAPON,
+      { timeout: 15000 }
+    )
+    must(
+      ((await weaponRow.locator('[data-testid="npc-items-slot"]').innerText()) ?? '').trim() === '左手武器',
+      '装备后该行「装备槽」应显示「左手武器」'
+    )
+
+    const itemsPath = `/api/characters/${b19CharacterId}/items`
+    const readItems = async () => charItemsOf((await apiProbe(playerPage, itemsPath, 'GET')).body)
+    let stored = await readItems()
+    must(
+      stored.backpackCapacity === backpackDef.capacity,
+      `接口汇总背包容量应为 ${backpackDef.capacity}：实际 ${JSON.stringify(stored.backpackCapacity)}`
+    )
+    const equippedWeapon = stored.rows.find(
+      (r) => r.itemId === weaponDef.itemId && r.status === 'HELD' && r.equipSlot === 'LEFT_HAND'
+    )
+    must(
+      !!equippedWeapon && !!equippedWeapon.characterItemId,
+      `接口里应有「${B19_DEMO_WEAPON}」的 HELD / LEFT_HAND 行：实际 ${JSON.stringify(stored.rows)}`
+    )
+    const removedId = equippedWeapon.characterItemId
+
+    // ---------- ⑤ 移除**已装备**的武器 → 行消失 + 左手槽空出（移除同时清槽，§26.3）----------
+    // 行定位只用**行文本**：`.filter({ has: panel.locator('[data-testid="npc-items-unequip"]') })` 以
+    // `panel` 为根时不会按「候选行的子树」解析 → 0 行（§4(c)）。`weaponRow` 是上面已断言过
+    // 「装备槽 = 左手武器」的那一行，直接移除它即可；`weaponRow` 本身也是按行文本定位的。
+    await weaponRow.locator('[data-testid="npc-items-remove"]').click()
+    await playerPage.locator('.el-message-box').getByRole('button', { name: '确认移除' }).click()
+    // 界面：持有列表只列 HELD 行，所以「行消失」就是移除生效的可观察事实
+    await playerPage.waitForFunction(
+      (name) => !Array.from(document.querySelectorAll('.npc-items-row')).some((r) => (r.textContent ?? '').includes(name)),
+      B19_DEMO_WEAPON,
+      { timeout: 15000 }
+    )
+    must((await panelRows().count()) === 1, `移除武器后应只剩背包 1 行：实际 ${await panelRows().count()} 行`)
+    // 接口：该行不再持有、左手槽没有 HELD 行占着 —— 槽位真的腾出来了
+    stored = await readItems()
+    must(
+      !stored.rows.some((r) => r.characterItemId === removedId),
+      `移除后该行不该再出现在持有列表里：实际 ${JSON.stringify(stored.rows.map((r) => r.characterItemId))}`
+    )
+    must(
+      !stored.rows.some((r) => r.equipSlot === 'LEFT_HAND' && r.status === 'HELD'),
+      `移除已装备武器后左手槽必须空出：实际 ${JSON.stringify(stored.rows.map((r) => ({ s: r.status, e: r.equipSlot })))}`
+    )
+    must(stored.looseVolume === 0, `移除的是装备中的物品，散放体积不变（应为 0）：实际 ${stored.looseVolume}`)
+    must((await capacityText()) === expectedCapacity, '移除武器不影响背包容量汇总')
+    must((await usedText()) === '0', '面板「已用体积」应与接口一致（0）')
+
+    // ---------- ⑥ 关闭再打开 → 面板**重新挂载并重新拉取**（只剩背包 1 行，不是缓存的 2 行）----------
+    // 内层装备弹窗关闭后 DOM 仍在（内层不带 destroy-on-close），它的关闭按钮也在外层弹窗子树里
+    // → 不加 `.first()` 是 strict mode violation（§4(d)）；DOM 顺序上第一个正是外层弹窗自己的关闭按钮。
+    await itemsDialog.locator('.el-dialog__headerbtn').first().click()
+    await itemsDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await cardRow.locator('[data-testid="my-card-items-button"]').click()
+    await itemsDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const reopenedPanel = playerPage.locator('[data-testid="player-items-panel"]')
+    await reopenedPanel.waitFor({ state: 'visible', timeout: 15000 })
+    await playerPage.waitForFunction(() => document.querySelectorAll('.npc-items-row').length === 1, null, {
+      timeout: 15000
+    })
+    const reopenedRows = reopenedPanel.locator('.npc-items-row')
+    must(
+      (await reopenedRows.count()) === 1,
+      `重开弹窗后面板必须重新加载（只剩背包 1 行）：实际 ${await reopenedRows.count()} 行`
+    )
+    must(
+      ((await reopenedRows.first().innerText()) ?? '').includes(B19_DEMO_BACKPACK),
+      `重开后面板里那 1 行应是背包：实际「${(await reopenedRows.first().innerText()).trim()}」`
+    )
+    must(
+      ((await reopenedPanel.locator('[data-testid="npc-items-capacity"]').innerText()) ?? '').trim() === expectedCapacity,
+      '重开后面板的容量汇总应仍是重新读到的服务端真值'
+    )
+
+    await playerPage.screenshot({ path: path.join(OUT, '32-player-card-items.png') })
+    must(playerErrors.length === 0, `玩家卡物品面板这条链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+  } finally {
+    await playerContext.close()
+  }
+})
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

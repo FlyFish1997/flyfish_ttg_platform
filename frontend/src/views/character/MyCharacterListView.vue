@@ -4,12 +4,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { characterApi, playerApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
+import CharacterItemsPanel from './CharacterItemsPanel.vue'
 import type { PlayerBriefView, PlayerCharacterView } from '../../api/types'
 
 /**
  * 我的角色卡（`docs/接口契约.md` §14.2，`/api/characters`）。**玩家侧主页面**。
  *
- * 三条口径直接体现在实现里：
+ * 四条口径直接体现在实现里：
  * 1. **只有身份类字段**：数值（等级 / 经验 / 五项属性 / 资源点）**只在店家建 NPC 卡时写入**
  *    （契约 §25.9）；玩家卡建卡不写数值，出参里这 17 个字段恒为 `null`（§25.4），
  *    所以本页**一个数值输入框都没有**——不是漏了，是加了就是错的；
@@ -18,6 +19,9 @@ import type { PlayerBriefView, PlayerCharacterView } from '../../api/types'
  * 3. **转让 = 这张卡不再属于我**：接收方必须是**玩家**账号（转给店家/管理员、转给自己都是 `40000`），
  *    选人走 §14.5 的 `GET /api/players?keyword=`（**keyword ≥ 2 字、最多 20 条**——这是契约里有意的隐私限制，
  *    所以下拉是"远程搜索"而不是一次性列全部玩家）。
+ * 4. **物品面板复用 `CharacterItemsPanel`**（§26.5，批次 19 补上）：玩家卡与 NPC 卡共用同一条
+ *    `/api/characters/{id}/items`（§26.3），权限按卡主由后端判；本页只在行上加「物品」入口，
+ *    弹窗里挂同一个组件、**关闭即卸载**——再次打开重新拉取，避免展示上一次的陈旧行。
  *
  * ⚠️ 交接点：本页 import 的 `characterApi` / `playerApi` / `PlayerCharacterView` / `PlayerBriefView`
  * 由 Lead 串行加进 `src/api/endpoints.ts` + `types.ts`（该目录是冻结契约，我不动）。
@@ -45,6 +49,10 @@ const form = reactive({
 const detailVisible = ref(false)
 const detail = ref<PlayerCharacterView | null>(null)
 const detailLoading = ref(false)
+
+// ---- 物品（批次 19：复用 NPC 详情页那块面板，§26.5）----
+const itemsVisible = ref(false)
+const itemsRow = ref<PlayerCharacterView | null>(null)
 
 // ---- 转让 ----
 const transferVisible = ref(false)
@@ -275,6 +283,17 @@ async function openDetail(row: PlayerCharacterView): Promise<void> {
   }
 }
 
+/**
+ * 打开某张卡的物品面板（§26.5 批次 19）。
+ *
+ * 面板内部自己按 `characterId` 拉 `/api/characters/{id}/items`；本页不预取、不缓存——
+ * 关闭时 `v-if` 把面板卸载，下次点开是**新挂载**，天然重新加载（不会展示上一次的陈旧行）。
+ */
+function openItems(row: PlayerCharacterView): void {
+  itemsRow.value = row
+  itemsVisible.value = true
+}
+
 async function setStatus(row: PlayerCharacterView, next: 'enable' | 'disable'): Promise<void> {
   acting.value = true
   try {
@@ -404,10 +423,11 @@ onMounted(() => {
         <el-table-column label="更新时间" width="180">
           <template #default="{ row }">{{ fmt(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column label="操作" width="340" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
             <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+            <el-button link type="primary" data-testid="my-card-items-button" @click="openItems(row)">物品</el-button>
             <el-button v-if="row.status === 'ACTIVE'" link :loading="acting" @click="setStatus(row, 'disable')">
               停用
             </el-button>
@@ -503,6 +523,21 @@ onMounted(() => {
         <el-button @click="transferVisible = false">取消</el-button>
         <el-button type="warning" :loading="acting" @click="doTransfer">确认转让</el-button>
       </template>
+    </el-dialog>
+
+    <!-- 物品面板（批次 19，§26.5）：复用 CharacterItemsPanel，接口不变。
+         `v-if="itemsVisible"` 是**行为要求**的一部分：关闭即卸载 → 再次打开重新拉取，不展示陈旧行。 -->
+    <el-dialog
+      v-model="itemsVisible"
+      :title="`物品：${itemsRow?.characterName ?? ''}`"
+      width="1100px"
+      top="6vh"
+      destroy-on-close
+      data-testid="player-items-dialog"
+    >
+      <div data-testid="player-items-panel">
+        <CharacterItemsPanel v-if="itemsVisible" :character-id="itemsRow?.characterId ?? ''" />
+      </div>
     </el-dialog>
   </div>
 </template>
