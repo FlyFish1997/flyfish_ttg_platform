@@ -485,6 +485,115 @@ export interface MapBuildingDetailView extends MapBuildingView {
   cells: MapBuildingCellView[]
 }
 
+// ---------- 物品与装备（契约 §26，批次 18）----------
+
+/**
+ * 物品的一条数值效果（契约 §26.2 的 `effects` 元素）。
+ *
+ * `attrCode` 取字典 **`CHAR_ATTR`**（力量 / 体质 / 精神 / 敏捷 / 魅力）——**不是** `MAP_ATTR`
+ * （§5.4 第 1 条：属性码值按 `owner_type` 分流；物品是 `ITEM`）。`numValue` 是整数、**可负**。
+ *
+ * 本批**只存不算**（§5.4 第 9 条）：界面上只做展示与录入，不参与战斗计算。
+ */
+export interface ItemEffectView {
+  attrCode: string
+  numValue: number
+}
+
+/**
+ * 物品定义（`T_ITEM` 的一行；契约 §26.2 的响应体）。
+ *
+ * 字段与后端 DTO 逐字对齐；`null` 的语义与全站一致：**不适用就是 `null`，不要当 0**：
+ * - `armorPart` 只有 `itemType = ARMOR` 才有值；
+ * - `capacity` 只有 `itemType = BACKPACK` 才有值。
+ */
+export interface ItemView {
+  itemId: string
+  itemName: string
+  /** 字典 `ITEM_TYPE`：WEAPON / ARMOR / BACKPACK / CONSUMABLE / MATERIAL / OTHER。 */
+  itemType: string
+  /** 字典 `ARMOR_PART`：HEAD / BODY / LEG；非防具为 `null`。 */
+  armorPart: string | null
+  /** 每件占用体积（≥ 0）。 */
+  volume: number
+  /** 可容纳体积上限（仅背包有值，其余 `null`）。 */
+  capacity: number | null
+  itemDesc: string | null
+  effectDesc: string | null
+  /** `0` 不可堆叠 / `1` 可堆叠。 */
+  stackable: number
+  /** 字典 `ENABLE_STATUS`：ENABLED / DISABLED。 */
+  status: string
+  effects: ItemEffectView[]
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 建 / 改物品定义的请求体（契约 §26.2：POST 与 PUT **同一套字段**）。
+ *
+ * 两条前端必须自己先拦的规则（后端同样会拦，`40000`）：
+ * 1. `armorPart` **仅**防具必填、其它类型必须为空；
+ * 2. `capacity` **仅**背包必填、其它类型必须为空。
+ * 所以这里对两个「不适用」字段用 `null` 显式提交（不是省略）——省略在"只改非空项"的语义下
+ * 会留下旧值，而契约要求这两个字段**随类型变化清空**。
+ */
+export interface ItemUpsertRequest {
+  itemName: string
+  itemType: string
+  armorPart?: string | null
+  volume: number
+  capacity?: number | null
+  itemDesc?: string | null
+  effectDesc?: string | null
+  stackable?: number
+  effects?: ItemEffectView[]
+}
+
+/**
+ * 角色持有物品的一行（`T_CHARACTER_ITEM` + 物品定义里界面要显示的几列，契约 §26.3）。
+ *
+ * 状态与槽位是**两个维度**（§5.1 第 4 条）：`status` 是「还拥有吗」（字典 `HOLD_STATUS`：
+ * HELD / REMOVED），`equipSlot` 是「装在哪」（字典 `EQUIP_SLOT`；`null` = 散放在背包里）。
+ */
+export interface CharacterItemView {
+  characterItemId: string
+  characterId: string
+  itemId: string
+  itemName: string | null
+  itemType: string | null
+  armorPart: string | null
+  volume: number | null
+  capacity: number | null
+  stackable: number | null
+  quantity: number | null
+  /** 字典 `EQUIP_SLOT`；`null` = 散放（新加的行一律散放）。 */
+  equipSlot: string | null
+  /** 字典 `HOLD_STATUS`：HELD / REMOVED。 */
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 角色物品面板的一次读（契约 §26.3 的「持有列表 + 汇总」；形状与后端
+ * `ItemDtos.CharacterItemsView` 逐字对齐）。
+ *
+ * 汇总两个数由**后端**算（§5.4 第 6 条：`Σ(volume × quantity) ≤ capacity`），
+ * 前端只显示、不自己再算一遍——两处算法就是两个真源。
+ *
+ * 注意持有列表**只含 `status = HELD` 的行**（后端按持有中过滤）：移除成功后该行直接消失，
+ * 界面不必（也拿不到）显示「已移除」的历史行。
+ */
+export interface CharacterItemsView {
+  /** 已装备背包的 `capacity`；**没有装备背包时是 `null`**（不是 0——「没背包」与「容量 0」是两件事）。 */
+  backpackCapacity: number | null
+  /** 散放物品体积之和（`Σ volume × quantity`），即占用了多少背包容量。 */
+  looseVolume: number
+  /** 持有中的行（按创建时间升序；每行带它引用的物品定义的展示字段）。 */
+  items: CharacterItemView[]
+}
+
 // ---------- 字典 ----------
 
 export interface DictItemView {

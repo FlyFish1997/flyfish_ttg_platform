@@ -1,0 +1,85 @@
+package com.flyfish.prd.item;
+
+import com.flyfish.prd.common.ApiResponse;
+import com.flyfish.prd.security.CurrentUser;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 角色物品接口（契约 §26.3，批次 18）。5 个端点，前缀 **`/api/characters`**：
+ *
+ * | 方法 | 路径 | 谁 |
+ * |---|---|---|
+ * | GET | `/api/characters/{characterId}/items` | 卡主 |
+ * | POST | `/api/characters/{characterId}/items` | 卡主 |
+ * | POST | `/api/characters/{characterId}/items/{characterItemId}/equip` | 卡主 |
+ * | POST | `/api/characters/{characterId}/items/{characterItemId}/unequip` | 卡主 |
+ * | POST | `/api/characters/{characterId}/items/{characterItemId}/remove` | 卡主 |
+ *
+ * **一个 `@PreAuthorize` 都没有**：权限轴只有一条——**归属**（角色卡只能被卡主操作）。
+ * 那是服务层判的（{@code CharacterItemService} 走 {@code CharacterService} 的
+ * `requireOwnedByAnyKind` / `requireVisibleToAnyKind`），与 `/api/characters` 那条线同一做法。
+ *
+ * 前缀为什么与玩家卡控制器共用 `/api/characters`：契约 §26.3 的路径字面就写在这里，
+ * 而且这是**卡主自己的东西**——NPC 卡主是店家、玩家卡主是玩家，两类卡共用同一套规则
+ * （§5.4 第 4 条）。路径末段不同（`/{characterId}/items` vs `/{characterId}`），路由不冲突。
+ *
+ * 玩家卡本批**没有界面**，但接口已可用（§26.5 / §26.7）——所以这里不区分卡类别。
+ */
+@RestController
+@RequestMapping("/api/characters")
+public class CharacterItemController {
+
+    private final CharacterItemService characterItemService;
+
+    public CharacterItemController(CharacterItemService characterItemService) {
+        this.characterItemService = characterItemService;
+    }
+
+    /** 持有列表 + 汇总 `{ backpackCapacity, looseVolume }`。非卡主 → `40406`（不可见）。 */
+    @GetMapping("/{characterId}/items")
+    public ApiResponse<ItemDtos.CharacterItemsView> list(@PathVariable String characterId) {
+        return ApiResponse.ok(characterItemService.list(characterId, CurrentUser.id()));
+    }
+
+    /** 加物品 `{ itemId, quantity }`：新行一律散放，装备是另一个动作。 */
+    @PostMapping("/{characterId}/items")
+    public ApiResponse<ItemDtos.CharacterItemView> add(
+            @PathVariable String characterId,
+            @RequestBody ItemDtos.AddItemRequest request) {
+        return ApiResponse.ok(characterItemService.add(
+                characterId, CurrentUser.id(), request));
+    }
+
+    /** 装备到六槽之一 `{ equipSlot }`。 */
+    @PostMapping("/{characterId}/items/{characterItemId}/equip")
+    public ApiResponse<ItemDtos.CharacterItemView> equip(
+            @PathVariable String characterId,
+            @PathVariable String characterItemId,
+            @RequestBody ItemDtos.EquipItemRequest request) {
+        return ApiResponse.ok(characterItemService.equip(
+                characterId, CurrentUser.id(), characterItemId, request));
+    }
+
+    /** 卸下：`equip_slot` 清空，回到散放。 */
+    @PostMapping("/{characterId}/items/{characterItemId}/unequip")
+    public ApiResponse<ItemDtos.CharacterItemView> unequip(
+            @PathVariable String characterId,
+            @PathVariable String characterItemId) {
+        return ApiResponse.ok(characterItemService.unequip(
+                characterId, CurrentUser.id(), characterItemId));
+    }
+
+    /** 移除（丢弃）：`status = REMOVED` 且同时清空 `equip_slot`（校验第 12 条）。 */
+    @PostMapping("/{characterId}/items/{characterItemId}/remove")
+    public ApiResponse<ItemDtos.CharacterItemView> remove(
+            @PathVariable String characterId,
+            @PathVariable String characterItemId) {
+        return ApiResponse.ok(characterItemService.remove(
+                characterId, CurrentUser.id(), characterItemId));
+    }
+}

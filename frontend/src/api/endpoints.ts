@@ -18,9 +18,12 @@ import type {
   CellUpsert,
   ChapterSummary,
   ChapterView,
+  CharacterItemsView,
   CopyableBuildingView,
   DictGroupView,
   DictItemView,
+  ItemUpsertRequest,
+  ItemView,
   JoinedCampaignView,
   MapBuildingDetailView,
   MapBuildingView,
@@ -566,4 +569,74 @@ export const battleApi = {
 
   /** 结束战斗（**不判胜负**）。 */
   finish: (battleId: string) => http.post<BattleView>(`/api/battles/${battleId}/finish`)
+}
+
+/**
+ * 物品定义（契约 **§26.2**，批次 18）。
+ *
+ * 权限：**写全管理员**（非管理员 → `40300`）；**读登录即可**，且列表默认**只返回启用项**——
+ * 所以店家的「加物品」选择器直接用 {@link itemApi.list} 就行，不会把停用物品摆出来。
+ *
+ * `status` 只有管理员传才有意义（`ENABLED` / `DISABLED`）：管理员页用它看停用物品。
+ * 非管理员传 `status=DISABLED` → **`40300`**（后端不静默忽略，免得把权限问题伪装成数据问题）。
+ */
+export const itemApi = {
+  /** `itemType` 可选过滤（字典 `ITEM_TYPE`）；`status`（`ENABLED` / `DISABLED`）只有管理员有效。 */
+  list: (query: { itemType?: string; status?: string } = {}) => {
+    const qs = new URLSearchParams()
+    if (query.itemType) {
+      qs.set('itemType', query.itemType)
+    }
+    if (query.status) {
+      qs.set('status', query.status)
+    }
+    const suffix = qs.toString()
+    return http.get<ItemView[]>(`/api/items${suffix ? `?${suffix}` : ''}`)
+  },
+
+  /** 详情：**任意状态都可读**（停用的也能读）；不存在 → `40415`；响应带 `effects`。 */
+  get: (itemId: string) => http.get<ItemView>(`/api/items/${itemId}`),
+
+  /** 管理员建物品定义。 */
+  create: (body: ItemUpsertRequest) => http.post<ItemView>('/api/items', body),
+
+  /** 管理员改可变字段（**不含 `status`**：启停走 {@link enable} / {@link disable}）。 */
+  update: (itemId: string, body: ItemUpsertRequest) => http.put<ItemView>(`/api/items/${itemId}`, body),
+
+  /** 启用（幂等）。 */
+  enable: (itemId: string) => http.post<ItemView>(`/api/items/${itemId}/enable`),
+
+  /** 停用（幂等）。停用后**加物品会被拒**（`40000`：物品必须启用），店家列表也看不到它。 */
+  disable: (itemId: string) => http.post<ItemView>(`/api/items/${itemId}/disable`)
+}
+
+/**
+ * 角色持有物品（契约 **§26.3**，批次 18；路径用 `/api/characters/{id}/items`——**NPC 卡与玩家卡同一条**，
+ * 权限按「卡主」判：NPC 卡主是店家、玩家卡主是玩家；不可见 `40406` / 非卡主 `40302`）。
+ *
+ * 读的响应形状与后端 `ItemDtos.CharacterItemsView` 逐字对齐
+ * （`{ backpackCapacity, looseVolume, items }`；行内**摊平**物品定义的展示字段，不是嵌套 `item` 对象）。
+ *
+ * 写接口（加 / 装备 / 卸下 / 移除）的响应体是更新后的那一行，但页面一律**重读列表**而不是猜回包
+ * （汇总两个数要跟着变），所以这里返回 `unknown`。
+ */
+export const characterItemApi = {
+  /** 持有列表 + 汇总（汇总由后端算：`backpackCapacity` / `looseVolume`）。 */
+  list: (characterId: string) => http.get<CharacterItemsView>(`/api/characters/${characterId}/items`),
+
+  /** 加物品：新加的行**一律散放**（`equipSlot = null`）。校验顺序见契约 §26.3（`40013` / `40014` 等）。 */
+  add: (characterId: string, body: { itemId: string; quantity: number }) =>
+    http.post<unknown>(`/api/characters/${characterId}/items`, body),
+
+  /** 装备到六槽之一：槽位与物品类型 / 部位必须匹配（`40011` / `40923` / `40015`）。 */
+  equip: (characterId: string, characterItemId: string, equipSlot: string) =>
+    http.post<unknown>(`/api/characters/${characterId}/items/${characterItemId}/equip`, { equipSlot }),
+
+  /** 卸下 → 回到散放。**卸背包时若还有散放物品 → `40016`**。 */
+  unequip: (characterId: string, characterItemId: string) =>
+    http.post<unknown>(`/api/characters/${characterId}/items/${characterItemId}/unequip`),
+
+  /** 移除（丢弃）→ `status = REMOVED` **且同时清空槽位**；移除背包时还有散放物品 → `40016`。 */
+  remove: (characterId: string, characterItemId: string) =>
+    http.post<unknown>(`/api/characters/${characterId}/items/${characterItemId}/remove`)
 }

@@ -1,0 +1,626 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { itemApi } from '../../api/endpoints'
+import { ApiError } from '../../api/client'
+import { auth } from '../../stores/auth'
+import { dict } from '../../stores/dict'
+import type { ItemUpsertRequest, ItemView } from '../../api/types'
+
+/**
+ * 管理员 · 物品定义（`docs/接口契约.md` **§26.2 / §26.5**，批次 18）。
+ *
+ * 四条口径照抄契约，别在前端抄成另一个版本：
+ * 1. **物品定义是全局库**（§5.4 第 3 条）：`T_ITEM` 没有归属列，只有管理员能写（非管理员 → `40300`）；
+ *    店家 / 玩家只读，且列表**默认只返回启用项**。
+ * 2. **启停是独立端点**（`enable` / `disable`，幂等）：`PUT` **不收 `status`**，所以本页的行操作
+ *    把「编辑」与「启停」分成两组按钮，不塞进同一个表单。
+ * 3. **两个「仅某种类型」的字段**（§26.2）：`armorPart` 只在防具必填、`capacity` 只在背包必填，
+ *    其它类型**必须为空**（否则后端 `40000`）。所以表单按类型显示 / 隐藏，提交时对不适用的字段
+ *    显式传 `null`——**不是省略**（省略在"只改非空项"的语义下会把旧值留在库里）。
+ * 4. **`effects` 是「属性 + 数值」成对**（§26.2）：`attrCode` 取字典 **`CHAR_ATTR`**（不是 `MAP_ATTR`），
+ *    `numValue` 是整数、可负。本批**只存不算**（§5.4 第 9 条）。
+ *
+ * 路由：`/items`，`meta.adminOnly`（玩家 / 店家敲 URL 会被守卫挡回自己的首页，见 `router/index.ts`）。
+ */
+
+type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
+
+const isAdmin = computed(() => auth.isAdmin.value)
+
+// ---------- 错误文案（与 AdminShopView 同一套写法：后端 message 已是人话，前端只补「这一码该怎么办」）----------
+
+function hintOf(code: number): string {
+  switch (code) {
+    case 40000:
+      return '参数不合法：名称 / 类型 / 部位 / 容量 / 效果属性与数值需符合契约 §26.2'
+    case 40300:
+      return '需要管理员账号（物品定义只有管理员能维护）'
+    case 40415:
+      return '物品不存在（可能已被删除，刷新列表再看）'
+    default:
+      return ''
+  }
+}
+
+function errText(e: unknown): string {
+  if (e instanceof ApiError) {
+    const hint = hintOf(e.code)
+    return `${e.message}（错误码 ${e.code}）${hint ? '，' + hint : ''}`
+  }
+  return e instanceof Error ? e.message : '操作失败，请稍后再试'
+}
+
+function statusTagOf(status: string | null): TagType {
+  return status === 'ENABLED' ? 'success' : status === 'DISABLED' ? 'info' : 'info'
+}
+
+/** 数值列的「无值」显示：`null` 是「不适用」，不要显示 0（否则读起来像"容量为零的背包"）。 */
+function numText(v: number | null | undefined): string {
+  return v === null || v === undefined ? '—' : String(v)
+}
+
+// ---------- 字典 ----------
+
+const typeItems = computed(() => dict.items('ITEM_TYPE'))
+const armorPartItems = computed(() => dict.items('ARMOR_PART'))
+const attrItems = computed(() => dict.items('CHAR_ATTR'))
+
+// ---------- 列表 ----------
+
+const rows = ref<ItemView[]>([])
+const loading = ref(false)
+const listError = ref('')
+/**
+ * 筛选。`status` 只有两个取值：
+ * - `''`（默认，**不传**）：契约 §26.2 的默认行为 = **只返回启用项**；
+ * - `'DISABLED'`：管理员专用，看停用项。
+ * 刻意**不提供「只看启用」**这个选项：它就是默认行为，多一个会让"传 status=ENABLED 后端认不认"变成新问题。
+ */
+const filter = reactive<{ itemType: string; status: '' | 'DISABLED' }>({ itemType: '', status: '' })
+/** 正在启用 / 停用的那一行（防连点）。 */
+const actingId = ref('')
+
+const rowViews = computed(() =>
+  rows.value.map((it) => ({
+    ...it,
+    itemTypeLabel: dict.label('ITEM_TYPE', it.itemType),
+    armorPartLabel: it.armorPart ? dict.label('ARMOR_PART', it.armorPart) : '—',
+    statusLabel: dict.label('ENABLE_STATUS', it.status),
+    statusTag: statusTagOf(it.status),
+    isEnabled: it.status === 'ENABLED',
+    stackableLabel: it.stackable === 1 ? '可堆叠' : '不可堆叠',
+    effectsLabel:
+      it.effects.length === 0
+        ? '—'
+        : it.effects
+            .map((e) => `${dict.label('CHAR_ATTR', e.attrCode) || e.attrCode} ${e.numValue > 0 ? '+' : ''}${e.numValue}`)
+            .join('、')
+  }))
+)
+
+async function load(): Promise<void> {
+  if (!isAdmin.value) {
+    // 非管理员不白跑一次必然 40300 的请求（路由守卫本来就会先挡下）
+    rows.value = []
+    return
+  }
+  loading.value = true
+  listError.value = ''
+  try {
+    rows.value = (await itemApi.list({ itemType: filter.itemType || undefined, status: filter.status || undefined })) ?? []
+  } catch (e) {
+    rows.value = []
+    listError.value = errText(e)
+  } finally {
+    loading.value = false
+  }
+}
+
+function resetFilter(): void {
+  filter.itemType = ''
+  filter.status = ''
+  void load()
+}
+
+// ---------- 建 / 改表单 ----------
+
+interface EffectForm {
+  attrCode: string
+  /** 置空（用户清掉输入框）时是 `undefined`；提交前先校验，不硬转 0。 */
+  numValue: number | undefined
+}
+
+interface ItemForm {
+  itemName: string
+  itemType: string
+  armorPart: string
+  volume: number | undefined
+  capacity: number | undefined
+  stackable: number
+  itemDesc: string
+  effectDesc: string
+  effects: EffectForm[]
+}
+
+const dialogVisible = ref(false)
+/** `''` = 新建；否则是被编辑的 `itemId`。 */
+const editingId = ref('')
+const saving = ref(false)
+const formError = ref('')
+
+const form = reactive<ItemForm>({
+  itemName: '',
+  itemType: '',
+  armorPart: '',
+  volume: 0,
+  capacity: undefined,
+  stackable: 0,
+  itemDesc: '',
+  effectDesc: '',
+  effects: []
+})
+
+const dialogTitle = computed(() => (editingId.value === '' ? '新建物品' : '编辑物品'))
+const isArmor = computed(() => form.itemType === 'ARMOR')
+const isBackpack = computed(() => form.itemType === 'BACKPACK')
+
+function resetForm(): void {
+  form.itemName = ''
+  form.itemType = ''
+  form.armorPart = ''
+  form.volume = 0
+  form.capacity = undefined
+  form.stackable = 0
+  form.itemDesc = ''
+  form.effectDesc = ''
+  form.effects = []
+  formError.value = ''
+}
+
+function openCreate(): void {
+  editingId.value = ''
+  resetForm()
+  dialogVisible.value = true
+}
+
+/** 编辑：**按 id 现查**（列表里的 `effects` 可能不完整——详情接口明确带 `effects`）。 */
+async function openEdit(row: ItemView): Promise<void> {
+  editingId.value = row.itemId
+  resetForm()
+  form.itemName = row.itemName
+  form.itemType = row.itemType
+  form.armorPart = row.armorPart ?? ''
+  form.volume = row.volume
+  form.capacity = row.capacity ?? undefined
+  form.stackable = row.stackable
+  form.itemDesc = row.itemDesc ?? ''
+  form.effectDesc = row.effectDesc ?? ''
+  dialogVisible.value = true
+  try {
+    const fresh = await itemApi.get(row.itemId)
+    form.itemName = fresh.itemName
+    form.itemType = fresh.itemType
+    form.armorPart = fresh.armorPart ?? ''
+    form.volume = fresh.volume
+    form.capacity = fresh.capacity ?? undefined
+    form.stackable = fresh.stackable
+    form.itemDesc = fresh.itemDesc ?? ''
+    form.effectDesc = fresh.effectDesc ?? ''
+    form.effects = (fresh.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
+  } catch (e) {
+    formError.value = errText(e)
+  }
+}
+
+/** 类型变化：不适用的两个字段**立刻清空**（否则会带着旧值提交，后端一定 `40000`）。 */
+function onTypeChange(): void {
+  if (!isArmor.value) {
+    form.armorPart = ''
+  }
+  if (!isBackpack.value) {
+    form.capacity = undefined
+  }
+}
+
+function addEffect(): void {
+  form.effects.push({ attrCode: '', numValue: undefined })
+}
+
+function removeEffect(index: number): void {
+  form.effects.splice(index, 1)
+}
+
+/**
+ * 前端校验（**镜像**契约 §26.2；后端仍会独立校验，前端拦只为少一次白发请求）：
+ * 名称必填 ≤200、类型必填、防具必须选部位、背包必须填容量、体积必填且 ≥0，
+ * 两个「不适用」字段必须被清空（这里由 `onTypeChange` 保证），效果行必须成对且属性不重复。
+ */
+function validateForm(): string {
+  const name = form.itemName.trim()
+  if (name === '') {
+    return '物品名必填'
+  }
+  if (name.length > 200) {
+    return '物品名最长 200 个字符'
+  }
+  if (!form.itemType) {
+    return '物品类型必填（取字典 ITEM_TYPE）'
+  }
+  if (form.itemType === 'ARMOR' && !form.armorPart) {
+    return '防具必须选择部位（取字典 ARMOR_PART）—— 其它类型必须为空'
+  }
+  if (form.volume === undefined || form.volume === null || !Number.isFinite(form.volume)) {
+    return '体积必填（≥ 0 的整数）'
+  }
+  if (!Number.isInteger(form.volume) || form.volume < 0) {
+    return '体积必须是 ≥ 0 的整数'
+  }
+  if (form.itemType === 'BACKPACK') {
+    if (form.capacity === undefined || form.capacity === null || !Number.isFinite(form.capacity)) {
+      return '背包必须填容量（≥ 0 的整数）'
+    }
+    if (!Number.isInteger(form.capacity) || form.capacity < 0) {
+      return '背包容量必须是 ≥ 0 的整数'
+    }
+  }
+  const seen = new Set<string>()
+  for (const [index, effect] of form.effects.entries()) {
+    if (!effect.attrCode) {
+      return `第 ${index + 1} 条效果没选属性`
+    }
+    if (seen.has(effect.attrCode)) {
+      return `属性「${dict.label('CHAR_ATTR', effect.attrCode) || effect.attrCode}」出现了两次：同一属性只能配一条效果`
+    }
+    seen.add(effect.attrCode)
+    if (effect.numValue === undefined || effect.numValue === null || !Number.isFinite(effect.numValue)) {
+      return `第 ${index + 1} 条效果的数值必填（整数，可负）`
+    }
+    if (!Number.isInteger(effect.numValue)) {
+      return `第 ${index + 1} 条效果的数值必须是整数`
+    }
+  }
+  return ''
+}
+
+async function submit(): Promise<void> {
+  formError.value = ''
+  if (!isAdmin.value) {
+    formError.value = '只有管理员能维护物品定义'
+    return
+  }
+  const invalid = validateForm()
+  if (invalid !== '') {
+    formError.value = invalid
+    return
+  }
+
+  const body: ItemUpsertRequest = {
+    itemName: form.itemName.trim(),
+    itemType: form.itemType,
+    // 不适用 = 显式 null（契约：其它类型必须为空）
+    armorPart: form.itemType === 'ARMOR' ? form.armorPart : null,
+    volume: Number(form.volume),
+    capacity: form.itemType === 'BACKPACK' ? Number(form.capacity) : null,
+    itemDesc: form.itemDesc.trim() || null,
+    effectDesc: form.effectDesc.trim() || null,
+    stackable: form.stackable,
+    effects: form.effects.map((e) => ({ attrCode: e.attrCode, numValue: Number(e.numValue) }))
+  }
+
+  saving.value = true
+  try {
+    if (editingId.value === '') {
+      const created = await itemApi.create(body)
+      ElMessage.success(`物品「${created.itemName}」已创建`)
+    } else {
+      const updated = await itemApi.update(editingId.value, body)
+      ElMessage.success(`物品「${updated.itemName}」已保存`)
+    }
+    dialogVisible.value = false
+    await load()
+  } catch (e) {
+    // 40000 = 字段与类型不匹配 / 效果码值非法 / 名称缺失；40300 = 不是管理员；40415 = 物品没了
+    formError.value = errText(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+// ---------- 启停（独立端点，幂等）----------
+
+async function toggleStatus(row: ItemView): Promise<void> {
+  const enable = !rowViews.value.find((r) => r.itemId === row.itemId)?.isEnabled
+  try {
+    await ElMessageBox.confirm(
+      enable
+        ? `确定启用「${row.itemName}」吗？启用后店家 / 玩家的物品选择器里就能看到它。`
+        : `确定停用「${row.itemName}」吗？停用后：列表默认不再返回它、加物品会被拒（40000），已持有的物品记录不受影响。`,
+      enable ? '启用物品' : '停用物品',
+      { type: enable ? 'info' : 'warning', confirmButtonText: enable ? '确认启用' : '确认停用', cancelButtonText: '取消' }
+    )
+  } catch {
+    return // 用户取消：ElMessageBox 用 reject 表示取消，不是错误
+  }
+
+  actingId.value = row.itemId
+  listError.value = ''
+  try {
+    if (enable) {
+      await itemApi.enable(row.itemId)
+      ElMessage.success(`已启用「${row.itemName}」`)
+    } else {
+      await itemApi.disable(row.itemId)
+      ElMessage.success(`已停用「${row.itemName}」`)
+    }
+    await load()
+  } catch (e) {
+    listError.value = errText(e)
+    ElMessage.error(listError.value)
+  } finally {
+    actingId.value = ''
+  }
+}
+
+onMounted(() => {
+  void dict.load()
+  void load()
+})
+</script>
+
+<template>
+  <div class="wrap">
+    <el-alert
+      v-if="!isAdmin"
+      class="block"
+      type="warning"
+      :closable="false"
+      title="只有管理员能维护物品定义（非管理员调用会返回 40300）"
+      data-testid="item-admin-only"
+    />
+
+    <el-card v-if="isAdmin" class="block">
+      <template #header>
+        <div class="card-header">
+          <span class="title">物品定义（{{ rowViews.length }}）</span>
+          <div class="filters">
+            <el-select
+              v-model="filter.itemType"
+              class="type-select"
+              placeholder="全部类型"
+              clearable
+              data-testid="item-filter-type"
+              @change="load"
+            >
+              <el-option v-for="o in typeItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
+            </el-select>
+            <el-select
+              v-model="filter.status"
+              class="status-select"
+              placeholder="默认只看启用"
+              data-testid="item-filter-status"
+              @change="load"
+            >
+              <el-option label="只看启用（默认）" value="" />
+              <el-option label="看停用" value="DISABLED" />
+            </el-select>
+            <el-button @click="resetFilter">重置</el-button>
+            <el-button type="primary" :loading="loading" @click="load">刷新</el-button>
+            <el-button type="success" data-testid="item-create-button" @click="openCreate">新建物品</el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-alert v-if="listError" :title="listError" type="error" :closable="false" class="alert" data-testid="item-list-error" />
+
+      <el-table v-loading="loading" :data="rowViews" border data-testid="item-table">
+        <el-table-column label="名称" min-width="170">
+          <template #default="{ row }">
+            <span data-testid="item-name">{{ row.itemName }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="类型" width="100">
+          <template #default="{ row }">
+            <span data-testid="item-type">{{ row.itemTypeLabel }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="部位" width="100">
+          <template #default="{ row }">
+            <span data-testid="item-armor-part">{{ row.armorPartLabel }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="体积" width="80">
+          <template #default="{ row }">
+            <span data-testid="item-volume">{{ numText(row.volume) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="容量" width="80">
+          <template #default="{ row }">
+            <span data-testid="item-capacity">{{ numText(row.capacity) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="堆叠" width="100">
+          <template #default="{ row }">
+            <span data-testid="item-stackable">{{ row.stackableLabel }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="效果（属性 修正）" min-width="180">
+          <template #default="{ row }">
+            <span data-testid="item-effects">{{ row.effectsLabel }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.statusTag" data-testid="item-status">{{ row.statusLabel }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="170" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" data-testid="item-edit" @click="openEdit(row)">编辑</el-button>
+            <el-button
+              v-if="row.isEnabled"
+              link
+              type="danger"
+              :loading="actingId === row.itemId"
+              data-testid="item-disable"
+              @click="toggleStatus(row)"
+            >
+              停用
+            </el-button>
+            <el-button
+              v-else
+              link
+              type="success"
+              :loading="actingId === row.itemId"
+              data-testid="item-enable"
+              @click="toggleStatus(row)"
+            >
+              启用
+            </el-button>
+          </template>
+        </el-table-column>
+
+        <template #empty>
+          <el-empty :description="listError ? '加载失败，点上面的「刷新」重试' : '没有符合条件的物品（列表默认只返回启用项）'" />
+        </template>
+      </el-table>
+
+      <el-text size="small" type="info" class="note">
+        物品定义是全局库（`T_ITEM` 没有归属列）：只有管理员能维护；列表默认只返回启用项。
+        防具必须填部位、背包必须填容量，其它类型的这两个字段必须为空，否则后端回 40000。
+        数值效果取字典 CHAR_ATTR，本批只存不算（不参与战斗计算）。
+      </el-text>
+    </el-card>
+
+    <!-- 建 / 改共用一张表单（契约 §26.2 的 POST 与 PUT 是同一套字段） -->
+    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="640px" destroy-on-close>
+      <el-form label-width="96px">
+        <el-form-item label="物品名" required>
+          <el-input v-model="form.itemName" maxlength="200" show-word-limit placeholder="必填，≤ 200 字" data-testid="item-name-input" />
+        </el-form-item>
+
+        <el-form-item label="类型" required>
+          <el-select v-model="form.itemType" placeholder="取字典 ITEM_TYPE" data-testid="item-type-select" @change="onTypeChange">
+            <el-option v-for="o in typeItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
+          </el-select>
+          <el-text v-if="!typeItems.length" size="small" type="warning" class="tip">字典 ITEM_TYPE 未加载（刷新页面重试）</el-text>
+        </el-form-item>
+
+        <!-- 只有防具才有部位 -->
+        <el-form-item v-if="isArmor" label="防具部位" required>
+          <el-select v-model="form.armorPart" placeholder="取字典 ARMOR_PART" data-testid="item-armor-part-select">
+            <el-option v-for="o in armorPartItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
+          </el-select>
+        </el-form-item>
+
+        <el-form-item label="体积" required>
+          <el-input-number v-model="form.volume" :min="0" :step="1" :precision="0" data-testid="item-volume-input" />
+          <el-text size="small" type="info" class="tip">每件占用的体积（≥ 0 的整数，可为 0）</el-text>
+        </el-form-item>
+
+        <!-- 只有背包才有容量 -->
+        <el-form-item v-if="isBackpack" label="背包容量" required>
+          <el-input-number v-model="form.capacity" :min="0" :step="1" :precision="0" data-testid="item-capacity-input" />
+          <el-text size="small" type="info" class="tip">可容纳的体积上限（≥ 0 的整数）</el-text>
+        </el-form-item>
+
+        <el-form-item label="可堆叠">
+          <el-switch v-model="form.stackable" :active-value="1" :inactive-value="0" data-testid="item-stackable-switch" />
+          <el-text size="small" type="info" class="tip">可堆叠物品不得装上装备槽（40015），只能放背包</el-text>
+        </el-form-item>
+
+        <el-form-item label="物品描述">
+          <el-input v-model="form.itemDesc" type="textarea" :rows="2" maxlength="2000" show-word-limit data-testid="item-desc-input" />
+        </el-form-item>
+        <el-form-item label="效果说明">
+          <el-input v-model="form.effectDesc" type="textarea" :rows="2" maxlength="2000" show-word-limit data-testid="item-effect-desc-input" />
+        </el-form-item>
+
+        <el-form-item label="数值效果">
+          <div class="effects">
+            <div v-for="(effect, index) in form.effects" :key="index" class="effect-row">
+              <el-select v-model="effect.attrCode" placeholder="属性（CHAR_ATTR）" class="effect-attr" data-testid="item-effect-attr">
+                <el-option v-for="o in attrItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
+              </el-select>
+              <el-input-number
+                v-model="effect.numValue"
+                :step="1"
+                :precision="0"
+                placeholder="数值（可负）"
+                data-testid="item-effect-value"
+              />
+              <el-button link type="danger" data-testid="item-effect-remove" @click="removeEffect(index)">删掉</el-button>
+            </div>
+            <el-button data-testid="item-effect-add" @click="addEffect">添加一条效果</el-button>
+          </div>
+        </el-form-item>
+      </el-form>
+
+      <el-alert v-if="formError" :title="formError" type="error" :closable="false" class="alert" data-testid="item-form-error" />
+
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" data-testid="item-submit" @click="submit">
+          {{ editingId === '' ? '创建' : '保存' }}
+        </el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.block {
+  width: 100%;
+}
+.title {
+  font-weight: 600;
+}
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.type-select {
+  width: 150px;
+}
+.status-select {
+  width: 170px;
+}
+.alert {
+  margin-bottom: 12px;
+}
+.note {
+  display: block;
+  margin-top: 8px;
+}
+.tip {
+  margin-left: 12px;
+}
+.effects {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.effect-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.effect-attr {
+  width: 160px;
+}
+</style>

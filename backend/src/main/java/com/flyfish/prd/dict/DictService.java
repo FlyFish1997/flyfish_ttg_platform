@@ -1,5 +1,7 @@
 package com.flyfish.prd.dict;
 
+import com.flyfish.prd.common.BizException;
+import com.flyfish.prd.common.ErrorCode;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -67,5 +69,30 @@ public class DictService {
                 .stream()
                 .map(DictDtos.DictItemView::of)
                 .toList();
+    }
+
+    /**
+     * **码值归属校验**（批次 18 起使用）：某个字段的值必须取指定字典的**启用**码值。
+     *
+     * 为什么要有它：写接口的字段（物品类型 / 防具部位 / 装备槽 / 属性码）都是"取字典 X"，
+     * 而**数据库不做字典约束**（约定 6 只要求码值集中管理，没有外键）。不校验就等于
+     * 允许把 {@code "SWORD"} 这种拼错的值落库，之后所有按码值分支的判断都静默走偏。
+     *
+     * 失败报 {@code 40000}（字段值不合法），与契约 §26.4「其余参数非法」同档——
+     * 这是一个**字段值**问题，不是"这东西不存在"。停用项也算不存在：码值的启用状态由
+     * 字典维护方决定，接口只出启用项（{@link #listByType}），写入口不能比读入口更宽。
+     *
+     * 读全部同类型项再比对（一条小查询）：字典类型是几十条量级的小表，比给
+     * {@code exists} 再拼一条 SQL 更直白；数量真长起来时这里是一次显式替换。
+     */
+    @Transactional(readOnly = true)
+    public void requireCode(String dictType, String code, String fieldLabel) {
+        boolean found = repository
+                .findByDictTypeAndStatusOrderBySortNoAscItemCodeAsc(dictType, DictItemEntity.STATUS_ENABLED)
+                .stream()
+                .anyMatch(item -> item.getItemCode().equals(code));
+        if (!found) {
+            throw new BizException(ErrorCode.PARAM_INVALID, fieldLabel + " 必须取字典 " + dictType);
+        }
     }
 }

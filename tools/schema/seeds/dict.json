@@ -265,13 +265,27 @@
     },
     {
       "_typeName": "属性主体类型",
-      "_typeName注意": "T_ATTR_VALUE 的 owner_type：属性值挂在谁身上。**多态外键**（项目不用外键，所以这里只是一列类型码值 + 一列 ID）。四个码值对应项目里四处「带属性的东西」：地图、地图自身格子、建筑形状格子（模板）、落位物化格子。",
+      "_typeName注意": "T_ATTR_VALUE 的 owner_type：属性值挂在谁身上。**多态外键**（项目不用外键，所以这里只是一列类型码值 + 一列 ID）。**六个码值**：前四个是四处「带属性的东西」（地图、地图自身格子、建筑形状格子、落位物化格子，用字典 MAP_ATTR）；批次 18 新增 CHARACTER（角色身上的持久数值修正）与 ITEM（物品自身固有效果），这两类用字典 CHAR_ATTR（属性码值按 owner_type 分流）。**刻意不加 RACE**：种族值真源是 T_RACE_ATTR 五列（批次 17），再进这里就是同一个事实两个来源。",
       "dictType": "ATTR_OWNER_TYPE",
       "items": [
         { "itemCode": "MAP", "itemLabel": "地图", "sortNo": 1, "colorValue": "#409EFF" },
         { "itemCode": "MAP_CELL", "itemLabel": "地图格子", "sortNo": 2, "colorValue": "#67C23A" },
         { "itemCode": "BUILDING_CELL", "itemLabel": "建筑格子", "sortNo": 3, "colorValue": "#E6A23C" },
-        { "itemCode": "MAP_BUILDING_CELL", "itemLabel": "落位格子", "sortNo": 4, "colorValue": "#909399" }
+        { "itemCode": "MAP_BUILDING_CELL", "itemLabel": "落位格子", "sortNo": 4, "colorValue": "#909399" },
+        { "itemCode": "CHARACTER", "itemLabel": "角色", "sortNo": 5, "colorValue": "#F56C6C" },
+        { "itemCode": "ITEM", "itemLabel": "物品", "sortNo": 6, "colorValue": "#B88230" }
+      ]
+    },
+    {
+      "_typeName": "角色与物品属性",
+      "_typeName注意": "T_ATTR_VALUE 在 owner_type = CHARACTER / ITEM 时使用的属性码值（批次 18 拍板：与地图类的 MAP_ATTR 分流，一张码值字典不混两种语义）。**这 5 个码值就是角色卡的五个属性**，与 T_CHARACTER 的五列同名同义——把「角色属性」作为修正维度引用，不新建列、不把属性摊成列名。物品效果「数值修正进 T_ATTR_VALUE」（Q-24）靠这张字典表达。",
+      "dictType": "CHAR_ATTR",
+      "items": [
+        { "itemCode": "STRENGTH", "itemLabel": "力量", "sortNo": 1 },
+        { "itemCode": "CONSTITUTION", "itemLabel": "体质", "sortNo": 2 },
+        { "itemCode": "SPIRIT", "itemLabel": "精神", "sortNo": 3 },
+        { "itemCode": "AGILITY", "itemLabel": "敏捷", "sortNo": 4 },
+        { "itemCode": "CHARM", "itemLabel": "魅力", "sortNo": 5 }
       ]
     },
     {

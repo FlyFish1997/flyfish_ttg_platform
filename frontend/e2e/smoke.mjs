@@ -1813,6 +1813,601 @@ await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值�
   )
 })
 
+// =====================================================================================
+// 批次 18（契约 §26 / 业务规则契约 §5.4）：物品定义 + NPC 物品面板（第 31 条）
+//
+// 这一条要验的链路，每一步都对应契约条文，**不是"页面没崩"就算过**：
+//   1. 管理员登录 → 菜单里有「物品定义」→ 界面建 4 件物品（武器 / 防具 / 背包 / 消耗品）；
+//      顺带验前端表单校验镜像 §26.2（防具不选部位必须被拦下）；
+//   2. 切回店家 → 敲 `/items` 被路由守卫挡回（`adminOnly`）、菜单里没有「物品定义」；
+//   3. 店家建 NPC → 物品面板：**无背包时散放非背包物品 → 40013**（界面显示后端错误码文案）；
+//   4. 加背包（背包类豁免）→ 装备背包 → 汇总「背包容量」变成 10；
+//   5. 加武器 ×2 + 防具；装备武器 → 左手武器；
+//   6. 第二个武器再装左槽 → **40923**（弹窗里显示）；防具设成 HEAD，槽位下拉**只给头部防具**，
+//      绕过界面直打 `equip LEFT_HAND` → **40011**（后端最终防线，界面上根本点不出这个选项）；
+//   7. 加消耗品 3 件（体积 4×3=12 > 剩余容量）→ **40014**；改 1 件成功；
+//   8. **移除已装备的武器 → 槽位空出**：接口里那行不再出现在「持有中」列表、左手槽没有 HELD 行占着，
+//      界面上第二个武器能装进左槽（证明槽位真的腾出来，不是只把行藏了）；
+//   9. 汇总「已用体积」与公式一致（最后 = 防具 1 + 消耗品 4 = 5）。
+//
+// 用**独立 browser context** 登管理员：主 context 是店家（整轮判据都靠它），
+// 在它上面登管理员会把后面所有店家判据连累红一片（与批次 14 同一条理由）。
+// =====================================================================================
+
+/** 管理员账号（`AdminBootstrap` 的预设账号；可用环境变量覆盖）。 */
+const E2E_ADMIN_USER = process.env.E2E_ADMIN_USER ?? 'admin'
+const E2E_ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? 'Admin12345'
+
+/**
+ * 本轮 4 件物品。名字带 `RUN` 后缀（与本文件其它判据同一惯例）：
+ * 保证不与历史 / 演示数据撞名，**每次运行都真的走一遍"界面新建"**
+ * （否则第二次运行只会复用、建物品路径就没验到）。
+ * 建之前仍先按名查一次列表，命中就复用（契约 §26.6 提醒演示数据里也可能有物品，避免造重）。
+ */
+const B18_ITEMS = {
+  weapon: {
+    name: `批次18冒烟武器-${RUN}`,
+    typeLabel: '武器',
+    volume: 2,
+    stackable: false,
+    effectAttrLabel: '力量',
+    effectValue: 2
+  },
+  armor: {
+    name: `批次18冒烟防具-${RUN}`,
+    typeLabel: '防具',
+    armorPartLabel: '头部',
+    volume: 1,
+    stackable: false
+  },
+  backpack: {
+    name: `批次18冒烟背包-${RUN}`,
+    typeLabel: '背包',
+    volume: 1,
+    capacity: 10,
+    stackable: false
+  },
+  consumable: {
+    name: `批次18冒烟消耗品-${RUN}`,
+    typeLabel: '消耗品',
+    volume: 4,
+    stackable: true
+  }
+}
+
+/** 和上面背包的 `capacity` 必须同值：后面 40014 的算术全靠它。 */
+const B18_BACKPACK_CAPACITY = 10
+
+/** 在 `target`（page）里登一个账号，停在主界面。 */
+async function loginOn(target, loginName, password) {
+  await target.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  const inputs = target.locator('input')
+  await inputs.nth(0).fill(loginName)
+  await inputs.nth(1).fill(password)
+  await target.getByRole('button', { name: '登录' }).click()
+  await target.waitForSelector('.el-menu', { timeout: 15000 })
+}
+
+/**
+ * 点开一个 `el-select`（用 `selectLocator` 定位）并按 option 的**可见文案**选一项。
+ * 不按 `value` 选：Element Plus 的 `<li>` 不带 `value` 属性（见 `pickDropdownItemByText` 的说明）。
+ * 末尾那次 `Escape` 与既有 `createCampaign` 的写法一致：收掉下拉，不会关掉外层弹窗。
+ */
+async function pickSelectByText(target, selectLocator, optionText) {
+  await selectLocator.click()
+  await pickDropdownItemByText(target, optionText)
+  await selectLocator.press('Escape')
+}
+
+/** 打开下拉、读全部 option 文案、再收起来（用于断言「槽位下拉按类型过滤」）。 */
+async function selectOptionTexts(target, selectLocator) {
+  await selectLocator.click()
+  const dropdown = target.locator('.el-select-dropdown:visible').first()
+  await dropdown.waitFor({ state: 'visible', timeout: 15000 })
+  const texts = await dropdown.getByRole('option').allInnerTexts()
+  await selectLocator.press('Escape')
+  return texts.map((t) => t.trim()).filter((t) => t !== '')
+}
+
+/**
+ * 在管理员物品页用界面**新建**一件物品（契约 §26.2 的字段都走一遍）。
+ *
+ * `spec.expectArmorPartBlocked`：创的是防具时，先在**不选部位**的情况下点提交，
+ * 断言前端把它拦下且弹窗还在（镜像 §26.2「防具必须有部位」）。
+ */
+async function createItemViaUi(adminPage, spec) {
+  await adminPage.locator('[data-testid="item-create-button"]').click()
+  const dialog = adminPage.locator('.el-dialog').filter({ hasText: '新建物品' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+
+  await dialog.locator('[data-testid="item-name-input"]').fill(spec.name)
+  await pickSelectByText(adminPage, dialog.locator('[data-testid="item-type-select"]'), spec.typeLabel)
+
+  if (spec.expectArmorPartBlocked) {
+    await dialog.locator('[data-testid="item-submit"]').click()
+    const formError = dialog.locator('[data-testid="item-form-error"]')
+    await formError.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+    must(
+      await formError.isVisible(),
+      '防具没选部位时前端必须拦下提交（镜像契约 §26.2「armorPart 仅防具必填」）——现在看不到拦截提示'
+    )
+    const blockedText = (await formError.innerText()).trim()
+    must(blockedText.includes('部位'), `拦截文案应提到「部位」：实际「${blockedText}」`)
+    must(await dialog.isVisible(), '被前端拦下时建物品弹窗必须还在（说明请求没发出去）')
+  }
+
+  if (spec.armorPartLabel) {
+    await pickSelectByText(adminPage, dialog.locator('[data-testid="item-armor-part-select"]'), spec.armorPartLabel)
+  }
+
+  await typeInto(dialog.locator('[data-testid="item-volume-input"] input'), String(spec.volume))
+  if (spec.capacity !== undefined) {
+    await typeInto(dialog.locator('[data-testid="item-capacity-input"] input'), String(spec.capacity))
+  }
+  if (spec.stackable) {
+    await dialog.locator('[data-testid="item-stackable-switch"]').click()
+  }
+  if (spec.effectAttrLabel) {
+    await dialog.locator('[data-testid="item-effect-add"]').click()
+    await pickSelectByText(adminPage, dialog.locator('[data-testid="item-effect-attr"]').first(), spec.effectAttrLabel)
+    await typeInto(dialog.locator('[data-testid="item-effect-value"] input').first(), String(spec.effectValue))
+  }
+
+  await dialog.locator('[data-testid="item-submit"]').click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await waitForRowText(adminPage, spec.name)
+}
+
+/**
+ * 角色物品列表的读法（形状与后端 `ItemDtos.CharacterItemsView` 一致：
+ * `{ backpackCapacity, looseVolume, items }`；行内**摊平**物品定义字段，不是嵌套 `item` 对象）。
+ * `backpackCapacity` 在没有装备背包时是 `null`（不是 0）；持有列表**只含 HELD 行**。
+ */
+function charItemsOf(probeBody) {
+  const data = probeBody?.data ?? {}
+  return {
+    rows: data.items ?? [],
+    backpackCapacity: data.backpackCapacity ?? null,
+    looseVolume: data.looseVolume ?? 0
+  }
+}
+
+// ---- 判据 31：批次 18 物品与装备（管理员建物品 → 店家 NPC 持有 / 装备 / 错误码 / 移除清槽）----
+await check('批次18：管理员建物品 → NPC 无背包 40013 → 背包/武器 → 40011/40923/40014 → 移除清槽（§26）', async () => {
+  const shopPageErrorsBefore = pageErrors.length
+
+  // ---------- ① 管理员：菜单入口 + 界面建 4 件物品 ----------
+  const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const adminPage = await adminContext.newPage()
+  const adminErrors = []
+  adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+  let b18ItemIds = {}
+  try {
+    await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+
+    const menuText = await adminPage.locator('.el-menu').innerText()
+    must(menuText.includes('物品定义'), `管理员菜单里应有「物品定义」入口：实际菜单 ${JSON.stringify(menuText)}`)
+    must(menuText.includes('账号管理'), '管理员菜单里仍应有「账号管理」（既有入口不能丢）')
+
+    // 从菜单进物品页（顺带验路由能通、菜单高亮得起来）
+    await adminPage.getByRole('menuitem', { name: '物品定义' }).click()
+    await adminPage.waitForURL(/\/items$/, { timeout: 15000 })
+    await adminPage.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
+
+    // 已有同名物品就复用（RUN 后缀保证本轮唯一，所以正常情况下总是走新建分支）
+    const existing = await apiProbe(adminPage, '/api/items', 'GET')
+    const existingNames = new Set(((existing.body?.data ?? []) || []).map((it) => it.itemName))
+
+    for (const [key, spec] of Object.entries(B18_ITEMS)) {
+      if (existingNames.has(spec.name)) {
+        continue
+      }
+      await createItemViaUi(adminPage, { ...spec, expectArmorPartBlocked: key === 'armor' })
+    }
+
+    // 4 行都在列表里（默认只列启用项）
+    for (const spec of Object.values(B18_ITEMS)) {
+      await waitForRowText(adminPage, spec.name)
+    }
+
+    // 接口回读定义，核对「前端表单 → 契约字段」的映射（尤其两个"仅某类型"的字段必须为 null）
+    const listAfterCreate = await apiProbe(adminPage, '/api/items', 'GET')
+    const itemByName = new Map(((listAfterCreate.body?.data ?? []) || []).map((it) => [it.itemName, it]))
+    for (const spec of Object.values(B18_ITEMS)) {
+      must(itemByName.has(spec.name), `建完后 ${spec.name} 应出现在 GET /api/items 里（默认只返回启用项）`)
+    }
+    b18ItemIds = {
+      weapon: itemByName.get(B18_ITEMS.weapon.name).itemId,
+      armor: itemByName.get(B18_ITEMS.armor.name).itemId,
+      backpack: itemByName.get(B18_ITEMS.backpack.name).itemId,
+      consumable: itemByName.get(B18_ITEMS.consumable.name).itemId
+    }
+
+    const weaponDetail = await apiProbe(adminPage, `/api/items/${b18ItemIds.weapon}`, 'GET')
+    const weaponData = weaponDetail.body?.data ?? {}
+    must(weaponDetail.status === 200, `GET 物品详情应 200：实际 ${weaponDetail.status}`)
+    must(weaponData.itemType === 'WEAPON', `武器 itemType 应为 WEAPON：实际 ${weaponData.itemType}`)
+    must(
+      weaponData.armorPart === null,
+      `武器 armorPart 必须为 null（§26.2：其它类型必须为空）：实际 ${JSON.stringify(weaponData.armorPart)}`
+    )
+    must(
+      weaponData.capacity === null,
+      `武器 capacity 必须为 null（§26.2）：实际 ${JSON.stringify(weaponData.capacity)}`
+    )
+    must(weaponData.volume === 2, `武器 volume 应为 2：实际 ${weaponData.volume}`)
+    must(Array.isArray(weaponData.effects), '武器详情响应必须带 effects 数组（§26.2）')
+    must(
+      weaponData.effects.some((e) => e.attrCode === 'STRENGTH' && e.numValue === 2),
+      `武器的数值效果应写进 effects（CHAR_ATTR.STRENGTH = 2）：实际 ${JSON.stringify(weaponData.effects)}`
+    )
+
+    const armorDetail = await apiProbe(adminPage, `/api/items/${b18ItemIds.armor}`, 'GET')
+    must(
+      armorDetail.body?.data?.itemType === 'ARMOR' && armorDetail.body?.data?.armorPart === 'HEAD',
+      `防具应为 ARMOR / armorPart=HEAD：实际 ${JSON.stringify({
+        t: armorDetail.body?.data?.itemType,
+        p: armorDetail.body?.data?.armorPart
+      })}`
+    )
+    const backpackDetail = await apiProbe(adminPage, `/api/items/${b18ItemIds.backpack}`, 'GET')
+    must(
+      backpackDetail.body?.data?.itemType === 'BACKPACK' &&
+        backpackDetail.body?.data?.capacity === B18_BACKPACK_CAPACITY,
+      `背包应为 BACKPACK / capacity=${B18_BACKPACK_CAPACITY}：实际 ${JSON.stringify({
+        t: backpackDetail.body?.data?.itemType,
+        c: backpackDetail.body?.data?.capacity
+      })}`
+    )
+    const consumableDetail = await apiProbe(adminPage, `/api/items/${b18ItemIds.consumable}`, 'GET')
+    must(
+      consumableDetail.body?.data?.itemType === 'CONSUMABLE' && consumableDetail.body?.data?.stackable === 1,
+      `消耗品应为 CONSUMABLE / stackable=1：实际 ${JSON.stringify({
+        t: consumableDetail.body?.data?.itemType,
+        s: consumableDetail.body?.data?.stackable
+      })}`
+    )
+
+    // ---------- ② 编辑：弹窗预填（含 effects）→ 保存 → 接口回读 ----------
+    const editWeaponRow = adminPage
+      .locator('[data-testid="item-table"] .el-table__row')
+      .filter({ hasText: B18_ITEMS.weapon.name })
+      .first()
+    await editWeaponRow.locator('[data-testid="item-edit"]').click()
+    const editDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+    await editDialog.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await editDialog.locator('[data-testid="item-name-input"]').inputValue()) === B18_ITEMS.weapon.name,
+      '编辑弹窗应预填物品名'
+    )
+    await editDialog.locator('[data-testid="item-effect-attr"]').first().waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await editDialog.innerText()).includes('力量'),
+      '编辑弹窗应把已有 effects 的属性文案预填出来（属性取字典 CHAR_ATTR）'
+    )
+    must(
+      (await editDialog.locator('[data-testid="item-effect-value"] input').first().inputValue()) === '2',
+      '编辑弹窗应预填效果数值 2'
+    )
+    const EDITED_DESC = `批次18冒烟描述-${RUN}`
+    await editDialog.locator('[data-testid="item-desc-input"]').fill(EDITED_DESC)
+    await editDialog.locator('[data-testid="item-submit"]').click()
+    await editDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    const weaponAfterEdit = await apiProbe(adminPage, `/api/items/${b18ItemIds.weapon}`, 'GET')
+    must(
+      weaponAfterEdit.body?.data?.itemDesc === EDITED_DESC,
+      `编辑保存后 itemDesc 应为「${EDITED_DESC}」：实际 ${JSON.stringify(weaponAfterEdit.body?.data?.itemDesc)}`
+    )
+
+    // ---------- ③ 启停：停用 → 默认列表里消失 → 切「看停用」能看到 → 再启用 ----------
+    const disableConsumableRow = adminPage
+      .locator('[data-testid="item-table"] .el-table__row')
+      .filter({ hasText: B18_ITEMS.consumable.name })
+      .first()
+    await disableConsumableRow.locator('[data-testid="item-disable"]').click()
+    await adminPage.locator('.el-message-box').getByRole('button', { name: '确认停用' }).click()
+    await adminPage.waitForFunction(
+      (name) =>
+        !Array.from(document.querySelectorAll('[data-testid="item-table"] .el-table__row')).some((r) =>
+          (r.textContent ?? '').includes(name)
+        ),
+      B18_ITEMS.consumable.name,
+      { timeout: 15000 }
+    )
+
+    await pickSelectByText(adminPage, adminPage.locator('[data-testid="item-filter-status"]'), '看停用')
+    await waitForRowText(adminPage, B18_ITEMS.consumable.name)
+    const disabledConsumableRow = adminPage
+      .locator('[data-testid="item-table"] .el-table__row')
+      .filter({ hasText: B18_ITEMS.consumable.name })
+      .first()
+    must(
+      ((await disabledConsumableRow.locator('[data-testid="item-status"]').innerText()) ?? '').trim() === '停用',
+      '「看停用」筛选下消耗品状态应显示「停用」'
+    )
+
+    await disabledConsumableRow.locator('[data-testid="item-enable"]').click()
+    await adminPage.locator('.el-message-box').getByRole('button', { name: '确认启用' }).click()
+    await adminPage.waitForFunction(
+      (name) =>
+        !Array.from(document.querySelectorAll('[data-testid="item-table"] .el-table__row')).some((r) =>
+          (r.textContent ?? '').includes(name)
+        ),
+      B18_ITEMS.consumable.name,
+      { timeout: 15000 }
+    )
+    // 切回「只看启用（默认）」：消耗品又出现，状态是启用
+    await pickSelectByText(adminPage, adminPage.locator('[data-testid="item-filter-status"]'), '只看启用（默认）')
+    await waitForRowText(adminPage, B18_ITEMS.consumable.name)
+    const enabledConsumableRow = adminPage
+      .locator('[data-testid="item-table"] .el-table__row')
+      .filter({ hasText: B18_ITEMS.consumable.name })
+      .first()
+    must(
+      ((await enabledConsumableRow.locator('[data-testid="item-status"]').innerText()) ?? '').trim() === '启用',
+      '启用后状态应显示「启用」'
+    )
+
+    await adminPage.screenshot({ path: path.join(OUT, '31-items-admin.png') })
+    must(adminErrors.length === 0, `物品定义页不该有未捕获异常：${adminErrors.join(' | ')}`)
+  } finally {
+    await adminContext.close()
+  }
+
+  // ---------- ④ 切回店家：/items 被路由守卫挡回、菜单里没有物品定义 ----------
+  await ensureShopSession()
+  await page.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+  await page.waitForURL((u) => !u.pathname.startsWith('/items'), { timeout: 15000 })
+  must(!new URL(page.url()).pathname.startsWith('/items'), `店家不该停在管理员物品页：实际 ${page.url()}`)
+  const shopMenuText = await page.locator('.el-menu').innerText()
+  must(
+    !shopMenuText.includes('物品定义'),
+    `店家菜单里不该有「物品定义」（管理员专属）：实际 ${JSON.stringify(shopMenuText)}`
+  )
+
+  // ---------- ⑤ 店家建 NPC 卡（带物品面板）----------
+  const npcName = `批次18冒烟NPC-${RUN}`
+  const npcCharacterId = await createAndEnableNpc(npcName)
+  await page.locator('[data-testid="npc-items-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  await page.waitForSelector('[data-testid="npc-items-summary"]', { timeout: 15000 })
+  const npcItemsPath = `/api/characters/${npcCharacterId}/items`
+  const readNpcItems = async () => charItemsOf((await apiProbe(page, npcItemsPath, 'GET')).body)
+
+  const npcRows = () => page.locator('.npc-items-row')
+  const npcRowsNamed = (name) => npcRows().filter({ hasText: name })
+  const npcCapacityText = async () => ((await page.locator('[data-testid="npc-items-capacity"]').innerText()) ?? '').trim()
+  const npcUsedText = async () => ((await page.locator('[data-testid="npc-items-used"]').innerText()) ?? '').trim()
+
+  const pickNpcItem = async (itemName) => {
+    await pickSelectByText(page, page.locator('[data-testid="npc-items-add-select"]'), itemName)
+  }
+  const clickAdd = async () => {
+    await page.locator('[data-testid="npc-items-add-button"]').click()
+  }
+  const addNpcItem = async (itemName, quantity = 1) => {
+    await pickNpcItem(itemName)
+    if (quantity !== 1) {
+      await typeInto(page.locator('[data-testid="npc-items-qty"] input'), String(quantity))
+    }
+    const before = await npcRows().count()
+    await clickAdd()
+    // 成功 = 行数变多（失败时行数不变、错误条出现，由调用方自己断言）
+    await page
+      .waitForFunction((n) => document.querySelectorAll('.npc-items-row').length > n, before, { timeout: 15000 })
+      .catch(async () => {
+        const err = await page
+          .locator('[data-testid="npc-items-error"]')
+          .innerText()
+          .catch(() => '（没有错误条）')
+        throw new Error(`加物品「${itemName}」没有新增行；面板错误：${err}`)
+      })
+  }
+  const openEquipDialog = async (rowLocator) => {
+    await rowLocator.locator('[data-testid="npc-items-equip"]').click()
+    const dialog = page.locator('.el-dialog').filter({ hasText: '装备「' }).first()
+    await dialog.waitFor({ state: 'visible', timeout: 15000 })
+    return dialog
+  }
+
+  // 初始：没有背包 → 容量 0（接口给 null，面板按 0 显示）
+  must((await npcCapacityText()) === '0', `新 NPC 没有背包，汇总「背包容量」应为 0：实际「${await npcCapacityText()}」`)
+
+  // ---------- ⑥ 无背包散放非背包物品 → 40013（界面显示后端错误码文案）----------
+  await pickNpcItem(B18_ITEMS.weapon.name)
+  await clickAdd()
+  const noPackErr = page.locator('[data-testid="npc-items-error"]')
+  await noPackErr.waitFor({ state: 'visible', timeout: 15000 })
+  const noPackErrText = (await noPackErr.innerText()).trim()
+  must(/40013/.test(noPackErrText), `未装备背包就散放武器必须被后端拒 40013，界面要显示出来：实际「${noPackErrText}」`)
+  must(/背包/.test(noPackErrText), `40013 的界面文案应说清「背包」：实际「${noPackErrText}」`)
+  must((await npcRows().count()) === 0, '40013 被拒后不该留下任何持有行')
+
+  // ---------- ⑦ 加背包（背包类豁免）→ 装备背包 → 容量变 10 ----------
+  await addNpcItem(B18_ITEMS.backpack.name)
+  must((await npcCapacityText()) === '0', '背包只是散放、还没装备时，可用容量应仍是 0（接口那个值是 null）')
+  const backpackRow = npcRowsNamed(B18_ITEMS.backpack.name).first()
+  must(
+    ((await backpackRow.locator('[data-testid="npc-items-slot"]').innerText()) ?? '').trim() === '散放',
+    '新加的背包应处于「散放」状态（新加的行一律散放）'
+  )
+  const backpackEquipDialog = await openEquipDialog(backpackRow)
+  // 槽位下拉按物品类型过滤：背包只能装背包槽（唯一一项）
+  const backpackSlotOptions = await selectOptionTexts(
+    page,
+    backpackEquipDialog.locator('[data-testid="npc-items-slot-select"]')
+  )
+  must(
+    backpackSlotOptions.length === 1 && backpackSlotOptions[0] === '背包',
+    `背包的装备槽下拉只应有「背包」一项：实际 ${JSON.stringify(backpackSlotOptions)}`
+  )
+  await pickSelectByText(page, backpackEquipDialog.locator('[data-testid="npc-items-slot-select"]'), '背包')
+  await backpackEquipDialog.locator('[data-testid="npc-items-equip-submit"]').click()
+  await backpackEquipDialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await page.waitForFunction(
+    (expected) => document.querySelector('[data-testid="npc-items-capacity"]')?.textContent?.trim() === expected,
+    String(B18_BACKPACK_CAPACITY),
+    { timeout: 15000 }
+  )
+  must((await npcCapacityText()) === String(B18_BACKPACK_CAPACITY), `装备背包后汇总容量应为 ${B18_BACKPACK_CAPACITY}`)
+  must((await npcUsedText()) === '0', '装备背包后散放体积应为 0（背包自己不算散放）')
+
+  // ---------- ⑧ 加武器 ×2 + 防具 → 装备第一把武器到左手 ----------
+  await addNpcItem(B18_ITEMS.weapon.name)
+  await addNpcItem(B18_ITEMS.weapon.name)
+  await addNpcItem(B18_ITEMS.armor.name)
+  must((await npcRows().count()) === 4, `此时应有 4 行（背包/武器×2/防具）：实际 ${await npcRows().count()}`)
+  must((await npcUsedText()) === '5', `散放体积应为 2+2+1=5：实际「${await npcUsedText()}」`)
+
+  const firstWeaponRow = npcRowsNamed(B18_ITEMS.weapon.name)
+    .filter({ has: page.locator('[data-testid="npc-items-equip"]') })
+    .first()
+  const weaponEquipDialog = await openEquipDialog(firstWeaponRow)
+  const weaponSlotOptions = await selectOptionTexts(
+    page,
+    weaponEquipDialog.locator('[data-testid="npc-items-slot-select"]')
+  )
+  must(
+    JSON.stringify(weaponSlotOptions) === JSON.stringify(['左手武器', '右手武器']),
+    `武器的装备槽下拉应只有左右手两项：实际 ${JSON.stringify(weaponSlotOptions)}`
+  )
+  await pickSelectByText(page, weaponEquipDialog.locator('[data-testid="npc-items-slot-select"]'), '左手武器')
+  await weaponEquipDialog.locator('[data-testid="npc-items-equip-submit"]').click()
+  await weaponEquipDialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await npcRows()
+    .filter({ hasText: B18_ITEMS.weapon.name })
+    .filter({ has: page.locator('[data-testid="npc-items-unequip"]') })
+    .first()
+    .waitFor({ state: 'visible', timeout: 15000 })
+  must((await npcUsedText()) === '3', `装备一件武器后散放体积应为 1+2=3：实际「${await npcUsedText()}」`)
+
+  // ---------- ⑨ 同槽重复 → 40923（第二把武器再装左手；弹窗里显示后端文案）----------
+  const secondWeaponRow = npcRowsNamed(B18_ITEMS.weapon.name)
+    .filter({ has: page.locator('[data-testid="npc-items-equip"]') })
+    .first()
+  const dupDialog = await openEquipDialog(secondWeaponRow)
+  await pickSelectByText(page, dupDialog.locator('[data-testid="npc-items-slot-select"]'), '左手武器')
+  await dupDialog.locator('[data-testid="npc-items-equip-submit"]').click()
+  const dupError = dupDialog.locator('[data-testid="npc-items-equip-error"]')
+  await dupError.waitFor({ state: 'visible', timeout: 15000 })
+  const dupErrorText = (await dupError.innerText()).trim()
+  must(/40923/.test(dupErrorText), `同槽重复必须被后端拒 40923，弹窗里要显示出来：实际「${dupErrorText}」`)
+  must(/槽/.test(dupErrorText), `40923 的界面文案应说清「装备槽」：实际「${dupErrorText}」`)
+  await dupDialog.getByRole('button', { name: '取消' }).click()
+  await dupDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  // ---------- ⑩ 槽位不匹配 40011：界面点不出（下拉只给匹配项），直打接口验后端最终防线 ----------
+  const armorRow = npcRowsNamed(B18_ITEMS.armor.name).first()
+  const armorDialog = await openEquipDialog(armorRow)
+  const armorSlotOptions = await selectOptionTexts(page, armorDialog.locator('[data-testid="npc-items-slot-select"]'))
+  must(
+    JSON.stringify(armorSlotOptions) === JSON.stringify(['头部防具']),
+    `部位=头部的防具，装备槽下拉只应有「头部防具」：实际 ${JSON.stringify(armorSlotOptions)}`
+  )
+  await armorDialog.getByRole('button', { name: '取消' }).click()
+  await armorDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  const itemsBeforeProbe = await readNpcItems()
+  const armorStored = itemsBeforeProbe.rows.find((r) => r.itemId === b18ItemIds.armor)
+  must(!!armorStored && !!armorStored.characterItemId, '接口里应能读到防具这一行（为了拿到 characterItemId 直打装备）')
+  const wrongSlot = await apiProbe(page, `${npcItemsPath}/${armorStored.characterItemId}/equip`, 'POST', {
+    equipSlot: 'LEFT_HAND'
+  })
+  must(
+    wrongSlot.status === 400 && wrongSlot.body?.code === 40011,
+    `防具装左手槽必须被后端拒 400/40011：实际 ${wrongSlot.status}/${wrongSlot.body?.code}（${wrongSlot.body?.message}）`
+  )
+
+  // ---------- ⑪ 超容量 → 40014（消耗品 3 件 × 体积 4 = 12 > 剩余容量 7）----------
+  await pickNpcItem(B18_ITEMS.consumable.name)
+  await typeInto(page.locator('[data-testid="npc-items-qty"] input'), '3')
+  await clickAdd()
+  const overErr = page.locator('[data-testid="npc-items-error"]')
+  await overErr.waitFor({ state: 'visible', timeout: 15000 })
+  const overErrText = (await overErr.innerText()).trim()
+  must(/40014/.test(overErrText), `散放体积超过背包容量必须被拒 40014，界面要显示出来：实际「${overErrText}」`)
+  must(/容量/.test(overErrText), `40014 的界面文案应说清「容量」：实际「${overErrText}」`)
+
+  // 改 1 件就能放下（剩余容量 10-3=7 ≥ 4），再验一次成功路径
+  await typeInto(page.locator('[data-testid="npc-items-qty"] input'), '1')
+  await clickAdd()
+  await npcRowsNamed(B18_ITEMS.consumable.name).first().waitFor({ state: 'visible', timeout: 15000 })
+  must((await npcUsedText()) === '7', `加 1 件消耗品后散放体积应为 3+4=7：实际「${await npcUsedText()}」`)
+
+  // ---------- ⑫ 移除已装备的武器 → 槽位空出 ----------
+  const equippedWeaponRow = npcRowsNamed(B18_ITEMS.weapon.name)
+    .filter({ has: page.locator('[data-testid="npc-items-unequip"]') })
+    .first()
+  const beforeRemove = await readNpcItems()
+  const equippedWeaponStored = beforeRemove.rows.find(
+    (r) => r.itemName === B18_ITEMS.weapon.name && r.equipSlot === 'LEFT_HAND'
+  )
+  must(!!equippedWeaponStored, '接口里应有一行「左手武器」的武器（前置不成立）')
+  await equippedWeaponRow.locator('[data-testid="npc-items-remove"]').click()
+  await page.locator('.el-message-box').getByRole('button', { name: '确认移除' }).click()
+  // 接口断言里**只看得到「持有中」的行**（GET 的持有列表按 `status = HELD` 过滤），
+  // 所以「已移除」观察不到状态值，只能观察两件行为事实：
+  //   ① 这一行不再出现在持有列表里；② 左手槽没有「持有中」的行占着 —— 即槽位真的腾出来了。
+  const removedId = equippedWeaponStored.characterItemId
+  const deadline = Date.now() + 15000
+  let afterRemove = await readNpcItems()
+  for (;;) {
+    const stillHeld = afterRemove.rows.some((r) => r.characterItemId === removedId)
+    const leftHandTaken = afterRemove.rows.some((r) => r.equipSlot === 'LEFT_HAND' && r.status === 'HELD')
+    if (!stillHeld && !leftHandTaken) {
+      break
+    }
+    if (Date.now() > deadline) {
+      throw new Error(
+        `移除已装备武器后：该行应不在持有列表里且左手槽应空出；实际 ${JSON.stringify(
+          afterRemove.rows.map((r) => ({ id: r.characterItemId, n: r.itemName, s: r.status, e: r.equipSlot }))
+        )}`
+      )
+    }
+    await page.waitForTimeout(200)
+    afterRemove = await readNpcItems()
+  }
+  must(
+    !afterRemove.rows.some((r) => r.equipSlot === 'LEFT_HAND' && r.status === 'HELD'),
+    `移除后左手槽必须空出来（不能还有 HELD 行占着）：实际 ${JSON.stringify(
+      afterRemove.rows.map((r) => ({ n: r.itemName, s: r.status, e: r.equipSlot }))
+    )}`
+  )
+  // 移除的是**装备中的**武器：它本来就不算散放，所以散放体积不变（武器 2 + 防具 1 + 消耗品 4 = 7）
+  must((await npcUsedText()) === '7', `移除装备后散放体积仍应为 2+1+4=7：实际「${await npcUsedText()}」`)
+
+  // 界面侧：剩下的那把武器能装进左槽 → 证明槽位真的腾出来了（不是只把行藏起来）
+  const remainingWeaponRow = npcRowsNamed(B18_ITEMS.weapon.name)
+    .filter({ has: page.locator('[data-testid="npc-items-equip"]') })
+    .first()
+  const reuseDialog = await openEquipDialog(remainingWeaponRow)
+  await pickSelectByText(page, reuseDialog.locator('[data-testid="npc-items-slot-select"]'), '左手武器')
+  await reuseDialog.locator('[data-testid="npc-items-equip-submit"]').click()
+  await reuseDialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await npcRows()
+    .filter({ hasText: B18_ITEMS.weapon.name })
+    .filter({ has: page.locator('[data-testid="npc-items-unequip"]') })
+    .first()
+    .waitFor({ state: 'visible', timeout: 15000 })
+  const finalItems = await readNpcItems()
+  must(
+    finalItems.rows.some(
+      (r) => r.equipSlot === 'LEFT_HAND' && r.status === 'HELD' && r.itemName === B18_ITEMS.weapon.name
+    ),
+    '移除清槽后，第二把武器应能装上左手槽（证明槽位空出）'
+  )
+  must(
+    finalItems.backpackCapacity === B18_BACKPACK_CAPACITY,
+    `汇总背包容量应为 ${B18_BACKPACK_CAPACITY}：实际 ${finalItems.backpackCapacity}`
+  )
+  must(finalItems.looseVolume === 5, `汇总散放体积应为 5（防具 1 + 消耗品 4）：实际 ${finalItems.looseVolume}`)
+  must((await npcCapacityText()) === String(B18_BACKPACK_CAPACITY), '界面汇总容量应与接口一致')
+  must((await npcUsedText()) === '5', '界面汇总已用体积应与接口一致')
+
+  await page.screenshot({ path: path.join(OUT, '31-npc-items.png') })
+  const shopErrors = pageErrors.slice(shopPageErrorsBefore)
+  must(shopErrors.length === 0, `物品面板这条链路不该有未捕获异常：${shopErrors.join(' | ')}`)
+})
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

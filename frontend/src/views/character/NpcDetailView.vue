@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { npcApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
+import CharacterItemsPanel from './CharacterItemsPanel.vue'
 import type { NpcCharacterView } from '../../api/types'
 
 /**
@@ -341,6 +342,13 @@ onMounted(load)
         </div>
       </template>
     </el-card>
+
+    <!--
+      物品与装备面板（批次 18 · 契约 §26.3 / §26.5）：**卡主 = 店家**才用得上，
+      所以只挂在 NPC 详情页（玩家卡物品界面本批不做）。它是一个独立组件：
+      面板自己读 / 自己写、自己按后端错误码显示文案，本页只把 `characterId` 传下去。
+    -->
+    <CharacterItemsPanel v-if="detail" :character-id="characterId" />
   </div>
 </template>
 

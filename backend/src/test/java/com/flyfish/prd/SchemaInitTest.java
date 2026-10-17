@@ -375,9 +375,15 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'MAP_BUILDING_STATUS' order by sort_no",
                 String.class)).containsExactly("完好", "已摧毁", "已撤下");
 
+        // 批次 18（契约 §5.4 第 1、2 条）：owner_type 加 CHARACTER / ITEM（排序 5 / 6），
+        // 属性码值按 owner_type 分流——地图类用 MAP_ATTR，角色 / 物品用 CHAR_ATTR
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'ATTR_OWNER_TYPE' order by sort_no",
-                String.class)).containsExactly("地图", "地图格子", "建筑格子", "落位格子");
+                String.class)).containsExactly("地图", "地图格子", "建筑格子", "落位格子", "角色", "物品");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'CHAR_ATTR' order by sort_no",
+                String.class)).containsExactly("力量", "体质", "精神", "敏捷", "魅力");
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'MAP_ATTR' order by sort_no",
@@ -415,9 +421,10 @@ class SchemaInitTest {
                         + " 'TALENT_HOLD_STATUS', 'SKILL_HOLD_STATUS', 'CAMPAIGN_CHARACTER_STATUS',"
                         + " 'MAP_TYPE', 'MAP_CELL_TYPE', 'MAP_BUILDING_STATUS', 'ATTR_OWNER_TYPE', 'MAP_ATTR',"
                         + " 'BUILDING_STATUS', 'POSITION_STATUS', 'CAMPAIGN_COMBAT_STATUS',"
-                        + " 'BATTLE_STATUS', 'BATTLE_ACTION_TYPE')",
+                        + " 'BATTLE_STATUS', 'BATTLE_ACTION_TYPE', 'CHAR_ATTR')",
                 Integer.class);
-        assertThat(n).isEqualTo(96);
+        // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
+        assertThat(n).isEqualTo(103);
     }
 
     /**

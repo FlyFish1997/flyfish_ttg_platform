@@ -213,6 +213,15 @@ const routes: RouteRecordRaw[] = [
         name: 'admin-shops',
         component: () => import('../views/admin/AdminShopView.vue'),
         meta: { adminOnly: true }
+      },
+
+      // 物品定义（契约 §26.2 / §26.5，批次 18）：**只有管理员能维护**（写接口全管理员，非管理员 → 40300）。
+      // 店家 / 玩家只读启用项，所以给他们一个菜单入口没有意义；玩家敲 URL 会被守卫挡回自己首页。
+      {
+        path: 'items',
+        name: 'items',
+        component: () => import('../views/item/ItemListView.vue'),
+        meta: { adminOnly: true }
       }
     ]
   },

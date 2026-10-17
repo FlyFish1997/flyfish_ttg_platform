@@ -1,0 +1,544 @@
+package com.flyfish.prd;
+
+import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.security.Roles;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 角色持有物品接口的端到端测试（契约 §26.3 / §26.4，批次 18）。
+ *
+ * 判据编号对应 `.probe/BATCH18-KICKOFF.md` §6：
+ *
+ * | 判据 | 用例 |
+ * |---|---|
+ * | B4 无背包散放非背包 → `40013`；背包类豁免 | {@link #noBackpackForbidsLooseItemsButExemptsBackpacks()} |
+ * | B5 背包 → 装备背包 → 武器 → 装备武器，汇总与公式一致 | {@link #backpackThenWeaponsFlowAndSummary()} |
+ * | B6 槽位不匹配 / 可堆叠上槽 / 同槽重复 | {@link #slotRulesRejectMismatchStackableAndDuplicate()} |
+ * | B7 可堆叠合并单行、数量累加；不可堆叠 `quantity ≠ 1` | {@link #stackableItemsMergeIntoOneRow()} |
+ * | B8 体积超容量（按 `volume × quantity`） | {@link #volumeOverCapacityIsRejected()} |
+ * | B9 移除 → `REMOVED` 且 `equip_slot` 清空 | {@link #removeClearsEquipSlotAndFreesItForOthers()} |
+ * | B10 背包非空时卸下 / 移除背包 → `40016` | {@link #backpackCannotBeUnequippedOrRemovedWhileLooseItemsExist()} |
+ * | B11 非卡主 `40302`；不可见 `40406`；记录不属于该角色 `40416` | {@link #ownershipIsCheckedOnEveryItemEndpoint()} |
+ * | （补充）玩家卡与 NPC 卡共用同一套规则 | {@link #playerCardItemsUseTheSameRules()} |
+ *
+ * 数据用 {@link AbstractApiTest#suffix} 隔离（所有子类共用一个库）：物品 id / 角色卡 id 都是本类现造的，
+ * 断言只针对这些 id。
+ */
+class CharacterItemFlowTest extends AbstractApiTest {
+
+    // ==================== B4：背包前置 + 背包类豁免 ====================
+
+    @Test
+    void noBackpackForbidsLooseItemsButExemptsBackpacks() {
+        String admin = adminToken();
+        String shop = createShopAndLogin("it_ci_b4_" + suffix);
+        String cardId = createNpc(shop, "无背包角色-" + suffix);
+
+        String weapon = createItem(admin, weaponBody("B4 武器-" + suffix, 1));
+        String backpack = createItem(admin, backpackBody("B4 背包-" + suffix, 1, 10));
+
+        // 没有背包时散放非背包物品 → 40013，且一行都没落库
+        assertError(addItem(shop, cardId, weapon, 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.NO_BACKPACK_FOR_LOOSE_ITEM.code());
+        assertThat(heldRowCount(cardId, weapon)).isZero();
+
+        // **背包类物品豁免**：否则角色永远没法起步
+        ResponseEntity<Map> addedBackpack = addItem(shop, cardId, backpack, 1);
+        assertThat(addedBackpack.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(addedBackpack).get("equipSlot")).as("新加的行一律散放").isNull();
+        assertThat(data(addedBackpack).get("quantity")).isEqualTo(1);
+
+        // 汇总：没有装备背包 → backpackCapacity 为 null（不是 0）；散放体积 = 背包自身的体积
+        Map<String, Object> view = itemsView(shop, cardId);
+        assertThat(view.get("backpackCapacity")).isNull();
+        assertThat(view.get("looseVolume")).isEqualTo(1);
+
+        // 停用的物品不能再发放 → 40000（§26.3 第 2 步）
+        String disabledItem = createItem(admin, weaponBody("B4 停用武器-" + suffix, 1));
+        post("/api/items/" + disabledItem + "/disable", null, admin);
+        assertError(addItem(shop, cardId, disabledItem, 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID.code());
+
+        // 不存在的物品 → 40415
+        assertError(addItem(shop, cardId, "it_missing_" + suffix, 1),
+                HttpStatus.NOT_FOUND, ErrorCode.ITEM_NOT_FOUND.code());
+    }
+
+    // ==================== B5：完整流程 + 汇总公式 ====================
+
+    @Test
+    void backpackThenWeaponsFlowAndSummary() {
+        String admin = adminToken();
+        String shop = createShopAndLogin("it_ci_b5_" + suffix);
+        String cardId = createNpc(shop, "装备流程角色-" + suffix);
+
+        String backpack = createItem(admin, backpackBody("B5 背包-" + suffix, 1, 10));
+        String sword = createItem(admin, weaponBody("B5 剑-" + suffix, 3));
+        String dagger = createItem(admin, weaponBody("B5 匕首-" + suffix, 1));
+
+        // 先加背包（豁免）→ 装备背包
+        String backpackRow = characterItemIdOf(addItemOk(shop, cardId, backpack, 1));
+        assertThat(equipOk(shop, cardId, backpackRow, "BACKPACK").get("equipSlot"))
+                .isEqualTo("BACKPACK");
+
+        // 有背包之后：加武器（散放）+ 装备武器
+        String swordRow = characterItemIdOf(addItemOk(shop, cardId, sword, 1));
+        Map<String, Object> looseView = itemsView(shop, cardId);
+        assertThat(looseView.get("backpackCapacity")).as("容量真源是装备的背包").isEqualTo(10);
+        assertThat(looseView.get("looseVolume")).as("散放体积 = 3 × 1").isEqualTo(3);
+
+        assertThat(equipOk(shop, cardId, swordRow, "RIGHT_HAND").get("equipSlot"))
+                .isEqualTo("RIGHT_HAND");
+        Map<String, Object> armedView = itemsView(shop, cardId);
+        assertThat(armedView.get("looseVolume")).as("装备后不再占背包体积").isEqualTo(0);
+
+        // 两把单手武器可以同时装备（左右手两个槽天然成立）
+        String daggerRow = characterItemIdOf(addItemOk(shop, cardId, dagger, 1));
+        assertThat(equipOk(shop, cardId, daggerRow, "LEFT_HAND").get("equipSlot"))
+                .isEqualTo("LEFT_HAND");
+
+        // 汇总：三行都在，装备槽与物品字段（名称 / 类型 / 体积）都在响应里
+        Map<String, Object> view = itemsView(shop, cardId);
+        assertThat(rowsOf(view)).hasSize(3);
+        Map<String, Object> swordRowView = rowByItemId(view, sword);
+        assertThat(swordRowView.get("equipSlot")).isEqualTo("RIGHT_HAND");
+        assertThat(swordRowView.get("itemName")).isEqualTo("B5 剑-" + suffix);
+        assertThat(swordRowView.get("itemType")).isEqualTo("WEAPON");
+        assertThat(swordRowView.get("volume")).isEqualTo(3);
+        assertThat(rowByItemId(view, backpack).get("equipSlot")).isEqualTo("BACKPACK");
+
+        // 落库：装备槽真的写进了 T_CHARACTER_ITEM
+        assertThat(jdbc.queryForObject(
+                "select equip_slot from public.t_character_item where character_item_id = ?",
+                String.class, swordRow)).isEqualTo("RIGHT_HAND");
+    }
+
+    // ==================== B6：槽位规则 ====================
+
+    @Test
+    void slotRulesRejectMismatchStackableAndDuplicate() {
+        String admin = adminToken();
+        String shop = createShopAndLogin("it_ci_b6_" + suffix);
+        String cardId = createNpc(shop, "槽位规则角色-" + suffix);
+
+        String backpack = createItem(admin, backpackBody("B6 背包-" + suffix, 1, 20));
+        String weapon = createItem(admin, weaponBody("B6 剑-" + suffix, 1));
+        String otherWeapon = createItem(admin, weaponBody("B6 斧-" + suffix, 1));
+        String headArmor = createItem(admin, armorBody("B6 头盔-" + suffix, "HEAD", 1));
+        String potion = createItem(admin, consumableBody("B6 药水-" + suffix, 1));
+
+        String backpackRow = characterItemIdOf(addItemOk(shop, cardId, backpack, 1));
+        equipOk(shop, cardId, backpackRow, "BACKPACK");
+        addItemOk(shop, cardId, weapon, 1);
+        addItemOk(shop, cardId, otherWeapon, 1);
+        String headRow = characterItemIdOf(addItemOk(shop, cardId, headArmor, 1));
+        String potionRow = characterItemIdOf(addItemOk(shop, cardId, potion, 2));
+
+        // 校验第 9 条：槽位与类型 / 部位不匹配 → 40011
+        String weaponRow = rowIdOf(shop, cardId, weapon);
+        assertError(equip(shop, cardId, weaponRow, "HEAD"),
+                HttpStatus.BAD_REQUEST, ErrorCode.EQUIP_SLOT_MISMATCH.code());
+        assertError(equip(shop, cardId, headRow, "BODY"),
+                HttpStatus.BAD_REQUEST, ErrorCode.EQUIP_SLOT_MISMATCH.code());
+        assertError(equip(shop, cardId, backpackRow, "RIGHT_HAND"),
+                HttpStatus.BAD_REQUEST, ErrorCode.EQUIP_SLOT_MISMATCH.code());
+
+        // 可堆叠物品不得上槽（Q-29）→ 40015
+        assertError(equip(shop, cardId, potionRow, "RIGHT_HAND"),
+                HttpStatus.BAD_REQUEST, ErrorCode.STACKABLE_CANNOT_EQUIP.code());
+
+        // 先占右槽，再用另一把武器抢同一个槽 → 40923
+        assertThat(equipOk(shop, cardId, weaponRow, "RIGHT_HAND").get("equipSlot"))
+                .isEqualTo("RIGHT_HAND");
+        String otherWeaponRow = rowIdOf(shop, cardId, otherWeapon);
+        assertError(equip(shop, cardId, otherWeaponRow, "RIGHT_HAND"),
+                HttpStatus.CONFLICT, ErrorCode.EQUIP_SLOT_OCCUPIED.code());
+
+        // 另一个手是空的：能装
+        assertThat(equipOk(shop, cardId, otherWeaponRow, "LEFT_HAND").get("equipSlot"))
+                .isEqualTo("LEFT_HAND");
+
+        // 重复装备到**同一个槽**是幂等的（不是"槽被占"）
+        assertThat(equipOk(shop, cardId, weaponRow, "RIGHT_HAND").get("equipSlot"))
+                .isEqualTo("RIGHT_HAND");
+
+        // 上半身槽空着：合法部位能装
+        assertThat(equipOk(shop, cardId, headRow, "HEAD").get("equipSlot")).isEqualTo("HEAD");
+
+        // 卸下之后槽位腾空：左手空出来了，右手那件可以挪过去（同一行改槽，允许）
+        assertThat(unequipOk(shop, cardId, otherWeaponRow).get("equipSlot")).isNull();
+        assertThat(equipOk(shop, cardId, weaponRow, "LEFT_HAND").get("equipSlot"))
+                .isEqualTo("LEFT_HAND");
+        // 右手随之空出来：另一件能装进去
+        assertThat(equipOk(shop, cardId, otherWeaponRow, "RIGHT_HAND").get("equipSlot"))
+                .isEqualTo("RIGHT_HAND");
+    }
+
+    // ==================== B7：可堆叠合并 ====================
+
+    @Test
+    void stackableItemsMergeIntoOneRow() {
+        String admin = adminToken();
+        String shop = createShopAndLogin("it_ci_b7_" + suffix);
+        String cardId = createNpc(shop, "堆叠角色-" + suffix);
+
+        String backpack = createItem(admin, backpackBody("B7 背包-" + suffix, 1, 50));
+        equipOk(shop, cardId, characterItemIdOf(addItemOk(shop, cardId, backpack, 1)), "BACKPACK");
+
+        String potion = createItem(admin, consumableBody("B7 药水-" + suffix, 1));
+        String weapon = createItem(admin, weaponBody("B7 剑-" + suffix, 1));
+
+        // 可堆叠：第一次加 2，第二次加 3 → 同一行、数量累加 5
+        String firstRowId = characterItemIdOf(addItemOk(shop, cardId, potion, 2));
+        String secondRowId = characterItemIdOf(addItemOk(shop, cardId, potion, 3));
+        assertThat(secondRowId).as("可堆叠物品必须合并到同一行").isEqualTo(firstRowId);
+        assertThat(rowByItemId(itemsView(shop, cardId), potion).get("quantity")).isEqualTo(5);
+        assertThat(heldRowCount(cardId, potion)).as("同一角色同一物品只保留一行").isEqualTo(1);
+
+        // quantity 缺省按 1 读（仍然合并进同一行）
+        String thirdRowId = characterItemIdOf(addItemOk(shop, cardId, potion, null));
+        assertThat(thirdRowId).isEqualTo(firstRowId);
+        assertThat(rowByItemId(itemsView(shop, cardId), potion).get("quantity")).isEqualTo(6);
+
+        // 不可堆叠：quantity 必须等于 1 → 40000
+        assertError(addItem(shop, cardId, weapon, 2),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID.code());
+        assertThat(heldRowCount(cardId, weapon)).isZero();
+
+        // quantity < 1 → 40000
+        assertError(addItem(shop, cardId, potion, 0),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID.code());
+    }
+
+    // ==================== B8：体积上限 ====================
+
+    @Test
+    void volumeOverCapacityIsRejected() {
+        String admin = adminToken();
+        String shop = createShopAndLogin("it_ci_b8_" + suffix);
+        String cardId = createNpc(shop, "容量角色-" + suffix);
+
+        // 背包容量 5；装备后散放体积按 volume × quantity 累加
+        String backpack = createItem(admin, backpackBody("B8 背包-" + suffix, 1, 5));
+        equipOk(shop, cardId, characterItemIdOf(addItemOk(shop, cardId, backpack, 1)), "BACKPACK");
+
+        String heavy = createItem(admin, weaponBody("B8 重剑-" + suffix, 3));
+        String anotherHeavy = createItem(admin, weaponBody("B8 重锤-" + suffix, 3));
+        String potion = createItem(admin, consumableBody("B8 药水-" + suffix, 1));
+
+        // 3 ≤ 5 → 收下
+        addItemOk(shop, cardId, heavy, 1);
+        // 3 + 3 = 6 > 5 → 40014，且没有落库
+        assertError(addItem(shop, cardId, anotherHeavy, 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.BACKPACK_CAPACITY_EXCEEDED.code());
+        assertThat(heldRowCount(cardId, anotherHeavy)).isZero();
+
+        // 3 + (1 × 2) = 5 → 恰好等于容量，允许
+        addItemOk(shop, cardId, potion, 2);
+        assertThat(itemsView(shop, cardId).get("looseVolume")).isEqualTo(5);
+
+        // 再塞 1 点体积就超了
+        assertError(addItem(shop, cardId, createItem(admin, weaponBody("B8 短刀-" + suffix, 1)), 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.BACKPACK_CAPACITY_EXCEEDED.code());
+
+        // 背包类物品**散放**也占体积（豁免的是"没有背包时不得散放"，不是"不占地方"）
+        assertError(addItem(shop, cardId, createItem(admin, backpackBody("B8 副包-" + suffix, 1, 5)), 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.BACKPACK_CAPACITY_EXCEEDED.code());
+    }
+
+    // ==================== B9：移除清槽（校验第 12 条）====================
+
+    @Test
+    void removeClearsEquipSlotAndFreesItForOthers() {
+        String admin = adminToken();
+        String shop = createShopAndLogin("it_ci_b9_" + suffix);
+        String cardId = createNpc(shop, "移除角色-" + suffix);
+
+        String backpack = createItem(admin, backpackBody("B9 背包-" + suffix, 1, 10));
+        equipOk(shop, cardId, characterItemIdOf(addItemOk(shop, cardId, backpack, 1)), "BACKPACK");
+
+        String sword = createItem(admin, weaponBody("B9 剑-" + suffix, 1));
+        String swordRow = characterItemIdOf(addItemOk(shop, cardId, sword, 1));
+        equipOk(shop, cardId, swordRow, "RIGHT_HAND");
+
+        // 移除：status = REMOVED **且** equip_slot 清空（唯一索引不带 status，留槽会永久占死）
+        Map<String, Object> removed = data(post(
+                "/api/characters/" + cardId + "/items/" + swordRow + "/remove", null, shop));
+        assertThat(removed.get("status")).isEqualTo("REMOVED");
+        assertThat(removed.get("equipSlot")).isNull();
+        assertThat(jdbc.queryForObject(
+                "select status from public.t_character_item where character_item_id = ?",
+                String.class, swordRow)).isEqualTo("REMOVED");
+        assertThat(jdbc.queryForObject(
+                "select equip_slot from public.t_character_item where character_item_id = ?",
+                String.class, swordRow)).isNull();
+
+        // 列表只出「持有中」：已移除的行不在了
+        assertThat(rowsOf(itemsView(shop, cardId)))
+                .noneMatch(row -> swordRow.equals(row.get("characterItemId")));
+
+        // 槽位真的腾出来了：另一件武器能装进右手
+        String dagger = createItem(admin, weaponBody("B9 匕首-" + suffix, 1));
+        String daggerRow = characterItemIdOf(addItemOk(shop, cardId, dagger, 1));
+        assertThat(equipOk(shop, cardId, daggerRow, "RIGHT_HAND").get("equipSlot"))
+                .isEqualTo("RIGHT_HAND");
+
+        // 已移除的记录不能再装备（状态冲突）；再移除一次是幂等的
+        assertError(equip(shop, cardId, swordRow, "RIGHT_HAND"),
+                HttpStatus.CONFLICT, ErrorCode.STATUS_TRANSITION_NOT_ALLOWED.code());
+        assertThat(data(post("/api/characters/" + cardId + "/items/" + swordRow + "/remove", null, shop))
+                .get("status")).isEqualTo("REMOVED");
+    }
+
+    // ==================== B10：背包非空不能卸 / 移 ====================
+
+    @Test
+    void backpackCannotBeUnequippedOrRemovedWhileLooseItemsExist() {
+        String admin = adminToken();
+        String shop = createShopAndLogin("it_ci_b10_" + suffix);
+        String cardId = createNpc(shop, "背包非空角色-" + suffix);
+
+        String backpack = createItem(admin, backpackBody("B10 背包-" + suffix, 1, 10));
+        String backpackRow = characterItemIdOf(addItemOk(shop, cardId, backpack, 1));
+        equipOk(shop, cardId, backpackRow, "BACKPACK");
+
+        String sword = createItem(admin, weaponBody("B10 剑-" + suffix, 2));
+        String swordRow = characterItemIdOf(addItemOk(shop, cardId, sword, 1));
+
+        // 背包里还有散放物品 → 卸下 / 移除这条背包都拒（40016）
+        assertError(post("/api/characters/" + cardId + "/items/" + backpackRow + "/unequip", null, shop),
+                HttpStatus.BAD_REQUEST, ErrorCode.BACKPACK_NOT_EMPTY.code());
+        assertError(post("/api/characters/" + cardId + "/items/" + backpackRow + "/remove", null, shop),
+                HttpStatus.BAD_REQUEST, ErrorCode.BACKPACK_NOT_EMPTY.code());
+
+        // 拒绝之后状态没变：背包仍装备、剑仍散放
+        Map<String, Object> view = itemsView(shop, cardId);
+        assertThat(rowByItemId(view, backpack).get("equipSlot")).isEqualTo("BACKPACK");
+        assertThat(rowByItemId(view, sword).get("equipSlot")).isNull();
+
+        // 清单里还有散放物品时，**移除一件散放的背包**是允许的（它本来就不提供容量）
+        String spareBackpack = createItem(admin, backpackBody("B10 副包-" + suffix, 1, 5));
+        String spareRow = characterItemIdOf(addItemOk(shop, cardId, spareBackpack, 1));
+        assertThat(data(post("/api/characters/" + cardId + "/items/" + spareRow + "/remove", null, shop))
+                .get("status")).isEqualTo("REMOVED");
+
+        // 把散放物品清掉之后：卸下背包 → 允许；再移除（此时它已散放）→ 允许
+        assertThat(data(post("/api/characters/" + cardId + "/items/" + swordRow + "/remove", null, shop))
+                .get("status")).isEqualTo("REMOVED");
+        assertThat(unequipOk(shop, cardId, backpackRow).get("equipSlot")).isNull();
+        assertThat(data(post("/api/characters/" + cardId + "/items/" + backpackRow + "/remove", null, shop))
+                .get("status")).isEqualTo("REMOVED");
+    }
+
+    // ==================== B11：权限与归属 ====================
+
+    @Test
+    void ownershipIsCheckedOnEveryItemEndpoint() {
+        String admin = adminToken();
+        String owner = createShopAndLogin("it_ci_own_" + suffix);
+        String other = createShopAndLogin("it_ci_oth_" + suffix);
+        String cardId = createNpc(owner, "归属角色-" + suffix);
+        String otherCardId = createNpc(owner, "归属角色二-" + suffix);
+
+        String backpack = createItem(admin, backpackBody("B11 背包-" + suffix, 1, 10));
+        String sword = createItem(admin, weaponBody("B11 剑-" + suffix, 1));
+
+        // 别人的卡：读 → 40406（不可见即 404）；写 → 40302（可见但非卡主写）
+        assertError(get("/api/characters/" + cardId + "/items", other),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_NOT_FOUND.code());
+        assertError(addItem(other, cardId, backpack, 1),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER.code());
+        assertError(post("/api/characters/" + cardId + "/items/it_missing_" + suffix + "/equip",
+                        Map.of("equipSlot", "RIGHT_HAND"), other),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER.code());
+
+        // 不存在的角色卡：40406
+        assertError(get("/api/characters/it_missing_" + suffix + "/items", owner),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_NOT_FOUND.code());
+
+        // 记录不属于这个角色：40416（用另一张自己的卡去操作第一张卡上的记录）
+        String rowOnFirstCard = characterItemIdOf(addItemOk(owner, cardId, backpack, 1));
+        assertError(post("/api/characters/" + otherCardId + "/items/" + rowOnFirstCard + "/equip",
+                        Map.of("equipSlot", "BACKPACK"), owner),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_ITEM_NOT_FOUND.code());
+        // 不存在的记录同样 40416
+        assertError(post("/api/characters/" + cardId + "/items/it_missing_" + suffix + "/equip",
+                        Map.of("equipSlot", "RIGHT_HAND"), owner),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_ITEM_NOT_FOUND.code());
+
+        // 记录属于自己这张卡时一切正常（前一格测试的否证：40416 不是"什么都拒"）
+        assertThat(equipOk(owner, cardId, rowOnFirstCard, "BACKPACK").get("equipSlot"))
+                .isEqualTo("BACKPACK");
+        assertThat(characterItemIdOf(addItemOk(owner, cardId, sword, 1))).isNotBlank();
+    }
+
+    // ==================== 补充：玩家卡同规则 ====================
+
+    /**
+     * 「NPC 与玩家卡通用」是 §26.3 / §5.4 第 4 条的明文：操作者 = 卡主，卡类别不参与判断。
+     *
+     * 这是**独立的契约风险**（不是 B11 的重复）：`/api/npc-characters` 与 `/api/characters`
+     * 是两个控制器，物品模块若误用了只认 NPC 的入口，这里会先红。
+     */
+    @Test
+    void playerCardItemsUseTheSameRules() {
+        String admin = adminToken();
+        String owner = createUserAndLogin("it_ci_pcown_" + suffix, Roles.PLAYER);
+        String other = createUserAndLogin("it_ci_pcoth_" + suffix, Roles.PLAYER);
+        String cardId = createPlayerCard(owner, "玩家物品角色-" + suffix);
+
+        String backpack = createItem(admin, backpackBody("玩家卡背包-" + suffix, 1, 10));
+        assertThat(addItemOk(owner, cardId, backpack, 1).get("characterId")).isEqualTo(cardId);
+
+        // 非卡主：读 40406 / 写 40302
+        assertError(get("/api/characters/" + cardId + "/items", other),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_NOT_FOUND.code());
+        assertError(addItem(other, cardId, backpack, 1),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER.code());
+
+        // 装备 / 汇总同样可用
+        String rowId = rowIdOf(owner, cardId, backpack);
+        assertThat(equipOk(owner, cardId, rowId, "BACKPACK").get("equipSlot"))
+                .isEqualTo("BACKPACK");
+        assertThat(itemsView(owner, cardId).get("backpackCapacity")).isEqualTo(10);
+    }
+
+    // ==================== 辅助 ====================
+
+    private String adminToken() {
+        return createUserAndLogin("it_ci_admin_" + suffix, Roles.ADMIN);
+    }
+
+    private String createNpc(String token, String name) {
+        ResponseEntity<Map> resp = post("/api/npc-characters", Map.of("characterName", name), token);
+        assertThat(resp.getStatusCode()).as("建 NPC 应当成功").isEqualTo(HttpStatus.OK);
+        return data(resp).get("characterId").toString();
+    }
+
+    private String createPlayerCard(String token, String name) {
+        ResponseEntity<Map> resp = post("/api/characters", Map.of("characterName", name), token);
+        assertThat(resp.getStatusCode()).as("建玩家卡应当成功").isEqualTo(HttpStatus.OK);
+        return data(resp).get("characterId").toString();
+    }
+
+    private Map<String, Object> weaponBody(String name, int volume) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("itemName", name);
+        body.put("itemType", "WEAPON");
+        body.put("volume", volume);
+        return body;
+    }
+
+    private Map<String, Object> backpackBody(String name, int volume, int capacity) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("itemName", name);
+        body.put("itemType", "BACKPACK");
+        body.put("volume", volume);
+        body.put("capacity", capacity);
+        return body;
+    }
+
+    private Map<String, Object> armorBody(String name, String part, int volume) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("itemName", name);
+        body.put("itemType", "ARMOR");
+        body.put("armorPart", part);
+        body.put("volume", volume);
+        return body;
+    }
+
+    private Map<String, Object> consumableBody(String name, int volume) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("itemName", name);
+        body.put("itemType", "CONSUMABLE");
+        body.put("volume", volume);
+        body.put("stackable", 1);
+        return body;
+    }
+
+    private String createItem(String admin, Map<String, Object> body) {
+        ResponseEntity<Map> resp = post("/api/items", body, admin);
+        assertThat(resp.getStatusCode()).as("建物品应当成功：%s", body).isEqualTo(HttpStatus.OK);
+        return data(resp).get("itemId").toString();
+    }
+
+    /** 加物品（`quantity` 传 null = 缺省，服务层按 1 读）。 */
+    private ResponseEntity<Map> addItem(String token, String cardId, String itemId, Integer quantity) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("itemId", itemId);
+        if (quantity != null) {
+            body.put("quantity", quantity);
+        }
+        return post("/api/characters/" + cardId + "/items", body, token);
+    }
+
+    private Map<String, Object> addItemOk(String token, String cardId, String itemId, Integer quantity) {
+        ResponseEntity<Map> resp = addItem(token, cardId, itemId, quantity);
+        assertThat(resp.getStatusCode()).as("加物品应当成功").isEqualTo(HttpStatus.OK);
+        return data(resp);
+    }
+
+    private ResponseEntity<Map> equip(String token, String cardId, String rowId, String slot) {
+        return post("/api/characters/" + cardId + "/items/" + rowId + "/equip",
+                Map.of("equipSlot", slot), token);
+    }
+
+    private Map<String, Object> equipOk(String token, String cardId, String rowId, String slot) {
+        ResponseEntity<Map> resp = equip(token, cardId, rowId, slot);
+        assertThat(resp.getStatusCode()).as("装备应当成功：%s", slot).isEqualTo(HttpStatus.OK);
+        return data(resp);
+    }
+
+    private Map<String, Object> unequipOk(String token, String cardId, String rowId) {
+        ResponseEntity<Map> resp = post(
+                "/api/characters/" + cardId + "/items/" + rowId + "/unequip", null, token);
+        assertThat(resp.getStatusCode()).as("卸下应当成功").isEqualTo(HttpStatus.OK);
+        return data(resp);
+    }
+
+    private String characterItemIdOf(Map<String, Object> addedRow) {
+        return addedRow.get("characterItemId").toString();
+    }
+
+    private Map<String, Object> itemsView(String token, String cardId) {
+        ResponseEntity<Map> resp = get("/api/characters/" + cardId + "/items", token);
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        return data(resp);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> rowsOf(Map<String, Object> view) {
+        return (List<Map<String, Object>>) view.get("items");
+    }
+
+    private Map<String, Object> rowByItemId(Map<String, Object> view, String itemId) {
+        return rowsOf(view).stream()
+                .filter(row -> itemId.equals(row.get("itemId")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("响应里没有物品 " + itemId + " 的持有行"));
+    }
+
+    private String rowIdOf(String token, String cardId, String itemId) {
+        return rowByItemId(itemsView(token, cardId), itemId).get("characterItemId").toString();
+    }
+
+    private int heldRowCount(String cardId, String itemId) {
+        return jdbc.queryForObject(
+                "select count(*) from public.t_character_item "
+                        + "where character_id = ? and item_id = ? and status = 'HELD'",
+                Integer.class, cardId, itemId);
+    }
+
+    private void assertError(ResponseEntity<Map> resp, HttpStatus status, int code) {
+        assertThat(resp.getStatusCode()).isEqualTo(status);
+        assertThat(resp.getBody().get("code")).isEqualTo(code);
+    }
+}

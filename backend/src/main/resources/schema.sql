@@ -1695,6 +1695,41 @@ where not exists (select 1 from public.t_dict_item where dict_type = 'ATTR_OWNER
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ATTR_OWNER_TYPE_CHARACTER', 'ATTR_OWNER_TYPE', 'CHARACTER', '角色', null, 5, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ATTR_OWNER_TYPE' and item_code = 'CHARACTER');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ATTR_OWNER_TYPE_ITEM', 'ATTR_OWNER_TYPE', 'ITEM', '物品', null, 6, 1, '#B88230', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ATTR_OWNER_TYPE' and item_code = 'ITEM');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CHAR_ATTR_STRENGTH', 'CHAR_ATTR', 'STRENGTH', '力量', null, 1, 1, null, null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHAR_ATTR' and item_code = 'STRENGTH');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CHAR_ATTR_CONSTITUTION', 'CHAR_ATTR', 'CONSTITUTION', '体质', null, 2, 1, null, null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHAR_ATTR' and item_code = 'CONSTITUTION');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CHAR_ATTR_SPIRIT', 'CHAR_ATTR', 'SPIRIT', '精神', null, 3, 1, null, null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHAR_ATTR' and item_code = 'SPIRIT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CHAR_ATTR_AGILITY', 'CHAR_ATTR', 'AGILITY', '敏捷', null, 4, 1, null, null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHAR_ATTR' and item_code = 'AGILITY');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CHAR_ATTR_CHARM', 'CHAR_ATTR', 'CHARM', '魅力', null, 5, 1, null, null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHAR_ATTR' and item_code = 'CHARM');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_MAP_ATTR_HIT', 'MAP_ATTR', 'HIT', '命中修正', null, 1, 1, null, null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_ATTR' and item_code = 'HIT');
 

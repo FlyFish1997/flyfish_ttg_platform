@@ -1,0 +1,33 @@
+package com.flyfish.prd.item;
+
+/**
+ * 物品类型码值，对应字典 {@code ITEM_TYPE}（契约 §26.2）。
+ *
+ * 与 {@code CharacterKinds} / {@code CharacterStatuses} 同理：真源在
+ * {@code tools/schema/seeds/dict.json}，这里只是代码里引用它时的名字。
+ *
+ * 字典里有六个码值（武器 / 防具 / 背包 / 消耗品 / 材料 / 其他），但**代码只给用得上的
+ * 三个起名字**：{@code CONSUMABLE} / {@code MATERIAL} / {@code OTHER} 在本批没有任何分支
+ * 依赖（它们既不能上槽，也不改变背包语义），写入口按字典校验即可。等真有规则依赖它们时
+ * 再补常量，避免先造一批没人引用的名字。
+ */
+public final class ItemTypes {
+
+    /** 字典类型编码——校验「物品类型取值」时用。 */
+    public static final String DICT_TYPE = "ITEM_TYPE";
+
+    /** 武器：只能上左右手槽（§5.4 第 8 条）。 */
+    public static final String WEAPON = "WEAPON";
+
+    /** 防具：只能上头部 / 上身 / 下身槽，且槽位要与 {@code armor_part} 对应。 */
+    public static final String ARMOR = "ARMOR";
+
+    /**
+     * 背包：能装东西的特殊物品。**只有它能填 {@code capacity}**，也只有它能上背包槽；
+     * 它是「没有背包时仍可散放」的唯一豁免（否则角色永远没法起步）。
+     */
+    public static final String BACKPACK = "BACKPACK";
+
+    private ItemTypes() {
+    }
+}

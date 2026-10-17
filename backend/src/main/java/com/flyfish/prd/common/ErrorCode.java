@@ -35,6 +35,30 @@ public enum ErrorCode {
     ATTRIBUTE_ALLOCATION_INVALID(40010, HttpStatus.BAD_REQUEST, "属性自由分配点必须合计 10"),
 
     /**
+     * 批次 18（契约 §26.4 / §5.4 第 8 条，应用层校验第 9 条）：装备槽与物品类型 / 部位不匹配。
+     *
+     * 「把剑穿在身上、把头盔拿在手里」是**业务规则**不满足（这件东西不该在这个位置），
+     * 不是字段格式问题，所以单给一个码——前端才能提示「这件东西不能放这里」。
+     */
+    EQUIP_SLOT_MISMATCH(40011, HttpStatus.BAD_REQUEST, "装备槽与物品类型 / 部位不匹配"),
+
+    /**
+     * 批次 18（契约 §26.4 / §5.4 第 6 条，应用层校验第 10 条）：没装备背包却要散放非背包类物品。
+     *
+     * 背包类物品**豁免**（否则角色永远没法起步——先有背包才谈得上装东西）。
+     */
+    NO_BACKPACK_FOR_LOOSE_ITEM(40013, HttpStatus.BAD_REQUEST, "未装备背包，不能散放非背包类物品"),
+
+    /** 批次 18（契约 §26.4 / 应用层校验第 17 条）：散放物品体积之和超过背包容量。 */
+    BACKPACK_CAPACITY_EXCEEDED(40014, HttpStatus.BAD_REQUEST, "散放物品体积之和超过背包容量"),
+
+    /** 批次 18（契约 §26.4 / Q-29）：可堆叠物品不得上装备槽。 */
+    STACKABLE_CANNOT_EQUIP(40015, HttpStatus.BAD_REQUEST, "可堆叠物品不得上装备槽"),
+
+    /** 批次 18（契约 §26.4 / 应用层校验第 10 条的另一半）：背包里还有散放物品时不能卸下 / 移除这个背包。 */
+    BACKPACK_NOT_EMPTY(40016, HttpStatus.BAD_REQUEST, "背包里还有散放物品，不能卸下 / 移除这个背包"),
+
+    /**
      * 批次 10.1（契约 §19.1 第三行）：`Content-Type` 不是 JSON（如 `text/plain`）。
      *
      * 为什么单独给 415 而不是并进 40000：HTTP 语义上「媒体类型不受支持」与「参数不合法」
@@ -90,6 +114,10 @@ public enum ErrorCode {
     BATTLE_PARTICIPANT_NOT_FOUND(40413, HttpStatus.NOT_FOUND, "参战者不存在（或不属于这场战斗）"),
     /** 批次 10：战役角色卡（`T_CAMPAIGN_CHARACTER` 的一行）不存在，或不属于这个战役（§18.5）。 */
     CAMPAIGN_CHARACTER_NOT_FOUND(40414, HttpStatus.NOT_FOUND, "战役角色卡不存在（或不属于这个战役）"),
+    /** 批次 18（契约 §26.4）：物品定义（`T_ITEM`）不存在。 */
+    ITEM_NOT_FOUND(40415, HttpStatus.NOT_FOUND, "物品不存在"),
+    /** 批次 18（契约 §26.4）：角色物品记录（`T_CHARACTER_ITEM` 的一行）不存在，或不属于这个角色。 */
+    CHARACTER_ITEM_NOT_FOUND(40416, HttpStatus.NOT_FOUND, "角色物品记录不存在（或不属于这个角色）"),
 
     CONFLICT(40900, HttpStatus.CONFLICT, "状态冲突"),
     CHAPTER_NO_TAKEN(40901, HttpStatus.CONFLICT, "该剧本下已存在这个章节序号"),
@@ -129,6 +157,14 @@ public enum ErrorCode {
      * 所以这里直接拒绝（否证判据：报这个码时令牌必须仍然有效）。
      */
     SAME_AS_OLD_PASSWORD(40922, HttpStatus.CONFLICT, "新密码与原密码相同"),
+    /**
+     * 批次 18（契约 §26.4）：该装备槽已经有一件物品——唯一约束
+     * `uq_t_character_item_slot (character_id, equip_slot)` 的前置拦截。
+     *
+     * 为什么要有前置拦截而不只靠约束：约束违例在事务提交时才炸，表达不成「这个槽被占了」，
+     * 会掉进 500；这里先查一次给业务码，约束仍留作并发下的最终防线。
+     */
+    EQUIP_SLOT_OCCUPIED(40923, HttpStatus.CONFLICT, "该装备槽已经有一件物品"),
 
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

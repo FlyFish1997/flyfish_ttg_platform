@@ -47,7 +47,9 @@ const MENUS: MenuItem[] = [
   { index: '/my-campaigns', label: '我的战役', audience: 'player' },
   { index: '/my-campaigns/history', label: '历史对局', audience: 'player' },
   // —— 管理员额外 ——（路径保持 `/admin/shops`，同一路由另有别名 `/admin/users`，见 router）
-  { index: '/admin/shops', label: '账号管理', audience: 'admin' }
+  { index: '/admin/shops', label: '账号管理', audience: 'admin' },
+  // 物品定义也是管理员专属（契约 §26.2：写接口全管理员；店家 / 玩家只读启用项，没有独立入口）
+  { index: '/items', label: '物品定义', audience: 'admin' }
 ]
 
 const route = useRoute()

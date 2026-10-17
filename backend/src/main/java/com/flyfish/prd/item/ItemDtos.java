@@ -1,0 +1,145 @@
+package com.flyfish.prd.item;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * 物品与装备接口的传输对象（契约 §26.2 / §26.3）。
+ *
+ * 两条与其它模块一致的纪律：
+ *
+ * 1. **入参里没有 `status`**（创建恒启用、改不碰状态，启停是独立端点）；
+ *    也没有任何"服务端推导"的字段——`effects` 是物品的**输入**（不是推导值）。
+ * 2. **请求体字段按契约原文排列**，不在 DTO 上挂 Bean Validation：字段错误统一报 `40000`，
+ *    而「哪一条先判」是契约 §26.2 / §26.3 的**顺序**要求，交给 {@code @Min} / {@code @NotBlank}
+ *    会把顺序交给框架，报出的 message 也不再是契约里那几句（与 {@code CharacterDtos} 同一条理由）。
+ *
+ * 出参形状：
+ * - 物品定义 = 契约 §26.2 列出的 13 项，`effects` 来自 `T_ATTR_VALUE`（`owner_type = ITEM`）；
+ * - 角色持有 = 「持有列表 + 汇总 `{ backpackCapacity, looseVolume }`」（§26.3 原文）。
+ *   `looseVolume` 用 `Long`：没有背包时它只是展示值、没有上限可借，写死 `int` 会留一个
+ *   默默溢出的角落。
+ */
+public final class ItemDtos {
+
+    private ItemDtos() {
+    }
+
+    // ---------- 物品定义（§26.2）----------
+
+    /**
+     * `effects` 的一项：属性码 + 数值。
+     *
+     * `numValue` 可为负（规则可能给负修正）；`attrCode` 必须取字典 `CHAR_ATTR`，
+     * 由服务层经 {@code DictService#requireCode} 校验，**不在这里挂枚举**——
+     * 码值真源是字典，不是编译期常量。
+     */
+    public record ItemEffectInput(String attrCode, Integer numValue) {
+    }
+
+    /**
+     * 建 / 改物品定义（**POST 与 PUT 同一套字段**，契约 §26.2 原文）。
+     *
+     * 因此 PUT 是**整体替换**：`armorPart` / `capacity` 在"不该有值的类型"上不传就会被写成空，
+     * `effects` 不传就是"这件物品没有固有修正"（清空），不是"这一项不改"。
+     */
+    public record SaveItemRequest(
+            String itemName,
+            String itemType,
+            String armorPart,
+            Integer volume,
+            Integer capacity,
+            String itemDesc,
+            String effectDesc,
+            Integer stackable,
+            List<ItemEffectInput> effects) {
+    }
+
+    /** 出参里的一项数值修正（与入参同形）。 */
+    public record ItemEffectView(String attrCode, Integer numValue) {
+    }
+
+    /** 物品定义视图：字段顺序与契约 §26.2 的响应列表一致。 */
+    public record ItemView(
+            String itemId,
+            String itemName,
+            String itemType,
+            String armorPart,
+            Integer volume,
+            Integer capacity,
+            String itemDesc,
+            String effectDesc,
+            Integer stackable,
+            String status,
+            List<ItemEffectView> effects,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt) {
+
+        static ItemView of(ItemEntity item, List<ItemEffectView> effects) {
+            return new ItemView(
+                    item.getItemId(), item.getItemName(), item.getItemType(), item.getArmorPart(),
+                    item.getVolume(), item.getCapacity(), item.getItemDesc(), item.getEffectDesc(),
+                    item.getStackable(), item.getStatus(), effects,
+                    item.getCreatedAt(), item.getUpdatedAt());
+        }
+    }
+
+    // ---------- 角色持有（§26.3）----------
+
+    /** 加物品：`quantity` 可缺省（服务层按 1 读，见 {@code CharacterItemService}）。 */
+    public record AddItemRequest(String itemId, Integer quantity) {
+    }
+
+    /** 装备到六槽之一。 */
+    public record EquipItemRequest(String equipSlot) {
+    }
+
+    /**
+     * 一行持有记录（含它引用的物品定义的展示字段）。
+     *
+     * 为什么把物品字段摊进来而不只给 `itemId`：前端物品面板要显示名称 / 类型 / 体积，
+     * 一次请求就够了；物品定义本身另有 `GET /api/items/{itemId}`。
+     */
+    public record CharacterItemView(
+            String characterItemId,
+            String characterId,
+            String itemId,
+            String itemName,
+            String itemType,
+            String armorPart,
+            Integer volume,
+            Integer capacity,
+            Integer stackable,
+            String equipSlot,
+            Integer quantity,
+            String status,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt) {
+
+        static CharacterItemView of(CharacterItemEntity row, ItemEntity item) {
+            return new CharacterItemView(
+                    row.getCharacterItemId(), row.getCharacterId(), row.getItemId(),
+                    item == null ? null : item.getItemName(),
+                    item == null ? null : item.getItemType(),
+                    item == null ? null : item.getArmorPart(),
+                    item == null ? null : item.getVolume(),
+                    item == null ? null : item.getCapacity(),
+                    item == null ? null : item.getStackable(),
+                    row.getEquipSlot(), row.getQuantity(), row.getStatus(),
+                    row.getCreatedAt(), row.getUpdatedAt());
+        }
+    }
+
+    /**
+     * 持有列表 + 汇总（契约 §26.3 的 GET）。
+     *
+     * `backpackCapacity` = **已装备的那件背包**的 `T_ITEM.capacity`；没有装备背包时为 `null`
+     * （不是 0——「没有背包」与「背包容量为 0」是两件事，§5.4 第 6 条）。
+     * `looseVolume` = 散放物品体积之和 `Σ(volume × quantity)`，即占用了多少背包容量。
+     */
+    public record CharacterItemsView(
+            Integer backpackCapacity,
+            Long looseVolume,
+            List<CharacterItemView> items) {
+    }
+}
