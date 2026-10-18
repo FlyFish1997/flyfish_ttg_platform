@@ -416,6 +416,11 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'POSITION_STATUS' order by sort_no",
                 String.class)).containsExactly("在图上", "已离场");
 
+        // 批次 23（D33，契约 §30.2）：操作日志的动作类别，本批只有「整栋复原」1 个码值
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'OPERATION_ACTION' order by sort_no",
+                String.class)).containsExactly("整栋复原");
+
         Integer n = jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
                         + "('USER_TYPE', 'USER_STATUS', 'GENDER', 'SCENARIO_STATUS', 'CHAPTER_STATUS',"
@@ -426,10 +431,11 @@ class SchemaInitTest {
                         + " 'TALENT_HOLD_STATUS', 'SKILL_HOLD_STATUS', 'CAMPAIGN_CHARACTER_STATUS',"
                         + " 'MAP_TYPE', 'MAP_CELL_TYPE', 'MAP_BUILDING_STATUS', 'ATTR_OWNER_TYPE', 'MAP_ATTR',"
                         + " 'BUILDING_STATUS', 'POSITION_STATUS', 'CAMPAIGN_COMBAT_STATUS',"
-                        + " 'BATTLE_STATUS', 'BATTLE_ACTION_TYPE', 'CHAR_ATTR')",
+                        + " 'BATTLE_STATUS', 'BATTLE_ACTION_TYPE', 'CHAR_ATTR', 'OPERATION_ACTION')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
-        assertThat(n).isEqualTo(103);
+        // 批次 23：新字典 OPERATION_ACTION +1 → 104
+        assertThat(n).isEqualTo(104);
     }
 
     /**
@@ -2121,24 +2127,57 @@ class SchemaInitTest {
                 "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
     }
 
+    /** 批次 23（D33，契约 §30.2）新表的中文说明逐字核对（表注释 + 全部 11 列注释）。 */
+    @Test
+    void operationLogChineseCommentsLandedVerbatim() {
+        assertThat(tableRemark("T_OPERATION_LOG"))
+                .isEqualTo("操作日志（关键写操作的留痕；本批只写不读，D34 仓库容量调整复用）");
+
+        assertThat(columnRemarks("T_OPERATION_LOG")).containsExactly(
+                "日志ID",
+                "操作人（user_id）",
+                "动作类别（取字典 OPERATION_ACTION）",
+                "目标类型（如 MAP_BUILDING / WAREHOUSE / USER）",
+                "目标主键（按 target_type 解释）",
+                "附加说明（JSON 文本：本批写 mapId / mapName / buildingName 等）",
+                "创建时间（= 操作发生时间）",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+    }
+
+    /** 新表真的被建出来，且两条设计索引都在（`generate.mjs --check` 只看设计源与脚本，看不到运行时库）。 */
+    @Test
+    void operationLogTableAndIndexesAreCreatedByStartupScript() {
+        assertThat(tableExists("T_OPERATION_LOG")).isTrue();
+
+        List<String> indexes = jdbc.queryForList(
+                "select index_name from information_schema.indexes where table_name = 'T_OPERATION_LOG'",
+                String.class);
+        assertThat(indexes).anyMatch(name -> "IDX_T_OPERATION_LOG_01".equalsIgnoreCase(name));
+        assertThat(indexes).anyMatch(name -> "IDX_T_OPERATION_LOG_02".equalsIgnoreCase(name));
+    }
+
     /**
      * 表的数量与字段总数也要钉住。
      *
      * **owner 边界**：`node tools/schema/generate.mjs --check` 管「设计源 ↔ schema.sql」，
      * 这条管「schema.sql ↔ 运行时库」——它是 `create table if not exists` 那句静默跳过
      * （tools/schema/README.md 的约束 2：表已存在但结构不同时不报错）在**库这一侧**的唯一判据。
-     * 两个数来自 `tools/schema/designs/*.json`（批次 22 起 36 份设计源、444 个字段；
-     * 批次 22 新增的是 `T_SHOP_GROUP` 的 8 个字段与 `T_USER.group_id` 这 1 列），改设计源必须同步改这里。
+     * 两个数来自 `tools/schema/designs/*.json`（批次 23 起 37 份设计源、455 个字段；
+     * 批次 22 新增的是 `T_SHOP_GROUP` 的 8 个字段与 `T_USER.group_id` 这 1 列，
+     * 批次 23 新增的是 `T_OPERATION_LOG` 的 11 个字段），改设计源必须同步改这里。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(36);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(37);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(444);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(455);
     }
 
     @Test

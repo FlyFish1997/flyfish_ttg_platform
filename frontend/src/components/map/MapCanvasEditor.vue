@@ -21,6 +21,8 @@ import type { CellUpsert, MapBuildingDetailView, MapCellView } from '../../api/t
  * - 擦除 = 恢复默认格（FLOOR / 可通行 / 消耗 1），口径同后端 `MapDefaults`；
  * - 落位覆盖层：`INTACT` 半透明底 + 描边 + 出入口 ▲；`DESTROYED` 用 RUINS 字典色 + 深色斜纹；
  *   `REMOVED` 只画虚线轮廓（不填充 = 让位给地图底色），且**默认由父层过滤掉、根本不传进来**；
+ *   ▲ 与落位状态**解耦**（批次 23 · D32）：该格 `isEntrance === 1` 且落位不是 `REMOVED` 就画，
+ *   哪怕这一格自己是 `RUINS`（整栋摧毁后门口也还在画）——白色填充 + 深色描边；
  * - **生效格优先**（跨表决策 29）：通行性 / 消耗标记按「有完好 / 已摧毁覆盖就用覆盖值，否则用底色格」
  *   画在**覆盖层之上**——否则 RUINS 实填会把底色的「不可通行叉」整片盖掉（用户验收缺陷 B）。
  */
@@ -75,8 +77,10 @@ const props = withDefaults(
     placeShape?: PlaceShape | null
     /** 可选：选中落位的操作禁用原因（父层按建筑 destructible / 状态算出来）。空串 = 可用。 */
     selectionBlocked?: { destroy: string; remove: string } | null
+    /** 可选：整栋复原请求进行中（按钮 loading + 防重复点击；批次 23 · D33）。 */
+    restoringAll?: boolean
   }>(),
-  { placeShape: null, selectionBlocked: null }
+  { placeShape: null, selectionBlocked: null, restoringAll: false }
 )
 
 const emit = defineEmits<{
@@ -89,6 +93,8 @@ const emit = defineEmits<{
   (e: 'ruin', payload: { mapBuildingId: string; rowNo: number; colNo: number }): void
   /** 逐格恢复原状（§12.3）。 */
   (e: 'restore', payload: { mapBuildingId: string; rowNo: number; colNo: number }): void
+  /** 整栋复原（批次 23 · D33 / §30.3）：只对「已摧毁」落位出现。 */
+  (e: 'restoreAll', mapBuildingId: string): void
 }>()
 
 // ---------- 状态 ----------
@@ -689,6 +695,14 @@ function removeSelected(): void {
   }
 }
 
+/** 整栋复原（只对「已摧毁」落位出现；模板里写成函数，别在事件回调里做可空窄化）。 */
+function restoreAllSelected(): void {
+  const id = selectedId.value
+  if (id) {
+    emit('restoreAll', id)
+  }
+}
+
 /** 逐格变废墟（占用格专用；模板里写成函数，别在事件回调里做可空窄化）。 */
 function ruinSelected(): void {
   const info = selectedCellInfo.value
@@ -1219,8 +1233,9 @@ function draw(): void {
  *   `INTACT` = 实线描边 + ▲（出入口）、半透明底（只压非废墟格，废墟格保持本色）；
  *   `DESTROYED` = 深色描边（"废墟基调"由各格自己的 RUINS 值呈现，不再整栋刷色）；
  *   `REMOVED` = 虚线轮廓、不填充（让位给地图底色）。
- * - ▲ 按**格**判（`isEntrance === 1` 且该格不是废墟）：整栋摧毁后对出入口格「恢复原状」，
- *   ▲ 会跟着回来。
+ * - ▲ 按**格**判、与落位状态**解耦**（批次 23 · D32 / 契约 §30.6）：只要该格 `isEntrance === 1`
+ *   （且落位不是 `REMOVED`）就画——**不再排除 `RUINS`**：整栋摧毁后门口仍是「门的位置」，
+ *   ▲ 继续画（白填 + 深色描边）；逐格恢复把 `is_entrance` 抄回来时它本来也该在。
  */
 function drawPlacements(ctx: CanvasRenderingContext2D, size: number): void {
   for (const p of props.placements ?? []) {
@@ -1300,23 +1315,30 @@ function drawPlacements(ctx: CanvasRenderingContext2D, size: number): void {
     ctx.stroke()
     ctx.restore()
 
-    // 4) 出入口 ▲：**按格判**（逐格恢复把 is_entrance 抄回来了，▲ 就该回来）；
-    //    废墟格不画（那一刻门口是瓦砾）。已撤下只留虚线轮廓，不画 ▲
+    // 4) 出入口 ▲：**按格判、与落位状态解耦**（批次 23 · D32 / 契约 §30.6）：
+    //    只要这一格 isEntrance === 1 就画，**该格自己是 RUINS 也画**（整栋摧毁后门口仍要能看见）；
+    //    画法 = 白色填充 + 深色描边：白色在 RUINS 灰 / 地面绿上都够醒目，
+    //    描边取画布既有的深色系（与整栋边框 rgba(31,45,61) 同色），线宽随格子缩放但不小于 2px。
+    //    已撤下只留虚线轮廓，不画 ▲（那栋已经让位了）。
     if (!removed) {
+      const triLineWidth = Math.max(2, Math.round(size / 24))
       for (const cell of cells) {
-        if (cell.isEntrance !== 1 || cell.cellType === 'RUINS') {
+        if (cell.isEntrance !== 1) {
           continue
         }
         const cx = cell.colNo * size + size / 2
         const cy = cell.rowNo * size + size / 2
         const rr = Math.max(1.5, size * 0.3)
-        ctx.fillStyle = '#f59e0b'
         ctx.beginPath()
         ctx.moveTo(cx, cy - rr)
         ctx.lineTo(cx + rr, cy + rr * 0.85)
         ctx.lineTo(cx - rr, cy + rr * 0.85)
         ctx.closePath()
+        ctx.fillStyle = '#ffffff'
         ctx.fill()
+        ctx.lineWidth = triLineWidth
+        ctx.strokeStyle = '#1f2d3d'
+        ctx.stroke()
       }
     }
   }
@@ -1480,7 +1502,7 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
         }}
       </el-text>
       <el-text v-else size="small" type="info">
-        点落位格子选中：整栋给「摧毁 / 撤下」，被建筑占用的那一格给「变成废墟 / 恢复原状」
+        点落位格子选中：整栋给「摧毁 / 撤下」（已摧毁的还有「整体复原」），被建筑占用的那一格给「变成废墟 / 恢复原状」
       </el-text>
 
       <span class="spacer" />
@@ -1510,7 +1532,10 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
       </span>
       <span class="legend-item"><i class="swatch swatch-cross" />不可通行（叉）</span>
       <span class="legend-item"><i class="swatch swatch-pending" />未保存改动（红框）</span>
-      <span class="legend-item"><i class="swatch swatch-intact" />完好落位（描边 + ▲ 出入口）</span>
+      <span class="legend-item"><i class="swatch swatch-intact" />落位描边（完好 / 已摧毁）</span>
+      <span class="legend-item">
+        <i class="swatch swatch-entrance" />▲ 出入口（完好 / 已摧毁都画：白填 + 深色描边）
+      </span>
       <span class="legend-item">
         <i class="swatch" :style="{ backgroundColor: ruinColor }" />{{ ruinLabel }}（已摧毁）
       </span>
@@ -1656,10 +1681,27 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
             </el-button>
           </span>
         </el-tooltip>
+        <el-tooltip v-if="selectedPlacement.status === 'DESTROYED'" :disabled="!restoringAll" content="正在整体复原，请稍候…">
+          <span>
+            <el-button
+              size="small"
+              type="success"
+              :loading="restoringAll"
+              :disabled="restoringAll"
+              data-testid="map-canvas-restore-all"
+              @click="restoreAllSelected"
+            >
+              整体复原
+            </el-button>
+          </span>
+        </el-tooltip>
         <el-text v-if="blockedDestroyReason" size="small" type="danger">摧毁被挡住：{{ blockedDestroyReason }}</el-text>
         <el-text size="small" type="info">
           「摧毁 / 撤下」动的是整栋状态：摧毁 → 已摧毁（全格变废墟）；撤下 → 已撤下（让位、格子数据保留）。
           完好与已摧毁都能撤下，只有「已撤下」不能再撤
+        </el-text>
+        <el-text v-if="selectedPlacement.status === 'DESTROYED'" size="small" type="info">
+          「整体复原」（批次 23 · D33）：一次事务把这栋全部物化格按建筑模板抄回、状态回「完好」，只对已摧毁的落位出现。
         </el-text>
         <el-text v-if="blockedRemoveReason" size="small" type="danger">撤下被挡住：{{ blockedRemoveReason }}</el-text>
         <el-button size="small" link @click="selectPlacement(null)">取消选中</el-button>
@@ -1726,6 +1768,12 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
 .swatch-intact {
   background: rgba(15, 23, 42, 0.2);
   border: 2px solid #1f2d3d;
+}
+/* ▲ 出入口：白填 + 深色描边的三角形（批次 23 · D32；画布上完好 / 已摧毁都画） */
+.swatch-entrance {
+  border-color: transparent;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M7 1.5 L13 12.5 L1 12.5 Z' fill='%23ffffff' stroke='%231f2d3d' stroke-width='2'/%3E%3C/svg%3E")
+    center / 14px 14px no-repeat;
 }
 .swatch-removed {
   background: #fff;

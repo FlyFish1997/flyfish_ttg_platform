@@ -31,6 +31,11 @@ import java.util.Objects;
  * - `GET /api/admin/users` 每行补 `groupId` / `groupName`，并加可选 `groupId` 精确过滤；
  * - `POST /api/admin/users/{userId}/group` 改组（把 SHOP / PLAYER 换到另一个启用组）。
  * 分组定义本身的 CRUD 在 `ShopGroupController`，不在这里（职责不重叠）。
+ *
+ * 批次 23（D45，契约 §30.3）：`POST /api/admin/shops` 的响应由 `UserProfile` 改为
+ * `AdminUserView`——建完店当场就能拿到 `groupId` / `groupName`，与管理员列表同一个视图。
+ * **`GET /api/users/me` 的形状不变**：它仍出 `UserProfile`（11 字段）；差的正是
+ * `groupId` / `groupName` 这两列（`AdminUserView` 13 字段）。
  */
 @RestController
 @RequestMapping("/api/admin")
@@ -44,12 +49,23 @@ public class AdminController {
         this.shopGroupService = shopGroupService;
     }
 
+    /**
+     * 建店家账号（Q-48）。批次 23（D45，契约 §30.3）：响应改 {@link UserDtos.AdminUserView}——
+     * 与 `GET /api/admin/users` 同视图，带 `groupId` / `groupName`。
+     *
+     * `groupName` 走 {@link ShopGroupService#namesByIds}（与列表同一取法，不另写一套）；
+     * 建店成功的前提是本组存在且启用（应用层校验第 42 条），所以这里能取到名字。
+     */
     @PostMapping("/shops")
     @PreAuthorize("hasRole('ADMIN')")
-    public ApiResponse<UserDtos.UserProfile> createShop(@Valid @RequestBody UserDtos.CreateShopRequest request) {
+    public ApiResponse<UserDtos.AdminUserView> createShop(
+            @Valid @RequestBody UserDtos.CreateShopRequest request) {
         UserEntity shop = userService.createShop(
                 request.loginName(), request.password(), request.nickname(), request.phone(), request.groupId());
-        return ApiResponse.ok(UserDtos.UserProfile.of(shop));
+        String groupName = shop.getGroupId() == null
+                ? null
+                : shopGroupService.namesByIds(List.of(shop.getGroupId())).get(shop.getGroupId());
+        return ApiResponse.ok(UserDtos.AdminUserView.of(shop, groupName));
     }
 
     /**

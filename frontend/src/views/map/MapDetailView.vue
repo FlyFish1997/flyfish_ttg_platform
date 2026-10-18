@@ -55,6 +55,8 @@ const savingCells = ref(false)
 const acting = ref(false)
 const placing = ref(false)
 const loadingShape = ref(false)
+/** 整栋复原请求进行中（批次 23 · D33）：按钮 loading + 防重复点击。 */
+const restoringAll = ref(false)
 
 const meta = reactive({ mapName: '', mapType: '', effectDesc: '' })
 const metaOpen = ref<string[]>([])
@@ -615,6 +617,72 @@ async function onCanvasRemove(mapBuildingId: string): Promise<void> {
   await removePlacement(p)
 }
 
+// ---------- 整栋复原（批次 23 · D33 / 契约 §30.3）----------
+
+/**
+ * 整栋复原被挡住的原因；空串 = 可以复原。
+ * 只允许 `status = DESTROYED` 的落位（后半句是后端 40902 的前端镜像）：
+ * `INTACT` 没有可复原的东西，`REMOVED` 已让位、也不能复原。
+ */
+function restoreAllBlockedReason(p: MapBuildingDetailView): string {
+  if (p.status === 'INTACT') {
+    return '这栋还是「完好」：只有「已摧毁」的落位需要整体复原（后端对完好落位返回 40902）'
+  }
+  if (p.status === 'REMOVED') {
+    return '这栋已「撤下」：已撤下的落位不能整体复原（后端 40902）'
+  }
+  return ''
+}
+
+/**
+ * 整栋复原：一次事务把这栋**全部**物化格按建筑模板同局部坐标抄回五项、状态回 `INTACT`。
+ * 成功后刷新落位列表（画布与列表共用同一份真值，画布吃 `placements` 自动重绘）；
+ * 失败显示后端 `message`（如 40902 = 状态不允许 / 建筑停用）。
+ */
+async function restorePlacement(p: MapBuildingDetailView): Promise<void> {
+  const reason = restoreAllBlockedReason(p)
+  if (reason) {
+    ElMessage.warning(reason)
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确认整体复原落位 ${p.mapBuildingId}？一次事务把它全部物化格按建筑模板抄回` +
+        '（cellType / passable / moveCost / effectDesc / isEntrance），状态回到「完好」。这一步不能撤销。',
+      '整体复原',
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  restoringAll.value = true
+  try {
+    const updated = await placementApi.restoreAll(props.mapId, p.mapBuildingId)
+    ElMessage.success(
+      `已整体复原：${(updated.cells ?? []).length} 格按模板抄回，状态「${dict.label(
+        'MAP_BUILDING_STATUS',
+        updated.status
+      )}」`
+    )
+    await loadPlacements()
+  } catch (e) {
+    // 40407 地图不可见 / 40409 落位不属于本图 / 40902 落位不是已摧毁 或 建筑已停用
+    ElMessage.error(e instanceof ApiError ? `${e.message}（错误码 ${e.code}）` : '整体复原失败，请稍后再试')
+  } finally {
+    restoringAll.value = false
+  }
+}
+
+/** 画布选中栏发来的 id → 复用同一条整体复原路径（含二次确认与错误提示）。 */
+async function onCanvasRestoreAll(mapBuildingId: string): Promise<void> {
+  const p = placements.value.find((x) => x.mapBuildingId === mapBuildingId)
+  if (!p) {
+    ElMessage.warning('找不到这个落位，请刷新后再试')
+    return
+  }
+  await restorePlacement(p)
+}
+
 // ---------- 逐格：变废墟 / 恢复原状（§12.3，被建筑占用的格子只能走这两条） ----------
 
 /** 撤销不掉的操作统一先二次确认；顺带提示会丢弃未保存的地图改动（逐格操作后要重拉真值）。 */
@@ -854,12 +922,14 @@ onMounted(load)
           :col-count="colCountSafe"
           :place-shape="placeShape"
           :selection-blocked="selectionBlocked"
+          :restoring-all="restoringAll"
           @update:pending="onPending"
           @place="onCanvasPlace"
           @destroy="onCanvasDestroy"
           @remove="onCanvasRemove"
           @ruin="onCanvasRuin"
           @restore="onCanvasRestore"
+          @restore-all="onCanvasRestoreAll"
           @select="onSelectPlacement"
         />
       </div>
@@ -1027,7 +1097,7 @@ onMounted(load)
         </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
-            <el-tag size="small" :style="dictTagStyle('MAP_BUILDING_STATUS', row.status)">
+            <el-tag size="small" data-testid="map-row-status" :style="dictTagStyle('MAP_BUILDING_STATUS', row.status)">
               {{ dict.label('MAP_BUILDING_STATUS', row.status) }}
             </el-tag>
           </template>
@@ -1049,7 +1119,7 @@ onMounted(load)
         <el-table-column label="落位时间" width="170">
           <template #default="{ row }">{{ fmt(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column label="操作" width="380" fixed="right">
           <template #default="{ $index }">
             <el-button link type="primary" @click="focusPlacement(visiblePlacements[$index])">选中</el-button>
             <el-tooltip
@@ -1078,6 +1148,25 @@ onMounted(load)
                   @click="removePlacement(visiblePlacements[$index])"
                 >
                   撤下
+                </el-button>
+              </span>
+            </el-tooltip>
+            <!-- 批次 23 · D33：整栋复原只对「已摧毁」的落位出现（完好 / 已撤下不给这个动作） -->
+            <el-tooltip
+              v-if="visiblePlacements[$index].status === 'DESTROYED'"
+              :disabled="!restoringAll"
+              content="正在整体复原，请稍候…"
+            >
+              <span>
+                <el-button
+                  size="small"
+                  type="success"
+                  :loading="restoringAll"
+                  :disabled="restoringAll"
+                  data-testid="map-row-restore-all"
+                  @click="restorePlacement(visiblePlacements[$index])"
+                >
+                  整体复原
                 </el-button>
               </span>
             </el-tooltip>

@@ -327,6 +327,14 @@
         { "itemCode": "SKILL_DAMAGE", "itemLabel": "技能伤害", "sortNo": 2, "colorValue": "#F56C6C" },
         { "itemCode": "WEAPON_DAMAGE", "itemLabel": "武器伤害", "sortNo": 3, "colorValue": "#E6A23C" }
       ]
+    },
+    {
+      "_typeName": "操作动作类别",
+      "_typeName注意": "批次 23 起（D33 整栋复原）使用；D34 仓库容量调整时追加码值。只增不删——历史操作日志按码值回溯。",
+      "dictType": "OPERATION_ACTION",
+      "items": [
+        { "itemCode": "MAP_BUILDING_RESTORE", "itemLabel": "整栋复原", "sortNo": 1, "colorValue": "#409EFF" }
+      ]
     }
   ]
 }

@@ -3714,6 +3714,417 @@ await check('批次22：分组页建组、账号管理用组建店家、改组�
   }
 })
 
+// =====================================================================================
+// 批次 23（契约 §30.6）：D32 出入口 ▲ 与落位状态解耦（第 40 条）+ D33 整栋复原（第 41 条）
+//
+// 两条判据都要求「真跑」：
+//   40（D32）：整栋摧毁后，出入口格**自己是 RUINS** 仍画出入口 ▲。判据用真实浏览器 canvas 取色：
+//      白色填充（三角形 #ffffff）与深色描边（#1f2d3d）在同一格区域各命中足够像素；
+//      再把落位「撤下」→ 同一区域白色像素几乎归零、地面绿回来——证明「画 / 不画」真被区分，
+//      而不是只断言「画面上有点亮」。
+//   41（D33）：建图 → 摆建筑 → 整栋摧毁 → 点「整体复原」→ 状态回「完好」、所有格非 RUINS
+//      （接口返回值 + 落位列表接口 + 画面状态标签三处对齐）；再对完好落位调一次 → 40902。
+//
+// 取色阈值怎么来的（契约 §30.7 ② 要求实现者先在真实浏览器实测）：
+//   - 画布配色来自字典种子（tools/schema/seeds/dict.json）：FLOOR=#67C23A（绿）、RUINS=#909399（灰），
+//     没有任何「亮到接近白」的格色；落位边框 rgba(60,66,75,0.95)、废墟斜纹 rgba(0,0,0,0.45)
+//     都只把底色压暗，压不到白色那一档；
+//   - ▲ 的实现（MapCanvasEditor 落位覆盖层第 4 步）= #ffffff 填充 + #1f2d3d 描边、线宽
+//     max(2, round(size/24))：所以「白」判据取 R/G/B 全 ≥ 245（纯白填充），「深色」判据取
+//     R ≤ 50 / G ≤ 60 / B ≤ 70（#1f2d3d = 31/45/61；最接近的干扰色是边框压在 RUINS 上 ≈ 64/70/79、
+//     斜纹压在 RUINS 上 ≈ 79/81/84，都进不了这一档）；
+//   - 4×4 地图在 1440×900 浏览器里是 128px/格（自动适配的上限），三角形白填面积约 1500px、
+//     描边纯色像素约 700px，所以阈值取「白 ≥ 50 且深 ≥ 50」仍有一个数量级余量（实测数字见
+//     第 40 条打印的 [第40条取色]）；
+//   - 撤下后判据要求「白 ≤ 5 且地面绿 ≥ 1000」：绿（#67C23A = 103/194/58，容差 R 90–120 /
+//     G 180–210 / B 40–80）至少 1000px 证明画布在这一格**确实重画了**，不是整块空白。
+// =====================================================================================
+
+const B23_MAP_ROWS = 4
+const B23_MAP_COLS = 4
+const B23_SCENARIO_PREFIX = `批次23冒烟剧本-${RUN}`
+const B23_CHAPTER_PREFIX = `批次23冒烟章节-${RUN}`
+const B23_BUILDING_NAME = `批次23冒烟建筑-${RUN}`
+/**
+ * 2×2 的建筑形状，左上角那格是出入口（isEntrance=1）：画布上 ▲ 只看这一格。
+ *
+ * ⚠️ `cellType` **每格必填**（批次 4 起用户要求「格子不许无类型」；后端 `BuildingService`
+ * 对空白/缺失整批回 `40000`「格子的 cellType 必填」——批次 23 冒烟首跑就是漏了它而红）。
+ * `passable` / `moveCost` 后端有默认值（1 / 1），这里显式写出来让请求体自解释。
+ */
+const B23_BUILDING_CELLS = [
+  { rowNo: 0, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1, isEntrance: 1 },
+  { rowNo: 0, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 }
+]
+/** 取色阈值（推导见本节开头注释；4×4 图在 1440 宽下每格 128px）。 */
+const B23_WHITE_MIN = 50
+const B23_DARK_MIN = 50
+const B23_WHITE_ABSENT_MAX = 5
+const B23_FLOOR_MIN = 1000
+
+let b23BuildingId = ''
+
+/** 批次 23 的建筑模板（2×2、左上角出入口）：两条判据共用；建一次，重试不重复建。 */
+async function b23EnsureBuilding() {
+  if (b23BuildingId) {
+    return b23BuildingId
+  }
+  const created = await apiProbe(page, '/api/buildings', 'POST', {
+    buildingName: B23_BUILDING_NAME,
+    buildingDesc: '批次 23 冒烟：D32 / D33 前置（2×2，左上角出入口）',
+    destructible: 1,
+    cells: B23_BUILDING_CELLS
+  })
+  must(
+    created.status === 200 && created.body?.code === 0,
+    `批次23 建前置建筑失败：${created.status}/${JSON.stringify(created.body)}`
+  )
+  b23BuildingId = created.body.data.buildingId
+  must(HEX32.test(b23BuildingId), `建筑ID 应是 32 位主键：实际「${b23BuildingId}」`)
+  return b23BuildingId
+}
+
+/** 批次 23 前置地图：新剧本 → 新章节 → 新地图（4×4）。每轮新建，避开 uq_t_map_chapter。 */
+async function b23CreateMap(label) {
+  const scenario = await apiProbe(page, '/api/scenarios', 'POST', {
+    scenarioName: `${B23_SCENARIO_PREFIX}-${label}`,
+    scenarioSummary: '批次 23 冒烟：D32 / D33 前置'
+  })
+  must(
+    scenario.status === 200 && scenario.body?.code === 0,
+    `批次23 建前置剧本失败：${scenario.status}/${JSON.stringify(scenario.body)}`
+  )
+  const chapter = await apiProbe(page, `/api/scenarios/${scenario.body.data.scenarioId}/chapters`, 'POST', {
+    chapterNo: 1,
+    chapterName: `${B23_CHAPTER_PREFIX}-${label}`
+  })
+  must(
+    chapter.status === 200 && chapter.body?.code === 0,
+    `批次23 建前置章节失败：${chapter.status}/${JSON.stringify(chapter.body)}`
+  )
+  const createdMap = await apiProbe(page, '/api/maps', 'POST', {
+    chapterId: chapter.body.data.chapterId,
+    mapName: `批次23冒烟地图-${label}-${RUN}`,
+    rowCount: B23_MAP_ROWS,
+    colCount: B23_MAP_COLS,
+    mapType: 'OUTDOOR'
+  })
+  must(
+    createdMap.status === 200 && createdMap.body?.code === 0,
+    `批次23 建前置地图失败：${createdMap.status}/${JSON.stringify(createdMap.body)}`
+  )
+  return createdMap.body.data.mapId
+}
+
+/** 新地图 + 摆一个 2×2 建筑（左上角 = 出入口），返回画布取色要用的入口格坐标。 */
+async function b23PrepareMapWithPlacement(label) {
+  const buildingId = await b23EnsureBuilding()
+  const mapId = await b23CreateMap(label)
+  const placed = await apiProbe(page, `/api/maps/${mapId}/buildings`, 'POST', {
+    buildingId,
+    originRow: 0,
+    originCol: 0
+  })
+  must(
+    placed.status === 200 && placed.body?.code === 0,
+    `批次23 摆建筑失败：${placed.status}/${JSON.stringify(placed.body)}`
+  )
+  const placement = placed.body.data
+  const entrance = (placement.cells ?? []).find((c) => c.isEntrance === 1)
+  must(!!entrance, `刚摆上的建筑里应有一个出入口格（isEntrance=1）：${JSON.stringify(placement.cells)}`)
+  must(
+    entrance.cellType !== 'RUINS',
+    `刚摆上的出入口格不该已经是废墟：${JSON.stringify(entrance.cellType)}`
+  )
+  return {
+    mapId,
+    buildingId,
+    mapBuildingId: placement.mapBuildingId,
+    entrance: { rowNo: entrance.rowNo, colNo: entrance.colNo }
+  }
+}
+
+/**
+ * 读「某一格」在 canvas 里的像素统计（真实浏览器取色，不是截图比对）。
+ *
+ * 换算：canvas 内部像素宽 = CSS 宽 × 设备倍率，所以「每格像素」= canvas.width / 列数，
+ * 与格子大小滑杆 / devicePixelRatio 都无关。
+ */
+async function b23SampleCell(target, cell, rowCount, colCount) {
+  return target.evaluate(
+    ({ rowNo, colNo, rows, cols }) => {
+      const canvas = document.querySelector('.viewport canvas')
+      const fail = { found: false, white: 0, dark: 0, floor: 0 }
+      if (!canvas) {
+        return fail
+      }
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        return fail
+      }
+      const cellW = canvas.width / cols
+      const cellH = canvas.height / rows
+      const x0 = Math.max(0, Math.round(colNo * cellW))
+      const y0 = Math.max(0, Math.round(rowNo * cellH))
+      const w = Math.max(1, Math.min(canvas.width - x0, Math.round(cellW)))
+      const h = Math.max(1, Math.min(canvas.height - y0, Math.round(cellH)))
+      const img = ctx.getImageData(x0, y0, w, h).data
+      let white = 0
+      let dark = 0
+      let floor = 0
+      for (let i = 0; i < img.length; i += 4) {
+        const r = img[i]
+        const g = img[i + 1]
+        const b = img[i + 2]
+        // 白填：▲ 的 #ffffff 填充
+        if (r >= 245 && g >= 245 && b >= 245) white += 1
+        // 深色描边：#1f2d3d（31/45/61）；边框压暗 / 斜纹压暗都到不了这么深
+        if (r <= 50 && g <= 60 && b <= 70) dark += 1
+        // 地面绿 #67C23A（103/194/58）：用来证明「画布在这一格确实重画过」
+        if (r >= 90 && r <= 120 && g >= 180 && g <= 210 && b >= 40 && b <= 80) floor += 1
+      }
+      return { found: true, white, dark, floor, cellPx: Math.round(cellW), canvasWidth: canvas.width }
+    },
+    { rowNo: cell.rowNo, colNo: cell.colNo, rows: rowCount, cols: colCount }
+  )
+}
+
+/**
+ * 轮询取色直到满足条件：画布重绘走 requestAnimationFrame，接口返回 ≠ 像素已经变了。
+ * 失败时把最后一次取色结果带进报错，红的时候能一眼看出是「没画」还是「颜色不对」。
+ */
+async function b23WaitCell(target, cell, rowCount, colCount, predicate, message, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let last = null
+  while (Date.now() < deadline) {
+    last = await b23SampleCell(target, cell, rowCount, colCount)
+    if (last.found && predicate(last)) {
+      return last
+    }
+    await target.waitForTimeout(100)
+  }
+  throw new Error(`${message}（最后一次取色：${JSON.stringify(last)}）`)
+}
+
+/** 等落位列表里某栋的状态标签变成期望值（读真实页面 DOM，不读接口）。 */
+async function b23WaitRowStatus(target, buildingName, expected, timeout = 15000) {
+  await target.waitForFunction(
+    ({ name, want }) => {
+      const rows = Array.from(document.querySelectorAll('.el-table__row'))
+      const row = rows.find((r) => (r.textContent ?? '').includes(name))
+      const tag = row?.querySelector('[data-testid="map-row-status"]')
+      return (tag?.textContent ?? '').trim() === want
+    },
+    { name: buildingName, want: expected },
+    { timeout }
+  )
+}
+
+// ---------- 第 40 条（D32）：出入口 ▲ 与落位状态解耦 ----------
+await check(
+  '批次23：整栋摧毁后出入口格（自身 RUINS）仍画 ▲（白填 + 深色描边取色命中），撤下后同区域白填归零（§30.6 / D32-40）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const { mapId, mapBuildingId, entrance } = await b23PrepareMapWithPlacement('a')
+
+    await page.goto(`${BASE}/maps/${mapId}`, { waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.viewport canvas', { timeout: 15000 })
+    await waitForRowText(page, B23_BUILDING_NAME)
+    await b23WaitRowStatus(page, B23_BUILDING_NAME, '完好')
+    const row = page.locator('.el-table__row').filter({ hasText: B23_BUILDING_NAME }).first()
+
+    // ① 完好时出入口本来就画 ▲：同一套取色器先证明「找的格子对、画布已绘制」（否则后面取到全黑也像通过）
+    const intactSample = await b23WaitCell(
+      page,
+      entrance,
+      B23_MAP_ROWS,
+      B23_MAP_COLS,
+      (s) => s.white >= B23_WHITE_MIN && s.dark >= B23_DARK_MIN,
+      '完好落位的出入口格就该画出 ▲（白填 + 深色描边）'
+    )
+
+    // ② 整栋摧毁（界面操作，走真实二次确认）
+    await row.getByRole('button', { name: '摧毁' }).click()
+    await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+    await b23WaitRowStatus(page, B23_BUILDING_NAME, '已摧毁')
+
+    // ③ 前置事实必须成立：出入口那一格**自己是 RUINS**、isEntrance 仍是 1（不然这条判据测不到 D32）
+    const afterDestroy = await apiProbe(page, `/api/maps/${mapId}/buildings`, 'GET')
+    const destroyed = (afterDestroy.body?.data ?? []).find((p) => p.mapBuildingId === mapBuildingId)
+    must(
+      !!destroyed && destroyed.status === 'DESTROYED',
+      `整栋摧毁后落位状态应是 DESTROYED：实际 ${JSON.stringify(destroyed?.status)}`
+    )
+    const destroyedEntrance = (destroyed.cells ?? []).find(
+      (c) => c.rowNo === entrance.rowNo && c.colNo === entrance.colNo
+    )
+    must(
+      !!destroyedEntrance && destroyedEntrance.isEntrance === 1 && destroyedEntrance.cellType === 'RUINS',
+      `出入口格摧毁后自身必须仍是 isEntrance=1 且 cellType=RUINS（D32 的问题就在这里）：${JSON.stringify(
+        destroyedEntrance
+      )}`
+    )
+
+    // ④ 取色：白填与深色描边都要命中足够像素（阈值推导见本节开头）
+    const ruinedSample = await b23WaitCell(
+      page,
+      entrance,
+      B23_MAP_ROWS,
+      B23_MAP_COLS,
+      (s) => s.white >= B23_WHITE_MIN && s.dark >= B23_DARK_MIN,
+      '整栋摧毁后出入口格（自身 RUINS）仍应画出 ▲（白填 + 深色描边）'
+    )
+    await page.screenshot({ path: path.join(OUT, '40-d32-entrance-ruins.png') })
+
+    // ⑤ 撤下该落位：同一区域不再有 ▲ 的白填，且地面绿回来（证明画布真重画了这一格）
+    await row.getByRole('button', { name: '撤下' }).click()
+    await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+    const removedSample = await b23WaitCell(
+      page,
+      entrance,
+      B23_MAP_ROWS,
+      B23_MAP_COLS,
+      (s) => s.white <= B23_WHITE_ABSENT_MAX && s.floor >= B23_FLOOR_MIN,
+      '撤下后同一格不该再有 ▲ 的白填（且地面色回来）'
+    )
+    const afterRemove = await apiProbe(page, `/api/maps/${mapId}/buildings`, 'GET')
+    const removed = (afterRemove.body?.data ?? []).find((p) => p.mapBuildingId === mapBuildingId)
+    must(
+      !!removed && removed.status === 'REMOVED',
+      `撤下后落位状态应是 REMOVED：实际 ${JSON.stringify(removed?.status)}`
+    )
+
+    console.log(
+      `      [第40条取色] 完好=${JSON.stringify(intactSample)} 摧毁=${JSON.stringify(
+        ruinedSample
+      )} 撤下后=${JSON.stringify(removedSample)}`
+    )
+    const fresh = pageErrors.slice(before)
+    must(fresh.length === 0, `D32 出入口判据这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+  }
+)
+
+// ---------- 第 41 条（D33）：整栋复原 ----------
+await check(
+  '批次23：整栋摧毁后点「整体复原」→ 状态回完好、所有格非 RUINS，再对完好落位调 → 40902（§30.6 / D33-41）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const { mapId, buildingId, mapBuildingId } = await b23PrepareMapWithPlacement('b')
+
+    await page.goto(`${BASE}/maps/${mapId}`, { waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.viewport canvas', { timeout: 15000 })
+    await waitForRowText(page, B23_BUILDING_NAME)
+    await b23WaitRowStatus(page, B23_BUILDING_NAME, '完好')
+    const row = page.locator('.el-table__row').filter({ hasText: B23_BUILDING_NAME }).first()
+
+    // ① 建图 → 摆建筑（前置已由接口完成）→ 完好落位**不给**「整体复原」动作
+    must(
+      (await row.locator('[data-testid="map-row-restore-all"]').count()) === 0,
+      '完好落位不该出现「整体复原」动作（INTACT 不是可复原状态）'
+    )
+    await row.getByRole('button', { name: '摧毁' }).click()
+    await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+    await b23WaitRowStatus(page, B23_BUILDING_NAME, '已摧毁')
+
+    // 摧毁后所有物化格都是 RUINS（复原前的事实，复原成功才有意义）
+    const destroyedList = await apiProbe(page, `/api/maps/${mapId}/buildings`, 'GET')
+    const destroyedRow = (destroyedList.body?.data ?? []).find((p) => p.mapBuildingId === mapBuildingId)
+    must(
+      !!destroyedRow && (destroyedRow.cells ?? []).every((c) => c.cellType === 'RUINS'),
+      `整栋摧毁后所有物化格都应是 RUINS：实际 ${JSON.stringify(
+        (destroyedRow?.cells ?? []).map((c) => c.cellType)
+      )}`
+    )
+
+    // ② 点「整体复原」（界面按钮 + 二次确认），并抓住那次真实响应
+    const restoreBtn = row.locator('[data-testid="map-row-restore-all"]')
+    await restoreBtn.waitFor({ state: 'visible', timeout: 15000 })
+    const restoreResponse = page.waitForResponse(
+      (r) =>
+        r.request().method() === 'POST' &&
+        new URL(r.url()).pathname === `/api/maps/${mapId}/buildings/${mapBuildingId}/restore`,
+      { timeout: 15000 }
+    )
+    await restoreBtn.click()
+    await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+    const restoredResp = await restoreResponse
+    must(restoredResp.ok(), `整栋复原应成功：实际 HTTP ${restoredResp.status()}`)
+    const restoredBody = await restoredResp.json()
+    must(restoredBody?.code === 0, `整栋复原响应 code 应为 0：实际 ${JSON.stringify(restoredBody)}`)
+    const restored = restoredBody.data ?? {}
+    must(
+      restored.status === 'INTACT',
+      `整栋复原后响应里的 status 应为 INTACT：实际 ${JSON.stringify(restored.status)}`
+    )
+    must(
+      (restored.cells ?? []).length > 0 && restored.cells.every((c) => c.cellType !== 'RUINS'),
+      `整栋复原后响应里的物化格应全部非 RUINS：实际 ${JSON.stringify(
+        (restored.cells ?? []).map((c) => c.cellType)
+      )}`
+    )
+
+    // ③ 画面：落位列表的状态标签回到「完好」；完好落位不再留着「整体复原」动作
+    await b23WaitRowStatus(page, B23_BUILDING_NAME, '完好')
+    must(
+      (await row.locator('[data-testid="map-row-restore-all"]').count()) === 0,
+      '复原成功后（已是完好）不该还留着「整体复原」动作'
+    )
+
+    // ④ 接口抽样：落位列表里的状态与物化格；五项必须与建筑模板同局部坐标逐字一致
+    const listedProbe = await apiProbe(page, `/api/maps/${mapId}/buildings`, 'GET')
+    const listed = (listedProbe.body?.data ?? []).find((p) => p.mapBuildingId === mapBuildingId)
+    must(!!listed && listed.status === 'INTACT', `落位列表里状态应回 INTACT：实际 ${JSON.stringify(listed?.status)}`)
+    must(
+      (listed.cells ?? []).every((c) => c.cellType !== 'RUINS'),
+      `落位列表里所有物化格都应非 RUINS：实际 ${JSON.stringify((listed.cells ?? []).map((c) => c.cellType))}`
+    )
+    const templateProbe = await apiProbe(page, `/api/buildings/${buildingId}`, 'GET')
+    const templateByLocal = new Map(
+      (templateProbe.body?.data?.cells ?? []).map((c) => [`${c.rowNo}:${c.colNo}`, c])
+    )
+    for (const c of listed.cells ?? []) {
+      const localKey = `${c.rowNo - listed.originRow}:${c.colNo - listed.originCol}`
+      const t = templateByLocal.get(localKey)
+      must(!!t, `复原后的格子 ${localKey} 在建筑模板里应有同局部坐标的格子`)
+      must(
+        c.cellType === t.cellType &&
+          c.passable === t.passable &&
+          c.moveCost === t.moveCost &&
+          (c.effectDesc ?? null) === (t.effectDesc ?? null) &&
+          c.isEntrance === t.isEntrance,
+        `复原必须按模板同局部坐标抄回五项：格子 ${localKey} 期望 ${JSON.stringify({
+          cellType: t.cellType,
+          passable: t.passable,
+          moveCost: t.moveCost,
+          effectDesc: t.effectDesc,
+          isEntrance: t.isEntrance
+        })}，实际 ${JSON.stringify({
+          cellType: c.cellType,
+          passable: c.passable,
+          moveCost: c.moveCost,
+          effectDesc: c.effectDesc,
+          isEntrance: c.isEntrance
+        })}`
+      )
+    }
+
+    // ⑤ 对「完好」落位再调一次 → 40902（契约 §30.3 判定顺序第 4 条）
+    const againProbe = await apiProbe(page, `/api/maps/${mapId}/buildings/${mapBuildingId}/restore`, 'POST')
+    must(
+      againProbe.status === 409 && againProbe.body?.code === 40902,
+      `对完好落位再整体复原必须 409/40902：实际 ${againProbe.status}/${againProbe.body?.code}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '41-d33-restore-all.png') })
+    const fresh = pageErrors.slice(before)
+    must(fresh.length === 0, `D33 整体复原这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+  }
+)
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

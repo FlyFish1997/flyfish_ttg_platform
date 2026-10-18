@@ -1,5 +1,6 @@
 import { http } from './client'
 import type {
+  AdminUserView,
   BattleActionView,
   BattleDetailView,
   BattleParticipantView,
@@ -99,6 +100,9 @@ export const adminApi = {
   /**
    * 建店家账号（Q-48）。批次 22（契约 §29.3 / D40）：请求体加**必填 `groupId`**——
    * 组必须存在且为**启用**状态（缺失/空 `40000`、不存在 `40419`、停用 `40902`）。
+   *
+   * 批次 23（契约 §30.3 / D45）：响应由 `UserProfile` 改为 {@link AdminUserView}
+   * （多 `groupId` / `groupName`，与 `GET /api/admin/users` 同视图）；`/api/users/me` 不变。
    */
   createShop: (body: {
     loginName: string
@@ -106,7 +110,7 @@ export const adminApi = {
     groupId: string
     nickname?: string
     phone?: string
-  }) => http.post<UserProfile>('/api/admin/shops', body),
+  }) => http.post<AdminUserView>('/api/admin/shops', body),
 
   /**
    * 账号管理（契约 §12.1）：列出**店家与玩家**，**不含管理员**（管理员之间互不管，避免自锁）。
@@ -579,7 +583,17 @@ export const placementApi = {
   restoreCell: (mapId: string, mapBuildingId: string, rowNo: number, colNo: number) =>
     http.post<MapBuildingDetailView>(
       `/api/maps/${mapId}/buildings/${mapBuildingId}/cells/${rowNo}/${colNo}/restore`
-    )
+    ),
+
+  /**
+   * **整栋复原**（契约 §30.3 / D33，批次 23）：一次事务把该落位的**全部**物化格
+   * 按建筑模板同局部坐标抄回五项，状态回 `INTACT`，并写 1 行操作日志（`MAP_BUILDING_RESTORE`）。
+   *
+   * 只允许 `status = DESTROYED` 的落位；`INTACT` / `REMOVED` → `40902`。
+   * 响应 = {@link MapBuildingDetailView}（与逐格 `restoreCell` 同形状）。
+   */
+  restoreAll: (mapId: string, mapBuildingId: string) =>
+    http.post<MapBuildingDetailView>(`/api/maps/${mapId}/buildings/${mapBuildingId}/restore`)
 }
 
 export const dictApi = {

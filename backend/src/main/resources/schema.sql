@@ -895,6 +895,40 @@ alter table public.t_map add constraint if not exists pk_t_map primary key (map_
 
 create unique index if not exists uq_t_map_chapter on public.t_map (chapter_id);
 
+-- ======== t-operation-log.json ========
+create table if not exists public.t_operation_log (
+    log_id varchar(32) not null,
+    operator_id varchar(32),
+    action_type varchar(64),
+    target_type varchar(64),
+    target_id varchar(32),
+    detail varchar(2000),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_operation_log is '操作日志（关键写操作的留痕；本批只写不读，D34 仓库容量调整复用）';
+comment on column public.t_operation_log.log_id is '日志ID';
+comment on column public.t_operation_log.operator_id is '操作人（user_id）';
+comment on column public.t_operation_log.action_type is '动作类别（取字典 OPERATION_ACTION）';
+comment on column public.t_operation_log.target_type is '目标类型（如 MAP_BUILDING / WAREHOUSE / USER）';
+comment on column public.t_operation_log.target_id is '目标主键（按 target_type 解释）';
+comment on column public.t_operation_log.detail is '附加说明（JSON 文本：本批写 mapId / mapName / buildingName 等）';
+comment on column public.t_operation_log.created_at is '创建时间（= 操作发生时间）';
+comment on column public.t_operation_log.updated_at is '最后修改时间';
+comment on column public.t_operation_log.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_operation_log.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_operation_log.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_operation_log add constraint if not exists pk_t_operation_log primary key (log_id);
+
+create index if not exists idx_t_operation_log_01 on public.t_operation_log (target_type, target_id);
+
+create index if not exists idx_t_operation_log_02 on public.t_operation_log (operator_id, created_at);
+
 -- ======== t-profession-level-exp.json ========
 create table if not exists public.t_profession_level_exp (
     profession_level_exp_id varchar(32) not null,
@@ -1817,3 +1851,8 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_9709aa2aca74d1383da006f9e31', 'BATTLE_ACTION_TYPE', 'WEAPON_DAMAGE', '武器伤害', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'WEAPON_DAMAGE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_57ae1b93f1bc87d76a821d2cb3d', 'OPERATION_ACTION', 'MAP_BUILDING_RESTORE', '整栋复原', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'MAP_BUILDING_RESTORE');

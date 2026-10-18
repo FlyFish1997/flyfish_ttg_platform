@@ -201,11 +201,21 @@ public class ChapterService {
     }
 
     /**
-     * 把已挂载的章节**摘下来**，变回独立章节（Q-56）：`scenario_id` 与 `chapter_no` 一起置空。
+     * 把已挂载的章节**摘下来**，变回独立章节（Q-56 / Q-57）：`scenario_id` 与 `chapter_no` 一起置空。
      *
-     * **刻意不加状态限制**——与 {@link #attach} 对称（那边也没有状态限制）。
-     * ❓ 但"从**已发布**的剧本里摘章节要不要拦"还没有口径 → **Q-57**：
-     * 摘走一章会让已开团场次的「进度章节归属」失效（应用层校验第 5 条）。
+     * **批次 23（D37，契约 §30.3）改了两处**：
+     * 1. 新前置：**所属剧本状态为「已发布」→ `40902`**（Q-57 的答案）。只看**剧本**状态，
+     *    不看章节自身状态——判据是「剧本已经在被别人开团/上架了」，与这一章是不是草稿无关。
+     *    （已归档的剧本不在本条前置里：契约 §30.3 的措辞就是「已发布」。）
+     * 2. 摘除成功后，同剧本其余章节按原 `chapter_no` 升序**重排为连续 1..n**：
+     *    只改 `chapter_no`，章节 id / 内容 / 归属 / 状态都不动；不留单独记录（操作痕迹看
+     *    被摘那一章的 `updated_at`）。不重排的话，摘走中间章会留下 `1, 3, 4` 这样的空洞，
+     *    而下一次 attach 又要避开这些号，序号空间会越来越碎。
+     *
+     * 重排必须规避 `uq_t_chapter_scenario_no` 唯一索引：直接把 `3` 改成 `2` 时，`2` 可能还
+     * 被未处理的章节占着。做法是**同一事务里两段 flush**——先把同剧本剩余章节的 `chapter_no`
+     * 全部置空并 flush（NULL 在唯一索引里互不冲突），再赋最终值 `1..n` 并 flush；
+     * 中间态只在事务内可见，不会漏给别的读请求。
      *
      * 摘除**不改变归属人**：已挂载章节的主人本来就是剧本的创建者，而它的 `creator_id`
      * 在转让剧本时也一并更新过，所以摘下来之后主人还是同一个。
@@ -216,10 +226,32 @@ public class ChapterService {
         if (chapter.getScenarioId() == null) {
             throw new BizException(ErrorCode.CONFLICT, "这一章本来就是独立章节，没有被任何剧本使用");
         }
+        String scenarioId = chapter.getScenarioId();
+
+        // Q-57：已发布的剧本不允许摘章节（只看剧本状态；不新增错误码，复用 40902）
+        if (ContentStatuses.SCENARIO_PUBLISHED.equals(
+                scenarioService.requireById(scenarioId).getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "所属剧本已发布，不能摘章节——摘走会让已开团场次的进度章节归属失效");
+        }
 
         chapter.setScenarioId(null);
         chapter.setChapterNo(null);
         chapter.setUpdatedAt(LocalDateTime.now());
+        chapterRepository.flush();
+
+        // 剩余章节按**原**序号升序读出（顺序就是重排后的顺序）
+        List<ChapterEntity> remaining = chapterRepository.findByScenarioIdOrderByChapterNoAsc(scenarioId);
+        // 第一段 flush：全部先置空，腾出所有序号位（NULL 在唯一索引里互不冲突）
+        for (ChapterEntity sibling : remaining) {
+            sibling.setChapterNo(null);
+        }
+        chapterRepository.flush();
+        // 第二段 flush：赋最终值 1..n，此时目标序号全部空闲，唯一索引不会撞
+        for (int i = 0; i < remaining.size(); i++) {
+            remaining.get(i).setChapterNo(i + 1);
+        }
+        chapterRepository.flush();
         return chapter;
     }
 

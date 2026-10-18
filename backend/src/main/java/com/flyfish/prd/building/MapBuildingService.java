@@ -5,6 +5,8 @@ import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.map.MapCellTypes;
 import com.flyfish.prd.map.MapEntity;
 import com.flyfish.prd.map.MapRepository;
+import com.flyfish.prd.operationlog.OperationLogActions;
+import com.flyfish.prd.operationlog.OperationLogService;
 import com.flyfish.prd.scenario.ChapterEntity;
 import com.flyfish.prd.scenario.ChapterService;
 import com.flyfish.prd.user.UserService;
@@ -15,6 +17,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -45,6 +48,7 @@ public class MapBuildingService {
     private final BuildingCellRepository buildingCellRepository;
     private final BuildingService buildingService;
     private final ChapterService chapterService;
+    private final OperationLogService operationLogService;
 
     public MapBuildingService(MapRepository mapRepository,
                               MapBuildingRepository placementRepository,
@@ -52,7 +56,8 @@ public class MapBuildingService {
                               BuildingRepository buildingRepository,
                               BuildingCellRepository buildingCellRepository,
                               BuildingService buildingService,
-                              ChapterService chapterService) {
+                              ChapterService chapterService,
+                              OperationLogService operationLogService) {
         this.mapRepository = mapRepository;
         this.placementRepository = placementRepository;
         this.placementCellRepository = placementCellRepository;
@@ -60,6 +65,7 @@ public class MapBuildingService {
         this.buildingCellRepository = buildingCellRepository;
         this.buildingService = buildingService;
         this.chapterService = chapterService;
+        this.operationLogService = operationLogService;
     }
 
     // ---------- 落位 ----------
@@ -291,6 +297,82 @@ public class MapBuildingService {
         placement.setStatus(MapBuildingStatuses.REMOVED);
         placement.setUpdatedAt(LocalDateTime.now());
         return BuildingDtos.MapBuildingView.of(placement, building);
+    }
+
+    // ---------- 整栋复原（批次 23 / D33）----------
+
+    /**
+     * 整栋复原：{@code DESTROYED → INTACT}，把该落位的**全部物化格**按建筑模板的**同局部坐标**
+     * 抄回五项（`cellType / passable / moveCost / effectDesc / isEntrance`），并**在同一事务里**
+     * 写 1 行操作日志（§30.3）。
+     *
+     * 判定顺序（契约 §30.3 写死，全部复用既有错误码）：
+     * ```
+     * ① 地图不存在 / 不可见          → 40407
+     * ② 落位不存在 / 不属于该地图    → 40409
+     * ③ 建筑不是 ENABLED（含已删除） → 40902
+     * ④ 落位不是 DESTROYED           → 40902（INTACT 与 REMOVED 都不复原）
+     * ⑤ 成功：物化格全非 RUINS、状态 INTACT、日志 +1 行
+     * ```
+     * 与逐格 {@link #restoreCell} 的差别：那条**只动一格**，且「已摧毁的落位全格恢复后自动回完好」；
+     * 这条是**一次动作把整栋拉回来**，且日志只在整栋复原写（逐格恢复不写日志）。
+     *
+     * 日志与复原共用调用方事务（{@link OperationLogService} 不加新事务），
+     * 所以**日志写失败 → 整栋复原一起回滚**。
+     */
+    @Transactional
+    public BuildingDtos.MapBuildingDetailView restoreAll(String mapId, String mapBuildingId, String userId) {
+        MapEntity map = requireOwnedMap(mapId, userId);                              // ① 40407
+        MapBuildingEntity placement = requirePlacementOnMap(mapId, mapBuildingId);   // ② 40409
+
+        BuildingEntity building = requireBuildingOf(placement);
+        if (!BuildingStatuses.ENABLED.equals(building.getStatus())) {                // ③ 40902
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "建筑当前状态是 " + building.getStatus() + "，只有启用的建筑能整栋复原");
+        }
+        if (!MapBuildingStatuses.DESTROYED.equals(placement.getStatus())) {          // ④ 40902
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "落位当前状态是 " + placement.getStatus() + "，只有已摧毁的落位能整栋复原");
+        }
+
+        List<MapBuildingCellEntity> cells = placementCellRepository
+                .findByMapBuildingIdOrderByRowNoAscColNoAsc(mapBuildingId);
+        // 模板一次取回，按局部坐标建索引：N 个格子只查一次模板，不写 N+1。
+        Map<String, BuildingCellEntity> templateByLocalCoord = new HashMap<>();
+        for (BuildingCellEntity template : buildingCellRepository
+                .findByBuildingIdOrderByRowNoAscColNoAsc(building.getBuildingId())) {
+            templateByLocalCoord.put(localKey(template.getRowNo(), template.getColNo()), template);
+        }
+        for (MapBuildingCellEntity cell : cells) {
+            int localRow = cell.getRowNo() - placement.getOriginRow();
+            int localCol = cell.getColNo() - placement.getOriginCol();
+            BuildingCellEntity template = templateByLocalCoord.get(localKey(localRow, localCol));
+            if (template == null) {
+                // 正常路径走不到：物化格是从模板逐格复制出来的，形状又不可改。
+                // 留下这句是为了不产生 500，也不静默把格子改错。
+                throw new BizException(ErrorCode.CELL_COORD_OUT_OF_RANGE,
+                        "建筑模板里没有局部坐标 " + localRow + "," + localCol + "，无法整栋复原");
+            }
+            cell.restoreFrom(template);
+        }
+
+        placement.setStatus(MapBuildingStatuses.INTACT);
+        placement.setUpdatedAt(LocalDateTime.now());
+
+        // 操作日志与复原同一事务；detail 字段名由契约 §30.3 写死。
+        Map<String, Object> logDetail = new LinkedHashMap<>();
+        logDetail.put("mapId", map.getMapId());
+        logDetail.put("mapName", map.getMapName());
+        logDetail.put("buildingName", building.getBuildingName());
+        operationLogService.record(userId, OperationLogActions.MAP_BUILDING_RESTORE,
+                OperationLogActions.TARGET_MAP_BUILDING, mapBuildingId, logDetail);
+
+        return placementDetail(placement);
+    }
+
+    /** 局部坐标的 Map 键（`行:列`）——物化格与模板格靠它一一对上。 */
+    private static String localKey(Integer rowNo, Integer colNo) {
+        return rowNo + ":" + colNo;
     }
 
     /** 落位必须存在、且属于这张地图——否则 40409（路径参数自洽性）。 */

@@ -109,4 +109,23 @@ public class MapBuildingController {
         return ApiResponse.ok(mapBuildingService.restoreCell(
                 mapId, mapBuildingId, rowNo, colNo, CurrentUser.id()));
     }
+
+    /**
+     * 整栋复原（批次 23 / D33，契约 §30.3）：一次事务把**该落位的全部物化格**按建筑模板的
+     * 同局部坐标抄回五项、状态回 {@code INTACT}，并写 1 行操作日志。
+     *
+     * 只允许 {@code DESTROYED} 的落位；判定顺序 40407 → 40409 → 40902（建筑停用）→
+     * 40902（落位不是已摧毁）→ 成功。响应形状与逐格 {@code restore} 相同
+     * （{@link BuildingDtos.MapBuildingDetailView}）。
+     *
+     * 与逐格的 `/cells/{rowNo}/{colNo}/restore` 是**两个动作**：这里整栋拉回并留痕，
+     * 那里只动一格且不写日志。
+     */
+    @PostMapping("/{mapId}/buildings/{mapBuildingId}/restore")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<BuildingDtos.MapBuildingDetailView> restoreAll(
+            @PathVariable String mapId,
+            @PathVariable String mapBuildingId) {
+        return ApiResponse.ok(mapBuildingService.restoreAll(mapId, mapBuildingId, CurrentUser.id()));
+    }
 }

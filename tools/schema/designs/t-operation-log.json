@@ -1,0 +1,24 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_OPERATION_LOG",
+  "tableDesc": "操作日志（关键写操作的留痕；本批只写不读，D34 仓库容量调整复用）",
+  "fields": [
+    { "name": "log_id", "desc": "日志ID", "type": "字符型", "length": 32 },
+    { "name": "operator_id", "desc": "操作人（user_id）", "type": "字符型", "length": 32 },
+    { "name": "action_type", "desc": "动作类别（取字典 OPERATION_ACTION）", "type": "字符型", "length": 64 },
+    { "name": "target_type", "desc": "目标类型（如 MAP_BUILDING / WAREHOUSE / USER）", "type": "字符型", "length": 64 },
+    { "name": "target_id", "desc": "目标主键（按 target_type 解释）", "type": "字符型", "length": 32 },
+    { "name": "detail", "desc": "附加说明（JSON 文本：本批写 mapId / mapName / buildingName 等）", "type": "字符型", "length": 2000 },
+    { "name": "created_at", "desc": "创建时间（= 操作发生时间）", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["log_id"] },
+  "indexes": [
+    { "name": "idx_t_operation_log_01", "fields": ["target_type", "target_id"] },
+    { "name": "idx_t_operation_log_02", "fields": ["operator_id", "created_at"] }
+  ]
+}

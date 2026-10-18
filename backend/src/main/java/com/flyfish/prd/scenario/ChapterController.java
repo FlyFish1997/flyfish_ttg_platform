@@ -91,6 +91,9 @@ public class ChapterController {
     /**
      * 把已挂载的章节**摘下来**，变回独立章节（Q-56）。
      * 摘除不改变归属人——已挂载章节的主人是剧本的创建者，摘下来之后还是同一个。
+     *
+     * 批次 23（D37，契约 §30.3）：**所属剧本已发布 → `40902`**（Q-57），且成功摘除后
+     * 同剧本其余章节的 `chapter_no` 会被重排成连续的 1..n（响应形状不变）。
      */
     @PostMapping("/{chapterId}/detach")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)

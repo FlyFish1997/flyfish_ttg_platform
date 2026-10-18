@@ -40,6 +40,30 @@ export interface UserProfile {
   groupName: string | null
 }
 
+/**
+ * 管理员视角的账号视图（后端 `UserDtos.AdminUserView`，批次 23 · D45）。
+ *
+ * 与 {@link UserProfile} 的区别**只在两个组字段**：`/api/admin/users` 与
+ * `POST /api/admin/shops` 用它给人看「这个店 / 这个玩家属于哪个组」；
+ * 而 `/api/users/me`（自己的资料）形状不变、仍是 {@link UserProfile}。
+ * 名字与后端逐字对齐，改后端出参就同步改这里。
+ */
+export interface AdminUserView {
+  userId: string
+  userType: UserType
+  loginName: string
+  nickname: string | null
+  phone: string | null
+  avatarUrl: string | null
+  gender: string | null
+  intro: string | null
+  status: string | null
+  lastLoginAt: string | null
+  createdAt: string | null
+  groupId: string | null
+  groupName: string | null
+}
+
 // ---------- 店家分组（契约 §29，批次 22 · D40）----------
 
 /**
