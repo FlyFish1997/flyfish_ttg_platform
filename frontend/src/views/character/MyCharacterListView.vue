@@ -1,30 +1,57 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { characterApi, playerApi, professionApi, raceApi } from '../../api/endpoints'
+import { characterApi, playerApi, professionApi, raceApi, raceAttrApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
-import type { PlayerBriefView, PlayerCharacterView, ProfessionView, RaceView } from '../../api/types'
+import CopyableIdText from '../../components/common/CopyableIdText.vue'
+import type {
+  PlayerBriefView,
+  PlayerCharacterCreateRequest,
+  PlayerCharacterView,
+  ProfessionView,
+  RaceAttrView,
+  RaceView
+} from '../../api/types'
+import {
+  FREE_ATTR_POINTS,
+  NPC_ATTR_KEYS,
+  NPC_ATTR_LABELS,
+  RACE_ATTR_ZERO,
+  assignedPoints,
+  attrDeltaOf,
+  checkNpcAttrs,
+  checkNpcLevel,
+  filledAttrKeys,
+  isAttrComplete,
+  raceNumbersOf,
+  remainingPoints
+} from './attrRules'
+import type { NpcAttrKey } from './attrRules'
 
 /**
  * 我的角色卡（`docs/接口契约.md` §14.2，`/api/characters`）。**玩家侧主页面**。
  *
  * 四条口径直接体现在实现里：
- * 1. **只有身份类字段**：数值（等级 / 经验 / 五项属性 / 资源点）**只在店家建 NPC 卡时写入**
- *    （契约 §25.9）；玩家卡建卡不写数值，出参里这 17 个字段恒为 `null`（§25.4），
- *    所以本页**一个数值输入框都没有**——不是漏了，是加了就是错的；
+ * 1. **建卡可写数值（批次 21 · §28.2 / D35）**：等级 + 五项属性只在**建卡**时提交，
+ *    规则与店家建 NPC 卡**完全一致**（复用 `./attrRules`，不复制第二套）：五项同给同省、
+ *    每项 ≥ 该种族族值、`Σ(属性 − 种族值)` 正好 10 点；剩余为 0 时输入框上限卡住，加不上去。
+ *    解析与推导（生命 / 精神 / 体力上限）仍由服务端做（§25.3），表单里没有这些字段。
+ *    **改卡接口仍不收数值**（§28.2 末段），所以编辑态不显示数值输入、也不提交它们；
  * 2. **只改非空项**（与 NPC 共用同一套 `CharacterService`）：编辑**只提交真正改动过的字段**，
  *    "清空一个原有值"在后端没有口径（传空串会被当成值写进去），所以给明确提示而不是静默失败；
  * 3. **转让 = 这张卡不再属于我**：接收方必须是**玩家**账号（转给店家/管理员、转给自己都是 `40000`），
  *    选人走 §14.5 的 `GET /api/players?keyword=`（**keyword ≥ 2 字、最多 20 条**——这是契约里有意的隐私限制，
- *    所以下拉是"远程搜索"而不是一次性列全部玩家）。
+ *    所以下拉是"远程搜索"而不是一次性列全部玩家）；
  * 4. **物品面板复用 `CharacterItemsPanel`**（§26.5，批次 19 补上）：玩家卡与 NPC 卡共用同一条
  *    `/api/characters/{id}/items`（§26.3），权限按卡主由后端判；本页只在行上加「物品」入口，
  *    弹窗里挂同一个组件、**关闭即卸载**——再次打开重新拉取，避免展示上一次的陈旧行。
  * 5. **种族 / 职业是启用项下拉**（批次 20 · §27.6）：建卡表单不再手填 ID，选项显示名称、值用 ID；
  *    列表 / 详情显示名称，**拿不到名称回退 ID**。两个定义列表默认只返回启用项（§27.1）；
  *    加载失败时降级为手填 ID，**不挡建卡**。
+ * 6. **32 位 `user_id` 展示（批次 21 · §28.4 / D36）**：列表里角色名下方、转让选人下拉与已选摘要里
+ *    显示响应里的 `userId`（灰色小字、点击复制）；**不拿登录名 / 昵称替代**。
  *
  * ⚠️ 交接点：本页 import 的 `characterApi` / `playerApi` / `PlayerCharacterView` / `PlayerBriefView`
  * 由 Lead 串行加进 `src/api/endpoints.ts` + `types.ts`（该目录是冻结契约，我不动）。
@@ -39,14 +66,30 @@ const saving = ref(false)
 /** 非空 = 编辑态；空 = 新建态。 */
 const editingId = ref('')
 const editingOriginal = ref<PlayerCharacterView | null>(null)
-const form = reactive({
+const form = reactive<{
+  characterName: string
+  gender: string
+  raceId: string
+  professionId: string
+  portraitUrl: string
+  background: string
+  /** 不填 = `null` / `undefined`（清空 `el-input-number` 给的是 `null`，初始值是 `undefined`）。 */
+  level: number | null | undefined
+  attrs: Record<NpcAttrKey, number | null | undefined>
+}>({
   characterName: '',
   gender: '',
   raceId: '',
   professionId: '',
   portraitUrl: '',
-  background: ''
+  background: '',
+  level: undefined,
+  attrs: emptyAttrs()
 })
+
+function emptyAttrs(): Record<NpcAttrKey, number | null | undefined> {
+  return { strength: undefined, constitution: undefined, spirit: undefined, agility: undefined, charm: undefined }
+}
 
 // ---- 详情（只读抽屉）----
 const detailVisible = ref(false)
@@ -97,6 +140,65 @@ const professionDefById = computed(() => {
   return m
 })
 
+/**
+ * 种族值表（§25.5 的 `GET /api/race-attrs`）：建卡时算「种族值 / 已分配 / 剩余」用。
+ *
+ * **进页面拉一次**；失败也不挡建卡，只是五项种族值按 0 算（§25.1 的读法：无行 / NULL 按 0）。
+ * 与 NPC 建卡共用同一套 `./attrRules`，这里不复制规则。
+ */
+const raceAttrs = ref<RaceAttrView[]>([])
+const raceAttrLoading = ref(false)
+const raceAttrError = ref('')
+
+const raceAttrById = computed(() => {
+  const m = new Map<string, RaceAttrView>()
+  for (const r of raceAttrs.value) {
+    m.set(r.raceId, r)
+  }
+  return m
+})
+
+/** 按 `raceId` **精确匹配**（与 NPC 建卡同一读法，§25.1）。 */
+const matchedRace = computed<RaceAttrView | null>(() => {
+  const id = form.raceId.trim()
+  return id ? (raceAttrById.value.get(id) ?? null) : null
+})
+
+/** 五项种族值：匹配不到 → 全 0（契约就是这么读的，不是"未知"）。 */
+const raceNumbers = computed(() => {
+  const matched = matchedRace.value
+  return matched ? raceNumbersOf(matched) : RACE_ATTR_ZERO
+})
+
+const assigned = computed(() => assignedPoints(form.attrs, raceNumbers.value))
+const remaining = computed(() => remainingPoints(form.attrs, raceNumbers.value))
+const filledCount = computed(() => filledAttrKeys(form.attrs).length)
+const attrsComplete = computed(() => isAttrComplete(form.attrs))
+
+/**
+ * 单个属性输入框的**输入上限**：`当前值 + 剩余点数`（未填时 = `种族值 + 剩余点数`）。
+ * 剩余为 0 时上限 = 当前值 → **加不上去**（契约 §28.6 第 34 条「超过可分配点数时不能增加」）。
+ * 这只是输入层的便利；真正的拦截仍在 `checkNpcAttrs` + 服务端。
+ */
+function attrMax(key: NpcAttrKey): number {
+  const current = form.attrs[key]
+  const base = typeof current === 'number' ? current : raceNumbers.value[key]
+  return base + Math.max(remaining.value, 0)
+}
+
+/** 单个属性的净增量文案（与 NPC 建卡同一写法）。 */
+function deltaLabel(key: NpcAttrKey): string {
+  const delta = attrDeltaOf(key, form.attrs, raceNumbers.value)
+  return delta === null ? '未填' : `分配 ${delta > 0 ? '+' : ''}${delta}`
+}
+
+/** 提交前要拦的问题：等级（§25.2 第 1 条）+ 属性（第 2/3/4/5 条），顺序与服务端一致。 */
+const precheckIssues = computed(() => {
+  const attrIssues = checkNpcAttrs(form.attrs, raceNumbers.value)
+  const levelIssue = checkNpcLevel(form.level)
+  return levelIssue ? [levelIssue, ...attrIssues] : attrIssues
+})
+
 /** 下拉选项文案：**显示名称，值用 ID**（§27.6）；名称取不到退成 ID。 */
 function raceLabel(r: RaceView): string {
   return r.raceName?.trim() || r.raceId
@@ -129,7 +231,12 @@ const defsErrorText = computed(() => {
   return parts.length > 0 ? `${parts.join('；')}（已降级为手填 ID，不影响建卡）` : ''
 })
 
-const detailRows = computed<{ label: string; value: string }[]>(() => {
+/** 数值字段一律可空：`null` 显示「—」，**不要当 0**（§25.4）。 */
+function num(value: number | null | undefined): string {
+  return value === null || value === undefined ? '—' : String(value)
+}
+
+const detailRows = computed<{ label: string; value: string; testid?: string }[]>(() => {
   const c = detail.value
   if (!c) {
     return []
@@ -143,6 +250,16 @@ const detailRows = computed<{ label: string; value: string }[]>(() => {
     { label: '性别', value: dict.label('GENDER', c.gender) || '—' },
     { label: '种族', value: raceNameOf(c.raceId) },
     { label: '职业', value: professionNameOf(c.professionId) },
+    // ---- 数值（批次 21 · D35）：建卡给了就填、没给仍是「—」（§28.2 修订 §25.4）----
+    { label: '等级', value: num(c.level), testid: 'my-card-detail-level' },
+    { label: '力量', value: num(c.strength), testid: 'my-card-detail-strength' },
+    { label: '体质', value: num(c.constitution), testid: 'my-card-detail-constitution' },
+    { label: '精神', value: num(c.spirit), testid: 'my-card-detail-spirit' },
+    { label: '敏捷', value: num(c.agility), testid: 'my-card-detail-agility' },
+    { label: '魅力', value: num(c.charm), testid: 'my-card-detail-charm' },
+    { label: '生命上限', value: num(c.maxHealthPoint), testid: 'my-card-detail-max-health' },
+    { label: '精神上限', value: num(c.maxSpiritPoint), testid: 'my-card-detail-max-spirit' },
+    { label: '体力上限', value: num(c.maxStaminaPoint), testid: 'my-card-detail-max-stamina' },
     { label: '立绘地址', value: c.portraitUrl ?? '—' },
     { label: '角色介绍', value: c.background ?? '—' },
     { label: '创建时间', value: fmt(c.createdAt) },
@@ -227,6 +344,20 @@ async function loadDefinitions(): Promise<void> {
   }
 }
 
+/** 拉种族值表（§25.5，登录即可）。失败只记提示，**不挡建卡**：五项种族值按 0 算。 */
+async function loadRaceAttrs(): Promise<void> {
+  raceAttrLoading.value = true
+  raceAttrError.value = ''
+  try {
+    raceAttrs.value = (await raceAttrApi.list()) ?? []
+  } catch (e) {
+    raceAttrs.value = []
+    raceAttrError.value = e instanceof ApiError ? e.message : '读取种族值失败'
+  } finally {
+    raceAttrLoading.value = false
+  }
+}
+
 function resetForm(): void {
   form.characterName = ''
   form.gender = ''
@@ -234,6 +365,8 @@ function resetForm(): void {
   form.professionId = ''
   form.portraitUrl = ''
   form.background = ''
+  form.level = undefined
+  form.attrs = emptyAttrs()
 }
 
 function openCreate(): void {
@@ -272,6 +405,15 @@ async function submit(): Promise<void> {
   }
 
   const original = editingOriginal.value
+  // 建卡先本地拦一次（§28.2 镜像 §25.2 的 1–5 条）：报文与后端同码，服务端仍兜底。
+  // 编辑态不提交数值（改卡接口不收），所以不跑这套校验。
+  if (!original) {
+    const issue = precheckIssues.value[0]
+    if (issue) {
+      ElMessage.warning(issue.text)
+      return
+    }
+  }
   const patch: CharacterPatch = {}
   const cleared: string[] = []
 
@@ -338,15 +480,28 @@ async function submit(): Promise<void> {
       await characterApi.update(original.characterId, patch)
       ElMessage.success('已保存')
     } else {
-      // 新建：空串一律不传（后端把「不传」当"不引用"，空串是字段值，两者不是一回事）
-      await characterApi.create({
+      // 新建：空串一律不传（后端把「不传」当"不引用"，空串是字段值，两者不是一回事）；
+      // 数值「没填的一律不传」：都不填 → 数值全 null（旧行为不变），只填等级 → 只传等级。
+      const payload: PlayerCharacterCreateRequest = {
         characterName: name,
         gender: form.gender || undefined,
         raceId: form.raceId.trim() || undefined,
         professionId: form.professionId.trim() || undefined,
         portraitUrl: form.portraitUrl.trim() || undefined,
         background: form.background.trim() || undefined
-      })
+      }
+      if (typeof form.level === 'number') {
+        payload.level = form.level
+      }
+      if (attrsComplete.value) {
+        for (const key of NPC_ATTR_KEYS) {
+          const value = form.attrs[key]
+          if (typeof value === 'number') {
+            payload[key] = value
+          }
+        }
+      }
+      await characterApi.create(payload)
       ElMessage.success('角色卡已创建（初始状态为「草稿」，可在列表里启用）')
     }
     dialogVisible.value = false
@@ -476,6 +631,7 @@ onMounted(() => {
   void dict.load()
   void load()
   void loadDefinitions()
+  void loadRaceAttrs()
 })
 </script>
 
@@ -490,14 +646,26 @@ onMounted(() => {
       </template>
 
       <el-text size="small" type="info" class="hint">
-        本期只落身份类字段（角色名 / 性别 / 种族 / 职业 / 立绘 / 介绍）。等级、经验、属性、资源点等数值
-        <b>只在店家建 NPC 卡时写入</b>（玩家卡建卡不写数值），所以本页不提供任何数值输入框。
+        建卡时可填<b>等级 + 五项属性</b>（属性 = 该种族值 + 自由分配的 {{ FREE_ATTR_POINTS }} 点，规则与店家建 NPC 卡完全一致）；
+        生命 / 精神 / 体力上限由<b>服务端按公式推导</b>，表单里没有这几项。一个数值都不填也能建卡
+        （数值字段全为空）；<b>编辑角色卡不提交数值</b>（改卡接口不收）。
       </el-text>
 
       <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
 
       <el-table v-loading="loading" :data="list" border>
-        <el-table-column prop="characterName" label="角色名" min-width="160" />
+        <el-table-column label="角色名" min-width="200">
+          <template #default="{ row }">
+            <div class="name-cell">
+              <span>{{ row.characterName }}</span>
+              <!-- D36（§28.4）：昵称 / 名称下方灰色小字 user_id，点击复制；取的是响应里的 userId。 -->
+              <CopyableIdText :value="row.userId" testid="my-card-user-id" name="用户ID" />
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="等级" width="80">
+          <template #default="{ row }">{{ num(row.level) }}</template>
+        </el-table-column>
         <el-table-column label="性别" width="100">
           <template #default="{ row }">{{ dict.label('GENDER', row.gender) || '—' }}</template>
         </el-table-column>
@@ -603,6 +771,56 @@ onMounted(() => {
             data-testid="my-card-profession-id"
           />
         </el-form-item>
+        <!--
+          数值（批次 21 · D35 / §28.2）：**只在建卡时**可填，与店家建 NPC 卡同一套规则（复用 ./attrRules）。
+          改卡接口不收数值，所以编辑态整块隐藏——不是漏了，是加了就是错的。
+          上限与资源点当前值由服务端推导（§25.3），表单里没有这些字段。
+        -->
+        <template v-if="!editingId">
+          <el-divider content-position="left">数值（可选；不填就是空）</el-divider>
+          <el-form-item label="等级">
+            <div class="inline">
+              <el-input-number
+                v-model="form.level"
+                :precision="0"
+                :min="0"
+                placeholder="不填"
+                data-testid="my-card-level-input"
+              />
+              <el-text size="small" type="info">
+                不填 = 服务端存空（战斗按 1 读）；体力上限 = 等级×2 + 敏捷
+              </el-text>
+            </div>
+          </el-form-item>
+          <el-form-item label="五项属性">
+            <div class="attrs" v-loading="raceAttrLoading">
+              <div v-for="key in NPC_ATTR_KEYS" :key="key" class="attr">
+                <span class="attr-label">{{ NPC_ATTR_LABELS[key] }}</span>
+                <el-input-number
+                  v-model="form.attrs[key]"
+                  :precision="0"
+                  :min="0"
+                  :max="attrMax(key)"
+                  placeholder="不填"
+                  class="attr-input"
+                  :data-testid="`my-card-attr-${key}`"
+                />
+                <el-text size="small" type="info" class="attr-meta">
+                  种族 {{ raceNumbers[key] }} · {{ deltaLabel(key) }}
+                </el-text>
+              </div>
+              <el-text size="small" type="info" data-testid="my-card-points-summary">
+                种族值 <b>{{ raceNumbers.strength + raceNumbers.constitution + raceNumbers.spirit + raceNumbers.agility + raceNumbers.charm }}</b>
+                · 已分配 <b>{{ assigned }}</b> 点 · 剩余 <b>{{ remaining }}</b> 点（固定 {{ FREE_ATTR_POINTS }} 点）
+                <template v-if="filledCount > 0 && !attrsComplete">· 已填 {{ filledCount }}/5 项</template>
+              </el-text>
+              <el-text size="small" type="info">
+                五项要么都不填（数值全空），要么全填；全填时每项 ≥ 种族值，且 Σ(属性 − 种族值) = {{ FREE_ATTR_POINTS }}。
+                剩余为 0 时输入框上限会卡住，加不上去。
+              </el-text>
+            </div>
+          </el-form-item>
+        </template>
         <el-form-item label="立绘地址">
           <el-input v-model="form.portraitUrl" maxlength="500" placeholder="选填" />
         </el-form-item>
@@ -625,10 +843,35 @@ onMounted(() => {
         class="alert"
         data-testid="my-card-defs-error"
       />
-      <el-text v-if="editingId" size="small" type="info">编辑只提交改动过的字段（后端「只改非空项」）。</el-text>
+      <el-alert
+        v-if="raceAttrError"
+        :title="`${raceAttrError}（种族值算不出来，五项按 0 显示；提交仍以服务端为准）`"
+        type="warning"
+        :closable="false"
+        class="alert"
+        data-testid="my-card-race-attr-error"
+      />
+      <el-alert
+        v-if="!editingId && precheckIssues.length > 0"
+        :title="precheckIssues[0].text"
+        type="error"
+        :closable="false"
+        class="alert"
+        data-testid="my-card-precheck-error"
+      />
+      <el-text v-if="editingId" size="small" type="info">
+        编辑只提交改动过的字段（后端「只改非空项」）；改卡接口<b>不收数值</b>，所以编辑态不显示数值输入。
+      </el-text>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submit">{{ editingId ? '保存' : '创建' }}</el-button>
+        <el-button
+          type="primary"
+          :loading="saving"
+          data-testid="my-card-create-submit"
+          @click="submit"
+        >
+          {{ editingId ? '保存' : '创建' }}
+        </el-button>
       </template>
     </el-dialog>
 
@@ -636,7 +879,9 @@ onMounted(() => {
     <el-drawer v-model="detailVisible" title="角色卡详情（只读）" size="460px">
       <el-skeleton v-if="detailLoading" :rows="6" animated />
       <el-descriptions v-else-if="detailRows.length > 0" :column="1" border>
-        <el-descriptions-item v-for="d in detailRows" :key="d.label" :label="d.label">{{ d.value }}</el-descriptions-item>
+        <el-descriptions-item v-for="d in detailRows" :key="d.label" :label="d.label">
+          <span :data-testid="d.testid">{{ d.value }}</span>
+        </el-descriptions-item>
       </el-descriptions>
       <el-empty v-else description="没有读到角色卡" />
     </el-drawer>
@@ -665,8 +910,21 @@ onMounted(() => {
             :remote-method="searchPlayers"
             :loading="playerSearching"
           >
-            <el-option v-for="p in playerOptions" :key="p.userId" :label="playerLabel(p)" :value="p.userId" />
+            <el-option v-for="p in playerOptions" :key="p.userId" :label="playerLabel(p)" :value="p.userId">
+              <div class="option-cell">
+                <span>{{ playerLabel(p) }}</span>
+                <!-- D36（§28.4）：选人处昵称下方灰色小字 user_id（取响应里的 userId） -->
+                <CopyableIdText :value="p.userId" testid="my-card-transfer-user-id" name="用户ID" />
+              </div>
+            </el-option>
           </el-select>
+          <CopyableIdText
+            v-if="transferToUserId"
+            :value="transferToUserId"
+            testid="my-card-transfer-selected-user-id"
+            name="用户ID"
+            class="selected-id"
+          />
         </el-form-item>
       </el-form>
       <el-text size="small" type="info">{{ playerSearchHint }}</el-text>
@@ -703,6 +961,47 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+.name-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.option-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.3;
+}
+.selected-id {
+  display: block;
+  margin-top: 4px;
+}
+.inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.attrs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.attr {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.attr-label {
+  width: 44px;
+  color: var(--el-text-color-regular);
+}
+.attr-input {
+  width: 120px;
+}
+.attr-meta {
+  white-space: nowrap;
 }
 .hint {
   display: block;

@@ -5,6 +5,7 @@ import { adminApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
+import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import type { UserProfile } from '../../api/types'
 
 /**
@@ -16,6 +17,8 @@ import type { UserProfile } from '../../api/types'
  * 2. **玩家只读**：行上不给启用 / 禁用按钮；硬调接口 → `40305`；
  * 3. **禁用 = 踢下线**：后端同时 `token_version + 1`，他手里已签发的令牌**立刻失效**（不是"下次登录生效"）；
  * 4. 非管理员调用 → `40300`（路由 `meta.adminOnly` 先挡一道，页面里再兜一道）。
+ * 5. **32 位 `user_id` 展示（批次 21 · §28.4 / D36）**：昵称下方灰色小字显示响应里的 `userId`、
+ *    点击可复制；**不拿登录名 / 昵称替代**。
  *
  * 路由仍是 `/admin/shops`（另有别名 `/admin/users`）——`router/index.ts` 里写了为什么不能只留新路径。
  */
@@ -356,8 +359,14 @@ onMounted(() => {
             <el-link type="primary" @click="openDetail(row)">{{ row.loginName }}</el-link>
           </template>
         </el-table-column>
-        <el-table-column label="昵称" min-width="120">
-          <template #default="{ row }">{{ row.nickname ?? '—' }}</template>
+        <el-table-column label="昵称" min-width="160">
+          <template #default="{ row }">
+            <div class="name-cell">
+              <span>{{ row.nickname ?? '—' }}</span>
+              <!-- D36（§28.4）：昵称下方灰色小字 user_id（32 位主键），点击复制；取响应里的 userId。 -->
+              <CopyableIdText :value="row.userId" testid="admin-shop-user-id" name="用户ID" />
+            </div>
+          </template>
         </el-table-column>
         <el-table-column label="类型" width="100">
           <template #default="{ row }">
@@ -441,6 +450,11 @@ onMounted(() => {
 }
 .title {
   font-weight: 600;
+}
+.name-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .card-header {
   display: flex;

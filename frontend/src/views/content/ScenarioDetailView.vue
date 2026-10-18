@@ -6,6 +6,7 @@ import { ApiError } from '../../api/client'
 import { chapterApi, scenarioApi, shareApi } from '../../api/endpoints'
 import type { ChapterSummary, ScenarioView, ShareView } from '../../api/types'
 import { dict } from '../../stores/dict'
+import CopyableIdText from '../../components/common/CopyableIdText.vue'
 
 /**
  * 剧本详情：剧本信息 + 章节列表 + 章节正文 + 状态流转 + 分享授权。
@@ -15,6 +16,12 @@ import { dict } from '../../stores/dict'
  *    要改正文必须先 `chapterApi.get(chapterId)` 把正文取回来；
  * 2. **分享授权**只有剧本作者能管（别人会拿到 40302）：拿不到就只显示一句说明，
  *    不让整个页面跟着报错。
+ *
+ * 批次 21 补两处（后端零改动）：
+ * - **D39（§28.5）**：剧本详情也显示完整 32 位剧本ID（点击复制）；
+ * - **D38（§28.3）**：章节区新增「挂载独立章节」入口——用 `GET /api/chapters/mine` 列出自己名下
+ *   **未挂载**的独立章节，选一章 + 填序号（默认当前最大序号 + 1）→ `POST /api/chapters/{id}/attach`。
+ *   同序号冲突是 `40901`，**就地提示「序号已被占用」**；挂载后**不重排**（只刷新章节列表）。
  */
 const props = defineProps<{ scenarioId: string }>()
 const router = useRouter()
@@ -32,6 +39,17 @@ const shareError = ref('')
 
 const createVisible = ref(false)
 const createForm = reactive({ chapterNo: 1, chapterName: '', chapterContent: '' })
+
+// ---- 挂载独立章节（批次 21 · §28.3 / D38）----
+const attachVisible = ref(false)
+/** 候选 = `GET /api/chapters/mine` 里自己名下**未挂载**的独立章节。 */
+const attachChapters = ref<ChapterSummary[]>([])
+const attachLoading = ref(false)
+const attachSubmitting = ref(false)
+const attachChapterId = ref('')
+const attachChapterNo = ref<number | undefined>(1)
+/** 就地错误位：40901 等的提示都落在这里（不发全局 ElMessage，避免刷屏）。 */
+const attachError = ref('')
 
 const chapterVisible = ref(false)
 const chapterForm = reactive({ chapterId: '', chapterName: '', chapterContent: '' })
@@ -272,6 +290,66 @@ function doDetachChapter(row: ChapterSummary): void {
   })
 }
 
+/**
+ * 打开「挂载独立章节」弹窗（§28.3 / D38）。
+ *
+ * 候选数据来自 `GET /api/chapters/mine`——按契约它**只返回自己名下还没被任何剧本使用的章节**；
+ * 这里仍按 `scenarioId` 再过滤一遍（响应字段有 `scenarioId`，是"未挂载"的直接判据）。
+ * 序号默认 = 当前章节最大序号 + 1，可改；冲突由后端 `40901` 拦（不重排）。
+ */
+async function openAttach(): Promise<void> {
+  const maxNo = chapters.value.reduce((max, c) => Math.max(max, c.chapterNo ?? 0), 0)
+  attachChapterNo.value = maxNo + 1
+  attachChapterId.value = ''
+  attachError.value = ''
+  attachVisible.value = true
+  attachLoading.value = true
+  try {
+    const mine = (await chapterApi.listMineStandalone()) ?? []
+    attachChapters.value = mine.filter((c) => !c.scenarioId)
+    if (attachChapters.value.length === 0) {
+      attachError.value = '你名下没有未挂载的独立章节：先到「独立章节」页新建一章，再回来挂载。'
+    }
+  } catch (e) {
+    attachChapters.value = []
+    attachError.value = errText(e)
+  } finally {
+    attachLoading.value = false
+  }
+}
+
+/**
+ * 提交挂载（§28.3 / D38）：成功 → 关弹窗 + 刷新章节列表（**不重排**，列表按后端给的顺序）；
+ * `40901` → **就地**提示「序号已被占用」，弹窗不关、序号可改后重试。
+ */
+async function doAttach(): Promise<void> {
+  if (!attachChapterId.value) {
+    attachError.value = '请先选一个独立章节'
+    return
+  }
+  const no = attachChapterNo.value
+  if (typeof no !== 'number' || !Number.isInteger(no) || no < 1) {
+    attachError.value = '章节序号必须是 ≥ 1 的整数'
+    return
+  }
+  attachSubmitting.value = true
+  attachError.value = ''
+  try {
+    await chapterApi.attach(attachChapterId.value, props.scenarioId, no)
+    ElMessage.success('已挂载（未重排：其余章节序号保持不变）')
+    attachVisible.value = false
+    await loadChapters()
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 40901) {
+      attachError.value = `序号已被占用（40901）：本剧本下已有第 ${no} 章，换一个序号再试。`
+    } else {
+      attachError.value = errText(e)
+    }
+  } finally {
+    attachSubmitting.value = false
+  }
+}
+
 function doPublish(): void {
   void run(async () => {
     scenario.value = await scenarioApi.publish(props.scenarioId)
@@ -378,6 +456,10 @@ watch(
         <el-descriptions-item label="状态">
           <el-tag :type="statusTag(scenario?.status ?? '')">{{ statusLabel(scenario?.status) }}</el-tag>
         </el-descriptions-item>
+        <!-- D39（§28.5）：详情页也显示完整 32 位剧本ID（点击复制）。 -->
+        <el-descriptions-item label="剧本ID" :span="2">
+          <CopyableIdText :value="scenario?.scenarioId" testid="scenario-detail-id" name="剧本ID" />
+        </el-descriptions-item>
         <el-descriptions-item label="简介">{{ scenario?.scenarioSummary || '—' }}</el-descriptions-item>
         <el-descriptions-item label="创建者ID">{{ scenario?.creatorId }}</el-descriptions-item>
         <el-descriptions-item label="创建时间">{{ fmt(scenario?.createdAt) }}</el-descriptions-item>
@@ -393,7 +475,16 @@ watch(
       <template #header>
         <div class="card-header">
           <span>章节（{{ chapters.length }}）</span>
-          <el-button type="primary" @click="openCreateChapter">新增章节</el-button>
+          <div class="actions">
+            <el-button
+              data-testid="scenario-attach-btn"
+              :disabled="!scenario"
+              @click="openAttach"
+            >
+              挂载独立章节
+            </el-button>
+            <el-button type="primary" @click="openCreateChapter">新增章节</el-button>
+          </div>
         </div>
       </template>
 
@@ -401,7 +492,7 @@ watch(
         章节列表接口不含正文，只给字数（contentLength）；点「编辑正文」才会去取这一章的正文。「摘除」会把这一章变回独立章节。
       </el-text>
 
-      <el-table v-loading="loading" :data="chapters" border class="table">
+      <el-table v-loading="loading" :data="chapters" border class="table" data-testid="scenario-chapters-table">
         <el-table-column label="序号" width="80">
           <template #default="{ row }">{{ row.chapterNo ?? '—' }}</template>
         </el-table-column>
@@ -476,6 +567,67 @@ watch(
         </el-table>
       </template>
     </el-card>
+
+    <!-- 挂载独立章节（批次 21 · §28.3 / D38）：列自己名下未挂载的独立章节，选序号后挂上来（不重排） -->
+    <el-dialog v-model="attachVisible" title="挂载独立章节" width="620px">
+      <el-alert
+        type="info"
+        :closable="false"
+        title="列表来自「我的独立章节」里**还没被任何剧本使用**的章节。挂载只设置剧本与序号，不改变归属；挂载后不重排其它章节。"
+        class="alert"
+      />
+      <el-form label-width="110px" v-loading="attachLoading">
+        <el-form-item label="独立章节">
+          <el-select
+            v-model="attachChapterId"
+            filterable
+            clearable
+            class="grow"
+            placeholder="选一个未挂载的独立章节"
+            data-testid="scenario-attach-chapter-select"
+          >
+            <el-option
+              v-for="c in attachChapters"
+              :key="c.chapterId"
+              :label="c.chapterName"
+              :value="c.chapterId"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="章节序号">
+          <el-input-number
+            v-model="attachChapterNo"
+            :min="1"
+            :step="1"
+            :precision="0"
+            data-testid="scenario-attach-no-input"
+          />
+          <el-text size="small" type="info" class="inline-hint">
+            默认 = 当前最大序号 + 1，可改；同序号冲突返回 40901
+          </el-text>
+        </el-form-item>
+      </el-form>
+      <el-alert
+        v-if="attachError"
+        :title="attachError"
+        type="warning"
+        :closable="false"
+        class="alert"
+        data-testid="scenario-attach-error"
+      />
+      <template #footer>
+        <el-button @click="attachVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="attachSubmitting"
+          :disabled="!attachChapterId || attachLoading"
+          data-testid="scenario-attach-submit"
+          @click="doAttach"
+        >
+          挂载
+        </el-button>
+      </template>
+    </el-dialog>
 
     <!-- 新增章节 -->
     <el-dialog v-model="createVisible" title="新增章节" width="640px">

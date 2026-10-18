@@ -43,10 +43,10 @@ import java.util.List;
  * - **第 20 条**：**复制一律没有落点**——NPC 复制要授权表 + Q-46 未定，玩家卡**明确不可复制**；
  *   所以本类与两个控制器里**没有任何复制方法**（不是忘了，是校验第 20 条的另一半）。
  *
- * ⚠️ **数值列的写入面只有一处**（批次 17，契约 §25）：`create` 里的 {@link #applyNumbers}
- * 只在**建立 NPC 卡**时被调用，写等级 + 五项属性 + 由服务端推导的三种上限与当前值。
- * 玩家卡建卡（{@code createPlayer}）传 {@link CharacterDtos.CharacterNumbers#NONE}，**不写数值**；
- * 改卡接口（{@code update} / {@code updateOfKind}）**签名里没有数值字段**，不是"忘了判"。
+ * ⚠️ **数值列的写入面只有一处**（批次 17 契约 §25；批次 21 D35 扩到玩家卡）：`create` 与
+ * `createPlayer` **都**经 {@link #applyNumbers} 写等级 + 五项属性 + 由服务端推导的三种上限与当前值。
+ * 不给数值的旧请求一个字符也不写（§25.2 第 6 条）；改卡接口（`update` / `updateOfKind`）
+ * **签名里没有数值字段**，不是"忘了判"。
  */
 @Service
 public class CharacterService {
@@ -95,7 +95,10 @@ public class CharacterService {
                 characterName, gender, raceId, professionId, portraitUrl, background, numbers);
     }
 
-    /** 建玩家卡（§14.2）：类别强制 {@code PLAYER}，**数值一个都不写**（§4.5 第 3 条 / §25.4）。 */
+    /**
+     * 建玩家卡（§14.2；批次 21 D35 起支持可选数值，§28.2）：类别强制 {@code PLAYER}，
+     * **数值规则与 NPC 卡完全一致**——同一个 {@link #applyNumbers}，不给数值照样不写（§25.2 第 6 条）。
+     */
     @Transactional
     public CharacterEntity createPlayer(String ownerId,
                                         String characterName,
@@ -103,18 +106,18 @@ public class CharacterService {
                                         String raceId,
                                         String professionId,
                                         String portraitUrl,
-                                        String background) {
+                                        String background,
+                                        CharacterDtos.CharacterNumbers numbers) {
         return createOfKind(CharacterKinds.PLAYER, ownerId,
-                characterName, gender, raceId, professionId, portraitUrl, background,
-                CharacterDtos.CharacterNumbers.NONE);
+                characterName, gender, raceId, professionId, portraitUrl, background, numbers);
     }
 
     /**
      * 建卡的**唯一实现**。两类卡只差一个 `kind` 字面量：
      * 卡主由服务端按当前登录者填、引用的种族/职业照第 8 条校验、状态从草稿起步。
      *
-     * 数值只在 `kind = NPC` 时由 {@link #applyNumbers} 写入——把判断放在这里而不是让调用方"记得别传"，
-     * 玩家卡不写数值就成了结构上的事实（改卡与玩家卡建卡都没有别的写入口）。
+     * 数值对两类卡都由 {@link #applyNumbers} 写入（批次 21 §28.2：玩家卡与 NPC 同一条规则）——
+     * 写入判断收敛在这里的唯一入口上，而不是散在控制器里"记得传/记得别传"。
      */
     private CharacterEntity createOfKind(String kind,
                                          String ownerId,
@@ -142,10 +145,8 @@ public class CharacterService {
         character.setProfessionId(professionId);
         character.setPortraitUrl(portraitUrl);
         character.setBackground(background);
-        // 数值只写 NPC 卡；玩家卡即便将来有人传了 numbers 也不会落库（§25.4）
-        if (CharacterKinds.NPC.equals(kind)) {
-            applyNumbers(character, numbers, raceId);
-        }
+        // 数值对两类卡同一条规则（§25.2 / §28.2）：六项全空时 applyNumbers 是空操作，旧请求行为不变
+        applyNumbers(character, numbers, raceId);
         // 新卡从「草稿」起步，由卡主调 /enable 启用。沿用批次 1 已批准的口径
         // （「草稿态什么时候用」是 Q-14，契约 §5/§14.2 都没规定初始状态）——两类卡一致。
         character.setStatus(CharacterStatuses.CHARACTER_DRAFT);
@@ -156,7 +157,7 @@ public class CharacterService {
     }
 
     /**
-     * 校验并按 §25.3 写入数值列（**只在 NPC 建卡时调用**）。
+     * 校验并按 §25.3 写入数值列（**NPC 与玩家卡建卡共用的唯一入口**，批次 21 §28.2）。
      *
      * 校验顺序照契约 §25.2 逐条落地，**顺序本身是判据**（同一条错误码可能对应多处问题时，
      * 先报哪一条由契约固定）：

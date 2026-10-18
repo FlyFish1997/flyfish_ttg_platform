@@ -33,6 +33,7 @@ import type {
   NpcCharacterCreateRequest,
   NpcCharacterView,
   PlayerBriefView,
+  PlayerCharacterCreateRequest,
   PlayerCharacterView,
   ProfessionView,
   RaceAttrView,
@@ -279,14 +280,12 @@ export const professionApi = {
  * 请求体里没有 `characterKind` / `userId` 这两项。
  */
 export const characterApi = {
-  create: (body: {
-    characterName: string
-    gender?: string
-    raceId?: string
-    professionId?: string
-    portraitUrl?: string
-    background?: string
-  }) => http.post<PlayerCharacterView>('/api/characters', body),
+  /**
+   * 建玩家卡（契约 §14.2 + **§28.2 / D35**）。请求体身份字段之外多了**可选数值字段**
+   * （等级 + 五项属性），校验与 NPC 建卡同一条（§25.2）：五项同给同省、每项 ≥ 种族值、`Σ−种族值 = 10`；
+   * 不填就一个字都不传（数值字段仍 `null`，旧请求行为不变）。
+   */
+  create: (body: PlayerCharacterCreateRequest) => http.post<PlayerCharacterView>('/api/characters', body),
 
   listMine: () => http.get<PlayerCharacterView[]>('/api/characters/mine'),
   get: (characterId: string) => http.get<PlayerCharacterView>(`/api/characters/${characterId}`),

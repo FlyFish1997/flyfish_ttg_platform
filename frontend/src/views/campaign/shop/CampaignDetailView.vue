@@ -14,6 +14,7 @@ import type {
 } from '../../../api/types'
 import { dict } from '../../../stores/dict'
 import { auth } from '../../../stores/auth'
+import CopyableIdText from '../../../components/common/CopyableIdText.vue'
 
 /**
  * 战役详情（店家侧，§14.3 / §14.4 / §14.6）：成员（拉人 / 移出）、场次（排 / 开始 / 结束 / 取消）、
@@ -29,6 +30,8 @@ import { auth } from '../../../stores/auth'
  * 5. **结束场次的进度章节与纪都可选**（"本场没推进"要能记）——前端**不做必填拦截**；
  * 6. **出勤行直接来自 `GET /api/sessions/{id}/attendance`**：它列出本战役**在团成员**，
  *    这场还没记的人 `status = null`（前端显示"未记录"）。
+ * 7. **32 位 `user_id` 展示（批次 21 · §28.4 / D36）**：成员列表与拉人选人下拉里，昵称下方灰色小字
+ *    显示响应里的 `userId`（点击复制）；**不拿登录名 / 昵称替代**。
  */
 const route = useRoute()
 const router = useRouter()
@@ -711,8 +714,14 @@ watch(
           </div>
 
           <el-table v-loading="loading" :data="members" border>
-            <el-table-column label="昵称" min-width="140">
-              <template #default="{ row }">{{ row.nickname ?? '（无昵称）' }}</template>
+            <el-table-column label="昵称" min-width="180">
+              <template #default="{ row }">
+                <div class="name-cell">
+                  <span>{{ row.nickname ?? '（无昵称）' }}</span>
+                  <!-- D36（§28.4）：昵称下方灰色小字 user_id（32 位主键），点击复制；取响应里的 userId。 -->
+                  <CopyableIdText :value="row.userId" testid="campaign-member-user-id" name="用户ID" />
+                </div>
+              </template>
             </el-table-column>
             <el-table-column label="登录名" min-width="140">
               <template #default="{ row }">{{ row.loginName ?? '—' }}</template>
@@ -957,14 +966,20 @@ watch(
             class="grow"
             @change="onPlayerPicked"
           >
-            <el-option v-for="p in playerOptions" :key="p.userId" :label="playerLabel(p)" :value="p.userId" />
+            <el-option v-for="p in playerOptions" :key="p.userId" :label="playerLabel(p)" :value="p.userId">
+              <div class="option-cell">
+                <span>{{ playerLabel(p) }}</span>
+                <!-- D36（§28.4）：选人下拉里昵称下方灰色小字 user_id（取响应里的 userId） -->
+                <CopyableIdText :value="p.userId" testid="campaign-add-player-user-id" name="用户ID" />
+              </div>
+            </el-option>
           </el-select>
         </el-form-item>
         <el-form-item v-if="selectedPlayer" label="将拉入">
-          <el-text>
-            {{ selectedPlayer.nickname ?? '（无昵称）' }} · {{ selectedPlayer.loginName }} ·
-            {{ selectedPlayer.userId }}
-          </el-text>
+          <div class="name-cell">
+            <el-text>{{ selectedPlayer.nickname ?? '（无昵称）' }} · {{ selectedPlayer.loginName }}</el-text>
+            <CopyableIdText :value="selectedPlayer.userId" testid="campaign-add-selected-user-id" name="用户ID" />
+          </div>
         </el-form-item>
       </el-form>
       <el-alert
@@ -1128,5 +1143,16 @@ watch(
 }
 .form-top {
   margin-top: 12px;
+}
+.name-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.option-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.3;
 }
 </style>

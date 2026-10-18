@@ -35,9 +35,9 @@ import java.util.List;
  * ⚠️ **没有复制端点**：应用层校验第 20 条——NPC 复制要经拥有者允许（还缺授权表 + Q-46），
  * **玩家卡一律不可复制**。所以这里不是"先开着以后再说"，而是压根没有这个方法。
  *
- * 类别与卡主都由服务端填，请求体里没有这两项；数值 17 项在响应里**恒为 `null`**
- * （玩家卡建卡不写数值，契约 §14.2 / §25.4；见 {@link CharacterDtos.NpcCharacterView}——
- * 那份视图两类卡共用）。
+ * 类别与卡主都由服务端填，请求体里没有这两项；建卡可带**可选数值 6 项**（等级 + 五属性），
+ * 规则与 NPC 卡完全一致（批次 21 D35，契约 §28.2），响应数值 17 项**给了就填、没给仍 `null`**
+ * （见 {@link CharacterDtos.NpcCharacterView}——那份视图两类卡共用）。改卡接口仍**不收**数值。
  */
 @RestController
 @RequestMapping("/api/characters")
@@ -49,14 +49,19 @@ public class PlayerCharacterController {
         this.characterService = characterService;
     }
 
-    /** 新建玩家卡。**玩家与店家都能建自己的卡**——所以这里不挂角色注解，归属就是自己。 */
+    /**
+     * 新建玩家卡。**玩家与店家都能建自己的卡**——所以这里不挂角色注解，归属就是自己。
+     * 数值 6 项打包给服务层：校验顺序与派生值都在 {@code CharacterService.applyNumbers}
+     * 一处（与 NPC 建卡同一条规则，契约 §25.2 / §28.2）。
+     */
     @PostMapping
     public ApiResponse<CharacterDtos.NpcCharacterView> create(
             @Valid @RequestBody CharacterDtos.CreatePlayerCharacterRequest request) {
         return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.createPlayer(
                 CurrentUser.id(),
                 request.characterName(), request.gender(), request.raceId(),
-                request.professionId(), request.portraitUrl(), request.background())));
+                request.professionId(), request.portraitUrl(), request.background(),
+                request.numbers())));
     }
 
     /**

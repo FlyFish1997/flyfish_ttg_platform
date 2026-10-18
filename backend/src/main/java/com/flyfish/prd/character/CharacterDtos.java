@@ -9,9 +9,10 @@ import java.time.LocalDateTime;
  * **入参里没有 `userId`、没有 `characterKind`、也没有 `status`**——
  * 卡主、类别、状态由服务端决定，绝不让调用方声明（校验第 8 条从根上断掉）。
  *
- * 出参是**身份类 12 项 + 数值 17 项**（批次 17，契约 §25.4）：数值项对玩家卡恒为 `null`
- * （玩家卡建卡不写数值），对不带数值的旧请求同样恒为 `null`；只有 NPC 建卡带了数值才会非空。
- * 请求**入参**里仍然没有 `max_*` 与资源点当前值——那是服务端推导的（§25.2 末段）。
+ * 出参是**身份类 12 项 + 数值 17 项**（批次 17，契约 §25.4）。批次 21（D35，§28.2）起，
+ * 玩家卡与 NPC 卡共用**同一条**数值规则：建卡请求**给了数值就填，没给仍 `null`**——
+ * 不带数值的旧请求行为一字不变。请求**入参**里仍然没有 `max_*` 与资源点当前值——
+ * 那是服务端推导的（§25.2 末段）。
  *
  * 请求 record 两个前缀**各有一套**（`CreateNpcCharacterRequest` / `CreatePlayerCharacterRequest` …）：
  * 请求体是**每个端点自己的契约**（§5 与 §14.2 是两个契约，今天字段恰好一样，将来可能分叉）。
@@ -68,9 +69,10 @@ public final class CharacterDtos {
     }
 
     /**
-     * 建卡时的数值输入（契约 §25.2）。**六项全可空**，`null` 表示"这次没给"。
+     * 建卡时的数值输入（契约 §25.2 / §28.2）。**六项全可空**，`null` 表示"这次没给"；
+     * 六项全空就是旧请求，服务层一个字符都不写（所以不需要额外常量）。
      *
-     * 放在这里而不是散成 6 个方法参数：`CharacterService.create` 的签名已经很长，
+     * 放在这里而不是散成 6 个方法参数：`CharacterService.create` / `createPlayer` 的签名已经很长，
      * 再摊开 6 个 Integer 之后「哪一项是体质、哪一项是精神」就只能靠顺序，
      * 而这两项在字段名上只差一个字母。
      */
@@ -81,10 +83,6 @@ public final class CharacterDtos {
             Integer spirit,
             Integer agility,
             Integer charm) {
-
-        /** 一项都没给（玩家卡建卡恒用这个——§25.4：玩家卡不写数值）。 */
-        public static final CharacterNumbers NONE =
-                new CharacterNumbers(null, null, null, null, null, null);
 
         /** 五项属性给了几项——契约 §25.2 第 2 条要判「只给一部分」。 */
         public int attributeCount() {
@@ -134,8 +132,14 @@ public final class CharacterDtos {
     // ---------- 玩家角色卡（§14.2）----------
 
     /**
-     * 建玩家卡。字段与 NPC 的建卡请求**一样是身份类 6 项**——没有 `characterKind`、没有 `userId`：
+     * 建玩家卡（契约 §14.2；批次 21 D35 起支持可选数值输入，§28.2）。
+     *
+     * 字段与 NPC 的建卡请求**一样是身份类 6 项 + 可选数值 6 项**——没有 `characterKind`、没有 `userId`：
      * 类别由端点决定（这个前缀恒 `PLAYER`），卡主是当前登录者。
+     *
+     * 数值 6 项（等级 + 五属性）与 NPC 那套**字段名、约束、校验顺序完全一致**（契约 §25.2 / §28.2），
+     * 所以同样不挂 Bean Validation：顺序（1→2→3→4→5）是契约判据、错误 message 也是契约里的句子，
+     * 交给框架就把顺序与文案交给了框架。`max_*` 与资源点当前值仍然没有——服务端推导（§25.3）。
      */
     public record CreatePlayerCharacterRequest(
             @jakarta.validation.constraints.NotBlank
@@ -149,7 +153,24 @@ public final class CharacterDtos {
 
             @jakarta.validation.constraints.Size(max = 500) String portraitUrl,
 
-            @jakarta.validation.constraints.Size(max = 2000) String background) {
+            @jakarta.validation.constraints.Size(max = 2000) String background,
+
+            Integer level,
+
+            Integer strength,
+
+            Integer constitution,
+
+            Integer spirit,
+
+            Integer agility,
+
+            Integer charm) {
+
+        /** 把请求里的数值 6 项打包给服务层（服务层只认这个值对象，不认 DTO）。 */
+        public CharacterNumbers numbers() {
+            return new CharacterNumbers(level, strength, constitution, spirit, agility, charm);
+        }
     }
 
     /** 改玩家卡：同 NPC 的「只改非空项」。**刻意不接收任何数值字段**（Q-04/05/06/08）。 */
@@ -180,8 +201,8 @@ public final class CharacterDtos {
      *
      * 名字里的 `Npc` 是历史原因（§5 先落地），**不是"只能给 NPC 用"**：玩家卡接口直接复用它。
      * 为什么不分两个 record：一旦复制成两份，迟早有一份被人加上 `level`、另一份没加，
-     * 于是同一个「角色卡」在两个端点上的形状悄悄分叉。共用之后，§25.4 的
-     * 「玩家卡这 17 个字段恒 null」就是**同一条代码路径**的自然结果，而不是两份代码的约定。
+     * 于是同一个「角色卡」在两个端点上的形状悄悄分叉。共用之后，「两类卡建卡都是给了就填、
+     * 没给仍 `null`」（§25.4 / §28.2）就是**同一条代码路径**的自然结果，而不是两份代码的约定。
      *
      * 数值 17 项的顺序与契约 §25.4 一致：等级 / 职业等级 / 经验 / 职业经验 / 五属性 /
      * 生命（当前 + 上限）/ 精神（当前 + 上限）/ 体力（当前 + 上限）/ 心灵点 / 职业点。

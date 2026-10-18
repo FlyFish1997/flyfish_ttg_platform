@@ -6,6 +6,7 @@ import { ApiError } from '../../api/client'
 import { scenarioApi } from '../../api/endpoints'
 import type { ScenarioView } from '../../api/types'
 import { dict } from '../../stores/dict'
+import CopyableIdText from '../../components/common/CopyableIdText.vue'
 
 /**
  * 我的剧本。
@@ -14,6 +15,8 @@ import { dict } from '../../stores/dict'
  * 「草稿 ↔ 已归档」之间没有直达通道——所以按钮按当前状态给，不发注定 40902 的请求。
  * 转让只有「已发布」的内容能做（Q-51/Q-54），本页仍把按钮给出来、让后端拒绝后显示人话，
  * 避免前端把后端口径抄一遍后两边走偏。
+ *
+ * 批次 21（§28.5 / D39）：列表新增「剧本ID」列，显示完整 32 位 `scenarioId`（点击复制）。
  */
 const router = useRouter()
 
@@ -263,6 +266,12 @@ onMounted(() => {
       <el-table-column label="名称" min-width="200">
         <template #default="{ row }">
           <el-link type="primary" @click="openDetail(row)">{{ row.scenarioName }}</el-link>
+        </template>
+      </el-table-column>
+      <!-- D39（§28.5）：完整 32 位剧本ID + 点击复制；判据取响应里的 scenarioId。 -->
+      <el-table-column label="剧本ID" min-width="290">
+        <template #default="{ row }">
+          <CopyableIdText :value="row.scenarioId" testid="scenario-id-cell" name="剧本ID" />
         </template>
       </el-table-column>
       <el-table-column label="状态" width="110">

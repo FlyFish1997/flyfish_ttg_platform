@@ -12,15 +12,16 @@ import java.time.LocalDateTime;
  *
  * 真源是 {@code tools/schema/designs/t-character.json}，这里只映射，不靠 JPA 反改表。
  *
- * ⚠️ **数值列的地位在批次 17 变了**（契约 §25）：列**早就在表里**，本批开始把它们映射出来，
- * 但**只有 NPC 建卡这一条路会写**，而且只写等级 + 五项属性 + 由服务端推导的三种上限与当前值
- * （见 {@code CharacterService}）。以下仍然**一个都不写**：
+ * ⚠️ **数值列的地位在批次 17 变了**（契约 §25）：列**早就在表里**，本批开始把它们映射出来。
+ * 批次 21（D35，§28.2）起，**NPC 与玩家卡建卡共用同一个 {@code CharacterService.applyNumbers}**：
+ * 只写等级 + 五项属性 + 由服务端推导的三种上限与当前值；建卡请求**不给数值**时这些列仍全 `null`
+ * （旧请求行为一字不变）。以下仍然**一个都不写**：
  *
  * - 经验 / 职业等级 / 职业经验：经验结算规则未定（业务规则契约 §4.3）；
  * - 心灵点 / 职业点：发放端点属于 Q-76 续项。
  *
- * 改卡接口 {@code PUT /api/npc-characters/{id}} **不收**数值字段，所以映射出这些列
- * 不等于它们能被改（§25.9 效力边界）；玩家卡建卡也**不写**数值（§4.5 第 3 条）。
+ * 改卡接口（`PUT /api/npc-characters/{id}` 与 `PUT /api/characters/{id}`）**都不收**数值字段，
+ * 所以映射出这些列不等于它们能被改（§25.9 效力边界 / §28.2 第 4 条）。
  */
 @Entity
 @Table(name = "T_CHARACTER")
@@ -51,6 +52,7 @@ public class CharacterEntity {
     private String professionId;
 
     // ----- 批次 17：数值列（契约 §25；列早已存在，本批只是打开写入与校验）-----
+    // 批次 21（§28.2）起写入面扩到玩家卡建卡，但仍是 CharacterService 里同一个 applyNumbers。
     //
     // 全部用 Integer（可空）而不是 int：不填就是「没初始化」，与填了 0 是两回事
     // （战斗那边把 NULL 的 level 按 1 读，见 BattleService.DEFAULT_LEVEL）。
@@ -239,7 +241,7 @@ public class CharacterEntity {
         this.updatedAt = updatedAt;
     }
 
-    // ----- 批次 17：数值列的读写（写入口只在 CharacterService 建 NPC 卡那一条路上被调用）-----
+    // ----- 批次 17：数值列的读写（写入口是 CharacterService.applyNumbers，NPC 与玩家卡建卡共用）-----
 
     public Integer getLevel() {
         return level;

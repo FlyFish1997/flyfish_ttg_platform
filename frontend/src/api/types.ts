@@ -129,7 +129,8 @@ export interface SharedToMeView {
  * 数值字段的读法（批次 17 起；不是我发明的，是 §25.2 第 6/7 条与 §25.4 末段冻结的）：
  * - **建卡不给数值** → 17 个字段全 `null`（旧请求行为不变）；
  * - **只给等级** → 只有 `level` 有值，上限与当前值仍 `null`（上限由属性推导，缺属性不猜）；
- * - **玩家卡**建卡不写数值 → 同样全 `null`（共用一套视图，不做两份）。
+ * - **玩家卡**（批次 21 · §28.2 / D35 修订）建卡**也可以给数值**：给了就填、没给仍 `null`
+ *   （共用一套视图，不做两份）。
  *
  * 所以界面上 `null` 一律显示「—」，**不要当 0**。
  */
@@ -199,10 +200,37 @@ export interface NpcCharacterCreateRequest {
 /**
  * 玩家角色卡：**与 `NpcCharacterView` 完全同构**（同一张 `T_CHARACTER`，靠 `characterKind` 区分）。
  *
- * 批次 17 起数值字段进了共享视图，但**玩家卡建卡不写数值**（§14.2 / §25.4 末段）：
- * 玩家卡的 17 个数值字段**恒为 `null`**——这是后端口径，不是"没填到"。
+ * 批次 17 起数值字段进了共享视图；**批次 21（§28.2 / D35）修订**：玩家卡建卡**也会写数值**——
+ * 请求给了数值就填，没给仍 `null`（改卡接口仍不收数值，§28.2 末段）。
  */
 export type PlayerCharacterView = NpcCharacterView
+
+/**
+ * 玩家建卡请求体（契约 §14.2 的身份字段 + **§28.2 / D35 的数值字段**）。
+ *
+ * 数值字段**只在建卡时能填**：`PUT /api/characters/{id}` 不收它们（§28.2 末段），
+ * 所以这张类型只给 `characterApi.create` 用。
+ *
+ * 服务端校验与 NPC 建卡**完全一致**（§25.2 的 1–5 条）：等级为负 / 五项属性只给一部分 / 任一项为负
+ * → `40000`；任一项低于种族值 / `Σ(属性 − 种族值) ≠ 10` → `40010`；五项都不给 → 数值全 `null`。
+ * 请求体里没有上限与资源点当前值字段（由服务端推导，§25.3）。
+ */
+export interface PlayerCharacterCreateRequest {
+  characterName: string
+  gender?: string
+  raceId?: string
+  professionId?: string
+  portraitUrl?: string
+  background?: string
+  /** 等级；不填 → 后端存 `null`（战斗按 1 读）。**不得为负**。 */
+  level?: number
+  /** 五项属性**同给同省**：给了就必须五项都给，且每项 ≥ 该种族族值（缺行 / NULL 按 0）。 */
+  strength?: number
+  constitution?: number
+  spirit?: number
+  agility?: number
+  charm?: number
+}
 
 // ---------- 种族数值（契约 §25.5，批次 17）----------
 

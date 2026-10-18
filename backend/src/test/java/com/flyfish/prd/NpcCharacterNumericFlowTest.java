@@ -18,7 +18,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 判据编号对应 `.probe/BATCH17-KICKOFF.md` §6：
  * B1（写数值 + 派生上限）、B2（旧请求全 null）、B3（只给一部分 → 40000）、
  * B4（属性为负 → 40000）、B5（合计 ≠ 10 → 40010）、B6（低于种族值 → 40010）、
- * B7（只给等级）、B13（玩家卡 17 字段全 null）。
+ * B7（只给等级）、
+ * B13（玩家卡**不给数值**时 17 字段仍全 null——批次 21 §28.2 起玩家卡也能带数值，
+ * 这条守的是「旧请求行为一字不变」的那一侧；玩家卡带数值见 {@link PlayerCharacterNumericFlowTest}）。
  *
  * 「无种族行按 0 读」由 B1 覆盖：那个用例的种族**只存在于 `T_RACE`、没有 `T_RACE_ATTR` 行**，
  * 所以五项种族值全是 0，属性合计正好 10。PUT 之后建卡生效见 {@link RaceAttrFlowTest#raceValuesTakeEffectOnNpcCreation}。
@@ -269,13 +271,19 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(body.get("healthPoint")).isEqualTo(3);
     }
 
-    // ---------- B13：玩家卡 17 字段恒 null ----------
+    // ---------- B13：玩家卡**不给数值**时 17 字段仍全 null（§28.2 第 6 条，向后兼容） ----------
 
+    /**
+     * 旧请求（不带数值）的兼容侧：玩家卡这 17 项仍全 `null`。
+     *
+     * 批次 21 §28.2 起玩家卡建卡**也能带数值**（「给了就填」），所以这条不再是"玩家卡恒 null"，
+     * 而是"没给就不写"——带数值的正面用例见 {@link PlayerCharacterNumericFlowTest}。
+     */
     @Test
     void playerCharacterKeepsAllSeventeenNull() {
         String player = createUserAndLogin("it_num_b13_" + suffix, Roles.PLAYER);
 
-        ResponseEntity<Map> resp = post("/api/characters", Map.of("characterName", "玩家卡不写数值"), player);
+        ResponseEntity<Map> resp = post("/api/characters", Map.of("characterName", "玩家卡不给数值"), player);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(data(resp).get("characterKind")).isEqualTo("PLAYER");

@@ -2926,6 +2926,467 @@ await check('批次20：NPC 建卡种族/职业下拉出现演示定义、选中
   must(fresh.length === 0, `种族 / 职业下拉这条链路不该有未捕获异常：${fresh.join(' | ')}`)
 })
 
+// =====================================================================================
+// 批次 21（契约 §28）：D35 玩家卡数值 / D38 剧本内挂载独立章节 / D36 user_id 展示 / D39 剧本ID
+// （第 34–37 条）
+//
+// 四条判据都取「真实页面文本 / 接口返回」，不用 stub：
+//   34（D35）：玩家建卡填等级 + 五项属性 → 详情显示数值；剩余为 0 时输入框加不上去（前端拦住）；
+//             直打 `POST /api/characters` 的非法数值 → `40000`（只给部分属性）/ `40010`（Σ≠10）；
+//   35（D38）：剧本详情页「挂载独立章节」→ 成功（序号 = 最大+1）；同序号再挂第二个 → `40901`
+//             就地提示「序号已被占用」，弹窗不关、章节不重排；
+//   36（D36）：账号管理、战役成员页的 `user_id` = 响应里的 `userId`（32 位），不是昵称 / 登录名；
+//   37（D39）：剧本列表「剧本ID」列 = 响应里的 `scenarioId`（完整 32 位）。
+//
+// 演示数据里没有独立章节、也没有战役：本轮用**接口造前置**（建剧本 / 建独立章节 / 建战役 / 拉人），
+// 界面只负责验本批新增的入口与展示；名字都带 `RUN`，重跑不会互相干扰。
+// =====================================================================================
+
+const B21_ATTR_KEYS = ['strength', 'constitution', 'spirit', 'agility', 'charm']
+const B21_ATTR_LABELS = {
+  strength: '力量',
+  constitution: '体质',
+  spirit: '精神',
+  agility: '敏捷',
+  charm: '魅力'
+}
+/** 五项属性的自由分配点：刻意用 `[4,2,2,1,1]`（和 10），断言里能一眼看出每项分配了多少。 */
+const B21_ATTR_DELTAS = { strength: 4, constitution: 2, spirit: 2, agility: 1, charm: 1 }
+const B21_PLAYER_CARD_NAME = `批次21冒烟玩家卡-${RUN}`
+const B21_SCENARIO_NAME = `批次21冒烟剧本-${RUN}`
+const B21_CHAPTER_A = `批次21独立章节A-${RUN}`
+const B21_CHAPTER_B = `批次21独立章节B-${RUN}`
+const B21_CAMPAIGN_NAME = `批次21冒烟战役-${RUN}`
+/** 32 位主键（后端 `UserService.newId()` 生成的无连字符 UUID）。 */
+const HEX32 = /^[0-9a-f]{32}$/i
+
+// ---------- 第 34 条（D35）：玩家卡建卡带数值 ----------
+await check('批次21：玩家建卡填等级+五项属性成功、超点被前端拦住、接口非法数值 40000/40010（§28.2 / D35）', async () => {
+  const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const playerPage = await playerContext.newPage()
+  const playerErrors = []
+  playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+  try {
+    await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+
+    // ---------- ① 种族与种族值都从接口读：不把 seeder 里的 ID / 数值抄进判据 ----------
+    const racesProbe = await apiProbe(playerPage, '/api/races', 'GET')
+    must(
+      racesProbe.status === 200 && racesProbe.body?.code === 0,
+      `玩家读种族列表应成功（§27.1：登录即可）：实际 ${racesProbe.status}/${racesProbe.body?.code}`
+    )
+    const b21Race = (racesProbe.body.data ?? []).find((r) => r.raceName === B20_DEMO_RACE)
+    must(
+      !!b21Race?.raceId,
+      `演示种族「${B20_DEMO_RACE}」应存在（§27.5）：实际 ${JSON.stringify(
+        (racesProbe.body.data ?? []).map((r) => r.raceName)
+      )}`
+    )
+    const raceAttrProbe = await apiProbe(playerPage, '/api/race-attrs', 'GET')
+    must(
+      raceAttrProbe.status === 200 && raceAttrProbe.body?.code === 0,
+      `玩家读种族值应成功（§25.5：登录即可）：实际 ${raceAttrProbe.status}/${raceAttrProbe.body?.code}`
+    )
+    const b21RaceAttr = (raceAttrProbe.body.data ?? []).find((r) => r.raceId === b21Race.raceId) ?? null
+    // 无行 / NULL 一律按 0（§25.1 的读法）；别把"还没配"当成"读不到"。
+    const raceValueOf = (key) => {
+      const v = b21RaceAttr?.[key]
+      return typeof v === 'number' && Number.isFinite(v) ? v : 0
+    }
+    const expectedAttrs = {}
+    for (const key of B21_ATTR_KEYS) {
+      expectedAttrs[key] = raceValueOf(key) + B21_ATTR_DELTAS[key]
+    }
+    const expectedAssigned = B21_ATTR_KEYS.reduce((sum, key) => sum + B21_ATTR_DELTAS[key], 0)
+    must(expectedAssigned === 10, `本判据的五项分配点必须正好 10（实际 ${expectedAssigned}）`)
+
+    // ---------- ② 建卡表单：种族下拉 + 等级 + 五项属性 ----------
+    const racesLoaded = playerPage.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/races',
+      { timeout: 15000 }
+    )
+    await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+    await racesLoaded
+    await playerPage.getByRole('button', { name: '新建角色卡' }).click()
+    const dialog = playerPage.locator('.el-dialog').filter({ hasText: '新建角色卡' }).first()
+    await dialog.waitFor({ state: 'visible', timeout: 15000 })
+    await dialog.getByPlaceholder('必填').fill(B21_PLAYER_CARD_NAME)
+
+    const raceSelect = dialog.locator('[data-testid="my-card-race-select"]')
+    await raceSelect.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+    must(
+      await raceSelect.isVisible().catch(() => false),
+      '玩家建卡表单里没有种族下拉（降级成手填 ID 了）：先确认 GET /api/races 在前端可用'
+    )
+    await pickSelectByText(playerPage, raceSelect, B20_DEMO_RACE)
+
+    await typeInto(playerPage.locator('[data-testid="my-card-level-input"] input'), '3')
+    for (const key of B21_ATTR_KEYS) {
+      await typeInto(
+        playerPage.locator(`[data-testid="my-card-attr-${key}"] input`),
+        String(expectedAttrs[key])
+      )
+    }
+
+    // ---------- ③ 点数汇总：「已分配 10 / 剩余 0」----------
+    const pointsSummary = playerPage.locator('[data-testid="my-card-points-summary"]')
+    await pointsSummary.waitFor({ state: 'visible', timeout: 15000 })
+    const summaryText = (await pointsSummary.innerText()).trim()
+    must(
+      /已分配\s*10\s*点/.test(summaryText),
+      `点数汇总应显示「已分配 10 点」：实际「${summaryText}」`
+    )
+    must(/剩余\s*0\s*点/.test(summaryText), `点数汇总应显示「剩余 0 点」：实际「${summaryText}」`)
+
+    // ---------- ④ 超点被前端拦住：剩余为 0 时再加不上去 ----------
+    const strengthInput = playerPage.locator('[data-testid="my-card-attr-strength"] input')
+    const beforeIncrease = await strengthInput.inputValue()
+    await strengthInput.click()
+    await strengthInput.press('ArrowUp')
+    const afterIncrease = await strengthInput.inputValue()
+    must(
+      afterIncrease === beforeIncrease,
+      `剩余为 0 时力量不该再加得上去：按 ↑ 前 ${beforeIncrease}、之后 ${afterIncrease}`
+    )
+    must(
+      /剩余\s*0\s*点/.test((await pointsSummary.innerText()).trim()),
+      '尝试超点后「剩余」仍应为 0（不能变成负数）'
+    )
+
+    // ---------- ⑤ 提交 → 列表 → 详情只读数值 ----------
+    await dialog.locator('[data-testid="my-card-create-submit"]').click()
+    await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(playerPage, B21_PLAYER_CARD_NAME)
+    const cardRow = playerPage.locator('.el-table__row').filter({ hasText: B21_PLAYER_CARD_NAME }).first()
+    await cardRow.locator('button', { hasText: '详情' }).first().click()
+    const detailLevel = playerPage.locator('[data-testid="my-card-detail-level"]')
+    await detailLevel.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await detailLevel.innerText()).trim() === '3',
+      `详情等级应为 3：实际「${(await detailLevel.innerText()).trim()}」`
+    )
+    for (const key of B21_ATTR_KEYS) {
+      const shown = (
+        await playerPage.locator(`[data-testid="my-card-detail-${key}"]`).innerText()
+      ).trim()
+      must(
+        shown === String(expectedAttrs[key]),
+        `详情「${B21_ATTR_LABELS[key]}」应为 ${expectedAttrs[key]}：实际「${shown}」`
+      )
+    }
+    // 上限由服务端按 §25.3 推导：生命上限 = 体质、精神上限 = 精神、体力上限 = 等级×2 + 敏捷
+    const derivedExpect = {
+      'my-card-detail-max-health': String(expectedAttrs.constitution),
+      'my-card-detail-max-spirit': String(expectedAttrs.spirit),
+      'my-card-detail-max-stamina': String(3 * 2 + expectedAttrs.agility)
+    }
+    for (const [testid, expected] of Object.entries(derivedExpect)) {
+      const shown = (await playerPage.locator(`[data-testid="${testid}"]`).innerText()).trim()
+      must(shown === expected, `详情 ${testid} 应为 ${expected}（§25.3 推导）：实际「${shown}」`)
+    }
+
+    // ---------- ⑥ 接口回读：数值真的写进了响应（不是界面自己算的）----------
+    const mineProbe = await apiProbe(playerPage, '/api/characters/mine', 'GET')
+    must(mineProbe.body?.code === 0, `玩家读自己的角色卡应成功：${JSON.stringify(mineProbe.body)}`)
+    const createdCard = (mineProbe.body.data ?? []).find((c) => c.characterName === B21_PLAYER_CARD_NAME)
+    must(!!createdCard, `刚创建的玩家卡应出现在 /api/characters/mine：${B21_PLAYER_CARD_NAME}`)
+    must(
+      createdCard.level === 3,
+      `响应里的 level 应为 3：实际 ${JSON.stringify(createdCard.level)}`
+    )
+    for (const key of B21_ATTR_KEYS) {
+      must(
+        createdCard[key] === expectedAttrs[key],
+        `响应里的 ${key} 应为 ${expectedAttrs[key]}：实际 ${JSON.stringify(createdCard[key])}`
+      )
+    }
+    must(
+      createdCard.maxHealthPoint === expectedAttrs.constitution &&
+        createdCard.maxSpiritPoint === expectedAttrs.spirit &&
+        createdCard.maxStaminaPoint === 3 * 2 + expectedAttrs.agility,
+      '响应里的三项上限应由服务端推导（§25.3）：实际 ' +
+        JSON.stringify({
+          maxHealthPoint: createdCard.maxHealthPoint,
+          maxSpiritPoint: createdCard.maxSpiritPoint,
+          maxStaminaPoint: createdCard.maxStaminaPoint
+        })
+    )
+
+    // ---------- ⑦ 接口非法数值：40000（只给部分属性）/ 40010（Σ ≠ 10）----------
+    const partialProbe = await apiProbe(playerPage, '/api/characters', 'POST', {
+      characterName: `${B21_PLAYER_CARD_NAME}-缺属性`,
+      strength: expectedAttrs.strength
+    })
+    must(
+      partialProbe.status === 400 && partialProbe.body?.code === 40000,
+      `只给一部分属性必须被拒 40000（§28.2 第 2 条）：实际 ${partialProbe.status}/${partialProbe.body?.code}`
+    )
+    const overSumBody = { characterName: `${B21_PLAYER_CARD_NAME}-超点` }
+    for (const key of B21_ATTR_KEYS) {
+      overSumBody[key] = raceValueOf(key) + 3 // 五项都 ≥ 种族值、合计分配 15 点 ≠ 10
+    }
+    const overSumProbe = await apiProbe(playerPage, '/api/characters', 'POST', overSumBody)
+    must(
+      overSumProbe.status === 400 && overSumProbe.body?.code === 40010,
+      `合计分配点 ≠ 10 必须被拒 40010（§28.2 第 5 条）：实际 ${overSumProbe.status}/${overSumProbe.body?.code}`
+    )
+
+    await playerPage.screenshot({ path: path.join(OUT, '34-player-card-numeric.png') })
+  } finally {
+    await playerContext.close()
+  }
+  must(playerErrors.length === 0, `玩家卡数值这条链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+})
+
+// ---------- 第 35 条（D38）：剧本内挂载独立章节 ----------
+let b21ScenarioId = ''
+await check('批次21：剧本详情挂载独立章节成功、同序号再挂被 40901 就地拦下且不重排（§28.3 / D38）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  // ---------- ① 前置：一个全新剧本（0 章）+ 两个独立章节（接口造，界面只验入口）----------
+  const createdScenario = await apiProbe(page, '/api/scenarios', 'POST', {
+    scenarioName: B21_SCENARIO_NAME,
+    scenarioSummary: '批次21冒烟：挂载独立章节入口'
+  })
+  must(
+    createdScenario.status === 200 && createdScenario.body?.code === 0,
+    `建前置剧本失败：${createdScenario.status}/${JSON.stringify(createdScenario.body)}`
+  )
+  b21ScenarioId = createdScenario.body.data.scenarioId
+  must(HEX32.test(b21ScenarioId), `剧本ID 应是 32 位主键：实际「${b21ScenarioId}」`)
+  for (const chapterName of [B21_CHAPTER_A, B21_CHAPTER_B]) {
+    const created = await apiProbe(page, '/api/chapters', 'POST', { chapterName })
+    must(
+      created.status === 200 && created.body?.code === 0,
+      `建独立章节「${chapterName}」失败：${created.status}/${JSON.stringify(created.body)}`
+    )
+  }
+
+  // ---------- ② 详情页：D39 剧本ID 也显示；章节表初始为空 ----------
+  await page.goto(`${BASE}/scenarios/${b21ScenarioId}`, { waitUntil: 'domcontentloaded' })
+  const detailId = page.locator('[data-testid="scenario-detail-id"]')
+  await detailId.waitFor({ state: 'visible', timeout: 15000 })
+  must(
+    (await detailId.innerText()).trim() === b21ScenarioId,
+    `D39：详情页剧本ID 应等于响应里的 scenarioId「${b21ScenarioId}」，实际「${(await detailId.innerText()).trim()}」`
+  )
+  const chaptersTable = page.locator('[data-testid="scenario-chapters-table"]')
+  await chaptersTable.waitFor({ state: 'visible', timeout: 15000 })
+  must(
+    (await chaptersTable.locator('.el-table__row').count()) === 0,
+    `新剧本不该有章节：实际 ${await chaptersTable.locator('.el-table__row').count()} 行`
+  )
+
+  // ---------- ③ 第一次挂载：默认序号 = 最大 + 1 = 1 ----------
+  const mineLoaded = page.waitForResponse(
+    (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chapters/mine',
+    { timeout: 15000 }
+  )
+  await page.locator('[data-testid="scenario-attach-btn"]').click()
+  const mineResp = await mineLoaded
+  must(mineResp.ok(), `打开挂载弹窗应拉取 /api/chapters/mine：实际 HTTP ${mineResp.status()}`)
+  let attachDialog = page.locator('.el-dialog').filter({ hasText: '挂载独立章节' }).first()
+  await attachDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await pickSelectByText(
+    page,
+    attachDialog.locator('[data-testid="scenario-attach-chapter-select"]'),
+    B21_CHAPTER_A
+  )
+  const noInput = attachDialog.locator('[data-testid="scenario-attach-no-input"] input')
+  must(
+    (await noInput.inputValue()) === '1',
+    `挂载序号默认应为「当前最大序号 + 1」= 1：实际「${await noInput.inputValue()}」`
+  )
+  await attachDialog.locator('[data-testid="scenario-attach-submit"]').click()
+  await attachDialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await waitForRowText(page, B21_CHAPTER_A)
+  const chapterARow = chaptersTable.locator('.el-table__row').filter({ hasText: B21_CHAPTER_A }).first()
+  must(
+    (await chapterARow.locator('td').first().innerText()).trim() === '1',
+    `挂载后章节序号应为 1：实际「${(await chapterARow.locator('td').first().innerText()).trim()}」`
+  )
+
+  // ---------- ④ 第二次挂载：故意用同一序号 → 40901 就地提示，不重排 ----------
+  const mineLoaded2 = page.waitForResponse(
+    (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chapters/mine',
+    { timeout: 15000 }
+  )
+  await page.locator('[data-testid="scenario-attach-btn"]').click()
+  const mineResp2 = await mineLoaded2
+  must(mineResp2.ok(), `再次打开挂载弹窗应拉取 /api/chapters/mine：实际 HTTP ${mineResp2.status()}`)
+  attachDialog = page.locator('.el-dialog').filter({ hasText: '挂载独立章节' }).first()
+  await attachDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await pickSelectByText(
+    page,
+    attachDialog.locator('[data-testid="scenario-attach-chapter-select"]'),
+    B21_CHAPTER_B
+  )
+  await typeInto(attachDialog.locator('[data-testid="scenario-attach-no-input"] input'), '1')
+  await attachDialog.locator('[data-testid="scenario-attach-submit"]').click()
+  const attachError = attachDialog.locator('[data-testid="scenario-attach-error"]')
+  await attachError.waitFor({ state: 'visible', timeout: 15000 })
+  const attachErrorText = (await attachError.innerText()).trim()
+  must(
+    /40901/.test(attachErrorText),
+    `同序号冲突应显示后端码 40901：实际「${attachErrorText}」`
+  )
+  must(
+    /序号已被占用/.test(attachErrorText),
+    `40901 应就地提示「序号已被占用」：实际「${attachErrorText}」`
+  )
+  must(
+    await attachDialog.isVisible(),
+    '40901 是「就地提示」：弹窗不该被关掉'
+  )
+  must(
+    (await chaptersTable.locator('.el-table__row').count()) === 1,
+    `挂载失败不该改动章节列表（不重排 / 不新增）：实际 ${await chaptersTable.locator('.el-table__row').count()} 行`
+  )
+  must(
+    !(await chaptersTable.innerText()).includes(B21_CHAPTER_B),
+    '40901 之后第二个章节不该出现在章节表里'
+  )
+  await attachDialog.getByRole('button', { name: '取消' }).click()
+
+  await page.screenshot({ path: path.join(OUT, '35-scenario-attach-chapter.png') })
+  const fresh = pageErrors.slice(before)
+  must(fresh.length === 0, `挂载独立章节这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+})
+
+// ---------- 第 36 条（D36）：账号管理 / 战役成员显示 32 位 user_id ----------
+await check('批次21：账号管理与战役成员页显示响应里的 32 位 user_id（§28.4 / D36）', async () => {
+  // ---------- ① 管理员「账号管理」：店家行昵称下方就是响应里的 userId ----------
+  const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const adminPage = await adminContext.newPage()
+  const adminErrors = []
+  adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+  try {
+    await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+    const usersProbe = await apiProbe(adminPage, '/api/admin/users?keyword=demo_shop', 'GET')
+    must(
+      usersProbe.status === 200 && usersProbe.body?.code === 0,
+      `管理员读账号列表应成功：实际 ${usersProbe.status}/${usersProbe.body?.code}`
+    )
+    const demoShopUser = (usersProbe.body.data ?? []).find((u) => u.loginName === 'demo_shop')
+    must(
+      !!demoShopUser?.userId,
+      `演示店家 demo_shop 应在账号列表里：实际 ${JSON.stringify(
+        (usersProbe.body.data ?? []).map((u) => u.loginName)
+      )}`
+    )
+    await adminPage.goto(`${BASE}/admin/shops`, { waitUntil: 'domcontentloaded' })
+    await waitForRowText(adminPage, 'demo_shop')
+    const shopRow = adminPage.locator('.el-table__row').filter({ hasText: 'demo_shop' }).first()
+    const shopIdCell = shopRow.locator('[data-testid="admin-shop-user-id"]')
+    await shopIdCell.waitFor({ state: 'visible', timeout: 15000 })
+    const shownShopId = (await shopIdCell.innerText()).trim()
+    must(
+      shownShopId === demoShopUser.userId,
+      `账号管理里展示的必须是响应里的 userId「${demoShopUser.userId}」：实际「${shownShopId}」`
+    )
+    must(HEX32.test(shownShopId), `账号管理里的 user_id 应是完整 32 位：实际「${shownShopId}」`)
+  } finally {
+    await adminContext.close()
+  }
+  must(adminErrors.length === 0, `账号管理页不该有未捕获异常：${adminErrors.join(' | ')}`)
+
+  // ---------- ② 战役成员页：成员行昵称下方就是响应里的 userId ----------
+  await ensureShopSession()
+  const before = pageErrors.length
+  const scenariosProbe = await apiProbe(page, '/api/scenarios/mine', 'GET')
+  const demoTabScenario = (scenariosProbe.body?.data ?? []).find((s) => s.scenarioName === '迷雾灯塔')
+  must(
+    !!demoTabScenario?.scenarioId,
+    `演示剧本「迷雾灯塔」应存在（DemoDataSeeder）：实际 ${JSON.stringify(
+      (scenariosProbe.body?.data ?? []).map((s) => s.scenarioName)
+    )}`
+  )
+  const createdCampaign = await apiProbe(page, '/api/campaigns', 'POST', {
+    campaignName: B21_CAMPAIGN_NAME,
+    scenarioId: demoTabScenario.scenarioId
+  })
+  must(
+    createdCampaign.status === 200 && createdCampaign.body?.code === 0,
+    `建前置战役失败：${createdCampaign.status}/${JSON.stringify(createdCampaign.body)}`
+  )
+  const b21CampaignId = createdCampaign.body.data.campaignId
+  const playersProbe = await apiProbe(
+    page,
+    `/api/players?keyword=${encodeURIComponent('演示')}`,
+    'GET'
+  )
+  must(
+    playersProbe.status === 200 && playersProbe.body?.code === 0,
+    `店家搜玩家应成功（§14.5）：实际 ${playersProbe.status}/${playersProbe.body?.code}`
+  )
+  const demoPlayer = (playersProbe.body.data ?? []).find((p) => p.loginName === PLAYER_USER)
+  must(
+    !!demoPlayer?.userId,
+    `演示玩家 ${PLAYER_USER} 应能被搜到：实际 ${JSON.stringify(
+      (playersProbe.body.data ?? []).map((p) => p.loginName)
+    )}`
+  )
+  const addedMember = await apiProbe(page, `/api/campaigns/${b21CampaignId}/members`, 'POST', {
+    userId: demoPlayer.userId
+  })
+  must(
+    addedMember.status === 200 && addedMember.body?.code === 0,
+    `把演示玩家拉进战役失败：${addedMember.status}/${JSON.stringify(addedMember.body)}`
+  )
+
+  await page.goto(`${BASE}/campaigns/${b21CampaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('[data-testid="campaign-member-user-id"]', { timeout: 15000 })
+  const memberRow = page.locator('.el-table__row').filter({ hasText: '演示玩家' }).first()
+  await memberRow.waitFor({ state: 'visible', timeout: 15000 })
+  const shownMemberId = (
+    await memberRow.locator('[data-testid="campaign-member-user-id"]').innerText()
+  ).trim()
+  must(
+    shownMemberId === demoPlayer.userId,
+    `战役成员页展示的必须是响应里的 userId「${demoPlayer.userId}」：实际「${shownMemberId}」`
+  )
+  must(HEX32.test(shownMemberId), `战役成员页的 user_id 应是完整 32 位：实际「${shownMemberId}」`)
+
+  await page.screenshot({ path: path.join(OUT, '36-user-id.png') })
+  const fresh = pageErrors.slice(before)
+  must(fresh.length === 0, `user_id 展示这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+})
+
+// ---------- 第 37 条（D39）：剧本列表显示完整 32 位剧本 ID ----------
+await check('批次21：剧本列表「剧本ID」列显示响应里的完整 32 位 scenarioId（§28.5 / D39）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  const listProbe = await apiProbe(page, '/api/scenarios/mine', 'GET')
+  must(
+    listProbe.status === 200 && listProbe.body?.code === 0,
+    `店家读剧本列表应成功：实际 ${listProbe.status}/${listProbe.body?.code}`
+  )
+  const demoScenario = (listProbe.body.data ?? []).find((s) => s.scenarioName === '迷雾灯塔')
+  must(!!demoScenario?.scenarioId, '演示剧本「迷雾灯塔」应存在（DemoDataSeeder）')
+
+  await page.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+  await waitForRowText(page, '迷雾灯塔')
+  const scenarioRow = page.locator('.el-table__row').filter({ hasText: '迷雾灯塔' }).first()
+  const idCell = scenarioRow.locator('[data-testid="scenario-id-cell"]')
+  await idCell.waitFor({ state: 'visible', timeout: 15000 })
+  const shownId = (await idCell.innerText()).trim()
+  must(
+    shownId === demoScenario.scenarioId,
+    `列表单元格必须是响应里的 scenarioId「${demoScenario.scenarioId}」：实际「${shownId}」`
+  )
+  must(HEX32.test(shownId), `列表里的剧本ID 应是完整 32 位：实际「${shownId}」`)
+  const titleText = (await idCell.getAttribute('title')) ?? ''
+  must(
+    titleText.includes('点击复制'),
+    `剧本ID 应可点击复制（title 带「点击复制」）：实际 title「${titleText}」`
+  )
+  await idCell.click() // 剪贴板不可用时组件静默降级；这里只验"点了不出未捕获异常"
+  await page.screenshot({ path: path.join(OUT, '37-scenario-id.png') })
+  const fresh = pageErrors.slice(before)
+  must(fresh.length === 0, `剧本ID 这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+})
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')
