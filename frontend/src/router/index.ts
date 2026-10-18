@@ -222,6 +222,15 @@ const routes: RouteRecordRaw[] = [
         name: 'items',
         component: () => import('../views/item/ItemListView.vue'),
         meta: { adminOnly: true }
+      },
+
+      // 店家分组（契约 §29.3 / §29.7，批次 22 · D40）：管理员专属 CRUD；
+      // 注册页 / 建店家的「组必选」下拉分别走匿名 `/api/shop-groups` 与管理员 `/api/admin/shop-groups`。
+      {
+        path: 'admin/groups',
+        name: 'admin-groups',
+        component: () => import('../views/admin/AdminGroupView.vue'),
+        meta: { adminOnly: true }
       }
     ]
   },

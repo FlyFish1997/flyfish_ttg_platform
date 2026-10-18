@@ -127,6 +127,13 @@ public enum ErrorCode {
     RACE_NOT_FOUND(40417, HttpStatus.NOT_FOUND, "种族不存在"),
     /** 批次 20（契约 §27.4）：职业定义（`T_PROFESSION`）不存在（与 {@link #RACE_NOT_FOUND} 同理）。 */
     PROFESSION_NOT_FOUND(40418, HttpStatus.NOT_FOUND, "职业不存在"),
+    /**
+     * 批次 22（契约 §29.4 / §29.3）：店家分组（`T_SHOP_GROUP`）不存在。
+     *
+     * 与通用的 {@link #NOT_FOUND} 分开：分组维护接口、改组、注册 / 建店家选组这几条路
+     * 都要让前端把提示打到「组」这个字段上，通用的 40400 分不出来。
+     */
+    SHOP_GROUP_NOT_FOUND(40419, HttpStatus.NOT_FOUND, "店家分组不存在"),
 
     CONFLICT(40900, HttpStatus.CONFLICT, "状态冲突"),
     CHAPTER_NO_TAKEN(40901, HttpStatus.CONFLICT, "该剧本下已存在这个章节序号"),
@@ -174,6 +181,20 @@ public enum ErrorCode {
      * 会掉进 500；这里先查一次给业务码，约束仍留作并发下的最终防线。
      */
     EQUIP_SLOT_OCCUPIED(40923, HttpStatus.CONFLICT, "该装备槽已经有一件物品"),
+    /**
+     * 批次 22（契约 §29.4）：分组名重复——唯一索引 `uq_t_shop_group_group_name` 的前置拦截。
+     *
+     * **停用组也占名**（§29.2）：唯一索引不看状态，所以判重也不能加 `status = ENABLED` 的条件；
+     * 否则「停用 A → 再建同名 A → 数据库报 500」。
+     */
+    SHOP_GROUP_NAME_TAKEN(40924, HttpStatus.CONFLICT, "店家分组名已存在"),
+    /**
+     * 批次 22（契约 §29.4 / 应用层校验第 43 条）：拉人进战役时，目标玩家与该战役店家**不同组**。
+     *
+     * 两侧 group 都为 NULL 视为同组（兼容历史 / 测试数据，见 `CampaignService.addMember`）；
+     * 只有一侧为 NULL 是**不同组**——NULL 不是通配符。
+     */
+    SHOP_GROUP_MISMATCH(40925, HttpStatus.CONFLICT, "目标玩家不在本店家的店家组"),
 
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

@@ -31,6 +31,35 @@ export interface UserProfile {
   status: string | null
   lastLoginAt: string | null
   createdAt: string | null
+  /**
+   * 所属店家组（契约 §29.2 / 批次 22 · D40）：`T_USER.group_id` **可空**，管理员恒为 `null`；
+   * 历史账号（本批之前创建的）也可能为 `null`（兼容口径：两侧 group 都为 NULL 视为同组）。
+   */
+  groupId: string | null
+  /** 组名（后端 join 带出；未分组 / 组被停用时仍按 `group_id` 显示，取不到就是 `null`）。 */
+  groupName: string | null
+}
+
+// ---------- 店家分组（契约 §29，批次 22 · D40）----------
+
+/**
+ * 注册页用的组摘要：匿名 `GET /api/shop-groups` 的返回项，**只返回启用组**，只有两个字段。
+ *
+ * 与下面的 {@link ShopGroupView} 分开：注册是**匿名**入口，不需要也不能看到 `status` / 时间戳。
+ */
+export interface ShopGroupBriefView {
+  groupId: string
+  groupName: string
+}
+
+/** 管理员分组视图：`GET /api/admin/shop-groups` 返回**全部分组（含停用）**。 */
+export interface ShopGroupView {
+  groupId: string
+  groupName: string
+  /** 字典 `ENABLE_STATUS`：`ENABLED` / `DISABLED`。**停用组仍占名**（同名校验不区分状态）。 */
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
 }
 
 // ---------- 内容：剧本与章节 ----------

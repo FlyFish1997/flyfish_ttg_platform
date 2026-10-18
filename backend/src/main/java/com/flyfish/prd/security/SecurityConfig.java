@@ -66,14 +66,20 @@ public class SecurityConfig {
                 .cors(Customizer.withDefaults())
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/health", "/api/auth/register", "/api/auth/login").permitAll()
+                        // ⚠️ 批次 22（D40，契约 §29.3）：`/api/shop-groups`（**GET，仅启用组**）加入匿名面——
+                        // 注册页要在**未登录**时拉组下拉。它是只读、只回 {groupId, groupName} 的公开列表，
+                        // 管理端 CRUD 在 `/api/admin/shop-groups`（仍要管理员，不在这条 permitAll 里）。
+                        // 由此匿名面从 3 条变 4 条：CorsAndProductionConfigTest 的「匿名可达面」一节盯着这个边界。
+                        .requestMatchers("/api/health", "/api/auth/register", "/api/auth/login",
+                                "/api/shop-groups").permitAll()
                         // ⚠️ 2026-10-13 批次 9：这里原有 `.requestMatchers("/h2-console/**").permitAll()`——
                         // **已删除**。它放行的是一个**从来不存在**的路径：Spring Boot 4 的 H2 控制台
                         // 自动配置在独立模块 `spring-boot-h2console` 里，本项目从未声明该依赖，
                         // 所以 `/h2-console/**` 一直是 404（详见 application.yml 同处注释与
                         // `.probe/BATCH9-KICKOFF.md` §9 修订 1）。一句放行不存在的路径的 permitAll，
                         // 唯一的实际作用就是：**将来有人补上依赖时，它会顺手把无认证的库入口放出去**。
-                        // 删掉它，匿名可达面就只剩下面这三条（由 CorsAndProductionConfigTest 盯住）。
+                        // 删掉它，匿名可达面就只剩上面的 permitAll 名单（批次 22 起四条：
+                        // 健康检查 / 注册 / 登录 / 公开分组列表，由 CorsAndProductionConfigTest 盯住）。
                         // ⚠️ 2026-10-13 批次 8（D10）：`/` / `/index.html` / `/demo.html` 的放行**已删除**——
                         // 那是「没前端也能看一眼」的临时体验页，连同 `static/` 目录一起删了。
                         // 正式前端是 `frontend/`（Vite 自己的端口），不依赖 Spring 的静态资源。

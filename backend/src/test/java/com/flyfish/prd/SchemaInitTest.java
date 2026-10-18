@@ -170,7 +170,7 @@ class SchemaInitTest {
 
     private Map<String, Object> userColumn(String name) {
         return jdbc.queryForMap(
-                "select data_type, character_maximum_length, numeric_precision, numeric_scale, remarks "
+                "select data_type, character_maximum_length, numeric_precision, numeric_scale, is_nullable, remarks "
                         + "from information_schema.columns where table_name = 'T_USER' and column_name = ?",
                 name);
     }
@@ -191,6 +191,9 @@ class SchemaInitTest {
         assertThat(number(userColumn("PASSWORD_HASH"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(100);
         assertThat(number(userColumn("AVATAR_URL"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(500);
         assertThat(number(userColumn("INTRO"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(1000);
+        // 批次 22（契约 §29.2）：T_USER 加 group_id（可空、varchar(32)、普通索引）
+        assertThat(number(userColumn("GROUP_ID"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
+        assertThat(userColumn("GROUP_ID").get("IS_NULLABLE")).isEqualTo("YES");
         assertThat(number(userColumn("RESERVE_1"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
         assertThat(number(userColumn("RESERVE_2"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
         assertThat(number(userColumn("RESERVE_3"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
@@ -225,6 +228,8 @@ class SchemaInitTest {
                 "最后一次登录时间",
                 "注册时间",
                 "资料最后修改时间",
+                // 批次 22（D40，契约 §29.2）：所属店家分组（可空；管理员恒为 NULL）
+                "所属店家分组（存分组表的 group_id；可空，管理员恒为 NULL）",
                 "备用字段1（用途待定）",
                 "备用字段2（用途待定）",
                 "备用字段3（用途待定）");
@@ -2071,24 +2076,69 @@ class SchemaInitTest {
                 "select remarks from information_schema.tables where table_name = ?", String.class, table);
     }
 
+    // ---------------- 批次 22：T_SHOP_GROUP 店家分组 + T_USER.group_id ----------------
+
+    /**
+     * 批次 22（D40，契约 §29.2）：新表 `T_SHOP_GROUP` 的形态与两个索引。
+     *
+     * 「组名唯一」是**唯一索引**而不是应用层判重：停用组也占名，所以唯一约束不能带
+     * `status = ENABLED` 条件；`T_USER.group_id` 按要求是**普通索引**（`idx_t_user_group_id`）。
+     */
+    @Test
+    void shopGroupTableIsCreatedWithDesignShape() {
+        assertThat(tableExists("T_SHOP_GROUP")).isTrue();
+
+        Map<String, Object> groupName = jdbc.queryForMap(
+                "select data_type, character_maximum_length from information_schema.columns "
+                        + "where table_name = 'T_SHOP_GROUP' and column_name = 'GROUP_NAME'");
+        assertThat(groupName.get("DATA_TYPE")).isEqualTo("CHARACTER VARYING");
+        assertThat(number(groupName, "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
+
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes "
+                        + "where table_name = 'T_SHOP_GROUP' and index_type_name = 'UNIQUE INDEX'",
+                String.class))
+                .as("组名唯一（停用组也占名）").contains("UQ_T_SHOP_GROUP_GROUP_NAME");
+
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes "
+                        + "where table_name = 'T_USER' and index_name = 'IDX_T_USER_GROUP_ID'",
+                String.class))
+                .as("T_USER.group_id 要求普通索引").isNotEmpty();
+    }
+
+    /** 批次 22 新表的中文说明逐字核对（表注释 + 全部字段注释）。 */
+    @Test
+    void shopGroupChineseCommentsLandedVerbatim() {
+        assertThat(tableRemark("T_SHOP_GROUP"))
+                .isEqualTo("店家分组（管理员维护；注册与建店家必须选组；组名唯一，停用组也占名）");
+
+        assertThat(columnRemarks("T_SHOP_GROUP")).containsExactly(
+                "分组ID",
+                "分组名（唯一；停用组也占名）",
+                "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+    }
+
     /**
      * 表的数量与字段总数也要钉住。
      *
      * **owner 边界**：`node tools/schema/generate.mjs --check` 管「设计源 ↔ schema.sql」，
      * 这条管「schema.sql ↔ 运行时库」——它是 `create table if not exists` 那句静默跳过
      * （tools/schema/README.md 的约束 2：表已存在但结构不同时不报错）在**库这一侧**的唯一判据。
-     * 两个数来自 `tools/schema/designs/*.json`（批次 17 起 35 份设计源、435 个字段；
-     * 批次 17 新增的是 `T_RACE_ATTR` 的 11 个字段），改设计源必须同步改这里。
+     * 两个数来自 `tools/schema/designs/*.json`（批次 22 起 36 份设计源、444 个字段；
+     * 批次 22 新增的是 `T_SHOP_GROUP` 的 8 个字段与 `T_USER.group_id` 这 1 列），改设计源必须同步改这里。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(35);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(36);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(435);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(444);
     }
 
     @Test

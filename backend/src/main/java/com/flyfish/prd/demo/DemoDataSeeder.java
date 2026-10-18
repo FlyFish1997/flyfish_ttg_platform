@@ -13,6 +13,9 @@ import com.flyfish.prd.scenario.ScenarioService;
 import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.shelf.BookshelfService;
 import com.flyfish.prd.shelf.ScenarioShareService;
+import com.flyfish.prd.shopgroup.ShopGroupDtos;
+import com.flyfish.prd.shopgroup.ShopGroupEntity;
+import com.flyfish.prd.shopgroup.ShopGroupService;
 import com.flyfish.prd.user.UserEntity;
 import com.flyfish.prd.user.UserRepository;
 import com.flyfish.prd.user.UserService;
@@ -34,14 +37,18 @@ import java.util.List;
  * 批次 18 起再补四件演示物品（武器 / 防具 / 背包 / 消耗品各一件），
  * 否则物品界面与冒烟脚本没有可选项（契约 §26.6）；
  * 批次 20 起再补三条演示种族与三条演示职业（契约 §27.5），
- * 否则建卡表单的种族 / 职业下拉是空的。
+ * 否则建卡表单的种族 / 职业下拉是空的；
+ * 批次 22 起再补一个默认店家分组「演示店家组」，并把演示店家 / 演示玩家归入（契约 §29.6）——
+ * 注册 / 建店家从本批起**必须选组**，没有组就连演示玩家都造不出来。
  *
  * 三条纪律：
  * 1. **幂等**：`demo_shop` 已存在就跳过账号与内容的创建——重复启动不会造出第二套演示数据；
- *    **物品 / 种族 / 职业按名字单独判存在**（见 {@link #seedItems()} / {@link #seedDefinitions()}），
- *    因为它们要在"老演示库升级到本批"时补上——那时 `demo_shop` 已经存在，整体跳过就永远补不出来；
+ *    **物品 / 种族 / 职业 / 默认分组按名字单独判存在**（见 {@link #seedItems()} /
+ *    {@link #seedDefinitions()} / {@link #seedDefaultGroup()}），因为它们要在"老演示库升级到本批"时补上——
+ *    那时 `demo_shop` 已经存在，整体跳过就永远补不出来；
  * 2. **只用公开的服务接口造数据**，不直接写库——顺带证明了这些服务在 Web 之外也能用；
- * 3. **绝不覆盖**已存在的账号（与字典种子、预设管理员同一条纪律）。
+ * 3. **绝不覆盖**已存在的账号（与字典种子、预设管理员同一条纪律）；
+ *    老演示库里的演示账号若还没有分组，只**补空**（{@link #assignDemoUsersToGroup}），不改已有的组。
  */
 @Component
 @ConditionalOnProperty(name = "app.demo.enabled", havingValue = "true")
@@ -53,6 +60,12 @@ public class DemoDataSeeder implements ApplicationRunner {
     public static final String SHOP_LOGIN = "demo_shop";
     public static final String PLAYER_LOGIN = "demo_player";
     public static final String DEMO_PASSWORD = "Demo12345";
+
+    /**
+     * 默认演示分组（契约 §29.6）。**按名幂等**——名字就是幂等键，所以**不要改名**：
+     * 改了会被当成新组再插一遍，而旧组还占着唯一索引。
+     */
+    public static final String DEMO_GROUP_NAME = "演示店家组";
 
     /**
      * 四件演示物品（契约 §26.6：武器 / 防具 / 背包 / 消耗品各一件）。
@@ -107,6 +120,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final ItemService itemService;
     private final RaceService raceService;
     private final ProfessionService professionService;
+    private final ShopGroupService shopGroupService;
 
     public DemoDataSeeder(UserRepository userRepository,
                           UserService userService,
@@ -116,7 +130,8 @@ public class DemoDataSeeder implements ApplicationRunner {
                           ScenarioShareService shareService,
                           ItemService itemService,
                           RaceService raceService,
-                          ProfessionService professionService) {
+                          ProfessionService professionService,
+                          ShopGroupService shopGroupService) {
         this.userRepository = userRepository;
         this.userService = userService;
         this.scenarioService = scenarioService;
@@ -126,22 +141,28 @@ public class DemoDataSeeder implements ApplicationRunner {
         this.itemService = itemService;
         this.raceService = raceService;
         this.professionService = professionService;
+        this.shopGroupService = shopGroupService;
     }
 
     @Override
     public void run(ApplicationArguments args) {
-        // 物品 / 种族 / 职业先补：老演示库里 demo_shop 已经存在时，下面的整体跳过会让它们永远补不出来
+        // 物品 / 种族 / 职业 / 默认分组先补：老演示库里 demo_shop 已经存在时，下面的整体跳过会让它们永远补不出来
         seedItems();
         seedDefinitions();
+        String demoGroupId = seedDefaultGroup();
 
         if (userRepository.existsByLoginName(SHOP_LOGIN)) {
-            log.info("演示数据已存在（{}），跳过账号与内容", SHOP_LOGIN);
+            // 老演示库升级：账号已存在，但可能是批次 22 之前建的（没有分组）→ 只补空，不覆盖
+            assignDemoUsersToGroup(demoGroupId);
+            log.info("演示数据已存在（{}），跳过账号与内容；默认分组已确保存在", SHOP_LOGIN);
             return;
         }
         log.info("正在创建演示数据……");
 
-        UserEntity shop = userService.createUser(SHOP_LOGIN, DEMO_PASSWORD, "演示店家", Roles.SHOP);
-        UserEntity player = userService.createUser(PLAYER_LOGIN, DEMO_PASSWORD, "演示玩家", Roles.PLAYER);
+        UserEntity shop = userService.createUser(
+                SHOP_LOGIN, DEMO_PASSWORD, "演示店家", Roles.SHOP, demoGroupId);
+        UserEntity player = userService.createUser(
+                PLAYER_LOGIN, DEMO_PASSWORD, "演示玩家", Roles.PLAYER, demoGroupId);
 
         // 一本带三章的剧本
         ScenarioEntity scenario = scenarioService.create("迷雾灯塔", "三个人、一座灯塔、一个不该亮的夜晚。", shop.getUserId());
@@ -183,6 +204,38 @@ public class DemoDataSeeder implements ApplicationRunner {
 
     /** 一件演示物品：名字（幂等键）+ 建它的请求体。 */
     private record DemoItem(String itemName, ItemDtos.SaveItemRequest request) {
+    }
+
+    /**
+     * 补默认演示分组（批次 22，契约 §29.6）：**按名幂等**，且**独立于 `demo_shop` 的整体跳过分支**——
+     * 老演示库里账号早就在了，而分组是批次 22 才有的；挂在整体跳过后面它就永远补不出来。
+     *
+     * 返回分组 ID 供下面的账号归组使用（已存在则复用，不重复建）。
+     */
+    private String seedDefaultGroup() {
+        ShopGroupEntity existing = shopGroupService.findByName(DEMO_GROUP_NAME);
+        if (existing != null) {
+            return existing.getGroupId();
+        }
+        ShopGroupDtos.ShopGroupView created = shopGroupService.create(
+                new ShopGroupDtos.SaveShopGroupRequest(DEMO_GROUP_NAME));
+        log.info("演示默认分组已创建：{}", DEMO_GROUP_NAME);
+        return created.groupId();
+    }
+
+    /**
+     * 把演示店家 / 演示玩家归入默认分组（契约 §29.6）：**只补空，绝不覆盖**已有归属。
+     *
+     * 老的演示库升级上来时，两个演示账号是批次 22 之前建的（`group_id = NULL`）；
+     * 不补的话，演示环境里「拉人同组闸」与「选人按组过滤」两条都看不到演示数据。
+     * `admin` 保持 NULL（管理员不属于任何组，§29.2）。
+     */
+    private void assignDemoUsersToGroup(String groupId) {
+        for (String login : List.of(SHOP_LOGIN, PLAYER_LOGIN)) {
+            userRepository.findByLoginName(login)
+                    .filter(user -> user.getGroupId() == null)
+                    .ifPresent(user -> userService.assignGroup(user.getUserId(), groupId));
+        }
     }
 
     /**

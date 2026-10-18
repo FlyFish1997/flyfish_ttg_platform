@@ -1,6 +1,7 @@
 package com.flyfish.prd.user;
 
 import com.flyfish.prd.common.ApiResponse;
+import com.flyfish.prd.shopgroup.ShopGroupService;
 import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -12,6 +13,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * 管理员专用接口。
@@ -23,36 +26,49 @@ import java.util.List;
  * 1. **建店家账号**（Q-48：先有预设管理员，再由它去创建店家账号）；
  * 2. **账号管理**（2026-10-11 新增，契约 §12.1）：查看 / 筛选所有店家与玩家、对店家启用 / 禁用。
  *    玩家**只读**；管理员自己不在管理范围内（列表不含管理员、按 id 查也当不存在）。
+ *
+ * 批次 22（D40，契约 §29.3）在本控制器加两处：
+ * - `GET /api/admin/users` 每行补 `groupId` / `groupName`，并加可选 `groupId` 精确过滤；
+ * - `POST /api/admin/users/{userId}/group` 改组（把 SHOP / PLAYER 换到另一个启用组）。
+ * 分组定义本身的 CRUD 在 `ShopGroupController`，不在这里（职责不重叠）。
  */
 @RestController
 @RequestMapping("/api/admin")
 public class AdminController {
 
     private final UserService userService;
+    private final ShopGroupService shopGroupService;
 
-    public AdminController(UserService userService) {
+    public AdminController(UserService userService, ShopGroupService shopGroupService) {
         this.userService = userService;
+        this.shopGroupService = shopGroupService;
     }
 
     @PostMapping("/shops")
     @PreAuthorize("hasRole('ADMIN')")
     public ApiResponse<UserDtos.UserProfile> createShop(@Valid @RequestBody UserDtos.CreateShopRequest request) {
         UserEntity shop = userService.createShop(
-                request.loginName(), request.password(), request.nickname(), request.phone());
+                request.loginName(), request.password(), request.nickname(), request.phone(), request.groupId());
         return ApiResponse.ok(UserDtos.UserProfile.of(shop));
     }
 
     /**
-     * 列出账号。`userType` 缺省 = 店家 + 玩家都返回；`keyword` 模糊匹配登录名与昵称。
+     * 列出账号。`userType` 缺省 = 店家 + 玩家都返回；`keyword` 模糊匹配登录名与昵称；
+     * `groupId`（批次 22，契约 §29.3）按组**精确**过滤，缺省 = 全部。
      * **不含管理员**——管理员之间互不管（避免一条误操作把系统锁死）。
      */
     @GetMapping("/users")
     @PreAuthorize("hasRole('ADMIN')")
-    public ApiResponse<List<UserDtos.UserProfile>> listUsers(
+    public ApiResponse<List<UserDtos.AdminUserView>> listUsers(
             @RequestParam(name = "userType", required = false) String userType,
-            @RequestParam(name = "keyword", required = false) String keyword) {
-        return ApiResponse.ok(userService.listShopAndPlayerAccounts(userType, keyword).stream()
-                .map(UserDtos.UserProfile::of)
+            @RequestParam(name = "keyword", required = false) String keyword,
+            @RequestParam(name = "groupId", required = false) String groupId) {
+        List<UserEntity> users = userService.listShopAndPlayerAccounts(userType, keyword, groupId);
+        Map<String, String> groupNames = shopGroupService.namesByIds(
+                users.stream().map(UserEntity::getGroupId).filter(Objects::nonNull).toList());
+        return ApiResponse.ok(users.stream()
+                .map(user -> UserDtos.AdminUserView.of(user,
+                        user.getGroupId() == null ? null : groupNames.get(user.getGroupId())))
                 .toList());
     }
 
@@ -76,5 +92,23 @@ public class AdminController {
     @PreAuthorize("hasRole('ADMIN')")
     public ApiResponse<UserDtos.UserProfile> disableUser(@PathVariable("userId") String userId) {
         return ApiResponse.ok(UserDtos.UserProfile.of(userService.setShopStatus(userId, false)));
+    }
+
+    /**
+     * 改组（批次 22，契约 §29.3）：把 **SHOP / PLAYER** 改到另一个**启用**分组。
+     *
+     * 错误码：目标是 ADMIN / 不存在 → `40000`；组缺失 / 空白 → `40000`；
+     * 组不存在 → `40419`；组停用 → `40902`。判定全在 {@link UserService#assignGroup}。
+     *
+     * 响应带 `groupId` / `groupName`（改名后前端要就地刷新那一行，不用再拉一次列表）。
+     */
+    @PostMapping("/users/{userId}/group")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ApiResponse<UserDtos.AdminUserView> assignGroup(
+            @PathVariable("userId") String userId,
+            @RequestBody UserDtos.AssignGroupRequest request) {
+        UserEntity user = userService.assignGroup(userId, request.groupId());
+        String groupName = shopGroupService.namesByIds(List.of(user.getGroupId())).get(user.getGroupId());
+        return ApiResponse.ok(UserDtos.AdminUserView.of(user, groupName));
     }
 }

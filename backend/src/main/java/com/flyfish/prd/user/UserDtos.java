@@ -19,6 +19,9 @@ public final class UserDtos {
      * 密码强度走 {@code @ValidPassword}（9~13 位、字母+数字、无特殊字符）——**明确口径，见 Q-49**。
      * 登录请求**刻意不套这条**：策略是"设置密码时"的规则，不是"校验密码时"的；
      * 拿它去卡登录只会把"密码不合法"和"密码错误"搅成两种错，还会把历史密码挡在门外。
+     *
+     * 批次 22（契约 §29.3）：新增**必填** `groupId`。**不挂 `@NotBlank`**——「缺失 / 空白 → `40000`」
+     * 与「组不存在 → `40419`」「组停用 → `40902`」是**顺序判据**，交给服务层一处判（与 `CharacterDtos` 同理）。
      */
     public record RegisterRequest(
             @jakarta.validation.constraints.NotBlank
@@ -27,7 +30,9 @@ public final class UserDtos {
             @jakarta.validation.constraints.NotBlank
             @com.flyfish.prd.common.validation.ValidPassword String password,
 
-            @jakarta.validation.constraints.Size(max = 100) String nickname) {
+            @jakarta.validation.constraints.Size(max = 100) String nickname,
+
+            String groupId) {
     }
 
     public record LoginRequest(
@@ -40,6 +45,8 @@ public final class UserDtos {
      *
      * **店家不能自行注册**——注册接口只产生玩家账号，店家账号只能由管理员建。
      * 手机号是**可重复的联系方式**（一个手机号可绑多个账号仍成立），不是登录凭据。
+     *
+     * 批次 22（契约 §29.3）：`groupId` **必填**，错误码与注册一致（缺失/空白 → `40000`）。
      */
     public record CreateShopRequest(
             @jakarta.validation.constraints.NotBlank
@@ -50,7 +57,13 @@ public final class UserDtos {
 
             @jakarta.validation.constraints.Size(max = 100) String nickname,
 
-            @jakarta.validation.constraints.Size(max = 32) String phone) {
+            @jakarta.validation.constraints.Size(max = 32) String phone,
+
+            String groupId) {
+    }
+
+    /** 管理员改组（批次 22，契约 §29.3）：把 SHOP / PLAYER 换到另一个**启用**组。 */
+    public record AssignGroupRequest(String groupId) {
     }
 
     public record TokenResponse(String token, String userId, String userType, String nickname) {
@@ -88,6 +101,38 @@ public final class UserDtos {
                     user.getUserId(), user.getUserType(), user.getLoginName(), user.getNickname(),
                     user.getPhone(), user.getAvatarUrl(), user.getGender(), user.getIntro(),
                     user.getStatus(), user.getLastLoginAt(), user.getCreatedAt());
+        }
+    }
+
+    /**
+     * 管理员账号列表的一行（批次 22，契约 §29.3）：在 {@link UserProfile} 之外补
+     * `groupId` / `groupName`——账号管理页要显示「这个店 / 这个玩家属于哪个组」。
+     *
+     * 为什么**不**直接给 {@code UserProfile} 加两个字段：`UserProfile` 也是
+     * `GET /api/users/me` 的出参（自己的资料），契约 §29.3 只要求「管理员列表加」。
+     * 加到共用 record 上会顺手改掉另一个已冻结接口的形状；这里单开一个，边界清楚。
+     */
+    public record AdminUserView(
+            String userId,
+            String userType,
+            String loginName,
+            String nickname,
+            String phone,
+            String avatarUrl,
+            String gender,
+            String intro,
+            String status,
+            LocalDateTime lastLoginAt,
+            LocalDateTime createdAt,
+            String groupId,
+            String groupName) {
+
+        public static AdminUserView of(UserEntity user, String groupName) {
+            return new AdminUserView(
+                    user.getUserId(), user.getUserType(), user.getLoginName(), user.getNickname(),
+                    user.getPhone(), user.getAvatarUrl(), user.getGender(), user.getIntro(),
+                    user.getStatus(), user.getLastLoginAt(), user.getCreatedAt(),
+                    user.getGroupId(), groupName);
         }
     }
 

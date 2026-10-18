@@ -4,11 +4,14 @@ import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.security.JwtService;
 import com.flyfish.prd.security.Roles;
+import com.flyfish.prd.shopgroup.ShopGroupEntity;
+import com.flyfish.prd.shopgroup.ShopGroupService;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -17,11 +20,14 @@ public class UserService {
     private final UserRepository repository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final ShopGroupService shopGroupService;
 
-    public UserService(UserRepository repository, PasswordEncoder passwordEncoder, JwtService jwtService) {
+    public UserService(UserRepository repository, PasswordEncoder passwordEncoder, JwtService jwtService,
+                       ShopGroupService shopGroupService) {
         this.repository = repository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
+        this.shopGroupService = shopGroupService;
     }
 
     /** 主键由程序生成：varchar(32)，取 UUID 去掉横杠正好 32 位。 */
@@ -30,22 +36,44 @@ public class UserService {
     }
 
     /**
-     * 注册。
+     * 注册（批次 22 起**必须选组**，契约 §29.3）。
      *
      * **只产生玩家账号**（{@link Roles#PLAYER}）——店家与管理员账号怎么产生还没有口径，
      * 所以这里不开放 {@code userType} 入参，免得先造出一个将来要废掉的公开接口。
-     * 需要建店家账号时走 {@link #createUser}。
+     * 需要建店家账号时走 {@link #createShop} / {@link #createUser}。
+     *
+     * 校验顺序（§29.3）：`groupId` 缺失 / 空白 → `40000`；组不存在 → `40419`；组停用 → `40902`。
+     * 前两条的「必填」由 {@link #requireGroupIdProvided} 判，后两条在
+     * {@link ShopGroupService#requireEnabledGroup}（应用层校验第 42 条的唯一落点）。
      */
     @Transactional
-    public UserEntity register(String loginName, String rawPassword, String nickname) {
-        return createUser(loginName, rawPassword, nickname, Roles.PLAYER);
+    public UserEntity register(String loginName, String rawPassword, String nickname, String groupId) {
+        String requiredGroupId = requireGroupIdProvided(groupId);
+        return createUser(loginName, rawPassword, nickname, Roles.PLAYER, requiredGroupId);
     }
 
-    /** 创建指定类型的用户。给"管理员建店家账号"那类场景用；目前还没有对外的入口。 */
+    /** 创建指定类型的用户（**不带分组**）。给"管理员建店家账号"那类场景与测试造数据用。 */
     @Transactional
     public UserEntity createUser(String loginName, String rawPassword, String nickname, String userType) {
+        return createUser(loginName, rawPassword, nickname, userType, null);
+    }
+
+    /**
+     * 创建指定类型的用户，并归属到一个分组（批次 22，契约 §29.3 / 校验第 42 条）。
+     *
+     * `groupId` 为空 = 不归属任何组（管理员恒为 NULL，历史 / 测试数据也允许）；
+     * 非空则**必须存在且启用**，否则 `40419` / `40902`——判定只有
+     * {@link ShopGroupService#requireEnabledGroup} 一处。
+     */
+    @Transactional
+    public UserEntity createUser(String loginName, String rawPassword, String nickname, String userType,
+                                 String groupId) {
         if (repository.existsByLoginName(loginName)) {
             throw new BizException(ErrorCode.LOGIN_NAME_TAKEN);
+        }
+        String group = blankToNull(groupId);
+        if (group != null) {
+            shopGroupService.requireEnabledGroup(group);
         }
         UserEntity user = new UserEntity();
         user.setUserId(newId());
@@ -54,6 +82,7 @@ public class UserService {
         user.setPasswordHash(passwordEncoder.encode(rawPassword));
         user.setNickname(nickname == null || nickname.isBlank() ? loginName : nickname);
         user.setStatus(UserStatuses.ACTIVE);
+        user.setGroupId(group);
         // 令牌版本号从 0 起：禁用 / 改密时 +1，让已签发的令牌立刻作废
         user.setTokenVersion(0);
         LocalDateTime now = LocalDateTime.now();
@@ -112,16 +141,74 @@ public class UserService {
     }
 
     /**
-     * 管理员创建店家账号（明确口径，Q-48）。**店家不能自行注册**。
+     * 管理员创建店家账号（明确口径，Q-48；批次 22 起**必须选组**，契约 §29.3）。
      *
      * 手机号只是联系方式、可以重复（「一个手机号可绑多个账号」仍然成立），所以这里不做唯一性检查。
+     * 组校验与注册同一套（缺失 / 空白 → `40000`；不存在 → `40419`；停用 → `40902`）。
      */
     @Transactional
-    public UserEntity createShop(String loginName, String rawPassword, String nickname, String phone) {
-        UserEntity shop = createUser(loginName, rawPassword, nickname, Roles.SHOP);
+    public UserEntity createShop(String loginName, String rawPassword, String nickname, String phone,
+                                 String groupId) {
+        String requiredGroupId = requireGroupIdProvided(groupId);
+        UserEntity shop = createUser(loginName, rawPassword, nickname, Roles.SHOP, requiredGroupId);
         shop.setPhone(phone);
         shop.setUpdatedAt(LocalDateTime.now());
         return shop;
+    }
+
+    /**
+     * 兼容旧调用（不给组）：测试与历史代码用；新代码请走带 `groupId` 的那一版。
+     *
+     * **刻意不转调带组那一版**——那一版会走「组必填」校验（`40000`），而这条旧签名
+     * 正是「没有组也能建」的兼容入口（管理员引导 / 既有测试造数据）。
+     */
+    @Transactional
+    public UserEntity createShop(String loginName, String rawPassword, String nickname, String phone) {
+        UserEntity shop = createUser(loginName, rawPassword, nickname, Roles.SHOP, null);
+        shop.setPhone(phone);
+        shop.setUpdatedAt(LocalDateTime.now());
+        return shop;
+    }
+
+    // ---------- 店家分组（批次 22，契约 §29.3 / 校验第 42 条）----------
+
+    /**
+     * 管理员改组：把 **SHOP / PLAYER** 换到一个**启用**的分组。
+     *
+     * 错误码（§29.3）：目标是 ADMIN / 账号不存在 → `40000`（不是 404：这条端点按「操作对象不合法」判，
+     * 且不能拿它探测某 ID 是不是管理员）；组缺失 / 空白 → `40000`；组不存在 → `40419`；组停用 → `40902`。
+     *
+     * 顺序：**先判目标账号，再判组**——与「先引用校验、再字段校验」的项目习惯一致，
+     * 也避免拿一个坏账号去白白查库。
+     */
+    @Transactional
+    public UserEntity assignGroup(String userId, String groupId) {
+        UserEntity user = repository.findById(userId)
+                .orElseThrow(() -> new BizException(ErrorCode.PARAM_INVALID, "账号不存在或不是可改组的账号"));
+        boolean managed = Roles.SHOP.equals(user.getUserType()) || Roles.PLAYER.equals(user.getUserType());
+        if (!managed) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    Roles.ADMIN.equals(user.getUserType()) ? "管理员账号不属于任何分组" : "账号不存在或不是可改组的账号");
+        }
+        String requiredGroupId = requireGroupIdProvided(groupId);
+        ShopGroupEntity group = shopGroupService.requireEnabledGroup(requiredGroupId);
+
+        user.setGroupId(group.getGroupId());
+        user.setUpdatedAt(LocalDateTime.now());
+        return user;
+    }
+
+    /** 「改组 / 注册 / 建店家时组必填」的同一句话：缺失或空白 → `40000`（§29.3）。 */
+    private static String requireGroupIdProvided(String groupId) {
+        String value = blankToNull(groupId);
+        if (value == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "groupId 必填");
+        }
+        return value;
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     // ---------- 管理员账号管理（2026-10-11，契约 §12.1）----------
@@ -133,10 +220,10 @@ public class UserService {
      * 一条误操作就能把系统锁死。管理对象只有店家与玩家，且**玩家只读**（见 {@link #setShopStatus}）。
      */
     @Transactional(readOnly = true)
-    public java.util.List<UserEntity> listShopAndPlayerAccounts(String userType, String keyword) {
-        java.util.List<String> types = (userType == null || userType.isBlank())
-                ? java.util.List.of(Roles.SHOP, Roles.PLAYER)
-                : java.util.List.of(userType);
+    public List<UserEntity> listShopAndPlayerAccounts(String userType, String keyword) {
+        List<String> types = (userType == null || userType.isBlank())
+                ? List.of(Roles.SHOP, Roles.PLAYER)
+                : List.of(userType);
         for (String type : types) {
             if (!Roles.SHOP.equals(type) && !Roles.PLAYER.equals(type)) {
                 throw new BizException(ErrorCode.PARAM_INVALID, "userType 只能是 SHOP 或 PLAYER");
@@ -148,6 +235,48 @@ public class UserService {
                         || (u.getLoginName() != null && u.getLoginName().toLowerCase().contains(kw))
                         || (u.getNickname() != null && u.getNickname().toLowerCase().contains(kw)))
                 .toList();
+    }
+
+    /**
+     * 管理员列表的**按组精确过滤**（批次 22，契约 §29.3）：`groupId` 为空 = 不过滤。
+     *
+     * 传一个不存在的组 ID 只是「没有命中」，不报错——它是**筛选条件**，不是引用。
+     */
+    @Transactional(readOnly = true)
+    public List<UserEntity> listShopAndPlayerAccounts(String userType, String keyword, String groupId) {
+        List<UserEntity> accounts = listShopAndPlayerAccounts(userType, keyword);
+        String wanted = blankToNull(groupId);
+        if (wanted == null) {
+            return accounts;
+        }
+        return accounts.stream().filter(user -> wanted.equals(user.getGroupId())).toList();
+    }
+
+    /**
+     * 选人接口（`GET /api/players`）的**按组过滤**（批次 22，契约 §29.3 / 应用层校验第 43 条的前半）。
+     *
+     * 口径：
+     * - **ADMIN → 全部**（管理员是特殊的店家，不受组限制）；
+     * - **SHOP / PLAYER → 只返回本组玩家**（同一个组才能互相拉人 / 转卡）；
+     * - **调用方 group 为 NULL → 不过滤**——**仅**兼容历史数据与测试造出来的账号（它们没有分组）。
+     *   真实注册 / 建店家都强制选组（校验第 42 条），所以正常数据不会走到这一支。
+     *
+     * ⚠️ 组过滤在**关键词匹配之后**做，`limit 20` 的截断留给控制器——两者顺序反了会出现
+     * 「本组玩家被别组玩家挤掉」的假空结果。
+     */
+    @Transactional(readOnly = true)
+    public List<UserEntity> listPlayersForDirectory(String viewerId, String keyword) {
+        UserEntity viewer = requireById(viewerId);
+        List<UserEntity> players = listShopAndPlayerAccounts(Roles.PLAYER, keyword);
+        if (Roles.ADMIN.equals(viewer.getUserType())) {
+            return players;
+        }
+        String viewerGroup = viewer.getGroupId();
+        // 兼容分支：历史 / 测试账号没有组（正常数据不会走到这里，见方法注释）
+        if (viewerGroup == null) {
+            return players;
+        }
+        return players.stream().filter(player -> viewerGroup.equals(player.getGroupId())).toList();
     }
 
     /**

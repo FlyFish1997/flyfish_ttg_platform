@@ -3,7 +3,7 @@ package com.flyfish.prd.user;
 import com.flyfish.prd.common.ApiResponse;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
-import com.flyfish.prd.security.Roles;
+import com.flyfish.prd.security.CurrentUser;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -34,6 +34,12 @@ import java.util.List;
  * 出参只有 `{ userId, loginName, nickname }` 三个字段（见 {@link UserDtos.PlayerBriefView}）：
  * **不返回手机号、状态、注册时间**等——选人只需要认出是谁。
  *
+ * ## 批次 22：按调用方分组过滤（契约 §29.3 / 应用层校验第 43 条的前半）
+ *
+ * SHOP / PLAYER **只看到本组玩家**（拉人 / 转卡都要求同组）；ADMIN 看到全部；
+ * 调用方自身 group 为 NULL 时不过滤（仅兼容历史 / 测试数据，代码见
+ * {@link UserService#listPlayersForDirectory}）。返回形状不变。
+ *
  * ⚠️ 匹配规则**复用** {@link UserService#listShopAndPlayerAccounts}（大小写不敏感，
  * 登录名**或**昵称包含关键字）：关键字怎么算"命中"只有那一处定义，这里不另写一套。
  * 该方法是给管理员列表用的，返回的是**全部**命中项（可能很多）——本接口取**前 20 条**
@@ -60,6 +66,9 @@ public class PlayerDirectoryController {
      *
      * 三个分支（缺参数 / 空串 / 不足 2 字）走同一个出口、同一句给人看的文案；
      * 也免得为了它给控制器加 `@Validated` 与参数注解——这条规则只在这里一处。
+     *
+     * 批次 22 起结果再按**调用方分组**过滤（见类注释）；分组过滤在取前 20 条之前完成，
+     * 否则会出现「本组玩家被别组玩家挤出前 20」的假空列表。
      */
     @GetMapping
     public ApiResponse<List<UserDtos.PlayerBriefView>> search(
@@ -69,8 +78,8 @@ public class PlayerDirectoryController {
                     "keyword 必填且至少 " + MIN_KEYWORD_LENGTH + " 个字");
         }
 
-        // 只搜玩家；大小写不敏感、登录名或昵称命中都算（规则在 UserService 里，只有一份）
-        return ApiResponse.ok(userService.listShopAndPlayerAccounts(Roles.PLAYER, keyword).stream()
+        // 只搜玩家 + 按调用方组过滤（两条规则都在 UserService，这里不重写）
+        return ApiResponse.ok(userService.listPlayersForDirectory(CurrentUser.id(), keyword).stream()
                 .limit(MAX_RESULTS)
                 .map(UserDtos.PlayerBriefView::of)
                 .toList());

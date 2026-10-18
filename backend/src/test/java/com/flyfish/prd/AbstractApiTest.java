@@ -142,4 +142,26 @@ abstract class AbstractApiTest {
     protected String createShopAndLogin(String loginName) {
         return createUserAndLogin(loginName, com.flyfish.prd.security.Roles.SHOP);
     }
+
+    // ---------- 批次 22：店家分组（D40）----------
+
+    /**
+     * 管理员造一个分组（**走真实接口**，顺带覆盖管理端新建），返回 `groupId`。
+     *
+     * 组名带后缀保证同库内不撞唯一索引；这是各测试类共用的造数据入口，
+     * 免得三个新测试类各写一份 `POST /api/admin/shop-groups`。
+     */
+    protected String createShopGroup(String adminToken, String groupName) {
+        ResponseEntity<Map> resp = post("/api/admin/shop-groups", Map.of("groupName", groupName), adminToken);
+        assertThat(resp.getStatusCode()).as("建分组应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("groupId").toString();
+    }
+
+    /** 管理员把账号改组（批次 22，契约 §29.3），返回响应 `data`。 */
+    protected Map<String, Object> assignUserGroup(String adminToken, String userId, String groupId) {
+        ResponseEntity<Map> resp = post("/api/admin/users/" + userId + "/group",
+                Map.of("groupId", groupId), adminToken);
+        assertThat(resp.getStatusCode()).as("改组应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp);
+    }
 }

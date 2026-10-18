@@ -6,19 +6,22 @@ import { ApiError } from '../../api/client'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
-import type { UserProfile } from '../../api/types'
+import type { ShopGroupView, UserProfile } from '../../api/types'
 
 /**
- * 管理员 · 账号管理（`docs/接口契约.md` §12.1）。
+ * 管理员 · 账号管理（`docs/接口契约.md` §12.1 + **§29.3 / §29.7**（批次 22 · D40））。
  *
- * 这页做三件事：**建店家账号**（Q-48，原来这页只有这一件）、**查看 / 筛选店家与玩家**、
- * **对店家启用 / 禁用**。四条口径照抄后端，别在前端抄成另一个版本：
+ * 这页做四件事：**建店家账号**（Q-48，现在必须选组）、**查看 / 筛选店家与玩家**、
+ * **对店家启用 / 禁用**、**给账号改组**。口径照抄后端，别在前端抄成另一个版本：
  * 1. 列表**不含管理员**（管理员之间互不管，避免一条误操作把系统锁死）；按 id 查管理员也当 `40400`；
  * 2. **玩家只读**：行上不给启用 / 禁用按钮；硬调接口 → `40305`；
  * 3. **禁用 = 踢下线**：后端同时 `token_version + 1`，他手里已签发的令牌**立刻失效**（不是"下次登录生效"）；
  * 4. 非管理员调用 → `40300`（路由 `meta.adminOnly` 先挡一道，页面里再兜一道）。
  * 5. **32 位 `user_id` 展示（批次 21 · §28.4 / D36）**：昵称下方灰色小字显示响应里的 `userId`、
  *    点击可复制；**不拿登录名 / 昵称替代**。
+ * 6. **店家分组（批次 22 · §29.7 / D40）**：建店家时**组必选**（下拉数据 = `GET /api/admin/shop-groups`
+ *    里**启用**的组）；列表行显示组名；行内「改组」调 `POST /api/admin/users/{id}/group`。
+ *    分组的 CRUD 在「店家分组」页，本页不复制一套。
  *
  * 路由仍是 `/admin/shops`（另有别名 `/admin/users`）——`router/index.ts` 里写了为什么不能只留新路径。
  */
@@ -45,6 +48,10 @@ function hintOf(code: number): string {
       return '玩家账号只能查看，不能启用 / 禁用'
     case 40400:
       return '账号不存在（管理员账号不在管理范围内，也按不存在处理）'
+    case 40419:
+      return '分组不存在（可能刚被别的管理员处理过），刷新列表再试'
+    case 40902:
+      return '该分组已停用，不能再把账号归到它下面'
     default:
       return ''
   }
@@ -100,11 +107,62 @@ const rowViews = computed(() =>
     userTypeLabel: dict.label('USER_TYPE', u.userType),
     statusLabel: dict.label('USER_STATUS', u.status),
     statusTag: statusTagOf(u.status),
+    /** 所属组名：优先响应 `groupName`，退回组表名字，再退回 ID；未分组显示「—」。 */
+    groupNameLabel: groupNameOf(u),
     /** 只有店家能启停；**玩家行连按钮都不给**（管理员对玩家只读）。 */
     canToggle: u.userType === 'SHOP',
     isActive: u.status === 'ACTIVE'
   }))
 )
+
+// ---------- 店家分组（批次 22 · 契约 §29.3 / §29.7 · D40）----------
+
+/**
+ * 全部分组（含停用）：列表显示组名用；建店 / 改组的**下拉只给启用组**——
+ * 选停用组后端会 `40902`，前端不把注定失败的选项摆出来。
+ */
+const groups = ref<ShopGroupView[]>([])
+const groupsLoading = ref(false)
+const groupsError = ref('')
+
+const enabledGroups = computed(() => groups.value.filter((g) => g.status === 'ENABLED'))
+
+/** 组名查表：列表 `groupName` 拿不到时（历史数据 / 后端未 join）回退到 `groupId`。 */
+const groupNameById = computed(() => {
+  const m = new Map<string, string>()
+  for (const g of groups.value) {
+    m.set(g.groupId, g.groupName)
+  }
+  return m
+})
+
+async function loadGroups(): Promise<void> {
+  if (!isAdmin.value) {
+    groups.value = []
+    return
+  }
+  groupsLoading.value = true
+  groupsError.value = ''
+  try {
+    groups.value = (await adminApi.listGroups()) ?? []
+  } catch (e) {
+    groups.value = []
+    groupsError.value = errText(e)
+  } finally {
+    groupsLoading.value = false
+  }
+}
+
+/** 行上的组名：优先响应的 `groupName`，退回组表里的名字，再退回 ID（与其它页「拿不到名称回退 ID」一致）。 */
+function groupNameOf(row: UserProfile): string {
+  if (row.groupName) {
+    return row.groupName
+  }
+  if (row.groupId) {
+    return groupNameById.value.get(row.groupId) ?? row.groupId
+  }
+  return '—'
+}
 
 async function load(): Promise<void> {
   if (!isAdmin.value) {
@@ -214,7 +272,7 @@ async function toggleStatus(row: UserProfile, enable: boolean): Promise<void> {
 // ---------- 建店家账号（Q-48：店家不能自行注册）----------
 
 const formRef = ref<FormInstance>()
-const form = reactive({ loginName: '', password: '', nickname: '', phone: '' })
+const form = reactive({ loginName: '', password: '', groupId: '', nickname: '', phone: '' })
 const creating = ref(false)
 const createError = ref('')
 
@@ -236,6 +294,8 @@ const rules: FormRules = {
       trigger: 'blur'
     }
   ],
+  // 批次 22（§29.3 / §29.7）：建店家的组**必选**（下拉只给启用组；停用组后端会 40902）。
+  groupId: [{ required: true, message: '请选择所属店家组（必填）', trigger: 'change' }],
   nickname: [{ max: 100, message: '昵称最长 100 个字符', trigger: 'blur' }],
   // 手机号只限长度（≤32）且可重复：契约没给格式约束，前端别擅自加严
   phone: [{ max: 32, message: '手机号最长 32 个字符', trigger: 'blur' }]
@@ -256,6 +316,7 @@ async function onCreate(): Promise<void> {
     const profile = await adminApi.createShop({
       loginName: form.loginName.trim(),
       password: form.password,
+      groupId: form.groupId,
       nickname: form.nickname.trim() || undefined,
       phone: form.phone.trim() || undefined
     })
@@ -267,16 +328,58 @@ async function onCreate(): Promise<void> {
     filter.keyword = ''
     await load()
   } catch (e) {
-    // 40001 = 登录账号已被占用；40000 = 参数不合法（含密码不合策略）
+    // 40001 = 登录账号已被占用；40000 = 参数不合法（含密码不合策略 / 缺 groupId）；
+    // 40419 = 组不存在；40902 = 组已停用（多标签页里组刚被停用时走这里）
     createError.value = errText(e)
   } finally {
     creating.value = false
   }
 }
 
+// ---------- 改组（批次 22 · §29.3：POST /api/admin/users/{userId}/group）----------
+
+const regroupVisible = ref(false)
+const regroupUserId = ref('')
+const regroupWho = ref('')
+const regroupCurrentGroupId = ref('')
+const regroupGroupId = ref('')
+const regroupSubmitting = ref(false)
+const regroupError = ref('')
+
+function openRegroup(row: UserProfile): void {
+  regroupUserId.value = row.userId
+  regroupWho.value = `${row.nickname ?? row.loginName}（${row.loginName}）`
+  regroupCurrentGroupId.value = row.groupId ?? ''
+  // 默认停在当前组；当前组若已停用（不在启用列表里）则清空，强制重新选一个可用的。
+  regroupGroupId.value =
+    row.groupId && enabledGroups.value.some((g) => g.groupId === row.groupId) ? row.groupId : ''
+  regroupError.value = ''
+  regroupVisible.value = true
+}
+
+async function doRegroup(): Promise<void> {
+  if (!regroupGroupId.value) {
+    regroupError.value = '请选择一个启用中的店家组'
+    return
+  }
+  regroupSubmitting.value = true
+  regroupError.value = ''
+  try {
+    await adminApi.setUserGroup(regroupUserId.value, regroupGroupId.value)
+    ElMessage.success('已改组')
+    regroupVisible.value = false
+    await load()
+  } catch (e) {
+    regroupError.value = errText(e)
+  } finally {
+    regroupSubmitting.value = false
+  }
+}
+
 onMounted(() => {
   void dict.load()
   void load()
+  void loadGroups()
 })
 </script>
 
@@ -310,6 +413,22 @@ onMounted(() => {
             autocomplete="new-password"
           />
         </el-form-item>
+        <!-- 批次 22（§29.3 / §29.7 · D40）：建店家的组**必选**；下拉只列启用中的组（停用组后端会 40902） -->
+        <el-form-item label="店家组" prop="groupId">
+          <el-select
+            v-model="form.groupId"
+            filterable
+            class="group-select"
+            :loading="groupsLoading"
+            placeholder="选一个启用中的店家组（必填）"
+            data-testid="admin-shop-group-select"
+          >
+            <el-option v-for="g in enabledGroups" :key="g.groupId" :label="g.groupName" :value="g.groupId" />
+          </el-select>
+          <el-text size="small" type="info" class="inline-hint">
+            组来自「店家分组」页；没有店家的「无组」账号只能由管理员在分组页先建组。
+          </el-text>
+        </el-form-item>
         <el-form-item label="昵称" prop="nickname">
           <el-input v-model="form.nickname" maxlength="100" placeholder="选填，留空则用登录账号" />
         </el-form-item>
@@ -319,10 +438,25 @@ onMounted(() => {
 
         <el-text size="small" type="info">密码策略：{{ PASSWORD_HINT }}（最终以后端校验为准）。</el-text>
 
+        <el-alert
+          v-if="groupsError"
+          :title="groupsError"
+          type="warning"
+          :closable="false"
+          class="alert"
+          data-testid="admin-shop-groups-error"
+        />
         <el-alert v-if="createError" :title="createError" type="error" :closable="false" class="alert" />
 
         <el-form-item>
-          <el-button type="primary" :loading="creating" native-type="submit">创建店家账号</el-button>
+          <el-button
+            type="primary"
+            :loading="creating"
+            native-type="submit"
+            data-testid="admin-shop-create-submit"
+          >
+            创建店家账号
+          </el-button>
         </el-form-item>
       </el-form>
     </el-card>
@@ -373,6 +507,12 @@ onMounted(() => {
             <el-tag type="info">{{ row.userTypeLabel }}</el-tag>
           </template>
         </el-table-column>
+        <!-- 批次 22（§29.3 / §29.7 · D40）：行上显示所属组名（未分组显示「—」） -->
+        <el-table-column label="分组" min-width="160">
+          <template #default="{ row }">
+            <span data-testid="admin-shop-group-name">{{ row.groupNameLabel }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
             <el-tag :type="row.statusTag">{{ row.statusLabel }}</el-tag>
@@ -387,9 +527,17 @@ onMounted(() => {
         <el-table-column label="创建时间" width="180">
           <template #default="{ row }">{{ fmt(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="200" fixed="right">
+        <el-table-column label="操作" width="260" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+            <el-button
+              link
+              type="primary"
+              data-testid="admin-shop-regroup"
+              @click="openRegroup(row)"
+            >
+              改组
+            </el-button>
             <template v-if="row.canToggle">
               <el-button
                 v-if="!row.isActive"
@@ -436,6 +584,55 @@ onMounted(() => {
       </el-descriptions>
       <el-empty v-else-if="!detailError" description="没有取到账号详情" />
     </el-drawer>
+
+    <!-- 改组（批次 22 · §29.3 / §29.7 · D40）：下拉只给启用组；组停用 → 后端 40902、组不存在 → 40419 -->
+    <el-dialog v-model="regroupVisible" title="改组" width="520px">
+      <el-alert
+        type="info"
+        :closable="false"
+        title="改组即刻生效：账号的组决定拉人 / 选人的可见范围（后端按组过滤 / 同组闸）。"
+        class="alert"
+      />
+      <el-form label-width="100px">
+        <el-form-item label="账号">
+          <el-text data-testid="admin-shop-regroup-who">{{ regroupWho }}</el-text>
+        </el-form-item>
+        <el-form-item label="所属店家组">
+          <el-select
+            v-model="regroupGroupId"
+            filterable
+            class="group-select"
+            :loading="groupsLoading"
+            placeholder="选一个启用中的店家组"
+            data-testid="admin-shop-regroup-select"
+          >
+            <el-option v-for="g in enabledGroups" :key="g.groupId" :label="g.groupName" :value="g.groupId" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <el-text v-if="regroupCurrentGroupId" size="small" type="info" data-testid="admin-shop-regroup-current">
+        当前组：{{ groupNameById.get(regroupCurrentGroupId) ?? regroupCurrentGroupId }}
+      </el-text>
+      <el-alert
+        v-if="regroupError"
+        :title="regroupError"
+        type="error"
+        :closable="false"
+        class="alert"
+        data-testid="admin-shop-regroup-error"
+      />
+      <template #footer>
+        <el-button @click="regroupVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="regroupSubmitting"
+          data-testid="admin-shop-regroup-submit"
+          @click="doRegroup"
+        >
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -471,6 +668,12 @@ onMounted(() => {
 }
 .type-select {
   width: 140px;
+}
+.group-select {
+  width: 320px;
+}
+.inline-hint {
+  margin-left: 12px;
 }
 .keyword {
   width: 220px;

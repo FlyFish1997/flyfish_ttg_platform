@@ -1,0 +1,20 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_SHOP_GROUP",
+  "tableDesc": "店家分组（管理员维护；注册与建店家必须选组；组名唯一，停用组也占名）",
+  "fields": [
+    { "name": "group_id", "desc": "分组ID", "type": "字符型", "length": 32 },
+    { "name": "group_name", "desc": "分组名（唯一；停用组也占名）", "type": "字符型", "length": 200 },
+    { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["group_id"] },
+  "indexes": [
+    { "name": "uq_t_shop_group_group_name", "fields": ["group_name"], "unique": true }
+  ]
+}

@@ -332,6 +332,13 @@
       "cardinality": "1:N",
       "via": "T_BATTLE_ACTION.target_participant_id",
       "label": "作为目标"
+    },
+    {
+      "parent": "T_SHOP_GROUP",
+      "child": "T_USER",
+      "cardinality": "1:N",
+      "via": "T_USER.group_id",
+      "label": "归属店家分组"
     }
   ]
 }

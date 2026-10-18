@@ -295,6 +295,11 @@ public class CampaignService {
      * 拉人进战役。**只有该战役的店家能拉**（用户明确口径）；**目标必须是玩家**；
      * **不做玩家自助报名**（没有"我加入"的接口，这是有意的）。
      *
+     * 批次 22（D40，应用层校验第 43 条 / 契约 §29.3）：目标玩家必须与该战役店家**同组**，
+     * 否则 `40925`。**两侧 group 都为 NULL 视为同组**——这是为历史数据与既有测试账号
+     * （它们走 `userService.createUser` 造，没有分组）留的兼容分支；**只有一侧为 NULL 是不同组**，
+     * NULL 不是通配符。判定见 {@link #sameShopGroup}。
+     *
      * 重复拉 → **40912**。"重复"指**他还在这团**（`ACTIVE`）：一个已退团的人再被拉回来，
      * 是**复用那一行**改回在团——唯一约束 `(campaign_id, user_id)` 不允许插新行
      * （与"下架后再上架"同一类 upsert），否则这一团就成了"退一次就永远回不来"的死路。
@@ -310,6 +315,12 @@ public class CampaignService {
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "用户不存在"));
         if (!Roles.PLAYER.equals(target.getUserType())) {
             throw new BizException(ErrorCode.PARAM_INVALID, "只能拉玩家账号进战役");
+        }
+        // 校验第 43 条：目标玩家必须与该战役店家同组（两侧 NULL 视为同组，见方法注释）
+        UserEntity shop = userRepository.findById(campaign.getShopId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "战役店家不存在"));
+        if (!sameShopGroup(shop, target)) {
+            throw new BizException(ErrorCode.SHOP_GROUP_MISMATCH);
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -335,6 +346,23 @@ public class CampaignService {
             throw new BizException(ErrorCode.CAMPAIGN_MEMBER_EXISTS);
         }
         return CampaignDtos.CampaignMemberView.of(member, target.getLoginName(), target.getNickname());
+    }
+
+    /**
+     * 应用层校验第 43 条（批次 22）：**同组**判定，且**两侧都为 NULL 视为同组**。
+     *
+     * 为什么 NULL 兼容不是"偷懒"：分组是批次 22 才有的，历史用户行与既有测试造出来的账号
+     * 都是 NULL；若无条件把 NULL 当不同组，升级后会有一大批老账号突然拉不进任何战役。
+     * 但**只有一侧为 NULL 仍是不同组**——NULL 不是通配符，真实注册 / 建店家都强制选组
+     * （校验第 42 条），所以「店家有组、玩家没组」只可能是数据异常，拒绝才是对的。
+     */
+    private static boolean sameShopGroup(UserEntity shop, UserEntity player) {
+        String shopGroup = shop.getGroupId();
+        String playerGroup = player.getGroupId();
+        if (shopGroup == null && playerGroup == null) {
+            return true;
+        }
+        return shopGroup != null && shopGroup.equals(playerGroup);
     }
 
     /**

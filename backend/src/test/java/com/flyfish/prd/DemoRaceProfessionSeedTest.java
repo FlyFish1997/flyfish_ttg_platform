@@ -9,6 +9,7 @@ import com.flyfish.prd.scenario.ScenarioService;
 import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.shelf.BookshelfService;
 import com.flyfish.prd.shelf.ScenarioShareService;
+import com.flyfish.prd.shopgroup.ShopGroupService;
 import com.flyfish.prd.user.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -70,6 +71,9 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
 
     @Autowired
     private ProfessionService professionService;
+
+    @Autowired
+    private ShopGroupService shopGroupService;
 
     /**
      * 跑两次种子：
@@ -136,6 +140,65 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
         assertThat(data(created).get("professionId")).isEqualTo(professionId);
     }
 
+    /**
+     * 批次 22（契约 §29.6）：默认分组「演示店家组」按名幂等，演示店家 / 玩家归入，管理员保持 NULL。
+     *
+     * 判据分三层：
+     * 1. **幂等**：跑两次种子后同名分组仍只有一行（按名判存在，不靠随机 ID）；
+     * 2. **归入**：`demo_shop` / `demo_player` 的 `group_id` = 该组 ID；
+     * 3. **不覆盖**：先手工把 `demo_player` 改到「另一个组」，再跑种子——它必须还在那个组
+     *    （纪律 3：绝不覆盖已存在的账号），而 `demo_shop` 仍归默认组。
+     *
+     * 同 `DemoRaceProfessionSeedTest` 的其它用例，本类用独立的库（target/it-db/demo-seed）。
+     */
+    @Test
+    void demoDefaultShopGroupIsSeededIdempotentlyAndAccountsAreAssigned() {
+        // 先在「演示账号已存在」的状态下跑一次（同一库文件可能保留了上次运行的演示账号），
+        // 再把它们的 group_id 清空 —— 这就精确复现了「批次 22 之前建的老演示库」。
+        demoDataSeeder().run(null);
+        jdbc.update("update public.t_user set group_id = null where login_name in (?, ?)",
+                DemoDataSeeder.SHOP_LOGIN, DemoDataSeeder.PLAYER_LOGIN);
+
+        // 升级补写：分组按名创建，两个演示账号归入
+        demoDataSeeder().run(null);
+
+        String groupId = jdbc.queryForObject(
+                "select group_id from public.t_shop_group where group_name = ?",
+                String.class, DemoDataSeeder.DEMO_GROUP_NAME);
+        assertThat(groupId).as("默认演示分组应当存在").isNotBlank();
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_shop_group where group_name = ?",
+                Integer.class, DemoDataSeeder.DEMO_GROUP_NAME))
+                .as("按名幂等：重复种子后仍只有一行").isEqualTo(1);
+
+        assertThat(jdbc.queryForObject(
+                "select group_id from public.t_user where login_name = ?",
+                String.class, DemoDataSeeder.SHOP_LOGIN))
+                .as("演示店家应归入默认组").isEqualTo(groupId);
+        assertThat(jdbc.queryForObject(
+                "select group_id from public.t_user where login_name = ?",
+                String.class, DemoDataSeeder.PLAYER_LOGIN))
+                .as("演示玩家应归入默认组").isEqualTo(groupId);
+
+        // 「绝不覆盖」：手工把演示玩家挪到另一个组，再跑种子——它不得被搬回默认组
+        String otherGroupId = shopGroupService.create(
+                new com.flyfish.prd.shopgroup.ShopGroupDtos.SaveShopGroupRequest(
+                        "另一个演示组-" + suffix)).groupId();
+        jdbc.update("update public.t_user set group_id = ? where login_name = ?",
+                otherGroupId, DemoDataSeeder.PLAYER_LOGIN);
+
+        demoDataSeeder().run(null);
+
+        assertThat(jdbc.queryForObject(
+                "select group_id from public.t_user where login_name = ?",
+                String.class, DemoDataSeeder.PLAYER_LOGIN))
+                .as("已有归属不得被种子覆盖").isEqualTo(otherGroupId);
+        assertThat(jdbc.queryForObject(
+                "select group_id from public.t_user where login_name = ?",
+                String.class, DemoDataSeeder.SHOP_LOGIN))
+                .as("演示店家的归属保持默认组").isEqualTo(groupId);
+    }
+
     // ---------- 辅助 ----------
 
     /**
@@ -146,7 +209,8 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
      */
     private DemoDataSeeder demoDataSeeder() {
         return new DemoDataSeeder(userRepository, userService, scenarioService, chapterService,
-                bookshelfService, shareService, itemService, raceService, professionService);
+                bookshelfService, shareService, itemService, raceService, professionService,
+                shopGroupService);
     }
 
     private int countRacesByNames() {

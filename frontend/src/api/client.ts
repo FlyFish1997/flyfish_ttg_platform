@@ -85,7 +85,14 @@ async function request<T>(method: string, path: string, body?: unknown, noAuth =
 }
 
 export const http = {
-  get: <T>(path: string) => request<T>('GET', path),
+  /**
+   * `noAuth`（可选）= **公开端点，不带 `Authorization`**（与 `post` / `put` 同一含义）。
+   *
+   * 为什么 GET 也需要它（批次 22 · §29.3）：`GET /api/shop-groups` 是**匿名**端点（注册页用），
+   * 而注册页可能在「localStorage 里还有陈旧令牌」时被打开——带上陈旧令牌会让安全过滤器先回
+   * `401/40100`（§20.2 / D17 同一个坑），下拉就永远空着。默认 `false`：既有调用一字不变。
+   */
+  get: <T>(path: string, noAuth = false) => request<T>('GET', path, undefined, noAuth),
   post: <T>(path: string, body?: unknown, noAuth?: boolean) => request<T>('POST', path, body ?? {}, noAuth),
   put: <T>(path: string, body?: unknown, noAuth?: boolean) => request<T>('PUT', path, body ?? {}, noAuth)
 }

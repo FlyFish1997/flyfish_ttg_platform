@@ -43,6 +43,8 @@ import type {
   ShareView,
   SharedToMeView,
   ShelvableScenarioView,
+  ShopGroupBriefView,
+  ShopGroupView,
   TokenResponse,
   UpsertCellsResponse,
   UserProfile
@@ -61,9 +63,14 @@ export const authApi = {
   login: (loginName: string, password: string) =>
     http.post<TokenResponse>('/api/auth/login', { loginName, password }, true),
 
-  /** 注册**只产生玩家账号**（Q-48）；店家账号只能由管理员建。同样**不带 `Authorization`**（§20.2）。 */
-  register: (loginName: string, password: string, nickname?: string) =>
-    http.post<UserProfile>('/api/auth/register', { loginName, password, nickname }, true),
+  /**
+   * 注册**只产生玩家账号**（Q-48）；店家账号只能由管理员建。同样**不带 `Authorization`**（§20.2）。
+   *
+   * 批次 22（契约 §29.3 / D40）：请求体加**必填 `groupId`**——注册时必须选中一个**启用**的分组；
+   * 缺失/空 → `40000`，组不存在 → `40419`，组停用 → `40902`。
+   */
+  register: (loginName: string, password: string, groupId: string, nickname?: string) =>
+    http.post<UserProfile>('/api/auth/register', { loginName, password, groupId, nickname }, true),
 
   me: () => http.get<UserProfile>('/api/users/me'),
 
@@ -89,22 +96,35 @@ export const authApi = {
 }
 
 export const adminApi = {
-  createShop: (body: { loginName: string; password: string; nickname?: string; phone?: string }) =>
-    http.post<UserProfile>('/api/admin/shops', body),
+  /**
+   * 建店家账号（Q-48）。批次 22（契约 §29.3 / D40）：请求体加**必填 `groupId`**——
+   * 组必须存在且为**启用**状态（缺失/空 `40000`、不存在 `40419`、停用 `40902`）。
+   */
+  createShop: (body: {
+    loginName: string
+    password: string
+    groupId: string
+    nickname?: string
+    phone?: string
+  }) => http.post<UserProfile>('/api/admin/shops', body),
 
   /**
    * 账号管理（契约 §12.1）：列出**店家与玩家**，**不含管理员**（管理员之间互不管，避免自锁）。
    * `keyword` 同时匹配登录名与昵称；`userType` 缺省 = 两类都返回。
+   * 批次 22 起每行多 `groupId` / `groupName`，并新增可选精确过滤参数 `groupId`（§29.3）。
    *
    * `http.get` 不收 params，所以这里手工拼 query（不引第三方库）。
    */
-  listUsers: (query: { userType?: 'SHOP' | 'PLAYER'; keyword?: string } = {}) => {
+  listUsers: (query: { userType?: 'SHOP' | 'PLAYER'; keyword?: string; groupId?: string } = {}) => {
     const qs = new URLSearchParams()
     if (query.userType) {
       qs.set('userType', query.userType)
     }
     if (query.keyword) {
       qs.set('keyword', query.keyword)
+    }
+    if (query.groupId) {
+      qs.set('groupId', query.groupId)
     }
     const suffix = qs.toString()
     return http.get<UserProfile[]>(`/api/admin/users${suffix ? `?${suffix}` : ''}`)
@@ -118,7 +138,60 @@ export const adminApi = {
    * 禁用还会把令牌版本 +1 → **该账号手里已签发的令牌立刻失效**（界面上要写清这个后果）。
    */
   enableUser: (userId: string) => http.post<UserProfile>(`/api/admin/users/${userId}/enable`),
-  disableUser: (userId: string) => http.post<UserProfile>(`/api/admin/users/${userId}/disable`)
+  disableUser: (userId: string) => http.post<UserProfile>(`/api/admin/users/${userId}/disable`),
+
+  // ---------- 店家分组（契约 §29.3，批次 22 · D40）----------
+
+  /** 全部分组（**含停用**）；`keyword` 模糊匹配组名。管理员专属（非管理员 → `40300`）。 */
+  listGroups: (query: { keyword?: string } = {}) => {
+    const qs = new URLSearchParams()
+    if (query.keyword) {
+      qs.set('keyword', query.keyword)
+    }
+    const suffix = qs.toString()
+    return http.get<ShopGroupView[]>(`/api/admin/shop-groups${suffix ? `?${suffix}` : ''}`)
+  },
+
+  /** 新建分组：名称空/超长 → `40000`；同名 → `40924`（**停用组也占名**）。 */
+  createGroup: (groupName: string) =>
+    http.post<ShopGroupView>('/api/admin/shop-groups', { groupName }),
+
+  /** 改名：不存在 → `40419`；同名 → `40924`。 */
+  renameGroup: (groupId: string, groupName: string) =>
+    http.put<ShopGroupView>(`/api/admin/shop-groups/${groupId}`, { groupName }),
+
+  /** 启用（幂等：已启用再调仍 200）。 */
+  enableGroup: (groupId: string) =>
+    http.post<ShopGroupView>(`/api/admin/shop-groups/${groupId}/enable`),
+
+  /** 停用（幂等：已停用再调仍 200）。停用组仍占名、但不能再被选作归属组。 */
+  disableGroup: (groupId: string) =>
+    http.post<ShopGroupView>(`/api/admin/shop-groups/${groupId}/disable`),
+
+  /**
+   * 把 **SHOP / PLAYER** 改组（§29.3）：目标是 ADMIN / 不存在 → `40000`；组不存在 → `40419`；
+   * 组停用 → `40902`。管理员自己的组恒为 `null`，不在本接口范围内。
+   */
+  setUserGroup: (userId: string, groupId: string) =>
+    http.post<UserProfile>(`/api/admin/users/${userId}/group`, { groupId })
+}
+
+/**
+ * 店家分组的**匿名**只读口（契约 §29.3，批次 22 · D40）：注册页的组下拉用它。
+ *
+ * - 只返回**启用**组，形状 `{groupId, groupName}`；`keyword` 模糊匹配组名（≤ 20 字，不分页，最多 50 条）；
+ * - **不带 `Authorization`**（`noAuth`）：注册页可能带着陈旧令牌打开，带上会让安全过滤器先回
+ *   `401/40100`（§20.2 / D17 同一个坑），下拉就永远空着。
+ */
+export const shopGroupApi = {
+  list: (keyword?: string) => {
+    const qs = new URLSearchParams()
+    if (keyword) {
+      qs.set('keyword', keyword)
+    }
+    const suffix = qs.toString()
+    return http.get<ShopGroupBriefView[]>(`/api/shop-groups${suffix ? `?${suffix}` : ''}`, true)
+  }
 }
 
 export const scenarioApi = {

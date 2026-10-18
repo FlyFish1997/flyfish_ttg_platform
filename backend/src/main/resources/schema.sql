@@ -1141,6 +1141,32 @@ create unique index if not exists uq_t_session_campaign_no on public.t_session (
 
 create index if not exists idx_t_session_02 on public.t_session (planned_start_at);
 
+-- ======== t-shop-group.json ========
+create table if not exists public.t_shop_group (
+    group_id varchar(32) not null,
+    group_name varchar(200),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_shop_group is '店家分组（管理员维护；注册与建店家必须选组；组名唯一，停用组也占名）';
+comment on column public.t_shop_group.group_id is '分组ID';
+comment on column public.t_shop_group.group_name is '分组名（唯一；停用组也占名）';
+comment on column public.t_shop_group.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
+comment on column public.t_shop_group.created_at is '创建时间';
+comment on column public.t_shop_group.updated_at is '最后修改时间';
+comment on column public.t_shop_group.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_shop_group.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_shop_group.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_shop_group add constraint if not exists pk_t_shop_group primary key (group_id);
+
+create unique index if not exists uq_t_shop_group_group_name on public.t_shop_group (group_name);
+
 -- ======== t-skill.json ========
 create table if not exists public.t_skill (
     skill_id varchar(32) not null,
@@ -1216,6 +1242,7 @@ create table if not exists public.t_user (
     last_login_at timestamp,
     created_at timestamp,
     updated_at timestamp,
+    group_id varchar(32),
     reserve_1 varchar(200),
     reserve_2 varchar(200),
     reserve_3 varchar(200)
@@ -1237,6 +1264,7 @@ comment on column public.t_user.token_version is '令牌版本号：每次「禁
 comment on column public.t_user.last_login_at is '最后一次登录时间';
 comment on column public.t_user.created_at is '注册时间';
 comment on column public.t_user.updated_at is '资料最后修改时间';
+comment on column public.t_user.group_id is '所属店家分组（存分组表的 group_id；可空，管理员恒为 NULL）';
 comment on column public.t_user.reserve_1 is '备用字段1（用途待定）';
 comment on column public.t_user.reserve_2 is '备用字段2（用途待定）';
 comment on column public.t_user.reserve_3 is '备用字段3（用途待定）';
@@ -1244,6 +1272,8 @@ comment on column public.t_user.reserve_3 is '备用字段3（用途待定）';
 alter table public.t_user add constraint if not exists pk_t_user primary key (user_id);
 
 create index if not exists idx_t_user_01 on public.t_user (phone);
+
+create index if not exists idx_t_user_group_id on public.t_user (group_id);
 
 create unique index if not exists uq_t_user_login_name on public.t_user (login_name);
 

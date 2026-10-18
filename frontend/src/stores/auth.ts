@@ -36,9 +36,19 @@ async function login(loginName: string, password: string): Promise<void> {
   await refreshMe()
 }
 
-/** 注册**只产生玩家账号**（Q-48）。注册成功后就地登录，省得再让用户输一遍。 */
-async function register(loginName: string, password: string, nickname?: string): Promise<void> {
-  await authApi.register(loginName, password, nickname)
+/**
+ * 注册**只产生玩家账号**（Q-48）。注册成功后就地登录，省得再让用户输一遍。
+ *
+ * 批次 22（契约 §29.3 / D40）：`groupId` **必填**（注册页选中的启用分组），
+ * 由页面传进来；store 只负责把它原样带进请求，不在前端猜默认组。
+ */
+async function register(
+  loginName: string,
+  password: string,
+  groupId: string,
+  nickname?: string
+): Promise<void> {
+  await authApi.register(loginName, password, groupId, nickname)
   await login(loginName, password)
 }
 

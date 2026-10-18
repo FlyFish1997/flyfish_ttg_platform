@@ -19,10 +19,16 @@ public class UserController {
         this.userService = userService;
     }
 
-    /** 注册。注册成功直接发令牌，省掉一次登录往返。 */
+    /**
+     * 注册（批次 22 起请求体**必须带 `groupId`**，契约 §29.3）。
+     *
+     * 注册成功直接发令牌，省掉一次登录往返。组校验（必填 / 存在 / 启用）在
+     * {@link UserService#register}，错误码 `40000` / `40419` / `40902`。
+     */
     @PostMapping("/auth/register")
     public ApiResponse<UserDtos.TokenResponse> register(@Valid @RequestBody UserDtos.RegisterRequest request) {
-        UserEntity user = userService.register(request.loginName(), request.password(), request.nickname());
+        UserEntity user = userService.register(
+                request.loginName(), request.password(), request.nickname(), request.groupId());
         return ApiResponse.ok(userService.login(user.getLoginName(), request.password()));
     }
 

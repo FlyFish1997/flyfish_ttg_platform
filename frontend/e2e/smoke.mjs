@@ -3387,6 +3387,333 @@ await check('批次21：剧本列表「剧本ID」列显示响应里的完整 32
   must(fresh.length === 0, `剧本ID 这条链路不该有未捕获异常：${fresh.join(' | ')}`)
 })
 
+// =====================================================================================
+// 批次 22（契约 §29.3 / §29.7）：D40 店家分组（第 38–39 条）
+//
+// 两条判据都取「真实页面文本 / 接口返回」，不用 stub：
+//   38：注册页出现**演示组**（匿名 `GET /api/shop-groups` 的数据）→ **不选组提交被拦**
+//       （页面表单校验提示 + 匿名直打缺 `groupId` → `40000`）→ 选组注册成功并自动登录；
+//   39：管理员在「店家分组」页建两个组 → 账号管理用组 A 建店家 → 改组到组 B →
+//       停用组 B（分组页显示「停用」）→ 建店下拉不再出现 B → 重新启用后回来。
+//
+// 演示组「演示店家组」由 `DemoDataSeeder` 按名幂等建（§29.6）；组 A / B 名字带 `RUN`，重跑不冲突。
+// 注册 / 组下拉是**匿名**端点，这里用不带 `Authorization` 的 `anonymousRequest`，避免陈旧令牌干扰。
+// =====================================================================================
+
+const B22_DEMO_GROUP = '演示店家组'
+const B22_REG_LOGIN = `b22reg${RUN}`
+const B22_REG_PASSWORD = 'Demo12345'
+const B22_GROUP_A = `批次22冒烟组A-${RUN}`
+const B22_GROUP_B = `批次22冒烟组B-${RUN}`
+const B22_SHOP_LOGIN = `b22shop${RUN}`
+
+/**
+ * 匿名请求（**不带 `Authorization`**）：注册 / 匿名组下拉这类公开端点用。
+ * 与 `apiProbe` 的区别只在「不取 localStorage 令牌」——注册页在未登录 / 陈旧令牌场景下都必须能调。
+ *
+ * 用**绝对 URL**（`BASE + path`）：本函数可能在 `page.goto()` 之前就被调用（那时页面还是 about:blank，
+ * 相对路径 fetch 解不出来）。
+ */
+async function anonymousRequest(pageRef, path, method = 'GET', body = null) {
+  const url = path.startsWith('http') ? path : `${BASE}${path}`
+  return pageRef.evaluate(
+    async (req) => {
+      const resp = await fetch(req.url, {
+        method: req.method,
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: req.body === null ? undefined : JSON.stringify(req.body)
+      })
+      return { status: resp.status, body: await resp.json() }
+    },
+    { url, method, body }
+  )
+}
+
+// ---------- 第 38 条（D40）：注册页组必选 ----------
+await check('批次22：注册页组下拉出现演示组、不选组被拦、选组注册成功并登录（§29.7 / D40-38）', async () => {
+  const registerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const registerPage = await registerContext.newPage()
+  const registerErrors = []
+  registerPage.on('pageerror', (e) => registerErrors.push(e.message))
+  try {
+    // ---------- ① 注册页（未登录）打开即**匿名**拉组列表：判据取这次真实响应 ----------
+    // 不把演示组 ID 抄进脚本；同时断言这个请求**没带 Authorization**（§29.3：该端点匿名）。
+    const groupsLoaded = registerPage.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/shop-groups',
+      { timeout: 15000 }
+    )
+    await registerPage.goto(`${BASE}/register`, { waitUntil: 'domcontentloaded' })
+    const groupsResp = await groupsLoaded
+    must(groupsResp.ok(), `注册页应拉取匿名组列表：实际 HTTP ${groupsResp.status()}`)
+    must(
+      !groupsResp.request().headers()['authorization'],
+      '注册页的组列表请求必须是匿名的（不能带 Authorization 头）'
+    )
+    const groupsPayload = await groupsResp.json()
+    must(
+      groupsPayload?.code === 0,
+      `匿名读店家组应成功（§29.3：注册页用）：实际 code=${groupsPayload?.code}`
+    )
+    const demoGroup = (groupsPayload.data ?? []).find((g) => g.groupName === B22_DEMO_GROUP)
+    must(
+      !!demoGroup?.groupId,
+      `演示组「${B22_DEMO_GROUP}」应存在（§29.6 DemoDataSeeder）：实际 ${JSON.stringify(
+        (groupsPayload.data ?? []).map((g) => g.groupName)
+      )}`
+    )
+    must(HEX32.test(demoGroup.groupId), `组ID 应是 32 位主键：实际「${demoGroup.groupId}」`)
+
+    // ---------- ② 注册页：组下拉里出现演示组（查的是界面渲染出来的选项文案）----------
+    const groupSelect = registerPage.locator('[data-testid="register-group-select"]')
+    await groupSelect.waitFor({ state: 'visible', timeout: 15000 })
+    const groupOptions = await selectOptionTexts(registerPage, groupSelect)
+    must(
+      groupOptions.includes(B22_DEMO_GROUP),
+      `注册页组下拉应出现演示组「${B22_DEMO_GROUP}」：实际选项 ${JSON.stringify(groupOptions)}`
+    )
+
+    // ---------- ③ 不选组提交：被表单校验拦住（可读提示），且留在注册页 ----------
+    // 用 data-testid 定位：`getByPlaceholder('登录账号')` 是**模糊匹配**，会连昵称框的
+    // 「选填，留空则用登录账号」一起命中（strict mode violation，批次 22 冒烟第 38 条实测）。
+    await registerPage.locator('[data-testid="register-login-name"]').fill(B22_REG_LOGIN)
+    await registerPage.locator('[data-testid="register-password"]').fill(B22_REG_PASSWORD)
+    await registerPage.locator('[data-testid="register-submit"]').click()
+    await registerPage
+      .locator('.el-form-item__error')
+      .filter({ hasText: '请选择所属店家组' })
+      .first()
+      .waitFor({ state: 'visible', timeout: 5000 })
+    must(
+      registerPage.url().includes('/register'),
+      `未选组不该注册成功（应留在注册页）：实际 URL ${registerPage.url()}`
+    )
+    // 接口兜底：匿名直打缺 groupId → 40000（后端仍是唯一防线）
+    const missingGroupProbe = await anonymousRequest(registerPage, '/api/auth/register', 'POST', {
+      loginName: `${B22_REG_LOGIN}x`,
+      password: B22_REG_PASSWORD
+    })
+    must(
+      missingGroupProbe.status === 400 && missingGroupProbe.body?.code === 40000,
+      `注册缺 groupId 必须被拒 40000（§29.3）：实际 ${missingGroupProbe.status}/${missingGroupProbe.body?.code}`
+    )
+
+    // ---------- ④ 选组后注册成功并自动登录 ----------
+    await pickSelectByText(registerPage, groupSelect, B22_DEMO_GROUP)
+    await registerPage.locator('[data-testid="register-submit"]').click()
+    await registerPage.waitForURL((u) => !u.pathname.startsWith('/register'), { timeout: 15000 })
+    await registerPage.waitForSelector('.el-menu', { timeout: 15000 })
+    must(
+      !registerPage.url().includes('/login'),
+      `注册成功应自动登录，不该落到登录页：实际 URL ${registerPage.url()}`
+    )
+    const meProbe = await apiProbe(registerPage, '/api/users/me', 'GET')
+    must(
+      meProbe.status === 200 && meProbe.body?.code === 0 && meProbe.body?.data?.loginName === B22_REG_LOGIN,
+      `注册后应能用自己的令牌读到本人资料（证明登录成功）：实际 ${meProbe.status}/${JSON.stringify(
+        meProbe.body?.data?.loginName
+      )}`
+    )
+
+    await registerPage.screenshot({ path: path.join(OUT, '38-register-group.png') })
+    const fresh = registerErrors.slice()
+    must(fresh.length === 0, `注册组下拉这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+  } finally {
+    await registerContext.close()
+  }
+})
+
+// ---------- 第 39 条（D40）：分组页建组 + 账号管理选组建店 + 改组 / 停用生效 ----------
+await check('批次22：分组页建组、账号管理用组建店家、改组与停用生效（§29.3 / §29.7 / D40-39）', async () => {
+  const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const adminPage = await adminContext.newPage()
+  const adminErrors = []
+  adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+  try {
+    await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+    // 菜单里有「店家分组」入口（批次 22 新增，admin 专属）
+    const adminMenuText = await adminPage.locator('.el-menu').innerText()
+    must(adminMenuText.includes('店家分组'), `管理员菜单应有「店家分组」：实际「${adminMenuText}」`)
+
+    // ---------- ① 分组页：建两个组（界面上建，不是直打接口）----------
+    const groupsLoaded = adminPage.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/admin/shop-groups',
+      { timeout: 15000 }
+    )
+    await adminPage.goto(`${BASE}/admin/groups`, { waitUntil: 'domcontentloaded' })
+    const groupsResp = await groupsLoaded
+    must(groupsResp.ok(), `分组页应拉取管理员组列表：实际 HTTP ${groupsResp.status()}`)
+    await adminPage.locator('[data-testid="admin-group-create"]').waitFor({ state: 'visible', timeout: 15000 })
+
+    const createGroupViaUi = async (groupName) => {
+      await adminPage.locator('[data-testid="admin-group-create"]').click()
+      const dialog = adminPage.locator('.el-dialog').filter({ hasText: '新建分组' }).first()
+      await dialog.waitFor({ state: 'visible', timeout: 15000 })
+      await dialog.locator('[data-testid="admin-group-name-input"]').fill(groupName)
+      await dialog.locator('[data-testid="admin-group-create-submit"]').click()
+      await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, groupName)
+    }
+    /**
+     * 读某个 `el-select` 的全部选项文案，**等到非空**再返回：
+     * 组列表是页面挂载后异步拉的，响应到了不等于 Vue 已经渲染出选项——读空数组会把
+     * 「停用组不出现」这类负判据变成假通过（选项还没渲染）。
+     */
+    const readGroupOptions = async (selectLocator) => {
+      let options = []
+      for (let i = 0; i < 25; i += 1) {
+        options = await selectOptionTexts(adminPage, selectLocator)
+        if (options.length > 0) {
+          return options
+        }
+        await adminPage.waitForTimeout(100)
+      }
+      return options
+    }
+    await createGroupViaUi(B22_GROUP_A)
+    await createGroupViaUi(B22_GROUP_B)
+    const groupARow = adminPage.locator('.el-table__row').filter({ hasText: B22_GROUP_A }).first()
+    must(
+      (await groupARow.locator('[data-testid="admin-group-status"]').innerText()).trim() === '启用',
+      `新建组应是「启用」状态（ENABLE_STATUS）：实际「${(
+        await groupARow.locator('[data-testid="admin-group-status"]').innerText()
+      ).trim()}」`
+    )
+
+    // ---------- ② 账号管理：用组 A 建一个店家（组必选下拉）----------
+    const groupsForShopLoaded = adminPage.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/admin/shop-groups',
+      { timeout: 15000 }
+    )
+    await adminPage.goto(`${BASE}/admin/shops`, { waitUntil: 'domcontentloaded' })
+    await groupsForShopLoaded
+    await adminPage.getByPlaceholder('登录账号（≤64，全局唯一）').fill(B22_SHOP_LOGIN)
+    await adminPage.getByPlaceholder('密码').fill(B22_REG_PASSWORD)
+    await adminPage.getByPlaceholder('选填，留空则用登录账号').fill('批次22冒烟店家')
+    const shopGroupSelect = adminPage.locator('[data-testid="admin-shop-group-select"]')
+    await shopGroupSelect.waitFor({ state: 'visible', timeout: 15000 })
+    const shopGroupOptions = await readGroupOptions(shopGroupSelect)
+    must(
+      shopGroupOptions.includes(B22_GROUP_A),
+      `建店家的组下拉应出现刚建的组「${B22_GROUP_A}」：实际 ${JSON.stringify(shopGroupOptions)}`
+    )
+    await pickSelectByText(adminPage, shopGroupSelect, B22_GROUP_A)
+    await adminPage.locator('[data-testid="admin-shop-create-submit"]').click()
+    await waitForRowText(adminPage, B22_SHOP_LOGIN)
+    const shopRow = adminPage.locator('.el-table__row').filter({ hasText: B22_SHOP_LOGIN }).first()
+    await shopRow.locator('[data-testid="admin-shop-group-name"]').waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await shopRow.locator('[data-testid="admin-shop-group-name"]').innerText()).trim() === B22_GROUP_A,
+      `新建店家行应显示组 A「${B22_GROUP_A}」：实际「${(
+        await shopRow.locator('[data-testid="admin-shop-group-name"]').innerText()
+      ).trim()}」`
+    )
+
+    // ---------- ③ 改组：把店家从组 A 改到组 B（行内「改组」弹窗）----------
+    await shopRow.locator('[data-testid="admin-shop-regroup"]').click()
+    const regroupDialog = adminPage.locator('.el-dialog').filter({ hasText: '改组' }).first()
+    await regroupDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(
+      adminPage,
+      regroupDialog.locator('[data-testid="admin-shop-regroup-select"]'),
+      B22_GROUP_B
+    )
+    await regroupDialog.locator('[data-testid="admin-shop-regroup-submit"]').click()
+    await regroupDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await adminPage.waitForFunction(
+      ({ login, group }) => {
+        const rows = Array.from(document.querySelectorAll('.el-table__row'))
+        const row = rows.find((r) => (r.textContent ?? '').includes(login))
+        const cell = row?.querySelector('[data-testid="admin-shop-group-name"]')
+        return (cell?.textContent ?? '').trim() === group
+      },
+      { login: B22_SHOP_LOGIN, group: B22_GROUP_B },
+      { timeout: 15000 }
+    )
+
+    // ---------- ④ 分组页停用组 B：状态变「停用」，但仍在列表里 ----------
+    const groupsAfterRegroup = adminPage.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/admin/shop-groups',
+      { timeout: 15000 }
+    )
+    await adminPage.goto(`${BASE}/admin/groups`, { waitUntil: 'domcontentloaded' })
+    await groupsAfterRegroup
+    const groupBRow = adminPage.locator('.el-table__row').filter({ hasText: B22_GROUP_B }).first()
+    await groupBRow.waitFor({ state: 'visible', timeout: 15000 })
+    await groupBRow.locator('[data-testid="admin-group-toggle"]').click()
+    await adminPage.locator('.el-message-box').getByRole('button', { name: '确认停用' }).click()
+    await adminPage.waitForFunction(
+      (groupName) => {
+        const rows = Array.from(document.querySelectorAll('.el-table__row'))
+        const row = rows.find((r) => (r.textContent ?? '').includes(groupName))
+        const status = row?.querySelector('[data-testid="admin-group-status"]')
+        return (status?.textContent ?? '').trim() === '停用'
+      },
+      B22_GROUP_B,
+      { timeout: 15000 }
+    )
+
+    // ---------- ⑤ 停用的组不再出现在建店下拉；启用中的组 A 仍在 ----------
+    const groupsForShopAfterDisable = adminPage.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/admin/shop-groups',
+      { timeout: 15000 }
+    )
+    await adminPage.goto(`${BASE}/admin/shops`, { waitUntil: 'domcontentloaded' })
+    await groupsForShopAfterDisable
+    const shopGroupSelectAfterDisable = adminPage.locator('[data-testid="admin-shop-group-select"]')
+    await shopGroupSelectAfterDisable.waitFor({ state: 'visible', timeout: 15000 })
+    const optionsAfterDisable = await readGroupOptions(shopGroupSelectAfterDisable)
+    must(
+      !optionsAfterDisable.includes(B22_GROUP_B),
+      `停用组不该再出现在建店下拉（§29.3 组停用 → 不可选）：实际 ${JSON.stringify(optionsAfterDisable)}`
+    )
+    must(
+      optionsAfterDisable.includes(B22_GROUP_A),
+      `启用中的组 A 应仍在建店下拉里：实际 ${JSON.stringify(optionsAfterDisable)}`
+    )
+
+    // ---------- ⑥ 重新启用组 B：又回到建店下拉 ----------
+    const groupsBeforeEnable = adminPage.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/admin/shop-groups',
+      { timeout: 15000 }
+    )
+    await adminPage.goto(`${BASE}/admin/groups`, { waitUntil: 'domcontentloaded' })
+    await groupsBeforeEnable
+    const groupBRowAgain = adminPage.locator('.el-table__row').filter({ hasText: B22_GROUP_B }).first()
+    await groupBRowAgain.waitFor({ state: 'visible', timeout: 15000 })
+    await groupBRowAgain.locator('[data-testid="admin-group-toggle"]').click()
+    await adminPage.waitForFunction(
+      (groupName) => {
+        const rows = Array.from(document.querySelectorAll('.el-table__row'))
+        const row = rows.find((r) => (r.textContent ?? '').includes(groupName))
+        const status = row?.querySelector('[data-testid="admin-group-status"]')
+        return (status?.textContent ?? '').trim() === '启用'
+      },
+      B22_GROUP_B,
+      { timeout: 15000 }
+    )
+    const groupsForShopAfterEnable = adminPage.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/admin/shop-groups',
+      { timeout: 15000 }
+    )
+    await adminPage.goto(`${BASE}/admin/shops`, { waitUntil: 'domcontentloaded' })
+    await groupsForShopAfterEnable
+    const shopGroupSelectAfterEnable = adminPage.locator('[data-testid="admin-shop-group-select"]')
+    await shopGroupSelectAfterEnable.waitFor({ state: 'visible', timeout: 15000 })
+    const optionsAfterEnable = await readGroupOptions(shopGroupSelectAfterEnable)
+    must(
+      optionsAfterEnable.includes(B22_GROUP_B),
+      `重新启用后组 B 应回到建店下拉：实际 ${JSON.stringify(optionsAfterEnable)}`
+    )
+
+    await adminPage.screenshot({ path: path.join(OUT, '39-admin-groups.png') })
+    const fresh = adminErrors.slice()
+    must(fresh.length === 0, `店家分组这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+  } finally {
+    await adminContext.close()
+  }
+})
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

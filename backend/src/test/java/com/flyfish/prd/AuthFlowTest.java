@@ -61,8 +61,49 @@ class AuthFlowTest extends AbstractApiTest {
     @Value("${app.bootstrap-admin.default-password}")
     private String adminDefaultPassword;
 
+    /** 批次 22：本类共用的启用分组（懒建，见 {@link #groupId()}）。 */
+    private String registerGroupId;
+
     private String adminPassword() {
         return adminConfiguredPassword.isBlank() ? adminDefaultPassword : adminConfiguredPassword;
+    }
+
+    /**
+     * 批次 22（D24 的后续：契约 §29.3）——注册与建店家**必须选组**。
+     *
+     * 这里**懒建**一个启用分组：只有真正调用 `register` / `admin/shops` 的用例才付
+     * 「管理员登录 + 建组」的开销，纯登录 / 改密 / 权限类的用例不受影响。
+     * 组名带随机后缀，共用同一个库也不会撞唯一索引。
+     */
+    private String groupId() {
+        if (registerGroupId == null) {
+            registerGroupId = createShopGroup(login(adminLogin, adminPassword()), "it_auth_group_" + suffix);
+        }
+        return registerGroupId;
+    }
+
+    /** 注册请求体（补上批次 22 必填的 `groupId`）。 */
+    private Map<String, Object> registerBody(String loginName, String password) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("loginName", loginName);
+        body.put("password", password);
+        body.put("groupId", groupId());
+        return body;
+    }
+
+    private Map<String, Object> registerBody(String loginName, String password, String nickname) {
+        Map<String, Object> body = registerBody(loginName, password);
+        body.put("nickname", nickname);
+        return body;
+    }
+
+    /** 建店家请求体（补上批次 22 必填的 `groupId`）。 */
+    private Map<String, Object> shopBody(String loginName, String password) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("loginName", loginName);
+        body.put("password", password);
+        body.put("groupId", groupId());
+        return body;
     }
 
     // ---------- 注册 / 登录 / 我是谁 ----------
@@ -72,7 +113,7 @@ class AuthFlowTest extends AbstractApiTest {
         String login = "it_reg_" + suffix;
 
         ResponseEntity<Map> registered = post("/api/auth/register",
-                Map.of("loginName", login, "password", "secret123", "nickname", "测试玩家"), null);
+                registerBody(login, "secret123", "测试玩家"), null);
         assertThat(registered.getStatusCode()).isEqualTo(HttpStatus.OK);
         String token = data(registered).get("token").toString();
         assertThat(token).isNotBlank();
@@ -91,7 +132,7 @@ class AuthFlowTest extends AbstractApiTest {
     @Test
     void loginWithCorrectPasswordIssuesToken() {
         String login = "it_login_" + suffix;
-        post("/api/auth/register", Map.of("loginName", login, "password", "secret123"), null);
+        post("/api/auth/register", registerBody(login, "secret123"), null);
 
         ResponseEntity<Map> login1 = post("/api/auth/login",
                 Map.of("loginName", login, "password", "secret123"), null);
@@ -103,7 +144,7 @@ class AuthFlowTest extends AbstractApiTest {
     @Test
     void passwordIsStoredHashedNotPlain() {
         String login = "it_hash_" + suffix;
-        post("/api/auth/register", Map.of("loginName", login, "password", "secret123"), null);
+        post("/api/auth/register", registerBody(login, "secret123"), null);
 
         String stored = jdbc.queryForObject(
                 "select password_hash from public.t_user where login_name = ?", String.class, login);
@@ -118,7 +159,7 @@ class AuthFlowTest extends AbstractApiTest {
     @Test
     void wrongPasswordIsRejected() {
         String login = "it_badpw_" + suffix;
-        post("/api/auth/register", Map.of("loginName", login, "password", "secret123"), null);
+        post("/api/auth/register", registerBody(login, "secret123"), null);
 
         ResponseEntity<Map> resp = post("/api/auth/login",
                 Map.of("loginName", login, "password", "WRONG"), null);
@@ -135,7 +176,7 @@ class AuthFlowTest extends AbstractApiTest {
     @Test
     void unknownAccountIsIndistinguishableFromWrongPassword() {
         String login = "it_none_" + suffix;
-        post("/api/auth/register", Map.of("loginName", login, "password", "secret123"), null);
+        post("/api/auth/register", registerBody(login, "secret123"), null);
 
         ResponseEntity<Map> wrongPw = post("/api/auth/login",
                 Map.of("loginName", login, "password", "WRONG"), null);
@@ -150,10 +191,12 @@ class AuthFlowTest extends AbstractApiTest {
     @Test
     void duplicateLoginNameIsRejected() {
         String login = "it_dup_" + suffix;
-        post("/api/auth/register", Map.of("loginName", login, "password", "secret123"), null);
+        post("/api/auth/register", registerBody(login, "secret123"), null);
 
+        // 第二次也必须带合法 groupId：否则会先命中「groupId 必填 → 40000」，
+        // 这条用例就测不到「登录名重复 → 409」了（批次 22 改坏过一次，故写明）。
         ResponseEntity<Map> again = post("/api/auth/register",
-                Map.of("loginName", login, "password", "secret123"), null);
+                registerBody(login, "secret123"), null);
 
         assertThat(again.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(again.getBody().get("code")).isEqualTo(ErrorCode.LOGIN_NAME_TAKEN.code());
@@ -162,7 +205,7 @@ class AuthFlowTest extends AbstractApiTest {
     @Test
     void tooShortPasswordIsRejected() {
         ResponseEntity<Map> resp = post("/api/auth/register",
-                Map.of("loginName", "it_short_" + suffix, "password", "123"), null);
+                registerBody("it_short_" + suffix, "123"), null);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
@@ -189,7 +232,7 @@ class AuthFlowTest extends AbstractApiTest {
         int i = 0;
         for (Bad bad : invalid) {
             ResponseEntity<Map> resp = post("/api/auth/register",
-                    Map.of("loginName", "it_pw" + (i++) + "_" + suffix, "password", bad.password()), null);
+                    registerBody("it_pw" + (i++) + "_" + suffix, bad.password()), null);
 
             assertThat(resp.getStatusCode()).as("应被拒（%s）", bad.why()).isEqualTo(HttpStatus.BAD_REQUEST);
             assertThat(resp.getBody().get("code")).as("应被拒（%s）", bad.why())
@@ -202,7 +245,7 @@ class AuthFlowTest extends AbstractApiTest {
     void passwordPolicyAcceptsBothBoundaries() {
         for (String password : List.of("abcdefg12", "abcdefghijk12")) {
             ResponseEntity<Map> resp = post("/api/auth/register",
-                    Map.of("loginName", "it_pwok" + password.length() + "_" + suffix, "password", password), null);
+                    registerBody("it_pwok" + password.length() + "_" + suffix, password), null);
 
             assertThat(resp.getStatusCode()).as("应放行（%d 位）", password.length()).isEqualTo(HttpStatus.OK);
         }
@@ -457,12 +500,17 @@ class AuthFlowTest extends AbstractApiTest {
         String adminToken = login(adminLogin, adminPassword());
         String shopLogin = "it_shopacc_" + suffix;
 
-        ResponseEntity<Map> created = exchange(HttpMethod.POST, "/api/admin/shops",
-                Map.of("loginName", shopLogin, "password", "Shop12345",
-                        "nickname", "测试店家", "phone", "13800000000"),
-                adminToken);
+        Map<String, Object> body = shopBody(shopLogin, "Shop12345");
+        body.put("nickname", "测试店家");
+        body.put("phone", "13800000000");
+        ResponseEntity<Map> created = exchange(HttpMethod.POST, "/api/admin/shops", body, adminToken);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(data(created).get("userType")).isEqualTo(Roles.SHOP);
+
+        // 批次 22（契约 §29.3）：建店家时选的组必须真的落库
+        assertThat(jdbc.queryForObject(
+                "select group_id from public.t_user where login_name = ?", String.class, shopLogin))
+                .as("建店家必须写入所选分组").isEqualTo(groupId());
 
         ResponseEntity<Map> loginResp = post("/api/auth/login",
                 Map.of("loginName", shopLogin, "password", "Shop12345"), null);
@@ -489,11 +537,13 @@ class AuthFlowTest extends AbstractApiTest {
     void createShopAlsoEnforcesPasswordPolicy() {
         String adminToken = login(adminLogin, adminPassword());
 
+        // 带上合法 groupId，确保被拒的唯一原因是密码策略（批次 22 起组是必填项）
         ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/admin/shops",
-                Map.of("loginName", "it_weakshop_" + suffix, "password", "abc"), adminToken);
+                shopBody("it_weakshop_" + suffix, "abc"), adminToken);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+        assertThat(String.valueOf(resp.getBody().get("message"))).contains("password");
     }
 
     /**
@@ -506,10 +556,9 @@ class AuthFlowTest extends AbstractApiTest {
         String phone = "139" + suffix.replaceAll("[^0-9]", "0");
 
         for (int i = 0; i < 2; i++) {
-            ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/admin/shops",
-                    Map.of("loginName", "it_share" + i + "_" + suffix,
-                            "password", "Shop12345", "phone", phone),
-                    adminToken);
+            Map<String, Object> body = shopBody("it_share" + i + "_" + suffix, "Shop12345");
+            body.put("phone", phone);
+            ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/admin/shops", body, adminToken);
             assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         }
 

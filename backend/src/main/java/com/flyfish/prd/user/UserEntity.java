@@ -74,6 +74,15 @@ public class UserEntity {
     @Column(name = "UPDATED_AT")
     private LocalDateTime updatedAt;
 
+    /**
+     * 所属店家分组（批次 22，契约 §29.2）：可空——**管理员恒为 NULL**，历史 / 测试数据也可能为 NULL。
+     *
+     * 没有外键（表设计约定 7），所以「组必须存在且启用」由应用层校验第 42 条保证；
+     * 拉人同组闸（第 41 条）在 `CampaignService.addMember`，别在这里判。
+     */
+    @Column(name = "GROUP_ID", length = 32)
+    private String groupId;
+
     protected UserEntity() {
         // JPA 需要
     }
@@ -201,5 +210,13 @@ public class UserEntity {
 
     public void setUpdatedAt(LocalDateTime updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public String getGroupId() {
+        return groupId;
+    }
+
+    public void setGroupId(String groupId) {
+        this.groupId = groupId;
     }
 }
