@@ -1,10 +1,14 @@
 package com.flyfish.prd.item;
 
+import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.dict.DictService;
+import com.flyfish.prd.security.Roles;
+import com.flyfish.prd.user.UserEntity;
 import com.flyfish.prd.user.UserService;
+import com.flyfish.prd.warehouse.WarehouseService;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -14,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 角色持有物品（`T_CHARACTER_ITEM`，契约 §26.3）。
+ * 角色持有物品（`T_CHARACTER_ITEM`，契约 §26.3；批次 24 按 §31.5 改造玩家卡行为）。
  *
  * ## 权限：操作者 = 卡主
  *
@@ -25,6 +29,23 @@ import java.util.Map;
  * - 卡不存在 / 类别不是已知两种 / **不是卡主的卡看不到** → `40406`（读）；
  * - 卡存在但不是卡主还要写 → `40302`；
  * - 记录不属于这个角色 → `40416`（「引用的对象必须真实存在」，校验第 8 条）。
+ *
+ * ## 批次 24：玩家卡与 NPC 卡在「物品从哪来 / 回哪去」上分岔（§31.5）
+ *
+ * 「玩家卡 / NPC 卡」按**卡主的 `user_type`** 判（{@link #isPlayerCard}）：卡主是玩家 → 玩家卡，
+ * 卡主是店家 / 管理员 → NPC 卡。这与项目一贯的「NPC 卡主是店家、玩家卡主是玩家」框架一致。
+ *
+ * - **加物品**（{@code POST /api/characters/{id}/items}）：玩家卡 → `40000`
+ *   （「玩家卡物品只能从仓库取出」，校验第 44 条）；NPC 卡行为不变。玩家卡加物品的唯一通道是
+ *   仓库取货（{@link #addFromWarehouse}，由 {@code WarehouseTransferService} 在同一事务里调）；
+ * - **卸下**：清槽后按散放规则复核（§31.5）——
+ *   背包 → **散放豁免**（它自己就是容量真源，不需要另有一件背包容纳它），但仍按批次 18 的
+ *   `40016` 守卫：卡上还有散放物品时不能卸下它。非背包物品 → 必须有已装备背包（`40013`）、
+ *   散放体积（含本件）≤ 容量（`40014`）；**玩家卡**在这两种拒绝情形下不报错、自动改道
+ *   `warehouseService.receive(...)` 回仓库（卡上行 `REMOVED` + 清槽，仓库不足 `40017` 整笔回滚）；
+ *   **NPC 卡**保持报错。
+ * - **移除**：玩家卡 → 回仓库（可堆叠合并，不足 `40017` 整笔回滚）；NPC 卡 → 原「丢弃」语义。
+ *   背包的 `40016` 守卫两类卡都保留（§31.5 的「原语义」）。
  *
  * ## 加物品的校验顺序（§26.3，顺序本身是判据）
  *
@@ -49,9 +70,9 @@ import java.util.Map;
  * （`armor_part` 与槽位码值同名，见 {@link ArmorParts}）；背包槽只放**背包**。
  * 「两把单手武器可同时装备」靠左右手两个槽天然成立；「双手武器占两个槽」本批不做。
  *
- * ## 卸下 / 移除（校验第 12 条 + §5.4 第 7 条）
+ * ## 卸下 / 移除
  *
- * - 卸下 = `equip_slot` 清空，回到散放；
+ * - 卸下 = `equip_slot` 清空，回到散放（批次 24 起清槽后要按散放规则复核，见上）；
  * - 移除 = `status = REMOVED` **且同时清空 `equip_slot`**——唯一索引 `uq_t_character_item_slot`
  *   不带 status，不清槽会把那个槽永久占死；
  * - 卸下 / 移除的是**已装备的背包**、且角色还有散放物品 → `40016`（那些物品失去容量真源）；
@@ -67,15 +88,21 @@ public class CharacterItemService {
     private final CharacterService characterService;
     private final ItemService itemService;
     private final DictService dictService;
+    private final UserService userService;
+    private final WarehouseService warehouseService;
 
     public CharacterItemService(CharacterItemRepository repository,
                                 CharacterService characterService,
                                 ItemService itemService,
-                                DictService dictService) {
+                                DictService dictService,
+                                UserService userService,
+                                WarehouseService warehouseService) {
         this.repository = repository;
         this.characterService = characterService;
         this.itemService = itemService;
         this.dictService = dictService;
+        this.userService = userService;
+        this.warehouseService = warehouseService;
     }
 
     // ---------- 读 ----------
@@ -108,19 +135,55 @@ public class CharacterItemService {
 
     // ---------- 加物品 ----------
 
-    /** 加物品（POST，卡主）：新加的行一律**散放**（装备是另一个动作）。 */
+    /**
+     * 加物品（POST，卡主）：新加的行一律**散放**（装备是另一个动作）。
+     *
+     * 批次 24（§31.5）：**玩家卡直接加物品 → `40000`**（「玩家卡物品只能从仓库取出」）；
+     * NPC 卡行为不变。玩家卡的物品只能经仓库取货进入（{@link #addFromWarehouse}）。
+     */
     @Transactional
     public ItemDtos.CharacterItemView add(String characterId,
                                           String userId,
                                           ItemDtos.AddItemRequest request) {
-        // 1. 角色卡存在且是调用者的：40406 / 40302
-        characterService.requireOwnedByAnyKind(characterId, userId);
+        // 1. 角色卡存在且是调用者的：40406 / 40302（先判归属，别拿别人的卡探测账号类型）
+        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
+        // 批次 24：玩家卡没有「凭空加物品」这条通道（校验第 44 条）
+        requireNpcCard(character, "玩家卡物品只能从仓库取出");
 
         // 2. 物品存在（40415）且启用（40000）
         ItemEntity item = itemService.requireEnabled(request.itemId());
 
+        CharacterItemEntity row = append(characterId, item, request.quantity());
+        return ItemDtos.CharacterItemView.of(row, item);
+    }
+
+    /**
+     * **仓库取货落卡**（§31.4，批次 24）：由 {@code WarehouseTransferService} 在**同一事务**里
+     * 先 `takeOut` 扣仓库、再调这里加卡。
+     *
+     * 校验与 {@link #add} 的第 2–6 步完全一致（物品启用、数量、可堆叠合并、背包前置、体积上限），
+     * **只是不检查仓库**——仓库的扣减 / 归属校验由搬运服务负责（扣源 + 加目标，校验第 44 条）。
+     * 返回与 `GET /api/characters/{id}/items` 同形状的视图。
+     */
+    @Transactional
+    public ItemDtos.CharacterItemsView addFromWarehouse(String characterId,
+                                                        String userId,
+                                                        String itemId,
+                                                        int quantity) {
+        characterService.requireOwnedByAnyKind(characterId, userId);
+        ItemEntity item = itemService.requireEnabled(itemId);
+        append(characterId, item, quantity);
+        return list(characterId, userId);
+    }
+
+    /**
+     * 加一行的**唯一实现**（校验第 3–6 步 + 落库）：调用方已做完归属 / 物品启用校验。
+     *
+     * 先算后判，失败时一行都没动；返回落库后的行。
+     */
+    private CharacterItemEntity append(String characterId, ItemEntity item, Integer requestedQuantity) {
         // 3. 数量：≥ 1；不可堆叠只能 1
-        Integer quantity = request.quantity() == null ? DEFAULT_QUANTITY : request.quantity();
+        Integer quantity = requestedQuantity == null ? DEFAULT_QUANTITY : requestedQuantity;
         if (quantity < 1) {
             throw new BizException(ErrorCode.PARAM_INVALID, "quantity 必须 ≥ 1");
         }
@@ -170,7 +233,7 @@ public class CharacterItemService {
             row.setQuantity(quantity);
             row = repository.save(row);
         }
-        return ItemDtos.CharacterItemView.of(row, item);
+        return row;
     }
 
     // ---------- 装备 / 卸下 / 移除 ----------
@@ -225,12 +288,19 @@ public class CharacterItemService {
         return ItemDtos.CharacterItemView.of(row, item);
     }
 
-    /** 卸下（POST，卡主）：`equip_slot` 清空，回到散放。 */
+    /**
+     * 卸下（POST，卡主）：`equip_slot` 清空，回到散放；批次 24 起清槽后**再按散放规则复核**（§31.5）。
+     *
+     * 1. 背包 → **散放豁免**（它自己就是容量真源），但 `40016` 守卫保留：卡上还有散放物品时不能卸下它；
+     * 2. 其它物品 → 必须有已装备背包（`40013`）、散放体积（含本件）≤ 容量（`40014`）；
+     * 3. 第 2 步的两种拒绝情形下：**玩家卡自动改道回仓库**（行 `REMOVED` + 清槽，仓库不足 `40017`
+     *    整笔回滚）；**NPC 卡保持报错**。
+     */
     @Transactional
     public ItemDtos.CharacterItemView unequip(String characterId,
                                               String userId,
                                               String characterItemId) {
-        characterService.requireOwnedByAnyKind(characterId, userId);
+        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         CharacterItemEntity row = requireRow(characterId, characterItemId);
         requireHeld(row);
 
@@ -240,23 +310,45 @@ public class CharacterItemService {
         if (row.getEquipSlot() == null) {
             return ItemDtos.CharacterItemView.of(row, item);
         }
-        // 卸下已装备的背包前：还有散放物品 → 40016（它们会失去容量真源）
+        // 卸下已装备的背包前：还有散放物品 → 40016（它们会失去容量真源）。
+        // §31.5 的「散放豁免」只豁免「需要另有一件背包来容纳它」，不豁免这条守卫（2026-10-19 Lead 裁定）。
         if (ItemTypes.BACKPACK.equals(item.getItemType())) {
             assertNoLooseItems(characterId, "卸下");
+            return moveToSlot(row, item, null);
         }
 
-        row.setEquipSlot(null);
-        row.setUpdatedAt(LocalDateTime.now());
-        repository.save(row);
-        return ItemDtos.CharacterItemView.of(row, item);
+        // 非背包物品：清槽后按散放规则复核（§31.5 第 2–3 步）
+        List<CharacterItemEntity> rows = heldRows(characterId);
+        Map<String, ItemEntity> items = itemService.itemsById(
+                rows.stream().map(CharacterItemEntity::getItemId).toList());
+        ItemEntity equippedBackpack = equippedBackpack(rows, items);
+        if (equippedBackpack == null) {
+            return rejectOrReturnToWarehouse(character, row, item,
+                    ErrorCode.NO_BACKPACK_FOR_LOOSE_ITEM, null);
+        }
+        long after = looseVolume(rows, items) + (long) itemVolume(item) * quantityOf(row);
+        int capacity = equippedBackpack.getCapacity() == null ? 0 : equippedBackpack.getCapacity();
+        if (after > capacity) {
+            return rejectOrReturnToWarehouse(character, row, item,
+                    ErrorCode.BACKPACK_CAPACITY_EXCEEDED,
+                    "背包容量 " + capacity + "，卸下之后散放体积 " + after);
+        }
+        return moveToSlot(row, item, null);
     }
 
-    /** 移除（POST，卡主）：「丢弃」语义——`status = REMOVED` **且同时清空 `equip_slot`**。 */
+    /**
+     * 移除（POST，卡主）。
+     *
+     * - **玩家卡**：物品进仓库（原「丢弃」改为「回仓库」，§31.5；可堆叠合并；不足 `40017` 整笔回滚）；
+     * - **NPC 卡**：保持原「丢弃」语义——`status = REMOVED` **且同时清空 `equip_slot`**。
+     *
+     * 背包的 `40016` 守卫两类卡都保留（移除已装备背包时卡上还有散放物品 → 拒绝）。
+     */
     @Transactional
     public ItemDtos.CharacterItemView remove(String characterId,
                                              String userId,
                                              String characterItemId) {
-        characterService.requireOwnedByAnyKind(characterId, userId);
+        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         CharacterItemEntity row = requireRow(characterId, characterItemId);
 
         ItemEntity item = itemService.requireItem(row.getItemId());
@@ -271,12 +363,79 @@ public class CharacterItemService {
             assertNoLooseItems(characterId, "移除");
         }
 
+        // 批次 24：玩家卡「移除 = 回仓库」；NPC 卡保持原「丢弃」
+        if (isPlayerCard(character)) {
+            return returnToWarehouse(character, row, item);
+        }
         // 校验第 12 条：状态与槽位一起改。唯一索引不带 status，留槽 = 永久占死
         row.setStatus(HoldStatuses.REMOVED);
         row.setEquipSlot(null);
         row.setUpdatedAt(LocalDateTime.now());
         repository.save(row);
         return ItemDtos.CharacterItemView.of(row, item);
+    }
+
+    // ---------- 批次 24：仓库落点分岔 ----------
+
+    /**
+     * 卸下的拒绝分支：**玩家卡改道回仓库**（不报错），**NPC 卡照旧报错**（§31.5 第 4 步）。
+     *
+     * 回仓库失败（`40017`）时 `warehouseService.receive` 直接抛异常，整笔事务回滚——
+     * 槽位保持原样（本方法在 receive 成功前**不会**改行）。
+     */
+    private ItemDtos.CharacterItemView rejectOrReturnToWarehouse(CharacterEntity character,
+                                                                 CharacterItemEntity row,
+                                                                 ItemEntity item,
+                                                                 ErrorCode rejectCode,
+                                                                 String rejectMessage) {
+        if (isPlayerCard(character)) {
+            return returnToWarehouse(character, row, item);
+        }
+        throw new BizException(rejectCode, rejectMessage);
+    }
+
+    /**
+     * 把这一行退回玩家仓库，然后置 `REMOVED` + 清槽（§31.5「回仓库」的统一实现）。
+     *
+     * 顺序有意：**先入仓、后改卡行**——{@code receive} 抛 `40017` 时卡上行一个字段都没动
+     * （槽位保持原样，整笔回滚）。仓库合并可堆叠行是 {@code receive} 的职责。
+     */
+    private ItemDtos.CharacterItemView returnToWarehouse(CharacterEntity character,
+                                                         CharacterItemEntity row,
+                                                         ItemEntity item) {
+        warehouseService.receive(character.getUserId(), row.getItemId(), quantityOf(row));
+        row.setStatus(HoldStatuses.REMOVED);
+        row.setEquipSlot(null);
+        row.setUpdatedAt(LocalDateTime.now());
+        repository.save(row);
+        return ItemDtos.CharacterItemView.of(row, item);
+    }
+
+    /** 清槽 / 落槽的共用写法（幂等路径之外）。 */
+    private ItemDtos.CharacterItemView moveToSlot(CharacterItemEntity row, ItemEntity item, String slot) {
+        row.setEquipSlot(slot);
+        row.setUpdatedAt(LocalDateTime.now());
+        repository.save(row);
+        return ItemDtos.CharacterItemView.of(row, item);
+    }
+
+    /**
+     * 这张卡是不是**玩家卡**：按卡主的 `user_type` 判（§31.5 的「玩家卡 / NPC 卡」口径）。
+     *
+     * 判卡主类型而不是卡类别是有意的：物品来源分岔的本质是「卡主有没有仓库」——
+     * 仓库挂在**玩家账号**上（§31.1 每玩家一个），店家 / 管理员没有仓库（§5.5 第 3 条）。
+     * 卡主类型只有一处真源（`T_USER.user_type`），这里不发明第二套判定。
+     */
+    private boolean isPlayerCard(CharacterEntity character) {
+        UserEntity owner = userService.requireById(character.getUserId());
+        return Roles.PLAYER.equals(owner.getUserType());
+    }
+
+    /** 玩家卡没有「凭空加物品」通道：只有 NPC 卡能走直接加（§31.5）。 */
+    private void requireNpcCard(CharacterEntity character, String message) {
+        if (isPlayerCard(character)) {
+            throw new BizException(ErrorCode.PARAM_INVALID, message);
+        }
     }
 
     // ---------- 取值与判定 ----------
@@ -340,7 +499,8 @@ public class CharacterItemService {
      * 卸下 / 移除背包前的守卫（`40016`）：角色还有散放物品时拒绝。
      *
      * 为什么这条必须存在：散放物品的体积合法性**只能**靠「某件已装备背包的 capacity」判定，
-     * 背包一撤，那些行就成了没有真源的悬空数据。
+     * 背包一撤，那些行就成了没有真源的悬空数据。§31.5 的「散放豁免」只针对
+     * 「这件物品自己需要背包容纳」那一件事，不豁免这条守卫（2026-10-19 Lead 裁定）。
      */
     private void assertNoLooseItems(String characterId, String action) {
         if (repository.existsByCharacterIdAndStatusAndEquipSlotIsNull(characterId, HoldStatuses.HELD)) {

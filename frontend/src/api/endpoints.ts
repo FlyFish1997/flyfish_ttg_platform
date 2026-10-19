@@ -48,7 +48,9 @@ import type {
   ShopGroupView,
   TokenResponse,
   UpsertCellsResponse,
-  UserProfile
+  UserProfile,
+  WarehouseSummaryView,
+  WarehouseView
 } from './types'
 
 /**
@@ -737,7 +739,13 @@ export const characterItemApi = {
   /** 持有列表 + 汇总（汇总由后端算：`backpackCapacity` / `looseVolume`）。 */
   list: (characterId: string) => http.get<CharacterItemsView>(`/api/characters/${characterId}/items`),
 
-  /** 加物品：新加的行**一律散放**（`equipSlot = null`）。校验顺序见契约 §26.3（`40013` / `40014` 等）。 */
+  /**
+   * 加物品：新加的行**一律散放**（`equipSlot = null`）。校验顺序见契约 §26.3（`40013` / `40014` 等）。
+   *
+   * ⚠️ **批次 24（§31.5）起玩家卡走这条会被拒 `40000`**（「玩家卡物品只能从仓库取出」）；
+   * NPC 卡行为不变。玩家卡面板因此**没有**这个入口，改走
+   * {@link warehouseApi.toCharacter}（`/api/warehouse/items/{id}/to-character`）。
+   */
   add: (characterId: string, body: { itemId: string; quantity: number }) =>
     http.post<unknown>(`/api/characters/${characterId}/items`, body),
 
@@ -752,4 +760,48 @@ export const characterItemApi = {
   /** 移除（丢弃）→ `status = REMOVED` **且同时清空槽位**；移除背包时还有散放物品 → `40016`。 */
   remove: (characterId: string, characterItemId: string) =>
     http.post<unknown>(`/api/characters/${characterId}/items/${characterItemId}/remove`)
+}
+
+/**
+ * 玩家仓库（契约 **§31**，批次 24 · D34）。
+ *
+ * 两条权力线**分开**（§31.3），别在这个对象里混：
+ * - 玩家本人：{@link mine}、{@link toCharacter}（非 `PLAYER` 调用 → `40300`）；
+ * - 店家（限本组）/ 管理员：{@link summary} / {@link adjustCapacity} / {@link grant}
+ *   （目标不存在 `40400`、目标不是玩家 `40000`、跨组 `40925`、组停用 `40902`）。
+ *
+ * 口径（§31.5，形状不变但语义变了）：
+ * - 玩家卡的「加物品」直接拒绝（`40000`）——物品只能从本人仓库取出；
+ * - 卸下 / 移除玩家卡物品 → 回仓库（仓库放不下 `40017`，整笔回滚）；
+ * - NPC 卡保持原语义（加物品、卸下回背包、移除 = 丢弃）。
+ */
+export const warehouseApi = {
+  /** 本人仓库：容量 / 已占 / 明细（只含持有中的行）。首次访问由后端**懒建**（容量 100）。 */
+  mine: () => http.get<WarehouseView>('/api/warehouse'),
+
+  /** 目标玩家仓库**摘要**（容量 / 已占，不含明细）：店家限本组，管理员不受限。 */
+  summary: (userId: string) => http.get<WarehouseSummaryView>(`/api/warehouse/${userId}`),
+
+  /**
+   * 调整目标玩家仓库容量：整数 `0 ≤ capacity ≤ 999`（否则 `40000`）；
+   * 低于当前已占体积 → `40926`；成功写 1 行操作日志 `WAREHOUSE_CAPACITY_ADJUST`。
+   * 响应 = 摘要（新容量与已占）。
+   */
+  adjustCapacity: (userId: string, capacity: number) =>
+    http.put<WarehouseSummaryView>(`/api/warehouse/${userId}/capacity`, { capacity }),
+
+  /**
+   * 向目标玩家仓库**发放**物品（`{itemId, quantity}`）：不可堆叠物品 `quantity` 必须为 1；
+   * 发放后可堆叠物品合并单行；发放后体积超容量 → `40017`。响应 = 摘要。
+   */
+  grant: (userId: string, body: { itemId: string; quantity: number }) =>
+    http.post<WarehouseSummaryView>(`/api/warehouse/${userId}/items`, body),
+
+  /**
+   * **取货到卡**：从本人仓库行扣数量、角色卡加行（事务，合并规则沿用批次 18 加物品）。
+   * 仓库行不属于本人 / 不是持有中 → `40420`；角色卡校验 `40406` / `40302`；数量越界 `40000`；
+   * 散放体积 / 背包前置 `40013` / `40014`（§31.4）。响应 = 更新后的 `CharacterItemsView`。
+   */
+  toCharacter: (warehouseItemId: string, body: { characterId: string; quantity: number }) =>
+    http.post<CharacterItemsView>(`/api/warehouse/items/${warehouseItemId}/to-character`, body)
 }

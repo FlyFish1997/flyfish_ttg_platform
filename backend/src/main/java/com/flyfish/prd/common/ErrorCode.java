@@ -59,6 +59,15 @@ public enum ErrorCode {
     BACKPACK_NOT_EMPTY(40016, HttpStatus.BAD_REQUEST, "背包里还有散放物品，不能卸下 / 移除这个背包"),
 
     /**
+     * 批次 24（契约 §31.6 / 应用层校验第 45 条）：**仓库剩余容量不足**——
+     * 发放、卸下 / 移除回仓库都会落在这条上（取货失败走的是其它码）。
+     *
+     * 为什么单给一个码：它是「仓库内 HELD 物品体积之和 ≤ 容量」这条规则的唯一业务出口。
+     * 前端要据此提示「仓库放不下，先清空或让店家扩容」，而 40000 是字段格式错误，两者不该混。
+     */
+    WAREHOUSE_CAPACITY_EXCEEDED(40017, HttpStatus.BAD_REQUEST, "仓库剩余容量不足"),
+
+    /**
      * 批次 10.1（契约 §19.1 第三行）：`Content-Type` 不是 JSON（如 `text/plain`）。
      *
      * 为什么单独给 415 而不是并进 40000：HTTP 语义上「媒体类型不受支持」与「参数不合法」
@@ -134,6 +143,13 @@ public enum ErrorCode {
      * 都要让前端把提示打到「组」这个字段上，通用的 40400 分不出来。
      */
     SHOP_GROUP_NOT_FOUND(40419, HttpStatus.NOT_FOUND, "店家分组不存在"),
+    /**
+     * 批次 24（契约 §31.6）：仓库物品记录不存在，或不属于本人（取货到卡时用）。
+     *
+     * 「不存在」与「是别人的」给同一个答案——不提供"这个 warehouseItemId 存不存在"的探测通道
+     * （与角色物品行的 40416 同一条做法，§31.3 明文要求）。
+     */
+    WAREHOUSE_ITEM_NOT_FOUND(40420, HttpStatus.NOT_FOUND, "仓库物品记录不存在（或不属于本人）"),
 
     CONFLICT(40900, HttpStatus.CONFLICT, "状态冲突"),
     CHAPTER_NO_TAKEN(40901, HttpStatus.CONFLICT, "该剧本下已存在这个章节序号"),
@@ -195,6 +211,14 @@ public enum ErrorCode {
      * 只有一侧为 NULL 是**不同组**——NULL 不是通配符。
      */
     SHOP_GROUP_MISMATCH(40925, HttpStatus.CONFLICT, "目标玩家不在本店家的店家组"),
+
+    /**
+     * 批次 24（契约 §31.6 / 应用层校验第 45 条）：**目标容量低于当前已占体积**。
+     *
+     * 已占体积 = `Σ(T_ITEM.volume × quantity)`，只算 `T_WAREHOUSE_ITEM.status = HELD` 的行；
+     * 低于它就是"调完立刻违反容量规则"，必须拒绝（调低到恰好等于已占是允许的）。
+     */
+    WAREHOUSE_CAPACITY_BELOW_USED(40926, HttpStatus.CONFLICT, "目标容量低于当前已占体积"),
 
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

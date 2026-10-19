@@ -1311,6 +1311,64 @@ create index if not exists idx_t_user_group_id on public.t_user (group_id);
 
 create unique index if not exists uq_t_user_login_name on public.t_user (login_name);
 
+-- ======== t-warehouse-item.json ========
+create table if not exists public.t_warehouse_item (
+    warehouse_item_id varchar(32) not null,
+    warehouse_id varchar(32),
+    item_id varchar(32),
+    quantity int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_warehouse_item is '仓库物品（可堆叠物品同一仓库只保留一行；已移除的行置 REMOVED，不物理删除；D34）';
+comment on column public.t_warehouse_item.warehouse_item_id is '仓库物品ID';
+comment on column public.t_warehouse_item.warehouse_id is '仓库ID';
+comment on column public.t_warehouse_item.item_id is '物品ID';
+comment on column public.t_warehouse_item.quantity is '数量（可堆叠累加；不可堆叠恒 1）';
+comment on column public.t_warehouse_item.status is '状态：持有中 / 已移除（取字典 HOLD_STATUS）';
+comment on column public.t_warehouse_item.created_at is '创建时间';
+comment on column public.t_warehouse_item.updated_at is '最后修改时间';
+comment on column public.t_warehouse_item.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_warehouse_item.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_warehouse_item.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_warehouse_item add constraint if not exists pk_t_warehouse_item primary key (warehouse_item_id);
+
+create index if not exists idx_t_warehouse_item_01 on public.t_warehouse_item (warehouse_id);
+
+create index if not exists idx_t_warehouse_item_02 on public.t_warehouse_item (item_id);
+
+-- ======== t-warehouse.json ========
+create table if not exists public.t_warehouse (
+    warehouse_id varchar(32) not null,
+    user_id varchar(32),
+    capacity int,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_warehouse is '玩家仓库（每玩家一个；容量默认 100，店家/管理员可调 0~999；D34）';
+comment on column public.t_warehouse.warehouse_id is '仓库ID';
+comment on column public.t_warehouse.user_id is '玩家（存用户表的 user_id；每玩家一行）';
+comment on column public.t_warehouse.capacity is '仓库容量（体积上限；0~999，默认 100）';
+comment on column public.t_warehouse.created_at is '创建时间';
+comment on column public.t_warehouse.updated_at is '最后修改时间';
+comment on column public.t_warehouse.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_warehouse.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_warehouse.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_warehouse add constraint if not exists pk_t_warehouse primary key (warehouse_id);
+
+create unique index if not exists uq_t_warehouse_user_id on public.t_warehouse (user_id);
+
 -- ======== manual/constraints.sql（人工维护，ctdutil 表达不了的约束）========
 -- ctdutil 表达不了的约束，人工维护。**本项目禁止使用外键**（全局口径，见 README 约定 7）。
 -- 本文件由 tools/schema/generate.mjs 追加到生成的 schema.sql 末尾；
@@ -1856,3 +1914,8 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_57ae1b93f1bc87d76a821d2cb3d', 'OPERATION_ACTION', 'MAP_BUILDING_RESTORE', '整栋复原', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'MAP_BUILDING_RESTORE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_931349217ae2593c056a506ad35', 'OPERATION_ACTION', 'WAREHOUSE_CAPACITY_ADJUST', '仓库容量调整', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'WAREHOUSE_CAPACITY_ADJUST');

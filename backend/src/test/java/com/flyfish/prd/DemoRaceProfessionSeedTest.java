@@ -11,6 +11,7 @@ import com.flyfish.prd.shelf.BookshelfService;
 import com.flyfish.prd.shelf.ScenarioShareService;
 import com.flyfish.prd.shopgroup.ShopGroupService;
 import com.flyfish.prd.user.UserRepository;
+import com.flyfish.prd.warehouse.WarehouseService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -75,6 +76,10 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
     @Autowired
     private ShopGroupService shopGroupService;
 
+    /** 批次 24（D34）：种子器要给演示玩家建仓库，构造它时需要这个依赖（见 {@link #demoDataSeeder()}）。 */
+    @Autowired
+    private WarehouseService warehouseService;
+
     /**
      * 跑两次种子：
      * 1. 第一次造出 3 种族 + 3 职业；
@@ -99,6 +104,18 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
                 "select count(*) from public.t_user where login_name = ?", Integer.class,
                 DemoDataSeeder.SHOP_LOGIN))
                 .as("演示账号也只有一份").isEqualTo(1);
+
+        // 批次 24（D34，契约 §31.2）：演示玩家有一个仓库（容量默认 100），重复种子不得建第二个
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_warehouse w join public.t_user u "
+                        + "on u.user_id = w.user_id where u.login_name = ?",
+                Integer.class, DemoDataSeeder.PLAYER_LOGIN))
+                .as("演示玩家应当恰好有一个仓库（重复种子不建第二个）").isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select w.capacity from public.t_warehouse w join public.t_user u "
+                        + "on u.user_id = w.user_id where u.login_name = ?",
+                Integer.class, DemoDataSeeder.PLAYER_LOGIN))
+                .as("演示仓库容量默认 100").isEqualTo(100);
 
         // ---------- 接口能读到，且每条名称只出现一次 ----------
         String admin = createUserAndLogin("it_seed_admin_" + suffix, Roles.ADMIN);
@@ -210,7 +227,7 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
     private DemoDataSeeder demoDataSeeder() {
         return new DemoDataSeeder(userRepository, userService, scenarioService, chapterService,
                 bookshelfService, shareService, itemService, raceService, professionService,
-                shopGroupService);
+                shopGroupService, warehouseService);
     }
 
     private int countRacesByNames() {

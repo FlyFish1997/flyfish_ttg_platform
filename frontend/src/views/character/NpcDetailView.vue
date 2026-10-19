@@ -497,10 +497,10 @@ onMounted(() => {
 
     <!--
       物品与装备面板（批次 18 · 契约 §26.3 / §26.5）：**卡主 = 店家**才用得上，
-      所以只挂在 NPC 详情页（玩家卡物品界面本批不做）。它是一个独立组件：
-      面板自己读 / 自己写、自己按后端错误码显示文案，本页只把 `characterId` 传下去。
+      所以只挂在 NPC 详情页。`character-kind="NPC"`（批次 24 · §31.5）：NPC 卡保留「加物品」入口、
+      卸下回背包、移除 = 丢弃——玩家卡那一套（只能从仓库取出 / 回仓库）不适用于这里。
     -->
-    <CharacterItemsPanel v-if="detail" :character-id="characterId" />
+    <CharacterItemsPanel v-if="detail" :character-id="characterId" character-kind="NPC" :character-name="detail.characterName ?? ''" />
   </div>
 </template>
 

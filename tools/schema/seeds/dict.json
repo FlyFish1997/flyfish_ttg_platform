@@ -333,7 +333,8 @@
       "_typeName注意": "批次 23 起（D33 整栋复原）使用；D34 仓库容量调整时追加码值。只增不删——历史操作日志按码值回溯。",
       "dictType": "OPERATION_ACTION",
       "items": [
-        { "itemCode": "MAP_BUILDING_RESTORE", "itemLabel": "整栋复原", "sortNo": 1, "colorValue": "#409EFF" }
+        { "itemCode": "MAP_BUILDING_RESTORE", "itemLabel": "整栋复原", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "WAREHOUSE_CAPACITY_ADJUST", "itemLabel": "仓库容量调整", "sortNo": 2, "colorValue": "#E6A23C" }
       ]
     }
   ]

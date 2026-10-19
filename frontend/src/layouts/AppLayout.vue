@@ -46,6 +46,9 @@ const MENUS: MenuItem[] = [
   { index: '/my-characters', label: '我的角色卡', audience: 'login' },
   { index: '/my-campaigns', label: '我的战役', audience: 'player' },
   { index: '/my-campaigns/history', label: '历史对局', audience: 'player' },
+  // 我的仓库（契约 §31.8，批次 24 · D34）：**仅玩家**——每玩家一个仓库，店家 / 管理员没有自己的，
+  // 他们看玩家的仓库走「账号管理」「战役成员」行上的「仓库」弹窗。
+  { index: '/my-warehouse', label: '我的仓库', audience: 'player' },
   // —— 管理员额外 ——（路径保持 `/admin/shops`，同一路由另有别名 `/admin/users`，见 router）
   { index: '/admin/shops', label: '账号管理', audience: 'admin' },
   // 店家分组（契约 §29.3 / §29.7，批次 22 · D40）：管理员专属 CRUD；账号管理里「改组」是它的唯一消费方

@@ -4,14 +4,22 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { characterItemApi, itemApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
+import TakeToCharacterDialog from '../../components/warehouse/TakeToCharacterDialog.vue'
 import type { CharacterItemView, CharacterItemsView, ItemView } from '../../api/types'
 
 /**
  * 角色卡的**物品面板**（`docs/接口契约.md` **§26.3 / §26.5**）。
  *
  * 同一个组件挂两处：**NPC 详情页**（卡主 = 店家，批次 18）与**「我的角色卡」列表的「物品」弹窗**
- * （卡主 = 玩家，批次 19 补上，§26.5）。本组件没有任何针对卡类别的分支——
- * 权限一律由后端按「卡主」判（不可见 `40406` / 非卡主 `40302`），前端只按错误码展示。
+ * （卡主 = 玩家，批次 19 补上，§26.5）。权限一律由后端按「卡主」判（不可见 `40406` / 非卡主 `40302`）。
+ *
+ * **批次 24（D34 / §31.5）起两类卡的物品来源与落点不同**，所以调用方必须显式传 `characterKind`：
+ *
+ * | 动作 | NPC 卡（行为不变） | 玩家卡（批次 24 起） |
+ * |---|---|---|
+ * | 加物品 `POST .../items` | 保留入口 | **后端拒绝 `40000`** → 去掉入口，改「从仓库取出」 |
+ * | 卸下 | 回背包散放；放不下报 `40013` / `40014` | 回背包散放；放不下**自动回仓库**（仓库满 `40017`） |
+ * | 移除 | 丢弃（`REMOVED` + 清槽） | **回仓库**（可堆叠合并；仓库满 `40017` 整笔回滚） |
  *
  * 口径与后端逐条对应，别在前端另算一份：
  * 1. **汇总由后端算**：`backpackCapacity`（已装备背包的容量）与 `looseVolume`
@@ -27,7 +35,19 @@ import type { CharacterItemView, CharacterItemsView, ItemView } from '../../api/
  *    这些后端会拒，本页按**后端错误码 + 文案**原样展示（见 `errText`），不自己编一套。
  */
 
-const props = defineProps<{ characterId: string }>()
+const props = defineProps<{
+  characterId: string
+  /**
+   * 卡类别（批次 24 · §31.5）：决定「能不能直接加物品」与「卸下 / 移除往哪落」。
+   * **必须由调用方传**（NPC 详情页 = NPC、「我的角色卡」= PLAYER），组件不按登录角色猜。
+   */
+  characterKind: 'PLAYER' | 'NPC'
+  /** 卡名（只用于「取出到卡」弹窗里的说明文字，可缺省）。 */
+  characterName?: string
+}>()
+
+/** 玩家卡 = 物品只能来自本人仓库；卸下 / 移除回仓库（§31.5）。 */
+const isPlayerCard = computed(() => props.characterKind === 'PLAYER')
 
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
 
@@ -42,7 +62,7 @@ const errorText = ref('')
 function hintOf(code: number): string {
   switch (code) {
     case 40000:
-      return '参数不合法（数量 / 物品未启用 / 槽位码值非法等）'
+      return '参数不合法（数量 / 物品未启用 / 槽位码值非法等；玩家卡不能直接加物品）'
     case 40011:
       return '装备槽与物品类型 / 部位不匹配：手部槽只放武器、头/上身/下身只放对应部位防具、背包槽只放背包'
     case 40013:
@@ -53,6 +73,8 @@ function hintOf(code: number): string {
       return '可堆叠物品不能装上装备槽，只能放背包'
     case 40016:
       return '背包里还有散放物品，不能卸下 / 移除这个背包（那些物品会失去容量来源）'
+    case 40017:
+      return '仓库剩余容量不足（玩家卡卸下 / 移除要回仓库时），物品没动、整笔回滚——先让店家调大仓库容量或取走些物品'
     case 40302:
       return '只有这张卡的卡主能修改它的物品'
     case 40406:
@@ -61,6 +83,8 @@ function hintOf(code: number): string {
       return '物品不存在（可能已被删除或停用后不可见）'
     case 40416:
       return '角色物品记录不存在，或不属于这个角色（刷新后再试）'
+    case 40420:
+      return '仓库物品记录不存在，或不属于你（刷新后再试）'
     case 40923:
       return '该装备槽已经有一件物品（一个槽最多一件，先卸下再换）'
     default:
@@ -144,10 +168,17 @@ const rows = computed(() => data.value?.items ?? [])
 
 // ---------- 读 ----------
 
+// ---------- 加物品（**仅 NPC 卡**；玩家卡批次 24 起没有这个入口）----------
+
 /** 加物品下拉的候选：**只列启用项**（`GET /api/items` 默认就只返回启用项）。 */
 const enabledItems = ref<ItemView[]>([])
 
 async function loadEnabledItems(): Promise<void> {
+  if (isPlayerCard.value) {
+    // 玩家卡没有「加物品」入口，不必拉候选（后端对玩家卡也会回 40000）
+    enabledItems.value = []
+    return
+  }
   try {
     enabledItems.value = (await itemApi.list()) ?? []
   } catch {
@@ -169,12 +200,15 @@ async function load(): Promise<void> {
   }
 }
 
-// ---------- 加物品 ----------
-
 const addForm = reactive<{ itemId: string; quantity: number | undefined }>({ itemId: '', quantity: 1 })
 
 async function addItem(): Promise<void> {
   errorText.value = ''
+  if (isPlayerCard.value) {
+    // 双保险：模板已不给入口；这里再拦一次，避免将来有人把按钮加回来
+    errorText.value = '玩家卡的物品只能从本人仓库取出（后端会拒绝直接加物品 40000），请用「从仓库取出」'
+    return
+  }
   if (!addForm.itemId) {
     errorText.value = '请先选择要加的物品（只列启用项）'
     return
@@ -197,6 +231,26 @@ async function addItem(): Promise<void> {
   } finally {
     acting.value = false
   }
+}
+
+// ---------- 从仓库取出（**仅玩家卡**，批次 24 · §31.5 / §31.8）----------
+
+const takeVisible = ref(false)
+
+function openTakeFromWarehouse(): void {
+  errorText.value = ''
+  if (!isPlayerCard.value) {
+    // 防御：NPC 卡没有仓库（§31.1「NPC 卡建仓库」明确不做）
+    errorText.value = 'NPC 卡没有仓库，物品请用上方的「加物品」入口（玩家卡才从仓库取出）'
+    return
+  }
+  takeVisible.value = true
+}
+
+function onTaken(): void {
+  // 取货 = 仓库扣量 + 卡加行；卡这边必须重读汇总与行（接口是唯一真源）
+  ElMessage.success('已从仓库取出到这张卡（散放状态，装到槽位请点「装备」）')
+  void load()
 }
 
 // ---------- 装备（弹窗：槽位下拉按物品类型过滤）----------
@@ -262,17 +316,21 @@ async function submitEquip(): Promise<void> {
   }
 }
 
-// ---------- 卸下 / 移除 ----------
+// ---------- 卸下 / 移除（落点：NPC = 背包 / 丢弃；玩家 = 背包或回仓库，§31.5）----------
 
 async function unequip(row: CharacterItemView): Promise<void> {
   errorText.value = ''
   acting.value = true
   try {
     await characterItemApi.unequip(props.characterId, row.characterItemId)
-    ElMessage.success('已卸下（回到散放）')
+    ElMessage.success(
+      isPlayerCard.value
+        ? '已卸下（回到背包散放；背包放不下时后端会自动改道回仓库）'
+        : '已卸下（回到散放）'
+    )
     await load()
   } catch (e) {
-    // 40016：卸下的是背包、且该角色还有散放物品
+    // 40016：卸下的是背包、且该角色还有散放物品；玩家卡还可能 40017（背包放不下、仓库也放不下）
     errorText.value = errText(e)
   } finally {
     acting.value = false
@@ -283,9 +341,12 @@ async function removeItem(row: CharacterItemView): Promise<void> {
   errorText.value = ''
   try {
     await ElMessageBox.confirm(
-      `确定移除「${row.itemName ?? '这件物品'}」吗？移除是**改状态**（已移除）不是删行，` +
-        '并且会**同时清空它占的装备槽**（槽位随之空出）。',
-      '移除物品',
+      isPlayerCard.value
+        ? `确定移除「${row.itemName ?? '这件物品'}」吗？玩家卡移除 = 物品**回仓库**（可堆叠合并、不是丢弃），` +
+            '并**同时清空它占的装备槽**（槽位随之空出）；仓库剩余容量不足时后端会拒绝（40017）并整笔回滚。'
+        : `确定移除「${row.itemName ?? '这件物品'}」吗？移除是**改状态**（已移除）不是删行，` +
+            '并且会**同时清空它占的装备槽**（槽位随之空出）。',
+      isPlayerCard.value ? '移除物品（回仓库）' : '移除物品',
       { type: 'warning', confirmButtonText: '确认移除', cancelButtonText: '取消' }
     )
   } catch {
@@ -294,10 +355,12 @@ async function removeItem(row: CharacterItemView): Promise<void> {
   acting.value = true
   try {
     await characterItemApi.remove(props.characterId, row.characterItemId)
-    ElMessage.success('已移除（槽位已清空）')
+    ElMessage.success(
+      isPlayerCard.value ? '已移除（物品已回仓库，槽位已清空）' : '已移除（槽位已清空）'
+    )
     await load()
   } catch (e) {
-    // 40016：移除的是背包、且该角色还有散放物品
+    // 40016：移除的是背包、且该角色还有散放物品；玩家卡还可能 40017（仓库剩余容量不足）
     errorText.value = errText(e)
   } finally {
     acting.value = false
@@ -341,8 +404,8 @@ async function refresh(): Promise<void> {
       data-testid="npc-items-error"
     />
 
-    <!-- 加物品 -->
-    <div class="add-row">
+    <!-- 加物品（**NPC 卡**）：玩家卡批次 24 起没有这个入口，改「从仓库取出」（§31.5） -->
+    <div v-if="!isPlayerCard" class="add-row">
       <el-select
         v-model="addForm.itemId"
         filterable
@@ -368,6 +431,16 @@ async function refresh(): Promise<void> {
       <el-button type="primary" :loading="acting" data-testid="npc-items-add-button" @click="addItem">加物品</el-button>
       <el-text size="small" type="info" class="tip">
         新加的行一律散放；没有可用的背包容量时只能先加背包类物品（否则 40013）
+      </el-text>
+    </div>
+
+    <!-- 从仓库取出（**玩家卡**）：物品只能来自本人仓库，「加物品」入口已废弃（§31.5） -->
+    <div v-else class="add-row" data-testid="player-items-warehouse-row">
+      <el-button type="primary" data-testid="player-items-from-warehouse" @click="openTakeFromWarehouse">
+        从仓库取出
+      </el-button>
+      <el-text size="small" type="info" class="tip">
+        玩家卡的物品**只能从本人仓库取出**（直接加物品会被后端拒绝 40000）；取出后是散放状态，装槽请点「装备」
       </el-text>
     </div>
 
@@ -421,13 +494,25 @@ async function refresh(): Promise<void> {
       </el-table-column>
 
       <template #empty>
-        <el-empty description="这个角色还没有物品（先加背包并装备，再加其它物品）" />
+        <el-empty
+          :description="
+            isPlayerCard
+              ? '这个角色还没有物品（到「我的仓库」取出到卡后再装备）'
+              : '这个角色还没有物品（先加背包并装备，再加其它物品）'
+          "
+        />
       </template>
     </el-table>
 
     <el-text size="small" type="info" class="note">
       一个装备槽最多一件物品；手部槽只放武器（左右手各一个槽）、头/上身/下身只放对应部位防具、背包槽只放背包。
-      可堆叠物品不能上槽。移除 = 改状态为「已移除」并同时清空装备槽（不物理删除）。
+      可堆叠物品不能上槽。
+      <template v-if="isPlayerCard">
+        卸下 = 回背包散放（放不下时自动回仓库）；移除 = **回仓库**并同时清空装备槽（不是丢弃）。
+      </template>
+      <template v-else>
+        移除 = 改状态为「已移除」并同时清空装备槽（不物理删除）。
+      </template>
     </el-text>
 
     <!-- 装备弹窗：槽位下拉**只列匹配的槽**（不匹配的选项压根不出现） -->
@@ -459,6 +544,15 @@ async function refresh(): Promise<void> {
         </el-button>
       </template>
     </el-dialog>
+
+    <!-- 「从仓库取出」弹窗（**仅玩家卡**，批次 24 · §31.5）：卡固定，选仓库里的物品 + 数量 -->
+    <TakeToCharacterDialog
+      v-if="isPlayerCard"
+      v-model="takeVisible"
+      :character-id="props.characterId"
+      :character-name="props.characterName"
+      @taken="onTaken"
+    />
   </el-card>
 </template>
 

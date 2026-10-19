@@ -9,6 +9,11 @@ declare module 'vue-router' {
     adminOnly?: boolean
     /** 店家专属：只有 `SHOP_OR_ADMIN` 能进（§14.1 权限矩阵）。玩家敲 URL 会被挡回玩家首页。 */
     shopOnly?: boolean
+    /**
+     * 仅玩家：与 `shopOnly` 互斥（批次 24 · §31.1）。仓库是「**每玩家一个**」，店家 / 管理员
+     * 没有自己的仓库（他们看玩家的仓库走管理员 / 战役成员页的弹窗）。玩家敲 URL 才该进。
+     */
+    playerOnly?: boolean
   }
 }
 
@@ -200,6 +205,14 @@ const routes: RouteRecordRaw[] = [
         name: 'my-campaign-history',
         component: () => import('../views/campaign/MyCampaignHistoryView.vue')
       },
+      // 我的仓库（契约 §31.8，批次 24 · D34）：玩家仓库存放「店家 / 管理员发放」的物品，
+      // 玩家把物品「取出到卡」。**每玩家一个仓库**，店家 / 管理员没有，所以 `playerOnly`。
+      {
+        path: 'my-warehouse',
+        name: 'my-warehouse',
+        component: () => import('../views/warehouse/MyWarehouseView.vue'),
+        meta: { playerOnly: true }
+      },
 
       {
         path: 'admin/shops',
@@ -269,6 +282,11 @@ router.beforeEach(async (to) => {
   // 玩家敲店家专属 URL → 挡回他自己的首页（**不只是隐藏菜单**）。
   if (to.meta.shopOnly && isPlayer()) {
     return { path: PLAYER_HOME }
+  }
+  // 店家 / 管理员敲玩家专属 URL（如 `/my-warehouse`）→ 挡回自己的首页：仓库是「每玩家一个」，
+  // 他们没有自己的仓库（§31.1 / §31.3：非 PLAYER 调仓库端点回 40300）。
+  if (to.meta.playerOnly && !isPlayer()) {
+    return { path: homeOf() }
   }
   if (to.meta.adminOnly && !auth.isAdmin.value) {
     // 店家 → 它的首页（`/scenarios`）；玩家 → 玩家首页

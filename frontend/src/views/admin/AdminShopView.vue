@@ -6,6 +6,7 @@ import { ApiError } from '../../api/client'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
+import StaffWarehouseDialog from '../../components/warehouse/StaffWarehouseDialog.vue'
 import type { ShopGroupView, UserProfile } from '../../api/types'
 
 /**
@@ -22,6 +23,9 @@ import type { ShopGroupView, UserProfile } from '../../api/types'
  * 6. **店家分组（批次 22 · §29.7 / D40）**：建店家时**组必选**（下拉数据 = `GET /api/admin/shop-groups`
  *    里**启用**的组）；列表行显示组名；行内「改组」调 `POST /api/admin/users/{id}/group`。
  *    分组的 CRUD 在「店家分组」页，本页不复制一套。
+ * 7. **玩家仓库（批次 24 · §31.4 / §31.8）**：**玩家行**多一个「仓库」按钮 → 弹窗看容量 / 已占、
+ *    调容量、发放物品（`StaffWarehouseDialog`）。目标不是玩家时后端回 `40000`，所以店家 / 管理员行
+ *    不给这个入口；管理员**不受组限制**（店家侧同功能在「战役成员」行，受组闸）。
  *
  * 路由仍是 `/admin/shops`（另有别名 `/admin/users`）——`router/index.ts` 里写了为什么不能只留新路径。
  */
@@ -111,6 +115,8 @@ const rowViews = computed(() =>
     groupNameLabel: groupNameOf(u),
     /** 只有店家能启停；**玩家行连按钮都不给**（管理员对玩家只读）。 */
     canToggle: u.userType === 'SHOP',
+    /** 玩家行才给「仓库」按钮（批次 24 · §31.3：目标必须是 PLAYER，否则 40000）。 */
+    isPlayer: u.userType === 'PLAYER',
     isActive: u.status === 'ACTIVE'
   }))
 )
@@ -376,6 +382,24 @@ async function doRegroup(): Promise<void> {
   }
 }
 
+// ---------- 玩家仓库弹窗（批次 24 · 契约 §31.3 / §31.4 / §31.8，D34）----------
+
+/**
+ * 管理员在这里**不受组限制**（管理员不属于组，§31.3）；店家侧对应入口在「战役成员」每行，
+ * 那里后端会按组闸拦跨组操作（40925 / 40902）。两处共用一个 `StaffWarehouseDialog`（传 userId）。
+ *
+ * 只有 **PLAYER** 行给这个按钮：目标是店家 / 管理员时后端回 `40000`（仓库是「每玩家一个」）。
+ */
+const warehouseVisible = ref(false)
+const warehouseUserId = ref('')
+const warehouseWho = ref('')
+
+function openWarehouse(row: UserProfile): void {
+  warehouseUserId.value = row.userId
+  warehouseWho.value = `${row.nickname ?? row.loginName}（${row.loginName}）`
+  warehouseVisible.value = true
+}
+
 onMounted(() => {
   void dict.load()
   void load()
@@ -527,7 +551,7 @@ onMounted(() => {
         <el-table-column label="创建时间" width="180">
           <template #default="{ row }">{{ fmt(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column label="操作" width="340" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
             <el-button
@@ -537,6 +561,16 @@ onMounted(() => {
               @click="openRegroup(row)"
             >
               改组
+            </el-button>
+            <!-- 批次 24（§31.3 / §31.8）：**玩家行**给「仓库」弹窗（容量 / 已占 / 调容量 / 发放） -->
+            <el-button
+              v-if="row.isPlayer"
+              link
+              type="primary"
+              data-testid="admin-shop-warehouse"
+              @click="openWarehouse(row)"
+            >
+              仓库
             </el-button>
             <template v-if="row.canToggle">
               <el-button
@@ -633,6 +667,9 @@ onMounted(() => {
         </el-button>
       </template>
     </el-dialog>
+
+    <!-- 玩家仓库（批次 24 · 契约 §31.4 / §31.8）：管理员不受组限制；目标非 PLAYER 后端回 40000 -->
+    <StaffWarehouseDialog v-model="warehouseVisible" :user-id="warehouseUserId" :who="warehouseWho" />
   </div>
 </template>
 

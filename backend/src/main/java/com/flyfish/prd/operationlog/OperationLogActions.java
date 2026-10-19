@@ -18,8 +18,18 @@ public final class OperationLogActions {
     /** 「整栋复原」（D33，本批唯一写入的动作）。 */
     public static final String MAP_BUILDING_RESTORE = "MAP_BUILDING_RESTORE";
 
+    /**
+     * 「仓库容量调整」（D34，批次 24，契约 §31.4）。
+     *
+     * 本批**只有容量调整**写操作日志；发放 / 搬运刻意不写（§31.1「不做」与 §31.9 效力边界 ②）。
+     */
+    public static final String WAREHOUSE_CAPACITY_ADJUST = "WAREHOUSE_CAPACITY_ADJUST";
+
     /** 目标类型：建筑落位（`T_MAP_BUILDING` 的主键）。 */
     public static final String TARGET_MAP_BUILDING = "MAP_BUILDING";
+
+    /** 目标类型：用户（`T_USER.user_id`）——仓库容量调整时指向**目标玩家**（§31.4）。 */
+    public static final String TARGET_USER = "USER";
 
     private OperationLogActions() {
     }

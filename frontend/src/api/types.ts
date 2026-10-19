@@ -712,6 +712,57 @@ export interface CharacterItemsView {
   items: CharacterItemView[]
 }
 
+// ---------- 仓库（契约 §31.4，批次 24 · D34）----------
+
+/**
+ * 玩家仓库里的一行（`T_WAREHOUSE_ITEM` + 物品定义的展示字段；`GET /api/warehouse` 的 `items[]`）。
+ *
+ * 与 {@link CharacterItemView} 的差别：**仓库行没有装备槽**（`equipSlot`）——仓库只是存放地，
+ * 「装在哪」是角色卡上才有的维度。`quantity` 是这一行的数量（可堆叠物品合并单行）。
+ */
+export interface WarehouseItemView {
+  warehouseItemId: string
+  itemId: string
+  itemName: string | null
+  itemType: string | null
+  armorPart: string | null
+  /** 每件占用体积（≥ 0）；已占体积 = `Σ(volume × quantity)`，由后端算。 */
+  volume: number | null
+  /** 可容纳体积上限（仅背包有值，其余 `null`）。 */
+  capacity: number | null
+  /** `0` 不可堆叠 / `1` 可堆叠。 */
+  stackable: number | null
+  quantity: number
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 本人仓库（玩家侧 `GET /api/warehouse`，§31.4）。
+ *
+ * `capacity` 是体积上限（默认 100，店家 / 管理员可调 0~999）；`usedVolume` 是
+ * `Σ(volume × quantity)`——**两个数都由后端算/给**，前端只显示，不自己再算一遍。
+ */
+export interface WarehouseView {
+  warehouseId: string
+  userId: string
+  capacity: number
+  usedVolume: number
+  /** 只含 `status = HELD` 的仓库行（按创建时间升序）。 */
+  items: WarehouseItemView[]
+}
+
+/**
+ * 目标玩家仓库摘要（店家 / 管理员 `GET /api/warehouse/{userId}`，§31.4；**不含明细**）。
+ *
+ * 容量调整（`PUT .../capacity`）与发放（`POST .../items`）的响应也是这个形状。
+ */
+export interface WarehouseSummaryView {
+  userId: string
+  capacity: number
+  usedVolume: number
+}
+
 // ---------- 字典 ----------
 
 export interface DictItemView {

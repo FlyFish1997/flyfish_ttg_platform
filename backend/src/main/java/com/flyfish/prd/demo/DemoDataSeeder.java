@@ -19,6 +19,7 @@ import com.flyfish.prd.shopgroup.ShopGroupService;
 import com.flyfish.prd.user.UserEntity;
 import com.flyfish.prd.user.UserRepository;
 import com.flyfish.prd.user.UserService;
+import com.flyfish.prd.warehouse.WarehouseService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
@@ -39,7 +40,8 @@ import java.util.List;
  * 批次 20 起再补三条演示种族与三条演示职业（契约 §27.5），
  * 否则建卡表单的种族 / 职业下拉是空的；
  * 批次 22 起再补一个默认店家分组「演示店家组」，并把演示店家 / 演示玩家归入（契约 §29.6）——
- * 注册 / 建店家从本批起**必须选组**，没有组就连演示玩家都造不出来。
+ * 注册 / 建店家从本批起**必须选组**，没有组就连演示玩家都造不出来；
+ * 批次 24 起再给演示玩家**幂等建仓库**（D34，契约 §31.2）——否则「我的仓库」页与冒烟第 42 条没有起始数据。
  *
  * 三条纪律：
  * 1. **幂等**：`demo_shop` 已存在就跳过账号与内容的创建——重复启动不会造出第二套演示数据；
@@ -121,6 +123,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final RaceService raceService;
     private final ProfessionService professionService;
     private final ShopGroupService shopGroupService;
+    private final WarehouseService warehouseService;
 
     public DemoDataSeeder(UserRepository userRepository,
                           UserService userService,
@@ -131,7 +134,8 @@ public class DemoDataSeeder implements ApplicationRunner {
                           ItemService itemService,
                           RaceService raceService,
                           ProfessionService professionService,
-                          ShopGroupService shopGroupService) {
+                          ShopGroupService shopGroupService,
+                          WarehouseService warehouseService) {
         this.userRepository = userRepository;
         this.userService = userService;
         this.scenarioService = scenarioService;
@@ -142,6 +146,7 @@ public class DemoDataSeeder implements ApplicationRunner {
         this.raceService = raceService;
         this.professionService = professionService;
         this.shopGroupService = shopGroupService;
+        this.warehouseService = warehouseService;
     }
 
     @Override
@@ -154,6 +159,8 @@ public class DemoDataSeeder implements ApplicationRunner {
         if (userRepository.existsByLoginName(SHOP_LOGIN)) {
             // 老演示库升级：账号已存在，但可能是批次 22 之前建的（没有分组）→ 只补空，不覆盖
             assignDemoUsersToGroup(demoGroupId);
+            // 仓库是批次 24 才有的演示数据：不能挂在整体跳过之后，否则老演示库永远补不出来
+            seedWarehouse();
             log.info("演示数据已存在（{}），跳过账号与内容；默认分组已确保存在", SHOP_LOGIN);
             return;
         }
@@ -178,8 +185,23 @@ public class DemoDataSeeder implements ApplicationRunner {
         // 一个草稿剧本——给体验页用来看"未发布不能上架"
         scenarioService.create("半成品剧本（草稿）", "故意留成草稿，用来试「未发布不能上架」。", shop.getUserId());
 
+        // 批次 24（D34）：演示玩家要有一个仓库，否则「我的仓库」页与冒烟第 42 条没有起始数据
+        seedWarehouse();
+
         log.info("演示数据就绪：店家 {} / 玩家 {}，密码都是 {}",
                 SHOP_LOGIN, PLAYER_LOGIN, DEMO_PASSWORD);
+    }
+
+    /**
+     * 给演示玩家**幂等**建仓库（批次 24 / D34，契约 §31.2：容量默认 100）。
+     *
+     * 幂等本身由 {@link WarehouseService#ensureWarehouse} 保证（按 `user_id` 取，没有才建；
+     * 库里 `uq_t_warehouse_user_id` 是最终防线），所以重复启动不会建出第二个。
+     * 玩家不存在时静默跳过——演示库被人工清掉某个账号时，不该让整个启动失败。
+     */
+    private void seedWarehouse() {
+        userRepository.findByLoginName(PLAYER_LOGIN)
+                .ifPresent(player -> warehouseService.ensureWarehouse(player.getUserId()));
     }
 
     /**

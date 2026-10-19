@@ -1,0 +1,23 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_WAREHOUSE_ITEM",
+  "tableDesc": "仓库物品（可堆叠物品同一仓库只保留一行；已移除的行置 REMOVED，不物理删除；D34）",
+  "fields": [
+    { "name": "warehouse_item_id", "desc": "仓库物品ID", "type": "字符型", "length": 32 },
+    { "name": "warehouse_id", "desc": "仓库ID", "type": "字符型", "length": 32 },
+    { "name": "item_id", "desc": "物品ID", "type": "字符型", "length": 32 },
+    { "name": "quantity", "desc": "数量（可堆叠累加；不可堆叠恒 1）", "type": "整型" },
+    { "name": "status", "desc": "状态：持有中 / 已移除（取字典 HOLD_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["warehouse_item_id"] },
+  "indexes": [
+    { "name": "idx_t_warehouse_item_01", "fields": ["warehouse_id"] },
+    { "name": "idx_t_warehouse_item_02", "fields": ["item_id"] }
+  ]
+}

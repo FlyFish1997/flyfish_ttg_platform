@@ -416,10 +416,11 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'POSITION_STATUS' order by sort_no",
                 String.class)).containsExactly("在图上", "已离场");
 
-        // 批次 23（D33，契约 §30.2）：操作日志的动作类别，本批只有「整栋复原」1 个码值
+        // 批次 23（D33，契约 §30.2）：操作日志的动作类别，本批只有「整栋复原」1 个码值；
+        // 批次 24（D34，契约 §31.2）：加「仓库容量调整」→ 2 个码值（只增不删，历史日志按码值回溯）
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'OPERATION_ACTION' order by sort_no",
-                String.class)).containsExactly("整栋复原");
+                String.class)).containsExactly("整栋复原", "仓库容量调整");
 
         Integer n = jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
@@ -435,7 +436,8 @@ class SchemaInitTest {
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
-        assertThat(n).isEqualTo(104);
+        // 批次 24：OPERATION_ACTION 再加 1 个码值（WAREHOUSE_CAPACITY_ADJUST）→ 105
+        assertThat(n).isEqualTo(105);
     }
 
     /**
@@ -2160,24 +2162,88 @@ class SchemaInitTest {
     }
 
     /**
+     * 批次 24（D34，契约 §31.2）：两张新表的中文说明逐字核对（表注释 + 全部列注释）。
+     *
+     * `T_WAREHOUSE` 8 列、`T_WAREHOUSE_ITEM` 9 列——列数本身就是口径：
+     * 仓库**没有** `used_volume` 列（已占体积实时算），物品行**没有** `equip_slot` 列
+     * （仓库里的东西不装备）。注释逐字钉住，是为了让「字段说明改了但库里没跟上」的漂移能被发现。
+     */
+    @Test
+    void warehouseChineseCommentsLandedVerbatim() {
+        assertThat(tableRemark("T_WAREHOUSE"))
+                .isEqualTo("玩家仓库（每玩家一个；容量默认 100，店家/管理员可调 0~999；D34）");
+        assertThat(columnRemarks("T_WAREHOUSE")).containsExactly(
+                "仓库ID",
+                "玩家（存用户表的 user_id；每玩家一行）",
+                "仓库容量（体积上限；0~999，默认 100）",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+
+        assertThat(tableRemark("T_WAREHOUSE_ITEM"))
+                .isEqualTo("仓库物品（可堆叠物品同一仓库只保留一行；已移除的行置 REMOVED，不物理删除；D34）");
+        assertThat(columnRemarks("T_WAREHOUSE_ITEM")).containsExactly(
+                "仓库物品ID",
+                "仓库ID",
+                "物品ID",
+                "数量（可堆叠累加；不可堆叠恒 1）",
+                "状态：持有中 / 已移除（取字典 HOLD_STATUS）",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+    }
+
+    /**
+     * 批次 24 新表真的被建出来，且设计源里的索引都在。
+     *
+     * `uq_t_warehouse_user_id` 必须存在，否则「每玩家一个仓库」只剩应用层自觉：
+     * 懒建的并发请求会建出第二个仓库，两个仓库各算各的已占体积。
+     * `T_WAREHOUSE_ITEM` 刻意**没有** `(warehouse_id, item_id)` 唯一索引（不可堆叠物品允许同物品多行），
+     * 这里只钉两条普通索引。
+     */
+    @Test
+    void warehouseTablesAndIndexesAreCreatedByStartupScript() {
+        assertThat(tableExists("T_WAREHOUSE")).isTrue();
+        assertThat(tableExists("T_WAREHOUSE_ITEM")).isTrue();
+
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes "
+                        + "where table_name = 'T_WAREHOUSE' and index_type_name = 'UNIQUE INDEX'",
+                String.class))
+                .as("每玩家一个仓库：user_id 必须是唯一索引").contains("UQ_T_WAREHOUSE_USER_ID");
+
+        List<String> indexes = jdbc.queryForList(
+                "select index_name from information_schema.indexes where table_name = 'T_WAREHOUSE_ITEM'",
+                String.class);
+        assertThat(indexes).anyMatch(name -> "IDX_T_WAREHOUSE_ITEM_01".equalsIgnoreCase(name));
+        assertThat(indexes).anyMatch(name -> "IDX_T_WAREHOUSE_ITEM_02".equalsIgnoreCase(name));
+    }
+
+    /**
      * 表的数量与字段总数也要钉住。
      *
      * **owner 边界**：`node tools/schema/generate.mjs --check` 管「设计源 ↔ schema.sql」，
      * 这条管「schema.sql ↔ 运行时库」——它是 `create table if not exists` 那句静默跳过
      * （tools/schema/README.md 的约束 2：表已存在但结构不同时不报错）在**库这一侧**的唯一判据。
-     * 两个数来自 `tools/schema/designs/*.json`（批次 23 起 37 份设计源、455 个字段；
+     * 两个数来自 `tools/schema/designs/*.json`（批次 24 起 39 份设计源、473 个字段；
      * 批次 22 新增的是 `T_SHOP_GROUP` 的 8 个字段与 `T_USER.group_id` 这 1 列，
-     * 批次 23 新增的是 `T_OPERATION_LOG` 的 11 个字段），改设计源必须同步改这里。
+     * 批次 23 新增的是 `T_OPERATION_LOG` 的 11 个字段，
+     * 批次 24 新增的是 `T_WAREHOUSE` 的 8 个字段与 `T_WAREHOUSE_ITEM` 的 10 个字段），
+     * 改设计源必须同步改这里。
+     *
+     * ⚠️ 批次 24 计数：契约 §31.2 初稿误写「T_WAREHOUSE_ITEM（9 字段）」「字段 472」，**已订正为
+     * 10 字段 / 473**（Lead 2026-10-19 裁定）。设计源 `t-warehouse-item.json` 实际是 10 列
+     * （warehouse_item_id / warehouse_id / item_id / quantity / status / created_at / updated_at /
+     * reserve_1..3），`generate.mjs` 生成的 schema.sql 与运行时库也都是 10 列；455 + 8 + 10 = **473**。
+     * 这里按**设计源与库的真实值**断言，不按初稿那句算错的数。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(37);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(39);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(455);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(473);
     }
 
     @Test

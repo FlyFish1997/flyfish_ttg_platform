@@ -130,6 +130,17 @@ public final class ItemDtos {
         }
     }
 
+    // ---------- 仓库取货到卡（§31.4，批次 24）----------
+
+    /**
+     * 取货到卡 `{characterId, quantity}`：从**本人仓库**的一行取出若干件，加到**本人角色卡**上。
+     *
+     * `quantity` 可缺省（服务层按 1 读，与加物品同一口径）；实际范围校验是
+     * `1 ≤ quantity ≤ 仓库行数量`（`40000`），由仓库服务在扣减时判（`WarehouseService#takeOut`）。
+     */
+    public record TakeOutToCharacterRequest(String characterId, Integer quantity) {
+    }
+
     /**
      * 持有列表 + 汇总（契约 §26.3 的 GET）。
      *

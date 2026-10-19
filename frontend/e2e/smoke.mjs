@@ -280,7 +280,7 @@ await check('恢复主 context 的店家登录态（后续店家判据的前置�
  * 2. 断言**菜单条数 + 三个菜单名都在 + 被挡回后的落点**，而不是"菜单里没有某个字"——
  *    后者碰上改文案就假绿（本项目已经吃过"看着绿其实没验到"的亏）。
  */
-await check('权限分离：玩家只有三项菜单，且敲店家 URL 被挡回（批次 6）', async () => {
+await check('权限分离：玩家只有四项菜单（批次 24 起含「我的仓库」），且敲店家 URL 被挡回（批次 6）', async () => {
   const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const playerPage = await playerContext.newPage()
   const playerErrors = []
@@ -300,10 +300,11 @@ await check('权限分离：玩家只有三项菜单，且敲店家 URL 被挡�
     const menuTexts = await playerPage.locator('.el-menu > .el-menu-item').allInnerTexts()
     const joined = menuTexts.map((t) => t.trim()).join(' | ')
     must(
-      menuTexts.length === 3,
-      `玩家菜单应恰好 3 项（我的角色卡 / 我的战役 / 历史对局），实际 ${menuTexts.length} 项：${joined}`
+      menuTexts.length === 4,
+      `玩家菜单应恰好 4 项（我的角色卡 / 我的战役 / 历史对局 / 我的仓库，批次 24 · §31.8），` +
+        `实际 ${menuTexts.length} 项：${joined}`
     )
-    for (const expected of ['我的角色卡', '我的战役', '历史对局']) {
+    for (const expected of ['我的角色卡', '我的战役', '历史对局', '我的仓库']) {
       must(joined.includes(expected), `玩家菜单缺「${expected}」，实际：${joined}`)
     }
 
@@ -2513,231 +2514,418 @@ await check('批次18：管理员建物品 → NPC 无背包 40013 → 背包/�
 })
 
 // =====================================================================================
-// 批次 19（契约 §26.5）：**玩家卡物品界面**（第 32 条）
+// 批次 24（契约 §31.4 / §31.5 / §31.8）：仓库引入后的**玩家卡物品链路**（第 32 条改造）
 //
-// 契约 §26.5 原文：「玩家卡的『我的角色卡』列表提供同一物品面板（复用 `CharacterItemsPanel`，
-// 接口不变）」。所以本条验的是**入口 + 复用 + 重新加载**，不是把第 31 条的错误码矩阵在玩家卡上
-// 重抄一遍（那条已经在 NPC 卡上验过 40013 / 40011 / 40923 / 40014 / 移除清槽）：
-//   1. 玩家登录 → `/my-characters` 列表里点自己那张卡的「物品」→ 弹窗 + 面板出现；
-//   2. 面板正常加载（新卡：0 行、容量 0）；
-//   3. 加背包（散放）→ 装备背包 → 汇总「背包容量」变成该背包定义里的 `capacity`；
-//   4. 加武器 → 装备到左手槽 → 面板该行「装备槽」显示「左手武器」，接口里是 HELD / LEFT_HAND；
-//   5. 移除这件**已装备**的物品 → 行从面板消失、接口里该行不再持有、左手槽空出；
-//   6. 关掉弹窗再打开 → 面板重新挂载并重新拉取（只剩背包 1 行）——只验「页面没崩」不算过。
+// 为什么必须改造：批次 19 那条走的是「玩家卡按 itemId 直接加物品」；批次 24 起
+// `POST /api/characters/{id}/items` 对**玩家卡**一律 `40000`（§31.5：玩家卡物品只能从
+// 本人仓库取出），旧流程必红。新流程逐条对应契约 §31.8 的原文：
+//   发放背包 / 武器 → 玩家在 `/my-warehouse` 看到 → 取出到卡并装备 →
+//   移除已装备物品**回仓库**且槽位空出 → 重开面板仍正确。
 //
-// 用**独立 browser context** 登玩家：主 context 是店家（整轮判据靠它），与批次 6 / 11 同一条理由。
-// 物品用 `DemoDataSeeder` 保证存在的演示物品（§26.6），不依赖第 31 条本轮新建的 4 件；
-// 卡是本轮新建的玩家卡（演示库会累积，名字带 `RUN` 才能定位到本轮那一张）。
+// 玩家账号在本条**现注册**（`b24RegisterPlayer`）：仓库是「每玩家一个」，用演示账号会吃到
+// 历史运行留下的容量 / 物品，判据就不确定了。发放走店家令牌直调
+// `POST /api/warehouse/{userId}/items`——发放**弹窗**本身由第 43 条验（同一批接口），
+// 本条聚焦玩家侧界面链路（仓库页 + 取出弹窗 + 玩家卡物品面板）。
 // =====================================================================================
 
-const B19_PLAYER_CARD_NAME = `批次19冒烟玩家卡-${RUN}`
-/** `DemoDataSeeder` 的演示物品名（§26.6：按名不存在才插，所以名字是稳定的）。 */
-const B19_DEMO_BACKPACK = '演示·行囊'
-const B19_DEMO_WEAPON = '演示·铁剑'
+/** 演示道具名（`DemoDataSeeder` §26.6 按名幂等，名字稳定：背包容量 20 / 武器体积 2 / 药水可堆叠）。 */
+const B24_DEMO_BACKPACK = '演示·行囊'
+const B24_DEMO_WEAPON = '演示·铁剑'
+const B24_DEMO_CONSUMABLE = '演示·治疗药水'
+/** 演示组（注册必填 `groupId`，§29.3）；演示店家 `demo_shop` 与注册玩家同组，组闸才过得去。 */
+const B24_DEMO_GROUP = '演示店家组'
+const B24_PLAYER_PASSWORD = 'Demo12345'
+/** 三条判据各用**自己的**新玩家：互不继承仓库状态（容量 / 物品），失败时也不互相污染。 */
+const B24_T32_LOGIN = `b24t32player${RUN}`
+const B24_T42_LOGIN = `b24t42player${RUN}`
+const B24_T43_LOGIN = `b24t43player${RUN}`
 
-await check('批次19：我的角色卡「物品」弹窗可加背包/武器并装备、移除已装备物品后槽位空出且重开会重新加载（§26.5）', async () => {
-  const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
-  const playerPage = await playerContext.newPage()
-  const playerErrors = []
-  playerPage.on('pageerror', (e) => playerErrors.push(e.message))
-  try {
-    // ---------- ① 玩家登录 → 本轮建一张自己的玩家卡 → 在列表里找到它 ----------
-    await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
-    const made = await apiProbe(playerPage, '/api/characters', 'POST', { characterName: B19_PLAYER_CARD_NAME })
-    must(made.body.code === 0, `建玩家卡失败：${JSON.stringify(made.body)}`)
-    const b19CharacterId = made.body.data.characterId
+/**
+ * 注册一个**全新的 PLAYER**（匿名端点，§29.3 的注册必须选启用组）并返回 `UserProfile`。
+ * `pageRef` 还没到过本服务时先打开 `/login`，否则页面里的相对路径 fetch 解不出来。
+ */
+async function b24RegisterPlayer(pageRef, loginName, nickname) {
+  if (!/^https?:/.test(pageRef.url())) {
+    await pageRef.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  }
+  const groups = await anonymousRequest(pageRef, '/api/shop-groups', 'GET')
+  must(groups.body?.code === 0, `匿名读店家组失败：${groups.status}/${JSON.stringify(groups.body)}`)
+  const demoGroup = (groups.body.data ?? []).find((g) => g.groupName === B24_DEMO_GROUP)
+  must(
+    !!demoGroup?.groupId,
+    `注册需要启用组「${B24_DEMO_GROUP}」（DemoDataSeeder 幂等建，§29.6）：实际 ${JSON.stringify(
+      (groups.body.data ?? []).map((g) => g.groupName)
+    )}`
+  )
+  const reg = await anonymousRequest(pageRef, '/api/auth/register', 'POST', {
+    loginName,
+    password: B24_PLAYER_PASSWORD,
+    groupId: demoGroup.groupId,
+    nickname
+  })
+  must(
+    reg.body?.code === 0 && !!reg.body?.data?.userId,
+    `注册玩家「${loginName}」失败：${reg.status}/${JSON.stringify(reg.body)}`
+  )
+  return reg.body.data
+}
 
-    await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
-    await playerPage.waitForSelector('.el-table__row', { timeout: 15000 })
-    const cardRow = playerPage.locator('.el-table__row').filter({ hasText: B19_PLAYER_CARD_NAME }).first()
-    await cardRow.waitFor({ state: 'visible', timeout: 15000 })
+/** 本人仓库接口读值（形状 §31.4：`{warehouseId, userId, capacity, usedVolume, items[]}`）。 */
+function b24WarehouseOf(probeBody) {
+  const d = probeBody?.data ?? {}
+  return { capacity: d.capacity ?? null, usedVolume: d.usedVolume ?? 0, rows: d.items ?? [] }
+}
 
-    // 演示物品定义（容量从接口读，不把 seeder 里的 20 抄进判据）
-    const itemsProbe = await apiProbe(playerPage, '/api/items', 'GET')
-    must(itemsProbe.body.code === 0, `玩家读物品列表失败（§26.2：登录用户可读）：${JSON.stringify(itemsProbe.body)}`)
-    const enabledItems = itemsProbe.body.data ?? []
-    const backpackDef = enabledItems.find((it) => it.itemName === B19_DEMO_BACKPACK)
-    const weaponDef = enabledItems.find((it) => it.itemName === B19_DEMO_WEAPON)
-    must(
-      !!backpackDef && !!weaponDef,
-      `演示物品应存在（§26.6 DemoDataSeeder）：需要「${B19_DEMO_BACKPACK}」「${B19_DEMO_WEAPON}」，` +
-        `实际 ${JSON.stringify(enabledItems.map((it) => it.itemName))}`
-    )
-    must(backpackDef.itemType === 'BACKPACK', `「${B19_DEMO_BACKPACK}」应是 BACKPACK：实际 ${backpackDef.itemType}`)
-    must(weaponDef.itemType === 'WEAPON', `「${B19_DEMO_WEAPON}」应是 WEAPON：实际 ${weaponDef.itemType}`)
-    must(
-      typeof backpackDef.capacity === 'number',
-      `演示背包必须有 capacity（§26.2 BACKPACK 必填）：实际 ${JSON.stringify(backpackDef.capacity)}`
-    )
-    const expectedCapacity = String(backpackDef.capacity)
+/** 在仓库行数组里按 `itemId` 找一行（找不到返回 `undefined`）。 */
+function b24RowOf(rows, itemId) {
+  return rows.find((r) => r.itemId === itemId)
+}
 
-    // ---------- ② 点「物品」→ 弹窗里出现**复用的**物品面板 ----------
-    await cardRow.locator('[data-testid="my-card-items-button"]').click()
-    const itemsDialog = playerPage.locator('[data-testid="player-items-dialog"]')
-    await itemsDialog.waitFor({ state: 'visible', timeout: 15000 })
-    must(
-      (await itemsDialog.innerText()).includes('持有物品'),
-      '弹窗里应挂出 CharacterItemsPanel（标题「持有物品（物品与装备）」）'
-    )
-    const panel = playerPage.locator('[data-testid="player-items-panel"]')
-    await panel.waitFor({ state: 'visible', timeout: 15000 })
-    await panel.locator('[data-testid="npc-items-summary"]').waitFor({ state: 'visible', timeout: 15000 })
+/** 店家发放（第 43 条验的是**弹窗**；这里直调同一接口，§31.4 `POST /api/warehouse/{userId}/items`）。 */
+async function b24ShopGrant(pageRef, userId, itemId, quantity = 1) {
+  const resp = await apiProbe(pageRef, `/api/warehouse/${userId}/items`, 'POST', { itemId, quantity })
+  must(
+    resp.status === 200 && resp.body?.code === 0,
+    `店家发放物品失败（§31.4）：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  return resp.body.data
+}
 
-    // 面板内部沿用组件既有的 `npc-items-*` testid：组件是**复用**的、接口不变，testid 只是内部锚点。
-    const panelRows = () => panel.locator('.npc-items-row')
-    const rowNamed = (name) => panelRows().filter({ hasText: name }).first()
-    const capacityText = async () =>
-      ((await panel.locator('[data-testid="npc-items-capacity"]').innerText()) ?? '').trim()
-    const usedText = async () => ((await panel.locator('[data-testid="npc-items-used"]').innerText()) ?? '').trim()
+/** 打开「我的角色卡」里某张卡的物品弹窗（沿用批次 19 的 `player-items-*` 锚点）。 */
+async function b24OpenPlayerItems(playerPage, cardName) {
+  await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+  await playerPage.waitForSelector('.el-table__row', { timeout: 15000 })
+  const cardRow = playerPage.locator('.el-table__row').filter({ hasText: cardName }).first()
+  await cardRow.waitFor({ state: 'visible', timeout: 15000 })
+  await cardRow.locator('[data-testid="my-card-items-button"]').click()
+  const itemsDialog = playerPage.locator('[data-testid="player-items-dialog"]')
+  await itemsDialog.waitFor({ state: 'visible', timeout: 15000 })
+  const panel = playerPage.locator('[data-testid="player-items-panel"]')
+  await panel.waitFor({ state: 'visible', timeout: 15000 })
+  await panel.locator('[data-testid="npc-items-summary"]').waitFor({ state: 'visible', timeout: 15000 })
+  return { cardRow, itemsDialog, panel }
+}
 
-    must((await panelRows().count()) === 0, `新玩家卡不该有持有行：实际 ${await panelRows().count()} 行`)
-    must((await capacityText()) === '0', `新玩家卡没有背包，汇总容量应为 0：实际「${await capacityText()}」`)
+/** 物品面板里点「装备」并按槽位文案选槽（槽位下拉绑到自己的下拉，批次 20 P1 的写法）。 */
+async function b24EquipViaUi(playerPage, rowLocator, slotText) {
+  await rowLocator.locator('[data-testid="npc-items-equip"]').click()
+  const slotSelect = playerPage.locator('[data-testid="npc-items-slot-select"]:visible')
+  await slotSelect.waitFor({ state: 'visible', timeout: 15000 })
+  // 内层「装备」弹窗是外层物品弹窗的 DOM 后代：按「槽位下拉最近的 div.el-dialog 祖先」精确取内层
+  const equipDialog = slotSelect.locator(
+    "xpath=ancestor::div[contains(concat(' ', normalize-space(@class), ' '), ' el-dialog ')][1]"
+  )
+  await slotSelect.click()
+  await pickDropdownItemByText(playerPage, slotText)
+  await equipDialog.locator('[data-testid="npc-items-equip-submit"]').click()
+  await equipDialog.waitFor({ state: 'hidden', timeout: 15000 })
+}
 
-    // 面板操作小工具：加物品 / 装备都走**界面**（不在本条直打写接口替界面作弊）
-    const addItemViaUi = async (itemName) => {
-      const before = await panelRows().count()
-      await pickSelectByText(playerPage, panel.locator('[data-testid="npc-items-add-select"]'), itemName)
-      await panel.locator('[data-testid="npc-items-add-button"]').click()
+/** 仓库页上按物品名取**表格行**（只在 `my-warehouse` 页内用；按钮与物品名在同一行的不同单元格）。 */
+function b24WarehouseRow(playerPage, name) {
+  return playerPage.locator('.el-table__row').filter({ hasText: name }).first()
+}
+
+/** 等仓库页的某个数字到预期值（页面是异步刷新：等条件成立，不用固定 sleep）。 */
+async function b24WaitWarehouseNumber(playerPage, testid, expected) {
+  await playerPage.waitForFunction(
+    ([id, want]) => document.querySelector(`[data-testid="${id}"]`)?.textContent?.trim() === want,
+    [testid, String(expected)],
+    { timeout: 15000 }
+  )
+}
+
+/** 物品面板里按行文本取一行。 */
+function b24PanelRow(panel, name) {
+  return panel.locator('.npc-items-row').filter({ hasText: name }).first()
+}
+
+await check(
+  '批次24（改造第 32 条）：仓库发放 → 玩家仓库可见 → 取出到卡并装备 → 移除已装备物品回仓库且槽位空出 → 重开面板仍正确（§31.4/§31.5/§31.8）',
+  async () => {
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      // ---------- ① 新玩家 + 本轮新卡 ----------
+      const reg = await b24RegisterPlayer(playerPage, B24_T32_LOGIN, `批次24冒烟玩家A-${RUN}`)
+      const b24PlayerId = reg.userId
+      await loginOn(playerPage, B24_T32_LOGIN, B24_PLAYER_PASSWORD)
+
+      const cardName = `批次24冒烟玩家卡A-${RUN}`
+      const made = await apiProbe(playerPage, '/api/characters', 'POST', { characterName: cardName })
+      must(made.body?.code === 0, `建玩家卡失败：${JSON.stringify(made.body)}`)
+      const b24CharacterId = made.body.data.characterId
+
+      // ---------- ② 物品定义（体积 / 容量从接口读，不抄 seeder 里的数）----------
+      const itemsProbe = await apiProbe(playerPage, '/api/items', 'GET')
+      must(itemsProbe.body?.code === 0, `玩家读物品列表失败（§26.2：登录用户可读）：${JSON.stringify(itemsProbe.body)}`)
+      const enabledItems = itemsProbe.body.data ?? []
+      const backpackDef = enabledItems.find((it) => it.itemName === B24_DEMO_BACKPACK)
+      const weaponDef = enabledItems.find((it) => it.itemName === B24_DEMO_WEAPON)
+      must(
+        !!backpackDef && !!weaponDef,
+        `演示物品应存在（§26.6 DemoDataSeeder）：需要「${B24_DEMO_BACKPACK}」「${B24_DEMO_WEAPON}」，` +
+          `实际 ${JSON.stringify(enabledItems.map((it) => it.itemName))}`
+      )
+      must(
+        backpackDef.itemType === 'BACKPACK' && weaponDef.itemType === 'WEAPON',
+        `演示物品类型不符：背包 ${backpackDef.itemType} / 武器 ${weaponDef.itemType}`
+      )
+      must(
+        typeof backpackDef.capacity === 'number',
+        `演示背包必须有 capacity（§26.2 BACKPACK 必填）：实际 ${JSON.stringify(backpackDef.capacity)}`
+      )
+
+      // ---------- ③ 店家发放背包 + 武器（摘要 usedVolume 必须 = 体积之和）----------
+      await ensureShopSession()
+      await b24ShopGrant(page, b24PlayerId, backpackDef.itemId, 1)
+      const granted = await b24ShopGrant(page, b24PlayerId, weaponDef.itemId, 1)
+      const expectedUsed = (backpackDef.volume ?? 0) + (weaponDef.volume ?? 0)
+      must(
+        granted.usedVolume === expectedUsed,
+        `发放后摘要 usedVolume 应 = 体积之和 ${expectedUsed}：实际 ${JSON.stringify(granted.usedVolume)}`
+      )
+
+      // ---------- ④ 玩家进 /my-warehouse：菜单入口 + 容量 / 已占 / 明细 ----------
+      await playerPage.goto(`${BASE}/my-warehouse`, { waitUntil: 'domcontentloaded' })
+      await playerPage
+        .locator('[data-testid="my-warehouse-page"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      const menuEntry = playerPage.locator('.el-menu-item').filter({ hasText: '我的仓库' })
+      await menuEntry.first().waitFor({ state: 'visible', timeout: 15000 })
+      must((await menuEntry.count()) > 0, '玩家左侧菜单应有「我的仓库」入口（§31.8）')
+
+      await b24WaitWarehouseNumber(playerPage, 'my-warehouse-capacity', 100)
+      must(
+        ((await playerPage.locator('[data-testid="my-warehouse-capacity"]').innerText()) ?? '').trim() === '100',
+        '新玩家仓库容量应懒建为 100（§31.2）'
+      )
+      await b24WaitWarehouseNumber(playerPage, 'my-warehouse-used', expectedUsed)
       await playerPage.waitForFunction(
-        (n) => document.querySelectorAll('.npc-items-row').length > n,
-        before,
+        () => document.querySelectorAll('[data-testid="my-warehouse-row-name"]').length === 2,
+        null,
         { timeout: 15000 }
       )
-      await rowNamed(itemName).waitFor({ state: 'visible', timeout: 15000 })
-    }
-    // 装备弹窗是外层 `player-items-dialog` 的 **DOM 后代**（没有 append-to-body），内层标题
-    // 「装备「…」」因此也进了外层弹窗的 textContent：`.el-dialog` + `hasText: '装备「'` + `.first()`
-    // 会按文档顺序解析到**外层**弹窗，随后 `waitFor({ state: 'hidden' })` 永远等不到（首跑红点，
-    // 见 docs/批次19-验证报告.md §4(a)）。改为「槽位下拉最近的 `div.el-dialog` 祖先」精确取内层弹窗：
-    // class 用精确 token 匹配，避免同时命中 `el-overlay-dialog`（§4(a) 修复建议）。
-    const equipViaUi = async (rowLocator, slotText) => {
-      await rowLocator.locator('[data-testid="npc-items-equip"]').click()
-      const slotSelect = playerPage.locator('[data-testid="npc-items-slot-select"]:visible')
-      await slotSelect.waitFor({ state: 'visible', timeout: 15000 })
-      const equipDialog = slotSelect.locator(
-        "xpath=ancestor::div[contains(concat(' ', normalize-space(@class), ' '), ' el-dialog ')][1]"
+      must(
+        (await playerPage.locator('[data-testid="my-warehouse-row-name"]').count()) === 2,
+        `发放 2 件后仓库应有 2 行：实际 ${await playerPage.locator('[data-testid="my-warehouse-row-name"]').count()}`
       )
-      // 选槽位**不按 Escape**：Escape 会冒泡到 el-dialog 把装备弹窗关掉，「确认装备」就变成靠
-      // 淡出时序的竞态（§4(b)）；Element Plus 选完 option 会自己收起下拉，无需额外按键。
-      await slotSelect.click()
-      await pickDropdownItemByText(playerPage, slotText)
-      await equipDialog.locator('[data-testid="npc-items-equip-submit"]').click()
-      await equipDialog.waitFor({ state: 'hidden', timeout: 15000 })
-    }
+      must(
+        ((await b24WarehouseRow(playerPage, B24_DEMO_BACKPACK).innerText()) ?? '').includes(B24_DEMO_BACKPACK),
+        `仓库页应有「${B24_DEMO_BACKPACK}」行`
+      )
+      must(
+        ((await b24WarehouseRow(playerPage, B24_DEMO_WEAPON).innerText()) ?? '').includes(B24_DEMO_WEAPON),
+        `仓库页应有「${B24_DEMO_WEAPON}」行`
+      )
 
-    // ---------- ③ 加背包（散放）→ 装备背包 → 容量变成定义里的 capacity ----------
-    await addItemViaUi(B19_DEMO_BACKPACK)
-    const backpackRow = rowNamed(B19_DEMO_BACKPACK)
-    must(
-      ((await backpackRow.locator('[data-testid="npc-items-slot"]').innerText()) ?? '').trim() === '散放',
-      '新加的背包应是「散放」（§26.3：加物品一律散放）'
-    )
-    must((await capacityText()) === '0', '背包只是散放、还没装备时，可用容量应仍是 0（接口那个值是 null）')
-    await equipViaUi(backpackRow, '背包')
-    await playerPage.waitForFunction(
-      (expected) => document.querySelector('[data-testid="npc-items-capacity"]')?.textContent?.trim() === expected,
-      expectedCapacity,
-      { timeout: 15000 }
-    )
-    must(
-      (await capacityText()) === expectedCapacity,
-      `装备背包后面板容量应为 ${expectedCapacity}：实际「${await capacityText()}」`
-    )
-    must((await usedText()) === '0', '装备背包后散放体积应为 0（背包自己不算散放）')
-
-    // ---------- ④ 加武器 → 装备到左手槽（界面 + 接口两面一致）----------
-    await addItemViaUi(B19_DEMO_WEAPON)
-    must((await panelRows().count()) === 2, `此时应有 2 行（背包 + 武器）：实际 ${await panelRows().count()}`)
-    const weaponRow = rowNamed(B19_DEMO_WEAPON)
-    await equipViaUi(weaponRow, '左手武器')
-    await playerPage.waitForFunction(
-      (name) =>
-        Array.from(document.querySelectorAll('.npc-items-row')).some(
-          (r) => (r.textContent ?? '').includes(name) && (r.textContent ?? '').includes('左手武器')
+      // ---------- ⑤ 取出背包到卡（行按钮 → 弹窗物品固定 → 选卡）----------
+      await b24WarehouseRow(playerPage, B24_DEMO_BACKPACK)
+        .locator('[data-testid="my-warehouse-row-take"]')
+        .click()
+      const takeDialog = playerPage.locator('[data-testid="warehouse-take-dialog"]')
+      await takeDialog.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        ((await takeDialog.locator('[data-testid="warehouse-take-item-fixed"]').innerText()) ?? '').includes(
+          B24_DEMO_BACKPACK
         ),
-      B19_DEMO_WEAPON,
-      { timeout: 15000 }
-    )
-    must(
-      ((await weaponRow.locator('[data-testid="npc-items-slot"]').innerText()) ?? '').trim() === '左手武器',
-      '装备后该行「装备槽」应显示「左手武器」'
-    )
+        '从仓库行发起取货时，弹窗里的物品应是固定的那一行'
+      )
+      await pickSelectByText(playerPage, takeDialog.locator('[data-testid="warehouse-take-card-select"]'), cardName)
+      await takeDialog.locator('[data-testid="warehouse-take-submit"]').click()
+      await takeDialog.waitFor({ state: 'hidden', timeout: 15000 })
 
-    const itemsPath = `/api/characters/${b19CharacterId}/items`
-    const readItems = async () => charItemsOf((await apiProbe(playerPage, itemsPath, 'GET')).body)
-    let stored = await readItems()
-    must(
-      stored.backpackCapacity === backpackDef.capacity,
-      `接口汇总背包容量应为 ${backpackDef.capacity}：实际 ${JSON.stringify(stored.backpackCapacity)}`
-    )
-    const equippedWeapon = stored.rows.find(
-      (r) => r.itemId === weaponDef.itemId && r.status === 'HELD' && r.equipSlot === 'LEFT_HAND'
-    )
-    must(
-      !!equippedWeapon && !!equippedWeapon.characterItemId,
-      `接口里应有「${B19_DEMO_WEAPON}」的 HELD / LEFT_HAND 行：实际 ${JSON.stringify(stored.rows)}`
-    )
-    const removedId = equippedWeapon.characterItemId
+      // 仓库扣量（只剩武器）+ 接口真值
+      await playerPage.waitForFunction(
+        () => document.querySelectorAll('[data-testid="my-warehouse-row-name"]').length === 1,
+        null,
+        { timeout: 15000 }
+      )
+      let wh = b24WarehouseOf((await apiProbe(playerPage, '/api/warehouse', 'GET')).body)
+      must(wh.capacity === 100, `新玩家仓库容量应仍是 100：实际 ${JSON.stringify(wh.capacity)}`)
+      must(
+        wh.usedVolume === (weaponDef.volume ?? 0),
+        `取出背包后仓库已占体积应只剩武器体积 ${weaponDef.volume}：实际 ${JSON.stringify(wh.usedVolume)}`
+      )
+      must(
+        !b24RowOf(wh.rows, backpackDef.itemId),
+        `取货必须扣源：仓库不该再有背包行，实际 ${JSON.stringify(wh.rows.map((r) => r.itemName))}`
+      )
 
-    // ---------- ⑤ 移除**已装备**的武器 → 行消失 + 左手槽空出（移除同时清槽，§26.3）----------
-    // 行定位只用**行文本**：`.filter({ has: panel.locator('[data-testid="npc-items-unequip"]') })` 以
-    // `panel` 为根时不会按「候选行的子树」解析 → 0 行（§4(c)）。`weaponRow` 是上面已断言过
-    // 「装备槽 = 左手武器」的那一行，直接移除它即可；`weaponRow` 本身也是按行文本定位的。
-    await weaponRow.locator('[data-testid="npc-items-remove"]').click()
-    await playerPage.locator('.el-message-box').getByRole('button', { name: '确认移除' }).click()
-    // 界面：持有列表只列 HELD 行，所以「行消失」就是移除生效的可观察事实
-    await playerPage.waitForFunction(
-      (name) => !Array.from(document.querySelectorAll('.npc-items-row')).some((r) => (r.textContent ?? '').includes(name)),
-      B19_DEMO_WEAPON,
-      { timeout: 15000 }
-    )
-    must((await panelRows().count()) === 1, `移除武器后应只剩背包 1 行：实际 ${await panelRows().count()} 行`)
-    // 接口：该行不再持有、左手槽没有 HELD 行占着 —— 槽位真的腾出来了
-    stored = await readItems()
-    must(
-      !stored.rows.some((r) => r.characterItemId === removedId),
-      `移除后该行不该再出现在持有列表里：实际 ${JSON.stringify(stored.rows.map((r) => r.characterItemId))}`
-    )
-    must(
-      !stored.rows.some((r) => r.equipSlot === 'LEFT_HAND' && r.status === 'HELD'),
-      `移除已装备武器后左手槽必须空出：实际 ${JSON.stringify(stored.rows.map((r) => ({ s: r.status, e: r.equipSlot })))}`
-    )
-    must(stored.looseVolume === 0, `移除的是装备中的物品，散放体积不变（应为 0）：实际 ${stored.looseVolume}`)
-    must((await capacityText()) === expectedCapacity, '移除武器不影响背包容量汇总')
-    must((await usedText()) === '0', '面板「已用体积」应与接口一致（0）')
+      // ---------- ⑥ 卡上装背包（物品面板 UI）：容量汇总变成背包 capacity ----------
+      let opened = await b24OpenPlayerItems(playerPage, cardName)
+      let panel = opened.panel
+      let itemsDialog = opened.itemsDialog
+      let panelRows = panel.locator('.npc-items-row')
+      await panelRows.first().waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await panelRows.count()) === 1,
+        `取出背包后卡上应有 1 行（背包）：实际 ${await panelRows.count()} 行`
+      )
+      must(
+        ((await panelRows.first().locator('[data-testid="npc-items-slot"]').innerText()) ?? '').trim() === '散放',
+        '取到卡上的物品应是散放状态（§31.4：取货后仍散放，装备另外操作）'
+      )
+      await b24EquipViaUi(playerPage, b24PanelRow(panel, B24_DEMO_BACKPACK), '背包')
+      const expectedCapacity = String(backpackDef.capacity)
+      await playerPage.waitForFunction(
+        (want) => document.querySelector('[data-testid="npc-items-capacity"]')?.textContent?.trim() === want,
+        expectedCapacity,
+        { timeout: 15000 }
+      )
+      must(
+        ((await panel.locator('[data-testid="npc-items-capacity"]').innerText()) ?? '').trim() ===
+          expectedCapacity,
+        `装备背包后面板容量应为 ${expectedCapacity}：实际「${(
+          await panel.locator('[data-testid="npc-items-capacity"]').innerText()
+        ).trim()}」`
+      )
 
-    // ---------- ⑥ 关闭再打开 → 面板**重新挂载并重新拉取**（只剩背包 1 行，不是缓存的 2 行）----------
-    // 内层装备弹窗关闭后 DOM 仍在（内层不带 destroy-on-close），它的关闭按钮也在外层弹窗子树里
-    // → 不加 `.first()` 是 strict mode violation（§4(d)）；DOM 顺序上第一个正是外层弹窗自己的关闭按钮。
-    await itemsDialog.locator('.el-dialog__headerbtn').first().click()
-    await itemsDialog.waitFor({ state: 'hidden', timeout: 15000 })
-    await cardRow.locator('[data-testid="my-card-items-button"]').click()
-    await itemsDialog.waitFor({ state: 'visible', timeout: 15000 })
-    const reopenedPanel = playerPage.locator('[data-testid="player-items-panel"]')
-    await reopenedPanel.waitFor({ state: 'visible', timeout: 15000 })
-    await playerPage.waitForFunction(() => document.querySelectorAll('.npc-items-row').length === 1, null, {
-      timeout: 15000
-    })
-    const reopenedRows = reopenedPanel.locator('.npc-items-row')
-    must(
-      (await reopenedRows.count()) === 1,
-      `重开弹窗后面板必须重新加载（只剩背包 1 行）：实际 ${await reopenedRows.count()} 行`
-    )
-    must(
-      ((await reopenedRows.first().innerText()) ?? '').includes(B19_DEMO_BACKPACK),
-      `重开后面板里那 1 行应是背包：实际「${(await reopenedRows.first().innerText()).trim()}」`
-    )
-    must(
-      ((await reopenedPanel.locator('[data-testid="npc-items-capacity"]').innerText()) ?? '').trim() === expectedCapacity,
-      '重开后面板的容量汇总应仍是重新读到的服务端真值'
-    )
+      // ---------- ⑦ 回仓库页取武器（此时背包已装备 → 散放校验 40013 不会挡）----------
+      await playerPage.goto(`${BASE}/my-warehouse`, { waitUntil: 'domcontentloaded' })
+      await playerPage
+        .locator('[data-testid="my-warehouse-page"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      await b24WaitWarehouseNumber(playerPage, 'my-warehouse-used', weaponDef.volume)
+      await b24WarehouseRow(playerPage, B24_DEMO_WEAPON)
+        .locator('[data-testid="my-warehouse-row-take"]')
+        .click()
+      await takeDialog.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        ((await takeDialog.locator('[data-testid="warehouse-take-item-fixed"]').innerText()) ?? '').includes(
+          B24_DEMO_WEAPON
+        ),
+        '取武器时弹窗里的物品应是固定的武器行'
+      )
+      await pickSelectByText(playerPage, takeDialog.locator('[data-testid="warehouse-take-card-select"]'), cardName)
+      await takeDialog.locator('[data-testid="warehouse-take-submit"]').click()
+      await takeDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await playerPage.waitForFunction(
+        () => document.querySelectorAll('[data-testid="my-warehouse-row-name"]').length === 0,
+        null,
+        { timeout: 15000 }
+      )
+      await b24WaitWarehouseNumber(playerPage, 'my-warehouse-used', 0)
+      wh = b24WarehouseOf((await apiProbe(playerPage, '/api/warehouse', 'GET')).body)
+      must(wh.rows.length === 0, `两件都取出后仓库应为空：实际 ${JSON.stringify(wh.rows.map((r) => r.itemName))}`)
+      must(wh.usedVolume === 0, `仓库已占体积应回 0：实际 ${JSON.stringify(wh.usedVolume)}`)
+      const cardAfterTake = charItemsOf(
+        (await apiProbe(playerPage, `/api/characters/${b24CharacterId}/items`, 'GET')).body
+      )
+      must(
+        cardAfterTake.rows.length === 2,
+        `取出两件后卡上应有 2 个持有行：实际 ${JSON.stringify(cardAfterTake.rows.map((r) => r.itemName))}`
+      )
 
-    await playerPage.screenshot({ path: path.join(OUT, '32-player-card-items.png') })
-    must(playerErrors.length === 0, `玩家卡物品面板这条链路不该有未捕获异常：${playerErrors.join(' | ')}`)
-  } finally {
-    await playerContext.close()
+      // ---------- ⑧ 重开面板 → 把武器装到左手 → 移除（玩家卡 = 回仓库，槽位同时清空）----------
+      opened = await b24OpenPlayerItems(playerPage, cardName)
+      panel = opened.panel
+      itemsDialog = opened.itemsDialog
+      panelRows = panel.locator('.npc-items-row')
+      await panelRows.first().waitFor({ state: 'visible', timeout: 15000 })
+      must((await panelRows.count()) === 2, `重开面板后应有 2 行（背包 + 武器）：实际 ${await panelRows.count()} 行`)
+      await b24EquipViaUi(playerPage, b24PanelRow(panel, B24_DEMO_WEAPON), '左手武器')
+      await playerPage.waitForFunction(
+        (name) =>
+          Array.from(document.querySelectorAll('.npc-items-row')).some(
+            (r) => (r.textContent ?? '').includes(name) && (r.textContent ?? '').includes('左手武器')
+          ),
+        B24_DEMO_WEAPON,
+        { timeout: 15000 }
+      )
+      let cardView = charItemsOf(
+        (await apiProbe(playerPage, `/api/characters/${b24CharacterId}/items`, 'GET')).body
+      )
+      const equippedWeapon = cardView.rows.find(
+        (r) => r.itemId === weaponDef.itemId && r.status === 'HELD' && r.equipSlot === 'LEFT_HAND'
+      )
+      must(
+        !!equippedWeapon?.characterItemId,
+        `接口里应有武器的 HELD / LEFT_HAND 行：实际 ${JSON.stringify(cardView.rows)}`
+      )
+
+      await b24PanelRow(panel, B24_DEMO_WEAPON).locator('[data-testid="npc-items-remove"]').click()
+      await playerPage.locator('.el-message-box').getByRole('button', { name: '确认移除' }).click()
+      await playerPage.waitForFunction(
+        (name) =>
+          !Array.from(document.querySelectorAll('.npc-items-row')).some((r) => (r.textContent ?? '').includes(name)),
+        B24_DEMO_WEAPON,
+        { timeout: 15000 }
+      )
+      must((await panelRows.count()) === 1, `移除武器后卡上应只剩背包 1 行：实际 ${await panelRows.count()} 行`)
+      cardView = charItemsOf((await apiProbe(playerPage, `/api/characters/${b24CharacterId}/items`, 'GET')).body)
+      must(
+        !cardView.rows.some((r) => r.characterItemId === equippedWeapon.characterItemId),
+        `移除后该行不该再出现在持有列表里：实际 ${JSON.stringify(cardView.rows.map((r) => r.characterItemId))}`
+      )
+      must(
+        !cardView.rows.some((r) => r.equipSlot === 'LEFT_HAND' && r.status === 'HELD'),
+        `移除已装备武器后左手槽必须空出（§31.5 移除 = 清槽）：实际 ${JSON.stringify(
+          cardView.rows.map((r) => ({ s: r.status, e: r.equipSlot }))
+        )}`
+      )
+
+      // 回仓库真值：武器回到玩家仓库（不是丢弃，§31.5）
+      wh = b24WarehouseOf((await apiProbe(playerPage, '/api/warehouse', 'GET')).body)
+      const returnedWeapon = b24RowOf(wh.rows, weaponDef.itemId)
+      must(
+        !!returnedWeapon,
+        `玩家卡移除的物品必须回到玩家仓库（§31.5）：实际 ${JSON.stringify(wh.rows.map((r) => r.itemName))}`
+      )
+      must(
+        returnedWeapon.quantity === 1,
+        `回仓库的武器数量应为 1：实际 ${JSON.stringify(returnedWeapon.quantity)}`
+      )
+      must(
+        wh.usedVolume === (weaponDef.volume ?? 0),
+        `移除回仓库后已占体积应 = 武器体积 ${weaponDef.volume}：实际 ${JSON.stringify(wh.usedVolume)}`
+      )
+
+      // ---------- ⑨ 关掉再打开 → 面板重新挂载并重新拉取（只剩背包 1 行，不是缓存的 2 行）----------
+      await itemsDialog.locator('.el-dialog__headerbtn').first().click()
+      await itemsDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      opened = await b24OpenPlayerItems(playerPage, cardName)
+      panel = opened.panel
+      await playerPage.waitForFunction(() => document.querySelectorAll('.npc-items-row').length === 1, null, {
+        timeout: 15000
+      })
+      const reopenedRows = panel.locator('.npc-items-row')
+      must(
+        (await reopenedRows.count()) === 1,
+        `重开弹窗后面板必须重新加载（只剩背包 1 行）：实际 ${await reopenedRows.count()} 行`
+      )
+      must(
+        ((await reopenedRows.first().innerText()) ?? '').includes(B24_DEMO_BACKPACK),
+        `重开后面板里那 1 行应是背包：实际「${(await reopenedRows.first().innerText()).trim()}」`
+      )
+
+      // ---------- ⑩ 回仓库页：武器行重新出现（移除 = 回仓库，不是丢弃）----------
+      await playerPage.goto(`${BASE}/my-warehouse`, { waitUntil: 'domcontentloaded' })
+      await playerPage
+        .locator('[data-testid="my-warehouse-page"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      await playerPage.waitForFunction(
+        () => document.querySelectorAll('[data-testid="my-warehouse-row-name"]').length === 1,
+        null,
+        { timeout: 15000 }
+      )
+      must(
+        ((await b24WarehouseRow(playerPage, B24_DEMO_WEAPON).innerText()) ?? '').includes(B24_DEMO_WEAPON),
+        '移除回仓库后 /my-warehouse 应重新出现武器行（§31.5：移除 = 回仓库）'
+      )
+
+      await playerPage.screenshot({ path: path.join(OUT, '32-player-warehouse.png') })
+      must(
+        playerErrors.length === 0,
+        `玩家仓库 / 玩家卡物品这条链路不该有未捕获异常：${playerErrors.join(' | ')}`
+      )
+    } finally {
+      await playerContext.close()
+    }
   }
-})
+)
 
 // =====================================================================================
 // 批次 20（契约 §27）：种族 / 职业定义下拉（第 33 条）
@@ -4122,6 +4310,405 @@ await check(
     await page.screenshot({ path: path.join(OUT, '41-d33-restore-all.png') })
     const fresh = pageErrors.slice(before)
     must(fresh.length === 0, `D33 整体复原这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 批次 24（契约 §31.4 / §31.5 / §31.8）：玩家仓库接口口径（第 42 条）
+//
+// 判据对应契约原文，一条不省：
+//   ① 新玩家仓库**初始容量 100**（懒建，§31.2）；② 发放后 `usedVolume = Σ(volume × quantity)`、
+//   可堆叠物品合并单行；③ 取出到卡 = **扣源 + 加目标**；④ 玩家卡移除 = **回仓库**（可堆叠合并）；
+//   ⑤ 直接 `POST /api/characters/{id}/items` → **40000**（§31.5：玩家卡物品只能从仓库取出）；
+//   ⑥ 界面：`/my-warehouse` 显示容量 / 已占 / 明细；玩家卡面板**有**「从仓库取出」、**没有**「加物品」。
+//
+// 用新注册的玩家（不是 demo_player）：容量初始值与「仓库为空」才可判定；重复运行不吃历史数据。
+// =====================================================================================
+await check(
+  '批次24：玩家仓库初始容量 100、发放后 usedVolume = Σ(体积×数量)、取出扣仓库加卡、移除回仓库、玩家卡直接加物品被拒 40000（§31.4/§31.5/§31.8）',
+  async () => {
+    await ensureShopSession()
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      // ---------- ① 新玩家 + 本轮新卡 ----------
+      const reg = await b24RegisterPlayer(playerPage, B24_T42_LOGIN, `批次24冒烟玩家B-${RUN}`)
+      const b24PlayerId = reg.userId
+      await loginOn(playerPage, B24_T42_LOGIN, B24_PLAYER_PASSWORD)
+      const cardName = `批次24冒烟玩家卡B-${RUN}`
+      const made = await apiProbe(playerPage, '/api/characters', 'POST', { characterName: cardName })
+      must(made.body?.code === 0, `建玩家卡失败：${JSON.stringify(made.body)}`)
+      const characterId = made.body.data.characterId
+
+      const enabledItems = (await apiProbe(playerPage, '/api/items', 'GET')).body.data ?? []
+      const backpackDef = enabledItems.find((it) => it.itemName === B24_DEMO_BACKPACK)
+      const consumableDef = enabledItems.find((it) => it.itemName === B24_DEMO_CONSUMABLE)
+      must(
+        !!backpackDef && !!consumableDef,
+        `演示物品应存在（§26.6 DemoDataSeeder）：需要「${B24_DEMO_BACKPACK}」「${B24_DEMO_CONSUMABLE}」，` +
+          `实际 ${JSON.stringify(enabledItems.map((it) => it.itemName))}`
+      )
+      must(
+        consumableDef.stackable === 1,
+        `「${B24_DEMO_CONSUMABLE}」应可堆叠（§26.6）：实际 stackable=${JSON.stringify(consumableDef.stackable)}`
+      )
+
+      // ---------- ② 初始：懒建容量 100、已占 0、无明细 ----------
+      let wh = b24WarehouseOf((await apiProbe(playerPage, '/api/warehouse', 'GET')).body)
+      must(
+        wh.capacity === 100,
+        `新玩家仓库容量应为 100（§31.2 懒建、默认 100）：实际 ${JSON.stringify(wh.capacity)}`
+      )
+      must(
+        wh.usedVolume === 0 && wh.rows.length === 0,
+        `新玩家仓库应为空且已占 0：实际 usedVolume=${JSON.stringify(wh.usedVolume)}、` +
+          `rows=${JSON.stringify(wh.rows.map((r) => r.itemName))}`
+      )
+
+      // ---------- ③ 发放背包 ×1 + 可堆叠药水 ×2 → usedVolume = Σ(体积×数量)，药水合并单行 ----------
+      await ensureShopSession()
+      await b24ShopGrant(page, b24PlayerId, backpackDef.itemId, 1)
+      await b24ShopGrant(page, b24PlayerId, consumableDef.itemId, 2)
+      const expectedUsed = (backpackDef.volume ?? 0) + (consumableDef.volume ?? 0) * 2
+      wh = b24WarehouseOf((await apiProbe(playerPage, '/api/warehouse', 'GET')).body)
+      must(
+        wh.usedVolume === expectedUsed,
+        `发放后 usedVolume 应 = Σ(体积×数量) = ${expectedUsed}：实际 ${JSON.stringify(wh.usedVolume)}`
+      )
+      must(
+        wh.rows.length === 2,
+        `发放 2 种物品后仓库应有 2 行：实际 ${JSON.stringify(wh.rows.map((r) => r.itemName))}`
+      )
+      const consumableRow = b24RowOf(wh.rows, consumableDef.itemId)
+      must(
+        consumableRow?.quantity === 2,
+        `可堆叠物品应合并单行、数量累加为 2：实际 ${JSON.stringify(consumableRow?.quantity)}`
+      )
+
+      // ---------- ④ 取出背包到卡：仓库扣量 + 卡加行（扣源 + 加目标，§31.7 校验 44）----------
+      const backpackRow = b24RowOf(wh.rows, backpackDef.itemId)
+      must(!!backpackRow?.warehouseItemId, `仓库里应有背包行：${JSON.stringify(wh.rows)}`)
+      const takeResp = await apiProbe(
+        playerPage,
+        `/api/warehouse/items/${backpackRow.warehouseItemId}/to-character`,
+        'POST',
+        { characterId, quantity: 1 }
+      )
+      must(
+        takeResp.status === 200 && takeResp.body?.code === 0,
+        `取货到卡失败（§31.4）：${takeResp.status}/${JSON.stringify(takeResp.body)}`
+      )
+      const takenView = charItemsOf(takeResp.body)
+      const takenBackpack = takenView.rows.find((r) => r.itemId === backpackDef.itemId)
+      must(
+        !!takenBackpack?.characterItemId && takenBackpack.quantity === 1 && takenBackpack.status === 'HELD',
+        `取货响应里卡上应有背包的 HELD 行：实际 ${JSON.stringify(takenView.rows)}`
+      )
+      wh = b24WarehouseOf((await apiProbe(playerPage, '/api/warehouse', 'GET')).body)
+      must(
+        !b24RowOf(wh.rows, backpackDef.itemId),
+        `取货必须扣源：仓库不该再有背包行，实际 ${JSON.stringify(wh.rows.map((r) => r.itemName))}`
+      )
+      must(
+        wh.usedVolume === (consumableDef.volume ?? 0) * 2,
+        `扣源后已占体积应只剩药水 ${(consumableDef.volume ?? 0) * 2}：实际 ${JSON.stringify(wh.usedVolume)}`
+      )
+
+      // ---------- ⑤ 玩家卡移除 = 回仓库（可堆叠合并；不是丢弃）----------
+      const removeResp = await apiProbe(
+        playerPage,
+        `/api/characters/${characterId}/items/${takenBackpack.characterItemId}/remove`,
+        'POST'
+      )
+      must(
+        removeResp.status === 200 && removeResp.body?.code === 0,
+        `玩家卡移除失败（§31.5）：${removeResp.status}/${JSON.stringify(removeResp.body)}`
+      )
+      wh = b24WarehouseOf((await apiProbe(playerPage, '/api/warehouse', 'GET')).body)
+      const returnedBackpack = b24RowOf(wh.rows, backpackDef.itemId)
+      must(
+        !!returnedBackpack,
+        `玩家卡移除的物品应回仓库（§31.5）：实际 ${JSON.stringify(wh.rows.map((r) => r.itemName))}`
+      )
+      must(
+        wh.usedVolume === expectedUsed,
+        `移除回仓库后已占体积应回到 ${expectedUsed}：实际 ${JSON.stringify(wh.usedVolume)}`
+      )
+      const cardNow = charItemsOf(
+        (await apiProbe(playerPage, `/api/characters/${characterId}/items`, 'GET')).body
+      )
+      must(
+        !cardNow.rows.some((r) => r.characterItemId === takenBackpack.characterItemId),
+        `移除后卡上不该再有该行：实际 ${JSON.stringify(cardNow.rows.map((r) => r.characterItemId))}`
+      )
+
+      // ---------- ⑥ 直接调「角色物品加物品」→ 40000，message 指明只能从仓库取出（§31.5）----------
+      const directAdd = await apiProbe(playerPage, `/api/characters/${characterId}/items`, 'POST', {
+        itemId: consumableDef.itemId,
+        quantity: 1
+      })
+      must(
+        directAdd.status === 400 && directAdd.body?.code === 40000,
+        `玩家卡直接加物品必须 400/40000（§31.5）：实际 ${directAdd.status}/${JSON.stringify(directAdd.body)}`
+      )
+      must(
+        String(directAdd.body?.message ?? '').includes('仓库'),
+        `40000 的 message 应指明「玩家卡物品只能从仓库取出」：实际「${directAdd.body?.message}」`
+      )
+
+      // ---------- ⑦ 界面：/my-warehouse 数字与明细；玩家卡面板有「从仓库取出」、没有「加物品」----------
+      await playerPage.goto(`${BASE}/my-warehouse`, { waitUntil: 'domcontentloaded' })
+      await playerPage
+        .locator('[data-testid="my-warehouse-page"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      await b24WaitWarehouseNumber(playerPage, 'my-warehouse-capacity', 100)
+      await b24WaitWarehouseNumber(playerPage, 'my-warehouse-used', expectedUsed)
+      await playerPage.waitForFunction(
+        () => document.querySelectorAll('[data-testid="my-warehouse-row-name"]').length === 2,
+        null,
+        { timeout: 15000 }
+      )
+
+      const opened = await b24OpenPlayerItems(playerPage, cardName)
+      await opened.panel
+        .locator('[data-testid="player-items-from-warehouse"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await opened.panel.locator('[data-testid="npc-items-add-select"]').count()) === 0,
+        '玩家卡面板不该再有「加物品」下拉（§31.5：玩家卡直接加物品被后端拒绝 40000）'
+      )
+
+      // 面板里的「从仓库取出」入口也要走通：卡固定、选仓库物品（背包类豁免散放校验）→ 取出成功
+      await opened.panel.locator('[data-testid="player-items-from-warehouse"]').click()
+      const takeDialog = playerPage.locator('[data-testid="warehouse-take-dialog"]')
+      await takeDialog.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await takeDialog.locator('[data-testid="warehouse-take-card-fixed"]').count()) === 1,
+        '从玩家卡面板打开取货弹窗时，角色卡应是固定的（不让再选别的卡）'
+      )
+      await pickSelectByText(
+        playerPage,
+        takeDialog.locator('[data-testid="warehouse-take-item-select"]'),
+        B24_DEMO_BACKPACK
+      )
+      await takeDialog.locator('[data-testid="warehouse-take-submit"]').click()
+      await takeDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await playerPage.waitForFunction(
+        (name) =>
+          Array.from(document.querySelectorAll('.npc-items-row')).some((r) => (r.textContent ?? '').includes(name)),
+        B24_DEMO_BACKPACK,
+        { timeout: 15000 }
+      )
+      wh = b24WarehouseOf((await apiProbe(playerPage, '/api/warehouse', 'GET')).body)
+      must(
+        !b24RowOf(wh.rows, backpackDef.itemId),
+        `从面板取货也必须扣源：仓库不该再有背包行，实际 ${JSON.stringify(wh.rows.map((r) => r.itemName))}`
+      )
+      must(
+        wh.usedVolume === (consumableDef.volume ?? 0) * 2,
+        `从面板取走背包后已占体积应只剩药水 ${(consumableDef.volume ?? 0) * 2}：实际 ${JSON.stringify(
+          wh.usedVolume
+        )}`
+      )
+
+      await opened.itemsDialog.locator('.el-dialog__headerbtn').first().click()
+      await opened.itemsDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      await playerPage.screenshot({ path: path.join(OUT, '42-warehouse-rules.png') })
+      must(playerErrors.length === 0, `玩家仓库接口口径这条链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+    } finally {
+      await playerContext.close()
+    }
+  }
+)
+
+// =====================================================================================
+// 批次 24（契约 §31.3 / §31.4 / §31.8）：店家仓库操作弹窗（第 43 条）
+//
+// 判据对应契约原文：
+//   ① 战役成员行有「仓库」按钮 → 弹窗显示目标玩家**容量 / 已占**（`GET /api/warehouse/{userId}`）；
+//   ② 调容量边界：**0 成功**（空仓库）、**999 成功**；**低于已占 → 40926**；**超范围 → 40000**；
+//   ③ 发放：容量 0 时发武器 → **40017**；调到 999 后发放成功 → 玩家在 `/my-warehouse` **可见**。
+//
+// 跨组 40925 由后端测试覆盖（§31.8 原文：冒烟不构造两个组）。**管理员入口**（账号管理页玩家行）
+// 也在本条验一次：与店家侧共用同一个 `StaffWarehouseDialog`（只传 userId），管理员不受组限制。
+// =====================================================================================
+await check(
+  '批次24：店家在战役成员行调本组玩家容量（0/999 边界、低于已占 40926、超范围 40000）并发放后玩家仓库可见（§31.3/§31.4/§31.8）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const targetNickname = `批次24冒烟玩家C-${RUN}`
+
+    // ---------- ① 新玩家 + 店家拉进本轮战役（成员行才有「仓库」按钮）----------
+    const reg = await b24RegisterPlayer(page, B24_T43_LOGIN, targetNickname)
+    const targetUserId = reg.userId
+    const addMember = await apiProbe(page, `/api/campaigns/${e2eCampaignId}/members`, 'POST', {
+      userId: targetUserId
+    })
+    must(
+      addMember.status === 200 && addMember.body?.code === 0,
+      `店家拉人失败（同组应通过组闸）：${addMember.status}/${JSON.stringify(addMember.body)}`
+    )
+
+    // ---------- ② 战役详情 → 成员 tab → 该玩家行「仓库」按钮 → 弹窗摘要 ----------
+    await page.goto(`${BASE}/campaigns/${e2eCampaignId}`, { waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.el-table__row', { timeout: 15000 })
+    const memberRow = page.locator('.el-table__row').filter({ hasText: targetNickname }).first()
+    await memberRow.waitFor({ state: 'visible', timeout: 15000 })
+    await memberRow.locator('[data-testid="campaign-member-warehouse"]').click()
+    const dialog = page.locator('[data-testid="staff-warehouse-dialog"]')
+    await dialog.waitFor({ state: 'visible', timeout: 15000 })
+    await dialog.locator('[data-testid="staff-warehouse-summary"]').waitFor({ state: 'visible', timeout: 15000 })
+
+    const capText = async () =>
+      ((await dialog.locator('[data-testid="staff-warehouse-capacity"]').innerText()) ?? '').trim()
+    const usedText = async () =>
+      ((await dialog.locator('[data-testid="staff-warehouse-used"]').innerText()) ?? '').trim()
+
+    must((await capText()) === '100', `新玩家仓库容量应是 100：实际「${await capText()}」`)
+    must((await usedText()) === '0', `新玩家仓库已占应为 0：实际「${await usedText()}」`)
+
+    const waitDialogNumber = async (testid, expected) => {
+      await page.waitForFunction(
+        ([id, want]) => document.querySelector(`[data-testid="${id}"]`)?.textContent?.trim() === want,
+        [testid, String(expected)],
+        { timeout: 15000 }
+      )
+    }
+    const setCapacity = async (value) => {
+      const input = dialog.locator('[data-testid="staff-warehouse-capacity-input"] input')
+      await typeInto(input, String(value))
+      // 先让输入框失焦提交值（el-input-number 的 change 提交在 blur 上），再点保存：
+      // 否则可能拿旧值发请求，判据变成假红。
+      await input.press('Tab')
+      await dialog.locator('[data-testid="staff-warehouse-capacity-submit"]').click()
+    }
+
+    // ---------- ③ 容量 0 边界（空仓库）→ 成功 ----------
+    await setCapacity(0)
+    await waitDialogNumber('staff-warehouse-capacity', 0)
+    must((await capText()) === '0', `容量调到 0 应成功（0 是合法边界）：实际「${await capText()}」`)
+
+    // ---------- ④ 容量 0 时发放武器 → 40017（发放后体积超容量）----------
+    const shopItems = (await apiProbe(page, '/api/items', 'GET')).body.data ?? []
+    const weaponDef = shopItems.find((it) => it.itemName === B24_DEMO_WEAPON)
+    must(
+      !!weaponDef && weaponDef.itemType === 'WEAPON',
+      `店家应能读到演示武器「${B24_DEMO_WEAPON}」（§26.2 读登录即可）：实际 ${JSON.stringify(
+        shopItems.map((it) => it.itemName)
+      )}`
+    )
+    await pickSelectByText(
+      page,
+      dialog.locator('[data-testid="staff-warehouse-grant-item-select"]'),
+      B24_DEMO_WEAPON
+    )
+    await dialog.locator('[data-testid="staff-warehouse-grant-submit"]').click()
+    const grantErr = dialog.locator('[data-testid="staff-warehouse-grant-error"]')
+    await grantErr.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      ((await grantErr.innerText()) ?? '').includes('40017'),
+      `容量 0 时发放武器必须 40017（§31.6）：实际「${(await grantErr.innerText()).trim()}」`
+    )
+
+    // ---------- ⑤ 容量 999 边界 → 成功；再发放成功，摘要已占 = 武器体积 ----------
+    await setCapacity(999)
+    await waitDialogNumber('staff-warehouse-capacity', 999)
+    must((await capText()) === '999', `容量调到 999 应成功（999 是合法边界）：实际「${await capText()}」`)
+    await dialog.locator('[data-testid="staff-warehouse-grant-submit"]').click()
+    await waitDialogNumber('staff-warehouse-used', weaponDef.volume)
+    must(
+      (await usedText()) === String(weaponDef.volume),
+      `发放武器后已占体积应 = ${weaponDef.volume}：实际「${await usedText()}」`
+    )
+
+    // ---------- ⑥ 低于已占 → 40926（被拒的调整不改变容量）----------
+    await setCapacity(0)
+    const capErr = dialog.locator('[data-testid="staff-warehouse-capacity-error"]')
+    await capErr.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      ((await capErr.innerText()) ?? '').includes('40926'),
+      `容量低于已占必须 40926（§31.6）：实际「${(await capErr.innerText()).trim()}」`
+    )
+    must((await capText()) === '999', `被拒的容量调整不该改变容量（仍是 999）：实际「${await capText()}」`)
+
+    // ---------- ⑦ 恢复到 100（合法且高于已占）----------
+    await setCapacity(100)
+    await waitDialogNumber('staff-warehouse-capacity', 100)
+    must((await capText()) === '100', `容量应能恢复为 100：实际「${await capText()}」`)
+
+    // ---------- ⑧ 超范围 40000（界面输入框卡在 0~999，直接打接口验后端防线）----------
+    for (const bad of [1000, -1]) {
+      const probe = await apiProbe(page, `/api/warehouse/${targetUserId}/capacity`, 'PUT', { capacity: bad })
+      must(
+        probe.status === 400 && probe.body?.code === 40000,
+        `容量 ${bad} 必须 400/40000（§31.4：0~999）：实际 ${probe.status}/${JSON.stringify(probe.body)}`
+      )
+    }
+
+    // 关闭弹窗（避免遮住成员表；'关闭' 是弹窗 footer 的主按钮）
+    await dialog.locator('.el-dialog__footer').getByRole('button', { name: '关闭' }).click()
+    await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+    // ---------- ⑨ 管理员入口（同一组件、不受组限制）：账号管理玩家行也有「仓库」按钮 ----------
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    const adminErrors = []
+    adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      await adminPage.goto(`${BASE}/admin/shops`, { waitUntil: 'domcontentloaded' })
+      // 按**本轮新玩家的登录名**定位行：账号管理列表含历史账号，名字带 RUN 才唯一
+      const playerRow = adminPage.locator('.el-table__row').filter({ hasText: B24_T43_LOGIN }).first()
+      await playerRow.waitFor({ state: 'visible', timeout: 15000 })
+      await playerRow.locator('[data-testid="admin-shop-warehouse"]').click()
+      const adminDialog = adminPage.locator('[data-testid="staff-warehouse-dialog"]')
+      await adminDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await adminDialog
+        .locator('[data-testid="staff-warehouse-summary"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        ((await adminDialog.locator('[data-testid="staff-warehouse-capacity"]').innerText()) ?? '').trim() === '100',
+        '管理员「账号管理」玩家行的仓库弹窗应显示目标玩家容量（100）'
+      )
+      must(
+        ((await adminDialog.locator('[data-testid="staff-warehouse-used"]').innerText()) ?? '').trim() ===
+          String(weaponDef.volume),
+        `管理员仓库弹窗已占体积应 = 武器体积 ${weaponDef.volume}`
+      )
+      must(adminErrors.length === 0, `管理员仓库弹窗不该有未捕获异常：${adminErrors.join(' | ')}`)
+    } finally {
+      await adminContext.close()
+    }
+
+    // ---------- ⑩ 玩家登录 → /my-warehouse 看到发放的物品（§31.8「发放后玩家仓库可见」）----------
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await loginOn(playerPage, B24_T43_LOGIN, B24_PLAYER_PASSWORD)
+      await playerPage.goto(`${BASE}/my-warehouse`, { waitUntil: 'domcontentloaded' })
+      await playerPage
+        .locator('[data-testid="my-warehouse-page"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      await b24WaitWarehouseNumber(playerPage, 'my-warehouse-capacity', 100)
+      await b24WaitWarehouseNumber(playerPage, 'my-warehouse-used', weaponDef.volume)
+      must(
+        ((await b24WarehouseRow(playerPage, B24_DEMO_WEAPON).innerText()) ?? '').includes(B24_DEMO_WEAPON),
+        `店家发放后玩家仓库页应能看到「${B24_DEMO_WEAPON}」行`
+      )
+      await playerPage.screenshot({ path: path.join(OUT, '43-warehouse-staff.png') })
+      must(playerErrors.length === 0, `玩家仓库页不该有未捕获异常：${playerErrors.join(' | ')}`)
+    } finally {
+      await playerContext.close()
+    }
+
+    const fresh = pageErrors.slice(before)
+    must(fresh.length === 0, `店家仓库弹窗这条链路不该有未捕获异常：${fresh.join(' | ')}`)
   }
 )
 

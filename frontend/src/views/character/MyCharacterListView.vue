@@ -44,9 +44,10 @@ import type { NpcAttrKey } from './attrRules'
  * 3. **转让 = 这张卡不再属于我**：接收方必须是**玩家**账号（转给店家/管理员、转给自己都是 `40000`），
  *    选人走 §14.5 的 `GET /api/players?keyword=`（**keyword ≥ 2 字、最多 20 条**——这是契约里有意的隐私限制，
  *    所以下拉是"远程搜索"而不是一次性列全部玩家）；
- * 4. **物品面板复用 `CharacterItemsPanel`**（§26.5，批次 19 补上）：玩家卡与 NPC 卡共用同一条
- *    `/api/characters/{id}/items`（§26.3），权限按卡主由后端判；本页只在行上加「物品」入口，
- *    弹窗里挂同一个组件、**关闭即卸载**——再次打开重新拉取，避免展示上一次的陈旧行。
+ * 4. **物品面板复用 `CharacterItemsPanel`**（§26.5，批次 19 补上；批次 24 · §31.5 改造）：
+ *    玩家卡与 NPC 卡共用同一条 `/api/characters/{id}/items`（§26.3），权限按卡主由后端判；
+ *    **玩家卡不能再「直接加物品」**（后端 40000），面板改为「从仓库取出」，卸下 / 移除回仓库。
+ *    本页只在行上加「物品」入口，弹窗里挂同一个组件、**关闭即卸载**——再次打开重新拉取，避免展示陈旧行。
  * 5. **种族 / 职业是启用项下拉**（批次 20 · §27.6）：建卡表单不再手填 ID，选项显示名称、值用 ID；
  *    列表 / 详情显示名称，**拿不到名称回退 ID**。两个定义列表默认只返回启用项（§27.1）；
  *    加载失败时降级为手填 ID，**不挡建卡**。
@@ -945,7 +946,14 @@ onMounted(() => {
       data-testid="player-items-dialog"
     >
       <div data-testid="player-items-panel">
-        <CharacterItemsPanel v-if="itemsVisible" :character-id="itemsRow?.characterId ?? ''" />
+        <!-- character-kind="PLAYER"（批次 24 · §31.5）：玩家卡没有「加物品」入口，改为「从仓库取出」；
+             卸下放不进背包时自动回仓库、移除回仓库。 -->
+        <CharacterItemsPanel
+          v-if="itemsVisible"
+          :character-id="itemsRow?.characterId ?? ''"
+          character-kind="PLAYER"
+          :character-name="itemsRow?.characterName ?? ''"
+        />
       </div>
     </el-dialog>
   </div>

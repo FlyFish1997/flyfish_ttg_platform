@@ -1,0 +1,20 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_WAREHOUSE",
+  "tableDesc": "玩家仓库（每玩家一个；容量默认 100，店家/管理员可调 0~999；D34）",
+  "fields": [
+    { "name": "warehouse_id", "desc": "仓库ID", "type": "字符型", "length": 32 },
+    { "name": "user_id", "desc": "玩家（存用户表的 user_id；每玩家一行）", "type": "字符型", "length": 32 },
+    { "name": "capacity", "desc": "仓库容量（体积上限；0~999，默认 100）", "type": "整型" },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["warehouse_id"] },
+  "indexes": [
+    { "name": "uq_t_warehouse_user_id", "fields": ["user_id"], "unique": true }
+  ]
+}

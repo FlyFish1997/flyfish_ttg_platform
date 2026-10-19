@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | B9 移除 → `REMOVED` 且 `equip_slot` 清空 | {@link #removeClearsEquipSlotAndFreesItForOthers()} |
  * | B10 背包非空时卸下 / 移除背包 → `40016` | {@link #backpackCannotBeUnequippedOrRemovedWhileLooseItemsExist()} |
  * | B11 非卡主 `40302`；不可见 `40406`；记录不属于该角色 `40416` | {@link #ownershipIsCheckedOnEveryItemEndpoint()} |
- * | （补充）玩家卡与 NPC 卡共用同一套规则 | {@link #playerCardItemsUseTheSameRules()} |
+ * | （补充）玩家卡与 NPC 卡共用同一套规则；玩家卡加物品被拒、物品只能从仓库取 | {@link #playerCardItemsComeFromWarehouseAndShareTheSameRules()} |
  *
  * 数据用 {@link AbstractApiTest#suffix} 隔离（所有子类共用一个库）：物品 id / 角色卡 id 都是本类现造的，
  * 断言只针对这些 id。
@@ -380,31 +380,50 @@ class CharacterItemFlowTest extends AbstractApiTest {
         assertThat(characterItemIdOf(addItemOk(owner, cardId, sword, 1))).isNotBlank();
     }
 
-    // ==================== 补充：玩家卡同规则 ====================
+    // ==================== 补充：玩家卡同规则（物品只能从仓库来） ====================
 
     /**
      * 「NPC 与玩家卡通用」是 §26.3 / §5.4 第 4 条的明文：操作者 = 卡主，卡类别不参与判断。
+     *
+     * 批次 24（§31.5）起玩家卡多一条**来源**上的分岔：卡上的物品只能从本人仓库取出，
+     * 「按 itemId 直接加」被拒（`40000`，校验第 44 条）。除此之外读 / 装备 / 汇总规则与 NPC 卡一致。
      *
      * 这是**独立的契约风险**（不是 B11 的重复）：`/api/npc-characters` 与 `/api/characters`
      * 是两个控制器，物品模块若误用了只认 NPC 的入口，这里会先红。
      */
     @Test
-    void playerCardItemsUseTheSameRules() {
+    void playerCardItemsComeFromWarehouseAndShareTheSameRules() {
         String admin = adminToken();
-        String owner = createUserAndLogin("it_ci_pcown_" + suffix, Roles.PLAYER);
-        String other = createUserAndLogin("it_ci_pcoth_" + suffix, Roles.PLAYER);
+        String ownerLogin = "it_ci_pcown_" + suffix;
+        String otherLogin = "it_ci_pcoth_" + suffix;
+        String owner = createUserAndLogin(ownerLogin, Roles.PLAYER);
+        String other = createUserAndLogin(otherLogin, Roles.PLAYER);
+        String ownerId = userIdOf(ownerLogin);
         String cardId = createPlayerCard(owner, "玩家物品角色-" + suffix);
 
         String backpack = createItem(admin, backpackBody("玩家卡背包-" + suffix, 1, 10));
-        assertThat(addItemOk(owner, cardId, backpack, 1).get("characterId")).isEqualTo(cardId);
 
-        // 非卡主：读 40406 / 写 40302
+        // 批次 24：玩家卡「直接加物品」→ 40000（消息指明只能从仓库取）
+        ResponseEntity<Map> rejected = addItem(owner, cardId, backpack, 1);
+        assertError(rejected, HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID.code());
+        assertThat(rejected.getBody().get("message").toString()).contains("玩家卡物品只能从仓库取出");
+
+        // 正路：管理员发放到本人仓库 → 取货到卡（§31.4 第 5 行）
+        grant(admin, ownerId, backpack, 1);
+        ResponseEntity<Map> taken = post(
+                "/api/warehouse/items/" + warehouseItemIdOf(owner, backpack) + "/to-character",
+                Map.of("characterId", cardId, "quantity", 1), owner);
+        assertThat(taken.getStatusCode()).as("取货到玩家卡应当成功：%s", taken.getBody())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(rowsOf(data(taken))).as("响应 = CharacterItemsView").isNotEmpty();
+
+        // 非卡主：读 40406 / 写 40302（归属判定与 NPC 卡同一套）
         assertError(get("/api/characters/" + cardId + "/items", other),
                 HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_NOT_FOUND.code());
         assertError(addItem(other, cardId, backpack, 1),
                 HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER.code());
 
-        // 装备 / 汇总同样可用
+        // 装备 / 汇总同样可用（来源不同，卡上的规则不变）
         String rowId = rowIdOf(owner, cardId, backpack);
         assertThat(equipOk(owner, cardId, rowId, "BACKPACK").get("equipSlot"))
                 .isEqualTo("BACKPACK");
@@ -415,6 +434,36 @@ class CharacterItemFlowTest extends AbstractApiTest {
 
     private String adminToken() {
         return createUserAndLogin("it_ci_admin_" + suffix, Roles.ADMIN);
+    }
+
+    /** 按登录名取 user_id（批次 24：发放 / 取货这条链路要 userId）。 */
+    private String userIdOf(String loginName) {
+        return jdbc.queryForObject(
+                "select user_id from public.t_user where login_name = ?", String.class, loginName);
+    }
+
+    /** 管理员把物品发放到玩家仓库（本类只用于「玩家卡物品从仓库来」那条用例）。 */
+    private void grant(String admin, String playerId, String itemId, Integer quantity) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("itemId", itemId);
+        if (quantity != null) {
+            body.put("quantity", quantity);
+        }
+        ResponseEntity<Map> resp = post("/api/warehouse/" + playerId + "/items", body, admin);
+        assertThat(resp.getStatusCode()).as("发放应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+    }
+
+    /** 玩家仓库明细里该物品那一行的 `warehouseItemId`（取货端点要它）。 */
+    @SuppressWarnings("unchecked")
+    private String warehouseItemIdOf(String playerToken, String itemId) {
+        ResponseEntity<Map> resp = get("/api/warehouse", playerToken);
+        assertThat(resp.getStatusCode()).as("查仓库应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) data(resp).get("items");
+        return rows.stream()
+                .filter(row -> itemId.equals(row.get("itemId")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("仓库里没有物品 " + itemId + " 的行"))
+                .get("warehouseItemId").toString();
     }
 
     private String createNpc(String token, String name) {

@@ -15,6 +15,7 @@ import type {
 import { dict } from '../../../stores/dict'
 import { auth } from '../../../stores/auth'
 import CopyableIdText from '../../../components/common/CopyableIdText.vue'
+import StaffWarehouseDialog from '../../../components/warehouse/StaffWarehouseDialog.vue'
 
 /**
  * 战役详情（店家侧，§14.3 / §14.4 / §14.6）：成员（拉人 / 移出）、场次（排 / 开始 / 结束 / 取消）、
@@ -472,6 +473,23 @@ function doRemoveMember(row: CampaignMemberView): void {
   )
 }
 
+// ---------- 玩家仓库弹窗（批次 24 · 契约 §31.3 / §31.4 / §31.8，D34）----------
+
+/**
+ * 店家的入口在「战役成员」每行：打开共用 `StaffWarehouseDialog`（传成员 `userId`）。
+ * **组闸由后端判**（与校验 46 同源）：店家只能操作本组玩家，跨组 `40925`、组停用 `40902`；
+ * 管理员侧对应入口在「账号管理」，不受组限制。
+ */
+const warehouseVisible = ref(false)
+const warehouseUserId = ref('')
+const warehouseWho = ref('')
+
+function openWarehouse(row: CampaignMemberView): void {
+  warehouseUserId.value = row.userId
+  warehouseWho.value = `${row.nickname ?? row.loginName ?? row.userId}（${row.loginName ?? row.userId}）`
+  warehouseVisible.value = true
+}
+
 function openCreateSession(): void {
   sessionForm.plannedStartAt = ''
   sessionForm.plannedEndAt = ''
@@ -737,7 +755,7 @@ watch(
             <el-table-column label="加入时间" width="180">
               <template #default="{ row }">{{ fmtDateTime(row.createdAt) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="110" fixed="right">
+            <el-table-column label="操作" width="170" fixed="right">
               <template #default="{ row }">
                 <el-button
                   v-if="row.status === 'ACTIVE'"
@@ -748,7 +766,18 @@ watch(
                 >
                   移出
                 </el-button>
-                <el-text v-else size="small" type="info">
+                <!-- 批次 24（§31.3 / §31.8）：店家对本组玩家的仓库操作（容量 / 已占 / 调容量 / 发放）。
+                     组闸由后端判：跨组 40925、组停用 40902。 -->
+                <el-button
+                  v-if="!readonly"
+                  link
+                  type="primary"
+                  data-testid="campaign-member-warehouse"
+                  @click="openWarehouse(row)"
+                >
+                  仓库
+                </el-button>
+                <el-text v-if="row.status !== 'ACTIVE'" size="small" type="info">
                   {{ dict.label('CAMPAIGN_MEMBER_STATUS', row.status) }}
                 </el-text>
               </template>
@@ -1102,6 +1131,9 @@ watch(
         <el-button type="primary" :loading="acting" @click="doFinishSession">确认结束本场</el-button>
       </template>
     </el-dialog>
+
+    <!-- 玩家仓库（批次 24 · 契约 §31.4 / §31.8）：店家对本组玩家调容量 / 发放；跨组后端回 40925 -->
+    <StaffWarehouseDialog v-model="warehouseVisible" :user-id="warehouseUserId" :who="warehouseWho" />
   </div>
 </template>
 
