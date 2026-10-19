@@ -14,15 +14,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * 批次 23（D37，契约 §30.3）——**摘章节的两条新规则**：
  *
- * 1. 所属剧本状态为「已发布」→ `40902`（Q-57 的答案；只看**剧本**状态，不看章节自身状态）；
- * 2. 未发布剧本摘掉一章后，同剧本其余章节按原序号升序**重排为连续 1..n**
+ * 1. 所属剧本状态为「已发布」或「已归档」→ `40902`（Q-57 的答案；只看**剧本**状态，
+ *    不看章节自身状态）。「已归档」是批次 24 收尾（2026-10-19 用户拍板）补上的；
+ * 2. 草稿剧本摘掉一章后，同剧本其余章节按原序号升序**重排为连续 1..n**
  *    （只改 `chapter_no`；章节 id / 内容 / 归属不动；不留单独记录，靠 `updated_at`）。
  *
  * 重排要过 `uq_t_chapter_scenario_no` 这道唯一索引——实现里先置空再赋最终值（两段 flush）。
  * 这里不做"有没有抛异常"这种弱断言：直接断言**序号集合恰为 {1..n}**。如果实现跳过重排，
  * 集合会是 `{1,3,4}`；如果撞了唯一索引，请求本身就是 40901，用例同样会红。
  *
- * 已发布的拦截用**草稿章节**构造：旧实现会放行，新实现必须拦下——这正是"只看剧本状态"的反证。
+ * 已发布 / 已归档的拦截用**草稿章节**构造：旧实现会放行，新实现必须拦下——这正是
+ * "只看剧本状态、不看章节状态"的反证。
  */
 class ChapterDetachRenumberTest extends AbstractApiTest {
 
@@ -68,6 +70,64 @@ class ChapterDetachRenumberTest extends AbstractApiTest {
                 .as("剧本应当能撤回成草稿").isEqualTo(HttpStatus.OK);
         assertThat(post("/api/chapters/" + chapterId + "/detach", null, owner).getStatusCode())
                 .as("撤回后不再是已发布，可以摘").isEqualTo(HttpStatus.OK);
+    }
+
+    /**
+     * 批次 24 收尾（2026-10-19 用户拍板）：**已归档（ARCHIVED）的剧本也禁止摘章节**。
+     *
+     * 路径是 `草稿 → 发布 → 归档 → 摘`，三处都要否证：
+     * 1. 归档态摘章必须 409/40902（批次 23 的实现只拦 PUBLISHED，这里会放行 → 用例会红）；
+     * 2. 被拒后章节仍挂在剧本上（`scenario_id` 非空、序号不变、章节列表仍含它）——
+     *    只断言状态码不看落库，抓不到"先摘一半再回滚失败"这类实现；
+     * 3. 归档只是内容管理侧状态，「已发布」侧不许回归：`unarchive` 回发布后摘章**仍然** 40902；
+     *    最后 `unpublish` 成草稿才放行——这条正向对照保证 40902 真的来自"当前状态"，
+     *    而不是"所有摘除都坏了"。
+     */
+    @Test
+    void archivedScenarioAlsoRejectsDetachWith40902() {
+        String owner = createShopAndLogin("it_dr_arch_" + suffix);
+        String scenarioId = createScenario(owner, "已归档剧本_" + suffix);
+        String first = createChapter(owner, scenarioId, 1, "第一章", "正文1");
+        String second = createChapter(owner, scenarioId, 2, "第二章", "正文2");
+
+        assertThat(post("/api/scenarios/" + scenarioId + "/publish", null, owner).getStatusCode())
+                .as("剧本应当能发布").isEqualTo(HttpStatus.OK);
+        assertThat(post("/api/scenarios/" + scenarioId + "/archive", null, owner).getStatusCode())
+                .as("已发布剧本应当能归档").isEqualTo(HttpStatus.OK);
+
+        // ① 归档态摘章 → 409 / 40902，message 要覆盖「已归档」这种状态
+        ResponseEntity<Map> resp = post("/api/chapters/" + second + "/detach", null, owner);
+        assertThat(resp.getStatusCode()).as("已归档剧本不允许摘章节")
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(resp.getBody().get("code"))
+                .as("已归档剧本不允许摘章节 → 40902").isEqualTo(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED.code());
+        assertThat(String.valueOf(resp.getBody().get("message")))
+                .as("提示语要能覆盖「已发布或已归档」两种状态").contains("已归档");
+
+        // ② 被拒的摘除零副作用：章节仍挂着、序号没变、列表仍含它
+        List<Map<String, Object>> rows = chapterRows(owner, scenarioId);
+        assertThat(chapterIds(rows)).as("被拒的摘除不得改动任何章节").containsExactly(first, second);
+        assertThat(chapterNos(rows)).containsExactly(1, 2);
+        assertThat(jdbc.queryForObject(
+                "select scenario_id from public.t_chapter where chapter_id = ?", String.class, second))
+                .isEqualTo(scenarioId);
+        assertThat(jdbc.queryForObject(
+                "select chapter_no from public.t_chapter where chapter_id = ?", Integer.class, second))
+                .isEqualTo(2);
+
+        // ③ 归档 → 撤回（回到已发布）→ 摘章仍 40902：已发布侧不许因为这次改动被放开
+        assertThat(post("/api/scenarios/" + scenarioId + "/unarchive", null, owner).getStatusCode())
+                .as("已归档剧本应当能恢复成已发布").isEqualTo(HttpStatus.OK);
+        ResponseEntity<Map> stillBlocked = post("/api/chapters/" + second + "/detach", null, owner);
+        assertThat(stillBlocked.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(stillBlocked.getBody().get("code"))
+                .isEqualTo(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED.code());
+
+        // ④ 正向对照：撤回成草稿后才允许摘（证明拦截判的是当前状态）
+        assertThat(post("/api/scenarios/" + scenarioId + "/unpublish", null, owner).getStatusCode())
+                .as("已发布剧本应当能撤回成草稿").isEqualTo(HttpStatus.OK);
+        assertThat(post("/api/chapters/" + second + "/detach", null, owner).getStatusCode())
+                .as("草稿剧本可以摘章节").isEqualTo(HttpStatus.OK);
     }
 
     // ---------- 重排：摘中间章 → 剩余连续 1..n ----------

@@ -204,13 +204,15 @@ public class ChapterService {
      * 把已挂载的章节**摘下来**，变回独立章节（Q-56 / Q-57）：`scenario_id` 与 `chapter_no` 一起置空。
      *
      * **批次 23（D37，契约 §30.3）改了两处**：
-     * 1. 新前置：**所属剧本状态为「已发布」→ `40902`**（Q-57 的答案）。只看**剧本**状态，
+     * 1. 前置：**所属剧本状态为「已发布」或「已归档」→ `40902`**（Q-57）。只看**剧本**状态，
      *    不看章节自身状态——判据是「剧本已经在被别人开团/上架了」，与这一章是不是草稿无关。
-     *    （已归档的剧本不在本条前置里：契约 §30.3 的措辞就是「已发布」。）
+     *    批次 24 收尾（2026-10-19 用户拍板）把「已归档」也纳入：归档只是内容管理侧的状态，
+     *    已开团场次的「进度章节归属」照样会被摘走一层。⇒ **摘章节只对草稿剧本生效**。
      * 2. 摘除成功后，同剧本其余章节按原 `chapter_no` 升序**重排为连续 1..n**：
      *    只改 `chapter_no`，章节 id / 内容 / 归属 / 状态都不动；不留单独记录（操作痕迹看
      *    被摘那一章的 `updated_at`）。不重排的话，摘走中间章会留下 `1, 3, 4` 这样的空洞，
      *    而下一次 attach 又要避开这些号，序号空间会越来越碎。
+     *    **重排只发生在草稿剧本这一侧**——上面那道前置已经保证非草稿的剧本走不到这里。
      *
      * 重排必须规避 `uq_t_chapter_scenario_no` 唯一索引：直接把 `3` 改成 `2` 时，`2` 可能还
      * 被未处理的章节占着。做法是**同一事务里两段 flush**——先把同剧本剩余章节的 `chapter_no`
@@ -228,11 +230,12 @@ public class ChapterService {
         }
         String scenarioId = chapter.getScenarioId();
 
-        // Q-57：已发布的剧本不允许摘章节（只看剧本状态；不新增错误码，复用 40902）
-        if (ContentStatuses.SCENARIO_PUBLISHED.equals(
-                scenarioService.requireById(scenarioId).getStatus())) {
+        // Q-57：已发布 / 已归档的剧本不允许摘章节（只看剧本状态；不新增错误码，复用 40902）
+        String scenarioStatus = scenarioService.requireById(scenarioId).getStatus();
+        if (ContentStatuses.SCENARIO_PUBLISHED.equals(scenarioStatus)
+                || ContentStatuses.SCENARIO_ARCHIVED.equals(scenarioStatus)) {
             throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
-                    "所属剧本已发布，不能摘章节——摘走会让已开团场次的进度章节归属失效");
+                    "所属剧本已发布或已归档，不能摘章节——会破坏已开团场次的进度章节归属");
         }
 
         chapter.setScenarioId(null);
