@@ -31,6 +31,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 移除玩家卡 → 回仓库；重复移除幂等（不重复入仓） | {@link #removeOnPlayerCardReturnsItemToWarehouse()} |
  * | NPC 卡：移除仍丢弃、卸下无背包仍报错，仓库不变 | {@link #npcCardKeepsDiscardSemanticsAndNeverTouchesWarehouse()} |
  * | 玩家卡直接加物品 → `40000`（消息指明只能从仓库取）；NPC 卡不变 | {@link #directAddOnPlayerCardIsRejectedWhileNpcStillWorks()} |
+ * | 店铺持有的 `PLAYER` 类别卡按店铺卡处理：直接加 200、不进仓库取货链路 | {@link #shopOwnedPlayerKindCardIsTreatedAsShopCardAndStaysOutOfWarehouseFlow()} |
+ * | 玩家卡也保留 `40016` 守卫：卸下 / 移除已装备背包且卡上有散放物品 → 拒绝且状态不变 | {@link #playerCardKeepsBackpackNotEmptyGuardOnBothUnequipAndRemove()} |
  *
  * 数据用 {@link AbstractApiTest#suffix} 隔离（所有子类共用一个库）；物品 / 角色卡 / 账号都是本类现造的，
  * 断言既查接口响应也查库（`T_WAREHOUSE_ITEM` / `T_CHARACTER_ITEM`），不只看一边。
@@ -56,6 +58,7 @@ class WarehouseTransferFlowTest extends AbstractApiTest {
         Map<String, Object> warehouse = warehouseView(player);
         assertThat(warehouse.get("capacity")).isEqualTo(100);
         assertThat(warehouse.get("usedVolume")).isEqualTo(4);
+        assertUsedVolume(player, playerId, 4L);
         Map<String, Object> potionWarehouseRow = warehouseRowByItemId(warehouse, potion);
         assertThat(potionWarehouseRow.get("quantity")).as("发放时已按可堆叠合并单行").isEqualTo(3);
         String backpackRowId = warehouseItemIdOf(warehouseRowByItemId(warehouse, backpack));
@@ -74,6 +77,11 @@ class WarehouseTransferFlowTest extends AbstractApiTest {
                 .as("取空的背包行不再出现在明细里")
                 .noneMatch(row -> backpack.equals(row.get("itemId")));
         assertThat(warehouse.get("usedVolume")).isEqualTo(3);
+        assertUsedVolume(player, playerId, 3L);
+        // 归零行：数量写 0（与「扣数量、归零 → REMOVED」一致）
+        assertThat(jdbc.queryForObject(
+                "select quantity from public.t_warehouse_item where warehouse_item_id = ?",
+                Integer.class, backpackRowId)).as("背包归零行 quantity 应为 0").isEqualTo(0);
 
         // 装备背包后才有容量真源
         equipOk(player, cardId, rowIdOf(player, cardId, backpack), "BACKPACK");
@@ -94,6 +102,7 @@ class WarehouseTransferFlowTest extends AbstractApiTest {
         warehouse = warehouseView(player);
         assertThat(warehouse.get("items")).isEqualTo(List.of());
         assertThat(warehouse.get("usedVolume")).isEqualTo(0);
+        assertUsedVolume(player, playerId, 0L);
 
         // ---- 查库双向：两张表都真的写对了 ----
         assertThat(characterItemStatus(firstPotionRow)).isEqualTo("HELD");
@@ -177,6 +186,7 @@ class WarehouseTransferFlowTest extends AbstractApiTest {
         assertError(toCharacter(owner, rowId, otherCardId, 1),
                 HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
         assertThat(warehouseHeldQuantity(potion)).as("失败必须回滚扣减（不许凭空少）").isEqualTo(1);
+        assertUsedVolume(owner, ownerId, 1L);
 
         // 取到不存在的卡 → 40406
         assertError(toCharacter(owner, rowId, "it_missing_card_" + suffix, 1),
@@ -266,6 +276,11 @@ class WarehouseTransferFlowTest extends AbstractApiTest {
         assertThat(characterItemStatus(weaponRow)).isEqualTo("HELD");
         assertThat(itemsView(player, cardId).get("looseVolume")).isEqualTo(3);
         assertThat(warehouseHeldQuantity(weapon)).as("回背包不是回仓库").isZero();
+        // 回背包成功 → 仓库 usedVolume 仍是 0，且卡上该物品仍是 HELD 行
+        assertUsedVolume(player, playerId, 0L);
+        assertThat(jdbc.queryForList(
+                "select item_id from public.t_character_item where character_id = ? and status = 'HELD'",
+                String.class, cardId)).as("回背包后卡上仍有该物品的 HELD 行").contains(weapon);
     }
 
     // ==================== 卸下：无背包 → 玩家卡回仓库 ====================
@@ -293,6 +308,8 @@ class WarehouseTransferFlowTest extends AbstractApiTest {
         assertThat(data(post("/api/characters/" + cardId + "/items/" + backpackRow + "/remove", null, player))
                 .get("status")).isEqualTo("REMOVED");
         assertThat(warehouseHeldQuantity(backpack)).isEqualTo(1);
+        assertUsedVolume(player, playerId, 1L);
+        assertCardHasNoHeldItem(cardId, backpack);
 
         // 卡上已无装备背包：卸下武器 → 40013 情形 → 玩家卡**不报错、自动回仓库**
         Map<String, Object> unequipped = unequipOk(player, cardId, weaponRow);
@@ -301,6 +318,9 @@ class WarehouseTransferFlowTest extends AbstractApiTest {
         assertThat(characterItemStatus(weaponRow)).isEqualTo("REMOVED");
         assertThat(characterItemSlot(weaponRow)).isNull();
         assertThat(warehouseHeldQuantity(weapon)).as("卸下回仓库：仓库 +1").isEqualTo(1);
+        // 两边对齐：仓库 usedVolume = 背包 1 + 武器 2；卡上已无这两件物品的 HELD 行
+        assertUsedVolume(player, playerId, 3L);
+        assertCardHasNoHeldItem(cardId, weapon);
         assertThat(rowsOf(itemsView(player, cardId))).isEmpty();
         // 查库双向：仓库行真的在
         assertThat(jdbc.queryForObject(
@@ -339,7 +359,9 @@ class WarehouseTransferFlowTest extends AbstractApiTest {
         assertThat(unequipped.get("equipSlot")).isNull();
         assertThat(characterItemStatus(rowA)).isEqualTo("REMOVED");
         assertThat(warehouseHeldQuantity(weaponA)).isEqualTo(1);
-        // B 仍是散放的持有行
+        // 两边对齐：仓库 usedVolume = 回仓武器 2；卡上已无 A 的 HELD 行，B 仍是散放持有行
+        assertUsedVolume(player, playerId, 2L);
+        assertCardHasNoHeldItem(cardId, weaponA);
         assertThat(rowByItemId(itemsView(player, cardId), weaponB).get("status")).isEqualTo("HELD");
         assertThat(rowByItemId(itemsView(player, cardId), weaponB).get("equipSlot")).isNull();
     }
@@ -377,6 +399,8 @@ class WarehouseTransferFlowTest extends AbstractApiTest {
         assertThat(characterItemSlot(rowA)).as("仓库不足时槽位保持原样").isEqualTo("RIGHT_HAND");
         assertThat(characterItemStatus(rowA)).isEqualTo("HELD");
         assertThat(warehouseHeldQuantity(weaponA)).isZero();
+        // 两边对齐：整笔回滚后仓库仍是空仓（usedVolume = 0），卡上该行仍占槽
+        assertUsedVolume(player, playerId, 0L);
         assertThat(rowsOf(itemsView(player, cardId)))
                 .anyMatch(row -> rowA.equals(row.get("characterItemId")) && "RIGHT_HAND".equals(row.get("equipSlot")));
     }
@@ -407,12 +431,16 @@ class WarehouseTransferFlowTest extends AbstractApiTest {
         assertThat(removed.get("equipSlot")).isNull();
         assertThat(characterItemStatus(weaponRow)).isEqualTo("REMOVED");
         assertThat(warehouseHeldQuantity(weapon)).isEqualTo(1);
+        // 两边对齐：仓库 usedVolume = 回仓武器 2；卡上已无该物品的 HELD 行
+        assertUsedVolume(player, playerId, 2L);
+        assertCardHasNoHeldItem(cardId, weapon);
 
         // 再移除一次：幂等，**不会重复入仓**
         Map<String, Object> again = data(post(
                 "/api/characters/" + cardId + "/items/" + weaponRow + "/remove", null, player));
         assertThat(again.get("status")).isEqualTo("REMOVED");
         assertThat(warehouseHeldQuantity(weapon)).as("重复移除不能把同一件东西再塞一次仓库").isEqualTo(1);
+        assertUsedVolume(player, playerId, 2L);
     }
 
     // ==================== NPC 卡：丢弃语义 / 无背包报错，仓库不变 ====================
@@ -476,6 +504,101 @@ class WarehouseTransferFlowTest extends AbstractApiTest {
         String shop = createShopAndLogin("it_wt_directshop_" + suffix);
         String npcCardId = createNpc(shop, "直接加 NPC-" + suffix);
         assertThat(addItemOk(shop, npcCardId, backpack, 1).get("characterId")).isEqualTo(npcCardId);
+    }
+
+    // ==================== 店铺持有的 PLAYER 类别卡：按店铺卡处理（§31.5 口径）====================
+
+    /**
+     * 边界：**店家可以建 `characterKind = PLAYER` 的卡**（§14.2 明文「玩家与店家都能建自己的卡」），
+     * 但 §31.5 的「玩家卡 / NPC 卡」按**卡主的 `user_type`** 判，所以这张卡要按**店铺卡**处理：
+     *
+     * 1. 「直接加物品」成功（200）——玩家卡的 40000 不适用于它；
+     * 2. **不进玩家仓库链路**：玩家不能把仓库物品取到这张卡上（卡主不是该玩家 → `40302`）；
+     *    卡主自己也进不了取货端点（调用方非 `PLAYER` → `40300`）。
+     *
+     * 否证点：若有人把判定改成 `character_kind`，第 1 条会变成 40000；
+     * 若取货链路漏判卡主，第 2 条会成功或返回别的码。
+     */
+    @Test
+    void shopOwnedPlayerKindCardIsTreatedAsShopCardAndStaysOutOfWarehouseFlow() {
+        String admin = adminToken();
+        String shopLogin = "it_wt_shopcard_" + suffix;
+        String shop = createShopAndLogin(shopLogin);
+        String playerLogin = "it_wt_shopcardown_" + suffix;
+        String player = createUserAndLogin(playerLogin, Roles.PLAYER);
+        String playerId = userIdOf(playerLogin);
+
+        // 边界前提：这张卡的类别确实是 PLAYER，但卡主是店家（user_type = SHOP）
+        String cardId = createPlayerCard(shop, "店铺玩家类别卡-" + suffix);
+        assertThat(data(get("/api/characters/" + cardId, shop)).get("characterKind"))
+                .as("边界前提：卡的类别是 PLAYER（卡主却是店家）").isEqualTo("PLAYER");
+
+        String backpack = createItem(admin, backpackBody("WT 店铺卡包-" + suffix, 1, 10));
+
+        // 1) 按卡主 user_type 判 → 店铺卡：直接加物品成功（玩家卡 40000 不适用）
+        ResponseEntity<Map> added = addItem(shop, cardId, backpack, 1);
+        assertThat(added.getStatusCode())
+                .as("店铺持有的 PLAYER 类别卡应按店铺卡处理，直接加物品应当 200：%s", added.getBody())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(characterItemIdOf(data(added))).isNotBlank();
+
+        // 2) 不进玩家仓库链路：玩家取货到这张卡 → 40302（卡主不是该玩家），且仓库扣减回滚
+        String potion = createItem(admin, consumableBody("WT 店铺卡药水-" + suffix, 1));
+        grant(admin, playerId, potion, 1);
+        String potionRowId = warehouseItemIdOf(warehouseRowByItemId(warehouseView(player), potion));
+        assertError(toCharacter(player, potionRowId, cardId, 1),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertThat(warehouseHeldQuantity(potion))
+                .as("对店铺卡取货失败 → 仓库扣减必须回滚").isEqualTo(1);
+        assertUsedVolume(player, playerId, 1L);
+        // 卡主自己也进不了取货端点（非 PLAYER 调用 → 40300）：这张卡没有「从仓库取」的入口
+        assertError(toCharacter(shop, potionRowId, cardId, 1),
+                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+    }
+
+    // ==================== 玩家卡：40016 守卫（与 NPC 卡一致，§31.5 + Lead 裁定）====================
+
+    /**
+     * 玩家卡也保留批次 18 的 `40016`：卸下 / 移除**已装备背包**且卡上还有散放物品时拒绝。
+     *
+     * 这是**独立的契约风险**：玩家卡的卸下会有「放不下 → 回仓库」的改道（§31.5 第 4 步），
+     * 很容易把 40016 一起绕过；本用例用否证断言盯住「拒绝后状态一字未动、仓库没有多出行」。
+     */
+    @Test
+    void playerCardKeepsBackpackNotEmptyGuardOnBothUnequipAndRemove() {
+        String admin = adminToken();
+        String login = "it_wt_pcguard_" + suffix;
+        String player = createUserAndLogin(login, Roles.PLAYER);
+        String playerId = userIdOf(login);
+        String cardId = createPlayerCard(player, "玩家卡40016-" + suffix);
+
+        String backpack = createItem(admin, backpackBody("WT 玩家卡守卫包-" + suffix, 1, 10));
+        String weapon = createItem(admin, weaponBody("WT 玩家卡守卫剑-" + suffix, 1));
+        grant(admin, playerId, backpack, 1);
+        grant(admin, playerId, weapon, 1);
+        toCharacterOk(player, warehouseItemIdOf(warehouseRowByItemId(warehouseView(player), backpack)), cardId, 1);
+        String backpackRow = rowIdOf(player, cardId, backpack);
+        equipOk(player, cardId, backpackRow, "BACKPACK");
+        toCharacterOk(player, warehouseItemIdOf(warehouseRowByItemId(warehouseView(player), weapon)), cardId, 1);
+        String weaponRow = rowIdOf(player, cardId, weapon);
+
+        // 卡上有散放武器 → 卸下 / 移除已装备背包都 40016（玩家卡与 NPC 卡同一套规则）
+        assertError(post("/api/characters/" + cardId + "/items/" + backpackRow + "/unequip", null, player),
+                HttpStatus.BAD_REQUEST, ErrorCode.BACKPACK_NOT_EMPTY);
+        assertError(post("/api/characters/" + cardId + "/items/" + backpackRow + "/remove", null, player),
+                HttpStatus.BAD_REQUEST, ErrorCode.BACKPACK_NOT_EMPTY);
+
+        // 否证：拒绝后背包行仍持有且仍占槽、散放武器仍是持有行、仓库没有因为「回仓库」多出行
+        assertThat(characterItemStatus(backpackRow)).as("40016 拒绝后背包行必须仍 HELD").isEqualTo("HELD");
+        assertThat(characterItemSlot(backpackRow)).as("40016 拒绝后背包槽位必须仍是 BACKPACK").isEqualTo("BACKPACK");
+        assertThat(characterItemStatus(weaponRow)).as("40016 拒绝后散放武器必须仍 HELD").isEqualTo("HELD");
+        assertThat(characterItemSlot(weaponRow)).as("散放武器没有装备槽").isNull();
+        assertThat(warehouseHeldQuantity(backpack)).as("40016 不是「回仓库」：仓库不应多出背包").isZero();
+        assertThat(warehouseHeldQuantity(weapon)).as("武器没被改动，仓库仍为空").isZero();
+        assertThat(rowsOf(itemsView(player, cardId)))
+                .extracting(row -> row.get("characterItemId"))
+                .as("拒绝后卡上仍应有背包与武器两行")
+                .contains(backpackRow, weaponRow);
     }
 
     // ==================== 辅助 ====================
@@ -671,6 +794,43 @@ class WarehouseTransferFlowTest extends AbstractApiTest {
         return jdbc.queryForObject(
                 "select status from public.t_warehouse_item where warehouse_item_id = ?",
                 String.class, warehouseItemId);
+    }
+
+    /**
+     * 回仓「数量 / 体积两边对齐」的独立口径（§31.2：已占体积 = `Σ(T_ITEM.volume × quantity)`，只算 HELD）：
+     *
+     * 1. **直查库**算出的 `Σ(volume × quantity)` 必须等于 `expected`；
+     * 2. 接口 `GET /api/warehouse` 的 `usedVolume` 也必须等于同一个值。
+     *
+     * 为什么直查库而不复用接口 items 求和：接口的两个字段若同源同错，求和断言会一起绿；
+     * 用 SQL 独立算一遍才是否证性的（失败信息直接指出「库算 X / 接口 Y / 期望 Z」）。
+     */
+    private void assertUsedVolume(String playerToken, String playerId, long expected) {
+        Long dbSum = jdbc.queryForObject(
+                "select coalesce(sum(i.volume * wi.quantity), 0) "
+                        + "from public.t_warehouse_item wi "
+                        + "join public.t_warehouse w on w.warehouse_id = wi.warehouse_id "
+                        + "join public.t_item i on i.item_id = wi.item_id "
+                        + "where w.user_id = ? and wi.status = 'HELD'",
+                Long.class, playerId);
+        long dbValue = dbSum == null ? 0L : dbSum;
+        Number usedVolume = (Number) warehouseView(playerToken).get("usedVolume");
+        assertThat(dbValue)
+                .as("直查库的 HELD 行 Σ(volume×quantity) 应为 %s（数量 / 体积两边对齐）", expected)
+                .isEqualTo(expected);
+        assertThat(usedVolume.longValue())
+                .as("接口 usedVolume 应等于 HELD 行 Σ(volume×quantity)=%s", expected)
+                .isEqualTo(expected);
+    }
+
+    /** 卡上「持有中」的行里**不再包含**某物品（回仓后卡上不该还有它）。 */
+    private void assertCardHasNoHeldItem(String characterId, String itemId) {
+        List<String> heldItemIds = jdbc.queryForList(
+                "select item_id from public.t_character_item where character_id = ? and status = 'HELD'",
+                String.class, characterId);
+        assertThat(heldItemIds)
+                .as("回仓后卡上不应再有该物品的 HELD 行：%s", itemId)
+                .doesNotContain(itemId);
     }
 
     private void assertError(ResponseEntity<Map> resp, HttpStatus status, ErrorCode code) {

@@ -2640,6 +2640,27 @@ function b24PanelRow(panel, name) {
   return panel.locator('.npc-items-row').filter({ hasText: name }).first()
 }
 
+/**
+ * 等「取出到卡」弹窗里的**固定物品**行可见，并返回它的 locator。
+ *
+ * 为什么必须等：弹窗打开时先渲染 `el-skeleton`（`v-if="loading"`），仓库摘要与固定物品行在
+ * `v-else-if="warehouse"` 分支里——**弹窗可见 ≠ 内容已渲染**（实测约 160ms 后才出现，
+ * 见第 42 条 P1-1：`count()` 不会自动等待，会读到 0）。所以断言前先等元素可见，
+ * 失败信息里带上期望的物品名与「先 skeleton 后内容」的原因。
+ */
+async function b24WaitTakeDialogFixedItem(takeDialog, expectedName) {
+  const fixed = takeDialog.locator('[data-testid="warehouse-take-item-fixed"]')
+  try {
+    await fixed.waitFor({ state: 'visible', timeout: 15000 })
+  } catch {
+    throw new Error(
+      `取货弹窗里应出现固定的物品「${expectedName}」：弹窗先渲染 skeleton、加载完仓库摘要后才出内容，` +
+        '15s 内没等到该元素可见（`count()` 不会自动等待，不能在弹窗 visible 后立刻数）'
+    )
+  }
+  return fixed
+}
+
 await check(
   '批次24（改造第 32 条）：仓库发放 → 玩家仓库可见 → 取出到卡并装备 → 移除已装备物品回仓库且槽位空出 → 重开面板仍正确（§31.4/§31.5/§31.8）',
   async () => {
@@ -2727,10 +2748,9 @@ await check(
         .click()
       const takeDialog = playerPage.locator('[data-testid="warehouse-take-dialog"]')
       await takeDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const fixedBackpack = await b24WaitTakeDialogFixedItem(takeDialog, B24_DEMO_BACKPACK)
       must(
-        ((await takeDialog.locator('[data-testid="warehouse-take-item-fixed"]').innerText()) ?? '').includes(
-          B24_DEMO_BACKPACK
-        ),
+        ((await fixedBackpack.innerText()) ?? '').includes(B24_DEMO_BACKPACK),
         '从仓库行发起取货时，弹窗里的物品应是固定的那一行'
       )
       await pickSelectByText(playerPage, takeDialog.locator('[data-testid="warehouse-take-card-select"]'), cardName)
@@ -2793,10 +2813,9 @@ await check(
         .locator('[data-testid="my-warehouse-row-take"]')
         .click()
       await takeDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const fixedWeapon = await b24WaitTakeDialogFixedItem(takeDialog, B24_DEMO_WEAPON)
       must(
-        ((await takeDialog.locator('[data-testid="warehouse-take-item-fixed"]').innerText()) ?? '').includes(
-          B24_DEMO_WEAPON
-        ),
+        ((await fixedWeapon.innerText()) ?? '').includes(B24_DEMO_WEAPON),
         '取武器时弹窗里的物品应是固定的武器行'
       )
       await pickSelectByText(playerPage, takeDialog.locator('[data-testid="warehouse-take-card-select"]'), cardName)
@@ -4484,9 +4503,24 @@ await check(
       await opened.panel.locator('[data-testid="player-items-from-warehouse"]').click()
       const takeDialog = playerPage.locator('[data-testid="warehouse-take-dialog"]')
       await takeDialog.waitFor({ state: 'visible', timeout: 15000 })
+      // ⚠️ 弹窗可见时内部还是 skeleton；先等「固定卡」行可见再断言，不能立刻 `count()`
+      // （P1-1：`count()` 不自动等待，实测内容晚约 160ms 才渲染）。
+      const fixedCard = takeDialog.locator('[data-testid="warehouse-take-card-fixed"]')
+      try {
+        await fixedCard.waitFor({ state: 'visible', timeout: 15000 })
+      } catch {
+        throw new Error(
+          '从玩家卡面板打开取货弹窗后，「固定的角色卡」应在 15s 内可见：' +
+            '弹窗先渲染 skeleton、加载完仓库摘要与卡名后才出内容（`count()` 不会自动等待，不能在弹窗 visible 后立刻数）'
+        )
+      }
       must(
-        (await takeDialog.locator('[data-testid="warehouse-take-card-fixed"]').count()) === 1,
+        (await fixedCard.count()) === 1,
         '从玩家卡面板打开取货弹窗时，角色卡应是固定的（不让再选别的卡）'
+      )
+      must(
+        (await takeDialog.locator('[data-testid="warehouse-take-card-select"]').count()) === 0,
+        '角色卡固定时不该再出现「选卡」下拉（只能取到打开面板的那张卡）'
       )
       await pickSelectByText(
         playerPage,
