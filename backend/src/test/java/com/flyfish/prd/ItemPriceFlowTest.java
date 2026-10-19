@@ -255,6 +255,52 @@ class ItemPriceFlowTest extends AbstractApiTest {
                 .as("商店同样为空").isEmpty();
     }
 
+    // ==================== D46-①：停用店家 / 停用组不计入最低价 ====================
+
+    /**
+     * 批次 26 D46-①（契约 §33.6）：**停用店家 / 停用组的价格不计入最低价**。
+     *
+     * 实现（`ItemPriceService.activeShopIdsOfPlayer`）本来就只取「本组 + 状态正常」的店家、
+     * 且组必须启用；本批把它变成自动化判据。两层否定各打一次，且都断言**价格行仍留在库里**——
+     * 证明是「读侧过滤」而不是「停用时删了价」。
+     */
+    @Test
+    void disabledShopAndDisabledGroupAreExcludedFromLowestPrice() {
+        String admin = adminToken();
+        String group = createShopGroup(admin, "价格组I-" + suffix);
+        UserRef shopActive = createShop("it_ip_i_active_" + suffix, group);
+        UserRef shopDisabled = createShop("it_ip_i_disabled_" + suffix, group);
+        UserRef player = createPlayer("it_ip_i_player_" + suffix, group);
+        String item = createItem(admin, weaponBody("停用店家商品-" + suffix, 1));
+        String gold = createItem(admin, currencyBody("停用店家金币-" + suffix));
+
+        putPriceOk(shopActive.token(), shopActive.userId(), item, gold, 9);
+        putPriceOk(shopDisabled.token(), shopDisabled.userId(), item, gold, 3);
+
+        // 两家店都正常时：更便宜的 3 生效
+        assertThat(itemPriceService.lowestPriceForPlayer(player.userId(), item, gold)).contains(3);
+        assertThat(currencyPrices(catalogItem(player.token(), item)).get(0).get("unitPrice"))
+                .isEqualTo(3);
+
+        // 停用更便宜的那家店 → 它不再计入（最低价变 9），但价格行还在库里
+        post("/api/admin/users/" + shopDisabled.userId() + "/disable", null, admin);
+        assertThat(itemPriceService.lowestPriceForPlayer(player.userId(), item, gold))
+                .as("停用的店家不计入最低价").contains(9);
+        assertThat(currencyPrices(catalogItem(player.token(), item)).get(0).get("unitPrice"))
+                .isEqualTo(9);
+        assertThat(priceRowCount(shopDisabled.userId(), item, gold))
+                .as("店家停用不是删价格行（读侧过滤）").isEqualTo(1);
+
+        // 组停用 → 本组没有任何可买项：商店空、签名 empty
+        post("/api/admin/shop-groups/" + group + "/disable", null, admin);
+        assertThat(dataList(get("/api/shop/prices", player.token())))
+                .as("组停用后商店为空").isEmpty();
+        assertThat(itemPriceService.lowestPriceForPlayer(player.userId(), item, gold))
+                .as("组停用后最低价没有定义").isEmpty();
+        assertThat(priceRowCount(shopActive.userId(), item, gold))
+                .as("组停用同样不是删价格行").isEqualTo(1);
+    }
+
     // ==================== 定价的物品 / 货币前置 ====================
 
     @Test

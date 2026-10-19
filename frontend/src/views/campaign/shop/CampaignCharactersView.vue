@@ -7,6 +7,7 @@ import { campaignApi, campaignCharacterApi, npcApi } from '../../../api/endpoint
 import type { CampaignCharacterView, CampaignView, NpcCharacterView } from '../../../api/types'
 import { dict } from '../../../stores/dict'
 import { auth } from '../../../stores/auth'
+import PositionDialog from '../../../components/position/PositionDialog.vue'
 
 /**
  * 战役角色卡（店家侧，契约 §18）。
@@ -39,6 +40,17 @@ const addCharacterId = ref('')
 /** 最近一次「加卡」的响应（降级提示要用它 —— 不猜，看 `status`）。 */
 const lastAdded = ref<CampaignCharacterView | null>(null)
 const addedHint = ref('')
+
+/** 站位面板（批次 26 · §33.4 / D16）：只给自己的 NPC 卡放位；玩家卡由玩家自己的页面处理。 */
+const positionVisible = ref(false)
+const positionCharacterId = ref('')
+const positionCharacterName = ref('')
+
+function openPosition(row: CampaignCharacterView): void {
+  positionCharacterId.value = row.characterId
+  positionCharacterName.value = row.characterName ?? ''
+  positionVisible.value = true
+}
 
 /** 已启用的、我名下的 NPC 卡（草稿卡加不进战役：R4 → `40902`）。 */
 const selectableNpcs = computed(() => myNpcs.value.filter((n) => n.status === 'ACTIVE'))
@@ -324,8 +336,18 @@ watch(
         <el-table-column label="加入时间" width="180">
           <template #default="{ row }">{{ fmtDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="130" fixed="right">
+        <el-table-column label="操作" width="200" fixed="right">
           <template #default="{ row }">
+            <!-- 批次 26（§33.4 / D16）：给自己的 NPC 卡放位（玩家卡不在这页放位） -->
+            <el-button
+              v-if="row.canToggle"
+              link
+              type="primary"
+              data-testid="cc-position"
+              @click="openPosition(row)"
+            >
+              站位
+            </el-button>
             <el-button
               v-if="row.canToggle"
               link
@@ -347,9 +369,16 @@ watch(
 
       <el-text size="small" type="info" class="note">
         启停只有<b>卡主</b>能做（契约 §18.3 R9）：所以玩家的卡在这页<b>没有</b>启停按钮——点了也会被后端拒
-        <b>40302</b>。玩家的卡由玩家在「我的战役」里自己放、自己启停。
+        <b>40302</b>。玩家的卡由玩家在「我的战役」里自己放、自己启停。「站位」= 放位 / 移动 / 离场
+        （批次 26 · §33.4），只对自己名下的 NPC 卡出现。
       </el-text>
     </el-card>
+
+    <PositionDialog
+      v-model="positionVisible"
+      :character-id="positionCharacterId"
+      :character-name="positionCharacterName"
+    />
   </div>
 </template>
 

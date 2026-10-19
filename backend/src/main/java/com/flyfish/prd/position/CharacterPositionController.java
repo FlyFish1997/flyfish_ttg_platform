@@ -69,4 +69,29 @@ public class CharacterPositionController {
                                                               @RequestParam(required = false) String mapId) {
         return ApiResponse.ok(positionService.leave(characterId, CurrentUser.id(), mapId));
     }
+
+    // ---------- 批次 26（D16）：只读的「站位界面」数据 ----------
+    //
+    // 两个都是**只读**端点，权限与错误码全部复用既有判定（§33.2）：
+    // 卡不存在 / 不可见 → 40406；地图不在允许范围 → 40407；mapId 空白 → 40000。
+    // 与上面三个端点同一个控制器前缀（`/api/characters/{characterId}/position`）。
+
+    /** 可选地图列表（给「站到地图上」的下拉）。卡主可见即可读，按调用者类型分派（§15.2 同一张表）。 */
+    @GetMapping("/maps")
+    public ApiResponse<List<PositionDtos.AvailableMapView>> maps(@PathVariable String characterId) {
+        return ApiResponse.ok(positionService.availableMaps(characterId, CurrentUser.id()));
+    }
+
+    /**
+     * 定位面板数据（地图 + 地形格 + 生效落位 + 当前位置行）。
+     *
+     * `/maps/`（空末段）也映到这里：`mapId` 缺失 → `40000`，与既有「查位置」的缺参口径一致；
+     * 其余否定答案由服务层复用移动判定给出（`40406` / `40407`）。
+     */
+    @GetMapping({"/maps/{mapId}", "/maps/"})
+    public ApiResponse<PositionDtos.PositionMapView> map(
+            @PathVariable String characterId,
+            @PathVariable(required = false) String mapId) {
+        return ApiResponse.ok(positionService.positionMap(characterId, CurrentUser.id(), mapId));
+    }
 }

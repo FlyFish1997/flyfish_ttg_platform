@@ -6,6 +6,7 @@ import { npcApi, professionApi, raceApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
+import PositionDialog from '../../components/position/PositionDialog.vue'
 import type { NpcCharacterView, ProfessionView, RaceView } from '../../api/types'
 
 /**
@@ -32,6 +33,9 @@ const saving = ref(false)
 const acting = ref(false)
 const errorText = ref('')
 const toUserId = ref('')
+
+/** 站位面板（批次 26 · §33.4 / D16）：店家给自己的 NPC 卡放位 / 移动 / 离场。 */
+const positionVisible = ref(false)
 
 const form = reactive({
   characterName: '',
@@ -326,6 +330,8 @@ onMounted(() => {
           <div>
             <el-button @click="router.push('/npc-characters')">返回列表</el-button>
             <el-button :loading="loading" @click="load">刷新</el-button>
+            <!-- 批次 26（§33.4 / D16）：站位 = 放位 / 移动 / 离场（只读画布 + 点格选位） -->
+            <el-button type="primary" data-testid="npc-detail-position" @click="positionVisible = true">站位</el-button>
           </div>
         </div>
       </template>
@@ -501,6 +507,13 @@ onMounted(() => {
       卸下回背包、移除 = 丢弃——玩家卡那一套（只能从仓库取出 / 回仓库）不适用于这里。
     -->
     <CharacterItemsPanel v-if="detail" :character-id="characterId" character-kind="NPC" :character-name="detail.characterName ?? ''" />
+
+    <!-- 站位面板（批次 26 · §33.4 / D16）：放位 / 移动 / 离场；画布只读、点格选位 -->
+    <PositionDialog
+      v-model="positionVisible"
+      :character-id="characterId"
+      :character-name="detail?.characterName ?? ''"
+    />
   </div>
 </template>
 

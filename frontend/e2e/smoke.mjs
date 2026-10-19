@@ -5507,6 +5507,494 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 26（契约 §33）：D16 位置界面 —— 站位面板（放位 / 移动 / 离场）+ 第 47 / 48 条
+//
+// 背景（D16 原始缺口）：批次 8 起战斗「移动」要求**行动者在这张战斗地图上已有「在图中」的位置
+// 记录**（否则 `40000`）；但当时**没有放位的界面**，只能靠接口手工放。本批把「放位」变成可点界面：
+//   47（店家侧）：店家进 NPC 详情 → 站位 → 选自己的图 → 点格放位 → 移到相邻可通行格（体力可见地减少）
+//                 → 战斗页建战斗 + 加该 NPC 为参战者 → 战斗「移动」成功（**D16 缺口打通**）→ 离场；
+//   48（玩家侧）：玩家进「我的角色卡」→ 站位 → 地图下拉**只含自己在团战役的图**（构造一张不在团的图，
+//                 断言它不出现）→ 放位 → 移动 → 离场；接口层断言位置状态与坐标。
+//
+// 依赖（都在本批次内自建，不吃历史数据）：
+// - 新剧本 / 章节 / 发布 / 上架 / 战役 / 地图 全部走真实端点（界面用的就是这些端点）；
+// - 站位面板数据来自批次 26 新增的**两个只读端点**（`position/maps`、`position/maps/{mapId}`），
+//   写操作仍是批次 7 / 8 冻结的 `PUT .../position` 与 `POST .../leave`（一行未改）；
+// - 判据遵守「先等元素可见再断言」与「失败信息带实测值」。
+// =====================================================================================
+
+const B26_SCENARIO_NAME = `批次26冒烟剧本-${RUN}`
+const B26_CHAPTER_NAME = `批次26冒烟章节-${RUN}`
+const B26_MAP_NAME = `批次26冒烟地图-${RUN}`
+const B26_CAMPAIGN_NAME = `批次26冒烟战役-${RUN}`
+const B26_NPC_NAME = `批次26冒烟NPC-${RUN}`
+
+const B26_P_SCENARIO_NAME = `批次26冒烟玩家剧本-${RUN}`
+const B26_P_CHAPTER_NAME = `批次26冒烟玩家章节-${RUN}`
+const B26_P_MAP_NAME = `批次26冒烟玩家地图-${RUN}`
+const B26_P_CAMPAIGN_NAME = `批次26冒烟玩家战役-${RUN}`
+const B26_P_CARD_NAME = `批次26冒烟玩家卡-${RUN}`
+const B26_OUT_SCENARIO_NAME = `批次26冒烟圈外剧本-${RUN}`
+const B26_OUT_CHAPTER_NAME = `批次26冒烟圈外章节-${RUN}`
+const B26_OUT_MAP_NAME = `批次26冒烟圈外地图-${RUN}`
+
+/**
+ * 造一套「剧本 → 章节 → 发布 → 上架 →（可选）战役 → 地图」，返回各 id。
+ *
+ * 全走真实端点（界面也是这些端点）：`POST /api/scenarios`、`.../chapters`、`.../publish`、
+ * `POST /api/bookshelves/{id}/scenarios`、`POST /api/campaigns`、`POST /api/maps`。
+ * `campaignName` 省略 = 不建战役（用来造「玩家不在团」的图）。
+ */
+async function b26CreateScenarioCampaignMap(opts) {
+  const sc = await apiProbe(page, '/api/scenarios', 'POST', {
+    scenarioName: opts.scenarioName,
+    scenarioSummary: '批次 26 冒烟自动创建：D16 位置界面判据'
+  })
+  must(
+    sc.status === 200 && sc.body?.code === 0,
+    `建剧本「${opts.scenarioName}」失败：${sc.status}/${JSON.stringify(sc.body)}`
+  )
+  const scenarioId = sc.body.data.scenarioId
+
+  const ch = await apiProbe(page, `/api/scenarios/${scenarioId}/chapters`, 'POST', {
+    chapterNo: 1,
+    chapterName: opts.chapterName,
+    chapterContent: '批次 26 冒烟自动创建'
+  })
+  must(
+    ch.status === 200 && ch.body?.code === 0,
+    `建章节「${opts.chapterName}」失败：${ch.status}/${JSON.stringify(ch.body)}`
+  )
+  const chapterId = ch.body.data.chapterId
+
+  const pub = await apiProbe(page, `/api/scenarios/${scenarioId}/publish`, 'POST')
+  must(pub.body?.code === 0, `发布剧本失败：${JSON.stringify(pub.body)}`)
+
+  // 上架：剧本要先在书架上，战役才能被玩家看到（与批次 11 判据同一条链路）
+  const shelves = await apiProbe(page, '/api/bookshelves/mine', 'GET')
+  must(
+    shelves.body?.code === 0 && (shelves.body.data ?? []).length > 0,
+    `店家应该至少有一个书架：${JSON.stringify(shelves.body)}`
+  )
+  const shelve = await apiProbe(page, `/api/bookshelves/${shelves.body.data[0].bookshelfId}/scenarios`, 'POST', {
+    scenarioId
+  })
+  must(shelve.body?.code === 0, `上架剧本失败：${JSON.stringify(shelve.body)}`)
+
+  let campaignId = null
+  if (opts.campaignName) {
+    const cp = await apiProbe(page, '/api/campaigns', 'POST', {
+      campaignName: opts.campaignName,
+      scenarioId
+    })
+    must(
+      cp.status === 200 && cp.body?.code === 0,
+      `建战役「${opts.campaignName}」失败：${cp.status}/${JSON.stringify(cp.body)}`
+    )
+    campaignId = cp.body.data.campaignId
+  }
+
+  const mv = await apiProbe(page, '/api/maps', 'POST', {
+    chapterId,
+    mapName: opts.mapName,
+    rowCount: opts.rowCount ?? 3,
+    colCount: opts.colCount ?? 4,
+    mapType: 'OUTDOOR'
+  })
+  must(
+    mv.status === 200 && mv.body?.code === 0,
+    `建图「${opts.mapName}」失败：${mv.status}/${JSON.stringify(mv.body)}`
+  )
+
+  return { scenarioId, chapterId, campaignId, mapId: mv.body.data.mapId }
+}
+
+/** 打开某个角色的「站位」弹窗并选中指定地图（等 `position-current-map` 文案变成它再往下走）。 */
+async function b26OpenPositionOnMap(target, openButtonLocator, mapName) {
+  await openButtonLocator.click()
+  const dialog = target.locator('[data-testid="position-dialog"]')
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  const mapSelect = dialog.locator('[data-testid="position-map-select"]')
+  await mapSelect.waitFor({ state: 'visible', timeout: 15000 })
+  await pickSelectByText(target, mapSelect, mapName)
+  // 选图后是**异步重载**：等「当前地图」文案真的变成目标图，再等画布渲染（避免读到上一张图的画面）
+  await target.waitForFunction(
+    (name) => document.querySelector('[data-testid="position-current-map"]')?.textContent?.trim() === name,
+    mapName,
+    { timeout: 15000 }
+  )
+  await dialog.locator('[data-testid="position-canvas"]').waitFor({ state: 'visible', timeout: 15000 })
+  return dialog
+}
+
+/** 等弹窗里画布格子数 = 行 × 列（画布是 v-for 渲染，全部格子同时出现）。 */
+async function b26WaitCellCount(target, expected) {
+  await target.waitForFunction(
+    (want) => document.querySelectorAll('[data-testid="position-canvas"] button').length === want,
+    expected,
+    { timeout: 15000 }
+  )
+}
+
+/** 点画布上的某一格（绝对坐标；按 data-row / data-col 定位，不依赖 testid 变化）。 */
+async function b26ClickCell(target, rowNo, colNo) {
+  const cell = target.locator(
+    `[data-testid="position-canvas"] button[data-row="${rowNo}"][data-col="${colNo}"]`
+  )
+  await cell.click()
+}
+
+/** 等「当前坐标」显示成期望值。 */
+async function b26WaitCoord(target, expected) {
+  await target.waitForFunction(
+    (want) => document.querySelector('[data-testid="position-coord"]')?.textContent?.trim() === want,
+    expected,
+    { timeout: 15000 }
+  )
+}
+
+/** 等「位置状态」文案变成期望值（字典 POSITION_STATUS：在图上 / 已离场）。 */
+async function b26WaitStatusText(target, expected) {
+  await target.waitForFunction(
+    (want) => document.querySelector('[data-testid="position-status"]')?.textContent?.trim() === want,
+    expected,
+    { timeout: 15000 }
+  )
+}
+
+/** 读「体力 当前 / 上限」里的当前值（不是数字时返回 NaN，调用方据此给可读失败信息）。 */
+async function b26StaminaOf(target) {
+  const text = ((await target.locator('[data-testid="position-stamina"]').innerText()) ?? '').trim()
+  const m = /^(\d+)\s*\/\s*(\d+)$/.exec(text)
+  return m ? { current: Number(m[1]), cap: Number(m[2]), text } : { current: NaN, cap: NaN, text }
+}
+
+// ---------- 第 47 条：店家给 NPC 站位 → 战斗 MOVE → 离场（D16 原始缺口） ----------
+await check(
+  '批次26：店家在 NPC 详情用「站位」放位 → 移到相邻格（体力减少）→ 战斗页对同一角色发「移动」成功（D16 缺口打通）→ 离场（§33.2/§33.4/§33.5）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 造一套全新的 剧本 / 章节 / 战役 / 地图（3×4，全默认可通行）----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B26_SCENARIO_NAME,
+      chapterName: B26_CHAPTER_NAME,
+      campaignName: B26_CAMPAIGN_NAME,
+      mapName: B26_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `新战役 / 新地图应已建好：${JSON.stringify(fresh)}`)
+
+    // ---------- ② 建 NPC 卡并启用，放进这个战役（战斗加参战者要求「在用」）----------
+    const characterId = await createAndEnableNpc(B26_NPC_NAME)
+    await placeCampaignCharacter(fresh.campaignId, characterId, B26_NPC_NAME)
+
+    // ---------- ③ NPC 详情 → 「站位」→ 选自己的图 → 点格放位 ----------
+    await page.goto(`${BASE}/npc-characters/${characterId}`, { waitUntil: 'domcontentloaded' })
+    const positionButton = page.locator('[data-testid="npc-detail-position"]')
+    await positionButton.waitFor({ state: 'visible', timeout: 15000 })
+    const dialog = await b26OpenPositionOnMap(page, positionButton, B26_MAP_NAME)
+    await b26WaitCellCount(page, 12)
+    must(
+      ((await dialog.locator('[data-testid="position-coord"]').innerText()) ?? '').trim() === '未放位',
+      `新角色在这张图上应显示「未放位」：实际「${(await dialog.locator('[data-testid="position-coord"]').innerText()).trim()}」`
+    )
+
+    // 放位前没有位置行，面板体力显示「—」；放位（进入格子）后服务端把「未初始化 = 满值」落库并扣 1，
+    // 所以断言的是「当前 = 上限 − 1」，而不是拿放位前的「—」去比。
+    await b26ClickCell(page, 0, 0)
+    await b26WaitCoord(page, '(0, 0)')
+    await b26WaitStatusText(page, '在图上')
+    const staminaAfterPlace = await b26StaminaOf(page)
+    must(
+      Number.isFinite(staminaAfterPlace.current) && Number.isFinite(staminaAfterPlace.cap),
+      `放位后应显示体力「当前 / 上限」：实际「${staminaAfterPlace.text}」`
+    )
+    must(
+      staminaAfterPlace.current === staminaAfterPlace.cap - 1,
+      `放位（进入格子）应从满值扣 1 点体力：实际「${staminaAfterPlace.text}」（未初始化 = 满值，进入格子消耗 1）`
+    )
+
+    // ---------- ④ 移到相邻可通行格 (0,1)：坐标变化 + 体力再减 1 ----------
+    await b26ClickCell(page, 0, 1)
+    await b26WaitCoord(page, '(0, 1)')
+    const staminaAfterMove = await b26StaminaOf(page)
+    must(
+      staminaAfterMove.current === staminaAfterPlace.current - 1,
+      `移动到相邻格应再扣 1 点体力：放位后「${staminaAfterPlace.text}」、移动后「${staminaAfterMove.text}」`
+    )
+    // 接口层真值：位置行 = ON_MAP / (0,1)
+    const positionProbe = await apiProbe(page, `/api/characters/${characterId}/position?mapId=${fresh.mapId}`, 'GET')
+    must(
+      positionProbe.status === 200 && positionProbe.body?.code === 0,
+      `读位置失败：${positionProbe.status}/${JSON.stringify(positionProbe.body)}`
+    )
+    must(
+      positionProbe.body.data.status === 'ON_MAP' &&
+        positionProbe.body.data.rowNo === 0 &&
+        positionProbe.body.data.colNo === 1,
+      `接口里位置应是 ON_MAP / (0,1)：实际 ${JSON.stringify({
+        status: positionProbe.body.data.status,
+        row: positionProbe.body.data.rowNo,
+        col: positionProbe.body.data.colNo
+      })}`
+    )
+    await dialog.locator('[data-testid="position-close"]').click()
+    await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+    // ---------- ⑤ 战斗页：建战斗 → 加该 NPC → 发一次「移动」（D16 原缺口：以前没有位置记录会失败）----------
+    await page.goto(`${BASE}/campaigns/${fresh.campaignId}/battles`, { waitUntil: 'domcontentloaded' })
+    const btCreate = page.locator('[data-testid="bt-create-button"]')
+    await btCreate.waitFor({ state: 'visible', timeout: 15000 })
+    await page.waitForFunction(
+      () => {
+        const btn = document.querySelector('[data-testid="bt-create-button"]')
+        return btn !== null && !btn.hasAttribute('disabled')
+      },
+      null,
+      { timeout: 15000 }
+    )
+    await page.locator('[data-testid="bt-map-select"]').click()
+    await pickDropdownItemByText(page, B26_MAP_NAME)
+    await page.locator('[data-testid="bt-map-select"]').press('Escape')
+    await btCreate.click()
+    await page.locator('[data-testid="bt-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+
+    const participantSelect = page.locator('[data-testid="bt-participant-select"]')
+    await participantSelect.waitFor({ state: 'visible', timeout: 15000 })
+    await participantSelect.click()
+    await pickDropdownItemByText(page, B26_NPC_NAME)
+    await participantSelect.press('Escape')
+    await page.locator('[data-testid="bt-add-participant"]').click()
+    await waitForRowText(page.locator('[data-testid="bt-participants"]'), B26_NPC_NAME)
+
+    // 先手结算（与批次 11 判据同一路径，避免行动顺序没结算时的边缘行为）
+    await page.locator('[data-testid="bt-initiative-button"]').click()
+    await page.waitForFunction(
+      () => {
+        const cells = Array.from(document.querySelectorAll('[data-testid="bt-initiative"]'))
+        return cells.length > 0 && cells.every((c) => /^\d+$/.test((c.textContent ?? '').trim()))
+      },
+      null,
+      { timeout: 15000 }
+    )
+
+    // 移动：行动者 = 刚才放好位的 NPC，目标格 (1,1)（默认全图可通行）
+    const actorSelect = page.locator('[data-testid="bt-actor-select"]')
+    await actorSelect.click()
+    await pickDropdownItemByText(page, B26_NPC_NAME)
+    await actorSelect.press('Escape')
+    await typeInto(page.locator('[data-testid="bt-to-row"] input'), 1)
+    await typeInto(page.locator('[data-testid="bt-to-col"] input'), 1)
+    await page.locator('[data-testid="bt-move-button"]').click()
+    const resultPanel = page.locator('[data-testid="bt-action-result"]')
+    await resultPanel
+      .locator('.el-descriptions__body')
+      .waitFor({ state: 'visible', timeout: 15000 })
+      .catch(async () => {
+        const flash = (await page.locator('.el-message').allInnerTexts()).join(' | ')
+        throw new Error(
+          `战斗「移动」没有产出行动结果（D16 缺口是否真的打通？）：页面提示=${flash}；` +
+            `位置接口=${JSON.stringify(positionProbe.body.data)}`
+        )
+      })
+    const resultText = await resultPanel.innerText()
+    must(resultText.includes('移动'), `行动结果里应显示行动类型「移动」，实际：${resultText}`)
+    must(resultText.includes('行动ID'), '行动结果里应有行动ID')
+
+    // ---------- ⑥ 离场：回 NPC 详情 → 站位 → 同一张图 → 「离场」 → 状态变已离场 ----------
+    await page.goto(`${BASE}/npc-characters/${characterId}`, { waitUntil: 'domcontentloaded' })
+    await positionButton.waitFor({ state: 'visible', timeout: 15000 })
+    const leaveDialog = await b26OpenPositionOnMap(page, positionButton, B26_MAP_NAME)
+    await b26WaitCellCount(page, 12)
+    // 战斗「移动」会**把位置写回 T_CHARACTER_POSITION**（BattleService 的 `update ... set row_no/col_no`），
+    // 所以战斗里移到 (1,1) 之后，面板上读到的当前坐标应是 (1,1)——不是放位阶段留下的 (0,1)。
+    await b26WaitCoord(page, '(1, 1)')
+    await leaveDialog.locator('[data-testid="position-leave"]').click()
+    await page.locator('.el-message-box').getByRole('button', { name: '确认离场' }).click()
+    await b26WaitStatusText(page, '已离场')
+    const afterLeave = await apiProbe(page, `/api/characters/${characterId}/position?mapId=${fresh.mapId}`, 'GET')
+    must(
+      afterLeave.body?.code === 0 && afterLeave.body?.data?.status === 'OFF_MAP',
+      `离场后接口里位置状态应是 OFF_MAP：实际 ${JSON.stringify(afterLeave.body?.data)}`
+    )
+    must(
+      await leaveDialog.locator('[data-testid="position-leave"]').isDisabled(),
+      '已经离场后「离场」按钮应为禁用（没有可离的位置）'
+    )
+
+    await page.screenshot({ path: path.join(OUT, '47-position-npc.png') })
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `店家站位 / 战斗移动这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// ---------- 第 48 条：玩家给自己的卡站位（地图下拉只含在团战役的图） ----------
+await check(
+  '批次26：玩家在「我的角色卡」用「站位」放位 / 移动 / 离场；地图下拉只含自己在团战役的图（§33.2/§33.4/§33.5）',
+  async () => {
+    await ensureShopSession()
+    const shopErrorsBefore = pageErrors.length
+
+    // ---------- ① 店家侧准备：两套剧本各一张图；只有第一套有「玩家在团」的战役 ----------
+    const inCampaign = await b26CreateScenarioCampaignMap({
+      scenarioName: B26_P_SCENARIO_NAME,
+      chapterName: B26_P_CHAPTER_NAME,
+      campaignName: B26_P_CAMPAIGN_NAME,
+      mapName: B26_P_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!inCampaign.campaignId, `玩家在团战役应已建好：${JSON.stringify(inCampaign)}`)
+
+    // 圈外：另一套剧本 + 地图，**没有玩家在团的战役**（玩家地图下拉不该出现它）
+    await b26CreateScenarioCampaignMap({
+      scenarioName: B26_OUT_SCENARIO_NAME,
+      chapterName: B26_OUT_CHAPTER_NAME,
+      campaignName: null,
+      mapName: B26_OUT_MAP_NAME,
+      rowCount: 2,
+      colCount: 2
+    })
+
+    // 把 demo_player 拉进第一套战役（组闸：demo_player 与 demo_shop 同组）
+    const playerSearch = await apiProbe(
+      page,
+      `/api/players?keyword=${encodeURIComponent(PLAYER_USER)}`,
+      'GET'
+    )
+    must(
+      playerSearch.status === 200 && playerSearch.body?.code === 0,
+      `店家搜玩家失败：${playerSearch.status}/${JSON.stringify(playerSearch.body)}`
+    )
+    const demoPlayer = (playerSearch.body.data ?? []).find((p) => p.loginName === PLAYER_USER)
+    must(!!demoPlayer?.userId, `应能搜到演示玩家 ${PLAYER_USER}：${JSON.stringify(playerSearch.body.data)}`)
+    const addMember = await apiProbe(page, `/api/campaigns/${inCampaign.campaignId}/members`, 'POST', {
+      userId: demoPlayer.userId
+    })
+    must(
+      addMember.status === 200 && addMember.body?.code === 0,
+      `把演示玩家拉进战役失败：${addMember.status}/${JSON.stringify(addMember.body)}`
+    )
+
+    // ---------- ② 玩家侧：登录 → 新建自己的卡 → 我的角色卡 → 「站位」 ----------
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const madeCard = await apiProbe(playerPage, '/api/characters', 'POST', {
+        characterName: B26_P_CARD_NAME
+      })
+      must(
+        madeCard.status === 200 && madeCard.body?.code === 0,
+        `玩家建卡失败：${madeCard.status}/${JSON.stringify(madeCard.body)}`
+      )
+      const playerCharacterId = madeCard.body.data.characterId
+
+      await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+      const cardRow = playerPage.locator('.el-table__row').filter({ hasText: B26_P_CARD_NAME }).first()
+      await cardRow.waitFor({ state: 'visible', timeout: 15000 })
+      const positionButton = cardRow.locator('[data-testid="my-card-position"]')
+      await positionButton.waitFor({ state: 'visible', timeout: 15000 })
+
+      await positionButton.click()
+      const dialog = playerPage.locator('[data-testid="position-dialog"]')
+      await dialog.waitFor({ state: 'visible', timeout: 15000 })
+      const mapSelect = dialog.locator('[data-testid="position-map-select"]')
+      await mapSelect.waitFor({ state: 'visible', timeout: 15000 })
+      const mapOptions = await selectOptionTexts(playerPage, mapSelect)
+      must(
+        mapOptions.some((t) => t.includes(B26_P_MAP_NAME)),
+        `玩家地图下拉应含「在团战役」的图「${B26_P_MAP_NAME}」：实际 ${JSON.stringify(mapOptions)}`
+      )
+      must(
+        mapOptions.some((t) => t.includes(B26_P_CAMPAIGN_NAME)),
+        `玩家地图下拉应显示战役上下文「${B26_P_CAMPAIGN_NAME}」（§33.2：玩家视角带 campaignName）：实际 ${JSON.stringify(
+          mapOptions
+        )}`
+      )
+      must(
+        !mapOptions.some((t) => t.includes(B26_OUT_MAP_NAME)),
+        `不在团战役的图「${B26_OUT_MAP_NAME}」不该出现在玩家下拉里：实际 ${JSON.stringify(mapOptions)}`
+      )
+
+      await pickSelectByText(playerPage, mapSelect, B26_P_MAP_NAME)
+      await playerPage.waitForFunction(
+        (name) => document.querySelector('[data-testid="position-current-map"]')?.textContent?.trim() === name,
+        B26_P_MAP_NAME,
+        { timeout: 15000 }
+      )
+      await dialog.locator('[data-testid="position-canvas"]').waitFor({ state: 'visible', timeout: 15000 })
+      await b26WaitCellCount(playerPage, 12)
+      must(
+        ((await dialog.locator('[data-testid="position-map-source"]').innerText()) ?? '').includes(
+          B26_P_CAMPAIGN_NAME
+        ),
+        `地图来源应显示在团战役「${B26_P_CAMPAIGN_NAME}」：实际「${(
+          await dialog.locator('[data-testid="position-map-source"]').innerText()
+        ).trim()}」`
+      )
+
+      // ---------- ③ 放位 (0,0) → 移动 (0,2)（全默认可通行）----------
+      // 放位前没有位置行、体力显示「—」；放位后「未初始化 = 满值」落库并扣 1 → 当前 = 上限 − 1。
+      await b26ClickCell(playerPage, 0, 0)
+      await b26WaitCoord(playerPage, '(0, 0)')
+      await b26WaitStatusText(playerPage, '在图上')
+      const staminaAfterPlace = await b26StaminaOf(playerPage)
+      must(
+        Number.isFinite(staminaAfterPlace.current) && Number.isFinite(staminaAfterPlace.cap),
+        `玩家放位后应显示体力「当前 / 上限」：实际「${staminaAfterPlace.text}」`
+      )
+      must(
+        staminaAfterPlace.current === staminaAfterPlace.cap - 1,
+        `玩家放位应从满值扣 1 点体力：实际「${staminaAfterPlace.text}」`
+      )
+      await b26ClickCell(playerPage, 0, 2)
+      await b26WaitCoord(playerPage, '(0, 2)')
+      let positionProbe = await apiProbe(
+        playerPage,
+        `/api/characters/${playerCharacterId}/position?mapId=${inCampaign.mapId}`,
+        'GET'
+      )
+      must(
+        positionProbe.body?.code === 0 &&
+          positionProbe.body?.data?.status === 'ON_MAP' &&
+          positionProbe.body?.data?.rowNo === 0 &&
+          positionProbe.body?.data?.colNo === 2,
+        `接口里玩家卡位置应是 ON_MAP / (0,2)：实际 ${JSON.stringify(positionProbe.body?.data)}`
+      )
+
+      // ---------- ④ 离场 → 状态 OFF_MAP（行保留）----------
+      await dialog.locator('[data-testid="position-leave"]').click()
+      await playerPage.locator('.el-message-box').getByRole('button', { name: '确认离场' }).click()
+      await b26WaitStatusText(playerPage, '已离场')
+      positionProbe = await apiProbe(
+        playerPage,
+        `/api/characters/${playerCharacterId}/position?mapId=${inCampaign.mapId}`,
+        'GET'
+      )
+      must(
+        positionProbe.body?.code === 0 && positionProbe.body?.data?.status === 'OFF_MAP',
+        `玩家离场后接口里位置状态应是 OFF_MAP：实际 ${JSON.stringify(positionProbe.body?.data)}`
+      )
+
+      await playerPage.screenshot({ path: path.join(OUT, '48-position-player.png') })
+      must(playerErrors.length === 0, `玩家站位这条链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+    } finally {
+      await playerContext.close()
+    }
+
+    const shopErrors = pageErrors.slice(shopErrorsBefore)
+    must(shopErrors.length === 0, `店家侧准备这条链路不该有未捕获异常：${shopErrors.join(' | ')}`)
+  }
+)
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

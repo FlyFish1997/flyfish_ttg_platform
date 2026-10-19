@@ -860,6 +860,251 @@ class PositionFlowTest extends AbstractApiTest {
         return new CampaignAccess(shop, player, playerId, campaignId, memberId, scenarioId, mapId, playerCard);
     }
 
+    // ==================== 批次 26（D16）：只读的「站位界面」数据 ====================
+
+    /**
+     * 店家视角的可选地图列表（§33.2 第一行）：**自己名下的图**，按 `createdAt` 升序。
+     *
+     * 独立章节的图没有剧本名、店家的图没有战役上下文 → 两个 `null` 字段各验一次；
+     * 字段集合逐字钉住（前端下拉按这 9 个字段取值）。
+     */
+    @Test
+    void availableMapsForShopListsOwnMapsInCreatedOrder() {
+        String token = createShopAndLogin(login("amshop"));
+        String map1 = newMap(token, "可选图一", 3, 3);
+        String map2 = newMap(token, "可选图二", 4, 2);
+        String npc = newNpc(token, "可选地图NPC");
+
+        List<Map<String, Object>> rows = availableMapsOf(token, npc);
+        assertThat(rows).hasSize(2);
+        assertThat(mapIdsOf(rows)).as("按 createdAt 升序 = 创建顺序").containsExactly(map1, map2);
+
+        Map<String, Object> first = rows.get(0);
+        assertThat(first.keySet()).as("字段与 §33.2 冻结形状一致")
+                .containsExactlyInAnyOrder("mapId", "mapName", "rowCount", "colCount",
+                        "chapterId", "chapterName", "scenarioName", "campaignId", "campaignName");
+        assertThat(first.get("mapName")).isEqualTo("位置测试图_可选图一_" + suffix);
+        assertThat(first.get("rowCount")).isEqualTo(3);
+        assertThat(first.get("colCount")).isEqualTo(3);
+        assertThat(first.get("chapterId")).isNotNull();
+        assertThat(first.get("chapterName")).isEqualTo("位置测试_可选图一_" + suffix);
+        assertThat(first.get("scenarioName")).as("独立章节的图没有剧本名").isNull();
+        assertThat(first.get("campaignId")).as("店家的图没有战役上下文").isNull();
+        assertThat(first.get("campaignName")).isNull();
+    }
+
+    /**
+     * 玩家视角的可选地图列表：只出**在团（ACTIVE）且战役未结束（OPEN）**的战役所挂剧本的章节下的图。
+     *
+     * 两类"不该出现"都构造出来：同一店家但不在玩家战役下的图、**已结束战役**的图；
+     * 命中的那条要带 `campaignId` / `campaignName` / `scenarioName`。
+     */
+    @Test
+    void availableMapsForPlayerShowsOnlyOpenCampaignScenarioMaps() {
+        String shop = createShopAndLogin(login("amshop2"));
+        String player = createUserAndLogin("it_pos_amp_" + suffix, Roles.PLAYER);
+        String playerId = userIdOf(player);
+
+        // 在团 + 未结束：剧本 → 章节 → 图 → 战役 → 拉人
+        String scenario = newScenario(shop, "可选剧本A");
+        post("/api/scenarios/" + scenario + "/publish", null, shop);
+        shelveScenario(shop, scenario, "可选书架A");
+        String chapter = newChapter(shop, scenario, 1, "可选章节A");
+        String campaignMap = newMapForChapter(shop, chapter, "可选图A", 4, 4);
+        String campaign = newCampaign(shop, scenario, "可选战役");
+        addMember(shop, campaign, playerId);
+        String playerCard = newPlayerCard(player, "可选地图玩家卡");
+
+        // 不出现的两类：不在玩家战役下的图；已结束战役的图
+        String outsideMap = newMap(shop, "非参战图", 3, 3);
+        String scenario2 = newScenario(shop, "可选剧本B");
+        post("/api/scenarios/" + scenario2 + "/publish", null, shop);
+        shelveScenario(shop, scenario2, "可选书架B");
+        String chapter2 = newChapter(shop, scenario2, 1, "可选章节B");
+        String finishedMap = newMapForChapter(shop, chapter2, "已结束战役图", 2, 2);
+        String finishedCampaign = newCampaign(shop, scenario2, "已结束战役");
+        addMember(shop, finishedCampaign, playerId);
+        post("/api/campaigns/" + finishedCampaign + "/finish", null, shop);
+
+        List<Map<String, Object>> rows = availableMapsOf(player, playerCard);
+        assertThat(mapIdsOf(rows)).containsExactly(campaignMap);
+        Map<String, Object> row = rows.get(0);
+        assertThat(row.get("campaignId")).isEqualTo(campaign);
+        assertThat(row.get("campaignName")).isEqualTo("位置测试战役_可选战役_" + suffix);
+        assertThat(row.get("scenarioName")).isEqualTo("位置测试剧本_可选剧本A_" + suffix);
+        assertThat(row.get("chapterName")).isEqualTo("位置测试章节_可选章节A_" + suffix);
+        assertThat(mapIdsOf(rows)).doesNotContain(outsideMap, finishedMap);
+    }
+
+    /** 两个新端点都是**卡主可见**才算数：别人的卡 / 不存在的卡 → `40406`。 */
+    @Test
+    void availableMapsRequiresCardVisible() {
+        String owner = createShopAndLogin(login("amown"));
+        String other = createShopAndLogin(login("amoth"));
+        String npc = newNpc(owner, "可选地图归属NPC");
+
+        assertError(readAvailableMaps(other, npc),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_NOT_FOUND.code());
+        assertError(readAvailableMaps(owner, "it_missing_" + suffix),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_NOT_FOUND.code());
+    }
+
+    /**
+     * 定位面板：地图元信息 + **5×5 地形格**（行列升序）+ 两栋生效落位（含建筑名与出入口标记）。
+     *
+     * 数据是**两份并列**的（§33.3）：地形格原样、落位格原样，服务端不合并——所以这里分别断言。
+     */
+    @Test
+    void positionPanelReturnsMapCellsAndEffectivePlacements() {
+        Fixture f = newFixture();
+        Map<String, Object> panel = panelOf(f.token, f.characterId, f.mapId);
+
+        Map<String, Object> map = mapOf(panel);
+        assertThat(map.keySet()).containsExactlyInAnyOrder(
+                "mapId", "mapName", "rowCount", "colCount", "mapType");
+        assertThat(map.get("mapId")).isEqualTo(f.mapId);
+        assertThat(map.get("mapName")).isEqualTo("位置测试图_两栋楼_" + suffix);
+        assertThat(map.get("rowCount")).isEqualTo(5);
+        assertThat(map.get("colCount")).isEqualTo(5);
+        assertThat(map.get("mapType")).isEqualTo("INDOOR");
+
+        List<Map<String, Object>> cells = cellsOfPanel(panel);
+        assertThat(cells).as("5×5 地形格全部返回").hasSize(25);
+        assertThat(cells.get(0).keySet()).containsExactlyInAnyOrder(
+                "rowNo", "colNo", "cellType", "passable", "moveCost", "effectDesc");
+        assertThat(cells.get(0).get("rowNo")).isEqualTo(0);
+        assertThat(cells.get(0).get("colNo")).isEqualTo(0);
+        assertThat(cells.get(cells.size() - 1).get("rowNo")).isEqualTo(4);
+        assertThat(cells.get(cells.size() - 1).get("colNo")).isEqualTo(4);
+        for (int i = 1; i < cells.size(); i++) {
+            int prevRow = (Integer) cells.get(i - 1).get("rowNo");
+            int prevCol = (Integer) cells.get(i - 1).get("colNo");
+            int row = (Integer) cells.get(i).get("rowNo");
+            int col = (Integer) cells.get(i).get("colNo");
+            assertThat(row > prevRow || (row == prevRow && col > prevCol))
+                    .as("cells 必须按行列升序：(%s,%s) 之后是 (%s,%s)", prevRow, prevCol, row, col)
+                    .isTrue();
+        }
+        assertThat(cells.get(0).get("cellType")).isEqualTo(MapCellTypes.FLOOR);
+        assertThat(cells.get(0).get("passable")).isEqualTo(1);
+        assertThat(cells.get(0).get("moveCost")).isEqualTo(1);
+
+        List<Map<String, Object>> placements = placementsOfPanel(panel);
+        assertThat(placements).as("两栋生效落位都在").hasSize(2);
+        Map<String, Object> placementA = placementByMapBuildingId(panel, f.placementA);
+        assertThat(placementA.keySet()).containsExactlyInAnyOrder(
+                "mapBuildingId", "buildingName", "status", "cells");
+        assertThat(placementA.get("buildingName")).isEqualTo("楼A_" + suffix);
+        assertThat(placementA.get("status")).isEqualTo("INTACT");
+        List<Map<String, Object>> cellsA = placementCells(placementA);
+        assertThat(cellsA).hasSize(2);
+        assertThat(cellsA.get(0).keySet()).containsExactlyInAnyOrder(
+                "rowNo", "colNo", "cellType", "isEntrance", "passable");
+        // 楼 A 形状 2×1 摆在 (1,1)：(1,1) 普通格、(1,2) 出入口
+        assertThat(cellsA.get(0).get("rowNo")).isEqualTo(1);
+        assertThat(cellsA.get(0).get("colNo")).isEqualTo(1);
+        assertThat(cellsA.get(0).get("isEntrance")).isEqualTo(0);
+        assertThat(cellsA.get(1).get("rowNo")).isEqualTo(1);
+        assertThat(cellsA.get(1).get("colNo")).isEqualTo(2);
+        assertThat(cellsA.get(1).get("isEntrance")).isEqualTo(1);
+
+        assertThat(positionOfPanel(panel)).as("还没放位 → position 为 null").isNull();
+    }
+
+    /** 生效落位 = `INTACT` ∪ `DESTROYED`；**`REMOVED` 不画**（撤下就是让位，§33.3）。 */
+    @Test
+    void positionPanelHidesRemovedPlacementsButKeepsDestroyed() {
+        Fixture f = newFixture();
+        destroyPlacement(f.token, f.mapId, f.placementA);
+        removePlacement(f.token, f.mapId, f.placementB);
+
+        List<Map<String, Object>> placements = placementsOfPanel(
+                panelOf(f.token, f.characterId, f.mapId));
+        assertThat(placements).hasSize(1);
+        assertThat(placements.get(0).get("mapBuildingId")).isEqualTo(f.placementA);
+        assertThat(placements.get(0).get("status")).isEqualTo("DESTROYED");
+        assertThat(placements.get(0).get("buildingName")).isEqualTo("楼A_" + suffix);
+        assertThat(placementCells(placements.get(0))).hasSize(2);
+    }
+
+    /**
+     * 定位面板里的 `position`：没放位是 `null`，放位后与 `GET position` **同形同口径**
+     * （`insideBuilding` 复用同一个派生帮手）；并且两个只读端点**不改任何数据**。
+     */
+    @Test
+    void positionPanelShowsCurrentPositionAndIsReadOnly() {
+        Fixture f = newFixture();
+        assertThat(positionOfPanel(panelOf(f.token, f.characterId, f.mapId))).isNull();
+
+        moveOk(f.token, f.characterId, f.mapId, 0, 0);
+        Map<String, Object> ground = positionOfPanel(panelOf(f.token, f.characterId, f.mapId));
+        assertThat(ground.keySet()).as("与 GET position 同形").containsExactlyInAnyOrderElementsOf(POSITION_FIELDS);
+        assertThat(ground.get("status")).isEqualTo("ON_MAP");
+        assertThat(ground.get("rowNo")).isEqualTo(0);
+        assertThat(ground.get("colNo")).isEqualTo(0);
+        assertThat(ground.get("insideBuilding")).isEqualTo(false);
+        assertThat(ground.get("mapBuildingId")).isNull();
+
+        moveOk(f.token, f.characterId, f.mapId, 1, 2);   // 从楼 A 的出入口进去
+        Map<String, Object> inside = positionOfPanel(panelOf(f.token, f.characterId, f.mapId));
+        assertThat(inside.get("rowNo")).isEqualTo(1);
+        assertThat(inside.get("colNo")).isEqualTo(2);
+        assertThat(inside.get("insideBuilding")).as("读出来与移动判定同一口径").isEqualTo(true);
+        assertThat(inside.get("mapBuildingId")).isEqualTo(f.placementA);
+        assertThat(inside.get("staminaPoint")).isNotNull();
+
+        // 只读：两个端点跑完，位置行与四张地图相关表一个字节都没变
+        String positionBefore = positionSignature(f.characterId, f.mapId);
+        int mapCount = countRows("t_map");
+        int cellCount = countRows("t_map_cell");
+        int placementCount = countRows("t_map_building");
+        int placementCellCount = countRows("t_map_building_cell");
+        availableMapsOf(f.token, f.characterId);
+        panelOf(f.token, f.characterId, f.mapId);
+        assertThat(positionSignature(f.characterId, f.mapId))
+                .as("位置行未被改动（status / 坐标 / 建筑 / updated_at）").isEqualTo(positionBefore);
+        assertThat(countRows("t_map")).isEqualTo(mapCount);
+        assertThat(countRows("t_map_cell")).isEqualTo(cellCount);
+        assertThat(countRows("t_map_building")).isEqualTo(placementCount);
+        assertThat(countRows("t_map_building_cell")).isEqualTo(placementCellCount);
+    }
+
+    /**
+     * 定位面板的否定答案：卡不可见 `40406`（先卡后图）、地图不在允许范围 `40407`、
+     * `mapId` 缺失 `40000`；玩家侧还要验「参战图可看、非参战图 `40407`」。
+     */
+    @Test
+    void positionPanelChecksCardVisibilityMapScopeAndMissingMapId() {
+        String owner = createShopAndLogin(login("pmown"));
+        String other = createShopAndLogin(login("pmoth"));
+        String ownerMap = newMap(owner, "权限图", 3, 3);
+        String otherMap = newMap(other, "别人的图", 3, 3);
+        String npc = newNpc(owner, "权限NPC");
+        String otherNpc = newNpc(other, "别人的NPC");
+
+        // 先卡后图：别人的卡 + 我的图 → 40406（不暴露图的信息）
+        assertError(readPositionPanel(owner, otherNpc, ownerMap),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_NOT_FOUND.code());
+        // 自己的卡 + 别人的图 / 不存在的图 → 40407
+        assertError(readPositionPanel(owner, npc, otherMap),
+                HttpStatus.NOT_FOUND, ErrorCode.MAP_NOT_FOUND.code());
+        assertError(readPositionPanel(owner, npc, "it_missing_map_" + suffix),
+                HttpStatus.NOT_FOUND, ErrorCode.MAP_NOT_FOUND.code());
+        // mapId 缺失（`/maps/` 空末段）→ 40000
+        assertError(get("/api/characters/" + npc + "/position/maps/", owner),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID.code());
+
+        // 玩家：参战图可看；同一店家但不在战役下的图 → 40407，且不在可选列表里
+        CampaignAccess access = newCampaignAccess();
+        String outsideMap = newMap(access.shopToken(), "玩家非参战图", 3, 3);
+        assertThat(readPositionPanel(access.playerToken(), access.playerCard(), access.mapId())
+                .getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertError(readPositionPanel(access.playerToken(), access.playerCard(), outsideMap),
+                HttpStatus.NOT_FOUND, ErrorCode.MAP_NOT_FOUND.code());
+        assertThat(mapIdsOf(availableMapsOf(access.playerToken(), access.playerCard())))
+                .doesNotContain(outsideMap);
+    }
+
     // ---------- 固定场景 ----------
 
     /** 一个「一图两栋楼」的场景。 */
@@ -897,6 +1142,84 @@ class PositionFlowTest extends AbstractApiTest {
 
     private ResponseEntity<Map> readPosition(String token, String characterId, String mapId) {
         return get("/api/characters/" + characterId + "/position?mapId=" + mapId, token);
+    }
+
+    // ---------- 批次 26（D16）：只读端点辅助 ----------
+
+    private ResponseEntity<Map> readAvailableMaps(String token, String characterId) {
+        return get("/api/characters/" + characterId + "/position/maps", token);
+    }
+
+    private List<Map<String, Object>> availableMapsOf(String token, String characterId) {
+        ResponseEntity<Map> resp = readAvailableMaps(token, characterId);
+        assertThat(resp.getStatusCode()).as("可选地图列表应当成功：%s", resp.getBody())
+                .isEqualTo(HttpStatus.OK);
+        return dataList(resp);
+    }
+
+    private ResponseEntity<Map> readPositionPanel(String token, String characterId, String mapId) {
+        return get("/api/characters/" + characterId + "/position/maps/" + mapId, token);
+    }
+
+    private Map<String, Object> panelOf(String token, String characterId, String mapId) {
+        ResponseEntity<Map> resp = readPositionPanel(token, characterId, mapId);
+        assertThat(resp.getStatusCode()).as("定位面板应当成功：%s", resp.getBody())
+                .isEqualTo(HttpStatus.OK);
+        return data(resp);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> mapOf(Map<String, Object> panel) {
+        return (Map<String, Object>) panel.get("map");
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> cellsOfPanel(Map<String, Object> panel) {
+        return (List<Map<String, Object>>) panel.get("cells");
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> placementsOfPanel(Map<String, Object> panel) {
+        return (List<Map<String, Object>>) panel.get("placements");
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> placementCells(Map<String, Object> placement) {
+        return (List<Map<String, Object>>) placement.get("cells");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> positionOfPanel(Map<String, Object> panel) {
+        return (Map<String, Object>) panel.get("position");
+    }
+
+    private Map<String, Object> placementByMapBuildingId(Map<String, Object> panel, String placementId) {
+        return placementsOfPanel(panel).stream()
+                .filter(row -> placementId.equals(row.get("mapBuildingId")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("面板里没有落位 " + placementId));
+    }
+
+    private List<String> mapIdsOf(List<Map<String, Object>> rows) {
+        return rows.stream().map(row -> row.get("mapId").toString()).toList();
+    }
+
+    /** 位置行的可比较签名（status / 坐标 / 建筑 / updated_at）——只读用例的前后对照。 */
+    private String positionSignature(String characterId, String mapId) {
+        return jdbc.queryForObject(
+                "select status || '|' || row_no || '|' || col_no || '|' || coalesce(map_building_id, '-') "
+                        + "|| '|' || cast(updated_at as varchar) from public.t_character_position "
+                        + "where character_id = ? and map_id = ?",
+                String.class, characterId, mapId);
+    }
+
+    private int countRows(String table) {
+        return jdbc.queryForObject("select count(*) from public." + table, Integer.class);
+    }
+
+    private void assertError(ResponseEntity<Map> resp, HttpStatus status, int code) {
+        assertThat(resp.getStatusCode()).as("错误响应的 HTTP 状态").isEqualTo(status);
+        assertThat(resp.getBody().get("code")).as("错误响应的业务码").isEqualTo(code);
     }
 
     private void destroyPlacement(String token, String mapId, String placementId) {

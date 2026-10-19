@@ -5,6 +5,7 @@ import { characterApi, playerApi, professionApi, raceApi, raceAttrApi } from '..
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
+import PositionDialog from '../../components/position/PositionDialog.vue'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import type {
   PlayerBriefView,
@@ -100,6 +101,15 @@ const detailLoading = ref(false)
 // ---- 物品（批次 19：复用 NPC 详情页那块面板，§26.5）----
 const itemsVisible = ref(false)
 const itemsRow = ref<PlayerCharacterView | null>(null)
+
+// ---- 站位（批次 26 · §33.4 / D16）：玩家给自己的卡放位 / 移动 / 离场 ----
+const positionVisible = ref(false)
+const positionRow = ref<PlayerCharacterView | null>(null)
+
+function openPosition(row: PlayerCharacterView): void {
+  positionRow.value = row
+  positionVisible.value = true
+}
 
 // ---- 转让 ----
 const transferVisible = ref(false)
@@ -689,11 +699,13 @@ onMounted(() => {
         <el-table-column label="更新时间" width="180">
           <template #default="{ row }">{{ fmt(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="340" fixed="right">
+        <el-table-column label="操作" width="400" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
             <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button link type="primary" data-testid="my-card-items-button" @click="openItems(row)">物品</el-button>
+            <!-- 批次 26（§33.4 / D16）：站位 = 放位 / 移动 / 离场（玩家只能给在自己的卡上放位） -->
+            <el-button link type="primary" data-testid="my-card-position" @click="openPosition(row)">站位</el-button>
             <el-button v-if="row.status === 'ACTIVE'" link :loading="acting" @click="setStatus(row, 'disable')">
               停用
             </el-button>
@@ -956,6 +968,13 @@ onMounted(() => {
         />
       </div>
     </el-dialog>
+
+    <!-- 站位面板（批次 26 · §33.4 / D16）：玩家自己的卡放位 / 移动 / 离场 -->
+    <PositionDialog
+      v-model="positionVisible"
+      :character-id="positionRow?.characterId ?? ''"
+      :character-name="positionRow?.characterName ?? ''"
+    />
   </div>
 </template>
 

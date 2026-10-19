@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { npcApi, professionApi, raceApi, raceAttrApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
+import PositionDialog from '../../components/position/PositionDialog.vue'
 import type {
   NpcCharacterCreateRequest,
   NpcCharacterView,
@@ -52,6 +53,15 @@ const errorText = ref('')
 
 const dialogVisible = ref(false)
 const saving = ref(false)
+
+/** 站位面板（批次 26 · §33.4 / D16）：NPC 列表行直接给自己的 NPC 卡放位 / 移动 / 离场。 */
+const positionVisible = ref(false)
+const positionRow = ref<NpcCharacterView | null>(null)
+
+function openPosition(row: NpcCharacterView): void {
+  positionRow.value = row
+  positionVisible.value = true
+}
 
 /** 种族值表：**进页面拉一次**（§25.8 说来源就是这一个接口）。失败也不挡建卡，只是算不出种族值。 */
 const raceAttrs = ref<RaceAttrView[]>([])
@@ -409,11 +419,13 @@ onMounted(() => {
         <el-table-column label="更新时间" width="170">
           <template #default="{ row }">{{ fmt(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="110" fixed="right">
+        <el-table-column label="操作" width="190" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="router.push(`/npc-characters/${row.characterId}`)">
               编辑 / 启停
             </el-button>
+            <!-- 批次 26（§33.4 / D16）：站位 = 放位 / 移动 / 离场 -->
+            <el-button link type="primary" data-testid="npc-row-position" @click="openPosition(row)">站位</el-button>
           </template>
         </el-table-column>
 
@@ -584,6 +596,13 @@ onMounted(() => {
         <el-button type="primary" :loading="saving" data-testid="npc-create-submit" @click="submit">创建</el-button>
       </template>
     </el-dialog>
+
+    <!-- 站位面板（批次 26 · §33.4 / D16） -->
+    <PositionDialog
+      v-model="positionVisible"
+      :character-id="positionRow?.characterId ?? ''"
+      :character-name="positionRow?.characterName ?? ''"
+    />
   </div>
 </template>
 

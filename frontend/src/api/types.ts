@@ -603,6 +603,99 @@ export interface MapBuildingDetailView extends MapBuildingView {
   cells: MapBuildingCellView[]
 }
 
+// ---------- 角色位置（契约 §12.4 / §15；批次 26 · §33.2 的两个只读端点）----------
+
+/**
+ * 角色位置（`GET /api/characters/{id}/position?mapId=`，契约 §12.4）。
+ *
+ * - `status` 取字典 `POSITION_STATUS`：`ON_MAP` 在图上 / `OFF_MAP` 已离场（行保留，不物理删）；
+ * - `insideBuilding` 与 `mapBuildingId` 是**派生值**（服务端按落位 + 物化格判定），不是入参；
+ * - `staminaPoint` / `maxStaminaPoint` 取自角色卡（移动会扣体力，扣了要可见）。
+ */
+export interface PositionView {
+  positionId: string
+  characterId: string
+  mapId: string
+  rowNo: number | null
+  colNo: number | null
+  mapBuildingId: string | null
+  insideBuilding: boolean
+  status: string
+  enteredAt: string | null
+  createdAt: string | null
+  updatedAt: string | null
+  staminaPoint: number | null
+  maxStaminaPoint: number | null
+}
+
+/**
+ * 站位面板的**可选地图列表**一项（`GET /api/characters/{id}/position/maps`，§33.2 第一行）。
+ *
+ * 按调用者类型分派：**玩家** → 在团且战役未结束的战役所挂剧本章节下的图（带 `campaignId` /
+ * `campaignName`）；**店家 / 管理员** → 自己名下的图（这两个字段为 `null`）。独立章节的图
+ * `scenarioName` 为 `null`。
+ */
+export interface PositionMapOptionView {
+  mapId: string
+  mapName: string
+  rowCount: number
+  colCount: number
+  chapterId: string | null
+  chapterName: string | null
+  scenarioName: string | null
+  campaignId: string | null
+  campaignName: string | null
+}
+
+/** 站位面板里的地图元信息（只要画布需要的四项 + 类型）。 */
+export interface PositionMapSummaryView {
+  mapId: string
+  mapName: string
+  rowCount: number
+  colCount: number
+  mapType: string
+}
+
+/** 站位面板里的一格**地形**（`T_MAP_CELL` 原值，不与落位格合并）。 */
+export interface PositionMapCellView {
+  rowNo: number
+  colNo: number
+  cellType: string | null
+  passable: number | null
+  moveCost: number | null
+  effectDesc: string | null
+}
+
+/** 站位面板里一个**生效落位**的物化格（绝对坐标；`isEntrance === 1` 画出入口 ▲）。 */
+export interface PositionPlacementCellView {
+  rowNo: number
+  colNo: number
+  cellType: string | null
+  isEntrance: number | null
+  passable: number | null
+}
+
+/** 站位面板里的一栋**生效落位**（`INTACT` ∪ `DESTROYED`；`REMOVED` 不返回，§33.3）。 */
+export interface PositionPlacementView {
+  mapBuildingId: string
+  buildingName: string | null
+  status: string
+  cells: PositionPlacementCellView[]
+}
+
+/**
+ * 站位面板整包数据（`GET .../position/maps/{mapId}`，§33.2 第二行）。
+ *
+ * `cells` 与 `placements` 是**两份并列数据**：前端按「生效落位覆盖地形」画（跨表决策 29），
+ * 服务端不合并。`position` 没有记录时为 `null`（还没放位不是错误）。
+ */
+export interface PositionMapDetailView {
+  map: PositionMapSummaryView
+  cells: PositionMapCellView[]
+  placements: PositionPlacementView[]
+  position: PositionView | null
+}
+
 // ---------- 物品与装备（契约 §26，批次 18）----------
 
 /**

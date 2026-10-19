@@ -65,4 +65,81 @@ public final class PositionDtos {
                     staminaPoint, maxStaminaPoint);
         }
     }
+
+    // ---------- 批次 26（D16）：只读的「站位界面」数据 ----------
+
+    /**
+     * 可选地图列表的一项（给「站到地图上」的下拉）。
+     *
+     * `campaignId` / `campaignName` 只有**玩家**视角才有值（玩家的图来自「在团且未结束」的战役）；
+     * 店家 / 管理员的图来自自己的剧本 / 独立章节，没有战役上下文 → 这两个字段为 `null`
+     * （§33.2 原文：「无战役的字段为 null」）。`scenarioName` 对**独立章节**的图也是 `null`
+     * （章节还没被任何剧本使用，Q-55）。
+     */
+    public record AvailableMapView(
+            String mapId,
+            String mapName,
+            Integer rowCount,
+            Integer colCount,
+            String chapterId,
+            String chapterName,
+            String scenarioName,
+            String campaignId,
+            String campaignName) {
+    }
+
+    /** 定位面板里的地图元信息（比 `MapEntity` 少：只要画布需要的四项 + 类型）。 */
+    public record PositionMapSummary(
+            String mapId,
+            String mapName,
+            Integer rowCount,
+            Integer colCount,
+            String mapType) {
+    }
+
+    /** 定位面板里的一格**地形**（`T_MAP_CELL` 原样，不与落位格合并）。 */
+    public record PositionMapCellView(
+            Integer rowNo,
+            Integer colNo,
+            String cellType,
+            Integer passable,
+            Integer moveCost,
+            String effectDesc) {
+    }
+
+    /** 定位面板里一个**生效落位**的物化格（绝对坐标；`isEntrance` 画出入口 ▲）。 */
+    public record PositionPlacementCellView(
+            Integer rowNo,
+            Integer colNo,
+            String cellType,
+            Integer isEntrance,
+            Integer passable) {
+    }
+
+    /**
+     * 定位面板里的一栋**生效落位**（`INTACT` ∪ `DESTROYED`；`REMOVED` 不返回，§33.3）。
+     *
+     * 格子是**物化格的原始值**，不与地形合并——前端按「生效落位覆盖地形」画，
+     * 与地图编辑器同一口径（跨表决策 29）。
+     */
+    public record PositionPlacementView(
+            String mapBuildingId,
+            String buildingName,
+            String status,
+            java.util.List<PositionPlacementCellView> cells) {
+    }
+
+    /**
+     * 定位面板的整包数据（`GET .../position/maps/{mapId}`）。
+     *
+     * `position` 是当前角色在这张图上的位置行；**没有记录时为 `null`**（不是 404——
+     * 面板要先能画出图，玩家还没放位时只是"还没站上去"）。`cells` 按行列升序、
+     * `placements` 只含生效落位。
+     */
+    public record PositionMapView(
+            PositionMapSummary map,
+            java.util.List<PositionMapCellView> cells,
+            java.util.List<PositionPlacementView> placements,
+            PositionView position) {
+    }
 }

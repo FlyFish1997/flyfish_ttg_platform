@@ -36,6 +36,9 @@ import type {
   PlayerBriefView,
   PlayerCharacterCreateRequest,
   PlayerCharacterView,
+  PositionMapDetailView,
+  PositionMapOptionView,
+  PositionView,
   ProfessionView,
   RaceAttrView,
   RaceView,
@@ -601,6 +604,50 @@ export const placementApi = {
    */
   restoreAll: (mapId: string, mapBuildingId: string) =>
     http.post<MapBuildingDetailView>(`/api/maps/${mapId}/buildings/${mapBuildingId}/restore`)
+}
+
+/**
+ * 角色位置（契约 **§12.4 / §15**；批次 26 · §33.2 给「站位界面」补的 2 个**只读**端点）。
+ *
+ * 三条纪律：
+ * 1. **写接口一行未改**（批次 7 / 8 冻结）：放位 / 移动都走 {@link place}（`PUT .../position`），
+ *    离场走 {@link leave}（`POST .../leave`）；请求体里**没有** `status` / `mapBuildingId`
+ *    ——「在不在建筑里」由服务端判定；
+ * 2. 两个只读端点是**面板专用数据**：{@link maps} 给下拉（按调用者类型分派：
+ *    玩家 = 在团未结束战役的图；店家 / 管理员 = 自己名下的图），{@link mapDetail} 给画布
+ *    （地形 + 生效落位两份并列数据，前端按「生效落位覆盖地形」画）；
+ * 3. 权限统一是**卡主可见**（`40406`；地图不可用 `40407`），只读端点不要求写权限。
+ */
+export const positionApi = {
+  /** 可选地图列表（给「站位」面板的下拉；无战役上下文的字段为 `null`）。 */
+  maps: (characterId: string) =>
+    http.get<PositionMapOptionView[]>(`/api/characters/${characterId}/position/maps`),
+
+  /** 定位面板数据：地图元信息 + 地形格 + 生效落位 + 当前位置行（没放位时为 `null`）。 */
+  mapDetail: (characterId: string, mapId: string) =>
+    http.get<PositionMapDetailView>(`/api/characters/${characterId}/position/maps/${mapId}`),
+
+  /** 查某张图上的位置（无记录 → `40410`；本批面板用不到，留作调试 / 记录）。 */
+  get: (characterId: string, mapId: string) =>
+    http.get<PositionView>(
+      `/api/characters/${characterId}/position?mapId=${encodeURIComponent(mapId)}`
+    ),
+
+  /**
+   * **放置 / 移动**：只给"我想去哪一格"，服务端按批次 8 的 8 条规则判定
+   * （目标不可通行 `40009`、同格占用 `40913`、体力不足 `40915`、建筑内外 `40909` / `40910` / `40911`）。
+   */
+  place: (characterId: string, body: { mapId: string; rowNo: number; colNo: number }) =>
+    http.put<PositionView>(`/api/characters/${characterId}/position`, body),
+
+  /**
+   * **离场**：`status → OFF_MAP`（行保留）。`mapId` 可选——不传 = 该角色在所有地图上离场；
+   * 面板传当前地图，只离这一张。响应 = 被置为离场的位置行（可能为空数组）。
+   */
+  leave: (characterId: string, mapId?: string) =>
+    http.post<PositionView[]>(
+      `/api/characters/${characterId}/position/leave${mapId ? `?mapId=${encodeURIComponent(mapId)}` : ''}`
+    )
 }
 
 export const dictApi = {

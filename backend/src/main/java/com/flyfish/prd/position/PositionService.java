@@ -1,5 +1,7 @@
 package com.flyfish.prd.position;
 
+import com.flyfish.prd.building.BuildingEntity;
+import com.flyfish.prd.building.BuildingRepository;
 import com.flyfish.prd.building.MapBuildingCellEntity;
 import com.flyfish.prd.building.MapBuildingCellRepository;
 import com.flyfish.prd.building.MapBuildingEntity;
@@ -20,7 +22,10 @@ import com.flyfish.prd.map.MapDefaults;
 import com.flyfish.prd.map.MapEntity;
 import com.flyfish.prd.map.MapRepository;
 import com.flyfish.prd.map.MapService;
+import com.flyfish.prd.scenario.ChapterEntity;
 import com.flyfish.prd.scenario.ChapterRepository;
+import com.flyfish.prd.scenario.ScenarioEntity;
+import com.flyfish.prd.scenario.ScenarioRepository;
 import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.user.UserRepository;
 import com.flyfish.prd.user.UserService;
@@ -28,8 +33,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -132,6 +141,13 @@ public class PositionService {
     private final MapCellRepository cellRepository;
     /** 角色体力（`T_CHARACTER` 的两个数值列），见 {@link CharacterStaminaStore}。 */
     private final CharacterStaminaStore staminaStore;
+    /**
+     * 批次 26（D16）只读面板要显示建筑名：落位只存 `building_id`，名称在 `T_BUILDING`。
+     * 与 `MapService` 注入 building 模块仓储同一条做法——**只读，不写**。
+     */
+    private final BuildingRepository buildingRepository;
+    /** 批次 26：可选地图列表要显示剧本名（玩家视角的图来自战役所挂剧本）。 */
+    private final ScenarioRepository scenarioRepository;
 
     public PositionService(PositionRepository repository,
                            CharacterService characterService,
@@ -144,7 +160,9 @@ public class PositionService {
                            MapBuildingRepository placementRepository,
                            MapBuildingCellRepository placementCellRepository,
                            MapCellRepository cellRepository,
-                           CharacterStaminaStore staminaStore) {
+                           CharacterStaminaStore staminaStore,
+                           BuildingRepository buildingRepository,
+                           ScenarioRepository scenarioRepository) {
         this.repository = repository;
         this.characterService = characterService;
         this.mapService = mapService;
@@ -157,6 +175,8 @@ public class PositionService {
         this.placementCellRepository = placementCellRepository;
         this.cellRepository = cellRepository;
         this.staminaStore = staminaStore;
+        this.buildingRepository = buildingRepository;
+        this.scenarioRepository = scenarioRepository;
     }
 
     // ---------- 查位置 ----------
@@ -632,6 +652,182 @@ public class PositionService {
                     .forEach(chapter -> chapterIds.add(chapter.getChapterId()));
         }
         return chapterIds;
+    }
+
+    // ---------- 批次 26（D16）：只读的「站位界面」数据 ----------
+    //
+    // 两个方法都**只读**，且只复用既有判定（§33.7 效力边界 ①：位置写接口与判定一行未改）：
+    // - 卡可见性走与 view 同一个入口（requireCardVisible → 40406）；
+    // - 「这张图能不能用」走与移动同一个 requireMap（§15.2 → 40407；mapId 空白 → 40000）。
+    // 数据源也与移动判定同源：T_MAP_CELL + 生效落位及其物化格（§33.3）。
+
+    /** 可选地图列表里的一项在内部携带的上下文（地图 + 章节 + 剧本名 + 战役）。 */
+    private record CampaignMapEntry(MapEntity map,
+                                    ChapterEntity chapter,
+                                    String scenarioName,
+                                    CampaignEntity campaign) {
+    }
+
+    /** 地图稳定顺序：`createdAt` 升序、同一时刻按主键升序（§33.2「按 createdAt 升序」）。 */
+    private static final Comparator<MapEntity> MAP_ORDER = Comparator
+            .comparing((MapEntity map) ->
+                    map.getCreatedAt() == null ? LocalDateTime.MIN : map.getCreatedAt())
+            .thenComparing(MapEntity::getMapId);
+
+    /** 战役稳定顺序：同一张图可能被多个战役共用，取最早的那个战役作为展示上下文。 */
+    private static final Comparator<CampaignEntity> CAMPAIGN_ORDER = Comparator
+            .comparing((CampaignEntity campaign) ->
+                    campaign.getCreatedAt() == null ? LocalDateTime.MIN : campaign.getCreatedAt())
+            .thenComparing(CampaignEntity::getCampaignId);
+
+    /**
+     * 可选地图列表（`GET /api/characters/{characterId}/position/maps`，§33.2 第一行）。
+     *
+     * 卡主可见即可读（NPC 与玩家卡同规则，`40406`）；**按调用者类型分派与移动判定同一张表**：
+     * - 玩家 → 在团（`ACTIVE`）且战役未结束（`OPEN`）的战役所挂剧本的章节下的地图；
+     * - 店家 / 管理员 → 自己名下的图（`MapService.listMine`，管理员不特殊）。
+     *
+     * 玩家视角带 `campaignId` / `campaignName`；店家 / 管理员的图没有战役上下文 → 这两个字段为 `null`。
+     * 同一张图只出现一次（被多个未结束战役共用时取最早创建的那个战役作上下文），
+     * 最终按地图 `createdAt` 升序——下拉顺序稳定。
+     */
+    @Transactional(readOnly = true)
+    public List<PositionDtos.AvailableMapView> availableMaps(String characterId, String viewerId) {
+        requireCardVisible(characterId, viewerId);
+        return isPlayer(viewerId) ? playerAvailableMaps(viewerId) : shopAvailableMaps(viewerId);
+    }
+
+    /**
+     * 定位面板数据（`GET /api/characters/{characterId}/position/maps/{mapId}`，§33.2 第二行）。
+     *
+     * 卡主可见即可读（`40406`）；地图不在允许范围（玩家非参战图 / 店家非自己的图 / 不存在）
+     * 统一 `40407`，`mapId` 空白 → `40000`（复用 {@link #requireMap} 的同一份判定）。
+     *
+     * 返回的是**两份并列数据**（§33.3）：`T_MAP_CELL` 地形 + 生效落位的物化格；
+     * **不在服务端合并**——前端按「生效落位覆盖地形」画（与地图编辑器同一口径）。
+     * `position` 是当前角色在这张图上的位置行，没有则 `null`（还没放位不是错误）。
+     */
+    @Transactional(readOnly = true)
+    public PositionDtos.PositionMapView positionMap(String characterId, String viewerId, String mapId) {
+        requireCardVisible(characterId, viewerId);
+        MapEntity map = requireMap(mapId, viewerId);
+
+        List<PositionDtos.PositionMapCellView> cells = cellRepository
+                .findByMapIdOrderByRowNoAscColNoAsc(map.getMapId()).stream()
+                .map(cell -> new PositionDtos.PositionMapCellView(
+                        cell.getRowNo(), cell.getColNo(), cell.getCellType(),
+                        cell.getPassable(), cell.getMoveCost(), cell.getEffectDesc()))
+                .toList();
+
+        List<PositionDtos.PositionPlacementView> placements = new ArrayList<>();
+        for (MapBuildingEntity placement : placementRepository.findByMapIdOrderByCreatedAtAsc(map.getMapId())) {
+            // 只含生效落位（INTACT ∪ DESTROYED）；REMOVED 撤下就是让位，不画（§33.3）
+            if (!isEffectivePlacement(placement.getStatus())) {
+                continue;
+            }
+            String buildingName = buildingRepository.findById(placement.getBuildingId())
+                    .map(BuildingEntity::getBuildingName)
+                    .orElse(null);
+            List<PositionDtos.PositionPlacementCellView> placementCells = placementCellRepository
+                    .findByMapBuildingIdOrderByRowNoAscColNoAsc(placement.getMapBuildingId()).stream()
+                    .map(cell -> new PositionDtos.PositionPlacementCellView(
+                            cell.getRowNo(), cell.getColNo(), cell.getCellType(),
+                            cell.getIsEntrance(), cell.getPassable()))
+                    .toList();
+            placements.add(new PositionDtos.PositionPlacementView(
+                    placement.getMapBuildingId(), buildingName, placement.getStatus(), placementCells));
+        }
+
+        PositionEntity position = repository.findByCharacterIdAndMapId(characterId, map.getMapId())
+                .orElse(null);
+        // 「在不在建筑内」复用既有派生帮手：读出来与移动判定不会有两套口径
+        PositionDtos.PositionView positionView = position == null
+                ? null
+                : viewOf(position, insideRef(position, map) != null);
+
+        return new PositionDtos.PositionMapView(
+                new PositionDtos.PositionMapSummary(map.getMapId(), map.getMapName(),
+                        map.getRowCount(), map.getColCount(), map.getMapType()),
+                cells, placements, positionView);
+    }
+
+    /**
+     * 店家 / 管理员视角：自己名下的图（`MapService.listMine`）。
+     *
+     * 图挂在章节上：剧本下的章节 → `scenarioName` 有值；**独立章节**的图 → `scenarioName` 为 `null`
+     * （Q-55：章节可以先于剧本存在）。没有战役上下文，`campaignId` / `campaignName` 恒为 `null`。
+     */
+    private List<PositionDtos.AvailableMapView> shopAvailableMaps(String userId) {
+        List<MapEntity> maps = new ArrayList<>(mapService.listMine(userId));
+        maps.sort(MAP_ORDER);
+
+        List<PositionDtos.AvailableMapView> views = new ArrayList<>(maps.size());
+        for (MapEntity map : maps) {
+            ChapterEntity chapter = chapterRepository.findById(map.getChapterId()).orElse(null);
+            views.add(new PositionDtos.AvailableMapView(
+                    map.getMapId(), map.getMapName(), map.getRowCount(), map.getColCount(),
+                    map.getChapterId(),
+                    chapter == null ? null : chapter.getChapterName(),
+                    scenarioNameOf(chapter),
+                    null, null));
+        }
+        return views;
+    }
+
+    /**
+     * 玩家视角：在团且未结束的战役所挂剧本的章节下的地图（链路见 {@link #campaignChapterIdsOf}）。
+     *
+     * 与 {@link #campaignChapterIdsOf} 同一条判法（在团 {@link MemberStatuses#ACTIVE} +
+     * 未结束 {@link CampaignStatuses#OPEN}），只是一个要 id 集合、一个要「地图 + 上下文」。
+     * 同一张图被多个战役共用时只出现一次，取**最早创建**的战役作上下文（`CAMPAIGN_ORDER`）。
+     */
+    private List<PositionDtos.AvailableMapView> playerAvailableMaps(String playerId) {
+        List<String> campaignIds = memberRepository
+                .findByUserIdAndStatusOrderByCreatedAtDesc(playerId, MemberStatuses.ACTIVE).stream()
+                .map(CampaignMemberEntity::getCampaignId)
+                .distinct()
+                .toList();
+        if (campaignIds.isEmpty()) {
+            return List.of();
+        }
+
+        List<CampaignEntity> campaigns = campaignRepository.findByCampaignIdIn(campaignIds).stream()
+                .filter(campaign -> CampaignStatuses.OPEN.contains(campaign.getStatus()))
+                .sorted(CAMPAIGN_ORDER)
+                .toList();
+
+        Map<String, CampaignMapEntry> byMap = new LinkedHashMap<>();
+        for (CampaignEntity campaign : campaigns) {
+            String scenarioName = scenarioRepository.findById(campaign.getScenarioId())
+                    .map(ScenarioEntity::getScenarioName)
+                    .orElse(null);
+            for (ChapterEntity chapter : chapterRepository
+                    .findByScenarioIdOrderByChapterNoAsc(campaign.getScenarioId())) {
+                mapRepository.findByChapterId(chapter.getChapterId())
+                        .ifPresent(map -> byMap.putIfAbsent(map.getMapId(),
+                                new CampaignMapEntry(map, chapter, scenarioName, campaign)));
+            }
+        }
+
+        return byMap.values().stream()
+                .sorted(Comparator.comparing(CampaignMapEntry::map, MAP_ORDER))
+                .map(entry -> new PositionDtos.AvailableMapView(
+                        entry.map().getMapId(), entry.map().getMapName(),
+                        entry.map().getRowCount(), entry.map().getColCount(),
+                        entry.chapter().getChapterId(), entry.chapter().getChapterName(),
+                        entry.scenarioName(),
+                        entry.campaign().getCampaignId(), entry.campaign().getCampaignName()))
+                .toList();
+    }
+
+    /** 图所在章节的剧本名；独立章节（`scenario_id` 为空）或剧本不在了 → `null`。 */
+    private String scenarioNameOf(ChapterEntity chapter) {
+        if (chapter == null || chapter.getScenarioId() == null) {
+            return null;
+        }
+        return scenarioRepository.findById(chapter.getScenarioId())
+                .map(ScenarioEntity::getScenarioName)
+                .orElse(null);
     }
 
     // ---------- 参数校验 ----------
