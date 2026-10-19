@@ -1,0 +1,23 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_ITEM_PRICE",
+  "tableDesc": "物品价格表（物品 × 货币物品 → 单价；店家只能维护自己的价；D41）",
+  "fields": [
+    { "name": "price_id", "desc": "价格行ID", "type": "字符型", "length": 32 },
+    { "name": "shop_id", "desc": "店家（存用户表的 user_id，必须是 SHOP 账号）", "type": "字符型", "length": 32 },
+    { "name": "item_id", "desc": "物品ID（T_ITEM）", "type": "字符型", "length": 32 },
+    { "name": "currency_item_id", "desc": "货币物品ID（T_ITEM，is_currency = 1）", "type": "字符型", "length": 32 },
+    { "name": "price", "desc": "单价（正整数，单位 = 该货币物品的数量）", "type": "整型" },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["price_id"] },
+  "indexes": [
+    { "name": "uq_t_item_price_01", "fields": ["shop_id", "item_id", "currency_item_id"], "unique": true },
+    { "name": "idx_t_item_price_02", "fields": ["item_id", "currency_item_id"] }
+  ]
+}

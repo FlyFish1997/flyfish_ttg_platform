@@ -140,6 +140,7 @@
         { "itemCode": "BACKPACK", "itemLabel": "背包", "sortNo": 3, "colorValue": "#E6A23C" },
         { "itemCode": "CONSUMABLE", "itemLabel": "消耗品", "sortNo": 4, "colorValue": "#67C23A" },
         { "itemCode": "MATERIAL", "itemLabel": "材料", "sortNo": 5, "colorValue": "#909399" },
+        { "itemCode": "CURRENCY", "itemLabel": "货币", "sortNo": 6, "colorValue": "#B88230" },
         { "itemCode": "OTHER", "itemLabel": "其他", "sortNo": 99, "colorValue": "#909399" }
       ]
     },
@@ -335,6 +336,35 @@
       "items": [
         { "itemCode": "MAP_BUILDING_RESTORE", "itemLabel": "整栋复原", "sortNo": 1, "colorValue": "#409EFF" },
         { "itemCode": "WAREHOUSE_CAPACITY_ADJUST", "itemLabel": "仓库容量调整", "sortNo": 2, "colorValue": "#E6A23C" }
+      ]
+    },
+    {
+      "_typeName": "交易类型",
+      "_typeName注意": "购买 / 出售 = 玩家与系统方（系统凭空生成物品、回收货币消失）；玩家间交易 = 双方物品交换。三种共用 T_TRADE + T_TRADE_DETAIL。",
+      "dictType": "TRADE_TYPE",
+      "items": [
+        { "itemCode": "BUY", "itemLabel": "购买", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "SELL", "itemLabel": "出售", "sortNo": 2, "colorValue": "#67C23A" },
+        { "itemCode": "P2P", "itemLabel": "玩家间交易", "sortNo": 3, "colorValue": "#E6A23C" }
+      ]
+    },
+    {
+      "_typeName": "交易状态",
+      "_typeName注意": "购买 / 出售即时已完成；玩家间交易从待确认经对方确认 → 已完成，或经对方拒绝 → 已拒绝。记录只增不改：不退款、不撤销。",
+      "dictType": "TRADE_STATUS",
+      "items": [
+        { "itemCode": "PENDING", "itemLabel": "待确认", "sortNo": 1, "colorValue": "#E6A23C" },
+        { "itemCode": "COMPLETED", "itemLabel": "已完成", "sortNo": 2, "colorValue": "#67C23A" },
+        { "itemCode": "REJECTED", "itemLabel": "已拒绝", "sortNo": 3, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "交易明细方向",
+      "_typeName注意": "方向一律相对发起人：给出 = 发起人付出，收到 = 发起人得到。购买时 给出=货币、收到=物品；出售反过来；玩家间交易双方各自的行也按这个方向拆。",
+      "dictType": "TRADE_DIRECTION",
+      "items": [
+        { "itemCode": "IN", "itemLabel": "收到", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "OUT", "itemLabel": "给出", "sortNo": 2, "colorValue": "#F56C6C" }
       ]
     }
   ]

@@ -18,7 +18,10 @@ import java.time.LocalDateTime;
  * - **`armor_part` / `capacity` 是条件字段**：前者只在 {@code item_type = ARMOR} 时填，
  *   后者只在 {@code item_type = BACKPACK} 时填，其余类型必须为空（§26.2）。数据库不拦，
  *   属于应用层校验——因为「为空」本身也是唯一合法状态，用 CHECK 表达反而更难读。
- * - **没有价格列**：购买 / 出售 / 货币本批不做（§26.7）。
+ * - **没有价格列**：单价按「店家 × 物品 × 货币物品」写在 `T_ITEM_PRICE`（批次 25 / D41，
+ *   §32.2）——同一件物品在不同店家可以不同价，价格不是物品定义的属性。
+ *   批次 25 起 `T_ITEM` 有 `is_currency` 标记（货币也是物品），但**仍没有余额列**：
+ *   持有量 = 仓库 / 角色身上该物品的数量合计（§15 第 2 条）。
  *
  * `effects`（物品固有数值修正）**不在这张表上**：它按 Q-24 / §5.4 第 9 条写进通用属性子表
  * {@code T_ATTR_VALUE}（{@code owner_type = ITEM}、{@code attr_code} 取字典 {@code CHAR_ATTR}），
@@ -64,6 +67,16 @@ public class ItemEntity {
     /** 0 不可堆叠 / 1 可堆叠。可堆叠物品同一角色只保留一行、数量累加，且不得上槽（Q-29）。 */
     @Column(name = "STACKABLE")
     private Integer stackable;
+
+    /**
+     * 是否货币：0 不是 / 1 是（批次 25 / D41，契约 §32.2）。
+     *
+     * 与 `item_type` 是**双条件**（应用层校验第 47 条）：`is_currency = 1` ⟺ `item_type = CURRENCY`；
+     * 是货币时必须体积 0、可堆叠、`capacity` / `armor_part` 留空。数据库不拦（条件本身跨四列），
+     * 由 {@link ItemService} 的写入口保证；读侧（价格 / 交易）据此判定「这行是不是钱」。
+     */
+    @Column(name = "IS_CURRENCY")
+    private Integer isCurrency;
 
     /** 取字典 {@code ENABLE_STATUS}（{@link ItemStatuses}）。新定义的默认值是启用。 */
     @Column(name = "STATUS", length = 64)
@@ -153,6 +166,14 @@ public class ItemEntity {
 
     public void setStackable(Integer stackable) {
         this.stackable = stackable;
+    }
+
+    public Integer getIsCurrency() {
+        return isCurrency;
+    }
+
+    public void setIsCurrency(Integer isCurrency) {
+        this.isCurrency = isCurrency;
     }
 
     public String getStatus() {

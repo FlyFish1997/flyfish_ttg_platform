@@ -43,6 +43,16 @@ import java.util.Set;
  * 3 与 5 是同一类错误（**条件字段**：类型决定它该不该有值），都报 `40000`——
  * 契约 §26.4 明确把它们归进「其余参数非法」。
  *
+ * ## 批次 25：货币物品（D41，契约 §32.2 / 应用层校验第 47 条）
+ *
+ * 第 **2.5** 步加在「类型」之后：`is_currency = 1` ⟺ `item_type = CURRENCY`（缺省按 0 读）；
+ * 是货币时额外要求 `volume = 0`（第 4 步后判）、`stackable = 1`（第 7 步后判），
+ * `capacity` / `armor_part` 为空由第 3 / 5 步的「条件字段」规则天然拦住（`CURRENCY` 不是
+ * `ARMOR` / `BACKPACK`）。全部落 `40000`。
+ *
+ * 货币的「数量」不落任何余额表：仓库里按 `T_WAREHOUSE_ITEM` 的 HELD 数量合计（§15 第 2 条），
+ * 所以这里只负责「这件物品定义是不是钱」，不负责「谁有多少钱」。
+ *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = ITEM`）
  *
  * 用 {@link JdbcTemplate} 而不是给属性表建 JPA 实体：这张表是**多态**子表
@@ -238,6 +248,18 @@ public class ItemService {
         }
         dictService.requireCode(ItemTypes.DICT_TYPE, itemType, "itemType");
 
+        // 2.5 批次 25（D41，校验第 47 条）：is_currency 与 item_type 是**双条件**
+        //     is_currency = 1 ⟺ item_type = CURRENCY；缺省按 0 读（既有物品都不是货币）
+        Integer isCurrency = request.isCurrency() == null ? 0 : request.isCurrency();
+        if (isCurrency != 0 && isCurrency != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "isCurrency 只接受 0 或 1");
+        }
+        if ((isCurrency == 1) != ItemTypes.CURRENCY.equals(itemType)) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "isCurrency = 1 当且仅当 itemType = CURRENCY（当前 isCurrency=" + isCurrency
+                            + "，itemType=" + itemType + "）");
+        }
+
         // 3. 防具部位：仅 ARMOR 必填；其它类型必须为空
         String armorPart = blankToNull(request.armorPart());
         if (ItemTypes.ARMOR.equals(itemType)) {
@@ -256,6 +278,10 @@ public class ItemService {
         }
         if (volume < 0) {
             throw new BizException(ErrorCode.PARAM_INVALID, "volume 不能为负");
+        }
+        // 批次 25（校验第 47 条）：货币的体积必须是 0（它不占仓库容量）
+        if (isCurrency == 1 && volume != 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "货币物品的 volume 必须为 0");
         }
 
         // 5. 容量：仅 BACKPACK 必填且 ≥ 0；其它类型必须为空
@@ -282,6 +308,10 @@ public class ItemService {
         }
         if (stackable != 0 && stackable != 1) {
             throw new BizException(ErrorCode.PARAM_INVALID, "stackable 只接受 0 或 1");
+        }
+        // 批次 25（校验第 47 条）：货币必须可堆叠（仓库里按数量合计，不占行数）
+        if (isCurrency == 1 && stackable != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "货币物品的 stackable 必须为 1");
         }
 
         // 8. effects：码值取字典 CHAR_ATTR、数值必填、同一属性不许重复
@@ -311,7 +341,7 @@ public class ItemService {
         }
 
         return new ValidItem(itemName, itemType, armorPart, volume, capacity,
-                request.itemDesc(), request.effectDesc(), stackable, checked);
+                request.itemDesc(), request.effectDesc(), stackable, isCurrency, checked);
     }
 
     /** 把校验过的值写到实体上（调用前 {@link #validate} 已全部通过）。 */
@@ -324,6 +354,7 @@ public class ItemService {
         item.setItemDesc(valid.itemDesc());
         item.setEffectDesc(valid.effectDesc());
         item.setStackable(valid.stackable());
+        item.setIsCurrency(valid.isCurrency());
     }
 
     /**
@@ -418,6 +449,7 @@ public class ItemService {
             String itemDesc,
             String effectDesc,
             Integer stackable,
+            Integer isCurrency,
             List<ItemDtos.ItemEffectInput> effects) {
     }
 

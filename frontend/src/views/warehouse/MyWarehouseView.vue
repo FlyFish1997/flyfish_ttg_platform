@@ -5,7 +5,8 @@ import { warehouseApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import TakeToCharacterDialog from '../../components/warehouse/TakeToCharacterDialog.vue'
-import type { WarehouseItemView, WarehouseView } from '../../api/types'
+import SellDialog from '../../components/trade/SellDialog.vue'
+import type { TradeView, WarehouseItemView, WarehouseView } from '../../api/types'
 
 /**
  * 我的仓库（`docs/接口契约.md` **§31.4 / §31.5 / §31.8**，批次 24 · D34）。
@@ -16,7 +17,10 @@ import type { WarehouseItemView, WarehouseView } from '../../api/types'
  *    表格里的「小计体积」只是逐行展示用的 `volume × quantity`，与汇总同源同公式；
  * 3. 物品只能「**取出到卡**」：仓库行扣数量 + 角色卡加行（扣源 + 加目标）；取到卡上后仍是散放，
  *    装备要去玩家卡物品面板操作；
- * 4. 玩家卡的「加物品」入口**本批起被后端拒绝**（`40000`），所以本页就是玩家获得卡上物品的正路。
+ * 4. 玩家卡的「加物品」入口**本批起被后端拒绝**（`40000`），所以本页就是玩家获得卡上物品的正路；
+ * 5. **出售**（批次 25 · §32.8 / D41）：每行「出售」→ 弹窗显示回收价（= `floor(本组最低价 × 50%)`），
+ *    调用 `POST /api/trade/sell`——物品从仓库扣减、货币进仓库（货币体积 0、不占容量）；
+ *    未定价的物品在本组没有价格，弹窗里直接说明「未定价不能卖」（后端回 `40000`）。
  *
  * 入口：左侧菜单「我的仓库」（`audience: 'player'`），路由 `/my-warehouse` 带 `playerOnly`。
  */
@@ -98,6 +102,22 @@ function onTaken(): void {
   void load()
 }
 
+// ---------- 出售（批次 25 · §32.8：物品 → 货币，只动仓库）----------
+
+const sellVisible = ref(false)
+const sellTarget = ref<WarehouseItemView | null>(null)
+
+function openSell(row: WarehouseItemView): void {
+  sellTarget.value = row
+  sellVisible.value = true
+}
+
+function onSold(_trade: TradeView): void {
+  void _trade
+  ElMessage.success('已出售：物品已从仓库扣减、货币已进仓库')
+  void load()
+}
+
 onMounted(() => {
   void load()
 })
@@ -163,9 +183,11 @@ onMounted(() => {
             <span data-testid="my-warehouse-row-subtotal">{{ subtotalVolume(row) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="140" fixed="right">
+        <el-table-column label="操作" width="200" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" data-testid="my-warehouse-row-take" @click="openTake(row)">取出到卡</el-button>
+            <!-- 批次 25（§32.8 / D41）：出售 = 物品 → 货币，回收价 = floor(本组最低价 × 50%) -->
+            <el-button link type="success" data-testid="my-warehouse-row-sell" @click="openSell(row)">出售</el-button>
           </template>
         </el-table-column>
 
@@ -181,6 +203,9 @@ onMounted(() => {
       :warehouse-item-id="takeTarget?.warehouseItemId"
       @taken="onTaken"
     />
+
+    <!-- 「出售」：从某一行发起 → 显示回收价（floor(最低价 / 2)），选货币 + 数量 -->
+    <SellDialog v-model="sellVisible" :row="sellTarget" @sold="onSold" />
   </div>
 </template>
 

@@ -46,7 +46,12 @@ import type {
   ShelvableScenarioView,
   ShopGroupBriefView,
   ShopGroupView,
+  ShopItemView,
+  ShopPriceRowView,
   TokenResponse,
+  TradeItemSpec,
+  TradeRequestView,
+  TradeView,
   UpsertCellsResponse,
   UserProfile,
   WarehouseSummaryView,
@@ -804,4 +809,88 @@ export const warehouseApi = {
    */
   toCharacter: (warehouseItemId: string, body: { characterId: string; quantity: number }) =>
     http.post<CharacterItemsView>(`/api/warehouse/items/${warehouseItemId}/to-character`, body)
+}
+
+/**
+ * 店铺价格（契约 **§32**，批次 25 · D41）。
+ *
+ * 两条权力线：
+ * - **玩家**：只看 {@link prices}（本组可买物品与各货币最低价，只含启用物品 / 货币，**无价不出现**）；
+ * - **店家（自己）/ 管理员**：{@link pricesOf} 看该店家全部价格行、{@link setPrice} upsert 一条价。
+ *   店家只能改自己（否则 `40302`）；管理员可代任意 **SHOP** 账号（目标非 SHOP → `40000`）。
+ *
+ * 价格行**只增改不删**（没有删除端点，改价即覆盖，§32.9 效力边界）。
+ */
+export const shopApi = {
+  /**
+   * 玩家商店：本组可买物品与各货币最低价。
+   *
+   * 响应行 `{itemId, itemName, itemType, volume, stackable, prices:[{currencyItemId, currencyName, unitPrice}]}`；
+   * 「最低价」= 本组内状态正常的店家、组启用的店家对同一 `(item, currency)` 的最小单价。
+   * **无价不出现**——「未定价」在界面上的表现是这件物品不在列表里。
+   */
+  prices: () => http.get<ShopItemView[]>('/api/shop/prices'),
+
+  /** 该店家全部价格行（店家只能看自己，管理员任意 SHOP）。目标非 SHOP → `40000`。 */
+  pricesOf: (shopId: string) => http.get<ShopPriceRowView[]>(`/api/shop/${shopId}/prices`),
+
+  /**
+   * **upsert** 一条价（`{price}`，整数 1..999999）：同一 `(shopId, itemId, currencyItemId)`
+   * 存在则改价、不存在则新建。物品必须启用（`40415` / `40000`）；货币必须
+   * `is_currency = 1`（否则 `40000`）；店家改别人的店 → `40302`。响应 = 该价格行。
+   */
+  setPrice: (shopId: string, itemId: string, currencyItemId: string, price: number) =>
+    http.put<ShopPriceRowView>(`/api/shop/${shopId}/prices/${itemId}/${currencyItemId}`, { price })
+}
+
+/**
+ * 交易（契约 **§32**，批次 25 · D41）。
+ *
+ * 三条纪律（§32.3 / §32.5，页面照此做，不另算）：
+ * 1. **只动仓库**：购买 / 出售 / P2P 一律只读写 `T_WAREHOUSE_ITEM`，角色卡物品不参与；
+ * 2. **购买按本组最低价、出售回收价 = floor(最低价 × 50%)**（为 0 → `40000`）；
+ * 3. **P2P 限同组、不能与自己交易**（`40925` / `40929`），发起时软校验、确认时硬校验。
+ *
+ * 写接口响应形状统一 = {@link TradeView}（含明细）。
+ */
+export const tradeApi = {
+  /**
+   * 购买：body `{itemId, quantity, currencyItemId}`。按本组最低价付款，**只动仓库**。
+   * 判序（§32.5）：未定价 `40000` → 物品 / 货币校验 → 数量 → 货币不足 `40927` → 入库体积超容量 `40017`。
+   */
+  buy: (body: { itemId: string; quantity: number; currencyItemId: string }) =>
+    http.post<TradeView>('/api/trade/buy', body),
+
+  /**
+   * 出售：body `{itemId, quantity, currencyItemId}`。回收单价 = `floor(最低价 / 2)`，
+   * 为 0 → `40000`；仓库持有不足 → `40928`；货币体积 0、不占容量。
+   */
+  sell: (body: { itemId: string; quantity: number; currencyItemId: string }) =>
+    http.post<TradeView>('/api/trade/sell', body),
+
+  /**
+   * 发起 P2P：body `{counterpartyUserId, give:[{itemId,quantity}], receive:[{itemId,quantity}]}`。
+   * `give` / `receive` **可一侧为空（允许纯赠予）**，两侧都空 → `40000`；
+   * 对方不存在 / 非玩家 `40400` / `40000`；自己 `40929`；跨组 `40925`；
+   * 发起人仓库不足 `40928`；对方接收后容量不足 `40017`。**发起时不预扣任何物品**。
+   */
+  createRequest: (body: { counterpartyUserId: string; give: TradeItemSpec[]; receive: TradeItemSpec[] }) =>
+    http.post<TradeView>('/api/trade/requests', body),
+
+  /**
+   * 待确认的 P2P 请求（默认 `incoming` = 别人发给我、等我处理）。
+   *
+   * 契约原文：「含对方昵称 / userId 与明细」；只返回 `PENDING`。
+   */
+  requests: (direction: 'incoming' | 'outgoing' = 'incoming') =>
+    http.get<TradeRequestView[]>(`/api/trade/requests?direction=${direction}`),
+
+  /** 确认（只有对方能确认，否则 `40302`）：状态必须 `PENDING`（否则 `40902`），硬校验后 `COMPLETED`。 */
+  confirm: (tradeId: string) => http.post<TradeView>(`/api/trade/requests/${tradeId}/confirm`),
+
+  /** 拒绝：`PENDING → REJECTED`；已 `REJECTED` 幂等 200；已 `COMPLETED` → `40902`。 */
+  reject: (tradeId: string) => http.post<TradeView>(`/api/trade/requests/${tradeId}/reject`),
+
+  /** 本人参与的记录（含明细），按 `created_at` 倒序、最多 200 条。 */
+  records: () => http.get<TradeView[]>('/api/trades')
 }

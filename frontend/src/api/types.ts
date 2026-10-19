@@ -640,6 +640,14 @@ export interface ItemView {
   effectDesc: string | null
   /** `0` 不可堆叠 / `1` 可堆叠。 */
   stackable: number
+  /**
+   * 是否货币（`T_ITEM.is_currency`，契约 §32.2 / D41）：`1` = 货币物品。
+   *
+   * 契约冻结的不变式（校验 47）：`is_currency = 1 ⟺ item_type = CURRENCY`，且货币体积 0、
+   * 可堆叠、不可装备。后端可能把该列作为可选字段返回；**判断「是不是货币」时优先用它，
+   * 拿不到就回退 `itemType === 'CURRENCY'`**（见 `ShopView` / 价格表里的 `isCurrencyOf`）。
+   */
+  isCurrency?: number | null
   /** 字典 `ENABLE_STATUS`：ENABLED / DISABLED。 */
   status: string
   effects: ItemEffectView[]
@@ -666,6 +674,15 @@ export interface ItemUpsertRequest {
   effectDesc?: string | null
   stackable?: number
   effects?: ItemEffectView[]
+  /**
+   * 是否货币（契约 §32.2，批次 25）：`1` = 货币物品，缺省按 `0`；与 `itemType` 构成
+   * **双条件**（校验 47：`isCurrency = 1 ⟺ itemType = CURRENCY`），是货币时体积必须 0、可堆叠、
+   * 无部位 / 容量。
+   *
+   * 前端「物品定义」页由**类型推导**这个值（选 CURRENCY → 1，其它 → 0）并锁定体积 0 / 可堆叠 1；
+   * 请求体里始终显式带上它，避免后端 PUT 整体替换时漏字段被拒 `40000`。
+   */
+  isCurrency?: number
 }
 
 /**
@@ -761,6 +778,107 @@ export interface WarehouseSummaryView {
   userId: string
   capacity: number
   usedVolume: number
+}
+
+// ---------- 货币与交易（契约 §32，批次 25 · D41）----------
+
+/**
+ * 商店里一件物品在**某一种货币**下的本组最低价（`GET /api/shop/prices` 的行内 `prices[]`）。
+ *
+ * 「最低价」= 本组内状态正常的店家、组启用的店家、对同一 `(itemId, currencyItemId)` 的最小单价。
+ */
+export interface ShopPriceEntryView {
+  currencyItemId: string
+  currencyName: string | null
+  /** 单价（1..999999）；购买按它乘数量，出售回收价 = `floor(unitPrice × 50%)`。 */
+  unitPrice: number
+}
+
+/**
+ * 玩家商店里的一件可买物品（`GET /api/shop/prices`，§32.4）。
+ *
+ * 只含**启用物品 / 启用货币**，**无价不出现**——所以「未定价」的负控在页面上的表现是
+ * **这件物品根本不在列表里**（不是列表里显示 0 元）。
+ */
+export interface ShopItemView {
+  itemId: string
+  itemName: string | null
+  itemType: string | null
+  /** 每件占用体积（货币为 0，不占容量）。 */
+  volume: number | null
+  /** `0` 不可堆叠 / `1` 可堆叠。 */
+  stackable: number | null
+  prices: ShopPriceEntryView[]
+}
+
+/**
+ * 店家价格表的一行（`GET /api/shop/{shopId}/prices`；`PUT .../prices/{itemId}/{currencyItemId}`
+ * 的响应也是这个形状，§32.4）。
+ *
+ * `shop_id` 必须是 SHOP 账号；`(shop_id, item_id, currency_item_id)` 唯一（校验 48），
+ * 改价即覆盖、无历史版本（§32.9 效力边界）。
+ */
+export interface ShopPriceRowView {
+  priceId: string
+  itemId: string
+  itemName: string | null
+  currencyItemId: string
+  currencyName: string | null
+  /** 单价（1..999999）。 */
+  price: number
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 交易明细的一行（`T_TRADE_DETAIL`）：`direction` 取字典 `TRADE_DIRECTION`，
+ * **方向相对发起人**——`OUT` = 发起人给出、`IN` = 发起人收到。
+ */
+export interface TradeDetailView {
+  direction: string
+  itemId: string
+  itemName: string | null
+  quantity: number
+}
+
+/**
+ * 一次交易（`T_TRADE` + 明细，§32.4 的「交易响应形状」；购买 / 出售 / 发起 / 确认 / 拒绝共用）。
+ *
+ * - `tradeType` 取字典 `TRADE_TYPE`：BUY / SELL / P2P；
+ * - `status` 取字典 `TRADE_STATUS`：PENDING / COMPLETED / REJECTED；
+ * - `counterpartyUserId` 对购买 / 出售为 `null`（系统方）。
+ */
+export interface TradeView {
+  tradeId: string
+  tradeType: string
+  status: string
+  initiatorUserId: string
+  counterpartyUserId: string | null
+  createdAt: string | null
+  updatedAt: string | null
+  details: TradeDetailView[]
+}
+
+/**
+ * 待确认 P2P 请求（`GET /api/trade/requests?direction=incoming|outgoing`）。
+ *
+ * 契约 §32.4 原文写「含对方昵称 / userId 与明细」，但没冻结昵称字段名；这里按**可选**收，
+ * 页面在展示时按「哪个有值用哪个，都没有回退 userId」处理（见 `TradeView` 的 `peerLabel`），
+ * 不让前端猜成一个必填字段把整页打成空白。
+ */
+export interface TradeRequestView extends TradeView {
+  /** 相对当前调用方的「对方」昵称（后端若给就优先用）。 */
+  peerNickname?: string | null
+  /** 兼容「对方 = 发起人」时的昵称命名。 */
+  initiatorNickname?: string | null
+  /** 兼容「对方 = 接收方」时的昵称命名。 */
+  counterpartyNickname?: string | null
+}
+
+/** 发起 P2P 的一行物品（`give` / `receive` 用；`quantity ≥ 1`）。 */
+export interface TradeItemSpec {
+  itemId: string
+  quantity: number
 }
 
 // ---------- 字典 ----------

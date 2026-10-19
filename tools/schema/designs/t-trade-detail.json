@@ -1,0 +1,22 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_TRADE_DETAIL",
+  "tableDesc": "交易明细（方向相对发起人：给出 / 收到；记录物品与数量，D41）",
+  "fields": [
+    { "name": "trade_detail_id", "desc": "明细ID", "type": "字符型", "length": 32 },
+    { "name": "trade_id", "desc": "交易ID（T_TRADE）", "type": "字符型", "length": 32 },
+    { "name": "direction", "desc": "方向（相对发起人）：收到 / 给出（取字典 TRADE_DIRECTION）", "type": "字符型", "length": 64 },
+    { "name": "item_id", "desc": "物品ID（T_ITEM；可以是货币物品）", "type": "字符型", "length": 32 },
+    { "name": "quantity", "desc": "数量（正整数）", "type": "整型" },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["trade_detail_id"] },
+  "indexes": [
+    { "name": "idx_t_trade_detail_01", "fields": ["trade_id"] }
+  ]
+}

@@ -42,6 +42,8 @@ const MENUS: MenuItem[] = [
   { index: '/buildings', label: '建筑', audience: 'shop' },
   { index: '/campaigns', label: '战役管理', audience: 'shop' },
   { index: '/campaigns/history', label: '历史战役', audience: 'shop' },
+  // 价格表（契约 §32.8，批次 25 · D41）：店家维护自己的价格；管理员进同一页可切换 SHOP 账号。
+  { index: '/shop-prices', label: '价格表', audience: 'shop' },
   // —— 玩家侧（§14.2 / §14.3）：放在店家项之后，店家看到的才是"自己的活 + 一张自己的玩家卡"——
   { index: '/my-characters', label: '我的角色卡', audience: 'login' },
   { index: '/my-campaigns', label: '我的战役', audience: 'player' },
@@ -49,6 +51,10 @@ const MENUS: MenuItem[] = [
   // 我的仓库（契约 §31.8，批次 24 · D34）：**仅玩家**——每玩家一个仓库，店家 / 管理员没有自己的，
   // 他们看玩家的仓库走「账号管理」「战役成员」行上的「仓库」弹窗。
   { index: '/my-warehouse', label: '我的仓库', audience: 'player' },
+  // 商店 / 交易（契约 §32.8，批次 25 · D41）：玩家浏览本组价、购买；玩家间发起 / 确认交易。
+  // 店家 / 管理员没有仓库、也不参与买卖，所以这两项都是 `player`。
+  { index: '/shop', label: '商店', audience: 'player' },
+  { index: '/trades', label: '交易', audience: 'player' },
   // —— 管理员额外 ——（路径保持 `/admin/shops`，同一路由另有别名 `/admin/users`，见 router）
   { index: '/admin/shops', label: '账号管理', audience: 'admin' },
   // 店家分组（契约 §29.3 / §29.7，批次 22 · D40）：管理员专属 CRUD；账号管理里「改组」是它的唯一消费方

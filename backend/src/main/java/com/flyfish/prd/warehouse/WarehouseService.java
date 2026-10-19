@@ -279,6 +279,85 @@ public class WarehouseService {
         putInto(warehouse, item, quantity);
     }
 
+    // ---------- 给交易模块（TradeService）的入口（批次 25 / D41） ----------
+
+    /**
+     * 仓库内某物品的 **HELD 数量合计**（§32.5：货币也是物品，持有量一律按仓库行数量合计，没有余额表）。
+     *
+     * 仓库不存在（从未懒建）时按 **0** 算——查询不是写动作，不该为了一个「够不够」的判断连带建仓库；
+     * 调用方（交易判序）拿到 0 后按业务码拒绝（`40927` 货币不足 / `40928` 物品不足）。
+     *
+     * `@Transactional(readOnly = true)` 只读：本方法不写任何行。
+     */
+    @Transactional(readOnly = true)
+    public int quantityOf(String playerUserId, String itemId) {
+        if (itemId == null) {
+            return 0;
+        }
+        WarehouseEntity warehouse = warehouseRepository.findByUserId(playerUserId).orElse(null);
+        if (warehouse == null) {
+            return 0;
+        }
+        int sum = 0;
+        for (WarehouseItemEntity row : heldRows(warehouse.getWarehouseId())) {
+            if (itemId.equals(row.getItemId())) {
+                sum += quantityOf(row);
+            }
+        }
+        return sum;
+    }
+
+    /**
+     * 从仓库扣物品（§32.5：购买付币 / 出售扣物 / P2P 双方扣源共用）：**跨行扣减**，归零行置 `REMOVED`。
+     *
+     * 与 {@link #takeOut} 的分工：`takeOut` 是「按**单条仓库行**扣」（取货到卡，先判行属本人），
+     * 本方法按**物品**扣（交易只认「仓库里一共还有多少」），归属由调用方保证（传进来的就是本人 userId）。
+     *
+     * 判序：`quantity < 1` → `40000`；`Σ HELD 数量 < quantity` → **`TRADE_ITEM_INSUFFICIENT`(40928)**；
+     * 足够才逐行扣（按创建时间顺序；整行扣完 → 数量 0 + `REMOVED`，不物理删）。
+     * **不做部分扣减**：不足时一行都不动（异常上抛，调用方事务不用回滚出半笔扣减）。
+     *
+     * 与 {@link #receive} 一样 `@Transactional` 默认 `REQUIRED`：从交易服务的事务里进来会加入同一个事务。
+     */
+    @Transactional
+    public void deduct(String playerUserId, String itemId, int quantity) {
+        if (quantity < 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "quantity 必须 ≥ 1");
+        }
+        int available = quantityOf(playerUserId, itemId);
+        if (itemId == null || available < quantity) {
+            throw new BizException(ErrorCode.TRADE_ITEM_INSUFFICIENT,
+                    "仓库内该物品数量不足：需要 " + quantity + "，持有 " + available);
+        }
+
+        WarehouseEntity warehouse = warehouseRepository.findByUserId(playerUserId).orElse(null);
+        if (warehouse == null) {
+            // available ≥ quantity ≥ 1 已蕴含仓库与持有行存在；防御性兜底，避免 NPE 掉成 500
+            throw new BizException(ErrorCode.TRADE_ITEM_INSUFFICIENT);
+        }
+        LocalDateTime now = LocalDateTime.now();
+        int remaining = quantity;
+        for (WarehouseItemEntity row : heldRows(warehouse.getWarehouseId())) {
+            if (remaining == 0) {
+                break;
+            }
+            if (!itemId.equals(row.getItemId())) {
+                continue;
+            }
+            int rowQuantity = quantityOf(row);
+            if (rowQuantity <= remaining) {
+                row.setQuantity(0);
+                row.setStatus(HoldStatuses.REMOVED);
+                remaining -= rowQuantity;
+            } else {
+                row.setQuantity(rowQuantity - remaining);
+                remaining = 0;
+            }
+            row.setUpdatedAt(now);
+            warehouseItemRepository.save(row);
+        }
+    }
+
     // ---------- 组闸（应用层校验第 46 条） ----------
 
     /**

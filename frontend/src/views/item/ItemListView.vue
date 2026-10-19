@@ -20,6 +20,10 @@ import type { ItemUpsertRequest, ItemView } from '../../api/types'
  *    显式传 `null`——**不是省略**（省略在"只改非空项"的语义下会把旧值留在库里）。
  * 4. **`effects` 是「属性 + 数值」成对**（§26.2）：`attrCode` 取字典 **`CHAR_ATTR`**（不是 `MAP_ATTR`），
  *    `numValue` 是整数、可负。本批**只存不算**（§5.4 第 9 条）。
+ * 5. **货币物品（批次 25 · §32.2 / 校验 47）**：`is_currency = 1 ⟺ item_type = CURRENCY`——
+ *    选了类型「货币」就**自动**提交 `isCurrency = 1`，并锁定「体积 = 0、可堆叠 = 1」、
+ *    部位 / 容量保持为空；其它类型恒提交 `isCurrency = 0`。后端 PUT 是**整体替换**，
+ *    所以编辑货币物品时也必须带上 `isCurrency = 1`（本页由类型推导，天然满足）。
  *
  * 路由：`/items`，`meta.adminOnly`（玩家 / 店家敲 URL 会被守卫挡回自己的首页，见 `router/index.ts`）。
  */
@@ -90,6 +94,8 @@ const rowViews = computed(() =>
     statusTag: statusTagOf(it.status),
     isEnabled: it.status === 'ENABLED',
     stackableLabel: it.stackable === 1 ? '可堆叠' : '不可堆叠',
+    /** 货币行显示「货币」标签（批次 25 · §32.2；后端 `isCurrency` 缺失时按 `itemType` 兜底）。 */
+    isCurrency: it.isCurrency === 1 || it.itemType === 'CURRENCY',
     effectsLabel:
       it.effects.length === 0
         ? '—'
@@ -164,6 +170,8 @@ const form = reactive<ItemForm>({
 const dialogTitle = computed(() => (editingId.value === '' ? '新建物品' : '编辑物品'))
 const isArmor = computed(() => form.itemType === 'ARMOR')
 const isBackpack = computed(() => form.itemType === 'BACKPACK')
+/** 货币物品（批次 25 · §32.2）：体积恒 0、必须可堆叠、不可装备（部位 / 容量为空）。 */
+const isCurrency = computed(() => form.itemType === 'CURRENCY')
 
 function resetForm(): void {
   form.itemName = ''
@@ -208,17 +216,29 @@ async function openEdit(row: ItemView): Promise<void> {
     form.itemDesc = fresh.itemDesc ?? ''
     form.effectDesc = fresh.effectDesc ?? ''
     form.effects = (fresh.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
+    // 货币物品的合法值由类型推导（批次 25 · 校验 47）：编辑时也锁成 0 / 1，避免展示出可改的幻象
+    if (fresh.itemType === 'CURRENCY') {
+      form.volume = 0
+      form.stackable = 1
+    }
   } catch (e) {
     formError.value = errText(e)
   }
 }
 
-/** 类型变化：不适用的两个字段**立刻清空**（否则会带着旧值提交，后端一定 `40000`）。 */
+/** 类型变化：不适用的两个字段**立刻清空**（否则会带着旧值提交，后端一定 `40000`）。
+ *  货币（批次 25 · 校验 47）还要求**体积 0、可堆叠 1**——这里一并自动锁成合法值。 */
 function onTypeChange(): void {
   if (!isArmor.value) {
     form.armorPart = ''
   }
   if (!isBackpack.value) {
+    form.capacity = undefined
+  }
+  if (isCurrency.value) {
+    form.volume = 0
+    form.stackable = 1
+    form.armorPart = ''
     form.capacity = undefined
   }
 }
@@ -249,6 +269,19 @@ function validateForm(): string {
   }
   if (form.itemType === 'ARMOR' && !form.armorPart) {
     return '防具必须选择部位（取字典 ARMOR_PART）—— 其它类型必须为空'
+  }
+  // 货币物品（批次 25 · 校验 47）：体积 0、必须可堆叠、不可装备（部位 / 容量为空）。
+  // 表单在选类型时已自动锁成这些值；这里再兜一次，防止将来有人把锁去掉。
+  if (isCurrency.value) {
+    if (form.volume !== 0) {
+      return '货币物品的体积必须为 0（选择「货币」类型时会自动锁定）'
+    }
+    if (form.stackable !== 1) {
+      return '货币物品必须可堆叠（选择「货币」类型时会自动锁定）'
+    }
+    if (form.armorPart || form.capacity !== undefined) {
+      return '货币物品不能有部位 / 容量（不适用字段必须为空）'
+    }
   }
   if (form.volume === undefined || form.volume === null || !Number.isFinite(form.volume)) {
     return '体积必填（≥ 0 的整数）'
@@ -298,6 +331,9 @@ async function submit(): Promise<void> {
   const body: ItemUpsertRequest = {
     itemName: form.itemName.trim(),
     itemType: form.itemType,
+    // 批次 25（§32.2 / 校验 47）：`is_currency = 1 ⟺ item_type = CURRENCY`。
+    // 由类型推导而不是单独开关——PUT 是整体替换，省得改货币物品时漏带 1 被后端 40000。
+    isCurrency: form.itemType === 'CURRENCY' ? 1 : 0,
     // 不适用 = 显式 null（契约：其它类型必须为空）
     armorPart: form.itemType === 'ARMOR' ? form.armorPart : null,
     volume: Number(form.volume),
@@ -419,9 +455,19 @@ onMounted(() => {
             <span data-testid="item-name">{{ row.itemName }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="类型" width="100">
+        <el-table-column label="类型" width="130">
           <template #default="{ row }">
             <span data-testid="item-type">{{ row.itemTypeLabel }}</span>
+            <!-- 批次 25（§32.2）：货币物品单独给一个标签，列表里一眼能认出来 -->
+            <el-tag
+              v-if="row.isCurrency"
+              size="small"
+              type="warning"
+              class="currency-tag"
+              data-testid="item-currency-tag"
+            >
+              货币
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="部位" width="100">
@@ -488,7 +534,8 @@ onMounted(() => {
       <el-text size="small" type="info" class="note">
         物品定义是全局库（`T_ITEM` 没有归属列）：只有管理员能维护；列表默认只返回启用项。
         防具必须填部位、背包必须填容量，其它类型的这两个字段必须为空，否则后端回 40000。
-        数值效果取字典 CHAR_ATTR，本批只存不算（不参与战斗计算）。
+        类型选「货币」= 货币物品（批次 25 · §32.2）：体积固定 0、必须可堆叠、不可装备，提交 `isCurrency = 1`；
+        其它类型恒提交 `isCurrency = 0`。数值效果取字典 CHAR_ATTR，本批只存不算（不参与战斗计算）。
       </el-text>
     </el-card>
 
@@ -506,6 +553,16 @@ onMounted(() => {
           <el-text v-if="!typeItems.length" size="small" type="warning" class="tip">字典 ITEM_TYPE 未加载（刷新页面重试）</el-text>
         </el-form-item>
 
+        <!-- 批次 25（§32.2 / 校验 47）：货币物品的合法值由类型自动推导并锁定 -->
+        <el-alert
+          v-if="isCurrency"
+          type="warning"
+          :closable="false"
+          class="currency-tip"
+          data-testid="item-currency-hint"
+          title="货币物品：体积固定 0、必须可堆叠、不可装备；部位 / 容量必须为空（提交 isCurrency = 1）。"
+        />
+
         <!-- 只有防具才有部位 -->
         <el-form-item v-if="isArmor" label="防具部位" required>
           <el-select v-model="form.armorPart" placeholder="取字典 ARMOR_PART" data-testid="item-armor-part-select">
@@ -514,8 +571,18 @@ onMounted(() => {
         </el-form-item>
 
         <el-form-item label="体积" required>
-          <el-input-number v-model="form.volume" :min="0" :step="1" :precision="0" data-testid="item-volume-input" />
-          <el-text size="small" type="info" class="tip">每件占用的体积（≥ 0 的整数，可为 0）</el-text>
+          <el-input-number
+            v-model="form.volume"
+            :min="0"
+            :step="1"
+            :precision="0"
+            :disabled="isCurrency"
+            data-testid="item-volume-input"
+          />
+          <el-text v-if="isCurrency" size="small" type="info" class="tip" data-testid="item-volume-locked-tip">
+            货币物品体积固定为 0（不占仓库容量，已锁定）
+          </el-text>
+          <el-text v-else size="small" type="info" class="tip">每件占用的体积（≥ 0 的整数，可为 0）</el-text>
         </el-form-item>
 
         <!-- 只有背包才有容量 -->
@@ -525,8 +592,17 @@ onMounted(() => {
         </el-form-item>
 
         <el-form-item label="可堆叠">
-          <el-switch v-model="form.stackable" :active-value="1" :inactive-value="0" data-testid="item-stackable-switch" />
-          <el-text size="small" type="info" class="tip">可堆叠物品不得装上装备槽（40015），只能放背包</el-text>
+          <el-switch
+            v-model="form.stackable"
+            :active-value="1"
+            :inactive-value="0"
+            :disabled="isCurrency"
+            data-testid="item-stackable-switch"
+          />
+          <el-text v-if="isCurrency" size="small" type="info" class="tip" data-testid="item-stackable-locked-tip">
+            货币物品必须可堆叠（已锁定）
+          </el-text>
+          <el-text v-else size="small" type="info" class="tip">可堆叠物品不得装上装备槽（40015），只能放背包</el-text>
         </el-form-item>
 
         <el-form-item label="物品描述">
@@ -600,6 +676,12 @@ onMounted(() => {
   width: 170px;
 }
 .alert {
+  margin-bottom: 12px;
+}
+.currency-tag {
+  margin-left: 6px;
+}
+.currency-tip {
   margin-bottom: 12px;
 }
 .note {

@@ -709,6 +709,38 @@ alter table public.t_dict_item add constraint if not exists pk_t_dict_item prima
 
 create unique index if not exists uq_t_dict_item_type_code on public.t_dict_item (dict_type, item_code);
 
+-- ======== t-item-price.json ========
+create table if not exists public.t_item_price (
+    price_id varchar(32) not null,
+    shop_id varchar(32),
+    item_id varchar(32),
+    currency_item_id varchar(32),
+    price int,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_item_price is '物品价格表（物品 × 货币物品 → 单价；店家只能维护自己的价；D41）';
+comment on column public.t_item_price.price_id is '价格行ID';
+comment on column public.t_item_price.shop_id is '店家（存用户表的 user_id，必须是 SHOP 账号）';
+comment on column public.t_item_price.item_id is '物品ID（T_ITEM）';
+comment on column public.t_item_price.currency_item_id is '货币物品ID（T_ITEM，is_currency = 1）';
+comment on column public.t_item_price.price is '单价（正整数，单位 = 该货币物品的数量）';
+comment on column public.t_item_price.created_at is '创建时间';
+comment on column public.t_item_price.updated_at is '最后修改时间';
+comment on column public.t_item_price.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_item_price.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_item_price.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_item_price add constraint if not exists pk_t_item_price primary key (price_id);
+
+create unique index if not exists uq_t_item_price_01 on public.t_item_price (shop_id, item_id, currency_item_id);
+
+create index if not exists idx_t_item_price_02 on public.t_item_price (item_id, currency_item_id);
+
 -- ======== t-item.json ========
 create table if not exists public.t_item (
     item_id varchar(32) not null,
@@ -720,6 +752,7 @@ create table if not exists public.t_item (
     item_desc varchar(2000),
     effect_desc varchar(2000),
     stackable int,
+    is_currency int,
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -731,13 +764,14 @@ create table if not exists public.t_item (
 comment on table public.t_item is '物品（武器 / 防具 / 背包 / 消耗品 / 材料都是物品）';
 comment on column public.t_item.item_id is '物品ID';
 comment on column public.t_item.item_name is '物品名';
-comment on column public.t_item.item_type is '物品类型：武器 / 防具 / 背包 / 消耗品 / 材料 / 其他（取字典 ITEM_TYPE）';
+comment on column public.t_item.item_type is '物品类型：武器 / 防具 / 背包 / 消耗品 / 材料 / 货币 / 其他（取字典 ITEM_TYPE）';
 comment on column public.t_item.armor_part is '防具部位：头部 / 上身 / 下身（仅防具填写，其余留空；取字典 ARMOR_PART）';
 comment on column public.t_item.volume is '本物品每件占用的体积';
 comment on column public.t_item.capacity is '可容纳的体积上限（仅背包类物品填写，其余留空）';
 comment on column public.t_item.item_desc is '物品描述';
 comment on column public.t_item.effect_desc is '效果说明（规则相关，先用文本描述）';
 comment on column public.t_item.stackable is '是否可以堆叠：0 不可 / 1 可';
+comment on column public.t_item.is_currency is '是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）';
 comment on column public.t_item.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_item.created_at is '创建时间';
 comment on column public.t_item.updated_at is '最后修改时间';
@@ -1259,6 +1293,68 @@ comment on column public.t_talent.reserve_3 is '备用字段3（用途待定）'
 
 alter table public.t_talent add constraint if not exists pk_t_talent primary key (talent_id);
 
+-- ======== t-trade-detail.json ========
+create table if not exists public.t_trade_detail (
+    trade_detail_id varchar(32) not null,
+    trade_id varchar(32),
+    direction varchar(64),
+    item_id varchar(32),
+    quantity int,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_trade_detail is '交易明细（方向相对发起人：给出 / 收到；记录物品与数量，D41）';
+comment on column public.t_trade_detail.trade_detail_id is '明细ID';
+comment on column public.t_trade_detail.trade_id is '交易ID（T_TRADE）';
+comment on column public.t_trade_detail.direction is '方向（相对发起人）：收到 / 给出（取字典 TRADE_DIRECTION）';
+comment on column public.t_trade_detail.item_id is '物品ID（T_ITEM；可以是货币物品）';
+comment on column public.t_trade_detail.quantity is '数量（正整数）';
+comment on column public.t_trade_detail.created_at is '创建时间';
+comment on column public.t_trade_detail.updated_at is '最后修改时间';
+comment on column public.t_trade_detail.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_trade_detail.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_trade_detail.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_trade_detail add constraint if not exists pk_t_trade_detail primary key (trade_detail_id);
+
+create index if not exists idx_t_trade_detail_01 on public.t_trade_detail (trade_id);
+
+-- ======== t-trade.json ========
+create table if not exists public.t_trade (
+    trade_id varchar(32) not null,
+    trade_type varchar(64),
+    initiator_user_id varchar(32),
+    counterparty_user_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_trade is '交易主记录（购买 / 出售 / 玩家间交易共用；购买出售即时完成，玩家间先待确认；只增不改，不退款不撤销；D41）';
+comment on column public.t_trade.trade_id is '交易ID（玩家间交易也用它承载待确认记录）';
+comment on column public.t_trade.trade_type is '交易类型：购买 / 出售 / 玩家间交易（取字典 TRADE_TYPE）';
+comment on column public.t_trade.initiator_user_id is '发起人（购买 / 出售 = 玩家；玩家间 = 发起方）';
+comment on column public.t_trade.counterparty_user_id is '对方（玩家间交易 = 对方玩家；购买 / 出售 = 空 = 系统方）';
+comment on column public.t_trade.status is '状态：待确认 / 已完成 / 已拒绝（取字典 TRADE_STATUS；购买出售直接已完成）';
+comment on column public.t_trade.created_at is '创建时间（发起时间）';
+comment on column public.t_trade.updated_at is '最后修改时间（确认 / 拒绝时间）';
+comment on column public.t_trade.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_trade.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_trade.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_trade add constraint if not exists pk_t_trade primary key (trade_id);
+
+create index if not exists idx_t_trade_01 on public.t_trade (initiator_user_id, created_at);
+
+create index if not exists idx_t_trade_02 on public.t_trade (counterparty_user_id, status);
+
 -- ======== t-user.json ========
 create table if not exists public.t_user (
     user_id varchar(32) not null,
@@ -1612,6 +1708,11 @@ where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_TYPE'
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ITEM_TYPE_CURRENCY', 'ITEM_TYPE', 'CURRENCY', '货币', null, 6, 1, '#B88230', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_TYPE' and item_code = 'CURRENCY');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_ITEM_TYPE_OTHER', 'ITEM_TYPE', 'OTHER', '其他', null, 99, 1, '#909399', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_TYPE' and item_code = 'OTHER');
 
@@ -1919,3 +2020,43 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_931349217ae2593c056a506ad35', 'OPERATION_ACTION', 'WAREHOUSE_CAPACITY_ADJUST', '仓库容量调整', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'WAREHOUSE_CAPACITY_ADJUST');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TRADE_TYPE_BUY', 'TRADE_TYPE', 'BUY', '购买', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_TYPE' and item_code = 'BUY');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TRADE_TYPE_SELL', 'TRADE_TYPE', 'SELL', '出售', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_TYPE' and item_code = 'SELL');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TRADE_TYPE_P2P', 'TRADE_TYPE', 'P2P', '玩家间交易', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_TYPE' and item_code = 'P2P');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TRADE_STATUS_PENDING', 'TRADE_STATUS', 'PENDING', '待确认', null, 1, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_STATUS' and item_code = 'PENDING');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TRADE_STATUS_COMPLETED', 'TRADE_STATUS', 'COMPLETED', '已完成', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_STATUS' and item_code = 'COMPLETED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TRADE_STATUS_REJECTED', 'TRADE_STATUS', 'REJECTED', '已拒绝', null, 3, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_STATUS' and item_code = 'REJECTED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TRADE_DIRECTION_IN', 'TRADE_DIRECTION', 'IN', '收到', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_DIRECTION' and item_code = 'IN');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TRADE_DIRECTION_OUT', 'TRADE_DIRECTION', 'OUT', '给出', null, 2, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_DIRECTION' and item_code = 'OUT');

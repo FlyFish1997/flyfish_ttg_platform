@@ -334,9 +334,10 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'CHARACTER_KIND' order by sort_no",
                 String.class)).containsExactly("玩家角色", "NPC");
 
+        // 批次 25（D41，契约 §32.2）：ITEM_TYPE 加「货币」（sort_no 6，排在「其他」sort_no 99 之前）
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'ITEM_TYPE' order by sort_no",
-                String.class)).containsExactly("武器", "防具", "背包", "消耗品", "材料", "其他");
+                String.class)).containsExactly("武器", "防具", "背包", "消耗品", "材料", "货币", "其他");
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'ARMOR_PART' order by sort_no",
@@ -422,6 +423,17 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'OPERATION_ACTION' order by sort_no",
                 String.class)).containsExactly("整栋复原", "仓库容量调整");
 
+        // 批次 25（D41，契约 §32.2）：交易三组字典——类型 3 / 状态 3 / 明细方向 2
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'TRADE_TYPE' order by sort_no",
+                String.class)).containsExactly("购买", "出售", "玩家间交易");
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'TRADE_STATUS' order by sort_no",
+                String.class)).containsExactly("待确认", "已完成", "已拒绝");
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'TRADE_DIRECTION' order by sort_no",
+                String.class)).containsExactly("收到", "给出");
+
         Integer n = jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
                         + "('USER_TYPE', 'USER_STATUS', 'GENDER', 'SCENARIO_STATUS', 'CHAPTER_STATUS',"
@@ -432,12 +444,14 @@ class SchemaInitTest {
                         + " 'TALENT_HOLD_STATUS', 'SKILL_HOLD_STATUS', 'CAMPAIGN_CHARACTER_STATUS',"
                         + " 'MAP_TYPE', 'MAP_CELL_TYPE', 'MAP_BUILDING_STATUS', 'ATTR_OWNER_TYPE', 'MAP_ATTR',"
                         + " 'BUILDING_STATUS', 'POSITION_STATUS', 'CAMPAIGN_COMBAT_STATUS',"
-                        + " 'BATTLE_STATUS', 'BATTLE_ACTION_TYPE', 'CHAR_ATTR', 'OPERATION_ACTION')",
+                        + " 'BATTLE_STATUS', 'BATTLE_ACTION_TYPE', 'CHAR_ATTR', 'OPERATION_ACTION',"
+                        + " 'TRADE_TYPE', 'TRADE_STATUS', 'TRADE_DIRECTION')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
         // 批次 24：OPERATION_ACTION 再加 1 个码值（WAREHOUSE_CAPACITY_ADJUST）→ 105
-        assertThat(n).isEqualTo(105);
+        // 批次 25：ITEM_TYPE 加 CURRENCY 1 + 新字典 TRADE_TYPE 3 / TRADE_STATUS 3 / TRADE_DIRECTION 2 → 114
+        assertThat(n).isEqualTo(114);
     }
 
     /**
@@ -1281,12 +1295,16 @@ class SchemaInitTest {
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_ITEM", "物品（武器 / 防具 / 背包 / 消耗品 / 材料都是物品）", List.of(
                         "物品ID", "物品名",
-                        "物品类型：武器 / 防具 / 背包 / 消耗品 / 材料 / 其他（取字典 ITEM_TYPE）",
+                        // 批次 25（D41，契约 §32.2）：字典 ITEM_TYPE 加 CURRENCY，列注释同步加「货币」
+                        "物品类型：武器 / 防具 / 背包 / 消耗品 / 材料 / 货币 / 其他（取字典 ITEM_TYPE）",
                         "防具部位：头部 / 上身 / 下身（仅防具填写，其余留空；取字典 ARMOR_PART）",
                         "本物品每件占用的体积",
                         "可容纳的体积上限（仅背包类物品填写，其余留空）",
                         "物品描述", "效果说明（规则相关，先用文本描述）",
                         "是否可以堆叠：0 不可 / 1 可",
+                        // 批次 25（D41，契约 §32.2，列顺序在 stackable 之后）：货币也是物品，
+                        // 与 item_type = CURRENCY 是双条件（校验第 47 条）
+                        "是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -2217,17 +2235,140 @@ class SchemaInitTest {
         assertThat(indexes).anyMatch(name -> "IDX_T_WAREHOUSE_ITEM_02".equalsIgnoreCase(name));
     }
 
+    // ---------------- 批次 25：T_ITEM.is_currency + 价格表 / 交易两表 ----------------
+
+    /**
+     * 批次 25（D41，契约 §32.2）：三张新表真的建出来，唯一约束与三条索引都在。
+     *
+     * `uq_t_item_price_01 (shop_id, item_id, currency_item_id)` 是「一个店家对同一对 (物品, 货币)
+     * 只有一行」的最终防线（改价必须走 upsert，不能新插一行）；另外三条索引分别服务
+     * 「玩家商店聚合最低价」与「我发起的 / 待我确认的交易」两条列表查询。
+     */
+    @Test
+    void batch25TablesAndIndexesAreCreatedByStartupScript() {
+        assertThat(tableExists("T_ITEM_PRICE")).isTrue();
+        assertThat(tableExists("T_TRADE")).isTrue();
+        assertThat(tableExists("T_TRADE_DETAIL")).isTrue();
+
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes "
+                        + "where table_name = 'T_ITEM_PRICE' and index_type_name = 'UNIQUE INDEX'",
+                String.class))
+                .as("(shop_id,item_id,currency_item_id) 必须唯一（校验第 48 条）")
+                .contains("UQ_T_ITEM_PRICE_01");
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes where table_name = 'T_ITEM_PRICE'",
+                String.class))
+                .anyMatch(name -> "IDX_T_ITEM_PRICE_02".equalsIgnoreCase(name));
+
+        List<String> tradeIndexes = jdbc.queryForList(
+                "select index_name from information_schema.indexes where table_name = 'T_TRADE'",
+                String.class);
+        assertThat(tradeIndexes).anyMatch(name -> "IDX_T_TRADE_01".equalsIgnoreCase(name));
+        assertThat(tradeIndexes).anyMatch(name -> "IDX_T_TRADE_02".equalsIgnoreCase(name));
+
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes where table_name = 'T_TRADE_DETAIL'",
+                String.class))
+                .anyMatch(name -> "IDX_T_TRADE_DETAIL_01".equalsIgnoreCase(name));
+    }
+
+    /** 批次 25 三张新表的中文说明逐字核对（表注释 + 全部 10 + 10 + 10 列注释）。 */
+    @Test
+    void batch25ChineseCommentsLandedVerbatim() {
+        assertThat(tableRemark("T_ITEM_PRICE"))
+                .isEqualTo("物品价格表（物品 × 货币物品 → 单价；店家只能维护自己的价；D41）");
+        assertThat(columnRemarks("T_ITEM_PRICE")).containsExactly(
+                "价格行ID",
+                "店家（存用户表的 user_id，必须是 SHOP 账号）",
+                "物品ID（T_ITEM）",
+                "货币物品ID（T_ITEM，is_currency = 1）",
+                "单价（正整数，单位 = 该货币物品的数量）",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+
+        assertThat(tableRemark("T_TRADE"))
+                .isEqualTo("交易主记录（购买 / 出售 / 玩家间交易共用；购买出售即时完成，玩家间先待确认；"
+                        + "只增不改，不退款不撤销；D41）");
+        assertThat(columnRemarks("T_TRADE")).containsExactly(
+                "交易ID（玩家间交易也用它承载待确认记录）",
+                "交易类型：购买 / 出售 / 玩家间交易（取字典 TRADE_TYPE）",
+                "发起人（购买 / 出售 = 玩家；玩家间 = 发起方）",
+                "对方（玩家间交易 = 对方玩家；购买 / 出售 = 空 = 系统方）",
+                "状态：待确认 / 已完成 / 已拒绝（取字典 TRADE_STATUS；购买出售直接已完成）",
+                "创建时间（发起时间）",
+                "最后修改时间（确认 / 拒绝时间）",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+
+        assertThat(tableRemark("T_TRADE_DETAIL"))
+                .isEqualTo("交易明细（方向相对发起人：给出 / 收到；记录物品与数量，D41）");
+        assertThat(columnRemarks("T_TRADE_DETAIL")).containsExactly(
+                "明细ID",
+                "交易ID（T_TRADE）",
+                "方向（相对发起人）：收到 / 给出（取字典 TRADE_DIRECTION）",
+                "物品ID（T_ITEM；可以是货币物品）",
+                "数量（正整数）",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+    }
+
+    /**
+     * 校验第 48 条的数据库侧：唯一键是**三元组** (shop_id, item_id, currency_item_id)。
+     *
+     * 同一店家同一对 (物品, 货币) 插两次必须被拦（服务层 upsert 因此可以先查后写）；
+     * 换店家或换货币就是另一行——这正是「同一物品可被多个店家各定各价」的结构基础。
+     */
+    @Test
+    void itemPriceUniqueConstraintIsPerShopItemCurrency() {
+        insertPrice("it-ip-1", "it-ip-shop", "it-ip-item", "it-ip-cur", 10);
+
+        assertThatThrownBy(() -> insertPrice("it-ip-2", "it-ip-shop", "it-ip-item", "it-ip-cur", 20))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        // 换店家 / 换货币都能插进（唯一键是三元组，不是二元组）
+        insertPrice("it-ip-3", "it-ip-shop2", "it-ip-item", "it-ip-cur", 20);
+        insertPrice("it-ip-4", "it-ip-shop", "it-ip-item", "it-ip-cur2", 30);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_item_price where item_id = ?",
+                Integer.class, "it-ip-item")).isEqualTo(3);
+
+        jdbc.update("delete from public.t_item_price where item_id = ?", "it-ip-item");
+    }
+
+    /**
+     * 批次 25（契约 §32.2）：`T_ITEM.is_currency` 是可空整型（设计源未加 `not null`）。
+     *
+     * 刻意**不加 not null**：既有物品是批次 25 之前建的，`is_currency` 为 NULL 时按 0 读
+     * （「不是货币」），与 `T_RACE_ATTR` 的「行 / 列为空按 0 读」是同一条兼容纪律。
+     */
+    @Test
+    void itemIsCurrencyColumnIsIntegerAndNullable() {
+        Map<String, Object> meta = jdbc.queryForMap(
+                "select data_type, is_nullable from information_schema.columns "
+                        + "where table_name = 'T_ITEM' and column_name = 'IS_CURRENCY'");
+        assertThat(meta.get("DATA_TYPE")).as("is_currency 应为整型").isEqualTo("INTEGER");
+        assertThat(meta.get("IS_NULLABLE")).as("为兼容既有物品，允许 NULL（按 0 读）").isEqualTo("YES");
+    }
+
+    private void insertPrice(String id, String shopId, String itemId, String currencyItemId, int price) {
+        jdbc.update("insert into public.t_item_price "
+                        + "(price_id, shop_id, item_id, currency_item_id, price) "
+                        + "values (?, ?, ?, ?, ?)",
+                id, shopId, itemId, currencyItemId, price);
+    }
+
     /**
      * 表的数量与字段总数也要钉住。
      *
      * **owner 边界**：`node tools/schema/generate.mjs --check` 管「设计源 ↔ schema.sql」，
      * 这条管「schema.sql ↔ 运行时库」——它是 `create table if not exists` 那句静默跳过
      * （tools/schema/README.md 的约束 2：表已存在但结构不同时不报错）在**库这一侧**的唯一判据。
-     * 两个数来自 `tools/schema/designs/*.json`（批次 24 起 39 份设计源、473 个字段；
+     * 两个数来自 `tools/schema/designs/*.json`（批次 25 起 42 份设计源、504 个字段；
      * 批次 22 新增的是 `T_SHOP_GROUP` 的 8 个字段与 `T_USER.group_id` 这 1 列，
      * 批次 23 新增的是 `T_OPERATION_LOG` 的 11 个字段，
-     * 批次 24 新增的是 `T_WAREHOUSE` 的 8 个字段与 `T_WAREHOUSE_ITEM` 的 10 个字段），
-     * 改设计源必须同步改这里。
+     * 批次 24 新增的是 `T_WAREHOUSE` 的 8 个字段与 `T_WAREHOUSE_ITEM` 的 10 个字段，
+     * 批次 25 新增的是 `T_ITEM.is_currency` 1 列与 `T_ITEM_PRICE` / `T_TRADE` / `T_TRADE_DETAIL`
+     * 各 10 个字段），改设计源必须同步改这里。
      *
      * ⚠️ 批次 24 计数：契约 §31.2 初稿误写「T_WAREHOUSE_ITEM（9 字段）」「字段 472」，**已订正为
      * 10 字段 / 473**（Lead 2026-10-19 裁定）。设计源 `t-warehouse-item.json` 实际是 10 列
@@ -2239,11 +2380,11 @@ class SchemaInitTest {
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(39);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(42);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(473);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(504);
     }
 
     @Test

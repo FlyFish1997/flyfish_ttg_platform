@@ -22,6 +22,21 @@ export default defineConfig({
     // 于是 `http://127.0.0.1:5173` 拒连——冒烟脚本与 verifier 都用 IPv4 地址，必须钉死。
     host: '127.0.0.1',
     port: 5173,
+    /**
+     * 开发期 watcher 忽略清单（2026-10-19 实测：跑冒烟时 vite dev 被 `EBUSY` 打挂）。
+     *
+     * 根因：冒烟会在 `frontend/e2e/` 下创建临时目录（`smoke.mjs.<pid>.<uuid>.tmpdir/`），
+     * chokidar 去 watch 这个刚被写/删的临时文件，Windows 抛
+     * `EBUSY: resource busy or locked, watch 'frontend\e2e\...tmpdir\smoke.mjs.tmp'`，
+     * 整个 dev 进程退出 → 5173 端口消失 → 后续判据全红（ERR_CONNECTION_REFUSED）。
+     *
+     * 所以这里把「不属于应用源码」的目录排除掉：e2e（冒烟临时文件）、dist（构建产物）、
+     * node_modules（依赖）。`server.watch` 在 Vite 8 里是 `WatchOptions`（chokidar 选项），
+     * `ignored` 接受 glob 数组。
+     */
+    watch: {
+      ignored: ['**/e2e/**', '**/dist/**', '**/node_modules/**']
+    },
     proxy: {
       '/api': {
         target: proxyTarget,

@@ -232,6 +232,96 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         assertThat(post("/api/items", ok, admin).getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
+    // ==================== 批次 25：货币物品（校验第 47 条） ====================
+
+    /**
+     * 货币物品的双条件与四条附带约束（批次 25 / D41，契约 §32.2 / 校验第 47 条）。
+     *
+     * 每条都单独打一次接口：一次只错一项，失败原因才唯一。最后给正向与 PUT 的整体替换语义
+     * 各一条，证明「拒绝」不是「什么货币都拒」。
+     */
+    @Test
+    void currencyItemsFollowBiconditionalRules() {
+        String admin = adminToken();
+
+        // 1) itemType=CURRENCY 但没给 isCurrency → 40000（不是静默派生）
+        Map<String, Object> noFlag = new HashMap<>();
+        noFlag.put("itemName", "缺货币标记-" + suffix);
+        noFlag.put("itemType", "CURRENCY");
+        noFlag.put("volume", 0);
+        noFlag.put("stackable", 1);
+        assertParamInvalid(post("/api/items", noFlag, admin));
+
+        // 2) isCurrency=1 但 itemType=WEAPON → 40000
+        Map<String, Object> flagOnWeapon = weaponBody("武器标货币-" + suffix);
+        flagOnWeapon.put("isCurrency", 1);
+        assertParamInvalid(post("/api/items", flagOnWeapon, admin));
+
+        // 3) isCurrency 只接受 0 / 1
+        Map<String, Object> badFlag = currencyBody("错货币标记-" + suffix);
+        badFlag.put("isCurrency", 2);
+        assertParamInvalid(post("/api/items", badFlag, admin));
+
+        // 4) 是货币时体积必须 0
+        Map<String, Object> withVolume = currencyBody("有体积货币-" + suffix);
+        withVolume.put("volume", 1);
+        assertParamInvalid(post("/api/items", withVolume, admin));
+
+        // 5) 是货币时必须可堆叠（缺省 stackable=0 也不行）
+        Map<String, Object> notStackable = currencyBody("不可堆叠货币-" + suffix);
+        notStackable.remove("stackable");
+        assertParamInvalid(post("/api/items", notStackable, admin));
+
+        // 6) 是货币时 capacity / armorPart 必须为空（CURRENCY 不是背包 / 防具）
+        Map<String, Object> withCapacity = currencyBody("带容量货币-" + suffix);
+        withCapacity.put("capacity", 5);
+        assertParamInvalid(post("/api/items", withCapacity, admin));
+        Map<String, Object> withArmorPart = currencyBody("带部位货币-" + suffix);
+        withArmorPart.put("armorPart", "HEAD");
+        assertParamInvalid(post("/api/items", withArmorPart, admin));
+
+        // ---- 正向：合法货币 → 200，响应与库都带 is_currency=1 ----
+        String currencyId = createItem(admin, currencyBody("金币-" + suffix));
+        Map<String, Object> created = data(get("/api/items/" + currencyId, admin));
+        assertThat(created.get("itemType")).isEqualTo("CURRENCY");
+        assertThat(created.get("isCurrency")).as("详情返回 isCurrency").isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select is_currency from public.t_item where item_id = ?", Integer.class, currencyId))
+                .as("is_currency 真的写进库").isEqualTo(1);
+
+        // 列表按 itemType=CURRENCY 过滤得到它（字典码值已种入）
+        assertThat(itemIds(get("/api/items?itemType=CURRENCY", admin))).contains(currencyId);
+
+        // 非货币即使显式传 isCurrency=0 也可以（显式 0 与缺省同义）
+        Map<String, Object> plain = weaponBody("显式非货币武器-" + suffix);
+        plain.put("isCurrency", 0);
+        assertThat(post("/api/items", plain, admin).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        // ---- PUT 是整体替换：货币物品不带 isCurrency → 双条件不成立 → 40000，且一个字没改 ----
+        assertParamInvalid(put("/api/items/" + currencyId, Map.of(
+                "itemName", "改坏的货币-" + suffix,
+                "itemType", "CURRENCY",
+                "volume", 0,
+                "stackable", 1), admin));
+        assertThat(jdbc.queryForObject(
+                "select item_name from public.t_item where item_id = ?", String.class, currencyId))
+                .as("被拒的 PUT 不得改库").isEqualTo("金币-" + suffix);
+        assertThat(jdbc.queryForObject(
+                "select is_currency from public.t_item where item_id = ?", Integer.class, currencyId))
+                .isEqualTo(1);
+    }
+
+    /** 货币物品的请求体（合法形状）。 */
+    private Map<String, Object> currencyBody(String name) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("itemName", name);
+        body.put("itemType", "CURRENCY");
+        body.put("isCurrency", 1);
+        body.put("volume", 0);
+        body.put("stackable", 1);
+        return body;
+    }
+
     // ==================== B3：列表的启用过滤 ====================
 
     @Test

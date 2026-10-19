@@ -1,0 +1,23 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_TRADE",
+  "tableDesc": "交易主记录（购买 / 出售 / 玩家间交易共用；购买出售即时完成，玩家间先待确认；只增不改，不退款不撤销；D41）",
+  "fields": [
+    { "name": "trade_id", "desc": "交易ID（玩家间交易也用它承载待确认记录）", "type": "字符型", "length": 32 },
+    { "name": "trade_type", "desc": "交易类型：购买 / 出售 / 玩家间交易（取字典 TRADE_TYPE）", "type": "字符型", "length": 64 },
+    { "name": "initiator_user_id", "desc": "发起人（购买 / 出售 = 玩家；玩家间 = 发起方）", "type": "字符型", "length": 32 },
+    { "name": "counterparty_user_id", "desc": "对方（玩家间交易 = 对方玩家；购买 / 出售 = 空 = 系统方）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：待确认 / 已完成 / 已拒绝（取字典 TRADE_STATUS；购买出售直接已完成）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间（发起时间）", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间（确认 / 拒绝时间）", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["trade_id"] },
+  "indexes": [
+    { "name": "idx_t_trade_01", "fields": ["initiator_user_id", "created_at"] },
+    { "name": "idx_t_trade_02", "fields": ["counterparty_user_id", "status"] }
+  ]
+}

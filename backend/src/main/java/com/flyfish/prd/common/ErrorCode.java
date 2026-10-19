@@ -220,6 +220,24 @@ public enum ErrorCode {
      */
     WAREHOUSE_CAPACITY_BELOW_USED(40926, HttpStatus.CONFLICT, "目标容量低于当前已占体积"),
 
+    /**
+     * 批次 25（契约 §32.6 / 校验第 49 条）：**仓库内货币数量不足**——购买付款时，
+     * 仓库里该货币的 HELD 数量合计 < `单价 × 数量`。
+     *
+     * 为什么单给一个码：它是「钱不够」这件事的唯一业务出口，前端要据此提示「余额不足」；
+     * 而容量不足（`40017`）是另一件事，两者不该混。
+     */
+    TRADE_CURRENCY_INSUFFICIENT(40927, HttpStatus.CONFLICT, "仓库内货币数量不足"),
+
+    /**
+     * 批次 25（契约 §32.6 / 校验第 50 条）：**交易物品数量不足**——出售、P2P 发起、P2P 确认时，
+     * 仓库里该物品的 HELD 数量合计 < 本次要付的数量。
+     */
+    TRADE_ITEM_INSUFFICIENT(40928, HttpStatus.CONFLICT, "交易物品数量不足"),
+
+    /** 批次 25（契约 §32.6 / 校验第 50 条）：**不能与自己交易**（P2P 对方必须是别人）。 */
+    TRADE_SELF_FORBIDDEN(40929, HttpStatus.CONFLICT, "不能与自己交易"),
+
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
     private final int code;

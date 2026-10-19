@@ -42,6 +42,11 @@ public final class ItemDtos {
      *
      * 因此 PUT 是**整体替换**：`armorPart` / `capacity` 在"不该有值的类型"上不传就会被写成空，
      * `effects` 不传就是"这件物品没有固有修正"（清空），不是"这一项不改"。
+     *
+     * 批次 25（D41，契约 §32.2）加 `isCurrency`：缺省按 0 读（既有物品都不是货币）。
+     * 它与 `itemType` 构成**双条件**（校验第 47 条）：`isCurrency = 1` ⟺ `itemType = CURRENCY`，
+     * 所以在 PUT 里把一件货币物品的 `isCurrency` 省掉 → `itemType` 仍是 `CURRENCY`，
+     * 双条件不成立 → `40000`。这是「整体替换」的直接后果，不是漏判。
      */
     public record SaveItemRequest(
             String itemName,
@@ -52,6 +57,7 @@ public final class ItemDtos {
             String itemDesc,
             String effectDesc,
             Integer stackable,
+            Integer isCurrency,
             List<ItemEffectInput> effects) {
     }
 
@@ -59,7 +65,10 @@ public final class ItemDtos {
     public record ItemEffectView(String attrCode, Integer numValue) {
     }
 
-    /** 物品定义视图：字段顺序与契约 §26.2 的响应列表一致。 */
+    /**
+     * 物品定义视图：字段顺序与契约 §26.2 的响应列表一致（`isCurrency` 按 T_ITEM 的列顺序
+     * 落在 `stackable` 之后；批次 25 起 14 项）。
+     */
     public record ItemView(
             String itemId,
             String itemName,
@@ -70,6 +79,7 @@ public final class ItemDtos {
             String itemDesc,
             String effectDesc,
             Integer stackable,
+            Integer isCurrency,
             String status,
             List<ItemEffectView> effects,
             LocalDateTime createdAt,
@@ -79,7 +89,7 @@ public final class ItemDtos {
             return new ItemView(
                     item.getItemId(), item.getItemName(), item.getItemType(), item.getArmorPart(),
                     item.getVolume(), item.getCapacity(), item.getItemDesc(), item.getEffectDesc(),
-                    item.getStackable(), item.getStatus(), effects,
+                    item.getStackable(), item.getIsCurrency(), item.getStatus(), effects,
                     item.getCreatedAt(), item.getUpdatedAt());
         }
     }

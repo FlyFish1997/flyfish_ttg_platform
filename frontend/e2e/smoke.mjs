@@ -280,7 +280,7 @@ await check('恢复主 context 的店家登录态（后续店家判据的前置�
  * 2. 断言**菜单条数 + 三个菜单名都在 + 被挡回后的落点**，而不是"菜单里没有某个字"——
  *    后者碰上改文案就假绿（本项目已经吃过"看着绿其实没验到"的亏）。
  */
-await check('权限分离：玩家只有四项菜单（批次 24 起含「我的仓库」），且敲店家 URL 被挡回（批次 6）', async () => {
+await check('权限分离：玩家只有六项菜单（批次 25 起含「我的仓库」「商店」「交易」），且敲店家 URL 被挡回（批次 6）', async () => {
   const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const playerPage = await playerContext.newPage()
   const playerErrors = []
@@ -300,11 +300,11 @@ await check('权限分离：玩家只有四项菜单（批次 24 起含「我的
     const menuTexts = await playerPage.locator('.el-menu > .el-menu-item').allInnerTexts()
     const joined = menuTexts.map((t) => t.trim()).join(' | ')
     must(
-      menuTexts.length === 4,
-      `玩家菜单应恰好 4 项（我的角色卡 / 我的战役 / 历史对局 / 我的仓库，批次 24 · §31.8），` +
+      menuTexts.length === 6,
+      `玩家菜单应恰好 6 项（我的角色卡 / 我的战役 / 历史对局 / 我的仓库 / 商店 / 交易，批次 25 · §32.8），` +
         `实际 ${menuTexts.length} 项：${joined}`
     )
-    for (const expected of ['我的角色卡', '我的战役', '历史对局', '我的仓库']) {
+    for (const expected of ['我的角色卡', '我的战役', '历史对局', '我的仓库', '商店', '交易']) {
       must(joined.includes(expected), `玩家菜单缺「${expected}」，实际：${joined}`)
     }
 
@@ -4743,6 +4743,767 @@ await check(
 
     const fresh = pageErrors.slice(before)
     must(fresh.length === 0, `店家仓库弹窗这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 批次 25（契约 §32）：货币 / 价格表 / 购买 / 出售 / 玩家间交易（第 44–46 条）
+//
+// 三条判据都走**真实浏览器链路**（界面点击 + 接口探针交叉验证），每条都自证「真跑了」：
+//   44：管理员建**货币物品 + 商品 + 未定价物品** → 店家在「价格表」页界面定价 →
+//       玩家商店看到**本组最低价** → 界面购买 → 仓库货币减少 / 商品入仓 / 体积对 / 记录对；
+//   45：玩家在「我的仓库」行内**出售** → 回收价 = floor(最低价 / 2)、货币入仓、物品扣减 →
+//       未定价物品的负控（商店不出现 / 直调 buy 40000 / 仓库出售弹窗提示未定价且提交禁用 / 直调 sell 40000）；
+//   46：P2P：A 界面发起**纯赠予** → B 界面确认 → 双方仓库转移；B 界面**拒绝**另一笔 → REJECTED 不转移；
+//       A 与自己交易 → 40929。
+//
+// 依赖（都是本批次内自建的，不吃历史数据）：
+// - 物品由**管理员在「物品定义」页用界面**建（第 44 条验批次 25 新增的货币入口：类型选「货币」后
+//   体积自动 0 且锁定、可堆叠自动 1 且锁定，提交 `isCurrency = 1`；商品 / 未定价物品复用
+//   `createItemViaUi` 建 MATERIAL）；第 46 条的交换物仍用管理员令牌直调建（它不验物品 UI）；
+// - 玩家账号**现注册**（`b24RegisterPlayer`，沿用批次 24 的 helper），货币 / 物品由店家发放进仓库
+//   （`b24ShopGrant`，批次 24 的发放接口）；
+// - 价格由**店家 UI**在 `/shop-prices` 设定（第 44 条同时验价格表页），管理员价格表的「切换店家」
+//   下拉也在第 44 条验一次。
+// =====================================================================================
+
+/** 本批名称都带 `RUN`：每次运行真的重新建物品 / 账号，不撞历史数据。 */
+const B25_CURRENCY_NAME = `批次25冒烟货币-${RUN}`
+const B25_GOODS_NAME = `批次25冒烟商品-${RUN}`
+const B25_UNPRICED_NAME = `批次25冒烟未定价-${RUN}`
+const B25_TRADE_ITEM_NAME = `批次25冒烟交换物-${RUN}`
+const B25_P1_LOGIN = `b25buyer${RUN}`
+const B25_A_LOGIN = `b25p2pa${RUN}`
+const B25_B_LOGIN = `b25p2pb${RUN}`
+
+/** 44 / 45 共享的本批对象 id（46 自己建交换物，尽量少依赖前一条的中间状态）。 */
+const B25 = { currencyId: '', goodsId: '', unpricedId: '', shopId: '', p1Id: '', aId: '', bId: '' }
+
+/** 管理员建物品（`POST /api/items`，§26.2 + §32.2 的货币约束）。 */
+async function b25CreateItem(adminPage, body) {
+  const probe = await apiProbe(adminPage, '/api/items', 'POST', body)
+  must(
+    probe.status === 200 && probe.body?.code === 0,
+    `管理员建物品「${body.itemName}」失败：${probe.status}/${JSON.stringify(probe.body)}`
+  )
+  return probe.body.data
+}
+
+/** 非货币物品的通用请求体（MATERIAL、体积 / 可堆叠可指定；货币见第 44 条内联 body）。 */
+function b25MaterialBody(itemName, volume, stackable) {
+  return {
+    itemName,
+    itemType: 'MATERIAL',
+    isCurrency: 0,
+    armorPart: null,
+    volume,
+    capacity: null,
+    itemDesc: null,
+    effectDesc: null,
+    stackable,
+    effects: []
+  }
+}
+
+/** 打开「我的仓库」并等页面可见（仓库数据异步加载，后续断言各自等目标元素）。 */
+async function b25OpenWarehouse(playerPage) {
+  await playerPage.goto(`${BASE}/my-warehouse`, { waitUntil: 'domcontentloaded' })
+  await playerPage.locator('[data-testid="my-warehouse-page"]').waitFor({ state: 'visible', timeout: 15000 })
+}
+
+/** 仓库页上某物品行的数量文本（行定位用行文本里的物品名）。 */
+async function b25WarehouseQtyText(playerPage, itemName) {
+  const row = playerPage.locator('.el-table__row').filter({ hasText: itemName }).first()
+  await row.waitFor({ state: 'visible', timeout: 15000 })
+  return ((await row.locator('[data-testid="my-warehouse-row-qty"]').innerText()) ?? '').trim()
+}
+
+/** 等仓库页上某物品行的数量到期望值（页面异步刷新：等条件，不用固定 sleep）。 */
+async function b25WaitWarehouseQty(playerPage, itemName, expected) {
+  await playerPage.waitForFunction(
+    ([name, want]) =>
+      Array.from(document.querySelectorAll('.el-table__row')).some(
+        (r) =>
+          (r.textContent ?? '').includes(name) &&
+          (r.querySelector('[data-testid="my-warehouse-row-qty"]')?.textContent ?? '').trim() === want
+      ),
+    [itemName, String(expected)],
+    { timeout: 15000 }
+  )
+}
+
+/**
+ * 远程搜索型 `el-select`（选玩家）：点开 → 在它自己的输入框里敲关键字 → 等自己的下拉 → 按文案选。
+ *
+ * 为什么不能用 `pickSelectByText`：那是给**普通**下拉的，不会触发 `remote-method`；选人接口
+ * `GET /api/players?keyword=` 要求关键字 **≥ 2 字**才有结果。
+ */
+async function b25PickRemotePlayer(target, selectLocator, keyword, optionText) {
+  await waitForNoVisibleDropdown(target)
+  await selectLocator.click()
+  const input = selectLocator.locator('input').first()
+  await input.fill(keyword)
+  const dropdown = target.locator('.el-select-dropdown:visible').first()
+  await dropdown.waitFor({ state: 'visible', timeout: 15000 })
+  const option = dropdown.getByRole('option', { name: optionText }).first()
+  await option.waitFor({ state: 'visible', timeout: 15000 }).catch(async () => {
+    const all = await dropdown
+      .getByRole('option')
+      .allInnerTexts()
+      .catch(() => [])
+    throw new Error(`远程搜索「${keyword}」后没有「${optionText}」选项：实际 ${JSON.stringify(all)}`)
+  })
+  try {
+    await option.click({ timeout: 5000 })
+  } catch {
+    await option.click({ force: true })
+  }
+  await selectLocator.press('Escape')
+}
+
+// ---------- 第 44 条：管理员界面建货币/商品 → 店家定价 → 玩家商店购买 ----------
+await check(
+  '批次25：管理员在物品定义页用界面建货币物品（选类型=货币 → 体积/堆叠自动锁定）与商品、店家在价格表定价 → 玩家商店看到本组最低价 → 购买后仓库货币减少、商品入仓、数量与体积对（§32.2/§32.4/§32.5/§32.8）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：**在物品定义页用界面**建货币物品（批次 25 新增的 isCurrency 入口）----------
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    const adminErrors = []
+    adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      await adminPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+      await adminPage.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="item-create-button"]').click()
+      const itemDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建物品' }).first()
+      await itemDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await itemDialog.locator('[data-testid="item-name-input"]').fill(B25_CURRENCY_NAME)
+      await pickSelectByText(adminPage, itemDialog.locator('[data-testid="item-type-select"]'), '货币')
+
+      // 选「货币」后：体积被禁用且值 0、可堆叠被禁用且为开（校验 47 的前端镜像）
+      const volumeInput = itemDialog.locator('[data-testid="item-volume-input"] input')
+      await adminPage.waitForFunction(
+        () => document.querySelector('[data-testid="item-volume-input"] input')?.value?.trim() === '0',
+        null,
+        { timeout: 15000 }
+      )
+      must(await volumeInput.isDisabled(), '货币物品的体积输入必须被锁定（固定 0）')
+      must(
+        ((await volumeInput.inputValue()) ?? '').trim() === '0',
+        `货币物品的体积应自动为 0：实际「${((await volumeInput.inputValue()) ?? '').trim()}」`
+      )
+      const stackSwitchInput = itemDialog.locator('[data-testid="item-stackable-switch"] input')
+      must(await stackSwitchInput.isDisabled(), '货币物品的可堆叠开关必须被锁定')
+      must(await stackSwitchInput.isChecked(), '货币物品的可堆叠应自动为「开」')
+      must(
+        await itemDialog.locator('[data-testid="item-volume-locked-tip"]').isVisible(),
+        '货币物品应显示「体积固定 0（已锁定）」说明'
+      )
+      must(
+        await itemDialog.locator('[data-testid="item-stackable-locked-tip"]').isVisible(),
+        '货币物品应显示「必须可堆叠（已锁定）」说明'
+      )
+      await itemDialog.locator('[data-testid="item-submit"]').click()
+      await itemDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, B25_CURRENCY_NAME)
+      const currencyRow = adminPage.locator('.el-table__row').filter({ hasText: B25_CURRENCY_NAME }).first()
+      await currencyRow.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await currencyRow.locator('[data-testid="item-currency-tag"]').count()) === 1,
+        '货币物品在列表里应有「货币」标签（§32.2）'
+      )
+      const currencyDefProbe = await apiProbe(adminPage, '/api/items', 'GET')
+      must(
+        currencyDefProbe.body?.code === 0,
+        `管理员读物品列表失败：${JSON.stringify(currencyDefProbe.body)}`
+      )
+      const currencyDef = (currencyDefProbe.body.data ?? []).find((it) => it.itemName === B25_CURRENCY_NAME)
+      must(
+        !!currencyDef?.itemId,
+        `货币物品应已创建：实际 ${JSON.stringify((currencyDefProbe.body.data ?? []).map((it) => it.itemName))}`
+      )
+      must(
+        currencyDef.itemType === 'CURRENCY' && currencyDef.isCurrency === 1,
+        `接口确认货币物品（§32.2 校验 47）：itemType=${currencyDef.itemType} isCurrency=${currencyDef.isCurrency}`
+      )
+      must(currencyDef.volume === 0, `货币物品体积应为 0：实际 ${currencyDef.volume}`)
+      must(currencyDef.stackable === 1, `货币物品应可堆叠：实际 ${currencyDef.stackable}`)
+      B25.currencyId = currencyDef.itemId
+
+      // 商品 / 未定价物品也用界面建（复用批次 18 的 createItemViaUi，MATERIAL 类型）
+      await createItemViaUi(adminPage, { name: B25_GOODS_NAME, typeLabel: '材料', volume: 1, stackable: true })
+      await createItemViaUi(adminPage, { name: B25_UNPRICED_NAME, typeLabel: '材料', volume: 1, stackable: false })
+      const defsProbe = await apiProbe(adminPage, '/api/items', 'GET')
+      const createdDefs = defsProbe.body?.data ?? []
+      const goodsDef = createdDefs.find((it) => it.itemName === B25_GOODS_NAME)
+      must(
+        !!goodsDef?.itemId,
+        `商品应已创建：实际 ${JSON.stringify(createdDefs.map((it) => it.itemName))}`
+      )
+      B25.goodsId = goodsDef.itemId
+      must(
+        goodsDef.itemType === 'MATERIAL' && goodsDef.volume === 1 && goodsDef.isCurrency === 0,
+        `商品应是 MATERIAL、体积 1、isCurrency 0：实际 ${JSON.stringify({
+          t: goodsDef.itemType,
+          v: goodsDef.volume,
+          c: goodsDef.isCurrency
+        })}`
+      )
+      const unpricedDef = createdDefs.find((it) => it.itemName === B25_UNPRICED_NAME)
+      must(
+        !!unpricedDef?.itemId,
+        `未定价物品应已创建：实际 ${JSON.stringify(createdDefs.map((it) => it.itemName))}`
+      )
+      B25.unpricedId = unpricedDef.itemId
+
+      // 管理员价格表页（§32.8）：能进、能看到「选择店家」下拉且列出 SHOP 账号（管理员可代任意店家）
+      // 先等「店家列表」这个请求回来再开下拉：否则下拉可能还停在「暂无数据」，选项读出来是空数组。
+      const adminShopsLoaded = adminPage.waitForResponse(
+        (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/admin/users',
+        { timeout: 15000 }
+      )
+      await adminPage.goto(`${BASE}/shop-prices`, { waitUntil: 'domcontentloaded' })
+      await adminPage.locator('[data-testid="shop-price-page"]').waitFor({ state: 'visible', timeout: 15000 })
+      const adminShopsResp = await adminShopsLoaded.catch(() => null)
+      must(
+        !!adminShopsResp && adminShopsResp.ok(),
+        `管理员价格表应拉取「店家列表」(/api/admin/users?userType=SHOP)：实际 ${
+          adminShopsResp ? adminShopsResp.status() : '15s 内没等到该请求'
+        }`
+      )
+      const adminShopSelect = adminPage.locator('[data-testid="shop-price-shop-select"]')
+      await adminShopSelect.waitFor({ state: 'visible', timeout: 15000 })
+      const adminShopOptions = await selectOptionTexts(adminPage, adminShopSelect)
+      must(
+        adminShopOptions.some((t) => t.includes(USER)),
+        `管理员价格表应能切换店家（下拉里应有演示店家 ${USER}）：实际 ${JSON.stringify(adminShopOptions)}`
+      )
+      await pickSelectByText(adminPage, adminShopSelect, USER)
+      must(adminErrors.length === 0, `管理员价格表页不该有未捕获异常：${adminErrors.join(' | ')}`)
+    } finally {
+      await adminContext.close()
+    }
+
+    // ---------- ② 店家：在价格表页给（商品 × 货币）定价 100 ----------
+    const me = await apiProbe(page, '/api/users/me', 'GET')
+    must(me.status === 200 && me.body?.code === 0, `店家读本人资料失败：${me.status}/${JSON.stringify(me.body)}`)
+    B25.shopId = me.body.data.userId
+    await page.goto(`${BASE}/shop-prices`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="shop-price-page"]').waitFor({ state: 'visible', timeout: 15000 })
+    // 店家：等「归属店家（自己）」这个只读锚点出现，说明页面已拿到自己的 shopId（避免挂载竞态）
+    await page.locator('[data-testid="shop-price-shop-fixed"]').waitFor({ state: 'visible', timeout: 15000 })
+    const priceMenu = page.locator('.el-menu-item').filter({ hasText: '价格表' })
+    await priceMenu.first().waitFor({ state: 'visible', timeout: 15000 })
+    must((await priceMenu.count()) > 0, '店家菜单应有「价格表」入口（§32.8）')
+
+    await page.locator('[data-testid="shop-price-add-button"]').click()
+    const editDialog = page.locator('[data-testid="price-edit-dialog"]')
+    await editDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(page, editDialog.locator('[data-testid="price-edit-item-select"]'), B25_GOODS_NAME)
+    await pickSelectByText(page, editDialog.locator('[data-testid="price-edit-currency-select"]'), B25_CURRENCY_NAME)
+    await typeInto(editDialog.locator('[data-testid="price-edit-price"] input'), '100')
+    await editDialog.locator('[data-testid="price-edit-submit"]').click()
+    await editDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await page.waitForFunction(
+      (name) =>
+        Array.from(document.querySelectorAll('[data-testid="shop-price-row-item"]')).some((e) =>
+          (e.textContent ?? '').includes(name)
+        ),
+      B25_GOODS_NAME,
+      { timeout: 15000 }
+    )
+    const priceRow = page.locator('.el-table__row').filter({ hasText: B25_GOODS_NAME }).first()
+    must(
+      ((await priceRow.locator('[data-testid="shop-price-row-currency"]').innerText()) ?? '').trim() ===
+        B25_CURRENCY_NAME,
+      '价格表行应显示计价货币名'
+    )
+    must(
+      ((await priceRow.locator('[data-testid="shop-price-row-price"]').innerText()) ?? '').trim() === '100',
+      `价格表行单价应为 100：实际「${(await priceRow.locator('[data-testid="shop-price-row-price"]').innerText()).trim()}」`
+    )
+    const priceApi = await apiProbe(page, `/api/shop/${B25.shopId}/prices`, 'GET')
+    must(
+      priceApi.status === 200 && priceApi.body?.code === 0 && Array.isArray(priceApi.body.data),
+      `店家读价格行失败：${priceApi.status}/${JSON.stringify(priceApi.body)}`
+    )
+    const priced = priceApi.body.data.find(
+      (r) => r.itemId === B25.goodsId && r.currencyItemId === B25.currencyId
+    )
+    must(!!priced && priced.price === 100, `接口里应有 (商品, 货币, 100) 这条价格行：实际 ${JSON.stringify(priced)}`)
+
+    // ---------- ③ 新玩家 + 店家发放货币 1000 ----------
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      const reg = await b24RegisterPlayer(playerPage, B25_P1_LOGIN, `批次25冒烟玩家1-${RUN}`)
+      B25.p1Id = reg.userId
+      await loginOn(playerPage, B25_P1_LOGIN, B24_PLAYER_PASSWORD)
+      await ensureShopSession()
+      const granted = await b24ShopGrant(page, B25.p1Id, B25.currencyId, 1000)
+      must(
+        granted.usedVolume === 0,
+        `货币体积 0、不占容量：发放 1000 货币后 usedVolume 应为 0，实际 ${JSON.stringify(granted.usedVolume)}`
+      )
+
+      // ---------- ④ 玩家商店：菜单入口 + 本组最低价 + 未定价不出现 ----------
+      await playerPage.goto(`${BASE}/shop`, { waitUntil: 'domcontentloaded' })
+      await playerPage.locator('[data-testid="shop-page"]').waitFor({ state: 'visible', timeout: 15000 })
+      for (const label of ['商店', '交易']) {
+        const entry = playerPage.locator('.el-menu-item').filter({ hasText: label })
+        await entry.first().waitFor({ state: 'visible', timeout: 15000 })
+        must((await entry.count()) > 0, `玩家菜单应有「${label}」入口（§32.8）`)
+      }
+      await playerPage.waitForFunction(
+        (name) =>
+          Array.from(document.querySelectorAll('[data-testid="shop-row-name"]')).some((e) =>
+            (e.textContent ?? '').includes(name)
+          ),
+        B25_GOODS_NAME,
+        { timeout: 15000 }
+      )
+      const shopRow = playerPage.locator('.el-table__row').filter({ hasText: B25_GOODS_NAME }).first()
+      const shownPrice = ((await shopRow.locator('[data-testid="shop-row-price"]').innerText()) ?? '').trim()
+      must(
+        shownPrice.includes(B25_CURRENCY_NAME) && shownPrice.includes('100'),
+        `商店应显示「货币 最低价」= ${B25_CURRENCY_NAME} 100：实际「${shownPrice}」`
+      )
+      must(
+        (await playerPage.locator('[data-testid="shop-row-name"]').filter({ hasText: B25_UNPRICED_NAME }).count()) === 0,
+        '未定价物品不该出现在商店列表（§32.4「无价不出现」）'
+      )
+
+      // ---------- ⑤ 购买 2 件：弹窗显示单价 / 合计，提交后仓库真值对 ----------
+      await shopRow.locator('[data-testid="shop-buy-button"]').click()
+      const buyDialog = playerPage.locator('[data-testid="buy-dialog"]')
+      await buyDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await buyDialog.locator('[data-testid="buy-item-name"]').waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        ((await buyDialog.locator('[data-testid="buy-item-name"]').innerText()) ?? '').trim() === B25_GOODS_NAME,
+        '购买弹窗里应是点的那件商品'
+      )
+      must(
+        ((await buyDialog.locator('[data-testid="buy-total"]').innerText()) ?? '').trim() === '100',
+        '购买弹窗默认 1 件时合计应 = 单价 100'
+      )
+      await typeInto(buyDialog.locator('[data-testid="buy-qty"] input'), '2')
+      await playerPage.waitForFunction(
+        () => document.querySelector('[data-testid="buy-total"]')?.textContent?.trim() === '200',
+        null,
+        { timeout: 15000 }
+      )
+      await buyDialog.locator('[data-testid="buy-submit"]').click()
+      await buyDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // 接口真值：货币 1000-200=800；商品 2；usedVolume = 商品体积 1 × 2
+      const wh = b24WarehouseOf((await apiProbe(playerPage, '/api/warehouse', 'GET')).body)
+      const currencyRow = b24RowOf(wh.rows, B25.currencyId)
+      must(
+        currencyRow?.quantity === 800,
+        `购买后仓库货币数量应 1000-200=800：实际 ${JSON.stringify(currencyRow?.quantity)}`
+      )
+      const goodsRow = b24RowOf(wh.rows, B25.goodsId)
+      must(goodsRow?.quantity === 2, `购买后商品应入仓 2 件：实际 ${JSON.stringify(goodsRow?.quantity)}`)
+      must(
+        wh.usedVolume === 2,
+        `购买后已占体积应 = 商品体积 1 × 2 = 2（货币体积 0）：实际 ${JSON.stringify(wh.usedVolume)}`
+      )
+
+      // 界面真值：/my-warehouse 两行数量
+      await b25OpenWarehouse(playerPage)
+      await b24WaitWarehouseNumber(playerPage, 'my-warehouse-used', 2)
+      await b25WaitWarehouseQty(playerPage, B25_CURRENCY_NAME, 800)
+      await b25WaitWarehouseQty(playerPage, B25_GOODS_NAME, 2)
+
+      // ---------- ⑥ 交易记录：BUY / COMPLETED，明细 OUT 货币 200、IN 商品 2 ----------
+      const recordsProbe = await apiProbe(playerPage, '/api/trades', 'GET')
+      must(
+        recordsProbe.status === 200 && recordsProbe.body?.code === 0,
+        `玩家读交易记录失败：${recordsProbe.status}/${JSON.stringify(recordsProbe.body)}`
+      )
+      const buyTrade = (recordsProbe.body.data ?? []).find(
+        (t) =>
+          t.tradeType === 'BUY' &&
+          (t.details ?? []).some((d) => d.itemId === B25.goodsId && d.direction === 'IN' && d.quantity === 2)
+      )
+      must(!!buyTrade, `交易记录里应有 BUY 且 IN 商品×2 的那条：实际 ${JSON.stringify(recordsProbe.body.data)}`)
+      must(buyTrade.status === 'COMPLETED', `购买交易状态应为 COMPLETED：实际 ${JSON.stringify(buyTrade.status)}`)
+      const outDetail = (buyTrade.details ?? []).find((d) => d.direction === 'OUT')
+      must(
+        !!outDetail && outDetail.itemId === B25.currencyId && outDetail.quantity === 200,
+        `购买明细 OUT 应是货币 ×200（单价 100 × 2）：实际 ${JSON.stringify(outDetail)}`
+      )
+
+      // 交易页界面：记录表里有这笔（明细文本带商品名）
+      await playerPage.goto(`${BASE}/trades`, { waitUntil: 'domcontentloaded' })
+      await playerPage.locator('[data-testid="trade-page"]').waitFor({ state: 'visible', timeout: 15000 })
+      await playerPage.waitForFunction(
+        (name) =>
+          Array.from(document.querySelectorAll('[data-testid="trade-record-details"]')).some((e) =>
+            (e.textContent ?? '').includes(name)
+          ),
+        B25_GOODS_NAME,
+        { timeout: 15000 }
+      )
+
+      await playerPage.screenshot({ path: path.join(OUT, '44-shop-buy.png') })
+      must(playerErrors.length === 0, `玩家商店 / 购买这条链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+    } finally {
+      await playerContext.close()
+    }
+
+    const fresh = pageErrors.slice(before)
+    must(fresh.length === 0, `店家价格表这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+  }
+)
+
+// ---------- 第 45 条：出售（回收价 50%）与未定价负控 ----------
+await check(
+  '批次25：玩家出售 → 回收价 = floor(最低价 / 2)、货币入仓、物品扣减；未定价物品不能买卖（负控 40000）（§32.4/§32.5/§32.8）',
+  async () => {
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await ensureShopSession()
+      await loginOn(playerPage, B25_P1_LOGIN, B24_PLAYER_PASSWORD)
+      must(
+        !!B25.currencyId && !!B25.goodsId && !!B25.p1Id,
+        '第 45 条依赖第 44 条建的货币/商品/玩家与价格（若 44 红，本条会连带红）'
+      )
+
+      // ---------- ① 我的仓库 → 商品行「出售」：回收价 = floor(100 / 2) = 50 ----------
+      await b25OpenWarehouse(playerPage)
+      const goodsRow = playerPage.locator('.el-table__row').filter({ hasText: B25_GOODS_NAME }).first()
+      await goodsRow.waitFor({ state: 'visible', timeout: 15000 })
+      await goodsRow.locator('[data-testid="my-warehouse-row-sell"]').click()
+      const sellDialog = playerPage.locator('[data-testid="sell-dialog"]')
+      await sellDialog.waitFor({ state: 'visible', timeout: 15000 })
+      // 弹窗内容在异步拉价后才有（先 skeleton）：等「物品名」可见再断言
+      await sellDialog.locator('[data-testid="sell-item-name"]').waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        ((await sellDialog.locator('[data-testid="sell-unit-recovery"]').innerText()) ?? '').trim() === '50',
+        `回收单价应 = floor(本组最低价 100 / 2) = 50：实际「${(
+          await sellDialog.locator('[data-testid="sell-unit-recovery"]').innerText()
+        ).trim()}」`
+      )
+      must(
+        ((await sellDialog.locator('[data-testid="sell-total"]').innerText()) ?? '').trim() === '50',
+        '出售 1 件时合计回收价应 = 50'
+      )
+      await sellDialog.locator('[data-testid="sell-submit"]').click()
+      await sellDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // 接口真值：商品 2-1=1；货币 800+50=850；usedVolume = 1
+      const wh = b24WarehouseOf((await apiProbe(playerPage, '/api/warehouse', 'GET')).body)
+      must(
+        b24RowOf(wh.rows, B25.goodsId)?.quantity === 1,
+        `出售后商品数量应 2-1=1：实际 ${JSON.stringify(b24RowOf(wh.rows, B25.goodsId)?.quantity)}`
+      )
+      must(
+        b24RowOf(wh.rows, B25.currencyId)?.quantity === 850,
+        `出售后货币应 800+50=850：实际 ${JSON.stringify(b24RowOf(wh.rows, B25.currencyId)?.quantity)}`
+      )
+      must(wh.usedVolume === 1, `出售后已占体积应 = 1：实际 ${JSON.stringify(wh.usedVolume)}`)
+      await b25WaitWarehouseQty(playerPage, B25_CURRENCY_NAME, 850)
+      await b25WaitWarehouseQty(playerPage, B25_GOODS_NAME, 1)
+
+      // 记录：SELL / COMPLETED，明细 OUT 商品×1、IN 货币×50
+      const recordsProbe = await apiProbe(playerPage, '/api/trades', 'GET')
+      const sellTrade = (recordsProbe.body.data ?? []).find(
+        (t) =>
+          t.tradeType === 'SELL' &&
+          (t.details ?? []).some((d) => d.itemId === B25.goodsId && d.direction === 'OUT' && d.quantity === 1)
+      )
+      must(!!sellTrade, `交易记录里应有 SELL 且 OUT 商品×1 的那条：实际 ${JSON.stringify(recordsProbe.body.data)}`)
+      must(sellTrade.status === 'COMPLETED', `出售交易状态应为 COMPLETED：实际 ${JSON.stringify(sellTrade.status)}`)
+      const inDetail = (sellTrade.details ?? []).find((d) => d.direction === 'IN')
+      must(
+        !!inDetail && inDetail.itemId === B25.currencyId && inDetail.quantity === 50,
+        `出售明细 IN 应是货币 ×50（floor(100/2) × 1）：实际 ${JSON.stringify(inDetail)}`
+      )
+
+      // ---------- ② 未定价负控 ----------
+      // 店家先把「未定价物品」发 1 件进玩家仓库（后面验仓库出售弹窗的未定价提示）
+      await ensureShopSession()
+      await b24ShopGrant(page, B25.p1Id, B25.unpricedId, 1)
+
+      // ②-1 玩家商店列表不含未定价物品（§32.4「无价不出现」）
+      const shopPrices = await apiProbe(playerPage, '/api/shop/prices', 'GET')
+      must(
+        shopPrices.status === 200 && shopPrices.body?.code === 0,
+        `玩家读商店价失败：${shopPrices.status}/${JSON.stringify(shopPrices.body)}`
+      )
+      must(
+        !(shopPrices.body.data ?? []).some((it) => it.itemId === B25.unpricedId),
+        `未定价物品不该出现在 GET /api/shop/prices：实际 ${JSON.stringify(
+          (shopPrices.body.data ?? []).map((it) => it.itemName)
+        )}`
+      )
+
+      // ②-2 直调购买未定价物品 → 400/40000（后端最终防线）
+      const buyProbe = await apiProbe(playerPage, '/api/trade/buy', 'POST', {
+        itemId: B25.unpricedId,
+        quantity: 1,
+        currencyItemId: B25.currencyId
+      })
+      must(
+        buyProbe.status === 400 && buyProbe.body?.code === 40000,
+        `购买未定价物品必须 400/40000（§32.5 判序①）：实际 ${buyProbe.status}/${JSON.stringify(buyProbe.body)}`
+      )
+
+      // ②-3 仓库「出售」未定价物品：弹窗提示「未定价」且提交禁用（不发出必然 40000 的请求）
+      await b25OpenWarehouse(playerPage)
+      const unpricedRow = playerPage.locator('.el-table__row').filter({ hasText: B25_UNPRICED_NAME }).first()
+      await unpricedRow.waitFor({ state: 'visible', timeout: 15000 })
+      await unpricedRow.locator('[data-testid="my-warehouse-row-sell"]').click()
+      const sellDialog2 = playerPage.locator('[data-testid="sell-dialog"]')
+      await sellDialog2.waitFor({ state: 'visible', timeout: 15000 })
+      await sellDialog2.locator('[data-testid="sell-unpriced"]').waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        await sellDialog2.locator('[data-testid="sell-submit"]').isDisabled(),
+        '未定价物品的出售提交必须禁用（不允许发出必然 40000 的请求）'
+      )
+
+      // ②-4 直调出售未定价物品 → 400/40000（后端最终防线）
+      const sellProbe = await apiProbe(playerPage, '/api/trade/sell', 'POST', {
+        itemId: B25.unpricedId,
+        quantity: 1,
+        currencyItemId: B25.currencyId
+      })
+      must(
+        sellProbe.status === 400 && sellProbe.body?.code === 40000,
+        `出售未定价物品必须 400/40000（§32.5 出售判序①）：实际 ${sellProbe.status}/${JSON.stringify(sellProbe.body)}`
+      )
+      await sellDialog2.locator('.el-dialog__footer').getByRole('button', { name: '取消' }).click()
+      await sellDialog2.waitFor({ state: 'hidden', timeout: 15000 })
+
+      await playerPage.screenshot({ path: path.join(OUT, '45-sell.png') })
+      must(playerErrors.length === 0, `出售 / 未定价负控这条链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+    } finally {
+      await playerContext.close()
+    }
+  }
+)
+
+// ---------- 第 46 条：玩家间交易（P2P）----------
+await check(
+  '批次25：P2P 发起（纯赠予）→ 对方确认后双方仓库转移；拒绝另一笔 → REJECTED 不转移；自己交易 → 40929（§32.4/§32.5/§32.8）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员建交换物；两个同组新玩家各发不同数量 ----------
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      const tradeItem = await b25CreateItem(adminPage, b25MaterialBody(B25_TRADE_ITEM_NAME, 1, 1))
+      must(!!tradeItem?.itemId, `建交换物失败：${JSON.stringify(tradeItem)}`)
+      const tradeItemId = tradeItem.itemId
+
+      // 两个玩家（同一演示组 → 组闸应通过）
+      const paContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+      const pa = await paContext.newPage()
+      const paErrors = []
+      pa.on('pageerror', (e) => paErrors.push(e.message))
+      const pbContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+      const pb = await pbContext.newPage()
+      const pbErrors = []
+      pb.on('pageerror', (e) => pbErrors.push(e.message))
+      try {
+        const regA = await b24RegisterPlayer(pa, B25_A_LOGIN, `批次25冒烟交易A-${RUN}`)
+        B25.aId = regA.userId
+        const regB = await b24RegisterPlayer(pb, B25_B_LOGIN, `批次25冒烟交易B-${RUN}`)
+        B25.bId = regB.userId
+        await loginOn(pa, B25_A_LOGIN, B24_PLAYER_PASSWORD)
+        await loginOn(pb, B25_B_LOGIN, B24_PLAYER_PASSWORD)
+
+        // 店家发放：A 3 件、B 2 件（同组，走批次 24 的发放接口）
+        await ensureShopSession()
+        await b24ShopGrant(page, B25.aId, tradeItemId, 3)
+        await b24ShopGrant(page, B25.bId, tradeItemId, 2)
+
+        // ---------- ② A 用界面发起**纯赠予**：give 交换物×2，receive 空 ----------
+        await pa.goto(`${BASE}/trades`, { waitUntil: 'domcontentloaded' })
+        await pa.locator('[data-testid="trade-page"]').waitFor({ state: 'visible', timeout: 15000 })
+        await pa.locator('[data-testid="trade-create-button"]').click()
+        const reqDialog = pa.locator('[data-testid="trade-request-dialog"]')
+        await reqDialog.waitFor({ state: 'visible', timeout: 15000 })
+        await b25PickRemotePlayer(
+          pa,
+          reqDialog.locator('[data-testid="trade-peer-select"]'),
+          B25_B_LOGIN,
+          `批次25冒烟交易B-${RUN}`
+        )
+        await reqDialog.locator('[data-testid="trade-give-add"]').click()
+        await pickSelectByText(
+          pa,
+          reqDialog.locator('[data-testid="trade-give-item-select"]').first(),
+          B25_TRADE_ITEM_NAME
+        )
+        await typeInto(reqDialog.locator('[data-testid="trade-give-qty"] input').first(), '2')
+        await reqDialog.locator('[data-testid="trade-request-submit"]').click()
+        await reqDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+        // 发起后：A 的 outgoing 列表里有 PENDING（纯赠予 = receive 0 行）
+        const outgoingProbe = await apiProbe(pa, '/api/trade/requests?direction=outgoing', 'GET')
+        must(
+          outgoingProbe.status === 200 && outgoingProbe.body?.code === 0,
+          `A 读 outgoing 失败：${outgoingProbe.status}/${JSON.stringify(outgoingProbe.body)}`
+        )
+        const outgoing = outgoingProbe.body.data ?? []
+        const giftRequest = outgoing.find(
+          (t) =>
+            t.status === 'PENDING' &&
+            t.counterpartyUserId === B25.bId &&
+            (t.details ?? []).some((d) => d.direction === 'OUT' && d.itemId === tradeItemId && d.quantity === 2)
+        )
+        must(!!giftRequest, `纯赠予请求应出现在 outgoing：实际 ${JSON.stringify(outgoing)}`)
+        must(
+          (giftRequest.details ?? []).filter((d) => d.direction === 'IN').length === 0,
+          `纯赠予的 receive 侧应为 0 行：实际 ${JSON.stringify(giftRequest.details)}`
+        )
+
+        // ---------- ③ B 在界面确认 → 双方仓库转移 ----------
+        await pb.goto(`${BASE}/trades`, { waitUntil: 'domcontentloaded' })
+        await pb.locator('[data-testid="trade-page"]').waitFor({ state: 'visible', timeout: 15000 })
+        await pb.waitForFunction(
+          (peerId) =>
+            Array.from(document.querySelectorAll('[data-testid="trade-incoming-peer-id"]')).some((e) =>
+              (e.textContent ?? '').includes(peerId)
+            ),
+          B25.aId,
+          { timeout: 15000 }
+        )
+        const incomingRow = pb.locator('.el-table__row').filter({ hasText: B25.aId }).first()
+        await incomingRow.locator('[data-testid="trade-confirm"]').click()
+        await pb.locator('.el-message-box').getByRole('button', { name: '确认交易' }).click()
+        await pb.waitForFunction(
+          (peerId) =>
+            !Array.from(document.querySelectorAll('[data-testid="trade-incoming-peer-id"]')).some((e) =>
+              (e.textContent ?? '').includes(peerId)
+            ),
+          B25.aId,
+          { timeout: 15000 }
+        )
+
+        // 双方仓库真值：A 3-2=1；B 2+2=4
+        const whA = b24WarehouseOf((await apiProbe(pa, '/api/warehouse', 'GET')).body)
+        const whB = b24WarehouseOf((await apiProbe(pb, '/api/warehouse', 'GET')).body)
+        must(
+          b24RowOf(whA.rows, tradeItemId)?.quantity === 1,
+          `确认后 A 的交换物应 3-2=1：实际 ${JSON.stringify(b24RowOf(whA.rows, tradeItemId)?.quantity)}`
+        )
+        must(
+          b24RowOf(whB.rows, tradeItemId)?.quantity === 4,
+          `确认后 B 的交换物应 2+2=4：实际 ${JSON.stringify(b24RowOf(whB.rows, tradeItemId)?.quantity)}`
+        )
+        const aRecords = await apiProbe(pa, '/api/trades', 'GET')
+        const completedGift = (aRecords.body.data ?? []).find(
+          (t) =>
+            t.tradeType === 'P2P' &&
+            t.status === 'COMPLETED' &&
+            (t.details ?? []).some((d) => d.direction === 'OUT' && d.quantity === 2)
+        )
+        must(!!completedGift, `A 的记录里应有已完成的纯赠予交易：实际 ${JSON.stringify(aRecords.body.data)}`)
+
+        // ---------- ④ 第二笔（A 收 B 的 1 件）→ B 界面拒绝 → REJECTED 不转移 ----------
+        await pa.goto(`${BASE}/trades`, { waitUntil: 'domcontentloaded' })
+        await pa.locator('[data-testid="trade-page"]').waitFor({ state: 'visible', timeout: 15000 })
+        await pa.locator('[data-testid="trade-create-button"]').click()
+        await reqDialog.waitFor({ state: 'visible', timeout: 15000 })
+        await b25PickRemotePlayer(
+          pa,
+          reqDialog.locator('[data-testid="trade-peer-select"]'),
+          B25_B_LOGIN,
+          `批次25冒烟交易B-${RUN}`
+        )
+        await reqDialog.locator('[data-testid="trade-receive-add"]').click()
+        await pickSelectByText(
+          pa,
+          reqDialog.locator('[data-testid="trade-receive-item-select"]').first(),
+          B25_TRADE_ITEM_NAME
+        )
+        await typeInto(reqDialog.locator('[data-testid="trade-receive-qty"] input').first(), '1')
+        await reqDialog.locator('[data-testid="trade-request-submit"]').click()
+        await reqDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+        await pb.goto(`${BASE}/trades`, { waitUntil: 'domcontentloaded' })
+        await pb.locator('[data-testid="trade-page"]').waitFor({ state: 'visible', timeout: 15000 })
+        await pb.waitForFunction(
+          (peerId) =>
+            Array.from(document.querySelectorAll('[data-testid="trade-incoming-peer-id"]')).some((e) =>
+              (e.textContent ?? '').includes(peerId)
+            ),
+          B25.aId,
+          { timeout: 15000 }
+        )
+        const incomingRow2 = pb.locator('.el-table__row').filter({ hasText: B25.aId }).first()
+        await incomingRow2.locator('[data-testid="trade-reject"]').click()
+        await pb.locator('.el-message-box').getByRole('button', { name: '确认拒绝' }).click()
+        await pb.waitForFunction(
+          (peerId) =>
+            !Array.from(document.querySelectorAll('[data-testid="trade-incoming-peer-id"]')).some((e) =>
+              (e.textContent ?? '').includes(peerId)
+            ),
+          B25.aId,
+          { timeout: 15000 }
+        )
+
+        // 拒绝不转移：A 仍 1、B 仍 4；A 记录里出现 REJECTED
+        const whA2 = b24WarehouseOf((await apiProbe(pa, '/api/warehouse', 'GET')).body)
+        const whB2 = b24WarehouseOf((await apiProbe(pb, '/api/warehouse', 'GET')).body)
+        must(
+          b24RowOf(whA2.rows, tradeItemId)?.quantity === 1,
+          `拒绝后 A 的交换物应不变（1）：实际 ${JSON.stringify(b24RowOf(whA2.rows, tradeItemId)?.quantity)}`
+        )
+        must(
+          b24RowOf(whB2.rows, tradeItemId)?.quantity === 4,
+          `拒绝后 B 的交换物应不变（4）：实际 ${JSON.stringify(b24RowOf(whB2.rows, tradeItemId)?.quantity)}`
+        )
+        const aRecords2 = await apiProbe(pa, '/api/trades', 'GET')
+        const rejectedTrade = (aRecords2.body.data ?? []).find(
+          (t) =>
+            t.tradeType === 'P2P' &&
+            t.status === 'REJECTED' &&
+            (t.details ?? []).some((d) => d.direction === 'IN' && d.quantity === 1)
+        )
+        must(
+          !!rejectedTrade,
+          `A 的记录里应有被拒绝（REJECTED、IN 交换物×1）的交易：实际 ${JSON.stringify(aRecords2.body.data)}`
+        )
+
+        // ---------- ⑤ A 与自己交易 → 409/40929 ----------
+        const selfProbe = await apiProbe(pa, '/api/trade/requests', 'POST', {
+          counterpartyUserId: B25.aId,
+          give: [{ itemId: tradeItemId, quantity: 1 }],
+          receive: []
+        })
+        must(
+          selfProbe.status === 409 && selfProbe.body?.code === 40929,
+          `不能与自己交易，必须 409/40929（§32.6）：实际 ${selfProbe.status}/${JSON.stringify(selfProbe.body)}`
+        )
+
+        must(paErrors.length === 0, `A 的交易链路不该有未捕获异常：${paErrors.join(' | ')}`)
+        must(pbErrors.length === 0, `B 的交易链路不该有未捕获异常：${pbErrors.join(' | ')}`)
+        await pb.screenshot({ path: path.join(OUT, '46-p2p.png') })
+      } finally {
+        await paContext.close()
+        await pbContext.close()
+      }
+    } finally {
+      await adminContext.close()
+    }
+
+    const fresh = pageErrors.slice(before)
+    must(fresh.length === 0, `店家侧（发放）这条链路不该有未捕获异常：${fresh.join(' | ')}`)
   }
 )
 

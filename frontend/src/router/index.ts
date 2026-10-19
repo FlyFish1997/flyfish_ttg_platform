@@ -189,6 +189,15 @@ const routes: RouteRecordRaw[] = [
         meta: { shopOnly: true }
       },
 
+      // 价格表（契约 §32.8，批次 25 · D41）：店家维护自己的价格、管理员可切换 SHOP 账号。
+      // `shopOnly` = SHOP_OR_ADMIN（管理员算店家），玩家敲 URL 被挡回自己首页。
+      {
+        path: 'shop-prices',
+        name: 'shop-prices',
+        component: () => import('../views/trade/ShopPriceView.vue'),
+        meta: { shopOnly: true }
+      },
+
       // —— 玩家侧（§14.2 / §14.3 玩家侧）：登录即可，无角色互斥标记 ——
       {
         path: 'my-characters',
@@ -211,6 +220,21 @@ const routes: RouteRecordRaw[] = [
         path: 'my-warehouse',
         name: 'my-warehouse',
         component: () => import('../views/warehouse/MyWarehouseView.vue'),
+        meta: { playerOnly: true }
+      },
+      // 商店（契约 §32.8，批次 25 · D41）：玩家浏览本组可买物品 / 购买；购买**只动仓库**。
+      // 店家 / 管理员没有仓库、也不参与买卖，所以 `playerOnly`。
+      {
+        path: 'shop',
+        name: 'shop',
+        component: () => import('../views/trade/ShopView.vue'),
+        meta: { playerOnly: true }
+      },
+      // 交易（契约 §32.8）：玩家间 P2P 发起 / 待确认 / 记录；非玩家调用交易端点回 40300。
+      {
+        path: 'trades',
+        name: 'trades',
+        component: () => import('../views/trade/TradeView.vue'),
         meta: { playerOnly: true }
       },
 
