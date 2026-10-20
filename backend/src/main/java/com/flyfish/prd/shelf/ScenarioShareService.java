@@ -29,15 +29,18 @@ public class ScenarioShareService {
     private final ScenarioRepository scenarioRepository;
     private final ScenarioService scenarioService;
     private final UserService userService;
+    private final ShelfEntryCleanupService shelfEntryCleanupService;
 
     public ScenarioShareService(ScenarioShareRepository shareRepository,
                                 ScenarioRepository scenarioRepository,
                                 ScenarioService scenarioService,
-                                UserService userService) {
+                                UserService userService,
+                                ShelfEntryCleanupService shelfEntryCleanupService) {
         this.shareRepository = shareRepository;
         this.scenarioRepository = scenarioRepository;
         this.scenarioService = scenarioService;
         this.userService = userService;
+        this.shelfEntryCleanupService = shelfEntryCleanupService;
     }
 
     // ---------- 应用层校验第 3 条 ----------
@@ -115,6 +118,10 @@ public class ScenarioShareService {
         }
         share.setStatus(ShelfStatuses.SHARE_REVOKED);
         share.setUpdatedAt(LocalDateTime.now());
+        // 批次 27（契约 §34.2 第 3 行 / D43-④）：撤回授权后**同一事务内**把接收方所有书架上
+        // 该剧本的已上架条目自动下架。放在权限 / 存在性判定之后（§34.2 判序），
+        // 判定失败时不会改到任何书架数据。
+        shelfEntryCleanupService.unshelveOnAllShelvesOf(scenarioId, share.getToUserId());
         return share;
     }
 

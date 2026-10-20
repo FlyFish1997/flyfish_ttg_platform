@@ -525,6 +525,8 @@ class MapFlowTest extends AbstractApiTest {
         String scenarioId = createScenario(from, "待转让的剧本");
         String chapterId = createChapter(from, scenarioId, 1, "第一章");
         String mapId = createMap(from, chapterId, "随剧本走的图", 2, 2);
+        // 批次 27（契约 §34.2 第 1 行）：章节先发布，剧本才能发布（否则 40930）
+        post("/api/chapters/" + chapterId + "/publish", null, from);
         post("/api/scenarios/" + scenarioId + "/publish", null, from);
 
         ResponseEntity<Map> transfer = post("/api/scenarios/" + scenarioId + "/transfer",

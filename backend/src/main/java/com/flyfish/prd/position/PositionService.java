@@ -632,26 +632,44 @@ public class PositionService {
      * - 在团 = {@link MemberStatuses#ACTIVE}（与批次 6 的 D5b 同口径）；
      * - 未结束 = {@link CampaignStatuses#OPEN}（筹备中 / 进行中）——**已完结 / 已取消不授予图上权限**
      *   （保守取法），与 {@code CampaignService.listJoined} 的判法完全一致。
+     *
+     * 过滤链路收敛在 {@link #openCampaignsOf}（批次 27 D47-①）。这里只取**章节 id 集合**，
+     * 集合没有顺序语义——顺序上的要求由 {@link #playerAvailableMaps} 负责。
      */
     private Set<String> campaignChapterIdsOf(String userId) {
+        Set<String> chapterIds = new HashSet<>();
+        for (CampaignEntity campaign : openCampaignsOf(userId)) {
+            chapterRepository.findByScenarioIdOrderByChapterNoAsc(campaign.getScenarioId())
+                    .forEach(chapter -> chapterIds.add(chapter.getChapterId()));
+        }
+        return chapterIds;
+    }
+
+    /**
+     * 我在团（{@link MemberStatuses#ACTIVE}）且战役未结束（{@link CampaignStatuses#OPEN}）的
+     * **战役集合**——批次 27（D47-①）抽出的**唯一**过滤链路。
+     *
+     * 抽出来的理由：{@link #campaignChapterIdsOf}（"这张图能不能动"）与
+     * {@link #playerAvailableMaps}（"下拉里出不出现这张图"）原本各抄一遍 member → campaign 的
+     * 过滤，两处必须永远一致；一旦漂移，就会出现"移动校验放行、下拉里却没有这张图"（或反过来）。
+     *
+     * 顺序语义：按 {@link #CAMPAIGN_ORDER}（`createdAt` 升序、同一时刻按主键）排序后返回。
+     * {@link #playerAvailableMaps} 依赖这个顺序取**最早创建**的战役作展示上下文；
+     * {@link #campaignChapterIdsOf} 只把结果当集合用，顺不顺序无所谓。
+     */
+    private List<CampaignEntity> openCampaignsOf(String userId) {
         List<String> campaignIds = memberRepository
                 .findByUserIdAndStatusOrderByCreatedAtDesc(userId, MemberStatuses.ACTIVE).stream()
                 .map(CampaignMemberEntity::getCampaignId)
                 .distinct()
                 .toList();
         if (campaignIds.isEmpty()) {
-            return Set.of();
+            return List.of();
         }
-
-        Set<String> chapterIds = new HashSet<>();
-        for (CampaignEntity campaign : campaignRepository.findByCampaignIdIn(campaignIds)) {
-            if (!CampaignStatuses.OPEN.contains(campaign.getStatus())) {
-                continue;
-            }
-            chapterRepository.findByScenarioIdOrderByChapterNoAsc(campaign.getScenarioId())
-                    .forEach(chapter -> chapterIds.add(chapter.getChapterId()));
-        }
-        return chapterIds;
+        return campaignRepository.findByCampaignIdIn(campaignIds).stream()
+                .filter(campaign -> CampaignStatuses.OPEN.contains(campaign.getStatus()))
+                .sorted(CAMPAIGN_ORDER)
+                .toList();
     }
 
     // ---------- 批次 26（D16）：只读的「站位界面」数据 ----------
@@ -775,26 +793,18 @@ public class PositionService {
     }
 
     /**
-     * 玩家视角：在团且未结束的战役所挂剧本的章节下的地图（链路见 {@link #campaignChapterIdsOf}）。
+     * 玩家视角：在团且未结束的战役所挂剧本的章节下的地图（链路见 {@link #openCampaignsOf}）。
      *
      * 与 {@link #campaignChapterIdsOf} 同一条判法（在团 {@link MemberStatuses#ACTIVE} +
      * 未结束 {@link CampaignStatuses#OPEN}），只是一个要 id 集合、一个要「地图 + 上下文」。
-     * 同一张图被多个战役共用时只出现一次，取**最早创建**的战役作上下文（`CAMPAIGN_ORDER`）。
+     * 同一张图被多个战役共用时只出现一次，取**最早创建**的战役作上下文
+     * （`openCampaignsOf` 已按 `CAMPAIGN_ORDER` 排好，这里的 `putIfAbsent` 直接吃到这个顺序）。
      */
     private List<PositionDtos.AvailableMapView> playerAvailableMaps(String playerId) {
-        List<String> campaignIds = memberRepository
-                .findByUserIdAndStatusOrderByCreatedAtDesc(playerId, MemberStatuses.ACTIVE).stream()
-                .map(CampaignMemberEntity::getCampaignId)
-                .distinct()
-                .toList();
-        if (campaignIds.isEmpty()) {
+        List<CampaignEntity> campaigns = openCampaignsOf(playerId);
+        if (campaigns.isEmpty()) {
             return List.of();
         }
-
-        List<CampaignEntity> campaigns = campaignRepository.findByCampaignIdIn(campaignIds).stream()
-                .filter(campaign -> CampaignStatuses.OPEN.contains(campaign.getStatus()))
-                .sorted(CAMPAIGN_ORDER)
-                .toList();
 
         Map<String, CampaignMapEntry> byMap = new LinkedHashMap<>();
         for (CampaignEntity campaign : campaigns) {

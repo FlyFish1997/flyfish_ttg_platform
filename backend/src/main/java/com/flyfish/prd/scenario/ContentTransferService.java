@@ -3,6 +3,7 @@ package com.flyfish.prd.scenario;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.shelf.ScenarioShareService;
+import com.flyfish.prd.shelf.ShelfEntryCleanupService;
 import com.flyfish.prd.user.UserService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,15 +32,18 @@ public class ContentTransferService {
     private final UserService userService;
     private final ScenarioService scenarioService;
     private final ScenarioShareService shareService;
+    private final ShelfEntryCleanupService shelfEntryCleanupService;
 
     public ContentTransferService(ChapterRepository chapterRepository,
                                   UserService userService,
                                   ScenarioService scenarioService,
-                                  ScenarioShareService shareService) {
+                                  ScenarioShareService shareService,
+                                  ShelfEntryCleanupService shelfEntryCleanupService) {
         this.chapterRepository = chapterRepository;
         this.userService = userService;
         this.scenarioService = scenarioService;
         this.shareService = shareService;
+        this.shelfEntryCleanupService = shelfEntryCleanupService;
     }
 
     @Transactional
@@ -74,6 +78,12 @@ public class ContentTransferService {
         // 读取时判定里（它要求 fromUserId == 剧本当前作者）。所以**删掉这一行，权限测试照样全绿**，
         // 只有查库断言能验到它。
         shareService.revokeAllForScenario(scenarioId);
+
+        // 批次 27（契约 §34.2 第 4 行 / D43-④）：与上面「旧分享作废」同一事务，
+        // 把**除新作者外**所有书架上该剧本的已上架条目自动下架。
+        // 新作者名下的条目保留——转让之后这就是他的内容，不该被误伤。
+        // 只碰 SHELVED 行；重新授权后上架仍复用同一行（upsert）。
+        shelfEntryCleanupService.unshelveOutsideShop(scenarioId, toUserId);
 
         return scenario;
     }

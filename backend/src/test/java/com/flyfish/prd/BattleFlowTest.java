@@ -789,6 +789,8 @@ class BattleFlowTest extends AbstractApiTest {
         String chapterId = data(post("/api/scenarios/" + scenarioId + "/chapters", body(
                 "chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文"), token))
                 .get("chapterId").toString();
+        // 批次 27（契约 §34.2 第 1 行）：章节先发布，剧本才能发布（否则 40930）
+        post("/api/chapters/" + chapterId + "/publish", null, token);
         post("/api/scenarios/" + scenarioId + "/publish", null, token);
         String bookshelfId = data(post("/api/bookshelves",
                 body("bookshelfName", "书架_" + UUID.randomUUID()), token)).get("bookshelfId").toString();

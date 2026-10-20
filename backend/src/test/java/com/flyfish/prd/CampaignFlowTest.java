@@ -97,7 +97,9 @@ class CampaignFlowTest extends AbstractApiTest {
     void delistedScenarioCannotStartCampaign() {
         String token = createShopAndLogin("it_cp_delist_" + suffix);
         String scenarioId = createScenario(token, "会下架的剧本");
-        createChapter(token, scenarioId, 1, "第一章", "正文");
+        String chapterId = createChapter(token, scenarioId, 1, "第一章", "正文");
+        // 批次 27（契约 §34.2 第 1 行）：发布剧本的前置是章节全部已发布
+        post("/api/chapters/" + chapterId + "/publish", null, token);
         post("/api/scenarios/" + scenarioId + "/publish", null, token);
         String bookshelfId = newBookshelf(token);
         post("/api/bookshelves/" + bookshelfId + "/scenarios", Map.of("scenarioId", scenarioId), token);
@@ -377,6 +379,8 @@ class CampaignFlowTest extends AbstractApiTest {
         String owner = createShopAndLogin("it_cp_sess_" + suffix);
         String scenarioId = createScenario(owner, "场次");
         String chapterId = createChapter(owner, scenarioId, 1, "第一章", "正文");
+        // 批次 27（契约 §34.2 第 1 行）：章节先发布，剧本才能发布
+        post("/api/chapters/" + chapterId + "/publish", null, owner);
         post("/api/scenarios/" + scenarioId + "/publish", null, owner);
         shelve(owner, scenarioId);
         String campaignId = createCampaign(owner, scenarioId, "排场次");
@@ -819,7 +823,9 @@ class CampaignFlowTest extends AbstractApiTest {
     /** 开团的前置条件（校验 2 + 15）：**已发布**且**已上架**的剧本。 */
     private String shelveNewScenario(String token, String name) {
         String scenarioId = createScenario(token, name);
-        createChapter(token, scenarioId, 1, "第一章", "正文");
+        String chapterId = createChapter(token, scenarioId, 1, "第一章", "正文");
+        // 批次 27（契约 §34.2 第 1 行）：剧本发布前置 = 章节全部已发布
+        post("/api/chapters/" + chapterId + "/publish", null, token);
         post("/api/scenarios/" + scenarioId + "/publish", null, token);
         shelve(token, scenarioId);
         return scenarioId;

@@ -215,6 +215,12 @@ class CampaignGroupGateTest extends AbstractApiTest {
                 Map.of("chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文"), token);
         assertThat(chapter.getStatusCode()).isEqualTo(HttpStatus.OK);
 
+        // 批次 27（契约 §34.2 第 1 行）：剧本发布前置 = 章节全部已发布
+        String chapterId = data(chapter).get("chapterId").toString();
+        ResponseEntity<Map> publishedChapter = post("/api/chapters/" + chapterId + "/publish", null, token);
+        assertThat(publishedChapter.getStatusCode()).as("发布章节应当成功：%s", publishedChapter.getBody())
+                .isEqualTo(HttpStatus.OK);
+
         post("/api/scenarios/" + scenarioId + "/publish", null, token);
 
         ResponseEntity<Map> shelf = post("/api/bookshelves",

@@ -19,6 +19,9 @@ import { dict } from '../../stores/dict'
  * 1. 候选列表是**快照**——列表加载后剧本被撤回，再点「上架」就会被 40903 拒；
  * 2. 条目区对已下架的条目「重新上架」，若剧本在这期间被撤回了，同样被 40903 拒；
  * 3. 想直接指定剧本时用「按剧本 ID 上架」入口。
+ *
+ * 批次 27（契约 §34.2 / D43-③）：**停用书架不能开新团**（进行中战役不受影响，上架关系不变）。
+ * 本页在停用状态给一条横幅，并在「停用 / 启用」按钮旁标一句；本体行为仍只改书架状态、不动条目。
  */
 const props = defineProps<{ bookshelfId: string }>()
 const router = useRouter()
@@ -216,7 +219,11 @@ async function doToggle(): Promise<void> {
       current.status === 'ENABLED'
         ? await shelfApi.disable(props.bookshelfId)
         : await shelfApi.enable(props.bookshelfId)
-    ElMessage.success(current.status === 'ENABLED' ? '已停用' : '已启用')
+    ElMessage.success(
+      current.status === 'ENABLED'
+        ? '已停用：停用后不能开新团（进行中战役不受影响）'
+        : '已启用：可以再开新团了'
+    )
   } catch (e) {
     fail(e)
   } finally {
@@ -257,11 +264,24 @@ const shelfName = computed(() => shelf.value?.bookshelfName ?? '书架详情')
               停用
             </el-button>
             <el-button v-else-if="shelf" type="success" :loading="acting" @click="doToggle">启用</el-button>
+            <!-- 批次 27（§34.2 / D43-③）：按钮旁说明「停用挡住什么」。 -->
+            <el-text v-if="shelf" size="small" type="info" class="toggle-hint">
+              {{ shelf.status === 'ENABLED' ? '停用后不能开新团（进行中战役不受影响）' : '启用后才能再开新团' }}
+            </el-text>
           </div>
         </div>
       </template>
 
       <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
+
+      <el-alert
+        v-if="shelf?.status === 'DISABLED'"
+        data-testid="shelf-disabled-alert"
+        type="warning"
+        :closable="false"
+        title="本书架已停用：停用后不能开新团（进行中战役不受影响）；上架关系不变，重新启用即可再开新团。"
+        class="alert"
+      />
 
       <el-descriptions v-if="shelf" v-loading="loading" :column="2" border>
         <el-descriptions-item label="书架名称">{{ shelf?.bookshelfName }}</el-descriptions-item>
@@ -282,14 +302,16 @@ const shelfName = computed(() => shelf.value?.bookshelfName ?? '书架详情')
         </div>
       </template>
 
-      <el-table v-loading="loading" :data="items" border>
+      <el-table v-loading="loading" :data="items" border data-testid="shelf-items-table">
         <el-table-column label="剧本名称" min-width="200">
           <template #default="{ row }">{{ row.scenarioName ?? '（读不到剧本名）' }}</template>
         </el-table-column>
         <el-table-column label="剧本ID" min-width="200" prop="scenarioId" />
         <el-table-column label="上架状态" width="110">
           <template #default="{ row }">
-            <el-tag :type="itemStatusTag(row.status)">{{ dict.label('SHELF_SCENARIO_STATUS', row.status) }}</el-tag>
+            <el-tag :type="itemStatusTag(row.status)" data-testid="shelf-item-status">
+              {{ dict.label('SHELF_SCENARIO_STATUS', row.status) }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="首次上架时间" width="180">
@@ -388,6 +410,10 @@ const shelfName = computed(() => shelf.value?.bookshelfName ?? '书架详情')
 }
 .alert {
   margin-bottom: 12px;
+}
+.toggle-hint {
+  align-self: center;
+  white-space: nowrap;
 }
 .manual-row {
   display: flex;

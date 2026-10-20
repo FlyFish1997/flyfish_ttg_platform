@@ -738,8 +738,11 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
    * 为什么不能直接用演示剧本：**一个章节只能有一张图**（`uq_t_map_chapter` → 重复建 `40904`），
    * 而演示剧本的章节是固定的、演示库会累积——第一轮以后那一章就永远有图了，"没有地图"这条
    * 负判据再也跑不到（实测：第二轮开始就在这一步假红）。所以这一轮**自己造一个剧本**：
-   * 建剧本 → 建章节 → 发布 → 上架 → 建战役，全部走真实端点（界面用的就是这些端点）。
+   * 建剧本 → 建章节 → 发布章节 → 发布剧本 → 上架 → 建战役，全部走真实端点（界面用的就是这些端点）。
    * 新建的章节天然没有地图，于是「禁用 + 说明文案」这一段每轮都是真的在验。
+   *
+   * 批次 27（契约 §34.2）：`POST /api/scenarios/{id}/publish` **要求该剧本下所有章节都已发布**
+   * （否则 `40930`），所以这里必须先 `POST /api/chapters/{id}/publish` 再发布剧本。
    */
   const freshScenario = await apiProbe(page, '/api/scenarios', 'POST', {
     scenarioName: FRESH_SCENARIO_NAME,
@@ -753,9 +756,20 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
     chapterContent: '批次 11 冒烟自动创建'
   })
   must(freshChapter.body.code === 0, `建章节失败：${JSON.stringify(freshChapter.body)}`)
+  const freshChapterId = freshChapter.body.data.chapterId
+  const freshChapterPublished = await apiProbe(page, `/api/chapters/${freshChapterId}/publish`, 'POST')
   must(
-    (await apiProbe(page, `/api/scenarios/${freshScenarioId}/publish`, 'POST')).body.code === 0,
-    '发布剧本失败'
+    freshChapterPublished.status === 200 && freshChapterPublished.body?.code === 0,
+    `发布章节失败（§34.2：剧本发布要求章节先发布）：${freshChapterPublished.status}/${JSON.stringify(
+      freshChapterPublished.body
+    )}`
+  )
+  const freshScenarioPublished = await apiProbe(page, `/api/scenarios/${freshScenarioId}/publish`, 'POST')
+  must(
+    freshScenarioPublished.status === 200 && freshScenarioPublished.body?.code === 0,
+    `发布剧本失败（章节已全部发布后仍被拒）：${freshScenarioPublished.status}/${JSON.stringify(
+      freshScenarioPublished.body
+    )}`
   )
   const shelves = await apiProbe(page, '/api/bookshelves/mine', 'GET')
   must(shelves.body.code === 0 && (shelves.body.data ?? []).length > 0, '店家应该至少有一个书架')
@@ -5540,10 +5554,11 @@ const B26_OUT_CHAPTER_NAME = `批次26冒烟圈外章节-${RUN}`
 const B26_OUT_MAP_NAME = `批次26冒烟圈外地图-${RUN}`
 
 /**
- * 造一套「剧本 → 章节 → 发布 → 上架 →（可选）战役 → 地图」，返回各 id。
+ * 造一套「剧本 → 章节 → 发布章节 → 发布剧本 → 上架 →（可选）战役 → 地图」，返回各 id。
  *
- * 全走真实端点（界面也是这些端点）：`POST /api/scenarios`、`.../chapters`、`.../publish`、
- * `POST /api/bookshelves/{id}/scenarios`、`POST /api/campaigns`、`POST /api/maps`。
+ * 全走真实端点（界面也是这些端点）：`POST /api/scenarios`、`.../chapters`、`/api/chapters/{id}/publish`、
+ * `.../publish`、`POST /api/bookshelves/{id}/scenarios`、`POST /api/campaigns`、`POST /api/maps`。
+ * **批次 27（契约 §34.2）起剧本发布要求所有章节先发布**，所以这里必须先发章节、再发剧本。
  * `campaignName` 省略 = 不建战役（用来造「玩家不在团」的图）。
  */
 async function b26CreateScenarioCampaignMap(opts) {
@@ -5568,8 +5583,20 @@ async function b26CreateScenarioCampaignMap(opts) {
   )
   const chapterId = ch.body.data.chapterId
 
+  // 批次 27（§34.2）：章节必须先发布，否则剧本发布会被 40930 拒。
+  const chapterPub = await apiProbe(page, `/api/chapters/${chapterId}/publish`, 'POST')
+  must(
+    chapterPub.status === 200 && chapterPub.body?.code === 0,
+    `发布章节「${opts.chapterName}」失败（§34.2：剧本发布要求章节先发布）：${chapterPub.status}/${JSON.stringify(
+      chapterPub.body
+    )}`
+  )
+
   const pub = await apiProbe(page, `/api/scenarios/${scenarioId}/publish`, 'POST')
-  must(pub.body?.code === 0, `发布剧本失败：${JSON.stringify(pub.body)}`)
+  must(
+    pub.status === 200 && pub.body?.code === 0,
+    `发布剧本失败（章节已全部发布后仍被拒）：${pub.status}/${JSON.stringify(pub.body)}`
+  )
 
   // 上架：剧本要先在书架上，战役才能被玩家看到（与批次 11 判据同一条链路）
   const shelves = await apiProbe(page, '/api/bookshelves/mine', 'GET')
@@ -5994,6 +6021,496 @@ await check(
     must(shopErrors.length === 0, `店家侧准备这条链路不该有未捕获异常：${shopErrors.join(' | ')}`)
   }
 )
+
+// =====================================================================================
+// 批次 27（契约 §34）：D43 内容与开团收口 —— 站位之后的三条判据（第 49 / 50 / 51 条）
+//
+// 背景：批次 27 新增两条业务闸（接口形状不变、接口数 134 不变）：
+//   ① `POST /api/scenarios/{id}/publish`（与 `unarchive`）要求该剧本下**所有章节已发布**，否则 `40930`；
+//   ② `POST /api/campaigns` 要求剧本在本店**启用书架**上且条目 `SHELVED`，所有命中书架都停用 → `40931`；
+//      没有 `SHELVED` 条目仍是 `40405`；已在进行的战役不受影响；
+//   ③ 撤回分享时同一事务把接收方所有书架上该剧本的 `SHELVED` 条目改成 `UNSHELVED`。
+//
+// 判据（每条自建前置、不吃历史数据；失败信息带实测值；先等元素可见再断言）：
+//   49（剧本发布前置）：界面建剧本 + 两章 → 只发布一章 → 点「发布」剧本被拒（提示含「章节」与 40930）
+//                        → 发布另一章 → 发布成功；
+//   50（停用书架不能开新团）：新书架 + 上架新剧本 → 停用该书架 → 新建战役下拉**不含**该剧本
+//                        （但含演示剧本，证明下拉确实读到了）→ 直调 `POST /api/campaigns` = 409/40931
+//                        → 重新启用后下拉又出现（反证过滤依据是书架状态）；
+//   51（撤回分享自动下架）：店家 A 分享给店家 B → B 建书架并上架 → A 撤回 → B 的书架详情该条目显示
+//                        「下架」，接口层同时断言 status=UNSHELVED。
+// =====================================================================================
+
+const B27_PUBLISH_SCENARIO_NAME = `批次27冒烟发布前置剧本-${RUN}`
+const B27_PUBLISH_CHAPTER_A = `批次27冒烟发布前置章节A-${RUN}`
+const B27_PUBLISH_CHAPTER_B = `批次27冒烟发布前置章节B-${RUN}`
+
+const B27_DISABLED_SCENARIO_NAME = `批次27冒烟停用书架剧本-${RUN}`
+const B27_DISABLED_CHAPTER_NAME = `批次27冒烟停用书架章节-${RUN}`
+const B27_DISABLED_SHELF_NAME = `批次27冒烟停用书架-${RUN}`
+const B27_DISABLED_CAMPAIGN_NAME = `批次27冒烟停用书架战役-${RUN}`
+
+const B27_SHARE_SCENARIO_NAME = `批次27冒烟分享剧本-${RUN}`
+const B27_SHARE_CHAPTER_NAME = `批次27冒烟分享章节-${RUN}`
+const B27_SHARE_SHELF_NAME = `批次27冒烟分享书架-${RUN}`
+const B27_SHOP_B_LOGIN = `b27shopb${RUN}`
+const B27_SHOP_B_PASSWORD = 'Demo12345'
+/** 注册 / 建店家用的启用组（`DemoDataSeeder` 幂等建，§29.6）。 */
+const B27_DEMO_GROUP = '演示店家组'
+
+/**
+ * 读一个 `el-select` 的全部选项文案，**等到满足 `want`（或超时）再返回**。
+ *
+ * 为什么必须轮询：候选是页面挂载 / 打开弹窗后异步拉的，响应到了不等于 Vue 已经渲染出选项——
+ * 读空数组会把「停用书架上的剧本不出现」这类**负判据**变成假通过（选项还没渲染）。
+ * 传入 `want` 时只认「已渲染出目标项」的那一次读值，避免读到旧快照。
+ */
+async function b27ReadSelectOptions(target, selectLocator, want = () => true, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs
+  let texts = []
+  while (Date.now() < deadline) {
+    texts = await selectOptionTexts(target, selectLocator)
+    if (texts.length > 0 && want(texts)) {
+      return texts
+    }
+    await target.waitForTimeout(120)
+  }
+  return texts
+}
+
+/** 某一行（按行内文字找）某个 `data-testid` 单元格的文案；等它变成 `expected`、返回 trim 后的值。 */
+async function b27WaitRowCellText(pageRef, rowLocator, expected, timeout = 15000) {
+  let actual = ''
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    actual = ((await rowLocator.innerText().catch(() => '')) ?? '').trim()
+    if (actual === expected) {
+      return actual
+    }
+    await pageRef.waitForTimeout(120)
+  }
+  return actual
+}
+
+// ---------- 第 49 条（D43-①）：剧本发布前置（全部章节必须先发布）----------
+await check('批次27：剧本发布前置——两章只发布一章时发布剧本被拒（40930，提示含「章节」），两章都发布后成功（§34.2 / §34.4 / D43-①）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  // ---------- ① 界面建剧本：列表页「新建剧本」→ 详情页 ----------
+  await page.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: '新建剧本' }).click()
+  const createDialog = page.locator('.el-dialog').filter({ hasText: '新建剧本' }).first()
+  await createDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await createDialog.getByPlaceholder('必填，≤ 200 字').fill(B27_PUBLISH_SCENARIO_NAME)
+  await createDialog.getByRole('button', { name: '创建' }).click()
+  await createDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  const scenarioRow = page.locator('.el-table__row').filter({ hasText: B27_PUBLISH_SCENARIO_NAME }).first()
+  await scenarioRow.waitFor({ state: 'visible', timeout: 15000 })
+  await scenarioRow.locator('a').first().click()
+  await page.waitForURL(/\/scenarios\/[^/]+$/, { timeout: 15000 })
+  const scenarioId = new URL(page.url()).pathname.split('/')[2]
+  must(HEX32.test(scenarioId), `剧本详情 URL 里应是 32 位剧本ID：实际「${scenarioId}」`)
+  await page.locator('[data-testid="scenario-chapters-table"]').waitFor({ state: 'visible', timeout: 15000 })
+
+  // ---------- ② 界面建两章（序号默认 = 当前最大 + 1）----------
+  const createChapterViaUi = async (chapterName) => {
+    await page.getByRole('button', { name: '新增章节' }).click()
+    const dialog = page.locator('.el-dialog').filter({ hasText: '新增章节' }).first()
+    await dialog.waitFor({ state: 'visible', timeout: 15000 })
+    await dialog.getByPlaceholder('必填，≤ 200 字').fill(chapterName)
+    await dialog.getByRole('button', { name: '新增' }).click()
+    await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(page, chapterName)
+  }
+  await createChapterViaUi(B27_PUBLISH_CHAPTER_A)
+  await createChapterViaUi(B27_PUBLISH_CHAPTER_B)
+
+  const chaptersProbe = await apiProbe(page, `/api/scenarios/${scenarioId}/chapters`, 'GET')
+  must(
+    chaptersProbe.status === 200 && chaptersProbe.body?.code === 0,
+    `读章节列表失败：${chaptersProbe.status}/${JSON.stringify(chaptersProbe.body)}`
+  )
+  const chapters = chaptersProbe.body.data ?? []
+  must(
+    chapters.length === 2,
+    `界面建两章后接口应返回 2 章：实际 ${chapters.length} 章 ${JSON.stringify(
+      chapters.map((c) => c.chapterName)
+    )}`
+  )
+  const chapterA = chapters.find((c) => c.chapterName === B27_PUBLISH_CHAPTER_A)
+  const chapterB = chapters.find((c) => c.chapterName === B27_PUBLISH_CHAPTER_B)
+  must(!!chapterA?.chapterId, `章节表里找不到「${B27_PUBLISH_CHAPTER_A}」：${JSON.stringify(chapters)}`)
+  must(!!chapterB?.chapterId, `章节表里找不到「${B27_PUBLISH_CHAPTER_B}」：${JSON.stringify(chapters)}`)
+  must(
+    chapterA.status === 'DRAFT' && chapterB.status === 'DRAFT',
+    `新建章节都应先是草稿：实际 ${JSON.stringify(chapters.map((c) => `${c.chapterName}/${c.status}`))}`
+  )
+
+  // ---------- ③ 只发布第一章：另一章仍是草稿 ----------
+  const chapterStatusesOf = async () => {
+    const probe = await apiProbe(page, `/api/scenarios/${scenarioId}/chapters`, 'GET')
+    return (probe.body?.data ?? []).map((c) => `${c.chapterName}/${c.status}`)
+  }
+  await page.locator(`[data-testid="chapter-publish-${chapterA.chapterId}"]`).click()
+  await page
+    .locator(`[data-testid="chapter-publish-${chapterA.chapterId}"]`)
+    .waitFor({ state: 'detached', timeout: 15000 })
+    .catch(async () => {
+      throw new Error(`发布第一章后界面没刷新（「发布」按钮还在）：接口章节状态 ${JSON.stringify(await chapterStatusesOf())}`)
+    })
+  const afterChapterA = await chapterStatusesOf()
+  must(
+    afterChapterA.some((s) => s === `${B27_PUBLISH_CHAPTER_A}/PUBLISHED`),
+    `发布第一章后接口应是 PUBLISHED：实际 ${JSON.stringify(afterChapterA)}`
+  )
+  await page.waitForFunction(
+    (chapterName) => {
+      const rows = Array.from(document.querySelectorAll('.el-table__row'))
+      const row = rows.find((r) => (r.textContent ?? '').includes(chapterName))
+      return (row?.textContent ?? '').includes('已发布')
+    },
+    B27_PUBLISH_CHAPTER_A,
+    { timeout: 15000 }
+  )
+  await waitForRowText(page, B27_PUBLISH_CHAPTER_B)
+  must(
+    !(await page.locator('.el-table__row').filter({ hasText: B27_PUBLISH_CHAPTER_B }).first().innerText()).includes(
+      '已发布'
+    ),
+    '只发布第一章时，第二章应仍是草稿（否则 40930 这条判据不成立）'
+  )
+
+  // ---------- ④ 点「发布」剧本：被拒 40930，提示含「章节」，剧本仍是草稿 ----------
+  await page.locator('[data-testid="scenario-publish-btn"]').click()
+  const scenarioError = page.locator('[data-testid="scenario-error"]')
+  await scenarioError.waitFor({ state: 'visible', timeout: 15000 })
+  const rejectText = (await scenarioError.innerText()).trim()
+  must(/40930/.test(rejectText), `发布前置失败应显示后端码 40930：实际「${rejectText}」`)
+  must(
+    rejectText.includes('章节'),
+    `40930 的提示应说明「章节」未全部发布：实际「${rejectText}」`
+  )
+  const afterReject = await apiProbe(page, `/api/scenarios/${scenarioId}`, 'GET')
+  must(
+    afterReject.status === 200 &&
+      afterReject.body?.code === 0 &&
+      afterReject.body?.data?.status === 'DRAFT',
+    `被 40930 拒后剧本必须仍是草稿（后端闸生效、没有半发布）：实际 ${JSON.stringify(
+      afterReject.body?.data?.status
+    )}`
+  )
+  must(
+    await page.locator('[data-testid="scenario-publish-btn"]').isVisible(),
+    '被拒后「发布」按钮应还在（剧本仍是草稿，不能出现已发布态）'
+  )
+
+  // ---------- ⑤ 发布第二章后再发布剧本：成功 ----------
+  await page.locator(`[data-testid="chapter-publish-${chapterB.chapterId}"]`).click()
+  await page
+    .locator(`[data-testid="chapter-publish-${chapterB.chapterId}"]`)
+    .waitFor({ state: 'detached', timeout: 15000 })
+    .catch(async () => {
+      throw new Error(`发布第二章后界面没刷新（「发布」按钮还在）：接口章节状态 ${JSON.stringify(await chapterStatusesOf())}`)
+    })
+  await page.locator('[data-testid="scenario-publish-btn"]').click()
+  await page
+    .locator('[data-testid="scenario-publish-btn"]')
+    .waitFor({ state: 'detached', timeout: 15000 })
+    .catch(async () => {
+      const probe = await apiProbe(page, `/api/scenarios/${scenarioId}`, 'GET')
+      throw new Error(
+        `两章都发布后发布剧本应成功（「发布」按钮应消失）：接口剧本状态 ${JSON.stringify(
+          probe.body?.data?.status
+        )}、章节状态 ${JSON.stringify(await chapterStatusesOf())}`
+      )
+    })
+  const publishedProbe = await apiProbe(page, `/api/scenarios/${scenarioId}`, 'GET')
+  must(
+    publishedProbe.status === 200 &&
+      publishedProbe.body?.code === 0 &&
+      publishedProbe.body?.data?.status === 'PUBLISHED',
+    `两章都发布后剧本应变成「已发布」：实际 ${JSON.stringify(publishedProbe.body?.data?.status)}`
+  )
+
+  await page.screenshot({ path: path.join(OUT, '49-scenario-publish-gate.png') })
+  const fresh = pageErrors.slice(before)
+  must(fresh.length === 0, `剧本发布前置这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+})
+
+// ---------- 第 50 条（D43-③）：停用书架不能开新团 ----------
+await check('批次27：停用书架不能开新团——新建战役下拉不含该书架剧本，直调 POST /api/campaigns 返回 409/40931（§34.2 / §34.4 / D43-③）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  // ---------- ① 前置（接口造）：新剧本 → 章 → 发布章节 → 发布剧本 → 新书架 → 上架 → 停用 ----------
+  const sc = await apiProbe(page, '/api/scenarios', 'POST', {
+    scenarioName: B27_DISABLED_SCENARIO_NAME,
+    scenarioSummary: '批次 27 冒烟：停用书架不能开新团'
+  })
+  must(
+    sc.status === 200 && sc.body?.code === 0,
+    `建剧本「${B27_DISABLED_SCENARIO_NAME}」失败：${sc.status}/${JSON.stringify(sc.body)}`
+  )
+  const scenarioId = sc.body.data.scenarioId
+  const ch = await apiProbe(page, `/api/scenarios/${scenarioId}/chapters`, 'POST', {
+    chapterNo: 1,
+    chapterName: B27_DISABLED_CHAPTER_NAME,
+    chapterContent: '批次 27 冒烟：停用书架不能开新团'
+  })
+  must(
+    ch.status === 200 && ch.body?.code === 0,
+    `建章节失败：${ch.status}/${JSON.stringify(ch.body)}`
+  )
+  const chPub = await apiProbe(page, `/api/chapters/${ch.body.data.chapterId}/publish`, 'POST')
+  must(
+    chPub.status === 200 && chPub.body?.code === 0,
+    `发布章节失败（§34.2：剧本发布要求章节先发布）：${chPub.status}/${JSON.stringify(chPub.body)}`
+  )
+  const scenarioPub = await apiProbe(page, `/api/scenarios/${scenarioId}/publish`, 'POST')
+  must(
+    scenarioPub.status === 200 && scenarioPub.body?.code === 0,
+    `发布剧本失败：${scenarioPub.status}/${JSON.stringify(scenarioPub.body)}`
+  )
+
+  const shelf = await apiProbe(page, '/api/bookshelves', 'POST', { bookshelfName: B27_DISABLED_SHELF_NAME })
+  must(
+    shelf.status === 200 && shelf.body?.code === 0,
+    `建书架「${B27_DISABLED_SHELF_NAME}」失败：${shelf.status}/${JSON.stringify(shelf.body)}`
+  )
+  const bookshelfId = shelf.body.data.bookshelfId
+  const shelve = await apiProbe(page, `/api/bookshelves/${bookshelfId}/scenarios`, 'POST', { scenarioId })
+  must(
+    shelve.status === 200 && shelve.body?.code === 0,
+    `新剧本上架到新书架失败：${shelve.status}/${JSON.stringify(shelve.body)}`
+  )
+  const disabled = await apiProbe(page, `/api/bookshelves/${bookshelfId}/disable`, 'POST')
+  must(
+    disabled.status === 200 && disabled.body?.code === 0 && disabled.body?.data?.status === 'DISABLED',
+    `停用书架失败：${disabled.status}/${JSON.stringify(disabled.body)}`
+  )
+
+  // ---------- ② 界面新建战役：下拉不含停用书架上的剧本，但含演示剧本（证明确实读到了候选）----------
+  await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: '新建战役' }).click()
+  const dialog = page.locator('.el-dialog').filter({ hasText: '新建战役' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  const scenarioSelect = dialog.locator('[data-testid="campaign-scenario-select"]')
+  await scenarioSelect.waitFor({ state: 'visible', timeout: 15000 })
+  const optionsWhileDisabled = await b27ReadSelectOptions(
+    page,
+    scenarioSelect,
+    (texts) => texts.some((t) => t.includes('迷雾灯塔'))
+  )
+  must(
+    optionsWhileDisabled.some((t) => t.includes('迷雾灯塔')),
+    `新建战役下拉应含启用书架上的演示剧本「迷雾灯塔」（证明候选读到了）：实际 ${JSON.stringify(
+      optionsWhileDisabled
+    )}`
+  )
+  must(
+    !optionsWhileDisabled.some((t) => t.includes(B27_DISABLED_SCENARIO_NAME)),
+    `停用书架上的剧本「${B27_DISABLED_SCENARIO_NAME}」不该出现在新建战役下拉：实际 ${JSON.stringify(
+      optionsWhileDisabled
+    )}`
+  )
+  await page.screenshot({ path: path.join(OUT, '50-campaign-dropdown-disabled-shelf.png') })
+
+  // ---------- ③ 直调接口：即使绕过下拉，后端也必须拒 409/40931 ----------
+  const rejected = await apiProbe(page, '/api/campaigns', 'POST', {
+    campaignName: B27_DISABLED_CAMPAIGN_NAME,
+    scenarioId
+  })
+  must(
+    rejected.status === 409 && rejected.body?.code === 40931,
+    `停用书架上的剧本不能开新团：应 409/40931（§34.3），实际 ${rejected.status}/${JSON.stringify(
+      rejected.body
+    )}`
+  )
+
+  // ---------- ④ 反证：重新启用书架后，下拉又能看到该剧本（过滤依据是书架状态）----------
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+  const enabled = await apiProbe(page, `/api/bookshelves/${bookshelfId}/enable`, 'POST')
+  must(
+    enabled.status === 200 && enabled.body?.code === 0 && enabled.body?.data?.status === 'ENABLED',
+    `重新启用书架失败：${enabled.status}/${JSON.stringify(enabled.body)}`
+  )
+  await page.getByRole('button', { name: '新建战役' }).click()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await scenarioSelect.waitFor({ state: 'visible', timeout: 15000 })
+  const optionsAfterEnable = await b27ReadSelectOptions(
+    page,
+    scenarioSelect,
+    (texts) => texts.some((t) => t.includes(B27_DISABLED_SCENARIO_NAME))
+  )
+  must(
+    optionsAfterEnable.some((t) => t.includes(B27_DISABLED_SCENARIO_NAME)),
+    `重新启用书架后该剧本应回到新建战役下拉（说明过滤依据是书架状态，不是剧本缺失）：实际 ${JSON.stringify(
+      optionsAfterEnable
+    )}`
+  )
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  const fresh = pageErrors.slice(before)
+  must(fresh.length === 0, `停用书架这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+})
+
+// ---------- 第 51 条（D43-④）：撤回分享后接收方书架条目自动下架 ----------
+await check('批次27：撤回分享后接收方书架条目自动下架——书架详情显示「下架」，接口 status=UNSHELVED（§34.2 / §34.4 / D43-④）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const adminPage = await adminContext.newPage()
+  const adminErrors = []
+  adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+  const shopBContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const shopBPage = await shopBContext.newPage()
+  const shopBErrors = []
+  shopBPage.on('pageerror', (e) => shopBErrors.push(e.message))
+
+  try {
+    // ---------- ① 前置：A（主 context）建剧本并发布（章节先发布）；管理员建店家 B ----------
+    const sc = await apiProbe(page, '/api/scenarios', 'POST', {
+      scenarioName: B27_SHARE_SCENARIO_NAME,
+      scenarioSummary: '批次 27 冒烟：撤回分享自动下架'
+    })
+    must(
+      sc.status === 200 && sc.body?.code === 0,
+      `建剧本「${B27_SHARE_SCENARIO_NAME}」失败：${sc.status}/${JSON.stringify(sc.body)}`
+    )
+    const scenarioId = sc.body.data.scenarioId
+    const ch = await apiProbe(page, `/api/scenarios/${scenarioId}/chapters`, 'POST', {
+      chapterNo: 1,
+      chapterName: B27_SHARE_CHAPTER_NAME,
+      chapterContent: '批次 27 冒烟：撤回分享自动下架'
+    })
+    must(
+      ch.status === 200 && ch.body?.code === 0,
+      `建章节失败：${ch.status}/${JSON.stringify(ch.body)}`
+    )
+    const chPub = await apiProbe(page, `/api/chapters/${ch.body.data.chapterId}/publish`, 'POST')
+    must(
+      chPub.status === 200 && chPub.body?.code === 0,
+      `发布章节失败（§34.2：剧本发布要求章节先发布）：${chPub.status}/${JSON.stringify(chPub.body)}`
+    )
+    const scenarioPub = await apiProbe(page, `/api/scenarios/${scenarioId}/publish`, 'POST')
+    must(
+      scenarioPub.status === 200 && scenarioPub.body?.code === 0,
+      `发布剧本失败：${scenarioPub.status}/${JSON.stringify(scenarioPub.body)}`
+    )
+
+    await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+    const groups = await anonymousRequest(adminPage, '/api/shop-groups')
+    must(
+      groups.body?.code === 0,
+      `匿名读店家组失败：${groups.status}/${JSON.stringify(groups.body)}`
+    )
+    const demoGroup = (groups.body.data ?? []).find((g) => g.groupName === B27_DEMO_GROUP)
+    must(
+      !!demoGroup?.groupId,
+      `建店家需要启用组「${B27_DEMO_GROUP}」（§29.6 DemoDataSeeder）：实际 ${JSON.stringify(
+        (groups.body.data ?? []).map((g) => g.groupName)
+      )}`
+    )
+    const shopB = await apiProbe(adminPage, '/api/admin/shops', 'POST', {
+      loginName: B27_SHOP_B_LOGIN,
+      password: B27_SHOP_B_PASSWORD,
+      nickname: `批次27冒烟店家B-${RUN}`,
+      groupId: demoGroup.groupId
+    })
+    must(
+      shopB.status === 200 && shopB.body?.code === 0 && !!shopB.body?.data?.userId,
+      `管理员建店家 B「${B27_SHOP_B_LOGIN}」失败：${shopB.status}/${JSON.stringify(shopB.body)}`
+    )
+    const shopBUserId = shopB.body.data.userId
+
+    // ---------- ② A 分享给 B；B 建书架并上架 ----------
+    const share = await apiProbe(page, `/api/scenarios/${scenarioId}/shares`, 'POST', {
+      toUserId: shopBUserId
+    })
+    must(
+      share.status === 200 && share.body?.code === 0 && !!share.body?.data?.shareId,
+      `分享剧本给店家 B 失败：${share.status}/${JSON.stringify(share.body)}`
+    )
+    const shareId = share.body.data.shareId
+
+    await loginOn(shopBPage, B27_SHOP_B_LOGIN, B27_SHOP_B_PASSWORD)
+    const shelf = await apiProbe(shopBPage, '/api/bookshelves', 'POST', {
+      bookshelfName: B27_SHARE_SHELF_NAME
+    })
+    must(
+      shelf.status === 200 && shelf.body?.code === 0,
+      `店家 B 建书架「${B27_SHARE_SHELF_NAME}」失败：${shelf.status}/${JSON.stringify(shelf.body)}`
+    )
+    const bookshelfId = shelf.body.data.bookshelfId
+    const shelve = await apiProbe(shopBPage, `/api/bookshelves/${bookshelfId}/scenarios`, 'POST', {
+      scenarioId
+    })
+    must(
+      shelve.status === 200 && shelve.body?.code === 0,
+      `店家 B 上架剧本失败：${shelve.status}/${JSON.stringify(shelve.body)}`
+    )
+    // 前置反证：撤回前这条目必须是「上架」（否则「自动下架」无从谈起）
+    const beforeRevoke = await apiProbe(shopBPage, `/api/bookshelves/${bookshelfId}`, 'GET')
+    const beforeRevokeRow = (beforeRevoke.body?.data?.items ?? []).find((i) => i.scenarioId === scenarioId)
+    must(
+      beforeRevokeRow?.status === 'SHELVED',
+      `撤回前 B 的书架上该剧本应是 SHELVED：实际 ${JSON.stringify(
+        (beforeRevoke.body?.data?.items ?? []).map((i) => `${i.scenarioName}/${i.status}`)
+      )}`
+    )
+
+    // ---------- ③ A 撤回分享：同一事务把 B 书架条目改成 UNSHELVED ----------
+    const revoke = await apiProbe(page, `/api/scenarios/${scenarioId}/shares/${shareId}/revoke`, 'POST')
+    must(
+      revoke.status === 200 && revoke.body?.code === 0,
+      `撤回分享失败：${revoke.status}/${JSON.stringify(revoke.body)}`
+    )
+    must(
+      revoke.body?.data?.status === 'REVOKED',
+      `撤回后分享状态应是 REVOKED：实际 ${JSON.stringify(revoke.body?.data?.status)}`
+    )
+    const afterRevoke = await apiProbe(shopBPage, `/api/bookshelves/${bookshelfId}`, 'GET')
+    const afterRevokeRow = (afterRevoke.body?.data?.items ?? []).find((i) => i.scenarioId === scenarioId)
+    must(
+      afterRevokeRow?.status === 'UNSHELVED',
+      `撤回分享应在同一事务里把接收方书架条目改成 UNSHELVED（§34.2）：实际 ${JSON.stringify(
+        afterRevokeRow?.status
+      )}`
+    )
+
+    // ---------- ④ B 的书架详情：该条目显示「下架」，且给出「重新上架」入口 ----------
+    await shopBPage.goto(`${BASE}/bookshelves/${bookshelfId}`, { waitUntil: 'domcontentloaded' })
+    const itemsTable = shopBPage.locator('[data-testid="shelf-items-table"]')
+    await itemsTable.waitFor({ state: 'visible', timeout: 15000 })
+    const itemRow = itemsTable.locator('.el-table__row').filter({ hasText: B27_SHARE_SCENARIO_NAME }).first()
+    await itemRow.waitFor({ state: 'visible', timeout: 15000 })
+    const statusText = await b27WaitRowCellText(
+      shopBPage,
+      itemRow.locator('[data-testid="shelf-item-status"]'),
+      '下架'
+    )
+    must(statusText === '下架', `B 的书架详情该条目应显示「下架」（字典 SHELF_SCENARIO_STATUS/UNSHELVED）：实际「${statusText}」`)
+    must(
+      await itemRow.locator('button', { hasText: '重新上架' }).isVisible(),
+      '自动下架后该条目行应出现「重新上架」入口（说明行仍保留、只是状态变了）'
+    )
+    await shopBPage.screenshot({ path: path.join(OUT, '51-revoke-share-auto-delist.png') })
+
+    must(shopBErrors.length === 0, `店家 B 的书架详情不该有未捕获异常：${shopBErrors.join(' | ')}`)
+  } finally {
+    await shopBContext.close()
+    await adminContext.close()
+  }
+
+  must(adminErrors.length === 0, `管理员建店家 B 这条链路不该有未捕获异常：${adminErrors.join(' | ')}`)
+  const fresh = pageErrors.slice(before)
+  must(fresh.length === 0, `店家 A 的分享 / 撤回链路不该有未捕获异常：${fresh.join(' | ')}`)
+})
 
 await browser.close()
 

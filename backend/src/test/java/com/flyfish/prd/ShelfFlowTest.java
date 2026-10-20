@@ -189,27 +189,101 @@ class ShelfFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 撤回分享**不会**把对方已经上架的条目自动下架——只拦住**新的**上架。
+     * 撤回分享会**自动下架**接收方书架上该剧本的已上架条目（批次 27，契约 §34.2 第 3 行 / D43-④）。
      *
-     * 这是一个有意的选择（不替用户删东西），但它意味着「撤回授权」的效力范围还没有完整口径 → **Q-58**。
+     * 本用例改写自批次 27 之前的 `revokingShareLeavesExistingShelfEntryAlone`：旧口径是
+     * 「撤回只拦住**新的**上架、不替用户改书架」，新口径改成同一事务内自动下架，
+     * 否则「授权已被撤回、剧本却还挂在店里卖」无法收拾。
+     *
+     * 判据区分：「撤回后不清理书架条目」的错法会留下 `SHELVED`，本断言变红。
      */
     @Test
-    void revokingShareLeavesExistingShelfEntryAlone() {
+    void revokingShareAutoUnshelvesExistingShelfEntry() {
         String author = createShopAndLogin("it_sh_7a_" + suffix);
         String recipient = createShopAndLogin("it_sh_7b_" + suffix);
         String scenarioId = createPublishedScenario(author, "先上架再撤回");
         String shareId = shareScenario(scenarioId, author, recipient);
         String shelfId = createBookshelf(recipient, "接收方的书架");
-        post("/api/bookshelves/" + shelfId + "/scenarios", Map.of("scenarioId", scenarioId), recipient);
+        shelve(recipient, shelfId, scenarioId);
 
         post("/api/scenarios/" + scenarioId + "/shares/" + shareId + "/revoke", null, author);
 
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> items =
-                (List<Map<String, Object>>) data(get("/api/bookshelves/" + shelfId, recipient)).get("items");
-        assertThat(items).hasSize(1);
-        // 没有被自动下架——撤回只拦住"新的"上架
-        assertThat(items.get(0).get("status")).isEqualTo("SHELVED");
+        // 条目仍在书架上（不是被删），只是状态落成「已下架」
+        assertThat(shelfEntryStatus(recipient, shelfId, scenarioId)).isEqualTo("UNSHELVED");
+    }
+
+    /**
+     * 接收方有**多个书架**时，撤回要把他名下**每一张**书架上的该剧本条目都下架。
+     *
+     * 判据区分：「只清第一张书架」或「只清某一张」的错法会被这张多书架断言抓住。
+     */
+    @Test
+    void revokingShareAutoUnshelvesOnEveryRecipientShelf() {
+        String author = createShopAndLogin("it_sh_7c_" + suffix);
+        String recipient = createShopAndLogin("it_sh_7d_" + suffix);
+        String scenarioId = createPublishedScenario(author, "两台书架都上架");
+        String shareId = shareScenario(scenarioId, author, recipient);
+        String firstShelf = createBookshelf(recipient, "接收方一号书架");
+        String secondShelf = createBookshelf(recipient, "接收方二号书架");
+        shelve(recipient, firstShelf, scenarioId);
+        shelve(recipient, secondShelf, scenarioId);
+
+        post("/api/scenarios/" + scenarioId + "/shares/" + shareId + "/revoke", null, author);
+
+        assertThat(shelfEntryStatus(recipient, firstShelf, scenarioId)).isEqualTo("UNSHELVED");
+        assertThat(shelfEntryStatus(recipient, secondShelf, scenarioId)).isEqualTo("UNSHELVED");
+    }
+
+    /**
+     * 撤回**只清接收方**的书架：作者自己书架上的同一条目必须保持 `SHELVED`。
+     *
+     * 判据区分：「把剧本在所有书架上一律下架」的错法会把作者自己的条目也清掉 → 本断言变红。
+     */
+    @Test
+    void revokingShareOnlyUnshelvesRecipientShelves() {
+        String author = createShopAndLogin("it_sh_7e_" + suffix);
+        String recipient = createShopAndLogin("it_sh_7f_" + suffix);
+        String scenarioId = createPublishedScenario(author, "作者与接收方各有一台书架");
+        String authorShelf = createBookshelf(author, "作者自己的书架");
+        shelve(author, authorShelf, scenarioId);
+        String shareId = shareScenario(scenarioId, author, recipient);
+        String recipientShelf = createBookshelf(recipient, "接收方的书架");
+        shelve(recipient, recipientShelf, scenarioId);
+
+        post("/api/scenarios/" + scenarioId + "/shares/" + shareId + "/revoke", null, author);
+
+        assertThat(shelfEntryStatus(author, authorShelf, scenarioId))
+                .as("撤回授权只收回接收方，作者自己书架上架不受影响").isEqualTo("SHELVED");
+        assertThat(shelfEntryStatus(recipient, recipientShelf, scenarioId)).isEqualTo("UNSHELVED");
+    }
+
+    /**
+     * 重新分享之后可以**再上架**，并且复用同一行（契约 §34.2：上架是 upsert，唯一约束不变）。
+     *
+     * 判据区分：`bookshelfScenarioId` 必须与撤回前一致——「清理时删行、再上架插新行」的错法
+     * 会换一个新 id → 本断言变红。
+     */
+    @Test
+    void reSharedScenarioCanBeShelvedAgainOnTheSameRow() {
+        String author = createShopAndLogin("it_sh_7g_" + suffix);
+        String recipient = createShopAndLogin("it_sh_7h_" + suffix);
+        String scenarioId = createPublishedScenario(author, "撤回后再授权再上架");
+        String shareId = shareScenario(scenarioId, author, recipient);
+        String shelfId = createBookshelf(recipient, "接收方的书架");
+        shelve(recipient, shelfId, scenarioId);
+        String entryIdBeforeRevoke = shelfItem(recipient, shelfId, scenarioId)
+                .get("bookshelfScenarioId").toString();
+
+        post("/api/scenarios/" + scenarioId + "/shares/" + shareId + "/revoke", null, author);
+        assertThat(shelfEntryStatus(recipient, shelfId, scenarioId)).isEqualTo("UNSHELVED");
+
+        // 重新授权 → 可以再上架
+        shareScenario(scenarioId, author, recipient);
+        shelve(recipient, shelfId, scenarioId);
+
+        assertThat(shelfEntryStatus(recipient, shelfId, scenarioId)).isEqualTo("SHELVED");
+        assertThat(shelfItem(recipient, shelfId, scenarioId).get("bookshelfScenarioId"))
+                .as("重新上架必须复用撤回前那一行，不能插新行").isEqualTo(entryIdBeforeRevoke);
     }
 
     // ---------- 下架 / 再上架 ----------
@@ -383,6 +457,55 @@ class ShelfFlowTest extends AbstractApiTest {
     }
 
     /**
+     * 转让剧本会**自动下架除新作者外**所有书架上的已上架条目（批次 27，契约 §34.2 第 4 行 / D43-④）。
+     *
+     * 覆盖面：旧作者的条目、两个接收方的条目都要落成 `UNSHELVED`；新作者名下的条目
+     * **保留 `SHELVED`**（转让之后那就是他的内容）；同一事务里旧分享仍是 `REVOKED`。
+     *
+     * 判据区分：
+     * - 「转让后不清理书架条目」的错法 → 旧作者 / 接收方的断言变红；
+     * - 「连同新作者一起清」的错法 → 新作者保留断言变红；
+     * - 「转让没有顺手作废旧分享」的错法 → 分享状态断言变红（与清理是同一事务的两半）。
+     */
+    @Test
+    void transferringScenarioAutoUnshelvesEveryShelfExceptNewOwner() {
+        String author = createShopAndLogin("it_shr_7a_" + suffix);
+        String recipient = createShopAndLogin("it_shr_7b_" + suffix);
+        String otherRecipient = createShopAndLogin("it_shr_7c_" + suffix);
+        String newOwner = createShopAndLogin("it_shr_7d_" + suffix);
+        String scenarioId = createPublishedScenario(author, "转让后自动下架");
+
+        // 转让前：作者、两个接收方、以及"后来的新作者"都在自己书架上架了这个剧本
+        shareScenario(scenarioId, author, recipient);
+        shareScenario(scenarioId, author, otherRecipient);
+        shareScenario(scenarioId, author, newOwner);
+        String authorShelf = createBookshelf(author, "作者的书架");
+        shelve(author, authorShelf, scenarioId);
+        String recipientShelf = createBookshelf(recipient, "接收方甲的书架");
+        shelve(recipient, recipientShelf, scenarioId);
+        String otherRecipientShelf = createBookshelf(otherRecipient, "接收方乙的书架");
+        shelve(otherRecipient, otherRecipientShelf, scenarioId);
+        String newOwnerShelf = createBookshelf(newOwner, "新作者的书架");
+        shelve(newOwner, newOwnerShelf, scenarioId);
+
+        post("/api/scenarios/" + scenarioId + "/transfer",
+                Map.of("toUserId", userIdOf(newOwner)), author);
+
+        assertThat(shelfEntryStatus(author, authorShelf, scenarioId))
+                .as("旧作者书架上的条目必须自动下架").isEqualTo("UNSHELVED");
+        assertThat(shelfEntryStatus(recipient, recipientShelf, scenarioId))
+                .as("接收方甲的条目必须自动下架").isEqualTo("UNSHELVED");
+        assertThat(shelfEntryStatus(otherRecipient, otherRecipientShelf, scenarioId))
+                .as("接收方乙的条目必须自动下架").isEqualTo("UNSHELVED");
+        assertThat(shelfEntryStatus(newOwner, newOwnerShelf, scenarioId))
+                .as("新作者名下的条目保留上架有效").isEqualTo("SHELVED");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_scenario_share where scenario_id = ? and status = 'REVOKED'",
+                Integer.class, scenarioId))
+                .as("转让时旧分享必须与自动下架一起作废").isEqualTo(3);
+    }
+
+    /**
      * 把「转让时顺手作废旧分享」那一步**人为撤销**（用 SQL 把状态改回 `ACTIVE`），
      * 接收方**仍然上不了架**。
      *
@@ -418,6 +541,28 @@ class ShelfFlowTest extends AbstractApiTest {
         ResponseEntity<Map> resp = post("/api/bookshelves", Map.of("bookshelfName", name), token);
         assertThat(resp.getStatusCode()).as("建书架应当成功").isEqualTo(HttpStatus.OK);
         return data(resp).get("bookshelfId").toString();
+    }
+
+    private void shelve(String token, String shelfId, String scenarioId) {
+        ResponseEntity<Map> resp = post("/api/bookshelves/" + shelfId + "/scenarios",
+                Map.of("scenarioId", scenarioId), token);
+        assertThat(resp.getStatusCode()).as("上架应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+    }
+
+    /** 从书架详情里取出某个剧本的条目。失败信息带上实测 items，方便定位是"没行"还是"状态不对"。 */
+    private Map<String, Object> shelfItem(String token, String shelfId, String scenarioId) {
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items =
+                (List<Map<String, Object>>) data(get("/api/bookshelves/" + shelfId, token)).get("items");
+        return items.stream()
+                .filter(row -> scenarioId.equals(row.get("scenarioId")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError(
+                        "书架 " + shelfId + " 上没有剧本 " + scenarioId + " 的条目，实测 items：" + items));
+    }
+
+    private String shelfEntryStatus(String token, String shelfId, String scenarioId) {
+        return shelfItem(token, shelfId, scenarioId).get("status").toString();
     }
 
     private String createScenario(String token, String name) {

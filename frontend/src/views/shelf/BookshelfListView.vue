@@ -11,8 +11,8 @@ import { dict } from '../../stores/dict'
  * 我的书架（店家的东西）。
  *
  * 书架没有删除接口，所以本页只做「建 / 改名 / 启用停用」。
- * **启用停用目前只是一个状态字段**（Q-58 还没定它到底挡住什么），
- * 所以界面上照实说，不替后端发明规则。
+ * 批次 27（契约 §34.2 / D43-③）起「停用」有明确语义：**停用后不能开新团**（新建战役的下拉不再出现
+ * 本书架上的剧本，后端也会拒 `40931`）；**进行中战役不受影响**，上架关系也不变。Q-58 的口径由本批补齐。
  */
 const router = useRouter()
 
@@ -135,10 +135,10 @@ async function doToggle(row: BookshelfView): Promise<void> {
   try {
     if (row.status === 'ENABLED') {
       await shelfApi.disable(row.bookshelfId)
-      ElMessage.success('已停用（当前只是状态字段，暂不改变任何可见性）')
+      ElMessage.success('已停用：停用后不能开新团（进行中战役不受影响）')
     } else {
       await shelfApi.enable(row.bookshelfId)
-      ElMessage.success('已启用')
+      ElMessage.success('已启用：可以再开新团了')
     }
     await load()
   } catch (e) {
@@ -166,7 +166,7 @@ onMounted(() => {
     <el-alert
       type="info"
       :closable="false"
-      title="书架是店家的东西；「停用」目前只是一个状态字段（Q-58 未定它挡住什么），不会改变上架关系。"
+      title="书架可以随时停用 / 启用。停用后不能开新团（进行中战役不受影响），上架关系不变；重新启用后即可再开新团。"
       class="alert"
     />
     <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
@@ -177,9 +177,12 @@ onMounted(() => {
           <el-link type="primary" @click="openDetail(row)">{{ row.bookshelfName }}</el-link>
         </template>
       </el-table-column>
-      <el-table-column label="状态" width="110">
+      <el-table-column label="状态" min-width="240">
         <template #default="{ row }">
           <el-tag :type="statusTag(row.status)">{{ dict.label('BOOKSHELF_STATUS', row.status) }}</el-tag>
+          <el-text v-if="row.status === 'DISABLED'" size="small" type="warning" class="status-hint">
+            停用后不能开新团（进行中战役不受影响）
+          </el-text>
         </template>
       </el-table-column>
       <el-table-column label="创建时间" width="180">
@@ -193,8 +196,17 @@ onMounted(() => {
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">详情 / 上架</el-button>
           <el-button link type="primary" @click="openEdit(row)">改名</el-button>
-          <el-button v-if="row.status === 'ENABLED'" link type="warning" @click="doToggle(row)">停用</el-button>
-          <el-button v-else link type="success" @click="doToggle(row)">启用</el-button>
+          <!-- 批次 27（§34.2 / D43-③）：按钮旁用 tooltip 说明「停用挡住什么」，停用状态的行另有文字提示。 -->
+          <el-tooltip
+            v-if="row.status === 'ENABLED'"
+            content="停用后不能开新团（进行中战役不受影响）"
+            placement="top"
+          >
+            <el-button link type="warning" @click="doToggle(row)">停用</el-button>
+          </el-tooltip>
+          <el-tooltip v-else content="启用后可以再开新团" placement="top">
+            <el-button link type="success" @click="doToggle(row)">启用</el-button>
+          </el-tooltip>
         </template>
       </el-table-column>
       <template #empty>
@@ -236,5 +248,10 @@ onMounted(() => {
 }
 .alert {
   margin-bottom: 12px;
+}
+.status-hint {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.4;
 }
 </style>

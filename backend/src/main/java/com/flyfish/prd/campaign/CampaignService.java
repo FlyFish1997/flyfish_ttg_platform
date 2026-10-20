@@ -42,6 +42,7 @@ import java.util.Set;
  *    `T_BOOKSHELF_SCENARIO` 里存在一条 **`SHELVED`** 的行（**已下架不算**，§14.6）——
  *    不是"剧本是不是我创建的"（别人分享给我上架的剧本，我照样能开）。
  *    另沿用校验第 15 条 / Q-22：**剧本必须已发布**。
+ *    批次 27（§34.2 第 2 行）：命中的书架还必须是**启用**的，全停用 → `40931`。
  * 2. **拉人只能店家拉**（用户明确口径）：只有该战役的 `shop_id` 能调，**不做玩家自助报名**；
  *    目标必须是**玩家**；重复拉 → **40912**。
  * 3. **战役进度从最新一场已结束场次推导**（`T_SESSION.progress_chapter_id` 是唯一真源）——
@@ -661,14 +662,31 @@ public class CampaignService {
      * 刻意不用"剧本是我创建的"代替：**别人分享给我上架的剧本，我照样能开团**；
      * 反过来，我自己创作的剧本只要没上架就不能开团——书架是"我现在在卖什么"的清单，
      * 不是"我历史上写过什么"。
+     *
+     * 批次 27（契约 §34.2 第 2 行 / D43-③ / Q-58）：条目上架还不够，**命中的书架必须是启用状态**；
+     * 三种情形分开报，前端才知道往哪修：
+     * - 命中「启用书架 + SHELVED 条目」→ 通过（同一剧本同时在启用 / 停用书架上时也算通过）；
+     * - 有 SHELVED 条目、但命中的书架**全部停用** → `40931`（去启用书架）；
+     * - 压根没有 SHELVED 条目 → 维持 `40405`（去上架剧本，区别于「书架上根本没有」）。
+     *
+     * 只在**建战役**时判：已在进行的战役不受书架后续停用影响（§34.7 效力边界②）。
      */
     private void requireScenarioOnMyShelf(String shopId, String scenarioId) {
+        boolean shelvedOnDisabledShelf = false;
         for (BookshelfEntity shelf : bookshelfRepository.findByShopIdOrderByCreatedAtAsc(shopId)) {
             Optional<BookshelfScenarioEntity> entry = shelfScenarioRepository
                     .findByBookshelfIdAndScenarioId(shelf.getBookshelfId(), scenarioId);
-            if (entry.isPresent() && ShelfStatuses.SHELF_SHELVED.equals(entry.get().getStatus())) {
+            if (entry.isEmpty() || !ShelfStatuses.SHELF_SHELVED.equals(entry.get().getStatus())) {
+                continue;
+            }
+            // 上架条目落在**启用**的书架上才算"能开新团"
+            if (ShelfStatuses.BOOKSHELF_ENABLED.equals(shelf.getStatus())) {
                 return;
             }
+            shelvedOnDisabledShelf = true;
+        }
+        if (shelvedOnDisabledShelf) {
+            throw new BizException(ErrorCode.BOOKSHELF_DISABLED);
         }
         throw new BizException(ErrorCode.SHELF_ENTRY_NOT_FOUND, "这个剧本不在你的书架上，不能开团");
     }

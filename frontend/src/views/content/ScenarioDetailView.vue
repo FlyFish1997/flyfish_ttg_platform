@@ -22,6 +22,9 @@ import CopyableIdText from '../../components/common/CopyableIdText.vue'
  * - **D38（§28.3）**：章节区新增「挂载独立章节」入口——用 `GET /api/chapters/mine` 列出自己名下
  *   **未挂载**的独立章节，选一章 + 填序号（默认当前最大序号 + 1）→ `POST /api/chapters/{id}/attach`。
  *   同序号冲突是 `40901`，**就地提示「序号已被占用」**；挂载后**不重排**（只刷新章节列表）。
+ *
+ * 批次 27（契约 §34.2 / D43-①）：**剧本发布要求它下面所有章节都已发布**，否则后端返回 `40930`。
+ * 前端不替后端判定（发布前的章节状态可能是旧快照），只把 `40930` 翻译成「先把所有章节发布」的人话。
  */
 const props = defineProps<{ scenarioId: string }>()
 const router = useRouter()
@@ -77,6 +80,8 @@ function hintOf(code: number): string {
       return '该剧本下已存在这个章节序号，换一个序号再试'
     case 40902:
       return '当前状态不允许这个操作：剧本 草稿 ←→ 已发布 ←→ 已归档；章节 草稿 ←→ 已发布'
+    case 40930:
+      return '剧本下的章节必须全部已发布才能发布剧本（请先把所有章节发布）'
     default:
       return ''
   }
@@ -425,7 +430,13 @@ watch(
           <span>剧本详情</span>
           <div class="actions">
             <el-button @click="router.push('/scenarios')">返回列表</el-button>
-            <el-button v-if="scenario?.status === 'DRAFT'" type="success" :loading="acting" @click="doPublish">
+            <el-button
+              v-if="scenario?.status === 'DRAFT'"
+              data-testid="scenario-publish-btn"
+              type="success"
+              :loading="acting"
+              @click="doPublish"
+            >
               发布
             </el-button>
             <el-button
@@ -449,7 +460,14 @@ watch(
         </div>
       </template>
 
-      <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
+      <el-alert
+        v-if="errorText"
+        data-testid="scenario-error"
+        :title="errorText"
+        type="error"
+        :closable="false"
+        class="alert"
+      />
 
       <el-descriptions v-if="scenario" v-loading="loading" :column="2" border>
         <el-descriptions-item label="剧本名称">{{ scenario?.scenarioName }}</el-descriptions-item>
@@ -511,7 +529,13 @@ watch(
         <el-table-column label="操作" width="240" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openChapter(row)">编辑正文</el-button>
-            <el-button v-if="row.status === 'DRAFT'" link type="success" @click="doPublishChapter(row)">
+            <el-button
+              v-if="row.status === 'DRAFT'"
+              link
+              type="success"
+              :data-testid="`chapter-publish-${row.chapterId}`"
+              @click="doPublishChapter(row)"
+            >
               发布
             </el-button>
             <el-button v-if="row.status === 'PUBLISHED'" link type="warning" @click="doUnpublishChapter(row)">

@@ -612,6 +612,8 @@ class CampaignCharacterFlowTest extends AbstractApiTest {
         String chapterId = data(post("/api/scenarios/" + scenarioId + "/chapters",
                 Map.of("chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文"), token))
                 .get("chapterId").toString();
+        // 批次 27（契约 §34.2 第 1 行）：先发布章节，再发布剧本（否则 40930）
+        post("/api/chapters/" + chapterId + "/publish", null, token);
         post("/api/scenarios/" + scenarioId + "/publish", null, token);
         String bookshelfId = data(post("/api/bookshelves", Map.of("bookshelfName", "书架_" + suffix), token))
                 .get("bookshelfId").toString();
@@ -677,8 +679,11 @@ class CampaignCharacterFlowTest extends AbstractApiTest {
         String scenarioId = data(post("/api/scenarios",
                 Map.of("scenarioName", name + "_" + suffix, "scenarioSummary", "自动化测试创建"), token))
                 .get("scenarioId").toString();
-        post("/api/scenarios/" + scenarioId + "/chapters",
-                Map.of("chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文"), token);
+        String chapterId = data(post("/api/scenarios/" + scenarioId + "/chapters",
+                Map.of("chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文"), token))
+                .get("chapterId").toString();
+        // 批次 27（契约 §34.2 第 1 行）：剧本发布前置 = 章节全部已发布
+        post("/api/chapters/" + chapterId + "/publish", null, token);
         post("/api/scenarios/" + scenarioId + "/publish", null, token);
         String bookshelfId = data(post("/api/bookshelves", Map.of("bookshelfName", "书架_" + suffix), token))
                 .get("bookshelfId").toString();

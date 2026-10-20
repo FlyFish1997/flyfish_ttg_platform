@@ -843,13 +843,16 @@ class PositionFlowTest extends AbstractApiTest {
         String player = createUserAndLogin("it_pos_cfp_" + suffix, Roles.PLAYER);
         String playerId = userIdOf(player);
 
-        // 剧本 → 发布 → 挂上自己的书架（建战役的前置是校验 2「剧本必须在本店家书架上」）
+        // 剧本 → 章节 → 发布章节 → 发布剧本 → 挂上自己的书架
+        // （建战役的前置是校验 2「剧本必须在本店家书架上」；批次 27 起发布剧本还要求章节全部已发布）
         String scenarioId = newScenario(shop, "参战剧本");
-        post("/api/scenarios/" + scenarioId + "/publish", null, shop);
-        shelveScenario(shop, scenarioId, "参战书架");
 
         // 章节 + 图：图挂在**该剧本下的章节**上，§15.2 的链路才成立
         String chapterId = newChapter(shop, scenarioId, 1, "参战章节");
+        // 批次 27（契约 §34.2 第 1 行）：先发布章节，再发布剧本（否则 40930）
+        post("/api/chapters/" + chapterId + "/publish", null, shop);
+        post("/api/scenarios/" + scenarioId + "/publish", null, shop);
+        shelveScenario(shop, scenarioId, "参战书架");
         String mapId = newMapForChapter(shop, chapterId, "参战图", 5, 5);
 
         // 战役 + 拉人（在团 = ACTIVE），玩家自己的卡
@@ -905,11 +908,13 @@ class PositionFlowTest extends AbstractApiTest {
         String player = createUserAndLogin("it_pos_amp_" + suffix, Roles.PLAYER);
         String playerId = userIdOf(player);
 
-        // 在团 + 未结束：剧本 → 章节 → 图 → 战役 → 拉人
+        // 在团 + 未结束：剧本 → 章节 → 发布章节 → 发布剧本 → 图 → 战役 → 拉人
+        // （批次 27 起「发布剧本」要求章节全部已发布，所以章节要先建、先发布）
         String scenario = newScenario(shop, "可选剧本A");
+        String chapter = newChapter(shop, scenario, 1, "可选章节A");
+        post("/api/chapters/" + chapter + "/publish", null, shop);
         post("/api/scenarios/" + scenario + "/publish", null, shop);
         shelveScenario(shop, scenario, "可选书架A");
-        String chapter = newChapter(shop, scenario, 1, "可选章节A");
         String campaignMap = newMapForChapter(shop, chapter, "可选图A", 4, 4);
         String campaign = newCampaign(shop, scenario, "可选战役");
         addMember(shop, campaign, playerId);
@@ -918,9 +923,10 @@ class PositionFlowTest extends AbstractApiTest {
         // 不出现的两类：不在玩家战役下的图；已结束战役的图
         String outsideMap = newMap(shop, "非参战图", 3, 3);
         String scenario2 = newScenario(shop, "可选剧本B");
+        String chapter2 = newChapter(shop, scenario2, 1, "可选章节B");
+        post("/api/chapters/" + chapter2 + "/publish", null, shop);
         post("/api/scenarios/" + scenario2 + "/publish", null, shop);
         shelveScenario(shop, scenario2, "可选书架B");
-        String chapter2 = newChapter(shop, scenario2, 1, "可选章节B");
         String finishedMap = newMapForChapter(shop, chapter2, "已结束战役图", 2, 2);
         String finishedCampaign = newCampaign(shop, scenario2, "已结束战役");
         addMember(shop, finishedCampaign, playerId);

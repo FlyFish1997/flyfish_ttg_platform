@@ -23,8 +23,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 这里不做"有没有抛异常"这种弱断言：直接断言**序号集合恰为 {1..n}**。如果实现跳过重排，
  * 集合会是 `{1,3,4}`；如果撞了唯一索引，请求本身就是 40901，用例同样会红。
  *
- * 已发布 / 已归档的拦截用**草稿章节**构造：旧实现会放行，新实现必须拦下——这正是
- * "只看剧本状态、不看章节状态"的反证。
+ * 已发布 / 已归档的拦截只判**剧本**状态、不看章节状态。批次 27 起「剧本发布前置 = 章节全部已发布」
+ * （契约 §34.2 第 1 行），所以这里先逐章发布再发布剧本；要构造「已发布剧本 + 草稿章节」只能
+ * **发布后再新增**一章草稿（效力边界①：发布后新增的草稿章节不拦发布动作），
+ * 用它来证明摘除判定与章节自身状态无关。
  */
 class ChapterDetachRenumberTest extends AbstractApiTest {
 
@@ -40,19 +42,24 @@ class ChapterDetachRenumberTest extends AbstractApiTest {
         String first = createChapter(owner, scenarioId, 1, "第一章", "正文1");
         String second = createChapter(owner, scenarioId, 2, "第二章", "正文2");
 
+        // 批次 27（契约 §34.2 第 1 行）：剧本发布前置要求章节全部已发布，先逐章发布再发布剧本
+        post("/api/chapters/" + first + "/publish", null, owner);
+        post("/api/chapters/" + second + "/publish", null, owner);
         assertThat(post("/api/scenarios/" + scenarioId + "/publish", null, owner).getStatusCode())
                 .as("剧本应当能发布").isEqualTo(HttpStatus.OK);
 
-        ResponseEntity<Map> resp = post("/api/chapters/" + second + "/detach", null, owner);
+        // 用「发布后新增的草稿章节」验判据只看**剧本**状态、不看章节状态（效力边界①：发布后新增草稿章不拦发布动作）
+        String draftChapter = createChapter(owner, scenarioId, 3, "第三章", "正文3");
+        ResponseEntity<Map> resp = post("/api/chapters/" + draftChapter + "/detach", null, owner);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(resp.getBody().get("code"))
                 .as("已发布剧本不允许摘章节 → 40902").isEqualTo(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED.code());
 
-        // 章节自身还是草稿（默认态），照样被拦——判据只看剧本状态，不看章节状态
+        // 章节自身是草稿（默认态），照样被拦——判据只看剧本状态，不看章节状态
         assertThat(chapterIds(chapterRows(owner, scenarioId)))
-                .as("被拒的摘除不得改动任何章节").containsExactly(first, second);
-        assertThat(chapterNos(chapterRows(owner, scenarioId))).containsExactly(1, 2);
+                .as("被拒的摘除不得改动任何章节").containsExactly(first, second, draftChapter);
+        assertThat(chapterNos(chapterRows(owner, scenarioId))).containsExactly(1, 2, 3);
     }
 
     /** 前置判的是**当前**剧本状态：发布时拦住，撤回成草稿后就应当放开。 */
@@ -61,6 +68,8 @@ class ChapterDetachRenumberTest extends AbstractApiTest {
         String owner = createShopAndLogin("it_dr_unpub_" + suffix);
         String scenarioId = createScenario(owner, "撤回后可摘_" + suffix);
         String chapterId = createChapter(owner, scenarioId, 1, "第一章", "正文1");
+        // 批次 27（契约 §34.2 第 1 行）：先发布章节，再发布剧本
+        post("/api/chapters/" + chapterId + "/publish", null, owner);
         post("/api/scenarios/" + scenarioId + "/publish", null, owner);
 
         assertThat(post("/api/chapters/" + chapterId + "/detach", null, owner).getStatusCode())
@@ -90,6 +99,9 @@ class ChapterDetachRenumberTest extends AbstractApiTest {
         String first = createChapter(owner, scenarioId, 1, "第一章", "正文1");
         String second = createChapter(owner, scenarioId, 2, "第二章", "正文2");
 
+        // 批次 27（契约 §34.2 第 1 行）：剧本发布前置要求章节全部已发布，先逐章发布再发布剧本
+        post("/api/chapters/" + first + "/publish", null, owner);
+        post("/api/chapters/" + second + "/publish", null, owner);
         assertThat(post("/api/scenarios/" + scenarioId + "/publish", null, owner).getStatusCode())
                 .as("剧本应当能发布").isEqualTo(HttpStatus.OK);
         assertThat(post("/api/scenarios/" + scenarioId + "/archive", null, owner).getStatusCode())

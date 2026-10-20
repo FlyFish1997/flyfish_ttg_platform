@@ -171,11 +171,16 @@ public class DemoDataSeeder implements ApplicationRunner {
         UserEntity player = userService.createUser(
                 PLAYER_LOGIN, DEMO_PASSWORD, "演示玩家", Roles.PLAYER, demoGroupId);
 
-        // 一本带三章的剧本
+        // 一本带三章的剧本（批次 27 / D43-①，契约 §34.2 第 1 行）：发布剧本的前置是
+        // **该剧本下所有章节都已发布**，所以先逐章发布再发布剧本；否则种子器自己会撞 40930。
         ScenarioEntity scenario = scenarioService.create("迷雾灯塔", "三个人、一座灯塔、一个不该亮的夜晚。", shop.getUserId());
-        chapterService.create(scenario.getScenarioId(), shop.getUserId(), 1, "第一章·抵岸", "渡船在雾里靠岸，码头没有人。");
-        chapterService.create(scenario.getScenarioId(), shop.getUserId(), 2, "第二章·灯芯", "守塔人失踪了，灯却每晚准时亮起。");
-        chapterService.create(scenario.getScenarioId(), shop.getUserId(), 3, "第三章·退潮", "潮水退去，礁石间露出不该有的东西。");
+        List<String> chapterIds = List.of(
+                chapterService.create(scenario.getScenarioId(), shop.getUserId(), 1, "第一章·抵岸", "渡船在雾里靠岸，码头没有人。").getChapterId(),
+                chapterService.create(scenario.getScenarioId(), shop.getUserId(), 2, "第二章·灯芯", "守塔人失踪了，灯却每晚准时亮起。").getChapterId(),
+                chapterService.create(scenario.getScenarioId(), shop.getUserId(), 3, "第三章·退潮", "潮水退去，礁石间露出不该有的东西。").getChapterId());
+        for (String chapterId : chapterIds) {
+            chapterService.publish(chapterId, shop.getUserId());
+        }
         scenarioService.publish(scenario.getScenarioId(), shop.getUserId());
 
         // 一个书架，把它上架

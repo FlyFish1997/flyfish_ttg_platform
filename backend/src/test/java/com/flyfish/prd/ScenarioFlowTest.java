@@ -327,18 +327,24 @@ class ScenarioFlowTest extends AbstractApiTest {
         String owner = createShopAndLogin("it_vis_o4_" + suffix);
         String other = createShopAndLogin("it_vis_x4_" + suffix);
         String scenarioId = createScenario(owner, "章节可见性");
-        String publishedChapter = createChapter(owner, scenarioId, 1, "已发布章", "正文一");
-        String draftChapter = createChapter(owner, scenarioId, 2, "草稿章", "正文二");
+        // 批次 27（D43-①，契约 §34.2 第 1 行）：发布剧本的前置是「章节全部已发布」，
+        // 所以先建两章 → 逐章发布 → 再发布剧本。
+        String publishedOne = createChapter(owner, scenarioId, 1, "已发布章一", "正文一");
+        String publishedTwo = createChapter(owner, scenarioId, 2, "已发布章二", "正文二");
+        post("/api/chapters/" + publishedOne + "/publish", null, owner);
+        post("/api/chapters/" + publishedTwo + "/publish", null, owner);
         post("/api/scenarios/" + scenarioId + "/publish", null, owner);
-        post("/api/chapters/" + publishedChapter + "/publish", null, owner);
+        // 效力边界①：发布后新增的草稿章节不拦发布动作，但它对其他人仍然不可见
+        String draftChapter = createChapter(owner, scenarioId, 3, "草稿章", "正文三");
 
-        // 拥有者看得到全部
-        assertThat(dataList(get("/api/scenarios/" + scenarioId + "/chapters", owner))).hasSize(2);
+        // 拥有者看得到全部（两章已发布 + 一章草稿）
+        assertThat(dataList(get("/api/scenarios/" + scenarioId + "/chapters", owner))).hasSize(3);
 
-        // 其他人只看得到已发布那一章
+        // 其他人只看得到已发布那两章
         List<Map<String, Object>> visible = dataList(get("/api/scenarios/" + scenarioId + "/chapters", other));
-        assertThat(visible).hasSize(1);
-        assertThat(visible.get(0).get("chapterId")).isEqualTo(publishedChapter);
+        assertThat(visible).hasSize(2);
+        assertThat(visible.stream().map(row -> row.get("chapterId").toString()).toList())
+                .containsExactly(publishedOne, publishedTwo);
 
         // 草稿章节的详情对其他人是 404
         assertThat(get("/api/chapters/" + draftChapter, other).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
@@ -437,6 +443,8 @@ class ScenarioFlowTest extends AbstractApiTest {
         String to = createShopAndLogin("it_tr_b1_" + suffix);
         String scenarioId = createScenario(from, "待转让");
         String chapterId = createChapter(from, scenarioId, 1, "第一章", "正文");
+        // 批次 27（契约 §34.2 第 1 行）：剧本发布前置要求章节全部已发布
+        post("/api/chapters/" + chapterId + "/publish", null, from);
         post("/api/scenarios/" + scenarioId + "/publish", null, from);
 
         ResponseEntity<Map> resp = post("/api/scenarios/" + scenarioId + "/transfer",
@@ -653,8 +661,9 @@ class ScenarioFlowTest extends AbstractApiTest {
         String to = createShopAndLogin("it_sa_8b_" + suffix);
         String scenarioId = createScenario(owner, "有自己的剧本");
         String chapterId = createChapter(owner, scenarioId, 1, "第一章", "正文");
-        post("/api/scenarios/" + scenarioId + "/publish", null, owner);
+        // 批次 27（契约 §34.2 第 1 行）：先发布章节，再发布剧本（前置顺序不能反）
         post("/api/chapters/" + chapterId + "/publish", null, owner);
+        post("/api/scenarios/" + scenarioId + "/publish", null, owner);
 
         ResponseEntity<Map> resp = post("/api/chapters/" + chapterId + "/transfer",
                 Map.of("toUserId", userIdOf(to)), owner);

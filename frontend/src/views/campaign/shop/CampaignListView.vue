@@ -19,6 +19,10 @@ import { auth } from '../../../stores/auth'
  *
  * 候选是用现成接口拼的（`shelfApi.listMine()` + `shelfApi.get(bookshelfId)`，按书架数 N+1 次），
  * 没有新增接口；将来若加 `GET /api/campaigns/shelf-scenarios`，改 `loadScenarioOptions` 一处即可。
+ *
+ * 批次 27（契约 §34.2 / D43-③）：**停用书架不能开新团**——候选只取 `status = ENABLED` 的书架条目；
+ * 后端在「所有命中的书架都停用」时返回 `40931`（`40405` 仍是「没有 SHELVED 条目」），两者提示要分开。
+ * 已在进行的战役不受影响（本页只挡「新建」）。
  */
 const router = useRouter()
 
@@ -77,10 +81,14 @@ function hintOf(code: number): string {
       return '只能管理自己的战役'
     case 40401:
       return '所选剧本不存在'
+    case 40405:
+      return '这个剧本不在本店「启用书架」的「已上架」条目里：先去书架把剧本上架，再回来建战役'
     case 40411:
       return '战役不存在，或不是你的战役'
     case 40902:
       return '当前状态不允许这个操作（战役：筹备中 → 进行中 → 已完结 / 已取消）'
+    case 40931:
+      return '剧本所在书架已停用：请先启用书架再开团（停用书架不能开新团，进行中战役不受影响）'
     default:
       return ''
   }
@@ -153,16 +161,20 @@ async function load(): Promise<void> {
 }
 
 /**
- * 本店家书架上的剧本 = 各书架条目里「上架」的那些（按 scenarioId 去重）。
+ * 本店家书架上的剧本 = **启用书架**条目里「上架」的那些（按 scenarioId 去重）。
  * **不是** `shelvable()`：那个回答的是"我能不能上架"，包含"别人分享给我的、我还没上架的"。
+ *
+ * 批次 27（§34.2 / D43-③）：**停用书架不能开新团**，所以候选先按 `shelf.status === 'ENABLED'`
+ * 过滤再取明细——停用书架上的剧本即使 `SHELVED` 也不该出现在这里（后端同样会拒 `40931`）。
  */
 async function loadScenarioOptions(): Promise<void> {
   optionsLoading.value = true
   try {
     const shelves = (await shelfApi.listMine()) ?? []
-    const details = await Promise.all(shelves.map((s) => shelfApi.get(s.bookshelfId)))
+    const enabledShelves = shelves.filter((s) => s.status === 'ENABLED')
+    const details = await Promise.all(enabledShelves.map((s) => shelfApi.get(s.bookshelfId)))
     const merged = new Map<string, ScenarioOption>()
-    shelves.forEach((shelf, i) => {
+    enabledShelves.forEach((shelf, i) => {
       const detail = details[i]
       if (!detail) {
         return
@@ -261,7 +273,7 @@ onMounted(() => {
       <el-alert
         type="info"
         :closable="false"
-        title="本页只列未结束的战役（筹备中 / 进行中），已完结与已取消在「历史战役」里。战役要用的剧本只能从本店家的书架里挑（已上架的剧本）。拉人由店家在战役详情页操作，玩家没有自助报名入口。"
+        title="本页只列未结束的战役（筹备中 / 进行中），已完结与已取消在「历史战役」里。战役要用的剧本只能从本店家「启用书架」里挑（已上架的剧本；停用书架不能开新团，进行中战役不受影响）。拉人由店家在战役详情页操作，玩家没有自助报名入口。"
         class="alert"
       />
       <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
@@ -322,7 +334,7 @@ onMounted(() => {
       <el-alert
         type="info"
         :closable="false"
-        title="剧本只能从本店家书架里挑；书架上的剧本本身已是「已发布」。"
+        title="剧本只能从本店家「启用书架」上已上架的剧本里挑：停用书架不能开新团（进行中战役不受影响），书架上已上架的剧本本身已是「已发布」。"
         class="alert"
       />
       <el-form label-width="100px">
@@ -332,8 +344,9 @@ onMounted(() => {
         <el-form-item label="所用剧本">
           <el-select
             v-model="createForm.scenarioId"
+            data-testid="campaign-scenario-select"
             :loading="optionsLoading"
-            placeholder="选择本店家书架上的剧本"
+            placeholder="选择本店家启用书架上的剧本"
             class="grow"
           >
             <el-option
@@ -376,7 +389,8 @@ onMounted(() => {
 
       <el-empty
         v-if="!optionsLoading && scenarioOptions.length === 0"
-        description="你的书架上还没有「已上架」的剧本：先去书架把剧本上架，再回来建战役。"
+        data-testid="campaign-scenario-empty"
+        description="本店没有启用书架上的已上架剧本（停用书架不能开新团）：先到书架启用书架并上架剧本，再回来建战役。"
       >
         <el-button type="primary" @click="router.push('/bookshelves')">去书架</el-button>
       </el-empty>

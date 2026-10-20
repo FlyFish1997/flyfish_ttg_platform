@@ -30,10 +30,17 @@ public class ScenarioService {
 
     private final ScenarioRepository repository;
     private final UserService userService;
+    /**
+     * 发布前置要看章节状态（批次 27 / D43-①，契约 §34.2 第 1 行）。
+     * **注入仓储而不是 {@link ChapterService}**：后者已经依赖本类，反过来直接成环。
+     */
+    private final ChapterRepository chapterRepository;
 
-    public ScenarioService(ScenarioRepository repository, UserService userService) {
+    public ScenarioService(ScenarioRepository repository, UserService userService,
+                           ChapterRepository chapterRepository) {
         this.repository = repository;
         this.userService = userService;
+        this.chapterRepository = chapterRepository;
     }
 
     @Transactional
@@ -159,13 +166,22 @@ public class ScenarioService {
     }
 
     /**
-     * 发布（含"从已归档恢复"）前的额外前置检查。
+     * 发布（含"从已归档恢复"）前的额外前置检查（批次 27 / D43-①，契约 §34.2 第 1 行）。
      *
-     * ❓ **目前是空的，这是有意的**：Q-43 还没答——「章节的已发布与剧本的已发布是什么关系？
-     * 要不要全部章节发布才能发布剧本？」在它定下来之前，这里刻意不做任何章节检查。
-     * 口径定下来后，**只改这一个方法**。
+     * 口径（Q-43 的答案）：该剧本下**所有章节**必须 `CHAPTER_STATUS = PUBLISHED`，
+     * 否则 `40930`（`SCENARIO_CHAPTERS_NOT_PUBLISHED`）。**零章节视为通过**（空真）——
+     * 规则约束的是"不能带着未发布章节发布"，不是"必须有章节才能发布"。
+     *
+     * 只看章节自身的状态，不看正文/序号；**发布后新增的草稿章节不拦**
+     * （效力边界①：口径只约束发布动作，见契约 §34.7）。
      */
     private void assertPublishable(ScenarioEntity scenario) {
-        // 依赖 Q-43；未定之前不拦任何东西
+        List<ChapterEntity> chapters =
+                chapterRepository.findByScenarioIdOrderByChapterNoAsc(scenario.getScenarioId());
+        for (ChapterEntity chapter : chapters) {
+            if (!ContentStatuses.CHAPTER_PUBLISHED.equals(chapter.getStatus())) {
+                throw new BizException(ErrorCode.SCENARIO_CHAPTERS_NOT_PUBLISHED);
+            }
+        }
     }
 }
