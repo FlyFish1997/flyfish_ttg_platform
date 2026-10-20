@@ -6945,6 +6945,395 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 29（契约 §36 · D44-a）：天赋 / 技能定义 + 种族自带能力 + 职业技能装配上限（第 54 条）
+//
+// 覆盖范围（§36.5）：天赋页签新建（类型「通用」num_value=5、等级 2、效果「力量 +1」）→ 类型 / 等级 / 效果回显；
+// 技能页签新建（类型「主动」、等级 1、消耗「职业点」2）→ 列表回显；种族页签给**演示种族**挂该天赋 + 技能 →
+// 保存后**重开弹窗**回显（回显走 GET，不靠回包）；职业页签把新建职业的 skillSlotLimit 从 3 改成 2 →
+// 列表 / 表单回显 2。
+//
+// 判据纪律（与既有 53 条一致）：
+//   - 先等可见 / 选项真的渲染再断言；回显类判据都**整页重载或重开弹窗后再读**；
+//   - 隐藏字段用接口探针补证（页面表格只显示部分列，效果 / 消耗等字段的"真值"由 GET 回包给证据）；
+//   - 失败信息带**实测值**（行文本 / 下拉选项 / 接口字段）；
+//   - 名字都带 `RUN`：每次运行都真的走一遍「界面新建」，重跑不撞名。
+// =====================================================================================
+
+const B29_TALENT_NAME = `冒烟天赋-${RUN}`
+const B29_TALENT_DESC = '批次29冒烟：天赋定义（类型通用、等级 2、效果 力量 +1）'
+const B29_SKILL_NAME = `冒烟技能-${RUN}`
+const B29_PROFESSION_NAME = `冒烟职业能力-${RUN}`
+const B29_DEMO_RACE = '人类'
+const B29_TALENT_TYPE_LABEL = '通用'
+const B29_SKILL_TYPE_LABEL = '主动'
+const B29_POINT_TYPE_LABEL = '职业点'
+const B29_ATTR_LABEL = '力量'
+
+/** 批次 29：按名称在某个表格里定位那一行（名称带 RUN，全局唯一）。 */
+function b29Row(target, tableTestId, name) {
+  return target.locator(`[data-testid="${tableTestId}"] .el-table__row`).filter({ hasText: name }).first()
+}
+
+/**
+ * 批次 29：「先填后启用」字段的时序护栏——**轮询到元素真的是 enabled 再操作**。
+ *
+ * 为什么不直接 `waitFor({ state: 'visible' })`：`skill-form-cost-amount` 在「未选消耗点类型」时
+ * disabled，选了类型后才开放填写（契约 §36.4）。可见 ≠ 可填；这里等 `isEnabled()` 为 true，
+ * 超时抛出的信息带**最后实测值**，而不是让 Playwright 30s 后抛一句 "element is not enabled"。
+ */
+async function b29WaitEnabled(target, locator, label, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let last = 'unknown'
+  while (Date.now() < deadline) {
+    last = await locator.isEnabled().catch(() => 'unknown')
+    if (last === true) {
+      return
+    }
+    await target.waitForTimeout(100)
+  }
+  throw new Error(`${label}：等了 ${timeout}ms 仍不是 enabled（最后实测 isEnabled=${JSON.stringify(last)}）`)
+}
+
+// ---------- 第 54 条（§36.5）：天赋 / 技能定义 + 种族自带能力 + 职业技能装配上限 ----------
+await check(
+  '批次29：基础数据维护→天赋/技能新建与回显、种族自带能力保存后重开回显、职业 skillSlotLimit 改 2 列表/表单回显（§36.3 / §36.5 / D44-a）',
+  async () => {
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    const adminErrors = []
+    adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+      await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
+
+      // ---------- ① 天赋页签：新建（类型「通用」/ 等级 2 / 效果「力量 +1」）----------
+      await adminPage.locator('[data-testid="base-data-tab-talent"]').click()
+      await adminPage.locator('[data-testid="talent-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="talent-create-button"]').click()
+      const talentDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建天赋' }).first()
+      await talentDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await talentDialog.locator('[data-testid="talent-form-name"]').fill(B29_TALENT_NAME)
+      await talentDialog.locator('[data-testid="talent-form-desc"]').fill(B29_TALENT_DESC)
+
+      // 类型下拉文案必须**显示该类型等级上限**（§36.5）：GENERAL 的 num_value = 5
+      const talentTypeSelect = talentDialog.locator('[data-testid="talent-form-type"]')
+      const talentTypeOptions = await b27ReadSelectOptions(adminPage, talentTypeSelect, (texts) =>
+        texts.some((t) => t.includes(B29_TALENT_TYPE_LABEL))
+      )
+      must(
+        talentTypeOptions.some((t) => t.includes(B29_TALENT_TYPE_LABEL) && t.includes('等级上限 5')),
+        `天赋类型下拉应显示等级上限（TALENT_TYPE/GENERAL 的 num_value = 5）：实际 ${JSON.stringify(talentTypeOptions)}`
+      )
+      await pickSelectByText(adminPage, talentTypeSelect, B29_TALENT_TYPE_LABEL)
+      must(
+        (await talentTypeSelect.innerText()).includes(B29_TALENT_TYPE_LABEL),
+        `天赋类型应选中「${B29_TALENT_TYPE_LABEL}」：实际「${(await talentTypeSelect.innerText()).trim()}」`
+      )
+      const talentLevelHint = (await talentDialog.locator('[data-testid="talent-form-level-hint"]').innerText()).trim()
+      must(
+        talentLevelHint.includes('5'),
+        `等级上限提示应取类型字典项 num_value（5）：实际「${talentLevelHint}」`
+      )
+      await typeInto(talentDialog.locator('[data-testid="talent-form-level"] input'), '2')
+
+      // 效果行编辑器：加一行「力量 +1」
+      await talentDialog.locator('[data-testid="talent-effect-add"]').click()
+      await pickSelectByText(adminPage, talentDialog.locator('[data-testid="talent-effect-attr"]').first(), B29_ATTR_LABEL)
+      await typeInto(talentDialog.locator('[data-testid="talent-effect-value"] input').first(), '1')
+      await talentDialog.locator('[data-testid="talent-submit"]').click()
+      await talentDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, B29_TALENT_NAME)
+
+      const talentRow = b29Row(adminPage, 'talent-table', B29_TALENT_NAME)
+      const talentTypeCell = ((await talentRow.locator('[data-testid="talent-row-type"]').innerText()) ?? '').trim()
+      const talentLevelCell = ((await talentRow.locator('[data-testid="talent-row-level"]').innerText()) ?? '').trim()
+      const talentStatusCell = await b27WaitRowCellText(
+        adminPage,
+        talentRow.locator('[data-testid="talent-row-status"]'),
+        '启用'
+      )
+      const talentEffectCell = ((await talentRow.locator('[data-testid="talent-row-effect"]').innerText()) ?? '').trim()
+      must(talentTypeCell === B29_TALENT_TYPE_LABEL, `天赋列表类型列应显示字典中文「通用」：实际「${talentTypeCell}」`)
+      must(talentLevelCell === '2', `天赋列表等级列应显示 2：实际「${talentLevelCell}」`)
+      must(talentStatusCell === '启用', `新建天赋应立刻是「启用」：实际「${talentStatusCell}」`)
+      must(
+        talentEffectCell.includes(B29_ATTR_LABEL) && talentEffectCell.includes('+1'),
+        `天赋列表效果列应回显「力量 +1」：实际「${talentEffectCell}」`
+      )
+
+      // 接口层第二证据：GET /api/talents 里 type / level / effects 都是真值（不是前端自己编的展示）
+      const talentListProbe = await apiProbe(adminPage, '/api/talents', 'GET')
+      const talentProbe = (talentListProbe.body?.data ?? []).find((t) => t.talentName === B29_TALENT_NAME)
+      must(
+        !!talentProbe?.talentId,
+        `GET /api/talents 应含新建天赋「${B29_TALENT_NAME}」：实际 ${JSON.stringify(
+          (talentListProbe.body?.data ?? []).map((t) => t.talentName)
+        )}`
+      )
+      must(
+        talentProbe.talentType === 'GENERAL' && talentProbe.talentLevel === 2,
+        `天赋落库应是 type=GENERAL / level=2：实际 ${JSON.stringify({
+          talentType: talentProbe.talentType,
+          talentLevel: talentProbe.talentLevel
+        })}`
+      )
+      must(
+        (talentProbe.effects ?? []).some((e) => e.attrCode === 'STRENGTH' && e.numValue === 1),
+        `天赋效果应落库一条 STRENGTH +1（T_ATTR_VALUE，owner_type = TALENT）：实际 ${JSON.stringify(
+          talentProbe.effects
+        )}`
+      )
+
+      // ---------- ② 技能页签：新建（类型「主动」/ 等级 1 / 消耗「职业点」2）----------
+      await adminPage.locator('[data-testid="base-data-tab-skill"]').click()
+      await adminPage.locator('[data-testid="skill-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="skill-create-button"]').click()
+      const skillDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
+      await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await skillDialog.locator('[data-testid="skill-form-name"]').fill(B29_SKILL_NAME)
+
+      const skillTypeSelect = skillDialog.locator('[data-testid="skill-form-type"]')
+      const skillTypeOptions = await b27ReadSelectOptions(adminPage, skillTypeSelect, (texts) =>
+        texts.some((t) => t.includes(B29_SKILL_TYPE_LABEL))
+      )
+      must(
+        skillTypeOptions.some((t) => t.includes(B29_SKILL_TYPE_LABEL) && t.includes('等级上限 5')),
+        `技能类型下拉应显示等级上限（SKILL_TYPE/ACTIVE 的 num_value = 5）：实际 ${JSON.stringify(skillTypeOptions)}`
+      )
+      await pickSelectByText(adminPage, skillTypeSelect, B29_SKILL_TYPE_LABEL)
+      await typeInto(skillDialog.locator('[data-testid="skill-form-level"] input'), '1')
+      // 消耗两个字段有先后依赖（契约 §36.4）：**先选消耗点类型，再填数量**——数量输入在类型为空时 disabled。
+      await pickSelectByText(adminPage, skillDialog.locator('[data-testid="skill-form-cost-type"]'), B29_POINT_TYPE_LABEL)
+      const costAmountInput = skillDialog.locator('[data-testid="skill-form-cost-amount"] input')
+      await costAmountInput.waitFor({ state: 'visible', timeout: 15000 })
+      await b29WaitEnabled(adminPage, costAmountInput, '消耗数量输入（选了「职业点」后应变为可填，契约 §36.4）')
+      await typeInto(costAmountInput, '2')
+      await skillDialog.locator('[data-testid="skill-submit"]').click()
+      await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, B29_SKILL_NAME)
+
+      const skillRow = b29Row(adminPage, 'skill-table', B29_SKILL_NAME)
+      const skillTypeCell = ((await skillRow.locator('[data-testid="skill-row-type"]').innerText()) ?? '').trim()
+      const skillLevelCell = ((await skillRow.locator('[data-testid="skill-row-level"]').innerText()) ?? '').trim()
+      const skillCostCell = ((await skillRow.locator('[data-testid="skill-row-cost"]').innerText()) ?? '').trim()
+      must(skillTypeCell === B29_SKILL_TYPE_LABEL, `技能列表类型列应显示字典中文「主动」：实际「${skillTypeCell}」`)
+      must(skillLevelCell === '1', `技能列表等级列应显示 1：实际「${skillLevelCell}」`)
+      must(
+        skillCostCell.includes(B29_POINT_TYPE_LABEL) && skillCostCell.includes('2'),
+        `技能列表消耗列应回显「职业点 2」（字典 POINT_TYPE）：实际「${skillCostCell}」`
+      )
+
+      const skillListProbe = await apiProbe(adminPage, '/api/skills', 'GET')
+      const skillProbe = (skillListProbe.body?.data ?? []).find((s) => s.skillName === B29_SKILL_NAME)
+      must(
+        !!skillProbe?.skillId,
+        `GET /api/skills 应含新建技能「${B29_SKILL_NAME}」：实际 ${JSON.stringify(
+          (skillListProbe.body?.data ?? []).map((s) => s.skillName)
+        )}`
+      )
+      must(
+        skillProbe.skillType === 'ACTIVE' &&
+          skillProbe.skillLevel === 1 &&
+          skillProbe.costPointType === 'PROFESSION' &&
+          skillProbe.costAmount === 2,
+        `技能落库应是 type=ACTIVE / level=1 / cost=PROFESSION×2：实际 ${JSON.stringify({
+          skillType: skillProbe.skillType,
+          skillLevel: skillProbe.skillLevel,
+          costPointType: skillProbe.costPointType,
+          costAmount: skillProbe.costAmount
+        })}`
+      )
+
+      // ---------- ③ 种族页签：给演示种族挂「该天赋 + 该技能」，保存后重开弹窗回显 ----------
+      const racesProbe = await apiProbe(adminPage, '/api/races', 'GET')
+      const demoRace = (racesProbe.body?.data ?? []).find((r) => r.raceName === B29_DEMO_RACE)
+      must(
+        !!demoRace?.raceId,
+        `演示种族「${B29_DEMO_RACE}」应存在（批次 20 DemoDataSeeder）：实际 ${JSON.stringify(
+          (racesProbe.body?.data ?? []).map((r) => r.raceName)
+        )}`
+      )
+
+      await adminPage.locator('[data-testid="base-data-tab-race"]').click()
+      await waitForRowText(adminPage, B29_DEMO_RACE)
+      const demoRaceRow = adminPage
+        .locator('[data-testid="race-table"] .el-table__row')
+        .filter({ hasText: B29_DEMO_RACE })
+        .first()
+      await demoRaceRow.locator('[data-testid="race-abilities-button"]').click()
+      const raceAbilitiesDialog = adminPage.locator('.el-dialog').filter({ hasText: '种族自带能力' }).first()
+      await raceAbilitiesDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await raceAbilitiesDialog
+        .locator('[data-testid="race-abilities-dialog"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      // 等弹窗把「启用天赋」选项拉回来（否则多选框可能还没渲染出目标项）
+      await b27ReadSelectOptions(
+        adminPage,
+        raceAbilitiesDialog.locator('[data-testid="race-abilities-talent-select"]'),
+        (texts) => texts.some((t) => t.includes(B29_TALENT_NAME))
+      )
+      await pickSelectByText(
+        adminPage,
+        raceAbilitiesDialog.locator('[data-testid="race-abilities-talent-select"]'),
+        B29_TALENT_NAME
+      )
+      await pickSelectByText(
+        adminPage,
+        raceAbilitiesDialog.locator('[data-testid="race-abilities-skill-select"]'),
+        B29_SKILL_NAME
+      )
+      await raceAbilitiesDialog.locator('[data-testid="race-abilities-submit"]').click()
+      await raceAbilitiesDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // 接口证据：「整体替换」写入后 GET 能读到两条清单项（§36.3）
+      const raceAbilitiesProbe = await apiProbe(adminPage, `/api/races/${demoRace.raceId}/abilities`, 'GET')
+      const savedTalentIds = (raceAbilitiesProbe.body?.data?.talents ?? []).map((t) => t.talentId)
+      const savedSkillIds = (raceAbilitiesProbe.body?.data?.skills ?? []).map((s) => s.skillId)
+      must(
+        savedTalentIds.includes(talentProbe.talentId),
+        `保存后 GET /api/races/{raceId}/abilities 的 talents 应含该天赋：期望 ${talentProbe.talentId}，实际 ${JSON.stringify(
+          savedTalentIds
+        )}`
+      )
+      must(
+        savedSkillIds.includes(skillProbe.skillId),
+        `保存后 GET /api/races/{raceId}/abilities 的 skills 应含该技能：期望 ${skillProbe.skillId}，实际 ${JSON.stringify(
+          savedSkillIds
+        )}`
+      )
+
+      // 重开弹窗：回显走 GET（不是拿保存前的 DOM 当证据）
+      await demoRaceRow.locator('[data-testid="race-abilities-button"]').click()
+      await raceAbilitiesDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await raceAbilitiesDialog
+        .locator('[data-testid="race-abilities-dialog"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      // 先等回显出现（不等就立刻读会把"GET 还没回来"读成空）；等不到也让下面的 must 带实测值报红
+      await adminPage
+        .waitForFunction(
+          ([selector, talentName, skillName]) => {
+            const root = document.querySelector(selector)
+            if (!root) {
+              return false
+            }
+            const text = root.textContent ?? ''
+            return text.includes(talentName) && text.includes(skillName)
+          },
+          ['[data-testid="race-abilities-dialog"]', B29_TALENT_NAME, B29_SKILL_NAME],
+          { timeout: 15000 }
+        )
+        .catch(() => {})
+      const echoedTalentText = (
+        await raceAbilitiesDialog.locator('[data-testid="race-abilities-talent-select"]').innerText()
+      ).trim()
+      const echoedSkillText = (
+        await raceAbilitiesDialog.locator('[data-testid="race-abilities-skill-select"]').innerText()
+      ).trim()
+      must(
+        echoedTalentText.includes(B29_TALENT_NAME),
+        `重开弹窗应回显已挂天赋「${B29_TALENT_NAME}」（回显 GET /abilities）：实际「${echoedTalentText}」`
+      )
+      must(
+        echoedSkillText.includes(B29_SKILL_NAME),
+        `重开弹窗应回显已挂技能「${B29_SKILL_NAME}」（回显 GET /abilities）：实际「${echoedSkillText}」`
+      )
+      await raceAbilitiesDialog.locator('[data-testid="race-abilities-cancel"]').click()
+      await raceAbilitiesDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // ---------- ④ 职业页签：新建（默认技能上限 3）→ 改成 2 → 列表 / 表单回显 2 ----------
+      await adminPage.locator('[data-testid="base-data-tab-profession"]').click()
+      await adminPage.locator('[data-testid="profession-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="profession-create-button"]').click()
+      const professionDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建职业' }).first()
+      await professionDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await professionDialog.locator('[data-testid="profession-form-name"]').fill(B29_PROFESSION_NAME)
+      const defaultSlotLimit = await professionDialog
+        .locator('[data-testid="profession-slot-limit"] input')
+        .inputValue()
+      must(
+        defaultSlotLimit === '3',
+        `新建职业的技能上限默认应是 3（契约 §36.3「缺省 = 3」）：实际「${defaultSlotLimit}」`
+      )
+      await professionDialog.locator('[data-testid="profession-submit"]').click()
+      await professionDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, B29_PROFESSION_NAME)
+
+      let b29ProfessionRow = b29Row(adminPage, 'profession-table', B29_PROFESSION_NAME)
+      const initialSlotCell = await b27WaitRowCellText(
+        adminPage,
+        b29ProfessionRow.locator('[data-testid="profession-row-slot-limit"]'),
+        '3'
+      )
+      must(initialSlotCell === '3', `新建职业的列表技能上限应为 3：实际「${initialSlotCell}」`)
+
+      await b29ProfessionRow.locator('[data-testid="profession-edit"]').click()
+      const editProfessionDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑职业' }).first()
+      await editProfessionDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const slotLimitInput = editProfessionDialog.locator('[data-testid="profession-slot-limit"] input')
+      const editSlotBefore = await slotLimitInput.inputValue()
+      must(editSlotBefore === '3', `编辑弹窗应回显技能上限 3：实际「${editSlotBefore}」`)
+      await typeInto(slotLimitInput, '2')
+      await editProfessionDialog.locator('[data-testid="profession-submit"]').click()
+      await editProfessionDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      b29ProfessionRow = b29Row(adminPage, 'profession-table', B29_PROFESSION_NAME)
+      const updatedSlotCell = await b27WaitRowCellText(
+        adminPage,
+        b29ProfessionRow.locator('[data-testid="profession-row-slot-limit"]'),
+        '2'
+      )
+      must(updatedSlotCell === '2', `保存后职业列表的技能上限应回显 2：实际「${updatedSlotCell}」`)
+
+      await b29ProfessionRow.locator('[data-testid="profession-edit"]').click()
+      const reopenProfessionDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑职业' }).first()
+      await reopenProfessionDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const editSlotAfter = await reopenProfessionDialog
+        .locator('[data-testid="profession-slot-limit"] input')
+        .inputValue()
+      must(editSlotAfter === '2', `重开编辑弹窗应回显技能上限 2（GET /api/professions）：实际「${editSlotAfter}」`)
+      await reopenProfessionDialog.getByRole('button', { name: '取消' }).click()
+      await reopenProfessionDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // 职业侧「自带能力」入口也接上（本批冒烟只对种族验完整保存链路；这里验能打开且 GET 不报错）
+      await b29ProfessionRow.locator('[data-testid="profession-abilities-button"]').click()
+      const professionAbilitiesDialog = adminPage.locator('.el-dialog').filter({ hasText: '职业自带能力' }).first()
+      await professionAbilitiesDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await professionAbilitiesDialog
+        .locator('[data-testid="profession-abilities-dialog"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage
+        .waitForFunction(
+          (selector) => {
+            const root = document.querySelector(selector)
+            return !!root && !root.querySelector('.el-loading-mask')
+          },
+          '[data-testid="profession-abilities-dialog"]',
+          { timeout: 15000 }
+        )
+        .catch(() => {})
+      must(
+        !(await professionAbilitiesDialog
+          .locator('[data-testid="profession-abilities-error"]')
+          .isVisible()
+          .catch(() => false)),
+        '职业「自带能力」弹窗加载失败（GET /api/professions/{id}/abilities 应成功，§36.3）'
+      )
+      await professionAbilitiesDialog.locator('[data-testid="profession-abilities-cancel"]').click()
+      await professionAbilitiesDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      await adminPage.screenshot({ path: path.join(OUT, '54-base-data-talent-skill.png') })
+      must(
+        adminErrors.length === 0,
+        `「基础数据维护 → 天赋 / 技能 / 自带能力」这条链路不该有未捕获异常：${adminErrors.join(' | ')}`
+      )
+    } finally {
+      await adminContext.close()
+    }
+  }
+)
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

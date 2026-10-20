@@ -41,11 +41,15 @@ import type {
   PositionMapDetailView,
   PositionMapOptionView,
   PositionView,
+  ProfessionAbilitiesView,
   ProfessionUpsertRequest,
   ProfessionView,
+  RaceAbilitiesView,
   RaceAttrView,
   RaceUpsertRequest,
   RaceView,
+  SaveSkillRequest,
+  SaveTalentRequest,
   ScenarioView,
   SessionAttendanceView,
   ShareView,
@@ -55,6 +59,8 @@ import type {
   ShopGroupView,
   ShopItemView,
   ShopPriceRowView,
+  SkillView,
+  TalentView,
   TokenResponse,
   TradeItemSpec,
   TradeRequestView,
@@ -339,14 +345,14 @@ export const raceAttrApi = {
 }
 
 /**
- * 种族 / 职业**定义**（契约 **§27.2**，批次 20；批次 28 · §35.4 / D30 补管理员写入口）。别和上面的
- * `raceAttrApi` 混：`raceAttrApi` 是种族**值**（五项属性修正），这里是种族 / 职业的**名称 / 说明 / 启停状态**。
+ * 种族 / 职业**定义**（契约 **§27.2**，批次 20；批次 28 · §35.4 / D30 补管理员写入口；
+ * 批次 29 · §36.3 / D44-a 补**自带能力清单**读写）。别和上面的
+ * `raceAttrApi` 混：`raceAttrApi` 是种族**值**（五项属性修正），这里是种族 / 职业的**名称 / 说明 / 启停状态**
+ * 以及**自带天赋 / 技能清单**。
  *
  * 读：登录即可，列表**默认只返回启用项**（§27.1）——正好是建卡下拉要的；{@link listDisabled} 给管理员
  * 维护页看停用项（`?status=DISABLED`，非管理员传 → `40300`）。
  * 写：**仅管理员**（非管理员 → `40300`）；启停走独立端点（幂等），`PUT` **不收 `status`**。
- *
- * ⚠️ D30 只补**前端管理入口**：这 6 个端点是批次 20 已冻结的（§27.2），后端**零改动**。
  */
 export const raceApi = {
   list: () => http.get<RaceView[]>('/api/races'),
@@ -367,10 +373,28 @@ export const raceApi = {
   enable: (raceId: string) => http.post<RaceView>(`/api/races/${raceId}/enable`),
 
   /** 停用（**幂等**）。停用后立刻从建卡下拉消失；再启用立刻恢复。 */
-  disable: (raceId: string) => http.post<RaceView>(`/api/races/${raceId}/disable`)
+  disable: (raceId: string) => http.post<RaceView>(`/api/races/${raceId}/disable`),
+
+  /**
+   * 该种族**自带能力清单**（契约 §36.3：登录可读）。只含清单行 `status = ENABLED` 的项；
+   * **定义本身可能已停用**，按定义原状态返回。种族不存在 → `40417`。
+   */
+  abilities: (raceId: string) => http.get<RaceAbilitiesView>(`/api/races/${raceId}/abilities`),
+
+  /**
+   * **整体替换**自带能力清单（管理员）：`{talentIds, skillIds}`，两列都可空、`[]` = 清空；
+   * 不在新列表里的已有行置 `DISABLED`（不删行，§36.3 写入语义）。种族不存在 → `40417`。
+   *
+   * 响应形状契约未冻结 → 返回 `unknown`；页面**保存后重读** {@link abilities} 拿回显（不猜回包）。
+   */
+  updateAbilities: (raceId: string, body: { talentIds: string[]; skillIds: string[] }) =>
+    http.put<unknown>(`/api/races/${raceId}/abilities`, body)
 }
 
-/** 职业定义（契约 §27.2），与 {@link raceApi} 一一对应；不存在 → `40418`。 */
+/**
+ * 职业定义（契约 §27.2），与 {@link raceApi} 一一对应；不存在 → `40418`。
+ * 批次 29 起 `ProfessionView` 多 `skillSlotLimit`（0~99，0 = 不能装配技能，空按 3 读），见 {@link ProfessionView}。
+ */
 export const professionApi = {
   list: () => http.get<ProfessionView[]>('/api/professions'),
 
@@ -386,7 +410,72 @@ export const professionApi = {
 
   enable: (professionId: string) => http.post<ProfessionView>(`/api/professions/${professionId}/enable`),
 
-  disable: (professionId: string) => http.post<ProfessionView>(`/api/professions/${professionId}/disable`)
+  disable: (professionId: string) => http.post<ProfessionView>(`/api/professions/${professionId}/disable`),
+
+  /** 该职业**自带能力清单**（契约 §36.3），语义与 {@link raceApi.abilities} 一致；职业不存在 → `40418`。 */
+  abilities: (professionId: string) =>
+    http.get<ProfessionAbilitiesView>(`/api/professions/${professionId}/abilities`),
+
+  /** **整体替换**职业自带能力清单（管理员）；语义与 {@link raceApi.updateAbilities} 一致。 */
+  updateAbilities: (professionId: string, body: { talentIds: string[]; skillIds: string[] }) =>
+    http.put<unknown>(`/api/professions/${professionId}/abilities`, body)
+}
+
+/**
+ * 天赋定义（契约 **§36.3**，批次 29 · D44-a）。**读登录即可、写全管理员**（非管理员 → `40300`）。
+ *
+ * 口径（照抄 §36.3 / §36.4，别在页面里另解释）：
+ * - 列表默认只出**启用**项；{@link listDisabled} 给管理员维护页看停用项；
+ * - 新建恒 `status = ENABLED`；`PUT` **整体替换**（缺少的可空字段 = 清空、`effects` 不传 = 清空）；
+ * - **不收 `status`**（启停走 {@link enable} / {@link disable}，幂等）；**没有删除**（§36.1）；
+ * - `talentLevel` 1 起、上限取 `TALENT_TYPE` 字典项的 `num_value`（为空 = 不限）→ 越界 `40000`；
+ * - 效果写 `T_ATTR_VALUE`（`owner_type = TALENT`，属性取字典 `CHAR_ATTR`），本批只存不算。
+ *
+ * 错误码：`40422` 天赋不存在 / `40000` 字段与等级上限 / `40300` 非管理员。
+ */
+export const talentApi = {
+  list: () => http.get<TalentView[]>('/api/talents'),
+
+  /** 管理员维护页用：**停用**的天赋列表（`?status=DISABLED`，只有管理员能传 → 否则 `40300`）。 */
+  listDisabled: () => http.get<TalentView[]>('/api/talents?status=DISABLED'),
+
+  /** 详情：任意状态可读，响应带 `effects`；不存在 → `40422`。 */
+  get: (talentId: string) => http.get<TalentView>(`/api/talents/${talentId}`),
+
+  create: (body: SaveTalentRequest) => http.post<TalentView>('/api/talents', body),
+
+  update: (talentId: string, body: SaveTalentRequest) =>
+    http.put<TalentView>(`/api/talents/${talentId}`, body),
+
+  /** 启用（**幂等**）；不存在 → `40422`。 */
+  enable: (talentId: string) => http.post<TalentView>(`/api/talents/${talentId}/enable`),
+
+  /** 停用（**幂等**）；停用只挡「新授予 / 新写入」，历史行不重写（§36.6 效力边界②）。 */
+  disable: (talentId: string) => http.post<TalentView>(`/api/talents/${talentId}/disable`)
+}
+
+/**
+ * 技能定义（契约 **§36.3**，批次 29 · D44-a），与 {@link talentApi} 一一对应；不存在 → `40423`。
+ *
+ * 多四个消耗字段：`costPointType`（字典 `POINT_TYPE`，`null` = 不消耗点数）/ `costAmount`（0~999，
+ * 「类型为空 ⇔ 数量为 0」）/ `costDesc`（≤ 500）。本批**不做技能施放 / 扣点**（§36.1 不做）。
+ */
+export const skillApi = {
+  list: () => http.get<SkillView[]>('/api/skills'),
+
+  /** 管理员维护页用：**停用**的技能列表（`?status=DISABLED`，只有管理员能传 → 否则 `40300`）。 */
+  listDisabled: () => http.get<SkillView[]>('/api/skills?status=DISABLED'),
+
+  /** 详情：任意状态可读，响应带 `effects`；不存在 → `40423`。 */
+  get: (skillId: string) => http.get<SkillView>(`/api/skills/${skillId}`),
+
+  create: (body: SaveSkillRequest) => http.post<SkillView>('/api/skills', body),
+
+  update: (skillId: string, body: SaveSkillRequest) => http.put<SkillView>(`/api/skills/${skillId}`, body),
+
+  enable: (skillId: string) => http.post<SkillView>(`/api/skills/${skillId}/enable`),
+
+  disable: (skillId: string) => http.post<SkillView>(`/api/skills/${skillId}/disable`)
 }
 
 /**

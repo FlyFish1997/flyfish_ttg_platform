@@ -1,0 +1,136 @@
+package com.flyfish.prd.talent;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
+import java.time.LocalDateTime;
+
+/**
+ * 天赋定义。对应 {@code T_TALENT}——真源是 {@code tools/schema/designs/t-talent.json}，
+ * 这里只映射，不靠 JPA 反改表（{@code ddl-auto: none}）。
+ *
+ * 三条要读的口径（批次 29，契约 §36.2 / §36.3）：
+ *
+ * 1. `talent_type` 取字典 {@code TALENT_TYPE}，`talent_level` 从 1 起；
+ *    **等级上限不在表上**：它是「类型字典项」的 `num_value`（为空 = 不限）——
+ *    这是应用层校验第 51 条的落点，规则改上限只改字典，不改表（决策 38）。
+ * 2. `effects`（天赋固有数值修正）**不在这张表上**：写进通用属性子表 {@code T_ATTR_VALUE}
+ *    （{@code owner_type = TALENT}、属性码取字典 {@code CHAR_ATTR}），见 {@link TalentService}。
+ * 3. 状态取字典 {@code ENABLE_STATUS}（{@link TalentStatuses}）；**没有删除**，只有启停。
+ *
+ * `reserve_1/2/3` 刻意不映射：本期没有对外的读写口径（与 {@code ItemEntity} 同一条纪律）。
+ */
+@Entity
+@Table(name = "T_TALENT")
+public class TalentEntity {
+
+    @Id
+    @Column(name = "TALENT_ID", length = 32, nullable = false)
+    private String talentId;
+
+    @Column(name = "TALENT_NAME", length = 200)
+    private String talentName;
+
+    @Column(name = "TALENT_DESC", length = 2000)
+    private String talentDesc;
+
+    /** 取字典 {@code TALENT_TYPE}；该项的 `num_value` 就是此类型允许的最高等级。 */
+    @Column(name = "TALENT_TYPE", length = 64)
+    private String talentType;
+
+    /** 1 起；上限取类型字典项的 `num_value`（为空 = 不限）。 */
+    @Column(name = "TALENT_LEVEL")
+    private Integer talentLevel;
+
+    /** 效果说明（规则相关，先用文本描述；数值部分在 {@code T_ATTR_VALUE}）。 */
+    @Column(name = "EFFECT_DESC", length = 2000)
+    private String effectDesc;
+
+    /** 状态，取字典 {@code ENABLE_STATUS}（{@link TalentStatuses}）。 */
+    @Column(name = "STATUS", length = 64)
+    private String status;
+
+    @Column(name = "CREATED_AT")
+    private LocalDateTime createdAt;
+
+    @Column(name = "UPDATED_AT")
+    private LocalDateTime updatedAt;
+
+    protected TalentEntity() {
+    }
+
+    /** 新建一个天赋定义：主键与审计时间由服务层给，状态由服务层定（启用）。 */
+    static TalentEntity create(String talentId, LocalDateTime now) {
+        TalentEntity talent = new TalentEntity();
+        talent.talentId = talentId;
+        talent.createdAt = now;
+        talent.updatedAt = now;
+        return talent;
+    }
+
+    public String getTalentId() {
+        return talentId;
+    }
+
+    public String getTalentName() {
+        return talentName;
+    }
+
+    public void setTalentName(String talentName) {
+        this.talentName = talentName;
+    }
+
+    public String getTalentDesc() {
+        return talentDesc;
+    }
+
+    public void setTalentDesc(String talentDesc) {
+        this.talentDesc = talentDesc;
+    }
+
+    public String getTalentType() {
+        return talentType;
+    }
+
+    public void setTalentType(String talentType) {
+        this.talentType = talentType;
+    }
+
+    public Integer getTalentLevel() {
+        return talentLevel;
+    }
+
+    public void setTalentLevel(Integer talentLevel) {
+        this.talentLevel = talentLevel;
+    }
+
+    public String getEffectDesc() {
+        return effectDesc;
+    }
+
+    public void setEffectDesc(String effectDesc) {
+        this.effectDesc = effectDesc;
+    }
+
+    public String getStatus() {
+        return status;
+    }
+
+    public void setStatus(String status) {
+        this.status = status;
+    }
+
+    public LocalDateTime getCreatedAt() {
+        return createdAt;
+    }
+
+    public LocalDateTime getUpdatedAt() {
+        return updatedAt;
+    }
+
+    public void setUpdatedAt(LocalDateTime updatedAt) {
+        this.updatedAt = updatedAt;
+    }
+}

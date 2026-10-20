@@ -1,0 +1,174 @@
+package com.flyfish.prd.skill;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
+import java.time.LocalDateTime;
+
+/**
+ * 技能定义。对应 {@code T_SKILL}——真源是 {@code tools/schema/designs/t-skill.json}，
+ * 这里只映射，不靠 JPA 反改表（{@code ddl-auto: none}）。
+ *
+ * 三条要读的口径（批次 29，契约 §36.2 / §36.3）：
+ *
+ * 1. `skill_type` 取字典 {@code SKILL_TYPE}，`skill_level` 从 1 起；
+ *    **等级上限不在表上**：它是「类型字典项」的 `num_value`（为空 = 不限）——
+ *    应用层校验第 51 条的落点（与天赋同一条规则）。
+ * 2. `cost_point_type` / `cost_amount` 是**成对**的消耗字段（技能特有，§36.2）：
+ *    `cost_point_type` 为空 = 不消耗点数，此时 `cost_amount` 必须为 0；
+ *    非空时取字典 {@code POINT_TYPE} 的启用码值，`cost_amount` 1~999。
+ * 3. `effects`（技能固有数值修正）**不在这张表上**：写进 {@code T_ATTR_VALUE}
+ *    （{@code owner_type = SKILL}、属性码取字典 {@code CHAR_ATTR}），见 {@link SkillService}。
+ *
+ * `reserve_1/2/3` 刻意不映射：本期没有对外的读写口径（与 {@code ItemEntity} 同一条纪律）。
+ */
+@Entity
+@Table(name = "T_SKILL")
+public class SkillEntity {
+
+    @Id
+    @Column(name = "SKILL_ID", length = 32, nullable = false)
+    private String skillId;
+
+    @Column(name = "SKILL_NAME", length = 200)
+    private String skillName;
+
+    @Column(name = "SKILL_DESC", length = 2000)
+    private String skillDesc;
+
+    /** 取字典 {@code SKILL_TYPE}；该项的 `num_value` 就是此类型允许的最高等级。 */
+    @Column(name = "SKILL_TYPE", length = 64)
+    private String skillType;
+
+    /** 1 起；上限取类型字典项的 `num_value`（为空 = 不限）。 */
+    @Column(name = "SKILL_LEVEL")
+    private Integer skillLevel;
+
+    /** 效果说明（规则相关，先用文本描述；数值部分在 {@code T_ATTR_VALUE}）。 */
+    @Column(name = "EFFECT_DESC", length = 2000)
+    private String effectDesc;
+
+    /** 消耗说明（规则相关，先用文本描述；数值部分在下面两列）。 */
+    @Column(name = "COST_DESC", length = 500)
+    private String costDesc;
+
+    /** 施放消耗的点数类型，取字典 {@code POINT_TYPE}；为空 = 不消耗点数。 */
+    @Column(name = "COST_POINT_TYPE", length = 64)
+    private String costPointType;
+
+    /** 每次施放消耗的点数（0~999；`cost_point_type` 为空时必须为 0）。 */
+    @Column(name = "COST_AMOUNT")
+    private Integer costAmount;
+
+    /** 状态，取字典 {@code ENABLE_STATUS}（{@link SkillStatuses}）。 */
+    @Column(name = "STATUS", length = 64)
+    private String status;
+
+    @Column(name = "CREATED_AT")
+    private LocalDateTime createdAt;
+
+    @Column(name = "UPDATED_AT")
+    private LocalDateTime updatedAt;
+
+    protected SkillEntity() {
+    }
+
+    /** 新建一个技能定义：主键与审计时间由服务层给，状态由服务层定（启用）。 */
+    static SkillEntity create(String skillId, LocalDateTime now) {
+        SkillEntity skill = new SkillEntity();
+        skill.skillId = skillId;
+        skill.createdAt = now;
+        skill.updatedAt = now;
+        return skill;
+    }
+
+    public String getSkillId() {
+        return skillId;
+    }
+
+    public String getSkillName() {
+        return skillName;
+    }
+
+    public void setSkillName(String skillName) {
+        this.skillName = skillName;
+    }
+
+    public String getSkillDesc() {
+        return skillDesc;
+    }
+
+    public void setSkillDesc(String skillDesc) {
+        this.skillDesc = skillDesc;
+    }
+
+    public String getSkillType() {
+        return skillType;
+    }
+
+    public void setSkillType(String skillType) {
+        this.skillType = skillType;
+    }
+
+    public Integer getSkillLevel() {
+        return skillLevel;
+    }
+
+    public void setSkillLevel(Integer skillLevel) {
+        this.skillLevel = skillLevel;
+    }
+
+    public String getEffectDesc() {
+        return effectDesc;
+    }
+
+    public void setEffectDesc(String effectDesc) {
+        this.effectDesc = effectDesc;
+    }
+
+    public String getCostDesc() {
+        return costDesc;
+    }
+
+    public void setCostDesc(String costDesc) {
+        this.costDesc = costDesc;
+    }
+
+    public String getCostPointType() {
+        return costPointType;
+    }
+
+    public void setCostPointType(String costPointType) {
+        this.costPointType = costPointType;
+    }
+
+    public Integer getCostAmount() {
+        return costAmount;
+    }
+
+    public void setCostAmount(Integer costAmount) {
+        this.costAmount = costAmount;
+    }
+
+    public String getStatus() {
+        return status;
+    }
+
+    public void setStatus(String status) {
+        this.status = status;
+    }
+
+    public LocalDateTime getCreatedAt() {
+        return createdAt;
+    }
+
+    public LocalDateTime getUpdatedAt() {
+        return updatedAt;
+    }
+
+    public void setUpdatedAt(LocalDateTime updatedAt) {
+        this.updatedAt = updatedAt;
+    }
+}

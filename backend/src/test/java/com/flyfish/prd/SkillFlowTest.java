@@ -1,0 +1,518 @@
+package com.flyfish.prd;
+
+import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.security.Roles;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 技能定义接口的端到端测试（契约 §36.3 / §36.4，批次 29）。
+ *
+ * 与 {@link TalentFlowTest} 是并行的一对（6 个端点同形），本类额外盯住**技能特有的两个消耗字段**
+ * 与 `40423`：
+ * - **B1** 管理员建 / 改 / 启停技能：视图 13 字段；`effects` 写 `T_ATTR_VALUE`
+ *   （`owner_type = SKILL`）且 PUT 整体替换；
+ * - **B2** 列表默认只出启用、管理员可查停用；非管理员传 `status=DISABLED` → `40300`；
+ * - **B3** 写接口只有管理员（`40300`，且 403 后无副作用）；
+ * - **B4** 未知 skillId：4 个按 id 定位的端点都是 `40423`；
+ * - **B5** 字段校验（名称 / 文本上限 / 类型 / 等级 / effects 全部 `40000`）；
+ * - **B6** 等级上限取类型字典项的 `num_value`（校验第 51 条；null = 不限，需构造）；
+ * - **B7** **消耗两字段联动**（`costPointType` 空 → `costAmount` 必须 0；非空 → POINT_TYPE 启用码值
+ *   且 1~999）；
+ * - **B8** 多条效果 / 负数 / 清空；
+ * - **B9** 读要登录，匿名 `401`。
+ *
+ * 数据用 {@link AbstractApiTest#suffix} 隔离，只断言"我造的在 / 不在"。
+ */
+class SkillFlowTest extends AbstractApiTest {
+
+    // ==================== B1：建 / 改 / 启停 + 消耗 + effects ====================
+
+    @Test
+    void adminCreatesUpdatesAndTogglesSkill() {
+        String admin = adminToken();
+        Map<String, Object> body = skillBody("测试技能-" + suffix);
+        body.put("skillDesc", "技能说明");
+        body.put("skillLevel", 2);
+        body.put("effectDesc", "精神 +2");
+        body.put("costDesc", "消耗 2 点职业点");
+        body.put("costPointType", "PROFESSION");
+        body.put("costAmount", 2);
+        body.put("effects", List.of(Map.of("attrCode", "SPIRIT", "numValue", 2)));
+
+        Map<String, Object> created = createSkill(admin, body);
+        String skillId = created.get("skillId").toString();
+        assertThat(skillId).as("skillId 由服务端生成").isNotBlank();
+        assertThat(created.get("skillName")).isEqualTo("测试技能-" + suffix);
+        assertThat(created.get("skillDesc")).isEqualTo("技能说明");
+        assertThat(created.get("skillType")).isEqualTo("ACTIVE");
+        assertThat(created.get("skillLevel")).isEqualTo(2);
+        assertThat(created.get("effectDesc")).isEqualTo("精神 +2");
+        assertThat(created.get("costDesc")).isEqualTo("消耗 2 点职业点");
+        assertThat(created.get("costPointType")).isEqualTo("PROFESSION");
+        assertThat(created.get("costAmount")).isEqualTo(2);
+        assertThat(created.get("status")).as("新建恒启用").isEqualTo("ENABLED");
+        // 视图字段形状是契约的一部分（§36.3 的 SkillView 13 项）
+        assertThat(created.keySet()).containsExactlyInAnyOrder(
+                "skillId", "skillName", "skillDesc", "skillType", "skillLevel", "effectDesc",
+                "costDesc", "costPointType", "costAmount", "effects", "status",
+                "createdAt", "updatedAt");
+        assertThat(effectsOf(created)).containsExactly(Map.of("attrCode", "SPIRIT", "numValue", 2));
+
+        // PUT 整体替换：类型 PASSIVE（上限 3）、等级 3、消耗换心灵点、可空文本不传 = 清空
+        Map<String, Object> update = new HashMap<>();
+        update.put("skillName", "改名技能-" + suffix);
+        update.put("skillType", "PASSIVE");
+        update.put("skillLevel", 3);
+        update.put("costPointType", "MIND");
+        update.put("costAmount", 4);
+        update.put("effects", List.of(Map.of("attrCode", "CONSTITUTION", "numValue", -1)));
+        ResponseEntity<Map> updatedResp = put("/api/skills/" + skillId, update, admin);
+        assertThat(updatedResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map<String, Object> updated = data(updatedResp);
+        assertThat(updated.get("skillName")).isEqualTo("改名技能-" + suffix);
+        assertThat(updated.get("skillType")).isEqualTo("PASSIVE");
+        assertThat(updated.get("skillLevel")).isEqualTo(3);
+        assertThat(updated.get("skillDesc")).as("PUT 不传描述 = 清空").isNull();
+        assertThat(updated.get("effectDesc")).as("PUT 不传效果说明 = 清空").isNull();
+        assertThat(updated.get("costDesc")).as("PUT 不传消耗说明 = 清空").isNull();
+        assertThat(updated.get("costPointType")).isEqualTo("MIND");
+        assertThat(updated.get("costAmount")).isEqualTo(4);
+        assertThat(updated.get("status")).as("PUT 不碰状态").isEqualTo("ENABLED");
+        assertThat(effectsOf(updated))
+                .containsExactly(Map.of("attrCode", "CONSTITUTION", "numValue", -1));
+
+        // 落库：定义列与效果行都真的改了
+        Map<String, Object> row = jdbc.queryForMap(
+                "select skill_name, skill_type, skill_level, cost_point_type, cost_amount "
+                        + "from public.t_skill where skill_id = ?", skillId);
+        assertThat(row.get("SKILL_NAME")).isEqualTo("改名技能-" + suffix);
+        assertThat(row.get("SKILL_TYPE")).isEqualTo("PASSIVE");
+        assertThat(row.get("SKILL_LEVEL")).isEqualTo(3);
+        assertThat(row.get("COST_POINT_TYPE")).isEqualTo("MIND");
+        assertThat(row.get("COST_AMOUNT")).isEqualTo(4);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_attr_value where owner_type = 'SKILL' and owner_id = ?",
+                Integer.class, skillId)).as("整体替换后旧效果不能残留").isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select attr_code from public.t_attr_value where owner_type = 'SKILL' and owner_id = ?",
+                String.class, skillId)).isEqualTo("CONSTITUTION");
+
+        // 启停 + 幂等
+        assertThat(data(post("/api/skills/" + skillId + "/disable", null, admin)).get("status"))
+                .isEqualTo("DISABLED");
+        assertThat(post("/api/skills/" + skillId + "/disable", null, admin).getStatusCode())
+                .as("重复停用幂等").isEqualTo(HttpStatus.OK);
+        assertThat(get("/api/skills/" + skillId, admin).getStatusCode())
+                .as("停用后详情仍可读").isEqualTo(HttpStatus.OK);
+        assertThat(data(post("/api/skills/" + skillId + "/enable", null, admin)).get("status"))
+                .isEqualTo("ENABLED");
+        assertThat(post("/api/skills/" + skillId + "/enable", null, admin).getStatusCode())
+                .as("重复启用幂等").isEqualTo(HttpStatus.OK);
+    }
+
+    // ==================== B2：列表的启用过滤 ====================
+
+    @Test
+    void listShowsOnlyEnabledAndAdminCanAskForDisabled() {
+        String admin = adminToken();
+        String shop = createShopAndLogin("it_skl_list_" + suffix);
+
+        String enabledId = createSkill(admin, skillBody("启用技能-" + suffix)).get("skillId").toString();
+        String disabledId = createSkill(admin, skillBody("停用技能-" + suffix))
+                .get("skillId").toString();
+        post("/api/skills/" + disabledId + "/disable", null, admin);
+
+        assertThat(skillIds(get("/api/skills", shop))).contains(enabledId).doesNotContain(disabledId);
+        assertThat(skillIds(get("/api/skills", admin))).contains(enabledId).doesNotContain(disabledId);
+
+        assertThat(skillIds(get("/api/skills?status=DISABLED", admin)))
+                .contains(disabledId).doesNotContain(enabledId);
+        assertError(get("/api/skills?status=DISABLED", shop),
+                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+        assertThat(skillIds(get("/api/skills?status=ENABLED", shop)))
+                .contains(enabledId).doesNotContain(disabledId);
+
+        assertParamInvalid(get("/api/skills?status=DELETED", admin));
+
+        post("/api/skills/" + disabledId + "/enable", null, admin);
+        assertThat(skillIds(get("/api/skills", shop))).contains(disabledId);
+    }
+
+    // ==================== B3：非管理员不能写 ====================
+
+    @Test
+    void shopAndPlayerCannotWriteSkills() {
+        String admin = adminToken();
+        String skillId = createSkill(admin, skillBody("非管理员目标技能-" + suffix))
+                .get("skillId").toString();
+        String shop = createShopAndLogin("it_skl_shop_" + suffix);
+        String player = createUserAndLogin("it_skl_ply_" + suffix, Roles.PLAYER);
+
+        for (String token : List.of(shop, player)) {
+            assertForbidden(post("/api/skills", skillBody("非管理员想建-" + suffix), token));
+            assertForbidden(put("/api/skills/" + skillId,
+                    skillBody("非管理员想改-" + suffix), token));
+            assertForbidden(post("/api/skills/" + skillId + "/enable", null, token));
+            assertForbidden(post("/api/skills/" + skillId + "/disable", null, token));
+        }
+
+        assertThat(jdbc.queryForObject(
+                "select skill_name from public.t_skill where skill_id = ?", String.class, skillId))
+                .isEqualTo("非管理员目标技能-" + suffix);
+        assertThat(data(get("/api/skills/" + skillId, admin)).get("status")).isEqualTo("ENABLED");
+    }
+
+    // ==================== B4：未知 ID ====================
+
+    /** 未知 skillId：4 个按 id 定位的端点都是 `404` + `40423`（契约 §36.4）。 */
+    @Test
+    void unknownSkillIdUsesSkillSpecificNotFoundCode() {
+        String admin = adminToken();
+        String missing = "it_missing_skill_" + suffix;
+
+        assertError(get("/api/skills/" + missing, admin),
+                HttpStatus.NOT_FOUND, ErrorCode.SKILL_NOT_FOUND);
+        assertError(put("/api/skills/" + missing, skillBody("不存在-" + suffix), admin),
+                HttpStatus.NOT_FOUND, ErrorCode.SKILL_NOT_FOUND);
+        assertError(post("/api/skills/" + missing + "/enable", null, admin),
+                HttpStatus.NOT_FOUND, ErrorCode.SKILL_NOT_FOUND);
+        assertError(post("/api/skills/" + missing + "/disable", null, admin),
+                HttpStatus.NOT_FOUND, ErrorCode.SKILL_NOT_FOUND);
+
+        // 两个码互不串用：天赋 ID 打到技能接口上仍是 40423
+        String talentId = createTalent(admin, talentBody("混淆天赋-" + suffix))
+                .get("talentId").toString();
+        assertError(get("/api/skills/" + talentId, admin),
+                HttpStatus.NOT_FOUND, ErrorCode.SKILL_NOT_FOUND);
+    }
+
+    // ==================== B5：字段校验 ====================
+
+    /**
+     * 名称 / 文本上限 / 类型 / 等级 / effects 的规则（契约 §36.4）：全部 `40000`。
+     * 每条只错一个字段；末尾的合法边界防止"判得过严"。
+     */
+    @Test
+    void fieldsAreValidated() {
+        String admin = adminToken();
+        String skillId = createSkill(admin, skillBody("校验目标技能-" + suffix))
+                .get("skillId").toString();
+
+        // 名称缺失 / 空白 / 超长
+        Map<String, Object> noName = skillBody("占位");
+        noName.remove("skillName");
+        assertParamInvalid(post("/api/skills", noName, admin));
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("占位"), "skillName", "   "), admin));
+        assertParamInvalid(post("/api/skills",
+                bodyWith(skillBody("占位"), "skillName", "长".repeat(201)), admin));
+
+        // 描述 / 效果说明 / 消耗说明超长
+        assertParamInvalid(post("/api/skills",
+                bodyWith(skillBody("长描述-" + suffix), "skillDesc", "字".repeat(2001)), admin));
+        assertParamInvalid(post("/api/skills",
+                bodyWith(skillBody("长效果-" + suffix), "effectDesc", "字".repeat(2001)), admin));
+        assertParamInvalid(post("/api/skills",
+                bodyWith(skillBody("长消耗-" + suffix), "costDesc", "字".repeat(501)), admin));
+
+        // 类型缺失 / 非法 / 混用别的字典码值
+        Map<String, Object> noType = skillBody("占位");
+        noType.remove("skillType");
+        assertParamInvalid(post("/api/skills", noType, admin));
+        assertParamInvalid(post("/api/skills",
+                bodyWith(skillBody("错类型-" + suffix), "skillType", "NO_SUCH_TYPE"), admin));
+        assertParamInvalid(post("/api/skills",
+                bodyWith(skillBody("混字典-" + suffix), "skillType", "GENERAL"), admin));
+
+        // 等级缺失 / < 1
+        Map<String, Object> noLevel = skillBody("占位");
+        noLevel.remove("skillLevel");
+        assertParamInvalid(post("/api/skills", noLevel, admin));
+        assertParamInvalid(post("/api/skills",
+                bodyWith(skillBody("零级-" + suffix), "skillLevel", 0), admin));
+        assertParamInvalid(post("/api/skills",
+                bodyWith(skillBody("负级-" + suffix), "skillLevel", -1), admin));
+
+        // effects 非法（技能与天赋共用同一套规则）
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("错属性-" + suffix),
+                "effects", List.of(Map.of("attrCode", "LUCK", "numValue", 1))), admin));
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("缺属性-" + suffix),
+                "effects", List.of(Map.of("numValue", 1))), admin));
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("缺数值-" + suffix),
+                "effects", List.of(Map.of("attrCode", "SPIRIT"))), admin));
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("重复属性-" + suffix),
+                "effects", List.of(
+                        Map.of("attrCode", "SPIRIT", "numValue", 1),
+                        Map.of("attrCode", "SPIRIT", "numValue", 2))), admin));
+        List<Object> nullEffect = new ArrayList<>();
+        nullEffect.add(null);
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("空效果-" + suffix),
+                "effects", nullEffect), admin));
+
+        // PUT 同一套规则
+        assertParamInvalid(put("/api/skills/" + skillId, Map.of(), admin));
+        assertParamInvalid(put("/api/skills/" + skillId,
+                bodyWith(skillBody("占位"), "skillName", "  "), admin));
+
+        // 边界值必须合法：名称 200、文本 2000、消耗说明 500
+        Map<String, Object> boundary = new HashMap<>();
+        boundary.put("skillName", "边".repeat(200));
+        boundary.put("skillType", "ACTIVE");
+        boundary.put("skillLevel", 5);
+        boundary.put("skillDesc", "字".repeat(2000));
+        boundary.put("effectDesc", "字".repeat(2000));
+        boundary.put("costDesc", "字".repeat(500));
+        assertThat(post("/api/skills", boundary, admin).getStatusCode())
+                .as("名称 200 / 文本 2000 / 消耗说明 500 是边界内合法值")
+                .isEqualTo(HttpStatus.OK);
+    }
+
+    // ==================== B6：等级上限取字典 num_value ====================
+
+    /**
+     * **等级上限取类型字典项的 `num_value`**（应用层校验第 51 条）。
+     * 种子：`ACTIVE` = 5、`PASSIVE` = 3；`num_value` 为空 = 不限需构造临时字典项；
+     * 停用的类型码必须 40000（能区分"只查存在、不看启用状态"）。
+     */
+    @Test
+    void levelLimitComesFromSkillTypeNumValue() {
+        String admin = adminToken();
+
+        // ACTIVE 上限 5：5 合法、6 越界
+        assertThat(post("/api/skills",
+                bodyWith(skillBody("主动五级-" + suffix), "skillLevel", 5), admin)
+                .getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertParamInvalid(post("/api/skills",
+                bodyWith(skillBody("主动六级-" + suffix), "skillLevel", 6), admin));
+
+        // PASSIVE 上限 3：3 合法、4 越界
+        Map<String, Object> passive = skillBody("被动三级-" + suffix);
+        passive.put("skillType", "PASSIVE");
+        passive.put("skillLevel", 3);
+        assertThat(post("/api/skills", passive, admin).getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map<String, Object> passiveTooHigh = skillBody("被动四级-" + suffix);
+        passiveTooHigh.put("skillType", "PASSIVE");
+        passiveTooHigh.put("skillLevel", 4);
+        assertParamInvalid(post("/api/skills", passiveTooHigh, admin));
+
+        // num_value 为空 = 不限（构造临时字典项，不动种子）
+        String unlimitedCode = seedTempSkillType("SKFREE", 1, null);
+        Map<String, Object> unlimited = skillBody("不限等级-" + suffix);
+        unlimited.put("skillType", unlimitedCode);
+        unlimited.put("skillLevel", 9999);
+        assertThat(post("/api/skills", unlimited, admin).getStatusCode())
+                .as("num_value 为空 = 不限，9999 级也应合法").isEqualTo(HttpStatus.OK);
+
+        // 类型码必须是启用码值
+        String disabledCode = seedTempSkillType("SKOFF", 0, new BigDecimal("5"));
+        Map<String, Object> disabledType = skillBody("停用类型-" + suffix);
+        disabledType.put("skillType", disabledCode);
+        disabledType.put("skillLevel", 1);
+        assertParamInvalid(post("/api/skills", disabledType, admin));
+    }
+
+    // ==================== B7：消耗两字段联动 ====================
+
+    /**
+     * `costPointType` / `costAmount` 是**成对**的（契约 §36.4）：
+     * 类型空 → 数量必须 0/空；类型非空 → 必须是 POINT_TYPE 启用码值且数量 1~999。
+     * 能区分"两个字段各自校验、不看联动"（错配组合会 200）、"不消耗时把 null 出成 null"
+     * （读响应应为 0）与"只判范围不判字典"（乱填类型会 200）。
+     */
+    @Test
+    void costFieldsAreLinked() {
+        String admin = adminToken();
+
+        // 类型空但数量非 0 → 40000
+        assertParamInvalid(post("/api/skills",
+                bodyWith(skillBody("错配一-" + suffix), "costAmount", 2), admin));
+        // 类型非空但数量缺省 → 40000
+        assertParamInvalid(post("/api/skills",
+                bodyWith(skillBody("错配二-" + suffix), "costPointType", "PROFESSION"), admin));
+        // 类型非空但数量 0 → 40000（有类型的消耗至少要 1 点）
+        Map<String, Object> zeroWithType = skillBody("错配三-" + suffix);
+        zeroWithType.put("costPointType", "PROFESSION");
+        zeroWithType.put("costAmount", 0);
+        assertParamInvalid(post("/api/skills", zeroWithType, admin));
+        // 数量越界 1000 → 40000
+        Map<String, Object> tooMuch = skillBody("越界数量-" + suffix);
+        tooMuch.put("costPointType", "PROFESSION");
+        tooMuch.put("costAmount", 1000);
+        assertParamInvalid(post("/api/skills", tooMuch, admin));
+        // 类型不是 POINT_TYPE 的启用码值 → 40000
+        Map<String, Object> badType = skillBody("错点数类型-" + suffix);
+        badType.put("costPointType", "NO_SUCH_POINT");
+        badType.put("costAmount", 1);
+        assertParamInvalid(post("/api/skills", badType, admin));
+
+        // 停用的 POINT_TYPE 码值也不能用（构造临时字典项）
+        String disabledPointCode = seedTempPointType("PTOFF", 0);
+        Map<String, Object> disabledPoint = skillBody("停用点数-" + suffix);
+        disabledPoint.put("costPointType", disabledPointCode);
+        disabledPoint.put("costAmount", 1);
+        assertParamInvalid(post("/api/skills", disabledPoint, admin));
+
+        // 合法：完全不消耗（两字段都不传）→ 读响应 costPointType null / costAmount 0
+        Map<String, Object> free = createSkill(admin, skillBody("不消耗技能-" + suffix));
+        assertThat(free.get("costPointType")).isNull();
+        assertThat(free.get("costAmount")).as("不消耗时数量恒为 0（不是 null）").isEqualTo(0);
+
+        // 合法边界：数量 1 与 999 都能过
+        for (int amount : List.of(1, 999)) {
+            Map<String, Object> paid = skillBody("消耗" + amount + "-" + suffix);
+            paid.put("costPointType", "PROFESSION");
+            paid.put("costAmount", amount);
+            assertThat(post("/api/skills", paid, admin).getStatusCode())
+                    .as("costAmount=%s 应当在 1..999 内合法", amount).isEqualTo(HttpStatus.OK);
+        }
+    }
+
+    // ==================== B8：多条效果 + 负数 + 清空 ====================
+
+    @Test
+    void effectsSupportMultipleAttrsAndNegativeValues() {
+        String admin = adminToken();
+        Map<String, Object> body = skillBody("多效果技能-" + suffix);
+        body.put("effects", List.of(
+                Map.of("attrCode", "STRENGTH", "numValue", 2),
+                Map.of("attrCode", "AGILITY", "numValue", -1)));
+        String skillId = createSkill(admin, body).get("skillId").toString();
+
+        Map<String, Object> detail = data(get("/api/skills/" + skillId, admin));
+        assertThat(effectsOf(detail)).containsExactly(
+                Map.of("attrCode", "AGILITY", "numValue", -1),
+                Map.of("attrCode", "STRENGTH", "numValue", 2));
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_attr_value where owner_type = 'SKILL' and owner_id = ?",
+                Integer.class, skillId)).isEqualTo(2);
+
+        ResponseEntity<Map> cleared = put("/api/skills/" + skillId,
+                skillBody("多效果技能-" + suffix), admin);
+        assertThat(cleared.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(effectsOf(data(cleared))).isEmpty();
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_attr_value where owner_type = 'SKILL' and owner_id = ?",
+                Integer.class, skillId)).isZero();
+    }
+
+    // ==================== B9：谁能读 ====================
+
+    @Test
+    void anonymousCannotReadButAnyLoggedInUserCan() {
+        String admin = adminToken();
+        String skillId = createSkill(admin, skillBody("可读技能-" + suffix))
+                .get("skillId").toString();
+
+        ResponseEntity<Map> anonymous = get("/api/skills", null);
+        assertThat(anonymous.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(anonymous.getBody().get("code")).isEqualTo(ErrorCode.UNAUTHORIZED.code());
+        assertThat(get("/api/skills/" + skillId, null).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        String player = createUserAndLogin("it_skl_read_" + suffix, Roles.PLAYER);
+        assertThat(get("/api/skills", player).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(get("/api/skills/" + skillId, player).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    // ==================== 辅助 ====================
+
+    private String adminToken() {
+        return createUserAndLogin("it_skl_admin_" + suffix, Roles.ADMIN);
+    }
+
+    /** 建技能的最小合法请求体：类型 ACTIVE（上限 5）、等级 1、不消耗点数。 */
+    private Map<String, Object> skillBody(String skillName) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("skillName", skillName);
+        body.put("skillType", "ACTIVE");
+        body.put("skillLevel", 1);
+        return body;
+    }
+
+    private Map<String, Object> bodyWith(Map<String, Object> body, String field, Object value) {
+        Map<String, Object> copy = new HashMap<>(body);
+        copy.put(field, value);
+        return copy;
+    }
+
+    /** 建一条天赋（本类只在"两个 404 码不串用"用例里用一次）：最小合法请求体。 */
+    private Map<String, Object> talentBody(String talentName) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("talentName", talentName);
+        body.put("talentType", "GENERAL");
+        body.put("talentLevel", 1);
+        return body;
+    }
+
+    private Map<String, Object> createTalent(String admin, Map<String, Object> body) {
+        ResponseEntity<Map> resp = post("/api/talents", body, admin);
+        assertThat(resp.getStatusCode()).as("建天赋应当成功：%s", resp.getBody())
+                .isEqualTo(HttpStatus.OK);
+        return data(resp);
+    }
+
+    private Map<String, Object> createSkill(String admin, Map<String, Object> body) {
+        ResponseEntity<Map> resp = post("/api/skills", body, admin);
+        assertThat(resp.getStatusCode()).as("建技能应当成功：%s", resp.getBody())
+                .isEqualTo(HttpStatus.OK);
+        return data(resp);
+    }
+
+    private List<String> skillIds(ResponseEntity<Map> resp) {
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        return dataList(resp).stream().map(row -> row.get("skillId").toString()).toList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> effectsOf(Map<String, Object> view) {
+        Object effects = view.get("effects");
+        assertThat(effects).as("视图应带 effects 数组").isInstanceOf(List.class);
+        return (List<Map<String, Object>>) effects;
+    }
+
+    /** 直接落一条**临时** SKILL_TYPE 字典项（suffix 隔离，不动种子），返回码值。 */
+    private String seedTempSkillType(String prefix, int status, BigDecimal numValue) {
+        String code = prefix + "_" + suffix.toUpperCase(Locale.ROOT);
+        jdbc.update("insert into public.t_dict_item "
+                        + "(dict_id, dict_type, item_code, item_label, sort_no, status, num_value,"
+                        + " created_at, updated_at) "
+                        + "values (?, 'SKILL_TYPE', ?, ?, 90, ?, ?, current_timestamp, current_timestamp)",
+                "itd_" + suffix + "_" + code, code, "临时技能类型-" + code, status, numValue);
+        return code;
+    }
+
+    /** 直接落一条**临时** POINT_TYPE 字典项（suffix 隔离，不动种子），返回码值。 */
+    private String seedTempPointType(String prefix, int status) {
+        String code = prefix + "_" + suffix.toUpperCase(Locale.ROOT);
+        jdbc.update("insert into public.t_dict_item "
+                        + "(dict_id, dict_type, item_code, item_label, sort_no, status, num_value,"
+                        + " created_at, updated_at) "
+                        + "values (?, 'POINT_TYPE', ?, ?, 90, ?, null, current_timestamp, current_timestamp)",
+                "itd_" + suffix + "_" + code, code, "临时点数类型-" + code, status);
+        return code;
+    }
+
+    private void assertParamInvalid(ResponseEntity<Map> resp) {
+        assertError(resp, HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+    }
+
+    private void assertForbidden(ResponseEntity<Map> resp) {
+        assertError(resp, HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+    }
+
+    private void assertError(ResponseEntity<Map> resp, HttpStatus status, ErrorCode code) {
+        assertThat(resp.getStatusCode()).isEqualTo(status);
+        assertThat(resp.getBody().get("code")).as("错误码（body=%s）", resp.getBody())
+                .isEqualTo(code.code());
+    }
+}

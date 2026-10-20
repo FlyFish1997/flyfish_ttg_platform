@@ -18,6 +18,10 @@ import java.time.LocalDateTime;
  * **职业等级经验曲线不在这里**：`T_PROFESSION_LEVEL_EXP` 是另一张表、另属成长批次（§27.8），
  * 所以本实体没有等级 / 经验字段——它们长在角色卡上（`profession_level` / `profession_exp`）。
  *
+ * 批次 29（契约 §36.2）加 `skill_slot_limit`：同时装配技能的数量上限（0~99，0 = 不能装配；
+ * **库内为空按 3 读**）。它是批次 30「装配校验第 52 条」的唯一数据来源——上限按职业配，
+ * 天赋不设数量上限，所以这个列只出现在职业上。
+ *
  * `reserve_1/2/3` 刻意不映射：本期没有对外的读写口径（与 {@code ItemEntity} 同一条纪律）。
  */
 @Entity
@@ -33,6 +37,10 @@ public class ProfessionEntity {
 
     @Column(name = "PROFESSION_DESC", length = 2000)
     private String professionDesc;
+
+    /** 同时装配技能的数量上限（0~99；0 = 不能装配技能；库内为空按 3 读，契约 §36.2）。 */
+    @Column(name = "SKILL_SLOT_LIMIT")
+    private Integer skillSlotLimit;
 
     /** 状态，取字典 {@code ENABLE_STATUS}（{@link ProfessionStatuses}）。 */
     @Column(name = "STATUS", length = 64)
@@ -74,6 +82,14 @@ public class ProfessionEntity {
 
     public void setProfessionDesc(String professionDesc) {
         this.professionDesc = professionDesc;
+    }
+
+    public Integer getSkillSlotLimit() {
+        return skillSlotLimit;
+    }
+
+    public void setSkillSlotLimit(Integer skillSlotLimit) {
+        this.skillSlotLimit = skillSlotLimit;
     }
 
     public String getStatus() {

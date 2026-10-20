@@ -1,37 +1,55 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { adminDictApi, professionApi, raceApi } from '../../api/endpoints'
+import { adminDictApi, professionApi, raceApi, skillApi, talentApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
-import type { DictGroupView, DictItemView, ProfessionView, RaceView } from '../../api/types'
+import type {
+  AbilityEffectsView,
+  DictGroupView,
+  DictItemView,
+  ProfessionView,
+  RaceView,
+  SaveSkillRequest,
+  SaveTalentRequest,
+  SkillView,
+  TalentView
+} from '../../api/types'
 
 /**
- * 管理员 · 基础数据维护（`docs/接口契约.md` **§35.4 / §35.5**，批次 28 · D30）。
+ * 管理员 · 基础数据维护（`docs/接口契约.md` **§35.4 / §35.5** 批次 28 · D30；
+ * **§36.3 / §36.5** 批次 29 · D44-a 扩展）。
  *
- * 三个页签、两套端点：
+ * **五个页签**、四套端点：
  * 1. **字典**：`GET /api/admin/dicts`（**全量含停用**）+ 4 个写端点（新增 / 改名称排序颜色 / 启用 / 停用）。
  *    公开读 `GET /api/dicts` **一行未改**：停用后立刻从公开读消失、再启用立刻恢复，所以本页的
  *    「停用」只该改**状态列**，不该让行消失（§35.2）；
- * 2. **种族 / 职业**：复用批次 20 已冻结的 12 个端点（§27.2，**后端零改动**）。列表 =
- *    `GET /api/races`（启用）∪ `GET /api/races?status=DISABLED`（管理员）按 `raceId` 合并去重。
+ * 2. **种族 / 职业**：复用批次 20 已冻结的 12 个端点（§27.2）。列表 =
+ *    `GET /api/races`（启用）∪ `GET /api/races?status=DISABLED`（管理员）按 `raceId` 合并去重；
+ *    批次 29 起每行多「自带能力」弹窗（`GET/PUT .../abilities`，整体替换清单，§36.3），
+ *    职业表单 / 列表多 `skillSlotLimit`（0~99，0 = 不能装配技能，空按 3 读）；
+ * 3. **天赋 / 技能**：批次 29 新增（§36.3）——定义 6 端点 × 2，效果写 `T_ATTR_VALUE`
+ *    （`owner_type = TALENT / SKILL`，属性取字典 `CHAR_ATTR`），本批只存不算（§36.6）。
  *
  * 四条必须由界面体现的口径（照抄契约，不在这里另解释）：
- * - **没有删除**：字典码值 / 种族 / 职业都只停用（§35.2「无删除路由」/ §27.8）；
+ * - **没有删除**：字典码值 / 种族 / 职业 / 天赋 / 技能都只停用（§35.2 / §27.8 / §36.1）；
  * - **代码列只读**：字典的改接口 `PUT .../items/{id}` **不收 `itemCode`**（§35.2），所以编辑弹窗里
  *   `itemCode` 是禁用输入框；`status` 走独立启停端点，`PUT` 也不收；
  * - **新建码值恒启用**，且 `dictType` 必须已存在——本页**不提供「新增字典类型」**（§35.1 不做）；
- * - **枚举中文一律走字典**（约定 6）：状态列用 `ENABLE_STATUS` 的文案，不在这里硬编码另一种说法。
+ * - **枚举中文一律走字典**（约定 6）：状态列用 `ENABLE_STATUS` 的文案，天赋 / 技能类型与
+ *   消耗点类型分别用 `TALENT_TYPE` / `SKILL_TYPE` / `POINT_TYPE`，效果属性用 `CHAR_ATTR`。
  *
- * 错误码按后端 `code` 分支提示（§35.3 / §27.4）：`40932` 码值重复（停用项也占名）/ `40421` 字典项不存在 /
- * `40417` / `40418` 种族 / 职业不存在 / `40000` 参数不合法 / `40300` 非管理员。
+ * 错误码按后端 `code` 分支提示（§35.3 / §27.4 / §36.4）：`40932` 码值重复（停用项也占名）/
+ * `40421` 字典项不存在 / `40422` / `40423` 天赋 / 技能不存在 / `40417` / `40418` 种族 / 职业不存在 /
+ * `40000` 参数不合法 / `40300` 非管理员。
  *
  * 路由：`/admin/base-data`，`meta.adminOnly`（店家 / 玩家敲 URL 会被守卫挡回自己的首页）。
  */
 
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
-type TabName = 'dict' | 'race' | 'profession'
+/** 五个页签：字典（D30）/ 种族 / 职业（批次 20+28）/ 天赋 / 技能（批次 29 · D44-a）。 */
+type TabName = 'dict' | 'race' | 'profession' | 'talent' | 'skill'
 
 const isAdmin = computed(() => auth.isAdmin.value)
 const activeTab = ref<TabName>('dict')
@@ -46,7 +64,11 @@ const COLOR_RE = /^#[0-9A-Fa-f]{6}$/
 function hintOf(code: number): string {
   switch (code) {
     case 40000:
-      return '参数不合法：码值需匹配 ^[A-Z][A-Z0-9_]{0,63}$、名称必填 ≤ 200、排序 0..9999、颜色 #RRGGBB'
+      return (
+        '参数不合法：请对照契约 §35.3 / §36.4 检查字段——码值 ^[A-Z][A-Z0-9_]{0,63}$、名称必填 ≤ 200、' +
+        '排序 0..9999、颜色 #RRGGBB、等级 ≥ 1 且不超过类型字典项的 num_value、' +
+        '效果属性取字典 CHAR_ATTR 且同一属性不能重复、消耗点数量 0~999、技能装配上限 0~99'
+      )
     case 40300:
       return '需要管理员账号（基础数据只有管理员能维护）'
     case 40417:
@@ -55,6 +77,10 @@ function hintOf(code: number): string {
       return '职业不存在（可能刚被别的管理员处理过），刷新列表再试'
     case 40421:
       return '字典项不存在，或它不属于这个字典类型，刷新列表再试'
+    case 40422:
+      return '天赋不存在（可能刚被别的管理员处理过），刷新列表再试'
+    case 40423:
+      return '技能不存在（可能刚被别的管理员处理过），刷新列表再试'
     case 40932:
       return '该字典类型下已存在这个码值（**停用项也占名**），换一个 code 或先启用旧项'
     default:
@@ -504,13 +530,19 @@ async function loadProfessions(): Promise<void> {
 interface ProfessionForm {
   professionName: string
   professionDesc: string
+  /** 同时装配技能数量上限（0~99，0 = 不能装配技能；契约 §36.3 / §36.4）。 */
+  skillSlotLimit: number | undefined
 }
 
 const professionDialogVisible = ref(false)
 const professionEditingId = ref('')
 const professionSaving = ref(false)
 const professionFormError = ref('')
-const professionForm = reactive<ProfessionForm>({ professionName: '', professionDesc: '' })
+const professionForm = reactive<ProfessionForm>({
+  professionName: '',
+  professionDesc: '',
+  skillSlotLimit: 3
+})
 
 const professionDialogTitle = computed(() =>
   professionEditingId.value === '' ? '新建职业' : '编辑职业'
@@ -520,6 +552,8 @@ function openProfessionCreate(): void {
   professionEditingId.value = ''
   professionForm.professionName = ''
   professionForm.professionDesc = ''
+  // 契约 §36.3：不传 = 后端按 3 处理；表单默认就显示 3，避免"看起来没填"却被按 3 存
+  professionForm.skillSlotLimit = 3
   professionFormError.value = ''
   professionDialogVisible.value = true
 }
@@ -528,6 +562,8 @@ function openProfessionEdit(row: ProfessionView): void {
   professionEditingId.value = row.professionId
   professionForm.professionName = row.professionName
   professionForm.professionDesc = row.professionDesc ?? ''
+  // 后端把库内为空读成 3（§36.3）；这里兜一次，避免 `undefined` 让输入框空着
+  professionForm.skillSlotLimit = row.skillSlotLimit ?? 3
   professionFormError.value = ''
   professionDialogVisible.value = true
 }
@@ -542,6 +578,13 @@ function validateProfessionForm(): string {
   }
   if (professionForm.professionDesc.length > 2000) {
     return '职业说明最长 2000 个字符'
+  }
+  const slotLimit = professionForm.skillSlotLimit
+  if (slotLimit === undefined || slotLimit === null || !Number.isInteger(slotLimit)) {
+    return '技能装配数量上限必填（0~99 的整数，0 = 不能装配技能）'
+  }
+  if (slotLimit < 0 || slotLimit > 99) {
+    return `技能装配数量上限必须在 0~99 之间（契约 §36.4）：实际 ${slotLimit}`
   }
   return ''
 }
@@ -559,7 +602,9 @@ async function submitProfession(): Promise<void> {
   }
   const body = {
     professionName: professionForm.professionName.trim(),
-    professionDesc: professionForm.professionDesc.trim() || null
+    professionDesc: professionForm.professionDesc.trim() || null,
+    // 0 是合法值（= 不能装配技能），所以不能用 `|| 3` 之类把 0 吞掉
+    skillSlotLimit: Number(professionForm.skillSlotLimit)
   }
   professionSaving.value = true
   try {
@@ -613,6 +658,664 @@ async function toggleProfession(row: ProfessionView): Promise<void> {
 }
 
 // =====================================================================================
+// 页签四 / 五：天赋与技能定义（契约 §36.3 / §36.5，批次 29 · D44-a）
+//
+// 两个页签共用一套形态：表格 + 弹窗（名称 / 描述 / 效果说明 / 类型（显示等级上限）/ 等级 /
+// 效果行（属性 CHAR_ATTR + 数值，可增删），技能另有消耗点类型 + 数量 + 消耗说明）。
+// 口径（照抄契约，别在页面里另解释）：
+// - 列表默认只出启用项；管理员列表 = 启用 ∪ `?status=DISABLED`（与种族 / 职业同一套合并写法）；
+// - 新建恒 `status = ENABLED`；`PUT` **整体替换**（可空字段传 null = 清空、`effects` 不传 = 清空），
+//   **不收 `status`**（启停走独立端点、幂等）；**没有删除**（§36.1）；
+// - **等级上限取类型字典项的 `num_value`**（为空 = 不限）——前端用 max 先拦一次，后端仍独立判 `40000`；
+// - 效果写 `T_ATTR_VALUE`（`owner_type = TALENT / SKILL`，属性取字典 `CHAR_ATTR`），**本批只存不算**
+//   （§36.6 效力边界③：角色 / 战斗里天赋 / 技能修正仍按 0 计，D42 再改公式）。
+// =====================================================================================
+
+interface EffectFormRow {
+  attrCode: string
+  numValue: number | undefined
+}
+
+const attrItems = computed(() => dict.items('CHAR_ATTR'))
+const talentTypeItems = computed(() => dict.items('TALENT_TYPE'))
+const skillTypeItems = computed(() => dict.items('SKILL_TYPE'))
+const pointTypeItems = computed(() => dict.items('POINT_TYPE'))
+
+/** 类型字典项的等级上限（`num_value`，契约 §36.2；`null` = 不限）。 */
+function levelCapOf(items: DictItemView[], code: string): number | null {
+  const cap = items.find((i) => i.itemCode === code)?.numValue
+  return cap === null || cap === undefined ? null : Number(cap)
+}
+
+/** 类型下拉文案：**显示该类型等级上限**（§36.5 明确要求）。 */
+function typeOptionLabel(items: DictItemView[], code: string): string {
+  const label = items.find((i) => i.itemCode === code)?.itemLabel ?? code
+  const cap = levelCapOf(items, code)
+  return cap === null ? `${label}（不限等级）` : `${label}（等级上限 ${cap}）`
+}
+
+/** 效果行校验（镜像 §36.4：属性必须是 CHAR_ATTR 启用码值、数值必填、同一属性不能重复）。 */
+function validateEffects(rows: EffectFormRow[]): string {
+  const seen = new Set<string>()
+  for (const [index, row] of rows.entries()) {
+    if (!row.attrCode) {
+      return `第 ${index + 1} 条效果没选属性（取字典 CHAR_ATTR）`
+    }
+    if (seen.has(row.attrCode)) {
+      return `属性「${dict.label('CHAR_ATTR', row.attrCode) || row.attrCode}」出现了两次：同一属性只能配一条效果`
+    }
+    seen.add(row.attrCode)
+    if (row.numValue === undefined || row.numValue === null || !Number.isFinite(row.numValue)) {
+      return `第 ${index + 1} 条效果的数值必填（整数，可负）`
+    }
+    if (!Number.isInteger(row.numValue)) {
+      return `第 ${index + 1} 条效果的数值必须是整数`
+    }
+  }
+  return ''
+}
+
+/** 效果行 → 请求体（空行已经被校验挡下，这里才把数值转 Number）。 */
+function effectsPayload(rows: EffectFormRow[]): AbilityEffectsView[] {
+  return rows.map((row) => ({ attrCode: row.attrCode, numValue: Number(row.numValue) }))
+}
+
+/** 列表里的效果文案：有数值行就列出「属性 ±N」，否则退回效果说明。 */
+function effectsLabelOf(effects: AbilityEffectsView[] | undefined, effectDesc: string | null): string {
+  if (!effects || effects.length === 0) {
+    return effectDesc || '—'
+  }
+  return effects
+    .map((e) => `${dict.label('CHAR_ATTR', e.attrCode) || e.attrCode} ${e.numValue >= 0 ? '+' : ''}${e.numValue}`)
+    .join('、')
+}
+
+// ---------- 页签四：天赋 ----------
+
+const talents = ref<TalentView[]>([])
+const talentLoading = ref(false)
+const talentError = ref('')
+/** 正在启用 / 停用的那一行（防连点）。 */
+const talentActingId = ref('')
+
+const talentRowViews = computed(() =>
+  talents.value.map((t) => ({
+    ...t,
+    typeLabel: dict.label('TALENT_TYPE', t.talentType),
+    statusLabel: statusCodeLabel(t.status),
+    statusTag: statusTagOf(t.status),
+    isEnabled: t.status === 'ENABLED',
+    effectsText: effectsLabelOf(t.effects, t.effectDesc)
+  }))
+)
+
+/** 启用 ∪ 停用，按 `talentId` 去重合并（管理员列表含停用项，§36.3）。 */
+async function loadTalents(): Promise<void> {
+  if (!isAdmin.value) {
+    talents.value = []
+    return
+  }
+  talentLoading.value = true
+  talentError.value = ''
+  try {
+    const [enabled, disabled] = await Promise.all([talentApi.list(), talentApi.listDisabled()])
+    const merged = new Map<string, TalentView>()
+    for (const t of [...(enabled ?? []), ...(disabled ?? [])]) {
+      if (t?.talentId && !merged.has(t.talentId)) {
+        merged.set(t.talentId, t)
+      }
+    }
+    talents.value = Array.from(merged.values())
+  } catch (e) {
+    talents.value = []
+    talentError.value = errText(e)
+  } finally {
+    talentLoading.value = false
+  }
+}
+
+interface TalentForm {
+  talentName: string
+  talentDesc: string
+  effectDesc: string
+  talentType: string
+  talentLevel: number | undefined
+  effects: EffectFormRow[]
+}
+
+const talentDialogVisible = ref(false)
+const talentEditingId = ref('')
+const talentSaving = ref(false)
+const talentFormError = ref('')
+const talentForm = reactive<TalentForm>({
+  talentName: '',
+  talentDesc: '',
+  effectDesc: '',
+  talentType: '',
+  talentLevel: 1,
+  effects: []
+})
+
+const talentDialogTitle = computed(() => (talentEditingId.value === '' ? '新建天赋' : '编辑天赋'))
+const talentLevelCap = computed(() => levelCapOf(talentTypeItems.value, talentForm.talentType))
+
+function resetTalentForm(): void {
+  talentForm.talentName = ''
+  talentForm.talentDesc = ''
+  talentForm.effectDesc = ''
+  talentForm.talentType = ''
+  talentForm.talentLevel = 1
+  talentForm.effects = []
+  talentFormError.value = ''
+}
+
+function openTalentCreate(): void {
+  talentEditingId.value = ''
+  resetTalentForm()
+  talentDialogVisible.value = true
+}
+
+function openTalentEdit(row: TalentView): void {
+  talentEditingId.value = row.talentId
+  resetTalentForm()
+  talentForm.talentName = row.talentName
+  talentForm.talentDesc = row.talentDesc ?? ''
+  talentForm.effectDesc = row.effectDesc ?? ''
+  talentForm.talentType = row.talentType
+  talentForm.talentLevel = row.talentLevel
+  talentForm.effects = (row.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
+  talentDialogVisible.value = true
+}
+
+/** 类型变化：若当前等级超过新类型的上限，就压到上限（后端仍会独立判 40000）。 */
+function onTalentTypeChange(): void {
+  const cap = talentLevelCap.value
+  const level = talentForm.talentLevel ?? 1
+  if (level < 1) {
+    talentForm.talentLevel = 1
+  } else if (cap !== null && level > cap) {
+    talentForm.talentLevel = cap
+  }
+}
+
+function addTalentEffect(): void {
+  talentForm.effects.push({ attrCode: '', numValue: undefined })
+}
+
+function removeTalentEffect(index: number): void {
+  talentForm.effects.splice(index, 1)
+}
+
+function validateTalentForm(): string {
+  const name = talentForm.talentName.trim()
+  if (name === '') {
+    return '天赋名称必填'
+  }
+  if (name.length > 200) {
+    return '天赋名称最长 200 个字符'
+  }
+  if (talentForm.talentDesc.length > 2000) {
+    return '天赋描述最长 2000 个字符'
+  }
+  if (talentForm.effectDesc.length > 2000) {
+    return '效果说明最长 2000 个字符'
+  }
+  if (!talentForm.talentType) {
+    return '天赋类型必填（取字典 TALENT_TYPE）'
+  }
+  const level = talentForm.talentLevel
+  if (level === undefined || level === null || !Number.isInteger(level) || level < 1) {
+    return '等级必须是 ≥ 1 的整数'
+  }
+  const cap = talentLevelCap.value
+  if (cap !== null && level > cap) {
+    return `等级不能超过类型「${dict.label('TALENT_TYPE', talentForm.talentType)}」的上限 ${cap}（取字典 TALENT_TYPE 的 num_value）`
+  }
+  return validateEffects(talentForm.effects)
+}
+
+async function submitTalent(): Promise<void> {
+  talentFormError.value = ''
+  if (!isAdmin.value) {
+    talentFormError.value = '只有管理员能维护天赋'
+    return
+  }
+  const invalid = validateTalentForm()
+  if (invalid !== '') {
+    talentFormError.value = invalid
+    return
+  }
+  const body: SaveTalentRequest = {
+    talentName: talentForm.talentName.trim(),
+    talentDesc: talentForm.talentDesc.trim() || null,
+    talentType: talentForm.talentType,
+    talentLevel: Number(talentForm.talentLevel),
+    effectDesc: talentForm.effectDesc.trim() || null,
+    effects: effectsPayload(talentForm.effects)
+  }
+  talentSaving.value = true
+  try {
+    if (talentEditingId.value === '') {
+      const created = await talentApi.create(body)
+      ElMessage.success(`天赋「${created.talentName}」已创建（默认启用）`)
+    } else {
+      const updated = await talentApi.update(talentEditingId.value, body)
+      ElMessage.success(`天赋「${updated.talentName}」已保存`)
+    }
+    talentDialogVisible.value = false
+    await loadTalents()
+  } catch (e) {
+    // 40000 = 等级超类型上限 / 效果属性非法 / 名称非法；40422 = 天赋没了；40300 = 不是管理员
+    talentFormError.value = errText(e)
+  } finally {
+    talentSaving.value = false
+  }
+}
+
+async function toggleTalent(row: TalentView): Promise<void> {
+  const enable = row.status !== 'ENABLED'
+  try {
+    await ElMessageBox.confirm(
+      enable
+        ? `确定启用天赋「${row.talentName}」吗？启用后它才会出现在「自带能力」的可选列表里。`
+        : `确定停用天赋「${row.talentName}」吗？停用只挡「新授予 / 新写入」，已有清单与历史行不重写（§36.6），随时可以重新启用。`,
+      enable ? '启用天赋' : '停用天赋',
+      { type: enable ? 'info' : 'warning', confirmButtonText: enable ? '确认启用' : '确认停用', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+
+  talentActingId.value = row.talentId
+  talentError.value = ''
+  try {
+    if (enable) {
+      await talentApi.enable(row.talentId)
+      ElMessage.success(`已启用「${row.talentName}」`)
+    } else {
+      await talentApi.disable(row.talentId)
+      ElMessage.success(`已停用「${row.talentName}」`)
+    }
+    await loadTalents()
+  } catch (e) {
+    talentError.value = errText(e)
+    ElMessage.error(talentError.value)
+  } finally {
+    talentActingId.value = ''
+  }
+}
+
+// ---------- 页签五：技能（与天赋一一对应，多消耗点类型 / 数量 / 消耗说明）----------
+
+const skills = ref<SkillView[]>([])
+const skillLoading = ref(false)
+const skillError = ref('')
+const skillActingId = ref('')
+
+/** 消耗文案：不消耗点数时显示「不消耗」，否则「职业点 2」（中文取字典 POINT_TYPE）。 */
+function costLabelOf(costPointType: string | null, costAmount: number | null): string {
+  if (!costPointType) {
+    return '不消耗'
+  }
+  return `${dict.label('POINT_TYPE', costPointType) || costPointType} ${costAmount ?? 0}`
+}
+
+const skillRowViews = computed(() =>
+  skills.value.map((s) => ({
+    ...s,
+    typeLabel: dict.label('SKILL_TYPE', s.skillType),
+    statusLabel: statusCodeLabel(s.status),
+    statusTag: statusTagOf(s.status),
+    isEnabled: s.status === 'ENABLED',
+    costText: costLabelOf(s.costPointType, s.costAmount),
+    effectsText: effectsLabelOf(s.effects, s.effectDesc)
+  }))
+)
+
+async function loadSkills(): Promise<void> {
+  if (!isAdmin.value) {
+    skills.value = []
+    return
+  }
+  skillLoading.value = true
+  skillError.value = ''
+  try {
+    const [enabled, disabled] = await Promise.all([skillApi.list(), skillApi.listDisabled()])
+    const merged = new Map<string, SkillView>()
+    for (const s of [...(enabled ?? []), ...(disabled ?? [])]) {
+      if (s?.skillId && !merged.has(s.skillId)) {
+        merged.set(s.skillId, s)
+      }
+    }
+    skills.value = Array.from(merged.values())
+  } catch (e) {
+    skills.value = []
+    skillError.value = errText(e)
+  } finally {
+    skillLoading.value = false
+  }
+}
+
+interface SkillForm {
+  skillName: string
+  skillDesc: string
+  effectDesc: string
+  skillType: string
+  skillLevel: number | undefined
+  costPointType: string
+  costAmount: number | undefined
+  costDesc: string
+  effects: EffectFormRow[]
+}
+
+const skillDialogVisible = ref(false)
+const skillEditingId = ref('')
+const skillSaving = ref(false)
+const skillFormError = ref('')
+const skillForm = reactive<SkillForm>({
+  skillName: '',
+  skillDesc: '',
+  effectDesc: '',
+  skillType: '',
+  skillLevel: 1,
+  costPointType: '',
+  costAmount: 0,
+  costDesc: '',
+  effects: []
+})
+
+const skillDialogTitle = computed(() => (skillEditingId.value === '' ? '新建技能' : '编辑技能'))
+const skillLevelCap = computed(() => levelCapOf(skillTypeItems.value, skillForm.skillType))
+
+function resetSkillForm(): void {
+  skillForm.skillName = ''
+  skillForm.skillDesc = ''
+  skillForm.effectDesc = ''
+  skillForm.skillType = ''
+  skillForm.skillLevel = 1
+  skillForm.costPointType = ''
+  skillForm.costAmount = 0
+  skillForm.costDesc = ''
+  skillForm.effects = []
+  skillFormError.value = ''
+}
+
+function openSkillCreate(): void {
+  skillEditingId.value = ''
+  resetSkillForm()
+  skillDialogVisible.value = true
+}
+
+function openSkillEdit(row: SkillView): void {
+  skillEditingId.value = row.skillId
+  resetSkillForm()
+  skillForm.skillName = row.skillName
+  skillForm.skillDesc = row.skillDesc ?? ''
+  skillForm.effectDesc = row.effectDesc ?? ''
+  skillForm.skillType = row.skillType
+  skillForm.skillLevel = row.skillLevel
+  skillForm.costPointType = row.costPointType ?? ''
+  skillForm.costAmount = row.costAmount ?? 0
+  skillForm.costDesc = row.costDesc ?? ''
+  skillForm.effects = (row.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
+  skillDialogVisible.value = true
+}
+
+function onSkillTypeChange(): void {
+  const cap = skillLevelCap.value
+  const level = skillForm.skillLevel ?? 1
+  if (level < 1) {
+    skillForm.skillLevel = 1
+  } else if (cap !== null && level > cap) {
+    skillForm.skillLevel = cap
+  }
+}
+
+/** 消耗点类型变化：**清空类型时数量必须归 0**（§36.4「类型为空而数量非 0 → 40000」）；
+ *  选上类型后数量从 0 补成 1（后端在「类型非空」分支要求 1~999，0 会被 `40000`）。 */
+function onSkillCostTypeChange(): void {
+  if (!skillForm.costPointType) {
+    skillForm.costAmount = 0
+  } else if ((skillForm.costAmount ?? 0) < 1) {
+    skillForm.costAmount = 1
+  }
+}
+
+function addSkillEffect(): void {
+  skillForm.effects.push({ attrCode: '', numValue: undefined })
+}
+
+function removeSkillEffect(index: number): void {
+  skillForm.effects.splice(index, 1)
+}
+
+function validateSkillForm(): string {
+  const name = skillForm.skillName.trim()
+  if (name === '') {
+    return '技能名称必填'
+  }
+  if (name.length > 200) {
+    return '技能名称最长 200 个字符'
+  }
+  if (skillForm.skillDesc.length > 2000) {
+    return '技能描述最长 2000 个字符'
+  }
+  if (skillForm.effectDesc.length > 2000) {
+    return '效果说明最长 2000 个字符'
+  }
+  if (skillForm.costDesc.length > 500) {
+    return '消耗说明最长 500 个字符'
+  }
+  if (!skillForm.skillType) {
+    return '技能类型必填（取字典 SKILL_TYPE）'
+  }
+  const level = skillForm.skillLevel
+  if (level === undefined || level === null || !Number.isInteger(level) || level < 1) {
+    return '等级必须是 ≥ 1 的整数'
+  }
+  const cap = skillLevelCap.value
+  if (cap !== null && level > cap) {
+    return `等级不能超过类型「${dict.label('SKILL_TYPE', skillForm.skillType)}」的上限 ${cap}（取字典 SKILL_TYPE 的 num_value）`
+  }
+  if (!skillForm.costPointType) {
+    if ((skillForm.costAmount ?? 0) !== 0) {
+      return '不选消耗点类型时，消耗数量必须为 0（§36.4）'
+    }
+  } else {
+    const amount = skillForm.costAmount
+    // 后端在「类型非空」分支要求 1~999（0 与「不消耗」重复，被 40000 拒），前端先按同一口径拦
+    if (amount === undefined || amount === null || !Number.isInteger(amount) || amount < 1 || amount > 999) {
+      return `选了消耗点类型时，消耗数量必须是 1~999 的整数：实际 ${JSON.stringify(amount)}`
+    }
+  }
+  return validateEffects(skillForm.effects)
+}
+
+async function submitSkill(): Promise<void> {
+  skillFormError.value = ''
+  if (!isAdmin.value) {
+    skillFormError.value = '只有管理员能维护技能'
+    return
+  }
+  const invalid = validateSkillForm()
+  if (invalid !== '') {
+    skillFormError.value = invalid
+    return
+  }
+  const body: SaveSkillRequest = {
+    skillName: skillForm.skillName.trim(),
+    skillDesc: skillForm.skillDesc.trim() || null,
+    skillType: skillForm.skillType,
+    skillLevel: Number(skillForm.skillLevel),
+    effectDesc: skillForm.effectDesc.trim() || null,
+    costDesc: skillForm.costDesc.trim() || null,
+    costPointType: skillForm.costPointType || null,
+    // 契约：类型为空 ⇔ 数量为 0；0 是合法值，不能用 `|| 3` 那类写法吞掉
+    costAmount: skillForm.costPointType ? Number(skillForm.costAmount ?? 0) : 0,
+    effects: effectsPayload(skillForm.effects)
+  }
+  skillSaving.value = true
+  try {
+    if (skillEditingId.value === '') {
+      const created = await skillApi.create(body)
+      ElMessage.success(`技能「${created.skillName}」已创建（默认启用）`)
+    } else {
+      const updated = await skillApi.update(skillEditingId.value, body)
+      ElMessage.success(`技能「${updated.skillName}」已保存`)
+    }
+    skillDialogVisible.value = false
+    await loadSkills()
+  } catch (e) {
+    // 40000 = 等级超类型上限 / 消耗字段矛盾 / 效果属性非法；40423 = 技能没了；40300 = 不是管理员
+    skillFormError.value = errText(e)
+  } finally {
+    skillSaving.value = false
+  }
+}
+
+async function toggleSkill(row: SkillView): Promise<void> {
+  const enable = row.status !== 'ENABLED'
+  try {
+    await ElMessageBox.confirm(
+      enable
+        ? `确定启用技能「${row.skillName}」吗？启用后它才会出现在「自带能力」的可选列表里。`
+        : `确定停用技能「${row.skillName}」吗？停用只挡「新授予 / 新写入」，已有清单与历史行不重写（§36.6），随时可以重新启用。`,
+      enable ? '启用技能' : '停用技能',
+      { type: enable ? 'info' : 'warning', confirmButtonText: enable ? '确认启用' : '确认停用', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+
+  skillActingId.value = row.skillId
+  skillError.value = ''
+  try {
+    if (enable) {
+      await skillApi.enable(row.skillId)
+      ElMessage.success(`已启用「${row.skillName}」`)
+    } else {
+      await skillApi.disable(row.skillId)
+      ElMessage.success(`已停用「${row.skillName}」`)
+    }
+    await loadSkills()
+  } catch (e) {
+    skillError.value = errText(e)
+    ElMessage.error(skillError.value)
+  } finally {
+    skillActingId.value = ''
+  }
+}
+
+// =====================================================================================
+// 种族 / 职业「自带能力」弹窗（契约 §36.3：管理员**整体替换**自带清单）
+//
+// 一个弹窗服务两个页签（来源类型决定端点与锚点前缀：`race-abilities-*` / `profession-abilities-*`）：
+// - 回显：`GET .../abilities`（只含启用清单行；定义可能已停用 → 选项里补进来并标「已停用」，
+//   避免「已挂但下拉里看不到」被静默丢掉）；
+// - 保存：`PUT {talentIds, skillIds}`——不在新列表里的已有行由后端置 `DISABLED`（不删行，§36.3）；
+// - 保存后**关闭弹窗**；重开时重新 GET，界面不靠回包猜（回包形状未在契约冻结）。
+// =====================================================================================
+
+type AbilityOwnerKind = 'race' | 'profession'
+
+const abilitiesVisible = ref(false)
+const abilitiesKind = ref<AbilityOwnerKind>('race')
+const abilitiesTargetId = ref('')
+const abilitiesTargetName = ref('')
+const abilitiesLoading = ref(false)
+const abilitiesSaving = ref(false)
+const abilitiesError = ref('')
+const abilityTalentOptions = ref<TalentView[]>([])
+const abilitySkillOptions = ref<SkillView[]>([])
+const abilitiesForm = reactive<{ talentIds: string[]; skillIds: string[] }>({ talentIds: [], skillIds: [] })
+
+const abilitiesTitle = computed(
+  () => `${abilitiesKind.value === 'race' ? '种族' : '职业'}自带能力：${abilitiesTargetName.value}`
+)
+
+/** 弹窗内锚点按来源类型分（与批次 28 的命名风格一致）：`race-abilities-dialog` 等。 */
+function abilitiesTestId(suffix: string): string {
+  return `${abilitiesKind.value}-abilities-${suffix}`
+}
+
+function talentOptionLabel(t: TalentView): string {
+  const typeLabel = dict.label('TALENT_TYPE', t.talentType) || t.talentType
+  return `${t.talentName}（${typeLabel}）${t.status === 'ENABLED' ? '' : '·已停用'}`
+}
+
+function skillOptionLabel(s: SkillView): string {
+  const typeLabel = dict.label('SKILL_TYPE', s.skillType) || s.skillType
+  return `${s.skillName}（${typeLabel}）${s.status === 'ENABLED' ? '' : '·已停用'}`
+}
+
+/** 启用项 ∪ 当前已挂（可能已停用）的定义，按 id 去重。 */
+function mergeById<T>(base: T[], extra: T[], idOf: (item: T) => string): T[] {
+  const merged = [...base]
+  const seen = new Set(base.map(idOf))
+  for (const item of extra) {
+    const id = idOf(item)
+    if (!seen.has(id)) {
+      merged.push(item)
+      seen.add(id)
+    }
+  }
+  return merged
+}
+
+async function openAbilities(kind: AbilityOwnerKind, id: string, name: string): Promise<void> {
+  abilitiesKind.value = kind
+  abilitiesTargetId.value = id
+  abilitiesTargetName.value = name
+  abilitiesForm.talentIds = []
+  abilitiesForm.skillIds = []
+  abilityTalentOptions.value = []
+  abilitySkillOptions.value = []
+  abilitiesError.value = ''
+  abilitiesVisible.value = true
+  abilitiesLoading.value = true
+  try {
+    // 三个请求并发：启用天赋选项 / 启用技能选项 / 当前清单（登录即可读，§36.3）
+    const [talentOptions, skillOptions, current] = await Promise.all([
+      talentApi.list(),
+      skillApi.list(),
+      kind === 'race' ? raceApi.abilities(id) : professionApi.abilities(id)
+    ])
+    const attachedTalents = current?.talents ?? []
+    const attachedSkills = current?.skills ?? []
+    abilityTalentOptions.value = mergeById(talentOptions ?? [], attachedTalents, (t) => t.talentId)
+    abilitySkillOptions.value = mergeById(skillOptions ?? [], attachedSkills, (s) => s.skillId)
+    abilitiesForm.talentIds = attachedTalents.map((t) => t.talentId)
+    abilitiesForm.skillIds = attachedSkills.map((s) => s.skillId)
+  } catch (e) {
+    abilitiesError.value = errText(e)
+  } finally {
+    abilitiesLoading.value = false
+  }
+}
+
+async function submitAbilities(): Promise<void> {
+  abilitiesError.value = ''
+  const body = { talentIds: [...abilitiesForm.talentIds], skillIds: [...abilitiesForm.skillIds] }
+  abilitiesSaving.value = true
+  try {
+    if (abilitiesKind.value === 'race') {
+      await raceApi.updateAbilities(abilitiesTargetId.value, body)
+    } else {
+      await professionApi.updateAbilities(abilitiesTargetId.value, body)
+    }
+    abilitiesVisible.value = false
+    ElMessage.success(
+      `已保存${abilitiesKind.value === 'race' ? '种族' : '职业'}「${abilitiesTargetName.value}」的自带能力（整体替换：不在列表里的旧行置停用）`
+    )
+  } catch (e) {
+    // 40422 / 40423 = 列表里有不存在的能力；40417 / 40418 = 来源没了；40000 = id 重复或定义非启用
+    abilitiesError.value = errText(e)
+  } finally {
+    abilitiesSaving.value = false
+  }
+}
+
+// =====================================================================================
 
 onMounted(() => {
   void dict.load()
@@ -623,6 +1326,8 @@ onMounted(() => {
   void loadDicts()
   void loadRaces()
   void loadProfessions()
+  void loadTalents()
+  void loadSkills()
 })
 </script>
 
@@ -791,9 +1496,17 @@ onMounted(() => {
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="170" fixed="right">
+            <el-table-column label="操作" width="260" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" data-testid="race-edit" @click="openRaceEdit(row)">编辑</el-button>
+                <el-button
+                  link
+                  type="warning"
+                  data-testid="race-abilities-button"
+                  @click="openAbilities('race', row.raceId, row.raceName)"
+                >
+                  自带能力
+                </el-button>
                 <el-button
                   v-if="row.isEnabled"
                   link
@@ -862,6 +1575,11 @@ onMounted(() => {
                 <span data-testid="profession-row-desc">{{ row.professionDesc || '—' }}</span>
               </template>
             </el-table-column>
+            <el-table-column label="技能上限" width="100">
+              <template #default="{ row }">
+                <span data-testid="profession-row-slot-limit">{{ row.skillSlotLimit }}</span>
+              </template>
+            </el-table-column>
             <el-table-column label="状态" width="90">
               <template #default="{ row }">
                 <el-tag size="small" :type="row.statusTag" data-testid="profession-row-status">
@@ -869,10 +1587,18 @@ onMounted(() => {
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="170" fixed="right">
+            <el-table-column label="操作" width="260" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" data-testid="profession-edit" @click="openProfessionEdit(row)">
                   编辑
+                </el-button>
+                <el-button
+                  link
+                  type="warning"
+                  data-testid="profession-abilities-button"
+                  @click="openAbilities('profession', row.professionId, row.professionName)"
+                >
+                  自带能力
                 </el-button>
                 <el-button
                   v-if="row.isEnabled"
@@ -906,6 +1632,182 @@ onMounted(() => {
 
           <el-text size="small" type="info" class="note">
             职业维护与种族一一对应（`/api/professions`）；停用后建卡下拉立刻看不到它，随时可以重新启用。
+          </el-text>
+        </el-tab-pane>
+
+        <!-- ================= 页签四：天赋（契约 §36.3 / §36.5，批次 29 · D44-a）================= -->
+        <el-tab-pane name="talent">
+          <template #label>
+            <span data-testid="base-data-tab-talent">天赋</span>
+          </template>
+
+          <div class="toolbar">
+            <el-button :loading="talentLoading" @click="loadTalents">刷新</el-button>
+            <el-button type="primary" data-testid="talent-create-button" @click="openTalentCreate">新建天赋</el-button>
+            <el-text size="small" type="info">
+              列表 = 启用 ∪ 停用（管理员可见停用项）；等级上限取类型字典项的 num_value
+            </el-text>
+          </div>
+
+          <el-alert
+            v-if="talentError"
+            :title="talentError"
+            type="error"
+            :closable="false"
+            class="alert"
+            data-testid="talent-list-error"
+          />
+
+          <el-table v-loading="talentLoading" :data="talentRowViews" border data-testid="talent-table">
+            <el-table-column label="名称" min-width="180">
+              <template #default="{ row }">
+                <span data-testid="talent-row-name">{{ row.talentName }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="类型" width="120">
+              <template #default="{ row }">
+                <span data-testid="talent-row-type">{{ row.typeLabel }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="等级" width="80">
+              <template #default="{ row }">
+                <span data-testid="talent-row-level">{{ row.talentLevel }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="效果" min-width="200">
+              <template #default="{ row }">
+                <span data-testid="talent-row-effect">{{ row.effectsText }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.statusTag" data-testid="talent-row-status">
+                  {{ row.statusLabel }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="170" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" data-testid="talent-edit" @click="openTalentEdit(row)">编辑</el-button>
+                <el-button
+                  v-if="row.isEnabled"
+                  link
+                  type="danger"
+                  :loading="talentActingId === row.talentId"
+                  data-testid="talent-disable"
+                  @click="toggleTalent(row)"
+                >
+                  停用
+                </el-button>
+                <el-button
+                  v-else
+                  link
+                  type="success"
+                  :loading="talentActingId === row.talentId"
+                  data-testid="talent-enable"
+                  @click="toggleTalent(row)"
+                >
+                  启用
+                </el-button>
+              </template>
+            </el-table-column>
+
+            <template #empty>
+              <el-empty
+                :description="talentError ? '加载失败，点上面的「刷新」重试' : '还没有天赋，点右上角「新建天赋」'"
+              />
+            </template>
+          </el-table>
+
+          <el-text size="small" type="info" class="note">
+            天赋定义（`T_TALENT` + 效果写 `T_ATTR_VALUE`，owner_type = TALENT）：**只停用、不删除**；
+            等级上限来自类型字典项 `num_value`（为空 = 不限）；效果本批只存不算（§36.6，D42 再改公式）。
+          </el-text>
+        </el-tab-pane>
+
+        <!-- ================= 页签五：技能（契约 §36.3 / §36.5，批次 29 · D44-a）================= -->
+        <el-tab-pane name="skill">
+          <template #label>
+            <span data-testid="base-data-tab-skill">技能</span>
+          </template>
+
+          <div class="toolbar">
+            <el-button :loading="skillLoading" @click="loadSkills">刷新</el-button>
+            <el-button type="primary" data-testid="skill-create-button" @click="openSkillCreate">新建技能</el-button>
+            <el-text size="small" type="info">
+              列表 = 启用 ∪ 停用；消耗点类型取字典 POINT_TYPE（可空 = 不消耗）；本批不做技能施放 / 扣点
+            </el-text>
+          </div>
+
+          <el-alert v-if="skillError" :title="skillError" type="error" :closable="false" class="alert" data-testid="skill-list-error" />
+
+          <el-table v-loading="skillLoading" :data="skillRowViews" border data-testid="skill-table">
+            <el-table-column label="名称" min-width="180">
+              <template #default="{ row }">
+                <span data-testid="skill-row-name">{{ row.skillName }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="类型" width="120">
+              <template #default="{ row }">
+                <span data-testid="skill-row-type">{{ row.typeLabel }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="等级" width="80">
+              <template #default="{ row }">
+                <span data-testid="skill-row-level">{{ row.skillLevel }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="消耗" width="140">
+              <template #default="{ row }">
+                <span data-testid="skill-row-cost">{{ row.costText }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="效果" min-width="180">
+              <template #default="{ row }">
+                <span data-testid="skill-row-effect">{{ row.effectsText }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.statusTag" data-testid="skill-row-status">
+                  {{ row.statusLabel }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="170" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" data-testid="skill-edit" @click="openSkillEdit(row)">编辑</el-button>
+                <el-button
+                  v-if="row.isEnabled"
+                  link
+                  type="danger"
+                  :loading="skillActingId === row.skillId"
+                  data-testid="skill-disable"
+                  @click="toggleSkill(row)"
+                >
+                  停用
+                </el-button>
+                <el-button
+                  v-else
+                  link
+                  type="success"
+                  :loading="skillActingId === row.skillId"
+                  data-testid="skill-enable"
+                  @click="toggleSkill(row)"
+                >
+                  启用
+                </el-button>
+              </template>
+            </el-table-column>
+
+            <template #empty>
+              <el-empty :description="skillError ? '加载失败，点上面的「刷新」重试' : '还没有技能，点右上角「新建技能」'" />
+            </template>
+          </el-table>
+
+          <el-text size="small" type="info" class="note">
+            技能定义（`T_SKILL` + 效果写 `T_ATTR_VALUE`，owner_type = SKILL）：**只停用、不删除**；
+            消耗点类型 `POINT_TYPE`（可空）与数量 0~999 必须一致（类型为空 ⇔ 数量为 0）；不做施放扣点（§36.1）。
           </el-text>
         </el-tab-pane>
       </el-tabs>
@@ -1023,6 +1925,19 @@ onMounted(() => {
             data-testid="profession-form-desc"
           />
         </el-form-item>
+        <el-form-item label="技能上限">
+          <el-input-number
+            v-model="professionForm.skillSlotLimit"
+            :min="0"
+            :max="99"
+            :step="1"
+            :precision="0"
+            data-testid="profession-slot-limit"
+          />
+          <el-text size="small" type="info" class="tip">
+            同时装配技能数量上限（0~99；0 = 不能装配技能，库内为空按 3 读——契约 §36.3）
+          </el-text>
+        </el-form-item>
       </el-form>
 
       <el-alert
@@ -1038,6 +1953,324 @@ onMounted(() => {
         <el-button @click="professionDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="professionSaving" data-testid="profession-submit" @click="submitProfession">
           {{ professionEditingId === '' ? '创建' : '保存' }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ================= 新建 / 编辑天赋（契约 §36.3：类型下拉显示等级上限 + 效果行编辑器）================= -->
+    <el-dialog v-model="talentDialogVisible" :title="talentDialogTitle" width="700px" destroy-on-close>
+      <el-form label-width="96px">
+        <el-form-item label="名称" required>
+          <el-input
+            v-model="talentForm.talentName"
+            maxlength="200"
+            show-word-limit
+            placeholder="必填，≤ 200 字"
+            data-testid="talent-form-name"
+          />
+        </el-form-item>
+        <el-form-item label="类型" required>
+          <el-select
+            v-model="talentForm.talentType"
+            placeholder="取字典 TALENT_TYPE"
+            data-testid="talent-form-type"
+            @change="onTalentTypeChange"
+          >
+            <el-option
+              v-for="o in talentTypeItems"
+              :key="o.itemCode"
+              :label="typeOptionLabel(talentTypeItems, o.itemCode)"
+              :value="o.itemCode"
+            />
+          </el-select>
+          <el-text v-if="!talentTypeItems.length" size="small" type="warning" class="tip">
+            字典 TALENT_TYPE 未加载（刷新页面重试）
+          </el-text>
+        </el-form-item>
+        <el-form-item label="等级" required>
+          <el-input-number
+            v-model="talentForm.talentLevel"
+            :min="1"
+            :max="talentLevelCap ?? 9999"
+            :step="1"
+            :precision="0"
+            data-testid="talent-form-level"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="talent-form-level-hint">
+            {{ talentLevelCap === null ? '该类型不限等级（类型字典项 num_value 为空）' : `该类型等级上限 ${talentLevelCap}` }}
+          </el-text>
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input
+            v-model="talentForm.talentDesc"
+            type="textarea"
+            :rows="2"
+            maxlength="2000"
+            show-word-limit
+            placeholder="可选，≤ 2000 字"
+            data-testid="talent-form-desc"
+          />
+        </el-form-item>
+        <el-form-item label="效果说明">
+          <el-input
+            v-model="talentForm.effectDesc"
+            type="textarea"
+            :rows="2"
+            maxlength="2000"
+            show-word-limit
+            placeholder="可选，≤ 2000 字"
+            data-testid="talent-form-effect-desc"
+          />
+        </el-form-item>
+        <el-form-item label="数值效果">
+          <div class="effects">
+            <div v-for="(effect, index) in talentForm.effects" :key="index" class="effect-row">
+              <el-select
+                v-model="effect.attrCode"
+                placeholder="属性（CHAR_ATTR）"
+                class="effect-attr"
+                data-testid="talent-effect-attr"
+              >
+                <el-option v-for="o in attrItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
+              </el-select>
+              <el-input-number
+                v-model="effect.numValue"
+                :step="1"
+                :precision="0"
+                placeholder="数值（可负）"
+                data-testid="talent-effect-value"
+              />
+              <el-button link type="danger" data-testid="talent-effect-remove" @click="removeTalentEffect(index)">
+                删掉
+              </el-button>
+            </div>
+            <el-button data-testid="talent-effect-add" @click="addTalentEffect">添加一条效果</el-button>
+          </div>
+        </el-form-item>
+      </el-form>
+
+      <el-alert
+        v-if="talentFormError"
+        :title="talentFormError"
+        type="error"
+        :closable="false"
+        class="alert"
+        data-testid="talent-form-error"
+      />
+
+      <template #footer>
+        <el-button @click="talentDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="talentSaving" data-testid="talent-submit" @click="submitTalent">
+          {{ talentEditingId === '' ? '创建' : '保存' }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ================= 新建 / 编辑技能（比天赋多消耗点类型 / 数量 / 消耗说明）================= -->
+    <el-dialog v-model="skillDialogVisible" :title="skillDialogTitle" width="700px" destroy-on-close>
+      <el-form label-width="96px">
+        <el-form-item label="名称" required>
+          <el-input
+            v-model="skillForm.skillName"
+            maxlength="200"
+            show-word-limit
+            placeholder="必填，≤ 200 字"
+            data-testid="skill-form-name"
+          />
+        </el-form-item>
+        <el-form-item label="类型" required>
+          <el-select
+            v-model="skillForm.skillType"
+            placeholder="取字典 SKILL_TYPE"
+            data-testid="skill-form-type"
+            @change="onSkillTypeChange"
+          >
+            <el-option
+              v-for="o in skillTypeItems"
+              :key="o.itemCode"
+              :label="typeOptionLabel(skillTypeItems, o.itemCode)"
+              :value="o.itemCode"
+            />
+          </el-select>
+          <el-text v-if="!skillTypeItems.length" size="small" type="warning" class="tip">
+            字典 SKILL_TYPE 未加载（刷新页面重试）
+          </el-text>
+        </el-form-item>
+        <el-form-item label="等级" required>
+          <el-input-number
+            v-model="skillForm.skillLevel"
+            :min="1"
+            :max="skillLevelCap ?? 9999"
+            :step="1"
+            :precision="0"
+            data-testid="skill-form-level"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="skill-form-level-hint">
+            {{ skillLevelCap === null ? '该类型不限等级（类型字典项 num_value 为空）' : `该类型等级上限 ${skillLevelCap}` }}
+          </el-text>
+        </el-form-item>
+        <el-form-item label="消耗点类型">
+          <el-select
+            v-model="skillForm.costPointType"
+            clearable
+            placeholder="不消耗（可空）"
+            data-testid="skill-form-cost-type"
+            @change="onSkillCostTypeChange"
+          >
+            <el-option v-for="o in pointTypeItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="消耗数量">
+          <!--
+            ⚠️ `:key` 不是装饰：Element Plus 2.14.5 的 `el-input-number` 只在 **onMounted** 里写
+            `aria-disabled`（onUpdated 只重写 `aria-valuenow`）。本字段「没选消耗点类型」时 disabled、
+            选了类型后变 enabled，但输入框上的 `aria-disabled` 会**停在 "true"**——原生 `disabled` 属性其实
+            已被移除、真人能输入，可读屏器与 Playwright 的 enabled 判定（role=spinbutton 认 `aria-disabled`）
+            会一直认为它是禁用态。按「有没有消耗点类型」重挂载这个输入，让 onMounted 写对 ARIA；
+            **disabled 语义保持不变**（没选类型仍然不可填，契约 §36.4）。
+          -->
+          <el-input-number
+            :key="skillForm.costPointType ? 'cost-amount-on' : 'cost-amount-off'"
+            v-model="skillForm.costAmount"
+            :min="skillForm.costPointType ? 1 : 0"
+            :max="999"
+            :step="1"
+            :precision="0"
+            :disabled="!skillForm.costPointType"
+            data-testid="skill-form-cost-amount"
+          />
+          <el-text size="small" type="info" class="tip">
+            不选消耗点类型时必须为 0；选了类型后 1~999（契约 §36.4 / 后端同一口径）
+          </el-text>
+        </el-form-item>
+        <el-form-item label="消耗说明">
+          <el-input
+            v-model="skillForm.costDesc"
+            maxlength="500"
+            show-word-limit
+            placeholder="可选，≤ 500 字"
+            data-testid="skill-form-cost-desc"
+          />
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input
+            v-model="skillForm.skillDesc"
+            type="textarea"
+            :rows="2"
+            maxlength="2000"
+            show-word-limit
+            placeholder="可选，≤ 2000 字"
+            data-testid="skill-form-desc"
+          />
+        </el-form-item>
+        <el-form-item label="效果说明">
+          <el-input
+            v-model="skillForm.effectDesc"
+            type="textarea"
+            :rows="2"
+            maxlength="2000"
+            show-word-limit
+            placeholder="可选，≤ 2000 字"
+            data-testid="skill-form-effect-desc"
+          />
+        </el-form-item>
+        <el-form-item label="数值效果">
+          <div class="effects">
+            <div v-for="(effect, index) in skillForm.effects" :key="index" class="effect-row">
+              <el-select
+                v-model="effect.attrCode"
+                placeholder="属性（CHAR_ATTR）"
+                class="effect-attr"
+                data-testid="skill-effect-attr"
+              >
+                <el-option v-for="o in attrItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
+              </el-select>
+              <el-input-number
+                v-model="effect.numValue"
+                :step="1"
+                :precision="0"
+                placeholder="数值（可负）"
+                data-testid="skill-effect-value"
+              />
+              <el-button link type="danger" data-testid="skill-effect-remove" @click="removeSkillEffect(index)">
+                删掉
+              </el-button>
+            </div>
+            <el-button data-testid="skill-effect-add" @click="addSkillEffect">添加一条效果</el-button>
+          </div>
+        </el-form-item>
+      </el-form>
+
+      <el-alert
+        v-if="skillFormError"
+        :title="skillFormError"
+        type="error"
+        :closable="false"
+        class="alert"
+        data-testid="skill-form-error"
+      />
+
+      <template #footer>
+        <el-button @click="skillDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="skillSaving" data-testid="skill-submit" @click="submitSkill">
+          {{ skillEditingId === '' ? '创建' : '保存' }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ================= 种族 / 职业「自带能力」（整体替换清单，契约 §36.3）================= -->
+    <el-dialog v-model="abilitiesVisible" :title="abilitiesTitle" width="660px" destroy-on-close>
+      <div v-loading="abilitiesLoading" :data-testid="abilitiesTestId('dialog')">
+        <el-form label-width="96px">
+          <el-form-item label="天赋">
+            <el-select
+              v-model="abilitiesForm.talentIds"
+              multiple
+              filterable
+              class="ability-select"
+              placeholder="选择启用天赋（可空）"
+              :data-testid="abilitiesTestId('talent-select')"
+            >
+              <el-option v-for="t in abilityTalentOptions" :key="t.talentId" :label="talentOptionLabel(t)" :value="t.talentId" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="技能">
+            <el-select
+              v-model="abilitiesForm.skillIds"
+              multiple
+              filterable
+              class="ability-select"
+              placeholder="选择启用技能（可空）"
+              :data-testid="abilitiesTestId('skill-select')"
+            >
+              <el-option v-for="s in abilitySkillOptions" :key="s.skillId" :label="skillOptionLabel(s)" :value="s.skillId" />
+            </el-select>
+          </el-form-item>
+        </el-form>
+        <el-text size="small" type="info" class="note">
+          保存 = **整体替换**：不在列表里的已有清单行会被置为停用（不删行，§36.3）；下拉只列**启用**的天赋 / 技能，
+          已挂但定义被停用的项会带「已停用」标记保留，避免保存时被静默丢掉。
+        </el-text>
+      </div>
+
+      <el-alert
+        v-if="abilitiesError"
+        :title="abilitiesError"
+        type="error"
+        :closable="false"
+        class="alert"
+        :data-testid="abilitiesTestId('error')"
+      />
+
+      <template #footer>
+        <el-button :data-testid="abilitiesTestId('cancel')" @click="abilitiesVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="abilitiesSaving"
+          :data-testid="abilitiesTestId('submit')"
+          @click="submitAbilities"
+        >
+          保存
         </el-button>
       </template>
     </el-dialog>
@@ -1102,5 +2335,22 @@ onMounted(() => {
 }
 .tip {
   margin-left: 12px;
+}
+.effects {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.effect-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.effect-attr {
+  width: 160px;
+}
+.ability-select {
+  width: 100%;
 }
 </style>

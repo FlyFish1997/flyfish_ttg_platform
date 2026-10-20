@@ -361,6 +361,84 @@ class RaceProfessionDefinitionFlowTest extends AbstractApiTest {
                 .as("停用的定义仍可被引用（存在性校验不看状态）").isEqualTo(HttpStatus.OK);
     }
 
+    // ==================== 批次 29：职业的 skillSlotLimit（契约 §36.2 / §36.3）====================
+
+    /**
+     * `ProfessionView` 追加 `skillSlotLimit`（**既有 6 字段 + 1**）；`RaceView` 不变。
+     *
+     * 三个点分开验，能区分三种错法：① 建职业不传时没落缺省（响应 null / 0 而不是 3）；
+     * ② 只写侧缺省、读侧不兜底（库里为空的旧职业读出 null——它必须读成 3）；
+     * ③ 顺手把字段加到了 `RaceView` 上（种族没有装配上限）。
+     */
+    @Test
+    void professionViewCarriesSkillSlotLimit() {
+        String admin = adminToken();
+
+        Map<String, Object> created = data(post("/api/professions",
+                Map.of("professionName", "装配上限职业-" + suffix), admin));
+        assertThat(created.get("skillSlotLimit")).as("不传时缺省 3").isEqualTo(3);
+        // 视图形状是契约的一部分：既有 6 字段 + skillSlotLimit
+        assertThat(created.keySet()).containsExactlyInAnyOrder(
+                "professionId", "professionName", "professionDesc", "skillSlotLimit",
+                "status", "createdAt", "updatedAt");
+
+        // 库内为空按 3 读：直接落一行 skill_slot_limit = null 的"旧职业"（批次 29 之前的行）
+        String legacyId = "it_legacy_prof_" + suffix;
+        jdbc.update("insert into public.t_profession "
+                        + "(profession_id, profession_name, status, created_at, updated_at) "
+                        + "values (?, ?, 'ENABLED', current_timestamp, current_timestamp)",
+                legacyId, "旧职业-" + suffix);
+        assertThat(data(get("/api/professions/" + legacyId, admin)).get("skillSlotLimit"))
+                .as("库内为空按 3 读（§36.2）").isEqualTo(3);
+
+        // 新建时真的把 3 落库（不是只靠读侧兜底）
+        assertThat(jdbc.queryForObject(
+                "select skill_slot_limit from public.t_profession where profession_id = ?",
+                Integer.class, created.get("professionId"))).isEqualTo(3);
+
+        // 对照：RaceView 没有这个字段（种族不设装配上限）
+        String raceId = createRace(admin, "对照种族-" + suffix);
+        assertThat(data(get("/api/races/" + raceId, admin)))
+                .as("RaceView 不变").doesNotContainKey("skillSlotLimit");
+    }
+
+    /**
+     * `SaveProfessionRequest.skillSlotLimit`：0~99 合法（**0 有意义**：不能装配技能），
+     * 越界 → `40000`；PUT 是整体替换——不传就是缺省 3，不是"保留旧值"。
+     */
+    @Test
+    void professionSkillSlotLimitIsValidatedAndReplaced() {
+        String admin = adminToken();
+
+        // 边界 0 / 99 合法；越界 100 / -1 拒绝
+        assertThat(data(post("/api/professions", Map.of(
+                "professionName", "零上限职业-" + suffix, "skillSlotLimit", 0), admin))
+                .get("skillSlotLimit")).as("0 = 不能装配技能，是合法值").isEqualTo(0);
+        assertThat(data(post("/api/professions", Map.of(
+                "professionName", "满上限职业-" + suffix, "skillSlotLimit", 99), admin))
+                .get("skillSlotLimit")).isEqualTo(99);
+        assertParamInvalid(post("/api/professions", Map.of(
+                "professionName", "超上限职业-" + suffix, "skillSlotLimit", 100), admin));
+        assertParamInvalid(post("/api/professions", Map.of(
+                "professionName", "负上限职业-" + suffix, "skillSlotLimit", -1), admin));
+
+        // PUT：改成 2 生效；再不传 → 整体替换成缺省 3
+        String professionId = createProfession(admin, "装配上限改-" + suffix);
+        assertThat(data(put("/api/professions/" + professionId, Map.of(
+                "professionName", "改名职业-" + suffix, "skillSlotLimit", 2), admin))
+                .get("skillSlotLimit")).isEqualTo(2);
+        assertThat(data(put("/api/professions/" + professionId, Map.of(
+                "professionName", "再改名职业-" + suffix), admin)).get("skillSlotLimit"))
+                .as("PUT 不传 = 缺省 3（整体替换，不是保留旧值）").isEqualTo(3);
+        assertThat(jdbc.queryForObject(
+                "select skill_slot_limit from public.t_profession where profession_id = ?",
+                Integer.class, professionId)).isEqualTo(3);
+
+        // PUT 同样校验越界
+        assertParamInvalid(put("/api/professions/" + professionId, Map.of(
+                "professionName", "越界职业-" + suffix, "skillSlotLimit", 100), admin));
+    }
+
     // ==================== 辅助 ====================
 
     private String adminToken() {

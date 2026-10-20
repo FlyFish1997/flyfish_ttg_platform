@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 import javax.sql.DataSource;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 
@@ -382,10 +383,12 @@ class SchemaInitTest {
                 String.class)).containsExactly("完好", "已摧毁", "已撤下");
 
         // 批次 18（契约 §5.4 第 1、2 条）：owner_type 加 CHARACTER / ITEM（排序 5 / 6），
-        // 属性码值按 owner_type 分流——地图类用 MAP_ATTR，角色 / 物品用 CHAR_ATTR
+        // 批次 29（契约 §36.2）：再加 TALENT / SKILL（排序 7 / 8）——天赋 / 技能的效果也走属性子表；
+        // 属性码值按 owner_type 分流——地图类用 MAP_ATTR，角色 / 物品 / 天赋 / 技能用 CHAR_ATTR
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'ATTR_OWNER_TYPE' order by sort_no",
-                String.class)).containsExactly("地图", "地图格子", "建筑格子", "落位格子", "角色", "物品");
+                String.class)).containsExactly("地图", "地图格子", "建筑格子", "落位格子", "角色", "物品",
+                "天赋", "技能");
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'CHAR_ATTR' order by sort_no",
@@ -434,6 +437,45 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'TRADE_DIRECTION' order by sort_no",
                 String.class)).containsExactly("收到", "给出");
 
+        // 批次 29（D44-a，契约 §36.2）：天赋 / 技能类型 + 消耗点数类型 + 自带能力类型（10 条新码值）。
+        // 类型项的 num_value 就是该类型允许的最高等级（应用层校验第 51 条），所以这里连数值一起钉住；
+        // POINT_TYPE / ABILITY_TYPE 只是码值，num_value 必须为空（别把"上限"语义串到它们身上）。
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'TALENT_TYPE' order by sort_no",
+                String.class)).containsExactly("通用", "战斗");
+        assertThat(jdbc.queryForObject(
+                "select num_value from public.t_dict_item "
+                        + "where dict_type = 'TALENT_TYPE' and item_code = 'GENERAL'",
+                BigDecimal.class)).as("通用天赋最高 5 级").isEqualByComparingTo("5");
+        assertThat(jdbc.queryForObject(
+                "select num_value from public.t_dict_item "
+                        + "where dict_type = 'TALENT_TYPE' and item_code = 'COMBAT'",
+                BigDecimal.class)).as("战斗天赋最高 3 级").isEqualByComparingTo("3");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'SKILL_TYPE' order by sort_no",
+                String.class)).containsExactly("主动", "被动");
+        assertThat(jdbc.queryForObject(
+                "select num_value from public.t_dict_item "
+                        + "where dict_type = 'SKILL_TYPE' and item_code = 'ACTIVE'",
+                BigDecimal.class)).as("主动技能最高 5 级").isEqualByComparingTo("5");
+        assertThat(jdbc.queryForObject(
+                "select num_value from public.t_dict_item "
+                        + "where dict_type = 'SKILL_TYPE' and item_code = 'PASSIVE'",
+                BigDecimal.class)).as("被动技能最高 3 级").isEqualByComparingTo("3");
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'POINT_TYPE' order by sort_no",
+                String.class)).containsExactly("职业点", "心灵点");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_dict_item "
+                        + "where dict_type = 'POINT_TYPE' and num_value is null",
+                Integer.class)).as("消耗点数类型没有等级上限语义，num_value 必须为空").isEqualTo(2);
+
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'ABILITY_TYPE' order by sort_no",
+                String.class)).containsExactly("天赋", "技能");
+
         Integer n = jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
                         + "('USER_TYPE', 'USER_STATUS', 'GENDER', 'SCENARIO_STATUS', 'CHAPTER_STATUS',"
@@ -445,13 +487,16 @@ class SchemaInitTest {
                         + " 'MAP_TYPE', 'MAP_CELL_TYPE', 'MAP_BUILDING_STATUS', 'ATTR_OWNER_TYPE', 'MAP_ATTR',"
                         + " 'BUILDING_STATUS', 'POSITION_STATUS', 'CAMPAIGN_COMBAT_STATUS',"
                         + " 'BATTLE_STATUS', 'BATTLE_ACTION_TYPE', 'CHAR_ATTR', 'OPERATION_ACTION',"
-                        + " 'TRADE_TYPE', 'TRADE_STATUS', 'TRADE_DIRECTION')",
+                        + " 'TRADE_TYPE', 'TRADE_STATUS', 'TRADE_DIRECTION',"
+                        + " 'TALENT_TYPE', 'SKILL_TYPE', 'POINT_TYPE', 'ABILITY_TYPE')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
         // 批次 24：OPERATION_ACTION 再加 1 个码值（WAREHOUSE_CAPACITY_ADJUST）→ 105
         // 批次 25：ITEM_TYPE 加 CURRENCY 1 + 新字典 TRADE_TYPE 3 / TRADE_STATUS 3 / TRADE_DIRECTION 2 → 114
-        assertThat(n).isEqualTo(114);
+        // 批次 29：ATTR_OWNER_TYPE 加 TALENT / SKILL 2 + 新字典 TALENT_TYPE 2 / SKILL_TYPE 2 /
+        //          POINT_TYPE 2 / ABILITY_TYPE 2 → 124
+        assertThat(n).isEqualTo(124);
     }
 
     /**
@@ -1290,6 +1335,8 @@ class SchemaInitTest {
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_PROFESSION", "职业（角色卡可选，带独立的职业等级与职业经验）", List.of(
                         "职业ID", "职业名", "职业说明",
+                        // 批次 29（D44-a，契约 §36.2）：装配上限列（批次 30 的校验第 52 条读它）
+                        "同时装配技能的数量上限（0~99；0 = 不能装配技能；为空按 3 读）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -1309,13 +1356,23 @@ class SchemaInitTest {
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_TALENT", "天赋（角色身上的天赋定义；天赋不可拆装）", List.of(
-                        "天赋ID", "天赋名", "天赋描述", "效果说明（规则相关，先用文本描述）",
+                        "天赋ID", "天赋名", "天赋描述",
+                        // 批次 29（D44-a，契约 §36.2）：类型 + 等级；上限不在表上，在类型字典项的 num_value
+                        "天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）",
+                        "天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）",
+                        "效果说明（规则相关，先用文本描述）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_SKILL", "技能（角色身上的技能定义；技能可拆装）", List.of(
-                        "技能ID", "技能名", "技能描述", "效果说明（规则相关，先用文本描述）",
+                        "技能ID", "技能名", "技能描述",
+                        // 批次 29（D44-a，契约 §36.2）：类型 / 等级 / 消耗两字段
+                        "技能类型码值（取字典 SKILL_TYPE；该类型项的 num_value 就是此类型允许的最高等级）",
+                        "技能等级（1 起；上限取类型字典项的 num_value，为空表示不限）",
+                        "效果说明（规则相关，先用文本描述）",
                         "消耗说明（规则相关，先用文本描述）",
+                        "施放消耗的点数类型（取字典 POINT_TYPE：职业点 / 心灵点；为空 = 不消耗点数）",
+                        "每次施放消耗的点数（0~999；cost_point_type 为空时必须为 0）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -2357,34 +2414,153 @@ class SchemaInitTest {
                 id, shopId, itemId, currencyItemId, price);
     }
 
+    // ---------------- 批次 29：T_RACE_ABILITY / T_PROFESSION_ABILITY + 定义表加列 ----------------
+
+    /**
+     * 批次 29（D44-a，契约 §36.2）：两张自带能力清单表真的建出来，且设计源里的索引都在。
+     *
+     * 唯一键是**三元组** `(owner_id, ability_type, ability_id)`：同一 owner 下同一个 id
+     * 换个 `ability_type` 必须能进（天赋与技能是两套定义表）；而重复的同一三元组必须被拦——
+     * 整体替换时"重新加入复用同一行"就靠它兜底，不能退化成插第二条。
+     */
+    @Test
+    void batch29AbilityTablesAndIndexesAreCreatedByStartupScript() {
+        assertThat(tableExists("T_RACE_ABILITY")).isTrue();
+        assertThat(tableExists("T_PROFESSION_ABILITY")).isTrue();
+
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes where table_name = 'T_RACE_ABILITY'",
+                String.class))
+                .anyMatch(name -> "UQ_T_RACE_ABILITY".equalsIgnoreCase(name))
+                .anyMatch(name -> "IDX_T_RACE_ABILITY_02".equalsIgnoreCase(name));
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes "
+                        + "where table_name = 'T_PROFESSION_ABILITY'",
+                String.class))
+                .anyMatch(name -> "UQ_T_PROFESSION_ABILITY".equalsIgnoreCase(name))
+                .anyMatch(name -> "IDX_T_PROFESSION_ABILITY_02".equalsIgnoreCase(name));
+
+        // 唯一键真的拦重复：同一 (race, TALENT, talent-1) 插两次必须失败
+        insertRaceAbilityRow("it-b29-ra-1", "it-b29-race", "TALENT", "it-b29-talent-1");
+        assertThatThrownBy(() -> insertRaceAbilityRow(
+                "it-b29-ra-2", "it-b29-race", "TALENT", "it-b29-talent-1"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        // 换 ability_type（同 id）能进——两张定义表的 id 空间独立
+        insertRaceAbilityRow("it-b29-ra-3", "it-b29-race", "SKILL", "it-b29-talent-1");
+        // 换 owner 能进——清单是"每个种族各自一份"
+        insertRaceAbilityRow("it-b29-ra-4", "it-b29-race-2", "TALENT", "it-b29-talent-1");
+
+        jdbc.update("delete from public.t_race_ability where race_id like 'it-b29-race%'");
+    }
+
+    /** 批次 29（D44-a，契约 §36.2）两张新表的中文说明逐字核对（表注释 + 全部 10 列注释）。 */
+    @Test
+    void batch29ChineseCommentsLandedVerbatim() {
+        assertThat(tableRemark("T_RACE_ABILITY"))
+                .isEqualTo("种族自带能力清单（天赋 / 技能；停用行表示「不再作为自带来源」，不物理删除）");
+        assertThat(columnRemarks("T_RACE_ABILITY")).containsExactly(
+                "记录ID",
+                "种族（存种族的 race_id）",
+                "能力类型：TALENT 天赋 / SKILL 技能（取字典 ABILITY_TYPE）",
+                "定义ID（按 ability_type 指向 T_TALENT.talent_id 或 T_SKILL.skill_id）",
+                "状态：启用 / 停用（取字典 ENABLE_STATUS）；停用 = 不再作为自带来源",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+
+        assertThat(tableRemark("T_PROFESSION_ABILITY"))
+                .isEqualTo("职业自带能力清单（天赋 / 技能；停用行表示「不再作为自带来源」，不物理删除）");
+        assertThat(columnRemarks("T_PROFESSION_ABILITY")).containsExactly(
+                "记录ID",
+                "职业（存职业的 profession_id）",
+                "能力类型：TALENT 天赋 / SKILL 技能（取字典 ABILITY_TYPE）",
+                "定义ID（按 ability_type 指向 T_TALENT.talent_id 或 T_SKILL.skill_id）",
+                "状态：启用 / 停用（取字典 ENABLE_STATUS）；停用 = 不再作为自带来源",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+    }
+
+    /**
+     * 批次 29（D44-a，契约 §36.2）：三张既有定义表加列的类型与可空性。
+     *
+     * **全部可空**是刻意的：加列之前建的行没有这些列的值，靠「读侧兜底」兼容——
+     * 技能类型/等级为空的历史行不参与类型上限判定，职业 `skill_slot_limit` 为空按 3 读。
+     * 一旦有人把它们改成 `not null`，"批次 29 之前的行"就会在迁移时被拦下。
+     */
+    @Test
+    void batch29DefinitionColumnsAreAdded() {
+        assertIntegerColumn("T_TALENT", "TALENT_LEVEL");
+        assertVarcharColumn("T_TALENT", "TALENT_TYPE", 64);
+
+        assertIntegerColumn("T_SKILL", "SKILL_LEVEL");
+        assertVarcharColumn("T_SKILL", "SKILL_TYPE", 64);
+        assertVarcharColumn("T_SKILL", "COST_POINT_TYPE", 64);
+        assertIntegerColumn("T_SKILL", "COST_AMOUNT");
+
+        // 批次 30 的装配校验第 52 条读它；为空按 3 读，所以必须可空
+        assertIntegerColumn("T_PROFESSION", "SKILL_SLOT_LIMIT");
+    }
+
+    private void insertRaceAbilityRow(String id, String raceId, String abilityType,
+                                      String abilityId) {
+        jdbc.update("insert into public.t_race_ability "
+                        + "(race_ability_id, race_id, ability_type, ability_id, status) "
+                        + "values (?, ?, ?, ?, 'ENABLED')",
+                id, raceId, abilityType, abilityId);
+    }
+
+    private void assertIntegerColumn(String table, String column) {
+        Map<String, Object> meta = jdbc.queryForMap(
+                "select data_type, is_nullable from information_schema.columns "
+                        + "where table_name = ? and column_name = ?", table, column);
+        assertThat(meta.get("DATA_TYPE")).as("%s.%s 应为整型", table, column).isEqualTo("INTEGER");
+        assertThat(meta.get("IS_NULLABLE")).as("%s.%s 应可空（兼容加列前的行）", table, column)
+                .isEqualTo("YES");
+    }
+
+    private void assertVarcharColumn(String table, String column, int maxLength) {
+        Map<String, Object> meta = jdbc.queryForMap(
+                "select data_type, character_maximum_length, is_nullable "
+                        + "from information_schema.columns where table_name = ? and column_name = ?",
+                table, column);
+        assertThat(meta.get("DATA_TYPE")).as("%s.%s 应为字符型", table, column)
+                .isEqualTo("CHARACTER VARYING");
+        assertThat(number(meta, "CHARACTER_MAXIMUM_LENGTH")).as("%s.%s 长度", table, column)
+                .isEqualTo(maxLength);
+        assertThat(meta.get("IS_NULLABLE")).as("%s.%s 应可空", table, column).isEqualTo("YES");
+    }
+
     /**
      * 表的数量与字段总数也要钉住。
      *
      * **owner 边界**：`node tools/schema/generate.mjs --check` 管「设计源 ↔ schema.sql」，
      * 这条管「schema.sql ↔ 运行时库」——它是 `create table if not exists` 那句静默跳过
      * （tools/schema/README.md 的约束 2：表已存在但结构不同时不报错）在**库这一侧**的唯一判据。
-     * 两个数来自 `tools/schema/designs/*.json`（批次 25 起 42 份设计源、504 个字段；
+     * 两个数来自 `tools/schema/designs/*.json`（批次 29 起 44 份设计源、531 个字段；
      * 批次 22 新增的是 `T_SHOP_GROUP` 的 8 个字段与 `T_USER.group_id` 这 1 列，
      * 批次 23 新增的是 `T_OPERATION_LOG` 的 11 个字段，
      * 批次 24 新增的是 `T_WAREHOUSE` 的 8 个字段与 `T_WAREHOUSE_ITEM` 的 10 个字段，
      * 批次 25 新增的是 `T_ITEM.is_currency` 1 列与 `T_ITEM_PRICE` / `T_TRADE` / `T_TRADE_DETAIL`
-     * 各 10 个字段），改设计源必须同步改这里。
+     * 各 10 个字段，
+     * 批次 29（D44-a）新增的是 `T_RACE_ABILITY` / `T_PROFESSION_ABILITY` 各 10 个字段
+     * 与三张定义表加列：`T_TALENT` +2、`T_SKILL` +4、`T_PROFESSION` +1），改设计源必须同步改这里。
      *
      * ⚠️ 批次 24 计数：契约 §31.2 初稿误写「T_WAREHOUSE_ITEM（9 字段）」「字段 472」，**已订正为
      * 10 字段 / 473**（Lead 2026-10-19 裁定）。设计源 `t-warehouse-item.json` 实际是 10 列
      * （warehouse_item_id / warehouse_id / item_id / quantity / status / created_at / updated_at /
      * reserve_1..3），`generate.mjs` 生成的 schema.sql 与运行时库也都是 10 列；455 + 8 + 10 = **473**。
      * 这里按**设计源与库的真实值**断言，不按初稿那句算错的数。
+     * 批次 29 计数：504 + 2 + 4 + 1 + 10 + 10 = **531**（表 42 + 2 = **44**）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(42);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(44);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(504);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(531);
     }
 
     @Test

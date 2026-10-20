@@ -17,8 +17,9 @@ import java.util.List;
  * 刻意各写一份而不抽公共基类：两张表将来会分叉（职业要挂等级经验曲线，§27.8），
  * 现在抽出来的「共性」很快会变成要加开关的抽象。
  *
- * 字段约束（§27.3）：`professionName` 必填（空白串 → `40000`）、≤ 200；
- * `professionDesc` 可选、≤ 2000；状态只走 `enable` / `disable`。
+ * 字段约束（§27.3 + 批次 29 的 §36.3）：`professionName` 必填（空白串 → `40000`）、≤ 200；
+ * `professionDesc` 可选、≤ 2000；`skillSlotLimit` 可选、0~99（缺省 3，越界 → `40000`）；
+ * 状态只走 `enable` / `disable`。
  */
 @Service
 public class ProfessionService {
@@ -26,6 +27,10 @@ public class ProfessionService {
     /** 文本上限：契约 §27.3。 */
     private static final int MAX_NAME_LENGTH = 200;
     private static final int MAX_DESC_LENGTH = 2000;
+
+    /** 技能装配数量上限的范围：契约 §36.2（0~99；0 = 不能装配技能；缺省 3）。 */
+    private static final int MIN_SKILL_SLOT_LIMIT = 0;
+    private static final int MAX_SKILL_SLOT_LIMIT = 99;
 
     private final ProfessionRepository professionRepository;
 
@@ -66,6 +71,8 @@ public class ProfessionService {
         ProfessionEntity profession = ProfessionEntity.create(UserService.newId(), now);
         profession.setProfessionName(valid.professionName());
         profession.setProfessionDesc(valid.professionDesc());
+        // 批次 29：装配上限落库（缺省 3）；0 是合法值（不能装配技能），不是"没填"
+        profession.setSkillSlotLimit(valid.skillSlotLimit());
         profession.setStatus(ProfessionStatuses.ENABLED);
         professionRepository.save(profession);
 
@@ -81,6 +88,8 @@ public class ProfessionService {
 
         profession.setProfessionName(valid.professionName());
         profession.setProfessionDesc(valid.professionDesc());
+        // 整体替换：不传 skillSlotLimit 就是缺省 3，不是"保留旧值"（§36.3）
+        profession.setSkillSlotLimit(valid.skillSlotLimit());
         profession.setUpdatedAt(LocalDateTime.now());
         professionRepository.save(profession);
 
@@ -133,7 +142,17 @@ public class ProfessionService {
         assertTextWithinLimit(professionName, MAX_NAME_LENGTH, "professionName");
         assertTextWithinLimit(request.professionDesc(), MAX_DESC_LENGTH, "professionDesc");
 
-        return new ValidProfession(professionName, request.professionDesc());
+        Integer skillSlotLimit = request.skillSlotLimit() == null
+                // 缺省 3（§36.3）：不传与库内空值读法一致，前端不用区分"没填"与"3"
+                ? ProfessionDtos.DEFAULT_SKILL_SLOT_LIMIT
+                : request.skillSlotLimit();
+        if (skillSlotLimit < MIN_SKILL_SLOT_LIMIT || skillSlotLimit > MAX_SKILL_SLOT_LIMIT) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "skillSlotLimit 必须在 " + MIN_SKILL_SLOT_LIMIT + ".."
+                            + MAX_SKILL_SLOT_LIMIT + " 之间");
+        }
+
+        return new ValidProfession(professionName, request.professionDesc(), skillSlotLimit);
     }
 
     // ---------- 小工具 ----------
@@ -168,6 +187,7 @@ public class ProfessionService {
     }
 
     /** 校验通过的职业字段（不可变）。 */
-    private record ValidProfession(String professionName, String professionDesc) {
+    private record ValidProfession(String professionName, String professionDesc,
+                                   Integer skillSlotLimit) {
     }
 }

@@ -337,6 +337,11 @@ export interface ProfessionView {
   professionDesc: string | null
   /** 字典 `ENABLE_STATUS`；列表默认只返回启用项。 */
   status: string
+  /**
+   * 同时装配技能数量上限（契约 **§36.3**「`ProfessionView` 形状变更」，批次 29 · D44-a）：
+   * 整数 **0~99**，**0 = 不能装配技能**；库内为空时后端**按 3 返回**。
+   */
+  skillSlotLimit: number
   createdAt: string | null
   updatedAt: string | null
 }
@@ -353,11 +358,120 @@ export interface RaceUpsertRequest {
   raceDesc?: string | null
 }
 
-/** 新建 / 修改职业请求体，与 {@link RaceUpsertRequest} 一一对应（`/api/professions`）。 */
+/**
+ * 新建 / 修改职业请求体，与 {@link RaceUpsertRequest} 一一对应（`/api/professions`）。
+ *
+ * 批次 29（契约 §36.3）追加可选 `skillSlotLimit`：**缺省 = 3**、越界（不在 0~99）→ `40000`。
+ */
 export interface ProfessionUpsertRequest {
   professionName: string
   professionDesc?: string | null
+  /** 同时装配技能数量上限（0~99）；不传 = 后端按 3 处理。 */
+  skillSlotLimit?: number | null
 }
+
+// ---------- 天赋 / 技能定义 + 自带能力清单（契约 §36，批次 29 · D44-a）----------
+
+/**
+ * 一条**效果数值行**（后端 `T_ATTR_VALUE`，`owner_type = TALENT / SKILL`；契约 §36.3 的
+ * `effects:[{attrCode, numValue}]` 元素）。
+ *
+ * `attrCode` 取字典 **`CHAR_ATTR`** 的**启用**码值；`numValue` 整数、**可负**。
+ * 本批只存不算（§36.6 效力边界③：角色 / 战斗里天赋 / 技能修正仍按 0 计，D42 再改公式）。
+ */
+export interface AbilityEffectsView {
+  attrCode: string
+  numValue: number
+}
+
+/**
+ * 天赋定义（契约 **§36.3** `TalentView`，批次 29 · D44-a）。
+ *
+ * `talentType` 取字典 `TALENT_TYPE`（GENERAL 通用 / COMBAT 战斗）；`talentLevel` **1 起**，
+ * 上限取该类型字典项的 `num_value`（为空 = 不限）。**只停用不删除**（§36.1 不做删除）。
+ */
+export interface TalentView {
+  talentId: string
+  talentName: string
+  talentDesc: string | null
+  talentType: string
+  talentLevel: number
+  effectDesc: string | null
+  effects: AbilityEffectsView[]
+  /** 字典 `ENABLE_STATUS`。公开列表默认只出启用项；管理员列表含停用项。 */
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 技能定义（契约 **§36.3** `SkillView`，批次 29 · D44-a）：比天赋多**消耗点数类型 / 数量**与消耗说明。
+ *
+ * `costPointType` 取字典 `POINT_TYPE`（`null` = 不消耗点数）；`costAmount` 0~999，
+ * 且「`costPointType` 为空 ⇔ `costAmount` = 0」（否则 `40000`，§36.4）。
+ */
+export interface SkillView {
+  skillId: string
+  skillName: string
+  skillDesc: string | null
+  skillType: string
+  skillLevel: number
+  effectDesc: string | null
+  costDesc: string | null
+  costPointType: string | null
+  costAmount: number | null
+  effects: AbilityEffectsView[]
+  /** 字典 `ENABLE_STATUS`。 */
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 新建 / 修改天赋请求体（契约 §36.3 `SaveTalentRequest`：`POST` 与 `PUT` 同一套字段）。
+ *
+ * `PUT` 是**整体替换**：名称 / 描述 / 类型 / 等级 / 效果说明都必须传（可空字段传 `null` = 清空）；
+ * **`effects` 不传 = 清空**；**不收 `status`**（启停走 `enable` / `disable`）。新建恒 `status = ENABLED`。
+ */
+export interface SaveTalentRequest {
+  talentName: string
+  talentDesc?: string | null
+  talentType: string
+  talentLevel: number
+  effectDesc?: string | null
+  effects?: AbilityEffectsView[]
+}
+
+/** 新建 / 修改技能请求体（契约 §36.3 `SaveSkillRequest`），除公共字段外多四个消耗字段。 */
+export interface SaveSkillRequest {
+  skillName: string
+  skillDesc?: string | null
+  skillType: string
+  skillLevel: number
+  effectDesc?: string | null
+  costDesc?: string | null
+  costPointType?: string | null
+  costAmount?: number | null
+  effects?: AbilityEffectsView[]
+}
+
+/**
+ * 种族**自带能力清单**（契约 §36.3 `GET /api/races/{raceId}/abilities`）：
+ * 只含清单行 `status = ENABLED` 的项；**定义本身可能已停用**，按定义原状态返回（§36.3）。
+ */
+export interface RaceAbilitiesView {
+  raceId: string
+  talents: TalentView[]
+  skills: SkillView[]
+}
+
+/** 职业**自带能力清单**（契约 §36.3 `GET /api/professions/{professionId}/abilities`），与种族一一对应。 */
+export interface ProfessionAbilitiesView {
+  professionId: string
+  talents: TalentView[]
+  skills: SkillView[]
+}
+
 
 /** `GET /api/players?keyword=` 的返回项（选人下拉用：玩家转让自己的卡、店家拉人）。 */
 export interface PlayerBriefView {
