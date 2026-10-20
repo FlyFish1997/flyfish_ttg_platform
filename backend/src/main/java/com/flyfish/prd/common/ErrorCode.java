@@ -151,6 +151,12 @@ public enum ErrorCode {
      */
     WAREHOUSE_ITEM_NOT_FOUND(40420, HttpStatus.NOT_FOUND, "仓库物品记录不存在（或不属于本人）"),
 
+    /**
+     * 批次 28（契约 §35.3 / D30）：**字典项不存在**——`dictId` 查不到，或它属于别的 `dictType`
+     * （路径参数矛盾）。与通用 `40400` 分开：字典维护页要据此把提示打到「这一行已经不在了，请刷新」。
+     */
+    DICT_ITEM_NOT_FOUND(40421, HttpStatus.NOT_FOUND, "字典项不存在"),
+
     CONFLICT(40900, HttpStatus.CONFLICT, "状态冲突"),
     CHAPTER_NO_TAKEN(40901, HttpStatus.CONFLICT, "该剧本下已存在这个章节序号"),
     STATUS_TRANSITION_NOT_ALLOWED(40902, HttpStatus.CONFLICT, "当前状态不允许这个操作"),
@@ -252,6 +258,14 @@ public enum ErrorCode {
      * 与 `40405`（根本不在书架上）分开：前端要提示「去启用书架」而不是「去上架剧本」。
      */
     BOOKSHELF_DISABLED(40931, HttpStatus.CONFLICT, "剧本所在书架已停用，不能开新团"),
+
+    /**
+     * 批次 28（契约 §35.3 / D30）：**同一 `dictType` 下码值重复**——唯一索引
+     * `uq_t_dict_item_type_code (dict_type, item_code)` 的前置拦截。
+     *
+     * **停用项也占名**（与店家分组名同一条道理：唯一索引不看状态），所以判重不能加 `status = 1` 条件。
+     */
+    DICT_ITEM_CODE_TAKEN(40932, HttpStatus.CONFLICT, "该字典类型下已存在这个码值"),
 
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
