@@ -5,6 +5,7 @@ import { characterApi, playerApi, professionApi, raceApi, raceAttrApi } from '..
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
+import CharacterAbilitiesPanel from '../../components/character/CharacterAbilitiesPanel.vue'
 import PositionDialog from '../../components/position/PositionDialog.vue'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import type {
@@ -101,6 +102,21 @@ const detailLoading = ref(false)
 // ---- 物品（批次 19：复用 NPC 详情页那块面板，§26.5）----
 const itemsVisible = ref(false)
 const itemsRow = ref<PlayerCharacterView | null>(null)
+
+// ---- 天赋 / 技能（批次 30 · §37.6 / D44-b：与 NPC 详情页共用 CharacterAbilitiesPanel）----
+const abilitiesVisible = ref(false)
+const abilitiesRow = ref<PlayerCharacterView | null>(null)
+
+/**
+ * 打开某张卡的天赋 / 技能面板（§37.3）。
+ *
+ * 与物品面板同一套做法：面板内部自己按 `characterId` 拉 `/api/characters/{id}/abilities`；
+ * 本页不预取、不缓存——关闭时 `v-if` 把面板卸载，下次点开是**新挂载**，天然重新加载。
+ */
+function openAbilities(row: PlayerCharacterView): void {
+  abilitiesRow.value = row
+  abilitiesVisible.value = true
+}
 
 // ---- 站位（批次 26 · §33.4 / D16）：玩家给自己的卡放位 / 移动 / 离场 ----
 const positionVisible = ref(false)
@@ -699,11 +715,15 @@ onMounted(() => {
         <el-table-column label="更新时间" width="180">
           <template #default="{ row }">{{ fmt(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="400" fixed="right">
+        <el-table-column label="操作" width="500" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
             <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button link type="primary" data-testid="my-card-items-button" @click="openItems(row)">物品</el-button>
+            <!-- 批次 30（§37.6 / D44-b）：角色卡天赋 / 技能（授予 / 装配 / 启停 / 刷新同步） -->
+            <el-button link type="primary" data-testid="my-card-abilities" @click="openAbilities(row)">
+              天赋 / 技能
+            </el-button>
             <!-- 批次 26（§33.4 / D16）：站位 = 放位 / 移动 / 离场（玩家只能给在自己的卡上放位） -->
             <el-button link type="primary" data-testid="my-card-position" @click="openPosition(row)">站位</el-button>
             <el-button v-if="row.status === 'ACTIVE'" link :loading="acting" @click="setStatus(row, 'disable')">
@@ -965,6 +985,25 @@ onMounted(() => {
           :character-id="itemsRow?.characterId ?? ''"
           character-kind="PLAYER"
           :character-name="itemsRow?.characterName ?? ''"
+        />
+      </div>
+    </el-dialog>
+
+    <!-- 天赋 / 技能面板（批次 30 · §37.3 / §37.6）：与 NPC 详情页共用 CharacterAbilitiesPanel。
+         `v-if="abilitiesVisible"` 同样是行为要求：关闭即卸载 → 再打开重新拉取，不展示陈旧行。 -->
+    <el-dialog
+      v-model="abilitiesVisible"
+      :title="`天赋 / 技能：${abilitiesRow?.characterName ?? ''}`"
+      width="1080px"
+      top="6vh"
+      destroy-on-close
+      data-testid="player-abilities-dialog"
+    >
+      <div data-testid="player-abilities-panel">
+        <CharacterAbilitiesPanel
+          v-if="abilitiesVisible"
+          :character-id="abilitiesRow?.characterId ?? ''"
+          :character-name="abilitiesRow?.characterName ?? ''"
         />
       </div>
     </el-dialog>

@@ -7334,6 +7334,420 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 30（契约 §37 · D44-b）：角色卡天赋 / 技能面板 + 刷新同步（第 55–56 条）
+//
+// 覆盖范围（§37.6）：
+//   55（店家 NPC 侧）：管理员经 API 给演示种族设自带能力（PUT /api/races/{id}/abilities）并把演示职业
+//      skillSlotLimit 设 1 → 店家打开 NPC 面板「刷新」→ 自带天赋 / 技能出现；手动授予另一条天赋 →
+//      出现；装配技能 → 已装配；再装配第二条 → 40933（界面按钮禁用 + 提示，服务端直调 409/40933）；
+//      拆下 → 已拆下；禁用天赋 → 失效。
+//   56（玩家侧）：「我的角色卡」面板授予技能 → 装配 → 拆下；负控：店家调该玩家卡的 abilities 端点 → 403/40302。
+//
+// 判据纪律（与既有 54 条一致）：先等可见 / 状态真的变了再断言；失败信息带实测值；
+// 「刷新才出现」这条用直调 GET 的空清单做前置证据，避免把"没刷新也有"误判成同步成功。
+// 名字都带 `RUN`：每次运行都真的走一遍界面流程，重跑不撞名（定义 / NPC / 玩家卡各一批）。
+// =====================================================================================
+
+const B30_NPC_NAME = `批次30冒烟NPC-${RUN}`
+const B30_TALENT_SELF = `批次30自带天赋-${RUN}`
+const B30_TALENT_MANUAL = `批次30手动天赋-${RUN}`
+const B30_SKILL_SELF = `批次30自带技能-${RUN}`
+const B30_SKILL_MANUAL = `批次30手动技能-${RUN}`
+const B30_RACE_NAME = '人类'
+const B30_PROFESSION_NAME = '战士'
+const B30_PLAYER_CARD = `批次30冒烟玩家卡-${RUN}`
+const B30_PLAYER_SKILL = `批次30玩家技能-${RUN}`
+
+/** 批次 30：管理员经 API 建一条**启用**天赋定义，返回 talentId（定义接口批次 29 已冻结）。 */
+async function b30CreateTalent(adminPage, name, typeCode = 'GENERAL', level = 1) {
+  const resp = await apiProbe(adminPage, '/api/talents', 'POST', {
+    talentName: name,
+    talentDesc: '批次30冒烟',
+    talentType: typeCode,
+    talentLevel: level,
+    effectDesc: null,
+    effects: []
+  })
+  must(
+    resp.status === 200 && resp.body?.code === 0 && !!resp.body?.data?.talentId,
+    `管理员建天赋「${name}」失败（批次29 定义端点）：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  return resp.body.data.talentId
+}
+
+/** 批次 30：管理员经 API 建一条**启用**技能定义（无消耗点），返回 skillId。 */
+async function b30CreateSkill(adminPage, name, typeCode = 'ACTIVE', level = 1) {
+  const resp = await apiProbe(adminPage, '/api/skills', 'POST', {
+    skillName: name,
+    skillDesc: '批次30冒烟',
+    skillType: typeCode,
+    skillLevel: level,
+    effectDesc: null,
+    costDesc: null,
+    costPointType: null,
+    costAmount: 0,
+    effects: []
+  })
+  must(
+    resp.status === 200 && resp.body?.code === 0 && !!resp.body?.data?.skillId,
+    `管理员建技能「${name}」失败（批次29 定义端点）：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  return resp.body.data.skillId
+}
+
+/** 批次 30：在某个面板表格里按名称定位那一行（名称带 RUN，全局唯一）。 */
+function b30Row(panel, tableTestId, name) {
+  return panel.locator(`[data-testid="${tableTestId}"] .el-table__row`).filter({ hasText: name }).first()
+}
+
+// ---------- 第 55 条（§37.6）：店家 NPC 侧 —— 自带同步 / 手动授予 / 装配上限 40933 / 拆下 / 禁用 ----------
+await check(
+  '批次30：店家 NPC 面板「刷新」同步种族自带 → 手动授予天赋 → 装配技能 → 第二条超上限 40933 → 拆下 → 禁用天赋失效（§37.3 / §37.4 / §37.6 / D44-b）',
+  async () => {
+    const before = pageErrors.length
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    const adminErrors = []
+    adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+    /** 演示职业的原始装配上限：判据跑完要还原，避免污染后续批次（§36.3 缺省 3）。 */
+    let warrior = null
+    try {
+      // ---------- ① 管理员准备：2 条天赋 + 2 条技能定义；演示种族自带 = 自带的 1 天赋 + 1 技能；演示职业上限 = 1 ----------
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      const talentSelfId = await b30CreateTalent(adminPage, B30_TALENT_SELF)
+      await b30CreateTalent(adminPage, B30_TALENT_MANUAL)
+      const skillSelfId = await b30CreateSkill(adminPage, B30_SKILL_SELF)
+      await b30CreateSkill(adminPage, B30_SKILL_MANUAL)
+
+      const racesProbe = await apiProbe(adminPage, '/api/races', 'GET')
+      const demoRace = (racesProbe.body?.data ?? []).find((r) => r.raceName === B30_RACE_NAME)
+      must(
+        !!demoRace?.raceId,
+        `演示种族「${B30_RACE_NAME}」应存在（批次 20 DemoDataSeeder）：实际 ${JSON.stringify(
+          (racesProbe.body?.data ?? []).map((r) => r.raceName)
+        )}`
+      )
+      const raceAbilitiesPut = await apiProbe(adminPage, `/api/races/${demoRace.raceId}/abilities`, 'PUT', {
+        talentIds: [talentSelfId],
+        skillIds: [skillSelfId]
+      })
+      must(
+        raceAbilitiesPut.status === 200 && raceAbilitiesPut.body?.code === 0,
+        `管理员给演示种族设置自带能力失败（批次29 §36.3 端点）：${raceAbilitiesPut.status}/${JSON.stringify(
+          raceAbilitiesPut.body
+        )}`
+      )
+
+      const professionsProbe = await apiProbe(adminPage, '/api/professions', 'GET')
+      warrior = (professionsProbe.body?.data ?? []).find((p) => p.professionName === B30_PROFESSION_NAME)
+      must(
+        !!warrior?.professionId,
+        `演示职业「${B30_PROFESSION_NAME}」应存在（批次 20 DemoDataSeeder）：实际 ${JSON.stringify(
+          (professionsProbe.body?.data ?? []).map((p) => p.professionName)
+        )}`
+      )
+      const slotLimitPut = await apiProbe(adminPage, `/api/professions/${warrior.professionId}`, 'PUT', {
+        professionName: warrior.professionName,
+        professionDesc: warrior.professionDesc ?? null,
+        skillSlotLimit: 1
+      })
+      must(
+        slotLimitPut.status === 200 && slotLimitPut.body?.code === 0 && slotLimitPut.body?.data?.skillSlotLimit === 1,
+        `把演示职业 skillSlotLimit 设为 1 失败（§36.3 端点）：${slotLimitPut.status}/${JSON.stringify(
+          slotLimitPut.body
+        )}`
+      )
+
+      // ---------- ② 店家造一张带「人类 / 战士」的 NPC 卡（用卡主身份走面板端点的 owner 判）----------
+      await ensureShopSession()
+      const npcCreate = await apiProbe(page, '/api/npc-characters', 'POST', {
+        characterName: B30_NPC_NAME,
+        raceId: demoRace.raceId,
+        professionId: warrior.professionId
+      })
+      must(
+        npcCreate.status === 200 && npcCreate.body?.code === 0 && !!npcCreate.body?.data?.characterId,
+        `店家建 NPC「${B30_NPC_NAME}」失败：${npcCreate.status}/${JSON.stringify(npcCreate.body)}`
+      )
+      const npcId = npcCreate.body.data.characterId
+
+      // 前置：没刷新前能力清单应是空的（证明后面的行是「刷新同步」带出来的，不是建卡自带）
+      const beforeRefresh = await apiProbe(page, `/api/characters/${npcId}/abilities`, 'GET')
+      must(
+        beforeRefresh.status === 200 &&
+          beforeRefresh.body?.code === 0 &&
+          (beforeRefresh.body?.data?.talents ?? []).length === 0 &&
+          (beforeRefresh.body?.data?.skills ?? []).length === 0,
+        `新建 NPC 未刷新前的天赋 / 技能清单应为空（§37.4 只做手动刷新）：实际 ${beforeRefresh.status}/${JSON.stringify(
+          beforeRefresh.body?.data
+        )}`
+      )
+
+      // ---------- ③ 打开 NPC 详情 →「天赋 / 技能」面板 → 刷新 ----------
+      await page.goto(`${BASE}/npc-characters/${npcId}`, { waitUntil: 'domcontentloaded' })
+      await page.locator('[data-testid="npc-race-name"]').waitFor({ state: 'visible', timeout: 15000 })
+      await page.locator('[data-testid="npc-detail-abilities"]').click()
+      const npcAbilitiesDialog = page.locator('.el-dialog').filter({ hasText: '天赋 / 技能' }).first()
+      await npcAbilitiesDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const panel = npcAbilitiesDialog.locator('[data-testid="ability-panel"]')
+      await panel.waitFor({ state: 'visible', timeout: 15000 })
+      // 面板挂载后先异步拉 GET abilities：等顶部计数变成 0 / 1 再继续（别拿 data 还没回来的默认值断言）
+      const slotBefore = await b27WaitRowCellText(
+        page,
+        panel.locator('[data-testid="skill-slot-text"]'),
+        '0 / 1'
+      )
+      must(
+        slotBefore === '0 / 1',
+        `面板顶部应显示「装配数 / 上限」= 0 / 1（职业 skillSlotLimit=1）：实际「${slotBefore}」`
+      )
+
+      await panel.locator('[data-testid="ability-refresh"]').click()
+      await waitForRowText(panel, B30_TALENT_SELF)
+      await waitForRowText(panel, B30_SKILL_SELF)
+
+      // 自带天赋：类型 / 等级 / 状态 / 来源
+      const selfTalentRow = b30Row(panel, 'talent-table', B30_TALENT_SELF)
+      const selfTalentType = (await selfTalentRow.locator('[data-testid="talent-row-type"]').innerText()).trim()
+      const selfTalentLevel = (await selfTalentRow.locator('[data-testid="talent-row-level"]').innerText()).trim()
+      const selfTalentStatus = await b27WaitRowCellText(
+        page,
+        selfTalentRow.locator('[data-testid="talent-row-status"]'),
+        '生效'
+      )
+      const selfTalentSource = (await selfTalentRow.locator('[data-testid="talent-row-source"]').innerText()).trim()
+      must(selfTalentType === '通用', `自带天赋类型应显示字典中文「通用」：实际「${selfTalentType}」`)
+      must(selfTalentLevel === '1', `自带天赋等级应显示 1：实际「${selfTalentLevel}」`)
+      must(selfTalentStatus === '生效', `刷新后自带天赋状态应是「生效」：实际「${selfTalentStatus}」`)
+      must(selfTalentSource === '种族自带', `自带天赋来源应是「种族自带」（字典 ABILITY_SOURCE）：实际「${selfTalentSource}」`)
+
+      const selfSkillRow = b30Row(panel, 'skill-table', B30_SKILL_SELF)
+      const selfSkillStatus = await b27WaitRowCellText(
+        page,
+        selfSkillRow.locator('[data-testid="skill-row-status"]'),
+        '已拆下'
+      )
+      const selfSkillSource = (await selfSkillRow.locator('[data-testid="skill-row-source"]').innerText()).trim()
+      const selfSkillCost = (await selfSkillRow.locator('[data-testid="skill-row-cost"]').innerText()).trim()
+      must(selfSkillStatus === '已拆下', `同步进来的自带技能状态应是「已拆下」（§37.4 不自动装配）：实际「${selfSkillStatus}」`)
+      must(selfSkillSource === '种族自带', `自带技能来源应是「种族自带」：实际「${selfSkillSource}」`)
+      must(selfSkillCost === '不消耗', `无消耗点技能消耗列应显示「不消耗」：实际「${selfSkillCost}」`)
+
+      // ---------- ④ 手动授予第二条天赋 / 技能 ----------
+      // 授予下拉的候选是面板挂载后异步拉的：先等到目标定义出现在选项里，再选（否则会读到空下拉）
+      await b27ReadSelectOptions(
+        page,
+        panel.locator('[data-testid="talent-grant-select"]'),
+        (texts) => texts.some((t) => t.includes(B30_TALENT_MANUAL))
+      )
+      await pickSelectByText(page, panel.locator('[data-testid="talent-grant-select"]'), B30_TALENT_MANUAL)
+      await panel.locator('[data-testid="talent-grant-button"]').click()
+      await waitForRowText(panel, B30_TALENT_MANUAL)
+      const manualTalentRow = b30Row(panel, 'talent-table', B30_TALENT_MANUAL)
+      const manualTalentSource = (await manualTalentRow.locator('[data-testid="talent-row-source"]').innerText()).trim()
+      must(
+        manualTalentSource === '手动授予',
+        `手动授予的天赋来源应是「手动授予」：实际「${manualTalentSource}」`
+      )
+
+      await b27ReadSelectOptions(
+        page,
+        panel.locator('[data-testid="skill-grant-select"]'),
+        (texts) => texts.some((t) => t.includes(B30_SKILL_MANUAL))
+      )
+      await pickSelectByText(page, panel.locator('[data-testid="skill-grant-select"]'), B30_SKILL_MANUAL)
+      await panel.locator('[data-testid="skill-grant-button"]').click()
+      await waitForRowText(panel, B30_SKILL_MANUAL)
+      const manualSkillRow = b30Row(panel, 'skill-table', B30_SKILL_MANUAL)
+      const manualSkillStatus = await b27WaitRowCellText(
+        page,
+        manualSkillRow.locator('[data-testid="skill-row-status"]'),
+        '已拆下'
+      )
+      must(manualSkillStatus === '已拆下', `手动授予的技能默认应是「已拆下」：实际「${manualSkillStatus}」`)
+
+      // ---------- ⑤ 装配第一条 → 1/1；再装配第二条：按钮禁用 + 提示 40933，直调服务端 409/40933 ----------
+      await selfSkillRow.locator('[data-testid="skill-equip"]').click()
+      const equippedStatus = await b27WaitRowCellText(
+        page,
+        selfSkillRow.locator('[data-testid="skill-row-status"]'),
+        '已装配'
+      )
+      must(equippedStatus === '已装配', `装配后自带技能状态应是「已装配」：实际「${equippedStatus}」`)
+      const slotAfterEquip = (await panel.locator('[data-testid="skill-slot-text"]').innerText()).trim()
+      must(slotAfterEquip === '1 / 1', `装配后顶部计数应是 1 / 1：实际「${slotAfterEquip}」`)
+
+      must(
+        await manualSkillRow.locator('[data-testid="skill-equip"]').isDisabled(),
+        '到达职业上限（1 / 1）后，第二条技能的「装配」按钮应被禁用（§37.6）'
+      )
+      const fullHint = (await panel.locator('[data-testid="ability-slot-full-hint"]').innerText()).trim()
+      must(
+        fullHint.includes('40933'),
+        `装配数已达上限时应提示「再装配会被服务端拒绝 40933」：实际提示「${fullHint}」`
+      )
+
+      const abilitiesView = await apiProbe(page, `/api/characters/${npcId}/abilities`, 'GET')
+      const manualSkill = (abilitiesView.body?.data?.skills ?? []).find((s) => s.skillName === B30_SKILL_MANUAL)
+      must(
+        !!manualSkill?.characterSkillId,
+        `GET /api/characters/{id}/abilities 应能读到手动授予的技能行：实际 ${JSON.stringify(
+          (abilitiesView.body?.data?.skills ?? []).map((s) => s.skillName)
+        )}`
+      )
+      const overLimitProbe = await apiProbe(
+        page,
+        `/api/characters/${npcId}/skills/${manualSkill.characterSkillId}/equip`,
+        'POST'
+      )
+      must(
+        overLimitProbe.status === 409 && overLimitProbe.body?.code === 40933,
+        `超过职业装配上限再装配应 409/40933（§37.5）：实际 ${overLimitProbe.status}/${JSON.stringify(
+          overLimitProbe.body
+        )}`
+      )
+
+      // ---------- ⑥ 拆下 → 已拆下；禁用天赋 → 失效 ----------
+      await selfSkillRow.locator('[data-testid="skill-unequip"]').click()
+      const unequippedStatus = await b27WaitRowCellText(
+        page,
+        selfSkillRow.locator('[data-testid="skill-row-status"]'),
+        '已拆下'
+      )
+      must(unequippedStatus === '已拆下', `拆下后技能状态应是「已拆下」：实际「${unequippedStatus}」`)
+      const slotAfterUnequip = (await panel.locator('[data-testid="skill-slot-text"]').innerText()).trim()
+      must(slotAfterUnequip === '0 / 1', `拆下后顶部计数应回到 0 / 1：实际「${slotAfterUnequip}」`)
+
+      await manualTalentRow.locator('[data-testid="talent-disable"]').click()
+      const disabledTalentStatus = await b27WaitRowCellText(
+        page,
+        manualTalentRow.locator('[data-testid="talent-row-status"]'),
+        '失效'
+      )
+      must(
+        disabledTalentStatus === '失效',
+        `禁用后天赋状态应是「失效」（字典 TALENT_HOLD_STATUS）：实际「${disabledTalentStatus}」`
+      )
+
+      await page.screenshot({ path: path.join(OUT, '55-character-abilities-npc.png') })
+      const fresh = pageErrors.slice(before)
+      must(fresh.length === 0, `店家 NPC 天赋 / 技能这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+      must(adminErrors.length === 0, `管理员准备数据这条链路不该有未捕获异常：${adminErrors.join(' | ')}`)
+    } finally {
+      // 还原演示职业的装配上限（避免污染后续批次 / 重跑；§36.3 缺省 3）
+      if (warrior?.professionId) {
+        await apiProbe(adminPage, `/api/professions/${warrior.professionId}`, 'PUT', {
+          professionName: warrior.professionName,
+          professionDesc: warrior.professionDesc ?? null,
+          skillSlotLimit: warrior.skillSlotLimit ?? 3
+        }).catch(() => {})
+      }
+      await adminContext.close()
+    }
+  }
+)
+
+// ---------- 第 56 条（§37.6）：玩家侧 —— 授予技能 / 装配 / 拆下 + 店家越权 403/40302 ----------
+await check(
+  '批次30：玩家「我的角色卡」面板授予技能 → 装配 → 拆下；店家调该玩家卡能力端点 403/40302（§37.3 / §37.6 / D44-b）',
+  async () => {
+    const before = pageErrors.length
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    const adminErrors = []
+    adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      // ---------- ① 管理员建一条技能定义；玩家建一张自己的卡 ----------
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      const playerSkillId = await b30CreateSkill(adminPage, B30_PLAYER_SKILL)
+      must(!!playerSkillId, '管理员建玩家侧技能定义失败')
+
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const cardCreate = await apiProbe(playerPage, '/api/characters', 'POST', { characterName: B30_PLAYER_CARD })
+      must(
+        cardCreate.status === 200 && cardCreate.body?.code === 0 && !!cardCreate.body?.data?.characterId,
+        `玩家建角色卡「${B30_PLAYER_CARD}」失败：${cardCreate.status}/${JSON.stringify(cardCreate.body)}`
+      )
+      const playerCardId = cardCreate.body.data.characterId
+
+      // ---------- ② 「我的角色卡」行内入口 → 面板 → 授予技能 → 装配 → 拆下 ----------
+      await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+      const playerCardRow = playerPage.locator('.el-table__row').filter({ hasText: B30_PLAYER_CARD }).first()
+      await playerCardRow.waitFor({ state: 'visible', timeout: 15000 })
+      await playerCardRow.locator('[data-testid="my-card-abilities"]').click()
+      const playerAbilitiesDialog = playerPage.locator('.el-dialog').filter({ hasText: '天赋 / 技能' }).first()
+      await playerAbilitiesDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const playerPanel = playerAbilitiesDialog.locator('[data-testid="ability-panel"]')
+      await playerPanel.waitFor({ state: 'visible', timeout: 15000 })
+
+      await b27ReadSelectOptions(
+        playerPage,
+        playerPanel.locator('[data-testid="skill-grant-select"]'),
+        (texts) => texts.some((t) => t.includes(B30_PLAYER_SKILL))
+      )
+      await pickSelectByText(playerPage, playerPanel.locator('[data-testid="skill-grant-select"]'), B30_PLAYER_SKILL)
+      await playerPanel.locator('[data-testid="skill-grant-button"]').click()
+      await waitForRowText(playerPanel, B30_PLAYER_SKILL)
+      const playerSkillRow = b30Row(playerPanel, 'skill-table', B30_PLAYER_SKILL)
+      const grantedStatus = await b27WaitRowCellText(
+        playerPage,
+        playerSkillRow.locator('[data-testid="skill-row-status"]'),
+        '已拆下'
+      )
+      must(grantedStatus === '已拆下', `玩家授予的技能默认应是「已拆下」：实际「${grantedStatus}」`)
+
+      await playerSkillRow.locator('[data-testid="skill-equip"]').click()
+      const equippedStatus = await b27WaitRowCellText(
+        playerPage,
+        playerSkillRow.locator('[data-testid="skill-row-status"]'),
+        '已装配'
+      )
+      must(equippedStatus === '已装配', `玩家装配技能后状态应是「已装配」：实际「${equippedStatus}」`)
+
+      await playerSkillRow.locator('[data-testid="skill-unequip"]').click()
+      const unequippedStatus = await b27WaitRowCellText(
+        playerPage,
+        playerSkillRow.locator('[data-testid="skill-row-status"]'),
+        '已拆下'
+      )
+      must(unequippedStatus === '已拆下', `玩家拆下技能后状态应是「已拆下」：实际「${unequippedStatus}」`)
+
+      // ---------- ③ 负控：店家（非卡主）调该玩家卡的 abilities 端点 → 403 / 40302 ----------
+      await ensureShopSession()
+      const deniedGet = await apiProbe(page, `/api/characters/${playerCardId}/abilities`, 'GET')
+      must(
+        deniedGet.status === 403 && deniedGet.body?.code === 40302,
+        `店家读玩家卡的天赋 / 技能应被拒 403/40302（§37.3「8 个端点全部卡主」）：实际 ${deniedGet.status}/${JSON.stringify(
+          deniedGet.body
+        )}`
+      )
+      const deniedGrant = await apiProbe(page, `/api/characters/${playerCardId}/skills`, 'POST', {
+        skillId: playerSkillId
+      })
+      must(
+        deniedGrant.status === 403 && deniedGrant.body?.code === 40302,
+        `店家给玩家卡授予技能应被拒 403/40302（非卡主写）：实际 ${deniedGrant.status}/${JSON.stringify(
+          deniedGrant.body
+        )}`
+      )
+
+      await playerPage.screenshot({ path: path.join(OUT, '56-character-abilities-player.png') })
+      must(playerErrors.length === 0, `玩家天赋 / 技能这条链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+      must(adminErrors.length === 0, `管理员准备技能定义这条链路不该有未捕获异常：${adminErrors.join(' | ')}`)
+      const fresh = pageErrors.slice(before)
+      must(fresh.length === 0, `店家越权负控这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+    } finally {
+      await playerContext.close()
+      await adminContext.close()
+    }
+  }
+)
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

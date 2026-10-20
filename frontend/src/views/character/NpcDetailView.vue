@@ -6,6 +6,7 @@ import { npcApi, professionApi, raceApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
+import CharacterAbilitiesPanel from '../../components/character/CharacterAbilitiesPanel.vue'
 import PositionDialog from '../../components/position/PositionDialog.vue'
 import type { NpcCharacterView, ProfessionView, RaceView } from '../../api/types'
 
@@ -36,6 +37,13 @@ const toUserId = ref('')
 
 /** 站位面板（批次 26 · §33.4 / D16）：店家给自己的 NPC 卡放位 / 移动 / 离场。 */
 const positionVisible = ref(false)
+
+/**
+ * 天赋 / 技能面板（批次 30 · §37.6 / D44-b）：卡主 = 店家（NPC 卡），弹窗里挂
+ * `CharacterAbilitiesPanel`（与玩家侧「我的角色卡」共用同一个组件）。
+ * 关闭即卸载（`v-if`）→ 再次打开重新拉取，不展示陈旧行。
+ */
+const abilitiesVisible = ref(false)
 
 const form = reactive({
   characterName: '',
@@ -330,6 +338,10 @@ onMounted(() => {
           <div>
             <el-button @click="router.push('/npc-characters')">返回列表</el-button>
             <el-button :loading="loading" @click="load">刷新</el-button>
+            <!-- 批次 30（§37.6 / D44-b）：角色卡天赋 / 技能（授予 / 装配 / 启停 / 刷新同步种族职业自带） -->
+            <el-button type="primary" data-testid="npc-detail-abilities" @click="abilitiesVisible = true">
+              天赋 / 技能
+            </el-button>
             <!-- 批次 26（§33.4 / D16）：站位 = 放位 / 移动 / 离场（只读画布 + 点格选位） -->
             <el-button type="primary" data-testid="npc-detail-position" @click="positionVisible = true">站位</el-button>
           </div>
@@ -507,6 +519,25 @@ onMounted(() => {
       卸下回背包、移除 = 丢弃——玩家卡那一套（只能从仓库取出 / 回仓库）不适用于这里。
     -->
     <CharacterItemsPanel v-if="detail" :character-id="characterId" character-kind="NPC" :character-name="detail.characterName ?? ''" />
+
+    <!--
+      天赋 / 技能面板（批次 30 · §37.3 / §37.6）：与玩家侧「我的角色卡」共用 CharacterAbilitiesPanel。
+      `v-if="abilitiesVisible"` 是行为要求：关闭即卸载，再打开重新拉取（不展示陈旧行）。
+    -->
+    <el-dialog
+      v-model="abilitiesVisible"
+      :title="`天赋 / 技能：${detail?.characterName ?? ''}`"
+      width="1080px"
+      top="6vh"
+      destroy-on-close
+      data-testid="npc-abilities-dialog"
+    >
+      <CharacterAbilitiesPanel
+        v-if="abilitiesVisible"
+        :character-id="characterId"
+        :character-name="detail?.characterName ?? ''"
+      />
+    </el-dialog>
 
     <!-- 站位面板（批次 26 · §33.4 / D16）：放位 / 移动 / 离场；画布只读、点格选位 -->
     <PositionDialog

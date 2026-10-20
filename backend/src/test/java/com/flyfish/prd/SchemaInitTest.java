@@ -476,6 +476,15 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'ABILITY_TYPE' order by sort_no",
                 String.class)).containsExactly("天赋", "技能");
 
+        // 批次 30（D44-b，契约 §37.2）：能力来源三态——刷新同步只自动失效 RACE / PROFESSION 行
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'ABILITY_SOURCE' order by sort_no",
+                String.class)).containsExactly("种族自带", "职业自带", "手动授予");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_dict_item "
+                        + "where dict_type = 'ABILITY_SOURCE' and num_value is null",
+                Integer.class)).as("能力来源只是码值，没有等级上限语义，num_value 必须为空").isEqualTo(3);
+
         Integer n = jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
                         + "('USER_TYPE', 'USER_STATUS', 'GENDER', 'SCENARIO_STATUS', 'CHAPTER_STATUS',"
@@ -488,7 +497,8 @@ class SchemaInitTest {
                         + " 'BUILDING_STATUS', 'POSITION_STATUS', 'CAMPAIGN_COMBAT_STATUS',"
                         + " 'BATTLE_STATUS', 'BATTLE_ACTION_TYPE', 'CHAR_ATTR', 'OPERATION_ACTION',"
                         + " 'TRADE_TYPE', 'TRADE_STATUS', 'TRADE_DIRECTION',"
-                        + " 'TALENT_TYPE', 'SKILL_TYPE', 'POINT_TYPE', 'ABILITY_TYPE')",
+                        + " 'TALENT_TYPE', 'SKILL_TYPE', 'POINT_TYPE', 'ABILITY_TYPE',"
+                        + " 'ABILITY_SOURCE')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
@@ -496,7 +506,8 @@ class SchemaInitTest {
         // 批次 25：ITEM_TYPE 加 CURRENCY 1 + 新字典 TRADE_TYPE 3 / TRADE_STATUS 3 / TRADE_DIRECTION 2 → 114
         // 批次 29：ATTR_OWNER_TYPE 加 TALENT / SKILL 2 + 新字典 TALENT_TYPE 2 / SKILL_TYPE 2 /
         //          POINT_TYPE 2 / ABILITY_TYPE 2 → 124
-        assertThat(n).isEqualTo(124);
+        // 批次 30：新字典 ABILITY_SOURCE 3（RACE / PROFESSION / MANUAL）→ 127
+        assertThat(n).isEqualTo(127);
     }
 
     /**
@@ -1386,11 +1397,16 @@ class SchemaInitTest {
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_CHARACTER_TALENT", "角色拥有的天赋（天赋不唯一、且不可拆装）", List.of(
                         "记录ID", "角色（存角色卡的 character_id）", "天赋（存天赋表的 talent_id）",
+                        // 批次 30（D44-b，契约 §37.2）：来源两列——刷新同步据此判断「来源是否还在」
+                        "来源类型：RACE 种族自带 / PROFESSION 职业自带 / MANUAL 手动授予（取字典 ABILITY_SOURCE）；刷新同步据此判断「来源是否还在」",
+                        "来源 ID（种族自带存 race_id、职业自带存 profession_id；MANUAL 留空）",
                         "状态：生效 / 失效（取字典 TALENT_HOLD_STATUS）——天赋不可拆装，故没有「已拆下」",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_CHARACTER_SKILL", "角色拥有的技能（技能不唯一、且可拆装）", List.of(
                         "记录ID", "角色（存角色卡的 character_id）", "技能（存技能表的 skill_id）",
+                        "来源类型：RACE 种族自带 / PROFESSION 职业自带 / MANUAL 手动授予（取字典 ABILITY_SOURCE）；刷新同步据此判断「来源是否还在」",
+                        "来源 ID（种族自带存 race_id、职业自带存 profession_id；MANUAL 留空）",
                         "状态：已装配 / 已拆下（取字典 SKILL_HOLD_STATUS）——技能可拆装",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -2530,20 +2546,80 @@ class SchemaInitTest {
         assertThat(meta.get("IS_NULLABLE")).as("%s.%s 应可空", table, column).isEqualTo("YES");
     }
 
+    // ---------------- 批次 30：T_CHARACTER_TALENT / T_CHARACTER_SKILL 加来源两列 ----------------
+
+    /**
+     * 批次 30（D44-b，契约 §37.2）：两张角色能力关联表各加 `source_type` / `source_id`。
+     *
+     * **两列都可空**是刻意的：加列之前建的行（以及「批次 30 之前就在库里的卡」）没有来源，
+     * 刷新同步按「既不是 RACE 也不是 PROFESSION」处理、不自动失效（保守方向，不误伤历史数据）。
+     * 同时钉住唯一索引还在：加列若顺带重建表，索引可能丢——而「同一张卡同一能力只有一行」
+     * 是刷新同步幂等与 `40934` 的数据库兜底。
+     */
+    @Test
+    void batch30CharacterAbilitySourceColumnsAreAdded() {
+        assertVarcharColumn("T_CHARACTER_TALENT", "SOURCE_TYPE", 64);
+        assertVarcharColumn("T_CHARACTER_TALENT", "SOURCE_ID", 32);
+        assertVarcharColumn("T_CHARACTER_SKILL", "SOURCE_TYPE", 64);
+        assertVarcharColumn("T_CHARACTER_SKILL", "SOURCE_ID", 32);
+
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes "
+                        + "where table_name = 'T_CHARACTER_TALENT' "
+                        + "and index_type_name = 'UNIQUE INDEX'",
+                String.class)).as("一张卡对同一个天赋只有一行")
+                .contains("UQ_T_CHARACTER_TALENT");
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes "
+                        + "where table_name = 'T_CHARACTER_SKILL' "
+                        + "and index_type_name = 'UNIQUE INDEX'",
+                String.class)).as("一张卡对同一个技能只有一行")
+                .contains("UQ_T_CHARACTER_SKILL");
+    }
+
+    /**
+     * 批次 30：唯一索引 `(character_id, talent_id)` / `(character_id, skill_id)` 真的拦重复行。
+     *
+     * 刷新同步的「不重复插行」是**先查后写 + 唯一索引兜底**两层一起成立的；这条只验第二层——
+     * 把唯一索引去掉（或改成带 status 的条件索引），这里立刻变红。
+     */
+    @Test
+    void batch30UniqueIndexBlocksDuplicateAbilityRows() {
+        insertCharacterTalent("it-b30-ct-1", "it-b30-char", "it-b30-talent-1");
+        assertThatThrownBy(() -> insertCharacterTalent(
+                "it-b30-ct-2", "it-b30-char", "it-b30-talent-1"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        // 换天赋 / 换卡都能插——唯一键是二元组，不是单列
+        insertCharacterTalent("it-b30-ct-3", "it-b30-char", "it-b30-talent-2");
+        insertCharacterTalent("it-b30-ct-4", "it-b30-char-2", "it-b30-talent-1");
+
+        insertCharacterSkill("it-b30-cs-1", "it-b30-char", "it-b30-skill-1");
+        assertThatThrownBy(() -> insertCharacterSkill(
+                "it-b30-cs-2", "it-b30-char", "it-b30-skill-1"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        insertCharacterSkill("it-b30-cs-3", "it-b30-char-2", "it-b30-skill-1");
+
+        jdbc.update("delete from public.t_character_talent where character_id like 'it-b30-%'");
+        jdbc.update("delete from public.t_character_skill where character_id like 'it-b30-%'");
+    }
+
     /**
      * 表的数量与字段总数也要钉住。
      *
      * **owner 边界**：`node tools/schema/generate.mjs --check` 管「设计源 ↔ schema.sql」，
      * 这条管「schema.sql ↔ 运行时库」——它是 `create table if not exists` 那句静默跳过
      * （tools/schema/README.md 的约束 2：表已存在但结构不同时不报错）在**库这一侧**的唯一判据。
-     * 两个数来自 `tools/schema/designs/*.json`（批次 29 起 44 份设计源、531 个字段；
+     * 两个数来自 `tools/schema/designs/*.json`（批次 30 起 44 份设计源、535 个字段；
      * 批次 22 新增的是 `T_SHOP_GROUP` 的 8 个字段与 `T_USER.group_id` 这 1 列，
      * 批次 23 新增的是 `T_OPERATION_LOG` 的 11 个字段，
      * 批次 24 新增的是 `T_WAREHOUSE` 的 8 个字段与 `T_WAREHOUSE_ITEM` 的 10 个字段，
      * 批次 25 新增的是 `T_ITEM.is_currency` 1 列与 `T_ITEM_PRICE` / `T_TRADE` / `T_TRADE_DETAIL`
      * 各 10 个字段，
      * 批次 29（D44-a）新增的是 `T_RACE_ABILITY` / `T_PROFESSION_ABILITY` 各 10 个字段
-     * 与三张定义表加列：`T_TALENT` +2、`T_SKILL` +4、`T_PROFESSION` +1），改设计源必须同步改这里。
+     * 与三张定义表加列：`T_TALENT` +2、`T_SKILL` +4、`T_PROFESSION` +1，
+     * 批次 30（D44-b）新增的是 `T_CHARACTER_TALENT` / `T_CHARACTER_SKILL` 各加
+     * `source_type` + `source_id` 2 列），改设计源必须同步改这里。
      *
      * ⚠️ 批次 24 计数：契约 §31.2 初稿误写「T_WAREHOUSE_ITEM（9 字段）」「字段 472」，**已订正为
      * 10 字段 / 473**（Lead 2026-10-19 裁定）。设计源 `t-warehouse-item.json` 实际是 10 列
@@ -2551,6 +2627,7 @@ class SchemaInitTest {
      * reserve_1..3），`generate.mjs` 生成的 schema.sql 与运行时库也都是 10 列；455 + 8 + 10 = **473**。
      * 这里按**设计源与库的真实值**断言，不按初稿那句算错的数。
      * 批次 29 计数：504 + 2 + 4 + 1 + 10 + 10 = **531**（表 42 + 2 = **44**）。
+     * 批次 30 计数：531 + 2 + 2 = **535**（表仍 **44**）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -2560,7 +2637,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(531);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(535);
     }
 
     @Test

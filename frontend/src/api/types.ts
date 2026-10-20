@@ -954,6 +954,70 @@ export interface CharacterItemsView {
   items: CharacterItemView[]
 }
 
+// ---------- 角色卡天赋 / 技能（契约 §37.3，批次 30 · D44-b）----------
+
+/**
+ * 角色卡上的一条**天赋**（`CharacterTalentView`，契约 §37.3）。
+ *
+ * - `status` 取字典 **`TALENT_HOLD_STATUS`**：`EFFECTIVE` 生效 / `INVALID` 失效（天赋不可拆装）；
+ * - `sourceType` 取字典 **`ABILITY_SOURCE`**：`RACE` 种族自带 / `PROFESSION` 职业自带 / `MANUAL` 手动授予；
+ *   `sourceId` 在 RACE 时是 `raceId`、PROFESSION 时是 `professionId`、MANUAL 为 `null`；
+ * - `effects` 与批次 29 的定义同形（`T_ATTR_VALUE`，本批只存不算）。
+ */
+export interface CharacterTalentView {
+  characterTalentId: string
+  talentId: string
+  /** 定义名（定义物理缺失时后端给 `null`——本批不提供删除，属数据问题；界面回退显示 `talentId`）。 */
+  talentName: string | null
+  talentType: string | null
+  talentLevel: number | null
+  effectDesc: string | null
+  effects: AbilityEffectsView[]
+  sourceType: string
+  sourceId: string | null
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 角色卡上的一条**技能**（`CharacterSkillView`，契约 §37.3）。
+ *
+ * - `status` 取字典 **`SKILL_HOLD_STATUS`**：`EQUIPPED` 已装配 / `UNEQUIPPED` 已拆下（技能可拆装）；
+ * - 消耗两字段与批次 29 的技能定义同口径（`costPointType` 为空 = 不消耗点数，`costAmount` 0）。
+ */
+export interface CharacterSkillView {
+  characterSkillId: string
+  skillId: string
+  /** 定义名（定义物理缺失时后端给 `null`；界面回退显示 `skillId`）。 */
+  skillName: string | null
+  skillType: string | null
+  skillLevel: number | null
+  effectDesc: string | null
+  costPointType: string | null
+  costAmount: number | null
+  effects: AbilityEffectsView[]
+  sourceType: string
+  sourceId: string | null
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 角色卡天赋 / 技能面板的一次读（契约 §37.3 `GET /api/characters/{characterId}/abilities`）。
+ *
+ * `skillSlotLimit` 取**卡当前职业**的 `skill_slot_limit`（库内空 / 无职业 → **3**）；
+ * `equippedSkillCount` 由后端算（`EQUIPPED` 行数）；装配时超上限 → `40933`。
+ */
+export interface CharacterAbilitiesView {
+  characterId: string
+  skillSlotLimit: number
+  equippedSkillCount: number
+  talents: CharacterTalentView[]
+  skills: CharacterSkillView[]
+}
+
 // ---------- 仓库（契约 §31.4，批次 24 · D34）----------
 
 /**

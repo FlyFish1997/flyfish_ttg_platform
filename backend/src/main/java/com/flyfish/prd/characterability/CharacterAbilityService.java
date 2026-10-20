@@ -1,0 +1,505 @@
+package com.flyfish.prd.characterability;
+
+import com.flyfish.prd.ability.AbilityStatuses;
+import com.flyfish.prd.ability.AbilityTypes;
+import com.flyfish.prd.ability.ProfessionAbilityEntity;
+import com.flyfish.prd.ability.ProfessionAbilityRepository;
+import com.flyfish.prd.ability.RaceAbilityEntity;
+import com.flyfish.prd.ability.RaceAbilityRepository;
+import com.flyfish.prd.character.CharacterEntity;
+import com.flyfish.prd.character.CharacterService;
+import com.flyfish.prd.common.BizException;
+import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.profession.ProfessionDtos;
+import com.flyfish.prd.profession.ProfessionEntity;
+import com.flyfish.prd.profession.ProfessionRepository;
+import com.flyfish.prd.skill.SkillDtos;
+import com.flyfish.prd.skill.SkillService;
+import com.flyfish.prd.skill.SkillStatuses;
+import com.flyfish.prd.talent.TalentDtos;
+import com.flyfish.prd.talent.TalentService;
+import com.flyfish.prd.talent.TalentStatuses;
+import com.flyfish.prd.user.UserService;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 角色卡天赋 / 技能（`T_CHARACTER_TALENT` / `T_CHARACTER_SKILL`，契约 §37，批次 30）。
+ *
+ * 8 个端点全部**卡主**：权限轴只有一条——归属。所以入口统一走
+ * {@link CharacterService#requireOwnedByAnyKind}（NPC 卡主是店家、玩家卡主是玩家，同一套规则）：
+ * 卡不存在 / 类别未知 → `40406`；卡存在但不是调用者的 → `40302`（§37.3 权限）。
+ * 不在这里自己读卡判类别（那会变成第二份「角色卡谁能操作」的真源）。
+ *
+ * ## 三种来源（批次 30 的新维度）
+ *
+ * 行上的 `source_type` / `source_id`（字典 {@code ABILITY_SOURCE}）把「谁给的」记下来：
+ * 种族自带、职业自带、手动授予。**只有前两种会被刷新同步自动失效**，`MANUAL` 行永不被自动改动
+ * （§37.4 第 4 条）——否则商家手动授予的天赋会在一次刷新后凭空失效。
+ *
+ * ## 刷新同步（§37.4，`refresh`）
+ *
+ * 1. 目标集合 = 卡种族 `ENABLED` 自带 ∪ 卡职业 `ENABLED` 自带，**且定义 `ENABLED`**；
+ * 2. 目标能力卡上没有行 → 新建（天赋 `EFFECTIVE`、技能 `UNEQUIPPED`，记来源 id）；
+ *    卡上已有行（任何来源）→ **不动**（不恢复手动禁用、不自动装配）；
+ * 3. 卡上 `RACE` / `PROFESSION` 行不在目标集合 → 天赋置 `INVALID`、技能置 `UNEQUIPPED`，
+ *    **行与来源字段保留**（不删行）；
+ * 4. `MANUAL` 行不动；连续刷新幂等（唯一索引 `uq_t_character_talent` / `uq_t_character_skill` 兜底）。
+ *
+ * 「已有行不动」这条按字面实现：来源恢复后不会自动复活已失效的行——复活要卡主显式 `enable` /
+ * `equip`（§37.7 效力边界②：不提供收回，也没有「自动恢复」）。
+ *
+ * ## 装配上限（应用层校验第 52 条）
+ *
+ * 每次装配现读卡**当前职业**的 `skill_slot_limit`（库内空 / 无职业 → 3；0 = 不能装配）。
+ * 这个数不缓存在卡上：职业配置改了下一次装配立刻按新上限判，不用回写任何历史行。
+ */
+@Service
+public class CharacterAbilityService {
+
+    private final CharacterService characterService;
+    private final CharacterTalentRepository characterTalentRepository;
+    private final CharacterSkillRepository characterSkillRepository;
+    private final TalentService talentService;
+    private final SkillService skillService;
+    private final RaceAbilityRepository raceAbilityRepository;
+    private final ProfessionAbilityRepository professionAbilityRepository;
+    private final ProfessionRepository professionRepository;
+
+    public CharacterAbilityService(CharacterService characterService,
+                                   CharacterTalentRepository characterTalentRepository,
+                                   CharacterSkillRepository characterSkillRepository,
+                                   TalentService talentService,
+                                   SkillService skillService,
+                                   RaceAbilityRepository raceAbilityRepository,
+                                   ProfessionAbilityRepository professionAbilityRepository,
+                                   ProfessionRepository professionRepository) {
+        this.characterService = characterService;
+        this.characterTalentRepository = characterTalentRepository;
+        this.characterSkillRepository = characterSkillRepository;
+        this.talentService = talentService;
+        this.skillService = skillService;
+        this.raceAbilityRepository = raceAbilityRepository;
+        this.professionAbilityRepository = professionAbilityRepository;
+        this.professionRepository = professionRepository;
+    }
+
+    // ---------- 读 ----------
+
+    /** 能力面板（卡主）。行按 `created_at` 升序；`skillSlotLimit` 取卡当前职业（空 / 无职业 → 3）。 */
+    @Transactional(readOnly = true)
+    public CharacterAbilityDtos.CharacterAbilitiesView abilities(String characterId, String userId) {
+        return buildView(characterService.requireOwnedByAnyKind(characterId, userId));
+    }
+
+    // ---------- 天赋 ----------
+
+    /**
+     * 授予天赋（卡主，§37.3）。
+     *
+     * 校验顺序：`talentId` 缺失 → `40000`；定义不存在 → `40422`；定义非启用 → `40000`；
+     * 这张卡已有同一天赋行（**任意状态**）→ `40934`。新行 `source_type = MANUAL`、`EFFECTIVE`。
+     */
+    @Transactional
+    public CharacterAbilityDtos.CharacterTalentView grantTalent(
+            String characterId, String userId,
+            CharacterAbilityDtos.GrantTalentRequest request) {
+        characterService.requireOwnedByAnyKind(characterId, userId);
+
+        String talentId = request == null ? null : request.talentId();
+        if (talentId == null || talentId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "talentId 必填");
+        }
+        TalentDtos.TalentView definition = requireEnabledTalentDefinition(talentId);
+        if (characterTalentRepository.existsByCharacterIdAndTalentId(characterId, talentId)) {
+            // 含已失效的行：唯一索引 (character_id, talent_id) 不带状态，重新授予也是「已拥有」（§37.5）
+            throw new BizException(ErrorCode.ABILITY_ALREADY_GRANTED);
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        CharacterTalentEntity row = CharacterTalentEntity.create(
+                UserService.newId(), now, characterId, talentId,
+                AbilitySources.MANUAL, null, TalentHoldStatuses.EFFECTIVE);
+        characterTalentRepository.save(row);
+        return CharacterAbilityDtos.CharacterTalentView.of(row, definition);
+    }
+
+    /** 禁用天赋（卡主，幂等）：行 → `INVALID`；行不存在 / 不属于该卡 → `40424`。 */
+    @Transactional
+    public CharacterAbilityDtos.CharacterTalentView disableTalent(
+            String characterId, String userId, String characterTalentId) {
+        return setTalentStatus(characterId, userId, characterTalentId, TalentHoldStatuses.INVALID);
+    }
+
+    /** 启用天赋（卡主，幂等）：行 → `EFFECTIVE`；同上 `40424`。 */
+    @Transactional
+    public CharacterAbilityDtos.CharacterTalentView enableTalent(
+            String characterId, String userId, String characterTalentId) {
+        return setTalentStatus(characterId, userId, characterTalentId, TalentHoldStatuses.EFFECTIVE);
+    }
+
+    private CharacterAbilityDtos.CharacterTalentView setTalentStatus(
+            String characterId, String userId, String characterTalentId, String status) {
+        characterService.requireOwnedByAnyKind(characterId, userId);
+        CharacterTalentEntity row = requireTalentRow(characterId, characterTalentId);
+        // 幂等：已是目标状态就不动（也不刷新 updatedAt，重复调用没有副作用）
+        if (!status.equals(row.getStatus())) {
+            row.setStatus(status);
+            row.setUpdatedAt(LocalDateTime.now());
+            characterTalentRepository.save(row);
+        }
+        return CharacterAbilityDtos.CharacterTalentView.of(row, definitionOfTalent(row.getTalentId()));
+    }
+
+    // ---------- 技能 ----------
+
+    /** 授予技能（卡主）：规则同授予天赋，新行 `source_type = MANUAL`、`UNEQUIPPED`。 */
+    @Transactional
+    public CharacterAbilityDtos.CharacterSkillView grantSkill(
+            String characterId, String userId,
+            CharacterAbilityDtos.GrantSkillRequest request) {
+        characterService.requireOwnedByAnyKind(characterId, userId);
+
+        String skillId = request == null ? null : request.skillId();
+        if (skillId == null || skillId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "skillId 必填");
+        }
+        SkillDtos.SkillView definition = requireEnabledSkillDefinition(skillId, "授予");
+        if (characterSkillRepository.existsByCharacterIdAndSkillId(characterId, skillId)) {
+            throw new BizException(ErrorCode.ABILITY_ALREADY_GRANTED);
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        CharacterSkillEntity row = CharacterSkillEntity.create(
+                UserService.newId(), now, characterId, skillId,
+                AbilitySources.MANUAL, null, SkillHoldStatuses.UNEQUIPPED);
+        characterSkillRepository.save(row);
+        return CharacterAbilityDtos.CharacterSkillView.of(row, definition);
+    }
+
+    /**
+     * 装配技能（卡主，§37.3 + 应用层校验第 52 条）。
+     *
+     * 顺序：行不存在 / 不属于该卡 → `40424`；定义非启用 → `40000`；
+     * **已装配幂等 200**（先判幂等再判上限：上限后来被调低也不该把「本来就装着」判成 40933）；
+     * 装配后 `EQUIPPED` 行数会超过职业上限 → `40933`（此时不落库）。
+     */
+    @Transactional
+    public CharacterAbilityDtos.CharacterSkillView equipSkill(
+            String characterId, String userId, String characterSkillId) {
+        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
+        CharacterSkillEntity row = requireSkillRow(characterId, characterSkillId);
+        SkillDtos.SkillView definition = requireEnabledSkillDefinition(row.getSkillId(), "装配");
+
+        if (SkillHoldStatuses.EQUIPPED.equals(row.getStatus())) {
+            return CharacterAbilityDtos.CharacterSkillView.of(row, definition);   // 幂等
+        }
+
+        int limit = skillSlotLimit(character);
+        long equipped = characterSkillRepository
+                .countByCharacterIdAndStatus(characterId, SkillHoldStatuses.EQUIPPED);
+        if (equipped >= limit) {
+            throw new BizException(ErrorCode.SKILL_SLOT_LIMIT_REACHED,
+                    "已装配 " + equipped + " 个技能，职业上限 " + limit);
+        }
+
+        row.setStatus(SkillHoldStatuses.EQUIPPED);
+        row.setUpdatedAt(LocalDateTime.now());
+        characterSkillRepository.save(row);
+        return CharacterAbilityDtos.CharacterSkillView.of(row, definition);
+    }
+
+    /** 拆下技能（卡主，幂等）：行 → `UNEQUIPPED`；行不存在 / 不属于该卡 → `40424`。 */
+    @Transactional
+    public CharacterAbilityDtos.CharacterSkillView unequipSkill(
+            String characterId, String userId, String characterSkillId) {
+        characterService.requireOwnedByAnyKind(characterId, userId);
+        CharacterSkillEntity row = requireSkillRow(characterId, characterSkillId);
+        // 幂等：已拆下就原样返回（也不刷新 updatedAt）
+        if (!SkillHoldStatuses.UNEQUIPPED.equals(row.getStatus())) {
+            row.setStatus(SkillHoldStatuses.UNEQUIPPED);
+            row.setUpdatedAt(LocalDateTime.now());
+            characterSkillRepository.save(row);
+        }
+        return CharacterAbilityDtos.CharacterSkillView.of(row, definitionOfSkill(row.getSkillId()));
+    }
+
+    // ---------- 刷新同步 ----------
+
+    /**
+     * 按种族 / 职业自带清单同步（卡主，§37.4）。规则见类注释；返回与 GET 同一形状。
+     *
+     * 为什么「先查后插」而不是直接 upsert：目标集合里有、卡上没有的行才插；已有行（任何来源）一律不动。
+     * 唯一索引是并发下的最后一道保险（本方法在单事务里执行）。
+     */
+    @Transactional
+    public CharacterAbilityDtos.CharacterAbilitiesView refresh(String characterId, String userId) {
+        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
+        Map<String, SourceRef> talentTargets = talentTargets(character);
+        Map<String, SourceRef> skillTargets = skillTargets(character);
+        LocalDateTime now = LocalDateTime.now();
+
+        // ---------- 天赋 ----------
+        List<CharacterTalentEntity> talentRows = characterTalentRepository
+                .findByCharacterIdOrderByCreatedAtAscCharacterTalentIdAsc(characterId);
+        Set<String> grantedTalentIds = talentRows.stream()
+                .map(CharacterTalentEntity::getTalentId)
+                .collect(Collectors.toSet());
+        for (Map.Entry<String, SourceRef> target : talentTargets.entrySet()) {
+            if (!grantedTalentIds.contains(target.getKey())) {
+                saveTalentRow(characterId, target.getKey(), target.getValue(), now);
+            }
+        }
+        for (CharacterTalentEntity row : talentRows) {
+            if (isAutoSource(row.getSourceType())
+                    && !talentTargets.containsKey(row.getTalentId())
+                    && !TalentHoldStatuses.INVALID.equals(row.getStatus())) {
+                row.setStatus(TalentHoldStatuses.INVALID);
+                row.setUpdatedAt(now);
+            }
+        }
+
+        // ---------- 技能 ----------
+        List<CharacterSkillEntity> skillRows = characterSkillRepository
+                .findByCharacterIdOrderByCreatedAtAscCharacterSkillIdAsc(characterId);
+        Set<String> grantedSkillIds = skillRows.stream()
+                .map(CharacterSkillEntity::getSkillId)
+                .collect(Collectors.toSet());
+        for (Map.Entry<String, SourceRef> target : skillTargets.entrySet()) {
+            if (!grantedSkillIds.contains(target.getKey())) {
+                saveSkillRow(characterId, target.getKey(), target.getValue(), now);
+            }
+        }
+        for (CharacterSkillEntity row : skillRows) {
+            if (isAutoSource(row.getSourceType())
+                    && !skillTargets.containsKey(row.getSkillId())
+                    && !SkillHoldStatuses.UNEQUIPPED.equals(row.getStatus())) {
+                row.setStatus(SkillHoldStatuses.UNEQUIPPED);
+                row.setUpdatedAt(now);
+            }
+        }
+
+        // 重新读一遍（新建行已落库；失效行是托管态、脏检查会随查询 flush），返回与 GET 同一形状
+        return buildView(character);
+    }
+
+    private void saveTalentRow(String characterId, String talentId, SourceRef source,
+                               LocalDateTime now) {
+        characterTalentRepository.save(CharacterTalentEntity.create(
+                UserService.newId(), now, characterId, talentId,
+                source.sourceType(), source.sourceId(), TalentHoldStatuses.EFFECTIVE));
+    }
+
+    private void saveSkillRow(String characterId, String skillId, SourceRef source,
+                              LocalDateTime now) {
+        characterSkillRepository.save(CharacterSkillEntity.create(
+                UserService.newId(), now, characterId, skillId,
+                source.sourceType(), source.sourceId(), SkillHoldStatuses.UNEQUIPPED));
+    }
+
+    // ---------- 视图拼装 ----------
+
+    /** 面板视图：行 + 定义字段（一次批量读定义，不做 N+1）；`created_at` 升序由查询保证。 */
+    private CharacterAbilityDtos.CharacterAbilitiesView buildView(CharacterEntity character) {
+        String characterId = character.getCharacterId();
+
+        List<CharacterTalentEntity> talentRows = characterTalentRepository
+                .findByCharacterIdOrderByCreatedAtAscCharacterTalentIdAsc(characterId);
+        List<CharacterSkillEntity> skillRows = characterSkillRepository
+                .findByCharacterIdOrderByCreatedAtAscCharacterSkillIdAsc(characterId);
+
+        Map<String, TalentDtos.TalentView> talentDefinitions =
+                talentService.viewsByIds(distinctTalentIds(talentRows));
+        Map<String, SkillDtos.SkillView> skillDefinitions =
+                skillService.viewsByIds(distinctSkillIds(skillRows));
+
+        List<CharacterAbilityDtos.CharacterTalentView> talents = talentRows.stream()
+                .map(row -> CharacterAbilityDtos.CharacterTalentView.of(
+                        row, talentDefinitions.get(row.getTalentId())))
+                .toList();
+        List<CharacterAbilityDtos.CharacterSkillView> skills = skillRows.stream()
+                .map(row -> CharacterAbilityDtos.CharacterSkillView.of(
+                        row, skillDefinitions.get(row.getSkillId())))
+                .toList();
+
+        long equippedSkillCount = skillRows.stream()
+                .filter(row -> SkillHoldStatuses.EQUIPPED.equals(row.getStatus()))
+                .count();
+
+        return new CharacterAbilityDtos.CharacterAbilitiesView(
+                characterId, skillSlotLimit(character), (int) equippedSkillCount, talents, skills);
+    }
+
+    private static List<String> distinctTalentIds(List<CharacterTalentEntity> rows) {
+        // 过滤 null：数据里 talent_id 为空属于悬空行，视图字段出 null 即可，别让 findAllById 抛 NPE/500
+        return rows.stream().map(CharacterTalentEntity::getTalentId)
+                .filter(id -> id != null && !id.isBlank()).distinct().toList();
+    }
+
+    private static List<String> distinctSkillIds(List<CharacterSkillEntity> rows) {
+        return rows.stream().map(CharacterSkillEntity::getSkillId)
+                .filter(id -> id != null && !id.isBlank()).distinct().toList();
+    }
+
+    /** 单行回显用的定义视图（定义物理缺失时返回 null，由 DTO 出 null 字段而不是 500）。 */
+    private TalentDtos.TalentView definitionOfTalent(String talentId) {
+        if (talentId == null || talentId.isBlank()) {
+            return null;
+        }
+        return talentService.viewsByIds(List.of(talentId)).get(talentId);
+    }
+
+    private SkillDtos.SkillView definitionOfSkill(String skillId) {
+        if (skillId == null || skillId.isBlank()) {
+            return null;
+        }
+        return skillService.viewsByIds(List.of(skillId)).get(skillId);
+    }
+
+    // ---------- 装配上限 ----------
+
+    /**
+     * 卡当前职业的技能装配上限：**库内为空 / 无职业 → 3**（契约 §37.3 / §36.2）。
+     *
+     * 职业行物理缺失时同样回退 3：建卡 / 改卡时已校验过职业存在（校验第 8 条），
+     * 走到这里还缺失属于数据问题，不该让面板 500。
+     */
+    private int skillSlotLimit(CharacterEntity character) {
+        String professionId = character.getProfessionId();
+        if (professionId == null || professionId.isBlank()) {
+            return ProfessionDtos.DEFAULT_SKILL_SLOT_LIMIT;
+        }
+        Integer limit = professionRepository.findById(professionId)
+                .map(ProfessionEntity::getSkillSlotLimit)
+                .orElse(null);
+        return limit == null ? ProfessionDtos.DEFAULT_SKILL_SLOT_LIMIT : limit;
+    }
+
+    // ---------- 目标集合（刷新同步） ----------
+
+    private Map<String, SourceRef> talentTargets(CharacterEntity character) {
+        List<SourceRef> candidates = new ArrayList<>();
+        addRaceCandidates(candidates, character.getRaceId(), AbilityTypes.TALENT, AbilitySources.RACE);
+        addProfessionCandidates(candidates, character.getProfessionId(), AbilityTypes.TALENT,
+                AbilitySources.PROFESSION);
+
+        Map<String, TalentDtos.TalentView> definitions =
+                talentService.viewsByIds(candidates.stream()
+                        .map(SourceRef::abilityId)
+                        .filter(id -> id != null && !id.isBlank())
+                        .distinct().toList());
+        Map<String, SourceRef> targets = new LinkedHashMap<>();
+        for (SourceRef candidate : candidates) {
+            TalentDtos.TalentView definition = definitions.get(candidate.abilityId());
+            // 目标集合的门槛：**定义必须启用**（§37.4 第 1 条）；停用定义不新建行
+            if (definition != null && TalentStatuses.ENABLED.equals(definition.status())) {
+                targets.putIfAbsent(candidate.abilityId(), candidate);
+            }
+        }
+        return targets;
+    }
+
+    private Map<String, SourceRef> skillTargets(CharacterEntity character) {
+        List<SourceRef> candidates = new ArrayList<>();
+        addRaceCandidates(candidates, character.getRaceId(), AbilityTypes.SKILL, AbilitySources.RACE);
+        addProfessionCandidates(candidates, character.getProfessionId(), AbilityTypes.SKILL,
+                AbilitySources.PROFESSION);
+
+        Map<String, SkillDtos.SkillView> definitions =
+                skillService.viewsByIds(candidates.stream()
+                        .map(SourceRef::abilityId)
+                        .filter(id -> id != null && !id.isBlank())
+                        .distinct().toList());
+        Map<String, SourceRef> targets = new LinkedHashMap<>();
+        for (SourceRef candidate : candidates) {
+            SkillDtos.SkillView definition = definitions.get(candidate.abilityId());
+            if (definition != null && SkillStatuses.ENABLED.equals(definition.status())) {
+                targets.putIfAbsent(candidate.abilityId(), candidate);
+            }
+        }
+        return targets;
+    }
+
+    /**
+     * 把种族自带清单里某能力类型的启用行收进候选。
+     *
+     * 「种族优先」：同一天赋同时在种族与职业自带里时，`putIfAbsent` 保留先收集的 RACE 来源——
+     * 契约没规定优先级，这里固定成种族优先（确定性，避免同一张卡两次刷新来源列来回跳）。
+     */
+    private void addRaceCandidates(List<SourceRef> out, String raceId, String abilityType,
+                                   String sourceType) {
+        if (raceId == null || raceId.isBlank()) {
+            return;
+        }
+        for (RaceAbilityEntity row : raceAbilityRepository
+                .findByRaceIdAndStatusOrderByAbilityIdAsc(raceId, AbilityStatuses.ENABLED)) {
+            if (abilityType.equals(row.getAbilityType())) {
+                out.add(new SourceRef(sourceType, raceId, row.getAbilityId()));
+            }
+        }
+    }
+
+    private void addProfessionCandidates(List<SourceRef> out, String professionId,
+                                         String abilityType, String sourceType) {
+        if (professionId == null || professionId.isBlank()) {
+            return;
+        }
+        for (ProfessionAbilityEntity row : professionAbilityRepository
+                .findByProfessionIdAndStatusOrderByAbilityIdAsc(professionId,
+                        AbilityStatuses.ENABLED)) {
+            if (abilityType.equals(row.getAbilityType())) {
+                out.add(new SourceRef(sourceType, professionId, row.getAbilityId()));
+            }
+        }
+    }
+
+    // ---------- 行定位 / 小工具 ----------
+
+    private CharacterTalentEntity requireTalentRow(String characterId, String characterTalentId) {
+        return characterTalentRepository
+                .findByCharacterTalentIdAndCharacterId(characterTalentId, characterId)
+                .orElseThrow(() -> new BizException(ErrorCode.CHARACTER_ABILITY_NOT_FOUND));
+    }
+
+    private CharacterSkillEntity requireSkillRow(String characterId, String characterSkillId) {
+        return characterSkillRepository
+                .findByCharacterSkillIdAndCharacterId(characterSkillId, characterId)
+                .orElseThrow(() -> new BizException(ErrorCode.CHARACTER_ABILITY_NOT_FOUND));
+    }
+
+    /** 取**启用**的天赋定义：不存在 → `40422`；非启用 → `40000`。 */
+    private TalentDtos.TalentView requireEnabledTalentDefinition(String talentId) {
+        TalentDtos.TalentView definition = talentService.detail(talentId);
+        if (!TalentStatuses.ENABLED.equals(definition.status())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "天赋未启用，不能授予");
+        }
+        return definition;
+    }
+
+    /** 取**启用**的技能定义：不存在 → `40423`；非启用 → `40000`（`actionLabel` 只影响提示语）。 */
+    private SkillDtos.SkillView requireEnabledSkillDefinition(String skillId, String actionLabel) {
+        SkillDtos.SkillView definition = skillService.detail(skillId);
+        if (!SkillStatuses.ENABLED.equals(definition.status())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "技能未启用，不能" + actionLabel);
+        }
+        return definition;
+    }
+
+    /** 只有 RACE / PROFESSION 来源的行会被刷新同步自动失效；MANUAL（以及历史空来源）不动。 */
+    private static boolean isAutoSource(String sourceType) {
+        return AbilitySources.RACE.equals(sourceType)
+                || AbilitySources.PROFESSION.equals(sourceType);
+    }
+
+    /** 目标集合里的一项：来源类型 + 来源 id + 能力定义 id。 */
+    private record SourceRef(String sourceType, String sourceId, String abilityId) {
+    }
+}
