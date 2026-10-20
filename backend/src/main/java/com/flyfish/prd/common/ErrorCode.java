@@ -276,6 +276,24 @@ public enum ErrorCode {
     /** 批次 29（契约 §36.4 / D44-a）：**技能定义不存在**（与 {@link #TALENT_NOT_FOUND} 同理）。 */
     SKILL_NOT_FOUND(40423, HttpStatus.NOT_FOUND, "技能不存在"),
 
+    /**
+     * 批次 30（契约 §37.5 / D44-b）：**角色能力行不存在**——行 id 查不到，或它不属于这张角色卡。
+     * 与「天赋 / 技能定义不存在」（40422 / 40423）分开：前端才能区分「卡上的行过期了，刷新」与「定义被删了」。
+     */
+    CHARACTER_ABILITY_NOT_FOUND(40424, HttpStatus.NOT_FOUND, "角色能力行不存在"),
+
+    /**
+     * 批次 30（契约 §37.5 / 第 52 条）：**技能装配数量已达职业上限**——
+     * 装配后 `EQUIPPED` 行数会超过卡当前职业的 `skill_slot_limit`（库内空 / 无职业按 3）。
+     */
+    SKILL_SLOT_LIMIT_REACHED(40933, HttpStatus.CONFLICT, "技能装配数量已达职业上限"),
+
+    /**
+     * 批次 30（契约 §37.5）：**重复授予**——同一张卡上同一个天赋 / 技能已有一行（任意状态）。
+     * 口径不提供「收回 / 删除行」：天赋走「禁用 / 启用」、技能走「拆下 / 装配」，所以重复授予必须报错而不是静默复用旧行。
+     */
+    ABILITY_ALREADY_GRANTED(40934, HttpStatus.CONFLICT, "该角色已经拥有这个天赋 / 技能"),
+
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
     private final int code;

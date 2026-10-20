@@ -538,6 +538,8 @@ create table if not exists public.t_character_skill (
     character_skill_id varchar(32) not null,
     character_id varchar(32),
     skill_id varchar(32),
+    source_type varchar(64),
+    source_id varchar(32),
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -550,6 +552,8 @@ comment on table public.t_character_skill is '角色拥有的技能（技能不�
 comment on column public.t_character_skill.character_skill_id is '记录ID';
 comment on column public.t_character_skill.character_id is '角色（存角色卡的 character_id）';
 comment on column public.t_character_skill.skill_id is '技能（存技能表的 skill_id）';
+comment on column public.t_character_skill.source_type is '来源类型：RACE 种族自带 / PROFESSION 职业自带 / MANUAL 手动授予（取字典 ABILITY_SOURCE）；刷新同步据此判断「来源是否还在」';
+comment on column public.t_character_skill.source_id is '来源 ID（种族自带存 race_id、职业自带存 profession_id；MANUAL 留空）';
 comment on column public.t_character_skill.status is '状态：已装配 / 已拆下（取字典 SKILL_HOLD_STATUS）——技能可拆装';
 comment on column public.t_character_skill.created_at is '创建时间';
 comment on column public.t_character_skill.updated_at is '最后修改时间';
@@ -568,6 +572,8 @@ create table if not exists public.t_character_talent (
     character_talent_id varchar(32) not null,
     character_id varchar(32),
     talent_id varchar(32),
+    source_type varchar(64),
+    source_id varchar(32),
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -580,6 +586,8 @@ comment on table public.t_character_talent is '角色拥有的天赋（天赋不
 comment on column public.t_character_talent.character_talent_id is '记录ID';
 comment on column public.t_character_talent.character_id is '角色（存角色卡的 character_id）';
 comment on column public.t_character_talent.talent_id is '天赋（存天赋表的 talent_id）';
+comment on column public.t_character_talent.source_type is '来源类型：RACE 种族自带 / PROFESSION 职业自带 / MANUAL 手动授予（取字典 ABILITY_SOURCE）；刷新同步据此判断「来源是否还在」';
+comment on column public.t_character_talent.source_id is '来源 ID（种族自带存 race_id、职业自带存 profession_id；MANUAL 留空）';
 comment on column public.t_character_talent.status is '状态：生效 / 失效（取字典 TALENT_HOLD_STATUS）——天赋不可拆装，故没有「已拆下」';
 comment on column public.t_character_talent.created_at is '创建时间';
 comment on column public.t_character_talent.updated_at is '最后修改时间';
@@ -2192,3 +2200,18 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_ABILITY_TYPE_SKILL', 'ABILITY_TYPE', 'SKILL', '技能', null, 2, 1, '#16A085', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'ABILITY_TYPE' and item_code = 'SKILL');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ABILITY_SOURCE_RACE', 'ABILITY_SOURCE', 'RACE', '种族自带', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ABILITY_SOURCE' and item_code = 'RACE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ABILITY_SOURCE_PROFESSION', 'ABILITY_SOURCE', 'PROFESSION', '职业自带', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ABILITY_SOURCE' and item_code = 'PROFESSION');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ABILITY_SOURCE_MANUAL', 'ABILITY_SOURCE', 'MANUAL', '手动授予', null, 3, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ABILITY_SOURCE' and item_code = 'MANUAL');

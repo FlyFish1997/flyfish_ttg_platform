@@ -7,6 +7,8 @@
     { "name": "character_skill_id", "desc": "记录ID", "type": "字符型", "length": 32 },
     { "name": "character_id", "desc": "角色（存角色卡的 character_id）", "type": "字符型", "length": 32 },
     { "name": "skill_id", "desc": "技能（存技能表的 skill_id）", "type": "字符型", "length": 32 },
+    { "name": "source_type", "desc": "来源类型：RACE 种族自带 / PROFESSION 职业自带 / MANUAL 手动授予（取字典 ABILITY_SOURCE）；刷新同步据此判断「来源是否还在」", "type": "字符型", "length": 64 },
+    { "name": "source_id", "desc": "来源 ID（种族自带存 race_id、职业自带存 profession_id；MANUAL 留空）", "type": "字符型", "length": 32 },
     { "name": "status", "desc": "状态：已装配 / 已拆下（取字典 SKILL_HOLD_STATUS）——技能可拆装", "type": "字符型", "length": 64 },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },

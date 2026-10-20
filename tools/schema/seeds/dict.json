@@ -404,6 +404,16 @@
         { "itemCode": "TALENT", "itemLabel": "天赋", "sortNo": 1, "colorValue": "#8E44AD" },
         { "itemCode": "SKILL", "itemLabel": "技能", "sortNo": 2, "colorValue": "#16A085" }
       ]
+    },
+    {
+      "_typeName": "能力来源",
+      "_typeName注意": "角色卡能力行（T_CHARACTER_TALENT / T_CHARACTER_SKILL 的 source_type）的来源。**刷新同步只按 RACE / PROFESSION 判断「来源还在不在」**；MANUAL 行永不被自动失效。RACE / PROFESSION 行必须同时存 source_id（race_id / profession_id），MANUAL 行 source_id 留空。",
+      "dictType": "ABILITY_SOURCE",
+      "items": [
+        { "itemCode": "RACE", "itemLabel": "种族自带", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "PROFESSION", "itemLabel": "职业自带", "sortNo": 2, "colorValue": "#E6A23C" },
+        { "itemCode": "MANUAL", "itemLabel": "手动授予", "sortNo": 3, "colorValue": "#909399" }
+      ]
     }
   ]
 }
