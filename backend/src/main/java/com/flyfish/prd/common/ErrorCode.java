@@ -238,6 +238,21 @@ public enum ErrorCode {
     /** 批次 25（契约 §32.6 / 校验第 50 条）：**不能与自己交易**（P2P 对方必须是别人）。 */
     TRADE_SELF_FORBIDDEN(40929, HttpStatus.CONFLICT, "不能与自己交易"),
 
+    /**
+     * 批次 27（契约 §34.3 / Q-43）：**剧本发布前置**——该剧本下还有章节不是「已发布」。
+     *
+     * 为什么单给一个码：前端要据此把提示打到「章节还在草稿」这件事上（并引导去发布章节），
+     * 与「当前状态不允许这个操作」（`40902`）不是一回事——后者是剧本自己的状态机。
+     */
+    SCENARIO_CHAPTERS_NOT_PUBLISHED(40930, HttpStatus.CONFLICT, "剧本下的章节必须全部已发布才能发布剧本"),
+
+    /**
+     * 批次 27（契约 §34.3 / Q-58）：**停用书架不能开新团**——剧本只出现在停用书架的上架条目上。
+     *
+     * 与 `40405`（根本不在书架上）分开：前端要提示「去启用书架」而不是「去上架剧本」。
+     */
+    BOOKSHELF_DISABLED(40931, HttpStatus.CONFLICT, "剧本所在书架已停用，不能开新团"),
+
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
     private final int code;
