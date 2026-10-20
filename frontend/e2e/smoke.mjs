@@ -6512,6 +6512,439 @@ await check('批次27：撤回分享后接收方书架条目自动下架——�
   must(fresh.length === 0, `店家 A 的分享 / 撤回链路不该有未捕获异常：${fresh.join(' | ')}`)
 })
 
+// =====================================================================================
+// 批次 28（契约 §35）：D30 基础数据维护页（第 52–53 条）
+//
+// 两套端点、三个页签：字典码值（§35.2 新增的 5 个写接口，管理列表**全量含停用**）+ 种族 / 职业
+// （§27.2 批次 20 已冻结的 12 个端点，本批只补前端管理入口、**后端零改动**）。
+//
+// 判据纪律（与既有 51 条一致）：
+//   - 先等目标真的可见 / 选项真的渲染出来再断言，**不拿空列表当结论**（负判据必须同时证明
+//     「列表非空」且「目标不在」——否则「下拉还没加载」会被当成「停用生效」）；
+//   - 失败信息带**实测值**（行文本 / 下拉选项 / 接口 code）；
+//   - 页面状态用**真浏览器点出来**，接口探针只做「同一事实的第二个证据」（尤其 409/40932）；
+//   - 「停用 → 下拉消失」必须**整页重载**后再读：下拉数据是页面挂载时异步拉的（§27.6 / 约定 6），
+//     拿旧 DOM 断言等于用上一次的缓存证明这次生效；
+//   - 名字带 `RUN`：每次运行都真的走一遍「界面新建」，重跑不撞名；码值仍满足 ^[A-Z][A-Z0-9_]{0,63}$。
+// =====================================================================================
+
+const B28_DICT_TYPE = 'ITEM_TYPE'
+const B28_DICT_CODE = `SMOKE_ITEM_TYPE_${RUN}`
+const B28_DICT_LABEL = `冒烟物品类型-${RUN}`
+const B28_DICT_LABEL_EDITED = `冒烟物品类型改-${RUN}`
+const B28_DICT_COLOR = '#123456'
+const B28_DICT_COLOR_EDITED = '#654321'
+const B28_DICT_COLOR_RGB = 'rgb(18, 52, 86)'
+const B28_DICT_COLOR_EDITED_RGB = 'rgb(101, 67, 33)'
+const B28_RACE_NAME = `冒烟种族-${RUN}`
+const B28_PROFESSION_NAME = `冒烟职业-${RUN}`
+
+/** 进「基础数据维护」页 → 切到字典页签 → 选中 ITEM_TYPE 并等表格真的有行。 */
+async function b28OpenDictTab(target) {
+  await target.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+  await target.locator('[data-testid="base-data-tab-dict"]').click()
+  const typeSelect = target.locator('[data-testid="dict-type-select"]')
+  await typeSelect.waitFor({ state: 'visible', timeout: 15000 })
+  await pickSelectByText(target, typeSelect, B28_DICT_TYPE)
+  await target.locator('[data-testid="dict-table"]').waitFor({ state: 'visible', timeout: 15000 })
+  // 表格数据是异步拉的：先等**至少一行**渲染出来，不拿空表当结论
+  await target.waitForFunction(
+    () => document.querySelectorAll('[data-testid="dict-table"] .el-table__row').length > 0,
+    null,
+    { timeout: 15000 }
+  )
+  return typeSelect
+}
+
+/** 字典页签里按 code 定位那一行（code 带 RUN，全局唯一；行内文字含 code）。 */
+function b28DictRow(target, code) {
+  return target.locator('[data-testid="dict-table"] .el-table__row').filter({ hasText: code }).first()
+}
+
+/**
+ * 打开 NPC 建卡弹窗，读指定几个建卡下拉的**全部选项文案**（读完取消弹窗）。
+ * 每次调用都**整页重载**：下拉数据是页面挂载时异步拉的，停用 / 启用后必须重新拉才证明生效。
+ */
+async function b28NpcDefOptions(target, testIds) {
+  await target.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+  await target.getByRole('button', { name: '新建 NPC' }).click()
+  const dialog = target.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  const options = {}
+  for (const testId of testIds) {
+    const select = dialog.locator(`[data-testid="${testId}"]`)
+    // 加载失败时建卡表单会降级成手填 ID（§27.6）——那本判据要验的下拉就不在了，给明确的失败原因
+    await select.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+    must(
+      await select.isVisible().catch(() => false),
+      `NPC 建卡弹窗里没有 [data-testid="${testId}"]（降级成手填 ID 了）：先确认 GET /api/races / GET /api/professions 在前端可用`
+    )
+    options[testId] = await b27ReadSelectOptions(target, select, (texts) => texts.length > 0)
+  }
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+  return options
+}
+
+// ---------- 第 52 条（§35.5）：字典码值维护 ----------
+await check(
+  '批次28：管理员「基础数据维护→字典」新建码值 → 物品定义类型下拉出现 → 编辑 → 停用消失 → 再启用恢复；重复 code 409/40932（§35.2 / §35.4 / §35.5）',
+  async () => {
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    const adminErrors = []
+    adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+    try {
+      // ---------- ① 管理员菜单有「基础数据维护」，点进去是可用的管理页（§35.4 第一条）----------
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      const menuItem = adminPage.locator('.el-menu-item').filter({ hasText: '基础数据维护' }).first()
+      await menuItem.waitFor({ state: 'visible', timeout: 15000 })
+      await menuItem.click()
+      await adminPage.waitForURL(/\/admin\/base-data$/, { timeout: 15000 })
+      await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
+
+      // ---------- ② 字典页签：类型下拉来自 GET /api/admin/dicts 的 groups；选 ITEM_TYPE 后表里有行 ----------
+      const dictTypeSelect = await b28OpenDictTab(adminPage)
+      must(
+        (await dictTypeSelect.innerText()).includes(B28_DICT_TYPE),
+        `字典类型下拉选中后应显示「${B28_DICT_TYPE}」：实际「${(await dictTypeSelect.innerText()).trim()}」`
+      )
+
+      // ---------- ③ 新建码值（类型由当前选中类型带入；§35.2 新建恒 status = 1）----------
+      await adminPage.locator('[data-testid="dict-create-button"]').click()
+      const createDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建码值' }).first()
+      await createDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const createTypeValue = await createDialog.locator('[data-testid="dict-form-type"]').inputValue()
+      must(
+        createTypeValue === B28_DICT_TYPE,
+        `新建弹窗的类型应由当前选中类型带入：期望「${B28_DICT_TYPE}」，实际「${createTypeValue}」`
+      )
+      await createDialog.locator('[data-testid="dict-form-code"]').fill(B28_DICT_CODE)
+      await createDialog.locator('[data-testid="dict-form-label"]').fill(B28_DICT_LABEL)
+      await typeInto(createDialog.locator('[data-testid="dict-form-sort"] input'), '90')
+      await createDialog.locator('[data-testid="dict-form-color"]').fill(B28_DICT_COLOR)
+      await createDialog.locator('[data-testid="dict-submit"]').click()
+      await createDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, B28_DICT_CODE)
+
+      let dictRow = b28DictRow(adminPage, B28_DICT_CODE)
+      const createdStatus = await b27WaitRowCellText(
+        adminPage,
+        dictRow.locator('[data-testid="dict-row-status"]'),
+        '启用'
+      )
+      must(createdStatus === '启用', `新建码值应立刻是「启用」（§35.2 新建恒 status = 1）：实际「${createdStatus}」`)
+      const createdSort = (await dictRow.locator('[data-testid="dict-row-sort"]').innerText()).trim()
+      must(createdSort === '90', `新建后排序应显示 90：实际「${createdSort}」`)
+      const createdColor = (await dictRow.locator('[data-testid="dict-row-color"]').innerText()).trim()
+      must(createdColor.includes(B28_DICT_COLOR), `新建后颜色列应显示 #123456：实际「${createdColor}」`)
+      const createdSwatch = await dictRow
+        .locator('[data-testid="dict-row-swatch"]')
+        .evaluate((el) => getComputedStyle(el).backgroundColor)
+      must(
+        createdSwatch === B28_DICT_COLOR_RGB,
+        `颜色色块应真的渲染成 #123456（${B28_DICT_COLOR_RGB}）：实际 ${createdSwatch}`
+      )
+
+      // ---------- ④ 物品定义页：类型下拉**出现**它（查界面渲染出来的选项，不是接口有就算）----------
+      await adminPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+      const itemTypeSelect = adminPage.locator('[data-testid="item-filter-type"]')
+      await itemTypeSelect.waitFor({ state: 'visible', timeout: 15000 })
+      const optionsAfterCreate = await b27ReadSelectOptions(adminPage, itemTypeSelect, (texts) =>
+        texts.some((t) => t.includes(B28_DICT_LABEL))
+      )
+      must(
+        optionsAfterCreate.some((t) => t.includes(B28_DICT_LABEL)),
+        `新建码值后物品定义页类型下拉应出现「${B28_DICT_LABEL}」：实际 ${JSON.stringify(optionsAfterCreate)}`
+      )
+
+      // ---------- ⑤ 编辑：名称 / 排序 / 颜色都能改；**代码列只读**（§35.2 PUT 不收 itemCode）----------
+      await b28OpenDictTab(adminPage)
+      await waitForRowText(adminPage, B28_DICT_CODE)
+      dictRow = b28DictRow(adminPage, B28_DICT_CODE)
+      await dictRow.locator('[data-testid="dict-edit"]').click()
+      const editDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑码值' }).first()
+      await editDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const editCodeInput = editDialog.locator('[data-testid="dict-form-code"]')
+      must(await editCodeInput.isDisabled(), '编辑码值时「代码」必须只读（disabled）：PUT 不收 itemCode（§35.2）')
+      const editCodeValue = await editCodeInput.inputValue()
+      must(
+        editCodeValue === B28_DICT_CODE,
+        `编辑弹窗的代码应是「${B28_DICT_CODE}」：实际「${editCodeValue}」`
+      )
+      await editDialog.locator('[data-testid="dict-form-label"]').fill(B28_DICT_LABEL_EDITED)
+      await typeInto(editDialog.locator('[data-testid="dict-form-sort"] input'), '91')
+      await editDialog.locator('[data-testid="dict-form-color"]').fill(B28_DICT_COLOR_EDITED)
+      await editDialog.locator('[data-testid="dict-submit"]').click()
+      await editDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, B28_DICT_LABEL_EDITED)
+      dictRow = b28DictRow(adminPage, B28_DICT_CODE)
+      const editedLabel = (await dictRow.locator('[data-testid="dict-row-label"]').innerText()).trim()
+      must(
+        editedLabel === B28_DICT_LABEL_EDITED,
+        `编辑后名称应显示新值「${B28_DICT_LABEL_EDITED}」：实际「${editedLabel}」`
+      )
+      const editedSort = (await dictRow.locator('[data-testid="dict-row-sort"]').innerText()).trim()
+      must(editedSort === '91', `编辑后排序应显示 91：实际「${editedSort}」`)
+      const editedSwatch = await dictRow
+        .locator('[data-testid="dict-row-swatch"]')
+        .evaluate((el) => getComputedStyle(el).backgroundColor)
+      must(
+        editedSwatch === B28_DICT_COLOR_EDITED_RGB,
+        `编辑后色块应是 #654321（${B28_DICT_COLOR_EDITED_RGB}）：实际 ${editedSwatch}`
+      )
+
+      // ---------- ⑥ 停用：维护页状态变「停用」、行仍在；物品定义页类型下拉**消失**（§35.2 公开读只出启用项）----------
+      dictRow = b28DictRow(adminPage, B28_DICT_CODE)
+      await dictRow.locator('[data-testid="dict-disable"]').click()
+      await adminPage.locator('.el-message-box').getByRole('button', { name: '确认停用' }).click()
+      const disabledStatus = await b27WaitRowCellText(
+        adminPage,
+        dictRow.locator('[data-testid="dict-row-status"]'),
+        '停用'
+      )
+      must(
+        disabledStatus === '停用',
+        `停用后维护页（GET /api/admin/dicts 全量含停用）该行状态应是「停用」：实际「${disabledStatus}」`
+      )
+      must(await dictRow.isVisible(), '停用只是改状态：码值行应仍在维护页列表里（公开读消失 ≠ 管理列表消失）')
+
+      await adminPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+      await itemTypeSelect.waitFor({ state: 'visible', timeout: 15000 })
+      const optionsWhileDisabled = await b27ReadSelectOptions(
+        adminPage,
+        itemTypeSelect,
+        (texts) => texts.length > 0 && !texts.some((t) => t.includes(B28_DICT_LABEL_EDITED))
+      )
+      must(
+        optionsWhileDisabled.length > 0 &&
+          !optionsWhileDisabled.some((t) => t.includes(B28_DICT_LABEL_EDITED)),
+        `停用后物品定义页类型下拉里不该再有「${B28_DICT_LABEL_EDITED}」（公开读只出启用项，§35.2）：实际 ${JSON.stringify(
+          optionsWhileDisabled
+        )}`
+      )
+
+      // ---------- ⑦ 再启用：下拉恢复（停用 → 启用立刻恢复，§35.2）----------
+      await b28OpenDictTab(adminPage)
+      await waitForRowText(adminPage, B28_DICT_CODE)
+      dictRow = b28DictRow(adminPage, B28_DICT_CODE)
+      await dictRow.locator('[data-testid="dict-enable"]').click()
+      await adminPage.locator('.el-message-box').getByRole('button', { name: '确认启用' }).click()
+      const reEnabledStatus = await b27WaitRowCellText(
+        adminPage,
+        dictRow.locator('[data-testid="dict-row-status"]'),
+        '启用'
+      )
+      must(reEnabledStatus === '启用', `再启用后维护页状态应是「启用」：实际「${reEnabledStatus}」`)
+
+      await adminPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+      await itemTypeSelect.waitFor({ state: 'visible', timeout: 15000 })
+      const optionsAfterEnable = await b27ReadSelectOptions(adminPage, itemTypeSelect, (texts) =>
+        texts.some((t) => t.includes(B28_DICT_LABEL_EDITED))
+      )
+      must(
+        optionsAfterEnable.some((t) => t.includes(B28_DICT_LABEL_EDITED)),
+        `再启用后物品定义页类型下拉应恢复「${B28_DICT_LABEL_EDITED}」：实际 ${JSON.stringify(optionsAfterEnable)}`
+      )
+
+      // ---------- ⑧ 负控：重复 itemCode → HTTP 409 / code 40932（§35.3）----------
+      await b28OpenDictTab(adminPage)
+      await adminPage.locator('[data-testid="dict-create-button"]').click()
+      const dupDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建码值' }).first()
+      await dupDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await dupDialog.locator('[data-testid="dict-form-code"]').fill(B28_DICT_CODE)
+      await dupDialog.locator('[data-testid="dict-form-label"]').fill('重复码值负控')
+      await dupDialog.locator('[data-testid="dict-submit"]').click()
+      const dupError = dupDialog.locator('[data-testid="dict-form-error"]')
+      await dupError.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {})
+      must(await dupError.isVisible(), '重复 itemCode 新建必须失败并就地提示（后端 409/40932），不能静默成功')
+      const dupErrorText = (await dupError.innerText()).trim()
+      must(dupErrorText.includes('40932'), `重复 itemCode 的提示应带错误码 40932（§35.3）：实际「${dupErrorText}」`)
+      must(
+        dupErrorText.includes('已存在') || dupErrorText.includes('码值'),
+        `重复 itemCode 的提示应说明「该字典类型下已存在这个码值」：实际「${dupErrorText}」`
+      )
+      must(await dupDialog.isVisible(), '被后端拒绝时新建弹窗必须还在（证明是服务端拒绝，不是前端关窗假装成功）')
+      await dupDialog.getByRole('button', { name: '取消' }).click()
+      await dupDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // 接口层第二个证据：同一个 code 直调应 409 / 40932（不是前端自己编的码）
+      const dupProbe = await apiProbe(adminPage, `/api/dicts/${B28_DICT_TYPE}`, 'POST', {
+        itemCode: B28_DICT_CODE,
+        itemLabel: '重复码值负控（直调）'
+      })
+      must(
+        dupProbe.status === 409 && dupProbe.body?.code === 40932,
+        `重复 itemCode 直调 POST /api/dicts/${B28_DICT_TYPE} 应 409/40932（§35.3）：实际 ${
+          dupProbe.status
+        }/${JSON.stringify(dupProbe.body)}`
+      )
+
+      await adminPage.screenshot({ path: path.join(OUT, '52-base-data-dict.png') })
+      must(adminErrors.length === 0, `「基础数据维护 → 字典」这条链路不该有未捕获异常：${adminErrors.join(' | ')}`)
+    } finally {
+      await adminContext.close()
+    }
+  }
+)
+
+// ---------- 第 53 条（§35.5）：种族 / 职业维护 ----------
+await check(
+  '批次28：管理员「基础数据维护→种族」新建 → NPC 建卡种族下拉出现 → 停用消失 → 再启用恢复；职业页签同样出现 / 停用消失（§35.4 / §35.5）',
+  async () => {
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    const adminErrors = []
+    adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+
+      // ---------- ① 种族页签：新建「冒烟种族」----------
+      await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+      await adminPage.locator('[data-testid="base-data-tab-race"]').click()
+      await adminPage.locator('[data-testid="race-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="race-create-button"]').click()
+      const raceDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建种族' }).first()
+      await raceDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await raceDialog.locator('[data-testid="race-form-name"]').fill(B28_RACE_NAME)
+      await raceDialog.locator('[data-testid="race-form-desc"]').fill('批次28冒烟：种族下拉出现 / 停用消失')
+      await raceDialog.locator('[data-testid="race-submit"]').click()
+      await raceDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, B28_RACE_NAME)
+      let raceRow = adminPage
+        .locator('[data-testid="race-table"] .el-table__row')
+        .filter({ hasText: B28_RACE_NAME })
+        .first()
+      const raceStatus = await b27WaitRowCellText(adminPage, raceRow.locator('[data-testid="race-row-status"]'), '启用')
+      must(raceStatus === '启用', `新建种族应立刻是「启用」：实际「${raceStatus}」`)
+
+      // ---------- ② NPC 建卡弹窗：种族下拉出现它（界面渲染出来的选项文案）----------
+      let npcOptions = await b28NpcDefOptions(adminPage, ['npc-race-select', 'npc-profession-select'])
+      must(
+        npcOptions['npc-race-select'].includes(B28_RACE_NAME),
+        `NPC 建卡种族下拉应出现「${B28_RACE_NAME}」：实际 ${JSON.stringify(npcOptions['npc-race-select'])}`
+      )
+
+      // ---------- ③ 维护页停用：行仍在（启用 ∪ ?status=DISABLED），NPC 建卡下拉消失 ----------
+      await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+      await adminPage.locator('[data-testid="base-data-tab-race"]').click()
+      await waitForRowText(adminPage, B28_RACE_NAME)
+      raceRow = adminPage
+        .locator('[data-testid="race-table"] .el-table__row')
+        .filter({ hasText: B28_RACE_NAME })
+        .first()
+      await raceRow.locator('[data-testid="race-disable"]').click()
+      await adminPage.locator('.el-message-box').getByRole('button', { name: '确认停用' }).click()
+      const disabledRaceStatus = await b27WaitRowCellText(
+        adminPage,
+        raceRow.locator('[data-testid="race-row-status"]'),
+        '停用'
+      )
+      must(disabledRaceStatus === '停用', `停用后维护页该行状态应是「停用」：实际「${disabledRaceStatus}」`)
+      must(
+        await raceRow.isVisible(),
+        '停用只是改状态：种族行应仍在维护页（管理员列表 = 启用 ∪ ?status=DISABLED，§35.4）'
+      )
+
+      npcOptions = await b28NpcDefOptions(adminPage, ['npc-race-select'])
+      must(
+        npcOptions['npc-race-select'].length > 0 && !npcOptions['npc-race-select'].includes(B28_RACE_NAME),
+        `停用后 NPC 建卡种族下拉里不该再有「${B28_RACE_NAME}」（公开读只出启用项，§27.1）：实际 ${JSON.stringify(
+          npcOptions['npc-race-select']
+        )}`
+      )
+
+      // ---------- ④ 再启用：维护页状态回到「启用」、NPC 下拉恢复 ----------
+      await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+      await adminPage.locator('[data-testid="base-data-tab-race"]').click()
+      await waitForRowText(adminPage, B28_RACE_NAME)
+      raceRow = adminPage
+        .locator('[data-testid="race-table"] .el-table__row')
+        .filter({ hasText: B28_RACE_NAME })
+        .first()
+      await raceRow.locator('[data-testid="race-enable"]').click()
+      await adminPage.locator('.el-message-box').getByRole('button', { name: '确认启用' }).click()
+      const reEnabledRaceStatus = await b27WaitRowCellText(
+        adminPage,
+        raceRow.locator('[data-testid="race-row-status"]'),
+        '启用'
+      )
+      must(reEnabledRaceStatus === '启用', `再启用后维护页状态应是「启用」：实际「${reEnabledRaceStatus}」`)
+      npcOptions = await b28NpcDefOptions(adminPage, ['npc-race-select'])
+      must(
+        npcOptions['npc-race-select'].includes(B28_RACE_NAME),
+        `再启用后 NPC 建卡种族下拉应恢复「${B28_RACE_NAME}」：实际 ${JSON.stringify(
+          npcOptions['npc-race-select']
+        )}`
+      )
+
+      // ---------- ⑤ 职业页签：新建「冒烟职业」→ NPC 建卡职业下拉出现 → 停用消失 ----------
+      await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+      await adminPage.locator('[data-testid="base-data-tab-profession"]').click()
+      await adminPage.locator('[data-testid="profession-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="profession-create-button"]').click()
+      const professionDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建职业' }).first()
+      await professionDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await professionDialog.locator('[data-testid="profession-form-name"]').fill(B28_PROFESSION_NAME)
+      await professionDialog.locator('[data-testid="profession-form-desc"]').fill('批次28冒烟：职业下拉出现 / 停用消失')
+      await professionDialog.locator('[data-testid="profession-submit"]').click()
+      await professionDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, B28_PROFESSION_NAME)
+      let professionRow = adminPage
+        .locator('[data-testid="profession-table"] .el-table__row')
+        .filter({ hasText: B28_PROFESSION_NAME })
+        .first()
+      const professionStatus = await b27WaitRowCellText(
+        adminPage,
+        professionRow.locator('[data-testid="profession-row-status"]'),
+        '启用'
+      )
+      must(professionStatus === '启用', `新建职业应立刻是「启用」：实际「${professionStatus}」`)
+
+      npcOptions = await b28NpcDefOptions(adminPage, ['npc-profession-select'])
+      must(
+        npcOptions['npc-profession-select'].includes(B28_PROFESSION_NAME),
+        `NPC 建卡职业下拉应出现「${B28_PROFESSION_NAME}」：实际 ${JSON.stringify(
+          npcOptions['npc-profession-select']
+        )}`
+      )
+
+      await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+      await adminPage.locator('[data-testid="base-data-tab-profession"]').click()
+      await waitForRowText(adminPage, B28_PROFESSION_NAME)
+      professionRow = adminPage
+        .locator('[data-testid="profession-table"] .el-table__row')
+        .filter({ hasText: B28_PROFESSION_NAME })
+        .first()
+      await professionRow.locator('[data-testid="profession-disable"]').click()
+      await adminPage.locator('.el-message-box').getByRole('button', { name: '确认停用' }).click()
+      const disabledProfessionStatus = await b27WaitRowCellText(
+        adminPage,
+        professionRow.locator('[data-testid="profession-row-status"]'),
+        '停用'
+      )
+      must(
+        disabledProfessionStatus === '停用',
+        `停用后维护页该行状态应是「停用」：实际「${disabledProfessionStatus}」`
+      )
+
+      npcOptions = await b28NpcDefOptions(adminPage, ['npc-profession-select'])
+      must(
+        npcOptions['npc-profession-select'].length > 0 &&
+          !npcOptions['npc-profession-select'].includes(B28_PROFESSION_NAME),
+        `停用后 NPC 建卡职业下拉里不该再有「${B28_PROFESSION_NAME}」：实际 ${JSON.stringify(
+          npcOptions['npc-profession-select']
+        )}`
+      )
+
+      await adminPage.screenshot({ path: path.join(OUT, '53-base-data-race-profession.png') })
+      must(adminErrors.length === 0, `「基础数据维护 → 种族 / 职业」这条链路不该有未捕获异常：${adminErrors.join(' | ')}`)
+    } finally {
+      await adminContext.close()
+    }
+  }
+)
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

@@ -6,14 +6,17 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 
 /**
  * 数据字典项。对应 {@code T_DICT_ITEM}——**码值与中文含义的对照表**。
  *
  * 真源是 {@code tools/schema/designs/t-dict-item.json}，这里只映射，不靠 JPA 反改表。
  *
- * 只映射**接口要出的 11 列**：`reserve_1/2/3` 与时间戳不映射——本期没有对外的读写口径，
- * 映射了也只是多一处要维护的空字段。
+ * 映射**接口要出的 11 列** + 两个审计列。审计列（`created_at` / `updated_at`）**不对外**：
+ * {@code DictItemView} 恒定 11 个字段（契约 §35.2）；但批次 28 起字典有了管理员写入口，
+ * 新建 / 修改要落时间，否则维护页产生的行会缺「什么时候建的」。
+ * `reserve_1/2/3` 仍不映射（没有用途就先别加噪声）。
  *
  * 约定 6（枚举值走字典，不写死在代码里）的落点：前端所有下拉框都从这个接口拿数据，
  * 所以这张表里的 `item_label` / `color_value` 是**显示层唯一真源**。
@@ -22,8 +25,14 @@ import java.math.BigDecimal;
 @Table(name = "T_DICT_ITEM")
 public class DictItemEntity {
 
-    /** `status` 列的语义：1 启用 / 0 停用。查询恒带这个条件，停用项不出接口。 */
+    /**
+     * `status` 列的语义：1 启用 / 0 停用。
+     * **公开读**恒带这个条件（停用项不出公开读）；管理员全量查询（契约 §35.2）是另一个出口。
+     */
     public static final int STATUS_ENABLED = 1;
+
+    /** 管理员 `/disable` 写入的停用态（契约 §35.2）：停用项不出公开读，但**仍占码值名**（§35.3）。 */
+    public static final int STATUS_DISABLED = 0;
 
     @Id
     @Column(name = "DICT_ID", length = 32, nullable = false)
@@ -66,7 +75,23 @@ public class DictItemEntity {
     @Column(name = "REMARK", length = 500)
     private String remark;
 
+    /** 审计列：只写不读（不出接口），批次 28 起由管理员写入口维护。 */
+    @Column(name = "CREATED_AT")
+    private LocalDateTime createdAt;
+
+    @Column(name = "UPDATED_AT")
+    private LocalDateTime updatedAt;
+
     protected DictItemEntity() {
+    }
+
+    /** 新建一个字典项（管理员 `POST /api/dicts/{dictType}`）：主键与审计时间由服务层给，不靠数据库默认值。 */
+    static DictItemEntity create(String dictId, LocalDateTime now) {
+        DictItemEntity item = new DictItemEntity();
+        item.dictId = dictId;
+        item.createdAt = now;
+        item.updatedAt = now;
+        return item;
     }
 
     public String getDictId() {
@@ -155,5 +180,17 @@ public class DictItemEntity {
 
     public void setRemark(String remark) {
         this.remark = remark;
+    }
+
+    public LocalDateTime getCreatedAt() {
+        return createdAt;
+    }
+
+    public LocalDateTime getUpdatedAt() {
+        return updatedAt;
+    }
+
+    public void setUpdatedAt(LocalDateTime updatedAt) {
+        this.updatedAt = updatedAt;
     }
 }

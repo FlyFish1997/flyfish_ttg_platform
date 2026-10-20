@@ -23,7 +23,9 @@ import java.util.Map;
  * 访问控制：**任何登录用户都能读**（下拉框人人都要），所以不挂 `@PreAuthorize`；
  * 但**不放 permitAll**——匿名仍然拿 401，见 SecurityConfig 的 `anyRequest().authenticated()`。
  *
- * 未来字典的维护（增删改）不在本期：这里**没有任何写接口**。
+ * 本类**只有读**：码值的维护（新增 / 修改 / 启停）在批次 28 起由 {@link DictAdminService}
+ * 承担（契约 §35.2）——写侧必须能看见停用项、判重时**不能**带 `status` 条件，
+ * 混进这里迟早会把"只出启用项"的读口径带歪。
  */
 @Service
 public class DictService {

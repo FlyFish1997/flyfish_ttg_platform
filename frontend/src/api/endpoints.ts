@@ -22,6 +22,8 @@ import type {
   CharacterItemsView,
   CopyableBuildingView,
   DictGroupView,
+  DictItemCreateRequest,
+  DictItemUpdateRequest,
   DictItemView,
   ItemUpsertRequest,
   ItemView,
@@ -39,8 +41,10 @@ import type {
   PositionMapDetailView,
   PositionMapOptionView,
   PositionView,
+  ProfessionUpsertRequest,
   ProfessionView,
   RaceAttrView,
+  RaceUpsertRequest,
   RaceView,
   ScenarioView,
   SessionAttendanceView,
@@ -335,28 +339,54 @@ export const raceAttrApi = {
 }
 
 /**
- * 种族 / 职业**定义**（契约 **§27.2**，批次 20）。别和上面的 `raceAttrApi` 混：
- * `raceAttrApi` 是种族**值**（五项属性修正），这里是种族 / 职业的**名称 / 说明 / 启停状态**。
+ * 种族 / 职业**定义**（契约 **§27.2**，批次 20；批次 28 · §35.4 / D30 补管理员写入口）。别和上面的
+ * `raceAttrApi` 混：`raceAttrApi` 是种族**值**（五项属性修正），这里是种族 / 职业的**名称 / 说明 / 启停状态**。
  *
- * 本批前端**只读**：建卡表单改用启用项下拉、列表 / 详情显示名称（§27.6）。
- * **管理员维护界面本批不做**（待办 D30），所以这里**没有** `create` / `update` /
- * `enable` / `disable` —— 没有消费方的写入口不进这个文件（与 `raceAttrApi` 注释同一口径）。
+ * 读：登录即可，列表**默认只返回启用项**（§27.1）——正好是建卡下拉要的；{@link listDisabled} 给管理员
+ * 维护页看停用项（`?status=DISABLED`，非管理员传 → `40300`）。
+ * 写：**仅管理员**（非管理员 → `40300`）；启停走独立端点（幂等），`PUT` **不收 `status`**。
  *
- * 两个列表**默认只返回启用项**（§27.1），正好是建卡下拉要的；`status=DISABLED` 只有管理员
- * 有意义且本批无界面，所以 `list` 不暴露 `status` 参数。
+ * ⚠️ D30 只补**前端管理入口**：这 6 个端点是批次 20 已冻结的（§27.2），后端**零改动**。
  */
 export const raceApi = {
   list: () => http.get<RaceView[]>('/api/races'),
 
+  /** 管理员维护页用：**停用**的种族列表（`?status=DISABLED`，只有管理员能传）。 */
+  listDisabled: () => http.get<RaceView[]>('/api/races?status=DISABLED'),
+
   /** 详情：**任意状态**都可读；不存在 → `40417`。 */
-  get: (raceId: string) => http.get<RaceView>(`/api/races/${raceId}`)
+  get: (raceId: string) => http.get<RaceView>(`/api/races/${raceId}`),
+
+  /** 管理员新建（`raceId` 服务端生成，默认启用）。名称空 / 超长 → `40000`。 */
+  create: (body: RaceUpsertRequest) => http.post<RaceView>('/api/races', body),
+
+  /** 管理员改名称 / 说明（**整体替换**，**不含状态**）；不存在 → `40417`。 */
+  update: (raceId: string, body: RaceUpsertRequest) => http.put<RaceView>(`/api/races/${raceId}`, body),
+
+  /** 启用（**幂等**：已启用再调仍 200）。 */
+  enable: (raceId: string) => http.post<RaceView>(`/api/races/${raceId}/enable`),
+
+  /** 停用（**幂等**）。停用后立刻从建卡下拉消失；再启用立刻恢复。 */
+  disable: (raceId: string) => http.post<RaceView>(`/api/races/${raceId}/disable`)
 }
 
 /** 职业定义（契约 §27.2），与 {@link raceApi} 一一对应；不存在 → `40418`。 */
 export const professionApi = {
   list: () => http.get<ProfessionView[]>('/api/professions'),
 
-  get: (professionId: string) => http.get<ProfessionView>(`/api/professions/${professionId}`)
+  /** 管理员维护页用：**停用**的职业列表（`?status=DISABLED`，只有管理员能传）。 */
+  listDisabled: () => http.get<ProfessionView[]>('/api/professions?status=DISABLED'),
+
+  get: (professionId: string) => http.get<ProfessionView>(`/api/professions/${professionId}`),
+
+  create: (body: ProfessionUpsertRequest) => http.post<ProfessionView>('/api/professions', body),
+
+  update: (professionId: string, body: ProfessionUpsertRequest) =>
+    http.put<ProfessionView>(`/api/professions/${professionId}`, body),
+
+  enable: (professionId: string) => http.post<ProfessionView>(`/api/professions/${professionId}/enable`),
+
+  disable: (professionId: string) => http.post<ProfessionView>(`/api/professions/${professionId}/disable`)
 }
 
 /**
@@ -651,10 +681,42 @@ export const positionApi = {
 }
 
 export const dictApi = {
-  /** 全部字典（一次拿齐，82 条量级；下拉框用）。 */
+  /** 全部字典（一次拿齐，82 条量级；下拉框用）。**只含启用项**（停用的码值不出现在这里）。 */
   all: () => http.get<DictGroupView[]>('/api/dicts'),
 
   byType: (dictType: string) => http.get<DictItemView[]>(`/api/dicts/${dictType}`)
+}
+
+/**
+ * 管理员 · 字典码值维护（契约 **§35.2**，批次 28 · D30；接口数 134 → 139 的那 5 个）。
+ *
+ * 与公开的 {@link dictApi} 的差别只有一条，但很关键：{@link all} 是**全量（含停用）**，
+ * 所以「停用」在维护页表现为**状态列变化**、而不是行消失（§35.2：公开读一行未改，停用后立刻消失）。
+ *
+ * 口径（照抄 §35.2，别在页面里另解释）：
+ * - **新建恒启用**；`dictType` 必须已存在（否则 `40000`）——**不能借新增码值造新类型**；
+ * - **改**只收名称 / 排序 / 颜色，**整体替换**（`sortNo` 缺省 0、`colorValue` 缺省 `null` = 清空）；
+ *   不收 `itemCode`（代码列只读）、不收 `status`（启停走下面两个端点）；
+ * - **启停是独立端点、幂等**；**没有删除**（`DELETE` 无映射，契约 §35.2「无删除路由」）。
+ *
+ * 错误码：`40932` 同类型下 code 重复（停用项也占名）/ `40421` 字典项不存在（或不属于该类型）/
+ * `40000` code 格式、名称、排序、颜色不合法 / `40300` 非管理员。
+ */
+export const adminDictApi = {
+  /** **全量（含停用）**，`[{dictType, items:[DictItemView]}]`；排序同公开读（组内 `sortNo` 升序再 `itemCode`）。 */
+  all: () => http.get<DictGroupView[]>('/api/admin/dicts'),
+
+  create: (dictType: string, body: DictItemCreateRequest) =>
+    http.post<DictItemView>(`/api/dicts/${encodeURIComponent(dictType)}`, body),
+
+  update: (dictType: string, dictId: string, body: DictItemUpdateRequest) =>
+    http.put<DictItemView>(`/api/dicts/${encodeURIComponent(dictType)}/items/${dictId}`, body),
+
+  enable: (dictType: string, dictId: string) =>
+    http.post<DictItemView>(`/api/dicts/${encodeURIComponent(dictType)}/items/${dictId}/enable`),
+
+  disable: (dictType: string, dictId: string) =>
+    http.post<DictItemView>(`/api/dicts/${encodeURIComponent(dictType)}/items/${dictId}/disable`)
 }
 
 /**

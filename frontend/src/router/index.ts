@@ -268,6 +268,15 @@ const routes: RouteRecordRaw[] = [
         name: 'admin-groups',
         component: () => import('../views/admin/AdminGroupView.vue'),
         meta: { adminOnly: true }
+      },
+
+      // 基础数据维护（契约 §35.4，批次 28 · D30）：管理员专属；三页签 = 字典码值 / 种族 / 职业。
+      // 字典写接口是批次 28 新增的 5 个（§35.2），种族 / 职业复用批次 20 已冻结的 12 个（§27.2，后端零改动）。
+      {
+        path: 'admin/base-data',
+        name: 'admin-base-data',
+        component: () => import('../views/admin/BaseDataView.vue'),
+        meta: { adminOnly: true }
       }
     ]
   },

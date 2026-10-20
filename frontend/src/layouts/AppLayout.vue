@@ -60,7 +60,10 @@ const MENUS: MenuItem[] = [
   // 店家分组（契约 §29.3 / §29.7，批次 22 · D40）：管理员专属 CRUD；账号管理里「改组」是它的唯一消费方
   { index: '/admin/groups', label: '店家分组', audience: 'admin' },
   // 物品定义也是管理员专属（契约 §26.2：写接口全管理员；店家 / 玩家只读启用项，没有独立入口）
-  { index: '/items', label: '物品定义', audience: 'admin' }
+  { index: '/items', label: '物品定义', audience: 'admin' },
+  // 基础数据维护（契约 §35.4，批次 28 · D30）：管理员专属；字典码值 / 种族 / 职业三个页签。
+  // 路径是 `/admin/base-data`，与「账号管理 / 店家分组」同在管理员区块（高亮按最长前缀匹配）。
+  { index: '/admin/base-data', label: '基础数据维护', audience: 'admin' }
 ]
 
 const route = useRoute()

@@ -310,8 +310,8 @@ export interface RaceAttrView {
  * 种族**定义**（`GET /api/races` 列表项 / `GET /api/races/{raceId}` 详情）。
  *
  * 与上面的 {@link RaceAttrView} 不是一回事：那个是种族**值**（五项属性修正），这个是种族本身的
- * 名称 / 说明 / 启停状态。本批前端**只读**（建卡下拉 + 列表 / 详情显示名称）：
- * 管理员的写接口界面留下一批（待办 D30）。
+ * 名称 / 说明 / 启停状态。批次 20 前端**只读**（建卡下拉 + 列表 / 详情显示名称）；批次 28 · D30 起
+ * 管理员的写入口在「基础数据维护」页（`views/admin/BaseDataView.vue`），请求体见 {@link RaceUpsertRequest}。
  *
  * 响应字段按契约 §27.3「`raceId`、名称、说明、`status`、`createdAt`、`updatedAt`」——
  * 名称 / 说明取与请求字段同名的 `raceName` / `raceDesc`（`T_RACE` 的列名也是这两个，
@@ -339,6 +339,24 @@ export interface ProfessionView {
   status: string
   createdAt: string | null
   updatedAt: string | null
+}
+
+/**
+ * 新建 / 修改种族请求体（契约 **§27.3**，批次 28 · D30 起管理员界面开始消费）：
+ * `POST /api/races` 与 `PUT /api/races/{raceId}` **同一套字段**。
+ *
+ * 校验：`raceName` 必填、≤200（空白串 → `40000`）；`raceDesc` 可选、≤2000。
+ * **PUT 不收 `status`**（启停走 `enable` / `disable`）。
+ */
+export interface RaceUpsertRequest {
+  raceName: string
+  raceDesc?: string | null
+}
+
+/** 新建 / 修改职业请求体，与 {@link RaceUpsertRequest} 一一对应（`/api/professions`）。 */
+export interface ProfessionUpsertRequest {
+  professionName: string
+  professionDesc?: string | null
 }
 
 /** `GET /api/players?keyword=` 的返回项（选人下拉用：玩家转让自己的卡、店家拉人）。 */
@@ -993,6 +1011,32 @@ export interface DictItemView {
 export interface DictGroupView {
   dictType: string
   items: DictItemView[]
+}
+
+/**
+ * 新建码值请求体（契约 **§35.2**：`POST /api/dicts/{dictType}`，批次 28 · D30）。
+ *
+ * - `itemCode` 必须匹配 `^[A-Z][A-Z0-9_]{0,63}$`（否则 `40000`）；同类型下重复 → `40932`（**停用项也占名**）；
+ * - `sortNo` 缺省 0（`0..9999`）；`colorValue` 缺省 `null`（`#RRGGBB`）；
+ * - **新建恒 `status = 1`（启用）**——请求体里没有 `status`（DTO 不认，容器忽略未知字段）。
+ */
+export interface DictItemCreateRequest {
+  itemCode: string
+  itemLabel: string
+  sortNo?: number | null
+  colorValue?: string | null
+}
+
+/**
+ * 修改码值请求体（契约 **§35.2**：`PUT /api/dicts/{dictType}/items/{dictId}`）。
+ *
+ * **整体替换**：`sortNo` 缺省 0、`colorValue` 缺省 `null`（= 清空）；
+ * **不收 `itemCode`、不收 `status`**（代码列只读、启停走独立端点）。
+ */
+export interface DictItemUpdateRequest {
+  itemLabel: string
+  sortNo?: number | null
+  colorValue?: string | null
 }
 
 // ---------- 战役角色卡（契约 §18，批次 11 前端首次消费）----------
