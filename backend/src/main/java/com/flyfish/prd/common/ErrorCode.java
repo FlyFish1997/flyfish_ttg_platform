@@ -267,6 +267,15 @@ public enum ErrorCode {
      */
     DICT_ITEM_CODE_TAKEN(40932, HttpStatus.CONFLICT, "该字典类型下已存在这个码值"),
 
+    /**
+     * 批次 29（契约 §36.4 / D44-a）：**天赋定义不存在**——定义详情 / 启停 / 自带清单里的 talentId
+     * 都走这一条。与通用 `40400` 分开：天赋维护页要据此把提示打到「这条天赋已经不在了」。
+     */
+    TALENT_NOT_FOUND(40422, HttpStatus.NOT_FOUND, "天赋不存在"),
+
+    /** 批次 29（契约 §36.4 / D44-a）：**技能定义不存在**（与 {@link #TALENT_NOT_FOUND} 同理）。 */
+    SKILL_NOT_FOUND(40423, HttpStatus.NOT_FOUND, "技能不存在"),
+
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
     private final int code;

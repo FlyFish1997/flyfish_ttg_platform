@@ -7,6 +7,8 @@
     { "name": "talent_id", "desc": "天赋ID", "type": "字符型", "length": 32 },
     { "name": "talent_name", "desc": "天赋名", "type": "字符型", "length": 200 },
     { "name": "talent_desc", "desc": "天赋描述", "type": "字符型", "length": 2000 },
+    { "name": "talent_type", "desc": "天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）", "type": "字符型", "length": 64 },
+    { "name": "talent_level", "desc": "天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）", "type": "整型" },
     { "name": "effect_desc", "desc": "效果说明（规则相关，先用文本描述）", "type": "字符型", "length": 2000 },
     { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）", "type": "字符型", "length": 64 },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
@@ -16,5 +18,7 @@
     { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
   ],
   "pk": { "fields": ["talent_id"] },
-  "indexes": []
+  "indexes": [
+    { "fields": ["talent_type"] }
+  ]
 }

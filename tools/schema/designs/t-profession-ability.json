@@ -1,0 +1,23 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_PROFESSION_ABILITY",
+  "tableDesc": "职业自带能力清单（天赋 / 技能；停用行表示「不再作为自带来源」，不物理删除）",
+  "fields": [
+    { "name": "profession_ability_id", "desc": "记录ID", "type": "字符型", "length": 32 },
+    { "name": "profession_id", "desc": "职业（存职业的 profession_id）", "type": "字符型", "length": 32 },
+    { "name": "ability_type", "desc": "能力类型：TALENT 天赋 / SKILL 技能（取字典 ABILITY_TYPE）", "type": "字符型", "length": 64 },
+    { "name": "ability_id", "desc": "定义ID（按 ability_type 指向 T_TALENT.talent_id 或 T_SKILL.skill_id）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）；停用 = 不再作为自带来源", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["profession_ability_id"] },
+  "indexes": [
+    { "name": "uq_t_profession_ability", "fields": ["profession_id", "ability_type", "ability_id"], "unique": true },
+    { "fields": ["ability_type", "ability_id"] }
+  ]
+}

@@ -963,6 +963,38 @@ create index if not exists idx_t_operation_log_01 on public.t_operation_log (tar
 
 create index if not exists idx_t_operation_log_02 on public.t_operation_log (operator_id, created_at);
 
+-- ======== t-profession-ability.json ========
+create table if not exists public.t_profession_ability (
+    profession_ability_id varchar(32) not null,
+    profession_id varchar(32),
+    ability_type varchar(64),
+    ability_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_profession_ability is '职业自带能力清单（天赋 / 技能；停用行表示「不再作为自带来源」，不物理删除）';
+comment on column public.t_profession_ability.profession_ability_id is '记录ID';
+comment on column public.t_profession_ability.profession_id is '职业（存职业的 profession_id）';
+comment on column public.t_profession_ability.ability_type is '能力类型：TALENT 天赋 / SKILL 技能（取字典 ABILITY_TYPE）';
+comment on column public.t_profession_ability.ability_id is '定义ID（按 ability_type 指向 T_TALENT.talent_id 或 T_SKILL.skill_id）';
+comment on column public.t_profession_ability.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）；停用 = 不再作为自带来源';
+comment on column public.t_profession_ability.created_at is '创建时间';
+comment on column public.t_profession_ability.updated_at is '最后修改时间';
+comment on column public.t_profession_ability.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_profession_ability.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_profession_ability.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_profession_ability add constraint if not exists pk_t_profession_ability primary key (profession_ability_id);
+
+create unique index if not exists uq_t_profession_ability on public.t_profession_ability (profession_id, ability_type, ability_id);
+
+create index if not exists idx_t_profession_ability_02 on public.t_profession_ability (ability_type, ability_id);
+
 -- ======== t-profession-level-exp.json ========
 create table if not exists public.t_profession_level_exp (
     profession_level_exp_id varchar(32) not null,
@@ -998,6 +1030,7 @@ create table if not exists public.t_profession (
     profession_id varchar(32) not null,
     profession_name varchar(200),
     profession_desc varchar(2000),
+    skill_slot_limit int,
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -1010,6 +1043,7 @@ comment on table public.t_profession is '职业（角色卡可选，带独立的
 comment on column public.t_profession.profession_id is '职业ID';
 comment on column public.t_profession.profession_name is '职业名';
 comment on column public.t_profession.profession_desc is '职业说明';
+comment on column public.t_profession.skill_slot_limit is '同时装配技能的数量上限（0~99；0 = 不能装配技能；为空按 3 读）';
 comment on column public.t_profession.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_profession.created_at is '创建时间';
 comment on column public.t_profession.updated_at is '最后修改时间';
@@ -1018,6 +1052,38 @@ comment on column public.t_profession.reserve_2 is '备用字段2（用途待定
 comment on column public.t_profession.reserve_3 is '备用字段3（用途待定）';
 
 alter table public.t_profession add constraint if not exists pk_t_profession primary key (profession_id);
+
+-- ======== t-race-ability.json ========
+create table if not exists public.t_race_ability (
+    race_ability_id varchar(32) not null,
+    race_id varchar(32),
+    ability_type varchar(64),
+    ability_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_race_ability is '种族自带能力清单（天赋 / 技能；停用行表示「不再作为自带来源」，不物理删除）';
+comment on column public.t_race_ability.race_ability_id is '记录ID';
+comment on column public.t_race_ability.race_id is '种族（存种族的 race_id）';
+comment on column public.t_race_ability.ability_type is '能力类型：TALENT 天赋 / SKILL 技能（取字典 ABILITY_TYPE）';
+comment on column public.t_race_ability.ability_id is '定义ID（按 ability_type 指向 T_TALENT.talent_id 或 T_SKILL.skill_id）';
+comment on column public.t_race_ability.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）；停用 = 不再作为自带来源';
+comment on column public.t_race_ability.created_at is '创建时间';
+comment on column public.t_race_ability.updated_at is '最后修改时间';
+comment on column public.t_race_ability.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_race_ability.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_race_ability.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_race_ability add constraint if not exists pk_t_race_ability primary key (race_ability_id);
+
+create unique index if not exists uq_t_race_ability on public.t_race_ability (race_id, ability_type, ability_id);
+
+create index if not exists idx_t_race_ability_02 on public.t_race_ability (ability_type, ability_id);
 
 -- ======== t-race-attr.json ========
 create table if not exists public.t_race_attr (
@@ -1240,8 +1306,12 @@ create table if not exists public.t_skill (
     skill_id varchar(32) not null,
     skill_name varchar(200),
     skill_desc varchar(2000),
+    skill_type varchar(64),
+    skill_level int,
     effect_desc varchar(2000),
     cost_desc varchar(500),
+    cost_point_type varchar(64),
+    cost_amount int,
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -1254,8 +1324,12 @@ comment on table public.t_skill is '技能（角色身上的技能定义；技�
 comment on column public.t_skill.skill_id is '技能ID';
 comment on column public.t_skill.skill_name is '技能名';
 comment on column public.t_skill.skill_desc is '技能描述';
+comment on column public.t_skill.skill_type is '技能类型码值（取字典 SKILL_TYPE；该类型项的 num_value 就是此类型允许的最高等级）';
+comment on column public.t_skill.skill_level is '技能等级（1 起；上限取类型字典项的 num_value，为空表示不限）';
 comment on column public.t_skill.effect_desc is '效果说明（规则相关，先用文本描述）';
 comment on column public.t_skill.cost_desc is '消耗说明（规则相关，先用文本描述）';
+comment on column public.t_skill.cost_point_type is '施放消耗的点数类型（取字典 POINT_TYPE：职业点 / 心灵点；为空 = 不消耗点数）';
+comment on column public.t_skill.cost_amount is '每次施放消耗的点数（0~999；cost_point_type 为空时必须为 0）';
 comment on column public.t_skill.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_skill.created_at is '创建时间';
 comment on column public.t_skill.updated_at is '最后修改时间';
@@ -1265,11 +1339,15 @@ comment on column public.t_skill.reserve_3 is '备用字段3（用途待定）';
 
 alter table public.t_skill add constraint if not exists pk_t_skill primary key (skill_id);
 
+create index if not exists idx_t_skill_01 on public.t_skill (skill_type);
+
 -- ======== t-talent.json ========
 create table if not exists public.t_talent (
     talent_id varchar(32) not null,
     talent_name varchar(200),
     talent_desc varchar(2000),
+    talent_type varchar(64),
+    talent_level int,
     effect_desc varchar(2000),
     status varchar(64),
     created_at timestamp,
@@ -1283,6 +1361,8 @@ comment on table public.t_talent is '天赋（角色身上的天赋定义；天�
 comment on column public.t_talent.talent_id is '天赋ID';
 comment on column public.t_talent.talent_name is '天赋名';
 comment on column public.t_talent.talent_desc is '天赋描述';
+comment on column public.t_talent.talent_type is '天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）';
+comment on column public.t_talent.talent_level is '天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）';
 comment on column public.t_talent.effect_desc is '效果说明（规则相关，先用文本描述）';
 comment on column public.t_talent.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_talent.created_at is '创建时间';
@@ -1292,6 +1372,8 @@ comment on column public.t_talent.reserve_2 is '备用字段2（用途待定）'
 comment on column public.t_talent.reserve_3 is '备用字段3（用途待定）';
 
 alter table public.t_talent add constraint if not exists pk_t_talent primary key (talent_id);
+
+create index if not exists idx_t_talent_01 on public.t_talent (talent_type);
 
 -- ======== t-trade-detail.json ========
 create table if not exists public.t_trade_detail (
@@ -1928,6 +2010,16 @@ where not exists (select 1 from public.t_dict_item where dict_type = 'ATTR_OWNER
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ATTR_OWNER_TYPE_TALENT', 'ATTR_OWNER_TYPE', 'TALENT', '天赋', null, 7, 1, '#8E44AD', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ATTR_OWNER_TYPE' and item_code = 'TALENT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ATTR_OWNER_TYPE_SKILL', 'ATTR_OWNER_TYPE', 'SKILL', '技能', null, 8, 1, '#16A085', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ATTR_OWNER_TYPE' and item_code = 'SKILL');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_CHAR_ATTR_STRENGTH', 'CHAR_ATTR', 'STRENGTH', '力量', null, 1, 1, null, null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'CHAR_ATTR' and item_code = 'STRENGTH');
 
@@ -2060,3 +2152,43 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_TRADE_DIRECTION_OUT', 'TRADE_DIRECTION', 'OUT', '给出', null, 2, 1, '#F56C6C', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_DIRECTION' and item_code = 'OUT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TALENT_TYPE_GENERAL', 'TALENT_TYPE', 'GENERAL', '通用', null, 1, 1, '#409EFF', 5, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TALENT_TYPE' and item_code = 'GENERAL');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TALENT_TYPE_COMBAT', 'TALENT_TYPE', 'COMBAT', '战斗', null, 2, 1, '#F56C6C', 3, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TALENT_TYPE' and item_code = 'COMBAT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_TYPE_ACTIVE', 'SKILL_TYPE', 'ACTIVE', '主动', null, 1, 1, '#E6A23C', 5, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_TYPE' and item_code = 'ACTIVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_TYPE_PASSIVE', 'SKILL_TYPE', 'PASSIVE', '被动', null, 2, 1, '#67C23A', 3, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_TYPE' and item_code = 'PASSIVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_POINT_TYPE_PROFESSION', 'POINT_TYPE', 'PROFESSION', '职业点', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'POINT_TYPE' and item_code = 'PROFESSION');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_POINT_TYPE_MIND', 'POINT_TYPE', 'MIND', '心灵点', null, 2, 1, '#8E44AD', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'POINT_TYPE' and item_code = 'MIND');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ABILITY_TYPE_TALENT', 'ABILITY_TYPE', 'TALENT', '天赋', null, 1, 1, '#8E44AD', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ABILITY_TYPE' and item_code = 'TALENT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ABILITY_TYPE_SKILL', 'ABILITY_TYPE', 'SKILL', '技能', null, 2, 1, '#16A085', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ABILITY_TYPE' and item_code = 'SKILL');

@@ -339,6 +339,20 @@
       "cardinality": "1:N",
       "via": "T_USER.group_id",
       "label": "归属店家分组"
+    },
+    {
+      "parent": "T_RACE",
+      "child": "T_RACE_ABILITY",
+      "cardinality": "1:N",
+      "via": "T_RACE_ABILITY.race_id",
+      "label": "自带能力清单"
+    },
+    {
+      "parent": "T_PROFESSION",
+      "child": "T_PROFESSION_ABILITY",
+      "cardinality": "1:N",
+      "via": "T_PROFESSION_ABILITY.profession_id",
+      "label": "自带能力清单"
     }
   ]
 }

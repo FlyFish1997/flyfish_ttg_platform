@@ -266,7 +266,7 @@
     },
     {
       "_typeName": "属性主体类型",
-      "_typeName注意": "T_ATTR_VALUE 的 owner_type：属性值挂在谁身上。**多态外键**（项目不用外键，所以这里只是一列类型码值 + 一列 ID）。**六个码值**：前四个是四处「带属性的东西」（地图、地图自身格子、建筑形状格子、落位物化格子，用字典 MAP_ATTR）；批次 18 新增 CHARACTER（角色身上的持久数值修正）与 ITEM（物品自身固有效果），这两类用字典 CHAR_ATTR（属性码值按 owner_type 分流）。**刻意不加 RACE**：种族值真源是 T_RACE_ATTR 五列（批次 17），再进这里就是同一个事实两个来源。",
+      "_typeName注意": "T_ATTR_VALUE 的 owner_type：属性值挂在谁身上。**多态外键**（项目不用外键，所以这里只是一列类型码值 + 一列 ID）。**八个码值**：前四个是四处「带属性的东西」（地图、地图自身格子、建筑形状格子、落位物化格子，用字典 MAP_ATTR）；批次 18 新增 CHARACTER（角色身上的持久数值修正）与 ITEM（物品自身固有效果），这两类用字典 CHAR_ATTR（属性码值按 owner_type 分流）；批次 29 再新增 TALENT / SKILL（天赋 / 技能定义的效果数值，同样用 CHAR_ATTR）。**刻意不加 RACE**：种族值真源是 T_RACE_ATTR 五列（批次 17），再进这里就是同一个事实两个来源。",
       "dictType": "ATTR_OWNER_TYPE",
       "items": [
         { "itemCode": "MAP", "itemLabel": "地图", "sortNo": 1, "colorValue": "#409EFF" },
@@ -274,7 +274,9 @@
         { "itemCode": "BUILDING_CELL", "itemLabel": "建筑格子", "sortNo": 3, "colorValue": "#E6A23C" },
         { "itemCode": "MAP_BUILDING_CELL", "itemLabel": "落位格子", "sortNo": 4, "colorValue": "#909399" },
         { "itemCode": "CHARACTER", "itemLabel": "角色", "sortNo": 5, "colorValue": "#F56C6C" },
-        { "itemCode": "ITEM", "itemLabel": "物品", "sortNo": 6, "colorValue": "#B88230" }
+        { "itemCode": "ITEM", "itemLabel": "物品", "sortNo": 6, "colorValue": "#B88230" },
+        { "itemCode": "TALENT", "itemLabel": "天赋", "sortNo": 7, "colorValue": "#8E44AD" },
+        { "itemCode": "SKILL", "itemLabel": "技能", "sortNo": 8, "colorValue": "#16A085" }
       ]
     },
     {
@@ -365,6 +367,42 @@
       "items": [
         { "itemCode": "IN", "itemLabel": "收到", "sortNo": 1, "colorValue": "#67C23A" },
         { "itemCode": "OUT", "itemLabel": "给出", "sortNo": 2, "colorValue": "#F56C6C" }
+      ]
+    },
+    {
+      "_typeName": "天赋类型",
+      "_typeName注意": "天赋定义用（T_TALENT.talent_type）。**num_value 就是该类型允许的最高等级**：天赋等级（talent_level）必须落在 1..num_value；num_value 为空表示该类型不限等级。类型码与等级上限都由这里维护（口径：全自定义）。",
+      "dictType": "TALENT_TYPE",
+      "items": [
+        { "itemCode": "GENERAL", "itemLabel": "通用", "sortNo": 1, "colorValue": "#409EFF", "numValue": 5 },
+        { "itemCode": "COMBAT", "itemLabel": "战斗", "sortNo": 2, "colorValue": "#F56C6C", "numValue": 3 }
+      ]
+    },
+    {
+      "_typeName": "技能类型",
+      "_typeName注意": "技能定义用（T_SKILL.skill_type）。**num_value 就是该类型允许的最高等级**：技能等级（skill_level）必须落在 1..num_value；num_value 为空表示该类型不限等级。",
+      "dictType": "SKILL_TYPE",
+      "items": [
+        { "itemCode": "ACTIVE", "itemLabel": "主动", "sortNo": 1, "colorValue": "#E6A23C", "numValue": 5 },
+        { "itemCode": "PASSIVE", "itemLabel": "被动", "sortNo": 2, "colorValue": "#67C23A", "numValue": 3 }
+      ]
+    },
+    {
+      "_typeName": "点数类型",
+      "_typeName注意": "技能施放消耗的点数种类（T_SKILL.cost_point_type）。职业点每回合回满、心灵点不回满——两者都是既有角色卡上的当前值列（口径见业务规则契约 §4.2）。",
+      "dictType": "POINT_TYPE",
+      "items": [
+        { "itemCode": "PROFESSION", "itemLabel": "职业点", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "MIND", "itemLabel": "心灵点", "sortNo": 2, "colorValue": "#8E44AD" }
+      ]
+    },
+    {
+      "_typeName": "能力类型",
+      "_typeName注意": "种族 / 职业自带能力清单与角色卡能力行的类型判别（T_RACE_ABILITY / T_PROFESSION_ABILITY 的 ability_type）。用一张关联表同时承载天赋与技能两种定义引用；ability_id 按它指向 T_TALENT 或 T_SKILL。",
+      "dictType": "ABILITY_TYPE",
+      "items": [
+        { "itemCode": "TALENT", "itemLabel": "天赋", "sortNo": 1, "colorValue": "#8E44AD" },
+        { "itemCode": "SKILL", "itemLabel": "技能", "sortNo": 2, "colorValue": "#16A085" }
       ]
     }
   ]

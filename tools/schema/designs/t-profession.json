@@ -7,6 +7,7 @@
     { "name": "profession_id", "desc": "职业ID", "type": "字符型", "length": 32 },
     { "name": "profession_name", "desc": "职业名", "type": "字符型", "length": 200 },
     { "name": "profession_desc", "desc": "职业说明", "type": "字符型", "length": 2000 },
+    { "name": "skill_slot_limit", "desc": "同时装配技能的数量上限（0~99；0 = 不能装配技能；为空按 3 读）", "type": "整型" },
     { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）", "type": "字符型", "length": 64 },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
