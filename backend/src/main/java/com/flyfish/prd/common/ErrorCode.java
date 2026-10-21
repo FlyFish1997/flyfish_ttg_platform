@@ -68,6 +68,12 @@ public enum ErrorCode {
     WAREHOUSE_CAPACITY_EXCEEDED(40017, HttpStatus.BAD_REQUEST, "仓库剩余容量不足"),
 
     /**
+     * 批次 32（契约 §39.5 / D53）：**该物品不能使用**——不是消耗品、`heal_amount ≤ 0`、或物品定义已停用。
+     * 与「物品不存在」（40415）分开：前端才能提示「这件物品没有使用效果」而不是「物品没了」。
+     */
+    ITEM_NOT_USABLE(40018, HttpStatus.BAD_REQUEST, "该物品不能使用"),
+
+    /**
      * 批次 10.1（契约 §19.1 第三行）：`Content-Type` 不是 JSON（如 `text/plain`）。
      *
      * 为什么单独给 415 而不是并进 40000：HTTP 语义上「媒体类型不受支持」与「参数不合法」
@@ -305,6 +311,18 @@ public enum ErrorCode {
      * 口径 Q-72：新参战者从下一回合起可行动；同一回合内发起行动必须被拒，不能等到下一回合才发现越权。
      */
     BATTLE_PARTICIPANT_NOT_YET_ACTABLE(40936, HttpStatus.CONFLICT, "这个参战者要到下一回合才能行动"),
+
+    /**
+     * 批次 32（契约 §39.5 / D53）：**点数不足**——施放技能要扣职业点 / 心灵点，剩余不足时拒绝。
+     * 与「体力点不足」（40915）分开：两者是不同点数池，前端提示与恢复路径都不同。
+     */
+    POINT_NOT_ENOUGH(40937, HttpStatus.CONFLICT, "点数不足，不能施放这个技能"),
+
+    /**
+     * 批次 32（契约 §39.5 / D53）：**这个技能当前不能施放**——战斗内施放但技能定义没配持续回合
+     * （`buff_duration_rounds ≤ 0`），或技能没有任何可施放的效果行。
+     */
+    SKILL_NOT_CASTABLE(40938, HttpStatus.CONFLICT, "这个技能当前不能施放"),
 
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

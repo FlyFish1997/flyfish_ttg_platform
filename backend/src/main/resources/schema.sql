@@ -51,6 +51,7 @@ create table if not exists public.t_battle_action (
     to_col_no int,
     stamina_cost int,
     skill_id varchar(32),
+    item_id varchar(32),
     hit_value int,
     hit_roll int,
     is_hit int,
@@ -76,7 +77,8 @@ comment on column public.t_battle_action.from_col_no is '移动起点列号（�
 comment on column public.t_battle_action.to_row_no is '移动终点行号（非移动行动留空）';
 comment on column public.t_battle_action.to_col_no is '移动终点列号（非移动行动留空）';
 comment on column public.t_battle_action.stamina_cost is '本次移动消耗的体力点（= 进入的目标格的 move_cost；非移动行动留空）';
-comment on column public.t_battle_action.skill_id is '使用的技能（存技能表的 skill_id；非技能行动留空）';
+comment on column public.t_battle_action.skill_id is '使用的技能（存技能表的 skill_id；技能伤害 / 施放技能行动填写，其余留空）';
+comment on column public.t_battle_action.item_id is '使用的物品（存物品表的 item_id；使用物品行动填写，其余留空）';
 comment on column public.t_battle_action.hit_value is '命中值（10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正，再加格子加成；非攻击行动留空）';
 comment on column public.t_battle_action.hit_roll is '命中骰值（用本场战斗的 random_seed 掷出并写入，重放时逐值对齐；非攻击行动留空）';
 comment on column public.t_battle_action.is_hit is '是否命中：0 未命中 / 1 命中（非攻击行动留空）';
@@ -805,6 +807,7 @@ create table if not exists public.t_item (
     capacity int,
     item_desc varchar(2000),
     effect_desc varchar(2000),
+    heal_amount int,
     stackable int,
     is_currency int,
     status varchar(64),
@@ -824,6 +827,7 @@ comment on column public.t_item.volume is '本物品每件占用的体积';
 comment on column public.t_item.capacity is '可容纳的体积上限（仅背包类物品填写，其余留空）';
 comment on column public.t_item.item_desc is '物品描述';
 comment on column public.t_item.effect_desc is '效果说明（规则相关，先用文本描述）';
+comment on column public.t_item.heal_amount is '使用消耗品时恢复的生命值（0 或空 = 不治疗；1~999；仅消耗品可 > 0）';
 comment on column public.t_item.stackable is '是否可以堆叠：0 不可 / 1 可';
 comment on column public.t_item.is_currency is '是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）';
 comment on column public.t_item.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
@@ -1366,6 +1370,7 @@ create table if not exists public.t_skill (
     cost_desc varchar(500),
     cost_point_type varchar(64),
     cost_amount int,
+    buff_duration_rounds int,
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -1384,6 +1389,7 @@ comment on column public.t_skill.effect_desc is '效果说明（规则相关，�
 comment on column public.t_skill.cost_desc is '消耗说明（规则相关，先用文本描述）';
 comment on column public.t_skill.cost_point_type is '施放消耗的点数类型（取字典 POINT_TYPE：职业点 / 心灵点；为空 = 不消耗点数）';
 comment on column public.t_skill.cost_amount is '每次施放消耗的点数（0~999；cost_point_type 为空时必须为 0）';
+comment on column public.t_skill.buff_duration_rounds is '施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）';
 comment on column public.t_skill.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_skill.created_at is '创建时间';
 comment on column public.t_skill.updated_at is '最后修改时间';
@@ -2159,6 +2165,16 @@ where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACT
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_BATTLE_ACTION_TYPE_ITEM_USE', 'BATTLE_ACTION_TYPE', 'ITEM_USE', '使用物品', null, 4, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'ITEM_USE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_2e8ce936a159a44e5ff9bcb5457', 'BATTLE_ACTION_TYPE', 'SKILL_CAST', '施放技能', null, 5, 1, '#16A085', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'SKILL_CAST');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_57ae1b93f1bc87d76a821d2cb3d', 'OPERATION_ACTION', 'MAP_BUILDING_RESTORE', '整栋复原', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'MAP_BUILDING_RESTORE');
 
@@ -2181,6 +2197,16 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_8b387f39ddd54b445c15cb72e10', 'OPERATION_ACTION', 'BATTLE_COMBAT_RESTORE', '恢复可战斗', null, 5, 1, '#67C23A', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'BATTLE_COMBAT_RESTORE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_OPERATION_ACTION_ITEM_USE', 'OPERATION_ACTION', 'ITEM_USE', '物品使用（战斗外）', null, 6, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'ITEM_USE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_OPERATION_ACTION_SKILL_CAST', 'OPERATION_ACTION', 'SKILL_CAST', '技能施放（战斗外）', null, 7, 1, '#16A085', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'SKILL_CAST');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
