@@ -1455,3 +1455,61 @@ export interface SkillCastView {
   pointBefore: number | null
   pointAfter: number | null
 }
+
+// ---------- 角色卡有效属性（契约 §40.3，批次 33 · D54）----------
+
+/**
+ * 一条**有效属性来源**（契约 **§40.3** `EffectiveAttrModifierView`，批次 33 · D54）。
+ *
+ * 口径正本：契约 §40.4 / 业务规则 §16——角色卡有效属性 = 基础五项 ＋ 天赋（`EFFECTIVE` 行）
+ * ＋ 已装配的**被动**技能 ＋ 已装备物品；三类**常驻**来源都并入、不受属性上限约束。
+ *
+ * - `sourceType` 取契约冻结的三个码值 **`TALENT` / `SKILL` / `ITEM`**（后端 `T_ATTR_VALUE.owner_type`；
+ *   注意字典里**没有**这个枚举类型，`BATTLE_BUFF_SOURCE` 只有 SKILL / ITEM，别拿它套天赋——
+ *   界面上的中文标注见 `components/character/CharacterEffectiveAttrs.vue` 的本地映射）；
+ * - `sourceId` / `sourceName` = 天赋 / 技能 / 物品的定义 ID 与名称；
+ * - `attrCode` 取字典 **`CHAR_ATTR`**（力量 / 体质 / 精神 / 敏捷 / 魅力）；
+ * - `value` 整数、**可负**；**为 0 的行后端不返回**；
+ * - 后端排序 = `sourceType`（TALENT → SKILL → ITEM）再按 `sourceId` 升序。
+ */
+export interface EffectiveAttrModifierView {
+  /** `TALENT` / `SKILL` / `ITEM`（契约 §40.3 冻结值；不是字典项）。 */
+  sourceType: string
+  sourceId: string
+  /** 天赋名 / 技能名 / 物品名；定义物理缺失时后端可能给 `null`（界面回退显示 ID）。 */
+  sourceName: string | null
+  /** 字典 `CHAR_ATTR`。 */
+  attrCode: string
+  /** 整型，可为负；后端已剔除 `value = 0` 的行。 */
+  value: number
+}
+
+/**
+ * 角色卡**有效属性**（契约 **§40.3** `EffectiveAttrsView`，批次 33 · D54）。
+ *
+ * - `base` 取自 `T_CHARACTER` 五项（历史空值按 0 读）；
+ * - `effective` = `base` + 全部 `modifiers` 求和；**不做上限裁剪、不含本场战斗增益**
+ *   （增益是战斗临时来源，只体现在战斗公式里，§40.3 / §40.4 第 6 条）；
+ * - 只读端点 `GET /api/characters/{characterId}/effective-attrs`：卡主，或该角色**未结束战役**
+ *   （`PREPARING` / `ONGOING`）的店家；其它人 `40302`、卡不可见 `40406`。
+ *
+ * 天赋 / 技能行状态变化或物品卸下后**下一次查询立即变化**（后端无缓存，§40.4 第 8 条）。
+ */
+export interface EffectiveAttrsView {
+  characterId: string
+  base: {
+    strength: number
+    constitution: number
+    spirit: number
+    agility: number
+    charm: number
+  }
+  modifiers: EffectiveAttrModifierView[]
+  effective: {
+    strength: number
+    constitution: number
+    spirit: number
+    agility: number
+    charm: number
+  }
+}

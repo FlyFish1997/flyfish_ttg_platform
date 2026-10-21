@@ -52,6 +52,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 经验补发 ×2 | §38.3 / §38.7：`max(0, exp + amount)`、实际生效增量、`CHAR_EXP_ADJUST` 日志、权限 / 40414 |
  * | 权限矩阵 | §38.3：读增益按战斗可见性；5 个写端点玩家 `40300`、别的店家 `40302`、匿名 `401` |
  *
+ * # 批次 33（D54，契约 §40）新增用例保护哪一条
+ *
+ * | 用例 | 契约 |
+ * |---|---|
+ * | 天赋 / 被动技能进先手 / 命中 / 伤害 | §40.4 第 2–4 条：三类常驻来源都进有效属性；主动技能装配不并入（第 7 条） |
+ * | 被动技能进先手 | §40.4 第 3、6 条：先手比较同样读「基础 + 被动技能」 |
+ * | 状态变化立即生效 | §40.4 第 8 条：天赋行失效 / 技能拆下 / 定义停用后下一次计算立即不计入（无缓存） |
+ * | 四路 + 增益叠加 | §40.4 第 5、6 条：基础 + 天赋 + 被动技能 + 物品 + 本场增益逐项求和 |
+ * | 增益临时且不写角色卡 | §40.4 第 6 条 / §40.3 末条：`remaining_rounds > 0` 才参与，到期不再加成；端点不含本场增益 |
+ * | 被动技能不得施放 | §40.4 第 7 条：战斗内 `SKILL_CAST` 与战斗外 cast 端点都 → `40938`；主动技能仍可施放 |
+ *
  * # 夹具的一条纪律
  *
  * 「战役角色卡」（`T_CAMPAIGN_CHARACTER`）与「角色位置」本批**没有对应的写接口**
@@ -1634,6 +1645,259 @@ class BattleFlowTest extends AbstractApiTest {
                 HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
     }
 
+    // ==================== 批次 33：有效属性扩四路（天赋 / 被动技能 / 物品 / 增益） ====================
+
+    /**
+     * 天赋 + 被动技能参与**先手 / 命中 / 伤害**；主动技能装配后**不并入**（§40.4 第 2–4、7 条）。
+     *
+     * 构造：行动者敏捷 5 / 力量 1 / 魅力 20；目标敏捷 6 / 力量 0。
+     * - 初始敏捷 6 > 5 → 目标先手；
+     * - 授予天赋「敏捷 +2」→ 行动者有效敏捷 7 > 6 → **反超**（天赋进先手比较）；
+     * - 装配被动技能「精神 +3」→ 命中 / 伤害读它；
+     * - 再装配主动技能「精神 +10」→ **不得计入**（否则伤害会多 10）。
+     *
+     * 命中值刻意 > 20（骰面上限）保证必中，伤害期望值由本用例按 §3.5 公式自己算，不抄实现输出。
+     */
+    @Test
+    void talentAndPassiveSkillFeedInitiativeHitAndDamageButActiveSkillDoesNot() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 331);
+        setCharacter(duel.actorCharacter(), 1, 1, 0, 0, 5, 20, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 6, 0, 100000, 10, 0);
+
+        assertThat(dataList(post("/api/battles/" + duel.battleId() + "/initiative", null, world.token()))
+                .stream().map(row -> row.get("campaignCharacterId").toString()).toList())
+                .as("基础敏捷 5 < 6 → 目标先手").containsExactly(duel.targetCc(), duel.actorCc());
+
+        // 天赋「敏捷 +2」：有效敏捷 5+2 = 7 > 6 → 反超（只改有效属性，不改基础列）
+        String talentId = newTalent("先手天赋");
+        addTalentAttr(talentId, "AGILITY", 2);
+        grantTalentRow(duel.actorCharacter(), talentId);
+        assertThat(dataList(post("/api/battles/" + duel.battleId() + "/initiative", null, world.token()))
+                .stream().map(row -> row.get("campaignCharacterId").toString()).toList())
+                .as("天赋 +2 敏捷 → 有效敏捷 7 > 6，反超").containsExactly(duel.actorCc(), duel.targetCc());
+
+        // 被动技能「精神 +3」：装配即生效
+        String passiveId = newTypedSkill("被动精神", "PASSIVE");
+        addSkillAttr(passiveId, "SPIRIT", 3);
+        equip(duel.actorCharacter(), passiveId);
+
+        // 主动技能「精神 +10」：装配后**不并入**有效属性（其效果只走施放增益）
+        String activeId = newTypedSkill("主动精神", "ACTIVE");
+        addSkillAttr(activeId, "SPIRIT", 10);
+        equip(duel.actorCharacter(), activeId);
+
+        Map<String, Object> action =
+                data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+
+        // 命中 = 10 + 有效敏捷(5+2) + 力量 1 + 魅力 20 − 目标敏捷 6 = 32
+        assertThat(action.get("hitValue")).as("10 + 7 + 1 + 20 − 6 = 32").isEqualTo(32);
+        assertThat(action.get("isHit")).as("命中值 32 ≥ 骰面上限，必中").isEqualTo(1);
+        // 伤害 = 力量 1 + 精神(0+3) − 目标体质 0 − 目标魅力 0 = 4（主动技能的 +10 不得进来）
+        assertThat(action.get("damageValue")).as("力量 1 + 被动精神 3 = 4（主动技能不常驻）").isEqualTo(4);
+    }
+
+    /**
+     * 本场增益是**临时**来源：当回合进战斗有效属性，`nextRound` 到期后不再参与；
+     * 而角色卡有效属性端点**不含**本场增益（§40.3 末条 / §40.4 第 6 条）。
+     *
+     * 命中值刻意 > 20 保证必中；增益 `remaining_rounds = 1`，一次 `nextRound` 即归零。
+     */
+    @Test
+    void battleBuffFeedsBattleEffectiveAttrsButExpiresAndStaysOutOfTheCardEndpoint() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 332);
+        setCharacter(duel.actorCharacter(), 1, 1, 0, 0, 5, 20, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 100000, 10, 0);
+
+        Map<String, Object> before = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(before.get("hitValue")).as("10 + 5 + 1 + 20 = 36").isEqualTo(36);
+        assertThat(before.get("damageValue")).as("力量 1").isEqualTo(1);
+
+        data(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                "STRENGTH", 3, "SKILL", duel.skillId(), 1));
+
+        Map<String, Object> withBuff = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(withBuff.get("hitValue")).as("力量 1+3 → 10 + 5 + 4 + 20 = 39").isEqualTo(39);
+        assertThat(withBuff.get("damageValue")).as("力量 4").isEqualTo(4);
+
+        // 角色卡有效属性端点不含本场增益（增益是临时来源，只在战斗公式里）
+        Map<String, Object> cardView = data(get("/api/characters/" + duel.actorCharacter()
+                + "/effective-attrs", world.token()));
+        assertThat(((Map<?, ?>) cardView.get("effective")).get("strength"))
+                .as("端点不含战斗增益：有效力量 = 基础 1（没有任何常驻来源）").isEqualTo(1);
+        assertThat((List<?>) cardView.get("modifiers")).as("没有常驻来源 → 明细为空").isEmpty();
+
+        // 到期（remaining_rounds 0）后立即不再参与
+        data(nextRound(world.token(), duel.battleId()));
+        assertThat(jdbc.queryForObject("select remaining_rounds from public.t_battle_buff where battle_id = ?",
+                Integer.class, duel.battleId())).as("回合边界递减到 0").isZero();
+        Map<String, Object> expired = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(expired.get("hitValue")).as("到期后回到 36").isEqualTo(36);
+        assertThat(expired.get("damageValue")).as("到期后力量回到 1").isEqualTo(1);
+    }
+
+    /**
+     * **被动技能不得施放**（§40.4 第 7 条）：战斗内 `SKILL_CAST` 与战斗外 cast 端点都 → `40938`；
+     * 且失败整笔回滚（不生成增益、不扣点）。主动技能仍可施放（旧行为不回归）。
+     */
+    @Test
+    void passiveSkillCastIsRejectedWith40938WhileActiveSkillStillWorks() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 333);
+        setCharacter(duel.actorCharacter(), 1, 10, 0, 0, 10, 0, 10, 10, 10);
+
+        String passiveId = newTypedSkill("不可施放被动", "PASSIVE");
+        jdbc.update("update public.t_skill set buff_duration_rounds = ? where skill_id = ?", 2, passiveId);
+        addSkillAttr(passiveId, "STRENGTH", 1);
+        equip(duel.actorCharacter(), passiveId);
+
+        assertCode(post("/api/battles/" + duel.battleId() + "/actions", body(
+                        "actionType", "SKILL_CAST",
+                        "actorCampaignCharacterId", duel.actorCc(),
+                        "targetCampaignCharacterId", duel.targetCc(),
+                        "skillId", passiveId), world.token()),
+                HttpStatus.CONFLICT, ErrorCode.SKILL_NOT_CASTABLE);
+        assertThat(jdbc.queryForObject("select count(*) from public.t_battle_buff where battle_id = ?",
+                Integer.class, duel.battleId())).as("被动施放失败不生成增益").isZero();
+        assertThat(professionOf(duel.actorCharacter())).as("失败整笔回滚、不扣点").isEqualTo(10);
+
+        // 战斗外施放端点同一判据 → 40938
+        String passiveRowId = jdbc.queryForObject(
+                "select character_skill_id from public.t_character_skill"
+                        + " where character_id = ? and skill_id = ?",
+                String.class, duel.actorCharacter(), passiveId);
+        assertCode(post("/api/characters/" + duel.actorCharacter() + "/skills/" + passiveRowId + "/cast",
+                null, world.token()),
+                HttpStatus.CONFLICT, ErrorCode.SKILL_NOT_CASTABLE);
+
+        // 旧行为不回归：主动技能（有持续回合 + 效果行）仍可施放并生成增益
+        String activeId = newTypedSkill("仍可施放主动", "ACTIVE");
+        jdbc.update("update public.t_skill set buff_duration_rounds = ? where skill_id = ?", 2, activeId);
+        addSkillAttr(activeId, "STRENGTH", 1);
+        equip(duel.actorCharacter(), activeId);
+        Map<String, Object> cast = data(post("/api/battles/" + duel.battleId() + "/actions", body(
+                "actionType", "SKILL_CAST",
+                "actorCampaignCharacterId", duel.actorCc(),
+                "targetCampaignCharacterId", duel.targetCc(),
+                "skillId", activeId), world.token()));
+        assertThat(cast.get("actionType")).isEqualTo("SKILL_CAST");
+        assertThat(jdbc.queryForObject("select count(*) from public.t_battle_buff where battle_id = ?",
+                Integer.class, duel.battleId())).as("主动技能按效果行生成增益").isEqualTo(1);
+    }
+
+    /**
+     * 被动技能也参与**先手比较**（§40.4 第 3、6 条）：基础敏捷 5 < 6 → 目标先手；
+     * 装配「敏捷 +1」的被动技能后有效敏捷打平 6，再按力量 3 > 0 反超（不靠基础列改写）。
+     */
+    @Test
+    void passiveSkillFeedsInitiativeOrder() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 334);
+        setCharacter(duel.actorCharacter(), 1, 3, 0, 0, 5, 0, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 6, 0, 1000, 10, 0);
+
+        assertThat(dataList(post("/api/battles/" + duel.battleId() + "/initiative", null, world.token()))
+                .stream().map(row -> row.get("campaignCharacterId").toString()).toList())
+                .as("基础敏捷 5 < 6 → 目标先手").containsExactly(duel.targetCc(), duel.actorCc());
+
+        String passiveId = newTypedSkill("先手被动", "PASSIVE");
+        addSkillAttr(passiveId, "AGILITY", 1);
+        equip(duel.actorCharacter(), passiveId);
+        assertThat(dataList(post("/api/battles/" + duel.battleId() + "/initiative", null, world.token()))
+                .stream().map(row -> row.get("campaignCharacterId").toString()).toList())
+                .as("被动 +1 敏捷 → 有效敏捷打平 6，再按力量 3 > 0 反超")
+                .containsExactly(duel.actorCc(), duel.targetCc());
+    }
+
+    /**
+     * 天赋行失效 / 被动技能拆下后，**下一次战斗计算立即不再计入**（§40.4 第 8 条，无缓存）：
+     * 命中值从 41 回到 36、伤害从 10 回到 1。
+     */
+    @Test
+    void talentInvalidAndPassiveUnequippedDropOutOfBattleImmediately() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 335);
+        setCharacter(duel.actorCharacter(), 1, 1, 0, 0, 5, 20, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 100000, 10, 0);
+
+        String talentId = newTalent("失效天赋");
+        addTalentAttr(talentId, "STRENGTH", 5);
+        grantTalentRow(duel.actorCharacter(), talentId);
+        String passiveId = newTypedSkill("被拆被动", "PASSIVE");
+        addSkillAttr(passiveId, "SPIRIT", 4);
+        equip(duel.actorCharacter(), passiveId);
+
+        Map<String, Object> withSources =
+                data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(withSources.get("hitValue")).as("10 + 5 + (1+5) + 20 = 41").isEqualTo(41);
+        assertThat(withSources.get("damageValue")).as("(1+5) + 4 = 10").isEqualTo(10);
+
+        // 前置状态变化：天赋行失效、技能行拆下（本批没有从这份战斗夹具里走接口的必要）
+        jdbc.update("update public.t_character_talent set status = ? where character_id = ? and talent_id = ?",
+                "INVALID", duel.actorCharacter(), talentId);
+        jdbc.update("update public.t_character_skill set status = ? where character_id = ? and skill_id = ?",
+                "UNEQUIPPED", duel.actorCharacter(), passiveId);
+
+        Map<String, Object> withoutSources =
+                data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(withoutSources.get("hitValue")).as("失效后 10 + 5 + 1 + 20 = 36").isEqualTo(36);
+        assertThat(withoutSources.get("damageValue")).as("失效后只剩力量 1").isEqualTo(1);
+    }
+
+    /** 被动技能的**定义停用**后也不再计入战斗有效属性（§40.4 第 3 条要求定义启用）。 */
+    @Test
+    void disabledPassiveSkillDefinitionDropsOutOfBattleEffectiveAttrs() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 336);
+        setCharacter(duel.actorCharacter(), 1, 1, 0, 0, 5, 20, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 100000, 10, 0);
+
+        String passiveId = newTypedSkill("将被停用的被动", "PASSIVE");
+        addSkillAttr(passiveId, "SPIRIT", 4);
+        equip(duel.actorCharacter(), passiveId);
+        assertThat(data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()))
+                .get("damageValue")).as("力量 1 + 精神(0+4) = 5").isEqualTo(5);
+
+        jdbc.update("update public.t_skill set status = ? where skill_id = ?", "DISABLED", passiveId);
+        assertThat(data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()))
+                .get("damageValue")).as("定义停用 → 只剩力量 1").isEqualTo(1);
+    }
+
+    /**
+     * 四路同时起作用（§40.4 第 5、6 条）：基础 1 ＋ 天赋 2 ＋ 被动 3 ＋ 物品 4 ＝ 力量 10，
+     * 再叠本场增益 1 → 11；增益到期后回到 10。命中 / 伤害都按有效属性算。
+     */
+    @Test
+    void talentPassiveItemAndBuffStackInOneBattleFormula() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 337);
+        setCharacter(duel.actorCharacter(), 1, 1, 0, 0, 5, 20, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 100000, 10, 0);
+
+        String talentId = newTalent("叠加力量天赋");
+        addTalentAttr(talentId, "STRENGTH", 2);
+        grantTalentRow(duel.actorCharacter(), talentId);
+        String passiveId = newTypedSkill("叠加精神被动", "PASSIVE");
+        addSkillAttr(passiveId, "SPIRIT", 3);
+        equip(duel.actorCharacter(), passiveId);
+        String itemId = newItem("叠加力量武器", "ENABLED");
+        addItemAttr(itemId, "STRENGTH", 4, "ENABLED");
+        addCharacterItem(duel.actorCharacter(), itemId, "LEFT_HAND", "HELD");
+        data(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                "STRENGTH", 1, "SKILL", duel.skillId(), 1));
+
+        Map<String, Object> buffed = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        // 有效力量 = 1 + 2 + 4 + 1(增益) = 8；有效精神 = 3
+        assertThat(buffed.get("hitValue")).as("10 + 敏捷5 + 力量8 + 魅力20 = 43").isEqualTo(43);
+        assertThat(buffed.get("damageValue")).as("力量 8 + 精神 3 = 11").isEqualTo(11);
+
+        data(nextRound(world.token(), duel.battleId()));   // 增益 remaining 1 → 0
+        Map<String, Object> expired = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(expired.get("hitValue")).as("增益到期：10 + 5 + 力量7 + 20 = 42").isEqualTo(42);
+        assertThat(expired.get("damageValue")).as("增益到期：7 + 3 = 10").isEqualTo(10);
+    }
+
     // ==================== 夹具 ====================
 
     /** 一套"店家 + 已发布且已上架的剧本 + 战役 + n×m 地图"。 */
@@ -1825,6 +2089,60 @@ class BattleFlowTest extends AbstractApiTest {
                 LocalDateTime.now(), LocalDateTime.now());
     }
 
+    // ---------- 批次 33：天赋 / 被动技能的有效属性夹具 ----------
+
+    /**
+     * 天赋定义（批次 33 夹具）：定义走**直接落库**（本批的写接口由 `TalentFlowTest` / 契约 §36 覆盖），
+     * 造的是「已启用、带效果」的前置状态；被断言的始终是战斗公式与有效属性端点的读数。
+     */
+    private String newTalent(String name) {
+        String talentId = newId("tal");
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_talent"
+                        + " (talent_id, talent_name, talent_type, talent_level, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?, ?)",
+                talentId, name + "_" + suffix, "GENERAL", 1, "ENABLED", now, now);
+        return talentId;
+    }
+
+    /** 天赋定义的效果行（`T_ATTR_VALUE`，`owner_type = TALENT`）。 */
+    private void addTalentAttr(String talentId, String attrCode, int value) {
+        addOwnerAttr("TALENT", talentId, attrCode, value);
+    }
+
+    /** 角色天赋行：`EFFECTIVE`（生效）。 */
+    private void grantTalentRow(String characterId, String talentId) {
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_character_talent"
+                        + " (character_talent_id, character_id, talent_id, source_type, status,"
+                        + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)",
+                newId("ct"), characterId, talentId, "MANUAL", "EFFECTIVE", now, now);
+    }
+
+    /** 技能定义（带 `skill_type`；批次 33 需要区分 PASSIVE / ACTIVE）。 */
+    private String newTypedSkill(String name, String skillType) {
+        String skillId = newId("s");
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_skill"
+                        + " (skill_id, skill_name, skill_type, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?)",
+                skillId, name + "_" + suffix, skillType, "ENABLED", now, now);
+        return skillId;
+    }
+
+    /** 技能定义的效果行（`T_ATTR_VALUE`，`owner_type = SKILL`）。 */
+    private void addSkillAttr(String skillId, String attrCode, int value) {
+        addOwnerAttr("SKILL", skillId, attrCode, value);
+    }
+
+    private void addOwnerAttr(String ownerType, String ownerId, String attrCode, int value) {
+        jdbc.update("insert into public.t_attr_value"
+                        + " (attr_value_id, owner_type, owner_id, attr_code, num_value, status,"
+                        + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
+                newId("av"), ownerType, ownerId, attrCode, value, "ENABLED",
+                LocalDateTime.now(), LocalDateTime.now());
+    }
+
     private String characterOf(String campaignCharacterId) {
         return jdbc.queryForObject("select character_id from public.t_campaign_character"
                 + " where campaign_character_id = ?", String.class, campaignCharacterId);
@@ -1944,6 +2262,11 @@ class BattleFlowTest extends AbstractApiTest {
 
     private Integer healthOf(String characterId) {
         return jdbc.queryForObject("select health_point from public.t_character where character_id = ?",
+                Integer.class, characterId);
+    }
+
+    private Integer professionOf(String characterId) {
+        return jdbc.queryForObject("select profession_point from public.t_character where character_id = ?",
                 Integer.class, characterId);
     }
 

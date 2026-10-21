@@ -9397,6 +9397,819 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 33（D54）：角色卡有效属性（`docs/接口契约.md` §40.3 / §40.4 / §40.6）
+// 覆盖范围（§40.6，冒烟 60 → 62；**既有 60 条一个字都没改**，下面是追加的第 61、62 条）：
+//
+//   61（店家 NPC 侧）：管理员建天赋「力量 +2」→ 界面授予 → 详情**有效力量 = 基础 + 2** 且
+//     「属性来源」明细含该天赋（类别 = 天赋 / 力量 / +2）→ 建**被动**技能「敏捷 +1」→ 授予 → 装配 →
+//     有效敏捷 +1；被动行显示「被动 · 装配即生效」且**没有「施放」按钮**；直调战斗外施放接口 → 40938；
+//     建**主动**技能「精神 +3」→ 授予 → 装配 → 有效精神**不变**（主动技能装配不并入，§40.4 第 3/7 条）；
+//     禁用天赋 → 有效力量**回到基础**（失效行下一次查询立即不再计入，§40.4 第 8 条）。
+//
+//   62（战斗内 + 玩家侧）：战斗内对**攻方自己**施放主动技能（增益「力量 +3」、持续 1 回合）→
+//     同攻击者 / 同目标 / 同种子的 SKILL_DAMAGE 的 `hitValue` 比施放前**高 3**；
+//     `rounds/next` 后增益到期（剩余 0「已失效」）→ 再攻击 `hitValue` **回到施放前**；
+//     玩家侧：`GET /api/characters/{自己的卡}/effective-attrs` 200 且 `effective = base + modifiers`；
+//     负控：**他店店家**调该端点 → 40302（§40.3 的 CharacterUseAccess 权限）。
+//
+// 依赖的接口（全部来自契约 §40.3，后端批次 33 实现）：
+//   GET  /api/characters/{characterId}/effective-attrs   → EffectiveAttrsView
+//   POST /api/talents、POST /api/skills（管理员建定义，沿用批次 29 已冻结端点，仅造前置数据）
+//   POST /api/characters/{id}/talents|skills、.../skills/{characterSkillId}/equip（界面点，不直调）
+//   POST /api/battles/{battleId}/actions（SKILL_DAMAGE 数值断言；战斗页「技能伤害」按钮本批仍留位不可点）
+// 说明：判据纪律与既有 62 条一致——**真浏览器点击 + 接口真值双证据**；名字都带 `RUN`，重跑不撞名。
+// 战斗内数值判据的构造：两张 NPC 同阵营 → 不会触发胜负自动判定（§38.6：分方按 CHARACTER_KIND，
+// 双方在战者都 ≥ 1 才判），所以受方生命值变化不影响后续行动；`hitValue` 公式（§3.5 / §40.4 第 6 条）
+// = 10 + 攻方敏捷 + 力量 + 魅力 − 目标敏捷 + 格子修正，施放增益「力量 +3」后恰好 +3。
+// =====================================================================================
+
+const B33_TALENT_STRENGTH = `批次33力量天赋-${RUN}`
+const B33_SKILL_PASSIVE = `批次33被动敏捷技-${RUN}`
+const B33_SKILL_ACTIVE = `批次33主动精神技-${RUN}`
+const B33_NPC_NAME = `批次33冒烟NPC-${RUN}`
+
+const B33_BATTLE_SKILL = `批次33战斗力量技-${RUN}`
+const B33_BATTLE_RACE = `批次33战斗受方种族-${RUN}`
+const B33_BATTLE_NPC_ATTACKER = `批次33战斗攻方-${RUN}`
+const B33_BATTLE_NPC_TARGET = `批次33战斗受方-${RUN}`
+const B33_BATTLE_SCENARIO_NAME = `批次33冒烟剧本-${RUN}`
+const B33_BATTLE_CHAPTER_NAME = `批次33冒烟章节-${RUN}`
+const B33_BATTLE_CAMPAIGN_NAME = `批次33冒烟战役-${RUN}`
+const B33_BATTLE_MAP_NAME = `批次33冒烟地图-${RUN}`
+
+/** 玩家侧「自己的卡」：现建一张（数值都不给 → base 全 0，便于断言 effective = base + modifiers）。 */
+const B33_PLAYER_CARD = `批次33冒烟玩家卡-${RUN}`
+
+/** 负控用的「他店店家」账号（管理员现建；登录名带 RUN，重跑不撞名）。 */
+const B33_OTHER_SHOP_LOGIN = `b33other${RUN}`
+const B33_OTHER_SHOP_PASSWORD = 'B33Other12345'
+
+/** 第 61 / 62 条共享的本轮对象。 */
+const b33 = {
+  /** 第 61 条的 NPC 卡（也是第 62 条负控的目标卡）。 */
+  npcId: '',
+  talentId: '',
+  passiveSkillId: '',
+  activeSkillId: '',
+  /** 被动技能的**角色技能行 ID**（直调施放接口收它）。 */
+  passiveCharacterSkillId: '',
+  /** 第 62 条：战斗技能定义 / 战役 / 地图 / 战斗 / 参战者行 ID。 */
+  battleSkillId: '',
+  battleRaceId: '',
+  campaignId: '',
+  mapId: '',
+  battleId: '',
+  ccAttacker: '',
+  ccTarget: ''
+}
+
+/** 批次 33：管理员经 API 建一条天赋定义（可带效果行，效果写 T_ATTR_VALUE），返回 talentId。 */
+async function b33CreateTalent(adminPage, name, effects) {
+  const resp = await apiProbe(adminPage, '/api/talents', 'POST', {
+    talentName: name,
+    talentDesc: '批次33冒烟前置数据',
+    talentType: 'GENERAL',
+    talentLevel: 1,
+    effectDesc: '批次33冒烟效果',
+    effects
+  })
+  must(
+    resp.status === 200 && resp.body?.code === 0 && !!resp.body?.data?.talentId,
+    `管理员建天赋「${name}」失败（批次29 §36.3 端点）：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  return resp.body.data.talentId
+}
+
+/** 批次 33：管理员经 API 建一条技能定义（可带类型 / 效果行 / 增益回合），返回 skillId。 */
+async function b33CreateSkill(adminPage, name, typeCode, effects, opts = {}) {
+  const { buffRounds = 0, costPointType = null, costAmount = 0 } = opts
+  const resp = await apiProbe(adminPage, '/api/skills', 'POST', {
+    skillName: name,
+    skillDesc: '批次33冒烟前置数据',
+    skillType: typeCode,
+    skillLevel: 1,
+    effectDesc: '批次33冒烟效果',
+    costDesc: null,
+    costPointType,
+    costAmount,
+    buffDurationRounds: buffRounds,
+    effects
+  })
+  must(
+    resp.status === 200 && resp.body?.code === 0 && !!resp.body?.data?.skillId,
+    `管理员建技能「${name}」（${typeCode}）失败（批次29 / §39.2 端点）：${resp.status}/${JSON.stringify(
+      resp.body
+    )}`
+  )
+  return resp.body.data.skillId
+}
+
+/** 批次 33：读「有效属性」区里某个 `data-testid` 的可见文案（等它变成期望值）。 */
+async function b33WaitEffectiveText(pageRef, testId, expected, timeout = 15000) {
+  const locator = pageRef
+    .locator(`[data-testid="effective-attrs"] [data-testid="${testId}"]`)
+    .first()
+  return b27WaitRowCellText(pageRef, locator, expected, timeout)
+}
+
+/** 批次 33：「属性来源」明细里按来源名定位那一行。 */
+function b33ModifierRow(sourceName) {
+  return page
+    .locator('[data-testid="effective-modifier-table"] .el-table__row')
+    .filter({ hasText: sourceName })
+    .first()
+}
+
+/** 批次 33：打开本轮战斗页并选中本轮唯一那场战斗（等详情真的回显 battleId）。 */
+async function b33OpenBattlePage() {
+  await page.goto(`${BASE}/campaigns/${b33.campaignId}/battles`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="bt-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+  await page.waitForFunction(
+    (id) => document.querySelector('[data-testid="bt-detail"]')?.textContent?.includes(id),
+    b33.battleId,
+    { timeout: 15000 }
+  )
+}
+
+/** 批次 33：同攻击者 / 同目标 / 同种子的 SKILL_DAMAGE（返回 `hitValue` 真值，用于数值断言）。 */
+async function b33SkillDamage(label) {
+  return b31Ok(
+    page,
+    `/api/battles/${b33.battleId}/actions`,
+    'POST',
+    {
+      actionType: 'SKILL_DAMAGE',
+      actorCampaignCharacterId: b33.ccAttacker,
+      targetCampaignCharacterId: b33.ccTarget,
+      skillId: b33.battleSkillId
+    },
+    label
+  )
+}
+
+// ---------- 第 61 条（§40.6 店家 NPC 侧：有效属性展示 + 被动不施放 + 主动不并入 + 禁用回退） ----------
+await check(
+  '批次33：天赋「力量+2」授予 → 详情有效力量=基础+2 且来源明细含该天赋 → 被动技能「敏捷+1」装配 → 有效敏捷+1（无施放按钮、直调 40938）→ 主动技能「精神+3」装配 → 有效精神不变 → 禁用天赋 → 有效力量回基础（§40.3 / §40.4 / §40.6 / D54）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：建三条定义（天赋 力量+2 / 被动 敏捷+1 / 主动 精神+3） ----------
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    const adminErrors = []
+    adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      b33.talentId = await b33CreateTalent(adminPage, B33_TALENT_STRENGTH, [
+        { attrCode: 'STRENGTH', numValue: 2 }
+      ])
+      b33.passiveSkillId = await b33CreateSkill(adminPage, B33_SKILL_PASSIVE, 'PASSIVE', [
+        { attrCode: 'AGILITY', numValue: 1 }
+      ])
+      b33.activeSkillId = await b33CreateSkill(adminPage, B33_SKILL_ACTIVE, 'ACTIVE', [
+        { attrCode: 'SPIRIT', numValue: 3 }
+      ])
+    } finally {
+      await adminContext.close()
+    }
+    must(
+      !!b33.talentId && !!b33.passiveSkillId && !!b33.activeSkillId,
+      '管理员准备天赋 / 被动技能 / 主动技能定义失败（第 61 条的前置）'
+    )
+
+    // ---------- ② 店家建 NPC 卡并启用：力量 4 / 体质 2 / 精神 2 / 敏捷 2 / 魅力 0（Σ = 10） ----------
+    b33.npcId = await b31CreateNpc(B33_NPC_NAME, {
+      strength: 4,
+      constitution: 2,
+      spirit: 2,
+      agility: 2,
+      charm: 0
+    })
+    must(!!b33.npcId, '店家建 NPC 卡失败（第 61 条的前置）')
+
+    // ---------- ③ 详情页：初始有效属性 = 基础、无额外加成 ----------
+    await page.goto(`${BASE}/npc-characters/${b33.npcId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="npc-race-name"]').waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="effective-attrs"]').waitFor({ state: 'visible', timeout: 15000 })
+    const initialEffective = await b33WaitEffectiveText(page, 'effective-attr-strength', '4')
+    must(
+      initialEffective === '4',
+      `没有任何加成的卡「有效力量」应等于基础 4（§40.4 第 1 条）：实际「${initialEffective}」`
+    )
+    const initialBase = (
+      (await page.locator('[data-testid="effective-attr-base-strength"]').first().innerText()) ?? ''
+    ).trim()
+    must(initialBase === '4', `基础力量应显示 4：实际「${initialBase}」`)
+    const emptyHint = page.locator('[data-testid="effective-modifier-empty"]')
+    await emptyHint.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await emptyHint.innerText()).includes('无额外加成'),
+      '没有常驻来源时「属性来源」应显示「无额外加成」（§40.6）'
+    )
+
+    const initialView = await b31Ok(
+      page,
+      `/api/characters/${b33.npcId}/effective-attrs`,
+      'GET',
+      undefined,
+      '读有效属性（初始）'
+    )
+    must(
+      initialView?.characterId === b33.npcId &&
+        initialView?.base?.strength === 4 &&
+        initialView?.effective?.strength === 4 &&
+        (initialView?.modifiers ?? []).length === 0,
+      `EffectiveAttrsView 初始应是 {characterId, base.strength 4, modifiers [], effective.strength 4}（§40.3）：实际 ${JSON.stringify(
+        initialView
+      )}`
+    )
+
+    // ---------- ④ 界面授予天赋「力量 +2」→ 有效力量 = 基础 + 2，明细含该天赋 ----------
+    await page.locator('[data-testid="npc-detail-abilities"]').click()
+    const abilitiesDialog = page.locator('.el-dialog').filter({ hasText: '天赋 / 技能' }).first()
+    await abilitiesDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const panel = abilitiesDialog.locator('[data-testid="ability-panel"]')
+    await panel.waitFor({ state: 'visible', timeout: 15000 })
+    // 授予下拉的候选是面板挂载后异步拉的：等目标定义出现在选项里再选（否则会读到空下拉）
+    await b27ReadSelectOptions(
+      page,
+      panel.locator('[data-testid="talent-grant-select"]'),
+      (texts) => texts.some((t) => t.includes(B33_TALENT_STRENGTH))
+    )
+    await pickSelectByText(page, panel.locator('[data-testid="talent-grant-select"]'), B33_TALENT_STRENGTH)
+    await panel.locator('[data-testid="talent-grant-button"]').click()
+    await waitForRowText(panel, B33_TALENT_STRENGTH)
+    const talentRow = b30Row(panel, 'talent-table', B33_TALENT_STRENGTH)
+    const talentStatus = await b27WaitRowCellText(
+      page,
+      talentRow.locator('[data-testid="talent-row-status"]'),
+      '生效'
+    )
+    must(talentStatus === '生效', `授予后天赋状态应是「生效」（TALENT_HOLD_STATUS）：实际「${talentStatus}」`)
+    await abilitiesDialog.locator('.el-dialog__headerbtn').first().click()
+    await abilitiesDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+    const afterTalentEffective = await b33WaitEffectiveText(page, 'effective-attr-strength', '6')
+    must(
+      afterTalentEffective === '6',
+      `授予「力量 +2」后有效力量应是 基础 4 + 2 = 6（§40.4 第 2 条）：实际「${afterTalentEffective}」`
+    )
+    const afterTalentBonus = (
+      (await page.locator('[data-testid="effective-attr-bonus-strength"]').first().innerText()) ?? ''
+    ).trim()
+    must(afterTalentBonus === '+2', `「力量」行的加成应显示「+2」：实际「${afterTalentBonus}」`)
+
+    const talentModifierRow = b33ModifierRow(B33_TALENT_STRENGTH)
+    await talentModifierRow.waitFor({ state: 'visible', timeout: 15000 })
+    const talentModifierType = (
+      (await talentModifierRow.locator('[data-testid="effective-modifier-type"]').innerText()) ?? ''
+    ).trim()
+    const talentModifierAttr = (
+      (await talentModifierRow.locator('[data-testid="effective-modifier-attr"]').innerText()) ?? ''
+    ).trim()
+    const talentModifierValue = (
+      (await talentModifierRow.locator('[data-testid="effective-modifier-value"]').innerText()) ?? ''
+    ).trim()
+    must(
+      talentModifierType === '天赋',
+      `「属性来源」里该行的类别应是「天赋」（sourceType = TALENT）：实际「${talentModifierType}」`
+    )
+    must(
+      talentModifierAttr === '力量' && talentModifierValue === '+2',
+      `「属性来源」应显示「力量 +2」（来源名 · 属性名 +N）：实际「${talentModifierAttr} ${talentModifierValue}」`
+    )
+
+    const viewAfterTalent = await b31Ok(
+      page,
+      `/api/characters/${b33.npcId}/effective-attrs`,
+      'GET',
+      undefined,
+      '读有效属性（授予天赋后）'
+    )
+    const talentModifier = (viewAfterTalent?.modifiers ?? []).find((m) => m.sourceType === 'TALENT')
+    must(
+      viewAfterTalent?.base?.strength === 4 &&
+        viewAfterTalent?.effective?.strength === 6 &&
+        talentModifier?.sourceName === B33_TALENT_STRENGTH &&
+        talentModifier?.attrCode === 'STRENGTH' &&
+        talentModifier?.value === 2,
+      `授予天赋后端点应回 {base.strength 4, effective.strength 6, modifiers 含 TALENT/STRENGTH/+2}（§40.3）：实际 ${JSON.stringify(
+        viewAfterTalent
+      )}`
+    )
+
+    // ---------- ⑤ 被动技能「敏捷 +1」：授予 → 装配 → 有效敏捷 +1；行内「被动 · 装配即生效」且无施放按钮 ----------
+    await page.locator('[data-testid="npc-detail-abilities"]').click()
+    const passiveDialog = page.locator('.el-dialog').filter({ hasText: '天赋 / 技能' }).first()
+    await passiveDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const passivePanel = passiveDialog.locator('[data-testid="ability-panel"]')
+    await passivePanel.waitFor({ state: 'visible', timeout: 15000 })
+    await b27ReadSelectOptions(
+      page,
+      passivePanel.locator('[data-testid="skill-grant-select"]'),
+      (texts) => texts.some((t) => t.includes(B33_SKILL_PASSIVE))
+    )
+    await pickSelectByText(page, passivePanel.locator('[data-testid="skill-grant-select"]'), B33_SKILL_PASSIVE)
+    await passivePanel.locator('[data-testid="skill-grant-button"]').click()
+    await waitForRowText(passivePanel, B33_SKILL_PASSIVE)
+    const passiveRow = b30Row(passivePanel, 'skill-table', B33_SKILL_PASSIVE)
+    const passiveGrantedStatus = await b27WaitRowCellText(
+      page,
+      passiveRow.locator('[data-testid="skill-row-status"]'),
+      '已拆下'
+    )
+    must(
+      passiveGrantedStatus === '已拆下',
+      `被动技能授予后默认应是「已拆下」：实际「${passiveGrantedStatus}」`
+    )
+    await passiveRow.locator('[data-testid="skill-equip"]').click()
+    const passiveEquippedStatus = await b27WaitRowCellText(
+      page,
+      passiveRow.locator('[data-testid="skill-row-status"]'),
+      '已装配'
+    )
+    must(passiveEquippedStatus === '已装配', `装配后被动技能状态应是「已装配」：实际「${passiveEquippedStatus}」`)
+
+    // 行内标签「被动 · 装配即生效」；**不渲染「施放」按钮**（§40.6）
+    const passiveNote = passiveRow.locator('[data-testid="skill-passive-note"]')
+    await passiveNote.waitFor({ state: 'visible', timeout: 15000 })
+    const passiveNoteText = ((await passiveNote.innerText()) ?? '').trim()
+    must(
+      passiveNoteText === '被动 · 装配即生效',
+      `被动技能行应显示「被动 · 装配即生效」（§40.6）：实际「${passiveNoteText}」`
+    )
+    must(
+      (await passiveRow.locator('[data-testid="skill-cast"]').count()) === 0,
+      '被动技能行**不得**渲染「施放」按钮（§40.4 第 7 条：被动技能不得施放）'
+    )
+
+    // 直调战斗外施放接口 → 409 / 40938（UI 没按钮，服务端仍是最终防线）
+    const abilitiesAfterPassive = await b31Ok(
+      page,
+      `/api/characters/${b33.npcId}/abilities`,
+      'GET',
+      undefined,
+      '读能力清单（取被动技能行 ID）'
+    )
+    const passiveSkillRow = (abilitiesAfterPassive?.skills ?? []).find((s) => s.skillId === b33.passiveSkillId)
+    must(
+      !!passiveSkillRow?.characterSkillId,
+      `能力清单里应能读到刚授予的被动技能行：实际 ${JSON.stringify(abilitiesAfterPassive?.skills)}`
+    )
+    b33.passiveCharacterSkillId = passiveSkillRow.characterSkillId
+    const passiveCastProbe = await apiProbe(
+      page,
+      `/api/characters/${b33.npcId}/skills/${b33.passiveCharacterSkillId}/cast`,
+      'POST'
+    )
+    must(
+      passiveCastProbe.status === 409 && passiveCastProbe.body?.code === 40938,
+      `直调施放接口施放被动技能应回 409/40938（§40.4 第 7 条 SKILL_NOT_CASTABLE）：实际 ${passiveCastProbe.status}/${JSON.stringify(
+        passiveCastProbe.body
+      )}`
+    )
+
+    await passiveDialog.locator('.el-dialog__headerbtn').first().click()
+    await passiveDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    // 手动「刷新」路径也要能更新（§40.6：装配 / 拆下后刷新即更新）
+    await page.locator('[data-testid="effective-attrs-refresh"]').click()
+    const afterPassiveEffective = await b33WaitEffectiveText(page, 'effective-attr-agility', '3')
+    must(
+      afterPassiveEffective === '3',
+      `装配被动「敏捷 +1」后有效敏捷应是 基础 2 + 1 = 3（§40.4 第 3 条）：实际「${afterPassiveEffective}」`
+    )
+    const passiveModifierRow = b33ModifierRow(B33_SKILL_PASSIVE)
+    await passiveModifierRow.waitFor({ state: 'visible', timeout: 15000 })
+    const passiveModifierType = (
+      (await passiveModifierRow.locator('[data-testid="effective-modifier-type"]').innerText()) ?? ''
+    ).trim()
+    const passiveModifierAttr = (
+      (await passiveModifierRow.locator('[data-testid="effective-modifier-attr"]').innerText()) ?? ''
+    ).trim()
+    const passiveModifierValue = (
+      (await passiveModifierRow.locator('[data-testid="effective-modifier-value"]').innerText()) ?? ''
+    ).trim()
+    must(
+      passiveModifierType === '技能' && passiveModifierAttr === '敏捷' && passiveModifierValue === '+1',
+      `「属性来源」应显示该被动技能「技能 / 敏捷 +1」：实际「${passiveModifierType} / ${passiveModifierAttr} ${passiveModifierValue}」`
+    )
+
+    // ---------- ⑥ 主动技能「精神 +3」：授予 → 装配 → 有效精神**不变**；主动行仍保留「施放」 ----------
+    await page.locator('[data-testid="npc-detail-abilities"]').click()
+    const activeDialog = page.locator('.el-dialog').filter({ hasText: '天赋 / 技能' }).first()
+    await activeDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const activePanel = activeDialog.locator('[data-testid="ability-panel"]')
+    await activePanel.waitFor({ state: 'visible', timeout: 15000 })
+    await b27ReadSelectOptions(
+      page,
+      activePanel.locator('[data-testid="skill-grant-select"]'),
+      (texts) => texts.some((t) => t.includes(B33_SKILL_ACTIVE))
+    )
+    await pickSelectByText(page, activePanel.locator('[data-testid="skill-grant-select"]'), B33_SKILL_ACTIVE)
+    await activePanel.locator('[data-testid="skill-grant-button"]').click()
+    await waitForRowText(activePanel, B33_SKILL_ACTIVE)
+    const activeRow = b30Row(activePanel, 'skill-table', B33_SKILL_ACTIVE)
+    await b27WaitRowCellText(page, activeRow.locator('[data-testid="skill-row-status"]'), '已拆下')
+    await activeRow.locator('[data-testid="skill-equip"]').click()
+    const activeEquippedStatus = await b27WaitRowCellText(
+      page,
+      activeRow.locator('[data-testid="skill-row-status"]'),
+      '已装配'
+    )
+    must(activeEquippedStatus === '已装配', `主动技能装配后状态应是「已装配」：实际「${activeEquippedStatus}」`)
+    // 正向对照：主动技能行**保留**「施放」（批次 32 的能力仍在，不能被被动分支误伤）
+    must(
+      await activeRow.locator('[data-testid="skill-cast"]').isVisible(),
+      '主动技能行应保留「施放」按钮（§40.6：主动技能行保留「施放」）'
+    )
+    await activeDialog.locator('.el-dialog__headerbtn').first().click()
+    await activeDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+    const afterActiveEffective = await b33WaitEffectiveText(page, 'effective-attr-spirit', '2')
+    must(
+      afterActiveEffective === '2',
+      `主动技能装配后有效精神必须**不变**（基础 2；主动技能不并入常驻有效属性，§40.4 第 3/7 条）：实际「${afterActiveEffective}」`
+    )
+    const afterActiveView = await b31Ok(
+      page,
+      `/api/characters/${b33.npcId}/effective-attrs`,
+      'GET',
+      undefined,
+      '读有效属性（装配主动技能后）'
+    )
+    must(
+      (afterActiveView?.modifiers ?? []).every((m) => m.sourceType !== 'SKILL' || m.sourceId !== b33.activeSkillId),
+      `主动技能（${B33_SKILL_ACTIVE}）不得出现在有效属性来源明细里（§40.4 第 3 条）：实际 ${JSON.stringify(
+        afterActiveView?.modifiers
+      )}`
+    )
+
+    // ---------- ⑦ 禁用天赋 → 有效力量回到基础（失效行下一次查询立即不再计入） ----------
+    await page.locator('[data-testid="npc-detail-abilities"]').click()
+    const disableDialog = page.locator('.el-dialog').filter({ hasText: '天赋 / 技能' }).first()
+    await disableDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const disablePanel = disableDialog.locator('[data-testid="ability-panel"]')
+    await disablePanel.waitFor({ state: 'visible', timeout: 15000 })
+    const talentRowAgain = b30Row(disablePanel, 'talent-table', B33_TALENT_STRENGTH)
+    await talentRowAgain.waitFor({ state: 'visible', timeout: 15000 })
+    await talentRowAgain.locator('[data-testid="talent-disable"]').click()
+    const disabledStatus = await b27WaitRowCellText(
+      page,
+      talentRowAgain.locator('[data-testid="talent-row-status"]'),
+      '失效'
+    )
+    must(disabledStatus === '失效', `禁用后天赋状态应是「失效」：实际「${disabledStatus}」`)
+    await disableDialog.locator('.el-dialog__headerbtn').first().click()
+    await disableDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+    const backToBase = await b33WaitEffectiveText(page, 'effective-attr-strength', '4')
+    must(
+      backToBase === '4',
+      `禁用天赋后有效力量应回到基础 4（§40.4 第 8 条：失效行下一次查询立即不再计入）：实际「${backToBase}」`
+    )
+    must(
+      (await b33ModifierRow(B33_TALENT_STRENGTH).count()) === 0,
+      '禁用天赋后「属性来源」里不应再有这个天赋的行（失效行不再计入）'
+    )
+    const backView = await b31Ok(
+      page,
+      `/api/characters/${b33.npcId}/effective-attrs`,
+      'GET',
+      undefined,
+      '读有效属性（禁用天赋后）'
+    )
+    must(
+      backView?.base?.strength === 4 &&
+        backView?.effective?.strength === 4 &&
+        (backView?.modifiers ?? []).every((m) => m.sourceType !== 'TALENT'),
+      `禁用天赋后端点应回 base.strength 4 / effective.strength 4 且无 TALENT 明细（§40.4 第 8 条）：实际 ${JSON.stringify(
+        backView
+      )}`
+    )
+    // 被动技能仍装配 → 敏捷加成还在（证明「禁用天赋」没有误伤技能来源）
+    const agilityStillBuffed = await b33WaitEffectiveText(page, 'effective-attr-agility', '3')
+    must(
+      agilityStillBuffed === '3',
+      `禁用天赋不应影响已装配被动技能的加成（有效敏捷仍应是 3）：实际「${agilityStillBuffed}」`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '61-effective-attrs-npc.png') })
+    must(adminErrors.length === 0, `管理员建天赋 / 技能定义这条链路不该有未捕获异常：${adminErrors.join(' | ')}`)
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `有效属性展示这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// ---------- 第 62 条（§40.6 战斗内增益进命中值 + 玩家侧端点 / 负控） ----------
+await check(
+  '批次33：战斗内施放「力量+3、1回合」→ SKILL_DAMAGE 的 hitValue 比施放前高 3；rounds/next 后增益到期 → hitValue 回到施放前；玩家侧 effective-attrs 200 且 effective=base+modifiers、他店店家 40302（§40.3 / §40.4 第 6 条 / §40.6 / D54）',
+  async () => {
+    must(!!b33.npcId, '第 61 条应先建好 NPC 卡（本条的负控要用一张真实角色卡）')
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：建「力量 +3 / 增益 1 回合」主动技能 + 受方种族（体质族值 10 → 生命上限 20） ----------
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    const adminErrors = []
+    adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      b33.battleSkillId = await b33CreateSkill(
+        adminPage,
+        B33_BATTLE_SKILL,
+        'ACTIVE',
+        [{ attrCode: 'STRENGTH', numValue: 3 }],
+        { buffRounds: 1 }
+      )
+      b33.battleRaceId = await b32CreateRace(adminPage, B33_BATTLE_RACE, {
+        strength: 0,
+        constitution: 10,
+        spirit: 0,
+        agility: 0,
+        charm: 0
+      })
+    } finally {
+      await adminContext.close()
+    }
+    must(!!b33.battleSkillId && !!b33.battleRaceId, '管理员准备战斗技能 / 受方种族失败（第 62 条的前置）')
+
+    // ---------- ② 本轮剧本 / 章节 / 战役 / 地图（3×4，全默认可通行） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B33_BATTLE_SCENARIO_NAME,
+      chapterName: B33_BATTLE_CHAPTER_NAME,
+      campaignName: B33_BATTLE_CAMPAIGN_NAME,
+      mapName: B33_BATTLE_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `本轮战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    b33.campaignId = fresh.campaignId
+    b33.mapId = fresh.mapId
+
+    // ---------- ③ 两张 NPC（同阵营 = 不会触发胜负自动判定，§38.6） + 装配技能 ----------
+    // 攻方：力量 5 / 体质 3 / 精神 1 / 敏捷 0 / 魅力 1 → 命中值 = 10 + 0 + 5 + 1 = 16（格子修正 0）
+    const attackerId = await b31CreateNpc(B33_BATTLE_NPC_ATTACKER, {
+      strength: 5,
+      constitution: 3,
+      spirit: 1,
+      agility: 0,
+      charm: 1
+    })
+    // 受方：种族体质 10 + 分配 10 = 体质 20 → 生命上限 20（三次攻击打不死，血量不是本条判据）
+    const targetId = await b32CreateNpc(B33_BATTLE_NPC_TARGET, b33.battleRaceId, {
+      strength: 0,
+      constitution: 20,
+      spirit: 0,
+      agility: 0,
+      charm: 0
+    })
+    b33.ccAttacker = await b31PlaceCard(page, b33.campaignId, attackerId, '战斗攻方 NPC')
+    b33.ccTarget = await b31PlaceCard(page, b33.campaignId, targetId, '战斗受方 NPC')
+    await b32EquipSkill(attackerId, b33.battleSkillId)
+
+    const battle = await b31Ok(
+      page,
+      `/api/campaigns/${b33.campaignId}/battles`,
+      'POST',
+      { mapId: b33.mapId },
+      '建战斗'
+    )
+    b33.battleId = battle.battleId
+    await b31Ok(page, `/api/battles/${b33.battleId}/participants`, 'POST', { campaignCharacterId: b33.ccAttacker }, '加攻方参战')
+    await b31Ok(page, `/api/battles/${b33.battleId}/participants`, 'POST', { campaignCharacterId: b33.ccTarget }, '加受方参战')
+    must(!!b33.battleId && !!b33.ccAttacker && !!b33.ccTarget, '战斗 / 参战者准备失败（第 62 条的前置）')
+
+    // ---------- ④ 施放前：先打一次 SKILL_DAMAGE，拿 hitValue 基线 ----------
+    const baseline = await b33SkillDamage('施放前的 SKILL_DAMAGE')
+    must(
+      typeof baseline?.hitValue === 'number',
+      `施放前的 SKILL_DAMAGE 应返回整型 hitValue（§40.3 战斗公式）：实际 ${JSON.stringify(baseline)}`
+    )
+    const baselineHitValue = baseline.hitValue
+    must(
+      baselineHitValue === 16,
+      `攻方（敏捷 0 / 力量 5 / 魅力 1）的命中值应是 10 + 0 + 5 + 1 = 16（§3.5；格子修正按 0）：实际 ${baselineHitValue}`
+    )
+
+    // ---------- ⑤ 战斗页：对**攻方自己**施放主动技能（增益「力量 +3」、持续 1 回合） ----------
+    await b33OpenBattlePage()
+    await pickSelectByText(page, page.locator('[data-testid="bt-cast-actor"]'), B33_BATTLE_NPC_ATTACKER)
+    await b32WaitSelectEnabled('bt-cast-skill', '施放技能的技能下拉（行动者已装配技能读回来后才可用）')
+    const castSkillSelect = page.locator('[data-testid="bt-cast-skill"]')
+    await b27ReadSelectOptions(page, castSkillSelect, (texts) => texts.some((t) => t.includes(B33_BATTLE_SKILL)))
+    await pickSelectByText(page, castSkillSelect, B33_BATTLE_SKILL)
+    await pickSelectByText(page, page.locator('[data-testid="bt-cast-target"]'), B33_BATTLE_NPC_ATTACKER)
+    const castCostTip = page.locator('[data-testid="bt-cast-cost"]')
+    await castCostTip.waitFor({ state: 'visible', timeout: 15000 })
+    const castCostText = (await castCostTip.innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      castCostText.includes('1 回合'),
+      `「施放技能」表单应显示增益持续 1 回合（§40.6）：实际「${castCostText}」`
+    )
+    const castRespPromise = page.waitForResponse(
+      (r) => r.url().includes(`/api/battles/${b33.battleId}/actions`) && r.request().method() === 'POST'
+    )
+    await page.locator('[data-testid="bt-cast-button"]').click()
+    const castResp = await castRespPromise
+    const castBody = await castResp.json()
+    must(
+      castResp.status() === 200 && castBody?.code === 0 && castBody?.data?.actionType === 'SKILL_CAST',
+      `战斗内施放主动技能应成功且返回 actionType=SKILL_CAST（§39.5）：实际 ${castResp.status()}/${JSON.stringify(
+        castBody
+      )}`
+    )
+
+    // 增益列表（可见文本）：目标 = 攻方自己 / 属性力量 / 修正 +3 / 剩余 1 回合 / 来源技能 · skillId
+    const buffRow = page
+      .locator('[data-testid="bt-buffs"] .el-table__row')
+      .filter({ hasText: B33_BATTLE_NPC_ATTACKER })
+      .first()
+    await buffRow.waitFor({ state: 'visible', timeout: 15000 })
+    const buffAttr = ((await buffRow.locator('[data-testid="bt-buff-attr"]').innerText()) ?? '').trim()
+    const buffModifier = ((await buffRow.locator('[data-testid="bt-buff-modifier"]').innerText()) ?? '').trim()
+    const buffRounds = ((await buffRow.locator('[data-testid="bt-buff-rounds"]').innerText()) ?? '').trim()
+    const buffSource = ((await buffRow.locator('[data-testid="bt-buff-source"]').innerText()) ?? '').trim()
+    must(buffAttr === '力量', `增益列表的属性应是字典中文「力量」：实际「${buffAttr}」`)
+    must(buffModifier === '+3', `增益列表的修正值应是「+3」：实际「${buffModifier}」`)
+    must(buffRounds === '1', `增益列表的剩余回合应是 1：实际「${buffRounds}」`)
+    must(
+      buffSource.includes('技能') && buffSource.includes(b33.battleSkillId),
+      `增益列表的来源应是「技能 · skillId」：实际「${buffSource}」`
+    )
+
+    // ---------- ⑥ 施放后：同一攻击者 / 目标 / 种子的 SKILL_DAMAGE，hitValue 应比施放前高 3 ----------
+    const buffed = await b33SkillDamage('施放增益后的 SKILL_DAMAGE')
+    must(
+      buffed?.hitValue === baselineHitValue + 3,
+      `施放「力量 +3」后 hitValue 应比施放前高 3（${baselineHitValue} → ${baselineHitValue + 3}，§40.4 第 6 条）：实际 ${buffed?.hitValue}`
+    )
+
+    // ---------- ⑦ 界面「下一回合」→ 增益 remaining_rounds 1 → 0（到期），可见文案「0（已失效）」 ----------
+    const nextRoundRespPromise = page.waitForResponse(
+      (r) => r.url().includes(`/api/battles/${b33.battleId}/rounds/next`) && r.request().method() === 'POST'
+    )
+    await page.locator('[data-testid="bt-next-round"]').click()
+    const nextRoundResp = await nextRoundRespPromise
+    const nextRoundBody = await nextRoundResp.json()
+    must(
+      nextRoundResp.status() === 200 && nextRoundBody?.code === 0,
+      `「下一回合」应成功（§38.4）：实际 ${nextRoundResp.status()}/${JSON.stringify(nextRoundBody)}`
+    )
+    const expiredRoundsText = await b27WaitRowCellText(
+      page,
+      buffRow.locator('[data-testid="bt-buff-rounds"]'),
+      '0（已失效）'
+    )
+    must(
+      expiredRoundsText === '0（已失效）',
+      `下一回合后增益应到期（剩余 0「已失效」，§40.4 第 6 条）：实际「${expiredRoundsText}」`
+    )
+    const buffsProbe = await b31Ok(
+      page,
+      `/api/battles/${b33.battleId}/buffs`,
+      'GET',
+      undefined,
+      '读增益列表'
+    )
+    const expiredBuff = (buffsProbe ?? []).find((b) => b.sourceId === b33.battleSkillId)
+    must(
+      expiredBuff?.remainingRounds === 0,
+      `增益行应保留但 remainingRounds = 0（行保留不删，§38.4 第 3 条）：实际 ${JSON.stringify(buffsProbe)}`
+    )
+
+    // ---------- ⑧ 到期后再攻击：hitValue 回到施放前 ----------
+    const expired = await b33SkillDamage('增益到期后的 SKILL_DAMAGE')
+    must(
+      expired?.hitValue === baselineHitValue,
+      `增益到期后 hitValue 应回到施放前（${baselineHitValue}，§40.4 第 6 条「到期立即不再参与」）：实际 ${expired?.hitValue}`
+    )
+
+    // ---------- ⑨ 玩家侧：自己的卡 GET effective-attrs 200，且 effective = base + modifiers ----------
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const playerCard = await b31Ok(
+        playerPage,
+        '/api/characters',
+        'POST',
+        { characterName: B33_PLAYER_CARD },
+        '玩家建自己的角色卡'
+      )
+      must(!!playerCard?.characterId, `玩家建卡失败（玩家侧 effective-attrs 的前置）：${JSON.stringify(playerCard)}`)
+
+      const ownProbe = await apiProbe(
+        playerPage,
+        `/api/characters/${playerCard.characterId}/effective-attrs`,
+        'GET'
+      )
+      must(
+        ownProbe.status === 200 && ownProbe.body?.code === 0,
+        `玩家读自己卡的 effective-attrs 应 200 / code 0（§40.3）：实际 ${ownProbe.status}/${JSON.stringify(ownProbe.body)}`
+      )
+      const ownView = ownProbe.body.data
+      must(
+        ownView?.characterId === playerCard.characterId,
+        `EffectiveAttrsView.characterId 应是自己的卡（§40.3）：实际 ${JSON.stringify(ownView?.characterId)}`
+      )
+      // effective = base + Σ modifiers（逐属性；attribute 键 ↔ CHAR_ATTR 码值）
+      const attrPairs = [
+        ['strength', 'STRENGTH'],
+        ['constitution', 'CONSTITUTION'],
+        ['spirit', 'SPIRIT'],
+        ['agility', 'AGILITY'],
+        ['charm', 'CHARM']
+      ]
+      for (const [field, code] of attrPairs) {
+        const baseValue = ownView?.base?.[field]
+        const effectiveValue = ownView?.effective?.[field]
+        const modifierSum = (ownView?.modifiers ?? [])
+          .filter((m) => m.attrCode === code)
+          .reduce((sum, m) => sum + (m.value ?? 0), 0)
+        must(
+          typeof baseValue === 'number' && typeof effectiveValue === 'number',
+          `EffectiveAttrsView 的 base / effective.${field} 应是数字（§40.3）：实际 ${JSON.stringify({
+            baseValue,
+            effectiveValue
+          })}`
+        )
+        must(
+          effectiveValue === baseValue + modifierSum,
+          `effective.${field} 应等于 base.${field} + Σmodifiers（${baseValue} + ${modifierSum}）：实际 ${effectiveValue}（§40.3）`
+        )
+      }
+
+      // ---------- ⑩ 负控：他店店家调该端点 → 40302 ----------
+      const adminContext2 = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+      const adminPage2 = await adminContext2.newPage()
+      try {
+        await loginOn(adminPage2, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+        // 建店需要**启用**组；匿名端点只返回启用组（§29.3），这里取第一组
+        const groupsProbe = await anonymousRequest(adminPage2, '/api/shop-groups', 'GET')
+        const group = (groupsProbe.body?.data ?? [])[0]
+        must(
+          !!group?.groupId,
+          `注册 / 建店需要一个启用组（DemoDataSeeder 幂等建，§29.6）：实际 ${JSON.stringify(groupsProbe.body)}`
+        )
+        const otherShopProbe = await apiProbe(adminPage2, '/api/admin/shops', 'POST', {
+          loginName: B33_OTHER_SHOP_LOGIN,
+          password: B33_OTHER_SHOP_PASSWORD,
+          groupId: group.groupId,
+          nickname: `批次33他店-${RUN}`
+        })
+        must(
+          (otherShopProbe.status === 200 || otherShopProbe.status === 201) && otherShopProbe.body?.code === 0,
+          `管理员建「他店店家」账号失败（负控前置，§29.3）：${otherShopProbe.status}/${JSON.stringify(
+            otherShopProbe.body
+          )}`
+        )
+      } finally {
+        await adminContext2.close()
+      }
+
+      const otherShopContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+      const otherShopPage = await otherShopContext.newPage()
+      const otherShopErrors = []
+      otherShopPage.on('pageerror', (e) => otherShopErrors.push(e.message))
+      try {
+        await loginOn(otherShopPage, B33_OTHER_SHOP_LOGIN, B33_OTHER_SHOP_PASSWORD)
+        const deniedProbe = await apiProbe(
+          otherShopPage,
+          `/api/characters/${b33.npcId}/effective-attrs`,
+          'GET'
+        )
+        must(
+          deniedProbe.status === 403 && deniedProbe.body?.code === 40302,
+          `他店店家读别人 NPC 卡的有效属性应被拒 403/40302（§40.3 复用 CharacterUseAccess）：实际 ${deniedProbe.status}/${JSON.stringify(
+            deniedProbe.body
+          )}`
+        )
+        must(
+          otherShopErrors.length === 0,
+          `他店店家负控链路不该有未捕获异常：${otherShopErrors.join(' | ')}`
+        )
+      } finally {
+        await otherShopContext.close()
+      }
+
+      must(playerErrors.length === 0, `玩家侧 effective-attrs 链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+    } finally {
+      await playerContext.close()
+    }
+
+    await page.screenshot({ path: path.join(OUT, '62-effective-attrs-battle-player.png') })
+    must(adminErrors.length === 0, `管理员准备战斗技能这条链路不该有未捕获异常：${adminErrors.join(' | ')}`)
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `战斗内有效属性 / 玩家侧端点这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

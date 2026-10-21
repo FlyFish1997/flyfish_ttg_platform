@@ -7,6 +7,7 @@ import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
 import CharacterAbilitiesPanel from '../../components/character/CharacterAbilitiesPanel.vue'
+import CharacterEffectiveAttrs from '../../components/character/CharacterEffectiveAttrs.vue'
 import PositionDialog from '../../components/position/PositionDialog.vue'
 import type { NpcCharacterView, ProfessionView, RaceView } from '../../api/types'
 
@@ -44,6 +45,24 @@ const positionVisible = ref(false)
  * 关闭即卸载（`v-if`）→ 再次打开重新拉取，不展示陈旧行。
  */
 const abilitiesVisible = ref(false)
+
+/**
+ * 有效属性区（批次 33 · §40.3 / §40.6）：基础五项 + 天赋（生效行）+ 已装配被动技能 + 已装备物品。
+ *
+ * 授予 / 禁用天赋、装配 / 拆下技能、装备 / 卸下物品都会改变它，所以两个面板成功后都调
+ * {@link reloadEffectiveAttrs} 重新拉取（面板只发 `changed`，不自己算有效属性——两处算就是两个真源）。
+ */
+const effectiveAttrsRef = ref<InstanceType<typeof CharacterEffectiveAttrs> | null>(null)
+
+function reloadEffectiveAttrs(): void {
+  void effectiveAttrsRef.value?.reload()
+}
+
+/** 页面「刷新」：角色卡本体与有效属性一起重读。 */
+async function refreshAll(): Promise<void> {
+  await load()
+  reloadEffectiveAttrs()
+}
 
 const form = reactive({
   characterName: '',
@@ -337,7 +356,7 @@ onMounted(() => {
           <span>NPC 角色卡详情</span>
           <div>
             <el-button @click="router.push('/npc-characters')">返回列表</el-button>
-            <el-button :loading="loading" @click="load">刷新</el-button>
+            <el-button :loading="loading" @click="refreshAll">刷新</el-button>
             <!-- 批次 30（§37.6 / D44-b）：角色卡天赋 / 技能（授予 / 装配 / 启停 / 刷新同步种族职业自带） -->
             <el-button type="primary" data-testid="npc-detail-abilities" @click="abilitiesVisible = true">
               天赋 / 技能
@@ -405,6 +424,15 @@ onMounted(() => {
             <span data-testid="npc-stamina">{{ pair(detail?.staminaPoint, detail?.maxStaminaPoint) }}</span>
           </el-descriptions-item>
         </el-descriptions>
+
+        <!--
+          有效属性（批次 33 · §40.3 / §40.6 / D54）：基础五项 + 天赋（生效行）+ 已装配被动技能 + 已装备物品，
+          由 `GET /api/characters/{id}/effective-attrs` 算；下面「属性来源」逐条列 来源名 · 属性 +N。
+          授予 / 禁用天赋、装配 / 拆下技能、装备 / 卸下物品后面板会发 `changed` → 这里重新拉取。
+        -->
+        <div class="effective-block" data-testid="npc-effective-attrs">
+          <CharacterEffectiveAttrs ref="effectiveAttrsRef" :character-id="characterId" />
+        </div>
 
         <el-alert
           type="info"
@@ -518,7 +546,13 @@ onMounted(() => {
       所以只挂在 NPC 详情页。`character-kind="NPC"`（批次 24 · §31.5）：NPC 卡保留「加物品」入口、
       卸下回背包、移除 = 丢弃——玩家卡那一套（只能从仓库取出 / 回仓库）不适用于这里。
     -->
-    <CharacterItemsPanel v-if="detail" :character-id="characterId" character-kind="NPC" :character-name="detail.characterName ?? ''" />
+    <CharacterItemsPanel
+      v-if="detail"
+      :character-id="characterId"
+      character-kind="NPC"
+      :character-name="detail.characterName ?? ''"
+      @changed="reloadEffectiveAttrs"
+    />
 
     <!--
       天赋 / 技能面板（批次 30 · §37.3 / §37.6）：与玩家侧「我的角色卡」共用 CharacterAbilitiesPanel。
@@ -531,11 +565,14 @@ onMounted(() => {
       top="6vh"
       destroy-on-close
       data-testid="npc-abilities-dialog"
+      @closed="reloadEffectiveAttrs"
     >
+      <!-- 面板成功后发 `changed` → 本页重拉有效属性（§40.6：授予 / 禁用 / 装配 / 拆下后即更新） -->
       <CharacterAbilitiesPanel
         v-if="abilitiesVisible"
         :character-id="characterId"
         :character-name="detail?.characterName ?? ''"
+        @changed="reloadEffectiveAttrs"
       />
     </el-dialog>
 
@@ -563,6 +600,9 @@ onMounted(() => {
   margin-bottom: 12px;
 }
 .meta {
+  margin-bottom: 16px;
+}
+.effective-block {
   margin-bottom: 16px;
 }
 .form {

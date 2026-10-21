@@ -6,6 +6,7 @@ import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
 import CharacterAbilitiesPanel from '../../components/character/CharacterAbilitiesPanel.vue'
+import CharacterEffectiveAttrs from '../../components/character/CharacterEffectiveAttrs.vue'
 import PositionDialog from '../../components/position/PositionDialog.vue'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import type {
@@ -98,6 +99,19 @@ function emptyAttrs(): Record<NpcAttrKey, number | null | undefined> {
 const detailVisible = ref(false)
 const detail = ref<PlayerCharacterView | null>(null)
 const detailLoading = ref(false)
+
+/**
+ * 详情抽屉里的「有效属性」区（批次 33 · §40.3 / §40.6）：挂的是共用组件
+ * `CharacterEffectiveAttrs`（与 NPC 详情页同一个），它自己按 `characterId` 拉新端点。
+ *
+ * 抽屉打开 = 重新拉一次（`detail` 换人时组件 `watch` 也会重拉）；物品 / 技能弹窗在列表行上，
+ * 操作成功后同样发 `changed` → 若详情抽屉正开着，就顺带重拉有效属性（§40.6「刷新即更新」）。
+ */
+const effectiveAttrsRef = ref<InstanceType<typeof CharacterEffectiveAttrs> | null>(null)
+
+function reloadEffectiveAttrs(): void {
+  void effectiveAttrsRef.value?.reload()
+}
 
 // ---- 物品（批次 19：复用 NPC 详情页那块面板，§26.5）----
 const itemsVisible = ref(false)
@@ -916,13 +930,22 @@ onMounted(() => {
     </el-dialog>
 
     <!-- 详情（只读） -->
-    <el-drawer v-model="detailVisible" title="角色卡详情（只读）" size="460px">
+    <el-drawer v-model="detailVisible" title="角色卡详情（只读）" size="620px">
       <el-skeleton v-if="detailLoading" :rows="6" animated />
-      <el-descriptions v-else-if="detailRows.length > 0" :column="1" border>
-        <el-descriptions-item v-for="d in detailRows" :key="d.label" :label="d.label">
-          <span :data-testid="d.testid">{{ d.value }}</span>
-        </el-descriptions-item>
-      </el-descriptions>
+      <template v-else-if="detailRows.length > 0">
+        <el-descriptions :column="1" border>
+          <el-descriptions-item v-for="d in detailRows" :key="d.label" :label="d.label">
+            <span :data-testid="d.testid">{{ d.value }}</span>
+          </el-descriptions-item>
+        </el-descriptions>
+        <!--
+          有效属性（批次 33 · §40.3 / §40.6 / D54）：基础五项 + 天赋（生效行）+ 已装配被动技能 + 已装备物品；
+          下面「属性来源」逐条 来源名 · 属性 +N。`v-if="detail"` 保证换卡时按新 characterId 重拉。
+        -->
+        <div class="effective-block" data-testid="my-card-effective-attrs">
+          <CharacterEffectiveAttrs v-if="detail" ref="effectiveAttrsRef" :character-id="detail.characterId" />
+        </div>
+      </template>
       <el-empty v-else description="没有读到角色卡" />
     </el-drawer>
 
@@ -992,6 +1015,7 @@ onMounted(() => {
           :character-id="itemsRow?.characterId ?? ''"
           character-kind="PLAYER"
           :character-name="itemsRow?.characterName ?? ''"
+          @changed="reloadEffectiveAttrs"
         />
       </div>
     </el-dialog>
@@ -1011,6 +1035,7 @@ onMounted(() => {
           v-if="abilitiesVisible"
           :character-id="abilitiesRow?.characterId ?? ''"
           :character-name="abilitiesRow?.characterName ?? ''"
+          @changed="reloadEffectiveAttrs"
         />
       </div>
     </el-dialog>
@@ -1049,6 +1074,9 @@ onMounted(() => {
 .selected-id {
   display: block;
   margin-top: 4px;
+}
+.effective-block {
+  margin-top: 16px;
 }
 .inline {
   display: flex;

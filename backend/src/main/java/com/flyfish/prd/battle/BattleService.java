@@ -1,14 +1,13 @@
 package com.flyfish.prd.battle;
 
 import com.flyfish.prd.character.CharacterKinds;
+import com.flyfish.prd.characterability.EffectiveAttrsDtos;
+import com.flyfish.prd.characterability.EffectiveAttributeService;
 import com.flyfish.prd.characterability.SkillCastService;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.dict.DictService;
-import com.flyfish.prd.item.AttrOwnerTypes;
 import com.flyfish.prd.item.CharAttrs;
-import com.flyfish.prd.item.HoldStatuses;
-import com.flyfish.prd.item.ItemStatuses;
 import com.flyfish.prd.item.ItemUseService;
 import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogService;
@@ -64,9 +63,19 @@ import java.util.concurrent.ThreadLocalRandom;
  *
  * - 批次 8 的「不判胜负 / 不做中途退出 / 不提供恢复可战斗 / 不做增益」（Q-70 ~ Q-73）
  *   **已在批次 31 由 §38 落地**（见下节）；批次 32 起本类**加** `ITEM_USE` / `SKILL_CAST`
- *   两种行动（§39），但**不把天赋 / 技能效果并进常驻公式**（D54）、**不触发升级**（经验只累加）；
+ *   两种行动（§39）；批次 33 起**把天赋 / 被动技能效果并进常驻公式**（D54，§40，见下节）；
+ *   **不触发升级**（经验只累加）；
  * - **战斗移动不重复建筑内外判定**（§12.4 的 `40909`–`40911`）：契约给 `actions` 的错误码表里
  *   没有它们，本批只做「越界 / 不可通行 / 同格占位 / 体力」（§16.2 的字段表逐条）。
+ *
+ * # 批次 33（D54，契约 §40）在这份实现上的增量
+ *
+ * - **有效属性扩到四路**：先手 / 命中 / 伤害里的五项属性改读
+ *   「角色卡有效属性（基础 + 天赋 `EFFECTIVE` 行 + 已装配 `PASSIVE` 技能 + 已装备物品）
+ *   + 本场生效增益」；常驻三路只有一份实现——{@link EffectiveAttributeService}（本类不再自己查），
+ *   **§3.5 公式结构一个字不改**；增益仍是临时来源（`remaining_rounds > 0`，到期不再加成）；
+ * - **被动技能不得施放**：`SKILL_CAST` 的定义 `skill_type = PASSIVE` → `40938`
+ *   （判定在 {@link SkillCastService#prepareCast}，战斗内外共用；本类不重复判）。
  *
  * # 批次 32（D53，契约 §39）在这份实现上的增量
  *
@@ -84,8 +93,9 @@ import java.util.concurrent.ThreadLocalRandom;
  * - 参战者 `join_round` / `participant_status` / `left_round`：中途加入的回合门槛（`40936`）、
  *   中途退出（`40935`，行动记录保留）；
  * - `T_BATTLE_BUFF`：店家手动施加的增益（五属性），`nextRound` 同事务递减（下限 0，行保留）；
- * - **有效属性**：先手 / 命中 / 伤害里的五项属性改读「卡属性 + 已装备物品 `CHAR_ATTR` 修正
- *   + 本场生效增益」，**§3.5 公式本身一个字不改**（天赋 / 技能修正仍按 0）；
+ * - **有效属性**（批次 31 的版本，批次 33 已扩为四路、见上节）：先手 / 命中 / 伤害里的五项属性
+ *   改读「卡属性 + 已装备物品 `CHAR_ATTR` 修正 + 本场生效增益」，
+ *   **§3.5 公式本身一个字不改**；
  * - **胜负自动判定**：按参战者角色卡的 `CHARACTER_KIND` 分方，只算在战者；一方在战者全部
  *   `UNFIGHTABLE` → 另一方胜（同时全灭 → `DRAW`），**同事务**结束战斗并按 §38.7 结算经验；
  * - `finish` 加可选 `result`（缺省 / 空 → `ABORTED`，不结算经验），响应 `BattleFinishView`。
@@ -161,6 +171,11 @@ public class BattleService {
     private final ItemUseService itemUseService;
     /** 施放技能的前置 + 扣点唯一实现（批次 32 / §39.5）：战斗外端点与这里共用 {@code prepareCast}。 */
     private final SkillCastService skillCastService;
+    /**
+     * **角色卡有效属性**的唯一实现（批次 33 / D54，契约 §40.4）：天赋 + 被动技能 + 物品三路。
+     * 本类只把它的读数加上「本场生效增益」，不自己写这三路的 SQL。
+     */
+    private final EffectiveAttributeService effectiveAttributeService;
 
     public BattleService(BattleRepository battleRepository,
                          BattleParticipantRepository participantRepository,
@@ -171,7 +186,8 @@ public class BattleService {
                          DictService dictService,
                          OperationLogService operationLogService,
                          ItemUseService itemUseService,
-                         SkillCastService skillCastService) {
+                         SkillCastService skillCastService,
+                         EffectiveAttributeService effectiveAttributeService) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -182,6 +198,7 @@ public class BattleService {
         this.operationLogService = operationLogService;
         this.itemUseService = itemUseService;
         this.skillCastService = skillCastService;
+        this.effectiveAttributeService = effectiveAttributeService;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -473,7 +490,7 @@ public class BattleService {
      * 4. 写 `healthBefore` / `healthAfter`；归零 ⇒ 目标在本战役进入「不可战斗」。
      *
      * **公式一个字不改**：只是把式子里的五项属性换成有效属性
-     * （卡属性 + 已装备物品 `CHAR_ATTR` 修正 + 本场生效增益；天赋 / 技能修正仍按 0）。
+     * （角色卡有效属性 = 基础 + 天赋 + 被动技能 + 物品；再加本场生效增益，§40.4 第 6 条）。
      *
      * **未命中 → 伤害相关字段全 `null`、不扣生命**（§16.2 第 3 步）。
      * 目标**已退出** → `40935`（校验第 54 条：已退出者不得作为目标）。
@@ -605,6 +622,7 @@ public class BattleService {
      *
      * 1. `targetCampaignCharacterId` / `skillId` 缺 → `40000`；目标参战 + 未退出同上（`40413` / `40935`）；
      * 2. 前置与扣点走 {@link SkillCastService#prepareCast}（定义停用 / 不存在 → `40423`；
+     *    **被动技能** → `40938`（批次 33 / §40.4 第 7 条，装配即生效、不得施放）；
      *    未装配 → `40000`；点数不足 → `40937`）；
      * 3. 战斗内额外要求：`buff_duration_rounds ≥ 1` 且有可施放效果行，否则 `40938`；
      * 4. 按每条效果行生成一条 `T_BATTLE_BUFF`（`source_type = SKILL`、`source_id = skill_id`、
@@ -978,12 +996,16 @@ public class BattleService {
         return !CombatStatuses.UNFIGHTABLE.equals(combatStatus);
     }
 
-    // ==================== 有效属性（批次 31 / §38.6） ====================
+    // ==================== 有效属性（批次 31 / §38.6；批次 33 / §40.4 扩四路） ====================
     //
-    // 有效属性 = T_CHARACTER 基础属性
-    //          + Σ 已装备物品的 CHAR_ATTR 修正（持有中 + equip_slot 非空 + 属性行启用）
-    //          + Σ 本场生效增益（remaining_rounds > 0）
-    // 不受属性上限约束；天赋 / 技能修正本批不并（仍按 0 计，§38.1「不做」）。
+    // 有效属性 = 角色卡有效属性 + Σ 本场生效增益（remaining_rounds > 0）
+    //   角色卡有效属性 = T_CHARACTER 基础五项
+    //                  + Σ 天赋 EFFECTIVE 行的 CHAR_ATTR 效果（定义启用）
+    //                  + Σ 已装配 PASSIVE 技能行的 CHAR_ATTR 效果（定义启用）
+    //                  + Σ 已装备物品的 CHAR_ATTR 修正（持有中 + equip_slot 非空 + 定义启用）
+    // 常驻三路（天赋 / 被动技能 / 物品）只有一份实现：EffectiveAttributeService
+    // （批次 33 / D54，契约 §40.4）；本类**只加**本场增益。§3.5 公式结构一个字不改。
+    // 不受属性上限约束；增益到期（remaining_rounds = 0）后立即不再参与。
 
     /** 用基础属性构造有效属性（先手 / 命中 / 伤害共用这一处）。 */
     private EffectiveAttrs effectiveAttrs(String battleId, String participantId,
@@ -994,37 +1016,14 @@ public class BattleService {
 
     private EffectiveAttrs effectiveAttrs(String battleId, String participantId, String characterId,
                                           int strength, int constitution, int spirit, int agility, int charm) {
+        // 角色卡有效属性（常驻三路）→ 唯一实现；本类不再自己写天赋 / 技能 / 物品的 SQL
+        EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService.residentSums(characterId);
         return new EffectiveAttrs(
-                strength + attrBonus(battleId, participantId, characterId, ATTR_STRENGTH),
-                constitution + attrBonus(battleId, participantId, characterId, ATTR_CONSTITUTION),
-                spirit + attrBonus(battleId, participantId, characterId, ATTR_SPIRIT),
-                agility + attrBonus(battleId, participantId, characterId, ATTR_AGILITY),
-                charm + attrBonus(battleId, participantId, characterId, ATTR_CHARM));
-    }
-
-    private int attrBonus(String battleId, String participantId, String characterId, String attrCode) {
-        return itemAttrBonus(characterId, attrCode) + buffAttrBonus(battleId, participantId, attrCode);
-    }
-
-    /**
-     * 已装备物品的 `CHAR_ATTR` 修正之和（契约 §38.6）：
-     * 角色物品行 `status = 持有中` 且 `equip_slot` 非空；属性行 `owner_type = ITEM` 且启用。
-     * 同一 `attrCode` 在物品定义上唯一（`uq_t_attr_value`），但同一角色可能装多件不同物品 → 求和。
-     */
-    private int itemAttrBonus(String characterId, String attrCode) {
-        if (characterId == null) {
-            return 0;
-        }
-        BigDecimal sum = jdbc.query(
-                "select coalesce(sum(av.num_value), 0) as total"
-                        + " from public.t_character_item ci"
-                        + " join public.t_attr_value av"
-                        + "   on av.owner_type = ? and av.owner_id = ci.item_id"
-                        + " where ci.character_id = ? and ci.status = ? and ci.equip_slot is not null"
-                        + "   and av.attr_code = ? and av.status = ?",
-                rs -> rs.next() ? rs.getBigDecimal("total") : BigDecimal.ZERO,
-                AttrOwnerTypes.ITEM, characterId, HoldStatuses.HELD, attrCode, ItemStatuses.ENABLED);
-        return sum == null ? 0 : sum.intValue();
+                strength + resident.strength() + buffAttrBonus(battleId, participantId, ATTR_STRENGTH),
+                constitution + resident.constitution() + buffAttrBonus(battleId, participantId, ATTR_CONSTITUTION),
+                spirit + resident.spirit() + buffAttrBonus(battleId, participantId, ATTR_SPIRIT),
+                agility + resident.agility() + buffAttrBonus(battleId, participantId, ATTR_AGILITY),
+                charm + resident.charm() + buffAttrBonus(battleId, participantId, ATTR_CHARM));
     }
 
     /** 本场本参战者生效增益的修正之和（`remaining_rounds > 0`；0 的行不生效、行保留）。 */
@@ -1043,7 +1042,8 @@ public class BattleService {
     /**
      * 先手第 1 步：**天赋 / 技能 / 物品 / 增益 / 特殊情况**里有没有「必然先手」。
      *
-     * 本批那五个来源一个都没做（增益连定义都没有，Q-70），所以恒返回 `false`
+     * 那五个来源都没有「必然先手」的数据列（增益是临时修正、天赋 / 技能 / 物品的效果只按
+     * `CHAR_ATTR` 五项属性计入有效属性），所以恒返回 `false`
      * ——**先手恒走第 2 步**（开工清单 §3.2 + §3.5 表格）。参数与分支留位。
      */
     private boolean hasGuaranteedInitiative(String campaignCharacterId, String characterId) {
@@ -1655,7 +1655,10 @@ public class BattleService {
                                   Integer healthPoint) {
     }
 
-    /** 有效属性：卡属性 + 已装备物品 `CHAR_ATTR` 修正 + 本场生效增益（§38.6）。 */
+    /**
+     * 有效属性：角色卡有效属性（基础 + 天赋 + 被动技能 + 物品，§40.4 第 2–4 条）
+     * + 本场生效增益（§40.4 第 6 条）。常驻三路来自 {@link EffectiveAttributeService}。
+     */
     private record EffectiveAttrs(int strength, int constitution, int spirit, int agility, int charm) {
     }
 

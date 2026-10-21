@@ -34,6 +34,10 @@ import java.util.Map;
  * 2. 角色已拥有该技能且 `T_CHARACTER_SKILL.status = EQUIPPED`（否则 `40000`「技能未装配」）；
  * 3. 按定义扣点：`cost_amount = 0` / 类型为空 → 不扣；`PROFESSION` → `profession_point`、
  *    `MIND` → `mind_point`；不足 → `40937`；扣到 0 为止，**不得为负**。
+ * 4. **被动技能不得施放**（批次 33 / 契约 §40.4 第 7 条）：定义 `skill_type = PASSIVE` → `40938`
+ *    （被动技能「装配即生效」，走有效属性而不是施放增益）。这一判在「定义启用」之后、
+ *    「已装配」之前——它是**定义自身的属性**，与角色装配状态无关；只按字典 `SKILL_TYPE` 判，
+ *    不按技能名或效果行内容猜（§40.7 效力边界 ⑥）。
  *
  * 「定义停用」也是 `40423` 而不是 `40000`：§39.5 第 1 条把两者写在同一句里
  * （与「授予 / 装配」时定义停用 → `40000` 的口径不同，那两条在 §37.4）。
@@ -44,6 +48,12 @@ public class SkillCastService {
     /** 字典 {@code POINT_TYPE} 的两个码值（§39.5 第 2 条）：只有它们对应可扣的点数池。 */
     private static final String POINT_PROFESSION = "PROFESSION";
     private static final String POINT_MIND = "MIND";
+
+    /**
+     * 字典 {@code SKILL_TYPE} 的「被动」（批次 33 / §40.4 第 7 条）：
+     * **被动技能装配即生效，不得施放**——放进来就 `40938`（`SKILL_NOT_CASTABLE`）。
+     */
+    private static final String SKILL_TYPE_PASSIVE = "PASSIVE";
 
     /** 可施放效果行的属性码白名单（字典 {@code CHAR_ATTR} 的五个码值，§39.5 第 3 条）。 */
     private static final List<String> CHAR_ATTR_CODES = List.of(
@@ -112,7 +122,8 @@ public class SkillCastService {
     /**
      * 前置校验 + 扣点的**唯一实现**（战斗内外共用；§39.5 第 1、2 条）。
      *
-     * 只判「定义启用 / 已装配 / 点数够」并扣点；战斗内额外要求（`40938`）与增益生成由调用方做。
+     * 只判「定义启用 / 不是被动技能 / 已装配 / 点数够」并扣点；战斗内额外要求（`40938`）
+     * 与增益生成由调用方做。
      * 不消耗点数时 `pointType` / `pointBefore` / `pointAfter` 为 `null`（没有被动用的点数池）。
      */
     @Transactional
@@ -123,6 +134,13 @@ public class SkillCastService {
         SkillRow skill = skillRow(skillId);
         if (skill == null || !SkillStatuses.ENABLED.equals(skill.status())) {
             throw new BizException(ErrorCode.SKILL_NOT_FOUND, "技能定义不存在或已停用");   // 40423
+        }
+        // 批次 33 / §40.4 第 7 条：被动技能**不得施放**（装配即生效）→ 40938。
+        // 只按字典 SKILL_TYPE 判定，不按技能名 / 效果行内容猜（§40.7 效力边界 ⑥）；
+        // 放在「定义存在且启用」之后、「已装配」之前：这是定义自身的属性，与角色装配状态无关。
+        if (SKILL_TYPE_PASSIVE.equals(skill.skillType())) {
+            throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
+                    "被动技能装配即生效，不能施放");                                       // 40938
         }
 
         // 已装配（§39.5 第 1 条；未装配 → 40000）
@@ -175,10 +193,11 @@ public class SkillCastService {
 
     private SkillRow skillRow(String skillId) {
         return jdbc.query(
-                "select skill_id, skill_name, status, cost_point_type, cost_amount, buff_duration_rounds"
-                        + " from public.t_skill where skill_id = ?",
+                "select skill_id, skill_name, skill_type, status, cost_point_type, cost_amount,"
+                        + " buff_duration_rounds from public.t_skill where skill_id = ?",
                 rs -> rs.next() ? new SkillRow(
-                        rs.getString("skill_id"), rs.getString("skill_name"), rs.getString("status"),
+                        rs.getString("skill_id"), rs.getString("skill_name"),
+                        rs.getString("skill_type"), rs.getString("status"),
                         rs.getString("cost_point_type"), rs.getObject("cost_amount", Integer.class),
                         rs.getObject("buff_duration_rounds", Integer.class)) : null,
                 skillId);
@@ -232,8 +251,8 @@ public class SkillCastService {
         return value == null || value.isBlank() ? null : value;
     }
 
-    /** 技能定义里施放要用的六列。 */
-    private record SkillRow(String skillId, String skillName, String status, String costPointType,
-                            Integer costAmount, Integer buffDurationRounds) {
+    /** 技能定义里施放要用的七列（批次 33 加 `skill_type`：被动技能不得施放）。 */
+    private record SkillRow(String skillId, String skillName, String skillType, String status,
+                            String costPointType, Integer costAmount, Integer buffDurationRounds) {
     }
 }

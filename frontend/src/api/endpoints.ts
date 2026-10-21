@@ -29,6 +29,7 @@ import type {
   DictItemCreateRequest,
   DictItemUpdateRequest,
   DictItemView,
+  EffectiveAttrsView,
   ExpAdjustView,
   ItemUpsertRequest,
   ItemUseView,
@@ -502,6 +503,20 @@ export const characterApi = {
 
   listMine: () => http.get<PlayerCharacterView[]>('/api/characters/mine'),
   get: (characterId: string) => http.get<PlayerCharacterView>(`/api/characters/${characterId}`),
+
+  /**
+   * **角色卡有效属性**（契约 **§40.3** `EffectiveAttrsView`，批次 33 · D54）：
+   * 基础五项 ＋ 天赋（`EFFECTIVE` 行）＋ 已装配**被动**技能 ＋ 已装备物品，**不受属性上限约束**；
+   * 主动技能装配**不并入**（其效果走战斗内施放增益），**不含本场战斗增益**（§40.4 第 6/7 条）。
+   *
+   * 只读、无副作用；卡主，或该角色**未结束战役**（`PREPARING` / `ONGOING`）的店家可读；
+   * 其它人（含非归属管理员）→ `40302`，角色不可见 → `40406`（复用 `CharacterUseAccess`，§40.3）。
+   *
+   * 路径是 `/api/characters/...`：**NPC 卡与玩家卡同一套**（与 `characterAbilityApi` 同口径，
+   * NPC 卡主 = 店家），所以放在这里而不是 `npcApi` 里。
+   */
+  effectiveAttrs: (characterId: string) =>
+    http.get<EffectiveAttrsView>(`/api/characters/${characterId}/effective-attrs`),
 
   update: (
     characterId: string,

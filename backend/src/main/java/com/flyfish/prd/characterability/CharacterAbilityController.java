@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 角色卡能力接口（契约 §37.3，批次 30）。8 个端点，前缀 **`/api/characters/{characterId}`**：
+ * 角色卡能力接口（契约 §37.3，批次 30；批次 33 加 1 个只读端点共 9 个）。前缀 **`/api/characters/{characterId}`**：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
@@ -20,9 +20,10 @@ import org.springframework.web.bind.annotation.RestController;
  * | POST | `/skills` | 卡主（授予技能） |
  * | POST | `/skills/{characterSkillId}/equip` `/unequip` | 卡主 |
  * | POST | `/skills/{characterSkillId}/cast` | **卡主**，或该角色进行中战役的店家 / 管理员（批次 32，§39.3） |
+ * | GET | `/effective-attrs` | **卡主**，或该角色未结束战役的店家 / 管理员（批次 33，§40.3） |
  * | POST | `/abilities/refresh` | 卡主（按种族 / 职业自带同步） |
  *
- * **前 8 个端点一个 `@PreAuthorize` 都没有**：与 {@code CharacterItemController} 同一做法——权限轴
+ * **这些端点一个 `@PreAuthorize` 都没有**：与 {@code CharacterItemController} 同一做法——权限轴
  * 只有归属一条，由服务层走 {@code CharacterService.requireOwnedByAnyKind} 判（卡不存在 / 不可见 →
  * `40406`，非卡主 → `40302`）。在这里再挂角色注解只会多一层无用判定，还会把"卡主"两处分叉。
  *
@@ -38,11 +39,14 @@ public class CharacterAbilityController {
 
     private final CharacterAbilityService characterAbilityService;
     private final SkillCastService skillCastService;
+    private final EffectiveAttributeService effectiveAttributeService;
 
     public CharacterAbilityController(CharacterAbilityService characterAbilityService,
-                                      SkillCastService skillCastService) {
+                                      SkillCastService skillCastService,
+                                      EffectiveAttributeService effectiveAttributeService) {
         this.characterAbilityService = characterAbilityService;
         this.skillCastService = skillCastService;
+        this.effectiveAttributeService = effectiveAttributeService;
     }
 
     /** 能力面板：`{characterId, skillSlotLimit, equippedSkillCount, talents, skills}`。 */
@@ -50,6 +54,20 @@ public class CharacterAbilityController {
     public ApiResponse<CharacterAbilityDtos.CharacterAbilitiesView> abilities(
             @PathVariable String characterId) {
         return ApiResponse.ok(characterAbilityService.abilities(characterId, CurrentUser.id()));
+    }
+
+    /**
+     * **角色卡有效属性**（批次 33 / D54，契约 §40.3）：`{characterId, base, modifiers, effective}`。
+     *
+     * 谁：**卡主**（NPC 卡主 = 店家、玩家卡主 = 玩家），或该角色**未结束战役**
+     * （`PREPARING / ONGOING`）的店家 / 管理员；其它人 → `40302`，角色不可见 → `40406`
+     * （判定复用批次 32 的 {@code CharacterUseAccess}）。**只读、无副作用**；
+     * 不含本场战斗增益（临时来源只体现在战斗公式里）。
+     */
+    @GetMapping("/{characterId}/effective-attrs")
+    public ApiResponse<EffectiveAttrsDtos.EffectiveAttrsView> effectiveAttrs(
+            @PathVariable String characterId) {
+        return ApiResponse.ok(effectiveAttributeService.view(characterId, CurrentUser.id()));
     }
 
     /** 刷新同步：按种族 / 职业自带清单对齐（§37.4），返回与 GET 同一形状。 */

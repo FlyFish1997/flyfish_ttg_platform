@@ -31,6 +31,8 @@ import type {
  *    把不在目标集合的来源行置失效 / 拆下；**`MANUAL` 行永不被自动改动，也不恢复手动禁用、不自动装配**。
  * 4. **枚举中文一律走字典**（约定 6）：天赋 / 技能类型 `TALENT_TYPE` / `SKILL_TYPE`、
  *    持有状态 `TALENT_HOLD_STATUS` / `SKILL_HOLD_STATUS`、来源 `ABILITY_SOURCE`、消耗点 `POINT_TYPE`。
+ * 5. **被动技能不得施放**（批次 33 · §40.4 第 7 条 / §40.6）：`skillType = PASSIVE` 的行显示
+ *    「被动 · 装配即生效」并**不渲染「施放」按钮**（直调施放接口回 `40938`）；主动技能行保留「施放」。
  *
  * 错误码（§37.5 / 既有）按 `code` 分支给「这一码该怎么办」：`40422` / `40423` 定义不存在、
  * `40424` 角色能力行不存在、`40933` 装配超上限、`40934` 重复授予、`40000` 参数 / 定义未启用、
@@ -42,6 +44,14 @@ const props = defineProps<{
   /** 卡名（只用于面板说明文字，可缺省）。 */
   characterName?: string
 }>()
+
+/**
+ * 行状态变化通知（批次 33 · §40.6）：授予 / 禁用天赋、装配 / 拆下（被动）技能、刷新同步
+ * 都可能改变**有效属性**（天赋生效行 + 已装配被动技能并进卡属性）。面板不自己算有效属性，
+ * 只把「变了」告诉调用方，由调用方重拉 `GET /api/characters/{id}/effective-attrs`。
+ */
+const emit = defineEmits<{ changed: [] }>()
+
 
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
 
@@ -127,6 +137,17 @@ function skillStatusTag(row: CharacterSkillView): TagType {
   return row.status === 'EQUIPPED' ? 'success' : 'info'
 }
 
+/**
+ * **被动技能**（契约 §40.4 第 7 条 / 批次 33 · D54）：`skillType = PASSIVE` 的技能
+ * **装配即生效**（效果并入角色卡有效属性），**不得施放**——施放接口回 `40938`。
+ *
+ * 判定只按字典 `SKILL_TYPE` 的码值，不按技能名 / 效果行内容猜（§40.7 效力边界 ⑥）。
+ */
+function isPassive(row: CharacterSkillView): boolean {
+  return row.skillType === 'PASSIVE'
+}
+
+
 /** 来源：`RACE` 种族自带 / `PROFESSION` 职业自带 / `MANUAL` 手动授予（字典 ABILITY_SOURCE）。 */
 function sourceLabel(row: CharacterTalentView | CharacterSkillView): string {
   return row.sourceType ? dict.label('ABILITY_SOURCE', row.sourceType) || row.sourceType : '—'
@@ -193,6 +214,8 @@ async function refresh(): Promise<void> {
   try {
     data.value = await characterAbilityApi.refresh(props.characterId)
     ElMessage.success('已按种族 / 职业自带清单同步（手动授予的行不会被改动，也不会自动装配）')
+    // 同步可能改变天赋生效行 / 技能装配行 → 让调用方重拉有效属性（§40.6）
+    emit('changed')
     // 定义可能刚被管理员改过：候选也重读一次
     await loadOptions()
   } catch (e) {
@@ -216,6 +239,7 @@ async function grantTalent(): Promise<void> {
     ElMessage.success('已授予天赋（来源：手动授予，默认生效）')
     talentGrantId.value = ''
     await load()
+    emit('changed')
   } catch (e) {
     // 40934 重复授予（失效行也算拥有）/ 40000 定义未启用 / 40302 非卡主
     errorText.value = errText(e)
@@ -236,6 +260,7 @@ async function grantSkill(): Promise<void> {
     ElMessage.success('已授予技能（来源：手动授予，默认「已拆下」，需要再点「装配」）')
     skillGrantId.value = ''
     await load()
+    emit('changed')
   } catch (e) {
     errorText.value = errText(e)
   } finally {
@@ -257,6 +282,7 @@ async function toggleTalent(row: CharacterTalentView, enable: boolean): Promise<
       ElMessage.success(`已禁用天赋「${row.talentName ?? row.talentId}」（失效行仍算拥有，不能再重复授予）`)
     }
     await load()
+    emit('changed')
   } catch (e) {
     // 40424 行不存在 / 40302 非卡主
     errorText.value = errText(e)
@@ -282,6 +308,7 @@ async function equipSkill(row: CharacterSkillView): Promise<void> {
     await characterAbilityApi.equip(props.characterId, row.characterSkillId)
     ElMessage.success(`已装配技能「${row.skillName ?? row.skillId}」`)
     await load()
+    emit('changed')
   } catch (e) {
     // 40933 超上限 / 40000 定义未启用 / 40424 行不存在
     errorText.value = errText(e)
@@ -297,6 +324,7 @@ async function unequipSkill(row: CharacterSkillView): Promise<void> {
     await characterAbilityApi.unequip(props.characterId, row.characterSkillId)
     ElMessage.success(`已拆下技能「${row.skillName ?? row.skillId}」`)
     await load()
+    emit('changed')
   } catch (e) {
     errorText.value = errText(e)
   } finally {
@@ -537,11 +565,26 @@ onMounted(() => {
           <span data-testid="skill-row-rounds">{{ roundsLabelOf(row) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="状态" width="100">
+      <el-table-column label="状态" width="150">
         <template #default="{ row }">
-          <el-tag size="small" :type="skillStatusTag(row)" data-testid="skill-row-status">
-            {{ skillStatusLabel(row) }}
-          </el-tag>
+          <div class="status-cell">
+            <el-tag size="small" :type="skillStatusTag(row)" data-testid="skill-row-status">
+              {{ skillStatusLabel(row) }}
+            </el-tag>
+            <!--
+              批次 33（§40.4 第 7 条 / §40.6）：被动技能**装配即生效**（效果并入角色卡有效属性），
+              且**不得施放**（施放接口回 40938），所以这一行只给状态文案、不给「施放」按钮。
+            -->
+            <el-text
+              v-if="isPassive(row)"
+              size="small"
+              type="info"
+              class="passive-note"
+              data-testid="skill-passive-note"
+            >
+              被动 · 装配即生效
+            </el-text>
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="来源" width="110">
@@ -552,8 +595,12 @@ onMounted(() => {
       <el-table-column label="操作" width="200" fixed="right">
         <template #default="{ row }">
           <template v-if="row.status === 'EQUIPPED'">
-            <!-- 批次 32（§39.5）：已装配技能可**战斗外施放**（只扣点、不产生战斗效果） -->
+            <!--
+              批次 32（§39.5）：已装配的**主动**技能可战斗外施放（只扣点、不产生战斗效果）。
+              批次 33（§40.4 第 7 条）：**被动技能不得施放**（直调接口 → 40938），所以这里不渲染按钮。
+            -->
             <el-button
+              v-if="!isPassive(row)"
               link
               type="success"
               :loading="acting"
@@ -595,8 +642,9 @@ onMounted(() => {
     <el-text size="small" type="info" class="note">
       不提供「收回 / 删除」：天赋「禁用 / 启用」、技能「拆下 / 装配」；同一能力**重复授予会被拒 40934**
       （失效 / 已拆下的行也算已拥有）。装配数上限 = 卡当前职业的 `skill_slot_limit`（空 / 无职业按 3）。
-      已装配技能可**战斗外施放**（`POST /api/characters/{id}/skills/{characterSkillId}/cast`）：只扣点 + 写操作日志，
-      **不产生战斗效果**（不生成增益、不改生命值；战斗内施放请到战斗页）；点数不足 40937。
+      已装配的**主动**技能可**战斗外施放**（`POST /api/characters/{id}/skills/{characterSkillId}/cast`）：
+      只扣点 + 写操作日志，**不产生战斗效果**（不生成增益、不改生命值；战斗内施放请到战斗页）；点数不足 40937。
+      **被动**技能「装配即生效」（效果并入角色卡有效属性），**不提供施放**（直调施放接口回 40938）。
     </el-text>
   </el-card>
 </template>
@@ -644,6 +692,15 @@ onMounted(() => {
 }
 .section-title {
   font-weight: 600;
+}
+.status-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+}
+.passive-note {
+  line-height: 1.2;
 }
 .grant-row {
   display: flex;

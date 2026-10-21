@@ -49,6 +49,13 @@ const props = defineProps<{
 /** 玩家卡 = 物品只能来自本人仓库；卸下 / 移除回仓库（§31.5）。 */
 const isPlayerCard = computed(() => props.characterKind === 'PLAYER')
 
+/**
+ * 物品行变化通知（批次 33 · §40.6）：装备 / 卸下 / 移除 / 加物品都会改变**角色卡有效属性**
+ * （已装备物品的 `T_ATTR_VALUE` 并入有效属性，§40.4 第 4 条）。面板不自己算有效属性，
+ * 只把「变了」告诉调用方，由调用方重拉 `GET /api/characters/{id}/effective-attrs`。
+ */
+const emit = defineEmits<{ changed: [] }>()
+
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
 
 const loading = ref(false)
@@ -222,6 +229,7 @@ async function useItem(row: CharacterItemView): Promise<void> {
       `生命 ${used.healthBefore} → ${used.healthAfter}，剩余 ${used.quantityLeft} 件`
     ElMessage.success(useHint.value)
     await load()
+    emit('changed')
   } catch (e) {
     // 40018 物品不可用（非消耗品 / 治疗量 0 / 定义停用）/ 40416 持有行不可用 / 40406 卡不可见 / 40302 非卡主
     errorText.value = errText(e)
@@ -284,6 +292,7 @@ async function addItem(): Promise<void> {
     addForm.itemId = ''
     addForm.quantity = 1
     await load()
+    emit('changed')
   } catch (e) {
     // 40013 未装备背包 / 40014 超容量 / 40000 数量或物品未启用 —— 文案按 code 分支
     errorText.value = errText(e)
@@ -310,6 +319,7 @@ function onTaken(): void {
   // 取货 = 仓库扣量 + 卡加行；卡这边必须重读汇总与行（接口是唯一真源）
   ElMessage.success('已从仓库取出到这张卡（散放状态，装到槽位请点「装备」）')
   void load()
+  emit('changed')
 }
 
 // ---------- 装备（弹窗：槽位下拉按物品类型过滤）----------
@@ -367,6 +377,7 @@ async function submitEquip(): Promise<void> {
     ElMessage.success('已装备')
     equipVisible.value = false
     await load()
+    emit('changed')
   } catch (e) {
     // 40923 同槽已有物品 / 40011 不匹配 / 40015 可堆叠上槽 —— 弹窗不关，把后端文案显示出来
     equipError.value = errText(e)
@@ -388,6 +399,7 @@ async function unequip(row: CharacterItemView): Promise<void> {
         : '已卸下（回到散放）'
     )
     await load()
+    emit('changed')
   } catch (e) {
     // 40016：卸下的是背包、且该角色还有散放物品；玩家卡还可能 40017（背包放不下、仓库也放不下）
     errorText.value = errText(e)
@@ -418,6 +430,7 @@ async function removeItem(row: CharacterItemView): Promise<void> {
       isPlayerCard.value ? '已移除（物品已回仓库，槽位已清空）' : '已移除（槽位已清空）'
     )
     await load()
+    emit('changed')
   } catch (e) {
     // 40016：移除的是背包、且该角色还有散放物品；玩家卡还可能 40017（仓库剩余容量不足）
     errorText.value = errText(e)

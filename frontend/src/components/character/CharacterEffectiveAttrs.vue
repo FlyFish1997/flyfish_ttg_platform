@@ -1,0 +1,245 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { characterApi } from '../../api/endpoints'
+import { ApiError } from '../../api/client'
+import { dict } from '../../stores/dict'
+import type { EffectiveAttrModifierView, EffectiveAttrsView } from '../../api/types'
+
+/**
+ * 角色卡**有效属性**展示（`docs/接口契约.md` **§40.3 / §40.6**，批次 33 · D54）。
+ *
+ * 同一个组件挂两处（与 `CharacterItemsPanel` / `CharacterAbilitiesPanel` 同一套复用口径）：
+ * - **NPC 详情页**（卡主 = 店家）；
+ * - **「我的角色卡」详情抽屉**（卡主 = 玩家）。
+ *
+ * 口径照抄契约，不在这里另算：
+ * 1. **有效属性 = 基础五项 ＋ 天赋（`EFFECTIVE` 行）＋ 已装配被动技能 ＋ 已装备物品**
+ *    （三类常驻来源，**不受属性上限约束**，§40.4 第 1–5 条）；**主动技能装配不并入**，
+ *    **不含本场战斗增益**（增益只在战斗公式里，§40.4 第 6/7 条）；
+ * 2. `base` / `effective` / `modifiers` **全部由后端算**（`GET /api/characters/{id}/effective-attrs`），
+ *    本组件只显示；加成本列 = `effective − base`，不再自己求和（两处算就是两个真源）；
+ * 3. 天赋 / 技能行状态变化或物品卸下后**重新拉取**即变（后端无缓存）；本组件自带「刷新」按钮，
+ *    调用方也可用 `ref` 调 `reload()`（例如能力面板 / 物品面板操作成功后，§40.6）；
+ * 4. `sourceType` 只有契约冻结的三个码值 `TALENT / SKILL / ITEM`——**字典里没有这个枚举类型**
+ *    （`BATTLE_BUFF_SOURCE` 只有 SKILL / ITEM，不能拿它套天赋），所以中文标注用本文件的局部映射；
+ *    属性名走字典 `CHAR_ATTR`（约定 6：枚举中文一律走字典）。
+ */
+
+const props = defineProps<{
+  characterId: string
+}>()
+
+/** 五项属性的字段名（`T_CHARACTER` 列名 = `EffectiveAttrsView.base` 的键）与字典码值。 */
+const ATTRS = [
+  { key: 'strength', code: 'STRENGTH' },
+  { key: 'constitution', code: 'CONSTITUTION' },
+  { key: 'spirit', code: 'SPIRIT' },
+  { key: 'agility', code: 'AGILITY' },
+  { key: 'charm', code: 'CHARM' }
+] as const
+
+type AttrKey = (typeof ATTRS)[number]['key']
+
+/** 字段名键（`strength` … `charm`）——`EffectiveAttrsView.base` / `.effective` 的键。 */
+type AttrValues = EffectiveAttrsView['base' | 'effective']
+
+function valueOf(values: AttrValues | undefined, key: AttrKey): number {
+  return values?.[key] ?? 0
+}
+
+/**
+ * `sourceType` 的中文标注（契约 §40.3 冻结的三个码值）。
+ *
+ * 字典里**没有**这个枚举类型（`BATTLE_BUFF_SOURCE` 只有技能 / 物品两类，缺天赋），
+ * 所以这里做局部映射；拿不到就回退码值本身，不猜。
+ */
+const SOURCE_TYPE_LABELS: Record<string, string> = {
+  TALENT: '天赋',
+  SKILL: '技能',
+  ITEM: '物品'
+}
+
+const loading = ref(false)
+const errorText = ref('')
+const data = ref<EffectiveAttrsView | null>(null)
+
+function attrLabel(code: string): string {
+  return dict.label('CHAR_ATTR', code) || code
+}
+
+function sourceTypeLabel(sourceType: string): string {
+  return SOURCE_TYPE_LABELS[sourceType] ?? sourceType
+}
+
+/** 整数格式化：`+2` / `-1` / `0`（来源修正与加成本列同一写法）。 */
+function signed(value: number): string {
+  return value > 0 ? `+${value}` : String(value)
+}
+
+/** 五项一行：基础 / 加成（= 有效 − 基础）/ 有效。 */
+const attrRows = computed(() =>
+  ATTRS.map((attr) => {
+    const base = valueOf(data.value?.base, attr.key)
+    const effective = valueOf(data.value?.effective, attr.key)
+    return {
+      key: attr.key,
+      code: attr.code,
+      label: attrLabel(attr.code),
+      base,
+      bonus: effective - base,
+      effective
+    }
+  })
+)
+
+const modifiers = computed<EffectiveAttrModifierView[]>(() => data.value?.modifiers ?? [])
+
+async function load(): Promise<void> {
+  if (!props.characterId) {
+    data.value = null
+    return
+  }
+  loading.value = true
+  errorText.value = ''
+  try {
+    data.value = await characterApi.effectiveAttrs(props.characterId)
+  } catch (e) {
+    data.value = null
+    errorText.value =
+      e instanceof ApiError
+        ? `${e.message}（错误码 ${e.code}）`
+        : e instanceof Error
+          ? e.message
+          : '读取有效属性失败，请稍后再试'
+  } finally {
+    loading.value = false
+  }
+}
+
+/** 供调用方在「授予 / 禁用天赋、装配 / 拆下技能、装备 / 卸下物品」成功后重新拉取（§40.6）。 */
+async function reload(): Promise<void> {
+  await load()
+}
+
+// 同一张卡不重复拉；换卡（例如详情抽屉换行）必须重拉，否则显示上一张卡的有效属性。
+watch(
+  () => props.characterId,
+  () => {
+    void load()
+  }
+)
+
+onMounted(() => {
+  void dict.load()
+  void load()
+})
+
+defineExpose({ reload })
+</script>
+
+<template>
+  <div class="effective" data-testid="effective-attrs">
+    <div class="head">
+      <span class="title">有效属性（基础 + 加成）</span>
+      <el-button size="small" :loading="loading" data-testid="effective-attrs-refresh" @click="reload">
+        刷新
+      </el-button>
+    </div>
+
+    <el-alert
+      v-if="errorText"
+      :title="errorText"
+      type="error"
+      :closable="false"
+      data-testid="effective-attrs-error"
+    />
+
+    <template v-else>
+      <el-table v-loading="loading" :data="attrRows" border size="small" data-testid="effective-attr-table">
+        <el-table-column label="属性" width="90">
+          <template #default="{ row }">{{ row.label }}</template>
+        </el-table-column>
+        <el-table-column label="基础" width="80">
+          <template #default="{ row }">
+            <span :data-testid="`effective-attr-base-${row.key}`">{{ row.base }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="加成" width="90">
+          <template #default="{ row }">
+            <span :data-testid="`effective-attr-bonus-${row.key}`">{{ signed(row.bonus) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="有效" width="90">
+          <template #default="{ row }">
+            <b :data-testid="`effective-attr-${row.key}`">{{ row.effective }}</b>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="sub-title">属性来源</div>
+      <el-table
+        v-if="modifiers.length > 0"
+        :data="modifiers"
+        border
+        size="small"
+        data-testid="effective-modifier-table"
+      >
+        <el-table-column label="类别" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" type="info" data-testid="effective-modifier-type">
+              {{ sourceTypeLabel(row.sourceType) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="来源" min-width="170">
+          <template #default="{ row }">
+            <span data-testid="effective-modifier-source">{{ row.sourceName || row.sourceId }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="属性" width="90">
+          <template #default="{ row }">
+            <span data-testid="effective-modifier-attr">{{ attrLabel(row.attrCode) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="加成" width="90">
+          <template #default="{ row }">
+            <span data-testid="effective-modifier-value">{{ signed(row.value) }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-text v-else size="small" type="info" data-testid="effective-modifier-empty">无额外加成</el-text>
+
+      <el-text size="small" type="info" class="note">
+        有效属性 = 基础五项 + 天赋（生效行）+ 已装配的<b>被动</b>技能 + 已装备物品；不受属性上限约束。
+        主动技能装配不并入（效果走战斗内施放增益），<b>本场战斗的临时增益不计入这里</b>。
+      </el-text>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.effective {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.title {
+  font-weight: 600;
+}
+.sub-title {
+  margin-top: 4px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+.note {
+  display: block;
+  margin-top: 4px;
+}
+</style>
