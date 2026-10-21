@@ -36,6 +36,22 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 回合边界 | §3.5「每回合回满」+ 体力 / 职业点上限公式 |
  * | 权限 | §16.1 三类判定（`40300` / `40302` / `40412`）+ 在团成员可读 |
  *
+ * # 批次 31（D42，契约 §38）新增用例保护哪一条
+ *
+ * | 用例 | 契约 |
+ * |---|---|
+ * | 视图新字段 | §38.3：`result`（进行中 null）+ 参战者 `joinRound` / `participantStatus` / `leftRound` |
+ * | 中途加入 ×2 | §38.3：无行动且第 1 回合 → `join_round = 0`；否则当前回合，本回合行动 → `40936` |
+ * | 中途退出 ×2 | §38.3：`LEFT` + `left_round`、行动记录保留、重复退出 / 行动 / 被攻击 / 挂增益 → `40935` |
+ * | 增益 ×6 | §38.3 / §38.4：施加校验（40000 / 40413 / 40423 / 40415 / 40917 / 40935）、当回合生效、回合递减、行保留 |
+ * | 有效属性 ×3 | §38.6：已装备物品 `CHAR_ATTR` 修正 + 生效增益替换先手 / 命中 / 伤害里的五项属性 |
+ * | 胜负自动判定 ×5 | §38.6：按 `CHARACTER_KIND` 分方、只算在战者、双方 ≥ 1、全 UNFIGHTABLE → 对方胜、LEFT 不计、只由 SKILL_DAMAGE 触发 |
+ * | 结束战斗 ×6 | §38.3 / §38.7：可选 `result`（缺省 → `ABORTED` 不结算）、非法值 40000、只结算一次 |
+ * | 经验结算 ×3 | §38.7：10 × 系数（15/10/5）+ 等级差修正夹 ±5、对手平均等级向下取整、每人一行 `BATTLE_EXP_GRANT` |
+ * | 恢复可战斗 ×3 | §38.3：`FIGHTABLE` + 血量 ≤ 0 置 1、幂等、`BATTLE_COMBAT_RESTORE` 日志、权限 / 40414 |
+ * | 经验补发 ×2 | §38.3 / §38.7：`max(0, exp + amount)`、实际生效增量、`CHAR_EXP_ADJUST` 日志、权限 / 40414 |
+ * | 权限矩阵 | §38.3：读增益按战斗可见性；5 个写端点玩家 `40300`、别的店家 `40302`、匿名 `401` |
+ *
  * # 夹具的一条纪律
  *
  * 「战役角色卡」（`T_CAMPAIGN_CHARACTER`）与「角色位置」本批**没有对应的写接口**
@@ -762,6 +778,862 @@ class BattleFlowTest extends AbstractApiTest {
                 HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED);
     }
 
+    // ==================== 批次 31（D42 契约 §38）：视图新字段 ====================
+
+    /**
+     * `BattleView` / `BattleDetailView` 加 `result`（进行中 `null`）；
+     * `BattleParticipantView` 加 `joinRound` / `participantStatus` / `leftRound`（未退出 `null`）。
+     */
+    @Test
+    void battleAndParticipantViewsExposeResultAndJoinState() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 101);
+
+        Map<String, Object> detail = detailOf(duel.battleId(), world.token());
+        assertThat(detail.get("result")).as("进行中 result 为 null").isNull();
+        Map<String, Object> actor = participantsOfDetail(detail).stream()
+                .filter(row -> duel.actorCc().equals(row.get("campaignCharacterId")))
+                .findFirst().orElseThrow();
+        assertThat(actor.get("joinRound")).as("战斗开始前的初始名单 join_round = 0").isEqualTo(0);
+        assertThat(actor.get("participantStatus")).isEqualTo("ACTIVE");
+        assertThat(actor.get("leftRound")).as("未退出时 leftRound 为 null").isNull();
+
+        assertThat(dataList(get("/api/campaigns/" + world.campaignId() + "/battles", world.token()))
+                .get(0).get("result")).as("列表视图同样加 result").isNull();
+
+        Map<String, Object> finished = data(finish(world.token(), duel.battleId(), null));
+        assertThat(finished.get("result")).as("结束不带 result → ABORTED").isEqualTo("ABORTED");
+        assertThat(dataList(get("/api/campaigns/" + world.campaignId() + "/battles", world.token()))
+                .get(0).get("result")).as("结束后 result 落库并在列表可见").isEqualTo("ABORTED");
+    }
+
+    // ==================== 批次 31：中途加入（join_round / 40936） ====================
+
+    /**
+     * 契约 §38.3：战斗**尚未产生任何行动记录且 round_no = 1** → `join_round = 0`；
+     * 否则 = 当前回合号，本回合发起行动 → `40936`，下一回合起可行动。
+     */
+    @Test
+    void midRoundJoinUsesCurrentRoundAndCannotActUntilNextRound() {
+        World world = newWorld();
+        String actorCharacter = newNpcCard(world.token(), "先手方");
+        String targetCharacter = newNpcCard(world.token(), "靶子");
+        String lateCharacter = newNpcCard(world.token(), "中途加入者");
+        String actorCc = campaignCharacter(world.campaignId(), actorCharacter, "ACTIVE");
+        String targetCc = campaignCharacter(world.campaignId(), targetCharacter, "ACTIVE");
+        String lateCc = campaignCharacter(world.campaignId(), lateCharacter, "ACTIVE");
+        String battleId = startBattle(world.token(), world.campaignId(), world.mapId(), 111);
+
+        assertThat(addParticipant(world.token(), battleId, actorCc).get("joinRound"))
+                .as("无行动记录且第 1 回合 → 初始名单 0").isEqualTo(0);
+        assertThat(addParticipant(world.token(), battleId, targetCc).get("joinRound")).isEqualTo(0);
+
+        setCharacter(actorCharacter, 1, 5, 0, 0, 5, 5, 10, 10, 0);
+        setCharacter(targetCharacter, 1, 0, 0, 0, 0, 0, 1000, 10, 0);
+        String skillId = newSkill("中途加入测试技能");
+        equip(actorCharacter, skillId);   // 同一技能装配到多张卡不冲突：上面 equip 逐卡写行
+        assertThat(attack(world.token(), battleId, actorCc, targetCc, skillId).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+
+        Map<String, Object> late = addParticipant(world.token(), battleId, lateCc);
+        assertThat(late.get("joinRound")).as("第 1 回合已产生行动记录 → join_round = 当前回合").isEqualTo(1);
+        assertThat(late.get("participantStatus")).isEqualTo("ACTIVE");
+        assertThat(late.get("leftRound")).isNull();
+
+        equip(lateCharacter, skillId);
+        assertCode(attack(world.token(), battleId, lateCc, targetCc, skillId),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_PARTICIPANT_NOT_YET_ACTABLE);   // 40936
+
+        data(nextRound(world.token(), battleId));
+        assertThat(attack(world.token(), battleId, lateCc, targetCc, skillId).getStatusCode())
+                .as("下一回合起可行动").isEqualTo(HttpStatus.OK);
+    }
+
+    /** 没有行动记录、但回合已经推进过（`round_no > 1`）→ `join_round = 当前回合`，仍要到下一回合才能行动。 */
+    @Test
+    void joinRoundIsCurrentRoundWhenRoundsAdvancedWithoutActions() {
+        World world = newWorld();
+        String firstCharacter = newNpcCard(world.token(), "先入者");
+        String lateCharacter = newNpcCard(world.token(), "后入者");
+        String firstCc = campaignCharacter(world.campaignId(), firstCharacter, "ACTIVE");
+        String lateCc = campaignCharacter(world.campaignId(), lateCharacter, "ACTIVE");
+        String battleId = startBattle(world.token(), world.campaignId(), world.mapId(), 112);
+        addParticipant(world.token(), battleId, firstCc);
+        data(nextRound(world.token(), battleId));
+        data(nextRound(world.token(), battleId));   // round_no = 3、始终没有行动记录
+
+        Map<String, Object> late = addParticipant(world.token(), battleId, lateCc);
+        assertThat(late.get("joinRound")).isEqualTo(3);
+
+        String skillId = newSkill("后入者技能");
+        equip(lateCharacter, skillId);
+        assertCode(attack(world.token(), battleId, lateCc, firstCc, skillId),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_PARTICIPANT_NOT_YET_ACTABLE);
+        data(nextRound(world.token(), battleId));
+        assertThat(attack(world.token(), battleId, lateCc, firstCc, skillId).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+    }
+
+    // ==================== 批次 31：中途退出（LEFT / 40935） ====================
+
+    /** 退出：`LEFT` + `left_round`；行动记录保留；行动者 / 目标 / 增益目标 / 重复退出全部 `40935`。 */
+    @Test
+    void leavingMarksParticipantLeftKeepsActionsAndBlocksEveryInteraction() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 121);
+        setCharacter(duel.actorCharacter(), 1, 5, 0, 0, 5, 5, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 100, 10, 0);
+        data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        String targetParticipant = participantIdOf(duel.battleId(), duel.targetCc());
+
+        Map<String, Object> left = data(leave(world.token(), duel.battleId(), targetParticipant));
+        assertThat(left.get("participantId")).isEqualTo(targetParticipant);
+        assertThat(left.get("participantStatus")).isEqualTo("LEFT");
+        assertThat(left.get("leftRound")).as("left_round = 当前回合").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from public.t_battle_action where battle_id = ?",
+                Integer.class, duel.battleId())).as("行动记录保留不删").isEqualTo(1);
+
+        assertCode(attack(world.token(), duel.battleId(), duel.targetCc(), duel.actorCc(), duel.skillId()),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_PARTICIPANT_LEFT);   // 已退出者作行动者
+        assertCode(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId()),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_PARTICIPANT_LEFT);   // 已退出者作目标
+        assertCode(leave(world.token(), duel.battleId(), targetParticipant),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_PARTICIPANT_LEFT);   // 重复退出
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.targetCc(), "STRENGTH", 1,
+                        "SKILL", duel.skillId(), 1),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_PARTICIPANT_LEFT);   // 已退出者挂增益
+    }
+
+    /** 退出的三类拒绝：参战者不属于本战斗 `40413`、已结束 `40917`、玩家 `40300`、别的店家 `40302`。 */
+    @Test
+    void leaveRejectsForeignParticipantFinishedBattleAndNonShop() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 122);
+        Duel other = newDuel(world, 123);
+        String foreignParticipant = participantIdOf(other.battleId(), other.actorCc());
+        String ownParticipant = participantIdOf(duel.battleId(), duel.actorCc());
+
+        assertCode(leave(world.token(), duel.battleId(), foreignParticipant),
+                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_PARTICIPANT_NOT_FOUND);
+        assertCode(leave(world.token(), duel.battleId(), "no_such_participant_" + suffix),
+                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_PARTICIPANT_NOT_FOUND);
+
+        String player = createUserAndLogin("it_bt_leave_p_" + suffix, Roles.PLAYER);
+        assertCode(leave(player, duel.battleId(), ownParticipant),
+                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+        String otherShop = createShopAndLogin("it_bt_leave_s_" + suffix);
+        assertCode(leave(otherShop, duel.battleId(), ownParticipant),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+
+        data(finish(world.token(), duel.battleId(), null));
+        assertCode(leave(world.token(), duel.battleId(), ownParticipant),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_ENDED);
+    }
+
+    // ==================== 批次 31：增益（T_BATTLE_BUFF） ====================
+
+    /** 施加增益：返回契约 §38.3 的 `BattleBuffView` 全字段；列表按 `createdAt` 升序（含已到期行）。 */
+    @Test
+    void applyBuffReturnsContractViewAndListsInCreationOrder() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 131);
+        Map<String, Object> first = data(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                "STRENGTH", 3, "SKILL", duel.skillId(), 2));
+
+        assertThat(first.get("buffId")).isNotNull();
+        assertThat(first.get("battleId")).isEqualTo(duel.battleId());
+        assertThat(first.get("participantId")).isEqualTo(participantIdOf(duel.battleId(), duel.actorCc()));
+        assertThat(first.get("campaignCharacterId")).isEqualTo(duel.actorCc());
+        assertThat(first.get("characterName")).as("派生字段：参战者角色名").isNotNull();
+        assertThat(first.get("attrCode")).isEqualTo("STRENGTH");
+        assertThat(first.get("modifierValue")).isEqualTo(3);
+        assertThat(first.get("sourceType")).isEqualTo("SKILL");
+        assertThat(first.get("sourceId")).isEqualTo(duel.skillId());
+        assertThat(first.get("remainingRounds")).isEqualTo(2);
+        assertThat(first.get("createdAt")).isNotNull();
+
+        Map<String, Object> second = data(applyBuff(world.token(), duel.battleId(), duel.targetCc(),
+                "CHARM", -2, "SKILL", duel.skillId(), 1));
+
+        // 让时间戳确定（同一毫秒内创建时不能依赖插入顺序）：
+        jdbc.update("update public.t_battle_buff set created_at = ? where buff_id = ?",
+                LocalDateTime.now().minusMinutes(2), first.get("buffId"));
+        jdbc.update("update public.t_battle_buff set created_at = ? where buff_id = ?",
+                LocalDateTime.now().minusMinutes(1), second.get("buffId"));
+
+        List<Map<String, Object>> buffs = dataList(get("/api/battles/" + duel.battleId() + "/buffs", world.token()));
+        assertThat(buffs).hasSize(2);
+        assertThat(buffs.get(0).get("buffId")).isEqualTo(first.get("buffId"));
+        assertThat(buffs.get(1).get("buffId")).isEqualTo(second.get("buffId"));
+    }
+
+    /**
+     * 增益**当回合立即生效**（本回合不递减）并进入有效属性；`nextRound` 递减；
+     * 到期（0）后不生效但**行保留**（约定 2）。
+     */
+    @Test
+    void buffAffectsHitAndDamageImmediatelyAndExpiresAfterDecrement() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 132);
+        setCharacter(duel.actorCharacter(), 1, 1, 0, 0, 5, 5, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 100000, 10, 0);
+        data(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                "STRENGTH", 5, "SKILL", duel.skillId(), 2));
+
+        Map<String, Object> withBuff = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(withBuff.get("hitValue")).as("10 + 敏捷5 + 力量(1+5) + 魅力5 = 26").isEqualTo(26);
+        assertThat(withBuff.get("damageValue")).as("力量(1+5) + 精神0 = 6").isEqualTo(6);
+        assertThat(jdbc.queryForObject("select remaining_rounds from public.t_battle_buff where battle_id = ?",
+                Integer.class, duel.battleId())).as("当回合立即生效、本回合不递减").isEqualTo(2);
+
+        data(nextRound(world.token(), duel.battleId()));
+        Map<String, Object> stillActive = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(stillActive.get("hitValue")).as("剩余回合 1：仍生效").isEqualTo(26);
+
+        data(nextRound(world.token(), duel.battleId()));
+        Map<String, Object> expired = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(expired.get("hitValue")).as("到期后 10 + 5 + 1 + 5 = 21").isEqualTo(21);
+        assertThat(expired.get("damageValue")).as("到期后力量 1").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from public.t_battle_buff where battle_id = ?",
+                Integer.class, duel.battleId())).as("到期行保留、不物理删除").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select remaining_rounds from public.t_battle_buff where battle_id = ?",
+                Integer.class, duel.battleId())).as("递减下限 0").isEqualTo(0);
+    }
+
+    /** 多条增益按 `attr_code` 求和（可为负）；这是有效属性里的「本场生效增益」那一段。 */
+    @Test
+    void multipleBuffsSumIntoEffectiveAttributes() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 133);
+        setCharacter(duel.actorCharacter(), 1, 1, 0, 0, 5, 5, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 1000, 10, 0);
+        data(applyBuff(world.token(), duel.battleId(), duel.actorCc(), "STRENGTH", 5, "SKILL", duel.skillId(), 3));
+        data(applyBuff(world.token(), duel.battleId(), duel.actorCc(), "STRENGTH", -2, "SKILL", duel.skillId(), 3));
+
+        Map<String, Object> action = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(action.get("hitValue")).as("力量 1 + 5 − 2 = 4 → 10 + 5 + 4 + 5 = 24").isEqualTo(24);
+        assertThat(action.get("damageValue")).isEqualTo(4);
+    }
+
+    /** 施加增益的校验逐条：目标 40413、属性码 / 修正值 / 来源类别 / 剩余回合 40000、已结束 40917。 */
+    @Test
+    void applyBuffValidatesTargetAndPayload() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 134);
+        String path = "/api/battles/" + duel.battleId() + "/buffs";
+        String skillId = duel.skillId();
+
+        // 目标必须是本战斗参战者 → 40413
+        assertCode(applyBuff(world.token(), duel.battleId(), "no_such_cc_" + suffix,
+                        "STRENGTH", 1, "SKILL", skillId, 1),
+                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_PARTICIPANT_NOT_FOUND);
+        Duel other = newDuel(world, 135);
+        assertCode(applyBuff(world.token(), duel.battleId(), other.actorCc(),
+                        "STRENGTH", 1, "SKILL", skillId, 1),
+                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_PARTICIPANT_NOT_FOUND);
+
+        // attrCode 必须是字典 CHAR_ATTR 的启用项（HIT 属于 MAP_ATTR）→ 40000
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "HIT", 1, "SKILL", skillId, 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(post(path, body("targetCampaignCharacterId", duel.actorCc(),
+                        "modifierValue", 1, "sourceType", "SKILL", "sourceId", skillId, "remainingRounds", 1),
+                        world.token()),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+
+        // modifierValue 非 0 且 |v| ≤ 999
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 0, "SKILL", skillId, 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1000, "SKILL", skillId, 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", -1000, "SKILL", skillId, 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", "abc", "SKILL", skillId, 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+
+        // sourceType ∈ BATTLE_BUFF_SOURCE
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1, "TALENT", skillId, 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+
+        // remainingRounds 1 ~ 99
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1, "SKILL", skillId, 0),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1, "SKILL", skillId, 100),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1, "SKILL", skillId, "2"),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+
+        // 已结束 → 40917
+        data(finish(world.token(), duel.battleId(), null));
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1, "SKILL", skillId, 1),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_ENDED);
+    }
+
+    /**
+     * 来源定义必须**真实存在且启用**：技能 → `40423`，物品 → `40415`
+     * （契约 §38.3 冻结稿把技能写成 40422；§38.5 已订正为 40423——40422 是 TALENT_NOT_FOUND）。
+     */
+    @Test
+    void applyBuffRequiresEnabledSkillOrItemSource() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 136);
+
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1, "SKILL", "no_such_skill_" + suffix, 1),
+                HttpStatus.NOT_FOUND, ErrorCode.SKILL_NOT_FOUND);
+        String disabledSkill = newSkill("已停用技能", "DISABLED");
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1, "SKILL", disabledSkill, 1),
+                HttpStatus.NOT_FOUND, ErrorCode.SKILL_NOT_FOUND);
+
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1, "ITEM", "no_such_item_" + suffix, 1),
+                HttpStatus.NOT_FOUND, ErrorCode.ITEM_NOT_FOUND);
+        String disabledItem = newItem("已停用物品", "DISABLED");
+        assertCode(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1, "ITEM", disabledItem, 1),
+                HttpStatus.NOT_FOUND, ErrorCode.ITEM_NOT_FOUND);
+
+        String enabledItem = newItem("启用物品", "ENABLED");
+        assertThat(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1, "ITEM", enabledItem, 1).getStatusCode())
+                .as("启用物品可作为来源").isEqualTo(HttpStatus.OK);
+    }
+
+    /** 读增益按战斗可见性（在团玩家可读、外人 40412、别的店家 40302）；写增益玩家 40300。 */
+    @Test
+    void buffEndpointsFollowBattleVisibilityAndShopWriteRule() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 137);
+        data(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                "STRENGTH", 1, "SKILL", duel.skillId(), 1));
+
+        String member = createUserAndLogin("it_bt_buff_p_" + suffix, Roles.PLAYER);
+        joinCampaign(world, member);
+        assertThat(dataList(get("/api/battles/" + duel.battleId() + "/buffs", member)))
+                .as("在团成员可读增益").hasSize(1);
+
+        String outsider = createUserAndLogin("it_bt_buff_o_" + suffix, Roles.PLAYER);
+        assertCode(get("/api/battles/" + duel.battleId() + "/buffs", outsider),
+                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_NOT_FOUND);
+
+        String otherShop = createShopAndLogin("it_bt_buff_s_" + suffix);
+        assertCode(get("/api/battles/" + duel.battleId() + "/buffs", otherShop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertCode(applyBuff(otherShop, duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1, "SKILL", duel.skillId(), 1),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+
+        assertCode(applyBuff(member, duel.battleId(), duel.actorCc(),
+                        "STRENGTH", 1, "SKILL", duel.skillId(), 1),
+                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+        assertCode(leave(member, duel.battleId(),
+                        participantIdOf(duel.battleId(), duel.actorCc())),
+                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+        assertCode(restoreCombat(member, world.campaignId(), duel.actorCc()),
+                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+        assertCode(adjustExp(member, world.campaignId(), duel.actorCc(), 1, null),
+                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+
+        assertCode(get("/api/battles/" + duel.battleId() + "/buffs", null),
+                HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED);
+    }
+
+    // ==================== 批次 31：有效属性（物品 CHAR_ATTR 与增益） ====================
+
+    /**
+     * 已装备物品的 `CHAR_ATTR` 修正并进有效属性（契约 §38.6）：
+     * **只有「持有中 + equip_slot 非空 + 属性行启用」的行计入**——
+     * 散放物品 / 已移除物品 / 停用效果全部不算。
+     */
+    @Test
+    void equippedItemCharAttrBonusesFeedEffectiveAttributes() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 141);
+        setCharacter(duel.actorCharacter(), 1, 1, 0, 0, 5, 5, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 1000, 10, 0);
+
+        String weapon = newItem("力量武器", "ENABLED");
+        addItemAttr(weapon, "STRENGTH", 3, "ENABLED");
+        addCharacterItem(duel.actorCharacter(), weapon, "LEFT_HAND", "HELD");
+
+        String loose = newItem("散放物品", "ENABLED");
+        addItemAttr(loose, "STRENGTH", 7, "ENABLED");
+        addCharacterItem(duel.actorCharacter(), loose, null, "HELD");
+
+        String disabledEffect = newItem("停用效果物品", "ENABLED");
+        addItemAttr(disabledEffect, "STRENGTH", 9, "DISABLED");
+        addCharacterItem(duel.actorCharacter(), disabledEffect, "RIGHT_HAND", "HELD");
+
+        String removed = newItem("已移除物品", "ENABLED");
+        addItemAttr(removed, "STRENGTH", 11, "ENABLED");
+        addCharacterItem(duel.actorCharacter(), removed, null, "REMOVED");
+
+        Map<String, Object> action = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(action.get("hitValue"))
+                .as("10 + 敏捷5 + 力量(1+3) + 魅力5 = 24（只计已装备、持有中、启用的物品）").isEqualTo(24);
+        assertThat(action.get("damageValue")).as("力量(1+3) + 精神0 = 4").isEqualTo(4);
+    }
+
+    /** 先手比较也读有效属性：物品修正与增益都能改变次序（契约 §38.6）。 */
+    @Test
+    void initiativeComparesEffectiveAttributesFromItemsAndBuffs() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 142);
+        setCharacter(duel.actorCharacter(), 1, 0, 0, 0, 5, 0, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 1, 0, 10, 10, 0);
+
+        assertThat(dataList(post("/api/battles/" + duel.battleId() + "/initiative", null, world.token()))
+                .stream().map(row -> row.get("campaignCharacterId").toString()).toList())
+                .as("基础敏捷 5 > 1").containsExactly(duel.actorCc(), duel.targetCc());
+
+        String charm = newItem("敏捷护符", "ENABLED");
+        addItemAttr(charm, "AGILITY", 5, "ENABLED");
+        addCharacterItem(duel.targetCharacter(), charm, "HEAD", "HELD");
+        assertThat(dataList(post("/api/battles/" + duel.battleId() + "/initiative", null, world.token()))
+                .stream().map(row -> row.get("campaignCharacterId").toString()).toList())
+                .as("目标有效敏捷 1+5 = 6 > 5 → 反超").containsExactly(duel.targetCc(), duel.actorCc());
+
+        data(applyBuff(world.token(), duel.battleId(), duel.actorCc(), "AGILITY", 10,
+                "SKILL", duel.skillId(), 2));
+        assertThat(dataList(post("/api/battles/" + duel.battleId() + "/initiative", null, world.token()))
+                .stream().map(row -> row.get("campaignCharacterId").toString()).toList())
+                .as("行动者有效敏捷 5+10 = 15 > 6 → 再反超").containsExactly(duel.actorCc(), duel.targetCc());
+    }
+
+    /** `nextRound` 递减**本场全部**增益（含其他参战者的行），下限 0。 */
+    @Test
+    void nextRoundDecrementsAllBuffsOfBattle() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 143);
+        data(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                "STRENGTH", 1, "SKILL", duel.skillId(), 3));
+        data(applyBuff(world.token(), duel.battleId(), duel.targetCc(),
+                "CHARM", 1, "SKILL", duel.skillId(), 1));
+
+        data(nextRound(world.token(), duel.battleId()));
+
+        List<Integer> remaining = jdbc.queryForList(
+                "select remaining_rounds from public.t_battle_buff where battle_id = ? order by created_at",
+                Integer.class, duel.battleId());
+        assertThat(remaining).as("全体增益同事务递减、下限 0").containsExactly(2, 0);
+    }
+
+    // ==================== 批次 31：胜负自动判定 + 经验结算 ====================
+
+    /**
+     * 最后一名玩家方在战者倒下 → 自动 `FINISHED` + `NPC_WIN` +
+     * **同事务**按 §38.7 结算经验（NPC 13 / 玩家 7，逐人一行 `BATTLE_EXP_GRANT`）。
+     */
+    @Test
+    void killingLastPlayerParticipantAutoFinishesAndSettlesExperience() {
+        World world = newWorld();
+        String playerToken = createUserAndLogin("it_bt_auto_p_" + suffix, Roles.PLAYER);
+        Mixed mixed = newMixedBattle(world, playerToken, 151);
+        setCharacter(mixed.npcCharacter(), 3, 5, 0, 0, 5, 5, 100, 10, 0);
+        setCharacter(mixed.playerCharacter(), 1, 0, 0, 0, 0, 0, 5, 10, 0);
+
+        Map<String, Object> action = data(attack(world.token(), mixed.battleId(),
+                mixed.npcCc(), mixed.playerCc(), mixed.skillId()));
+        assertThat(action.get("healthAfter")).isEqualTo(0);
+
+        Map<String, Object> detail = detailOf(mixed.battleId(), world.token());
+        assertThat(detail.get("status")).as("玩家方在战者全部不可战斗 → 自动结束").isEqualTo("FINISHED");
+        assertThat(detail.get("result")).isEqualTo("NPC_WIN");
+        assertThat(detail.get("endedAt")).isNotNull();
+
+        // NPC：胜 15 + clamp(对手平均等级 1 − 本人等级 3) = 13；玩家：负 5 + clamp(3 − 1) = 7
+        assertThat(expOf(mixed.npcCharacter())).isEqualTo(13);
+        assertThat(expOf(mixed.playerCharacter())).isEqualTo(7);
+        assertThat(logCount("BATTLE_EXP_GRANT", mixed.npcCharacter())).isEqualTo(1);
+        assertThat(lastLogDetail("BATTLE_EXP_GRANT", mixed.npcCharacter()))
+                .contains("\"battleId\":\"" + mixed.battleId() + "\"")
+                .contains("\"result\":\"NPC_WIN\"")
+                .contains("\"expAwarded\":13")
+                .contains("\"levelDiff\":-2")
+                .contains("\"expAfter\":13");
+
+        assertCode(attack(world.token(), mixed.battleId(),
+                        mixed.npcCc(), mixed.playerCc(), mixed.skillId()),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_ENDED);
+    }
+
+    /** 最后一名 NPC 方在战者倒下 → `PLAYER_WIN`；双方等级相同 → 胜方 15 / 负方 5。 */
+    @Test
+    void killingLastNpcParticipantAutoFinishesWithPlayerWin() {
+        World world = newWorld();
+        String playerToken = createUserAndLogin("it_bt_auto_p2_" + suffix, Roles.PLAYER);
+        Mixed mixed = newMixedBattle(world, playerToken, 152);
+        String playerSkill = newSkill("玩家侧技能");
+        equip(mixed.playerCharacter(), playerSkill);
+        setCharacter(mixed.playerCharacter(), 1, 5, 0, 0, 5, 5, 100, 10, 0);
+        setCharacter(mixed.npcCharacter(), 1, 0, 0, 0, 0, 0, 5, 10, 0);
+
+        data(attack(world.token(), mixed.battleId(), mixed.playerCc(), mixed.npcCc(), playerSkill));
+
+        Map<String, Object> detail = detailOf(mixed.battleId(), world.token());
+        assertThat(detail.get("status")).isEqualTo("FINISHED");
+        assertThat(detail.get("result")).as("NPC 方全灭 → 玩家方胜").isEqualTo("PLAYER_WIN");
+        assertThat(expOf(mixed.playerCharacter())).as("胜 15 + (1 − 1)").isEqualTo(15);
+        assertThat(expOf(mixed.npcCharacter())).as("负 5 + (1 − 1)").isEqualTo(5);
+    }
+
+    /** 一方**无在战参战者**（这里全是 NPC 对 NPC）时**不自动判**——效力边界 ⑥。 */
+    @Test
+    void autoJudgementIsSkippedWhenOneSideHasNoActiveParticipant() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 153);   // 双方都是 NPC 卡 → 只有 NPC 一方
+        setCharacter(duel.actorCharacter(), 1, 5, 0, 0, 5, 5, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 5, 10, 0);
+
+        data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+
+        Map<String, Object> detail = detailOf(duel.battleId(), world.token());
+        assertThat(detail.get("status")).as("玩家方 0 人 → 不自动判").isEqualTo("ONGOING");
+        assertThat(detail.get("result")).isNull();
+        assertThat(expOf(duel.targetCharacter())).as("未结算经验").isNull();
+    }
+
+    /** **已退出者**不参与胜负判定、也不结算经验；若未排除 LEFT，这条必红（玩家方仍有人在战）。 */
+    @Test
+    void leftParticipantsAreExcludedFromJudgementAndExperience() {
+        World world = newWorld();
+        String playerToken = createUserAndLogin("it_bt_left_p_" + suffix, Roles.PLAYER);
+        String npcCharacter = newNpcCard(world.token(), "混战 NPC");
+        String aliveCharacter = newPlayerCard(playerToken, "仍在场的玩家");
+        String leftCharacter = newPlayerCard(playerToken, "先离场的玩家");
+        String npcCc = campaignCharacter(world.campaignId(), npcCharacter, "ACTIVE");
+        String aliveCc = campaignCharacter(world.campaignId(), aliveCharacter, "ACTIVE");
+        String leftCc = campaignCharacter(world.campaignId(), leftCharacter, "ACTIVE");
+        String battleId = startBattle(world.token(), world.campaignId(), world.mapId(), 154);
+        addParticipant(world.token(), battleId, npcCc);
+        addParticipant(world.token(), battleId, aliveCc);
+        addParticipant(world.token(), battleId, leftCc);
+        String leftParticipant = participantIdOf(battleId, leftCc);
+        data(leave(world.token(), battleId, leftParticipant));
+
+        String skillId = newSkill("混战技能二");
+        equip(npcCharacter, skillId);
+        setCharacter(npcCharacter, 1, 5, 0, 0, 5, 5, 100, 10, 0);
+        setCharacter(aliveCharacter, 1, 0, 0, 0, 0, 0, 5, 10, 0);
+        setCharacter(leftCharacter, 1, 0, 0, 0, 0, 0, 50, 10, 0);
+
+        data(attack(world.token(), battleId, npcCc, aliveCc, skillId));
+
+        Map<String, Object> detail = detailOf(battleId, world.token());
+        assertThat(detail.get("result")).as("已退出者不计入玩家方在战者").isEqualTo("NPC_WIN");
+        assertThat(expOf(npcCharacter)).isEqualTo(15);
+        assertThat(expOf(aliveCharacter)).isEqualTo(5);
+        assertThat(expOf(leftCharacter)).as("已退出者不结算经验").isNull();
+        assertThat(logCount("BATTLE_EXP_GRANT", leftCharacter)).isZero();
+    }
+
+    /** 自动判定的**触发点**只在实际结算了一次 `SKILL_DAMAGE` 之后（MOVE 不触发，§38.6）。 */
+    @Test
+    void autoJudgementOnlyTriggersAfterSkillDamageAction() {
+        World world = newWorld();
+        String playerToken = createUserAndLogin("it_bt_trigger_p_" + suffix, Roles.PLAYER);
+        Mixed mixed = newMixedBattle(world, playerToken, 155);
+        setCharacter(mixed.npcCharacter(), 1, 0, 0, 0, 0, 0, 10, 10, 0);
+        setCharacter(mixed.playerCharacter(), 1, 0, 0, 0, 0, 0, 0, 10, 0);
+        // 玩家方已在战者全部不可战斗（前置状态用夹具造）
+        jdbc.update("update public.t_campaign_character set combat_status = ? where campaign_character_id = ?",
+                CombatStatuses.UNFIGHTABLE, mixed.playerCc());
+        place(mixed.npcCharacter(), world.mapId(), 0, 0);
+        setCell(world.mapId(), 0, 1, 1, 1);
+
+        assertThat(move(world, mixed.battleId(), mixed.npcCc(), 0, 1).getStatusCode())
+                .as("MOVE 不是判定触发点，正常执行").isEqualTo(HttpStatus.OK);
+        assertThat(detailOf(mixed.battleId(), world.token()).get("status"))
+                .as("只有 MOVE 时不自动判").isEqualTo("ONGOING");
+
+        data(attack(world.token(), mixed.battleId(), mixed.npcCc(), mixed.playerCc(), mixed.skillId()));
+        Map<String, Object> detail = detailOf(mixed.battleId(), world.token());
+        assertThat(detail.get("status")).as("一次 SKILL_DAMAGE 结算后触发判定").isEqualTo("FINISHED");
+        assertThat(detail.get("result")).isEqualTo("NPC_WIN");
+    }
+
+    // ==================== 批次 31：结束战斗（可选 result + 经验） ====================
+
+    /** `finish` 无 body → `ABORTED`：`status = FINISHED`、`expAwards` 空数组、**不结算经验**。 */
+    @Test
+    void finishWithoutBodyAbortsAndSkipsExperience() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 161);
+        setCharacter(duel.actorCharacter(), 2, 0, 0, 0, 0, 0, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 2, 0, 0, 0, 0, 0, 10, 10, 0);
+
+        Map<String, Object> finished = data(finish(world.token(), duel.battleId(), null));
+        assertThat(finished.get("status")).isEqualTo("FINISHED");
+        assertThat(finished.get("result")).as("缺省 → ABORTED").isEqualTo("ABORTED");
+        assertThat(finished.get("endedAt")).isNotNull();
+        assertThat(expAwardsOf(finished)).as("ABORTED 不结算").isEmpty();
+        assertThat(expOf(duel.actorCharacter())).isNull();
+        assertThat(logCount("BATTLE_EXP_GRANT", duel.actorCharacter())).isZero();
+
+        // 空 body `{}` 同样是缺省 → ABORTED
+        Duel second = newDuel(world, 162);
+        Map<String, Object> emptyBody = data(finish(world.token(), second.battleId(), new HashMap<>()));
+        assertThat(emptyBody.get("result")).isEqualTo("ABORTED");
+        assertThat(expAwardsOf(emptyBody)).isEmpty();
+    }
+
+    /** `result` ∈ 四值以外 → `40000`，且**不得改状态**（战斗仍进行中）。 */
+    @Test
+    void finishRejectsInvalidResultAndKeepsBattleOngoing() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 163);
+
+        assertCode(finish(world.token(), duel.battleId(), body("result", "WIN")),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(finish(world.token(), duel.battleId(), body("result", 123)),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+
+        Map<String, Object> detail = detailOf(duel.battleId(), world.token());
+        assertThat(detail.get("status")).as("非法 result 不得结束战斗").isEqualTo("ONGOING");
+        assertThat(detail.get("result")).isNull();
+
+        Map<String, Object> finished = data(finish(world.token(), duel.battleId(), body("result", "DRAW")));
+        assertThat(finished.get("result")).isEqualTo("DRAW");
+    }
+
+    /** 一场战斗只能结束一次：带 body 的第二次 `finish` → `40917`（§38.7 只自动结算一次）。 */
+    @Test
+    void secondFinishIsRejected() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 164);
+        data(finish(world.token(), duel.battleId(), body("result", "DRAW")));
+        assertCode(finish(world.token(), duel.battleId(), body("result", "DRAW")),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_ENDED);
+    }
+
+    /** 平局经验：双方各 `10 + clamp(对手方平均等级 − 本人等级, ±5)`；`expAwards` / 日志全字段。 */
+    @Test
+    void finishWithDrawSettlesExperienceWithLevelDifferenceClamp() {
+        World world = newWorld();
+        String playerToken = createUserAndLogin("it_bt_draw_p_" + suffix, Roles.PLAYER);
+        String npcCharacter = newNpcCard(world.token(), "平局 NPC");
+        String playerCharacter = newPlayerCard(playerToken, "平局玩家");
+        String npcCc = campaignCharacter(world.campaignId(), npcCharacter, "ACTIVE");
+        String playerCc = campaignCharacter(world.campaignId(), playerCharacter, "ACTIVE");
+        String battleId = startBattle(world.token(), world.campaignId(), world.mapId(), 165);
+        addParticipant(world.token(), battleId, npcCc);
+        addParticipant(world.token(), battleId, playerCc);
+        setCharacter(npcCharacter, 1, 0, 0, 0, 0, 0, 10, 10, 0);
+        setCharacter(playerCharacter, 9, 0, 0, 0, 0, 0, 10, 10, 0);
+
+        Map<String, Object> finished = data(finish(world.token(), battleId, body("result", "DRAW")));
+        assertThat(finished.get("result")).isEqualTo("DRAW");
+        List<Map<String, Object>> awards = expAwardsOf(finished);
+        assertThat(awards).hasSize(2);
+        Map<String, Object> npcAward = awardOf(awards, npcCc);
+        Map<String, Object> playerAward = awardOf(awards, playerCc);
+        assertThat(npcAward.get("expAwarded")).as("10 + clamp(9 − 1, ±5) = 15").isEqualTo(15);
+        assertThat(playerAward.get("expAwarded")).as("10 + clamp(1 − 9, ±5) = 5").isEqualTo(5);
+        assertThat(npcAward.get("campaignCharacterId")).isEqualTo(npcCc);
+        assertThat(npcAward.get("characterId")).isEqualTo(npcCharacter);
+        assertThat(npcAward.get("characterName")).isNotNull();
+        assertThat(npcAward.get("expNow")).isEqualTo(15);
+        assertThat(playerAward.get("expNow")).isEqualTo(5);
+        assertThat(expOf(npcCharacter)).isEqualTo(15);
+        assertThat(expOf(playerCharacter)).isEqualTo(5);
+        assertThat(logCount("BATTLE_EXP_GRANT", npcCharacter)).isEqualTo(1);
+    }
+
+    /** 对手方平均等级**向下取整**：玩家方 1 级 + 2 级 → 平均 1；等级差逐人计算。 */
+    @Test
+    void finishPlayerWinUsesOpponentAverageLevelFloored() {
+        World world = newWorld();
+        String playerToken = createUserAndLogin("it_bt_avg_p_" + suffix, Roles.PLAYER);
+        String npcCharacter = newNpcCard(world.token(), "平均等级 NPC");
+        String lowPlayer = newPlayerCard(playerToken, "一级玩家");
+        String highPlayer = newPlayerCard(playerToken, "二级玩家");
+        String npcCc = campaignCharacter(world.campaignId(), npcCharacter, "ACTIVE");
+        String lowCc = campaignCharacter(world.campaignId(), lowPlayer, "ACTIVE");
+        String highCc = campaignCharacter(world.campaignId(), highPlayer, "ACTIVE");
+        String battleId = startBattle(world.token(), world.campaignId(), world.mapId(), 166);
+        for (String cc : List.of(npcCc, lowCc, highCc)) {
+            addParticipant(world.token(), battleId, cc);
+        }
+        setCharacter(npcCharacter, 1, 0, 0, 0, 0, 0, 10, 10, 0);
+        setCharacter(lowPlayer, 1, 0, 0, 0, 0, 0, 10, 10, 0);
+        setCharacter(highPlayer, 2, 0, 0, 0, 0, 0, 10, 10, 0);
+
+        List<Map<String, Object>> awards = expAwardsOf(
+                data(finish(world.token(), battleId, body("result", "PLAYER_WIN"))));
+        assertThat(awardOf(awards, npcCc).get("expAwarded"))
+                .as("负 5 + clamp(floor((1+2)/2) − 1 = 0)").isEqualTo(5);
+        assertThat(awardOf(awards, lowCc).get("expAwarded"))
+                .as("胜 15 + clamp(1 − 1 = 0)").isEqualTo(15);
+        assertThat(awardOf(awards, highCc).get("expAwarded"))
+                .as("胜 15 + clamp(1 − 2 = −1)").isEqualTo(14);
+    }
+
+    /** 显式 `result = ABORTED`（有 body）同样不结算经验。 */
+    @Test
+    void explicitAbortedResultSkipsExperience() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 167);
+        setCharacter(duel.actorCharacter(), 1, 0, 0, 0, 0, 0, 10, 10, 0);
+        Map<String, Object> finished = data(finish(world.token(), duel.battleId(), body("result", "ABORTED")));
+        assertThat(finished.get("result")).isEqualTo("ABORTED");
+        assertThat(expAwardsOf(finished)).isEmpty();
+        assertThat(expOf(duel.actorCharacter())).isNull();
+    }
+
+    // ==================== 批次 31：恢复可战斗 / 经验补发（战役角色卡侧） ====================
+
+    /**
+     * 恢复可战斗：`combat_status = FIGHTABLE`、生命值 `≤ 0`（含 NULL）置 1、
+     * 写 `BATTLE_COMBAT_RESTORE` 日志（`target_type = CAMPAIGN_CHARACTER`）；幂等。
+     */
+    @Test
+    void restoreCombatSetsFightableAndFloorsHealthWithLog() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 171);
+        setCharacter(duel.actorCharacter(), 1, 5, 0, 0, 5, 5, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 5, 10, 0);
+        data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(combatStatusOf(duel.targetCc())).isEqualTo(CombatStatuses.UNFIGHTABLE);
+        assertThat(healthOf(duel.targetCharacter())).isEqualTo(0);
+
+        Map<String, Object> restored = data(restoreCombat(world.token(), world.campaignId(), duel.targetCc()));
+        assertThat(restored.get("campaignCharacterId")).isEqualTo(duel.targetCc());
+        assertThat(restored.get("combatStatus")).as("恢复可战斗").isEqualTo(CombatStatuses.FIGHTABLE);
+        assertThat(healthOf(duel.targetCharacter())).as("生命 ≤ 0 → 置 1").isEqualTo(1);
+        assertThat(logCount("BATTLE_COMBAT_RESTORE", duel.targetCc())).isEqualTo(1);
+        assertThat(lastLogDetail("BATTLE_COMBAT_RESTORE", duel.targetCc()))
+                .contains("\"healthBefore\":0").contains("\"healthAfter\":1");
+        assertThat(jdbc.queryForObject("select target_type from public.t_operation_log"
+                        + " where action_type = ? and target_id = ?", String.class,
+                        "BATTLE_COMBAT_RESTORE", duel.targetCc()))
+                .as("契约 §38.3 明写 target_type = CAMPAIGN_CHARACTER").isEqualTo("CAMPAIGN_CHARACTER");
+
+        // 幂等：再调 200、状态与血量不再变
+        Map<String, Object> again = data(restoreCombat(world.token(), world.campaignId(), duel.targetCc()));
+        assertThat(again.get("combatStatus")).isEqualTo(CombatStatuses.FIGHTABLE);
+        assertThat(healthOf(duel.targetCharacter())).isEqualTo(1);
+
+        // 负生命值同样置 1
+        jdbc.update("update public.t_character set health_point = -3 where character_id = ?", duel.targetCharacter());
+        jdbc.update("update public.t_campaign_character set combat_status = ? where campaign_character_id = ?",
+                CombatStatuses.UNFIGHTABLE, duel.targetCc());
+        data(restoreCombat(world.token(), world.campaignId(), duel.targetCc()));
+        assertThat(healthOf(duel.targetCharacter())).isEqualTo(1);
+    }
+
+    /** 恢复可战斗的归属校验：别的店家 `40302`、玩家 `40300`、匿名 `401`、别战役角色卡 `40414`、无战役 `40411`。 */
+    @Test
+    void restoreCombatRequiresCampaignShopAndCampaignCharacter() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 172);
+
+        String otherShop = createShopAndLogin("it_bt_restore_s_" + suffix);
+        assertCode(restoreCombat(otherShop, world.campaignId(), duel.actorCc()),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        String player = createUserAndLogin("it_bt_restore_p_" + suffix, Roles.PLAYER);
+        assertCode(restoreCombat(player, world.campaignId(), duel.actorCc()),
+                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+        assertCode(restoreCombat(null, world.campaignId(), duel.actorCc()),
+                HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED);
+
+        World other = newWorldFor(world.token(), 3, 3);
+        String foreignCc = campaignCharacter(other.campaignId(),
+                newNpcCard(world.token(), "外团角色"), "ACTIVE");
+        assertCode(restoreCombat(world.token(), world.campaignId(), foreignCc),
+                HttpStatus.NOT_FOUND, ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);
+        assertCode(restoreCombat(world.token(), "no_such_campaign_" + suffix, duel.actorCc()),
+                HttpStatus.NOT_FOUND, ErrorCode.CAMPAIGN_NOT_FOUND);
+    }
+
+    /** 恢复可战斗只判「属于本战役」：**已停用的战役角色卡行**同样可以恢复（Lead 裁定）。 */
+    @Test
+    void restoreCombatWorksForInactiveCampaignCharacterRow() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 173);
+        jdbc.update("update public.t_campaign_character set status = ?, combat_status = ?"
+                        + " where campaign_character_id = ?",
+                "INACTIVE", CombatStatuses.UNFIGHTABLE, duel.targetCc());
+
+        Map<String, Object> restored = data(restoreCombat(world.token(), world.campaignId(), duel.targetCc()));
+        assertThat(restored.get("combatStatus")).isEqualTo(CombatStatuses.FIGHTABLE);
+        assertThat(restored.get("status")).as("恢复可战斗不改动战役角色卡自身的在用 / 停用状态").isEqualTo("INACTIVE");
+    }
+
+    /**
+     * 经验补发：`exp = max(0, exp + amount)`、写 `CHAR_EXP_ADJUST` 日志；
+     * `expAwarded` = **实际生效增量**（被夹小后与请求的 amount 不同）。
+     */
+    @Test
+    void expAdjustClampsAtZeroAndWritesAuditLog() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 174);
+        jdbc.update("update public.t_character set exp = 10 where character_id = ?", duel.actorCharacter());
+
+        Map<String, Object> adjusted = data(adjustExp(world.token(), world.campaignId(), duel.actorCc(), 5, "补发奖励"));
+        assertThat(adjusted.get("campaignCharacterId")).isEqualTo(duel.actorCc());
+        assertThat(adjusted.get("characterId")).isEqualTo(duel.actorCharacter());
+        assertThat(adjusted.get("characterName")).isNotNull();
+        assertThat(adjusted.get("expAwarded")).isEqualTo(5);
+        assertThat(adjusted.get("expNow")).isEqualTo(15);
+        assertThat(expOf(duel.actorCharacter())).isEqualTo(15);
+        assertThat(logCount("CHAR_EXP_ADJUST", duel.actorCc())).isEqualTo(1);
+        assertThat(lastLogDetail("CHAR_EXP_ADJUST", duel.actorCc()))
+                .contains("\"amount\":5")
+                .contains("\"reason\":\"补发奖励\"")
+                .contains("\"expBefore\":10")
+                .contains("\"expAfter\":15");
+
+        Map<String, Object> clamped = data(adjustExp(world.token(), world.campaignId(), duel.actorCc(), -100, "扣回"));
+        assertThat(clamped.get("expAwarded")).as("实际生效增量 = 0 − 15").isEqualTo(-15);
+        assertThat(clamped.get("expNow")).isEqualTo(0);
+        assertThat(expOf(duel.actorCharacter())).isZero();
+
+        // exp 未初始化（NULL）按 0 读
+        jdbc.update("update public.t_character set exp = null where character_id = ?", duel.actorCharacter());
+        Map<String, Object> fromNull = data(adjustExp(world.token(), world.campaignId(), duel.actorCc(), 7, null));
+        assertThat(fromNull.get("expAwarded")).isEqualTo(7);
+        assertThat(fromNull.get("expNow")).isEqualTo(7);
+    }
+
+    /** 经验补发的校验：`amount` 缺失 / 0 / 非整数 → `40000`；别战役角色卡 `40414`；权限矩阵。 */
+    @Test
+    void expAdjustRejectsInvalidAmountAndForeignTarget() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 175);
+
+        assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), null, null),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), 0, null),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), "abc", null),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), 1.5, null),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+
+        World other = newWorldFor(world.token(), 3, 3);
+        String foreignCc = campaignCharacter(other.campaignId(),
+                newNpcCard(world.token(), "外团补发角色"), "ACTIVE");
+        assertCode(adjustExp(world.token(), world.campaignId(), foreignCc, 1, null),
+                HttpStatus.NOT_FOUND, ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);
+
+        String otherShop = createShopAndLogin("it_bt_exp_s_" + suffix);
+        assertCode(adjustExp(otherShop, world.campaignId(), duel.actorCc(), 1, null),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        String player = createUserAndLogin("it_bt_exp_p_" + suffix, Roles.PLAYER);
+        assertCode(adjustExp(player, world.campaignId(), duel.actorCc(), 1, null),
+                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+    }
+
     // ==================== 夹具 ====================
 
     /** 一套"店家 + 已发布且已上架的剧本 + 战役 + n×m 地图"。 */
@@ -823,12 +1695,73 @@ class BattleFlowTest extends AbstractApiTest {
                 .get("characterId").toString();
     }
 
+    /** 建玩家角色卡（批次 31 的自动判定 / 经验用例需要 `CHARACTER_KIND = PLAYER` 的一方）。 */
+    private String newPlayerCard(String token, String name) {
+        return data(post("/api/characters", body("characterName", name + "_" + suffix), token))
+                .get("characterId").toString();
+    }
+
+    /** 把玩家拉进战役（在团成员才能读战斗 / 增益）。 */
+    private void joinCampaign(World world, String memberToken) {
+        ResponseEntity<Map> resp = post("/api/campaigns/" + world.campaignId() + "/members",
+                body("userId", userIdOf(memberToken)), world.token());
+        assertThat(resp.getStatusCode()).as("拉人进战役应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+    }
+
     private String newSkill(String name) {
+        return newSkill(name, "ENABLED");
+    }
+
+    private String newSkill(String name, String status) {
         String skillId = newId("s");
         jdbc.update("insert into public.t_skill (skill_id, skill_name, status, created_at, updated_at)"
-                + " values (?, ?, ?, ?, ?)", skillId, name + "_" + suffix, "ENABLED",
+                + " values (?, ?, ?, ?, ?)", skillId, name + "_" + suffix, status,
                 LocalDateTime.now(), LocalDateTime.now());
         return skillId;
+    }
+
+    /** 物品定义（批次 31 有效属性夹具：直接落库造前置状态，物品写接口由 ItemDefinitionFlowTest 覆盖）。 */
+    private String newItem(String name, String status) {
+        String itemId = newId("it");
+        jdbc.update("insert into public.t_item (item_id, item_name, item_type, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?)",
+                itemId, name + "_" + suffix, "WEAPON", status, LocalDateTime.now(), LocalDateTime.now());
+        return itemId;
+    }
+
+    private void addItemAttr(String itemId, String attrCode, int value, String status) {
+        jdbc.update("insert into public.t_attr_value"
+                        + " (attr_value_id, owner_type, owner_id, attr_code, num_value, status,"
+                        + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
+                newId("av"), "ITEM", itemId, attrCode, value, status,
+                LocalDateTime.now(), LocalDateTime.now());
+    }
+
+    /** 角色物品行：`equipSlot = null` = 散放；`status` 取字典 `HOLD_STATUS`（HELD / REMOVED）。 */
+    private void addCharacterItem(String characterId, String itemId, String equipSlot, String status) {
+        jdbc.update("insert into public.t_character_item"
+                        + " (character_item_id, character_id, item_id, equip_slot, quantity, status,"
+                        + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
+                newId("ci"), characterId, itemId, equipSlot, 1, status,
+                LocalDateTime.now(), LocalDateTime.now());
+    }
+
+    /** 一套「NPC 一方 + 玩家一方」的战斗（批次 31 自动判定 / 经验用例的夹具）。 */
+    private record Mixed(String battleId, String npcCc, String playerCc,
+                         String npcCharacter, String playerCharacter, String skillId) {
+    }
+
+    private Mixed newMixedBattle(World world, String playerToken, int seed) {
+        String npcCharacter = newNpcCard(world.token(), "混战 NPC");
+        String playerCharacter = newPlayerCard(playerToken, "混战玩家");
+        String npcCc = campaignCharacter(world.campaignId(), npcCharacter, "ACTIVE");
+        String playerCc = campaignCharacter(world.campaignId(), playerCharacter, "ACTIVE");
+        String battleId = startBattle(world.token(), world.campaignId(), world.mapId(), seed);
+        addParticipant(world.token(), battleId, npcCc);
+        addParticipant(world.token(), battleId, playerCc);
+        String skillId = newSkill("混战技能");
+        equip(npcCharacter, skillId);
+        return new Mixed(battleId, npcCc, playerCc, npcCharacter, playerCharacter, skillId);
     }
 
     private void equip(String characterId, String skillId) {
@@ -926,11 +1859,109 @@ class BattleFlowTest extends AbstractApiTest {
 
     private ResponseEntity<Map> attack(World world, Duel duel, String actorCc, String targetCc,
                                        String skillId, String token) {
-        return post("/api/battles/" + duel.battleId() + "/actions", body(
+        return attack(token, duel.battleId(), actorCc, targetCc, skillId);
+    }
+
+    private ResponseEntity<Map> attack(String token, String battleId, String actorCc,
+                                       String targetCc, String skillId) {
+        return post("/api/battles/" + battleId + "/actions", body(
                 "actionType", "SKILL_DAMAGE",
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
                 "skillId", skillId), token);
+    }
+
+    private ResponseEntity<Map> nextRound(String token, String battleId) {
+        return post("/api/battles/" + battleId + "/rounds/next", null, token);
+    }
+
+    private ResponseEntity<Map> finish(String token, String battleId, Map<String, Object> body) {
+        return post("/api/battles/" + battleId + "/finish", body, token);
+    }
+
+    private ResponseEntity<Map> applyBuff(String token, String battleId, String targetCampaignCharacterId,
+                                          String attrCode, Object modifierValue, String sourceType,
+                                          String sourceId, Object remainingRounds) {
+        return post("/api/battles/" + battleId + "/buffs", body(
+                "targetCampaignCharacterId", targetCampaignCharacterId,
+                "attrCode", attrCode,
+                "modifierValue", modifierValue,
+                "sourceType", sourceType,
+                "sourceId", sourceId,
+                "remainingRounds", remainingRounds), token);
+    }
+
+    private ResponseEntity<Map> leave(String token, String battleId, String participantId) {
+        return post("/api/battles/" + battleId + "/participants/" + participantId + "/leave", null, token);
+    }
+
+    private ResponseEntity<Map> restoreCombat(String token, String campaignId, String campaignCharacterId) {
+        return post("/api/campaigns/" + campaignId + "/characters/" + campaignCharacterId + "/restore-combat",
+                null, token);
+    }
+
+    private ResponseEntity<Map> adjustExp(String token, String campaignId, String campaignCharacterId,
+                                          Object amount, String reason) {
+        return post("/api/campaigns/" + campaignId + "/characters/" + campaignCharacterId + "/exp",
+                body("amount", amount, "reason", reason), token);
+    }
+
+    private Map<String, Object> detailOf(String battleId, String token) {
+        return data(get("/api/battles/" + battleId, token));
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> participantsOfDetail(Map<String, Object> detailView) {
+        Object participants = detailView.get("participants");
+        assertThat(participants).as("战斗详情应当有 participants").isInstanceOf(List.class);
+        return (List<Map<String, Object>>) participants;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> expAwardsOf(Map<String, Object> finishView) {
+        Object awards = finishView.get("expAwards");
+        assertThat(awards).as("finish 响应应当有 expAwards 数组").isInstanceOf(List.class);
+        return (List<Map<String, Object>>) awards;
+    }
+
+    private Map<String, Object> awardOf(List<Map<String, Object>> awards, String campaignCharacterId) {
+        return awards.stream()
+                .filter(row -> campaignCharacterId.equals(row.get("campaignCharacterId")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("expAwards 里没有 " + campaignCharacterId));
+    }
+
+    private String participantIdOf(String battleId, String campaignCharacterId) {
+        return jdbc.queryForObject("select participant_id from public.t_battle_participant"
+                        + " where battle_id = ? and campaign_character_id = ?",
+                String.class, battleId, campaignCharacterId);
+    }
+
+    private Integer expOf(String characterId) {
+        return jdbc.queryForObject("select exp from public.t_character where character_id = ?",
+                Integer.class, characterId);
+    }
+
+    private Integer healthOf(String characterId) {
+        return jdbc.queryForObject("select health_point from public.t_character where character_id = ?",
+                Integer.class, characterId);
+    }
+
+    private String combatStatusOf(String campaignCharacterId) {
+        return jdbc.queryForObject("select combat_status from public.t_campaign_character"
+                + " where campaign_character_id = ?", String.class, campaignCharacterId);
+    }
+
+    private int logCount(String actionType, String targetId) {
+        return jdbc.queryForObject("select count(*) from public.t_operation_log"
+                + " where action_type = ? and target_id = ?", Integer.class, actionType, targetId);
+    }
+
+    private String lastLogDetail(String actionType, String targetId) {
+        List<String> details = jdbc.queryForList("select detail from public.t_operation_log"
+                        + " where action_type = ? and target_id = ? order by created_at desc, log_id desc",
+                String.class, actionType, targetId);
+        return details.isEmpty() ? null : details.get(0);
     }
 
     private ResponseEntity<Map> move(World world, Duel duel, String actorCc, int rowNo, int colNo) {

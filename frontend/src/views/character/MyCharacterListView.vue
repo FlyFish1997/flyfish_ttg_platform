@@ -279,6 +279,7 @@ const detailRows = computed<{ label: string; value: string; testid?: string }[]>
     { label: '职业', value: professionNameOf(c.professionId) },
     // ---- 数值（批次 21 · D35）：建卡给了就填、没给仍是「—」（§28.2 修订 §25.4）----
     { label: '等级', value: num(c.level), testid: 'my-card-detail-level' },
+    { label: '经验', value: num(c.exp), testid: 'my-card-detail-exp' },
     { label: '力量', value: num(c.strength), testid: 'my-card-detail-strength' },
     { label: '体质', value: num(c.constitution), testid: 'my-card-detail-constitution' },
     { label: '精神', value: num(c.spirit), testid: 'my-card-detail-spirit' },
@@ -692,6 +693,12 @@ onMounted(() => {
         </el-table-column>
         <el-table-column label="等级" width="80">
           <template #default="{ row }">{{ num(row.level) }}</template>
+        </el-table-column>
+        <el-table-column label="经验" width="90">
+          <template #default="{ row }">
+            <!-- 批次 31 · §38.8：战斗结束自动结算的经验写 T_CHARACTER.exp，玩家要能在这页看到（null 显示「—」） -->
+            <span data-testid="my-card-exp">{{ num(row.exp) }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="性别" width="100">
           <template #default="{ row }">{{ dict.label('GENDER', row.gender) || '—' }}</template>

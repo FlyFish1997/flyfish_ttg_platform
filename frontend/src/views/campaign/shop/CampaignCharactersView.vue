@@ -10,7 +10,7 @@ import { auth } from '../../../stores/auth'
 import PositionDialog from '../../../components/position/PositionDialog.vue'
 
 /**
- * 战役角色卡（店家侧，契约 §18）。
+ * 战役角色卡（店家侧，契约 §18 + **批次 31 · §38.8 的两个店家入口**）。
  *
  * 三条口径写死在界面上（都是 §18 冻结的，不是我发明的规则）：
  * 1. **店家只放自己名下的 NPC 卡**（R3 / §18.3）：下拉只列 `npcApi.listMine()` 里**已启用**的卡
@@ -19,6 +19,10 @@ import PositionDialog from '../../../components/position/PositionDialog.vue'
  *    响应里的 `status` 是 `INACTIVE`。界面**照响应显示**，并给一句"为什么"，不自己猜；
  * 3. **启停只有卡主能做**（R9）：不是卡主 → `40302`。**玩家的卡一律不给按钮**——
  *    界面不该摆一个必然被拒的按钮。
+ *
+ * 批次 31（§38.8 第二段）在本页补两个**店家 / 管理员**入口（不新增路由）：
+ * - **恢复可战斗**（`POST .../restore-combat`，§38.3 第 4 个新端点）：只对「不可战斗」的行出现；
+ * - **经验补发**（`POST .../exp`，§38.3 第 5 个新端点）：数量（可负、非 0）+ 原因。
  */
 const route = useRoute()
 const router = useRouter()
@@ -46,6 +50,18 @@ const positionVisible = ref(false)
 const positionCharacterId = ref('')
 const positionCharacterName = ref('')
 
+// ---------- 批次 31 · §38.8：恢复可战斗 / 经验补发（店家 / 管理员入口） ----------
+/** 最近一次「恢复可战斗」的结果提示（持久显示，不靠一闪而过的 message）。 */
+const restoreHint = ref('')
+/** 经验补发弹窗：目标行 + 数量（可负、非 0）+ 原因。 */
+const expVisible = ref(false)
+const expRow = ref<CampaignCharacterView | null>(null)
+const expAmount = ref<number | undefined>(undefined)
+const expReason = ref('')
+const expSubmitting = ref(false)
+/** 最近一次经验补发的回执（`expNow` 来自 `ExpAdjustView`——列表视图本身不带经验字段）。 */
+const expHint = ref('')
+
 function openPosition(row: CampaignCharacterView): void {
   positionCharacterId.value = row.characterId
   positionCharacterName.value = row.characterName ?? ''
@@ -62,15 +78,17 @@ const addedCharacterIds = computed(() => new Set(rows.value.map((r) => r.charact
 function hintOf(code: number): string {
   switch (code) {
     case 40000:
-      return '参数不合法：请求里必须带 characterId'
+      return '参数不合法：放卡必须带 characterId；经验补发的 amount 必须是整数且非 0（可为负）'
     case 40300:
-      return '需要店家（或管理员）账号才能放卡'
+      return '需要店家（或管理员）账号才能做这个操作'
     case 40302:
       return '不是这张卡的卡主——店家只能放自己名下的 NPC 卡，玩家的卡由玩家自己在「我的战役」里放'
     case 40406:
       return '角色卡不存在，或它的类别不是已知的两种（NPC / 玩家角色）'
     case 40411:
       return '战役不存在，或你不是它的店家 / 成员'
+    case 40414:
+      return '目标不是这个战役的角色卡（恢复可战斗 / 经验补发都要求目标在本战役里）'
     case 40902:
       return '当前状态不允许这个操作：卡必须是「已启用」（草稿卡请先启用），已完结 / 已取消的战役只能看'
     case 40919:
@@ -116,7 +134,12 @@ const rowViews = computed(() =>
     combatLabel: r.combatStatus ? dict.label('CAMPAIGN_COMBAT_STATUS', r.combatStatus) : '—',
     combatStyle: r.combatStatus ? tagStyle('CAMPAIGN_COMBAT_STATUS', r.combatStatus) : {},
     statusCode: r.status,
-    canToggle: canToggle(r)
+    canToggle: canToggle(r),
+    /**
+     * 「恢复可战斗」（§38.3）只对**不可战斗**的行出现：可战斗时后端是幂等 200，
+     * 摆一个点了也不改变状态的按钮等于骗人。
+     */
+    canRestore: r.combatStatus === 'UNFIGHTABLE'
   }))
 )
 
@@ -224,6 +247,78 @@ function confirmToggle(row: CampaignCharacterView): void {
     .catch(() => undefined)
 }
 
+// ---------- 批次 31 · §38.3 第 4 / 5 个新端点：恢复可战斗 / 经验补发 ----------
+
+/**
+ * 恢复可战斗（店家手动，§38.3）：置 `combat_status = FIGHTABLE`，且**当前生命值 ≤ 0 时置 1**
+ * （否则派生规则会立刻再判不可战斗）。已经是可战斗 → 幂等 200；写操作日志 `BATTLE_COMBAT_RESTORE`。
+ */
+async function doRestoreCombat(row: CampaignCharacterView): Promise<void> {
+  restoreHint.value = ''
+  acting.value = true
+  errorText.value = ''
+  try {
+    const updated = await campaignCharacterApi.restoreCombat(campaignId.value, row.campaignCharacterId)
+    restoreHint.value =
+      `「${updated.characterName ?? row.characterName ?? row.characterId}」已恢复为` +
+      `${dict.label('CAMPAIGN_COMBAT_STATUS', updated.combatStatus) || updated.combatStatus}` +
+      '（生命值 ≤ 0 时已置为 1；操作已写日志 BATTLE_COMBAT_RESTORE）'
+    ElMessage.success(restoreHint.value)
+    await loadRows()
+  } catch (e) {
+    fail(e)
+  } finally {
+    acting.value = false
+  }
+}
+
+function openExpDialog(row: CampaignCharacterView): void {
+  expRow.value = row
+  expAmount.value = undefined
+  expReason.value = ''
+  expHint.value = ''
+  expVisible.value = true
+}
+
+/**
+ * 经验补发 / 调整（§38.3）：`amount` 整型且**非 0**（可为负），后端算 `exp = max(0, exp + amount)`。
+ * 响应 `ExpAdjustView` 带 `expNow`——列表视图本身不带经验字段，所以回执只在本页提示条里显示。
+ */
+async function submitExpAdjust(): Promise<void> {
+  const row = expRow.value
+  if (!row) {
+    return
+  }
+  const amount = expAmount.value
+  if (amount === undefined || amount === null) {
+    ElMessage.warning('请填经验数量（整数，可为负）')
+    return
+  }
+  if (!Number.isInteger(amount) || amount === 0) {
+    ElMessage.warning('经验数量必须是非 0 整数（契约 §38.3，否则后端 40000）')
+    return
+  }
+  expSubmitting.value = true
+  expHint.value = ''
+  try {
+    const reason = expReason.value.trim()
+    const adjusted = await campaignCharacterApi.adjustExp(campaignId.value, row.campaignCharacterId, {
+      amount,
+      ...(reason ? { reason } : {})
+    })
+    expHint.value =
+      `已调整经验：${adjusted.expAwarded > 0 ? '+' : ''}${adjusted.expAwarded}` +
+      `${reason ? `（原因：${reason}）` : ''}，` +
+      `「${adjusted.characterName ?? row.characterName ?? row.characterId}」现在经验 ${adjusted.expNow}`
+    ElMessage.success(expHint.value)
+    expVisible.value = false
+  } catch (e) {
+    fail(e)
+  } finally {
+    expSubmitting.value = false
+  }
+}
+
 watch(
   () => campaignId.value,
   () => {
@@ -329,14 +424,21 @@ watch(
         </el-table-column>
         <el-table-column label="战斗状态" width="120">
           <template #default="{ row }">
-            <el-tag v-if="row.combatStatus" size="small" :style="row.combatStyle">{{ row.combatLabel }}</el-tag>
+            <el-tag
+              v-if="row.combatStatus"
+              size="small"
+              :style="row.combatStyle"
+              data-testid="cc-combat-status"
+            >
+              {{ row.combatLabel }}
+            </el-tag>
             <span v-else>—</span>
           </template>
         </el-table-column>
         <el-table-column label="加入时间" width="180">
           <template #default="{ row }">{{ fmtDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="200" fixed="right">
+        <el-table-column label="操作" width="330" fixed="right">
           <template #default="{ row }">
             <!-- 批次 26（§33.4 / D16）：给自己的 NPC 卡放位（玩家卡不在这页放位） -->
             <el-button
@@ -358,7 +460,30 @@ watch(
             >
               {{ row.statusCode === 'ACTIVE' ? '停用' : '启用' }}
             </el-button>
-            <el-text v-else size="small" type="info">—</el-text>
+            <!--
+              批次 31 · §38.3：恢复可战斗（店家手动）。**只对「不可战斗」的行出现**——
+              可战斗时后端是幂等 200，摆一个点了也不改变状态的按钮等于骗人。
+            -->
+            <el-button
+              v-if="row.canRestore"
+              link
+              type="success"
+              :loading="acting"
+              data-testid="cc-restore-combat"
+              @click="doRestoreCombat(row)"
+            >
+              恢复可战斗
+            </el-button>
+            <!-- 批次 31 · §38.3：经验补发 / 调整（数量 + 原因；数量可负、非 0） -->
+            <el-button
+              link
+              type="warning"
+              data-testid="cc-exp-adjust"
+              @click="openExpDialog(row)"
+            >
+              经验补发
+            </el-button>
+            <el-text v-if="!row.canToggle && !row.canRestore" size="small" type="info">—</el-text>
           </template>
         </el-table-column>
 
@@ -367,12 +492,68 @@ watch(
         </template>
       </el-table>
 
+      <!-- 批次 31：两个新写端点的持久回执（message 一闪而过，判据要能读到可见文本）。
+           `data-testid` 放在原生 div 上而不是 `el-alert` 上：`el-alert` 的根是 `<Transition>`。 -->
+      <div v-if="restoreHint" data-testid="cc-restore-hint" class="alert mt12">
+        <el-alert type="success" :closable="false" :title="restoreHint" />
+      </div>
+      <div v-if="expHint" data-testid="cc-exp-hint" class="alert mt12">
+        <el-alert type="success" :closable="false" :title="expHint" />
+      </div>
+
       <el-text size="small" type="info" class="note">
         启停只有<b>卡主</b>能做（契约 §18.3 R9）：所以玩家的卡在这页<b>没有</b>启停按钮——点了也会被后端拒
         <b>40302</b>。玩家的卡由玩家在「我的战役」里自己放、自己启停。「站位」= 放位 / 移动 / 离场
         （批次 26 · §33.4），只对自己名下的 NPC 卡出现。
+        「恢复可战斗」（§38.3）= 店家手动把<b>不可战斗</b>的卡改回可战斗（生命 ≤ 0 时置 1）；
+        「经验补发」= 给本战役任意角色卡加 / 减经验（`exp = max(0, exp + amount)`，不触发升级）。
       </el-text>
     </el-card>
+
+    <!-- 经验补发弹窗（§38.3 第 5 个新端点） -->
+    <el-dialog
+      v-model="expVisible"
+      :title="`经验补发：${expRow?.characterName ?? expRow?.characterId ?? ''}`"
+      width="520px"
+      data-testid="cc-exp-dialog"
+    >
+      <el-form label-width="96px">
+        <el-form-item label="数量">
+          <el-input-number
+            v-model="expAmount"
+            :precision="0"
+            :step="1"
+            data-testid="cc-exp-amount"
+            placeholder="整数，可负、非 0"
+          />
+        </el-form-item>
+        <el-form-item label="原因">
+          <el-input
+            v-model="expReason"
+            maxlength="200"
+            show-word-limit
+            data-testid="cc-exp-reason"
+            placeholder="选填（会写进操作日志的 detail）"
+          />
+        </el-form-item>
+      </el-form>
+      <el-alert
+        type="info"
+        :closable="false"
+        title="口径（§38.3）：amount 是非 0 整数（可为负）；exp = max(0, exp + amount)；只累加经验、不触发升级；每次写一行 CHAR_EXP_ADJUST 操作日志。"
+      />
+      <template #footer>
+        <el-button @click="expVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="expSubmitting"
+          data-testid="cc-exp-submit"
+          @click="submitExpAdjust"
+        >
+          确认补发
+        </el-button>
+      </template>
+    </el-dialog>
 
     <PositionDialog
       v-model="positionVisible"

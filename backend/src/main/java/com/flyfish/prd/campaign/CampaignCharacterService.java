@@ -8,6 +8,9 @@ import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.character.CharacterStatuses;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.operationlog.OperationLogActions;
+import com.flyfish.prd.operationlog.OperationLogService;
+import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.user.UserEntity;
 import com.flyfish.prd.user.UserRepository;
 import com.flyfish.prd.user.UserService;
@@ -19,6 +22,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -58,19 +62,22 @@ public class CampaignCharacterService {
     private final CharacterService characterService;
     private final CharacterRepository characterRepository;
     private final UserRepository userRepository;
+    private final OperationLogService operationLogService;
 
     public CampaignCharacterService(CampaignCharacterRepository repository,
                                     CampaignRepository campaignRepository,
                                     CampaignService campaignService,
                                     CharacterService characterService,
                                     CharacterRepository characterRepository,
-                                    UserRepository userRepository) {
+                                    UserRepository userRepository,
+                                    OperationLogService operationLogService) {
         this.repository = repository;
         this.campaignRepository = campaignRepository;
         this.campaignService = campaignService;
         this.characterService = characterService;
         this.characterRepository = characterRepository;
         this.userRepository = userRepository;
+        this.operationLogService = operationLogService;
     }
 
     // ---------- 加卡 ----------
@@ -197,7 +204,149 @@ public class CampaignCharacterService {
         return toView(row);
     }
 
+    // ---------- 恢复可战斗 / 经验补发（批次 31 / D42，契约 §38.3） ----------
+
+    /**
+     * **恢复可战斗**（店家 / 管理员）：置 `combat_status = FIGHTABLE`，且当前生命值
+     * `≤ 0`（或未初始化 `NULL`——读作 0）时置 1，避免「刚恢复又被判不可战斗」。
+     *
+     * 判定顺序：战役存在 → `40411`；不是该战役店家 / 管理员 → `40302`；
+     * 目标必须是本战役角色卡 → `40414`（契约 §38.3 只要求「属于本战役」，
+     * **不额外要求行是「在用」**——Lead 裁定）。
+     *
+     * **幂等**：已经是可战斗再调仍 `200`（状态与血量不再变），但每次成功调用都写一行
+     * `BATTLE_COMBAT_RESTORE` 操作日志（Lead 裁定：重复调用也留痕）。
+     * 返回既有形状 `CampaignCharacterView`。
+     */
+    @Transactional
+    public CampaignCharacterDtos.CampaignCharacterView restoreCombat(
+            String campaignId, String campaignCharacterId, String operatorId) {
+        requireCampaignForShopWrite(campaignId, operatorId);                                 // 40411 / 40302
+        CampaignCharacterEntity row = requireRowOfCampaign(campaignId, campaignCharacterId); // 40414
+
+        String combatStatusBefore = row.getCombatStatus();
+        CharacterEntity character = row.getCharacterId() == null ? null
+                : characterRepository.findById(row.getCharacterId()).orElse(null);
+        Integer healthBefore = character == null ? null : character.getHealthPoint();
+
+        LocalDateTime now = LocalDateTime.now();
+        row.setCombatStatus(CombatStatuses.FIGHTABLE);
+        row.setUpdatedAt(now);
+        Integer healthAfter = healthBefore;
+        if (character != null && (healthBefore == null || healthBefore <= 0)) {
+            character.setHealthPoint(1);
+            character.setUpdatedAt(now);
+            healthAfter = 1;
+        }
+
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("campaignId", campaignId);
+        detail.put("characterId", row.getCharacterId());
+        detail.put("combatStatusBefore", combatStatusBefore);
+        detail.put("healthBefore", healthBefore);
+        detail.put("healthAfter", healthAfter);
+        operationLogService.record(operatorId, OperationLogActions.BATTLE_COMBAT_RESTORE,
+                OperationLogActions.TARGET_CAMPAIGN_CHARACTER, campaignCharacterId, detail);
+
+        return toView(row);
+    }
+
+    /**
+     * **手动补发 / 调整经验**（店家 / 管理员，契约 §38.3 第 5 行）：
+     * `amount` 整型且非 0（可为负，否则 `40000`）；`exp = max(0, exp + amount)`；
+     * 目标必须是本战役角色卡 → `40414`；写 `CHAR_EXP_ADJUST` 日志（含 `amount` / `reason` /
+     * `expBefore` / `expAfter`）；返回 `ExpAdjustView`。
+     *
+     * `expAwarded` 取**实际生效增量**（`expAfter − expBefore`）：`exp` 被 `max(0, …)` 夹小时
+     * 它与请求里的 `amount` 不同（Lead 裁定，见 `CampaignCharacterDtos.ExpAdjustView`）。
+     */
+    @Transactional
+    public CampaignCharacterDtos.ExpAdjustView adjustExp(
+            String campaignId, String campaignCharacterId, String operatorId,
+            CampaignCharacterDtos.ExpAdjustRequest request) {
+        requireCampaignForShopWrite(campaignId, operatorId);                                 // 40411 / 40302
+        CampaignCharacterEntity row = requireRowOfCampaign(campaignId, campaignCharacterId); // 40414
+        int amount = requireExpAmount(request == null ? null : request.amount());            // 40000
+        String reason = request == null ? null : request.reason();
+        CharacterEntity character = characterRepository.findById(row.getCharacterId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "这一行的角色卡已经不存在了"));
+
+        LocalDateTime now = LocalDateTime.now();
+        int expBefore = character.getExp() == null ? 0 : character.getExp();
+        long computed = (long) expBefore + amount;
+        int expAfter = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, computed));
+        character.setExp(expAfter);
+        character.setUpdatedAt(now);
+
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("campaignId", campaignId);
+        detail.put("characterId", character.getCharacterId());
+        detail.put("amount", amount);
+        detail.put("reason", reason);
+        detail.put("expBefore", expBefore);
+        detail.put("expAfter", expAfter);
+        operationLogService.record(operatorId, OperationLogActions.CHAR_EXP_ADJUST,
+                OperationLogActions.TARGET_CAMPAIGN_CHARACTER, campaignCharacterId, detail);
+
+        return new CampaignCharacterDtos.ExpAdjustView(
+                campaignCharacterId, character.getCharacterId(), character.getCharacterName(),
+                expAfter - expBefore, expAfter);
+    }
+
     // ---------- 规则 ----------
+
+    /**
+     * 战役写权限（批次 31 的两个新端点）：**该战役的店家 / 管理员**。
+     *
+     * 三段判定与 `BattleService#requireBattleWritable` 同形：战役不存在 → `40411`；
+     * 是店家 / 管理员但不是这个战役的 → `40302`；其余（控制器已挡玩家，理论上到不了）→ `40411`。
+     * 管理员**不特殊**：只有当他本身就是该战役的 `shop_id` 时才放行（与既有 `requireOwned`、
+     * §18.3 R3 的注一致）。
+     */
+    private CampaignEntity requireCampaignForShopWrite(String campaignId, String userId) {
+        CampaignEntity campaign = campaignRepository.findById(campaignId)
+                .orElseThrow(() -> new BizException(ErrorCode.CAMPAIGN_NOT_FOUND));       // 40411
+        if (campaign.getShopId().equals(userId)) {
+            return campaign;
+        }
+        if (isShopOrAdmin(userId)) {
+            throw new BizException(ErrorCode.NOT_OWNER, "只能操作自己开的战役下的角色卡");  // 40302
+        }
+        throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);                             // 40411
+    }
+
+    private boolean isShopOrAdmin(String userId) {
+        return userRepository.findById(userId)
+                .map(UserEntity::getUserType)
+                .map(type -> Roles.SHOP.equals(type) || Roles.ADMIN.equals(type))
+                .orElse(false);
+    }
+
+    /** 经验调整的 `amount`：必填整数、非 0、不超整型 → 否则 `40000`。 */
+    private int requireExpAmount(Object raw) {
+        if (raw == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "amount 必填");
+        }
+        int amount;
+        if (raw instanceof Integer value) {
+            amount = value;
+        } else if (raw instanceof Long value) {
+            if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "amount 超出整型范围");
+            }
+            amount = value.intValue();
+        } else if (raw instanceof Short value) {
+            amount = value.intValue();
+        } else if (raw instanceof Byte value) {
+            amount = value.intValue();
+        } else {
+            throw new BizException(ErrorCode.PARAM_INVALID, "amount 必须是整数");
+        }
+        if (amount == 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "amount 不能为 0");
+        }
+        return amount;
+    }
 
     /** 终态战役只读（§18.3 R2）：两个写口子都先过它。 */
     private void requireOpen(CampaignEntity campaign, String action) {

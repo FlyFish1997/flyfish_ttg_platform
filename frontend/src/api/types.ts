@@ -1260,11 +1260,19 @@ export interface BattleView {
   randomSeed: number | null
   startedAt: string | null
   endedAt: string | null
+  /**
+   * 结果（契约 **§38.3**，批次 31）：字典 `BATTLE_RESULT` 的码值
+   * （`NPC_WIN` / `PLAYER_WIN` / `DRAW` / `ABORTED`）；**进行中为 `null`**。
+   */
+  result: string | null
   createdAt: string | null
   updatedAt: string | null
 }
 
-/** 参战者（§16.2）：`characterName` 与 `combatStatus` 由后端派生；`initiativeOrder` 结算先手前为 `null`。 */
+/**
+ * 参战者（§16.2 + 批次 31 · §38.3）：`characterName` 与 `combatStatus` 由后端派生；
+ * `initiativeOrder` 结算先手前为 `null`。
+ */
 export interface BattleParticipantView {
   participantId: string
   battleId: string
@@ -1272,7 +1280,84 @@ export interface BattleParticipantView {
   characterName: string | null
   combatStatus: string | null
   initiativeOrder: number | null
+  /**
+   * 加入时的回合号（§38.3）：`0` = 战斗开始前就在名单里（第 1 回合即可行动）；
+   * `N` = 第 N 回合中途加入（**从第 N+1 回合起**可行动，本回合发起行动 → `40936`）。
+   */
+  joinRound: number | null
+  /** 参战状态，字典 `BATTLE_PARTICIPANT_STATUS`：`ACTIVE` 在战 / `LEFT` 已退出。 */
+  participantStatus: string | null
+  /** 退出时的回合号；未退出为 `null`。 */
+  leftRound: number | null
   createdAt: string | null
+}
+
+/**
+ * 一条战斗增益（契约 **§38.3** `BattleBuffView`，批次 31）。
+ *
+ * 口径（§38.4）：`remainingRounds > 0` 才参与「有效属性」计算；`= 0` 的行**不生效、行保留**
+ * （不物理删除）。`attrCode` 取字典 `CHAR_ATTR`（只作用于五项属性，不是生命 / 精神 / 体力点数）。
+ */
+export interface BattleBuffView {
+  buffId: string
+  battleId: string
+  participantId: string
+  campaignCharacterId: string
+  characterName: string | null
+  /** 字典 `CHAR_ATTR`：STRENGTH / CONSTITUTION / SPIRIT / AGILITY / CHARM。 */
+  attrCode: string
+  /** 修正值（整数、带符号；非 0 且绝对值 ≤ 999）。 */
+  modifierValue: number
+  /** 字典 `BATTLE_BUFF_SOURCE`：`SKILL` 技能 / `ITEM` 物品。 */
+  sourceType: string
+  /** 来源定义 ID（技能 ID / 物品 ID，必须真实存在且启用）。 */
+  sourceId: string
+  /** 剩余回合（1~99；每次进入新回合递减，下限 0）。 */
+  remainingRounds: number
+  createdAt: string | null
+}
+
+/** 给一场战斗里的在战参战者施加一条增益的请求体（契约 §38.3 的 body）。 */
+export interface BattleBuffApplyRequest {
+  targetCampaignCharacterId: string
+  attrCode: string
+  modifierValue: number
+  sourceType: string
+  sourceId: string
+  remainingRounds: number
+}
+
+/** 一条经验结算结果（契约 §38.3 `ExpAwardView`，批次 31）。 */
+export interface ExpAwardView {
+  campaignCharacterId: string
+  characterId: string
+  characterName: string | null
+  /** 本次发放的经验（含等级差修正；`max(0, 基数 + 修正)`）。 */
+  expAwarded: number
+  /** 结算后的角色经验（`T_CHARACTER.exp`）。 */
+  expNow: number
+}
+
+/**
+ * 结束战斗的响应（契约 **§38.3** `BattleFinishView` = `BattleView` 全部字段 + `expAwards`）。
+ *
+ * `expAwards` 是**结算时在战（ACTIVE）的全部参战者**每人一行；`ABORTED` 不结算 → 空数组。
+ * 自动判定（§38.6）在同一事务里结束战斗，但它的响应仍是 `BattleActionView`——
+ * 所以页面**只有本页结束**时才拿得到这个字段。
+ */
+export interface BattleFinishView extends BattleView {
+  expAwards: ExpAwardView[]
+}
+
+/** 手动经验补发 / 调整的响应（契约 §38.3 `ExpAdjustView`，批次 31）。 */
+export interface ExpAdjustView {
+  campaignCharacterId: string
+  characterId: string
+  characterName: string | null
+  /** 本次调整量（可负）。 */
+  expAwarded: number
+  /** 调整后的角色经验（`max(0, exp + amount)`）。 */
+  expNow: number
 }
 
 /** 战斗详情 = 战斗（10 个字段摊平）+ 参战者。 */

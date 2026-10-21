@@ -24,6 +24,29 @@ public final class CampaignCharacterDtos {
     }
 
     /**
+     * 手动补发 / 调整经验（批次 31 / D42，契约 §38.3 第 5 行）：
+     * `amount` **整型且非 0**（可为负，否则 `40000`）；`reason` 可选（进操作日志）。
+     *
+     * `amount` 声明成 {@link Object} 是**故意的**（与 `BattleDtos.CreateBattleRequest#randomSeed`
+     * 同一理由）：非法类型必须在服务层落 `40000`，而不是反序列化阶段被兜底成 `50000`。
+     */
+    public record ExpAdjustRequest(Object amount, String reason) {
+    }
+
+    /**
+     * 经验调整结果（批次 31，契约 §38.3）：`expAwarded` = **实际生效增量**
+     * （`expAfter − expBefore`；被 `max(0, …)` 夹小时与请求里的 `amount` 不同）；
+     * `expNow` = 调整后的 `T_CHARACTER.exp`。
+     */
+    public record ExpAdjustView(
+            String campaignCharacterId,
+            String characterId,
+            String characterName,
+            Integer expAwarded,
+            Integer expNow) {
+    }
+
+    /**
      * 战役角色卡视图——**三个读口子与两个写口子共用这一个形状**（§18.2）。
      *
      * `ownerNickname` 取不到时给 `null`，**不留空串**（§18.2 明确）。

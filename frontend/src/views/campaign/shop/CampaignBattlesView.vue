@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, h, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, ElRadio, ElRadioGroup } from 'element-plus'
 import { ApiError } from '../../../api/client'
 import { battleApi, campaignApi, campaignCharacterApi, mapApi, scenarioApi } from '../../../api/endpoints'
 import type {
   BattleActionView,
+  BattleBuffView,
   BattleDetailView,
+  BattleFinishView,
   BattleParticipantView,
   BattleView,
   CampaignCharacterView,
@@ -17,15 +19,19 @@ import { dict } from '../../../stores/dict'
 import { auth } from '../../../stores/auth'
 
 /**
- * 战斗控制台（店家侧，契约 §16）。
+ * 战斗控制台（店家侧，契约 §16 + **批次 31 · §38**）。
  *
  * 已经冻结、必须照做的口径：
  * 1. **写接口全是「该战役的店家」**（§16.1）：所以本页 `shopOnly` 路由 + 页面按角色渲染；
- * 2. **`SKILL_DAMAGE` 本批不做**：它要 `skillId`，而技能必须是角色**已装配**的技能——
- *    技能模块还没建（无包、无端点、种子 0），所以这里**只留位、给一句说明，不放假输入框**；
- *    `WEAPON_DAMAGE` 从批次 8 起就是 `40000`；
+ * 2. **`SKILL_DAMAGE` 界面不做**：技能施放端点本批未建（§38.1「不做技能施放 / 物品使用」→ 待办 D53），
+ *    所以这里**只留位、给一句说明，不放假输入框**；`WEAPON_DAMAGE` 从批次 8 起就是 `40000`；
  * 3. **`null` 不是 0**（§16.2）：`MOVE` 下起止格之外全是 `null`——界面显示「—」；
- * 4. **参战者必须先「在用」**：加参战者的下拉只列 `status === 'ACTIVE'` 的战役角色卡（否则 `40400`）。
+ * 4. **参战者必须先「在用」**：加参战者的下拉只列 `status === 'ACTIVE'` 的战役角色卡（否则 `40400`）；
+ * 5. **批次 31 的四件事**（§38.3 / §38.8）：
+ *    - 参战者表加「参战状态 / 加入回合 / 退出回合」+「中途退出」（二次确认）；
+ *    - 「增益」面板：列表 + 施加表单（目标参战者 / 属性 / 修正值 / 来源类别 / 来源 ID / 剩余回合）；
+ *    - 「结束战斗」= **选结果对话框**（NPC 方胜 / 玩家方胜 / 平 / 中止，**默认中止**）；
+ *    - 结束后显示结果中文与 `endedAt`；本页结束时用 `expAwards` 显示「已结算经验 N 人，共 M 点」。
  *
  * 建战斗的地图**必须是本战役所用剧本下章节的地图**（否则 `40407`）——候选是前端用
  * `campaignApi.get` → `scenarioApi.listChapters` → `mapApi.listMine` 三段拼出来的，没有新增接口。
@@ -58,6 +64,25 @@ const addCharacterId = ref('')
 const actorId = ref('')
 const toRowNo = ref<number | undefined>(undefined)
 const toColNo = ref<number | undefined>(undefined)
+
+// ---------- 批次 31 · §38：增益（写接口店家专属，读接口战斗可见者即可） ----------
+/** 本场战斗的增益行（`GET /api/battles/{id}/buffs`，按 `createdAt` 升序）。 */
+const buffs = ref<BattleBuffView[]>([])
+const buffsLoading = ref(false)
+/** 施加表单：目标参战者用 **campaignCharacterId**（契约 §38.3 的 body 字段名就是它）。 */
+const buffTargetId = ref('')
+const buffAttrCode = ref('')
+const buffModifier = ref<number | undefined>(undefined)
+const buffSourceType = ref('')
+const buffSourceId = ref('')
+const buffRounds = ref<number | undefined>(undefined)
+
+// ---------- 批次 31 · §38：结束战斗（选结果）与经验结算提示 ----------
+/** 选结果对话框里当前选中的码值（**默认中止**，§38.3「缺省 / 为空 → ABORTED」）。 */
+const finishResult = ref('ABORTED')
+/** 本页「结束战斗」的响应（带 `expAwards`）；换一场战斗就清掉。 */
+const finishInfo = ref<BattleFinishView | null>(null)
+
 /**
  * 这场战斗所用地图的行列数。
  *
@@ -89,7 +114,7 @@ function hintOf(code: number): string {
        * 移动（本批唯一做出来的行动）最常见的失败其实是**行动者在这张战斗地图上还没有「在图中」的位置记录**
        * （后端原文），所以这里把真实常见原因写在前面。
        */
-      return '请求被拒（参数不合法或前置不满足）：可能是行动者在这张战斗地图上还没有「在图中」的位置记录（移动前要先放位），也可能是行动类型 / 参数不合法（本批行动类型只做了 MOVE）'
+      return '请求被拒（参数不合法或前置不满足）：可能是行动者在这张战斗地图上还没有「在图中」的位置记录（移动前要先放位），也可能是行动类型 / 参数不合法（界面只发 MOVE）；施加增益时则可能是属性码 / 修正值（非 0 且绝对值 ≤ 999）/ 剩余回合（1~99）/ 来源类别不合法'
     case 40003:
       return '坐标超出地图范围——行列必须在 0..(地图行/列数 − 1) 之内（地图坐标 0 起，不是 1 起）'
     case 40009:
@@ -108,6 +133,10 @@ function hintOf(code: number): string {
       return '战斗不存在（或不可见）'
     case 40413:
       return '参战者不存在（或不属于这场战斗）'
+    case 40415:
+      return '来源物品不存在，或物品定义已停用（增益的 sourceType = ITEM 时校验）'
+    case 40423:
+      return '来源技能不存在，或技能定义已停用（增益的 sourceType = SKILL 时校验；技能不存在用 40423，40422 是天赋不存在）'
     case 40913:
       return '这一格已经有角色了'
     case 40915:
@@ -118,6 +147,10 @@ function hintOf(code: number): string {
       return '这场战斗已经结束'
     case 40918:
       return '这张角色卡已经在这场战斗的参战名单里'
+    case 40935:
+      return '这个参战者已退出这场战斗（不能再行动、不能作为目标 / 增益目标，也不能重复退出）'
+    case 40936:
+      return '这个参战者是中途加入的，要到下一回合才能行动（契约 §38.3）'
     default:
       return ''
   }
@@ -178,9 +211,118 @@ const participantViews = computed(() =>
     // 结算先手前是 null —— 显示「—」，不要拿 0 顶替
     initiativeLabel: p.initiativeOrder === null ? '—' : String(p.initiativeOrder),
     combatLabel: p.combatStatus ? dict.label('CAMPAIGN_COMBAT_STATUS', p.combatStatus) : '—',
-    combatStyle: p.combatStatus ? tagStyle('CAMPAIGN_COMBAT_STATUS', p.combatStatus) : {}
+    combatStyle: p.combatStatus ? tagStyle('CAMPAIGN_COMBAT_STATUS', p.combatStatus) : {},
+    // 批次 31 · §38.3：参战状态 / 加入回合 / 退出回合（`null` 一律「—」，不拿 0 顶替）
+    statusLabel: p.participantStatus ? dict.label('BATTLE_PARTICIPANT_STATUS', p.participantStatus) : '—',
+    statusStyle: p.participantStatus ? tagStyle('BATTLE_PARTICIPANT_STATUS', p.participantStatus) : {},
+    joinRoundLabel: nz(p.joinRound),
+    leftRoundLabel: nz(p.leftRound),
+    /** 已退出的人不能再「中途退出」（后端 `40935`），界面不该给按钮。 */
+    canLeave: !finished.value && p.participantStatus !== 'LEFT',
+    isLeft: p.participantStatus === 'LEFT'
   }))
 )
+
+/**
+ * 战斗结果的显示文案（§38.3）：**进行中 = `result` 为 `null` → 显示「进行中」**；
+ * 已结束取字典 `BATTLE_RESULT` 的中文（码值兜底）。
+ */
+const resultLabel = computed(() => {
+  const d = detail.value
+  if (!d) {
+    return '—'
+  }
+  if (!d.result) {
+    return '进行中'
+  }
+  return dict.label('BATTLE_RESULT', d.result) || d.result
+})
+
+const resultStyle = computed(() =>
+  detail.value?.result ? tagStyle('BATTLE_RESULT', detail.value.result) : {}
+)
+
+/** 施加增益时可选的属性：取字典 `CHAR_ATTR` 的**启用项**（列表本来只返回启用项，§38.4 第 4 条）。 */
+const buffAttrItems = computed(() => dict.items('CHAR_ATTR'))
+
+/** 来源类别：取字典 `BATTLE_BUFF_SOURCE`（技能 / 物品）。 */
+const buffSourceItems = computed(() => dict.items('BATTLE_BUFF_SOURCE'))
+
+/**
+ * 增益目标下拉：**列出全部参战者**（含已退出）。
+ *
+ * 为什么含已退出：契约 §38.3 明确规定「目标已退出 → `40935`」，这是一条**可被界面打红**的负判据
+ * （冒烟第 57 条就是往已退出者身上挂增益）。如果这里只列在战者，那条错误路径在界面上就走不到了。
+ */
+const buffTargetOptions = computed(() =>
+  (detail.value?.participants ?? []).map((p) => ({
+    campaignCharacterId: p.campaignCharacterId,
+    label: p.participantStatus
+      ? `${participantName(p)}（${dict.label('BATTLE_PARTICIPANT_STATUS', p.participantStatus)}）`
+      : participantName(p)
+  }))
+)
+
+function fmtModifier(v: number | null | undefined): string {
+  if (v === null || v === undefined) {
+    return '—'
+  }
+  return v > 0 ? `+${v}` : String(v)
+}
+
+/** 增益列表行（目标 / 属性 / 修正值 / 来源 / 剩余回合；`remainingRounds = 0` 标注「已失效」）。 */
+const buffViews = computed(() =>
+  buffs.value.map((b) => ({
+    ...b,
+    targetLabel: b.characterName ?? b.campaignCharacterId,
+    attrLabel: dict.label('CHAR_ATTR', b.attrCode) || b.attrCode,
+    modifierLabel: fmtModifier(b.modifierValue),
+    sourceLabel: `${dict.label('BATTLE_BUFF_SOURCE', b.sourceType) || b.sourceType} · ${b.sourceId}`,
+    roundsLabel: b.remainingRounds > 0 ? String(b.remainingRounds) : `${b.remainingRounds}（已失效）`,
+    // §38.4 第 2 条：0 回合的行**保留但不生效**，所以「生效中」按 > 0 判
+    effective: b.remainingRounds > 0
+  }))
+)
+
+/** 本次「结束战斗」结算的经验合计（§38.7：每人 `expAwarded` 之和）。 */
+const expTotal = computed(() =>
+  (finishInfo.value?.expAwards ?? []).reduce((sum, a) => sum + a.expAwarded, 0)
+)
+
+/** 「已结算经验 N 人，共 M 点」；没有本页结束的响应（或中止导致 0 人）时为 null。 */
+const expSummary = computed(() => {
+  const info = finishInfo.value
+  if (!info || !detail.value || info.battleId !== detail.value.battleId || info.expAwards.length === 0) {
+    return null
+  }
+  return {
+    count: info.expAwards.length,
+    total: expTotal.value,
+    awards: info.expAwards
+  }
+})
+
+/** 本页按「中止」结束（`ABORTED` 不结算经验，§38.7）：说清楚，而不是显示「已结算 0 人」。 */
+const finishNoExpNote = computed(() => {
+  const info = finishInfo.value
+  if (!info || !detail.value || info.battleId !== detail.value.battleId || info.expAwards.length > 0) {
+    return ''
+  }
+  return '本场按「中止」结束：中止不结算经验（§38.7）。'
+})
+
+/**
+ * 已结束但**不是本页结束的**（例如自动判定 / 别处结束 / 刷新后重开）：本页拿不到 `expAwards`
+ * （自动判定的响应是 `BattleActionView`，契约 §38.3），所以只能说清「结果」并指向角色卡，
+ * **不编造人数与点数**。
+ */
+const finishedElsewhereNote = computed(() => {
+  const d = detail.value
+  if (!d || d.status === 'ONGOING' || finishInfo.value !== null) {
+    return ''
+  }
+  return `这场比赛已经结束（结果：${resultLabel.value}）。结束时的经验结算不在本页展示：请到玩家角色卡查看经验。`
+})
 
 function tagStyle(dictType: string, code: string | null | undefined): Record<string, string> {
   const color = dict.color(dictType, code)
@@ -298,6 +440,7 @@ async function loadDetail(): Promise<void> {
   if (!battleId) {
     detail.value = null
     battleMapSize.value = null
+    buffs.value = []
     return
   }
   detailLoading.value = true
@@ -305,12 +448,35 @@ async function loadDetail(): Promise<void> {
     const loaded = await battleApi.get(battleId)
     detail.value = loaded
     battleMapSize.value = await resolveMapSize(loaded.mapId)
+    await loadBuffs()
   } catch (e) {
     detail.value = null
     battleMapSize.value = null
+    buffs.value = []
     fail(e)
   } finally {
     detailLoading.value = false
+  }
+}
+
+/**
+ * 读本场战斗的增益（契约 §38.3：**战斗可见者**即可，所以店家 / 管理员都能读）。
+ * 列表按 `createdAt` 升序由后端保证，前端不再排序（两处排序就是两个真源）。
+ */
+async function loadBuffs(): Promise<void> {
+  const battleId = selectedBattleId.value
+  if (!battleId) {
+    buffs.value = []
+    return
+  }
+  buffsLoading.value = true
+  try {
+    buffs.value = (await battleApi.buffs(battleId)) ?? []
+  } catch (e) {
+    buffs.value = []
+    fail(e)
+  } finally {
+    buffsLoading.value = false
   }
 }
 
@@ -362,7 +528,17 @@ async function openBattle(row: BattleView): Promise<void> {
   toRowNo.value = undefined
   toColNo.value = undefined
   actionResult.value = null
+  // 换一场战斗就把「上一次结束」的经验回执清掉：提示条只属于当前这场战斗（§38.8）
+  finishInfo.value = null
+  buffTargetId.value = ''
+  buffModifier.value = undefined
+  buffSourceId.value = ''
+  buffRounds.value = undefined
   await loadDetail()
+  // 默认把来源类别摆到「技能」——两种来源都需要手填定义 ID，默认值不改变任何校验
+  if (!buffSourceType.value) {
+    buffSourceType.value = 'SKILL'
+  }
 }
 
 async function doCreateBattle(): Promise<void> {
@@ -443,25 +619,149 @@ async function doNextRound(): Promise<void> {
   })
 }
 
+/** 「结束战斗」可选的四个结果（字典 `BATTLE_RESULT`，§38.3；顺序照字典 sort）。 */
+const FINISH_RESULT_CODES = ['NPC_WIN', 'PLAYER_WIN', 'DRAW', 'ABORTED'] as const
+
+/**
+ * 选结果对话框（§38.8「「结束战斗」改为选结果对话框」）。
+ *
+ * 用 `ElMessageBox` 承载**是有意保留的**：既有冒烟第 3 条（批次 11）就在点完「结束战斗」之后
+ * 等 `.el-message-box` 并点「确定」——那是既有 56 条判据，**一个字都不能改**。所以结果选择器
+ * 挂在同一个消息框里（`message` 传 VNode），而不是另开一个 `el-dialog`。
+ */
+function finishResultNode() {
+  return h('div', { class: 'finish-pick' }, [
+    h(
+      'p',
+      { class: 'finish-pick-tip' },
+      '请选择这场战斗的结果（默认「中止」）：中止不结算经验，其余三种按 §38.7 结算。'
+    ),
+    h(
+      ElRadioGroup,
+      {
+        modelValue: finishResult.value,
+        'onUpdate:modelValue': (value: string | number | boolean | undefined) => {
+          finishResult.value = String(value ?? 'ABORTED')
+        },
+        'data-testid': 'bt-finish-result'
+      },
+      () =>
+        FINISH_RESULT_CODES.map((code) =>
+          h(ElRadio, { key: code, value: code }, () =>
+            h('span', { 'data-testid': `bt-finish-${code}` }, dict.label('BATTLE_RESULT', code) || code)
+          )
+        )
+    )
+  ])
+}
+
 function doFinish(): void {
   const battleId = selectedBattleId.value
   if (!battleId) {
     return
   }
-  void ElMessageBox.confirm(
-    '确定结束这场战斗吗？结束后状态变「已结束」，所有写操作（加参战者 / 结算先手 / 移动 / 下一回合）都不能再用。战斗**不判胜负**（胜负规则未定，Q-71）。',
-    '请确认',
-    { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' }
-  )
+  // **默认中止**（§38.3「缺省 / 为空 → ABORTED」）：每次打开都重置，不沿用上一次的选择
+  finishResult.value = 'ABORTED'
+  void ElMessageBox.confirm(() => finishResultNode(), '结束战斗 · 选择结果', {
+    type: 'warning',
+    confirmButtonText: '确定',
+    cancelButtonText: '取消',
+    customClass: 'bt-finish-box'
+  })
     .then(() =>
       run(async () => {
-        const updated = await battleApi.finish(battleId)
-        ElMessage.success(`战斗已结束（状态：${statusLabel(updated.status)}）`)
+        const done = await battleApi.finish(battleId, finishResult.value)
+        finishInfo.value = done
+        const resultText = done.result ? dict.label('BATTLE_RESULT', done.result) || done.result : '中止'
+        ElMessage.success(
+          `战斗已结束（结果：${resultText}）` +
+            (done.expAwards.length > 0 ? `；已结算经验 ${done.expAwards.length} 人` : '；中止不结算经验')
+        )
         await loadBattles()
         await loadDetail()
       })
     )
     .catch(() => undefined)
+}
+
+/**
+ * 中途退出（§38.3 第 3 个新端点）：二次确认后置「已退出」，**行动记录保留**。
+ *
+ * 已退出的人界面不给按钮（后端也会 `40935`）；战斗结束后整个操作区禁用。
+ */
+function confirmLeave(row: BattleParticipantView & { nameLabel?: string }): void {
+  const battleId = selectedBattleId.value
+  if (!battleId) {
+    return
+  }
+  const name = row.characterName ?? row.campaignCharacterId
+  void ElMessageBox.confirm(
+    `确定让「${name}」中途退出这场战斗吗？退出后不能再行动、不能作为目标或增益目标，也不能重新加入；` +
+      '已产生的行动记录会保留，退出者不参与经验结算。',
+    '中途退出',
+    { type: 'warning', confirmButtonText: '确定退出', cancelButtonText: '取消' }
+  )
+    .then(() =>
+      run(async () => {
+        const updated = await battleApi.leaveParticipant(battleId, row.participantId)
+        ElMessage.success(
+          `「${updated.characterName ?? name}」已退出这场战斗（退出回合 ${nz(updated.leftRound)}）`
+        )
+        await loadDetail()
+      })
+    )
+    .catch(() => undefined)
+}
+
+/** 施加增益（§38.3 第 2 个新端点）：全部校验都交给后端，界面只做「必填」这一层。 */
+async function doApplyBuff(): Promise<void> {
+  const battleId = selectedBattleId.value
+  if (!battleId) {
+    return
+  }
+  if (!buffTargetId.value) {
+    ElMessage.warning('请先选目标参战者')
+    return
+  }
+  if (!buffAttrCode.value) {
+    ElMessage.warning('请先选要修正的属性（字典 CHAR_ATTR）')
+    return
+  }
+  if (buffModifier.value === undefined || buffModifier.value === null || buffModifier.value === 0) {
+    ElMessage.warning('修正值必须是非 0 整数（契约 §38.3：|修正值| ≤ 999）')
+    return
+  }
+  if (!buffSourceType.value) {
+    ElMessage.warning('请先选来源类别（技能 / 物品）')
+    return
+  }
+  if (!buffSourceId.value.trim()) {
+    ElMessage.warning('请填来源 ID（技能 ID 或物品 ID，必须是真实存在且启用的定义）')
+    return
+  }
+  if (buffRounds.value === undefined || buffRounds.value === null) {
+    ElMessage.warning('请填剩余回合（1~99）')
+    return
+  }
+  await run(async () => {
+    const created = await battleApi.applyBuff(battleId, {
+      targetCampaignCharacterId: buffTargetId.value,
+      attrCode: buffAttrCode.value,
+      modifierValue: buffModifier.value as number,
+      sourceType: buffSourceType.value,
+      sourceId: buffSourceId.value.trim(),
+      remainingRounds: buffRounds.value as number
+    })
+    ElMessage.success(
+      `增益已施加：${created.characterName ?? created.campaignCharacterId} ` +
+        `${dict.label('CHAR_ATTR', created.attrCode) || created.attrCode} ${fmtModifier(created.modifierValue)}，` +
+        `剩余 ${created.remainingRounds} 回合`
+    )
+    buffModifier.value = undefined
+    buffSourceId.value = ''
+    buffRounds.value = undefined
+    await loadBuffs()
+  })
 }
 
 watch(
@@ -499,10 +799,17 @@ watch(
 
       <el-text size="small" type="info" class="hint">
         战斗的地图<b>必须是本战役所用剧本下章节的地图</b>（否则 40407）；参战者只能是本战役里<b>「在用」</b>的角色卡
-        （先到「战役角色卡」页放卡并启用）。本批只做<b>移动</b>与先手结算：技能伤害要 `skillId`，而技能模块未建。
+        （先到「战役角色卡」页放卡并启用）。行动只做<b>移动</b>与先手结算（技能施放端点本批未做，§38.1 → 待办 D53）；
+        增益由店家在本页<b>手动施加</b>，恢复可战斗 / 经验补发在<b>战役角色卡</b>页操作。
       </el-text>
 
-      <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
+      <!--
+        错误条：`data-testid` 放在**原生 div** 上而不是 `el-alert` 上——`el-alert` 的根是
+        `<Transition>`，冒烟要用它做「可见文本」判据，不能赌属性穿透到最终 DOM 的哪一层。
+      -->
+      <div v-if="errorText" data-testid="bt-error" class="alert">
+        <el-alert :title="errorText" type="error" :closable="false" />
+      </div>
       <el-alert v-if="mapError" :title="mapError" type="warning" :closable="false" class="alert" />
 
       <div class="row">
@@ -588,6 +895,13 @@ watch(
               {{ statusLabel(detail.status) }}
             </el-tag>
           </el-descriptions-item>
+          <el-descriptions-item label="结果">
+            <!-- 批次 31 · §38.3：进行中 display 「进行中」（result 为 null），结束后取字典 BATTLE_RESULT -->
+            <el-tag v-if="detail.result" size="small" :style="resultStyle" data-testid="bt-result">
+              {{ resultLabel }}
+            </el-tag>
+            <span v-else data-testid="bt-result">{{ resultLabel }}</span>
+          </el-descriptions-item>
           <el-descriptions-item label="回合号">{{ nz(detail.roundNo) }}</el-descriptions-item>
           <el-descriptions-item label="随机种子">
             {{ nz(detail.randomSeed) }}
@@ -595,9 +909,34 @@ watch(
           </el-descriptions-item>
           <el-descriptions-item label="地图ID">{{ detail.mapId }}</el-descriptions-item>
           <el-descriptions-item label="开始时间">{{ fmtDateTime(detail.startedAt) }}</el-descriptions-item>
-          <el-descriptions-item label="结束时间">{{ fmtDateTime(detail.endedAt) }}</el-descriptions-item>
-          <el-descriptions-item label="创建时间" :span="2">{{ fmtDateTime(detail.createdAt) }}</el-descriptions-item>
+          <el-descriptions-item label="结束时间">
+            <span data-testid="bt-ended-at">{{ fmtDateTime(detail.endedAt) }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="创建时间">{{ fmtDateTime(detail.createdAt) }}</el-descriptions-item>
         </el-descriptions>
+
+        <!--
+          批次 31 · §38.8：本页「结束战斗」后，用 finish 响应的 `expAwards` 显示「已结算经验 N 人，共 M 点」。
+          自动判定结束的响应是 `BattleActionView`（拿不到 expAwards 人数），所以另一条提示只指向角色卡，不编造数字。
+        -->
+        <div v-if="expSummary" data-testid="bt-exp-hint" class="alert mt12">
+          <el-alert type="success" :closable="false">
+            <template #title>
+              已结算经验 {{ expSummary.count }} 人，共 {{ expSummary.total }} 点
+              <span class="exp-detail">
+                （<template v-for="(a, i) in expSummary.awards" :key="a.campaignCharacterId">
+                  <template v-if="i > 0">、</template>{{ a.characterName ?? a.characterId }} {{ fmtModifier(a.expAwarded) }} → 现 {{ a.expNow }}
+                </template>）
+              </span>
+            </template>
+          </el-alert>
+        </div>
+        <div v-else-if="finishNoExpNote" data-testid="bt-exp-none" class="alert mt12">
+          <el-alert type="info" :closable="false" :title="finishNoExpNote" />
+        </div>
+        <div v-else-if="finishedElsewhereNote" data-testid="bt-finished-elsewhere-note" class="alert mt12">
+          <el-alert type="info" :closable="false" :title="finishedElsewhereNote" />
+        </div>
 
         <el-divider content-position="left">参战者</el-divider>
 
@@ -614,6 +953,39 @@ watch(
             <template #default="{ row }">
               <el-tag v-if="row.combatStatus" size="small" :style="row.combatStyle">{{ row.combatLabel }}</el-tag>
               <span v-else>—</span>
+            </template>
+          </el-table-column>
+          <!-- 批次 31 · §38.3：参战状态（在战 / 已退出）/ 加入回合 / 退出回合 -->
+          <el-table-column label="参战状态" width="120">
+            <template #default="{ row }">
+              <el-tag size="small" :style="row.statusStyle" data-testid="bt-participant-status">
+                {{ row.statusLabel }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="加入回合" width="110">
+            <template #default="{ row }">
+              <span data-testid="bt-join-round">{{ row.joinRoundLabel }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="退出回合" width="110">
+            <template #default="{ row }">
+              <span data-testid="bt-left-round">{{ row.leftRoundLabel }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="120">
+            <template #default="{ row }">
+              <el-button
+                v-if="row.canLeave"
+                link
+                type="warning"
+                :loading="acting"
+                data-testid="bt-leave"
+                @click="confirmLeave(row)"
+              >
+                中途退出
+              </el-button>
+              <span v-else data-testid="bt-leave-none">—</span>
             </template>
           </el-table-column>
           <template #empty>
@@ -732,8 +1104,147 @@ watch(
         <el-button type="danger" :loading="acting" :disabled="finished" data-testid="bt-finish-button" @click="doFinish">
           结束战斗
         </el-button>
-        <el-text size="small" type="info">「下一回合」= 回合号 +1，且全体参战者体力点回满（§16.2）。</el-text>
+        <el-text size="small" type="info">
+          「下一回合」= 回合号 +1、全体参战者体力点回满、<b>本场全部增益剩余回合 −1</b>（§38.4）。
+          「结束战斗」会先让你<b>选结果</b>（NPC 方胜 / 玩家方胜 / 平 / 中止，默认中止）——除中止外按 §38.7 结算经验。
+        </el-text>
       </div>
+    </el-card>
+
+    <!--
+      批次 31 · §38.8：增益面板。列表（目标 / 属性 / 修正值 / 来源 / 剩余回合）+ 施加表单。
+      ⚠️ 目标下拉**含已退出者**是有意的：契约 §38.3 规定「目标已退出 → 40935」，冒烟第 57 条要用它打红。
+    -->
+    <el-card v-if="detail" v-loading="buffsLoading" data-testid="bt-buff-card">
+      <template #header>
+        <div class="head">
+          <span>增益（本场战斗）</span>
+          <el-button size="small" @click="loadBuffs">刷新增益</el-button>
+        </div>
+      </template>
+
+      <el-text size="small" type="info" class="hint">
+        增益 = <b>目标参战者 + 五项属性之一 + 修正值 + 来源（技能 / 物品）+ 剩余回合</b>；
+        每次「下一回合」全体减 1，<b>减到 0 即不生效但行保留</b>（§38.4）。本批<b>由店家手动施加</b>，
+        不做技能施放 / 物品使用（§38.1 → 待办 D53）。
+      </el-text>
+
+      <el-table :data="buffViews" border data-testid="bt-buffs">
+        <el-table-column label="目标" min-width="170">
+          <template #default="{ row }">
+            <span data-testid="bt-buff-target">{{ row.targetLabel }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="属性" width="100">
+          <template #default="{ row }">
+            <span data-testid="bt-buff-attr">{{ row.attrLabel }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="修正值" width="100">
+          <template #default="{ row }">
+            <span data-testid="bt-buff-modifier">{{ row.modifierLabel }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="来源" min-width="260">
+          <template #default="{ row }">
+            <span data-testid="bt-buff-source">{{ row.sourceLabel }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="剩余回合" width="130">
+          <template #default="{ row }">
+            <el-tag v-if="row.effective" size="small" type="success" data-testid="bt-buff-rounds">
+              {{ row.roundsLabel }}
+            </el-tag>
+            <span v-else data-testid="bt-buff-rounds">{{ row.roundsLabel }}</span>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="这场比赛还没有增益。用下面的表单施加一条。" />
+        </template>
+      </el-table>
+
+      <el-divider content-position="left">施加增益</el-divider>
+
+      <div class="row">
+        <el-select
+          v-model="buffTargetId"
+          data-testid="bt-buff-form-target"
+          filterable
+          clearable
+          :disabled="finished"
+          placeholder="目标参战者（含已退出者）"
+          class="w260"
+        >
+          <el-option
+            v-for="p in buffTargetOptions"
+            :key="p.campaignCharacterId"
+            :label="p.label"
+            :value="p.campaignCharacterId"
+          />
+        </el-select>
+        <el-select
+          v-model="buffAttrCode"
+          data-testid="bt-buff-form-attr"
+          clearable
+          :disabled="finished"
+          placeholder="属性（CHAR_ATTR）"
+          class="w180"
+        >
+          <el-option
+            v-for="item in buffAttrItems"
+            :key="item.itemCode"
+            :label="item.itemLabel"
+            :value="item.itemCode"
+          />
+        </el-select>
+        <el-input-number
+          v-model="buffModifier"
+          :precision="0"
+          :min="-999"
+          :max="999"
+          :disabled="finished"
+          data-testid="bt-buff-form-modifier"
+          placeholder="修正值（非 0）"
+        />
+        <el-select
+          v-model="buffSourceType"
+          data-testid="bt-buff-form-source-type"
+          :disabled="finished"
+          placeholder="来源类别"
+          class="w150"
+        >
+          <el-option
+            v-for="item in buffSourceItems"
+            :key="item.itemCode"
+            :label="item.itemLabel"
+            :value="item.itemCode"
+          />
+        </el-select>
+        <el-input
+          v-model="buffSourceId"
+          :disabled="finished"
+          data-testid="bt-buff-form-source-id"
+          placeholder="来源 ID（技能 ID / 物品 ID）"
+          class="w260"
+        />
+        <el-input-number
+          v-model="buffRounds"
+          :precision="0"
+          :min="1"
+          :max="99"
+          :disabled="finished"
+          data-testid="bt-buff-form-rounds"
+          placeholder="剩余回合 1~99"
+        />
+        <el-button type="primary" :loading="acting" :disabled="finished" data-testid="bt-buff-apply" @click="doApplyBuff">
+          施加增益
+        </el-button>
+      </div>
+      <el-text size="small" type="warning" class="note">
+        校验（§38.3）：战斗必须进行中（40917）；目标必须在战（不在 40413、已退出 40935）；
+        属性必须是字典 CHAR_ATTR 启用项；修正值非 0 且 |值| ≤ 999；来源定义必须存在且启用
+        （物品 40415 / 技能 40423）；剩余回合 1~99（参数类一律 40000）。
+      </el-text>
     </el-card>
 
     <!--
@@ -746,11 +1257,11 @@ watch(
       </template>
 
       <div class="row">
-        <el-button disabled data-testid="bt-skill-damage">技能伤害（待技能模块）</el-button>
+        <el-button disabled data-testid="bt-skill-damage">技能伤害（待技能施放端点）</el-button>
         <el-text size="small" type="info" data-testid="bt-skill-damage-note">
           技能伤害需要 <code>skillId</code>，而该技能必须是角色<b>已装配</b>的技能（`SKILL_HOLD_STATUS = EQUIPPED`）——
-          技能 / 天赋模块尚未建立（无包、无端点、种子 0），所以这里<b>只留位、不放假的技能ID输入框</b>。
-          武器伤害从批次 8 起就是 <b>40000</b>。
+          「技能施放」端点本批刻意未做（契约 §38.1「不做技能施放 / 物品使用」→ 待办 <b>D53</b>），
+          所以这里<b>只留位、不放假的技能ID输入框</b>。武器伤害从批次 8 起就是 <b>40000</b>。
         </el-text>
       </div>
     </el-card>
@@ -816,5 +1327,42 @@ watch(
 }
 .w360 {
   width: 360px;
+}
+.w260 {
+  width: 260px;
+}
+.w180 {
+  width: 180px;
+}
+.w150 {
+  width: 150px;
+}
+/* 结束战斗的「选结果」消息框内容（message 传的是 VNode，样式靠全局 class 生效） */
+.finish-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.finish-pick-tip {
+  margin: 0;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.exp-detail {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+</style>
+
+<style>
+/* message-box 的内容是运行时 VNode，scoped 选择器选不到，所以给「选结果」单独一条全局样式 */
+.bt-finish-box .el-message-box__message {
+  width: 100%;
+}
+.finish-pick .el-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
 }
 </style>

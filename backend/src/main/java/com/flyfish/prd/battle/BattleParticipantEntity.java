@@ -35,6 +35,27 @@ public class BattleParticipantEntity {
     @Column(name = "INITIATIVE_ORDER")
     private Integer initiativeOrder;
 
+    /**
+     * 加入时的回合号（批次 31 / D42，契约 §38.3）：
+     * {@code 0} = 战斗开始前就在名单里（第 1 回合即可行动）；
+     * {@code N} = 第 N 回合中途加入（**从下一回合起**可行动，即 {@code round_no > join_round}）。
+     *
+     * 历史行该列为 `NULL`——读侧按 0 处理（见 {@code BattleService#requireActable}）。
+     */
+    @Column(name = "JOIN_ROUND")
+    private Integer joinRound;
+
+    /**
+     * 参战状态（批次 31 / D42，契约 §38.2）：字典 {@code BATTLE_PARTICIPANT_STATUS}
+     * （{@code ACTIVE} / {@code LEFT}）。历史行为 `NULL`，读侧按在战处理。
+     */
+    @Column(name = "PARTICIPANT_STATUS", length = 64)
+    private String participantStatus;
+
+    /** 退出的回合号；未退出留空。 */
+    @Column(name = "LEFT_ROUND")
+    private Integer leftRound;
+
     @Column(name = "CREATED_AT")
     private LocalDateTime createdAt;
 
@@ -74,6 +95,30 @@ public class BattleParticipantEntity {
 
     public void setInitiativeOrder(Integer initiativeOrder) {
         this.initiativeOrder = initiativeOrder;
+    }
+
+    public Integer getJoinRound() {
+        return joinRound;
+    }
+
+    public void setJoinRound(Integer joinRound) {
+        this.joinRound = joinRound;
+    }
+
+    public String getParticipantStatus() {
+        return participantStatus;
+    }
+
+    public void setParticipantStatus(String participantStatus) {
+        this.participantStatus = participantStatus;
+    }
+
+    public Integer getLeftRound() {
+        return leftRound;
+    }
+
+    public void setLeftRound(Integer leftRound) {
+        this.leftRound = leftRound;
     }
 
     public LocalDateTime getCreatedAt() {

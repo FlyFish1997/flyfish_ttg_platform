@@ -2,7 +2,10 @@ import { http } from './client'
 import type {
   AdminUserView,
   BattleActionView,
+  BattleBuffApplyRequest,
+  BattleBuffView,
   BattleDetailView,
+  BattleFinishView,
   BattleParticipantView,
   BattleView,
   BookshelfDetailView,
@@ -26,6 +29,7 @@ import type {
   DictItemCreateRequest,
   DictItemUpdateRequest,
   DictItemView,
+  ExpAdjustView,
   ItemUpsertRequest,
   ItemView,
   JoinedCampaignView,
@@ -841,15 +845,47 @@ export const campaignCharacterApi = {
   activate: (campaignId: string, campaignCharacterId: string) =>
     http.post<CampaignCharacterView>(
       `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/activate`
+    ),
+
+  /**
+   * **恢复可战斗**（契约 **§38.3** 第 4 个新端点，批次 31 · D42；该战役店家 / 管理员）。
+   *
+   * 置 `combat_status = FIGHTABLE`，且**当前生命值 ≤ 0 时置 1**（否则派生规则会立刻再判不可战斗）；
+   * 已经是可战斗 → **幂等 200**；写操作日志（`BATTLE_COMBAT_RESTORE`）。
+   * 目标必须是本战役角色卡（否则 `40414`）。返回既有形状的 {@link CampaignCharacterView}。
+   *
+   * 为什么由店家手动做：技能 / 物品的恢复端点本批不存在（§38.1「不做」→ 待办 D53）。
+   */
+  restoreCombat: (campaignId: string, campaignCharacterId: string) =>
+    http.post<CampaignCharacterView>(
+      `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/restore-combat`
+    ),
+
+  /**
+   * **经验补发 / 调整**（契约 **§38.3** 第 5 个新端点，批次 31 · D42；该战役店家 / 管理员）。
+   *
+   * `amount` 整型且**非 0**（否则 `40000`），可为负；`exp = max(0, exp + amount)`；
+   * 写操作日志（`CHAR_EXP_ADJUST`，`detail` 含 amount / reason / expBefore / expAfter）。
+   * 目标必须是本战役角色卡（否则 `40414`）。返回 {@link ExpAdjustView}。
+   */
+  adjustExp: (
+    campaignId: string,
+    campaignCharacterId: string,
+    body: { amount: number; reason?: string }
+  ) =>
+    http.post<ExpAdjustView>(
+      `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/exp`,
+      body
     )
 }
 
 /**
- * 战斗（契约 **§16**）。**写接口全部是「该战役的店家 / 管理员」**（`@PreAuthorize` → 玩家调拿 `40300`），
- * 读接口登录即可、按战役可见性判。
+ * 战斗（契约 **§16**；批次 31 · §38 追加 3 个端点：增益查询 / 施加、中途退出，`finish` 加可选结果）。
+ * **写接口全部是「该战役的店家 / 管理员」**（`@PreAuthorize` → 玩家调拿 `40300`），
+ * 读接口登录即可、按战役可见性判（增益查询玩家也能读）。
  *
- * ⚠️ **本批界面只做 `MOVE`**：`SKILL_DAMAGE` 需要 `skillId`，而该技能必须是角色**已装配**的技能；
- * 技能与天赋模块尚未建（无包、无端点、种子为 0），所以**界面留位、不放假输入**。
+ * ⚠️ **战斗控制台界面只做 `MOVE`**：`SKILL_DAMAGE` 需要 `skillId`，而「技能施放」端点本批未做
+ * （契约 §38.1「不做技能施放与物品使用」→ 待办 **D53**），所以**界面留位、不放假输入**。
  * `WEAPON_DAMAGE` 批次 8 起就返回 `40000`。
  */
 export const battleApi = {
@@ -883,11 +919,44 @@ export const battleApi = {
     }
   ) => http.post<BattleActionView>(`/api/battles/${battleId}/actions`, body),
 
-  /** 进入下一回合：`roundNo + 1`，全体参战者体力点与职业点回满。 */
+  /** 进入下一回合：`roundNo + 1`，全体参战者体力点与职业点回满，**增益剩余回合递减**（批次 31 · §38.4）。 */
   nextRound: (battleId: string) => http.post<BattleView>(`/api/battles/${battleId}/rounds/next`),
 
-  /** 结束战斗（**不判胜负**）。 */
-  finish: (battleId: string) => http.post<BattleView>(`/api/battles/${battleId}/finish`)
+  /**
+   * 结束战斗（契约 §38.3 批次 31 起**加可选结果**）：body `{result?}`，
+   * `result` ∈ 字典 `BATTLE_RESULT` 四值（否则 `40000`）；**缺省 / 为空 → `ABORTED`**。
+   *
+   * 写 `status = FINISHED`、`ended_at`、`result`，并按 §38.7 结算经验（`ABORTED` 不结算）；
+   * 已结束 → `40917`。响应是 {@link BattleFinishView}（比 `BattleView` 多 `expAwards`）。
+   */
+  finish: (battleId: string, result?: string) =>
+    http.post<BattleFinishView>(`/api/battles/${battleId}/finish`, result ? { result } : {}),
+
+  // ---------- 批次 31（契约 §38.3）：增益 / 中途退出 ----------
+
+  /**
+   * 本场战斗的增益列表（按 `createdAt` 升序）。**战斗可见者**可读（玩家也能读）；
+   * 不可见 → `40412`。`remainingRounds = 0` 的行**保留但不生效**（§38.4 约定 2）。
+   */
+  buffs: (battleId: string) => http.get<BattleBuffView[]>(`/api/battles/${battleId}/buffs`),
+
+  /**
+   * 施加一条增益（**该战役店家 / 管理员**）。战斗必须进行中（`40917`）；
+   * 目标必须是本战斗**在战**参战者（不在 → `40413`、已退出 → `40935`）；
+   * `attrCode` 取字典 `CHAR_ATTR` 启用项、`modifierValue` 非 0 且 |值| ≤ 999、
+   * `sourceType` ∈ `BATTLE_BUFF_SOURCE`、`sourceId` 对应定义真实存在且启用
+   * （物品不存在 / 停用 → `40415`；技能不存在 / 停用 → `40423`——`40422` 是天赋不存在）、`remainingRounds` 1~99（否则 `40000`）。
+   */
+  applyBuff: (battleId: string, body: BattleBuffApplyRequest) =>
+    http.post<BattleBuffView>(`/api/battles/${battleId}/buffs`, body),
+
+  /**
+   * **中途退出**（该战役店家 / 管理员）：战斗必须进行中（`40917`）；参战者必须属于本战斗
+   * （`40413`）；**已退出 → `40935`**。置 `participant_status = LEFT`、`left_round = 当前回合号`；
+   * **行动记录保留**。返回更新后的 `BattleParticipantView`。
+   */
+  leaveParticipant: (battleId: string, participantId: string) =>
+    http.post<BattleParticipantView>(`/api/battles/${battleId}/participants/${participantId}/leave`)
 }
 
 /**

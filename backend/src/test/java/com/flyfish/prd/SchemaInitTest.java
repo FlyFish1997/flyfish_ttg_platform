@@ -421,10 +421,11 @@ class SchemaInitTest {
                 String.class)).containsExactly("在图上", "已离场");
 
         // 批次 23（D33，契约 §30.2）：操作日志的动作类别，本批只有「整栋复原」1 个码值；
-        // 批次 24（D34，契约 §31.2）：加「仓库容量调整」→ 2 个码值（只增不删，历史日志按码值回溯）
+        // 批次 24（D34，契约 §31.2）：加「仓库容量调整」→ 2 个码值（只增不删，历史日志按码值回溯）；
+        // 批次 31（D42，契约 §38.2）：追加「战斗经验结算 / 角色经验调整 / 恢复可战斗」→ 5 个码值
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'OPERATION_ACTION' order by sort_no",
-                String.class)).containsExactly("整栋复原", "仓库容量调整");
+                String.class)).containsExactly("整栋复原", "仓库容量调整", "战斗经验结算", "角色经验调整", "恢复可战斗");
 
         // 批次 25（D41，契约 §32.2）：交易三组字典——类型 3 / 状态 3 / 明细方向 2
         assertThat(jdbc.queryForList(
@@ -485,6 +486,22 @@ class SchemaInitTest {
                         + "where dict_type = 'ABILITY_SOURCE' and num_value is null",
                 Integer.class)).as("能力来源只是码值，没有等级上限语义，num_value 必须为空").isEqualTo(3);
 
+        // 批次 31（D42，契约 §38.2）：战斗结果 4 / 增益来源 2 / 参战状态 2（共 8 条新码值）
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'BATTLE_RESULT' order by sort_no",
+                String.class)).containsExactly("NPC 方胜", "玩家方胜", "平", "中止");
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'BATTLE_BUFF_SOURCE' order by sort_no",
+                String.class)).containsExactly("技能", "物品");
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'BATTLE_PARTICIPANT_STATUS' order by sort_no",
+                String.class)).containsExactly("在战", "已退出");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_dict_item where dict_type in "
+                        + "('BATTLE_RESULT', 'BATTLE_BUFF_SOURCE', 'BATTLE_PARTICIPANT_STATUS') "
+                        + "and num_value is null",
+                Integer.class)).as("战斗结果 / 增益来源 / 参战状态只是码值，num_value 必须为空").isEqualTo(8);
+
         Integer n = jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
                         + "('USER_TYPE', 'USER_STATUS', 'GENDER', 'SCENARIO_STATUS', 'CHAPTER_STATUS',"
@@ -498,7 +515,8 @@ class SchemaInitTest {
                         + " 'BATTLE_STATUS', 'BATTLE_ACTION_TYPE', 'CHAR_ATTR', 'OPERATION_ACTION',"
                         + " 'TRADE_TYPE', 'TRADE_STATUS', 'TRADE_DIRECTION',"
                         + " 'TALENT_TYPE', 'SKILL_TYPE', 'POINT_TYPE', 'ABILITY_TYPE',"
-                        + " 'ABILITY_SOURCE')",
+                        + " 'ABILITY_SOURCE', 'BATTLE_RESULT', 'BATTLE_BUFF_SOURCE',"
+                        + " 'BATTLE_PARTICIPANT_STATUS')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
@@ -507,7 +525,9 @@ class SchemaInitTest {
         // 批次 29：ATTR_OWNER_TYPE 加 TALENT / SKILL 2 + 新字典 TALENT_TYPE 2 / SKILL_TYPE 2 /
         //          POINT_TYPE 2 / ABILITY_TYPE 2 → 124
         // 批次 30：新字典 ABILITY_SOURCE 3（RACE / PROFESSION / MANUAL）→ 127
-        assertThat(n).isEqualTo(127);
+        // 批次 31：OPERATION_ACTION 再加 3 个码值 + 新字典 BATTLE_RESULT 4 / BATTLE_BUFF_SOURCE 2 /
+        //          BATTLE_PARTICIPANT_STATUS 2 → 127 + 11 = 138
+        assertThat(n).isEqualTo(138);
     }
 
     /**
@@ -2628,16 +2648,19 @@ class SchemaInitTest {
      * 这里按**设计源与库的真实值**断言，不按初稿那句算错的数。
      * 批次 29 计数：504 + 2 + 4 + 1 + 10 + 10 = **531**（表 42 + 2 = **44**）。
      * 批次 30 计数：531 + 2 + 2 = **535**（表仍 **44**）。
+     * 批次 31（D42，契约 §38.2）：新表 `T_BATTLE_BUFF` 13 字段 + `T_BATTLE.result` 1 列
+     * + `T_BATTLE_PARTICIPANT` 的 `join_round` / `participant_status` / `left_round` 3 列
+     * → 535 + 13 + 1 + 3 = **552**（表 44 + 1 = **45**）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(44);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(45);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(535);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(552);
     }
 
     @Test
@@ -2645,6 +2668,8 @@ class SchemaInitTest {
         assertThat(tableExists("T_BATTLE")).isTrue();
         assertThat(tableExists("T_BATTLE_PARTICIPANT")).isTrue();
         assertThat(tableExists("T_BATTLE_ACTION")).isTrue();
+        // 批次 31（D42，契约 §38.2）：增益表
+        assertThat(tableExists("T_BATTLE_BUFF")).isTrue();
     }
 
     /**
@@ -2668,6 +2693,7 @@ class SchemaInitTest {
                 "所属战役（存战役的 campaign_id）",
                 "战斗发生的地图（存地图的 map_id；战斗中的移动都在这张图上结算）",
                 "状态：进行中 / 已结束（取字典 BATTLE_STATUS）",
+                "结果：NPC 方胜 / 玩家方胜 / 平 / 中止（取字典 BATTLE_RESULT；进行中留空；自动判定与店家结束共用这一列）",
                 "当前回合序号（从 1 起；「回合」只指战斗中的一回合，探索不按回合算）",
                 "随机种子（服务端掷骰的可复现来源；一场战斗一个值，测试注入同一个种子就能重放同一串骰值）",
                 "战斗开始时间",
@@ -2683,6 +2709,9 @@ class SchemaInitTest {
                 "所属战斗（存战斗的 battle_id）",
                 "参战的战役角色卡（存战役角色卡的 campaign_character_id；「不可战斗」状态记在它身上，不在这张表）",
                 "先手顺序（1 最小、先行动；按先手规则算定后固定不变；为空=先手尚未结算）",
+                "加入时的回合号（0 = 战斗开始前就在名单里，从第 1 回合起可行动；N = 第 N 回合中途加入，从第 N+1 回合起可行动）",
+                "参战状态：在战 / 已退出（取字典 BATTLE_PARTICIPANT_STATUS；退出后行动记录保留、不参与胜负判定）",
+                "退出的回合号（未退出留空）",
                 "加入这场战斗的时间",
                 "最后修改时间",
                 "备用字段1（用途待定）",
@@ -2713,6 +2742,57 @@ class SchemaInitTest {
                 "备用字段1（用途待定）",
                 "备用字段2（用途待定）",
                 "备用字段3（用途待定）");
+    }
+
+    /**
+     * 批次 31（D42，契约 §38.2）：新表 `T_BATTLE_BUFF` 真的建出来，且设计源里的两条普通索引都在。
+     *
+     * 增益**没有唯一约束**：同一参战者可以同时挂多条（不同属性、甚至同一属性多条，取值时求和）。
+     */
+    @Test
+    void batch31BattleBuffTableAndIndexesAreCreatedByStartupScript() {
+        assertThat(tableExists("T_BATTLE_BUFF")).isTrue();
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes where table_name = 'T_BATTLE_BUFF'",
+                String.class))
+                .anyMatch(name -> "IDX_T_BATTLE_BUFF_01".equalsIgnoreCase(name))
+                .anyMatch(name -> "IDX_T_BATTLE_BUFF_02".equalsIgnoreCase(name));
+    }
+
+    /** 批次 31（D42，契约 §38.2）新表的中文说明逐字核对（表注释 + 全部 13 列注释）。 */
+    @Test
+    void batch31ChineseCommentsLandedVerbatim() {
+        assertThat(tableRemark("T_BATTLE_BUFF"))
+                .isEqualTo("战斗增益（一场战斗里挂在参战者身上的属性修正：每次进入新回合递减，到期即失效）");
+        assertThat(columnRemarks("T_BATTLE_BUFF")).containsExactly(
+                "增益ID",
+                "所属战斗（存战斗的 battle_id）",
+                "目标参战者（存参战者表的 participant_id；增益挂在参战者身上，不挂在角色卡上）",
+                "修正的属性（取字典 CHAR_ATTR：力量 / 体质 / 精神 / 敏捷 / 魅力；增益只作用于这五项）",
+                "属性修正值（可为负；并入属性计算时不受属性上限约束）",
+                "来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）",
+                "来源主键（技能存 skill_id、物品存 item_id）",
+                "剩余回合（每次进入新回合 −1；为 0 即失效，行保留不物理删除）",
+                "创建时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+    }
+
+    /**
+     * 批次 31（D42，契约 §38.2）：`T_BATTLE` 加 `result`、`T_BATTLE_PARTICIPANT` 加三列。
+     *
+     * **全部可空**是刻意的：加列之前的战斗行没有这些值（进行中 `result` 留空、
+     * 初始名单 `join_round` 读作 0、退出列留空），改成 `not null` 会把历史行拦下。
+     */
+    @Test
+    void batch31BattleAndParticipantColumnsAreAdded() {
+        assertVarcharColumn("T_BATTLE", "RESULT", 64);
+
+        assertIntegerColumn("T_BATTLE_PARTICIPANT", "JOIN_ROUND");
+        assertVarcharColumn("T_BATTLE_PARTICIPANT", "PARTICIPANT_STATUS", 64);
+        assertIntegerColumn("T_BATTLE_PARTICIPANT", "LEFT_ROUND");
     }
 
     /**

@@ -37,6 +37,15 @@ public class BattleEntity {
     @Column(name = "STATUS", length = 64)
     private String status;
 
+    /**
+     * 战斗结果（批次 31 / D42，契约 §38.2）：取字典 {@code BATTLE_RESULT} 四值
+     * （{@code NPC_WIN} / {@code PLAYER_WIN} / {@code DRAW} / {@code ABORTED}）。
+     *
+     * **进行中为 {@code null}**；自动判定与店家手动 `finish` 共用这一列。
+     */
+    @Column(name = "RESULT", length = 64)
+    private String result;
+
     /** 当前回合序号，**从 1 起**。 */
     @Column(name = "ROUND_NO")
     private Integer roundNo;
@@ -90,6 +99,14 @@ public class BattleEntity {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public String getResult() {
+        return result;
+    }
+
+    public void setResult(String result) {
+        this.result = result;
     }
 
     public Integer getRoundNo() {

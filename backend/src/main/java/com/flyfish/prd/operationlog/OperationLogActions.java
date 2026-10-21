@@ -25,11 +25,35 @@ public final class OperationLogActions {
      */
     public static final String WAREHOUSE_CAPACITY_ADJUST = "WAREHOUSE_CAPACITY_ADJUST";
 
+    /**
+     * 「战斗经验结算」（批次 31 / D42，契约 §38.7）：一场战斗结束时**每人一行**——
+     * 自动判定与店家手动 `finish` 都走这一条，`ABORTED` 不写。
+     */
+    public static final String BATTLE_EXP_GRANT = "BATTLE_EXP_GRANT";
+
+    /** 「角色经验调整」（批次 31，契约 §38.3 第 5 行）：店家手动补发 / 修正。 */
+    public static final String CHAR_EXP_ADJUST = "CHAR_EXP_ADJUST";
+
+    /** 「恢复可战斗」（批次 31，契约 §38.3 第 4 行）：店家手动把战役角色卡置回可战斗。 */
+    public static final String BATTLE_COMBAT_RESTORE = "BATTLE_COMBAT_RESTORE";
+
     /** 目标类型：建筑落位（`T_MAP_BUILDING` 的主键）。 */
     public static final String TARGET_MAP_BUILDING = "MAP_BUILDING";
 
     /** 目标类型：用户（`T_USER.user_id`）——仓库容量调整时指向**目标玩家**（§31.4）。 */
     public static final String TARGET_USER = "USER";
+
+    /**
+     * 目标类型：角色卡（`T_CHARACTER.character_id`）——战斗经验结算的落点（契约 §38.7：
+     * `target_type = CHARACTER`、`target_id = character_id`）。
+     */
+    public static final String TARGET_CHARACTER = "CHARACTER";
+
+    /**
+     * 目标类型：战役角色卡（`T_CAMPAIGN_CHARACTER.campaign_character_id`）——
+     * 恢复可战斗（契约 §38.3 明写 `target_type = CAMPAIGN_CHARACTER`）与手调经验。
+     */
+    public static final String TARGET_CAMPAIGN_CHARACTER = "CAMPAIGN_CHARACTER";
 
     private OperationLogActions() {
     }

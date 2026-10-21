@@ -2,7 +2,9 @@ package com.flyfish.prd.campaign;
 
 import com.flyfish.prd.common.ApiResponse;
 import com.flyfish.prd.security.CurrentUser;
+import com.flyfish.prd.security.Roles;
 import jakarta.validation.Valid;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -13,16 +15,19 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 战役角色卡接口（§18.1 的 5 个）。
+ * 战役角色卡接口（§18.1 的 5 个 + 批次 31 / §38.3 新增的 2 个，共 7 个）。
  *
- * **权限刻意不挂 {@code Roles.SHOP_OR_ADMIN}**：两个写口子对**店家与玩家都开放**
+ * **权限刻意不挂 {@code Roles.SHOP_OR_ADMIN}**：加卡与启停两个写口子对**店家与玩家都开放**
  * ——玩家放自己的玩家卡、店家放自己的 NPC 卡，判定在
  * {@link CampaignCharacterService}（§18.3 R3 / 校验 18）。
  * 挂上角色注解会把玩家的那条路直接堵死（40300），那正是本批要补上的那条路。
  *
+ * 批次 31 的两个新端点（**恢复可战斗 / 经验补发**）是**店家 / 管理员专属**：
+ * 方法上挂 {@code Roles.SHOP_OR_ADMIN}（玩家调 → `40300`），归属判定在服务层（不是这个战役的店家 → `40302`）。
+ *
  * 三个读口子**只要求登录**：由 {@code SecurityConfig} 的
  * `anyRequest().authenticated()` 兜住（**不加 `permitAll`**），
- * "能看什么"由战役可见性决定（不可见 → **40411**，§18.3 R1）。
+ * "能看什么"由战役可见性决定（不可见 → **`40411`**，§18.3 R1）。
  *
  * ⚠️ `/characters/mine` 与 `/{campaignCharacterId}` **不在同一层**：本类没有
  * `GET /{campaignCharacterId}`（§18.1 只有两个 `POST`），所以不存在字面量与模板变量的先后问题；
@@ -75,5 +80,33 @@ public class CampaignCharacterController {
             @PathVariable String campaignCharacterId) {
         return ApiResponse.ok(campaignCharacterService.activate(
                 campaignId, campaignCharacterId, CurrentUser.id()));
+    }
+
+    /**
+     * **恢复可战斗**（批次 31，契约 §38.3）：店家 / 管理员专属；
+     * 目标必须是本战役角色卡（`40414`）；置 `combat_status = FIGHTABLE`、生命值 `≤ 0` 时置 1；
+     * 已可战斗 → 幂等 `200`；写 `BATTLE_COMBAT_RESTORE` 操作日志。
+     */
+    @PostMapping("/{campaignCharacterId}/restore-combat")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignCharacterDtos.CampaignCharacterView> restoreCombat(
+            @PathVariable String campaignId,
+            @PathVariable String campaignCharacterId) {
+        return ApiResponse.ok(campaignCharacterService.restoreCombat(
+                campaignId, campaignCharacterId, CurrentUser.id()));
+    }
+
+    /**
+     * **经验补发 / 调整**（批次 31，契约 §38.3）：店家 / 管理员专属；body `{amount, reason?}`；
+     * `amount` 整型非 0（可为负，否则 `40000`）；`exp = max(0, exp + amount)`；写 `CHAR_EXP_ADJUST` 日志。
+     */
+    @PostMapping("/{campaignCharacterId}/exp")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignCharacterDtos.ExpAdjustView> adjustExp(
+            @PathVariable String campaignId,
+            @PathVariable String campaignCharacterId,
+            @RequestBody CampaignCharacterDtos.ExpAdjustRequest request) {
+        return ApiResponse.ok(campaignCharacterService.adjustExp(
+                campaignId, campaignCharacterId, CurrentUser.id(), request));
     }
 }

@@ -7748,6 +7748,792 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 31（契约 §38 · D42 战斗扩展）：增益 / 中途进出 / 胜负结果 / 恢复可战斗 / 经验结算（第 57–58 条）
+//
+// 覆盖范围（§38.8）：
+//   57（店家全链路）：界面新建战斗 → 加 NPC 与玩家卡 → 界面施加一条增益（列表出现、剩余回合正确）→
+//     先让主 NPC 移动一次（制造"本场已有行动记录"）→ 中途加入者本回合行动 → 界面见 40936 →
+//     「中途退出」该参战者（状态变已退出、退出回合有值）→ 对其再行动 / 挂增益 → 界面见 40935 →
+//     「恢复可战斗」一名真的不可战斗的角色（生命 ≤ 0 → 恢复后生命置 1）→ 「结束战斗」选「平」→
+//     详情结果 = 平、显示 endedAt、经验提示「已结算经验 2 人，共 20 点」（玩家卡 +10）→「经验补发」+5。
+//   58（玩家侧负控）：玩家调四个店家写端点 → 403 / 40300；玩家**能读**战斗详情（含 result=平）与增益列表；
+//     「我的角色卡」可见经验 +10（与第 57 条同一场战斗、同一张卡）。
+//
+// 前置数据全部本轮自建（剧本 / 章节 / 战役 / 地图 / 角色卡 / 玩家卡），名字带 `RUN`，重跑不撞名。
+// §38.3 的一条硬口径决定了顺序：**同一张地图不能被界面重复选**（前端把"已被别的战斗用过的图"过滤掉），
+// 所以「主战斗」必须先用界面建（那时地图还没被用），把角色打残的「准备战斗」放在后面用真实端点建
+// （后端并不禁同一张图开两场；它只要求图属于该战役的剧本）。
+// =====================================================================================
+
+const B31_SCENARIO_NAME = `批次31冒烟剧本-${RUN}`
+const B31_CHAPTER_NAME = `批次31冒烟章节-${RUN}`
+const B31_MAP_NAME = `批次31冒烟地图-${RUN}`
+const B31_CAMPAIGN_NAME = `批次31冒烟战役-${RUN}`
+const B31_NPC_MAIN = `批次31冒烟NPC主-${RUN}`
+const B31_NPC_ATTACKER = `批次31冒烟NPC攻-${RUN}`
+const B31_NPC_VICTIM = `批次31冒烟NPC伤-${RUN}`
+const B31_PLAYER_CARD = `批次31冒烟玩家卡-${RUN}`
+const B31_SKILL_NAME = `批次31冒烟技能-${RUN}`
+
+/** 第 57 / 58 条之间共享的本轮对象（同一场战斗、同一张玩家卡）。 */
+const b31 = {
+  campaignId: '',
+  mapId: '',
+  battleId: '',
+  skillId: '',
+  playerCardId: '',
+  playerCampaignCharacterId: '',
+  /** 主 NPC 在战役里的行 ID（第 57 条施加的那条增益挂在它身上）。 */
+  mainCampaignCharacterId: '',
+  /** 玩家卡在主战斗里的 `participant_id`（第 58 条「玩家调店家退出端点」要用真 ID，不用 campaignCharacterId 冒充）。 */
+  playerParticipantId: '',
+  victimCampaignCharacterId: '',
+  /** 玩家卡在这场比赛结束后应有的经验（平局、等级差 0 → 10）。 */
+  playerCardExp: 10
+}
+
+/** 直调接口并断言 `code = 0`，返回 `data`（**只用于造前置数据**；判据本身走真界面点击）。 */
+async function b31Ok(pageRef, path, method, body, label) {
+  const resp = await apiProbe(pageRef, path, method, body)
+  must(
+    resp.status === 200 && resp.body?.code === 0,
+    `${label}失败：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  return resp.body.data
+}
+
+/** 建一张 NPC 卡（可带数值，五项同给同省）并启用，返回 `characterId`。 */
+async function b31CreateNpc(name, numbers) {
+  const created = await b31Ok(
+    page,
+    '/api/npc-characters',
+    'POST',
+    { characterName: name, ...(numbers ?? {}) },
+    `建 NPC「${name}」`
+  )
+  await b31Ok(page, `/api/npc-characters/${created.characterId}/enable`, 'POST', undefined, `启用 NPC「${name}」`)
+  return created.characterId
+}
+
+/** 把一张卡放进战役，返回本战役那一行的 `campaignCharacterId`（战斗端点收的就是它）。 */
+async function b31PlaceCard(pageRef, campaignId, characterId, label) {
+  const row = await b31Ok(
+    pageRef,
+    `/api/campaigns/${campaignId}/characters`,
+    'POST',
+    { characterId },
+    `${label} 放进战役`
+  )
+  return row.campaignCharacterId
+}
+
+// ---------- 第 57 条（§38.8 店家全链路） ----------
+await check(
+  '批次31：店家全链路 —— 建战斗/加参战者/增益面板/中途加入者 40936/中途退出/已退出者 40935/恢复可战斗/结束选「平」+经验结算+经验补发（§38.3 / §38.4 / §38.6 / §38.7 / §38.8 / D42）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员准备一条**启用**的技能定义（增益来源 SKILL 必须是真实存在且启用的定义） ----------
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      b31.skillId = await b30CreateSkill(adminPage, B31_SKILL_NAME)
+    } finally {
+      await adminContext.close()
+    }
+    must(!!b31.skillId, '管理员建增益来源技能定义失败（§38.3：sourceType=SKILL 时 sourceId 必须是真实启用的技能）')
+
+    // ---------- ② 本轮自建 剧本 / 章节 / 战役 / 地图（3×4，全默认可通行） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B31_SCENARIO_NAME,
+      chapterName: B31_CHAPTER_NAME,
+      campaignName: B31_CAMPAIGN_NAME,
+      mapName: B31_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `本轮战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    b31.campaignId = fresh.campaignId
+    b31.mapId = fresh.mapId
+
+    // ---------- ③ 四张 NPC 卡（数值都是合法分配：无种族时种族值按 0、Σ(属性) = 10 点） ----------
+    // 主 NPC：无等级 / 无属性（exp 从 0 起算，平局结算 +10；等级 NULL 按 1 读）
+    const npcMainId = await b31CreateNpc(B31_NPC_MAIN, null)
+    // 攻方：敏捷 1 + 力量 8 + 魅力 0 → 命中值 = 10 + 1 + 8 = 19；伤害 = 8 + 0 − 1 − 0 = 7
+    const npcAttackerId = await b31CreateNpc(B31_NPC_ATTACKER, {
+      strength: 8,
+      constitution: 1,
+      spirit: 0,
+      agility: 1,
+      charm: 0
+    })
+    // 受伤者：体质 1 → 生命上限 = 1（§25.3：生命上限 = 体质）；力量 9 只是把 10 点分配完
+    const npcVictimId = await b31CreateNpc(B31_NPC_VICTIM, {
+      strength: 9,
+      constitution: 1,
+      spirit: 0,
+      agility: 0,
+      charm: 0
+    })
+    const ccMain = await b31PlaceCard(page, b31.campaignId, npcMainId, '主 NPC')
+    b31.mainCampaignCharacterId = ccMain
+    const ccAttacker = await b31PlaceCard(page, b31.campaignId, npcAttackerId, '攻方 NPC')
+    b31.victimCampaignCharacterId = await b31PlaceCard(page, b31.campaignId, npcVictimId, '受伤 NPC')
+
+    // ---------- ④ 玩家侧：玩家建卡 → 店家拉人进战役 → 玩家把自己的卡放进战役 ----------
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const me = await b31Ok(playerPage, '/api/users/me', 'GET', undefined, '读玩家账号')
+      await b31Ok(page, `/api/campaigns/${b31.campaignId}/members`, 'POST', { userId: me.userId }, '把玩家拉进战役')
+      const playerCard = await b31Ok(
+        playerPage,
+        '/api/characters',
+        'POST',
+        { characterName: B31_PLAYER_CARD },
+        `玩家建卡「${B31_PLAYER_CARD}」`
+      )
+      await b31Ok(
+        playerPage,
+        `/api/characters/${playerCard.characterId}/enable`,
+        'POST',
+        undefined,
+        '玩家启用自己的卡'
+      )
+      b31.playerCardId = playerCard.characterId
+      b31.playerCampaignCharacterId = await b31PlaceCard(
+        playerPage,
+        b31.campaignId,
+        b31.playerCardId,
+        '玩家把自己的卡'
+      )
+
+      // ---------- ⑤ 界面建主战斗（此时这张地图还没被任何战斗用过，所以下拉里能选到它） ----------
+      await page.goto(`${BASE}/campaigns/${b31.campaignId}/battles`, { waitUntil: 'domcontentloaded' })
+      const btCreate = page.locator('[data-testid="bt-create-button"]')
+      await btCreate.waitFor({ state: 'visible', timeout: 15000 })
+      await page.waitForFunction(
+        () => {
+          const btn = document.querySelector('[data-testid="bt-create-button"]')
+          return btn !== null && !btn.hasAttribute('disabled')
+        },
+        null,
+        { timeout: 15000 }
+      )
+      await page.locator('[data-testid="bt-map-select"]').click()
+      await pickDropdownItemByText(page, B31_MAP_NAME)
+      await page.locator('[data-testid="bt-map-select"]').press('Escape')
+      await btCreate.click()
+      await page.locator('[data-testid="bt-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
+      await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+
+      const battleList = await b31Ok(page, `/api/campaigns/${b31.campaignId}/battles`, 'GET', undefined, '读战斗列表')
+      must(
+        (battleList ?? []).length === 1,
+        `新建主战斗后列表应恰好 1 场（准备战斗还没建）：实际 ${JSON.stringify((battleList ?? []).map((b) => b.battleId))}`
+      )
+      b31.battleId = battleList[0].battleId
+      await page.waitForFunction(
+        (id) => document.querySelector('[data-testid="bt-detail"]')?.textContent?.includes(id),
+        b31.battleId,
+        { timeout: 15000 }
+      )
+
+      // ---------- ⑥ 界面加参战者：主 NPC + 玩家卡（都是本战役「在用」的卡） ----------
+      const participantSelect = page.locator('[data-testid="bt-participant-select"]')
+      await participantSelect.waitFor({ state: 'visible', timeout: 15000 })
+      for (const name of [B31_NPC_MAIN, B31_PLAYER_CARD]) {
+        await participantSelect.click()
+        await pickDropdownItemByText(page, name)
+        await participantSelect.press('Escape')
+        await page.locator('[data-testid="bt-add-participant"]').click()
+        await waitForRowText(page.locator('[data-testid="bt-participants"]'), name)
+      }
+
+      // 初始名单的两位：参战状态「在战」、加入回合 0（§38.3：无行动且第 1 回合 → join_round = 0）
+      const mainParticipantRow = page
+        .locator('[data-testid="bt-participants"] .el-table__row')
+        .filter({ hasText: B31_NPC_MAIN })
+        .first()
+      const mainStatus = await b27WaitRowCellText(
+        page,
+        mainParticipantRow.locator('[data-testid="bt-participant-status"]'),
+        '在战'
+      )
+      must(mainStatus === '在战', `初始参战者状态应是「在战」（字典 BATTLE_PARTICIPANT_STATUS）：实际「${mainStatus}」`)
+      const mainJoinRound = await b27WaitRowCellText(
+        page,
+        mainParticipantRow.locator('[data-testid="bt-join-round"]'),
+        '0'
+      )
+      must(mainJoinRound === '0', `初始参战者的加入回合应是 0（§38.3）：实际「${mainJoinRound}」`)
+      const playerParticipantRow = page
+        .locator('[data-testid="bt-participants"] .el-table__row')
+        .filter({ hasText: B31_PLAYER_CARD })
+        .first()
+      await playerParticipantRow.waitFor({ state: 'visible', timeout: 15000 })
+      // 接口真值：拿到玩家卡在本场的 participantId（第 58 条负控的 URL 要用它，不能拿 campaignCharacterId 冒充）
+      const rosterProbe = await b31Ok(page, `/api/battles/${b31.battleId}`, 'GET', undefined, '读主战斗详情')
+      const playerRosterRow = (rosterProbe.participants ?? []).find(
+        (p) => p.campaignCharacterId === b31.playerCampaignCharacterId
+      )
+      must(
+        !!playerRosterRow?.participantId,
+        `主战斗参战名单里应能读到玩家卡的 participantId：${JSON.stringify(rosterProbe.participants)}`
+      )
+      b31.playerParticipantId = playerRosterRow.participantId
+
+      // ---------- ⑦ 增益面板：界面施加一条（目标 / 属性 / 修正值 / 来源 / 剩余回合） → 列表出现 ----------
+      const buffCard = page.locator('[data-testid="bt-buff-card"]')
+      await buffCard.waitFor({ state: 'visible', timeout: 15000 })
+      const buffTargetSelect = buffCard.locator('[data-testid="bt-buff-form-target"]')
+      await b27ReadSelectOptions(page, buffTargetSelect, (texts) => texts.some((t) => t.includes(B31_NPC_MAIN)))
+      await pickSelectByText(page, buffTargetSelect, B31_NPC_MAIN)
+      const buffAttrSelect = buffCard.locator('[data-testid="bt-buff-form-attr"]')
+      await b27ReadSelectOptions(page, buffAttrSelect, (texts) => texts.some((t) => t.includes('力量')))
+      await pickSelectByText(page, buffAttrSelect, '力量')
+      await typeInto(buffCard.locator('[data-testid="bt-buff-form-modifier"] input'), '2')
+      const buffSourceSelect = buffCard.locator('[data-testid="bt-buff-form-source-type"]')
+      await b27ReadSelectOptions(page, buffSourceSelect, (texts) => texts.some((t) => t.includes('技能')))
+      await pickSelectByText(page, buffSourceSelect, '技能')
+      await buffCard.locator('[data-testid="bt-buff-form-source-id"]').fill(b31.skillId)
+      await typeInto(buffCard.locator('[data-testid="bt-buff-form-rounds"] input'), '3')
+      await buffCard.locator('[data-testid="bt-buff-apply"]').click()
+
+      const buffRow = buffCard
+        .locator('[data-testid="bt-buffs"] .el-table__row')
+        .filter({ hasText: B31_NPC_MAIN })
+        .first()
+      await buffRow.waitFor({ state: 'visible', timeout: 15000 })
+      const buffAttr = (await buffRow.locator('[data-testid="bt-buff-attr"]').innerText()).trim()
+      const buffModifier = (await buffRow.locator('[data-testid="bt-buff-modifier"]').innerText()).trim()
+      const buffSource = (await buffRow.locator('[data-testid="bt-buff-source"]').innerText()).trim()
+      const buffRounds = (await buffRow.locator('[data-testid="bt-buff-rounds"]').innerText()).trim()
+      must(buffAttr === '力量', `增益列表的属性列应显示字典中文「力量」：实际「${buffAttr}」`)
+      must(buffModifier === '+2', `增益列表的修正值列应显示「+2」：实际「${buffModifier}」`)
+      must(
+        buffSource.includes('技能') && buffSource.includes(b31.skillId),
+        `增益列表的来源列应是「技能 · 技能ID」：实际「${buffSource}」`
+      )
+      must(buffRounds === '3', `增益列表的剩余回合列应是 3（首次施加当回合不递减）：实际「${buffRounds}」`)
+
+      // ---------- ⑧ 先给主 NPC 放位并移动一次：制造"本场已有行动记录"（中途加入的判据要用） ----------
+      await b31Ok(
+        page,
+        `/api/characters/${npcMainId}/position`,
+        'PUT',
+        { mapId: b31.mapId, rowNo: 0, colNo: 0 },
+        '给主 NPC 放位（移动的前置）'
+      )
+      const actorSelect = page.locator('[data-testid="bt-actor-select"]')
+      await pickSelectByText(page, actorSelect, B31_NPC_MAIN)
+      await typeInto(page.locator('[data-testid="bt-to-row"] input'), '1')
+      await typeInto(page.locator('[data-testid="bt-to-col"] input'), '2')
+      await page.locator('[data-testid="bt-move-button"]').click()
+      await page
+        .locator('[data-testid="bt-action-result"]')
+        .locator('.el-descriptions__body')
+        .waitFor({ state: 'visible', timeout: 15000 })
+        .catch(async () => {
+          const flash = (await page.locator('.el-message').allInnerTexts()).join(' | ')
+          throw new Error(`主 NPC 移动没有产出行动结果；页面提示=${flash}`)
+        })
+
+      // ---------- ⑨ 中途加入者：此时已有行动记录 → join_round = 当前回合（1）；本回合行动 → 40936 ----------
+      await participantSelect.click()
+      await pickDropdownItemByText(page, B31_NPC_ATTACKER)
+      await participantSelect.press('Escape')
+      await page.locator('[data-testid="bt-add-participant"]').click()
+      const joinedRow = page
+        .locator('[data-testid="bt-participants"] .el-table__row')
+        .filter({ hasText: B31_NPC_ATTACKER })
+        .first()
+      await joinedRow.waitFor({ state: 'visible', timeout: 15000 })
+      const joinedRound = await b27WaitRowCellText(page, joinedRow.locator('[data-testid="bt-join-round"]'), '1')
+      must(
+        joinedRound === '1',
+        `中途加入者的加入回合应是当前回合 1（§38.3：BATTLE_PARTICIPANT_NOT_YET_ACTABLE 的前置）：实际「${joinedRound}」`
+      )
+
+      await b31Ok(
+        page,
+        `/api/characters/${npcAttackerId}/position`,
+        'PUT',
+        { mapId: b31.mapId, rowNo: 2, colNo: 0 },
+        '给中途加入者放位'
+      )
+      const errorAlert = page.locator('[data-testid="bt-error"]')
+      await pickSelectByText(page, actorSelect, B31_NPC_ATTACKER)
+      await typeInto(page.locator('[data-testid="bt-to-row"] input'), '2')
+      await typeInto(page.locator('[data-testid="bt-to-col"] input'), '1')
+      // 负判据同时钉两处：**真实 HTTP 响应**（409 / 40936）+ 界面上**看得见的错误条**。
+      // 只读错误条会有"上一轮的字还在"的竞态，所以先把响应等出来再断言文本。
+      const notActableRespPromise = page.waitForResponse(
+        (r) => r.url().includes(`/api/battles/${b31.battleId}/actions`) && r.request().method() === 'POST'
+      )
+      await page.locator('[data-testid="bt-move-button"]').click()
+      const notActableResp = await notActableRespPromise
+      const notActableBody = await notActableResp.json()
+      must(
+        notActableResp.status() === 409 && notActableBody.code === 40936,
+        `中途加入者在本回合发起行动应回 HTTP 409 / 40936（§38.3）：实际 ${notActableResp.status()}/${JSON.stringify(
+          notActableBody
+        )}`
+      )
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="bt-error"]')?.textContent?.includes('40936'),
+        null,
+        { timeout: 15000 }
+      )
+      const notYetActableText = (await errorAlert.innerText()).trim()
+      must(
+        notYetActableText.includes('40936'),
+        `中途加入者在本回合发起行动应显示 40936（§38.3）：实际「${notYetActableText}」`
+      )
+      must(
+        notYetActableText.includes('下一回合'),
+        `40936 的提示应说清「要到下一回合才能行动」：实际「${notYetActableText}」`
+      )
+
+      // ---------- ⑩ 中途退出（二次确认） → 状态变「已退出」、退出回合 = 1 ----------
+      const leaveRespPromise = page.waitForResponse(
+        (r) => r.url().includes('/participants/') && r.url().endsWith('/leave') && r.request().method() === 'POST'
+      )
+      await joinedRow.locator('[data-testid="bt-leave"]').click()
+      await page.locator('.el-message-box').getByRole('button', { name: '确定退出' }).click()
+      const leaveResp = await leaveRespPromise
+      const leaveBody = await leaveResp.json()
+      must(
+        leaveResp.status() === 200 && leaveBody.code === 0 && leaveBody.data?.participantStatus === 'LEFT',
+        `中途退出应成功并返回 participantStatus=LEFT（§38.3）：实际 ${leaveResp.status()}/${JSON.stringify(leaveBody)}`
+      )
+      const leftStatus = await b27WaitRowCellText(
+        page,
+        joinedRow.locator('[data-testid="bt-participant-status"]'),
+        '已退出'
+      )
+      must(leftStatus === '已退出', `中途退出后参战状态应是「已退出」（字典 BATTLE_PARTICIPANT_STATUS）：实际「${leftStatus}」`)
+      const leftRound = await b27WaitRowCellText(page, joinedRow.locator('[data-testid="bt-left-round"]'), '1')
+      must(leftRound === '1', `中途退出应写退出回合 = 当前回合 1（§38.3）：实际「${leftRound}」`)
+      await joinedRow.locator('[data-testid="bt-leave-none"]').waitFor({ state: 'visible', timeout: 15000 })
+
+      // ---------- ⑪ 对已退出者再行动 / 挂增益 → 均 40935（同样钉响应码 + 可见错误条） ----------
+      const leftActRespPromise = page.waitForResponse(
+        (r) => r.url().includes(`/api/battles/${b31.battleId}/actions`) && r.request().method() === 'POST'
+      )
+      await page.locator('[data-testid="bt-move-button"]').click()
+      const leftActResp = await leftActRespPromise
+      const leftActBody = await leftActResp.json()
+      must(
+        leftActResp.status() === 409 && leftActBody.code === 40935,
+        `已退出者再发起行动应回 HTTP 409 / 40935（§38.3）：实际 ${leftActResp.status()}/${JSON.stringify(leftActBody)}`
+      )
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="bt-error"]')?.textContent?.includes('40935'),
+        null,
+        { timeout: 15000 }
+      )
+      const leftActText = (await errorAlert.innerText()).trim()
+      must(leftActText.includes('40935'), `已退出者再发起行动应显示 40935（§38.3）：实际「${leftActText}」`)
+
+      await pickSelectByText(page, buffTargetSelect, B31_NPC_ATTACKER)
+      await b27ReadSelectOptions(page, buffAttrSelect, (texts) => texts.some((t) => t.includes('力量')))
+      await pickSelectByText(page, buffAttrSelect, '力量')
+      await typeInto(buffCard.locator('[data-testid="bt-buff-form-modifier"] input'), '1')
+      await b27ReadSelectOptions(page, buffSourceSelect, (texts) => texts.some((t) => t.includes('技能')))
+      await pickSelectByText(page, buffSourceSelect, '技能')
+      await buffCard.locator('[data-testid="bt-buff-form-source-id"]').fill(b31.skillId)
+      await typeInto(buffCard.locator('[data-testid="bt-buff-form-rounds"] input'), '1')
+      const leftBuffRespPromise = page.waitForResponse(
+        (r) => r.url().includes(`/api/battles/${b31.battleId}/buffs`) && r.request().method() === 'POST'
+      )
+      await buffCard.locator('[data-testid="bt-buff-apply"]').click()
+      const leftBuffResp = await leftBuffRespPromise
+      const leftBuffBody = await leftBuffResp.json()
+      must(
+        leftBuffResp.status() === 409 && leftBuffBody.code === 40935,
+        `给已退出者挂增益应回 HTTP 409 / 40935（§38.3「目标已退出」）：实际 ${leftBuffResp.status()}/${JSON.stringify(
+          leftBuffBody
+        )}`
+      )
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="bt-error"]')?.textContent?.includes('40935'),
+        null,
+        { timeout: 15000 }
+      )
+      const leftBuffText = (await errorAlert.innerText()).trim()
+      must(leftBuffText.includes('40935'), `给已退出者挂增益应显示 40935（§38.3「目标已退出」）：实际「${leftBuffText}」`)
+      const buffRowsAfterFail = await buffCard.locator('[data-testid="bt-buffs"] .el-table__row').count()
+      must(buffRowsAfterFail === 1, `被 40935 拒绝的增益不应落库：列表应仍是 1 行，实际 ${buffRowsAfterFail} 行`)
+
+      // ---------- ⑫ 准备一场 NPC 对 NPC 的战斗，把受伤 NPC 打到生命 ≤ 0（得到真正的「不可战斗」） ----------
+      // 为什么另开一场：技能施放端点本批不做（§38.1 → D53），而「不可战斗」只能由战斗伤害写；
+      // 这场两边都是 NPC（玩家方 0 个在战者）→ §38.6 的自动胜负判定**不会触发**，主战斗不受影响。
+      // 用真实端点建在**同一张图**上：后端只要求图属于该战役的剧本（前端"一图一战"只是候选下拉的过滤）。
+      const prepBattle = await b31Ok(
+        page,
+        `/api/campaigns/${b31.campaignId}/battles`,
+        'POST',
+        { mapId: b31.mapId },
+        '建准备战斗（打残受伤 NPC）'
+      )
+      await b31Ok(
+        page,
+        `/api/battles/${prepBattle.battleId}/participants`,
+        'POST',
+        { campaignCharacterId: ccAttacker },
+        '准备战斗加攻方'
+      )
+      await b31Ok(
+        page,
+        `/api/battles/${prepBattle.battleId}/participants`,
+        'POST',
+        { campaignCharacterId: b31.victimCampaignCharacterId },
+        '准备战斗加受伤者'
+      )
+      // 技能施放的前置：给攻方授予 + 装配该技能（既有批次 30 的角色卡能力端点）
+      await b31Ok(
+        page,
+        `/api/characters/${npcAttackerId}/skills`,
+        'POST',
+        { skillId: b31.skillId },
+        '给攻方授予技能'
+      )
+      const attackerAbilities = await b31Ok(
+        page,
+        `/api/characters/${npcAttackerId}/abilities`,
+        'GET',
+        undefined,
+        '读攻方天赋 / 技能面板'
+      )
+      const attackerSkillRow = (attackerAbilities.skills ?? []).find((s) => s.skillId === b31.skillId)
+      must(!!attackerSkillRow?.characterSkillId, `攻方的能力清单里应能读到刚授予的技能：${JSON.stringify(attackerAbilities.skills)}`)
+      await b31Ok(
+        page,
+        `/api/characters/${npcAttackerId}/skills/${attackerSkillRow.characterSkillId}/equip`,
+        'POST',
+        undefined,
+        '装配攻方的技能'
+      )
+      // 命中值 = 10 + 敏捷 1 + 力量 8 = 19 → 1d20 只有 20 会未命中；重试上限 5 次（全未命中概率 1e-7）
+      let strike = null
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        strike = await b31Ok(
+          page,
+          `/api/battles/${prepBattle.battleId}/actions`,
+          'POST',
+          {
+            actionType: 'SKILL_DAMAGE',
+            actorCampaignCharacterId: ccAttacker,
+            targetCampaignCharacterId: b31.victimCampaignCharacterId,
+            skillId: b31.skillId
+          },
+          '准备战斗里的技能伤害'
+        )
+        if (strike.isHit === 1 && strike.healthAfter <= 0) {
+          break
+        }
+      }
+      must(
+        strike && strike.isHit === 1 && Number(strike.damageValue) > 0 && strike.healthAfter <= 0,
+        `受伤 NPC 应被打到生命 ≤ 0（才能得到「不可战斗」）：实际 ${JSON.stringify(strike)}`
+      )
+      const charsAfterStrike = await b31Ok(
+        page,
+        `/api/campaigns/${b31.campaignId}/characters`,
+        'GET',
+        undefined,
+        '读战役角色卡（打残后）'
+      )
+      const struckVictim = charsAfterStrike.find((r) => r.campaignCharacterId === b31.victimCampaignCharacterId)
+      must(
+        struckVictim?.combatStatus === 'UNFIGHTABLE',
+        `被打到生命 ≤ 0 后战役角色卡的战斗状态应是 UNFIGHTABLE：实际 ${JSON.stringify(struckVictim)}`
+      )
+      await b31Ok(
+        page,
+        `/api/battles/${prepBattle.battleId}/finish`,
+        'POST',
+        { result: 'ABORTED' },
+        '结束准备战斗（中止不结算经验）'
+      )
+      const victimHealthBefore = await b31Ok(
+        page,
+        `/api/npc-characters/${npcVictimId}`,
+        'GET',
+        undefined,
+        '读受伤 NPC 卡（恢复前）'
+      )
+      must(
+        Number(victimHealthBefore.healthPoint) <= 0,
+        `恢复可战斗之前，受伤 NPC 的生命值应 ≤ 0：实际 ${victimHealthBefore.healthPoint}`
+      )
+
+      // ---------- ⑬ 店家界面「恢复可战斗」（入口在战役角色卡页；只对不可战斗的行出现） ----------
+      await page.goto(`${BASE}/campaigns/${b31.campaignId}/characters`, { waitUntil: 'domcontentloaded' })
+      const victimRow = page.locator('.el-table__row').filter({ hasText: B31_NPC_VICTIM }).first()
+      await victimRow.waitFor({ state: 'visible', timeout: 15000 })
+      const combatBefore = await b27WaitRowCellText(
+        page,
+        victimRow.locator('[data-testid="cc-combat-status"]'),
+        '不可战斗'
+      )
+      must(combatBefore === '不可战斗', `打残后界面战斗状态应显示「不可战斗」（字典 CAMPAIGN_COMBAT_STATUS）：实际「${combatBefore}」`)
+      await victimRow.locator('[data-testid="cc-restore-combat"]').click()
+      const combatAfter = await b27WaitRowCellText(
+        page,
+        victimRow.locator('[data-testid="cc-combat-status"]'),
+        '可战斗'
+      )
+      must(combatAfter === '可战斗', `恢复可战斗后界面战斗状态应显示「可战斗」：实际「${combatAfter}」`)
+      const restoreHint = (await page.locator('[data-testid="cc-restore-hint"]').innerText()).trim()
+      must(
+        restoreHint.includes('恢复为可战斗') && restoreHint.includes('BATTLE_COMBAT_RESTORE'),
+        `恢复可战斗应给出可见回执（含 §38.3 的操作日志名）：实际「${restoreHint}」`
+      )
+      const victimHealthAfter = await b31Ok(
+        page,
+        `/api/npc-characters/${npcVictimId}`,
+        'GET',
+        undefined,
+        '读受伤 NPC 卡（恢复后）'
+      )
+      must(
+        victimHealthAfter.healthPoint === 1,
+        `恢复可战斗应把 ≤ 0 的生命值置 1（§38.3）：实际 ${victimHealthAfter.healthPoint}`
+      )
+
+      // ---------- ⑭ 回战斗页，界面「结束战斗」→ 选「平」→ 结果中文 + endedAt + 经验提示 ----------
+      await page.goto(`${BASE}/campaigns/${b31.campaignId}/battles`, { waitUntil: 'domcontentloaded' })
+      // 准备战斗（已结束）比主战斗更晚创建 → 列表按 createdAt 倒序时它排第一；这里按状态「进行中」找主战斗
+      const ongoingBattleRow = page
+        .locator('[data-testid="bt-table"] .el-table__row')
+        .filter({ hasText: '进行中' })
+        .first()
+      await ongoingBattleRow.waitFor({ state: 'visible', timeout: 15000 })
+      await ongoingBattleRow.locator('button').first().click()
+      await page.waitForFunction(
+        (id) => document.querySelector('[data-testid="bt-detail"]')?.textContent?.includes(id),
+        b31.battleId,
+        { timeout: 15000 }
+      )
+      await page.locator('[data-testid="bt-finish-button"]').click()
+      const finishBox = page.locator('.el-message-box')
+      await finishBox.waitFor({ state: 'visible', timeout: 15000 })
+      // 默认必须是「中止」（契约 §38.3：缺省 / 为空 → ABORTED）
+      const defaultChecked = await finishBox
+        .locator('input.el-radio__original:checked')
+        .first()
+        .getAttribute('value')
+      must(
+        defaultChecked === 'ABORTED',
+        `「结束战斗」对话框的默认结果必须是「中止」（§38.3）：实际选中 ${defaultChecked}`
+      )
+      await finishBox.locator('[data-testid="bt-finish-DRAW"]').click()
+      const pickedChecked = await finishBox.locator('input.el-radio__original:checked').first().getAttribute('value')
+      must(pickedChecked === 'DRAW', `点了「平」之后选中的结果应是 DRAW：实际 ${pickedChecked}`)
+      await finishBox.getByRole('button', { name: '确定' }).click()
+
+      const resultText = await b27WaitRowCellText(page, page.locator('[data-testid="bt-result"]'), '平')
+      must(resultText === '平', `结束后详情的结果应显示中文「平」（字典 BATTLE_RESULT.DRAW）：实际「${resultText}」`)
+      const endedAtText = (await page.locator('[data-testid="bt-ended-at"]').innerText()).trim()
+      must(
+        endedAtText !== '' && endedAtText !== '—',
+        `结束后详情应显示 endedAt（不是「—」）：实际「${endedAtText}」`
+      )
+      const expHint = page.locator('[data-testid="bt-exp-hint"]')
+      await expHint.waitFor({ state: 'visible', timeout: 15000 })
+      const expHintText = (await expHint.innerText()).replace(/\s+/g, ' ').trim()
+      must(
+        expHintText.includes('已结算经验 2 人，共 20 点'),
+        `结束后应显示「已结算经验 N 人，共 M 点」（平局：主 NPC + 玩家卡各 +10，共 20 点）：实际「${expHintText}」`
+      )
+      must(
+        expHintText.includes(B31_PLAYER_CARD) && expHintText.includes('+10'),
+        `经验提示里应能看到玩家卡 +10（§38.7）：实际「${expHintText}」`
+      )
+      // 结束后所有写操作必须禁用（§38.8：结束后详情只读）
+      must(await page.locator('[data-testid="bt-move-button"]').isDisabled(), '结束后「移动」必须禁用')
+      must(await page.locator('[data-testid="bt-next-round"]').isDisabled(), '结束后「下一回合」必须禁用')
+      must(await page.locator('[data-testid="bt-finish-button"]').isDisabled(), '结束后「结束战斗」必须禁用')
+      must(await page.locator('[data-testid="bt-buff-apply"]').isDisabled(), '结束后「施加增益」必须禁用')
+
+      // ---------- ⑮ 经验补发（数量 + 原因）：主 NPC 已从结算拿到 10，再补 5 → 现在经验 15 ----------
+      await page.goto(`${BASE}/campaigns/${b31.campaignId}/characters`, { waitUntil: 'domcontentloaded' })
+      const mainCardRow = page.locator('.el-table__row').filter({ hasText: B31_NPC_MAIN }).first()
+      await mainCardRow.waitFor({ state: 'visible', timeout: 15000 })
+      await mainCardRow.locator('[data-testid="cc-exp-adjust"]').click()
+      // 按标题文案定位弹窗（与既有判据一致：`data-testid` 挂在 `el-dialog` 上时不一定落到可见 DOM，
+      // 所以弹窗一律用 `.el-dialog` + 标题文案找；弹窗里面的控件再用 `data-testid`）
+      const expDialog = page.locator('.el-dialog').filter({ hasText: '经验补发' }).first()
+      await expDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await typeInto(expDialog.locator('[data-testid="cc-exp-amount"] input'), '5')
+      await expDialog.locator('[data-testid="cc-exp-reason"]').fill('批次31冒烟补发')
+      await expDialog.locator('[data-testid="cc-exp-submit"]').click()
+      await expDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      const expAdjustHint = page.locator('[data-testid="cc-exp-hint"]')
+      await expAdjustHint.waitFor({ state: 'visible', timeout: 15000 })
+      const expAdjustText = (await expAdjustHint.innerText()).replace(/\s+/g, ' ').trim()
+      must(
+        expAdjustText.includes('+5') && expAdjustText.includes('现在经验 15'),
+        `经验补发后应显示「+5」与「现在经验 15」（结算 10 + 补发 5）：实际「${expAdjustText}」`
+      )
+
+      // ---------- ⑯ 玩家卡经验（同一场战斗）：接口真值，界面断言在第 58 条 ----------
+      const playerCardAfter = await b31Ok(
+        playerPage,
+        `/api/characters/${b31.playerCardId}`,
+        'GET',
+        undefined,
+        '玩家读自己的卡（结算后）'
+      )
+      must(
+        playerCardAfter.exp === 10,
+        `平局结算后玩家卡经验应是 10（§38.7：10 × 1.0 + 等级差 0）：实际 ${playerCardAfter.exp}`
+      )
+
+      const buffsProbe = await b31Ok(
+        page,
+        `/api/battles/${b31.battleId}/buffs`,
+        'GET',
+        undefined,
+        '读主战斗增益列表'
+      )
+      must((buffsProbe ?? []).length === 1, `主战斗应有且仅有 1 条增益（被 40935 拒绝的那条不应落库）：实际 ${buffsProbe.length}`)
+
+      await page.screenshot({ path: path.join(OUT, '57-battle-buffs-result-exp.png') })
+      must(playerErrors.length === 0, `玩家准备数据这条链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+      const freshErrors = pageErrors.slice(before)
+      must(freshErrors.length === 0, `店家战斗扩展这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+    } finally {
+      await playerContext.close()
+    }
+  }
+)
+
+// ---------- 第 58 条（§38.8 玩家侧负控） ----------
+await check(
+  '批次31：玩家侧负控 —— 四个店家写端点 403/40300；玩家可读战斗详情（result=平）与增益列表；「我的角色卡」可见经验 +10（§38.3 / §38.8 / D42）',
+  async () => {
+    const before = pageErrors.length
+    must(!!b31.battleId, '第 57 条应先建好主战斗（battleId 为空说明上一条没跑到）')
+    must(!!b31.playerCardId, '第 57 条应先建好玩家卡（与第 58 条必须是同一张卡）')
+
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+
+      // ---------- ① 玩家调店家写端点：一律 403 / 40300（Controller 的 Roles.SHOP_OR_ADMIN 先挡） ----------
+      const deniedBuff = await apiProbe(playerPage, `/api/battles/${b31.battleId}/buffs`, 'POST', {
+        targetCampaignCharacterId: b31.playerCampaignCharacterId,
+        attrCode: 'STRENGTH',
+        modifierValue: 1,
+        sourceType: 'SKILL',
+        sourceId: b31.skillId,
+        remainingRounds: 1
+      })
+      must(
+        deniedBuff.status === 403 && deniedBuff.body?.code === 40300,
+        `玩家施加增益应被拒 403/40300（§38.3）：实际 ${deniedBuff.status}/${JSON.stringify(deniedBuff.body)}`
+      )
+      const deniedLeave = await apiProbe(
+        playerPage,
+        `/api/battles/${b31.battleId}/participants/${b31.playerParticipantId}/leave`,
+        'POST'
+      )
+      must(
+        deniedLeave.status === 403 && deniedLeave.body?.code === 40300,
+        `玩家让参战者中途退出应被拒 403/40300（§38.3）：实际 ${deniedLeave.status}/${JSON.stringify(deniedLeave.body)}`
+      )
+      const deniedRestore = await apiProbe(
+        playerPage,
+        `/api/campaigns/${b31.campaignId}/characters/${b31.victimCampaignCharacterId}/restore-combat`,
+        'POST'
+      )
+      must(
+        deniedRestore.status === 403 && deniedRestore.body?.code === 40300,
+        `玩家恢复可战斗应被拒 403/40300（§38.3）：实际 ${deniedRestore.status}/${JSON.stringify(deniedRestore.body)}`
+      )
+      const deniedFinish = await apiProbe(playerPage, `/api/battles/${b31.battleId}/finish`, 'POST', { result: 'DRAW' })
+      must(
+        deniedFinish.status === 403 && deniedFinish.body?.code === 40300,
+        `玩家结束战斗应被拒 403/40300（§38.3）：实际 ${deniedFinish.status}/${JSON.stringify(deniedFinish.body)}`
+      )
+
+      // ---------- ② 玩家可读战斗详情（含 result）与增益列表（读端点只要求登录 + 战役可见性） ----------
+      const detailRead = await apiProbe(playerPage, `/api/battles/${b31.battleId}`, 'GET')
+      must(
+        detailRead.status === 200 && detailRead.body?.code === 0,
+        `玩家读战斗详情应成功（同战役在团成员可见）：${detailRead.status}/${JSON.stringify(detailRead.body)}`
+      )
+      must(
+        detailRead.body.data.status === 'FINISHED' && detailRead.body.data.result === 'DRAW',
+        `玩家读到的战斗应是 FINISHED / result=DRAW（第 57 条结束选「平」）：实际 ${JSON.stringify({
+          status: detailRead.body.data.status,
+          result: detailRead.body.data.result
+        })}`
+      )
+      const buffsRead = await apiProbe(playerPage, `/api/battles/${b31.battleId}/buffs`, 'GET')
+      must(
+        buffsRead.status === 200 && buffsRead.body?.code === 0 && (buffsRead.body.data ?? []).length >= 1,
+        `玩家读增益列表应成功且至少 1 条（§38.3「战斗可见者」可读）：${buffsRead.status}/${JSON.stringify(buffsRead.body)}`
+      )
+      const playerVisibleBuff =
+        (buffsRead.body.data ?? []).find((b) => b.campaignCharacterId === b31.mainCampaignCharacterId) ??
+        buffsRead.body.data[0]
+      must(
+        playerVisibleBuff.attrCode === 'STRENGTH' &&
+          playerVisibleBuff.modifierValue === 2 &&
+          playerVisibleBuff.remainingRounds === 3,
+        `玩家读到的增益应回显第 57 条施加的那条（力量 +2、剩余 3 回合）：实际 ${JSON.stringify(playerVisibleBuff)}`
+      )
+
+      // ---------- ③ 「我的角色卡」可见经验 +10（与第 57 条同一场战斗、同一张卡） ----------
+      await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+      const cardRow = playerPage.locator('.el-table__row').filter({ hasText: B31_PLAYER_CARD }).first()
+      await cardRow.waitFor({ state: 'visible', timeout: 15000 })
+      const expCell = await b27WaitRowCellText(
+        playerPage,
+        cardRow.locator('[data-testid="my-card-exp"]'),
+        String(b31.playerCardExp)
+      )
+      must(
+        expCell === String(b31.playerCardExp),
+        `「我的角色卡」的经验列应显示 ${b31.playerCardExp}（§38.7 平局结算 +10）：实际「${expCell}」`
+      )
+      // 详情抽屉里也要能看到同一条经验（列表与详情两个读口子）
+      await cardRow.locator('button', { hasText: '详情' }).first().click()
+      const detailDrawer = playerPage.locator('.el-drawer').filter({ hasText: '角色卡详情' }).first()
+      await detailDrawer.waitFor({ state: 'visible', timeout: 15000 })
+      const detailExp = await b27WaitRowCellText(
+        playerPage,
+        detailDrawer.locator('[data-testid="my-card-detail-exp"]'),
+        String(b31.playerCardExp)
+      )
+      must(
+        detailExp === String(b31.playerCardExp),
+        `角色卡详情里的经验也应显示 ${b31.playerCardExp}：实际「${detailExp}」`
+      )
+
+      await playerPage.screenshot({ path: path.join(OUT, '58-player-battle-negative.png') })
+      must(playerErrors.length === 0, `玩家侧战斗负控这条链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+      const freshErrors = pageErrors.slice(before)
+      must(freshErrors.length === 0, `玩家侧负控这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+    } finally {
+      await playerContext.close()
+    }
+  }
+)
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

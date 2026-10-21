@@ -4,10 +4,14 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 战斗模块的传输对象。字段名**逐字照**契约 §16.2（前端要照它写 `types.ts`）。
+ * 战斗模块的传输对象。字段名**逐字照**契约 §16.2 与 §38.3（前端要照它写 `types.ts`）。
  *
  * 一条纪律：**不适用的字段一律 `null`**（不是 0）——「没掷骰」与「掷了个 0」必须能分开；
  * 「没移动」与「移动到 0,0」也一样。所以视图里的整型全部是包装类型。
+ *
+ * 批次 31（D42 战斗扩展）在这里加了：
+ * `result`（战斗视图 / 详情）、参战者三列（`joinRound` / `participantStatus` / `leftRound`）、
+ * `BattleBuffView`、`BattleFinishView` + `ExpAwardView`，以及两个请求体。
  */
 public final class BattleDtos {
 
@@ -59,14 +63,40 @@ public final class BattleDtos {
             @jakarta.validation.constraints.Size(max = 32) String skillId) {
     }
 
+    /**
+     * 施加一条增益（批次 31，契约 §38.3 第 2 行）。
+     *
+     * `modifierValue` / `remainingRounds` 声明成 {@link Object}，理由同
+     * {@link CreateBattleRequest#randomSeed()}：非法类型要在服务层落 `40000`，
+     * 而不是在反序列化阶段变成 `50000`。其余字段的「空 / 非字典码值 / 来源不存在」
+     * 也都在服务层逐条判（40000 / 40423 / 40415）。
+     */
+    public record ApplyBuffRequest(
+            String targetCampaignCharacterId,
+            String attrCode,
+            Object modifierValue,
+            String sourceType,
+            String sourceId,
+            Object remainingRounds) {
+    }
+
+    /**
+     * 结束战斗的**可选 body**（批次 31，契约 §38.3 最后一行）。
+     *
+     * `result` 取 `BATTLE_RESULT` 四值；**缺省 / 为空 → `ABORTED`**。非法值 → `40000`。
+     */
+    public record FinishBattleRequest(String result) {
+    }
+
     // ---------- 响应 ----------
 
-    /** 战斗视图（契约 §16.2）。 */
+    /** 战斗视图（契约 §16.2 + §38.3 加 `result`）。 */
     public record BattleView(
             String battleId,
             String campaignId,
             String mapId,
             String status,
+            String result,
             Integer roundNo,
             Integer randomSeed,
             LocalDateTime startedAt,
@@ -77,17 +107,17 @@ public final class BattleDtos {
         public static BattleView of(BattleEntity entity) {
             return new BattleView(
                     entity.getBattleId(), entity.getCampaignId(), entity.getMapId(), entity.getStatus(),
-                    entity.getRoundNo(), entity.getRandomSeed(), entity.getStartedAt(), entity.getEndedAt(),
-                    entity.getCreatedAt(), entity.getUpdatedAt());
+                    entity.getResult(), entity.getRoundNo(), entity.getRandomSeed(), entity.getStartedAt(),
+                    entity.getEndedAt(), entity.getCreatedAt(), entity.getUpdatedAt());
         }
     }
 
     /**
-     * 参战者视图（契约 §16.2）。
+     * 参战者视图（契约 §16.2 + §38.3 加 `joinRound` / `participantStatus` / `leftRound`）。
      *
      * `characterName` 从 `T_CHARACTER` **派生**、`combatStatus` 从
      * `T_CAMPAIGN_CHARACTER.combat_status` **派生**——前端要能一眼看出谁已经不可战斗。
-     * `initiativeOrder` 在**先手结算前为 `null`**。
+     * `initiativeOrder` 在**先手结算前为 `null`**；`leftRound` 未退出为 `null`。
      */
     public record BattleParticipantView(
             String participantId,
@@ -96,13 +126,16 @@ public final class BattleDtos {
             String characterName,
             String combatStatus,
             Integer initiativeOrder,
+            Integer joinRound,
+            String participantStatus,
+            Integer leftRound,
             LocalDateTime createdAt) {
     }
 
     /**
      * 战斗详情 = 战斗 + 参战者（含先手顺序）。
      *
-     * 战斗那 10 个字段**摊平在同一层**（与 {@link BattleView} 同名同义），只多一个 `participants`：
+     * 战斗那 11 个字段**摊平在同一层**（与 {@link BattleView} 同名同义），只多一个 `participants`：
      * 嵌套一层 `battle` 会让前端为"详情"再学一套形状，而契约只说要"战斗 + 参战者"。
      */
     public record BattleDetailView(
@@ -110,6 +143,7 @@ public final class BattleDtos {
             String campaignId,
             String mapId,
             String status,
+            String result,
             Integer roundNo,
             Integer randomSeed,
             LocalDateTime startedAt,
@@ -121,8 +155,8 @@ public final class BattleDtos {
         public static BattleDetailView of(BattleEntity entity, List<BattleParticipantView> participants) {
             return new BattleDetailView(
                     entity.getBattleId(), entity.getCampaignId(), entity.getMapId(), entity.getStatus(),
-                    entity.getRoundNo(), entity.getRandomSeed(), entity.getStartedAt(), entity.getEndedAt(),
-                    entity.getCreatedAt(), entity.getUpdatedAt(), participants);
+                    entity.getResult(), entity.getRoundNo(), entity.getRandomSeed(), entity.getStartedAt(),
+                    entity.getEndedAt(), entity.getCreatedAt(), entity.getUpdatedAt(), participants);
         }
     }
 
@@ -157,6 +191,66 @@ public final class BattleDtos {
                     entity.getHitValue(), entity.getHitRoll(), entity.getIsHit(),
                     entity.getDamageValue(), entity.getHealthBefore(), entity.getHealthAfter(),
                     entity.getCreatedAt());
+        }
+    }
+
+    /**
+     * 增益视图（契约 §38.3）。
+     *
+     * `campaignCharacterId` / `characterName` 是**派生字段**（增益挂在参战者身上，
+     * 前端不该再自己 join 一次）；`remainingRounds = 0` 的行仍然返回（约定 2：行保留）。
+     */
+    public record BattleBuffView(
+            String buffId,
+            String battleId,
+            String participantId,
+            String campaignCharacterId,
+            String characterName,
+            String attrCode,
+            Integer modifierValue,
+            String sourceType,
+            String sourceId,
+            Integer remainingRounds,
+            LocalDateTime createdAt) {
+    }
+
+    /**
+     * 一条经验发放结果（契约 §38.3）：`BattleFinishView.expAwards` 的元素。
+     *
+     * `expNow` = 发放后的 `T_CHARACTER.exp`（**不自动升级**，只累加）。
+     */
+    public record ExpAwardView(
+            String campaignCharacterId,
+            String characterId,
+            String characterName,
+            Integer expAwarded,
+            Integer expNow) {
+    }
+
+    /**
+     * 结束战斗的响应（契约 §38.3）：`BattleView` 全部字段摊平 + `expAwards`。
+     *
+     * `ABORTED` 时 `expAwards` 是**空数组**（不是 `null`）——「中止」的战斗不结算经验。
+     */
+    public record BattleFinishView(
+            String battleId,
+            String campaignId,
+            String mapId,
+            String status,
+            String result,
+            Integer roundNo,
+            Integer randomSeed,
+            LocalDateTime startedAt,
+            LocalDateTime endedAt,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt,
+            List<ExpAwardView> expAwards) {
+
+        public static BattleFinishView of(BattleEntity entity, List<ExpAwardView> expAwards) {
+            return new BattleFinishView(
+                    entity.getBattleId(), entity.getCampaignId(), entity.getMapId(), entity.getStatus(),
+                    entity.getResult(), entity.getRoundNo(), entity.getRandomSeed(), entity.getStartedAt(),
+                    entity.getEndedAt(), entity.getCreatedAt(), entity.getUpdatedAt(), expAwards);
         }
     }
 }

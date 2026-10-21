@@ -1,7 +1,15 @@
 package com.flyfish.prd.battle;
 
+import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.dict.DictService;
+import com.flyfish.prd.item.AttrOwnerTypes;
+import com.flyfish.prd.item.CharAttrs;
+import com.flyfish.prd.item.HoldStatuses;
+import com.flyfish.prd.item.ItemStatuses;
+import com.flyfish.prd.operationlog.OperationLogActions;
+import com.flyfish.prd.operationlog.OperationLogService;
 import com.flyfish.prd.position.CharacterStaminaStore;
 import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.user.UserService;
@@ -12,8 +20,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
@@ -50,10 +60,22 @@ import java.util.concurrent.ThreadLocalRandom;
  *
  * # 刻意不发明的东西
  *
- * - **不判胜负**（Q-71）、**不做参战者中途退出**（Q-72）、**不提供恢复可战斗的端点**（Q-73）、
- *   **不做增益**（Q-70）；
+ * - 批次 8 的「不判胜负 / 不做中途退出 / 不提供恢复可战斗 / 不做增益」（Q-70 ~ Q-73）
+ *   **已在批次 31 由 §38 落地**（见下节）；本类仍**不做技能施放 / 物品使用**、
+ *   **不把天赋 / 技能效果并进公式**（D54）、**不触发升级**（经验只累加）；
  * - **战斗移动不重复建筑内外判定**（§12.4 的 `40909`–`40911`）：契约给 `actions` 的错误码表里
  *   没有它们，本批只做「越界 / 不可通行 / 同格占位 / 体力」（§16.2 的字段表逐条）。
+ *
+ * # 批次 31（D42，契约 §38）在这份实现上的增量
+ *
+ * - 参战者 `join_round` / `participant_status` / `left_round`：中途加入的回合门槛（`40936`）、
+ *   中途退出（`40935`，行动记录保留）；
+ * - `T_BATTLE_BUFF`：店家手动施加的增益（五属性），`nextRound` 同事务递减（下限 0，行保留）；
+ * - **有效属性**：先手 / 命中 / 伤害里的五项属性改读「卡属性 + 已装备物品 `CHAR_ATTR` 修正
+ *   + 本场生效增益」，**§3.5 公式本身一个字不改**（天赋 / 技能修正仍按 0）；
+ * - **胜负自动判定**：按参战者角色卡的 `CHARACTER_KIND` 分方，只算在战者；一方在战者全部
+ *   `UNFIGHTABLE` → 另一方胜（同时全灭 → `DRAW`），**同事务**结束战斗并按 §38.7 结算经验；
+ * - `finish` 加可选 `result`（缺省 / 空 → `ABORTED`，不结算经验），响应 `BattleFinishView`。
  */
 @Service
 public class BattleService {
@@ -63,7 +85,7 @@ public class BattleService {
 
     /**
      * `level` 为 NULL 时的等级口径 = **1**（Lead 裁定：全队只留一条读法）。
-     * 体力那半由 {@code CharacterStaminaStore} 按同一口径算，本类只用于职业点上限。
+     * 体力那半由 {@code CharacterStaminaStore} 按同一口径算，本类只用于职业点上限与经验等级差。
      */
     private static final int DEFAULT_LEVEL = 1;
 
@@ -72,6 +94,13 @@ public class BattleService {
     private static final String ATTR_DAMAGE = "DAMAGE";
     private static final String ATTR_DODGE = "DODGE";
     private static final String ATTR_DAMAGE_REDUCTION = "DAMAGE_REDUCTION";
+
+    /** 角色五项属性（字典 `CHAR_ATTR`）：有效属性计算里逐项引用。 */
+    private static final String ATTR_STRENGTH = "STRENGTH";
+    private static final String ATTR_CONSTITUTION = "CONSTITUTION";
+    private static final String ATTR_SPIRIT = "SPIRIT";
+    private static final String ATTR_AGILITY = "AGILITY";
+    private static final String ATTR_CHARM = "CHARM";
 
     /** 格子加成主体：地图底色格 / 落位物化格（字典 `ATTR_OWNER_TYPE`）。 */
     private static final String OWNER_MAP_CELL = "MAP_CELL";
@@ -83,31 +112,55 @@ public class BattleService {
     private static final String MEMBER_ACTIVE = "ACTIVE";
     /** 字典 `SKILL_HOLD_STATUS` 的「已装配」。 */
     private static final String SKILL_EQUIPPED = "EQUIPPED";
+    /** 字典 `ENABLE_STATUS` 的「启用」（物品 / 技能定义、`T_ATTR_VALUE` 共用）。 */
+    private static final String STATUS_ENABLED = "ENABLED";
     /** 字典 `POSITION_STATUS` 的「在图中」。 */
     private static final String POSITION_ON_MAP = "ON_MAP";
     /** 字典 `MAP_BUILDING_STATUS` 的「生效落位」= 完好 ∪ 已摧毁。 */
     private static final List<String> ACTIVE_PLACEMENT_STATUSES = List.of("INTACT", "DESTROYED");
 
+    /** 增益取值边界（契约 §38.3）：`modifierValue` 非 0 且 |v| ≤ 999；`remainingRounds` 1 ~ 99。 */
+    private static final int MAX_BUFF_MODIFIER = 999;
+    private static final int MIN_BUFF_ROUNDS = 1;
+    private static final int MAX_BUFF_ROUNDS = 99;
+
+    /** 经验结算（契约 §38.7）：基数 10 × 胜负系数（胜 1.5 / 平 1 / 负 0.5）；等级差修正夹 ±5。 */
+    private static final int EXP_BASE_WIN = 15;
+    private static final int EXP_BASE_DRAW = 10;
+    private static final int EXP_BASE_LOSE = 5;
+    private static final int MAX_LEVEL_DIFF = 5;
+
     private final BattleRepository battleRepository;
     private final BattleParticipantRepository participantRepository;
     private final BattleActionRepository actionRepository;
+    private final BattleBuffRepository buffRepository;
     private final JdbcTemplate jdbc;
     /**
      * **体力的唯一实现**（Lead 裁定 Q2）：本类不写任何体力 SQL，只调它的
      * `of` / `deduct` / `refill`；口诀是「NULL = 未初始化 → 视为满值」。
      */
     private final CharacterStaminaStore staminaStore;
+    /** 字典码值校验（`attrCode` / `sourceType` 必须是启用项 → 否则 `40000`）。 */
+    private final DictService dictService;
+    /** 操作日志（批次 31：经验结算 / 手调经验 / 恢复可战斗）。事务边界在调用方。 */
+    private final OperationLogService operationLogService;
 
     public BattleService(BattleRepository battleRepository,
                          BattleParticipantRepository participantRepository,
                          BattleActionRepository actionRepository,
+                         BattleBuffRepository buffRepository,
                          JdbcTemplate jdbc,
-                         CharacterStaminaStore staminaStore) {
+                         CharacterStaminaStore staminaStore,
+                         DictService dictService,
+                         OperationLogService operationLogService) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
+        this.buffRepository = buffRepository;
         this.jdbc = jdbc;
         this.staminaStore = staminaStore;
+        this.dictService = dictService;
+        this.operationLogService = operationLogService;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -163,6 +216,13 @@ public class BattleService {
      *
      * 顺带**回满体力点**：「进入战斗时回满」（§16.2 第 6 步）的唯一落点就是这里
      * ——参战者加入的那一刻就是他"进入战斗"。
+     *
+     * **中途加入规则（批次 31，契约 §38.3）**：
+     * - 战斗**尚未产生任何行动记录且 `round_no = 1`** → `join_round = 0`（初始名单，第 1 回合即可行动）；
+     * - 否则 → `join_round = 当前 round_no`（**从下一回合起**可行动，本回合发起行动 → `40936`）。
+     *
+     * 新参战者 `participant_status = ACTIVE`、`left_round = null`；**已退出后不能重新加入**
+     * （唯一约束 `uq_t_battle_participant` + 上面的 `exists` 判重 → `40918`，契约 §38.9 效力边界 ⑤）。
      */
     @Transactional
     public BattleDtos.BattleParticipantView addParticipant(String battleId, String viewerId,
@@ -183,10 +243,14 @@ public class BattleService {
         }
 
         LocalDateTime now = LocalDateTime.now();
+        int roundNo = battle.getRoundNo() == null ? 1 : battle.getRoundNo();
         BattleParticipantEntity participant = new BattleParticipantEntity();
         participant.setParticipantId(UserService.newId());
         participant.setBattleId(battleId);
         participant.setCampaignCharacterId(campaignCharacterId);
+        participant.setJoinRound(joinRoundOf(battleId, roundNo));
+        participant.setParticipantStatus(BattleParticipantStatuses.ACTIVE);
+        participant.setLeftRound(null);
         participant.setCreatedAt(now);
         participant.setUpdatedAt(now);
         try {
@@ -202,6 +266,18 @@ public class BattleService {
                 .filter(view -> campaignCharacterId.equals(view.campaignCharacterId()))
                 .findFirst()
                 .orElseThrow(() -> new BizException(ErrorCode.INTERNAL, "参战者刚写入却查不到"));
+    }
+
+    /**
+     * 中途加入的 `join_round`（契约 §38.3）：
+     * **没有任何行动记录且 `round_no = 1`** → {@code 0}；否则 = 当前回合号
+     * （下一回合才可行动：可行动判据是 `round_no > join_round`）。
+     */
+    private int joinRoundOf(String battleId, int roundNo) {
+        Integer actions = jdbc.queryForObject(
+                "select count(*) from public.t_battle_action where battle_id = ?", Integer.class, battleId);
+        boolean noActionYet = actions == null || actions == 0;
+        return (noActionYet && roundNo == 1) ? 0 : roundNo;
     }
 
     // ==================== 先手 ====================
@@ -258,7 +334,16 @@ public class BattleService {
 
     // ==================== 行动 ====================
 
-    /** 执行一次行动：移动 或 技能伤害（§16.2）。 */
+    /**
+     * 执行一次行动：移动 或 技能伤害（§16.2）。
+     *
+     * 批次 31 的**可行动边界**（校验第 54 条）：行动者必须是**在战**（`LEFT` → `40935`）、
+     * 且 `round_no > join_round`（中途加入者本回合发起行动 → `40936`），再判「不可战斗」`40916`。
+     * 判定顺序固定 40413 → 40935 → 40936 → 40916，测试按它取码。
+     *
+     * **胜负自动判定**只在一次 `SKILL_DAMAGE` 行动结算完成后触发（含命中 / 未命中，
+     * 只按行动后的 `combat_status` 读）。
+     */
     @Transactional
     public BattleDtos.BattleActionView execute(String battleId, String viewerId,
                                                BattleDtos.BattleActionRequest request) {
@@ -268,13 +353,17 @@ public class BattleService {
         String actionType = request.actionType() == null ? "" : request.actionType().trim();
         if (BattleActionTypes.MOVE.equals(actionType)) {
             ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
+            requireActable(actor, battle);                                                            // 40935 / 40936
             requireFightable(actor);                                                                  // 40916
             return move(battle, actor, request);
         }
         if (BattleActionTypes.SKILL_DAMAGE.equals(actionType)) {
             ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
+            requireActable(actor, battle);                                                            // 40935 / 40936
             requireFightable(actor);                                                                  // 40916
-            return skillDamage(battle, actor, request);
+            BattleDtos.BattleActionView action = skillDamage(battle, actor, request);
+            tryAutoFinish(battle, viewerId);                                                          // §38.6
+            return action;
         }
         // WEAPON_DAMAGE 本批不产出；其余码值也不收（§16.2 字段表 / §16.5 → 40000）
         throw new BizException(ErrorCode.PARAM_INVALID,
@@ -341,7 +430,7 @@ public class BattleService {
     }
 
     /**
-     * 技能伤害（§16.2 第 1–4 步）：
+     * 技能伤害（§16.2 第 1–4 步；批次 31 起五项属性改读**有效属性**，§38.6）：
      *
      * 1. 命中值 = 10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正 + 出手方格 `HIT` − 目标格 `DODGE`；
      * 2. 掷 1d20（本场种子）→ `hitRoll ≤ hitValue` 即命中；
@@ -349,7 +438,11 @@ public class BattleService {
      *    − 目标体质修正 − 目标魅力修正 − 目标减伤(0) + 出手方格 `DAMAGE` − 目标格 `DAMAGE_REDUCTION`；
      * 4. 写 `healthBefore` / `healthAfter`；归零 ⇒ 目标在本战役进入「不可战斗」。
      *
+     * **公式一个字不改**：只是把式子里的五项属性换成有效属性
+     * （卡属性 + 已装备物品 `CHAR_ATTR` 修正 + 本场生效增益；天赋 / 技能修正仍按 0）。
+     *
      * **未命中 → 伤害相关字段全 `null`、不扣生命**（§16.2 第 3 步）。
+     * 目标**已退出** → `40935`（校验第 54 条：已退出者不得作为目标）。
      */
     private BattleDtos.BattleActionView skillDamage(BattleEntity battle, ParticipantRef actor,
                                                     BattleDtos.BattleActionRequest request) {
@@ -358,6 +451,7 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 targetCampaignCharacterId");
         }
         ParticipantRef target = requireParticipant(battle.getBattleId(), targetCampaignCharacterId);   // 40413
+        requireNotLeft(target);                                                                        // 40935
         String skillId = request.skillId();
         if (skillId == null || skillId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 skillId");
@@ -366,8 +460,12 @@ public class BattleService {
 
         // 本批恒为 0 的修正项统一从这里进来（接口留位）
         BattleModifiers modifiers = BattleModifiers.ZERO;
-        CharacterStats attacker = requireStats(actor.characterId());
-        CharacterStats defender = requireStats(target.characterId());
+        CharacterStats attackerStats = requireStats(actor.characterId());
+        CharacterStats defenderStats = requireStats(target.characterId());
+        EffectiveAttrs attacker = effectiveAttrs(battle.getBattleId(), actor.participantId(),
+                actor.characterId(), attackerStats);
+        EffectiveAttrs defender = effectiveAttrs(battle.getBattleId(), target.participantId(),
+                target.characterId(), defenderStats);
         CellBonus attackerCell = cellBonus(actor.characterId(), battle.getMapId());
         CellBonus defenderCell = cellBonus(target.characterId(), battle.getMapId());
 
@@ -402,7 +500,7 @@ public class BattleService {
                     + attackerCell.damage() - defenderCell.damageReduction();
 
             // ---- 第 4 步：扣血与不可战斗 ----
-            int healthBefore = defender.healthPoint() == null ? 0 : defender.healthPoint();
+            int healthBefore = defenderStats.healthPoint() == null ? 0 : defenderStats.healthPoint();
             int healthAfter = healthBefore - damageValue;
             jdbc.update("update public.t_character set health_point = ?, updated_at = ? where character_id = ?",
                     healthAfter, now, target.characterId());
@@ -431,6 +529,8 @@ public class BattleService {
      * 体力点上限 = `等级 × 2 + 敏捷修正 + 天赋修正 + 物品修正`（**由 `CharacterStaminaStore` 实现**）；
      * 职业点上限 = `等级 × 10 + 天赋修正 + 物品修正`（职业点不是体力，仍在本类算）。
      * **心灵点不回满**（§3.5：店家手动发放、不回满）。
+     *
+     * 批次 31 起**同事务**对本场**全部**增益 `remaining_rounds − 1`（下限 0，行保留不删，§38.4 第 3 条）。
      */
     @Transactional
     public BattleDtos.BattleView nextRound(String battleId, String viewerId) {
@@ -450,19 +550,360 @@ public class BattleService {
                         + " where character_id = ?", professionCap(stats), now, participant.characterId());
             }
         }
+        // 增益回合递减：与体力 / 职业点回满在**同一事务**内（§38.4 第 3 条）。
+        // 用 CASE 而不是 GREATEST：0 以下的旧值也归 0，且不依赖数据库函数方言。
+        jdbc.update("update public.t_battle_buff set remaining_rounds ="
+                        + " case when remaining_rounds > 0 then remaining_rounds - 1 else 0 end,"
+                        + " updated_at = ? where battle_id = ?",
+                now, battleId);
         return BattleDtos.BattleView.of(battle);
     }
 
-    /** 结束战斗：`status → FINISHED`、写 `ended_at`；**不判胜负**（Q-71）。已结束 → `40917`。 */
+    /**
+     * 结束战斗（批次 31 起带结果）：`status → FINISHED`、写 `ended_at` / `result`，
+     * 并按 §38.7 结算经验。
+     *
+     * `result` 缺省 / 为空 → `ABORTED`（**不结算经验**）；非法值 → `40000`；
+     * 已结束 → `40917`（契约 §38.3 / §38.7）。
+     */
     @Transactional
-    public BattleDtos.BattleView finish(String battleId, String viewerId) {
+    public BattleDtos.BattleFinishView finish(String battleId, String viewerId, String result) {
         BattleEntity battle = requireBattleWritable(battleId, viewerId);   // 40412 / 40302
         requireOngoing(battle);                                            // 40917
+        String finalResult = normalizeResult(result);                      // 40000
+        List<BattleDtos.ExpAwardView> awards = finishAndSettle(battle, finalResult, viewerId);
+        return BattleDtos.BattleFinishView.of(battle, awards);
+    }
+
+    // ==================== 增益（批次 31 / §38.3–§38.4） ====================
+
+    /** 增益列表：**战斗可见者**可读（不可见 → `40412`），按 `createdAt` 升序。 */
+    @Transactional(readOnly = true)
+    public List<BattleDtos.BattleBuffView> listBuffs(String battleId, String viewerId) {
+        requireBattleReadable(battleId, viewerId);   // 40412 / 40302
+        return buffViews(battleId);
+    }
+
+    /**
+     * 施加一条增益（店家 / 管理员；契约 §38.3 第 2 行的校验逐条）：
+     *
+     * 1. 战斗必须进行中 → `40917`；
+     * 2. 目标必须是**本战斗在战参战者**：不在 → `40413`、已退出 → `40935`；
+     * 3. `attrCode` 必须是字典 `CHAR_ATTR` 的**启用项** → 否则 `40000`；
+     * 4. `modifierValue` 必须是非 0 整数且 |v| ≤ 999 → 否则 `40000`；
+     * 5. `sourceType` ∈ 字典 `BATTLE_BUFF_SOURCE`；`sourceId` 对应技能 / 物品定义
+     *    **真实存在且启用** → 否则 `40423` / `40415`（技能用 40423：§38.3 冻结稿笔误已订正）；
+     * 6. `remainingRounds` 1 ~ 99 → 否则 `40000`。
+     *
+     * **当回合立即生效（本回合不递减）**；返回新建的 `BattleBuffView`。
+     */
+    @Transactional
+    public BattleDtos.BattleBuffView applyBuff(String battleId, String viewerId,
+                                               BattleDtos.ApplyBuffRequest request) {
+        BattleEntity battle = requireBattleWritable(battleId, viewerId);   // 40412 / 40302
+        requireOngoing(battle);                                            // 40917
+
+        ParticipantRef target = requireParticipant(battleId, request.targetCampaignCharacterId());  // 40413
+        requireNotLeft(target);                                                                     // 40935
+
+        String attrCode = requireText(request.attrCode(), "attrCode");                              // 40000
+        dictService.requireCode(CharAttrs.DICT_TYPE, attrCode, "attrCode");                         // 40000
+        int modifierValue = requireInt(request.modifierValue(), "modifierValue");                   // 40000
+        if (modifierValue == 0 || Math.abs((long) modifierValue) > MAX_BUFF_MODIFIER) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "modifierValue 必须非 0 且绝对值不超过 999");
+        }
+        String sourceType = requireText(request.sourceType(), "sourceType");                        // 40000
+        dictService.requireCode(BattleBuffSources.DICT_TYPE, sourceType, "sourceType");             // 40000
+        String sourceId = requireText(request.sourceId(), "sourceId");                              // 40000
+        requireBuffSourceEnabled(sourceType, sourceId);                                             // 40423 / 40415
+        int remainingRounds = requireInt(request.remainingRounds(), "remainingRounds");             // 40000
+        if (remainingRounds < MIN_BUFF_ROUNDS || remainingRounds > MAX_BUFF_ROUNDS) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "remainingRounds 必须在 1 ~ 99 之间");
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        BattleBuffEntity buff = new BattleBuffEntity();
+        buff.setBuffId(UserService.newId());
+        buff.setBattleId(battleId);
+        buff.setParticipantId(target.participantId());
+        buff.setAttrCode(attrCode);
+        buff.setModifierValue(modifierValue);
+        buff.setSourceType(sourceType);
+        buff.setSourceId(sourceId);
+        buff.setRemainingRounds(remainingRounds);
+        buff.setCreatedAt(now);
+        buff.setUpdatedAt(now);
+        buffRepository.saveAndFlush(buff);
+        return buffViews(battleId).stream()
+                .filter(view -> buff.getBuffId().equals(view.buffId()))
+                .findFirst()
+                .orElseThrow(() -> new BizException(ErrorCode.INTERNAL, "增益刚写入却查不到"));
+    }
+
+    /**
+     * 中途退出（店家 / 管理员；契约 §38.3 第 3 行）：
+     * 战斗必须进行中 → `40917`；参战者必须属于本战斗 → `40413`；已退出 → `40935`（校验第 54 条）。
+     *
+     * 置 `participant_status = LEFT`、`left_round = 当前 round_no`；**行动记录保留、行保留**
+     * （约定 2 / §38.9 效力边界 ⑤）。返回 `BattleParticipantView`。
+     */
+    @Transactional
+    public BattleDtos.BattleParticipantView leave(String battleId, String participantId, String viewerId) {
+        BattleEntity battle = requireBattleWritable(battleId, viewerId);   // 40412 / 40302
+        requireOngoing(battle);                                            // 40917
+        BattleParticipantEntity participant = participantRepository.findById(participantId)
+                .filter(row -> battleId.equals(row.getBattleId()))
+                .orElseThrow(() -> new BizException(ErrorCode.BATTLE_PARTICIPANT_NOT_FOUND));   // 40413
+        if (!BattleParticipantStatuses.isActive(participant.getParticipantStatus())) {
+            throw new BizException(ErrorCode.BATTLE_PARTICIPANT_LEFT);     // 40935
+        }
+        LocalDateTime now = LocalDateTime.now();
+        participant.setParticipantStatus(BattleParticipantStatuses.LEFT);
+        participant.setLeftRound(battle.getRoundNo() == null ? 1 : battle.getRoundNo());
+        participant.setUpdatedAt(now);
+        participantRepository.flush();
+        return participantViews(battleId).stream()
+                .filter(view -> participantId.equals(view.participantId()))
+                .findFirst()
+                .orElseThrow(() -> new BizException(ErrorCode.INTERNAL, "参战者刚更新却查不到"));
+    }
+
+    /** 增益视图装配（派生 `campaignCharacterId` / `characterName`；`remainingRounds = 0` 的历史行照常返回）。 */
+    private List<BattleDtos.BattleBuffView> buffViews(String battleId) {
+        return jdbc.query(
+                "select b.buff_id, b.battle_id, b.participant_id, p.campaign_character_id,"
+                        + " c.character_name, b.attr_code, b.modifier_value, b.source_type, b.source_id,"
+                        + " b.remaining_rounds, b.created_at"
+                        + " from public.t_battle_buff b"
+                        + " left join public.t_battle_participant p on p.participant_id = b.participant_id"
+                        + " left join public.t_campaign_character cc"
+                        + "   on cc.campaign_character_id = p.campaign_character_id"
+                        + " left join public.t_character c on c.character_id = cc.character_id"
+                        + " where b.battle_id = ?"
+                        + " order by b.created_at, b.buff_id",
+                (rs, rowNum) -> new BattleDtos.BattleBuffView(
+                        rs.getString("buff_id"), rs.getString("battle_id"),
+                        rs.getString("participant_id"), rs.getString("campaign_character_id"),
+                        rs.getString("character_name"), rs.getString("attr_code"),
+                        rs.getObject("modifier_value", Integer.class), rs.getString("source_type"),
+                        rs.getString("source_id"), rs.getObject("remaining_rounds", Integer.class),
+                        rs.getObject("created_at", LocalDateTime.class)),
+                battleId);
+    }
+
+    // ==================== 胜负自动判定 + 经验结算（批次 31 / §38.6–§38.7） ====================
+
+    /**
+     * 一次 `SKILL_DAMAGE` 行动结算完成后尝试自动判定（契约 §38.6）：
+     *
+     * - 一方 = 参战者角色卡的 `CHARACTER_KIND`（`NPC` / `PLAYER`）；
+     * - **只有在战（非 LEFT）参战者参与判定**；**双方在战者都 ≥ 1** 才判；
+     * - 某方在战者全部 `UNFIGHTABLE` → 另一方胜；双方同时全灭 → `DRAW`；
+     * - 一方无在战者（全退出）**不自动判**（效力边界 ⑥，保留店家手动 `finish`）。
+     *
+     * 判定成立时**同事务**结束战斗并结算经验。
+     */
+    private void tryAutoFinish(BattleEntity battle, String operatorId) {
+        List<RosterRow> roster = rosterOf(battle.getBattleId());
+        int npcActive = 0;
+        int playerActive = 0;
+        int npcFightable = 0;
+        int playerFightable = 0;
+        for (RosterRow row : roster) {
+            if (!BattleParticipantStatuses.isActive(row.participantStatus())) {
+                continue;
+            }
+            if (CharacterKinds.NPC.equals(row.characterKind())) {
+                npcActive++;
+                if (isFightable(row.combatStatus())) {
+                    npcFightable++;
+                }
+            } else if (CharacterKinds.PLAYER.equals(row.characterKind())) {
+                playerActive++;
+                if (isFightable(row.combatStatus())) {
+                    playerFightable++;
+                }
+            }
+        }
+        if (npcActive == 0 || playerActive == 0) {
+            return;   // 双方在战者都 ≥ 1 才判
+        }
+        String result;
+        if (npcFightable == 0 && playerFightable == 0) {
+            result = BattleResults.DRAW;
+        } else if (npcFightable == 0) {
+            result = BattleResults.PLAYER_WIN;
+        } else if (playerFightable == 0) {
+            result = BattleResults.NPC_WIN;
+        } else {
+            return;
+        }
+        finishAndSettle(battle, result, operatorId);
+    }
+
+    /** 结束战斗并结算经验（手动 `finish` 与自动判定共用）；返回发放明细。 */
+    private List<BattleDtos.ExpAwardView> finishAndSettle(BattleEntity battle, String result, String operatorId) {
         LocalDateTime now = LocalDateTime.now();
         battle.setStatus(BattleStatuses.FINISHED);
         battle.setEndedAt(now);
+        battle.setResult(result);
         battle.setUpdatedAt(now);
-        return BattleDtos.BattleView.of(battle);
+        battleRepository.saveAndFlush(battle);
+        return settleExperience(battle, result, operatorId);
+    }
+
+    /**
+     * 经验结算（契约 §38.7）：
+     *
+     * - 基数 = 10 × 胜负系数：胜 15 / 平 10 / 负 5；
+     * - 等级差修正 = clamp(对手方在战参战者平均等级（向下取整） − 本人等级, −5, +5)；
+     *   对手方无在战者 → 修正 0；
+     * - 最终 = max(0, 基数 + 修正)，累加进 `T_CHARACTER.exp`（**不自动升级**）；
+     * - 结算对象 = 结算时**在战**的全部参战者（含已不可战斗者）；**已退出者不结算**；
+     * - `ABORTED` 不结算；每人一行 `T_OPERATION_LOG`（`BATTLE_EXP_GRANT` / `target_type = CHARACTER`）。
+     */
+    private List<BattleDtos.ExpAwardView> settleExperience(BattleEntity battle, String result, String operatorId) {
+        if (BattleResults.ABORTED.equals(result)) {
+            return List.of();   // 中止不结算
+        }
+        List<RosterRow> roster = rosterOf(battle.getBattleId());
+        List<RosterRow> active = roster.stream()
+                .filter(row -> BattleParticipantStatuses.isActive(row.participantStatus()))
+                .toList();
+        Integer npcAverage = averageLevel(active, CharacterKinds.NPC);
+        Integer playerAverage = averageLevel(active, CharacterKinds.PLAYER);
+
+        List<BattleDtos.ExpAwardView> awards = new ArrayList<>();
+        LocalDateTime now = LocalDateTime.now();
+        for (RosterRow row : active) {
+            if (row.characterId() == null) {
+                continue;   // 数据被外力改坏：没有可写的角色卡
+            }
+            int base = expBase(result, row.characterKind());
+            Integer opponentAverage = CharacterKinds.NPC.equals(row.characterKind()) ? playerAverage
+                    : CharacterKinds.PLAYER.equals(row.characterKind()) ? npcAverage : null;
+            int ownLevel = row.level() == null ? DEFAULT_LEVEL : row.level();
+            int levelDiff = opponentAverage == null ? 0
+                    : Math.max(-MAX_LEVEL_DIFF, Math.min(MAX_LEVEL_DIFF, opponentAverage - ownLevel));
+            int expAwarded = Math.max(0, base + levelDiff);
+            int expBefore = row.exp() == null ? 0 : row.exp();
+            int expAfter = expBefore + expAwarded;
+            jdbc.update("update public.t_character set exp = ?, updated_at = ? where character_id = ?",
+                    expAfter, now, row.characterId());
+
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("battleId", battle.getBattleId());
+            detail.put("campaignId", battle.getCampaignId());
+            detail.put("result", result);
+            detail.put("expAwarded", expAwarded);
+            detail.put("opponentAverageLevel", opponentAverage == null ? 0 : opponentAverage);
+            detail.put("levelDiff", levelDiff);
+            detail.put("expAfter", expAfter);
+            operationLogService.record(operatorId, OperationLogActions.BATTLE_EXP_GRANT,
+                    OperationLogActions.TARGET_CHARACTER, row.characterId(), detail);
+
+            awards.add(new BattleDtos.ExpAwardView(
+                    row.campaignCharacterId(), row.characterId(), row.characterName(), expAwarded, expAfter));
+        }
+        return awards;
+    }
+
+    /** 胜负基数：10 × 系数（胜 1.5 = 15 / 平 1.0 = 10 / 负 0.5 = 5）；未知阵营按平。 */
+    private int expBase(String result, String characterKind) {
+        if (BattleResults.DRAW.equals(result)) {
+            return EXP_BASE_DRAW;
+        }
+        boolean npcSide = CharacterKinds.NPC.equals(characterKind);
+        boolean playerSide = CharacterKinds.PLAYER.equals(characterKind);
+        if (!npcSide && !playerSide) {
+            return EXP_BASE_DRAW;
+        }
+        boolean won = (BattleResults.NPC_WIN.equals(result) && npcSide)
+                || (BattleResults.PLAYER_WIN.equals(result) && playerSide);
+        if (won) {
+            return EXP_BASE_WIN;
+        }
+        boolean lost = (BattleResults.NPC_WIN.equals(result) && playerSide)
+                || (BattleResults.PLAYER_WIN.equals(result) && npcSide);
+        return lost ? EXP_BASE_LOSE : EXP_BASE_DRAW;
+    }
+
+    /** 某一方「在战参战者平均等级（向下取整）」；该方无在战者 → {@code null}（修正按 0 读）。 */
+    private Integer averageLevel(List<RosterRow> active, String characterKind) {
+        int sum = 0;
+        int count = 0;
+        for (RosterRow row : active) {
+            if (characterKind.equals(row.characterKind())) {
+                sum += row.level() == null ? DEFAULT_LEVEL : row.level();
+                count++;
+            }
+        }
+        return count == 0 ? null : sum / count;
+    }
+
+    /** 是否可战斗：`UNFIGHTABLE` 以外（含历史 `NULL`）都算。 */
+    private boolean isFightable(String combatStatus) {
+        return !CombatStatuses.UNFIGHTABLE.equals(combatStatus);
+    }
+
+    // ==================== 有效属性（批次 31 / §38.6） ====================
+    //
+    // 有效属性 = T_CHARACTER 基础属性
+    //          + Σ 已装备物品的 CHAR_ATTR 修正（持有中 + equip_slot 非空 + 属性行启用）
+    //          + Σ 本场生效增益（remaining_rounds > 0）
+    // 不受属性上限约束；天赋 / 技能修正本批不并（仍按 0 计，§38.1「不做」）。
+
+    /** 用基础属性构造有效属性（先手 / 命中 / 伤害共用这一处）。 */
+    private EffectiveAttrs effectiveAttrs(String battleId, String participantId,
+                                          String characterId, CharacterStats base) {
+        return effectiveAttrs(battleId, participantId, characterId,
+                base.strength(), base.constitution(), base.spirit(), base.agility(), base.charm());
+    }
+
+    private EffectiveAttrs effectiveAttrs(String battleId, String participantId, String characterId,
+                                          int strength, int constitution, int spirit, int agility, int charm) {
+        return new EffectiveAttrs(
+                strength + attrBonus(battleId, participantId, characterId, ATTR_STRENGTH),
+                constitution + attrBonus(battleId, participantId, characterId, ATTR_CONSTITUTION),
+                spirit + attrBonus(battleId, participantId, characterId, ATTR_SPIRIT),
+                agility + attrBonus(battleId, participantId, characterId, ATTR_AGILITY),
+                charm + attrBonus(battleId, participantId, characterId, ATTR_CHARM));
+    }
+
+    private int attrBonus(String battleId, String participantId, String characterId, String attrCode) {
+        return itemAttrBonus(characterId, attrCode) + buffAttrBonus(battleId, participantId, attrCode);
+    }
+
+    /**
+     * 已装备物品的 `CHAR_ATTR` 修正之和（契约 §38.6）：
+     * 角色物品行 `status = 持有中` 且 `equip_slot` 非空；属性行 `owner_type = ITEM` 且启用。
+     * 同一 `attrCode` 在物品定义上唯一（`uq_t_attr_value`），但同一角色可能装多件不同物品 → 求和。
+     */
+    private int itemAttrBonus(String characterId, String attrCode) {
+        if (characterId == null) {
+            return 0;
+        }
+        BigDecimal sum = jdbc.query(
+                "select coalesce(sum(av.num_value), 0) as total"
+                        + " from public.t_character_item ci"
+                        + " join public.t_attr_value av"
+                        + "   on av.owner_type = ? and av.owner_id = ci.item_id"
+                        + " where ci.character_id = ? and ci.status = ? and ci.equip_slot is not null"
+                        + "   and av.attr_code = ? and av.status = ?",
+                rs -> rs.next() ? rs.getBigDecimal("total") : BigDecimal.ZERO,
+                AttrOwnerTypes.ITEM, characterId, HoldStatuses.HELD, attrCode, ItemStatuses.ENABLED);
+        return sum == null ? 0 : sum.intValue();
+    }
+
+    /** 本场本参战者生效增益的修正之和（`remaining_rounds > 0`；0 的行不生效、行保留）。 */
+    private int buffAttrBonus(String battleId, String participantId, String attrCode) {
+        BigDecimal sum = jdbc.query(
+                "select coalesce(sum(modifier_value), 0) as total from public.t_battle_buff"
+                        + " where battle_id = ? and participant_id = ? and attr_code = ?"
+                        + "   and remaining_rounds > 0",
+                rs -> rs.next() ? rs.getBigDecimal("total") : BigDecimal.ZERO,
+                battleId, participantId, attrCode);
+        return sum == null ? 0 : sum.intValue();
     }
 
     // ==================== 先手：第 1 步的查询口 ====================
@@ -556,6 +997,104 @@ public class BattleService {
         }
     }
 
+    /** **在战**校验（校验第 54 条）：已退出者不得行动 / 作目标 / 挂增益 / 重复退出 → `40935`。 */
+    private void requireNotLeft(ParticipantRef participant) {
+        if (!BattleParticipantStatuses.isActive(participant.participantStatus())) {
+            throw new BizException(ErrorCode.BATTLE_PARTICIPANT_LEFT);        // 40935
+        }
+    }
+
+    /**
+     * **可行动**校验（校验第 54 条，契约 §38.3「中途加入」）：
+     * 行动者必须在战（`40935`），且 `round_no > join_round`——
+     * 中途加入者**本回合发起行动 → `40936`**（下一回合起才可行动）。
+     *
+     * 历史行 `join_round` 为 `NULL` → 按 0 读（批次 31 之前的参战者都是初始名单）。
+     */
+    private void requireActable(ParticipantRef participant, BattleEntity battle) {
+        requireNotLeft(participant);                                         // 40935
+        int roundNo = battle.getRoundNo() == null ? 1 : battle.getRoundNo();
+        int joinRound = participant.joinRound() == null ? 0 : participant.joinRound();
+        if (roundNo <= joinRound) {
+            throw new BizException(ErrorCode.BATTLE_PARTICIPANT_NOT_YET_ACTABLE);   // 40936
+        }
+    }
+
+    /**
+     * 增益来源定义必须**真实存在且启用**（契约 §38.3）：技能 → `SKILL_NOT_FOUND`（`40423`）；
+     * 物品 → `ITEM_NOT_FOUND`（`40415`）。
+     *
+     * 技能这里用 `40423` 而不是 `40422`：契约 §38.3 / §38.5 冻结稿把技能写成了 `40422`，
+     * 但 `40422` 在批次 29 已被 `TALENT_NOT_FOUND` 占用；Lead 已把契约订正为 `40423`
+     * （§38.5 末尾的「笔误已订正」说明），本实现按订正后的码值。
+     */
+    private void requireBuffSourceEnabled(String sourceType, String sourceId) {
+        if (BattleBuffSources.SKILL.equals(sourceType)) {
+            Integer exists = jdbc.queryForObject(
+                    "select count(*) from public.t_skill where skill_id = ? and status = ?",
+                    Integer.class, sourceId, STATUS_ENABLED);
+            if (exists == null || exists == 0) {
+                throw new BizException(ErrorCode.SKILL_NOT_FOUND, "技能定义不存在或已停用");   // 40423
+            }
+            return;
+        }
+        Integer exists = jdbc.queryForObject(
+                "select count(*) from public.t_item where item_id = ? and status = ?",
+                Integer.class, sourceId, STATUS_ENABLED);
+        if (exists == null || exists == 0) {
+            throw new BizException(ErrorCode.ITEM_NOT_FOUND, "物品定义不存在或已停用");          // 40415
+        }
+    }
+
+    /** 必填文本（缺参 / 空白 → `40000`）。 */
+    private String requireText(String value, String label) {
+        if (value == null || value.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, label + " 必填");
+        }
+        return value.trim();
+    }
+
+    /**
+     * 必填整数（参数声明成 `Object`，见 `BattleDtos.ApplyBuffRequest` 的注释）：
+     * 缺失 / 非整数 / 超出整型范围 → `40000`，而不是反序列化阶段的 `50000`。
+     */
+    private int requireInt(Object raw, String label) {
+        if (raw == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, label + " 必填");
+        }
+        if (raw instanceof Integer value) {
+            return value;
+        }
+        if (raw instanceof Long value) {
+            if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) {
+                throw new BizException(ErrorCode.PARAM_INVALID, label + " 超出整型范围");
+            }
+            return value.intValue();
+        }
+        if (raw instanceof Short value) {
+            return value.intValue();
+        }
+        if (raw instanceof Byte value) {
+            return value.intValue();
+        }
+        throw new BizException(ErrorCode.PARAM_INVALID, label + " 必须是整数");
+    }
+
+    /**
+     * `finish` 的 `result`：缺省 / 空 → `ABORTED`（契约 §38.3）；四值以外 → `40000`。
+     */
+    private String normalizeResult(String result) {
+        if (result == null || result.isBlank()) {
+            return BattleResults.ABORTED;
+        }
+        String trimmed = result.trim();
+        if (!BattleResults.ALL.contains(trimmed)) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "result 只接受 " + BattleResults.ALL + "，收到 " + result);
+        }
+        return trimmed;
+    }
+
     /** 技能必须真实存在、且是该角色**已装配**的技能（校验 `SKILL_HOLD_STATUS = EQUIPPED`）→ 否则 `40400`。 */
     private void requireEquippedSkill(String characterId, String skillId) {
         Integer exists = jdbc.queryForObject(
@@ -618,20 +1157,25 @@ public class BattleService {
     /**
      * 参战者 + 它的战役角色卡 + 角色卡（`combat_status` 从战役角色卡取，见决策 34）。
      * 缺失的战役角色卡行不会让查询失败：`combat_status` 为 `null` 时按"可战斗"处理。
+     *
+     * 批次 31 起同时取 `participant_status` / `join_round`（`40935` / `40936` 的判据）。
      */
     private ParticipantRef findParticipant(String battleId, String campaignCharacterId) {
         if (campaignCharacterId == null || campaignCharacterId.isBlank()) {
             return null;
         }
         return jdbc.query(
-                "select p.participant_id, p.campaign_character_id, cc.character_id, cc.combat_status"
+                "select p.participant_id, p.campaign_character_id, cc.character_id, cc.combat_status,"
+                        + " p.participant_status, p.join_round"
                         + " from public.t_battle_participant p"
                         + " left join public.t_campaign_character cc"
                         + "   on cc.campaign_character_id = p.campaign_character_id"
                         + " where p.battle_id = ? and p.campaign_character_id = ?",
                 rs -> rs.next() ? new ParticipantRef(
                         rs.getString("participant_id"), rs.getString("campaign_character_id"),
-                        rs.getString("character_id"), rs.getString("combat_status")) : null,
+                        rs.getString("character_id"), rs.getString("combat_status"),
+                        rs.getString("participant_status"),
+                        rs.getObject("join_round", Integer.class)) : null,
                 battleId, campaignCharacterId);
     }
 
@@ -718,14 +1262,42 @@ public class BattleService {
 
     private List<ParticipantRef> participantsOf(String battleId) {
         return jdbc.query(
-                "select p.participant_id, p.campaign_character_id, cc.character_id, cc.combat_status"
+                "select p.participant_id, p.campaign_character_id, cc.character_id, cc.combat_status,"
+                        + " p.participant_status, p.join_round"
                         + " from public.t_battle_participant p"
                         + " left join public.t_campaign_character cc"
                         + "   on cc.campaign_character_id = p.campaign_character_id"
                         + " where p.battle_id = ?",
                 (rs, rowNum) -> new ParticipantRef(
                         rs.getString("participant_id"), rs.getString("campaign_character_id"),
-                        rs.getString("character_id"), rs.getString("combat_status")),
+                        rs.getString("character_id"), rs.getString("combat_status"),
+                        rs.getString("participant_status"),
+                        rs.getObject("join_round", Integer.class)),
+                battleId);
+    }
+
+    /**
+     * 胜负判定 / 经验结算用的花名册（批次 31，契约 §38.6 / §38.7）：
+     * 参战者 + 战役角色卡 + 角色卡（类别 / 等级 / 经验 / 名字）。
+     *
+     * 排序确定（加入时间 → `participant_id`），所以经验发放明细与日志顺序可重放。
+     */
+    private List<RosterRow> rosterOf(String battleId) {
+        return jdbc.query(
+                "select p.participant_id, p.campaign_character_id, cc.character_id, c.character_name,"
+                        + " c.character_kind, cc.combat_status, p.participant_status, c.level, c.exp"
+                        + " from public.t_battle_participant p"
+                        + " left join public.t_campaign_character cc"
+                        + "   on cc.campaign_character_id = p.campaign_character_id"
+                        + " left join public.t_character c on c.character_id = cc.character_id"
+                        + " where p.battle_id = ?"
+                        + " order by p.created_at, p.participant_id",
+                (rs, rowNum) -> new RosterRow(
+                        rs.getString("participant_id"), rs.getString("campaign_character_id"),
+                        rs.getString("character_id"), rs.getString("character_name"),
+                        rs.getString("character_kind"), rs.getString("combat_status"),
+                        rs.getString("participant_status"),
+                        rs.getObject("level", Integer.class), rs.getObject("exp", Integer.class)),
                 battleId);
     }
 
@@ -828,7 +1400,8 @@ public class BattleService {
      */
     private List<BattleDtos.BattleParticipantView> participantViews(String battleId) {
         return jdbc.query(
-                "select p.participant_id, p.battle_id, p.campaign_character_id, p.initiative_order, p.created_at,"
+                "select p.participant_id, p.battle_id, p.campaign_character_id, p.initiative_order,"
+                        + " p.join_round, p.participant_status, p.left_round, p.created_at,"
                         + " c.character_name, cc.combat_status"
                         + " from public.t_battle_participant p"
                         + " left join public.t_campaign_character cc"
@@ -842,12 +1415,23 @@ public class BattleService {
                         rs.getString("campaign_character_id"), rs.getString("character_name"),
                         rs.getString("combat_status"),
                         rs.getObject("initiative_order", Integer.class),
+                        rs.getObject("join_round", Integer.class),
+                        // 历史行（批次 31 之前）该列为 NULL：对调用方一律显示「在战」。
+                        rs.getString("participant_status") == null
+                                ? BattleParticipantStatuses.ACTIVE : rs.getString("participant_status"),
+                        rs.getObject("left_round", Integer.class),
                         rs.getObject("created_at", LocalDateTime.class)),
                 battleId);
     }
 
+    /**
+     * 先手用的参战者行：**有效属性**（批次 31 起，契约 §38.6）。
+     *
+     * 先查基础属性行，再逐行叠加「已装备物品 `CHAR_ATTR` 修正 + 本场生效增益」——
+     * 不在 JDBC 行回调里嵌套查询（同一连接上边读 ResultSet 边发新查询不可移植）。
+     */
     private List<InitiativeRow> initiativeRows(String battleId) {
-        return jdbc.query(
+        List<InitiativeBaseRow> bases = jdbc.query(
                 "select p.participant_id, p.campaign_character_id, p.created_at, cc.character_id,"
                         + " coalesce(c.agility, 0) as agility, coalesce(c.strength, 0) as strength,"
                         + " coalesce(c.constitution, 0) as constitution, coalesce(c.charm, 0) as charm,"
@@ -857,12 +1441,21 @@ public class BattleService {
                         + "   on cc.campaign_character_id = p.campaign_character_id"
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " where p.battle_id = ?",
-                (rs, rowNum) -> new InitiativeRow(
+                (rs, rowNum) -> new InitiativeBaseRow(
                         rs.getString("participant_id"), rs.getString("campaign_character_id"),
                         rs.getString("character_id"), rs.getObject("created_at", LocalDateTime.class),
                         rs.getInt("agility"), rs.getInt("strength"), rs.getInt("constitution"),
                         rs.getInt("charm"), rs.getInt("spirit")),
                 battleId);
+        List<InitiativeRow> rows = new ArrayList<>(bases.size());
+        for (InitiativeBaseRow base : bases) {
+            EffectiveAttrs effective = effectiveAttrs(battleId, base.participantId(), base.characterId(),
+                    base.strength(), base.constitution(), base.spirit(), base.agility(), base.charm());
+            rows.add(new InitiativeRow(base.participantId(), base.campaignCharacterId(), base.characterId(),
+                    base.createdAt(), effective.agility(), effective.strength(), effective.constitution(),
+                    effective.charm(), effective.spirit()));
+        }
+        return rows;
     }
 
     private BattleActionEntity newAction(BattleEntity battle, String actionType,
@@ -896,8 +1489,21 @@ public class BattleService {
                                         String status, String combatStatus) {
     }
 
+    /**
+     * 参战者引用：身份 + 战役内战斗状态 + 参战状态 + 加入回合（批次 31 起后两项用于
+     * `40935` / `40936` 判定；历史行 `participantStatus` / `joinRound` 为 `NULL`）。
+     */
     private record ParticipantRef(String participantId, String campaignCharacterId, String characterId,
-                                  String combatStatus) {
+                                  String combatStatus, String participantStatus, Integer joinRound) {
+    }
+
+    /**
+     * 胜负判定 / 经验结算用的花名册行（`characterKind` 分方；`level` / `exp` 参与经验公式；
+     * `participantStatus` 过滤已退出者）。
+     */
+    private record RosterRow(String participantId, String campaignCharacterId, String characterId,
+                             String characterName, String characterKind, String combatStatus,
+                             String participantStatus, Integer level, Integer exp) {
     }
 
     private record MapRef(String mapId, String chapterId, int rowCount, int colCount) {
@@ -917,7 +1523,17 @@ public class BattleService {
                                   Integer healthPoint) {
     }
 
-    /** 先手比较用：参与者的身份 + 五项属性（角色卡缺失时属性按 0）。 */
+    /** 有效属性：卡属性 + 已装备物品 `CHAR_ATTR` 修正 + 本场生效增益（§38.6）。 */
+    private record EffectiveAttrs(int strength, int constitution, int spirit, int agility, int charm) {
+    }
+
+    /** 先手基础行（未经有效属性叠加），见 {@link #initiativeRows}。 */
+    private record InitiativeBaseRow(String participantId, String campaignCharacterId, String characterId,
+                                     LocalDateTime createdAt, int agility, int strength, int constitution,
+                                     int charm, int spirit) {
+    }
+
+    /** 先手比较用：参与者的身份 + **有效**五项属性（角色卡缺失时属性按 0）。 */
     private record InitiativeRow(String participantId, String campaignCharacterId, String characterId,
                                  LocalDateTime createdAt, int agility, int strength, int constitution,
                                  int charm, int spirit) {
