@@ -334,6 +334,20 @@
       "label": "作为目标"
     },
     {
+      "parent": "T_BATTLE",
+      "child": "T_BATTLE_BUFF",
+      "cardinality": "1:N",
+      "via": "T_BATTLE_BUFF.battle_id",
+      "label": "包含增益"
+    },
+    {
+      "parent": "T_BATTLE_PARTICIPANT",
+      "child": "T_BATTLE_BUFF",
+      "cardinality": "1:N",
+      "via": "T_BATTLE_BUFF.participant_id",
+      "label": "身上挂增益"
+    },
+    {
       "parent": "T_SHOP_GROUP",
       "child": "T_USER",
       "cardinality": "1:N",

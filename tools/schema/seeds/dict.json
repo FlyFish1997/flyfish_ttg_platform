@@ -337,7 +337,10 @@
       "dictType": "OPERATION_ACTION",
       "items": [
         { "itemCode": "MAP_BUILDING_RESTORE", "itemLabel": "整栋复原", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "WAREHOUSE_CAPACITY_ADJUST", "itemLabel": "仓库容量调整", "sortNo": 2, "colorValue": "#E6A23C" }
+        { "itemCode": "WAREHOUSE_CAPACITY_ADJUST", "itemLabel": "仓库容量调整", "sortNo": 2, "colorValue": "#E6A23C" },
+        { "itemCode": "BATTLE_EXP_GRANT", "itemLabel": "战斗经验结算", "sortNo": 3, "colorValue": "#409EFF" },
+        { "itemCode": "CHAR_EXP_ADJUST", "itemLabel": "角色经验调整", "sortNo": 4, "colorValue": "#E6A23C" },
+        { "itemCode": "BATTLE_COMBAT_RESTORE", "itemLabel": "恢复可战斗", "sortNo": 5, "colorValue": "#67C23A" }
       ]
     },
     {
@@ -413,6 +416,35 @@
         { "itemCode": "RACE", "itemLabel": "种族自带", "sortNo": 1, "colorValue": "#409EFF" },
         { "itemCode": "PROFESSION", "itemLabel": "职业自带", "sortNo": 2, "colorValue": "#E6A23C" },
         { "itemCode": "MANUAL", "itemLabel": "手动授予", "sortNo": 3, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "战斗结果",
+      "_typeName注意": "批次 31（D42，契约 §38）。战斗结束（自动判定或店家提前结束）时写入 T_BATTLE.result；进行中留空。NPC 方 / 玩家方按参战者角色卡的 CHARACTER_KIND 划分。",
+      "dictType": "BATTLE_RESULT",
+      "items": [
+        { "itemCode": "NPC_WIN", "itemLabel": "NPC 方胜", "sortNo": 1, "colorValue": "#F56C6C" },
+        { "itemCode": "PLAYER_WIN", "itemLabel": "玩家方胜", "sortNo": 2, "colorValue": "#67C23A" },
+        { "itemCode": "DRAW", "itemLabel": "平", "sortNo": 3, "colorValue": "#909399" },
+        { "itemCode": "ABORTED", "itemLabel": "中止", "sortNo": 4, "colorValue": "#E6A23C" }
+      ]
+    },
+    {
+      "_typeName": "增益来源类别",
+      "_typeName注意": "批次 31（D42，契约 §38）。T_BATTLE_BUFF.source_type 只收技能 / 物品两类；本批由店家手动施加，技能施放 / 物品使用端点留后续批次。",
+      "dictType": "BATTLE_BUFF_SOURCE",
+      "items": [
+        { "itemCode": "SKILL", "itemLabel": "技能", "sortNo": 1, "colorValue": "#16A085" },
+        { "itemCode": "ITEM", "itemLabel": "物品", "sortNo": 2, "colorValue": "#409EFF" }
+      ]
+    },
+    {
+      "_typeName": "参战状态",
+      "_typeName注意": "批次 31（D42，契约 §38）。中途退出只改状态、不删行（约定 2），行动记录保留；已退出者不参与胜负判定、不能行动、不能作为目标。",
+      "dictType": "BATTLE_PARTICIPANT_STATUS",
+      "items": [
+        { "itemCode": "ACTIVE", "itemLabel": "在战", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "LEFT", "itemLabel": "已退出", "sortNo": 2, "colorValue": "#909399" }
       ]
     }
   ]

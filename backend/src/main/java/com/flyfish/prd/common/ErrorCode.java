@@ -294,6 +294,18 @@ public enum ErrorCode {
      */
     ABILITY_ALREADY_GRANTED(40934, HttpStatus.CONFLICT, "该角色已经拥有这个天赋 / 技能"),
 
+    /**
+     * 批次 31（契约 §38.5 / D42）：**参战者已退出这场战斗**——退出后不能行动、不能作为目标、不能挂增益；
+     * 已退出的行保留（约定 2），所以必须与「参战者不存在」（40413）分开：前端才能提示「该角色已离场」。
+     */
+    BATTLE_PARTICIPANT_LEFT(40935, HttpStatus.CONFLICT, "这个参战者已退出这场战斗"),
+
+    /**
+     * 批次 31（契约 §38.5 / D42）：**中途加入的参战者要到下一回合才能行动**——
+     * 口径 Q-72：新参战者从下一回合起可行动；同一回合内发起行动必须被拒，不能等到下一回合才发现越权。
+     */
+    BATTLE_PARTICIPANT_NOT_YET_ACTABLE(40936, HttpStatus.CONFLICT, "这个参战者要到下一回合才能行动"),
+
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
     private final int code;
