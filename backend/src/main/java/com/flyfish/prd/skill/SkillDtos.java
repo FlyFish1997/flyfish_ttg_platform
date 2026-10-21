@@ -12,6 +12,9 @@ import java.util.List;
  *
  * `costPointType` / `costAmount` 是**成对的**（§36.4）：类型为空时不消耗点数、数量必须为 0；
  * 类型非空时数量 1~999。读响应里 `costAmount` 恒有值（不消耗时为 0，不是 null）。
+ *
+ * 批次 32（D53，契约 §39.2 / 校验第 58 条）加 `buffDurationRounds`：**0 或空 = 不产生增益**
+ * （归一化后落 0），1~99；只影响**战斗内施放**（§39.5 第 3 条：`≥ 1` 才可施放）。
  */
 public final class SkillDtos {
 
@@ -36,10 +39,14 @@ public final class SkillDtos {
             String costDesc,
             String costPointType,
             Integer costAmount,
+            Integer buffDurationRounds,
             List<EffectInput> effects) {
     }
 
-    /** 技能定义视图：字段顺序与契约 §36.3 的 `SkillView` 一致（13 项，`effects` 在其间）。 */
+    /**
+     * 技能定义视图：字段顺序与契约 §36.3 的 `SkillView` 一致（13 项，`effects` 在其间；
+     * 批次 32 加 `buffDurationRounds` 后 14 项，按列顺序落在 `costAmount` 与 `effects` 之间）。
+     */
     public record SkillView(
             String skillId,
             String skillName,
@@ -50,6 +57,7 @@ public final class SkillDtos {
             String costDesc,
             String costPointType,
             Integer costAmount,
+            Integer buffDurationRounds,
             List<EffectView> effects,
             String status,
             LocalDateTime createdAt,
@@ -60,7 +68,8 @@ public final class SkillDtos {
                     skill.getSkillId(), skill.getSkillName(), skill.getSkillDesc(),
                     skill.getSkillType(), skill.getSkillLevel(), skill.getEffectDesc(),
                     skill.getCostDesc(), skill.getCostPointType(), skill.getCostAmount(),
-                    effects, skill.getStatus(), skill.getCreatedAt(), skill.getUpdatedAt());
+                    skill.getBuffDurationRounds(), effects, skill.getStatus(),
+                    skill.getCreatedAt(), skill.getUpdatedAt());
         }
     }
 }

@@ -41,7 +41,9 @@ import java.util.Set;
  * 6. `skillLevel` 必填、≥ 1，上限取该类型字典项的 `num_value`（为空 = 不限，校验第 51 条）；
  * 7. `effects`：`attrCode` 取字典 {@code CHAR_ATTR}、`numValue` 必填、同一 `attrCode` 不许重复；
  * 8. 消耗两字段联动：`costPointType` 空 → `costAmount` 必须为 0（或空）；
- *    非空 → 必须是字典 {@code POINT_TYPE} 启用码值且 `costAmount` 1~999。
+ *    非空 → 必须是字典 {@code POINT_TYPE} 启用码值且 `costAmount` 1~999；
+ * 9. 批次 32（D53，契约 §39.2 / 校验第 58 条）：`buffDurationRounds` 0~99（缺省按 0 读；
+ *    0 = 不产生增益）。只影响战斗内施放，战斗外施放不读它（§39.5 第 6 条）。
  *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = SKILL`）
  *
@@ -59,6 +61,9 @@ public class SkillService {
     /** 消耗点数上限：契约 §36.2 / §36.4。 */
     private static final int MIN_COST_AMOUNT = 1;
     private static final int MAX_COST_AMOUNT = 999;
+
+    /** 增益持续回合上限（批次 32，契约 §39.2：`buff_duration_rounds` 0~99）。 */
+    private static final int MAX_BUFF_DURATION_ROUNDS = 99;
 
     /** 技能类型的字典编码：类型项 `num_value` 就是该类型允许的最高等级（§36.2）。 */
     private static final String DICT_TYPE_SKILL_TYPE = "SKILL_TYPE";
@@ -255,9 +260,18 @@ public class SkillService {
         // 8. 消耗两字段联动
         Cost cost = validateCost(request.costPointType(), request.costAmount());
 
+        // 9. 批次 32（D53，契约 §39.2 / 校验第 58 条）：增益持续回合 0~99，缺省按 0 读
+        Integer buffDurationRounds = request.buffDurationRounds() == null
+                ? 0 : request.buffDurationRounds();
+        if (buffDurationRounds < 0 || buffDurationRounds > MAX_BUFF_DURATION_ROUNDS) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "buffDurationRounds 必须在 0 ~ " + MAX_BUFF_DURATION_ROUNDS
+                            + " 之间，当前 " + buffDurationRounds);
+        }
+
         return new ValidSkill(skillName, request.skillDesc(), skillType, skillLevel,
                 request.effectDesc(), request.costDesc(), cost.costPointType(),
-                cost.costAmount(), effects);
+                cost.costAmount(), buffDurationRounds, effects);
     }
 
     /**
@@ -340,6 +354,7 @@ public class SkillService {
         skill.setCostDesc(valid.costDesc());
         skill.setCostPointType(valid.costPointType());
         skill.setCostAmount(valid.costAmount());
+        skill.setBuffDurationRounds(valid.buffDurationRounds());
     }
 
     /**
@@ -434,6 +449,7 @@ public class SkillService {
             String costDesc,
             String costPointType,
             Integer costAmount,
+            Integer buffDurationRounds,
             List<SkillDtos.EffectInput> effects) {
     }
 

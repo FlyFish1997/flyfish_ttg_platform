@@ -78,7 +78,10 @@ public final class CharacterAbilityDtos {
         }
     }
 
-    /** 角色技能行视图：契约 §37.3 的 14 项。 */
+    /**
+     * 角色技能行视图：契约 §37.3 的 14 项 + 批次 32 的 `buffDurationRounds`（15 项，
+     * 按定义字段顺序落在 `costAmount` 与 `effects` 之间）。
+     */
     public record CharacterSkillView(
             String characterSkillId,
             String skillId,
@@ -88,6 +91,7 @@ public final class CharacterAbilityDtos {
             String effectDesc,
             String costPointType,
             Integer costAmount,
+            Integer buffDurationRounds,
             List<SkillDtos.EffectView> effects,
             String sourceType,
             String sourceId,
@@ -104,9 +108,28 @@ public final class CharacterAbilityDtos {
                     definition == null ? null : definition.effectDesc(),
                     definition == null ? null : definition.costPointType(),
                     definition == null ? null : definition.costAmount(),
+                    definition == null ? null : definition.buffDurationRounds(),
                     definition == null ? List.of() : definition.effects(),
                     row.getSourceType(), row.getSourceId(), row.getStatus(),
                     row.getCreatedAt(), row.getUpdatedAt());
         }
+    }
+
+    /**
+     * 战斗外施放技能的响应（批次 32，契约 §39.3 的 `SkillCastView`，8 项）。
+     *
+     * **只反映扣点**（§39.5 第 6 条：战斗外不产生增益、不改生命值）：
+     * `pointType` / `costAmount` 来自技能定义；不消耗点数（类型为空或数量 0）时
+     * `pointType` / `pointBefore` / `pointAfter` 三者为 `null`（没有被动用的点数池）。
+     */
+    public record SkillCastView(
+            String characterId,
+            String characterSkillId,
+            String skillId,
+            String skillName,
+            String pointType,
+            Integer costAmount,
+            Integer pointBefore,
+            Integer pointAfter) {
     }
 }

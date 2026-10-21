@@ -30,7 +30,8 @@ import type {
  *    批次 29 起每行多「自带能力」弹窗（`GET/PUT .../abilities`，整体替换清单，§36.3），
  *    职业表单 / 列表多 `skillSlotLimit`（0~99，0 = 不能装配技能，空按 3 读）；
  * 3. **天赋 / 技能**：批次 29 新增（§36.3）——定义 6 端点 × 2，效果写 `T_ATTR_VALUE`
- *    （`owner_type = TALENT / SKILL`，属性取字典 `CHAR_ATTR`），本批只存不算（§36.6）。
+ *    （`owner_type = TALENT / SKILL`，属性取字典 `CHAR_ATTR`）；批次 32（§39.2 / §39.7）技能表单
+ *    加**增益持续回合**（0~99，0 = 不产生增益）、物品定义页（`/items`）加**治疗量**。效果仍只存不算（§36.6）。
  *
  * 四条必须由界面体现的口径（照抄契约，不在这里另解释）：
  * - **没有删除**：字典码值 / 种族 / 职业 / 天赋 / 技能都只停用（§35.2 / §27.8 / §36.1）；
@@ -968,6 +969,8 @@ const skillRowViews = computed(() =>
     statusTag: statusTagOf(s.status),
     isEnabled: s.status === 'ENABLED',
     costText: costLabelOf(s.costPointType, s.costAmount),
+    /** 增益持续回合（批次 32 · §39.2）：0 / 空 = 不产生增益。 */
+    buffRoundsText: s.buffDurationRounds && s.buffDurationRounds > 0 ? String(s.buffDurationRounds) : '—',
     effectsText: effectsLabelOf(s.effects, s.effectDesc)
   }))
 )
@@ -1005,6 +1008,8 @@ interface SkillForm {
   costPointType: string
   costAmount: number | undefined
   costDesc: string
+  /** 增益持续回合（批次 32 · §39.2 / §39.7）：0~99，0 = 不产生增益。 */
+  buffDurationRounds: number | undefined
   effects: EffectFormRow[]
 }
 
@@ -1021,6 +1026,7 @@ const skillForm = reactive<SkillForm>({
   costPointType: '',
   costAmount: 0,
   costDesc: '',
+  buffDurationRounds: 0,
   effects: []
 })
 
@@ -1036,6 +1042,7 @@ function resetSkillForm(): void {
   skillForm.costPointType = ''
   skillForm.costAmount = 0
   skillForm.costDesc = ''
+  skillForm.buffDurationRounds = 0
   skillForm.effects = []
   skillFormError.value = ''
 }
@@ -1057,6 +1064,7 @@ function openSkillEdit(row: SkillView): void {
   skillForm.costPointType = row.costPointType ?? ''
   skillForm.costAmount = row.costAmount ?? 0
   skillForm.costDesc = row.costDesc ?? ''
+  skillForm.buffDurationRounds = row.buffDurationRounds ?? 0
   skillForm.effects = (row.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
   skillDialogVisible.value = true
 }
@@ -1128,6 +1136,11 @@ function validateSkillForm(): string {
       return `选了消耗点类型时，消耗数量必须是 1~999 的整数：实际 ${JSON.stringify(amount)}`
     }
   }
+  // 批次 32（§39.2 / §39.7）：增益持续回合 0~99 的整数（0 = 不产生增益）
+  const rounds = skillForm.buffDurationRounds ?? 0
+  if (!Number.isInteger(rounds) || rounds < 0 || rounds > 99) {
+    return `增益持续回合必须是 0~99 的整数（0 = 不产生增益）：实际 ${JSON.stringify(rounds)}`
+  }
   return validateEffects(skillForm.effects)
 }
 
@@ -1152,6 +1165,8 @@ async function submitSkill(): Promise<void> {
     costPointType: skillForm.costPointType || null,
     // 契约：类型为空 ⇔ 数量为 0；0 是合法值，不能用 `|| 3` 那类写法吞掉
     costAmount: skillForm.costPointType ? Number(skillForm.costAmount ?? 0) : 0,
+    // 批次 32（§39.2）：增益持续回合 0~99（0 = 不产生增益）；PUT 整体替换必须带上
+    buffDurationRounds: Number(skillForm.buffDurationRounds ?? 0),
     effects: effectsPayload(skillForm.effects)
   }
   skillSaving.value = true
@@ -1735,7 +1750,7 @@ onMounted(() => {
             <el-button :loading="skillLoading" @click="loadSkills">刷新</el-button>
             <el-button type="primary" data-testid="skill-create-button" @click="openSkillCreate">新建技能</el-button>
             <el-text size="small" type="info">
-              列表 = 启用 ∪ 停用；消耗点类型取字典 POINT_TYPE（可空 = 不消耗）；本批不做技能施放 / 扣点
+              列表 = 启用 ∪ 停用；消耗点类型取字典 POINT_TYPE（可空 = 不消耗）；增益回合 0~99（0 = 不产生增益）
             </el-text>
           </div>
 
@@ -1760,6 +1775,12 @@ onMounted(() => {
             <el-table-column label="消耗" width="140">
               <template #default="{ row }">
                 <span data-testid="skill-row-cost">{{ row.costText }}</span>
+              </template>
+            </el-table-column>
+            <!-- 批次 32（§39.2 / §39.7）：增益持续回合（战斗内施放生成的增益回合数；0 / 空 = 不产生增益） -->
+            <el-table-column label="增益回合" width="100">
+              <template #default="{ row }">
+                <span data-testid="skill-row-buff-rounds">{{ row.buffRoundsText }}</span>
               </template>
             </el-table-column>
             <el-table-column label="效果" min-width="180">
@@ -1807,7 +1828,8 @@ onMounted(() => {
 
           <el-text size="small" type="info" class="note">
             技能定义（`T_SKILL` + 效果写 `T_ATTR_VALUE`，owner_type = SKILL）：**只停用、不删除**；
-            消耗点类型 `POINT_TYPE`（可空）与数量 0~999 必须一致（类型为空 ⇔ 数量为 0）；不做施放扣点（§36.1）。
+            消耗点类型 `POINT_TYPE`（可空）与数量 0~999 必须一致（类型为空 ⇔ 数量为 0）；
+            增益回合（批次 32 · §39.2）是**战斗内施放**生成的增益持续回合（0 = 不产生增益），战斗外施放只扣点、不产生战斗效果。
           </el-text>
         </el-tab-pane>
       </el-tabs>
@@ -2151,6 +2173,20 @@ onMounted(() => {
             placeholder="可选，≤ 500 字"
             data-testid="skill-form-cost-desc"
           />
+        </el-form-item>
+        <!-- 批次 32（§39.2 / §39.7）：战斗内施放生成的增益持续回合（0~99，0 = 不产生增益） -->
+        <el-form-item label="增益回合">
+          <el-input-number
+            v-model="skillForm.buffDurationRounds"
+            :min="0"
+            :max="99"
+            :step="1"
+            :precision="0"
+            data-testid="skill-form-buff-rounds"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="skill-form-buff-rounds-tip">
+            战斗内施放后增益的持续回合（0 = 不产生增益；1~99 生效，回合开始递减）。战斗外施放不产生增益。
+          </el-text>
         </el-form-item>
         <el-form-item label="描述">
           <el-input

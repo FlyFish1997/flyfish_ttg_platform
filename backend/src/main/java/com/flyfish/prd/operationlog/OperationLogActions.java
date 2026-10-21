@@ -37,6 +37,18 @@ public final class OperationLogActions {
     /** 「恢复可战斗」（批次 31，契约 §38.3 第 4 行）：店家手动把战役角色卡置回可战斗。 */
     public static final String BATTLE_COMBAT_RESTORE = "BATTLE_COMBAT_RESTORE";
 
+    /**
+     * 「物品使用（战斗外）」（批次 32 / D53，契约 §39.4 第 6 条）：**只在战斗外**写操作日志；
+     * 战斗内的使用物品写 `T_BATTLE_ACTION`（不另写日志）。
+     */
+    public static final String ITEM_USE = "ITEM_USE";
+
+    /**
+     * 「技能施放（战斗外）」（批次 32 / D53，契约 §39.5 第 6 条）：战斗外只扣点 + 审计，
+     * 不生成增益、不改生命值；战斗内的施放写 `T_BATTLE_ACTION`。
+     */
+    public static final String SKILL_CAST = "SKILL_CAST";
+
     /** 目标类型：建筑落位（`T_MAP_BUILDING` 的主键）。 */
     public static final String TARGET_MAP_BUILDING = "MAP_BUILDING";
 

@@ -111,7 +111,7 @@ class CharacterAbilityFlowTest extends AbstractApiTest {
         Map<String, Object> row = data(granted);
         assertThat(row.keySet()).containsExactlyInAnyOrder(
                 "characterSkillId", "skillId", "skillName", "skillType", "skillLevel",
-                "effectDesc", "costPointType", "costAmount", "effects",
+                "effectDesc", "costPointType", "costAmount", "buffDurationRounds", "effects",
                 "sourceType", "sourceId", "status", "createdAt", "updatedAt");
         assertThat(row.get("skillId")).isEqualTo(skillId);
         assertThat(row.get("skillName")).isEqualTo("授予用技能-" + suffix);

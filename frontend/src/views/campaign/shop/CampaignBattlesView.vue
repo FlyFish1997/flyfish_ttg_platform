@@ -3,7 +3,16 @@ import { computed, h, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElRadio, ElRadioGroup } from 'element-plus'
 import { ApiError } from '../../../api/client'
-import { battleApi, campaignApi, campaignCharacterApi, mapApi, scenarioApi } from '../../../api/endpoints'
+import {
+  battleApi,
+  campaignApi,
+  campaignCharacterApi,
+  characterAbilityApi,
+  characterItemApi,
+  itemApi,
+  mapApi,
+  scenarioApi
+} from '../../../api/endpoints'
 import type {
   BattleActionView,
   BattleBuffView,
@@ -13,6 +22,9 @@ import type {
   BattleView,
   CampaignCharacterView,
   CampaignView,
+  CharacterItemView,
+  CharacterSkillView,
+  ItemView,
   MapView
 } from '../../../api/types'
 import { dict } from '../../../stores/dict'
@@ -23,8 +35,9 @@ import { auth } from '../../../stores/auth'
  *
  * 已经冻结、必须照做的口径：
  * 1. **写接口全是「该战役的店家」**（§16.1）：所以本页 `shopOnly` 路由 + 页面按角色渲染；
- * 2. **`SKILL_DAMAGE` 界面不做**：技能施放端点本批未建（§38.1「不做技能施放 / 物品使用」→ 待办 D53），
- *    所以这里**只留位、给一句说明，不放假输入框**；`WEAPON_DAMAGE` 从批次 8 起就是 `40000`；
+ * 2. **行动类型**：`MOVE`（坐标）与**批次 32（§39.3）新增的 `ITEM_USE`（使用物品）/ `SKILL_CAST`（施放技能）**
+ *    都在本页；`SKILL_DAMAGE` 仍留位——本批只做**增益型施放、不产伤害**（伤害公式基数 0，D54）；
+ *    `WEAPON_DAMAGE` 从批次 8 起就是 `40000`；
  * 3. **`null` 不是 0**（§16.2）：`MOVE` 下起止格之外全是 `null`——界面显示「—」；
  * 4. **参战者必须先「在用」**：加参战者的下拉只列 `status === 'ACTIVE'` 的战役角色卡（否则 `40400`）；
  * 5. **批次 31 的四件事**（§38.3 / §38.8）：
@@ -32,6 +45,10 @@ import { auth } from '../../../stores/auth'
  *    - 「增益」面板：列表 + 施加表单（目标参战者 / 属性 / 修正值 / 来源类别 / 来源 ID / 剩余回合）；
  *    - 「结束战斗」= **选结果对话框**（NPC 方胜 / 玩家方胜 / 平 / 中止，**默认中止**）；
  *    - 结束后显示结果中文与 `endedAt`；本页结束时用 `expAwards` 显示「已结算经验 N 人，共 M 点」。
+ * 6. **批次 32 的两件事**（§39.3 / §39.7，D53 —— 全部由本页真实端点完成，不走假输入）：
+ *    - 「使用物品」：选行动者 → 它身上 `HELD` 且治疗量 > 0 的消耗品 → 目标参战者；显示治疗量；
+ *    - 「施放技能」：选行动者 → 它**已装配**（`EQUIPPED`）的技能 → 目标参战者；显示点数消耗 / 持续回合；
+ *    - 行动记录的类型走字典中文（使用物品 / 施放技能），`ITEM_USE` 额外显示 `itemId` 对应的物品名。
  *
  * 建战斗的地图**必须是本战役所用剧本下章节的地图**（否则 `40407`）——候选是前端用
  * `campaignApi.get` → `scenarioApi.listChapters` → `mapApi.listMine` 三段拼出来的，没有新增接口。
@@ -77,6 +94,26 @@ const buffSourceType = ref('')
 const buffSourceId = ref('')
 const buffRounds = ref<number | undefined>(undefined)
 
+// ---------- 批次 32 · §39：使用物品 / 施放技能（actionType = ITEM_USE / SKILL_CAST） ----------
+/** 物品定义（`GET /api/items`，默认只返回启用项）：给「治疗量」「物品名」做映射，本视图不带名称 / 治疗量。 */
+const itemDefs = ref<ItemView[]>([])
+/** 使用物品：行动者参战者 ID（其 `characterId` 用来读持有物品）。 */
+const itemActorId = ref('')
+/** 行动者**本次可用的**持有物品行（`HELD` + 消耗品 + 定义治疗量 > 0）。 */
+const itemRows = ref<CharacterItemView[]>([])
+const itemLoading = ref(false)
+const selectedItemId = ref('')
+const itemTargetId = ref('')
+/** 施放技能：行动者参战者 ID（其 `characterId` 用来读已装配技能）。 */
+const castActorId = ref('')
+const castSkills = ref<CharacterSkillView[]>([])
+const castLoading = ref(false)
+const selectedSkillId = ref('')
+const castTargetId = ref('')
+/** 上一次「使用物品」/「施放技能」的可见回执（契约 §39.7 要求把治疗结果 / 消耗说清楚）。 */
+const itemUseHint = ref('')
+const skillCastHint = ref('')
+
 // ---------- 批次 31 · §38：结束战斗（选结果）与经验结算提示 ----------
 /** 选结果对话框里当前选中的码值（**默认中止**，§38.3「缺省 / 为空 → ABORTED」）。 */
 const finishResult = ref('ABORTED')
@@ -114,7 +151,7 @@ function hintOf(code: number): string {
        * 移动（本批唯一做出来的行动）最常见的失败其实是**行动者在这张战斗地图上还没有「在图中」的位置记录**
        * （后端原文），所以这里把真实常见原因写在前面。
        */
-      return '请求被拒（参数不合法或前置不满足）：可能是行动者在这张战斗地图上还没有「在图中」的位置记录（移动前要先放位），也可能是行动类型 / 参数不合法（界面只发 MOVE）；施加增益时则可能是属性码 / 修正值（非 0 且绝对值 ≤ 999）/ 剩余回合（1~99）/ 来源类别不合法'
+      return '请求被拒（参数不合法或前置不满足）：移动最常见的原因是行动者在这张战斗地图上还没有「在图中」的位置记录（移动前要先放位）；也可能是行动类型 / 参数不合法（ITEM_USE 缺 characterItemId、SKILL_CAST 的技能**未装配**或定义已停用）；施加增益时还可能是属性码 / 修正值（非 0 且绝对值 ≤ 999）/ 剩余回合（1~99）/ 来源类别不合法'
     case 40003:
       return '坐标超出地图范围——行列必须在 0..(地图行/列数 − 1) 之内（地图坐标 0 起，不是 1 起）'
     case 40009:
@@ -134,9 +171,17 @@ function hintOf(code: number): string {
     case 40413:
       return '参战者不存在（或不属于这场战斗）'
     case 40415:
-      return '来源物品不存在，或物品定义已停用（增益的 sourceType = ITEM 时校验）'
+      return '物品不存在，或物品定义已停用（使用物品要求定义**启用**、类型 = 消耗品、治疗量 ≥ 1）'
+    case 40416:
+      return '行动者身上没有这件持有物品（行不存在 / 不属于这个角色 / 不是 HELD / 数量为 0）——刷新后再选'
     case 40423:
-      return '来源技能不存在，或技能定义已停用（增益的 sourceType = SKILL 时校验；技能不存在用 40423，40422 是天赋不存在）'
+      return '技能不存在，或技能定义已停用（40422 是天赋不存在）'
+    case 40018:
+      return '该物品不能使用：只有**启用**的消耗品且治疗量 ≥ 1 才能用；武器 / 防具 / 背包 / 材料 / 其它类型一律不行'
+    case 40937:
+      return '点数不足，不能施放这个技能：先看技能定义的消耗点类型与数量，点数不足时先恢复点数'
+    case 40938:
+      return '这个技能当前不能施放：战斗内施放要求定义**增益持续回合 ≥ 1** 且技能有可施放的效果行（五项属性之一）'
     case 40913:
       return '这一格已经有角色了'
     case 40915:
@@ -270,6 +315,231 @@ function fmtModifier(v: number | null | undefined): string {
   return v > 0 ? `+${v}` : String(v)
 }
 
+// ---------- 批次 32 · §39：物品 / 技能行动面板的派生数据 ----------
+
+/** 物品定义映射（本视图不带 `healAmount` / 物品名，只能从定义列表里取；拿不到就回退 ID）。 */
+const itemDefMap = computed(() => {
+  const map = new Map<string, ItemView>()
+  for (const def of itemDefs.value) {
+    map.set(def.itemId, def)
+  }
+  return map
+})
+
+/** 物品名（`ITEM_USE` 的行动记录只带 `itemId`，名称由定义列表映射）。 */
+function itemNameOf(itemId: string | null | undefined): string {
+  if (!itemId) {
+    return '—'
+  }
+  return itemDefMap.value.get(itemId)?.itemName ?? itemId
+}
+
+/** 物品治疗量：定义没读到（已停用 / 列表没拉到）按 0 处理——界面上不给出「能治疗」的错误预期。 */
+function healOf(itemId: string | null | undefined): number {
+  if (!itemId) {
+    return 0
+  }
+  return itemDefMap.value.get(itemId)?.healAmount ?? 0
+}
+
+/** 参战者的**角色卡** ID（物品持有 / 技能装配都按 `characterId` 读，战斗端点收的是 `campaignCharacterId`）。 */
+function characterIdOf(campaignCharacterId: string): string {
+  return (
+    campaignCharacters.value.find((c) => c.campaignCharacterId === campaignCharacterId)?.characterId ?? ''
+  )
+}
+
+/** 参战者显示名（`detail.participants` 里拿不到就回退 ID）。 */
+function participantNameOf(campaignCharacterId: string): string {
+  const p = (detail.value?.participants ?? []).find((x) => x.campaignCharacterId === campaignCharacterId)
+  return p ? participantName(p) : campaignCharacterId
+}
+
+/**
+ * 「使用物品」的候选物品行：**持有中 + 消耗品 + 定义治疗量 > 0**（契约 §39.4 第 1、2 条）。
+ *
+ * 只列出「能过前置」的行：定义停用 / 治疗量 0 / 非消耗品**不摆出来**（点下去必然是 `40018`）；
+ * 但数量、持有状态仍由后端复核，界面不做唯一真源。
+ */
+const usableItemOptions = computed(() =>
+  itemRows.value
+    .filter((row) => row.status === 'HELD' && row.itemType === 'CONSUMABLE' && healOf(row.itemId) > 0)
+    .map((row) => ({
+      value: row.characterItemId,
+      label: `${row.itemName ?? row.itemId}（治疗 ${healOf(row.itemId)} · 持有 ${row.quantity ?? 0} 件）`,
+      row
+    }))
+)
+
+const selectedItemRow = computed(
+  () => itemRows.value.find((row) => row.characterItemId === selectedItemId.value) ?? null
+)
+const selectedItemHeal = computed(() => (selectedItemRow.value ? healOf(selectedItemRow.value.itemId) : 0))
+
+/** 「施放技能」的候选：行动者**已装配**（`EQUIPPED`）的技能；文案带点数消耗与增益持续回合。 */
+function skillCostLabel(skill: CharacterSkillView): string {
+  if (!skill.costPointType) {
+    return '不消耗点数'
+  }
+  const point = dict.label('POINT_TYPE', skill.costPointType) || skill.costPointType
+  return `${point} ${skill.costAmount ?? 0}`
+}
+
+function skillRoundsLabel(skill: CharacterSkillView): string {
+  const rounds = skill.buffDurationRounds
+  return rounds && rounds > 0 ? `${rounds} 回合` : '不产生增益'
+}
+
+const equippedSkillOptions = computed(() =>
+  castSkills.value
+    .filter((skill) => skill.status === 'EQUIPPED')
+    .map((skill) => ({
+      value: skill.characterSkillId,
+      label: `${skill.skillName ?? skill.skillId}（消耗 ${skillCostLabel(skill)} · 增益 ${skillRoundsLabel(skill)}）`,
+      skill
+    }))
+)
+
+const selectedCastSkill = computed(
+  () => castSkills.value.find((skill) => skill.characterSkillId === selectedSkillId.value) ?? null
+)
+
+/** 物品定义（治疗量 / 物品名）只在战斗可见时读一次；拿不到退化成空映射，不阻塞战斗页其它功能。 */
+async function loadItemDefs(): Promise<void> {
+  try {
+    itemDefs.value = (await itemApi.list()) ?? []
+  } catch {
+    itemDefs.value = []
+  }
+}
+
+/** 读某个参战者身上的持有物品（只用于「使用物品」下拉；失败走页面统一错误条）。 */
+async function loadItemRows(): Promise<void> {
+  const characterId = characterIdOf(itemActorId.value)
+  if (!characterId) {
+    itemRows.value = []
+    return
+  }
+  itemLoading.value = true
+  try {
+    const data = await characterItemApi.list(characterId)
+    itemRows.value = (data?.items ?? []).filter((row) => row.status === 'HELD')
+  } catch (e) {
+    itemRows.value = []
+    fail(e)
+  } finally {
+    itemLoading.value = false
+  }
+}
+
+/** 读某个参战者的技能清单（只用于「施放技能」下拉；只需 `EQUIPPED` 行）。 */
+async function loadCastSkills(): Promise<void> {
+  const characterId = characterIdOf(castActorId.value)
+  if (!characterId) {
+    castSkills.value = []
+    return
+  }
+  castLoading.value = true
+  try {
+    const data = await characterAbilityApi.get(characterId)
+    castSkills.value = data?.skills ?? []
+  } catch (e) {
+    castSkills.value = []
+    fail(e)
+  } finally {
+    castLoading.value = false
+  }
+}
+
+watch(itemActorId, () => {
+  selectedItemId.value = ''
+  itemRows.value = []
+  void loadItemRows()
+})
+
+watch(castActorId, () => {
+  selectedSkillId.value = ''
+  castSkills.value = []
+  void loadCastSkills()
+})
+
+/** 使用物品（`ITEM_USE`，契约 §39.4）：界面只做「必填」这一层，其余校验交给后端。 */
+async function doUseItem(): Promise<void> {
+  const battleId = selectedBattleId.value
+  if (!battleId) {
+    return
+  }
+  if (!itemActorId.value) {
+    ElMessage.warning('请先选行动者（物品必须由该角色本人持有）')
+    return
+  }
+  if (!selectedItemId.value) {
+    ElMessage.warning('请选要使用的消耗品（只列行动者身上「持有中 + 治疗量 > 0」的消耗品）')
+    return
+  }
+  if (!itemTargetId.value) {
+    ElMessage.warning('请选目标参战者（可以是本场「不可战斗」的参战者，但不能是已退出者）')
+    return
+  }
+  const row = selectedItemRow.value
+  const targetId = itemTargetId.value
+  itemUseHint.value = ''
+  await run(async () => {
+    const result = await battleApi.act(battleId, {
+      actionType: 'ITEM_USE',
+      actorCampaignCharacterId: itemActorId.value,
+      targetCampaignCharacterId: targetId,
+      characterItemId: selectedItemId.value
+    })
+    actionResult.value = result
+    itemUseHint.value =
+      `已使用「${row?.itemName ?? itemNameOf(result.itemId)}」：` +
+      `${participantNameOf(targetId)} 生命 ${nz(result.healthBefore)} → ${nz(result.healthAfter)}（消耗 1 件）`
+    ElMessage.success(itemUseHint.value)
+    selectedItemId.value = ''
+    await loadDetail()
+    // 数量变了（可能整行变「已移除」）：重读行动者的持有物品，让下拉回到真值
+    await loadItemRows()
+  })
+}
+
+/** 施放技能（`SKILL_CAST`，契约 §39.5）：技能必须已装配，战斗内会生成增益行。 */
+async function doCastSkill(): Promise<void> {
+  const battleId = selectedBattleId.value
+  if (!battleId) {
+    return
+  }
+  if (!castActorId.value) {
+    ElMessage.warning('请先选行动者（技能必须是它**已装配**的技能）')
+    return
+  }
+  if (!selectedSkillId.value) {
+    ElMessage.warning('请选要施放的技能（只列行动者「已装配」的技能）')
+    return
+  }
+  if (!castTargetId.value) {
+    ElMessage.warning('请选目标参战者（可以是本场「不可战斗」的参战者，但不能是已退出者）')
+    return
+  }
+  const skill = selectedCastSkill.value
+  const targetId = castTargetId.value
+  skillCastHint.value = ''
+  await run(async () => {
+    actionResult.value = await battleApi.act(battleId, {
+      actionType: 'SKILL_CAST',
+      actorCampaignCharacterId: castActorId.value,
+      targetCampaignCharacterId: targetId,
+      skillId: skill?.skillId ?? ''
+    })
+    skillCastHint.value =
+      `已施放「${skill?.skillName ?? skill?.skillId ?? ''}」：目标 ${participantNameOf(targetId)}，` +
+      `消耗 ${skill ? skillCostLabel(skill) : '—'}；增益持续 ${skill ? skillRoundsLabel(skill) : '—'}（不产伤害）`
+    ElMessage.success(skillCastHint.value)
+    await loadDetail()
+  })
+}
+
+
 /** 增益列表行（目标 / 属性 / 修正值 / 来源 / 剩余回合；`remainingRounds = 0` 标注「已失效」）。 */
 const buffViews = computed(() =>
   buffs.value.map((b) => ({
@@ -365,6 +635,9 @@ const resultFields = computed(() => {
     { label: '终点列', value: nz(r.toColNo) },
     { label: '体力消耗', value: nz(r.staminaCost) },
     { label: '技能ID', value: r.skillId ?? '—' },
+    { label: '物品ID', value: r.itemId ?? '—' },
+    // `ITEM_USE` 的 itemId 只给 ID：名称用物品定义列表映射（契约 §39.3 的 BattleActionView 不带物品名）
+    { label: '物品名', value: r.itemId ? itemNameOf(r.itemId) : '—' },
     { label: '命中值', value: nz(r.hitValue) },
     { label: '骰值', value: nz(r.hitRoll) },
     { label: '是否命中', value: r.isHit === null || r.isHit === undefined ? '—' : r.isHit === 1 ? '命中' : '未命中' },
@@ -489,7 +762,8 @@ async function loadAll(): Promise<void> {
     await Promise.all([
       loadBattles(),
       loadMaps(detailOfCampaign.scenarioId),
-      loadCampaignCharacters()
+      loadCampaignCharacters(),
+      loadItemDefs()
     ])
     await loadDetail()
   } catch (e) {
@@ -534,6 +808,17 @@ async function openBattle(row: BattleView): Promise<void> {
   buffModifier.value = undefined
   buffSourceId.value = ''
   buffRounds.value = undefined
+  // 批次 32：换一场战斗就把「使用物品 / 施放技能」的选择与回执一起清掉（回执只属于当前这场战斗）
+  itemActorId.value = ''
+  itemTargetId.value = ''
+  selectedItemId.value = ''
+  itemRows.value = []
+  itemUseHint.value = ''
+  castActorId.value = ''
+  castTargetId.value = ''
+  selectedSkillId.value = ''
+  castSkills.value = []
+  skillCastHint.value = ''
   await loadDetail()
   // 默认把来源类别摆到「技能」——两种来源都需要手填定义 ID，默认值不改变任何校验
   if (!buffSourceType.value) {
@@ -799,8 +1084,9 @@ watch(
 
       <el-text size="small" type="info" class="hint">
         战斗的地图<b>必须是本战役所用剧本下章节的地图</b>（否则 40407）；参战者只能是本战役里<b>「在用」</b>的角色卡
-        （先到「战役角色卡」页放卡并启用）。行动只做<b>移动</b>与先手结算（技能施放端点本批未做，§38.1 → 待办 D53）；
-        增益由店家在本页<b>手动施加</b>，恢复可战斗 / 经验补发在<b>战役角色卡</b>页操作。
+        （先到「战役角色卡」页放卡并启用）。行动支持<b>移动</b>、<b>使用物品</b>与<b>施放技能</b>（批次 32 · §39）；
+        技能<b>伤害</b>仍留位（本批只做增益型施放、不产伤害）；增益也可由店家在本页<b>手动施加</b>，
+        恢复可战斗 / 经验补发在<b>战役角色卡</b>页操作。
       </el-text>
 
       <!--
@@ -1038,7 +1324,7 @@ watch(
         </el-text>
       </div>
 
-      <el-divider content-position="left">移动（本批唯一的行动类型）</el-divider>
+      <el-divider content-position="left">移动（MOVE）</el-divider>
 
       <!--
         ⚠️ **坐标是 0 起的**（契约 §6 地图 / §16.2）：`:min="0"` 是硬要求——写成 1 会让
@@ -1095,6 +1381,147 @@ watch(
           移动的前置：行动者必须在这张战斗地图上<b>已有「在图中」的位置记录</b>——位置接口本批没有界面，
           需先用 <code>PUT /api/characters/{id}/position</code> 放位（坐标同样是 0 起），否则移动会被拒 40000。
         </el-text>
+      </div>
+
+      <!--
+        批次 32 · §39.3 / §39.7：使用物品（ITEM_USE）。
+        行动者 → 它身上「持有中 + 消耗品 + 定义治疗量 > 0」的物品 → 目标参战者。
+        ⚠️ 目标下拉**列出全部参战者（含已退出）**是有意的：契约 §39.3 规定「目标已退出 → 40935」，
+        这条负路径要能在界面上真的点到（只列在战者就永远走不到）。
+      -->
+      <el-divider content-position="left">使用物品（ITEM_USE）</el-divider>
+
+      <div class="row">
+        <el-select
+          v-model="itemActorId"
+          data-testid="bt-item-actor"
+          filterable
+          clearable
+          :disabled="finished"
+          placeholder="选行动者（物品的持有者）"
+          class="w260"
+        >
+          <el-option
+            v-for="p in detail.participants"
+            :key="p.participantId"
+            :label="participantName(p)"
+            :value="p.campaignCharacterId"
+          />
+        </el-select>
+        <el-select
+          v-model="selectedItemId"
+          data-testid="bt-item-select"
+          filterable
+          clearable
+          :disabled="finished || itemLoading || !itemActorId"
+          :loading="itemLoading"
+          placeholder="选行动者身上的消耗品"
+          class="w360"
+        >
+          <el-option v-for="o in usableItemOptions" :key="o.value" :label="o.label" :value="o.value" />
+        </el-select>
+        <el-select
+          v-model="itemTargetId"
+          data-testid="bt-item-target"
+          filterable
+          clearable
+          :disabled="finished"
+          placeholder="目标参战者（可为不可战斗者）"
+          class="w260"
+        >
+          <el-option
+            v-for="p in buffTargetOptions"
+            :key="p.campaignCharacterId"
+            :label="p.label"
+            :value="p.campaignCharacterId"
+          />
+        </el-select>
+        <el-button type="primary" :loading="acting" :disabled="finished" data-testid="bt-item-use" @click="doUseItem">
+          使用物品
+        </el-button>
+      </div>
+      <div v-if="selectedItemRow" class="row mt8">
+        <el-text size="small" type="info" data-testid="bt-item-heal">
+          治疗量 <b>{{ selectedItemHeal }}</b>；持有 {{ selectedItemRow.quantity ?? 0 }} 件；
+          使用后消耗 1 件（满血也能用，物品照样消耗；目标当前生命 ≤ 0 时从 0 起算）
+        </el-text>
+      </div>
+
+      <!-- 批次 32 · §39.3 / §39.7：施放技能（SKILL_CAST）：行动者已装配技能 → 目标参战者 -->
+      <el-divider content-position="left">施放技能（SKILL_CAST）</el-divider>
+
+      <div class="row">
+        <el-select
+          v-model="castActorId"
+          data-testid="bt-cast-actor"
+          filterable
+          clearable
+          :disabled="finished"
+          placeholder="选行动者（技能的装配者）"
+          class="w260"
+        >
+          <el-option
+            v-for="p in detail.participants"
+            :key="p.participantId"
+            :label="participantName(p)"
+            :value="p.campaignCharacterId"
+          />
+        </el-select>
+        <el-select
+          v-model="selectedSkillId"
+          data-testid="bt-cast-skill"
+          filterable
+          clearable
+          :disabled="finished || castLoading || !castActorId"
+          :loading="castLoading"
+          placeholder="选行动者已装配的技能"
+          class="w360"
+        >
+          <el-option v-for="o in equippedSkillOptions" :key="o.value" :label="o.label" :value="o.value" />
+        </el-select>
+        <el-select
+          v-model="castTargetId"
+          data-testid="bt-cast-target"
+          filterable
+          clearable
+          :disabled="finished"
+          placeholder="目标参战者（可为不可战斗者）"
+          class="w260"
+        >
+          <el-option
+            v-for="p in buffTargetOptions"
+            :key="p.campaignCharacterId"
+            :label="p.label"
+            :value="p.campaignCharacterId"
+          />
+        </el-select>
+        <el-button type="primary" :loading="acting" :disabled="finished" data-testid="bt-cast-button" @click="doCastSkill">
+          施放技能
+        </el-button>
+      </div>
+      <div v-if="selectedCastSkill" class="row mt8">
+        <el-text size="small" type="info" data-testid="bt-cast-cost">
+          消耗 <b>{{ skillCostLabel(selectedCastSkill) }}</b>；增益持续
+          <b>{{ skillRoundsLabel(selectedCastSkill) }}</b>（战斗内生成增益、不产伤害；点数不足 40937 / 技能不可施放 40938）
+        </el-text>
+      </div>
+
+      <div class="row mt12">
+        <el-text size="small" type="warning" data-testid="bt-action-hint">
+          使用物品（§39.4）：行动者须可战斗且可行动（40916 / 40936）；目标须是本战斗参战者且未退出
+          （40413 / 40935，**可以是不可战斗者**）；物品须启用、类型 = 消耗品、治疗量 ≥ 1（40018）；
+          持有行须属于行动者、`HELD` 且数量 ≥ 1（40416）。治疗后生命 > 0 会把本战役该角色置回「可战斗」。
+          施放技能（§39.5）：技能须已装配（40000）、定义启用（40423）、**增益持续回合 ≥ 1 且有可施放效果行**
+          （40938）、点数足够（40937）。
+        </el-text>
+      </div>
+
+      <!-- 上一次「使用物品 / 施放技能」的可见回执（§39.7 要求把治疗结果 / 消耗说清楚） -->
+      <div v-if="itemUseHint" data-testid="bt-item-hint" class="alert mt12">
+        <el-alert type="success" :closable="false" :title="itemUseHint" />
+      </div>
+      <div v-if="skillCastHint" data-testid="bt-cast-hint" class="alert mt12">
+        <el-alert type="success" :closable="false" :title="skillCastHint" />
       </div>
 
       <div class="row mt12">
@@ -1248,8 +1675,9 @@ watch(
     </el-card>
 
     <!--
-      伤害**留位**（刻意不随「选中战斗」出现 / 消失）：技能模块未建，本页不做假的技能输入框，
-      但要把「这里本批没有」这件事一直摆在页面上，免得以为功能漏了。
+      伤害**留位**（刻意不随「选中战斗」出现 / 消失）：批次 32 做的「施放技能」是**增益型**
+      （`SKILL_CAST` → 写 `T_BATTLE_BUFF`），`SKILL_DAMAGE` 的伤害公式本批不动（基础伤害仍 0，
+      天赋 / 技能效果并入常驻属性留 D54），所以这里**只留位、不放假的技能输入框**。
     -->
     <el-card>
       <template #header>
@@ -1257,11 +1685,11 @@ watch(
       </template>
 
       <div class="row">
-        <el-button disabled data-testid="bt-skill-damage">技能伤害（待技能施放端点）</el-button>
+        <el-button disabled data-testid="bt-skill-damage">技能伤害（待伤害公式批次）</el-button>
         <el-text size="small" type="info" data-testid="bt-skill-damage-note">
-          技能伤害需要 <code>skillId</code>，而该技能必须是角色<b>已装配</b>的技能（`SKILL_HOLD_STATUS = EQUIPPED`）——
-          「技能施放」端点本批刻意未做（契约 §38.1「不做技能施放 / 物品使用」→ 待办 <b>D53</b>），
-          所以这里<b>只留位、不放假的技能ID输入框</b>。武器伤害从批次 8 起就是 <b>40000</b>。
+          技能伤害需要 <code>skillId</code>，而该技能必须是角色<b>已装配</b>的技能（`SKILL_HOLD_STATUS = EQUIPPED`）。
+          批次 32 只做了**增益型**施放（`SKILL_CAST`，不产伤害）；伤害公式的基础伤害仍取 0、天赋 / 技能效果并入
+          常驻属性留 <b>D54</b>。武器伤害从批次 8 起就是 <b>40000</b>。
         </el-text>
       </div>
     </el-card>
@@ -1280,8 +1708,9 @@ watch(
       </el-descriptions>
 
       <el-text v-if="actionResult" size="small" type="info" class="note">
-        不适用本次行动的字段一律是 <b>null</b>，这里显示为「—」（<b>不是 0</b>）：移动没有命中 / 伤害 / 生命值变化，
-        起止格与体力消耗才有值。
+        不适用本次行动的字段一律是 <b>null</b>，这里显示为「—」（<b>不是 0</b>）：移动只有起止格 / 体力消耗；
+        <b>使用物品</b>只有 `itemId` 与目标治疗前后的生命值（`healthBefore` / `healthAfter`）；
+        <b>施放技能</b>只有 `skillId` 与行动者 / 目标，伤害与生命值字段留空。
       </el-text>
     </el-card>
   </div>

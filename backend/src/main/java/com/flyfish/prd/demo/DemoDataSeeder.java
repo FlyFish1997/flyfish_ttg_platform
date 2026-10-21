@@ -75,22 +75,23 @@ public class DemoDataSeeder implements ApplicationRunner {
      * 名字带「演示·」前缀：按名字判存在靠它，人一眼也看得出这是演示数据。
      * 只有武器带一条数值修正（力量 +1，`CHAR_ATTR`），用来验「`effects` 写 `T_ATTR_VALUE`」；
      * 演示背包容量 20，够装下另外三件（2 + 2 + 1 体积）。
-     * 消耗品是可堆叠的（`stackable = 1`），用来验「合并单行 + 累加数量」。
+     * 消耗品是可堆叠的（`stackable = 1`），用来验「合并单行 + 累加数量」；
+     * 批次 32（D53，契约 §39.2）起消耗品带 `heal_amount = 10`，让演示数据里的治疗药水真的能喝。
      */
     private static final List<DemoItem> DEMO_ITEMS = List.of(
             new DemoItem("演示·铁剑", new ItemDtos.SaveItemRequest(
                     "演示·铁剑", ItemTypes.WEAPON, null, 2, null,
-                    "一把很普通的铁剑。", "力量 +1", 0, 0,
+                    "一把很普通的铁剑。", "力量 +1", 0, 0, 0,
                     List.of(new ItemDtos.ItemEffectInput("STRENGTH", 1)))),
             new DemoItem("演示·皮甲", new ItemDtos.SaveItemRequest(
                     "演示·皮甲", ItemTypes.ARMOR, "BODY", 2, null,
-                    "鞣制过的皮甲。", null, 0, 0, List.of())),
+                    "鞣制过的皮甲。", null, 0, 0, 0, List.of())),
             new DemoItem("演示·行囊", new ItemDtos.SaveItemRequest(
                     "演示·行囊", ItemTypes.BACKPACK, null, 1, 20,
-                    "能装下不少东西的旅行背包。", "背包容量 20", 0, 0, List.of())),
+                    "能装下不少东西的旅行背包。", "背包容量 20", 0, 0, 0, List.of())),
             new DemoItem("演示·治疗药水", new ItemDtos.SaveItemRequest(
-                    "演示·治疗药水", "CONSUMABLE", null, 1, null,
-                    "喝下去会好受一点。", null, 1, 0, List.of())));
+                    "演示·治疗药水", ItemTypes.CONSUMABLE, null, 1, null,
+                    "喝下去会好受一点。", null, 10, 1, 0, List.of())));
 
     /**
      * 三条演示种族（契约 §27.5：人类 / 精灵 / 矮人）。

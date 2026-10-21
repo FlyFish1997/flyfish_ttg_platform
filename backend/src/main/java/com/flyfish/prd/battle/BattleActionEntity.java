@@ -59,6 +59,13 @@ public class BattleActionEntity {
     @Column(name = "SKILL_ID", length = 32)
     private String skillId;
 
+    /**
+     * 使用物品行动记录物品（批次 32 / D53，契约 §39.2）：**仅 `ITEM_USE` 填**，其它行动留空。
+     * 技能施放记录的是上面的 `skill_id`（`SKILL_CAST`）。
+     */
+    @Column(name = "ITEM_ID", length = 32)
+    private String itemId;
+
     @Column(name = "HIT_VALUE")
     private Integer hitValue;
 
@@ -182,6 +189,14 @@ public class BattleActionEntity {
 
     public void setSkillId(String skillId) {
         this.skillId = skillId;
+    }
+
+    public String getItemId() {
+        return itemId;
+    }
+
+    public void setItemId(String itemId) {
+        this.itemId = itemId;
     }
 
     public Integer getHitValue() {

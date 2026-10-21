@@ -47,6 +47,9 @@ public final class ItemDtos {
      * 它与 `itemType` 构成**双条件**（校验第 47 条）：`isCurrency = 1` ⟺ `itemType = CURRENCY`，
      * 所以在 PUT 里把一件货币物品的 `isCurrency` 省掉 → `itemType` 仍是 `CURRENCY`，
      * 双条件不成立 → `40000`。这是「整体替换」的直接后果，不是漏判。
+     *
+     * 批次 32（D53，契约 §39.2 / 校验第 57 条）加 `healAmount`：**0 或空 = 不治疗**（归一化后落 0），
+     * 1~999；**仅 CONSUMABLE 可 > 0**，其它类型必须 0 / 空。
      */
     public record SaveItemRequest(
             String itemName,
@@ -56,6 +59,7 @@ public final class ItemDtos {
             Integer capacity,
             String itemDesc,
             String effectDesc,
+            Integer healAmount,
             Integer stackable,
             Integer isCurrency,
             List<ItemEffectInput> effects) {
@@ -68,6 +72,9 @@ public final class ItemDtos {
     /**
      * 物品定义视图：字段顺序与契约 §26.2 的响应列表一致（`isCurrency` 按 T_ITEM 的列顺序
      * 落在 `stackable` 之后；批次 25 起 14 项）。
+     *
+     * 批次 32（D53，契约 §39.3）加 `healAmount`（按列顺序落在 `effectDesc` 与 `stackable` 之间），
+     * 共 15 项。旧数据该列为 NULL → 响应里是 `null`（= 不治疗，与 0 同义；写入口会归一化）。
      */
     public record ItemView(
             String itemId,
@@ -78,6 +85,7 @@ public final class ItemDtos {
             Integer capacity,
             String itemDesc,
             String effectDesc,
+            Integer healAmount,
             Integer stackable,
             Integer isCurrency,
             String status,
@@ -89,8 +97,8 @@ public final class ItemDtos {
             return new ItemView(
                     item.getItemId(), item.getItemName(), item.getItemType(), item.getArmorPart(),
                     item.getVolume(), item.getCapacity(), item.getItemDesc(), item.getEffectDesc(),
-                    item.getStackable(), item.getIsCurrency(), item.getStatus(), effects,
-                    item.getCreatedAt(), item.getUpdatedAt());
+                    item.getHealAmount(), item.getStackable(), item.getIsCurrency(), item.getStatus(),
+                    effects, item.getCreatedAt(), item.getUpdatedAt());
         }
     }
 
@@ -138,6 +146,30 @@ public final class ItemDtos {
                     row.getEquipSlot(), row.getQuantity(), row.getStatus(),
                     row.getCreatedAt(), row.getUpdatedAt());
         }
+    }
+
+    // ---------- 战斗外使用消耗品（§39.3，批次 32）----------
+
+    /**
+     * 战斗外使用消耗品的响应（契约 §39.3 的 `ItemUseView`，10 项）。
+     *
+     * 三个解释性字段：
+     * - `combatStatus` 是**派生值**（§39.4 第 5 条）：治疗后生命值 > 0 → {@code FIGHTABLE}；
+     *   可用消耗品 `healAmount ≥ 1`，所以正常使用后它恒为 {@code FIGHTABLE}；
+     * - `quantityLeft` = 使用后剩余数量；不可堆叠行直接 `REMOVED` → 0；
+     * - `characterItemStatus` = 使用后的持有行状态（`HELD` / `REMOVED`）。
+     */
+    public record ItemUseView(
+            String characterItemId,
+            String characterId,
+            String itemId,
+            String itemName,
+            Integer healAmount,
+            Integer healthBefore,
+            Integer healthAfter,
+            String combatStatus,
+            Integer quantityLeft,
+            String characterItemStatus) {
     }
 
     // ---------- 仓库取货到卡（§31.4，批次 24）----------

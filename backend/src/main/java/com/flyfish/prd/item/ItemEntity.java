@@ -64,6 +64,16 @@ public class ItemEntity {
     @Column(name = "EFFECT_DESC", length = 2000)
     private String effectDesc;
 
+    /**
+     * 使用消耗品时恢复的生命值（批次 32 / D53，契约 §39.2 / 应用层校验第 57 条）：
+     * **0 或空 = 不治疗**；1~999；**仅 {@code item_type = CONSUMABLE} 可 > 0**，其它类型必须 0 / 空。
+     *
+     * 条件跨两列（类型 + 数值），数据库不拦，由 {@link ItemService} 的写入口保证。
+     * 批 32 只做「治疗」一种使用效果（§39.1 不做解毒 / 加属性 / 加体力）。
+     */
+    @Column(name = "HEAL_AMOUNT")
+    private Integer healAmount;
+
     /** 0 不可堆叠 / 1 可堆叠。可堆叠物品同一角色只保留一行、数量累加，且不得上槽（Q-29）。 */
     @Column(name = "STACKABLE")
     private Integer stackable;
@@ -158,6 +168,14 @@ public class ItemEntity {
 
     public void setEffectDesc(String effectDesc) {
         this.effectDesc = effectDesc;
+    }
+
+    public Integer getHealAmount() {
+        return healAmount;
+    }
+
+    public void setHealAmount(Integer healAmount) {
+        this.healAmount = healAmount;
     }
 
     public Integer getStackable() {

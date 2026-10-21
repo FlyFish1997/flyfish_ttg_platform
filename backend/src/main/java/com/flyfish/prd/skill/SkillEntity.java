@@ -62,6 +62,16 @@ public class SkillEntity {
     @Column(name = "COST_AMOUNT")
     private Integer costAmount;
 
+    /**
+     * 施放后增益的持续回合（批次 32 / D53，契约 §39.2 / 应用层校验第 58 条）：
+     * **0 或空 = 不产生增益**；1~99；**战斗内施放**时生效，每次进入新回合 `-1`（与 §38.4 的增益递减同一条）。
+     *
+     * 战斗外施放**不产生任何数值效果**（§39.1 不做；跨战斗持续状态登记 D56），
+     * 所以这个字段只在战斗内施放时被读。
+     */
+    @Column(name = "BUFF_DURATION_ROUNDS")
+    private Integer buffDurationRounds;
+
     /** 状态，取字典 {@code ENABLE_STATUS}（{@link SkillStatuses}）。 */
     @Column(name = "STATUS", length = 64)
     private String status;
@@ -150,6 +160,14 @@ public class SkillEntity {
 
     public void setCostAmount(Integer costAmount) {
         this.costAmount = costAmount;
+    }
+
+    public Integer getBuffDurationRounds() {
+        return buffDurationRounds;
+    }
+
+    public void setBuffDurationRounds(Integer buffDurationRounds) {
+        this.buffDurationRounds = buffDurationRounds;
     }
 
     public String getStatus() {

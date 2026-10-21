@@ -44,9 +44,15 @@ public final class BattleDtos {
     /**
      * 执行一次行动。
      *
-     * `actionType` 只收 `MOVE` / `SKILL_DAMAGE`；`WEAPON_DAMAGE` 与别的值都是 `40000`（本批不产出）。
-     * 坐标与技能字段**按行动类型分派**校验，所以都不用 `@NotNull`：
-     * `MOVE` 缺坐标同样是 `40000`，但判断写在服务层、与 `actionType` 的校验在同一处。
+     * `actionType` 只收 `MOVE` / `SKILL_DAMAGE`（批次 8）与批次 32 的 `ITEM_USE` / `SKILL_CAST`；
+     * `WEAPON_DAMAGE` 与别的值都是 `40000`（本批不产出）。
+     * 坐标 / 目标 / 技能 / 物品字段**按行动类型分派**校验，所以都不用 `@NotNull`：
+     * 缺字段同样是 `40000`，但判断写在服务层、与 `actionType` 的校验在同一处。
+     *
+     * 批次 32（D53，契约 §39.3）：
+     * - `ITEM_USE` 用 {@code characterItemId}（新增；行动者角色卡身上的消耗品）；
+     * - `SKILL_CAST` 用既有 {@code skillId}（行动者角色已装配的技能）；
+     * - 两者都要求 {@code targetCampaignCharacterId}（目标可以是「不可战斗」的参战者，但不能已退出）。
      */
     public record BattleActionRequest(
             @jakarta.validation.constraints.NotBlank String actionType,
@@ -60,7 +66,9 @@ public final class BattleDtos {
 
             @jakarta.validation.constraints.Size(max = 32) String targetCampaignCharacterId,
 
-            @jakarta.validation.constraints.Size(max = 32) String skillId) {
+            @jakarta.validation.constraints.Size(max = 32) String skillId,
+
+            @jakarta.validation.constraints.Size(max = 32) String characterItemId) {
     }
 
     /**
@@ -160,7 +168,13 @@ public final class BattleDtos {
         }
     }
 
-    /** 行动结果视图（契约 §16.2）：不适用本行动的字段都是 `null`。 */
+    /**
+     * 行动结果视图（契约 §16.2 / §39.3）：不适用本行动的字段都是 `null`。
+     *
+     * 批次 32 加 `itemId`：**仅 `ITEM_USE` 非空**（其它行动 `null`）；
+     * `ITEM_USE` 的 `healthBefore` / `healthAfter` 填**目标**治疗前后的生命值，
+     * `damageValue` / `hit*` 仍为 `null`。
+     */
     public record BattleActionView(
             String actionId,
             String battleId,
@@ -174,6 +188,7 @@ public final class BattleDtos {
             Integer toColNo,
             Integer staminaCost,
             String skillId,
+            String itemId,
             Integer hitValue,
             Integer hitRoll,
             Integer isHit,
@@ -187,7 +202,7 @@ public final class BattleDtos {
                     entity.getActionId(), entity.getBattleId(), entity.getRoundNo(), entity.getActionType(),
                     entity.getActorParticipantId(), entity.getTargetParticipantId(),
                     entity.getFromRowNo(), entity.getFromColNo(), entity.getToRowNo(), entity.getToColNo(),
-                    entity.getStaminaCost(), entity.getSkillId(),
+                    entity.getStaminaCost(), entity.getSkillId(), entity.getItemId(),
                     entity.getHitValue(), entity.getHitRoll(), entity.getIsHit(),
                     entity.getDamageValue(), entity.getHealthBefore(), entity.getHealthAfter(),
                     entity.getCreatedAt());

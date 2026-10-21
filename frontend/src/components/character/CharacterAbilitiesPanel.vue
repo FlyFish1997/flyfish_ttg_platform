@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { characterAbilityApi, skillApi, talentApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
@@ -18,7 +18,8 @@ import type {
  * 同一个组件挂两处（与 `CharacterItemsPanel` 同一套复用口径）：
  * - **NPC 详情页**（卡主 = 店家，弹窗）；
  * - **「我的角色卡」行内「天赋 / 技能」弹窗**（卡主 = 玩家）。
- * 8 个端点**全部按卡主判**（非卡主 `40302` / 不可见 `40406`），组件不按登录角色猜权限。
+ * 9 个端点（批次 32 起多 1 个「战斗外施放技能」）**全部按卡主判**（非卡主 `40302` / 不可见 `40406`），
+ * 组件不按登录角色猜权限。
  *
  * 四条口径照抄契约，别在面板里另算：
  * 1. **没有「收回 / 删除」**（§37.1）：天赋只能「禁用 / 启用」（`EFFECTIVE ↔ INVALID`）——
@@ -49,6 +50,11 @@ const acting = ref(false)
 const data = ref<CharacterAbilitiesView | null>(null)
 /** 面板级错误（加载 / 刷新 / 授予 / 启停 / 装配失败都在这里显示；后端 message 原样展示 + 错误码提示）。 */
 const errorText = ref('')
+/**
+ * 上一次**战斗外施放技能**的可见回执（契约 §39.5 / §39.7，批次 32 · D53）：
+ * 「已施放 X：职业点 A → B（战斗外施放不产生战斗效果）」。
+ */
+const castHint = ref('')
 
 /** 授予下拉的候选：只列**启用**定义（`GET /api/talents` / `/api/skills` 默认口径）。 */
 const talentOptions = ref<TalentView[]>([])
@@ -61,7 +67,7 @@ const skillGrantId = ref('')
 function hintOf(code: number): string {
   switch (code) {
     case 40000:
-      return '参数不合法：天赋 / 技能必须存在且为**启用**状态，装配时定义也必须启用'
+      return '参数不合法：天赋 / 技能必须存在且为**启用**状态；装配时定义也必须启用；战斗外施放时技能还必须**已装配**（EQUIPPED）'
     case 40302:
       return '只有这张卡的卡主能管理它的天赋 / 技能（店家只能管自己的 NPC 卡，玩家只能管自己的卡）'
     case 40406:
@@ -69,9 +75,11 @@ function hintOf(code: number): string {
     case 40422:
       return '天赋不存在（可能刚被管理员删除 / 停用后不可见）'
     case 40423:
-      return '技能不存在（可能刚被管理员删除 / 停用后不可见）'
+      return '技能不存在，或技能定义已停用（可能刚被管理员处理过）'
     case 40424:
       return '角色能力行不存在，或不属于这张卡，刷新后再试'
+    case 40937:
+      return '点数不足，不能施放这个技能：先看「消耗」列的消耗点类型与数量（点数不足时先恢复点数）'
     case 40933:
       return '技能装配数量已达职业上限（先「拆下」一些技能再装配；上限取卡当前职业的 skill_slot_limit）'
     case 40934:
@@ -130,6 +138,15 @@ function costLabelOf(row: CharacterSkillView): string {
     return '不消耗'
   }
   return `${dict.label('POINT_TYPE', row.costPointType) || row.costPointType} ${numText(row.costAmount)}`
+}
+
+/**
+ * 增益持续回合（契约 §39.2 / §39.3，批次 32 · D53）：`0` / `null` = 不产生增益。
+ * 战斗外施放不生成增益，这个值只在**战斗内**施放（战斗页）时生效；面板里照样展示，免得看不出技能用途。
+ */
+function roundsLabelOf(row: CharacterSkillView): string {
+  const rounds = row.buffDurationRounds
+  return rounds && rounds > 0 ? `${rounds} 回合` : '不产生增益'
 }
 
 // ---------- 读 ----------
@@ -287,6 +304,48 @@ async function unequipSkill(row: CharacterSkillView): Promise<void> {
   }
 }
 
+// ---------- 战斗外施放技能（契约 §39.5 / §39.7，批次 32 · D53）----------
+
+/**
+ * 已装配技能行「施放」（**战斗外**）：二次确认里明确「只扣点、不产生战斗效果」。
+ *
+ * 契约 §39.5 第 6 条：战斗外施放只按「启用 + 已装配 + 扣点」执行并写操作日志，
+ * **不生成增益、不改生命值**（跨战斗持续状态登记 D56），所以成功回执只报点数前后。
+ */
+async function castSkill(row: CharacterSkillView): Promise<void> {
+  errorText.value = ''
+  castHint.value = ''
+  const name = row.skillName ?? row.skillId
+  try {
+    await ElMessageBox.confirm(
+      `确定战斗外施放技能「${name}」吗？消耗 ${costLabelOf(row)}（点数不足会被拒 40937）。` +
+        '战斗外施放只扣点、不产生战斗效果（不生成增益、不改生命值），跨战斗持续状态尚未支持。',
+      '战斗外施放技能',
+      { type: 'warning', confirmButtonText: '确定施放', cancelButtonText: '取消' }
+    )
+  } catch {
+    return // 用户取消
+  }
+  acting.value = true
+  try {
+    const cast = await characterAbilityApi.skillCast(props.characterId, row.characterSkillId)
+    const pointLabel = cast.pointType ? dict.label('POINT_TYPE', cast.pointType) || cast.pointType : ''
+    castHint.value = cast.pointType
+      ? `已施放「${cast.skillName ?? row.skillName ?? cast.skillId}」：` +
+        `消耗 ${pointLabel} ${cast.costAmount}，${pointLabel} ${cast.pointBefore ?? 0} → ${cast.pointAfter ?? 0}` +
+        '（战斗外施放不产生战斗效果）'
+      : `已施放「${cast.skillName ?? row.skillName ?? cast.skillId}」：该技能不消耗点数` +
+        '（战斗外施放不产生战斗效果）'
+    ElMessage.success(castHint.value)
+    await load()
+  } catch (e) {
+    // 40937 点数不足 / 40423 定义停用 / 40000 未装配 / 40302 非卡主 / 40406 卡不可见
+    errorText.value = errText(e)
+  } finally {
+    acting.value = false
+  }
+}
+
 onMounted(() => {
   void dict.load()
   void load()
@@ -317,6 +376,16 @@ onMounted(() => {
       :closable="false"
       class="alert"
       data-testid="ability-error"
+    />
+
+    <!-- 批次 32（§39.5 / §39.7）：战斗外施放技能的可见回执（点数 A → B + 不产生战斗效果） -->
+    <el-alert
+      v-if="castHint"
+      :title="castHint"
+      type="success"
+      :closable="false"
+      class="alert"
+      data-testid="ability-cast-hint"
     />
 
     <el-alert
@@ -462,6 +531,12 @@ onMounted(() => {
           <span data-testid="skill-row-cost">{{ costLabelOf(row) }}</span>
         </template>
       </el-table-column>
+      <!-- 批次 32（§39.2 / §39.3）：技能定义上的增益持续回合（0 / 空 = 不产生增益） -->
+      <el-table-column label="增益回合" width="100">
+        <template #default="{ row }">
+          <span data-testid="skill-row-rounds">{{ roundsLabelOf(row) }}</span>
+        </template>
+      </el-table-column>
       <el-table-column label="状态" width="100">
         <template #default="{ row }">
           <el-tag size="small" :type="skillStatusTag(row)" data-testid="skill-row-status">
@@ -474,18 +549,29 @@ onMounted(() => {
           <span data-testid="skill-row-source">{{ sourceLabel(row) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="130" fixed="right">
+      <el-table-column label="操作" width="200" fixed="right">
         <template #default="{ row }">
-          <el-button
-            v-if="row.status === 'EQUIPPED'"
-            link
-            type="warning"
-            :loading="acting"
-            data-testid="skill-unequip"
-            @click="unequipSkill(row)"
-          >
-            拆下
-          </el-button>
+          <template v-if="row.status === 'EQUIPPED'">
+            <!-- 批次 32（§39.5）：已装配技能可**战斗外施放**（只扣点、不产生战斗效果） -->
+            <el-button
+              link
+              type="success"
+              :loading="acting"
+              data-testid="skill-cast"
+              @click="castSkill(row)"
+            >
+              施放
+            </el-button>
+            <el-button
+              link
+              type="warning"
+              :loading="acting"
+              data-testid="skill-unequip"
+              @click="unequipSkill(row)"
+            >
+              拆下
+            </el-button>
+          </template>
           <el-button
             v-else
             link
@@ -509,6 +595,8 @@ onMounted(() => {
     <el-text size="small" type="info" class="note">
       不提供「收回 / 删除」：天赋「禁用 / 启用」、技能「拆下 / 装配」；同一能力**重复授予会被拒 40934**
       （失效 / 已拆下的行也算已拥有）。装配数上限 = 卡当前职业的 `skill_slot_limit`（空 / 无职业按 3）。
+      已装配技能可**战斗外施放**（`POST /api/characters/{id}/skills/{characterSkillId}/cast`）：只扣点 + 写操作日志，
+      **不产生战斗效果**（不生成增益、不改生命值；战斗内施放请到战斗页）；点数不足 40937。
     </el-text>
   </el-card>
 </template>

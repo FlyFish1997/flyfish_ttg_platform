@@ -8534,6 +8534,869 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 32（契约 §39 · D53 物品使用 / 技能施放）：战斗内行动 + 战斗外使用施放 + 负控（第 59–60 条）
+//
+// 覆盖范围（§39.7）：
+//   59（战斗内）：管理员**经界面**建消耗品（治疗量 10）与技能（效果「力量 +1」、增益 2 回合、
+//     消耗 2 职业点）→ 店家给 NPC 卡发物品、装配技能 → 建战斗（攻 / 受两名 NPC）→
+//     把受方打到 HP ≤ 0（不可战斗）→ 攻方**使用物品**救受方（HP 0 → 10、状态回「可战斗」、
+//     行动记录含「使用物品」并显示物品名）→ 攻方**施放技能**（目标受方）→ 增益列表出现该技能
+//     2 回合的「力量 +1」、攻方职业点 −2、行动记录含「施放技能」。
+//   60（战斗外 + 负控）：同一张受方 NPC **战斗外**再使用一次消耗品（HP 10 → 20、数量 −1）→
+//     战斗外施放技能（职业点再 −2、提示无战斗效果）→ 负控：玩家调该战斗 actions 端点 → 403/40300；
+//     使用非消耗品 → 40018；点数不足 → 40937（先把点数扣光，再在战斗页点「施放技能」看可见错误条）。
+//
+// 判据纪律与既有 58 条一致：真浏览器点击 + 接口真值双证据；失败信息带实测值；
+// 名字都带 `RUN`，重跑不撞名。
+//
+// ⚠️ §39.7 的「HP 0 → 10 / 10 → 20」要求**生命上限 ≥ 20**，而建卡规则是「生命上限 = 体质」且
+// 自由分配点固定 10 点（契约 §25.2 / §25.3）——所以这里**管理员自建两个种族**（前置数据构造，
+// 不改任何校验口径）：攻方种族力量族值 50（建卡后力量 60 → 伤害 = 60 + 0 − 受方体质 20 − 0 = 40），
+// 受方种族体质族值 10（建卡后体质 20 → 生命上限 20）。两个种族名都带 `RUN`，不污染演示种族。
+// =====================================================================================
+
+const B32_SCENARIO_NAME = `批次32冒烟剧本-${RUN}`
+const B32_CHAPTER_NAME = `批次32冒烟章节-${RUN}`
+const B32_MAP_NAME = `批次32冒烟地图-${RUN}`
+const B32_CAMPAIGN_NAME = `批次32冒烟战役-${RUN}`
+const B32_RACE_ATTACKER = `批次32攻种族-${RUN}`
+const B32_RACE_VICTIM = `批次32受种族-${RUN}`
+const B32_NPC_ATTACKER = `批次32冒烟攻方-${RUN}`
+const B32_NPC_VICTIM = `批次32冒烟受方-${RUN}`
+const B32_ITEM_NAME = `批次32治疗药-${RUN}`
+const B32_MATERIAL_NAME = `批次32材料-${RUN}`
+const B32_BACKPACK_NAME = `批次32背包-${RUN}`
+const B32_SKILL_NAME = `批次32增益技-${RUN}`
+
+/** 第 59 / 60 条共享的本轮对象（同一场战斗、同一批卡 / 定义）。 */
+const b32 = {
+  campaignId: '',
+  mapId: '',
+  battleId: '',
+  attackerId: '',
+  victimId: '',
+  ccAttacker: '',
+  ccVictim: '',
+  itemId: '',
+  skillId: '',
+  /** 本轮自建的两个种族（攻方力量族值 50 / 受方体质族值 10）。 */
+  raceAttackerId: '',
+  raceVictimId: '',
+  /** 攻方的角色技能行 ID（战斗外施放端点收 `characterSkillId`）。 */
+  attackerSkillRowId: '',
+  backpackDefId: '',
+  materialDefId: '',
+  attackerMaterialRowId: ''
+}
+
+/** 批次 32：管理员建一个种族并整体替换五项族值（`PUT /api/race-attrs/{raceId}`）。 */
+async function b32CreateRace(adminPage, raceName, attrs) {
+  const race = await b31Ok(
+    adminPage,
+    '/api/races',
+    'POST',
+    { raceName, raceDesc: '批次32冒烟前置数据（用于把生命上限做到 20）' },
+    `建种族「${raceName}」`
+  )
+  const put = await apiProbe(adminPage, `/api/race-attrs/${race.raceId}`, 'PUT', attrs)
+  must(
+    put.status === 200 && put.body?.code === 0,
+    `设置种族「${raceName}」五项族值失败（§25.5 端点）：${put.status}/${JSON.stringify(put.body)}`
+  )
+  return race.raceId
+}
+
+/** 批次 32：管理员经 API 建一条物品定义，返回 `itemId`。 */
+async function b32CreateItem(adminPage, body) {
+  const item = await b31Ok(adminPage, '/api/items', 'POST', body, `建物品「${body.itemName}」`)
+  return item.itemId
+}
+
+/** 批次 32：店家建一张带种族的 NPC 卡并启用，返回 `characterId`。 */
+async function b32CreateNpc(name, raceId, numbers) {
+  const created = await b31Ok(
+    page,
+    '/api/npc-characters',
+    'POST',
+    { characterName: name, raceId, ...numbers },
+    `建 NPC「${name}」`
+  )
+  await b31Ok(page, `/api/npc-characters/${created.characterId}/enable`, 'POST', undefined, `启用 NPC「${name}」`)
+  return created.characterId
+}
+
+/**
+ * 批次 32：给一张 NPC 卡装备一个背包（没有背包时加散放物品会被拒 `40013`），
+ * 之后才能发消耗品 / 材料。
+ */
+async function b32EquipBackpack(characterId, backpackDefId) {
+  const row = await b31Ok(
+    page,
+    `/api/characters/${characterId}/items`,
+    'POST',
+    { itemId: backpackDefId, quantity: 1 },
+    '给 NPC 卡加背包'
+  )
+  await b31Ok(
+    page,
+    `/api/characters/${characterId}/items/${row.characterItemId}/equip`,
+    'POST',
+    { equipSlot: 'BACKPACK' },
+    '装备背包'
+  )
+}
+
+/** 批次 32：给角色卡发物品，返回新行（可堆叠物品合并到同一行）。 */
+async function b32AddItem(characterId, itemId, quantity) {
+  return b31Ok(
+    page,
+    `/api/characters/${characterId}/items`,
+    'POST',
+    { itemId, quantity },
+    `给「${characterId}」发物品「${itemId}」×${quantity}`
+  )
+}
+
+/** 批次 32：读角色卡持有物品行（只含 HELD）。 */
+async function b32ItemsOf(characterId) {
+  const view = await b31Ok(page, `/api/characters/${characterId}/items`, 'GET', undefined, '读角色持有物品')
+  return view?.items ?? []
+}
+
+/** 批次 32：读 NPC 卡（拿 `healthPoint` / `professionPoint` 等真值）。 */
+async function b32Npc(npcId) {
+  return b31Ok(page, `/api/npc-characters/${npcId}`, 'GET', undefined, '读 NPC 卡')
+}
+
+/** 批次 32：读某张卡在本战役里的行（拿 `combatStatus` 真值）。 */
+async function b32CampaignCharacter(campaignId, campaignCharacterId) {
+  const rows = await b31Ok(page, `/api/campaigns/${campaignId}/characters`, 'GET', undefined, '读战役角色卡')
+  return (rows ?? []).find((r) => r.campaignCharacterId === campaignCharacterId) ?? null
+}
+
+/** 批次 32：给角色卡授予并装配一个技能，返回角色技能行 ID（战斗外施放端点收它）。 */
+async function b32EquipSkill(characterId, skillId) {
+  await b31Ok(page, `/api/characters/${characterId}/skills`, 'POST', { skillId }, '授予技能')
+  const abilities = await b31Ok(page, `/api/characters/${characterId}/abilities`, 'GET', undefined, '读能力清单')
+  const row = (abilities?.skills ?? []).find((s) => s.skillId === skillId)
+  must(!!row?.characterSkillId, `能力清单里应能看到刚授予的技能：${JSON.stringify(abilities?.skills)}`)
+  await b31Ok(
+    page,
+    `/api/characters/${characterId}/skills/${row.characterSkillId}/equip`,
+    'POST',
+    undefined,
+    '装配技能'
+  )
+  return row.characterSkillId
+}
+
+/**
+ * 批次 32：管理员**经界面**新建消耗品（走一遍「治疗量」字段，§39.2 / §39.7）。
+ *
+ * 同时验前端镜像校验：没选类型时治疗量输入禁用；选「消耗品」后变可填。
+ * 断言三层：列表「治疗量」列回显 / 重开编辑回显 / `GET /api/items` 的 `healAmount` 真值。
+ */
+async function b32CreateConsumableViaUi(adminPage, itemName, healAmount) {
+  await adminPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+  await adminPage.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
+  await adminPage.locator('[data-testid="item-create-button"]').click()
+  const dialog = adminPage.locator('.el-dialog').filter({ hasText: '新建物品' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await dialog.locator('[data-testid="item-name-input"]').fill(itemName)
+
+  // 没选类型（或非消耗品）时治疗量必须禁用（契约 §39.2「仅消耗品可 > 0」的前端镜像）
+  const healInput = dialog.locator('[data-testid="item-heal-amount-input"] input')
+  await healInput.waitFor({ state: 'visible', timeout: 15000 })
+  must(await healInput.isDisabled(), '没选类型时「治疗量」输入必须是禁用状态（只有消耗品可填）')
+
+  await pickSelectByText(adminPage, dialog.locator('[data-testid="item-type-select"]'), '消耗品')
+  await b29WaitEnabled(adminPage, healInput, '消耗品类型下的「治疗量」输入（选了消耗品后应变为可填）')
+  await typeInto(healInput, String(healAmount))
+  // 可堆叠（数量要能 −1 且行仍是 HELD，便于第 60 条断言数量）
+  await dialog.locator('[data-testid="item-stackable-switch"]').click()
+  await dialog.locator('[data-testid="item-submit"]').click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await waitForRowText(adminPage, itemName)
+
+  const row = adminPage.locator('[data-testid="item-table"] .el-table__row').filter({ hasText: itemName }).first()
+  const healCell = ((await row.locator('[data-testid="item-heal-amount"]').innerText()) ?? '').trim()
+  must(
+    healCell === String(healAmount),
+    `物品列表的「治疗量」列应回显 ${healAmount}（§39.2 / §39.7）：实际「${healCell}」`
+  )
+
+  // 重开编辑：表单要回显治疗量（回显走 GET，不是拿提交前的 DOM 当证据）
+  await row.locator('[data-testid="item-edit"]').click()
+  const editDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+  await editDialog.waitFor({ state: 'visible', timeout: 15000 })
+  const echoedHeal = await editDialog.locator('[data-testid="item-heal-amount-input"] input').inputValue()
+  must(
+    echoedHeal === String(healAmount),
+    `重开编辑弹窗应回显治疗量 ${healAmount}（GET /api/items/{id}）：实际「${echoedHeal}」`
+  )
+  await editDialog.getByRole('button', { name: '取消' }).click()
+  await editDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  const listProbe = await apiProbe(adminPage, '/api/items', 'GET')
+  const def = (listProbe.body?.data ?? []).find((it) => it.itemName === itemName)
+  must(
+    !!def?.itemId &&
+      def.itemType === 'CONSUMABLE' &&
+      def.healAmount === healAmount &&
+      def.stackable === 1,
+    `消耗品落库应是 type=CONSUMABLE / healAmount=${healAmount} / stackable=1：实际 ${JSON.stringify(def)}`
+  )
+  return def.itemId
+}
+
+/**
+ * 批次 32：管理员**经界面**新建技能（走一遍「增益回合」字段 + 效果行，§39.2 / §39.7）。
+ *
+ * 目标技能：类型「主动」/ 等级 1 / 消耗「职业点」2 / 增益 2 回合 / 效果「力量 +1」。
+ * 断言：列表「增益回合」列回显 / 重开编辑回显 / `GET /api/skills` 的 `buffDurationRounds` 真值。
+ */
+async function b32CreateSkillViaUi(adminPage, skillName, buffRounds, costAmount) {
+  await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+  await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
+  await adminPage.locator('[data-testid="base-data-tab-skill"]').click()
+  await adminPage.locator('[data-testid="skill-table"]').waitFor({ state: 'visible', timeout: 15000 })
+  await adminPage.locator('[data-testid="skill-create-button"]').click()
+  const dialog = adminPage.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await dialog.locator('[data-testid="skill-form-name"]').fill(skillName)
+  await pickSelectByText(adminPage, dialog.locator('[data-testid="skill-form-type"]'), '主动')
+  await typeInto(dialog.locator('[data-testid="skill-form-level"] input'), '1')
+  // 消耗点类型与数量有先后依赖（§36.4）：先选类型，数量输入才可填
+  await pickSelectByText(adminPage, dialog.locator('[data-testid="skill-form-cost-type"]'), '职业点')
+  const costInput = dialog.locator('[data-testid="skill-form-cost-amount"] input')
+  await b29WaitEnabled(adminPage, costInput, '消耗数量输入（选了「职业点」后应可填）')
+  await typeInto(costInput, String(costAmount))
+  // 批次 32（§39.2）：增益持续回合 0~99
+  await typeInto(dialog.locator('[data-testid="skill-form-buff-rounds"] input'), String(buffRounds))
+  // 可施放效果行：力量 +1
+  await dialog.locator('[data-testid="skill-effect-add"]').click()
+  await pickSelectByText(adminPage, dialog.locator('[data-testid="skill-effect-attr"]').first(), '力量')
+  await typeInto(dialog.locator('[data-testid="skill-effect-value"] input').first(), '1')
+  await dialog.locator('[data-testid="skill-submit"]').click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await waitForRowText(adminPage, skillName)
+
+  const row = b29Row(adminPage, 'skill-table', skillName)
+  const roundsCell = ((await row.locator('[data-testid="skill-row-buff-rounds"]').innerText()) ?? '').trim()
+  must(
+    roundsCell === String(buffRounds),
+    `技能列表的「增益回合」列应回显 ${buffRounds}（§39.2 / §39.7）：实际「${roundsCell}」`
+  )
+
+  // 重开编辑：回显走 GET
+  await row.locator('[data-testid="skill-edit"]').click()
+  const editDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑技能' }).first()
+  await editDialog.waitFor({ state: 'visible', timeout: 15000 })
+  const echoedRounds = await editDialog.locator('[data-testid="skill-form-buff-rounds"] input').inputValue()
+  must(
+    echoedRounds === String(buffRounds),
+    `重开编辑弹窗应回显增益回合 ${buffRounds}（GET /api/skills/{id}）：实际「${echoedRounds}」`
+  )
+  await editDialog.getByRole('button', { name: '取消' }).click()
+  await editDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  const listProbe = await apiProbe(adminPage, '/api/skills', 'GET')
+  const def = (listProbe.body?.data ?? []).find((s) => s.skillName === skillName)
+  must(
+    !!def?.skillId &&
+      def.skillType === 'ACTIVE' &&
+      def.costPointType === 'PROFESSION' &&
+      def.costAmount === costAmount &&
+      def.buffDurationRounds === buffRounds &&
+      (def.effects ?? []).some((e) => e.attrCode === 'STRENGTH' && e.numValue === 1),
+    `技能落库应是 ACTIVE / PROFESSION×${costAmount} / buffDurationRounds=${buffRounds} / 效果 STRENGTH+1：实际 ${JSON.stringify(
+      def
+    )}`
+  )
+  return def.skillId
+}
+
+/** 批次 32：打开本战役的战斗页并选中本轮唯一那场战斗（等详情真的回显 battleId）。 */
+async function b32OpenBattlePage() {
+  await page.goto(`${BASE}/campaigns/${b32.campaignId}/battles`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="bt-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+  await page.waitForFunction(
+    (id) => document.querySelector('[data-testid="bt-detail"]')?.textContent?.includes(id),
+    b32.battleId,
+    { timeout: 15000 }
+  )
+}
+
+/** 批次 32：等「本次行动结果」里某个 `el-descriptions` 标签变成期望值（异步行 / 重读会晚一拍）。 */
+async function b32WaitDescription(label, expected, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let actual = ''
+  while (Date.now() < deadline) {
+    actual = (await descriptionsValue(page, label)) ?? ''
+    if (actual === expected) {
+      return actual
+    }
+    await page.waitForTimeout(120)
+  }
+  return actual
+}
+
+/** 批次 32：等页面里某个 `el-select`（按 data-testid）从 disabled 变成可操作（异步候选列表读回来才算数）。 */
+async function b32WaitSelectEnabled(testId, label, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const disabled = await page.evaluate(
+      (id) => document.querySelector(`[data-testid="${id}"]`)?.classList.contains('is-disabled') ?? true,
+      testId
+    )
+    if (disabled === false) {
+      return
+    }
+    await page.waitForTimeout(100)
+  }
+  throw new Error(`${label}：等了 ${timeout}ms 仍不是可操作状态（候选列表没读回来？）`)
+}
+
+// ---------- 第 59 条（§39.7 战斗内：使用物品救人 + 施放技能挂增益） ----------
+await check(
+  '批次32：管理员界面建消耗品（治疗量 10）/技能（力量+1、2 回合、职业点 2）→ 发物品+装配 → 战斗页使用物品救人（HP 0→10、回可战斗）+ 施放技能（增益 2 回合、职业点 −2、行动记录）（§39.2 / §39.4 / §39.5 / §39.7 / D53）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：界面建消耗品与技能（治疗量 / 增益回合表单）+ API 建两个种族与非消耗品 ----------
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    const adminErrors = []
+    adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      b32.itemId = await b32CreateConsumableViaUi(adminPage, B32_ITEM_NAME, 10)
+      b32.skillId = await b32CreateSkillViaUi(adminPage, B32_SKILL_NAME, 2, 2)
+      b32.backpackDefId = await b32CreateItem(adminPage, {
+        itemName: B32_BACKPACK_NAME,
+        itemType: 'BACKPACK',
+        armorPart: null,
+        volume: 0,
+        capacity: 20,
+        itemDesc: null,
+        effectDesc: null,
+        healAmount: 0,
+        stackable: 0,
+        isCurrency: 0,
+        effects: []
+      })
+      b32.materialDefId = await b32CreateItem(adminPage, {
+        itemName: B32_MATERIAL_NAME,
+        itemType: 'MATERIAL',
+        armorPart: null,
+        volume: 0,
+        capacity: null,
+        itemDesc: null,
+        effectDesc: null,
+        healAmount: 0,
+        stackable: 1,
+        isCurrency: 0,
+        effects: []
+      })
+      // 两个种族：攻方力量族值 50、受方体质族值 10（见本段开头的说明）
+      b32.raceAttackerId = await b32CreateRace(adminPage, B32_RACE_ATTACKER, {
+        strength: 50,
+        constitution: 10,
+        spirit: 0,
+        agility: 0,
+        charm: 0
+      })
+      b32.raceVictimId = await b32CreateRace(adminPage, B32_RACE_VICTIM, {
+        strength: 0,
+        constitution: 10,
+        spirit: 0,
+        agility: 0,
+        charm: 0
+      })
+    } finally {
+      await adminContext.close()
+    }
+    must(!!b32.itemId && !!b32.skillId, '管理员准备消耗品 / 技能定义失败（§39.7 第 59 条的前置）')
+
+    // ---------- ② 本轮自建 剧本 / 章节 / 战役 / 地图（3×4，全默认可通行） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B32_SCENARIO_NAME,
+      chapterName: B32_CHAPTER_NAME,
+      campaignName: B32_CAMPAIGN_NAME,
+      mapName: B32_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `本轮战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    b32.campaignId = fresh.campaignId
+    b32.mapId = fresh.mapId
+
+    // ---------- ③ 两张 NPC：攻方力量 60（种族 50 + 分配 10）、受方体质 20（种族 10 + 分配 10） ----------
+    b32.attackerId = await b32CreateNpc(B32_NPC_ATTACKER, b32.raceAttackerId, {
+      strength: 60,
+      constitution: 10,
+      spirit: 0,
+      agility: 0,
+      charm: 0
+    })
+    b32.victimId = await b32CreateNpc(B32_NPC_VICTIM, b32.raceVictimId, {
+      strength: 0,
+      constitution: 20,
+      spirit: 0,
+      agility: 0,
+      charm: 0
+    })
+    const victimCard = await b32Npc(b32.victimId)
+    must(
+      victimCard.maxHealthPoint === 20 && victimCard.healthPoint === 20,
+      `受方 NPC 的生命上限 / 当前生命应为 20（§39.7 的 0→10→20 需要上限 ≥ 20）：实际 ${JSON.stringify({
+        maxHealthPoint: victimCard.maxHealthPoint,
+        healthPoint: victimCard.healthPoint
+      })}`
+    )
+
+    // ---------- ④ 放卡 + 发物品（攻方 1 件、受方 2 件）+ 非消耗品 + 装配技能 ----------
+    b32.ccAttacker = await b31PlaceCard(page, b32.campaignId, b32.attackerId, '攻方 NPC')
+    b32.ccVictim = await b31PlaceCard(page, b32.campaignId, b32.victimId, '受方 NPC')
+
+    await b32EquipBackpack(b32.attackerId, b32.backpackDefId)
+    await b32EquipBackpack(b32.victimId, b32.backpackDefId)
+    await b32AddItem(b32.attackerId, b32.itemId, 1)
+    await b32AddItem(b32.victimId, b32.itemId, 2)
+    const materialRow = await b32AddItem(b32.attackerId, b32.materialDefId, 1)
+    b32.attackerMaterialRowId = materialRow.characterItemId
+    b32.attackerSkillRowId = await b32EquipSkill(b32.attackerId, b32.skillId)
+    must(!!b32.attackerSkillRowId, '攻方技能装配失败（技能施放的前置）')
+
+    // ---------- ⑤ 建战斗（同一张地图，先用界面建主战斗的话更贴近真人操作；这里用端点造同一条数据） ----------
+    const battle = await b31Ok(
+      page,
+      `/api/campaigns/${b32.campaignId}/battles`,
+      'POST',
+      { mapId: b32.mapId },
+      '建战斗'
+    )
+    b32.battleId = battle.battleId
+    await b31Ok(page, `/api/battles/${b32.battleId}/participants`, 'POST', { campaignCharacterId: b32.ccAttacker }, '加攻方参战')
+    await b31Ok(page, `/api/battles/${b32.battleId}/participants`, 'POST', { campaignCharacterId: b32.ccVictim }, '加受方参战')
+
+    // ---------- ⑥ 先把受方打到 HP ≤ 0（技能伤害；重试上限 5 次，命中值 = 10+60 = 70，几乎必中） ----------
+    let strike = null
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      strike = await b31Ok(
+        page,
+        `/api/battles/${b32.battleId}/actions`,
+        'POST',
+        {
+          actionType: 'SKILL_DAMAGE',
+          actorCampaignCharacterId: b32.ccAttacker,
+          targetCampaignCharacterId: b32.ccVictim,
+          skillId: b32.skillId
+        },
+        '把受方打到生命 ≤ 0'
+      )
+      if (strike.isHit === 1 && strike.healthAfter !== null && strike.healthAfter <= 0) {
+        break
+      }
+    }
+    must(
+      strike && strike.isHit === 1 && Number(strike.healthAfter) <= 0,
+      `受方应被打到生命 ≤ 0（才能得到「不可战斗」）：实际 ${JSON.stringify(strike)}`
+    )
+    const victimStruck = await b32CampaignCharacter(b32.campaignId, b32.ccVictim)
+    must(
+      victimStruck?.combatStatus === 'UNFIGHTABLE',
+      `受方被打到生命 ≤ 0 后战役角色卡的战斗状态应是 UNFIGHTABLE：实际 ${JSON.stringify(victimStruck)}`
+    )
+
+    // ---------- ⑦ 下一回合：回满职业点（新卡职业点为 NULL，施放技能前必须先有 10 点） ----------
+    await b31Ok(page, `/api/battles/${b32.battleId}/rounds/next`, 'POST', undefined, '进入下一回合（回满职业点）')
+    const attackerBeforeCast = await b32Npc(b32.attackerId)
+    must(
+      attackerBeforeCast.professionPoint === 10,
+      `回满后攻方职业点应是 10（等级 1 × 10，§3.5）：实际 ${attackerBeforeCast.professionPoint}`
+    )
+
+    // ---------- ⑧ 战斗页：使用物品（攻方 → 受方），断言响应 + 可见回执 + 行动记录 + 接口真值 ----------
+    await b32OpenBattlePage()
+    const itemActorSelect = page.locator('[data-testid="bt-item-actor"]')
+    await pickSelectByText(page, itemActorSelect, B32_NPC_ATTACKER)
+    await b32WaitSelectEnabled('bt-item-select', '使用物品的物品下拉（行动者持有物品读回来后才可用）')
+    const itemSelect = page.locator('[data-testid="bt-item-select"]')
+    await b27ReadSelectOptions(page, itemSelect, (texts) => texts.some((t) => t.includes(B32_ITEM_NAME)))
+    await pickSelectByText(page, itemSelect, B32_ITEM_NAME)
+    await pickSelectByText(page, page.locator('[data-testid="bt-item-target"]'), B32_NPC_VICTIM)
+    const healTipLocator = page.locator('[data-testid="bt-item-heal"]')
+    await healTipLocator.waitFor({ state: 'visible', timeout: 15000 })
+    const healTip = (await healTipLocator.innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      healTip.includes('治疗量') && healTip.includes('10'),
+      `「使用物品」表单应显示治疗量 10（§39.7）：实际「${healTip}」`
+    )
+
+    const itemUseRespPromise = page.waitForResponse(
+      (r) => r.url().includes(`/api/battles/${b32.battleId}/actions`) && r.request().method() === 'POST'
+    )
+    await page.locator('[data-testid="bt-item-use"]').click()
+    const itemUseResp = await itemUseRespPromise
+    const itemUseBody = await itemUseResp.json()
+    must(
+      itemUseResp.status() === 200 && itemUseBody?.code === 0 && itemUseBody?.data?.actionType === 'ITEM_USE',
+      `战斗内使用物品应成功且返回 actionType=ITEM_USE（§39.3）：实际 ${itemUseResp.status()}/${JSON.stringify(
+        itemUseBody
+      )}`
+    )
+    must(
+      itemUseBody.data.itemId === b32.itemId,
+      `行动结果应回显物品 ID（BattleActionView.itemId，§39.3）：实际 ${JSON.stringify(itemUseBody.data.itemId)}`
+    )
+    must(
+      Number(itemUseBody.data.healthBefore) <= 0 && Number(itemUseBody.data.healthAfter) === 10,
+      `受方治疗前后生命值应是「≤ 0 → 10」（§39.4 / §39.7）：实际 ${JSON.stringify({
+        healthBefore: itemUseBody.data.healthBefore,
+        healthAfter: itemUseBody.data.healthAfter
+      })}`
+    )
+    const itemHint = page.locator('[data-testid="bt-item-hint"]')
+    await itemHint.waitFor({ state: 'visible', timeout: 15000 })
+    const itemHintText = (await itemHint.innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      itemHintText.includes('已使用') && itemHintText.includes('→ 10') && itemHintText.includes('消耗 1 件'),
+      `战斗内使用物品应有可见回执（治疗结果 + 消耗 1 件，§39.7）：实际「${itemHintText}」`
+    )
+    const actionTypeAfterItem = await b32WaitDescription('行动类型', '使用物品')
+    must(
+      actionTypeAfterItem === '使用物品',
+      `行动记录的类型应显示字典中文「使用物品」（§39.7）：实际「${actionTypeAfterItem}」`
+    )
+    const itemNameAfterItem = await b32WaitDescription('物品名', B32_ITEM_NAME)
+    must(
+      itemNameAfterItem === B32_ITEM_NAME,
+      `行动记录应显示 itemId 对应的物品名「${B32_ITEM_NAME}」（§39.7）：实际「${itemNameAfterItem}」`
+    )
+    const healthAfterShown = await b32WaitDescription('生命值(后)', '10')
+    must(healthAfterShown === '10', `行动记录的生命值(后) 应显示 10（§39.3）：实际「${healthAfterShown}」`)
+
+    const victimAfterItem = await b32Npc(b32.victimId)
+    must(
+      victimAfterItem.healthPoint === 10,
+      `战斗内治疗后受方生命值应是 10（§39.4 第 4 条）：实际 ${victimAfterItem.healthPoint}`
+    )
+    const victimCcAfterItem = await b32CampaignCharacter(b32.campaignId, b32.ccVictim)
+    must(
+      victimCcAfterItem?.combatStatus === 'FIGHTABLE',
+      `治疗后（生命 > 0）受方在本战役应恢复 FIGHTABLE（§39.4 第 5 条）：实际 ${JSON.stringify(victimCcAfterItem)}`
+    )
+    const attackerItemsAfterUse = await b32ItemsOf(b32.attackerId)
+    must(
+      !attackerItemsAfterUse.some((row) => row.itemId === b32.itemId),
+      `攻方那 1 件消耗品用完后应不再是 HELD（§39.4 第 3 条）：实际 ${JSON.stringify(
+        attackerItemsAfterUse.map((r) => `${r.itemId}/${r.quantity}/${r.status}`)
+      )}`
+    )
+
+    // ---------- ⑨ 战斗页：施放技能（攻方 → 受方），断言响应 + 增益列表 + 职业点 −2 + 行动记录 ----------
+    const castActorSelect = page.locator('[data-testid="bt-cast-actor"]')
+    await pickSelectByText(page, castActorSelect, B32_NPC_ATTACKER)
+    await b32WaitSelectEnabled('bt-cast-skill', '施放技能的技能下拉（行动者技能清单读回来后才可用）')
+    const castSkillSelect = page.locator('[data-testid="bt-cast-skill"]')
+    await b27ReadSelectOptions(page, castSkillSelect, (texts) => texts.some((t) => t.includes(B32_SKILL_NAME)))
+    await pickSelectByText(page, castSkillSelect, B32_SKILL_NAME)
+    await pickSelectByText(page, page.locator('[data-testid="bt-cast-target"]'), B32_NPC_VICTIM)
+    const castCostTip = page.locator('[data-testid="bt-cast-cost"]')
+    await castCostTip.waitFor({ state: 'visible', timeout: 15000 })
+    const castCostText = (await castCostTip.innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      castCostText.includes('职业点 2') && castCostText.includes('2 回合'),
+      `「施放技能」表单应显示点数消耗与持续回合（职业点 2 / 2 回合，§39.7）：实际「${castCostText}」`
+    )
+
+    const castRespPromise = page.waitForResponse(
+      (r) => r.url().includes(`/api/battles/${b32.battleId}/actions`) && r.request().method() === 'POST'
+    )
+    await page.locator('[data-testid="bt-cast-button"]').click()
+    const castResp = await castRespPromise
+    const castBody = await castResp.json()
+    must(
+      castResp.status() === 200 && castBody?.code === 0 && castBody?.data?.actionType === 'SKILL_CAST',
+      `战斗内施放技能应成功且返回 actionType=SKILL_CAST（§39.3）：实际 ${castResp.status()}/${JSON.stringify(
+        castBody
+      )}`
+    )
+    must(
+      castBody.data.skillId === b32.skillId && castBody.data.healthBefore === null && castBody.data.healthAfter === null,
+      `SKILL_CAST 的行动结果应带 skillId、生命值字段留 null（§39.3）：实际 ${JSON.stringify(castBody.data)}`
+    )
+    const castHint = page.locator('[data-testid="bt-cast-hint"]')
+    await castHint.waitFor({ state: 'visible', timeout: 15000 })
+    const castHintText = (await castHint.innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      castHintText.includes('已施放') && castHintText.includes('2 回合'),
+      `战斗内施放技能应有可见回执（含增益持续 2 回合）：实际「${castHintText}」`
+    )
+    // 增益列表：目标受方 / 属性力量 / 修正 +1 / 剩余 2 回合 / 来源技能 · skillId
+    const buffRow = page
+      .locator('[data-testid="bt-buffs"] .el-table__row')
+      .filter({ hasText: B32_NPC_VICTIM })
+      .first()
+    await buffRow.waitFor({ state: 'visible', timeout: 15000 })
+    const buffAttr = ((await buffRow.locator('[data-testid="bt-buff-attr"]').innerText()) ?? '').trim()
+    const buffModifier = ((await buffRow.locator('[data-testid="bt-buff-modifier"]').innerText()) ?? '').trim()
+    const buffRounds = ((await buffRow.locator('[data-testid="bt-buff-rounds"]').innerText()) ?? '').trim()
+    const buffSource = ((await buffRow.locator('[data-testid="bt-buff-source"]').innerText()) ?? '').trim()
+    must(buffAttr === '力量', `施放技能后增益列表的属性应是字典中文「力量」：实际「${buffAttr}」`)
+    must(buffModifier === '+1', `增益列表的修正值应是「+1」（技能效果「力量 +1」）：实际「${buffModifier}」`)
+    must(buffRounds === '2', `增益列表的剩余回合应是 2（技能定义 buff_duration_rounds = 2）：实际「${buffRounds}」`)
+    must(
+      buffSource.includes('技能') && buffSource.includes(b32.skillId),
+      `增益列表的来源应是「技能 · skillId」：实际「${buffSource}」`
+    )
+    const actionTypeAfterCast = await b32WaitDescription('行动类型', '施放技能')
+    must(
+      actionTypeAfterCast === '施放技能',
+      `行动记录的类型应显示字典中文「施放技能」（§39.7）：实际「${actionTypeAfterCast}」`
+    )
+    const skillIdShown = await b32WaitDescription('技能ID', b32.skillId)
+    must(skillIdShown === b32.skillId, `行动记录应显示技能 ID（§39.3）：实际「${skillIdShown}」`)
+
+    const attackerAfterCast = await b32Npc(b32.attackerId)
+    must(
+      attackerAfterCast.professionPoint === 8,
+      `战斗内施放（消耗 2 职业点）后攻方职业点应是 8（10 − 2，§39.5 第 2 条）：实际 ${
+        attackerAfterCast.professionPoint
+      }`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '59-battle-item-use-skill-cast.png') })
+    must(adminErrors.length === 0, `管理员建消耗品 / 技能这条链路不该有未捕获异常：${adminErrors.join(' | ')}`)
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `战斗内使用物品 / 施放技能这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// ---------- 第 60 条（§39.7 战斗外使用 / 施放 + 负控） ----------
+await check(
+  '批次32：战斗外使用物品（HP 10→20、数量 −1）+ 战斗外施放技能（职业点再 −2、提示无战斗效果）+ 负控（玩家 403/40300、非消耗品 40018、点数不足 40937）（§39.4 / §39.5 / §39.7）',
+  async () => {
+    must(!!b32.battleId, '第 59 条应先建好战斗（battleId 为空说明上一条没跑到）')
+    must(!!b32.victimId && !!b32.attackerId, '第 59 条应先建好攻 / 受两张 NPC 卡')
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 战斗外使用物品（受方 NPC 详情页物品面板「使用」，目标 = 本人） ----------
+    await page.goto(`${BASE}/npc-characters/${b32.victimId}`, { waitUntil: 'domcontentloaded' })
+    const itemsPanel = page.locator('[data-testid="npc-items-panel"]')
+    await itemsPanel.waitFor({ state: 'visible', timeout: 15000 })
+    const consumableRow = itemsPanel
+      .locator('.npc-items-row')
+      .filter({ hasText: B32_ITEM_NAME })
+      .first()
+    await consumableRow.waitFor({ state: 'visible', timeout: 15000 })
+    const qtyBeforeUse = ((await consumableRow.locator('[data-testid="npc-items-qty-cell"]').innerText()) ?? '').trim()
+    must(qtyBeforeUse === '2', `战斗外使用前受方应持有 2 件消耗品：实际「${qtyBeforeUse}」`)
+    const useButton = consumableRow.locator('[data-testid="npc-items-use"]')
+    await useButton.waitFor({ state: 'visible', timeout: 15000 })
+
+    const outsideUseRespPromise = page.waitForResponse(
+      (r) =>
+        r.url().includes(`/api/characters/${b32.victimId}/items/`) &&
+        r.url().endsWith('/use') &&
+        r.request().method() === 'POST'
+    )
+    await useButton.click()
+    const outsideUseResp = await outsideUseRespPromise
+    const outsideUseBody = await outsideUseResp.json()
+    must(
+      outsideUseResp.status() === 200 && outsideUseBody?.code === 0,
+      `战斗外使用物品应成功（§39.3-B）：${outsideUseResp.status()}/${JSON.stringify(outsideUseBody)}`
+    )
+    must(
+      outsideUseBody.data.itemName === B32_ITEM_NAME &&
+        outsideUseBody.data.healAmount === 10 &&
+        outsideUseBody.data.healthBefore === 10 &&
+        outsideUseBody.data.healthAfter === 20 &&
+        outsideUseBody.data.quantityLeft === 1 &&
+        outsideUseBody.data.characterItemStatus === 'HELD' &&
+        outsideUseBody.data.combatStatus === 'FIGHTABLE',
+      `ItemUseView 应回显 healAmount 10 / 生命 10→20 / 剩余 1 件 / HELD / FIGHTABLE（§39.3 / §39.4）：实际 ${JSON.stringify(
+        outsideUseBody.data
+      )}`
+    )
+    const outsideUseHint = page.locator('[data-testid="npc-items-use-hint"]')
+    await outsideUseHint.waitFor({ state: 'visible', timeout: 15000 })
+    const outsideUseHintText = (await outsideUseHint.innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      outsideUseHintText.includes('生命 10 → 20') && outsideUseHintText.includes('剩余 1 件'),
+      `使用成功后的可见回执应是「生命 10 → 20，剩余 1 件」（§39.7）：实际「${outsideUseHintText}」`
+    )
+    const qtyAfterUse = await b27WaitRowCellText(
+      page,
+      consumableRow.locator('[data-testid="npc-items-qty-cell"]'),
+      '1'
+    )
+    must(qtyAfterUse === '1', `使用后面板上的数量应变成 1（数量 −1）：实际「${qtyAfterUse}」`)
+    const victimAfterOutsideUse = await b32Npc(b32.victimId)
+    must(
+      victimAfterOutsideUse.healthPoint === 20,
+      `战斗外使用后受方生命值应是 20（上限 20，§39.4 第 4 条）：实际 ${victimAfterOutsideUse.healthPoint}`
+    )
+
+    // ---------- ② 战斗外施放技能（攻方 NPC 详情页「天赋 / 技能」面板「施放」，确认框说明只扣点） ----------
+    // ⚠️ ① 的「使用物品」是在**受方 NPC** 详情页做的，技能只授予 / 装配在**攻方 NPC** 身上：
+    // 这里必须先导航到攻方卡的详情页，否则打开的是受方的能力面板，`skill-table` 里没有该技能。
+    // 页面锚点用 `npc-race-name`（详情 GET 回来后才渲染，与批次 30 第 55 条同一写法）。
+    await page.goto(`${BASE}/npc-characters/${b32.attackerId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="npc-race-name"]').waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="npc-detail-abilities"]').click()
+    const abilitiesDialog = page.locator('.el-dialog').filter({ hasText: '天赋 / 技能' }).first()
+    await abilitiesDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const abilityPanel = abilitiesDialog.locator('[data-testid="ability-panel"]')
+    await abilityPanel.waitFor({ state: 'visible', timeout: 15000 })
+    const skillRow = b30Row(abilityPanel, 'skill-table', B32_SKILL_NAME)
+    await skillRow.waitFor({ state: 'visible', timeout: 15000 })
+    const roundsCell = ((await skillRow.locator('[data-testid="skill-row-rounds"]').innerText()) ?? '').trim()
+    must(
+      roundsCell === '2 回合',
+      `技能行的增益回合应显示「2 回合」（CharacterSkillView.buffDurationRounds）：实际「${roundsCell}」`
+    )
+
+    const outsideCastRespPromise = page.waitForResponse(
+      (r) =>
+        r.url().includes(`/api/characters/${b32.attackerId}/skills/`) &&
+        r.url().endsWith('/cast') &&
+        r.request().method() === 'POST'
+    )
+    await skillRow.locator('[data-testid="skill-cast"]').click()
+    const confirmBox = page.locator('.el-message-box')
+    await confirmBox.waitFor({ state: 'visible', timeout: 15000 })
+    const confirmText = (await confirmBox.innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      confirmText.includes('战斗外施放只扣点') && confirmText.includes('不产生战斗效果'),
+      `战斗外施放的确认框应提示「只扣点、不产生战斗效果」（§39.7）：实际「${confirmText}」`
+    )
+    await confirmBox.getByRole('button', { name: '确定施放' }).click()
+    const outsideCastResp = await outsideCastRespPromise
+    const outsideCastBody = await outsideCastResp.json()
+    must(
+      outsideCastResp.status() === 200 && outsideCastBody?.code === 0,
+      `战斗外施放技能应成功（§39.3-B）：${outsideCastResp.status()}/${JSON.stringify(outsideCastBody)}`
+    )
+    must(
+      outsideCastBody.data.skillId === b32.skillId &&
+        outsideCastBody.data.pointType === 'PROFESSION' &&
+        outsideCastBody.data.costAmount === 2 &&
+        outsideCastBody.data.pointBefore === 8 &&
+        outsideCastBody.data.pointAfter === 6,
+      `SkillCastView 应回显 PROFESSION×2 / 8 → 6（§39.5 第 2 条）：实际 ${JSON.stringify(outsideCastBody.data)}`
+    )
+    const castPanelHint = page.locator('[data-testid="ability-cast-hint"]')
+    await castPanelHint.waitFor({ state: 'visible', timeout: 15000 })
+    const castPanelHintText = (await castPanelHint.innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      castPanelHintText.includes('8 → 6') && castPanelHintText.includes('不产生战斗效果'),
+      `战斗外施放成功的回执应显示「8 → 6」并说明无战斗效果（§39.7）：实际「${castPanelHintText}」`
+    )
+    const attackerAfterOutsideCast = await b32Npc(b32.attackerId)
+    must(
+      attackerAfterOutsideCast.professionPoint === 6,
+      `战斗外施放后攻方职业点应是 6（8 − 2，§39.5）：实际 ${attackerAfterOutsideCast.professionPoint}`
+    )
+
+    // ---------- ③ 负控 A：玩家账号调该战斗 actions 端点 → 403 / 40300 ----------
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const deniedActions = await apiProbe(playerPage, `/api/battles/${b32.battleId}/actions`, 'POST', {
+        actionType: 'MOVE',
+        actorCampaignCharacterId: b32.ccAttacker,
+        toRowNo: 0,
+        toColNo: 0
+      })
+      must(
+        deniedActions.status === 403 && deniedActions.body?.code === 40300,
+        `玩家调战斗 actions 端点应被拒 403/40300（§39.3 写接口店家专属）：实际 ${deniedActions.status}/${JSON.stringify(
+          deniedActions.body
+        )}`
+      )
+    } finally {
+      await playerContext.close()
+    }
+    must(playerErrors.length === 0, `玩家负控这条链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+
+    // ---------- ④ 负控 B：用非消耗品 → 40018 ----------
+    const nonConsumable = await apiProbe(page, `/api/battles/${b32.battleId}/actions`, 'POST', {
+      actionType: 'ITEM_USE',
+      actorCampaignCharacterId: b32.ccAttacker,
+      targetCampaignCharacterId: b32.ccVictim,
+      characterItemId: b32.attackerMaterialRowId
+    })
+    must(
+      nonConsumable.status === 400 && nonConsumable.body?.code === 40018,
+      `用非消耗品应回 400/40018（§39.4 第 1 条）：实际 ${nonConsumable.status}/${JSON.stringify(nonConsumable.body)}`
+    )
+    const materialStillHeld = (await b32ItemsOf(b32.attackerId)).some(
+      (row) => row.characterItemId === b32.attackerMaterialRowId && row.status === 'HELD'
+    )
+    must(materialStillHeld, '被 40018 拒绝的使用不应消耗物品（材料行应仍是 HELD）')
+
+    // ---------- ⑤ 负控 C：先把点数扣光 → 战斗页「施放技能」→ 40937（响应 + 可见错误条） ----------
+    for (let i = 0; i < 3; i += 1) {
+      const drain = await apiProbe(
+        page,
+        `/api/characters/${b32.attackerId}/skills/${b32.attackerSkillRowId}/cast`,
+        'POST'
+      )
+      must(
+        drain.status === 200 && drain.body?.code === 0,
+        `扣光点数时第 ${i + 1} 次战斗外施放应成功（6 → 4 → 2 → 0）：${drain.status}/${JSON.stringify(drain.body)}`
+      )
+    }
+    const attackerDrained = await b32Npc(b32.attackerId)
+    must(
+      attackerDrained.professionPoint === 0,
+      `扣光后攻方职业点应是 0：实际 ${attackerDrained.professionPoint}`
+    )
+
+    await b32OpenBattlePage()
+    await pickSelectByText(page, page.locator('[data-testid="bt-cast-actor"]'), B32_NPC_ATTACKER)
+    await b32WaitSelectEnabled('bt-cast-skill', '点数不足负控的技能下拉（行动者技能清单读回来后才可用）')
+    const noPointSkillSelect = page.locator('[data-testid="bt-cast-skill"]')
+    await b27ReadSelectOptions(page, noPointSkillSelect, (texts) => texts.some((t) => t.includes(B32_SKILL_NAME)))
+    await pickSelectByText(page, noPointSkillSelect, B32_SKILL_NAME)
+    await pickSelectByText(page, page.locator('[data-testid="bt-cast-target"]'), B32_NPC_VICTIM)
+    const noPointRespPromise = page.waitForResponse(
+      (r) => r.url().includes(`/api/battles/${b32.battleId}/actions`) && r.request().method() === 'POST'
+    )
+    await page.locator('[data-testid="bt-cast-button"]').click()
+    const noPointResp = await noPointRespPromise
+    const noPointBody = await noPointResp.json()
+    must(
+      noPointResp.status() === 409 && noPointBody?.code === 40937,
+      `点数不足时战斗内施放应回 409/40937（§39.5 第 2 条）：实际 ${noPointResp.status()}/${JSON.stringify(noPointBody)}`
+    )
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="bt-error"]')?.textContent?.includes('40937'),
+      null,
+      { timeout: 15000 }
+    )
+    const noPointErrorText = (await page.locator('[data-testid="bt-error"]').innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      noPointErrorText.includes('40937') && noPointErrorText.includes('点数不足'),
+      `点数不足应在战斗页显示 40937 + 专门提示（§39.7）：实际「${noPointErrorText}」`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '60-item-use-skill-cast-outside-negative.png') })
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `战斗外使用 / 施放 + 负控这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

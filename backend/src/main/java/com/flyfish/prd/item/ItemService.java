@@ -53,6 +53,14 @@ import java.util.Set;
  * 货币的「数量」不落任何余额表：仓库里按 `T_WAREHOUSE_ITEM` 的 HELD 数量合计（§15 第 2 条），
  * 所以这里只负责「这件物品定义是不是钱」，不负责「谁有多少钱」。
  *
+ * ## 批次 32：治疗量（D53，契约 §39.2 / 应用层校验第 57 条）
+ *
+ * 第 **6.5** 步加在「文本长度」之后（类型与文本都已判完，条件字段也已归位）：
+ * `heal_amount` 缺省按 **0** 读（与 `stackable` 同一条归一化），必须 0~999；
+ * **仅 {@code item_type = CONSUMABLE} 可 > 0**，其它类型填正数 → `40000`。
+ * 「0 或空 = 不治疗」与「消耗品健康量为 0」是同一件事，所以归一化到 0 而不是保留 null——
+ * 前端表单不该把 `null` 与 `0` 当两种「不治疗」。
+ *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = ITEM`）
  *
  * 用 {@link JdbcTemplate} 而不是给属性表建 JPA 实体：这张表是**多态**子表
@@ -72,6 +80,9 @@ public class ItemService {
     /** 文本上限：契约 §26.2。 */
     private static final int MAX_NAME_LENGTH = 200;
     private static final int MAX_DESC_LENGTH = 2000;
+
+    /** 消耗品治疗量上限（批次 32，契约 §39.2：`heal_amount` 0~999）。 */
+    private static final int MAX_HEAL_AMOUNT = 999;
 
     private final ItemRepository itemRepository;
     private final DictService dictService;
@@ -301,6 +312,18 @@ public class ItemService {
         assertTextWithinLimit(request.itemDesc(), MAX_DESC_LENGTH, "itemDesc");
         assertTextWithinLimit(request.effectDesc(), MAX_DESC_LENGTH, "effectDesc");
 
+        // 6.5 批次 32（D53，契约 §39.2 / 校验第 57 条）：治疗量 0~999，且仅消耗品可 > 0。
+        //     缺省按 0 读（「0 或空 = 不治疗」归一化成一个值，前端不必区分 null / 0）。
+        Integer healAmount = request.healAmount() == null ? 0 : request.healAmount();
+        if (healAmount < 0 || healAmount > MAX_HEAL_AMOUNT) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "healAmount 必须在 0 ~ " + MAX_HEAL_AMOUNT + " 之间，当前 " + healAmount);
+        }
+        if (healAmount > 0 && !ItemTypes.CONSUMABLE.equals(itemType)) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "只有消耗品能填 healAmount > 0（当前 itemType=" + itemType + "）");
+        }
+
         // 7. 可堆叠：只收 0 / 1，缺省 0
         Integer stackable = request.stackable();
         if (stackable == null) {
@@ -341,7 +364,7 @@ public class ItemService {
         }
 
         return new ValidItem(itemName, itemType, armorPart, volume, capacity,
-                request.itemDesc(), request.effectDesc(), stackable, isCurrency, checked);
+                request.itemDesc(), request.effectDesc(), healAmount, stackable, isCurrency, checked);
     }
 
     /** 把校验过的值写到实体上（调用前 {@link #validate} 已全部通过）。 */
@@ -353,6 +376,7 @@ public class ItemService {
         item.setCapacity(valid.capacity());
         item.setItemDesc(valid.itemDesc());
         item.setEffectDesc(valid.effectDesc());
+        item.setHealAmount(valid.healAmount());
         item.setStackable(valid.stackable());
         item.setIsCurrency(valid.isCurrency());
     }
@@ -448,6 +472,7 @@ public class ItemService {
             Integer capacity,
             String itemDesc,
             String effectDesc,
+            Integer healAmount,
             Integer stackable,
             Integer isCurrency,
             List<ItemDtos.ItemEffectInput> effects) {

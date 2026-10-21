@@ -56,6 +56,11 @@ const acting = ref(false)
 const data = ref<CharacterItemsView | null>(null)
 /** 面板级错误（加载失败 / 加物品 / 卸下 / 移除失败都在这里显示；装备失败显示在装备弹窗里）。 */
 const errorText = ref('')
+/**
+ * 上一次**战斗外使用消耗品**的可见回执（契约 §39.4 / §39.7，批次 32 · D53）：
+ * 「生命 A → B，剩余 X 件」。放在面板里而不是只弹 message——冒烟要用**可见文本**判据。
+ */
+const useHint = ref('')
 
 // ---------- 错误文案 ----------
 
@@ -75,6 +80,8 @@ function hintOf(code: number): string {
       return '背包里还有散放物品，不能卸下 / 移除这个背包（那些物品会失去容量来源）'
     case 40017:
       return '仓库剩余容量不足（玩家卡卸下 / 移除要回仓库时），物品没动、整笔回滚——先让店家调大仓库容量或取走些物品'
+    case 40018:
+      return '该物品不能使用：只有**启用**的消耗品且治疗量 ≥ 1 才能用（武器 / 防具 / 背包 / 材料 / 其它类型都不行）'
     case 40302:
       return '只有这张卡的卡主能修改它的物品'
     case 40406:
@@ -82,7 +89,7 @@ function hintOf(code: number): string {
     case 40415:
       return '物品不存在（可能已被删除或停用后不可见）'
     case 40416:
-      return '角色物品记录不存在，或不属于这个角色（刷新后再试）'
+      return '角色物品记录不存在 / 不属于这个角色 / 不是「持有中」/ 数量为 0（刷新后再试）'
     case 40420:
       return '仓库物品记录不存在，或不属于你（刷新后再试）'
     case 40923:
@@ -166,23 +173,75 @@ const backpackCapacity = computed(() => data.value?.backpackCapacity ?? 0)
 const looseVolume = computed(() => data.value?.looseVolume ?? 0)
 const rows = computed(() => data.value?.items ?? [])
 
+// ---------- 战斗外使用消耗品（契约 §39.4 / §39.7，批次 32 · D53）----------
+
+/**
+ * 物品定义候选（**只列启用项**，`GET /api/items` 默认口径）。
+ *
+ * 两个用途：① NPC 卡的「加物品」下拉；② 本批新增的「使用」按钮要用的 **`healAmount` / 物品名**
+ * （持有行 `CharacterItemView` 只带 `itemType`，**不带治疗量**——契约 §39.3 也没给持有行加该字段）。
+ * 玩家卡也要读（否则玩家卡上的消耗品出不了「使用」按钮），所以不再按卡类别跳过。
+ */
+const enabledItems = ref<ItemView[]>([])
+
+/** 物品定义映射：持有行按 `itemId` 查治疗量 / 名称。 */
+const itemDefMap = computed(() => {
+  const map = new Map<string, ItemView>()
+  for (const item of enabledItems.value) {
+    map.set(item.itemId, item)
+  }
+  return map
+})
+
+function healOf(row: CharacterItemView): number {
+  return itemDefMap.value.get(row.itemId)?.healAmount ?? 0
+}
+
+/**
+ * 这一行能不能显示「使用」：持有中 + 消耗品 + 定义治疗量 > 0（契约 §39.4 第 1、2 条）。
+ *
+ * 定义**已停用**的物品不会出现在 `GET /api/items` 的默认列表里 → `healOf = 0` → 不给按钮
+ * （即使点了后端也会 `40018`）；这是界面口径，不是最终防线。
+ */
+function canUse(row: CharacterItemView): boolean {
+  return isHeld(row) && row.itemType === 'CONSUMABLE' && healOf(row) > 0 && (row.quantity ?? 0) >= 1
+}
+
+/**
+ * 战斗外使用消耗品（目标恒为**该角色本人**，§39.1）：成功后把后端回执原样摆出来
+ * 「生命 A → B，剩余 X 件」（`ItemUseView` 的 `healthBefore` / `healthAfter` / `quantityLeft`）。
+ */
+async function useItem(row: CharacterItemView): Promise<void> {
+  errorText.value = ''
+  useHint.value = ''
+  acting.value = true
+  try {
+    const used = await characterItemApi.use(props.characterId, row.characterItemId)
+    useHint.value =
+      `已使用「${used.itemName ?? row.itemName ?? used.itemId}」：` +
+      `生命 ${used.healthBefore} → ${used.healthAfter}，剩余 ${used.quantityLeft} 件`
+    ElMessage.success(useHint.value)
+    await load()
+  } catch (e) {
+    // 40018 物品不可用（非消耗品 / 治疗量 0 / 定义停用）/ 40416 持有行不可用 / 40406 卡不可见 / 40302 非卡主
+    errorText.value = errText(e)
+  } finally {
+    acting.value = false
+  }
+}
+
 // ---------- 读 ----------
 
 // ---------- 加物品（**仅 NPC 卡**；玩家卡批次 24 起没有这个入口）----------
 
-/** 加物品下拉的候选：**只列启用项**（`GET /api/items` 默认就只返回启用项）。 */
-const enabledItems = ref<ItemView[]>([])
-
+/**
+ * 读物品定义（启用项）：NPC 卡的「加物品」下拉 + 两种卡都要用的「使用」按钮（`healAmount`）。
+ * 拿不到就退化成空列表，不让面板整体失败（面板自己的错误已由 `load()` 报）。
+ */
 async function loadEnabledItems(): Promise<void> {
-  if (isPlayerCard.value) {
-    // 玩家卡没有「加物品」入口，不必拉候选（后端对玩家卡也会回 40000）
-    enabledItems.value = []
-    return
-  }
   try {
     enabledItems.value = (await itemApi.list()) ?? []
   } catch {
-    // 选择器拿不到候选不该让面板整体失败：面板自己的错误已经由 load() 报，这里静默退化成空下拉
     enabledItems.value = []
   }
 }
@@ -404,6 +463,16 @@ async function refresh(): Promise<void> {
       data-testid="npc-items-error"
     />
 
+    <!-- 批次 32（§39.4 / §39.7）：战斗外使用消耗品的可见回执「生命 A → B，剩余 X 件」 -->
+    <el-alert
+      v-if="useHint"
+      :title="useHint"
+      type="success"
+      :closable="false"
+      class="alert"
+      data-testid="npc-items-use-hint"
+    />
+
     <!-- 加物品（**NPC 卡**）：玩家卡批次 24 起没有这个入口，改「从仓库取出」（§31.5） -->
     <div v-if="!isPlayerCard" class="add-row">
       <el-select
@@ -480,9 +549,20 @@ async function refresh(): Promise<void> {
           <el-tag size="small" :type="holdStatusTag(row)" data-testid="npc-items-status">{{ holdStatusLabel(row) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="210" fixed="right">
+      <el-table-column label="操作" width="270" fixed="right">
         <template #default="{ row }">
           <template v-if="isHeld(row)">
+            <!-- 批次 32（§39.4）：消耗品行加「使用」（战斗外、自用；治疗量 > 0 才出按钮） -->
+            <el-button
+              v-if="canUse(row)"
+              link
+              type="success"
+              :loading="acting"
+              data-testid="npc-items-use"
+              @click="useItem(row)"
+            >
+              使用
+            </el-button>
             <el-button v-if="row.equipSlot === null" link type="primary" data-testid="npc-items-equip" @click="openEquip(row)">
               装备
             </el-button>
@@ -506,7 +586,8 @@ async function refresh(): Promise<void> {
 
     <el-text size="small" type="info" class="note">
       一个装备槽最多一件物品；手部槽只放武器（左右手各一个槽）、头/上身/下身只放对应部位防具、背包槽只放背包。
-      可堆叠物品不能上槽。
+      可堆叠物品不能上槽。「使用」只对**启用 + 治疗量 > 0 的消耗品**出现（战斗外、目标是自己）：消耗 1 件并恢复生命，
+      治疗后生命 > 0 会把进行中战役的「不可战斗」置回「可战斗」（武器 / 防具 / 材料等使用会被拒 40018）。
       <template v-if="isPlayerCard">
         卸下 = 回背包散放（放不下时自动回仓库）；移除 = **回仓库**并同时清空装备槽（不是丢弃）。
       </template>

@@ -409,6 +409,8 @@ export interface TalentView {
  *
  * `costPointType` 取字典 `POINT_TYPE`（`null` = 不消耗点数）；`costAmount` 0~999，
  * 且「`costPointType` 为空 ⇔ `costAmount` = 0」（否则 `40000`，§36.4）。
+ *
+ * 批次 32（§39.2 / §39.3）加 `buffDurationRounds`：战斗内施放时生成的增益持续回合（0/空 = 不产生增益）。
  */
 export interface SkillView {
   skillId: string
@@ -420,6 +422,11 @@ export interface SkillView {
   costDesc: string | null
   costPointType: string | null
   costAmount: number | null
+  /**
+   * 施放后增益的持续回合（契约 **§39.2 / §39.3**，批次 32 · D53）：`0` / `null` = 不产生增益；
+   * `1~99`；**战斗内**施放按此值生成一条 `T_BATTLE_BUFF`（`remaining_rounds`）。
+   */
+  buffDurationRounds: number | null
   effects: AbilityEffectsView[]
   /** 字典 `ENABLE_STATUS`。 */
   status: string
@@ -442,7 +449,9 @@ export interface SaveTalentRequest {
   effects?: AbilityEffectsView[]
 }
 
-/** 新建 / 修改技能请求体（契约 §36.3 `SaveSkillRequest`），除公共字段外多四个消耗字段。 */
+/** 新建 / 修改技能请求体（契约 §36.3 `SaveSkillRequest`），除公共字段外多四个消耗字段；
+ *  批次 32（§39.2）再加 `buffDurationRounds`（0~99，`PUT` 整体替换时不传会退回 0）。
+ */
 export interface SaveSkillRequest {
   skillName: string
   skillDesc?: string | null
@@ -452,6 +461,7 @@ export interface SaveSkillRequest {
   costDesc?: string | null
   costPointType?: string | null
   costAmount?: number | null
+  buffDurationRounds?: number | null
   effects?: AbilityEffectsView[]
 }
 
@@ -861,6 +871,11 @@ export interface ItemView {
   volume: number
   /** 可容纳体积上限（仅背包有值，其余 `null`）。 */
   capacity: number | null
+  /**
+   * 使用消耗品时恢复的生命值（契约 **§39.2 / §39.3**，批次 32 · D53）：
+   * `0` / `null` = 不治疗；`1~999`；**仅 `itemType = CONSUMABLE` 可 > 0**，其它类型必须 0 / 空。
+   */
+  healAmount: number | null
   itemDesc: string | null
   effectDesc: string | null
   /** `0` 不可堆叠 / `1` 可堆叠。 */
@@ -886,6 +901,8 @@ export interface ItemView {
  * 两条前端必须自己先拦的规则（后端同样会拦，`40000`）：
  * 1. `armorPart` **仅**防具必填、其它类型必须为空；
  * 2. `capacity` **仅**背包必填、其它类型必须为空。
+ * 批次 32 起多一条（§39.2）：
+ * 3. `healAmount` **仅**消耗品可 > 0（1~999）；其它类型必须 0 / 空。
  * 所以这里对两个「不适用」字段用 `null` 显式提交（不是省略）——省略在"只改非空项"的语义下
  * 会留下旧值，而契约要求这两个字段**随类型变化清空**。
  */
@@ -895,6 +912,8 @@ export interface ItemUpsertRequest {
   armorPart?: string | null
   volume: number
   capacity?: number | null
+  /** 治疗量（契约 §39.2，批次 32）：仅 `itemType = CONSUMABLE` 可 > 0（1~999）；其它类型提交 0。 */
+  healAmount?: number | null
   itemDesc?: string | null
   effectDesc?: string | null
   stackable?: number
@@ -996,6 +1015,11 @@ export interface CharacterSkillView {
   effectDesc: string | null
   costPointType: string | null
   costAmount: number | null
+  /**
+   * 技能定义上的**增益持续回合**（契约 §39.3，批次 32 · D53）：`0` / `null` = 不产生增益；
+   * 面板据此显示「增益 N 回合」，战斗页「施放技能」也据此提示。
+   */
+  buffDurationRounds: number | null
   effects: AbilityEffectsView[]
   sourceType: string
   sourceId: string | null
@@ -1370,7 +1394,7 @@ export interface BattleActionView {
   actionId: string
   battleId: string
   roundNo: number | null
-  /** 字典 `BATTLE_ACTION_TYPE`：本批只产出 `MOVE`（`SKILL_DAMAGE` 需要已装配的技能，技能模块未建）。 */
+  /** 字典 `BATTLE_ACTION_TYPE`：`MOVE` / `SKILL_DAMAGE` / `ITEM_USE`（批次 32 新增）/ `SKILL_CAST`（批次 32 新增）。 */
   actionType: string
   actorParticipantId: string | null
   targetParticipantId: string | null
@@ -1380,6 +1404,11 @@ export interface BattleActionView {
   toColNo: number | null
   staminaCost: number | null
   skillId: string | null
+  /**
+   * `ITEM_USE` 使用的物品定义 ID（契约 **§39.3**，批次 32 · D53）；**其它行动一律 `null`**。
+   * 对应的物品名由界面用物品定义列表映射（本视图不带名称）。
+   */
+  itemId: string | null
   hitValue: number | null
   hitRoll: number | null
   isHit: number | null
@@ -1387,4 +1416,42 @@ export interface BattleActionView {
   healthBefore: number | null
   healthAfter: number | null
   createdAt: string | null
+}
+
+/**
+ * **战斗外使用消耗品**的响应（契约 **§39.3** `ItemUseView`，批次 32 · D53）。
+ *
+ * 目标恒为**使用者本人**（§39.1 不做「给队友喂药」）；`quantityLeft` 是消耗 1 件后的剩余数量
+ * （不可堆叠物品会改为 `REMOVED`，此时也是 0）。
+ */
+export interface ItemUseView {
+  characterItemId: string
+  characterId: string
+  itemId: string
+  itemName: string | null
+  healAmount: number
+  healthBefore: number
+  healthAfter: number
+  /** 治疗后可战斗派生后的战斗状态（字典 `CAMPAIGN_COMBAT_STATUS`）；没有战役行时按原状态返回。 */
+  combatStatus: string | null
+  quantityLeft: number
+  /** 消耗后的持有状态（字典 `HOLD_STATUS`：`HELD` / `REMOVED`）。 */
+  characterItemStatus: string
+}
+
+/**
+ * **战斗外施放技能**的响应（契约 **§39.3** `SkillCastView`，批次 32 · D53）。
+ *
+ * 战斗外只扣点 + 写操作日志：**不生成增益、不改生命值**（§39.5 第 6 条 → 跨战斗状态留 D56）。
+ */
+export interface SkillCastView {
+  characterId: string
+  characterSkillId: string
+  skillId: string
+  skillName: string | null
+  /** 字典 `POINT_TYPE`；为空 = 该技能不消耗点数（此时 `pointBefore` / `pointAfter` 也是 `null`）。 */
+  pointType: string | null
+  costAmount: number
+  pointBefore: number | null
+  pointAfter: number | null
 }

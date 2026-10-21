@@ -1,6 +1,7 @@
 package com.flyfish.prd.battle;
 
 import com.flyfish.prd.character.CharacterKinds;
+import com.flyfish.prd.characterability.SkillCastService;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.dict.DictService;
@@ -8,6 +9,7 @@ import com.flyfish.prd.item.AttrOwnerTypes;
 import com.flyfish.prd.item.CharAttrs;
 import com.flyfish.prd.item.HoldStatuses;
 import com.flyfish.prd.item.ItemStatuses;
+import com.flyfish.prd.item.ItemUseService;
 import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogService;
 import com.flyfish.prd.position.CharacterStaminaStore;
@@ -61,10 +63,21 @@ import java.util.concurrent.ThreadLocalRandom;
  * # 刻意不发明的东西
  *
  * - 批次 8 的「不判胜负 / 不做中途退出 / 不提供恢复可战斗 / 不做增益」（Q-70 ~ Q-73）
- *   **已在批次 31 由 §38 落地**（见下节）；本类仍**不做技能施放 / 物品使用**、
- *   **不把天赋 / 技能效果并进公式**（D54）、**不触发升级**（经验只累加）；
+ *   **已在批次 31 由 §38 落地**（见下节）；批次 32 起本类**加** `ITEM_USE` / `SKILL_CAST`
+ *   两种行动（§39），但**不把天赋 / 技能效果并进常驻公式**（D54）、**不触发升级**（经验只累加）；
  * - **战斗移动不重复建筑内外判定**（§12.4 的 `40909`–`40911`）：契约给 `actions` 的错误码表里
  *   没有它们，本批只做「越界 / 不可通行 / 同格占位 / 体力」（§16.2 的字段表逐条）。
+ *
+ * # 批次 32（D53，契约 §39）在这份实现上的增量
+ *
+ * - `execute` 的 `actionType` 扩到 `{MOVE, SKILL_DAMAGE, ITEM_USE, SKILL_CAST}`；
+ * - `ITEM_USE`：物品结算（校验 / 消耗 / 治疗）走 {@link ItemUseService#applyUse} 这一份实现，
+ *   本类只补「恢复本战役可战斗」与 `T_BATTLE_ACTION`（`item_id` + 目标治疗前后生命值）；
+ * - `SKILL_CAST`：前置 + 扣点走 {@link SkillCastService#prepareCast}；战斗内额外要求
+ *   `buff_duration_rounds ≥ 1` 与可施放效果行（`40938`），按效果行生成 `T_BATTLE_BUFF`
+ *   （`source_type = SKILL`、`remaining_rounds` = 定义值；**重复施放叠加新行**）；
+ * - 行动者的可战斗 / 可行动 / 在战判定与移动 / 技能伤害**完全一致**（40413 → 40935 → 40936 → 40916）；
+ *   目标额外允许「不可战斗者」（救人的场景），但仍不得是已退出者（`40935`）。
  *
  * # 批次 31（D42，契约 §38）在这份实现上的增量
  *
@@ -144,6 +157,10 @@ public class BattleService {
     private final DictService dictService;
     /** 操作日志（批次 31：经验结算 / 手调经验 / 恢复可战斗）。事务边界在调用方。 */
     private final OperationLogService operationLogService;
+    /** 使用物品的唯一结算实现（批次 32 / §39.4）：战斗外端点与这里共用 {@code applyUse}。 */
+    private final ItemUseService itemUseService;
+    /** 施放技能的前置 + 扣点唯一实现（批次 32 / §39.5）：战斗外端点与这里共用 {@code prepareCast}。 */
+    private final SkillCastService skillCastService;
 
     public BattleService(BattleRepository battleRepository,
                          BattleParticipantRepository participantRepository,
@@ -152,7 +169,9 @@ public class BattleService {
                          JdbcTemplate jdbc,
                          CharacterStaminaStore staminaStore,
                          DictService dictService,
-                         OperationLogService operationLogService) {
+                         OperationLogService operationLogService,
+                         ItemUseService itemUseService,
+                         SkillCastService skillCastService) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -161,6 +180,8 @@ public class BattleService {
         this.staminaStore = staminaStore;
         this.dictService = dictService;
         this.operationLogService = operationLogService;
+        this.itemUseService = itemUseService;
+        this.skillCastService = skillCastService;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -335,14 +356,14 @@ public class BattleService {
     // ==================== 行动 ====================
 
     /**
-     * 执行一次行动：移动 或 技能伤害（§16.2）。
+     * 执行一次行动：移动 / 技能伤害（§16.2）或批次 32 的使用物品 / 施放技能（§39.3）。
      *
      * 批次 31 的**可行动边界**（校验第 54 条）：行动者必须是**在战**（`LEFT` → `40935`）、
      * 且 `round_no > join_round`（中途加入者本回合发起行动 → `40936`），再判「不可战斗」`40916`。
-     * 判定顺序固定 40413 → 40935 → 40936 → 40916，测试按它取码。
+     * 判定顺序固定 40413 → 40935 → 40936 → 40916，测试按它取码；**四种行动共用这一套**。
      *
      * **胜负自动判定**只在一次 `SKILL_DAMAGE` 行动结算完成后触发（含命中 / 未命中，
-     * 只按行动后的 `combat_status` 读）。
+     * 只按行动后的 `combat_status` 读）；`ITEM_USE`（回血）与 `SKILL_CAST`（挂增益）不触发。
      */
     @Transactional
     public BattleDtos.BattleActionView execute(String battleId, String viewerId,
@@ -365,9 +386,22 @@ public class BattleService {
             tryAutoFinish(battle, viewerId);                                                          // §38.6
             return action;
         }
+        if (BattleActionTypes.ITEM_USE.equals(actionType)) {
+            ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
+            requireActable(actor, battle);                                                            // 40935 / 40936
+            requireFightable(actor);                                                                  // 40916
+            return itemUse(battle, actor, request);                                                   // §39.4
+        }
+        if (BattleActionTypes.SKILL_CAST.equals(actionType)) {
+            ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
+            requireActable(actor, battle);                                                            // 40935 / 40936
+            requireFightable(actor);                                                                  // 40916
+            return skillCast(battle, actor, request);                                                 // §39.5
+        }
         // WEAPON_DAMAGE 本批不产出；其余码值也不收（§16.2 字段表 / §16.5 → 40000）
         throw new BizException(ErrorCode.PARAM_INVALID,
-                "actionType 只接受 MOVE / SKILL_DAMAGE（WEAPON_DAMAGE 本批不产出），收到 " + request.actionType());
+                "actionType 只接受 MOVE / SKILL_DAMAGE / ITEM_USE / SKILL_CAST"
+                        + "（WEAPON_DAMAGE 本批不产出），收到 " + request.actionType());
     }
 
     /** 战斗中移动：越界 `40003` → 不可通行 `40009` → 同格占位 `40913` → 体力 `40915`。 */
@@ -516,6 +550,104 @@ public class BattleService {
             action.setHealthAfter(healthAfter);
         }
 
+        actionRepository.save(action);
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    // ==================== 使用物品 / 施放技能（批次 32 / §39.3） ====================
+
+    /**
+     * 战斗内使用消耗品（契约 §39.3 的 `ITEM_USE` / §39.4）：
+     *
+     * 1. `targetCampaignCharacterId` / `characterItemId` 缺 → `40000`；
+     * 2. 目标必须是本战斗参战者（`40413`）且未退出（`40935`），**允许不可战斗者**（救人的场景）；
+     * 3. 物品必须是**行动者角色卡**身上的消耗品（`applyUse` 判 `40416` / `40415` / `40018`）；
+     * 4. 治疗后生命值 > 0 → 把**本战斗所属战役**的该角色行置 `FIGHTABLE`（§39.4 第 5 条）；
+     * 5. 同事务写 `T_BATTLE_ACTION`：`item_id` + 目标治疗前后生命值（`damage` / `hit*` 留空）。
+     *
+     * **满血使用允许**（治疗量为 0，物品仍消耗）；生命为 0 时从 0 起算（§39.4 第 7 条）。
+     */
+    private BattleDtos.BattleActionView itemUse(BattleEntity battle, ParticipantRef actor,
+                                                BattleDtos.BattleActionRequest request) {
+        String targetCampaignCharacterId = requireText(request.targetCampaignCharacterId(),
+                "targetCampaignCharacterId");                                                // 40000
+        ParticipantRef target = requireParticipant(battle.getBattleId(), targetCampaignCharacterId);  // 40413
+        requireNotLeft(target);                                                              // 40935
+        String characterItemId = requireText(request.characterItemId(), "characterItemId");  // 40000
+        if (target.characterId() == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "目标参战者的角色卡不存在");
+        }
+
+        // 物品校验 / 消耗 / 治疗只有一份实现（ItemUseService.applyUse），这里只做战斗侧的派生与审计
+        ItemUseService.AppliedUse applied = itemUseService.applyUse(
+                actor.characterId(), characterItemId, target.characterId());
+
+        LocalDateTime now = LocalDateTime.now();
+        if (applied.healthAfter() != null && applied.healthAfter() > 0) {
+            // 只动**本战斗所属战役**的这一行（§39.4 第 5 条的战斗内口径），
+            // 战斗外那半（所有未结束战役）由 ItemUseService 处理
+            jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
+                            + " where campaign_character_id = ?",
+                    CombatStatuses.FIGHTABLE, now, target.campaignCharacterId());
+        }
+
+        BattleActionEntity action = newAction(battle, BattleActionTypes.ITEM_USE, actor, now);
+        action.setTargetParticipantId(target.participantId());
+        action.setItemId(applied.itemId());
+        action.setHealthBefore(applied.healthBefore());
+        action.setHealthAfter(applied.healthAfter());
+        actionRepository.save(action);
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    /**
+     * 战斗内施放技能（契约 §39.3 的 `SKILL_CAST` / §39.5）：
+     *
+     * 1. `targetCampaignCharacterId` / `skillId` 缺 → `40000`；目标参战 + 未退出同上（`40413` / `40935`）；
+     * 2. 前置与扣点走 {@link SkillCastService#prepareCast}（定义停用 / 不存在 → `40423`；
+     *    未装配 → `40000`；点数不足 → `40937`）；
+     * 3. 战斗内额外要求：`buff_duration_rounds ≥ 1` 且有可施放效果行，否则 `40938`；
+     * 4. 按每条效果行生成一条 `T_BATTLE_BUFF`（`source_type = SKILL`、`source_id = skill_id`、
+     *    `remaining_rounds` = 定义值；**同一技能重复施放叠加新行、不合并**）；
+     * 5. 写 `T_BATTLE_ACTION`：`action_type = SKILL_CAST`、`skill_id`、`actor/target`，伤害 / 生命留空。
+     *
+     * **不触发胜负自动判定**（§38.6：只有 `SKILL_DAMAGE` 触发）。
+     */
+    private BattleDtos.BattleActionView skillCast(BattleEntity battle, ParticipantRef actor,
+                                                  BattleDtos.BattleActionRequest request) {
+        String targetCampaignCharacterId = requireText(request.targetCampaignCharacterId(),
+                "targetCampaignCharacterId");                                                // 40000
+        ParticipantRef target = requireParticipant(battle.getBattleId(), targetCampaignCharacterId);  // 40413
+        requireNotLeft(target);                                                              // 40935
+        String skillId = requireText(request.skillId(), "skillId");                          // 40000
+
+        SkillCastService.CastInfo cast = skillCastService.prepareCast(actor.characterId(), skillId);
+        int remainingRounds = cast.buffDurationRounds() == null ? 0 : cast.buffDurationRounds();
+        if (remainingRounds < MIN_BUFF_ROUNDS) {
+            throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
+                    "技能定义没有配置增益持续回合（buff_duration_rounds ≤ 0）");            // 40938
+        }
+        List<SkillCastService.SkillEffect> effects = skillCastService.requireBattleEffects(skillId);  // 40938
+
+        LocalDateTime now = LocalDateTime.now();
+        for (SkillCastService.SkillEffect effect : effects) {
+            BattleBuffEntity buff = new BattleBuffEntity();
+            buff.setBuffId(UserService.newId());
+            buff.setBattleId(battle.getBattleId());
+            buff.setParticipantId(target.participantId());
+            buff.setAttrCode(effect.attrCode());
+            buff.setModifierValue(effect.numValue());
+            buff.setSourceType(BattleBuffSources.SKILL);
+            buff.setSourceId(skillId);
+            buff.setRemainingRounds(remainingRounds);
+            buff.setCreatedAt(now);
+            buff.setUpdatedAt(now);
+            buffRepository.save(buff);
+        }
+
+        BattleActionEntity action = newAction(battle, BattleActionTypes.SKILL_CAST, actor, now);
+        action.setTargetParticipantId(target.participantId());
+        action.setSkillId(skillId);
         actionRepository.save(action);
         return BattleDtos.BattleActionView.of(action);
     }

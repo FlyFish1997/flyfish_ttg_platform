@@ -398,7 +398,8 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'MAP_ATTR' order by sort_no",
                 String.class)).containsExactly("命中修正", "伤害修正", "防御修正", "躲避修正", "减伤");
 
-        // 批次 8：不可战斗按战役记（字典 CAMPAIGN_COMBAT_STATUS）、战斗两态、行动类型三态
+        // 批次 8：不可战斗按战役记（字典 CAMPAIGN_COMBAT_STATUS）、战斗两态、行动类型两态；
+        // 批次 32（D53，契约 §39.2）：BATTLE_ACTION_TYPE 追加「使用物品 / 施放技能」→ 5 个码值
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item "
                         + "where dict_type = 'CAMPAIGN_COMBAT_STATUS' order by sort_no",
@@ -410,7 +411,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' order by sort_no",
-                String.class)).containsExactly("移动", "技能伤害", "武器伤害");
+                String.class)).containsExactly("移动", "技能伤害", "武器伤害", "使用物品", "施放技能");
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'BUILDING_STATUS' order by sort_no",
@@ -422,10 +423,12 @@ class SchemaInitTest {
 
         // 批次 23（D33，契约 §30.2）：操作日志的动作类别，本批只有「整栋复原」1 个码值；
         // 批次 24（D34，契约 §31.2）：加「仓库容量调整」→ 2 个码值（只增不删，历史日志按码值回溯）；
-        // 批次 31（D42，契约 §38.2）：追加「战斗经验结算 / 角色经验调整 / 恢复可战斗」→ 5 个码值
+        // 批次 31（D42，契约 §38.2）：追加「战斗经验结算 / 角色经验调整 / 恢复可战斗」→ 5 个码值；
+        // 批次 32（D53，契约 §39.2）：追加「物品使用（战斗外）/ 技能施放（战斗外）」→ 7 个码值
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'OPERATION_ACTION' order by sort_no",
-                String.class)).containsExactly("整栋复原", "仓库容量调整", "战斗经验结算", "角色经验调整", "恢复可战斗");
+                String.class)).containsExactly("整栋复原", "仓库容量调整", "战斗经验结算", "角色经验调整", "恢复可战斗",
+                "物品使用（战斗外）", "技能施放（战斗外）");
 
         // 批次 25（D41，契约 §32.2）：交易三组字典——类型 3 / 状态 3 / 明细方向 2
         assertThat(jdbc.queryForList(
@@ -527,7 +530,8 @@ class SchemaInitTest {
         // 批次 30：新字典 ABILITY_SOURCE 3（RACE / PROFESSION / MANUAL）→ 127
         // 批次 31：OPERATION_ACTION 再加 3 个码值 + 新字典 BATTLE_RESULT 4 / BATTLE_BUFF_SOURCE 2 /
         //          BATTLE_PARTICIPANT_STATUS 2 → 127 + 11 = 138
-        assertThat(n).isEqualTo(138);
+        // 批次 32（D53，契约 §39.2）：BATTLE_ACTION_TYPE +2 / OPERATION_ACTION +2 → 138 + 4 = 142
+        assertThat(n).isEqualTo(142);
     }
 
     /**
@@ -1379,6 +1383,8 @@ class SchemaInitTest {
                         "本物品每件占用的体积",
                         "可容纳的体积上限（仅背包类物品填写，其余留空）",
                         "物品描述", "效果说明（规则相关，先用文本描述）",
+                        // 批次 32（D53，契约 §39.2）：治疗量列（列顺序在 effect_desc 之后）
+                        "使用消耗品时恢复的生命值（0 或空 = 不治疗；1~999；仅消耗品可 > 0）",
                         "是否可以堆叠：0 不可 / 1 可",
                         // 批次 25（D41，契约 §32.2，列顺序在 stackable 之后）：货币也是物品，
                         // 与 item_type = CURRENCY 是双条件（校验第 47 条）
@@ -1404,6 +1410,8 @@ class SchemaInitTest {
                         "消耗说明（规则相关，先用文本描述）",
                         "施放消耗的点数类型（取字典 POINT_TYPE：职业点 / 心灵点；为空 = 不消耗点数）",
                         "每次施放消耗的点数（0~999；cost_point_type 为空时必须为 0）",
+                        // 批次 32（D53，契约 §39.2）：增益持续回合列（列顺序在 cost_amount 之后）
+                        "施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -2651,6 +2659,8 @@ class SchemaInitTest {
      * 批次 31（D42，契约 §38.2）：新表 `T_BATTLE_BUFF` 13 字段 + `T_BATTLE.result` 1 列
      * + `T_BATTLE_PARTICIPANT` 的 `join_round` / `participant_status` / `left_round` 3 列
      * → 535 + 13 + 1 + 3 = **552**（表 44 + 1 = **45**）。
+     * 批次 32（D53，契约 §39.2）：`T_ITEM.heal_amount` + `T_SKILL.buff_duration_rounds`
+     * + `T_BATTLE_ACTION.item_id` 3 列 → 552 + 3 = **555**（表仍 **45**）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -2660,7 +2670,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(552);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(555);
     }
 
     @Test
@@ -2730,7 +2740,8 @@ class SchemaInitTest {
                 "移动终点行号（非移动行动留空）",
                 "移动终点列号（非移动行动留空）",
                 "本次移动消耗的体力点（= 进入的目标格的 move_cost；非移动行动留空）",
-                "使用的技能（存技能表的 skill_id；非技能行动留空）",
+                "使用的技能（存技能表的 skill_id；技能伤害 / 施放技能行动填写，其余留空）",
+                "使用的物品（存物品表的 item_id；使用物品行动填写，其余留空）",
                 "命中值（10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正，再加格子加成；非攻击行动留空）",
                 "命中骰值（用本场战斗的 random_seed 掷出并写入，重放时逐值对齐；非攻击行动留空）",
                 "是否命中：0 未命中 / 1 命中（非攻击行动留空）",

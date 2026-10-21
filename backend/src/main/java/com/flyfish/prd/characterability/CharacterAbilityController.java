@@ -19,11 +19,15 @@ import org.springframework.web.bind.annotation.RestController;
  * | POST | `/talents/{characterTalentId}/disable` `/enable` | 卡主 |
  * | POST | `/skills` | 卡主（授予技能） |
  * | POST | `/skills/{characterSkillId}/equip` `/unequip` | 卡主 |
+ * | POST | `/skills/{characterSkillId}/cast` | **卡主**，或该角色进行中战役的店家 / 管理员（批次 32，§39.3） |
  * | POST | `/abilities/refresh` | 卡主（按种族 / 职业自带同步） |
  *
- * **一个 `@PreAuthorize` 都没有**：与 {@code CharacterItemController} 同一做法——权限轴只有
- * 归属一条，由服务层走 {@code CharacterService.requireOwnedByAnyKind} 判（卡不存在 / 不可见 →
+ * **前 8 个端点一个 `@PreAuthorize` 都没有**：与 {@code CharacterItemController} 同一做法——权限轴
+ * 只有归属一条，由服务层走 {@code CharacterService.requireOwnedByAnyKind} 判（卡不存在 / 不可见 →
  * `40406`，非卡主 → `40302`）。在这里再挂角色注解只会多一层无用判定，还会把"卡主"两处分叉。
+ *
+ * 批次 32 的 `cast` 多出第二条权限轴（该角色进行中战役的店家 / 管理员），判定收在
+ * {@code CharacterUseAccess}，所以这里同样不挂角色注解（玩家卡主必须能调用自己的卡）。
  *
  * 前缀与玩家卡 / 角色物品两条线共用 `/api/characters`：这是**卡主自己的东西**，
  * NPC 卡主是店家、玩家卡主是玩家，两类卡共用同一套规则（§37.3 权限末段）。
@@ -33,9 +37,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class CharacterAbilityController {
 
     private final CharacterAbilityService characterAbilityService;
+    private final SkillCastService skillCastService;
 
-    public CharacterAbilityController(CharacterAbilityService characterAbilityService) {
+    public CharacterAbilityController(CharacterAbilityService characterAbilityService,
+                                      SkillCastService skillCastService) {
         this.characterAbilityService = characterAbilityService;
+        this.skillCastService = skillCastService;
     }
 
     /** 能力面板：`{characterId, skillSlotLimit, equippedSkillCount, talents, skills}`。 */
@@ -104,5 +111,19 @@ public class CharacterAbilityController {
             @PathVariable String characterSkillId) {
         return ApiResponse.ok(characterAbilityService.unequipSkill(
                 characterId, CurrentUser.id(), characterSkillId));
+    }
+
+    /**
+     * **战斗外施放技能**（批次 32 / D53，契约 §39.3 第 3 行）：只扣点 + 写操作日志。
+     *
+     * 谁：卡主（NPC 卡主 = 店家），或该角色进行中战役的店家 / 管理员（否则 `40302`；
+     * 角色不可见 → `40406`）。**不生成增益、不改生命值**（§39.5 第 6 条）；返回 `SkillCastView`。
+     */
+    @PostMapping("/{characterId}/skills/{characterSkillId}/cast")
+    public ApiResponse<CharacterAbilityDtos.SkillCastView> castSkill(
+            @PathVariable String characterId,
+            @PathVariable String characterSkillId) {
+        return ApiResponse.ok(skillCastService.cast(
+                characterId, characterSkillId, CurrentUser.id()));
     }
 }

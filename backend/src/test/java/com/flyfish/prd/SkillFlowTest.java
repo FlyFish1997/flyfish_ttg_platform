@@ -62,10 +62,10 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(created.get("costPointType")).isEqualTo("PROFESSION");
         assertThat(created.get("costAmount")).isEqualTo(2);
         assertThat(created.get("status")).as("新建恒启用").isEqualTo("ENABLED");
-        // 视图字段形状是契约的一部分（§36.3 的 SkillView 13 项）
+        // 视图字段形状是契约的一部分（§36.3 的 SkillView 13 项 + 批次 32 的 buffDurationRounds）
         assertThat(created.keySet()).containsExactlyInAnyOrder(
                 "skillId", "skillName", "skillDesc", "skillType", "skillLevel", "effectDesc",
-                "costDesc", "costPointType", "costAmount", "effects", "status",
+                "costDesc", "costPointType", "costAmount", "buffDurationRounds", "effects", "status",
                 "createdAt", "updatedAt");
         assertThat(effectsOf(created)).containsExactly(Map.of("attrCode", "SPIRIT", "numValue", 2));
 

@@ -1,0 +1,1371 @@
+package com.flyfish.prd;
+
+import com.flyfish.prd.battle.CombatStatuses;
+import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.item.HoldStatuses;
+import com.flyfish.prd.item.ItemTypes;
+import com.flyfish.prd.security.Roles;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+
+import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 批次 32（D53）端到端测试：物品使用 / 技能施放（契约 {@code docs/接口契约.md} §39；
+ * 应用层校验第 57 / 58 条）。
+ *
+ * # 每个用例保护哪一条契约
+ *
+ * | 用例 | 契约 |
+ * |---|---|
+ * | 物品定义 ×2 | §39.2 / §39.3：`healAmount` 落库、视图 15 项；校验 0~999、**仅消耗品可 > 0**、PUT 整体替换 |
+ * | 技能定义 | §39.2 / §39.3：`buffDurationRounds` 视图字段；校验 0~99、缺省 0、PUT 整体替换 |
+ * | 角色卡技能视图 | §39.3：`CharacterSkillView` 加 `buffDurationRounds` |
+ * | 战斗内使用物品 ×6 | §39.3 / §39.4：`ITEM_USE` 行动记录（`item_id` + 目标治疗前后生命值）、治疗封顶、满血仍消耗、堆叠减量到 0 → `REMOVED` 清槽、不可堆叠直接 `REMOVED`、不可用物品 `40018` / `40415` / `40416` |
+ * | 战斗内目标 / 行动者规则 ×2 | §39.3：`40413` / `40935` / `40916` / `40936`；目标允许不可战斗者 |
+ * | 战斗内施放技能 ×4 | §39.5：扣职业点 / 心灵点、生成 `T_BATTLE_BUFF`（`source_type = SKILL`、`remaining = 定义值`）、重复施放叠加新行、多效果行、目标不可战斗 |
+ * | 不可施放 ×2 | §39.5：`40423` / `40000` / `40938`（无持续回合 / 无效果行）、`40937` 点数不足、失败回滚不扣点 |
+ * | 战斗外使用物品 ×4 | §39.4 第 4–7 条：治疗、`ItemUseView` 全字段、所有未结束战役恢复可战斗（终态不动）、写 `T_OPERATION_LOG`、无战役行只改生命 |
+ * | 战斗外技能 ×3 | §39.5 第 6 条：只扣点 + 日志（`detail` 字段）、不生成增益 / 不改生命；不消耗点数时点数字段为 null |
+ * | 权限矩阵 ×2 | §39.3：卡主 / 该角色进行中战役的店家 → 200；其它人 → `40302`；匿名 → `401`；角色不可见 → `40406` |
+ * | 旧行动不回归 | §16.2 / §38.3：`MOVE` / `SKILL_DAMAGE` 与三类权限判定在扩了两种 actionType 后行为不变 |
+ *
+ * # 夹具纪律
+ *
+ * 与被测行为无关的**前置状态**（战役角色卡、角色身上的物品行、生命 / 点数数值）直接落库——
+ * 这些列本批没有写接口（与 `BattleFlowTest` 同一条做法）；被断言的东西一律打在真实接口 / 库上。
+ * 物品 / 技能**定义**走真实管理端接口，因此顺带覆盖了新增字段的写入口。
+ */
+class ItemUseSkillCastFlowTest extends AbstractApiTest {
+
+    private static final String ITEM_USE = "ITEM_USE";
+    private static final String SKILL_CAST = "SKILL_CAST";
+    private static final String TARGET_CHARACTER = "CHARACTER";
+
+    // ==================== 定义字段（§39.2 / §39.3） ====================
+
+    /**
+     * 物品定义：`healAmount` 落库并在详情 / 列表回显；0~999；**仅消耗品可 > 0**；缺省归一化为 0。
+     * 能区分「忘了映射新列」「条件校验只判上限没判类型」「非消耗品也允许写治疗量」。
+     */
+    @Test
+    void itemDefinitionValidatesAndExposesHealAmount() {
+        String admin = adminToken();
+
+        Map<String, Object> potion = ok(createItem(admin, "治疗药水", ItemTypes.CONSUMABLE, 10, 1),
+                "建消耗品");
+        assertThat(potion.get("healAmount")).isEqualTo(10);
+        String potionId = potion.get("itemId").toString();
+        assertThat(data(get("/api/items/" + potionId, admin)).get("healAmount"))
+                .as("详情也带 healAmount（§39.3 的 ItemView）").isEqualTo(10);
+        assertThat(jdbc.queryForObject("select heal_amount from public.t_item where item_id = ?",
+                Integer.class, potionId)).as("这一列必须真的落库").isEqualTo(10);
+
+        // 缺省 → 归一化 0（「0 或空 = 不治疗」）
+        assertThat(ok(createItem(admin, "无治疗消耗品", ItemTypes.CONSUMABLE, null, 1), "缺省治疗量")
+                .get("healAmount")).isEqualTo(0);
+        // 边界：0 与 999 都可以；非消耗品填 0 也可以（= 不治疗）
+        assertThat(ok(createItem(admin, "满治疗", ItemTypes.CONSUMABLE, 999, 1), "999")
+                .get("healAmount")).isEqualTo(999);
+        assertThat(ok(createItem(admin, "普通武器", ItemTypes.WEAPON, 0, 0), "非消耗品填 0")
+                .get("healAmount")).isEqualTo(0);
+
+        // 越界 / 类型不匹配 → 40000
+        assertCode(createItem(admin, "负治疗", ItemTypes.CONSUMABLE, -1, 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(createItem(admin, "超上限", ItemTypes.CONSUMABLE, 1000, 1),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(createItem(admin, "武器带治疗", ItemTypes.WEAPON, 5, 0),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+
+        // 旧行为不回归：非管理员写定义仍 40300
+        String shop = createShopAndLogin("it_b32_item_shop_" + suffix);
+        assertCode(createItem(shop, "店家越权建物品", ItemTypes.CONSUMABLE, 1, 1),
+                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+    }
+
+    /** PUT 是整体替换：`healAmount` 不传 = 清空为 0（与 §26.2 的其它可空字段同一条）。 */
+    @Test
+    void itemDefinitionPutReplacesHealAmount() {
+        String admin = adminToken();
+        String itemId = createdItem(admin, "可改治疗", ItemTypes.CONSUMABLE, 10, 1)
+                .get("itemId").toString();
+
+        Map<String, Object> first = ok(put("/api/items/" + itemId,
+                body("itemName", "改名药水_" + suffix, "itemType", ItemTypes.CONSUMABLE,
+                        "volume", 0, "stackable", 1, "healAmount", 5), admin), "改成 5");
+        assertThat(first.get("healAmount")).isEqualTo(5);
+
+        Map<String, Object> second = ok(put("/api/items/" + itemId,
+                body("itemName", "改名药水二_" + suffix, "itemType", ItemTypes.CONSUMABLE,
+                        "volume", 0, "stackable", 1), admin), "不传即清空");
+        assertThat(second.get("healAmount")).as("PUT 整体替换：不传 = 0").isEqualTo(0);
+        assertThat(jdbc.queryForObject("select heal_amount from public.t_item where item_id = ?",
+                Integer.class, itemId)).isEqualTo(0);
+    }
+
+    /**
+     * 技能定义：`buffDurationRounds` 落库 / 回显；0~99；缺省归一化 0；PUT 整体替换。
+     * 能区分「忘了映射新列」「上限写成 999」「缺省留 null」。
+     */
+    @Test
+    void skillDefinitionValidatesAndExposesBuffDurationRounds() {
+        String admin = adminToken();
+
+        Map<String, Object> skill = createdSkill(admin, "增益技能", "PROFESSION", 2, 2,
+                List.of(effect("STRENGTH", 1)));
+        assertThat(skill.get("buffDurationRounds")).isEqualTo(2);
+        String skillId = skill.get("skillId").toString();
+        assertThat(jdbc.queryForObject(
+                "select buff_duration_rounds from public.t_skill where skill_id = ?",
+                Integer.class, skillId)).as("这一列必须真的落库").isEqualTo(2);
+
+        // 缺省 → 0（「0 或空 = 不产生增益」）；边界 99 可以
+        assertThat(createdSkill(admin, "无持续技能", null, null, null, List.of())
+                .get("buffDurationRounds")).isEqualTo(0);
+        assertThat(createdSkill(admin, "最大持续", null, null, 99, List.of())
+                .get("buffDurationRounds")).isEqualTo(99);
+
+        // 越界 → 40000
+        assertCode(createSkill(admin, "负持续", null, null, -1, List.of()),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(createSkill(admin, "超持续", null, null, 100, List.of()),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+
+        // PUT 整体替换：不传 = 0
+        Map<String, Object> putBody = body("skillName", "改名技能_" + suffix, "skillType", "ACTIVE",
+                "skillLevel", 1, "costPointType", "PROFESSION", "costAmount", 2,
+                "effects", List.of(effect("STRENGTH", 1)));
+        Map<String, Object> replaced = ok(put("/api/skills/" + skillId, putBody, admin), "PUT 整体替换");
+        assertThat(replaced.get("buffDurationRounds")).isEqualTo(0);
+    }
+
+    /** §39.3：角色卡技能行视图加 `buffDurationRounds`（面板里能直接看到持续时间）。 */
+    @Test
+    void characterSkillViewExposesBuffDurationRounds() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "能力面板角色");
+        Map<String, Object> skill = createdSkill(admin, "面板技能", null, null, 3,
+                List.of(effect("AGILITY", 1)));
+        String skillId = skill.get("skillId").toString();
+        String rowId = grantAndEquip(world.token(), characterId, skillId);
+
+        Map<String, Object> panel = data(get("/api/characters/" + characterId + "/abilities",
+                world.token()));
+        List<Map<String, Object>> skills = listOf(panel, "skills");
+        assertThat(skills).hasSize(1);
+        assertThat(skills.get(0).get("characterSkillId")).isEqualTo(rowId);
+        assertThat(skills.get(0).get("buffDurationRounds"))
+                .as("§39.3：CharacterSkillView 加 buffDurationRounds").isEqualTo(3);
+    }
+
+    // ==================== 战斗内：使用物品（§39.3 / §39.4） ====================
+
+    /**
+     * 战斗内使用物品救人：目标生命 0 / `UNFIGHTABLE` → `ITEM_USE` 行动记录（`item_id` +
+     * 治疗前后生命值）、目标回血并置 `FIGHTABLE`、物品减 1、**不写操作日志**（§39.4 第 6 条）。
+     * 能区分「只回血不派生可战斗」「行动记录没填 item_id / health」「战斗内也写了操作日志」。
+     */
+    @Test
+    void battleItemUseHealsUnfightableTargetAndMarksFightable() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3201);
+        setVitals(duel.targetCharacter(), 10, 0, 10, 0, 0);
+        jdbc.update("update public.t_campaign_character set combat_status = ?"
+                + " where campaign_character_id = ?", CombatStatuses.UNFIGHTABLE, duel.targetCc());
+        Map<String, Object> item = createdItem(admin, "战斗用药水", ItemTypes.CONSUMABLE, 10, 1);
+        String itemId = item.get("itemId").toString();
+        String rowId = addCharacterItem(duel.actorCharacter(), itemId, 2, null, HoldStatuses.HELD);
+
+        Map<String, Object> action = ok(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), rowId),
+                "战斗内使用物品");
+
+        assertThat(action.get("actionType")).isEqualTo(ITEM_USE);
+        assertThat(action.get("itemId")).as("§39.3：ITEM_USE 行动记录带 itemId").isEqualTo(itemId);
+        assertThat(action.get("skillId")).isNull();
+        assertThat(action.get("damageValue")).isNull();
+        assertThat(action.get("hitValue")).isNull();
+        assertThat(action.get("hitRoll")).isNull();
+        assertThat(action.get("healthBefore")).as("§39.3：填目标治疗前生命值").isEqualTo(0);
+        assertThat(action.get("healthAfter")).isEqualTo(10);
+        assertThat(action.get("roundNo")).isEqualTo(1);
+        assertThat(action.get("targetParticipantId"))
+                .isEqualTo(participantIdOf(duel.battleId(), duel.targetCc()));
+
+        assertThat(healthOf(duel.targetCharacter())).as("治疗写回 T_CHARACTER.health_point").isEqualTo(10);
+        assertThat(combatStatusOf(duel.targetCc()))
+                .as("§39.4 第 5 条（战斗内）：本战役该角色行置 FIGHTABLE")
+                .isEqualTo(CombatStatuses.FIGHTABLE);
+        assertThat(itemQuantityOf(rowId)).as("消耗 1 件").isEqualTo(1);
+        assertThat(itemStatusOf(rowId)).isEqualTo(HoldStatuses.HELD);
+
+        // 行动记录真的落库
+        String actionId = action.get("actionId").toString();
+        assertThat(jdbc.queryForObject("select item_id from public.t_battle_action where action_id = ?",
+                String.class, actionId)).isEqualTo(itemId);
+        assertThat(jdbc.queryForObject(
+                "select health_before from public.t_battle_action where action_id = ?",
+                Integer.class, actionId)).isEqualTo(0);
+        assertThat(jdbc.queryForObject(
+                "select health_after from public.t_battle_action where action_id = ?",
+                Integer.class, actionId)).isEqualTo(10);
+        assertThat(logCount(ITEM_USE, duel.targetCharacter()))
+                .as("§39.4 第 6 条：战斗内写行动记录、不另写操作日志").isZero();
+    }
+
+    /**
+     * 治疗封顶 `min(最大生命, max(0, 当前) + heal_amount)`（§39.4 第 4 条）：
+     * 8/10 → 10（不是 18）；-5/10 → 10（负生命从 0 起算）。
+     */
+    @Test
+    void battleItemUseHealIsCappedAtMaxHealth() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3202);
+        String itemId = createdItem(admin, "封顶药水", ItemTypes.CONSUMABLE, 10, 1)
+                .get("itemId").toString();
+        String rowId = addCharacterItem(duel.actorCharacter(), itemId, 2, null, HoldStatuses.HELD);
+
+        setVitals(duel.targetCharacter(), 10, 8, 10, 0, 0);
+        Map<String, Object> capped = ok(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), rowId),
+                "8/10 治疗");
+        assertThat(capped.get("healthBefore")).isEqualTo(8);
+        assertThat(capped.get("healthAfter")).as("封顶到最大生命 10，不能刷成 18").isEqualTo(10);
+        assertThat(healthOf(duel.targetCharacter())).isEqualTo(10);
+
+        setVitals(duel.targetCharacter(), 10, -5, 10, 0, 0);
+        Map<String, Object> fromZero = ok(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), rowId),
+                "负生命从 0 起算");
+        assertThat(fromZero.get("healthBefore")).as("视图给原始值（-5），不是折成 0").isEqualTo(-5);
+        assertThat(fromZero.get("healthAfter")).as("max(0,-5)+10 = 10").isEqualTo(10);
+        assertThat(healthOf(duel.targetCharacter())).isEqualTo(10);
+    }
+
+    /** §39.4 第 7 条：满血使用**允许**（治疗量为 0，物品仍消耗）。 */
+    @Test
+    void battleItemUseAtFullHealthStillConsumes() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3203);
+        setVitals(duel.targetCharacter(), 10, 10, 10, 0, 0);
+        String itemId = createdItem(admin, "满血药水", ItemTypes.CONSUMABLE, 10, 0)
+                .get("itemId").toString();
+        String rowId = addCharacterItem(duel.actorCharacter(), itemId, 1, null, HoldStatuses.HELD);
+
+        Map<String, Object> action = ok(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), rowId),
+                "满血使用允许");
+        assertThat(action.get("healthBefore")).isEqualTo(10);
+        assertThat(action.get("healthAfter")).isEqualTo(10);
+        assertThat(itemStatusOf(rowId)).as("不可堆叠 → 直接 REMOVED").isEqualTo(HoldStatuses.REMOVED);
+    }
+
+    /**
+     * §39.4 第 3 条：可堆叠行减到 0 → `REMOVED` 且**清空 `equip_slot`**（校验 12）。
+     * 能区分「只改状态没清槽」（会让那个槽被唯一索引永久占死）。
+     */
+    @Test
+    void battleItemUseStackableLastOneRemovedAndSlotCleared() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3204);
+        setVitals(duel.targetCharacter(), 10, 0, 10, 0, 0);
+        String itemId = createdItem(admin, "最后一件药水", ItemTypes.CONSUMABLE, 5, 1)
+                .get("itemId").toString();
+        String rowId = addCharacterItem(duel.actorCharacter(), itemId, 1, "LEFT_HAND",
+                HoldStatuses.HELD);
+
+        Map<String, Object> action = ok(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), rowId),
+                "用掉最后一件");
+        assertThat(action.get("healthAfter")).isEqualTo(5);
+        assertThat(itemQuantityOf(rowId)).isEqualTo(0);
+        assertThat(itemStatusOf(rowId)).isEqualTo(HoldStatuses.REMOVED);
+        assertThat(itemSlotOf(rowId)).as("校验 12：REMOVED 必须同时清空 equip_slot").isNull();
+    }
+
+    /** §39.4 第 3 条：**不可堆叠行直接 `REMOVED`**（数量列保留原值，与既有「移除」写法一致）。 */
+    @Test
+    void battleItemUseNonStackableIsRemoved() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3205);
+        setVitals(duel.targetCharacter(), 10, 0, 10, 0, 0);
+        String itemId = createdItem(admin, "不可堆叠药水", ItemTypes.CONSUMABLE, 3, 0)
+                .get("itemId").toString();
+        String rowId = addCharacterItem(duel.actorCharacter(), itemId, 1, null, HoldStatuses.HELD);
+
+        ok(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), rowId), "用不可堆叠物品");
+        assertThat(itemStatusOf(rowId)).isEqualTo(HoldStatuses.REMOVED);
+        assertThat(itemQuantityOf(rowId)).as("不可堆叠行的数量列不动").isEqualTo(1);
+    }
+
+    /**
+     * §39.4 第 1–2 条的错误码逐个：`40000`（缺 characterItemId）、`40415`（物品定义不存在）、
+     * `40018`（非消耗品 / 治疗量 0 / 定义停用）、`40416`（行不属于该角色 / 已移除 / 数量 0）。
+     */
+    @Test
+    void battleItemUseRejectsUnusableItems() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3206);
+        setVitals(duel.targetCharacter(), 10, 0, 10, 0, 0);
+
+        String potionId = createdItem(admin, "校验药水", ItemTypes.CONSUMABLE, 10, 1)
+                .get("itemId").toString();
+
+        // 非消耗品 / 治疗量 0 / 定义停用 → 40018
+        String weaponId = createdItem(admin, "校验武器", ItemTypes.WEAPON, 0, 0)
+                .get("itemId").toString();
+        String weaponRow = addCharacterItem(duel.actorCharacter(), weaponId, 1, null, HoldStatuses.HELD);
+        assertCode(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), weaponRow),
+                HttpStatus.BAD_REQUEST, ErrorCode.ITEM_NOT_USABLE);
+
+        String zeroHealId = createdItem(admin, "零治疗消耗品", ItemTypes.CONSUMABLE, 0, 1)
+                .get("itemId").toString();
+        String zeroHealRow = addCharacterItem(duel.actorCharacter(), zeroHealId, 1, null,
+                HoldStatuses.HELD);
+        assertCode(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), zeroHealRow),
+                HttpStatus.BAD_REQUEST, ErrorCode.ITEM_NOT_USABLE);
+
+        String disabledId = createdItem(admin, "停用药水", ItemTypes.CONSUMABLE, 10, 1)
+                .get("itemId").toString();
+        assertThat(post("/api/items/" + disabledId + "/disable", null, admin).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        String disabledRow = addCharacterItem(duel.actorCharacter(), disabledId, 1, null,
+                HoldStatuses.HELD);
+        assertCode(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), disabledRow),
+                HttpStatus.BAD_REQUEST, ErrorCode.ITEM_NOT_USABLE);
+
+        // 行不属于行动者角色 / 已移除 / 数量 0 → 40416
+        String foreignRow = addCharacterItem(duel.targetCharacter(), potionId, 1, null,
+                HoldStatuses.HELD);
+        assertCode(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), foreignRow),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_ITEM_NOT_FOUND);
+        String removedRow = addCharacterItem(duel.actorCharacter(), potionId, 1, null,
+                HoldStatuses.REMOVED);
+        assertCode(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), removedRow),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_ITEM_NOT_FOUND);
+        String emptyRow = addCharacterItem(duel.actorCharacter(), potionId, 0, null,
+                HoldStatuses.HELD);
+        assertCode(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), emptyRow),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_ITEM_NOT_FOUND);
+
+        // 行引用的物品定义不存在 → 40415
+        String orphanRow = addCharacterItem(duel.actorCharacter(), "it_missing_" + suffix, 1, null,
+                HoldStatuses.HELD);
+        assertCode(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), orphanRow),
+                HttpStatus.NOT_FOUND, ErrorCode.ITEM_NOT_FOUND);
+
+        // 缺 characterItemId → 40000
+        ResponseEntity<Map> missing = post("/api/battles/" + duel.battleId() + "/actions",
+                body("actionType", ITEM_USE,
+                        "actorCampaignCharacterId", duel.actorCc(),
+                        "targetCampaignCharacterId", duel.targetCc()), world.token());
+        assertCode(missing, HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+    }
+
+    /** 战斗内物品行动的目标 / 行动者规则：`40413` / `40935` / `40916`（目标允许不可战斗者）。 */
+    @Test
+    void battleItemUseTargetAndActorRules() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3207);
+        String itemId = createdItem(admin, "规则药水", ItemTypes.CONSUMABLE, 10, 1)
+                .get("itemId").toString();
+        String rowId = addCharacterItem(duel.actorCharacter(), itemId, 5, null, HoldStatuses.HELD);
+
+        // 目标不在参战名单 → 40413
+        assertCode(useItemAction(world, duel, duel.actorCc(), "cc_missing_" + suffix, rowId),
+                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_PARTICIPANT_NOT_FOUND);
+        // 行动者不在参战名单 → 40413（先于物品校验）
+        assertCode(useItemAction(world, duel, "cc_missing_" + suffix, duel.targetCc(), rowId),
+                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_PARTICIPANT_NOT_FOUND);
+        // 行动者已不可战斗 → 40916
+        jdbc.update("update public.t_campaign_character set combat_status = ?"
+                + " where campaign_character_id = ?", CombatStatuses.UNFIGHTABLE, duel.actorCc());
+        assertCode(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), rowId),
+                HttpStatus.CONFLICT, ErrorCode.CHARACTER_NOT_FIGHTABLE);
+
+        // 行动者已退出 → 40935
+        post("/api/battles/" + duel.battleId() + "/participants/"
+                + participantIdOf(duel.battleId(), duel.actorCc()) + "/leave", null, world.token());
+        assertCode(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), rowId),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_PARTICIPANT_LEFT);
+
+        // 目标已退出 → 40935（用另一个仍可战斗的行动者）
+        Duel fresh = newDuel(world, 3208);
+        String freshRow = addCharacterItem(fresh.actorCharacter(), itemId, 1, null,
+                HoldStatuses.HELD);
+        post("/api/battles/" + fresh.battleId() + "/participants/"
+                + participantIdOf(fresh.battleId(), fresh.targetCc()) + "/leave", null, world.token());
+        assertCode(useItemAction(world, fresh, fresh.actorCc(), fresh.targetCc(), freshRow),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_PARTICIPANT_LEFT);
+    }
+
+    /** 中途加入者本回合不可行动 → `40936`（§38.3 的可行动边界对两种新行动同样适用）。 */
+    @Test
+    void battleItemUseMidRoundJoinerRejected() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3209);
+        setVitals(duel.targetCharacter(), 10, 0, 10, 0, 0);
+        String itemId = createdItem(admin, "中途加入药水", ItemTypes.CONSUMABLE, 10, 1)
+                .get("itemId").toString();
+
+        // 先产生一条行动记录（否则加入者 join_round = 0，本回合可行动）
+        String actorRow = addCharacterItem(duel.actorCharacter(), itemId, 2, null, HoldStatuses.HELD);
+        ok(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), actorRow), "制造行动记录");
+
+        String lateCharacter = newNpcCard(world.token(), "中途加入者");
+        String lateCc = campaignCharacter(world.campaignId(), lateCharacter, CombatStatuses.FIGHTABLE);
+        addParticipant(world.token(), duel.battleId(), lateCc);
+        String lateRow = addCharacterItem(lateCharacter, itemId, 1, null, HoldStatuses.HELD);
+
+        assertCode(useItemAction(world, duel, lateCc, duel.targetCc(), lateRow),
+                HttpStatus.CONFLICT, ErrorCode.BATTLE_PARTICIPANT_NOT_YET_ACTABLE);
+    }
+
+    // ==================== 战斗内：施放技能（§39.5） ====================
+
+    /**
+     * 战斗内施放：按定义扣职业点、按效果行生成 `T_BATTLE_BUFF`（`source_type = SKILL`、
+     * `remaining_rounds` = 定义值）、写 `SKILL_CAST` 行动记录（`skill_id`、伤害 / 生命留空）。
+     */
+    @Test
+    void battleSkillCastGeneratesBuffDeductsProfessionAndRecordsAction() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3210);
+        setVitals(duel.actorCharacter(), 10, 10, 10, 10, 0);
+        Map<String, Object> skill = createdSkill(admin, "力量增益", "PROFESSION", 2, 2,
+                List.of(effect("STRENGTH", 2)));
+        String skillId = skill.get("skillId").toString();
+        grantAndEquip(world.token(), duel.actorCharacter(), skillId);
+
+        Map<String, Object> action = ok(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(),
+                skillId), "战斗内施放技能");
+        assertThat(action.get("actionType")).isEqualTo(SKILL_CAST);
+        assertThat(action.get("skillId")).isEqualTo(skillId);
+        assertThat(action.get("itemId")).isNull();
+        assertThat(action.get("damageValue")).isNull();
+        assertThat(action.get("healthBefore")).isNull();
+        assertThat(action.get("healthAfter")).isNull();
+        assertThat(action.get("targetParticipantId"))
+                .isEqualTo(participantIdOf(duel.battleId(), duel.targetCc()));
+        assertThat(professionOf(duel.actorCharacter())).as("扣职业点 2").isEqualTo(8);
+        assertThat(jdbc.queryForObject(
+                "select skill_id from public.t_battle_action where action_id = ?",
+                String.class, action.get("actionId"))).isEqualTo(skillId);
+
+        List<Map<String, Object>> buffs = dataList(
+                get("/api/battles/" + duel.battleId() + "/buffs", world.token()));
+        assertThat(buffs).as("一条效果行 → 一条增益").hasSize(1);
+        Map<String, Object> buff = buffs.get(0);
+        assertThat(buff.get("attrCode")).isEqualTo("STRENGTH");
+        assertThat(buff.get("modifierValue")).isEqualTo(2);
+        assertThat(buff.get("sourceType")).isEqualTo("SKILL");
+        assertThat(buff.get("sourceId")).isEqualTo(skillId);
+        assertThat(buff.get("remainingRounds"))
+                .as("§39.5 第 4 条：remaining_rounds = 技能定义的 buff_duration_rounds").isEqualTo(2);
+        assertThat(buff.get("campaignCharacterId")).isEqualTo(duel.targetCc());
+    }
+
+    /**
+     * §39.5 第 4 条：**同一技能重复施放叠加为新行（不合并）**；
+     * §39.4 / §38.4 的回合边界对它们一起递减。
+     */
+    @Test
+    void battleSkillCastStacksRowsAndNextRoundDecrements() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3211);
+        setVitals(duel.actorCharacter(), 10, 10, 10, 10, 0);
+        String skillId = createdSkill(admin, "叠加技能", "PROFESSION", 2, 2,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
+        grantAndEquip(world.token(), duel.actorCharacter(), skillId);
+
+        ok(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), skillId), "第一次施放");
+        ok(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), skillId), "第二次施放");
+        List<Map<String, Object>> buffs = dataList(
+                get("/api/battles/" + duel.battleId() + "/buffs", world.token()));
+        assertThat(buffs).as("重复施放叠加新行，不合并").hasSize(2);
+        assertThat(buffs).allSatisfy(buff -> assertThat(buff.get("remainingRounds")).isEqualTo(2));
+        assertThat(professionOf(duel.actorCharacter())).as("扣两次").isEqualTo(6);
+
+        ok(post("/api/battles/" + duel.battleId() + "/rounds/next", null, world.token()), "下一回合");
+        assertThat(dataList(get("/api/battles/" + duel.battleId() + "/buffs", world.token())))
+                .allSatisfy(buff -> assertThat(buff.get("remainingRounds")).isEqualTo(1));
+        assertThat(professionOf(duel.actorCharacter())).as("回合边界回满职业点（§3.5）").isEqualTo(10);
+    }
+
+    /** 多条效果行 → 每条生成一条增益，属性 / 数值各自对应（§39.5 第 4 条）。 */
+    @Test
+    void battleSkillCastMultipleEffectsProduceOneBuffEach() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3212);
+        String skillId = createdSkill(admin, "多效果技能", null, null, 1,
+                List.of(effect("STRENGTH", 1), effect("AGILITY", 2))).get("skillId").toString();
+        grantAndEquip(world.token(), duel.actorCharacter(), skillId);
+
+        ok(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), skillId), "多效果施放");
+        List<Map<String, Object>> buffs = dataList(
+                get("/api/battles/" + duel.battleId() + "/buffs", world.token()));
+        assertThat(buffs).hasSize(2);
+        assertThat(buffs).extracting(buff -> buff.get("attrCode"))
+                .containsExactlyInAnyOrder("STRENGTH", "AGILITY");
+        assertThat(buffs).extracting(buff -> buff.get("modifierValue"))
+                .containsExactlyInAnyOrder(1, 2);
+        assertThat(buffs).allSatisfy(
+                buff -> assertThat(buff.get("remainingRounds")).isEqualTo(1));
+    }
+
+    /** 目标规则同上（§39.3）：**可以是不可战斗者**（增益可以挂给倒地的人）。 */
+    @Test
+    void battleSkillCastTargetMayBeUnfightable() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3213);
+        jdbc.update("update public.t_campaign_character set combat_status = ?"
+                + " where campaign_character_id = ?", CombatStatuses.UNFIGHTABLE, duel.targetCc());
+        String skillId = createdSkill(admin, "救人增益", null, null, 2,
+                List.of(effect("CONSTITUTION", 1))).get("skillId").toString();
+        grantAndEquip(world.token(), duel.actorCharacter(), skillId);
+
+        ok(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), skillId),
+                "目标不可战斗也应允许挂增益");
+        List<Map<String, Object>> buffs = dataList(
+                get("/api/battles/" + duel.battleId() + "/buffs", world.token()));
+        assertThat(buffs).hasSize(1);
+        assertThat(buffs.get(0).get("campaignCharacterId")).isEqualTo(duel.targetCc());
+    }
+
+    /**
+     * §39.5 第 1 / 3 条的错误码：`40423`（定义不存在 / 停用）、`40000`（未装配 / 缺参）、
+     * `40938`（`buff_duration_rounds ≤ 0` / 没有可施放效果行）。
+     */
+    @Test
+    void battleSkillCastRejectsUncastableDefinitions() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3214);
+
+        // 定义停用 → 40423
+        String disabledSkill = createdSkill(admin, "停用技能", null, null, 2,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
+        grantAndEquip(world.token(), duel.actorCharacter(), disabledSkill);
+        post("/api/skills/" + disabledSkill + "/disable", null, admin);
+        assertCode(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), disabledSkill),
+                HttpStatus.NOT_FOUND, ErrorCode.SKILL_NOT_FOUND);
+
+        // 定义不存在 → 40423
+        assertCode(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), "sk_missing_" + suffix),
+                HttpStatus.NOT_FOUND, ErrorCode.SKILL_NOT_FOUND);
+
+        // 没有角色技能行 → 40000（技能未装配）
+        String notGranted = createdSkill(admin, "未授予技能", null, null, 2,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
+        assertCode(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), notGranted),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+
+        // 已授予但未装配 → 40000
+        String unequipped = createdSkill(admin, "未装配技能", null, null, 2,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
+        grantSkill(world.token(), duel.actorCharacter(), unequipped);
+        assertCode(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), unequipped),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+
+        // 持续回合 0 → 40938
+        String noDuration = createdSkill(admin, "无持续技能", null, null, 0,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
+        grantAndEquip(world.token(), duel.actorCharacter(), noDuration);
+        assertCode(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), noDuration),
+                HttpStatus.CONFLICT, ErrorCode.SKILL_NOT_CASTABLE);
+
+        // 没有效果行 → 40938
+        String noEffect = createdSkill(admin, "无效果技能", null, null, 2,
+                List.of()).get("skillId").toString();
+        grantAndEquip(world.token(), duel.actorCharacter(), noEffect);
+        assertCode(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), noEffect),
+                HttpStatus.CONFLICT, ErrorCode.SKILL_NOT_CASTABLE);
+
+        // 缺 skillId / targetCampaignCharacterId → 40000
+        assertCode(post("/api/battles/" + duel.battleId() + "/actions",
+                body("actionType", SKILL_CAST,
+                        "actorCampaignCharacterId", duel.actorCc(),
+                        "targetCampaignCharacterId", duel.targetCc()), world.token()),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertCode(post("/api/battles/" + duel.battleId() + "/actions",
+                body("actionType", SKILL_CAST,
+                        "actorCampaignCharacterId", duel.actorCc(),
+                        "skillId", disabledSkill), world.token()),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+    }
+
+    /**
+     * §39.5 第 2 条：点数不足 → `40937`；`MIND` 扣心灵点；**先扣后判 40938 的失败要整笔回滚**
+     * （不能白扣点）。
+     */
+    @Test
+    void battleSkillCastPointRules() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3215);
+
+        // 职业点 1 < 消耗 2 → 40937，点数不变、没有行动记录 / 增益
+        setVitals(duel.actorCharacter(), 10, 10, 10, 1, 0);
+        String expensive = createdSkill(admin, "昂贵技能", "PROFESSION", 2, 2,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
+        grantAndEquip(world.token(), duel.actorCharacter(), expensive);
+        assertCode(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), expensive),
+                HttpStatus.CONFLICT, ErrorCode.POINT_NOT_ENOUGH);
+        assertThat(professionOf(duel.actorCharacter())).isEqualTo(1);
+        assertThat(dataList(get("/api/battles/" + duel.battleId() + "/buffs", world.token()))).isEmpty();
+
+        // 心灵点 5，消耗 3 → 2
+        setVitals(duel.actorCharacter(), 10, 10, 10, 10, 5);
+        String mind = createdSkill(admin, "心灵技能", "MIND", 3, 1,
+                List.of(effect("SPIRIT", 1))).get("skillId").toString();
+        grantAndEquip(world.token(), duel.actorCharacter(), mind);
+        ok(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), mind), "扣心灵点");
+        assertThat(mindOf(duel.actorCharacter())).isEqualTo(2);
+        assertThat(professionOf(duel.actorCharacter())).as("扣心灵点不动职业点").isEqualTo(10);
+
+        // 40938 的失败要回滚已扣的点（cost 2 先扣、后判无持续回合）
+        Duel rollback = newDuel(world, 3216);
+        setVitals(rollback.actorCharacter(), 10, 10, 10, 10, 0);
+        String noDuration = createdSkill(admin, "回滚技能", "PROFESSION", 2, 0,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
+        grantAndEquip(world.token(), rollback.actorCharacter(), noDuration);
+        assertCode(castSkillAction(world, rollback, rollback.actorCc(), rollback.targetCc(), noDuration),
+                HttpStatus.CONFLICT, ErrorCode.SKILL_NOT_CASTABLE);
+        assertThat(professionOf(rollback.actorCharacter()))
+                .as("抛异常后整笔回滚：点数不能被白扣").isEqualTo(10);
+        assertThat(dataList(get("/api/battles/" + rollback.battleId() + "/buffs", world.token())))
+                .isEmpty();
+    }
+
+    // ==================== 战斗外：使用物品（§39.3 / §39.4） ====================
+
+    /**
+     * 战斗外使用消耗品：`ItemUseView` 10 字段、治疗封顶、写 `ITEM_USE` 操作日志（detail 五字段）、
+     * **所有未结束战役**（PREPARING + ONGOING）恢复可战斗、**终态战役不动**（§39.4 第 5–6 条）。
+     */
+    @Test
+    void externalItemUseByOwnerHealsLogsAndRestoresOpenCampaigns() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "战斗外治疗角色");
+        String openPreparing = campaignCharacter(world.campaignId(), characterId,
+                CombatStatuses.UNFIGHTABLE);
+        String ongoingCampaign = newCampaign(world, "ONGOING");
+        String openOngoing = campaignCharacter(ongoingCampaign, characterId,
+                CombatStatuses.UNFIGHTABLE);
+        String completedCampaign = newCampaign(world, "COMPLETED");
+        String completed = campaignCharacter(completedCampaign, characterId,
+                CombatStatuses.UNFIGHTABLE);
+        setVitals(characterId, 10, 0, 10, 0, 0);
+
+        String itemName = "战斗外药水";
+        String itemId = createdItem(admin, itemName, ItemTypes.CONSUMABLE, 10, 1)
+                .get("itemId").toString();
+        String rowId = addCharacterItem(characterId, itemId, 2, null, HoldStatuses.HELD);
+
+        Map<String, Object> view = ok(useItemExternal(world.token(), characterId, rowId),
+                "战斗外使用消耗品");
+        assertThat(view.keySet()).containsExactlyInAnyOrder(
+                "characterItemId", "characterId", "itemId", "itemName", "healAmount",
+                "healthBefore", "healthAfter", "combatStatus", "quantityLeft", "characterItemStatus");
+        assertThat(view.get("characterItemId")).isEqualTo(rowId);
+        assertThat(view.get("characterId")).isEqualTo(characterId);
+        assertThat(view.get("itemId")).isEqualTo(itemId);
+        assertThat(view.get("itemName")).isEqualTo(itemName + "_" + suffix);
+        assertThat(view.get("healAmount")).isEqualTo(10);
+        assertThat(view.get("healthBefore")).isEqualTo(0);
+        assertThat(view.get("healthAfter")).isEqualTo(10);
+        assertThat(view.get("combatStatus")).isEqualTo(CombatStatuses.FIGHTABLE);
+        assertThat(view.get("quantityLeft")).isEqualTo(1);
+        assertThat(view.get("characterItemStatus")).isEqualTo(HoldStatuses.HELD);
+        assertThat(healthOf(characterId)).isEqualTo(10);
+
+        assertThat(combatStatusOf(openPreparing)).as("PREPARING 也算进行中（Lead 2026-10-21 裁定）")
+                .isEqualTo(CombatStatuses.FIGHTABLE);
+        assertThat(combatStatusOf(openOngoing)).isEqualTo(CombatStatuses.FIGHTABLE);
+        assertThat(combatStatusOf(completed)).as("终态战役的行不动").isEqualTo(CombatStatuses.UNFIGHTABLE);
+
+        // 审计：ITEM_USE / target_type = CHARACTER / detail 五字段
+        assertThat(logCount(ITEM_USE, characterId)).isEqualTo(1);
+        assertThat(lastLogDetail(ITEM_USE, characterId))
+                .contains("\"itemId\":\"" + itemId + "\"")
+                .contains("\"healAmount\":10")
+                .contains("\"healthBefore\":0")
+                .contains("\"healthAfter\":10")
+                .contains("\"quantityLeft\":1");
+        assertThat(jdbc.queryForObject("select target_type from public.t_operation_log"
+                        + " where action_type = ? and target_id = ?", String.class,
+                ITEM_USE, characterId)).isEqualTo(TARGET_CHARACTER);
+    }
+
+    /** §39.4 第 5 条末句：**没有战役行就只改生命值**（不能因为查不到战役行报错）。 */
+    @Test
+    void externalItemUseWithoutCampaignOnlyHeals() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "无战役角色");
+        setVitals(characterId, 10, 0, 10, 0, 0);
+        String itemId = createdItem(admin, "无战役药水", ItemTypes.CONSUMABLE, 7, 1)
+                .get("itemId").toString();
+        String rowId = addCharacterItem(characterId, itemId, 1, null, HoldStatuses.HELD);
+
+        Map<String, Object> view = ok(useItemExternal(world.token(), characterId, rowId),
+                "没有战役行也能用");
+        assertThat(view.get("healthAfter")).isEqualTo(7);
+        assertThat(healthOf(characterId)).isEqualTo(7);
+        assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_character"
+                + " where character_id = ?", Integer.class, characterId)).isZero();
+        assertThat(view.get("quantityLeft")).isEqualTo(0);
+        assertThat(view.get("characterItemStatus")).isEqualTo(HoldStatuses.REMOVED);
+    }
+
+    /** 战斗外消耗：可堆叠减量、最后一件 `REMOVED` + 清槽、再用同一条已移除的行 → `40416`。 */
+    @Test
+    void externalItemUseConsumesStackAndLastOneRemoved() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "战斗外消耗角色");
+        setVitals(characterId, 10, 0, 10, 0, 0);
+        String itemId = createdItem(admin, "战斗外堆叠药水", ItemTypes.CONSUMABLE, 4, 1)
+                .get("itemId").toString();
+        String rowId = addCharacterItem(characterId, itemId, 2, null, HoldStatuses.HELD);
+
+        Map<String, Object> first = ok(useItemExternal(world.token(), characterId, rowId), "第一次");
+        assertThat(first.get("quantityLeft")).isEqualTo(1);
+        assertThat(itemQuantityOf(rowId)).isEqualTo(1);
+
+        // 模拟「最后一件恰好还上了槽」的坏数据：规则要求 REMOVED 时一并清槽（校验 12）
+        jdbc.update("update public.t_character_item set equip_slot = ? where character_item_id = ?",
+                "LEFT_HAND", rowId);
+        Map<String, Object> second = ok(useItemExternal(world.token(), characterId, rowId), "第二次");
+        assertThat(second.get("quantityLeft")).isEqualTo(0);
+        assertThat(second.get("characterItemStatus")).isEqualTo(HoldStatuses.REMOVED);
+        assertThat(itemSlotOf(rowId)).isNull();
+
+        assertCode(useItemExternal(world.token(), characterId, rowId),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_ITEM_NOT_FOUND);
+    }
+
+    /** 战斗外物品的错误码与战斗内同源：`40018` / `40415` / `40416`。 */
+    @Test
+    void externalItemUseRejectsUnusableItems() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "战斗外校验角色");
+        setVitals(characterId, 10, 10, 10, 0, 0);
+        String potionId = createdItem(admin, "战斗外校验药水", ItemTypes.CONSUMABLE, 10, 1)
+                .get("itemId").toString();
+
+        String weaponId = createdItem(admin, "战斗外武器", ItemTypes.WEAPON, 0, 0)
+                .get("itemId").toString();
+        String weaponRow = addCharacterItem(characterId, weaponId, 1, null, HoldStatuses.HELD);
+        assertCode(useItemExternal(world.token(), characterId, weaponRow),
+                HttpStatus.BAD_REQUEST, ErrorCode.ITEM_NOT_USABLE);
+
+        String foreignRow = addCharacterItem(newNpcCard(world.token(), "战斗外他人"),
+                potionId, 1, null, HoldStatuses.HELD);
+        assertCode(useItemExternal(world.token(), characterId, foreignRow),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_ITEM_NOT_FOUND);
+
+        String orphanRow = addCharacterItem(characterId, "it_missing_b32_" + suffix, 1, null,
+                HoldStatuses.HELD);
+        assertCode(useItemExternal(world.token(), characterId, orphanRow),
+                HttpStatus.NOT_FOUND, ErrorCode.ITEM_NOT_FOUND);
+    }
+
+    /**
+     * §39.3 的权限矩阵（战斗外物品）：卡主 / 该角色进行中战役的店家 → 200；
+     * 其它玩家 / 他店店家 / 不是该战役店家的管理员 → `40302`；匿名 → `401`；角色不可见 → `40406`。
+     */
+    @Test
+    void externalItemUsePermissionMatrix() {
+        World world = newWorld();
+        String admin = adminToken();
+        String player = createUserAndLogin("it_b32_use_p_" + suffix, Roles.PLAYER);
+        String playerCard = newPlayerCard(player, "玩家卡");
+        campaignCharacter(world.campaignId(), playerCard, CombatStatuses.FIGHTABLE);
+        setVitals(playerCard, 10, 0, 10, 0, 0);
+        String itemId = createdItem(admin, "权限药水", ItemTypes.CONSUMABLE, 3, 1)
+                .get("itemId").toString();
+
+        // 卡主（玩家）：合法
+        String ownerRow = addCharacterItem(playerCard, itemId, 1, null, HoldStatuses.HELD);
+        assertThat(ok(useItemExternal(player, playerCard, ownerRow), "卡主使用").get("healthAfter"))
+                .isEqualTo(3);
+
+        // 该角色进行中战役的店家（非卡主）：合法
+        String shopRow = addCharacterItem(playerCard, itemId, 1, null, HoldStatuses.HELD);
+        assertThat(ok(useItemExternal(world.token(), playerCard, shopRow), "本战役店家使用")
+                .get("healthAfter")).as("3 + 3 = 6（治疗量累加）").isEqualTo(6);
+
+        String otherShop = createShopAndLogin("it_b32_use_s_" + suffix);
+        String otherPlayer = createUserAndLogin("it_b32_use_p2_" + suffix, Roles.PLAYER);
+        String otherRow = addCharacterItem(playerCard, itemId, 1, null, HoldStatuses.HELD);
+        assertCode(useItemExternal(otherShop, playerCard, otherRow),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertCode(useItemExternal(otherPlayer, playerCard, otherRow),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertCode(useItemExternal(admin, playerCard, otherRow),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertCode(useItemExternal(null, playerCard, otherRow),
+                HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED);
+        assertCode(useItemExternal(world.token(), "ch_missing_" + suffix, otherRow),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_NOT_FOUND);
+        assertThat(itemStatusOf(otherRow)).as("被拒绝的调用不能消耗物品").isEqualTo(HoldStatuses.HELD);
+    }
+
+    // ==================== 战斗外：施放技能（§39.5） ====================
+
+    /**
+     * 战斗外施放：只扣点 + 写 `SKILL_CAST` 操作日志；**不生成增益、不改生命值**（§39.5 第 6 条）。
+     * 技能定义了持续回合 / 效果行也不影响战斗外——这正是「无战斗数值效果」的判据。
+     */
+    @Test
+    void externalSkillCastDeductsPointsAndLogsWithoutEffects() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "战斗外施法角色");
+        setVitals(characterId, 10, 10, 10, 10, 0);
+        Map<String, Object> skill = createdSkill(admin, "战斗外技能", "PROFESSION", 2, 2,
+                List.of(effect("STRENGTH", 1)));
+        String skillId = skill.get("skillId").toString();
+        String skillName = skill.get("skillName").toString();
+        String rowId = grantAndEquip(world.token(), characterId, skillId);
+
+        Map<String, Object> view = ok(castSkillExternal(world.token(), characterId, rowId),
+                "战斗外施放技能");
+        assertThat(view.keySet()).containsExactlyInAnyOrder(
+                "characterId", "characterSkillId", "skillId", "skillName", "pointType",
+                "costAmount", "pointBefore", "pointAfter");
+        assertThat(view.get("characterId")).isEqualTo(characterId);
+        assertThat(view.get("characterSkillId")).isEqualTo(rowId);
+        assertThat(view.get("skillId")).isEqualTo(skillId);
+        assertThat(view.get("skillName")).isEqualTo(skillName);
+        assertThat(view.get("pointType")).isEqualTo("PROFESSION");
+        assertThat(view.get("costAmount")).isEqualTo(2);
+        assertThat(view.get("pointBefore")).isEqualTo(10);
+        assertThat(view.get("pointAfter")).isEqualTo(8);
+        assertThat(professionOf(characterId)).isEqualTo(8);
+        assertThat(healthOf(characterId)).as("战斗外施放不改生命值").isEqualTo(10);
+        assertThat(jdbc.queryForObject("select count(*) from public.t_battle_buff where source_id = ?",
+                Integer.class, skillId)).as("战斗外施放不生成增益").isZero();
+
+        assertThat(logCount(SKILL_CAST, characterId)).isEqualTo(1);
+        assertThat(lastLogDetail(SKILL_CAST, characterId))
+                .contains("\"skillId\":\"" + skillId + "\"")
+                .contains("\"pointType\":\"PROFESSION\"")
+                .contains("\"costAmount\":2")
+                .contains("\"pointBefore\":10")
+                .contains("\"pointAfter\":8");
+        assertThat(jdbc.queryForObject("select target_type from public.t_operation_log"
+                        + " where action_type = ? and target_id = ?", String.class,
+                SKILL_CAST, characterId)).isEqualTo(TARGET_CHARACTER);
+    }
+
+    /** 不消耗点数（类型空 / 数量 0）→ 点数字段为 null、点数不变；`MIND` 扣心灵点。 */
+    @Test
+    void externalSkillCastNoCostAndMindPoint() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "战斗外点数角色");
+        setVitals(characterId, 10, 10, 10, 10, 5);
+
+        String freeSkill = createdSkill(admin, "免费技能", null, null, 0, List.of())
+                .get("skillId").toString();
+        String freeRow = grantAndEquip(world.token(), characterId, freeSkill);
+        Map<String, Object> free = ok(castSkillExternal(world.token(), characterId, freeRow),
+                "无消耗技能");
+        assertThat(free.get("pointType")).isNull();
+        assertThat(free.get("costAmount")).isEqualTo(0);
+        assertThat(free.get("pointBefore")).isNull();
+        assertThat(free.get("pointAfter")).isNull();
+        assertThat(professionOf(characterId)).isEqualTo(10);
+        assertThat(mindOf(characterId)).isEqualTo(5);
+
+        String mindSkill = createdSkill(admin, "心灵消耗技能", "MIND", 3, 0, List.of())
+                .get("skillId").toString();
+        String mindRow = grantAndEquip(world.token(), characterId, mindSkill);
+        Map<String, Object> mind = ok(castSkillExternal(world.token(), characterId, mindRow),
+                "心灵点技能");
+        assertThat(mind.get("pointType")).isEqualTo("MIND");
+        assertThat(mind.get("pointBefore")).isEqualTo(5);
+        assertThat(mind.get("pointAfter")).isEqualTo(2);
+        assertThat(mindOf(characterId)).isEqualTo(2);
+    }
+
+    /** 战斗外施放的错误码：`40424`（行不存在 / 不属于该卡）、`40423`（定义停用）、`40000`（未装配）、`40937`。 */
+    @Test
+    void externalSkillCastRejectsUnusableRows() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "战斗外施法校验角色");
+        setVitals(characterId, 10, 10, 10, 1, 0);
+
+        assertCode(castSkillExternal(world.token(), characterId, "cs_missing_" + suffix),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_ABILITY_NOT_FOUND);
+
+        String otherCard = newNpcCard(world.token(), "战斗外他人施法");
+        String foreignSkill = createdSkill(admin, "他人技能", null, null, 0, List.of())
+                .get("skillId").toString();
+        String foreignRow = grantAndEquip(world.token(), otherCard, foreignSkill);
+        assertCode(castSkillExternal(world.token(), characterId, foreignRow),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_ABILITY_NOT_FOUND);
+
+        // 定义停用 → 40423
+        String disabledSkill = createdSkill(admin, "战斗外停用技能", null, null, 0, List.of())
+                .get("skillId").toString();
+        String disabledRow = grantAndEquip(world.token(), characterId, disabledSkill);
+        post("/api/skills/" + disabledSkill + "/disable", null, admin);
+        assertCode(castSkillExternal(world.token(), characterId, disabledRow),
+                HttpStatus.NOT_FOUND, ErrorCode.SKILL_NOT_FOUND);
+
+        // 已授予未装配 → 40000
+        String unequipped = createdSkill(admin, "战斗外未装配", null, null, 0, List.of())
+                .get("skillId").toString();
+        String unequippedRow = grantSkill(world.token(), characterId, unequipped);
+        assertCode(castSkillExternal(world.token(), characterId, unequippedRow),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+
+        // 点数不足 → 40937，且点数不变、不写日志
+        String expensive = createdSkill(admin, "战斗外昂贵技能", "PROFESSION", 2, 0, List.of())
+                .get("skillId").toString();
+        String expensiveRow = grantAndEquip(world.token(), characterId, expensive);
+        assertCode(castSkillExternal(world.token(), characterId, expensiveRow),
+                HttpStatus.CONFLICT, ErrorCode.POINT_NOT_ENOUGH);
+        assertThat(professionOf(characterId)).isEqualTo(1);
+        assertThat(logCount(SKILL_CAST, characterId)).isZero();
+    }
+
+    /**
+     * §39.3 的权限矩阵（战斗外技能）：与物品使用同一套判定（卡主 / 该角色进行中战役的店家），
+     * 复用 `CharacterUseAccess`。
+     */
+    @Test
+    void externalSkillCastPermissionMatrix() {
+        World world = newWorld();
+        String admin = adminToken();
+        String player = createUserAndLogin("it_b32_cast_p_" + suffix, Roles.PLAYER);
+        String playerCard = newPlayerCard(player, "玩家施法卡");
+        campaignCharacter(world.campaignId(), playerCard, CombatStatuses.FIGHTABLE);
+        setVitals(playerCard, 10, 10, 10, 10, 0);
+        String skillId = createdSkill(admin, "权限技能", null, null, 0, List.of())
+                .get("skillId").toString();
+        String rowId = grantAndEquip(player, playerCard, skillId);
+
+        assertThat(ok(castSkillExternal(player, playerCard, rowId), "卡主施放").get("skillId"))
+                .isEqualTo(skillId);
+        assertThat(ok(castSkillExternal(world.token(), playerCard, rowId), "本战役店家施放")
+                .get("characterSkillId")).isEqualTo(rowId);
+
+        String otherShop = createShopAndLogin("it_b32_cast_s_" + suffix);
+        String otherPlayer = createUserAndLogin("it_b32_cast_p2_" + suffix, Roles.PLAYER);
+        assertCode(castSkillExternal(otherShop, playerCard, rowId),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertCode(castSkillExternal(otherPlayer, playerCard, rowId),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertCode(castSkillExternal(admin, playerCard, rowId),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertCode(castSkillExternal(null, playerCard, rowId),
+                HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED);
+        assertCode(castSkillExternal(world.token(), "ch_missing_" + suffix, rowId),
+                HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_NOT_FOUND);
+    }
+
+    // ==================== 旧行为不回归 ====================
+
+    /**
+     * 扩了两种 actionType 之后：`MOVE` / `SKILL_DAMAGE` 与非法 actionType（`40000`）、
+     * 写接口的三类权限（玩家 `40300` / 他店 `40302` / 匿名 `401`）行为不变。
+     */
+    @Test
+    void existingActionTypesAndPermissionsUnchanged() {
+        World world = newWorld();
+        String admin = adminToken();
+        Duel duel = newDuel(world, 3217);
+        String skillId = createdSkill(admin, "旧技能伤害", null, null, 0, List.of())
+                .get("skillId").toString();
+        grantAndEquip(world.token(), duel.actorCharacter(), skillId);
+
+        // MOVE：先造位置 / 格子
+        place(duel.actorCharacter(), world.mapId(), 0, 0);
+        jdbc.update("update public.t_map_cell set passable = 1, move_cost = 1"
+                + " where map_id = ? and row_no = 0 and col_no = 1", world.mapId());
+        Map<String, Object> move = ok(move(world.token(), duel.battleId(), duel.actorCc(), 0, 1),
+                "MOVE 仍可用");
+        assertThat(move.get("actionType")).isEqualTo("MOVE");
+        assertThat(move.get("staminaCost")).isEqualTo(1);
+
+        // SKILL_DAMAGE 仍可用（新请求字段 characterItemId 缺省不影响旧行动）
+        Map<String, Object> attack = ok(attack(world.token(), duel.battleId(), duel.actorCc(),
+                duel.targetCc(), skillId), "SKILL_DAMAGE 仍可用");
+        assertThat(attack.get("actionType")).isEqualTo("SKILL_DAMAGE");
+        assertThat(attack.get("itemId")).isNull();
+
+        // 非法 actionType 仍 40000
+        assertCode(post("/api/battles/" + duel.battleId() + "/actions", body(
+                        "actionType", "WEAPON_DAMAGE",
+                        "actorCampaignCharacterId", duel.actorCc(),
+                        "toRowNo", 0, "toColNo", 0), world.token()),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+
+        // 三类权限：玩家 40300、他店 40302、匿名 401
+        String player = createUserAndLogin("it_b32_old_p_" + suffix, Roles.PLAYER);
+        String otherShop = createShopAndLogin("it_b32_old_s_" + suffix);
+        assertCode(useItemActionAs(player, duel, duel.actorCc(), duel.targetCc(), "x"),
+                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+        assertCode(useItemActionAs(otherShop, duel, duel.actorCc(), duel.targetCc(), "x"),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertCode(useItemActionAs(null, duel, duel.actorCc(), duel.targetCc(), "x"),
+                HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED);
+    }
+
+    // ==================== 夹具 ====================
+
+    /** 一套「店家 + 已发布且已上架的剧本 + 战役 + 3×3 地图」。 */
+    private record World(String token, String campaignId, String scenarioId, String mapId) {
+    }
+
+    /** 一场最小战斗：两名 NPC 参战者（行动者甲 / 目标乙）。 */
+    private record Duel(String battleId, String actorCc, String targetCc,
+                        String actorCharacter, String targetCharacter) {
+    }
+
+    private String adminToken() {
+        return createUserAndLogin("it_b32_admin_" + suffix, Roles.ADMIN);
+    }
+
+    private World newWorld() {
+        String token = createShopAndLogin("it_b32_shop_" + suffix);
+        String scenarioId = data(post("/api/scenarios", body(
+                "scenarioName", "批次32剧本_" + UUID.randomUUID(), "scenarioSummary", "自动化测试"), token))
+                .get("scenarioId").toString();
+        String chapterId = data(post("/api/scenarios/" + scenarioId + "/chapters", body(
+                "chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文"), token))
+                .get("chapterId").toString();
+        post("/api/chapters/" + chapterId + "/publish", null, token);
+        post("/api/scenarios/" + scenarioId + "/publish", null, token);
+        String bookshelfId = data(post("/api/bookshelves", body(
+                "bookshelfName", "批次32书架_" + UUID.randomUUID()), token)).get("bookshelfId").toString();
+        post("/api/bookshelves/" + bookshelfId + "/scenarios", body("scenarioId", scenarioId), token);
+        String campaignId = data(post("/api/campaigns", body(
+                "campaignName", "批次32团_" + UUID.randomUUID(), "scenarioId", scenarioId), token))
+                .get("campaignId").toString();
+        String mapId = data(post("/api/maps", body(
+                "chapterId", chapterId, "mapName", "批次32地图_" + UUID.randomUUID(),
+                "rowCount", 3, "colCount", 3, "mapType", "OUTDOOR"), token))
+                .get("mapId").toString();
+        return new World(token, campaignId, scenarioId, mapId);
+    }
+
+    /** 同一剧本下再开一个战役（默认 `PREPARING`；批次 32 的「进行中战役」测试要多种状态）。 */
+    private String newCampaign(World world, String status) {
+        String campaignId = data(post("/api/campaigns", body(
+                "campaignName", "批次32团_" + UUID.randomUUID(), "scenarioId", world.scenarioId()),
+                world.token())).get("campaignId").toString();
+        if (status != null) {
+            jdbc.update("update public.t_campaign set status = ? where campaign_id = ?", status, campaignId);
+        }
+        return campaignId;
+    }
+
+    private String newNpcCard(String token, String name) {
+        return data(post("/api/npc-characters", body("characterName", name + "_" + suffix), token))
+                .get("characterId").toString();
+    }
+
+    private String newPlayerCard(String token, String name) {
+        return data(post("/api/characters", body("characterName", name + "_" + suffix), token))
+                .get("characterId").toString();
+    }
+
+    private String campaignCharacter(String campaignId, String characterId, String combatStatus) {
+        String id = newId("cc");
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_campaign_character"
+                        + " (campaign_character_id, campaign_id, character_id, status, combat_status,"
+                        + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)",
+                id, campaignId, characterId, "ACTIVE", combatStatus, now, now);
+        return id;
+    }
+
+    private Duel newDuel(World world, int seed) {
+        String actorCharacter = newNpcCard(world.token(), "批次32甲");
+        String targetCharacter = newNpcCard(world.token(), "批次32乙");
+        String actorCc = campaignCharacter(world.campaignId(), actorCharacter, CombatStatuses.FIGHTABLE);
+        String targetCc = campaignCharacter(world.campaignId(), targetCharacter, CombatStatuses.FIGHTABLE);
+        String battleId = startBattle(world, seed);
+        addParticipant(world.token(), battleId, actorCc);
+        addParticipant(world.token(), battleId, targetCc);
+        return new Duel(battleId, actorCc, targetCc, actorCharacter, targetCharacter);
+    }
+
+    private String startBattle(World world, int seed) {
+        ResponseEntity<Map> resp = post("/api/campaigns/" + world.campaignId() + "/battles",
+                body("mapId", world.mapId(), "randomSeed", seed), world.token());
+        assertThat(resp.getStatusCode()).as("建战斗应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("battleId").toString();
+    }
+
+    private void addParticipant(String token, String battleId, String campaignCharacterId) {
+        ResponseEntity<Map> resp = post("/api/battles/" + battleId + "/participants",
+                body("campaignCharacterId", campaignCharacterId), token);
+        assertThat(resp.getStatusCode()).as("加参战者应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+    }
+
+    // ---------- 数值 / 位置（本批无写接口的列） ----------
+
+    /** 数值列（建卡接口不收上限 / 当前值 / 点数）。 */
+    private void setVitals(String characterId, int constitution, int healthPoint, int maxHealthPoint,
+                           int professionPoint, int mindPoint) {
+        jdbc.update("update public.t_character set level = 1, constitution = ?, health_point = ?,"
+                        + " max_health_point = ?, profession_point = ?, mind_point = ?, updated_at = ?"
+                        + " where character_id = ?",
+                constitution, healthPoint, maxHealthPoint, professionPoint, mindPoint,
+                LocalDateTime.now(), characterId);
+    }
+
+    private void place(String characterId, String mapId, int rowNo, int colNo) {
+        jdbc.update("insert into public.t_character_position"
+                        + " (position_id, character_id, map_id, row_no, col_no, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?, ?, ?)",
+                newId("p"), characterId, mapId, rowNo, colNo, "ON_MAP",
+                LocalDateTime.now(), LocalDateTime.now());
+    }
+
+    // ---------- 物品定义 / 持有行 ----------
+
+    private ResponseEntity<Map> createItem(String admin, String name, String itemType,
+                                           Integer healAmount, Integer stackable) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("itemName", name + "_" + suffix);
+        body.put("itemType", itemType);
+        body.put("volume", 0);
+        if (healAmount != null) {
+            body.put("healAmount", healAmount);
+        }
+        if (stackable != null) {
+            body.put("stackable", stackable);
+        }
+        return post("/api/items", body, admin);
+    }
+
+    private Map<String, Object> createdItem(String admin, String name, String itemType,
+                                            Integer healAmount, Integer stackable) {
+        return ok(createItem(admin, name, itemType, healAmount, stackable), "建物品应当成功");
+    }
+
+    /** 角色身上的物品行：`status = HELD`，`equipSlot = null` = 散放（本批无「使用」以外的写接口要求）。 */
+    private String addCharacterItem(String characterId, String itemId, int quantity, String equipSlot,
+                                    String status) {
+        String id = newId("ci");
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_character_item"
+                        + " (character_item_id, character_id, item_id, equip_slot, quantity, status,"
+                        + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
+                id, characterId, itemId, equipSlot, quantity, status, now, now);
+        return id;
+    }
+
+    // ---------- 技能定义 / 角色技能行 ----------
+
+    private ResponseEntity<Map> createSkill(String admin, String name, String pointType,
+                                            Integer costAmount, Integer duration,
+                                            List<Map<String, Object>> effects) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("skillName", name + "_" + suffix);
+        body.put("skillType", "ACTIVE");
+        body.put("skillLevel", 1);
+        if (pointType != null) {
+            body.put("costPointType", pointType);
+            body.put("costAmount", costAmount);
+        }
+        if (duration != null) {
+            body.put("buffDurationRounds", duration);
+        }
+        body.put("effects", effects);
+        return post("/api/skills", body, admin);
+    }
+
+    private Map<String, Object> createdSkill(String admin, String name, String pointType,
+                                             Integer costAmount, Integer duration,
+                                             List<Map<String, Object>> effects) {
+        return ok(createSkill(admin, name, pointType, costAmount, duration, effects), "建技能应当成功");
+    }
+
+    private String grantSkill(String token, String characterId, String skillId) {
+        ResponseEntity<Map> resp = post("/api/characters/" + characterId + "/skills",
+                body("skillId", skillId), token);
+        assertThat(resp.getStatusCode()).as("授予技能应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("characterSkillId").toString();
+    }
+
+    private String grantAndEquip(String token, String characterId, String skillId) {
+        String rowId = grantSkill(token, characterId, skillId);
+        ResponseEntity<Map> resp = post("/api/characters/" + characterId + "/skills/" + rowId + "/equip",
+                null, token);
+        assertThat(resp.getStatusCode()).as("装配技能应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return rowId;
+    }
+
+    private Map<String, Object> effect(String attrCode, int numValue) {
+        return Map.of("attrCode", attrCode, "numValue", numValue);
+    }
+
+    // ---------- 行动 / 端点 ----------
+
+    private ResponseEntity<Map> useItemAction(World world, Duel duel, String actorCc, String targetCc,
+                                              String characterItemId) {
+        return useItemActionAs(world.token(), duel, actorCc, targetCc, characterItemId);
+    }
+
+    private ResponseEntity<Map> useItemActionAs(String token, Duel duel, String actorCc, String targetCc,
+                                                String characterItemId) {
+        return post("/api/battles/" + duel.battleId() + "/actions", body(
+                "actionType", ITEM_USE,
+                "actorCampaignCharacterId", actorCc,
+                "targetCampaignCharacterId", targetCc,
+                "characterItemId", characterItemId), token);
+    }
+
+    private ResponseEntity<Map> castSkillAction(World world, Duel duel, String actorCc, String targetCc,
+                                                String skillId) {
+        return post("/api/battles/" + duel.battleId() + "/actions", body(
+                "actionType", SKILL_CAST,
+                "actorCampaignCharacterId", actorCc,
+                "targetCampaignCharacterId", targetCc,
+                "skillId", skillId), world.token());
+    }
+
+    private ResponseEntity<Map> attack(String token, String battleId, String actorCc,
+                                       String targetCc, String skillId) {
+        return post("/api/battles/" + battleId + "/actions", body(
+                "actionType", "SKILL_DAMAGE",
+                "actorCampaignCharacterId", actorCc,
+                "targetCampaignCharacterId", targetCc,
+                "skillId", skillId), token);
+    }
+
+    private ResponseEntity<Map> move(String token, String battleId, String actorCc, int rowNo, int colNo) {
+        return post("/api/battles/" + battleId + "/actions", body(
+                "actionType", "MOVE",
+                "actorCampaignCharacterId", actorCc,
+                "toRowNo", rowNo,
+                "toColNo", colNo), token);
+    }
+
+    private ResponseEntity<Map> useItemExternal(String token, String characterId, String characterItemId) {
+        return post("/api/characters/" + characterId + "/items/" + characterItemId + "/use", null, token);
+    }
+
+    private ResponseEntity<Map> castSkillExternal(String token, String characterId,
+                                                  String characterSkillId) {
+        return post("/api/characters/" + characterId + "/skills/" + characterSkillId + "/cast",
+                null, token);
+    }
+
+    // ---------- 读库断言 ----------
+
+    private String participantIdOf(String battleId, String campaignCharacterId) {
+        return jdbc.queryForObject("select participant_id from public.t_battle_participant"
+                        + " where battle_id = ? and campaign_character_id = ?",
+                String.class, battleId, campaignCharacterId);
+    }
+
+    private Integer healthOf(String characterId) {
+        return jdbc.queryForObject("select health_point from public.t_character where character_id = ?",
+                Integer.class, characterId);
+    }
+
+    private Integer professionOf(String characterId) {
+        return jdbc.queryForObject("select profession_point from public.t_character where character_id = ?",
+                Integer.class, characterId);
+    }
+
+    private Integer mindOf(String characterId) {
+        return jdbc.queryForObject("select mind_point from public.t_character where character_id = ?",
+                Integer.class, characterId);
+    }
+
+    private String combatStatusOf(String campaignCharacterId) {
+        return jdbc.queryForObject("select combat_status from public.t_campaign_character"
+                + " where campaign_character_id = ?", String.class, campaignCharacterId);
+    }
+
+    private String itemStatusOf(String characterItemId) {
+        return jdbc.queryForObject("select status from public.t_character_item"
+                + " where character_item_id = ?", String.class, characterItemId);
+    }
+
+    private Integer itemQuantityOf(String characterItemId) {
+        return jdbc.queryForObject("select quantity from public.t_character_item"
+                + " where character_item_id = ?", Integer.class, characterItemId);
+    }
+
+    private String itemSlotOf(String characterItemId) {
+        return jdbc.queryForObject("select equip_slot from public.t_character_item"
+                + " where character_item_id = ?", String.class, characterItemId);
+    }
+
+    private int logCount(String actionType, String targetId) {
+        return jdbc.queryForObject("select count(*) from public.t_operation_log"
+                + " where action_type = ? and target_id = ?", Integer.class, actionType, targetId);
+    }
+
+    private String lastLogDetail(String actionType, String targetId) {
+        List<String> details = jdbc.queryForList("select detail from public.t_operation_log"
+                        + " where action_type = ? and target_id = ? order by created_at desc, log_id desc",
+                String.class, actionType, targetId);
+        return details.isEmpty() ? null : details.get(0);
+    }
+
+    // ---------- 小工具 ----------
+
+    private Map<String, Object> ok(ResponseEntity<Map> resp, String message) {
+        assertThat(resp.getStatusCode()).as(message + "（body=%s）", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp);
+    }
+
+    private void assertCode(ResponseEntity<Map> resp, HttpStatus status, ErrorCode code) {
+        assertThat(resp.getStatusCode()).as("HTTP 状态码（body=%s）", resp.getBody()).isEqualTo(status);
+        assertThat(resp.getBody()).as("统一响应包装").isNotNull();
+        assertThat(resp.getBody().get("code")).as("错误码（body=%s）", resp.getBody()).isEqualTo(code.code());
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> listOf(Map<String, Object> view, String field) {
+        Object value = view.get(field);
+        assertThat(value).as("字段 %s 应当是数组", field).isInstanceOf(List.class);
+        return (List<Map<String, Object>>) value;
+    }
+
+    /** 可变 body：{@code Map.of} 不收 null，而"不传某个可选字段"正是这里要表达的东西。 */
+    private Map<String, Object> body(Object... keyValues) {
+        Map<String, Object> body = new HashMap<>();
+        for (int i = 0; i < keyValues.length; i += 2) {
+            if (keyValues[i + 1] != null) {
+                body.put((String) keyValues[i], keyValues[i + 1]);
+            }
+        }
+        return body;
+    }
+
+    private String newId(String prefix) {
+        return (prefix + UUID.randomUUID().toString().replace("-", "")).substring(0, 32);
+    }
+}

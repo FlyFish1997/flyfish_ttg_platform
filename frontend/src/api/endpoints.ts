@@ -31,6 +31,7 @@ import type {
   DictItemView,
   ExpAdjustView,
   ItemUpsertRequest,
+  ItemUseView,
   ItemView,
   JoinedCampaignView,
   MapBuildingDetailView,
@@ -64,6 +65,7 @@ import type {
   ShopGroupView,
   ShopItemView,
   ShopPriceRowView,
+  SkillCastView,
   SkillView,
   TalentView,
   TokenResponse,
@@ -884,8 +886,9 @@ export const campaignCharacterApi = {
  * **写接口全部是「该战役的店家 / 管理员」**（`@PreAuthorize` → 玩家调拿 `40300`），
  * 读接口登录即可、按战役可见性判（增益查询玩家也能读）。
  *
- * ⚠️ **战斗控制台界面只做 `MOVE`**：`SKILL_DAMAGE` 需要 `skillId`，而「技能施放」端点本批未做
- * （契约 §38.1「不做技能施放与物品使用」→ 待办 **D53**），所以**界面留位、不放假输入**。
+ * ⚠️ **战斗控制台界面本批支持 `MOVE` / `ITEM_USE` / `SKILL_CAST`**（批次 32 · §39.3）：
+ * `ITEM_USE` 用新请求字段 `characterItemId`、`SKILL_CAST` 用既有 `skillId`，两者都要求
+ * `targetCampaignCharacterId`。`SKILL_DAMAGE`（伤害）仍只留位——本批只做**增益型施放**、不产伤害；
  * `WEAPON_DAMAGE` 批次 8 起就返回 `40000`。
  */
 export const battleApi = {
@@ -906,16 +909,25 @@ export const battleApi = {
   initiative: (battleId: string) =>
     http.post<BattleParticipantView[]>(`/api/battles/${battleId}/initiative`),
 
-  /** 执行一次行动：本批界面只发 `MOVE`（要坐标）。返回该次行动的结果。 */
+  /**
+   * 执行一次行动。批次 32（§39.3）起 `actionType` 从 `{MOVE, SKILL_DAMAGE}` 扩到
+   * `{MOVE, SKILL_DAMAGE, ITEM_USE, SKILL_CAST}`：
+   * - `ITEM_USE`：`actorCampaignCharacterId` / `targetCampaignCharacterId` / `characterItemId` 必填；
+   * - `SKILL_CAST`：`actorCampaignCharacterId` / `targetCampaignCharacterId` / `skillId` 必填
+   *   （技能须由行动者角色**已装配**，且定义 `buffDurationRounds ≥ 1` 且有可施放效果行）。
+   * 返回该次行动的结果（`ITEM_USE` 带 `itemId` 与目标治疗前后生命值）。
+   */
   act: (
     battleId: string,
     body: {
-      actionType: 'MOVE' | 'SKILL_DAMAGE'
+      actionType: 'MOVE' | 'SKILL_DAMAGE' | 'ITEM_USE' | 'SKILL_CAST'
       actorCampaignCharacterId: string
       toRowNo?: number
       toColNo?: number
       targetCampaignCharacterId?: string
       skillId?: string
+      /** `ITEM_USE` 专用（契约 §39.3 的新请求字段）：行动者身上要使用的那件 `characterItemId`。 */
+      characterItemId?: string
     }
   ) => http.post<BattleActionView>(`/api/battles/${battleId}/actions`, body),
 
@@ -1032,7 +1044,20 @@ export const characterItemApi = {
 
   /** 移除（丢弃）→ `status = REMOVED` **且同时清空槽位**；移除背包时还有散放物品 → `40016`。 */
   remove: (characterId: string, characterItemId: string) =>
-    http.post<unknown>(`/api/characters/${characterId}/items/${characterItemId}/remove`)
+    http.post<unknown>(`/api/characters/${characterId}/items/${characterItemId}/remove`),
+
+  /**
+   * **战斗外使用消耗品**（契约 **§39.3-B / §39.4**，批次 32 · D53）：目标 = **该角色本人**。
+   *
+   * 权限 = 卡主（NPC 卡主 = 店家）或该角色**进行中战役**（`PREPARING` / `ONGOING`）的店家 / 管理员，
+   * 其它人 → `40302`；物品必须是启用定义、`CONSUMABLE` 且 `healAmount ≥ 1`（否则 `40018`）；
+   * 角色物品行必须存在且属于该角色、`HELD`、数量 ≥ 1（否则 `40416`）。
+   *
+   * 消耗 1 件 + 治疗（封顶最大生命）；治疗后生命 > 0 时把所有**进行中战役**的 `UNFIGHTABLE` 行置
+   * `FIGHTABLE`，并写 1 条操作日志（`ITEM_USE`）。返回 {@link ItemUseView}。
+   */
+  use: (characterId: string, characterItemId: string) =>
+    http.post<ItemUseView>(`/api/characters/${characterId}/items/${characterItemId}/use`)
 }
 
 /**
@@ -1088,7 +1113,18 @@ export const characterAbilityApi = {
    * RACE / PROFESSION 来源行置失效（天赋）/ 拆下（技能）；`MANUAL` 行不动。返回与 {@link get} 同一形状。
    */
   refresh: (characterId: string) =>
-    http.post<CharacterAbilitiesView>(`/api/characters/${characterId}/abilities/refresh`)
+    http.post<CharacterAbilitiesView>(`/api/characters/${characterId}/abilities/refresh`),
+
+  /**
+   * **战斗外施放技能**（契约 **§39.3-B / §39.5**，批次 32 · D53）：只扣点 + 写操作日志，
+   * **不生成增益、不改生命值**（跨战斗的持续状态登记 D56）。
+   *
+   * 权限同 {@link characterItemApi.use}（卡主 / 进行中战役的店家 / 管理员，否则 `40302`）；
+   * 技能定义必须存在且启用（`40423`）、角色已拥有且 `EQUIPPED`（否则 `40000`）；
+   * 点数不足 → `40937`；扣到 0 为止，不为负。返回 {@link SkillCastView}。
+   */
+  skillCast: (characterId: string, characterSkillId: string) =>
+    http.post<SkillCastView>(`/api/characters/${characterId}/skills/${characterSkillId}/cast`)
 }
 
 /**

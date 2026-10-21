@@ -24,6 +24,8 @@ import type { ItemUpsertRequest, ItemView } from '../../api/types'
  *    选了类型「货币」就**自动**提交 `isCurrency = 1`，并锁定「体积 = 0、可堆叠 = 1」、
  *    部位 / 容量保持为空；其它类型恒提交 `isCurrency = 0`。后端 PUT 是**整体替换**，
  *    所以编辑货币物品时也必须带上 `isCurrency = 1`（本页由类型推导，天然满足）。
+ * 6. **治疗量（批次 32 · §39.2 / §39.7）**：`healAmount` **仅消耗品可 > 0**（1~999），
+ *    `0` / 空 = 不治疗；其它类型**必须 0 / 空**（否则后端 `40000`）。表单按类型禁用并自动置 0。
  *
  * 路由：`/items`，`meta.adminOnly`（玩家 / 店家敲 URL 会被守卫挡回自己的首页，见 `router/index.ts`）。
  */
@@ -96,6 +98,8 @@ const rowViews = computed(() =>
     stackableLabel: it.stackable === 1 ? '可堆叠' : '不可堆叠',
     /** 货币行显示「货币」标签（批次 25 · §32.2；后端 `isCurrency` 缺失时按 `itemType` 兜底）。 */
     isCurrency: it.isCurrency === 1 || it.itemType === 'CURRENCY',
+    /** 治疗量（批次 32 · §39.2）：只有消耗品可 > 0；`null` / 0 = 不治疗，显示「—」。 */
+    healLabel: it.healAmount !== null && it.healAmount !== undefined && it.healAmount > 0 ? String(it.healAmount) : '—',
     effectsLabel:
       it.effects.length === 0
         ? '—'
@@ -143,6 +147,8 @@ interface ItemForm {
   armorPart: string
   volume: number | undefined
   capacity: number | undefined
+  /** 治疗量（批次 32 · §39.2）：仅消耗品可 > 0；其它类型固定 0。 */
+  healAmount: number | undefined
   stackable: number
   itemDesc: string
   effectDesc: string
@@ -161,6 +167,7 @@ const form = reactive<ItemForm>({
   armorPart: '',
   volume: 0,
   capacity: undefined,
+  healAmount: 0,
   stackable: 0,
   itemDesc: '',
   effectDesc: '',
@@ -172,6 +179,8 @@ const isArmor = computed(() => form.itemType === 'ARMOR')
 const isBackpack = computed(() => form.itemType === 'BACKPACK')
 /** 货币物品（批次 25 · §32.2）：体积恒 0、必须可堆叠、不可装备（部位 / 容量为空）。 */
 const isCurrency = computed(() => form.itemType === 'CURRENCY')
+/** 消耗品（批次 32 · §39.2）：**唯一**允许填治疗量 > 0 的类型。 */
+const isConsumable = computed(() => form.itemType === 'CONSUMABLE')
 
 function resetForm(): void {
   form.itemName = ''
@@ -179,6 +188,7 @@ function resetForm(): void {
   form.armorPart = ''
   form.volume = 0
   form.capacity = undefined
+  form.healAmount = 0
   form.stackable = 0
   form.itemDesc = ''
   form.effectDesc = ''
@@ -201,6 +211,7 @@ async function openEdit(row: ItemView): Promise<void> {
   form.armorPart = row.armorPart ?? ''
   form.volume = row.volume
   form.capacity = row.capacity ?? undefined
+  form.healAmount = row.healAmount ?? 0
   form.stackable = row.stackable
   form.itemDesc = row.itemDesc ?? ''
   form.effectDesc = row.effectDesc ?? ''
@@ -212,6 +223,8 @@ async function openEdit(row: ItemView): Promise<void> {
     form.armorPart = fresh.armorPart ?? ''
     form.volume = fresh.volume
     form.capacity = fresh.capacity ?? undefined
+    // 批次 32（§39.2）：治疗量只在消耗品上合法；非消耗品的旧值（数据异常）不展示成可提交的值
+    form.healAmount = fresh.itemType === 'CONSUMABLE' ? fresh.healAmount ?? 0 : 0
     form.stackable = fresh.stackable
     form.itemDesc = fresh.itemDesc ?? ''
     form.effectDesc = fresh.effectDesc ?? ''
@@ -234,6 +247,10 @@ function onTypeChange(): void {
   }
   if (!isBackpack.value) {
     form.capacity = undefined
+  }
+  // 批次 32（§39.2）：非消耗品必须没有治疗量——切类型时立刻置 0（否则带着旧值提交必被 40000）
+  if (!isConsumable.value) {
+    form.healAmount = 0
   }
   if (isCurrency.value) {
     form.volume = 0
@@ -297,6 +314,17 @@ function validateForm(): string {
       return '背包容量必须是 ≥ 0 的整数'
     }
   }
+  // 批次 32（§39.2）：治疗量仅消耗品可 > 0（0 / 空 = 不治疗）；其它类型必须 0 / 空。
+  if (form.healAmount !== undefined && form.healAmount !== null && !Number.isFinite(form.healAmount)) {
+    return '治疗量必须是整数'
+  }
+  const heal = form.healAmount ?? 0
+  if (!isConsumable.value && heal !== 0) {
+    return '只有「消耗品」可以填治疗量（其它类型必须为 0）'
+  }
+  if (isConsumable.value && (!Number.isInteger(heal) || heal < 0 || heal > 999)) {
+    return '治疗量必须是 0~999 的整数（0 = 不治疗；契约 §39.2）'
+  }
   const seen = new Set<string>()
   for (const [index, effect] of form.effects.entries()) {
     if (!effect.attrCode) {
@@ -338,6 +366,8 @@ async function submit(): Promise<void> {
     armorPart: form.itemType === 'ARMOR' ? form.armorPart : null,
     volume: Number(form.volume),
     capacity: form.itemType === 'BACKPACK' ? Number(form.capacity) : null,
+    // 批次 32（§39.2）：治疗量仅消耗品可 > 0；其它类型显式提交 0（PUT 整体替换，漏字段会留下旧值）
+    healAmount: isConsumable.value ? Number(form.healAmount ?? 0) : 0,
     itemDesc: form.itemDesc.trim() || null,
     effectDesc: form.effectDesc.trim() || null,
     stackable: form.stackable,
@@ -490,6 +520,12 @@ onMounted(() => {
             <span data-testid="item-stackable">{{ row.stackableLabel }}</span>
           </template>
         </el-table-column>
+        <!-- 批次 32（§39.2 / §39.7）：治疗量（仅消耗品可 > 0；0 / 空 = 不治疗，显示「—」） -->
+        <el-table-column label="治疗量" width="90">
+          <template #default="{ row }">
+            <span data-testid="item-heal-amount">{{ row.healLabel }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="效果（属性 修正）" min-width="180">
           <template #default="{ row }">
             <span data-testid="item-effects">{{ row.effectsLabel }}</span>
@@ -536,6 +572,7 @@ onMounted(() => {
         防具必须填部位、背包必须填容量，其它类型的这两个字段必须为空，否则后端回 40000。
         类型选「货币」= 货币物品（批次 25 · §32.2）：体积固定 0、必须可堆叠、不可装备，提交 `isCurrency = 1`；
         其它类型恒提交 `isCurrency = 0`。数值效果取字典 CHAR_ATTR，本批只存不算（不参与战斗计算）。
+        「治疗量」（批次 32 · §39.2）只有消耗品可填（1~999，0 = 不治疗），其它类型固定 0；战斗外「使用」只治疗本人。
       </el-text>
     </el-card>
 
@@ -603,6 +640,31 @@ onMounted(() => {
             货币物品必须可堆叠（已锁定）
           </el-text>
           <el-text v-else size="small" type="info" class="tip">可堆叠物品不得装上装备槽（40015），只能放背包</el-text>
+        </el-form-item>
+
+        <!-- 批次 32（§39.2 / §39.7）：治疗量只对「消耗品」开放；其它类型锁定 0（契约要求必须 0 / 空） -->
+        <el-form-item label="治疗量">
+          <!--
+            `:key` 不是装饰：`el-input-number` 只在 onMounted 写 `aria-disabled`，字段从 disabled
+            变 enabled 后 ARIA 可能停在 true（与批次 29 的 `skill-form-cost-amount` 同一个坑）。
+            按「是否消耗品」重挂载，让真人输入与 Playwright 的 enabled 判定都拿到正确语义。
+          -->
+          <el-input-number
+            :key="isConsumable ? 'heal-on' : 'heal-off'"
+            v-model="form.healAmount"
+            :min="0"
+            :max="999"
+            :step="1"
+            :precision="0"
+            :disabled="!isConsumable"
+            data-testid="item-heal-amount-input"
+          />
+          <el-text v-if="isConsumable" size="small" type="info" class="tip" data-testid="item-heal-amount-tip">
+            使用该消耗品时恢复的生命值（1~999；0 = 不治疗，满血使用也会消耗 1 件）
+          </el-text>
+          <el-text v-else size="small" type="info" class="tip" data-testid="item-heal-amount-locked-tip">
+            只有「消耗品」可以填治疗量；当前类型固定为 0（已锁定）
+          </el-text>
         </el-form-item>
 
         <el-form-item label="物品描述">
