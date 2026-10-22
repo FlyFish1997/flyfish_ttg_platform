@@ -199,8 +199,8 @@ export interface WorldviewShareView {
 }
 
 /**
- * 剧本的世界观视图：草稿 → `LIVE`（实时）；已发布 / 已归档 → `SNAPSHOT`（发布时快照）；未挂 → `NONE`。
- * 快照之后世界观怎么改都不影响这里（契约 §42.4.3）。
+ * 剧本的世界观视图：**有快照 → `SNAPSHOT`**（含已回退草稿的剧本，冻结不与剧本状态机联动）；
+ * 无快照且已挂 → `LIVE`（实时）；未挂 → `NONE`。快照之后世界观怎么改都不影响这里（契约 §42.4.3 / §42.4.4）。
  */
 export interface ScenarioWorldviewView {
   source: 'NONE' | 'LIVE' | 'SNAPSHOT'
