@@ -374,6 +374,34 @@
       "cardinality": "1:N",
       "via": "T_PROFESSION_ABILITY.profession_id",
       "label": "自带能力清单"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_WORLDVIEW",
+      "cardinality": "1:N",
+      "via": "T_WORLDVIEW.creator_id",
+      "label": "创建世界观"
+    },
+    {
+      "parent": "T_WORLDVIEW",
+      "child": "T_SCENARIO",
+      "cardinality": "1:N",
+      "via": "T_SCENARIO.worldview_id",
+      "label": "被剧本挂载"
+    },
+    {
+      "parent": "T_WORLDVIEW",
+      "child": "T_WORLDVIEW_SHARE",
+      "cardinality": "1:N",
+      "via": "T_WORLDVIEW_SHARE.worldview_id",
+      "label": "授权给店家"
+    },
+    {
+      "parent": "T_SCENARIO",
+      "child": "T_SCENARIO_WORLDVIEW_SNAPSHOT",
+      "cardinality": "1:1",
+      "via": "T_SCENARIO_WORLDVIEW_SNAPSHOT.scenario_id",
+      "label": "发布时的世界观快照"
     }
   ]
 }

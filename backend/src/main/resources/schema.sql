@@ -1267,11 +1267,48 @@ create index if not exists idx_t_scenario_share_01 on public.t_scenario_share (t
 
 create unique index if not exists uq_t_scenario_share on public.t_scenario_share (scenario_id, to_user_id);
 
+-- ======== t-scenario-worldview-snapshot.json ========
+create table if not exists public.t_scenario_worldview_snapshot (
+    snapshot_id varchar(32) not null,
+    scenario_id varchar(32),
+    worldview_id varchar(32),
+    worldview_title varchar(200),
+    worldview_content varchar(20000),
+    creator_id varchar(32),
+    worldview_updated_at timestamp,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_scenario_worldview_snapshot is '剧本世界观快照（剧本首次发布时抄一份；之后世界观怎么改都不影响已发布剧本，剧本回退草稿也不解冻）';
+comment on column public.t_scenario_worldview_snapshot.snapshot_id is '快照ID';
+comment on column public.t_scenario_worldview_snapshot.scenario_id is '所属剧本（存剧本的 scenario_id；一个剧本最多一份快照，唯一）';
+comment on column public.t_scenario_worldview_snapshot.worldview_id is '快照来源世界观（存世界观的 worldview_id）';
+comment on column public.t_scenario_worldview_snapshot.worldview_title is '快照时的标题';
+comment on column public.t_scenario_worldview_snapshot.worldview_content is '快照时的正文（纯文本，允许 Markdown）';
+comment on column public.t_scenario_worldview_snapshot.creator_id is '快照时的世界观创建者（存 user_id）';
+comment on column public.t_scenario_worldview_snapshot.worldview_updated_at is '快照时的版本时间（= 快照那一刻世界观的 updated_at）';
+comment on column public.t_scenario_worldview_snapshot.created_at is '创建时间（= 剧本发布时刻）';
+comment on column public.t_scenario_worldview_snapshot.updated_at is '最后修改时间';
+comment on column public.t_scenario_worldview_snapshot.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_scenario_worldview_snapshot.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_scenario_worldview_snapshot.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_scenario_worldview_snapshot add constraint if not exists pk_t_scenario_worldview_snapshot primary key (snapshot_id);
+
+create unique index if not exists uq_t_scenario_worldview_snapshot on public.t_scenario_worldview_snapshot (scenario_id);
+
+create index if not exists idx_t_scenario_worldview_snapshot_02 on public.t_scenario_worldview_snapshot (worldview_id);
+
 -- ======== t-scenario.json ========
 create table if not exists public.t_scenario (
     scenario_id varchar(32) not null,
     scenario_name varchar(200),
     scenario_summary varchar(1000),
+    worldview_id varchar(32),
     creator_id varchar(32),
     status varchar(64),
     created_at timestamp,
@@ -1285,6 +1322,7 @@ comment on table public.t_scenario is '剧本（多个章节构成一个剧本�
 comment on column public.t_scenario.scenario_id is '剧本ID';
 comment on column public.t_scenario.scenario_name is '剧本名';
 comment on column public.t_scenario.scenario_summary is '剧本简介';
+comment on column public.t_scenario.worldview_id is '挂载的世界观（可空；存世界观的 worldview_id。首次发布时锁死，回退草稿也不解冻）';
 comment on column public.t_scenario.creator_id is '创建人（存用户表里的 user_id）';
 comment on column public.t_scenario.status is '状态：草稿 / 已发布 / 已归档（取字典 SCENARIO_STATUS）';
 comment on column public.t_scenario.created_at is '创建时间';
@@ -1643,6 +1681,68 @@ alter table public.t_warehouse add constraint if not exists pk_t_warehouse prima
 
 create unique index if not exists uq_t_warehouse_user_id on public.t_warehouse (user_id);
 
+-- ======== t-worldview-share.json ========
+create table if not exists public.t_worldview_share (
+    share_id varchar(32) not null,
+    worldview_id varchar(32),
+    from_user_id varchar(32),
+    to_user_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_worldview_share is '世界观授权（创建者把世界观授权给同组店家，让对方在自己剧本里挂载）';
+comment on column public.t_worldview_share.share_id is '授权记录ID';
+comment on column public.t_worldview_share.worldview_id is '被授权世界观（存世界观的 worldview_id）';
+comment on column public.t_worldview_share.from_user_id is '授权者（存用户表的 user_id，通常就是创建者；读取时要求等于当前创建者）';
+comment on column public.t_worldview_share.to_user_id is '被授权者（存用户表的 user_id；必须是同组店家）';
+comment on column public.t_worldview_share.status is '状态：有效 / 已撤回（取字典 SHARE_STATUS）';
+comment on column public.t_worldview_share.created_at is '创建时间';
+comment on column public.t_worldview_share.updated_at is '最后修改时间';
+comment on column public.t_worldview_share.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_worldview_share.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_worldview_share.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_worldview_share add constraint if not exists pk_t_worldview_share primary key (share_id);
+
+create index if not exists idx_t_worldview_share_01 on public.t_worldview_share (to_user_id);
+
+create unique index if not exists uq_t_worldview_share on public.t_worldview_share (worldview_id, to_user_id);
+
+-- ======== t-worldview.json ========
+create table if not exists public.t_worldview (
+    worldview_id varchar(32) not null,
+    worldview_title varchar(200),
+    worldview_content varchar(20000),
+    creator_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_worldview is '世界观（店家自建、可被多个剧本挂载；剧本发布时存快照，本表内容之后仍可编辑）';
+comment on column public.t_worldview.worldview_id is '世界观ID';
+comment on column public.t_worldview.worldview_title is '世界观标题';
+comment on column public.t_worldview.worldview_content is '世界观正文（纯文本，允许 Markdown；上限 20000 字符）';
+comment on column public.t_worldview.creator_id is '创建者（存用户表里的 user_id；转让后改这一列）';
+comment on column public.t_worldview.status is '状态：启用 / 停用（取字典 WORLDVIEW_STATUS；停用后已挂剧本继续可用、不能新挂）';
+comment on column public.t_worldview.created_at is '创建时间';
+comment on column public.t_worldview.updated_at is '最后修改时间（同时是快照里的「版本时间」）';
+comment on column public.t_worldview.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_worldview.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_worldview.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_worldview add constraint if not exists pk_t_worldview primary key (worldview_id);
+
+create index if not exists idx_t_worldview_01 on public.t_worldview (creator_id);
+
 -- ======== manual/constraints.sql（人工维护，ctdutil 表达不了的约束）========
 -- ctdutil 表达不了的约束，人工维护。**本项目禁止使用外键**（全局口径，见 README 约定 7）。
 -- 本文件由 tools/schema/generate.mjs 追加到生成的 schema.sql 末尾；
@@ -1833,6 +1933,16 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_SHARE_STATUS_REVOKED', 'SHARE_STATUS', 'REVOKED', '已撤回', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'SHARE_STATUS' and item_code = 'REVOKED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_WORLDVIEW_STATUS_ENABLED', 'WORLDVIEW_STATUS', 'ENABLED', '启用', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'WORLDVIEW_STATUS' and item_code = 'ENABLED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_WORLDVIEW_STATUS_DISABLED', 'WORLDVIEW_STATUS', 'DISABLED', '停用', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'WORLDVIEW_STATUS' and item_code = 'DISABLED');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)

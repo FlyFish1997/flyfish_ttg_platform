@@ -92,6 +92,8 @@ export interface ScenarioView {
   scenarioId: string
   scenarioName: string
   scenarioSummary: string | null
+  /** 批次 35（契约 §42）：挂载的世界观；未挂为 null。剧本发布后锁死。 */
+  worldviewId: string | null
   creatorId: string
   status: string
   createdAt: string | null
@@ -172,6 +174,41 @@ export interface SharedToMeView {
   scenarioName: string | null
   fromUserId: string
   status: string
+}
+
+// ---------- 世界观（批次 35 / D31） ----------
+
+/** 世界观：店家自建、纯文本（允许 Markdown，前端按纯文本展示）。 */
+export interface WorldviewView {
+  worldviewId: string
+  worldviewTitle: string
+  worldviewContent: string | null
+  creatorId: string
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 世界观授权记录（只给创建者看）。 */
+export interface WorldviewShareView {
+  shareId: string
+  worldviewId: string
+  toUserId: string
+  status: string
+  createdAt: string | null
+}
+
+/**
+ * 剧本的世界观视图：草稿 → `LIVE`（实时）；已发布 / 已归档 → `SNAPSHOT`（发布时快照）；未挂 → `NONE`。
+ * 快照之后世界观怎么改都不影响这里（契约 §42.4.3）。
+ */
+export interface ScenarioWorldviewView {
+  source: 'NONE' | 'LIVE' | 'SNAPSHOT'
+  worldviewId: string | null
+  worldviewTitle: string | null
+  worldviewContent: string | null
+  creatorId: string | null
+  versionTime: string | null
 }
 
 // ---------- NPC 角色卡 ----------

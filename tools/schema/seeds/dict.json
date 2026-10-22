@@ -112,6 +112,15 @@
       ]
     },
     {
+      "_typeName": "世界观状态",
+      "_typeName注意": "只有「启用 / 停用」两态：停用 = 不能新挂载到剧本，已挂的剧本与已生成的快照不受影响；不提供物理删除（约定 2）。",
+      "dictType": "WORLDVIEW_STATUS",
+      "items": [
+        { "itemCode": "ENABLED", "itemLabel": "启用", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "DISABLED", "itemLabel": "停用", "sortNo": 2, "colorValue": "#E6A23C" }
+      ]
+    },
+    {
       "_typeName": "角色卡状态",
       "_typeName注意": "只有「草稿 / 启用 / 停用」三个与规则无关的码值。「阵亡」「退役」这类是否存在的状态取决于自研规则，等规则文档定稿后在这里加码值即可——表结构不用动。",
       "dictType": "CHARACTER_STATUS",

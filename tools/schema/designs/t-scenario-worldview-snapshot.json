@@ -1,0 +1,25 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_SCENARIO_WORLDVIEW_SNAPSHOT",
+  "tableDesc": "剧本世界观快照（剧本首次发布时抄一份；之后世界观怎么改都不影响已发布剧本，剧本回退草稿也不解冻）",
+  "fields": [
+    { "name": "snapshot_id", "desc": "快照ID", "type": "字符型", "length": 32 },
+    { "name": "scenario_id", "desc": "所属剧本（存剧本的 scenario_id；一个剧本最多一份快照，唯一）", "type": "字符型", "length": 32 },
+    { "name": "worldview_id", "desc": "快照来源世界观（存世界观的 worldview_id）", "type": "字符型", "length": 32 },
+    { "name": "worldview_title", "desc": "快照时的标题", "type": "字符型", "length": 200 },
+    { "name": "worldview_content", "desc": "快照时的正文（纯文本，允许 Markdown）", "type": "字符型", "length": 20000 },
+    { "name": "creator_id", "desc": "快照时的世界观创建者（存 user_id）", "type": "字符型", "length": 32 },
+    { "name": "worldview_updated_at", "desc": "快照时的版本时间（= 快照那一刻世界观的 updated_at）", "type": "时间戳" },
+    { "name": "created_at", "desc": "创建时间（= 剧本发布时刻）", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["snapshot_id"] },
+  "indexes": [
+    { "name": "uq_t_scenario_worldview_snapshot", "fields": ["scenario_id"], "unique": true },
+    { "fields": ["worldview_id"] }
+  ]
+}

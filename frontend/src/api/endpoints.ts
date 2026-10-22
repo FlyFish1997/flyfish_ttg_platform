@@ -58,6 +58,7 @@ import type {
   SaveSkillRequest,
   SaveTalentRequest,
   ScenarioView,
+  ScenarioWorldviewView,
   SessionAttendanceView,
   ShareView,
   SharedToMeView,
@@ -76,7 +77,9 @@ import type {
   UpsertCellsResponse,
   UserProfile,
   WarehouseSummaryView,
-  WarehouseView
+  WarehouseView,
+  WorldviewShareView,
+  WorldviewView
 } from './types'
 
 /**
@@ -227,8 +230,8 @@ export const shopGroupApi = {
 }
 
 export const scenarioApi = {
-  create: (scenarioName: string, scenarioSummary?: string) =>
-    http.post<ScenarioView>('/api/scenarios', { scenarioName, scenarioSummary }),
+  create: (scenarioName: string, scenarioSummary?: string, worldviewId?: string | null) =>
+    http.post<ScenarioView>('/api/scenarios', { scenarioName, scenarioSummary, worldviewId }),
 
   listMine: () => http.get<ScenarioView[]>('/api/scenarios/mine'),
 
@@ -248,7 +251,53 @@ export const scenarioApi = {
   createChapter: (scenarioId: string, body: { chapterNo: number; chapterName: string; chapterContent?: string }) =>
     http.post<ChapterView>(`/api/scenarios/${scenarioId}/chapters`, body),
 
-  listChapters: (scenarioId: string) => http.get<ChapterSummary[]>(`/api/scenarios/${scenarioId}/chapters`)
+  listChapters: (scenarioId: string) => http.get<ChapterSummary[]>(`/api/scenarios/${scenarioId}/chapters`),
+
+  /** 挂载 / 换挂 / 解挂世界观（`null` = 解挂）。已冻结（发布过）→ `40940`。契约 §42.4.2。 */
+  setWorldview: (scenarioId: string, worldviewId: string | null) =>
+    http.put<ScenarioView>(`/api/scenarios/${scenarioId}/worldview`, { worldviewId }),
+
+  /** 草稿 → `LIVE`（实时）；已发布 / 已归档 → `SNAPSHOT`；未挂 → `NONE`。契约 §42.4.4。 */
+  getWorldview: (scenarioId: string) =>
+    http.get<ScenarioWorldviewView>(`/api/scenarios/${scenarioId}/worldview`)
+}
+
+/** 世界观（批次 35 / D31）：店家自建、逐个授权同组店家、剧本发布后按剧本冻结。 */
+export const worldviewApi = {
+  create: (worldviewTitle: string, worldviewContent?: string) =>
+    http.post<WorldviewView>('/api/worldviews', { worldviewTitle, worldviewContent }),
+
+  /** 我创建的世界观（含停用）。 */
+  listMine: () => http.get<WorldviewView[]>('/api/worldviews'),
+
+  /** 别人授权给我的世界观（有效授权）。 */
+  listShared: () => http.get<WorldviewView[]>('/api/worldviews/shared'),
+
+  /** 可挂载候选：我创建的 ∪ 被有效授权的，仅启用项（剧本表单下拉用）。 */
+  attachable: () => http.get<WorldviewView[]>('/api/worldviews/attachable'),
+
+  get: (worldviewId: string) => http.get<WorldviewView>(`/api/worldviews/${worldviewId}`),
+
+  update: (worldviewId: string, body: { worldviewTitle?: string; worldviewContent?: string }) =>
+    http.put<WorldviewView>(`/api/worldviews/${worldviewId}`, body),
+
+  enable: (worldviewId: string) =>
+    http.post<WorldviewView>(`/api/worldviews/${worldviewId}/enable`),
+
+  disable: (worldviewId: string) =>
+    http.post<WorldviewView>(`/api/worldviews/${worldviewId}/disable`),
+
+  listShares: (worldviewId: string) =>
+    http.get<WorldviewShareView[]>(`/api/worldviews/${worldviewId}/shares`),
+
+  share: (worldviewId: string, toUserId: string) =>
+    http.post<WorldviewShareView>(`/api/worldviews/${worldviewId}/shares`, { toUserId }),
+
+  revoke: (worldviewId: string, shareId: string) =>
+    http.post<WorldviewShareView>(`/api/worldviews/${worldviewId}/shares/${shareId}/revoke`),
+
+  transfer: (worldviewId: string, toUserId: string) =>
+    http.post<WorldviewView>(`/api/worldviews/${worldviewId}/transfer`, { toUserId })
 }
 
 export const chapterApi = {

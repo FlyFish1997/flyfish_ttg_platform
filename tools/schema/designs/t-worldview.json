@@ -1,0 +1,22 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_WORLDVIEW",
+  "tableDesc": "世界观（店家自建、可被多个剧本挂载；剧本发布时存快照，本表内容之后仍可编辑）",
+  "fields": [
+    { "name": "worldview_id", "desc": "世界观ID", "type": "字符型", "length": 32 },
+    { "name": "worldview_title", "desc": "世界观标题", "type": "字符型", "length": 200 },
+    { "name": "worldview_content", "desc": "世界观正文（纯文本，允许 Markdown；上限 20000 字符）", "type": "字符型", "length": 20000 },
+    { "name": "creator_id", "desc": "创建者（存用户表里的 user_id；转让后改这一列）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：启用 / 停用（取字典 WORLDVIEW_STATUS；停用后已挂剧本继续可用、不能新挂）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间（同时是快照里的「版本时间」）", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["worldview_id"] },
+  "indexes": [
+    { "fields": ["creator_id"] }
+  ]
+}
