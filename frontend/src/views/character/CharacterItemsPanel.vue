@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { characterItemApi, itemApi } from '../../api/endpoints'
+import { campaignCharacterApi, characterItemApi, itemApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import TakeToCharacterDialog from '../../components/warehouse/TakeToCharacterDialog.vue'
+import { loadCampaignCastTargets } from '../../components/character/campaignCastTargets'
+import type { CampaignCastTargetOption } from '../../components/character/campaignCastTargets'
 import type { CharacterItemView, CharacterItemsView, ItemView } from '../../api/types'
 
 /**
@@ -33,6 +35,10 @@ import type { CharacterItemView, CharacterItemsView, ItemView } from '../../api/
  *    槽位下拉过滤掉不匹配的项 = 让用户点不出必然 `40011` 的操作；后端的 `40011` 仍是最终防线。
  * 4. **同槽重复 `40923`、超容量 `40014`、背包里还有散放物品时卸下 / 移除背包 `40016`**：
  *    这些后端会拒，本页按**后端错误码 + 文案**原样展示（见 `errText`），不自己编一套。
+ * 5. **战斗外「使用」可指名目标**（批次 34 · §41.6 / D56）：默认自己；候选 = 该角色所在**未结束战役**的
+ *    在用角色卡（从战役角色卡页进入时由调用方传 `campaignId` + `campaignCharacterId` **固定该战役**）。
+ *    指名目标走**战役内端点**（`POST /api/campaigns/{cid}/characters/{casterCcId}/items/{ciId}/use`）：
+ *    物品仍从**施放者卡**扣，治疗作用于**目标卡**；自用仍是 character-scoped 端点（行为同批次 32）。
  */
 
 const props = defineProps<{
@@ -44,6 +50,15 @@ const props = defineProps<{
   characterKind: 'PLAYER' | 'NPC'
   /** 卡名（只用于「取出到卡」弹窗里的说明文字，可缺省）。 */
   characterName?: string
+  /**
+   * 批次 34（§41.6 / D56）：从**战役角色卡页**进入时固定该战役（不传 = 自动发现该角色所在的未结束战役）。
+   * 固定时「使用」的目标候选只取这个战役的在用角色卡。
+   */
+  campaignId?: string
+  /** 固定战役时，**消耗物品的施放者卡**在本战役的角色卡行 ID（战役内端点要用它）。 */
+  campaignCharacterId?: string
+  /** 固定战役的战役名（只用于目标下拉文案，可缺省）。 */
+  campaignName?: string
 }>()
 
 /** 玩家卡 = 物品只能来自本人仓库；卸下 / 移除回仓库（§31.5）。 */
@@ -68,6 +83,15 @@ const errorText = ref('')
  * 「生命 A → B，剩余 X 件」。放在面板里而不是只弹 message——冒烟要用**可见文本**判据。
  */
 const useHint = ref('')
+
+/**
+ * 战斗外「使用」的**目标候选**（批次 34 · §41.6 / D56）：默认 `''` = **自己**（character-scoped 端点）。
+ * 其它值 = 战役内目标（`campaignId|casterCcId|targetCcId`）：物品从本卡扣、治疗作用于目标卡。
+ */
+const useTargets = ref<CampaignCastTargetOption[]>([])
+const useTargetValue = ref('')
+const useTargetHint = ref('')
+const useTargetsLoading = ref(false)
 
 // ---------- 错误文案 ----------
 
@@ -99,6 +123,10 @@ function hintOf(code: number): string {
       return '角色物品记录不存在 / 不属于这个角色 / 不是「持有中」/ 数量为 0（刷新后再试）'
     case 40420:
       return '仓库物品记录不存在，或不属于你（刷新后再试）'
+    case 40411:
+      return '战役不存在，或你不是它的店家 / 成员（战斗外指名目标只在你能看见的战役里可用）'
+    case 40414:
+      return '目标不是这个战役的**在用（ACTIVE）**角色卡：跨战役目标会被拒，先确认目标在本战役里且状态为「在用」'
     case 40923:
       return '该装备槽已经有一件物品（一个槽最多一件，先卸下再换）'
     default:
@@ -215,26 +243,62 @@ function canUse(row: CharacterItemView): boolean {
 }
 
 /**
- * 战斗外使用消耗品（目标恒为**该角色本人**，§39.1）：成功后把后端回执原样摆出来
- * 「生命 A → B，剩余 X 件」（`ItemUseView` 的 `healthBefore` / `healthAfter` / `quantityLeft`）。
+ * 战斗外使用消耗品（批次 32 行为：自用，§39.1；批次 34 · §41.3/§41.6：可指名本战役任意在用卡）。
+ *
+ * 成功后把后端回执原样摆出来「生命 A → B，剩余 X 件」（`ItemUseView` 的
+ * `healthBefore` / `healthAfter` / `quantityLeft`），指名目标时再补一句目标名。
+ * **消耗始终从本卡扣**；既有冒烟第 60 条钉的「生命 10 → 20」「剩余 1 件」子串保留。
  */
 async function useItem(row: CharacterItemView): Promise<void> {
   errorText.value = ''
   useHint.value = ''
+  const target = useTargets.value.find((option) => option.value === useTargetValue.value) ?? null
   acting.value = true
   try {
-    const used = await characterItemApi.use(props.characterId, row.characterItemId)
+    const used = target
+      ? await campaignCharacterApi.useItem(
+          target.campaignId,
+          target.casterCampaignCharacterId,
+          row.characterItemId,
+          { targetCampaignCharacterId: target.targetCampaignCharacterId }
+        )
+      : await characterItemApi.use(props.characterId, row.characterItemId)
     useHint.value =
       `已使用「${used.itemName ?? row.itemName ?? used.itemId}」：` +
-      `生命 ${used.healthBefore} → ${used.healthAfter}，剩余 ${used.quantityLeft} 件`
+      `生命 ${used.healthBefore} → ${used.healthAfter}，剩余 ${used.quantityLeft} 件` +
+      (target ? `（目标：${target.label}）` : '')
     ElMessage.success(useHint.value)
     await load()
     emit('changed')
   } catch (e) {
-    // 40018 物品不可用（非消耗品 / 治疗量 0 / 定义停用）/ 40416 持有行不可用 / 40406 卡不可见 / 40302 非卡主
+    // 40018 物品不可用（非消耗品 / 治疗量 0 / 定义停用）/ 40416 持有行不可用 / 40406 卡不可见 /
+    // 40302 非卡主且非本战役店家 / 40411 战役不可见 / 40414 目标不在本战役在用
     errorText.value = errText(e)
   } finally {
     acting.value = false
+  }
+}
+
+/** 战斗外「使用」的目标候选（批次 34 · §41.6）：读不到就退化成「只能选自己」，不影响使用。 */
+async function loadUseTargets(): Promise<void> {
+  useTargetsLoading.value = true
+  try {
+    const loaded = await loadCampaignCastTargets({
+      characterId: props.characterId,
+      campaignId: props.campaignId,
+      campaignCharacterId: props.campaignCharacterId,
+      campaignName: props.campaignName
+    })
+    useTargets.value = loaded.options
+    useTargetHint.value = loaded.hint
+  } catch {
+    useTargets.value = []
+    useTargetHint.value = '目标候选读取失败：本次只能以自己为目标（不影响使用与消耗）'
+  } finally {
+    useTargetsLoading.value = false
+    if (useTargetValue.value && !useTargets.value.some((o) => o.value === useTargetValue.value)) {
+      useTargetValue.value = ''
+    }
   }
 }
 
@@ -443,12 +507,14 @@ onMounted(() => {
   void dict.load()
   void load()
   void loadEnabledItems()
+  void loadUseTargets()
 })
 
-/** 刷新按钮：物品定义可能刚被管理员改过（停用 / 新建），选择器也要跟着重读。 */
+/** 刷新按钮：物品定义可能刚被管理员改过（停用 / 新建），选择器与目标候选也要跟着重读。 */
 async function refresh(): Promise<void> {
   await load()
   await loadEnabledItems()
+  await loadUseTargets()
 }
 </script>
 
@@ -485,6 +551,30 @@ async function refresh(): Promise<void> {
       class="alert"
       data-testid="npc-items-use-hint"
     />
+
+    <!--
+      批次 34（§41.6 / D56）：战斗外「使用」的**目标选择**。默认「自己」；候选 = 该角色所在未结束战役的
+      在用角色卡（从战役角色卡页进入时固定该战役）。选战役内目标 → 走战役内端点（物品从本卡扣、
+      治疗作用于目标卡）；不选 = 自己（character-scoped 端点，行为同批次 32）。
+    -->
+    <div class="use-target-row" data-testid="npc-items-use-target-row">
+      <span class="use-target-label">战斗外使用目标</span>
+      <el-select
+        v-model="useTargetValue"
+        filterable
+        clearable
+        :loading="useTargetsLoading"
+        placeholder="默认：自己（本卡）"
+        class="use-target-select"
+        data-testid="npc-items-use-target"
+      >
+        <el-option label="自己（本卡）" value="" />
+        <el-option v-for="o in useTargets" :key="o.value" :label="o.label" :value="o.value" />
+      </el-select>
+      <el-text size="small" type="info" class="use-target-hint" data-testid="npc-items-use-target-hint">
+        {{ useTargetHint }}
+      </el-text>
+    </div>
 
     <!-- 加物品（**NPC 卡**）：玩家卡批次 24 起没有这个入口，改「从仓库取出」（§31.5） -->
     <div v-if="!isPlayerCard" class="add-row">
@@ -599,7 +689,9 @@ async function refresh(): Promise<void> {
 
     <el-text size="small" type="info" class="note">
       一个装备槽最多一件物品；手部槽只放武器（左右手各一个槽）、头/上身/下身只放对应部位防具、背包槽只放背包。
-      可堆叠物品不能上槽。「使用」只对**启用 + 治疗量 > 0 的消耗品**出现（战斗外、目标是自己）：消耗 1 件并恢复生命，
+      可堆叠物品不能上槽。「使用」只对**启用 + 治疗量 > 0 的消耗品**出现：
+      **物品始终从施放者卡（本卡）扣 1 件**，默认治疗自己；选了「战斗外使用目标」则治疗该卡
+      （批次 34 · §41.3 战役内端点：目标必须是本战役在用角色卡，跨战役 → 40414）。
       治疗后生命 > 0 会把进行中战役的「不可战斗」置回「可战斗」（武器 / 防具 / 材料等使用会被拒 40018）。
       <template v-if="isPlayerCard">
         卸下 = 回背包散放（放不下时自动回仓库）；移除 = **回仓库**并同时清空装备槽（不是丢弃）。
@@ -682,6 +774,24 @@ async function refresh(): Promise<void> {
 }
 .add-select {
   width: 300px;
+}
+.use-target-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.use-target-label {
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+.use-target-select {
+  width: 300px;
+}
+.use-target-hint {
+  flex: 1;
+  min-width: 240px;
 }
 .add-qty {
   width: 130px;

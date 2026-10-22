@@ -18,12 +18,16 @@ import java.util.Map;
 /**
  * 使用消耗品（批次 32 / D53，契约 §39.4；应用层校验第 57 条）。
  *
- * 两条入口共用 {@link #applyUse}：
+ * 三条入口共用 {@link #applyUse}：
  *
- * 1. **战斗外**（本类的 {@link #use}，`POST /api/characters/{characterId}/items/{characterItemId}/use`）：
+ * 1. **战斗外（角色卡范围）**（{@link #use}，`POST /api/characters/{characterId}/items/{characterItemId}/use`）：
  *    目标恒为**使用者本人**；治疗后生命值 > 0 时把该角色在**所有未结束战役**里的
  *    `UNFIGHTABLE` 行置 `FIGHTABLE`（§39.4 第 5 条），并写 `T_OPERATION_LOG`（第 6 条）。
- * 2. **战斗内**（`BattleService` 的行动分支 `ITEM_USE` 调 {@link #applyUse}）：
+ * 2. **战斗外（战役内指名目标）**（{@link #useInCampaign}，批次 34 新增）：
+ *    消耗从**施放者卡**扣、治疗**目标卡**；治疗后 > 0 恢复该**战役**的可战斗状态；
+ *    写 `ITEM_USE` 日志（detail 额外带 campaignId / 双方 campaignCharacterId）。§41.4 第 6 条：
+ *    物品使用**只治疗、不产生角色状态**。
+ * 3. **战斗内**（`BattleService` 的行动分支 `ITEM_USE` 调 {@link #applyUse}）：
  *    目标可以是本战斗任一参战者（含不可战斗者）；「恢复可战斗」只动**本战斗所属战役**那一行，
  *    审计写 `T_BATTLE_ACTION`（不另写操作日志）。
  *
@@ -96,6 +100,64 @@ public class ItemUseService {
                 characterItemId, characterId, applied.itemId(), applied.itemName(),
                 applied.healAmount(), applied.healthBefore(), applied.healthAfter(),
                 combatStatus, applied.quantityLeft(), applied.characterItemStatus());
+    }
+
+    /**
+     * **战役内**给本战役任意在用角色卡使用消耗品（批次 34 / §41.3 第 4 行）。
+     *
+     * - 归属 / 权限判定见 {@link CharacterUseAccess#requireCampaignUse}
+     *   （`40000` / `40411` / `40414` / `40302`）；
+     * - 消耗**施放者**持有的物品 1 件（`applyUse` 判 `40416` / `40415` / `40018`）、对**目标**治疗
+     *   （封顶规则同 §39.4）；
+     * - 治疗后生命值 > 0 → 把**本战役**的目标角色行置 `FIGHTABLE`（§41.3 原文：「健康 > 0 恢复该战役可战斗」）；
+     * - 写 `ITEM_USE` 操作日志（target = 目标角色，detail 额外带 campaignId / 双方 campaignCharacterId）。
+     *
+     * 返回 `ItemUseView`：`characterId` = **目标**（生命 / 战斗状态都是目标的）；
+     * `characterItemId` / `itemId` / `quantityLeft` 来自**施放者**的物品行（§41.3 视图口径）。
+     */
+    @Transactional
+    public ItemDtos.ItemUseView useInCampaign(String campaignId,
+                                              String casterCampaignCharacterId,
+                                              String characterItemId,
+                                              String targetCampaignCharacterId,
+                                              String userId) {
+        CharacterUseAccess.CampaignUseContext context = characterUseAccess.requireCampaignUse(
+                campaignId, casterCampaignCharacterId, targetCampaignCharacterId, userId, "使用物品");
+        requireCasterItemRow(context.casterCharacterId(), characterItemId);   // 不属于施放者 → 40000
+        AppliedUse applied = applyUse(context.casterCharacterId(), characterItemId,
+                context.targetCharacterId());
+
+        LocalDateTime now = LocalDateTime.now();
+        if (isFightable(applied.healthAfter())) {
+            restoreFightableInCampaign(targetCampaignCharacterId, now);
+        }
+        String combatStatus = isFightable(applied.healthAfter())
+                ? CombatStatuses.FIGHTABLE : CombatStatuses.UNFIGHTABLE;
+        recordUseLog(userId, context.targetCharacterId(), applied, new CampaignUseRef(
+                campaignId, casterCampaignCharacterId, targetCampaignCharacterId));
+
+        return new ItemDtos.ItemUseView(
+                characterItemId, context.targetCharacterId(), applied.itemId(), applied.itemName(),
+                applied.healAmount(), applied.healthBefore(), applied.healthAfter(),
+                combatStatus, applied.quantityLeft(), applied.characterItemStatus());
+    }
+
+    /**
+     * §41.4 第 8 条：战役内端点路径里的 `characterItemId` **必须属于施放者**，否则 `40000`
+     * （与 character-scoped 的 `40416` 不同——新端点按「技能未装配」同类的参数错误处理）。
+     */
+    private void requireCasterItemRow(String casterCharacterId, String characterItemId) {
+        if (characterItemId == null || characterItemId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "characterItemId 必填");   // 40000
+        }
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_character_item"
+                        + " where character_item_id = ? and character_id = ?",
+                Integer.class, characterItemId, casterCharacterId);
+        if (count == null || count == 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "施放者没有这条物品记录（不是他持有的物品）");                        // 40000
+        }
     }
 
     /**
@@ -188,7 +250,21 @@ public class ItemUseService {
 
     /** §39.4 第 6 条（战斗外）：`ITEM_USE` / `target_type = CHARACTER`，detail 字段顺序固定。 */
     private void recordUseLog(String operatorId, String characterId, AppliedUse applied) {
+        recordUseLog(operatorId, characterId, applied, null);
+    }
+
+    /**
+     * 使用审计（§39.4 第 6 条 + 批次 34 / §41.4 第 8 条）：角色卡范围的使用沿用批次 32 的 detail 五字段；
+     * 战役内使用额外带 `campaignId` / 双方 `campaignCharacterId`（`target` 都是**治疗目标**）。
+     */
+    private void recordUseLog(String operatorId, String characterId, AppliedUse applied,
+                              CampaignUseRef campaignRef) {
         Map<String, Object> detail = new LinkedHashMap<>();
+        if (campaignRef != null) {
+            detail.put("campaignId", campaignRef.campaignId());
+            detail.put("casterCampaignCharacterId", campaignRef.casterCampaignCharacterId());
+            detail.put("targetCampaignCharacterId", campaignRef.targetCampaignCharacterId());
+        }
         detail.put("itemId", applied.itemId());
         detail.put("healAmount", applied.healAmount());
         detail.put("healthBefore", applied.healthBefore());
@@ -196,6 +272,21 @@ public class ItemUseService {
         detail.put("quantityLeft", applied.quantityLeft());
         operationLogService.record(operatorId, OperationLogActions.ITEM_USE,
                 OperationLogActions.TARGET_CHARACTER, characterId, detail);
+    }
+
+    /**
+     * §41.3：战役内使用物品时，治疗后生命值 > 0 → 把**本战役**的目标角色行置 `FIGHTABLE`
+     * （与 §39.4 第 5 条的战斗内口径一致：只动这一场战役的那一行）。
+     */
+    private void restoreFightableInCampaign(String targetCampaignCharacterId, LocalDateTime now) {
+        jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
+                        + " where campaign_character_id = ?",
+                CombatStatuses.FIGHTABLE, now, targetCampaignCharacterId);
+    }
+
+    /** 战役内使用日志要带的三个上下文 id（角色卡范围的使用传 {@code null}）。 */
+    private record CampaignUseRef(String campaignId, String casterCampaignCharacterId,
+                                  String targetCampaignCharacterId) {
     }
 
     /** 治疗后 > 0 即「可战斗」（§39.4 第 5 条的派生口径）。 */

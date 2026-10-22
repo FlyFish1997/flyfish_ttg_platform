@@ -10210,6 +10210,716 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 34（D56）：跨战斗角色状态 + 战斗外指名目标（`docs/接口契约.md` §41.3 / §41.4 / §41.6）
+// 覆盖范围（§41.6，冒烟 62 → 64；**既有 62 条一个字都没改**，下面是追加的第 63、64 条）：
+//
+//   63（战役内给别的卡上状态 + 回合递减）：管理员建**主动**技能（效果「力量 +3」、持续 2 回合、消耗 0）→
+//     店家在**战役角色卡页**对**玩家卡**施放（施放者 = 店家的 NPC 卡，目标在面板里选玩家卡）→
+//     玩家卡 `effective-attrs` 力量 +3 且「属性来源」含「状态 · 剩余 2 回合」；
+//     进战斗（该玩家卡参战）打「下一回合」→ 剩余 1 → 再下一回合 → 状态从明细消失、力量回基础。
+//
+//   64（战斗外使用物品给队友 + 负控）：店家给玩家卡使用消耗品（治疗 10）→ 玩家卡 HP 上升、
+//     消耗来自**施放者（NPC）卡**；负控：① 他店店家调战役内施放 → 403/40302；
+//     ② 跨战役目标 → 404/40414；③ 被动技能施放 → 409/40938。
+//
+// 依赖的接口（契约 §41.3，后端批次 34 实现）：
+//   POST /api/campaigns/{cid}/characters/{casterCcId}/skills/{characterSkillId}/cast  body {targetCampaignCharacterId}
+//   POST /api/campaigns/{cid}/characters/{casterCcId}/items/{characterItemId}/use       body {targetCampaignCharacterId}
+//   GET  /api/characters/{id}/effective-attrs（modifiers 新 sourceType = STATE + remainingRounds）
+//   POST /api/battles/{battleId}/rounds/next（同事务递减参战角色的 T_CHARACTER_STATE）
+//   既有端点（仅造前置数据）：POST /api/talents|skills、POST /api/npc-characters、POST /api/characters、
+//   POST /api/campaigns/{cid}/characters|members、POST /api/battles/{id}/participants
+// 判据纪律与既有 64 条一致：**真浏览器点击 + 接口真值双证据**；名字都带 `RUN`，重跑不撞名。
+// =====================================================================================
+
+const B34_RACE_NAME = `批次34冒烟种族-${RUN}`
+const B34_SKILL_NAME = `批次34力量状态技-${RUN}`
+const B34_PASSIVE_NAME = `批次34被动技-${RUN}`
+const B34_ITEM_NAME = `批次34治疗药-${RUN}`
+const B34_BACKPACK_NAME = `批次34背包-${RUN}`
+const B34_NPC_NAME = `批次34冒烟NPC施放者-${RUN}`
+const B34_NPC2_NAME = `批次34冒烟NPC他战役-${RUN}`
+const B34_PLAYER_CARD = `批次34冒烟玩家卡-${RUN}`
+
+const B34_SCENARIO_NAME = `批次34冒烟剧本-${RUN}`
+const B34_CHAPTER_NAME = `批次34冒烟章节-${RUN}`
+const B34_CAMPAIGN_NAME = `批次34冒烟战役-${RUN}`
+const B34_MAP_NAME = `批次34冒烟地图-${RUN}`
+const B34_SECOND_CAMPAIGN_NAME = `批次34冒烟第二战役-${RUN}`
+const B34_OTHER_SHOP_LOGIN = `b34other${RUN}`
+const B34_OTHER_SHOP_PASSWORD = 'B34Other12345'
+
+/**
+ * 第 63 / 64 条共享的本轮对象（同一战役 / 同一场战斗 / 同一张玩家卡）。
+ *
+ * 数值构造（都满足建卡规则「五项同给、Σ(属性 − 种族值) = 10」）：
+ * - 种族：力量族值 50、体质族值 5；NPC 力量 60 / 体质 5（生命 5）；玩家卡 力量 55 / 体质 10（生命 10）；
+ * - 玩家卡用玩家账号自己建，所以施放后卡的**基础力量 55**，加状态 3 → 58，到期回 55。
+ */
+const b34 = {
+  raceId: '',
+  skillId: '',
+  passiveSkillId: '',
+  itemId: '',
+  backpackDefId: '',
+  scenarioId: '',
+  campaignId: '',
+  mapId: '',
+  battleId: '',
+  npcId: '',
+  ccNpc: '',
+  /** NPC 主动技能的角色技能行 ID（战役内施放端点收它）。 */
+  npcSkillRowId: '',
+  /** NPC 被动技能的角色技能行 ID（负控 ③：施放 → 40938）。 */
+  npcPassiveRowId: '',
+  /** NPC 持有消耗品的行 ID（断言「消耗来自施放者卡」）。 */
+  npcItemRowId: '',
+  playerUserId: '',
+  playerCardId: '',
+  ccPlayer: '',
+  secondCampaignId: '',
+  ccSecond: ''
+}
+
+/** 批次 34：打开本轮战斗页并选中本轮唯一那场战斗（等详情回显 battleId）。 */
+async function b34OpenBattlePage() {
+  await page.goto(`${BASE}/campaigns/${b34.campaignId}/battles`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="bt-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+  await page.waitForFunction(
+    (id) => document.querySelector('[data-testid="bt-detail"]')?.textContent?.includes(id),
+    b34.battleId,
+    { timeout: 15000 }
+  )
+}
+
+/** 批次 34：等「属性来源」里某来源行的「（剩余 N 回合）」变成期望值（刷新是异步的）。 */
+async function b34WaitModifierRounds(pageRef, sourceName, expected, timeout = 15000) {
+  let actual = ''
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const row = pageRef
+      .locator('[data-testid="effective-modifier-table"] .el-table__row')
+      .filter({ hasText: sourceName })
+      .first()
+    actual = ((await row.locator('[data-testid="effective-modifier-rounds"]').innerText().catch(() => '')) ?? '').trim()
+    if (actual === expected) {
+      return actual
+    }
+    await pageRef.waitForTimeout(120)
+  }
+  return actual
+}
+
+// ---------- 第 63 条（§41.6 战役内给别的卡上状态 + 战斗回合递减） ----------
+await check(
+  '批次34：管理员建「力量+3/2回合」主动技能 → 战役角色卡页对玩家卡施放（目标=玩家卡）→ 玩家卡有效力量+3 且明细含「状态 · 剩余 2 回合」→ 战斗 rounds/next 后剩余 1 → 再 next 后状态消失、力量回基础（§41.3 / §41.4 / §41.6 / D56）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：种族（力量族值 50 / 体质族值 5）+ 主动技能（力量+3、2 回合、消耗 0）
+    //              + 被动技能（负控用）+ 治疗消耗品（第 64 条）+ 背包 ----------
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    const adminErrors = []
+    adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      b34.raceId = await b32CreateRace(adminPage, B34_RACE_NAME, {
+        strength: 50,
+        constitution: 5,
+        spirit: 0,
+        agility: 0,
+        charm: 0
+      })
+      b34.skillId = await b33CreateSkill(
+        adminPage,
+        B34_SKILL_NAME,
+        'ACTIVE',
+        [{ attrCode: 'STRENGTH', numValue: 3 }],
+        { buffRounds: 2 }
+      )
+      b34.passiveSkillId = await b33CreateSkill(
+        adminPage,
+        B34_PASSIVE_NAME,
+        'PASSIVE',
+        [{ attrCode: 'AGILITY', numValue: 1 }]
+      )
+      b34.itemId = await b32CreateItem(adminPage, {
+        itemName: B34_ITEM_NAME,
+        itemType: 'CONSUMABLE',
+        armorPart: null,
+        volume: 0,
+        capacity: null,
+        itemDesc: null,
+        effectDesc: null,
+        healAmount: 10,
+        stackable: 0,
+        isCurrency: 0,
+        effects: []
+      })
+      b34.backpackDefId = await b32CreateItem(adminPage, {
+        itemName: B34_BACKPACK_NAME,
+        itemType: 'BACKPACK',
+        armorPart: null,
+        volume: 0,
+        capacity: 20,
+        itemDesc: null,
+        effectDesc: null,
+        healAmount: 0,
+        stackable: 0,
+        isCurrency: 0,
+        effects: []
+      })
+    } finally {
+      await adminContext.close()
+    }
+    must(
+      !!b34.raceId && !!b34.skillId && !!b34.passiveSkillId && !!b34.itemId && !!b34.backpackDefId,
+      '管理员准备种族 / 技能 / 物品定义失败（第 63 条的前置）'
+    )
+
+    // ---------- ② 店家：本轮剧本 / 章节 / 战役 / 地图 ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B34_SCENARIO_NAME,
+      chapterName: B34_CHAPTER_NAME,
+      campaignName: B34_CAMPAIGN_NAME,
+      mapName: B34_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId && !!fresh.scenarioId, `本轮战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    b34.scenarioId = fresh.scenarioId
+    b34.campaignId = fresh.campaignId
+    b34.mapId = fresh.mapId
+
+    // ---------- ③ 店家的 NPC 施放者卡：力量 60 / 体质 5（种族 50/5 + 分配 10/0）→ 配主动 + 被动技能，持治疗药 ----------
+    b34.npcId = await b32CreateNpc(B34_NPC_NAME, b34.raceId, {
+      strength: 60,
+      constitution: 5,
+      spirit: 0,
+      agility: 0,
+      charm: 0
+    })
+    b34.ccNpc = await b31PlaceCard(page, b34.campaignId, b34.npcId, '施放者 NPC')
+    b34.npcSkillRowId = await b32EquipSkill(b34.npcId, b34.skillId)
+    b34.npcPassiveRowId = await b32EquipSkill(b34.npcId, b34.passiveSkillId)
+    await b32EquipBackpack(b34.npcId, b34.backpackDefId)
+    const itemRow = await b32AddItem(b34.npcId, b34.itemId, 1)
+    b34.npcItemRowId = itemRow.characterItemId
+    must(
+      !!b34.ccNpc && !!b34.npcSkillRowId && !!b34.npcPassiveRowId && !!b34.npcItemRowId,
+      '施放者 NPC 的放卡 / 装配 / 物品准备失败（第 63、64 条的前置）'
+    )
+
+    // ---------- ④ 玩家卡：玩家自己建（带种族与数值）+ 启用；店家拉人进团；玩家放卡进战役 ----------
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const me = await b31Ok(playerPage, '/api/users/me', 'GET', undefined, '读玩家账号')
+      b34.playerUserId = me?.userId ?? ''
+      must(!!b34.playerUserId, `读玩家 userId 失败（放卡 / 拉人前置）：${JSON.stringify(me)}`)
+
+      const card = await b31Ok(
+        playerPage,
+        '/api/characters',
+        'POST',
+        {
+          characterName: B34_PLAYER_CARD,
+          raceId: b34.raceId,
+          strength: 55,
+          constitution: 10,
+          spirit: 0,
+          agility: 0,
+          charm: 0
+        },
+        '玩家建带数值的角色卡'
+      )
+      b34.playerCardId = card.characterId
+      await b31Ok(playerPage, `/api/characters/${b34.playerCardId}/enable`, 'POST', undefined, '启用玩家卡')
+
+      await b31Ok(
+        page,
+        `/api/campaigns/${b34.campaignId}/members`,
+        'POST',
+        { userId: b34.playerUserId },
+        '店家拉玩家进团'
+      )
+      const placed = await b31Ok(
+        playerPage,
+        `/api/campaigns/${b34.campaignId}/characters`,
+        'POST',
+        { characterId: b34.playerCardId },
+        '玩家把卡放进战役'
+      )
+      b34.ccPlayer = placed.campaignCharacterId
+      must(
+        !!b34.playerCardId && !!b34.ccPlayer && placed.status === 'ACTIVE',
+        `玩家卡放进战役后应是「在用」：${JSON.stringify(placed)}`
+      )
+
+      // ---------- ⑤ 建战斗 + 双方参战（第 63 条的回合递减要求玩家卡在本战斗参战名单里） ----------
+      const battle = await b31Ok(
+        page,
+        `/api/campaigns/${b34.campaignId}/battles`,
+        'POST',
+        { mapId: b34.mapId },
+        '建战斗'
+      )
+      b34.battleId = battle.battleId
+      await b31Ok(page, `/api/battles/${b34.battleId}/participants`, 'POST', { campaignCharacterId: b34.ccNpc }, '加 NPC 参战')
+      await b31Ok(
+        page,
+        `/api/battles/${b34.battleId}/participants`,
+        'POST',
+        { campaignCharacterId: b34.ccPlayer },
+        '加玩家卡参战'
+      )
+      must(!!b34.battleId, '战斗准备失败（第 63 条前置）')
+
+      // ---------- ⑥ 战役角色卡页：NPC 行「战斗外施放」→ 目标选玩家卡 → 施放（可见确认框 + 响应） ----------
+      await page.goto(`${BASE}/campaigns/${b34.campaignId}/characters`, { waitUntil: 'domcontentloaded' })
+      await page.locator('[data-testid="cc-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      const npcRow = page
+        .locator('[data-testid="cc-table"] .el-table__row')
+        .filter({ hasText: B34_NPC_NAME })
+        .first()
+      await npcRow.waitFor({ state: 'visible', timeout: 15000 })
+      await npcRow.locator('[data-testid="cc-abilities"]').click()
+      const abilitiesDialog = page.locator('[data-testid="cc-abilities-dialog"]')
+      await abilitiesDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const panel = abilitiesDialog.locator('[data-testid="ability-panel"]')
+      await panel.waitFor({ state: 'visible', timeout: 15000 })
+
+      // 目标候选 = 本战役在用卡（固定战役）：等玩家卡出现再选
+      const castTargetSelect = panel.locator('[data-testid="ability-cast-target"]')
+      await b27ReadSelectOptions(page, castTargetSelect, (texts) =>
+        texts.some((t) => t.includes(B34_PLAYER_CARD))
+      )
+      await pickSelectByText(page, castTargetSelect, B34_PLAYER_CARD)
+      const skillRow = b30Row(panel, 'skill-table', B34_SKILL_NAME)
+      await skillRow.waitFor({ state: 'visible', timeout: 15000 })
+
+      const castRespPromise = page.waitForResponse(
+        (r) =>
+          r.url().includes(`/api/campaigns/${b34.campaignId}/characters/${b34.ccNpc}/skills/`) &&
+          r.url().endsWith('/cast') &&
+          r.request().method() === 'POST'
+      )
+      await skillRow.locator('[data-testid="skill-cast"]').click()
+      const confirmBox = page.locator('.el-message-box')
+      await confirmBox.waitFor({ state: 'visible', timeout: 15000 })
+      const confirmText = (await confirmBox.innerText()).replace(/\s+/g, ' ').trim()
+      must(
+        confirmText.includes('会生成角色状态') &&
+          confirmText.includes('战斗外施放只扣点') &&
+          confirmText.includes('不产生战斗效果'),
+        `施放确认框应保留「只扣点、不产生战斗效果」并补一句「会生成角色状态」（§41.6）：实际「${confirmText}」`
+      )
+      await confirmBox.getByRole('button', { name: '确定施放' }).click()
+      const castResp = await castRespPromise
+      const castBody = await castResp.json()
+      must(
+        castResp.status() === 200 && castBody?.code === 0,
+        `战役内施放应成功（§41.3）：${castResp.status()}/${JSON.stringify(castBody)}`
+      )
+      const castState = (castBody?.data?.states ?? [])[0]
+      must(
+        castBody?.data?.characterId === b34.npcId &&
+          castBody?.data?.characterSkillId === b34.npcSkillRowId &&
+          (castBody?.data?.states ?? []).length === 1 &&
+          castState?.characterId === b34.playerCardId &&
+          castState?.attrCode === 'STRENGTH' &&
+          castState?.modifierValue === 3 &&
+          castState?.remainingRounds === 2 &&
+          castState?.status === 'ACTIVE',
+        `SkillCastView 应是「施放者 = NPC / 状态挂在玩家卡上（力量 +3、剩余 2 回合、ACTIVE）」（§41.3）：实际 ${JSON.stringify(
+          castBody?.data
+        )}`
+      )
+      const castHint = panel.locator('[data-testid="ability-cast-hint"]')
+      await castHint.waitFor({ state: 'visible', timeout: 15000 })
+      const castHintText = (await castHint.innerText()).replace(/\s+/g, ' ').trim()
+      must(
+        castHintText.includes('力量 +3') &&
+          castHintText.includes('剩余 2 回合') &&
+          castHintText.includes(B34_PLAYER_CARD),
+        `施放成功的可见回执应报目标 + 生成的角色状态（力量 +3 / 剩余 2 回合）：实际「${castHintText}」`
+      )
+      await abilitiesDialog.locator('.el-dialog__headerbtn').first().click()
+      await abilitiesDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // ---------- ⑦ 玩家侧：详情抽屉「有效属性」力量 55 → 58，来源明细含「状态 · 剩余 2 回合」 ----------
+      await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+      const playerCardRow = playerPage
+        .locator('.el-table__row')
+        .filter({ hasText: B34_PLAYER_CARD })
+        .first()
+      await playerCardRow.waitFor({ state: 'visible', timeout: 15000 })
+      await playerCardRow.getByRole('button', { name: '详情' }).click()
+      const detailDrawer = playerPage.locator('.el-drawer').first()
+      await detailDrawer.waitFor({ state: 'visible', timeout: 15000 })
+      await detailDrawer.locator('[data-testid="my-card-effective-attrs"]').waitFor({ state: 'visible', timeout: 15000 })
+      const strengthAfterCast = await b33WaitEffectiveText(playerPage, 'effective-attr-strength', '58')
+      must(
+        strengthAfterCast === '58',
+        `战外施放后玩家卡有效力量应是 基础 55 + 3 = 58（§41.4 第 2 条）：实际「${strengthAfterCast}」`
+      )
+      const stateRow = detailDrawer
+        .locator('[data-testid="effective-modifier-table"] .el-table__row')
+        .filter({ hasText: B34_SKILL_NAME })
+        .first()
+      await stateRow.waitFor({ state: 'visible', timeout: 15000 })
+      const stateType = ((await stateRow.locator('[data-testid="effective-modifier-type"]').innerText()) ?? '').trim()
+      const stateAttr = ((await stateRow.locator('[data-testid="effective-modifier-attr"]').innerText()) ?? '').trim()
+      const stateValue = ((await stateRow.locator('[data-testid="effective-modifier-value"]').innerText()) ?? '').trim()
+      const stateRounds = ((await stateRow.locator('[data-testid="effective-modifier-rounds"]').innerText()) ?? '').trim()
+      must(stateType === '状态', `「属性来源」的类别应显示「状态」（sourceType = STATE，§41.6）：实际「${stateType}」`)
+      must(
+        stateAttr === '力量' && stateValue === '+3',
+        `「属性来源」应显示「力量 +3」：实际「${stateAttr} ${stateValue}」`
+      )
+      must(
+        stateRounds === '（剩余 2 回合）',
+        `状态来源应显示「（剩余 2 回合）」（§41.6）：实际「${stateRounds}」`
+      )
+
+      const viewAfterCast = await b31Ok(
+        playerPage,
+        `/api/characters/${b34.playerCardId}/effective-attrs`,
+        'GET',
+        undefined,
+        '玩家读自己卡的有效属性'
+      )
+      const stateModifier = (viewAfterCast?.modifiers ?? []).find((m) => m.sourceType === 'STATE')
+      must(
+        viewAfterCast?.base?.strength === 55 &&
+          viewAfterCast?.effective?.strength === 58 &&
+          stateModifier?.remainingRounds === 2 &&
+          stateModifier?.attrCode === 'STRENGTH' &&
+          stateModifier?.value === 3,
+        `effective-attrs 应回 base.strength 55 / effective.strength 58 / STATE(STRENGTH,+3,剩余 2)（§41.3）：实际 ${JSON.stringify(
+          viewAfterCast
+        )}`
+      )
+
+      // ---------- ⑧ 进战斗 → round/next：角色状态递减到 1（明细可见「剩余 1 回合」） ----------
+      await b34OpenBattlePage()
+      const next1Promise = page.waitForResponse(
+        (r) => r.url().includes(`/api/battles/${b34.battleId}/rounds/next`) && r.request().method() === 'POST'
+      )
+      await page.locator('[data-testid="bt-next-round"]').click()
+      const next1 = await next1Promise
+      const next1Body = await next1.json()
+      must(
+        next1.status() === 200 && next1Body?.code === 0,
+        `「下一回合」应成功（§41.4 第 3 条）：${next1.status()}/${JSON.stringify(next1Body)}`
+      )
+      await playerPage.locator('[data-testid="effective-attrs-refresh"]').click()
+      const roundsAfter1 = await b34WaitModifierRounds(playerPage, B34_SKILL_NAME, '（剩余 1 回合）')
+      must(
+        roundsAfter1 === '（剩余 1 回合）',
+        `第一次 rounds/next 后角色状态剩余回合应从 2 → 1（§41.4 第 3 条）：实际「${roundsAfter1}」`
+      )
+      must(
+        (await b33WaitEffectiveText(playerPage, 'effective-attr-strength', '58')) === '58',
+        '剩余 1 回合时状态仍生效：玩家卡有效力量应仍是 58'
+      )
+
+      // ---------- ⑨ 再 round/next → 状态到期；明细消失、有效力量回基础 55 ----------
+      const next2Promise = page.waitForResponse(
+        (r) => r.url().includes(`/api/battles/${b34.battleId}/rounds/next`) && r.request().method() === 'POST'
+      )
+      await page.locator('[data-testid="bt-next-round"]').click()
+      const next2 = await next2Promise
+      must(
+        next2.status() === 200 && (await next2.json())?.code === 0,
+        `第二次「下一回合」应成功（§41.4 第 3 条）`
+      )
+      await playerPage.locator('[data-testid="effective-attrs-refresh"]').click()
+      const strengthAfterExpire = await b33WaitEffectiveText(playerPage, 'effective-attr-strength', '55')
+      must(
+        strengthAfterExpire === '55',
+        `角色状态到期后有效力量应回到基础 55（§41.4 第 2 条「0 回合 / EXPIRED 不计」）：实际「${strengthAfterExpire}」`
+      )
+      const emptySource = playerPage.locator('[data-testid="effective-modifier-empty"]')
+      await emptySource.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await emptySource.innerText()).includes('无额外加成'),
+        '状态到期后「属性来源」应显示「无额外加成」（这条玩家卡没有其它常驻来源，§41.4 第 7 条）'
+      )
+      must(
+        (await detailDrawer
+          .locator('[data-testid="effective-modifier-table"] .el-table__row')
+          .filter({ hasText: B34_SKILL_NAME })
+          .count()) === 0,
+        '状态到期后「属性来源」里不应再出现该技能的行（EXPIRED 状态不返回，§41.3）'
+      )
+      const viewAfterExpire = await b31Ok(
+        playerPage,
+        `/api/characters/${b34.playerCardId}/effective-attrs`,
+        'GET',
+        undefined,
+        '玩家再读有效属性（状态到期后）'
+      )
+      must(
+        viewAfterExpire?.effective?.strength === 55 &&
+          (viewAfterExpire?.modifiers ?? []).every((m) => m.sourceType !== 'STATE'),
+        `状态到期后 effective-attrs 不应再有 STATE 明细、effective.strength 回 55（§41.3）：实际 ${JSON.stringify(
+          viewAfterExpire
+        )}`
+      )
+
+      await playerPage.screenshot({ path: path.join(OUT, '63-character-state-player-detail.png') })
+      must(playerErrors.length === 0, `玩家卡详情这条链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+    } finally {
+      await playerContext.close()
+    }
+
+    await page.screenshot({ path: path.join(OUT, '63-character-state-campaign-cast.png') })
+    must(adminErrors.length === 0, `管理员准备技能 / 物品这条链路不该有未捕获异常：${adminErrors.join(' | ')}`)
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `战役内施放 + 角色状态展示这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// ---------- 第 64 条（§41.6 战斗外给队友用物品 + 负控） ----------
+await check(
+  '批次34：战役角色卡页用消耗品治疗玩家卡（HP 上升、消耗来自施放者卡）+ 负控：他店店家调战役内施放 403/40302、跨战役目标 404/40414、被动技能 409/40938（§41.3 / §41.4 / §41.6 / D56）',
+  async () => {
+    must(
+      !!b34.campaignId && !!b34.battleId && !!b34.npcId && !!b34.playerCardId && !!b34.ccNpc && !!b34.ccPlayer,
+      '第 63 条应先建好战役 / 战斗 / 施放者 NPC / 玩家卡（本条依赖它们）'
+    )
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 前置：先把玩家卡打到生命 ≤ 0，才看得到「治疗让 HP 上升」（满血治疗会被封顶成不变） ----------
+    // SKILL_DAMAGE 的伤害 = 攻方力量 + 精神 − 目标体质 − 魅力 = 60 + 0 − 10 − 0 = 50 > 玩家卡生命 10
+    const strike = await b31Ok(
+      page,
+      `/api/battles/${b34.battleId}/actions`,
+      'POST',
+      {
+        actionType: 'SKILL_DAMAGE',
+        actorCampaignCharacterId: b34.ccNpc,
+        targetCampaignCharacterId: b34.ccPlayer,
+        skillId: b34.skillId
+      },
+      '把玩家卡打到生命 ≤ 0'
+    )
+    must(
+      strike?.isHit === 1 && Number(strike?.healthAfter) <= 0,
+      `玩家卡应被打到生命 ≤ 0（治疗前 HP 必须低于上限）：实际 ${JSON.stringify(strike)}`
+    )
+
+    // ---------- ② 战役角色卡页：NPC 行「战斗外使用」→ 目标选玩家卡 → 使用消耗品 ----------
+    await page.goto(`${BASE}/campaigns/${b34.campaignId}/characters`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="cc-table"]').waitFor({ state: 'visible', timeout: 15000 })
+    const npcRow = page
+      .locator('[data-testid="cc-table"] .el-table__row')
+      .filter({ hasText: B34_NPC_NAME })
+      .first()
+    await npcRow.waitFor({ state: 'visible', timeout: 15000 })
+    await npcRow.locator('[data-testid="cc-items"]').click()
+    const itemsDialog = page.locator('[data-testid="cc-items-dialog"]')
+    await itemsDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const panel = itemsDialog.locator('[data-testid="npc-items-panel"]')
+    await panel.waitFor({ state: 'visible', timeout: 15000 })
+    await panel.locator('[data-testid="npc-items-summary"]').waitFor({ state: 'visible', timeout: 15000 })
+
+    const useTargetSelect = panel.locator('[data-testid="npc-items-use-target"]')
+    await b27ReadSelectOptions(page, useTargetSelect, (texts) =>
+      texts.some((t) => t.includes(B34_PLAYER_CARD))
+    )
+    await pickSelectByText(page, useTargetSelect, B34_PLAYER_CARD)
+    const consumableRow = panel.locator('.npc-items-row').filter({ hasText: B34_ITEM_NAME }).first()
+    await consumableRow.waitFor({ state: 'visible', timeout: 15000 })
+
+    const useRespPromise = page.waitForResponse(
+      (r) =>
+        r.url().includes(`/api/campaigns/${b34.campaignId}/characters/${b34.ccNpc}/items/`) &&
+        r.url().endsWith('/use') &&
+        r.request().method() === 'POST'
+    )
+    await consumableRow.locator('[data-testid="npc-items-use"]').click()
+    const useResp = await useRespPromise
+    const useBody = await useResp.json()
+    must(
+      useResp.status() === 200 && useBody?.code === 0,
+      `战役内使用消耗品应成功（§41.3 第 4 行）：${useResp.status()}/${JSON.stringify(useBody)}`
+    )
+    must(
+      useBody?.data?.characterItemId === b34.npcItemRowId &&
+        useBody?.data?.characterId === b34.playerCardId &&
+        useBody?.data?.itemName === B34_ITEM_NAME &&
+        Number(useBody?.data?.healthBefore) <= 0 &&
+        useBody?.data?.healthAfter === 10 &&
+        useBody?.data?.quantityLeft === 0 &&
+        useBody?.data?.combatStatus === 'FIGHTABLE',
+      `ItemUseView 应是「消耗施放者那件物品 / 治疗目标玩家卡：生命 ≤0 → 10 / 剩余 0 件 / 可战斗」（§41.3 / §41.4 第 6 条）：实际 ${JSON.stringify(
+        useBody?.data
+      )}`
+    )
+    const useHint = panel.locator('[data-testid="npc-items-use-hint"]')
+    await useHint.waitFor({ state: 'visible', timeout: 15000 })
+    const useHintText = (await useHint.innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      useHintText.includes('→ 10') && useHintText.includes('剩余 0 件') && useHintText.includes(B34_PLAYER_CARD),
+      `使用成功的可见回执应显示治疗结果、剩余件数与目标卡名：实际「${useHintText}」`
+    )
+
+    // 消耗来自**施放者卡**：NPC 那件消耗品不再是 HELD
+    const npcItems = await b31Ok(
+      page,
+      `/api/characters/${b34.npcId}/items`,
+      'GET',
+      undefined,
+      '读施放者卡的物品'
+    )
+    must(
+      !(npcItems?.items ?? []).some((row) => row.itemId === b34.itemId && row.status === 'HELD'),
+      `消耗应来自施放者卡：NPC 的治疗药不应再是 HELD（§41.4 第 6 条 + §41.3 权限细则）：实际 ${JSON.stringify(
+        npcItems?.items
+      )}`
+    )
+
+    // 玩家卡 HP 真的变了 + 本战役那行恢复可战斗
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const playerCard = await b31Ok(
+        playerPage,
+        `/api/characters/${b34.playerCardId}`,
+        'GET',
+        undefined,
+        '玩家读自己的卡（拿生命值）'
+      )
+      must(
+        playerCard?.healthPoint === 10,
+        `战役内治疗后玩家卡生命值应是 10（治疗量 10、上限 10）：实际 ${playerCard?.healthPoint}`
+      )
+      must(playerErrors.length === 0, `玩家读卡链路不该有未捕获异常：${playerErrors.join(' | ')}`)
+    } finally {
+      await playerContext.close()
+    }
+    const ccRows = await b31Ok(
+      page,
+      `/api/campaigns/${b34.campaignId}/characters`,
+      'GET',
+      undefined,
+      '读战役角色卡（拿玩家卡战斗状态）'
+    )
+    const playerCcRow = (ccRows ?? []).find((row) => row.campaignCharacterId === b34.ccPlayer)
+    must(
+      playerCcRow?.combatStatus === 'FIGHTABLE',
+      `治疗后玩家卡在本战役应恢复「可战斗」（§41.4 第 6 条 / §41.3）：实际 ${JSON.stringify(playerCcRow)}`
+    )
+
+    // ---------- ③ 负控 ①：他店店家调战役内施放端点 → 403 / 40302 ----------
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      // 建店需要**启用**组：匿名端点只返回启用组（§29.3），取第一组
+      const groupsProbe = await anonymousRequest(adminPage, '/api/shop-groups', 'GET')
+      const group = (groupsProbe.body?.data ?? [])[0]
+      must(!!group?.groupId, `建「他店店家」需要一个启用组：${JSON.stringify(groupsProbe.body)}`)
+      const otherShopProbe = await apiProbe(adminPage, '/api/admin/shops', 'POST', {
+        loginName: B34_OTHER_SHOP_LOGIN,
+        password: B34_OTHER_SHOP_PASSWORD,
+        groupId: group.groupId,
+        nickname: `批次34他店-${RUN}`
+      })
+      must(
+        (otherShopProbe.status === 200 || otherShopProbe.status === 201) && otherShopProbe.body?.code === 0,
+        `管理员建「他店店家」账号失败（负控前置）：${otherShopProbe.status}/${JSON.stringify(otherShopProbe.body)}`
+      )
+    } finally {
+      await adminContext.close()
+    }
+    const otherShopContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const otherShopPage = await otherShopContext.newPage()
+    const otherShopErrors = []
+    otherShopPage.on('pageerror', (e) => otherShopErrors.push(e.message))
+    try {
+      await loginOn(otherShopPage, B34_OTHER_SHOP_LOGIN, B34_OTHER_SHOP_PASSWORD)
+      const denied = await apiProbe(
+        otherShopPage,
+        `/api/campaigns/${b34.campaignId}/characters/${b34.ccNpc}/skills/${b34.npcSkillRowId}/cast`,
+        'POST',
+        { targetCampaignCharacterId: b34.ccPlayer }
+      )
+      must(
+        denied.status === 403 && denied.body?.code === 40302,
+        `他店店家调战役内施放端点应被拒 403/40302（§41.3 / §41.6 负控①）：实际 ${denied.status}/${JSON.stringify(
+          denied.body
+        )}`
+      )
+      must(otherShopErrors.length === 0, `他店店家负控链路不该有未捕获异常：${otherShopErrors.join(' | ')}`)
+    } finally {
+      await otherShopContext.close()
+    }
+
+    // ---------- ④ 负控 ②：跨战役目标 → 404 / 40414 ----------
+    // 现建第二个战役 + 另一张 NPC 卡（目标在该战役里是在用，但不是本战役的卡）
+    const secondCampaign = await b31Ok(
+      page,
+      '/api/campaigns',
+      'POST',
+      { campaignName: B34_SECOND_CAMPAIGN_NAME, scenarioId: b34.scenarioId },
+      '建第二战役（跨战役目标前置）'
+    )
+    b34.secondCampaignId = secondCampaign.campaignId
+    const npc2 = await b31CreateNpc(B34_NPC2_NAME, {
+      strength: 5,
+      constitution: 3,
+      spirit: 1,
+      agility: 1,
+      charm: 0
+    })
+    b34.ccSecond = await b31PlaceCard(page, b34.secondCampaignId, npc2, '第二战役 NPC')
+    const crossTarget = await apiProbe(
+      page,
+      `/api/campaigns/${b34.campaignId}/characters/${b34.ccNpc}/skills/${b34.npcSkillRowId}/cast`,
+      'POST',
+      { targetCampaignCharacterId: b34.ccSecond }
+    )
+    must(
+      crossTarget.status === 404 && crossTarget.body?.code === 40414,
+      `跨战役目标应被拒 404/40414（§41.3 / §41.6 负控②）：实际 ${crossTarget.status}/${JSON.stringify(
+        crossTarget.body
+      )}`
+    )
+
+    // ---------- ⑤ 负控 ③：被动技能施放 → 409 / 40938 ----------
+    const passiveCast = await apiProbe(
+      page,
+      `/api/campaigns/${b34.campaignId}/characters/${b34.ccNpc}/skills/${b34.npcPassiveRowId}/cast`,
+      'POST',
+      { targetCampaignCharacterId: b34.ccPlayer }
+    )
+    must(
+      passiveCast.status === 409 && passiveCast.body?.code === 40938,
+      `被动技能施放应被拒 409/40938（§41.4 第 7 条 / §41.6 负控③）：实际 ${passiveCast.status}/${JSON.stringify(
+        passiveCast.body
+      )}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '64-campaign-item-use-negative.png') })
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `战役内使用物品 + 负控这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

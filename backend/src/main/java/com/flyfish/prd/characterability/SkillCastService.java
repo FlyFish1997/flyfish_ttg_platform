@@ -1,11 +1,13 @@
 package com.flyfish.prd.characterability;
 
+import com.flyfish.prd.battle.BattleBuffSources;
 import com.flyfish.prd.character.CharacterUseAccess;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogService;
 import com.flyfish.prd.skill.SkillStatuses;
+import com.flyfish.prd.user.UserService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,26 +20,28 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 施放技能（批次 32 / D53，契约 §39.5；应用层校验第 58 条）。
+ * 施放技能（批次 32 / D53，契约 §39.5；批次 34 / D56 起战斗外施放**生成角色状态**，契约 §41）。
  *
- * 两条入口共用 {@link #prepareCast}（前置 + 扣点）：
+ * 三条入口共用 {@link #prepareCast}（前置 + 扣点）：
  *
- * 1. **战斗外**（本类的 {@link #cast}，`POST /api/characters/{characterId}/skills/{characterSkillId}/cast`）：
- *    只按 §39.5 第 1、2 条执行并写 `T_OPERATION_LOG`（第 6 条）；**不生成增益、不改生命值**。
- * 2. **战斗内**（`BattleService` 的 `SKILL_CAST` 行动）：调用 {@link #prepareCast} 后，
+ * 1. **战斗外（角色卡范围）**（{@link #cast}，`POST /api/characters/{characterId}/skills/{characterSkillId}/cast`）：
+ *    扣点后为**该角色**生成 `T_CHARACTER_STATE`（目标恒为自己），写 `SKILL_CAST` 操作日志；返回带 `states` 的视图。
+ * 2. **战斗外（战役内指名目标）**（{@link #castInCampaign}，批次 34 新增）：
+ *    消耗从**施放者卡**扣、状态写在**目标卡**上；归属 / 权限判定见 {@link CharacterUseAccess#requireCampaignUse}。
+ * 3. **战斗内**（`BattleService` 的 `SKILL_CAST` 行动）：调用 {@link #prepareCast} 后，
  *    再要求 `buff_duration_rounds ≥ 1` 且有可施放效果行（否则 `40938`），
- *    用 {@link #requireBattleEffects} 拿到效果行、由 `BattleService` 生成 `T_BATTLE_BUFF` 并写行动记录。
+ *    用 {@link #requireBattleEffects} 拿到效果行、由 `BattleService` 生成 `T_BATTLE_BUFF` 并写行动记录；
+ *    **战斗内不写 `T_CHARACTER_STATE`**（§41.4 第 5 条）。
  *
- * ## 校验顺序（§39.5 第 1–2 条，顺序本身就是判据）
+ * # 校验顺序（§39.5 第 1–2 条 + 批次 33 的「被动不得施放」，顺序本身就是判据）
  *
  * 1. 技能定义存在（`40423`）且 `status = ENABLED`（否则 `40423`）；
- * 2. 角色已拥有该技能且 `T_CHARACTER_SKILL.status = EQUIPPED`（否则 `40000`「技能未装配」）；
- * 3. 按定义扣点：`cost_amount = 0` / 类型为空 → 不扣；`PROFESSION` → `profession_point`、
- *    `MIND` → `mind_point`；不足 → `40937`；扣到 0 为止，**不得为负**。
- * 4. **被动技能不得施放**（批次 33 / 契约 §40.4 第 7 条）：定义 `skill_type = PASSIVE` → `40938`
- *    （被动技能「装配即生效」，走有效属性而不是施放增益）。这一判在「定义启用」之后、
- *    「已装配」之前——它是**定义自身的属性**，与角色装配状态无关；只按字典 `SKILL_TYPE` 判，
- *    不按技能名或效果行内容猜（§40.7 效力边界 ⑥）。
+ * 2. **被动技能不得施放**（批次 33 / §40.4 第 7 条）：定义 `skill_type = PASSIVE` → `40938`；
+ * 3. 角色已拥有该技能且 `T_CHARACTER_SKILL.status = EQUIPPED`（否则 `40000`「技能未装配」）；
+ * 4. 按定义扣点：`cost_amount = 0` / 类型为空 → 不扣；`PROFESSION` → `profession_point`、
+ *    `MIND` → `mind_point`；不足 → `40937`；扣到 0 为止，**不得为负**；
+ * 5. 生成角色状态（战斗外）/ 战斗增益（战斗内）前：`buff_duration_rounds ≥ 1` 且有效果行，否则 `40938`；
+ *    **点数已在第 4 步扣减，失败整笔回滚**（§41.4 第 1 条）。
  *
  * 「定义停用」也是 `40423` 而不是 `40000`：§39.5 第 1 条把两者写在同一句里
  * （与「授予 / 装配」时定义停用 → `40000` 的口径不同，那两条在 §37.4）。
@@ -60,15 +64,18 @@ public class SkillCastService {
             "STRENGTH", "CONSTITUTION", "SPIRIT", "AGILITY", "CHARM");
 
     private final CharacterSkillRepository characterSkillRepository;
+    private final CharacterStateRepository characterStateRepository;
     private final CharacterUseAccess characterUseAccess;
     private final OperationLogService operationLogService;
     private final JdbcTemplate jdbc;
 
     public SkillCastService(CharacterSkillRepository characterSkillRepository,
+                            CharacterStateRepository characterStateRepository,
                             CharacterUseAccess characterUseAccess,
                             OperationLogService operationLogService,
                             JdbcTemplate jdbc) {
         this.characterSkillRepository = characterSkillRepository;
+        this.characterStateRepository = characterStateRepository;
         this.characterUseAccess = characterUseAccess;
         this.operationLogService = operationLogService;
         this.jdbc = jdbc;
@@ -90,11 +97,14 @@ public class SkillCastService {
     }
 
     /**
-     * **战斗外**施放技能（卡主，或该角色未结束战役的店家）。
+     * **战斗外**施放技能（卡主，或该角色未结束战役的店家；目标 = 该角色本人）。
      *
      * 权限判定见 {@link CharacterUseAccess}（`40406` / `40302`）；行不存在 / 不属于该卡 → `40424`；
-     * 之后按 §39.5 第 1、2 条判并扣点，写 `SKILL_CAST` 操作日志（第 6 条）。
-     * **不产生任何战斗数值效果**（§39.1「不做」）。
+     * 之后按 §39.5 第 1、2 条判并扣点，再按 **§41.4 第 1 条**要求 `buff_duration_rounds ≥ 1`
+     * 且有可施放效果行（否则 `40938`，**整笔回滚、点数不白扣**），最后按每条效果行生成
+     * `T_CHARACTER_STATE`（战斗外目标恒为施放者本人）并写 `SKILL_CAST` 操作日志。
+     *
+     * 返回的 `states` 是**本次新生成**的状态行（§41.3）。
      */
     @Transactional
     public CharacterAbilityDtos.SkillCastView cast(String characterId, String characterSkillId,
@@ -104,19 +114,47 @@ public class SkillCastService {
                 .findByCharacterSkillIdAndCharacterId(characterSkillId, characterId)
                 .orElseThrow(() -> new BizException(ErrorCode.CHARACTER_ABILITY_NOT_FOUND));   // 40424
         CastInfo info = prepareCast(characterId, row.getSkillId());           // 40423 / 40000 / 40937
+        List<SkillEffect> effects = requireStateEffects(info.skillId(), info.buffDurationRounds());  // 40938
+        List<CharacterStateDtos.CharacterStateView> states = createStates(characterId, info, effects);
 
-        Map<String, Object> detail = new LinkedHashMap<>();
-        detail.put("skillId", info.skillId());
-        detail.put("pointType", info.pointType());
-        detail.put("costAmount", info.costAmount());
-        detail.put("pointBefore", info.pointBefore());
-        detail.put("pointAfter", info.pointAfter());
-        operationLogService.record(userId, OperationLogActions.SKILL_CAST,
-                OperationLogActions.TARGET_CHARACTER, characterId, detail);
-
+        recordCastLog(userId, characterId, info, null);
         return new CharacterAbilityDtos.SkillCastView(
                 characterId, characterSkillId, info.skillId(), info.skillName(),
-                info.pointType(), info.costAmount(), info.pointBefore(), info.pointAfter());
+                info.pointType(), info.costAmount(), info.pointBefore(), info.pointAfter(), states);
+    }
+
+    /**
+     * **战役内**施放技能（批次 34 / §41.3 第 3 行）：给**本战役任意在用的角色卡**挂角色状态。
+     *
+     * 归属 / 权限判定见 {@link CharacterUseAccess#requireCampaignUse}（`40000` / `40411` / `40414` / `40302`）；
+     * 路径里的 `characterSkillId` 不属于施放者 → `40000`（§41.4 第 8 条，与「技能未装配」同类）；
+     * 之后与战斗外同一套前置 + 扣点（`40423` / `40938` 被动 / `40000` / `40937`）、
+     * 同一套「持续回合 ≥ 1 且有效果行」（`40938`）；**点数从施放者卡扣、状态写在目标卡上**。
+     *
+     * 返回 `SkillCastView`：`characterId` = **施放者**，`states[].characterId` = **目标**（§41.3 视图口径）。
+     */
+    @Transactional
+    public CharacterAbilityDtos.SkillCastView castInCampaign(String campaignId,
+                                                             String casterCampaignCharacterId,
+                                                             String characterSkillId,
+                                                             String targetCampaignCharacterId,
+                                                             String userId) {
+        CharacterUseAccess.CampaignUseContext context = characterUseAccess.requireCampaignUse(
+                campaignId, casterCampaignCharacterId, targetCampaignCharacterId, userId, "施放技能");
+        CharacterSkillEntity row = characterSkillRepository
+                .findByCharacterSkillIdAndCharacterId(characterSkillId, context.casterCharacterId())
+                .orElseThrow(() -> new BizException(ErrorCode.PARAM_INVALID,
+                        "施放者没有这条技能记录（技能未装配）"));                        // 40000
+        CastInfo info = prepareCast(context.casterCharacterId(), row.getSkillId());
+        List<SkillEffect> effects = requireStateEffects(info.skillId(), info.buffDurationRounds());  // 40938
+        List<CharacterStateDtos.CharacterStateView> states =
+                createStates(context.targetCharacterId(), info, effects);
+
+        recordCastLog(userId, context.targetCharacterId(), info, new CampaignCastRef(
+                campaignId, casterCampaignCharacterId, targetCampaignCharacterId));
+        return new CharacterAbilityDtos.SkillCastView(
+                context.casterCharacterId(), characterSkillId, info.skillId(), info.skillName(),
+                info.pointType(), info.costAmount(), info.pointBefore(), info.pointAfter(), states);
     }
 
     /**
@@ -187,6 +225,79 @@ public class SkillCastService {
             throw new BizException(ErrorCode.SKILL_NOT_CASTABLE);   // 40938
         }
         return effects;
+    }
+
+    /**
+     * 生成角色状态的前置（批次 34 / §41.4 第 1 条）：`buff_duration_rounds ≥ 1` 且**有效果行**，
+     * 否则 `40938`。与战斗内 {@link #requireBattleEffects} 是同一组判据，只是错误信息按「状态」措辞。
+     *
+     * 点数此时**已经扣减**（`prepareCast` 先执行）；抛异常时整笔事务回滚，点数不会白扣。
+     */
+    @Transactional(readOnly = true)
+    public List<SkillEffect> requireStateEffects(String skillId, Integer buffDurationRounds) {
+        if (buffDurationRounds == null || buffDurationRounds < 1) {
+            throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
+                    "技能定义没有配置增益持续回合（buff_duration_rounds ≤ 0），不能生成角色状态");   // 40938
+        }
+        List<SkillEffect> effects = effectRows(skillId);
+        if (effects.isEmpty()) {
+            throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
+                    "技能没有可施放的效果行，不能生成角色状态");                                    // 40938
+        }
+        return effects;
+    }
+
+    /**
+     * 按技能效果行为**目标角色卡**生成角色状态行（§41.4 第 1、4 条）：
+     * 每条效果行一条 `T_CHARACTER_STATE`（`source_type = SKILL`、`source_id = skill_id`、
+     * `remaining_rounds = 定义值`、`status = ACTIVE`）；**重复施放叠加新行，不合并、不设层数上限**。
+     */
+    private List<CharacterStateDtos.CharacterStateView> createStates(
+            String targetCharacterId, CastInfo info, List<SkillEffect> effects) {
+        LocalDateTime now = LocalDateTime.now();
+        List<CharacterStateDtos.CharacterStateView> states = new ArrayList<>(effects.size());
+        for (SkillEffect effect : effects) {
+            CharacterStateEntity state = new CharacterStateEntity();
+            state.setStateId(UserService.newId());
+            state.setCharacterId(targetCharacterId);
+            state.setAttrCode(effect.attrCode());
+            state.setModifierValue(effect.numValue());
+            state.setSourceType(BattleBuffSources.SKILL);
+            state.setSourceId(info.skillId());
+            state.setRemainingRounds(info.buffDurationRounds());
+            state.setStatus(CharacterStates.ACTIVE);
+            state.setCreatedAt(now);
+            state.setUpdatedAt(now);
+            characterStateRepository.save(state);
+            states.add(CharacterStateDtos.CharacterStateView.of(state, info.skillName()));
+        }
+        return states;
+    }
+
+    /**
+     * 施放审计（§41.4 第 8 条）：角色卡范围的施放沿用批次 32 的 detail 五字段；
+     * 战役内施放额外带 `campaignId` / 双方 `campaignCharacterId`，`target` 都是**目标角色卡**。
+     */
+    private void recordCastLog(String operatorId, String targetCharacterId, CastInfo info,
+                               CampaignCastRef campaignRef) {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        if (campaignRef != null) {
+            detail.put("campaignId", campaignRef.campaignId());
+            detail.put("casterCampaignCharacterId", campaignRef.casterCampaignCharacterId());
+            detail.put("targetCampaignCharacterId", campaignRef.targetCampaignCharacterId());
+        }
+        detail.put("skillId", info.skillId());
+        detail.put("pointType", info.pointType());
+        detail.put("costAmount", info.costAmount());
+        detail.put("pointBefore", info.pointBefore());
+        detail.put("pointAfter", info.pointAfter());
+        operationLogService.record(operatorId, OperationLogActions.SKILL_CAST,
+                OperationLogActions.TARGET_CHARACTER, targetCharacterId, detail);
+    }
+
+    /** 战役内施放日志要带的三个上下文 id（角色卡范围的施放传 {@code null}）。 */
+    private record CampaignCastRef(String campaignId, String casterCampaignCharacterId,
+                                   String targetCampaignCharacterId) {
     }
 
     // ---------- 取值 ----------

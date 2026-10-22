@@ -1419,13 +1419,18 @@ export interface BattleActionView {
 }
 
 /**
- * **战斗外使用消耗品**的响应（契约 **§39.3** `ItemUseView`，批次 32 · D53）。
+ * **战斗外使用消耗品**的响应（契约 **§39.3** `ItemUseView`，批次 32 · D53；
+ * 批次 34 / §41.3 起**战役内端点可对任意本战役在用卡使用**）。
  *
- * 目标恒为**使用者本人**（§39.1 不做「给队友喂药」）；`quantityLeft` 是消耗 1 件后的剩余数量
- * （不可堆叠物品会改为 `REMOVED`，此时也是 0）。
+ * - character-scoped 端点（`POST /api/characters/{id}/items/{ciId}/use`）：目标恒为**使用者本人**；
+ * - campaign-scoped 端点（批次 34，`POST /api/campaigns/{cid}/characters/{casterCcId}/items/{ciId}/use`）：
+ *   消耗仍从**施放者卡**扣，治疗作用于 body 里的 `targetCampaignCharacterId`。
+ *
+ * `quantityLeft` 是消耗 1 件后的剩余数量（不可堆叠物品会改为 `REMOVED`，此时也是 0）。
  */
 export interface ItemUseView {
   characterItemId: string
+  /** 治疗目标角色卡（character-scoped 端点 = 使用者本人；campaign-scoped = 目标卡）。 */
   characterId: string
   itemId: string
   itemName: string | null
@@ -1440,9 +1445,45 @@ export interface ItemUseView {
 }
 
 /**
- * **战斗外施放技能**的响应（契约 **§39.3** `SkillCastView`，批次 32 · D53）。
+ * 一条**角色状态**（契约 **§41.3** `CharacterStateView`，批次 34 · D56）。
  *
- * 战斗外只扣点 + 写操作日志：**不生成增益、不改生命值**（§39.5 第 6 条 → 跨战斗状态留 D56）。
+ * 口径正本：契约 §41.4 / 业务规则 §17——战斗外主动技能施放成功后，对**目标角色卡**按技能每条
+ * 效果行生成一条 `T_CHARACTER_STATE`；状态挂在**角色卡**上（跨战役生效），
+ * `remaining_rounds` 只在**战斗回合**里递减（战斗外永不掉层），到 0 → `EXPIRED`（行保留）。
+ *
+ * 生效条件：`status = ACTIVE` 且 `remainingRounds > 0`（并入有效属性与战斗计算）；
+ * `EXPIRED` / 0 回合不计，也不出现在 `effective-attrs` 的 `modifiers` 里（§41.4 第 7 条）。
+ */
+export interface CharacterStateView {
+  stateId: string
+  /** 状态挂在**哪个角色卡**上（可以是施放者，也可以是本战役的其它卡）。 */
+  characterId: string
+  /** 字典 `CHAR_ATTR`（力量 / 体质 / 精神 / 敏捷 / 魅力）。 */
+  attrCode: string
+  /** 修正值（整数、可负）。 */
+  modifierValue: number
+  /** 字典 `BATTLE_BUFF_SOURCE` 的码值（本批只有 `SKILL` 会生成状态；物品治疗不产生状态）。 */
+  sourceType: string
+  /** 来源定义 ID（技能 ID）。 */
+  sourceId: string
+  /** 来源展示名（技能名）；定义物理缺失时可能为 `null`。 */
+  sourceName: string | null
+  /** 剩余回合（≥ 0；0 = 已到期）。 */
+  remainingRounds: number
+  /** 字典 `CHARACTER_STATE_STATUS`：`ACTIVE` 生效中 / `EXPIRED` 已失效。 */
+  status: string
+  createdAt: string | null
+}
+
+/**
+ * **战斗外施放技能**的响应（契约 **§39.3** `SkillCastView`，批次 32 · D53；
+ * 批次 34 / §41.3 **行为变更**：不再「只扣点、无效果」）。
+ *
+ * - character-scoped 端点（`POST /api/characters/{id}/skills/{csId}/cast`）：扣点后为**该角色**生成角色状态；
+ * - campaign-scoped 端点（批次 34，`POST /api/campaigns/{cid}/characters/{casterCcId}/skills/{csId}/cast`）：
+ *   按施放者卡扣点，按技能效果给 **body 里的目标卡**生成角色状态。
+ *
+ * `states` = 本次生成的角色状态（数据来源，不是给前端重算用的）。
  */
 export interface SkillCastView {
   characterId: string
@@ -1454,26 +1495,30 @@ export interface SkillCastView {
   costAmount: number
   pointBefore: number | null
   pointAfter: number | null
+  /** 本次生成的角色状态（契约 §41.3；没有则空数组）。 */
+  states: CharacterStateView[]
 }
 
-// ---------- 角色卡有效属性（契约 §40.3，批次 33 · D54）----------
+// ---------- 角色卡有效属性（契约 §40.3，批次 33 · D54；批次 34 §41.3 加 STATE）----------
 
 /**
- * 一条**有效属性来源**（契约 **§40.3** `EffectiveAttrModifierView`，批次 33 · D54）。
+ * 一条**有效属性来源**（契约 **§40.3** `EffectiveAttrModifierView`，批次 33 · D54；批次 34 扩 `STATE`）。
  *
- * 口径正本：契约 §40.4 / 业务规则 §16——角色卡有效属性 = 基础五项 ＋ 天赋（`EFFECTIVE` 行）
- * ＋ 已装配的**被动**技能 ＋ 已装备物品；三类**常驻**来源都并入、不受属性上限约束。
+ * 口径正本：契约 §40.4 / §41.4、业务规则 §16 / §17——角色卡有效属性 = 基础五项
+ * ＋ 天赋（`EFFECTIVE` 行）＋ 已装配的**被动**技能 ＋ 已装备物品 ＋ **生效中的角色状态**
+ * （`status = ACTIVE` 且 `remainingRounds > 0`）；各来源**累加、不受属性上限约束**。
  *
- * - `sourceType` 取契约冻结的三个码值 **`TALENT` / `SKILL` / `ITEM`**（后端 `T_ATTR_VALUE.owner_type`；
- *   注意字典里**没有**这个枚举类型，`BATTLE_BUFF_SOURCE` 只有 SKILL / ITEM，别拿它套天赋——
- *   界面上的中文标注见 `components/character/CharacterEffectiveAttrs.vue` 的本地映射）；
- * - `sourceId` / `sourceName` = 天赋 / 技能 / 物品的定义 ID 与名称；
- * - `attrCode` 取字典 **`CHAR_ATTR`**（力量 / 体质 / 精神 / 敏捷 / 魅力）；
- * - `value` 整数、**可负**；**为 0 的行后端不返回**；
- * - 后端排序 = `sourceType`（TALENT → SKILL → ITEM）再按 `sourceId` 升序。
+ * - `sourceType`：`TALENT` / `SKILL` / `ITEM` / **`STATE`**（批次 34；后端的 `T_ATTR_VALUE.owner_type`
+ *   与角色状态来源；注意字典里**没有**这个联合枚举类型，界面中文标注见
+ *   `components/character/CharacterEffectiveAttrs.vue` 的本地映射）；
+ * - `sourceId` / `sourceName` = 天赋 / 技能 / 物品 / 状态来源（技能）的定义 ID 与名称；
+ * - `attrCode` 取字典 **`CHAR_ATTR`**；`value` 整数、**可负**；**为 0 的行后端不返回**；
+ * - `remainingRounds`：**仅 `sourceType = STATE` 时非空**（其剩余回合；到期后整行不再返回），
+ *   其它来源为 `null`；
+ * - 后端排序 = `sourceType`（TALENT → SKILL → ITEM → STATE）再按 `sourceId` 升序。
  */
 export interface EffectiveAttrModifierView {
-  /** `TALENT` / `SKILL` / `ITEM`（契约 §40.3 冻结值；不是字典项）。 */
+  /** `TALENT` / `SKILL` / `ITEM` / `STATE`（契约 §40.3 / §41.3 冻结值；不是字典项）。 */
   sourceType: string
   sourceId: string
   /** 天赋名 / 技能名 / 物品名；定义物理缺失时后端可能给 `null`（界面回退显示 ID）。 */
@@ -1482,6 +1527,8 @@ export interface EffectiveAttrModifierView {
   attrCode: string
   /** 整型，可为负；后端已剔除 `value = 0` 的行。 */
   value: number
+  /** **仅状态来源非空**：剩余回合（§41.3）；其它来源 `null`。 */
+  remainingRounds: number | null
 }
 
 /**

@@ -1898,6 +1898,78 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(expired.get("damageValue")).as("增益到期：7 + 3 = 10").isEqualTo(10);
     }
 
+    // ==================== 批次 34：跨战斗角色状态（D56 / 契约 §41） ====================
+
+    /**
+     * §41.4 第 2、3 条：角色状态并入**战斗有效属性**，且随该战斗 `rounds/next` 递减、到期（EXPIRED）
+     * 后立即不再参与；到期行保留。
+     */
+    @Test
+    void characterStateFeedsBattleEffectiveAttrsAndExpiresOnNextRound() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 3401);
+        setCharacter(duel.actorCharacter(), 1, 1, 0, 0, 5, 20, 10, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 100000, 10, 0);
+        String stateSkill = newTypedSkill("跨战斗状态来源", "ACTIVE");
+        insertCharacterState(duel.actorCharacter(), "STRENGTH", 2, 2, "ACTIVE", stateSkill);
+
+        Map<String, Object> first = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(first.get("hitValue")).as("力量 1 + 状态 2 → 10 + 5 + 3 + 20 = 38").isEqualTo(38);
+        assertThat(first.get("damageValue")).as("有效力量 3").isEqualTo(3);
+
+        data(nextRound(world.token(), duel.battleId()));
+        assertThat(jdbc.queryForObject("select remaining_rounds from public.t_character_state"
+                + " where character_id = ?", Integer.class, duel.actorCharacter())).isEqualTo(1);
+        Map<String, Object> still = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(still.get("hitValue")).as("剩余 1 回合仍生效").isEqualTo(38);
+
+        data(nextRound(world.token(), duel.battleId()));
+        assertThat(jdbc.queryForObject("select status from public.t_character_state"
+                        + " where character_id = ?", String.class, duel.actorCharacter()))
+                .as("减到 0 → EXPIRED、行保留").isEqualTo("EXPIRED");
+        assertThat(jdbc.queryForObject("select remaining_rounds from public.t_character_state"
+                + " where character_id = ?", Integer.class, duel.actorCharacter())).isZero();
+        Map<String, Object> expired = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(expired.get("hitValue")).as("到期后回到 36").isEqualTo(36);
+        assertThat(expired.get("damageValue")).as("到期后力量回到 1").isEqualTo(1);
+    }
+
+    /**
+     * §41.4 第 2、5 条：角色状态与**战斗增益**并存（两套来源都叠加、不封顶）；
+     * 战斗内 `SKILL_CAST` 只写 `T_BATTLE_BUFF`，**不写角色状态**。
+     */
+    @Test
+    void characterStateStacksWithBattleBuffAndBattleCastWritesBuffOnly() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 3402);
+        setCharacter(duel.actorCharacter(), 1, 1, 0, 0, 5, 20, 10, 10, 10);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 100000, 10, 0);
+        String stateSkill = newTypedSkill("叠加来源状态", "ACTIVE");
+        insertCharacterState(duel.actorCharacter(), "STRENGTH", 2, 2, "ACTIVE", stateSkill);
+        data(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
+                "STRENGTH", 3, "SKILL", duel.skillId(), 2));
+
+        Map<String, Object> both = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(both.get("hitValue")).as("力量 1 + 状态 2 + 增益 3 = 6 → 41").isEqualTo(41);
+        assertThat(both.get("damageValue")).as("有效力量 6").isEqualTo(6);
+
+        String castSkill = newTypedSkill("战斗内施放主动", "ACTIVE");
+        jdbc.update("update public.t_skill set buff_duration_rounds = ? where skill_id = ?", 2, castSkill);
+        addSkillAttr(castSkill, "AGILITY", 1);
+        equip(duel.actorCharacter(), castSkill);
+        data(post("/api/battles/" + duel.battleId() + "/actions", body(
+                "actionType", "SKILL_CAST",
+                "actorCampaignCharacterId", duel.actorCc(),
+                "targetCampaignCharacterId", duel.targetCc(),
+                "skillId", castSkill), world.token()));
+        assertThat(jdbc.queryForObject("select count(*) from public.t_battle_buff"
+                        + " where battle_id = ? and source_id = ?", Integer.class,
+                duel.battleId(), castSkill)).as("战斗内写战斗增益").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from public.t_character_state"
+                        + " where character_id = ? and source_id = ?", Integer.class,
+                duel.actorCharacter(), castSkill)).as("战斗内施放不写角色状态").isZero();
+    }
+
     // ==================== 夹具 ====================
 
     /** 一套"店家 + 已发布且已上架的剧本 + 战役 + n×m 地图"。 */
@@ -2133,6 +2205,21 @@ class BattleFlowTest extends AbstractApiTest {
     /** 技能定义的效果行（`T_ATTR_VALUE`，`owner_type = SKILL`）。 */
     private void addSkillAttr(String skillId, String attrCode, int value) {
         addOwnerAttr("SKILL", skillId, attrCode, value);
+    }
+
+    /**
+     * 角色状态行（批次 34 / D56，契约 §41.2）：直接落库造「跨战斗状态已存在」的前置状态；
+     * 被断言的始终是战斗有效属性与 `rounds/next` 的递减结果。
+     */
+    private void insertCharacterState(String characterId, String attrCode, int modifierValue,
+                                      int remainingRounds, String status, String sourceId) {
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_character_state"
+                        + " (state_id, character_id, attr_code, modifier_value, source_type, source_id,"
+                        + " remaining_rounds, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                newId("st"), characterId, attrCode, modifierValue, "SKILL", sourceId,
+                remainingRounds, status, now, now);
     }
 
     private void addOwnerAttr(String ownerType, String ownerId, String attrCode, int value) {

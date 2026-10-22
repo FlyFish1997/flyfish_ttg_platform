@@ -499,6 +499,14 @@ class SchemaInitTest {
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'BATTLE_PARTICIPANT_STATUS' order by sort_no",
                 String.class)).containsExactly("在战", "已退出");
+        // 批次 34（D56，契约 §41.2）：角色状态行的两态；只是码值，num_value 必须为空
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'CHARACTER_STATE_STATUS' order by sort_no",
+                String.class)).containsExactly("生效中", "已失效");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_dict_item where dict_type = 'CHARACTER_STATE_STATUS'"
+                        + " and num_value is null",
+                Integer.class)).as("角色状态状态只是码值，num_value 必须为空").isEqualTo(2);
         assertThat(jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
                         + "('BATTLE_RESULT', 'BATTLE_BUFF_SOURCE', 'BATTLE_PARTICIPANT_STATUS') "
@@ -519,7 +527,7 @@ class SchemaInitTest {
                         + " 'TRADE_TYPE', 'TRADE_STATUS', 'TRADE_DIRECTION',"
                         + " 'TALENT_TYPE', 'SKILL_TYPE', 'POINT_TYPE', 'ABILITY_TYPE',"
                         + " 'ABILITY_SOURCE', 'BATTLE_RESULT', 'BATTLE_BUFF_SOURCE',"
-                        + " 'BATTLE_PARTICIPANT_STATUS')",
+                        + " 'BATTLE_PARTICIPANT_STATUS', 'CHARACTER_STATE_STATUS')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
@@ -531,7 +539,8 @@ class SchemaInitTest {
         // 批次 31：OPERATION_ACTION 再加 3 个码值 + 新字典 BATTLE_RESULT 4 / BATTLE_BUFF_SOURCE 2 /
         //          BATTLE_PARTICIPANT_STATUS 2 → 127 + 11 = 138
         // 批次 32（D53，契约 §39.2）：BATTLE_ACTION_TYPE +2 / OPERATION_ACTION +2 → 138 + 4 = 142
-        assertThat(n).isEqualTo(142);
+        // 批次 34（D56，契约 §41.2）：新字典 CHARACTER_STATE_STATUS 2 → 142 + 2 = 144
+        assertThat(n).isEqualTo(144);
     }
 
     /**
@@ -2661,16 +2670,18 @@ class SchemaInitTest {
      * → 535 + 13 + 1 + 3 = **552**（表 44 + 1 = **45**）。
      * 批次 32（D53，契约 §39.2）：`T_ITEM.heal_amount` + `T_SKILL.buff_duration_rounds`
      * + `T_BATTLE_ACTION.item_id` 3 列 → 552 + 3 = **555**（表仍 **45**）。
+     * 批次 34（D56，契约 §41.2）：新表 `T_CHARACTER_STATE` 13 字段 → 555 + 13 = **568**
+     * （表 45 + 1 = **46**）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(45);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(46);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(555);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(568);
     }
 
     @Test
@@ -2784,6 +2795,37 @@ class SchemaInitTest {
                 "来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）",
                 "来源主键（技能存 skill_id、物品存 item_id）",
                 "剩余回合（每次进入新回合 −1；为 0 即失效，行保留不物理删除）",
+                "创建时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
+    }
+
+    /**
+     * 批次 34（D56，契约 §41.2）：新表 `T_CHARACTER_STATE` 真的建出来、
+     * `character_id` 普通索引在，且设计源里的表注释 + 13 列注释逐字落库。
+     *
+     * 状态**没有唯一约束**：同一角色同一属性可以有多条（重复施放叠加，不合并、不设层数上限）。
+     */
+    @Test
+    void batch34CharacterStateTableIndexAndCommentsLanded() {
+        assertThat(tableExists("T_CHARACTER_STATE")).isTrue();
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes where table_name = 'T_CHARACTER_STATE'",
+                String.class))
+                .anyMatch(name -> "IDX_T_CHARACTER_STATE_01".equalsIgnoreCase(name));
+        assertThat(tableRemark("T_CHARACTER_STATE")).isEqualTo(
+                "角色状态（跨战斗的持续效果：属性修正 + 剩余回合；回合只在战斗中推进，到期即失效但行保留）");
+        assertThat(columnRemarks("T_CHARACTER_STATE")).containsExactly(
+                "状态ID",
+                "角色卡（存角色卡的 character_id；状态挂在角色卡上、跨战役生效）",
+                "修正的属性（取字典 CHAR_ATTR：力量 / 体质 / 精神 / 敏捷 / 魅力）",
+                "属性修正值（可为负；并入有效属性时不受属性上限约束）",
+                "来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）",
+                "来源主键（技能存 skill_id、物品存 item_id）",
+                "剩余回合（角色参与的每场战斗进入新回合时 −1；为 0 即失效，行保留不物理删除）",
+                "状态：生效中 / 已失效（取字典 CHARACTER_STATE_STATUS）",
                 "创建时间",
                 "最后修改时间",
                 "备用字段1（用途待定）",

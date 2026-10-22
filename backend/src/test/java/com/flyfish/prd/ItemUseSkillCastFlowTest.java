@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 战斗内施放技能 ×4 | §39.5：扣职业点 / 心灵点、生成 `T_BATTLE_BUFF`（`source_type = SKILL`、`remaining = 定义值`）、重复施放叠加新行、多效果行、目标不可战斗 |
  * | 不可施放 ×2 | §39.5：`40423` / `40000` / `40938`（无持续回合 / 无效果行）、`40937` 点数不足、失败回滚不扣点 |
  * | 战斗外使用物品 ×4 | §39.4 第 4–7 条：治疗、`ItemUseView` 全字段、所有未结束战役恢复可战斗（终态不动）、写 `T_OPERATION_LOG`、无战役行只改生命 |
- * | 战斗外技能 ×3 | §39.5 第 6 条：只扣点 + 日志（`detail` 字段）、不生成增益 / 不改生命；不消耗点数时点数字段为 null |
+ * | 战斗外技能 ×3 | 批次 32 / §39.5 的扣点与日志 + **批次 34 / §41.4 第 1 条**：扣点后为目标生成 `T_CHARACTER_STATE`（`states`）；不生成战斗增益、不改生命；不消耗点数时点数字段为 null |
  * | 权限矩阵 ×2 | §39.3：卡主 / 该角色进行中战役的店家 → 200；其它人 → `40302`；匿名 → `401`；角色不可见 → `40406` |
  * | 旧行动不回归 | §16.2 / §38.3：`MOVE` / `SKILL_DAMAGE` 与三类权限判定在扩了两种 actionType 后行为不变 |
  *
@@ -833,11 +833,12 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
     // ==================== 战斗外：施放技能（§39.5） ====================
 
     /**
-     * 战斗外施放：只扣点 + 写 `SKILL_CAST` 操作日志；**不生成增益、不改生命值**（§39.5 第 6 条）。
-     * 技能定义了持续回合 / 效果行也不影响战斗外——这正是「无战斗数值效果」的判据。
+     * 战斗外施放：扣点 + 写 `SKILL_CAST` 日志（批次 32），并**按技能效果行生成角色状态**
+     * （批次 34 / §41.4 第 1 条：`remaining_rounds = buff_duration_rounds`、`status = ACTIVE`）；
+     * **不生成战斗增益、不改生命值**（战斗内才写 `T_BATTLE_BUFF`，§41.4 第 5 条）。
      */
     @Test
-    void externalSkillCastDeductsPointsAndLogsWithoutEffects() {
+    void externalSkillCastDeductsPointsGeneratesStatesAndLogs() {
         World world = newWorld();
         String admin = adminToken();
         String characterId = newNpcCard(world.token(), "战斗外施法角色");
@@ -852,7 +853,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
                 "战斗外施放技能");
         assertThat(view.keySet()).containsExactlyInAnyOrder(
                 "characterId", "characterSkillId", "skillId", "skillName", "pointType",
-                "costAmount", "pointBefore", "pointAfter");
+                "costAmount", "pointBefore", "pointAfter", "states");
         assertThat(view.get("characterId")).isEqualTo(characterId);
         assertThat(view.get("characterSkillId")).isEqualTo(rowId);
         assertThat(view.get("skillId")).isEqualTo(skillId);
@@ -863,8 +864,29 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertThat(view.get("pointAfter")).isEqualTo(8);
         assertThat(professionOf(characterId)).isEqualTo(8);
         assertThat(healthOf(characterId)).as("战斗外施放不改生命值").isEqualTo(10);
+
+        // §41.4 第 1 条：一条效果行 → 一条角色状态（挂在施放者本人身上）
+        List<Map<String, Object>> states = listOf(view, "states");
+        assertThat(states).hasSize(1);
+        Map<String, Object> state = states.get(0);
+        assertThat(state.keySet()).containsExactlyInAnyOrder(
+                "stateId", "characterId", "attrCode", "modifierValue", "sourceType",
+                "sourceId", "sourceName", "remainingRounds", "status", "createdAt");
+        assertThat(state.get("characterId")).as("战斗外目标 = 施放者本人").isEqualTo(characterId);
+        assertThat(state.get("attrCode")).isEqualTo("STRENGTH");
+        assertThat(state.get("modifierValue")).isEqualTo(1);
+        assertThat(state.get("sourceType")).as("行上的 source_type 复用 BATTLE_BUFF_SOURCE").isEqualTo("SKILL");
+        assertThat(state.get("sourceId")).isEqualTo(skillId);
+        assertThat(state.get("sourceName")).isEqualTo(skillName);
+        assertThat(state.get("remainingRounds")).as("= 技能定义的 buff_duration_rounds").isEqualTo(2);
+        assertThat(state.get("status")).isEqualTo("ACTIVE");
+        assertThat(state.get("stateId")).isNotNull();
+        assertThat(state.get("createdAt")).isNotNull();
+        assertThat(jdbc.queryForObject("select count(*) from public.t_character_state"
+                        + " where character_id = ? and source_id = ? and status = ?",
+                Integer.class, characterId, skillId, "ACTIVE")).as("状态行真的落库").isEqualTo(1);
         assertThat(jdbc.queryForObject("select count(*) from public.t_battle_buff where source_id = ?",
-                Integer.class, skillId)).as("战斗外施放不生成增益").isZero();
+                Integer.class, skillId)).as("战斗外施放不生成战斗增益").isZero();
 
         assertThat(logCount(SKILL_CAST, characterId)).isEqualTo(1);
         assertThat(lastLogDetail(SKILL_CAST, characterId))
@@ -878,7 +900,10 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
                 SKILL_CAST, characterId)).isEqualTo(TARGET_CHARACTER);
     }
 
-    /** 不消耗点数（类型空 / 数量 0）→ 点数字段为 null、点数不变；`MIND` 扣心灵点。 */
+    /**
+     * 不消耗点数（类型空 / 数量 0）→ 点数字段为 null、点数不变；`MIND` 扣心灵点。
+     * 两个技能都带持续回合与效果行（批次 34 起战斗外施放要求 `buff_duration_rounds ≥ 1`，否则 `40938`）。
+     */
     @Test
     void externalSkillCastNoCostAndMindPoint() {
         World world = newWorld();
@@ -886,8 +911,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         String characterId = newNpcCard(world.token(), "战斗外点数角色");
         setVitals(characterId, 10, 10, 10, 10, 5);
 
-        String freeSkill = createdSkill(admin, "免费技能", null, null, 0, List.of())
-                .get("skillId").toString();
+        String freeSkill = createdSkill(admin, "免费技能", null, null, 1,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
         String freeRow = grantAndEquip(world.token(), characterId, freeSkill);
         Map<String, Object> free = ok(castSkillExternal(world.token(), characterId, freeRow),
                 "无消耗技能");
@@ -897,9 +922,10 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertThat(free.get("pointAfter")).isNull();
         assertThat(professionOf(characterId)).isEqualTo(10);
         assertThat(mindOf(characterId)).isEqualTo(5);
+        assertThat(listOf(free, "states")).as("无消耗也能生成状态").hasSize(1);
 
-        String mindSkill = createdSkill(admin, "心灵消耗技能", "MIND", 3, 0, List.of())
-                .get("skillId").toString();
+        String mindSkill = createdSkill(admin, "心灵消耗技能", "MIND", 3, 1,
+                List.of(effect("AGILITY", 1))).get("skillId").toString();
         String mindRow = grantAndEquip(world.token(), characterId, mindSkill);
         Map<String, Object> mind = ok(castSkillExternal(world.token(), characterId, mindRow),
                 "心灵点技能");
@@ -907,6 +933,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertThat(mind.get("pointBefore")).isEqualTo(5);
         assertThat(mind.get("pointAfter")).isEqualTo(2);
         assertThat(mindOf(characterId)).isEqualTo(2);
+        assertThat(listOf(mind, "states")).hasSize(1);
     }
 
     /** 战斗外施放的错误码：`40424`（行不存在 / 不属于该卡）、`40423`（定义停用）、`40000`（未装配）、`40937`。 */
@@ -950,6 +977,24 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
                 HttpStatus.CONFLICT, ErrorCode.POINT_NOT_ENOUGH);
         assertThat(professionOf(characterId)).isEqualTo(1);
         assertThat(logCount(SKILL_CAST, characterId)).isZero();
+
+        // 批次 34 / §41.4 第 1 条：持续回合 0 → 40938；点数已在生成前扣减、失败整笔回滚（不白扣）
+        String noDuration = createdSkill(admin, "无持续回合技能", "PROFESSION", 1, 0,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
+        String noDurationRow = equipSkillRaw(characterId, noDuration);
+        assertCode(castSkillExternal(world.token(), characterId, noDurationRow),
+                HttpStatus.CONFLICT, ErrorCode.SKILL_NOT_CASTABLE);
+        assertThat(professionOf(characterId)).as("失败整笔回滚，点数不被白扣").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from public.t_character_state"
+                        + " where character_id = ?", Integer.class, characterId))
+                .as("失败不生成状态").isZero();
+
+        // 有持续回合但没有可施放效果行 → 同样 40938
+        String noEffect = createdSkill(admin, "无效果技能", null, null, 1, List.of())
+                .get("skillId").toString();
+        String noEffectRow = equipSkillRaw(characterId, noEffect);
+        assertCode(castSkillExternal(world.token(), characterId, noEffectRow),
+                HttpStatus.CONFLICT, ErrorCode.SKILL_NOT_CASTABLE);
     }
 
     /**
@@ -964,8 +1009,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         String playerCard = newPlayerCard(player, "玩家施法卡");
         campaignCharacter(world.campaignId(), playerCard, CombatStatuses.FIGHTABLE);
         setVitals(playerCard, 10, 10, 10, 10, 0);
-        String skillId = createdSkill(admin, "权限技能", null, null, 0, List.of())
-                .get("skillId").toString();
+        String skillId = createdSkill(admin, "权限技能", null, null, 1,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
         String rowId = grantAndEquip(player, playerCard, skillId);
 
         assertThat(ok(castSkillExternal(player, playerCard, rowId), "卡主施放").get("skillId"))
@@ -1220,6 +1265,20 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         ResponseEntity<Map> resp = post("/api/characters/" + characterId + "/skills/" + rowId + "/equip",
                 null, token);
         assertThat(resp.getStatusCode()).as("装配技能应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return rowId;
+    }
+
+    /**
+     * 直接落库装配（绕过职业装配上限）：只用于「一次校验多个技能」的用例，
+     * 避免为了造前置状态把 3 个装配位用完。返回行 id。
+     */
+    private String equipSkillRaw(String characterId, String skillId) {
+        String rowId = newId("cs");
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_character_skill"
+                        + " (character_skill_id, character_id, skill_id, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?)",
+                rowId, characterId, skillId, "EQUIPPED", now, now);
         return rowId;
     }
 

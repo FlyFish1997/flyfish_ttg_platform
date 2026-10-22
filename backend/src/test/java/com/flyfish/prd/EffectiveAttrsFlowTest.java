@@ -460,6 +460,82 @@ class EffectiveAttrsFlowTest extends AbstractApiTest {
                 HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_NOT_FOUND);
     }
 
+    // ==================== 批次 34：角色状态（D56 / 契约 §41） ====================
+
+    /**
+     * §41.3 / §41.4 第 2、7 条：`ACTIVE` 且 `remaining_rounds > 0` 的角色状态并入有效属性——
+     * 明细 `sourceType = STATE`、`remainingRounds` 非空（其它来源为 `null`）、排序排在
+     * `TALENT → SKILL → ITEM → STATE` 的最后。
+     */
+    @Test
+    void activeStateJoinsModifiersWithRemainingRoundsAndSortsLast() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "状态有效属性角色");
+        setBase(characterId, 1, 0, 0, 0, 0);
+
+        String talentId = createTalent(admin, "状态旁天赋_" + suffix,
+                List.of(effect("CONSTITUTION", 1))).get("talentId").toString();
+        grantTalent(world.token(), characterId, talentId);
+        String stateSkill = createSkill(admin, "状态来源技能_" + suffix, "ACTIVE", List.of())
+                .get("skillId").toString();
+        insertState(characterId, "STRENGTH", 3, 2, "ACTIVE", stateSkill);
+
+        Map<String, Object> view = ok(get(attrsPath(characterId), world.token()), "状态并入");
+        List<Map<String, Object>> modifiers = listOf(view, "modifiers");
+        assertThat(modifiers).hasSize(2);
+        assertThat(modifiers.get(0).get("sourceType")).isEqualTo("TALENT");
+        assertThat(modifiers.get(0).get("remainingRounds")).as("常驻来源没有剩余回合").isNull();
+        Map<String, Object> state = modifiers.get(1);
+        assertThat(state.get("sourceType")).as("§41.3：sourceType 允许 STATE").isEqualTo("STATE");
+        assertThat(state.get("sourceId")).isEqualTo(stateSkill);
+        assertThat(state.get("sourceName")).isEqualTo("状态来源技能_" + suffix);
+        assertThat(state.get("attrCode")).isEqualTo("STRENGTH");
+        assertThat(state.get("value")).isEqualTo(3);
+        assertThat(state.get("remainingRounds")).isEqualTo(2);
+        assertThat(attrMap(view, "effective")).as("基础力量 1 + 状态 3").containsEntry("strength", 4);
+    }
+
+    /** §41.4 第 2、7 条：`EXPIRED` 与 `remaining_rounds = 0` 的状态不出现在明细里；行保留。 */
+    @Test
+    void expiredAndZeroRoundStatesAreExcludedButRowsAreKept() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "到期状态角色");
+        setBase(characterId, 1, 0, 0, 0, 0);
+        String stateSkill = createSkill(admin, "到期来源技能_" + suffix, "ACTIVE", List.of())
+                .get("skillId").toString();
+        insertState(characterId, "STRENGTH", 5, 1, "ACTIVE", stateSkill);
+        insertState(characterId, "STRENGTH", 50, 0, "EXPIRED", stateSkill);
+        insertState(characterId, "STRENGTH", 50, 0, "ACTIVE", stateSkill);
+
+        Map<String, Object> view = ok(get(attrsPath(characterId), world.token()), "只剩一条生效");
+        assertThat(listOf(view, "modifiers")).hasSize(1);
+        assertThat(attrMap(view, "effective")).as("基础 1 + 5；到期 / 0 回合不加成").containsEntry("strength", 6);
+        assertThat(jdbc.queryForObject("select count(*) from public.t_character_state"
+                + " where character_id = ?", Integer.class, characterId)).as("行保留（约定 2）").isEqualTo(3);
+    }
+
+    /** §41.4 第 4、5 条：多条状态与被动技能**累加、不封顶**；同来源重复施放不合并。 */
+    @Test
+    void repeatedStatesAndPassiveSkillStackWithoutCap() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "叠加有效属性角色");
+        setBase(characterId, 0, 0, 0, 0, 0);
+        String passiveId = createSkill(admin, "叠加被动_" + suffix, "PASSIVE",
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
+        equipSkill(world.token(), characterId, passiveId);
+        String stateSkill = createSkill(admin, "叠加状态来源_" + suffix, "ACTIVE", List.of())
+                .get("skillId").toString();
+        insertState(characterId, "STRENGTH", 3, 1, "ACTIVE", stateSkill);
+        insertState(characterId, "STRENGTH", 3, 1, "ACTIVE", stateSkill);
+
+        Map<String, Object> view = ok(get(attrsPath(characterId), world.token()), "累加不封顶");
+        assertThat(attrMap(view, "effective")).as("被动 1 + 3 + 3 = 7").containsEntry("strength", 7);
+        assertThat(listOf(view, "modifiers")).hasSize(3);
+    }
+
     // ==================== 夹具 ====================
 
     /** 一套「店家 + 已发布且已上架的剧本 + 战役（默认 `PREPARING`）」；有效属性端点不需要地图。 */
@@ -541,6 +617,25 @@ class EffectiveAttrsFlowTest extends AbstractApiTest {
     private String grantSkill(String token, String characterId, String skillId) {
         return ok(post("/api/characters/" + characterId + "/skills", body("skillId", skillId), token),
                 "授予技能应当成功").get("characterSkillId").toString();
+    }
+
+    /** 授予并装配（批次 34 的状态来源：被动技能 / 主动技能都需要「已装配」才能进各自路径）。 */
+    private void equipSkill(String token, String characterId, String skillId) {
+        String rowId = grantSkill(token, characterId, skillId);
+        ok(post("/api/characters/" + characterId + "/skills/" + rowId + "/equip", null, token),
+                "装配技能应当成功");
+    }
+
+    /** 角色状态行（直接落库造前置状态：本批只由「战斗外施放」生成，端点路径由 CharacterStateFlowTest 覆盖）。 */
+    private void insertState(String characterId, String attrCode, int modifierValue,
+                             int remainingRounds, String status, String sourceId) {
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_character_state"
+                        + " (state_id, character_id, attr_code, modifier_value, source_type, source_id,"
+                        + " remaining_rounds, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                newId("st"), characterId, attrCode, modifierValue, "SKILL", sourceId,
+                remainingRounds, status, now, now);
     }
 
     private Map<String, Object> createItem(String admin, String name, List<Map<String, Object>> effects) {

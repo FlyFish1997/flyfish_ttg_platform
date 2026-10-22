@@ -1,6 +1,7 @@
 package com.flyfish.prd.battle;
 
 import com.flyfish.prd.character.CharacterKinds;
+import com.flyfish.prd.characterability.CharacterStates;
 import com.flyfish.prd.characterability.EffectiveAttrsDtos;
 import com.flyfish.prd.characterability.EffectiveAttributeService;
 import com.flyfish.prd.characterability.SkillCastService;
@@ -681,6 +682,8 @@ public class BattleService {
      * **心灵点不回满**（§3.5：店家手动发放、不回满）。
      *
      * 批次 31 起**同事务**对本场**全部**增益 `remaining_rounds − 1`（下限 0，行保留不删，§38.4 第 3 条）。
+     * 批次 34（D56，契约 §41.4 第 3 条）起**再同事务**对本场参战名单里**全部角色卡**（含已退出者）
+     * 的 `ACTIVE` 角色状态 `remaining_rounds − 1`，减到 0 → `EXPIRED`（行保留）；战斗外不递减。
      */
     @Transactional
     public BattleDtos.BattleView nextRound(String battleId, String viewerId) {
@@ -706,6 +709,21 @@ public class BattleService {
                         + " case when remaining_rounds > 0 then remaining_rounds - 1 else 0 end,"
                         + " updated_at = ? where battle_id = ?",
                 now, battleId);
+        // 角色状态回合递减（批次 34 / D56，契约 §41.4 第 3 条）：对**本战斗参战名单里的全部角色卡**
+        // （含已退出者——回合照常流逝）的 ACTIVE 状态 remaining_rounds − 1，减到 0 置 EXPIRED、行保留。
+        // 与体力 / 职业点回满同一事务；战斗外不经过这里（状态在战斗外永不掉层）。
+        jdbc.update("update public.t_character_state set"
+                        + " remaining_rounds = case when coalesce(remaining_rounds, 0) > 0"
+                        + "   then remaining_rounds - 1 else 0 end,"
+                        + " status = case when coalesce(remaining_rounds, 0) <= 1 then ? else ? end,"
+                        + " updated_at = ?"
+                        + " where status = ? and character_id in ("
+                        + "   select cc.character_id from public.t_battle_participant p"
+                        + "   join public.t_campaign_character cc"
+                        + "     on cc.campaign_character_id = p.campaign_character_id"
+                        + "   where p.battle_id = ?)",
+                CharacterStates.EXPIRED, CharacterStates.ACTIVE, now,
+                CharacterStates.ACTIVE, battleId);
         return BattleDtos.BattleView.of(battle);
     }
 
@@ -996,15 +1014,16 @@ public class BattleService {
         return !CombatStatuses.UNFIGHTABLE.equals(combatStatus);
     }
 
-    // ==================== 有效属性（批次 31 / §38.6；批次 33 / §40.4 扩四路） ====================
+    // ==================== 有效属性（批次 31 / §38.6；批次 33 / §40.4 扩四路；批次 34 / §41.4 加角色状态） ====================
     //
     // 有效属性 = 角色卡有效属性 + Σ 本场生效增益（remaining_rounds > 0）
     //   角色卡有效属性 = T_CHARACTER 基础五项
     //                  + Σ 天赋 EFFECTIVE 行的 CHAR_ATTR 效果（定义启用）
     //                  + Σ 已装配 PASSIVE 技能行的 CHAR_ATTR 效果（定义启用）
     //                  + Σ 已装备物品的 CHAR_ATTR 修正（持有中 + equip_slot 非空 + 定义启用）
-    // 常驻三路（天赋 / 被动技能 / 物品）只有一份实现：EffectiveAttributeService
-    // （批次 33 / D54，契约 §40.4）；本类**只加**本场增益。§3.5 公式结构一个字不改。
+    //                  + Σ 角色状态（ACTIVE 且 remaining_rounds > 0；批次 34 / D56）
+    // 常驻四路（天赋 / 被动技能 / 物品 / 角色状态）只有一份实现：EffectiveAttributeService
+    // （批次 33 / D54 + 批次 34 / D56，契约 §40.4 / §41.4）；本类**只加**本场增益。§3.5 公式结构一个字不改。
     // 不受属性上限约束；增益到期（remaining_rounds = 0）后立即不再参与。
 
     /** 用基础属性构造有效属性（先手 / 命中 / 伤害共用这一处）。 */

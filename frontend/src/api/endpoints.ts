@@ -893,6 +893,54 @@ export const campaignCharacterApi = {
     http.post<ExpAdjustView>(
       `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/exp`,
       body
+    ),
+
+  // ---------- 批次 34（§41.3）：战役内「给本战役任意在用卡施放 / 使用」 ----------
+  //
+  // 两个端点的权限口径相同：调用者须能操作**施放者卡**（卡主 / 该战役店家 / 管理员，否则 40302）；
+  // 施放者与目标都必须是该战役**在用（ACTIVE）**角色卡（否则 40414）；消耗仍从**施放者卡**扣。
+  // 目标卡的卡主是谁**不设限**（可给本战役任意角色卡使用）；跨战役目标 → 40414。
+
+  /**
+   * **战役内施放技能**（契约 **§41.3**，批次 34 · D56）：按技能效果给**目标卡**生成角色状态。
+   *
+   * - body `targetCampaignCharacterId`（**必填**）；施放者与目标都必须是本战役在用角色卡（否则 `40414`）；
+   * - 技能须由**施放者**已装配（`40000`）、按施放者卡扣点（`40937`）；
+   *   被动技能 / 无增益回合 / 无效果行 → `40938`；技能定义不存在 / 停用 → `40423`；
+   * - 返回 {@link SkillCastView}（含本次生成的角色状态 `states`）。
+   *
+   * 报错码：`40302` 非卡主且非该战役店家 / `40411` 战役不可见 / `40414` 目标不在本战役在用 /
+   * `40406` 施放者卡不可见。
+   */
+  castSkill: (
+    campaignId: string,
+    casterCampaignCharacterId: string,
+    characterSkillId: string,
+    body: { targetCampaignCharacterId: string }
+  ) =>
+    http.post<SkillCastView>(
+      `/api/campaigns/${campaignId}/characters/${casterCampaignCharacterId}/skills/${characterSkillId}/cast`,
+      body
+    ),
+
+  /**
+   * **战役内使用消耗品**（契约 **§41.3**，批次 34 · D56）：消耗**施放者卡**持有的物品 1 件，
+   * 对**目标卡**治疗（规则同 §39.4：封顶最大生命 + `health > 0` 恢复该战役「可战斗」）。
+   *
+   * - body `targetCampaignCharacterId`（**必填**）；施放者与目标都必须是本战役在用角色卡（否则 `40414`）；
+   * - 物品校验同 §39.4（启用 + `CONSUMABLE` + `healAmount ≥ 1`，否则 `40018`；
+   *   持有行不属于施放者 / 不可用 → `40416`）；
+   * - 返回 {@link ItemUseView}（`characterId` = 治疗目标卡）。
+   */
+  useItem: (
+    campaignId: string,
+    casterCampaignCharacterId: string,
+    characterItemId: string,
+    body: { targetCampaignCharacterId: string }
+  ) =>
+    http.post<ItemUseView>(
+      `/api/campaigns/${campaignId}/characters/${casterCampaignCharacterId}/items/${characterItemId}/use`,
+      body
     )
 }
 
@@ -1131,12 +1179,17 @@ export const characterAbilityApi = {
     http.post<CharacterAbilitiesView>(`/api/characters/${characterId}/abilities/refresh`),
 
   /**
-   * **战斗外施放技能**（契约 **§39.3-B / §39.5**，批次 32 · D53）：只扣点 + 写操作日志，
-   * **不生成增益、不改生命值**（跨战斗的持续状态登记 D56）。
+   * **战斗外施放技能**（契约 **§39.3-B / §39.5**，批次 32 · D53；
+   * 批次 34 / §41.3 **行为变更**：扣点后为目标角色生成**跨战斗的角色状态**）。
+   *
+   * character-scoped 版本：目标恒为**该角色本人**，扣该角色的点数，生成的角色状态挂在它身上。
+   * 要求技能定义 `buffDurationRounds ≥ 1` 且有可施放效果行，否则 `40938`（被动技能也 `40938`）。
    *
    * 权限同 {@link characterItemApi.use}（卡主 / 进行中战役的店家 / 管理员，否则 `40302`）；
    * 技能定义必须存在且启用（`40423`）、角色已拥有且 `EQUIPPED`（否则 `40000`）；
-   * 点数不足 → `40937`；扣到 0 为止，不为负。返回 {@link SkillCastView}。
+   * 点数不足 → `40937`；扣到 0 为止，不为负。返回 {@link SkillCastView}（含本次生成的 `states`）。
+   *
+   * 要给**本战役的其它卡**施放：用 {@link campaignCharacterApi.castSkill}（批次 34 新增）。
    */
   skillCast: (characterId: string, characterSkillId: string) =>
     http.post<SkillCastView>(`/api/characters/${characterId}/skills/${characterSkillId}/cast`)

@@ -6,23 +6,25 @@ import { dict } from '../../stores/dict'
 import type { EffectiveAttrModifierView, EffectiveAttrsView } from '../../api/types'
 
 /**
- * 角色卡**有效属性**展示（`docs/接口契约.md` **§40.3 / §40.6**，批次 33 · D54）。
+ * 角色卡**有效属性**展示（`docs/接口契约.md` **§40.3 / §40.6**，批次 33 · D54；
+ * 批次 34 · D56 加**角色状态 STATE**）。
  *
  * 同一个组件挂两处（与 `CharacterItemsPanel` / `CharacterAbilitiesPanel` 同一套复用口径）：
  * - **NPC 详情页**（卡主 = 店家）；
  * - **「我的角色卡」详情抽屉**（卡主 = 玩家）。
  *
  * 口径照抄契约，不在这里另算：
- * 1. **有效属性 = 基础五项 ＋ 天赋（`EFFECTIVE` 行）＋ 已装配被动技能 ＋ 已装备物品**
- *    （三类常驻来源，**不受属性上限约束**，§40.4 第 1–5 条）；**主动技能装配不并入**，
+ * 1. **有效属性 = 基础五项 ＋ 天赋（`EFFECTIVE` 行）＋ 已装配被动技能 ＋ 已装备物品 ＋ 生效中的角色状态**
+ *    （各来源**累加、不受属性上限约束**，§40.4 第 1–5 条 / §41.4 第 2 条）；**主动技能装配不并入**，
  *    **不含本场战斗增益**（增益只在战斗公式里，§40.4 第 6/7 条）；
  * 2. `base` / `effective` / `modifiers` **全部由后端算**（`GET /api/characters/{id}/effective-attrs`），
  *    本组件只显示；加成本列 = `effective − base`，不再自己求和（两处算就是两个真源）；
- * 3. 天赋 / 技能行状态变化或物品卸下后**重新拉取**即变（后端无缓存）；本组件自带「刷新」按钮，
- *    调用方也可用 `ref` 调 `reload()`（例如能力面板 / 物品面板操作成功后，§40.6）；
- * 4. `sourceType` 只有契约冻结的三个码值 `TALENT / SKILL / ITEM`——**字典里没有这个枚举类型**
- *    （`BATTLE_BUFF_SOURCE` 只有 SKILL / ITEM，不能拿它套天赋），所以中文标注用本文件的局部映射；
- *    属性名走字典 `CHAR_ATTR`（约定 6：枚举中文一律走字典）。
+ * 3. 天赋 / 技能行状态变化、物品卸下、角色状态到期后**重新拉取**即变（后端无缓存）；
+ *    本组件自带「刷新」按钮，调用方也可用 `ref` 调 `reload()`（例如面板操作成功后，§40.6 / §41.6）；
+ * 4. `sourceType` = 契约冻结的 `TALENT / SKILL / ITEM / STATE`——**字典里没有这个联合枚举类型**
+ *    （`BATTLE_BUFF_SOURCE` 只有 SKILL / ITEM，不能拿它套天赋 / 状态），所以中文标注用本文件的局部映射；
+ *    **`remainingRounds` 仅 `STATE` 行非空**，界面显示「（剩余 N 回合）」；到期（`EXPIRED` / 0 回合）
+ *    后端不再返回该行，所以刷新后自然从明细与加成里消失（§41.4 第 7 条）。属性名走字典 `CHAR_ATTR`。
  */
 
 const props = defineProps<{
@@ -48,15 +50,17 @@ function valueOf(values: AttrValues | undefined, key: AttrKey): number {
 }
 
 /**
- * `sourceType` 的中文标注（契约 §40.3 冻结的三个码值）。
+ * `sourceType` 的中文标注（契约 §40.3 / §41.3 冻结的四个码值）。
  *
- * 字典里**没有**这个枚举类型（`BATTLE_BUFF_SOURCE` 只有技能 / 物品两类，缺天赋），
+ * 字典里**没有**这个联合枚举类型（`BATTLE_BUFF_SOURCE` 只有技能 / 物品两类，缺天赋 / 状态），
  * 所以这里做局部映射；拿不到就回退码值本身，不猜。
  */
 const SOURCE_TYPE_LABELS: Record<string, string> = {
   TALENT: '天赋',
   SKILL: '技能',
-  ITEM: '物品'
+  ITEM: '物品',
+  /** 批次 34（§41.4）：跨战斗的**角色状态**（战斗外施放技能产生；含剩余回合）。 */
+  STATE: '状态'
 }
 
 const loading = ref(false)
@@ -186,14 +190,28 @@ defineExpose({ reload })
       >
         <el-table-column label="类别" width="90">
           <template #default="{ row }">
-            <el-tag size="small" type="info" data-testid="effective-modifier-type">
+            <el-tag
+              size="small"
+              :type="row.sourceType === 'STATE' ? 'warning' : 'info'"
+              data-testid="effective-modifier-type"
+            >
               {{ sourceTypeLabel(row.sourceType) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="来源" min-width="170">
+        <el-table-column label="来源" min-width="210">
           <template #default="{ row }">
             <span data-testid="effective-modifier-source">{{ row.sourceName || row.sourceId }}</span>
+            <!-- 批次 34（§41.3 / §41.6）：状态来源显示「（剩余 N 回合）」；其它来源 remainingRounds = null -->
+            <el-text
+              v-if="row.remainingRounds !== null && row.remainingRounds !== undefined"
+              size="small"
+              type="warning"
+              class="rounds"
+              data-testid="effective-modifier-rounds"
+            >
+              （剩余 {{ row.remainingRounds }} 回合）
+            </el-text>
           </template>
         </el-table-column>
         <el-table-column label="属性" width="90">
@@ -210,8 +228,9 @@ defineExpose({ reload })
       <el-text v-else size="small" type="info" data-testid="effective-modifier-empty">无额外加成</el-text>
 
       <el-text size="small" type="info" class="note">
-        有效属性 = 基础五项 + 天赋（生效行）+ 已装配的<b>被动</b>技能 + 已装备物品；不受属性上限约束。
-        主动技能装配不并入（效果走战斗内施放增益），<b>本场战斗的临时增益不计入这里</b>。
+        有效属性 = 基础五项 + 天赋（生效行）+ 已装配的<b>被动</b>技能 + 已装备物品 + <b>生效中的角色状态</b>；
+        不受属性上限约束。主动技能装配不并入（战斗内施放走战斗增益），<b>本场战斗的临时增益不计入这里</b>。
+        角色状态由**战斗外施放技能**产生（跨战斗生效，只在战斗回合里递减；显示「剩余 N 回合」，到期后消失）。
       </el-text>
     </template>
   </div>
@@ -241,5 +260,9 @@ defineExpose({ reload })
 .note {
   display: block;
   margin-top: 4px;
+}
+.rounds {
+  margin-left: 4px;
+  white-space: nowrap;
 }
 </style>

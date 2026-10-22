@@ -42,25 +42,29 @@ public final class EffectiveAttrsDtos {
     }
 
     /**
-     * 一条属性来源明细（契约 §40.3 的 `EffectiveAttrModifierView`）。
+     * 一条属性来源明细（契约 §40.3 的 `EffectiveAttrModifierView`；批次 34 / §41.3 加 `remainingRounds`）。
      *
-     * `sourceType ∈ {TALENT, SKILL, ITEM}`；`sourceName` 取**天赋名 / 技能名 / 物品名**；
-     * `value` 可为负；**`value = 0` 的行不返回**（§40.3）。
+     * `sourceType ∈ {TALENT, SKILL, ITEM, STATE}`；`sourceName` 取**天赋名 / 技能名 / 物品名 / 状态来源名**
+     * （角色状态显示其来源技能名）；`value` 可为负；**`value = 0` 的行不返回**（§40.3）。
+     *
+     * `remainingRounds` **只在 `sourceType = STATE` 时非空**（该状态的剩余回合）；
+     * 天赋 / 被动技能 / 物品是常驻来源，无法表示「回合」，一律 `null`。
      */
     public record EffectiveAttrModifierView(
             String sourceType,
             String sourceId,
             String sourceName,
             String attrCode,
-            int value) {
+            int value,
+            Integer remainingRounds) {
     }
 
     /**
      * 角色卡有效属性视图（契约 §40.3 的 `EffectiveAttrsView`）：
      * `{characterId, base, modifiers, effective}`。
      *
-     * `modifiers` 按 `sourceType`（TALENT → SKILL → ITEM）再按 `sourceId` 升序（§40.3）；
-     * `effective` = `base` + 全部 `modifiers` 求和，**不做上限裁剪**。
+     * `modifiers` 按 `sourceType`（TALENT → SKILL → ITEM → STATE）再按 `sourceId` 升序
+     * （§40.3 + 批次 34 / §41.3）；`effective` = `base` + 全部 `modifiers` 求和，**不做上限裁剪**。
      */
     public record EffectiveAttrsView(
             String characterId,

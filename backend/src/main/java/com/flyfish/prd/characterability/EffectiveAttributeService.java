@@ -22,12 +22,14 @@ import java.util.List;
  * # 口径
  *
  * 有效属性 = `T_CHARACTER` 基础五项 ＋ **天赋 `EFFECTIVE` 行** ＋ **已装配的被动技能** ＋ **已装备物品**
- * 的 `T_ATTR_VALUE` 求和（三路都要求**定义启用**、`attr_code ∈ CHAR_ATTR`、属性行启用）；
+ * 的 `T_ATTR_VALUE` 求和 ＋ **角色状态**（批次 34 / §41.4：`ACTIVE` 且 `remaining_rounds > 0` 的
+ * `T_CHARACTER_STATE` 行）（四路都要求**定义启用**、`attr_code ∈ CHAR_ATTR`、属性行启用）；
  * **不受属性上限约束**（不封顶、不取整）。
  *
- * 三类来源都是**常驻**的：改角色卡的数据（行状态 / 装配 / 装备）在下一次查询时立刻体现，
- * **没有缓存**（§40.4 第 8 条）。**本场战斗增益不在本类**：那是临时来源，由
- * {@code BattleService} 在战斗公式里叠加（§40.4 第 6 条）。
+ * 四类来源都是**常驻**的（角色状态跨战斗生效、战斗外不递减）：改角色卡的数据（行状态 / 装配 /
+ * 装备 / 状态到期）在下一次查询时立刻体现，**没有缓存**（§40.4 第 8 条 / §41.4 第 2、7 条）。
+ * **本场战斗增益不在本类**：那是临时来源，由 {@code BattleService} 在战斗公式里叠加
+ * （§40.4 第 6 条）；战斗内有效属性 = 本类结果（已含角色状态）＋ 本场生效增益。
  *
  * # 三个容易写错的地方
  *
@@ -65,10 +67,18 @@ public class EffectiveAttributeService {
     /** `T_ATTR_VALUE.status` 的启用码值（字典 `ENABLE_STATUS`，与五张定义表共用同一组码值）。 */
     private static final String ATTR_STATUS_ENABLED = "ENABLED";
 
-    /** 来源类别的展示排序：天赋 → 技能 → 物品（§40.3）。 */
+    /**
+     * 角色状态 `source_type` 的两个码值（字典 **`BATTLE_BUFF_SOURCE`**，契约 §41.2：
+     * 角色状态复用这个字典，不新增）。只用于 stateModifiers 里把来源名 join 出来。
+     */
+    private static final String SOURCE_TYPE_SKILL = "SKILL";
+    private static final String SOURCE_TYPE_ITEM = "ITEM";
+
+    /** 来源类别的展示排序：天赋 → 技能 → 物品 → 状态（§40.3；批次 34 / §41.3 追加 STATE）。 */
     private static final int SOURCE_RANK_TALENT = 0;
     private static final int SOURCE_RANK_SKILL = 1;
     private static final int SOURCE_RANK_ITEM = 2;
+    private static final int SOURCE_RANK_STATE = 3;
 
     /** 明细排序：`sourceType` 再 `sourceId`（§40.3）；同一来源内按属性码，保证结果确定可重放。 */
     private static final Comparator<Modifier> MODIFIER_ORDER = Comparator
@@ -87,10 +97,11 @@ public class EffectiveAttributeService {
     /**
      * 一条属性来源明细（内部形状；端点的 `EffectiveAttrModifierView` 由它转换而来）。
      *
-     * `sourceType ∈ {TALENT, SKILL, ITEM}`、`sourceName` = 天赋名 / 技能名 / 物品名、`value` 可为负。
+     * `sourceType ∈ {TALENT, SKILL, ITEM, STATE}`、`sourceName` = 天赋名 / 技能名 / 物品名 /
+     * 状态来源的技能名、`value` 可为负；`remainingRounds` **只有 STATE 有值**。
      */
     public record Modifier(String sourceType, String sourceId, String sourceName,
-                           String attrCode, int value) {
+                           String attrCode, int value, Integer remainingRounds) {
     }
 
     // ==================== 端点（§40.3） ====================
@@ -112,7 +123,7 @@ public class EffectiveAttributeService {
                 rows.stream()
                         .map(row -> new EffectiveAttrsDtos.EffectiveAttrModifierView(
                                 row.sourceType(), row.sourceId(), row.sourceName(),
-                                row.attrCode(), row.value()))
+                                row.attrCode(), row.value(), row.remainingRounds()))
                         .toList(),
                 base.plus(sums(rows)));
     }
@@ -139,10 +150,12 @@ public class EffectiveAttributeService {
     }
 
     /**
-     * 常驻三路修正明细（不含基础、不含战斗增益）：天赋 `EFFECTIVE` → 被动技能 `EQUIPPED` → 物品
-     * `HELD` 且 `equip_slot` 非空；每路都要求**定义启用**、`attr_code ∈ CHAR_ATTR`、属性行启用。
+     * 常驻四路修正明细（不含基础、不含战斗增益）：天赋 `EFFECTIVE` → 被动技能 `EQUIPPED` → 物品
+     * `HELD` 且 `equip_slot` 非空 → 角色状态（`ACTIVE` 且 `remaining_rounds > 0`）；
+     * 前三路每路都要求**定义启用**、`attr_code ∈ CHAR_ATTR`、属性行启用。
      *
-     * **`value = 0` 的行不返回**；排序见 {@link #MODIFIER_ORDER}。卡不存在 → 空列表。
+     * **`value = 0` 的行不返回**；**已失效（`EXPIRED`）或 0 回合的状态不出现**（§41.3 / §41.4 第 2 条）；
+     * 排序见 {@link #MODIFIER_ORDER}。卡不存在 → 空列表。
      */
     @Transactional(readOnly = true)
     public List<Modifier> modifiers(String characterId) {
@@ -153,14 +166,15 @@ public class EffectiveAttributeService {
         rows.addAll(talentModifiers(characterId));
         rows.addAll(passiveSkillModifiers(characterId));
         rows.addAll(itemModifiers(characterId));
+        rows.addAll(stateModifiers(characterId));
         rows.removeIf(row -> row.value() == 0);   // §40.3：value 为 0 的行不返回
         rows.sort(MODIFIER_ORDER);
         return rows;
     }
 
     /**
-     * 常驻三路之和（逐属性求和、**不封顶**）。战斗侧用它替代批次 31 的「物品一路」：
-     * `BattleService` 的有效属性 = 基础（它自己的读数）＋ 本方法结果 ＋ 本场生效增益。
+     * 常驻四路之和（逐属性求和、**不封顶**）。战斗侧用它替代批次 31 的「物品一路」：
+     * `BattleService` 的有效属性 = 基础（它自己的读数）＋ 本方法结果（含角色状态）＋ 本场生效增益。
      *
      * `characterId` 为空（参战者角色卡缺失的坏数据）→ 全 0，与批次 31 的读法一致。
      */
@@ -185,7 +199,7 @@ public class EffectiveAttributeService {
                 (rs, rowNum) -> new Modifier(
                         AttrOwnerTypes.TALENT, rs.getString("source_id"),
                         rs.getString("source_name"), rs.getString("attr_code"),
-                        toInt(rs.getBigDecimal("num_value"))),
+                        toInt(rs.getBigDecimal("num_value")), null),
                 AttrOwnerTypes.TALENT, characterId, TalentHoldStatuses.EFFECTIVE,
                 TalentStatuses.ENABLED, ATTR_STATUS_ENABLED,
                 CHAR_ATTR_CODES.get(0), CHAR_ATTR_CODES.get(1), CHAR_ATTR_CODES.get(2),
@@ -209,7 +223,7 @@ public class EffectiveAttributeService {
                 (rs, rowNum) -> new Modifier(
                         AttrOwnerTypes.SKILL, rs.getString("source_id"),
                         rs.getString("source_name"), rs.getString("attr_code"),
-                        toInt(rs.getBigDecimal("num_value"))),
+                        toInt(rs.getBigDecimal("num_value")), null),
                 AttrOwnerTypes.SKILL, characterId, SkillHoldStatuses.EQUIPPED,
                 SkillStatuses.ENABLED, SKILL_TYPE_PASSIVE, ATTR_STATUS_ENABLED,
                 CHAR_ATTR_CODES.get(0), CHAR_ATTR_CODES.get(1), CHAR_ATTR_CODES.get(2),
@@ -233,9 +247,41 @@ public class EffectiveAttributeService {
                 (rs, rowNum) -> new Modifier(
                         AttrOwnerTypes.ITEM, rs.getString("source_id"),
                         rs.getString("source_name"), rs.getString("attr_code"),
-                        toInt(rs.getBigDecimal("num_value"))),
+                        toInt(rs.getBigDecimal("num_value")), null),
                 AttrOwnerTypes.ITEM, characterId, HoldStatuses.HELD, ItemStatuses.ENABLED,
                 ATTR_STATUS_ENABLED,
+                CHAR_ATTR_CODES.get(0), CHAR_ATTR_CODES.get(1), CHAR_ATTR_CODES.get(2),
+                CHAR_ATTR_CODES.get(3), CHAR_ATTR_CODES.get(4));
+    }
+
+    // ---------- 角色状态：ACTIVE + remaining_rounds > 0（批次 34 / §41.4 第 2 条） ----------
+
+    /**
+     * 角色状态的修正明细：`T_CHARACTER_STATE`（挂角色卡）→ `status = ACTIVE` 且
+     * `remaining_rounds > 0` → `attr_code ∈ CHAR_ATTR`；**EXPIRED / 0 回合的行不出现**。
+     *
+     * `sourceType` 在视图里统一显示成 `STATE`（{@link CharacterStates#VIEW_SOURCE_STATE}），
+     * 来源名取来源定义的名字（技能名；若将来物品也产生状态则取物品名），
+     * `remainingRounds` 带回该行的剩余回合（§41.3）。
+     */
+    private List<Modifier> stateModifiers(String characterId) {
+        return jdbc.query(
+                "select st.attr_code, st.modifier_value, st.source_id, st.source_type,"
+                        + " st.remaining_rounds, coalesce(s.skill_name, i.item_name) as source_name"
+                        + " from public.t_character_state st"
+                        + " left join public.t_skill s"
+                        + "   on st.source_type = ? and s.skill_id = st.source_id"
+                        + " left join public.t_item i"
+                        + "   on st.source_type = ? and i.item_id = st.source_id"
+                        + " where st.character_id = ? and st.status = ? and st.remaining_rounds > 0"
+                        + "   and st.attr_code in (?, ?, ?, ?, ?)"
+                        + " order by st.source_id, st.attr_code, st.created_at, st.state_id",
+                (rs, rowNum) -> new Modifier(
+                        CharacterStates.VIEW_SOURCE_STATE, rs.getString("source_id"),
+                        rs.getString("source_name"), rs.getString("attr_code"),
+                        toInt(rs.getBigDecimal("modifier_value")),
+                        rs.getObject("remaining_rounds", Integer.class)),
+                SOURCE_TYPE_SKILL, SOURCE_TYPE_ITEM, characterId, CharacterStates.ACTIVE,
                 CHAR_ATTR_CODES.get(0), CHAR_ATTR_CODES.get(1), CHAR_ATTR_CODES.get(2),
                 CHAR_ATTR_CODES.get(3), CHAR_ATTR_CODES.get(4));
     }
@@ -261,6 +307,9 @@ public class EffectiveAttributeService {
         }
         if (AttrOwnerTypes.SKILL.equals(sourceType)) {
             return SOURCE_RANK_SKILL;
+        }
+        if (CharacterStates.VIEW_SOURCE_STATE.equals(sourceType)) {
+            return SOURCE_RANK_STATE;
         }
         return SOURCE_RANK_ITEM;
     }

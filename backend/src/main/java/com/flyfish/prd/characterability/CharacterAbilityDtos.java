@@ -116,10 +116,13 @@ public final class CharacterAbilityDtos {
     }
 
     /**
-     * 战斗外施放技能的响应（批次 32，契约 §39.3 的 `SkillCastView`，8 项）。
+     * 战斗外施放技能的响应（批次 32 / §39.3 的 `SkillCastView`；批次 34 / §41.3 加 `states`）。
      *
-     * **只反映扣点**（§39.5 第 6 条：战斗外不产生增益、不改生命值）：
-     * `pointType` / `costAmount` 来自技能定义；不消耗点数（类型为空或数量 0）时
+     * `characterId` / `characterSkillId` 是**施放者**（`characterSkillId` 与扣点都落在它身上）；
+     * `states` 是本次施放**新生成的角色状态**——战斗外目标就是施放者本人，
+     * 战役内端点（§41.3 第 3 行）目标可以是本战役任意角色卡，此时每条状态的 `characterId` 是**目标**。
+     *
+     * 点数字段：`pointType` / `costAmount` 来自技能定义；不消耗点数（类型为空或数量 0）时
      * `pointType` / `pointBefore` / `pointAfter` 三者为 `null`（没有被动用的点数池）。
      */
     public record SkillCastView(
@@ -130,6 +133,7 @@ public final class CharacterAbilityDtos {
             String pointType,
             Integer costAmount,
             Integer pointBefore,
-            Integer pointAfter) {
+            Integer pointAfter,
+            List<CharacterStateDtos.CharacterStateView> states) {
     }
 }

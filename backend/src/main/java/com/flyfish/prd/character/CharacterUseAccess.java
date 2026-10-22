@@ -1,6 +1,8 @@
 package com.flyfish.prd.character;
 
+import com.flyfish.prd.campaign.CampaignCharacterStatuses;
 import com.flyfish.prd.campaign.CampaignStatuses;
+import com.flyfish.prd.campaign.MemberStatuses;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.security.Roles;
@@ -70,6 +72,146 @@ public class CharacterUseAccess {
         }
         throw new BizException(ErrorCode.NOT_OWNER,
                 "只能" + action + "自己的角色卡，或该角色进行中战役的店家");   // 40302
+    }
+
+    // ==================== 战役内 use / cast 的上下文（批次 34 / §41.3） ====================
+
+    /** 战役内两个端点通过判定后交出的上下文（施放者 / 目标的**角色卡**，不是战役角色卡行）。 */
+    public record CampaignUseContext(
+            String campaignId,
+            String shopId,
+            String casterCharacterId,
+            String targetCharacterId) {
+    }
+
+    /**
+     * 战役内「使用物品 / 施放技能」的归属与权限判定（契约 §41.3 的权限细则，2026-10-22 澄清稿）。
+     *
+     * 判定顺序（**顺序本身是判据**）：
+     *
+     * 1. `targetCampaignCharacterId` 缺 → `40000`（body 必填）；
+     * 2. 战役不存在，或**不是未结束战役**（`CAMPAIGN_STATUS ∈ {PREPARING, ONGOING}`）→ `40411`
+     *    （已结束 / 已取消与「不可见」同一口径，不新增错误码；2026-10-22 Lead 裁定）；
+     * 3. 施放者 / 目标都必须是**本战役的在用（`ACTIVE`）角色卡** → 否则 `40414`
+     *    （跨战役、已停用、不存在都走这一条）；
+     * 4. 调用者是施放者卡的**卡主**，或**该战役店家**（管理员同批次 31 / 32 口径：
+     *    本身是该战役 `shop_id` 才放行）→ 放行；
+     * 5. 其它店家 → `40302`（§41.6 冒烟第 64 条负控 ①）；在团玩家但非卡主 → `40302`；
+     * 6. 其余（非在团、非归属，含非归属管理员）→ `40411`（战役对他不可见，不承认它存在）。
+     *
+     * 目标卡的**卡主是谁不设限**（用户口径：可给本战役任意角色卡使用，业务规则 §17 第 3 条）。
+     */
+    public CampaignUseContext requireCampaignUse(String campaignId,
+                                                 String casterCampaignCharacterId,
+                                                 String targetCampaignCharacterId,
+                                                 String userId,
+                                                 String action) {
+        if (targetCampaignCharacterId == null || targetCampaignCharacterId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "targetCampaignCharacterId 必填");   // 40000
+        }
+        CampaignRef campaign = findCampaign(campaignId);
+        if (campaign == null) {
+            throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);                               // 40411
+        }
+        // 战役必须未结束（PREPARING / ONGOING）：已结束 / 已取消按「不可见」→ 40411（不新增错误码）
+        if (!CampaignStatuses.OPEN.contains(campaign.status())) {
+            throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);                               // 40411
+        }
+        CampaignCharacterRef caster = requireActiveCampaignCharacter(campaignId,
+                casterCampaignCharacterId);                                                     // 40414
+        CampaignCharacterRef target = requireActiveCampaignCharacter(campaignId,
+                targetCampaignCharacterId);                                                     // 40414
+        String owner = cardOwner(caster.characterId());                                         // 卡主
+        if (owner == null) {
+            throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND,
+                    "施放者的角色卡已经不存在了");                                              // 40414
+        }
+        if (owner.equals(userId) || campaign.shopId().equals(userId)) {
+            return new CampaignUseContext(campaignId, campaign.shopId(),
+                    caster.characterId(), target.characterId());
+        }
+        // 有店铺角色、但不是这个战役的店家 → 40302（§41.6 冒烟第 64 条①的类型）
+        if (Roles.SHOP.equals(userType(userId))) {
+            throw new BizException(ErrorCode.NOT_OWNER, "只能" + action + "自己名下的角色卡，或本战役店家");
+        }
+        // 在团玩家（看得见本战役）但既非卡主也非店家 → 40302；可见但无权
+        if (isActiveMember(campaignId, userId)) {
+            throw new BizException(ErrorCode.NOT_OWNER, "只能" + action + "自己名下的角色卡，或本战役店家");
+        }
+        // 其余（含非归属管理员）→ 40411：战役对他来说不可见
+        throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);
+    }
+
+    /** 战役最小读数（`shop_id` 是归属轴、`status` 判「未结束」）。 */
+    private record CampaignRef(String campaignId, String shopId, String status) {
+    }
+
+    /** 战役角色卡行（只取判定所需三列）。 */
+    private record CampaignCharacterRef(String campaignCharacterId, String campaignId,
+                                        String characterId, String status) {
+    }
+
+    private CampaignRef findCampaign(String campaignId) {
+        if (campaignId == null || campaignId.isBlank()) {
+            return null;
+        }
+        return jdbc.query(
+                "select campaign_id, shop_id, status from public.t_campaign where campaign_id = ?",
+                rs -> rs.next() ? new CampaignRef(
+                        rs.getString("campaign_id"), rs.getString("shop_id"),
+                        rs.getString("status")) : null,
+                campaignId);
+    }
+
+    /**
+     * 取一条**本战役**的战役角色卡行并断言它是「在用」：不存在 / 属于别的战役 / 已停用 /
+     * 角色卡字段缺失 → 一律 `40414`（§41.3 原文：施放者与目标都必须是该战役 ACTIVE 角色卡）。
+     */
+    private CampaignCharacterRef requireActiveCampaignCharacter(String campaignId,
+                                                                String campaignCharacterId) {
+        if (campaignCharacterId == null || campaignCharacterId.isBlank()) {
+            throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);   // 40414
+        }
+        CampaignCharacterRef row = jdbc.query(
+                "select campaign_character_id, campaign_id, character_id, status"
+                        + " from public.t_campaign_character where campaign_character_id = ?",
+                rs -> rs.next() ? new CampaignCharacterRef(
+                        rs.getString("campaign_character_id"), rs.getString("campaign_id"),
+                        rs.getString("character_id"), rs.getString("status")) : null,
+                campaignCharacterId);
+        if (row == null || !campaignId.equals(row.campaignId())
+                || !CampaignCharacterStatuses.ACTIVE.equals(row.status())
+                || row.characterId() == null || row.characterId().isBlank()) {
+            throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);   // 40414
+        }
+        return row;
+    }
+
+    /** 角色卡的卡主；角色卡缺失 → `null`（调用方按数据被改坏处理）。 */
+    private String cardOwner(String characterId) {
+        if (characterId == null || characterId.isBlank()) {
+            return null;
+        }
+        List<String> owners = jdbc.queryForList(
+                "select user_id from public.t_character where character_id = ?",
+                String.class, characterId);
+        return owners.isEmpty() ? null : owners.get(0);
+    }
+
+    /** 是否该战役的**在团**成员（`CAMPAIGN_MEMBER_STATUS = ACTIVE`）。 */
+    private boolean isActiveMember(String campaignId, String userId) {
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_member"
+                        + " where campaign_id = ? and user_id = ? and status = ?",
+                Integer.class, campaignId, userId, MemberStatuses.ACTIVE);
+        return count != null && count > 0;
+    }
+
+    /** 账号类别（`PLAYER` / `SHOP` / `ADMIN`）；查不到 → `null`。 */
+    private String userType(String userId) {
+        List<String> types = jdbc.queryForList(
+                "select user_type from public.t_user where user_id = ?", String.class, userId);
+        return types.isEmpty() ? null : types.get(0);
     }
 
     /**
