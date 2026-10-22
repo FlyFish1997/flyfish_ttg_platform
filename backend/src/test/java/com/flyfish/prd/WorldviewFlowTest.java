@@ -4,6 +4,7 @@ import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.user.UserEntity;
 import com.flyfish.prd.worldview.WorldviewStatuses;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
@@ -36,6 +37,7 @@ class WorldviewFlowTest extends AbstractApiTest {
 
     // ---------- 契约 §42.5 冻结的错误码（字面量，见类注释）----------
     private static final int PARAM_INVALID = 40000;
+    private static final int UNAUTHORIZED = 40100;
     private static final int FORBIDDEN = 40300;
     private static final int NOT_OWNER = 40302;
     private static final int WORLDVIEW_NOT_FOUND = 40425;
@@ -1039,6 +1041,171 @@ class WorldviewFlowTest extends AbstractApiTest {
         assertError(put("/api/scenarios/no-such-" + suffix + "/worldview",
                         body("worldviewId", null), player.token()),
                 HttpStatus.FORBIDDEN, FORBIDDEN, "玩家改剧本世界观");
+    }
+
+    // ==================================================================
+    // 六、D60-⑥：全端点权限矩阵（匿名 / 玩家）+ 管理员自建自挂正路径
+    // ==================================================================
+
+    /**
+     * §42.3 的**全部 14 个端点清单**——**唯一一份**，下面 A / B 两个矩阵共用。
+     *
+     * 路径里的 `{worldviewId}` / `{scenarioId}` / `{shareId}` 在运行时换成真实 fixture id：
+     * 401 / 403 的判据必须打**存在的**资源上，否则 401/403 与 404 混在一起，就分不清是权限挡的
+     * 还是资源不存在。
+     *
+     * 请求体也要给**能通过 Bean Validation 的值**：玩家那条路径会先完成参数解析 / `@Valid`、
+     * 再到 `@PreAuthorize`；body 不合法会先被翻成 `40000`，测的就不是 `40300` 了。
+     */
+    private static final List<Endpoint> WORLDVIEW_ENDPOINTS = List.of(
+            new Endpoint(HttpMethod.POST, "/api/worldviews", body("worldviewTitle", "权限矩阵")),
+            new Endpoint(HttpMethod.GET, "/api/worldviews", null),
+            new Endpoint(HttpMethod.GET, "/api/worldviews/shared", null),
+            new Endpoint(HttpMethod.GET, "/api/worldviews/attachable", null),
+            new Endpoint(HttpMethod.GET, "/api/worldviews/{worldviewId}", null),
+            new Endpoint(HttpMethod.PUT, "/api/worldviews/{worldviewId}", body("worldviewTitle", "权限矩阵改")),
+            new Endpoint(HttpMethod.POST, "/api/worldviews/{worldviewId}/enable", null),
+            new Endpoint(HttpMethod.POST, "/api/worldviews/{worldviewId}/disable", null),
+            new Endpoint(HttpMethod.POST, "/api/worldviews/{worldviewId}/shares",
+                    body("toUserId", "endpoint-matrix-target")),
+            new Endpoint(HttpMethod.GET, "/api/worldviews/{worldviewId}/shares", null),
+            new Endpoint(HttpMethod.POST, "/api/worldviews/{worldviewId}/shares/{shareId}/revoke", null),
+            new Endpoint(HttpMethod.POST, "/api/worldviews/{worldviewId}/transfer",
+                    body("toUserId", "endpoint-matrix-target")),
+            new Endpoint(HttpMethod.PUT, "/api/scenarios/{scenarioId}/worldview", body("worldviewId", null)),
+            new Endpoint(HttpMethod.GET, "/api/scenarios/{scenarioId}/worldview", null));
+
+    /** 端点表的一项：方法 + 路径模板 + 可空请求体。 */
+    private record Endpoint(HttpMethod method, String path, Map<String, Object> body) {
+        String label() {
+            return method + " " + path;
+        }
+    }
+
+    /** 矩阵 fixture：真实的创建者 / 被授权者 / 玩家，以及真实的世界观、剧本、授权行 id。 */
+    private record EndpointFixture(Actor owner, Actor grantee, Actor player,
+                                   String worldviewId, String scenarioId, String shareId) {
+    }
+
+    private EndpointFixture endpointFixture() {
+        Actor admin = admin();
+        String groupId = createGroup(admin);
+        Actor owner = shop(groupId, "matrix_owner");
+        Actor grantee = shop(groupId, "matrix_grantee");
+        Actor player = player(groupId);
+        String worldviewId = createWorldview(owner.token(), "权限矩阵世界观", "正文");
+        String shareId = data(post("/api/worldviews/" + worldviewId + "/shares",
+                body("toUserId", grantee.userId()), owner.token())).get("shareId").toString();
+        String scenarioId = createScenario(owner.token(), "权限矩阵剧本", null);
+        return new EndpointFixture(owner, grantee, player, worldviewId, scenarioId, shareId);
+    }
+
+    private static String endpointPath(Endpoint endpoint, EndpointFixture fixture) {
+        return endpoint.path()
+                .replace("{worldviewId}", fixture.worldviewId())
+                .replace("{scenarioId}", fixture.scenarioId())
+                .replace("{shareId}", fixture.shareId());
+    }
+
+    /**
+     * **D60-⑥ / A：匿名 `401 / 40100`，全 14 端点矩阵**（§42.3）。
+     *
+     * 14 条来自上面**唯一的** {@link #WORLDVIEW_ENDPOINTS} 表；除逐条断言外还断言
+     * 「表长 == 14」「表内无重复」「实际执行条目数 == 14」——**反空转**：有人删掉一条，
+     * 或把同一路径重复写两次凑数，这三条里必有一条会红。
+     *
+     * 失败信息带 `方法 + 路径`，红在哪条一眼可见。
+     */
+    @Test
+    void anonymousGets401And40100OnAllFourteenWorldviewEndpoints() {
+        EndpointFixture fixture = endpointFixture();
+        assertThat(WORLDVIEW_ENDPOINTS).as("端点常量表必须覆盖 §42.3 全部 14 个端点").hasSize(14);
+        assertThat(WORLDVIEW_ENDPOINTS.stream().map(Endpoint::label).distinct().count())
+                .as("端点表内不得有重复项（防止用重复条目掩盖遗漏）").isEqualTo(14);
+
+        int checked = 0;
+        for (Endpoint endpoint : WORLDVIEW_ENDPOINTS) {
+            String path = endpointPath(endpoint, fixture);
+            ResponseEntity<Map> resp = exchange(endpoint.method(), path, endpoint.body(), null);
+            assertError(resp, HttpStatus.UNAUTHORIZED, UNAUTHORIZED, "匿名 " + endpoint.label());
+            checked++;
+        }
+        assertThat(checked).as("必须逐条执行全部 14 个端点（防漏测还绿）").isEqualTo(14);
+    }
+
+    /**
+     * **D60-⑥ / B：玩家 `403 / 40300`，全 14 端点矩阵**（§42.3 权限口径：整个模块与剧本侧
+     * 两端点都挂 `@PreAuthorize(Roles.SHOP_OR_ADMIN)`，玩家一律 `40300`）。
+     *
+     * 与 A 共用同一份 {@link #WORLDVIEW_ENDPOINTS}；反空转断言同样三条（表长 14 / 无重复 /
+     * 执行 14 条）。玩家的 body 都能过 `@Valid`，所以挡下请求的只能是方法级权限——
+     * 这条判据能区分「某个端点忘挂 `@PreAuthorize`（玩家可读）」这种错法。
+     */
+    @Test
+    void playerGets403And40300OnAllFourteenWorldviewEndpoints() {
+        EndpointFixture fixture = endpointFixture();
+        assertThat(WORLDVIEW_ENDPOINTS).as("端点常量表必须覆盖 §42.3 全部 14 个端点").hasSize(14);
+        assertThat(WORLDVIEW_ENDPOINTS.stream().map(Endpoint::label).distinct().count())
+                .as("端点表内不得有重复项（防止用重复条目掩盖遗漏）").isEqualTo(14);
+
+        int checked = 0;
+        for (Endpoint endpoint : WORLDVIEW_ENDPOINTS) {
+            String path = endpointPath(endpoint, fixture);
+            ResponseEntity<Map> resp =
+                    exchange(endpoint.method(), path, endpoint.body(), fixture.player().token());
+            assertError(resp, HttpStatus.FORBIDDEN, FORBIDDEN, "玩家 " + endpoint.label());
+            checked++;
+        }
+        assertThat(checked).as("必须逐条执行全部 14 个端点（防漏测还绿）").isEqualTo(14);
+    }
+
+    /**
+     * **D60-⑥ / D：管理员（无组）作为创建者，自建世界观 → 建剧本即挂载 → 发布 → 快照，
+     * 整条 HTTP 端到端正路径**（效力边界④「管理员可建自己的世界观并挂载」，此前只有单测覆盖）。
+     *
+     * 断言链：建 W（标题 + 正文，`creatorId` = 管理员）→ `POST /api/scenarios` 带 `worldviewId`
+     * → 草稿 `GET` 为 `LIVE` 且正文一致 → 建章节 + 发布章节 → 发布剧本 → `GET` 为 `SNAPSHOT`、
+     * 正文 = 发布时正文、`creatorId` / `versionTime` 非空。
+     */
+    @Test
+    void adminWithoutGroupCanCreateAndMountWorldviewEndToEnd() {
+        Actor admin = admin();
+        String worldviewId = createWorldview(admin.token(), "管理员的世界观", "发布时正文");
+        assertThat(getWorldview(admin.token(), worldviewId).get("creatorId"))
+                .as("管理员自建的世界观，创建者就是管理员本人").isEqualTo(admin.userId());
+
+        // 建剧本并带 worldviewId：管理员是创建者，不需要授权
+        ResponseEntity<Map> created = post("/api/scenarios",
+                body("scenarioName", "管理员的剧本_" + suffix, "worldviewId", worldviewId), admin.token());
+        assertThat(created.getStatusCode()).as("%s", created.getBody()).isEqualTo(HttpStatus.OK);
+        String scenarioId = data(created).get("scenarioId").toString();
+        assertThat(data(created).get("worldviewId")).isEqualTo(worldviewId);
+
+        // 草稿：LIVE 实时正文
+        Map<String, Object> live = getScenarioWorldview(admin.token(), scenarioId);
+        assertThat(live.get("source")).isEqualTo("LIVE");
+        assertThat(live.get("worldviewContent")).isEqualTo("发布时正文");
+        assertThat(live.get("creatorId")).isEqualTo(admin.userId());
+        assertThat(live.get("versionTime")).as("LIVE 的版本时间 = 世界观当前 updatedAt").isNotNull();
+
+        // 发布前置：章节必须全部已发布（零章节也放行，但这里走一遍真实链路）
+        ResponseEntity<Map> chapter = post("/api/scenarios/" + scenarioId + "/chapters",
+                body("chapterNo", 1, "chapterName", "第一章", "chapterContent", "章节正文"), admin.token());
+        assertThat(chapter.getStatusCode()).as("%s", chapter.getBody()).isEqualTo(HttpStatus.OK);
+        String chapterId = data(chapter).get("chapterId").toString();
+        assertThat(post("/api/chapters/" + chapterId + "/publish", null, admin.token()).getStatusCode())
+                .as("发布章节应当成功").isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<Map> published = publish(admin.token(), scenarioId);
+        assertThat(published.getStatusCode()).as("%s", published.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat(data(published).get("status")).isEqualTo("PUBLISHED");
+
+        // 发布后：SNAPSHOT，正文 = 发布时正文，creatorId / versionTime 非空
+        Map<String, Object> snapshot = getScenarioWorldview(admin.token(), scenarioId);
+        assertThat(snapshot.get("source")).isEqualTo("SNAPSHOT");
+        assertThat(snapshot.get("worldviewContent")).as("快照正文 = 发布时正文").isEqualTo("发布时正文");
+        assertThat(snapshot.get("creatorId")).as("快照里的世界观创建者非空").isEqualTo(admin.userId());
+        assertThat(snapshot.get("versionTime")).as("快照版本时间非空").isNotNull();
     }
 
     // ==================================================================
