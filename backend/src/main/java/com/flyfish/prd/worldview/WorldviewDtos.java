@@ -92,8 +92,8 @@ public final class WorldviewDtos {
      * 剧本的世界观视图。
      *
      * - 未挂载 → `source = NONE`，其余字段全 `null`；
-     * - 草稿 → `source = LIVE`，实时读 `T_WORLDVIEW`（含已停用 / 已转让的，§42.4.4）；
-     * - 已发布 / 已归档 → `source = SNAPSHOT`，读首次发布时抄下的快照。
+     * - **无快照且已挂载 → `source = LIVE`**（实时读 `T_WORLDVIEW`，含已停用 / 已转让的，§42.4.4）；
+     * - **快照存在 → `source = SNAPSHOT`**（含已回退草稿的剧本，与剧本状态无关），读首次发布时抄下的快照。
      */
     public record ScenarioWorldviewView(
             String source,
