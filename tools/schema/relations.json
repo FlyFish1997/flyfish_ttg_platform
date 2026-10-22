@@ -173,6 +173,13 @@
       "label": "拥有天赋"
     },
     {
+      "parent": "T_CHARACTER",
+      "child": "T_CHARACTER_STATE",
+      "cardinality": "1:N",
+      "via": "T_CHARACTER_STATE.character_id",
+      "label": "身上有跨战斗状态"
+    },
+    {
       "parent": "T_TALENT",
       "child": "T_CHARACTER_TALENT",
       "cardinality": "1:N",

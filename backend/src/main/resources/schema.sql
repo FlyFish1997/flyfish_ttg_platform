@@ -615,6 +615,42 @@ create unique index if not exists uq_t_character_skill on public.t_character_ski
 
 create index if not exists idx_t_character_skill_02 on public.t_character_skill (skill_id);
 
+-- ======== t-character-state.json ========
+create table if not exists public.t_character_state (
+    state_id varchar(32) not null,
+    character_id varchar(32),
+    attr_code varchar(64),
+    modifier_value int,
+    source_type varchar(64),
+    source_id varchar(32),
+    remaining_rounds int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_character_state is '角色状态（跨战斗的持续效果：属性修正 + 剩余回合；回合只在战斗中推进，到期即失效但行保留）';
+comment on column public.t_character_state.state_id is '状态ID';
+comment on column public.t_character_state.character_id is '角色卡（存角色卡的 character_id；状态挂在角色卡上、跨战役生效）';
+comment on column public.t_character_state.attr_code is '修正的属性（取字典 CHAR_ATTR：力量 / 体质 / 精神 / 敏捷 / 魅力）';
+comment on column public.t_character_state.modifier_value is '属性修正值（可为负；并入有效属性时不受属性上限约束）';
+comment on column public.t_character_state.source_type is '来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）';
+comment on column public.t_character_state.source_id is '来源主键（技能存 skill_id、物品存 item_id）';
+comment on column public.t_character_state.remaining_rounds is '剩余回合（角色参与的每场战斗进入新回合时 −1；为 0 即失效，行保留不物理删除）';
+comment on column public.t_character_state.status is '状态：生效中 / 已失效（取字典 CHARACTER_STATE_STATUS）';
+comment on column public.t_character_state.created_at is '创建时间';
+comment on column public.t_character_state.updated_at is '最后修改时间';
+comment on column public.t_character_state.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_character_state.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_character_state.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_character_state add constraint if not exists pk_t_character_state primary key (state_id);
+
+create index if not exists idx_t_character_state_01 on public.t_character_state (character_id);
+
 -- ======== t-character-talent.json ========
 create table if not exists public.t_character_talent (
     character_talent_id varchar(32) not null,
@@ -2342,3 +2378,13 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_9da58c6435a7a42f282997d4d0c', 'BATTLE_PARTICIPANT_STATUS', 'LEFT', '已退出', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_PARTICIPANT_STATUS' and item_code = 'LEFT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_131d0399a02cb0084790b5de19c', 'CHARACTER_STATE_STATUS', 'ACTIVE', '生效中', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_STATE_STATUS' and item_code = 'ACTIVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_4f17a0976fd1aaab89cf3dbebfe', 'CHARACTER_STATE_STATUS', 'EXPIRED', '已失效', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_STATE_STATUS' and item_code = 'EXPIRED');

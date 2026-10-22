@@ -450,6 +450,15 @@
         { "itemCode": "ACTIVE", "itemLabel": "在战", "sortNo": 1, "colorValue": "#67C23A" },
         { "itemCode": "LEFT", "itemLabel": "已退出", "sortNo": 2, "colorValue": "#909399" }
       ]
+    },
+    {
+      "_typeName": "角色状态状态",
+      "_typeName注意": "批次 34（D56，契约 §41）。T_CHARACTER_STATE.status：回合递减到 0 即置 EXPIRED，行保留不物理删除（约定 2）；只有 ACTIVE 且 remaining_rounds > 0 的状态参与有效属性计算。",
+      "dictType": "CHARACTER_STATE_STATUS",
+      "items": [
+        { "itemCode": "ACTIVE", "itemLabel": "生效中", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "EXPIRED", "itemLabel": "已失效", "sortNo": 2, "colorValue": "#909399" }
+      ]
     }
   ]
 }
