@@ -89,6 +89,15 @@ const routes: RouteRecordRaw[] = [
         meta: { shopOnly: true }
       },
 
+      // 世界观管理（契约 §42.3 / §42.6，批次 35 · D31）：店家自建、逐个授权同组店家；
+      // 剧本创建 / 详情页负责挂载与快照展示。玩家敲 URL 被守卫挡回自己首页。
+      {
+        path: 'worldviews',
+        name: 'worldviews',
+        component: () => import('../views/worldview/WorldviewListView.vue'),
+        meta: { shopOnly: true }
+      },
+
       {
         path: 'bookshelves',
         name: 'bookshelves',

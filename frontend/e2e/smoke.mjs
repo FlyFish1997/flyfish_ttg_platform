@@ -314,6 +314,14 @@ await check('权限分离：玩家只有六项菜单（批次 25 起含「我的
     const landed = new URL(playerPage.url()).pathname
     must(landed === '/my-characters', `玩家访问 /scenarios 应落到 /my-characters，实际：${landed}`)
 
+    // 批次 35 新增的店家专属页同样必须被守卫挡回（契约 §42.6：`/worldviews` 是 shopOnly）
+    await playerPage.goto(`${BASE}/worldviews`, { waitUntil: 'domcontentloaded' })
+    await playerPage.waitForFunction(() => location.pathname !== '/worldviews', null, { timeout: 15000 })
+    must(
+      new URL(playerPage.url()).pathname === '/my-characters',
+      `玩家访问 /worldviews 应落到 /my-characters，实际：${new URL(playerPage.url()).pathname}`
+    )
+
     await playerPage.screenshot({ path: path.join(OUT, '05-player-home.png') })
     must(playerErrors.length === 0, `玩家页面不该有未捕获异常：${playerErrors.join(' | ')}`)
   } finally {
@@ -10917,6 +10925,811 @@ await check(
     await page.screenshot({ path: path.join(OUT, '64-campaign-item-use-negative.png') })
     const freshErrors = pageErrors.slice(before)
     must(freshErrors.length === 0, `战役内使用物品 + 负控这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 批次 35（D31 世界观，契约 §42.3 / §42.4 / §42.5 / §42.6）：第 65 / 66 条
+//
+// 65（建 → 挂 → 发布 → 快照 → 回退草稿仍锁）：
+//   管理员建「同组店家」→ 该店家建世界观（标题 + 正文）→ 新建剧本并挂载 →
+//   详情 LIVE + 实时正文 → 发布 → SNAPSHOT +「已冻结」且正文 = 快照原文 →
+//   改世界观正文 → 剧本详情仍显示快照原文 → 回退草稿 → GET 仍 SNAPSHOT / 已冻结，
+//   换挂 / 解挂 → 409/40940（§42.4.4 实现期修订：**有快照 → SNAPSHOT**，与剧本状态无关）。
+//
+// 66（授权 + 停用 + 转让 + 负控）：
+//   A 授权同组店家 B → B 的 attachable /「授权给我的」都出现该世界观 → B 挂载成功 →
+//   A 停用 → B 新挂（创建表单**就地**提示）409/40939、已挂剧本照常发布成功 →
+//   A 转让给 B → 详情创建者变 B；负控：未授权 / 别组店家挂载 → 403/40306；
+//   A 转让后非创建者编辑 / 启停 / 授权 → 403/40302。
+//
+// 错误码按实现期修订：**40306**（`WORLDVIEW_NOT_AUTHORIZED`，原 40304 已被建筑复制授权占用）。
+// 判据纪律与既有 64 条一致：**真浏览器点击 + 接口真值双证据**；名字都带 `RUN`，重跑不撞名。
+// =====================================================================================
+
+const B35_GROUP_SAME = `批次35同组-${RUN}`
+const B35_GROUP_OTHER = `批次35别组-${RUN}`
+const B35_CREATOR_LOGIN = `b35creator${RUN}`
+/** 密码规则（项目校验）：9 ~ 13 位、同时含英文字母和数字、不得含特殊字符。 */
+const B35_CREATOR_PASSWORD = 'B35Creator12'
+const B35_SHARED_LOGIN = `b35shared${RUN}`
+const B35_SHARED_PASSWORD = 'B35Shared123'
+const B35_OTHER_LOGIN = `b35other${RUN}`
+const B35_OTHER_PASSWORD = 'B35Other123'
+
+const B35_WORLDVIEW_TITLE = `批次35世界观-${RUN}`
+/** 正文带换行 + Markdown 记号：用来证明「按纯文本展示、不渲染」且快照逐字保存。 */
+const B35_WORLDVIEW_CONTENT = `批次35世界观正文第一行-${RUN}\n第二行：正文允许 Markdown 语法（**不是标题**），但前端按纯文本展示`
+const B35_WORLDVIEW_CONTENT_EDITED = `批次35世界观正文【已改】-${RUN}\n改后的第二行：实时内容变了，剧本快照不应跟着变`
+const B35_WORLDVIEW_TITLE_2 = `批次35副世界观-${RUN}`
+
+const B35_SCENARIO = `批次35冒烟A剧本-${RUN}`
+const B35_CHAPTER = `批次35冒烟A章节-${RUN}`
+const B35_B_SCENARIO = `批次35冒烟B剧本-${RUN}`
+const B35_B_CHAPTER = `批次35冒烟B章节-${RUN}`
+const B35_B_SCENARIO_2 = `批次35冒烟B新挂剧本-${RUN}`
+const B35_OTHER_SCENARIO = `批次35冒烟别组剧本-${RUN}`
+
+/** 第 65 / 66 条共享的本轮对象（A = 创建者，B = 被授权 / 受让的同组店家，C = 别组店家）。 */
+const b35 = {
+  sameGroupId: '',
+  otherGroupId: '',
+  creatorUserId: '',
+  sharedUserId: '',
+  otherUserId: '',
+  worldviewId: '',
+  /** 第二个世界观：第 65 条「换挂」负控用（已冻结时换到它也应 40940，不能混成 40939）。 */
+  worldviewId2: '',
+  scenarioId: '',
+  bScenarioId: ''
+}
+
+/** 批次 35：新建一个独立 browser context + page（收集未捕获异常）。 */
+async function b35NewSession(label) {
+  const sessionContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const sessionPage = await sessionContext.newPage()
+  const errors = []
+  sessionPage.on('pageerror', (e) => errors.push(`${label}: ${e.message}`))
+  return { context: sessionContext, page: sessionPage, errors }
+}
+
+/** 管理员造前置：建分组。 */
+async function b35CreateGroup(adminPage, groupName) {
+  const resp = await apiProbe(adminPage, '/api/admin/shop-groups', 'POST', { groupName })
+  must(
+    (resp.status === 200 || resp.status === 201) && resp.body?.code === 0 && !!resp.body?.data?.groupId,
+    `建分组「${groupName}」失败：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  return resp.body.data
+}
+
+/** 管理员造前置：建店家（必须给启用分组，§29.3），返回 AdminUserView。 */
+async function b35CreateShop(adminPage, loginName, password, groupId, nickname) {
+  const resp = await apiProbe(adminPage, '/api/admin/shops', 'POST', { loginName, password, groupId, nickname })
+  must(
+    (resp.status === 200 || resp.status === 201) && resp.body?.code === 0 && !!resp.body?.data?.userId,
+    `建店家「${loginName}」失败：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  return resp.body.data
+}
+
+/** 轮询接口直到 `want(data)` 为真；超时把最后一次响应打进失败信息。 */
+async function b35WaitApi(pageRef, path, want, label, timeout = 20000) {
+  let last = null
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    last = await apiProbe(pageRef, path, 'GET')
+    if (last.status === 200 && last.body?.code === 0 && want(last.body.data)) {
+      return last.body.data
+    }
+    await pageRef.waitForTimeout(150)
+  }
+  must(false, `${label}（轮询超时）：${last?.status}/${JSON.stringify(last?.body)}`)
+}
+
+/** 等一个 locator 的 innerText 满足条件（字符串 = 包含），返回最后读到的文本。 */
+async function b35WaitText(pageRef, locator, want, label, timeout = 15000) {
+  let text = ''
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    text = ((await locator.innerText().catch(() => '')) ?? '').trim()
+    if (typeof want === 'string' ? text.includes(want) : want(text)) {
+      return text
+    }
+    await pageRef.waitForTimeout(120)
+  }
+  must(false, `${label}（超时）：实际「${text}」`)
+}
+
+/** 打开 /worldviews 并等「我创建的」表格。 */
+async function b35OpenWorldviews(pageRef) {
+  await pageRef.goto(`${BASE}/worldviews`, { waitUntil: 'domcontentloaded' })
+  await pageRef.locator('[data-testid="wv-mine-table"]').waitFor({ state: 'visible', timeout: 15000 })
+}
+
+/** 在「我创建的」表里按标题定位那一行。 */
+async function b35MineRow(pageRef, title) {
+  const row = pageRef.locator('[data-testid="wv-mine-table"] .el-table__row').filter({ hasText: title }).first()
+  await row.waitFor({ state: 'visible', timeout: 15000 })
+  return row
+}
+
+/** 界面：新建世界观（标题 + 正文纯文本域）。 */
+async function b35CreateWorldviewViaUi(pageRef, title, content) {
+  await b35OpenWorldviews(pageRef)
+  await pageRef.locator('[data-testid="wv-create-btn"]').click()
+  const dialog = pageRef.locator('.el-dialog').filter({ hasText: '新建世界观' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await dialog.locator('[data-testid="wv-create-title"]').fill(title)
+  await dialog.locator('[data-testid="wv-create-content"]').fill(content)
+  await dialog.locator('[data-testid="wv-create-submit"]').click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await b35MineRow(pageRef, title)
+}
+
+/** 界面：编辑世界观正文。 */
+async function b35EditWorldviewViaUi(pageRef, title, content) {
+  await b35OpenWorldviews(pageRef)
+  const row = await b35MineRow(pageRef, title)
+  await row.locator('[data-testid="wv-edit"]').click()
+  const dialog = pageRef.locator('.el-dialog').filter({ hasText: '编辑世界观' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await dialog.locator('[data-testid="wv-edit-content"]').fill(content)
+  await dialog.locator('[data-testid="wv-edit-submit"]').click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+}
+
+/** 界面：停用 / 启用（走确认框）。 */
+async function b35ToggleWorldviewViaUi(pageRef, title) {
+  await b35OpenWorldviews(pageRef)
+  const row = await b35MineRow(pageRef, title)
+  await row.locator('[data-testid="wv-toggle"]').click()
+  await pageRef.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+}
+
+/** 界面：授权给目标店家，并在授权记录里等那一行出现。 */
+async function b35ShareWorldviewViaUi(pageRef, title, toUserId) {
+  await b35OpenWorldviews(pageRef)
+  const row = await b35MineRow(pageRef, title)
+  await row.locator('[data-testid="wv-share"]').click()
+  const dialog = pageRef.locator('.el-dialog').filter({ hasText: '授权世界观' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await dialog.locator('[data-testid="wv-share-to"]').fill(toUserId)
+  await dialog.locator('[data-testid="wv-share-submit"]').click()
+  const shareRow = dialog.locator('[data-testid="wv-share-table"] .el-table__row').filter({ hasText: toUserId }).first()
+  await shareRow.waitFor({ state: 'visible', timeout: 15000 })
+  // 只点**页脚**的「关闭」：Element Plus 的中文 locale 下，标题栏 X 的 aria-label 也是「关闭」
+  await dialog.locator('.el-dialog__footer').getByRole('button', { name: '关闭' }).click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+}
+
+/** 界面：转让给目标店家（二次确认）。 */
+async function b35TransferWorldviewViaUi(pageRef, title, toUserId) {
+  await b35OpenWorldviews(pageRef)
+  const row = await b35MineRow(pageRef, title)
+  await row.locator('[data-testid="wv-transfer"]').click()
+  const dialog = pageRef.locator('.el-dialog').filter({ hasText: '转让世界观' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await dialog.locator('[data-testid="wv-transfer-to"]').fill(toUserId)
+  await dialog.locator('[data-testid="wv-transfer-submit"]').click()
+  await pageRef.locator('.el-message-box').getByRole('button', { name: '确认转让' }).click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+}
+
+/** 直调接口造前置：建剧本（可选 worldviewId），返回 scenarioId。 */
+async function b35CreateScenario(pageRef, scenarioName, worldviewId) {
+  const sc = await b31Ok(
+    pageRef,
+    '/api/scenarios',
+    'POST',
+    { scenarioName, ...(worldviewId ? { worldviewId } : {}) },
+    `建剧本「${scenarioName}」`
+  )
+  return sc.scenarioId
+}
+
+/** 直调接口造前置：建一章并发布（剧本发布要求章节先发布，§34.2），返回 chapterId。 */
+async function b35CreatePublishedChapter(pageRef, scenarioId, chapterName) {
+  const ch = await b31Ok(
+    pageRef,
+    `/api/scenarios/${scenarioId}/chapters`,
+    'POST',
+    { chapterNo: 1, chapterName, chapterContent: '批次35冒烟章节正文' },
+    `建章节「${chapterName}」`
+  )
+  await b31Ok(pageRef, `/api/chapters/${ch.chapterId}/publish`, 'POST', undefined, `发布章节「${chapterName}」`)
+  return ch.chapterId
+}
+
+/** 打开剧本详情并等世界观区就绪。 */
+async function b35OpenScenarioDetail(pageRef, scenarioId) {
+  await pageRef.goto(`${BASE}/scenarios/${scenarioId}`, { waitUntil: 'domcontentloaded' })
+  await pageRef.locator('[data-testid="scenario-worldview"]').waitFor({ state: 'visible', timeout: 15000 })
+  await pageRef.locator('[data-testid="scenario-wv-source"]').waitFor({ state: 'visible', timeout: 15000 })
+}
+
+// ---------- 第 65 条（§42.6 建 → 挂 → 发布 → 快照 → 回退草稿仍锁） ----------
+await check(
+  '批次35：管理员建同组店家 → 店家建世界观 → 新建剧本挂载（详情 LIVE + 实时正文）→ 发布 → SNAPSHOT/「已冻结」且正文=快照原文 → 改世界观正文 → 剧本仍显示快照原文 → 回退草稿仍 SNAPSHOT；换挂/解挂 409/40940（§42.3 / §42.4.3 / §42.4.4 / §42.6 / D31）',
+  async () => {
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：建「同组」分组 + 店家 A ----------
+    const adminSession = await b35NewSession('管理员')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      const group = await b35CreateGroup(adminSession.page, B35_GROUP_SAME)
+      b35.sameGroupId = group.groupId
+      const shopA = await b35CreateShop(
+        adminSession.page,
+        B35_CREATOR_LOGIN,
+        B35_CREATOR_PASSWORD,
+        group.groupId,
+        `批次35店家A-${RUN}`
+      )
+      b35.creatorUserId = shopA.userId
+      must(
+        shopA.userType === 'SHOP' && shopA.groupId === group.groupId,
+        `店家 A 应是 SHOP 且归入同组：${JSON.stringify(shopA)}`
+      )
+    } finally {
+      await adminSession.context.close()
+    }
+    must(
+      adminSession.errors.length === 0,
+      `管理员建组 / 建店这条链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
+    )
+
+    const sessionA = await b35NewSession('店家A')
+    try {
+      await loginOn(sessionA.page, B35_CREATOR_LOGIN, B35_CREATOR_PASSWORD)
+      // 菜单入口（§42.6）：店家侧应有「世界观」，点进去落在 /worldviews
+      const wvMenu = sessionA.page.locator('.el-menu-item').filter({ hasText: '世界观' }).first()
+      await wvMenu.waitFor({ state: 'visible', timeout: 15000 })
+      await wvMenu.click()
+      await sessionA.page.waitForURL((u) => u.pathname === '/worldviews', { timeout: 15000 })
+
+      // ---------- ② 界面建世界观（标题 + 正文纯文本；正文带换行与 Markdown 记号） ----------
+      await b35CreateWorldviewViaUi(sessionA.page, B35_WORLDVIEW_TITLE, B35_WORLDVIEW_CONTENT)
+      const mine = await b35WaitApi(
+        sessionA.page,
+        '/api/worldviews',
+        (rows) => (rows ?? []).some((r) => r.worldviewTitle === B35_WORLDVIEW_TITLE),
+        '界面建世界观后「我创建的」列表应出现它'
+      )
+      const created = (mine ?? []).find((r) => r.worldviewTitle === B35_WORLDVIEW_TITLE)
+      b35.worldviewId = created.worldviewId
+      must(
+        created.creatorId === b35.creatorUserId &&
+          created.status === 'ENABLED' &&
+          created.worldviewContent === B35_WORLDVIEW_CONTENT,
+        `世界观应是 creatorId=A / ENABLED / 正文逐字原样（含换行）：${JSON.stringify(created)}`
+      )
+
+      // 第二个世界观（65 的「换挂」负控用；界面建已由上面覆盖，这里走接口造前置）
+      const second = await b31Ok(
+        sessionA.page,
+        '/api/worldviews',
+        'POST',
+        { worldviewTitle: B35_WORLDVIEW_TITLE_2, worldviewContent: '第二个世界观的正文' },
+        '建第二个世界观'
+      )
+      b35.worldviewId2 = second.worldviewId
+
+      // ---------- ③ 界面建剧本：创建表单可选「世界观」→ 详情显示 LIVE + 实时正文 ----------
+      await sessionA.page.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+      await sessionA.page.locator('[data-testid="scenario-create-btn"]').click()
+      const createDialog = sessionA.page.locator('.el-dialog').filter({ hasText: '新建剧本' }).first()
+      await createDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await createDialog.locator('[data-testid="scenario-create-name"]').fill(B35_SCENARIO)
+      const wvSelect = createDialog.locator('[data-testid="scenario-create-wv-select"]')
+      const createOptions = await b27ReadSelectOptions(sessionA.page, wvSelect, (texts) =>
+        texts.some((t) => t.includes(B35_WORLDVIEW_TITLE))
+      )
+      must(
+        createOptions.some((t) => t.includes(B35_WORLDVIEW_TITLE)),
+        `剧本创建表单的世界观下拉应出现「${B35_WORLDVIEW_TITLE}」（attachable）：实际 ${JSON.stringify(createOptions)}`
+      )
+      await pickSelectByText(sessionA.page, wvSelect, B35_WORLDVIEW_TITLE)
+      await createDialog.locator('[data-testid="scenario-create-submit"]').click()
+      await createDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      const mineScenarios = await b35WaitApi(
+        sessionA.page,
+        '/api/scenarios/mine',
+        (rows) => (rows ?? []).some((r) => r.scenarioName === B35_SCENARIO),
+        '界面建剧本后「我的剧本」应出现它'
+      )
+      const scRow = (mineScenarios ?? []).find((r) => r.scenarioName === B35_SCENARIO)
+      b35.scenarioId = scRow.scenarioId
+      must(
+        scRow.worldviewId === b35.worldviewId,
+        `创建时挂载的世界观应写入 ScenarioView.worldviewId：${JSON.stringify(scRow)}`
+      )
+
+      await b35OpenScenarioDetail(sessionA.page, b35.scenarioId)
+      const liveSource = await b35WaitText(
+        sessionA.page,
+        sessionA.page.locator('[data-testid="scenario-wv-source"]'),
+        'LIVE',
+        '草稿且无快照时 source 应为 LIVE'
+      )
+      must(liveSource.includes('LIVE'), `草稿世界观的 source 应显示 LIVE：实际「${liveSource}」`)
+      const liveContent = ((await sessionA.page.locator('[data-testid="scenario-wv-content"]').innerText()) ?? '').trim()
+      must(
+        liveContent === B35_WORLDVIEW_CONTENT.trim(),
+        `草稿详情应显示世界观实时正文（含换行原样）：实际「${liveContent}」`
+      )
+      must(
+        (await sessionA.page.locator('[data-testid="scenario-wv-frozen"]').count()) === 0,
+        '草稿且无快照时不应出现「已冻结」标识'
+      )
+      const viewLive = await b31Ok(
+        sessionA.page,
+        `/api/scenarios/${b35.scenarioId}/worldview`,
+        'GET',
+        undefined,
+        '读草稿剧本的世界观视图'
+      )
+      must(
+        viewLive.source === 'LIVE' && viewLive.worldviewId === b35.worldviewId,
+        `草稿 worldview 视图应是 LIVE + 该世界观：${JSON.stringify(viewLive)}`
+      )
+
+      // ---------- ④ 发布（首次发布生成快照）→ 详情 SNAPSHOT +「已冻结」+ 正文 = 快照原文 ----------
+      await b35CreatePublishedChapter(sessionA.page, b35.scenarioId, B35_CHAPTER)
+      await b35OpenScenarioDetail(sessionA.page, b35.scenarioId)
+      const publishRespPromise = sessionA.page.waitForResponse(
+        (r) => r.url().includes(`/api/scenarios/${b35.scenarioId}/publish`) && r.request().method() === 'POST'
+      )
+      await sessionA.page.locator('[data-testid="scenario-publish-btn"]').click()
+      const publishResp = await publishRespPromise
+      must(
+        publishResp.status() === 200 && (await publishResp.json())?.code === 0,
+        `剧本发布应成功（章节已发布）：${publishResp.status()}`
+      )
+      await sessionA.page.locator('[data-testid="scenario-wv-frozen"]').waitFor({ state: 'visible', timeout: 15000 })
+      const frozenSource = ((await sessionA.page.locator('[data-testid="scenario-wv-source"]').innerText()) ?? '').trim()
+      must(frozenSource.includes('SNAPSHOT'), `发布后 source 应显示 SNAPSHOT：实际「${frozenSource}」`)
+      const frozenContent = ((await sessionA.page.locator('[data-testid="scenario-wv-content"]').innerText()) ?? '').trim()
+      must(
+        frozenContent === B35_WORLDVIEW_CONTENT.trim(),
+        `发布后详情应显示快照原文：实际「${frozenContent}」`
+      )
+      const viewSnapshot = await b31Ok(
+        sessionA.page,
+        `/api/scenarios/${b35.scenarioId}/worldview`,
+        'GET',
+        undefined,
+        '读已发布剧本的世界观视图'
+      )
+      must(
+        viewSnapshot.source === 'SNAPSHOT' &&
+          viewSnapshot.worldviewContent === B35_WORLDVIEW_CONTENT &&
+          viewSnapshot.worldviewId === b35.worldviewId &&
+          viewSnapshot.creatorId === b35.creatorUserId &&
+          !!viewSnapshot.versionTime,
+        `发布后 worldview 视图应是 SNAPSHOT + 快照原文 + 版本时间：${JSON.stringify(viewSnapshot)}`
+      )
+      must(
+        (await sessionA.page.locator('[data-testid="scenario-wv-unmount"]').count()) === 0,
+        '已冻结后不应再提供「解挂」按钮（§42.6）'
+      )
+
+      // ---------- ⑤ 改世界观正文：实时内容已变，剧本详情仍显示快照原文 ----------
+      await b35EditWorldviewViaUi(sessionA.page, B35_WORLDVIEW_TITLE, B35_WORLDVIEW_CONTENT_EDITED)
+      const editedWv = await b31Ok(
+        sessionA.page,
+        `/api/worldviews/${b35.worldviewId}`,
+        'GET',
+        undefined,
+        '读改过正文的世界观'
+      )
+      must(
+        editedWv.worldviewContent === B35_WORLDVIEW_CONTENT_EDITED,
+        `世界观实时正文应已改：${JSON.stringify(editedWv)}`
+      )
+
+      await b35OpenScenarioDetail(sessionA.page, b35.scenarioId)
+      await sessionA.page.locator('[data-testid="scenario-wv-frozen"]').waitFor({ state: 'visible', timeout: 15000 })
+      const stillSnapshot = ((await sessionA.page.locator('[data-testid="scenario-wv-content"]').innerText()) ?? '').trim()
+      must(
+        stillSnapshot === B35_WORLDVIEW_CONTENT.trim(),
+        `改世界观正文后剧本详情仍应显示快照原文（不是新正文）：实际「${stillSnapshot}」`
+      )
+      const viewAfterEdit = await b31Ok(
+        sessionA.page,
+        `/api/scenarios/${b35.scenarioId}/worldview`,
+        'GET',
+        undefined,
+        '读改正文后的剧本世界观视图'
+      )
+      must(
+        viewAfterEdit.source === 'SNAPSHOT' && viewAfterEdit.worldviewContent === B35_WORLDVIEW_CONTENT,
+        `快照不应被正文编辑覆盖：${JSON.stringify(viewAfterEdit)}`
+      )
+
+      // ---------- ⑥ 回退草稿：GET 仍 SNAPSHOT / 已冻结（冻结看快照存在，与剧本状态无关） ----------
+      const unpublishRespPromise = sessionA.page.waitForResponse(
+        (r) => r.url().includes(`/api/scenarios/${b35.scenarioId}/unpublish`) && r.request().method() === 'POST'
+      )
+      await sessionA.page.locator('[data-testid="scenario-unpublish-btn"]').click()
+      await sessionA.page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+      const unpublishResp = await unpublishRespPromise
+      must(
+        unpublishResp.status() === 200 && (await unpublishResp.json())?.code === 0,
+        `剧本回退草稿应成功：${unpublishResp.status()}`
+      )
+      const backedToDraft = await b35WaitApi(
+        sessionA.page,
+        `/api/scenarios/${b35.scenarioId}`,
+        (s) => s?.status === 'DRAFT',
+        '剧本应已回退成草稿'
+      )
+      must(backedToDraft.status === 'DRAFT', `剧本状态应是 DRAFT：${JSON.stringify(backedToDraft)}`)
+
+      await b35OpenScenarioDetail(sessionA.page, b35.scenarioId)
+      await sessionA.page.locator('[data-testid="scenario-wv-frozen"]').waitFor({ state: 'visible', timeout: 15000 })
+      const draftSnapshotSource = ((await sessionA.page.locator('[data-testid="scenario-wv-source"]').innerText()) ?? '').trim()
+      must(
+        draftSnapshotSource.includes('SNAPSHOT'),
+        `回退草稿后 source 仍应是 SNAPSHOT（§42.4.4 实现期修订）：实际「${draftSnapshotSource}」`
+      )
+      const draftSnapshotContent = ((await sessionA.page.locator('[data-testid="scenario-wv-content"]').innerText()) ?? '').trim()
+      must(
+        draftSnapshotContent === B35_WORLDVIEW_CONTENT.trim(),
+        `回退草稿后仍应显示快照原文：实际「${draftSnapshotContent}」`
+      )
+      must(
+        (await sessionA.page.locator('[data-testid="scenario-wv-unmount"]').count()) === 0,
+        '回退草稿后（有快照）仍不应出现「解挂」按钮'
+      )
+      const viewDraft = await b31Ok(
+        sessionA.page,
+        `/api/scenarios/${b35.scenarioId}/worldview`,
+        'GET',
+        undefined,
+        '读回退草稿后剧本的世界观视图'
+      )
+      must(
+        viewDraft.source === 'SNAPSHOT' && viewDraft.worldviewContent === B35_WORLDVIEW_CONTENT,
+        `回退草稿后 GET 仍应是 SNAPSHOT + 快照原文：${JSON.stringify(viewDraft)}`
+      )
+
+      // ---------- ⑦ 换挂 / 解挂 → 409/40940（界面已不提供按钮，走接口验业务码） ----------
+      const unmountResp = await apiProbe(sessionA.page, `/api/scenarios/${b35.scenarioId}/worldview`, 'PUT', {
+        worldviewId: null
+      })
+      must(
+        unmountResp.status === 409 && unmountResp.body?.code === 40940,
+        `已冻结剧本解挂应 409/40940：${unmountResp.status}/${JSON.stringify(unmountResp.body)}`
+      )
+      const remountResp = await apiProbe(sessionA.page, `/api/scenarios/${b35.scenarioId}/worldview`, 'PUT', {
+        worldviewId: b35.worldviewId2
+      })
+      must(
+        remountResp.status === 409 && remountResp.body?.code === 40940,
+        `已冻结剧本换挂应 409/40940（不能与 40939 混淆）：${remountResp.status}/${JSON.stringify(remountResp.body)}`
+      )
+
+      await sessionA.page.screenshot({ path: path.join(OUT, '65-worldview-snapshot-frozen.png') })
+      must(
+        sessionA.errors.length === 0,
+        `店家 A 世界观 / 剧本快照链路不该有未捕获异常：${sessionA.errors.join(' | ')}`
+      )
+    } finally {
+      await sessionA.context.close()
+    }
+
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `第 65 条这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// ---------- 第 66 条（§42.6 授权 + 停用 + 转让 + 负控） ----------
+await check(
+  '批次35：A 授权同组店家 B（B 的 attachable /「授权给我的」出现）→ B 挂载成功 → A 停用 → B 新挂就地提示 409/40939、已挂剧本照常发布 → A 转让给 B（创建者变 B）→ 负控：未授权 / 别组挂载 403/40306、非创建者写 403/40302（§42.3 / §42.4 / §42.5 / §42.6 / D31）',
+  async () => {
+    must(
+      !!b35.worldviewId && !!b35.creatorUserId && !!b35.sameGroupId,
+      '第 65 条应先建好世界观 / 同组店家 A（本条依赖它们）'
+    )
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：同组店家 B + 别组（另一个分组）店家 C ----------
+    const adminSession = await b35NewSession('管理员')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      const shopB = await b35CreateShop(
+        adminSession.page,
+        B35_SHARED_LOGIN,
+        B35_SHARED_PASSWORD,
+        b35.sameGroupId,
+        `批次35店家B-${RUN}`
+      )
+      b35.sharedUserId = shopB.userId
+      const otherGroup = await b35CreateGroup(adminSession.page, B35_GROUP_OTHER)
+      b35.otherGroupId = otherGroup.groupId
+      const shopC = await b35CreateShop(
+        adminSession.page,
+        B35_OTHER_LOGIN,
+        B35_OTHER_PASSWORD,
+        otherGroup.groupId,
+        `批次35别组店家-${RUN}`
+      )
+      b35.otherUserId = shopC.userId
+      must(
+        shopB.groupId === b35.sameGroupId &&
+          shopC.groupId === otherGroup.groupId &&
+          shopB.userId !== shopC.userId,
+        `B 应与 A 同组、C 应在别组：${JSON.stringify({ shopB, shopC })}`
+      )
+    } finally {
+      await adminSession.context.close()
+    }
+    must(
+      adminSession.errors.length === 0,
+      `管理员建 B / 别组店家这条链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
+    )
+
+    const sessionA = await b35NewSession('店家A')
+    const sessionB = await b35NewSession('店家B')
+    const sessionC = await b35NewSession('店家C')
+    try {
+      await loginOn(sessionA.page, B35_CREATOR_LOGIN, B35_CREATOR_PASSWORD)
+      await loginOn(sessionB.page, B35_SHARED_LOGIN, B35_SHARED_PASSWORD)
+      await loginOn(sessionC.page, B35_OTHER_LOGIN, B35_OTHER_PASSWORD)
+
+      // ---------- ② 负控 ①：未授权的同组店家 B / 别组店家 C 挂载 → 403/40306（此刻世界观仍启用） ----------
+      b35.bScenarioId = await b35CreateScenario(sessionB.page, B35_B_SCENARIO)
+      const bNotShared = await apiProbe(sessionB.page, `/api/scenarios/${b35.bScenarioId}/worldview`, 'PUT', {
+        worldviewId: b35.worldviewId
+      })
+      must(
+        bNotShared.status === 403 && bNotShared.body?.code === 40306,
+        `未授权的同组店家 B 挂载应 403/40306（不是 40304）：${bNotShared.status}/${JSON.stringify(bNotShared.body)}`
+      )
+      const cScenarioId = await b35CreateScenario(sessionC.page, B35_OTHER_SCENARIO)
+      const cMount = await apiProbe(sessionC.page, `/api/scenarios/${cScenarioId}/worldview`, 'PUT', {
+        worldviewId: b35.worldviewId
+      })
+      must(
+        cMount.status === 403 && cMount.body?.code === 40306,
+        `别组店家挂载应 403/40306：${cMount.status}/${JSON.stringify(cMount.body)}`
+      )
+
+      // ---------- ③ A 界面授权 B；B 的 attachable 与「授权给我的」页签都出现该世界观 ----------
+      await b35ShareWorldviewViaUi(sessionA.page, B35_WORLDVIEW_TITLE, b35.sharedUserId)
+      const shares = await b31Ok(
+        sessionA.page,
+        `/api/worldviews/${b35.worldviewId}/shares`,
+        'GET',
+        undefined,
+        '读世界观授权记录'
+      )
+      must(
+        (shares ?? []).some((s) => s.toUserId === b35.sharedUserId && s.status === 'ACTIVE'),
+        `授权记录应有 ACTIVE 的 B：${JSON.stringify(shares)}`
+      )
+
+      const attachable = await b31Ok(
+        sessionB.page,
+        '/api/worldviews/attachable',
+        'GET',
+        undefined,
+        '读 B 的可挂载候选'
+      )
+      must(
+        (attachable ?? []).some(
+          (w) => w.worldviewId === b35.worldviewId && w.worldviewTitle === B35_WORLDVIEW_TITLE
+        ),
+        `B 的 attachable 应出现被授权的世界观：${JSON.stringify(attachable)}`
+      )
+
+      await sessionB.page.goto(`${BASE}/worldviews`, { waitUntil: 'domcontentloaded' })
+      await sessionB.page.locator('[data-testid="wv-tab-shared"]').click()
+      const sharedRow = sessionB.page
+        .locator('[data-testid="wv-shared-table"] .el-table__row')
+        .filter({ hasText: B35_WORLDVIEW_TITLE })
+        .first()
+      await sharedRow.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        ((await sharedRow.locator('[data-testid="wv-row-creator"]').innerText()) ?? '').trim() ===
+          b35.creatorUserId,
+        '「授权给我的」页签应显示创建者 = A 的 userId'
+      )
+
+      // ---------- ④ B 在自己的剧本里挂载（真实界面：详情页世界观下拉 → 挂载） ----------
+      await b35OpenScenarioDetail(sessionB.page, b35.bScenarioId)
+      await sessionB.page.locator('[data-testid="scenario-wv-none"]').waitFor({ state: 'visible', timeout: 15000 })
+      const bWvSelect = sessionB.page.locator('[data-testid="scenario-wv-select"]')
+      const bOptions = await b27ReadSelectOptions(sessionB.page, bWvSelect, (texts) =>
+        texts.some((t) => t.includes(B35_WORLDVIEW_TITLE))
+      )
+      must(
+        bOptions.some((t) => t.includes(B35_WORLDVIEW_TITLE)),
+        `B 的剧本详情「换挂」下拉应出现被授权的世界观：${JSON.stringify(bOptions)}`
+      )
+      await pickSelectByText(sessionB.page, bWvSelect, B35_WORLDVIEW_TITLE)
+      const bMountRespPromise = sessionB.page.waitForResponse(
+        (r) => r.url().includes(`/api/scenarios/${b35.bScenarioId}/worldview`) && r.request().method() === 'PUT'
+      )
+      await sessionB.page.locator('[data-testid="scenario-wv-mount"]').click()
+      const bMountResp = await bMountRespPromise
+      must(
+        bMountResp.status() === 200 && (await bMountResp.json())?.code === 0,
+        `B 挂载世界观应成功：${bMountResp.status()}`
+      )
+      const bLiveSource = await b35WaitText(
+        sessionB.page,
+        sessionB.page.locator('[data-testid="scenario-wv-source"]'),
+        'LIVE',
+        'B 挂载后 source 应为 LIVE'
+      )
+      must(bLiveSource.includes('LIVE'), `B 挂载后应显示 LIVE：实际「${bLiveSource}」`)
+      const bScenario = await b31Ok(
+        sessionB.page,
+        `/api/scenarios/${b35.bScenarioId}`,
+        'GET',
+        undefined,
+        '读 B 的剧本（确认 worldviewId）'
+      )
+      must(
+        bScenario.worldviewId === b35.worldviewId,
+        `B 的剧本应挂上该世界观：${JSON.stringify(bScenario)}`
+      )
+      const bLiveContent = ((await sessionB.page.locator('[data-testid="scenario-wv-content"]').innerText()) ?? '').trim()
+      must(
+        bLiveContent === B35_WORLDVIEW_CONTENT_EDITED.trim(),
+        `B 草稿详情应显示世界观的实时正文（65 改过的新正文）：实际「${bLiveContent}」`
+      )
+
+      // ---------- ⑤ B 先打开「新建剧本」并等候选（停用后再提交，验创建表单就地提示 40939） ----------
+      await sessionB.page.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+      await sessionB.page.locator('[data-testid="scenario-create-btn"]').click()
+      const bCreateDialog = sessionB.page.locator('.el-dialog').filter({ hasText: '新建剧本' }).first()
+      await bCreateDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await bCreateDialog.locator('[data-testid="scenario-create-name"]').fill(B35_B_SCENARIO_2)
+      const bCreateSelect = bCreateDialog.locator('[data-testid="scenario-create-wv-select"]')
+      const bCreateOptions = await b27ReadSelectOptions(sessionB.page, bCreateSelect, (texts) =>
+        texts.some((t) => t.includes(B35_WORLDVIEW_TITLE))
+      )
+      must(
+        bCreateOptions.some((t) => t.includes(B35_WORLDVIEW_TITLE)),
+        `停用前 B 的创建表单候选应含该世界观：${JSON.stringify(bCreateOptions)}`
+      )
+
+      // ---------- ⑥ A 界面停用；B 再挂 → 就地 40939，接口真值 409/40939 ----------
+      await b35ToggleWorldviewViaUi(sessionA.page, B35_WORLDVIEW_TITLE)
+      const disabled = await b35WaitApi(
+        sessionA.page,
+        `/api/worldviews/${b35.worldviewId}`,
+        (w) => w?.status === 'DISABLED',
+        'A 停用后世界观状态应为 DISABLED'
+      )
+      must(disabled.status === 'DISABLED', `停用后世界观应是 DISABLED：${JSON.stringify(disabled)}`)
+
+      await pickSelectByText(sessionB.page, bCreateSelect, B35_WORLDVIEW_TITLE)
+      await bCreateDialog.locator('[data-testid="scenario-create-submit"]').click()
+      const inlineErr = bCreateDialog.locator('[data-testid="scenario-create-error"]')
+      await inlineErr.waitFor({ state: 'visible', timeout: 15000 })
+      const inlineErrText = ((await inlineErr.innerText()) ?? '').trim()
+      must(
+        inlineErrText.includes('40939') && inlineErrText.includes('停用'),
+        `已停用世界观挂载失败应就地提示 40939（并带人话）：实际「${inlineErrText}」`
+      )
+      must(await bCreateDialog.isVisible(), '挂载失败时「新建剧本」弹窗必须还在（就地提示，不关弹窗）')
+      await bCreateDialog.getByRole('button', { name: '取消' }).click()
+      await bCreateDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      const bNewScenarioId = await b35CreateScenario(sessionB.page, B35_B_SCENARIO_2)
+      const bDisabledMount = await apiProbe(sessionB.page, `/api/scenarios/${bNewScenarioId}/worldview`, 'PUT', {
+        worldviewId: b35.worldviewId
+      })
+      must(
+        bDisabledMount.status === 409 && bDisabledMount.body?.code === 40939,
+        `停用后 B 新挂应 409/40939（不能混成 40940）：${bDisabledMount.status}/${JSON.stringify(bDisabledMount.body)}`
+      )
+
+      // ---------- ⑦ 已挂剧本照常发布成功（停用不阻断发布 / 快照）：快照正文 = 发布时的实时正文 ----------
+      await b35CreatePublishedChapter(sessionB.page, b35.bScenarioId, B35_B_CHAPTER)
+      await b35OpenScenarioDetail(sessionB.page, b35.bScenarioId)
+      const bPublishRespPromise = sessionB.page.waitForResponse(
+        (r) => r.url().includes(`/api/scenarios/${b35.bScenarioId}/publish`) && r.request().method() === 'POST'
+      )
+      await sessionB.page.locator('[data-testid="scenario-publish-btn"]').click()
+      const bPublishResp = await bPublishRespPromise
+      must(
+        bPublishResp.status() === 200 && (await bPublishResp.json())?.code === 0,
+        `停用世界观后已挂剧本应能照常发布：${bPublishResp.status()}`
+      )
+      await sessionB.page.locator('[data-testid="scenario-wv-frozen"]').waitFor({ state: 'visible', timeout: 15000 })
+      const bFrozenContent = ((await sessionB.page.locator('[data-testid="scenario-wv-content"]').innerText()) ?? '').trim()
+      must(
+        bFrozenContent === B35_WORLDVIEW_CONTENT_EDITED.trim(),
+        `B 发布后的快照正文应 = 发布时的实时正文：实际「${bFrozenContent}」`
+      )
+      const bView = await b31Ok(
+        sessionB.page,
+        `/api/scenarios/${b35.bScenarioId}/worldview`,
+        'GET',
+        undefined,
+        '读 B 已发布剧本的世界观视图'
+      )
+      must(
+        bView.source === 'SNAPSHOT' && bView.worldviewContent === B35_WORLDVIEW_CONTENT_EDITED,
+        `B 发布后应是 SNAPSHOT + 发布时正文：${JSON.stringify(bView)}`
+      )
+
+      // ---------- ⑧ A 转让给 B → 详情创建者变 B ----------
+      await b35TransferWorldviewViaUi(sessionA.page, B35_WORLDVIEW_TITLE, b35.sharedUserId)
+      const afterTransfer = await b31Ok(
+        sessionB.page,
+        `/api/worldviews/${b35.worldviewId}`,
+        'GET',
+        undefined,
+        'B 读转让后的世界观'
+      )
+      must(
+        afterTransfer.creatorId === b35.sharedUserId,
+        `转让后创建者应是 B：${JSON.stringify(afterTransfer)}`
+      )
+
+      await b35OpenWorldviews(sessionB.page)
+      const bMineRow = await b35MineRow(sessionB.page, B35_WORLDVIEW_TITLE)
+      const bCreatorCell = ((await bMineRow.locator('[data-testid="wv-row-creator"]').innerText()) ?? '').trim()
+      must(
+        bCreatorCell === b35.sharedUserId,
+        `B 的「我创建的」里创建者列应显示 B 的 userId：实际「${bCreatorCell}」`
+      )
+      await b35OpenWorldviews(sessionA.page)
+      must(
+        (await sessionA.page
+          .locator('[data-testid="wv-mine-table"] .el-table__row')
+          .filter({ hasText: B35_WORLDVIEW_TITLE })
+          .count()) === 0,
+        '转让后 A 的「我创建的」不应再出现该世界观'
+      )
+
+      // ---------- ⑨ 负控 ②：A 已非创建者 → 编辑 / 启停 / 授权都是 403/40302 ----------
+      const editDenied = await apiProbe(sessionA.page, `/api/worldviews/${b35.worldviewId}`, 'PUT', {
+        worldviewContent: '非创建者改正文'
+      })
+      must(
+        editDenied.status === 403 && editDenied.body?.code === 40302,
+        `非创建者编辑世界观应 403/40302：${editDenied.status}/${JSON.stringify(editDenied.body)}`
+      )
+      const enableDenied = await apiProbe(sessionA.page, `/api/worldviews/${b35.worldviewId}/enable`, 'POST')
+      must(
+        enableDenied.status === 403 && enableDenied.body?.code === 40302,
+        `非创建者启停世界观应 403/40302：${enableDenied.status}/${JSON.stringify(enableDenied.body)}`
+      )
+      const shareDenied = await apiProbe(sessionA.page, `/api/worldviews/${b35.worldviewId}/shares`, 'POST', {
+        toUserId: b35.sharedUserId
+      })
+      must(
+        shareDenied.status === 403 && shareDenied.body?.code === 40302,
+        `非创建者授权世界观应 403/40302：${shareDenied.status}/${JSON.stringify(shareDenied.body)}`
+      )
+
+      await sessionB.page.screenshot({ path: path.join(OUT, '66-worldview-share-disable-transfer.png') })
+      must(
+        sessionA.errors.length === 0,
+        `店家 A 授权 / 停用 / 转让链路不该有未捕获异常：${sessionA.errors.join(' | ')}`
+      )
+      must(
+        sessionB.errors.length === 0,
+        `店家 B 挂载 / 发布 / 受让链路不该有未捕获异常：${sessionB.errors.join(' | ')}`
+      )
+      must(sessionC.errors.length === 0, `别组店家负控链路不该有未捕获异常：${sessionC.errors.join(' | ')}`)
+    } finally {
+      await sessionA.context.close()
+      await sessionB.context.close()
+      await sessionC.context.close()
+    }
+
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `第 66 条这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
   }
 )
 

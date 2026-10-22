@@ -21,7 +21,13 @@ public final class ScenarioDtos {
             @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 200) String scenarioName,
 
-            @jakarta.validation.constraints.Size(max = 1000) String scenarioSummary) {
+            @jakarta.validation.constraints.Size(max = 1000) String scenarioSummary,
+
+            /**
+             * 可选：创建即挂载的世界观（批次 35 / D31，契约 §42.3「既有端点扩展」）。
+             * 规则同 §42.4.2：存在（40425）→ 启用（40939）→ 创建者或有效授权（40306）。
+             */
+            String worldviewId) {
     }
 
     public record UpdateScenarioRequest(
@@ -33,6 +39,8 @@ public final class ScenarioDtos {
             String scenarioId,
             String scenarioName,
             String scenarioSummary,
+            /** 挂载的世界观；未挂为 null（批次 35 / D31，只增既有字段）。 */
+            String worldviewId,
             String creatorId,
             String status,
             LocalDateTime createdAt,
@@ -41,6 +49,7 @@ public final class ScenarioDtos {
         public static ScenarioView of(ScenarioEntity entity) {
             return new ScenarioView(
                     entity.getScenarioId(), entity.getScenarioName(), entity.getScenarioSummary(),
+                    entity.getWorldviewId(),
                     entity.getCreatorId(), entity.getStatus(),
                     entity.getCreatedAt(), entity.getUpdatedAt());
         }

@@ -3,8 +3,8 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError } from '../../api/client'
-import { chapterApi, scenarioApi, shareApi } from '../../api/endpoints'
-import type { ChapterSummary, ScenarioView, ShareView } from '../../api/types'
+import { chapterApi, scenarioApi, shareApi, worldviewApi } from '../../api/endpoints'
+import type { ChapterSummary, ScenarioView, ScenarioWorldviewView, ShareView, WorldviewView } from '../../api/types'
 import { dict } from '../../stores/dict'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
 
@@ -25,6 +25,12 @@ import CopyableIdText from '../../components/common/CopyableIdText.vue'
  *
  * 批次 27（契约 §34.2 / D43-①）：**剧本发布要求它下面所有章节都已发布**，否则后端返回 `40930`。
  * 前端不替后端判定（发布前的章节状态可能是旧快照），只把 `40930` 翻译成「先把所有章节发布」的人话。
+ *
+ * 批次 35（契约 §42.3 / §42.6，D31）：新增**世界观区**。
+ * - `GET /api/scenarios/{id}/worldview` 的 `source` 口径（§42.4.4）：**有快照 → `SNAPSHOT`**（与剧本状态无关，
+ *   回退草稿也仍是快照 + 「已冻结」）；无快照且已挂 → `LIVE`（实时）；未挂 → `NONE`；
+ * - 草稿（且无快照）→「挂载 / 换挂 / 解挂」+ 实时正文；`SNAPSHOT` → 快照正文 + 「已冻结」，不给改挂操作；
+ * - 写操作 `40940`（已冻结）/ `40306`（未授权）/ `40939`（已停用）都**就地**提示（不走全局报错横幅）。
  */
 const props = defineProps<{ scenarioId: string }>()
 const router = useRouter()
@@ -59,8 +65,34 @@ const chapterForm = reactive({ chapterId: '', chapterName: '', chapterContent: '
 
 const shareToUserId = ref('')
 
+// ---- 世界观（批次 35 · §42.3 / §42.6 / D31）----
+const wvView = ref<ScenarioWorldviewView | null>(null)
+/** 世界观区单独的错误位：`40940` / `40306` / `40939` 都落这里（不刷全局横幅）。 */
+const wvError = ref('')
+/** 可挂载候选 = `GET /api/worldviews/attachable`（仅自己创建 ∪ 有效授权，且启用）。 */
+const wvAttachables = ref<WorldviewView[]>([])
+/** 换挂下拉的当前选择（null = 未选；解挂走独立按钮，不靠清空下拉）。 */
+const wvPick = ref<string | null>(null)
+
 const contentLength = computed(() => chapterForm.chapterContent.length)
 const contentTooLong = computed(() => contentLength.value > 20000)
+
+/** 当前挂载的世界观 ID（以剧本详情为准；`NONE` 时为 null）。 */
+const mountedWorldviewId = computed(() => scenario.value?.worldviewId ?? null)
+/** `SNAPSHOT` = 已冻结：显示快照正文 + 「已冻结」，不提供换挂 / 解挂（回退草稿也不解冻）。 */
+const wvFrozen = computed(() => wvView.value?.source === 'SNAPSHOT')
+/** 只有「草稿且未冻结」才有挂载 / 换挂 / 解挂（发布后、以及发布过再回退草稿都没有）。 */
+const wvEditable = computed(() => scenario.value?.status === 'DRAFT' && !wvFrozen.value)
+const wvSourceText = computed(() => {
+  const source = wvView.value?.source
+  if (source === 'SNAPSHOT') {
+    return 'SNAPSHOT · 快照'
+  }
+  if (source === 'LIVE') {
+    return 'LIVE · 实时'
+  }
+  return 'NONE · 未挂载'
+})
 
 function hintOf(code: number): string {
   switch (code) {
@@ -70,18 +102,26 @@ function hintOf(code: number): string {
       return '需要店家（或管理员）账号才能创建 / 修改内容'
     case 40302:
       return '只能修改自己创建的内容'
+    case 40306:
+      return '这个世界观没有授权给你（既非创建者，也没有有效授权），不能挂载'
     case 40401:
       return '剧本不存在'
     case 40402:
       return '章节不存在（草稿章节对非作者不可见）'
     case 40406:
       return '接收方账号不存在'
+    case 40425:
+      return '世界观不存在，或它没有授权给你'
     case 40901:
       return '该剧本下已存在这个章节序号，换一个序号再试'
     case 40902:
       return '当前状态不允许这个操作：剧本 草稿 ←→ 已发布 ←→ 已归档；章节 草稿 ←→ 已发布'
     case 40930:
       return '剧本下的章节必须全部已发布才能发布剧本（请先把所有章节发布）'
+    case 40939:
+      return '世界观已停用，不能新挂载（已挂剧本仍可照常发布）'
+    case 40940:
+      return '剧本的世界观已冻结（发布过就不能换挂 / 解挂；回退草稿也不解冻）'
     default:
       return ''
   }
@@ -155,10 +195,15 @@ async function loadScenario(): Promise<void> {
     scenario.value = await scenarioApi.get(props.scenarioId)
     await loadChapters()
     await loadShares()
+    await loadWorldview()
   } catch (e) {
     scenario.value = null
     chapters.value = []
     shares.value = []
+    wvView.value = null
+    wvAttachables.value = []
+    wvPick.value = null
+    wvError.value = ''
     errorText.value = errText(e)
   } finally {
     loading.value = false
@@ -185,6 +230,72 @@ async function loadShares(): Promise<void> {
       shareError.value = errText(e)
     }
   }
+}
+
+/**
+ * 读剧本的世界观区（`GET /api/scenarios/{id}/worldview`，§42.4.4）。
+ *
+ * `source` 由后端按「**快照是否存在**」判定，与剧本状态机解耦：发布过再回退草稿仍是 `SNAPSHOT`。
+ * 因此这里**不用剧本状态猜** source：source = SNAPSHOT 就显示「已冻结」，即使剧本已经是草稿。
+ * 只有「草稿且非快照」才需要可挂载候选（换挂下拉）。
+ */
+async function loadWorldview(): Promise<void> {
+  wvError.value = ''
+  try {
+    wvView.value = await scenarioApi.getWorldview(props.scenarioId)
+  } catch (e) {
+    wvView.value = null
+    wvAttachables.value = []
+    wvPick.value = null
+    wvError.value = errText(e)
+    return
+  }
+  wvPick.value = wvView.value?.worldviewId ?? null
+  if (scenario.value?.status === 'DRAFT' && wvView.value?.source !== 'SNAPSHOT') {
+    try {
+      wvAttachables.value = (await worldviewApi.attachable()) ?? []
+    } catch {
+      // 候选拿不到不该让整页报错：世界观区退化成「只能解挂 / 刷新」
+      wvAttachables.value = []
+    }
+  } else {
+    wvAttachables.value = []
+  }
+}
+
+/** 挂载 / 换挂 / 解挂（`null` = 解挂）。失败就地提示：40940 已冻结 / 40306 未授权 / 40939 已停用。 */
+async function doSetWorldview(worldviewId: string | null): Promise<void> {
+  const before = mountedWorldviewId.value
+  acting.value = true
+  wvError.value = ''
+  try {
+    scenario.value = await scenarioApi.setWorldview(props.scenarioId, worldviewId)
+    if (worldviewId === null) {
+      ElMessage.success('已解挂世界观')
+    } else if (before) {
+      ElMessage.success('已换挂世界观')
+    } else {
+      ElMessage.success('已挂载世界观（剧本首次发布时会存快照并冻结）')
+    }
+    await loadWorldview()
+  } catch (e) {
+    // 就地提示（含错误码与 hintOf 人话），不整页报错、不关任何东西
+    wvError.value = errText(e)
+  } finally {
+    acting.value = false
+  }
+}
+
+function doMount(): void {
+  if (!wvPick.value) {
+    wvError.value = '请先选一个要挂载的世界观'
+    return
+  }
+  void doSetWorldview(wvPick.value)
+}
+
+function doUnmount(): void {
+  void doSetWorldview(null)
 }
 
 function openCreateChapter(): void {
@@ -358,20 +469,25 @@ async function doAttach(): Promise<void> {
 function doPublish(): void {
   void run(async () => {
     scenario.value = await scenarioApi.publish(props.scenarioId)
+    // 首次发布会生成世界观快照 → 世界观区立刻从 LIVE 变 SNAPSHOT（§42.4.3）
+    await loadWorldview()
     ElMessage.success('剧本已发布（现在可以上架了）')
   })
 }
 
 function doUnpublish(): void {
-  void confirmThen('确定把剧本撤回成草稿吗？撤回后别人就看不到它了，而且它不能再上架。', async () => {
+  void confirmThen('确定把剧本撤回成草稿吗？撤回后别人就看不到它了，而且它不能再上架。世界观快照不会解冻。', async () => {
     scenario.value = await scenarioApi.unpublish(props.scenarioId)
-    ElMessage.success('已撤回成草稿')
+    // 冻结看「快照是否存在」，与剧本状态无关：回退草稿后仍是 SNAPSHOT / 已冻结（§42.4.4）
+    await loadWorldview()
+    ElMessage.success('已撤回成草稿（世界观快照已冻结，不解冻）')
   })
 }
 
 function doArchive(): void {
   void confirmThen('确定归档这个剧本吗？归档不是删除，之后还能「恢复」回已发布。', async () => {
     scenario.value = await scenarioApi.archive(props.scenarioId)
+    await loadWorldview()
     ElMessage.success('已归档')
   })
 }
@@ -379,6 +495,7 @@ function doArchive(): void {
 function doUnarchive(): void {
   void run(async () => {
     scenario.value = await scenarioApi.unarchive(props.scenarioId)
+    await loadWorldview()
     ElMessage.success('已恢复为已发布')
   })
 }
@@ -443,15 +560,24 @@ watch(
               v-if="scenario?.status === 'PUBLISHED'"
               type="warning"
               :loading="acting"
+              data-testid="scenario-unpublish-btn"
               @click="doUnpublish"
             >
               撤回
             </el-button>
-            <el-button v-if="scenario?.status === 'PUBLISHED'" :loading="acting" @click="doArchive">归档</el-button>
+            <el-button
+              v-if="scenario?.status === 'PUBLISHED'"
+              :loading="acting"
+              data-testid="scenario-archive-btn"
+              @click="doArchive"
+            >
+              归档
+            </el-button>
             <el-button
               v-if="scenario?.status === 'ARCHIVED'"
               type="success"
               :loading="acting"
+              data-testid="scenario-unarchive-btn"
               @click="doUnarchive"
             >
               恢复
@@ -487,6 +613,117 @@ watch(
         v-else-if="!loading"
         description="剧本不存在，或者你没有权限查看（未发布的剧本只有作者能看到）。"
       />
+    </el-card>
+
+    <!-- 世界观（批次 35 · §42.3 / §42.6 / D31）
+         草稿且无快照：挂载 / 换挂 / 解挂 + 实时正文；有快照（含已回退草稿）：快照正文 +「已冻结」，不给改挂操作。 -->
+    <el-card v-if="scenario" class="section" data-testid="scenario-worldview">
+      <template #header>
+        <div class="card-header">
+          <span>世界观</span>
+          <div class="actions">
+            <el-tag
+              v-if="wvView"
+              :type="wvFrozen ? 'warning' : wvView.source === 'LIVE' ? 'success' : 'info'"
+              data-testid="scenario-wv-source"
+            >
+              {{ wvSourceText }}
+            </el-tag>
+            <el-tag v-if="wvFrozen" type="warning" effect="dark" data-testid="scenario-wv-frozen">已冻结</el-tag>
+            <el-button size="small" :loading="acting" @click="loadWorldview">刷新</el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-alert
+        v-if="wvError"
+        data-testid="scenario-wv-error"
+        :title="wvError"
+        type="warning"
+        :closable="false"
+        class="alert"
+      />
+
+      <template v-if="wvView">
+        <el-empty
+          v-if="wvView.source === 'NONE'"
+          data-testid="scenario-wv-none"
+          :image-size="60"
+          description="未挂载世界观（草稿阶段可以挂载一个；发布后不再提供改挂）"
+        />
+        <template v-else>
+          <el-descriptions :column="2" border class="wv-meta">
+            <el-descriptions-item label="标题">
+              <span data-testid="scenario-wv-title">{{ wvView.worldviewTitle || '—' }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="创建者ID">{{ wvView.creatorId || '—' }}</el-descriptions-item>
+            <el-descriptions-item label="版本时间" :span="2">
+              {{ wvFrozen ? fmt(wvView.versionTime) : '—（实时内容，剧本发布时才生成快照）' }}
+            </el-descriptions-item>
+          </el-descriptions>
+
+          <el-alert
+            v-if="wvFrozen"
+            type="warning"
+            :closable="false"
+            class="alert"
+            title="已冻结：剧本首次发布时存了世界观快照，之后改世界观正文不影响这里；剧本回退草稿也不解冻（§42.4.3 / §42.4.4）。"
+          />
+          <el-alert
+            v-else
+            type="success"
+            :closable="false"
+            class="alert"
+            title="实时正文：草稿阶段直接读世界观当前内容（世界观停用 / 转让不影响已挂关系）；剧本首次发布时才会存快照并冻结。"
+          />
+
+          <!-- 纯文本：white-space: pre-wrap，保留换行；**不渲染 Markdown / HTML**（§42.1「不做」） -->
+          <pre class="wv-content" data-testid="scenario-wv-content">{{ wvView.worldviewContent || '（正文为空）' }}</pre>
+        </template>
+
+        <!-- 只在「草稿且无快照」时给改挂操作；快照存在 → 换挂 / 解挂都会被后端 40940 拒 -->
+        <div v-if="wvEditable" class="wv-actions">
+          <el-select
+            v-model="wvPick"
+            clearable
+            filterable
+            placeholder="选一个可挂载的世界观"
+            class="wv-select"
+            data-testid="scenario-wv-select"
+          >
+            <el-option
+              v-for="w in wvAttachables"
+              :key="w.worldviewId"
+              :label="w.worldviewTitle"
+              :value="w.worldviewId"
+            />
+          </el-select>
+          <el-button
+            type="primary"
+            :loading="acting"
+            :disabled="!wvPick || wvPick === mountedWorldviewId"
+            data-testid="scenario-wv-mount"
+            @click="doMount"
+          >
+            {{ mountedWorldviewId ? '换挂' : '挂载' }}
+          </el-button>
+          <el-button
+            type="warning"
+            :loading="acting"
+            :disabled="!mountedWorldviewId"
+            data-testid="scenario-wv-unmount"
+            @click="doUnmount"
+          >
+            解挂
+          </el-button>
+          <el-text size="small" type="info">
+            候选 = 自己创建的 ∪ 被有效授权的（仅启用）；失败会就地提示 40306 / 40939 / 40940
+          </el-text>
+        </div>
+        <el-text v-else-if="!wvFrozen && wvView.source === 'NONE'" size="small" type="info" class="hint">
+          已发布 / 已归档的剧本不再提供挂载操作（发布过的剧本世界观区不可改）。
+        </el-text>
+      </template>
     </el-card>
 
     <el-card v-if="scenario" class="section">
@@ -738,5 +975,36 @@ watch(
 }
 .inline-hint {
   margin-left: 12px;
+}
+.wv-meta {
+  margin-bottom: 12px;
+}
+.wv-content {
+  margin: 0 0 12px;
+  padding: 12px;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--el-text-color-regular);
+}
+.wv-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wv-select {
+  width: 320px;
+}
+.hint {
+  display: block;
+  margin-top: 8px;
 }
 </style>

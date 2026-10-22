@@ -51,9 +51,10 @@ public class ScenarioController {
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<ScenarioDtos.ScenarioView> create(
             @Valid @RequestBody ScenarioDtos.CreateScenarioRequest request) {
-        // 创建人由服务端按当前登录用户填，绝不从请求体收
+        // 创建人由服务端按当前登录用户填，绝不从请求体收；
+        // worldviewId 可选，非空时按 §42.4.2 校验后「创建即挂载」（批次 35 / D31）
         ScenarioEntity scenario = scenarioService.create(
-                request.scenarioName(), request.scenarioSummary(), CurrentUser.id());
+                request.scenarioName(), request.scenarioSummary(), CurrentUser.id(), request.worldviewId());
         return ApiResponse.ok(ScenarioDtos.ScenarioView.of(scenario));
     }
 

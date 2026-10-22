@@ -3,6 +3,8 @@ package com.flyfish.prd.scenario;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.user.UserService;
+import com.flyfish.prd.worldview.ScenarioWorldviewSnapshotService;
+import com.flyfish.prd.worldview.WorldviewService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,23 +37,53 @@ public class ScenarioService {
      * **注入仓储而不是 {@link ChapterService}**：后者已经依赖本类，反过来直接成环。
      */
     private final ChapterRepository chapterRepository;
+    /**
+     * 批次 35（D31，契约 §42.4.2 / §42.4.3）：
+     * - 建剧本时可「创建即挂载」→ 挂载校验复用世界观模块的唯一入口；
+     * - 首次发布时同事务抄一份世界观快照（{@link ScenarioWorldviewSnapshotService}）。
+     *
+     * 注意方向：本类 → 世界观模块的这两个类；世界观模块的 {@code ScenarioWorldviewService}
+     * 反过来依赖本类判剧本归属，但没有环——快照写入类只依赖两个仓储。
+     */
+    private final WorldviewService worldviewService;
+    private final ScenarioWorldviewSnapshotService worldviewSnapshotService;
 
     public ScenarioService(ScenarioRepository repository, UserService userService,
-                           ChapterRepository chapterRepository) {
+                           ChapterRepository chapterRepository,
+                           WorldviewService worldviewService,
+                           ScenarioWorldviewSnapshotService worldviewSnapshotService) {
         this.repository = repository;
         this.userService = userService;
         this.chapterRepository = chapterRepository;
+        this.worldviewService = worldviewService;
+        this.worldviewSnapshotService = worldviewSnapshotService;
     }
 
     @Transactional
     public ScenarioEntity create(String name, String summary, String creatorId) {
+        return create(name, summary, creatorId, null);
+    }
+
+    /**
+     * 建剧本，可选**创建即挂载**一个世界观（批次 35 / D31，契约 §42.3）。
+     *
+     * 挂载规则同 §42.4.2，但「剧本归属 / 已冻结」对刚创建的剧本不适用，所以只剩三档：
+     * 世界观存在（`40425`）→ 启用（`40939`）→ 创建者或有效授权（`40306`）。
+     */
+    @Transactional
+    public ScenarioEntity create(String name, String summary, String creatorId, String worldviewId) {
         // 引用存在性：创建人必须是真实用户（校验第 8 条）
         userService.requireById(creatorId);
+
+        if (worldviewId != null) {
+            worldviewService.requireMountable(worldviewId, creatorId);
+        }
 
         ScenarioEntity scenario = new ScenarioEntity();
         scenario.setScenarioId(UserService.newId());
         scenario.setScenarioName(name);
         scenario.setScenarioSummary(summary);
+        scenario.setWorldviewId(worldviewId);
         scenario.setCreatorId(creatorId);
         scenario.setStatus(ContentStatuses.SCENARIO_DRAFT);
         LocalDateTime now = LocalDateTime.now();
@@ -157,6 +189,12 @@ public class ScenarioService {
         }
         scenario.setStatus(to);
         scenario.setUpdatedAt(LocalDateTime.now());
+        // 批次 35（D31，契约 §42.4.3）：**只有首次发布（草稿 → 已发布）**时同事务写快照。
+        // unarchive（已归档 → 已发布）不重拍；已存在的快照永不更新。
+        // 这里不再校验世界观的启用 / 授权状态——"已挂剧本继续可用"（§42.4.6）。
+        if (ContentStatuses.SCENARIO_DRAFT.equals(from) && ContentStatuses.SCENARIO_PUBLISHED.equals(to)) {
+            worldviewSnapshotService.writeSnapshotIfAbsent(scenario);
+        }
         return scenario;
     }
 

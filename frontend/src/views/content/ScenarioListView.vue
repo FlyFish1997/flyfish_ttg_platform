@@ -3,8 +3,8 @@ import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError } from '../../api/client'
-import { scenarioApi } from '../../api/endpoints'
-import type { ScenarioView } from '../../api/types'
+import { scenarioApi, worldviewApi } from '../../api/endpoints'
+import type { ScenarioView, WorldviewView } from '../../api/types'
 import { dict } from '../../stores/dict'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
 
@@ -17,6 +17,10 @@ import CopyableIdText from '../../components/common/CopyableIdText.vue'
  * 避免前端把后端口径抄一遍后两边走偏。
  *
  * 批次 21（§28.5 / D39）：列表新增「剧本ID」列，显示完整 32 位 `scenarioId`（点击复制）。
+ *
+ * 批次 35（契约 §42.3 / §42.6，D31）：新建表单加**可选「世界观」下拉**（`GET /api/worldviews/attachable`），
+ * 默认不挂；提交走 `POST /api/scenarios` 的可选 `worldviewId`。挂载失败（40306 未授权 / 40939 已停用）
+ * **就地**提示在弹窗里，不关弹窗、不刷屏。
  */
 const router = useRouter()
 
@@ -28,7 +32,16 @@ const acting = ref(false)
 const errorText = ref('')
 
 const createVisible = ref(false)
-const createForm = reactive({ scenarioName: '', scenarioSummary: '' })
+const createForm = reactive<{ scenarioName: string; scenarioSummary: string; worldviewId: string | null }>({
+  scenarioName: '',
+  scenarioSummary: '',
+  worldviewId: null
+})
+/** 新建弹窗里的就地错误位（世界观挂载失败 40306 / 40939 落这里，不关弹窗）。 */
+const createError = ref('')
+/** 可选世界观候选 = `GET /api/worldviews/attachable`（自己创建 ∪ 被有效授权，仅启用）。 */
+const worldviewOptions = ref<WorldviewView[]>([])
+const worldviewLoading = ref(false)
 
 const editVisible = ref(false)
 const editId = ref('')
@@ -48,12 +61,18 @@ function hintOf(code: number): string {
       return '需要店家（或管理员）账号才能创建 / 修改剧本'
     case 40302:
       return '只能操作自己创建的剧本'
+    case 40306:
+      return '这个世界观没有授权给你（既非创建者，也没有有效授权），不能挂载'
     case 40401:
       return '剧本不存在（可能已被删除）'
     case 40406:
       return '接收方账号不存在'
+    case 40425:
+      return '世界观不存在，或它没有授权给你'
     case 40902:
       return '当前状态不允许这个操作：草稿 ←→ 已发布 ←→ 已归档，且只有「已发布」的剧本能转让'
+    case 40939:
+      return '世界观已停用，不能新挂载（已挂剧本仍可照常发布）'
     default:
       return ''
   }
@@ -147,23 +166,52 @@ function openTransfer(row: ScenarioView): void {
   transferVisible.value = true
 }
 
+/**
+ * 打开「新建剧本」：每次都重拉世界观候选（`attachable` 只回启用的，停用后不会再出现在下拉里）。
+ * 候选加载失败不阻断建剧本——世界观是可选项，失败只提示、仍可「不挂」创建。
+ */
+async function openCreate(): Promise<void> {
+  createForm.scenarioName = ''
+  createForm.scenarioSummary = ''
+  createForm.worldviewId = null
+  createError.value = ''
+  createVisible.value = true
+  worldviewLoading.value = true
+  try {
+    worldviewOptions.value = (await worldviewApi.attachable()) ?? []
+  } catch (e) {
+    worldviewOptions.value = []
+    createError.value = `世界观候选加载失败（仍可建不挂世界观的剧本）：${errText(e)}`
+  } finally {
+    worldviewLoading.value = false
+  }
+}
+
 async function doCreate(): Promise<void> {
   const name = createForm.scenarioName.trim()
   if (!name) {
-    ElMessage.warning('请填写剧本名称')
+    createError.value = '请填写剧本名称'
     return
   }
   acting.value = true
-  errorText.value = ''
+  createError.value = ''
   try {
-    await scenarioApi.create(name, createForm.scenarioSummary.trim())
+    // 批次 35（§42.3）：`worldviewId` 可选；`null` = 不挂。挂载规则与剧本侧同（40306 / 40939）。
+    await scenarioApi.create(name, createForm.scenarioSummary.trim(), createForm.worldviewId || null)
     ElMessage.success('剧本已创建（初始为草稿）')
     createVisible.value = false
     createForm.scenarioName = ''
     createForm.scenarioSummary = ''
+    createForm.worldviewId = null
     await load()
   } catch (e) {
-    fail(e)
+    // 世界观挂载失败就地提示（弹窗不关，候选可重新选择 / 可改为不挂）；
+    // 其它错误仍走页面横幅，行为与既有入口一致。
+    if (e instanceof ApiError && (e.code === 40306 || e.code === 40939 || e.code === 40425)) {
+      createError.value = errText(e)
+    } else {
+      fail(e)
+    }
   } finally {
     acting.value = false
   }
@@ -256,7 +304,7 @@ onMounted(() => {
     <template #header>
       <div class="card-header">
         <span>我的剧本</span>
-        <el-button type="primary" @click="createVisible = true">新建剧本</el-button>
+        <el-button type="primary" data-testid="scenario-create-btn" @click="openCreate">新建剧本</el-button>
       </div>
     </template>
 
@@ -302,10 +350,10 @@ onMounted(() => {
     </el-table>
 
     <!-- 新建 -->
-    <el-dialog v-model="createVisible" title="新建剧本" width="560px">
+    <el-dialog v-model="createVisible" title="新建剧本" width="620px">
       <el-form label-width="90px">
         <el-form-item label="剧本名称">
-          <el-input v-model="createForm.scenarioName" placeholder="必填，≤ 200 字" />
+          <el-input v-model="createForm.scenarioName" placeholder="必填，≤ 200 字" data-testid="scenario-create-name" />
         </el-form-item>
         <el-form-item label="简介">
           <el-input
@@ -313,12 +361,43 @@ onMounted(() => {
             type="textarea"
             :rows="3"
             placeholder="可选，≤ 1000 字"
+            data-testid="scenario-create-summary"
           />
         </el-form-item>
+        <!-- 批次 35（§42.3 / §42.6）：可选挂载一个世界观，默认不挂 -->
+        <el-form-item label="世界观">
+          <el-select
+            v-model="createForm.worldviewId"
+            clearable
+            filterable
+            :loading="worldviewLoading"
+            class="grow"
+            placeholder="可选：不挂世界观（默认）"
+            data-testid="scenario-create-wv-select"
+          >
+            <el-option
+              v-for="w in worldviewOptions"
+              :key="w.worldviewId"
+              :label="w.worldviewTitle"
+              :value="w.worldviewId"
+            />
+          </el-select>
+          <el-text size="small" type="info" class="inline-hint">
+            只列「启用 + 自己创建 / 被有效授权」的世界观；创建后仍可在详情页换挂 / 解挂（发布后冻结）
+          </el-text>
+        </el-form-item>
       </el-form>
+      <el-alert
+        v-if="createError"
+        data-testid="scenario-create-error"
+        :title="createError"
+        type="warning"
+        :closable="false"
+        class="alert"
+      />
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="acting" @click="doCreate">创建</el-button>
+        <el-button type="primary" :loading="acting" data-testid="scenario-create-submit" @click="doCreate">创建</el-button>
       </template>
     </el-dialog>
 
@@ -375,5 +454,11 @@ onMounted(() => {
 }
 .alert {
   margin-bottom: 12px;
+}
+.grow {
+  flex: 1;
+}
+.inline-hint {
+  margin-left: 12px;
 }
 </style>

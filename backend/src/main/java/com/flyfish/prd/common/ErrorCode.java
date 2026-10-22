@@ -324,6 +324,39 @@ public enum ErrorCode {
      */
     SKILL_NOT_CASTABLE(40938, HttpStatus.CONFLICT, "这个技能当前不能施放"),
 
+    /**
+     * 批次 35（契约 §42.5 / D31）：**世界观没有授权给你**——既不是创建者，也没有一条
+     * 「状态有效、且授权者 = 世界观当前创建者」的授权（§42.4.5）。
+     */
+    WORLDVIEW_NOT_AUTHORIZED(40306, HttpStatus.FORBIDDEN, "这个世界观没有授权给你"),
+
+    /**
+     * 批次 35（契约 §42.5 / D31）：**世界观不存在，或调用方看不到它**。
+     *
+     * 「看不到」与「不存在」共用一个码（§42.4.8）：分开就等于给了一条探测"这个 worldviewId
+     * 存不存在"的通道。详情 / 挂载校验的「世界观必须存在」都走它。
+     */
+    WORLDVIEW_NOT_FOUND(40425, HttpStatus.NOT_FOUND, "世界观不存在（或不可见）"),
+
+    /**
+     * 批次 35（契约 §42.5 / D31）：**授权记录不存在，或不属于这个世界观**（路径参数矛盾）。
+     * 与通用 {@link #SHARE_NOT_FOUND}（剧本分享 40404）分开：前端才能区分世界观授权页的两种失效。
+     */
+    WORLDVIEW_SHARE_NOT_FOUND(40426, HttpStatus.NOT_FOUND, "授权记录不存在（或不属于这个世界观）"),
+
+    /**
+     * 批次 35（契约 §42.5 / D31）：**世界观已停用，不能新挂载**——只拦"新挂载 / 换挂"，
+     * 已挂剧本的发布 / 读取 / 快照都不受影响（§42.4.6）。
+     */
+    WORLDVIEW_DISABLED(40939, HttpStatus.CONFLICT, "世界观已停用，不能新挂载"),
+
+    /**
+     * 批次 35（契约 §42.5 / D31）：**剧本的世界观已冻结**——已发布过（存在快照），
+     * 换挂 / 解挂 / 重挂一律拒绝。冻结判定只看「快照是否存在」，**不看剧本当前状态**
+     * （回退草稿也不解冻，§42.4.2）。
+     */
+    WORLDVIEW_LOCKED(40940, HttpStatus.CONFLICT, "剧本的世界观已冻结（已发布过），不能换挂 / 解挂"),
+
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
     private final int code;

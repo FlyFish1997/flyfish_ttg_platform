@@ -35,6 +35,8 @@ const MENUS: MenuItem[] = [
   // —— 店家侧（§14.1 全部 `SHOP_OR_ADMIN`）——
   { index: '/scenarios', label: '剧本', audience: 'shop' },
   { index: '/chapters', label: '独立章节', audience: 'shop' },
+  // 世界观管理（契约 §42.6，批次 35 · D31）：店家自建的纯文本世界观；剧本可挂载，首次发布后冻结。
+  { index: '/worldviews', label: '世界观', audience: 'shop' },
   { index: '/bookshelves', label: '书架', audience: 'shop' },
   { index: '/shares', label: '别人分享给我的', audience: 'shop' },
   { index: '/npc-characters', label: 'NPC 角色卡', audience: 'shop' },
