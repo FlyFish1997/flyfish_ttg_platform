@@ -453,6 +453,75 @@ class WorldviewFlowTest extends AbstractApiTest {
     }
 
     /**
+     * **有效授权的「读取时判定」必须独立成立，不能被转让清理掩盖**（D60-②，契约 §42.4.5）。
+     *
+     * 背景：独立验证发现「`status = ACTIVE` **且** `from_user_id` = 世界观当前 `creator_id`」这条
+     * 判定会被「转让时顺手把旧 share 行置 REVOKED」的数据卫生掩盖——单独去掉读取时判定、
+     * 只保留转让清理，既有「授权 → 转让」用例仍全绿。所以本用例**全程不做转让**：
+     * A 授权 B 之后，直接用 {@link org.springframework.jdbc.core.JdbcTemplate} 把这条 share 行的
+     * `from_user_id` 改成第三人 C，`status` 保持 `ACTIVE`，制造「ACTIVE 但授权者不是当前创建者」
+     * 的脏数据。此时**没有任何清理动作**能帮实现兜底，三层读取路径必须各自失效：
+     *
+     * 1. 列表侧：B 的 `attachable` 不含 W；
+     * 2. 详情侧：B `GET /api/worldviews/{W}` → `404 / 40425`；
+     * 3. 挂载侧：B 在自己的草稿剧本上挂 W → `403 / 40306`。
+     *
+     * 正控：A（当前创建者）仍能挂载——证明拒绝的原因是「授权失效」而不是「世界观坏了」。
+     *
+     * **能区分哪种错法**：把 {@code WorldviewService.effectiveShare} 里
+     * `from_user_id = 当前 creator_id` 这一句删掉、只按 `status` 判 → 第 2/3 层立刻变红；
+     * 不传让路径（transfer）的清理参与，就能把这一层单独钉住。
+     */
+    @Test
+    void effectiveShareMustComeFromCurrentCreatorEvenWithoutTransferCleanup() {
+        Actor admin = admin();
+        String groupId = createGroup(admin);
+        Actor creator = shop(groupId, "dirty_creator");
+        Actor grantee = shop(groupId, "dirty_grantee");
+        Actor third = shop(groupId, "dirty_third");
+        String worldviewId = createWorldview(creator.token(), "脏授权世界观", "正文");
+
+        // 正常授权给 B：此时有效
+        String shareId = data(post("/api/worldviews/" + worldviewId + "/shares",
+                body("toUserId", grantee.userId()), creator.token())).get("shareId").toString();
+        assertThat(getWorldview(grantee.token(), worldviewId)).isNotEmpty();
+
+        // 关键：**不转让**，直改库制造「ACTIVE 但 from_user_id ≠ 当前创建者」的脏数据
+        int updated = jdbc.update(
+                "update public.t_worldview_share set from_user_id = ? where share_id = ?",
+                third.userId(), shareId);
+        assertThat(updated).as("脏数据应当只改到这一条 share 行").isEqualTo(1);
+        Map<String, Object> dirtyRow = jdbc.queryForMap(
+                "select status, from_user_id from public.t_worldview_share where share_id = ?", shareId);
+        assertThat(dirtyRow.get("STATUS")).as("status 必须保持 ACTIVE（只有授权者变了）")
+                .isEqualTo(WorldviewStatuses.SHARE_ACTIVE);
+        assertThat(dirtyRow.get("FROM_USER_ID")).as("授权者已改成第三人 C").isEqualTo(third.userId());
+        assertThat(jdbc.queryForObject(
+                "select creator_id from public.t_worldview where worldview_id = ?", String.class, worldviewId))
+                .as("全程没有转让：世界观的创建者仍是 A").isEqualTo(creator.userId());
+
+        // ① 列表侧：B 的可挂载候选不含 W
+        assertThat(dataList(get("/api/worldviews/attachable", grantee.token())))
+                .as("ACTIVE 但授权者不是当前创建者 → 不算有效授权（attachable 不含）")
+                .noneSatisfy(row -> assertThat(row.get("worldviewId")).isEqualTo(worldviewId));
+
+        // ② 详情侧：B 读不到（不可见即 40425）
+        assertError(get("/api/worldviews/" + worldviewId, grantee.token()),
+                HttpStatus.NOT_FOUND, WORLDVIEW_NOT_FOUND, "脏授权下读详情");
+
+        // ③ 挂载侧：B 在自己的草稿剧本上挂 W → 40306
+        String granteeScenario = createScenario(grantee.token(), "脏授权下的草稿", null);
+        assertError(setWorldview(grantee.token(), granteeScenario, worldviewId),
+                HttpStatus.FORBIDDEN, WORLDVIEW_NOT_AUTHORIZED, "脏授权下挂载");
+
+        // 正控：A（当前创建者）仍能挂载 —— 拒绝只来自授权失效，不是世界观坏了
+        String creatorScenario = createScenario(creator.token(), "创建者的草稿", null);
+        assertThat(setWorldview(creator.token(), creatorScenario, worldviewId).getStatusCode())
+                .as("创建者不受脏授权影响，仍可挂载").isEqualTo(HttpStatus.OK);
+        assertThat(getScenarioWorldview(creator.token(), creatorScenario).get("source")).isEqualTo("LIVE");
+    }
+
+    /**
      * 转让目标校验（§42.4.7）：管理员 / 玩家 / 别组店家 / 自己 / 不存在账号 → `40000`。
      * 正对照：同组店家可以转让。
      */
