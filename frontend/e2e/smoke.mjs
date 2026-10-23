@@ -5663,21 +5663,136 @@ async function b26OpenPositionOnMap(target, openButtonLocator, mapName) {
   return dialog
 }
 
-/** 等弹窗里画布格子数 = 行 × 列（画布是 v-for 渲染，全部格子同时出现）。 */
+/**
+ * 等弹窗里画布格子数 = 行 × 列（批次 37 / D63：画布是 canvas，**不再数 button**）。
+ *
+ * 读的是 canvas 上暴露的 `data-row-count / data-col-count`（同时确认几何属性与像素尺寸可用），
+ * 顺带断言「canvas 每边 ≤ 4096 px」「2D context 存在」——这三条都是 D63 的硬要求。
+ */
 async function b26WaitCellCount(target, expected) {
   await target.waitForFunction(
-    (want) => document.querySelectorAll('[data-testid="position-canvas"] button').length === want,
+    (want) => {
+      const canvas = document.querySelector('[data-testid="position-canvas"]')
+      if (!canvas) {
+        return false
+      }
+      const rows = Number(canvas.dataset.rowCount)
+      const cols = Number(canvas.dataset.colCount)
+      const cellSize = Number(canvas.dataset.cellSize)
+      const gap = Number(canvas.dataset.gap)
+      const pad = Number(canvas.dataset.pad)
+      const scale = Number(canvas.dataset.scale)
+      const has2d = canvas.getContext('2d') !== null
+      const geometryOk =
+        Number.isFinite(cellSize) &&
+        cellSize > 0 &&
+        Number.isFinite(gap) &&
+        gap >= 0 &&
+        Number.isFinite(pad) &&
+        pad >= 0 &&
+        Number.isFinite(scale) &&
+        scale > 0 &&
+        scale <= 1
+      const pixelOk =
+        canvas.width > 0 &&
+        canvas.height > 0 &&
+        canvas.width <= 4096 &&
+        canvas.height <= 4096
+      return rows > 0 && cols > 0 && rows * cols === want && geometryOk && pixelOk && has2d
+    },
     expected,
     { timeout: 15000 }
   )
 }
 
-/** 点画布上的某一格（绝对坐标；按 data-row / data-col 定位，不依赖 testid 变化）。 */
+/**
+ * 批次 37 / D63：点画布上的某一格（绝对坐标）。
+ *
+ * 换算公式（与 `PositionMapCanvas` 的绘制公式同一条）：
+ * - 逻辑左缘 = `pad + col * (cellSize + gap)`，逻辑中心 = 左缘 + `cellSize / 2`；
+ * - 画布 CSS 坐标 = 逻辑坐标 × `data-scale`（≤ 200 的图 scale 恒为 1）；
+ * - `locator.click({ position })` 的 position 以 canvas 盒子左上角为原点 —— canvas 不设 border/padding。
+ */
 async function b26ClickCell(target, rowNo, colNo) {
-  const cell = target.locator(
-    `[data-testid="position-canvas"] button[data-row="${rowNo}"][data-col="${colNo}"]`
+  const canvas = target.locator('[data-testid="position-canvas"]')
+  await canvas.waitFor({ state: 'visible', timeout: 15000 })
+  const geom = await canvas.evaluate((el) => ({
+    cellSize: Number(el.dataset.cellSize),
+    gap: Number(el.dataset.gap),
+    pad: Number(el.dataset.pad),
+    scale: Number(el.dataset.scale),
+    rows: Number(el.dataset.rowCount),
+    cols: Number(el.dataset.colCount)
+  }))
+  must(
+    Number.isFinite(geom.cellSize) &&
+      geom.cellSize > 0 &&
+      Number.isFinite(geom.gap) &&
+      Number.isFinite(geom.pad) &&
+      Number.isFinite(geom.scale) &&
+      geom.scale > 0,
+    `站位画布缺少可用的几何 data-*：${JSON.stringify(geom)}`
   )
-  await cell.click()
+  must(
+    rowNo >= 0 && rowNo < geom.rows && colNo >= 0 && colNo < geom.cols,
+    `要点的格 (${rowNo}, ${colNo}) 超出一张 ${geom.rows}×${geom.cols} 的图`
+  )
+  const x = (geom.pad + colNo * (geom.cellSize + geom.gap) + geom.cellSize / 2) * geom.scale
+  const y = (geom.pad + rowNo * (geom.cellSize + geom.gap) + geom.cellSize / 2) * geom.scale
+  await canvas.click({ position: { x, y } })
+}
+
+/** 批次 37 / D63：读画布 DOM 规模（canvas 内 button 数 / 根 wrap 元素节点数 / 像素尺寸）。 */
+async function b26CanvasDomStats(target) {
+  return target.evaluate(() => {
+    const canvas = document.querySelector('[data-testid="position-canvas"]')
+    const wrap = document.querySelector('[data-testid="position-canvas-wrap"]')
+    return {
+      canvasFound: !!canvas,
+      has2d: canvas ? canvas.getContext('2d') !== null : false,
+      buttonsInCanvas: canvas ? canvas.querySelectorAll('button').length : -1,
+      /** 含根 wrap 自身的元素节点数（`querySelectorAll('*')` 不含自身，所以 +1）。 */
+      wrapElements: wrap ? wrap.querySelectorAll('*').length + 1 : -1,
+      width: canvas ? canvas.width : 0,
+      height: canvas ? canvas.height : 0,
+      dataScale: canvas ? Number(canvas.dataset.scale) : NaN
+    }
+  })
+}
+
+/**
+ * 批次 37 / D63：取某一格**中心**的像素（`getImageData`）。
+ *
+ * 画布绘制用的是逻辑坐标 + `ctx.setTransform(scale*backingRatio)`；`getImageData` 读的是后备像素，
+ * 所以换算 = `逻辑坐标 × canvas.width / 逻辑宽`（同理 height）。这样不依赖 data-scale / dpr 的取值。
+ */
+async function b26CanvasPixel(target, rowNo, colNo) {
+  return target.evaluate(
+    ({ row, col }) => {
+      const canvas = document.querySelector('[data-testid="position-canvas"]')
+      if (!canvas) {
+        return null
+      }
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        return null
+      }
+      const cellSize = Number(canvas.dataset.cellSize)
+      const gap = Number(canvas.dataset.gap)
+      const pad = Number(canvas.dataset.pad)
+      const rows = Number(canvas.dataset.rowCount)
+      const cols = Number(canvas.dataset.colCount)
+      const logicalW = pad * 2 + cols * cellSize + (cols - 1) * gap
+      const logicalH = pad * 2 + rows * cellSize + (rows - 1) * gap
+      const logicalX = pad + col * (cellSize + gap) + cellSize / 2
+      const logicalY = pad + row * (cellSize + gap) + cellSize / 2
+      const px = Math.min(canvas.width - 1, Math.max(0, Math.floor((logicalX * canvas.width) / logicalW)))
+      const py = Math.min(canvas.height - 1, Math.max(0, Math.floor((logicalY * canvas.height) / logicalH)))
+      const data = ctx.getImageData(px, py, 1, 1).data
+      return { r: data[0], g: data[1], b: data[2], a: data[3], px, py }
+    },
+    { row: rowNo, col: colNo }
+  )
 }
 
 /** 等「当前坐标」显示成期望值。 */
@@ -5751,6 +5866,48 @@ await check(
     must(
       staminaAfterPlace.current === staminaAfterPlace.cap - 1,
       `放位（进入格子）应从满值扣 1 点体力：实际「${staminaAfterPlace.text}」（未初始化 = 满值，进入格子消耗 1）`
+    )
+
+    // ---------- ③.5 D63 回归：canvas 渲染（DOM 与图大小无关）+ 像素可区分 ----------
+    // 背景（D48）：旧实现一格一个 <button>，200×200 图约 4 万 DOM 节点（探针实测 40,008 节点）。
+    // 这里断言的是「渲染方式已换 canvas」的三条硬指标，规模本身由验证者探针验 200×200。
+    const d63Stats = await b26CanvasDomStats(page)
+    must(
+      d63Stats.canvasFound && d63Stats.has2d,
+      'D63：站位画布必须是 <canvas> 且能取到 2D context（冒烟要用 getImageData 做像素断言）'
+    )
+    must(
+      d63Stats.buttonsInCanvas === 0,
+      `D63：画布内不得再有逐格 <button>（DOM 必须与图大小无关）：实际 ${d63Stats.buttonsInCanvas} 个`
+    )
+    must(
+      d63Stats.wrapElements > 0 && d63Stats.wrapElements <= 15,
+      `D63：画布根 wrap 内元素节点应 ≤ 15（canvas + 图例，固定数量）：实际 ${d63Stats.wrapElements} 个`
+    )
+    must(
+      d63Stats.width > 0 &&
+        d63Stats.height > 0 &&
+        d63Stats.width <= 4096 &&
+        d63Stats.height <= 4096,
+      `D63：canvas 每边像素必须 ≤ 4096（大图按 data-scale 缩小）：实际 ${d63Stats.width}×${d63Stats.height}`
+    )
+    // 当前站位 (0,0) 中心 = 红色实心 ◆；普通格 (1,1) 中心 = 地形底色（字典 FLOOR 色）。
+    // 两者像素必须明显不同——证明「标记画在 canvas 里」而不是只靠 DOM 覆盖层。
+    const currentPixel = await b26CanvasPixel(page, 0, 0)
+    const plainPixel = await b26CanvasPixel(page, 1, 1)
+    must(
+      currentPixel !== null && plainPixel !== null && currentPixel.a === 255 && plainPixel.a === 255,
+      `D63：应能从画布取到不透明像素：当前=${JSON.stringify(currentPixel)} 普通=${JSON.stringify(plainPixel)}`
+    )
+    const pixelDelta =
+      Math.abs(currentPixel.r - plainPixel.r) +
+      Math.abs(currentPixel.g - plainPixel.g) +
+      Math.abs(currentPixel.b - plainPixel.b)
+    must(
+      pixelDelta > 30,
+      `D63：当前站位格中心像素应与普通格可区分（红色 ◆ vs 地形底色）：当前=${JSON.stringify(
+        currentPixel
+      )} 普通=${JSON.stringify(plainPixel)} 差值=${pixelDelta}`
     )
 
     // ---------- ④ 移到相邻可通行格 (0,1)：坐标变化 + 体力再减 1 ----------
