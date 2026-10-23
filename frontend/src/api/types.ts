@@ -934,6 +934,12 @@ export interface ItemView {
    * `0` / `null` = 不治疗；`1~999`；**仅 `itemType = CONSUMABLE` 可 > 0**，其它类型必须 0 / 空。
    */
   healAmount: number | null
+  /**
+   * 武器自身提供的伤害修正值（契约 **§44.2 / §44.4**，批次 37）：`0` / `null` = 无加成；
+   * `0~999`；**仅 `itemType = WEAPON` 可 > 0**，其它类型必须 0 / 空。
+   * 只被 `WEAPON_DAMAGE` 行动读取（§44.3 第 6 步），不并入有效属性。
+   */
+  weaponDamage: number | null
   itemDesc: string | null
   effectDesc: string | null
   /** `0` 不可堆叠 / `1` 可堆叠。 */
@@ -972,6 +978,11 @@ export interface ItemUpsertRequest {
   capacity?: number | null
   /** 治疗量（契约 §39.2，批次 32）：仅 `itemType = CONSUMABLE` 可 > 0（1~999）；其它类型提交 0。 */
   healAmount?: number | null
+  /**
+   * 武器伤害修正值（契约 §44.4，批次 37）：仅 `itemType = WEAPON` 可 > 0（0~999）；
+   * 其它类型提交 0。缺省归一化为 0。
+   */
+  weaponDamage?: number | null
   itemDesc?: string | null
   effectDesc?: string | null
   stackable?: number
@@ -1452,7 +1463,7 @@ export interface BattleActionView {
   actionId: string
   battleId: string
   roundNo: number | null
-  /** 字典 `BATTLE_ACTION_TYPE`：`MOVE` / `SKILL_DAMAGE` / `ITEM_USE`（批次 32 新增）/ `SKILL_CAST`（批次 32 新增）。 */
+  /** 字典 `BATTLE_ACTION_TYPE`：`MOVE` / `SKILL_DAMAGE` / `ITEM_USE`（批次 32 新增）/ `SKILL_CAST`（批次 32 新增）/ `WEAPON_DAMAGE`（批次 37 新增，契约 §44）。 */
   actionType: string
   actorParticipantId: string | null
   targetParticipantId: string | null
@@ -1463,7 +1474,8 @@ export interface BattleActionView {
   staminaCost: number | null
   skillId: string | null
   /**
-   * `ITEM_USE` 使用的物品定义 ID（契约 **§39.3**，批次 32 · D53）；**其它行动一律 `null`**。
+   * `ITEM_USE` 使用的物品定义 ID（契约 **§39.3**，批次 32 · D53）；
+   * `WEAPON_DAMAGE` 使用的武器定义 ID（契约 **§44.3**，批次 37；空手为 `null`）；**其它行动一律 `null`**。
    * 对应的物品名由界面用物品定义列表映射（本视图不带名称）。
    */
   itemId: string | null

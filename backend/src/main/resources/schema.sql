@@ -878,6 +878,7 @@ create table if not exists public.t_item (
     item_desc varchar(2000),
     effect_desc varchar(2000),
     heal_amount int,
+    weapon_damage int,
     stackable int,
     is_currency int,
     status varchar(64),
@@ -898,6 +899,7 @@ comment on column public.t_item.capacity is '可容纳的体积上限（仅背�
 comment on column public.t_item.item_desc is '物品描述';
 comment on column public.t_item.effect_desc is '效果说明（规则相关，先用文本描述）';
 comment on column public.t_item.heal_amount is '使用消耗品时恢复的生命值（0 或空 = 不治疗；1~999；仅消耗品可 > 0）';
+comment on column public.t_item.weapon_damage is '武器提供的伤害修正值（0 或空 = 无加成；0~999；仅武器可 > 0；批次 37 / 契约 §44）';
 comment on column public.t_item.stackable is '是否可以堆叠：0 不可 / 1 可';
 comment on column public.t_item.is_currency is '是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）';
 comment on column public.t_item.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
