@@ -9,7 +9,8 @@ import CharacterItemsPanel from './CharacterItemsPanel.vue'
 import CharacterAbilitiesPanel from '../../components/character/CharacterAbilitiesPanel.vue'
 import CharacterEffectiveAttrs from '../../components/character/CharacterEffectiveAttrs.vue'
 import PositionDialog from '../../components/position/PositionDialog.vue'
-import type { NpcCharacterView, ProfessionView, RaceView } from '../../api/types'
+import CopyableIdText from '../../components/common/CopyableIdText.vue'
+import type { CharacterShareView, NpcCharacterView, ProfessionView, RaceView } from '../../api/types'
 
 /**
  * NPC 角色卡详情（契约 §5 + **§25.4** 的数值展示）：改身份类字段 / 启用停用 / 转让。
@@ -24,6 +25,13 @@ import type { NpcCharacterView, ProfessionView, RaceView } from '../../api/types
  * 5. **种族 / 职业显示名称、改卡用启用项下拉**（批次 20 · §27.6）：上面只读区显示名称
  *    （拿不到名称回退 ID），下面的表单从手填 ID 改成下拉（选项显示名称、值用 ID）；
  *    定义列表加载失败时降级为手填，**不挡改卡**。
+ *
+ * 批次 36（契约 §43 / D61）：新增**复制授权**区。
+ * - 「复制我的 NPC」= 卡主自复制：**不占授权、不消耗次数**；副本 = 全卡复制（数值 / 持有物品 / 天赋 / 技能），
+ *   名称固定加 `（副本）`（§43.4.4）。
+ * - 授权是**一次性同组授权**：被授权者复制成功 → 该行置 `USED` 并落 `usedAt`；用掉后可**再次授权**
+ *   （同一「卡 + 店家」只有一行，复用并置回 `ACTIVE`、清空 `usedAt`）。
+ * - 玩家角色卡不可复制 → `40000`；无有效授权 → `40307`；授权记录不属于本卡 → `40427`。
  */
 const props = defineProps<{ characterId: string }>()
 
@@ -35,6 +43,45 @@ const saving = ref(false)
 const acting = ref(false)
 const errorText = ref('')
 const toUserId = ref('')
+
+// ---- 复制授权（批次 36 · §43 / D61）----
+const shares = ref<CharacterShareView[]>([])
+const sharesLoading = ref(false)
+/** 授权区单独的错误位：40000 / 40302 / 40427 / 40307 都落这里（不整页报错）。 */
+const sharesError = ref('')
+const shareToUserId = ref('')
+const shareActing = ref(false)
+const copyActing = ref(false)
+/** 「复制我的 NPC」单独的错误位（玩家卡不可复制 40000 等）。 */
+const copyError = ref('')
+
+/** 后端 message 已经是人话，这里只补「这一码该怎么办」（契约 §43.5）。 */
+function hintOf(code: number): string {
+  switch (code) {
+    case 40000:
+      return '目标不合法：授权 / 转让对象必须是**同组店家**（不能是自己 / 管理员 / 玩家 / 别组店家）；玩家角色卡不可复制'
+    case 40300:
+      return '需要店家（或管理员）账号才能管理 NPC 角色卡'
+    case 40302:
+      return '只有这张 NPC 的卡主能授权 / 撤回 / 查看授权列表'
+    case 40307:
+      return '没有这个 NPC 的复制授权：可能还没授权、授权已使用、或已撤回'
+    case 40406:
+      return '角色卡不存在，或对你不可见（别人的卡）'
+    case 40427:
+      return '授权记录不存在，或不属于这张 NPC（可能已被撤回）'
+    default:
+      return ''
+  }
+}
+
+function errText(e: unknown): string {
+  if (e instanceof ApiError) {
+    const hint = hintOf(e.code)
+    return `${e.message}（错误码 ${e.code}）${hint ? '，' + hint : ''}`
+  }
+  return e instanceof Error ? e.message : '操作失败，请稍后再试'
+}
 
 /** 站位面板（批次 26 · §33.4 / D16）：店家给自己的 NPC 卡放位 / 移动 / 离场。 */
 const positionVisible = ref(false)
@@ -160,11 +207,96 @@ async function load(): Promise<void> {
     const c = await npcApi.get(props.characterId)
     detail.value = c
     fill(c)
+    // 复制授权列表（只有卡主能看；非卡主会在服务端 40406 之前就看不到这张卡）
+    await loadShares()
   } catch (e) {
     // 不可见即 404（契约 §5：别人的卡对调用方返回 40406，不是 403）
     errorText.value = e instanceof ApiError ? e.message : '加载角色卡失败，请稍后再试'
   } finally {
     loading.value = false
+  }
+}
+
+/** 读该 NPC 的复制授权记录（含已使用 / 已撤回；仅卡主）。 */
+async function loadShares(): Promise<void> {
+  sharesLoading.value = true
+  sharesError.value = ''
+  try {
+    shares.value = (await npcApi.listShares(props.characterId)) ?? []
+  } catch (e) {
+    shares.value = []
+    sharesError.value = errText(e)
+  } finally {
+    sharesLoading.value = false
+  }
+}
+
+/** 授权给同组店家（一次性；重复授权复用同一行并置回 ACTIVE）。 */
+async function doShare(): Promise<void> {
+  const target = shareToUserId.value.trim()
+  if (!target) {
+    sharesError.value = '请填写被授权店家的用户ID'
+    return
+  }
+  shareActing.value = true
+  sharesError.value = ''
+  try {
+    await npcApi.share(props.characterId, target)
+    ElMessage.success('已授权：对方可在「可复制的 NPC」里复制一次（同组店家；用掉后可再次授权）')
+    shareToUserId.value = ''
+    await loadShares()
+  } catch (e) {
+    sharesError.value = errText(e)
+  } finally {
+    shareActing.value = false
+  }
+}
+
+/** 撤回授权（ACTIVE / USED → REVOKED，幂等；不影响已经复制出来的副本）。 */
+function doRevoke(share: CharacterShareView): void {
+  void (async () => {
+    try {
+      await ElMessageBox.confirm(
+        `确定撤回对 ${share.toUserId} 的复制授权吗？撤回后对方不能再复制；已经复制出来的副本不受影响。`,
+        '撤回复制授权',
+        { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' }
+      )
+    } catch {
+      return // 用户取消
+    }
+    shareActing.value = true
+    sharesError.value = ''
+    try {
+      await npcApi.revokeShare(props.characterId, share.shareId)
+      ElMessage.success('已撤回授权')
+      await loadShares()
+    } catch (e) {
+      // 40427：授权记录不存在 / 不属于这张卡
+      sharesError.value = errText(e)
+      ElMessage.error(sharesError.value)
+    } finally {
+      shareActing.value = false
+    }
+  })()
+}
+
+/**
+ * 「复制我的 NPC」：卡主自复制，**不占授权、不消耗次数**（§43.4.5）。
+ * 复制成功刷新本页（源卡不变），并把副本信息提示出来；副本 = 全卡复制，名字加「（副本）」。
+ */
+async function copySelf(): Promise<void> {
+  copyActing.value = true
+  copyError.value = ''
+  try {
+    const copied = await npcApi.copy(props.characterId)
+    ElMessage.success(`已复制为「${copied.characterName}」（全卡复制；可到列表页打开副本）`)
+    await load()
+    reloadEffectiveAttrs()
+  } catch (e) {
+    copyError.value = errText(e)
+    ElMessage.error(copyError.value)
+  } finally {
+    copyActing.value = false
   }
 }
 
@@ -451,7 +583,7 @@ onMounted(() => {
 
         <el-form label-width="96px" class="form">
           <el-form-item label="角色名" required>
-            <el-input v-model="form.characterName" maxlength="200" show-word-limit />
+            <el-input v-model="form.characterName" maxlength="200" show-word-limit data-testid="npc-detail-name" />
           </el-form-item>
           <el-form-item label="性别">
             <el-select v-model="form.gender" clearable placeholder="取字典 GENDER" class="w240">
@@ -542,6 +674,114 @@ onMounted(() => {
     </el-card>
 
     <!--
+      复制授权（批次 36 · 契约 §43 / D61）：
+      卡主自复制不占授权；授权是**一次性同组授权**（复制成功 → USED + usedAt，可再次授权复用同一行）。
+      列表只对卡主开放；被授权者从 NPC 列表页的「可复制的 NPC」入口复制。
+    -->
+    <el-card v-if="detail" data-testid="npc-share-card">
+      <template #header>
+        <div class="head">
+          <span>复制授权（一次性）</span>
+          <div class="copy-actions">
+            <el-button
+              type="primary"
+              :loading="copyActing"
+              data-testid="npc-copy-self"
+              @click="copySelf"
+            >
+              复制我的 NPC
+            </el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-alert
+        type="info"
+        :closable="false"
+        class="alert"
+        title="卡主可直接「复制我的 NPC」（不占授权、不消耗次数）。授权只给同组店家：对方在 NPC 列表页的「可复制的 NPC」里复制一次，复制成功该授权即变「已使用」；用掉后可再次授权（复用同一条记录）。复制 = 全卡复制（身份 / 数值 / 持有物品 / 天赋 / 技能），副本名固定加「（副本）」。"
+      />
+      <el-alert
+        v-if="copyError"
+        data-testid="npc-copy-error"
+        :title="copyError"
+        type="warning"
+        :closable="false"
+        class="alert"
+      />
+
+      <div class="share-row">
+        <el-input
+          v-model="shareToUserId"
+          placeholder="被授权店家的用户ID（必须同组）"
+          class="w300"
+          data-testid="npc-share-to"
+        />
+        <el-button type="primary" :loading="shareActing" data-testid="npc-share-submit" @click="doShare">
+          授权
+        </el-button>
+        <el-button :loading="sharesLoading" data-testid="npc-shares-refresh" @click="loadShares">刷新</el-button>
+      </div>
+
+      <el-alert
+        v-if="sharesError"
+        data-testid="npc-share-error"
+        :title="sharesError"
+        type="warning"
+        :closable="false"
+        class="alert share-error"
+      />
+
+      <el-table v-loading="sharesLoading" :data="shares" border class="table" data-testid="npc-share-table">
+        <el-table-column label="被授权店家" min-width="290">
+          <template #default="{ row }">
+            <CopyableIdText :value="row.toUserId" testid="npc-share-row-to" name="被授权店家ID" />
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag
+              size="small"
+              :type="row.status === 'ACTIVE' ? 'success' : row.status === 'USED' ? 'warning' : 'info'"
+              data-testid="npc-share-row-status"
+            >
+              {{ dict.label('CHARACTER_SHARE_STATUS', row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="已使用时间" width="170">
+          <template #default="{ row }">
+            <span data-testid="npc-share-row-usedat">{{ fmt(row.usedAt) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="授权时间" width="170">
+          <template #default="{ row }">{{ fmt(row.createdAt) }}</template>
+        </el-table-column>
+        <el-table-column label="授权ID" min-width="290">
+          <template #default="{ row }">
+            <CopyableIdText :value="row.shareId" name="授权ID" />
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="100" fixed="right">
+          <template #default="{ row }">
+            <el-button
+              link
+              type="danger"
+              :disabled="shareActing"
+              data-testid="npc-share-revoke"
+              @click="doRevoke(row)"
+            >
+              撤回
+            </el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="还没有授权给任何店家（卡主自复制不需要授权）" />
+        </template>
+      </el-table>
+    </el-card>
+
+    <!--
       物品与装备面板（批次 18 · 契约 §26.3 / §26.5）：**卡主 = 店家**才用得上，
       所以只挂在 NPC 详情页。`character-kind="NPC"`（批次 24 · §31.5）：NPC 卡保留「加物品」入口、
       卸下回背包、移除 = 丢弃——玩家卡那一套（只能从仓库取出 / 回仓库）不适用于这里。
@@ -618,6 +858,23 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.copy-actions {
+  display: inline-flex;
+  gap: 8px;
+}
+.share-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.share-error {
+  margin-top: 12px;
+}
+.table {
+  width: 100%;
+  margin-top: 12px;
 }
 .w240 {
   width: 240px;

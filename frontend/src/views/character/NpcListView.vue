@@ -6,7 +6,9 @@ import { npcApi, professionApi, raceApi, raceAttrApi } from '../../api/endpoints
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import PositionDialog from '../../components/position/PositionDialog.vue'
+import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import type {
+  CopyableNpcView,
   NpcCharacterCreateRequest,
   NpcCharacterView,
   ProfessionView,
@@ -44,6 +46,10 @@ import type { NpcAttrKey } from './attrRules'
  *    匹配不到（或该种族没有种族值行、列为 NULL）一律按 **0** 算（§25.1 的读法）。
  * 4. **种族 / 职业显示名称**（批次 20 · §27.6）：下拉选项显示名称、值用 ID；列表列显示名称，
  *    拿不到名称（定义列表没读到 / 该定义已停用）就回退显示 ID。
+ *
+ * 批次 36（契约 §43 / D61）：新增「可复制的 NPC」入口——`GET /api/copyable-npc-characters` 只回
+ * **别人授权给我且授权 `ACTIVE`** 的 NPC；行内「复制」= 调 `POST /api/npc-characters/{id}/copy`，
+ * 复制成功后该授权变 `USED`，这一行随即从列表消失（一次性授权；卡主可再次授权）。
  */
 const router = useRouter()
 
@@ -53,6 +59,84 @@ const errorText = ref('')
 
 const dialogVisible = ref(false)
 const saving = ref(false)
+
+// ---- 可复制的 NPC（批次 36 · §43 / D61）：别人授权给我、且授权 ACTIVE 的 NPC ----
+const copyableVisible = ref(false)
+const copyableRows = ref<CopyableNpcView[]>([])
+const copyableLoading = ref(false)
+/** 复制弹窗里的就地错误位（40307 = 授权已被用掉 / 已撤回）。 */
+const copyableError = ref('')
+/** 正在复制的那一行（行内按钮 loading 用）。 */
+const copyingId = ref('')
+
+/** 后端 message 已经是人话，这里只补「这一码该怎么办」（契约 §43.5）。 */
+function hintOf(code: number): string {
+  switch (code) {
+    case 40000:
+      return '目标不合法：授权 / 转让对象必须是**同组店家**（不能是自己 / 管理员 / 玩家 / 别组店家）；玩家角色卡不可复制'
+    case 40300:
+      return '需要店家（或管理员）账号才能管理 NPC 角色卡'
+    case 40302:
+      return '只有这张 NPC 的卡主能授权 / 撤回 / 查看授权列表'
+    case 40307:
+      return '没有这个 NPC 的复制授权：可能还没授权、授权已使用、或已撤回'
+    case 40406:
+      return '角色卡不存在，或对你不可见（别人的卡）'
+    case 40427:
+      return '授权记录不存在，或不属于这张 NPC（可能已被撤回）'
+    default:
+      return ''
+  }
+}
+
+function errText(e: unknown): string {
+  if (e instanceof ApiError) {
+    const hint = hintOf(e.code)
+    return `${e.message}（错误码 ${e.code}）${hint ? '，' + hint : ''}`
+  }
+  return e instanceof Error ? e.message : '操作失败，请稍后再试'
+}
+
+/** 打开「可复制的 NPC」弹窗并拉列表（每次打开都重拉，避免展示已用掉的授权）。 */
+async function openCopyable(): Promise<void> {
+  copyableVisible.value = true
+  copyableError.value = ''
+  await loadCopyable()
+}
+
+async function loadCopyable(): Promise<void> {
+  copyableLoading.value = true
+  copyableError.value = ''
+  try {
+    copyableRows.value = (await npcApi.listCopyable()) ?? []
+  } catch (e) {
+    copyableRows.value = []
+    copyableError.value = errText(e)
+  } finally {
+    copyableLoading.value = false
+  }
+}
+
+/**
+ * 行内「复制」：被授权者复制一次 → 该授权立刻变 `USED`，这一行从「可复制的 NPC」消失
+ * （§43.4.5 一次一复制）。成功后同时刷新「我的 NPC」列表（副本是调用者的新卡）。
+ */
+async function copyFromRow(row: CopyableNpcView): Promise<void> {
+  copyingId.value = row.characterId
+  copyableError.value = ''
+  try {
+    const copied = await npcApi.copy(row.characterId)
+    ElMessage.success(`已复制为「${copied.characterName}」：这次授权已使用，卡主可再次授权`)
+    await load()
+    await loadCopyable()
+  } catch (e) {
+    // 40307：授权已被用掉 / 已撤回（例如另一个标签页已经复制过）
+    copyableError.value = errText(e)
+    ElMessage.error(copyableError.value)
+  } finally {
+    copyingId.value = ''
+  }
+}
 
 /** 站位面板（批次 26 · §33.4 / D16）：NPC 列表行直接给自己的 NPC 卡放位 / 移动 / 离场。 */
 const positionVisible = ref(false)
@@ -371,7 +455,11 @@ onMounted(() => {
       <template #header>
         <div class="head">
           <span>NPC 角色卡</span>
-          <el-button type="primary" @click="openCreate">新建 NPC</el-button>
+          <div class="head-actions">
+            <!-- 批次 36（§43.6）：别人授权给我复制的 NPC（一次性授权，复制后该行消失） -->
+            <el-button data-testid="npc-copyable-btn" @click="openCopyable">可复制的 NPC</el-button>
+            <el-button type="primary" @click="openCreate">新建 NPC</el-button>
+          </div>
         </div>
       </template>
 
@@ -597,6 +685,62 @@ onMounted(() => {
       </template>
     </el-dialog>
 
+    <!-- 可复制的 NPC（批次 36 · §43 / D61）：别人授权给我的；复制一次即用掉该授权 -->
+    <el-dialog v-model="copyableVisible" title="可复制的 NPC" width="760px">
+      <el-alert
+        type="info"
+        :closable="false"
+        class="alert"
+        title="这里只显示别人**授权给我且仍然有效**的 NPC（同组店家逐个授权）。复制 = 全卡复制（数值 / 持有物品 / 天赋 / 技能），副本名加「（副本）」；**复制成功后这次授权即用掉**，该行会消失（卡主可再次授权）。"
+      />
+      <el-alert
+        v-if="copyableError"
+        data-testid="npc-copyable-error"
+        :title="copyableError"
+        type="warning"
+        :closable="false"
+        class="alert"
+      />
+      <div class="copyable-head">
+        <span>共 {{ copyableRows.length }} 张</span>
+        <el-button size="small" :loading="copyableLoading" data-testid="npc-copyable-refresh" @click="loadCopyable">
+          刷新
+        </el-button>
+      </div>
+      <el-table v-loading="copyableLoading" :data="copyableRows" border data-testid="npc-copyable-table">
+        <el-table-column label="角色名" min-width="200" prop="characterName" />
+        <el-table-column label="卡主(userId)" min-width="290">
+          <template #default="{ row }">
+            <CopyableIdText :value="row.ownerId" testid="npc-copyable-owner" name="卡主ID" />
+          </template>
+        </el-table-column>
+        <el-table-column label="授权ID" min-width="290">
+          <template #default="{ row }">
+            <CopyableIdText :value="row.shareId" name="授权ID" />
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="110" fixed="right">
+          <template #default="{ row }">
+            <el-button
+              link
+              type="primary"
+              :loading="copyingId === row.characterId"
+              data-testid="npc-copyable-copy"
+              @click="copyFromRow(row)"
+            >
+              复制
+            </el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="还没有人授权 NPC 给你复制（同组店家在「NPC 角色卡详情」的复制授权区里填你的用户ID）" />
+        </template>
+      </el-table>
+      <template #footer>
+        <el-button @click="copyableVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 站位面板（批次 26 · §33.4 / D16） -->
     <PositionDialog
       v-model="positionVisible"
@@ -616,6 +760,18 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.head-actions {
+  display: inline-flex;
+  gap: 8px;
+}
+.copyable-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 8px 0;
 }
 .hint {
   display: block;

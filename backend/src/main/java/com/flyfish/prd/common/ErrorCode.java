@@ -357,6 +357,20 @@ public enum ErrorCode {
      */
     WORLDVIEW_LOCKED(40940, HttpStatus.CONFLICT, "剧本的世界观已冻结（已发布过），不能换挂 / 解挂"),
 
+    /**
+     * 批次 36（契约 §43.5 / D61）：**没有这个 NPC 的复制授权**——没有授权记录、授权已使用、或已撤回。
+     *
+     * 与「角色卡不存在 / 类别不符」（{@link #CHARACTER_NOT_FOUND}，40406）分开：卡对调用方不可见
+     * 是 404；卡存在但没有复制许可才是本码（§43.4 第 3 条）。
+     */
+    CHARACTER_NOT_SHARED(40307, HttpStatus.FORBIDDEN, "没有这个 NPC 的复制授权（或授权已使用 / 已撤回）"),
+
+    /**
+     * 批次 36（契约 §43.5 / D61）：**授权记录不存在，或不属于这个 NPC**（路径参数矛盾）。
+     * 与通用 {@link #SHARE_NOT_FOUND}（剧本分享 40404）分开：前端才能区分两种授权记录失效。
+     */
+    CHARACTER_SHARE_NOT_FOUND(40427, HttpStatus.NOT_FOUND, "授权记录不存在（或不属于这个 NPC）"),
+
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
     private final int code;

@@ -332,6 +332,12 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'WORLDVIEW_STATUS' order by sort_no",
                 String.class)).containsExactly("启用", "停用");
 
+        // 批次 36（D61，契约 §43.2）：新字典 CHARACTER_SHARE_STATUS——一次性复制授权的三态
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item"
+                        + " where dict_type = 'CHARACTER_SHARE_STATUS' order by sort_no",
+                String.class)).containsExactly("有效", "已使用", "已撤回");
+
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'CHARACTER_STATUS' order by sort_no",
                 String.class)).containsExactly("草稿", "启用", "停用");
@@ -532,7 +538,8 @@ class SchemaInitTest {
                         + " 'TRADE_TYPE', 'TRADE_STATUS', 'TRADE_DIRECTION',"
                         + " 'TALENT_TYPE', 'SKILL_TYPE', 'POINT_TYPE', 'ABILITY_TYPE',"
                         + " 'ABILITY_SOURCE', 'BATTLE_RESULT', 'BATTLE_BUFF_SOURCE',"
-                        + " 'BATTLE_PARTICIPANT_STATUS', 'CHARACTER_STATE_STATUS', 'WORLDVIEW_STATUS')",
+                        + " 'BATTLE_PARTICIPANT_STATUS', 'CHARACTER_STATE_STATUS', 'WORLDVIEW_STATUS',"
+                        + " 'CHARACTER_SHARE_STATUS')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
@@ -546,7 +553,8 @@ class SchemaInitTest {
         // 批次 32（D53，契约 §39.2）：BATTLE_ACTION_TYPE +2 / OPERATION_ACTION +2 → 138 + 4 = 142
         // 批次 34（D56，契约 §41.2）：新字典 CHARACTER_STATE_STATUS 2 → 142 + 2 = 144
         // 批次 35（D31，契约 §42.2）：新字典 WORLDVIEW_STATUS 2 → 144 + 2 = 146
-        assertThat(n).isEqualTo(146);
+        // 批次 36（D61，契约 §43.2）：新字典 CHARACTER_SHARE_STATUS 3 → 146 + 3 = 149
+        assertThat(n).isEqualTo(149);
     }
 
     /**
@@ -2683,16 +2691,18 @@ class SchemaInitTest {
      * 批次 35（D31，契约 §42.2）：新表 `T_WORLDVIEW` 10 字段 + `T_WORLDVIEW_SHARE` 10 字段
      * + `T_SCENARIO_WORLDVIEW_SNAPSHOT` 12 字段 + `T_SCENARIO.worldview_id` 1 列
      * → 568 + 10 + 10 + 12 + 1 = **601**（表 46 + 3 = **49**）。
+     * 批次 36（D61，契约 §43.2）：新表 `T_CHARACTER_SHARE` 11 字段 → 601 + 11 = **612**
+     * （表 49 + 1 = **50**）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(49);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(50);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(601);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(612);
     }
 
     @Test

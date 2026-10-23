@@ -11733,6 +11733,702 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 36（D61 NPC 复制，契约 §43.3 / §43.4 / §43.5 / §43.6）：第 67 / 68 条
+//
+// 67（卡主自复制）：店家建 NPC（带数值 + 背包 / 消耗品 + 天赋 / 技能）→ 详情点「复制我的 NPC」→
+//   副本名 = 原名 +「（副本）」、数值 / 持有物品 / 天赋 / 技能与源卡一致、源卡不变、副本可正常打开；
+//   负控：玩家角色卡调复制 → 400/40000（§43.1「玩家卡不可复制」）。
+//
+// 68（同组授权 → 一次性消费 → 再授权）：卡主授权同组店家 B → B 的「可复制的 NPC」出现该卡 →
+//   B 复制成功 → 授权变 USED（usedAt 落库）、B 列表不再出现、再调复制 → 403/40307 →
+//   卡主**再次授权** B（复用同一行、清 usedAt）→ B 可再复制一次；
+//   负控：未授权 / 别组店家复制 → 403/40307；授权给别组 / 玩家 → 400/40000。
+//
+// 复用批次 35 的通用 helper（独立 session / 管理员建组建店 / 接口轮询）与批次 32/33 的定义 helper；
+// 卡主 = 主 context 的演示店家（demo_shop），写操作都走真界面点击。名字都带 `RUN`，重跑不撞名。
+// =====================================================================================
+
+const B36_RACE_NAME = `批次36冒烟种族-${RUN}`
+const B36_BACKPACK_NAME = `批次36冒烟背包-${RUN}`
+const B36_ITEM_NAME = `批次36冒烟治疗药-${RUN}`
+const B36_TALENT_NAME = `批次36冒烟天赋-${RUN}`
+const B36_SKILL_NAME = `批次36冒烟技能-${RUN}`
+const B36_NPC_NAME = `批次36冒烟NPC-${RUN}`
+const B36_PLAYER_CARD = `批次36冒烟玩家卡-${RUN}`
+const B36_GROUP_OTHER = `批次36别组-${RUN}`
+const B36_SHARED_LOGIN = `b36shared${RUN}`
+/** 密码规则（项目校验）：9 ~ 13 位、同时含英文字母和数字、不得含特殊字符。 */
+const B36_SHARED_PASSWORD = 'B36Shared123'
+const B36_OTHER_LOGIN = `b36other${RUN}`
+const B36_OTHER_PASSWORD = 'B36Other123'
+
+/** 契约 §43.4.4「全部数值列照抄」的 17 个数值字段（副本必须逐一相等）。 */
+const B36_NUMBER_KEYS = [
+  'level',
+  'professionLevel',
+  'exp',
+  'professionExp',
+  'strength',
+  'constitution',
+  'spirit',
+  'agility',
+  'charm',
+  'healthPoint',
+  'maxHealthPoint',
+  'spiritPoint',
+  'maxSpiritPoint',
+  'staminaPoint',
+  'maxStaminaPoint',
+  'mindPoint',
+  'professionPoint'
+]
+
+/** 第 67 / 68 条共享的本轮对象。 */
+const b36 = {
+  /** 卡主（demo_shop）的 userId / 所在 groupId。 */
+  ownerUserId: '',
+  ownerGroupId: '',
+  raceId: '',
+  backpackDefId: '',
+  itemDefId: '',
+  talentId: '',
+  skillId: '',
+  /** 源 NPC 与自复制出来的副本。 */
+  npcId: '',
+  copyId: '',
+  /** 67 的负控：店家自建的玩家角色卡（`character_kind = PLAYER`）。 */
+  playerCardId: '',
+  /** 68 的同组店家 B / 别组店家 D / 玩家账号（授权负控）。 */
+  sharedUserId: '',
+  otherUserId: '',
+  playerUserId: ''
+}
+
+/** 批次 36：持有物品行的对比签名（item_id / quantity / equip_slot / status；§43.4.4）。 */
+function b36ItemsSignature(rows) {
+  return (rows ?? [])
+    .map((r) => `${r.itemId}|${r.quantity}|${r.equipSlot ?? ''}|${r.status}`)
+    .sort()
+    .join(';')
+}
+
+/** 批次 36：天赋 / 技能行的对比签名（按 id / status / sourceType 原样照抄；§43.4.4）。 */
+function b36AbilitiesSignature(view, kind) {
+  const key = kind === 'talents' ? 'talentId' : 'skillId'
+  return ((view?.[kind]) ?? [])
+    .map((r) => `${r[key]}|${r.status}|${r.sourceType}`)
+    .sort()
+    .join(';')
+}
+
+// ---------- 第 67 条（§43.6 卡主自复制） ----------
+await check(
+  '批次36：店家建 NPC（带数值 + 背包/消耗品 + 天赋/技能）→ 详情「复制我的 NPC」→ 副本名带「（副本）」、数值/物品/天赋技能与源卡一致、源卡不变、副本可打开；负控：玩家角色卡调复制 400/40000（§43.3 / §43.4.4 / §43.5 / §43.6 / D61）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：种族 + 物品定义 + 天赋 / 技能定义（工具性前置，判据本身在界面） ----------
+    const adminSession = await b35NewSession('管理员')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      b36.raceId = await b32CreateRace(adminSession.page, B36_RACE_NAME, {
+        strength: 50,
+        constitution: 5,
+        spirit: 0,
+        agility: 0,
+        charm: 0
+      })
+      b36.backpackDefId = await b32CreateItem(adminSession.page, {
+        itemName: B36_BACKPACK_NAME,
+        itemType: 'BACKPACK',
+        armorPart: null,
+        volume: 0,
+        capacity: 20,
+        itemDesc: null,
+        effectDesc: null,
+        healAmount: 0,
+        stackable: 0,
+        isCurrency: 0,
+        effects: []
+      })
+      b36.itemDefId = await b32CreateItem(adminSession.page, {
+        itemName: B36_ITEM_NAME,
+        itemType: 'CONSUMABLE',
+        armorPart: null,
+        volume: 0,
+        capacity: null,
+        itemDesc: null,
+        effectDesc: null,
+        healAmount: 10,
+        stackable: 1,
+        isCurrency: 0,
+        effects: []
+      })
+      b36.talentId = await b33CreateTalent(adminSession.page, B36_TALENT_NAME, [
+        { attrCode: 'STRENGTH', numValue: 2 }
+      ])
+      b36.skillId = await b33CreateSkill(adminSession.page, B36_SKILL_NAME, 'ACTIVE', [
+        { attrCode: 'AGILITY', numValue: 1 }
+      ], { buffRounds: 2 })
+    } finally {
+      await adminSession.context.close()
+    }
+    must(
+      adminSession.errors.length === 0,
+      `管理员准备种族 / 物品 / 天赋 / 技能定义这条链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
+    )
+    must(
+      !!b36.raceId && !!b36.backpackDefId && !!b36.itemDefId && !!b36.talentId && !!b36.skillId,
+      `管理员前置定义没备齐：${JSON.stringify({
+        raceId: b36.raceId,
+        backpackDefId: b36.backpackDefId,
+        itemDefId: b36.itemDefId,
+        talentId: b36.talentId,
+        skillId: b36.skillId
+      })}`
+    )
+
+    // ---------- ② 店家（主 context）：建带数值的 NPC + 背包 / 消耗品 + 天赋 / 技能 ----------
+    const me = await b31Ok(page, '/api/users/me', 'GET', undefined, '读卡主自己的账号')
+    b36.ownerUserId = me.userId
+    b36.npcId = await b32CreateNpc(B36_NPC_NAME, b36.raceId, {
+      level: 3,
+      strength: 60,
+      constitution: 5,
+      spirit: 0,
+      agility: 0,
+      charm: 0
+    })
+    await b32EquipBackpack(b36.npcId, b36.backpackDefId)
+    await b32AddItem(b36.npcId, b36.itemDefId, 2)
+    await b31Ok(
+      page,
+      `/api/characters/${b36.npcId}/talents`,
+      'POST',
+      { talentId: b36.talentId },
+      '给 NPC 授予天赋'
+    )
+    await b32EquipSkill(b36.npcId, b36.skillId)
+
+    const sourceBefore = await b32Npc(b36.npcId)
+    const sourceItemsBefore = await b32ItemsOf(b36.npcId)
+    const sourceAbilitiesBefore = await b31Ok(
+      page,
+      `/api/characters/${b36.npcId}/abilities`,
+      'GET',
+      undefined,
+      '读源卡的天赋 / 技能'
+    )
+    must(
+      sourceBefore.characterKind === 'NPC' &&
+        sourceBefore.userId === b36.ownerUserId &&
+        sourceBefore.status === 'ACTIVE' &&
+        sourceBefore.level === 3 &&
+        sourceBefore.strength === 60,
+      `源 NPC 应是「NPC / 卡主自己 / 启用 / 数值照填」：${JSON.stringify(sourceBefore)}`
+    )
+    must(
+      sourceItemsBefore.length === 2 &&
+        sourceItemsBefore.every((r) => r.status === 'HELD') &&
+        sourceItemsBefore.some((r) => r.itemId === b36.backpackDefId && r.equipSlot === 'BACKPACK') &&
+        sourceItemsBefore.some((r) => r.itemId === b36.itemDefId && r.quantity === 2),
+      `源卡持有物品应是「装备中的背包 + 数量 2 的消耗品」两行 HELD：${JSON.stringify(sourceItemsBefore)}`
+    )
+    must(
+      (sourceAbilitiesBefore.talents ?? []).some((t) => t.talentId === b36.talentId) &&
+        (sourceAbilitiesBefore.skills ?? []).some((s) => s.skillId === b36.skillId && s.status === 'EQUIPPED'),
+      `源卡应有刚授予的天赋与已装配技能：${JSON.stringify({
+        talents: sourceAbilitiesBefore.talents,
+        skills: sourceAbilitiesBefore.skills
+      })}`
+    )
+
+    // ---------- ③ 界面：详情页「复制我的 NPC」→ 副本名带「（副本）」 ----------
+    await page.goto(`${BASE}/npc-characters/${b36.npcId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="npc-share-card"]').waitFor({ state: 'visible', timeout: 15000 })
+    const copyRespPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/npc-characters/${b36.npcId}/copy`) && r.request().method() === 'POST'
+    )
+    await page.locator('[data-testid="npc-copy-self"]').click()
+    const copyResp = await copyRespPromise
+    const copyBody = await copyResp.json()
+    must(
+      copyResp.status() === 200 && copyBody?.code === 0,
+      `卡主自复制应成功（§43.4.3）：${copyResp.status()}/${JSON.stringify(copyBody)}`
+    )
+    const copied = copyBody?.data ?? {}
+    b36.copyId = copied.characterId
+    must(
+      !!b36.copyId &&
+        b36.copyId !== b36.npcId &&
+        copied.characterName === `${B36_NPC_NAME}（副本）` &&
+        copied.userId === b36.ownerUserId &&
+        copied.characterKind === 'NPC' &&
+        copied.status === 'ACTIVE',
+      `副本应是「原名 +（副本）」/ 卡主 = 自己 / NPC / 启用（§43.4.4）：${JSON.stringify(copied)}`
+    )
+
+    // ---------- ④ 副本：17 个数值字段逐一照抄 + 身份字段一致 ----------
+    const copyDetail = await b31Ok(page, `/api/npc-characters/${b36.copyId}`, 'GET', undefined, '读副本详情')
+    for (const key of B36_NUMBER_KEYS) {
+      must(
+        copyDetail[key] === sourceBefore[key],
+        `副本的 ${key} 应与源卡一致（§43.4.4 全部数值照抄）：源=${JSON.stringify(sourceBefore[key])} 副本=${JSON.stringify(
+          copyDetail[key]
+        )}`
+      )
+    }
+    must(
+      copyDetail.raceId === sourceBefore.raceId &&
+        copyDetail.gender === sourceBefore.gender &&
+        copyDetail.professionId === sourceBefore.professionId,
+      `副本身份字段（种族 / 性别 / 职业）应与源卡一致：${JSON.stringify(copyDetail)}`
+    )
+
+    // ---------- ⑤ 物品：HELD 行照抄（新行 id）、REMOVED 行不复制 ----------
+    const copyItems = await b32ItemsOf(b36.copyId)
+    must(
+      b36ItemsSignature(copyItems) === b36ItemsSignature(sourceItemsBefore),
+      `副本持有物品应与源卡一致（item_id / quantity / equip_slot / status）：源=${b36ItemsSignature(
+        sourceItemsBefore
+      )} 副本=${b36ItemsSignature(copyItems)}`
+    )
+    must(
+      copyItems.every((r) => !sourceItemsBefore.some((s) => s.characterItemId === r.characterItemId)),
+      '副本的物品行必须是新行（行 id 不复用源卡）'
+    )
+
+    // ---------- ⑥ 天赋 / 技能：全部行照抄（status / sourceType 原样） ----------
+    const copyAbilities = await b31Ok(
+      page,
+      `/api/characters/${b36.copyId}/abilities`,
+      'GET',
+      undefined,
+      '读副本的天赋 / 技能'
+    )
+    must(
+      b36AbilitiesSignature(copyAbilities, 'talents') === b36AbilitiesSignature(sourceAbilitiesBefore, 'talents'),
+      `副本天赋行应与源卡一致：源=${b36AbilitiesSignature(sourceAbilitiesBefore, 'talents')} 副本=${b36AbilitiesSignature(
+        copyAbilities,
+        'talents'
+      )}`
+    )
+    must(
+      b36AbilitiesSignature(copyAbilities, 'skills') === b36AbilitiesSignature(sourceAbilitiesBefore, 'skills'),
+      `副本技能行应与源卡一致：源=${b36AbilitiesSignature(sourceAbilitiesBefore, 'skills')} 副本=${b36AbilitiesSignature(
+        copyAbilities,
+        'skills'
+      )}`
+    )
+    must(
+      (copyAbilities.skills ?? []).some((s) => s.skillId === b36.skillId && s.status === 'EQUIPPED'),
+      `副本的技能应保持「已装配」：${JSON.stringify(copyAbilities.skills)}`
+    )
+
+    // ---------- ⑦ 源卡不变（复制只读源卡） ----------
+    const sourceAfter = await b32Npc(b36.npcId)
+    for (const key of B36_NUMBER_KEYS) {
+      must(
+        sourceAfter[key] === sourceBefore[key],
+        `自复制不应改动源卡的 ${key}：前=${JSON.stringify(sourceBefore[key])} 后=${JSON.stringify(sourceAfter[key])}`
+      )
+    }
+    must(
+      sourceAfter.characterName === B36_NPC_NAME && sourceAfter.status === 'ACTIVE',
+      `自复制不应改动源卡身份 / 状态：${JSON.stringify(sourceAfter)}`
+    )
+    const sourceItemsAfter = await b32ItemsOf(b36.npcId)
+    must(
+      b36ItemsSignature(sourceItemsAfter) === b36ItemsSignature(sourceItemsBefore),
+      '自复制不应改动源卡的持有物品'
+    )
+    const sourceAbilitiesAfter = await b31Ok(
+      page,
+      `/api/characters/${b36.npcId}/abilities`,
+      'GET',
+      undefined,
+      '再读源卡天赋 / 技能（复制后）'
+    )
+    must(
+      b36AbilitiesSignature(sourceAbilitiesAfter, 'talents') ===
+        b36AbilitiesSignature(sourceAbilitiesBefore, 'talents') &&
+        b36AbilitiesSignature(sourceAbilitiesAfter, 'skills') ===
+          b36AbilitiesSignature(sourceAbilitiesBefore, 'skills'),
+      '自复制不应改动源卡的天赋 / 技能行'
+    )
+
+    // ---------- ⑧ 副本可正常打开（真浏览器）：详情区渲染 + 角色名回显副本名 ----------
+    await page.goto(`${BASE}/npc-characters/${b36.copyId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="npc-numbers"]').waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="npc-copy-self"]').waitFor({ state: 'visible', timeout: 15000 })
+    const copyNameInUi = await page.locator('[data-testid="npc-detail-name"]').inputValue()
+    must(
+      copyNameInUi === `${B36_NPC_NAME}（副本）`,
+      `副本详情应能打开并回显副本名：实际「${copyNameInUi}」`
+    )
+
+    // ---------- ⑨ 负控：玩家角色卡不可复制 → 400/40000 ----------
+    const playerCard = await b31Ok(
+      page,
+      '/api/characters',
+      'POST',
+      { characterName: B36_PLAYER_CARD },
+      '店家建一张玩家角色卡（负控）'
+    )
+    b36.playerCardId = playerCard.characterId
+    must(
+      playerCard.characterKind === 'PLAYER',
+      `负控前置应是玩家角色卡（PLAYER）：${JSON.stringify(playerCard)}`
+    )
+    const playerCopy = await apiProbe(page, `/api/npc-characters/${b36.playerCardId}/copy`, 'POST')
+    must(
+      playerCopy.status === 400 && playerCopy.body?.code === 40000,
+      `玩家角色卡调复制应 400/40000（§43.1「玩家卡不可复制」）：${playerCopy.status}/${JSON.stringify(playerCopy.body)}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '67-npc-copy-self.png') })
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `NPC 自复制这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// ---------- 第 68 条（§43.6 同组授权 → 一次性消费 → 再授权） ----------
+await check(
+  '批次36：卡主授权同组店家 B → B「可复制的 NPC」出现 → B 复制成功（授权变已使用、列表消失、再复制 403/40307）→ 卡主再次授权 B 可再复制；负控：未授权/别组复制 403/40307、授权给别组/玩家 400/40000（§43.3 / §43.4 / §43.5 / §43.6 / D61）',
+  async () => {
+    must(!!b36.npcId && !!b36.ownerUserId, '第 67 条应先建好源 NPC（本条依赖它）')
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：同组店家 B + 别组店家 D；顺带取玩家账号 ID（授权负控） ----------
+    const me = await b31Ok(page, '/api/users/me', 'GET', undefined, '读卡主账号（拿 groupId）')
+    b36.ownerGroupId = me.groupId
+    const adminSession = await b35NewSession('管理员')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      if (!b36.ownerGroupId) {
+        // 兼容老演示库：演示店家可能没有分组 → 现建一个同组并把卡主归入
+        const fallbackGroup = await b35CreateGroup(adminSession.page, `批次36同组-${RUN}`)
+        b36.ownerGroupId = fallbackGroup.groupId
+        const assigned = await apiProbe(
+          adminSession.page,
+          `/api/admin/users/${b36.ownerUserId}/group`,
+          'POST',
+          { groupId: b36.ownerGroupId }
+        )
+        must(
+          assigned.status === 200 && assigned.body?.code === 0,
+          `把卡主归入新组失败（老库兜底）：${assigned.status}/${JSON.stringify(assigned.body)}`
+        )
+      }
+      const shopB = await b35CreateShop(
+        adminSession.page,
+        B36_SHARED_LOGIN,
+        B36_SHARED_PASSWORD,
+        b36.ownerGroupId,
+        `批次36店家B-${RUN}`
+      )
+      b36.sharedUserId = shopB.userId
+      const otherGroup = await b35CreateGroup(adminSession.page, B36_GROUP_OTHER)
+      const shopD = await b35CreateShop(
+        adminSession.page,
+        B36_OTHER_LOGIN,
+        B36_OTHER_PASSWORD,
+        otherGroup.groupId,
+        `批次36别组店家-${RUN}`
+      )
+      b36.otherUserId = shopD.userId
+      must(
+        shopB.groupId === b36.ownerGroupId &&
+          shopD.groupId === otherGroup.groupId &&
+          shopB.userId !== shopD.userId,
+        `B 应与卡主同组、D 应在别组：${JSON.stringify({ shopB, shopD, ownerGroupId: b36.ownerGroupId })}`
+      )
+      const playersProbe = await apiProbe(
+        adminSession.page,
+        `/api/admin/users?userType=PLAYER&keyword=${encodeURIComponent(PLAYER_USER)}`,
+        'GET'
+      )
+      const playerUser = (playersProbe.body?.data ?? []).find((u) => u.loginName === PLAYER_USER)
+      must(
+        !!playerUser?.userId,
+        `管理员账号列表应能找到玩家「${PLAYER_USER}」（授权负控的目标）：${playersProbe.status}/${JSON.stringify(
+          playersProbe.body
+        )}`
+      )
+      b36.playerUserId = playerUser.userId
+    } finally {
+      await adminSession.context.close()
+    }
+    must(
+      adminSession.errors.length === 0,
+      `管理员建 B / D 这条链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
+    )
+
+    const sessionB = await b35NewSession('店家B')
+    const sessionD = await b35NewSession('店家D')
+    try {
+      await loginOn(sessionB.page, B36_SHARED_LOGIN, B36_SHARED_PASSWORD)
+      await loginOn(sessionD.page, B36_OTHER_LOGIN, B36_OTHER_PASSWORD)
+
+      // ---------- ② 负控：未授权的同组 B / 别组 D 复制 → 403/40307；B 的可复制列表不含它 ----------
+      const bCopyUnauthorized = await apiProbe(sessionB.page, `/api/npc-characters/${b36.npcId}/copy`, 'POST')
+      must(
+        bCopyUnauthorized.status === 403 && bCopyUnauthorized.body?.code === 40307,
+        `未授权的同组店家 B 复制应 403/40307：${bCopyUnauthorized.status}/${JSON.stringify(bCopyUnauthorized.body)}`
+      )
+      const dCopyUnauthorized = await apiProbe(sessionD.page, `/api/npc-characters/${b36.npcId}/copy`, 'POST')
+      must(
+        dCopyUnauthorized.status === 403 && dCopyUnauthorized.body?.code === 40307,
+        `别组店家 D 复制应 403/40307：${dCopyUnauthorized.status}/${JSON.stringify(dCopyUnauthorized.body)}`
+      )
+      const bCopyableBefore = await b31Ok(
+        sessionB.page,
+        '/api/copyable-npc-characters',
+        'GET',
+        undefined,
+        '读 B 的可复制列表（授权前）'
+      )
+      must(
+        !(bCopyableBefore ?? []).some((r) => r.characterId === b36.npcId),
+        `授权前 B 的可复制列表不应出现该 NPC：${JSON.stringify(bCopyableBefore)}`
+      )
+
+      // ---------- ③ 卡主界面授权 B：授权记录 ACTIVE / usedAt 空；B 的列表出现它 ----------
+      await page.goto(`${BASE}/npc-characters/${b36.npcId}`, { waitUntil: 'domcontentloaded' })
+      await page.locator('[data-testid="npc-share-card"]').waitFor({ state: 'visible', timeout: 15000 })
+      await page.locator('[data-testid="npc-share-to"]').fill(b36.sharedUserId)
+      await page.locator('[data-testid="npc-share-submit"]').click()
+      const shareRow = page
+        .locator('[data-testid="npc-share-table"] .el-table__row')
+        .filter({ hasText: b36.sharedUserId })
+        .first()
+      await shareRow.waitFor({ state: 'visible', timeout: 15000 })
+      const sharesActive = await b35WaitApi(
+        page,
+        `/api/npc-characters/${b36.npcId}/shares`,
+        (rows) =>
+          (rows ?? []).some(
+            (s) => s.toUserId === b36.sharedUserId && s.status === 'ACTIVE' && s.usedAt === null
+          ),
+        '界面授权后授权记录应是 ACTIVE 且 usedAt 为空'
+      )
+      must(
+        Array.isArray(sharesActive),
+        `授权列表应是数组：${JSON.stringify(sharesActive)}`
+      )
+
+      const bCopyableAfterShare = await b31Ok(
+        sessionB.page,
+        '/api/copyable-npc-characters',
+        'GET',
+        undefined,
+        '读 B 的可复制列表（授权后）'
+      )
+      const copyableRowView = (bCopyableAfterShare ?? []).find((r) => r.characterId === b36.npcId)
+      must(
+        !!copyableRowView &&
+          copyableRowView.characterName === B36_NPC_NAME &&
+          copyableRowView.ownerId === b36.ownerUserId &&
+          !!copyableRowView.shareId,
+        `授权后 B 的可复制列表应出现该 NPC（含卡主 / 授权ID）：${JSON.stringify(bCopyableAfterShare)}`
+      )
+
+      // ---------- ④ B 界面：NPC 列表 →「可复制的 NPC」→ 行内「复制」→ 该行消失 ----------
+      const openCopyableDialog = async () => {
+        await sessionB.page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+        await sessionB.page.locator('[data-testid="npc-copyable-btn"]').click()
+        const dialog = sessionB.page.locator('.el-dialog').filter({ hasText: '可复制的 NPC' }).first()
+        await dialog.waitFor({ state: 'visible', timeout: 15000 })
+        return dialog
+      }
+      const waitCopyableRowGone = async (dialog) => {
+        await sessionB.page.waitForFunction(
+          ({ sel, name }) =>
+            !Array.from(document.querySelectorAll(sel)).some((r) => (r.textContent ?? '').includes(name)),
+          { sel: '[data-testid="npc-copyable-table"] .el-table__row', name: B36_NPC_NAME },
+          { timeout: 15000 }
+        )
+        must(await dialog.isVisible(), '复制后「可复制的 NPC」弹窗应保持打开（只是该行消失）')
+      }
+
+      const dialog = await openCopyableDialog()
+      const copyableRow = dialog
+        .locator('[data-testid="npc-copyable-table"] .el-table__row')
+        .filter({ hasText: B36_NPC_NAME })
+        .first()
+      await copyableRow.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        ((await copyableRow.locator('[data-testid="npc-copyable-owner"]').innerText()) ?? '').trim() ===
+          b36.ownerUserId,
+        '「可复制的 NPC」行应显示卡主 = 源卡卡主'
+      )
+      const bCopyRespPromise = sessionB.page.waitForResponse(
+        (r) => r.url().endsWith(`/api/npc-characters/${b36.npcId}/copy`) && r.request().method() === 'POST'
+      )
+      await copyableRow.locator('[data-testid="npc-copyable-copy"]').click()
+      const bCopyResp = await bCopyRespPromise
+      const bCopyBody = await bCopyResp.json()
+      must(
+        bCopyResp.status() === 200 && bCopyBody?.code === 0,
+        `B 复制应成功（§43.4.3）：${bCopyResp.status()}/${JSON.stringify(bCopyBody)}`
+      )
+      const bCopyId = bCopyBody?.data?.characterId
+      must(
+        !!bCopyId &&
+          bCopyBody.data.characterName === `${B36_NPC_NAME}（副本）` &&
+          bCopyBody.data.userId === b36.sharedUserId &&
+          bCopyBody.data.characterKind === 'NPC',
+        `B 的副本应归 B 且名字带「（副本）」：${JSON.stringify(bCopyBody?.data)}`
+      )
+      // 副本内容同样是全卡复制：抽查数值 / 物品 / 天赋与源卡一致
+      const bCopyDetail = await b31Ok(sessionB.page, `/api/npc-characters/${bCopyId}`, 'GET', undefined, '读 B 的副本')
+      must(
+        bCopyDetail.level === 3 && bCopyDetail.strength === 60 && bCopyDetail.raceId === b36.raceId,
+        `B 的副本数值应照抄源卡：${JSON.stringify(bCopyDetail)}`
+      )
+      const bCopyItems = await b31Ok(
+        sessionB.page,
+        `/api/characters/${bCopyId}/items`,
+        'GET',
+        undefined,
+        '读 B 副本的持有物品'
+      )
+      must(
+        (bCopyItems?.items ?? []).some((r) => r.itemId === b36.itemDefId && r.quantity === 2) &&
+          (bCopyItems?.items ?? []).some((r) => r.itemId === b36.backpackDefId && r.equipSlot === 'BACKPACK'),
+        `B 的副本应带上背包与消耗品：${JSON.stringify(bCopyItems?.items)}`
+      )
+      await waitCopyableRowGone(dialog)
+
+      // 授权一次性消费：B 列表不再返回、再复制 403/40307；卡主授权列表变 USED + usedAt 落库
+      const bCopyableAfterUsed = await b31Ok(
+        sessionB.page,
+        '/api/copyable-npc-characters',
+        'GET',
+        undefined,
+        '读 B 的可复制列表（复制后）'
+      )
+      must(
+        !(bCopyableAfterUsed ?? []).some((r) => r.characterId === b36.npcId),
+        `复制后 B 的可复制列表不应再出现该 NPC（§43.4.5）：${JSON.stringify(bCopyableAfterUsed)}`
+      )
+      const bCopyAgain = await apiProbe(sessionB.page, `/api/npc-characters/${b36.npcId}/copy`, 'POST')
+      must(
+        bCopyAgain.status === 403 && bCopyAgain.body?.code === 40307,
+        `授权用掉后 B 再复制应 403/40307：${bCopyAgain.status}/${JSON.stringify(bCopyAgain.body)}`
+      )
+      const sharesUsed = await b31Ok(
+        page,
+        `/api/npc-characters/${b36.npcId}/shares`,
+        'GET',
+        undefined,
+        '读卡主的授权列表（B 复制后）'
+      )
+      const usedShare = (sharesUsed ?? []).find((s) => s.toUserId === b36.sharedUserId)
+      must(
+        usedShare?.status === 'USED' && !!usedShare?.usedAt,
+        `B 复制后授权应置 USED 且 usedAt 非空（§43.4.5）：${JSON.stringify(usedShare)}`
+      )
+      // 界面上也能看到「已使用 / 已使用时间」（刷新授权列表后读真实渲染）
+      await page.locator('[data-testid="npc-shares-refresh"]').click()
+      const statusCell = page
+        .locator('[data-testid="npc-share-table"] .el-table__row')
+        .filter({ hasText: b36.sharedUserId })
+        .first()
+        .locator('[data-testid="npc-share-row-status"]')
+      await b35WaitText(page, statusCell, '已使用', '复制成功后授权状态应显示「已使用」')
+      const usedAtText = (
+        (await page
+          .locator('[data-testid="npc-share-table"] .el-table__row')
+          .filter({ hasText: b36.sharedUserId })
+          .first()
+          .locator('[data-testid="npc-share-row-usedat"]')
+          .innerText()) ?? ''
+      ).trim()
+      must(usedAtText !== '—', `「已使用时间」应有值（usedAt 落库）：实际「${usedAtText}」`)
+
+      // ---------- ⑤ 卡主再次授权 B（复用同一行、清 usedAt）→ B 可再复制一次 ----------
+      await page.locator('[data-testid="npc-share-to"]').fill(b36.sharedUserId)
+      await page.locator('[data-testid="npc-share-submit"]').click()
+      const sharesActiveAgain = await b35WaitApi(
+        page,
+        `/api/npc-characters/${b36.npcId}/shares`,
+        (rows) =>
+          (rows ?? []).some(
+            (s) => s.toUserId === b36.sharedUserId && s.status === 'ACTIVE' && s.usedAt === null
+          ),
+        '再次授权后授权应复用同一行并回到 ACTIVE / usedAt 清空'
+      )
+      must(
+        (sharesActiveAgain ?? []).filter((s) => s.toUserId === b36.sharedUserId).length === 1,
+        `同一「卡 + 店家」应只有一行授权（§43.4.5）：${JSON.stringify(sharesActiveAgain)}`
+      )
+
+      const dialog2 = await openCopyableDialog()
+      await dialog2.locator('[data-testid="npc-copyable-refresh"]').click()
+      const copyableRow2 = dialog2
+        .locator('[data-testid="npc-copyable-table"] .el-table__row')
+        .filter({ hasText: B36_NPC_NAME })
+        .first()
+      await copyableRow2.waitFor({ state: 'visible', timeout: 15000 })
+      const bCopyResp2Promise = sessionB.page.waitForResponse(
+        (r) => r.url().endsWith(`/api/npc-characters/${b36.npcId}/copy`) && r.request().method() === 'POST'
+      )
+      await copyableRow2.locator('[data-testid="npc-copyable-copy"]').click()
+      const bCopyResp2 = await bCopyResp2Promise
+      must(
+        bCopyResp2.status() === 200 && (await bCopyResp2.json())?.code === 0,
+        `再次授权后 B 应能再复制一次：${bCopyResp2.status()}`
+      )
+      await waitCopyableRowGone(dialog2)
+      const bOwnNpcs = await b31Ok(sessionB.page, '/api/npc-characters', 'GET', undefined, '读 B 的 NPC 列表')
+      must(
+        (bOwnNpcs ?? []).filter((r) => r.characterName === `${B36_NPC_NAME}（副本）`).length === 2,
+        `B 应有两张同名「（副本）」的 NPC（两次授权各复制一次）：${JSON.stringify(
+          (bOwnNpcs ?? []).map((r) => r.characterName)
+        )}`
+      )
+
+      // ---------- ⑥ 负控：授权给别组 / 玩家 → 400/40000；别组 D 复制 → 403/40307 ----------
+      const shareOtherGroup = await apiProbe(page, `/api/npc-characters/${b36.npcId}/shares`, 'POST', {
+        toUserId: b36.otherUserId
+      })
+      must(
+        shareOtherGroup.status === 400 && shareOtherGroup.body?.code === 40000,
+        `授权给别组店家应 400/40000（§43.4.1）：${shareOtherGroup.status}/${JSON.stringify(shareOtherGroup.body)}`
+      )
+      const sharePlayer = await apiProbe(page, `/api/npc-characters/${b36.npcId}/shares`, 'POST', {
+        toUserId: b36.playerUserId
+      })
+      must(
+        sharePlayer.status === 400 && sharePlayer.body?.code === 40000,
+        `授权给玩家应 400/40000（§43.4.1）：${sharePlayer.status}/${JSON.stringify(sharePlayer.body)}`
+      )
+      const dCopyAfter = await apiProbe(sessionD.page, `/api/npc-characters/${b36.npcId}/copy`, 'POST')
+      must(
+        dCopyAfter.status === 403 && dCopyAfter.body?.code === 40307,
+        `别组店家 D 复制应始终 403/40307：${dCopyAfter.status}/${JSON.stringify(dCopyAfter.body)}`
+      )
+
+      await sessionB.page.screenshot({ path: path.join(OUT, '68-npc-copyable-once.png') })
+      must(
+        sessionB.errors.length === 0,
+        `店家 B 复制 / 列表链路不该有未捕获异常：${sessionB.errors.join(' | ')}`
+      )
+      must(sessionD.errors.length === 0, `别组店家 D 负控链路不该有未捕获异常：${sessionD.errors.join(' | ')}`)
+    } finally {
+      await sessionB.context.close()
+      await sessionD.context.close()
+    }
+
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `NPC 一次性授权 / 再授权这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')
