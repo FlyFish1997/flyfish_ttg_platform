@@ -26,6 +26,9 @@ import type { ItemUpsertRequest, ItemView } from '../../api/types'
  *    所以编辑货币物品时也必须带上 `isCurrency = 1`（本页由类型推导，天然满足）。
  * 6. **治疗量（批次 32 · §39.2 / §39.7）**：`healAmount` **仅消耗品可 > 0**（1~999），
  *    `0` / 空 = 不治疗；其它类型**必须 0 / 空**（否则后端 `40000`）。表单按类型禁用并自动置 0。
+ * 7. **武器伤害（批次 37 · §44.2 / §44.4）**：`weaponDamage` **仅武器可 > 0**（0~999），
+ *    `0` / 空 = 无加成；其它类型**必须 0 / 空**（否则后端 `40000`）。它只被 `WEAPON_DAMAGE` 行动读取，
+ *    不并入有效属性——所以列表里单独一列展示，提交规则与 `healAmount` 同构（非武器显式 0，PUT 整体替换不漏旧值）。
  *
  * 路由：`/items`，`meta.adminOnly`（玩家 / 店家敲 URL 会被守卫挡回自己的首页，见 `router/index.ts`）。
  */
@@ -100,6 +103,14 @@ const rowViews = computed(() =>
     isCurrency: it.isCurrency === 1 || it.itemType === 'CURRENCY',
     /** 治疗量（批次 32 · §39.2）：只有消耗品可 > 0；`null` / 0 = 不治疗，显示「—」。 */
     healLabel: it.healAmount !== null && it.healAmount !== undefined && it.healAmount > 0 ? String(it.healAmount) : '—',
+    /**
+     * 武器伤害（批次 37 · §44.2 / §44.4）：只有武器可 > 0；`null` / 0 = 无加成，显示「—」。
+     * 与治疗量同一套显示口径——**0 不是值**，显示成 0 会让人以为武器有 0 点伤害修正这回事。
+     */
+    weaponDamageLabel:
+      it.weaponDamage !== null && it.weaponDamage !== undefined && it.weaponDamage > 0
+        ? String(it.weaponDamage)
+        : '—',
     effectsLabel:
       it.effects.length === 0
         ? '—'
@@ -149,6 +160,8 @@ interface ItemForm {
   capacity: number | undefined
   /** 治疗量（批次 32 · §39.2）：仅消耗品可 > 0；其它类型固定 0。 */
   healAmount: number | undefined
+  /** 武器伤害（批次 37 · §44.2）：仅武器可 > 0；其它类型固定 0。 */
+  weaponDamage: number | undefined
   stackable: number
   itemDesc: string
   effectDesc: string
@@ -168,6 +181,7 @@ const form = reactive<ItemForm>({
   volume: 0,
   capacity: undefined,
   healAmount: 0,
+  weaponDamage: 0,
   stackable: 0,
   itemDesc: '',
   effectDesc: '',
@@ -181,6 +195,8 @@ const isBackpack = computed(() => form.itemType === 'BACKPACK')
 const isCurrency = computed(() => form.itemType === 'CURRENCY')
 /** 消耗品（批次 32 · §39.2）：**唯一**允许填治疗量 > 0 的类型。 */
 const isConsumable = computed(() => form.itemType === 'CONSUMABLE')
+/** 武器（批次 37 · §44.2）：**唯一**允许填武器伤害 > 0 的类型。 */
+const isWeapon = computed(() => form.itemType === 'WEAPON')
 
 function resetForm(): void {
   form.itemName = ''
@@ -189,6 +205,7 @@ function resetForm(): void {
   form.volume = 0
   form.capacity = undefined
   form.healAmount = 0
+  form.weaponDamage = 0
   form.stackable = 0
   form.itemDesc = ''
   form.effectDesc = ''
@@ -212,6 +229,7 @@ async function openEdit(row: ItemView): Promise<void> {
   form.volume = row.volume
   form.capacity = row.capacity ?? undefined
   form.healAmount = row.healAmount ?? 0
+  form.weaponDamage = row.weaponDamage ?? 0
   form.stackable = row.stackable
   form.itemDesc = row.itemDesc ?? ''
   form.effectDesc = row.effectDesc ?? ''
@@ -225,6 +243,8 @@ async function openEdit(row: ItemView): Promise<void> {
     form.capacity = fresh.capacity ?? undefined
     // 批次 32（§39.2）：治疗量只在消耗品上合法；非消耗品的旧值（数据异常）不展示成可提交的值
     form.healAmount = fresh.itemType === 'CONSUMABLE' ? fresh.healAmount ?? 0 : 0
+    // 批次 37（§44.2）：武器伤害只在武器上合法；非武器的旧值（数据异常）同样不展示成可提交的值
+    form.weaponDamage = fresh.itemType === 'WEAPON' ? fresh.weaponDamage ?? 0 : 0
     form.stackable = fresh.stackable
     form.itemDesc = fresh.itemDesc ?? ''
     form.effectDesc = fresh.effectDesc ?? ''
@@ -251,6 +271,10 @@ function onTypeChange(): void {
   // 批次 32（§39.2）：非消耗品必须没有治疗量——切类型时立刻置 0（否则带着旧值提交必被 40000）
   if (!isConsumable.value) {
     form.healAmount = 0
+  }
+  // 批次 37（§44.2）：非武器必须没有武器伤害——同一个理由：旧值不能跟着类型切换混进提交体
+  if (!isWeapon.value) {
+    form.weaponDamage = 0
   }
   if (isCurrency.value) {
     form.volume = 0
@@ -325,6 +349,17 @@ function validateForm(): string {
   if (isConsumable.value && (!Number.isInteger(heal) || heal < 0 || heal > 999)) {
     return '治疗量必须是 0~999 的整数（0 = 不治疗；契约 §39.2）'
   }
+  // 批次 37（§44.4）：武器伤害仅武器可 > 0（0 / 空 = 无加成）；其它类型必须 0 / 空。
+  if (form.weaponDamage !== undefined && form.weaponDamage !== null && !Number.isFinite(form.weaponDamage)) {
+    return '武器伤害必须是整数'
+  }
+  const weaponDamage = form.weaponDamage ?? 0
+  if (!isWeapon.value && weaponDamage !== 0) {
+    return '只有「武器」可以填武器伤害（其它类型必须为 0）'
+  }
+  if (isWeapon.value && (!Number.isInteger(weaponDamage) || weaponDamage < 0 || weaponDamage > 999)) {
+    return '武器伤害必须是 0~999 的整数（0 = 无加成；契约 §44.4）'
+  }
   const seen = new Set<string>()
   for (const [index, effect] of form.effects.entries()) {
     if (!effect.attrCode) {
@@ -368,6 +403,8 @@ async function submit(): Promise<void> {
     capacity: form.itemType === 'BACKPACK' ? Number(form.capacity) : null,
     // 批次 32（§39.2）：治疗量仅消耗品可 > 0；其它类型显式提交 0（PUT 整体替换，漏字段会留下旧值）
     healAmount: isConsumable.value ? Number(form.healAmount ?? 0) : 0,
+    // 批次 37（§44.2 / §44.4）：武器伤害仅武器可 > 0；其它类型显式提交 0（同一个整体替换理由）
+    weaponDamage: isWeapon.value ? Number(form.weaponDamage ?? 0) : 0,
     itemDesc: form.itemDesc.trim() || null,
     effectDesc: form.effectDesc.trim() || null,
     stackable: form.stackable,
@@ -526,6 +563,12 @@ onMounted(() => {
             <span data-testid="item-heal-amount">{{ row.healLabel }}</span>
           </template>
         </el-table-column>
+        <!-- 批次 37（§44.2 / §44.6）：武器伤害（仅武器可 > 0；0 / 空 = 无加成，显示「—」） -->
+        <el-table-column label="武器伤害" width="90">
+          <template #default="{ row }">
+            <span data-testid="item-weapon-damage">{{ row.weaponDamageLabel }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="效果（属性 修正）" min-width="180">
           <template #default="{ row }">
             <span data-testid="item-effects">{{ row.effectsLabel }}</span>
@@ -573,6 +616,8 @@ onMounted(() => {
         类型选「货币」= 货币物品（批次 25 · §32.2）：体积固定 0、必须可堆叠、不可装备，提交 `isCurrency = 1`；
         其它类型恒提交 `isCurrency = 0`。数值效果取字典 CHAR_ATTR，本批只存不算（不参与战斗计算）。
         「治疗量」（批次 32 · §39.2）只有消耗品可填（1~999，0 = 不治疗），其它类型固定 0；战斗外「使用」只治疗本人。
+        「武器伤害」（批次 37 · §44.4）只有武器可填（0~999，0 = 无加成），其它类型固定 0；只被战斗里的
+        `WEAPON_DAMAGE` 行动读取（不并入有效属性）。
       </el-text>
     </el-card>
 
@@ -664,6 +709,25 @@ onMounted(() => {
           </el-text>
           <el-text v-else size="small" type="info" class="tip" data-testid="item-heal-amount-locked-tip">
             只有「消耗品」可以填治疗量；当前类型固定为 0（已锁定）
+          </el-text>
+        </el-form-item>
+
+        <!--
+          批次 37（§44.2 / §44.4）：武器伤害只对「武器」开放；其它类型**整块不渲染**（提交时显式 0）。
+          用 `v-if` 而不是 `:disabled`：字段根本不存在，就不存在「disabled → enabled 后 ARIA 停在旧值」
+          那个坑（批次 32 治疗量那次踩过，`el-input-number` 只在挂载时写 `aria-disabled`）。
+        -->
+        <el-form-item v-if="isWeapon" label="武器伤害">
+          <el-input-number
+            v-model="form.weaponDamage"
+            :min="0"
+            :max="999"
+            :step="1"
+            :precision="0"
+            data-testid="item-weapon-damage-input"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="item-weapon-damage-tip">
+            武器提供的伤害修正（0~999；0 = 无加成）。只被战斗里的「武器伤害」行动读取，不并入五项属性。
           </el-text>
         </el-form-item>
 

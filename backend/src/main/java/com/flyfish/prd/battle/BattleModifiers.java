@@ -16,6 +16,11 @@ package com.flyfish.prd.battle;
  * `目标减伤`（§3.3 公式里的 `− 目标减伤`，契约 §16.2 第 5 步）。
  * 注意：**公式里没有「物品修正」这一项**——它在 `T_CHARACTER` 的体力 / 职业点上限公式里才出现
  * （§3.5），所以这个 record 同时服务两处算式。
+ *
+ * 批次 37（契约 §44）起「武器修正」**有了真实来源**：`WEAPON_DAMAGE` 行动从所选武器的
+ * `T_ITEM.weapon_damage` 取值（空手按 0），不再经过这个 record 的 `weaponModifier`。
+ * 该字段保持 0 只服务**仍无来源**的算式（例如 `SKILL_DAMAGE` 的武器修正一项，§44.7 效力边界 ⑤
+ * 要求技能公式一字不改），不是「忘了接」。
  */
 public record BattleModifiers(int talentModifier, int weaponModifier, int itemModifier,
                               int skillBaseDamage, int targetDamageReduction) {

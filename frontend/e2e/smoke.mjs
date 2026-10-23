@@ -12586,6 +12586,727 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 37（武器伤害 WEAPON_DAMAGE，契约 §44.3 / §44.4 / §44.6）：第 69 / 70 条
+//
+// 69（武器伤害主路径）：管理员**界面**建武器（`weapon_damage = 7`，走一遍新字段的显示 / 回显）→
+//   给攻方 NPC 装备到右手 → 固定 `randomSeed` 建战斗（§16.3 的测试注入字段）→ **战斗页**发 `WEAPON_DAMAGE` →
+//   断言命中值 / 伤害值**都等于按 §44.3 公式手算的值**、目标生命按差额减少、行动记录 `itemId` 是该武器；
+//   负控：`characterItemId` 换成消耗品 / 未装备武器 → `400` / `40000`（且不扣血）。
+//
+// 70（空手与自动判定扩展）：不传 `characterItemId` 发 `WEAPON_DAMAGE` → 成功、伤害 =「武器修正 0」的手算值；
+//   把 NPC 方唯一在战者打到生命 0 → 本战役 `UNFIGHTABLE`、且**自动判定触发**（`FINISHED` / `result = PLAYER_WIN`；
+//   §44.3 第 6 步把 §38.6 的触发条件从「只 `SKILL_DAMAGE`」扩为「两种伤害行动」）。
+//
+// 造数纪律沿用批次 31/32/36：前置走既有端点（管理员定义 / 建卡 / 发物品 / 建战斗），
+// **被判的界面行为走真浏览器点击**（物品定义表单、战斗页「武器伤害」面板）。
+// =====================================================================================
+
+const B37_WEAPON_NAME = `批次37冒烟武器-${RUN}`
+/** 武器修正（§44.3 伤害公式里的 weapon_damage）。 */
+const B37_WEAPON_DAMAGE = 7
+const B37_CONSUMABLE_NAME = `批次37冒烟药水-${RUN}`
+const B37_BACKPACK_NAME = `批次37冒烟背包-${RUN}`
+const B37_RACE_NAME = `批次37冒烟种族-${RUN}`
+const B37_ATTACKER_NAME = `批次37冒烟攻方-${RUN}`
+const B37_VICTIM_NAME = `批次37冒烟受方-${RUN}`
+const B37_SCENARIO_NAME = `批次37冒烟剧本-${RUN}`
+const B37_CHAPTER_NAME = `批次37冒烟章节-${RUN}`
+const B37_CAMPAIGN_NAME = `批次37冒烟战役-${RUN}`
+const B37_MAP_NAME = `批次37冒烟地图-${RUN}`
+/** 第 70 条：空手目标 NPC / 玩家卡 / 另一条剧本链路（第 69 条的战斗必须保持在战，不共用战役）。 */
+const B37_BARE_TARGET_NAME = `批次37冒烟空手目标-${RUN}`
+const B37_PLAYER_CARD = `批次37冒烟玩家卡-${RUN}`
+/**
+ * 第 70 条的**专用同组玩家**（不用 demo_player）。
+ *
+ * 原因：批次 36 的第 68 条会走「建同组」兜底，把 demo_shop 移进 `批次36同组-<RUN>`——它读的
+ * `GET /api/users/me` 响应里**没有 `groupId`**（§29.3 明确该视图不变），于是 `if (!ownerGroupId)`
+ * 恒成立，演示店家每轮都会被挪进一个新组。此后 demo_player 与 demo_shop 不同组，
+ * 「店家拉人进战役」会被 D40 的组闸以 **40925** 拒（正确行为）。所以本条自己注册一个
+ * **组 = demo_shop 当前组**的专用玩家；登录名带 RUN，重跑不撞名，也不依赖「库是干净的」。
+ */
+const B37_PLAYER_LOGIN = `b37bare${RUN}`
+/** 密码规则（项目校验）：9 ~ 13 位、同时含英文字母和数字、不得含特殊字符。 */
+const B37_PLAYER_PASSWORD = 'B37Bare123'
+const B37_70_SCENARIO_NAME = `批次37冒烟剧本B-${RUN}`
+const B37_70_CHAPTER_NAME = `批次37冒烟章节B-${RUN}`
+const B37_70_CAMPAIGN_NAME = `批次37冒烟战役B-${RUN}`
+const B37_70_MAP_NAME = `批次37冒烟地图B-${RUN}`
+/** 固定种子（§16.3：同种子 → 同串骰值）。本条的命中不靠猜骰子：命中值按公式做到 ≥ 20，1d20 恒命中。 */
+const B37_SEED = 370037
+
+/** 第 69 条共享的本轮对象。 */
+const b37 = {
+  raceId: '',
+  weaponDefId: '',
+  consumableDefId: '',
+  backpackDefId: '',
+  campaignId: '',
+  mapId: '',
+  battleId: '',
+  attackerId: '',
+  victimId: '',
+  ccAttacker: '',
+  ccVictim: '',
+  /** 攻方身上三行持有物品：已装右手的武器 / 用作负控的消耗品 / 未装备的第二把武器。 */
+  equippedWeaponRowId: '',
+  consumableRowId: '',
+  unequippedWeaponRowId: ''
+}
+
+/** 第 70 条共享的本轮对象。 */
+const b37Bare = {
+  campaignId: '',
+  mapId: '',
+  battleId: '',
+  npcId: '',
+  ccNpc: '',
+  playerUserId: '',
+  playerCardId: '',
+  ccPlayer: ''
+}
+
+/**
+ * 批次 37：管理员**经界面**新建一件武器，走「武器伤害」字段（契约 §44.4 / §44.6）。
+ *
+ * 断言三层，与批次 32 的 `b32CreateConsumableViaUi` 同构：
+ * 1. 没选类型时该字段**不显示**（契约「仅武器类型显示」）；
+ * 2. 列表「武器伤害」列回显 / 重开编辑回显（回显走 `GET /api/items/{id}`，不拿提交前的 DOM 当证据）；
+ * 3. `GET /api/items` 的 `weaponDamage` 真值 = 提交值。
+ */
+async function b37CreateWeaponViaUi(adminPage, itemName, weaponDamage) {
+  await adminPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+  await adminPage.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
+  await adminPage.locator('[data-testid="item-create-button"]').click()
+  const dialog = adminPage.locator('.el-dialog').filter({ hasText: '新建物品' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await dialog.locator('[data-testid="item-name-input"]').fill(itemName)
+
+  // 契约 §44.6「仅武器类型显示」：没选类型时该字段根本不该出现在表单里
+  must(
+    (await dialog.locator('[data-testid="item-weapon-damage-input"]').count()) === 0,
+    '没选类型时「武器伤害」输入不应显示（只有武器可填，契约 §44.4 / §44.6）'
+  )
+
+  await pickSelectByText(adminPage, dialog.locator('[data-testid="item-type-select"]'), '武器')
+  const damageInput = dialog.locator('[data-testid="item-weapon-damage-input"] input')
+  await damageInput.waitFor({ state: 'visible', timeout: 15000 })
+  await b29WaitEnabled(adminPage, damageInput, '选了「武器」后的「武器伤害」输入（应可填）')
+  await typeInto(damageInput, String(weaponDamage))
+  await typeInto(dialog.locator('[data-testid="item-volume-input"] input'), '0')
+  await dialog.locator('[data-testid="item-submit"]').click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await waitForRowText(adminPage, itemName)
+
+  const row = adminPage.locator('[data-testid="item-table"] .el-table__row').filter({ hasText: itemName }).first()
+  // 列表与详情都是异步回读的：轮询到目标值，不拿「刚渲染一半」的单元格当证据
+  let damageCell = ''
+  const cellDeadline = Date.now() + 15000
+  while (Date.now() < cellDeadline) {
+    damageCell = ((await row.locator('[data-testid="item-weapon-damage"]').innerText().catch(() => '')) ?? '').trim()
+    if (damageCell === String(weaponDamage)) {
+      break
+    }
+    await adminPage.waitForTimeout(120)
+  }
+  must(
+    damageCell === String(weaponDamage),
+    `物品列表的「武器伤害」列应回显 ${weaponDamage}（§44.6）：实际「${damageCell}」`
+  )
+
+  await row.locator('[data-testid="item-edit"]').click()
+  const editDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+  await editDialog.waitFor({ state: 'visible', timeout: 15000 })
+  let echoed = ''
+  const echoDeadline = Date.now() + 15000
+  while (Date.now() < echoDeadline) {
+    echoed = await editDialog.locator('[data-testid="item-weapon-damage-input"] input').inputValue().catch(() => '')
+    if (echoed === String(weaponDamage)) {
+      break
+    }
+    await adminPage.waitForTimeout(120)
+  }
+  must(
+    echoed === String(weaponDamage),
+    `重开编辑弹窗应回显武器伤害 ${weaponDamage}（GET /api/items/{id}，§44.4）：实际「${echoed}」`
+  )
+  await editDialog.getByRole('button', { name: '取消' }).click()
+  await editDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  const listProbe = await apiProbe(adminPage, '/api/items', 'GET')
+  const def = (listProbe.body?.data ?? []).find((it) => it.itemName === itemName)
+  must(
+    !!def?.itemId && def.itemType === 'WEAPON' && def.weaponDamage === weaponDamage,
+    `武器落库应是 type=WEAPON / weaponDamage=${weaponDamage}（§44.4）：实际 ${JSON.stringify(def)}`
+  )
+  return def.itemId
+}
+
+/** 批次 37：给角色卡发一件物品并装到指定装备槽（`RIGHT_HAND` 等），返回 `characterItemId`。 */
+async function b37EquipToSlot(characterId, itemId, equipSlot) {
+  const row = await b32AddItem(characterId, itemId, 1)
+  await b31Ok(
+    page,
+    `/api/characters/${characterId}/items/${row.characterItemId}/equip`,
+    'POST',
+    { equipSlot },
+    `把物品装到 ${equipSlot}`
+  )
+  return row.characterItemId
+}
+
+/** 批次 37：打开本战役的战斗页并选中指定战斗（等详情真的回显 battleId，不按「第一场」猜）。 */
+async function b37OpenBattlePage(campaignId, battleId) {
+  await page.goto(`${BASE}/campaigns/${campaignId}/battles`, { waitUntil: 'domcontentloaded' })
+  await page
+    .locator('[data-testid="bt-table"] .el-table__row')
+    .first()
+    .waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+  await page.waitForFunction(
+    (id) => document.querySelector('[data-testid="bt-detail"]')?.textContent?.includes(id),
+    battleId,
+    { timeout: 15000 }
+  )
+}
+
+// ---------- 第 69 条（§44.3 / §44.4 / §44.6 武器伤害主路径 + 负控） ----------
+await check(
+  '批次37：界面建武器(weapon_damage=7)+装备右手 → 固定种子战斗页发 WEAPON_DAMAGE → 命中值 21 / 伤害值 8 与 §44.3 手算逐值相等、目标生命 10→2、行动记录 itemId=武器；负控：消耗品/未装备武器 400/40000（§44.3 / §44.4 / §44.6 / D64）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：界面建武器（7）+ 消耗品（负控 & 非武器 0 的落库）+ 背包；种族（力量 1 / 体质 1） ----------
+    const adminSession = await b35NewSession('管理员')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      b37.weaponDefId = await b37CreateWeaponViaUi(adminSession.page, B37_WEAPON_NAME, B37_WEAPON_DAMAGE)
+      // 消耗品：既做负控（characterItemId 传消耗品 → 400/40000），也顺带验证「非武器提交 weaponDamage = 0」
+      b37.consumableDefId = await b32CreateConsumableViaUi(adminSession.page, B37_CONSUMABLE_NAME, 10)
+      const itemProbe = await apiProbe(adminSession.page, '/api/items', 'GET')
+      const consumableDef = (itemProbe.body?.data ?? []).find((it) => it.itemId === b37.consumableDefId)
+      must(
+        consumableDef && (consumableDef.weaponDamage ?? 0) === 0,
+        `非武器（消耗品）落库的 weaponDamage 必须是 0（§44.4：仅武器可 > 0）：实际 ${JSON.stringify(consumableDef)}`
+      )
+      b37.backpackDefId = await b32CreateItem(adminSession.page, {
+        itemName: B37_BACKPACK_NAME,
+        itemType: 'BACKPACK',
+        armorPart: null,
+        volume: 0,
+        capacity: 20,
+        itemDesc: null,
+        effectDesc: null,
+        healAmount: 0,
+        weaponDamage: 0,
+        stackable: 0,
+        isCurrency: 0,
+        effects: []
+      })
+      b37.raceId = await b32CreateRace(adminSession.page, B37_RACE_NAME, {
+        strength: 1,
+        constitution: 1,
+        spirit: 0,
+        agility: 0,
+        charm: 0
+      })
+    } finally {
+      await adminSession.context.close()
+    }
+    must(
+      !!b37.weaponDefId && !!b37.consumableDefId && !!b37.backpackDefId && !!b37.raceId,
+      '管理员前置（武器 / 消耗品 / 背包 / 种族）应全部建好'
+    )
+    must(adminSession.errors.length === 0, `管理员建武器 / 消耗品链路不该有未捕获异常：${adminSession.errors.join(' | ')}`)
+
+    // ---------- ② 本轮剧本 / 章节 / 战役 / 地图 + 攻方、受方 NPC ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B37_SCENARIO_NAME,
+      chapterName: B37_CHAPTER_NAME,
+      campaignName: B37_CAMPAIGN_NAME,
+      mapName: B37_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `本轮战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    b37.campaignId = fresh.campaignId
+    b37.mapId = fresh.mapId
+
+    // 攻方：种族（力量 1 / 体质 1）+ 自由 10 点全给力量 → 力量 11 / 体质 1。
+    //   命中值 = 10 + 敏捷 0 + 力量 11 + 魅力 0 − 目标敏捷 0 = **21** → 1d20（1~20）恒命中（不靠种子猜）。
+    //   伤害 = 天赋 0 + 武器 7 + 精神 0 + 力量 11 − 目标体质 10 − 目标力量 0 − 减伤 0 + 格 0 − 格 0 = **8**。
+    b37.attackerId = await b32CreateNpc(B37_ATTACKER_NAME, b37.raceId, {
+      strength: 11,
+      constitution: 1,
+      spirit: 0,
+      agility: 0,
+      charm: 0
+    })
+    // 受方：无种族，自由 10 点全给体质 → 体质 10 → 生命上限 = 体质 = 10（§25.3）；挨一击 8 剩 2，不触发自动判定。
+    b37.victimId = await b31CreateNpc(B37_VICTIM_NAME, {
+      strength: 0,
+      constitution: 10,
+      spirit: 0,
+      agility: 0,
+      charm: 0
+    })
+    const victimCardBefore = await b32Npc(b37.victimId)
+    must(
+      victimCardBefore.healthPoint === 10 && victimCardBefore.maxHealthPoint === 10,
+      `受方生命上限 / 当前生命应为 10（§25.3：生命上限 = 体质）：实际 ${JSON.stringify({
+        healthPoint: victimCardBefore.healthPoint,
+        maxHealthPoint: victimCardBefore.maxHealthPoint
+      })}`
+    )
+
+    b37.ccAttacker = await b31PlaceCard(page, b37.campaignId, b37.attackerId, '攻方 NPC')
+    b37.ccVictim = await b31PlaceCard(page, b37.campaignId, b37.victimId, '受方 NPC')
+
+    // ---------- ③ 攻方：背包 + 武器（右手）+ 消耗品 + 第二把未装备武器（负控） ----------
+    await b32EquipBackpack(b37.attackerId, b37.backpackDefId)
+    b37.equippedWeaponRowId = await b37EquipToSlot(b37.attackerId, b37.weaponDefId, 'RIGHT_HAND')
+    b37.consumableRowId = (await b32AddItem(b37.attackerId, b37.consumableDefId, 1)).characterItemId
+    // 同一件武器定义再发一把、**不装备**：契约 §44.3 第 1 步要求 equip_slot ∈ {LEFT_HAND, RIGHT_HAND} → 40000
+    b37.unequippedWeaponRowId = (await b32AddItem(b37.attackerId, b37.weaponDefId, 1)).characterItemId
+    const attackerItemsBefore = await b32ItemsOf(b37.attackerId)
+    must(
+      attackerItemsBefore.some(
+        (r) =>
+          r.characterItemId === b37.equippedWeaponRowId && r.equipSlot === 'RIGHT_HAND' && r.status === 'HELD'
+      ),
+      `武器应已装备在右手且 HELD（§44.3 第 1 步）：实际 ${JSON.stringify(
+        attackerItemsBefore.map((r) => `${r.characterItemId}/${r.equipSlot}/${r.status}`)
+      )}`
+    )
+    must(
+      attackerItemsBefore.some(
+        (r) => r.characterItemId === b37.unequippedWeaponRowId && !r.equipSlot && r.status === 'HELD'
+      ),
+      `用作负控的第二把武器应是「HELD 且未装备」：实际 ${JSON.stringify(
+        attackerItemsBefore.map((r) => `${r.characterItemId}/${r.equipSlot ?? ''}/${r.status}`)
+      )}`
+    )
+
+    // ---------- ④ 固定种子建战斗（§16.3 的测试注入字段 randomSeed）+ 加参战者 ----------
+    const battle = await b31Ok(
+      page,
+      `/api/campaigns/${b37.campaignId}/battles`,
+      'POST',
+      { mapId: b37.mapId, randomSeed: B37_SEED },
+      '按固定 randomSeed 建战斗'
+    )
+    b37.battleId = battle.battleId
+    must(
+      battle.randomSeed === B37_SEED,
+      `建战斗响应应回显落库的 randomSeed=${B37_SEED}（§16.3）：实际 ${JSON.stringify(battle.randomSeed)}`
+    )
+    await b31Ok(page, `/api/battles/${b37.battleId}/participants`, 'POST', { campaignCharacterId: b37.ccAttacker }, '加攻方参战')
+    await b31Ok(page, `/api/battles/${b37.battleId}/participants`, 'POST', { campaignCharacterId: b37.ccVictim }, '加受方参战')
+
+    // ---------- ⑤ 战斗页发 WEAPON_DAMAGE（真界面；断言接口响应 + 可见回执 + 行动结果面板） ----------
+    await b37OpenBattlePage(b37.campaignId, b37.battleId)
+    await pickSelectByText(page, page.locator('[data-testid="bt-weapon-actor"]'), B37_ATTACKER_NAME)
+    await b32WaitSelectEnabled('bt-weapon-select', '武器伤害的武器下拉（行动者装备读回来后才可用）')
+    const weaponSelect = page.locator('[data-testid="bt-weapon-select"]')
+    const weaponOptions = await b27ReadSelectOptions(page, weaponSelect, (texts) =>
+      texts.some((t) => t.includes(B37_WEAPON_NAME))
+    )
+    must(
+      weaponOptions.some((t) => t.includes('空手')),
+      `武器下拉必须含「空手」选项（契约 §44.6）：实际 ${JSON.stringify(weaponOptions)}`
+    )
+    must(
+      weaponOptions.some((t) => t.includes(B37_WEAPON_NAME) && t.includes(String(B37_WEAPON_DAMAGE))),
+      `武器下拉只列行动者**已装备**的武器并显示武器伤害 ${B37_WEAPON_DAMAGE}（§44.6）：实际 ${JSON.stringify(
+        weaponOptions
+      )}`
+    )
+    must(
+      weaponOptions.length === 2,
+      `武器下拉应只有「空手」+ 1 把已装备武器（攻方身上第二把同定义武器**未装备**，不得出现；§44.3 第 1 步）：实际 ${JSON.stringify(
+        weaponOptions
+      )}`
+    )
+    await pickSelectByText(page, weaponSelect, B37_WEAPON_NAME)
+    // 选中后 Vue 才渲染出「武器修正 N」：等待文案真的出现，不读渲染一半的 DOM
+    const weaponTip = await b35WaitText(
+      page,
+      page.locator('[data-testid="bt-weapon-damage-tip"]'),
+      String(B37_WEAPON_DAMAGE),
+      `选中武器后的「武器伤害」提示（应含 ${B37_WEAPON_DAMAGE}）`
+    )
+    must(
+      weaponTip.includes(String(B37_WEAPON_DAMAGE)),
+      `选中武器后应显示武器伤害 ${B37_WEAPON_DAMAGE}（§44.6）：实际「${weaponTip}」`
+    )
+    await pickSelectByText(page, page.locator('[data-testid="bt-weapon-target"]'), B37_VICTIM_NAME)
+
+    const actionRespPromise = page.waitForResponse(
+      (r) => r.url().includes(`/api/battles/${b37.battleId}/actions`) && r.request().method() === 'POST'
+    )
+    await page.locator('[data-testid="bt-weapon-damage"]').click()
+    const actionResp = await actionRespPromise
+    const actionBody = await actionResp.json()
+    must(
+      actionResp.status() === 200 && actionBody?.code === 0 && actionBody?.data?.actionType === 'WEAPON_DAMAGE',
+      `战斗页武器伤害应成功且返回 actionType=WEAPON_DAMAGE（§44.3）：实际 ${actionResp.status()}/${JSON.stringify(
+        actionBody
+      )}`
+    )
+    const action = actionBody.data
+    // 命中值 / 掷值：命中值按 §44.3 公式手算，掷值从响应读（固定种子，且 21 ≥ 1d20 上界 → 必中）
+    must(action.hitValue === 21, `命中值按 §44.3 公式手算应为 21（10 + 力量 11）：实际 ${action.hitValue}`)
+    must(
+      Number.isInteger(action.hitRoll) && action.hitRoll >= 1 && action.hitRoll <= 20,
+      `掷值应是 1d20（1~20）：实际 ${JSON.stringify(action.hitRoll)}`
+    )
+    must(
+      action.isHit === 1 && action.hitRoll <= action.hitValue,
+      `命中值 21 ≥ 任一 1d20 → 必中（§44.3 第 2 步）：实际 hitRoll=${action.hitRoll} / hitValue=${action.hitValue} / isHit=${action.isHit}`
+    )
+    // 伤害值：手算 = 武器 7 + 力量 11 − 目标体质 10 = 8（天赋 / 精神 / 目标力量 / 减伤 / 格子全 0）
+    must(
+      action.damageValue === 8,
+      `伤害值按 §44.3 公式手算应为 8（武器 7 + 力量 11 − 目标体质 10）：实际 ${action.damageValue}`
+    )
+    must(
+      action.healthBefore === 10 && action.healthAfter === 2,
+      `目标生命应是 10 → 2（差额 = 伤害值，§44.3 第 4 步）：实际 ${JSON.stringify({
+        healthBefore: action.healthBefore,
+        healthAfter: action.healthAfter
+      })}`
+    )
+    must(
+      action.itemId === b37.weaponDefId,
+      `行动记录的 itemId 应是该武器定义 ID（§44.3 第 4 步）：实际 ${JSON.stringify(action.itemId)}`
+    )
+    // 可见回执（§44.6：结果区显示命中 / 伤害 / 目标剩余生命）
+    const weaponHint = await b35WaitText(
+      page,
+      page.locator('[data-testid="bt-weapon-hint"]'),
+      '命中',
+      '武器伤害的可见回执'
+    )
+    must(
+      weaponHint.includes('命中') && weaponHint.includes('8') && weaponHint.includes('10') && weaponHint.includes('2'),
+      `武器伤害可见回执应含命中 / 伤害 8 / 目标生命 10→2（§44.6）：实际「${weaponHint}」`
+    )
+    // 行动结果面板（BattleActionView 原样展示）
+    must((await b32WaitDescription('行动类型', '武器伤害')) === '武器伤害', '行动结果「行动类型」应显示字典中文「武器伤害」')
+    must((await b32WaitDescription('物品ID', b37.weaponDefId)) === b37.weaponDefId, '行动结果「物品ID」应是武器定义 ID')
+    must((await b32WaitDescription('物品名', B37_WEAPON_NAME)) === B37_WEAPON_NAME, '行动结果「物品名」应显示武器名')
+    must((await b32WaitDescription('伤害值', '8')) === '8', '行动结果「伤害值」应显示 8')
+    must((await b32WaitDescription('生命值(后)', '2')) === '2', '行动结果「生命值(后)」应显示 2')
+    // 目标真值：生命差额 = 伤害值（重新 GET 角色卡，不拿响应当唯一证据）
+    const victimAfter = await b32Npc(b37.victimId)
+    must(
+      victimAfter.healthPoint === 2,
+      `目标角色卡 healthPoint 应因 8 点伤害从 10 减到 2（§44.3 第 4 步）：实际 ${victimAfter.healthPoint}`
+    )
+
+    // ---------- ⑥ 负控：characterItemId = 消耗品 / 未装备武器 → 400 / 40000，且不扣血 ----------
+    const weaponActionProbe = (characterItemId) =>
+      apiProbe(page, `/api/battles/${b37.battleId}/actions`, 'POST', {
+        actionType: 'WEAPON_DAMAGE',
+        actorCampaignCharacterId: b37.ccAttacker,
+        targetCampaignCharacterId: b37.ccVictim,
+        ...(characterItemId ? { characterItemId } : {})
+      })
+    const consumableNeg = await weaponActionProbe(b37.consumableRowId)
+    must(
+      consumableNeg.status === 400 && consumableNeg.body?.code === 40000,
+      `武器伤害传消耗品应 400/40000（§44.3 第 1 步「item_type = WEAPON」/ §44.5）：${consumableNeg.status}/${JSON.stringify(
+        consumableNeg.body
+      )}`
+    )
+    const unequippedNeg = await weaponActionProbe(b37.unequippedWeaponRowId)
+    must(
+      unequippedNeg.status === 400 && unequippedNeg.body?.code === 40000,
+      `武器伤害传未装备武器应 400/40000（§44.3 第 1 步「equip_slot ∈ {LEFT_HAND, RIGHT_HAND}」/ §44.5）：${
+        unequippedNeg.status
+      }/${JSON.stringify(unequippedNeg.body)}`
+    )
+    const victimAfterNeg = await b32Npc(b37.victimId)
+    must(
+      victimAfterNeg.healthPoint === 2,
+      `被拒的武器伤害不得扣血（§44.3 第 1 步：校验不过不结算）：实际 healthPoint=${victimAfterNeg.healthPoint}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '69-weapon-damage.png') })
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `武器伤害主路径 / 负控这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// ---------- 第 70 条（§44.1 决策 3 / §44.3 第 6 步 空手与自动判定扩展） ----------
+await check(
+  '批次37：空手 WEAPON_DAMAGE 成功且伤害 =「武器修正 0」手算值(10) → 目标生命 1→≤0 → 本战役 UNFIGHTABLE + 自动判定触发(战斗 FINISHED / result=PLAYER_WIN)（§44.1 / §44.3 第 6 步 / §38.6 / §44.6）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    must(!!b37.raceId, '第 69 条应先建好种族（本条复用：力量 1 / 体质 1）——b37.raceId 为空说明上一条没跑到')
+
+    // ---------- ① 本轮剧本 / 章节 / 战役 / 地图；NPC 方唯一在战者（生命 1） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B37_70_SCENARIO_NAME,
+      chapterName: B37_70_CHAPTER_NAME,
+      campaignName: B37_70_CAMPAIGN_NAME,
+      mapName: B37_70_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `第 70 条战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    b37Bare.campaignId = fresh.campaignId
+    b37Bare.mapId = fresh.mapId
+
+    // 空手目标 NPC：无种族，自由 10 点 = 体质 1 + 魅力 9（魅力不参与武器伤害公式，敏捷 0 不降低命中）
+    b37Bare.npcId = await b31CreateNpc(B37_BARE_TARGET_NAME, {
+      strength: 0,
+      constitution: 1,
+      spirit: 0,
+      agility: 0,
+      charm: 9
+    })
+    const npcBefore = await b32Npc(b37Bare.npcId)
+    must(
+      npcBefore.healthPoint === 1 && npcBefore.maxHealthPoint === 1,
+      `空手目标的生命上限 / 当前生命应为 1（§25.3：生命上限 = 体质 = 1）：实际 ${JSON.stringify({
+        healthPoint: npcBefore.healthPoint,
+        maxHealthPoint: npcBefore.maxHealthPoint
+      })}`
+    )
+    b37Bare.ccNpc = await b31PlaceCard(page, b37Bare.campaignId, b37Bare.npcId, '空手目标 NPC')
+
+    // ---------- ② 专用同组玩家 + 玩家卡（PLAYER 方，自动判定的「另一方」） ----------
+    // 组闸（D40 / 40925）：店家只能把**本组**玩家拉进战役。demo_shop 在批次 36 第 68 条之后会被挪组，
+    // demo_player 不再与它同组 → 不能复用。这里从**管理员账号列表**读 demo_shop 当前 groupId，
+    // 再**匿名注册**一个该组的专用玩家（不新建脏组、不改既有演示账号，重跑安全）。
+    const adminSession = await b35NewSession('管理员')
+    let shopGroupId = ''
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      const shopList = await apiProbe(
+        adminSession.page,
+        `/api/admin/users?userType=SHOP&keyword=${encodeURIComponent(USER)}`,
+        'GET'
+      )
+      const shopRow = (shopList.body?.data ?? []).find((u) => u.loginName === USER)
+      must(
+        !!shopRow?.userId,
+        `管理员账号列表应能找到演示店家 ${USER}：${shopList.status}/${JSON.stringify(shopList.body)}`
+      )
+      shopGroupId = shopRow.groupId ?? ''
+      // **重复跑的前置**：把演示店家还原到演示玩家的组。
+      // seed 里两个演示账号同组（`DemoDataSeeder.assignDemoUsersToGroup`），但第 68 条每轮都会走
+      // 「建同组」兜底把 demo_shop 挪进 `批次36同组-<RUN>`（它读的 `/api/users/me` 不带 groupId，
+      // 兜底恒成立）；之后下一轮开头的既有判据 4（往战役里加 demo_player）就会被 D40 组闸挡住。
+      // 这里在**本条夹具**里把演示数据恢复到 seed 的不变式——不改产品、不动后端，只是让整轮可重复跑。
+      const demoPlayerList = await apiProbe(
+        adminSession.page,
+        `/api/admin/users?userType=PLAYER&keyword=${encodeURIComponent(PLAYER_USER)}`,
+        'GET'
+      )
+      const demoPlayerRow = (demoPlayerList.body?.data ?? []).find((u) => u.loginName === PLAYER_USER)
+      must(
+        !!demoPlayerRow?.userId,
+        `管理员账号列表应能找到演示玩家 ${PLAYER_USER}：${demoPlayerList.status}/${JSON.stringify(demoPlayerList.body)}`
+      )
+      const demoPlayerGroupId = demoPlayerRow.groupId ?? ''
+      if (demoPlayerGroupId && shopGroupId !== demoPlayerGroupId) {
+        const restored = await apiProbe(adminSession.page, `/api/admin/users/${shopRow.userId}/group`, 'POST', {
+          groupId: demoPlayerGroupId
+        })
+        must(
+          restored.status === 200 && restored.body?.code === 0,
+          `把演示店家还原到演示玩家组失败（重复跑的前置）：${restored.status}/${JSON.stringify(restored.body)}`
+        )
+        shopGroupId = demoPlayerGroupId
+      }
+      if (!shopGroupId) {
+        // 兼容老库 / 第 68 条没跑到：演示店家没有组 → 归入「演示店家组」（按名幂等，不新建脏组）
+        const groupsResp = await anonymousRequest(adminSession.page, '/api/shop-groups', 'GET')
+        const demoGroup = (groupsResp.body?.data ?? []).find((g) => g.groupName === '演示店家组')
+        must(
+          !!demoGroup?.groupId,
+          `注册需要启用组「演示店家组」（§29.6）：实际 ${JSON.stringify(
+            (groupsResp.body?.data ?? []).map((g) => g.groupName)
+          )}`
+        )
+        const assigned = await apiProbe(adminSession.page, `/api/admin/users/${shopRow.userId}/group`, 'POST', {
+          groupId: demoGroup.groupId
+        })
+        must(
+          assigned.status === 200 && assigned.body?.code === 0,
+          `把演示店家归入「演示店家组」失败：${assigned.status}/${JSON.stringify(assigned.body)}`
+        )
+        shopGroupId = demoGroup.groupId
+      }
+      // 注册专用玩家（匿名端点；组 = demo_shop 当前组，§29.3 注册必须选启用组）
+      const reg = await anonymousRequest(adminSession.page, '/api/auth/register', 'POST', {
+        loginName: B37_PLAYER_LOGIN,
+        password: B37_PLAYER_PASSWORD,
+        groupId: shopGroupId,
+        nickname: `批次37冒烟空手玩家-${RUN}`
+      })
+      must(
+        reg.status === 200 && reg.body?.code === 0 && !!reg.body?.data?.userId,
+        `注册同组玩家「${B37_PLAYER_LOGIN}」失败（40925 组闸的夹具前置）：${reg.status}/${JSON.stringify(reg.body)}`
+      )
+      b37Bare.playerUserId = reg.body.data.userId
+    } finally {
+      await adminSession.context.close()
+    }
+    must(
+      !!shopGroupId && !!b37Bare.playerUserId,
+      `第 70 条应已拿到 demo_shop 当前组并注册同组玩家：${JSON.stringify({ shopGroupId, playerUserId: b37Bare.playerUserId })}`
+    )
+    must(adminSession.errors.length === 0, `读 demo_shop 分组 / 注册同组玩家链路不该有未捕获异常：${adminSession.errors.join(' | ')}`)
+
+    // 玩家卡：种族（力量 1 / 体质 1）+ 自由 10 点全给力量 → 力量 11。
+    //   空手伤害 = 天赋 0 + 武器修正 0 + 精神 0 + 力量 11 − 目标体质 1 − 目标力量 0 = **10**（> 目标生命 1）
+    //   命中值 = 10 + 敏捷 0 + 力量 11 + 魅力 0 − 目标敏捷 0 = **21**（1d20 恒命中）
+    const playerSession = await b35NewSession('玩家')
+    try {
+      await loginOn(playerSession.page, B37_PLAYER_LOGIN, B37_PLAYER_PASSWORD)
+      const card = await b31Ok(
+        playerSession.page,
+        '/api/characters',
+        'POST',
+        {
+          characterName: B37_PLAYER_CARD,
+          raceId: b37.raceId,
+          strength: 11,
+          constitution: 1,
+          spirit: 0,
+          agility: 0,
+          charm: 0
+        },
+        `玩家建卡「${B37_PLAYER_CARD}」`
+      )
+      b37Bare.playerCardId = card.characterId
+      await b31Ok(playerSession.page, `/api/characters/${b37Bare.playerCardId}/enable`, 'POST', undefined, '玩家启用自己的卡')
+      // 店家拉人进战役（此时同组，40925 不该再出现）
+      await b31Ok(
+        page,
+        `/api/campaigns/${b37Bare.campaignId}/members`,
+        'POST',
+        { userId: b37Bare.playerUserId },
+        '把同组玩家拉进战役'
+      )
+      b37Bare.ccPlayer = await b31PlaceCard(playerSession.page, b37Bare.campaignId, b37Bare.playerCardId, '玩家把自己的卡')
+      must(playerSession.errors.length === 0, `玩家建卡 / 放卡链路不该有未捕获异常：${playerSession.errors.join(' | ')}`)
+    } finally {
+      await playerSession.context.close()
+    }
+    must(!!b37Bare.ccPlayer && !!b37Bare.ccNpc, '第 70 条的两名参战者（玩家卡 / 空手目标 NPC）应已放进战役')
+
+    // ---------- ③ 固定种子建战斗 + 加两名参战者 ----------
+    const battle = await b31Ok(
+      page,
+      `/api/campaigns/${b37Bare.campaignId}/battles`,
+      'POST',
+      { mapId: b37Bare.mapId, randomSeed: B37_SEED + 1 },
+      '按固定 randomSeed 建战斗'
+    )
+    b37Bare.battleId = battle.battleId
+    await b31Ok(page, `/api/battles/${b37Bare.battleId}/participants`, 'POST', { campaignCharacterId: b37Bare.ccPlayer }, '加玩家卡参战')
+    await b31Ok(page, `/api/battles/${b37Bare.battleId}/participants`, 'POST', { campaignCharacterId: b37Bare.ccNpc }, '加 NPC 参战')
+
+    // ---------- ④ 战斗页：显式选「空手」发 WEAPON_DAMAGE ----------
+    await b37OpenBattlePage(b37Bare.campaignId, b37Bare.battleId)
+    await pickSelectByText(page, page.locator('[data-testid="bt-weapon-actor"]'), B37_PLAYER_CARD)
+    await b32WaitSelectEnabled('bt-weapon-select', '武器伤害的武器下拉（行动者持有物品读回来后才可用）')
+    const weaponSelect = page.locator('[data-testid="bt-weapon-select"]')
+    const weaponOptions = await b27ReadSelectOptions(page, weaponSelect, (texts) =>
+      texts.some((t) => t.includes('空手'))
+    )
+    must(
+      weaponOptions.some((t) => t.includes('空手')),
+      `没有装备武器的行动者，武器下拉应至少有「空手」选项（§44.6）：实际 ${JSON.stringify(weaponOptions)}`
+    )
+    must(
+      !weaponOptions.some((t) => t.includes(B37_WEAPON_NAME)),
+      `玩家卡没有装备任何武器，下拉不应出现武器行（§44.3 第 1 步）：实际 ${JSON.stringify(weaponOptions)}`
+    )
+    // 店主读不到玩家卡的持有物品（§26.3：`40406`）——这是**权限边界**：面板只说清原因、按空手处理，
+    // 不能把页面打成错误条（否则「空手」这条合法路径在玩家卡上根本点不下去）。
+    const rowsNote = page.locator('[data-testid="bt-weapon-rows-note"]')
+    await rowsNote.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      ((await rowsNote.innerText()) ?? '').includes('空手'),
+      `读不到玩家卡装备时应提示「按空手结算」（§26.3 / §44.1 决策 3）：实际「${await rowsNote.innerText()}」`
+    )
+    must(
+      !(await page.locator('[data-testid="bt-error"]').isVisible().catch(() => false)),
+      '读不到玩家卡装备是权限边界（§26.3 的 40406），不该把战斗页打成页面级错误条'
+    )
+    // 显式点选「空手」：证明这条路径在界面上真的点得到，不是"留空恰好也能发"
+    await pickSelectByText(page, weaponSelect, '空手')
+    await pickSelectByText(page, page.locator('[data-testid="bt-weapon-target"]'), B37_BARE_TARGET_NAME)
+
+    const actionRespPromise = page.waitForResponse(
+      (r) => r.url().includes(`/api/battles/${b37Bare.battleId}/actions`) && r.request().method() === 'POST'
+    )
+    await page.locator('[data-testid="bt-weapon-damage"]').click()
+    const actionResp = await actionRespPromise
+    const actionBody = await actionResp.json()
+    must(
+      actionResp.status() === 200 && actionBody?.code === 0 && actionBody?.data?.actionType === 'WEAPON_DAMAGE',
+      `空手 WEAPON_DAMAGE 应成功（§44.1 决策 3「允许空手」）：实际 ${actionResp.status()}/${JSON.stringify(actionBody)}`
+    )
+    const action = actionBody.data
+    must(
+      action.itemId === null,
+      `空手行动记录的 itemId 必须留空（§44.3 第 4 步）：实际 ${JSON.stringify(action.itemId)}`
+    )
+    must(action.hitValue === 21, `空手命中值按 §44.3 公式手算应为 21：实际 ${action.hitValue}`)
+    must(
+      action.isHit === 1,
+      `命中值 21 ≥ 任一 1d20 → 必中：实际 hitRoll=${action.hitRoll} / hitValue=${action.hitValue} / isHit=${action.isHit}`
+    )
+    must(
+      action.damageValue === 10,
+      `空手伤害按 §44.3 公式手算应为 10（武器修正 0 + 力量 11 − 目标体质 1）：实际 ${action.damageValue}`
+    )
+    must(
+      action.healthBefore === 1 && action.healthAfter <= 0 && action.healthAfter === 1 - action.damageValue,
+      `目标生命应被打到 ≤ 0（1 − 伤害 10）：实际 ${JSON.stringify({
+        healthBefore: action.healthBefore,
+        healthAfter: action.healthAfter
+      })}`
+    )
+    // 目标在本战役进入 UNFIGHTABLE（§44.3 第 5 步，与技能伤害同口径）
+    const npcCcAfter = await b32CampaignCharacter(b37Bare.campaignId, b37Bare.ccNpc)
+    must(
+      npcCcAfter?.combatStatus === 'UNFIGHTABLE',
+      `目标被打到生命 ≤ 0 后，本战役该角色应是 UNFIGHTABLE（§44.3 第 5 步）：实际 ${JSON.stringify(npcCcAfter)}`
+    )
+    // NPC 方唯一在战者全灭 → 自动判定：战斗 FINISHED、result = PLAYER_WIN（§44.3 第 6 步 / §38.6）
+    const battleDetail = await b31Ok(page, `/api/battles/${b37Bare.battleId}`, 'GET', undefined, '读战斗详情')
+    must(
+      battleDetail.status === 'FINISHED' && battleDetail.result === 'PLAYER_WIN',
+      `自动判定应把战斗置 FINISHED / result=PLAYER_WIN（§44.3 第 6 步：触发条件扩到 WEAPON_DAMAGE）：实际 ${JSON.stringify(
+        { status: battleDetail.status, result: battleDetail.result }
+      )}`
+    )
+    // 页面（自动判定后 loadDetail 会刷新）：结果中文与「已结束」提示都要真的出现
+    const resultText = await b35WaitText(
+      page,
+      page.locator('[data-testid="bt-result"]'),
+      '玩家方胜',
+      '自动判定后战斗页「结果」'
+    )
+    must(resultText.includes('玩家方胜'), `自动判定后战斗页结果应显示「玩家方胜」：实际「${resultText}」`)
+    await page.locator('[data-testid="bt-finished-note"]').waitFor({ state: 'visible', timeout: 15000 })
+
+    await page.screenshot({ path: path.join(OUT, '70-weapon-damage-barehand-autofinish.png') })
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `空手武器伤害 / 自动判定这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

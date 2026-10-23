@@ -50,6 +50,9 @@ public final class ItemDtos {
      *
      * 批次 32（D53，契约 §39.2 / 校验第 57 条）加 `healAmount`：**0 或空 = 不治疗**（归一化后落 0），
      * 1~999；**仅 CONSUMABLE 可 > 0**，其它类型必须 0 / 空。
+     *
+     * 批次 37（契约 §44.4 / 校验第 62 条）加 `weaponDamage`：同一条归一化 / 校验写法——
+     * 缺省按 0 读、0~999；**仅 WEAPON 可 > 0**，其它类型填正数 → `40000`。
      */
     public record SaveItemRequest(
             String itemName,
@@ -60,6 +63,7 @@ public final class ItemDtos {
             String itemDesc,
             String effectDesc,
             Integer healAmount,
+            Integer weaponDamage,
             Integer stackable,
             Integer isCurrency,
             List<ItemEffectInput> effects) {
@@ -75,6 +79,10 @@ public final class ItemDtos {
      *
      * 批次 32（D53，契约 §39.3）加 `healAmount`（按列顺序落在 `effectDesc` 与 `stackable` 之间），
      * 共 15 项。旧数据该列为 NULL → 响应里是 `null`（= 不治疗，与 0 同义；写入口会归一化）。
+     *
+     * 批次 37（契约 §44.4）加 `weaponDamage`（按列顺序落在 `healAmount` 与 `stackable` 之间），
+     * 共 16 项。它**统一返回归一化后的整数**：旧数据该列为 NULL 时响应是 `0`（= 无加成），
+     * 前端不必区分 `null` 与 0。
      */
     public record ItemView(
             String itemId,
@@ -86,6 +94,7 @@ public final class ItemDtos {
             String itemDesc,
             String effectDesc,
             Integer healAmount,
+            Integer weaponDamage,
             Integer stackable,
             Integer isCurrency,
             String status,
@@ -97,7 +106,10 @@ public final class ItemDtos {
             return new ItemView(
                     item.getItemId(), item.getItemName(), item.getItemType(), item.getArmorPart(),
                     item.getVolume(), item.getCapacity(), item.getItemDesc(), item.getEffectDesc(),
-                    item.getHealAmount(), item.getStackable(), item.getIsCurrency(), item.getStatus(),
+                    item.getHealAmount(),
+                    // 视图口径：NULL → 0（契约 §44.4「视图统一返回归一化后的整数」）
+                    item.getWeaponDamage() == null ? 0 : item.getWeaponDamage(),
+                    item.getStackable(), item.getIsCurrency(), item.getStatus(),
                     effects, item.getCreatedAt(), item.getUpdatedAt());
         }
     }

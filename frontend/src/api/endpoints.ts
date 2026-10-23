@@ -1050,11 +1050,12 @@ export const battleApi = {
    * - `SKILL_CAST`：`actorCampaignCharacterId` / `targetCampaignCharacterId` / `skillId` 必填
    *   （技能须由行动者角色**已装配**，且定义 `buffDurationRounds ≥ 1` 且有可施放效果行）。
    * 返回该次行动的结果（`ITEM_USE` 带 `itemId` 与目标治疗前后生命值）。
+   * 批次 37（契约 §44.3）再扩 `WEAPON_DAMAGE`：`characterItemId` **可省略** = 空手（武器修正 0）。
    */
   act: (
     battleId: string,
     body: {
-      actionType: 'MOVE' | 'SKILL_DAMAGE' | 'ITEM_USE' | 'SKILL_CAST'
+      actionType: 'MOVE' | 'SKILL_DAMAGE' | 'ITEM_USE' | 'SKILL_CAST' | 'WEAPON_DAMAGE'
       actorCampaignCharacterId: string
       toRowNo?: number
       toColNo?: number

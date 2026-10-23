@@ -44,8 +44,8 @@ public final class BattleDtos {
     /**
      * 执行一次行动。
      *
-     * `actionType` 只收 `MOVE` / `SKILL_DAMAGE`（批次 8）与批次 32 的 `ITEM_USE` / `SKILL_CAST`；
-     * `WEAPON_DAMAGE` 与别的值都是 `40000`（本批不产出）。
+     * `actionType` 只收 `MOVE` / `SKILL_DAMAGE`（批次 8）、批次 37 的 `WEAPON_DAMAGE`（契约 §44.3）
+     * 与批次 32 的 `ITEM_USE` / `SKILL_CAST`；别的值都是 `40000`。
      * 坐标 / 目标 / 技能 / 物品字段**按行动类型分派**校验，所以都不用 `@NotNull`：
      * 缺字段同样是 `40000`，但判断写在服务层、与 `actionType` 的校验在同一处。
      *
@@ -53,6 +53,10 @@ public final class BattleDtos {
      * - `ITEM_USE` 用 {@code characterItemId}（新增；行动者角色卡身上的消耗品）；
      * - `SKILL_CAST` 用既有 {@code skillId}（行动者角色已装配的技能）；
      * - 两者都要求 {@code targetCampaignCharacterId}（目标可以是「不可战斗」的参战者，但不能已退出）。
+     *
+     * 批次 37（契约 §44.3）：`WEAPON_DAMAGE` 也要求 {@code targetCampaignCharacterId}；
+     * {@code characterItemId} **可省**（省 = 空手、武器修正按 0），给了才校验
+     * 「行动者身上的 HELD 武器 + 已装备在左右手槽 + 定义启用」。
      */
     public record BattleActionRequest(
             @jakarta.validation.constraints.NotBlank String actionType,
@@ -171,9 +175,12 @@ public final class BattleDtos {
     /**
      * 行动结果视图（契约 §16.2 / §39.3）：不适用本行动的字段都是 `null`。
      *
-     * 批次 32 加 `itemId`：**仅 `ITEM_USE` 非空**（其它行动 `null`）；
+     * 批次 32 加 `itemId`：`ITEM_USE` 非空（使用物品行动）；
      * `ITEM_USE` 的 `healthBefore` / `healthAfter` 填**目标**治疗前后的生命值，
      * `damageValue` / `hit*` 仍为 `null`。
+     *
+     * 批次 37（契约 §44.3）：`WEAPON_DAMAGE` 也填 `itemId`（所用武器的定义 ID；**空手 `null`**），
+     * 命中 / 伤害 / 生命字段与 `SKILL_DAMAGE` 同形——未命中时伤害相关字段全 `null`。
      */
     public record BattleActionView(
             String actionId,

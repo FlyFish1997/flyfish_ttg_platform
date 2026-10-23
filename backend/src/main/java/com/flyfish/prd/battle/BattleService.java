@@ -9,6 +9,9 @@ import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.dict.DictService;
 import com.flyfish.prd.item.CharAttrs;
+import com.flyfish.prd.item.EquipSlots;
+import com.flyfish.prd.item.HoldStatuses;
+import com.flyfish.prd.item.ItemTypes;
 import com.flyfish.prd.item.ItemUseService;
 import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogService;
@@ -38,8 +41,10 @@ import java.util.concurrent.ThreadLocalRandom;
  * 1. **掷骰可复现**：骰值是 `(本场战斗的 random_seed, 第几次掷骰)` 的**纯函数**
  *    （{@link BattleDice}），序号来自**已落库的 `hit_roll` 条数**。所以「重放同一串请求」与
  *    「对账历史骰值」都不依赖进程内状态；
- * 2. **本批恒为 0 的修正**：天赋 / 武器 / 物品修正与技能基础伤害统一从
+ * 2. **本批恒为 0 的修正**：天赋 / 物品修正与技能基础伤害统一从
  *    {@link BattleModifiers#ZERO} 进来（§16.2 第 5 步），算式里留着位置；
+ *    **武器修正是例外**——批次 37 起 `WEAPON_DAMAGE` 从所选武器的 `T_ITEM.weapon_damage` 取值
+ *    （空手 0），`SKILL_DAMAGE` 的武器修正仍按 0（§44.7 效力边界 ⑤：技能公式一字不改）；
  * 3. **格子加成真的被读**：出手方格读 `HIT` / `DAMAGE`、目标格读 `DODGE` / `DAMAGE_REDUCTION`
  *    （`T_ATTR_VALUE`，`owner_type` = `MAP_CELL` 或 `MAP_BUILDING_CELL`，校验第 36 条）——
  *    有落位物化格用落位格，否则用地图底色格；
@@ -68,6 +73,19 @@ import java.util.concurrent.ThreadLocalRandom;
  *   **不触发升级**（经验只累加）；
  * - **战斗移动不重复建筑内外判定**（§12.4 的 `40909`–`40911`）：契约给 `actions` 的错误码表里
  *   没有它们，本批只做「越界 / 不可通行 / 同格占位 / 体力」（§16.2 的字段表逐条）。
+ *
+ * # 批次 37（契约 §44）在这份实现上的增量
+ *
+ * - `execute` 的 `actionType` 再扩一个 `WEAPON_DAMAGE`：`targetCampaignCharacterId` 必填
+ *   （`40000` / `40413` / `40935`），`characterItemId` **可省**（省 = 空手、武器修正 0）；
+ *   给了则必须是行动者角色卡身上 `HELD` 的**启用武器、且已装备在左右手槽**
+ *   （行不存在 / 不属于行动者 → `40416`，其余不合格 → `40000`，§44.3 第 1 步）；
+ * - 命中与 `SKILL_DAMAGE` **同一公式、同一 1d20 序列**（命中判定收拢在 {@link #resolveHit} 一份实现）；
+ * - 伤害 = 武器修正（`weapon_damage`，空手 0）+ 力量 + 精神 − 目标体质 − **目标力量**
+ *   − 目标减伤(0) + 出手格 `DAMAGE` − 目标格 `DAMAGE_REDUCTION`；天赋修正仍按 0。
+ *   与技能伤害的差异只有两处：目标端减项是**目标力量**（技能用目标魅力）、且**没有**「技能情况」基数项；
+ * - **胜负自动判定**的触发条件从「只 `SKILL_DAMAGE`」扩为「`SKILL_DAMAGE` 或 `WEAPON_DAMAGE`」
+ *   （§44.3 第 6 步，含未命中）；判定逻辑本身一字不改，`SKILL_DAMAGE` 行为不变。
  *
  * # 批次 33（D54，契约 §40）在这份实现上的增量
  *
@@ -374,13 +392,14 @@ public class BattleService {
     // ==================== 行动 ====================
 
     /**
-     * 执行一次行动：移动 / 技能伤害（§16.2）或批次 32 的使用物品 / 施放技能（§39.3）。
+     * 执行一次行动：移动 / 技能伤害（§16.2）、批次 37 的武器伤害（§44.3），
+     * 或批次 32 的使用物品 / 施放技能（§39.3）。
      *
      * 批次 31 的**可行动边界**（校验第 54 条）：行动者必须是**在战**（`LEFT` → `40935`）、
      * 且 `round_no > join_round`（中途加入者本回合发起行动 → `40936`），再判「不可战斗」`40916`。
-     * 判定顺序固定 40413 → 40935 → 40936 → 40916，测试按它取码；**四种行动共用这一套**。
+     * 判定顺序固定 40413 → 40935 → 40936 → 40916，测试按它取码；**五种行动共用这一套**。
      *
-     * **胜负自动判定**只在一次 `SKILL_DAMAGE` 行动结算完成后触发（含命中 / 未命中，
+     * **胜负自动判定**在 `SKILL_DAMAGE` 或 `WEAPON_DAMAGE` 行动结算完成后触发（含命中 / 未命中，
      * 只按行动后的 `combat_status` 读）；`ITEM_USE`（回血）与 `SKILL_CAST`（挂增益）不触发。
      */
     @Transactional
@@ -404,6 +423,14 @@ public class BattleService {
             tryAutoFinish(battle, viewerId);                                                          // §38.6
             return action;
         }
+        if (BattleActionTypes.WEAPON_DAMAGE.equals(actionType)) {
+            ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
+            requireActable(actor, battle);                                                            // 40935 / 40936
+            requireFightable(actor);                                                                  // 40916
+            BattleDtos.BattleActionView action = weaponDamage(battle, actor, request);
+            tryAutoFinish(battle, viewerId);                                                          // §44.3 第 6 步
+            return action;
+        }
         if (BattleActionTypes.ITEM_USE.equals(actionType)) {
             ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
             requireActable(actor, battle);                                                            // 40935 / 40936
@@ -416,10 +443,10 @@ public class BattleService {
             requireFightable(actor);                                                                  // 40916
             return skillCast(battle, actor, request);                                                 // §39.5
         }
-        // WEAPON_DAMAGE 本批不产出；其余码值也不收（§16.2 字段表 / §16.5 → 40000）
+        // 其余码值不分派（§16.2 字段表 / §16.5 → 40000）
         throw new BizException(ErrorCode.PARAM_INVALID,
-                "actionType 只接受 MOVE / SKILL_DAMAGE / ITEM_USE / SKILL_CAST"
-                        + "（WEAPON_DAMAGE 本批不产出），收到 " + request.actionType());
+                "actionType 只接受 MOVE / SKILL_DAMAGE / WEAPON_DAMAGE / ITEM_USE / SKILL_CAST，收到 "
+                        + request.actionType());
     }
 
     /** 战斗中移动：越界 `40003` → 不可通行 `40009` → 同格占位 `40913` → 体力 `40915`。 */
@@ -521,27 +548,20 @@ public class BattleService {
         CellBonus attackerCell = cellBonus(actor.characterId(), battle.getMapId());
         CellBonus defenderCell = cellBonus(target.characterId(), battle.getMapId());
 
-        // ---- 第 1 步：命中值 ----
-        int hitValue = BASE_HIT_VALUE
-                + attacker.agility() + attacker.strength() + attacker.charm()      // 敏捷 / 力量 / 魅力修正
-                - defender.agility()                                              // 目标敏捷修正（躲避）
-                + attackerCell.hit() - defenderCell.dodge();                      // 格子加成
-
-        // ---- 第 2 步：掷 1d20（可复现）----
-        int seed = battle.getRandomSeed() == null ? 0 : battle.getRandomSeed();
-        int rollIndex = (int) actionRepository.countByBattleIdAndHitRollIsNotNull(battle.getBattleId()) + 1;
-        int hitRoll = BattleDice.roll(seed, rollIndex);
-        boolean hit = hitRoll <= hitValue;
+        // ---- 第 1–2 步：命中值 + 掷 1d20 ----
+        // 与 WEAPON_DAMAGE 共用同一份实现（{@link #resolveHit}）：契约 §44.3 第 2 步要求两者
+        // **同一公式、同一 1d20 序列**；公式本身一个字不改。
+        HitResult hit = resolveHit(battle, attacker, defender, attackerCell, defenderCell);
 
         LocalDateTime now = LocalDateTime.now();
         BattleActionEntity action = newAction(battle, BattleActionTypes.SKILL_DAMAGE, actor, now);
         action.setTargetParticipantId(target.participantId());
         action.setSkillId(skillId);
-        action.setHitValue(hitValue);
-        action.setHitRoll(hitRoll);
-        action.setIsHit(hit ? 1 : 0);
+        action.setHitValue(hit.hitValue());
+        action.setHitRoll(hit.hitRoll());
+        action.setIsHit(hit.hit() ? 1 : 0);
 
-        if (hit) {
+        if (hit.hit()) {
             // ---- 第 3 步：伤害 ----
             int damageValue = modifiers.skillBaseDamage()          // 技能情况（技能自身基础伤害，本批 0）
                     + modifiers.talentModifier()                   // 天赋修正（本批 0）
@@ -570,6 +590,150 @@ public class BattleService {
 
         actionRepository.save(action);
         return BattleDtos.BattleActionView.of(action);
+    }
+
+    // ==================== 武器伤害（批次 37 / §44.3） ====================
+
+    /**
+     * 武器伤害（契约 §44.3，规则正本 §3.5 的「武器伤害」行）：
+     *
+     * 1. `targetCampaignCharacterId` 必填（`40000`）；目标必须是本战斗参战者（`40413`）且未退出（`40935`）；
+     * 2. `characterItemId` **可省** = 空手（武器修正按 0，用户 2026-10-24 拍板）；给了则必须是
+     *    行动者角色卡身上的 `HELD` 行（不存在 / 不属于行动者 → `40416`），且定义**启用**、
+     *    **类型武器**、**已装备在左右手槽**（其余不合格 → `40000`，{@link #requireHeldWeapon}）；
+     * 3. 命中与 `SKILL_DAMAGE` **同一公式、同一 1d20 序列**（{@link #resolveHit}）；
+     * 4. 伤害 = 天赋修正(0) + **武器修正（`weapon_damage`，空手 0）** + 力量 + 精神
+     *    − 目标体质 − **目标力量** − 目标减伤(0) + 出手格 `DAMAGE` − 目标格 `DAMAGE_REDUCTION`。
+     *    与技能伤害的差异只有两处：目标端减项是**目标力量**（技能用目标魅力）、且**没有**
+     *    「技能情况」基数项；
+     * 5. 写 `T_BATTLE_ACTION`（`item_id` = 武器定义 ID，空手留空）；命中才扣血、
+     *    生命 ≤ 0 → 本战役 `UNFIGHTABLE`；未命中时伤害 / 生命字段全 `null`；
+     * 6. 结算完成后（**含未命中**）由调用方触发胜负自动判定（§44.3 第 6 步）。
+     */
+    private BattleDtos.BattleActionView weaponDamage(BattleEntity battle, ParticipantRef actor,
+                                                     BattleDtos.BattleActionRequest request) {
+        String targetCampaignCharacterId = request.targetCampaignCharacterId();
+        if (targetCampaignCharacterId == null || targetCampaignCharacterId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "WEAPON_DAMAGE 必须给 targetCampaignCharacterId");
+        }
+        ParticipantRef target = requireParticipant(battle.getBattleId(), targetCampaignCharacterId);   // 40413
+        requireNotLeft(target);                                                                        // 40935
+
+        // 「省略 = 空手」：只有 NULL 算省略；空串是"给了但查不到这条持有行"，按契约落 40416。
+        String characterItemId = request.characterItemId();
+        WeaponRef weapon = characterItemId == null
+                ? WeaponRef.EMPTY_HAND
+                : requireHeldWeapon(actor.characterId(), characterItemId);                             // 40416 / 40000
+
+        // 天赋修正 / 目标减伤仍按本批口径取 0（接口留位）；武器修正从所选武器定义来，空手按 0
+        BattleModifiers modifiers = BattleModifiers.ZERO;
+        CharacterStats attackerStats = requireStats(actor.characterId());
+        CharacterStats defenderStats = requireStats(target.characterId());
+        EffectiveAttrs attacker = effectiveAttrs(battle.getBattleId(), actor.participantId(),
+                actor.characterId(), attackerStats);
+        EffectiveAttrs defender = effectiveAttrs(battle.getBattleId(), target.participantId(),
+                target.characterId(), defenderStats);
+        CellBonus attackerCell = cellBonus(actor.characterId(), battle.getMapId());
+        CellBonus defenderCell = cellBonus(target.characterId(), battle.getMapId());
+
+        HitResult hit = resolveHit(battle, attacker, defender, attackerCell, defenderCell);
+
+        LocalDateTime now = LocalDateTime.now();
+        BattleActionEntity action = newAction(battle, BattleActionTypes.WEAPON_DAMAGE, actor, now);
+        action.setTargetParticipantId(target.participantId());
+        action.setItemId(weapon.itemId());   // 空手留空；未命中也要记下用的是哪把武器
+        action.setHitValue(hit.hitValue());
+        action.setHitRoll(hit.hitRoll());
+        action.setIsHit(hit.hit() ? 1 : 0);
+
+        if (hit.hit()) {
+            int damageValue = modifiers.talentModifier()                   // 天赋修正（本批 0）
+                    + weapon.damage()                                      // 武器修正（weapon_damage；空手 0）
+                    + attacker.strength() + attacker.spirit()              // 力量修正 + 精神修正
+                    - defender.constitution() - defender.strength()        // 目标体质 / **目标力量**（技能是魅力）
+                    - modifiers.targetDamageReduction()                    // 目标减伤（本批 0）
+                    + attackerCell.damage() - defenderCell.damageReduction();
+
+            int healthBefore = defenderStats.healthPoint() == null ? 0 : defenderStats.healthPoint();
+            int healthAfter = healthBefore - damageValue;
+            jdbc.update("update public.t_character set health_point = ?, updated_at = ? where character_id = ?",
+                    healthAfter, now, target.characterId());
+            if (healthAfter <= 0) {
+                // 与技能伤害同口径：「不可战斗」按**战役**记（决策 34）
+                jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
+                                + " where campaign_character_id = ?",
+                        CombatStatuses.UNFIGHTABLE, now, target.campaignCharacterId());
+            }
+            action.setDamageValue(damageValue);
+            action.setHealthBefore(healthBefore);
+            action.setHealthAfter(healthAfter);
+        }
+
+        actionRepository.save(action);
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    /**
+     * 命中判定：`10 + 敏捷 + 力量 + 魅力 − 目标敏捷 + 出手格 HIT − 目标格 DODGE`，
+     * 再按「本场种子 + 已落库命中骰条数 + 1」掷 1d20，`hitRoll ≤ hitValue` 即命中。
+     *
+     * 技能伤害与武器伤害**共用这一份**（契约 §44.3 第 2 步要求两者同一公式、同一 1d20 序列）；
+     * 只把「算命中值」与「取第几次骰值」这两步从两个方法里收拢到一处，公式与比较方向一字不改。
+     */
+    private HitResult resolveHit(BattleEntity battle, EffectiveAttrs attacker, EffectiveAttrs defender,
+                                 CellBonus attackerCell, CellBonus defenderCell) {
+        int hitValue = BASE_HIT_VALUE
+                + attacker.agility() + attacker.strength() + attacker.charm()      // 敏捷 / 力量 / 魅力修正
+                - defender.agility()                                              // 目标敏捷修正（躲避）
+                + attackerCell.hit() - defenderCell.dodge();                      // 格子加成
+
+        // 骰值 = (本场战斗的 random_seed, 第几次掷骰) 的纯函数；序号取已落库的 hit_roll 条数 + 1
+        int seed = battle.getRandomSeed() == null ? 0 : battle.getRandomSeed();
+        int rollIndex = (int) actionRepository.countByBattleIdAndHitRollIsNotNull(battle.getBattleId()) + 1;
+        int hitRoll = BattleDice.roll(seed, rollIndex);
+        return new HitResult(hitValue, hitRoll, hitRoll <= hitValue);
+    }
+
+    /**
+     * 校验 `characterItemId` 指向的是**行动者角色卡身上、已装备在左右手槽的启用武器**
+     * （契约 §44.3 第 1 步）。
+     *
+     * 判定顺序固定：行不存在 / 不属于行动者 → `40416`；其余（不是持有中、定义停用或不存在、
+     * 不是武器、不在左右手槽）→ `40000`——契约只给了这两个码，不另造 `40415` / `40018`。
+     */
+    private WeaponRef requireHeldWeapon(String characterId, String characterItemId) {
+        WeaponRow row = jdbc.query(
+                "select ci.character_id, ci.item_id, ci.equip_slot, ci.status,"
+                        + " i.item_type, i.status as item_status, i.weapon_damage"
+                        + " from public.t_character_item ci"
+                        + " left join public.t_item i on i.item_id = ci.item_id"
+                        + " where ci.character_item_id = ?",
+                rs -> rs.next() ? new WeaponRow(
+                        rs.getString("character_id"), rs.getString("item_id"),
+                        rs.getString("equip_slot"), rs.getString("status"),
+                        rs.getString("item_type"), rs.getString("item_status"),
+                        rs.getObject("weapon_damage", Integer.class)) : null,
+                characterItemId);
+        if (row == null || characterId == null || !characterId.equals(row.characterId())) {
+            throw new BizException(ErrorCode.CHARACTER_ITEM_NOT_FOUND,
+                    "characterItemId 指向的物品记录不存在，或不属于行动者");                     // 40416
+        }
+        if (!HoldStatuses.HELD.equals(row.status())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "选中的物品不是「持有中」状态");      // 40000
+        }
+        if (!STATUS_ENABLED.equals(row.itemStatus())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "选中的武器定义不存在或已停用");       // 40000
+        }
+        if (!ItemTypes.WEAPON.equals(row.itemType())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "选中的物品不是武器");                // 40000
+        }
+        if (!EquipSlots.LEFT_HAND.equals(row.equipSlot())
+                && !EquipSlots.RIGHT_HAND.equals(row.equipSlot())) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "选中的武器没有装备在左手 / 右手槽");                                        // 40000
+        }
+        return new WeaponRef(row.itemId(), row.weaponDamage() == null ? 0 : row.weaponDamage());
     }
 
     // ==================== 使用物品 / 施放技能（批次 32 / §39.3） ====================
@@ -630,7 +794,7 @@ public class BattleService {
      *    `remaining_rounds` = 定义值；**同一技能重复施放叠加新行、不合并**）；
      * 5. 写 `T_BATTLE_ACTION`：`action_type = SKILL_CAST`、`skill_id`、`actor/target`，伤害 / 生命留空。
      *
-     * **不触发胜负自动判定**（§38.6：只有 `SKILL_DAMAGE` 触发）。
+     * **不触发胜负自动判定**（§38.6 / §44.3：只有技能伤害与武器伤害触发）。
      */
     private BattleDtos.BattleActionView skillCast(BattleEntity battle, ParticipantRef actor,
                                                   BattleDtos.BattleActionRequest request) {
@@ -862,14 +1026,15 @@ public class BattleService {
     // ==================== 胜负自动判定 + 经验结算（批次 31 / §38.6–§38.7） ====================
 
     /**
-     * 一次 `SKILL_DAMAGE` 行动结算完成后尝试自动判定（契约 §38.6）：
+     * 一次 `SKILL_DAMAGE` 或 `WEAPON_DAMAGE` 行动结算完成后尝试自动判定
+     * （契约 §38.6；批次 37 / §44.3 第 6 步把触发条件从「只 `SKILL_DAMAGE`」扩为「两种伤害行动」）：
      *
      * - 一方 = 参战者角色卡的 `CHARACTER_KIND`（`NPC` / `PLAYER`）；
      * - **只有在战（非 LEFT）参战者参与判定**；**双方在战者都 ≥ 1** 才判；
      * - 某方在战者全部 `UNFIGHTABLE` → 另一方胜；双方同时全灭 → `DRAW`；
      * - 一方无在战者（全退出）**不自动判**（效力边界 ⑥，保留店家手动 `finish`）。
      *
-     * 判定成立时**同事务**结束战斗并结算经验。
+     * 判定逻辑本身一字不改；判定成立时**同事务**结束战斗并结算经验。
      */
     private void tryAutoFinish(BattleEntity battle, String operatorId) {
         List<RosterRow> roster = rosterOf(battle.getBattleId());
@@ -1672,6 +1837,24 @@ public class BattleService {
      */
     private record CharacterStats(Integer level, int strength, int constitution, int spirit, int agility, int charm,
                                   Integer healthPoint) {
+    }
+
+    /** 一次命中判定的结果：命中值 / 1d20 骰值 / 是否命中（技能伤害与武器伤害共用，见 {@link #resolveHit}）。 */
+    private record HitResult(int hitValue, int hitRoll, boolean hit) {
+    }
+
+    /**
+     * 武器伤害选中的武器：定义 ID（写 `T_BATTLE_ACTION.item_id`）+ 归一化后的武器修正。
+     * 空手用一个 `itemId = null`、修正 0 的常量表示（不是"没选"，而是"选了空手"）。
+     */
+    private record WeaponRef(String itemId, int damage) {
+
+        static final WeaponRef EMPTY_HAND = new WeaponRef(null, 0);
+    }
+
+    /** 一条持有行 + 它引用的物品定义（武器伤害校验用；定义缺失时后三列为 NULL）。 */
+    private record WeaponRow(String characterId, String itemId, String equipSlot, String status,
+                             String itemType, String itemStatus, Integer weaponDamage) {
     }
 
     /**

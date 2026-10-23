@@ -69,7 +69,7 @@ comment on table public.t_battle_action is '行动记录（一场战斗里每一
 comment on column public.t_battle_action.action_id is '行动记录ID';
 comment on column public.t_battle_action.battle_id is '所属战斗（存战斗的 battle_id）';
 comment on column public.t_battle_action.round_no is '第几回合（从 1 起，与行动发生时战斗的回合号一致）';
-comment on column public.t_battle_action.action_type is '行动类型：移动 / 技能伤害 / 武器伤害（取字典 BATTLE_ACTION_TYPE；批次 8 只产出移动与技能伤害）';
+comment on column public.t_battle_action.action_type is '行动类型：移动 / 技能伤害 / 武器伤害 / 使用物品 / 施放技能（取字典 BATTLE_ACTION_TYPE；批次 8 起产出移动与技能伤害，批次 32 起产出使用物品与施放技能，批次 37 起产出武器伤害）';
 comment on column public.t_battle_action.actor_participant_id is '行动者（存参战者表的 participant_id）';
 comment on column public.t_battle_action.target_participant_id is '目标（存参战者表的 participant_id；移动与无目标行动留空）';
 comment on column public.t_battle_action.from_row_no is '移动起点行号（非移动行动留空）';
@@ -78,11 +78,11 @@ comment on column public.t_battle_action.to_row_no is '移动终点行号（非�
 comment on column public.t_battle_action.to_col_no is '移动终点列号（非移动行动留空）';
 comment on column public.t_battle_action.stamina_cost is '本次移动消耗的体力点（= 进入的目标格的 move_cost；非移动行动留空）';
 comment on column public.t_battle_action.skill_id is '使用的技能（存技能表的 skill_id；技能伤害 / 施放技能行动填写，其余留空）';
-comment on column public.t_battle_action.item_id is '使用的物品（存物品表的 item_id；使用物品行动填写，其余留空）';
+comment on column public.t_battle_action.item_id is '使用的物品（存物品表的 item_id；使用物品行动、以及武器伤害行动所选武器填写，其余留空。批次 37 起武器伤害也填此列）';
 comment on column public.t_battle_action.hit_value is '命中值（10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正，再加格子加成；非攻击行动留空）';
 comment on column public.t_battle_action.hit_roll is '命中骰值（用本场战斗的 random_seed 掷出并写入，重放时逐值对齐；非攻击行动留空）';
 comment on column public.t_battle_action.is_hit is '是否命中：0 未命中 / 1 命中（非攻击行动留空）';
-comment on column public.t_battle_action.damage_value is '伤害值（技能基础伤害 + 各修正 − 目标各减免；未命中或非攻击行动留空）';
+comment on column public.t_battle_action.damage_value is '伤害值（技能伤害 = 技能基础伤害 + 各修正 − 目标各减免；武器伤害 = 武器 weapon_damage + 各修正 − 目标各减免；未命中或非攻击行动留空）';
 comment on column public.t_battle_action.health_before is '目标受击前的生命值（非攻击行动留空）';
 comment on column public.t_battle_action.health_after is '目标受击后的生命值（归零即把该角色在本战役置为「不可战斗」；非攻击行动留空）';
 comment on column public.t_battle_action.created_at is '行动发生时间';

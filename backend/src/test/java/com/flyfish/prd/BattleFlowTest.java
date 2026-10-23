@@ -439,16 +439,19 @@ class BattleFlowTest extends AbstractApiTest {
 
     // ==================== 参数校验 ====================
 
-    /** `actionType` 只收 `MOVE` / `SKILL_DAMAGE`；`randomSeed` 必须是整数（§16.5 → `40000`）。 */
+    /**
+     * `actionType` 只收契约里的五个码值；`WEAPON_DAMAGE` 缺目标 / 未知码值 / `MOVE` 缺坐标都是 `40000`；
+     * `randomSeed` 必须是整数（§16.5 → `40000`）。
+     */
     @Test
     void actionTypeAndRandomSeedAreValidated() {
         World world = newWorld();
         Duel duel = newDuel(world, 13);
         String path = "/api/battles/" + duel.battleId() + "/actions";
 
+        // 批次 37（契约 §44.3）：WEAPON_DAMAGE 已是真实行动，但 targetCampaignCharacterId 仍必填 → 40000
         Map<String, Object> weapon = body("actionType", "WEAPON_DAMAGE",
-                "actorCampaignCharacterId", duel.actorCc(),
-                "targetCampaignCharacterId", duel.targetCc(), "skillId", duel.skillId());
+                "actorCampaignCharacterId", duel.actorCc());
         assertCode(post(path, weapon, world.token()), HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
         Map<String, Object> unknown = body("actionType", "TELEPORT", "actorCampaignCharacterId", duel.actorCc());
@@ -1348,7 +1351,10 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(logCount("BATTLE_EXP_GRANT", leftCharacter)).isZero();
     }
 
-    /** 自动判定的**触发点**只在实际结算了一次 `SKILL_DAMAGE` 之后（MOVE 不触发，§38.6）。 */
+    /**
+     * 自动判定的**触发点**只在实际结算了一次伤害行动之后（`MOVE` 不触发；批次 37 起
+     * 「伤害行动」= `SKILL_DAMAGE` ∪ `WEAPON_DAMAGE`，§38.6 / §44.3 第 6 步）。
+     */
     @Test
     void autoJudgementOnlyTriggersAfterSkillDamageAction() {
         World world = newWorld();
@@ -1369,7 +1375,8 @@ class BattleFlowTest extends AbstractApiTest {
 
         data(attack(world.token(), mixed.battleId(), mixed.npcCc(), mixed.playerCc(), mixed.skillId()));
         Map<String, Object> detail = detailOf(mixed.battleId(), world.token());
-        assertThat(detail.get("status")).as("一次 SKILL_DAMAGE 结算后触发判定").isEqualTo("FINISHED");
+        assertThat(detail.get("status")).as("一次伤害行动（这里是 SKILL_DAMAGE）结算后触发判定")
+                .isEqualTo("FINISHED");
         assertThat(detail.get("result")).isEqualTo("NPC_WIN");
     }
 

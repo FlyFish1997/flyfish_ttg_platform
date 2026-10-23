@@ -61,6 +61,16 @@ import java.util.Set;
  * 「0 或空 = 不治疗」与「消耗品健康量为 0」是同一件事，所以归一化到 0 而不是保留 null——
  * 前端表单不该把 `null` 与 `0` 当两种「不治疗」。
  *
+ * ## 批次 37：武器伤害（契约 §44.4 / 应用层校验第 62 条）
+ *
+ * 第 **6.6** 步加在治疗量之后，形状与 `heal_amount` 完全一样：`weapon_damage` 缺省按 **0** 读
+ * （「0 或空 = 无加成」归一化成一个值），必须 0~999；**仅 {@code item_type = WEAPON} 可 > 0**，
+ * 其它类型填正数 → `40000`。
+ *
+ * 与下面 `effects` 的「只存不算」不同：**这一列是真的会被战斗读的数值来源**——
+ * `BattleService` 的 `WEAPON_DAMAGE` 行动按 `T_ITEM.weapon_damage` 取「武器修正」。
+ * 它刻意**不进 `T_ATTR_VALUE`**（决策 41）：武器伤害是行动公式里的独立项，不是角色五项属性。
+ *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = ITEM`）
  *
  * 用 {@link JdbcTemplate} 而不是给属性表建 JPA 实体：这张表是**多态**子表
@@ -72,7 +82,8 @@ import java.util.Set;
  * JdbcTemplate 的 SQL 立刻落库，不受 JPA 提交时插入先于删除的影响。
  *
  * ⚠️ **只存不算**（§5.4 第 9 条）：这里写入的数值修正**不参与战斗计算**，
- * `BattleService` 的「物品修正本批取 0」一字不变。
+ * `BattleService` 的「物品修正本批取 0」一字不变。**`weapon_damage` 不在此列**：它是独立的
+ * 「武器修正」项，由 `BattleService` 在武器伤害行动里直接读（批次 37 / §44）。
  */
 @Service
 public class ItemService {
@@ -83,6 +94,9 @@ public class ItemService {
 
     /** 消耗品治疗量上限（批次 32，契约 §39.2：`heal_amount` 0~999）。 */
     private static final int MAX_HEAL_AMOUNT = 999;
+
+    /** 武器伤害上限（批次 37，契约 §44.2 / 校验第 62 条：`weapon_damage` 0~999）。 */
+    private static final int MAX_WEAPON_DAMAGE = 999;
 
     private final ItemRepository itemRepository;
     private final DictService dictService;
@@ -324,6 +338,18 @@ public class ItemService {
                     "只有消耗品能填 healAmount > 0（当前 itemType=" + itemType + "）");
         }
 
+        // 6.6 批次 37（契约 §44.4 / 校验第 62 条）：武器伤害 0~999，且仅武器可 > 0。
+        //     与 healAmount 同一条归一化：缺省按 0 读（「0 或空 = 无加成」只留一个值）。
+        Integer weaponDamage = request.weaponDamage() == null ? 0 : request.weaponDamage();
+        if (weaponDamage < 0 || weaponDamage > MAX_WEAPON_DAMAGE) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "weaponDamage 必须在 0 ~ " + MAX_WEAPON_DAMAGE + " 之间，当前 " + weaponDamage);
+        }
+        if (weaponDamage > 0 && !ItemTypes.WEAPON.equals(itemType)) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "只有武器能填 weaponDamage > 0（当前 itemType=" + itemType + "）");
+        }
+
         // 7. 可堆叠：只收 0 / 1，缺省 0
         Integer stackable = request.stackable();
         if (stackable == null) {
@@ -364,7 +390,8 @@ public class ItemService {
         }
 
         return new ValidItem(itemName, itemType, armorPart, volume, capacity,
-                request.itemDesc(), request.effectDesc(), healAmount, stackable, isCurrency, checked);
+                request.itemDesc(), request.effectDesc(), healAmount, weaponDamage,
+                stackable, isCurrency, checked);
     }
 
     /** 把校验过的值写到实体上（调用前 {@link #validate} 已全部通过）。 */
@@ -377,6 +404,7 @@ public class ItemService {
         item.setItemDesc(valid.itemDesc());
         item.setEffectDesc(valid.effectDesc());
         item.setHealAmount(valid.healAmount());
+        item.setWeaponDamage(valid.weaponDamage());
         item.setStackable(valid.stackable());
         item.setIsCurrency(valid.isCurrency());
     }
@@ -473,6 +501,7 @@ public class ItemService {
             String itemDesc,
             String effectDesc,
             Integer healAmount,
+            Integer weaponDamage,
             Integer stackable,
             Integer isCurrency,
             List<ItemDtos.ItemEffectInput> effects) {

@@ -322,6 +322,100 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         return body;
     }
 
+    // ==================== 批次 37：武器伤害（契约 §44.4 / 校验第 62 条） ====================
+
+    /**
+     * `weaponDamage`：`null` 归一化 0、0~999、**仅武器可 > 0**；视图与库都带这一列。
+     *
+     * 能区分「忘了映射新列」「只判上限没判类型」「视图把 NULL 直接透出（契约要求归一化整数）」。
+     */
+    @Test
+    void weaponDamageIsNormalizedRangedAndRestrictedToWeapons() {
+        String admin = adminToken();
+
+        // ---- 正向：武器带 1~999，落库并在详情 / 列表回显 ----
+        Map<String, Object> sword = weaponBody("带伤害武器-" + suffix);
+        sword.put("weaponDamage", 7);
+        Map<String, Object> created = createItemView(admin, sword);
+        String swordId = created.get("itemId").toString();
+        assertThat(created.get("weaponDamage")).as("视图带 weaponDamage").isEqualTo(7);
+        assertThat(data(get("/api/items/" + swordId, admin)).get("weaponDamage"))
+                .as("详情也带 weaponDamage").isEqualTo(7);
+        assertThat(jdbc.queryForObject("select weapon_damage from public.t_item where item_id = ?",
+                Integer.class, swordId)).as("这一列必须真的落库").isEqualTo(7);
+        assertThat(itemIds(get("/api/items?itemType=WEAPON", admin))).contains(swordId);
+
+        // 缺省 → 归一化 0（「0 或空 = 无加成」，前端不必区分 null / 0）
+        assertThat(createItemView(admin, weaponBody("无伤害武器-" + suffix)).get("weaponDamage"))
+                .isEqualTo(0);
+        // 边界：0 / 999 都可以
+        Map<String, Object> zero = weaponBody("零伤害武器-" + suffix);
+        zero.put("weaponDamage", 0);
+        assertThat(createItemView(admin, zero).get("weaponDamage")).isEqualTo(0);
+        Map<String, Object> max = weaponBody("满伤害武器-" + suffix);
+        max.put("weaponDamage", 999);
+        assertThat(createItemView(admin, max).get("weaponDamage")).isEqualTo(999);
+
+        // ---- 越界 → 40000 ----
+        Map<String, Object> negative = weaponBody("负伤害武器-" + suffix);
+        negative.put("weaponDamage", -1);
+        assertParamInvalid(post("/api/items", negative, admin));
+        Map<String, Object> tooLarge = weaponBody("超上限武器-" + suffix);
+        tooLarge.put("weaponDamage", 1000);
+        assertParamInvalid(post("/api/items", tooLarge, admin));
+
+        // ---- 类型不匹配 → 40000（防具 / 消耗品填出武器伤害） ----
+        Map<String, Object> armor = new HashMap<>();
+        armor.put("itemName", "带伤害防具-" + suffix);
+        armor.put("itemType", "ARMOR");
+        armor.put("armorPart", "HEAD");
+        armor.put("volume", 1);
+        armor.put("weaponDamage", 5);
+        assertParamInvalid(post("/api/items", armor, admin));
+
+        Map<String, Object> potion = new HashMap<>();
+        potion.put("itemName", "带伤害药水-" + suffix);
+        potion.put("itemType", "CONSUMABLE");
+        potion.put("volume", 1);
+        potion.put("weaponDamage", 1);
+        assertParamInvalid(post("/api/items", potion, admin));
+
+        // 非武器填 0 是合法的（契约只约束 > 0；与 healAmount「仅消耗品可 > 0」同一条写法）
+        Map<String, Object> backpackZero = backpackBody("零伤害背包-" + suffix);
+        backpackZero.put("weaponDamage", 0);
+        assertThat(createItemView(admin, backpackZero).get("weaponDamage")).isEqualTo(0);
+
+        // ---- PUT 是整体替换：给了就改，不传就清回 0 ----
+        Map<String, Object> changed = weaponBody("改伤害武器-" + suffix);
+        changed.put("weaponDamage", 9);
+        assertThat(data(put("/api/items/" + swordId, changed, admin)).get("weaponDamage")).isEqualTo(9);
+        assertThat(jdbc.queryForObject("select weapon_damage from public.t_item where item_id = ?",
+                Integer.class, swordId)).isEqualTo(9);
+        assertThat(data(put("/api/items/" + swordId, weaponBody("改回无伤害-" + suffix), admin))
+                .get("weaponDamage")).as("PUT 整体替换：不传 = 0").isEqualTo(0);
+        assertThat(jdbc.queryForObject("select weapon_damage from public.t_item where item_id = ?",
+                Integer.class, swordId)).isEqualTo(0);
+    }
+
+    /**
+     * 旧数据（批次 37 之前建的物品）`weapon_damage` 是 NULL：视图必须返回归一化后的 **0**，
+     * 不是 `null`（契约 §44.4「视图统一返回归一化后的整数」）。
+     */
+    @Test
+    void legacyNullWeaponDamageIsExposedAsZero() {
+        String admin = adminToken();
+        String legacyId = "it_legacy_weapon_" + suffix;
+        jdbc.update("insert into public.t_item "
+                        + "(item_id, item_name, item_type, volume, status, created_at, updated_at) "
+                        + "values (?, ?, 'WEAPON', 1, 'ENABLED', current_timestamp, current_timestamp)",
+                legacyId, "旧武器-" + suffix);
+        assertThat(jdbc.queryForObject("select weapon_damage from public.t_item where item_id = ?",
+                Integer.class, legacyId)).as("这条旧数据的 weapon_damage 是 NULL").isNull();
+
+        assertThat(data(get("/api/items/" + legacyId, admin)).get("weaponDamage"))
+                .as("视图把 NULL 归一化成 0").isEqualTo(0);
+    }
+
     // ==================== B3：列表的启用过滤 ====================
 
     @Test
@@ -471,6 +565,13 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         ResponseEntity<Map> resp = post("/api/items", body, token);
         assertThat(resp.getStatusCode()).as("建物品应当成功：%s", body).isEqualTo(HttpStatus.OK);
         return data(resp).get("itemId").toString();
+    }
+
+    /** 建一件物品并返回完整视图（批次 37 的字段回显用例要直接读响应）。 */
+    private Map<String, Object> createItemView(String token, Map<String, Object> body) {
+        ResponseEntity<Map> resp = post("/api/items", body, token);
+        assertThat(resp.getStatusCode()).as("建物品应当成功：%s", body).isEqualTo(HttpStatus.OK);
+        return data(resp);
     }
 
     private List<String> itemIds(ResponseEntity<Map> resp) {

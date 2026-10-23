@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * | 用例 | 契约 |
  * |---|---|
- * | 物品定义 ×2 | §39.2 / §39.3：`healAmount` 落库、视图 15 项；校验 0~999、**仅消耗品可 > 0**、PUT 整体替换 |
+ * | 物品定义 ×2 | §39.2 / §39.3：`healAmount` 落库、视图 15 项（批次 37 起 16 项，多 `weaponDamage`）；校验 0~999、**仅消耗品可 > 0**、PUT 整体替换 |
  * | 技能定义 | §39.2 / §39.3：`buffDurationRounds` 视图字段；校验 0~99、缺省 0、PUT 整体替换 |
  * | 角色卡技能视图 | §39.3：`CharacterSkillView` 加 `buffDurationRounds` |
  * | 战斗内使用物品 ×6 | §39.3 / §39.4：`ITEM_USE` 行动记录（`item_id` + 目标治疗前后生命值）、治疗封顶、满血仍消耗、堆叠减量到 0 → `REMOVED` 清槽、不可堆叠直接 `REMOVED`、不可用物品 `40018` / `40415` / `40416` |
@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 战斗外使用物品 ×4 | §39.4 第 4–7 条：治疗、`ItemUseView` 全字段、所有未结束战役恢复可战斗（终态不动）、写 `T_OPERATION_LOG`、无战役行只改生命 |
  * | 战斗外技能 ×3 | 批次 32 / §39.5 的扣点与日志 + **批次 34 / §41.4 第 1 条**：扣点后为目标生成 `T_CHARACTER_STATE`（`states`）；不生成战斗增益、不改生命；不消耗点数时点数字段为 null |
  * | 权限矩阵 ×2 | §39.3：卡主 / 该角色进行中战役的店家 → 200；其它人 → `40302`；匿名 → `401`；角色不可见 → `40406` |
- * | 旧行动不回归 | §16.2 / §38.3：`MOVE` / `SKILL_DAMAGE` 与三类权限判定在扩了两种 actionType 后行为不变 |
+ * | 旧行动不回归 | §16.2 / §38.3：`MOVE` / `SKILL_DAMAGE` 与三类权限判定在扩了三种 actionType（批次 37 再加 `WEAPON_DAMAGE`）后行为不变 |
  *
  * # 夹具纪律
  *
@@ -1062,9 +1062,9 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertThat(attack.get("actionType")).isEqualTo("SKILL_DAMAGE");
         assertThat(attack.get("itemId")).isNull();
 
-        // 非法 actionType 仍 40000
+        // 非法 actionType 仍 40000（批次 37 起 WEAPON_DAMAGE 已合法，这里换一个真正不存在的码值）
         assertCode(post("/api/battles/" + duel.battleId() + "/actions", body(
-                        "actionType", "WEAPON_DAMAGE",
+                        "actionType", "TELEPORT",
                         "actorCampaignCharacterId", duel.actorCc(),
                         "toRowNo", 0, "toColNo", 0), world.token()),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);

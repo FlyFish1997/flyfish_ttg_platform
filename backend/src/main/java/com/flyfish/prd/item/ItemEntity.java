@@ -74,6 +74,18 @@ public class ItemEntity {
     @Column(name = "HEAL_AMOUNT")
     private Integer healAmount;
 
+    /**
+     * 武器提供的伤害修正值（批次 37 / 契约 §44.2 / 应用层校验第 62 条）：
+     * **`null` 归一化为 0**（= 无加成）；范围 0~999；**只有 {@code item_type = WEAPON} 可以 > 0**。
+     *
+     * 它**不进 `T_ATTR_VALUE`**（决策 41）：`CHAR_ATTR` 是五项角色属性的码值表，而武器伤害是行动
+     * 公式里的**独立项**，塞进去会污染「有效属性 = 五项之和」的语义。它和 {@link #healAmount}
+     * 是同一种形状——「0 / 空 = 无加成」归一化成一个值，条件跨两列（类型 + 数值），
+     * 数据库不拦，写入口在 {@link ItemService}；读侧只有 {@code BattleService} 的武器伤害行动。
+     */
+    @Column(name = "WEAPON_DAMAGE")
+    private Integer weaponDamage;
+
     /** 0 不可堆叠 / 1 可堆叠。可堆叠物品同一角色只保留一行、数量累加，且不得上槽（Q-29）。 */
     @Column(name = "STACKABLE")
     private Integer stackable;
@@ -176,6 +188,14 @@ public class ItemEntity {
 
     public void setHealAmount(Integer healAmount) {
         this.healAmount = healAmount;
+    }
+
+    public Integer getWeaponDamage() {
+        return weaponDamage;
+    }
+
+    public void setWeaponDamage(Integer weaponDamage) {
+        this.weaponDamage = weaponDamage;
     }
 
     public Integer getStackable() {
