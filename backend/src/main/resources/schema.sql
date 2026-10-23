@@ -581,6 +581,40 @@ create unique index if not exists uq_t_character_position_char_map on public.t_c
 
 create index if not exists idx_t_character_position_02 on public.t_character_position (map_id);
 
+-- ======== t-character-share.json ========
+create table if not exists public.t_character_share (
+    share_id varchar(32) not null,
+    character_id varchar(32),
+    from_user_id varchar(32),
+    to_user_id varchar(32),
+    status varchar(64),
+    used_at timestamp,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_character_share is 'NPC 复制授权（卡主一次性授权同组店家复制自己的 NPC；被使用后置「已使用」，可再次授权）';
+comment on column public.t_character_share.share_id is '授权记录ID';
+comment on column public.t_character_share.character_id is '被授权复制的 NPC 卡（存角色卡的 character_id；玩家角色卡不可复制）';
+comment on column public.t_character_share.from_user_id is '授权者（存用户表的 user_id，通常就是卡主；读取时要求等于当前卡主）';
+comment on column public.t_character_share.to_user_id is '被授权者（存用户表的 user_id；必须是同组店家）';
+comment on column public.t_character_share.status is '状态：有效 / 已使用 / 已撤回（取字典 CHARACTER_SHARE_STATUS）';
+comment on column public.t_character_share.used_at is '被使用时间（复制成功那一刻；未使用为空）';
+comment on column public.t_character_share.created_at is '创建时间';
+comment on column public.t_character_share.updated_at is '最后修改时间';
+comment on column public.t_character_share.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_character_share.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_character_share.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_character_share add constraint if not exists pk_t_character_share primary key (share_id);
+
+create index if not exists idx_t_character_share_01 on public.t_character_share (to_user_id);
+
+create unique index if not exists uq_t_character_share on public.t_character_share (character_id, to_user_id);
+
 -- ======== t-character-skill.json ========
 create table if not exists public.t_character_skill (
     character_skill_id varchar(32) not null,
@@ -1943,6 +1977,21 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_WORLDVIEW_STATUS_DISABLED', 'WORLDVIEW_STATUS', 'DISABLED', '停用', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'WORLDVIEW_STATUS' and item_code = 'DISABLED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_00525f24cebef24be31b68d82a0', 'CHARACTER_SHARE_STATUS', 'ACTIVE', '有效', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_SHARE_STATUS' and item_code = 'ACTIVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CHARACTER_SHARE_STATUS_USED', 'CHARACTER_SHARE_STATUS', 'USED', '已使用', null, 2, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_SHARE_STATUS' and item_code = 'USED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_80f1e551e57d56e1411f1fb1b22', 'CHARACTER_SHARE_STATUS', 'REVOKED', '已撤回', null, 3, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_SHARE_STATUS' and item_code = 'REVOKED');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)

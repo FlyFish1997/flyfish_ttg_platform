@@ -1,0 +1,24 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CHARACTER_SHARE",
+  "tableDesc": "NPC 复制授权（卡主一次性授权同组店家复制自己的 NPC；被使用后置「已使用」，可再次授权）",
+  "fields": [
+    { "name": "share_id", "desc": "授权记录ID", "type": "字符型", "length": 32 },
+    { "name": "character_id", "desc": "被授权复制的 NPC 卡（存角色卡的 character_id；玩家角色卡不可复制）", "type": "字符型", "length": 32 },
+    { "name": "from_user_id", "desc": "授权者（存用户表的 user_id，通常就是卡主；读取时要求等于当前卡主）", "type": "字符型", "length": 32 },
+    { "name": "to_user_id", "desc": "被授权者（存用户表的 user_id；必须是同组店家）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：有效 / 已使用 / 已撤回（取字典 CHARACTER_SHARE_STATUS）", "type": "字符型", "length": 64 },
+    { "name": "used_at", "desc": "被使用时间（复制成功那一刻；未使用为空）", "type": "时间戳" },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["share_id"] },
+  "indexes": [
+    { "fields": ["to_user_id"] },
+    { "name": "uq_t_character_share", "fields": ["character_id", "to_user_id"], "unique": true }
+  ]
+}

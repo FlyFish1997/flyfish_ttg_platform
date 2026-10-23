@@ -121,6 +121,16 @@
       ]
     },
     {
+      "_typeName": "NPC 复制授权状态",
+      "_typeName注意": "一次性授权：有效 = 可复制一次；复制成功即「已使用」（used_at 落库）；撤回 / 放弃 = 已撤回。用掉后可再次授权（复用同一行，回到有效）。",
+      "dictType": "CHARACTER_SHARE_STATUS",
+      "items": [
+        { "itemCode": "ACTIVE", "itemLabel": "有效", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "USED", "itemLabel": "已使用", "sortNo": 2, "colorValue": "#409EFF" },
+        { "itemCode": "REVOKED", "itemLabel": "已撤回", "sortNo": 3, "colorValue": "#909399" }
+      ]
+    },
+    {
       "_typeName": "角色卡状态",
       "_typeName注意": "只有「草稿 / 启用 / 停用」三个与规则无关的码值。「阵亡」「退役」这类是否存在的状态取决于自研规则，等规则文档定稿后在这里加码值即可——表结构不用动。",
       "dictType": "CHARACTER_STATUS",

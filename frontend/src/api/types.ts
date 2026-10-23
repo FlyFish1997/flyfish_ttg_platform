@@ -259,6 +259,27 @@ export interface NpcCharacterView {
 }
 
 /**
+ * NPC 复制授权（批次 36 / 契约 §43）。
+ * **一次性**：复制成功 → `USED`（`usedAt` 落库）；用掉后可再次授权（复用同一行 → `ACTIVE`）。
+ */
+export interface CharacterShareView {
+  shareId: string
+  characterId: string
+  toUserId: string
+  status: string
+  usedAt: string | null
+  createdAt: string | null
+}
+
+/** 「可复制的 NPC」：别人授权给我、且授权 `ACTIVE`。 */
+export interface CopyableNpcView {
+  characterId: string
+  characterName: string
+  ownerId: string
+  shareId: string
+}
+
+/**
  * NPC 建卡请求体（契约 §5 的身份字段 + **§25.2 的数值字段**）。
  *
  * 数值字段**只在建卡时能填**：`PUT /api/npc-characters/{id}` 不收它们（§25.9），

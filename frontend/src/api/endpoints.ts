@@ -24,7 +24,9 @@ import type {
   ChapterView,
   CharacterAbilitiesView,
   CharacterItemsView,
+  CharacterShareView,
   CopyableBuildingView,
+  CopyableNpcView,
   DictGroupView,
   DictItemCreateRequest,
   DictItemUpdateRequest,
@@ -385,7 +387,27 @@ export const npcApi = {
   disable: (characterId: string) => http.post<NpcCharacterView>(`/api/npc-characters/${characterId}/disable`),
 
   transfer: (characterId: string, toUserId: string) =>
-    http.post<NpcCharacterView>(`/api/npc-characters/${characterId}/transfer`, { toUserId })
+    http.post<NpcCharacterView>(`/api/npc-characters/${characterId}/transfer`, { toUserId }),
+
+  /** 批次 36 / 契约 §43：被授权给我复制的 NPC（授权 ACTIVE）。 */
+  listCopyable: () => http.get<CopyableNpcView[]>('/api/copyable-npc-characters'),
+
+  /** 卡主授权给同组店家（一次性；重复授权复用同一行并置回 `ACTIVE`）。 */
+  share: (characterId: string, toUserId: string) =>
+    http.post<CharacterShareView>(`/api/npc-characters/${characterId}/shares`, { toUserId }),
+
+  listShares: (characterId: string) =>
+    http.get<CharacterShareView[]>(`/api/npc-characters/${characterId}/shares`),
+
+  revokeShare: (characterId: string, shareId: string) =>
+    http.post<CharacterShareView>(`/api/npc-characters/${characterId}/shares/${shareId}/revoke`),
+
+  abandonShare: (characterId: string, shareId: string) =>
+    http.post<CharacterShareView>(`/api/npc-characters/${characterId}/shares/${shareId}/abandon`),
+
+  /** 卡主自复制不占授权；被授权者复制成功后该授权置 `USED`。 */
+  copy: (characterId: string) =>
+    http.post<NpcCharacterView>(`/api/npc-characters/${characterId}/copy`)
 }
 
 /**

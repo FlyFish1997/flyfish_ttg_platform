@@ -402,6 +402,20 @@
       "cardinality": "1:1",
       "via": "T_SCENARIO_WORLDVIEW_SNAPSHOT.scenario_id",
       "label": "发布时的世界观快照"
+    },
+    {
+      "parent": "T_CHARACTER",
+      "child": "T_CHARACTER_SHARE",
+      "cardinality": "1:N",
+      "via": "T_CHARACTER_SHARE.character_id",
+      "label": "被授权复制"
+    },
+    {
+      "parent": "T_USER",
+      "child": "T_CHARACTER_SHARE",
+      "cardinality": "1:N",
+      "via": "T_CHARACTER_SHARE.to_user_id",
+      "label": "获得 NPC 复制授权"
     }
   ]
 }
