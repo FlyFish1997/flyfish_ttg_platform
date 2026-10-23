@@ -64,15 +64,23 @@ public class CharacterService {
     private final UserService userService;
     private final ReferenceValidator referenceValidator;
     private final RaceAttrService raceAttrService;
+    /**
+     * 批次 36 收尾（D62-③，契约 §43.4 第 7 条同一做法）：**NPC 转让成功后**把该卡的复制授权行
+     * 全部置 `REVOKED`（数据卫生）。真正的拦截仍是读取时判定（`from_user_id = 当前卡主`），
+     * 所以就算这段没跑，旧授权也不会被当成有效——它只保证授权列表里不留下"显示有效却没用"的行。
+     */
+    private final CharacterShareRepository shareRepository;
 
     public CharacterService(CharacterRepository repository,
                             UserService userService,
                             ReferenceValidator referenceValidator,
-                            RaceAttrService raceAttrService) {
+                            RaceAttrService raceAttrService,
+                            CharacterShareRepository shareRepository) {
         this.repository = repository;
         this.userService = userService;
         this.referenceValidator = referenceValidator;
         this.raceAttrService = raceAttrService;
+        this.shareRepository = shareRepository;
     }
 
     // ---------- 建卡 ----------
@@ -452,6 +460,11 @@ public class CharacterService {
      *
      * 顺序是有意的：**先判卡主**（40302）再校验接收方——否则别人可以拿我的卡去试
      * "这个用户ID存不存在 / 是不是玩家"，等于开了一个探测接口。
+     *
+     * 批次 36 收尾（D62-③）：成功路径在**同一事务**里把该 NPC 的复制授权行全部置 `REVOKED`。
+     * ⚠️ 这是**数据卫生、不是拦截**——有效授权本来就靠读取时判定（`from_user_id = 当前卡主`），
+     * 转让后旧授权自动失效；这段只是让授权列表别留着"显示有效却复制不了"的行
+     * （与批次 35 世界观转让同一条做法）。
      */
     @Transactional
     public CharacterEntity transfer(String characterId, String fromUserId, String toUserId) {
@@ -460,7 +473,19 @@ public class CharacterService {
         userService.requireShopAccount(toUserId);
         character.setUserId(toUserId);
         character.setUpdatedAt(LocalDateTime.now());
+        revokeAllSharesForCharacter(characterId);
         return character;
+    }
+
+    /** 该 NPC 的复制授权行全部置 `REVOKED`（已在 `REVOKED` 的不重复写时间戳）。 */
+    private void revokeAllSharesForCharacter(String characterId) {
+        LocalDateTime now = LocalDateTime.now();
+        for (CharacterShareEntity share : shareRepository.findByCharacterIdOrderByCreatedAtAsc(characterId)) {
+            if (!CharacterShareStatuses.REVOKED.equals(share.getStatus())) {
+                share.setStatus(CharacterShareStatuses.REVOKED);
+                share.setUpdatedAt(now);
+            }
+        }
     }
 
     /**

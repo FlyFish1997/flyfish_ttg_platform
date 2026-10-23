@@ -37,11 +37,30 @@ class CharacterCloneFlowTest extends AbstractApiTest {
 
     // ---------- 契约 §43.5 冻结的错误码（字面量）----------
     private static final int PARAM_INVALID = 40000;
+    private static final int UNAUTHORIZED = 40100;
     private static final int FORBIDDEN = 40300;
     private static final int NOT_OWNER = 40302;
     private static final int CHARACTER_NOT_FOUND = 40406;
     private static final int CHARACTER_NOT_SHARED = 40307;
     private static final int CHARACTER_SHARE_NOT_FOUND = 40427;
+
+    /**
+     * §43.3 的**全部 6 个端点清单**——**唯一一份**，玩家（40300）与匿名（40100）两个权限矩阵共用。
+     *
+     * 路径里的 `{characterId}` / `{shareId}` 在运行时替换为真实 fixture id（避免 401/403 与 404 混淆）；
+     * POST shares 的 body 给能过 `@Valid` 的值——玩家那条路径会先完成参数解析 / `@Valid`、
+     * 再到 `@PreAuthorize`，body 不合法会先被翻成 `40000`。
+     */
+    private static final List<Endpoint> NPC_CLONE_ENDPOINTS = List.of(
+            new Endpoint(HttpMethod.GET, "/api/copyable-npc-characters", null),
+            new Endpoint(HttpMethod.POST, "/api/npc-characters/{characterId}/shares",
+                    body("toUserId", "endpoint-matrix-target")),
+            new Endpoint(HttpMethod.GET, "/api/npc-characters/{characterId}/shares", null),
+            new Endpoint(HttpMethod.POST,
+                    "/api/npc-characters/{characterId}/shares/{shareId}/revoke", null),
+            new Endpoint(HttpMethod.POST,
+                    "/api/npc-characters/{characterId}/shares/{shareId}/abandon", null),
+            new Endpoint(HttpMethod.POST, "/api/npc-characters/{characterId}/copy", null));
 
     /** 契约 §25.4 的数值 17 项——复制必须逐项照抄（顺序与视图一致）。 */
     private static final List<String> NUMERIC_FIELDS = List.of(
@@ -105,6 +124,55 @@ class CharacterCloneFlowTest extends AbstractApiTest {
                 copy.get("characterId"))).isZero();
         assertThat(count("select count(*) from public.t_character_skill where character_id = ?",
                 copy.get("characterId"))).isZero();
+    }
+
+    /**
+     * **空值保持空（白盒）**：用 JdbcTemplate 先把 4 个数值列改成非空（证明复制会照抄），
+     * 再把 `exp` / `profession_exp` / `profession_level` / `mind_point`（一个资源列）置 `NULL`；
+     * 复制后断言副本**同列仍为 `NULL`**（接口层 + H2 双查），其余非空数值列逐项照抄。
+     *
+     * 能区分：复制时把 `null` 写成 0 / 默认值；只抄"看起来有值"的列。
+     */
+    @Test
+    void copyPreservesNullNumbersWhiteBox() {
+        Actor admin = admin();
+        Actor owner = shop(createGroup(admin), "null_numbers");
+        String cardId = createNpc(owner.token(), "空值数值卡");
+
+        // 先制造非空：证明"有值就照抄"
+        jdbc.update("update public.t_character set exp = 100, profession_exp = 50,"
+                + " profession_level = 2, mind_point = 9 where character_id = ?", cardId);
+        Map<String, Object> firstCopy = data(copy(owner.token(), cardId));
+        assertThat(firstCopy.get("exp")).isEqualTo(100);
+        assertThat(firstCopy.get("professionExp")).isEqualTo(50);
+        assertThat(firstCopy.get("professionLevel")).isEqualTo(2);
+        assertThat(firstCopy.get("mindPoint")).isEqualTo(9);
+
+        // 再置 NULL（本用例要钉的状态）：三列 + 一个资源列
+        jdbc.update("update public.t_character set exp = null, profession_exp = null,"
+                + " profession_level = null, mind_point = null where character_id = ?", cardId);
+        List<String> nullableFields = List.of("exp", "professionExp", "professionLevel", "mindPoint");
+        Map<String, Object> source = getNpc(owner.token(), cardId);
+        Map<String, Object> secondCopy = data(copy(owner.token(), cardId));
+
+        for (String field : nullableFields) {
+            assertThat(source.get(field)).as("源卡 %s 已是 NULL", field).isNull();
+            assertThat(secondCopy.get(field)).as("副本 %s 应保持 NULL（不能写成 0 / 默认值）", field).isNull();
+        }
+        for (String field : NUMERIC_FIELDS) {
+            if (!nullableFields.contains(field)) {
+                assertThat(secondCopy.get(field)).as("非空数值列 %s 应逐项照抄", field)
+                        .isEqualTo(source.get(field));
+            }
+        }
+        Map<String, Object> stored = jdbc.queryForMap(
+                "select exp, profession_exp, profession_level, mind_point"
+                        + " from public.t_character where character_id = ?",
+                secondCopy.get("characterId"));
+        assertThat(stored.get("EXP")).as("H2 里副本的 exp 也是 NULL").isNull();
+        assertThat(stored.get("PROFESSION_EXP")).isNull();
+        assertThat(stored.get("PROFESSION_LEVEL")).isNull();
+        assertThat(stored.get("MIND_POINT")).as("H2 里副本的 mind_point 也是 NULL").isNull();
     }
 
     /**
@@ -533,6 +601,34 @@ class CharacterCloneFlowTest extends AbstractApiTest {
                 .as("被拒绝的放弃不改状态").isEqualTo("ACTIVE");
     }
 
+    /**
+     * **放弃的语义边界**（§43.3 / §43.4 第 6 / 7 条）：
+     * ① 卡主调 abandon（他该用 revoke）→ `40302`；
+     * ② **同一个 NPC 的另一个被授权者**（他看得见这张卡、也有一条自己的有效授权）
+     *    去放弃**别人**的授权 → `40406`（只认"这条授权的被授权者本人"）。
+     *
+     * 能区分：把 abandon 写成"任何看得见卡的人都能放弃任意一条授权"。
+     */
+    @Test
+    void otherGranteeCannotAbandonSomeoneElsesShare() {
+        Actor admin = admin();
+        String groupId = createGroup(admin);
+        Actor owner = shop(groupId, "abandon4_owner");
+        Actor first = shop(groupId, "abandon4_first");
+        Actor second = shop(groupId, "abandon4_second");
+        String cardId = createNpc(owner.token(), "放弃边界");
+        String shareOfFirst = shareOk(owner.token(), cardId, first.userId()).get("shareId").toString();
+        // second 也拿一条授权：他能看见这张卡，但不是第一条授权的被授权者
+        shareOk(owner.token(), cardId, second.userId());
+
+        assertError(abandon(owner.token(), cardId, shareOfFirst),
+                HttpStatus.FORBIDDEN, NOT_OWNER, "① 卡主调 abandon");
+        assertError(abandon(second.token(), cardId, shareOfFirst),
+                HttpStatus.NOT_FOUND, CHARACTER_NOT_FOUND, "② 另一个被授权者放弃别人的授权");
+        assertThat(row(shares(owner.token(), cardId), "shareId", shareOfFirst).get("status"))
+                .as("被拒绝的放弃不改状态").isEqualTo("ACTIVE");
+    }
+
     /** 重复授权**幂等复用同一行**：shareId 不变、列表仍 1 行、状态 ACTIVE。 */
     @Test
     void authorizationIsIdempotentReusesRow() {
@@ -740,10 +836,12 @@ class CharacterCloneFlowTest extends AbstractApiTest {
     }
 
     /**
-     * **卡片转让后旧授权自动失效**（读取时判定，§43.4 第 2 条）：旧 share 行仍是 `ACTIVE`，
-     * 但 `from_user_id` 不再是当前卡主 → `copyable` 不再返回、复制 → `40307`；新卡主可自复制。
+     * **卡片转让后旧授权自动失效**（读取时判定，§43.4 第 2 条）：`copyable` 不再返回、复制 → `40307`；
+     * 新卡主可自复制。
      *
-     * 能区分：只在授权时判一次 / 靠转让时顺手清理（清理掩盖了读取时判定）。
+     * 批次 36 收尾（D62-③）：转让成功路径在**同一事务**里把该 NPC 的 share 行全部置 `REVOKED`
+     *（数据卫生）。所以这里同时钉两件事：**接口层**列表看到 `REVOKED`、**H2 里**没有非 `REVOKED` 行。
+     * 拦截仍靠读取时判定——上面两步（copyable 空 / copy 40307）不依赖清理先发生。
      */
     @Test
     void transferredNpcInvalidatesOldAuthorization() {
@@ -754,6 +852,8 @@ class CharacterCloneFlowTest extends AbstractApiTest {
         Actor newOwner = shop(groupId, "transfer_new_owner");
         String cardId = createNpc(original.token(), "会被转让的卡");
         String shareId = shareOk(original.token(), cardId, grantee.userId()).get("shareId").toString();
+        assertThat(row(shares(original.token(), cardId), "shareId", shareId).get("status"))
+                .as("转让前授权是有效的").isEqualTo("ACTIVE");
 
         // 现有转让端点：接收方必须是店家（无组要求）
         assertThat(post("/api/npc-characters/" + cardId + "/transfer",
@@ -764,7 +864,10 @@ class CharacterCloneFlowTest extends AbstractApiTest {
         assertError(copy(grantee.token(), cardId),
                 HttpStatus.FORBIDDEN, CHARACTER_NOT_SHARED, "转让后旧被授权者复制");
         assertThat(row(shares(newOwner.token(), cardId), "shareId", shareId).get("status"))
-                .as("旧 share 行本身仍是 ACTIVE（拦截靠读取时判定，不靠转让清理）").isEqualTo("ACTIVE");
+                .as("转让成功路径顺手把旧授权行置 REVOKED（数据卫生）").isEqualTo("REVOKED");
+        assertThat(count("select count(*) from public.t_character_share"
+                        + " where character_id = ? and status <> 'REVOKED'", cardId))
+                .as("H2 里该 NPC 不应再有任何非 REVOKED 的授权行").isZero();
         assertThat(data(copy(newOwner.token(), cardId)).get("userId"))
                 .as("新卡主可以自复制").isEqualTo(newOwner.userId());
     }
@@ -810,18 +913,68 @@ class CharacterCloneFlowTest extends AbstractApiTest {
     }
 
     // ==================================================================
-    // 四、玩家权限矩阵（§43.3：6 端点全部 40300）
+    // 四、权限矩阵（§43.3：6 端点，玩家 40300 / 匿名 40100）
     // ==================================================================
 
     /**
      * **玩家 `403 / 40300`，6 端点矩阵**（§43.3 权限口径：整组端点都挂
      * `@PreAuthorize(Roles.SHOP_OR_ADMIN)`）。
      *
-     * 反空转三条：清单长 6、无重复、实际执行 6 条——漏一个端点 / 复制条目凑数都会红。
-     * 每条带「方法 + 路径」，红在哪条一眼可见。
+     * 与匿名矩阵**共用同一份清单** `NPC_CLONE_ENDPOINTS`；反空转三条（表长 6 / label 去重 6 /
+     * 实际执行 6 条）在 {@link #assertMatrixShape} 里对两份矩阵各断言一次。
      */
     @Test
     void playerGets40300OnAllSixEndpoints() {
+        MatrixFixture fixture = matrixFixture();
+        assertMatrixShape("玩家");
+        int checked = 0;
+        for (Endpoint endpoint : NPC_CLONE_ENDPOINTS) {
+            ResponseEntity<Map> resp = exchange(endpoint.method(),
+                    endpointPath(endpoint, fixture.characterId(), fixture.shareId()),
+                    endpoint.requestBody(), fixture.player().token());
+            assertError(resp, HttpStatus.FORBIDDEN, FORBIDDEN, "玩家 " + endpoint.label());
+            checked++;
+        }
+        assertThat(checked).as("必须逐条执行全部 6 个端点（防漏测还绿）").isEqualTo(6);
+    }
+
+    /**
+     * **匿名 `401 / 40100`，6 端点矩阵**：与玩家矩阵共用同一份 `NPC_CLONE_ENDPOINTS`。
+     *
+     * 能区分：某个端点漏挂安全链（匿名可读 / 可写）、清单漏一个端点（反空转三条会红）。
+     * 每条失败信息带「方法 + 路径」，红在哪条一眼可见。
+     */
+    @Test
+    void anonymousGets401And40100OnAllSixEndpoints() {
+        MatrixFixture fixture = matrixFixture();
+        assertMatrixShape("匿名");
+        int checked = 0;
+        for (Endpoint endpoint : NPC_CLONE_ENDPOINTS) {
+            ResponseEntity<Map> resp = exchange(endpoint.method(),
+                    endpointPath(endpoint, fixture.characterId(), fixture.shareId()),
+                    endpoint.requestBody(), null);
+            assertError(resp, HttpStatus.UNAUTHORIZED, UNAUTHORIZED, "匿名 " + endpoint.label());
+            checked++;
+        }
+        assertThat(checked).as("必须逐条执行全部 6 个端点（防漏测还绿）").isEqualTo(6);
+    }
+
+    // ==================================================================
+    // 辅助
+    // ==================================================================
+
+    /** 端点表的一项：方法 + 路径模板 + 可空请求体。 */
+    private record Endpoint(HttpMethod method, String path, Map<String, Object> requestBody) {
+        String label() {
+            return method + " " + path;
+        }
+    }
+
+    /** 权限矩阵 fixture：真实 NPC + 一条真实授权 + 一个玩家账号。 */
+    private record MatrixFixture(Actor player, String characterId, String shareId) {
+    }
+
+    private MatrixFixture matrixFixture() {
         Actor admin = admin();
         String groupId = createGroup(admin);
         Actor owner = shop(groupId, "matrix_owner");
@@ -829,39 +982,20 @@ class CharacterCloneFlowTest extends AbstractApiTest {
         Actor player = player(groupId);
         String cardId = createNpc(owner.token(), "权限矩阵");
         String shareId = shareOk(owner.token(), cardId, grantee.userId()).get("shareId").toString();
-
-        record Endpoint(HttpMethod method, String path, Map<String, Object> requestBody) {
-            String label() {
-                return method + " " + path;
-            }
-        }
-        List<Endpoint> endpoints = List.of(
-                new Endpoint(HttpMethod.GET, "/api/copyable-npc-characters", null),
-                new Endpoint(HttpMethod.POST, "/api/npc-characters/" + cardId + "/shares",
-                        body("toUserId", grantee.userId())),
-                new Endpoint(HttpMethod.GET, "/api/npc-characters/" + cardId + "/shares", null),
-                new Endpoint(HttpMethod.POST,
-                        "/api/npc-characters/" + cardId + "/shares/" + shareId + "/revoke", null),
-                new Endpoint(HttpMethod.POST,
-                        "/api/npc-characters/" + cardId + "/shares/" + shareId + "/abandon", null),
-                new Endpoint(HttpMethod.POST, "/api/npc-characters/" + cardId + "/copy", null));
-
-        assertThat(endpoints).as("端点清单必须覆盖 §43.3 全部 6 个端点").hasSize(6);
-        assertThat(endpoints.stream().map(Endpoint::label).distinct().count())
-                .as("端点清单内不得有重复项").isEqualTo(6);
-        int checked = 0;
-        for (Endpoint endpoint : endpoints) {
-            ResponseEntity<Map> resp = exchange(endpoint.method(), endpoint.path(),
-                    endpoint.requestBody(), player.token());
-            assertError(resp, HttpStatus.FORBIDDEN, FORBIDDEN, "玩家 " + endpoint.label());
-            checked++;
-        }
-        assertThat(checked).as("必须逐条执行全部 6 个端点").isEqualTo(6);
+        return new MatrixFixture(player, cardId, shareId);
     }
 
-    // ==================================================================
-    // 辅助
-    // ==================================================================
+    private static void assertMatrixShape(String who) {
+        assertThat(NPC_CLONE_ENDPOINTS).as("%s矩阵：端点清单必须覆盖 §43.3 全部 6 个端点", who).hasSize(6);
+        assertThat(NPC_CLONE_ENDPOINTS.stream().map(Endpoint::label).distinct().count())
+                .as("%s矩阵：端点清单内不得有重复项", who).isEqualTo(6);
+    }
+
+    private static String endpointPath(Endpoint endpoint, String characterId, String shareId) {
+        return endpoint.path()
+                .replace("{characterId}", characterId)
+                .replace("{shareId}", shareId);
+    }
 
     private record Actor(String token, String userId) {
     }
