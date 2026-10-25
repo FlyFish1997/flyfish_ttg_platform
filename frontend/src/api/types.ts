@@ -256,6 +256,13 @@ export interface NpcCharacterView {
   maxStaminaPoint: number | null
   mindPoint: number | null
   professionPoint: number | null
+  // ---- 派生字段 3 项（批次 38 / 契约 §45.3，只读、不落库）----
+  /** 属性上限 = `level × 10`（五项共用）；`level` 为 `null` → `null`。**只展示，本批不做写入校验**。 */
+  attrCap: number | null
+  /** 角色轨「从当前等级升下一级所需」= `100 × level`；`level` 为 `null` → `null`。 */
+  expToNextLevel: number | null
+  /** 职业轨「从当前职业等级升下一级所需」；**无职业 → `null`**；曲线表无启用行 / 表外 → 见契约 §45.5。 */
+  professionExpToNextLevel: number | null
 }
 
 /**
@@ -1420,7 +1427,7 @@ export interface BattleBuffApplyRequest {
   remainingRounds: number
 }
 
-/** 一条经验结算结果（契约 §38.3 `ExpAwardView`，批次 31）。 */
+/** 一条经验结算结果（契约 §38.3 `ExpAwardView`，批次 31；批次 38 加升级结果，§45.3）。 */
 export interface ExpAwardView {
   campaignCharacterId: string
   characterId: string
@@ -1429,6 +1436,14 @@ export interface ExpAwardView {
   expAwarded: number
   /** 结算后的角色经验（`T_CHARACTER.exp`）。 */
   expNow: number
+  /** 本次到账后的角色等级（批次 38）。 */
+  levelAfter: number
+  /** 本次升了几级（0 = 没升；批次 38）。 */
+  levelsGained: number
+  /** 本次到账后的职业等级；**无职业 → `null`**（批次 38）。 */
+  professionLevelAfter: number | null
+  /** 职业轨升了几级；**无职业 → `null`**（批次 38）。 */
+  professionLevelsGained: number | null
 }
 
 /**
@@ -1442,15 +1457,23 @@ export interface BattleFinishView extends BattleView {
   expAwards: ExpAwardView[]
 }
 
-/** 手动经验补发 / 调整的响应（契约 §38.3 `ExpAdjustView`，批次 31）。 */
+/** 手动经验补发（只加）的响应（契约 §38.3 `ExpAdjustView`，批次 31；批次 38 加升级结果，§45.3 / §45.6）。 */
 export interface ExpAdjustView {
   campaignCharacterId: string
   characterId: string
   characterName: string | null
-  /** 本次调整量（可负）。 */
+  /** 本次补发量（**正整数**；批次 38 起 `amount ≤ 0` → `40000`，恒等于请求的 `amount`）。 */
   expAwarded: number
-  /** 调整后的角色经验（`max(0, exp + amount)`）。 */
+  /** 补发后的角色经验（`expBefore + amount`，批次 38 起不再夹取）。 */
   expNow: number
+  /** 本次到账后的角色等级（批次 38）。 */
+  levelAfter: number
+  /** 本次升了几级（0 = 没升；批次 38）。 */
+  levelsGained: number
+  /** 本次到账后的职业等级；**无职业 → `null`**（批次 38）。 */
+  professionLevelAfter: number | null
+  /** 职业轨升了几级；**无职业 → `null`**（批次 38）。 */
+  professionLevelsGained: number | null
 }
 
 /** 战斗详情 = 战斗（10 个字段摊平）+ 参战者。 */
