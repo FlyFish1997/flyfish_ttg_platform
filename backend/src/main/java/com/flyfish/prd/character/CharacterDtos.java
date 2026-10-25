@@ -9,7 +9,7 @@ import java.time.LocalDateTime;
  * **入参里没有 `userId`、没有 `characterKind`、也没有 `status`**——
  * 卡主、类别、状态由服务端决定，绝不让调用方声明（校验第 8 条从根上断掉）。
  *
- * 出参是**身份类 12 项 + 数值 17 项**（批次 17，契约 §25.4）。批次 21（D35，§28.2）起，
+ * 出参是**身份类 12 项 + 数值 17 项 + 派生 3 项**（批次 17，契约 §25.4；派生 3 项批次 38 / §45.3）。批次 21（D35，§28.2）起，
  * 玩家卡与 NPC 卡共用**同一条**数值规则：建卡请求**给了数值就填，没给仍 `null`**——
  * 不带数值的旧请求行为一字不变。请求**入参**里仍然没有 `max_*` 与资源点当前值——
  * 那是服务端推导的（§25.2 末段）。
@@ -196,8 +196,8 @@ public final class CharacterDtos {
     // ---------- 出参（两类卡共用）----------
 
     /**
-     * 角色卡视图：**NPC 与玩家卡共用同一份字段定义**——身份类 12 项 + 数值 17 项
-     * （契约 §5.2 / §14.2 / §25.4）。
+     * 角色卡视图：**NPC 与玩家卡共用同一份字段定义**——身份类 12 项 + 数值 17 项 + 派生 3 项
+     * （契约 §5.2 / §14.2 / §25.4；派生 3 项批次 38 / §45.3）。
      *
      * 名字里的 `Npc` 是历史原因（§5 先落地），**不是"只能给 NPC 用"**：玩家卡接口直接复用它。
      * 为什么不分两个 record：一旦复制成两份，迟早有一份被人加上 `level`、另一份没加，
@@ -206,6 +206,10 @@ public final class CharacterDtos {
      *
      * 数值 17 项的顺序与契约 §25.4 一致：等级 / 职业等级 / 经验 / 职业经验 / 五属性 /
      * 生命（当前 + 上限）/ 精神（当前 + 上限）/ 体力（当前 + 上限）/ 心灵点 / 职业点。
+     *
+     * 派生 3 项（批次 38，**只读、不落库**）追加在末尾：`attrCap` / `expToNextLevel` /
+     * `professionExpToNextLevel`。前两项由等级直接算；第三项要读职业曲线表，所以装配时必须走
+     * {@code CharacterService#viewOf}（**不要在控制器里直接调 {@link #of}**）。
      */
     public record NpcCharacterView(
             String characterId,
@@ -236,21 +240,37 @@ public final class CharacterDtos {
             Integer staminaPoint,
             Integer maxStaminaPoint,
             Integer mindPoint,
-            Integer professionPoint) {
+            Integer professionPoint,
+            Integer attrCap,
+            Integer expToNextLevel,
+            Integer professionExpToNextLevel) {
 
-        public static NpcCharacterView of(CharacterEntity entity) {
+        /**
+         * 装配视图（批次 38 / 契约 §45.3）。两个由等级直接算的派生字段在这里算；
+         * `professionExpToNextLevel` 要读职业曲线表，由调用方（{@code CharacterService#viewOf}）
+         * 经成长服务算好传进来——DTO 不碰数据库，保持它是纯形状。
+         *
+         * `level` 为 `NULL`（建卡没给数值）时：`attrCap` / `expToNextLevel` 都是 `null`
+         * （契约 §45.3 两张表都写明「`level` 为 `null` → `null`」）。
+         */
+        public static NpcCharacterView of(CharacterEntity entity, Integer professionExpToNextLevel) {
+            Integer level = entity.getLevel();
             return new NpcCharacterView(
                     entity.getCharacterId(), entity.getUserId(), entity.getCharacterKind(),
                     entity.getCharacterName(), entity.getGender(), entity.getRaceId(),
                     entity.getProfessionId(), entity.getPortraitUrl(), entity.getBackground(),
                     entity.getStatus(), entity.getCreatedAt(), entity.getUpdatedAt(),
-                    entity.getLevel(), entity.getProfessionLevel(), entity.getExp(),
+                    level, entity.getProfessionLevel(), entity.getExp(),
                     entity.getProfessionExp(), entity.getStrength(), entity.getConstitution(),
                     entity.getSpirit(), entity.getAgility(), entity.getCharm(),
                     entity.getHealthPoint(), entity.getMaxHealthPoint(),
                     entity.getSpiritPoint(), entity.getMaxSpiritPoint(),
                     entity.getStaminaPoint(), entity.getMaxStaminaPoint(),
-                    entity.getMindPoint(), entity.getProfessionPoint());
+                    entity.getMindPoint(), entity.getProfessionPoint(),
+                    // 五项属性共用同一上限 = 等级 × 10；角色轨到下一级 = 100 × 等级
+                    level == null ? null : level * 10,
+                    level == null ? null : level * 100,
+                    professionExpToNextLevel);
         }
     }
 }

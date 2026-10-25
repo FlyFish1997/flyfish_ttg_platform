@@ -950,10 +950,11 @@ export const campaignCharacterApi = {
     ),
 
   /**
-   * **经验补发 / 调整**（契约 **§38.3** 第 5 个新端点，批次 31 · D42；该战役店家 / 管理员）。
+   * **经验补发**（契约 **§38.3** 第 5 个新端点，批次 31 · D42；该战役店家 / 管理员）。
    *
-   * `amount` 整型且**非 0**（否则 `40000`），可为负；`exp = max(0, exp + amount)`；
-   * 写操作日志（`CHAR_EXP_ADJUST`，`detail` 含 amount / reason / expBefore / expAfter）。
+   * 批次 38 / §45.6 起 `amount` **必须是 > 0 的整数**（`≤ 0` → `40000`，**不再支持负数**）；
+   * `expNow = expBefore + amount`；到账后**自动升级**（两轨；回执带 `levelAfter/levelsGained` 等）。
+   * 写操作日志（`CHAR_EXP_ADJUST`，`detail` 含 amount / reason / expBefore / expAfter 与升级字段）。
    * 目标必须是本战役角色卡（否则 `40414`）。返回 {@link ExpAdjustView}。
    */
   adjustExp: (

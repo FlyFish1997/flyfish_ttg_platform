@@ -49,7 +49,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 结束战斗 ×6 | §38.3 / §38.7：可选 `result`（缺省 → `ABORTED` 不结算）、非法值 40000、只结算一次 |
  * | 经验结算 ×3 | §38.7：10 × 系数（15/10/5）+ 等级差修正夹 ±5、对手平均等级向下取整、每人一行 `BATTLE_EXP_GRANT` |
  * | 恢复可战斗 ×3 | §38.3：`FIGHTABLE` + 血量 ≤ 0 置 1、幂等、`BATTLE_COMBAT_RESTORE` 日志、权限 / 40414 |
- * | 经验补发 ×2 | §38.3 / §38.7：`max(0, exp + amount)`、实际生效增量、`CHAR_EXP_ADJUST` 日志、权限 / 40414 |
+ * | 经验补发 ×2 | §38.3 / §38.7 + **批次 38 / §45.6**：`amount` 必须是正整数（负数 → `40000`）、经验只加不夹取、`CHAR_EXP_ADJUST` 日志（含升级前后等级）、权限 / 40414 |
  * | 权限矩阵 | §38.3：读增益按战斗可见性；5 个写端点玩家 `40300`、别的店家 `40302`、匿名 `401` |
  *
  * # 批次 33（D54，契约 §40）新增用例保护哪一条
@@ -1588,11 +1588,12 @@ class BattleFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 经验补发：`exp = max(0, exp + amount)`、写 `CHAR_EXP_ADJUST` 日志；
-     * `expAwarded` = **实际生效增量**（被夹小后与请求的 amount 不同）。
+     * 经验补发（批次 38 / §45.6 收紧）：**只加不减**，`exp = expBefore + amount`（不再 `max(0)` 夹取）；
+     * `expAwarded` 恒等于请求的 `amount`；写 `CHAR_EXP_ADJUST` 日志，detail 追加两轨升级前后等级；
+     * 负数 → `40000`，且经验一个字不改（旧口径「扣到 0」已按 §45.6 撤销）。
      */
     @Test
-    void expAdjustClampsAtZeroAndWritesAuditLog() {
+    void expAdjustAddsOnlyAndWritesAuditLog() {
         World world = newWorld();
         Duel duel = newDuel(world, 174);
         jdbc.update("update public.t_character set exp = 10 where character_id = ?", duel.actorCharacter());
@@ -1601,20 +1602,27 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(adjusted.get("campaignCharacterId")).isEqualTo(duel.actorCc());
         assertThat(adjusted.get("characterId")).isEqualTo(duel.actorCharacter());
         assertThat(adjusted.get("characterName")).isNotNull();
-        assertThat(adjusted.get("expAwarded")).isEqualTo(5);
+        assertThat(adjusted.get("expAwarded")).as("§45.6：恒等于请求的 amount").isEqualTo(5);
         assertThat(adjusted.get("expNow")).isEqualTo(15);
+        assertThat(adjusted.get("levelAfter")).as("15 经验不够升 2 级（门槛 100）").isEqualTo(1);
+        assertThat(adjusted.get("levelsGained")).isEqualTo(0);
+        assertThat(adjusted.get("professionLevelAfter")).as("无职业").isNull();
+        assertThat(adjusted.get("professionLevelsGained")).as("无职业").isNull();
         assertThat(expOf(duel.actorCharacter())).isEqualTo(15);
         assertThat(logCount("CHAR_EXP_ADJUST", duel.actorCc())).isEqualTo(1);
         assertThat(lastLogDetail("CHAR_EXP_ADJUST", duel.actorCc()))
                 .contains("\"amount\":5")
                 .contains("\"reason\":\"补发奖励\"")
                 .contains("\"expBefore\":10")
-                .contains("\"expAfter\":15");
+                .contains("\"expAfter\":15")
+                .contains("\"levelBefore\":1")
+                .contains("\"levelAfter\":1");
 
-        Map<String, Object> clamped = data(adjustExp(world.token(), world.campaignId(), duel.actorCc(), -100, "扣回"));
-        assertThat(clamped.get("expAwarded")).as("实际生效增量 = 0 − 15").isEqualTo(-15);
-        assertThat(clamped.get("expNow")).isEqualTo(0);
-        assertThat(expOf(duel.actorCharacter())).isZero();
+        // 批次 38（§45.6）：负数不再扣经验 → 40000，且经验一个字不改
+        assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), -100, "扣回"),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertThat(expOf(duel.actorCharacter())).as("被拒的负数补发不改经验").isEqualTo(15);
+        assertThat(logCount("CHAR_EXP_ADJUST", duel.actorCc())).as("被拒的补发不写日志").isEqualTo(1);
 
         // exp 未初始化（NULL）按 0 读
         jdbc.update("update public.t_character set exp = null where character_id = ?", duel.actorCharacter());
@@ -1623,7 +1631,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(fromNull.get("expNow")).isEqualTo(7);
     }
 
-    /** 经验补发的校验：`amount` 缺失 / 0 / 非整数 → `40000`；别战役角色卡 `40414`；权限矩阵。 */
+    /** 经验补发的校验：`amount` 缺失 / 非整数 / **0 / 负数** → `40000`；别战役角色卡 `40414`；权限矩阵。 */
     @Test
     void expAdjustRejectsInvalidAmountAndForeignTarget() {
         World world = newWorld();
@@ -1632,6 +1640,9 @@ class BattleFlowTest extends AbstractApiTest {
         assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), null, null),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
         assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), 0, null),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        // 批次 38 / §45.6：负数不再合法（旧口径「可为负、夹到 0」已撤销）
+        assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), -1, null),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
         assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), "abc", null),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);

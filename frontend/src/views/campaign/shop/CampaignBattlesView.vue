@@ -24,11 +24,13 @@ import type {
   CampaignView,
   CharacterItemView,
   CharacterSkillView,
+  ExpAwardView,
   ItemView,
   MapView
 } from '../../../api/types'
 import { dict } from '../../../stores/dict'
 import { auth } from '../../../stores/auth'
+import { levelUpLabel, professionLevelUpLabel } from '../../character/progressDisplay'
 
 /**
  * 战斗控制台（店家侧，契约 §16 + **批次 31 · §38**）。
@@ -53,6 +55,9 @@ import { auth } from '../../../stores/auth'
  *    含「空手」）→ 目标参战者。**空手 = 不传 `characterItemId`**（契约：省略即武器修正 0，不是错误）；
  *    结果区照 `BattleActionView` 显示命中值 / 骰值 / 是否命中 / 伤害 / 目标生命前后。
  *    本页**不自己算**命中与伤害：公式只在后端一处，前端只把响应原样展示（避免两个真源）。
+ * 8. **批次 38 的升级回执**（§45.3 ② / §45.4）：本页「结束战斗」的经验明细追加每人的升级结果
+ *    （`levelsGained` / `professionLevelsGained` → 「等级 1 → 2（+1 级）」；无职业不显示职业行）。
+ *    升级本身在服务端唯一实现点完成（经验到账即升级、只重算上限），前端只显示回执。
  *
  * 建战斗的地图**必须是本战役所用剧本下章节的地图**（否则 `40407`）——候选是前端用
  * `campaignApi.get` → `scenarioApi.listChapters` → `mapApi.listMine` 三段拼出来的，没有新增接口。
@@ -710,6 +715,21 @@ const buffViews = computed(() =>
     effective: b.remainingRounds > 0
   }))
 )
+
+/**
+ * 批次 38（§45.3 ② / §45.4）：一条结算明细的**升级文案**（如「等级 1 → 2（+1 级）」）。
+ *
+ * 无职业时 `professionLevel*` 为 `null` → 不拼职业行；`levelsGained = 0` 写「未升级」，
+ * 不显示「+0 级」这种噪声。升级字段来自 `ExpAwardView`——不需要再读一次角色卡（同一事务的真值）。
+ */
+function awardUpgradeText(award: ExpAwardView): string {
+  return [
+    levelUpLabel(award.levelAfter, award.levelsGained),
+    professionLevelUpLabel(award.professionLevelAfter, award.professionLevelsGained)
+  ]
+    .filter((part) => part !== '')
+    .join('；')
+}
 
 /** 本次「结束战斗」结算的经验合计（§38.7：每人 `expAwarded` 之和）。 */
 const expTotal = computed(() =>
@@ -1375,7 +1395,9 @@ watch(
               已结算经验 {{ expSummary.count }} 人，共 {{ expSummary.total }} 点
               <span class="exp-detail">
                 （<template v-for="(a, i) in expSummary.awards" :key="a.campaignCharacterId">
-                  <template v-if="i > 0">、</template>{{ a.characterName ?? a.characterId }} {{ fmtModifier(a.expAwarded) }} → 现 {{ a.expNow }}
+                  <template v-if="i > 0">、</template>{{ a.characterName ?? a.characterId }} {{ fmtModifier(a.expAwarded) }} → 现 {{ a.expNow }}<template
+                    v-if="awardUpgradeText(a)"
+                  >，{{ awardUpgradeText(a) }}</template>
                 </template>）
               </span>
             </template>

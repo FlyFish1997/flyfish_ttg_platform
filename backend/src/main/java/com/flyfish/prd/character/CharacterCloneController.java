@@ -35,9 +35,12 @@ import java.util.List;
 public class CharacterCloneController {
 
     private final CharacterCloneService cloneService;
+    /** 视图装配统一走 {@link CharacterService#viewOf}：批次 38 的派生字段要读职业曲线表。 */
+    private final CharacterService characterService;
 
-    public CharacterCloneController(CharacterCloneService cloneService) {
+    public CharacterCloneController(CharacterCloneService cloneService, CharacterService characterService) {
         this.cloneService = cloneService;
+        this.characterService = characterService;
     }
 
     /** 「可复制的 NPC」：别人授权给我、且授权 `ACTIVE` 的列表。 */
@@ -94,7 +97,7 @@ public class CharacterCloneController {
     @PostMapping("/npc-characters/{characterId}/copy")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<CharacterDtos.NpcCharacterView> copy(@PathVariable String characterId) {
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(
+        return ApiResponse.ok(characterService.viewOf(
                 cloneService.copy(characterId, CurrentUser.id())));
     }
 }

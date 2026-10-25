@@ -15,10 +15,9 @@ import java.time.LocalDateTime;
  * ⚠️ **数值列的地位在批次 17 变了**（契约 §25）：列**早就在表里**，本批开始把它们映射出来。
  * 批次 21（D35，§28.2）起，**NPC 与玩家卡建卡共用同一个 {@code CharacterService.applyNumbers}**：
  * 只写等级 + 五项属性 + 由服务端推导的三种上限与当前值；建卡请求**不给数值**时这些列仍全 `null`
- * （旧请求行为一字不变）。以下仍然**一个都不写**：
- *
- * - 经验 / 职业等级 / 职业经验：经验结算规则未定（业务规则契约 §4.3）；
- * - 心灵点 / 职业点：发放端点属于 Q-76 续项。
+ * （旧请求行为一字不变）。建卡仍**一个都不写**：经验 / 职业等级 / 职业经验 / 心灵点 / 职业点
+ * ——前三个从批次 38（契约 §45）起由经验到账流程
+ * {@link CharacterProgressService#applyExperience} 写，后两个仍属 Q-76 续项。
  *
  * 改卡接口（`PUT /api/npc-characters/{id}` 与 `PUT /api/characters/{id}`）**都不收**数值字段，
  * 所以映射出这些列不等于它们能被改（§25.9 效力边界 / §28.2 第 4 条）。
@@ -61,15 +60,15 @@ public class CharacterEntity {
     @Column(name = "LEVEL")
     private Integer level;
 
-    /** 职业等级。本批不写（§4.5 第 5 条）。 */
+    /** 职业等级。建卡时不写；批次 38（契约 §45）起由经验到账流程按职业曲线升级时写。 */
     @Column(name = "PROFESSION_LEVEL")
     private Integer professionLevel;
 
-    /** 现有经验值。本批不写（经验结算规则未定）。 */
+    /** 现有经验值（累计值）。批次 38 起由 {@link CharacterProgressService#applyExperience} 只增不减地写。 */
     @Column(name = "EXP")
     private Integer exp;
 
-    /** 职业现有经验值。本批不写。 */
+    /** 职业现有经验值（累计值）。批次 38 起与角色经验**同值**累加；无职业时不写。 */
     @Column(name = "PROFESSION_EXP")
     private Integer professionExp;
 

@@ -239,14 +239,23 @@ public final class BattleDtos {
     /**
      * 一条经验发放结果（契约 §38.3）：`BattleFinishView.expAwards` 的元素。
      *
-     * `expNow` = 发放后的 `T_CHARACTER.exp`（**不自动升级**，只累加）。
+     * `expNow` = 发放后的 `T_CHARACTER.exp`（**经验只累加、不扣减**）。
+     *
+     * 批次 38（D65，契约 §45.3）追加升级结果 4 项：`levelAfter` / `levelsGained` /
+     * `professionLevelAfter` / `professionLevelsGained`。经验到账后会**自动升级**
+     * （`CharacterProgressService#applyExperience` 是唯一实现点），所以「发完经验等级是多少」
+     * 必须随回执返回；无职业时后两项为 `null`（职业轨根本不动）。
      */
     public record ExpAwardView(
             String campaignCharacterId,
             String characterId,
             String characterName,
             Integer expAwarded,
-            Integer expNow) {
+            Integer expNow,
+            Integer levelAfter,
+            Integer levelsGained,
+            Integer professionLevelAfter,
+            Integer professionLevelsGained) {
     }
 
     /**

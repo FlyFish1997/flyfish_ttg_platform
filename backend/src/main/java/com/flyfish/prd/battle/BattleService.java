@@ -1,6 +1,7 @@
 package com.flyfish.prd.battle;
 
 import com.flyfish.prd.character.CharacterKinds;
+import com.flyfish.prd.character.CharacterProgressService;
 import com.flyfish.prd.characterability.CharacterStates;
 import com.flyfish.prd.characterability.EffectiveAttrsDtos;
 import com.flyfish.prd.characterability.EffectiveAttributeService;
@@ -70,9 +71,19 @@ import java.util.concurrent.ThreadLocalRandom;
  * - 批次 8 的「不判胜负 / 不做中途退出 / 不提供恢复可战斗 / 不做增益」（Q-70 ~ Q-73）
  *   **已在批次 31 由 §38 落地**（见下节）；批次 32 起本类**加** `ITEM_USE` / `SKILL_CAST`
  *   两种行动（§39）；批次 33 起**把天赋 / 被动技能效果并进常驻公式**（D54，§40，见下节）；
- *   **不触发升级**（经验只累加）；
  * - **战斗移动不重复建筑内外判定**（§12.4 的 `40909`–`40911`）：契约给 `actions` 的错误码表里
  *   没有它们，本批只做「越界 / 不可通行 / 同格占位 / 体力」（§16.2 的字段表逐条）。
+ *
+ * # 批次 38（D65，契约 §45）在这份实现上的增量
+ *
+ * - 经验结算不再直接写 `T_CHARACTER.exp`：每人算出的 `expAwarded` 交给
+ *   {@link CharacterProgressService#applyExperience} 落库，并**顺带完成两轨自动升级 + 上限重算**
+ *   （原来「不触发升级、经验只累加」的口径，本批由 §45.2 取代）；
+ * - `ExpAwardView` 追加升级回执 4 项（`levelAfter` / `levelsGained` /
+ *   `professionLevelAfter` / `professionLevelsGained`），`BATTLE_EXP_GRANT` 日志 `detail` 追加
+ *   `levelBefore` / `levelAfter` / `professionLevelBefore` / `professionLevelAfter`；
+ * - `expAwarded = 0`（等级差修正把经验压到 0）时升级服务**什么都不写**（§45.2），
+ *   战斗仍照常写日志（「发了 0 点」也是一条事实）。
  *
  * # 批次 37（契约 §44）在这份实现上的增量
  *
@@ -195,6 +206,11 @@ public class BattleService {
      * 本类只把它的读数加上「本场生效增益」，不自己写这三路的 SQL。
      */
     private final EffectiveAttributeService effectiveAttributeService;
+    /**
+     * **经验到账 → 两轨升级 → 重算上限**的唯一实现（批次 38 / D65，契约 §45.2）。
+     * 战斗结算只负责算「本次发多少」，发下去之后的升级 / 上限 / 经验落库全交给它。
+     */
+    private final CharacterProgressService characterProgressService;
 
     public BattleService(BattleRepository battleRepository,
                          BattleParticipantRepository participantRepository,
@@ -206,7 +222,8 @@ public class BattleService {
                          OperationLogService operationLogService,
                          ItemUseService itemUseService,
                          SkillCastService skillCastService,
-                         EffectiveAttributeService effectiveAttributeService) {
+                         EffectiveAttributeService effectiveAttributeService,
+                         CharacterProgressService characterProgressService) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -218,6 +235,7 @@ public class BattleService {
         this.itemUseService = itemUseService;
         this.skillCastService = skillCastService;
         this.effectiveAttributeService = effectiveAttributeService;
+        this.characterProgressService = characterProgressService;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -1086,14 +1104,17 @@ public class BattleService {
     }
 
     /**
-     * 经验结算（契约 §38.7）：
+     * 经验结算（契约 §38.7；批次 38 起 §45.2 的升级接在这里）：
      *
      * - 基数 = 10 × 胜负系数：胜 15 / 平 10 / 负 5；
      * - 等级差修正 = clamp(对手方在战参战者平均等级（向下取整） − 本人等级, −5, +5)；
      *   对手方无在战者 → 修正 0；
-     * - 最终 = max(0, 基数 + 修正)，累加进 `T_CHARACTER.exp`（**不自动升级**）；
+     * - 最终 = max(0, 基数 + 修正)，交给 {@link CharacterProgressService#applyExperience}
+     *   **累加进 `T_CHARACTER.exp` 并完成两轨自动升级 + 升级后重算上限**（批次 38 / §45.2）；
+     *   本类不再自己写 `exp`，也不自己判升级——规则只有一份实现；
      * - 结算对象 = 结算时**在战**的全部参战者（含已不可战斗者）；**已退出者不结算**；
-     * - `ABORTED` 不结算；每人一行 `T_OPERATION_LOG`（`BATTLE_EXP_GRANT` / `target_type = CHARACTER`）。
+     * - `ABORTED` 不结算；每人一行 `T_OPERATION_LOG`（`BATTLE_EXP_GRANT` / `target_type = CHARACTER`），
+     *   `detail` 追加两轨升级前后等级（§45.2）。
      */
     private List<BattleDtos.ExpAwardView> settleExperience(BattleEntity battle, String result, String operatorId) {
         if (BattleResults.ABORTED.equals(result)) {
@@ -1107,7 +1128,6 @@ public class BattleService {
         Integer playerAverage = averageLevel(active, CharacterKinds.PLAYER);
 
         List<BattleDtos.ExpAwardView> awards = new ArrayList<>();
-        LocalDateTime now = LocalDateTime.now();
         for (RosterRow row : active) {
             if (row.characterId() == null) {
                 continue;   // 数据被外力改坏：没有可写的角色卡
@@ -1119,10 +1139,10 @@ public class BattleService {
             int levelDiff = opponentAverage == null ? 0
                     : Math.max(-MAX_LEVEL_DIFF, Math.min(MAX_LEVEL_DIFF, opponentAverage - ownLevel));
             int expAwarded = Math.max(0, base + levelDiff);
-            int expBefore = row.exp() == null ? 0 : row.exp();
-            int expAfter = expBefore + expAwarded;
-            jdbc.update("update public.t_character set exp = ?, updated_at = ? where character_id = ?",
-                    expAfter, now, row.characterId());
+
+            // 经验落库 + 两轨升级 + 上限重算：唯一实现点（批次 38 / §45.2）
+            CharacterProgressService.ProgressResult progress =
+                    characterProgressService.applyExperience(row.characterId(), expAwarded);
 
             Map<String, Object> detail = new LinkedHashMap<>();
             detail.put("battleId", battle.getBattleId());
@@ -1131,12 +1151,20 @@ public class BattleService {
             detail.put("expAwarded", expAwarded);
             detail.put("opponentAverageLevel", opponentAverage == null ? 0 : opponentAverage);
             detail.put("levelDiff", levelDiff);
-            detail.put("expAfter", expAfter);
+            detail.put("expAfter", progress.expAfter());
+            // 批次 38（§45.2）：日志追加两轨升级前后等级（无职业时职业两项为 null）
+            detail.put("levelBefore", progress.levelBefore());
+            detail.put("levelAfter", progress.levelAfter());
+            detail.put("professionLevelBefore", progress.professionLevelBefore());
+            detail.put("professionLevelAfter", progress.professionLevelAfter());
             operationLogService.record(operatorId, OperationLogActions.BATTLE_EXP_GRANT,
                     OperationLogActions.TARGET_CHARACTER, row.characterId(), detail);
 
             awards.add(new BattleDtos.ExpAwardView(
-                    row.campaignCharacterId(), row.characterId(), row.characterName(), expAwarded, expAfter));
+                    row.campaignCharacterId(), row.characterId(), row.characterName(),
+                    expAwarded, progress.expAfter(),
+                    progress.levelAfter(), progress.levelsGained(),
+                    progress.professionLevelAfter(), progress.professionLevelsGained()));
         }
         return awards;
     }
@@ -1594,14 +1622,16 @@ public class BattleService {
 
     /**
      * 胜负判定 / 经验结算用的花名册（批次 31，契约 §38.6 / §38.7）：
-     * 参战者 + 战役角色卡 + 角色卡（类别 / 等级 / 经验 / 名字）。
+     * 参战者 + 战役角色卡 + 角色卡（类别 / 等级 / 名字）。
      *
      * 排序确定（加入时间 → `participant_id`），所以经验发放明细与日志顺序可重放。
+     * `exp` 不在这里读：批次 38 起经验写入与升级都归 {@link CharacterProgressService} 管，
+     * 本类只读花名册算「发多少」，不自己持有经验值。
      */
     private List<RosterRow> rosterOf(String battleId) {
         return jdbc.query(
                 "select p.participant_id, p.campaign_character_id, cc.character_id, c.character_name,"
-                        + " c.character_kind, cc.combat_status, p.participant_status, c.level, c.exp"
+                        + " c.character_kind, cc.combat_status, p.participant_status, c.level"
                         + " from public.t_battle_participant p"
                         + " left join public.t_campaign_character cc"
                         + "   on cc.campaign_character_id = p.campaign_character_id"
@@ -1613,7 +1643,7 @@ public class BattleService {
                         rs.getString("character_id"), rs.getString("character_name"),
                         rs.getString("character_kind"), rs.getString("combat_status"),
                         rs.getString("participant_status"),
-                        rs.getObject("level", Integer.class), rs.getObject("exp", Integer.class)),
+                        rs.getObject("level", Integer.class)),
                 battleId);
     }
 
@@ -1814,12 +1844,12 @@ public class BattleService {
     }
 
     /**
-     * 胜负判定 / 经验结算用的花名册行（`characterKind` 分方；`level` / `exp` 参与经验公式；
-     * `participantStatus` 过滤已退出者）。
+     * 胜负判定 / 经验结算用的花名册行（`characterKind` 分方；`level` 参与经验公式；
+     * `participantStatus` 过滤已退出者）。经验值不在这里——写入与升级归 {@link CharacterProgressService}。
      */
     private record RosterRow(String participantId, String campaignCharacterId, String characterId,
                              String characterName, String characterKind, String combatStatus,
-                             String participantStatus, Integer level, Integer exp) {
+                             String participantStatus, Integer level) {
     }
 
     private record MapRef(String mapId, String chapterId, int rowCount, int colCount) {

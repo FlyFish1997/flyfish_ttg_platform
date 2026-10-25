@@ -13307,6 +13307,608 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 38（D65 升级入口 + D66 属性上限展示，契约 §45.3 / §45.4 / §45.6）：第 71 / 72 条
+//
+// 71（手动补发 → 连升 + 上限重算）：管理员建种族（力量 1 / 体质 1 / 精神 0 / 敏捷 1 / 魅力 0）+
+//   取演示职业「战士」→ 店家建 NPC（等级 1、职业 = 战士、力量 1 / 体质 5 / 精神 1 / 敏捷 6 / 魅力 0，
+//   自由点正好 10）→ 在**战役角色卡页**手动补 **300** 经验 → 断言角色轨连升 2 级、上限重算（当前值不变）、
+//   `attrCap = 30`；职业轨按演示曲线（无启用行）**不升级但经验照加**；详情页 / 回执文案都断言。
+//
+// 72（战斗结算触发升级 + 前端回执 + 负控）：NPC 先垫 90 经验（等级 1）→ 固定种子建战斗 → 结束战斗选
+//   「NPC 方胜」→ 结算 +15（等级差 0）→ exp 105 → **等级 1 → 2（+1 级）**；回执逐项断言 `levelsGained` / 文案。
+//   负控：**无职业**的玩家卡补 100 经验 → 只升角色轨、职业字段仍为 `null`（回执无职业行）→
+//   玩家「我的角色卡」详情显示等级 / 经验进度 / 属性「值 / 上限」；补 0 / 负数 → `400` / `40000`。
+//
+// 造数纪律：前置走既有端点（管理员 / 建卡 / 建战斗），**被判的界面行为走真浏览器点击**
+// （经验补发弹窗、结束战斗选结果、NPC 详情与「我的角色卡」详情）。
+// =====================================================================================
+
+const B38_RACE_NAME = `批次38冒烟种族-${RUN}`
+const B38_NPC_NAME = `批次38冒烟升级NPC-${RUN}`
+const B38_SCENARIO_NAME = `批次38冒烟剧本-${RUN}`
+const B38_CHAPTER_NAME = `批次38冒烟章节-${RUN}`
+const B38_CAMPAIGN_NAME = `批次38冒烟战役-${RUN}`
+const B38_MAP_NAME = `批次38冒烟地图-${RUN}`
+const B38_NPC2_NAME = `批次38冒烟结算NPC-${RUN}`
+const B38_PLAYER_CARD = `批次38冒烟玩家卡-${RUN}`
+const B38_72_SCENARIO_NAME = `批次38冒烟剧本B-${RUN}`
+const B38_72_CHAPTER_NAME = `批次38冒烟章节B-${RUN}`
+const B38_72_CAMPAIGN_NAME = `批次38冒烟战役B-${RUN}`
+const B38_72_MAP_NAME = `批次38冒烟地图B-${RUN}`
+/** 演示职业之一（DemoDataSeeder 幂等建「战士 / 法师 / 盗贼」；取「战士」即可，曲线表本批为空）。 */
+const B38_DEMO_PROFESSION = '战士'
+/** 固定种子（§16.3）：本条只用来满足「固定种子建战斗」，胜负是手动选的，不依赖骰值。 */
+const B38_SEED = 380038
+/**
+ * 两条判据共用的「已知数值」：种族值（力量 1 / 体质 1 / 精神 0 / 敏捷 1 / 魅力 0）
+ * + 自由 10 点分配（力量 1 / 体质 5 / 精神 1 / 敏捷 6 / 魅力 0）→ Σ(属性 − 种族值) = 10，合法。
+ *
+ * 由这些已知值推导的手算预期：
+ * - 建卡（等级 1）：生命上限 = 体质 5、精神上限 = 精神 1、体力上限 = 1×2 + 敏捷 6 = **8**（当前值同为 8）；
+ * - 补 300 经验 → 升到等级 **3**（累计门槛 100 + 200 = 300），`expToNextLevel = 100×3 = 300`、`attrCap = 3×10 = 30`；
+ * - 升到 3 级后体力上限 = 3×2 + 6 = **12**，当前体力**不变仍 8**（§45.2 升级副作用）。
+ */
+const B38_RACE_ATTRS = { strength: 1, constitution: 1, spirit: 0, agility: 1, charm: 0 }
+const B38_NPC_NUMBERS = { strength: 1, constitution: 5, spirit: 1, agility: 6, charm: 0 }
+
+/** 第 71 / 72 条共享的本轮对象。 */
+const b38 = {
+  raceId: '',
+  professionId: '',
+  // 71
+  campaignId: '',
+  mapId: '',
+  npcId: '',
+  ccNpc: '',
+  // 72
+  campaign2Id: '',
+  map2Id: '',
+  battleId: '',
+  npc2Id: '',
+  ccNpc2: '',
+  playerCardId: '',
+  ccPlayer: '',
+  playerUserId: ''
+}
+
+/** 批次 38：读演示职业定义的 `professionId`（`GET /api/professions`，登录即可）。 */
+async function b38DemoProfessionId(pageRef) {
+  const resp = await apiProbe(pageRef, '/api/professions', 'GET')
+  must(
+    resp.status === 200 && resp.body?.code === 0,
+    `读职业定义失败：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  const def = (resp.body.data ?? []).find((p) => p.professionName === B38_DEMO_PROFESSION)
+  must(
+    !!def?.professionId,
+    `演示职业「${B38_DEMO_PROFESSION}」应存在（§27.5 演示定义）：实际 ${JSON.stringify(
+      (resp.body.data ?? []).map((p) => p.professionName)
+    )}`
+  )
+  return def.professionId
+}
+
+/** 批次 38：建一张带种族 / 职业 / 等级 / 数值的 NPC 并启用，返回 `characterId`。 */
+async function b38CreateNpc(name, body) {
+  const created = await b31Ok(page, '/api/npc-characters', 'POST', { characterName: name, ...body }, `建 NPC「${name}」`)
+  await b31Ok(page, `/api/npc-characters/${created.characterId}/enable`, 'POST', undefined, `启用 NPC「${name}」`)
+  return created.characterId
+}
+
+/** 批次 38：API 层手动补发经验（返回 `ExpAdjustView`；用于垫前置经验，判据本身走界面）。 */
+async function b38AdjustExp(campaignId, campaignCharacterId, amount, reason) {
+  return b31Ok(
+    page,
+    `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/exp`,
+    'POST',
+    { amount, ...(reason ? { reason } : {}) },
+    `补发经验 ${amount}`
+  )
+}
+
+/** 批次 38：打开本战役角色卡页，并按角色名点开该行的「经验补发」弹窗。 */
+async function b38OpenExpDialog(campaignId, rowName) {
+  await page.goto(`${BASE}/campaigns/${campaignId}/characters`, { waitUntil: 'domcontentloaded' })
+  const row = page.locator('.el-table__row').filter({ hasText: rowName }).first()
+  await row.waitFor({ state: 'visible', timeout: 15000 })
+  await row.locator('[data-testid="cc-exp-adjust"]').click()
+  const dialog = page.locator('.el-dialog').filter({ hasText: '经验补发' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  return dialog
+}
+
+/**
+ * 批次 38（§45.6 / §45.4）：经验补发输入框必须是**正整数**语义（`:min="1"`）。
+ * Element Plus 的 `el-input-number` 把 `min` 写在内部 input 的 `aria-valuemin` 上（不是 `min` 属性），
+ * 所以断言读 `aria-valuemin`；等它挂载完再读。
+ */
+async function b38AssertExpAmountPositiveOnly(dialog) {
+  const input = dialog.locator('[data-testid="cc-exp-amount"] input')
+  await input.waitFor({ state: 'visible', timeout: 15000 })
+  let minAttr = ''
+  const deadline = Date.now() + 15000
+  while (Date.now() < deadline) {
+    minAttr = (await input.getAttribute('aria-valuemin')) ?? ''
+    if (minAttr === '1') {
+      return
+    }
+    await page.waitForTimeout(100)
+  }
+  throw new Error(`经验补发输入框的 aria-valuemin 应为「1」（批次 38 · §45.6：只加不减）：实际 ${JSON.stringify(minAttr)}`)
+}
+
+/** 批次 38：在已打开的经验补发弹窗里填数量并提交，返回接口响应的 `data`（`ExpAdjustView`）。 */
+async function b38SubmitExpDialog(dialog, amount, reason) {
+  const input = dialog.locator('[data-testid="cc-exp-amount"] input')
+  await typeInto(input, String(amount))
+  if (reason) {
+    await dialog.locator('[data-testid="cc-exp-reason"]').fill(reason)
+  }
+  const respPromise = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && /\/characters\/[^/]+\/exp$/.test(new URL(r.url()).pathname)
+  )
+  await dialog.locator('[data-testid="cc-exp-submit"]').click()
+  const resp = await respPromise
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+  const body = await resp.json()
+  must(
+    resp.status() === 200 && body?.code === 0,
+    `经验补发接口应成功：${resp.status()}/${JSON.stringify(body)}`
+  )
+  return body.data
+}
+
+// ---------- 第 71 条（§45.2 / §45.3 / §45.4 / §45.6 手动补发 → 连升 + 上限重算） ----------
+await check(
+  '批次38：手动补发 300 经验 → 角色轨连升（level 3 / exp 300 / levelsGained 2 / attrCap 30）+ 上限重算（体力上限 3×2+敏捷=12、当前体力不变 8）+ 职业轨无曲线不升级但 professionExp=300 + NPC 详情与回执文案（§45.2 / §45.3 / §45.4 / §45.6 / D65 / D66）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：种族（已知族值）+ 演示职业定义 ----------
+    const adminSession = await b35NewSession('管理员')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      b38.raceId = await b32CreateRace(adminSession.page, B38_RACE_NAME, B38_RACE_ATTRS)
+      b38.professionId = await b38DemoProfessionId(adminSession.page)
+    } finally {
+      await adminSession.context.close()
+    }
+    must(
+      adminSession.errors.length === 0,
+      `管理员建种族 / 读职业链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
+    )
+    must(!!b38.raceId && !!b38.professionId, '第 71 条前置（种族 / 演示职业）应已就绪')
+
+    // ---------- ② 本轮剧本 / 章节 / 战役 / 地图 ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B38_SCENARIO_NAME,
+      chapterName: B38_CHAPTER_NAME,
+      campaignName: B38_CAMPAIGN_NAME,
+      mapName: B38_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `第 71 条战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    b38.campaignId = fresh.campaignId
+    b38.mapId = fresh.mapId
+
+    // ---------- ③ 建 NPC（等级 1 + 演示职业 + 已知数值）并放卡 ----------
+    b38.npcId = await b38CreateNpc(B38_NPC_NAME, {
+      raceId: b38.raceId,
+      professionId: b38.professionId,
+      level: 1,
+      ...B38_NPC_NUMBERS
+    })
+    const cardBefore = await b32Npc(b38.npcId)
+    must(
+      cardBefore.level === 1 &&
+        cardBefore.exp === null &&
+        cardBefore.maxHealthPoint === 5 &&
+        cardBefore.healthPoint === 5 &&
+        cardBefore.maxSpiritPoint === 1 &&
+        cardBefore.maxStaminaPoint === 8 &&
+        cardBefore.staminaPoint === 8 &&
+        cardBefore.attrCap === 10 &&
+        cardBefore.expToNextLevel === 100,
+      `NPC 初始值应为 等级 1 / 生命上限 5 / 精神上限 1 / 体力 8（当前 8）/ attrCap 10 / 到下一级还需 100：实际 ${JSON.stringify({
+        level: cardBefore.level,
+        exp: cardBefore.exp,
+        maxHealthPoint: cardBefore.maxHealthPoint,
+        healthPoint: cardBefore.healthPoint,
+        maxSpiritPoint: cardBefore.maxSpiritPoint,
+        maxStaminaPoint: cardBefore.maxStaminaPoint,
+        staminaPoint: cardBefore.staminaPoint,
+        attrCap: cardBefore.attrCap,
+        expToNextLevel: cardBefore.expToNextLevel
+      })}`
+    )
+    must(
+      cardBefore.professionId === b38.professionId &&
+        cardBefore.professionLevel === null &&
+        cardBefore.professionExp === null &&
+        cardBefore.professionExpToNextLevel === null,
+      `演示职业曲线表本批无启用行：职业等级 / 职业经验 / 职业下一级所需初始都应是 null：实际 ${JSON.stringify({
+        professionId: cardBefore.professionId,
+        professionLevel: cardBefore.professionLevel,
+        professionExp: cardBefore.professionExp,
+        professionExpToNextLevel: cardBefore.professionExpToNextLevel
+      })}`
+    )
+    b38.ccNpc = await b31PlaceCard(page, b38.campaignId, b38.npcId, '升级 NPC')
+
+    // ---------- ④ 战役角色卡页：经验补发 300（正整数输入 + 回执升级文案） ----------
+    const expDialog = await b38OpenExpDialog(b38.campaignId, B38_NPC_NAME)
+    await b38AssertExpAmountPositiveOnly(expDialog)
+    const adjusted = await b38SubmitExpDialog(expDialog, 300, '批次38冒烟补300')
+    must(
+      adjusted.expAwarded === 300 && adjusted.expNow === 300,
+      `补发 300 后经验回执应是 +300 / 现在 300（§45.6：expNow = expBefore + amount）：实际 ${JSON.stringify({
+        expAwarded: adjusted.expAwarded,
+        expNow: adjusted.expNow
+      })}`
+    )
+    must(
+      adjusted.levelAfter === 3 && adjusted.levelsGained === 2,
+      `300 经验应连升 2 级到等级 3（门槛 100 + 200 = 300，§45.2 连升）：实际 ${JSON.stringify({
+        levelAfter: adjusted.levelAfter,
+        levelsGained: adjusted.levelsGained
+      })}`
+    )
+    must(
+      (adjusted.professionLevelsGained ?? 0) === 0,
+      `职业轨在曲线表无启用行时不得升级（§45.5 边界 ③）：实际 professionLevelsGained=${JSON.stringify(
+        adjusted.professionLevelsGained
+      )} / professionLevelAfter=${JSON.stringify(adjusted.professionLevelAfter)}`
+    )
+    const expHintText = await b35WaitText(
+      page,
+      page.locator('[data-testid="cc-exp-hint"]'),
+      '等级 1 → 3（+2 级）',
+      '经验补发回执（应显示升级结果）'
+    )
+    must(
+      expHintText.includes('等级 1 → 3（+2 级）'),
+      `经验补发回执应显示「等级 1 → 3（+2 级）」（§45.4）：实际「${expHintText}」`
+    )
+    must(expHintText.includes('已补发经验') && expHintText.includes('现在经验 300'), `回执应保留补发量与现在经验：实际「${expHintText}」`)
+
+    // ---------- ⑤ 接口真值：连升 + 上限重算 + 当前值不变 + attrCap ----------
+    const cardAfter = await b32Npc(b38.npcId)
+    must(
+      cardAfter.level === 3 && cardAfter.exp === 300,
+      `补 300 后等级应 3、经验应 300（§45.2 累计门槛）：实际 ${JSON.stringify({ level: cardAfter.level, exp: cardAfter.exp })}`
+    )
+    must(
+      cardAfter.maxStaminaPoint === 12 && cardAfter.staminaPoint === 8,
+      `升级后体力上限应重算为 3×2 + 敏捷 6 = 12，当前体力**不变仍 8**（§45.2）：实际 ${JSON.stringify({
+        maxStaminaPoint: cardAfter.maxStaminaPoint,
+        staminaPoint: cardAfter.staminaPoint
+      })}`
+    )
+    must(
+      cardAfter.maxHealthPoint === 5 && cardAfter.maxSpiritPoint === 1,
+      `生命 / 精神上限 = 体质 / 精神，升级不改变它们（§45.2）：实际 ${JSON.stringify({
+        maxHealthPoint: cardAfter.maxHealthPoint,
+        maxSpiritPoint: cardAfter.maxSpiritPoint
+      })}`
+    )
+    must(cardAfter.attrCap === 30, `attrCap = 等级 × 10，3 级应为 30（§45.3 ①）：实际 ${cardAfter.attrCap}`)
+    must(
+      cardAfter.expToNextLevel === 300,
+      `3 级「到下一级还需」= 100 × 3 = 300（§45.3 ①）：实际 ${cardAfter.expToNextLevel}`
+    )
+    must(
+      cardAfter.professionId === b38.professionId &&
+        cardAfter.professionLevel === null &&
+        cardAfter.professionExp === 300 &&
+        cardAfter.professionExpToNextLevel === null,
+      `职业轨：无启用曲线 → professionExp 照加 300、职业等级不变（null）、professionExpToNextLevel = null（§45.5 边界 ③）：实际 ${JSON.stringify(
+        {
+          professionId: cardAfter.professionId,
+          professionLevel: cardAfter.professionLevel,
+          professionExp: cardAfter.professionExp,
+          professionExpToNextLevel: cardAfter.professionExpToNextLevel
+        }
+      )}`
+    )
+
+    // ---------- ⑥ NPC 详情页：等级 / 经验进度 / 属性「值 / 上限」/ 职业行 ----------
+    await page.goto(`${BASE}/npc-characters/${b38.npcId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="npc-numbers"]').waitFor({ state: 'visible', timeout: 15000 })
+    const shownLevel = (await page.locator('[data-testid="npc-level"]').innerText()).trim()
+    must(shownLevel === '3', `NPC 详情等级应显示 3：实际「${shownLevel}」`)
+    const expProgress = (await page.locator('[data-testid="npc-exp-progress"]').innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      expProgress.includes('300') && expProgress.includes('到下一级还需 300'),
+      `NPC 详情经验进度应显示「300 / 到下一级还需 300」（§45.4）：实际「${expProgress}」`
+    )
+    const attrCapText = (await page.locator('[data-testid="npc-attr-cap"]').innerText()).trim()
+    must(attrCapText === '30', `NPC 详情属性上限应显示 30：实际「${attrCapText}」`)
+    const strengthText = (await page.locator('[data-testid="npc-attr-strength"]').innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      strengthText === '1 / 30',
+      `NPC 详情属性应显示「当前值 / 上限」（力量 1 / 30，§45.4）：实际「${strengthText}」`
+    )
+    must(
+      (await page.locator('[data-testid="npc-profession-level"]').count()) === 1,
+      '有职业时 NPC 详情应显示职业等级行（§45.4）'
+    )
+    const professionExpProgress = (await page.locator('[data-testid="npc-profession-exp-progress"]').innerText())
+      .replace(/\s+/g, ' ')
+      .trim()
+    must(
+      professionExpProgress.includes('300') && professionExpProgress.includes('到下一级还需 —'),
+      `职业经验进度应显示「300 / 到下一级还需 —」（无启用曲线，§45.5 边界 ③）：实际「${professionExpProgress}」`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '71-levelup-manual-exp.png') })
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `手动补发升级这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// ---------- 第 72 条（§45.3 / §45.4 / §45.6 战斗结算升级回执 + 无职业负控 + 0/负数拒绝） ----------
+await check(
+  '批次38：固定种子战斗结算触发升级回执（NPC 胜 +15：exp 90→105、等级 1→2、levelsGained 1，回执文案）→ 无职业玩家卡补 100（只升角色轨、职业字段 null、玩家页显示等级/进度/上限且无职业行）→ 补 0 / 负数 400/40000（§45.2 / §45.3 / §45.4 / §45.6）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    must(!!b38.raceId, '第 71 条应先建好种族（本条复用：力量 1 / 体质 1 / 精神 0 / 敏捷 1 / 魅力 0）')
+
+    // ---------- ① 本轮剧本 / 战役 / 地图 + 无职业 NPC；先垫 90 经验（等级仍 1） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B38_72_SCENARIO_NAME,
+      chapterName: B38_72_CHAPTER_NAME,
+      campaignName: B38_72_CAMPAIGN_NAME,
+      mapName: B38_72_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `第 72 条战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    b38.campaign2Id = fresh.campaignId
+    b38.map2Id = fresh.mapId
+
+    b38.npc2Id = await b38CreateNpc(B38_NPC2_NAME, { raceId: b38.raceId, level: 1, ...B38_NPC_NUMBERS })
+    b38.ccNpc2 = await b31PlaceCard(page, b38.campaign2Id, b38.npc2Id, '结算 NPC')
+    const preExp = await b38AdjustExp(b38.campaign2Id, b38.ccNpc2, 90, '批次38战前垫经验')
+    must(
+      preExp.expAwarded === 90 && preExp.expNow === 90 && preExp.levelAfter === 1 && preExp.levelsGained === 0,
+      `垫 90 经验后应是 exp 90 / 等级仍 1（100 才升 2 级）：实际 ${JSON.stringify({
+        expAwarded: preExp.expAwarded,
+        expNow: preExp.expNow,
+        levelAfter: preExp.levelAfter,
+        levelsGained: preExp.levelsGained
+      })}`
+    )
+
+    // ---------- ② 玩家卡（PLAYER，**无职业**；数值与 NPC 相同 → 等级 1 / 体力上限 8 / attrCap 10） ----------
+    // 组闸（D40）：第 70 条已把 demo_shop 还原到 demo_player 所在组，这里可直接拉人。
+    const playerSession = await b35NewSession('玩家')
+    try {
+      await loginOn(playerSession.page, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const me = await b31Ok(playerSession.page, '/api/users/me', 'GET', undefined, '读玩家账号')
+      b38.playerUserId = me.userId
+      const card = await b31Ok(
+        playerSession.page,
+        '/api/characters',
+        'POST',
+        { characterName: B38_PLAYER_CARD, raceId: b38.raceId, level: 1, ...B38_NPC_NUMBERS },
+        `玩家建卡「${B38_PLAYER_CARD}」`
+      )
+      b38.playerCardId = card.characterId
+      must(
+        card.professionId === null &&
+          card.professionLevel === null &&
+          card.professionExp === null &&
+          card.level === 1 &&
+          card.exp === null &&
+          card.attrCap === 10 &&
+          card.expToNextLevel === 100 &&
+          card.maxStaminaPoint === 8,
+        `无职业玩家卡初始值应为 等级 1 / 职业字段 null / attrCap 10 / 到下一级还需 100 / 体力上限 8：实际 ${JSON.stringify({
+          professionId: card.professionId,
+          professionLevel: card.professionLevel,
+          professionExp: card.professionExp,
+          level: card.level,
+          exp: card.exp,
+          attrCap: card.attrCap,
+          expToNextLevel: card.expToNextLevel,
+          maxStaminaPoint: card.maxStaminaPoint
+        })}`
+      )
+      await b31Ok(playerSession.page, `/api/characters/${b38.playerCardId}/enable`, 'POST', undefined, '玩家启用自己的卡')
+      await b31Ok(
+        page,
+        `/api/campaigns/${b38.campaign2Id}/members`,
+        'POST',
+        { userId: b38.playerUserId },
+        '把玩家拉进战役'
+      )
+      b38.ccPlayer = await b31PlaceCard(playerSession.page, b38.campaign2Id, b38.playerCardId, '玩家把自己的卡')
+      must(playerSession.errors.length === 0, `玩家建卡 / 放卡链路不该有未捕获异常：${playerSession.errors.join(' | ')}`)
+    } finally {
+      await playerSession.context.close()
+    }
+    must(!!b38.ccPlayer && !!b38.ccNpc2, '第 72 条的两名参战者应已放进战役')
+
+    // ---------- ③ 固定种子建战斗 + 加参战者 ----------
+    const battle = await b31Ok(
+      page,
+      `/api/campaigns/${b38.campaign2Id}/battles`,
+      'POST',
+      { mapId: b38.map2Id, randomSeed: B38_SEED },
+      '按固定 randomSeed 建战斗'
+    )
+    b38.battleId = battle.battleId
+    must(battle.randomSeed === B38_SEED, `建战斗应回显 randomSeed=${B38_SEED}（§16.3）：实际 ${JSON.stringify(battle.randomSeed)}`)
+    await b31Ok(page, `/api/battles/${b38.battleId}/participants`, 'POST', { campaignCharacterId: b38.ccNpc2 }, '加 NPC 参战')
+    await b31Ok(page, `/api/battles/${b38.battleId}/participants`, 'POST', { campaignCharacterId: b38.ccPlayer }, '加玩家卡参战')
+
+    // ---------- ④ 战斗页「结束战斗」选 NPC 方胜 → 捕获结算响应（升级字段） ----------
+    await b37OpenBattlePage(b38.campaign2Id, b38.battleId)
+    const finishRespPromise = page.waitForResponse(
+      (r) => r.url().includes(`/api/battles/${b38.battleId}/finish`) && r.request().method() === 'POST'
+    )
+    await page.locator('[data-testid="bt-finish-button"]').click()
+    const finishBox = page.locator('.el-message-box')
+    await finishBox.waitFor({ state: 'visible', timeout: 15000 })
+    await finishBox.locator('[data-testid="bt-finish-NPC_WIN"]').click()
+    await finishBox.getByRole('button', { name: '确定' }).click()
+    const finishResp = await finishRespPromise
+    const finishBody = await finishResp.json()
+    must(
+      finishResp.status() === 200 && finishBody?.code === 0 && finishBody?.data?.result === 'NPC_WIN',
+      `结束战斗（NPC 方胜）应成功：${finishResp.status()}/${JSON.stringify(finishBody)}`
+    )
+    const awards = finishBody.data.expAwards ?? []
+    must(awards.length === 2, `结算应给两名在战参战者各一条经验明细（§38.7）：实际 ${JSON.stringify(awards)}`)
+    const npcAward = awards.find((a) => a.campaignCharacterId === b38.ccNpc2)
+    // 等级差修正：双方结算前等级都是 1 → 修正 0；NPC 胜方基数 15 → 90 + 15 = 105 → 等级 2（门槛 100）
+    must(
+      npcAward &&
+        npcAward.expAwarded === 15 &&
+        npcAward.expNow === 105 &&
+        npcAward.levelAfter === 2 &&
+        npcAward.levelsGained === 1,
+      `NPC 结算应是 +15 / 现在 105 / 等级 1 → 2（levelsGained 1，§45.2 / §45.3 ②）：实际 ${JSON.stringify(npcAward)}`
+    )
+    must(
+      npcAward.professionLevelAfter === null && npcAward.professionLevelsGained === null,
+      `无职业 NPC 的职业轨字段应为 null（§45.3 ②）：实际 ${JSON.stringify({
+        professionLevelAfter: npcAward.professionLevelAfter,
+        professionLevelsGained: npcAward.professionLevelsGained
+      })}`
+    )
+    const playerAward = awards.find((a) => a.campaignCharacterId === b38.ccPlayer)
+    must(
+      playerAward &&
+        playerAward.expAwarded === 5 &&
+        playerAward.expNow === 5 &&
+        playerAward.levelAfter === 1 &&
+        playerAward.levelsGained === 0 &&
+        playerAward.professionLevelAfter === null &&
+        playerAward.professionLevelsGained === null,
+      `玩家（负方基数 5、等级差 0、5 < 100 不升级）应 +5 / 仍等级 1 / 职业字段 null：实际 ${JSON.stringify(playerAward)}`
+    )
+    const expHintText = await b35WaitText(
+      page,
+      page.locator('[data-testid="bt-exp-hint"]'),
+      '等级 1 → 2（+1 级）',
+      '结束战斗回执（应显示升级结果）'
+    )
+    must(
+      expHintText.includes('已结算经验 2 人，共 20 点'),
+      `结束战斗回执应保留「已结算经验 2 人，共 20 点」（15 + 5，§38.7）：实际「${expHintText}」`
+    )
+    must(
+      expHintText.includes('等级 1 → 2（+1 级）'),
+      `结束战斗回执应显示升级文案「等级 1 → 2（+1 级）」（§45.4）：实际「${expHintText}」`
+    )
+
+    // ---------- ⑤ 无职业玩家卡补 100 经验（界面）：只升角色轨，职业字段仍为 null ----------
+    const playerExpDialog = await b38OpenExpDialog(b38.campaign2Id, B38_PLAYER_CARD)
+    await b38AssertExpAmountPositiveOnly(playerExpDialog)
+    const playerAdjusted = await b38SubmitExpDialog(playerExpDialog, 100, '批次38冒烟无职业补100')
+    must(
+      playerAdjusted.expAwarded === 100 &&
+        playerAdjusted.expNow === 105 &&
+        playerAdjusted.levelAfter === 2 &&
+        playerAdjusted.levelsGained === 1,
+      `无职业玩家卡补 100 后应是 5 + 100 = 105 → 等级 2（levelsGained 1）：实际 ${JSON.stringify({
+        expAwarded: playerAdjusted.expAwarded,
+        expNow: playerAdjusted.expNow,
+        levelAfter: playerAdjusted.levelAfter,
+        levelsGained: playerAdjusted.levelsGained
+      })}`
+    )
+    must(
+      playerAdjusted.professionLevelAfter === null && playerAdjusted.professionLevelsGained === null,
+      `无职业卡补经验只升角色轨，职业字段仍为 null（§45.2 / §45.4）：实际 ${JSON.stringify({
+        professionLevelAfter: playerAdjusted.professionLevelAfter,
+        professionLevelsGained: playerAdjusted.professionLevelsGained
+      })}`
+    )
+    const playerExpHint = await b35WaitText(
+      page,
+      page.locator('[data-testid="cc-exp-hint"]'),
+      '等级 1 → 2（+1 级）',
+      '无职业卡补发回执'
+    )
+    must(
+      playerExpHint.includes('等级 1 → 2（+1 级）') && !playerExpHint.includes('职业等级'),
+      `无职业卡回执应只显示角色轨升级、不出现职业行（§45.4）：实际「${playerExpHint}」`
+    )
+
+    // ---------- ⑥ 负控：补 0 / 补负数 → 400 / 40000（§45.6 只加不减） ----------
+    const expPath = `/api/campaigns/${b38.campaign2Id}/characters/${b38.ccPlayer}/exp`
+    const zeroProbe = await apiProbe(page, expPath, 'POST', { amount: 0 })
+    must(
+      zeroProbe.status === 400 && zeroProbe.body?.code === 40000,
+      `补 0 经验应 400/40000（§45.6：amount 必须大于 0）：${zeroProbe.status}/${JSON.stringify(zeroProbe.body)}`
+    )
+    const negativeProbe = await apiProbe(page, expPath, 'POST', { amount: -5 })
+    must(
+      negativeProbe.status === 400 && negativeProbe.body?.code === 40000,
+      `补负数应 400/40000（§45.6 修订「可为负」旧口径）：${negativeProbe.status}/${JSON.stringify(negativeProbe.body)}`
+    )
+
+    // ---------- ⑦ 玩家「我的角色卡」详情：等级 / 经验进度 / 属性「值 / 上限」；无职业不显示职业行 ----------
+    // ⚠️ `/my-characters` 是**玩家页**：主 `page` 是 demo_shop 店家会话，拿它打开只会被路由守卫送回店家首页，
+    // 表格里永远等不到这张玩家卡。所以这里**新开一个玩家 context**（用玩家令牌登录）再进页面；
+    // 列表是异步拉的，先挂 `GET /api/characters/mine` 的响应等待，避免读「先渲染空表」的快照。
+    const playerPageSession = await b35NewSession('玩家-我的角色卡')
+    try {
+      await loginOn(playerPageSession.page, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const cardsLoaded = playerPageSession.page.waitForResponse(
+        (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/characters/mine'
+      )
+      await playerPageSession.page.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+      await cardsLoaded
+      const playerCardRow = playerPageSession.page.locator('.el-table__row').filter({ hasText: B38_PLAYER_CARD }).first()
+      await playerCardRow.waitFor({ state: 'visible', timeout: 15000 })
+      await playerCardRow.locator('button', { hasText: '详情' }).first().click()
+      const drawer = playerPageSession.page.locator('.el-drawer').filter({ hasText: '角色卡详情' }).first()
+      await drawer.waitFor({ state: 'visible', timeout: 15000 })
+      const drawerLevel = (await drawer.locator('[data-testid="my-card-detail-level"]').innerText()).trim()
+      must(drawerLevel === '2', `「我的角色卡」详情等级应显示 2：实际「${drawerLevel}」`)
+      const drawerExp = (await drawer.locator('[data-testid="my-card-detail-exp"]').innerText()).trim()
+      must(drawerExp === '105', `「我的角色卡」详情经验应显示 105（负数 / 0 被拒后未变化）：实际「${drawerExp}」`)
+      const drawerText = (await drawer.innerText()).replace(/\s+/g, ' ')
+      must(
+        drawerText.includes('到下一级还需 200'),
+        `「我的角色卡」详情应显示「到下一级还需 200」（2 级 = 100×2，§45.3 ① / §45.4）：实际「${drawerText}」`
+      )
+      const drawerAttrCap = (await drawer.locator('[data-testid="my-card-detail-attr-cap"]').innerText()).trim()
+      must(drawerAttrCap === '20', `「我的角色卡」详情属性上限应显示 20（2×10，§45.3 ①）：实际「${drawerAttrCap}」`)
+      const drawerStrength = (await drawer.locator('[data-testid="my-card-detail-strength"]').innerText()).trim()
+      must(drawerStrength === '1', `「我的角色卡」详情力量值应显示 1：实际「${drawerStrength}」`)
+      must(drawerText.includes('/ 上限 20'), `属性行应显示「值 / 上限 20」（§45.4）：实际「${drawerText}」`)
+      const drawerMaxStamina = (await drawer.locator('[data-testid="my-card-detail-max-stamina"]').innerText()).trim()
+      must(
+        drawerMaxStamina === '10',
+        `升级到 2 级后体力上限应重算为 2×2 + 敏捷 6 = 10（§45.2）：实际「${drawerMaxStamina}」`
+      )
+      must(
+        (await drawer.locator('[data-testid="my-card-detail-profession-level"]').count()) === 0 &&
+          (await drawer.locator('[data-testid="my-card-detail-profession-exp"]').count()) === 0,
+        '无职业时「我的角色卡」详情**不得**显示职业等级 / 职业经验行（§45.4）'
+      )
+      await playerPageSession.page.screenshot({ path: path.join(OUT, '72-levelup-battle-and-player.png') })
+      must(
+        playerPageSession.errors.length === 0,
+        `玩家「我的角色卡」详情这条链路不该有未捕获异常：${playerPageSession.errors.join(' | ')}`
+      )
+    } finally {
+      await playerPageSession.context.close()
+    }
+
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `战斗结算升级回执 / 无职业负控这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
 await browser.close()
 
 console.log('\n—— 真浏览器冒烟汇总 ——')

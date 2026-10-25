@@ -3,6 +3,7 @@ package com.flyfish.prd.campaign;
 import com.flyfish.prd.battle.CombatStatuses;
 import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterKinds;
+import com.flyfish.prd.character.CharacterProgressService;
 import com.flyfish.prd.character.CharacterRepository;
 import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.character.CharacterStatuses;
@@ -63,6 +64,11 @@ public class CampaignCharacterService {
     private final CharacterRepository characterRepository;
     private final UserRepository userRepository;
     private final OperationLogService operationLogService;
+    /**
+     * **经验到账 → 两轨升级 → 重算上限**的唯一实现（批次 38 / D65，契约 §45.2）。
+     * 手动补发与战斗结算共用它，本类只负责权限、目标与日志。
+     */
+    private final CharacterProgressService characterProgressService;
 
     public CampaignCharacterService(CampaignCharacterRepository repository,
                                     CampaignRepository campaignRepository,
@@ -70,7 +76,8 @@ public class CampaignCharacterService {
                                     CharacterService characterService,
                                     CharacterRepository characterRepository,
                                     UserRepository userRepository,
-                                    OperationLogService operationLogService) {
+                                    OperationLogService operationLogService,
+                                    CharacterProgressService characterProgressService) {
         this.repository = repository;
         this.campaignRepository = campaignRepository;
         this.campaignService = campaignService;
@@ -78,6 +85,7 @@ public class CampaignCharacterService {
         this.characterRepository = characterRepository;
         this.userRepository = userRepository;
         this.operationLogService = operationLogService;
+        this.characterProgressService = characterProgressService;
     }
 
     // ---------- 加卡 ----------
@@ -252,13 +260,14 @@ public class CampaignCharacterService {
     }
 
     /**
-     * **手动补发 / 调整经验**（店家 / 管理员，契约 §38.3 第 5 行）：
-     * `amount` 整型且非 0（可为负，否则 `40000`）；`exp = max(0, exp + amount)`；
-     * 目标必须是本战役角色卡 → `40414`；写 `CHAR_EXP_ADJUST` 日志（含 `amount` / `reason` /
-     * `expBefore` / `expAfter`）；返回 `ExpAdjustView`。
+     * **手动补发经验**（店家 / 管理员，契约 §38.3 第 5 行；批次 38 / §45.6 收紧）：
+     * `amount` 必须是 **> 0 的整数**（`≤ 0` → `40000`，不再允许扣经验）；目标必须是本战役角色卡
+     * → `40414`；经验累加 + 两轨自动升级 + 上限重算走
+     * {@link CharacterProgressService#applyExperience}（唯一实现点）。
      *
-     * `expAwarded` 取**实际生效增量**（`expAfter − expBefore`）：`exp` 被 `max(0, …)` 夹小时
-     * 它与请求里的 `amount` 不同（Lead 裁定，见 `CampaignCharacterDtos.ExpAdjustView`）。
+     * 写 `CHAR_EXP_ADJUST` 日志（`amount` / `reason` / `expBefore` / `expAfter`，批次 38 追加
+     * `levelBefore` / `levelAfter` / `professionLevelBefore` / `professionLevelAfter`）；
+     * 返回 `ExpAdjustView`，其中 `expAwarded` **恒等于 `amount`**、`expNow = expBefore + amount`。
      */
     @Transactional
     public CampaignCharacterDtos.ExpAdjustView adjustExp(
@@ -271,26 +280,30 @@ public class CampaignCharacterService {
         CharacterEntity character = characterRepository.findById(row.getCharacterId())
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "这一行的角色卡已经不存在了"));
 
-        LocalDateTime now = LocalDateTime.now();
-        int expBefore = character.getExp() == null ? 0 : character.getExp();
-        long computed = (long) expBefore + amount;
-        int expAfter = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, computed));
-        character.setExp(expAfter);
-        character.setUpdatedAt(now);
+        // 经验累加 + 两轨升级 + 重算上限：唯一实现点（批次 38 / §45.2）
+        CharacterProgressService.ProgressResult progress =
+                characterProgressService.applyExperience(character.getCharacterId(), amount);
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("campaignId", campaignId);
         detail.put("characterId", character.getCharacterId());
         detail.put("amount", amount);
         detail.put("reason", reason);
-        detail.put("expBefore", expBefore);
-        detail.put("expAfter", expAfter);
+        detail.put("expBefore", progress.expBefore());
+        detail.put("expAfter", progress.expAfter());
+        // 批次 38（§45.2）：日志追加两轨升级前后等级（无职业时职业两项为 null）
+        detail.put("levelBefore", progress.levelBefore());
+        detail.put("levelAfter", progress.levelAfter());
+        detail.put("professionLevelBefore", progress.professionLevelBefore());
+        detail.put("professionLevelAfter", progress.professionLevelAfter());
         operationLogService.record(operatorId, OperationLogActions.CHAR_EXP_ADJUST,
                 OperationLogActions.TARGET_CAMPAIGN_CHARACTER, campaignCharacterId, detail);
 
         return new CampaignCharacterDtos.ExpAdjustView(
                 campaignCharacterId, character.getCharacterId(), character.getCharacterName(),
-                expAfter - expBefore, expAfter);
+                amount, progress.expAfter(),
+                progress.levelAfter(), progress.levelsGained(),
+                progress.professionLevelAfter(), progress.professionLevelsGained());
     }
 
     // ---------- 规则 ----------
@@ -322,7 +335,10 @@ public class CampaignCharacterService {
                 .orElse(false);
     }
 
-    /** 经验调整的 `amount`：必填整数、非 0、不超整型 → 否则 `40000`。 */
+    /**
+     * 补发经验的 `amount`：必填整数、**必须 > 0**、不超整型 → 否则 `40000`
+     * （批次 38 / 契约 §45.6：不再允许负数扣经验）。
+     */
     private int requireExpAmount(Object raw) {
         if (raw == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "amount 必填");
@@ -342,8 +358,8 @@ public class CampaignCharacterService {
         } else {
             throw new BizException(ErrorCode.PARAM_INVALID, "amount 必须是整数");
         }
-        if (amount == 0) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "amount 不能为 0");
+        if (amount <= 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "amount 必须大于 0");
         }
         return amount;
     }

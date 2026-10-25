@@ -11,6 +11,7 @@ import CharacterEffectiveAttrs from '../../components/character/CharacterEffecti
 import PositionDialog from '../../components/position/PositionDialog.vue'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import type { CharacterShareView, NpcCharacterView, ProfessionView, RaceView } from '../../api/types'
+import { attrWithCap, expProgressText, hasProfession, numText, professionExpProgressText } from './progressDisplay'
 
 /**
  * NPC 角色卡详情（契约 §5 + **§25.4** 的数值展示）：改身份类字段 / 启用停用 / 转让。
@@ -32,6 +33,11 @@ import type { CharacterShareView, NpcCharacterView, ProfessionView, RaceView } f
  * - 授权是**一次性同组授权**：被授权者复制成功 → 该行置 `USED` 并落 `usedAt`；用掉后可**再次授权**
  *   （同一「卡 + 店家」只有一行，复用并置回 `ACTIVE`、清空 `usedAt`）。
  * - 玩家角色卡不可复制 → `40000`；无有效授权 → `40307`；授权记录不属于本卡 → `40427`。
+ *
+ * 批次 38（契约 §45.3 / §45.4 / D65 / D66）：数值区补**成长展示**——
+ * 经验改成「当前 / 到下一级还需 X」（用只读派生字段 `expToNextLevel`），五项属性显示「当前值 / 上限 `attrCap`」；
+ * **无职业不渲染职业行**（`professionId` 为空时后端职业轨字段也是 `null`）。派生字段**只展示**：
+ * 本批没有属性上限的写入拦截点（§45.5 边界 ①），所以页面不拿它做任何校验。
  */
 const props = defineProps<{ characterId: string }>()
 
@@ -42,6 +48,8 @@ const loading = ref(false)
 const saving = ref(false)
 const acting = ref(false)
 const errorText = ref('')
+/** 批次 38（§45.4）：无职业时**不显示职业行**（职业等级 / 职业经验都隐藏）。 */
+const professionVisible = computed(() => hasProfession(detail.value))
 const toUserId = ref('')
 
 // ---- 复制授权（批次 36 · §43 / D61）----
@@ -533,14 +541,35 @@ onMounted(() => {
           <el-descriptions-item label="等级">
             <span data-testid="npc-level">{{ num(detail?.level) }}</span>
           </el-descriptions-item>
-          <el-descriptions-item label="职业等级">{{ num(detail?.professionLevel) }}</el-descriptions-item>
-          <el-descriptions-item label="经验">{{ num(detail?.exp) }}</el-descriptions-item>
-          <el-descriptions-item label="职业经验">{{ num(detail?.professionExp) }}</el-descriptions-item>
-          <el-descriptions-item label="力量">{{ num(detail?.strength) }}</el-descriptions-item>
-          <el-descriptions-item label="体质">{{ num(detail?.constitution) }}</el-descriptions-item>
-          <el-descriptions-item label="精神">{{ num(detail?.spirit) }}</el-descriptions-item>
-          <el-descriptions-item label="敏捷">{{ num(detail?.agility) }}</el-descriptions-item>
-          <el-descriptions-item label="魅力">{{ num(detail?.charm) }}</el-descriptions-item>
+          <!-- 批次 38（§45.4）：无职业不显示职业行；有职业时职业轨同样给「经验 / 到下一级还需」 -->
+          <el-descriptions-item v-if="professionVisible" label="职业等级">
+            <span data-testid="npc-profession-level">{{ num(detail?.professionLevel) }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="经验（当前 / 到下一级还需）">
+            <span data-testid="npc-exp-progress">{{ expProgressText(detail) }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item v-if="professionVisible" label="职业经验（当前 / 到下一级还需）">
+            <span data-testid="npc-profession-exp-progress">{{ professionExpProgressText(detail) }}</span>
+          </el-descriptions-item>
+          <!-- 批次 38（§45.3 ① / D66）：五项属性显示「当前值 / 上限 attrCap」（上限 = 等级 × 10，五项共用） -->
+          <el-descriptions-item label="力量（当前 / 上限）">
+            <span data-testid="npc-attr-strength">{{ attrWithCap(detail?.strength, detail?.attrCap) }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="体质（当前 / 上限）">
+            <span data-testid="npc-attr-constitution">{{ attrWithCap(detail?.constitution, detail?.attrCap) }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="精神（当前 / 上限）">
+            <span data-testid="npc-attr-spirit">{{ attrWithCap(detail?.spirit, detail?.attrCap) }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="敏捷（当前 / 上限）">
+            <span data-testid="npc-attr-agility">{{ attrWithCap(detail?.agility, detail?.attrCap) }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="魅力（当前 / 上限）">
+            <span data-testid="npc-attr-charm">{{ attrWithCap(detail?.charm, detail?.attrCap) }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="属性上限（等级×10）">
+            <span data-testid="npc-attr-cap">{{ numText(detail?.attrCap) }}</span>
+          </el-descriptions-item>
           <el-descriptions-item label="心灵点">{{ num(detail?.mindPoint) }}</el-descriptions-item>
           <el-descriptions-item label="职业点">{{ num(detail?.professionPoint) }}</el-descriptions-item>
         </el-descriptions>
@@ -570,7 +599,7 @@ onMounted(() => {
           type="info"
           :closable="false"
           class="alert"
-          title="数值只在建卡时写入（上限与资源点当前值由服务端按属性推导）；改卡表单不收数值字段，所以上面这些值本页不可编辑。显示「—」= 后端返回 null（建卡没填数值，或这是玩家卡）。"
+          title="数值只在建卡时写入（上限与资源点当前值由服务端按属性推导）；改卡表单不收数值字段，所以上面这些值本页不可编辑。显示「—」= 后端返回 null（建卡没填数值，或这是玩家卡）。「属性上限（等级×10）」是批次 38 的只读派生展示（D66），本批没有任何写入校验用它。"
         />
         <el-alert
           v-if="defsErrorText"

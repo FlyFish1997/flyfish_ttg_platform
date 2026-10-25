@@ -38,6 +38,7 @@ import java.util.List;
  * 类别与卡主都由服务端填，请求体里没有这两项；建卡可带**可选数值 6 项**（等级 + 五属性），
  * 规则与 NPC 卡完全一致（批次 21 D35，契约 §28.2），响应数值 17 项**给了就填、没给仍 `null`**
  * （见 {@link CharacterDtos.NpcCharacterView}——那份视图两类卡共用）。改卡接口仍**不收**数值。
+ * **响应一律经 {@link CharacterService#viewOf} 装配**（批次 38 的 3 个派生字段，契约 §45.3）。
  */
 @RestController
 @RequestMapping("/api/characters")
@@ -57,7 +58,7 @@ public class PlayerCharacterController {
     @PostMapping
     public ApiResponse<CharacterDtos.NpcCharacterView> create(
             @Valid @RequestBody CharacterDtos.CreatePlayerCharacterRequest request) {
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.createPlayer(
+        return ApiResponse.ok(characterService.viewOf(characterService.createPlayer(
                 CurrentUser.id(),
                 request.characterName(), request.gender(), request.raceId(),
                 request.professionId(), request.portraitUrl(), request.background(),
@@ -73,14 +74,14 @@ public class PlayerCharacterController {
     @GetMapping("/mine")
     public ApiResponse<List<CharacterDtos.NpcCharacterView>> mine() {
         return ApiResponse.ok(characterService.listMine(CurrentUser.id(), CharacterKinds.PLAYER).stream()
-                .map(CharacterDtos.NpcCharacterView::of)
+                .map(characterService::viewOf)
                 .toList());
     }
 
     /** 详情。**别人的卡 → 40406**（不可见即 404，不泄露存在性）。 */
     @GetMapping("/{characterId}")
     public ApiResponse<CharacterDtos.NpcCharacterView> get(@PathVariable String characterId) {
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.requireVisibleTo(
+        return ApiResponse.ok(characterService.viewOf(characterService.requireVisibleTo(
                 characterId, CurrentUser.id(), CharacterKinds.PLAYER)));
     }
 
@@ -88,7 +89,7 @@ public class PlayerCharacterController {
     public ApiResponse<CharacterDtos.NpcCharacterView> update(
             @PathVariable String characterId,
             @Valid @RequestBody CharacterDtos.UpdatePlayerCharacterRequest request) {
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.updateOfKind(
+        return ApiResponse.ok(characterService.viewOf(characterService.updateOfKind(
                 CharacterKinds.PLAYER, characterId, CurrentUser.id(),
                 request.characterName(), request.gender(), request.raceId(),
                 request.professionId(), request.portraitUrl(), request.background())));
@@ -96,14 +97,14 @@ public class PlayerCharacterController {
 
     @PostMapping("/{characterId}/enable")
     public ApiResponse<CharacterDtos.NpcCharacterView> enable(@PathVariable String characterId) {
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.setStatusOfKind(
+        return ApiResponse.ok(characterService.viewOf(characterService.setStatusOfKind(
                 CharacterKinds.PLAYER, characterId, CurrentUser.id(),
                 CharacterStatuses.CHARACTER_ACTIVE)));
     }
 
     @PostMapping("/{characterId}/disable")
     public ApiResponse<CharacterDtos.NpcCharacterView> disable(@PathVariable String characterId) {
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.setStatusOfKind(
+        return ApiResponse.ok(characterService.viewOf(characterService.setStatusOfKind(
                 CharacterKinds.PLAYER, characterId, CurrentUser.id(),
                 CharacterStatuses.CHARACTER_DISABLED)));
     }
@@ -113,7 +114,7 @@ public class PlayerCharacterController {
     public ApiResponse<CharacterDtos.NpcCharacterView> transfer(
             @PathVariable String characterId,
             @Valid @RequestBody CharacterDtos.TransferPlayerCharacterRequest request) {
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.transferToPlayer(
+        return ApiResponse.ok(characterService.viewOf(characterService.transferToPlayer(
                 characterId, CurrentUser.id(), request.toUserId())));
     }
 }

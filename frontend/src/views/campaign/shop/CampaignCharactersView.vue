@@ -10,6 +10,7 @@ import { auth } from '../../../stores/auth'
 import PositionDialog from '../../../components/position/PositionDialog.vue'
 import CharacterAbilitiesPanel from '../../../components/character/CharacterAbilitiesPanel.vue'
 import CharacterItemsPanel from '../../character/CharacterItemsPanel.vue'
+import { levelUpLabel, professionLevelUpLabel } from '../../character/progressDisplay'
 
 /**
  * 战役角色卡（店家侧，契约 §18 + **批次 31 · §38.8 的两个店家入口**）。
@@ -24,7 +25,9 @@ import CharacterItemsPanel from '../../character/CharacterItemsPanel.vue'
  *
  * 批次 31（§38.8 第二段）在本页补两个**店家 / 管理员**入口（不新增路由）：
  * - **恢复可战斗**（`POST .../restore-combat`，§38.3 第 4 个新端点）：只对「不可战斗」的行出现；
- * - **经验补发**（`POST .../exp`，§38.3 第 5 个新端点）：数量（可负、非 0）+ 原因。
+ * - **经验补发**（`POST .../exp`，§38.3 第 5 个新端点）：数量 + 原因。
+ *   批次 38（§45.6）起数量**只能是正整数**（`≤ 0` → `40000`，不再有「扣经验」语义）；
+ *   回执同时显示升级结果（`levelsGained` / `professionLevelsGained`，§45.3 ② / §45.4）。
  *
  * 批次 34（§41.6 / D56）再补两个**战斗外**入口（本页 = 已固定战役，所以直接传 `campaignId` +
  * 该行的 `campaignCharacterId` 进面板）：
@@ -60,7 +63,7 @@ const positionCharacterName = ref('')
 // ---------- 批次 31 · §38.8：恢复可战斗 / 经验补发（店家 / 管理员入口） ----------
 /** 最近一次「恢复可战斗」的结果提示（持久显示，不靠一闪而过的 message）。 */
 const restoreHint = ref('')
-/** 经验补发弹窗：目标行 + 数量（可负、非 0）+ 原因。 */
+/** 经验补发弹窗：目标行 + 数量（**正整数**，批次 38 起无「扣经验」）+ 原因。 */
 const expVisible = ref(false)
 const expRow = ref<CampaignCharacterView | null>(null)
 const expAmount = ref<number | undefined>(undefined)
@@ -109,7 +112,7 @@ const addedCharacterIds = computed(() => new Set(rows.value.map((r) => r.charact
 function hintOf(code: number): string {
   switch (code) {
     case 40000:
-      return '参数不合法：放卡必须带 characterId；经验补发的 amount 必须是整数且非 0（可为负）'
+      return '参数不合法：放卡必须带 characterId；经验补发的 amount 必须是「大于 0 的整数」（批次 38 · §45.6：≤ 0 → 40000，不再支持扣经验）'
     case 40300:
       return '需要店家（或管理员）账号才能做这个操作'
     case 40302:
@@ -318,8 +321,10 @@ function openExpDialog(row: CampaignCharacterView): void {
 }
 
 /**
- * 经验补发 / 调整（§38.3）：`amount` 整型且**非 0**（可为负），后端算 `exp = max(0, exp + amount)`。
- * 响应 `ExpAdjustView` 带 `expNow`——列表视图本身不带经验字段，所以回执只在本页提示条里显示。
+ * 经验补发（§38.3，批次 38 · §45.6 收紧）：`amount` 必须是**大于 0 的整数**（`≤ 0` → `40000`）。
+ * 后端在**同一事务**里写经验 + 自动升级（两轨）+ 重算上限；响应 `ExpAdjustView` 带升级结果。
+ * 回执 = 「补发量 + 现在经验 + 等级/职业等级的升级结果」（§45.4 要求显示升级结果），
+ * 无职业时不显示职业行（`professionLevelAfter = null`）。
  */
 async function submitExpAdjust(): Promise<void> {
   const row = expRow.value
@@ -328,11 +333,11 @@ async function submitExpAdjust(): Promise<void> {
   }
   const amount = expAmount.value
   if (amount === undefined || amount === null) {
-    ElMessage.warning('请填经验数量（整数，可为负）')
+    ElMessage.warning('请填经验数量（大于 0 的整数）')
     return
   }
-  if (!Number.isInteger(amount) || amount === 0) {
-    ElMessage.warning('经验数量必须是非 0 整数（契约 §38.3，否则后端 40000）')
+  if (!Number.isInteger(amount) || amount <= 0) {
+    ElMessage.warning('经验数量必须是大于 0 的整数（批次 38 · §45.6，否则后端 40000）')
     return
   }
   expSubmitting.value = true
@@ -343,10 +348,15 @@ async function submitExpAdjust(): Promise<void> {
       amount,
       ...(reason ? { reason } : {})
     })
+    const upgradeParts = [
+      levelUpLabel(adjusted.levelAfter, adjusted.levelsGained),
+      professionLevelUpLabel(adjusted.professionLevelAfter, adjusted.professionLevelsGained)
+    ].filter((part) => part !== '')
     expHint.value =
-      `已调整经验：${adjusted.expAwarded > 0 ? '+' : ''}${adjusted.expAwarded}` +
+      `已补发经验：+${adjusted.expAwarded}` +
       `${reason ? `（原因：${reason}）` : ''}，` +
-      `「${adjusted.characterName ?? row.characterName ?? row.characterId}」现在经验 ${adjusted.expNow}`
+      `「${adjusted.characterName ?? row.characterName ?? row.characterId}」现在经验 ${adjusted.expNow}` +
+      (upgradeParts.length > 0 ? `；${upgradeParts.join('；')}` : '')
     ElMessage.success(expHint.value)
     expVisible.value = false
   } catch (e) {
@@ -534,7 +544,7 @@ watch(
             >
               恢复可战斗
             </el-button>
-            <!-- 批次 31 · §38.3：经验补发 / 调整（数量 + 原因；数量可负、非 0） -->
+            <!-- 批次 38（§45.6）：经验补发只加不减 → 数量**正整数**（min=1） -->
             <el-button
               link
               type="warning"
@@ -572,7 +582,8 @@ watch(
         <b>40302</b>。玩家的卡由玩家在「我的战役」里自己放、自己启停。「站位」= 放位 / 移动 / 离场
         （批次 26 · §33.4），只对自己名下的 NPC 卡出现。
         「恢复可战斗」（§38.3）= 店家手动把<b>不可战斗</b>的卡改回可战斗（生命 ≤ 0 时置 1）；
-        「经验补发」= 给本战役任意角色卡加 / 减经验（`exp = max(0, exp + amount)`，不触发升级）。
+        「经验补发」（§38.3 / 批次 38 · §45.6）= 给本战役角色卡<b>只加经验</b>（数量必须大于 0）；
+        到账后<b>自动升级</b>（角色轨按等级×100、职业轨按曲线表，可连升），回执里显示升级结果。
       </el-text>
     </el-card>
 
@@ -587,10 +598,11 @@ watch(
         <el-form-item label="数量">
           <el-input-number
             v-model="expAmount"
+            :min="1"
             :precision="0"
             :step="1"
             data-testid="cc-exp-amount"
-            placeholder="整数，可负、非 0"
+            placeholder="正整数（≥ 1）"
           />
         </el-form-item>
         <el-form-item label="原因">
@@ -606,7 +618,7 @@ watch(
       <el-alert
         type="info"
         :closable="false"
-        title="口径（§38.3）：amount 是非 0 整数（可为负）；exp = max(0, exp + amount)；只累加经验、不触发升级；每次写一行 CHAR_EXP_ADJUST 操作日志。"
+        title="口径（§45.6）：amount 必须是「大于 0 的整数」（≤ 0 → 40000，不再有扣经验）；经验只累加。到账后自动升级（角色轨按等级×100、职业轨按曲线表，可连升），升级只重算上限、当前值不变。每次写一行 CHAR_EXP_ADJUST 操作日志。"
       />
       <template #footer>
         <el-button @click="expVisible = false">取消</el-button>

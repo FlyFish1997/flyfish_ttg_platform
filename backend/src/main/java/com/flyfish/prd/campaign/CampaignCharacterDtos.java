@@ -24,8 +24,8 @@ public final class CampaignCharacterDtos {
     }
 
     /**
-     * 手动补发 / 调整经验（批次 31 / D42，契约 §38.3 第 5 行）：
-     * `amount` **整型且非 0**（可为负，否则 `40000`）；`reason` 可选（进操作日志）。
+     * 手动补发经验（批次 31 / D42，契约 §38.3；批次 38 / §45.6 收紧）：
+     * `amount` **必须是 > 0 的整数**（`≤ 0` → `40000`，不再允许扣经验）；`reason` 可选（进操作日志）。
      *
      * `amount` 声明成 {@link Object} 是**故意的**（与 `BattleDtos.CreateBattleRequest#randomSeed`
      * 同一理由）：非法类型必须在服务层落 `40000`，而不是反序列化阶段被兜底成 `50000`。
@@ -34,16 +34,24 @@ public final class CampaignCharacterDtos {
     }
 
     /**
-     * 经验调整结果（批次 31，契约 §38.3）：`expAwarded` = **实际生效增量**
-     * （`expAfter − expBefore`；被 `max(0, …)` 夹小时与请求里的 `amount` 不同）；
-     * `expNow` = 调整后的 `T_CHARACTER.exp`。
+     * 经验补发结果（批次 31，契约 §38.3；批次 38 追加升级结果，§45.3）：
+     * `expAwarded` = 本次补发量，**恒等于请求里的 `amount`**（§45.6 起没有 `max(0, …)` 夹取，
+     * 也就不再有「实际生效增量」这层语义）；`expNow` = `expBefore + amount`。
+     *
+     * 追加 4 项升级结果（`levelAfter` / `levelsGained` / `professionLevelAfter` /
+     * `professionLevelsGained`）：经验到账后**自动升级**（`CharacterProgressService` 唯一实现），
+     * 无职业时职业两项为 `null`。
      */
     public record ExpAdjustView(
             String campaignCharacterId,
             String characterId,
             String characterName,
             Integer expAwarded,
-            Integer expNow) {
+            Integer expNow,
+            Integer levelAfter,
+            Integer levelsGained,
+            Integer professionLevelAfter,
+            Integer professionLevelsGained) {
     }
 
     /**

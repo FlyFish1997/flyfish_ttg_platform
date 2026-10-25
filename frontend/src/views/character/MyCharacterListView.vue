@@ -32,6 +32,7 @@ import {
   remainingPoints
 } from './attrRules'
 import type { NpcAttrKey } from './attrRules'
+import { hasProfession, numText } from './progressDisplay'
 
 /**
  * 我的角色卡（`docs/接口契约.md` §14.2，`/api/characters`）。**玩家侧主页面**。
@@ -56,6 +57,11 @@ import type { NpcAttrKey } from './attrRules'
  *    加载失败时降级为手填 ID，**不挡建卡**。
  * 6. **32 位 `user_id` 展示（批次 21 · §28.4 / D36）**：列表里角色名下方、转让选人下拉与已选摘要里
  *    显示响应里的 `userId`（灰色小字、点击复制）；**不拿登录名 / 昵称替代**。
+ * 7. **批次 38 成长展示（§45.3 / §45.4 / D65 / D66）**：详情抽屉里经验显示「当前 / 到下一级还需 X」、
+ *    五项属性显示「当前值 / 上限 `attrCap`」；有职业才显示职业行（职业经验同样带「到下一级还需」）。
+ *    派生字段只读展示——本批没有属性上限的写入拦截点（§45.5 边界 ①），页面不拿它做校验。
+ *    现有的 `my-card-detail-*` 测试位仍只包**纯数值**（上限 / 下一级所需放在同一行的 span 外面），
+ *    既有冒烟的「文本等于数字」断言因此一字不改地继续成立。
  *
  * ⚠️ 交接点：本页 import 的 `characterApi` / `playerApi` / `PlayerCharacterView` / `PlayerBriefView`
  * 由 Lead 串行加进 `src/api/endpoints.ts` + `types.ts`（该目录是冻结契约，我不动）。
@@ -277,11 +283,31 @@ function num(value: number | null | undefined): string {
   return value === null || value === undefined ? '—' : String(value)
 }
 
-const detailRows = computed<{ label: string; value: string; testid?: string }[]>(() => {
+interface DetailRow {
+  label: string
+  value: string
+  testid?: string
+  /** 批次 38（§45.4）：同行的**补充展示**（「到下一级还需 X」/「/ 上限 X」）。 */
+  suffix?: string
+}
+
+const detailRows = computed<DetailRow[]>(() => {
   const c = detail.value
   if (!c) {
     return []
   }
+  const professionRows: DetailRow[] = hasProfession(c)
+    ? [
+        // 批次 38（§45.4）：无职业时**不显示职业行**；有职业时职业轨同样给进度
+        { label: '职业等级', value: numText(c.professionLevel), testid: 'my-card-detail-profession-level' },
+        {
+          label: '职业经验',
+          value: numText(c.professionExp),
+          testid: 'my-card-detail-profession-exp',
+          suffix: ` / 到下一级还需 ${numText(c.professionExpToNextLevel)}`
+        }
+      ]
+    : []
   return [
     { label: '角色卡ID', value: c.characterId },
     { label: '归属方(userId)', value: c.userId },
@@ -292,16 +318,19 @@ const detailRows = computed<{ label: string; value: string; testid?: string }[]>
     { label: '种族', value: raceNameOf(c.raceId) },
     { label: '职业', value: professionNameOf(c.professionId) },
     // ---- 数值（批次 21 · D35）：建卡给了就填、没给仍是「—」（§28.2 修订 §25.4）----
-    { label: '等级', value: num(c.level), testid: 'my-card-detail-level' },
-    { label: '经验', value: num(c.exp), testid: 'my-card-detail-exp' },
-    { label: '力量', value: num(c.strength), testid: 'my-card-detail-strength' },
-    { label: '体质', value: num(c.constitution), testid: 'my-card-detail-constitution' },
-    { label: '精神', value: num(c.spirit), testid: 'my-card-detail-spirit' },
-    { label: '敏捷', value: num(c.agility), testid: 'my-card-detail-agility' },
-    { label: '魅力', value: num(c.charm), testid: 'my-card-detail-charm' },
-    { label: '生命上限', value: num(c.maxHealthPoint), testid: 'my-card-detail-max-health' },
-    { label: '精神上限', value: num(c.maxSpiritPoint), testid: 'my-card-detail-max-spirit' },
-    { label: '体力上限', value: num(c.maxStaminaPoint), testid: 'my-card-detail-max-stamina' },
+    // 批次 38：这些 `testid` 仍只包**纯数值**，补充信息放 `suffix`（既有冒烟断言不变）
+    { label: '等级', value: numText(c.level), testid: 'my-card-detail-level' },
+    { label: '经验', value: numText(c.exp), testid: 'my-card-detail-exp', suffix: ` / 到下一级还需 ${numText(c.expToNextLevel)}` },
+    ...professionRows,
+    { label: '力量', value: numText(c.strength), testid: 'my-card-detail-strength', suffix: ` / 上限 ${numText(c.attrCap)}` },
+    { label: '体质', value: numText(c.constitution), testid: 'my-card-detail-constitution', suffix: ` / 上限 ${numText(c.attrCap)}` },
+    { label: '精神', value: numText(c.spirit), testid: 'my-card-detail-spirit', suffix: ` / 上限 ${numText(c.attrCap)}` },
+    { label: '敏捷', value: numText(c.agility), testid: 'my-card-detail-agility', suffix: ` / 上限 ${numText(c.attrCap)}` },
+    { label: '魅力', value: numText(c.charm), testid: 'my-card-detail-charm', suffix: ` / 上限 ${numText(c.attrCap)}` },
+    { label: '属性上限', value: numText(c.attrCap), testid: 'my-card-detail-attr-cap' },
+    { label: '生命上限', value: numText(c.maxHealthPoint), testid: 'my-card-detail-max-health' },
+    { label: '精神上限', value: numText(c.maxSpiritPoint), testid: 'my-card-detail-max-spirit' },
+    { label: '体力上限', value: numText(c.maxStaminaPoint), testid: 'my-card-detail-max-stamina' },
     { label: '立绘地址', value: c.portraitUrl ?? '—' },
     { label: '角色介绍', value: c.background ?? '—' },
     { label: '创建时间', value: fmt(c.createdAt) },
@@ -935,7 +964,9 @@ onMounted(() => {
       <template v-else-if="detailRows.length > 0">
         <el-descriptions :column="1" border>
           <el-descriptions-item v-for="d in detailRows" :key="d.label" :label="d.label">
+            <!-- 批次 38（§45.4）：「到下一级还需 X」/「/ 上限 X」放在 testid 外层，既有「文本等于数字」断言不变 -->
             <span :data-testid="d.testid">{{ d.value }}</span>
+            <span v-if="d.suffix">{{ d.suffix }}</span>
           </el-descriptions-item>
         </el-descriptions>
         <!--

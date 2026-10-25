@@ -38,6 +38,9 @@ import java.util.List;
  * 卡主（`user_id`）与类别（`character_kind`）由服务端填，请求体里没有这两项；
  * **数值 17 项进响应但不进改卡请求**（批次 17，契约 §25.4 / §25.9）：
  * 建卡时可以带等级 + 五属性，改卡接口一个字都不收。
+ * **响应一律经 {@link CharacterService#viewOf} 装配**——批次 38 起多了 3 个派生字段
+ * （`attrCap` / `expToNextLevel` / `professionExpToNextLevel`，契约 §45.3），
+ * 其中职业轨那项要读职业曲线表，不能在这里自己拼。
  */
 @RestController
 @RequestMapping("/api")
@@ -60,7 +63,7 @@ public class NpcCharacterController {
                 request.characterName(), request.gender(), request.raceId(),
                 request.professionId(), request.portraitUrl(), request.background(),
                 request.numbers());
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(character));
+        return ApiResponse.ok(characterService.viewOf(character));
     }
 
     /**
@@ -72,7 +75,7 @@ public class NpcCharacterController {
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<CharacterDtos.NpcCharacterView>> mine() {
         return ApiResponse.ok(characterService.listMine(CurrentUser.id()).stream()
-                .map(CharacterDtos.NpcCharacterView::of)
+                .map(characterService::viewOf)
                 .toList());
     }
 
@@ -80,7 +83,7 @@ public class NpcCharacterController {
     @GetMapping("/npc-characters/{characterId}")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<CharacterDtos.NpcCharacterView> get(@PathVariable String characterId) {
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(
+        return ApiResponse.ok(characterService.viewOf(
                 characterService.requireVisibleTo(characterId, CurrentUser.id())));
     }
 
@@ -89,7 +92,7 @@ public class NpcCharacterController {
     public ApiResponse<CharacterDtos.NpcCharacterView> update(
             @PathVariable String characterId,
             @Valid @RequestBody CharacterDtos.UpdateNpcCharacterRequest request) {
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.update(
+        return ApiResponse.ok(characterService.viewOf(characterService.update(
                 characterId, CurrentUser.id(),
                 request.characterName(), request.gender(), request.raceId(),
                 request.professionId(), request.portraitUrl(), request.background())));
@@ -98,14 +101,14 @@ public class NpcCharacterController {
     @PostMapping("/npc-characters/{characterId}/enable")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<CharacterDtos.NpcCharacterView> enable(@PathVariable String characterId) {
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.setStatus(
+        return ApiResponse.ok(characterService.viewOf(characterService.setStatus(
                 characterId, CurrentUser.id(), CharacterStatuses.CHARACTER_ACTIVE)));
     }
 
     @PostMapping("/npc-characters/{characterId}/disable")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<CharacterDtos.NpcCharacterView> disable(@PathVariable String characterId) {
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.setStatus(
+        return ApiResponse.ok(characterService.viewOf(characterService.setStatus(
                 characterId, CurrentUser.id(), CharacterStatuses.CHARACTER_DISABLED)));
     }
 
@@ -115,7 +118,7 @@ public class NpcCharacterController {
     public ApiResponse<CharacterDtos.NpcCharacterView> transfer(
             @PathVariable String characterId,
             @Valid @RequestBody CharacterDtos.TransferNpcCharacterRequest request) {
-        return ApiResponse.ok(CharacterDtos.NpcCharacterView.of(characterService.transfer(
+        return ApiResponse.ok(characterService.viewOf(characterService.transfer(
                 characterId, CurrentUser.id(), request.toUserId())));
     }
 }

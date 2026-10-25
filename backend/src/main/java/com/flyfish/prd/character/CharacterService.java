@@ -43,10 +43,11 @@ import java.util.List;
  * - **第 20 条**：**复制一律没有落点**——NPC 复制要授权表 + Q-46 未定，玩家卡**明确不可复制**；
  *   所以本类与两个控制器里**没有任何复制方法**（不是忘了，是校验第 20 条的另一半）。
  *
- * ⚠️ **数值列的写入面只有一处**（批次 17 契约 §25；批次 21 D35 扩到玩家卡）：`create` 与
- * `createPlayer` **都**经 {@link #applyNumbers} 写等级 + 五项属性 + 由服务端推导的三种上限与当前值。
- * 不给数值的旧请求一个字符也不写（§25.2 第 6 条）；改卡接口（`update` / `updateOfKind`）
- * **签名里没有数值字段**，不是"忘了判"。
+ * ⚠️ **数值列的写入面只有两处**（批次 17 契约 §25；批次 21 D35 扩到玩家卡）：`create` 与
+ * `createPlayer` **都**经 {@link #applyNumbers} 写等级 + 五项属性 + 由服务端推导的三种上限与当前值；
+ * 批次 38（契约 §45）起**经验到账**走 {@link CharacterProgressService#applyExperience}（写 `exp` /
+ * `profession_exp` / 两轨等级 / 升级后的上限）。不给数值的旧请求一个字符也不写（§25.2 第 6 条）；
+ * 改卡接口（`update` / `updateOfKind`）**签名里没有数值字段**，不是"忘了判"。
  */
 @Service
 public class CharacterService {
@@ -70,17 +71,36 @@ public class CharacterService {
      * 所以就算这段没跑，旧授权也不会被当成有效——它只保证授权列表里不留下"显示有效却没用"的行。
      */
     private final CharacterShareRepository shareRepository;
+    /**
+     * 成长（批次 38 / 契约 §45）：视图里的 `professionExpToNextLevel` 要读职业曲线表，
+     * 而 DTO 不碰数据库，所以装配视图这一处由本类借它算。**升级本身不在这里**
+     * （唯一实现在 {@link CharacterProgressService#applyExperience}）。
+     */
+    private final CharacterProgressService progressService;
 
     public CharacterService(CharacterRepository repository,
                             UserService userService,
                             ReferenceValidator referenceValidator,
                             RaceAttrService raceAttrService,
-                            CharacterShareRepository shareRepository) {
+                            CharacterShareRepository shareRepository,
+                            CharacterProgressService progressService) {
         this.repository = repository;
         this.userService = userService;
         this.referenceValidator = referenceValidator;
         this.raceAttrService = raceAttrService;
         this.shareRepository = shareRepository;
+        this.progressService = progressService;
+    }
+
+    /**
+     * 角色卡视图装配（批次 38 / 契约 §45.3）：**所有返回 {@code NpcCharacterView} 的端点都经这里**。
+     *
+     * 两个由等级直接算的派生字段在 DTO 里算；`professionExpToNextLevel` 要读职业曲线表，
+     * 所以借成长服务的同一个读口——这样"视图字段怎么算"也只有一个真源。
+     */
+    public CharacterDtos.NpcCharacterView viewOf(CharacterEntity character) {
+        return CharacterDtos.NpcCharacterView.of(
+                character, progressService.professionExpToNextLevel(character));
     }
 
     // ---------- 建卡 ----------

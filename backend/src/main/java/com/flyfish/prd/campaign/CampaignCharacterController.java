@@ -97,8 +97,9 @@ public class CampaignCharacterController {
     }
 
     /**
-     * **经验补发 / 调整**（批次 31，契约 §38.3）：店家 / 管理员专属；body `{amount, reason?}`；
-     * `amount` 整型非 0（可为负，否则 `40000`）；`exp = max(0, exp + amount)`；写 `CHAR_EXP_ADJUST` 日志。
+     * **经验补发**（批次 31，契约 §38.3；批次 38 / §45.6 收紧）：店家 / 管理员专属；
+     * body `{amount, reason?}`；`amount` **必须是 > 0 的整数**（`≤ 0` → `40000`）；
+     * 经验累加后**自动两轨升级并重算上限**（§45.2），回执带升级结果；写 `CHAR_EXP_ADJUST` 日志。
      */
     @PostMapping("/{campaignCharacterId}/exp")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)

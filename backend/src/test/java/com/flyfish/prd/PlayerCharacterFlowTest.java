@@ -28,7 +28,9 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
     /**
      * 角色卡视图的完整字段集合——**多一个少一个都要被这条哨兵看见**。
      *
-     * 批次 17（契约 §25.4）起是「身份类 12 + 数值 17」。批次 21（§28.2 / D35）起玩家卡建卡**也能带数值**，
+     * 批次 17（契约 §25.4）起是「身份类 12 + 数值 17」；批次 38（§45.3）再加**派生 3 项**
+     * （`attrCap` / `expToNextLevel` / `professionExpToNextLevel`，只读、不落库）。
+     * 批次 21（§28.2 / D35）起玩家卡建卡**也能带数值**，
      * 所以数值项不再恒为 `null`——但字段本身**始终在响应形状里**，精确集合的断言仍然有意义：
      * 它守的是「不多出一个来路不明的字段」。给不给数值由 {@link PlayerCharacterNumericFlowTest} 覆盖。
      */
@@ -38,7 +40,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
             "level", "professionLevel", "exp", "professionExp",
             "strength", "constitution", "spirit", "agility", "charm",
             "healthPoint", "maxHealthPoint", "spiritPoint", "maxSpiritPoint",
-            "staminaPoint", "maxStaminaPoint", "mindPoint", "professionPoint");
+            "staminaPoint", "maxStaminaPoint", "mindPoint", "professionPoint",
+            "attrCap", "expToNextLevel", "professionExpToNextLevel");
 
     // ---------- 建卡 ----------
 
