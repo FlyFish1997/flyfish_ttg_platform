@@ -197,6 +197,15 @@ const routes: RouteRecordRaw[] = [
         props: true,
         meta: { shopOnly: true }
       },
+      // AI 待审队列（契约 §46.8，批次 39 · D28）：托管配置 / 决策详情 / 通过 / 打回 / 代打 / 恢复 / 回滚；
+      // 异议是玩家动作，本页只显示。**店家 / 管理员专属**（玩家敲 URL 被守卫挡回自己首页）。
+      {
+        path: 'campaigns/:campaignId/ai-review',
+        name: 'campaign-ai-review',
+        component: () => import('../views/campaign/shop/CampaignAiReviewView.vue'),
+        props: true,
+        meta: { shopOnly: true }
+      },
 
       // 价格表（契约 §32.8，批次 25 · D41）：店家维护自己的价格、管理员可切换 SHOP 账号。
       // `shopOnly` = SHOP_OR_ADMIN（管理员算店家），玩家敲 URL 被挡回自己首页。

@@ -49,6 +49,19 @@ public final class OperationLogActions {
      */
     public static final String SKILL_CAST = "SKILL_CAST";
 
+    /**
+     * 「AI 决策处置」（批次 39 / D28，契约 §46.9 第 8 条）：通过 / 打回 / 代打 / 恢复 / 异议 / 回滚
+     * 都写一行。**发起决策本身不写**——请求与回执原文已经在 {@code T_AI_DECISION} 里（三段式），
+     * 再抄一份就是第二个来源。
+     */
+    public static final String AI_DECISION_REVIEW = "AI_DECISION_REVIEW";
+
+    /** 目标类型：AI 决策（`T_AI_DECISION.decision_id`）。 */
+    public static final String TARGET_AI_DECISION = "AI_DECISION";
+
+    /** 目标类型：战役（`T_CAMPAIGN.campaign_id`）——AI 托管配置的变更落点。 */
+    public static final String TARGET_CAMPAIGN = "CAMPAIGN";
+
     /** 目标类型：建筑落位（`T_MAP_BUILDING` 的主键）。 */
     public static final String TARGET_MAP_BUILDING = "MAP_BUILDING";
 

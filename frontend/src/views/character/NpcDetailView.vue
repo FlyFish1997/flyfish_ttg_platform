@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { npcApi, professionApi, raceApi } from '../../api/endpoints'
+import { npcApi, professionApi, raceApi, aiApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
@@ -62,6 +62,19 @@ const shareActing = ref(false)
 const copyActing = ref(false)
 /** 「复制我的 NPC」单独的错误位（玩家卡不可复制 40000 等）。 */
 const copyError = ref('')
+
+// ---------- 人格绑定（批次 39 · 契约 §46.4 第 13 行 / D28）----------
+//
+// 口径：AI 托管只对**已绑定人格**的 NPC 发起决策（`personaId` 为空 → 40000）；
+// 人格 ID 由外部 AI 中心维护，项目只存一个字符串，**空串 = 解绑**。
+// 权限：NPC 卡主 / 同组店家 / 管理员；玩家卡一律 40000。本页是店家页，所以总能读。
+const personaLoading = ref(false)
+const personaSaving = ref(false)
+const personaError = ref('')
+const personaHint = ref('')
+const personaValue = ref('')
+/** 服务端当前真正落库的人格 ID（`''` = 未绑定）；用来显示「已绑定 / 未绑定」。 */
+const personaBound = ref('')
 
 /** 后端 message 已经是人话，这里只补「这一码该怎么办」（契约 §43.5）。 */
 function hintOf(code: number): string {
@@ -217,11 +230,48 @@ async function load(): Promise<void> {
     fill(c)
     // 复制授权列表（只有卡主能看；非卡主会在服务端 40406 之前就看不到这张卡）
     await loadShares()
+    // 人格绑定（批次 39）：读不到只影响这一块，不把整页打成错误
+    await loadPersona()
   } catch (e) {
     // 不可见即 404（契约 §5：别人的卡对调用方返回 40406，不是 403）
     errorText.value = e instanceof ApiError ? e.message : '加载角色卡失败，请稍后再试'
   } finally {
     loading.value = false
+  }
+}
+
+/** 读人格绑定（`GET /api/characters/{id}/persona`）。 */
+async function loadPersona(): Promise<void> {
+  personaLoading.value = true
+  personaError.value = ''
+  personaHint.value = ''
+  try {
+    const view = await aiApi.persona(props.characterId)
+    personaValue.value = view.personaId ?? ''
+    personaBound.value = view.personaId ?? ''
+  } catch (e) {
+    personaError.value = errText(e)
+  } finally {
+    personaLoading.value = false
+  }
+}
+
+/** 保存人格（`PUT`）：**空串 = 解绑**；成功后回填服务端返回值。 */
+async function savePersona(): Promise<void> {
+  personaSaving.value = true
+  personaError.value = ''
+  personaHint.value = ''
+  try {
+    const view = await aiApi.bindPersona(props.characterId, personaValue.value.trim())
+    personaValue.value = view.personaId ?? ''
+    personaBound.value = view.personaId ?? ''
+    personaHint.value = personaBound.value ? `已绑定人格：${personaBound.value}` : '已解绑人格（空串 = 解绑）'
+    ElMessage.success(personaHint.value)
+  } catch (e) {
+    personaError.value = errText(e)
+    ElMessage.error(personaError.value)
+  } finally {
+    personaSaving.value = false
   }
 }
 
@@ -703,6 +753,46 @@ onMounted(() => {
     </el-card>
 
     <!--
+      AI 人格绑定（批次 39 · 契约 §46.4 第 13 行 / D28）：
+      AI 托管只对**已绑定人格**的 NPC 发起决策（personaId 为空 → 40000）；空串 = 解绑。
+    -->
+    <el-card v-if="detail" data-testid="npc-persona-card">
+      <template #header>
+        <div class="head">
+          <span>AI 人格绑定</span>
+          <el-text size="small" type="info">
+            当前：<span data-testid="npc-persona-current">{{ personaBound || '未绑定' }}</span>
+          </el-text>
+        </div>
+      </template>
+
+      <el-alert
+        type="info"
+        :closable="false"
+        class="alert"
+        title="AI 托管只对已绑定人格的 NPC 发起决策（人格 ID 由外部 AI 中心维护，项目只存字符串）；留空保存 = 解绑。"
+      />
+      <el-alert v-if="personaError" :title="personaError" data-testid="npc-persona-error" type="error" :closable="false" class="alert" />
+      <el-alert v-if="personaHint" :title="personaHint" data-testid="npc-persona-hint" type="success" :closable="false" class="alert" />
+
+      <div class="persona-row">
+        <el-input
+          v-model="personaValue"
+          maxlength="128"
+          show-word-limit
+          :loading="personaLoading"
+          placeholder="人格 ID（例如 persona-gatekeeper-01）；留空 = 解绑"
+          data-testid="npc-persona-input"
+          @keyup.enter="savePersona"
+        />
+        <el-button type="primary" :loading="personaSaving" data-testid="npc-persona-save" @click="savePersona">
+          保存人格绑定
+        </el-button>
+        <el-button :loading="personaLoading" data-testid="npc-persona-refresh" @click="loadPersona">刷新</el-button>
+      </div>
+    </el-card>
+
+    <!--
       复制授权（批次 36 · 契约 §43 / D61）：
       卡主自复制不占授权；授权是**一次性同组授权**（复制成功 → USED + usedAt，可再次授权复用同一行）。
       列表只对卡主开放；被授权者从 NPC 列表页的「可复制的 NPC」入口复制。
@@ -893,6 +983,12 @@ onMounted(() => {
   gap: 8px;
 }
 .share-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.persona-row {
   display: flex;
   align-items: center;
   gap: 8px;

@@ -22,6 +22,7 @@ import { chromium } from 'playwright-core'
 import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { startAiCenterStub } from './ai-center-stub.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const BASE = process.env.E2E_BASE ?? 'http://127.0.0.1:5173'
@@ -81,6 +82,22 @@ console.log(`浏览器：${executablePath}`)
 console.log(`前端：  ${BASE}`)
 console.log(`账号：  ${USER}`)
 console.log(`截图：  ${OUT}\n`)
+
+/**
+ * 批次 39（契约 §46.8 / D28）：**stub AI 中心**必须与后端同时就绪。
+ *
+ * 后端启动参数（Lead 统一起，见任务约定）：
+ *   APP_AI_CENTER_ENABLED=true
+ *   APP_AI_CENTER_BASE_URL=http://127.0.0.1:18991   ← 与 E2E_AI_CENTER_PORT 同值
+ *   APP_AI_CENTER_SECRET=b39smoke（任意值，stub 只检查请求头是否存在）
+ *
+ * 端口默认 **18991**（不用 0：后端在启动时绑定 base-url，需要确定值）。
+ * 这里在浏览器启动前就起 stub：端口被占时立刻失败，不会白跑前面 72 条。
+ */
+const aiCenterPort = Number(process.env.E2E_AI_CENTER_PORT ?? 18991)
+const aiStub = await startAiCenterStub({ port: aiCenterPort })
+console.log(`stub AI 中心：${aiStub.url}（端口 ${aiStub.port}，日志 ${aiStub.logPath}）`)
+console.log(`后端应带：APP_AI_CENTER_ENABLED=true APP_AI_CENTER_BASE_URL=${aiStub.url}\n`)
 
 const browser = await chromium.launch({ executablePath, headless: true })
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
@@ -13908,6 +13925,782 @@ await check(
     must(freshErrors.length === 0, `战斗结算升级回执 / 无职业负控这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
   }
 )
+
+// =====================================================================================
+// 批次 39（D28 AI 托管与人工审核，契约 §46.8；口径正本业务规则 §18）：第 73 / 74 条
+//
+// **stub AI 中心**在脚本启动时已起（端口 `E2E_AI_CENTER_PORT`，默认 **18991**）；后端必须带
+// `APP_AI_CENTER_ENABLED=true` + `APP_AI_CENTER_BASE_URL=http://127.0.0.1:18991` 启动
+// （地址在 Spring 启动时绑定，所以端口必须是确定值、两边一致）。
+//
+// 73（正路径）：店家在 NPC 详情绑定人格 → 战役详情「AI 托管」开关打开 → 发起一次决策（stub 按协议回 SAY）
+//   → 待审队列看到台词与理由 + 三段式详情 + 60 秒倒计时 → 打回一次（带反馈，attemptNo 1→2）
+//   → 通过（执行、写叙事消息）→ 玩家侧叙事可见 → 玩家提异议 → 店家回滚 → 玩家侧变不可见。
+// 74（负控）：托管未开启时发起决策 → 40941；存在待审决策时任何战斗行动 → 40942（顺序不跳位）；
+//   第 3 次尝试再打回 → 40944（只能代打）。
+//
+// 造数纪律：前置（种族 / 剧本 / 战役 / 地图 / NPC / 发起决策）走既有端点；**被判的界面行为**
+// （人格绑定、托管开关、待审队列 / 详情抽屉 / 打回 / 通过 / 回滚、玩家叙事面板 / 异议）走真浏览器点击。
+// =====================================================================================
+
+const B39_RACE_NAME = `批次39冒烟种族-${RUN}`
+const B39_NPC_NAME = `批次39冒烟AI的NPC-${RUN}`
+const B39_SCENARIO_NAME = `批次39冒烟剧本-${RUN}`
+const B39_CHAPTER_NAME = `批次39冒烟章节-${RUN}`
+const B39_CAMPAIGN_NAME = `批次39冒烟战役-${RUN}`
+const B39_MAP_NAME = `批次39冒烟地图-${RUN}`
+const B39_SCENARIO2_NAME = `批次39冒烟剧本B-${RUN}`
+const B39_CHAPTER2_NAME = `批次39冒烟章节B-${RUN}`
+const B39_CAMPAIGN2_NAME = `批次39冒烟战役B-${RUN}`
+const B39_MAP2_NAME = `批次39冒烟地图B-${RUN}`
+/** 人格 ID（外部 AI 中心维护，项目只存字符串）。 */
+const B39_PERSONA = `persona-b39-${RUN}`
+/** 种族值（力量 1 / 体质 1 / 精神 0 / 敏捷 1 / 魅力 0）。 */
+const B39_RACE_ATTRS = { strength: 1, constitution: 1, spirit: 0, agility: 1, charm: 0 }
+/** 自由 10 点分配（力量 1 / 体质 5 / 精神 1 / 敏捷 6 / 魅力 0；Σ(属性 − 种族值) = 10，合法）。 */
+const B39_NPC_NUMBERS = { strength: 1, constitution: 5, spirit: 1, agility: 6, charm: 0 }
+const B39_REJECT_FEEDBACK = `批次39冒烟打回原因-${RUN}`
+const B39_ROLLBACK_REASON = `批次39冒烟回滚原因-${RUN}`
+const B39_OBJECTION_REASON = `批次39冒烟异议原因-${RUN}`
+
+/** 第 73 / 74 条共享的本轮对象。 */
+const b39 = {
+  raceId: '',
+  campaignId: '',
+  mapId: '',
+  npcId: '',
+  /** NPC 在本战役的那一行（战斗端点收 `campaignCharacterId`）。 */
+  ccNpc: '',
+  /** 当前正在处置的决策（打回后换成新一次尝试）。 */
+  decisionId: '',
+  requestId: '',
+  dialogueText: '',
+  battleId: ''
+}
+
+/** 等本战役的决策列表响应（GET `/ai/decisions`，不含 `/{decisionId}`）。 */
+async function b39WaitDecisionList(campaignId) {
+  return page.waitForResponse(
+    (r) =>
+      r.request().method() === 'GET' &&
+      new URL(r.url()).pathname === `/api/campaigns/${campaignId}/ai/decisions`,
+    { timeout: 20000 }
+  )
+}
+
+/** 待审队列表格里按文本定位一行（台词 / 「第 N 次」都能匹配）。 */
+function b39ReviewRow(matchText) {
+  return page
+    .locator('[data-testid="ai-review-table"] .el-table__row')
+    .filter({ hasText: matchText })
+    .first()
+}
+
+/** 在待审队列里点开某行详情，返回抽屉 locator。 */
+async function b39OpenReviewDrawer(matchText) {
+  const row = b39ReviewRow(matchText)
+  await row.waitFor({ state: 'visible', timeout: 20000 })
+  await row.locator('[data-testid="ai-review-open"]').click()
+  const drawer = page.locator('[data-testid="ai-review-drawer"]')
+  await drawer.waitFor({ state: 'visible', timeout: 20000 })
+  return drawer
+}
+
+/**
+ * 第 73 条要一名**本战役在团玩家**来看叙事 / 提异议。
+ *
+ * 按 Lead 口径：**不依赖演示玩家现有的组关系**（整轮前面的判据会挪组），而是用店家当前分组的
+ * `groupId`（`/api/users/me`；没有就取匿名组列表里的「演示店家组」）**匿名注册一个专用玩家**，
+ * 再由店主拉进战役。这样与 `demo_player` 的组状态完全解耦、可重复跑。
+ */
+async function b39EnsurePlayerMember(campaignId) {
+  const shopMe = await b31Ok(page, '/api/users/me', 'GET', undefined, '读店家账号（取分组）')
+  let groupId = shopMe.groupId ?? ''
+  if (!groupId) {
+    const groups = await anonymousRequest(page, '/api/shop-groups', 'GET')
+    must(
+      groups.status === 200 && groups.body?.code === 0,
+      `读匿名组列表失败（注册专用玩家的前置）：${groups.status}/${JSON.stringify(groups.body)}`
+    )
+    const demoGroup = (groups.body.data ?? []).find((g) => g.groupName === '演示店家组')
+    must(
+      !!demoGroup?.groupId,
+      `演示店家没有分组，且匿名组列表里没有启用组「演示店家组」（§29.6）：实际 ${JSON.stringify(
+        (groups.body.data ?? []).map((g) => g.groupName)
+      )}`
+    )
+    groupId = demoGroup.groupId
+  }
+  const loginName = `b39player${RUN}`
+  const password = 'Demo12345'
+  const reg = await anonymousRequest(page, '/api/auth/register', 'POST', {
+    loginName,
+    password,
+    groupId,
+    nickname: `批次39冒烟玩家-${RUN}`
+  })
+  must(
+    reg.status === 200 && reg.body?.code === 0 && !!reg.body?.data?.userId,
+    `匿名注册本组专用玩家「${loginName}」失败（§29.3）：${reg.status}/${JSON.stringify(reg.body)}`
+  )
+  const playerSession = await b35NewSession('玩家-叙事专用')
+  try {
+    await loginOn(playerSession.page, loginName, password)
+    await b31Ok(
+      page,
+      `/api/campaigns/${campaignId}/members`,
+      'POST',
+      { userId: reg.body.data.userId },
+      '把专用玩家拉进战役'
+    )
+  } catch (e) {
+    await playerSession.context.close()
+    throw e
+  }
+  return { session: playerSession, userId: reg.body.data.userId, loginName }
+}
+
+/** 打开玩家侧「我的战役」并点开指定战役的详情抽屉（叙事消息面板在抽屉底部）。 */
+async function b39OpenPlayerNarrativeDrawer(playerPage, campaignName) {
+  const joinedLoaded = playerPage.waitForResponse(
+    (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/campaigns/joined',
+    { timeout: 20000 }
+  )
+  await playerPage.goto(`${BASE}/my-campaigns`, { waitUntil: 'domcontentloaded' })
+  await joinedLoaded
+  const row = playerPage.locator('.el-table__row').filter({ hasText: campaignName }).first()
+  await row.waitFor({ state: 'visible', timeout: 20000 })
+  await row.getByRole('button', { name: '详情' }).first().click()
+  const drawer = playerPage.locator('.el-drawer').filter({ hasText: '叙事消息' }).first()
+  await drawer.waitFor({ state: 'visible', timeout: 20000 })
+  return drawer
+}
+
+// ---------- 第 73 条（§46.8 正路径：托管 → 绑定人格 → 待审 → 打回 → 通过 → 玩家可见 → 异议 → 回滚 → 不可见） ----------
+await check(
+  '批次39：绑定人格 + 开启托管 → stub AI 中心发起决策 → 待审队列看到台词/理由/请求回执原文/60秒倒计时 → 打回一次(attemptNo 1→2) → 通过执行 → 玩家叙事可见 → 玩家提异议 → 店家逻辑回滚 → 玩家侧不可见（§46.4 / §46.8 / §18）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：建种族（NPC 数值用已知族值 + 自由 10 点） ----------
+    const adminSession = await b35NewSession('管理员')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      b39.raceId = await b32CreateRace(adminSession.page, B39_RACE_NAME, B39_RACE_ATTRS)
+    } finally {
+      await adminSession.context.close()
+    }
+    must(adminSession.errors.length === 0, `管理员建种族链路不该有未捕获异常：${adminSession.errors.join(' | ')}`)
+    must(!!b39.raceId, '第 73 条前置：种族应已建好')
+
+    // ---------- ② 本轮剧本 / 章节 / 战役 / 地图 + NPC（店家自己的卡）并放进战役 ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B39_SCENARIO_NAME,
+      chapterName: B39_CHAPTER_NAME,
+      campaignName: B39_CAMPAIGN_NAME,
+      mapName: B39_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `第 73 条战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    b39.campaignId = fresh.campaignId
+    b39.mapId = fresh.mapId
+
+    b39.npcId = await b31CreateNpc(B39_NPC_NAME, { raceId: b39.raceId, ...B39_NPC_NUMBERS })
+    b39.ccNpc = await b31PlaceCard(page, b39.campaignId, b39.npcId, 'AI 托管的 NPC')
+
+    // ---------- ③ NPC 详情页：界面绑定人格（GET/PUT persona 只有店家 / 管理员能调） ----------
+    await page.goto(`${BASE}/npc-characters/${b39.npcId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="npc-persona-card"]').waitFor({ state: 'visible', timeout: 20000 })
+    // ⚠️ Element Plus `el-input` 把 `$attrs` 落到**原生 input** 上（不是根 div）：
+    // 所以 `[data-testid="npc-persona-input"]` 本身就是那个 input，不能再套一层 ` input`。
+    await page.locator('[data-testid="npc-persona-input"]').fill(B39_PERSONA)
+    const personaRespPromise = page.waitForResponse(
+      (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/characters/${b39.npcId}/persona`
+    )
+    await page.locator('[data-testid="npc-persona-save"]').click()
+    const personaResp = await personaRespPromise
+    const personaBody = await personaResp.json()
+    must(
+      personaResp.status() === 200 && personaBody?.code === 0 && personaBody?.data?.personaId === B39_PERSONA,
+      `绑定人格接口应成功且回显 personaId（§46.4 第 13 行）：${personaResp.status()}/${JSON.stringify(personaBody)}`
+    )
+    const personaHint = await b35WaitText(
+      page,
+      page.locator('[data-testid="npc-persona-hint"]'),
+      B39_PERSONA,
+      '人格绑定成功回执'
+    )
+    must(personaHint.includes(B39_PERSONA), `人格绑定回执应含人格 ID：实际「${personaHint}」`)
+    const personaApi = await b31Ok(page, `/api/characters/${b39.npcId}/persona`, 'GET', undefined, '读回人格绑定')
+    must(
+      personaApi.personaId === B39_PERSONA,
+      `GET persona 应返回绑定值 ${B39_PERSONA}：实际 ${JSON.stringify(personaApi)}`
+    )
+
+    // ---------- ④ 战役详情「AI 托管」配置弹窗：开关打开 + 6 个内容类别都渲染出来，保存即整体替换 ----------
+    await page.goto(`${BASE}/campaigns/${b39.campaignId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-ai-config"]').waitFor({ state: 'visible', timeout: 20000 })
+    await page.locator('[data-testid="campaign-ai-config"]').click()
+    const configDialog = page.locator('[data-testid="ai-config-dialog"]')
+    await configDialog.waitFor({ state: 'visible', timeout: 20000 })
+    // 字典是异步拉的（页面刚 goto 过）：等 6 个内容类别复选项都渲染出来再断言。
+    // 只数 `label.el-checkbox`：`el-switch` 内部也有一个 `input[type=checkbox]`（role=switch），不能用它计数。
+    let checkboxCount = 0
+    for (let i = 0; i < 50; i += 1) {
+      checkboxCount = await configDialog.locator('label.el-checkbox').count()
+      if (checkboxCount === 6) {
+        break
+      }
+      await page.waitForTimeout(200)
+    }
+    must(
+      checkboxCount === 6,
+      `AI 托管弹窗应渲染 6 个内容类别复选项（字典 AI_ACTION_TYPE，§46.8）：实际 ${checkboxCount}`
+    )
+    const configDialogText = (await configDialog.innerText()).replace(/\s+/g, ' ')
+    for (const label of ['台词', '叙述', '移动', '攻击', '使用物品', '结束行动']) {
+      must(configDialogText.includes(label), `AI 托管弹窗应含内容类别「${label}」：实际「${configDialogText}」`)
+    }
+    const enabledSwitch = configDialog.locator('[data-testid="ai-config-enabled"]')
+    if (!(await enabledSwitch.evaluate((el) => el.classList.contains('is-checked')))) {
+      await enabledSwitch.click()
+    }
+    const saveConfigPromise = page.waitForResponse(
+      (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/campaigns/${b39.campaignId}/ai/config`
+    )
+    await configDialog.locator('[data-testid="ai-config-save"]').click()
+    const saveConfigResp = await saveConfigPromise
+    const saveConfigBody = await saveConfigResp.json()
+    must(
+      saveConfigResp.status() === 200 && saveConfigBody?.code === 0 && saveConfigBody?.data?.aiEnabled === true,
+      `保存托管配置应回 aiEnabled=true（§46.4 第 2 行）：${saveConfigResp.status()}/${JSON.stringify(saveConfigBody)}`
+    )
+    must(
+      Array.isArray(saveConfigBody.data.rules) && saveConfigBody.data.rules.length === 0,
+      `本次没勾任何审核规则 → 保存后 rules 应为空数组（整体替换，§46.4 第 2 行）：实际 ${JSON.stringify(
+        saveConfigBody.data.rules
+      )}`
+    )
+    must(
+      saveConfigBody.data.aiCenterEnabled === true,
+      '后端配置项 app.ai-center 应已启用（APP_AI_CENTER_ENABLED=true + BASE_URL 指向 stub）；否则 50200/40941。这是环境前置，不是页面缺陷'
+    )
+    const configHint = await b35WaitText(
+      page,
+      page.locator('[data-testid="ai-config-hint"]'),
+      '已保存',
+      '托管配置保存回执'
+    )
+    must(configHint.includes('已保存'), `托管配置保存回执应出现：实际「${configHint}」`)
+    await configDialog.locator('.el-dialog__footer').getByRole('button', { name: '关闭' }).click()
+    await configDialog.waitFor({ state: 'hidden', timeout: 20000 })
+
+    // ---------- ⑤ 待审队列页：入口可点开 ----------
+    const initialList = b39WaitDecisionList(b39.campaignId)
+    await page.locator('[data-testid="campaign-ai-review"]').click()
+    await page.waitForURL(new RegExp(`/campaigns/${b39.campaignId}/ai-review$`), { timeout: 20000 })
+    await page.locator('[data-testid="ai-review-page"]').waitFor({ state: 'visible', timeout: 20000 })
+    await initialList
+
+    // ---------- ⑥ 发起一次决策（stub 回 SAY）→ 待审队列看到台词与理由 ----------
+    const trigger = await apiProbe(page, `/api/campaigns/${b39.campaignId}/ai/decisions`, 'POST', {
+      characterId: b39.npcId
+    })
+    must(
+      trigger.status === 200 && trigger.body?.code === 0,
+      `发起 AI 决策应成功（stub AI 中心已按协议回包）：${trigger.status}/${JSON.stringify(trigger.body)}`
+    )
+    const triggered = trigger.body.data
+    must(
+      triggered?.decision?.status === 'PENDING_REVIEW' &&
+        triggered.decision.actionType === 'SAY' &&
+        triggered.decision.attemptNo === 1,
+      `默认全审：回执 SAY 应落 PENDING_REVIEW / attemptNo 1（§46.3 / §46.7）：实际 ${JSON.stringify(triggered?.decision)}`
+    )
+    b39.decisionId = triggered.decision.decisionId
+    b39.requestId = triggered.decision.requestId
+    b39.dialogueText = triggered.decision.dialogueText
+    must(
+      typeof b39.dialogueText === 'string' && b39.dialogueText.includes('批次39冒烟AI台词'),
+      `stub 回执的台词应落进决策：实际 ${JSON.stringify(b39.dialogueText)}`
+    )
+    // stub 侧真值：后端按协议发了 requestId / attemptNo，stub 又原样回显（后端校验不一致会 50202，就发不出决策）
+    const stubCall = aiStub.requests.filter((r) => r.requestId === b39.requestId).at(-1)
+    must(
+      stubCall && stubCall.attemptNo === 1,
+      `stub AI 中心应收到 requestId=${b39.requestId} / attemptNo=1：实际 ${JSON.stringify(
+        aiStub.requests.map((r) => ({ requestId: r.requestId, attemptNo: r.attemptNo }))
+      )}`
+    )
+    must(
+      stubCall.secret !== '' && stubCall.protocol === '1.0',
+      `stub 应收到 X-AI-Center-Secret 请求头与 X-AI-Center-Protocol=1.0（协议 §2）：实际 ${JSON.stringify({
+        secret: stubCall.secret ? 'present' : 'MISSING',
+        protocol: stubCall.protocol
+      })}`
+    )
+
+    const listAfterTrigger = b39WaitDecisionList(b39.campaignId)
+    await page.locator('[data-testid="ai-review-refresh"]').click()
+    await listAfterTrigger
+    const pendingRow = b39ReviewRow(b39.dialogueText)
+    await pendingRow.waitFor({ state: 'visible', timeout: 20000 })
+    must(
+      ((await pendingRow.innerText()) ?? '').includes('待审'),
+      `待审队列行应显示字典中文「待审」：实际「${await pendingRow.innerText()}」`
+    )
+
+    const drawer = await b39OpenReviewDrawer(b39.dialogueText)
+    const dialogueText = (await drawer.locator('[data-testid="ai-review-dialogue"]').innerText()).trim()
+    must(dialogueText === b39.dialogueText, `详情抽屉「台词 / 叙述」应是 stub 回执原文：实际「${dialogueText}」`)
+    const reasonText = (await drawer.locator('[data-testid="ai-review-reason"]').innerText()).trim()
+    must(reasonText.length > 0 && reasonText !== '—', `详情抽屉应显示 AI 理由：实际「${reasonText}」`)
+    const countdown = (await drawer.locator('[data-testid="ai-review-countdown"]').innerText()).replace(/\s+/g, ' ')
+    const countdownMatch = /剩余\s*(\d+)\s*秒/.exec(countdown)
+    must(countdownMatch, `详情抽屉应显示 60 秒倒计时：实际「${countdown}」`)
+    const remaining = Number(countdownMatch[1])
+    must(remaining > 0 && remaining <= 60, `倒计时应在 1..60 秒内（进入待审时 now + 60 秒）：实际 ${remaining}`)
+    // 三段式详情：请求原文 / 回执原文都必须是可解析 JSON，且 requestId / attemptNo 与决策一致
+    const requestRaw = await drawer.locator('[data-testid="ai-review-request"]').innerText()
+    const requestPayload = JSON.parse(requestRaw)
+    must(
+      requestPayload.protocolVersion === '1.0' &&
+        requestPayload.requestId === b39.requestId &&
+        requestPayload.attemptNo === 1 &&
+        !!requestPayload.authoritySnapshot &&
+        Array.isArray(requestPayload.legalActions),
+      `请求原文应是按协议组装的 JSON（protocolVersion / requestId / attemptNo / 感知快照 / 合法动作）：实际 ${requestRaw.slice(
+        0,
+        300
+      )}`
+    )
+    const responseRaw = await drawer.locator('[data-testid="ai-review-response"]').innerText()
+    const responsePayload = JSON.parse(responseRaw)
+    must(
+      responsePayload.requestId === b39.requestId &&
+        responsePayload.attemptNo === 1 &&
+        responsePayload.actionType === 'SAY' &&
+        typeof responsePayload.dialogueText === 'string',
+      `回执原文应是 stub 的 JSON（requestId / attemptNo 与请求一致）：实际 ${responseRaw.slice(0, 300)}`
+    )
+    must(
+      (await drawer.locator('[data-testid="ai-review-legal-actions"]').innerText()).includes('台词'),
+      '详情抽屉应列出本回合合法动作（字典中文）'
+    )
+
+    // ---------- ⑦ 打回一次（带反馈）→ 新一次尝试 attemptNo 2 仍是待审 ----------
+    await drawer.locator('[data-testid="ai-review-reject"]').click()
+    // `el-input type="textarea"` 同 `el-input`：testid 落在原生 textarea 上
+    const feedbackBox = drawer.locator('[data-testid="ai-review-reject-feedback"]')
+    await feedbackBox.waitFor({ state: 'visible', timeout: 20000 })
+    await feedbackBox.fill(B39_REJECT_FEEDBACK)
+    const rejectRespPromise = page.waitForResponse(
+      (r) =>
+        r.request().method() === 'POST' &&
+        new URL(r.url()).pathname === `/api/campaigns/${b39.campaignId}/ai/decisions/${b39.decisionId}/reject`
+    )
+    await drawer.locator('[data-testid="ai-review-reject"]').click()
+    const rejectResp = await rejectRespPromise
+    const rejectBody = await rejectResp.json()
+    must(
+      rejectResp.status() === 200 && rejectBody?.code === 0,
+      `打回应成功：${rejectResp.status()}/${JSON.stringify(rejectBody)}`
+    )
+    const retry = rejectBody.data
+    must(
+      retry.attemptNo === 2 && retry.requestId === b39.requestId && retry.status === 'PENDING_REVIEW',
+      `打回应带反馈重试：requestId 不变、attemptNo 1→2、状态仍待审（§46.3）：实际 ${JSON.stringify({
+        attemptNo: retry.attemptNo,
+        requestId: retry.requestId,
+        status: retry.status,
+        feedback: retry.feedback
+      })}`
+    )
+    must(
+      (retry.feedback ?? '').includes(B39_REJECT_FEEDBACK),
+      `重试行的 feedback 应带打回原因：实际 ${JSON.stringify(retry.feedback)}`
+    )
+    const retryStubCall = aiStub.requests.filter((r) => r.requestId === b39.requestId).at(-1)
+    must(
+      retryStubCall && retryStubCall.attemptNo === 2 && (retryStubCall.feedback ?? '').includes(B39_REJECT_FEEDBACK),
+      `stub 应收到 attemptNo=2 且带 feedback 的重试请求：实际 ${JSON.stringify({
+        attemptNo: retryStubCall?.attemptNo,
+        feedback: retryStubCall?.feedback
+      })}`
+    )
+    b39.decisionId = retry.decisionId
+    // 重试行是 stub 按 attemptNo=2 回的新台词（台词里带尝试次数）——后续断言用它的真值
+    b39.dialogueText = retry.dialogueText
+
+    // ---------- ⑧ 通过新的第 2 次尝试 → 执行（SAY 写叙事消息） ----------
+    const retryRow = b39ReviewRow('第 2 次')
+    await retryRow.waitFor({ state: 'visible', timeout: 20000 })
+    const retryDrawer = await b39OpenReviewDrawer('第 2 次')
+    must(
+      (await retryDrawer.locator('[data-testid="ai-review-feedback"]').innerText()).includes(B39_REJECT_FEEDBACK),
+      '第 2 次尝试的详情应显示上一轮打回反馈（审核轨迹）'
+    )
+    const approveRespPromise = page.waitForResponse(
+      (r) =>
+        r.request().method() === 'POST' &&
+        new URL(r.url()).pathname === `/api/campaigns/${b39.campaignId}/ai/decisions/${b39.decisionId}/approve`
+    )
+    await retryDrawer.locator('[data-testid="ai-review-approve"]').click()
+    const approveResp = await approveRespPromise
+    const approveBody = await approveResp.json()
+    must(
+      approveResp.status() === 200 && approveBody?.code === 0 && approveBody?.data?.status === 'EXECUTED',
+      `通过应执行成功（SAY → 写叙事消息）：${approveResp.status()}/${JSON.stringify(approveBody)}`
+    )
+    must(
+      !!approveBody.data.executionRef,
+      `执行成功应写 execution_ref（§46.4 执行语义）：实际 ${JSON.stringify(approveBody.data.executionRef)}`
+    )
+    const executedText = await b35WaitText(
+      page,
+      retryDrawer.locator('[data-testid="ai-review-status"]'),
+      '已执行',
+      '详情抽屉「状态」'
+    )
+    must(executedText.includes('已执行'), `详情状态应显示「已执行」：实际「${executedText}」`)
+    // 关掉抽屉：下面要切状态过滤 / 重新点列表行，抽屉遮罩会挡住操作
+    await retryDrawer.locator('.el-drawer__close-btn').click()
+    await retryDrawer.waitFor({ state: 'hidden', timeout: 20000 })
+
+    // 叙事消息（店家视图也能读；玩家只读 VISIBLE）
+    const narrativeAsShop = await b31Ok(
+      page,
+      `/api/campaigns/${b39.campaignId}/ai/narrative`,
+      'GET',
+      undefined,
+      '店家读叙事消息'
+    )
+    const shopMessage = (narrativeAsShop ?? []).find((m) => m.decisionId === b39.decisionId)
+    must(
+      shopMessage && shopMessage.status === 'VISIBLE' && shopMessage.content === b39.dialogueText,
+      `通过后应写一条 VISIBLE 叙事消息，内容 = 台词（§46.4 第 12 行）：实际 ${JSON.stringify(narrativeAsShop)}`
+    )
+
+    // ---------- ⑨ 玩家侧：拉人进战役 → 叙事消息可见 → 提异议 ----------
+    const player = await b39EnsurePlayerMember(b39.campaignId)
+    try {
+      const narrativeAsPlayer = await b31Ok(
+        player.session.page,
+        `/api/campaigns/${b39.campaignId}/ai/narrative`,
+        'GET',
+        undefined,
+        '玩家读叙事消息'
+      )
+      must(
+        (narrativeAsPlayer ?? []).some((m) => m.decisionId === b39.decisionId && m.content === b39.dialogueText),
+        `玩家侧只读 VISIBLE 叙事消息：应能看到刚通过的台词（§46.8 / §18.3）：实际 ${JSON.stringify(narrativeAsPlayer)}`
+      )
+
+      let playerDrawer = await b39OpenPlayerNarrativeDrawer(player.session.page, B39_CAMPAIGN_NAME)
+      const narrativePanelText = (await playerDrawer.locator('[data-testid="narrative-panel"]').innerText()).trim()
+      must(narrativePanelText.includes('叙事消息'), `玩家战役详情应有「叙事消息」面板：实际「${narrativePanelText}」`)
+      const contentText = (await playerDrawer.locator('[data-testid="narrative-content"]').first().innerText()).trim()
+      must(contentText === b39.dialogueText, `玩家叙事面板应显示已批准台词：实际「${contentText}」`)
+
+      const objectionRespPromise = player.session.page.waitForResponse(
+        (r) =>
+          r.request().method() === 'POST' &&
+          new URL(r.url()).pathname === `/api/campaigns/${b39.campaignId}/ai/decisions/${b39.decisionId}/objection`
+      )
+      await playerDrawer.locator('[data-testid="narrative-objection"]').first().click()
+      const objectionBox = player.session.page.locator('.el-message-box')
+      await objectionBox.waitFor({ state: 'visible', timeout: 20000 })
+      await objectionBox.locator('textarea').fill(B39_OBJECTION_REASON)
+      await objectionBox.getByRole('button', { name: '提交异议' }).click()
+      const objectionResp = await objectionRespPromise
+      const objectionBody = await objectionResp.json()
+      must(
+        objectionResp.status() === 200 &&
+          objectionBody?.code === 0 &&
+          objectionBody?.data?.objectionBy === player.userId &&
+          (objectionBody.data.objectionReason ?? '').includes(B39_OBJECTION_REASON),
+        `玩家提异议应成功并记在该决策上（§46.4 第 10 行 / §18.3 第 4 条）：${objectionResp.status()}/${JSON.stringify(
+          objectionBody
+        )}`
+      )
+      await b35WaitText(
+        player.session.page,
+        player.session.page.locator('[data-testid="narrative-objection-state"]'),
+        '已提异议',
+        '玩家侧「已提异议」标记'
+      )
+      // 重复提异议 → 40946（同一决策只允许一条）
+      const duplicate = await apiProbe(
+        player.session.page,
+        `/api/campaigns/${b39.campaignId}/ai/decisions/${b39.decisionId}/objection`,
+        'POST',
+        { reason: '重复异议' }
+      )
+      must(
+        duplicate.status === 409 && duplicate.body?.code === 40946,
+        `重复提异议应 409/40946（§46.6）：${duplicate.status}/${JSON.stringify(duplicate.body)}`
+      )
+      await playerDrawer.locator('.el-drawer__close-btn').click()
+      await player.session.page.waitForTimeout(200)
+
+      // ---------- ⑩ 店家侧：逻辑回滚（EXECUTED → ROLLED_BACK），叙事撤回 ----------
+      const execList = b39WaitDecisionList(b39.campaignId)
+      await pickSelectByText(page, page.locator('[data-testid="ai-review-status-filter"]'), '已执行')
+      await execList
+      const executedRow = b39ReviewRow(b39.dialogueText)
+      await executedRow.waitFor({ state: 'visible', timeout: 20000 })
+      const executedDrawer = await b39OpenReviewDrawer(b39.dialogueText)
+      must(
+        (await executedDrawer.locator('[data-testid="ai-review-objection"]').innerText()).includes(
+          B39_OBJECTION_REASON
+        ),
+        '店家详情应能看到玩家异议（审核轨迹 / 异议字段）'
+      )
+      const rollbackRespPromise = page.waitForResponse(
+        (r) =>
+          r.request().method() === 'POST' &&
+          new URL(r.url()).pathname === `/api/campaigns/${b39.campaignId}/ai/decisions/${b39.decisionId}/rollback`
+      )
+      await executedDrawer.locator('[data-testid="ai-review-rollback"]').click()
+      const rollbackBox = page.locator('.el-message-box')
+      await rollbackBox.waitFor({ state: 'visible', timeout: 20000 })
+      await rollbackBox.locator('textarea').fill(B39_ROLLBACK_REASON)
+      await rollbackBox.getByRole('button', { name: '确认回滚' }).click()
+      const rollbackResp = await rollbackRespPromise
+      const rollbackBody = await rollbackResp.json()
+      must(
+        rollbackResp.status() === 200 &&
+          rollbackBody?.code === 0 &&
+          rollbackBody?.data?.status === 'ROLLED_BACK' &&
+          !!rollbackBody.data.rolledBackAt,
+        `逻辑回滚应成功（EXECUTED → ROLLED_BACK 并落 rolledBackAt，§18.2 第 5 条）：${rollbackResp.status()}/${JSON.stringify(
+          rollbackBody
+        )}`
+      )
+      const rolledBackTag = await b35WaitText(
+        page,
+        executedDrawer.locator('[data-testid="ai-review-status"]'),
+        '已回滚',
+        '回滚后详情状态'
+      )
+      must(rolledBackTag.includes('已回滚'), `回滚后详情状态应显示「已回滚」：实际「${rolledBackTag}」`)
+
+      // ---------- ⑪ 玩家侧：叙事消息变不可见（接口 + 界面两侧） ----------
+      const narrativeAfterRollback = await b31Ok(
+        player.session.page,
+        `/api/campaigns/${b39.campaignId}/ai/narrative`,
+        'GET',
+        undefined,
+        '回滚后玩家读叙事消息'
+      )
+      must(
+        !(narrativeAfterRollback ?? []).some(
+          (m) => m.decisionId === b39.decisionId && (m.content ?? '').includes(b39.dialogueText)
+        ),
+        `回滚后玩家侧接口不应再返回这条叙事（§46.8）：实际 ${JSON.stringify(narrativeAfterRollback)}`
+      )
+      playerDrawer = await b39OpenPlayerNarrativeDrawer(player.session.page, B39_CAMPAIGN_NAME)
+      await playerDrawer.locator('[data-testid="narrative-empty"]').waitFor({ state: 'visible', timeout: 20000 })
+      const contentsAfterRollback = await playerDrawer.locator('[data-testid="narrative-content"]').allInnerTexts()
+      must(
+        !contentsAfterRollback.join(' | ').includes(b39.dialogueText),
+        `回滚后玩家侧界面不应再出现该台词：实际 ${JSON.stringify(contentsAfterRollback)}`
+      )
+      await player.session.page.screenshot({ path: path.join(OUT, '73-ai-narrative-rolled-back.png') })
+      must(
+        player.session.errors.length === 0,
+        `玩家侧叙事 / 异议链路不该有未捕获异常：${player.session.errors.join(' | ')}`
+      )
+    } finally {
+      await player.session.context.close()
+    }
+
+    await page.screenshot({ path: path.join(OUT, '73-ai-review-and-narrative.png') })
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `AI 托管 / 待审队列这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// ---------- 第 74 条（§46.8 负控：40941 / 40942 / 40944） ----------
+await check(
+  '批次39负控：托管未开启时发起决策 40941；存在待审决策时战斗行动 40942（顺序不跳位，前位未完成）；第 3 次尝试再打回 40944（打回次数耗尽只能代打）（§46.3 / §46.6 / §18.1）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    must(!!b39.campaignId && !!b39.npcId && !!b39.ccNpc, '第 73 条应先建好 AI 战役 / NPC / 放卡（本条复用）')
+
+    // ---------- ① 托管未开启 → 40941 ----------
+    const freshOff = await b26CreateScenarioCampaignMap({
+      scenarioName: B39_SCENARIO2_NAME,
+      chapterName: B39_CHAPTER2_NAME,
+      campaignName: B39_CAMPAIGN2_NAME,
+      mapName: B39_MAP2_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!freshOff.campaignId, `第 74 条「未托管」战役应已建好：${JSON.stringify(freshOff)}`)
+    const disabled = await apiProbe(page, `/api/campaigns/${freshOff.campaignId}/ai/decisions`, 'POST', {
+      characterId: b39.npcId
+    })
+    must(
+      disabled.status === 409 && disabled.body?.code === 40941,
+      `托管未开启时发起决策应 409/40941（§46.6）：${disabled.status}/${JSON.stringify(disabled.body)}`
+    )
+
+    // ---------- ② 存在待审决策时，任何战斗行动 → 40942（整场暂停，顺序不跳位） ----------
+    const battle = await b31Ok(
+      page,
+      `/api/campaigns/${b39.campaignId}/battles`,
+      'POST',
+      { mapId: b39.mapId },
+      '建一场战斗（用于 40942 负控）'
+    )
+    b39.battleId = battle.battleId
+    await b31Ok(
+      page,
+      `/api/battles/${b39.battleId}/participants`,
+      'POST',
+      { campaignCharacterId: b39.ccNpc },
+      '加 AI NPC 参战'
+    )
+    const pending = await b31Ok(
+      page,
+      `/api/campaigns/${b39.campaignId}/ai/decisions`,
+      'POST',
+      { characterId: b39.npcId },
+      '发起待审决策（用于 40942 负控）'
+    )
+    must(
+      pending?.decision?.status === 'PENDING_REVIEW',
+      `负控前置：应有一条 PENDING_REVIEW 决策：实际 ${JSON.stringify(pending?.decision?.status)}`
+    )
+    const blockedAction = await apiProbe(page, `/api/battles/${b39.battleId}/actions`, 'POST', {
+      actionType: 'MOVE',
+      actorCampaignCharacterId: b39.ccNpc,
+      toRowNo: 0,
+      toColNo: 0
+    })
+    must(
+      blockedAction.status === 409 && blockedAction.body?.code === 40942,
+      `存在待审决策时战斗行动应 409/40942（业务规则 §18.1：前位未完成，后位不能行动）：${blockedAction.status}/${JSON.stringify(
+        blockedAction.body
+      )}`
+    )
+    // 清理：通过掉这条待审，解除整场暂停（否则后续 40944 负控会先撞 40942）
+    const cleared = await b31Ok(
+      page,
+      `/api/campaigns/${b39.campaignId}/ai/decisions/${pending.decision.decisionId}/approve`,
+      'POST',
+      undefined,
+      '通过待审决策以解除 40942'
+    )
+    must(
+      cleared.status === 'EXECUTED',
+      `清理用决策应执行成功：实际 ${JSON.stringify(cleared.status)}`
+    )
+    const actionAfterClear = await apiProbe(page, `/api/battles/${b39.battleId}/actions`, 'POST', {
+      actionType: 'MOVE',
+      actorCampaignCharacterId: b39.ccNpc,
+      toRowNo: 0,
+      toColNo: 0
+    })
+    must(
+      actionAfterClear.body?.code !== 40942,
+      `待审清空后战斗行动不应再报 40942（窗口解除）：${actionAfterClear.status}/${JSON.stringify(actionAfterClear.body)}`
+    )
+
+    // ---------- ③ 打回 3 次后（第 3 次尝试）再打回 → 40944 ----------
+    let current = await b31Ok(
+      page,
+      `/api/campaigns/${b39.campaignId}/ai/decisions`,
+      'POST',
+      { characterId: b39.npcId },
+      '发起决策（用于 40944 负控）'
+    )
+    // ⚠️ trigger 的响应是 `DecisionDetailView`：顶层**没有** `requestId`，只有 `decision` /
+    // `requestPayload` / `responsePayload` / `legalActions`——requestId 要取 `current.decision.requestId`。
+    const retryRequestId = current.decision.requestId
+    must(
+      current?.decision?.attemptNo === 1 && current.decision.status === 'PENDING_REVIEW',
+      `40944 前置：第一次尝试应待审：实际 ${JSON.stringify(current?.decision)}`
+    )
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const rejected = await b31Ok(
+        page,
+        `/api/campaigns/${b39.campaignId}/ai/decisions/${current.decision.decisionId}/reject`,
+        'POST',
+        { feedback: `批次39冒烟第 ${attempt} 次打回-${RUN}` },
+        `第 ${attempt} 次打回`
+      )
+      must(
+        rejected.attemptNo === attempt + 1 && rejected.status === 'PENDING_REVIEW',
+        `第 ${attempt} 次打回应生成第 ${attempt + 1} 次尝试（requestId 不变，§46.3）：实际 ${JSON.stringify({
+          attemptNo: rejected.attemptNo,
+          requestId: rejected.requestId,
+          status: rejected.status
+        })}`
+      )
+      must(rejected.requestId === retryRequestId, `打回重试的 requestId 必须不变：实际 ${rejected.requestId}`)
+      current = { decision: rejected, requestId: retryRequestId }
+    }
+    const exhausted = await apiProbe(
+      page,
+      `/api/campaigns/${b39.campaignId}/ai/decisions/${current.decision.decisionId}/reject`,
+      'POST',
+      { feedback: '批次39冒烟最后一次打回' }
+    )
+    must(
+      exhausted.status === 409 && exhausted.body?.code === 40944,
+      `第 3 次尝试再打回应 409/40944（打回次数耗尽，只能代打，§46.3 / §46.6）：${exhausted.status}/${JSON.stringify(
+        exhausted.body
+      )}`
+    )
+    // 清理：attemptNo=3 已不允许再打回（等于「第 4 次尝试」被 40944 拒绝），只能代打；
+    // 这里走 `override` 并断言 EXECUTED（§46.3 代打：状态直接 OVERRIDDEN → EXECUTED）。
+    const overridden = await b31Ok(
+      page,
+      `/api/campaigns/${b39.campaignId}/ai/decisions/${current.decision.decisionId}/override`,
+      'POST',
+      {
+        actionType: 'SAY',
+        params: {},
+        dialogueText: `批次39冒烟代打台词-${RUN}`,
+        reason: '批次39冒烟：打回次数耗尽，主持人代打'
+      },
+      '代打第 3 次尝试（40944 后只能代打）'
+    )
+    must(
+      overridden.status === 'EXECUTED' && overridden.actionType === 'SAY',
+      `代打应直接执行成功（OVERRIDDEN → EXECUTED，§46.3）：实际 ${JSON.stringify({
+        status: overridden.status,
+        actionType: overridden.actionType,
+        executionRef: overridden.executionRef
+      })}`
+    )
+    must(
+      (overridden.dialogueText ?? '').includes('批次39冒烟代打台词'),
+      `代打应保留主持人给的台词：实际 ${JSON.stringify(overridden.dialogueText)}`
+    )
+    // stub 侧真值：同一条 requestId 恰好收到 attemptNo 1 / 2 / 3 三次请求
+    const attemptNos = aiStub.requests
+      .filter((r) => r.requestId === retryRequestId)
+      .map((r) => r.attemptNo)
+    must(
+      attemptNos.join(',') === '1,2,3',
+      `stub 应收到同一条 requestId 的 attemptNo 1/2/3（§46.3 打回重试 / AI中心协议 §7）：实际 ${JSON.stringify(
+        attemptNos
+      )}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '74-ai-negative-controls.png') })
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `AI 托管负控这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+await aiStub.close()
 
 await browser.close()
 

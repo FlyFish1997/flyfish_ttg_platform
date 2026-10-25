@@ -131,6 +131,13 @@ public class CharacterEntity {
     @Column(name = "PORTRAIT_URL", length = 500)
     private String portraitUrl;
 
+    /**
+     * AI 中心侧的人格 ID（批次 39 / D28，契约 §46.5）。只有 NPC 会绑定；
+     * 为空 = 这张卡不托管；玩家卡一律为空。人格内容存在 AI 中心，不进本项目。
+     */
+    @Column(name = "PERSONA_ID", length = 128)
+    private String personaId;
+
     /** 状态，取字典 {@code CHARACTER_STATUS}：{@code DRAFT} / {@code ACTIVE} / {@code DISABLED}。 */
     @Column(name = "STATUS", length = 64, nullable = false)
     private String status;
@@ -214,6 +221,14 @@ public class CharacterEntity {
 
     public void setPortraitUrl(String portraitUrl) {
         this.portraitUrl = portraitUrl;
+    }
+
+    public String getPersonaId() {
+        return personaId;
+    }
+
+    public void setPersonaId(String personaId) {
+        this.personaId = personaId;
     }
 
     public String getStatus() {

@@ -211,6 +211,11 @@ public class BattleService {
      * 战斗结算只负责算「本次发多少」，发下去之后的升级 / 上限 / 经验落库全交给它。
      */
     private final CharacterProgressService characterProgressService;
+    /**
+     * 「待审窗口」闸门（批次 39 / D28，契约 §46.3）：该战役还有 `PENDING_REVIEW` 决策时，
+     * 后续战斗行动一律 `40942`——依据业务规则 §18.1「前位角色未完成行动时，后位角色不能行动」。
+     */
+    private final com.flyfish.prd.ai.AiPendingGuard aiPendingGuard;
 
     public BattleService(BattleRepository battleRepository,
                          BattleParticipantRepository participantRepository,
@@ -223,7 +228,8 @@ public class BattleService {
                          ItemUseService itemUseService,
                          SkillCastService skillCastService,
                          EffectiveAttributeService effectiveAttributeService,
-                         CharacterProgressService characterProgressService) {
+                         CharacterProgressService characterProgressService,
+                         com.flyfish.prd.ai.AiPendingGuard aiPendingGuard) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -236,6 +242,7 @@ public class BattleService {
         this.skillCastService = skillCastService;
         this.effectiveAttributeService = effectiveAttributeService;
         this.characterProgressService = characterProgressService;
+        this.aiPendingGuard = aiPendingGuard;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -423,8 +430,24 @@ public class BattleService {
     @Transactional
     public BattleDtos.BattleActionView execute(String battleId, String viewerId,
                                                BattleDtos.BattleActionRequest request) {
+        return execute(battleId, viewerId, request, null);
+    }
+
+    /**
+     * 同上，但放行「正在被 AI 审核执行的那一条决策」（批次 39 修 P1 / verifier F-21）。
+     *
+     * AI 侧的执行走 REQUIRES_NEW 内层事务，内层读不到外层尚未提交的 `APPROVED`，
+     * 该决策在库里仍是 `PENDING_REVIEW`；若不放行就会**自己挡自己**（战斗类动作全不可执行）。
+     * 人类发起的行动走上面的三参重载（ignore = null），闸门语义不变。
+     */
+    @Transactional
+    public BattleDtos.BattleActionView execute(String battleId, String viewerId,
+                                               BattleDtos.BattleActionRequest request,
+                                               String ignorePendingDecisionId) {
         BattleEntity battle = requireBattleWritable(battleId, viewerId);   // 40412 / 40302
         requireOngoing(battle);                                            // 40917
+        // 批次 39（D28，契约 §46.3）：该战役有待审 AI 决策时，前位行动未完成 → 后续行动 40942。
+        aiPendingGuard.requireClear(battle.getCampaignId(), ignorePendingDecisionId);
 
         String actionType = request.actionType() == null ? "" : request.actionType().trim();
         if (BattleActionTypes.MOVE.equals(actionType)) {
@@ -871,6 +894,8 @@ public class BattleService {
     public BattleDtos.BattleView nextRound(String battleId, String viewerId) {
         BattleEntity battle = requireBattleWritable(battleId, viewerId);   // 40412 / 40302
         requireOngoing(battle);                                            // 40917
+        // 批次 39（D28，契约 §46.3）：待审窗口内不推进回合。
+        aiPendingGuard.requireClear(battle.getCampaignId());
 
         LocalDateTime now = LocalDateTime.now();
         battle.setRoundNo((battle.getRoundNo() == null ? 1 : battle.getRoundNo()) + 1);
@@ -920,6 +945,8 @@ public class BattleService {
     public BattleDtos.BattleFinishView finish(String battleId, String viewerId, String result) {
         BattleEntity battle = requireBattleWritable(battleId, viewerId);   // 40412 / 40302
         requireOngoing(battle);                                            // 40917
+        // 批次 39（D28，契约 §46.3）：待审窗口内不结束战斗。
+        aiPendingGuard.requireClear(battle.getCampaignId());
         String finalResult = normalizeResult(result);                      // 40000
         List<BattleDtos.ExpAwardView> awards = finishAndSettle(battle, finalResult, viewerId);
         return BattleDtos.BattleFinishView.of(battle, awards);

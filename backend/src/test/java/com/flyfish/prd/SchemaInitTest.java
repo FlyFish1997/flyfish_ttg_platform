@@ -436,10 +436,11 @@ class SchemaInitTest {
         // 批次 24（D34，契约 §31.2）：加「仓库容量调整」→ 2 个码值（只增不删，历史日志按码值回溯）；
         // 批次 31（D42，契约 §38.2）：追加「战斗经验结算 / 角色经验调整 / 恢复可战斗」→ 5 个码值；
         // 批次 32（D53，契约 §39.2）：追加「物品使用（战斗外）/ 技能施放（战斗外）」→ 7 个码值
+        // 批次 39（D28，契约 §46.9）：追加「AI 决策处置」→ 8 个码值
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'OPERATION_ACTION' order by sort_no",
                 String.class)).containsExactly("整栋复原", "仓库容量调整", "战斗经验结算", "角色经验调整", "恢复可战斗",
-                "物品使用（战斗外）", "技能施放（战斗外）");
+                "物品使用（战斗外）", "技能施放（战斗外）", "AI 决策处置");
 
         // 批次 25（D41，契约 §32.2）：交易三组字典——类型 3 / 状态 3 / 明细方向 2
         assertThat(jdbc.queryForList(
@@ -539,7 +540,8 @@ class SchemaInitTest {
                         + " 'TALENT_TYPE', 'SKILL_TYPE', 'POINT_TYPE', 'ABILITY_TYPE',"
                         + " 'ABILITY_SOURCE', 'BATTLE_RESULT', 'BATTLE_BUFF_SOURCE',"
                         + " 'BATTLE_PARTICIPANT_STATUS', 'CHARACTER_STATE_STATUS', 'WORLDVIEW_STATUS',"
-                        + " 'CHARACTER_SHARE_STATUS')",
+                        + " 'CHARACTER_SHARE_STATUS',"
+                        + " 'AI_DECISION_STATUS', 'AI_ACTION_TYPE', 'AI_REVIEW_SCOPE', 'AI_NARRATIVE_STATUS')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
@@ -554,7 +556,10 @@ class SchemaInitTest {
         // 批次 34（D56，契约 §41.2）：新字典 CHARACTER_STATE_STATUS 2 → 142 + 2 = 144
         // 批次 35（D31，契约 §42.2）：新字典 WORLDVIEW_STATUS 2 → 144 + 2 = 146
         // 批次 36（D61，契约 §43.2）：新字典 CHARACTER_SHARE_STATUS 3 → 146 + 3 = 149
-        assertThat(n).isEqualTo(149);
+        // 批次 39（D28，契约 §46.5）：新字典 AI_DECISION_STATUS 8 / AI_ACTION_TYPE 6 /
+        //          AI_REVIEW_SCOPE 2 / AI_NARRATIVE_STATUS 2（+18）+ OPERATION_ACTION 加 AI_DECISION_REVIEW 1
+        //          → 149 + 18 + 1 = 168
+        assertThat(n).isEqualTo(168);
     }
 
     /**

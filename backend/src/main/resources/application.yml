@@ -85,3 +85,15 @@ app:
     # ⚠️ 开发默认密码，**上线前必须替换**；启动时会打 WARN 提醒。
     # 它必须满足密码强度策略（9~13 位、字母+数字、无特殊字符），否则启动直接失败。
     default-password: Admin12345
+
+  # AI 托管决策通道（批次 39 / D28，契约 §46.2）。
+  # 口径「共享密钥、配置项控制」：地址与密钥**不进库**，所以没有管理界面。
+  # 默认关闭：关闭时发起决策一律 `40941`。
+  ai-center:
+    enabled: ${APP_AI_CENTER_ENABLED:false}
+    # AI 中心根地址（本地 / 内网）。留空 = 未配置。
+    base-url: ${APP_AI_CENTER_BASE_URL:}
+    # 出站请求头 `X-AI-Center-Secret` 用的共享密钥。
+    shared-secret: ${APP_AI_CENTER_SECRET:}
+    # 决策超时（毫秒）。口径定 5 秒。
+    decision-timeout-ms: ${APP_AI_CENTER_TIMEOUT_MS:5000}

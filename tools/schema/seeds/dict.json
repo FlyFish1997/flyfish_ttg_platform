@@ -363,7 +363,8 @@
         { "itemCode": "CHAR_EXP_ADJUST", "itemLabel": "角色经验调整", "sortNo": 4, "colorValue": "#E6A23C" },
         { "itemCode": "BATTLE_COMBAT_RESTORE", "itemLabel": "恢复可战斗", "sortNo": 5, "colorValue": "#67C23A" },
         { "itemCode": "ITEM_USE", "itemLabel": "物品使用（战斗外）", "sortNo": 6, "colorValue": "#67C23A" },
-        { "itemCode": "SKILL_CAST", "itemLabel": "技能施放（战斗外）", "sortNo": 7, "colorValue": "#16A085" }
+        { "itemCode": "SKILL_CAST", "itemLabel": "技能施放（战斗外）", "sortNo": 7, "colorValue": "#16A085" },
+        { "itemCode": "AI_DECISION_REVIEW", "itemLabel": "AI 决策处置", "sortNo": 8, "colorValue": "#8E44AD" }
       ]
     },
     {

@@ -2589,6 +2589,11 @@ where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_48906ed8b190be7124aff2764cb', 'OPERATION_ACTION', 'AI_DECISION_REVIEW', 'AI 决策处置', null, 8, 1, '#8E44AD', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'AI_DECISION_REVIEW');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_TRADE_TYPE_BUY', 'TRADE_TYPE', 'BUY', '购买', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_TYPE' and item_code = 'BUY');
 

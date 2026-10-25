@@ -371,6 +371,58 @@ public enum ErrorCode {
      */
     CHARACTER_SHARE_NOT_FOUND(40427, HttpStatus.NOT_FOUND, "授权记录不存在（或不属于这个 NPC）"),
 
+    /**
+     * 批次 39（契约 §46.6 / D28）：**AI 决策不存在，或不属于这个战役**。
+     */
+    AI_DECISION_NOT_FOUND(40428, HttpStatus.NOT_FOUND, "AI 决策不存在（或不属于该战役）"),
+
+    /**
+     * 批次 39（契约 §46.6 / D28）：**该战役未开启 AI 托管**——没有配置行、或 `ai_enabled = 0`。
+     * 也覆盖「配置项里 AI 中心未启用」：两种情况都不允许发起决策。
+     */
+    AI_DISABLED(40941, HttpStatus.CONFLICT, "该战役未开启 AI 托管"),
+
+    /**
+     * 批次 39（契约 §46.6 / D28）：**存在待审决策 / 前位行动未完成，当前不能继续行动**。
+     * 依据业务规则 §18.1：一个回合里前位角色未完成行动时，后位角色不能行动。
+     */
+    AI_PENDING_BLOCKS(40942, HttpStatus.CONFLICT, "存在待审决策（前位行动未完成），当前不能继续行动"),
+
+    /**
+     * 批次 39（契约 §46.6 / D28）：**决策当前状态不允许该操作**（状态机外的转换）。
+     */
+    AI_DECISION_STATE_INVALID(40943, HttpStatus.CONFLICT, "决策当前状态不允许该操作"),
+
+    /**
+     * 批次 39（契约 §46.6 / D28）：**打回次数已达上限（3 次）**，只能主持人代打。
+     */
+    AI_RETRY_EXHAUSTED(40944, HttpStatus.CONFLICT, "打回次数已达上限（3 次），只能主持人代打"),
+
+    /**
+     * 批次 39（契约 §46.6 / D28）：**决策已超时暂停**，需先恢复为待审。
+     */
+    AI_REVIEW_TIMEOUT(40945, HttpStatus.CONFLICT, "决策已超时暂停，需先恢复"),
+
+    /**
+     * 批次 39（契约 §46.6 / D28）：**该决策已有异议**（同一决策只允许一条异议）。
+     */
+    AI_OBJECTION_DUPLICATED(40946, HttpStatus.CONFLICT, "该决策已有异议（同一决策只允许一条）"),
+
+    /**
+     * 批次 39（契约 §46.6 / D28）：**AI 中心不可用**（连接失败 / 地址未配置）。
+     */
+    AI_CENTER_UNAVAILABLE(50200, HttpStatus.BAD_GATEWAY, "AI 中心不可用（连接失败）"),
+
+    /**
+     * 批次 39（契约 §46.6 / D28）：**AI 中心决策超时**（默认 5 秒）。
+     */
+    AI_CENTER_TIMEOUT(50201, HttpStatus.BAD_GATEWAY, "AI 中心决策超时"),
+
+    /**
+     * 批次 39（契约 §46.6 / D28）：**AI 回执不合协议**（非 2xx / 不可解析 / 字段缺失 / 动作越界）。
+     */
+    AI_CENTER_BAD_RESPONSE(50202, HttpStatus.BAD_GATEWAY, "AI 回执不合协议"),
+
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
     private final int code;

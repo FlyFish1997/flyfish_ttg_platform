@@ -3,8 +3,10 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError } from '../../../api/client'
-import { campaignApi, playerApi, scenarioApi } from '../../../api/endpoints'
+import { campaignApi, aiApi, campaignCharacterApi, playerApi, scenarioApi } from '../../../api/endpoints'
 import type {
+  AiConfigView,
+  CampaignCharacterView,
   CampaignMemberView,
   CampaignSessionView,
   CampaignView,
@@ -632,6 +634,101 @@ function doCancelCampaign(): void {
   )
 }
 
+// ---------- AI 托管配置弹窗（契约 §46.8，批次 39 · D28）----------
+//
+// 口径（契约 §46.7 / 业务规则 §18.2）：
+// 1. **默认全审**：本弹窗里没勾的类别 / NPC 都仍要人审；
+// 2. 审核粒度 = 内容类别 + 指定 NPC **叠加**，两者同时命中时**指定 NPC 优先**；
+// 3. 保存 = **整体替换**（`rules` 里没有的旧规则被后端删除），所以这里只按当前勾选重建；
+// 4. `aiEnabled` 是战役开关；`aiCenterEnabled` 是**后端配置项**（`app.ai-center`）是否就绪，只读展示。
+const aiConfigVisible = ref(false)
+const aiConfigLoading = ref(false)
+const aiConfigSaving = ref(false)
+const aiConfigError = ref('')
+const aiConfigHint = ref('')
+const aiConfig = ref<AiConfigView | null>(null)
+const aiConfigForm = reactive<{ aiEnabled: boolean; note: string }>({ aiEnabled: false, note: '' })
+/** 内容类别自动通过（只保存勾上的；未勾 = 仍人审）。元素 = 字典 `AI_ACTION_TYPE` 码值。 */
+const aiActionRules = ref<string[]>([])
+/** 指定 NPC 自动通过（`characterId` 列表）。 */
+const aiNpcRules = ref<string[]>([])
+/** 本战役角色卡里的 NPC（规则「指定 NPC」下拉的数据源）。 */
+const aiCampaignNpcs = ref<CampaignCharacterView[]>([])
+const aiActionItems = computed(() => dict.items('AI_ACTION_TYPE'))
+
+/** 从后端配置视图还原表单（保存成功后也用它回填，保证「显示 = 库里的」）。 */
+function fillAiConfigForm(config: AiConfigView): void {
+  aiConfigForm.aiEnabled = config.aiEnabled === true
+  aiConfigForm.note = config.note ?? ''
+  const actionRules: Record<string, boolean> = {}
+  const npcRules: string[] = []
+  for (const rule of config.rules ?? []) {
+    if (rule.scopeType === 'ACTION_TYPE') {
+      actionRules[rule.scopeValue] = rule.autoApprove === true
+    } else if (rule.scopeType === 'CHARACTER' && rule.autoApprove === true) {
+      npcRules.push(rule.scopeValue)
+    }
+  }
+  aiActionRules.value = Object.keys(actionRules).filter((code) => actionRules[code])
+  aiNpcRules.value = npcRules
+}
+
+async function openAiConfig(): Promise<void> {
+  aiConfigVisible.value = true
+  aiConfigLoading.value = true
+  aiConfigError.value = ''
+  aiConfigHint.value = ''
+  aiConfig.value = null
+  try {
+    const [config, chars] = await Promise.all([
+      aiApi.config(campaignId.value),
+      campaignCharacterApi.list(campaignId.value)
+    ])
+    aiConfig.value = config
+    fillAiConfigForm(config)
+    aiCampaignNpcs.value = (chars ?? []).filter((c) => c.characterKind === 'NPC')
+  } catch (e) {
+    aiConfigError.value = errText(e)
+  } finally {
+    aiConfigLoading.value = false
+  }
+}
+
+/** 保存 = 把当前勾选重建成规则数组（内容类别在前、指定 NPC 在后），整体替换。 */
+async function saveAiConfig(): Promise<void> {
+  aiConfigError.value = ''
+  aiConfigHint.value = ''
+  const rules: {
+    scopeType: string
+    scopeValue: string
+    autoApprove: boolean
+  }[] = []
+  for (const item of aiActionItems.value) {
+    if (aiActionRules.value.includes(item.itemCode)) {
+      rules.push({ scopeType: 'ACTION_TYPE', scopeValue: item.itemCode, autoApprove: true })
+    }
+  }
+  for (const characterId of aiNpcRules.value) {
+    rules.push({ scopeType: 'CHARACTER', scopeValue: characterId, autoApprove: true })
+  }
+  aiConfigSaving.value = true
+  try {
+    const saved = await aiApi.saveConfig(campaignId.value, {
+      aiEnabled: aiConfigForm.aiEnabled,
+      note: aiConfigForm.note.trim(),
+      rules
+    })
+    aiConfig.value = saved
+    fillAiConfigForm(saved)
+    aiConfigHint.value = `已保存：托管${saved.aiEnabled ? '已开启' : '已关闭'}，审核规则 ${saved.rules?.length ?? 0} 条（整体替换）`
+    ElMessage.success(aiConfigHint.value)
+  } catch (e) {
+    aiConfigError.value = errText(e)
+  } finally {
+    aiConfigSaving.value = false
+  }
+}
+
 // watch 而不是 onMounted：详情页之间跳转时组件会复用，只有路由参数会变
 watch(
   () => campaignId.value,
@@ -670,6 +767,11 @@ watch(
             <el-button data-testid="enter-campaign-battles" @click="router.push(`/campaigns/${campaignId}/battles`)">
               战斗
             </el-button>
+            <!-- 批次 39（契约 §46.8 / D28）：AI 待审队列 + 托管配置 -->
+            <el-button data-testid="campaign-ai-review" @click="router.push(`/campaigns/${campaignId}/ai-review`)">
+              待审队列
+            </el-button>
+            <el-button data-testid="campaign-ai-config" @click="openAiConfig">AI 托管</el-button>
             <el-button :disabled="readonly" @click="openEdit">编辑信息</el-button>
             <el-button v-if="!readonly" type="warning" :loading="acting" @click="doFinishCampaign">
               结束战役
@@ -1129,6 +1231,81 @@ watch(
       <template #footer>
         <el-button @click="finishVisible = false">取消</el-button>
         <el-button type="primary" :loading="acting" @click="doFinishSession">确认结束本场</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- AI 托管配置（批次 39 · 契约 §46.8 / D28）：开关 + 审核策略（内容类别 6 项 + 指定 NPC），保存即整体替换 -->
+    <el-dialog v-model="aiConfigVisible" title="AI 托管配置" width="720px" data-testid="ai-config-dialog">
+      <el-alert
+        type="info"
+        :closable="false"
+        class="alert"
+        title="默认全审：没勾的内容类别 / NPC 仍要人审。内容类别与指定 NPC 同时命中时，指定 NPC 优先；保存 = 整体替换（取消勾选即删除该规则）。"
+      />
+      <el-alert
+        v-if="aiConfig && !aiConfig.aiCenterEnabled"
+        data-testid="ai-config-center-state"
+        type="warning"
+        :closable="false"
+        class="alert"
+        title="后端配置项 app.ai-center 未启用或未填 base-url：即使这里打开托管，发起决策仍会 40941（部署配置，不是战役开关）。"
+      />
+      <el-alert v-if="aiConfigError" :title="aiConfigError" data-testid="ai-config-error" type="error" :closable="false" class="alert" />
+      <el-alert v-if="aiConfigHint" :title="aiConfigHint" data-testid="ai-config-hint" type="success" :closable="false" class="alert" />
+      <el-skeleton v-if="aiConfigLoading" :rows="6" animated />
+      <el-form v-else label-width="120px">
+        <el-form-item label="开启 AI 托管">
+          <el-switch v-model="aiConfigForm.aiEnabled" data-testid="ai-config-enabled" />
+          <el-text size="small" type="info" class="tip">
+            关闭时发起决策一律 40941；打开后回执仍默认落待审（除非下面命中自动通过规则）。
+          </el-text>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input
+            v-model="aiConfigForm.note"
+            maxlength="200"
+            show-word-limit
+            placeholder="可选：本战役的托管口径备注"
+            data-testid="ai-config-note"
+          />
+        </el-form-item>
+        <el-form-item label="内容类别自动通过">
+          <el-checkbox-group v-model="aiActionRules" class="rule-group">
+            <el-checkbox
+              v-for="item in aiActionItems"
+              :key="item.itemCode"
+              :value="item.itemCode"
+              :data-testid="`ai-config-rule-${item.itemCode}`"
+            >
+              {{ item.itemLabel }}
+            </el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+        <el-form-item label="指定 NPC 自动通过">
+          <el-select
+            v-model="aiNpcRules"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="选本战役里要跳过人审的 NPC（可多选）"
+            class="grow"
+            data-testid="ai-config-npc-rules"
+          >
+            <el-option
+              v-for="c in aiCampaignNpcs"
+              :key="c.characterId"
+              :label="c.characterName ?? c.characterId"
+              :value="c.characterId"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="aiConfigVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="aiConfigSaving" data-testid="ai-config-save" @click="saveAiConfig">
+          保存（整体替换）
+        </el-button>
       </template>
     </el-dialog>
 
