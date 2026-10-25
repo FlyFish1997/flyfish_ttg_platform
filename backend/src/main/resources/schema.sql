@@ -5,6 +5,186 @@
 -- 目标库：H2（文件模式） | 生成器：ctdutil 2.2.0
 -- 已改写为幂等形态（if not exists），可被 Spring Boot 在每次启动时安全重复执行。
 
+-- ======== t-ai-campaign-config.json ========
+create table if not exists public.t_ai_campaign_config (
+    config_id varchar(32) not null,
+    campaign_id varchar(32),
+    ai_enabled int,
+    note varchar(200),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_ai_campaign_config is '战役 AI 托管配置（每个战役最多一行；不开托管时 AI 决策通道对该战役一律不可用）';
+comment on column public.t_ai_campaign_config.config_id is '配置ID';
+comment on column public.t_ai_campaign_config.campaign_id is '所属战役（存战役表的 campaign_id；一个战役最多一行，唯一）';
+comment on column public.t_ai_campaign_config.ai_enabled is '是否开启 AI 托管：0 未开启 / 1 已开启（未开启时不能请求 AI 决策，40941）';
+comment on column public.t_ai_campaign_config.note is '备注（主持人自由填写）';
+comment on column public.t_ai_campaign_config.created_at is '创建时间';
+comment on column public.t_ai_campaign_config.updated_at is '最后修改时间';
+comment on column public.t_ai_campaign_config.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_ai_campaign_config.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_ai_campaign_config.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_ai_campaign_config add constraint if not exists pk_t_ai_campaign_config primary key (config_id);
+
+create unique index if not exists uq_t_ai_campaign_config on public.t_ai_campaign_config (campaign_id);
+
+-- ======== t-ai-decision.json ========
+create table if not exists public.t_ai_decision (
+    decision_id varchar(32) not null,
+    request_id varchar(32),
+    attempt_no int,
+    campaign_id varchar(32),
+    battle_id varchar(32),
+    character_id varchar(32),
+    persona_id varchar(128),
+    round_no int,
+    status varchar(64),
+    action_type varchar(64),
+    request_payload varchar(20000),
+    response_payload varchar(20000),
+    action_params varchar(4000),
+    dialogue_text varchar(4000),
+    reason varchar(500),
+    feedback varchar(500),
+    reviewer_user_id varchar(32),
+    reviewed_at timestamp,
+    auto_approved int,
+    review_deadline_at timestamp,
+    executed_at timestamp,
+    execution_ref varchar(64),
+    objection_by varchar(32),
+    objected_at timestamp,
+    objection_reason varchar(500),
+    rolled_back_at timestamp,
+    rolled_back_by varchar(32),
+    rollback_reason varchar(500),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_ai_decision is 'AI 决策记录（三段式：请求快照 / AI 回执 / 审核轨迹；一次请求的每一次尝试各占一行，按 request_id + attempt_no 归组；只增不改，状态变更不物理删除）';
+comment on column public.t_ai_decision.decision_id is '决策记录ID（一次尝试一行）';
+comment on column public.t_ai_decision.request_id is '幂等键（一次请求的多次尝试共用；项目生成，也是发给 AI 中心的 requestId）';
+comment on column public.t_ai_decision.attempt_no is '第几次尝试（1..3；打回后 +1，超过 3 必须主持人代打）';
+comment on column public.t_ai_decision.campaign_id is '所属战役（存战役表的 campaign_id）';
+comment on column public.t_ai_decision.battle_id is '所属战斗（存战斗表的 battle_id；叙事类决策为空）';
+comment on column public.t_ai_decision.character_id is '行动的 NPC 角色卡（存角色卡的 character_id）';
+comment on column public.t_ai_decision.persona_id is 'AI 中心侧的人格 ID（发起时从角色卡的人格绑定复制一份，便于事后对账）';
+comment on column public.t_ai_decision.round_no is '战斗回合号（存战斗表的 current_round；叙事类决策为空）';
+comment on column public.t_ai_decision.status is '状态：待审 / 已通过 / 已打回 / 已代打 / 已执行 / 超时暂停 / 已回滚 / 回执失败（取字典 AI_DECISION_STATUS）';
+comment on column public.t_ai_decision.action_type is '决策动作类型（取字典 AI_ACTION_TYPE；回执非法时为空）';
+comment on column public.t_ai_decision.request_payload is '请求原文（发往 AI 中心的完整 JSON，按 NPC 视角裁剪后的感知快照与合法动作清单）';
+comment on column public.t_ai_decision.response_payload is '回执原文（AI 中心返回的完整 JSON；调用失败时为空）';
+comment on column public.t_ai_decision.action_params is '校验后的动作参数（JSON：目标 / 格子 / 物品 / 技能等；用于执行与回看）';
+comment on column public.t_ai_decision.dialogue_text is '台词或叙述正文（已批准后写入叙事消息表）';
+comment on column public.t_ai_decision.reason is 'AI 给出的一句话理由（给主持人看，也进审计）';
+comment on column public.t_ai_decision.feedback is '打回原因（重试请求带；发给 AI 中心的 feedback 字段）';
+comment on column public.t_ai_decision.reviewer_user_id is '处置这条决策的主持人（存用户表的 user_id；自动通过时为空）';
+comment on column public.t_ai_decision.reviewed_at is '处置时间（通过 / 打回 / 代打 / 回滚任一处置的时刻）';
+comment on column public.t_ai_decision.auto_approved is '是否由审核策略自动通过：0 否 / 1 是（自动通过也写审计）';
+comment on column public.t_ai_decision.review_deadline_at is '人审截止时刻（进入待审时 = 当前时间 + 60 秒；超过即惰性判定为超时暂停）';
+comment on column public.t_ai_decision.executed_at is '执行时间（校验通过并真正执行业务动作的时刻）';
+comment on column public.t_ai_decision.execution_ref is '执行结果引用（战斗行动写 battle_action_id；叙事类写叙事消息 message_id）';
+comment on column public.t_ai_decision.objection_by is '提出异议的玩家（存 user_id；同一决策只允许一条异议，重复异议 40946）';
+comment on column public.t_ai_decision.objected_at is '异议时间';
+comment on column public.t_ai_decision.objection_reason is '异议理由（玩家填写）';
+comment on column public.t_ai_decision.rolled_back_at is '回滚时间（逻辑回滚：只改状态与可见性，不反算数值与位置）';
+comment on column public.t_ai_decision.rolled_back_by is '执行回滚的店家（存 user_id）';
+comment on column public.t_ai_decision.rollback_reason is '回滚理由（店家填写）';
+comment on column public.t_ai_decision.created_at is '创建时间';
+comment on column public.t_ai_decision.updated_at is '最后修改时间';
+comment on column public.t_ai_decision.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_ai_decision.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_ai_decision.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_ai_decision add constraint if not exists pk_t_ai_decision primary key (decision_id);
+
+create index if not exists idx_t_ai_decision_01 on public.t_ai_decision (campaign_id, status);
+
+create index if not exists idx_t_ai_decision_02 on public.t_ai_decision (request_id);
+
+create index if not exists idx_t_ai_decision_03 on public.t_ai_decision (character_id);
+
+create unique index if not exists uq_t_ai_decision on public.t_ai_decision (request_id, attempt_no);
+
+-- ======== t-ai-narrative-message.json ========
+create table if not exists public.t_ai_narrative_message (
+    message_id varchar(32) not null,
+    campaign_id varchar(32),
+    decision_id varchar(32),
+    character_id varchar(32),
+    message_type varchar(64),
+    content varchar(4000),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_ai_narrative_message is 'AI 叙事消息（已批准并执行的台词 / 叙述；玩家只看 VISIBLE 行，回滚后置 ROLLED_BACK，不物理删除）';
+comment on column public.t_ai_narrative_message.message_id is '消息ID';
+comment on column public.t_ai_narrative_message.campaign_id is '所属战役（存战役表的 campaign_id）';
+comment on column public.t_ai_narrative_message.decision_id is '来源决策（存 T_AI_DECISION 的 decision_id；一条决策最多产生一条消息）';
+comment on column public.t_ai_narrative_message.character_id is '说话 / 行动的 NPC（存角色卡的 character_id）';
+comment on column public.t_ai_narrative_message.message_type is '消息类型：台词 / 叙述（取字典 AI_ACTION_TYPE 的 SAY / NARRATE）';
+comment on column public.t_ai_narrative_message.content is '正文（已批准的台词或叙述原文）';
+comment on column public.t_ai_narrative_message.status is '状态：可见 / 已撤回（取字典 AI_NARRATIVE_STATUS；回滚后由可见改已撤回）';
+comment on column public.t_ai_narrative_message.created_at is '创建时间';
+comment on column public.t_ai_narrative_message.updated_at is '最后修改时间';
+comment on column public.t_ai_narrative_message.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_ai_narrative_message.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_ai_narrative_message.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_ai_narrative_message add constraint if not exists pk_t_ai_narrative_message primary key (message_id);
+
+create index if not exists idx_t_ai_narrative_message_01 on public.t_ai_narrative_message (campaign_id, status);
+
+create index if not exists idx_t_ai_narrative_message_02 on public.t_ai_narrative_message (decision_id);
+
+-- ======== t-ai-review-rule.json ========
+create table if not exists public.t_ai_review_rule (
+    rule_id varchar(32) not null,
+    campaign_id varchar(32),
+    scope_type varchar(64),
+    scope_value varchar(64),
+    auto_approve int,
+    note varchar(200),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_ai_review_rule is 'AI 审核策略规则（战役维度：按内容类别或指定 NPC 关闭人审；默认全部人审，自动通过必须在这里显式配置）';
+comment on column public.t_ai_review_rule.rule_id is '规则ID';
+comment on column public.t_ai_review_rule.campaign_id is '所属战役（存战役表的 campaign_id）';
+comment on column public.t_ai_review_rule.scope_type is '适用范围类型：内容类别 / 指定 NPC（取字典 AI_REVIEW_SCOPE）';
+comment on column public.t_ai_review_rule.scope_value is '范围取值：范围类型=内容类别时存 AI_ACTION_TYPE 的码值；=指定 NPC 时存 character_id';
+comment on column public.t_ai_review_rule.auto_approve is '是否自动通过（= 关闭该范围的人审）：0 需人审 / 1 自动通过（自动通过也写审计）';
+comment on column public.t_ai_review_rule.note is '备注（主持人自由填写，例如关闭审核的理由）';
+comment on column public.t_ai_review_rule.created_at is '创建时间';
+comment on column public.t_ai_review_rule.updated_at is '最后修改时间';
+comment on column public.t_ai_review_rule.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_ai_review_rule.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_ai_review_rule.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_ai_review_rule add constraint if not exists pk_t_ai_review_rule primary key (rule_id);
+
+create index if not exists idx_t_ai_review_rule_01 on public.t_ai_review_rule (campaign_id);
+
+create unique index if not exists uq_t_ai_review_rule on public.t_ai_review_rule (campaign_id, scope_type, scope_value);
+
 -- ======== t-attr-value.json ========
 create table if not exists public.t_attr_value (
     attr_value_id varchar(32) not null,
@@ -747,6 +927,7 @@ create table if not exists public.t_character (
     charm int,
     background varchar(2000),
     portrait_url varchar(500),
+    persona_id varchar(128),
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -782,6 +963,7 @@ comment on column public.t_character.agility is '敏捷属性';
 comment on column public.t_character.charm is '魅力属性';
 comment on column public.t_character.background is '角色介绍';
 comment on column public.t_character.portrait_url is '立绘图片地址';
+comment on column public.t_character.persona_id is 'AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，批次 39 / D28）';
 comment on column public.t_character.status is '状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）';
 comment on column public.t_character.created_at is '创建时间';
 comment on column public.t_character.updated_at is '最后修改时间';
@@ -2549,3 +2731,93 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_4f17a0976fd1aaab89cf3dbebfe', 'CHARACTER_STATE_STATUS', 'EXPIRED', '已失效', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_STATE_STATUS' and item_code = 'EXPIRED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_fd38424abed2b75eee877e36e5f', 'AI_DECISION_STATUS', 'PENDING_REVIEW', '待审', null, 1, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_DECISION_STATUS' and item_code = 'PENDING_REVIEW');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_DECISION_STATUS_APPROVED', 'AI_DECISION_STATUS', 'APPROVED', '已通过', null, 2, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_DECISION_STATUS' and item_code = 'APPROVED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_DECISION_STATUS_REJECTED', 'AI_DECISION_STATUS', 'REJECTED', '已打回', null, 3, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_DECISION_STATUS' and item_code = 'REJECTED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_8baf618b59b2a11f8a2e669a147', 'AI_DECISION_STATUS', 'OVERRIDDEN', '已代打', null, 4, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_DECISION_STATUS' and item_code = 'OVERRIDDEN');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_DECISION_STATUS_EXECUTED', 'AI_DECISION_STATUS', 'EXECUTED', '已执行', null, 5, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_DECISION_STATUS' and item_code = 'EXECUTED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_13707bd3fa417d12372339ae59e', 'AI_DECISION_STATUS', 'SUSPENDED', '超时暂停', null, 6, 1, '#C45656', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_DECISION_STATUS' and item_code = 'SUSPENDED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_f6aae3c161aa10dc9f40c2f44fd', 'AI_DECISION_STATUS', 'ROLLED_BACK', '已回滚', null, 7, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_DECISION_STATUS' and item_code = 'ROLLED_BACK');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_DECISION_STATUS_FAILED', 'AI_DECISION_STATUS', 'FAILED', '回执失败', null, 8, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_DECISION_STATUS' and item_code = 'FAILED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_ACTION_TYPE_SAY', 'AI_ACTION_TYPE', 'SAY', '台词', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_ACTION_TYPE' and item_code = 'SAY');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_ACTION_TYPE_NARRATE', 'AI_ACTION_TYPE', 'NARRATE', '叙述', null, 2, 1, '#16A085', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_ACTION_TYPE' and item_code = 'NARRATE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_ACTION_TYPE_MOVE', 'AI_ACTION_TYPE', 'MOVE', '移动', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_ACTION_TYPE' and item_code = 'MOVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_ACTION_TYPE_ATTACK', 'AI_ACTION_TYPE', 'ATTACK', '攻击', null, 4, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_ACTION_TYPE' and item_code = 'ATTACK');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_ACTION_TYPE_USE_ITEM', 'AI_ACTION_TYPE', 'USE_ITEM', '使用物品', null, 5, 1, '#8E44AD', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_ACTION_TYPE' and item_code = 'USE_ITEM');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_ACTION_TYPE_END_TURN', 'AI_ACTION_TYPE', 'END_TURN', '结束行动', null, 6, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_ACTION_TYPE' and item_code = 'END_TURN');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_REVIEW_SCOPE_ACTION_TYPE', 'AI_REVIEW_SCOPE', 'ACTION_TYPE', '内容类别', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_REVIEW_SCOPE' and item_code = 'ACTION_TYPE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_REVIEW_SCOPE_CHARACTER', 'AI_REVIEW_SCOPE', 'CHARACTER', '指定 NPC', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_REVIEW_SCOPE' and item_code = 'CHARACTER');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_AI_NARRATIVE_STATUS_VISIBLE', 'AI_NARRATIVE_STATUS', 'VISIBLE', '可见', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_NARRATIVE_STATUS' and item_code = 'VISIBLE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_e184d7d65be2e86818438aba045', 'AI_NARRATIVE_STATUS', 'ROLLED_BACK', '已撤回', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_NARRATIVE_STATUS' and item_code = 'ROLLED_BACK');

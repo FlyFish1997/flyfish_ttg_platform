@@ -416,6 +416,55 @@
       "cardinality": "1:N",
       "via": "T_CHARACTER_SHARE.to_user_id",
       "label": "获得 NPC 复制授权"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_AI_CAMPAIGN_CONFIG",
+      "cardinality": "1:1",
+      "via": "T_AI_CAMPAIGN_CONFIG.campaign_id",
+      "label": "AI 托管配置"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_AI_REVIEW_RULE",
+      "cardinality": "1:N",
+      "via": "T_AI_REVIEW_RULE.campaign_id",
+      "label": "配置审核策略"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_AI_DECISION",
+      "cardinality": "1:N",
+      "via": "T_AI_DECISION.campaign_id",
+      "label": "产生 AI 决策"
+    },
+    {
+      "parent": "T_CHARACTER",
+      "child": "T_AI_DECISION",
+      "cardinality": "1:N",
+      "via": "T_AI_DECISION.character_id",
+      "label": "由该 NPC 行动"
+    },
+    {
+      "parent": "T_BATTLE",
+      "child": "T_AI_DECISION",
+      "cardinality": "1:N",
+      "via": "T_AI_DECISION.battle_id",
+      "label": "战斗内决策"
+    },
+    {
+      "parent": "T_AI_DECISION",
+      "child": "T_AI_NARRATIVE_MESSAGE",
+      "cardinality": "1:1",
+      "via": "T_AI_NARRATIVE_MESSAGE.decision_id",
+      "label": "批准的台词 / 叙述"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_AI_NARRATIVE_MESSAGE",
+      "cardinality": "1:N",
+      "via": "T_AI_NARRATIVE_MESSAGE.campaign_id",
+      "label": "叙事消息"
     }
   ]
 }

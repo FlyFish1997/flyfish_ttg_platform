@@ -1,0 +1,24 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_AI_REVIEW_RULE",
+  "tableDesc": "AI 审核策略规则（战役维度：按内容类别或指定 NPC 关闭人审；默认全部人审，自动通过必须在这里显式配置）",
+  "fields": [
+    { "name": "rule_id", "desc": "规则ID", "type": "字符型", "length": 32 },
+    { "name": "campaign_id", "desc": "所属战役（存战役表的 campaign_id）", "type": "字符型", "length": 32 },
+    { "name": "scope_type", "desc": "适用范围类型：内容类别 / 指定 NPC（取字典 AI_REVIEW_SCOPE）", "type": "字符型", "length": 64 },
+    { "name": "scope_value", "desc": "范围取值：范围类型=内容类别时存 AI_ACTION_TYPE 的码值；=指定 NPC 时存 character_id", "type": "字符型", "length": 64 },
+    { "name": "auto_approve", "desc": "是否自动通过（= 关闭该范围的人审）：0 需人审 / 1 自动通过（自动通过也写审计）", "type": "整型" },
+    { "name": "note", "desc": "备注（主持人自由填写，例如关闭审核的理由）", "type": "字符型", "length": 200 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["rule_id"] },
+  "indexes": [
+    { "fields": ["campaign_id"] },
+    { "name": "uq_t_ai_review_rule", "fields": ["campaign_id", "scope_type", "scope_value"], "unique": true }
+  ]
+}

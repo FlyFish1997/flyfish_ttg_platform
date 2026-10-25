@@ -1257,6 +1257,7 @@ class SchemaInitTest {
                 "魅力属性",
                 "角色介绍",
                 "立绘图片地址",
+                "AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，批次 39 / D28）",
                 "状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）",
                 "创建时间",
                 "最后修改时间",
@@ -2696,16 +2697,19 @@ class SchemaInitTest {
      * 批次 36（D61，契约 §43.2）：新表 `T_CHARACTER_SHARE` 11 字段 → 601 + 11 = **612**
      * （表 49 + 1 = **50**）。
      * 批次 37（契约 §44.2）：`T_ITEM.weapon_damage` 1 列 → 612 + 1 = **613**（表仍 **50**）。
+     * 批次 39（D28，契约 §46.5）：新表 `T_AI_CAMPAIGN_CONFIG` 9 + `T_AI_REVIEW_RULE` 11 +
+     * `T_AI_DECISION` 33 + `T_AI_NARRATIVE_MESSAGE` 12 = 65 字段，加 `T_CHARACTER.persona_id` 1 列
+     * → 613 + 66 = **679**（表 50 + 4 = **54**）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(50);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(54);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(613);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(679);
     }
 
     @Test

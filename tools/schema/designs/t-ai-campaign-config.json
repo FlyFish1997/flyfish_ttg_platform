@@ -1,0 +1,21 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_AI_CAMPAIGN_CONFIG",
+  "tableDesc": "战役 AI 托管配置（每个战役最多一行；不开托管时 AI 决策通道对该战役一律不可用）",
+  "fields": [
+    { "name": "config_id", "desc": "配置ID", "type": "字符型", "length": 32 },
+    { "name": "campaign_id", "desc": "所属战役（存战役表的 campaign_id；一个战役最多一行，唯一）", "type": "字符型", "length": 32 },
+    { "name": "ai_enabled", "desc": "是否开启 AI 托管：0 未开启 / 1 已开启（未开启时不能请求 AI 决策，40941）", "type": "整型" },
+    { "name": "note", "desc": "备注（主持人自由填写）", "type": "字符型", "length": 200 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["config_id"] },
+  "indexes": [
+    { "name": "uq_t_ai_campaign_config", "fields": ["campaign_id"], "unique": true }
+  ]
+}

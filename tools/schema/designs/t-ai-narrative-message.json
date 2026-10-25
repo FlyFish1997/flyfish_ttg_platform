@@ -1,0 +1,25 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_AI_NARRATIVE_MESSAGE",
+  "tableDesc": "AI 叙事消息（已批准并执行的台词 / 叙述；玩家只看 VISIBLE 行，回滚后置 ROLLED_BACK，不物理删除）",
+  "fields": [
+    { "name": "message_id", "desc": "消息ID", "type": "字符型", "length": 32 },
+    { "name": "campaign_id", "desc": "所属战役（存战役表的 campaign_id）", "type": "字符型", "length": 32 },
+    { "name": "decision_id", "desc": "来源决策（存 T_AI_DECISION 的 decision_id；一条决策最多产生一条消息）", "type": "字符型", "length": 32 },
+    { "name": "character_id", "desc": "说话 / 行动的 NPC（存角色卡的 character_id）", "type": "字符型", "length": 32 },
+    { "name": "message_type", "desc": "消息类型：台词 / 叙述（取字典 AI_ACTION_TYPE 的 SAY / NARRATE）", "type": "字符型", "length": 64 },
+    { "name": "content", "desc": "正文（已批准的台词或叙述原文）", "type": "字符型", "length": 4000 },
+    { "name": "status", "desc": "状态：可见 / 已撤回（取字典 AI_NARRATIVE_STATUS；回滚后由可见改已撤回）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["message_id"] },
+  "indexes": [
+    { "fields": ["campaign_id", "status"] },
+    { "fields": ["decision_id"] }
+  ]
+}
