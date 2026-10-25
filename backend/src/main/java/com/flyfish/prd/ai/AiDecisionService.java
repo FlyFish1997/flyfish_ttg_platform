@@ -6,6 +6,7 @@ import com.flyfish.prd.battle.BattleEntity;
 import com.flyfish.prd.battle.BattleRepository;
 import com.flyfish.prd.battle.BattleService;
 import com.flyfish.prd.battle.BattleStatuses;
+import com.flyfish.prd.battle.CombatStatuses;
 import com.flyfish.prd.campaign.CampaignCharacterEntity;
 import com.flyfish.prd.campaign.CampaignCharacterRepository;
 import com.flyfish.prd.campaign.CampaignCharacterStatuses;
@@ -20,6 +21,7 @@ import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogService;
+import com.flyfish.prd.position.CharacterStaminaStore;
 import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.user.UserEntity;
 import com.flyfish.prd.user.UserRepository;
@@ -34,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * AI 托管与人工审核的核心服务（批次 39 / D28，契约 §46；口径正本业务规则 §18）。
@@ -48,6 +51,15 @@ import java.util.Objects;
  *
  * 两条刻意做成「惰性」的东西：**人审 60 秒超时**和**过期待审的暂停**都不靠后台定时器，
  * 只在读取 / 写入路径上判定（契约 §46.9 边界 ②）。
+ *
+ * # 批次 40（D67，契约 §47）在这份实现上的增量
+ *
+ * - **§47.3 回执 `params` 越界预校验**：`validateResponse` 在落 `PENDING_REVIEW` **之前**按协议 §5
+ *   逐动作校验 `MOVE` / `ATTACK` / `USE_ITEM` 的 `params`，越界 → `50202`、该次尝试保持 `FAILED`、
+ *   不产生待审行；执行阶段的既有校验**一行不改**（防御性双保险）；
+ * - **§47.4 `legalActions` 取值范围**：战斗内给 `MOVE.allowedCells`（可见格 ∩ 可通行 ∩ 无占位 ∩
+ *   `move_cost ≤ 当前体力` ∩ ≠当前格）、`ATTACK.targets / damageKinds / itemIds / skillIds`、
+ *   `USE_ITEM.items / targets` 的真实取值；战斗外清单不变（只有 `SAY` / `NARRATE` / `END_TURN`）。
  */
 @Service
 public class AiDecisionService {
@@ -65,6 +77,8 @@ public class AiDecisionService {
     private final AiCenterClient aiCenterClient;
     private final AiPendingGuard pendingGuard;
     private final AiSnapshotBuilder snapshotBuilder;
+    /** 体力读写的唯一实现（`position/CharacterStaminaStore`，Lead 裁定 Q2）；AI 侧只读当前值。 */
+    private final CharacterStaminaStore staminaStore;
     private final OperationLogService operationLogService;
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
@@ -93,6 +107,7 @@ public class AiDecisionService {
                              AiCenterClient aiCenterClient,
                              AiPendingGuard pendingGuard,
                              AiSnapshotBuilder snapshotBuilder,
+                             CharacterStaminaStore staminaStore,
                              OperationLogService operationLogService,
                              UserRepository userRepository,
                              ObjectMapper objectMapper,
@@ -110,6 +125,7 @@ public class AiDecisionService {
         this.aiCenterClient = aiCenterClient;
         this.pendingGuard = pendingGuard;
         this.snapshotBuilder = snapshotBuilder;
+        this.staminaStore = staminaStore;
         this.operationLogService = operationLogService;
         this.userRepository = userRepository;
         this.objectMapper = objectMapper;
@@ -291,16 +307,17 @@ public class AiDecisionService {
 
     /**
      * 发起一次尝试：先落行（{@code FAILED}），调用 AI 中心，成功后按审核策略置「待审」或直接执行。
+     *
+     * 批次 40 / §47.3：回执校验（含 `params` 越界）在**置待审之前**；不合法时抛 `50202`，
+     * 本次尝试保持落库时的 `FAILED`（`trigger` / `reject` 都标了 `noRollbackFor = BizException`）。
      */
     private AiDecisionEntity requestAttempt(String requestId, int attemptNo, CampaignEntity campaign,
                                             CharacterEntity character, BattleEntity battle,
                                             Integer roundNo, String feedback) {
-        List<Map<String, Object>> legalActions = legalActions(battle != null);
-        List<String> legalActionTypes = legalActions.stream()
-                .map(action -> String.valueOf(action.get("actionType")))
-                .toList();
+        List<Map<String, Object>> legalActions = legalActions(campaign.getCampaignId(), character, battle);
         String mapId = battle == null ? null : battle.getMapId();
-        Map<String, Object> snapshot = snapshotBuilder.snapshot(character.getCharacterId(), mapId,
+        Map<String, Object> snapshot = snapshotBuilder.snapshot(campaign.getCampaignId(),
+                character.getCharacterId(), mapId,
                 character.getCharacterName(), character.getPersonaId(), selfAttributes(character));
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("protocolVersion", AiCodes.PROTOCOL_VERSION);
@@ -340,7 +357,7 @@ public class AiDecisionService {
 
         String rawResponse = aiCenterClient.requestDecision(decision.getRequestPayload());
         Map<String, Object> response = aiCenterClient.parseResponse(rawResponse);
-        validateResponse(response, requestId, attemptNo, legalActionTypes);
+        validateResponse(response, requestId, attemptNo, legalActions);
 
         String actionType = String.valueOf(response.get("actionType"));
         decision.setResponsePayload(rawResponse);
@@ -370,8 +387,14 @@ public class AiDecisionService {
         return decision;
     }
 
+    /**
+     * 回执校验（协议 §6）。批次 40 / 契约 §47.3 补最后一关：**回执 `params` 越界预校验**。
+     *
+     * 顺序固定在「落 `PENDING_REVIEW` 之前」：不合格 → `50202`，该次尝试保持 `FAILED`，
+     * **不产生待审行**（§47.3）。执行阶段的既有校验一行不改（防御性双保险）。
+     */
     private void validateResponse(Map<String, Object> response, String requestId, int attemptNo,
-                                  List<String> legalActionTypes) {
+                                  List<Map<String, Object>> legalActions) {
         if (!Objects.equals(stringOf(response.get("requestId")), requestId)
                 || !Objects.equals(intOf(response.get("attemptNo")), Integer.valueOf(attemptNo))) {
             throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE, "回执的 requestId / attemptNo 与请求不一致");
@@ -380,7 +403,7 @@ public class AiDecisionService {
         if (actionType == null || !AiCodes.ACTION_TYPES.contains(actionType)) {
             throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE, "回执的 actionType 不在 6 类内");
         }
-        if (!legalActionTypes.contains(actionType)) {
+        if (!legalActions.stream().anyMatch(action -> actionType.equals(stringOf(action.get("actionType"))))) {
             throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE, "回执的 actionType 不在本回合合法动作清单内");
         }
         if (stringOf(response.get("reason")) == null) {
@@ -388,6 +411,102 @@ public class AiDecisionService {
         }
         if (AiCodes.NARRATIVE_ACTIONS.contains(actionType) && stringOf(response.get("dialogueText")) == null) {
             throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE, "台词 / 叙述动作缺 dialogueText");
+        }
+        validateParams(actionType, response.get("params"), legalActions);
+    }
+
+    // ============================================================ 回执 params 预校验（§47.3）
+
+    /**
+     * 逐动作校验回执 `params` 是否落在本次请求 `legalActions` 给出的取值范围内（契约 §47.3）。
+     *
+     * `SAY` / `NARRATE` / `END_TURN` **不判**（§47.3 表格最后一行）：`params` 缺失或 `{}` 都合法，
+     * 多余字段按协议 §8 忽略、不报错。
+     */
+    private void validateParams(String actionType, Object rawParams,
+                                List<Map<String, Object>> legalActions) {
+        if (AiCodes.NARRATIVE_ACTIONS.contains(actionType) || AiCodes.END_TURN.equals(actionType)) {
+            return;
+        }
+        Map<String, Object> allowed = legalActionParams(legalActions, actionType);
+        Map<String, Object> params = typedMap(rawParams);
+        switch (actionType) {
+            case AiCodes.MOVE -> validateMoveParams(params, allowed);
+            case AiCodes.ATTACK -> validateAttackParams(params, allowed);
+            case AiCodes.USE_ITEM -> validateUseItemParams(params, allowed);
+            default -> {
+                // 6 类以外已在 validateResponse 挡掉，这里不会走到
+            }
+        }
+    }
+
+    /** 本次请求里某个 `actionType` 的 `params` 取值表；找不到给空表（越界消息里自然报越界）。 */
+    private Map<String, Object> legalActionParams(List<Map<String, Object>> legalActions, String actionType) {
+        for (Map<String, Object> action : legalActions) {
+            if (actionType.equals(stringOf(action.get("actionType")))) {
+                return typedMap(action.get("params"));
+            }
+        }
+        return Map.of();
+    }
+
+    /** `MOVE`：`row` / `col` 为整数，且 `[row,col]` 在本次请求的 `MOVE.allowedCells` 内。 */
+    private void validateMoveParams(Map<String, Object> params, Map<String, Object> allowed) {
+        Integer row = integerOrNull(params.get("row"));
+        Integer col = integerOrNull(params.get("col"));
+        if (row == null || col == null) {
+            throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE,
+                    "回执 params 越界：MOVE 缺整数坐标 row / col（收到 row="
+                            + params.get("row") + ", col=" + params.get("col") + "）");
+        }
+        if (!containsCell(allowed.get("allowedCells"), row, col)) {
+            throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE,
+                    "回执 params 越界：坐标 (" + row + "," + col + ") 不在 allowedCells 内");
+        }
+    }
+
+    /** `ATTACK`：目标 / 伤害类别 / 武器 / 技能四条取值都在本次请求的 `ATTACK.params` 内。 */
+    private void validateAttackParams(Map<String, Object> params, Map<String, Object> allowed) {
+        String targetCharacterId = stringOf(params.get("targetCharacterId"));
+        if (!containsText(allowed.get("targets"), targetCharacterId)) {
+            throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE,
+                    "回执 params 越界：targetCharacterId " + targetCharacterId + " 不在 ATTACK.targets 内");
+        }
+        String damageKind = stringOf(params.get("damageKind"));
+        if (!containsText(allowed.get("damageKinds"), damageKind)) {
+            throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE,
+                    "回执 params 越界：damageKind " + damageKind + " 不在 ATTACK.damageKinds 内");
+        }
+        String characterItemId = stringOf(params.get("characterItemId"));
+        if (BattleActionTypes.WEAPON_DAMAGE.equals(damageKind)
+                && characterItemId != null && !containsText(allowed.get("itemIds"), characterItemId)) {
+            throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE,
+                    "回执 params 越界：characterItemId " + characterItemId + " 不在 ATTACK.itemIds 内");
+        }
+        if (BattleActionTypes.SKILL_DAMAGE.equals(damageKind)) {
+            String skillId = stringOf(params.get("skillId"));
+            if (skillId == null) {
+                throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE,
+                        "回执 params 越界：SKILL_DAMAGE 缺 skillId");
+            }
+            if (!containsText(allowed.get("skillIds"), skillId)) {
+                throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE,
+                        "回执 params 越界：skillId " + skillId + " 不在 ATTACK.skillIds 内");
+            }
+        }
+    }
+
+    /** `USE_ITEM`：物品记录与目标都在本次请求的 `USE_ITEM.params` 内。 */
+    private void validateUseItemParams(Map<String, Object> params, Map<String, Object> allowed) {
+        String characterItemId = stringOf(params.get("characterItemId"));
+        if (!containsItemId(allowed.get("items"), characterItemId)) {
+            throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE,
+                    "回执 params 越界：characterItemId " + characterItemId + " 不在 USE_ITEM.items 内");
+        }
+        String targetCharacterId = stringOf(params.get("targetCharacterId"));
+        if (!containsText(allowed.get("targets"), targetCharacterId)) {
+            throw new BizException(ErrorCode.AI_CENTER_BAD_RESPONSE,
+                    "回执 params 越界：targetCharacterId " + targetCharacterId + " 不在 USE_ITEM.targets 内");
         }
     }
 
@@ -689,20 +808,89 @@ public class AiDecisionService {
 
     // ============================================================ 组装与校验
 
-    private List<Map<String, Object>> legalActions(boolean inBattle) {
+    /**
+     * 本回合的合法动作清单（协议 §5；契约 §47.4 补取值范围）。
+     *
+     * 战斗外清单**不变**（只有 `SAY` / `NARRATE` / `END_TURN`，§46.11 第 9 条）；
+     * 战斗内再给 `MOVE` / `ATTACK` / `USE_ITEM` 的真实可选范围——`[]` 的语义是
+     * 「本回合该路线不可用」，不再是「项目未枚举」（§47.4）。
+     */
+    private List<Map<String, Object>> legalActions(String campaignId, CharacterEntity character,
+                                                   BattleEntity battle) {
         List<Map<String, Object>> list = new ArrayList<>();
         list.add(Map.of("actionType", AiCodes.SAY, "params", Map.of()));
         list.add(Map.of("actionType", AiCodes.NARRATE, "params", Map.of()));
-        if (inBattle) {
+        if (battle != null) {
+            String mapId = battle.getMapId();
+            String characterId = character.getCharacterId();
+            List<String> targets = fightableTargets(campaignId, characterId, battle);
             list.add(Map.of("actionType", AiCodes.MOVE,
-                    "params", Map.of("allowedCells", List.of())));
-            list.add(Map.of("actionType", AiCodes.ATTACK,
-                    "params", Map.of("damageKinds", List.of("WEAPON_DAMAGE", "SKILL_DAMAGE"))));
-            list.add(Map.of("actionType", AiCodes.USE_ITEM,
-                    "params", Map.of("items", List.of())));
+                    "params", Map.of("allowedCells", allowedMoveCells(characterId, mapId))));
+            Map<String, Object> attackParams = new LinkedHashMap<>();
+            attackParams.put("targets", targets);
+            attackParams.put("damageKinds",
+                    List.of(BattleActionTypes.WEAPON_DAMAGE, BattleActionTypes.SKILL_DAMAGE));
+            attackParams.put("itemIds", snapshotBuilder.equippedWeaponItemIds(characterId));
+            attackParams.put("skillIds", snapshotBuilder.equippedActiveSkillIds(characterId));
+            list.add(Map.of("actionType", AiCodes.ATTACK, "params", attackParams));
+            Map<String, Object> useItemParams = new LinkedHashMap<>();
+            useItemParams.put("items", snapshotBuilder.heldConsumableItems(characterId));
+            useItemParams.put("targets", targets);
+            list.add(Map.of("actionType", AiCodes.USE_ITEM, "params", useItemParams));
         }
         list.add(Map.of("actionType", AiCodes.END_TURN, "params", Map.of()));
         return list;
+    }
+
+    /**
+     * `MOVE.allowedCells`（契约 §47.4 逐条）：行动者**可见格**（§47.5，含遮挡）中同时满足
+     * `passable = 1`、无其它角色占位、该格 `move_cost ≤ 当前体力`、且≠当前格。
+     *
+     * 当前体力读**唯一实现** `CharacterStaminaStore.of(...).current()`（`NULL = 未初始化 → 满值`），
+     * 不在这里自己写体力 SQL。`allowedCells = []` 只会在「无可走格」时发生（§47.3 末句）。
+     */
+    private List<Map<String, Object>> allowedMoveCells(String characterId, String mapId) {
+        if (mapId == null || mapId.isBlank()) {
+            return List.of();
+        }
+        AiSnapshotBuilder.ActorCell actor = snapshotBuilder.actorCell(characterId, mapId);
+        int stamina = staminaStore.of(characterId).current();
+        Set<AiSnapshotBuilder.ActorCell> occupied = snapshotBuilder.occupiedCells(mapId, characterId);
+        List<Map<String, Object>> cells = new ArrayList<>();
+        for (AiSnapshotBuilder.VisibleCell cell : snapshotBuilder.visibleCells(characterId, mapId)) {
+            if (cell.passable() != 1) {
+                continue;
+            }
+            if (cell.moveCost() > stamina) {
+                continue;
+            }
+            if (actor != null && actor.row() == cell.row() && actor.col() == cell.col()) {
+                continue;
+            }
+            if (occupied.contains(new AiSnapshotBuilder.ActorCell(cell.row(), cell.col()))) {
+                continue;
+            }
+            cells.add(Map.of("row", cell.row(), "col", cell.col()));
+        }
+        return cells;
+    }
+
+    /**
+     * `ATTACK.targets` / `USE_ITEM.targets`（§47.4 + Lead 2026-10-26 裁定）：
+     * **本场战斗在战参战者** ∩ `knownTargets`（可见范围内）∩ `combatStatus = FIGHTABLE`。
+     *
+     * 为什么要收紧到本场参战者：战役内但未参加这场的角色即便出现在 `knownTargets` 里，
+     * 执行阶段也会 `40413`——把执行不了的目标给 AI 等于让协议无法实现。
+     * `F-2` 的越界校验直接用同一份 `legalActions`，因此 targets 只有这一套口径。
+     */
+    private List<String> fightableTargets(String campaignId, String characterId, BattleEntity battle) {
+        Set<String> participants = snapshotBuilder.battleParticipantCharacterIds(battle.getBattleId());
+        return snapshotBuilder.knownTargets(campaignId, characterId, battle.getMapId()).stream()
+                .filter(target -> CombatStatuses.FIGHTABLE.equals(target.combatStatus()))
+                .filter(target -> target.characterId() != null
+                        && participants.contains(target.characterId()))
+                .map(AiSnapshotBuilder.KnownTarget::characterId)
+                .toList();
     }
 
     private Map<String, Object> selfAttributes(CharacterEntity character) {
@@ -892,6 +1080,86 @@ public class AiDecisionService {
         }
         String text = String.valueOf(value).trim();
         return text.isEmpty() ? null : text;
+    }
+
+    /** 把任意对象当 JSON 对象读（非对象 → 空表）；回执 `params` 的预校验与后续组装共用。 */
+    private static Map<String, Object> typedMap(Object value) {
+        if (!(value instanceof Map<?, ?> map)) {
+            return Map.of();
+        }
+        Map<String, Object> typed = new LinkedHashMap<>();
+        map.forEach((mapKey, mapValue) -> typed.put(String.valueOf(mapKey), mapValue));
+        return typed;
+    }
+
+    /**
+     * **宽松整数解析**（只给回执 `params` 预校验用）：整数值的 `Number`（含 `5.0`）与数字字符串
+     * 都接受，解析不出整数返回 `null`——调用方据此报「回执 params 越界」`50202`。
+     *
+     * 与 {@link #intOf} 的区别：这里**不抛** `40000`。回执不合法属于 AI 中心的错（`50202`），
+     * 不是调用方的参数错。
+     */
+    private static Integer integerOrNull(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number number) {
+            double numeric = number.doubleValue();
+            if (Double.isInfinite(numeric) || numeric != Math.rint(numeric)) {
+                return null;
+            }
+            return (int) numeric;
+        }
+        if (value instanceof String text) {
+            try {
+                return Integer.valueOf(text.trim());
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /** `allowedCells` 里是否有 `[row, col]`（契约 §47.3 的 MOVE 判据）。 */
+    private static boolean containsCell(Object cells, int row, int col) {
+        if (!(cells instanceof List<?> list)) {
+            return false;
+        }
+        for (Object cell : list) {
+            if (cell instanceof Map<?, ?> map
+                    && Integer.valueOf(row).equals(integerOrNull(map.get("row")))
+                    && Integer.valueOf(col).equals(integerOrNull(map.get("col")))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 字符数组（`targets` / `damageKinds` / `itemIds` / `skillIds`）里是否有这个值。 */
+    private static boolean containsText(Object values, String wanted) {
+        if (wanted == null || !(values instanceof List<?> list)) {
+            return false;
+        }
+        for (Object value : list) {
+            if (wanted.equals(stringOf(value))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** `USE_ITEM.items` 里是否有该 `characterItemId`。 */
+    private static boolean containsItemId(Object items, String characterItemId) {
+        if (characterItemId == null || !(items instanceof List<?> list)) {
+            return false;
+        }
+        for (Object item : list) {
+            if (item instanceof Map<?, ?> map
+                    && characterItemId.equals(stringOf(map.get("characterItemId")))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Integer intOf(Object value) {

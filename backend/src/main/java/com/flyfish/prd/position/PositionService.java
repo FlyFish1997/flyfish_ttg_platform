@@ -1,5 +1,6 @@
 package com.flyfish.prd.position;
 
+import com.flyfish.prd.ai.AiPendingGuard;
 import com.flyfish.prd.building.BuildingEntity;
 import com.flyfish.prd.building.BuildingRepository;
 import com.flyfish.prd.building.MapBuildingCellEntity;
@@ -34,9 +35,11 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -148,6 +151,11 @@ public class PositionService {
     private final BuildingRepository buildingRepository;
     /** 批次 26：可选地图列表要显示剧本名（玩家视角的图来自战役所挂剧本）。 */
     private final ScenarioRepository scenarioRepository;
+    /**
+     * 批次 40（契约 §47.2）：**待审窗口闸门**——位置写接口会改变在团角色的现场状态，
+     * 所以与战斗行动同一口径，先过 {@code AiPendingGuard}。只调用，不改 ai 包。
+     */
+    private final AiPendingGuard aiPendingGuard;
 
     public PositionService(PositionRepository repository,
                            CharacterService characterService,
@@ -162,7 +170,8 @@ public class PositionService {
                            MapCellRepository cellRepository,
                            CharacterStaminaStore staminaStore,
                            BuildingRepository buildingRepository,
-                           ScenarioRepository scenarioRepository) {
+                           ScenarioRepository scenarioRepository,
+                           AiPendingGuard aiPendingGuard) {
         this.repository = repository;
         this.characterService = characterService;
         this.mapService = mapService;
@@ -177,6 +186,7 @@ public class PositionService {
         this.staminaStore = staminaStore;
         this.buildingRepository = buildingRepository;
         this.scenarioRepository = scenarioRepository;
+        this.aiPendingGuard = aiPendingGuard;
     }
 
     // ---------- 查位置 ----------
@@ -201,8 +211,11 @@ public class PositionService {
     /**
      * 放置或移动。服务端按 8 条规则校验，并**自动判定进出建筑**（没有任何"进入/离开"入参）。
      *
-     * 顺序：权限 → 地图 → 参数 → **批次 8 的三道关（通行性 / 同格唯一 / 体力）** → 建筑内外规则。
-     * 权限在最前面是刻意的：不该被参数错误盖过去（与 {@code MapService.create} 同一条道理）。
+     * 顺序：权限 → 地图 → **待审闸门（批次 40，契约 §47.2）** → 参数 → **批次 8 的三道关
+     * （通行性 / 同格唯一 / 体力）** → 建筑内外规则。
+     * 权限在最前面是刻意的：不该被参数错误盖过去（与 {@code MapService.create} 同一条道理）；
+     * 闸门也放在**归属 / 权限之后、其余业务校验之前**（§47.2 第 3 条），这样「不是你的卡」不会被
+     * `40942` 掩盖。
      *
      * 全部校验通过之后才落两处写：位置行（`T_CHARACTER_POSITION`）与**体力扣减**（`T_CHARACTER`）。
      * 任何一个"拒绝"都在**尚未改动任何一行**时就抛出，所以"拒绝却不留痕"是结构上的结果，
@@ -213,6 +226,8 @@ public class PositionService {
                                            String mapId, Integer rowNo, Integer colNo) {
         requireCardOwned(characterId, userId);   // 40406 / 40302（§15.1：归属方即可，不限类别）
         MapEntity map = requireMap(mapId, userId);              // 40407
+        // 批次 40（契约 §47.2）：待审窗口内不得改变在团角色的现场状态。
+        requireNoPendingAiDecisionsOf(List.of(map));
         assertInBounds(map, rowNo, colNo);                      // 40000 / 40003
 
         PositionEntity position = repository.findByCharacterIdAndMapId(characterId, mapId).orElse(null);
@@ -339,22 +354,43 @@ public class PositionService {
      * 这条语义（含可选 `mapId`）**已由 Lead 拍板并写入契约 §12.5**；契约给的路径本身没有变。
      *
      * 幂等：已经是 OFF_MAP 的行再离场一次照样成功（行还在，就不该给 404）。
-     * 只有"这个角色在这张图上**根本没有行**"才是 40410。
+     * 只有"这个角色在这张图（或任何图）上**根本没有行**"才是 40410。
+     *
+     * **批次 40（契约 §47.2）**：离场同样改变在团角色的现场状态，待审窗口内 →`40942`。
+     * 判定顺序：卡归属（`40406` / `40302`）→ 地图（`40407`）→ **闸门** → 其余业务校验（`40410`）。
+     * 不传 `mapId` 时这次请求影响该角色**所有在库的图**，任一涉及地图命中即拦
+     * （与「同一地图被多个战役共用时任一命中即拦」同一取法，§47.2 第 5 条）；
+     * 一张图都没有（无位置行）时无从映射战役，闸门自然不产出，随后照旧 `40410`。
      */
     @Transactional
     public List<PositionDtos.PositionView> leave(String characterId, String userId, String mapId) {
         requireCardOwned(characterId, userId);   // 40406 / 40302（§15.1：归属方即可，不限类别）
 
         List<PositionEntity> rows;
+        List<MapEntity> involvedMaps;
         if (mapId != null && !mapId.isBlank()) {
-            requireMap(mapId, userId);                          // 40407
-            rows = List.of(repository.findByCharacterIdAndMapId(characterId, mapId)
-                    .orElseThrow(() -> new BizException(ErrorCode.POSITION_NOT_FOUND)));   // 40410
+            MapEntity map = requireMap(mapId, userId);          // 40407
+            involvedMaps = List.of(map);
+            // 40410 推迟到闸门之后判（§47.2 第 3 条：闸门先于其余业务校验）
+            rows = repository.findByCharacterIdAndMapId(characterId, mapId)
+                    .map(List::of)
+                    .orElse(List.of());
         } else {
             rows = repository.findByCharacterIdOrderByUpdatedAtDesc(characterId);
-            if (rows.isEmpty()) {
-                throw new BizException(ErrorCode.POSITION_NOT_FOUND);   // 40410
-            }
+            involvedMaps = rows.stream()
+                    .map(PositionEntity::getMapId)
+                    .filter(java.util.Objects::nonNull)
+                    .distinct()
+                    .map(id -> mapRepository.findById(id).orElse(null))
+                    .filter(java.util.Objects::nonNull)
+                    .toList();
+        }
+
+        // 批次 40（契约 §47.2）：待审窗口内不得离场。
+        requireNoPendingAiDecisionsOf(involvedMaps);
+
+        if (rows.isEmpty()) {
+            throw new BizException(ErrorCode.POSITION_NOT_FOUND);   // 40410
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -670,6 +706,56 @@ public class PositionService {
                 .filter(campaign -> CampaignStatuses.OPEN.contains(campaign.getStatus()))
                 .sorted(CAMPAIGN_ORDER)
                 .toList();
+    }
+
+    // ---------- 批次 40（契约 §47.2）：待审窗口闸门 ----------
+
+    /**
+     * 这些地图所属剧本下**任一** `OPEN` 战役存在待审 / 超时暂停决策 → `40942`（契约 §47.2）。
+     *
+     * 为什么是"任一"：同一张地图可能被多个战役共用（§47.2 第 5 条），只要有一个战役在等主持人，
+     * 这张图上的现场状态就不能改——口径取「整场暂停」的最严解释。
+     *
+     * 链路按契约原样：**地图 → 章节 → 剧本 → 战役**。两处"没有战役可对应"的正常情形都不拦：
+     * - 章节不存在（数据被外力删掉）：让既有的取图 / 位置校验给答案；
+     * - 章节是**独立章节**（`scenario_id` 为空，Q-55 允许）：它不属于任何剧本，也就无战役可映射。
+     *
+     * ⚠️ 判定顺序：调用方必须**先**做完归属 / 权限校验（`40406` / `40302` / `40407`），
+     * 本方法只负责闸门本身；闸门之后的其余业务校验（坐标 / 通行性 / 体力 / `40410`）才轮到
+     * ——§47.2 第 3 条，这样「不是你的卡」不会被 `40942` 掩盖。
+     */
+    private void requireNoPendingAiDecisionsOf(Collection<MapEntity> maps) {
+        // 用 LinkedHashSet 而不是 HashSet：同一张图被多个战役共用时，命中的第一个战役 /
+        // 第一条决策要稳定可复现（写进错误 message），内存里的迭代顺序不能变来变去。
+        Set<String> scenarioIds = new LinkedHashSet<>();
+        for (MapEntity map : maps) {
+            ChapterEntity chapter = chapterRepository.findById(map.getChapterId()).orElse(null);
+            if (chapter != null && chapter.getScenarioId() != null) {
+                scenarioIds.add(chapter.getScenarioId());
+            }
+        }
+        for (String scenarioId : scenarioIds) {
+            for (CampaignEntity campaign : openCampaignsOfScenario(scenarioId)) {
+                aiPendingGuard.requireClear(campaign.getCampaignId());
+            }
+        }
+    }
+
+    /**
+     * 该剧本下的**全部未结束战役**（{@link CampaignStatuses#OPEN}），按仓储给的 `created_at` 升序
+     * （同一剧本多个战役时，报错信息里的那条决策因此是稳定可复现的）。
+     *
+     * ⚠️ 为什么不用 {@link #openCampaignsOf}：那条链路是「**我在团**的战役」，只服务于玩家调用者；
+     * 店家 / 管理员改自己图上的落位时，同一个剧本下的战役可能是**别的店家**开的
+     * （剧本可上架到他店、地图是剧本下章节的地图），所以必须按 `T_CAMPAIGN.scenario_id` 找
+     * （§47.2 第 5 条「任一命中即拦」）。
+     *
+     * 仓储方法 {@link CampaignRepository#findByScenarioIdAndStatusInOrderByCreatedAtAsc} 是批次 40
+     * 为此新增的：`scenario_id` 上已有索引 `idx_t_campaign_02`，不再需要把战役整表捞进内存筛。
+     */
+    private List<CampaignEntity> openCampaignsOfScenario(String scenarioId) {
+        return campaignRepository.findByScenarioIdAndStatusInOrderByCreatedAtAsc(
+                scenarioId, CampaignStatuses.OPEN);
     }
 
     // ---------- 批次 26（D16）：只读的「站位界面」数据 ----------
