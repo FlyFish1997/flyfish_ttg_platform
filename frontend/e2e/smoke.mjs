@@ -14700,6 +14700,225 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 41（D68 用户资料修改，契约 §48）：第 75 条
+//
+// 75（正路径 + 负控 + 还原）：店家登录 → 打开「个人资料」（入口在「修改密码」与「退出登录」之间）
+//   → 弹窗回显当前资料 → 改昵称 / 头像 / 简介 → 保存 → **顶部身份栏昵称立即变**（不用重新登录）
+//   → 刷新页面后仍生效（`GET /api/users/me` 读到新值）→ 负控：昵称填全空格 → `400/40000` 且资料不变
+//   → 结束前**把三个字段还原成演示数据原值**（原值在本条开头从 `GET /api/users/me` 读出来，不硬编码）。
+//
+// 造数纪律：资料修改**就是本条要验的东西**，所以三个字段的输入、保存、负控都走真浏览器；
+// 只有「取原值 / 还原 / 读服务端真值」走 `apiProbe`（与其它条目同一条纪律：判界面行为走浏览器，
+// 断言服务端真值走接口）。负控两侧都验：界面显示后端 `40000` 的提示 + 直调同样回 `400/40000`。
+// =====================================================================================
+
+const B41_NICKNAME = `批次41冒烟昵称-${RUN}`
+const B41_AVATAR_URL = `https://example.com/b41-avatar-${RUN}.png`
+const B41_INTRO = `批次41冒烟个人简介-${RUN}`
+
+await check(
+  '批次41：店家在「个人资料」弹窗改昵称/头像/简介 → 顶部昵称立即变 → 刷新后仍生效 → 负控昵称全空格 400/40000 且资料不变 → 结束前还原演示原值（§48.2 / §48.3 / §48.4）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    /** 「个人资料」弹窗（`el-dialog` 的标题就是「个人资料」）。 */
+    const dialog = () => page.locator('.el-dialog').filter({ hasText: '个人资料' }).first()
+    const headerNickname = () => page.locator('[data-testid="header-nickname"]')
+
+    // 原值**先读再还原**（§48.4 明文要求，不硬编码演示数据）：本条结束时按它恢复三个字段。
+    const meBefore = await apiProbe(page, '/api/users/me', 'GET')
+    must(
+      meBefore.status === 200 && meBefore.body?.code === 0,
+      `读本人资料（取原值）失败：${meBefore.status}/${JSON.stringify(meBefore.body)}`
+    )
+    const original = meBefore.body.data
+    must(
+      original?.loginName === USER,
+      `前置不成立：当前登录账号应是演示店家 ${USER}：实际 ${JSON.stringify(original?.loginName)}`
+    )
+    // 昵称不可清空（§48.2）→ 它本来就必须是非空值，否则「还原昵称」这条要求无从谈起
+    must(
+      !!original.nickname,
+      `前置不成立：演示店家的昵称应非空（§48.4 要求还原三个字段）：实际 ${JSON.stringify(original.nickname)}`
+    )
+
+    const openProfileDialog = async () => {
+      await page.locator('.el-header').getByRole('button', { name: '个人资料' }).click()
+      await dialog().waitFor({ state: 'visible', timeout: 15000 })
+    }
+
+    try {
+      // ---------- ① 入口位置：「个人资料」在「修改密码」与「退出登录」之间 ----------
+      await page.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+      await page.waitForSelector('[data-testid="header-nickname"]', { timeout: 15000 })
+      // 等 auth store 把 user 拉回来（否则弹窗回填是空的，回显断言会"红在别处"）
+      await b35WaitText(page, headerNickname(), original.nickname, '顶部身份栏昵称（本条开始时 = 原值）')
+
+      const headerButton = (name) => page.locator('.el-header').getByRole('button', { name })
+      const pwdBox = await headerButton('修改密码').boundingBox()
+      const profileBox = await headerButton('个人资料').boundingBox()
+      const logoutBox = await headerButton('退出登录').boundingBox()
+      must(
+        !!pwdBox && !!profileBox && !!logoutBox,
+        '顶部身份栏应有「修改密码」「个人资料」「退出登录」三个按钮（§48.3）'
+      )
+      must(
+        pwdBox.x < profileBox.x && profileBox.x < logoutBox.x,
+        `「个人资料」应位于「修改密码」与「退出登录」之间（§48.3）：实际 x=${pwdBox.x} / ${profileBox.x} / ${logoutBox.x}`
+      )
+
+      // ---------- ② 弹窗回显当前资料（来自 auth store = GET /api/users/me 的投影）----------
+      await openProfileDialog()
+      const nickInput = dialog().locator('[data-testid="profile-nickname"]')
+      await nickInput.waitFor({ state: 'visible', timeout: 15000 })
+      const shownNickname = (await nickInput.inputValue()).trim()
+      must(
+        shownNickname === original.nickname,
+        `弹窗昵称应回显当前值「${original.nickname}」：实际「${shownNickname}」`
+      )
+      const shownAvatar = await dialog().locator('[data-testid="profile-avatar-url"]').inputValue()
+      must(
+        shownAvatar === (original.avatarUrl ?? ''),
+        `弹窗头像地址应回显当前值（null 显示为空）：期望「${original.avatarUrl ?? ''}」实际「${shownAvatar}」`
+      )
+      const shownIntro = await dialog().locator('[data-testid="profile-intro"]').inputValue()
+      must(
+        shownIntro === (original.intro ?? ''),
+        `弹窗简介应回显当前值（null 显示为空）：实际「${shownIntro}」`
+      )
+
+      // ---------- ③ 改三个字段 → 保存（走界面，断言接口响应）----------
+      await nickInput.fill(B41_NICKNAME)
+      await dialog().locator('[data-testid="profile-avatar-url"]').fill(B41_AVATAR_URL)
+      await dialog().locator('[data-testid="profile-intro"]').fill(B41_INTRO)
+      const saveRespPromise = page.waitForResponse(
+        (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === '/api/users/me'
+      )
+      await dialog().locator('[data-testid="profile-save"]').click()
+      const saveResp = await saveRespPromise
+      const saveBody = await saveResp.json()
+      must(
+        saveResp.status() === 200 && saveBody?.code === 0,
+        `保存资料应成功（§48.2）：${saveResp.status()}/${JSON.stringify(saveBody)}`
+      )
+      must(
+        saveBody.data?.nickname === B41_NICKNAME &&
+          saveBody.data?.avatarUrl === B41_AVATAR_URL &&
+          saveBody.data?.intro === B41_INTRO,
+        `PUT /api/users/me 应返回更新后的 UserProfile（三字段都是新值）：${JSON.stringify(saveBody.data)}`
+      )
+      must(
+        Object.keys(saveBody.data ?? {}).length === 11,
+        `PUT 响应形状应与 GET /api/users/me 一致（11 字段，§48.2）：实际 ${JSON.stringify(
+          Object.keys(saveBody.data ?? {})
+        )}`
+      )
+      await dialog().waitFor({ state: 'hidden', timeout: 15000 })
+
+      // ---------- ④ 顶部身份栏昵称**立即**变（不刷新、不重新登录）----------
+      const headerAfterSave = await b35WaitText(
+        page,
+        headerNickname(),
+        B41_NICKNAME,
+        '保存后顶部身份栏昵称应立即变化（§48.3）'
+      )
+      must(headerAfterSave === B41_NICKNAME, `顶部昵称应切到新值：实际「${headerAfterSave}」`)
+      // 「不用重新登录」的另一半：改资料不动 token_version，本地令牌当然还在
+      must(
+        (await page.evaluate(() => localStorage.getItem('flyfish.token'))) !== null,
+        '改资料不得清掉本地令牌（不失效、不重新登录，§48.2）'
+      )
+      await page.screenshot({ path: path.join(OUT, '75-profile-saved.png') })
+
+      // ---------- ⑤ 刷新页面后仍生效（GET /api/users/me 读到新值）----------
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await page.waitForSelector('.el-menu', { timeout: 15000 })
+      await b35WaitText(page, headerNickname(), B41_NICKNAME, '刷新页面后顶部昵称应仍为新值（§48.4）')
+      const afterReload = await apiProbe(page, '/api/users/me', 'GET')
+      must(
+        afterReload.status === 200 &&
+          afterReload.body?.data?.nickname === B41_NICKNAME &&
+          afterReload.body?.data?.avatarUrl === B41_AVATAR_URL &&
+          afterReload.body?.data?.intro === B41_INTRO,
+        `刷新后 GET /api/users/me 应读到三个新值（§48.4）：${JSON.stringify(afterReload.body?.data)}`
+      )
+
+      // ---------- ⑥ 负控：昵称填全空格 → 400/40000，且资料一个字都不变 ----------
+      await openProfileDialog()
+      const negNick = dialog().locator('[data-testid="profile-nickname"]')
+      await negNick.waitFor({ state: 'visible', timeout: 15000 })
+      await negNick.fill('   ')
+      const negRespPromise = page.waitForResponse(
+        (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === '/api/users/me'
+      )
+      await dialog().locator('[data-testid="profile-save"]').click()
+      const negResp = await negRespPromise
+      const negBody = await negResp.json()
+      must(
+        negResp.status() === 400 && negBody?.code === 40000,
+        `昵称全空格应被后端拒为 400/40000（§48.2）：${negResp.status()}/${JSON.stringify(negBody)}`
+      )
+      const negError = dialog().locator('[data-testid="profile-error"]')
+      await negError.waitFor({ state: 'visible', timeout: 15000 })
+      const negErrorText = ((await negError.innerText()) ?? '').trim()
+      must(
+        negErrorText.includes('40000'),
+        `弹窗应显示后端 40000 的失败提示（hintOf 同款写法，§48.3）：实际「${negErrorText}」`
+      )
+      must(await dialog().isVisible(), '被拒后弹窗应保持打开（不能假装保存成功）')
+
+      const afterNegative = await apiProbe(page, '/api/users/me', 'GET')
+      must(
+        afterNegative.body?.data?.nickname === B41_NICKNAME &&
+          afterNegative.body?.data?.avatarUrl === B41_AVATAR_URL &&
+          afterNegative.body?.data?.intro === B41_INTRO,
+        `被拒的保存不得改动任何字段（§48.4）：${JSON.stringify(afterNegative.body?.data)}`
+      )
+      // 第二条腿：绕过界面直调，服务端同样 400/40000
+      const negativeProbe = await apiProbe(page, '/api/users/me', 'PUT', { nickname: '   ' })
+      must(
+        negativeProbe.status === 400 && negativeProbe.body?.code === 40000,
+        `直调 PUT 昵称全空格也应 400/40000：${negativeProbe.status}/${JSON.stringify(negativeProbe.body)}`
+      )
+      await page.screenshot({ path: path.join(OUT, '75-profile-negative.png') })
+      await dialog().getByRole('button', { name: '取消' }).click()
+      await dialog().waitFor({ state: 'hidden', timeout: 15000 })
+    } finally {
+      // ---------- ⑦ 结束前把三个字段还原成演示数据原值（原值来自本条开头的 GET /api/users/me）----------
+      const restored = await apiProbe(page, '/api/users/me', 'PUT', {
+        nickname: original.nickname,
+        // 原值是 null 的项用空串还原（空串 = 清空 → 落 NULL，§48.2）；这里不硬编码演示数据
+        avatarUrl: original.avatarUrl ?? '',
+        intro: original.intro ?? ''
+      })
+      must(
+        restored.status === 200 && restored.body?.code === 0,
+        `还原演示数据原值失败（§48.4）：${restored.status}/${JSON.stringify(restored.body)}`
+      )
+      const back = await apiProbe(page, '/api/users/me', 'GET')
+      must(
+        back.body?.data?.nickname === original.nickname &&
+          (back.body?.data?.avatarUrl ?? null) === (original.avatarUrl ?? null) &&
+          (back.body?.data?.intro ?? null) === (original.intro ?? null),
+        `三个字段必须还原成演示数据原值（§48.4）：期望 ${JSON.stringify({
+          nickname: original.nickname,
+          avatarUrl: original.avatarUrl ?? null,
+          intro: original.intro ?? null
+        })}，实际 ${JSON.stringify(back.body?.data)}`
+      )
+      // 顶部身份栏也回到原值：重新加载让页面按服务端真值渲染（顺带验还原对界面也生效）
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await page.waitForSelector('[data-testid="header-nickname"]', { timeout: 15000 })
+      await b35WaitText(page, headerNickname(), original.nickname, '还原后顶部身份栏昵称')
+    }
+
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `个人资料这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

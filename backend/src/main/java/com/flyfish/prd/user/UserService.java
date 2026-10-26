@@ -356,4 +356,85 @@ public class UserService {
         user.setTokenVersion(user.tokenVersionOrDefault() + 1);
         user.setUpdatedAt(LocalDateTime.now());
     }
+
+    // ---------- 改资料（2026-10-26 批次 41，契约 §48 / 待办 D68）----------
+
+    /**
+     * 资料修改的三个长度上限（契约 §48.2，应用层校验第 64 条）。
+     *
+     * ⚠️ 判的是 **trim 后**的长度：这些数字**不能**搬到 DTO 上用 `@Size` ——
+     * `@Size` 判原始值，会把「100 个字 + 尾随空格」这种 trim 后合法的输入判成 400，
+     * 与契约「trim 后 1~100 / ≤500 / ≤1000」不一致（Lead 2026-10-26 口径订正）。
+     */
+    private static final int NICKNAME_MAX_LENGTH = 100;
+    private static final int AVATAR_URL_MAX_LENGTH = 500;
+    private static final int INTRO_MAX_LENGTH = 1000;
+
+    /**
+     * 改自己的资料：**只写 `nickname` / `avatar_url` / `intro` 三列（以及有改动时的 `updated_at`）**。
+     *
+     * 逐字段口径（§48.2，应用层校验第 64 条；**长度一律按 `trim` 后判**）：
+     * - **`null` / 缺省 = 不改这一项**（这就是「部分更新」的全部含义，没有别的开关）；
+     * - `nickname`：先 trim；trim 后为空 → `40000`（**昵称不可清空**）；
+     *   trim 后长度不在 1~100 → `40000`；否则落 trim 后的值；
+     * - `avatarUrl`：先 trim；trim 后为空 → **落 `NULL`**（「清空」的唯一写法）；
+     *   trim 后长度 > 500 → `40000`；否则落 trim 后的值；
+     * - `intro`：先 trim；trim 后为空 → **落 `NULL`**；trim 后长度 > 1000 → `40000`；否则落 trim 后的值。
+     *
+     * 为什么长度判据放在这里而不是 DTO 的 `@Size`：`@Size` 判**原始值**，
+     * 「100 个字 + 尾随空格」会被它拒掉，而契约写的是 trim 后 1~100 —— 两个判据只能留一个，
+     * 留契约的那个（`UpdateProfileRequest` 因此一个约束注解都没挂）。
+     *
+     * **刻意不碰**：`login_name` / `user_type` / `status` / `phone` / `group_id` / `token_version`。
+     * 改资料**不是安全事件**：令牌不失效（与改密 / 禁用那条 `token_version + 1` 相反，§48.2）。
+     * 令牌里的 `nickname` claim 也不回溯 —— 以本方法返回的实体 / `GET /api/users/me` 为准。
+     *
+     * 改谁**只由入参 `userId` 决定**：控制器传 {@link com.flyfish.prd.security.CurrentUser#id()}，
+     * 路径里根本没有用户 ID，所以「改别人的资料」这件事在形式上不存在。
+     *
+     * 幂等（§48.2）：同一请求体重放结果相同——三个字段只写被给的那几项，失败（`40000`）时
+     * 一行都不写（事务回滚），不会出现「报错了却已经改了」。
+     */
+    @Transactional
+    public UserEntity updateProfile(String userId, UserDtos.UpdateProfileRequest request) {
+        UserEntity user = requireById(userId);
+
+        boolean touched = false;
+        if (request.nickname() != null) {
+            String nickname = request.nickname().trim();
+            if (nickname.isEmpty()) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "昵称不能为空");
+            }
+            if (nickname.length() > NICKNAME_MAX_LENGTH) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "昵称长度 1~" + NICKNAME_MAX_LENGTH + "（当前 " + nickname.length() + " 个字符）");
+            }
+            user.setNickname(nickname);
+            touched = true;
+        }
+        if (request.avatarUrl() != null) {
+            String avatarUrl = request.avatarUrl().trim();
+            if (avatarUrl.length() > AVATAR_URL_MAX_LENGTH) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "头像地址长度超限（≤ " + AVATAR_URL_MAX_LENGTH + "，当前 " + avatarUrl.length() + " 个字符）");
+            }
+            user.setAvatarUrl(avatarUrl.isEmpty() ? null : avatarUrl);
+            touched = true;
+        }
+        if (request.intro() != null) {
+            String intro = request.intro().trim();
+            if (intro.length() > INTRO_MAX_LENGTH) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "个人简介长度超限（≤ " + INTRO_MAX_LENGTH + "，当前 " + intro.length() + " 个字符）");
+            }
+            user.setIntro(intro.isEmpty() ? null : intro);
+            touched = true;
+        }
+        // 一个字段都没给（空 body / 全 null）= 纯读：什么都不写，连 updated_at 也不动
+        // （那一列的口径是「资料最后修改时间」，没有修改就不该改它）。
+        if (touched) {
+            user.setUpdatedAt(LocalDateTime.now());
+        }
+        return user;
+    }
 }

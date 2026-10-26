@@ -41,6 +41,22 @@ export interface UserProfile {
 }
 
 /**
+ * `PUT /api/users/me` 的请求体（后端 `UserDtos.UpdateProfileRequest`，批次 41 · 契约 §48.2 / D68）。
+ *
+ * **三个字段全部可选**，缺省或 `null` = **不改该字段**（部分更新）：
+ * - `nickname`：trim 后 1~100 字，**不可清空**（空串 / 全空格 → `40000`）；
+ * - `avatarUrl`：≤ 500 字，**传空串 = 清空**（后端落 `NULL`）；
+ * - `intro`：≤ 1000 字，**传空串 = 清空**（后端落 `NULL`）。
+ *
+ * 长度上限由后端按 **trim 后**的长度判（不是原始值），所以超长直接 `40000`；前端另有 `maxlength` 拦一道。
+ */
+export interface UpdateProfileRequest {
+  nickname?: string | null
+  avatarUrl?: string | null
+  intro?: string | null
+}
+
+/**
  * 管理员视角的账号视图（后端 `UserDtos.AdminUserView`，批次 23 · D45）。
  *
  * 与 {@link UserProfile} 的区别**只在两个组字段**：`/api/admin/users` 与

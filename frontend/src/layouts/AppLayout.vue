@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { auth } from '../stores/auth'
 import { dict } from '../stores/dict'
 import ChangePasswordDialog from '../views/auth/ChangePasswordDialog.vue'
+import ProfileDialog from '../views/auth/ProfileDialog.vue'
 
 /** 菜单可见性口径（`docs/接口契约.md` §14.1 权限矩阵 + §14.6 裁定）。 */
 type MenuAudience =
@@ -147,6 +148,15 @@ async function onLogout(): Promise<void> {
 const showChangePassword = ref(false)
 
 /**
+ * 「个人资料」弹窗（契约 §48.3，批次 41 · D68）。
+ *
+ * 入口放在「修改密码」与「退出登录」之间：前两个都改"我这个账号"，最后一个是离开。
+ * 保存成功后弹窗自己刷新 auth store 的用户对象，所以这里**不需要**做任何收尾——
+ * 顶部身份栏的昵称会自动重新渲染（{@link displayName} 读的就是 `auth.state.user`）。
+ */
+const showProfile = ref(false)
+
+/**
  * 改密成功 = 后端 `token_version + 1` = **全部设备（含当前会话）的令牌都失效**，
  * `auth.changePassword()` 已经把本地登出态清干净，这里只负责把人送回 `/login`。
  */
@@ -173,13 +183,17 @@ function onPasswordChanged(): void {
     <el-container direction="vertical">
       <el-header class="header">
         <span class="who">
-          <span class="name">{{ displayName }}</span>
+          <span class="name" data-testid="header-nickname">{{ displayName }}</span>
           <!-- 枚举中文一律走字典（约定 6）；USER_TYPE = PLAYER 玩家 / SHOP 店家 / ADMIN 管理员 -->
           <el-tag v-if="auth.state.user" size="small" type="info">{{ userTypeLabel }}</el-tag>
         </span>
-        <!-- 未登录态不给退出按钮：登录 / 注册页在布局之外，这里出现未登录只可能是令牌刚失效 -->
+        <!-- 「修改密码」与「个人资料」都只改自己这个账号；「退出登录」是离开，排最后 -->
         <el-button v-if="auth.isLoggedIn.value" link type="primary" @click="showChangePassword = true">
           修改密码
+        </el-button>
+        <!-- 个人资料（契约 §48.3，批次 41 · D68）：位置就在「修改密码」与「退出登录」之间 -->
+        <el-button v-if="auth.isLoggedIn.value" link type="primary" @click="showProfile = true">
+          个人资料
         </el-button>
         <el-button v-if="auth.isLoggedIn.value" link type="primary" @click="onLogout">退出登录</el-button>
       </el-header>
@@ -191,6 +205,11 @@ function onPasswordChanged(): void {
 
     <!-- 改密与登出是两件事：这里只挂弹窗，成功后由 `onPasswordChanged` 统一送 `/login` -->
     <ChangePasswordDialog v-model="showChangePassword" @changed="onPasswordChanged" />
+    <!--
+      个人资料（契约 §48.3，批次 41 · D68）：与改密**相反**，它不失效令牌，
+      保存成功后弹窗自己刷新 auth store，顶部身份栏昵称就地变化——宿主不用接管任何事。
+    -->
+    <ProfileDialog v-model="showProfile" />
   </el-container>
 </template>
 

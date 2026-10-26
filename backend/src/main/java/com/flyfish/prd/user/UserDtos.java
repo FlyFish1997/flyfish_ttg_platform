@@ -83,6 +83,23 @@ public final class UserDtos {
             @com.flyfish.prd.common.validation.ValidPassword String newPassword) {
     }
 
+    /**
+     * 改自己的资料（批次 41，契约 **§48.2** / 待办 D68）：**三个字段全部可选**，
+     * 缺省或 `null` = **不改该字段**。
+     *
+     * 三个字段**一个约束注解都不挂**，长度口径**全部在服务层按 `trim` 后判**
+     * （{@link UserService#updateProfile}）：
+     * - 缺省是合法输入（部分更新），所以不能挂 `@NotBlank`；
+     * - 长度也不能挂 `@Size`：`@Size` 判的是**原始值**，会把「100 个字 + 尾随空格」这种
+     *   合法输入（trim 后正好 100）判成 400；而契约 §48.2 写的是「**trim 后** 1~100 / ≤500 / ≤1000」。
+     *   两个判据只能留一个，留契约的那个。
+     *
+     * 于是这里只负责"把三个可能为 null 的字符串搬进服务层"，不表达任何规则——
+     * 控制器上的 `@Valid` 仍然保留（将来加别的约束时不必再改签名）。
+     */
+    public record UpdateProfileRequest(String nickname, String avatarUrl, String intro) {
+    }
+
     public record UserProfile(
             String userId,
             String userType,

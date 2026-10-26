@@ -5,6 +5,7 @@ import com.flyfish.prd.security.CurrentUser;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -61,6 +62,24 @@ public class UserController {
     public ApiResponse<Void> changePassword(@Valid @RequestBody UserDtos.ChangePasswordRequest request) {
         userService.changePassword(CurrentUser.id(), request.oldPassword(), request.newPassword());
         return ApiResponse.ok();
+    }
+
+    /**
+     * 改自己的资料（批次 41，契约 **§48.2** / 待办 D68）：`PUT /api/users/me`。
+     *
+     * 请求体三个字段**全部可选**（`nickname` / `avatarUrl` / `intro`）：缺省或 `null` = 不改该项；
+     * 昵称 trim 后为空 → `40000`（不可清空）；头像地址 / 简介传空串 = 清空（落 `NULL`）。
+     * 详细口径在 {@link UserService#updateProfile}（应用层校验第 64 条）。
+     *
+     * 与 {@link #changePassword} 同一个原则：**路径里没有用户 ID**，改谁只由令牌 `sub` 决定。
+     * 与它**相反**的一点：改资料**不失效令牌**（`token_version` 不动，§48.2）——
+     * 改昵称不是安全事件，不该把人踢下线。
+     *
+     * 响应 = 更新后的 `UserDtos.UserProfile`（与 {@link #me()} **同形状**，11 字段）。
+     */
+    @PutMapping("/users/me")
+    public ApiResponse<UserDtos.UserProfile> updateMe(@Valid @RequestBody UserDtos.UpdateProfileRequest request) {
+        return ApiResponse.ok(UserDtos.UserProfile.of(userService.updateProfile(CurrentUser.id(), request)));
     }
 
     /**

@@ -83,6 +83,7 @@ import type {
   TradeItemSpec,
   TradeRequestView,
   TradeView,
+  UpdateProfileRequest,
   UpsertCellsResponse,
   UserProfile,
   WarehouseSummaryView,
@@ -114,6 +115,18 @@ export const authApi = {
     http.post<UserProfile>('/api/auth/register', { loginName, password, groupId, nickname }, true),
 
   me: () => http.get<UserProfile>('/api/users/me'),
+
+  /**
+   * 改自己的资料（契约 **§48.2**，批次 41 · D68）：端点 `PUT /api/users/me`，请求体三字段**全部可选**
+   * （{@link UpdateProfileRequest}）——缺省或 `null` = 不改该项、空串 `avatarUrl` / `intro` = 清空。
+   *
+   * **路径里没有用户 ID**：改谁只由令牌 `sub` 决定，所以「改别人的资料」在形式上不存在。
+   * 与 {@link changePassword} **相反**：改资料**不失效令牌**（后端 `token_version` 不动），
+   * 调完不用重新登录，只要把返回的 `UserProfile` 刷进 auth store 即可。
+   *
+   * 错误：`40000` 字段不合法（清空昵称 / 超长）且 `message` 带字段名；`401/40100` 未登录。
+   */
+  updateMe: (body: UpdateProfileRequest) => http.put<UserProfile>('/api/users/me', body),
 
   /**
    * 改自己的密码（契约 §22.1 / D8）。**带令牌**（服务端从令牌取 `sub`，路径里没有用户 ID，
