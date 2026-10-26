@@ -53,6 +53,9 @@ public final class ItemDtos {
      *
      * 批次 37（契约 §44.4 / 校验第 62 条）加 `weaponDamage`：同一条归一化 / 校验写法——
      * 缺省按 0 读、0~999；**仅 WEAPON 可 > 0**，其它类型填正数 → `40000`。
+     *
+     * 批次 43（契约 §49.2 / 校验第 65 条）加 `handHoldMode`：**仅 WEAPON 可填**；
+     * 武器缺省 / 空 → `ONE_HAND`（落库与视图都归一），非武器必须为空（填非空 → `40000`）。
      */
     public record SaveItemRequest(
             String itemName,
@@ -64,6 +67,7 @@ public final class ItemDtos {
             String effectDesc,
             Integer healAmount,
             Integer weaponDamage,
+            String handHoldMode,
             Integer stackable,
             Integer isCurrency,
             List<ItemEffectInput> effects) {
@@ -83,6 +87,10 @@ public final class ItemDtos {
      * 批次 37（契约 §44.4）加 `weaponDamage`（按列顺序落在 `healAmount` 与 `stackable` 之间），
      * 共 16 项。它**统一返回归一化后的整数**：旧数据该列为 NULL 时响应是 `0`（= 无加成），
      * 前端不必区分 `null` 与 0。
+     *
+     * 批次 43（契约 §49.2）加 `handHoldMode`（按列顺序落在 `weaponDamage` 与 `stackable` 之间），
+     * 共 17 项。视图口径：**武器恒返回 `ONE_HAND` / `TWO_HAND`**（旧数据 NULL 归一成 `ONE_HAND`），
+     * **非武器恒 `null`**——与「不适用就是 null」的全站口径一致，前端不必再用类型兜底。
      */
     public record ItemView(
             String itemId,
@@ -95,6 +103,7 @@ public final class ItemDtos {
             String effectDesc,
             Integer healAmount,
             Integer weaponDamage,
+            String handHoldMode,
             Integer stackable,
             Integer isCurrency,
             String status,
@@ -109,6 +118,8 @@ public final class ItemDtos {
                     item.getHealAmount(),
                     // 视图口径：NULL → 0（契约 §44.4「视图统一返回归一化后的整数」）
                     item.getWeaponDamage() == null ? 0 : item.getWeaponDamage(),
+                    // 视图口径：武器 NULL → ONE_HAND、非武器 null（契约 §49.2；归一逻辑收在 HandHoldModes）
+                    HandHoldModes.of(item),
                     item.getStackable(), item.getIsCurrency(), item.getStatus(),
                     effects, item.getCreatedAt(), item.getUpdatedAt());
         }

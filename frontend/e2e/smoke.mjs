@@ -14919,6 +14919,289 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 43（Q-26 手持方式，契约 §49 / 业务规则 §19.1）：第 76 条
+//
+// 76（正路径 + 负控 + 清理）：管理员**经界面**建「双手武器」（手持方式下拉只对武器渲染、
+//   默认「单手」、选「双手」）→ 发给店家 NPC 卡 → 装右手 200 → 再拿一件「单手武器」装左手
+//   → **409/40923**（双手武器占两槽）→ 卸下双手武器（只清该行槽 / 两槽即都空）
+//   → 左手装成功 200 → 结束前清理（卡上行移除 + 物品定义停用；物品定义没有删除端点）。
+//
+// 断言分层与其它条目同一条纪律：**界面行为（下拉的出现时机 / 默认值 / 回显）走真浏览器**；
+// 「落库真值 / 两槽判定 / 40923 的业务码」走 `apiProbe`（不拿提交前的 DOM 当服务端真值）。
+// =====================================================================================
+
+const B43_TWO_HAND_NAME = `批次43双手武器-${RUN}`
+const B43_ONE_HAND_NAME = `批次43单手武器-${RUN}`
+const B43_BACKPACK_NAME = `批次43背包-${RUN}`
+const B43_NPC_NAME = `批次43NPC-${RUN}`
+
+/**
+ * 批次 43：管理员**经界面**新建一件双手武器，走「手持方式」字段（契约 §49.2）。
+ *
+ * 断言四层：
+ * 1. 没选类型时「手持方式」整块**不渲染**（契约「仅武器显示」，与武器伤害同一个 `v-if` 写法）；
+ * 2. 选「武器」后出现，且**默认「单手」**（武器缺省归一成 `ONE_HAND`，前端不区分 null）；
+ * 3. 提交后列表「手持方式」列回显「双手」；重开编辑弹窗也回显「双手」（回显走 `GET /api/items/{id}`）；
+ * 4. `GET /api/items` 的 `handHoldMode` 真值 = `TWO_HAND`。
+ */
+async function b43CreateTwoHandedWeaponViaUi(adminPage, itemName) {
+  await adminPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+  await adminPage.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
+  await adminPage.locator('[data-testid="item-create-button"]').click()
+  const dialog = adminPage.locator('.el-dialog').filter({ hasText: '新建物品' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await dialog.locator('[data-testid="item-name-input"]').fill(itemName)
+
+  // 契约 §49.2「仅武器显示」：没选类型时手持方式下拉根本不该出现在表单里
+  must(
+    (await dialog.locator('[data-testid="item-hand-hold-mode-select"]').count()) === 0,
+    '没选类型时「手持方式」下拉不应显示（只有武器可填，契约 §49.2）'
+  )
+
+  await pickSelectByText(adminPage, dialog.locator('[data-testid="item-type-select"]'), '武器')
+  const modeSelect = dialog.locator('[data-testid="item-hand-hold-mode-select"]')
+  await modeSelect.waitFor({ state: 'visible', timeout: 15000 })
+  // 字典是异步加载的：轮询到「单手」再断言，不拿刚渲染一半的文案当证据
+  let defaultMode = ''
+  const modeDeadline = Date.now() + 15000
+  while (Date.now() < modeDeadline) {
+    defaultMode = ((await modeSelect.innerText().catch(() => '')) ?? '').trim()
+    if (defaultMode.includes('单手')) break
+    await adminPage.waitForTimeout(120)
+  }
+  must(
+    defaultMode.includes('单手'),
+    `「手持方式」默认应是「单手」（武器缺省归一成 ONE_HAND，§49.2）：实际「${defaultMode}」`
+  )
+  await pickSelectByText(adminPage, modeSelect, '双手')
+
+  await typeInto(dialog.locator('[data-testid="item-volume-input"] input'), '0')
+  await dialog.locator('[data-testid="item-submit"]').click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await waitForRowText(adminPage, itemName)
+
+  // 列表列回显（异步回读：轮询到目标值，不拿刚渲染一半的单元格当证据）
+  const row = adminPage.locator('[data-testid="item-table"] .el-table__row').filter({ hasText: itemName }).first()
+  let modeCell = ''
+  const cellDeadline = Date.now() + 15000
+  while (Date.now() < cellDeadline) {
+    modeCell = ((await row.locator('[data-testid="item-hand-hold-mode"]').innerText().catch(() => '')) ?? '').trim()
+    if (modeCell === '双手') break
+    await adminPage.waitForTimeout(120)
+  }
+  must(modeCell === '双手', `物品列表的「手持方式」列应回显「双手」（§49.2）：实际「${modeCell}」`)
+
+  // 重开编辑回显（走 GET /api/items/{id}，不拿提交前的 DOM 当证据）
+  await row.locator('[data-testid="item-edit"]').click()
+  const editDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+  await editDialog.waitFor({ state: 'visible', timeout: 15000 })
+  let echoed = ''
+  const echoDeadline = Date.now() + 15000
+  while (Date.now() < echoDeadline) {
+    echoed = ((await editDialog.locator('[data-testid="item-hand-hold-mode-select"]').innerText().catch(() => '')) ?? '').trim()
+    if (echoed.includes('双手')) break
+    await adminPage.waitForTimeout(120)
+  }
+  must(echoed.includes('双手'), `重开编辑弹窗应回显「双手」（GET /api/items/{id}，§49.2）：实际「${echoed}」`)
+  await editDialog.getByRole('button', { name: '取消' }).click()
+  await editDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  const listProbe = await apiProbe(adminPage, '/api/items', 'GET')
+  const def = (listProbe.body?.data ?? []).find((it) => it.itemName === itemName)
+  must(
+    !!def?.itemId && def.itemType === 'WEAPON' && def.handHoldMode === 'TWO_HAND',
+    `双手武器落库应是 type=WEAPON / handHoldMode=TWO_HAND（§49.2）：实际 ${JSON.stringify(def)}`
+  )
+  return def.itemId
+}
+
+await check(
+  '批次43：界面建双手武器（手持方式默认单手→选双手、列表/编辑回显）→ 发 NPC 卡装右手 200 → 单手武器装左手 409/40923 → 卸下双手武器 → 左手装成功 200 → 清理（§49.2 / §49.3 / §49.6 / Q-26）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    const adminSession = await b35NewSession('管理员')
+    let twoHandedDefId = ''
+    let oneHandedDefId = ''
+    let backpackDefId = ''
+    let npcId = ''
+    const handRowIds = []
+
+    try {
+      // ---------- ① 管理员：界面建双手武器（手持方式走一遍表单）----------
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      twoHandedDefId = await b43CreateTwoHandedWeaponViaUi(adminSession.page, B43_TWO_HAND_NAME)
+
+      // ---------- ② 单手武器 / 背包走接口造前置；顺带验非武器视图 null ----------
+      // （本条要验的界面行为是「手持方式」下拉，已在 ① 走完；造前置不重复点界面）
+      oneHandedDefId = await b32CreateItem(adminSession.page, {
+        itemName: B43_ONE_HAND_NAME,
+        itemType: 'WEAPON',
+        armorPart: null,
+        volume: 0,
+        capacity: null,
+        itemDesc: null,
+        effectDesc: null,
+        healAmount: 0,
+        weaponDamage: 0,
+        handHoldMode: 'ONE_HAND',
+        stackable: 0,
+        isCurrency: 0,
+        effects: []
+      })
+      backpackDefId = await b32CreateItem(adminSession.page, {
+        itemName: B43_BACKPACK_NAME,
+        itemType: 'BACKPACK',
+        armorPart: null,
+        volume: 0,
+        capacity: 50,
+        itemDesc: null,
+        effectDesc: null,
+        healAmount: 0,
+        weaponDamage: 0,
+        handHoldMode: null,
+        stackable: 0,
+        isCurrency: 0,
+        effects: []
+      })
+      const defsProbe = await apiProbe(adminSession.page, '/api/items', 'GET')
+      const defs = defsProbe.body?.data ?? []
+      const twoHandDef = defs.find((it) => it.itemId === twoHandedDefId)
+      const oneHandDef = defs.find((it) => it.itemId === oneHandedDefId)
+      const backpackDef = defs.find((it) => it.itemId === backpackDefId)
+      must(
+        twoHandDef?.handHoldMode === 'TWO_HAND',
+        `双手武器定义的手持方式应是 TWO_HAND（§49.2）：${JSON.stringify(twoHandDef)}`
+      )
+      must(
+        oneHandDef?.handHoldMode === 'ONE_HAND',
+        `单手武器定义的手持方式应是 ONE_HAND（§49.2）：${JSON.stringify(oneHandDef)}`
+      )
+      must(
+        backpackDef?.handHoldMode === null,
+        `非武器（背包）视图的 handHoldMode 必须是 null（§49.2「非武器恒 NULL」）：${JSON.stringify(backpackDef)}`
+      )
+
+      // ---------- ③ 店家：建 NPC 卡 + 装备背包（散放非背包物品的既有前置）----------
+      npcId = await b31CreateNpc(B43_NPC_NAME)
+      const backpackRow = await b32AddItem(npcId, backpackDefId, 1)
+      handRowIds.push(backpackRow.characterItemId)
+      await b31Ok(
+        page,
+        `/api/characters/${npcId}/items/${backpackRow.characterItemId}/equip`,
+        'POST',
+        { equipSlot: 'BACKPACK' },
+        '给 NPC 装背包（散放武器的既有前置）'
+      )
+
+      // ---------- ④ 双手武器装右手 → 200 ----------
+      const twoHandRow = await b32AddItem(npcId, twoHandedDefId, 1)
+      handRowIds.push(twoHandRow.characterItemId)
+      const rightEquip = await apiProbe(
+        page,
+        `/api/characters/${npcId}/items/${twoHandRow.characterItemId}/equip`,
+        'POST',
+        { equipSlot: 'RIGHT_HAND' }
+      )
+      must(
+        rightEquip.status === 200 && rightEquip.body?.code === 0 && rightEquip.body?.data?.equipSlot === 'RIGHT_HAND',
+        `双手武器装右手应成功 200（§49.3 第 1 条）：${rightEquip.status}/${JSON.stringify(rightEquip.body)}`
+      )
+
+      // ---------- ⑤ 单手武器装左手 → 409/40923（两槽被双手武器占着）----------
+      const oneHandRow = await b32AddItem(npcId, oneHandedDefId, 1)
+      handRowIds.push(oneHandRow.characterItemId)
+      const leftDenied = await apiProbe(
+        page,
+        `/api/characters/${npcId}/items/${oneHandRow.characterItemId}/equip`,
+        'POST',
+        { equipSlot: 'LEFT_HAND' }
+      )
+      must(
+        leftDenied.status === 409 && leftDenied.body?.code === 40923,
+        `双手武器已占两槽时，另一手再装武器应 409/40923（§49.3 第 1 条 / 校验 65）：${leftDenied.status}/${JSON.stringify(
+          leftDenied.body
+        )}`
+      )
+
+      // 被拒后卡上真值不变：双手武器还在右手、单手武器仍散放
+      const rowsAfterDenied = await b32ItemsOf(npcId)
+      const rowOf = (rowId) => rowsAfterDenied.find((r) => r.characterItemId === rowId) ?? {}
+      must(
+        rowOf(twoHandRow.characterItemId).equipSlot === 'RIGHT_HAND',
+        `被拒的装备不得改动双手武器的槽位：${JSON.stringify(rowsAfterDenied)}`
+      )
+      must(
+        rowOf(oneHandRow.characterItemId).equipSlot === null,
+        `被拒的单手武器应仍是散放：${JSON.stringify(rowsAfterDenied)}`
+      )
+      await page.screenshot({ path: path.join(OUT, '76-hand-hold-two-handed.png') })
+
+      // ---------- ⑥ 卸下双手武器 → 只清该行槽位（两槽即都空）----------
+      const unequipped = await apiProbe(
+        page,
+        `/api/characters/${npcId}/items/${twoHandRow.characterItemId}/unequip`,
+        'POST'
+      )
+      must(
+        unequipped.status === 200 && unequipped.body?.code === 0 && unequipped.body?.data?.equipSlot == null,
+        `卸下双手武器应成功且只清槽（§49.3 第 3 条）：${unequipped.status}/${JSON.stringify(unequipped.body)}`
+      )
+
+      // ---------- ⑦ 左手再装同一把单手武器 → 200（两槽复原）----------
+      const leftEquip = await apiProbe(
+        page,
+        `/api/characters/${npcId}/items/${oneHandRow.characterItemId}/equip`,
+        'POST',
+        { equipSlot: 'LEFT_HAND' }
+      )
+      must(
+        leftEquip.status === 200 && leftEquip.body?.code === 0 && leftEquip.body?.data?.equipSlot === 'LEFT_HAND',
+        `卸下双手武器后左手应能装武器 200（§49.3 第 3 条）：${leftEquip.status}/${JSON.stringify(leftEquip.body)}`
+      )
+      const rowsAfterFreed = await b32ItemsOf(npcId)
+      must(
+        (rowsAfterFreed.find((r) => r.characterItemId === twoHandRow.characterItemId) ?? {}).equipSlot == null &&
+          (rowsAfterFreed.find((r) => r.characterItemId === oneHandRow.characterItemId) ?? {}).equipSlot === 'LEFT_HAND',
+        `卸下后两槽应都空 / 单手武器在左手（§49.3 第 3 条）：${JSON.stringify(rowsAfterFreed)}`
+      )
+      await page.screenshot({ path: path.join(OUT, '76-hand-hold-freed.png') })
+    } finally {
+      // ---------- ⑧ 清理：卡上行移除（NPC 卡 = 丢弃语义）+ 物品定义停用（没有删除端点）----------
+      try {
+        if (npcId) {
+          // 顺序要紧：先删非背包行（散放 / 已装备的武器），最后删背包——
+          // 「移除已装备的背包时卡上还有散放物品」会按既有规则 40016。
+          for (const rowId of [...handRowIds].reverse()) {
+            const removed = await apiProbe(page, `/api/characters/${npcId}/items/${rowId}/remove`, 'POST')
+            must(
+              removed.status === 200 && removed.body?.code === 0,
+              `清理卡上物品行 ${rowId} 失败：${removed.status}/${JSON.stringify(removed.body)}`
+            )
+          }
+        }
+        for (const defId of [twoHandedDefId, oneHandedDefId, backpackDefId].filter(Boolean)) {
+          const disabled = await apiProbe(adminSession.page, `/api/items/${defId}/disable`, 'POST')
+          must(
+            disabled.status === 200 && disabled.body?.code === 0,
+            `停用物品定义 ${defId} 失败（清理用；§49.6 新列要求旧库重建，演示库按 RUN 后缀隔离）：${disabled.status}/${JSON.stringify(
+              disabled.body
+            )}`
+          )
+        }
+      } finally {
+        await adminSession.context.close()
+      }
+    }
+
+    must(adminSession.errors.length === 0, `管理员建双手武器链路不该有未捕获异常：${adminSession.errors.join(' | ')}`)
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `手持方式这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

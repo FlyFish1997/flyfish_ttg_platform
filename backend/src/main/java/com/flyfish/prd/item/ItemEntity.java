@@ -86,6 +86,17 @@ public class ItemEntity {
     @Column(name = "WEAPON_DAMAGE")
     private Integer weaponDamage;
 
+    /**
+     * 手持方式（批次 43 / 契约 §49.2 / 应用层校验第 65 条）：取字典 {@code HAND_HOLD_MODE}
+     * （{@link HandHoldModes}）——{@code ONE_HAND}（单手）/ {@code TWO_HAND}（双手）。
+     *
+     * **仅 {@code item_type = WEAPON} 可填**；武器缺省 / 空 → {@code ONE_HAND}（落库与视图都归一），
+     * 非武器恒 {@code NULL}（填非空 → {@code 40000}）。数据库不拦（条件跨两列），写入口在
+     * {@link ItemService}；读侧 {@link CharacterItemService} 的装备判定据此推导「双手武器占两槽」。
+     */
+    @Column(name = "HAND_HOLD_MODE", length = 64)
+    private String handHoldMode;
+
     /** 0 不可堆叠 / 1 可堆叠。可堆叠物品同一角色只保留一行、数量累加，且不得上槽（Q-29）。 */
     @Column(name = "STACKABLE")
     private Integer stackable;
@@ -196,6 +207,14 @@ public class ItemEntity {
 
     public void setWeaponDamage(Integer weaponDamage) {
         this.weaponDamage = weaponDamage;
+    }
+
+    public String getHandHoldMode() {
+        return handHoldMode;
+    }
+
+    public void setHandHoldMode(String handHoldMode) {
+        this.handHoldMode = handHoldMode;
     }
 
     public Integer getStackable() {

@@ -61,14 +61,29 @@ import java.util.Map;
  * 第 4 步的"合并"用的是**先算后判**：先算出合并后的状态，过完 5 / 6 再落库，
  * 于是失败时一行都没动（事务回滚只是第二道保险）。
  *
- * ## 装备（校验第 9 条 + Q-29）
+ * ## 装备（校验第 9 条 + Q-29 + 校验第 65 条）
  *
  * 行必须是「持有中」；`equipSlot` 取字典 `EQUIP_SLOT` 且非空；可堆叠物品不得上槽（`40015`）；
  * 槽位与类型 / 部位匹配（`40011`）；该槽已有物品（`40923`）。
  *
  * 槽位匹配规则（§5.4 第 8 条）：手部槽只放**武器**；头 / 上身 / 下身槽只放**对应部位**的防具
  * （`armor_part` 与槽位码值同名，见 {@link ArmorParts}）；背包槽只放**背包**。
- * 「两把单手武器可同时装备」靠左右手两个槽天然成立；「双手武器占两个槽」本批不做。
+ * 「两把单手武器可同时装备」靠左右手两个槽天然成立。
+ *
+ * ## 批次 43：手持方式的两槽占用（契约 §49.3 / 应用层校验第 65 条）
+ *
+ * 武器按 `T_ITEM.hand_hold_mode`（{@link HandHoldModes}）判两槽，判定是**推导**出来的，
+ * **不写第二行、不加「占用」列**：
+ *
+ * - **双手武器**（`TWO_HAND`）：装备到左 / 右手时要求**两个手部槽都空**（该角色没有持有中的手部行），
+ *   否则 `40923`；落库仍**一行**，`equip_slot` = 传入的那个槽；
+ * - **单手武器**（`ONE_HAND`，武器的缺省值）：要求目标槽空（既有 40923 检查）**且**该角色没有
+ *   已装备的双手武器（不存在 `hand_hold_mode = TWO_HAND` 的持有中手部行），否则 `40923`；
+ * - 「另一手被占」由「存在 `TWO_HAND` 手部行」推导，**不写第二行、不加占用列**；
+ *   卸下 / 移除双手武器只清该行槽位，两槽即都空（既有清槽逻辑不动）；
+ * - 散放 / 背包槽与单手同规则（它们本来就不在手部槽里，本条不影响）；
+ * - 定义改 `handHoldMode` **不改任何已装备行**（没有按行快照，§49.7 明确不加占用列）：
+ *   两槽判定在**装备那一刻**读当前定义，已装备行只按既有清槽逻辑变化——效力边界见 §49.3 第 5 条。
  *
  * ## 卸下 / 移除
  *
@@ -268,6 +283,12 @@ public class CharacterItemService {
 
         // 校验第 9 条：槽位与类型 / 部位匹配
         assertSlotMatches(item, equipSlot);
+
+        // 6.5 批次 43（契约 §49.3 / 校验第 65 条）：武器按手持方式判两槽占用。
+        //     同槽幂等已在上面的分支返回，所以走到这里一定是「要占一个新槽」。
+        if (ItemTypes.WEAPON.equals(item.getItemType())) {
+            assertHandHoldAllows(characterId, item);
+        }
 
         // 该槽已有物品（40923）：先把业务码给出，唯一约束是并发下的最终防线
         repository.findFirstByCharacterIdAndEquipSlotOrderByCreatedAtAsc(characterId, equipSlot)
@@ -527,6 +548,52 @@ public class CharacterItemService {
                     "物品类型 " + itemType + (item.getArmorPart() == null ? "" : " / " + item.getArmorPart())
                             + " 不能放进 " + equipSlot);
         }
+    }
+
+    /**
+     * 批次 43（契约 §49.3 / 校验第 65 条）：按手持方式判两槽占用（都报 `40923`）。
+     *
+     * 判定是**推导**出来的——**不写第二行、不加「占用」列**：
+     *
+     * 1. **双手武器**：要求该角色**没有持有中的手部行**（左 / 右两个槽都空）。
+     *    同槽幂等已在 {@link #equip} 前面的分支返回，所以这里一定是「要占一个新槽」；
+     *    落库仍只有一行，`equip_slot` = 传入的那个槽。
+     * 2. **单手武器**：要求该角色**没有已装备的双手武器**（不存在 `hand_hold_mode = TWO_HAND`
+     *    的持有中手部行）。目标槽是否为空由 {@code equip} 里既有的 40923 检查负责。
+     *
+     * 「持有中的手部行」只算 {@link HoldStatuses#HELD}（与 {@link #heldRows} 同口径）；
+     * 已移除的脏行即使留着槽位也不参与本条（它们由唯一约束 + 既有清槽纪律兜底）。
+     *
+     * **边界（按字面口径，未放宽）**：同一把双手武器若已装备在一手，再调「装备」到**另一手**
+     * 也会 `40923`（两槽都处于「有持有中的手部行」状态，只是那一行是它自己）——§49.3 第 1 条
+     * 「两槽都必须空」的字面落地；要换手请先卸下再装（只清一行槽位，两槽即都空）。
+     */
+    private void assertHandHoldAllows(String characterId, ItemEntity item) {
+        List<CharacterItemEntity> handRows = heldHandRows(characterId);
+        if (HandHoldModes.TWO_HAND.equals(HandHoldModes.of(item))) {
+            if (!handRows.isEmpty()) {
+                throw new BizException(ErrorCode.EQUIP_SLOT_OCCUPIED,
+                        "双手武器占左右两个手部槽，需要两槽都空");
+            }
+            return;
+        }
+        Map<String, ItemEntity> items = itemService.itemsById(
+                handRows.stream().map(CharacterItemEntity::getItemId).toList());
+        boolean twoHandEquipped = handRows.stream()
+                .map(row -> HandHoldModes.of(items.get(row.getItemId())))
+                .anyMatch(HandHoldModes.TWO_HAND::equals);
+        if (twoHandEquipped) {
+            throw new BizException(ErrorCode.EQUIP_SLOT_OCCUPIED,
+                    "另一手已装备双手武器，不能再装别的武器");
+        }
+    }
+
+    /** 该角色**持有中**的手部行（左 / 右两个槽；散放与其它槽都不算）。 */
+    private List<CharacterItemEntity> heldHandRows(String characterId) {
+        return heldRows(characterId).stream()
+                .filter(row -> EquipSlots.LEFT_HAND.equals(row.getEquipSlot())
+                        || EquipSlots.RIGHT_HAND.equals(row.getEquipSlot()))
+                .toList();
     }
 
     private static boolean isStackable(ItemEntity item) {

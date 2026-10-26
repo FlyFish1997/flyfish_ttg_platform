@@ -71,6 +71,14 @@ import java.util.Set;
  * `BattleService` 的 `WEAPON_DAMAGE` 行动按 `T_ITEM.weapon_damage` 取「武器修正」。
  * 它刻意**不进 `T_ATTR_VALUE`**（决策 41）：武器伤害是行动公式里的独立项，不是角色五项属性。
  *
+ * ## 批次 43：手持方式（契约 §49.2 / 应用层校验第 65 条）
+ *
+ * 第 **6.7** 步加在武器伤害之后：`hand_hold_mode` 取字典 `HAND_HOLD_MODE`（{@link HandHoldModes}），
+ * **仅 {@code item_type = WEAPON} 可填**；武器缺省 / 空 → **`ONE_HAND`**（落库与视图都归一），
+ * 非武器恒 `NULL`（填非空 → `40000`）。与 `heal_amount` / `weapon_damage` 的区别是：
+ * 它不取「0」而取「单手」——「这件武器是几只手拿」对武器恒有答案，`null` 只表示「不适用」。
+ * 两槽占用的判定在 {@link CharacterItemService#equip}，本类只负责这一列的值是否合法。
+ *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = ITEM`）
  *
  * 用 {@link JdbcTemplate} 而不是给属性表建 JPA 实体：这张表是**多态**子表
@@ -350,6 +358,21 @@ public class ItemService {
                     "只有武器能填 weaponDamage > 0（当前 itemType=" + itemType + "）");
         }
 
+        // 6.7 批次 43（契约 §49.2 / 校验第 65 条）：手持方式只对武器有意义。
+        //     武器缺省 / 空 → ONE_HAND（落库与视图都归一，前端不必区分 null）；
+        //     非武器恒 NULL，填非空 → 40000（与 armorPart / capacity 的「条件字段」同一类错误）。
+        String handHoldMode = blankToNull(request.handHoldMode());
+        if (ItemTypes.WEAPON.equals(itemType)) {
+            if (handHoldMode == null) {
+                handHoldMode = HandHoldModes.ONE_HAND;
+            } else {
+                dictService.requireCode(HandHoldModes.DICT_TYPE, handHoldMode, "handHoldMode");
+            }
+        } else if (handHoldMode != null) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "只有武器能填 handHoldMode（当前 itemType=" + itemType + "）");
+        }
+
         // 7. 可堆叠：只收 0 / 1，缺省 0
         Integer stackable = request.stackable();
         if (stackable == null) {
@@ -390,7 +413,7 @@ public class ItemService {
         }
 
         return new ValidItem(itemName, itemType, armorPart, volume, capacity,
-                request.itemDesc(), request.effectDesc(), healAmount, weaponDamage,
+                request.itemDesc(), request.effectDesc(), healAmount, weaponDamage, handHoldMode,
                 stackable, isCurrency, checked);
     }
 
@@ -405,6 +428,7 @@ public class ItemService {
         item.setEffectDesc(valid.effectDesc());
         item.setHealAmount(valid.healAmount());
         item.setWeaponDamage(valid.weaponDamage());
+        item.setHandHoldMode(valid.handHoldMode());
         item.setStackable(valid.stackable());
         item.setIsCurrency(valid.isCurrency());
     }
@@ -502,6 +526,7 @@ public class ItemService {
             String effectDesc,
             Integer healAmount,
             Integer weaponDamage,
+            String handHoldMode,
             Integer stackable,
             Integer isCurrency,
             List<ItemDtos.ItemEffectInput> effects) {

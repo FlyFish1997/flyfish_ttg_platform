@@ -14,6 +14,7 @@
     { "name": "effect_desc", "desc": "效果说明（规则相关，先用文本描述）", "type": "字符型", "length": 2000 },
     { "name": "heal_amount", "desc": "使用消耗品时恢复的生命值（0 或空 = 不治疗；1~999；仅消耗品可 > 0）", "type": "整型" },
     { "name": "weapon_damage", "desc": "武器提供的伤害修正值（0 或空 = 无加成；0~999；仅武器可 > 0；批次 37 / 契约 §44）", "type": "整型" },
+    { "name": "hand_hold_mode", "desc": "手持方式：单手 / 双手（仅武器填写，其余留空；取字典 HAND_HOLD_MODE；双手武器占两个手部槽；批次 43 / 契约 §49）", "type": "字符型", "length": 64 },
     { "name": "stackable", "desc": "是否可以堆叠：0 不可 / 1 可", "type": "整型" },
     { "name": "is_currency", "desc": "是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）", "type": "整型" },
     { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）", "type": "字符型", "length": 64 },

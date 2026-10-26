@@ -963,6 +963,14 @@ export interface ItemView {
    * 只被 `WEAPON_DAMAGE` 行动读取（§44.3 第 6 步），不并入有效属性。
    */
   weaponDamage: number | null
+  /**
+   * 手持方式（契约 **§49.2**，批次 43）：字典 `HAND_HOLD_MODE` 的 `ONE_HAND`（单手）/ `TWO_HAND`（双手）。
+   *
+   * 视图口径：**武器恒为 `ONE_HAND` / `TWO_HAND`**（落库 NULL 也归一成 `ONE_HAND`），
+   * **非武器恒 `null`**（「不适用」不是「单手」）。双手武器占左右两个手部槽：
+   * 装备时两槽都必须空，装上后另一手不能再装任何武器（§49.3 / 校验第 65 条）。
+   */
+  handHoldMode: 'ONE_HAND' | 'TWO_HAND' | null
   itemDesc: string | null
   effectDesc: string | null
   /** `0` 不可堆叠 / `1` 可堆叠。 */
@@ -1006,6 +1014,12 @@ export interface ItemUpsertRequest {
    * 其它类型提交 0。缺省归一化为 0。
    */
   weaponDamage?: number | null
+  /**
+   * 手持方式（契约 §49.2，批次 43）：字典 `HAND_HOLD_MODE` 的 `ONE_HAND` / `TWO_HAND`。
+   * **仅 `itemType = WEAPON` 可填**；缺省 / 空归一成 `ONE_HAND`，非武器必须提交 `null`
+   * （否则后端 `40000`）。PUT 是整体替换，非武器要显式 `null` 才不会留下旧值。
+   */
+  handHoldMode?: 'ONE_HAND' | 'TWO_HAND' | null
   itemDesc?: string | null
   effectDesc?: string | null
   stackable?: number

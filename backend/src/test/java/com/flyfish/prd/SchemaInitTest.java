@@ -359,6 +359,12 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'EQUIP_SLOT' order by sort_no",
                 String.class)).containsExactly("背包", "左手武器", "右手武器", "头部防具", "上身防具", "下身防具");
 
+        // 批次 43（契约 §49.2 / 业务规则 §19.1）：新字典 HAND_HOLD_MODE——单手 / 双手两态
+        // （只有武器填；双手武器占左右两个手部槽，判定由「存在 TWO_HAND 手部行」推导）
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'HAND_HOLD_MODE' order by sort_no",
+                String.class)).containsExactly("单手", "双手");
+
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'ENABLE_STATUS' order by sort_no",
                 String.class)).containsExactly("启用", "停用");
@@ -541,7 +547,8 @@ class SchemaInitTest {
                         + " 'ABILITY_SOURCE', 'BATTLE_RESULT', 'BATTLE_BUFF_SOURCE',"
                         + " 'BATTLE_PARTICIPANT_STATUS', 'CHARACTER_STATE_STATUS', 'WORLDVIEW_STATUS',"
                         + " 'CHARACTER_SHARE_STATUS',"
-                        + " 'AI_DECISION_STATUS', 'AI_ACTION_TYPE', 'AI_REVIEW_SCOPE', 'AI_NARRATIVE_STATUS')",
+                        + " 'AI_DECISION_STATUS', 'AI_ACTION_TYPE', 'AI_REVIEW_SCOPE', 'AI_NARRATIVE_STATUS',"
+                        + " 'HAND_HOLD_MODE')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
@@ -559,7 +566,9 @@ class SchemaInitTest {
         // 批次 39（D28，契约 §46.5）：新字典 AI_DECISION_STATUS 8 / AI_ACTION_TYPE 6 /
         //          AI_REVIEW_SCOPE 2 / AI_NARRATIVE_STATUS 2（+18）+ OPERATION_ACTION 加 AI_DECISION_REVIEW 1
         //          → 149 + 18 + 1 = 168
-        assertThat(n).isEqualTo(168);
+        // 批次 43（契约 §49.2）：新字典 HAND_HOLD_MODE 2（ONE_HAND / TWO_HAND）→ 168 + 2 = 170
+        //          （类型数 52 → 53；实现期订正：§49.6 初稿误写「168 → 169」，按 2 条码值的真实值取 170）
+        assertThat(n).isEqualTo(170);
     }
 
     /**
@@ -1418,6 +1427,8 @@ class SchemaInitTest {
                         "使用消耗品时恢复的生命值（0 或空 = 不治疗；1~999；仅消耗品可 > 0）",
                         // 批次 37（契约 §44.2）：武器伤害列（列顺序在 heal_amount 之后、stackable 之前）
                         "武器提供的伤害修正值（0 或空 = 无加成；0~999；仅武器可 > 0；批次 37 / 契约 §44）",
+                        // 批次 43（契约 §49.2）：手持方式列（列顺序在 weapon_damage 之后、stackable 之前）
+                        "手持方式：单手 / 双手（仅武器填写，其余留空；取字典 HAND_HOLD_MODE；双手武器占两个手部槽；批次 43 / 契约 §49）",
                         "是否可以堆叠：0 不可 / 1 可",
                         // 批次 25（D41，契约 §32.2，列顺序在 stackable 之后）：货币也是物品，
                         // 与 item_type = CURRENCY 是双条件（校验第 47 条）
@@ -2705,6 +2716,7 @@ class SchemaInitTest {
      * 批次 39（D28，契约 §46.5）：新表 `T_AI_CAMPAIGN_CONFIG` 9 + `T_AI_REVIEW_RULE` 11 +
      * `T_AI_DECISION` 33 + `T_AI_NARRATIVE_MESSAGE` 12 = 65 字段，加 `T_CHARACTER.persona_id` 1 列
      * → 613 + 66 = **679**（表 50 + 4 = **54**）。
+     * 批次 43（契约 §49.2）：`T_ITEM.hand_hold_mode` 1 列 → 679 + 1 = **680**（表仍 **54**）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -2714,7 +2726,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(679);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(680);
     }
 
     @Test

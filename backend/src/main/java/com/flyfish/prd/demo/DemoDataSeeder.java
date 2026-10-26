@@ -81,17 +81,17 @@ public class DemoDataSeeder implements ApplicationRunner {
     private static final List<DemoItem> DEMO_ITEMS = List.of(
             new DemoItem("演示·铁剑", new ItemDtos.SaveItemRequest(
                     "演示·铁剑", ItemTypes.WEAPON, null, 2, null,
-                    "一把很普通的铁剑。", "力量 +1", 0, 0, 0, 0,
+                    "一把很普通的铁剑。", "力量 +1", 0, 0, null, 0, 0,
                     List.of(new ItemDtos.ItemEffectInput("STRENGTH", 1)))),
             new DemoItem("演示·皮甲", new ItemDtos.SaveItemRequest(
                     "演示·皮甲", ItemTypes.ARMOR, "BODY", 2, null,
-                    "鞣制过的皮甲。", null, 0, 0, 0, 0, List.of())),
+                    "鞣制过的皮甲。", null, 0, 0, null, 0, 0, List.of())),
             new DemoItem("演示·行囊", new ItemDtos.SaveItemRequest(
                     "演示·行囊", ItemTypes.BACKPACK, null, 1, 20,
-                    "能装下不少东西的旅行背包。", "背包容量 20", 0, 0, 0, 0, List.of())),
+                    "能装下不少东西的旅行背包。", "背包容量 20", 0, 0, null, 0, 0, List.of())),
             new DemoItem("演示·治疗药水", new ItemDtos.SaveItemRequest(
                     "演示·治疗药水", ItemTypes.CONSUMABLE, null, 1, null,
-                    "喝下去会好受一点。", null, 10, 0, 1, 0, List.of())));
+                    "喝下去会好受一点。", null, 10, 0, null, 1, 0, List.of())));
 
     /**
      * 三条演示种族（契约 §27.5：人类 / 精灵 / 矮人）。

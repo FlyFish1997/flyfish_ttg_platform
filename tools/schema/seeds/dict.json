@@ -518,6 +518,15 @@
       ]
     },
     {
+      "_typeName": "手持方式",
+      "_typeName注意": "批次 43（契约 §49.2 / 业务规则 §19.1）。T_ITEM.hand_hold_mode 只给武器填：武器缺省 / 空归一为 ONE_HAND（落库与视图都归一），非武器恒空。双手武器占左右两个手部槽（装备时两槽都必须空），但**不写第二行、不加占用列**——「另一手被占」由「存在 TWO_HAND 手部行」推导。",
+      "dictType": "HAND_HOLD_MODE",
+      "items": [
+        { "itemCode": "ONE_HAND", "itemLabel": "单手", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "TWO_HAND", "itemLabel": "双手", "sortNo": 2, "colorValue": "#F56C6C" }
+      ]
+    },
+    {
       "_typeName": "AI 叙事消息状态",
       "_typeName注意": "批次 39（D28，契约 §46）。T_AI_NARRATIVE_MESSAGE.status：玩家只读 VISIBLE；店家逻辑回滚后置 ROLLED_BACK，行保留不物理删除（约定 2）。",
       "dictType": "AI_NARRATIVE_STATUS",

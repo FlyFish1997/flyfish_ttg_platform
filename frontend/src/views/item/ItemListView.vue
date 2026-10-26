@@ -29,6 +29,10 @@ import type { ItemUpsertRequest, ItemView } from '../../api/types'
  * 7. **武器伤害（批次 37 · §44.2 / §44.4）**：`weaponDamage` **仅武器可 > 0**（0~999），
  *    `0` / 空 = 无加成；其它类型**必须 0 / 空**（否则后端 `40000`）。它只被 `WEAPON_DAMAGE` 行动读取，
  *    不并入有效属性——所以列表里单独一列展示，提交规则与 `healAmount` 同构（非武器显式 0，PUT 整体替换不漏旧值）。
+ * 8. **手持方式（批次 43 · §49.2 / 校验 65）**：`handHoldMode` **仅武器可填**（取字典 `HAND_HOLD_MODE`：
+ *    `ONE_HAND` / `TWO_HAND`），武器缺省 = 单手；其它类型必须为空（填非空 → `40000`）。
+ *    所以表单里「手持方式」下拉**仅 `itemType = WEAPON` 时渲染**，非武器提交显式 `null`；
+ *    双手武器占左右两个手部槽，装备判定在后端（§49.3），本页只负责录入这个值。
  *
  * 路由：`/items`，`meta.adminOnly`（玩家 / 店家敲 URL 会被守卫挡回自己的首页，见 `router/index.ts`）。
  */
@@ -74,6 +78,8 @@ function numText(v: number | null | undefined): string {
 const typeItems = computed(() => dict.items('ITEM_TYPE'))
 const armorPartItems = computed(() => dict.items('ARMOR_PART'))
 const attrItems = computed(() => dict.items('CHAR_ATTR'))
+/** 手持方式（批次 43 · §49.2）：字典 `HAND_HOLD_MODE`——单手 / 双手。 */
+const handHoldModeItems = computed(() => dict.items('HAND_HOLD_MODE'))
 
 // ---------- 列表 ----------
 
@@ -111,6 +117,11 @@ const rowViews = computed(() =>
       it.weaponDamage !== null && it.weaponDamage !== undefined && it.weaponDamage > 0
         ? String(it.weaponDamage)
         : '—',
+    /**
+     * 手持方式（批次 43 · §49.2）：**只有武器有值**（视图口径：武器恒 `ONE_HAND` / `TWO_HAND`，
+     * 非武器 `null`）。非武器显示「—」——「不适用」不是「单手」。
+     */
+    handHoldModeLabel: it.handHoldMode ? dict.label('HAND_HOLD_MODE', it.handHoldMode) || it.handHoldMode : '—',
     effectsLabel:
       it.effects.length === 0
         ? '—'
@@ -162,6 +173,8 @@ interface ItemForm {
   healAmount: number | undefined
   /** 武器伤害（批次 37 · §44.2）：仅武器可 > 0；其它类型固定 0。 */
   weaponDamage: number | undefined
+  /** 手持方式（批次 43 · §49.2）：仅武器可填；其它类型提交时显式 null。 */
+  handHoldMode: 'ONE_HAND' | 'TWO_HAND'
   stackable: number
   itemDesc: string
   effectDesc: string
@@ -182,6 +195,7 @@ const form = reactive<ItemForm>({
   capacity: undefined,
   healAmount: 0,
   weaponDamage: 0,
+  handHoldMode: 'ONE_HAND',
   stackable: 0,
   itemDesc: '',
   effectDesc: '',
@@ -206,6 +220,7 @@ function resetForm(): void {
   form.capacity = undefined
   form.healAmount = 0
   form.weaponDamage = 0
+  form.handHoldMode = 'ONE_HAND'
   form.stackable = 0
   form.itemDesc = ''
   form.effectDesc = ''
@@ -230,6 +245,7 @@ async function openEdit(row: ItemView): Promise<void> {
   form.capacity = row.capacity ?? undefined
   form.healAmount = row.healAmount ?? 0
   form.weaponDamage = row.weaponDamage ?? 0
+  form.handHoldMode = row.itemType === 'WEAPON' ? row.handHoldMode ?? 'ONE_HAND' : 'ONE_HAND'
   form.stackable = row.stackable
   form.itemDesc = row.itemDesc ?? ''
   form.effectDesc = row.effectDesc ?? ''
@@ -245,6 +261,9 @@ async function openEdit(row: ItemView): Promise<void> {
     form.healAmount = fresh.itemType === 'CONSUMABLE' ? fresh.healAmount ?? 0 : 0
     // 批次 37（§44.2）：武器伤害只在武器上合法；非武器的旧值（数据异常）同样不展示成可提交的值
     form.weaponDamage = fresh.itemType === 'WEAPON' ? fresh.weaponDamage ?? 0 : 0
+    // 批次 43（§49.2）：手持方式只在武器上合法；武器缺省 / 空 = 单手（后端也归一，前端不区分 null）
+    form.handHoldMode =
+      fresh.itemType === 'WEAPON' ? fresh.handHoldMode ?? 'ONE_HAND' : 'ONE_HAND'
     form.stackable = fresh.stackable
     form.itemDesc = fresh.itemDesc ?? ''
     form.effectDesc = fresh.effectDesc ?? ''
@@ -275,6 +294,10 @@ function onTypeChange(): void {
   // 批次 37（§44.2）：非武器必须没有武器伤害——同一个理由：旧值不能跟着类型切换混进提交体
   if (!isWeapon.value) {
     form.weaponDamage = 0
+  }
+  // 批次 43（§49.2）：手持方式只对武器有意义；非武器固定「单手」占位（提交时显式 null）
+  if (!isWeapon.value) {
+    form.handHoldMode = 'ONE_HAND'
   }
   if (isCurrency.value) {
     form.volume = 0
@@ -360,6 +383,10 @@ function validateForm(): string {
   if (isWeapon.value && (!Number.isInteger(weaponDamage) || weaponDamage < 0 || weaponDamage > 999)) {
     return '武器伤害必须是 0~999 的整数（0 = 无加成；契约 §44.4）'
   }
+  // 批次 43（§49.2）：手持方式仅武器可填（字典 HAND_HOLD_MODE：ONE_HAND / TWO_HAND）。
+  if (isWeapon.value && form.handHoldMode !== 'ONE_HAND' && form.handHoldMode !== 'TWO_HAND') {
+    return '手持方式只能是「单手」或「双手」（字典 HAND_HOLD_MODE；契约 §49.2）'
+  }
   const seen = new Set<string>()
   for (const [index, effect] of form.effects.entries()) {
     if (!effect.attrCode) {
@@ -405,6 +432,8 @@ async function submit(): Promise<void> {
     healAmount: isConsumable.value ? Number(form.healAmount ?? 0) : 0,
     // 批次 37（§44.2 / §44.4）：武器伤害仅武器可 > 0；其它类型显式提交 0（同一个整体替换理由）
     weaponDamage: isWeapon.value ? Number(form.weaponDamage ?? 0) : 0,
+    // 批次 43（§49.2）：手持方式仅武器可填；非武器显式 null（PUT 整体替换，漏字段会留下旧值 → 40000）
+    handHoldMode: isWeapon.value ? form.handHoldMode : null,
     itemDesc: form.itemDesc.trim() || null,
     effectDesc: form.effectDesc.trim() || null,
     stackable: form.stackable,
@@ -569,6 +598,12 @@ onMounted(() => {
             <span data-testid="item-weapon-damage">{{ row.weaponDamageLabel }}</span>
           </template>
         </el-table-column>
+        <!-- 批次 43（§49.2 / 校验 65）：手持方式（视图口径：武器恒有值、非武器 null → 显示「—」） -->
+        <el-table-column label="手持方式" width="100">
+          <template #default="{ row }">
+            <span data-testid="item-hand-hold-mode">{{ row.handHoldModeLabel }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="效果（属性 修正）" min-width="180">
           <template #default="{ row }">
             <span data-testid="item-effects">{{ row.effectsLabel }}</span>
@@ -618,6 +653,8 @@ onMounted(() => {
         「治疗量」（批次 32 · §39.2）只有消耗品可填（1~999，0 = 不治疗），其它类型固定 0；战斗外「使用」只治疗本人。
         「武器伤害」（批次 37 · §44.4）只有武器可填（0~999，0 = 无加成），其它类型固定 0；只被战斗里的
         `WEAPON_DAMAGE` 行动读取（不并入有效属性）。
+        「手持方式」（批次 43 · §49.2）只有武器可填（字典 HAND_HOLD_MODE：单手 / 双手，缺省单手），其它类型固定为空；
+        双手武器占左右两个手部槽——装备时两槽都必须空，装上后另一手不能再装任何武器（§49.3 / 校验 65）。
       </el-text>
     </el-card>
 
@@ -728,6 +765,24 @@ onMounted(() => {
           />
           <el-text size="small" type="info" class="tip" data-testid="item-weapon-damage-tip">
             武器提供的伤害修正（0~999；0 = 无加成）。只被战斗里的「武器伤害」行动读取，不并入五项属性。
+          </el-text>
+        </el-form-item>
+
+        <!--
+          批次 43（§49.2 / 校验 65）：手持方式只对「武器」开放；非武器**整块不渲染**（提交时显式 null）。
+          与武器伤害同一个理由用 `v-if`：字段不存在，就不存在 disabled → enabled 后 ARIA 停在旧值的坑。
+        -->
+        <el-form-item v-if="isWeapon" label="手持方式">
+          <el-select v-model="form.handHoldMode" data-testid="item-hand-hold-mode-select">
+            <el-option
+              v-for="o in handHoldModeItems"
+              :key="o.itemCode"
+              :label="o.itemLabel"
+              :value="o.itemCode"
+            />
+          </el-select>
+          <el-text size="small" type="info" class="tip" data-testid="item-hand-hold-mode-tip">
+            单手 / 双手（字典 HAND_HOLD_MODE）。双手武器占左右两个手部槽，装备时两槽都必须空（§49.3）。
           </el-text>
         </el-form-item>
 

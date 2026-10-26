@@ -20,7 +20,9 @@ public final class EquipSlots {
 
     /**
      * 左手槽 / 右手槽：只放**武器**。两把单手武器可同时装备靠这两个槽天然成立；
-     * 「双手武器占两个槽」本批不做（`T_ITEM` 没有「手持方式」列，§26.7）。
+     * 批次 43 起**双手武器占两个槽**（契约 §49.3 / 校验第 65 条）——判定由
+     * 「持有中的手部行 + `T_ITEM.hand_hold_mode`」推导，**不写第二行、不加占用列**，
+     * 见 {@link HandHoldModes} 与 {@link CharacterItemService#equip}。
      */
     public static final String LEFT_HAND = "LEFT_HAND";
     public static final String RIGHT_HAND = "RIGHT_HAND";

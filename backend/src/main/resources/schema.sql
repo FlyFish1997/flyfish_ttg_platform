@@ -1061,6 +1061,7 @@ create table if not exists public.t_item (
     effect_desc varchar(2000),
     heal_amount int,
     weapon_damage int,
+    hand_hold_mode varchar(64),
     stackable int,
     is_currency int,
     status varchar(64),
@@ -1082,6 +1083,7 @@ comment on column public.t_item.item_desc is '物品描述';
 comment on column public.t_item.effect_desc is '效果说明（规则相关，先用文本描述）';
 comment on column public.t_item.heal_amount is '使用消耗品时恢复的生命值（0 或空 = 不治疗；1~999；仅消耗品可 > 0）';
 comment on column public.t_item.weapon_damage is '武器提供的伤害修正值（0 或空 = 无加成；0~999；仅武器可 > 0；批次 37 / 契约 §44）';
+comment on column public.t_item.hand_hold_mode is '手持方式：单手 / 双手（仅武器填写，其余留空；取字典 HAND_HOLD_MODE；双手武器占两个手部槽；批次 43 / 契约 §49）';
 comment on column public.t_item.stackable is '是否可以堆叠：0 不可 / 1 可';
 comment on column public.t_item.is_currency is '是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）';
 comment on column public.t_item.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
@@ -2816,6 +2818,16 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_AI_REVIEW_SCOPE_CHARACTER', 'AI_REVIEW_SCOPE', 'CHARACTER', '指定 NPC', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'AI_REVIEW_SCOPE' and item_code = 'CHARACTER');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_HAND_HOLD_MODE_ONE_HAND', 'HAND_HOLD_MODE', 'ONE_HAND', '单手', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'HAND_HOLD_MODE' and item_code = 'ONE_HAND');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_HAND_HOLD_MODE_TWO_HAND', 'HAND_HOLD_MODE', 'TWO_HAND', '双手', null, 2, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'HAND_HOLD_MODE' and item_code = 'TWO_HAND');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
