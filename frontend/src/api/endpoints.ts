@@ -34,6 +34,7 @@ import type {
   CharacterShareView,
   CopyableBuildingView,
   CopyableNpcView,
+  CreateProfessionCurveRequest,
   DictGroupView,
   DictItemCreateRequest,
   DictItemUpdateRequest,
@@ -58,6 +59,7 @@ import type {
   PositionMapOptionView,
   PositionView,
   ProfessionAbilitiesView,
+  ProfessionCurveView,
   ProfessionUpsertRequest,
   ProfessionView,
   RaceAbilitiesView,
@@ -83,6 +85,7 @@ import type {
   TradeItemSpec,
   TradeRequestView,
   TradeView,
+  UpdateProfessionCurveRequest,
   UpdateProfileRequest,
   UpsertCellsResponse,
   UserProfile,
@@ -1531,4 +1534,48 @@ export const aiApi = {
   /** 绑定 / 解绑（传空串 = 解绑）：只有 NPC 可以绑定（玩家卡 → `40000`）。 */
   bindPersona: (characterId: string, personaId: string) =>
     http.put<AiPersonaView>(`/api/characters/${characterId}/persona`, { personaId })
+}
+
+/**
+ * 职业经验曲线维护（契约 **§50.2**，批次 44）——「基础数据维护」页第 4 个页签。
+ *
+ * 口径（照抄 §50.1 / §50.2，别在页面里另解释）：
+ * - 路径前缀 `/api/professions/{professionId}/level-exp`；职业不存在 → `40418`（复用批次 20 码值），
+ *   曲线行不存在**或不属于该职业** → `40429`（本批新增）；
+ * - 读：**登录即可**。`list()` 默认只返回**启用**行（按 `professionLevel` 升序）；
+ *   管理员带 `status=DISABLED` 看停用行（非管理员带 → `40300`）；
+ * - 写：**仅管理员**（非管理员 → `40300`）。新增行 `levelExpId` 服务端生成、**一律启用**起步；
+ *   `PUT` **只收 `requiredExp`**（不收 `professionLevel` / `status`）；启停走独立端点且**幂等**；
+ * - **没有删除**（沿批次 28「已引用码值不可删」口径，删除一律用停用表达）——所以页面上只有启停。
+ */
+export const professionCurveApi = {
+  /**
+   * 该职业的曲线行（按 `professionLevel` 升序）。
+   *
+   * 缺省 `status` = 只返回启用行；管理员带 `'DISABLED'` 才拿到停用行。
+   * 维护页要「启用 ∪ 停用」两段都看，所以调用方按 `levelExpId` 合并两次读。
+   */
+  list: (professionId: string, status?: 'ENABLED' | 'DISABLED') =>
+    http.get<ProfessionCurveView[]>(
+      `/api/professions/${professionId}/level-exp${status ? `?status=${status}` : ''}`
+    ),
+
+  /** 管理员新增一行（`professionLevel` 1..999 / `requiredExp` 1..999999；越界 `40000`，同等级 `40947`）。 */
+  create: (professionId: string, body: CreateProfessionCurveRequest) =>
+    http.post<ProfessionCurveView>(`/api/professions/${professionId}/level-exp`, body),
+
+  /** 管理员**只改所需经验**（整体替换；行不存在 / 不属于该职业 → `40429`）。 */
+  update: (professionId: string, levelExpId: string, body: UpdateProfessionCurveRequest) =>
+    http.put<ProfessionCurveView>(`/api/professions/${professionId}/level-exp/${levelExpId}`, body),
+
+  /** 启用（**幂等**：已启用再调仍 200）；行不存在 / 不属于该职业 → `40429`。 */
+  enable: (professionId: string, levelExpId: string) =>
+    http.post<ProfessionCurveView>(`/api/professions/${professionId}/level-exp/${levelExpId}/enable`),
+
+  /**
+   * 停用（**幂等**）。停用一行 = **该级门槛消失**，升级判定按剩余启用行继续；
+   * 已超过该级的角色不会被降级（§50.10 效力边界）。
+   */
+  disable: (professionId: string, levelExpId: string) =>
+    http.post<ProfessionCurveView>(`/api/professions/${professionId}/level-exp/${levelExpId}/disable`)
 }

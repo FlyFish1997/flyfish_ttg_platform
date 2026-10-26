@@ -3,6 +3,7 @@ package com.flyfish.prd.profession;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 职业定义查询（批次 20，契约 §27.2）。
@@ -18,4 +19,14 @@ public interface ProfessionRepository extends JpaRepository<ProfessionEntity, St
 
     /** 演示数据用：按职业名判断是否已存在（`T_PROFESSION` 没有唯一约束，名称唯一性未定口径）。 */
     boolean existsByProfessionName(String professionName);
+
+    /**
+     * 演示数据用：按职业名取一条（批次 44，契约 §50.5 要按名找到演示职业的 id 再补曲线）。
+     *
+     * 用 `findFirst…OrderBy` 而不是 `Optional<T> findByProfessionName`：名称没有唯一约束
+     * （§27 未定口径），重名时直接 `findBy` 会抛「结果不唯一」；这里固定取创建最早的一条，
+     * 让「同一份库反复播种」拿到同一个 id。
+     */
+    Optional<ProfessionEntity> findFirstByProfessionNameOrderByCreatedAtAscProfessionIdAsc(
+            String professionName);
 }

@@ -1802,3 +1802,50 @@ export interface AiOverrideRequest {
   dialogueText?: string | null
   reason: string
 }
+
+// ---------- 职业经验曲线（契约 §50，批次 44）----------
+//
+// `T_PROFESSION_LEVEL_EXP` 早在批次 8 就接进了职业轨升级（`CharacterProgressService#curveOf`
+// **只读启用行**），但一直没有维护入口；批次 44 补上管理员端点与「基础数据维护」页第 4 个页签。
+// **表结构零改动**，曲线的唯一消费者仍是升级逻辑（§50.1 口径 4）。
+
+/**
+ * 一条职业经验曲线行（契约 **§50.2** 的视图字段，批次 44）。
+ *
+ * 语义：**升到该职业等级所需的经验**。读取方只累加 `status = ENABLED` 的行、按
+ * `professionLevel` 升序；**停用一行 = 该级门槛消失**，升级判定按剩余启用行继续（§50.1 口径 4）。
+ * 曲线行允许等级不连续（§50.10 效力边界）。
+ */
+export interface ProfessionCurveView {
+  /** 曲线行ID（服务端生成）。 */
+  levelExpId: string
+  professionId: string
+  /** 职业等级 **1..999**（同一职业同一等级唯一）。 */
+  professionLevel: number
+  /** 该级所需经验 **1..999999**（0 / 负数会让该级永远升不上去，后端按 `40000` 拒）。 */
+  requiredExp: number
+  /** 字典 `ENABLE_STATUS`：`ENABLED` / `DISABLED`。默认列表只返回启用行（§50.2）。 */
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 新增曲线行请求体（`POST /api/professions/{professionId}/level-exp`，契约 **§50.3**）。
+ *
+ * 等级 / 所需经验都必填；同职业同等级已存在 → `40947`。新行**一律启用**起步。
+ */
+export interface CreateProfessionCurveRequest {
+  professionLevel: number
+  requiredExp: number
+}
+
+/**
+ * 修改曲线行请求体（`PUT /api/professions/{professionId}/level-exp/{levelExpId}`，契约 **§50.3**）。
+ *
+ * **只收 `requiredExp`**（不收 `professionLevel` / `status`，整体替换）；越界 → `40000`。
+ * 启停走独立端点（`POST .../enable` / `POST .../disable`，见 `api/endpoints.ts` 的 `professionCurveApi`）。
+ */
+export interface UpdateProfessionCurveRequest {
+  requiredExp: number
+}

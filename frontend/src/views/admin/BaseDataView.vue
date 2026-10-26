@@ -1,7 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { adminDictApi, professionApi, raceApi, skillApi, talentApi } from '../../api/endpoints'
+import {
+  adminDictApi,
+  professionApi,
+  professionCurveApi,
+  raceApi,
+  skillApi,
+  talentApi
+} from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
@@ -9,6 +16,7 @@ import type {
   AbilityEffectsView,
   DictGroupView,
   DictItemView,
+  ProfessionCurveView,
   ProfessionView,
   RaceView,
   SaveSkillRequest,
@@ -19,9 +27,9 @@ import type {
 
 /**
  * 管理员 · 基础数据维护（`docs/接口契约.md` **§35.4 / §35.5** 批次 28 · D30；
- * **§36.3 / §36.5** 批次 29 · D44-a 扩展）。
+ * **§36.3 / §36.5** 批次 29 · D44-a 扩展；**§50.6** 批次 44 新增「职业曲线」页签）。
  *
- * **五个页签**、四套端点：
+ * **六个页签**、五套端点：
  * 1. **字典**：`GET /api/admin/dicts`（**全量含停用**）+ 4 个写端点（新增 / 改名称排序颜色 / 启用 / 停用）。
  *    公开读 `GET /api/dicts` **一行未改**：停用后立刻从公开读消失、再启用立刻恢复，所以本页的
  *    「停用」只该改**状态列**，不该让行消失（§35.2）；
@@ -31,26 +39,31 @@ import type {
  *    职业表单 / 列表多 `skillSlotLimit`（0~99，0 = 不能装配技能，空按 3 读）；
  * 3. **天赋 / 技能**：批次 29 新增（§36.3）——定义 6 端点 × 2，效果写 `T_ATTR_VALUE`
  *    （`owner_type = TALENT / SKILL`，属性取字典 `CHAR_ATTR`）；批次 32（§39.2 / §39.7）技能表单
- *    加**增益持续回合**（0~99，0 = 不产生增益）、物品定义页（`/items`）加**治疗量**。效果仍只存不算（§36.6）。
+ *    加**增益持续回合**（0~99，0 = 不产生增益）、物品定义页（`/items`）加**治疗量**。效果仍只存不算（§36.6）；
+ * 4. **职业曲线**：批次 44 新增（§50）——`/api/professions/{professionId}/level-exp` 的 5 个端点，
+ *    职业下拉（取**启用**职业）→ 表格（等级 / 所需经验 / 状态 / 操作）→「新增行」弹窗 + 行内
+ *    「编辑」（只改所需经验）/「停用」/「启用」。**没有删除**（删除一律用停用表达，§50.1 口径 3）。
  *
  * 四条必须由界面体现的口径（照抄契约，不在这里另解释）：
- * - **没有删除**：字典码值 / 种族 / 职业 / 天赋 / 技能都只停用（§35.2 / §27.8 / §36.1）；
+ * - **没有删除**：字典码值 / 种族 / 职业 / 天赋 / 技能 / 职业曲线都只停用（§35.2 / §27.8 / §36.1 / §50.1）；
  * - **代码列只读**：字典的改接口 `PUT .../items/{id}` **不收 `itemCode`**（§35.2），所以编辑弹窗里
- *   `itemCode` 是禁用输入框；`status` 走独立启停端点，`PUT` 也不收；
+ *   `itemCode` 是禁用输入框；`status` 走独立启停端点，`PUT` 也不收。曲线行同理：`PUT` **只收 `requiredExp`**；
  * - **新建码值恒启用**，且 `dictType` 必须已存在——本页**不提供「新增字典类型」**（§35.1 不做）；
+ *   曲线行新增也**恒启用**（§50.2）；
  * - **枚举中文一律走字典**（约定 6）：状态列用 `ENABLE_STATUS` 的文案，天赋 / 技能类型与
  *   消耗点类型分别用 `TALENT_TYPE` / `SKILL_TYPE` / `POINT_TYPE`，效果属性用 `CHAR_ATTR`。
  *
- * 错误码按后端 `code` 分支提示（§35.3 / §27.4 / §36.4）：`40932` 码值重复（停用项也占名）/
+ * 错误码按后端 `code` 分支提示（§35.3 / §27.4 / §36.4 / §50.4）：`40932` 码值重复（停用项也占名）/
  * `40421` 字典项不存在 / `40422` / `40423` 天赋 / 技能不存在 / `40417` / `40418` 种族 / 职业不存在 /
+ * `40429` 曲线行不存在（或不属于该职业）/ `40947` 同职业同等级曲线行已存在 /
  * `40000` 参数不合法 / `40300` 非管理员。
  *
  * 路由：`/admin/base-data`，`meta.adminOnly`（店家 / 玩家敲 URL 会被守卫挡回自己的首页）。
  */
 
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
-/** 五个页签：字典（D30）/ 种族 / 职业（批次 20+28）/ 天赋 / 技能（批次 29 · D44-a）。 */
-type TabName = 'dict' | 'race' | 'profession' | 'talent' | 'skill'
+/** 六个页签：字典（D30）/ 种族 / 职业（批次 20+28）/ 天赋 / 技能（批次 29 · D44-a）/ 职业曲线（批次 44 · §50）。 */
+type TabName = 'dict' | 'race' | 'profession' | 'talent' | 'skill' | 'curve'
 
 const isAdmin = computed(() => auth.isAdmin.value)
 const activeTab = ref<TabName>('dict')
@@ -66,9 +79,10 @@ function hintOf(code: number): string {
   switch (code) {
     case 40000:
       return (
-        '参数不合法：请对照契约 §35.3 / §36.4 检查字段——码值 ^[A-Z][A-Z0-9_]{0,63}$、名称必填 ≤ 200、' +
+        '参数不合法：请对照契约 §35.3 / §36.4 / §50.3 检查字段——码值 ^[A-Z][A-Z0-9_]{0,63}$、名称必填 ≤ 200、' +
         '排序 0..9999、颜色 #RRGGBB、等级 ≥ 1 且不超过类型字典项的 num_value、' +
-        '效果属性取字典 CHAR_ATTR 且同一属性不能重复、消耗点数量 0~999、技能装配上限 0~99'
+        '效果属性取字典 CHAR_ATTR 且同一属性不能重复、消耗点数量 0~999、技能装配上限 0~99、' +
+        '职业曲线的等级 1..999 与所需经验 1..999999'
       )
     case 40300:
       return '需要管理员账号（基础数据只有管理员能维护）'
@@ -82,8 +96,12 @@ function hintOf(code: number): string {
       return '天赋不存在（可能刚被别的管理员处理过），刷新列表再试'
     case 40423:
       return '技能不存在（可能刚被别的管理员处理过），刷新列表再试'
+    case 40429:
+      return '职业曲线行不存在，或它不属于这个职业，刷新列表再试'
     case 40932:
       return '该字典类型下已存在这个码值（**停用项也占名**），换一个 code 或先启用旧项'
+    case 40947:
+      return '该职业已存在同等级的曲线行（**停用行也占这个等级**），换一个等级，或直接编辑那一行'
     default:
       return ''
   }
@@ -1222,6 +1240,262 @@ async function toggleSkill(row: SkillView): Promise<void> {
 }
 
 // =====================================================================================
+// 页签六：职业经验曲线（契约 §50，批次 44）
+//
+// 曲线是**职业轨升级**的唯一数据源（`CharacterProgressService#curveOf` 只读 `status = ENABLED` 的行、
+// 按 `professionLevel` 升序累加）。本页只做维护，不解释升级算法。
+// 口径（照抄契约，别在页面里另解释）：
+// - **职业下拉取启用职业**（§50.6）：`GET /api/professions` 默认只返回启用项（§27.1）；
+// - 列表 = 启用 ∪ 停用（`GET .../level-exp` 默认只出启用行；管理员再读 `?status=DISABLED` 合并）——
+//   停用行必须留在维护列表里，否则没有「启用」入口（§50.2 没有删除端点）；
+// - **新增恒启用**；`PUT` **只收 `requiredExp`**（等级只读，启停走独立端点且幂等）；
+// - 无曲线时显示「该职业还没有曲线，职业轨不会升级」——**职业轨不升级是数据缺失，不是 bug**（§50.6）；
+// - 停用一行 = **该级门槛消失**，升级判定按剩余启用行继续；已超过该级的角色不会被降级（§50.10）。
+// =====================================================================================
+
+/** 职业下拉只取**启用**职业（停用职业不参与维护；再启用后曲线仍在）。 */
+const curveProfessions = ref<ProfessionView[]>([])
+const curveProfessionId = ref('')
+const curveProfessionsLoading = ref(false)
+const curveRows = ref<ProfessionCurveView[]>([])
+const curveLoading = ref(false)
+const curveError = ref('')
+/** 正在启用 / 停用的那一行（防连点）。 */
+const curveActingId = ref('')
+
+const curveRowViews = computed(() =>
+  curveRows.value.map((r) => ({
+    ...r,
+    statusLabel: statusCodeLabel(r.status),
+    statusTag: statusTagOf(r.status),
+    isEnabled: r.status === 'ENABLED'
+  }))
+)
+
+const curveProfessionName = computed(
+  () => curveProfessions.value.find((p) => p.professionId === curveProfessionId.value)?.professionName ?? ''
+)
+
+/** 表格空态文案：契约 §50.6 的原文必须出现在「选了职业但没有行」时。 */
+const curveEmptyText = computed(() => {
+  if (curveError.value) {
+    return '加载失败，点上面的「刷新」重试'
+  }
+  if (!curveProfessionId.value) {
+    return '先选择一个启用职业（职业下拉取自启用职业）'
+  }
+  return '该职业还没有曲线，职业轨不会升级'
+})
+
+/** 只重读职业下拉（不重读曲线行）：进页签 / 刷新时由 `refreshCurveTab` 串起来调。 */
+async function loadCurveProfessions(): Promise<void> {
+  if (!isAdmin.value) {
+    curveProfessions.value = []
+    return
+  }
+  curveProfessionsLoading.value = true
+  curveError.value = ''
+  try {
+    // 公开列表默认只返回启用项（§27.1），正好就是 §50.6 要的「取启用职业」
+    const list = (await professionApi.list()) ?? []
+    curveProfessions.value = list.filter((p) => p.status === 'ENABLED')
+    if (
+      !curveProfessionId.value ||
+      !curveProfessions.value.some((p) => p.professionId === curveProfessionId.value)
+    ) {
+      // 首次进入 / 当前职业被停用：给一个确定默认值（有职业就选第一个）
+      curveProfessionId.value = curveProfessions.value[0]?.professionId ?? ''
+    }
+  } catch (e) {
+    curveProfessions.value = []
+    curveError.value = errText(e)
+  } finally {
+    curveProfessionsLoading.value = false
+  }
+}
+
+/** 读所选职业的曲线行：启用 ∪ 停用，按 `levelExpId` 去重、按等级升序（后端已排序，这里再兜一次）。 */
+async function loadCurve(): Promise<void> {
+  const professionId = curveProfessionId.value
+  if (!isAdmin.value || !professionId) {
+    curveRows.value = []
+    return
+  }
+  curveLoading.value = true
+  curveError.value = ''
+  try {
+    const [enabled, disabled] = await Promise.all([
+      professionCurveApi.list(professionId),
+      professionCurveApi.list(professionId, 'DISABLED')
+    ])
+    // 连点 / 快速切职业时，旧响应可能后到：只认当前选中职业的结果
+    if (curveProfessionId.value !== professionId) {
+      return
+    }
+    const merged = new Map<string, ProfessionCurveView>()
+    for (const r of [...(enabled ?? []), ...(disabled ?? [])]) {
+      if (r?.levelExpId && !merged.has(r.levelExpId)) {
+        merged.set(r.levelExpId, r)
+      }
+    }
+    curveRows.value = Array.from(merged.values()).sort(
+      (a, b) => a.professionLevel - b.professionLevel
+    )
+  } catch (e) {
+    curveRows.value = []
+    curveError.value = errText(e)
+  } finally {
+    curveLoading.value = false
+  }
+}
+
+/** 进页签 / 点「刷新」：先重读启用职业（可能刚在「职业」页签新增 / 启停），再读曲线行。 */
+async function refreshCurveTab(): Promise<void> {
+  await loadCurveProfessions()
+  await loadCurve()
+}
+
+function onCurveProfessionChange(): void {
+  void loadCurve()
+}
+
+// ---------- 新增 / 编辑曲线行（同一张弹窗；编辑时等级只读、只改所需经验）----------
+
+interface CurveForm {
+  professionLevel: number | undefined
+  requiredExp: number | undefined
+}
+
+const curveDialogVisible = ref(false)
+/** `''` = 新增行；否则是被编辑的 `levelExpId`。 */
+const curveEditingId = ref('')
+const curveSaving = ref(false)
+const curveFormError = ref('')
+const curveForm = reactive<CurveForm>({ professionLevel: 1, requiredExp: 100 })
+
+const curveDialogTitle = computed(() => (curveEditingId.value === '' ? '新增曲线行' : '编辑曲线行'))
+
+function resetCurveForm(): void {
+  curveForm.professionLevel = 1
+  curveForm.requiredExp = 100
+  curveFormError.value = ''
+}
+
+function openCurveCreate(): void {
+  if (!curveProfessionId.value) {
+    curveError.value = '先在职业下拉里选一个启用职业'
+    return
+  }
+  curveEditingId.value = ''
+  resetCurveForm()
+  // 默认等级给「当前最大等级 + 1」（上限 999）：少点几次；仍可手改（§50.10 允许空档）
+  const maxLevel = curveRows.value.reduce((max, r) => Math.max(max, r.professionLevel), 0)
+  curveForm.professionLevel = maxLevel >= 999 ? 999 : maxLevel + 1
+  curveDialogVisible.value = true
+}
+
+function openCurveEdit(row: ProfessionCurveView): void {
+  curveEditingId.value = row.levelExpId
+  resetCurveForm()
+  curveForm.professionLevel = row.professionLevel
+  curveForm.requiredExp = row.requiredExp
+  curveDialogVisible.value = true
+}
+
+/** 前端校验（**镜像**契约 §50.3；后端仍独立校验，前端拦只为少一次白发请求）。 */
+function validateCurveForm(): string {
+  if (curveEditingId.value === '') {
+    const level = curveForm.professionLevel
+    if (level === undefined || level === null || !Number.isInteger(level) || level < 1 || level > 999) {
+      return `职业等级必须是 1..999 的整数（契约 §50.3）：实际 ${JSON.stringify(level)}`
+    }
+  }
+  const exp = curveForm.requiredExp
+  if (exp === undefined || exp === null || !Number.isInteger(exp) || exp < 1 || exp > 999999) {
+    return `所需经验必须是 1..999999 的整数（契约 §50.3；0 / 负数会让该级永远升不上去）：实际 ${JSON.stringify(exp)}`
+  }
+  return ''
+}
+
+async function submitCurve(): Promise<void> {
+  curveFormError.value = ''
+  if (!isAdmin.value) {
+    curveFormError.value = '只有管理员能维护职业曲线'
+    return
+  }
+  const professionId = curveProfessionId.value
+  if (!professionId) {
+    curveFormError.value = '先在职业下拉里选一个启用职业'
+    return
+  }
+  const invalid = validateCurveForm()
+  if (invalid !== '') {
+    curveFormError.value = invalid
+    return
+  }
+  curveSaving.value = true
+  try {
+    if (curveEditingId.value === '') {
+      const created = await professionCurveApi.create(professionId, {
+        professionLevel: Number(curveForm.professionLevel),
+        requiredExp: Number(curveForm.requiredExp)
+      })
+      ElMessage.success(`职业曲线第 ${created.professionLevel} 级已创建（默认启用）`)
+    } else {
+      const updated = await professionCurveApi.update(professionId, curveEditingId.value, {
+        requiredExp: Number(curveForm.requiredExp)
+      })
+      ElMessage.success(`职业曲线第 ${updated.professionLevel} 级的所需经验已保存`)
+    }
+    curveDialogVisible.value = false
+    await loadCurve()
+  } catch (e) {
+    // 40947 = 同职业同等级已存在（停用行也占等级）；40429 = 行没了；40000 = 等级 / 经验越界
+    curveFormError.value = errText(e)
+  } finally {
+    curveSaving.value = false
+  }
+}
+
+async function toggleCurve(row: ProfessionCurveView): Promise<void> {
+  const enable = row.status !== 'ENABLED'
+  const professionId = curveProfessionId.value
+  if (!professionId) {
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      enable
+        ? `确定启用职业曲线第 ${row.professionLevel} 级（所需经验 ${row.requiredExp}）吗？启用后它会立刻参与职业轨升级判定。`
+        : `确定停用职业曲线第 ${row.professionLevel} 级吗？停用后：该级门槛消失、升级判定按剩余启用行继续，` +
+            '已超过该级的角色不会被降级；随时可以重新启用。',
+      enable ? '启用曲线行' : '停用曲线行',
+      { type: enable ? 'info' : 'warning', confirmButtonText: enable ? '确认启用' : '确认停用', cancelButtonText: '取消' }
+    )
+  } catch {
+    return // 用户取消：ElMessageBox 用 reject 表示取消，不是错误
+  }
+
+  curveActingId.value = row.levelExpId
+  curveError.value = ''
+  try {
+    if (enable) {
+      await professionCurveApi.enable(professionId, row.levelExpId)
+      ElMessage.success(`已启用第 ${row.professionLevel} 级（所需经验 ${row.requiredExp}）`)
+    } else {
+      await professionCurveApi.disable(professionId, row.levelExpId)
+      ElMessage.success(`已停用第 ${row.professionLevel} 级（该级门槛消失）`)
+    }
+    await loadCurve()
+  } catch (e) {
+    curveError.value = errText(e)
+    ElMessage.error(curveError.value)
+  } finally {
+    curveActingId.value = ''
+  }
+}
+
+// =====================================================================================
 // 种族 / 职业「自带能力」弹窗（契约 §36.3：管理员**整体替换**自带清单）
 //
 // 一个弹窗服务两个页签（来源类型决定端点与锚点前缀：`race-abilities-*` / `profession-abilities-*`）：
@@ -1343,6 +1617,16 @@ onMounted(() => {
   void loadProfessions()
   void loadTalents()
   void loadSkills()
+})
+
+/**
+ * 页签切到「职业曲线」时才拉数据：职业列表可能刚在「职业」页签里新增 / 启停过，
+ * 曲线行也可能刚被别的管理员改过——每次进页签都重读，不拿缓存当结论。
+ */
+watch(activeTab, (tab) => {
+  if (tab === 'curve' && isAdmin.value) {
+    void refreshCurveTab()
+  }
 })
 </script>
 
@@ -1832,6 +2116,107 @@ onMounted(() => {
             增益回合（批次 32 · §39.2）是**战斗内施放**生成的增益持续回合（0 = 不产生增益），战斗外施放只扣点、不产生战斗效果。
           </el-text>
         </el-tab-pane>
+
+        <!-- ================= 页签六：职业曲线（契约 §50，批次 44）================= -->
+        <el-tab-pane name="curve">
+          <template #label>
+            <span data-testid="base-data-tab-curve">职业曲线</span>
+          </template>
+
+          <div class="toolbar">
+            <span class="field-label">职业</span>
+            <el-select
+              v-model="curveProfessionId"
+              class="type-select"
+              placeholder="选择启用职业"
+              data-testid="curve-profession-select"
+              @change="onCurveProfessionChange"
+            >
+              <el-option
+                v-for="p in curveProfessions"
+                :key="p.professionId"
+                :label="p.professionName"
+                :value="p.professionId"
+              />
+            </el-select>
+            <el-button :loading="curveLoading || curveProfessionsLoading" @click="refreshCurveTab">刷新</el-button>
+            <el-button
+              type="primary"
+              :disabled="!curveProfessionId"
+              data-testid="curve-create-button"
+              @click="openCurveCreate"
+            >
+              新增行
+            </el-button>
+            <el-text v-if="!curveProfessions.length && !curveProfessionsLoading" size="small" type="warning" data-testid="curve-no-profession-tip">
+              没有启用的职业（先在「职业」页签新建 / 启用一个）
+            </el-text>
+            <el-text v-else size="small" type="info">
+              列表 = 启用 ∪ 停用（管理员可见停用项）；没有删除，停用一行 = 该级门槛消失
+            </el-text>
+          </div>
+
+          <el-alert v-if="curveError" :title="curveError" type="error" :closable="false" class="alert" data-testid="curve-list-error" />
+
+          <el-table v-loading="curveLoading" :data="curveRowViews" border data-testid="curve-table">
+            <el-table-column label="等级" width="100">
+              <template #default="{ row }">
+                <span data-testid="curve-row-level">{{ row.professionLevel }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="所需经验" min-width="160">
+              <template #default="{ row }">
+                <span data-testid="curve-row-required-exp">{{ row.requiredExp }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.statusTag" data-testid="curve-row-status">
+                  {{ row.statusLabel }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="170" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" data-testid="curve-edit" @click="openCurveEdit(row)">
+                  编辑
+                </el-button>
+                <el-button
+                  v-if="row.isEnabled"
+                  link
+                  type="danger"
+                  :loading="curveActingId === row.levelExpId"
+                  data-testid="curve-disable"
+                  @click="toggleCurve(row)"
+                >
+                  停用
+                </el-button>
+                <el-button
+                  v-else
+                  link
+                  type="success"
+                  :loading="curveActingId === row.levelExpId"
+                  data-testid="curve-enable"
+                  @click="toggleCurve(row)"
+                >
+                  启用
+                </el-button>
+              </template>
+            </el-table-column>
+
+            <template #empty>
+              <div data-testid="curve-empty-tip">
+                <el-empty :description="curveEmptyText" />
+              </div>
+            </template>
+          </el-table>
+
+          <el-text size="small" type="info" class="note">
+            职业经验曲线（`T_PROFESSION_LEVEL_EXP`）：**没有删除、只停用**；启停是独立端点且幂等。
+            升级只累加**启用**行、按等级升序；停用一行 = 该级门槛消失（已超过该级的角色不会被降级，§50.10）。
+            职业轨不升级通常就是这里没配曲线。
+          </el-text>
+        </el-tab-pane>
       </el-tabs>
     </el-card>
 
@@ -2250,6 +2635,59 @@ onMounted(() => {
         <el-button @click="skillDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="skillSaving" data-testid="skill-submit" @click="submitSkill">
           {{ skillEditingId === '' ? '创建' : '保存' }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ================= 新增 / 编辑职业曲线行（契约 §50.3：新增收等级 + 所需经验；编辑只改所需经验）================= -->
+    <el-dialog v-model="curveDialogVisible" :title="curveDialogTitle" width="560px" destroy-on-close>
+      <el-form label-width="96px">
+        <el-form-item label="职业">
+          <el-input :model-value="curveProfessionName" disabled data-testid="curve-form-profession" />
+        </el-form-item>
+        <el-form-item label="等级" required>
+          <el-input-number
+            v-model="curveForm.professionLevel"
+            :min="1"
+            :max="999"
+            :step="1"
+            :precision="0"
+            :disabled="curveEditingId !== ''"
+            data-testid="curve-form-level"
+          />
+          <el-text v-if="curveEditingId !== ''" size="small" type="info" class="tip" data-testid="curve-level-readonly-tip">
+            等级只读（PUT 只收 requiredExp）
+          </el-text>
+          <el-text v-else size="small" type="info" class="tip">1..999 的整数（同职业同等级唯一，重复 → 40947）</el-text>
+        </el-form-item>
+        <el-form-item label="所需经验" required>
+          <el-input-number
+            v-model="curveForm.requiredExp"
+            :min="1"
+            :max="999999"
+            :step="1"
+            :precision="0"
+            data-testid="curve-form-required-exp"
+          />
+          <el-text size="small" type="info" class="tip">
+            1..999999 的整数（0 / 负数会让该级永远升不上去，后端按 40000 拒）
+          </el-text>
+        </el-form-item>
+      </el-form>
+
+      <el-alert
+        v-if="curveFormError"
+        :title="curveFormError"
+        type="error"
+        :closable="false"
+        class="alert"
+        data-testid="curve-form-error"
+      />
+
+      <template #footer>
+        <el-button @click="curveDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="curveSaving" data-testid="curve-submit" @click="submitCurve">
+          {{ curveEditingId === '' ? '创建' : '保存' }}
         </el-button>
       </template>
     </el-dialog>

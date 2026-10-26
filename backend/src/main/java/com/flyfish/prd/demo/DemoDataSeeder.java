@@ -3,6 +3,7 @@ package com.flyfish.prd.demo;
 import com.flyfish.prd.item.ItemDtos;
 import com.flyfish.prd.item.ItemService;
 import com.flyfish.prd.item.ItemTypes;
+import com.flyfish.prd.profession.ProfessionCurveDtos;
 import com.flyfish.prd.profession.ProfessionDtos;
 import com.flyfish.prd.profession.ProfessionService;
 import com.flyfish.prd.race.RaceDtos;
@@ -41,16 +42,20 @@ import java.util.List;
  * 否则建卡表单的种族 / 职业下拉是空的；
  * 批次 22 起再补一个默认店家分组「演示店家组」，并把演示店家 / 演示玩家归入（契约 §29.6）——
  * 注册 / 建店家从本批起**必须选组**，没有组就连演示玩家都造不出来；
- * 批次 24 起再给演示玩家**幂等建仓库**（D34，契约 §31.2）——否则「我的仓库」页与冒烟第 42 条没有起始数据。
+ * 批次 24 起再给演示玩家**幂等建仓库**（D34，契约 §31.2）——否则「我的仓库」页与冒烟第 42 条没有起始数据；
+ * 批次 44 起再给 3 个演示职业**各补 6 级经验曲线**（D70，契约 §50.5）——
+ * 否则演示库的职业轨永远不升级（曲线为空时 `CharacterProgressService` 保持职业等级不变）。
  *
  * 三条纪律：
  * 1. **幂等**：`demo_shop` 已存在就跳过账号与内容的创建——重复启动不会造出第二套演示数据；
  *    **物品 / 种族 / 职业 / 默认分组按名字单独判存在**（见 {@link #seedItems()} /
  *    {@link #seedDefinitions()} / {@link #seedDefaultGroup()}），因为它们要在"老演示库升级到本批"时补上——
  *    那时 `demo_shop` 已经存在，整体跳过就永远补不出来；
+ *    **职业曲线按「职业 + 等级」判存在**（{@link #seedProfessionCurves()}），同一条道理；
  * 2. **只用公开的服务接口造数据**，不直接写库——顺带证明了这些服务在 Web 之外也能用；
  * 3. **绝不覆盖**已存在的账号（与字典种子、预设管理员同一条纪律）；
- *    老演示库里的演示账号若还没有分组，只**补空**（{@link #assignDemoUsersToGroup}），不改已有的组。
+ *    老演示库里的演示账号若还没有分组，只**补空**（{@link #assignDemoUsersToGroup}），不改已有的组；
+ *    演示曲线同理：管理员改过的 `required_exp` / 停用过的行**不覆盖、不重插**（契约 §50.5）。
  */
 @Component
 @ConditionalOnProperty(name = "app.demo.enabled", havingValue = "true")
@@ -107,12 +112,25 @@ public class DemoDataSeeder implements ApplicationRunner {
     /**
      * 三条演示职业（契约 §27.5：战士 / 法师 / 盗贼）。
      *
-     * 同样按名幂等。**不补职业等级经验曲线**（`T_PROFESSION_LEVEL_EXP` 属成长批次，§27.8）。
+     * 同样按名幂等。批次 44（契约 §50.5）起它们的**等级经验曲线**由 {@link #seedProfessionCurves()}
+     * 单独补：`required_exp = 100 × 等级`，各 6 级；曲线按「职业 + 等级」幂等，改了名就会
+     * 被当成新职业再插一遍（曲线也跟着再补一份），所以**不要改名**。
      */
     private static final List<ProfessionDtos.SaveProfessionRequest> DEMO_PROFESSIONS = List.of(
             new ProfessionDtos.SaveProfessionRequest("战士", "正面接战、以力破巧。"),
             new ProfessionDtos.SaveProfessionRequest("法师", "以知识为刃，操纵元素。"),
             new ProfessionDtos.SaveProfessionRequest("盗贼", "开锁、潜行、翻墙，样样精通。"));
+
+    /**
+     * 演示职业曲线的级数：契约 §50.5「3 个演示职业各 6 行」。
+     *
+     * 6 级足够演示「职业轨会升级」，又不至于把演示库刷成一大张表；管理员自建职业的曲线
+     * 仍然为空（§50.5 末行），由管理员自行录入。
+     */
+    private static final int DEMO_CURVE_LEVELS = 6;
+
+    /** 演示曲线的单级经验步长：契约 §50.5「`required_exp = 100 × profession_level`」。 */
+    private static final int DEMO_CURVE_EXP_STEP = 100;
 
     private final UserRepository userRepository;
     private final UserService userService;
@@ -152,9 +170,10 @@ public class DemoDataSeeder implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        // 物品 / 种族 / 职业 / 默认分组先补：老演示库里 demo_shop 已经存在时，下面的整体跳过会让它们永远补不出来
+        // 物品 / 种族 / 职业 / 曲线 / 默认分组先补：老演示库里 demo_shop 已经存在时，下面的整体跳过会让它们永远补不出来
         seedItems();
         seedDefinitions();
+        seedProfessionCurves();
         String demoGroupId = seedDefaultGroup();
 
         if (userRepository.existsByLoginName(SHOP_LOGIN)) {
@@ -298,6 +317,43 @@ public class DemoDataSeeder implements ApplicationRunner {
         }
         if (professionsCreated > 0) {
             log.info("演示职业已补 {} 条（共 {} 条）", professionsCreated, DEMO_PROFESSIONS.size());
+        }
+    }
+
+    /**
+     * 补 3 个演示职业各 6 级的经验曲线（批次 44，契约 §50.5）。
+     *
+     * 三个口径：
+     * 1. **幂等按「职业 + 等级」**：已有行（**含停用行**）就跳过——重启不重复插，也**不覆盖**
+     *    管理员改过的 `required_exp`（§50.5 第 2 行）；
+     * 2. **只给演示职业补**：按职业名找 id，找不到（演示职业被人工清掉）就跳过，不报错；
+     *    管理员自建职业的曲线保持为空（§50.5 末行）——曲线为空时职业轨不升级，由管理员自行录入；
+     * 3. **走公开的服务接口**（{@code ProfessionService#createCurve}），不直接写库（纪律 2）：
+     *    顺带证明这 5 个曲线端点背后的服务在 Web 之外也能用。
+     *
+     * 落库内容：`required_exp = 100 × 等级`（1..6 → 100/200/…/600），`status = 启用`（§50.5 第 1 行）。
+     */
+    private void seedProfessionCurves() {
+        int created = 0;
+        for (ProfessionDtos.SaveProfessionRequest demo : DEMO_PROFESSIONS) {
+            String professionId = professionService.professionIdByName(demo.professionName());
+            if (professionId == null) {
+                // 演示职业不在（老库被人工删过）：曲线无处可挂，跳过——种子不该因此让启动失败
+                continue;
+            }
+            for (int level = 1; level <= DEMO_CURVE_LEVELS; level++) {
+                if (professionService.curveLevelExists(professionId, level)) {
+                    continue;
+                }
+                professionService.createCurve(professionId,
+                        new ProfessionCurveDtos.SaveProfessionCurveRequest(
+                                level, DEMO_CURVE_EXP_STEP * level));
+                created++;
+            }
+        }
+        if (created > 0) {
+            log.info("演示职业曲线已补 {} 行（{} 个职业 × {} 级）",
+                    created, DEMO_PROFESSIONS.size(), DEMO_CURVE_LEVELS);
         }
     }
 }

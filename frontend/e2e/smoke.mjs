@@ -13328,9 +13328,13 @@ await check(
 // 批次 38（D65 升级入口 + D66 属性上限展示，契约 §45.3 / §45.4 / §45.6）：第 71 / 72 条
 //
 // 71（手动补发 → 连升 + 上限重算）：管理员建种族（力量 1 / 体质 1 / 精神 0 / 敏捷 1 / 魅力 0）+
-//   取演示职业「战士」→ 店家建 NPC（等级 1、职业 = 战士、力量 1 / 体质 5 / 精神 1 / 敏捷 6 / 魅力 0，
-//   自由点正好 10）→ 在**战役角色卡页**手动补 **300** 经验 → 断言角色轨连升 2 级、上限重算（当前值不变）、
-//   `attrCap = 30`；职业轨按演示曲线（无启用行）**不升级但经验照加**；详情页 / 回执文案都断言。
+//   建一个**无曲线临时职业** `SMOKE_PROF_NOCURVE_<RUN>` → 店家建 NPC（等级 1、该职业、力量 1 /
+//   体质 5 / 精神 1 / 敏捷 6 / 魅力 0，自由点正好 10）→ 在**战役角色卡页**手动补 **300** 经验 →
+//   断言角色轨连升 2 级、上限重算（当前值不变）、`attrCap = 30`；职业轨无启用曲线行 →
+//   **不升级但经验照加**；详情页 / 回执文案都断言。
+//
+//   ⚠️ 为什么不用演示职业：批次 44（契约 §50.5）给演示职业（战士 / 法师 / 盗贼）各配了 6 级曲线，
+//   「演示职业无曲线」不再成立。§45.5 边界③（无曲线不升级）仍然要验，只能换一个**没有曲线行的自建职业**。
 //
 // 72（战斗结算触发升级 + 前端回执 + 负控）：NPC 先垫 90 经验（等级 1）→ 固定种子建战斗 → 结束战斗选
 //   「NPC 方胜」→ 结算 +15（等级差 0）→ exp 105 → **等级 1 → 2（+1 级）**；回执逐项断言 `levelsGained` / 文案。
@@ -13353,8 +13357,12 @@ const B38_72_SCENARIO_NAME = `批次38冒烟剧本B-${RUN}`
 const B38_72_CHAPTER_NAME = `批次38冒烟章节B-${RUN}`
 const B38_72_CAMPAIGN_NAME = `批次38冒烟战役B-${RUN}`
 const B38_72_MAP_NAME = `批次38冒烟地图B-${RUN}`
-/** 演示职业之一（DemoDataSeeder 幂等建「战士 / 法师 / 盗贼」；取「战士」即可，曲线表本批为空）。 */
-const B38_DEMO_PROFESSION = '战士'
+/**
+ * 第 71 条用的**无曲线临时职业名**（按 `SMOKE_*_<RUN>` 惯例；临时数据不清理，与 `SMOKE_ITEM_TYPE_<RUN>` 同一处理）。
+ *
+ * 演示职业自批次 44 起有 6 级曲线（契约 §50.5），不能再用来验「无曲线 → 职业轨不升级」（§45.5 边界③）。
+ */
+const B38_NOCURVE_PROFESSION_NAME = `SMOKE_PROF_NOCURVE_${RUN}`
 /** 固定种子（§16.3）：本条只用来满足「固定种子建战斗」，胜负是手动选的，不依赖骰值。 */
 const B38_SEED = 380038
 /**
@@ -13389,21 +13397,23 @@ const b38 = {
   playerUserId: ''
 }
 
-/** 批次 38：读演示职业定义的 `professionId`（`GET /api/professions`，登录即可）。 */
-async function b38DemoProfessionId(pageRef) {
-  const resp = await apiProbe(pageRef, '/api/professions', 'GET')
+/**
+ * 批次 38 / 44：第 71 条前置——管理员建一个**没有任何曲线行**的临时职业，返回 `professionId`。
+ *
+ * 为什么不用演示职业：批次 44（契约 §50.5）给演示职业（战士 / 法师 / 盗贼）各配了 6 级曲线
+ * （`required_exp = 100 × 等级`），`GET /api/professions` 读到的演示职业已不再是「无曲线」；
+ * 而 §45.5 边界③ 要验的正是「曲线表无启用行 → 职业轨不升级」。
+ *
+ * 新建职业默认启用、曲线表为空（§50.5 末行：管理员自建职业的曲线保持空，不录就不升级）——
+ * 正好是本条要的前置。失败信息带实测状态码 / 响应体，便于区分「权限 / 字段 / 环境」三类原因。
+ */
+async function b38CreateNoCurveProfession(pageRef, professionName) {
+  const resp = await apiProbe(pageRef, '/api/professions', 'POST', { professionName })
   must(
-    resp.status === 200 && resp.body?.code === 0,
-    `读职业定义失败：${resp.status}/${JSON.stringify(resp.body)}`
+    (resp.status === 200 || resp.status === 201) && resp.body?.code === 0 && !!resp.body?.data?.professionId,
+    `建无曲线临时职业「${professionName}」失败：${resp.status}/${JSON.stringify(resp.body)}`
   )
-  const def = (resp.body.data ?? []).find((p) => p.professionName === B38_DEMO_PROFESSION)
-  must(
-    !!def?.professionId,
-    `演示职业「${B38_DEMO_PROFESSION}」应存在（§27.5 演示定义）：实际 ${JSON.stringify(
-      (resp.body.data ?? []).map((p) => p.professionName)
-    )}`
-  )
-  return def.professionId
+  return resp.body.data.professionId
 }
 
 /** 批次 38：建一张带种族 / 职业 / 等级 / 数值的 NPC 并启用，返回 `characterId`。 */
@@ -13476,27 +13486,27 @@ async function b38SubmitExpDialog(dialog, amount, reason) {
   return body.data
 }
 
-// ---------- 第 71 条（§45.2 / §45.3 / §45.4 / §45.6 手动补发 → 连升 + 上限重算） ----------
+// ---------- 第 71 条（§45.2 / §45.3 / §45.4 / §45.5 边界③ / §45.6 手动补发 → 连升 + 上限重算） ----------
 await check(
-  '批次38：手动补发 300 经验 → 角色轨连升（level 3 / exp 300 / levelsGained 2 / attrCap 30）+ 上限重算（体力上限 3×2+敏捷=12、当前体力不变 8）+ 职业轨无曲线不升级但 professionExp=300 + NPC 详情与回执文案（§45.2 / §45.3 / §45.4 / §45.6 / D65 / D66）',
+  '批次38：手动补发 300 经验 → 角色轨连升（level 3 / exp 300 / levelsGained 2 / attrCap 30）+ 上限重算（体力上限 3×2+敏捷=12、当前体力不变 8）+ 职业轨（无曲线临时职业）不升级但 professionExp=300 + NPC 详情与回执文案（§45.2 / §45.3 / §45.4 / §45.5 边界③ / §45.6 / D65 / D66）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
 
-    // ---------- ① 管理员：种族（已知族值）+ 演示职业定义 ----------
+    // ---------- ① 管理员：种族（已知族值）+ 无曲线临时职业 ----------
     const adminSession = await b35NewSession('管理员')
     try {
       await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
       b38.raceId = await b32CreateRace(adminSession.page, B38_RACE_NAME, B38_RACE_ATTRS)
-      b38.professionId = await b38DemoProfessionId(adminSession.page)
+      b38.professionId = await b38CreateNoCurveProfession(adminSession.page, B38_NOCURVE_PROFESSION_NAME)
     } finally {
       await adminSession.context.close()
     }
     must(
       adminSession.errors.length === 0,
-      `管理员建种族 / 读职业链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
+      `管理员建种族 / 建无曲线临时职业链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
     )
-    must(!!b38.raceId && !!b38.professionId, '第 71 条前置（种族 / 演示职业）应已就绪')
+    must(!!b38.raceId && !!b38.professionId, '第 71 条前置（种族 / 无曲线临时职业）应已就绪')
 
     // ---------- ② 本轮剧本 / 章节 / 战役 / 地图 ----------
     const fresh = await b26CreateScenarioCampaignMap({
@@ -13511,7 +13521,7 @@ await check(
     b38.campaignId = fresh.campaignId
     b38.mapId = fresh.mapId
 
-    // ---------- ③ 建 NPC（等级 1 + 演示职业 + 已知数值）并放卡 ----------
+    // ---------- ③ 建 NPC（等级 1 + 无曲线临时职业 + 已知数值）并放卡 ----------
     b38.npcId = await b38CreateNpc(B38_NPC_NAME, {
       raceId: b38.raceId,
       professionId: b38.professionId,
@@ -13546,7 +13556,7 @@ await check(
         cardBefore.professionLevel === null &&
         cardBefore.professionExp === null &&
         cardBefore.professionExpToNextLevel === null,
-      `演示职业曲线表本批无启用行：职业等级 / 职业经验 / 职业下一级所需初始都应是 null：实际 ${JSON.stringify({
+      `无曲线临时职业（本次新建、未录任何曲线行）：职业等级 / 职业经验 / 职业下一级所需初始都应是 null：实际 ${JSON.stringify({
         professionId: cardBefore.professionId,
         professionLevel: cardBefore.professionLevel,
         professionExp: cardBefore.professionExp,
@@ -15199,6 +15209,319 @@ await check(
     must(adminSession.errors.length === 0, `管理员建双手武器链路不该有未捕获异常：${adminSession.errors.join(' | ')}`)
     const freshErrors = pageErrors.slice(before)
     must(freshErrors.length === 0, `手持方式这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 批次 44（契约 §50）：第 77 条
+//
+// 77（正路径 + 负控）：管理员 →「基础数据维护」→「职业曲线」页签 → 选演示职业「战士」→
+//   断言 6 行且第 1 行 requiredExp = 100 → **界面**新建临时职业 `SMOKE_PROF_<RUN>` → 给它加 2 行
+//   （等级 1 = 100 / 等级 2 = 200）→ 改第 2 行为 300 → 停用第 2 行（维护列表状态变「停用」、
+//   `GET .../level-exp` 默认列表不再返回它）→ 启用回来（默认列表恢复）。
+//   负控沿用既有判据：非管理员菜单里没有「基础数据维护」，直接敲 /admin/base-data 被守卫挡回。
+//
+// 断言分层与既有条目同一条纪律：**界面行为（下拉 / 弹窗 / 行内操作）走真浏览器**；
+// 「落库真值 / 默认列表隐藏」走 `apiProbe`（不拿提交前的 DOM 当服务端真值）。
+// 临时职业 / 曲线行**按惯例不清理**（契约 §50 没有删除端点，与 `SMOKE_ITEM_TYPE_<RUN>` 同一处理，§50.7）。
+// =====================================================================================
+
+const B44_DEMO_PROFESSION = '战士'
+const B44_TEMP_PROFESSION_NAME = `SMOKE_PROF_${RUN}`
+
+/** 打开「基础数据维护 → 职业曲线」页签，返回职业下拉（数据是异步拉的，等表格 / 下拉可见即可）。 */
+async function b44OpenCurveTab(target) {
+  await target.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+  await target.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
+  await target.locator('[data-testid="base-data-tab-curve"]').click()
+  const select = target.locator('[data-testid="curve-profession-select"]')
+  await select.waitFor({ state: 'visible', timeout: 15000 })
+  await target.locator('[data-testid="curve-table"]').waitFor({ state: 'visible', timeout: 15000 })
+  return select
+}
+
+/** 曲线表格里按「等级」列精确定位一行（整行文字会同时含经验值，不能拿行文字认等级）。 */
+function b44CurveRow(target, level) {
+  return target
+    .locator('[data-testid="curve-table"] .el-table__row')
+    .filter({ has: target.locator('[data-testid="curve-row-level"]', { hasText: new RegExp(`^${level}$`) }) })
+    .first()
+}
+
+/** 等曲线表格的行数变成 `expected`（数据是异步回读的，不拿空表当结论）。 */
+async function b44WaitCurveRowCount(target, expected, label) {
+  const deadline = Date.now() + 15000
+  let actual = -1
+  while (Date.now() < deadline) {
+    actual = await target.locator('[data-testid="curve-table"] .el-table__row').count()
+    if (actual === expected) {
+      return actual
+    }
+    await target.waitForTimeout(120)
+  }
+  throw new Error(`${label}：曲线行数应为 ${expected}，实际 ${actual}`)
+}
+
+/** 在「职业曲线」页签里经界面新增一行（等级 + 所需经验）。 */
+async function b44CreateCurveRow(target, level, requiredExp) {
+  await target.locator('[data-testid="curve-create-button"]').click()
+  const dialog = target.locator('.el-dialog').filter({ hasText: '新增曲线行' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await typeInto(dialog.locator('[data-testid="curve-form-level"] input'), String(level))
+  await typeInto(dialog.locator('[data-testid="curve-form-required-exp"] input'), String(requiredExp))
+  await dialog.locator('[data-testid="curve-submit"]').click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+}
+
+/** 在「职业曲线」页签里经界面改某一行的所需经验（等级只读，PUT 只收 requiredExp，§50.3）。 */
+async function b44EditCurveRow(target, level, requiredExp) {
+  await b44CurveRow(target, level).locator('[data-testid="curve-edit"]').click()
+  const dialog = target.locator('.el-dialog').filter({ hasText: '编辑曲线行' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  must(
+    (await dialog.locator('[data-testid="curve-level-readonly-tip"]').count()) > 0,
+    '编辑曲线行时等级应只读（PUT 只收 requiredExp，§50.3）'
+  )
+  must(
+    await dialog.locator('[data-testid="curve-form-level"] input').isDisabled(),
+    '编辑曲线行时等级输入框必须禁用（PUT 只收 requiredExp，§50.3）'
+  )
+  await typeInto(dialog.locator('[data-testid="curve-form-required-exp"] input'), String(requiredExp))
+  await dialog.locator('[data-testid="curve-submit"]').click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+}
+
+await check(
+  '批次44：管理员「基础数据维护→职业曲线」战士 6 行（第 1 行 100）→ 临时职业新增 2 行 → 改第 2 行 300 → 停用后默认列表隐藏 → 再启用；重复等级 409/40947；非管理员无入口（§50.2 / §50.3 / §50.4 / §50.6 / §50.7）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 负控（沿用既有判据）：非管理员菜单没有「基础数据维护」，直接敲 URL 被守卫挡回 ----------
+    const shopMenuText = await page.locator('.el-menu').innerText()
+    must(
+      !shopMenuText.includes('基础数据维护'),
+      `店家菜单里不该有「基础数据维护」（管理员专属）：实际 ${JSON.stringify(shopMenuText)}`
+    )
+    await page.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+    await page.waitForURL((u) => !u.pathname.startsWith('/admin'), { timeout: 15000 })
+    must(
+      !new URL(page.url()).pathname.startsWith('/admin'),
+      `店家敲 /admin/base-data 应被路由守卫挡回（不能停在管理员页）：实际 ${page.url()}`
+    )
+
+    const adminSession = await b35NewSession('管理员')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      const adminPage = adminSession.page
+
+      // ---------- ② 管理员菜单有「基础数据维护」→ 职业曲线页签 ----------
+      const menuItem = adminPage.locator('.el-menu-item').filter({ hasText: '基础数据维护' }).first()
+      await menuItem.waitFor({ state: 'visible', timeout: 15000 })
+      await menuItem.click()
+      await adminPage.waitForURL(/\/admin\/base-data$/, { timeout: 15000 })
+      const professionSelect = await b44OpenCurveTab(adminPage)
+
+      // ---------- ③ 选演示职业「战士」：6 行、按等级升序、第 1 行所需经验 100（§50.5 种子）----------
+      await pickSelectByText(adminPage, professionSelect, B44_DEMO_PROFESSION)
+      // 下拉回显是异步更新的：轮询到目标文案再断言（不拿刚点完的旧 DOM 当证据）
+      let selectedDemoText = ''
+      const demoLabelDeadline = Date.now() + 10000
+      while (Date.now() < demoLabelDeadline) {
+        selectedDemoText = ((await professionSelect.innerText().catch(() => '')) ?? '').trim()
+        if (selectedDemoText.includes(B44_DEMO_PROFESSION)) {
+          break
+        }
+        await adminPage.waitForTimeout(120)
+      }
+      must(
+        selectedDemoText.includes(B44_DEMO_PROFESSION),
+        `职业下拉选中后应显示「${B44_DEMO_PROFESSION}」：实际「${selectedDemoText}」`
+      )
+      await b44WaitCurveRowCount(adminPage, 6, `演示职业「${B44_DEMO_PROFESSION}」的曲线行数`)
+      const firstLevel = (
+        (await b44CurveRow(adminPage, 1).locator('[data-testid="curve-row-level"]').innerText()) ?? ''
+      ).trim()
+      must(firstLevel === '1', `曲线第 1 行的等级应是 1（按 professionLevel 升序）：实际「${firstLevel}」`)
+      const firstExp = (
+        (await b44CurveRow(adminPage, 1).locator('[data-testid="curve-row-required-exp"]').innerText()) ?? ''
+      ).trim()
+      must(
+        firstExp === '100',
+        `演示种子要求「战士」第 1 行 requiredExp = 100（100 × 等级，§50.5）：实际「${firstExp}」`
+      )
+
+      // 接口真值（不只 UI 行数）：种子按 §50.5 落库——**恰好 6 行**、requiredExp 依次 100..600、status 全 ENABLED
+      const demoProfessionsProbe = await apiProbe(adminPage, '/api/professions', 'GET')
+      const demoProfession = (demoProfessionsProbe.body?.data ?? []).find(
+        (p) => p.professionName === B44_DEMO_PROFESSION
+      )
+      must(
+        !!demoProfession?.professionId,
+        `演示职业「${B44_DEMO_PROFESSION}」应能从 GET /api/professions 读到：实际 ${JSON.stringify(
+          demoProfessionsProbe.body
+        )}`
+      )
+      const demoCurveProbe = await apiProbe(
+        adminPage,
+        `/api/professions/${demoProfession.professionId}/level-exp`,
+        'GET'
+      )
+      const demoCurveRows = demoCurveProbe.body?.data ?? []
+      must(
+        demoCurveRows.length === 6,
+        `演示种子应为「${B44_DEMO_PROFESSION}」落**恰好 6 行**曲线（§50.5）：实际 ${demoCurveRows.length} 行 / ${JSON.stringify(
+          demoCurveRows
+        )}`
+      )
+      must(
+        demoCurveRows.every((r, i) => r.professionLevel === i + 1 && r.requiredExp === (i + 1) * 100),
+        `演示曲线应是等级 1..6、requiredExp 依次 100/200/300/400/500/600（§50.5 ` +
+          `required_exp = 100 × 等级）：实际 ${JSON.stringify(demoCurveRows)}`
+      )
+      must(
+        demoCurveRows.every((r) => r.status === 'ENABLED'),
+        `演示曲线种子应全部启用（§50.5 status = 启用）：实际 ${JSON.stringify(demoCurveRows.map((r) => r.status))}`
+      )
+
+      // ---------- ④ 界面新建临时职业 SMOKE_PROF_<RUN>（职业页签；按惯例不清理）----------
+      await adminPage.locator('[data-testid="base-data-tab-profession"]').click()
+      await adminPage.locator('[data-testid="profession-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="profession-create-button"]').click()
+      const professionDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建职业' }).first()
+      await professionDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await professionDialog.locator('[data-testid="profession-form-name"]').fill(B44_TEMP_PROFESSION_NAME)
+      await professionDialog.locator('[data-testid="profession-submit"]').click()
+      await professionDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, B44_TEMP_PROFESSION_NAME)
+
+      // 拿临时职业的 professionId（曲线端点要用；也用于停用后的接口探针）
+      const professionsProbe = await apiProbe(adminPage, '/api/professions', 'GET')
+      const tempProfession = (professionsProbe.body?.data ?? []).find(
+        (p) => p.professionName === B44_TEMP_PROFESSION_NAME
+      )
+      must(
+        !!tempProfession?.professionId,
+        `新建的临时职业「${B44_TEMP_PROFESSION_NAME}」应能从 GET /api/professions 读到：实际 ${JSON.stringify(
+          professionsProbe.body
+        )}`
+      )
+      const tempProfessionId = tempProfession.professionId
+      const curvePath = `/api/professions/${tempProfessionId}/level-exp`
+
+      // ---------- ⑤ 曲线页签选临时职业：空曲线提示（§50.6 原文）----------
+      await b44OpenCurveTab(adminPage)
+      await pickSelectByText(adminPage, professionSelect, B44_TEMP_PROFESSION_NAME)
+      const emptyTip = adminPage.locator('[data-testid="curve-empty-tip"]')
+      await emptyTip.waitFor({ state: 'visible', timeout: 15000 })
+      const emptyText = ((await emptyTip.innerText()) ?? '').trim()
+      must(
+        emptyText.includes('该职业还没有曲线，职业轨不会升级'),
+        `没有曲线的职业应提示「该职业还没有曲线，职业轨不会升级」（§50.6）：实际「${emptyText}」`
+      )
+
+      // ---------- ⑥ 加 2 行：等级 1 = 100 / 等级 2 = 200（§50.7「加 2 行」）----------
+      await b44CreateCurveRow(adminPage, 1, 100)
+      await b44WaitCurveRowCount(adminPage, 1, '临时职业新增第 1 行后的曲线行数')
+      await b44CreateCurveRow(adminPage, 2, 200)
+      await b44WaitCurveRowCount(adminPage, 2, '临时职业新增第 2 行后的曲线行数')
+      const row1Exp = (
+        (await b44CurveRow(adminPage, 1).locator('[data-testid="curve-row-required-exp"]').innerText()) ?? ''
+      ).trim()
+      must(row1Exp === '100', `第 1 行所需经验应回显 100：实际「${row1Exp}」`)
+      const row2Exp = (
+        (await b44CurveRow(adminPage, 2).locator('[data-testid="curve-row-required-exp"]').innerText()) ?? ''
+      ).trim()
+      must(row2Exp === '200', `第 2 行所需经验应回显 200：实际「${row2Exp}」`)
+      const createdRows = (await apiProbe(adminPage, curvePath, 'GET')).body?.data ?? []
+      must(
+        createdRows.find((r) => r.professionLevel === 1)?.requiredExp === 100 &&
+          createdRows.find((r) => r.professionLevel === 2)?.requiredExp === 200,
+        `两条曲线行落库真值应是 等级 1=100 / 等级 2=200（§50.2）：实际 ${JSON.stringify(createdRows)}`
+      )
+
+      // ---------- ⑦ 负控：同等级再建一行 → 就地提示 40947（§50.4）----------
+      await adminPage.locator('[data-testid="curve-create-button"]').click()
+      const dupDialog = adminPage.locator('.el-dialog').filter({ hasText: '新增曲线行' }).first()
+      await dupDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await typeInto(dupDialog.locator('[data-testid="curve-form-level"] input'), '1')
+      await typeInto(dupDialog.locator('[data-testid="curve-form-required-exp"] input'), '999')
+      await dupDialog.locator('[data-testid="curve-submit"]').click()
+      const dupError = dupDialog.locator('[data-testid="curve-form-error"]')
+      await dupError.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {})
+      must(await dupError.isVisible(), '同等级重复新建必须就地提示（后端 409/40947），不能静默成功')
+      const dupErrorText = ((await dupError.innerText()) ?? '').trim()
+      must(dupErrorText.includes('40947'), `重复等级的提示应带错误码 40947（§50.4）：实际「${dupErrorText}」`)
+      must(await dupDialog.isVisible(), '被后端拒绝时弹窗必须还在（证明是服务端拒绝，不是前端关窗假装成功）')
+      await dupDialog.getByRole('button', { name: '取消' }).click()
+      await dupDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // ---------- ⑧ 改第 2 行为 300（PUT 只收 requiredExp）----------
+      await b44EditCurveRow(adminPage, 2, 300)
+      const row2Edited = await b27WaitRowCellText(
+        adminPage,
+        b44CurveRow(adminPage, 2).locator('[data-testid="curve-row-required-exp"]'),
+        '300'
+      )
+      must(row2Edited === '300', `编辑后第 2 行所需经验应回显 300：实际「${row2Edited}」`)
+      const afterEdit = (await apiProbe(adminPage, curvePath, 'GET')).body?.data ?? []
+      must(
+        afterEdit.find((r) => r.professionLevel === 2)?.requiredExp === 300,
+        `PUT 后第 2 行落库真值应是 300（§50.2）：实际 ${JSON.stringify(afterEdit)}`
+      )
+
+      // ---------- ⑨ 停用第 2 行：维护列表状态变「停用」；默认列表不再返回它（§50.2）----------
+      await b44CurveRow(adminPage, 2).locator('[data-testid="curve-disable"]').click()
+      await adminPage.locator('.el-message-box').getByRole('button', { name: '确认停用' }).click()
+      const disabledStatus = await b27WaitRowCellText(
+        adminPage,
+        b44CurveRow(adminPage, 2).locator('[data-testid="curve-row-status"]'),
+        '停用'
+      )
+      must(disabledStatus === '停用', `停用后维护页该行状态应是「停用」：实际「${disabledStatus}」`)
+      must(
+        await b44CurveRow(adminPage, 2).isVisible(),
+        '停用只是改状态：曲线行应仍在维护页列表里（默认列表消失 ≠ 管理列表消失）'
+      )
+      const defaultListProbe = await apiProbe(adminPage, curvePath, 'GET')
+      must(
+        !(defaultListProbe.body?.data ?? []).some((r) => r.professionLevel === 2),
+        `停用后 GET /level-exp 默认列表不该再返回第 2 行（§50.2）：实际 ${JSON.stringify(defaultListProbe.body)}`
+      )
+      const disabledListProbe = await apiProbe(adminPage, `${curvePath}?status=DISABLED`, 'GET')
+      const disabledRow = (disabledListProbe.body?.data ?? []).find((r) => r.professionLevel === 2)
+      must(
+        disabledRow?.status === 'DISABLED',
+        `停用后管理员带 status=DISABLED 应能看到第 2 行且状态 DISABLED（§50.2）：实际 ${JSON.stringify(
+          disabledListProbe.body
+        )}`
+      )
+      await adminPage.screenshot({ path: path.join(OUT, '77-profession-curve.png') })
+
+      // ---------- ⑩ 启用回来：默认列表恢复（幂等端点）----------
+      await b44CurveRow(adminPage, 2).locator('[data-testid="curve-enable"]').click()
+      await adminPage.locator('.el-message-box').getByRole('button', { name: '确认启用' }).click()
+      const enabledStatus = await b27WaitRowCellText(
+        adminPage,
+        b44CurveRow(adminPage, 2).locator('[data-testid="curve-row-status"]'),
+        '启用'
+      )
+      must(enabledStatus === '启用', `再启用后维护页该行状态应是「启用」：实际「${enabledStatus}」`)
+      const reEnabledProbe = await apiProbe(adminPage, curvePath, 'GET')
+      const reEnabledRow = (reEnabledProbe.body?.data ?? []).find((r) => r.professionLevel === 2)
+      must(
+        reEnabledRow?.status === 'ENABLED' && reEnabledRow?.requiredExp === 300,
+        `再启用后默认列表应恢复第 2 行（状态 ENABLED、经验 300，§50.2 / §50.7）：实际 ${JSON.stringify(
+          reEnabledProbe.body
+        )}`
+      )
+
+      must(adminSession.errors.length === 0, `职业曲线这条链路不该有未捕获异常：${adminSession.errors.join(' | ')}`)
+      const freshErrors = pageErrors.slice(before)
+      must(freshErrors.length === 0, `店家的负控 / 曲线链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+    } finally {
+      await adminSession.context.close()
+    }
   }
 )
 
