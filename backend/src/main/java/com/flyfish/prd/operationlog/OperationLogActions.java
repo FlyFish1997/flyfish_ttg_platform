@@ -53,8 +53,20 @@ public final class OperationLogActions {
      * 「AI 决策处置」（批次 39 / D28，契约 §46.9 第 8 条）：通过 / 打回 / 代打 / 恢复 / 异议 / 回滚
      * 都写一行。**发起决策本身不写**——请求与回执原文已经在 {@code T_AI_DECISION} 里（三段式），
      * 再抄一份就是第二个来源。
+     *
+     * 批次 45（D71，契约 §51.3 / §51.5）起这一条**还承载「自动暂停托管」与「重新开启托管」**：
+     * 字典 {@code OPERATION_ACTION} 本批**不加码值**（契约写死「字典 170 不变」），
+     * 区分方式在 `detail.action`（{@link com.flyfish.prd.ai.AiCodes#AUTO_PAUSE_ACTION} /
+     * {@link com.flyfish.prd.ai.AiCodes#AUTO_RESUME_ACTION}），`operator_id` 用
+     * {@link #SYSTEM_OPERATOR} 标「系统写入」。
      */
     public static final String AI_DECISION_REVIEW = "AI_DECISION_REVIEW";
+
+    /**
+     * 系统操作者（批次 45 / D71，契约 §51.3「操作者 = 系统」）：没有登录用户的写入
+     * （目前只有调度器的「失败自动暂停托管」）。与真实 `user_id`（32 位 UUID 去横杠）不会撞值。
+     */
+    public static final String SYSTEM_OPERATOR = "SYSTEM";
 
     /** 目标类型：AI 决策（`T_AI_DECISION.decision_id`）。 */
     public static final String TARGET_AI_DECISION = "AI_DECISION";

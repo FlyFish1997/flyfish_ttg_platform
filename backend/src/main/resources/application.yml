@@ -97,3 +97,11 @@ app:
     shared-secret: ${APP_AI_CENTER_SECRET:}
     # 决策超时（毫秒）。口径定 5 秒。
     decision-timeout-ms: ${APP_AI_CENTER_TIMEOUT_MS:5000}
+
+    # 自动轮转调度器（批次 45 / D71，契约 §51.3）。**开关不进库**：它控制的是「调度器本身」，
+    # 每个战役是否轮转看 `T_AI_CAMPAIGN_CONFIG.auto_rotation_enabled`（缺省 0 = 关）。
+    # 前置：上面的 `app.ai-center.enabled = true` 且 `base-url` 非空，否则空转（不报错）。
+    auto-rotation:
+      enabled: ${APP_AI_CENTER_AUTO_ROTATION_ENABLED:true}
+      # 每轮间隔（毫秒）。范围 **500..60000**，越界启动失败（`AiAutoRotationProperties` 校验）。
+      tick-ms: ${APP_AI_CENTER_AUTO_ROTATION_TICK_MS:3000}

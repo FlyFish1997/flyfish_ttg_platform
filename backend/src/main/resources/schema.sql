@@ -10,6 +10,8 @@ create table if not exists public.t_ai_campaign_config (
     config_id varchar(32) not null,
     campaign_id varchar(32),
     ai_enabled int,
+    auto_rotation_enabled int,
+    auto_rotation_interval_seconds int,
     note varchar(200),
     created_at timestamp,
     updated_at timestamp,
@@ -22,6 +24,8 @@ comment on table public.t_ai_campaign_config is '战役 AI 托管配置（每个
 comment on column public.t_ai_campaign_config.config_id is '配置ID';
 comment on column public.t_ai_campaign_config.campaign_id is '所属战役（存战役表的 campaign_id；一个战役最多一行，唯一）';
 comment on column public.t_ai_campaign_config.ai_enabled is '是否开启 AI 托管：0 未开启 / 1 已开启（未开启时不能请求 AI 决策，40941）';
+comment on column public.t_ai_campaign_config.auto_rotation_enabled is '是否开启自动轮转：0 关 / 1 开（仅在 ai_enabled = 1 时生效；缺省 0 = 关；批次 45 / 契约 §51.4）';
+comment on column public.t_ai_campaign_config.auto_rotation_interval_seconds is '自动轮转间隔秒数（非战斗叙事两次发起之间的最小间隔；范围 1..60，缺省 3；批次 45 / 契约 §51.4）';
 comment on column public.t_ai_campaign_config.note is '备注（主持人自由填写）';
 comment on column public.t_ai_campaign_config.created_at is '创建时间';
 comment on column public.t_ai_campaign_config.updated_at is '最后修改时间';

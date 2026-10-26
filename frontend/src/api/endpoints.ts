@@ -1434,10 +1434,19 @@ export const tradeApi = {
 export const aiApi = {
   // ---------- 托管配置（整体替换）----------
 
-  /** 读托管配置 + 审核策略：`{aiEnabled, note, rules[], aiCenterEnabled}`。 */
+  /**
+   * 读托管配置 + 审核策略 + 自动轮转两字段 + `lastAutoPause`（系统自动暂停记录，无则 `null`）。
+   *
+   * 批次 45（契约 §51.5）：**不新增端点**，只在既有响应上扩字段；`lastAutoPause` 取最近一条
+   * 系统操作者写入的暂停日志。
+   */
   config: (campaignId: string) => http.get<AiConfigView>(`/api/campaigns/${campaignId}/ai/config`),
 
-  /** 保存（**整体替换**）：`rules` 里没有的旧规则会被删除；规则唯一键 `(scopeType, scopeValue)`。 */
+  /**
+   * 保存（**整体替换**）：`rules` 里没有的旧规则会被删除；规则唯一键 `(scopeType, scopeValue)`。
+   * 批次 45 起同时整体替换 `autoRotationEnabled` / `autoRotationIntervalSeconds`（缺省 `false` / `3`），
+   * 所以只想改轮转时也要把 `aiEnabled` / `note` / `rules` 按当前值回传。
+   */
   saveConfig: (campaignId: string, body: AiConfigSaveRequest) =>
     http.put<AiConfigView>(`/api/campaigns/${campaignId}/ai/config`, body),
 

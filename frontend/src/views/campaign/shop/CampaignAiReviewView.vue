@@ -32,6 +32,10 @@ import CopyableIdText from '../../../components/common/CopyableIdText.vue'
  *
  * 页面判据（冒烟第 73/74 条）：详情抽屉必须同时显示**请求原文 / 回执原文 / 理由 / 台词 / 倒计时**，
  * 并提供通过 / 打回 / 代打 / 恢复 / 回滚入口。
+ *
+ * 批次 45（契约 §51.6）追加：调度器失败自动暂停托管后，本页顶部出现「托管已被系统自动暂停」横幅
+ * （错误码 / 时间 / 简述）与「重新开启托管」按钮；横幅判据是 `aiEnabled = 0` 且 `lastAutoPause != null`
+ * （冒烟第 78 条）。
  */
 const route = useRoute()
 const router = useRouter()
@@ -241,7 +245,8 @@ async function loadAll(): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
-  await Promise.all([loadList(), loadOptions()])
+  // 批次 45：刷新时连托管配置一起重读——「自动暂停」横幅就是靠 config 的 aiEnabled / lastAutoPause 判的
+  await Promise.all([loadList(), loadOptions(), loadConfig()])
 }
 
 async function openDetail(row: AiDecisionView): Promise<void> {
@@ -471,6 +476,67 @@ async function submitTrigger(): Promise<void> {
 /** 配置弹窗（本页只读展示托管是否开启，改配置在战役详情页的「AI 托管」弹窗）。 */
 const config = ref<AiConfigView | null>(null)
 
+/**
+ * 批次 45（契约 §51.3 / §51.6）：失败策略 = **自动暂停该战役托管**（不在本页重试、不自动恢复）。
+ *
+ * 横幅条件：`aiEnabled = false` **且** `lastAutoPause != null`（后端取最近一条系统写入的暂停日志）。
+ * 只有这一种情况显示「已被系统自动暂停」，并把错误码 / 时间 / 简述给主持人看。
+ */
+const autoPaused = computed(
+  // `!= null` 而不是 `!== null`：旧后端没有该字段（undefined）时也按「无暂停记录」处理
+  () => config.value !== null && config.value.aiEnabled !== true && config.value.lastAutoPause != null
+)
+const autoPause = computed(() => config.value?.lastAutoPause ?? null)
+
+/** 横幅错误码的处置提示（三种失败码来自契约 §51.3，口径同 §46.6）。 */
+function autoPauseHint(code: number | null | undefined): string {
+  switch (code) {
+    case 50200:
+      return 'AI 中心不可用（连接失败）'
+    case 50201:
+      return 'AI 中心决策超时'
+    case 50202:
+      return 'AI 回执不合协议'
+    default:
+      return ''
+  }
+}
+
+/**
+ * 「重新开启托管」：走既有 `PUT /ai/config`（**整体替换**）。
+ *
+ * 注意两字段与规则 / 备注都要按当前配置回传——只把 `aiEnabled` 置 1 会把自动轮转与审核策略一起清掉。
+ */
+async function doReopenHosting(): Promise<void> {
+  const current = config.value
+  if (!current) {
+    return
+  }
+  acting.value = true
+  errorText.value = ''
+  try {
+    const saved = await aiApi.saveConfig(campaignId.value, {
+      aiEnabled: true,
+      autoRotationEnabled: current.autoRotationEnabled === true,
+      autoRotationIntervalSeconds: current.autoRotationIntervalSeconds ?? 3,
+      note: current.note ?? '',
+      rules: (current.rules ?? []).map((rule) => ({
+        scopeType: rule.scopeType,
+        scopeValue: rule.scopeValue,
+        autoApprove: rule.autoApprove === true,
+        note: rule.note ?? null
+      }))
+    })
+    config.value = saved
+    ElMessage.success('已重新开启 AI 托管（自动轮转与审核策略保持原设置）')
+    await loadList()
+  } catch (e) {
+    fail(e)
+  } finally {
+    acting.value = false
+  }
+}
+
 async function loadConfig(): Promise<void> {
   try {
     config.value = await aiApi.config(campaignId.value)
@@ -553,8 +619,33 @@ function prettyJson(raw: string | null): string {
         </div>
       </template>
 
+      <!-- 批次 45（契约 §51.3 / §51.6）：后端调度器失败 → 自动暂停托管 → 顶部横幅 + 重新开启入口 -->
+      <el-alert v-if="autoPaused" data-testid="ai-review-auto-paused" type="error" :closable="false" class="alert">
+        <template #title>托管已被系统自动暂停</template>
+        <div class="auto-pause-line">
+          错误码
+          <el-tag type="danger" size="small" data-testid="ai-review-auto-pause-code">{{ autoPause?.errorCode }}</el-tag>
+          <span data-testid="ai-review-auto-pause-hint">{{ autoPauseHint(autoPause?.errorCode) }}</span>
+          · 时间 <span data-testid="ai-review-auto-pause-at">{{ fmtDateTime(autoPause?.at) }}</span>
+        </div>
+        <div class="auto-pause-line" data-testid="ai-review-auto-pause-detail">{{ autoPause?.detail || '（无简述）' }}</div>
+        <div class="auto-pause-line">
+          <el-button
+            type="primary"
+            size="small"
+            :loading="acting"
+            data-testid="ai-review-reopen-hosting"
+            @click="doReopenHosting"
+          >
+            重新开启托管
+          </el-button>
+          <el-text size="small" type="info">
+            失败后不会自动恢复、不重试队列：主持人重新开启后才能继续（§51.3）。
+          </el-text>
+        </div>
+      </el-alert>
       <el-alert
-        v-if="config && !config.aiEnabled"
+        v-else-if="config && !config.aiEnabled"
         data-testid="ai-review-disabled"
         type="warning"
         :closable="false"
@@ -877,6 +968,11 @@ function prettyJson(raw: string | null): string {
 }
 .alert {
   margin-bottom: 12px;
+}
+.auto-pause-line {
+  margin-top: 4px;
+  line-height: 1.7;
+  word-break: break-all;
 }
 .note {
   display: block;

@@ -20,6 +20,8 @@ import com.flyfish.prd.character.CharacterRepository;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.operationlog.OperationLogActions;
+import com.flyfish.prd.operationlog.OperationLogEntity;
+import com.flyfish.prd.operationlog.OperationLogRepository;
 import com.flyfish.prd.operationlog.OperationLogService;
 import com.flyfish.prd.position.CharacterStaminaStore;
 import com.flyfish.prd.security.Roles;
@@ -60,6 +62,16 @@ import java.util.Set;
  * - **§47.4 `legalActions` 取值范围**：战斗内给 `MOVE.allowedCells`（可见格 ∩ 可通行 ∩ 无占位 ∩
  *   `move_cost ≤ 当前体力` ∩ ≠当前格）、`ATTACK.targets / damageKinds / itemIds / skillIds`、
  *   `USE_ITEM.items / targets` 的真实取值；战斗外清单不变（只有 `SAY` / `NARRATE` / `END_TURN`）。
+ *
+ * # 批次 45（D71，契约 §51）在这份实现上的增量
+ *
+ * - `PUT ai/config` 增 `autoRotationEnabled` / `autoRotationIntervalSeconds`（整体替换，缺省
+ *   `false` / 3，越界 `40000`；应用层校验第 67 条），`GET ai/config` 额外回 `lastAutoPause`；
+ * - 新增**内部发起路径** {@link #autoTrigger}：无登录用户（不做归属校验）、其余与
+ *   {@link #trigger} 同一条路径；失败**不抛**而是返回带 errorCode / decisionId 的结果，
+ *   由 {@code AiAutoRotationService} 决定「失败自动暂停托管」（§51.3）。
+ *   把失败处理放在调用方，是为了让「该次决策行写库」与「暂停 + 系统操作日志」在
+ *   **同一个事务**里提交，同时保持手工发起端点原有语义（`trigger` 仍抛异常、行保持 `FAILED`）。
  */
 @Service
 public class AiDecisionService {
@@ -80,6 +92,8 @@ public class AiDecisionService {
     /** 体力读写的唯一实现（`position/CharacterStaminaStore`，Lead 裁定 Q2）；AI 侧只读当前值。 */
     private final CharacterStaminaStore staminaStore;
     private final OperationLogService operationLogService;
+    /** 只读：批次 45 的 `GET ai/config.lastAutoPause` 要取该战役最近一条系统暂停日志（契约 §51.5）。 */
+    private final OperationLogRepository operationLogRepository;
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
     /**
@@ -109,6 +123,7 @@ public class AiDecisionService {
                              AiSnapshotBuilder snapshotBuilder,
                              CharacterStaminaStore staminaStore,
                              OperationLogService operationLogService,
+                             OperationLogRepository operationLogRepository,
                              UserRepository userRepository,
                              ObjectMapper objectMapper,
                              org.springframework.transaction.PlatformTransactionManager transactionManager) {
@@ -127,6 +142,7 @@ public class AiDecisionService {
         this.snapshotBuilder = snapshotBuilder;
         this.staminaStore = staminaStore;
         this.operationLogService = operationLogService;
+        this.operationLogRepository = operationLogRepository;
         this.userRepository = userRepository;
         this.objectMapper = objectMapper;
         this.executeTransaction = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
@@ -149,8 +165,13 @@ public class AiDecisionService {
         if (request == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "请求体不能为空");
         }
+        // 批次 45（契约 §51.4 / §51.5；应用层校验第 67 条）：整体替换语义下先校验再写，
+        // 缺省 = false / 3；开关只收 0 / 1、间隔只收 1..60，越界一律 40000。
+        boolean autoRotationEnabled = autoRotationEnabledOf(request.autoRotationEnabled());
+        int autoRotationIntervalSeconds = autoRotationIntervalOf(request.autoRotationIntervalSeconds());
         AiCampaignConfigEntity config = configRepository.findByCampaignId(campaign.getCampaignId())
                 .orElseGet(AiCampaignConfigEntity::new);
+        boolean wasAiEnabled = Integer.valueOf(1).equals(config.getAiEnabled());
         LocalDateTime now = LocalDateTime.now();
         if (config.getConfigId() == null) {
             config.setConfigId(UserService.newId());
@@ -158,14 +179,78 @@ public class AiDecisionService {
             config.setCreatedAt(now);
         }
         config.setAiEnabled(Boolean.TRUE.equals(request.aiEnabled()) ? 1 : 0);
+        config.setAutoRotationEnabled(autoRotationEnabled ? 1 : 0);
+        config.setAutoRotationIntervalSeconds(autoRotationIntervalSeconds);
         config.setNote(trimTo(request.note(), 200));
         config.setUpdatedAt(now);
         configRepository.save(config);
         replaceRules(campaign.getCampaignId(), request.rules(), now);
+        // 批次 45 / §51.3：主持人重新开启托管 = **恢复动作**，要写日志。是否叫「恢复」由
+        // 「本次把 ai_enabled 从 0 打开、且此前有过系统暂停日志」判定（多算一次只读查询，
+        // 换来审计里能一眼分出「首次开启」与「被系统暂停后恢复」）。
+        String action = !wasAiEnabled
+                && Boolean.TRUE.equals(request.aiEnabled())
+                && findLastAutoPause(campaign.getCampaignId()) != null
+                ? AiCodes.AUTO_RESUME_ACTION : "config_update";
         operationLogService.record(userId, OperationLogActions.AI_DECISION_REVIEW,
                 OperationLogActions.TARGET_CAMPAIGN, campaign.getCampaignId(),
-                detail("aiConfig", request.aiEnabled(), "rules", request.rules() == null ? 0 : request.rules().size()));
+                detail("action", action,
+                        "aiConfig", request.aiEnabled(),
+                        "autoRotationEnabled", autoRotationEnabled,
+                        "autoRotationIntervalSeconds", autoRotationIntervalSeconds,
+                        "rules", request.rules() == null ? 0 : request.rules().size()));
         return configView(campaign.getCampaignId());
+    }
+
+    /**
+     * 应用层校验第 67 条的**开关**一半（契约 §51.4）：只收 `0` / `1`（或 JSON 布尔），
+     * 缺省 = `false`（`null`）；其余（`2` / `"x"` / 小数）→ `40000`。
+     */
+    private static boolean autoRotationEnabledOf(Object raw) {
+        if (raw == null) {
+            return false;
+        }
+        if (raw instanceof Boolean flag) {
+            return flag;
+        }
+        Integer numeric = strictIntegerOrNull(raw);
+        if (numeric != null && (numeric == 0 || numeric == 1)) {
+            return numeric == 1;
+        }
+        throw new BizException(ErrorCode.PARAM_INVALID,
+                "autoRotationEnabled 只接受 0 / 1（或 true / false），收到 " + raw);
+    }
+
+    /**
+     * 应用层校验第 67 条的**间隔**一半（契约 §51.4）：缺省 = 3，只收整数 1..60；
+     * 非整数 / 越界 → `40000`。
+     */
+    private static int autoRotationIntervalOf(Object raw) {
+        if (raw == null) {
+            return AiCodes.DEFAULT_AUTO_ROTATION_INTERVAL_SECONDS;
+        }
+        Integer numeric = strictIntegerOrNull(raw);
+        if (numeric == null
+                || numeric < AiCodes.MIN_AUTO_ROTATION_INTERVAL_SECONDS
+                || numeric > AiCodes.MAX_AUTO_ROTATION_INTERVAL_SECONDS) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "autoRotationIntervalSeconds 只接受 "
+                            + AiCodes.MIN_AUTO_ROTATION_INTERVAL_SECONDS + ".."
+                            + AiCodes.MAX_AUTO_ROTATION_INTERVAL_SECONDS + " 的整数，收到 " + raw);
+        }
+        return numeric;
+    }
+
+    /** 严格整数解析（只给上面的入参校验用）：整数值的 `Number` 才算，字符串 / 小数 → `null`。 */
+    private static Integer strictIntegerOrNull(Object raw) {
+        if (!(raw instanceof Number number)) {
+            return null;
+        }
+        double numeric = number.doubleValue();
+        if (Double.isInfinite(numeric) || numeric != Math.rint(numeric)) {
+            return null;
+        }
+        return (int) numeric;
     }
 
     private void replaceRules(String campaignId, List<AiDtos.RuleRequest> rules, LocalDateTime now) {
@@ -226,8 +311,58 @@ public class AiDecisionService {
                 .map(rule -> new AiDtos.RuleView(rule.getScopeType(), rule.getScopeValue(),
                         Integer.valueOf(1).equals(rule.getAutoApprove()), rule.getNote()))
                 .toList();
+        // 批次 45 / §51.5：两列可空 → 读侧归一（关 / 3），与 PUT 的缺省语义一致。
+        boolean autoRotationEnabled = config != null
+                && Integer.valueOf(1).equals(config.getAutoRotationEnabled());
+        int interval = config == null || config.getAutoRotationIntervalSeconds() == null
+                ? AiCodes.DEFAULT_AUTO_ROTATION_INTERVAL_SECONDS
+                : config.getAutoRotationIntervalSeconds();
         return new AiDtos.ConfigView(config != null && Integer.valueOf(1).equals(config.getAiEnabled()),
-                config == null ? null : config.getNote(), rules, aiCenterClient.isConfigured());
+                autoRotationEnabled, interval,
+                config == null ? null : config.getNote(), rules, aiCenterClient.isConfigured(),
+                findLastAutoPause(campaignId));
+    }
+
+    /**
+     * 该战役**最近一条由系统写入的暂停日志**（批次 45 / 契约 §51.5 的 `lastAutoPause`）。
+     *
+     * 判据固定三层：`target_type = CAMPAIGN` + 该战役 + `operator_id = SYSTEM`（系统写入）
+     * + `action_type = AI_DECISION_REVIEW`（复用既有字典码值），再按 `detail.action =
+     * auto_pause` 过滤——因为同一个 action_type 也承载「主持人恢复」与「托管配置变更」。
+     * 无则 `null`（前端据此不显示横幅）。
+     */
+    private AiDtos.AutoPauseView findLastAutoPause(String campaignId) {
+        List<OperationLogEntity> rows =
+                operationLogRepository.findByTargetTypeAndTargetIdAndOperatorIdAndActionTypeOrderByCreatedAtDesc(
+                        OperationLogActions.TARGET_CAMPAIGN, campaignId,
+                        OperationLogActions.SYSTEM_OPERATOR, OperationLogActions.AI_DECISION_REVIEW);
+        for (OperationLogEntity row : rows) {
+            Map<String, Object> detail = parseJsonObject(row.getDetail());
+            if (!AiCodes.AUTO_PAUSE_ACTION.equals(stringOf(detail.get("action")))) {
+                continue;
+            }
+            return new AiDtos.AutoPauseView(integerOrNull(detail.get("errorCode")),
+                    row.getCreatedAt(), stringOf(detail.get("reason")));
+        }
+        return null;
+    }
+
+    /** 日志 `detail` 文本 → JSON 对象；不可解析按空表（只影响展示，不影响业务）。 */
+    private Map<String, Object> parseJsonObject(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            Object parsed = objectMapper.readValue(json, Object.class);
+            if (parsed instanceof Map<?, ?> map) {
+                Map<String, Object> typed = new LinkedHashMap<>();
+                map.forEach((key, value) -> typed.put(String.valueOf(key), value));
+                return typed;
+            }
+        } catch (RuntimeException ignored) {
+            // 历史 / 手工写的日志可能不是 JSON：按空处理
+        }
+        return Map.of();
     }
 
     // ============================================================ 人格绑定
@@ -306,15 +441,120 @@ public class AiDecisionService {
     }
 
     /**
+     * **自动轮转的内部发起路径**（批次 45 / D71，契约 §51.2 / §51.3）——与 {@link #trigger}
+     * 同一条路径（同一套感知快照、合法动作、审核策略、自动通过与待审窗口），区别只有三点：
+     *
+     * 1. **没有登录用户**：不做「归属店家」校验（调度器不是人），但硬前置一个不少——
+     *    NPC 卡主必须是该战役店家、人格必须已绑定、战斗必须属于该战役且进行中、
+     *    待审闸门与「托管已开启」照旧；
+     * 2. **失败不抛异常**：`BizException`（含 AI 中心 `50200` / `50201` / `50202`）转成
+     *    {@link AutoAttempt} 结果返回，该次决策行保持 `FAILED`；
+     * 3. 失败结果带上 `decisionId` / `characterId` / `errorCode` / 原因，供调用方写
+     *    「失败自动暂停托管」的系统操作日志（契约 §51.3）。
+     *
+     * 为什么不让它抛异常：调度器要在**同一事务**里完成「行落库 + `ai_enabled = 0` + 写日志」，
+     * 抛出去会经过 `noRollbackFor` 的例外名单，容易和「回滚该次失败行」混在一起；返回结果
+     * 最简单、也最容易在测试里断言。
+     */
+    @Transactional(noRollbackFor = BizException.class)
+    public AutoAttempt autoTrigger(String campaignId, String characterId, String battleId, Integer roundNo) {
+        CampaignEntity campaign;
+        CharacterEntity character;
+        try {
+            campaign = requireCampaign(campaignId);
+            character = characterId == null ? null : characterRepository.findById(characterId).orElse(null);
+            if (character == null) {
+                return AutoAttempt.failure(null, characterId,
+                        ErrorCode.CHARACTER_NOT_FOUND.code(), "角色卡不存在：" + characterId);
+            }
+            if (!CharacterKinds.NPC.equals(character.getCharacterKind())) {
+                return AutoAttempt.failure(null, characterId,
+                        ErrorCode.PARAM_INVALID.code(), "AI 托管只对 NPC 角色卡发起决策");
+            }
+            if (!Objects.equals(character.getUserId(), campaign.getShopId())) {
+                return AutoAttempt.failure(null, characterId,
+                        ErrorCode.NOT_OWNER.code(), "NPC 的卡主不是该战役的店家");
+            }
+            if (character.getPersonaId() == null || character.getPersonaId().isBlank()) {
+                return AutoAttempt.failure(null, characterId,
+                        ErrorCode.PARAM_INVALID.code(), "这张 NPC 还没有绑定人格（personaId 为空）");
+            }
+            pendingGuard.suspendExpired(campaignId);
+            pendingGuard.requireClear(campaignId);
+            requireAiEnabled(campaignId);
+        } catch (BizException e) {
+            // 前置不满足（待审闸门 / 托管已关 / 战役不存在）：按「本次失败」返回，不暂停托管
+            // （只有 AI 中心类错误才暂停，调用方按 errorCode 判）。
+            return AutoAttempt.failure(null, characterId, e.errorCode().code(), e.getMessage());
+        }
+        try {
+            BattleEntity battle = null;
+            if (battleId != null && !battleId.isBlank()) {
+                battle = battleRepository.findById(battleId)
+                        .orElseThrow(() -> new BizException(ErrorCode.BATTLE_NOT_FOUND));
+                if (!battle.getCampaignId().equals(campaignId)) {
+                    throw new BizException(ErrorCode.BATTLE_NOT_FOUND, "这场战斗不属于该战役");
+                }
+                if (!BattleStatuses.ONGOING.equals(battle.getStatus())) {
+                    throw new BizException(ErrorCode.BATTLE_ENDED);
+                }
+            }
+            Integer resolvedRoundNo = roundNo != null ? roundNo
+                    : (battle == null ? null : battle.getRoundNo());
+            String requestId = UserService.newId();
+            List<Map<String, Object>> legalActions =
+                    legalActions(campaign.getCampaignId(), character, battle);
+            AiDecisionEntity decision = prepareAttempt(requestId, 1, campaign, character, battle,
+                    resolvedRoundNo, null, legalActions);
+            try {
+                return AutoAttempt.success(exchangeAttempt(decision, campaign, character,
+                        requestId, 1, legalActions));
+            } catch (BizException e) {
+                markFailed(decision);
+                return AutoAttempt.failure(decision.getDecisionId(), characterId,
+                        e.errorCode().code(), e.getMessage());
+            }
+        } catch (BizException e) {
+            // 战斗 / 组装阶段的失败：没有落行（或行已在上面处理），同样不暂停托管。
+            return AutoAttempt.failure(null, characterId, e.errorCode().code(), e.getMessage());
+        }
+    }
+
+    /** 一次自动发起的尝试结果（契约 §51.3 的失败处理需要 `decisionId` 与 `errorCode`）。 */
+    public record AutoAttempt(boolean ok, String decisionId, String characterId,
+                              Integer errorCode, String message) {
+
+        static AutoAttempt success(AiDecisionEntity decision) {
+            return new AutoAttempt(true, decision.getDecisionId(), decision.getCharacterId(), null, null);
+        }
+
+        static AutoAttempt failure(String decisionId, String characterId, Integer errorCode, String message) {
+            return new AutoAttempt(false, decisionId, characterId, errorCode, message);
+        }
+    }
+
+    /**
      * 发起一次尝试：先落行（{@code FAILED}），调用 AI 中心，成功后按审核策略置「待审」或直接执行。
      *
      * 批次 40 / §47.3：回执校验（含 `params` 越界）在**置待审之前**；不合法时抛 `50202`，
      * 本次尝试保持落库时的 `FAILED`（`trigger` / `reject` 都标了 `noRollbackFor = BizException`）。
+     *
+     * 批次 45 拆成两步（{@link #prepareAttempt} + {@link #exchangeAttempt}）：自动轮转要在
+     * 「落行之后、出站之前」失败时仍知道那一行的 `decisionId`（§51.3 的日志要带它）。
      */
     private AiDecisionEntity requestAttempt(String requestId, int attemptNo, CampaignEntity campaign,
                                             CharacterEntity character, BattleEntity battle,
                                             Integer roundNo, String feedback) {
         List<Map<String, Object>> legalActions = legalActions(campaign.getCampaignId(), character, battle);
+        AiDecisionEntity decision = prepareAttempt(requestId, attemptNo, campaign, character, battle,
+                roundNo, feedback, legalActions);
+        return exchangeAttempt(decision, campaign, character, requestId, attemptNo, legalActions);
+    }
+
+    /** 组装请求原文并**落一行 `FAILED`**（在出站之前；契约 §46.3「先落占位行」）。 */
+    private AiDecisionEntity prepareAttempt(String requestId, int attemptNo, CampaignEntity campaign,
+                                            CharacterEntity character, BattleEntity battle, Integer roundNo,
+                                            String feedback, List<Map<String, Object>> legalActions) {
         String mapId = battle == null ? null : battle.getMapId();
         Map<String, Object> snapshot = snapshotBuilder.snapshot(campaign.getCampaignId(),
                 character.getCharacterId(), mapId,
@@ -354,7 +594,14 @@ public class AiDecisionService {
         decision.setCreatedAt(now);
         decision.setUpdatedAt(now);
         decisionRepository.saveAndFlush(decision);
+        return decision;
+    }
 
+    /** 出站调用 + 回执校验 + 审核策略落定（落行之后的那一半；失败时该行保持 `FAILED`）。 */
+    private AiDecisionEntity exchangeAttempt(AiDecisionEntity decision, CampaignEntity campaign,
+                                             CharacterEntity character, String requestId, int attemptNo,
+                                             List<Map<String, Object>> legalActions) {
+        LocalDateTime now = decision.getCreatedAt();
         String rawResponse = aiCenterClient.requestDecision(decision.getRequestPayload());
         Map<String, Object> response = aiCenterClient.parseResponse(rawResponse);
         validateResponse(response, requestId, attemptNo, legalActions);
@@ -385,6 +632,13 @@ public class AiDecisionService {
         }
         decisionRepository.save(decision);
         return decision;
+    }
+
+    /** 自动发起失败：把该次尝试显式落成 `FAILED`（§51.3「该次决策行（若已落）置 FAILED」）。 */
+    private void markFailed(AiDecisionEntity decision) {
+        decision.setStatus(AiCodes.FAILED);
+        decision.setUpdatedAt(LocalDateTime.now());
+        decisionRepository.save(decision);
     }
 
     /**

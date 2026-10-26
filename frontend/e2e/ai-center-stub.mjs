@@ -23,6 +23,12 @@
  * - `actionType = 'SAY'`（后端 `legalActions` 永远含 `SAY` / `NARRATE` / `END_TURN`，合法）；
  * - `requestId` / `attemptNo` 用请求里的值（这是本协议最容易被写错的一条）；
  * - `dialogueText` 带一个固定前缀 + 请求摘要，`reason` 固定一句话；其余字段按协议给齐。
+ *
+ * 批次 45（契约 §51.7）追加两个**控制端点**（只给冒烟用，不属于 AI 中心协议，不参与后端约定）：
+ * - `POST /__control/fail-next`：让**下一次** `/v1/decisions` 返回 HTTP 500（只失败一次，之后恢复）；
+ * - `POST /__control/reset`：清掉上面攒下的「失败一次」次数（失败用例收尾 / 重复运行）。
+ * 两者都回 `{code:'OK', ...}`；失败的请求也会记进 `requests`（`failed: true` / `actionType: null`），
+ * 冒烟可据此断言「后端调度器确实发起了那次失败的调用」。
  */
 import http from 'node:http'
 import { appendFileSync, mkdirSync } from 'node:fs'
@@ -87,6 +93,8 @@ export async function startAiCenterStub(options = {}) {
   const logPath = options.logPath ?? resolveLogPath()
   mkdirSync(path.dirname(logPath), { recursive: true })
   const requests = []
+  /** 批次 45：还欠几次「下一次决策请求返回 500」（`POST /__control/fail-next` 加、失败一次减）。 */
+  let failNextCount = 0
 
   const log = (line) => {
     try {
@@ -99,6 +107,21 @@ export async function startAiCenterStub(options = {}) {
   const server = http.createServer((req, res) => {
     void (async () => {
       const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+
+      // ---------- 批次 45（契约 §51.7）：控制端点（不参与 AI 中心协议，只给冒烟用） ----------
+      if (req.method === 'POST' && pathname === '/__control/fail-next') {
+        failNextCount += 1
+        log(`CONTROL fail-next → 下一次 /v1/decisions 回 500（已排队 ${failNextCount} 次）`)
+        sendJson(res, 200, { code: 'OK', action: 'fail-next', failNext: failNextCount })
+        return
+      }
+      if (req.method === 'POST' && pathname === '/__control/reset') {
+        failNextCount = 0
+        log('CONTROL reset → 清空 fail-next 计数')
+        sendJson(res, 200, { code: 'OK', action: 'reset', failNext: 0 })
+        return
+      }
+
       if (req.method !== 'POST' || pathname !== '/v1/decisions') {
         log(`IGNORE ${req.method} ${pathname}`)
         sendJson(res, 404, { code: 'NOT_FOUND', message: `stub AI 中心只实现 POST /v1/decisions，收到 ${req.method} ${pathname}` })
@@ -118,6 +141,31 @@ export async function startAiCenterStub(options = {}) {
       const legalActions = Array.isArray(payload?.legalActions) ? payload.legalActions : []
       const legalTypes = legalActions.map((a) => a?.actionType).filter(Boolean)
       const actionType = legalTypes.includes('SAY') ? 'SAY' : legalTypes[0] ?? 'END_TURN'
+      // 批次 45：控制端点设的「失败一次」优先于正常回包（后端会按网络/回执失败处理 → 自动暂停托管）。
+      if (failNextCount > 0) {
+        failNextCount -= 1
+        const failedEntry = {
+          method: req.method,
+          path: pathname,
+          requestId,
+          attemptNo,
+          feedback: payload?.feedback ?? null,
+          secret: req.headers['x-ai-center-secret'] ?? '',
+          protocol: req.headers['x-ai-center-protocol'] ?? '',
+          actionType: null,
+          response: null,
+          failed: true
+        }
+        requests.push(failedEntry)
+        log(
+          `FAIL_NEXT requestId=${requestId} attemptNo=${attemptNo} → 500（控制端点设定的一次失败；剩余 ${failNextCount}）`
+        )
+        sendJson(res, 500, {
+          code: 'STUB_FAIL_NEXT',
+          message: 'stub AI 中心：POST /__control/fail-next 设定的一次失败'
+        })
+        return
+      }
       // 协议 §6：回执必须原样回显 requestId / attemptNo；actionType 必须是 legalActions 里的一项。
       const response = {
         protocolVersion: PROTOCOL_VERSION,

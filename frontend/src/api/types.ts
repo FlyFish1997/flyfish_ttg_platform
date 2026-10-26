@@ -1702,21 +1702,51 @@ export interface AiRuleView {
 }
 
 /**
+ * 最近一次**由系统写入**的「托管自动暂停」记录（`GET /ai/config` 的 `lastAutoPause`，契约 §51.5）。
+ *
+ * 不是新表：取该战役最近一条系统操作者写入的暂停 `T_OPERATION_LOG`；无则整字段为 `null`。
+ * 前端只用它展示「托管已被系统自动暂停」横幅（错误码 / 时间 / 简述），判定仍在后端。
+ */
+export interface AiAutoPauseView {
+  /** 失败错误码：`50200` 连接失败 / `50201` 超时 / `50202` 回执非法（契约 §51.3）。 */
+  errorCode: number
+  /** 暂停发生时间（服务端本地时间字符串）。 */
+  at: string | null
+  /** 系统写入的**简述文本**（失败原因，如「AI 中心不可用」）；错误码单独在 `errorCode`（§51.5）。 */
+  detail: string | null
+}
+
+/**
  * 战役托管配置（`ConfigView`）。
  *
  * `aiEnabled` 是**战役开关**；`aiCenterEnabled` 是**后端配置项**（`app.ai-center`）是否就绪——
  * 后者为 `false` 时发起决策一律 `40941`，与战役开关无关。
+ * 批次 45（契约 §51.5）加 `autoRotationEnabled` / `autoRotationIntervalSeconds` 两字段（表只加 2 列），
+ * `GET` 额外返回 `lastAutoPause`（系统自动暂停的原因，前端展示用）。
  */
 export interface AiConfigView {
   aiEnabled: boolean | null
+  /** 自动轮转开关（缺省 `false` = 关，§51.4）。 */
+  autoRotationEnabled: boolean
+  /** 自动轮转间隔秒数 **1..60**（缺省 3，§51.4）。 */
+  autoRotationIntervalSeconds: number
   note: string | null
   rules: AiRuleView[]
   aiCenterEnabled: boolean
+  /** 最近一次系统自动暂停；无记录时 `null`（恢复托管后仍可能返回上一条历史暂停，前端只在 `aiEnabled = false` 时展示横幅）。 */
+  lastAutoPause: AiAutoPauseView | null
 }
 
-/** 保存托管配置的请求体（整体替换）：规则唯一键 `(scopeType, scopeValue)`。 */
+/**
+ * 保存托管配置的请求体（**整体替换**）：规则唯一键 `(scopeType, scopeValue)`。
+ *
+ * 批次 45 起带上自动轮转两字段（契约 §51.5）；缺省 = `false` / `3`，所以**老调用方**
+ * 不传也合法，但会把轮转**关掉**（整体替换的语义）。
+ */
 export interface AiConfigSaveRequest {
   aiEnabled: boolean
+  autoRotationEnabled?: boolean
+  autoRotationIntervalSeconds?: number
   note?: string | null
   rules: { scopeType: string; scopeValue: string; autoApprove?: boolean | null; note?: string | null }[]
 }

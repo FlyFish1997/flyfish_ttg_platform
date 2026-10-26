@@ -15525,6 +15525,322 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 45（契约 §51）：第 78 条
+//
+// 78（正路径 + 失败暂停 + 恢复）：店家 → 新建战役（放进一张**已绑定人格**的 NPC 卡）→
+//   战役详情「AI 托管」弹窗里开启托管 + 开启自动轮转（间隔 **1** 秒）并保存（PUT 整体替换）→
+//   **不点任何发起按钮**，轮询 ≤15 秒等待审队列出现一条新决策（`decisionId` + `PENDING_REVIEW`，
+//   且 stub 侧新增请求的 `requestId` 与它一致 = 调度器发起，不是人工触发）→
+//   让 stub 进入「失败一次」模式（`POST /__control/fail-next`）→ 通过掉当前待审以解除闸门 →
+//   等下一 tick（≤15 秒）→ 断言 `GET config.aiEnabled = false` 且 `lastAutoPause.errorCode ∈
+//   {50200,50201,50202}`、队列页出现「托管已被系统自动暂停」横幅（错误码 / 时间 / 简述）与
+//   「重新开启托管」按钮 → 点按钮恢复（保留自动轮转两字段）→ 再用弹窗关闭自动轮转（避免残留轮转）。
+//
+// 造数纪律：轮转开关 / 间隔 / 保存都走**真界面**；「服务端真值」走 `apiProbe`（不拿提交前的 DOM 当证据）；
+// stub 的失败模式只能走控制端点（AI 中心协议本身没有失败开关，§51.7 原文就要求用 stub 控制端点）。
+// =====================================================================================
+
+const B45_SCENARIO_NAME = `批次45冒烟剧本-${RUN}`
+const B45_CHAPTER_NAME = `批次45冒烟章节-${RUN}`
+const B45_CAMPAIGN_NAME = `批次45冒烟战役-${RUN}`
+const B45_MAP_NAME = `批次45冒烟地图-${RUN}`
+
+/** 调 stub 的批次 45 控制端点（`fail-next` / `reset`）：不属于 AI 中心协议，只给冒烟用。 */
+async function b45StubControl(action) {
+  const url = `${aiStub.url}/__control/${action}`
+  const resp = await fetch(url, { method: 'POST' })
+  const body = await resp.json()
+  must(
+    resp.status === 200 && body?.code === 'OK',
+    `stub 控制端点 /__control/${action} 应成功：${resp.status}/${JSON.stringify(body)}`
+  )
+  return body
+}
+
+/** 轮询 `GET /ai/config` 直到 `predicate(data)` 为真或超时（默认 ≤15 秒），返回命中的 data。 */
+async function b45WaitConfig(campaignId, predicate, label, timeout = 15000) {
+  const path = `/api/campaigns/${campaignId}/ai/config`
+  const deadline = Date.now() + timeout
+  let last = null
+  while (Date.now() < deadline) {
+    const probe = await apiProbe(page, path, 'GET')
+    last = probe.body?.data ?? null
+    if (last && predicate(last)) {
+      return last
+    }
+    await page.waitForTimeout(300)
+  }
+  throw new Error(`${label}：${timeout}ms 内未等到（最后读到 ${JSON.stringify(last)}）`)
+}
+
+/** 轮询本战役决策列表，直到出现满足 `predicate` 的一条（调度器是后台任务，冒烟只能等）。 */
+async function b45WaitDecision(campaignId, predicate, label, timeout = 15000) {
+  const path = `/api/campaigns/${campaignId}/ai/decisions`
+  const deadline = Date.now() + timeout
+  let last = []
+  while (Date.now() < deadline) {
+    const probe = await apiProbe(page, path, 'GET')
+    last = probe.body?.data ?? []
+    const hit = last.find(predicate)
+    if (hit) {
+      return hit
+    }
+    await page.waitForTimeout(300)
+  }
+  throw new Error(`${label}：${timeout}ms 内未等到（最后读到 ${JSON.stringify(last)}）`)
+}
+
+await check(
+  '批次45：AI 托管「自动轮转」开启（间隔 1 秒）→ 不点发起按钮也出现新待审决策 → stub 失败一次后自动暂停托管 → 队列横幅（错误码/时间/简述）+ 重新开启 → 收尾关闭轮转（§51.2 / §51.5 / §51.6 / §51.7）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    try {
+      must(!!b39.npcId, '第 78 条前置：第 73 条应已建好并绑定人格的 NPC（本条复用它的卡与人格）')
+
+      // ---------- ① 新战役：不碰第 73/74 条那场「有未结束战斗」的战役（有战斗时调度器走战斗内分支）----------
+      const fresh = await b26CreateScenarioCampaignMap({
+        scenarioName: B45_SCENARIO_NAME,
+        chapterName: B45_CHAPTER_NAME,
+        campaignName: B45_CAMPAIGN_NAME,
+        mapName: B45_MAP_NAME,
+        rowCount: 3,
+        colCount: 4
+      })
+      must(!!fresh.campaignId, `第 78 条战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+      const campaignId = fresh.campaignId
+      await b31PlaceCard(page, campaignId, b39.npcId, '第 78 条自动轮转 NPC')
+      const configPath = `/api/campaigns/${campaignId}/ai/config`
+      const decisionsPath = `/api/campaigns/${campaignId}/ai/decisions`
+
+      const baseline = await apiProbe(page, decisionsPath, 'GET')
+      must(
+        baseline.body?.code === 0 && (baseline.body.data ?? []).length === 0,
+        `新战役在开启轮转前不应有决策（调度器效果必须可归因）：${baseline.status}/${JSON.stringify(baseline.body)}`
+      )
+      const stubCallsBefore = aiStub.requests.length
+
+      // ---------- ② 界面：AI 托管弹窗 → 开托管 + 开自动轮转（间隔 1 秒）→ 保存（整体替换）----------
+      await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+      await page.locator('[data-testid="campaign-ai-config"]').waitFor({ state: 'visible', timeout: 20000 })
+      await page.locator('[data-testid="campaign-ai-config"]').click()
+      const configDialog = page.locator('[data-testid="ai-config-dialog"]')
+      await configDialog.waitFor({ state: 'visible', timeout: 20000 })
+      const intervalInput = configDialog.locator('[data-testid="ai-config-auto-rotation-interval"] input')
+      await intervalInput.waitFor({ state: 'visible', timeout: 20000 })
+      const enabledSwitch = configDialog.locator('[data-testid="ai-config-enabled"]')
+      if (!(await enabledSwitch.evaluate((el) => el.classList.contains('is-checked')))) {
+        await enabledSwitch.click()
+      }
+      const rotationSwitch = configDialog.locator('[data-testid="ai-config-auto-rotation"]')
+      if (!(await rotationSwitch.evaluate((el) => el.classList.contains('is-checked')))) {
+        await rotationSwitch.click()
+      }
+      must(
+        await rotationSwitch.evaluate((el) => el.classList.contains('is-checked')),
+        '「自动轮转」开关点开后应是选中态'
+      )
+      await typeInto(intervalInput, '1')
+      await intervalInput.press('Tab')
+      const intervalText = (await intervalInput.inputValue()).trim()
+      must(
+        intervalText === '1',
+        `轮转间隔输入框应回显 1 秒（1..60，缺省 3，§51.6）：实际「${intervalText}」`
+      )
+      const savePromise = page.waitForResponse(
+        (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === configPath
+      )
+      await configDialog.locator('[data-testid="ai-config-save"]').click()
+      const saveResp = await savePromise
+      const saveBody = await saveResp.json()
+      must(
+        saveResp.status() === 200 && saveBody?.code === 0,
+        `保存托管配置应成功：${saveResp.status()}/${JSON.stringify(saveBody)}`
+      )
+      const savedConfig = saveBody.data
+      must(savedConfig?.aiEnabled === true, `保存后应回 aiEnabled=true：实际 ${JSON.stringify(savedConfig)}`)
+      must(
+        savedConfig?.autoRotationEnabled === true && savedConfig?.autoRotationIntervalSeconds === 1,
+        `保存后应回「自动轮转开启 + 间隔 1」（§51.5 两字段，PUT 整体替换）：实际 ${JSON.stringify(savedConfig)}`
+      )
+      const configHint = await b35WaitText(
+        page,
+        page.locator('[data-testid="ai-config-hint"]'),
+        '自动轮转',
+        '自动轮转保存回执'
+      )
+      must(configHint.includes('自动轮转已开启'), `保存回执应说明自动轮转已开启：实际「${configHint}」`)
+      await configDialog.locator('.el-dialog__footer').getByRole('button', { name: '关闭' }).click()
+      await configDialog.waitFor({ state: 'hidden', timeout: 20000 })
+
+      // ---------- ③ 不点发起按钮：等调度器自己发起（≤15 秒）----------
+      const autoDecision = await b45WaitDecision(
+        campaignId,
+        (d) => d?.status === 'PENDING_REVIEW' && typeof d.decisionId === 'string' && d.decisionId.length > 0,
+        '开启自动轮转后应出现新的待审决策（不点任何发起按钮）'
+      )
+      must(
+        typeof autoDecision.requestId === 'string' && autoDecision.requestId.length > 0,
+        `自动发起的新决策应带 requestId（stub 侧可按它归因）：实际 ${JSON.stringify(autoDecision)}`
+      )
+      // stub 侧真值：轮转开启后 stub 收到新调用，且新决策的 requestId 就来自那次调用
+      const newCalls = aiStub.requests.slice(stubCallsBefore)
+      must(
+        newCalls.length >= 1,
+        `开启自动轮转后 stub 应收到新的决策请求（调度器发起）：实际新增 ${newCalls.length} 次`
+      )
+      must(
+        newCalls.some((r) => r.requestId === autoDecision.requestId),
+        `新决策的 requestId 应出现在 stub 新增调用里（归因到调度器，非人工触发）：stub=${JSON.stringify(
+          newCalls.map((r) => r.requestId)
+        )} / decision=${autoDecision.requestId}`
+      )
+
+      // 界面侧：待审队列默认筛「待审」，应能看到这条新决策（不拿接口列表代替界面）
+      await page.goto(`${BASE}/campaigns/${campaignId}/ai-review`, { waitUntil: 'domcontentloaded' })
+      await page.locator('[data-testid="ai-review-page"]').waitFor({ state: 'visible', timeout: 20000 })
+      await page.locator('[data-testid="ai-review-table"]').waitFor({ state: 'visible', timeout: 20000 })
+      const autoRow = page
+        .locator('[data-testid="ai-review-table"] .el-table__row')
+        .filter({ hasText: B39_NPC_NAME })
+        .first()
+      await autoRow.waitFor({ state: 'visible', timeout: 20000 })
+      must(
+        ((await autoRow.innerText()) ?? '').includes('待审'),
+        `待审队列应显示调度器新发起的决策（状态「待审」）：实际「${await autoRow.innerText()}」`
+      )
+
+      // ---------- ④ 失败路径：stub 失败一次 → 下一 tick 自动暂停托管 ----------
+      // 先挂「失败一次」：此刻还有待审决策，调度器会按 §51.2 闸门跳过，所以它不会被提前消费。
+      const failNext = await b45StubControl('fail-next')
+      must(failNext.failNext === 1, `stub 的 fail-next 应排队 1 次：实际 ${JSON.stringify(failNext)}`)
+      // 通过掉这条待审 → 解除待审窗口，让下一 tick 真正发起（否则调度器永远跳过，失败模式消费不到）
+      const cleared = await b31Ok(
+        page,
+        `${decisionsPath}/${autoDecision.decisionId}/approve`,
+        'POST',
+        undefined,
+        '通过自动轮转产生的待审决策（解除待审窗口）'
+      )
+      must(cleared.status === 'EXECUTED', `待审决策应通过并执行（SAY 叙事）：实际 ${JSON.stringify(cleared.status)}`)
+
+      const pausedConfig = await b45WaitConfig(
+        campaignId,
+        (c) => c.aiEnabled === false && c.lastAutoPause !== null,
+        '失败一次后托管应被自动暂停（aiEnabled=false + lastAutoPause 非空）'
+      )
+      const pause = pausedConfig.lastAutoPause
+      must(
+        [50200, 50201, 50202].includes(pause.errorCode),
+        `lastAutoPause.errorCode 应是 50200/50201/50202 之一（§51.3 失败策略）：实际 ${JSON.stringify(pause)}`
+      )
+      must(
+        typeof pause.at === 'string' && pause.at.length > 0 && !Number.isNaN(new Date(pause.at).getTime()),
+        `lastAutoPause.at 应是可解析的时间：实际 ${JSON.stringify(pause.at)}`
+      )
+      must(
+        typeof pause.detail === 'string' && pause.detail.length > 0,
+        `lastAutoPause.detail 应是非空简述（§51.5：错误码单独在 errorCode 字段）：实际 ${JSON.stringify(pause.detail)}`
+      )
+      must(
+        pausedConfig.autoRotationEnabled === true,
+        `失败暂停只关 aiEnabled、不改自动轮转开关（§51.3 恢复仍可保留轮转）：实际 ${JSON.stringify(pausedConfig)}`
+      )
+      // stub 侧真值：失败那次请求确实打到 stub（否则 502xx 无从谈起）
+      const failedCalls = aiStub.requests.filter((r) => r.failed === true)
+      must(
+        failedCalls.length >= 1,
+        `stub 应记录到「失败一次」那次决策请求（failed=true）：实际 ${JSON.stringify(
+          aiStub.requests.map((r) => ({ requestId: r.requestId, failed: r.failed === true }))
+        )}`
+      )
+
+      // ---------- ⑤ 队列页横幅：错误码 / 时间 / 简述 + 「重新开启托管」----------
+      await page.goto(`${BASE}/campaigns/${campaignId}/ai-review`, { waitUntil: 'domcontentloaded' })
+      await page.locator('[data-testid="ai-review-page"]').waitFor({ state: 'visible', timeout: 20000 })
+      const banner = page.locator('[data-testid="ai-review-auto-paused"]')
+      await banner.waitFor({ state: 'visible', timeout: 20000 })
+      const bannerText = ((await banner.innerText()) ?? '').replace(/\s+/g, ' ')
+      must(
+        bannerText.includes('托管已被系统自动暂停'),
+        `横幅标题应是「托管已被系统自动暂停」（§51.6）：实际「${bannerText}」`
+      )
+      must(bannerText.includes(String(pause.errorCode)), `横幅应显示错误码 ${pause.errorCode}：实际「${bannerText}」`)
+      must(
+        ((await page.locator('[data-testid="ai-review-auto-pause-at"]').innerText()) ?? '').trim() !== '—',
+        '横幅应显示暂停时间（不是空占位）'
+      )
+      const pauseDetailText = ((await page.locator('[data-testid="ai-review-auto-pause-detail"]').innerText()) ?? '').trim()
+      must(
+        pauseDetailText.length > 0 && pauseDetailText !== '（无简述）',
+        `横幅应显示系统写入的简述：实际「${pauseDetailText}」`
+      )
+      must(
+        (await page.locator('[data-testid="ai-review-disabled"]').count()) === 0,
+        '「已被系统自动暂停」横幅应替代普通「未开启托管」提示（不应同时出现两条）'
+      )
+      const reopenButton = page.locator('[data-testid="ai-review-reopen-hosting"]')
+      must(await reopenButton.isVisible(), '暂停横幅应提供「重新开启托管」按钮')
+      await page.screenshot({ path: path.join(OUT, '78-auto-paused-banner.png') })
+
+      // ---------- ⑥ 重新开启托管（横幅按钮）→ 保留自动轮转；再关掉自动轮转收尾 ----------
+      const reopenPromise = page.waitForResponse(
+        (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === configPath
+      )
+      await reopenButton.click()
+      const reopenResp = await reopenPromise
+      const reopenBody = await reopenResp.json()
+      must(
+        reopenResp.status() === 200 && reopenBody?.code === 0 && reopenBody?.data?.aiEnabled === true,
+        `「重新开启托管」应走 PUT config 并回 aiEnabled=true（§51.6）：${reopenResp.status()}/${JSON.stringify(
+          reopenBody
+        )}`
+      )
+      must(
+        reopenBody.data.autoRotationEnabled === true && reopenBody.data.autoRotationIntervalSeconds === 1,
+        `重新开启时必须保留自动轮转两字段（PUT 整体替换）：实际 ${JSON.stringify(reopenBody.data)}`
+      )
+      await banner.waitFor({ state: 'hidden', timeout: 20000 })
+
+      // 收尾：关掉自动轮转（经弹窗保存），避免残留轮转影响后续条目 / 重复运行（§51.7 末条）
+      await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+      await page.locator('[data-testid="campaign-ai-config"]').waitFor({ state: 'visible', timeout: 20000 })
+      await page.locator('[data-testid="campaign-ai-config"]').click()
+      const closeDialog = page.locator('[data-testid="ai-config-dialog"]')
+      await closeDialog.waitFor({ state: 'visible', timeout: 20000 })
+      const rotationSwitch2 = closeDialog.locator('[data-testid="ai-config-auto-rotation"]')
+      await rotationSwitch2.waitFor({ state: 'visible', timeout: 20000 })
+      if (await rotationSwitch2.evaluate((el) => el.classList.contains('is-checked'))) {
+        await rotationSwitch2.click()
+      }
+      const offPromise = page.waitForResponse(
+        (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === configPath
+      )
+      await closeDialog.locator('[data-testid="ai-config-save"]').click()
+      const offResp = await offPromise
+      const offBody = await offResp.json()
+      must(
+        offResp.status() === 200 && offBody?.code === 0,
+        `关闭自动轮转的保存应成功：${offResp.status()}/${JSON.stringify(offBody)}`
+      )
+      must(
+        offBody.data.aiEnabled === true && offBody.data.autoRotationEnabled === false,
+        `收尾应「托管保持开启、自动轮转关闭」（§51.7 末条）：实际 ${JSON.stringify(offBody.data)}`
+      )
+      await closeDialog.locator('.el-dialog__footer').getByRole('button', { name: '关闭' }).click()
+      await closeDialog.waitFor({ state: 'hidden', timeout: 20000 })
+
+      const freshErrors = pageErrors.slice(before)
+      must(freshErrors.length === 0, `自动轮转这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+      await page.screenshot({ path: path.join(OUT, '78-auto-rotation.png') })
+    } finally {
+      // 「失败一次」是 stub 的进程内状态：本条结束清零，避免残留影响后续条目 / 重复运行
+      await b45StubControl('reset').catch(() => {})
+    }
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

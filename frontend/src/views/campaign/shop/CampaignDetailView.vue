@@ -634,20 +634,27 @@ function doCancelCampaign(): void {
   )
 }
 
-// ---------- AI 托管配置弹窗（契约 §46.8，批次 39 · D28）----------
+// ---------- AI 托管配置弹窗（契约 §46.8，批次 39 · D28；批次 45 加自动轮转）----------
 //
-// 口径（契约 §46.7 / 业务规则 §18.2）：
+// 口径（契约 §46.7 / 业务规则 §18.2 / §51.2 / §51.6）：
 // 1. **默认全审**：本弹窗里没勾的类别 / NPC 都仍要人审；
 // 2. 审核粒度 = 内容类别 + 指定 NPC **叠加**，两者同时命中时**指定 NPC 优先**；
 // 3. 保存 = **整体替换**（`rules` 里没有的旧规则被后端删除），所以这里只按当前勾选重建；
-// 4. `aiEnabled` 是战役开关；`aiCenterEnabled` 是**后端配置项**（`app.ai-center`）是否就绪，只读展示。
+// 4. `aiEnabled` 是战役开关；`aiCenterEnabled` 是**后端配置项**（`app.ai-center`）是否就绪，只读展示；
+// 5. **自动轮转**（批次 45 · §51.6）也是整体替换的一部分：开关 + 间隔秒数 1..60（缺省 3），
+//    关掉 = 不自动发起（主持人仍可手动发起）；开着时由后端调度器按 §51.2 规则发起。
 const aiConfigVisible = ref(false)
 const aiConfigLoading = ref(false)
 const aiConfigSaving = ref(false)
 const aiConfigError = ref('')
 const aiConfigHint = ref('')
 const aiConfig = ref<AiConfigView | null>(null)
-const aiConfigForm = reactive<{ aiEnabled: boolean; note: string }>({ aiEnabled: false, note: '' })
+const aiConfigForm = reactive<{
+  aiEnabled: boolean
+  autoRotationEnabled: boolean
+  autoRotationIntervalSeconds: number
+  note: string
+}>({ aiEnabled: false, autoRotationEnabled: false, autoRotationIntervalSeconds: 3, note: '' })
 /** 内容类别自动通过（只保存勾上的；未勾 = 仍人审）。元素 = 字典 `AI_ACTION_TYPE` 码值。 */
 const aiActionRules = ref<string[]>([])
 /** 指定 NPC 自动通过（`characterId` 列表）。 */
@@ -659,6 +666,10 @@ const aiActionItems = computed(() => dict.items('AI_ACTION_TYPE'))
 /** 从后端配置视图还原表单（保存成功后也用它回填，保证「显示 = 库里的」）。 */
 function fillAiConfigForm(config: AiConfigView): void {
   aiConfigForm.aiEnabled = config.aiEnabled === true
+  // 旧库 / 旧后端没有这两字段时按契约缺省值兜底（false / 3）
+  aiConfigForm.autoRotationEnabled = config.autoRotationEnabled === true
+  const interval = Number(config.autoRotationIntervalSeconds)
+  aiConfigForm.autoRotationIntervalSeconds = Number.isFinite(interval) && interval >= 1 && interval <= 60 ? interval : 3
   aiConfigForm.note = config.note ?? ''
   const actionRules: Record<string, boolean> = {}
   const npcRules: string[] = []
@@ -715,12 +726,18 @@ async function saveAiConfig(): Promise<void> {
   try {
     const saved = await aiApi.saveConfig(campaignId.value, {
       aiEnabled: aiConfigForm.aiEnabled,
+      // 批次 45（§51.5）：PUT 是整体替换，这两字段不传就等于关轮转 / 回到缺省 3 秒
+      autoRotationEnabled: aiConfigForm.autoRotationEnabled,
+      autoRotationIntervalSeconds: aiConfigForm.autoRotationIntervalSeconds,
       note: aiConfigForm.note.trim(),
       rules
     })
     aiConfig.value = saved
     fillAiConfigForm(saved)
-    aiConfigHint.value = `已保存：托管${saved.aiEnabled ? '已开启' : '已关闭'}，审核规则 ${saved.rules?.length ?? 0} 条（整体替换）`
+    aiConfigHint.value =
+      `已保存：托管${saved.aiEnabled ? '已开启' : '已关闭'}，` +
+      `自动轮转${saved.autoRotationEnabled ? `已开启（每 ${saved.autoRotationIntervalSeconds} 秒）` : '已关闭'}，` +
+      `审核规则 ${saved.rules?.length ?? 0} 条（整体替换）`
     ElMessage.success(aiConfigHint.value)
   } catch (e) {
     aiConfigError.value = errText(e)
@@ -1258,6 +1275,27 @@ watch(
           <el-switch v-model="aiConfigForm.aiEnabled" data-testid="ai-config-enabled" />
           <el-text size="small" type="info" class="tip">
             关闭时发起决策一律 40941；打开后回执仍默认落待审（除非下面命中自动通过规则）。
+          </el-text>
+        </el-form-item>
+        <!-- 批次 45（契约 §51.6）：自动轮转开关 + 间隔秒数（1..60，缺省 3）；由后端调度器发起，不是前端轮询 -->
+        <el-form-item label="自动轮转">
+          <el-switch v-model="aiConfigForm.autoRotationEnabled" data-testid="ai-config-auto-rotation" />
+          <el-text size="small" type="info" class="tip">
+            开启后由后端定时调度器按「战斗内当前行动者 / 非战斗按 NPC 轮转」自动发起决策（§51.2）；
+            关闭 = 只接受手动「发起 AI 决策」。
+          </el-text>
+        </el-form-item>
+        <el-form-item label="轮转间隔（秒）">
+          <el-input-number
+            v-model="aiConfigForm.autoRotationIntervalSeconds"
+            :min="1"
+            :max="60"
+            :step="1"
+            step-strictly
+            data-testid="ai-config-auto-rotation-interval"
+          />
+          <el-text size="small" type="info" class="tip">
+            取值 1..60（缺省 3）：距最近一条非战斗决策达到该秒数才轮下一次；失败会自动暂停托管（§51.3）。
           </el-text>
         </el-form-item>
         <el-form-item label="备注">

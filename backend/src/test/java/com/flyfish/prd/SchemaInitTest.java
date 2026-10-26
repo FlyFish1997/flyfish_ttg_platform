@@ -2717,6 +2717,8 @@ class SchemaInitTest {
      * `T_AI_DECISION` 33 + `T_AI_NARRATIVE_MESSAGE` 12 = 65 字段，加 `T_CHARACTER.persona_id` 1 列
      * → 613 + 66 = **679**（表 50 + 4 = **54**）。
      * 批次 43（契约 §49.2）：`T_ITEM.hand_hold_mode` 1 列 → 679 + 1 = **680**（表仍 **54**）。
+     * 批次 45（D71，契约 §51.4）：`T_AI_CAMPAIGN_CONFIG` 加 `auto_rotation_enabled` +
+     * `auto_rotation_interval_seconds` 2 列 → 680 + 2 = **682**（表仍 **54**；字典 170 不变）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -2726,7 +2728,34 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(680);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(682);
+    }
+
+    /**
+     * 批次 45（D71，契约 §51.4）：`T_AI_CAMPAIGN_CONFIG` 的两列**真的建出来**、
+     * 且表注释 + 11 列注释逐字落库。
+     *
+     * 新列的注释是口径的一部分（「仅在 ai_enabled = 1 时生效」「范围 1..60，缺省 3」），
+     * 设计源没写默认值——默认值是应用层语义，靠注释与 §51.5 的 PUT 缺省值对齐；
+     * 所以这里逐字核对注释，比只数字段多守一层。列顺序 = 设计源顺序（两列插在 ai_enabled 之后）。
+     */
+    @Test
+    void batch45AiCampaignConfigAutoRotationColumnsAndCommentsLanded() {
+        assertThat(tableExists("T_AI_CAMPAIGN_CONFIG")).isTrue();
+        assertIntegerColumn("T_AI_CAMPAIGN_CONFIG", "AUTO_ROTATION_ENABLED");
+        assertIntegerColumn("T_AI_CAMPAIGN_CONFIG", "AUTO_ROTATION_INTERVAL_SECONDS");
+        assertThat(columnRemarks("T_AI_CAMPAIGN_CONFIG")).containsExactly(
+                "配置ID",
+                "所属战役（存战役表的 campaign_id；一个战役最多一行，唯一）",
+                "是否开启 AI 托管：0 未开启 / 1 已开启（未开启时不能请求 AI 决策，40941）",
+                "是否开启自动轮转：0 关 / 1 开（仅在 ai_enabled = 1 时生效；缺省 0 = 关；批次 45 / 契约 §51.4）",
+                "自动轮转间隔秒数（非战斗叙事两次发起之间的最小间隔；范围 1..60，缺省 3；批次 45 / 契约 §51.4）",
+                "备注（主持人自由填写）",
+                "创建时间",
+                "最后修改时间",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
     }
 
     @Test
