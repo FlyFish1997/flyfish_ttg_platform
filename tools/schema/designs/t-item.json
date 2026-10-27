@@ -17,6 +17,7 @@
     { "name": "hand_hold_mode", "desc": "手持方式：单手 / 双手（仅武器填写，其余留空；取字典 HAND_HOLD_MODE；双手武器占两个手部槽；批次 43 / 契约 §49）", "type": "字符型", "length": 64 },
     { "name": "stackable", "desc": "是否可以堆叠：0 不可 / 1 可", "type": "整型" },
     { "name": "is_currency", "desc": "是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）", "type": "整型" },
+    { "name": "first_strike", "desc": "必然先手：0 不声明 / 1 必然先手（角色已装备该物品时先手排序排前；批次 47 / 契约 §52）", "type": "整型" },
     { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）", "type": "字符型", "length": 64 },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },

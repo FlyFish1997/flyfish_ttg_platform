@@ -21,19 +21,16 @@ package com.flyfish.prd.battle;
  * `T_ITEM.weapon_damage` 取值（空手按 0），不再经过这个 record 的 `weaponModifier`。
  * 该字段保持 0 只服务**仍无来源**的算式（例如 `SKILL_DAMAGE` 的武器修正一项，§44.7 效力边界 ⑤
  * 要求技能公式一字不改），不是「忘了接」。
+ *
+ * 批次 47（契约 §52）起「**必然先手**」也不再是这里的占位布尔：四路来源（天赋 / 技能 / 物品 /
+ * 本场增益）已由 {@link BattleService#hasGuaranteedInitiative} 直接查询落实（§52.3），
+ * 原来的 `GUARANTEED_INITIATIVE_SOURCE_AVAILABLE = false` 已**删除**——留着它只会让
+ * 「本批恒走第 2 步」的旧口径继续骗人。目标减免里的 `DEFENSE` 同样不进本 record：
+ * 它和 `DAMAGE_REDUCTION` 一起从目标格读（§52.4 / {@code BattleService.CellBonus}）。
  */
 public record BattleModifiers(int talentModifier, int weaponModifier, int itemModifier,
                               int skillBaseDamage, int targetDamageReduction) {
 
     /** 本批的唯一取值：全 0。 */
     public static final BattleModifiers ZERO = new BattleModifiers(0, 0, 0, 0, 0);
-
-    /**
-     * 「**必然先手**」的来源是否存在。
-     *
-     * 先手第 1 步要查**天赋 / 技能 / 物品 / 增益 / 特殊情况**里有没有「必然先手」，
-     * 而这五个来源里前四个的模块本批都不做、增益（Q-70）连定义都没有 →
-     * **本批恒走第 2 步（五项属性逐项比较）**，分支留位（开工清单 §3.2 + 契约 §16.1 注）。
-     */
-    public static final boolean GUARANTEED_INITIATIVE_SOURCE_AVAILABLE = false;
 }

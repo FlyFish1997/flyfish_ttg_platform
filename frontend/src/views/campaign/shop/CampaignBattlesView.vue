@@ -102,6 +102,13 @@ const buffModifier = ref<number | undefined>(undefined)
 const buffSourceType = ref('')
 const buffSourceId = ref('')
 const buffRounds = ref<number | undefined>(undefined)
+/**
+ * 必然先手（批次 47 · §52.2 / §52.5）：0 = 不声明（缺省）/ 1 = 声明。
+ *
+ * 只在本场 `remainingRounds > 0` 的增益行上生效，而且**先手重算**时才计入顺序（§52.10：
+ * 先手结算发生在战斗开始时，中途施加不自动重排）。
+ */
+const buffFirstStrike = ref(0)
 
 // ---------- 批次 32 · §39：使用物品 / 施放技能（actionType = ITEM_USE / SKILL_CAST） ----------
 /** 物品定义（`GET /api/items`，默认只返回启用项）：给「治疗量」「物品名」做映射，本视图不带名称 / 治疗量。 */
@@ -342,6 +349,11 @@ function fmtModifier(v: number | null | undefined): string {
     return '—'
   }
   return v > 0 ? `+${v}` : String(v)
+}
+
+/** 必然先手（批次 47 · §52.2）归一：后端按 0/1 返回，同时容忍 `true` / `null` / 缺字段。 */
+function isFirstStrikeOn(v: number | boolean | null | undefined): boolean {
+  return v === true || v === 1
 }
 
 // ---------- 批次 32 · §39：物品 / 技能行动面板的派生数据 ----------
@@ -702,7 +714,8 @@ async function doWeaponDamage(): Promise<void> {
 }
 
 
-/** 增益列表行（目标 / 属性 / 修正值 / 来源 / 剩余回合；`remainingRounds = 0` 标注「已失效」）。 */
+/** 增益列表行（目标 / 属性 / 修正值 / 来源 / 剩余回合；`remainingRounds = 0` 标注「已失效」）。
+ *  批次 47（§52.6）：列表展示「先手」标记（`firstStrike = 1`）。 */
 const buffViews = computed(() =>
   buffs.value.map((b) => ({
     ...b,
@@ -712,7 +725,9 @@ const buffViews = computed(() =>
     sourceLabel: `${dict.label('BATTLE_BUFF_SOURCE', b.sourceType) || b.sourceType} · ${b.sourceId}`,
     roundsLabel: b.remainingRounds > 0 ? String(b.remainingRounds) : `${b.remainingRounds}（已失效）`,
     // §38.4 第 2 条：0 回合的行**保留但不生效**，所以「生效中」按 > 0 判
-    effective: b.remainingRounds > 0
+    effective: b.remainingRounds > 0,
+    /** 必然先手（§52.2）：只影响先手重算，与属性修正无关。 */
+    firstStrikeOn: isFirstStrikeOn(b.firstStrike)
   }))
 )
 
@@ -1219,16 +1234,21 @@ async function doApplyBuff(): Promise<void> {
       modifierValue: buffModifier.value as number,
       sourceType: buffSourceType.value,
       sourceId: buffSourceId.value.trim(),
-      remainingRounds: buffRounds.value as number
+      remainingRounds: buffRounds.value as number,
+      // 批次 47（§52.2 / §52.5）：只收 0 / 1；1 时该参战者在**先手重算**里进入「必然先手」组
+      firstStrike: buffFirstStrike.value === 1 ? 1 : 0
     })
     ElMessage.success(
       `增益已施加：${created.characterName ?? created.campaignCharacterId} ` +
         `${dict.label('CHAR_ATTR', created.attrCode) || created.attrCode} ${fmtModifier(created.modifierValue)}，` +
-        `剩余 ${created.remainingRounds} 回合`
+        `剩余 ${created.remainingRounds} 回合` +
+        (isFirstStrikeOn(created.firstStrike) ? '（必然先手）' : '')
     )
     buffModifier.value = undefined
     buffSourceId.value = ''
     buffRounds.value = undefined
+    // 必然先手恢复缺省关：避免下一条增益被无意打上「必然先手」
+    buffFirstStrike.value = 0
     await loadBuffs()
   })
 }
@@ -1823,8 +1843,9 @@ watch(
 
       <el-text size="small" type="info" class="hint">
         增益 = <b>目标参战者 + 五项属性之一 + 修正值 + 来源（技能 / 物品）+ 剩余回合</b>；
-        每次「下一回合」全体减 1，<b>减到 0 即不生效但行保留</b>（§38.4）。本批<b>由店家手动施加</b>，
-        不做技能施放 / 物品使用（§38.1 → 待办 D53）。
+        每次「下一回合」全体减 1，<b>减到 0 即不生效但行保留</b>（§38.4）。批次 47 起可另勾
+        <b>「必然先手」</b>（§52.2 / 第 4 路）：只影响<b>先手重算</b>，不参与属性修正。
+        本批<b>由店家手动施加</b>，不做技能施放 / 物品使用（§38.1 → 待办 D53）。
       </el-text>
 
       <el-table :data="buffViews" border data-testid="bt-buffs">
@@ -1846,6 +1867,15 @@ watch(
         <el-table-column label="来源" min-width="260">
           <template #default="{ row }">
             <span data-testid="bt-buff-source">{{ row.sourceLabel }}</span>
+          </template>
+        </el-table-column>
+        <!-- 批次 47（§52.2 / §52.6）：必然先手标记（只影响先手重算，不改属性修正） -->
+        <el-table-column label="先手" width="80">
+          <template #default="{ row }">
+            <el-tag v-if="row.firstStrikeOn" size="small" type="warning" data-testid="bt-buff-first-strike">
+              先手
+            </el-tag>
+            <span v-else data-testid="bt-buff-first-strike">—</span>
           </template>
         </el-table-column>
         <el-table-column label="剩余回合" width="130">
@@ -1934,6 +1964,15 @@ watch(
           data-testid="bt-buff-form-rounds"
           placeholder="剩余回合 1~99"
         />
+        <!-- 批次 47（§52.2 / §52.6）：必然先手（缺省关；先手重算时才影响顺序） -->
+        <el-switch
+          v-model="buffFirstStrike"
+          :active-value="1"
+          :inactive-value="0"
+          :disabled="finished"
+          data-testid="bt-buff-form-first-strike"
+        />
+        <el-text size="small" type="info">必然先手</el-text>
         <el-button type="primary" :loading="acting" :disabled="finished" data-testid="bt-buff-apply" @click="doApplyBuff">
           施加增益
         </el-button>
@@ -1941,7 +1980,7 @@ watch(
       <el-text size="small" type="warning" class="note">
         校验（§38.3）：战斗必须进行中（40917）；目标必须在战（不在 40413、已退出 40935）；
         属性必须是字典 CHAR_ATTR 启用项；修正值非 0 且 |值| ≤ 999；来源定义必须存在且启用
-        （物品 40415 / 技能 40423）；剩余回合 1~99（参数类一律 40000）。
+        （物品 40415 / 技能 40423）；剩余回合 1~99；必然先手只收 0 / 1（参数类一律 40000，§52.2）。
       </el-text>
     </el-card>
 

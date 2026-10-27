@@ -82,6 +82,9 @@ public final class BattleDtos {
      * {@link CreateBattleRequest#randomSeed()}：非法类型要在服务层落 `40000`，
      * 而不是在反序列化阶段变成 `50000`。其余字段的「空 / 非字典码值 / 来源不存在」
      * 也都在服务层逐条判（40000 / 40423 / 40415）。
+     *
+     * 批次 47（契约 §52.5）加 `firstStrike`：**可选、缺省 0**；与两个数值字段一样声明成
+     * {@link Object}，非整数 / 非 0、1 → 服务层 `40000`（应用层校验第 68 条）。
      */
     public record ApplyBuffRequest(
             String targetCampaignCharacterId,
@@ -89,7 +92,8 @@ public final class BattleDtos {
             Object modifierValue,
             String sourceType,
             String sourceId,
-            Object remainingRounds) {
+            Object remainingRounds,
+            Object firstStrike) {
     }
 
     /**
@@ -221,6 +225,9 @@ public final class BattleDtos {
      *
      * `campaignCharacterId` / `characterName` 是**派生字段**（增益挂在参战者身上，
      * 前端不该再自己 join 一次）；`remainingRounds = 0` 的行仍然返回（约定 2：行保留）。
+     *
+     * 批次 47（契约 §52.5）加 `firstStrike`（按列顺序落在 `remainingRounds` 之后）：
+     * **统一返回归一化后的整数**（NULL → 0），前端不必区分 `null` 与 0。
      */
     public record BattleBuffView(
             String buffId,
@@ -233,6 +240,7 @@ public final class BattleDtos {
             String sourceType,
             String sourceId,
             Integer remainingRounds,
+            Integer firstStrike,
             LocalDateTime createdAt) {
     }
 

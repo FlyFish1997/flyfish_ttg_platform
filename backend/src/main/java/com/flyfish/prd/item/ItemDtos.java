@@ -56,6 +56,9 @@ public final class ItemDtos {
      *
      * 批次 43（契约 §49.2 / 校验第 65 条）加 `handHoldMode`：**仅 WEAPON 可填**；
      * 武器缺省 / 空 → `ONE_HAND`（落库与视图都归一），非武器必须为空（填非空 → `40000`）。
+     *
+     * 批次 47（契约 §52.5 / 校验第 68 条）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1
+     * （否则 `40000`）；PUT 不传即回到 0（不声明必然先手）。
      */
     public record SaveItemRequest(
             String itemName,
@@ -70,6 +73,7 @@ public final class ItemDtos {
             String handHoldMode,
             Integer stackable,
             Integer isCurrency,
+            Integer firstStrike,
             List<ItemEffectInput> effects) {
     }
 
@@ -91,6 +95,9 @@ public final class ItemDtos {
      * 批次 43（契约 §49.2）加 `handHoldMode`（按列顺序落在 `weaponDamage` 与 `stackable` 之间），
      * 共 17 项。视图口径：**武器恒返回 `ONE_HAND` / `TWO_HAND`**（旧数据 NULL 归一成 `ONE_HAND`），
      * **非武器恒 `null`**——与「不适用就是 null」的全站口径一致，前端不必再用类型兜底。
+     *
+     * 批次 47（契约 §52.5）加 `firstStrike`（按列顺序落在 `isCurrency` 与 `status` 之间），共 18 项。
+     * 它**统一返回归一化后的整数**：旧数据该列为 NULL 时响应是 `0`（= 不声明），前端不必区分 `null` 与 0。
      */
     public record ItemView(
             String itemId,
@@ -106,6 +113,7 @@ public final class ItemDtos {
             String handHoldMode,
             Integer stackable,
             Integer isCurrency,
+            Integer firstStrike,
             String status,
             List<ItemEffectView> effects,
             LocalDateTime createdAt,
@@ -120,8 +128,10 @@ public final class ItemDtos {
                     item.getWeaponDamage() == null ? 0 : item.getWeaponDamage(),
                     // 视图口径：武器 NULL → ONE_HAND、非武器 null（契约 §49.2；归一逻辑收在 HandHoldModes）
                     HandHoldModes.of(item),
-                    item.getStackable(), item.getIsCurrency(), item.getStatus(),
-                    effects, item.getCreatedAt(), item.getUpdatedAt());
+                    item.getStackable(), item.getIsCurrency(),
+                    // 视图口径：NULL → 0（契约 §52.5「可选、缺省 0」）
+                    item.getFirstStrike() == null ? 0 : item.getFirstStrike(),
+                    item.getStatus(), effects, item.getCreatedAt(), item.getUpdatedAt());
         }
     }
 

@@ -43,7 +43,9 @@ import java.util.Set;
  * 8. 消耗两字段联动：`costPointType` 空 → `costAmount` 必须为 0（或空）；
  *    非空 → 必须是字典 {@code POINT_TYPE} 启用码值且 `costAmount` 1~999；
  * 9. 批次 32（D53，契约 §39.2 / 校验第 58 条）：`buffDurationRounds` 0~99（缺省按 0 读；
- *    0 = 不产生增益）。只影响战斗内施放，战斗外施放不读它（§39.5 第 6 条）。
+ *    0 = 不产生增益）。只影响战斗内施放，战斗外施放不读它（§39.5 第 6 条）；
+ * 10. 批次 47（契约 §52.2 / 应用层校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
+ *    非 0 / 1 → `40000`。
  *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = SKILL`）
  *
@@ -271,7 +273,21 @@ public class SkillService {
 
         return new ValidSkill(skillName, request.skillDesc(), skillType, skillLevel,
                 request.effectDesc(), request.costDesc(), cost.costPointType(),
-                cost.costAmount(), buffDurationRounds, effects);
+                cost.costAmount(), buffDurationRounds,
+                // 10. 批次 47（契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
+                validateFirstStrike(request.firstStrike()), effects);
+    }
+
+    /**
+     * `firstStrike` 的归一化 + 范围校验（批次 47 / 契约 §52.2 / 应用层校验第 68 条）：
+     * **缺省（`null`）= 0**（不声明必然先手），只收 0 / 1；其它值 → `40000`。
+     */
+    private static int validateFirstStrike(Integer firstStrike) {
+        int value = firstStrike == null ? 0 : firstStrike;
+        if (value != 0 && value != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "firstStrike 只接受 0 或 1");
+        }
+        return value;
     }
 
     /**
@@ -355,6 +371,7 @@ public class SkillService {
         skill.setCostPointType(valid.costPointType());
         skill.setCostAmount(valid.costAmount());
         skill.setBuffDurationRounds(valid.buffDurationRounds());
+        skill.setFirstStrike(valid.firstStrike());
     }
 
     /**
@@ -450,6 +467,7 @@ public class SkillService {
             String costPointType,
             Integer costAmount,
             Integer buffDurationRounds,
+            int firstStrike,
             List<SkillDtos.EffectInput> effects) {
     }
 

@@ -38,7 +38,9 @@ import java.util.Set;
  * 5. `talentLevel` 必填、≥ 1；**上限取该类型字典项的 `num_value`**（应用层校验第 51 条，
  *    `num_value` 为空 = 不限）——超上限 → `40000`；
  * 6. `effects`：`attrCode` 取字典 {@code CHAR_ATTR} 启用码值、`numValue` 必填、同一 `attrCode`
- *    不许重复（重复会撞 `uq_t_attr_value` 的唯一索引），全部 `40000`。
+ *    不许重复（重复会撞 `uq_t_attr_value` 的唯一索引），全部 `40000`；
+ * 7. 批次 47（契约 §52.2 / 应用层校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
+ *    非 0 / 1 → `40000`。
  *
  * ## 等级上限为什么查字典而不是加列
  *
@@ -261,8 +263,25 @@ public class TalentService {
         // 6. effects
         List<TalentDtos.EffectInput> effects = validateEffects(request.effects());
 
+        // 7. 批次 47（契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
+        int firstStrike = validateFirstStrike(request.firstStrike());
+
         return new ValidTalent(talentName, request.talentDesc(), talentType, talentLevel,
-                request.effectDesc(), effects);
+                request.effectDesc(), firstStrike, effects);
+    }
+
+    /**
+     * `firstStrike` 的归一化 + 范围校验（批次 47 / 契约 §52.2 / 应用层校验第 68 条）：
+     * **缺省（`null`）= 0**（不声明必然先手），只收 0 / 1；其它值 → `40000`。
+     *
+     * 与 `isCurrency` 同一种写法（缺省归一成一个值，前端不必区分 `null` 与 0）。
+     */
+    private static int validateFirstStrike(Integer firstStrike) {
+        int value = firstStrike == null ? 0 : firstStrike;
+        if (value != 0 && value != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "firstStrike 只接受 0 或 1");
+        }
+        return value;
     }
 
     /**
@@ -320,6 +339,7 @@ public class TalentService {
         talent.setTalentType(valid.talentType());
         talent.setTalentLevel(valid.talentLevel());
         talent.setEffectDesc(valid.effectDesc());
+        talent.setFirstStrike(valid.firstStrike());
     }
 
     /**
@@ -420,6 +440,7 @@ public class TalentService {
             String talentType,
             Integer talentLevel,
             String effectDesc,
+            int firstStrike,
             List<TalentDtos.EffectInput> effects) {
     }
 

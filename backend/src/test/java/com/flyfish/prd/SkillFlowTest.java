@@ -66,7 +66,7 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(created.keySet()).containsExactlyInAnyOrder(
                 "skillId", "skillName", "skillDesc", "skillType", "skillLevel", "effectDesc",
                 "costDesc", "costPointType", "costAmount", "buffDurationRounds", "effects", "status",
-                "createdAt", "updatedAt");
+                "createdAt", "updatedAt", "firstStrike");
         assertThat(effectsOf(created)).containsExactly(Map.of("attrCode", "SPIRIT", "numValue", 2));
 
         // PUT 整体替换：类型 PASSIVE（上限 3）、等级 3、消耗换心灵点、可空文本不传 = 清空

@@ -133,7 +133,11 @@ public class BattleController {
         return ApiResponse.ok(battleService.listBuffs(battleId, CurrentUser.id()));
     }
 
-    /** 施加一条增益（店家 / 管理员）：`{targetCampaignCharacterId, attrCode, modifierValue, sourceType, sourceId, remainingRounds}`。 */
+    /**
+     * 施加一条增益（店家 / 管理员）：
+     * `{targetCampaignCharacterId, attrCode, modifierValue, sourceType, sourceId, remainingRounds, firstStrike?}`
+     * （`firstStrike` 批次 47 / §52.5 起可选、缺省 0、只收 0/1）。
+     */
     @PostMapping("/battles/{battleId}/buffs")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<BattleDtos.BattleBuffView> applyBuff(

@@ -15,6 +15,9 @@ import java.util.List;
  *
  * 批次 32（D53，契约 §39.2 / 校验第 58 条）加 `buffDurationRounds`：**0 或空 = 不产生增益**
  * （归一化后落 0），1~99；只影响**战斗内施放**（§39.5 第 3 条：`≥ 1` 才可施放）。
+ *
+ * 批次 47（契约 §52.5 / 校验第 68 条）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1
+ * （否则 `40000`）；PUT 不传即回到 0（不声明必然先手）。
  */
 public final class SkillDtos {
 
@@ -40,12 +43,14 @@ public final class SkillDtos {
             String costPointType,
             Integer costAmount,
             Integer buffDurationRounds,
+            Integer firstStrike,
             List<EffectInput> effects) {
     }
 
     /**
      * 技能定义视图：字段顺序与契约 §36.3 的 `SkillView` 一致（13 项，`effects` 在其间；
-     * 批次 32 加 `buffDurationRounds` 后 14 项，按列顺序落在 `costAmount` 与 `effects` 之间）。
+     * 批次 32 加 `buffDurationRounds` 后 14 项，按列顺序落在 `costAmount` 与 `effects` 之间；
+     * 批次 47 / §52.5 加 `firstStrike`，按列顺序落在 `effects` 与 `status` 之间，共 15 项）。
      */
     public record SkillView(
             String skillId,
@@ -59,6 +64,7 @@ public final class SkillDtos {
             Integer costAmount,
             Integer buffDurationRounds,
             List<EffectView> effects,
+            Integer firstStrike,
             String status,
             LocalDateTime createdAt,
             LocalDateTime updatedAt) {
@@ -68,8 +74,10 @@ public final class SkillDtos {
                     skill.getSkillId(), skill.getSkillName(), skill.getSkillDesc(),
                     skill.getSkillType(), skill.getSkillLevel(), skill.getEffectDesc(),
                     skill.getCostDesc(), skill.getCostPointType(), skill.getCostAmount(),
-                    skill.getBuffDurationRounds(), effects, skill.getStatus(),
-                    skill.getCreatedAt(), skill.getUpdatedAt());
+                    skill.getBuffDurationRounds(), effects,
+                    // 视图口径：NULL（历史行 / 未填）→ 0，前端不必区分 null 与 0（契约 §52.5）
+                    skill.getFirstStrike() == null ? 0 : skill.getFirstStrike(),
+                    skill.getStatus(), skill.getCreatedAt(), skill.getUpdatedAt());
         }
     }
 }

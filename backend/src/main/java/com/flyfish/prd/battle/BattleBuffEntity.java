@@ -56,6 +56,17 @@ public class BattleBuffEntity {
     @Column(name = "REMAINING_ROUNDS")
     private Integer remainingRounds;
 
+    /**
+     * 必然先手（批次 47 / 契约 §52.2 / 应用层校验第 68 条）：**0 不声明 / 1 必然先手**；
+     * `NULL`（历史行 / 非本批写入方）按 **0** 读。
+     *
+     * 由「施加增益」请求落在此行上（§52.5），**不依赖来源定义当前状态**——来源定义启用是
+     * 施加时校验的（`applyBuff` → 40423 / 40415）；先手判定只读本行 + 本场 `remaining_rounds > 0`
+     * （§52.3 表格「增益」行），且只在**重算先手**路径可见（§52.10）。
+     */
+    @Column(name = "FIRST_STRIKE")
+    private Integer firstStrike;
+
     @Column(name = "CREATED_AT")
     private LocalDateTime createdAt;
 
@@ -127,6 +138,14 @@ public class BattleBuffEntity {
 
     public void setRemainingRounds(Integer remainingRounds) {
         this.remainingRounds = remainingRounds;
+    }
+
+    public Integer getFirstStrike() {
+        return firstStrike;
+    }
+
+    public void setFirstStrike(Integer firstStrike) {
+        this.firstStrike = firstStrike;
     }
 
     public LocalDateTime getCreatedAt() {

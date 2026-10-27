@@ -36,6 +36,9 @@ public final class TalentDtos {
      * 因此 PUT 是**整体替换**：名称 / 类型 / 等级必填，描述 / 效果说明不传即清空，
      * `effects` 不传 = 这件天赋没有固有修正（清空），不是"这一项不改"。
      * 不收 `status`（启停走独立端点）。
+     *
+     * 批次 47（契约 §52.5）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1（否则 `40000`，
+     * 应用层校验第 68 条）；同一条「整体替换」语义——PUT 不传即回到 0（不声明必然先手）。
      */
     public record SaveTalentRequest(
             String talentName,
@@ -43,10 +46,14 @@ public final class TalentDtos {
             String talentType,
             Integer talentLevel,
             String effectDesc,
+            Integer firstStrike,
             List<EffectInput> effects) {
     }
 
-    /** 天赋定义视图：字段顺序与契约 §36.3 的 `TalentView` 一致（10 项，`effects` 在其间）。 */
+    /**
+     * 天赋定义视图：字段顺序与契约 §36.3 的 `TalentView` 一致（10 项，`effects` 在其间）；
+     * 批次 47（契约 §52.5）加 `firstStrike`（按列顺序落在 `effects` 与 `status` 之间），共 11 项。
+     */
     public record TalentView(
             String talentId,
             String talentName,
@@ -55,6 +62,7 @@ public final class TalentDtos {
             Integer talentLevel,
             String effectDesc,
             List<EffectView> effects,
+            Integer firstStrike,
             String status,
             LocalDateTime createdAt,
             LocalDateTime updatedAt) {
@@ -62,8 +70,10 @@ public final class TalentDtos {
         static TalentView of(TalentEntity talent, List<EffectView> effects) {
             return new TalentView(
                     talent.getTalentId(), talent.getTalentName(), talent.getTalentDesc(),
-                    talent.getTalentType(), talent.getTalentLevel(), talent.getEffectDesc(),
-                    effects, talent.getStatus(), talent.getCreatedAt(), talent.getUpdatedAt());
+                    talent.getTalentType(), talent.getTalentLevel(), talent.getEffectDesc(), effects,
+                    // 视图口径：NULL（历史行 / 未填）→ 0，前端不必区分 null 与 0（契约 §52.5）
+                    talent.getFirstStrike() == null ? 0 : talent.getFirstStrike(),
+                    talent.getStatus(), talent.getCreatedAt(), talent.getUpdatedAt());
         }
     }
 }

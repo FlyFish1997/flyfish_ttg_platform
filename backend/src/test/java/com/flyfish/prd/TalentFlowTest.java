@@ -60,7 +60,7 @@ class TalentFlowTest extends AbstractApiTest {
         // 视图字段形状是契约的一部分（§36.3 的 TalentView 10 项，多一个少一个都算漂移）
         assertThat(created.keySet()).containsExactlyInAnyOrder(
                 "talentId", "talentName", "talentDesc", "talentType", "talentLevel",
-                "effectDesc", "effects", "status", "createdAt", "updatedAt");
+                "effectDesc", "effects", "status", "createdAt", "updatedAt", "firstStrike");
         assertThat(effectsOf(created)).containsExactly(Map.of("attrCode", "STRENGTH", "numValue", 1));
 
         // 详情：登录即可读，带 effects（读侧不是另一套形状）

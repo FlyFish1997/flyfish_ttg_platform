@@ -111,6 +111,17 @@ public class ItemEntity {
     @Column(name = "IS_CURRENCY")
     private Integer isCurrency;
 
+    /**
+     * 必然先手（批次 47 / 契约 §52.2 / 应用层校验第 68 条）：**0 不声明 / 1 必然先手**；
+     * `NULL`（历史行 / 未填）按 **0** 读，落库与视图都归一成 0 / 1。
+     *
+     * 与 {@link #weaponDamage} 是同一种形状：不是 `CHAR_ATTR` 属性、**不进有效属性**；
+     * 只服务先手排序第 1 步，且判定还要求「角色已装备该物品（`HELD` + 槽位非空）+ 本定义启用」
+     * （{@link com.flyfish.prd.battle.BattleService}，§52.3）。
+     */
+    @Column(name = "FIRST_STRIKE")
+    private Integer firstStrike;
+
     /** 取字典 {@code ENABLE_STATUS}（{@link ItemStatuses}）。新定义的默认值是启用。 */
     @Column(name = "STATUS", length = 64)
     private String status;
@@ -231,6 +242,14 @@ public class ItemEntity {
 
     public void setIsCurrency(Integer isCurrency) {
         this.isCurrency = isCurrency;
+    }
+
+    public Integer getFirstStrike() {
+        return firstStrike;
+    }
+
+    public void setFirstStrike(Integer firstStrike) {
+        this.firstStrike = firstStrike;
     }
 
     public String getStatus() {

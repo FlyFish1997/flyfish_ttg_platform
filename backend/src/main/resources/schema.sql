@@ -291,6 +291,7 @@ create table if not exists public.t_battle_buff (
     source_type varchar(64),
     source_id varchar(32),
     remaining_rounds int,
+    first_strike int,
     created_at timestamp,
     updated_at timestamp,
     reserve_1 varchar(200),
@@ -307,6 +308,7 @@ comment on column public.t_battle_buff.modifier_value is '属性修正值（可�
 comment on column public.t_battle_buff.source_type is '来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）';
 comment on column public.t_battle_buff.source_id is '来源主键（技能存 skill_id、物品存 item_id）';
 comment on column public.t_battle_buff.remaining_rounds is '剩余回合（每次进入新回合 −1；为 0 即失效，行保留不物理删除）';
+comment on column public.t_battle_buff.first_strike is '必然先手：0 不声明 / 1 必然先手（本场剩余回合 > 0 时先手排序排前；批次 47 / 契约 §52）';
 comment on column public.t_battle_buff.created_at is '创建时间';
 comment on column public.t_battle_buff.updated_at is '最后修改时间';
 comment on column public.t_battle_buff.reserve_1 is '备用字段1（用途待定）';
@@ -1068,6 +1070,7 @@ create table if not exists public.t_item (
     hand_hold_mode varchar(64),
     stackable int,
     is_currency int,
+    first_strike int,
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -1090,6 +1093,7 @@ comment on column public.t_item.weapon_damage is '武器提供的伤害修正值
 comment on column public.t_item.hand_hold_mode is '手持方式：单手 / 双手（仅武器填写，其余留空；取字典 HAND_HOLD_MODE；双手武器占两个手部槽；批次 43 / 契约 §49）';
 comment on column public.t_item.stackable is '是否可以堆叠：0 不可 / 1 可';
 comment on column public.t_item.is_currency is '是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）';
+comment on column public.t_item.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装备该物品时先手排序排前；批次 47 / 契约 §52）';
 comment on column public.t_item.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_item.created_at is '创建时间';
 comment on column public.t_item.updated_at is '最后修改时间';
@@ -1669,6 +1673,7 @@ create table if not exists public.t_skill (
     cost_point_type varchar(64),
     cost_amount int,
     buff_duration_rounds int,
+    first_strike int,
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -1688,6 +1693,7 @@ comment on column public.t_skill.cost_desc is '消耗说明（规则相关，先
 comment on column public.t_skill.cost_point_type is '施放消耗的点数类型（取字典 POINT_TYPE：职业点 / 心灵点；为空 = 不消耗点数）';
 comment on column public.t_skill.cost_amount is '每次施放消耗的点数（0~999；cost_point_type 为空时必须为 0）';
 comment on column public.t_skill.buff_duration_rounds is '施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）';
+comment on column public.t_skill.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；批次 47 / 契约 §52）';
 comment on column public.t_skill.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_skill.created_at is '创建时间';
 comment on column public.t_skill.updated_at is '最后修改时间';
@@ -1707,6 +1713,7 @@ create table if not exists public.t_talent (
     talent_type varchar(64),
     talent_level int,
     effect_desc varchar(2000),
+    first_strike int,
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -1722,6 +1729,7 @@ comment on column public.t_talent.talent_desc is '天赋描述';
 comment on column public.t_talent.talent_type is '天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）';
 comment on column public.t_talent.talent_level is '天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）';
 comment on column public.t_talent.effect_desc is '效果说明（规则相关，先用文本描述）';
+comment on column public.t_talent.first_strike is '必然先手：0 不声明 / 1 必然先手（角色持有且生效时先手排序排前；批次 47 / 契约 §52）';
 comment on column public.t_talent.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_talent.created_at is '创建时间';
 comment on column public.t_talent.updated_at is '最后修改时间';

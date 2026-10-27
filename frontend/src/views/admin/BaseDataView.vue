@@ -749,6 +749,16 @@ function effectsLabelOf(effects: AbilityEffectsView[] | undefined, effectDesc: s
     .join('、')
 }
 
+/**
+ * 必然先手（批次 47 · §52.2）归一成 0 / 1。
+ *
+ * 后端按 0/1 整数返回；这里同时容忍 `true` / `null` / 缺字段，避免「已开」被显示成关。
+ * 天赋与技能两个页签共用（两条定义的「必然先手」语义一致，§52.3 第 1 / 2 路）。
+ */
+function firstStrikeOf(v: number | boolean | null | undefined): number {
+  return v === true || v === 1 ? 1 : 0
+}
+
 // ---------- 页签四：天赋 ----------
 
 const talents = ref<TalentView[]>([])
@@ -799,6 +809,8 @@ interface TalentForm {
   effectDesc: string
   talentType: string
   talentLevel: number | undefined
+  /** 必然先手（批次 47 · §52.2）：0 = 不声明（缺省）/ 1 = 声明。 */
+  firstStrike: number
   effects: EffectFormRow[]
 }
 
@@ -812,6 +824,7 @@ const talentForm = reactive<TalentForm>({
   effectDesc: '',
   talentType: '',
   talentLevel: 1,
+  firstStrike: 0,
   effects: []
 })
 
@@ -824,6 +837,7 @@ function resetTalentForm(): void {
   talentForm.effectDesc = ''
   talentForm.talentType = ''
   talentForm.talentLevel = 1
+  talentForm.firstStrike = 0
   talentForm.effects = []
   talentFormError.value = ''
 }
@@ -842,6 +856,7 @@ function openTalentEdit(row: TalentView): void {
   talentForm.effectDesc = row.effectDesc ?? ''
   talentForm.talentType = row.talentType
   talentForm.talentLevel = row.talentLevel
+  talentForm.firstStrike = firstStrikeOf(row.firstStrike)
   talentForm.effects = (row.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
   talentDialogVisible.value = true
 }
@@ -910,6 +925,8 @@ async function submitTalent(): Promise<void> {
     talentType: talentForm.talentType,
     talentLevel: Number(talentForm.talentLevel),
     effectDesc: talentForm.effectDesc.trim() || null,
+    // 批次 47（§52.2 / §52.5）：只收 0 / 1；PUT 整体替换，始终显式提交
+    firstStrike: firstStrikeOf(talentForm.firstStrike),
     effects: effectsPayload(talentForm.effects)
   }
   talentSaving.value = true
@@ -1028,6 +1045,8 @@ interface SkillForm {
   costDesc: string
   /** 增益持续回合（批次 32 · §39.2 / §39.7）：0~99，0 = 不产生增益。 */
   buffDurationRounds: number | undefined
+  /** 必然先手（批次 47 · §52.2）：0 = 不声明（缺省）/ 1 = 声明。 */
+  firstStrike: number
   effects: EffectFormRow[]
 }
 
@@ -1045,6 +1064,7 @@ const skillForm = reactive<SkillForm>({
   costAmount: 0,
   costDesc: '',
   buffDurationRounds: 0,
+  firstStrike: 0,
   effects: []
 })
 
@@ -1061,6 +1081,7 @@ function resetSkillForm(): void {
   skillForm.costAmount = 0
   skillForm.costDesc = ''
   skillForm.buffDurationRounds = 0
+  skillForm.firstStrike = 0
   skillForm.effects = []
   skillFormError.value = ''
 }
@@ -1083,6 +1104,7 @@ function openSkillEdit(row: SkillView): void {
   skillForm.costAmount = row.costAmount ?? 0
   skillForm.costDesc = row.costDesc ?? ''
   skillForm.buffDurationRounds = row.buffDurationRounds ?? 0
+  skillForm.firstStrike = firstStrikeOf(row.firstStrike)
   skillForm.effects = (row.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
   skillDialogVisible.value = true
 }
@@ -1185,6 +1207,8 @@ async function submitSkill(): Promise<void> {
     costAmount: skillForm.costPointType ? Number(skillForm.costAmount ?? 0) : 0,
     // 批次 32（§39.2）：增益持续回合 0~99（0 = 不产生增益）；PUT 整体替换必须带上
     buffDurationRounds: Number(skillForm.buffDurationRounds ?? 0),
+    // 批次 47（§52.2 / §52.5）：必然先手只收 0 / 1；PUT 整体替换，始终显式提交
+    firstStrike: firstStrikeOf(skillForm.firstStrike),
     effects: effectsPayload(skillForm.effects)
   }
   skillSaving.value = true
@@ -2407,6 +2431,18 @@ watch(activeTab, (tab) => {
             {{ talentLevelCap === null ? '该类型不限等级（类型字典项 num_value 为空）' : `该类型等级上限 ${talentLevelCap}` }}
           </el-text>
         </el-form-item>
+        <!-- 批次 47（§52.2）：必然先手（0/1，缺省关）——角色持有该天赋且生效时先手结算排进「必然先手」组 -->
+        <el-form-item label="必然先手">
+          <el-switch
+            v-model="talentForm.firstStrike"
+            :active-value="1"
+            :inactive-value="0"
+            data-testid="talent-form-first-strike"
+          />
+          <el-text size="small" type="info" class="tip">
+            角色持有该天赋且生效（定义启用）时，先手结算把它排进「必然先手」组（§52.3）；缺省关。
+          </el-text>
+        </el-form-item>
         <el-form-item label="描述">
           <el-input
             v-model="talentForm.talentDesc"
@@ -2571,6 +2607,18 @@ watch(activeTab, (tab) => {
           />
           <el-text size="small" type="info" class="tip" data-testid="skill-form-buff-rounds-tip">
             战斗内施放后增益的持续回合（0 = 不产生增益；1~99 生效，回合开始递减）。战斗外施放不产生增益。
+          </el-text>
+        </el-form-item>
+        <!-- 批次 47（§52.2）：必然先手（0/1，缺省关）——已装配该技能时先手结算排进「必然先手」组 -->
+        <el-form-item label="必然先手">
+          <el-switch
+            v-model="skillForm.firstStrike"
+            :active-value="1"
+            :inactive-value="0"
+            data-testid="skill-form-first-strike"
+          />
+          <el-text size="small" type="info" class="tip">
+            角色已装配该技能（主动 / 被动都算）且定义启用时，先手结算把它排进「必然先手」组（§52.3）；缺省关。
           </el-text>
         </el-form-item>
         <el-form-item label="描述">

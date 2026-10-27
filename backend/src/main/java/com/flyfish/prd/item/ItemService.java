@@ -79,6 +79,14 @@ import java.util.Set;
  * 它不取「0」而取「单手」——「这件武器是几只手拿」对武器恒有答案，`null` 只表示「不适用」。
  * 两槽占用的判定在 {@link CharacterItemService#equip}，本类只负责这一列的值是否合法。
  *
+ * ## 批次 47：必然先手（契约 §52.2 / 应用层校验第 68 条）
+ *
+ * 第 **6.8** 步加在手持方式之后：`first_strike` **可选、缺省 0**（不声明必然先手），
+ * 只收 0 / 1，其它值 → `40000`。它**对任何物品类型都可填**（不像 `heal_amount` / `weapon_damage`
+ * 只在特定类型上允许非 0）——「这件物品是否让人必然先手」是效果语义，不是类型条件字段。
+ * 读侧只有先手排序第 1 步（`BattleService#hasGuaranteedInitiative`），且还要求
+ * 「角色已装备（`HELD` + 槽位非空）+ 本定义启用」（§52.3）。
+ *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = ITEM`）
  *
  * 用 {@link JdbcTemplate} 而不是给属性表建 JPA 实体：这张表是**多态**子表
@@ -373,6 +381,13 @@ public class ItemService {
                     "只有武器能填 handHoldMode（当前 itemType=" + itemType + "）");
         }
 
+        // 6.8 批次 47（契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1。
+        //     与 is_currency 同一条归一化写法（「null 与 0 都表示不声明」，前端不必区分）。
+        Integer firstStrike = request.firstStrike() == null ? 0 : request.firstStrike();
+        if (firstStrike != 0 && firstStrike != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "firstStrike 只接受 0 或 1");
+        }
+
         // 7. 可堆叠：只收 0 / 1，缺省 0
         Integer stackable = request.stackable();
         if (stackable == null) {
@@ -414,7 +429,7 @@ public class ItemService {
 
         return new ValidItem(itemName, itemType, armorPart, volume, capacity,
                 request.itemDesc(), request.effectDesc(), healAmount, weaponDamage, handHoldMode,
-                stackable, isCurrency, checked);
+                stackable, isCurrency, firstStrike, checked);
     }
 
     /** 把校验过的值写到实体上（调用前 {@link #validate} 已全部通过）。 */
@@ -431,6 +446,7 @@ public class ItemService {
         item.setHandHoldMode(valid.handHoldMode());
         item.setStackable(valid.stackable());
         item.setIsCurrency(valid.isCurrency());
+        item.setFirstStrike(valid.firstStrike());
     }
 
     /**
@@ -529,6 +545,7 @@ public class ItemService {
             String handHoldMode,
             Integer stackable,
             Integer isCurrency,
+            int firstStrike,
             List<ItemDtos.ItemEffectInput> effects) {
     }
 

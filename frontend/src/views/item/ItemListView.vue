@@ -33,6 +33,9 @@ import type { ItemUpsertRequest, ItemView } from '../../api/types'
  *    `ONE_HAND` / `TWO_HAND`），武器缺省 = 单手；其它类型必须为空（填非空 → `40000`）。
  *    所以表单里「手持方式」下拉**仅 `itemType = WEAPON` 时渲染**，非武器提交显式 `null`；
  *    双手武器占左右两个手部槽，装备判定在后端（§49.3），本页只负责录入这个值。
+ * 9. **必然先手（批次 47 · §52.2 / §52.5）**：`firstStrike` 取 **0 / 1**，缺省 0（关）；不按物品类型限制。
+ *    先手结算时，该物品被角色**已装备**（`HELD` + 装备槽非空）且定义启用才计入（§52.3 第 3 路）。
+ *    `PUT` 是整体替换，所以提交时始终显式带 0 / 1，避免漏字段把已开的开关关掉。
  *
  * 路由：`/items`，`meta.adminOnly`（玩家 / 店家敲 URL 会被守卫挡回自己的首页，见 `router/index.ts`）。
  */
@@ -71,6 +74,14 @@ function statusTagOf(status: string | null): TagType {
 /** 数值列的「无值」显示：`null` 是「不适用」，不要显示 0（否则读起来像"容量为零的背包"）。 */
 function numText(v: number | null | undefined): string {
   return v === null || v === undefined ? '—' : String(v)
+}
+
+/**
+ * 必然先手（批次 47 · §52.2）归一成 0 / 1：后端按 0/1 整数返回，但也容忍 `true` / `null` / 缺字段，
+ * 免得旧响应或序列化差异把「已开」显示成关。
+ */
+function firstStrikeOf(v: number | boolean | null | undefined): number {
+  return v === true || v === 1 ? 1 : 0
 }
 
 // ---------- 字典 ----------
@@ -175,6 +186,8 @@ interface ItemForm {
   weaponDamage: number | undefined
   /** 手持方式（批次 43 · §49.2）：仅武器可填；其它类型提交时显式 null。 */
   handHoldMode: 'ONE_HAND' | 'TWO_HAND'
+  /** 必然先手（批次 47 · §52.2）：0 = 不声明（缺省）/ 1 = 声明；提交与回显都折成 0/1。 */
+  firstStrike: number
   stackable: number
   itemDesc: string
   effectDesc: string
@@ -196,6 +209,7 @@ const form = reactive<ItemForm>({
   healAmount: 0,
   weaponDamage: 0,
   handHoldMode: 'ONE_HAND',
+  firstStrike: 0,
   stackable: 0,
   itemDesc: '',
   effectDesc: '',
@@ -221,6 +235,7 @@ function resetForm(): void {
   form.healAmount = 0
   form.weaponDamage = 0
   form.handHoldMode = 'ONE_HAND'
+  form.firstStrike = 0
   form.stackable = 0
   form.itemDesc = ''
   form.effectDesc = ''
@@ -246,6 +261,7 @@ async function openEdit(row: ItemView): Promise<void> {
   form.healAmount = row.healAmount ?? 0
   form.weaponDamage = row.weaponDamage ?? 0
   form.handHoldMode = row.itemType === 'WEAPON' ? row.handHoldMode ?? 'ONE_HAND' : 'ONE_HAND'
+  form.firstStrike = firstStrikeOf(row.firstStrike)
   form.stackable = row.stackable
   form.itemDesc = row.itemDesc ?? ''
   form.effectDesc = row.effectDesc ?? ''
@@ -264,6 +280,8 @@ async function openEdit(row: ItemView): Promise<void> {
     // 批次 43（§49.2）：手持方式只在武器上合法；武器缺省 / 空 = 单手（后端也归一，前端不区分 null）
     form.handHoldMode =
       fresh.itemType === 'WEAPON' ? fresh.handHoldMode ?? 'ONE_HAND' : 'ONE_HAND'
+    // 批次 47（§52.2）：必然先手与物品类型无关；后端按 0/1 返回，统一折成 0/1 回填
+    form.firstStrike = firstStrikeOf(fresh.firstStrike)
     form.stackable = fresh.stackable
     form.itemDesc = fresh.itemDesc ?? ''
     form.effectDesc = fresh.effectDesc ?? ''
@@ -434,6 +452,8 @@ async function submit(): Promise<void> {
     weaponDamage: isWeapon.value ? Number(form.weaponDamage ?? 0) : 0,
     // 批次 43（§49.2）：手持方式仅武器可填；非武器显式 null（PUT 整体替换，漏字段会留下旧值 → 40000）
     handHoldMode: isWeapon.value ? form.handHoldMode : null,
+    // 批次 47（§52.2 / §52.5）：必然先手只收 0 / 1；PUT 整体替换，始终显式提交
+    firstStrike: firstStrikeOf(form.firstStrike),
     itemDesc: form.itemDesc.trim() || null,
     effectDesc: form.effectDesc.trim() || null,
     stackable: form.stackable,
@@ -722,6 +742,19 @@ onMounted(() => {
             货币物品必须可堆叠（已锁定）
           </el-text>
           <el-text v-else size="small" type="info" class="tip">可堆叠物品不得装上装备槽（40015），只能放背包</el-text>
+        </el-form-item>
+
+        <!-- 批次 47（§52.2 / §52.5）：必然先手（0/1，缺省关；与物品类型无关） -->
+        <el-form-item label="必然先手">
+          <el-switch
+            v-model="form.firstStrike"
+            :active-value="1"
+            :inactive-value="0"
+            data-testid="item-first-strike-switch"
+          />
+          <el-text size="small" type="info" class="tip">
+            声明后，该物品被角色已装备（持有中 + 装备槽非空）时先手结算把它排进「必然先手」组（§52.3）。
+          </el-text>
         </el-form-item>
 
         <!-- 批次 32（§39.2 / §39.7）：治疗量只对「消耗品」开放；其它类型锁定 0（契约要求必须 0 / 空） -->

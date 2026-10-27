@@ -531,7 +531,8 @@ export const professionApi = {
  * - 新建恒 `status = ENABLED`；`PUT` **整体替换**（缺少的可空字段 = 清空、`effects` 不传 = 清空）；
  * - **不收 `status`**（启停走 {@link enable} / {@link disable}，幂等）；**没有删除**（§36.1）；
  * - `talentLevel` 1 起、上限取 `TALENT_TYPE` 字典项的 `num_value`（为空 = 不限）→ 越界 `40000`；
- * - 效果写 `T_ATTR_VALUE`（`owner_type = TALENT`，属性取字典 `CHAR_ATTR`），本批只存不算。
+ * - 效果写 `T_ATTR_VALUE`（`owner_type = TALENT`，属性取字典 `CHAR_ATTR`），本批只存不算；
+ * - 批次 47（契约 **§52.5**）：`SaveTalentRequest` / `TalentView` 多可选 `firstStrike`（0/1，缺省 0，非 0/1 → `40000`）。
  *
  * 错误码：`40422` 天赋不存在 / `40000` 字段与等级上限 / `40300` 非管理员。
  */
@@ -561,6 +562,7 @@ export const talentApi = {
  *
  * 多四个消耗字段：`costPointType`（字典 `POINT_TYPE`，`null` = 不消耗点数）/ `costAmount`（0~999，
  * 「类型为空 ⇔ 数量为 0」）/ `costDesc`（≤ 500）。本批**不做技能施放 / 扣点**（§36.1 不做）。
+ * 批次 47（契约 **§52.5**）：`SaveSkillRequest` / `SkillView` 多可选 `firstStrike`（0/1，缺省 0）。
  */
 export const skillApi = {
   list: () => http.get<SkillView[]>('/api/skills'),
@@ -1117,6 +1119,8 @@ export const battleApi = {
    * `attrCode` 取字典 `CHAR_ATTR` 启用项、`modifierValue` 非 0 且 |值| ≤ 999、
    * `sourceType` ∈ `BATTLE_BUFF_SOURCE`、`sourceId` 对应定义真实存在且启用
    * （物品不存在 / 停用 → `40415`；技能不存在 / 停用 → `40423`——`40422` 是天赋不存在）、`remainingRounds` 1~99（否则 `40000`）。
+   * 批次 47（§52.5）：body / 视图多可选 `firstStrike`（0/1，缺省 0）；`1` 且 `remainingRounds > 0`
+   * 时，**先手重算**会把该参战者排进「必然先手」组（§52.3 第 4 路）。
    */
   applyBuff: (battleId: string, body: BattleBuffApplyRequest) =>
     http.post<BattleBuffView>(`/api/battles/${battleId}/buffs`, body),
@@ -1138,6 +1142,7 @@ export const battleApi = {
  *
  * `status` 只有管理员传才有意义（`ENABLED` / `DISABLED`）：管理员页用它看停用物品。
  * 非管理员传 `status=DISABLED` → **`40300`**（后端不静默忽略，免得把权限问题伪装成数据问题）。
+ * 批次 47（契约 **§52.5**）：`ItemUpsertRequest` / `ItemView` 多可选 `firstStrike`（0/1，缺省 0）。
  */
 export const itemApi = {
   /** `itemType` 可选过滤（字典 `ITEM_TYPE`）；`status`（`ENABLED` / `DISABLED`）只有管理员有效。 */

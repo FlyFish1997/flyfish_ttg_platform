@@ -15841,6 +15841,426 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 47（契约 §52）：第 79 条
+//
+// 79（必然先手：定义表单开关 + 天赋路径 + 逐项比较回退 + 增益路径）：
+//   管理员在「基础数据维护 → 天赋 / 技能」与「物品定义」三处表单各开一次「必然先手」并断言落库真值
+//   （§52.5 / §52.6）→ 店家界面建两张 NPC（低敏捷 1 / 高敏捷 4，数值走建卡弹窗）→ 给低敏捷者授予
+//   带必然先手的天赋 → 同场战斗 → 结算先手 → 断言低敏捷者 `initiativeOrder = 1`（天赋路径，§52.3 第 1 路）
+//   → 在天赋页签把该天赋**禁用** → 重算先手 → 断言回到逐项比较（高敏捷者在前）
+//   → 战斗页「施加增益」勾上必然先手：回执 / 列表「先手」标记 / 重算后低敏捷者再次 #1（§52.3 第 4 路）。
+//
+// DEFENSE 不进冒烟：地图 / 格子属性**没有写接口**（明确不做项，§52.9），该半边由后端测试用 JDBC 造
+// 格属性覆盖（§52.7 末条）。临时数据（天赋 / 技能 / 物品 / NPC / 战役）按惯例不清理。
+// =====================================================================================
+
+const B47_TALENT_NAME = `批次47必然先手天赋-${RUN}`
+const B47_SKILL_NAME = `批次47必然先手技能-${RUN}`
+const B47_ITEM_NAME = `批次47必然先手物品-${RUN}`
+const B47_LOW_NAME = `批次47低敏捷NPC-${RUN}`
+const B47_HIGH_NAME = `批次47高敏捷NPC-${RUN}`
+const B47_SCENARIO_NAME = `批次47冒烟剧本-${RUN}`
+const B47_CHAPTER_NAME = `批次47冒烟章节-${RUN}`
+const B47_CAMPAIGN_NAME = `批次47冒烟战役-${RUN}`
+const B47_MAP_NAME = `批次47冒烟地图-${RUN}`
+
+/** 第 79 条共享的本轮对象（id 都从接口回包 / URL 读，不硬编码）。 */
+const b47 = {
+  talentId: '',
+  skillId: '',
+  itemId: '',
+  campaignId: '',
+  mapId: '',
+  npcLowId: '',
+  npcHighId: '',
+  ccLow: '',
+  ccHigh: '',
+  battleId: ''
+}
+
+/** 必然先手（§52.2）归一：后端按 0/1 返回；`true` / `null` / 缺字段都按「声明 / 不声明」处理。 */
+function b47FirstStrikeOn(value) {
+  return value === true || value === 1
+}
+
+/** 轮询一个 `el-switch` 的选中态（回显要等异步数据回填；`is-checked` 是 Element Plus 的稳定类名）。 */
+async function b47WaitSwitch(target, locator, expected, label, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let last = null
+  while (Date.now() < deadline) {
+    last = await locator.evaluate((el) => el.classList.contains('is-checked')).catch(() => null)
+    if (last === expected) {
+      return
+    }
+    await target.waitForTimeout(100)
+  }
+  throw new Error(`${label}：「必然先手」开关选中态应为 ${expected}，等 ${timeout}ms 后实测 ${JSON.stringify(last)}`)
+}
+
+/**
+ * 店家**界面**新建一张 NPC（等级 + 五项属性走建卡弹窗）并启用，返回 `characterId`。
+ *
+ * 数值口径（§25.2）：没选种族时种族值按 0，五项必须**正好 10 点**——本条的
+ * 「低敏捷 1」= 2/2/2/1/3、「高敏捷 4」= 2/2/2/4/0，两边只差敏捷，逐项比较的结论可归因。
+ */
+async function b47CreateNpcViaUi(name, numbers) {
+  await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: '新建 NPC' }).click()
+  const dialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await dialog.getByPlaceholder('角色名（必填）').fill(name)
+  // 种族值 / 定义是异步拉的（`v-loading` 会在属性区盖一层遮罩，遮罩在时会挡住输入框的点击）：
+  // 先等遮罩消失，再填数值，避免把「loading 未结束」当成「输入框填不进去」。
+  await dialog.locator('.el-loading-mask').waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {})
+  await typeInto(dialog.locator('[data-testid="npc-level-input"] input'), '1')
+  for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+    await typeInto(dialog.locator(`[data-testid="npc-attr-${key}"] input`), String(numbers[key]))
+  }
+  await dialog.locator('[data-testid="npc-create-submit"]').click()
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 }).catch(async () => {
+    const formText = await dialog.locator('[data-testid="npc-precheck-error"]').innerText().catch(() => '')
+    const flash = (await page.locator('.el-message').allInnerTexts()).join(' | ')
+    throw new Error(`界面建 NPC「${name}」没提交成功：表单提示=${JSON.stringify(formText)}；页面提示=${JSON.stringify(flash)}`)
+  })
+  await waitForRowText(page, name)
+  const row = page.locator('.el-table__row').filter({ hasText: name }).first()
+  await row.locator('button', { hasText: name }).first().click()
+  await page.waitForURL(/\/npc-characters\/[^/]+$/, { timeout: 15000 })
+  const characterId = new URL(page.url()).pathname.split('/')[2]
+  must(!!characterId, `没从 NPC 详情页 URL 拿到 characterId：${page.url()}`)
+  await page.getByRole('button', { name: '启用' }).click()
+  await page.getByRole('button', { name: '停用' }).waitFor({ state: 'visible', timeout: 15000 })
+  return characterId
+}
+
+/**
+ * 战斗页：点「结算先手」，返回 `POST /api/battles/{id}/initiative` 响应里的参战者列表（服务端真值）。
+ *
+ * 为什么返回响应而不是只读 DOM：本条第 ⑦ / ⑧ 步会**重复重算**，DOM 上的序号已经是数字，
+ * 只看「所有单元格都是数字」会在重算落库前就通过（读到上一轮的旧顺序）。这里先等接口回包再读 DOM。
+ */
+async function b47SettleInitiative() {
+  const respPromise = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/battles/${b47.battleId}/initiative`
+  )
+  await page.locator('[data-testid="bt-initiative-button"]').click()
+  const resp = await respPromise
+  const body = await resp.json()
+  must(
+    resp.status() === 200 && body?.code === 0,
+    `结算先手应成功：${resp.status()}/${JSON.stringify(body)}`
+  )
+  return body.data ?? []
+}
+
+/** 从结算响应里按角色名读 `initiativeOrder`（服务端真值；名字本轮唯一）。 */
+function b47OrderOf(participants, name) {
+  const row = (participants ?? []).find((p) => (p.characterName ?? '') === name)
+  must(!!row, `结算响应的参战者里应含「${name}」：实际 ${JSON.stringify(
+    (participants ?? []).map((p) => ({ characterName: p.characterName, initiativeOrder: p.initiativeOrder }))
+  )}`)
+  return row.initiativeOrder
+}
+
+/** 战斗页参战者表里等某个角色的先手序号变成期望值（DOM 侧第二证据，等异步重载完成）。 */
+async function b47WaitInitiativeCell(name, expected, timeout = 15000) {
+  const cell = page
+    .locator('[data-testid="bt-participants"] .el-table__row')
+    .filter({ hasText: name })
+    .first()
+    .locator('[data-testid="bt-initiative"]')
+  await cell.waitFor({ state: 'visible', timeout })
+  const deadline = Date.now() + timeout
+  let last = ''
+  while (Date.now() < deadline) {
+    last = ((await cell.innerText().catch(() => '')) ?? '').trim()
+    if (last === String(expected)) {
+      return last
+    }
+    await page.waitForTimeout(100)
+  }
+  throw new Error(`参战者表里「${name}」的先手序号应为 ${expected}，等 ${timeout}ms 后实际「${last}」`)
+}
+
+await check(
+  '批次47：物品 / 天赋 / 技能三处定义表单开「必然先手」落库 → 低敏捷 NPC（带必然先手天赋）先手 #1 → 天赋停用后高敏捷者在前 → 战斗页施加带先手的增益（回执 + 列表「先手」标记 + 重算生效）（§52.2 / §52.3 / §52.5 / §52.6 / §52.7）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const adminSession = await b35NewSession('管理员')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      const adminPage = adminSession.page
+
+      // ---------- ① 天赋：界面新建 + 「必然先手」开 → 落库 / 编辑回显 ----------
+      await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+      await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="base-data-tab-talent"]').click()
+      await adminPage.locator('[data-testid="talent-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="talent-create-button"]').click()
+      const talentDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建天赋' }).first()
+      await talentDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await talentDialog.locator('[data-testid="talent-form-name"]').fill(B47_TALENT_NAME)
+      await pickSelectByText(adminPage, talentDialog.locator('[data-testid="talent-form-type"]'), '通用')
+      const talentSwitch = talentDialog.locator('[data-testid="talent-form-first-strike"]')
+      await talentSwitch.waitFor({ state: 'visible', timeout: 15000 })
+      await b47WaitSwitch(adminPage, talentSwitch, false, '新建天赋时「必然先手」缺省必须是关（§52.2 默认 0）')
+      await talentSwitch.click()
+      await talentDialog.locator('[data-testid="talent-submit"]').click()
+      await talentDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, B47_TALENT_NAME)
+
+      const talentList = (await apiProbe(adminPage, '/api/talents', 'GET')).body?.data ?? []
+      const talentView = talentList.find((t) => t.talentName === B47_TALENT_NAME)
+      must(!!talentView?.talentId, `GET /api/talents 应含新建天赋「${B47_TALENT_NAME}」：实际 ${JSON.stringify(talentList.map((t) => t.talentName))}`)
+      b47.talentId = talentView.talentId
+      must(
+        b47FirstStrikeOn(talentView.firstStrike),
+        `天赋落库 firstStrike 应为 1（§52.5 视图字段）：实际 ${JSON.stringify(talentView.firstStrike)}`
+      )
+      await b29Row(adminPage, 'talent-table', B47_TALENT_NAME).locator('[data-testid="talent-edit"]').click()
+      const talentEditDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑天赋' }).first()
+      await talentEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const talentSwitchEdit = talentEditDialog.locator('[data-testid="talent-form-first-strike"]')
+      await talentSwitchEdit.waitFor({ state: 'visible', timeout: 15000 })
+      await b47WaitSwitch(adminPage, talentSwitchEdit, true, '编辑天赋时「必然先手」必须回显为开')
+      await talentEditDialog.getByRole('button', { name: '取消' }).click()
+      await talentEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // ---------- ② 技能：界面新建 + 「必然先手」开 → 落库 / 编辑回显 ----------
+      await adminPage.locator('[data-testid="base-data-tab-skill"]').click()
+      await adminPage.locator('[data-testid="skill-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="skill-create-button"]').click()
+      const skillDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
+      await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await skillDialog.locator('[data-testid="skill-form-name"]').fill(B47_SKILL_NAME)
+      await pickSelectByText(adminPage, skillDialog.locator('[data-testid="skill-form-type"]'), '主动')
+      const skillSwitch = skillDialog.locator('[data-testid="skill-form-first-strike"]')
+      await skillSwitch.waitFor({ state: 'visible', timeout: 15000 })
+      await b47WaitSwitch(adminPage, skillSwitch, false, '新建技能时「必然先手」缺省必须是关')
+      await skillSwitch.click()
+      await skillDialog.locator('[data-testid="skill-submit"]').click()
+      await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, B47_SKILL_NAME)
+
+      const skillList = (await apiProbe(adminPage, '/api/skills', 'GET')).body?.data ?? []
+      const skillView = skillList.find((s) => s.skillName === B47_SKILL_NAME)
+      must(!!skillView?.skillId, `GET /api/skills 应含新建技能「${B47_SKILL_NAME}」：实际 ${JSON.stringify(skillList.map((s) => s.skillName))}`)
+      b47.skillId = skillView.skillId
+      must(
+        b47FirstStrikeOn(skillView.firstStrike),
+        `技能落库 firstStrike 应为 1（§52.5 视图字段）：实际 ${JSON.stringify(skillView.firstStrike)}`
+      )
+      await b29Row(adminPage, 'skill-table', B47_SKILL_NAME).locator('[data-testid="skill-edit"]').click()
+      const skillEditDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑技能' }).first()
+      await skillEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const skillSwitchEdit = skillEditDialog.locator('[data-testid="skill-form-first-strike"]')
+      await skillSwitchEdit.waitFor({ state: 'visible', timeout: 15000 })
+      await b47WaitSwitch(adminPage, skillSwitchEdit, true, '编辑技能时「必然先手」必须回显为开')
+      await skillEditDialog.getByRole('button', { name: '取消' }).click()
+      await skillEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // ---------- ③ 物品定义：界面新建 + 「必然先手」开 → 落库 / 编辑回显 ----------
+      await adminPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+      await adminPage.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="item-create-button"]').click()
+      const itemDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建物品' }).first()
+      await itemDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await itemDialog.locator('[data-testid="item-name-input"]').fill(B47_ITEM_NAME)
+      await pickSelectByText(adminPage, itemDialog.locator('[data-testid="item-type-select"]'), '其他')
+      const itemSwitch = itemDialog.locator('[data-testid="item-first-strike-switch"]')
+      await itemSwitch.waitFor({ state: 'visible', timeout: 15000 })
+      await b47WaitSwitch(adminPage, itemSwitch, false, '新建物品时「必然先手」缺省必须是关')
+      await itemSwitch.click()
+      await itemDialog.locator('[data-testid="item-submit"]').click()
+      await itemDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(adminPage, B47_ITEM_NAME)
+
+      const itemList = (await apiProbe(adminPage, '/api/items', 'GET')).body?.data ?? []
+      const itemView = itemList.find((it) => it.itemName === B47_ITEM_NAME)
+      must(!!itemView?.itemId, `GET /api/items 应含新建物品「${B47_ITEM_NAME}」：实际 ${JSON.stringify(itemList.map((it) => it.itemName))}`)
+      b47.itemId = itemView.itemId
+      must(
+        b47FirstStrikeOn(itemView.firstStrike),
+        `物品落库 firstStrike 应为 1（§52.5 视图字段）：实际 ${JSON.stringify(itemView.firstStrike)}`
+      )
+      await adminPage.locator('.el-table__row').filter({ hasText: B47_ITEM_NAME }).first().locator('[data-testid="item-edit"]').click()
+      const itemEditDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+      await itemEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const itemSwitchEdit = itemEditDialog.locator('[data-testid="item-first-strike-switch"]')
+      await itemSwitchEdit.waitFor({ state: 'visible', timeout: 15000 })
+      await b47WaitSwitch(adminPage, itemSwitchEdit, true, '编辑物品时「必然先手」必须回显为开')
+      await itemEditDialog.getByRole('button', { name: '取消' }).click()
+      await itemEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // ---------- ④ 店家界面建两张 NPC（低敏捷 1 / 高敏捷 4，数值走建卡弹窗）----------
+      b47.npcLowId = await b47CreateNpcViaUi(B47_LOW_NAME, {
+        strength: 2,
+        constitution: 2,
+        spirit: 2,
+        agility: 1,
+        charm: 3
+      })
+      b47.npcHighId = await b47CreateNpcViaUi(B47_HIGH_NAME, {
+        strength: 2,
+        constitution: 2,
+        spirit: 2,
+        agility: 4,
+        charm: 0
+      })
+      const lowCard = await b31Ok(page, `/api/npc-characters/${b47.npcLowId}`, 'GET', undefined, '读低敏捷 NPC')
+      const highCard = await b31Ok(page, `/api/npc-characters/${b47.npcHighId}`, 'GET', undefined, '读高敏捷 NPC')
+      must(
+        lowCard.agility === 1 && lowCard.status === 'ACTIVE' && highCard.agility === 4 && highCard.status === 'ACTIVE',
+        `两张 NPC 的敏捷应是 1 / 4 且已启用（两卡只差敏捷，逐项比较结论可归因）：实际 ${JSON.stringify({
+          lowAgility: lowCard.agility,
+          lowStatus: lowCard.status,
+          highAgility: highCard.agility,
+          highStatus: highCard.status
+        })}`
+      )
+
+      // ---------- ⑤ 造战役 / 战斗：低敏捷者授予带必然先手的天赋，两人同场 ----------
+      const fresh = await b26CreateScenarioCampaignMap({
+        scenarioName: B47_SCENARIO_NAME,
+        chapterName: B47_CHAPTER_NAME,
+        campaignName: B47_CAMPAIGN_NAME,
+        mapName: B47_MAP_NAME,
+        rowCount: 3,
+        colCount: 4
+      })
+      must(!!fresh.campaignId && !!fresh.mapId, `第 79 条战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+      b47.campaignId = fresh.campaignId
+      b47.mapId = fresh.mapId
+      b47.ccLow = await b31PlaceCard(page, b47.campaignId, b47.npcLowId, '低敏捷 NPC')
+      b47.ccHigh = await b31PlaceCard(page, b47.campaignId, b47.npcHighId, '高敏捷 NPC')
+      await b31Ok(
+        page,
+        `/api/characters/${b47.npcLowId}/talents`,
+        'POST',
+        { talentId: b47.talentId },
+        '给低敏捷 NPC 授予必然先手天赋'
+      )
+      const battle = await b31Ok(
+        page,
+        `/api/campaigns/${b47.campaignId}/battles`,
+        'POST',
+        { mapId: b47.mapId },
+        '建这场必然先手战斗'
+      )
+      b47.battleId = battle.battleId
+      await b31Ok(page, `/api/battles/${b47.battleId}/participants`, 'POST', { campaignCharacterId: b47.ccLow }, '加低敏捷参战')
+      await b31Ok(page, `/api/battles/${b47.battleId}/participants`, 'POST', { campaignCharacterId: b47.ccHigh }, '加高敏捷参战')
+
+      // ---------- ⑥ 第一次结算先手：天赋的必然先手生效（低敏捷 1 也必须 #1）----------
+      await b37OpenBattlePage(b47.campaignId, b47.battleId)
+      const settledWithTalent = await b47SettleInitiative()
+      const lowOrderWithTalent = b47OrderOf(settledWithTalent, B47_LOW_NAME)
+      const highOrderWithTalent = b47OrderOf(settledWithTalent, B47_HIGH_NAME)
+      must(
+        lowOrderWithTalent === 1,
+        `天赋带必然先手时，低敏捷 NPC（敏捷 1）应先手 #1（§52.3 第 1 路）：实际 #${lowOrderWithTalent}；高敏捷 #${highOrderWithTalent}`
+      )
+      must(highOrderWithTalent === 2, `同一批参战者的先手序号应是 1..2：实际 低 #${lowOrderWithTalent} / 高 #${highOrderWithTalent}`)
+      await b47WaitInitiativeCell(B47_LOW_NAME, 1)
+      await b47WaitInitiativeCell(B47_HIGH_NAME, 2)
+      await page.screenshot({ path: path.join(OUT, '79-first-strike-talent.png') })
+
+      // ---------- ⑦ 天赋页签禁用该天赋 → 重算先手 → 回到逐项比较（高敏捷 4 > 低敏捷 1）----------
+      await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+      await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="base-data-tab-talent"]').click()
+      await adminPage.locator('[data-testid="talent-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      const talentRow = b29Row(adminPage, 'talent-table', B47_TALENT_NAME)
+      await talentRow.waitFor({ state: 'visible', timeout: 15000 })
+      await talentRow.locator('[data-testid="talent-disable"]').click()
+      await adminPage.locator('.el-message-box').getByRole('button', { name: '确认停用' }).click()
+      const disabledRowStatus = await b27WaitRowCellText(adminPage, talentRow.locator('[data-testid="talent-row-status"]'), '停用')
+      must(disabledRowStatus === '停用', `天赋应被停用（界面回显「停用」）：实际「${disabledRowStatus}」`)
+      const disabledTalents = (await apiProbe(adminPage, '/api/talents?status=DISABLED', 'GET')).body?.data ?? []
+      must(
+        disabledTalents.some((t) => t.talentId === b47.talentId && b47FirstStrikeOn(t.firstStrike)),
+        `停用后的天赋应在管理员 status=DISABLED 列表里、且 firstStrike 仍为 1：实际 ${JSON.stringify(
+          disabledTalents.map((t) => ({ talentId: t.talentId, firstStrike: t.firstStrike }))
+        )}`
+      )
+
+      await b37OpenBattlePage(b47.campaignId, b47.battleId)
+      const settledNoTalent = await b47SettleInitiative()
+      const highOrderNoTalent = b47OrderOf(settledNoTalent, B47_HIGH_NAME)
+      const lowOrderNoTalent = b47OrderOf(settledNoTalent, B47_LOW_NAME)
+      must(
+        highOrderNoTalent === 1 && lowOrderNoTalent === 2,
+        `天赋停用后应回到逐项比较（高敏捷 4 > 低敏捷 1）：实际 高 #${highOrderNoTalent} / 低 #${lowOrderNoTalent}`
+      )
+      await b47WaitInitiativeCell(B47_HIGH_NAME, 1)
+      await b47WaitInitiativeCell(B47_LOW_NAME, 2)
+      await page.screenshot({ path: path.join(OUT, '79-first-strike-compare.png') })
+
+      // ---------- ⑧ 战斗页「施加增益」：勾必然先手 → 回执 / 列表「先手」标记 / 重算后生效 ----------
+      const applyBuffPromise = page.waitForResponse(
+        (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/battles/${b47.battleId}/buffs`
+      )
+      await pickSelectByText(page, page.locator('[data-testid="bt-buff-form-target"]'), new RegExp(B47_LOW_NAME))
+      await pickSelectByText(page, page.locator('[data-testid="bt-buff-form-attr"]'), '力量')
+      await typeInto(page.locator('[data-testid="bt-buff-form-modifier"] input'), '1')
+      await pickSelectByText(page, page.locator('[data-testid="bt-buff-form-source-type"]'), '技能')
+      await page.locator('[data-testid="bt-buff-form-source-id"]').fill(b47.skillId)
+      await typeInto(page.locator('[data-testid="bt-buff-form-rounds"] input'), '2')
+      const buffSwitch = page.locator('[data-testid="bt-buff-form-first-strike"]')
+      await buffSwitch.waitFor({ state: 'visible', timeout: 15000 })
+      await b47WaitSwitch(page, buffSwitch, false, '施加增益时「必然先手」缺省必须是关')
+      await buffSwitch.click()
+      await page.locator('[data-testid="bt-buff-apply"]').click()
+      const applyBuffResp = await applyBuffPromise
+      const applyBuffBody = await applyBuffResp.json()
+      must(
+        applyBuffResp.status() === 200 && applyBuffBody?.code === 0,
+        `施加增益应成功：${applyBuffResp.status()}/${JSON.stringify(applyBuffBody)}`
+      )
+      must(
+        b47FirstStrikeOn(applyBuffBody.data.firstStrike),
+        `施加增益回执 firstStrike 应为 1（§52.5）：实际 ${JSON.stringify(applyBuffBody.data)}`
+      )
+      const buffRow = page.locator('[data-testid="bt-buffs"] .el-table__row').filter({ hasText: b47.skillId }).first()
+      await buffRow.waitFor({ state: 'visible', timeout: 15000 })
+      // 列表由接口回包后重渲染：`isVisible()` 立即读会抢跑（首次跑实测误报），改为 waitFor 轮询，
+      // 再以「行文本含先手」作行为层断言（testid 只是定位手段）。
+      await buffRow
+        .locator('[data-testid="bt-buff-first-strike"]')
+        .first()
+        .waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await buffRow.innerText()).includes('先手'),
+        '增益列表应展示「先手」标记（§52.6）；本行实际文本：' + JSON.stringify(await buffRow.innerText())
+      )
+      const buffsProbe = (await apiProbe(page, `/api/battles/${b47.battleId}/buffs`, 'GET')).body?.data ?? []
+      must(
+        buffsProbe.some((b) => b.sourceId === b47.skillId && b47FirstStrikeOn(b.firstStrike)),
+        `GET /api/battles/{id}/buffs 的该行 firstStrike 应为 1：实际 ${JSON.stringify(
+          buffsProbe.map((b) => ({ sourceId: b.sourceId, firstStrike: b.firstStrike }))
+        )}`
+      )
+      // 重算：带必然先手的增益让低敏捷者再次 #1（§52.3 第 4 路 / §52.10：只在先手重算时生效）
+      const settledWithBuff = await b47SettleInitiative()
+      const lowOrderWithBuff = b47OrderOf(settledWithBuff, B47_LOW_NAME)
+      must(
+        lowOrderWithBuff === 1,
+        `施加带必然先手的增益并重算后，低敏捷 NPC 应再次 #1（§52.3 第 4 路）：实际 #${lowOrderWithBuff}`
+      )
+      await b47WaitInitiativeCell(B47_LOW_NAME, 1)
+      await page.screenshot({ path: path.join(OUT, '79-first-strike-buff.png') })
+
+      must(adminSession.errors.length === 0, `管理员侧这条链路不该有未捕获异常：${adminSession.errors.join(' | ')}`)
+      const freshErrors = pageErrors.slice(before)
+      must(freshErrors.length === 0, `必然先手这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+    } finally {
+      await adminSession.context.close()
+    }
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

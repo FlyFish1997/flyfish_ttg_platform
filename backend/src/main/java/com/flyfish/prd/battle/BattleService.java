@@ -6,18 +6,23 @@ import com.flyfish.prd.characterability.CharacterStates;
 import com.flyfish.prd.characterability.EffectiveAttrsDtos;
 import com.flyfish.prd.characterability.EffectiveAttributeService;
 import com.flyfish.prd.characterability.SkillCastService;
+import com.flyfish.prd.characterability.SkillHoldStatuses;
+import com.flyfish.prd.characterability.TalentHoldStatuses;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.dict.DictService;
 import com.flyfish.prd.item.CharAttrs;
 import com.flyfish.prd.item.EquipSlots;
 import com.flyfish.prd.item.HoldStatuses;
+import com.flyfish.prd.item.ItemStatuses;
 import com.flyfish.prd.item.ItemTypes;
 import com.flyfish.prd.item.ItemUseService;
 import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogService;
 import com.flyfish.prd.position.CharacterStaminaStore;
 import com.flyfish.prd.security.Roles;
+import com.flyfish.prd.skill.SkillStatuses;
+import com.flyfish.prd.talent.TalentStatuses;
 import com.flyfish.prd.user.UserService;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -46,9 +51,10 @@ import java.util.concurrent.ThreadLocalRandom;
  *    {@link BattleModifiers#ZERO} 进来（§16.2 第 5 步），算式里留着位置；
  *    **武器修正是例外**——批次 37 起 `WEAPON_DAMAGE` 从所选武器的 `T_ITEM.weapon_damage` 取值
  *    （空手 0），`SKILL_DAMAGE` 的武器修正仍按 0（§44.7 效力边界 ⑤：技能公式一字不改）；
- * 3. **格子加成真的被读**：出手方格读 `HIT` / `DAMAGE`、目标格读 `DODGE` / `DAMAGE_REDUCTION`
+ * 3. **格子加成真的被读**：出手方格读 `HIT` / `DAMAGE`、目标格读 `DODGE` / `DAMAGE_REDUCTION` / `DEFENSE`
  *    （`T_ATTR_VALUE`，`owner_type` = `MAP_CELL` 或 `MAP_BUILDING_CELL`，校验第 36 条）——
- *    有落位物化格用落位格，否则用地图底色格；
+ *    有落位物化格用落位格，否则用地图底色格；目标格减免 = `DAMAGE_REDUCTION + DEFENSE`
+ *    （批次 47 / 契约 §52.4）；
  * 4. **不可战斗按战役记**：生命值归零写 `T_CAMPAIGN_CHARACTER.combat_status = UNFIGHTABLE`，
  *    **不动 `T_CHARACTER.status`**、**不新增阵亡 / 退役码值**（决策 34）；
  * 5. **体力不会被扣成负数**：不足直接 `40915`，先判后写（校验第 27 条）。
@@ -74,6 +80,21 @@ import java.util.concurrent.ThreadLocalRandom;
  * - **战斗移动不重复建筑内外判定**（§12.4 的 `40909`–`40911`）：契约给 `actions` 的错误码表里
  *   没有它们，本批只做「越界 / 不可通行 / 同格占位 / 体力」（§16.2 的字段表逐条）。
  *
+ * # 批次 47（契约 §52）在这份实现上的增量
+ *
+ * - **先手第 1 步转正**：{@link #hasGuaranteedInitiative} 从占位变成四路真查询——
+ *   天赋（持有且 `EFFECTIVE` + 定义启用）/ 技能（`EQUIPPED` + 定义启用，主动被动都算）/
+ *   物品（`HELD` + 槽位非空 + 定义启用）/ 本场等待生效增益（`remaining_rounds > 0`），
+ *   任一路 `first_strike = 1` 即成立（§52.3）；**每个参战者只查一次**（在
+ *   {@link #resolveInitiative} 排序前先算成 map，比较器只读结果、不再重复发 SQL）；
+ * - **先手排序**：先按「是否必然先手」分组（有者在前），**组内继续**逐项比较五项属性 →
+ *   加入时间 → `participant_id`；双方都有必然先手时就是「继续逐项比较」，不重掷、不报错（§52.1 第 2 条）；
+ * - **`DEFENSE` 落进目标减免**：目标格减免合计 = `DAMAGE_REDUCTION + DEFENSE`（同一读取路径
+ *   {@link CellBonus#targetReduction()}），`SKILL_DAMAGE` 与 `WEAPON_DAMAGE` 两种伤害都读；
+ *   `DODGE` / `HIT` / `DAMAGE` 的既有口径一字不改（§52.4）；
+ * - **增益**：`ApplyBuffRequest` / `BattleBuffView` 加 `firstStrike`（可选、缺省 0、只收 0/1，
+ *   非 0/1 → `40000`，校验第 68 条）；增益行只在**重算先手**时影响顺序（§52.10）。
+ *
  * # 批次 38（D65，契约 §45）在这份实现上的增量
  *
  * - 经验结算不再直接写 `T_CHARACTER.exp`：每人算出的 `expAwarded` 交给
@@ -93,7 +114,8 @@ import java.util.concurrent.ThreadLocalRandom;
  *   （行不存在 / 不属于行动者 → `40416`，其余不合格 → `40000`，§44.3 第 1 步）；
  * - 命中与 `SKILL_DAMAGE` **同一公式、同一 1d20 序列**（命中判定收拢在 {@link #resolveHit} 一份实现）；
  * - 伤害 = 武器修正（`weapon_damage`，空手 0）+ 力量 + 精神 − 目标体质 − **目标力量**
- *   − 目标减伤(0) + 出手格 `DAMAGE` − 目标格 `DAMAGE_REDUCTION`；天赋修正仍按 0。
+ *   − 目标减伤(0) + 出手格 `DAMAGE` − 目标格 `DAMAGE_REDUCTION`（批次 47 起再加目标格 `DEFENSE`，
+ *   §52.4）；天赋修正仍按 0。
  *   与技能伤害的差异只有两处：目标端减项是**目标力量**（技能用目标魅力）、且**没有**「技能情况」基数项；
  * - **胜负自动判定**的触发条件从「只 `SKILL_DAMAGE`」扩为「`SKILL_DAMAGE` 或 `WEAPON_DAMAGE`」
  *   （§44.3 第 6 步，含未命中）；判定逻辑本身一字不改，`SKILL_DAMAGE` 行为不变。
@@ -147,6 +169,11 @@ public class BattleService {
     private static final String ATTR_DAMAGE = "DAMAGE";
     private static final String ATTR_DODGE = "DODGE";
     private static final String ATTR_DAMAGE_REDUCTION = "DAMAGE_REDUCTION";
+    /**
+     * 目标格防御修正（批次 47 / 契约 §52.4）：与 `DAMAGE_REDUCTION` **同向叠加**成「目标减免」，
+     * 只进伤害公式、不进命中公式。
+     */
+    private static final String ATTR_DEFENSE = "DEFENSE";
 
     /** 角色五项属性（字典 `CHAR_ATTR`）：有效属性计算里逐项引用。 */
     private static final String ATTR_STRENGTH = "STRENGTH";
@@ -365,11 +392,12 @@ public class BattleService {
     // ==================== 先手 ====================
 
     /**
-     * 结算先手顺序（§3.2）：
+     * 结算先手顺序（§3.2；批次 47 / 契约 §52.3 把第 1 步转正）：
      *
-     * 1. 先看**天赋 / 技能 / 物品 / 增益 / 特殊情况**里有没有「必然先手」——**本批恒不成立**
-     *    （那五个来源的模块都没做），所以**恒走第 2 步**；
-     * 2. 否则按 `agility` → `strength` → `constitution` → `charm` → `spirit` **逐项比较，大者优先**；
+     * 1. 先按**是否必然先手**分组：有者（{@link #hasGuaranteedInitiative} 命中）在前。
+     *    四路来源 = 天赋 / 技能 / 物品 / 本场增益，**任一命中即成立**；每个参战者只查一次；
+     * 2. **组内**按 `agility` → `strength` → `constitution` → `charm` → `spirit` **逐项比较，大者优先**
+     *    ——双方都有必然先手时就是「继续逐项比较」，不重掷、不报错（§52.1 第 2 条）；
      * 3. 五项全同 → 按加入时间、再按 `participant_id` 定序（**确定性**：同一批参战者与属性
      *    必定得到同一个顺序，重算可重放）。
      *
@@ -382,11 +410,17 @@ public class BattleService {
         requireOngoing(battle);                                            // 40917
 
         List<InitiativeRow> rows = initiativeRows(battleId);
+        // 第 1 步的**唯一计算点**：每个参战者只查一次四路来源（§52.3），排序器只读结果。
+        // 放在 sort 外是因为比较器会被反复调用——直接在里面查库会把四路查询放大成 O(n log n) 次。
+        Map<String, Boolean> guaranteed = new HashMap<>();
+        for (InitiativeRow row : rows) {
+            guaranteed.put(row.participantId(),
+                    hasGuaranteedInitiative(battleId, row.campaignCharacterId(), row.characterId()));
+        }
         rows.sort(Comparator
-                // 第 1 步：必然先手（0 在前）。本批恒 false，所以这一步恒不改变次序。
-                .comparingInt((InitiativeRow row) -> hasGuaranteedInitiative(
-                        row.campaignCharacterId(), row.characterId()) ? 0 : 1)
-                // 第 2 步：五项属性逐项比较，数值大者优先
+                // 第 1 步：必然先手（0 在前）；有者整组在前
+                .comparingInt((InitiativeRow row) -> Boolean.TRUE.equals(guaranteed.get(row.participantId())) ? 0 : 1)
+                // 第 2 步：组内五项属性逐项比较，数值大者优先（双方都有必然先手时走这里）
                 .thenComparing(Comparator.comparingInt(InitiativeRow::agility).reversed())
                 .thenComparing(Comparator.comparingInt(InitiativeRow::strength).reversed())
                 .thenComparing(Comparator.comparingInt(InitiativeRow::constitution).reversed())
@@ -555,7 +589,8 @@ public class BattleService {
      * 1. 命中值 = 10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正 + 出手方格 `HIT` − 目标格 `DODGE`；
      * 2. 掷 1d20（本场种子）→ `hitRoll ≤ hitValue` 即命中；
      * 3. 命中才算伤害 = 技能基础伤害(0) + 天赋修正(0) + 武器修正(0) + 力量修正 + 精神修正
-     *    − 目标体质修正 − 目标魅力修正 − 目标减伤(0) + 出手方格 `DAMAGE` − 目标格 `DAMAGE_REDUCTION`；
+     *    − 目标体质修正 − 目标魅力修正 − 目标减伤(0) + 出手方格 `DAMAGE`
+     *    − 目标格减免（`DAMAGE_REDUCTION + DEFENSE`，批次 47 / 契约 §52.4）；
      * 4. 写 `healthBefore` / `healthAfter`；归零 ⇒ 目标在本战役进入「不可战斗」。
      *
      * **公式一个字不改**：只是把式子里的五项属性换成有效属性
@@ -610,7 +645,7 @@ public class BattleService {
                     + attacker.strength() + attacker.spirit()      // 力量修正 + 精神修正
                     - defender.constitution() - defender.charm()   // 目标体质 / 魅力修正
                     - modifiers.targetDamageReduction()            // 目标减伤（本批 0）
-                    + attackerCell.damage() - defenderCell.damageReduction();
+                    + attackerCell.damage() - defenderCell.targetReduction();
 
             // ---- 第 4 步：扣血与不可战斗 ----
             int healthBefore = defenderStats.healthPoint() == null ? 0 : defenderStats.healthPoint();
@@ -644,7 +679,8 @@ public class BattleService {
      *    **类型武器**、**已装备在左右手槽**（其余不合格 → `40000`，{@link #requireHeldWeapon}）；
      * 3. 命中与 `SKILL_DAMAGE` **同一公式、同一 1d20 序列**（{@link #resolveHit}）；
      * 4. 伤害 = 天赋修正(0) + **武器修正（`weapon_damage`，空手 0）** + 力量 + 精神
-     *    − 目标体质 − **目标力量** − 目标减伤(0) + 出手格 `DAMAGE` − 目标格 `DAMAGE_REDUCTION`。
+     *    − 目标体质 − **目标力量** − 目标减伤(0) + 出手格 `DAMAGE`
+     *    − 目标格减免（`DAMAGE_REDUCTION + DEFENSE`，批次 47 / 契约 §52.4）。
      *    与技能伤害的差异只有两处：目标端减项是**目标力量**（技能用目标魅力）、且**没有**
      *    「技能情况」基数项；
      * 5. 写 `T_BATTLE_ACTION`（`item_id` = 武器定义 ID，空手留空）；命中才扣血、
@@ -694,7 +730,7 @@ public class BattleService {
                     + attacker.strength() + attacker.spirit()              // 力量修正 + 精神修正
                     - defender.constitution() - defender.strength()        // 目标体质 / **目标力量**（技能是魅力）
                     - modifiers.targetDamageReduction()                    // 目标减伤（本批 0）
-                    + attackerCell.damage() - defenderCell.damageReduction();
+                    + attackerCell.damage() - defenderCell.targetReduction();
 
             int healthBefore = defenderStats.healthPoint() == null ? 0 : defenderStats.healthPoint();
             int healthAfter = healthBefore - damageValue;
@@ -864,6 +900,9 @@ public class BattleService {
             buff.setSourceType(BattleBuffSources.SKILL);
             buff.setSourceId(skillId);
             buff.setRemainingRounds(remainingRounds);
+            // first_strike 不在施放路径生成：它是「施加增益」请求的可选字段（批次 47 / §52.5）；
+            // 技能自身是否必然先手走 T_SKILL.first_strike（§52.3 技能路），不复制到增益行。
+            buff.setFirstStrike(0);
             buff.setCreatedAt(now);
             buff.setUpdatedAt(now);
             buffRepository.save(buff);
@@ -970,7 +1009,9 @@ public class BattleService {
      * 4. `modifierValue` 必须是非 0 整数且 |v| ≤ 999 → 否则 `40000`；
      * 5. `sourceType` ∈ 字典 `BATTLE_BUFF_SOURCE`；`sourceId` 对应技能 / 物品定义
      *    **真实存在且启用** → 否则 `40423` / `40415`（技能用 40423：§38.3 冻结稿笔误已订正）；
-     * 6. `remainingRounds` 1 ~ 99 → 否则 `40000`。
+     * 6. `remainingRounds` 1 ~ 99 → 否则 `40000`；
+     * 7. 批次 47（契约 §52.5 / 校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
+     *    非 0 / 1 → `40000`（增益行上的「必然先手」，先手重算时生效，§52.3 增益路）。
      *
      * **当回合立即生效（本回合不递减）**；返回新建的 `BattleBuffView`。
      */
@@ -997,6 +1038,13 @@ public class BattleService {
         if (remainingRounds < MIN_BUFF_ROUNDS || remainingRounds > MAX_BUFF_ROUNDS) {
             throw new BizException(ErrorCode.PARAM_INVALID, "remainingRounds 必须在 1 ~ 99 之间");
         }
+        // 批次 47（契约 §52.5 / 校验第 68 条）：firstStrike 可选、缺省 0、只收 0 / 1。
+        // 它落在**增益行**上，不在施加时校验来源定义——来源定义的启用已由第 5 条判过。
+        int firstStrike = request.firstStrike() == null
+                ? 0 : requireInt(request.firstStrike(), "firstStrike");                             // 40000
+        if (firstStrike != 0 && firstStrike != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "firstStrike 只接受 0 或 1");
+        }
 
         LocalDateTime now = LocalDateTime.now();
         BattleBuffEntity buff = new BattleBuffEntity();
@@ -1008,6 +1056,7 @@ public class BattleService {
         buff.setSourceType(sourceType);
         buff.setSourceId(sourceId);
         buff.setRemainingRounds(remainingRounds);
+        buff.setFirstStrike(firstStrike);
         buff.setCreatedAt(now);
         buff.setUpdatedAt(now);
         buffRepository.saveAndFlush(buff);
@@ -1050,7 +1099,7 @@ public class BattleService {
         return jdbc.query(
                 "select b.buff_id, b.battle_id, b.participant_id, p.campaign_character_id,"
                         + " c.character_name, b.attr_code, b.modifier_value, b.source_type, b.source_id,"
-                        + " b.remaining_rounds, b.created_at"
+                        + " b.remaining_rounds, b.first_strike, b.created_at"
                         + " from public.t_battle_buff b"
                         + " left join public.t_battle_participant p on p.participant_id = b.participant_id"
                         + " left join public.t_campaign_character cc"
@@ -1058,13 +1107,18 @@ public class BattleService {
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " where b.battle_id = ?"
                         + " order by b.created_at, b.buff_id",
-                (rs, rowNum) -> new BattleDtos.BattleBuffView(
-                        rs.getString("buff_id"), rs.getString("battle_id"),
-                        rs.getString("participant_id"), rs.getString("campaign_character_id"),
-                        rs.getString("character_name"), rs.getString("attr_code"),
-                        rs.getObject("modifier_value", Integer.class), rs.getString("source_type"),
-                        rs.getString("source_id"), rs.getObject("remaining_rounds", Integer.class),
-                        rs.getObject("created_at", LocalDateTime.class)),
+                (rs, rowNum) -> {
+                    Integer firstStrike = rs.getObject("first_strike", Integer.class);
+                    return new BattleDtos.BattleBuffView(
+                            rs.getString("buff_id"), rs.getString("battle_id"),
+                            rs.getString("participant_id"), rs.getString("campaign_character_id"),
+                            rs.getString("character_name"), rs.getString("attr_code"),
+                            rs.getObject("modifier_value", Integer.class), rs.getString("source_type"),
+                            rs.getString("source_id"), rs.getObject("remaining_rounds", Integer.class),
+                            // 视图口径：NULL（历史行 / 施放路径产生的行）→ 0（契约 §52.5）
+                            firstStrike == null ? 0 : firstStrike,
+                            rs.getObject("created_at", LocalDateTime.class));
+                },
                 battleId);
     }
 
@@ -1276,25 +1330,85 @@ public class BattleService {
         return sum == null ? 0 : sum.intValue();
     }
 
-    // ==================== 先手：第 1 步的查询口 ====================
+    // ==================== 先手：第 1 步的查询口（批次 47 / 契约 §52.3） ====================
 
     /**
-     * 先手第 1 步：**天赋 / 技能 / 物品 / 增益 / 特殊情况**里有没有「必然先手」。
+     * 先手第 1 步：**天赋 / 技能 / 物品 / 增益**四路里有没有「必然先手」——**任一命中即成立**
+     * （批次 47 / 契约 §52.3，用户 2026-10-27 拍板）。
      *
-     * 那五个来源都没有「必然先手」的数据列（增益是临时修正、天赋 / 技能 / 物品的效果只按
-     * `CHAR_ATTR` 五项属性计入有效属性），所以恒返回 `false`
-     * ——**先手恒走第 2 步**（开工清单 §3.2 + §3.5 表格）。参数与分支留位。
+     * - 天赋：角色持有该天赋行且**生效**（`EFFECTIVE`，非禁用）；
+     * - 技能：角色**已装配**（`T_CHARACTER_SKILL.status = EQUIPPED`），**主动 / 被动都算**；
+     * - 物品：角色**已装备**（`HELD` + `equip_slot` 非空）；
+     * - 增益：**本场战斗**该参战者存在 `remaining_rounds > 0` 且 `first_strike = 1` 的增益行
+     *   （先手重算时生效，§52.10）。
+     *
+     * 三条定义型来源都要求**定义行启用**（§52.10 效力边界：定义停用即不计）；
+     * 增益行只看本行 `first_strike` —— 它由施加请求落在行上（§52.5），来源定义的启用是
+     * 施加时校验的（{@link #requireBuffSourceEnabled}），所以这里不再 join 定义表。
+     *
+     * **每个参战者只算一次**：调用点 {@link #resolveInitiative} 在排序前先算成 map，
+     * 排序器只读结果（否则比较器会被反复调用，四路查询会放大成 O(n log n) 次）。
+     * 「特殊情况」仍无来源（§52.3 末行 / §52.9 明确不做），**不新增第 5 路**。
      */
-    private boolean hasGuaranteedInitiative(String campaignCharacterId, String characterId) {
-        if (!BattleModifiers.GUARANTEED_INITIATIVE_SOURCE_AVAILABLE) {
-            return false;
-        }
-        return hasDeclaredGuaranteedInitiative(campaignCharacterId, characterId);
+    private boolean hasGuaranteedInitiative(String battleId, String campaignCharacterId, String characterId) {
+        return hasFirstStrikeTalent(characterId)
+                || hasFirstStrikeSkill(characterId)
+                || hasFirstStrikeItem(characterId)
+                || hasFirstStrikeBuff(battleId, campaignCharacterId);
     }
 
-    /** 留给天赋 / 技能 / 物品 / 增益模块接上后实现；本批无来源，恒 `false`。 */
-    private boolean hasDeclaredGuaranteedInitiative(String campaignCharacterId, String characterId) {
-        return false;
+    /** 天赋路：持有行 `EFFECTIVE` + 定义启用 + `first_strike = 1`（§52.3）。 */
+    private boolean hasFirstStrikeTalent(String characterId) {
+        return exists(
+                "select count(*) from public.t_character_talent ct"
+                        + " join public.t_talent t on t.talent_id = ct.talent_id"
+                        + " where ct.character_id = ? and ct.status = ? and t.status = ?"
+                        + "   and coalesce(t.first_strike, 0) = 1",
+                characterId, TalentHoldStatuses.EFFECTIVE, TalentStatuses.ENABLED);
+    }
+
+    /**
+     * 技能路：装配行 `EQUIPPED` + 定义启用 + `first_strike = 1`（§52.3）。
+     * **不判 `skill_type`**：主动 / 被动都算（与有效属性的「只算被动」是两条不同口径）。
+     */
+    private boolean hasFirstStrikeSkill(String characterId) {
+        return exists(
+                "select count(*) from public.t_character_skill cs"
+                        + " join public.t_skill s on s.skill_id = cs.skill_id"
+                        + " where cs.character_id = ? and cs.status = ? and s.status = ?"
+                        + "   and coalesce(s.first_strike, 0) = 1",
+                characterId, SkillHoldStatuses.EQUIPPED, SkillStatuses.ENABLED);
+    }
+
+    /** 物品路：持有行 `HELD` + 槽位非空（已装备）+ 定义启用 + `first_strike = 1`（§52.3）。 */
+    private boolean hasFirstStrikeItem(String characterId) {
+        return exists(
+                "select count(*) from public.t_character_item ci"
+                        + " join public.t_item i on i.item_id = ci.item_id"
+                        + " where ci.character_id = ? and ci.status = ? and ci.equip_slot is not null"
+                        + "   and i.status = ? and coalesce(i.first_strike, 0) = 1",
+                characterId, HoldStatuses.HELD, ItemStatuses.ENABLED);
+    }
+
+    /**
+     * 增益路：**本场战斗**该参战者存在 `remaining_rounds > 0` 且 `first_strike = 1` 的增益行（§52.3）。
+     *
+     * 用 `battle_id + campaign_character_id` 定位参战者（不把 `participant_id` 塞进签名，保持与
+     * 契约 §52.3 给定的三参签名一致）；已退出者若仍有未到期增益也照本篇判——先手只管顺序。
+     */
+    private boolean hasFirstStrikeBuff(String battleId, String campaignCharacterId) {
+        return exists(
+                "select count(*) from public.t_battle_buff b"
+                        + " join public.t_battle_participant p on p.participant_id = b.participant_id"
+                        + " where b.battle_id = ? and p.campaign_character_id = ?"
+                        + "   and b.remaining_rounds > 0 and coalesce(b.first_strike, 0) = 1",
+                battleId, campaignCharacterId);
+    }
+
+    /** 一条「存在即真」的查询（`count(*) > 0`）；四个先手来源共用，避免各写一遍结果判空。 */
+    private boolean exists(String countSql, Object... args) {
+        Integer count = jdbc.queryForObject(countSql, Integer.class, args);
+        return count != null && count > 0;
     }
 
     // ==================== 权限与校验 ====================
@@ -1691,7 +1805,8 @@ public class BattleService {
     // ==================== 格子加成（校验第 36 条） ====================
 
     /**
-     * 读角色**所在格**的加成：出手方格用 `HIT` / `DAMAGE`、目标格用 `DODGE` / `DAMAGE_REDUCTION`。
+     * 读角色**所在格**的加成：出手方格用 `HIT` / `DAMAGE`、目标格用 `DODGE` / `DAMAGE_REDUCTION` /
+     * `DEFENSE`（批次 47 / 契约 §52.4：`DEFENSE` 与 `DAMAGE_REDUCTION` 同向叠加成「目标减免」）。
      *
      * **分层取法**（跨表决策 29 / 规则 §3.4 的注）：这一格有**生效落位**的物化格就用它
      * （`owner_type = MAP_BUILDING_CELL`），否则用地图底色格（`MAP_CELL`）——
@@ -1721,7 +1836,8 @@ public class BattleService {
                 attrValue(ownerType, ownerId, ATTR_HIT),
                 attrValue(ownerType, ownerId, ATTR_DAMAGE),
                 attrValue(ownerType, ownerId, ATTR_DODGE),
-                attrValue(ownerType, ownerId, ATTR_DAMAGE_REDUCTION));
+                attrValue(ownerType, ownerId, ATTR_DAMAGE_REDUCTION),
+                attrValue(ownerType, ownerId, ATTR_DEFENSE));
     }
 
     /** 这一格上**生效落位**（完好 ∪ 已摧毁）的物化格 id；没有则 `null`（用地图底色格）。 */
@@ -1933,10 +2049,21 @@ public class BattleService {
                                  int charm, int spirit) {
     }
 
-    /** 一格的四项加成；没有就是全 0。 */
-    private record CellBonus(int hit, int damage, int dodge, int damageReduction) {
+    /**
+     * 一格的五项加成；没有就是全 0。
+     *
+     * 目标端的「减免」是**两项同向相加**（批次 47 / 契约 §52.4）：
+     * `DAMAGE_REDUCTION + DEFENSE`，统一从 {@link #targetReduction()} 读——
+     * 两种伤害行动（`SKILL_DAMAGE` / `WEAPON_DAMAGE`）都只走这一个入口，不各写一遍加法。
+     */
+    private record CellBonus(int hit, int damage, int dodge, int damageReduction, int defense) {
 
-        static final CellBonus NONE = new CellBonus(0, 0, 0, 0);
+        static final CellBonus NONE = new CellBonus(0, 0, 0, 0, 0);
+
+        /** 目标减免合计 = `DAMAGE_REDUCTION + DEFENSE`（§52.4；不做百分比 / 不做上下限）。 */
+        int targetReduction() {
+            return damageReduction + defense;
+        }
     }
 
     // ==================== 随机种子 ====================

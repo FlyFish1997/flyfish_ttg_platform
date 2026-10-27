@@ -1433,6 +1433,8 @@ class SchemaInitTest {
                         // 批次 25（D41，契约 §32.2，列顺序在 stackable 之后）：货币也是物品，
                         // 与 item_type = CURRENCY 是双条件（校验第 47 条）
                         "是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）",
+                        // 批次 47（契约 §52.2）：必然先手列（列顺序在 is_currency 之后、status 之前）
+                        "必然先手：0 不声明 / 1 必然先手（角色已装备该物品时先手排序排前；批次 47 / 契约 §52）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -1442,6 +1444,8 @@ class SchemaInitTest {
                         "天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）",
                         "天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）",
                         "效果说明（规则相关，先用文本描述）",
+                        // 批次 47（契约 §52.2）：必然先手列（列顺序在 effect_desc 之后、status 之前）
+                        "必然先手：0 不声明 / 1 必然先手（角色持有且生效时先手排序排前；批次 47 / 契约 §52）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -1456,6 +1460,8 @@ class SchemaInitTest {
                         "每次施放消耗的点数（0~999；cost_point_type 为空时必须为 0）",
                         // 批次 32（D53，契约 §39.2）：增益持续回合列（列顺序在 cost_amount 之后）
                         "施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）",
+                        // 批次 47（契约 §52.2）：必然先手列（列顺序在 buff_duration_rounds 之后、status 之前）
+                        "必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；批次 47 / 契约 §52）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -2719,6 +2725,8 @@ class SchemaInitTest {
      * 批次 43（契约 §49.2）：`T_ITEM.hand_hold_mode` 1 列 → 679 + 1 = **680**（表仍 **54**）。
      * 批次 45（D71，契约 §51.4）：`T_AI_CAMPAIGN_CONFIG` 加 `auto_rotation_enabled` +
      * `auto_rotation_interval_seconds` 2 列 → 680 + 2 = **682**（表仍 **54**；字典 170 不变）。
+     * 批次 47（契约 §52.2）：`T_TALENT` / `T_SKILL` / `T_ITEM` / `T_BATTLE_BUFF` 各加
+     * `first_strike` 1 列 → 682 + 4 = **686**（表仍 **54**；字典 170 / 接口 213 不变）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -2728,7 +2736,22 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(682);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(686);
+    }
+
+    /**
+     * 批次 47（契约 §52.2）：四张表各加一列 `first_strike`（整数 0 / 1；DB 无 DEFAULT、应用层缺省 0）。
+     *
+     * 这里只管**列的形态**（整型 + 可空：历史行 NULL 按 0 读）；中文说明的逐字核对归
+     * {@link #newTablesChineseCommentsLandedVerbatim()}（T_TALENT / T_SKILL / T_ITEM）与
+     * {@link #batch31ChineseCommentsLandedVerbatim()}（T_BATTLE_BUFF）——同一契约只有一个 owner。
+     */
+    @Test
+    void batch47FirstStrikeColumnsAreAdded() {
+        for (String table : List.of("T_TALENT", "T_SKILL", "T_ITEM", "T_BATTLE_BUFF")) {
+            // 整型 + 可空（NULL 按 0 读；设计源没有 not null / DEFAULT，见 §52.2）
+            assertIntegerColumn(table, "FIRST_STRIKE");
+        }
     }
 
     /**
@@ -2855,7 +2878,7 @@ class SchemaInitTest {
                 .anyMatch(name -> "IDX_T_BATTLE_BUFF_02".equalsIgnoreCase(name));
     }
 
-    /** 批次 31（D42，契约 §38.2）新表的中文说明逐字核对（表注释 + 全部 13 列注释）。 */
+    /** 批次 31（D42，契约 §38.2）新表的中文说明逐字核对（表注释 + 全部 14 列注释；批次 47 加 `first_strike`）。 */
     @Test
     void batch31ChineseCommentsLandedVerbatim() {
         assertThat(tableRemark("T_BATTLE_BUFF"))
@@ -2869,6 +2892,8 @@ class SchemaInitTest {
                 "来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）",
                 "来源主键（技能存 skill_id、物品存 item_id）",
                 "剩余回合（每次进入新回合 −1；为 0 即失效，行保留不物理删除）",
+                // 批次 47（契约 §52.2）：必然先手列（列顺序在 remaining_rounds 之后）
+                "必然先手：0 不声明 / 1 必然先手（本场剩余回合 > 0 时先手排序排前；批次 47 / 契约 §52）",
                 "创建时间",
                 "最后修改时间",
                 "备用字段1（用途待定）",

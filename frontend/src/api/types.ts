@@ -479,6 +479,13 @@ export interface TalentView {
   talentLevel: number
   effectDesc: string | null
   effects: AbilityEffectsView[]
+  /**
+   * 必然先手（契约 **§52.2 / §52.3**，批次 47）：`1` = 声明必然先手、`0`（缺省）= 不声明。
+   *
+   * 先手结算第 1 步读它（角色**持有该天赋行且生效** + 定义启用才算）；`0/1` 两态，非 0/1 → `40000`。
+   * 后端按 0/1 返回；`undefined` / `null` / `true` 都按「不声明 / 声明」归一（见各页 `firstStrikeOf`）。
+   */
+  firstStrike?: number | boolean | null
   /** 字典 `ENABLE_STATUS`。公开列表默认只出启用项；管理员列表含停用项。 */
   status: string
   createdAt: string | null
@@ -508,6 +515,11 @@ export interface SkillView {
    * `1~99`；**战斗内**施放按此值生成一条 `T_BATTLE_BUFF`（`remaining_rounds`）。
    */
   buffDurationRounds: number | null
+  /**
+   * 必然先手（契约 **§52.2 / §52.3**，批次 47）：`1` = 声明必然先手、`0`（缺省）= 不声明。
+   * 先手结算第 1 步读它（角色**已装配**该技能 + 定义启用才算，主动 / 被动都算）。
+   */
+  firstStrike?: number | boolean | null
   effects: AbilityEffectsView[]
   /** 字典 `ENABLE_STATUS`。 */
   status: string
@@ -528,6 +540,11 @@ export interface SaveTalentRequest {
   talentLevel: number
   effectDesc?: string | null
   effects?: AbilityEffectsView[]
+  /**
+   * 必然先手（契约 **§52.5**，批次 47）：**可选、缺省 0**，只收 0 / 1（其它值 → `40000`）。
+   * 前端始终显式提交 0 / 1——`PUT` 是整体替换，漏字段等于把已开的开关关掉。
+   */
+  firstStrike?: number
 }
 
 /** 新建 / 修改技能请求体（契约 §36.3 `SaveSkillRequest`），除公共字段外多四个消耗字段；
@@ -543,6 +560,8 @@ export interface SaveSkillRequest {
   costPointType?: string | null
   costAmount?: number | null
   buffDurationRounds?: number | null
+  /** 必然先手（契约 **§52.5**，批次 47）：可选、缺省 0，只收 0 / 1；前端始终显式提交。 */
+  firstStrike?: number
   effects?: AbilityEffectsView[]
 }
 
@@ -971,6 +990,11 @@ export interface ItemView {
    * 装备时两槽都必须空，装上后另一手不能再装任何武器（§49.3 / 校验第 65 条）。
    */
   handHoldMode: 'ONE_HAND' | 'TWO_HAND' | null
+  /**
+   * 必然先手（契约 **§52.2 / §52.3**，批次 47）：`1` = 声明必然先手、`0`（缺省）= 不声明。
+   * 先手结算第 1 步读它（角色**已装备**该物品 + 定义启用才算：`HELD` + 槽位非空）。
+   */
+  firstStrike?: number | boolean | null
   itemDesc: string | null
   effectDesc: string | null
   /** `0` 不可堆叠 / `1` 可堆叠。 */
@@ -1020,6 +1044,11 @@ export interface ItemUpsertRequest {
    * （否则后端 `40000`）。PUT 是整体替换，非武器要显式 `null` 才不会留下旧值。
    */
   handHoldMode?: 'ONE_HAND' | 'TWO_HAND' | null
+  /**
+   * 必然先手（契约 **§52.5**，批次 47）：可选、缺省 0，只收 0 / 1（其它值 → `40000`）；
+   * 与物品类型无关（先手判定只看「已装备 + 定义启用 + 值 = 1」）。前端始终显式提交 0 / 1。
+   */
+  firstStrike?: number
   itemDesc?: string | null
   effectDesc?: string | null
   stackable?: number
@@ -1427,6 +1456,8 @@ export interface BattleParticipantView {
  *
  * 口径（§38.4）：`remainingRounds > 0` 才参与「有效属性」计算；`= 0` 的行**不生效、行保留**
  * （不物理删除）。`attrCode` 取字典 `CHAR_ATTR`（只作用于五项属性，不是生命 / 精神 / 体力点数）。
+ * 批次 47（契约 §52.3 第 4 路 / §52.5）：多一个 `firstStrike`——本场 `remainingRounds > 0` 且
+ * `firstStrike = 1` 的增益行，会让该参战者在**先手重算**时进入「必然先手」组。
  */
 export interface BattleBuffView {
   buffId: string
@@ -1444,10 +1475,12 @@ export interface BattleBuffView {
   sourceId: string
   /** 剩余回合（1~99；每次进入新回合递减，下限 0）。 */
   remainingRounds: number
+  /** 必然先手（契约 §52.3 第 4 路）：`1` = 本增益声明必然先手、`0`（缺省）= 不声明。 */
+  firstStrike?: number | boolean | null
   createdAt: string | null
 }
 
-/** 给一场战斗里的在战参战者施加一条增益的请求体（契约 §38.3 的 body）。 */
+/** 给一场战斗里的在战参战者施加一条增益的请求体（契约 §38.3 的 body；批次 47 加 `firstStrike`）。 */
 export interface BattleBuffApplyRequest {
   targetCampaignCharacterId: string
   attrCode: string
@@ -1455,6 +1488,8 @@ export interface BattleBuffApplyRequest {
   sourceType: string
   sourceId: string
   remainingRounds: number
+  /** 必然先手（契约 **§52.5**，批次 47）：可选、缺省 0，只收 0 / 1；前端始终显式提交。 */
+  firstStrike?: number
 }
 
 /** 一条经验结算结果（契约 §38.3 `ExpAwardView`，批次 31；批次 38 加升级结果，§45.3）。 */
