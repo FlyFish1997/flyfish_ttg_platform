@@ -63,6 +63,12 @@ public class AiCenterClient {
         HttpResponse<String> response;
         try {
             response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        } catch (java.net.http.HttpConnectTimeoutException e) {
+            // 批次 46 收口（契约 §46.2「超时」补注）：**TCP 建连超时属于「连接失败」**，不是
+            // 「决策超时」——`HttpConnectTimeoutException` 是 `HttpTimeoutException` 的子类，
+            // 必须先于它捕获，否则「AI 中心不在（端口不通）」会被误报成 `50201`（决策超时）。
+            throw new BizException(ErrorCode.AI_CENTER_UNAVAILABLE,
+                    "AI 中心连接超时（建连阶段）：" + e.getMessage());
         } catch (java.net.http.HttpTimeoutException e) {
             throw new BizException(ErrorCode.AI_CENTER_TIMEOUT);
         } catch (IOException e) {
