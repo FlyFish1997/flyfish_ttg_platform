@@ -1,7 +1,12 @@
 package com.flyfish.prd;
 
+import com.flyfish.prd.battle.BattleService;
+import com.flyfish.prd.campaign.CampaignCharacterService;
+import com.flyfish.prd.campaign.CampaignService;
+import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.demo.DemoDataSeeder;
 import com.flyfish.prd.item.ItemService;
+import com.flyfish.prd.map.MapService;
 import com.flyfish.prd.profession.ProfessionService;
 import com.flyfish.prd.race.RaceService;
 import com.flyfish.prd.scenario.ChapterService;
@@ -79,6 +84,22 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
     /** 批次 24（D34）：种子器要给演示玩家建仓库，构造它时需要这个依赖（见 {@link #demoDataSeeder()}）。 */
     @Autowired
     private WarehouseService warehouseService;
+
+    /** 批次 48（契约 §53.6）：演示在途战役的 5 个依赖（见 {@link #demoDataSeeder()}）。 */
+    @Autowired
+    private CampaignService campaignService;
+
+    @Autowired
+    private MapService mapService;
+
+    @Autowired
+    private CharacterService characterService;
+
+    @Autowired
+    private CampaignCharacterService campaignCharacterService;
+
+    @Autowired
+    private BattleService battleService;
 
     /**
      * 跑两次种子：
@@ -214,6 +235,11 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
                 "select group_id from public.t_user where login_name = ?",
                 String.class, DemoDataSeeder.SHOP_LOGIN))
                 .as("演示店家的归属保持默认组").isEqualTo(groupId);
+
+        // 收尾还原：本用例把演示玩家挪到了「另一个演示组」，而演示在途战役拉人要求同组
+        // （应用层校验第 43 条）——不还原的话，同库的演示战役用例若重建战役会被 40925 挡下。
+        jdbc.update("update public.t_user set group_id = ? where login_name = ?",
+                groupId, DemoDataSeeder.PLAYER_LOGIN);
     }
 
     // ---------- 辅助 ----------
@@ -227,7 +253,8 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
     private DemoDataSeeder demoDataSeeder() {
         return new DemoDataSeeder(userRepository, userService, scenarioService, chapterService,
                 bookshelfService, shareService, itemService, raceService, professionService,
-                shopGroupService, warehouseService);
+                shopGroupService, warehouseService, campaignService, mapService, characterService,
+                campaignCharacterService, battleService);
     }
 
     private int countRacesByNames() {

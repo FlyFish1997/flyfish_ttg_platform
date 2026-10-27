@@ -1416,7 +1416,10 @@ class SchemaInitTest {
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_ITEM", "物品（武器 / 防具 / 背包 / 消耗品 / 材料都是物品）", List.of(
-                        "物品ID", "物品名",
+                        "物品ID",
+                        // 批次 48（契约 §53.2）：创建者归属列（列顺序插在 item_id 之后）
+                        "创建人（存用户表的 user_id；为空 = 本批之前创建的历史物品，只有管理员能维护；店家只能维护自己创建的物品）",
+                        "物品名",
                         // 批次 25（D41，契约 §32.2）：字典 ITEM_TYPE 加 CURRENCY，列注释同步加「货币」
                         "物品类型：武器 / 防具 / 背包 / 消耗品 / 材料 / 货币 / 其他（取字典 ITEM_TYPE）",
                         "防具部位：头部 / 上身 / 下身（仅防具填写，其余留空；取字典 ARMOR_PART）",
@@ -2727,6 +2730,8 @@ class SchemaInitTest {
      * `auto_rotation_interval_seconds` 2 列 → 680 + 2 = **682**（表仍 **54**；字典 170 不变）。
      * 批次 47（契约 §52.2）：`T_TALENT` / `T_SKILL` / `T_ITEM` / `T_BATTLE_BUFF` 各加
      * `first_strike` 1 列 → 682 + 4 = **686**（表仍 **54**；字典 170 / 接口 213 不变）。
+     * 批次 48（契约 §53.2）：`T_ITEM.creator_id` 1 列 → 686 + 1 = **687**
+     * （表仍 **54**；字典 170 不变；接口 213 → **214**，见 `ShopPlayerDirectoryFlowTest`）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -2736,7 +2741,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(686);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(687);
     }
 
     /**
@@ -2752,6 +2757,30 @@ class SchemaInitTest {
             // 整型 + 可空（NULL 按 0 读；设计源没有 not null / DEFAULT，见 §52.2）
             assertIntegerColumn(table, "FIRST_STRIKE");
         }
+    }
+
+    /**
+     * 批次 48（契约 §53.2）：`T_ITEM` 加创建者归属列 `creator_id`（字符型 32、**可空**、单列索引）。
+     *
+     * 可空是**兼容语义**（不是「公共物品」）：为空 = 本批之前创建的历史物品，只有管理员能维护
+     * （§53.10）。这里只管列的形态；中文说明的逐字核对归
+     * {@link #newTablesChineseCommentsLandedVerbatim()}（同一契约只有一个 owner）。
+     */
+    @Test
+    void batch48ItemCreatorColumnIsVarchar32NullableWithIndex() {
+        assertVarcharColumn("T_ITEM", "CREATOR_ID", 32);
+
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes where table_name = 'T_ITEM'",
+                String.class))
+                .as("creator_id 单列索引（§53.2）")
+                .anyMatch(name -> "IDX_T_ITEM_01".equalsIgnoreCase(name));
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.index_columns "
+                        + "where table_name = 'T_ITEM' and index_name = 'IDX_T_ITEM_01'",
+                String.class))
+                .as("该索引建在 creator_id 上")
+                .containsExactly("CREATOR_ID");
     }
 
     /**

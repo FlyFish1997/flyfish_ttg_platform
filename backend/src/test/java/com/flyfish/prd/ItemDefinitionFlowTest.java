@@ -10,16 +10,19 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 物品定义接口的端到端测试（契约 §26.2 / §26.4，批次 18）。
+ * 物品定义接口的端到端测试（契约 §26.2 / §26.4，批次 18；批次 48 加创建者归属口径 §53）。
  *
  * 判据编号对应 `.probe/BATCH18-KICKOFF.md` §6：
- * - **B1** 物品定义 CRUD + 启停；非管理员写 `40300`；未知 itemId `40415`；
+ * - **B1** 物品定义 CRUD + 启停；**玩家**写 `40300`；未知 itemId `40415`；
+ *   批次 48（契约 §53.3）起店家能写，但只能维护**自己创建的**（否则 `40302`）；
  * - **B2** 条件字段（`armorPart` 仅防具、`capacity` 仅背包、其它类型必须为空）与 `effects` 码值 → `40000`；
- * - **B3** 列表默认只返回启用项；管理员 `status=DISABLED` 可看停用；启停即时生效；
+ * - **B3** 列表默认只返回启用项；店家 / 管理员 `status=DISABLED` 可看停用（玩家仍 `40300`）；
+ *   启停即时生效；
  * - **B13** `effects` 写 `T_ATTR_VALUE`（`owner_type = ITEM`）且 PUT 整体替换。
  *
  * B13 里「物品数值**不参与战斗计算**」的一半由既有 {@code BattleFlowTest} 全绿证明：
@@ -30,6 +33,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 不断言"列表里只有我造的"。
  */
 class ItemDefinitionFlowTest extends AbstractApiTest {
+
+    /**
+     * `ItemView` 的完整字段集（批次 48 起 **19 项**：18 + `creatorId`，契约 §53.2）。
+     *
+     * 写成哨兵而不是逐个断言字段存在：**少一个**（映射漏了）与**多一个**（顺手把别的列透出）
+     * 都是契约漂移，而前端是按这份形状写的。
+     */
+    private static final Set<String> ITEM_VIEW_FIELDS = Set.of(
+            "itemId", "creatorId", "itemName", "itemType", "armorPart", "volume", "capacity",
+            "itemDesc", "effectDesc", "healAmount", "weaponDamage", "handHoldMode", "stackable",
+            "isCurrency", "firstStrike", "status", "effects", "createdAt", "updatedAt");
 
     // ==================== B1：CRUD + 启停 ====================
 
@@ -44,6 +58,10 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         String itemId = item.get("itemId").toString();
         assertThat(item.get("itemName")).isEqualTo("测试剑-" + suffix);
         assertThat(item.get("itemType")).isEqualTo("WEAPON");
+        assertThat(item.get("creatorId")).as("管理员建物品时创建者归属 = 管理员自身")
+                .isEqualTo(userIdOf(admin));
+        assertThat(item.keySet()).as("ItemView 批次 48 起 19 项（契约 §53.2）")
+                .containsExactlyInAnyOrderElementsOf(ITEM_VIEW_FIELDS);
         assertThat(item.get("stackable")).as("stackable 缺省 0").isEqualTo(0);
         assertThat(item.get("status")).as("新定义一律启用").isEqualTo("ENABLED");
         assertThat(item.get("armorPart")).isNull();
@@ -90,26 +108,133 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
                 .isEqualTo(3);
     }
 
-    /** 写接口只有管理员：店家 / 玩家在 4 个写端点上都是 `40300`。 */
+    /**
+     * 玩家在 4 个写端点上仍是 `40300`（批次 48 只把店家放进写入口，玩家的边界没变，契约 §53.3）。
+     *
+     * 403 之后必须没有副作用：名字没被改、状态没被停。
+     */
     @Test
-    void shopAndPlayerCannotWriteItems() {
+    void playerCannotWriteItems() {
         String admin = adminToken();
-        String itemId = createItem(admin, weaponBody("非管理员目标-" + suffix));
-        String shop = createShopAndLogin("it_item_shop_" + suffix);
+        String itemId = createItem(admin, weaponBody("玩家不可写目标-" + suffix));
         String player = createUserAndLogin("it_item_ply_" + suffix, Roles.PLAYER);
 
-        for (String token : List.of(shop, player)) {
-            assertForbidden(post("/api/items", backpackBody("非管理员想建-" + suffix), token));
-            assertForbidden(put("/api/items/" + itemId, weaponBody("非管理员想改-" + suffix), token));
-            assertForbidden(post("/api/items/" + itemId + "/enable", null, token));
-            assertForbidden(post("/api/items/" + itemId + "/disable", null, token));
-        }
+        assertForbidden(post("/api/items", backpackBody("玩家想建-" + suffix), player));
+        assertForbidden(put("/api/items/" + itemId, weaponBody("玩家想改-" + suffix), player));
+        assertForbidden(post("/api/items/" + itemId + "/enable", null, player));
+        assertForbidden(post("/api/items/" + itemId + "/disable", null, player));
 
-        // 403 之后没有副作用：名字没被改、状态没被停
         assertThat(jdbc.queryForObject(
                 "select item_name from public.t_item where item_id = ?", String.class, itemId))
-                .isEqualTo("非管理员目标-" + suffix);
+                .as("403 不得改库").isEqualTo("玩家不可写目标-" + suffix);
         assertThat(data(get("/api/items/" + itemId, admin)).get("status")).isEqualTo("ENABLED");
+    }
+
+    /**
+     * 批次 48（契约 §53.2 / §53.3）：店家能建物品，且**创建者归属 = 店家自身 `userId`**。
+     *
+     * 覆盖三处会漂移的地方：响应里的 `creatorId`、详情 / 列表是否也带（不是只在创建响应里塞一个值）、
+     * 以及这一列**真的落库**。最后一条是「请求体传 `creatorId` 也不生效」——归属只由令牌定（§53.10）。
+     */
+    @Test
+    void shopCreatesItemAndCreatorIdFlowsToDetailAndList() {
+        String shop = createShopAndLogin("it_item_shop_creator_" + suffix);
+        String shopId = userIdOf(shop);
+
+        ResponseEntity<Map> created = post("/api/items", weaponBody("店家自建剑-" + suffix), shop);
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map<String, Object> item = data(created);
+        String itemId = item.get("itemId").toString();
+        assertThat(item.get("creatorId")).as("创建者归属 = 调用者 userId").isEqualTo(shopId);
+
+        assertThat(data(get("/api/items/" + itemId, shop)).get("creatorId"))
+                .as("详情也带 creatorId").isEqualTo(shopId);
+        Map<String, Object> listed = dataList(get("/api/items?itemType=WEAPON", shop)).stream()
+                .filter(row -> itemId.equals(row.get("itemId")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("列表里应有刚建的物品 " + itemId));
+        assertThat(listed.get("creatorId")).as("列表行也带 creatorId").isEqualTo(shopId);
+
+        assertThat(jdbc.queryForObject(
+                "select creator_id from public.t_item where item_id = ?", String.class, itemId))
+                .as("creator_id 必须真的写进库").isEqualTo(shopId);
+
+        // 请求体里塞 creatorId 也不生效：服务端只按令牌填（契约 §53.10）
+        Map<String, Object> forged = weaponBody("店家伪造归属-" + suffix);
+        forged.put("creatorId", "someone_else_" + suffix);
+        assertThat(data(post("/api/items", forged, shop)).get("creatorId"))
+                .as("请求体的 creatorId 被忽略").isEqualTo(shopId);
+    }
+
+    /**
+     * 批次 48（契约 §53.3，应用层校验第 69 条）：店家只能改 / 启停**自己创建的**物品。
+     *
+     * 六条判据：
+     * 1. 管理员建的 → 店家改 / 启 / 停都 `40302`，且没有副作用；
+     * 2. 自己的 → 改 / 停 / 启都 200；
+     * 3. 管理员可维护店家的物品（不受归属限制）→ 200；
+     * 4. `creator_id` 为空的历史物品 → 店家 `40302`（空 **不是** 公共物品），管理员可以改；
+     * 5. **判序**：不存在 → `40415`（不是 `40302`）；归属 → `40302`（不是字段校验的 `40000`）。
+     */
+    @Test
+    void shopMaintainsOnlyOwnItems() {
+        String admin = adminToken();
+        String shop = createShopAndLogin("it_item_shop_owner_" + suffix);
+
+        // ---- 1. 管理员建的物品：店家改 / 启 / 停全部 40302 ----
+        String adminItem = createItem(admin, weaponBody("管理员建的剑-" + suffix));
+        assertError(put("/api/items/" + adminItem, weaponBody("店家想改管理员物品-" + suffix), shop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertError(post("/api/items/" + adminItem + "/enable", null, shop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertError(post("/api/items/" + adminItem + "/disable", null, shop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertThat(jdbc.queryForObject(
+                "select item_name from public.t_item where item_id = ?", String.class, adminItem))
+                .as("40302 不得改库").isEqualTo("管理员建的剑-" + suffix);
+        assertThat(data(get("/api/items/" + adminItem, admin)).get("status"))
+                .as("40302 不得改状态").isEqualTo("ENABLED");
+
+        // 5a. 归属先于字段校验：非法请求体去改别人的物品，仍报 40302 而不是 40000
+        assertError(put("/api/items/" + adminItem, weaponBody("  "), shop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+
+        // ---- 2. 店家自己的物品：改 / 停 / 启用都 200 ----
+        String shopItem = createItem(shop, weaponBody("店家自己的剑-" + suffix));
+        assertThat(data(put("/api/items/" + shopItem, weaponBody("店家改自己的剑-" + suffix), shop))
+                .get("itemName")).isEqualTo("店家改自己的剑-" + suffix);
+        assertThat(data(post("/api/items/" + shopItem + "/disable", null, shop)).get("status"))
+                .isEqualTo("DISABLED");
+        assertThat(data(post("/api/items/" + shopItem + "/enable", null, shop)).get("status"))
+                .isEqualTo("ENABLED");
+
+        // ---- 3. 管理员可以改店家的物品（管理员放行全部）----
+        assertThat(data(put("/api/items/" + shopItem, weaponBody("管理员改店家的剑-" + suffix), admin))
+                .get("itemName")).isEqualTo("管理员改店家的剑-" + suffix);
+
+        // ---- 4. creator_id 为空的历史物品：店家 40302，管理员可以改 ----
+        String legacyId = "it_item_legacy_" + suffix;
+        jdbc.update("insert into public.t_item "
+                        + "(item_id, item_name, item_type, volume, status, created_at, updated_at) "
+                        + "values (?, ?, 'WEAPON', 1, 'ENABLED', current_timestamp, current_timestamp)",
+                legacyId, "历史物品-" + suffix);
+        assertThat(jdbc.queryForObject(
+                "select creator_id from public.t_item where item_id = ?", String.class, legacyId))
+                .as("这条历史物品的 creator_id 是 NULL").isNull();
+        assertError(put("/api/items/" + legacyId, weaponBody("店家想改历史物品-" + suffix), shop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertError(post("/api/items/" + legacyId + "/disable", null, shop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertThat(data(put("/api/items/" + legacyId, weaponBody("管理员改历史物品-" + suffix), admin))
+                .get("itemName")).as("管理员能维护空归属的历史物品")
+                .isEqualTo("管理员改历史物品-" + suffix);
+
+        // ---- 5b. 判序：不存在先于归属 → 40415 ----
+        String missing = "it_item_missing_" + suffix;
+        assertError(put("/api/items/" + missing, weaponBody("不存在-" + suffix), shop),
+                HttpStatus.NOT_FOUND, ErrorCode.ITEM_NOT_FOUND);
+        assertError(post("/api/items/" + missing + "/disable", null, shop),
+                HttpStatus.NOT_FOUND, ErrorCode.ITEM_NOT_FOUND);
     }
 
     /** 读接口要登录：匿名 → `401` / `40100`。 */
@@ -419,24 +544,29 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
     // ==================== B3：列表的启用过滤 ====================
 
     @Test
-    void listShowsOnlyEnabledAndAdminCanAskForDisabled() {
+    void listShowsOnlyEnabledAndShopOrAdminCanAskForDisabled() {
         String admin = adminToken();
         String shop = createShopAndLogin("it_item_list_" + suffix);
+        String player = createUserAndLogin("it_item_list_ply_" + suffix, Roles.PLAYER);
 
         String enabledId = createItem(admin, weaponBody("启用物品-" + suffix));
         String disabledId = createItem(admin, weaponBody("停用物品-" + suffix));
         assertThat(post("/api/items/" + disabledId + "/disable", null, admin).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
 
-        // 默认列表：只有启用的那个；停用的那个对谁都不出现
+        // 默认列表：只有启用的那个；停用的那个对谁都不出现（三种角色一致）
         List<String> shopIds = itemIds(get("/api/items", shop));
         assertThat(shopIds).contains(enabledId).doesNotContain(disabledId);
         List<String> adminDefaultIds = itemIds(get("/api/items", admin));
         assertThat(adminDefaultIds).doesNotContain(disabledId);
+        assertThat(itemIds(get("/api/items", player))).contains(enabledId).doesNotContain(disabledId);
 
-        // 管理员显式查停用项；店家查停用项 → 40300（§26.2：管理员专属）
+        // 批次 48（契约 §53.3）：`status=DISABLED` 由「仅管理员」放宽到店家也可查；
+        // 玩家仍 40300（角色边界没变，只是店家的读范围变宽）
         assertThat(itemIds(get("/api/items?status=DISABLED", admin))).contains(disabledId);
-        assertError(get("/api/items?status=DISABLED", shop),
+        assertThat(itemIds(get("/api/items?status=DISABLED", shop))).as("店家可查停用项")
+                .contains(disabledId);
+        assertError(get("/api/items?status=DISABLED", player),
                 HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
 
         // 启停即时生效：启用后立刻出现在默认列表
@@ -541,6 +671,11 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
 
     private String adminToken() {
         return createUserAndLogin("it_item_admin_" + suffix, Roles.ADMIN);
+    }
+
+    /** 令牌对应用户的 `userId`（批次 48 的归属断言要比对调用者 ID）。 */
+    private String userIdOf(String token) {
+        return data(get("/api/users/me", token)).get("userId").toString();
     }
 
     private Map<String, Object> weaponBody(String name) {

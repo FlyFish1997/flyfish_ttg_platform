@@ -280,6 +280,35 @@ public class UserService {
     }
 
     /**
+     * 批次 48（契约 §53.4）：店家侧「玩家仓库」页的**完整名单**——`GET /api/shop/players`。
+     *
+     * 与 {@link #listPlayersForDirectory}（`GET /api/players`）的区别是**刻意**的，两者不能合并：
+     * - 那个是**搜索**：关键字必填、最多 20 条、玩家也能调（转让自己的卡要用）；
+     * - 这个是**名单**：**不收关键字、不分页**（本页就是「本组玩家」的完整清单），只有店家 / 管理员能调
+     *   （角色闸在 {@code ShopPlayerController} 的 {@code @PreAuthorize(Roles.SHOP_OR_ADMIN)}，玩家 → `40300`）。
+     *
+     * 可见范围（§53.4 的表格，逐条都是判据）：
+     * - 管理员 → **全部** `PLAYER`；
+     * - 店家且 `group_id` 非空 → 同组 `PLAYER`；
+     * - 店家且 `group_id` 为空 → **仅 `group_id` 为空的 `PLAYER`**（**不得返回全部**——无组不是通配符）。
+     *
+     * 排序由 {@link UserRepository} 的方法名钉住（`created_at` 倒序、`user_id` 升序），本方法不再排序：
+     * 「同一份数据两次请求顺序一致」是接口契约的一部分。
+     */
+    @Transactional(readOnly = true)
+    public List<UserEntity> listPlayersOfCallerGroup(String callerId) {
+        UserEntity caller = requireById(callerId);
+        if (Roles.ADMIN.equals(caller.getUserType())) {
+            return repository.findByUserTypeOrderByCreatedAtDescUserIdAsc(Roles.PLAYER);
+        }
+        String groupId = blankToNull(caller.getGroupId());
+        if (groupId == null) {
+            return repository.findByUserTypeAndGroupIdIsNullOrderByCreatedAtDescUserIdAsc(Roles.PLAYER);
+        }
+        return repository.findByUserTypeAndGroupIdOrderByCreatedAtDescUserIdAsc(Roles.PLAYER, groupId);
+    }
+
+    /**
      * 管理员查看一个账号（店家 / 玩家）。
      * 管理员账号**不在管理范围内**——按「不可见即 404」的判法返回 `40400`，不泄露"它存在但不能管"。
      */

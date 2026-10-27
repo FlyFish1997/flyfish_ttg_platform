@@ -1859,11 +1859,14 @@ await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值�
 
 // =====================================================================================
 // 批次 18（契约 §26 / 业务规则契约 §5.4）：物品定义 + NPC 物品面板（第 31 条）
+// 批次 48（契约 §53.3 / §53.5 / §53.7）：物品定义**下放给店家**并加创建者归属——第 ② 步判据整条改写。
 //
 // 这一条要验的链路，每一步都对应契约条文，**不是"页面没崩"就算过**：
 //   1. 管理员登录 → 菜单里有「物品定义」→ 界面建 4 件物品（武器 / 防具 / 背包 / 消耗品）；
 //      顺带验前端表单校验镜像 §26.2（防具不选部位必须被拦下）；
-//   2. 切回店家 → 敲 `/items` 被路由守卫挡回（`adminOnly`）、菜单里没有「物品定义」；
+//   2. 切回店家 → 菜单里**有**「物品定义」、能进页；管理员建的物品行**没有**编辑 / 启停按钮
+//      （显示「无权维护」）；店家**新建一件自己的物品**成功且行上有编辑按钮；玩家敲 `/items`
+//      仍被守卫挡回玩家首页（§53.7 第 31 条新判据）；
 //   3. 店家建 NPC → 物品面板：**无背包时散放非背包物品 → 40013**（界面显示后端错误码文案）；
 //   4. 加背包（背包类豁免）→ 装备背包 → 汇总「背包容量」变成 10；
 //   5. 加武器 ×2 + 防具；装备武器 → 左手武器；
@@ -1876,6 +1879,7 @@ await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值�
 //
 // 用**独立 browser context** 登管理员：主 context 是店家（整轮判据都靠它），
 // 在它上面登管理员会把后面所有店家判据连累红一片（与批次 14 同一条理由）。
+// 第 ② 步验「玩家仍被挡」也开**独立 context**（同一个理由：不能污染主 context 的店家会话）。
 // =====================================================================================
 
 /** 管理员账号（`AdminBootstrap` 的预设账号；可用环境变量覆盖）。 */
@@ -1921,6 +1925,25 @@ const B18_ITEMS = {
 
 /** 和上面背包的 `capacity` 必须同值：后面 40014 的算术全靠它。 */
 const B18_BACKPACK_CAPACITY = 10
+
+/**
+ * 批次 48（契约 §53.3 / §53.5 / §53.7 第 31 条）：**店家自己**在「物品定义」页新建的那一件。
+ *
+ * 名字带 `RUN` 后缀（与 `B18_ITEMS` 同一惯例）：每轮都真的走一遍「店家界面新建」，不会复用旧行。
+ * 选「材料」类型：表单无部位 / 容量必填项，最省事，也不参与后面 NPC 物品链路的算术。
+ * 第 80 条用它验「店家改自己的 200 / 管理员改店家的 200」。
+ */
+const B48_SHOP_ITEM = {
+  name: `批次48冒烟店家物品-${RUN}`,
+  typeLabel: '材料',
+  volume: 1,
+  stackable: false
+}
+
+/**
+ * 第 80 条 / 第 82 条复用的固定演示名（契约 §53.6）：**不要改名**（演示种子按名幂等）。
+ */
+const B48_DEMO_CAMPAIGN_NAME = '迷雾灯塔·在途团'
 
 /** 在 `target`（page）里登一个账号，停在主界面。 */
 async function loginOn(target, loginName, password) {
@@ -2116,8 +2139,8 @@ function charItemsOf(probeBody) {
   }
 }
 
-// ---- 判据 31：批次 18 物品与装备（管理员建物品 → 店家 NPC 持有 / 装备 / 错误码 / 移除清槽）----
-await check('批次18：管理员建物品 → NPC 无背包 40013 → 背包/武器 → 40011/40923/40014 → 移除清槽（§26）', async () => {
+// ---- 判据 31：批次 18 物品与装备 + 批次 48 物品定义下放店家（§26 / §53）----
+await check('批次18+48：管理员建物品 → 店家可进物品页 / 可新建自己的物品 / 他人的行无按钮 / 玩家仍被挡 → NPC 背包 40013 / 40011 / 40923 / 40014 / 移除清槽（§26 / §53）', async () => {
   const shopPageErrorsBefore = pageErrors.length
 
   // ---------- ① 管理员：菜单入口 + 界面建 4 件物品 ----------
@@ -2298,16 +2321,91 @@ await check('批次18：管理员建物品 → NPC 无背包 40013 → 背包/�
     await adminContext.close()
   }
 
-  // ---------- ④ 切回店家：/items 被路由守卫挡回、菜单里没有物品定义 ----------
+  // ---------- ④ 店家：可进物品页、可新建自己的物品；他人的行无维护按钮；玩家仍被挡回（批次 48 · §53.7）----------
+  // 批次 48 把原判据「店家敲 /items 被 adminOnly 挡回、菜单里没有物品定义」**整条作废**：
+  // 物品定义下放给店家（`/items` 路由改 `shopOnly`、菜单 audience 改 `shop`），写权限按创建者归属收窄。
   await ensureShopSession()
-  await page.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
-  await page.waitForURL((u) => !u.pathname.startsWith('/items'), { timeout: 15000 })
-  must(!new URL(page.url()).pathname.startsWith('/items'), `店家不该停在管理员物品页：实际 ${page.url()}`)
   const shopMenuText = await page.locator('.el-menu').innerText()
   must(
-    !shopMenuText.includes('物品定义'),
-    `店家菜单里不该有「物品定义」（管理员专属）：实际 ${JSON.stringify(shopMenuText)}`
+    shopMenuText.includes('物品定义'),
+    `店家菜单里应有「物品定义」（批次 48 下放给店家，§53.5）：实际 ${JSON.stringify(shopMenuText)}`
   )
+  await page.getByRole('menuitem', { name: '物品定义' }).click()
+  await page.waitForURL(/\/items$/, { timeout: 15000 })
+  await page.locator('[data-testid="item-table"]').waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
+
+  // ① 管理员建的物品：店家看得到，但行上**没有**编辑 / 停用 / 启用（归属 = 管理员，§53.5）→ 显示「无权维护」
+  await waitForRowText(page, B18_ITEMS.weapon.name)
+  const adminItemRow = page
+    .locator('[data-testid="item-table"] .el-table__row')
+    .filter({ hasText: B18_ITEMS.weapon.name })
+    .first()
+  must(
+    (await adminItemRow.locator('[data-testid="item-no-permission"]').count()) === 1,
+    `管理员建的物品行在店家页应显示「无权维护」（批次 48 · §53.5）：行文本 ${JSON.stringify(
+      (await adminItemRow.innerText()).replace(/\s+/g, ' ')
+    )}`
+  )
+  must(
+    (await adminItemRow.locator('button').count()) === 0,
+    `管理员建的物品行对店家不该有任何操作按钮：实际 ${JSON.stringify(
+      await adminItemRow.locator('button').allInnerTexts()
+    )}`
+  )
+
+  // ② 店家新建自己的物品 → 行上有「编辑」「停用」（归属 = 自己）
+  await createItemViaUi(page, B48_SHOP_ITEM)
+  await waitForRowText(page, B48_SHOP_ITEM.name)
+  const shopOwnRow = page
+    .locator('[data-testid="item-table"] .el-table__row')
+    .filter({ hasText: B48_SHOP_ITEM.name })
+    .first()
+  must(
+    (await shopOwnRow.locator('[data-testid="item-edit"]').count()) === 1,
+    '店家自己建的物品行应有「编辑」按钮（`creatorId === 当前userId`，§53.5）'
+  )
+  must(
+    (await shopOwnRow.locator('[data-testid="item-disable"]').count()) === 1,
+    '店家自己建的物品行（启用状态）应有「停用」按钮'
+  )
+
+  // ③ 归属真值在接口里：店家新建的 `creatorId` = 店家自己的 `userId`（§53.2，服务端按令牌填）
+  const shopMeProbe = await apiProbe(page, '/api/users/me', 'GET')
+  const shopUserId = shopMeProbe.body?.data?.userId
+  must(!!shopUserId, `应能读到店家自己的 userId：${shopMeProbe.status}/${JSON.stringify(shopMeProbe.body)}`)
+  const shopItemsProbe = await apiProbe(page, '/api/items', 'GET')
+  const shopMadeItem = (shopItemsProbe.body?.data ?? []).find((it) => it.itemName === B48_SHOP_ITEM.name)
+  must(!!shopMadeItem?.itemId, `店家新建的物品应出现在 GET /api/items 里：${B48_SHOP_ITEM.name}`)
+  must(
+    shopMadeItem.creatorId === shopUserId,
+    `店家新建的物品 creatorId 应 = 店家 userId（§53.3）：实际 ${JSON.stringify(
+      shopMadeItem.creatorId
+    )}，期望 ${shopUserId}`
+  )
+
+  // ④ 玩家敲 /items 仍被守卫挡回玩家首页（批次 48 只放开到店家；用独立 context，不污染主 context 的店家会话）
+  const b48PlayerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const b48PlayerPage = await b48PlayerContext.newPage()
+  try {
+    await loginOn(b48PlayerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+    const playerMenuText = await b48PlayerPage.locator('.el-menu').innerText()
+    must(
+      !playerMenuText.includes('物品定义'),
+      `玩家菜单里不该有「物品定义」（店家 / 管理员专属，§53.5）：实际 ${JSON.stringify(playerMenuText)}`
+    )
+    await b48PlayerPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+    await b48PlayerPage.waitForFunction(() => location.pathname === '/my-characters', null, { timeout: 15000 })
+    must(
+      new URL(b48PlayerPage.url()).pathname === '/my-characters',
+      `玩家敲 /items 应被路由守卫挡回玩家首页 /my-characters：实际 ${b48PlayerPage.url()}`
+    )
+  } finally {
+    await b48PlayerContext.close()
+  }
+
+  // 回到店家物品页（上面玩家 context 是独立的，主 page 仍停在 /items；这里只截图留证）
+  await page.screenshot({ path: path.join(OUT, '31-items-shop.png') })
 
   // ---------- ⑤ 店家建 NPC 卡（带物品面板）----------
   const npcName = `批次18冒烟NPC-${RUN}`
@@ -16260,6 +16358,429 @@ await check(
     }
   }
 )
+
+// =====================================================================================
+// 批次 48（契约 §53.3 / §53.7 第 80 条）：物品定义的**创建者归属**写权限
+//
+// 三条判据都读**接口真值**，不是"按钮藏了就算过"：
+//   ① 店家改**自己创建的**物品 → 200，落库生效，且 `creatorId` 不被改写；
+//   ② 店家改 / 停用 / 启用**管理员创建的**物品 → `40302`（§53.3 判序 40415 → 归属 → 字段校验，
+//      所以空请求体也必须先撞到 `40302`，不会先报参数错）；三次被拒都不得改动数据；
+//   ③ 管理员改店家的物品 → 200（管理员可维护全部），`creatorId` 仍是店家（§53.10：归属只决定谁能改）。
+// =====================================================================================
+await check('批次48：物品归属——店家改自己的 200 / 改或启停管理员的 40302 / 管理员改店家的 200（§53.3）', async () => {
+  await ensureShopSession()
+  const shopErrBefore = pageErrors.length
+
+  // ---------- 前置：第 31 条本轮建的两件物品（名字带 RUN，本轮唯一）----------
+  const probeAll = await apiProbe(page, '/api/items', 'GET')
+  must(
+    probeAll.status === 200 && probeAll.body?.code === 0,
+    `读物品列表失败：${probeAll.status}/${JSON.stringify(probeAll.body)}`
+  )
+  const allItems = probeAll.body?.data ?? []
+  const adminMadeItem = allItems.find((it) => it.itemName === B18_ITEMS.weapon.name)
+  const shopMadeItem = allItems.find((it) => it.itemName === B48_SHOP_ITEM.name)
+  must(!!adminMadeItem?.itemId, `前置：管理员建的物品「${B18_ITEMS.weapon.name}」应存在（第 31 条）`)
+  must(!!shopMadeItem?.itemId, `前置：店家建的物品「${B48_SHOP_ITEM.name}」应存在（第 31 条）`)
+  const b48MeProbe = await apiProbe(page, '/api/users/me', 'GET')
+  const b48ShopUserId = b48MeProbe.body?.data?.userId
+  must(!!b48ShopUserId, `前置：读不到店家自己的 userId：${b48MeProbe.status}/${JSON.stringify(b48MeProbe.body)}`)
+  must(
+    adminMadeItem.creatorId !== null && adminMadeItem.creatorId !== b48ShopUserId,
+    `前置：管理员建的物品 creatorId 应是管理员（§53.2）：实际 ${JSON.stringify(adminMadeItem.creatorId)}`
+  )
+  must(
+    shopMadeItem.creatorId === b48ShopUserId,
+    `前置：店家建的物品 creatorId 应是店家：实际 ${JSON.stringify(shopMadeItem.creatorId)}`
+  )
+
+  // ---------- ① 店家改自己创建的物品：界面编辑 → PUT 200 ----------
+  await page.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="item-table"]').waitFor({ state: 'visible', timeout: 15000 })
+  const ownRow = page
+    .locator('[data-testid="item-table"] .el-table__row')
+    .filter({ hasText: B48_SHOP_ITEM.name })
+    .first()
+  await ownRow.waitFor({ state: 'visible', timeout: 15000 })
+  const b48OwnGet = page.waitForResponse(
+    (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === `/api/items/${shopMadeItem.itemId}`
+  )
+  await ownRow.locator('[data-testid="item-edit"]').click()
+  const ownEditDialog = page.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+  await ownEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+  // 等 `openEdit` 的详情 GET 回来再填：它是"先回填行值、再用详情覆盖"的两段式，抢跑会把新值盖掉。
+  // `waitForResponse` 在**响应头**到达时就返回，页内 fetch 解析 body + Vue 回填还在后面几毫秒，
+  // 所以再让出一小段（本文件既有用例同样在"页面刚就绪"处用 waitForTimeout 让出渲染）。
+  await b48OwnGet
+  await page.waitForTimeout(300)
+  const B48_SHOP_DESC = `批次48店家自改描述-${RUN}`
+  await ownEditDialog.locator('[data-testid="item-desc-input"]').fill(B48_SHOP_DESC)
+  const b48OwnPut = page.waitForResponse(
+    (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/items/${shopMadeItem.itemId}`
+  )
+  await ownEditDialog.locator('[data-testid="item-submit"]').click()
+  const ownPutResp = await b48OwnPut
+  const ownPutBody = await ownPutResp.json()
+  must(
+    ownPutResp.status() === 200 && ownPutBody?.code === 0,
+    `店家改自己创建的物品应 200（§53.3）：实际 ${ownPutResp.status()}/${JSON.stringify(ownPutBody)}`
+  )
+  await ownEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+  const shopItemAfterOwnEdit = await apiProbe(page, `/api/items/${shopMadeItem.itemId}`, 'GET')
+  must(
+    shopItemAfterOwnEdit.body?.data?.itemDesc === B48_SHOP_DESC,
+    `店家改自己的物品应落库（itemDesc）：实际 ${JSON.stringify(shopItemAfterOwnEdit.body?.data?.itemDesc)}`
+  )
+  must(
+    shopItemAfterOwnEdit.body?.data?.creatorId === b48ShopUserId,
+    `编辑不改 creatorId（归属只决定谁能改，§53.10）：实际 ${JSON.stringify(shopItemAfterOwnEdit.body?.data?.creatorId)}`
+  )
+
+  // ---------- ② 店家改 / 停用 / 启用管理员创建的物品：直打接口 → 40302 ----------
+  const deniedEdit = await apiProbe(page, `/api/items/${adminMadeItem.itemId}`, 'PUT', {})
+  must(
+    deniedEdit.status === 403 && deniedEdit.body?.code === 40302,
+    `店家改管理员创建的物品必须 403/40302（判序在字段校验之前，空 body 也应先撞归属，§53.3）：实际 ${deniedEdit.status}/${JSON.stringify(deniedEdit.body)}`
+  )
+  const deniedDisable = await apiProbe(page, `/api/items/${adminMadeItem.itemId}/disable`, 'POST')
+  must(
+    deniedDisable.status === 403 && deniedDisable.body?.code === 40302,
+    `店家停用管理员创建的物品必须 403/40302：实际 ${deniedDisable.status}/${JSON.stringify(deniedDisable.body)}`
+  )
+  const deniedEnable = await apiProbe(page, `/api/items/${adminMadeItem.itemId}/enable`, 'POST')
+  must(
+    deniedEnable.status === 403 && deniedEnable.body?.code === 40302,
+    `店家启用管理员创建的物品必须 403/40302：实际 ${deniedEnable.status}/${JSON.stringify(deniedEnable.body)}`
+  )
+  // 被拒的写操作不得改动数据：管理员那件物品仍叫原名、仍启用（第 31 条建完就是启用态）
+  const adminItemStill = await apiProbe(page, `/api/items/${adminMadeItem.itemId}`, 'GET')
+  must(
+    adminItemStill.body?.data?.itemName === B18_ITEMS.weapon.name && adminItemStill.body?.data?.status === 'ENABLED',
+    `被 40302 拒掉的写操作不该改动管理员物品：实际 ${JSON.stringify(adminItemStill.body?.data)}`
+  )
+
+  // ---------- ③ 管理员改店家的物品：独立 context → 界面编辑 → PUT 200 ----------
+  const b48AdminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const b48AdminPage = await b48AdminContext.newPage()
+  const b48AdminErrors = []
+  b48AdminPage.on('pageerror', (e) => b48AdminErrors.push(e.message))
+  const B48_ADMIN_DESC = `批次48管理员改店家物品-${RUN}`
+  try {
+    await loginOn(b48AdminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+    await b48AdminPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+    await b48AdminPage.locator('[data-testid="item-table"]').waitFor({ state: 'visible', timeout: 15000 })
+    const shopItemRowForAdmin = b48AdminPage
+      .locator('[data-testid="item-table"] .el-table__row')
+      .filter({ hasText: B48_SHOP_ITEM.name })
+      .first()
+    await shopItemRowForAdmin.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await shopItemRowForAdmin.locator('[data-testid="item-edit"]').count()) === 1,
+      '管理员应能维护店家创建的物品（行上要有「编辑」按钮，§53.3）：实际没有'
+    )
+    const b48AdminGet = b48AdminPage.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === `/api/items/${shopMadeItem.itemId}`
+    )
+    await shopItemRowForAdmin.locator('[data-testid="item-edit"]').click()
+    const adminEditDialog = b48AdminPage.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+    await adminEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await b48AdminGet
+    await b48AdminPage.waitForTimeout(300)
+    await adminEditDialog.locator('[data-testid="item-desc-input"]').fill(B48_ADMIN_DESC)
+    const b48AdminPut = b48AdminPage.waitForResponse(
+      (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/items/${shopMadeItem.itemId}`
+    )
+    await adminEditDialog.locator('[data-testid="item-submit"]').click()
+    const adminPutResp = await b48AdminPut
+    const adminPutBody = await adminPutResp.json()
+    must(
+      adminPutResp.status() === 200 && adminPutBody?.code === 0,
+      `管理员改店家创建的物品应 200（§53.3）：实际 ${adminPutResp.status()}/${JSON.stringify(adminPutBody)}`
+    )
+    await adminEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    must(b48AdminErrors.length === 0, `管理员物品页不该有未捕获异常：${b48AdminErrors.join(' | ')}`)
+  } finally {
+    await b48AdminContext.close()
+  }
+  const shopItemAfterAdminEdit = await apiProbe(page, `/api/items/${shopMadeItem.itemId}`, 'GET')
+  must(
+    shopItemAfterAdminEdit.body?.data?.itemDesc === B48_ADMIN_DESC,
+    `管理员改店家的物品应落库（itemDesc）：实际 ${JSON.stringify(shopItemAfterAdminEdit.body?.data?.itemDesc)}`
+  )
+  must(
+    shopItemAfterAdminEdit.body?.data?.creatorId === b48ShopUserId,
+    `管理员代改也不该把 creatorId 改成管理员（§53.2 / §53.10）：实际 ${JSON.stringify(
+      shopItemAfterAdminEdit.body?.data?.creatorId
+    )}`
+  )
+
+  await page.screenshot({ path: path.join(OUT, '80-item-ownership.png') })
+  const shopErrs = pageErrors.slice(shopErrBefore)
+  must(shopErrs.length === 0, `物品归属这条链路不该有未捕获异常：${shopErrs.join(' | ')}`)
+})
+
+// =====================================================================================
+// 批次 48（契约 §53.4 / §53.5 / §53.7 第 81 条）：店家侧「玩家仓库」页
+//
+// 判据：① 菜单有入口、能进页；② 名单含同组演示玩家 `demo_player`（接口真值：形状恰好 3 字段、
+// 只读、不返回店家 / 管理员）；③ 客户端搜索按昵称 / 登录名过滤（不发请求：过滤后行数就地变化）；
+// ④ 行上「仓库」打开 `StaffWarehouseDialog` → 读到容量 → 调容量后读数变化 → 还原原值。
+// =====================================================================================
+await check('批次48：店家「玩家仓库」页列出本组玩家 → 打开仓库弹窗 → 调容量读数变化 → 还原（§53.4 / §53.5）', async () => {
+  await ensureShopSession()
+  const errBefore = pageErrors.length
+
+  const shopMenuText = await page.locator('.el-menu').innerText()
+  must(
+    shopMenuText.includes('玩家仓库'),
+    `店家菜单里应有「玩家仓库」入口（§53.5）：实际 ${JSON.stringify(shopMenuText)}`
+  )
+  await page.getByRole('menuitem', { name: '玩家仓库' }).click()
+  await page.waitForURL(/\/player-warehouses$/, { timeout: 15000 })
+  await page.locator('[data-testid="shop-player-warehouse-page"]').waitFor({ state: 'visible', timeout: 15000 })
+  const b48WarehouseTable = page.locator('[data-testid="shop-warehouse-table"]')
+  await b48WarehouseTable.waitFor({ state: 'visible', timeout: 15000 })
+
+  // 接口真值：本组名单（形状 / 只读口径都在这里验，界面只是它的渲染）
+  const b48PlayersProbe = await apiProbe(page, '/api/shop/players', 'GET')
+  must(
+    b48PlayersProbe.status === 200 && b48PlayersProbe.body?.code === 0,
+    `GET /api/shop/players 应 200/0：实际 ${b48PlayersProbe.status}/${JSON.stringify(b48PlayersProbe.body)}`
+  )
+  const b48Players = b48PlayersProbe.body?.data ?? []
+  const b48DemoPlayer = b48Players.find((p) => p.loginName === PLAYER_USER)
+  must(
+    !!b48DemoPlayer?.userId,
+    `本组名单应含演示玩家 ${PLAYER_USER}（§53.4 同组口径）：实际 ${JSON.stringify(b48Players.map((p) => p.loginName))}`
+  )
+  must(
+    b48Players.every((p) => {
+      const keys = Object.keys(p)
+      // 恰好 3 字段（userId / loginName / nickname）：多一个（手机号 / 状态 / 组名）都不行；
+      // `nickname` 允许被序列化省略（值为 null 时），但 `userId` / `loginName` 必须在。
+      return (
+        keys.every((k) => k === 'userId' || k === 'loginName' || k === 'nickname') &&
+        keys.includes('userId') &&
+        keys.includes('loginName')
+      )
+    }),
+    `名单项形状必须恰好 3 字段（userId / loginName / nickname，不返回手机号 / 状态 / 组名）：实际 ${JSON.stringify(
+      b48Players[0]
+    )}`
+  )
+  must(
+    !b48Players.some((p) => p.loginName === E2E_ADMIN_USER),
+    `名单不该含管理员（只返回 PLAYER 账号）：实际 ${JSON.stringify(b48Players.map((p) => p.loginName))}`
+  )
+
+  // 客户端过滤：按登录名过滤到 demo_player 一行（这一行同时也是后面「仓库」按钮的定位范围）
+  // `el-input` 的 `data-testid` 落在**它内部的 `<input>`** 上（Element Plus 把 $attrs 绑给 input），
+  // 与既有 `item-name-input` 同一写法：直接对 testid 元素 fill，不再套 ` input`。
+  const b48Search = page.locator('[data-testid="shop-warehouse-search"]')
+  const b48Rows = () => b48WarehouseTable.locator('.el-table__row')
+  // 先等名单渲染出行（否则「过滤后 0 行」的判据会被"本来就没渲染"误判成通过）
+  await page.waitForFunction(
+    () => document.querySelectorAll('[data-testid="shop-warehouse-table"] .el-table__row').length > 0,
+    null,
+    { timeout: 15000 }
+  )
+  const b48RowsBefore = await b48Rows().count()
+  await b48Search.fill(PLAYER_USER)
+  await page.waitForFunction(
+    (login) => {
+      const rows = Array.from(document.querySelectorAll('[data-testid="shop-warehouse-table"] .el-table__row'))
+      return rows.length === 1 && (rows[0].textContent ?? '').includes(login)
+    },
+    PLAYER_USER,
+    { timeout: 15000 }
+  )
+  const b48DemoPlayerRow = b48Rows().filter({ hasText: PLAYER_USER }).first()
+  must(
+    (await b48DemoPlayerRow.locator('[data-testid="shop-warehouse-row-open"]').count()) === 1,
+    `演示玩家 ${PLAYER_USER} 行上应有「仓库」按钮（§53.5）`
+  )
+
+  // 「仓库」弹窗：读容量 → 调容量（±1）→ 还原，三步都断言读数真的变了
+  await b48DemoPlayerRow.locator('[data-testid="shop-warehouse-row-open"]').click()
+  const b48WarehouseDialog = page.locator('[data-testid="staff-warehouse-dialog"]')
+  await b48WarehouseDialog.waitFor({ state: 'visible', timeout: 15000 })
+  const b48CapText = b48WarehouseDialog.locator('[data-testid="staff-warehouse-capacity"]')
+  await b48CapText.waitFor({ state: 'visible', timeout: 15000 })
+  const b48CapNow = async () => ((await b48CapText.innerText()) ?? '').trim()
+  const b48Original = Number(await b48CapNow())
+  must(
+    Number.isInteger(b48Original) && b48Original >= 0 && b48Original <= 999,
+    `弹窗读到的容量应是 0~999 的整数：实际「${await b48CapNow()}」`
+  )
+  // ±1 方向要避开 0~999 的边界；还原值就是刚读到的原值
+  const b48Target = b48Original < 999 ? b48Original + 1 : b48Original - 1
+
+  const b48AdjustTo = async (value) => {
+    const capInput = b48WarehouseDialog.locator('[data-testid="staff-warehouse-capacity-input"] input')
+    await typeInto(capInput, String(value))
+    // 与第 43 条同一条理由：`el-input-number` 的 change 提交在 blur 上，先失焦再点保存，
+    // 否则可能拿**旧值**发请求，判据就变成假红（这条链路点的是"保存容量"，不是"输入框回显"）。
+    await capInput.press('Tab')
+    const putPromise = page.waitForResponse(
+      (r) =>
+        r.request().method() === 'PUT' &&
+        new URL(r.url()).pathname === `/api/warehouse/${b48DemoPlayer.userId}/capacity`
+    )
+    await b48WarehouseDialog.locator('[data-testid="staff-warehouse-capacity-submit"]').click()
+    const resp = await putPromise
+    must(
+      resp.status() === 200,
+      `调容量到 ${value} 应 200（§31.3）：实际 ${resp.status()}/${JSON.stringify(await resp.json())}`
+    )
+    await page.waitForFunction(
+      (expected) =>
+        (document.querySelector('[data-testid="staff-warehouse-capacity"]')?.textContent ?? '').trim() === expected,
+      String(value),
+      { timeout: 15000 }
+    )
+    must(
+      (await b48CapNow()) === String(value),
+      `调容量后弹窗读数应变成 ${value}：实际「${await b48CapNow()}」`
+    )
+  }
+
+  await b48AdjustTo(b48Target)
+  must(
+    (await b48CapNow()) === String(b48Target),
+    `调容量后读数应变化（${b48Original} → ${b48Target}）：实际「${await b48CapNow()}」`
+  )
+  // 还原原值（冒烟要可重复运行：不把演示玩家的容量改走）
+  await b48AdjustTo(b48Original)
+  must(
+    (await b48CapNow()) === String(b48Original),
+    `容量应还原成原值 ${b48Original}：实际「${await b48CapNow()}」`
+  )
+  // `name: '关闭'` 必须 `exact: true`：`el-dialog` 右上角 X 的 aria-label 是「关闭此对话框」，
+  // 不加 exact 时 getByRole 会同时命中 X 与页脚「关闭」→ strict mode violation（Lead 实测第 81 条红）。
+  await b48WarehouseDialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await b48WarehouseDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  // 反向过滤：不存在的关键字 → 0 行（证明过滤真的在跑，不是只有正向那一次碰巧只剩一行）
+  await b48Search.fill(`批次48无此玩家-${RUN}`)
+  await page.waitForFunction(
+    () => document.querySelectorAll('[data-testid="shop-warehouse-table"] .el-table__row').length === 0,
+    null,
+    { timeout: 15000 }
+  )
+  // 清空 → 行数恢复
+  await b48Search.fill('')
+  await page.waitForFunction(
+    (n) => document.querySelectorAll('[data-testid="shop-warehouse-table"] .el-table__row').length === n,
+    b48RowsBefore,
+    { timeout: 15000 }
+  )
+
+  await page.screenshot({ path: path.join(OUT, '81-shop-player-warehouse.png') })
+  const errs = pageErrors.slice(errBefore)
+  must(errs.length === 0, `玩家仓库页这条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
+// =====================================================================================
+// 批次 48（契约 §53.6 / §53.7 第 82 条）：演示库「在途战役」
+//
+// 判据：① `demo_shop` 的战役列表里有「迷雾灯塔·在途团」且状态「进行中」；
+// ② 进详情 → 「场次」页签里既有已结束、也有已开始未结束（界面用「进行中」标签区分，§14.4）；
+// ③ 战斗页有 1 场「进行中」战斗（接口真值 + 界面行文本各验一次）。
+//
+// 演示种子由 `DemoDataSeeder` 保证（幂等键 = 战役名，§53.6）；本条的失败信息要能直接区分
+// 「种子没建」与「界面没显示」：先读接口真值，再对界面断言。
+// =====================================================================================
+await check('批次48：演示在途战役「迷雾灯塔·在途团」进行中 → 场次有已开始 → 战斗 1 场进行中（§53.6）', async () => {
+  await ensureShopSession()
+  const errBefore = pageErrors.length
+
+  // ---------- ① 战役列表：行在、状态「进行中」 ----------
+  await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
+  const b48CampaignRow = page.locator('.el-table__row').filter({ hasText: B48_DEMO_CAMPAIGN_NAME }).first()
+  await b48CampaignRow.waitFor({ state: 'visible', timeout: 15000 })
+  const b48CampaignRowText = (await b48CampaignRow.innerText()).replace(/\s+/g, ' ')
+  must(
+    b48CampaignRowText.includes('进行中'),
+    `演示战役「${B48_DEMO_CAMPAIGN_NAME}」状态应为「进行中」（CAMPAIGN_STATUS.ONGOING）：实际行文本 ${JSON.stringify(
+      b48CampaignRowText
+    )}`
+  )
+
+  await b48CampaignRow.locator('button', { hasText: '详情' }).first().click()
+  await page.waitForURL(/\/campaigns\/[^/]+$/, { timeout: 15000 })
+  const b48CampaignId = new URL(page.url()).pathname.split('/')[2]
+  must(!!b48CampaignId, `没从详情页 URL 拿到 campaignId：${page.url()}`)
+  await page.waitForSelector('[data-testid="enter-campaign-battles"]', { timeout: 15000 })
+
+  // 接口真值：状态 ONGOING（演示种子 §53.6 第 1 行）
+  const b48CampaignProbe = await apiProbe(page, `/api/campaigns/${b48CampaignId}`, 'GET')
+  must(
+    b48CampaignProbe.body?.data?.status === 'ONGOING',
+    `演示战役接口状态应为 ONGOING：实际 ${JSON.stringify(b48CampaignProbe.body?.data?.status)}`
+  )
+  // 详情页的 `el-descriptions` 是 `v-if="campaign"`：等它渲染出来再读「状态」那一行
+  await page.locator('.el-descriptions').first().waitFor({ state: 'visible', timeout: 15000 })
+  const b48ShownStatus = (await descriptionsValue(page, '状态')) ?? ''
+  must(
+    b48ShownStatus === '进行中',
+    `战役详情「状态」应显示「进行中」：实际「${b48ShownStatus}」`
+  )
+
+  // ---------- ② 场次页签：1 场已结束 + 1 场已开始未结束 + 1 场计划中 ----------
+  const b48SessionsProbe = await apiProbe(page, `/api/campaigns/${b48CampaignId}/sessions`, 'GET')
+  must(
+    b48SessionsProbe.status === 200 && b48SessionsProbe.body?.code === 0,
+    `读场次失败：${b48SessionsProbe.status}/${JSON.stringify(b48SessionsProbe.body)}`
+  )
+  const b48Sessions = b48SessionsProbe.body?.data ?? []
+  const b48Finished = b48Sessions.filter((s) => s.status === 'FINISHED')
+  const b48StartedOpen = b48Sessions.filter((s) => s.status === 'PLANNED' && s.actualStartAt && !s.actualEndAt)
+  const b48Planned = b48Sessions.filter((s) => s.status === 'PLANNED' && !s.actualStartAt)
+  must(
+    b48Sessions.length === 3 && b48Finished.length === 1 && b48StartedOpen.length === 1 && b48Planned.length === 1,
+    `演示战役应有 3 场（1 已结束 / 1 已开始未结束 / 1 计划中，§53.6）：实际 ${JSON.stringify(
+      b48Sessions.map((s) => ({ no: s.sessionNo, status: s.status, start: s.actualStartAt, end: s.actualEndAt }))
+    )}`
+  )
+  await page.getByRole('tab', { name: '场次' }).click()
+  const b48SessionRows = page.locator('[role="tabpanel"]:visible .el-table__row')
+  await b48SessionRows.first().waitFor({ state: 'visible', timeout: 15000 })
+  const b48SessionTexts = (await b48SessionRows.allInnerTexts()).map((t) => t.replace(/\s+/g, ' '))
+  must(
+    b48SessionTexts.some((t) => t.includes('已结束')),
+    `「场次」页签应有 1 行状态「已结束」：实际 ${JSON.stringify(b48SessionTexts)}`
+  )
+  must(
+    b48SessionTexts.some((t) => t.includes('进行中')),
+    `「场次」页签应有已开始场次（状态仍是「计划中」+「进行中」标签，§14.4）：实际 ${JSON.stringify(b48SessionTexts)}`
+  )
+
+  // ---------- ③ 战斗页：1 场「进行中」战斗 ----------
+  await page.locator('[data-testid="enter-campaign-battles"]').click()
+  await page.waitForURL(/\/campaigns\/[^/]+\/battles$/, { timeout: 15000 })
+  const b48BattleTable = page.locator('[data-testid="bt-table"]')
+  await b48BattleTable.waitFor({ state: 'visible', timeout: 15000 })
+  const b48BattleRows = b48BattleTable.locator('.el-table__row')
+  await b48BattleRows.first().waitFor({ state: 'visible', timeout: 15000 })
+  const b48BattleTexts = (await b48BattleRows.allInnerTexts()).map((t) => t.replace(/\s+/g, ' '))
+  must(
+    b48BattleTexts.some((t) => t.includes('进行中')),
+    `战斗列表应有 1 行状态「进行中」（BATTLE_STATUS.ONGOING，§53.6）：实际 ${JSON.stringify(b48BattleTexts)}`
+  )
+  const b48BattlesProbe = await apiProbe(page, `/api/campaigns/${b48CampaignId}/battles`, 'GET')
+  const b48OngoingBattles = (b48BattlesProbe.body?.data ?? []).filter((b) => b.status === 'ONGOING')
+  must(
+    b48BattlesProbe.status === 200 && b48OngoingBattles.length === 1,
+    `演示战役应恰好 1 场 ONGOING 战斗（§53.6）：实际 ${JSON.stringify(
+      (b48BattlesProbe.body?.data ?? []).map((b) => b.status)
+    )}`
+  )
+
+  await page.screenshot({ path: path.join(OUT, '82-demo-ongoing-campaign.png') })
+  const errs = pageErrors.slice(errBefore)
+  must(errs.length === 0, `演示在途战役这条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
 
 await aiStub.close()
 

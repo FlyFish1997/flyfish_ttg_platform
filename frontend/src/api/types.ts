@@ -962,6 +962,14 @@ export interface ItemEffectView {
  */
 export interface ItemView {
   itemId: string
+  /**
+   * 创建人（`T_ITEM.creator_id`，契约 **§53.2 / §53.3 / §53.5**，批次 48）：存创建者的 `user_id`。
+   *
+   * `null` = **本批之前创建的历史物品**，只有管理员能维护（店家调写接口回 `40302`）。
+   * 它只决定**谁能改**（编辑 / 启停：`isAdmin || creatorId === 当前用户 userId`），
+   * 不改变「物品定义是全局库」：读列表 / 发放到仓库 / 定价 / 给角色加物品的既有口径全不变（§53.10）。
+   */
+  creatorId: string | null
   itemName: string
   /** 字典 `ITEM_TYPE`：WEAPON / ARMOR / BACKPACK / CONSUMABLE / MATERIAL / OTHER。 */
   itemType: string

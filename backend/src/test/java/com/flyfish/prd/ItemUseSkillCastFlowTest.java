@@ -85,9 +85,13 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertCode(createItem(admin, "武器带治疗", ItemTypes.WEAPON, 5, 0),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
-        // 旧行为不回归：非管理员写定义仍 40300
+        // 批次 48（契约 §53.3）：店家**可以**建物品（创建者归属 = 店家）；玩家仍然写不了 → 40300
         String shop = createShopAndLogin("it_b32_item_shop_" + suffix);
-        assertCode(createItem(shop, "店家越权建物品", ItemTypes.CONSUMABLE, 1, 1),
+        Map<String, Object> shopItem = ok(createItem(shop, "店家自建物品", ItemTypes.CONSUMABLE, 1, 1),
+                "店家可建物品（批次 48 起）");
+        assertThat((String) shopItem.get("creatorId")).as("创建者 = 店家自身").isNotBlank();
+        String player = createUserAndLogin("it_b32_item_ply_" + suffix, Roles.PLAYER);
+        assertCode(createItem(player, "玩家越权建物品", ItemTypes.CONSUMABLE, 1, 1),
                 HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
     }
 

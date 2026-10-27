@@ -8,11 +8,16 @@ import { dict } from '../../stores/dict'
 import type { ItemUpsertRequest, ItemView } from '../../api/types'
 
 /**
- * 管理员 · 物品定义（`docs/接口契约.md` **§26.2 / §26.5**，批次 18）。
+ * 物品定义（`docs/接口契约.md` **§26.2 / §26.5** 批次 18；写权限 **§53.3 / §53.5** 批次 48 放开）。
  *
- * 四条口径照抄契约，别在前端抄成另一个版本：
- * 1. **物品定义是全局库**（§5.4 第 3 条）：`T_ITEM` 没有归属列，只有管理员能写（非管理员 → `40300`）；
- *    店家 / 玩家只读，且列表**默认只返回启用项**。
+ * 口径照抄契约，别在前端抄成另一个版本：
+ * 1. **物品定义是全局库**（§5.4 第 3 条 / §53.10）：`T_ITEM.creator_id` **只决定谁能改**，
+ *    不决定「谁能发放 / 谁能定价」。4 个写端点都是 `SHOP_OR_ADMIN`（**店家可进本页、可新建**）；
+ *    店家只能改 / 启停**自己创建的**物品，否则后端 `40302`；管理员可维护全部；
+ *    `creatorId = null` 的历史物品**只有管理员**能维护（店家一律 `40302`）。
+ *    列表**默认只返回启用项**；「看停用」（`status=DISABLED`）店家也可用，玩家传仍 `40300`。
+ *    所以行内「编辑 / 停用 / 启用」只对 `isAdmin || row.creatorId === 当前用户 userId` 显示（§53.5），
+ *    别人的物品 / 历史物品行显示「无权维护」，点不出必然 40302 的按钮。
  * 2. **启停是独立端点**（`enable` / `disable`，幂等）：`PUT` **不收 `status`**，所以本页的行操作
  *    把「编辑」与「启停」分成两组按钮，不塞进同一个表单。
  * 3. **两个「仅某种类型」的字段**（§26.2）：`armorPart` 只在防具必填、`capacity` 只在背包必填，
@@ -37,12 +42,31 @@ import type { ItemUpsertRequest, ItemView } from '../../api/types'
  *    先手结算时，该物品被角色**已装备**（`HELD` + 装备槽非空）且定义启用才计入（§52.3 第 3 路）。
  *    `PUT` 是整体替换，所以提交时始终显式带 0 / 1，避免漏字段把已开的开关关掉。
  *
- * 路由：`/items`，`meta.adminOnly`（玩家 / 店家敲 URL 会被守卫挡回自己的首页，见 `router/index.ts`）。
+ * 路由：`/items`，`meta.shopOnly`（**店家 / 管理员可进**；玩家敲 URL 会被守卫挡回玩家首页，
+ * 见 `router/index.ts`）。
+ *
+ * 变更（批次 48 · §53.5）：原先「只有管理员能维护」的整页限制**已作废**——店家可进、可新建，
+ * 只在「编辑 / 停用 / 启用」上按归属收窄；「看停用」对店家开放。
  */
 
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
 
 const isAdmin = computed(() => auth.isAdmin.value)
+/** 当前登录用户的 `user_id`（批次 48 · §53.3：归属判定用它，不是登录名）。 */
+const myUserId = computed(() => auth.state.user?.userId ?? '')
+
+/**
+ * 行操作可见性（批次 48 · §53.5）：`isAdmin || item.creatorId === 当前用户 userId`。
+ *
+ * `creatorId` 为 `null` = 本批之前创建的历史物品 → **只有管理员**能维护（店家看到「无权维护」，
+ * 点不出必然 `40302` 的按钮）。这是**显示层**的收窄，真正的防线在后端（§53.3 判序：40415 → 归属 → 字段）。
+ */
+function canManage(row: { creatorId: string | null }): boolean {
+  if (isAdmin.value) {
+    return true
+  }
+  return row.creatorId !== null && row.creatorId !== '' && row.creatorId === myUserId.value
+}
 
 // ---------- 错误文案（与 AdminShopView 同一套写法：后端 message 已是人话，前端只补「这一码该怎么办」）----------
 
@@ -51,7 +75,9 @@ function hintOf(code: number): string {
     case 40000:
       return '参数不合法：名称 / 类型 / 部位 / 容量 / 效果属性与数值需符合契约 §26.2'
     case 40300:
-      return '需要管理员账号（物品定义只有管理员能维护）'
+      return '需要店家 / 管理员账号（玩家不能维护物品定义）'
+    case 40302:
+      return '只能维护自己创建的物品：别人建的要找管理员改；本批之前创建的历史物品只有管理员能维护（§53.3）'
     case 40415:
       return '物品不存在（可能已被删除，刷新列表再看）'
     default:
@@ -100,7 +126,7 @@ const listError = ref('')
 /**
  * 筛选。`status` 只有两个取值：
  * - `''`（默认，**不传**）：契约 §26.2 的默认行为 = **只返回启用项**；
- * - `'DISABLED'`：管理员专用，看停用项。
+ * - `'DISABLED'`：看停用项（批次 48 · §53.3：**店家也可用**，原「仅管理员」；玩家传仍 `40300`）。
  * 刻意**不提供「只看启用」**这个选项：它就是默认行为，多一个会让"传 status=ENABLED 后端认不认"变成新问题。
  */
 const filter = reactive<{ itemType: string; status: '' | 'DISABLED' }>({ itemType: '', status: '' })
@@ -110,6 +136,8 @@ const actingId = ref('')
 const rowViews = computed(() =>
   rows.value.map((it) => ({
     ...it,
+    /** 批次 48（§53.5）：这一行能不能改 / 启停（`isAdmin || creatorId === 我的 userId`）。 */
+    manageable: canManage(it),
     itemTypeLabel: dict.label('ITEM_TYPE', it.itemType),
     armorPartLabel: it.armorPart ? dict.label('ARMOR_PART', it.armorPart) : '—',
     statusLabel: dict.label('ENABLE_STATUS', it.status),
@@ -143,8 +171,8 @@ const rowViews = computed(() =>
 )
 
 async function load(): Promise<void> {
-  if (!isAdmin.value) {
-    // 非管理员不白跑一次必然 40300 的请求（路由守卫本来就会先挡下）
+  if (!auth.isShop.value) {
+    // 玩家不白跑一次必然 40300 的请求（路由守卫本来就会先挡下）
     rows.value = []
     return
   }
@@ -426,10 +454,6 @@ function validateForm(): string {
 
 async function submit(): Promise<void> {
   formError.value = ''
-  if (!isAdmin.value) {
-    formError.value = '只有管理员能维护物品定义'
-    return
-  }
   const invalid = validateForm()
   if (invalid !== '') {
     formError.value = invalid
@@ -522,16 +546,11 @@ onMounted(() => {
 
 <template>
   <div class="wrap">
-    <el-alert
-      v-if="!isAdmin"
-      class="block"
-      type="warning"
-      :closable="false"
-      title="只有管理员能维护物品定义（非管理员调用会返回 40300）"
-      data-testid="item-admin-only"
-    />
-
-    <el-card v-if="isAdmin" class="block">
+    <!--
+      批次 48（§53.5）：原先「只有管理员能维护」的整页阻拦**已作废**——页面路由是 `shopOnly`，
+      店家也能进；写权限收窄到行级（`isAdmin || row.creatorId === 我的 userId`），见操作列。
+    -->
+    <el-card class="block">
       <template #header>
         <div class="card-header">
           <span class="title">物品定义（{{ rowViews.length }}）</span>
@@ -634,29 +653,36 @@ onMounted(() => {
             <el-tag size="small" :type="row.statusTag" data-testid="item-status">{{ row.statusLabel }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="170" fixed="right">
+        <el-table-column label="操作" width="190" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" data-testid="item-edit" @click="openEdit(row)">编辑</el-button>
-            <el-button
-              v-if="row.isEnabled"
-              link
-              type="danger"
-              :loading="actingId === row.itemId"
-              data-testid="item-disable"
-              @click="toggleStatus(row)"
-            >
-              停用
-            </el-button>
-            <el-button
-              v-else
-              link
-              type="success"
-              :loading="actingId === row.itemId"
-              data-testid="item-enable"
-              @click="toggleStatus(row)"
-            >
-              启用
-            </el-button>
+            <!--
+              批次 48（§53.3 / §53.5）：写权限按创建者归属收窄。能改的行给按钮；
+              别人的 / 历史物品（`creatorId = null`）只给「无权维护」提示——点不出必然 40302 的按钮。
+            -->
+            <template v-if="row.manageable">
+              <el-button link type="primary" data-testid="item-edit" @click="openEdit(row)">编辑</el-button>
+              <el-button
+                v-if="row.isEnabled"
+                link
+                type="danger"
+                :loading="actingId === row.itemId"
+                data-testid="item-disable"
+                @click="toggleStatus(row)"
+              >
+                停用
+              </el-button>
+              <el-button
+                v-else
+                link
+                type="success"
+                :loading="actingId === row.itemId"
+                data-testid="item-enable"
+                @click="toggleStatus(row)"
+              >
+                启用
+              </el-button>
+            </template>
+            <el-text v-else size="small" type="info" data-testid="item-no-permission">无权维护</el-text>
           </template>
         </el-table-column>
 
@@ -666,7 +692,10 @@ onMounted(() => {
       </el-table>
 
       <el-text size="small" type="info" class="note">
-        物品定义是全局库（`T_ITEM` 没有归属列）：只有管理员能维护；列表默认只返回启用项。
+        物品定义是全局库：所有已登录用户都能读、店家 / 管理员能建，但「编辑 / 停用 / 启用」只对
+        「管理员 / 该物品的创建人」开放（批次 48 · §53.3：店家改别人的物品后端回 40302；本批之前创建的历史
+        物品 creatorId 为空，只有管理员能维护）。归属只决定「谁能改」，不改变发放 / 定价口径。
+        列表默认只返回启用项；切「看停用」可看停用项（店家也可用）。
         防具必须填部位、背包必须填容量，其它类型的这两个字段必须为空，否则后端回 40000。
         类型选「货币」= 货币物品（批次 25 · §32.2）：体积固定 0、必须可堆叠、不可装备，提交 `isCurrency = 1`；
         其它类型恒提交 `isCurrency = 0`。数值效果取字典 CHAR_ATTR，本批只存不算（不参与战斗计算）。

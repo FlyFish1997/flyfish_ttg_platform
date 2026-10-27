@@ -1,9 +1,14 @@
 package com.flyfish.prd;
 
+import com.flyfish.prd.battle.BattleService;
 import com.flyfish.prd.battle.CombatStatuses;
+import com.flyfish.prd.campaign.CampaignCharacterService;
+import com.flyfish.prd.campaign.CampaignService;
+import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.demo.DemoDataSeeder;
 import com.flyfish.prd.item.ItemService;
+import com.flyfish.prd.map.MapService;
 import com.flyfish.prd.profession.ProfessionService;
 import com.flyfish.prd.race.RaceService;
 import com.flyfish.prd.scenario.ChapterService;
@@ -103,6 +108,25 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
 
     @Autowired
     private WarehouseService warehouseService;
+
+    /**
+     * 批次 48（契约 §53.6）：演示种子新增了「在途战役」的 5 个依赖。
+     * 构造参数逐个列出是刻意的（见 {@link #demoDataSeeder()}）。
+     */
+    @Autowired
+    private CampaignService campaignService;
+
+    @Autowired
+    private MapService mapService;
+
+    @Autowired
+    private CharacterService characterService;
+
+    @Autowired
+    private CampaignCharacterService campaignCharacterService;
+
+    @Autowired
+    private BattleService battleService;
 
     // ==================== §50.5 演示种子：3 职业 × 6 行，幂等且不覆盖 ====================
 
@@ -657,7 +681,8 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
     private DemoDataSeeder demoDataSeeder() {
         return new DemoDataSeeder(userRepository, userService, scenarioService, chapterService,
                 bookshelfService, shareService, itemService, raceService, professionService,
-                shopGroupService, warehouseService);
+                shopGroupService, warehouseService, campaignService, mapService, characterService,
+                campaignCharacterService, battleService);
     }
 
     // ==================== 辅助：断言与造 body ====================

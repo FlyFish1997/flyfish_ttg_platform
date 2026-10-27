@@ -45,6 +45,12 @@ const MENUS: MenuItem[] = [
   { index: '/buildings', label: '建筑', audience: 'shop' },
   { index: '/campaigns', label: '战役管理', audience: 'shop' },
   { index: '/campaigns/history', label: '历史战役', audience: 'shop' },
+  // 物品定义（契约 §53.5，批次 48）：**下放给店家**——写权限按创建者归属（店家只能改 / 启停自己建的，
+  // 管理员可维护全部；历史物品 `creatorId = null` 只有管理员能动），所以菜单给 `shop`（店家 + 管理员）。
+  { index: '/items', label: '物品定义', audience: 'shop' },
+  // 玩家仓库（契约 §53.4 / §53.5，批次 48）：店家侧「本组全部玩家」名单，行上「仓库」弹窗复用
+  // `StaffWarehouseDialog`（调容量 / 发放）。与「战役详情 → 成员行 → 仓库」两个入口并存。
+  { index: '/player-warehouses', label: '玩家仓库', audience: 'shop' },
   // 价格表（契约 §32.8，批次 25 · D41）：店家维护自己的价格；管理员进同一页可切换 SHOP 账号。
   { index: '/shop-prices', label: '价格表', audience: 'shop' },
   // —— 玩家侧（§14.2 / §14.3）：放在店家项之后，店家看到的才是"自己的活 + 一张自己的玩家卡"——
@@ -62,8 +68,6 @@ const MENUS: MenuItem[] = [
   { index: '/admin/shops', label: '账号管理', audience: 'admin' },
   // 店家分组（契约 §29.3 / §29.7，批次 22 · D40）：管理员专属 CRUD；账号管理里「改组」是它的唯一消费方
   { index: '/admin/groups', label: '店家分组', audience: 'admin' },
-  // 物品定义也是管理员专属（契约 §26.2：写接口全管理员；店家 / 玩家只读启用项，没有独立入口）
-  { index: '/items', label: '物品定义', audience: 'admin' },
   // 基础数据维护（契约 §35.4，批次 28 · D30）：管理员专属；字典码值 / 种族 / 职业三个页签。
   // 路径是 `/admin/base-data`，与「账号管理 / 店家分组」同在管理员区块（高亮按最长前缀匹配）。
   { index: '/admin/base-data', label: '基础数据维护', audience: 'admin' }

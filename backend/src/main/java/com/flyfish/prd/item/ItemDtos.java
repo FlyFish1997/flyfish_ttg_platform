@@ -15,7 +15,8 @@ import java.util.List;
  *    会把顺序交给框架，报出的 message 也不再是契约里那几句（与 {@code CharacterDtos} 同一条理由）。
  *
  * 出参形状：
- * - 物品定义 = 契约 §26.2 列出的 13 项，`effects` 来自 `T_ATTR_VALUE`（`owner_type = ITEM`）；
+ * - 物品定义 = 契约 §26.2 的字段集 + 后续批次按列顺序追加的列（批次 48 起 **19 项**），
+ *   `effects` 来自 `T_ATTR_VALUE`（`owner_type = ITEM`）；
  * - 角色持有 = 「持有列表 + 汇总 `{ backpackCapacity, looseVolume }`」（§26.3 原文）。
  *   `looseVolume` 用 `Long`：没有背包时它只是展示值、没有上限可借，写死 `int` 会留一个
  *   默默溢出的角落。
@@ -98,9 +99,14 @@ public final class ItemDtos {
      *
      * 批次 47（契约 §52.5）加 `firstStrike`（按列顺序落在 `isCurrency` 与 `status` 之间），共 18 项。
      * 它**统一返回归一化后的整数**：旧数据该列为 NULL 时响应是 `0`（= 不声明），前端不必区分 `null` 与 0。
+     *
+     * 批次 48（契约 §53.2）加 `creatorId`（按列顺序**插在 `itemId` 之后**），共 **19 项**。
+     * 它是**可空**的：`null` = 本批之前创建的历史物品（只有管理员能维护），前端据此决定是否显示
+     * 「编辑 / 停用 / 启用」——判定口径是 `isAdmin || item.creatorId === 当前用户 userId`（§53.5）。
      */
     public record ItemView(
             String itemId,
+            String creatorId,
             String itemName,
             String itemType,
             String armorPart,
@@ -121,7 +127,8 @@ public final class ItemDtos {
 
         static ItemView of(ItemEntity item, List<ItemEffectView> effects) {
             return new ItemView(
-                    item.getItemId(), item.getItemName(), item.getItemType(), item.getArmorPart(),
+                    item.getItemId(), item.getCreatorId(),
+                    item.getItemName(), item.getItemType(), item.getArmorPart(),
                     item.getVolume(), item.getCapacity(), item.getItemDesc(), item.getEffectDesc(),
                     item.getHealAmount(),
                     // 视图口径：NULL → 0（契约 §44.4「视图统一返回归一化后的整数」）

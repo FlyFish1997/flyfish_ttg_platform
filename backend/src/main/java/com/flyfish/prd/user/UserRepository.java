@@ -23,4 +23,24 @@ public interface UserRepository extends JpaRepository<UserEntity, String> {
      * 本期账号规模小，内存过滤足够；真到几万账号再加服务端分页与索引。
      */
     List<UserEntity> findByUserTypeInOrderByCreatedAtDesc(List<String> userTypes);
+
+    /**
+     * 批次 48（契约 §53.4）：店家侧「玩家仓库」页的名单——**某一类账号的全部**。
+     *
+     * 排序写进方法名（`created_at` 倒序、`user_id` 升序）而不是调用方 `sort()`：排序是接口契约的一部分
+     * （§53.4 明文「确定性」），散在调用处迟早漂移。`user_id` 升序是同一时刻的兜底，
+     * 保证同一份数据两次请求顺序一致。
+     */
+    List<UserEntity> findByUserTypeOrderByCreatedAtDescUserIdAsc(String userType);
+
+    /** 同上，再按**组精确过滤**（店家 `group_id` 非空时用）。 */
+    List<UserEntity> findByUserTypeAndGroupIdOrderByCreatedAtDescUserIdAsc(String userType, String groupId);
+
+    /**
+     * 同上，但只取 `group_id` 为空的账号（店家自己也没有组时用）。
+     *
+     * 单独一个方法是因为派生查询里传 `null` **不等于** `is null`（那会变成 `group_id = null` 恒不成立），
+     * 必须显式写 `IsNull`；而「无组店家只看到无组玩家、**不得返回全部**」是 §53.4 的明文口径。
+     */
+    List<UserEntity> findByUserTypeAndGroupIdIsNullOrderByCreatedAtDescUserIdAsc(String userType);
 }

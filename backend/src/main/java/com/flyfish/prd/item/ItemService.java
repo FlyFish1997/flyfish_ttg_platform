@@ -21,11 +21,24 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 物品定义（`T_ITEM`，契约 §26.2）。**全局库**：管理员维护，登录用户可读。
+ * 物品定义（`T_ITEM`，契约 §26.2）。**全局库**：登录用户可读，写入口是店家 / 管理员。
  *
- * 权限不在本类：写入口的「仅管理员」由 {@code ItemController} 的 {@code @PreAuthorize} 判
- * （管理员是全局角色，不是"这条数据的主人"——物品定义没有归属列，§5.4 第 3 条）。
- * 本类只做**字段与状态**的规则。
+ * ## 批次 48：创建者归属（契约 §53.2–§53.3 / 应用层校验第 69 条）
+ *
+ * `T_ITEM.creator_id` 是批次 48 加的归属列，它**只决定谁能改**，不改「物品定义是全局库」的其余口径
+ * （读、发放到仓库、定价都不看归属，§53.10）。
+ *
+ * - 新建（{@link #create}）：`creator_id` = 调用者 `user_id`，由控制器从令牌取、按参数传入；
+ *   请求体里没有这一项（{@code SaveItemRequest} 不变），**库里这一列永远来自服务端**。
+ * - 改 / 启停（{@link #update} / {@link #enable} / {@link #disable}）的判序是
+ *   **物品不存在 `40415` → 归属 `40302` → 字段校验 `40000`**（「改别人的东西不该先报参数错」）：
+ *   管理员放行全部；店家要求 `creator_id` 非空且等于调用者，否则 {@link ErrorCode#NOT_OWNER}；
+ *   `creator_id` 为空的历史物品对店家一律 `40302`（它不是「公共物品」，§53.10）。
+ * - 列表（{@link #list}）：`status = DISABLED` 由「仅管理员」放宽到 `SHOP_OR_ADMIN` 都放行；
+ *   **玩家仍 `40300`**。默认（不传 `status`）仍是「只看启用项」，三种角色一致。
+ *
+ * 角色注解（`@PreAuthorize(Roles.SHOP_OR_ADMIN)`）与「当前用户是谁」的取值都在
+ * {@code ItemController}；本类只接「调用者 id + 是否管理员」两个入参做归属判定。
  *
  * ## 字段约束的顺序（§26.2 的表，顺序本身是判据）
  *
@@ -127,20 +140,20 @@ public class ItemService {
     // ---------- 读 ----------
 
     /**
-     * 列表：**默认只出启用项**；可选 `itemType` 过滤；管理员可显式查停用项（契约 §26.2）。
+     * 列表：**默认只出启用项**；可选 `itemType` 过滤；`status = DISABLED` 是店家 / 管理员的能力
+     * （契约 §53.3：由「仅管理员」放宽到 `SHOP_OR_ADMIN`，**玩家仍 `40300`**）。
      *
-     * `status = DISABLED` 是**管理员专属**：契约原文是「**管理员**可传 `status=DISABLED`
-     * 看停用项」，所以非管理员传它 → `40300`（而不是静默忽略——静默忽略会让调用方以为
+     * 非 `canManage` 传 `DISABLED` → `40300`（而不是静默忽略——静默忽略会让调用方以为
      * 「已停用的东西查不到但接口说成功」，把权限问题伪装成数据问题）。
      */
     @Transactional(readOnly = true)
-    public List<ItemDtos.ItemView> list(String itemType, String status, boolean admin) {
+    public List<ItemDtos.ItemView> list(String itemType, String status, boolean canManage) {
         String typeFilter = blankToNull(itemType);
         if (typeFilter != null) {
             dictService.requireCode(ItemTypes.DICT_TYPE, typeFilter, "itemType");
         }
 
-        String statusFilter = resolveListStatus(status, admin);
+        String statusFilter = resolveListStatus(status, canManage);
 
         List<ItemEntity> items = typeFilter == null
                 ? itemRepository.findByStatusOrderByCreatedAtDescItemIdAsc(statusFilter)
@@ -164,13 +177,19 @@ public class ItemService {
 
     // ---------- 写 ----------
 
-    /** 建物品定义（管理员）。新定义一律**启用**起步。 */
+    /**
+     * 建物品定义（{@code SHOP_OR_ADMIN}）。新定义一律**启用**起步；**创建者归属 = 调用者**。
+     *
+     * `creatorId` 只由控制器从令牌取（{@code CurrentUser.id()}）；请求体 `SaveItemRequest` 里没有这一项
+     * （多传的 `creatorId` 会被 Jackson 当未知字段忽略），所以库里这一列永远来自服务端（契约 §53.10）。
+     */
     @Transactional
-    public ItemDtos.ItemView create(ItemDtos.SaveItemRequest request) {
+    public ItemDtos.ItemView create(String creatorId, ItemDtos.SaveItemRequest request) {
         ValidItem valid = validate(request);
         LocalDateTime now = LocalDateTime.now();
 
         ItemEntity item = ItemEntity.create(UserService.newId(), now);
+        item.setCreatorId(creatorId);
         apply(item, valid);
         // 新定义从「启用」起步：停用是管理员显式动作（/disable），不是默认值
         item.setStatus(ItemStatuses.ENABLED);
@@ -181,12 +200,16 @@ public class ItemService {
     }
 
     /**
-     * 改物品定义（管理员）。**不含 status**（启停是独立端点）；
-     * 不存在 → `40415`；字段规则与 POST 同一套，且 PUT 是**整体替换**（契约 §26.2）。
+     * 改物品定义（{@code SHOP_OR_ADMIN}）。**不含 status**（启停是独立端点）。
+     *
+     * 判序（契约 §53.3）：不存在 → `40415`；**归属判在字段校验之前**（改别人的东西不该先报参数错）——
+     * 管理员放行，店家只能改自己创建的，否则 `40302`。字段规则与 POST 同一套，
+     * 且 PUT 是**整体替换**（契约 §26.2）。
      */
     @Transactional
-    public ItemDtos.ItemView update(String itemId, ItemDtos.SaveItemRequest request) {
-        ItemEntity item = requireItem(itemId);
+    public ItemDtos.ItemView update(String itemId, String callerId, boolean admin,
+                                    ItemDtos.SaveItemRequest request) {
+        ItemEntity item = requireOwnedItem(itemId, callerId, admin);
         ValidItem valid = validate(request);
 
         apply(item, valid);
@@ -198,28 +221,47 @@ public class ItemService {
     }
 
     /**
-     * 启用（管理员，幂等）：重复启用不报错、不改状态以外的东西。
+     * 启用（{@code SHOP_OR_ADMIN}，幂等）：重复启用不报错、不改状态以外的东西。
+     * 归属判定与 {@link #update} 同一套（管理员放行；店家只能启停自己创建的，否则 `40302`）。
      *
      * 「停用挡住什么」在本批只有一条口径：**停用的物品不能再发给角色**
      * （§26.3 加物品第 2 步）；已持有的不受影响。
      */
     @Transactional
-    public ItemDtos.ItemView enable(String itemId) {
-        return setStatus(itemId, ItemStatuses.ENABLED);
+    public ItemDtos.ItemView enable(String itemId, String callerId, boolean admin) {
+        return setStatus(itemId, callerId, admin, ItemStatuses.ENABLED);
     }
 
-    /** 停用（管理员，幂等）。 */
+    /** 停用（{@code SHOP_OR_ADMIN}，幂等）。归属判定同 {@link #enable}。 */
     @Transactional
-    public ItemDtos.ItemView disable(String itemId) {
-        return setStatus(itemId, ItemStatuses.DISABLED);
+    public ItemDtos.ItemView disable(String itemId, String callerId, boolean admin) {
+        return setStatus(itemId, callerId, admin, ItemStatuses.DISABLED);
     }
 
-    private ItemDtos.ItemView setStatus(String itemId, String status) {
-        ItemEntity item = requireItem(itemId);
+    private ItemDtos.ItemView setStatus(String itemId, String callerId, boolean admin, String status) {
+        ItemEntity item = requireOwnedItem(itemId, callerId, admin);
         item.setStatus(status);
         item.setUpdatedAt(LocalDateTime.now());
         itemRepository.save(item);
         return detail(itemId);
+    }
+
+    /**
+     * 取物品并断言**当前调用者能维护它**（批次 48 / 契约 §53.3）：
+     * 管理员放行；店家要求 `creator_id` 非空且等于调用者，否则 `40302`。
+     *
+     * `creator_id` 为空的历史物品对店家一律 `40302`——空**不是**「公共物品」，只有管理员能维护
+     * （§53.10）。判序：先 `requireItem`（`40415`），再判归属，所以「不存在」永远报 `40415`。
+     */
+    private ItemEntity requireOwnedItem(String itemId, String callerId, boolean admin) {
+        ItemEntity item = requireItem(itemId);
+        if (admin) {
+            return item;
+        }
+        if (item.getCreatorId() == null || !item.getCreatorId().equals(callerId)) {
+            throw new BizException(ErrorCode.NOT_OWNER);
+        }
+        return item;
     }
 
     // ---------- 给别的模块用的入口 ----------
@@ -265,6 +307,32 @@ public class ItemService {
     @Transactional(readOnly = true)
     public boolean existsByName(String itemName) {
         return itemRepository.existsByItemName(itemName);
+    }
+
+    /**
+     * 演示数据用（批次 48 / 契约 §53.3）：把**名字匹配且 `creator_id` 为空**的物品补上创建者。
+     *
+     * 为什么需要它：`T_ITEM` 的归属列是本批加的，**老演示库**里那 4 件演示物品的 `creator_id` 是空的，
+     * 而演示种子的幂等键是物品名（不会重建这些行）——不补的话，demo_shop 在演示环境里改不了自己的物品。
+     *
+     * 语义就是「**只补空，不覆盖**」：已有值的一律不动（不出现「老库跑一次种子把归属改掉」）；
+     * 名字找不到、名字或创建者为空都**静默返回**，因为这是种子器的补数据动作，不是对外接口——
+     * 它不该让启动失败（§53.6 同一条「绝不让启动失败」的纪律）。
+     *
+     * 用一条 `UPDATE ... WHERE creator_id IS NULL` 而不是「先查实体再改」：`T_ITEM` 没有名字唯一约束，
+     * 按名字可能命中多行，先查后改要逐个处理；一条 UPDATE 天然就是「所有同名且为空的行都补上」，
+     * 也是「已有值不改」最直白的表达。
+     */
+    @Transactional
+    public void backfillCreatorIfAbsent(String itemName, String creatorId) {
+        String name = blankToNull(itemName);
+        String creator = blankToNull(creatorId);
+        if (name == null || creator == null) {
+            return;
+        }
+        jdbc.update("update public.t_item set creator_id = ?, updated_at = ? "
+                        + "where item_name = ? and creator_id is null",
+                creator, LocalDateTime.now(), name);
     }
 
     // ---------- 校验 ----------
@@ -515,8 +583,13 @@ public class ItemService {
         }
     }
 
-    /** 列表的 `status` 过滤口径（见 {@link #list}）。 */
-    private static String resolveListStatus(String status, boolean admin) {
+    /**
+     * 列表的 `status` 过滤口径（见 {@link #list}）。
+     *
+     * `DISABLED` 从「仅管理员」放宽到「店家 / 管理员」（批次 48 / 契约 §53.3）；`canManage` 由控制器按
+     * `CurrentUser.isShop()` 传入（管理员算店家，跨表决策 24），**玩家 `40300`**。
+     */
+    private static String resolveListStatus(String status, boolean canManage) {
         String requested = blankToNull(status);
         if (requested == null) {
             return ItemStatuses.ENABLED;
@@ -525,8 +598,8 @@ public class ItemService {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "status 只接受 " + ItemStatuses.ENABLED + " 或 " + ItemStatuses.DISABLED);
         }
-        if (ItemStatuses.DISABLED.equals(requested) && !admin) {
-            throw new BizException(ErrorCode.FORBIDDEN, "只有管理员能查看停用的物品定义");
+        if (ItemStatuses.DISABLED.equals(requested) && !canManage) {
+            throw new BizException(ErrorCode.FORBIDDEN, "只有店家或管理员能查看停用的物品定义");
         }
         return requested;
     }

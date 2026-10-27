@@ -1135,17 +1135,19 @@ export const battleApi = {
 }
 
 /**
- * 物品定义（契约 **§26.2**，批次 18）。
+ * 物品定义（契约 **§26.2**，批次 18；写权限 **§53.3** 批次 48 放宽）。
  *
- * 权限：**写全管理员**（非管理员 → `40300`）；**读登录即可**，且列表默认**只返回启用项**——
- * 所以店家的「加物品」选择器直接用 {@link itemApi.list} 就行，不会把停用物品摆出来。
+ * 权限（批次 48 起）：**4 个写端点 `SHOP_OR_ADMIN`**，但店家只能改 / 启停**自己创建的**物品
+ * （`item.creatorId = 调用者 user_id`），否则 `40302`；管理员可维护全部；`creatorId = null` 的
+ * 历史物品只有管理员能维护。**读登录即可**，且列表默认**只返回启用项**（发放 / 定价的既有口径不变）。
  *
- * `status` 只有管理员传才有意义（`ENABLED` / `DISABLED`）：管理员页用它看停用物品。
- * 非管理员传 `status=DISABLED` → **`40300`**（后端不静默忽略，免得把权限问题伪装成数据问题）。
+ * `status`（`ENABLED` / `DISABLED`）：批次 48 起店家也能传 `DISABLED` 看停用项；**玩家传仍 `40300`**
+ * （后端不静默忽略，免得把权限问题伪装成数据问题）。
  * 批次 47（契约 **§52.5**）：`ItemUpsertRequest` / `ItemView` 多可选 `firstStrike`（0/1，缺省 0）。
+ * 批次 48（契约 **§53.2**）：`ItemView` 多 `creatorId`（按列顺序在 `itemId` 之后）；请求体 `SaveItemRequest` **不变**。
  */
 export const itemApi = {
-  /** `itemType` 可选过滤（字典 `ITEM_TYPE`）；`status`（`ENABLED` / `DISABLED`）只有管理员有效。 */
+  /** `itemType` 可选过滤（字典 `ITEM_TYPE`）；`status`（`ENABLED` / `DISABLED`）店家 / 管理员有效。 */
   list: (query: { itemType?: string; status?: string } = {}) => {
     const qs = new URLSearchParams()
     if (query.itemType) {
@@ -1161,16 +1163,22 @@ export const itemApi = {
   /** 详情：**任意状态都可读**（停用的也能读）；不存在 → `40415`；响应带 `effects`。 */
   get: (itemId: string) => http.get<ItemView>(`/api/items/${itemId}`),
 
-  /** 管理员建物品定义。 */
+  /** 建物品定义（店家 / 管理员）：`creator_id` 由服务端按令牌填，**请求体里传了也不生效**（§53.3）。 */
   create: (body: ItemUpsertRequest) => http.post<ItemView>('/api/items', body),
 
-  /** 管理员改可变字段（**不含 `status`**：启停走 {@link enable} / {@link disable}）。 */
+  /**
+   * 改可变字段（**不含 `status`**：启停走 {@link enable} / {@link disable}）。
+   * 店家只能改自己创建的（否则 `40302`）；管理员不受限；`creatorId = null` 的历史物品店家改 → `40302`。
+   */
   update: (itemId: string, body: ItemUpsertRequest) => http.put<ItemView>(`/api/items/${itemId}`, body),
 
-  /** 启用（幂等）。 */
+  /** 启用（幂等）。归属判定同 {@link update}：店家只能启停自己创建的物品。 */
   enable: (itemId: string) => http.post<ItemView>(`/api/items/${itemId}/enable`),
 
-  /** 停用（幂等）。停用后**加物品会被拒**（`40000`：物品必须启用），店家列表也看不到它。 */
+  /**
+   * 停用（幂等；归属判定同 {@link update}）。停用后**加物品会被拒**（`40000`：物品必须启用），
+   * 默认列表也看不到它——店家 / 管理员可用 `status=DISABLED` 查停用项。
+   */
   disable: (itemId: string) => http.post<ItemView>(`/api/items/${itemId}/disable`)
 }
 
@@ -1338,6 +1346,25 @@ export const warehouseApi = {
    */
   toCharacter: (warehouseItemId: string, body: { characterId: string; quantity: number }) =>
     http.post<CharacterItemsView>(`/api/warehouse/items/${warehouseItemId}/to-character`, body)
+}
+
+/**
+ * 店家侧「玩家仓库」名单（契约 **§53.4**，批次 48）。
+ *
+ * 一个只读端点 `GET /api/shop/players`（`SHOP_OR_ADMIN`）→ `PlayerBriefView[]`（**3 字段**：
+ * `userId` / `loginName` / `nickname`，与 {@link playerApi.search} 同形状，不新增 DTO）：
+ * - 管理员 → 全部 `PLAYER` 账号；
+ * - 店家（`group_id` 非空）→ **同组** `PLAYER`；
+ * - 店家（`group_id` 为空）→ 仅 `group_id` 为空的 `PLAYER`（**不返回全部**）。
+ *
+ * 排序 `created_at` 倒序 + `user_id` 升序（确定性）；**不分页、不收关键字**——本页是「本组玩家」的
+ * 完整名单，搜索在前端本地过滤（`views/warehouse/ShopPlayerWarehouseView.vue`）。
+ * 玩家调用 → `40300`；匿名 → `40100`。不返回手机号 / 状态 / 组名（与 `/api/players` 同一条隐私口径）。
+ *
+ * 本端点只读：调容量 / 发放仍走 {@link warehouseApi.adjustCapacity} / {@link warehouseApi.grant}（组闸不变）。
+ */
+export const shopPlayerApi = {
+  list: () => http.get<PlayerBriefView[]>('/api/shop/players')
 }
 
 /**

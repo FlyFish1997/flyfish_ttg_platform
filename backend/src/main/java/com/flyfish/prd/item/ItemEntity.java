@@ -13,8 +13,9 @@ import java.time.LocalDateTime;
  * 真源是 {@code tools/schema/designs/t-item.json}，表由生成器产出，**不手工改 schema.sql**。
  *
  * 三条要读的口径：
- * - **没有归属列**：物品定义是**全局库**，管理员维护，店家 / 玩家只读启用项（§5.4 第 3 条）。
- *   「某店家自己的物品」通过「发给哪个角色」体现，不通过物品定义归属体现。
+ * - **有创建者归属列，但仍是全局库**（批次 48，契约 §53.2）：物品定义谁都能读、能发给角色、能各自定价，
+ *   归属只决定**谁能改**——管理员可维护全部，店家只能改 / 启停自己创建的物品（否则 `40302`）；
+ *   `creator_id` 为空的**历史物品只有管理员能维护**，它**不是**「公共物品」（§53.10）。
  * - **`armor_part` / `capacity` 是条件字段**：前者只在 {@code item_type = ARMOR} 时填，
  *   后者只在 {@code item_type = BACKPACK} 时填，其余类型必须为空（§26.2）。数据库不拦，
  *   属于应用层校验——因为「为空」本身也是唯一合法状态，用 CHECK 表达反而更难读。
@@ -37,6 +38,16 @@ public class ItemEntity {
     @Id
     @Column(name = "ITEM_ID", length = 32, nullable = false)
     private String itemId;
+
+    /**
+     * 创建人（批次 48 / 契约 §53.2）：存 {@code T_USER.user_id}，**可空**。
+     *
+     * 可空是**兼容语义**：为空 = 本批之前创建的历史物品，只有管理员能维护；
+     * 它**不等于**「公共物品」——店家对空归属的物品一律 `40302`（§53.10）。
+     * 列顺序排在 {@code item_id} 之后（设计源 `t-item.json` 同步）。
+     */
+    @Column(name = "CREATOR_ID", length = 32)
+    private String creatorId;
 
     @Column(name = "ITEM_NAME", length = 200)
     private String itemName;
@@ -146,6 +157,14 @@ public class ItemEntity {
 
     public String getItemId() {
         return itemId;
+    }
+
+    public String getCreatorId() {
+        return creatorId;
+    }
+
+    public void setCreatorId(String creatorId) {
+        this.creatorId = creatorId;
     }
 
     public String getItemName() {

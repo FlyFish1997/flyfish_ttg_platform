@@ -270,13 +270,25 @@ const routes: RouteRecordRaw[] = [
         meta: { adminOnly: true }
       },
 
-      // 物品定义（契约 §26.2 / §26.5，批次 18）：**只有管理员能维护**（写接口全管理员，非管理员 → 40300）。
-      // 店家 / 玩家只读启用项，所以给他们一个菜单入口没有意义；玩家敲 URL 会被守卫挡回自己首页。
+      // 物品定义（契约 §26.2 / §26.5 批次 18；**§53.3 / §53.5 批次 48 下放给店家**）：
+      // 4 个写端点 `SHOP_OR_ADMIN`，但店家只能改 / 启停**自己创建的**物品（`creatorId = 当前用户 userId`，
+      // 否则 `40302`）；`creatorId = null` 的历史物品只有管理员能维护。读列表仍是登录即可（默认只返回启用项）。
+      // 所以这里是 `shopOnly`（店家 / 管理员可进）；**玩家敲 URL 会被守卫挡回玩家首页**。
       {
         path: 'items',
         name: 'items',
         component: () => import('../views/item/ItemListView.vue'),
-        meta: { adminOnly: true }
+        meta: { shopOnly: true }
+      },
+
+      // 玩家仓库（契约 §53.4 / §53.5，批次 48）：店家侧「本组全部玩家」名单 + 行上「仓库」弹窗
+      // （复用 `StaffWarehouseDialog`：读摘要 / 调容量 / 发放，组闸在后端：跨组 40925、组停用 40902）。
+      // 菜单只在店家出现；玩家敲 URL 被守卫挡回自己首页。**保留**「战役详情 → 成员行 → 仓库」入口。
+      {
+        path: 'player-warehouses',
+        name: 'player-warehouses',
+        component: () => import('../views/warehouse/ShopPlayerWarehouseView.vue'),
+        meta: { shopOnly: true }
       },
 
       // 店家分组（契约 §29.3 / §29.7，批次 22 · D40）：管理员专属 CRUD；
