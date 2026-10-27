@@ -1058,6 +1058,7 @@ create index if not exists idx_t_item_price_02 on public.t_item_price (item_id, 
 -- ======== t-item.json ========
 create table if not exists public.t_item (
     item_id varchar(32) not null,
+    creator_id varchar(32),
     item_name varchar(200),
     item_type varchar(64),
     armor_part varchar(64),
@@ -1081,6 +1082,7 @@ create table if not exists public.t_item (
 
 comment on table public.t_item is '物品（武器 / 防具 / 背包 / 消耗品 / 材料都是物品）';
 comment on column public.t_item.item_id is '物品ID';
+comment on column public.t_item.creator_id is '创建人（存用户表的 user_id；为空 = 本批之前创建的历史物品，只有管理员能维护；店家只能维护自己创建的物品）';
 comment on column public.t_item.item_name is '物品名';
 comment on column public.t_item.item_type is '物品类型：武器 / 防具 / 背包 / 消耗品 / 材料 / 货币 / 其他（取字典 ITEM_TYPE）';
 comment on column public.t_item.armor_part is '防具部位：头部 / 上身 / 下身（仅防具填写，其余留空；取字典 ARMOR_PART）';
@@ -1102,6 +1104,8 @@ comment on column public.t_item.reserve_2 is '备用字段2（用途待定）';
 comment on column public.t_item.reserve_3 is '备用字段3（用途待定）';
 
 alter table public.t_item add constraint if not exists pk_t_item primary key (item_id);
+
+create index if not exists idx_t_item_01 on public.t_item (creator_id);
 
 -- ======== t-map-building-cell.json ========
 create table if not exists public.t_map_building_cell (

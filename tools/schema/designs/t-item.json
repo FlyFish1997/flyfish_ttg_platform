@@ -5,6 +5,7 @@
   "tableDesc": "物品（武器 / 防具 / 背包 / 消耗品 / 材料都是物品）",
   "fields": [
     { "name": "item_id", "desc": "物品ID", "type": "字符型", "length": 32 },
+    { "name": "creator_id", "desc": "创建人（存用户表的 user_id；为空 = 本批之前创建的历史物品，只有管理员能维护；店家只能维护自己创建的物品）", "type": "字符型", "length": 32 },
     { "name": "item_name", "desc": "物品名", "type": "字符型", "length": 200 },
     { "name": "item_type", "desc": "物品类型：武器 / 防具 / 背包 / 消耗品 / 材料 / 货币 / 其他（取字典 ITEM_TYPE）", "type": "字符型", "length": 64 },
     { "name": "armor_part", "desc": "防具部位：头部 / 上身 / 下身（仅防具填写，其余留空；取字典 ARMOR_PART）", "type": "字符型", "length": 64 },
@@ -26,5 +27,7 @@
     { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
   ],
   "pk": { "fields": ["item_id"] },
-  "indexes": []
+  "indexes": [
+    { "fields": ["creator_id"] }
+  ]
 }
