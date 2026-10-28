@@ -242,6 +242,7 @@ create table if not exists public.t_battle_action (
     damage_value int,
     health_before int,
     health_after int,
+    say_text varchar(500),
     created_at timestamp,
     updated_at timestamp,
     reserve_1 varchar(200),
@@ -269,6 +270,7 @@ comment on column public.t_battle_action.is_hit is '是否命中：0 未命中 /
 comment on column public.t_battle_action.damage_value is '伤害值（技能伤害 = 技能基础伤害 + 各修正 − 目标各减免；武器伤害 = 武器 weapon_damage + 各修正 − 目标各减免；未命中或非攻击行动留空）';
 comment on column public.t_battle_action.health_before is '目标受击前的生命值（非攻击行动留空）';
 comment on column public.t_battle_action.health_after is '目标受击后的生命值（归零即把该角色在本战役置为「不可战斗」；非攻击行动留空）';
+comment on column public.t_battle_action.say_text is '对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空；批次 49 / 契约 §54）';
 comment on column public.t_battle_action.created_at is '行动发生时间';
 comment on column public.t_battle_action.updated_at is '最后修改时间';
 comment on column public.t_battle_action.reserve_1 is '备用字段1（用途待定）';
@@ -2569,6 +2571,11 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_2e8ce936a159a44e5ff9bcb5457', 'BATTLE_ACTION_TYPE', 'SKILL_CAST', '施放技能', null, 5, 1, '#16A085', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'SKILL_CAST');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_BATTLE_ACTION_TYPE_SAY', 'BATTLE_ACTION_TYPE', 'SAY', '对话', null, 6, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'SAY');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
