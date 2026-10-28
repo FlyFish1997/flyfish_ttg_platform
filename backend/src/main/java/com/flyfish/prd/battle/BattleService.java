@@ -35,8 +35,10 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -209,6 +211,9 @@ public class BattleService {
     private static final int EXP_BASE_DRAW = 10;
     private static final int EXP_BASE_LOSE = 5;
     private static final int MAX_LEVEL_DIFF = 5;
+
+    /** 对话内容上限（批次 49 / 契约 §54.2 / §54.6）：`T_BATTLE_ACTION.say_text` 是 varchar(500)，trim 后 1~500。 */
+    private static final int MAX_SAY_TEXT = 500;
 
     private final BattleRepository battleRepository;
     private final BattleParticipantRepository participantRepository;
@@ -478,50 +483,225 @@ public class BattleService {
     public BattleDtos.BattleActionView execute(String battleId, String viewerId,
                                                BattleDtos.BattleActionRequest request,
                                                String ignorePendingDecisionId) {
-        BattleEntity battle = requireBattleWritable(battleId, viewerId);   // 40412 / 40302
+        // 不可见 → 40412（不承认它存在）；别的店家 → 40302。与读端点同一份可见性。
+        BattleEntity battle = requireBattleReadable(battleId, viewerId);    // 40412 / 40302
         requireOngoing(battle);                                            // 40917
         // 批次 39（D28，契约 §46.3）：该战役有待审 AI 决策时，前位行动未完成 → 后续行动 40942。
         aiPendingGuard.requireClear(battle.getCampaignId(), ignorePendingDecisionId);
 
         String actionType = request.actionType() == null ? "" : request.actionType().trim();
-        if (BattleActionTypes.MOVE.equals(actionType)) {
-            ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
-            requireActable(actor, battle);                                                            // 40935 / 40936
-            requireFightable(actor);                                                                  // 40916
-            return move(battle, actor, request);
+        // 码值先判（§16.2 字段表 / §16.5 → 40000）：不认识的动作类型不该先暴露参战者存不存在。
+        if (!BattleActionTypes.ALL.contains(actionType)) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "actionType 只接受 " + BattleActionTypes.ALL + "，收到 " + request.actionType());
         }
-        if (BattleActionTypes.SKILL_DAMAGE.equals(actionType)) {
-            ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
-            requireActable(actor, battle);                                                            // 40935 / 40936
-            requireFightable(actor);                                                                  // 40916
-            BattleDtos.BattleActionView action = skillDamage(battle, actor, request);
-            tryAutoFinish(battle, viewerId);                                                          // §38.6
-            return action;
+
+        ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
+        // 批次 49（契约 §54.8）：**店家 / 管理员，或行动者那张卡的卡主**（玩家操作自己的角色）。
+        requireActionPermission(battle, viewerId, actor);                                          // 40302
+        // 判定顺序固定 40935 → 40936 → 40916 → 40948（40948 最后：先告诉他"角色能不能动"，
+        // 再告诉他"轮没轮到"——前者是可恢复的角色状态问题，后者是流程问题）。
+        requireActable(actor, battle);                                                             // 40935 / 40936
+        requireFightable(actor);                                                                   // 40916
+        requireCurrentActor(battle, actor);                                                        // 40948
+
+        BattleDtos.BattleActionView action = switch (actionType) {
+            case BattleActionTypes.MOVE -> move(battle, actor, request);
+            case BattleActionTypes.SKILL_DAMAGE -> {
+                BattleDtos.BattleActionView done = skillDamage(battle, actor, request);
+                tryAutoFinish(battle, viewerId);                                                   // §38.6
+                yield done;
+            }
+            case BattleActionTypes.WEAPON_DAMAGE -> {
+                BattleDtos.BattleActionView done = weaponDamage(battle, actor, request);
+                tryAutoFinish(battle, viewerId);                                                   // §44.3 第 6 步
+                yield done;
+            }
+            case BattleActionTypes.ITEM_USE -> itemUse(battle, actor, request);                    // §39.4
+            case BattleActionTypes.SKILL_CAST -> skillCast(battle, actor, request);                // §39.5
+            case BattleActionTypes.SAY -> say(battle, actor, request);                             // §54.6
+            default -> throw new BizException(ErrorCode.PARAM_INVALID,
+                    "actionType 只接受 " + BattleActionTypes.ALL + "，收到 " + actionType);
+        };
+        // 批次 49（契约 §54.3）：行动成功后若本回合「可行动者全员已行动」→ **同事务**自动进入下一回合。
+        // 放在这里（而不是各行动方法里）是刻意的：六个行动分支只有一处收口，漏一个都不可能。
+        maybeAutoAdvanceRound(battle);
+        return action;
+    }
+
+    /**
+     * 行动权限（批次 49 / 契约 §54.8）：**店家 / 管理员**，或**行动者是调用者名下角色卡**。
+     *
+     * - 店家判定沿用「本战役的店家」：别的店家 / 管理员同样是 `40302`（`requireBattleWritable` 的原口径）；
+     * - 玩家判定看 `T_CHARACTER.user_id`（卡主）。**越权玩家 → `40302`**（§54.8 逐字），
+     *   不是 `40300`——他是玩家没错，只是这张卡不是他的。
+     * - 完全看不到这场战斗的账号在上一层就被 `requireBattleReadable` 挡成 `40412`，
+     *   所以这里只会看到「看得见但没权限」的调用方。
+     */
+    private void requireActionPermission(BattleEntity battle, String viewerId, ParticipantRef actor) {
+        CampaignRef campaign = requireCampaign(battle.getCampaignId());   // 40412
+        if (campaign.shopId().equals(viewerId)) {
+            return;
         }
-        if (BattleActionTypes.WEAPON_DAMAGE.equals(actionType)) {
-            ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
-            requireActable(actor, battle);                                                            // 40935 / 40936
-            requireFightable(actor);                                                                  // 40916
-            BattleDtos.BattleActionView action = weaponDamage(battle, actor, request);
-            tryAutoFinish(battle, viewerId);                                                          // §44.3 第 6 步
-            return action;
+        if (isShopOrAdmin(viewerId)) {
+            throw new BizException(ErrorCode.NOT_OWNER, "只能操作自己开的战役下的战斗");   // 40302
         }
-        if (BattleActionTypes.ITEM_USE.equals(actionType)) {
-            ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
-            requireActable(actor, battle);                                                            // 40935 / 40936
-            requireFightable(actor);                                                                  // 40916
-            return itemUse(battle, actor, request);                                                   // §39.4
+        if (actor.characterId() != null && isCardOwner(actor.characterId(), viewerId)) {
+            return;
         }
-        if (BattleActionTypes.SKILL_CAST.equals(actionType)) {
-            ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
-            requireActable(actor, battle);                                                            // 40935 / 40936
-            requireFightable(actor);                                                                  // 40916
-            return skillCast(battle, actor, request);                                                 // §39.5
+        throw new BizException(ErrorCode.NOT_OWNER, "只能操作自己名下的角色卡");          // 40302
+    }
+
+    /** 这张角色卡是不是这个用户名下的（`T_CHARACTER.user_id`）；卡不存在按"不是"读。 */
+    private boolean isCardOwner(String characterId, String userId) {
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_character where character_id = ? and user_id = ?",
+                Integer.class, characterId, userId);
+        return count != null && count > 0;
+    }
+
+    // ==================== 回合引擎（批次 49 / 契约 §54.3） ====================
+    //
+    // 规则正本：业务规则 §18.1「一个回合 = 全场角色各行动一次；前位未完成则后位不能行动」。
+    //
+    // 「当前行动者」= ACTIVE + 可战斗 + round_no > join_round + initiative_order 非空者里，
+    // 按 initiative_order 升序取**本回合尚无行动记录**的第一个。
+    // 选取口径与 ai/AiAutoRotationService#rotateInBattle **刻意对齐**（同一条规则只有一个读法），
+    // 差别只在于它把「本回合已发起过 AI 决策」也算作已行动——那是 AI 侧为避免重复发起而加的，
+    // 不属于回合引擎的判据（SAY 之类最终都会写 T_BATTLE_ACTION）。
+
+    /**
+     * 当前行动者；**先手未结算（含 `initiative_order` 全为空）→ `null`**（§54.13 效力边界）。
+     *
+     * `null` 有两种语义，调用方必须区分：
+     * 1. 先手未结算 → **不强制顺序**（旧数据 / 老测试「建战斗 → 直接发行动」照旧可动）；
+     * 2. 先手已结算但全员本回合都有行动记录 → 该推进回合了（见 {@link #maybeAutoAdvanceRound}）。
+     */
+    private ParticipantRef currentActor(BattleEntity battle) {
+        int roundNo = battle.getRoundNo() == null ? 1 : battle.getRoundNo();
+        List<ParticipantRef> candidates = new ArrayList<>();
+        for (ParticipantRef participant : participantsOf(battle.getBattleId())) {
+            if (participant.initiativeOrder() == null) {
+                continue;   // 先手尚未结算的参战者不参与「当前」判定
+            }
+            if (!BattleParticipantStatuses.isActive(participant.participantStatus())) {
+                continue;   // 已退出
+            }
+            if (CombatStatuses.UNFIGHTABLE.equals(participant.combatStatus())) {
+                continue;   // 不可战斗者本回合不能行动，也不该堵住后位
+            }
+            if (roundNo <= joinRoundValueOf(participant)) {
+                continue;   // 中途加入者要到下一回合才轮到
+            }
+            candidates.add(participant);
         }
-        // 其余码值不分派（§16.2 字段表 / §16.5 → 40000）
-        throw new BizException(ErrorCode.PARAM_INVALID,
-                "actionType 只接受 MOVE / SKILL_DAMAGE / WEAPON_DAMAGE / ITEM_USE / SKILL_CAST，收到 "
-                        + request.actionType());
+        if (candidates.isEmpty()) {
+            return null;    // 无人在战 / 全部先手未结算 → 不强制顺序
+        }
+        Set<String> acted = actedParticipantIds(battle.getBattleId(), roundNo);
+        candidates.sort(Comparator
+                .comparing(ParticipantRef::initiativeOrder)
+                // 先手值相同的兜底：确定性（不靠数据库返回顺序），与 resolveInitiative 同口径
+                .thenComparing(ref -> createdAtOf(ref.participantId())));
+        for (ParticipantRef candidate : candidates) {
+            if (!acted.contains(candidate.participantId())) {
+                return candidate;
+            }
+        }
+        return null;        // 全员本回合都动过了 → 该推进回合
+    }
+
+    /** 参战者的加入时间（先手同值时的确定性兜底）；查不到按 `LocalDateTime.MIN` 读。 */
+    private LocalDateTime createdAtOf(String participantId) {
+        return jdbc.query(
+                "select created_at from public.t_battle_participant where participant_id = ?",
+                rs -> rs.next() ? rs.getObject("created_at", LocalDateTime.class) : LocalDateTime.MIN,
+                participantId);
+    }
+
+    /** 本回合已有行动记录的参战者（`round_no` 过滤，与 AI 自动轮转的判据同一口径）。 */
+    private Set<String> actedParticipantIds(String battleId, int roundNo) {
+        return new LinkedHashSet<>(jdbc.queryForList(
+                "select distinct actor_participant_id from public.t_battle_action"
+                        + " where battle_id = ? and round_no = ?",
+                String.class, battleId, roundNo));
+    }
+
+    /**
+     * 行动权校验（契约 §54.3 → `40948`）：只有**当前行动者**能发起行动。
+     *
+     * **先手未结算时一律放行**（{@link #currentActor} 返回 `null`，§54.13）：旧战斗与既有测试
+     * 都是「建战斗 → 直接发行动」，这条兼容分支不能丢。
+     */
+    private void requireCurrentActor(BattleEntity battle, ParticipantRef actor) {
+        ParticipantRef current = currentActor(battle);
+        if (current == null) {
+            return;     // 先手未结算（或本回合已无人可动）：不强制顺序，交给调用方后续判定
+        }
+        if (!current.participantId().equals(actor.participantId())) {
+            throw new BizException(ErrorCode.NOT_YOUR_TURN,
+                    "还没轮到这个角色行动，当前是 " + current.participantId());   // 40948
+        }
+    }
+
+    /**
+     * 行动成功后**自动推进回合**（契约 §54.3）：本回合可行动者全部有行动记录 → `round_no + 1`。
+     *
+     * 触发条件严格按 §54.2 的效力边界：**先手未结算不推进**（`currentActor` 返回 `null` 且
+     * 根本没有 `initiative_order` 非空者时不动）。写库动作全部复用 {@link #advanceRound}，
+     * 与手工 `rounds/next` 是**同一份实现**——两处口径一旦分叉，「自动推进省下的回合」与
+     * 「手工推进的回合」就会表现不同。
+     *
+     * **与行动同一事务**：行动失败（抛异常）根本走不到这里；推进中出异常则整笔回滚
+     * （§54.13：行动失败不得推进）。
+     */
+    private void maybeAutoAdvanceRound(BattleEntity battle) {
+        if (!initiativeResolved(battle.getBattleId())) {
+            return;     // 先手未结算 → 不强制顺序、也不自动推进（兼容旧数据）
+        }
+        // **必须先 flush**：行动记录是刚经 JPA 保存的，而下面的「本回合谁动过」走 JDBC 直读
+        // **同一个事务**——不 flush 读回来的仍是旧数据（会看不见刚落的这条行动，
+        // 于是以为「还没全员行动」，回合永远不推进）。这与 resolveInitiative 末尾的 flush 同因。
+        actionRepository.flush();
+        // 全员已行动 → currentActor 返回 null；此时必须再确认「确实有人在战且都动过」，
+        // 否则「无人在战」也会被当成"该推进了"。
+        if (currentActor(battle) != null) {
+            return;
+        }
+        if (actableCandidates(battle).isEmpty()) {
+            return;
+        }
+        advanceRound(battle);
+    }
+
+    /** 本战斗有没有任何参战者结算过先手（存在非空 `initiative_order` 即算已结算）。 */
+    private boolean initiativeResolved(String battleId) {
+        return exists("select count(*) from public.t_battle_participant"
+                + " where battle_id = ? and initiative_order is not null", battleId);
+    }
+
+    /**
+     * 「本回合该行动的人」全集（不看是否已行动）：ACTIVE + 可战斗 + 已过 `join_round` +
+     * 先手非空。用于区分「全员已行动」与「根本没人能行动」（后者不该推进回合）。
+     */
+    private List<ParticipantRef> actableCandidates(BattleEntity battle) {
+        int roundNo = battle.getRoundNo() == null ? 1 : battle.getRoundNo();
+        List<ParticipantRef> candidates = new ArrayList<>();
+        for (ParticipantRef participant : participantsOf(battle.getBattleId())) {
+            if (participant.initiativeOrder() == null
+                    || !BattleParticipantStatuses.isActive(participant.participantStatus())
+                    || CombatStatuses.UNFIGHTABLE.equals(participant.combatStatus())
+                    || roundNo <= joinRoundValueOf(participant)) {
+                continue;
+            }
+            candidates.add(participant);
+        }
+        return candidates;
+    }
+
+    /** 参战者的 `join_round`（历史行 `NULL` 按 0 读，与 {@link #requireActable} 同一口径）。 */
+    private int joinRoundValueOf(ParticipantRef participant) {
+        return participant.joinRound() == null ? 0 : participant.joinRound();
     }
 
     /** 战斗中移动：越界 `40003` → 不可通行 `40009` → 同格占位 `40913` → 体力 `40915`。 */
@@ -840,6 +1020,10 @@ public class BattleService {
         // 物品校验 / 消耗 / 治疗只有一份实现（ItemUseService.applyUse），这里只做战斗侧的派生与审计
         ItemUseService.AppliedUse applied = itemUseService.applyUse(
                 actor.characterId(), characterItemId, target.characterId());
+        // 批次 49（契约 §54.7）：**邻格判定放在物品校验之后**——「物品根本不能用」（40018 / 40415 /
+        // 40416）比「目标不邻格」更该先说：否则一件不能用的物品永远只报距离，掩盖真正的原因。
+        // 此时物品已扣减，但抛出会回滚整笔事务（execute 是 @Transactional），所以不消耗。
+        requireAdjacentTarget(battle, actor, target);                                        // 40949
 
         LocalDateTime now = LocalDateTime.now();
         if (applied.healthAfter() != null && applied.healthAfter() > 0) {
@@ -888,6 +1072,9 @@ public class BattleService {
                     "技能定义没有配置增益持续回合（buff_duration_rounds ≤ 0）");            // 40938
         }
         List<SkillCastService.SkillEffect> effects = skillCastService.requireBattleEffects(skillId);  // 40938
+        // 批次 49（契约 §54.7）：**邻格判定放在技能是否可施放之后**——「这个技能根本放不出来」
+        // （40423 / 40000 / 40938 / 40937）比「目标不邻格」更该先说，也与物品行动同序。
+        requireAdjacentTarget(battle, actor, target);                                        // 40949
 
         LocalDateTime now = LocalDateTime.now();
         for (SkillCastService.SkillEffect effect : effects) {
@@ -915,6 +1102,139 @@ public class BattleService {
         return BattleDtos.BattleActionView.of(action);
     }
 
+    // ==================== 对话行动（批次 49 / 契约 §54.6） ====================
+
+    /**
+     * 对话行动（`SAY`，契约 §54.6）：
+     *
+     * 1. `sayText` 必填、**trim 后** 1~500（否则 `40000`；长度按 trim 后的字符数判，与列宽 500 对齐）；
+     * 2. `targetCampaignCharacterId` **可选**：不给 = 自言自语（也算一次行动）；
+     *    给了就必须是本战斗参战者（`40413`）且未退出（`40935`），并**在邻格**（`40949`）；
+     * 3. 写 `T_BATTLE_ACTION`：`action_type = SAY` + `say_text`；其余字段全 `null`
+     *    （`skill_id` / `item_id` / 伤害 / 生命都不该有值）；
+     * 4. **算一次行动**（与移动同级）——本回合的行动记录就是这么来的，「谁动过」因此不需要额外指针。
+     *
+     * 战斗内公开可见（§54.12 本批不做私密频道）：读行动流水即可见。
+     */
+    private BattleDtos.BattleActionView say(BattleEntity battle, ParticipantRef actor,
+                                            BattleDtos.BattleActionRequest request) {
+        String sayText = requireText(request.sayText(), "sayText");                            // 40000
+        if (sayText.length() > MAX_SAY_TEXT) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "sayText trim 后必须在 1 ~ " + MAX_SAY_TEXT + " 之间，收到 " + sayText.length() + " 字");
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        BattleActionEntity action = newAction(battle, BattleActionTypes.SAY, actor, now);
+        action.setSayText(sayText);
+        // 目标可选：给了才校验（参战 / 未退出 / 邻格），不给就只是一句独白
+        String targetCampaignCharacterId = request.targetCampaignCharacterId();
+        if (targetCampaignCharacterId != null && !targetCampaignCharacterId.isBlank()) {
+            ParticipantRef target = requireParticipant(battle.getBattleId(), targetCampaignCharacterId);  // 40413
+            requireNotLeft(target);                                                                    // 40935
+            requireAdjacentTarget(battle, actor, target);                                              // 40949
+            action.setTargetParticipantId(target.participantId());
+        }
+        actionRepository.save(action);
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    /**
+     * **邻格**校验（批次 49 / 契约 §54.7）：双方在本战斗地图上**都有** `ON_MAP` 位置行时，
+     * 曼哈顿距离必须是 1（**不含对角线**）。
+     *
+     * ⚠️ **任一方没有位置记录 → 直接放行，不拦**（实现期修订，Lead 2026-10-29）：
+     * 「战斗里的角色不一定有位置行」是**既有事实**——位置一直靠 `PositionDialog` 手动放
+     * （D48 §2.2 ① 记过这个缺口），大批既有战斗与用例根本没放位。若把「没位置」也判成
+     * `40949`，等于把历史数据的缺口变成硬失败，会一次打红十余个既有用例。
+     * 所以：**能判才判，判不了就不判**——邻格是「有位置时的约束」，不是「没位置时的拒绝」。
+     * - 位置行取法与战斗移动 / 格子加成**同一处**（{@link #positionOf}）：只认本战斗地图、只认 `ON_MAP`，
+     *   所以"在别的地图上"也等于"没有位置" → 同样放行。
+     * - 移动**不做**这个校验（§54.7 末行：仍是任意可达格，可达性由前端算、后端 8 条规则不变）。
+     */
+    private void requireAdjacentTarget(BattleEntity battle, ParticipantRef actor, ParticipantRef target) {
+        PositionRef from = positionOf(actor.characterId(), battle.getMapId());
+        PositionRef to = positionOf(target.characterId(), battle.getMapId());
+        if (from == null || to == null) {
+            // 判不了就不判：沿用批次 49 之前的行为（本类注释第 1 条）
+            return;
+        }
+        int distance = Math.abs(from.rowNo() - to.rowNo()) + Math.abs(from.colNo() - to.colNo());
+        if (distance != 1) {
+            throw new BizException(ErrorCode.TARGET_NOT_ADJACENT,
+                    "目标必须是邻格（曼哈顿距离 1），实际距离 " + distance);                       // 40949
+        }
+    }
+
+    /**
+     * 当前行动者的 `participant_id`；**先手未结算 / 无人在战 / 全员本回合已行动 → `null`**。
+     *
+     * 包内可见：战役桌面聚合（`CampaignBoardService`）要用它拼 `currentActorParticipantId`，
+     * 而「谁是当前行动者」只能有**一份**实现（§54.3）——聚合接口自己写一遍就是第二个真源。
+     */
+    String currentActorParticipantId(String battleId) {
+        BattleEntity battle = requireBattle(battleId);        // 40412
+        ParticipantRef current = currentActor(battle);
+        return current == null ? null : current.participantId();
+    }
+
+    /**
+     * 行动流水（批次 49 / 契约 §54.4 第一行）：本战斗的全部行动记录，按 `created_at` 升序；
+     * `roundNo` 可选过滤。
+     *
+     * 可见性与 `GET /battles/{id}` **同一份**（战斗可见者：本战役店家 ∪ 在团成员 → 否则 `40412`，
+     * 别的店家 `40302`）——读口子不新增权限口径。
+     *
+     * 排序用 `created_at, action_id`：同一事务里多条行动的 `created_at` 可能相同，
+     * 补 `action_id` 才能保证「重放两次拿到的顺序一致」（与增益列表同一条做法）。
+     */
+    @Transactional(readOnly = true)
+    public List<BattleDtos.BattleActionView> listActions(String battleId, String viewerId, Integer roundNo) {
+        BattleEntity battle = requireBattleReadable(battleId, viewerId);   // 40412 / 40302
+        String sql = "select * from public.t_battle_action where battle_id = ?"
+                + (roundNo == null ? "" : " and round_no = ?")
+                + " order by created_at, action_id";
+        Object[] args = roundNo == null
+                ? new Object[] {battle.getBattleId()}
+                : new Object[] {battle.getBattleId(), roundNo};
+        return jdbc.query(sql, (rs, rowNum) -> BattleDtos.BattleActionView.of(mapActionRow(rs)), args);
+    }
+
+    /**
+     * 把一行 `T_BATTLE_ACTION` 读回实体（只为复用 {@link BattleDtos.BattleActionView#of}：
+     * 视图装配只有一处，读端和写端不会因为漏一列而分叉）。
+     */
+    private BattleActionEntity mapActionRow(java.sql.ResultSet rs) {
+        try {
+            BattleActionEntity action = new BattleActionEntity();
+            action.setActionId(rs.getString("action_id"));
+            action.setBattleId(rs.getString("battle_id"));
+            action.setRoundNo(rs.getObject("round_no", Integer.class));
+            action.setActionType(rs.getString("action_type"));
+            action.setActorParticipantId(rs.getString("actor_participant_id"));
+            action.setTargetParticipantId(rs.getString("target_participant_id"));
+            action.setFromRowNo(rs.getObject("from_row_no", Integer.class));
+            action.setFromColNo(rs.getObject("from_col_no", Integer.class));
+            action.setToRowNo(rs.getObject("to_row_no", Integer.class));
+            action.setToColNo(rs.getObject("to_col_no", Integer.class));
+            action.setStaminaCost(rs.getObject("stamina_cost", Integer.class));
+            action.setSkillId(rs.getString("skill_id"));
+            action.setItemId(rs.getString("item_id"));
+            action.setHitValue(rs.getObject("hit_value", Integer.class));
+            action.setHitRoll(rs.getObject("hit_roll", Integer.class));
+            action.setIsHit(rs.getObject("is_hit", Integer.class));
+            action.setDamageValue(rs.getObject("damage_value", Integer.class));
+            action.setHealthBefore(rs.getObject("health_before", Integer.class));
+            action.setHealthAfter(rs.getObject("health_after", Integer.class));
+            action.setSayText(rs.getString("say_text"));
+            action.setCreatedAt(rs.getObject("created_at", LocalDateTime.class));
+            action.setUpdatedAt(rs.getObject("updated_at", LocalDateTime.class));
+            return action;
+        } catch (java.sql.SQLException ex) {
+            throw new IllegalStateException("读取 T_BATTLE_ACTION 行失败", ex);
+        }
+    }
+
     // ==================== 回合 / 结束 ====================
 
     /**
@@ -936,6 +1256,32 @@ public class BattleService {
         // 批次 39（D28，契约 §46.3）：待审窗口内不推进回合。
         aiPendingGuard.requireClear(battle.getCampaignId());
 
+        advanceRound(battle);
+        return BattleDtos.BattleView.of(battle);
+    }
+
+    /**
+     * **回合推进的唯一实现**（批次 49 / 契约 §54.3 抽出来的那半）：`round_no + 1`，并在回合边界
+     * 回满体力与职业点、递减增益与角色状态。
+     *
+     * 两处调用，口径必然一致：
+     * 1. 手工 {@link #nextRound}（店家 / 管理员，端点 `POST /battles/{id}/rounds/next`）；
+     * 2. 行动后自动推进（{@link #maybeAutoAdvanceRound}，契约 §54.3）。
+     *
+     * **调用方负责事务与前置校验**（战斗进行中 / 待审闸门 / 权限）：本方法只做"推进"这一件事，
+     * 这样两处调用不会各自带上不同的闸门集合。
+     *
+     * 上限公式（开工清单 §3.5 逐字，后三项本批取 0）：
+     * 体力点上限 = `等级 × 2 + 敏捷修正 + 天赋修正 + 物品修正`（**由 `CharacterStaminaStore` 实现**）；
+     * 职业点上限 = `等级 × 10 + 天赋修正 + 物品修正`（职业点不是体力，仍在本类算）。
+     * **心灵点不回满**（§3.5：店家手动发放、不回满）。
+     *
+     * 批次 31 起**同事务**对本场**全部**增益 `remaining_rounds − 1`（下限 0，行保留不删，§38.4 第 3 条）。
+     * 批次 34（D56，契约 §41.4 第 3 条）起**再同事务**对本场参战名单里**全部角色卡**（含已退出者）
+     * 的 `ACTIVE` 角色状态 `remaining_rounds − 1`，减到 0 → `EXPIRED`（行保留）；战斗外不递减。
+     */
+    private void advanceRound(BattleEntity battle) {
+        String battleId = battle.getBattleId();
         LocalDateTime now = LocalDateTime.now();
         battle.setRoundNo((battle.getRoundNo() == null ? 1 : battle.getRoundNo()) + 1);
         battle.setUpdatedAt(now);
@@ -970,7 +1316,6 @@ public class BattleService {
                         + "   where p.battle_id = ?)",
                 CharacterStates.EXPIRED, CharacterStates.ACTIVE, now,
                 CharacterStates.ACTIVE, battleId);
-        return BattleDtos.BattleView.of(battle);
     }
 
     /**
@@ -1651,7 +1996,7 @@ public class BattleService {
         }
         return jdbc.query(
                 "select p.participant_id, p.campaign_character_id, cc.character_id, cc.combat_status,"
-                        + " p.participant_status, p.join_round"
+                        + " p.participant_status, p.join_round, p.initiative_order"
                         + " from public.t_battle_participant p"
                         + " left join public.t_campaign_character cc"
                         + "   on cc.campaign_character_id = p.campaign_character_id"
@@ -1660,7 +2005,8 @@ public class BattleService {
                         rs.getString("participant_id"), rs.getString("campaign_character_id"),
                         rs.getString("character_id"), rs.getString("combat_status"),
                         rs.getString("participant_status"),
-                        rs.getObject("join_round", Integer.class)) : null,
+                        rs.getObject("join_round", Integer.class),
+                        rs.getObject("initiative_order", Integer.class)) : null,
                 battleId, campaignCharacterId);
     }
 
@@ -1748,7 +2094,7 @@ public class BattleService {
     private List<ParticipantRef> participantsOf(String battleId) {
         return jdbc.query(
                 "select p.participant_id, p.campaign_character_id, cc.character_id, cc.combat_status,"
-                        + " p.participant_status, p.join_round"
+                        + " p.participant_status, p.join_round, p.initiative_order"
                         + " from public.t_battle_participant p"
                         + " left join public.t_campaign_character cc"
                         + "   on cc.campaign_character_id = p.campaign_character_id"
@@ -1757,7 +2103,8 @@ public class BattleService {
                         rs.getString("participant_id"), rs.getString("campaign_character_id"),
                         rs.getString("character_id"), rs.getString("combat_status"),
                         rs.getString("participant_status"),
-                        rs.getObject("join_round", Integer.class)),
+                        rs.getObject("join_round", Integer.class),
+                        rs.getObject("initiative_order", Integer.class)),
                 battleId);
     }
 
@@ -1981,9 +2328,13 @@ public class BattleService {
     /**
      * 参战者引用：身份 + 战役内战斗状态 + 参战状态 + 加入回合（批次 31 起后两项用于
      * `40935` / `40936` 判定；历史行 `participantStatus` / `joinRound` 为 `NULL`）。
+     *
+     * 批次 49（契约 §54.3）加 `initiativeOrder`：回合引擎按它升序找「当前行动者」；
+     * `null` = 先手尚未结算（该参战者不参与"当前"判定）。
      */
     private record ParticipantRef(String participantId, String campaignCharacterId, String characterId,
-                                  String combatStatus, String participantStatus, Integer joinRound) {
+                                  String combatStatus, String participantStatus, Integer joinRound,
+                                  Integer initiativeOrder) {
     }
 
     /**

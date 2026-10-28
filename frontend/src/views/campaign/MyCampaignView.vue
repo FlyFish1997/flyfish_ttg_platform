@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { campaignApi, campaignCharacterApi, characterApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
@@ -18,7 +19,13 @@ import MyCampaignDetailDrawer from './MyCampaignDetailDrawer.vue'
  *   本页不调任何 `/api/scenarios/**` 接口；
  * - **带卡进团**（契约 §18.3 R3）：玩家只能放**自己的玩家卡**；加卡不报错、只降级，
  *   而 `activate` 会按校验 19 / 14 给出 `40921` / `40919`——界面把两个码翻译成人话。
+ *
+ * 批次 49（契约 §54.10）：每一行多一个「战役桌面」入口 → `/my-campaigns/{id}`（同一个
+ * `CampaignWorkbenchView`，玩家模式：只操作自己的卡，轮到自己时行动面板才可用）。
+ * 「详情」抽屉**照旧保留**——它是玩家唯一能看到「我的出勤 / 叙事消息」的地方。
  */
+const router = useRouter()
+
 const rows = ref<JoinedCampaignView[]>([])
 const loading = ref(false)
 const errorText = ref('')
@@ -42,6 +49,11 @@ const lastAdded = ref<CampaignCharacterView | null>(null)
 function openDetail(row: JoinedCampaignView): void {
   detailRow.value = row
   detailVisible.value = true
+}
+
+/** 玩家侧战役桌面（§54.10）：只显示自己的卡、轮到自己时才能操作。 */
+function openBoard(row: JoinedCampaignView): void {
+  void router.push(`/my-campaigns/${row.campaignId}`)
 }
 
 function hintOf(code: number): string {
@@ -286,8 +298,12 @@ onMounted(() => {
         <el-table-column label="起止日期" min-width="200">
           <template #default="{ row }">{{ row.dateText }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column label="操作" width="330" fixed="right">
           <template #default="{ row }">
+            <!-- 批次 49（契约 §54.10）：玩家侧的**战役桌面**——地图 + 回合 + 轮到自己时才能操作 -->
+            <el-button link type="primary" data-testid="my-campaign-board" @click.stop="openBoard(row)">
+              战役桌面
+            </el-button>
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
             <el-button
               link

@@ -13,7 +13,9 @@ import { auth } from '../../../stores/auth'
  *
  * 两个口径：
  * 1. `GET /api/campaigns/mine` **只返回未结束的**（§14.6），历史一律走这个接口，**前端不自己筛**；
- * 2. 「回看」复用同一个详情页（`/campaigns/{id}?readonly=1`），写操作在那边按状态自动隐藏。
+ * 2. 「回看」复用同一个管理页（`/campaigns/{id}/manage?readonly=1`），写操作在那边按状态自动隐藏。
+ *    批次 49（契约 §54.10）：`/campaigns/{id}` 已改成**战役桌面**，所以回看必须显式带上 `/manage`
+ *    ——否则会落到桌面（那里没有成员 / 场次 / 出勤）。
  *
  * 出勤概况来自 `attendanceSummary`（**嵌套对象**，与玩家侧 `myAttendance` 同一形状），
  * 由后端按该战役**所有已结束场次**的 `T_SESSION_ATTENDANCE` 计数拼好——前端不自己 join。
@@ -72,8 +74,13 @@ function statusTag(status: string): TagType {
   return status === 'CANCELLED' ? 'danger' : 'info'
 }
 
+/**
+ * 回看一条已结束的战役。批次 49（契约 §54.10）：`/campaigns/{id}` 已是**战役桌面**，
+ * 历史回看要看的是「成员 / 场次 / 出勤」这些**管理数据**，所以落到 `/{id}/manage?readonly=1`
+ * （`readonly=1` 与「已完结 / 已取消」两重只读标记都还在，写操作照旧隐藏）。
+ */
 function openReadonly(row: CampaignHistoryView): void {
-  void router.push(`/campaigns/${row.campaignId}?readonly=1`)
+  void router.push(`/campaigns/${row.campaignId}/manage?readonly=1`)
 }
 
 async function load(): Promise<void> {

@@ -698,6 +698,131 @@ export interface MyAttendanceView {
   plannedStartAt: string | null
 }
 
+// ---------- 战役桌面（契约 §54.5，批次 49）----------
+
+/**
+ * 桌面聚合里的一格**地形**（`T_MAP_CELL` 原值；契约 §54.5「地形」）。
+ *
+ * 与 {@link PositionMapCellView} 同口径但**不带** `effectDesc`：桌面画布只用
+ * 「能不能走 / 走一格花几点体力」，多带一列说明只会让 4 万格的响应白白变大。
+ */
+export interface CampaignBoardCellView {
+  rowNo: number
+  colNo: number
+  cellType: string | null
+  passable: number | null
+  moveCost: number | null
+}
+
+/** 桌面聚合里的一栋**落位建筑**（`REMOVED` 不返回；`isEntrance === 1` 画出入口 ▲）。 */
+export interface CampaignBoardBuildingCellView {
+  rowNo: number
+  colNo: number
+  isEntrance: number | null
+}
+
+export interface CampaignBoardBuildingView {
+  mapBuildingId: string
+  buildingName: string | null
+  /** 字典 `MAP_BUILDING_STATUS`：`INTACT` / `DESTROYED`。 */
+  status: string
+  cells: CampaignBoardBuildingCellView[]
+}
+
+/**
+ * 桌面上的一个**战役角色卡**（含位置；没放位时 `rowNo` / `colNo` 都是 `null`）。
+ *
+ * `characterId` 是**角色卡主键**（不是 `campaignCharacterId`）：站位 / 体力这些接口按它走。
+ */
+export interface CampaignBoardCharacterView {
+  campaignCharacterId: string
+  characterId: string
+  characterName: string | null
+  /** 字典 `CHARACTER_KIND`：`NPC` / `PLAYER`。 */
+  characterKind: string | null
+  ownerUserId: string | null
+  /** 字典 `CAMPAIGN_COMBAT_STATUS`：`FIGHTABLE` / `UNFIGHTABLE`。 */
+  combatStatus: string | null
+  /** 字典 `CAMPAIGN_CHARACTER_STATUS`：`ACTIVE` / `INACTIVE`。 */
+  status: string
+  rowNo: number | null
+  colNo: number | null
+  /**
+   * **剩余体力**（批次 49 交付期追加，Lead 已批准）：可达格 BFS 的唯一输入。
+   *
+   * 为什么必须由 `/board` 带：`GET /characters/{id}/position` 只给**卡主**（非卡主 `40302`），
+   * 而店家要替 NPC、也要看到「玩家卡轮到行动时可走到哪」——只靠那个端点就永远没有高亮。
+   *
+   * ⚠️ **可选**：后端字段落地前这里是 `undefined`。前端一律按「board 优先、位置接口兜底」
+   * 取值（见 `CampaignWorkbenchView` 的 `boardStaminaOf`），**不要**把它当必填来断言。
+   */
+  staminaPoint?: number | null
+  /** 体力上限（同上，可空）。 */
+  maxStaminaPoint?: number | null
+}
+
+/** 进行中战斗的一个**参战者**（位置由后端拼好，前端不再 join 位置表）。 */
+export interface CampaignBoardParticipantView {
+  participantId: string
+  campaignCharacterId: string
+  characterName: string | null
+  characterKind: string | null
+  ownerUserId: string | null
+  combatStatus: string | null
+  /** 字典 `BATTLE_PARTICIPANT_STATUS`：`ACTIVE` / `LEFT`。 */
+  participantStatus: string | null
+  /** 先手顺序；未结算先手为 `null`（§54.3：此时不强制顺序）。 */
+  initiativeOrder: number | null
+  rowNo: number | null
+  colNo: number | null
+  /** 剩余体力（同 {@link CampaignBoardCharacterView.staminaPoint}；参战者块也带一份）。 */
+  staminaPoint?: number | null
+  /** 体力上限（同上）。 */
+  maxStaminaPoint?: number | null
+}
+
+/** 桌面上的**进行中战斗**（没有进行中战斗时整个字段为 `null`）。 */
+export interface CampaignBoardBattleView {
+  battleId: string
+  status: string
+  roundNo: number | null
+  /**
+   * 当前行动者（§54.3 的「严格回合」）：参战者里本回合**尚未行动**、按 `initiativeOrder`
+   * 升序的第一个；**先手未结算 / 全员已行动时可能是 `null`**——前端据此提示，不要自己猜。
+   */
+  currentActorParticipantId: string | null
+  participants: CampaignBoardParticipantView[]
+}
+
+/**
+ * 战役桌面聚合（`GET /api/campaigns/{campaignId}/board`，契约 **§54.5**）。
+ *
+ * 口径（照抄 §54.5，别在这里另解释）：
+ * - 地图 = **最新进度章节**的地图；该章无图 → `mapId = null`（整块地图字段一起用不到）；
+ * - **派生字段由服务端拼好**，前端**不做多接口 join**（`characterName` / `currentActorParticipantId`
+ *   这些都在这里，别再自己按 id 去查）；
+ * - 角色、参战者的位置都是 `T_CHARACTER_POSITION` 的真值：没放位就是 `null`。
+ */
+export interface CampaignBoardView {
+  campaignId: string
+  campaignName: string
+  /** 字典 `CAMPAIGN_STATUS`。 */
+  status: string
+  progressChapterId: string | null
+  progressChapterName: string | null
+  /** 最新进度章节的地图；**该章还没有图 → `null`**（界面给「这一节还没有地图」空态）。 */
+  mapId: string | null
+  mapName: string | null
+  rowCount: number | null
+  colCount: number | null
+  /** 字典 `MAP_TYPE`。 */
+  mapType: string | null
+  cells: CampaignBoardCellView[]
+  buildings: CampaignBoardBuildingView[]
+  characters: CampaignBoardCharacterView[]
+  battle: CampaignBoardBattleView | null
+}
+
 // ---------- 地图 ----------
 
 export interface MapView {
@@ -1559,7 +1684,11 @@ export interface BattleActionView {
   actionId: string
   battleId: string
   roundNo: number | null
-  /** 字典 `BATTLE_ACTION_TYPE`：`MOVE` / `SKILL_DAMAGE` / `ITEM_USE`（批次 32 新增）/ `SKILL_CAST`（批次 32 新增）/ `WEAPON_DAMAGE`（批次 37 新增，契约 §44）。 */
+  /**
+   * 字典 `BATTLE_ACTION_TYPE`：`MOVE` / `SKILL_DAMAGE` / `ITEM_USE`（批次 32 新增）/
+   * `SKILL_CAST`（批次 32 新增）/ `WEAPON_DAMAGE`（批次 37 新增，契约 §44）/
+   * `SAY`（批次 49 新增，契约 §54.6：对话，内容在 `sayText`）。
+   */
   actionType: string
   actorParticipantId: string | null
   targetParticipantId: string | null
@@ -1581,6 +1710,11 @@ export interface BattleActionView {
   damageValue: number | null
   healthBefore: number | null
   healthAfter: number | null
+  /**
+   * **对话内容**（契约 **§54.6**，批次 49）：只有 `SAY` 行动有值（trim 后 1~500 字）；
+   * 其它行动一律 `null`（不要当空串显示）。
+   */
+  sayText: string | null
   createdAt: string | null
 }
 

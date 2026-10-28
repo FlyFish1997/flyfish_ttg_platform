@@ -86,6 +86,15 @@ public class BattleActionEntity {
     @Column(name = "HEALTH_AFTER")
     private Integer healthAfter;
 
+    /**
+     * 对话内容（批次 49 / 契约 §54.2）：**仅 `SAY` 行动填写**（trim 后 1~500），其余行动留空。
+     *
+     * 与「不适用的字段一律 `null`」同一条纪律：非对话行动的 `say_text` 必须是 `null`，
+     * 不能落空串——「没说话」与「说了空话」不需要区分，但「没说话」不该有内容。
+     */
+    @Column(name = "SAY_TEXT", length = 500)
+    private String sayText;
+
     @Column(name = "CREATED_AT")
     private LocalDateTime createdAt;
 
@@ -245,6 +254,14 @@ public class BattleActionEntity {
 
     public void setHealthAfter(Integer healthAfter) {
         this.healthAfter = healthAfter;
+    }
+
+    public String getSayText() {
+        return sayText;
+    }
+
+    public void setSayText(String sayText) {
+        this.sayText = sayText;
     }
 
     public LocalDateTime getCreatedAt() {

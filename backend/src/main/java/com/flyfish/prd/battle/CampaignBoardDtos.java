@@ -1,0 +1,146 @@
+package com.flyfish.prd.battle;
+
+import java.util.List;
+
+/**
+ * 战役桌面的聚合视图（批次 49 / 契约 §54.5，端点 `GET /api/campaigns/{campaignId}/board`）。
+ *
+ * # 形状为什么这样定
+ *
+ * 契约 §54.5 的字段是**按组列**的（战役 / 地图 / 地形 / 落位 / 角色 / 战斗），并明确
+ * 「派生字段在服务端拼好；前端不做多接口 join」。落地成 Java 时有两个选择：
+ *
+ * 1. 全部摊平在顶层 —— 但战役有 `status`、战斗也有 `status`，摊平就撞名；
+ * 2. **战役与地图摊平（无撞名）、战斗单独一层（可 `null`）** —— 本形状。
+ *
+ * 摊平的 `mapId` 等五项在地图缺失（该章没画图）时**全为 `null`**，不再给一个空对象：
+ * 「没有图」与「有一张什么都没画的图」对前端是两件事（§54.10 空态提示「这一节还没有地图」）。
+ *
+ * # 一条纪律
+ *
+ * 这里**只放读视图**，没有任何写请求体：桌面是只读聚合，所有写操作仍走各自的端点
+ * （战斗行动 / 位置 / 场次），聚合接口不承担第二份写入口。
+ */
+public final class CampaignBoardDtos {
+
+    private CampaignBoardDtos() {
+    }
+
+    /**
+     * 整张桌面。
+     *
+     * `battle` 为 `null` = 该战役**没有进行中的战斗**（契约 §54.5 末段逐字：无进行中战斗为 `null`）。
+     * 此时 `rowNo` / `colNo` 仍照常给（探索站位），前端按「无战斗」画法显示。
+     */
+    public record CampaignBoardView(
+            // ---- 战役 ----
+            String campaignId,
+            String campaignName,
+            String status,
+            String progressChapterId,
+            String progressChapterName,
+            // ---- 地图（最新进度章节的地图；该章无图 → 五项全 null）----
+            String mapId,
+            String mapName,
+            Integer rowCount,
+            Integer colCount,
+            String mapType,
+            // ---- 地形 / 落位 / 角色 / 战斗 ----
+            List<CellView> cells,
+            List<BuildingView> buildings,
+            List<CharacterView> characters,
+            BoardBattleView battle) {
+    }
+
+    /** 一格地形（`T_MAP_CELL` 原样；不与落位格合并——前端按「生效落位覆盖地形」画）。 */
+    public record CellView(
+            Integer rowNo,
+            Integer colNo,
+            String cellType,
+            Integer passable,
+            Integer moveCost) {
+    }
+
+    /**
+     * 一栋**生效落位**（`INTACT` ∪ `DESTROYED`；`REMOVED` 不返回——撤下就是让位，不画）。
+     *
+     * 物化格是**落位时的快照**，不与地形合并：与地图编辑器 / 定位面板同一口径（跨表决策 29）。
+     * `isEntrance` 用来画入口 ▲，`passable` 供前端判断格子能不能站。
+     */
+    public record BuildingView(
+            String mapBuildingId,
+            String buildingName,
+            String status,
+            List<BuildingCellView> cells) {
+    }
+
+    /** 落位物化格（绝对坐标）。 */
+    public record BuildingCellView(
+            Integer rowNo,
+            Integer colNo,
+            String cellType,
+            Integer isEntrance,
+            Integer passable) {
+    }
+
+    /**
+     * 一个在场角色（契约 §54.5）：**战役角色卡行 + 角色卡 + 本战斗地图上的位置**。
+     *
+     * `status` 是战役角色卡自己的状态（在用 / 已停用）；本接口**只返回「在用」的行**
+     * （§54.5 的「全部在场角色」）——已停用的卡不该出现在桌面上。
+     * 无位置记录时 `rowNo` / `colNo` 为 `null`（§54.5 逐字：无位置时行列 `null`）。
+     */
+    public record CharacterView(
+            String campaignCharacterId,
+            String characterId,
+            String characterName,
+            String characterKind,
+            String ownerUserId,
+            String combatStatus,
+            String status,
+            Integer rowNo,
+            Integer colNo,
+            /** 当前体力点（`T_CHARACTER.stamina_point` 经 {@code CharacterStaminaStore} 读；卡不存在为 `null`）。 */
+            Integer staminaPoint,
+            /** 体力上限（`max_stamina_point`，同上）。桌面用它判断「读到了体力」而不是猜。 */
+            Integer maxStaminaPoint) {
+    }
+
+    /**
+     * 进行中的那场战斗（契约 §54.5）。
+     *
+     * `currentActorParticipantId` 是**回合引擎**算出来的（`BattleService#currentActorParticipantId`）；
+     * 先手未结算 / 全员本回合已行动时为 `null`（前端提示「先手未结算」，§54.3）。
+     */
+    public record BoardBattleView(
+            String battleId,
+            String status,
+            Integer roundNo,
+            String currentActorParticipantId,
+            List<BoardParticipantView> participants) {
+    }
+
+    /**
+     * 一个参战者（契约 §54.5）：比 `BattleParticipantView` 多两项坐标、多 `ownerUserId` /
+     * `characterKind`——桌面要按阵营上色、按归属决定「玩家能不能自己操作」。
+     */
+    public record BoardParticipantView(
+            String participantId,
+            String campaignCharacterId,
+            String characterName,
+            String characterKind,
+            String ownerUserId,
+            String combatStatus,
+            String participantStatus,
+            Integer initiativeOrder,
+            Integer rowNo,
+            Integer colNo,
+            /**
+             * 当前体力点。桌面算**可达格**要它——店家读玩家卡走不了
+             * `GET /characters/{id}/position`（那是卡主专属），所以由本聚合口带出（Lead 2026-10-29 批准）。
+             */
+            Integer staminaPoint,
+            /** 体力上限，同上。 */
+            Integer maxStaminaPoint) {
+    }
+}

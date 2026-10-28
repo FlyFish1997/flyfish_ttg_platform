@@ -9,6 +9,9 @@ package com.flyfish.prd.battle;
  *
  * 批次 32（D53，契约 §39.3）追加 {@link #ITEM_USE} 与 {@link #SKILL_CAST}：
  * 走**既有** `POST /api/battles/{battleId}/actions`，分别用 `characterItemId` / `skillId`。
+ *
+ * 批次 49（契约 §54.6）追加 {@link #SAY}：`sayText` + 可选目标，字典 `BATTLE_ACTION_TYPE` 同步
+ * 追加第 6 个码值（「对话」）；码值集合的唯一定义点是 {@link #ALL}。
  */
 public final class BattleActionTypes {
 
@@ -23,6 +26,16 @@ public final class BattleActionTypes {
 
     /** 施放技能（批次 32 / §39.3）：`skill_id` 与目标写进行动记录，伤害 / 生命字段留空。 */
     public static final String SKILL_CAST = "SKILL_CAST";
+
+    /**
+     * 对话（批次 49 / 契约 §54.6）：`say_text` 记录台词（trim 后 1~500），目标**可选**；
+     * 与移动同级——**算一次行动**（写本行即代表本回合已行动）。
+     */
+    public static final String SAY = "SAY";
+
+    /** 全部合法码值（`execute` 的分派清单；`BATTLE_ACTION_TYPE` 字典 6 个码值逐一对应）。 */
+    public static final java.util.List<String> ALL = java.util.List.of(
+            MOVE, SKILL_DAMAGE, WEAPON_DAMAGE, ITEM_USE, SKILL_CAST, SAY);
 
     private BattleActionTypes() {
     }

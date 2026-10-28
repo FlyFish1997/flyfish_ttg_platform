@@ -18,6 +18,10 @@ import com.flyfish.prd.item.ItemService;
 import com.flyfish.prd.item.ItemTypes;
 import com.flyfish.prd.map.MapEntity;
 import com.flyfish.prd.map.MapService;
+import com.flyfish.prd.position.CharacterStaminaStore;
+import com.flyfish.prd.position.PositionDtos;
+import com.flyfish.prd.position.PositionService;
+import com.flyfish.prd.position.PositionStatuses;
 import com.flyfish.prd.profession.ProfessionCurveDtos;
 import com.flyfish.prd.profession.ProfessionDtos;
 import com.flyfish.prd.profession.ProfessionService;
@@ -67,14 +71,16 @@ import java.util.List;
  * 批次 48 起再补一场**在途战役**「迷雾灯塔·在途团」（契约 §53.6）——
  * 进行中战役 + 成员 + 3 场次 + 出勤 + 双角色卡 + 1 场进行中战斗，
  * 否则演示环境里「在途战役」相关界面没有一行可看；同批起演示物品带**创建者归属**
- * （`T_ITEM.creator_id` = 演示店家，契约 §53.2）。
+ * （`T_ITEM.creator_id` = 演示店家，契约 §53.2）；
+ * 批次 49 起再给那两张演示卡**补落位**（契约 §54）——战役桌面以地图为主，
+ * 「严格回合 + 邻格」都读位置行，没有位置就一动不能动。
  *
  * 三条纪律：
  * 1. **幂等**：`demo_shop` 已存在就不重复建账号——重复启动不会造出第二套演示数据；
- *    **物品 / 种族 / 职业 / 默认分组 / 职业曲线 / 在途战役按各自的幂等键单独判存在**
+ *    **物品 / 种族 / 职业 / 默认分组 / 职业曲线 / 在途战役 / 角色落位按各自的幂等键单独判存在**
  *    （见 {@link #seedItems(String)} / {@link #seedDefinitions()} / {@link #seedDefaultGroup()} /
- *    {@link #seedProfessionCurves()} / {@link #seedDemoCampaign}），因为它们要在
- *    "老演示库升级到本批"时补上——那时 `demo_shop` 已经存在，整体跳过就永远补不出来；
+ *    {@link #seedProfessionCurves()} / {@link #seedDemoCampaign} / {@link #seedDemoPositions}），
+ *    因为它们要在"老演示库升级到本批"时补上——那时 `demo_shop` 已经存在，整体跳过就永远补不出来；
  * 2. **只用公开的服务接口造数据**，不直接写库——顺带证明了这些服务在 Web 之外也能用；
  * 3. **绝不覆盖**已存在的账号 / 数据（与字典种子、预设管理员同一条纪律）：
  *    老演示库里的演示账号若还没有分组，只**补空**（{@link #assignDemoUsersToGroup}），不改已有的组；
@@ -85,6 +91,8 @@ import java.util.List;
  * 批次 48 的执行顺序（契约 §53.6 / kickoff §6.1）：
  * 定义类数据 → 默认分组 → **确保演示账号存在** → 物品（此时才有 `user_id` 可写创建者）→
  * 仓库 → fresh 才建剧本 / 章节 / 书架 → 在途战役（前置缺失只 `log.warn` 跳过，**绝不让启动失败**）。
+ * 批次 49 在**最后**再加一步「两张演示卡的落位」（契约 §54）——刻意排在战役之后、且不在它的
+ * 整块跳过分支里，否则批次 48 建的老演示库永远补不出位置。
  */
 @Component
 @ConditionalOnProperty(name = "app.demo.enabled", havingValue = "true")
@@ -136,6 +144,19 @@ public class DemoDataSeeder implements ApplicationRunner {
     /** 演示地图尺寸：6×8 = 48 格，够摆两个人，又不至于把演示库刷大。 */
     private static final int DEMO_MAP_ROW_COUNT = 6;
     private static final int DEMO_MAP_COL_COUNT = 8;
+
+    /**
+     * 批次 49（契约 §54）：两张演示卡在演示地图上的落位——**同一行、相邻两列**
+     * （曼哈顿距离 = 1，正好满足 §54.7「物品 / 技能只能对邻格使用」）。
+     *
+     * 行列都在 {@link #DEMO_MAP_ROW_COUNT} × {@link #DEMO_MAP_COL_COUNT} 之内；
+     * 选 (2,3) / (2,4) 而不是 (0,0) 是因为演示图 6×8、摆在中偏上更容易在 2.5D 桌面上看全。
+     * **两张卡不同格**（同格会撞 `place` 的 40913「这一格已经有角色了」）。
+     */
+    private static final int DEMO_NPC_ROW_NO = 2;
+    private static final int DEMO_NPC_COL_NO = 3;
+    private static final int DEMO_PLAYER_ROW_NO = 2;
+    private static final int DEMO_PLAYER_COL_NO = 4;
 
     /** 演示战役的简介 / 人数上限 / 开团日期（相对今天，让演示列表里看得出「在途」）。 */
     private static final String DEMO_CAMPAIGN_SUMMARY =
@@ -226,6 +247,22 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final CharacterService characterService;
     private final CampaignCharacterService campaignCharacterService;
     private final BattleService battleService;
+    /**
+     * 批次 49（契约 §54）：战役桌面以地图为主，「严格回合 + 邻格」都靠位置行判定，
+     * 所以演示库的两张卡必须有落位。**只用公开的 `place` / `view`**，不直接写
+     * `T_CHARACTER_POSITION`（纪律 2：位置判定只有 `PositionService` 一份实现）。
+     */
+    private final PositionService positionService;
+
+    /**
+     * 体力仓（批次 49 补落位用）。**只**用于补位之后把那一点回满，不参与其它种子流程。
+     *
+     * 为什么必须注入它：`place` 是探索移动，进格按 §16.4 扣 `move_cost` 点体力。全新库由
+     * 「加参战者时回满」补回，但**升级路径**（老演示库、战役与战斗已存在、补位在 `run()` 末尾单独跑）
+     * 没有那次回满，两张卡会各少 1 点，而演示桌面正是按体力算可达格——少 1 点会让演示算错。
+     * 体力读写只有 {@link CharacterStaminaStore} 一份实现（kickoff §9 修订 3），这里绝不自写 SQL。
+     */
+    private final CharacterStaminaStore staminaStore;
 
     public DemoDataSeeder(UserRepository userRepository,
                           UserService userService,
@@ -242,7 +279,9 @@ public class DemoDataSeeder implements ApplicationRunner {
                           MapService mapService,
                           CharacterService characterService,
                           CampaignCharacterService campaignCharacterService,
-                          BattleService battleService) {
+                          BattleService battleService,
+                          PositionService positionService,
+                          CharacterStaminaStore staminaStore) {
         this.userRepository = userRepository;
         this.userService = userService;
         this.scenarioService = scenarioService;
@@ -259,6 +298,8 @@ public class DemoDataSeeder implements ApplicationRunner {
         this.characterService = characterService;
         this.campaignCharacterService = campaignCharacterService;
         this.battleService = battleService;
+        this.positionService = positionService;
+        this.staminaStore = staminaStore;
     }
 
     @Override
@@ -292,6 +333,13 @@ public class DemoDataSeeder implements ApplicationRunner {
 
         // 6) 演示在途战役（批次 48，契约 §53.6）：幂等键 = 战役名；前置缺失只跳过、不抛
         seedDemoCampaign(shop, player);
+
+        // 7) 批次 49（契约 §54）：两张演示卡在演示地图上的落位。
+        //    **刻意排在战役之后、且不挂在第 6 步的「战役已存在就整块跳过」里面**——
+        //    批次 48 建的演示库战役早就有了，挂在里面就永远补不出位置（与物品 creator_id 同一条坑）。
+        //    全新演示库里第 6 步内部已经放过一次（那时排在战斗之前，好让「加参战者回满」接上），
+        //    这里再调一次是**幂等空转**：已有 `ON_MAP` 行的卡直接跳过。
+        seedDemoPositions(shop, player);
 
         log.info("演示数据就绪：店家 {} / 玩家 {}，密码都是 {}",
                 SHOP_LOGIN, PLAYER_LOGIN, DEMO_PASSWORD);
@@ -499,6 +547,9 @@ public class DemoDataSeeder implements ApplicationRunner {
                     playerCard.getCharacterId());
 
             seedDemoSessions(campaignId, shopId, firstChapter.getChapterId(), player.getUserId());
+            // 落位刻意排在战斗**之前**：探路进格会扣 1 点体力（`place` 的批次 8 第 ③ 关），
+            // 排在后面的话「加参战者时回满」已经跑过，演示开局就是残体力；排在这里由它补回来。
+            seedDemoPositions(shop, player);
             seedDemoBattle(campaignId, shopId, map.getMapId(), npcRowId, playerRowId);
 
             log.info("演示在途战役已创建：{}", DEMO_CAMPAIGN_NAME);
@@ -563,11 +614,12 @@ public class DemoDataSeeder implements ApplicationRunner {
      * 就复用那张；都没有才建。只用公开的 `MapService`，不直接写库。
      */
     private MapEntity ensureDemoMap(String shopId, String chapterId) {
+        MapEntity byName = demoMapOf(shopId);
+        if (byName != null) {
+            return byName;
+        }
         MapEntity mapOfChapter = null;
         for (MapEntity map : mapService.listMine(shopId)) {
-            if (DEMO_MAP_NAME.equals(map.getMapName())) {
-                return map;
-            }
             if (mapOfChapter == null && chapterId.equals(map.getChapterId())) {
                 mapOfChapter = map;
             }
@@ -580,6 +632,21 @@ public class DemoDataSeeder implements ApplicationRunner {
     }
 
     /**
+     * **只读**地按名找演示地图（找不到返回 `null`，不建）。
+     *
+     * 与 {@link #ensureDemoMap} 共用同一份「按名」判法：放位那一步（{@link #seedDemoPositions}）
+     * 不该顺手建图——建图是开团的一部分，放位只是给已有图补棋子。
+     */
+    private MapEntity demoMapOf(String shopId) {
+        for (MapEntity map : mapService.listMine(shopId)) {
+            if (DEMO_MAP_NAME.equals(map.getMapName())) {
+                return map;
+            }
+        }
+        return null;
+    }
+
+    /**
      * 取或建一张演示角色卡（按名字幂等），并确保它是**启用**状态
      * （`DRAFT` 的卡放不进战役，§18.3 R4）。
      *
@@ -587,11 +654,10 @@ public class DemoDataSeeder implements ApplicationRunner {
      */
     private CharacterEntity ensureDemoCharacter(String ownerId, String kind, String characterName,
                                                 String raceId, String professionId, String background) {
-        for (CharacterEntity character : characterService.listMine(ownerId, kind)) {
-            if (characterName.equals(character.getCharacterName())) {
-                ensureCharacterActive(character, ownerId);
-                return character;
-            }
+        CharacterEntity existing = demoCardOf(ownerId, kind, characterName);
+        if (existing != null) {
+            ensureCharacterActive(existing, ownerId);
+            return existing;
         }
         CharacterEntity created = CharacterKinds.NPC.equals(kind)
                 ? characterService.create(ownerId, characterName, null, raceId, professionId,
@@ -600,6 +666,22 @@ public class DemoDataSeeder implements ApplicationRunner {
                         null, background, NO_NUMBERS);
         ensureCharacterActive(created, ownerId);
         return created;
+    }
+
+    /**
+     * **只读**地按名找一张演示角色卡（找不到返回 `null`）。
+     *
+     * 与 {@link #ensureDemoCharacter} 共用同一份「卡主 + 类别 + 名字」判法，但**不建卡、不改状态**：
+     * 批次 49 的补位步骤只给已存在的演示卡放棋子，不能顺手把用户删掉的卡又造回来、
+     * 也不能因为它顺手改状态（补位是「补位置」，不是「补卡」）。
+     */
+    private CharacterEntity demoCardOf(String ownerId, String kind, String characterName) {
+        for (CharacterEntity character : characterService.listMine(ownerId, kind)) {
+            if (characterName.equals(character.getCharacterName())) {
+                return character;
+            }
+        }
+        return null;
     }
 
     /** 卡不是启用状态就启用它（重复启用是幂等的，§5.1）。 */
@@ -681,6 +763,141 @@ public class DemoDataSeeder implements ApplicationRunner {
         battleService.addParticipant(battleId, shopId,
                 new BattleDtos.AddParticipantRequest(playerRowId));
         battleService.resolveInitiative(battleId, shopId);
+    }
+
+    /**
+     * 批次 49（契约 §54）：把两张演示卡放到演示地图的**相邻两格**上。
+     *
+     * 战役桌面以地图为主，而「严格回合」与「邻格判定」都读位置行（§54.3 / §54.7：
+     * 任一方无位置记录 → `40949`）。没有这一步，演示库一打开就是「棋子不在图上、动不了」。
+     *
+     * 三条口径：
+     *
+     * 1. **幂等按「该卡在该图已有 `ON_MAP` 行」判**——有就整张卡跳过，**不是**每次都重放同一坐标。
+     *    理由：用户可能已经在演示里把角色挪去别处，重放会把他的操作搬回原格。
+     *    用 `positionService.view` 读（没有行 → `40410`，正好是「还没放位」的判据），
+     *    不打第二条「读位置」的路子（读位置只有这一个入口）。
+     * 2. **两张卡不同格**：(2,3) / (2,4)——`place` 对目标格已被别的角色占着报 `40913`，
+     *    同格会直接把第二张卡挡下来。
+     * 3. **任何运行时异常只 `log.warn`**：演示图可能已被人工改动（别的角色占位 / 格子改成不可通行 /
+     *    角色卡被删 / 战役在待审窗口里 `40942`），这些都不该让应用启动失败——与
+     *    {@link #seedDemoCampaign} 的兜底同一条纪律。兜底是**整段**的（见 {@link #seedDemoPositions}）：
+     *    读地图 / 读卡 / 读位置哪一步抛都不往外冒。
+     *
+     * ✅ **体力的那 1 点已处理**：`place` 是探索移动，进格按 §16.4 扣 `move_cost` 点体力，
+     * 而升级路径（老演示库、战役与战斗已存在、本步骤在 `run()` 末尾单独补跑）没有
+     * 「加参战者时回满」那一步。所以补位成功后对这两张卡各 `staminaStore.refill` 一次
+     * ——**只对真的放上去的卡回满**（{@link #placeDemoCard} 返回 `true`），
+     * 已有位置 / 放位失败都不回满：没有位移就没有消耗，回满反而会洗掉用户手动扣掉的体力。
+     * 全新库这条路径仍排在 {@link #seedDemoBattle} 之前，回满与「加参战者时回满」重合、无副作用。
+     *
+     * **不建图、不建卡**：图与卡由 {@link #ensureDemoMap} / {@link #ensureDemoCharacter} 负责，
+     * 这一步只补「位置」这一件事（缺图 / 缺卡 → warn 跳过，不顺手补别的）。
+     */
+    private void seedDemoPositions(UserEntity shop, UserEntity player) {
+        try {
+            doSeedDemoPositions(shop, player);
+        } catch (RuntimeException ex) {
+            // 整段兜底（不只是 place）：`listMine` / 读位置也可能因为数据被外力改坏而抛，
+            // 而这一步在 `run()` 末尾是**裸调用**——不吞掉就会让应用启动失败。
+            log.warn("演示落位跳过：{}", ex.getMessage());
+        }
+    }
+
+    /** {@link #seedDemoPositions} 的实现体；异常由外层统一吞成 warn。 */
+    private void doSeedDemoPositions(UserEntity shop, UserEntity player) {
+        if (player == null) {
+            log.warn("演示落位跳过：找不到演示玩家账号 {}", PLAYER_LOGIN);
+            return;
+        }
+        String shopId = shop.getUserId();
+        MapEntity map = demoMapOf(shopId);
+        if (map == null) {
+            log.warn("演示落位跳过：演示地图「{}」不存在", DEMO_MAP_NAME);
+            return;
+        }
+        CharacterEntity npc = demoCardOf(shopId, CharacterKinds.NPC, DEMO_NPC_CARD_NAME);
+        if (npc == null) {
+            log.warn("演示落位跳过：演示 NPC 卡「{}」不存在", DEMO_NPC_CARD_NAME);
+            return;
+        }
+        CharacterEntity playerCard = demoCardOf(player.getUserId(), CharacterKinds.PLAYER,
+                DEMO_PLAYER_CARD_NAME);
+        if (playerCard == null) {
+            log.warn("演示落位跳过：演示玩家卡「{}」不存在（卡主 {}）", DEMO_PLAYER_CARD_NAME,
+                    PLAYER_LOGIN);
+            return;
+        }
+        // 坐标越界先在这里判：图被人工改小（6×8 → 3×3）时不该靠 place 的 40003 当"跳过"
+        if (!inDemoBounds(map, DEMO_NPC_ROW_NO, DEMO_NPC_COL_NO)
+                || !inDemoBounds(map, DEMO_PLAYER_ROW_NO, DEMO_PLAYER_COL_NO)) {
+            log.warn("演示落位跳过：演示地图「{}」只有 {}×{}，放不下 ({},{}) / ({},{})",
+                    DEMO_MAP_NAME, map.getRowCount(), map.getColCount(),
+                    DEMO_NPC_ROW_NO, DEMO_NPC_COL_NO, DEMO_PLAYER_ROW_NO, DEMO_PLAYER_COL_NO);
+            return;
+        }
+
+        if (placeDemoCard(npc.getCharacterId(), shopId, map.getMapId(),
+                DEMO_NPC_ROW_NO, DEMO_NPC_COL_NO, DEMO_NPC_CARD_NAME)) {
+            staminaStore.refill(npc.getCharacterId());
+        }
+        if (placeDemoCard(playerCard.getCharacterId(), player.getUserId(), map.getMapId(),
+                DEMO_PLAYER_ROW_NO, DEMO_PLAYER_COL_NO, DEMO_PLAYER_CARD_NAME)) {
+            staminaStore.refill(playerCard.getCharacterId());
+        }
+    }
+
+    /**
+     * 给一张演示卡补落位——**已有 `ON_MAP` 行就跳过**（见 {@link #seedDemoPositions} 第 1 条）。
+     *
+     * 卡主必须是调用者（`place` 的写入口判 `40302`）：所以 NPC 用店家的 id、玩家卡用玩家的 id，
+     * 与 {@link #seedDemoCampaign} 里「谁把卡放进战役」同一条口径。
+     *
+     * @return **`true` = 这一步真的放上去了**（调用方据此回满体力）；已有位置 / 放位失败都是 `false`——
+     *         没有位移就没有体力消耗，回满反而会把用户手动扣掉的体力洗掉。
+     */
+    private boolean placeDemoCard(String characterId, String ownerId, String mapId,
+                                  int rowNo, int colNo, String cardName) {
+        if (hasOnMapPosition(characterId, ownerId, mapId)) {
+            return false;   // 已在图上：用户可能手动挪过，不再搬回原格
+        }
+        try {
+            positionService.place(characterId, ownerId, mapId, rowNo, colNo);
+            log.info("演示卡「{}」已放到 ({},{})", cardName, rowNo, colNo);
+            return true;
+        } catch (RuntimeException ex) {
+            // 目标格已被别的角色占（40913）/ 格子不可通行（40009）/ 待审窗口（40942）/ 卡被删…
+            // 一律只记账：演示数据不该阻塞启动
+            log.warn("演示卡「{}」落位跳过：{}", cardName, ex.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 这张卡在这张图上是不是**已经有 `ON_MAP` 位置行**。
+     *
+     * 走 `PositionService.view`：没有行时它抛 `40410`（`POSITION_NOT_FOUND`）——那就是"还没放位"；
+     * 有行但 `OFF_MAP`（曾经在图上、后来离场）算**没有落位**，应当补回去。
+     * 其它异常（卡被删 `40406`、图不归 / 不在参战剧本下 `40407`）也当"没有"处理，
+     * 交给随后的 `place` 去撞同一个错、由它 warn——这里只回答"要不要放"。
+     */
+    private boolean hasOnMapPosition(String characterId, String ownerId, String mapId) {
+        try {
+            PositionDtos.PositionView view = positionService.view(characterId, ownerId, mapId);
+            return PositionStatuses.ON_MAP.equals(view.status());
+        } catch (RuntimeException ex) {
+            return false;
+        }
+    }
+
+    /** 坐标是否落在这张图的 `rowCount × colCount` 之内（含 0 起点口径，与 `place` 的 40003 一致）。 */
+    private static boolean inDemoBounds(MapEntity map, int rowNo, int colNo) {
+        Integer rowCount = map.getRowCount();
+        Integer colCount = map.getColCount();
+        if (rowCount == null || colCount == null) {
+            return false;
+        }
+        return rowNo >= 0 && rowNo < rowCount && colNo >= 0 && colNo < colCount;
     }
 
     /**

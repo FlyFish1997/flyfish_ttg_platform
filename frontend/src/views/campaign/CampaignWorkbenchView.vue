@@ -1,0 +1,1591 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { ApiError } from '../../api/client'
+import {
+  battleApi,
+  campaignApi,
+  campaignCharacterApi,
+  characterAbilityApi,
+  characterItemApi,
+  positionApi
+} from '../../api/endpoints'
+import type {
+  BattleActionView,
+  CampaignBoardCharacterView,
+  CampaignBoardParticipantView,
+  CampaignBoardView,
+  CampaignCharacterView,
+  CharacterItemView,
+  CharacterSkillView
+} from '../../api/types'
+import { dict } from '../../stores/dict'
+import { auth } from '../../stores/auth'
+import CampaignBoardCanvas from '../../components/campaign/CampaignBoardCanvas.vue'
+import type { BoardCanvasBuilding, BoardCanvasCell, BoardCanvasToken } from '../../components/campaign/boardTypes'
+import PositionDialog from '../../components/position/PositionDialog.vue'
+import { cellKey, isAdjacent, reachableCells } from './boardLogic'
+
+/**
+ * **战役桌面**（`docs/接口契约.md` §54.10 / 方案 `docs/战役管理重做方案.md` §4，批次 49）。
+ *
+ * 同一个组件承载两条路由（§54.10）：
+ * - `/campaigns/:id` → **店家模式**（可操作本战役全部 NPC，管理区入口指向 `/campaigns/:id/manage`）；
+ * - `/my-campaigns/:id` → **玩家模式**（只操作自己的卡；管理区入口不出现）。
+ *
+ * ## 数据来源只有一条链
+ *
+ * `GET /api/campaigns/{id}/board`（§54.5）**一次拿齐**：最新进度章节的地图 + 格子 + 落位 +
+ * 全部角色位置与状态 + 进行中战斗（含 `currentActorParticipantId`）。派生字段服务端拼好了，
+ * 所以这里**不 join 任何别的列表接口**——否则「谁先行动」会有两个真源。
+ *
+ * 只有两处例外，都是"board 里没有、又必须知道"的：
+ * 1. **剩余体力**（可达格 BFS 要用）：board 不带体力（§54.5 字段表里没有），走
+ *    `GET /api/characters/{id}/position?mapId=`（`PositionView.staminaPoint`）。读不到
+ *    （不是卡主 `40406` / 没位置 `40410`）就**不算可达格**，只提示——不猜一个体力值。
+ * 2. **物品 / 技能候选**：`GET /api/characters/{id}/items` 与 `.../abilities`（面板打开时才读）。
+ *
+ * ## 严格回合（§54.3）与「面板是否可用」
+ *
+ * - 战斗中当前行动者 = board 的 `currentActorParticipantId`；**它是 `null` 时说明先手未结算**，
+ *   界面提示「先手未结算」并把面板禁用（后端此时不强制顺序，但界面不替它猜顺序）；
+ * - 店家：当前行动者是任何参战者都能操作（§54.8 后端 `SHOP_OR_ADMIN` 放行）；
+ * - 玩家：只有当前行动者**是自己的卡**时面板可用，否则提示「还没轮到你」（`40948`）。
+ *
+ * ## 玩家模式为什么仍然画全部棋子
+ *
+ * §54.10 的「只显示自己的角色」口径落在**可操作集合**上。地图上不画别人的棋子会直接违背用户
+ * 2026-10-28 的原话「无论是 NPC 还是玩家的角色都应该在地图上」；而战斗内的行动、对话本来就
+ * 是公开可见的（§54.6 / §54.8）。所以：**画布画全部**，但「我的角色 / 行动者 / 物品 / 技能 /
+ * 只读的对手」这些**操作面**只给自己的卡，管理区入口不出现。
+ *
+ * ## 移动的两条出口（§54.7）
+ *
+ * - **战斗中**：`POST /api/battles/{id}/actions`（`MOVE`，`40948` / `40915` 由后端判）；
+ * - **无战斗（探索站位）**：`PUT /api/characters/{id}/position`（`positionApi.place`，卡主才能动）。
+ *
+ * 可达格由前端 BFS（`boardLogic.reachableCells`）算，**只是高亮**：后端不新增可达性复核
+ * （§54.13 末条），所以点一个没高亮的格子也不会被前端硬拦——真判定仍在后端。
+ */
+
+const route = useRoute()
+const router = useRouter()
+
+type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
+/** 右侧面板的四种行动模式（§54.1 第 4 条：移动 / 物品 / 技能 / 对话）。 */
+type PanelMode = 'none' | 'move' | 'item' | 'skill' | 'say'
+
+/** 路由参数名两条路由都用 `campaignId`。 */
+const campaignId = computed(() => String(route.params.campaignId ?? ''))
+/**
+ * 玩家模式判定：**按路由名**，不按「当前账号是不是玩家」——
+ * 店家也可能从「我的战役」进（§14.6 裁定：玩家侧页面登录即可进），那时仍该是玩家模式。
+ */
+const isPlayerMode = computed(() => route.name === 'my-campaign-board')
+const myUserId = computed(() => auth.state.user?.userId ?? '')
+const shopMode = computed(() => !isPlayerMode.value)
+
+// ---------- 只读聚合 ----------
+
+const loading = ref(false)
+const errorText = ref('')
+const board = ref<CampaignBoardView | null>(null)
+
+/** 行动流水（`GET /battles/{id}/actions`，§54.4；无战斗时为空）。 */
+const actions = ref<BattleActionView[]>([])
+const actionsLoading = ref(false)
+const actionsError = ref('')
+
+/** 当前行动者的剩余体力（可达格 BFS 用）；`null` = 读不到 / 没有位置。 */
+const actorStamina = ref<number | null>(null)
+const staminaNote = ref('')
+
+// ---------- 行动面板 ----------
+
+const mode = ref<PanelMode>('none')
+const acting = ref(false)
+const panelError = ref('')
+const panelHint = ref('')
+
+/** 物品 / 技能候选（打开对应模式时才读）。 */
+const actorItems = ref<CharacterItemView[]>([])
+const actorSkills = ref<CharacterSkillView[]>([])
+const itemsLoading = ref(false)
+const skillsLoading = ref(false)
+const selectedItemId = ref('')
+const selectedSkillId = ref('')
+const selectedTargetId = ref('')
+const sayText = ref('')
+
+/** 站位弹窗（无战斗时的「站位」入口，复用批次 26 的 `PositionDialog`）。 */
+const positionVisible = ref(false)
+const positionTarget = ref<CampaignBoardCharacterView | null>(null)
+
+/** 玩家侧「我的卡」列表（店家模式下不用）。 */
+const myCards = ref<CampaignCharacterView[] | null>(null)
+
+// ---------- 派生 ----------
+
+const battle = computed(() => board.value?.battle ?? null)
+const mapId = computed(() => board.value?.mapId ?? '')
+const rowCount = computed(() => board.value?.rowCount ?? 0)
+const colCount = computed(() => board.value?.colCount ?? 0)
+const hasMap = computed(() => !!mapId.value && rowCount.value > 0 && colCount.value > 0)
+const characters = computed(() => board.value?.characters ?? [])
+
+function mine(char: { ownerUserId: string | null }): boolean {
+  return !!char.ownerUserId && char.ownerUserId === myUserId.value
+}
+
+/** 当前行动者（战斗内）。 */
+const currentParticipant = computed<CampaignBoardParticipantView | null>(() => {
+  const b = battle.value
+  if (!b || !b.currentActorParticipantId) {
+    return null
+  }
+  return b.participants.find((p) => p.participantId === b.currentActorParticipantId) ?? null
+})
+
+/** 当前行动者对应的**战役角色卡**（拿 `characterId` 去读体力 / 物品 / 技能）。 */
+const currentCharacter = computed<CampaignBoardCharacterView | null>(() => {
+  const participant = currentParticipant.value
+  if (!participant) {
+    return null
+  }
+  return characters.value.find((c) => c.campaignCharacterId === participant.campaignCharacterId) ?? null
+})
+
+/** 战斗内的行动者：位置以参战者为准（board 的参战者块自带行列）。 */
+const currentPosition = computed<{ rowNo: number | null; colNo: number | null }>(() => ({
+  rowNo: currentParticipant.value?.rowNo ?? null,
+  colNo: currentParticipant.value?.colNo ?? null
+}))
+
+/**
+ * **探索模式**（无战斗）下「可以动的那个角色」：我名下、在用、且在图上已放位的第一张卡。
+ *
+ * 为什么限定「已放位」：`PUT .../position` 从"没位置"到"有位置"是**放位**（也合法），
+ * 但探索模式的**移动高亮**需要起点；没有起点就算不出可达格。第一张卡放上去之后就自然有起点了。
+ */
+const exploreActor = computed<CampaignBoardCharacterView | null>(() => {
+  const candidates = characters.value.filter(
+    (char) => mine(char) && char.status === 'ACTIVE' && char.rowNo !== null && char.colNo !== null
+  )
+  return candidates[0] ?? null
+})
+
+/** 移动的**行动者**（战斗内 = 当前行动者；无战斗 = 我的站位角色）。 */
+const moverCharacter = computed<CampaignBoardCharacterView | null>(() =>
+  battle.value ? currentCharacter.value : exploreActor.value
+)
+
+/** 移动的起点（战斗内以参战者块为准；探索模式以角色块为准）。 */
+const moverPosition = computed<{ rowNo: number | null; colNo: number | null }>(() => {
+  if (battle.value) {
+    return currentPosition.value
+  }
+  return { rowNo: exploreActor.value?.rowNo ?? null, colNo: exploreActor.value?.colNo ?? null }
+})
+
+/** 「能不能由我来操作当前行动者」：店家恒可（§54.8 SHOP_OR_ADMIN），玩家只能操作自己的卡。 */
+const canOperateActor = computed(() => {
+  const participant = currentParticipant.value
+  if (!participant) {
+    return false
+  }
+  return shopMode.value || (!!participant.ownerUserId && participant.ownerUserId === myUserId.value)
+})
+
+/**
+ * 面板**不可用**的原因（一句话，显示在面板顶部的 info 条里）。空串 = 可用。
+ *
+ * 注意这里只放"挡住操作的原因"：探索站位模式的说明走 {@link exploreHint}，
+ * 否则「可用」与「被挡住」两种状态会在同一条 info 条里混着显示。
+ */
+const panelBlockedReason = computed(() => {
+  const b = battle.value
+  if (!b) {
+    // 探索站位：移动走 `PUT .../position`（卡主写口），需要"我的卡已在图上"才有起点
+    return exploreActor.value ? '' : '探索站位模式：你在本战役没有「已放位」的角色卡，先把卡放到图上（「站位」）才能移动。'
+  }
+  if (b.status !== 'ONGOING') {
+    return '这场战斗已经结束，桌面只读。'
+  }
+  if (!currentParticipant.value) {
+    const anyInitiative = b.participants.some((p) => p.initiativeOrder !== null)
+    return anyInitiative
+      ? '本回合所有角色都已行动（下一次行动会自动进入下一回合）。'
+      : '先手未结算：还没决定行动顺序，桌面暂不限制行动。'
+  }
+  if (!canOperateActor.value) {
+    return `还没轮到你（当前行动者：${
+      currentParticipant.value.characterName ?? currentParticipant.value.campaignCharacterId
+    }）。`
+  }
+  return ''
+})
+
+/** 探索站位模式的一句话说明（**可用**时也给，免得让人以为面板坏了）。 */
+const exploreHint = computed(() =>
+  battle.value ? '' : '探索站位模式：桌面只读展示，移动走「站位」面板（写接口与批次 8 的判定不变）；绿色可达格按我名下的角色算。'
+)
+
+/**
+ * 面板整体是否可用。
+ *
+ * - **有战斗**：进行中 + 有当前行动者 + 我能操作它（严格回合，§54.3 / §54.8）；
+ * - **无战斗（探索站位）**：只要我名下有在图上、在用的角色卡就能移动（`PUT .../position` 是卡主写口）；
+ *   物品 / 技能 / 对话**在探索模式下不给**——它们都是战斗内行动类型（§54.6 的 `SAY` 算一次
+ *   战斗行动；战斗外的物品 / 技能有另一组端点，不在本页口径内）。
+ */
+const panelEnabled = computed(() => {
+  if (!battle.value) {
+    return !!exploreActor.value
+  }
+  return (
+    battle.value.status === 'ONGOING' && !!currentParticipant.value && canOperateActor.value
+  )
+})
+
+/** 物品 / 技能 / 对话：**只在战斗内**可用（探索模式只给移动，见上）。 */
+const combatOnlyEnabled = computed(() => panelEnabled.value && !!battle.value)
+
+/**
+ * **「轮到我」**：当前行动者是**我的卡**、且我能操作它、且战斗进行中。
+ *
+ * 为什么单独一个标记（批次 49 交付期，Lead 要求）：玩家最容易漏看的是"该我动了"——
+ * 顶部条要变绿、面板标题要写「轮到你了」、并给一条 success 提示。纯前端派生，不新增接口。
+ *
+ * 口径：**店家视角不算「轮到我」**（店家任何时候都能替 NPC 行动，恒亮就等于不亮）；
+ * 只在**玩家模式**下、且当前行动者的 `ownerUserId` = 我 时为真。
+ */
+const isMyTurn = computed(
+  () =>
+    !!battle.value &&
+    battle.value.status === 'ONGOING' &&
+    !!currentParticipant.value &&
+    !shopMode.value &&
+    canOperateActor.value
+)
+
+/** 回合条文案（§54.10「顶部：战役名 / 状态 / 第 N 回合 / 轮到谁」）。 */
+const roundText = computed(() => {
+  const b = battle.value
+  if (!b) {
+    return '探索模式（无进行中战斗）'
+  }
+  const round = b.roundNo === null ? '—' : String(b.roundNo)
+  const actor = currentParticipant.value
+  if (actor) {
+    return `第 ${round} 回合 · 轮到：${actor.characterName ?? actor.campaignCharacterId}`
+  }
+  const anyInitiative = b.participants.some((p) => p.initiativeOrder !== null)
+  return `第 ${round} 回合 · ${anyInitiative ? '本回合已全部行动' : '先手未结算'}`
+})
+
+/** 画布棋子：**全部角色都画**（用户原话「NPC 与玩家角色都应该在地图上」）。 */
+const tokens = computed<BoardCanvasToken[]>(() => {
+  const out: BoardCanvasToken[] = []
+  const battleMap = new Map<string, CampaignBoardParticipantView>()
+  for (const participant of battle.value?.participants ?? []) {
+    battleMap.set(participant.campaignCharacterId, participant)
+  }
+  for (const char of characters.value) {
+    // 位置：战斗中优先用参战者块（它才是本场地图上的真值），否则用角色块的字段
+    const participant = battleMap.get(char.campaignCharacterId)
+    const rowNo = participant ? participant.rowNo : char.rowNo
+    const colNo = participant ? participant.colNo : char.colNo
+    if (rowNo === null || colNo === null) {
+      continue
+    }
+    out.push({
+      campaignCharacterId: char.campaignCharacterId,
+      characterId: char.characterId,
+      characterName: char.characterName,
+      characterKind: char.characterKind,
+      ownerUserId: char.ownerUserId,
+      combatStatus: participant?.combatStatus ?? char.combatStatus,
+      rowNo,
+      colNo,
+      isCurrent: !!currentParticipant.value && currentParticipant.value.campaignCharacterId === char.campaignCharacterId,
+      isMine: mine(char)
+    })
+  }
+  return out
+})
+
+/**
+ * 画布格子 / 落位：`CampaignBoardView` 的这两块**在结构上就是**画布要的形状
+ * （画布只少要几个字段，多带的字段它不看），所以直接透传、不再复制一遍。
+ */
+const canvasCells = computed<BoardCanvasCell[]>(() => board.value?.cells ?? [])
+const canvasBuildings = computed<BoardCanvasBuilding[]>(() => board.value?.buildings ?? [])
+
+/** 其它角色占着哪些格子（移动同格互斥 `40913`，别高亮"点了必然被拒"的格子）。 */
+const occupiedKeys = computed(() => {
+  const set = new Set<string>()
+  for (const token of tokens.value) {
+    set.add(cellKey(token.rowNo, token.colNo))
+  }
+  return set
+})
+
+/**
+ * 可达格：只有**正在移动模式**、有行动者、位置与体力都拿到时才算。
+ *
+ * 体力读的是 `GET /characters/{id}/position?mapId=`（`PositionView.staminaPoint`）：
+ * 战斗内与探索都是**同一条位置行、同一列体力**（§54.7 没给战斗内体力另一套算法），
+ * 所以两处共用一个输入——两套口径就是两个真源。
+ */
+const reachable = computed(() => {
+  const empty = { keys: new Set<string>(), list: [] as Array<{ rowNo: number; colNo: number; cost: number }> }
+  if (mode.value !== 'move') {
+    return empty
+  }
+  const pos = moverPosition.value
+  if (pos.rowNo === null || pos.colNo === null) {
+    return empty
+  }
+  const stamina = actorStamina.value
+  if (stamina === null) {
+    return empty
+  }
+  return reachableCells({
+    rowCount: rowCount.value,
+    colCount: colCount.value,
+    cells: canvasCells.value,
+    startRow: pos.rowNo,
+    startCol: pos.colNo,
+    stamina,
+    blocked: occupiedKeys.value
+  })
+})
+
+/** 邻格角色（物品 / 技能 / 对话的目标候选；§54.7 曼哈顿 1，不含对角线）。 */
+const adjacentCharacters = computed(() => {
+  const pos = moverPosition.value
+  if (pos.rowNo === null || pos.colNo === null) {
+    return []
+  }
+  const selfId = moverCharacter.value?.campaignCharacterId ?? ''
+  return characters.value.filter(
+    (char) => char.campaignCharacterId !== selfId && isAdjacent(pos, { rowNo: char.rowNo, colNo: char.colNo })
+  )
+})
+
+/** 目标高亮：选目标模式下把邻格角色圈起来（画布只认 `campaignCharacterId`）。 */
+const targetCharacterIds = computed(() => {
+  if (mode.value === 'item' || mode.value === 'skill' || mode.value === 'say') {
+    const picked = selectedTargetId.value
+    if (picked) {
+      const char = characters.value.find((c) => c.campaignCharacterId === picked)
+      return char ? [char.campaignCharacterId] : []
+    }
+    return adjacentCharacters.value.map((c) => c.campaignCharacterId)
+  }
+  return []
+})
+
+/** 行动者自己的卡名（面板标题用；探索模式显示我的站位角色）。 */
+const actorName = computed(() => {
+  const char = moverCharacter.value
+  return char?.characterName ?? currentParticipant.value?.characterName ?? '—'
+})
+
+/** 物品候选：行动者持有中（`HELD`）的消耗品。 */
+const itemOptions = computed(() => actorItems.value.filter((row) => row.status === 'HELD' && row.itemType === 'CONSUMABLE'))
+/** 技能候选：已装配（`EQUIPPED`）的技能。 */
+const skillOptions = computed(() => actorSkills.value.filter((row) => row.status === 'EQUIPPED'))
+
+/** 行动流水行（名字 / 类型 / 内容都拼好，模板里不再判空）。 */
+const actionRows = computed(() =>
+  actions.value
+    .slice()
+    .sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')))
+    .map((action) => ({
+      ...action,
+      typeLabel: dict.label('BATTLE_ACTION_TYPE', action.actionType) || action.actionType,
+      actorLabel: participantName(action.actorParticipantId),
+      targetLabel: action.targetParticipantId ? participantName(action.targetParticipantId) : '—',
+      moveLabel:
+        action.actionType === 'MOVE' && action.toRowNo !== null && action.toColNo !== null
+          ? `(${action.fromRowNo ?? '—'},${action.fromColNo ?? '—'}) → (${action.toRowNo},${action.toColNo})`
+          : '',
+      detailLabel: detailOf(action),
+      timeLabel: fmtTime(action.createdAt)
+    }))
+)
+
+/** 角色状态行（位置 / 战斗状态 / 是否我的）。 */
+const characterRows = computed(() =>
+  characters.value.map((char) => {
+    const participant = (battle.value?.participants ?? []).find(
+      (p) => p.campaignCharacterId === char.campaignCharacterId
+    )
+    return {
+      ...char,
+      isMine: mine(char),
+      kindLabel: dict.label('CHARACTER_KIND', char.characterKind) || '—',
+      combatLabel: char.combatStatus ? dict.label('CAMPAIGN_COMBAT_STATUS', char.combatStatus) : '—',
+      statusLabel: dict.label('CAMPAIGN_CHARACTER_STATUS', char.status) || char.status,
+      coordLabel: char.rowNo === null || char.colNo === null ? '未放位' : `(${char.rowNo}, ${char.colNo})`,
+      initiativeLabel: participant?.initiativeOrder === null || participant?.initiativeOrder === undefined
+        ? '—'
+        : String(participant.initiativeOrder),
+      isCurrent: !!currentParticipant.value && currentParticipant.value.campaignCharacterId === char.campaignCharacterId,
+      /**
+       * 「站位」只对**我名下的卡**开放：`PUT /characters/{id}/position` 要求卡主
+       * （`PositionService.requireCardOwned` → 非卡主 `40302`），店家操作玩家的卡也会被拒。
+       * 所以这里不按 `shopMode` 放宽——那是服务端的硬边界，不是界面选择。
+       */
+      canPlace: mine(char)
+    }
+  })
+)
+
+/** 玩家模式：只列「我的卡」在状态表里（操作面给自己的卡，见头部说明）。 */
+const visibleCharacterRows = computed(() =>
+  shopMode.value ? characterRows.value : characterRows.value.filter((row) => row.isMine)
+)
+
+const campaignStatusLabel = computed(() => dict.label('CAMPAIGN_STATUS', board.value?.status))
+const campaignStatusTag = computed<TagType>(() => {
+  const status = board.value?.status ?? ''
+  if (status === 'ONGOING') {
+    return 'success'
+  }
+  if (status === 'COMPLETED') {
+    return 'info'
+  }
+  if (status === 'CANCELLED') {
+    return 'danger'
+  }
+  return 'primary'
+})
+
+// ---------- 小工具 ----------
+
+function participantName(participantId: string | null): string {
+  if (!participantId) {
+    return '—'
+  }
+  const participant = (battle.value?.participants ?? []).find((p) => p.participantId === participantId)
+  if (!participant) {
+    return participantId
+  }
+  return participant.characterName ?? participant.campaignCharacterId
+}
+
+function fmtTime(value: string | null | undefined): string {
+  return value ? new Date(value).toLocaleTimeString() : '—'
+}
+
+function nz(value: number | null | undefined): string {
+  return value === null || value === undefined ? '—' : String(value)
+}
+
+/** 一条行动流水的「细节」列：按类型给最有信息量的那几项。 */
+function detailOf(action: BattleActionView): string {
+  if (action.actionType === 'SAY') {
+    return action.sayText ?? '（空）'
+  }
+  if (action.actionType === 'MOVE') {
+    return action.staminaCost === null ? '' : `消耗体力 ${action.staminaCost}`
+  }
+  if (action.actionType === 'ITEM_USE') {
+    return `生命 ${nz(action.healthBefore)} → ${nz(action.healthAfter)}`
+  }
+  if (action.actionType === 'SKILL_CAST') {
+    return '施放技能'
+  }
+  if (action.actionType === 'WEAPON_DAMAGE' || action.actionType === 'SKILL_DAMAGE') {
+    const hit = action.isHit === 1 ? '命中' : action.isHit === 0 ? '未命中' : '—'
+    const damage = action.isHit === 1 ? `伤害 ${nz(action.damageValue)}` : '不扣生命'
+    return `${hit}：${damage}`
+  }
+  return ''
+}
+
+function hintOf(code: number): string {
+  switch (code) {
+    case 40000:
+      return '参数不合法（坐标 / 对话文本 1~500 字 / 目标必填）'
+    case 40009:
+      return '目标格不可通行'
+    case 40300:
+      return '需要店家（或管理员）账号'
+    case 40406:
+      return '角色卡不可见（不是卡主）：读不到它的体力 / 物品 / 技能'
+    case 40410:
+      return '这张图上还没有该角色的位置记录'
+    case 40411:
+      return '战役不存在，或你不是它的店家 / 成员'
+    case 40414:
+      return '目标不在本战役在用角色卡里'
+    case 40913:
+      return '目标格已经有别的角色了'
+    case 40915:
+      return '体力点不足，走不进这一格'
+    case 40917:
+      return '这场战斗已经结束'
+    case 40948:
+      return '还没轮到这个角色行动（严格回合：按先手顺序轮流，每人每回合 1 次行动）'
+    case 40949:
+      return '目标不在邻格（物品 / 技能 / 对话默认只能对邻格角色使用，曼哈顿距离 1，不含对角线）'
+    case 40909:
+    case 40910:
+    case 40911:
+      return '进出建筑必须经过出入口，不能凭空穿墙'
+    default:
+      return ''
+  }
+}
+
+function errText(e: unknown): string {
+  if (e instanceof ApiError) {
+    const hint = hintOf(e.code)
+    return `${e.message}（错误码 ${e.code}）${hint ? '，' + hint : ''}`
+  }
+  return e instanceof Error ? e.message : '操作失败，请稍后再试'
+}
+
+// ---------- 读 ----------
+
+let boardSeq = 0
+
+async function loadBoard(): Promise<void> {
+  const id = campaignId.value
+  if (!id) {
+    return
+  }
+  const seq = ++boardSeq
+  loading.value = true
+  try {
+    const data = await campaignApi.board(id)
+    if (seq !== boardSeq) {
+      return
+    }
+    board.value = data
+    errorText.value = ''
+  } catch (e) {
+    if (seq !== boardSeq) {
+      return
+    }
+    board.value = null
+    errorText.value = errText(e)
+  } finally {
+    if (seq === boardSeq) {
+      loading.value = false
+    }
+  }
+  await Promise.all([refreshStamina(), loadActions()])
+}
+
+/** 行动流水：没有战斗就不发请求（§54.10「底部行动记录」只在战斗里有意义）。 */
+async function loadActions(): Promise<void> {
+  const b = battle.value
+  if (!b) {
+    actions.value = []
+    actionsError.value = ''
+    return
+  }
+  actionsLoading.value = true
+  actionsError.value = ''
+  try {
+    actions.value = (await battleApi.actions(b.battleId)) ?? []
+  } catch (e) {
+    actions.value = []
+    actionsError.value = errText(e)
+  } finally {
+    actionsLoading.value = false
+  }
+}
+
+/**
+ * 从 `/board` 里取某张卡的体力（**首选来源**，批次 49 交付期追加、Lead 已批准）。
+ *
+ * 为什么必须优先读它：`GET /characters/{id}/position` 只给**卡主**（非卡主 `40302` /
+ * `40406`），店家替 NPC 行动、或要看到「玩家卡轮到时可走到哪」时就永远没有高亮。
+ * 战斗内优先取参战者块（那是本场地图上的真值），否则取角色块。
+ *
+ * 返回 `undefined` = board 里**没有这个字段**（后端还没落地）→ 调用方走位置接口兜底；
+ * 返回 `null` = 字段在但值为空（没有该卡的体力列）→ 同样兜底。
+ */
+function boardStaminaOf(campaignCharacterId: string): number | null | undefined {
+  const participant = (battle.value?.participants ?? []).find(
+    (p) => p.campaignCharacterId === campaignCharacterId
+  )
+  if (participant && participant.staminaPoint !== undefined) {
+    return participant.staminaPoint
+  }
+  const char = characters.value.find((c) => c.campaignCharacterId === campaignCharacterId)
+  if (char && char.staminaPoint !== undefined) {
+    return char.staminaPoint
+  }
+  return undefined
+}
+
+/**
+ * 读行动者的剩余体力（可达格 BFS 的唯一输入）。
+ *
+ * 两级来源（顺序不可颠倒）：
+ * 1. **`/board` 里自带的 `staminaPoint`**——店家 / 玩家都拿得到，这是正常路径；
+ * 2. 兜底 `GET /characters/{id}/position?mapId=`（只有**卡主**能读）；board 没带这个字段时
+ *    （老后端 / 字段还没落地）才走这里。
+ *
+ * 两级都读不到就**不算可达格**并说明一句——绝不拿"默认满体力"去猜（那会高亮一堆走不到的格子）。
+ */
+async function refreshStamina(): Promise<void> {
+  actorStamina.value = null
+  staminaNote.value = ''
+  const char = moverCharacter.value
+  if (!char || !mapId.value) {
+    return
+  }
+
+  // ---- 第一级：board（店家也能读到玩家卡 / NPC 的体力）----
+  const fromBoard = boardStaminaOf(char.campaignCharacterId)
+  if (typeof fromBoard === 'number') {
+    actorStamina.value = fromBoard
+    return
+  }
+
+  // ---- 第二级：位置接口（仅卡主可见）----
+  try {
+    const position = await positionApi.get(char.characterId, mapId.value)
+    actorStamina.value = position.staminaPoint ?? null
+    if (actorStamina.value === null) {
+      staminaNote.value = '这一格没读到体力点数：可达格不显示（仍可直接点格移动，判定在后端）。'
+    }
+  } catch (e) {
+    if (e instanceof ApiError && (e.code === 40406 || e.code === 40410)) {
+      staminaNote.value =
+        '读不到该角色的剩余体力（位置数据只对卡主可见，且桌面聚合还没带体力字段）：可达格暂不显示；' +
+        '点格子仍会发出移动，是否走得由后端判（不可通行 40009 / 同格占用 40913 / 体力不足 40915）。'
+    } else {
+      staminaNote.value = `读不到剩余体力：${errText(e)}`
+    }
+  }
+}
+
+/** 读行动者的持有物品（只有「物品」模式需要）。 */
+async function loadActorItems(): Promise<void> {
+  const char = currentCharacter.value
+  selectedItemId.value = ''
+  actorItems.value = []
+  if (!char) {
+    return
+  }
+  itemsLoading.value = true
+  try {
+    const data = await characterItemApi.list(char.characterId)
+    actorItems.value = data?.items ?? []
+  } catch (e) {
+    actorItems.value = []
+    panelError.value = errText(e)
+  } finally {
+    itemsLoading.value = false
+  }
+}
+
+/** 读行动者的技能清单（只有「技能」模式需要）。 */
+async function loadActorSkills(): Promise<void> {
+  const char = currentCharacter.value
+  selectedSkillId.value = ''
+  actorSkills.value = []
+  if (!char) {
+    return
+  }
+  skillsLoading.value = true
+  try {
+    const data = await characterAbilityApi.get(char.characterId)
+    actorSkills.value = data?.skills ?? []
+  } catch (e) {
+    actorSkills.value = []
+    panelError.value = errText(e)
+  } finally {
+    skillsLoading.value = false
+  }
+}
+
+// ---------- 行动 ----------
+
+/**
+ * 关掉当前模式并清掉**选择态**。
+ *
+ * ⚠️ 这里**不清 `panelHint`**：它是"上一次行动的回执"（如「已移动到 (2,4)，消耗体力 1」）。
+ * 行动成功后先写 hint 再复位面板，如果复位把 hint 抹掉，用户就看不到任何结果——
+ * 只有 `setMode`（用户主动换模式）才清 hint。`panelError` 同理清（错误是"这一次"的）。
+ */
+function resetPanel(): void {
+  mode.value = 'none'
+  selectedItemId.value = ''
+  selectedSkillId.value = ''
+  selectedTargetId.value = ''
+  sayText.value = ''
+  panelError.value = ''
+}
+
+/** 拉一次新数据前先把上一轮的回执清掉（避免旧回执挂在新数据上）。 */
+function clearHint(): void {
+  panelHint.value = ''
+}
+
+function setMode(next: PanelMode): void {
+  if (!panelEnabled.value && next !== 'none') {
+    ElMessage.warning(panelBlockedReason.value || '当前不能行动')
+    return
+  }
+  panelError.value = ''
+  panelHint.value = ''
+  selectedTargetId.value = ''
+  if (mode.value === next) {
+    mode.value = 'none'
+    return
+  }
+  mode.value = next
+  if (next === 'move') {
+    panelHint.value = '绿色的格子是本回合能走到的地方（按剩余体力与地形消耗算）；点一格执行移动。'
+    void refreshStamina()
+  }
+  if (next === 'item') {
+    void loadActorItems()
+  }
+  if (next === 'skill') {
+    void loadActorSkills()
+  }
+}
+
+/** 执行一次战斗内行动：统一 loading / 报错 / 重读（写成功后桌面真值必须重拉）。 */
+async function runAction(fn: () => Promise<void>): Promise<void> {
+  acting.value = true
+  panelError.value = ''
+  try {
+    await fn()
+  } catch (e) {
+    panelError.value = errText(e)
+    ElMessage.error(panelError.value)
+  } finally {
+    acting.value = false
+  }
+}
+
+/** 战斗内：点了某一格（移动模式下才当作移动目标）。 */
+async function onCellClick(rowNo: number, colNo: number): Promise<void> {
+  if (mode.value !== 'move') {
+    // 不是移动模式时点格子什么都不做会让人以为点空了 → 明确指路（选目标请点棋子）
+    ElMessage.info(
+      mode.value === 'none'
+        ? '先在右侧点「移动」再点目标格；选物品 / 技能 / 对话的目标请直接点棋子。'
+        : '现在是选目标模式：点棋子选目标，或在右侧面板的下拉里选。'
+    )
+    return
+  }
+  const b = battle.value
+  const participant = currentParticipant.value
+  if (!b || !participant) {
+    return
+  }
+  const pos = currentPosition.value
+  if (pos.rowNo === rowNo && pos.colNo === colNo) {
+    ElMessage.info(`行动者已经站在 (${rowNo}, ${colNo}) 这一格`)
+    return
+  }
+  await runAction(async () => {
+    const action = await battleApi.act(b.battleId, {
+      actionType: 'MOVE',
+      actorCampaignCharacterId: participant.campaignCharacterId,
+      toRowNo: rowNo,
+      toColNo: colNo
+    })
+    panelHint.value = `已移动到 (${action.toRowNo}, ${action.toColNo})` +
+      (action.staminaCost === null ? '' : `，消耗体力 ${action.staminaCost}`)
+    ElMessage.success(panelHint.value)
+    resetPanel()
+    await loadBoard()
+  })
+}
+
+/**
+ * **探索站位**：点了某一格 → `positionApi.place`（`PUT /characters/{id}/position`）。
+ *
+ * 三条纪律：
+ * 1. **只动我名下的卡**：服务端 `requireCardOwned` 判卡主（非卡主 `40302`），所以这里也只挑我的卡；
+ * 2. **不算"行动次数"**：探索阶段没有回合（§54.11「无战斗时不显示回合号」），体力仍按 `move_cost` 扣
+ *    （那是批次 8 的规则，本批一个字没改）；
+ * 3. **判定全在后端**：画布上的可达格只是提示，点一个没高亮的格子也照发请求（§54.13 末条）。
+ */
+async function onExploreCellClick(rowNo: number, colNo: number): Promise<void> {
+  const char = exploreActor.value
+  if (!char) {
+    ElMessage.warning('探索模式下你没有「在图上」的角色卡：点「站位」先把它放到地图上。')
+    return
+  }
+  if (char.rowNo === rowNo && char.colNo === colNo) {
+    return
+  }
+  await runAction(async () => {
+    const placed = await positionApi.place(char.characterId, { mapId: mapId.value, rowNo, colNo })
+    panelHint.value =
+      `已把「${char.characterName ?? char.characterId}」移动到 (${placed.rowNo}, ${placed.colNo})；` +
+      `体力 ${nz(placed.staminaPoint)} / ${nz(placed.maxStaminaPoint)}`
+    ElMessage.success(panelHint.value)
+    await loadBoard()
+  })
+}
+
+/** 画布点格子：战斗内走战斗行动（`MOVE`），无战斗走探索站位（`positionApi.place`）。 */
+function onBoardCellClick(rowNo: number, colNo: number): void {
+  if (!panelEnabled.value) {
+    ElMessage.warning(panelBlockedReason.value || '当前不能行动')
+    return
+  }
+  if (battle.value) {
+    void onCellClick(rowNo, colNo)
+    return
+  }
+  void onExploreCellClick(rowNo, colNo)
+}
+
+/** 点棋子：选目标模式的快捷入口（选中该角色）。 */
+function onTokenClick(campaignCharacterId: string): void {
+  if (mode.value === 'item' || mode.value === 'skill' || mode.value === 'say') {
+    selectedTargetId.value = campaignCharacterId
+  }
+}
+
+async function doItemUse(): Promise<void> {
+  const b = battle.value
+  const participant = currentParticipant.value
+  if (!b || !participant) {
+    return
+  }
+  if (!selectedItemId.value) {
+    ElMessage.warning('请选要使用的消耗品（只列行动者身上「持有中」的消耗品）')
+    return
+  }
+  if (!selectedTargetId.value) {
+    ElMessage.warning('请选目标角色（默认只能对邻格角色使用）')
+    return
+  }
+  const item = itemOptions.value.find((row) => row.characterItemId === selectedItemId.value)
+  await runAction(async () => {
+    const result = await battleApi.act(b.battleId, {
+      actionType: 'ITEM_USE',
+      actorCampaignCharacterId: participant.campaignCharacterId,
+      targetCampaignCharacterId: selectedTargetId.value,
+      characterItemId: selectedItemId.value
+    })
+    panelHint.value =
+      `已使用「${item?.itemName ?? result.itemId}」：目标生命 ${nz(result.healthBefore)} → ${nz(result.healthAfter)}`
+    ElMessage.success(panelHint.value)
+    resetPanel()
+    await loadBoard()
+  })
+}
+
+async function doSkillCast(): Promise<void> {
+  const b = battle.value
+  const participant = currentParticipant.value
+  if (!b || !participant) {
+    return
+  }
+  if (!selectedSkillId.value) {
+    ElMessage.warning('请选要施放的技能（只列行动者「已装配」的技能）')
+    return
+  }
+  if (!selectedTargetId.value) {
+    ElMessage.warning('请选目标角色（默认只能对邻格角色使用）')
+    return
+  }
+  const skill = skillOptions.value.find((row) => row.characterSkillId === selectedSkillId.value)
+  await runAction(async () => {
+    await battleApi.act(b.battleId, {
+      actionType: 'SKILL_CAST',
+      actorCampaignCharacterId: participant.campaignCharacterId,
+      targetCampaignCharacterId: selectedTargetId.value,
+      skillId: skill?.skillId ?? ''
+    })
+    panelHint.value = `已施放「${skill?.skillName ?? skill?.skillId ?? ''}」（增益型，不产伤害）`
+    ElMessage.success(panelHint.value)
+    resetPanel()
+    await loadBoard()
+  })
+}
+
+/** 对话（`SAY`，§54.6）：内容 trim 后 1~500；目标可选（给了必须是邻格）。算一次行动。 */
+async function doSay(): Promise<void> {
+  const b = battle.value
+  const participant = currentParticipant.value
+  if (!b || !participant) {
+    return
+  }
+  const text = sayText.value.trim()
+  if (text.length === 0) {
+    ElMessage.warning('请先写一句对话内容')
+    return
+  }
+  if (text.length > 500) {
+    ElMessage.warning('对话内容最多 500 字')
+    return
+  }
+  await runAction(async () => {
+    await battleApi.act(b.battleId, {
+      actionType: 'SAY',
+      actorCampaignCharacterId: participant.campaignCharacterId,
+      targetCampaignCharacterId: selectedTargetId.value || undefined,
+      sayText: text
+    })
+    panelHint.value = '已发出对话（算一次行动，本场公开可见）'
+    ElMessage.success(panelHint.value)
+    resetPanel()
+    await loadBoard()
+  })
+}
+
+/** 无战斗时的「站位」入口：复用批次 26 的 `PositionDialog`（写接口与判定都不变）。 */
+function openPosition(char: CampaignBoardCharacterView): void {
+  positionTarget.value = char
+  positionVisible.value = true
+}
+
+/** 探索模式下默认打开我的第一张卡站位（没有自己的卡就不给开）。 */
+function openMyPosition(): void {
+  const char = board.value?.characters.find((c) => mine(c)) ?? null
+  if (!char) {
+    ElMessage.warning('你没有可站位的角色卡（只有卡主能放位 / 移动）。')
+    return
+  }
+  openPosition(char)
+}
+
+// ---------- 玩家侧「我的卡」（决定玩家模式下能操作谁） ----------
+
+/** 玩家模式读一次「我在这个战役里的卡」，用于「没有我的卡」时的提示。 */
+async function loadMyCards(): Promise<void> {
+  if (!isPlayerMode.value || !campaignId.value) {
+    myCards.value = null
+    return
+  }
+  try {
+    myCards.value = (await campaignCharacterApi.mine(campaignId.value)) ?? []
+  } catch {
+    myCards.value = null
+  }
+}
+
+/** 玩家模式下「我一张在用的卡都没有」的提示语（`null` = 不提示）。 */
+const myCardsNote = computed(() => {
+  if (!isPlayerMode.value || myCards.value === null) {
+    return ''
+  }
+  if (myCards.value.length === 0) {
+    return '你还没有把角色卡放进这个战役：到「我的战役」里用「我的角色卡（本战役）」放一张，才能在这张图上操作。'
+  }
+  if (!myCards.value.some((card) => card.status === 'ACTIVE')) {
+    return '你在这个战役里的卡都是「已停用」：启用之后才能在战斗里操作它。'
+  }
+  return ''
+})
+
+// ---------- 生命周期 ----------
+
+// watch 而不是 onMounted：详情与桌面之间跳转时组件会复用，只有路由参数会变
+watch(
+  campaignId,
+  () => {
+    void dict.load()
+    clearHint()
+    resetPanel()
+    void loadBoard()
+    void loadMyCards()
+  },
+  { immediate: true }
+)
+
+// 当前行动者变了（回合推进 / 换人）→ 体力与「我的卡」重读；模式回退到无，避免在别人身上点出行动。
+// **回执不清**：换人往往正是上一次行动的结果，抹掉回执等于让人看不见刚做了什么。
+watch(
+  () => currentParticipant.value?.participantId ?? '',
+  () => {
+    resetPanel()
+    void refreshStamina()
+  }
+)
+
+const actionLogEmptyText = computed(() => {
+  if (!battle.value) {
+    return '探索模式没有行动流水：行动记录只在战斗里产生。'
+  }
+  if (actionsError.value) {
+    return actionsError.value
+  }
+  return '这场战斗还没有行动记录。'
+})
+</script>
+
+<template>
+  <div class="workbench" data-testid="campaign-workbench" v-loading="loading">
+    <!-- ---------------- 顶部条：战役名 / 状态 / 回合 / 轮到谁 ---------------- -->
+    <el-card class="head-card">
+      <template #header>
+        <div class="head">
+          <div class="title-line">
+            <span class="title" data-testid="board-campaign-name">{{ board?.campaignName ?? '战役桌面' }}</span>
+            <el-tag v-if="board" :type="campaignStatusTag" size="small" data-testid="board-campaign-status">
+              {{ campaignStatusLabel || board.status }}
+            </el-tag>
+            <el-text v-if="board?.progressChapterName" size="small" type="info" data-testid="board-progress-chapter">
+              进度章节：{{ board.progressChapterName }}
+            </el-text>
+            <el-text v-else-if="board" size="small" type="info">（还没有进度章节）</el-text>
+          </div>
+          <div class="head-actions">
+            <el-button :loading="loading" data-testid="board-refresh" @click="loadBoard">刷新</el-button>
+            <template v-if="shopMode">
+              <el-button data-testid="enter-campaign-manage" @click="router.push(`/campaigns/${campaignId}/manage`)">
+                管理（成员 / 场次）
+              </el-button>
+              <el-button
+                data-testid="enter-campaign-characters"
+                @click="router.push(`/campaigns/${campaignId}/characters`)"
+              >
+                战役角色卡
+              </el-button>
+              <el-button data-testid="enter-campaign-battles" @click="router.push(`/campaigns/${campaignId}/battles`)">
+                战斗
+              </el-button>
+            </template>
+            <el-button v-else @click="router.push('/my-campaigns')">返回我的战役</el-button>
+          </div>
+        </div>
+      </template>
+
+      <!-- 回合条：第 N 回合 · 轮到谁（无战斗时说明是探索模式；轮到我时整条变绿） -->
+      <div
+        class="turn-bar"
+        :class="{ 'is-explore': !battle, 'is-my-turn': isMyTurn }"
+        data-testid="board-turn-bar"
+        :data-my-turn="isMyTurn ? '1' : '0'"
+      >
+        <span class="turn-main" data-testid="board-round-text">{{ roundText }}</span>
+        <!-- 「轮到我」的强提示（玩家模式专用；店家恒可操作，所以不对店家亮） -->
+        <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" data-testid="board-my-turn">
+          轮到你了，请行动
+        </el-tag>
+        <el-tag v-if="battle" size="small" :type="battle.status === 'ONGOING' ? 'success' : 'info'" data-testid="board-battle-status">
+          {{ dict.label('BATTLE_STATUS', battle.status) || battle.status }}
+        </el-tag>
+        <el-tag v-if="battle && currentParticipant" size="small" type="warning" data-testid="board-current-actor">
+          当前行动者：{{ currentParticipant.characterName ?? currentParticipant.campaignCharacterId }}
+        </el-tag>
+        <el-text v-if="!battle" size="small" type="info" data-testid="board-explore-mode">
+          探索站位模式：桌面只读，点「站位」放位 / 移动（写接口与批次 8 的判定不变）
+        </el-text>
+      </div>
+
+      <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" data-testid="board-error" />
+      <el-alert
+        v-if="myCardsNote"
+        :title="myCardsNote"
+        type="warning"
+        :closable="false"
+        class="alert"
+        data-testid="board-my-cards-note"
+      />
+    </el-card>
+
+    <!-- ---------------- 无地图空态（§54.10：mapId = null） ---------------- -->
+    <el-card v-if="board && !hasMap" data-testid="board-no-map">
+      <el-empty description="这一节还没有地图">
+        <template #description>
+          <div>
+            <div data-testid="board-no-map-text">这一节还没有地图</div>
+            <el-text size="small" type="info">
+              最新进度章节下还没有地图，所以没有桌面可画。先到「地图」页给这一章建一张图，再回来。
+            </el-text>
+          </div>
+        </template>
+        <el-button v-if="shopMode" type="primary" @click="router.push('/maps')">去地图页</el-button>
+      </el-empty>
+    </el-card>
+
+    <!-- ---------------- 中间画布 + 右侧行动面板 ---------------- -->
+    <div v-else-if="board" class="board-grid">
+      <el-card class="canvas-card">
+        <template #header>
+          <div class="card-head">
+            <span>{{ board.mapName ?? '地图' }}</span>
+            <el-text size="small" type="info">
+              {{ dict.label('MAP_TYPE', board.mapType) || board.mapType || '' }}
+              · {{ rowCount }} × {{ colCount }}
+              · {{ characters.length }} 个角色
+            </el-text>
+          </div>
+        </template>
+
+        <CampaignBoardCanvas
+          :row-count="rowCount"
+          :col-count="colCount"
+          :cells="canvasCells"
+          :buildings="canvasBuildings"
+          :tokens="tokens"
+          :reachable="reachable.list"
+          :target-character-ids="targetCharacterIds"
+          :busy="acting"
+          @cell-click="onBoardCellClick"
+          @token-click="onTokenClick"
+        />
+
+        <div v-if="!battle" class="explore-bar">
+          <el-button type="primary" data-testid="board-open-position" @click="openMyPosition">站位</el-button>
+          <el-text size="small" type="info">无战斗时桌面只读；点「站位」打开定位面板放位 / 移动。</el-text>
+        </div>
+      </el-card>
+
+      <!-- 右侧行动面板：按「当前行动者是否属于我」启用 -->
+      <el-card class="panel-card" :class="{ 'is-my-turn': isMyTurn }">
+        <template #header>
+          <div class="card-head">
+            <span data-testid="board-panel-title">
+              行动面板
+              <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" class="inline-tag" data-testid="board-panel-my-turn">
+                轮到你了
+              </el-tag>
+            </span>
+            <el-text v-if="battle" size="small" type="info" data-testid="board-panel-actor">{{ actorName }}</el-text>
+          </div>
+        </template>
+
+        <!-- 「轮到我」的强提示：玩家最容易漏看的就是这一条，所以单独一条 success 条 -->
+        <el-alert
+          v-if="isMyTurn"
+          title="轮到你了：右侧选「移动 / 使用物品 / 使用技能 / 对话」执行本回合的行动（每人每回合 1 次）。"
+          type="success"
+          :closable="false"
+          show-icon
+          class="alert"
+          data-testid="board-my-turn-alert"
+        />
+        <el-alert
+          v-if="panelBlockedReason"
+          :title="panelBlockedReason"
+          type="info"
+          :closable="false"
+          class="alert"
+          data-testid="board-panel-blocked"
+        />
+        <el-alert
+          v-else-if="exploreHint"
+          :title="exploreHint"
+          type="info"
+          :closable="false"
+          class="alert"
+          data-testid="board-panel-explore-hint"
+        />
+        <el-alert v-if="panelError" :title="panelError" type="error" :closable="false" class="alert" data-testid="board-panel-error" />
+        <el-alert v-if="panelHint" :title="panelHint" type="success" :closable="false" class="alert" data-testid="board-panel-hint" />
+        <el-alert v-if="staminaNote" :title="staminaNote" type="warning" :closable="false" class="alert" data-testid="board-stamina-note" />
+
+        <div class="panel-actions">
+          <el-button
+            :type="mode === 'move' ? 'primary' : 'default'"
+            :disabled="!panelEnabled"
+            data-testid="board-move-button"
+            @click="setMode('move')"
+          >
+            移动
+          </el-button>
+          <el-button
+            :type="mode === 'item' ? 'primary' : 'default'"
+            :disabled="!combatOnlyEnabled"
+            data-testid="board-item-button"
+            @click="setMode('item')"
+          >
+            使用物品
+          </el-button>
+          <el-button
+            :type="mode === 'skill' ? 'primary' : 'default'"
+            :disabled="!combatOnlyEnabled"
+            data-testid="board-skill-button"
+            @click="setMode('skill')"
+          >
+            使用技能
+          </el-button>
+          <el-button
+            :type="mode === 'say' ? 'primary' : 'default'"
+            :disabled="!combatOnlyEnabled"
+            data-testid="board-say-button"
+            @click="setMode('say')"
+          >
+            对话
+          </el-button>
+        </div>
+
+        <!-- 移动：显示体力与可达格数量 -->
+        <div v-if="mode === 'move'" class="panel-body" data-testid="board-move-panel">
+          <el-descriptions :column="2" border size="small">
+            <el-descriptions-item label="剩余体力">
+              <span data-testid="board-stamina">{{ actorStamina === null ? '—' : actorStamina }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="可达格">
+              <span data-testid="board-reachable-count">{{ reachable.list.length }}</span>
+            </el-descriptions-item>
+          </el-descriptions>
+          <el-text size="small" type="info" class="note">
+            绿色菱形 = 本回合按剩余体力与地形消耗算出的可达格（前端 BFS，4 邻）。点一格执行移动；
+            进入建筑仍要经过出入口 ▲（后端 40909 / 40910 / 40911）。
+          </el-text>
+        </div>
+
+        <!-- 物品：只列行动者持有中的消耗品；目标默认只给邻格角色 -->
+        <div v-if="mode === 'item'" class="panel-body" data-testid="board-item-panel">
+          <el-select
+            v-model="selectedItemId"
+            :loading="itemsLoading"
+            placeholder="选一件消耗品（行动者持有中）"
+            class="w-full"
+            data-testid="board-item-select"
+          >
+            <el-option
+              v-for="item in itemOptions"
+              :key="item.characterItemId"
+              :label="`${item.itemName ?? item.itemId} × ${item.quantity ?? 1}`"
+              :value="item.characterItemId"
+            />
+          </el-select>
+          <el-select
+            v-model="selectedTargetId"
+            placeholder="选目标角色（只能对邻格使用）"
+            class="w-full"
+            data-testid="board-item-target"
+          >
+            <el-option
+              v-for="char in adjacentCharacters"
+              :key="char.campaignCharacterId"
+              :label="char.characterName ?? char.characterId"
+              :value="char.campaignCharacterId"
+            />
+          </el-select>
+          <el-button type="primary" :loading="acting" :disabled="!selectedItemId" data-testid="board-item-confirm" @click="doItemUse">
+            使用（算一次行动）
+          </el-button>
+          <el-text v-if="!itemsLoading && itemOptions.length === 0" size="small" type="info">
+            行动者身上没有「持有中」的消耗品。
+          </el-text>
+        </div>
+
+        <!-- 技能：只列已装配 -->
+        <div v-if="mode === 'skill'" class="panel-body" data-testid="board-skill-panel">
+          <el-select
+            v-model="selectedSkillId"
+            :loading="skillsLoading"
+            placeholder="选一个已装配技能"
+            class="w-full"
+            data-testid="board-skill-select"
+          >
+            <el-option
+              v-for="skill in skillOptions"
+              :key="skill.characterSkillId"
+              :label="skill.skillName ?? skill.skillId"
+              :value="skill.characterSkillId"
+            />
+          </el-select>
+          <el-select
+            v-model="selectedTargetId"
+            placeholder="选目标角色（只能对邻格使用）"
+            class="w-full"
+            data-testid="board-skill-target"
+          >
+            <el-option
+              v-for="char in adjacentCharacters"
+              :key="char.campaignCharacterId"
+              :label="char.characterName ?? char.characterId"
+              :value="char.campaignCharacterId"
+            />
+          </el-select>
+          <el-button type="primary" :loading="acting" :disabled="!selectedSkillId" data-testid="board-skill-confirm" @click="doSkillCast">
+            施放（算一次行动）
+          </el-button>
+          <el-text v-if="!skillsLoading && skillOptions.length === 0" size="small" type="info">
+            行动者没有「已装配」的技能。
+          </el-text>
+        </div>
+
+        <!-- 对话 SAY（§54.6） -->
+        <div v-if="mode === 'say'" class="panel-body" data-testid="board-say-panel">
+          <el-select
+            v-model="selectedTargetId"
+            clearable
+            placeholder="对话对象（可选，给了必须是邻格角色）"
+            class="w-full"
+            data-testid="board-say-target"
+          >
+            <el-option
+              v-for="char in adjacentCharacters"
+              :key="char.campaignCharacterId"
+              :label="char.characterName ?? char.characterId"
+              :value="char.campaignCharacterId"
+            />
+          </el-select>
+          <el-input
+            v-model="sayText"
+            type="textarea"
+            :rows="3"
+            maxlength="500"
+            show-word-limit
+            placeholder="说点什么（1~500 字；算一次行动，本场公开可见）"
+            data-testid="board-say-text"
+          />
+          <el-button type="primary" :loading="acting" data-testid="board-say-confirm" @click="doSay">
+            说出（算一次行动）
+          </el-button>
+        </div>
+
+        <!-- 角色状态 -->
+        <div class="panel-roster" data-testid="board-roster">
+          <div class="sub-title">
+            角色状态
+            <el-text size="small" type="info">（{{ visibleCharacterRows.length }}）</el-text>
+          </div>
+          <el-table :data="visibleCharacterRows" size="small" border data-testid="board-roster-table">
+            <el-table-column label="角色" min-width="120">
+              <template #default="{ row }">
+                <span :data-testid="row.isCurrent ? 'board-roster-current' : 'board-roster-name'">
+                  {{ row.characterName ?? row.characterId }}
+                </span>
+                <el-tag v-if="row.isMine" size="small" type="success" class="inline-tag">我的</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="类别" width="80">
+              <template #default="{ row }">{{ row.kindLabel }}</template>
+            </el-table-column>
+            <el-table-column label="位置" width="100">
+              <template #default="{ row }">{{ row.coordLabel }}</template>
+            </el-table-column>
+            <el-table-column label="战斗状态" width="100">
+              <template #default="{ row }">{{ row.combatLabel }}</template>
+            </el-table-column>
+            <el-table-column label="先手" width="70">
+              <template #default="{ row }">{{ row.initiativeLabel }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button
+                  v-if="!battle && row.canPlace"
+                  link
+                  type="primary"
+                  data-testid="board-roster-position"
+                  @click="openPosition(row)"
+                >
+                  站位
+                </el-button>
+                <el-text v-else size="small" type="info">—</el-text>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="这个战役还没有角色卡（店家在「战役角色卡」里放卡）" />
+            </template>
+          </el-table>
+        </div>
+      </el-card>
+    </div>
+
+    <!-- ---------------- 底部行动记录（§54.4 GET /actions） ---------------- -->
+    <el-card v-if="board" v-loading="actionsLoading" class="log-card">
+      <template #header>
+        <div class="card-head">
+          <span data-testid="board-action-log-title">行动记录</span>
+          <div class="card-head-right">
+            <el-text size="small" type="info" data-testid="board-action-count">{{ actionRows.length }} 条</el-text>
+            <el-button size="small" :loading="actionsLoading" :disabled="!battle" data-testid="board-action-refresh" @click="loadActions">
+              刷新
+            </el-button>
+          </div>
+        </div>
+      </template>
+
+      <div v-if="actionRows.length > 0" class="log-list" data-testid="board-action-log">
+        <div v-for="row in actionRows" :key="row.actionId" class="log-item" data-testid="board-action-row">
+          <div class="log-head">
+            <el-tag size="small" :style="dict.color('BATTLE_ACTION_TYPE', row.actionType) ? { backgroundColor: dict.color('BATTLE_ACTION_TYPE', row.actionType), borderColor: dict.color('BATTLE_ACTION_TYPE', row.actionType), color: '#fff' } : {}">
+              {{ row.typeLabel }}
+            </el-tag>
+            <span class="log-actor">{{ row.actorLabel }}</span>
+            <el-text v-if="row.targetLabel !== '—'" size="small" type="info">→ {{ row.targetLabel }}</el-text>
+            <el-text size="small" type="info">第 {{ row.roundNo ?? '—' }} 回合</el-text>
+            <el-text size="small" type="info" class="log-time">{{ row.timeLabel }}</el-text>
+          </div>
+          <div v-if="row.actionType === 'SAY'" class="log-say" data-testid="board-action-say">「{{ row.sayText ?? '' }}」</div>
+          <el-text v-else-if="row.detailLabel" size="small" class="log-detail">{{ row.detailLabel }}</el-text>
+          <el-text v-if="row.moveLabel" size="small" type="info" class="log-detail">{{ row.moveLabel }}</el-text>
+        </div>
+      </div>
+      <el-empty v-else :description="actionLogEmptyText" data-testid="board-action-log-empty" />
+    </el-card>
+
+    <!-- 站位弹窗（批次 26 组件原样复用） -->
+    <PositionDialog
+      v-model="positionVisible"
+      :character-id="positionTarget?.characterId ?? ''"
+      :character-name="positionTarget?.characterName ?? ''"
+    />
+  </div>
+</template>
+
+<style scoped>
+.workbench {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.title-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.title {
+  font-size: 17px;
+  font-weight: 600;
+}
+.head-actions {
+  display: inline-flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.turn-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--el-color-warning-light-9);
+  border: 1px solid var(--el-color-warning-light-5);
+}
+.turn-bar.is-explore {
+  background: var(--el-fill-color-light);
+  border-color: var(--el-border-color-light);
+}
+/**
+ * 「轮到我」：整条变绿 + 左侧一道粗绿边（只有**玩家模式**且当前行动者是我的卡时才亮）。
+ *
+ * 用 `theme-chalk` 的 success 色阶变量而不是写死色值：主题切换 / 深色模式下自动跟着走。
+ */
+.turn-bar.is-my-turn {
+  background: var(--el-color-success-light-9);
+  border-color: var(--el-color-success);
+  border-left: 4px solid var(--el-color-success);
+}
+/* 行动面板同样描一圈绿边，让"该我动了"在右侧也看得出来（不只看顶部） */
+.panel-card.is-my-turn {
+  border-color: var(--el-color-success);
+  box-shadow: 0 0 0 1px var(--el-color-success) inset;
+}
+.turn-main {
+  font-weight: 600;
+}
+.board-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  gap: 14px;
+  align-items: start;
+}
+@media (max-width: 1280px) {
+  .board-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.card-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.alert {
+  margin-bottom: 10px;
+}
+.panel-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.w-full {
+  width: 100%;
+}
+.note {
+  display: block;
+}
+.panel-roster {
+  margin-top: 6px;
+}
+.sub-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.inline-tag {
+  margin-left: 6px;
+}
+.explore-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow: auto;
+}
+.log-item {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.log-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.log-actor {
+  font-weight: 600;
+}
+.log-time {
+  margin-left: auto;
+}
+.log-say {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+}
+.log-detail {
+  display: block;
+  margin-top: 4px;
+}
+</style>

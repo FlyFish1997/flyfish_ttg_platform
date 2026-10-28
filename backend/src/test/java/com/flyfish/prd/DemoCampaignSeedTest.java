@@ -8,6 +8,8 @@ import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.demo.DemoDataSeeder;
 import com.flyfish.prd.item.ItemService;
 import com.flyfish.prd.map.MapService;
+import com.flyfish.prd.position.CharacterStaminaStore;
+import com.flyfish.prd.position.PositionService;
 import com.flyfish.prd.profession.ProfessionService;
 import com.flyfish.prd.race.RaceService;
 import com.flyfish.prd.scenario.ChapterService;
@@ -33,9 +35,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 它造的数据会落进库里，所以不能落在共享的 `target/it-db/api`。
  *
  * 判据分两层：
- * 1. **幂等**：跑两次种子后，战役 / 成员 / 场次 / 出勤 / 角色卡 / 战斗 / 物品归属都只有一份；
+ * 1. **幂等**：跑两次种子后，战役 / 成员 / 场次 / 出勤 / 角色卡 / 战斗 / 物品归属 / **两卡落位**
+ *    都只有一份；
  * 2. **老库补种**：把四件演示物品的 `creator_id` 清空、把演示战役整块删掉（= 批次 48 之前的
- *    演示库形态），再跑两次种子——物品归属补回、战役重建一次且不重复。
+ *    演示库形态），再跑两次种子——物品归属补回、战役重建一次且不重复、落位不叠加也不搬家。
+ *
+ * 批次 49（契约 §54）追加的判据：两张演示卡在演示地图上各有 1 条 `ON_MAP` 位置行、**不同格**、
+ * 坐标在地图范围内；以及**人工挪过的坐标再跑种子不得被搬回原格**（补位只补「没有位置」的卡）。
+ * 这一条是战役桌面的前置——桌面以地图为主，「严格回合 + 邻格」都读位置行。
  *
  * 战役的「已存在」判定必须并上历史（`listHistory`）：`listMine` 只返回未结束的战役，
  * 演示时若有人把这一团结束 / 取消了，只查 `listMine` 会按名找不到、重启又造一个。
@@ -101,9 +108,17 @@ class DemoCampaignSeedTest extends AbstractApiTest {
     @Autowired
     private BattleService battleService;
 
+    /** 批次 49（契约 §54）：演示种子的第 6 个依赖——两张演示卡的落位走 `PositionService`。 */
+    @Autowired
+    private PositionService positionService;
+
+    /** 批次 49：第 7 个依赖——补位后把那 1 点体力回满（升级路径没有「加参战者时回满」）。 */
+    @Autowired
+    private CharacterStaminaStore staminaStore;
+
     /**
      * 两次种子后：演示战役恰好 1 个且在途，成员 / 场次 / 出勤 / 角色卡 / 战斗都只有一份，
-     * 四件演示物品的创建者是演示店家。
+     * 两张演示卡在演示地图上各有 1 条 `ON_MAP` 位置行且不同格，四件演示物品的创建者是演示店家。
      */
     @Test
     void demoCampaignIsSeededIdempotently() {
@@ -223,6 +238,86 @@ class DemoCampaignSeedTest extends AbstractApiTest {
         assertThat(demoItemsOwnedByCount(shopId))
                 .as("四件演示物品都由演示店家创建").isEqualTo(DEMO_ITEM_NAMES.size());
 
+        // ---------- 批次 49（契约 §54）：两张演示卡在演示地图上各有 1 条 ON_MAP，且不同格 ----------
+        // 战役桌面以地图为主，「严格回合 + 邻格」都读位置行——没有落位就一动不能动。
+        String demoMapId = jdbc.queryForObject(
+                "select map_id from public.t_map where map_name = ?",
+                String.class, DemoDataSeeder.DEMO_MAP_NAME);
+        assertThat(demoMapId).as("演示地图「%s」应当存在", DemoDataSeeder.DEMO_MAP_NAME).isNotBlank();
+
+        String npcCardId = demoCardId(shopId, "NPC", DemoDataSeeder.DEMO_NPC_CARD_NAME);
+        String playerCardId = demoCardId(playerId, "PLAYER", DemoDataSeeder.DEMO_PLAYER_CARD_NAME);
+
+        assertThat(onMapPositionCount(npcCardId, demoMapId))
+                .as("NPC 卡「演示·守塔人」在演示地图上恰好 1 条 ON_MAP 位置行（重复种子不叠加）")
+                .isEqualTo(1);
+        assertThat(onMapPositionCount(playerCardId, demoMapId))
+                .as("玩家卡「演示·调查员」在演示地图上恰好 1 条 ON_MAP 位置行（重复种子不叠加）")
+                .isEqualTo(1);
+        assertThat(cellKeyOf(npcCardId, demoMapId))
+                .as("两张演示卡必须落在不同格（同格会撞 place 的 40913）")
+                .isNotEqualTo(cellKeyOf(playerCardId, demoMapId));
+
+        // 补位后体力必须是满的：`place` 进格按 §16.4 扣 move_cost，而升级路径（老演示库）
+        // 没有「加参战者时回满」那一步；战役桌面按体力算可达格，少 1 点会让演示算错（P3）。
+        assertThat(jdbc.queryForObject(
+                "select stamina_point from public.t_character where character_id = ?",
+                Integer.class, npcCardId))
+                .as("NPC 卡补位后体力已回满（等于上限）")
+                .isEqualTo(jdbc.queryForObject(
+                        "select max_stamina_point from public.t_character where character_id = ?",
+                        Integer.class, npcCardId));
+        assertThat(jdbc.queryForObject(
+                "select stamina_point from public.t_character where character_id = ?",
+                Integer.class, playerCardId))
+                .as("玩家卡补位后体力已回满（等于上限）")
+                .isEqualTo(jdbc.queryForObject(
+                        "select max_stamina_point from public.t_character where character_id = ?",
+                        Integer.class, playerCardId));
+
+        // 坐标必须在 rowCount × colCount 之内（契约 §54.5：桌面按 rowCount × colCount 画）
+        int rowCount = jdbc.queryForObject(
+                "select row_count from public.t_map where map_id = ?", Integer.class, demoMapId);
+        int colCount = jdbc.queryForObject(
+                "select col_count from public.t_map where map_id = ?", Integer.class, demoMapId);
+        assertThat(rowNoOf(npcCardId, demoMapId)).as("NPC 行号落在地图内").isBetween(0, rowCount - 1);
+        assertThat(colNoOf(npcCardId, demoMapId)).as("NPC 列号落在地图内").isBetween(0, colCount - 1);
+        assertThat(rowNoOf(playerCardId, demoMapId)).as("玩家卡行号落在地图内")
+                .isBetween(0, rowCount - 1);
+        assertThat(colNoOf(playerCardId, demoMapId)).as("玩家卡列号落在地图内")
+                .isBetween(0, colCount - 1);
+
+        // ---------- 幂等：人工挪过的坐标，再跑种子不得被搬回原格 ----------
+        // 演示里用户会把角色走开；补位只补「没有位置」的卡，不能把人的操作撤掉。
+        int seededPlayerRowNo = rowNoOf(playerCardId, demoMapId);
+        int seededPlayerColNo = colNoOf(playerCardId, demoMapId);
+        int seededNpcRowNo = rowNoOf(npcCardId, demoMapId);
+        // 换到另一行：既与种子坐标不同，也不会撞上 NPC 那一行（NPC 行 ≠ 2 时取 2，否则取 0）
+        int movedRowNo = seededNpcRowNo == 2 ? 0 : 2;
+        assertThat(movedRowNo).as("前置：挪动后的行号必须在地图内且与种子坐标不同")
+                .isBetween(0, rowCount - 1)
+                .isNotEqualTo(seededPlayerRowNo);
+        jdbc.update("update public.t_character_position set row_no = ?, col_no = ?"
+                        + " where character_id = ? and map_id = ?",
+                movedRowNo, seededPlayerColNo, playerCardId, demoMapId);
+
+        demoDataSeeder().run(null);
+
+        assertThat(rowNoOf(playerCardId, demoMapId))
+                .as("已有 ON_MAP 行的卡不被重新落位：人工挪过的行号必须保持原样")
+                .isEqualTo(movedRowNo);
+        assertThat(colNoOf(playerCardId, demoMapId))
+                .as("已有 ON_MAP 行的卡不被重新落位：人工挪过的列号必须保持原样")
+                .isEqualTo(seededPlayerColNo);
+        assertThat(onMapPositionCount(playerCardId, demoMapId))
+                .as("补位幂等：人工挪动之后再跑种子仍只有 1 条 ON_MAP 行")
+                .isEqualTo(1);
+
+        // 收尾还原：把玩家卡放回种子坐标，免得同库其它用例看到「被挪过的玩家卡」
+        jdbc.update("update public.t_character_position set row_no = ?, col_no = ?"
+                        + " where character_id = ? and map_id = ?",
+                seededPlayerRowNo, seededPlayerColNo, playerCardId, demoMapId);
+
         // 两次种子都只造一份：再数一遍战役名
         assertThat(jdbc.queryForObject(
                 "select count(*) from public.t_campaign where campaign_name = ?",
@@ -290,6 +385,22 @@ class DemoCampaignSeedTest extends AbstractApiTest {
                         + "join public.t_battle b on b.battle_id = p.battle_id where b.campaign_id = ?",
                 Integer.class, campaignId)).as("重建的战斗同样有 2 名参战者").isEqualTo(2);
 
+        // ---------- 批次 49（契约 §54）：重建战役不得把演示卡的落位搬家或叠加 ----------
+        // 位置行的幂等键是「角色 + 地图」，**与战役无关**：删战役不会删位置行，
+        // 而补位那一步见「已有 ON_MAP 行」就跳过 → 行数仍是各 1，坐标也一字不动。
+        String demoMapId = jdbc.queryForObject(
+                "select map_id from public.t_map where map_name = ?",
+                String.class, DemoDataSeeder.DEMO_MAP_NAME);
+        String npcCardId = demoCardId(shopId, "NPC", DemoDataSeeder.DEMO_NPC_CARD_NAME);
+        String playerCardId = demoCardId(demoUserId(DemoDataSeeder.PLAYER_LOGIN), "PLAYER",
+                DemoDataSeeder.DEMO_PLAYER_CARD_NAME);
+        assertThat(onMapPositionCount(npcCardId, demoMapId))
+                .as("重建战役后 NPC 卡仍恰好 1 条 ON_MAP 行（补位不叠加）").isEqualTo(1);
+        assertThat(onMapPositionCount(playerCardId, demoMapId))
+                .as("重建战役后玩家卡仍恰好 1 条 ON_MAP 行（补位不叠加）").isEqualTo(1);
+        assertThat(cellKeyOf(npcCardId, demoMapId))
+                .as("重建战役不搬动已有落位：两张卡仍在不同格").isNotEqualTo(cellKeyOf(playerCardId, demoMapId));
+
         // ---------- 再验 `listHistory` 分支：战役被演示用户结束 / 取消后，重启不得再建第二个 ----------
         // 幂等「按名判存在」不能只看 listMine（它只返回未结束的战役）——这一小段就是那个分支的判据。
         jdbc.update("update public.t_campaign set status = 'COMPLETED', end_date = current_date"
@@ -320,7 +431,47 @@ class DemoCampaignSeedTest extends AbstractApiTest {
         return new DemoDataSeeder(userRepository, userService, scenarioService, chapterService,
                 bookshelfService, shareService, itemService, raceService, professionService,
                 shopGroupService, warehouseService, campaignService, mapService, characterService,
-                campaignCharacterService, battleService);
+                campaignCharacterService, battleService, positionService, staminaStore);
+    }
+
+    /**
+     * 演示卡在库里的 `character_id`——**按「卡主 + 类别 + 名字」**取，与种子器的幂等键同一套口径。
+     *
+     * 不写死 id：种子器保证的是「名字唯一」，不是「id 固定」。
+     */
+    private String demoCardId(String ownerUserId, String kind, String characterName) {
+        List<String> ids = jdbc.queryForList(
+                "select character_id from public.t_character"
+                        + " where user_id = ? and character_kind = ? and character_name = ?",
+                String.class, ownerUserId, kind, characterName);
+        assertThat(ids).as("演示卡「%s」应当恰好存在一张（卡主 %s / 类别 %s）",
+                characterName, ownerUserId, kind).hasSize(1);
+        return ids.get(0);
+    }
+
+    /** 这张卡在这张图上是不是**恰好 1 条 `ON_MAP` 行**（唯一索引保证至多 1 行，这里仍按状态筛）。 */
+    private int onMapPositionCount(String characterId, String mapId) {
+        return jdbc.queryForObject(
+                "select count(*) from public.t_character_position"
+                        + " where character_id = ? and map_id = ? and status = 'ON_MAP'",
+                Integer.class, characterId, mapId);
+    }
+
+    /** 「行-列」组成的稳定字符串，用来做"不同格"的比较（AssertJ 对 `int[]` 的相等断言不直观）。 */
+    private String cellKeyOf(String characterId, String mapId) {
+        return rowNoOf(characterId, mapId) + "," + colNoOf(characterId, mapId);
+    }
+
+    private int rowNoOf(String characterId, String mapId) {
+        return jdbc.queryForObject(
+                "select row_no from public.t_character_position where character_id = ? and map_id = ?",
+                Integer.class, characterId, mapId);
+    }
+
+    private int colNoOf(String characterId, String mapId) {
+        return jdbc.queryForObject(
+                "select col_no from public.t_character_position where character_id = ? and map_id = ?",
+                Integer.class, characterId, mapId);
     }
 
     private String demoUserId(String loginName) {

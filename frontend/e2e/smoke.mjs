@@ -728,7 +728,8 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
 
   // ① 拉 demo_player 进团（判据 4 的「带卡进团」要用到这个成员身份），
   //    并给这个战役放一张「在用」的 NPC 卡（判据 2 那张卡放的是判据 1 的战役，不是这个）
-  await page.goto(`${BASE}/campaigns/${battleCampaignId}`, { waitUntil: 'domcontentloaded' })
+  // 批次 49（§54.10）：拉人弹窗在**管理页**（`/campaigns/{id}/manage`），`/campaigns/{id}` 已是战役桌面
+  await page.goto(`${BASE}/campaigns/${battleCampaignId}/manage`, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('[data-testid="enter-campaign-characters"]', { timeout: 15000 })
   await page.getByRole('button', { name: '拉人进战役' }).click()
   const addDialog = page.locator('.el-dialog').filter({ hasText: '拉人进战役' }).first()
@@ -3679,7 +3680,8 @@ await check('批次21：账号管理与战役成员页显示响应里的 32 位 
     `把演示玩家拉进战役失败：${addedMember.status}/${JSON.stringify(addedMember.body)}`
   )
 
-  await page.goto(`${BASE}/campaigns/${b21CampaignId}`, { waitUntil: 'domcontentloaded' })
+  // 批次 49（§54.10）：成员表在**管理页**
+  await page.goto(`${BASE}/campaigns/${b21CampaignId}/manage`, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('[data-testid="campaign-member-user-id"]', { timeout: 15000 })
   const memberRow = page.locator('.el-table__row').filter({ hasText: '演示玩家' }).first()
   await memberRow.waitFor({ state: 'visible', timeout: 15000 })
@@ -4725,7 +4727,8 @@ await check(
     )
 
     // ---------- ② 战役详情 → 成员 tab → 该玩家行「仓库」按钮 → 弹窗摘要 ----------
-    await page.goto(`${BASE}/campaigns/${e2eCampaignId}`, { waitUntil: 'domcontentloaded' })
+    // 批次 49（§54.10）：成员行在**管理页**
+    await page.goto(`${BASE}/campaigns/${e2eCampaignId}/manage`, { waitUntil: 'domcontentloaded' })
     await page.waitForSelector('.el-table__row', { timeout: 15000 })
     const memberRow = page.locator('.el-table__row').filter({ hasText: targetNickname }).first()
     await memberRow.waitFor({ state: 'visible', timeout: 15000 })
@@ -14248,7 +14251,8 @@ await check(
     )
 
     // ---------- ④ 战役详情「AI 托管」配置弹窗：开关打开 + 6 个内容类别都渲染出来，保存即整体替换 ----------
-    await page.goto(`${BASE}/campaigns/${b39.campaignId}`, { waitUntil: 'domcontentloaded' })
+    // 批次 49（§54.10）：「AI 托管」与「待审队列」入口在**管理页**
+    await page.goto(`${BASE}/campaigns/${b39.campaignId}/manage`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="campaign-ai-config"]').waitFor({ state: 'visible', timeout: 20000 })
     await page.locator('[data-testid="campaign-ai-config"]').click()
     const configDialog = page.locator('[data-testid="ai-config-dialog"]')
@@ -15720,7 +15724,8 @@ await check(
       const stubCallsBefore = aiStub.requests.length
 
       // ---------- ② 界面：AI 托管弹窗 → 开托管 + 开自动轮转（间隔 1 秒）→ 保存（整体替换）----------
-      await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+      // 批次 49（§54.10）：「AI 托管」入口在**管理页**
+      await page.goto(`${BASE}/campaigns/${campaignId}/manage`, { waitUntil: 'domcontentloaded' })
       await page.locator('[data-testid="campaign-ai-config"]').waitFor({ state: 'visible', timeout: 20000 })
       await page.locator('[data-testid="campaign-ai-config"]').click()
       const configDialog = page.locator('[data-testid="ai-config-dialog"]')
@@ -15902,7 +15907,8 @@ await check(
       await banner.waitFor({ state: 'hidden', timeout: 20000 })
 
       // 收尾：关掉自动轮转（经弹窗保存），避免残留轮转影响后续条目 / 重复运行（§51.7 末条）
-      await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+      // 批次 49（§54.10）：「AI 托管」入口在**管理页**
+      await page.goto(`${BASE}/campaigns/${campaignId}/manage`, { waitUntil: 'domcontentloaded' })
       await page.locator('[data-testid="campaign-ai-config"]').waitFor({ state: 'visible', timeout: 20000 })
       await page.locator('[data-testid="campaign-ai-config"]').click()
       const closeDialog = page.locator('[data-testid="ai-config-dialog"]')
@@ -16707,10 +16713,11 @@ await check('批次48：演示在途战役「迷雾灯塔·在途团」进行中
     )}`
   )
 
-  await b48CampaignRow.locator('button', { hasText: '详情' }).first().click()
-  await page.waitForURL(/\/campaigns\/[^/]+$/, { timeout: 15000 })
+  // 批次 49（§54.10）：状态 / 场次页签 / 战斗入口都在**管理页**；`/campaigns/{id}` 已是战役桌面
+  await b48CampaignRow.locator('[data-testid="campaign-manage-button"]').first().click()
+  await page.waitForURL(/\/campaigns\/[^/]+\/manage$/, { timeout: 15000 })
   const b48CampaignId = new URL(page.url()).pathname.split('/')[2]
-  must(!!b48CampaignId, `没从详情页 URL 拿到 campaignId：${page.url()}`)
+  must(!!b48CampaignId, `没从管理页 URL 拿到 campaignId：${page.url()}`)
   await page.waitForSelector('[data-testid="enter-campaign-battles"]', { timeout: 15000 })
 
   // 接口真值：状态 ONGOING（演示种子 §53.6 第 1 行）
@@ -16780,6 +16787,474 @@ await check('批次48：演示在途战役「迷雾灯塔·在途团」进行中
   await page.screenshot({ path: path.join(OUT, '82-demo-ongoing-campaign.png') })
   const errs = pageErrors.slice(errBefore)
   must(errs.length === 0, `演示在途战役这条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
+// =====================================================================================
+// 批次 49（契约 §54）：第 83 / 84 / 85 条
+//
+// 83（战役桌面渲染）：/campaigns/{id} 就是战役桌面 —— 2.5D 等距 canvas 画出来、行列数与
+//   /board 接口一致、棋子数 = 接口里「有位置的角色」数、图例在、无未捕获异常。
+// 84（回合条）：顶部条给出「第 N 回合 · 轮到谁」，与 /board 的 battle.roundNo /
+//   currentActorParticipantId 一致；行动流水 GET /battles/{id}/actions 可读（每项带 sayText）。
+// 85（可达格 + 对话/行动记录）：点「移动」→ 可达格数与画布一致、体力读得到时必须 > 0；
+//   点「对话」发一次 SAY → 底部行动记录出现这句台词（§54.6）。
+//
+// ⚠️ 三条都跑在**演示在途战役**上（幂等键 §53.6）：它自带 1 场进行中战斗 + 2 张有位置的卡
+//   （批次 49 demo-board 补位）。**不新建战役 / 战斗**——第 82 条断言该战役恰好 1 场 ONGOING 战斗，
+//   在这里再造一场会让它变红（同一条链路两个真源就一定会互相拆台）。
+// =====================================================================================
+
+/** 读战役桌面聚合（服务端真值；三条判据共用）。 */
+async function b49Board(campaignId) {
+  const resp = await apiProbe(page, `/api/campaigns/${campaignId}/board`, 'GET')
+  must(
+    resp.status === 200 && resp.body?.code === 0,
+    `读战役桌面聚合失败（GET /api/campaigns/{id}/board，§54.5）：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  return resp.body.data
+}
+
+/** 从战役列表点「详情」进演示战役的**桌面**（`/campaigns/{id}`），返回 campaignId。 */
+async function b49OpenDemoBoard() {
+  await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
+  const row = page.locator('.el-table__row').filter({ hasText: B48_DEMO_CAMPAIGN_NAME }).first()
+  await row.waitFor({ state: 'visible', timeout: 15000 })
+  await row.locator('button', { hasText: '详情' }).first().click()
+  await page.waitForURL(/\/campaigns\/[^/]+$/, { timeout: 15000 })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
+  return new URL(page.url()).pathname.split('/')[2]
+}
+
+/**
+ * 画布暴露的几何 / 计数（`data-*`，批次 49 给冒烟用的只读标尺）。
+ *
+ * `painted` 是「真的画了东西」的证据：**按画布自己公布的等距投影参数**算出 (0,0) 格菱形中心，
+ * 取那一点的后备像素——既要不透明、也不能还是画布底色。
+ *
+ * 为什么不用「画布正中间那一像素」：那一点落在哪个菱形上取决于图的行列比（200×200 与 6×8
+ * 完全落在不同位置），按公式取格心才是确定的（`screenX = originX + (col - row) * halfW`）。
+ */
+async function b49CanvasStats(target) {
+  return target.evaluate(() => {
+    const canvas = document.querySelector('[data-testid="campaign-board-canvas"]')
+    if (!canvas) {
+      return null
+    }
+    const halfW = Number(canvas.dataset.halfW)
+    const halfH = Number(canvas.dataset.halfH)
+    const originX = Number(canvas.dataset.originX)
+    const originY = Number(canvas.dataset.originY)
+    const logicalW = Number(canvas.dataset.logicalWidth)
+    const logicalH = Number(canvas.dataset.logicalHeight)
+    const ctx = canvas.getContext('2d')
+    let painted = false
+    let sampled = null
+    if (ctx && canvas.width > 0 && canvas.height > 0 && logicalW > 0 && logicalH > 0) {
+      // 逻辑坐标（与组件 centerOf 同一公式）→ 后备像素
+      const centerX = originX + (0 - 0) * halfW
+      const centerY = originY + (0 + 0) * halfH + halfH
+      const px = Math.min(canvas.width - 1, Math.max(0, Math.round((centerX * canvas.width) / logicalW)))
+      const py = Math.min(canvas.height - 1, Math.max(0, Math.round((centerY * canvas.height) / logicalH)))
+      const data = ctx.getImageData(px, py, 1, 1).data
+      // 画布底色是 #f4f6fa（组件里的 CANVAS_BG）；地面 / 高亮 / 描边都不该是它
+      painted = data[3] > 0 && !(data[0] === 244 && data[1] === 246 && data[2] === 250)
+      sampled = { px, py, rgba: [data[0], data[1], data[2], data[3]] }
+    }
+    return {
+      rows: Number(canvas.dataset.rowCount),
+      cols: Number(canvas.dataset.colCount),
+      halfW,
+      halfH,
+      tokens: Number(canvas.dataset.tokenCount),
+      reachable: Number(canvas.dataset.reachableCount),
+      scale: Number(canvas.dataset.scale),
+      width: canvas.width,
+      height: canvas.height,
+      sampled,
+      painted
+    }
+  })
+}
+
+// ---------- 第 83 条（§54.10：战役桌面 = 2.5D 等距 canvas + 全部角色棋子） ----------
+await check('批次49：战役桌面渲染——/campaigns/{id} 是等距 canvas，行列/棋子数与 /board 一致（§54.5 / §54.10）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  const b49CampaignId = await b49OpenDemoBoard()
+  const boardView = await b49Board(b49CampaignId)
+
+  // ① 顶部条：战役名来自聚合响应（不是前端猜的）
+  const shownName = (await page.locator('[data-testid="board-campaign-name"]').innerText()).trim()
+  must(shownName.includes(B48_DEMO_CAMPAIGN_NAME), `桌面顶部应显示战役名「${B48_DEMO_CAMPAIGN_NAME}」：实际「${shownName}」`)
+
+  // ② 地图：这一章必须有图，否则桌面走的是「这一节还没有地图」空态（§54.10 末条）
+  must(
+    !!boardView.mapId && Number(boardView.rowCount) > 0 && Number(boardView.colCount) > 0,
+    `演示战役的最新进度章节应有地图（§54.5）：实际 mapId=${JSON.stringify(boardView.mapId)}、` +
+      `rowCount=${boardView.rowCount}、colCount=${boardView.colCount}；进度章节=${JSON.stringify(
+        boardView.progressChapterName
+      )}`
+  )
+  await page.locator('[data-testid="campaign-board-canvas"]').waitFor({ state: 'visible', timeout: 20000 })
+
+  const stats = await b49CanvasStats(page)
+  must(!!stats, '找不到战役桌面画布（[data-testid="campaign-board-canvas"]）')
+  must(
+    stats.rows === Number(boardView.rowCount) && stats.cols === Number(boardView.colCount),
+    `画布行列应与 /board 一致：接口 ${boardView.rowCount}×${boardView.colCount}，画布 ${stats.rows}×${stats.cols}`
+  )
+  must(
+    stats.halfW >= 4 && stats.width > 0 && stats.height > 0,
+    `等距画布应有有效尺寸（halfW ≥ 4、后备像素 > 0）：实际 ${JSON.stringify(stats)}`
+  )
+  must(
+    stats.painted,
+    `等距地图没有真的画出来：(0,0) 格菱形中心仍是画布底色（采样 ${JSON.stringify(stats.sampled)}）`
+  )
+
+  // ③ 棋子：**接口里「有位置的角色」全部画出来**（用户口径：NPC 与玩家角色都在图上）
+  const positioned = (boardView.characters ?? []).filter((c) => c.rowNo !== null && c.colNo !== null)
+  must(
+    positioned.length >= 2,
+    `演示战役应有 ≥ 2 张已放位的角色卡（批次 49 demo-board 补位）：实际 ${JSON.stringify(
+      (boardView.characters ?? []).map((c) => ({ name: c.characterName, row: c.rowNo, col: c.colNo }))
+    )}`
+  )
+  must(
+    stats.tokens === positioned.length,
+    `画布棋子数应等于「有位置的角色」数：接口 ${positioned.length} 张，画布 ${stats.tokens} 枚`
+  )
+
+  // ④ 图例在（画布是 canvas，逐格可读性靠图例说明）
+  must(
+    await page.locator('[data-testid="campaign-board-legend"]').isVisible(),
+    '战役桌面应有图例（[data-testid="campaign-board-legend"]）'
+  )
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `战役桌面渲染不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '83-campaign-board.png') })
+})
+
+// ---------- 第 84 条（§54.3 / §54.4：回合条 + 行动流水读口） ----------
+await check('批次49：回合条给出「第 N 回合 · 轮到谁」且与 /board 一致，行动流水 GET /battles/{id}/actions 可读（§54.3 / §54.4）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  const b49CampaignId = await b49OpenDemoBoard()
+  const boardView = await b49Board(b49CampaignId)
+  must(!!boardView.battle, `演示战役应有 1 场进行中战斗（§53.6 演示种子）；${B48_DEMO_CAMPAIGN_NAME} 现在没有进行中战斗`)
+
+  // ① 回合条：第 N 回合（数字必须等于 /board 的 roundNo，不能是占位「—」）
+  const roundText = (await page.locator('[data-testid="board-round-text"]').innerText()).replace(/\s+/g, ' ').trim()
+  must(
+    roundText.includes(`第 ${boardView.battle.roundNo} 回合`),
+    `回合条应显示「第 ${boardView.battle.roundNo} 回合」：实际「${roundText}」`
+  )
+
+  // ② 轮到谁：有当前行动者时，回合条 / 行动者标签 / 面板标题三处都要指向它
+  const actorId = boardView.battle.currentActorParticipantId
+  if (actorId) {
+    const actor = (boardView.battle.participants ?? []).find((p) => p.participantId === actorId)
+    must(
+      !!actor,
+      `当前行动者 ${actorId} 应在参战者列表里（§54.5）：实际 ${JSON.stringify(
+        (boardView.battle.participants ?? []).map((p) => p.participantId)
+      )}`
+    )
+    const actorName = actor.characterName ?? actor.campaignCharacterId
+    must(roundText.includes('轮到'), `有当前行动者时回合条应写「轮到：…」：实际「${roundText}」`)
+    must(roundText.includes(actorName), `回合条里的行动者应是「${actorName}」：实际「${roundText}」`)
+    const actorTag = (await page.locator('[data-testid="board-current-actor"]').innerText()).replace(/\s+/g, ' ')
+    must(actorTag.includes(actorName), `「当前行动者」标签应是「${actorName}」：实际「${actorTag}」`)
+    // 面板顶部也要指出操作的是谁（否则多角色战役里容易点错人）
+    const panelActor = (await page.locator('[data-testid="board-panel-actor"]').innerText()).trim()
+    must(panelActor.includes(actorName), `行动面板应显示当前行动者「${actorName}」：实际「${panelActor}」`)
+  } else {
+    // 先手未结算 / 全员已行动：界面必须明说原因，不能空着
+    must(
+      /未结算|已全部行动|未轮到/.test(roundText),
+      `没有当前行动者时回合条要说明原因（先手未结算 / 已全部行动）：实际「${roundText}」`
+    )
+  }
+
+  // ③ 行动流水读口（§54.4 第 1 个新端点）：可见者能读、形状是数组、每项带 sayText
+  const actionsPath = `/api/battles/${boardView.battle.battleId}/actions`
+  const actionsResp = await apiProbe(page, actionsPath, 'GET')
+  must(
+    actionsResp.status === 200 && actionsResp.body?.code === 0,
+    `读行动流水失败（${actionsPath}）：${actionsResp.status}/${JSON.stringify(actionsResp.body)}`
+  )
+  const actions = actionsResp.body.data ?? []
+  must(Array.isArray(actions), `行动流水应是数组（BattleActionView[]）：实际 ${JSON.stringify(actions)}`)
+  for (const a of actions) {
+    must(
+      Object.prototype.hasOwnProperty.call(a, 'sayText'),
+      `每条行动都应带 sayText 字段（§54.6：非 SAY 为 null）：实际 ${JSON.stringify(a)}`
+    )
+  }
+  // 页面底部行动记录条数与接口一致（同一真源）
+  const countText = (await page.locator('[data-testid="board-action-count"]').innerText()).trim()
+  must(
+    countText.startsWith(String(actions.length)),
+    `行动记录条数应与接口一致（${actions.length} 条）：实际「${countText}」`
+  )
+
+  // ④ 「轮到我」强提示（批次 49 交付期，Lead 要求）：**店家侧恒不亮**——
+  //    店家任何时候都能替本战役的 NPC 行动，恒亮就等于不亮；这个提示只对玩家有意义。
+  const shopMyTurn = await page.locator('[data-testid="board-turn-bar"]').getAttribute('data-my-turn')
+  must(
+    shopMyTurn === '0',
+    `店家视角 data-my-turn 必须是 0（「轮到你了」只对玩家亮）：实际 ${JSON.stringify(shopMyTurn)}`
+  )
+  must(
+    (await page.locator('[data-testid="board-my-turn"]').count()) === 0,
+    '店家视角不该出现「轮到你了，请行动」标签'
+  )
+
+  // ⑤ 玩家侧：新开 context（与「权限分离」那条同写法）→ /my-campaigns → 「战役桌面」
+  const myTurnSession = await b35NewSession('玩家桌面')
+  try {
+    await loginOn(myTurnSession.page, PLAYER_USER, PLAYER_USER_PASSWORD)
+    const meProbe = await apiProbe(myTurnSession.page, '/api/users/me', 'GET')
+    const myUserId = meProbe.body?.data?.userId ?? ''
+    must(!!myUserId, `读不到玩家账号的 userId：${JSON.stringify(meProbe.body)}`)
+
+    await myTurnSession.page.goto(`${BASE}/my-campaigns`, { waitUntil: 'domcontentloaded' })
+    const myRow = myTurnSession.page
+      .locator('.el-table__row')
+      .filter({ hasText: B48_DEMO_CAMPAIGN_NAME })
+      .first()
+    await myRow.waitFor({ state: 'visible', timeout: 20000 })
+    await myRow.locator('[data-testid="my-campaign-board"]').click()
+    await myTurnSession.page.waitForURL(/\/my-campaigns\/[^/]+$/, { timeout: 20000 })
+    await myTurnSession.page
+      .locator('[data-testid="campaign-workbench"]')
+      .waitFor({ state: 'visible', timeout: 20000 })
+
+    // 玩家视角的 /board（同一战役）——用玩家会话读，别用店家那份缓存
+    const playerBoardResp = await apiProbe(
+      myTurnSession.page,
+      `/api/campaigns/${b49CampaignId}/board`,
+      'GET'
+    )
+    must(
+      playerBoardResp.status === 200 && playerBoardResp.body?.code === 0,
+      `玩家应能读战役桌面聚合（§54.4：在团玩家可见）：${playerBoardResp.status}/${JSON.stringify(
+        playerBoardResp.body
+      )}`
+    )
+    const playerBoard = playerBoardResp.body.data
+    const playerActorId = playerBoard.battle?.currentActorParticipantId ?? null
+    const playerActor = (playerBoard.battle?.participants ?? []).find(
+      (p) => p.participantId === playerActorId
+    )
+    const expectMyTurn = !!playerActor && playerActor.ownerUserId === myUserId
+
+    const playerMyTurn = await myTurnSession.page
+      .locator('[data-testid="board-turn-bar"]')
+      .getAttribute('data-my-turn')
+    must(
+      playerMyTurn === (expectMyTurn ? '1' : '0'),
+      `玩家视角 data-my-turn 应等于「当前行动者是不是我的卡」（期望 ${expectMyTurn ? '1' : '0'}）：` +
+        `实际 ${JSON.stringify(playerMyTurn)}；当前行动者=${JSON.stringify(playerActor)}`
+    )
+
+    if (expectMyTurn) {
+      // 顶部条变绿（类名是稳定证据，颜色本身靠 CSS 变量，不写死色值断言）
+      const barClass = (await myTurnSession.page.locator('[data-testid="board-turn-bar"]').getAttribute('class')) ?? ''
+      must(
+        barClass.includes('is-my-turn'),
+        `轮到我时顶部回合条应带 is-my-turn（变绿）：实际 class=${JSON.stringify(barClass)}`
+      )
+      // 三处可见证据：回合条标签 / 面板标题标签 / 面板 success 提示
+      await myTurnSession.page
+        .locator('[data-testid="board-my-turn"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      const myTurnText = (
+        await myTurnSession.page.locator('[data-testid="board-my-turn"]').innerText()
+      ).trim()
+      must(myTurnText.includes('轮到你了'), `回合条标签应写「轮到你了」：实际「${myTurnText}」`)
+      await myTurnSession.page
+        .locator('[data-testid="board-panel-my-turn"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      await myTurnSession.page
+        .locator('[data-testid="board-my-turn-alert"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      // 轮到我 = 行动面板可用（这一条把"提示"和"真能点"绑在一起，避免只亮不让点）
+      must(
+        await myTurnSession.page.locator('[data-testid="board-move-button"]').isEnabled(),
+        '轮到我时「移动」按钮必须可用（提示亮着却点不了就是假提示）'
+      )
+    } else {
+      // 不是我的回合：提示不能亮，且面板要说明「还没轮到你」
+      must(
+        (await myTurnSession.page.locator('[data-testid="board-my-turn"]').count()) === 0,
+        `没轮到我时不该出现「轮到你了」标签（当前行动者=${JSON.stringify(playerActor)}）`
+      )
+      await myTurnSession.page
+        .locator('[data-testid="board-panel-blocked"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+    }
+
+    const playerErrs = myTurnSession.errors
+    must(playerErrs.length === 0, `玩家桌面这条链路不该有未捕获异常：${playerErrs.join(' | ')}`)
+    await myTurnSession.page.screenshot({ path: path.join(OUT, '84b-player-my-turn.png') })
+  } finally {
+    await myTurnSession.context.close()
+  }
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `回合条 / 行动流水这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '84-board-turn-bar.png') })
+})
+
+// ---------- 第 85 条（§54.7 可达格 + §54.6 SAY 落进行动记录） ----------
+await check('批次49：点「移动」高亮可达格（按体力与地形消耗）→ 点「对话」发 SAY → 行动记录出现这句台词（§54.6 / §54.7 / §54.10）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  const b49CampaignId = await b49OpenDemoBoard()
+  const boardView = await b49Board(b49CampaignId)
+  must(!!boardView.battle, `演示战役应有 1 场进行中战斗（§53.6）；实际 ${JSON.stringify(boardView.battle)}`)
+
+  const actorId = boardView.battle.currentActorParticipantId
+  must(
+    !!actorId,
+    '这条判据需要在「有当前行动者」时跑（§54.3 严格回合）；现在 currentActorParticipantId 为空——' +
+      '说明先手未结算或本回合已全员行动（先手由演示种子结算，§53.6）'
+  )
+  const participant = (boardView.battle.participants ?? []).find((p) => p.participantId === actorId)
+  const actorChar = (boardView.characters ?? []).find(
+    (c) => c.campaignCharacterId === participant.campaignCharacterId
+  )
+  must(!!actorChar, `当前行动者应能对上战役角色卡（§54.5）：${JSON.stringify(participant)}`)
+
+  // ---------- ① 点「移动」→ 可达格 ----------
+  // 体力来源（批次 49 交付期，Lead 已批准）：**/board 优先**——它的 characters[] 与
+  // battle.participants[] 都带 staminaPoint，所以**店家视角也能算可达格**（哪怕当前行动者是
+  // 玩家卡；位置接口只给卡主，以前那条路径下店家永远没有高亮）。
+  // 兜底仍是 GET /characters/{id}/position（只有卡主能读）。
+  const boardStamina =
+    participant.staminaPoint !== undefined ? participant.staminaPoint : actorChar.staminaPoint
+  const posPath = `/api/characters/${actorChar.characterId}/position?mapId=${encodeURIComponent(boardView.mapId)}`
+  const posResp = await apiProbe(page, posPath, 'GET')
+  const posStaminaReadable = posResp.status === 200 && posResp.body?.code === 0
+  const posStamina = posStaminaReadable ? posResp.body.data?.staminaPoint : null
+  // 页面口径与实现一致：board 有值就用 board，否则用位置接口
+  const stamina = typeof boardStamina === 'number' ? boardStamina : typeof posStamina === 'number' ? posStamina : null
+  must(
+    stamina !== null,
+    '桌面聚合应在 characters[] / battle.participants[] 里带 staminaPoint（批次 49 追加字段）：' +
+      `board=${JSON.stringify(boardStamina)}、position=${JSON.stringify(posStamina)}——` +
+      '两处都没有，可达格就永远算不出来，这是接口缺字段而不是页面缺陷'
+  )
+
+  const moveButton = page.locator('[data-testid="board-move-button"]')
+  await moveButton.waitFor({ state: 'visible', timeout: 15000 })
+  must(await moveButton.isEnabled(), '当前行动者归店家可操作，「移动」按钮应可用（§54.8）：实际禁用')
+  await moveButton.click()
+  await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+
+  // 面板进入**确定态**再读计数（否则会把「还没算出来」当成 0）。
+  // 本轮起体力由 board 直接给，所以这里等的目标数字是确定的；等不到不算红——
+  // 后面「面板数字 = 体力真值」与「可达格数 = 画布数」两条断言会给出真正可读的原因。
+  await page
+    .waitForFunction(
+      (want) => {
+        const shown = (document.querySelector('[data-testid="board-stamina"]')?.textContent ?? '').trim()
+        return shown === want
+      },
+      String(stamina),
+      { timeout: 8000 }
+    )
+    .catch(() => undefined)
+
+  const panelReachable = Number(((await page.locator('[data-testid="board-reachable-count"]').innerText()) ?? '').trim())
+  const canvasStats = await b49CanvasStats(page)
+  must(!!canvasStats, '找不到战役桌面画布')
+  must(
+    panelReachable === canvasStats.reachable,
+    `面板上的可达格数应与画布 data-reachable-count 一致：面板 ${panelReachable}，画布 ${canvasStats.reachable}`
+  )
+
+  // 面板显示的数字必须是体力真值（同一真源）。
+  const staminaText = ((await page.locator('[data-testid="board-stamina"]').innerText()) ?? '').trim()
+  must(
+    staminaText === String(stamina),
+    `面板显示的剩余体力应等于桌面聚合的 staminaPoint（${stamina}）：实际「${staminaText}」`
+  )
+  // ⭐ 加强判据（Lead 追加）：**店家视角、当前行动者是玩家卡时也必须算得出可达格**。
+  // 这正是「体力改由 /board 供给」要换来的东西——以前位置接口只给卡主，店家侧恒为空。
+  const actorKindLabel = actorChar.characterKind ?? participant.characterKind ?? ''
+  if (actorKindLabel === 'PLAYER' && stamina > 0) {
+    must(
+      panelReachable > 0,
+      `店家视角、当前行动者是玩家卡（${actorChar.characterName ?? actorChar.characterId}）时，` +
+        `可达格必须 > 0（体力 ${stamina}，board 供给体力）：实际 ${panelReachable}` +
+        '——为 0 说明仍在用位置接口（只有卡主能读）算体力，而不是 board 里的 staminaPoint'
+    )
+  }
+  if (stamina > 0) {
+    // 演示地图是 6×8 的默认地面（全可通行、消耗 1）：有体力就一定有可达格
+    must(
+      panelReachable > 0,
+      `剩余体力 ${stamina} 时可达格必须 > 0（§54.7：前端按 move_cost 与剩余体力 BFS）：实际 ${panelReachable}`
+    )
+  } else {
+    // 体力 0：一格都走不了（契约没有"免费移动"），可达集必须为空
+    must(panelReachable === 0, `剩余体力 0 时可达格必须为 0：实际 ${panelReachable}`)
+  }
+
+  // ---------- ② 点「对话」→ 发一次 SAY（§54.6：trim 1~500、算一次行动、战斗内公开） ----------
+  const sayLine = `批次49冒烟台词-${RUN}`
+  await page.locator('[data-testid="board-say-button"]').click()
+  await page.locator('[data-testid="board-say-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="board-say-text"] textarea').fill(sayLine)
+
+  const sayPath = `/api/battles/${boardView.battle.battleId}/actions`
+  const sayRespPromise = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === sayPath
+  )
+  await page.locator('[data-testid="board-say-confirm"]').click()
+  const sayResp = await sayRespPromise
+  const sayBody = await sayResp.json()
+  must(
+    sayResp.status() === 200 && sayBody?.code === 0,
+    `对话行动应成功（actionType=SAY，§54.6）：${sayResp.status()}/${JSON.stringify(sayBody)}`
+  )
+  must(
+    sayBody.data?.actionType === 'SAY' && sayBody.data?.sayText === sayLine,
+    `SAY 回执应带回 actionType=SAY 与这句台词：实际 ${JSON.stringify(sayBody.data)}`
+  )
+
+  // ---------- ③ 行动记录里出现这句台词（GET /actions 渲染，§54.10 底部） ----------
+  await page
+    .locator('[data-testid="board-action-say"]')
+    .filter({ hasText: sayLine })
+    .first()
+    .waitFor({ state: 'visible', timeout: 20000 })
+    .catch(async () => {
+      const rows = (await page.locator('[data-testid="board-action-row"]').allInnerTexts())
+        .map((t) => t.replace(/\s+/g, ' '))
+        .join(' | ')
+      const probe = await apiProbe(page, sayPath, 'GET')
+      throw new Error(
+        `行动记录里应出现刚发出的台词「${sayLine}」：页面行=${rows}；接口=${JSON.stringify(probe.body?.data)}`
+      )
+    })
+  // 接口侧第二证据：最新的 SAY 行确实带着这段文本（落库，不是只在内存里显示）
+  const afterProbe = await apiProbe(page, sayPath, 'GET')
+  const sayRows = (afterProbe.body?.data ?? []).filter((a) => a.actionType === 'SAY')
+  must(
+    sayRows.some((a) => a.sayText === sayLine),
+    `GET /actions 应含刚写的 SAY 行（sayText 落库，§54.6）：实际 ${JSON.stringify(sayRows.map((a) => a.sayText))}`
+  )
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `可达格 / 对话这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '85-board-say-reachable.png') })
 })
 
 await aiStub.close()

@@ -545,8 +545,14 @@ async function loadConfig(): Promise<void> {
   }
 }
 
+/**
+ * 返回**管理页**（成员 / 场次 / 出勤 / 结束取消）。
+ *
+ * 批次 49（契约 §54.10）：`/campaigns/{id}` 已是**战役桌面**，「AI 托管」与「待审队列」
+ * 的入口都在管理页——所以这里回到管理页才与来路一致（回到桌面会点不到同一个入口）。
+ */
 function goBack(): void {
-  void router.push(`/campaigns/${campaignId.value}`)
+  void router.push(`/campaigns/${campaignId.value}/manage`)
 }
 
 watch(

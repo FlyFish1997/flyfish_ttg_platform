@@ -1073,11 +1073,14 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
                         "toRowNo", 0, "toColNo", 0), world.token()),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
-        // 三类权限：玩家 40300、他店 40302、匿名 401
+        // 三类权限：非参战玩家 40412、他店 40302、匿名 401
+        // 批次 49（§54.8）：`POST /battles/{id}/actions` 对登录玩家放行，由服务层判归属；
+        // 所以「不是这个战役的人」不再被角色守卫挡成 40300，而是按既有「不可见即 404」→ 40412
+        // （不承认这场战斗存在，比 403 更符合 §16.5 / §38.3 的口径）。
         String player = createUserAndLogin("it_b32_old_p_" + suffix, Roles.PLAYER);
         String otherShop = createShopAndLogin("it_b32_old_s_" + suffix);
         assertCode(useItemActionAs(player, duel, duel.actorCc(), duel.targetCc(), "x"),
-                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_NOT_FOUND);
         assertCode(useItemActionAs(otherShop, duel, duel.actorCc(), duel.targetCc(), "x"),
                 HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
         assertCode(useItemActionAs(null, duel, duel.actorCc(), duel.targetCc(), "x"),

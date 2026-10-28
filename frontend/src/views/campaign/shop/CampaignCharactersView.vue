@@ -392,7 +392,8 @@ watch(
         <div class="head">
           <span data-testid="cc-page-title">战役角色卡 · {{ campaign?.campaignName ?? campaignId }}</span>
           <div class="actions">
-            <el-button @click="router.push(`/campaigns/${campaignId}`)">返回战役详情</el-button>
+            <el-button data-testid="cc-back-board" @click="router.push(`/campaigns/${campaignId}`)">返回战役桌面</el-button>
+            <el-button @click="router.push(`/campaigns/${campaignId}/manage`)">返回战役详情</el-button>
             <el-button @click="loadAll">刷新</el-button>
           </div>
         </div>

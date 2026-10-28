@@ -57,6 +57,11 @@ public final class BattleDtos {
      * 批次 37（契约 §44.3）：`WEAPON_DAMAGE` 也要求 {@code targetCampaignCharacterId}；
      * {@code characterItemId} **可省**（省 = 空手、武器修正按 0），给了才校验
      * 「行动者身上的 HELD 武器 + 已装备在左右手槽 + 定义启用」。
+     *
+     * 批次 49（契约 §54.6）：`SAY` 用 {@code sayText}（新增）——**不给 `@Size`**：契约的口径是
+     * 「**trim 后** 1~500」，而 `@Size` 判的是原始长度，`"  " + 500 字 + `"  "` 这种合法输入会被它误杀、
+     * 对不上「先 trim 再判」。所以长度判定只在服务层一处（统一 40000）。
+     * `targetCampaignCharacterId` 对 `SAY` 仍可选：给了就必须是邻格角色。
      */
     public record BattleActionRequest(
             @jakarta.validation.constraints.NotBlank String actionType,
@@ -72,7 +77,27 @@ public final class BattleDtos {
 
             @jakarta.validation.constraints.Size(max = 32) String skillId,
 
-            @jakarta.validation.constraints.Size(max = 32) String characterItemId) {
+            @jakarta.validation.constraints.Size(max = 32) String characterItemId,
+
+            /** 对话内容（仅 `SAY` 用；trim 后 1~500，其余行动忽略）。 */
+            String sayText) {
+
+        /**
+         * 7 参构造器（不含 `sayText`）：留给**战斗内非对话**的程序化调用方
+         * （`ai/AiDecisionService` 执行 AI 决策时按旧签名构造）。
+         *
+         * 为什么不改那个调用方：AI 的台词走 `T_AI_NARRATIVE_MESSAGE`（`writeNarrative`），
+         * 从来不经战斗行动写 `say_text`；批次 49 的战斗动作清单（MOVE / ATTACK / USE_ITEM）
+         * 里也没有 SAY。所以「不给 sayText」在语义上就是 `null`，加一个重载比在 ai 包里
+         * 塞一个恒 null 的实参更清楚，也不会让 ai 包多知道一个列。
+         */
+        public BattleActionRequest(String actionType, String actorCampaignCharacterId,
+                                   Integer toRowNo, Integer toColNo,
+                                   String targetCampaignCharacterId, String skillId,
+                                   String characterItemId) {
+            this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
+                    targetCampaignCharacterId, skillId, characterItemId, null);
+        }
     }
 
     /**
@@ -185,6 +210,9 @@ public final class BattleDtos {
      *
      * 批次 37（契约 §44.3）：`WEAPON_DAMAGE` 也填 `itemId`（所用武器的定义 ID；**空手 `null`**），
      * 命中 / 伤害 / 生命字段与 `SKILL_DAMAGE` 同形——未命中时伤害相关字段全 `null`。
+     *
+     * 批次 49（契约 §54.6）：`sayText` 落在末尾——`SAY` 行动有值，其余行动 `null`
+     * （与「不适用的字段一律 `null`」同一条纪律）。
      */
     public record BattleActionView(
             String actionId,
@@ -206,7 +234,8 @@ public final class BattleDtos {
             Integer damageValue,
             Integer healthBefore,
             Integer healthAfter,
-            LocalDateTime createdAt) {
+            LocalDateTime createdAt,
+            String sayText) {
 
         public static BattleActionView of(BattleActionEntity entity) {
             return new BattleActionView(
@@ -216,7 +245,7 @@ public final class BattleDtos {
                     entity.getStaminaCost(), entity.getSkillId(), entity.getItemId(),
                     entity.getHitValue(), entity.getHitRoll(), entity.getIsHit(),
                     entity.getDamageValue(), entity.getHealthBefore(), entity.getHealthAfter(),
-                    entity.getCreatedAt());
+                    entity.getCreatedAt(), entity.getSayText());
         }
     }
 

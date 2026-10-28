@@ -7,6 +7,8 @@ import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.demo.DemoDataSeeder;
 import com.flyfish.prd.item.ItemService;
 import com.flyfish.prd.map.MapService;
+import com.flyfish.prd.position.CharacterStaminaStore;
+import com.flyfish.prd.position.PositionService;
 import com.flyfish.prd.profession.ProfessionService;
 import com.flyfish.prd.race.RaceService;
 import com.flyfish.prd.scenario.ChapterService;
@@ -100,6 +102,14 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
 
     @Autowired
     private BattleService battleService;
+
+    /** 批次 49（契约 §54）：演示种子给两张演示卡补落位，构造它时要多一个 `PositionService`。 */
+    @Autowired
+    private PositionService positionService;
+
+    /** 批次 49：补位后回满那 1 点体力，构造种子器时还要多一个 `CharacterStaminaStore`。 */
+    @Autowired
+    private CharacterStaminaStore staminaStore;
 
     /**
      * 跑两次种子：
@@ -254,7 +264,7 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
         return new DemoDataSeeder(userRepository, userService, scenarioService, chapterService,
                 bookshelfService, shareService, itemService, raceService, professionService,
                 shopGroupService, warehouseService, campaignService, mapService, characterService,
-                campaignCharacterService, battleService);
+                campaignCharacterService, battleService, positionService, staminaStore);
     }
 
     private int countRacesByNames() {

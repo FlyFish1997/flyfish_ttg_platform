@@ -174,9 +174,23 @@ const routes: RouteRecordRaw[] = [
         component: () => import('../views/campaign/shop/CampaignHistoryView.vue'),
         meta: { shopOnly: true }
       },
+      /**
+       * 战役桌面（契约 **§54.10**，批次 49）：`/campaigns/:id` 从「详情」改成**桌面**——
+       * 最新进度章节的地图 + 全部角色 + 回合条 + 行动面板 + 行动记录。
+       *
+       * 原详情（成员 / 场次 / 出勤 / 结束取消）**原样**迁到 `:campaignId/manage`（下面那条），
+       * 一处代码都没删——只是换了地址，并把「桌面」插在前面成为详情页的默认落点。
+       */
       {
         path: 'campaigns/:campaignId',
-        name: 'campaign-detail',
+        name: 'campaign-board',
+        component: () => import('../views/campaign/CampaignWorkbenchView.vue'),
+        props: true,
+        meta: { shopOnly: true }
+      },
+      {
+        path: 'campaigns/:campaignId/manage',
+        name: 'campaign-manage',
         component: () => import('../views/campaign/shop/CampaignDetailView.vue'),
         props: true,
         meta: { shopOnly: true }
@@ -231,6 +245,20 @@ const routes: RouteRecordRaw[] = [
         path: 'my-campaigns/history',
         name: 'my-campaign-history',
         component: () => import('../views/campaign/MyCampaignHistoryView.vue')
+      },
+      /**
+       * **玩家侧的战役桌面**（契约 **§54.10**，批次 49）：同一个 `CampaignWorkbenchView`，
+       * 由页面按**路由名**切换成玩家模式——右侧行动面板只在自己的角色轮到行动时可用，
+       * 管理区（成员 / 场次 / 托管）入口不出现。
+       *
+       * 静态段 `my-campaigns/history` 必须排在它前面（上面那条），否则 `/my-campaigns/history`
+       * 会落进 `:campaignId`。
+       */
+      {
+        path: 'my-campaigns/:campaignId',
+        name: 'my-campaign-board',
+        component: () => import('../views/campaign/CampaignWorkbenchView.vue'),
+        props: true
       },
       // 我的仓库（契约 §31.8，批次 24 · D34）：玩家仓库存放「店家 / 管理员发放」的物品，
       // 玩家把物品「取出到卡」。**每玩家一个仓库**，店家 / 管理员没有，所以 `playerOnly`。

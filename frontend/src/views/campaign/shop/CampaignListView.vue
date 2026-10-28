@@ -143,8 +143,20 @@ function scenarioOptionLabel(opt: ScenarioOption): string {
   return `${opt.scenarioName}（书架：${opt.bookshelfName}）`
 }
 
+/**
+ * 打开一条战役。批次 49（契约 **§54.10**）起「详情」分两处：
+ * - **桌面**（`/campaigns/{id}`）= 地图 + 回合 + 行动面板（默认落点，「详情」按钮走它）；
+ * - **管理**（`/campaigns/{id}/manage`）= 成员 / 场次 / 出勤 / 结束取消（行上「管理」按钮）。
+ *
+ * 两个入口都留：用户口述目标是「列表页保持现状」（§54.1 第 1 条），只是详情页换了内容；
+ * 而管理功能一件都不能丢，所以并排放。
+ */
 function openDetail(row: CampaignView): void {
   void router.push(`/campaigns/${row.campaignId}`)
+}
+
+function openManage(row: CampaignView): void {
+  void router.push(`/campaigns/${row.campaignId}/manage`)
 }
 
 async function load(): Promise<void> {
@@ -318,9 +330,10 @@ onMounted(() => {
         <el-table-column label="下一场" width="180">
           <template #default="{ row }">{{ fmtDateTime(row.nextSessionAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="100" fixed="right">
+        <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+            <el-button link type="primary" data-testid="campaign-manage-button" @click="openManage(row)">管理</el-button>
           </template>
         </el-table-column>
         <template #empty>

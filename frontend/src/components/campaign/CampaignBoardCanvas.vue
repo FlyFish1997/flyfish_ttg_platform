@@ -1,0 +1,942 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { dict } from '../../stores/dict'
+import type { BoardCanvasBuilding, BoardCanvasCell, BoardCanvasToken } from './boardTypes'
+
+/**
+ * 战役桌面的 **2.5D 等距 canvas**（`docs/接口契约.md` **§54.10**，批次 49）。
+ *
+ * ## 为什么自己算投影、不引 three.js
+ *
+ * 用户口径（§54.1 第 6 条）是「地图 = 最新进度章节的地图；**2.5D 等距 canvas**（不引 three.js）」。
+ * 等距投影本身只是一次线性变换，**没有相机、没有光照、没有动画**（§54.12 明确「真 3D 模型 / 动画 /
+ * 相机」本批不做）——引一个 3D 库会为这点变换多背一份依赖与一套构建配置，收益为负。
+ * 于是这里只用 canvas 2D 手画：菱形地面 + 抬高方块建筑 + 圆形棋子，全部换算成同一套等距坐标。
+ *
+ * 投影公式（**位移与命中测试共用同一份**，两处各算一套必然「看得见点不准」）：
+ *
+ * ```
+ * 中心X = originX + (col - row) * halfW      // 向右下 / 左下各偏半格
+ * 中心Y = (col + row) * halfH + halfH        // 每往前一格 +halfH
+ * ```
+ *
+ * - 逻辑画布尺寸：`宽 = (rowCount + colCount) * halfW`、`高 = (rowCount + colCount) * halfH`
+ *   （等距图的包围盒就是把两条边叠起来）；
+ * - 反算（点击）：`u = (x - originX) / halfW = col - row`、`v = (y - halfH) / halfH = col + row`
+ *   → `col = (u+v)/2`、`row = (v-u)/2`，取整后**再用菱形包含判定复核**（取整在边界上会错一格）。
+ *
+ * ## 尺寸纪律（沿用 `MapCanvasEditor` / `PositionMapCanvas` 的三层口径）
+ *
+ * 1. **逻辑坐标**放 `halfW/halfH`；2. **CSS 尺寸** = 逻辑尺寸 × `layoutScale`
+ *    （`layoutScale = min(1, 8192/逻辑宽, 8192/逻辑高)`，单边硬上限 `MAX_CSS = 8192`）；
+ * 3. **后备存储** = CSS × `backingRatio`（dpr 与像素预算双重夹取，200×200 也不打爆内存）。
+ * 绘制与命中都用逻辑坐标，所以「逻辑 → 后备像素」只需一次 `setTransform`。
+ *
+ * ## 200×200 = 4 万格怎么不卡
+ *
+ * - **按可视区裁剪**：每帧只画与滚动窗口相交的菱形（外扩一格），4 万格图实际画的通常不到两千格；
+ * - 同色格**批处理**（一次 `beginPath` 攒多段菱形再一次 `fill`），减少 `fillStyle` 切换；
+ * - 重绘只走 `requestAnimationFrame`（`scheduleDraw`），鼠标移动 / 滚动不触发重排。
+ *
+ * ## 本组件是**纯展示 + 上报点击**
+ *
+ * 不发任何请求、不改数据：点格子 → `cell-click(rowNo, colNo)`，点棋子 → `token-click(ccId)`。
+ * 「这一格能不能去」「去了发什么请求」全在页面 `CampaignWorkbenchView` 里（可达格由页面算好传进来）。
+ */
+
+/** 一格地形 / 一栋落位 / 一枚棋子的形状见 `boardTypes.ts`（`<script setup>` 不能导出类型）。 */
+
+const props = withDefaults(
+  defineProps<{
+    rowCount: number
+    colCount: number
+    cells: BoardCanvasCell[]
+    buildings?: BoardCanvasBuilding[]
+    tokens?: BoardCanvasToken[]
+    /** 可达格（页面按体力 + `moveCost` 算好；**这里只负责高亮**，不算规则）。 */
+    reachable?: Array<{ rowNo: number; colNo: number }>
+    /** 需要高亮的**目标角色**（选物品 / 技能 / 对话目标时传邻格角色）。 */
+    targetCharacterIds?: string[]
+    /** 请求进行中：暂时禁点（防连点重复发行动）。 */
+    busy?: boolean
+  }>(),
+  { buildings: () => [], tokens: () => [], reachable: () => [], targetCharacterIds: () => [], busy: false }
+)
+
+const emit = defineEmits<{
+  /** 点了某一格（绝对坐标）。调用方决定是移动、选目标还是什么都不做。 */
+  cellClick: [rowNo: number, colNo: number]
+  /** 点了某个棋子（`campaignCharacterId`）。 */
+  tokenClick: [campaignCharacterId: string]
+}>()
+
+// ---------- 常量 ----------
+
+/** 字典没给色值时的兜底（刻意不用任何枚举色，免得和字典色混淆）。 */
+const FALLBACK_COLOR = '#e9edf2'
+const DEFAULT_CELL_TYPE = 'FLOOR'
+const DEFAULT_PASSABLE = 1
+const DEFAULT_MOVE_COST = 1
+/** canvas 单边硬上限（与 `MapCanvasEditor.CANVAS_MAX_CSS` 同值，两处别分叉）。 */
+const MAX_CSS = 8192
+/** 后备存储像素预算（200×200 的等距图最坏约 8M，留一倍余量）。 */
+const MAX_BACKING_PIXELS = 16_777_216
+/** 画布底色（等距图之外的空白；界面 chrome，不是枚举色）。 */
+const CANVAS_BG = '#f4f6fa'
+/** 菱形描边 / 不可通行叉 / 可达格 / 当前行动者光环（都是标记色）。 */
+const GRID_COLOR = 'rgba(15, 23, 42, 0.16)'
+const BLOCKED_COLOR = 'rgba(30, 41, 59, 0.55)'
+const REACHABLE_FILL = 'rgba(34, 197, 94, 0.34)'
+const REACHABLE_STROKE = 'rgba(22, 163, 74, 0.95)'
+const CURRENT_RING = '#f59e0b'
+const TARGET_RING = '#7c3aed'
+const TOKEN_NPC = '#334155'
+const TOKEN_PLAYER = '#2563eb'
+const TOKEN_MINE = '#0ea5e9'
+const TOKEN_BUSY = '#dc2626'
+/** 名字底的描边色（canvas 没有 text-shadow，用描边做出白晕效果）。 */
+const LABEL_HALO = 'rgba(255, 255, 255, 0.92)'
+
+// ---------- 状态 ----------
+
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+const viewportRef = ref<HTMLDivElement | null>(null)
+const canvasError = ref('')
+const layoutScale = ref(1)
+/** 用户缩放（1 = 自动适配；按钮改它）。 */
+const zoom = ref(1)
+const viewW = ref(0)
+const viewH = ref(0)
+
+const rows = computed(() => Math.max(0, Math.floor(props.rowCount ?? 0)))
+const cols = computed(() => Math.max(0, Math.floor(props.colCount ?? 0)))
+const hasGrid = computed(() => rows.value > 0 && cols.value > 0)
+
+/** 等距图的「总格数」（两条边相加：逻辑宽 = 总格数 × halfW）。 */
+const totalSpan = computed(() => rows.value + cols.value)
+
+/** 单边不超过 `MAX_CSS` 允许的最大 halfW（逻辑宽 = 总格数 × halfW）。 */
+const halfWLimit = computed(() => {
+  const span = totalSpan.value
+  if (span <= 0) {
+    return 4
+  }
+  return Math.max(4, Math.floor(MAX_CSS / span))
+})
+
+/** 自动适配：按容器宽度铺满一半多，再夹 [5, 28]。 */
+const autoHalfW = computed(() => {
+  const span = totalSpan.value
+  if (span <= 0) {
+    return 12
+  }
+  const available = viewW.value > 0 ? viewW.value : 960
+  const byContainer = Math.floor((available * 0.92) / span)
+  return Math.max(5, Math.min(28, Math.min(byContainer, halfWLimit.value)))
+})
+
+/** 实际 halfW：自动值 × 用户缩放，再夹画布上限。 */
+const halfW = computed(() => {
+  const scaled = Math.round(autoHalfW.value * zoom.value)
+  return Math.max(4, Math.min(halfWLimit.value, Math.min(48, scaled)))
+})
+
+const halfH = computed(() => Math.max(2, Math.round(halfW.value / 2)))
+
+/** 逻辑尺寸（等距包围盒 + 左右各留 halfW 的内边距，避免切边）。 */
+const logicalWidth = computed(() => Math.max(1, totalSpan.value * halfW.value + halfW.value * 2))
+const logicalHeight = computed(() => Math.max(1, totalSpan.value * halfH.value + halfH.value * 2))
+
+/** 原点偏移：让 (0,0) 的菱形左右对称地落在画布里。 */
+const originX = computed(() => (rows.value - 1) * halfW.value + halfW.value * 2)
+const originY = computed(() => halfH.value * 2)
+
+/** 建筑抬高的高度（与 halfH 成比例：图越小抬得越矮，免得盖住邻格）。 */
+const elevation = computed(() => Math.max(4, Math.round(halfH.value * 1.5)))
+
+const reachableKeys = computed(() => {
+  const set = new Set<string>()
+  for (const cell of props.reachable ?? []) {
+    set.add(`${cell.rowNo}:${cell.colNo}`)
+  }
+  return set
+})
+
+const targetSet = computed(() => new Set(props.targetCharacterIds ?? []))
+
+/** 地形索引（4 万格也要每帧 O(1) 查；缺格按后端 `MapDefaults` 兜底）。 */
+const terrainByKey = computed(() => {
+  const map = new Map<string, BoardCanvasCell>()
+  for (const cell of props.cells ?? []) {
+    map.set(`${cell.rowNo}:${cell.colNo}`, cell)
+  }
+  return map
+})
+
+/**
+ * 落位索引：**格子 → (落位, 是否代表格)**。
+ *
+ * 代表格 = 该落位里 (row, col) 字典序最小的一格：建筑名只画一次，
+ * 否则一栋 3×3 的建筑会把同一个名字画 9 遍（互相叠成一团糊）。
+ */
+const buildingIndex = computed(() => {
+  const map = new Map<string, { building: BoardCanvasBuilding; representative: boolean }>()
+  for (const building of props.buildings ?? []) {
+    const cells = building.cells ?? []
+    let rep: { rowNo: number; colNo: number } | null = null
+    for (const cell of cells) {
+      if (!rep || cell.rowNo < rep.rowNo || (cell.rowNo === rep.rowNo && cell.colNo < rep.colNo)) {
+        rep = { rowNo: cell.rowNo, colNo: cell.colNo }
+      }
+    }
+    for (const cell of cells) {
+      map.set(`${cell.rowNo}:${cell.colNo}`, {
+        building,
+        representative: !!rep && rep.rowNo === cell.rowNo && rep.colNo === cell.colNo
+      })
+    }
+  }
+  return map
+})
+
+const ariaLabel = computed(() => {
+  if (!hasGrid.value) {
+    return '战役桌面地图画布（没有地图数据）'
+  }
+  const tokenCount = (props.tokens ?? []).length
+  const reachCount = reachableKeys.value.size
+  return (
+    `2.5D 等距战役地图：${rows.value} 行 × ${cols.value} 列；` +
+    `${tokenCount} 枚角色棋子${reachCount > 0 ? `，${reachCount} 个可达格` : ''}；` +
+    '点格子选择目标格，点棋子选择角色'
+  )
+})
+
+// ---------- 投影（位移与命中测试共用） ----------
+
+function centerOf(rowNo: number, colNo: number): { x: number; y: number } {
+  return {
+    x: originX.value + (colNo - rowNo) * halfW.value,
+    y: originY.value + (colNo + rowNo) * halfH.value + halfH.value
+  }
+}
+
+/** 菱形四顶点（上 / 右 / 下 / 左）。 */
+function diamondPath(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
+  const hw = halfW.value
+  const hh = halfH.value
+  ctx.moveTo(cx, cy - hh)
+  ctx.lineTo(cx + hw, cy)
+  ctx.lineTo(cx, cy + hh)
+  ctx.lineTo(cx - hw, cy)
+  ctx.closePath()
+}
+
+/** 点是否在某个格子的菱形内（点击复核用）。 */
+function insideDiamond(x: number, y: number, cx: number, cy: number, pad = 0): boolean {
+  const hw = halfW.value + pad
+  const hh = halfH.value + pad
+  if (hw <= 0 || hh <= 0) {
+    return false
+  }
+  return Math.abs(x - cx) / hw + Math.abs(y - cy) / hh <= 1
+}
+
+// ---------- 配色 ----------
+
+function cellColor(cellType: string): string {
+  return dict.color('MAP_CELL_TYPE', cellType) ?? FALLBACK_COLOR
+}
+
+function buildingColor(status: string): string {
+  return dict.color('MAP_BUILDING_STATUS', status) ?? '#64748b'
+}
+
+/** 棋子色：参战即用「不可战斗」红；我方高亮；NPC / 玩家两种基色（§54.10）。 */
+function tokenColor(token: BoardCanvasToken): string {
+  if (token.combatStatus === 'UNFIGHTABLE') {
+    return TOKEN_BUSY
+  }
+  if (token.characterKind === 'PLAYER') {
+    return token.isMine ? TOKEN_MINE : TOKEN_PLAYER
+  }
+  return TOKEN_NPC
+}
+
+// ---------- 尺寸 / 后备存储 ----------
+
+function backingRatioOf(cssW: number, cssH: number): number {
+  const dpr = window.devicePixelRatio || 1
+  const byArea = Math.sqrt(MAX_BACKING_PIXELS / Math.max(1, cssW * cssH))
+  return Math.max(1, Math.min(dpr, byArea))
+}
+
+// ---------- 绘制 ----------
+
+let rafId = 0
+
+function scheduleDraw(): void {
+  if (rafId !== 0) {
+    return
+  }
+  rafId = requestAnimationFrame(() => {
+    rafId = 0
+    draw()
+  })
+}
+
+function draw(): void {
+  const canvas = canvasRef.value
+  const viewport = viewportRef.value
+  if (!canvas || !viewport) {
+    return
+  }
+  if (!hasGrid.value) {
+    return
+  }
+
+  viewW.value = viewport.clientWidth
+  viewH.value = viewport.clientHeight
+  if (viewW.value <= 0 || viewH.value <= 0) {
+    // 视图被 v-show 隐藏时不画（切回来由 ResizeObserver 重画）
+    return
+  }
+
+  const logicalW = logicalWidth.value
+  const logicalH = logicalHeight.value
+  const scale = Math.min(1, MAX_CSS / logicalW, MAX_CSS / logicalH)
+  layoutScale.value = scale
+  const cssW = logicalW * scale
+  const cssH = logicalH * scale
+  const ratio = backingRatioOf(cssW, cssH)
+  const backingW = Math.max(1, Math.round(cssW * ratio))
+  const backingH = Math.max(1, Math.round(cssH * ratio))
+  if (canvas.width !== backingW) {
+    canvas.width = backingW
+  }
+  if (canvas.height !== backingH) {
+    canvas.height = backingH
+  }
+  canvas.style.width = `${cssW}px`
+  canvas.style.height = `${cssH}px`
+
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    canvasError.value = '浏览器不支持 canvas 2D，无法绘制战役地图'
+    return
+  }
+  canvasError.value = ''
+
+  // 逻辑坐标 → 后备像素：一次 transform 后全部用逻辑坐标画
+  ctx.setTransform(scale * ratio, 0, 0, scale * ratio, 0, 0)
+  ctx.clearRect(0, 0, logicalW, logicalH)
+  ctx.fillStyle = CANVAS_BG
+  ctx.fillRect(0, 0, logicalW, logicalH)
+
+  // 可视窗口（逻辑坐标；外扩一格，滚动时不至于先露白）
+  const sl = viewport.scrollLeft / scale
+  const st = viewport.scrollTop / scale
+  const winX = sl - halfW.value * 2
+  const winY = st - halfH.value * 2
+  const winR = sl + viewW.value / scale + halfW.value * 2
+  const winB = st + viewH.value / scale + halfH.value * 2
+
+  /** 这一格的菱形是否可能出现在窗口内（用外接框判，便宜且不误杀）。 */
+  const visible = (cx: number, cy: number, extra: number): boolean =>
+    cx + halfW.value + extra >= winX &&
+    cx - halfW.value - extra <= winR &&
+    cy + halfH.value + extra >= winY &&
+    cy - halfH.value - extra <= winB
+
+  // ---- 1) 地面菱形（同色批处理） ----
+  const buckets = new Map<string, Array<[number, number]>>()
+  const blocked: Array<[number, number]> = []
+  const reachable: Array<[number, number]> = []
+  const costLabels: Array<[number, number, number]> = []
+  const terrain = terrainByKey.value
+  const reachSet = reachableKeys.value
+  const colorCache = new Map<string, string>()
+
+  for (let rowNo = 0; rowNo < rows.value; rowNo += 1) {
+    for (let colNo = 0; colNo < cols.value; colNo += 1) {
+      const { x, y } = centerOf(rowNo, colNo)
+      if (!visible(x, y, elevation.value)) {
+        continue
+      }
+      const cell = terrain.get(`${rowNo}:${colNo}`)
+      const cellType = cell?.cellType ?? DEFAULT_CELL_TYPE
+      const passable = cell?.passable ?? DEFAULT_PASSABLE
+      const moveCost = cell?.moveCost ?? DEFAULT_MOVE_COST
+      let color = colorCache.get(cellType)
+      if (color === undefined) {
+        color = cellColor(cellType)
+        colorCache.set(cellType, color)
+      }
+      const list = buckets.get(color)
+      if (list) {
+        list.push([x, y])
+      } else {
+        buckets.set(color, [[x, y]])
+      }
+      if (passable !== 1) {
+        blocked.push([x, y])
+      }
+      if (reachSet.has(`${rowNo}:${colNo}`)) {
+        reachable.push([x, y])
+      }
+      if (moveCost > 1 && halfW.value >= 12) {
+        costLabels.push([x, y, moveCost])
+      }
+    }
+  }
+
+  for (const [color, list] of buckets) {
+    ctx.fillStyle = color
+    ctx.beginPath()
+    for (const [x, y] of list) {
+      diamondPath(ctx, x, y)
+    }
+    ctx.fill()
+  }
+
+  // ---- 2) 菱形描边（网格）：halfW 太小就省掉（会糊成一片） ----
+  if (halfW.value >= 6) {
+    ctx.strokeStyle = GRID_COLOR
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    for (const list of buckets.values()) {
+      for (const [x, y] of list) {
+        diamondPath(ctx, x, y)
+      }
+    }
+    ctx.stroke()
+  }
+
+  // ---- 3) 不可通行叉 ----
+  if (blocked.length > 0) {
+    ctx.strokeStyle = BLOCKED_COLOR
+    ctx.lineWidth = Math.max(1, Math.round(halfW.value / 9))
+    ctx.beginPath()
+    for (const [x, y] of blocked) {
+      const dx = halfW.value * 0.5
+      const dy = halfH.value * 0.5
+      ctx.moveTo(x - dx, y - dy)
+      ctx.lineTo(x + dx, y + dy)
+      ctx.moveTo(x + dx, y - dy)
+      ctx.lineTo(x - dx, y + dy)
+    }
+    ctx.stroke()
+  }
+
+  // ---- 4) 可达格高亮（画在地面上、棋子下） ----
+  if (reachable.length > 0) {
+    ctx.fillStyle = REACHABLE_FILL
+    ctx.beginPath()
+    for (const [x, y] of reachable) {
+      diamondPath(ctx, x, y)
+    }
+    ctx.fill()
+    ctx.strokeStyle = REACHABLE_STROKE
+    ctx.lineWidth = Math.max(1.5, Math.round(halfW.value / 7))
+    ctx.beginPath()
+    for (const [x, y] of reachable) {
+      diamondPath(ctx, x, y)
+    }
+    ctx.stroke()
+  }
+
+  // ---- 5) 移动消耗数字（halfW 够大才画，免得糊住格心） ----
+  if (costLabels.length > 0) {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.62)'
+    ctx.font = `${Math.max(9, Math.min(12, Math.round(halfW.value / 1.6)))}px sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    for (const [x, y, cost] of costLabels) {
+      ctx.fillText(String(cost), x, y + halfH.value * 0.35)
+    }
+  }
+
+  // ---- 6) 建筑：抬高的方块（顶面菱形 + 左右侧壁） ----
+  // 画家算法：按屏幕 y 升序画，靠前的格子后画、自然盖住靠后的
+  const blocks: Array<{ x: number; y: number; building: BoardCanvasBuilding; name: boolean; entrance: boolean }> = []
+  for (const [key, entry] of buildingIndex.value) {
+    const parts = key.split(':')
+    const rowNo = Number(parts[0])
+    const colNo = Number(parts[1])
+    const { x, y } = centerOf(rowNo, colNo)
+    if (!visible(x, y, elevation.value)) {
+      continue
+    }
+    const cell = (entry.building.cells ?? []).find((c) => c.rowNo === rowNo && c.colNo === colNo)
+    blocks.push({
+      x,
+      y,
+      building: entry.building,
+      // 建筑名只在代表格上写一次（否则一栋 3×3 会把同一个名字画 9 遍）
+      name: entry.representative,
+      entrance: cell?.isEntrance === 1
+    })
+  }
+  blocks.sort((a, b) => a.y - b.y)
+  for (const item of blocks) {
+    drawBuildingBlock(ctx, item.x, item.y, item.building, item.name)
+    if (item.entrance) {
+      drawEntranceMark(ctx, item.x, item.y - elevation.value)
+    }
+  }
+
+  // ---- 7) 棋子（按 y 升序，靠前的后画） ----
+  const tokens = [...(props.tokens ?? [])].sort((a, b) => a.rowNo + a.colNo - (b.rowNo + b.colNo))
+  for (const token of tokens) {
+    const { x, y } = centerOf(token.rowNo, token.colNo)
+    if (!visible(x, y, elevation.value)) {
+      continue
+    }
+    drawToken(ctx, token, x, y)
+  }
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+}
+
+/** 一栋建筑的一格：顶面（抬高）+ 左右两块侧壁（做出体积感）。`name` = 这一格要不要写建筑名。 */
+function drawBuildingBlock(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  building: BoardCanvasBuilding,
+  name: boolean
+): void {
+  const hw = halfW.value
+  const hh = halfH.value
+  const lift = elevation.value
+  const destroyed = building.status === 'DESTROYED'
+  const base = buildingColor(building.status)
+  const topY = cy - lift
+
+  // 左 / 右侧壁（用底色压暗，模拟侧面）
+  ctx.fillStyle = destroyed ? 'rgba(71, 85, 105, 0.55)' : 'rgba(51, 65, 85, 0.42)'
+  ctx.beginPath()
+  ctx.moveTo(cx - hw, topY)
+  ctx.lineTo(cx, topY + hh)
+  ctx.lineTo(cx, cy + hh)
+  ctx.lineTo(cx - hw, cy)
+  ctx.closePath()
+  ctx.fill()
+  ctx.beginPath()
+  ctx.moveTo(cx + hw, topY)
+  ctx.lineTo(cx, topY + hh)
+  ctx.lineTo(cx, cy + hh)
+  ctx.lineTo(cx + hw, cy)
+  ctx.closePath()
+  ctx.fill()
+
+  // 顶面
+  ctx.fillStyle = base
+  ctx.globalAlpha = destroyed ? 0.55 : 0.92
+  ctx.beginPath()
+  ctx.moveTo(cx, topY - hh)
+  ctx.lineTo(cx + hw, topY)
+  ctx.lineTo(cx, topY + hh)
+  ctx.lineTo(cx - hw, topY)
+  ctx.closePath()
+  ctx.fill()
+  ctx.globalAlpha = 1
+  ctx.strokeStyle = destroyed ? 'rgba(71, 85, 105, 0.9)' : 'rgba(15, 23, 42, 0.7)'
+  ctx.lineWidth = Math.max(1, Math.round(hw / 12))
+  if (destroyed) {
+    ctx.setLineDash([Math.max(3, hw / 3), Math.max(2, hw / 4)])
+  }
+  ctx.stroke()
+  ctx.setLineDash([])
+
+  // 建筑名：只在**代表格**上写一次（`name` 由 `buildingIndex` 算好），且 halfW 够大才写
+  if (name && halfW.value >= 16 && building.buildingName) {
+    ctx.font = `${Math.max(9, Math.min(12, Math.round(hw / 1.8)))}px sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    const label = building.buildingName
+    ctx.lineWidth = 3
+    ctx.strokeStyle = LABEL_HALO
+    ctx.strokeText(label, cx, topY)
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)'
+    ctx.fillText(label, cx, topY)
+  }
+}
+
+/** 出入口 ▲（白底深色三角；画在抬高的顶面上）。 */
+function drawEntranceMark(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
+  const r = Math.max(3, Math.round(halfW.value * 0.32))
+  ctx.beginPath()
+  ctx.moveTo(cx, cy - r)
+  ctx.lineTo(cx + r, cy + r * 0.8)
+  ctx.lineTo(cx - r, cy + r * 0.8)
+  ctx.closePath()
+  ctx.fillStyle = '#ffffff'
+  ctx.fill()
+  ctx.strokeStyle = '#1f2d3d'
+  ctx.lineWidth = Math.max(1, Math.round(r / 4))
+  ctx.stroke()
+}
+
+/** 一枚棋子：地面影 + 圆形棋子 + 名字（当前行动者加光环，目标角色加紫色环）。 */
+function drawToken(
+  ctx: CanvasRenderingContext2D,
+  token: BoardCanvasToken,
+  cx: number,
+  cy: number
+): void {
+  const hw = halfW.value
+  const hh = halfH.value
+  const radius = Math.max(4, Math.round(hw * 0.5))
+  const baseY = cy - Math.round(hh * 0.2)
+  const tokenY = baseY - radius * 0.9
+
+  // 地面影
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.18)'
+  ctx.beginPath()
+  ctx.ellipse(cx, baseY, radius * 1.05, Math.max(2, radius * 0.5), 0, 0, Math.PI * 2)
+  ctx.fill()
+
+  // 当前行动者光环
+  if (token.isCurrent) {
+    ctx.strokeStyle = CURRENT_RING
+    ctx.lineWidth = Math.max(2, Math.round(radius / 3))
+    ctx.beginPath()
+    ctx.ellipse(cx, baseY, radius * 1.35, Math.max(3, radius * 0.65), 0, 0, Math.PI * 2)
+    ctx.stroke()
+  }
+  // 目标角色环（选物品 / 技能 / 对话目标时）
+  if (targetSet.value.has(token.campaignCharacterId)) {
+    ctx.strokeStyle = TARGET_RING
+    ctx.lineWidth = Math.max(2, Math.round(radius / 3))
+    ctx.setLineDash([4, 3])
+    ctx.beginPath()
+    ctx.ellipse(cx, baseY, radius * 1.2, Math.max(3, radius * 0.58), 0, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.setLineDash([])
+  }
+
+  // 棋子本体（玩家角色方形、NPC 圆形：不只靠颜色区分）
+  ctx.fillStyle = tokenColor(token)
+  ctx.globalAlpha = token.isMine || token.isCurrent ? 1 : 0.82
+  ctx.beginPath()
+  if (token.characterKind === 'PLAYER') {
+    const half = radius * 0.92
+    ctx.rect(cx - half, tokenY - half, half * 2, half * 2)
+  } else {
+    ctx.arc(cx, tokenY, radius, 0, Math.PI * 2)
+  }
+  ctx.fill()
+  ctx.globalAlpha = 1
+  ctx.strokeStyle = token.isCurrent ? '#b45309' : 'rgba(15, 23, 42, 0.75)'
+  ctx.lineWidth = Math.max(1, Math.round(radius / 5))
+  ctx.stroke()
+
+  // 名字：halfW 太小就不画（4 万格的小图标下名字只会糊成一片）
+  if (halfW.value >= 8) {
+    const name = token.characterName ?? token.characterId
+    const fontSize = Math.max(9, Math.min(13, Math.round(hw * 1.05)))
+    ctx.font = `${token.isCurrent ? '600 ' : ''}${fontSize}px sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'top'
+    const labelY = tokenY + radius + 2
+    ctx.lineWidth = 3
+    ctx.strokeStyle = LABEL_HALO
+    ctx.strokeText(name, cx, labelY)
+    ctx.fillStyle = token.isCurrent ? '#b45309' : 'rgba(15, 23, 42, 0.92)'
+    ctx.fillText(name, cx, labelY)
+  }
+}
+
+// ---------- 命中测试 ----------
+
+/** 事件坐标 → 逻辑坐标。 */
+function logicalPoint(ev: MouseEvent): { x: number; y: number } | null {
+  const canvas = canvasRef.value
+  if (!canvas) {
+    return null
+  }
+  const scale = layoutScale.value
+  if (!(scale > 0)) {
+    return null
+  }
+  const rect = canvas.getBoundingClientRect()
+  return {
+    x: (ev.clientX - rect.left) / scale,
+    y: (ev.clientY - rect.top) / scale
+  }
+}
+
+/** 逻辑坐标 → 棋子（优先命中棋子：棋子画在格子上，点它不该被当成「点格子」）。 */
+function tokenAt(x: number, y: number): BoardCanvasToken | null {
+  const radius = Math.max(4, Math.round(halfW.value * 0.5))
+  let best: BoardCanvasToken | null = null
+  let bestDist = Number.POSITIVE_INFINITY
+  for (const token of props.tokens ?? []) {
+    const center = centerOf(token.rowNo, token.colNo)
+    const tokenY = center.y - Math.round(halfH.value * 0.2) - radius * 0.9
+    const dist = Math.hypot(x - center.x, y - tokenY)
+    if (dist <= radius * 1.55 && dist < bestDist) {
+      best = token
+      bestDist = dist
+    }
+  }
+  return best
+}
+
+/**
+ * 逻辑坐标 → 格子。
+ *
+ * 先按投影公式反算（`col - row` / `col + row`）得到近似值，再在 3×3 邻域里用**菱形包含判定**
+ * 复核——直接四舍五入在菱形边界上会错一格（这是等距网格的固有特性，不是精度问题）。
+ */
+function cellAt(x: number, y: number): { rowNo: number; colNo: number } | null {
+  const hw = halfW.value
+  const hh = halfH.value
+  if (hw <= 0 || hh <= 0) {
+    return null
+  }
+  const u = (x - originX.value) / hw
+  const v = (y - originY.value - hh) / hh
+  const colF = (u + v) / 2
+  const rowF = (v - u) / 2
+  const rowGuess = Math.round(rowF)
+  const colGuess = Math.round(colF)
+  let best: { rowNo: number; colNo: number } | null = null
+  let bestDist = Number.POSITIVE_INFINITY
+  for (let dr = -1; dr <= 1; dr += 1) {
+    for (let dc = -1; dc <= 1; dc += 1) {
+      const rowNo = rowGuess + dr
+      const colNo = colGuess + dc
+      if (rowNo < 0 || colNo < 0 || rowNo >= rows.value || colNo >= cols.value) {
+        continue
+      }
+      const center = centerOf(rowNo, colNo)
+      if (!insideDiamond(x, y, center.x, center.y)) {
+        continue
+      }
+      const dist = Math.hypot(x - center.x, y - center.y)
+      if (dist < bestDist) {
+        best = { rowNo, colNo }
+        bestDist = dist
+      }
+    }
+  }
+  return best
+}
+
+function onClick(ev: MouseEvent): void {
+  if (props.busy) {
+    return
+  }
+  const point = logicalPoint(ev)
+  if (!point) {
+    return
+  }
+  const token = tokenAt(point.x, point.y)
+  if (token) {
+    emit('tokenClick', token.campaignCharacterId)
+    return
+  }
+  const cell = cellAt(point.x, point.y)
+  if (cell) {
+    emit('cellClick', cell.rowNo, cell.colNo)
+  }
+}
+
+// ---------- 生命周期 ----------
+
+let ro: ResizeObserver | null = null
+
+function observeViewport(el: HTMLDivElement | null): void {
+  if (!el || ro || typeof ResizeObserver === 'undefined') {
+    return
+  }
+  ro = new ResizeObserver(() => {
+    scheduleDraw()
+  })
+  ro.observe(el)
+}
+
+watch(
+  () => [props.cells, props.buildings, props.tokens, props.reachable, props.targetCharacterIds] as const,
+  () => scheduleDraw(),
+  { deep: true }
+)
+watch([rows, cols], () => scheduleDraw())
+watch(zoom, () => scheduleDraw())
+watch(
+  () => dict.state.loaded,
+  () => scheduleDraw()
+)
+watch(
+  viewportRef,
+  (el) => {
+    observeViewport(el)
+    scheduleDraw()
+  },
+  { flush: 'post' }
+)
+
+onMounted(() => {
+  void dict.load()
+  observeViewport(viewportRef.value)
+  scheduleDraw()
+})
+
+onBeforeUnmount(() => {
+  if (ro) {
+    ro.disconnect()
+    ro = null
+  }
+  if (rafId !== 0) {
+    cancelAnimationFrame(rafId)
+    rafId = 0
+  }
+})
+
+/** 缩放（页面工具栏用；也支持自己调）。 */
+function zoomIn(): void {
+  zoom.value = Math.min(3, Math.round((zoom.value + 0.25) * 100) / 100)
+}
+
+function zoomOut(): void {
+  zoom.value = Math.max(0.5, Math.round((zoom.value - 0.25) * 100) / 100)
+}
+
+function resetZoom(): void {
+  zoom.value = 1
+}
+
+defineExpose({ zoomIn, zoomOut, resetZoom })
+</script>
+
+<template>
+  <div class="board-canvas" ref="viewportRef" data-testid="campaign-board-viewport">
+    <div class="board-toolbar">
+      <el-text size="small" type="info">
+        <template v-if="hasGrid">
+          {{ rows }} × {{ cols }} 格 · 每格 {{ halfW * 2 }}px · 等距 2.5D
+        </template>
+        <template v-else>这张地图还没有网格</template>
+      </el-text>
+      <div class="zoom">
+        <el-button size="small" data-testid="board-zoom-out" @click="zoomOut">缩小</el-button>
+        <el-button size="small" data-testid="board-zoom-fit" @click="resetZoom">适配</el-button>
+        <el-button size="small" data-testid="board-zoom-in" @click="zoomIn">放大</el-button>
+      </div>
+    </div>
+
+    <div class="canvas-scroll">
+      <canvas
+        ref="canvasRef"
+        class="canvas"
+        :class="{ 'is-busy': busy }"
+        data-testid="campaign-board-canvas"
+        role="img"
+        :aria-label="ariaLabel"
+        :data-row-count="rows"
+        :data-col-count="cols"
+        :data-half-w="halfW"
+        :data-half-h="halfH"
+        :data-origin-x="originX"
+        :data-origin-y="originY"
+        :data-logical-width="logicalWidth"
+        :data-logical-height="logicalHeight"
+        :data-token-count="(tokens ?? []).length"
+        :data-reachable-count="reachableKeys.size"
+        :data-target-count="targetSet.size"
+        :data-scale="Math.round(layoutScale * 1e6) / 1e6"
+        :data-busy="busy ? '1' : '0'"
+        @click="onClick"
+      />
+    </div>
+
+    <el-text v-if="canvasError" size="small" type="danger" data-testid="campaign-board-canvas-error">
+      {{ canvasError }}
+    </el-text>
+
+    <div class="legend" data-testid="campaign-board-legend">
+      <span class="legend-item"><i class="swatch swatch-ground" />地面（色取地形字典）</span>
+      <span class="legend-item"><i class="swatch swatch-blocked" />✕ 不可通行</span>
+      <span class="legend-item"><i class="swatch swatch-reachable" />■ 可达格</span>
+      <span class="legend-item"><i class="swatch swatch-npc" />● NPC</span>
+      <span class="legend-item"><i class="swatch swatch-player" />■ 玩家角色</span>
+      <span class="legend-item"><i class="swatch swatch-current" />◯ 当前行动者</span>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.board-canvas {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.board-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.zoom {
+  display: inline-flex;
+  gap: 4px;
+}
+.canvas-scroll {
+  max-width: 100%;
+  max-height: 62vh;
+  overflow: auto;
+  border: 1px solid var(--el-border-color-light);
+  background: var(--el-fill-color-lighter);
+}
+.canvas {
+  display: block;
+  cursor: pointer;
+  /* 不设 border / padding：点击坐标以它的盒子左上角为原点（与光标反算同一套） */
+}
+.canvas.is-busy {
+  cursor: not-allowed;
+  opacity: 0.85;
+}
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--el-border-color-dark);
+}
+.swatch-ground {
+  background: #e9edf2;
+}
+.swatch-blocked {
+  background: #fff;
+}
+.swatch-reachable {
+  background: rgba(34, 197, 94, 0.45);
+  border-color: #16a34a;
+}
+.swatch-npc {
+  border-radius: 50%;
+  background: #334155;
+}
+.swatch-player {
+  background: #2563eb;
+}
+.swatch-current {
+  border-radius: 50%;
+  border: 3px solid #f59e0b;
+}
+</style>

@@ -428,7 +428,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' order by sort_no",
-                String.class)).containsExactly("移动", "技能伤害", "武器伤害", "使用物品", "施放技能");
+                String.class)).containsExactly("移动", "技能伤害", "武器伤害", "使用物品", "施放技能", "对话");
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'BUILDING_STATUS' order by sort_no",
@@ -568,7 +568,8 @@ class SchemaInitTest {
         //          → 149 + 18 + 1 = 168
         // 批次 43（契约 §49.2）：新字典 HAND_HOLD_MODE 2（ONE_HAND / TWO_HAND）→ 168 + 2 = 170
         //          （类型数 52 → 53；实现期订正：§49.6 初稿误写「168 → 169」，按 2 条码值的真实值取 170）
-        assertThat(n).isEqualTo(170);
+        // 批次 49（契约 §54.2）：BATTLE_ACTION_TYPE 追加 SAY 1 个码值 → 170 + 1 = 171（类型数仍 53）
+        assertThat(n).isEqualTo(171);
     }
 
     /**
@@ -2732,6 +2733,8 @@ class SchemaInitTest {
      * `first_strike` 1 列 → 682 + 4 = **686**（表仍 **54**；字典 170 / 接口 213 不变）。
      * 批次 48（契约 §53.2）：`T_ITEM.creator_id` 1 列 → 686 + 1 = **687**
      * （表仍 **54**；字典 170 不变；接口 213 → **214**，见 `ShopPlayerDirectoryFlowTest`）。
+     * 批次 49（契约 §54.2）：`T_BATTLE_ACTION.say_text` 1 列 → 687 + 1 = **688**
+     * （表仍 **54**；字典 170 → **171**，接口 214 → **216**，见 `BattleTurnFlowTest`）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -2741,7 +2744,24 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(687);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(688);
+    }
+
+    /**
+     * 批次 49（契约 §54.2）：`T_BATTLE_ACTION` 加对话内容列 `say_text`（字符型 500、**可空**）。
+     *
+     * 可空是**兼容语义**：非 `SAY` 行动一律留空（NULL），加列之前的行动记录也没有这一列的值。
+     * 这里只管列的形态；中文说明的逐字核对归 {@link #battleChineseCommentsLandedVerbatim()}。
+     */
+    @Test
+    void batch49BattleActionSayTextColumnIsAdded() {
+        assertVarcharColumn("T_BATTLE_ACTION", "SAY_TEXT", 500);
+        assertThat(jdbc.queryForList(
+                "select remarks from information_schema.columns"
+                        + " where table_name = 'T_BATTLE_ACTION' order by ordinal_position",
+                String.class))
+                .as("§54.2：say_text 的中文说明逐字落库")
+                .contains("对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空；批次 49 / 契约 §54）");
     }
 
     /**
@@ -2885,6 +2905,8 @@ class SchemaInitTest {
                 "伤害值（技能伤害 = 技能基础伤害 + 各修正 − 目标各减免；武器伤害 = 武器 weapon_damage + 各修正 − 目标各减免；未命中或非攻击行动留空）",
                 "目标受击前的生命值（非攻击行动留空）",
                 "目标受击后的生命值（归零即把该角色在本战役置为「不可战斗」；非攻击行动留空）",
+                // 批次 49（契约 §54.2）：对话内容列（列顺序在 health_after 之后、created_at 之前）
+                "对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空；批次 49 / 契约 §54）",
                 "行动发生时间",
                 "最后修改时间",
                 "备用字段1（用途待定）",

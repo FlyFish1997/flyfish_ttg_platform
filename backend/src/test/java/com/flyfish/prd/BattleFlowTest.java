@@ -760,9 +760,12 @@ class BattleFlowTest extends AbstractApiTest {
         String memberCc = campaignCharacter(world.campaignId(), memberCard, "ACTIVE");
         addParticipant(world.token(), duel.battleId(), memberCc);
 
-        // 玩家账号调写接口 → 40300（Controller 上的角色守卫，进不了服务层）
+        // 在团的玩家调战斗写端点：批次 49（§54.8）起**不再**是角色守卫的 40300——
+        // `POST /battles/{id}/actions` 对登录玩家放行，由服务层判「行动者是不是他的卡」，
+        // 所以这里（行动者是店家的 NPC 卡）应得 40302。
         assertCode(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId(), member),
-                HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        // 建战斗端点仍是纯 `SHOP_OR_ADMIN`（本批未放宽）→ 40300
         assertCode(post("/api/campaigns/" + world.campaignId() + "/battles",
                 body("mapId", world.mapId()), member), HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
 

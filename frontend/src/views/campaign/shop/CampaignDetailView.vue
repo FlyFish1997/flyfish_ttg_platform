@@ -23,6 +23,10 @@ import StaffWarehouseDialog from '../../../components/warehouse/StaffWarehouseDi
  * 战役详情（店家侧，§14.3 / §14.4 / §14.6）：成员（拉人 / 移出）、场次（排 / 开始 / 结束 / 取消）、
  * 出勤、结束/取消战役。
  *
+ * ⚠️ **批次 49 起这一页的地址是 `/campaigns/:id/manage`**（契约 §54.10）：`/campaigns/:id`
+ * 改成**战役桌面**（`CampaignWorkbenchView`）。本文件**一行业务逻辑都没删**——成员 / 场次 /
+ * 出勤 / 结束取消仍然只在这里做，桌面只是"看地图与行动"的那一面。
+ *
  * 口径（都已冻结，页面按此实现）：
  * 1. **拉人只能店家拉**——没有玩家自助报名入口；选人用 `GET /api/players?keyword=`（**只返回玩家**，
  *    关键字 ≥ 2 字、最多 20 条），所以"选到店家/管理员"这件事从入口上就不存在；
@@ -35,6 +39,9 @@ import StaffWarehouseDialog from '../../../components/warehouse/StaffWarehouseDi
  *    这场还没记的人 `status = null`（前端显示"未记录"）。
  * 7. **32 位 `user_id` 展示（批次 21 · §28.4 / D36）**：成员列表与拉人选人下拉里，昵称下方灰色小字
  *    显示响应里的 `userId`（点击复制）；**不拿登录名 / 昵称替代**。
+ * 8. **入口保留**（批次 49）：`enter-campaign-characters` / `enter-campaign-battles` 两个
+ *    `data-testid` **必须留在本页**（批次 11 的冒烟判据按它们点进角色卡页与战斗页）；
+ *    批次 49 起再加一个回桌面的入口（`back-to-campaign-board`）。
  */
 const route = useRoute()
 const router = useRouter()
@@ -771,8 +778,11 @@ watch(
     <el-card v-loading="loading">
       <template #header>
         <div class="card-header">
-          <span>{{ campaign?.campaignName ?? '战役详情' }}</span>
+          <span>{{ campaign?.campaignName ?? '战役详情' }}<el-text size="small" type="info" class="title-hint">（管理：成员 / 场次 / 出勤）</el-text></span>
           <div class="actions">
+            <el-button data-testid="back-to-campaign-board" @click="router.push(`/campaigns/${campaignId}`)">
+              返回战役桌面
+            </el-button>
             <el-button @click="router.push('/campaigns')">返回战役列表</el-button>
             <el-button @click="router.push('/campaigns/history')">历史战役</el-button>
             <el-button
@@ -1362,6 +1372,9 @@ watch(
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+.title-hint {
+  margin-left: 8px;
 }
 .actions {
   display: inline-flex;

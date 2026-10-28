@@ -10,22 +10,25 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 
 /**
- * 战斗接口（契约 §16.1 的 8 个端点 + 批次 31 / §38.3 新增的 4 个，共 12 个；路径与字段名逐字照契约）。
+ * 战斗接口（契约 §16.1 的 8 个端点 + 批次 31 / §38.3 新增的 4 个 + 批次 49 / §54.4 新增的 2 个，
+ * 共 14 个；路径与字段名逐字照契约）。
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
  * | POST | `/api/campaigns/{campaignId}/battles` | 该战役的店家 / 管理员 |
  * | GET | `/api/campaigns/{campaignId}/battles` | 该战役的店家 / 管理员 / 参战玩家 |
  * | GET | `/api/battles/{battleId}` | 同上 |
+ * | GET | `/api/battles/{battleId}/actions` | **战斗可见者**（批次 49 / §54.4：按战斗可见性判） |
  * | POST | `/api/battles/{battleId}/participants` | 该战役的店家 / 管理员 |
  * | POST | `/api/battles/{battleId}/initiative` | 同上 |
- * | POST | `/api/battles/{battleId}/actions` | 同上 |
- * | POST | `/api/battles/{battleId}/rounds/next` | 同上 |
+ * | POST | `/api/battles/{battleId}/actions` | **该战役店家 / 管理员，或行动者那张卡的卡主**（批次 49 / §54.8） |
+ * | POST | `/api/battles/{battleId}/rounds/next` | 该战役的店家 / 管理员 |
  * | POST | `/api/battles/{battleId}/finish` | 同上（批次 31 起可带 `{result?}`） |
  * | GET | `/api/battles/{battleId}/buffs` | **战斗可见者**（只要求登录，按战斗可见性判） |
  * | POST | `/api/battles/{battleId}/buffs` | 该战役的店家 / 管理员 |
@@ -38,6 +41,13 @@ import java.util.List;
  * - **写接口一律 {@code Roles.SHOP_OR_ADMIN}**——**玩家账号调 → `40300`**，在进服务层之前就被挡下；
  * - **读接口只要求登录**，"能看到哪一场"由 Service 按战役可见性判：不可见 → `40412`；
  *   是店家但不是这个战役的店家 → `40302`（§16.5 / §38.3 的逐端点表）。
+ *
+ * # 批次 49（契约 §54.8）唯一的例外：`POST /actions`
+ *
+ * 「玩家操作自己的角色」要求玩家账号**能进服务层**（要在那里判"这张卡是不是他的"），
+ * 所以这一个端点从 {@code Roles.SHOP_OR_ADMIN} 降为 **`isAuthenticated()` + 服务层判定**：
+ * 店家 / 管理员 / 卡主放行，其余玩家 → **`40302`**（`NOT_OWNER`，不是 `40300`——
+ * 他是玩家没错，只是这张卡不是他的）。**其余写端点一个字都没动**，仍是店家专属。
  */
 @RestController
 @RequestMapping("/api")
@@ -98,9 +108,28 @@ public class BattleController {
         return ApiResponse.ok(battleService.resolveInitiative(battleId, CurrentUser.id()));
     }
 
-    /** 执行一次行动：移动 或 技能伤害（批次 31 起：在战 / 回合门槛校验 + 胜负自动判定）。 */
+    /**
+     * 行动流水（批次 49 / 契约 §54.4）：按 `created_at` 升序；`?roundNo=` 可选过滤。
+     *
+     * 可见性同 {@link #detail}：**只要求登录**，"能不能看"由服务层按战斗可见性判
+     * （不可见 `40412`、别的店家 `40302`）——读口子不新增权限口径。
+     */
+    @GetMapping("/battles/{battleId}/actions")
+    public ApiResponse<List<BattleDtos.BattleActionView>> listActions(
+            @PathVariable String battleId,
+            @RequestParam(required = false) Integer roundNo) {
+        return ApiResponse.ok(battleService.listActions(battleId, CurrentUser.id(), roundNo));
+    }
+
+    /**
+     * 执行一次行动：移动 / 技能伤害 / 武器伤害 / 使用物品 / 施放技能 / 对话（批次 49 / §54.6）。
+     *
+     * 权限（批次 49 / 契约 §54.8）：**店家 / 管理员，或行动者那张卡的卡主**——
+     * 所以这里只要求登录，归属判定在服务层（{@code requireActionPermission}，越权 → `40302`）。
+     * 严格回合的行动权（非当前行动者 → `40948`）同样在服务层判。
+     */
     @PostMapping("/battles/{battleId}/actions")
-    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    @PreAuthorize("isAuthenticated()")
     public ApiResponse<BattleDtos.BattleActionView> act(
             @PathVariable String battleId,
             @Valid @RequestBody BattleDtos.BattleActionRequest request) {
