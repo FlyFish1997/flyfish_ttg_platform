@@ -2579,6 +2579,11 @@ where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACT
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_BATTLE_ACTION_TYPE_END_TURN', 'BATTLE_ACTION_TYPE', 'END_TURN', '结束回合', null, 7, 1, '#606266', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'END_TURN');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_57ae1b93f1bc87d76a821d2cb3d', 'OPERATION_ACTION', 'MAP_BUILDING_RESTORE', '整栋复原', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'MAP_BUILDING_RESTORE');
 
