@@ -9602,10 +9602,14 @@ await check(
         toColNo: 0
       })
       must(
-        deniedActions.status === 403 && deniedActions.body?.code === 40300,
-        `玩家调战斗 actions 端点应被拒 403/40300（§39.3 写接口店家专属）：实际 ${deniedActions.status}/${JSON.stringify(
-          deniedActions.body
-        )}`
+        // 批次 49（契约 §54.8）：`POST /battles/{id}/actions` 对登录玩家放行，由服务层判
+        // 「行动者是不是他的卡」。这里的玩家既不是该战役成员、行动者也不是他的卡，
+        // 所以按既有「不可见即 404」口径给 40412 —— 不再是角色守卫的 40300。
+        deniedActions.status === 404 && deniedActions.body?.code === 40412,
+        `玩家调别人战役的 actions 端点应被拒 404/40412（不可见即 404，§54.8 修订；` +
+          `不再是 40300）：实际 ${deniedActions.status}/${JSON.stringify(
+            deniedActions.body
+          )}`
       )
     } finally {
       await playerContext.close()
@@ -17211,7 +17215,16 @@ await check('批次49：点「移动」高亮可达格（按体力与地形消�
   const sayLine = `批次49冒烟台词-${RUN}`
   await page.locator('[data-testid="board-say-button"]').click()
   await page.locator('[data-testid="board-say-panel"]').waitFor({ state: 'visible', timeout: 15000 })
-  await page.locator('[data-testid="board-say-text"] textarea').fill(sayLine)
+  // Element Plus 的 `el-input type="textarea"` 把 `data-testid` 直接落在**内部 textarea** 上
+  // （不是外层 div），所以这里不能写成 `[data-testid=...] textarea`——那样会永远等不到元素。
+  // 用 testid 元素自身即 textarea；失败信息里给出实际标签便于以后定位。
+  const sayBox = page.locator('[data-testid="board-say-text"]')
+  await sayBox.waitFor({ state: 'visible', timeout: 15000 })
+  must(
+    (await sayBox.evaluate((el) => el.tagName)).toLowerCase() === 'textarea',
+    '对话输入框应是 textarea（el-input type="textarea" 把 testid 落在内部 textarea 上）'
+  )
+  await sayBox.fill(sayLine)
 
   const sayPath = `/api/battles/${boardView.battle.battleId}/actions`
   const sayRespPromise = page.waitForResponse(
