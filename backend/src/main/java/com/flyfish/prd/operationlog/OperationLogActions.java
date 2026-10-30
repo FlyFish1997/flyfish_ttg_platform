@@ -69,6 +69,19 @@ public final class OperationLogActions {
     public static final String SYSTEM_OPERATOR = "SYSTEM";
 
     /** 目标类型：AI 决策（`T_AI_DECISION.decision_id`）。 */
+    /**
+     * 代打（批次 50 / 契约 §55.5）：店家替**别人的卡**（通常是玩家的玩家卡）行动时写一行。
+     *
+     * 为什么必须留痕：「主持人能替玩家打牌」是**例外**不是本职（用户 2026-10-29 手测指出
+     * 店家不该能操作玩家卡，待办 D76 ②）。`detail` 带 `battleId` / `actorCampaignCharacterId` /
+     * `actorOwnerUserId`，用于事后回答「这一步是谁的操作」。
+     * 字典 `OPERATION_ACTION` 本批**不加码值**（与 §51.3 同一条纪律：动作细分走 `detail`）。
+     */
+    /** 代打审计的目标是**这场战斗**（target_type = BATTLE、target_id = battle_id）。 */
+    public static final String TARGET_BATTLE = "BATTLE";
+
+    public static final String BATTLE_HOST_ACTION = "BATTLE_HOST_ACTION";
+
     public static final String TARGET_AI_DECISION = "AI_DECISION";
 
     /** 目标类型：战役（`T_CAMPAIGN.campaign_id`）——AI 托管配置的变更落点。 */

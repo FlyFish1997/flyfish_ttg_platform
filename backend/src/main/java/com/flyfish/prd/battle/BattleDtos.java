@@ -80,7 +80,16 @@ public final class BattleDtos {
             @jakarta.validation.constraints.Size(max = 32) String characterItemId,
 
             /** 对话内容（仅 `SAY` 用；trim 后 1~500，其余行动忽略）。 */
-            String sayText) {
+            String sayText,
+
+            /**
+             * **代打**（批次 50 / 契约 §55.5）：`true` = 「我要替**别人的卡**行动」。
+             *
+             * 缺省 `false`。默认口径下**店家不能操作玩家的卡**（§55.4）；
+             * 玩家缺席时店家可代打，但要显式声明这一位并留审计日志。
+             * 卡主自己声明 `true` 没有意义（等价普通动作，不写日志）。
+             */
+            Boolean hosting) {
 
         /**
          * 7 参构造器（不含 `sayText`）：留给**战斗内非对话**的程序化调用方
@@ -96,7 +105,19 @@ public final class BattleDtos {
                                    String targetCampaignCharacterId, String skillId,
                                    String characterItemId) {
             this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
-                    targetCampaignCharacterId, skillId, characterItemId, null);
+                    targetCampaignCharacterId, skillId, characterItemId, null, null);
+        }
+
+        /**
+         * 8 参构造器（不含 `hosting`）：留给批次 49 及以前的调用方（含 `sayText` 但不代打）。
+         * 缺省 `hosting = null` → 服务层按 `false` 读，语义与批次 49 完全一致。
+         */
+        public BattleActionRequest(String actionType, String actorCampaignCharacterId,
+                                   Integer toRowNo, Integer toColNo,
+                                   String targetCampaignCharacterId, String skillId,
+                                   String characterItemId, String sayText) {
+            this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
+                    targetCampaignCharacterId, skillId, characterItemId, sayText, null);
         }
     }
 

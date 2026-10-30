@@ -33,9 +33,20 @@ public final class BattleActionTypes {
      */
     public static final String SAY = "SAY";
 
-    /** 全部合法码值（`execute` 的分派清单；`BATTLE_ACTION_TYPE` 字典 6 个码值逐一对应）。 */
+    /**
+     * 结束回合（批次 50 / 契约 §55.3）：把「这一回合交给下一位」的动作**显式化**。
+     *
+     * 为什么需要它：批次 49 把「本回合有过行动记录」当成回合结束的判据，
+     * 于是**同一角色一回合只能做一个动作**（用户 2026-10-29 手测发现，待办 D76 ①）。
+     * 从一个动作制改成「多次动作 + 显式交棒」后，回合推进的判据只能是这个动作本身。
+     *
+     * 它**不消耗任何资源**（体力 / 职业点 / 心灵点都不动），也不写目标 / 坐标类字段。
+     */
+    public static final String END_TURN = "END_TURN";
+
+    /** 全部合法码值（`execute` 的分派清单；`BATTLE_ACTION_TYPE` 字典 7 个码值逐一对应）。 */
     public static final java.util.List<String> ALL = java.util.List.of(
-            MOVE, SKILL_DAMAGE, WEAPON_DAMAGE, ITEM_USE, SKILL_CAST, SAY);
+            MOVE, SKILL_DAMAGE, WEAPON_DAMAGE, ITEM_USE, SKILL_CAST, SAY, END_TURN);
 
     private BattleActionTypes() {
     }

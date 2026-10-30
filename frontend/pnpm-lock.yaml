@@ -11,6 +11,9 @@ importers:
       element-plus:
         specifier: 2.14.5
         version: 2.14.5(vue@3.5.42(typescript@5.9.3))
+      three:
+        specifier: 0.186.1
+        version: 0.186.1
       vue:
         specifier: 3.5.42
         version: 3.5.42(typescript@5.9.3)
@@ -542,6 +545,9 @@ packages:
   source-map-js@1.2.2:
     resolution: {integrity: sha512-KGj/8Y43x35aZVDtt+J4mK1hoLGHULMYfSkODJNQjNDC3oW1PqPoxMwo0pLUsWM/UEGzON/NxeHywEfNXNP3Vw==}
     engines: {node: '>=0.10.0'}
+
+  three@0.186.1:
+    resolution: {integrity: sha512-blFeqb49wRCSGUGj7gtpfnSGHy2lwDk94RhUmS1c/hTby70kvChbWpkJ4Pm1390LqzzvTmzgXKHPEafJwCb8jA==}
 
   tinyglobby@0.2.17:
     resolution: {integrity: sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g==}
@@ -1158,6 +1164,8 @@ snapshots:
   scule@1.3.0: {}
 
   source-map-js@1.2.2: {}
+
+  three@0.186.1: {}
 
   tinyglobby@0.2.17:
     dependencies:

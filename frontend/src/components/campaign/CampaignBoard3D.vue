@@ -1,0 +1,681 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { BoardCanvasBuilding, BoardCanvasCell, BoardCanvasToken } from './boardTypes'
+
+/**
+ * 战役桌面的 **3D 渲染层**（批次 51 / 契约 §56.2）。
+ *
+ * 用户 2026-10-29 手测反馈「等效 2.5D 看起来还是太丑」→ 这一版换成真 3D（three.js）。
+ *
+ * ## 与 2D 版本（`CampaignBoardCanvas.vue`）的关系
+ *
+ * **props / emits 逐一相同**，所以页面可以在两套渲染器之间直接替换；2D 版本保留作回退
+ * （`?renderer=2d` 或本机没有 WebGL2 时）。两版共享 `boardTypes.ts` 的三个类型，
+ * 坐标语义也一致：`rowNo ∈ [0, rowCount)`、`colNo ∈ [0, colCount)`，第 0 行在最远端。
+ *
+ * ## 为什么 three 走动态 import
+ *
+ * 打包体积：three 按需 11 个符号就 +138 KB gzip（D48 §5.1 实测），而当前主包只有 254 KB。
+ * 所以这里**不在模块顶层 import**，而是在 `onMounted` 里 `await import('three')`——
+ * Vite 会把它单独切一个 chunk，只有真正打开战役桌面时才下载。
+ *
+ * ## 相机
+ *
+ * 自己写的最小轨道控制器（拖拽旋转 + 滚轮缩放），**不引 `OrbitControls`**：
+ * 那需要从 `three/examples` 再引一个模块，多一份体积与版本耦合，而这里只要两个自由度。
+ * 初始是 45° 俯视的等距视角（与 2D 版本的观感衔接）。
+ *
+ * ## 性能
+ *
+ * 格子用 `InstancedMesh`（200×200 = 4 万格也只有 1 次 draw call）；角色是少量独立网格；
+ * 不投阴影、不做后处理（D48 §4.5 的低配降级口径）。
+ */
+const props = withDefaults(
+  defineProps<{
+    rowCount: number
+    colCount: number
+    cells: BoardCanvasCell[]
+    buildings?: BoardCanvasBuilding[]
+    tokens?: BoardCanvasToken[]
+    /** 可达格（页面按体力 + `moveCost` 算好；这里只负责高亮，不算规则）。 */
+    reachable?: Array<{ rowNo: number; colNo: number }>
+    /** 需要高亮的目标角色（选物品 / 技能 / 对话目标时传邻格角色）。 */
+    targetCharacterIds?: string[]
+    /** 请求进行中：暂时禁点（防连点重复发行动）。 */
+    busy?: boolean
+  }>(),
+  { buildings: () => [], tokens: () => [], reachable: () => [], targetCharacterIds: () => [], busy: false }
+)
+
+const emit = defineEmits<{
+  /** 点了某一格（绝对坐标）。调用方决定是移动、选目标还是什么都不做。 */
+  cellClick: [rowNo: number, colNo: number]
+  /** 点了某个棋子（`campaignCharacterId`）。 */
+  tokenClick: [campaignCharacterId: string]
+}>()
+
+// ---------- 容器与状态 ----------
+
+const hostRef = ref<HTMLDivElement | null>(null)
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+const webglFailed = ref(false)
+const errorText = ref('')
+
+/** 缩放档位（滚轮改变；1 = 初始）。 */
+const zoom = ref(1)
+/** 相机水平旋转角（弧度；拖拽改变）。 */
+const yaw = ref(Math.PI / 4)
+/** 相机俯仰角（弧度；初始 45°）。 */
+const pitch = ref(Math.PI / 4)
+
+/** three 的模块句柄（动态 import 后缓存；卸载时置空）。 */
+let THREE: typeof import('three') | null = null
+let renderer: import('three').WebGLRenderer | null = null
+let scene: import('three').Scene | null = null
+let camera: import('three').PerspectiveCamera | null = null
+let raycaster: import('three').Raycaster | null = null
+let pointer: import('three').Vector2 | null = null
+let resizeObserver: ResizeObserver | null = null
+let rafId = 0
+let needsRender = true
+
+/** 场景里可被拾取的「格子平面」网格（每格一个不可见四边形，点击反算行列）。 */
+let cellPickers: import('three').Mesh[] = []
+/** 角色网格：`campaignCharacterId` → 网格（点击时反查）。 */
+const tokenMeshes = new Map<string, import('three').Object3D>()
+
+/** 逻辑尺寸（世界单位）：一格 = 1 × 1。 */
+const worldWidth = computed(() => Math.max(1, props.colCount))
+const worldDepth = computed(() => Math.max(1, props.rowCount))
+
+// ---------- 坐标换算（与 2D 版本一致） ----------
+
+/** 行列 → 世界坐标（格中心；第 0 行在 -Z 远端）。 */
+function worldX(colNo: number): number {
+  return colNo - (props.colCount - 1) / 2
+}
+function worldZ(rowNo: number): number {
+  return rowNo - (props.rowCount - 1) / 2
+}
+
+// ---------- 颜色（界面 chrome，不是字典枚举色） ----------
+
+const COLOR_FLOOR = 0xe9edf2
+const COLOR_BLOCKED = 0xb9c2cf
+const COLOR_REACHABLE = 0x22c55e
+const COLOR_BUILDING = 0xc7d2fe
+const COLOR_BUILDING_DESTROYED = 0xcbd5e1
+const COLOR_TOKEN_NPC = 0xef4444
+const COLOR_TOKEN_PLAYER = 0x3b82f6
+const COLOR_TOKEN_CURRENT = 0xf59e0b
+const COLOR_BG = 0xf4f6fa
+
+// ---------- 场景搭建 ----------
+
+/** 建一张格子地面 + 建筑 + 角色（重建时整场清空，格子数少，代价可接受）。 */
+function rebuildScene(): void {
+  if (!THREE || !scene) {
+    return
+  }
+  // 清空旧内容
+  for (const child of [...scene.children]) {
+    scene.remove(child)
+    disposeObject(child)
+  }
+  cellPickers = []
+  tokenMeshes.clear()
+
+  const THREE_ = THREE
+
+  // 光照：一盏环境光 + 一盏方向光（不投阴影）
+  scene.add(new THREE_.AmbientLight(0xffffff, 0.85))
+  const dir = new THREE_.DirectionalLight(0xffffff, 0.7)
+  dir.position.set(6, 12, 8)
+  scene.add(dir)
+
+  // 格子：InstancedMesh（不可通行 / 可达 / 普通三色用实例颜色区分）
+  const cellGeo = new THREE_.BoxGeometry(0.96, 0.12, 0.96)
+  const cellMat = new THREE_.MeshLambertMaterial()
+  const total = props.rowCount * props.colCount
+  if (total > 0) {
+    const instanced = new THREE_.InstancedMesh(cellGeo, cellMat, total)
+    const dummy = new THREE_.Object3D()
+    const color = new THREE_.Color()
+    const reachableSet = new Set(props.reachable.map((c) => `${c.rowNo}:${c.colNo}`))
+    const cellMap = new Map<string, BoardCanvasCell>()
+    for (const cell of props.cells) {
+      cellMap.set(`${cell.rowNo}:${cell.colNo}`, cell)
+    }
+    let i = 0
+    for (let rowNo = 0; rowNo < props.rowCount; rowNo++) {
+      for (let colNo = 0; colNo < props.colCount; colNo++) {
+        dummy.position.set(worldX(colNo), 0, worldZ(rowNo))
+        dummy.updateMatrix()
+        instanced.setMatrixAt(i, dummy.matrix)
+        const key = `${rowNo}:${colNo}`
+        const cell = cellMap.get(key)
+        const passable = cell?.passable ?? 1
+        if (reachableSet.has(key)) {
+          color.setHex(COLOR_REACHABLE)
+        } else if (passable !== 1) {
+          color.setHex(COLOR_BLOCKED)
+        } else {
+          color.setHex(COLOR_FLOOR)
+        }
+        instanced.setColorAt(i, color)
+        i++
+      }
+    }
+    instanced.instanceMatrix.needsUpdate = true
+    if (instanced.instanceColor) {
+      instanced.instanceColor.needsUpdate = true
+    }
+    scene.add(instanced)
+  }
+
+  // 拾取平面：每格一个不可见四边形（点击 → 世界坐标 → 行列）
+  const pickGeo = new THREE_.PlaneGeometry(1, 1)
+  const pickMat = new THREE_.MeshBasicMaterial({ visible: false })
+  for (let rowNo = 0; rowNo < props.rowCount; rowNo++) {
+    for (let colNo = 0; colNo < props.colCount; colNo++) {
+      const picker = new THREE_.Mesh(pickGeo, pickMat)
+      picker.rotation.x = -Math.PI / 2
+      picker.position.set(worldX(colNo), 0.07, worldZ(rowNo))
+      picker.userData.rowNo = rowNo
+      picker.userData.colNo = colNo
+      scene.add(picker)
+      cellPickers.push(picker)
+    }
+  }
+
+  // 建筑：按落位格子抬高的方块
+  for (const building of props.buildings) {
+    const baseColor =
+      building.status === 'DESTROYED' ? COLOR_BUILDING_DESTROYED : COLOR_BUILDING
+    const mat = new THREE_.MeshLambertMaterial({ color: baseColor })
+    for (const cell of building.cells) {
+      const geo = new THREE_.BoxGeometry(0.9, 0.5, 0.9)
+      const mesh = new THREE_.Mesh(geo, mat)
+      mesh.position.set(worldX(cell.colNo), 0.31, worldZ(cell.rowNo))
+      scene.add(mesh)
+    }
+  }
+
+  // 角色：圆柱 + 名字 Sprite（当前行动者加光环并放大）
+  for (const token of props.tokens) {
+    const group = new THREE_.Group()
+    group.position.set(worldX(token.colNo), 0.16, worldZ(token.rowNo))
+
+    const bodyColor = token.isCurrent
+      ? COLOR_TOKEN_CURRENT
+      : token.characterKind === 'NPC'
+        ? COLOR_TOKEN_NPC
+        : COLOR_TOKEN_PLAYER
+    const bodyMat = new THREE_.MeshLambertMaterial({ color: bodyColor })
+    const body = new THREE_.Mesh(new THREE_.CylinderGeometry(0.28, 0.32, 0.5, 16), bodyMat)
+    body.position.y = 0.25
+    group.add(body)
+
+    // 头（小球，让人形好认一点）
+    const headMat = new THREE_.MeshLambertMaterial({ color: 0xfde68a })
+    const head = new THREE_.Mesh(new THREE_.SphereGeometry(0.18, 12, 12), headMat)
+    head.position.y = 0.62
+    group.add(head)
+
+    // 当前行动者光环（平放的圆环）
+    if (token.isCurrent) {
+      const ringMat = new THREE_.MeshBasicMaterial({
+        color: COLOR_TOKEN_CURRENT,
+        transparent: true,
+        opacity: 0.55
+      })
+      const ring = new THREE_.Mesh(new THREE_.RingGeometry(0.42, 0.56, 24), ringMat)
+      ring.rotation.x = -Math.PI / 2
+      ring.position.y = 0.02
+      group.add(ring)
+    }
+
+    // 目标高亮（虚线感用半透明环）
+    if (props.targetCharacterIds.includes(token.campaignCharacterId)) {
+      const targetMat = new THREE_.MeshBasicMaterial({
+        color: 0x8b5cf6,
+        transparent: true,
+        opacity: 0.5
+      })
+      const tRing = new THREE_.Mesh(new THREE_.RingGeometry(0.5, 0.62, 24), targetMat)
+      tRing.rotation.x = -Math.PI / 2
+      tRing.position.y = 0.03
+      group.add(tRing)
+    }
+
+    // 名字（Canvas 贴图 → Sprite；不引字体加载器）
+    const label = buildLabelSprite(THREE_, token.characterName ?? token.characterId)
+    label.position.y = 1.05
+    group.add(label)
+
+    // 点棋子：把 campaignCharacterId 挂到整组（射线命中子网格时向上找）
+    group.userData.campaignCharacterId = token.campaignCharacterId
+    body.userData.campaignCharacterId = token.campaignCharacterId
+    head.userData.campaignCharacterId = token.campaignCharacterId
+
+    scene.add(group)
+    tokenMeshes.set(token.campaignCharacterId, group)
+  }
+
+  fitCamera()
+  needsRender = true
+}
+
+/** 用 canvas 画一段文字做成 Sprite（避免引字体加载器）。 */
+function buildLabelSprite(
+  THREE_: typeof import('three'),
+  text: string
+): import('three').Sprite {
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d')
+  const fontSize = 44
+  const font = `${fontSize}px "Microsoft YaHei", sans-serif`
+  canvas.width = 16
+  canvas.height = 16
+  if (ctx) {
+    ctx.font = font
+    const width = Math.ceil(ctx.measureText(text).width) + 28
+    canvas.width = width
+    canvas.height = fontSize + 24
+    const ctx2 = canvas.getContext('2d')
+    if (ctx2) {
+      ctx2.font = font
+      ctx2.fillStyle = 'rgba(15, 23, 42, 0.82)'
+      ctx2.strokeStyle = 'rgba(255, 255, 255, 0.95)'
+      ctx2.lineWidth = 6
+      ctx2.textAlign = 'center'
+      ctx2.textBaseline = 'middle'
+      ctx2.strokeText(text, canvas.width / 2, canvas.height / 2)
+      ctx2.fillText(text, canvas.width / 2, canvas.height / 2)
+    }
+  }
+  const texture = new THREE_.CanvasTexture(canvas)
+  texture.needsUpdate = true
+  const material = new THREE_.SpriteMaterial({ map: texture, transparent: true })
+  const sprite = new THREE_.Sprite(material)
+  const scale = 0.011
+  sprite.scale.set(canvas.width * scale, canvas.height * scale, 1)
+  return sprite
+}
+
+/** 相机对准整张图（按图大小算距离）。 */
+function fitCamera(): void {
+  if (!camera) {
+    return
+  }
+  const span = Math.max(worldWidth.value, worldDepth.value)
+  const distance = span * 1.35 * (1 / zoom.value)
+  const cx = 0
+  const cz = 0
+  camera.position.set(
+    cx + distance * Math.cos(pitch.value) * Math.sin(yaw.value),
+    distance * Math.sin(pitch.value),
+    cz + distance * Math.cos(pitch.value) * Math.cos(yaw.value)
+  )
+  camera.lookAt(cx, 0, cz)
+  needsRender = true
+}
+
+/** 释放一个对象树里的几何体与材质（重建场景时防内存泄漏）。 */
+function disposeObject(obj: import('three').Object3D): void {
+  obj.traverse((child) => {
+    const mesh = child as import('three').Mesh
+    if (mesh.geometry) {
+      mesh.geometry.dispose()
+    }
+    const material = mesh.material as
+      | import('three').Material
+      | import('three').Material[]
+      | undefined
+    if (Array.isArray(material)) {
+      for (const m of material) {
+        disposeMaterial(m)
+      }
+    } else if (material) {
+      disposeMaterial(material)
+    }
+  })
+}
+
+function disposeMaterial(material: import('three').Material): void {
+  const withMap = material as import('three').Material & { map?: import('three').Texture | null }
+  if (withMap.map) {
+    withMap.map.dispose()
+  }
+  material.dispose()
+}
+
+// ---------- 渲染循环（按需渲染） ----------
+
+function renderFrame(): void {
+  if (!renderer || !scene || !camera) {
+    return
+  }
+  renderer.render(scene, camera)
+}
+
+function tick(): void {
+  if (needsRender) {
+    needsRender = false
+    renderFrame()
+  }
+  rafId = requestAnimationFrame(tick)
+}
+
+/** 尺寸变化：重设 drawing buffer 与相机 aspect。 */
+function resize(): void {
+  const host = hostRef.value
+  const canvas = canvasRef.value
+  if (!host || !canvas || !renderer || !camera) {
+    return
+  }
+  const width = Math.max(1, host.clientWidth)
+  const height = Math.max(1, host.clientHeight)
+  renderer.setSize(width, height, false)
+  canvas.style.width = `${width}px`
+  canvas.style.height = `${height}px`
+  camera.aspect = width / height
+  camera.updateProjectionMatrix()
+  needsRender = true
+}
+
+// ---------- 交互 ----------
+
+let dragging = false
+let dragMoved = false
+let lastX = 0
+let lastY = 0
+
+function onPointerDown(event: PointerEvent): void {
+  dragging = true
+  dragMoved = false
+  lastX = event.clientX
+  lastY = event.clientY
+  canvasRef.value?.setPointerCapture?.(event.pointerId)
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!dragging) {
+    return
+  }
+  const dx = event.clientX - lastX
+  const dy = event.clientY - lastY
+  if (Math.abs(dx) + Math.abs(dy) > 2) {
+    dragMoved = true
+  }
+  lastX = event.clientX
+  lastY = event.clientY
+  yaw.value -= dx * 0.01
+  pitch.value = Math.min(Math.PI / 2.2, Math.max(0.18, pitch.value + dy * 0.008))
+  fitCamera()
+}
+
+function onPointerUp(event: PointerEvent): void {
+  if (!dragging) {
+    return
+  }
+  dragging = false
+  canvasRef.value?.releasePointerCapture?.(event.pointerId)
+  // 拖拽旋转不算点击（阈值 2px）
+  if (!dragMoved) {
+    pickAt(event)
+  }
+}
+
+function onWheel(event: WheelEvent): void {
+  event.preventDefault()
+  const factor = event.deltaY > 0 ? 0.92 : 1.08
+  zoom.value = Math.min(3, Math.max(0.35, zoom.value * factor))
+  fitCamera()
+}
+
+/** 射线拾取：先试棋子，再试格子。 */
+function pickAt(event: PointerEvent): void {
+  const canvas = canvasRef.value
+  if (!canvas || !camera || !raycaster || !pointer || !THREE) {
+    return
+  }
+  if (props.busy) {
+    return
+  }
+  const rect = canvas.getBoundingClientRect()
+  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
+  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
+  raycaster.setFromCamera(pointer, camera)
+
+  // 1) 棋子优先（命中子网格时向上找 campaignCharacterId）
+  const tokenTargets = [...tokenMeshes.values()]
+  const tokenHits = raycaster.intersectObjects(tokenTargets, true)
+  if (tokenHits.length > 0) {
+    let node: import('three').Object3D | null = tokenHits[0].object
+    while (node && !node.userData.campaignCharacterId) {
+      node = node.parent
+    }
+    const id = node?.userData.campaignCharacterId
+    if (typeof id === 'string') {
+      emit('tokenClick', id)
+      return
+    }
+  }
+
+  // 2) 格子
+  const cellHits = raycaster.intersectObjects(cellPickers, false)
+  if (cellHits.length > 0) {
+    const hit = cellHits[0].object
+    const rowNo = hit.userData.rowNo
+    const colNo = hit.userData.colNo
+    if (typeof rowNo === 'number' && typeof colNo === 'number') {
+      emit('cellClick', rowNo, colNo)
+    }
+  }
+}
+
+// ---------- 生命周期 ----------
+
+async function init(): Promise<void> {
+  const canvas = canvasRef.value
+  const host = hostRef.value
+  if (!canvas || !host) {
+    return
+  }
+  try {
+    THREE = await import('three')
+  } catch (e) {
+    webglFailed.value = true
+    errorText.value = `3D 渲染库加载失败：${e instanceof Error ? e.message : String(e)}`
+    return
+  }
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false })
+  } catch (e) {
+    // 没有 WebGL2 / 上下文被禁用 → 让页面回退到 2D
+    webglFailed.value = true
+    errorText.value = `本机不能创建 WebGL 上下文：${e instanceof Error ? e.message : String(e)}`
+    return
+  }
+  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1))
+  renderer.setClearColor(COLOR_BG, 1)
+
+  scene = new THREE.Scene()
+  camera = new THREE.PerspectiveCamera(45, 1, 0.1, 500)
+  raycaster = new THREE.Raycaster()
+  pointer = new THREE.Vector2()
+
+  resize()
+  rebuildScene()
+
+  resizeObserver = new ResizeObserver(() => resize())
+  resizeObserver.observe(host)
+  rafId = requestAnimationFrame(tick)
+}
+
+function teardown(): void {
+  if (rafId) {
+    cancelAnimationFrame(rafId)
+    rafId = 0
+  }
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  if (scene) {
+    for (const child of [...scene.children]) {
+      disposeObject(child)
+    }
+    scene.clear()
+  }
+  renderer?.dispose()
+  renderer = null
+  scene = null
+  camera = null
+  raycaster = null
+  pointer = null
+  cellPickers = []
+  tokenMeshes.clear()
+  THREE = null
+}
+
+onMounted(() => {
+  void init()
+})
+
+onBeforeUnmount(() => {
+  teardown()
+})
+
+// 数据变化 → 重建场景（图 / 角色 / 可达格都可能变）
+watch(
+  () => [props.cells, props.buildings, props.tokens, props.reachable, props.targetCharacterIds],
+  () => {
+    rebuildScene()
+  },
+  { deep: false }
+)
+
+// 尺寸变化（容器布局变了）
+watch(
+  () => [props.rowCount, props.colCount],
+  () => {
+    rebuildScene()
+  }
+)
+
+defineExpose({
+  /** 能不能用 3D（false 时页面该回退到 2D）。 */
+  webglFailed,
+  /** 缩放档位（冒烟断言用）。 */
+  zoom,
+  /** 抬升视角（供调试）。 */
+  resetView: () => {
+    zoom.value = 1
+    yaw.value = Math.PI / 4
+    pitch.value = Math.PI / 4
+    fitCamera()
+  }
+})
+</script>
+
+<template>
+  <div ref="hostRef" class="board-3d" :data-busy="busy ? '1' : '0'">
+    <canvas
+      ref="canvasRef"
+      class="board-canvas"
+      data-testid="campaign-board-3d"
+      :data-row-count="rowCount"
+      :data-col-count="colCount"
+      :data-token-count="tokens.length"
+      :data-reachable-count="reachable.length"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerUp"
+      @wheel="onWheel"
+    />
+    <div v-if="webglFailed" class="fallback-hint" data-testid="board-3d-fallback">
+      3D 不可用（{{ errorText }}），已回退到 2D 平面图。
+    </div>
+    <div class="legend" data-testid="campaign-board-legend">
+      <span class="dot npc" /> NPC
+      <span class="dot player" /> 玩家角色
+      <span class="dot current" /> 当前行动者
+      <span class="dot reachable" /> 可达格
+      <span class="hint">拖拽旋转 · 滚轮缩放 · 点格移动</span>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.board-3d {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 320px;
+  background: #f4f6fa;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.board-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+.board-canvas:active {
+  cursor: grabbing;
+}
+.board-3d[data-busy='1'] .board-canvas {
+  cursor: progress;
+}
+.fallback-hint {
+  position: absolute;
+  inset: 40% 10% auto 10%;
+  padding: 12px 16px;
+  background: rgba(254, 243, 199, 0.96);
+  border: 1px solid #f59e0b;
+  border-radius: 6px;
+  color: #92400e;
+  font-size: 13px;
+  text-align: center;
+}
+.legend {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  background: rgba(255, 255, 255, 0.86);
+  border-radius: 999px;
+  font-size: 12px;
+  color: #334155;
+}
+.dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-right: 2px;
+  vertical-align: middle;
+}
+.dot.npc {
+  background: #ef4444;
+}
+.dot.player {
+  background: #3b82f6;
+}
+.dot.current {
+  background: #f59e0b;
+}
+.dot.reachable {
+  background: #22c55e;
+}
+.hint {
+  margin-left: 6px;
+  color: #64748b;
+}
+</style>

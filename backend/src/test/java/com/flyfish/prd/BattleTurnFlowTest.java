@@ -48,8 +48,9 @@ class BattleTurnFlowTest extends AbstractApiTest {
     // ==================== 严格顺序（已结算先手） ====================
 
     /**
-     * §54.3：先手已结算 → **只有排第一的人能行动**，非当前行动者 → `40948`；
-     * 第一人行动完，轮到第二人（第二人此前被拒的那次不算行动）。
+     * §55.2 / §55.3：先手已结算 → **只有排第一的人是当前行动者**，非当前行动者 → `40948`；
+     * **当前行动者可以连续行动多次**（批次 50 修掉「一动作就换人」），
+     * 只有 `END_TURN` 才把回合交给下一位。
      */
     @Test
     void strictTurnOrderRejectsNonCurrentActorWith40948() {
@@ -60,17 +61,25 @@ class BattleTurnFlowTest extends AbstractApiTest {
         setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 1, 0, 500, 10, 0);
         resolveInitiative(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc());
 
-        // 先手是乙的回合外行动：乙还排在后面 → 40948
+        // 乙还排在后面 → 40948
         assertCode(attack(world.token(), duel.battleId(), duel.targetCc(), duel.actorCc(), duel.skillId()),
                 HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
         assertThat(actionCount(duel.battleId())).as("被拒的行动不落库").isZero();
 
-        // 甲（当前行动者）可以行动
+        // 甲（当前行动者）可以行动 —— 而且是**多次**
         assertThat(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId())
                 .getStatusCode()).as("当前行动者可以行动").isEqualTo(HttpStatus.OK);
-        assertThat(actionCount(duel.battleId())).as("落了一条行动记录").isEqualTo(1);
+        assertThat(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId())
+                .getStatusCode()).as("同一角色一回合可多次行动（§55.2）").isEqualTo(HttpStatus.OK);
+        assertThat(actionCount(duel.battleId())).as("两条行动都落库").isEqualTo(2);
 
-        // 甲已动 → 现在轮到乙；甲再动 → 40948
+        // 甲**没结束回合** → 乙仍然不能动
+        assertCode(attack(world.token(), duel.battleId(), duel.targetCc(), duel.actorCc(), duel.skillId()),
+                HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
+
+        // 甲 END_TURN → 轮到乙；此时甲再动 → 40948
+        assertThat(endTurn(world.token(), duel.battleId(), duel.actorCc()).getStatusCode())
+                .as("结束回合").isEqualTo(HttpStatus.OK);
         assertCode(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId()),
                 HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
         assertThat(attack(world.token(), duel.battleId(), duel.targetCc(), duel.actorCc(), duel.skillId())
@@ -112,13 +121,21 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(attack(world.token(), battleId, firstCc, thirdCc, skillId).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
 
-        // 甲动完 → 乙；丙仍不能插队
+        // 甲**没结束回合** → 乙 / 丙仍不能动（批次 50：行动不换人）
+        assertCode(attack(world.token(), battleId, thirdCc, firstCc, skillId),
+                HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
+        assertCode(attack(world.token(), battleId, secondCc, thirdCc, skillId),
+                HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
+
+        // 甲 END_TURN → 乙；丙仍不能插队
+        assertThat(endTurn(world.token(), battleId, firstCc).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertCode(attack(world.token(), battleId, thirdCc, firstCc, skillId),
                 HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
         assertThat(attack(world.token(), battleId, secondCc, thirdCc, skillId).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
 
-        // 乙动完 → 丙
+        // 乙 END_TURN → 丙
+        assertThat(endTurn(world.token(), battleId, secondCc).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertCode(attack(world.token(), battleId, firstCc, thirdCc, skillId),
                 HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
         assertThat(attack(world.token(), battleId, thirdCc, firstCc, skillId).getStatusCode())
@@ -159,8 +176,10 @@ class BattleTurnFlowTest extends AbstractApiTest {
     // ==================== 自动推进回合 ====================
 
     /**
-     * §54.3：**全员行动完 → 自动 `round + 1`**，并在同一事务里回满体力与职业点、
+     * §55.2 / §55.3：**全员都 `END_TURN` → 自动 `round + 1`**，并在同一事务里回满体力与职业点、
      * 递减本场增益（与手工 `rounds/next` 同一份实现）。
+     *
+     * 批次 50 的口径变更：**行动本身不推进回合**（一回合可多动作），推进只由 `END_TURN` 触发。
      *
      * 体力上限 = 等级 3 × 2 + 敏捷 4 = 10；职业点上限 = 3 × 10 = 30（§3.5，天赋 / 物品修正为 0）。
      */
@@ -176,13 +195,17 @@ class BattleTurnFlowTest extends AbstractApiTest {
         data(applyBuff(world.token(), duel.battleId(), duel.actorCc(),
                 "STRENGTH", 1, "SKILL", duel.skillId(), 2));
 
-        // 甲行动：还没全员动完 → 回合不动
+        // 甲行动 + 结束回合：还没全员结束 → 回合不动
         data(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId()));
-        assertThat(roundNoOf(duel.battleId())).as("只动了一人，回合不动").isEqualTo(1);
+        assertThat(roundNoOf(duel.battleId())).as("只行动不推进（§55.2）").isEqualTo(1);
+        data(endTurn(world.token(), duel.battleId(), duel.actorCc()));
+        assertThat(roundNoOf(duel.battleId())).as("只有一人结束回合，回合不动").isEqualTo(1);
 
-        // 乙行动：全员动完 → 自动进入第 2 回合
+        // 乙行动 + 结束回合：全员结束 → 自动进入第 2 回合
         data(attack(world.token(), duel.battleId(), duel.targetCc(), duel.actorCc(), duel.skillId()));
-        assertThat(roundNoOf(duel.battleId())).as("全员行动完自动推进").isEqualTo(2);
+        assertThat(roundNoOf(duel.battleId())).as("乙还没结束回合").isEqualTo(1);
+        data(endTurn(world.token(), duel.battleId(), duel.targetCc()));
+        assertThat(roundNoOf(duel.battleId())).as("全员结束回合 → 自动推进").isEqualTo(2);
 
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.actorCharacter())).as("体力回满到 3×2+4 = 10").isEqualTo(10);
@@ -196,7 +219,6 @@ class BattleTurnFlowTest extends AbstractApiTest {
         // 新回合里行动记录按 round_no 分开：第 2 回合的两人又都能动
         assertThat(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId())
                 .getStatusCode()).as("新回合重新轮转").isEqualTo(HttpStatus.OK);
-        assertThat(actionCount(duel.battleId())).isEqualTo(3);
         assertThat(dataList(get("/api/battles/" + duel.battleId() + "/actions?roundNo=2", world.token())))
                 .as("第 2 回合只数本回合的行动").hasSize(1);
     }
@@ -229,9 +251,15 @@ class BattleTurnFlowTest extends AbstractApiTest {
         // 甲仍能正常行动（失败没有"用掉"他的回合）；之后乙才被放行
         assertThat(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId())
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
+        // 批次 50（§55.2）：行动不换人，必须先 END_TURN 乙才轮得到
+        assertThat(roundNoOf(duel.battleId())).as("行动不推进").isEqualTo(1);
+        assertThat(endTurn(world.token(), duel.battleId(), duel.actorCc()).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
         assertThat(attack(world.token(), duel.battleId(), duel.targetCc(), duel.actorCc(), duel.skillId())
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(roundNoOf(duel.battleId())).as("两人都动完 → 推进").isEqualTo(2);
+        assertThat(endTurn(world.token(), duel.battleId(), duel.targetCc()).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(roundNoOf(duel.battleId())).as("两人都结束回合 → 推进").isEqualTo(2);
     }
 
     // ==================== 行动流水读端点（§54.4） ====================
@@ -272,15 +300,20 @@ class BattleTurnFlowTest extends AbstractApiTest {
         setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 1, 0, 500, 10, 0);
         resolveInitiative(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc());
 
+        // 批次 50（§55.2）：行动不换人；先手甲动两次 + 乙动一次都在第 1 回合
         data(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId()));
+        data(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId()));
+        data(endTurn(world.token(), duel.battleId(), duel.actorCc()));
         data(attack(world.token(), duel.battleId(), duel.targetCc(), duel.actorCc(), duel.skillId()));
-        assertThat(roundNoOf(duel.battleId())).as("两人动完 → 第 2 回合").isEqualTo(2);
+        assertThat(roundNoOf(duel.battleId())).as("乙还没结束回合").isEqualTo(1);
+        data(endTurn(world.token(), duel.battleId(), duel.targetCc()));
+        assertThat(roundNoOf(duel.battleId())).as("两人都结束回合 → 第 2 回合").isEqualTo(2);
         data(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId()));
 
         assertThat(dataList(get("/api/battles/" + duel.battleId() + "/actions", world.token())))
-                .as("不传 roundNo → 全部").hasSize(3);
+                .as("不传 roundNo → 全部（含两条 END_TURN）").hasSize(6);
         assertThat(dataList(get("/api/battles/" + duel.battleId() + "/actions?roundNo=1", world.token())))
-                .as("第 1 回合两条").hasSize(2);
+                .as("第 1 回合：2 次攻击 + 1 次攻击 + 2 条 END_TURN").hasSize(5);
         List<Map<String, Object>> second = dataList(
                 get("/api/battles/" + duel.battleId() + "/actions?roundNo=2", world.token()));
         assertThat(second).as("第 2 回合一条").hasSize(1);
@@ -316,8 +349,9 @@ class BattleTurnFlowTest extends AbstractApiTest {
     // ==================== 对话行动 SAY（§54.6） ====================
 
     /**
-     * §54.6：`SAY` 写 `say_text`、其余字段全 `null`、**算一次行动**（本回合该角色不再能动，
-     * 且因为只有他一人可动 → 自动推进回合）。
+     * §54.6 + §55.2：`SAY` 写 `say_text`、其余字段全 `null`；
+     * **批次 50 起「算一次行动」不再等于「用掉回合」**——同一角色还能继续说话 / 行动，
+     * 只有 `END_TURN` 才换人。
      */
     @Test
     void sayRecordsTextCountsAsTurnAndLeavesOtherFieldsNull() {
@@ -343,8 +377,15 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject("select action_type from public.t_battle_action where action_id = ?",
                 String.class, action.get("actionId"))).isEqualTo("SAY");
 
-        // 算一次行动：他自己不能再动
-        assertCode(say(world.token(), duel.battleId(), duel.actorCc(), "再说一句", null),
+        // 批次 50（§55.2）：说话**不再**用掉回合——同一角色可以继续说
+        assertThat(say(world.token(), duel.battleId(), duel.actorCc(), "再说一句", null).getStatusCode())
+                .as("一回合可以多次行动（对话也不例外）").isEqualTo(HttpStatus.OK);
+        assertThat(roundNoOf(duel.battleId())).as("行动不推进回合").isEqualTo(1);
+
+        // 只有 END_TURN 才把回合交给下一位
+        assertThat(endTurn(world.token(), duel.battleId(), duel.actorCc()).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        assertCode(say(world.token(), duel.battleId(), duel.actorCc(), "换人后再说话", null),
                 HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
     }
 
@@ -973,6 +1014,139 @@ class BattleTurnFlowTest extends AbstractApiTest {
                 .as("先手顺序").containsExactly(expectedCampaignCharacterIds);
     }
 
+    // ==================== 批次 50：一回合多动作 + 操作权（§55.2 / §55.4 / §55.5） ====================
+
+    /**
+     * §55.2（用户手测意见 ①）：**同一角色在一个回合里可以做多个动作**，
+     * 直到他显式 `END_TURN` 才轮到下一位。
+     *
+     * 这条是批次 49 的真缺陷回归判据：旧实现对「本回合有任何行动记录」就不再让他动，
+     * 于是每个角色一回合只能做一个动作。
+     */
+    @Test
+    void sameActorActsManyTimesInOneRoundUntilEndTurn() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 4911);
+        setCharacter(duel.actorCharacter(), 1, 0, 0, 0, 9, 0, 500, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 1, 0, 500, 10, 0);
+        resolveInitiative(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc());
+
+        // 同一个角色连打 3 次：全部 200，回合号始终 1
+        for (int i = 1; i <= 3; i++) {
+            assertThat(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId())
+                    .getStatusCode()).as("第 %s 次行动", i).isEqualTo(HttpStatus.OK);
+            assertThat(roundNoOf(duel.battleId())).as("第 %s 次行动后回合号不变", i).isEqualTo(1);
+        }
+        assertThat(actionCount(duel.battleId())).as("三次行动都落库").isEqualTo(3);
+
+        // 一直不结束回合 → 乙永远不能动
+        assertCode(attack(world.token(), duel.battleId(), duel.targetCc(), duel.actorCc(), duel.skillId()),
+                HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
+
+        // 甲 END_TURN 之后乙才能动
+        assertThat(endTurn(world.token(), duel.battleId(), duel.actorCc()).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(attack(world.token(), duel.battleId(), duel.targetCc(), duel.actorCc(), duel.skillId())
+                .getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    /**
+     * §55.3：`END_TURN` **不消耗资源**——体力 / 职业点与结束前一致，且它本身落一条行动记录。
+     */
+    @Test
+    void endTurnConsumesNoResourceAndIsRecorded() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 4912);
+        setCharacter(duel.actorCharacter(), 3, 0, 0, 0, 4, 0, 500, 10, 7);   // 体力 10 / 职业点 7
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 1, 0, 500, 10, 0);
+        resolveInitiative(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc());
+
+        Map<String, Object> action = data(endTurn(world.token(), duel.battleId(), duel.actorCc()));
+        assertThat(action.get("actionType")).isEqualTo("END_TURN");
+        assertThat(action.get("roundNo")).isEqualTo(1);
+        assertThat(action.get("staminaCost")).as("END_TURN 不带体力消耗").isNull();
+
+        assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
+                Integer.class, duel.actorCharacter())).as("体力不变").isEqualTo(10);
+        assertThat(jdbc.queryForObject("select profession_point from public.t_character where character_id = ?",
+                Integer.class, duel.actorCharacter())).as("职业点不变").isEqualTo(7);
+        assertThat(actionCount(duel.battleId())).as("END_TURN 也落一条记录").isEqualTo(1);
+    }
+
+    /**
+     * §55.4（用户手测意见 ②）：**店家不能替玩家操作玩家卡** → `40302`；
+     * 但店家操作**自己名下的 NPC 卡**是本职 → 200。
+     */
+    @Test
+    void shopCannotOperatePlayerCardButCanOperateOwnNpc() {
+        World world = newWorld();
+        String playerToken = createUserAndLogin("it_b50_owner_" + suffix, Roles.PLAYER);
+        joinCampaign(world, playerToken);
+
+        String npcCharacter = newNpcCard(world.token(), "店家NPC");
+        String playerCharacter = newPlayerCard(playerToken, "玩家自己");
+        String npcCc = campaignCharacter(world.campaignId(), npcCharacter);
+        String playerCc = campaignCharacter(world.campaignId(), playerCharacter);
+        String battleId = startBattle(world.token(), world.campaignId(), world.mapId());
+        addParticipant(world.token(), battleId, npcCc);
+        addParticipant(world.token(), battleId, playerCc);
+        String skillId = newSkill("双方技能");
+        equip(npcCharacter, skillId);
+        equip(playerCharacter, skillId);
+        setCharacter(npcCharacter, 1, 0, 0, 0, 9, 0, 500, 10, 0);
+        setCharacter(playerCharacter, 1, 5, 0, 0, 5, 5, 500, 10, 0);
+
+        // 店家拿店家 token 去操作**玩家的卡** → 40302（批次 49 这里是 200）
+        assertCode(attack(world.token(), battleId, playerCc, npcCc, skillId),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        // 卡主自己操作 → 200
+        assertThat(attack(playerToken, battleId, playerCc, npcCc, skillId).getStatusCode())
+                .as("卡主操作自己的卡").isEqualTo(HttpStatus.OK);
+        // 店家操作**自己名下的 NPC 卡** → 200（本职）
+        assertThat(attack(world.token(), battleId, npcCc, playerCc, skillId).getStatusCode())
+                .as("店家操作自己的 NPC").isEqualTo(HttpStatus.OK);
+    }
+
+    /**
+     * §55.5：玩家缺席时店家可**代打**——必须显式 `hosting: true`，并写一条 `BATTLE_HOST_ACTION` 审计。
+     */
+    @Test
+    void hostingLetsShopActForPlayerCardAndWritesAudit() {
+        World world = newWorld();
+        String playerToken = createUserAndLogin("it_b50_hosted_" + suffix, Roles.PLAYER);
+        joinCampaign(world, playerToken);
+
+        String npcCharacter = newNpcCard(world.token(), "店家NPC2");
+        String playerCharacter = newPlayerCard(playerToken, "缺席玩家的卡");
+        String npcCc = campaignCharacter(world.campaignId(), npcCharacter);
+        String playerCc = campaignCharacter(world.campaignId(), playerCharacter);
+        String battleId = startBattle(world.token(), world.campaignId(), world.mapId());
+        addParticipant(world.token(), battleId, npcCc);
+        addParticipant(world.token(), battleId, playerCc);
+        String skillId = newSkill("代打技能");
+        equip(npcCharacter, skillId);
+        equip(playerCharacter, skillId);
+        setCharacter(npcCharacter, 1, 0, 0, 0, 9, 0, 500, 10, 0);
+        setCharacter(playerCharacter, 1, 5, 0, 0, 5, 5, 500, 10, 0);
+
+        Integer before = jdbc.queryForObject(
+                "select count(*) from public.t_operation_log where action_type = ?",
+                Integer.class, "BATTLE_HOST_ACTION");
+
+        assertThat(post("/api/battles/" + battleId + "/actions", body(
+                "actionType", "SKILL_DAMAGE",
+                "actorCampaignCharacterId", playerCc,
+                "targetCampaignCharacterId", npcCc,
+                "skillId", skillId,
+                "hosting", true), world.token()).getStatusCode())
+                .as("显式代打 → 放行").isEqualTo(HttpStatus.OK);
+
+        Integer after = jdbc.queryForObject(
+                "select count(*) from public.t_operation_log where action_type = ?",
+                Integer.class, "BATTLE_HOST_ACTION");
+        assertThat(after - before).as("代打写一条审计日志").isEqualTo(1);
+    }
+
     private ResponseEntity<Map> attack(String token, String battleId, String actorCc,
                                        String targetCc, String skillId) {
         return post("/api/battles/" + battleId + "/actions", body(
@@ -980,6 +1154,17 @@ class BattleTurnFlowTest extends AbstractApiTest {
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
                 "skillId", skillId), token);
+    }
+
+    /**
+     * 结束回合（批次 50 / 契约 §55.3）：只有它能推进「轮到谁」。
+     *
+     * `hosting` 缺省不传 = 普通动作（不许代打）。
+     */
+    private ResponseEntity<Map> endTurn(String token, String battleId, String actorCc) {
+        return post("/api/battles/" + battleId + "/actions", body(
+                "actionType", "END_TURN",
+                "actorCampaignCharacterId", actorCc), token);
     }
 
     private ResponseEntity<Map> say(String token, String battleId, String actorCc,

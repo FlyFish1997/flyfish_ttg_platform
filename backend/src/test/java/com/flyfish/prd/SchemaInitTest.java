@@ -428,7 +428,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' order by sort_no",
-                String.class)).containsExactly("移动", "技能伤害", "武器伤害", "使用物品", "施放技能", "对话");
+                String.class)).containsExactly("移动", "技能伤害", "武器伤害", "使用物品", "施放技能", "对话", "结束回合");
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'BUILDING_STATUS' order by sort_no",
@@ -569,7 +569,8 @@ class SchemaInitTest {
         // 批次 43（契约 §49.2）：新字典 HAND_HOLD_MODE 2（ONE_HAND / TWO_HAND）→ 168 + 2 = 170
         //          （类型数 52 → 53；实现期订正：§49.6 初稿误写「168 → 169」，按 2 条码值的真实值取 170）
         // 批次 49（契约 §54.2）：BATTLE_ACTION_TYPE 追加 SAY 1 个码值 → 170 + 1 = 171（类型数仍 53）
-        assertThat(n).isEqualTo(171);
+    // 批次 50（契约 §55.3）：BATTLE_ACTION_TYPE 追加 END_TURN 1 个码值 → 171 + 1 = 172（类型数仍 53）
+    assertThat(n).isEqualTo(172);
     }
 
     /**

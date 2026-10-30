@@ -1289,13 +1289,18 @@ class BattleFlowTest extends AbstractApiTest {
     void killingLastNpcParticipantAutoFinishesWithPlayerWin() {
         World world = newWorld();
         String playerToken = createUserAndLogin("it_bt_auto_p2_" + suffix, Roles.PLAYER);
+        // 批次 50（§55.4）：玩家要**自己操作**自己的卡，就必须先是在团成员
+        // （`execute` 的第一层是 `requireBattleReadable`，不在团 → 40412）。
+        joinCampaign(world, playerToken);
         Mixed mixed = newMixedBattle(world, playerToken, 152);
         String playerSkill = newSkill("玩家侧技能");
         equip(mixed.playerCharacter(), playerSkill);
         setCharacter(mixed.playerCharacter(), 1, 5, 0, 0, 5, 5, 100, 10, 0);
         setCharacter(mixed.npcCharacter(), 1, 0, 0, 0, 0, 0, 5, 10, 0);
 
-        data(attack(world.token(), mixed.battleId(), mixed.playerCc(), mixed.npcCc(), playerSkill));
+        // 批次 50（契约 §55.4）：店家**不能**再操作玩家的卡（否则 40302）。
+        // 这里打的是「玩家自己的卡」→ 必须用玩家自己的 token。
+        data(attack(playerToken, mixed.battleId(), mixed.playerCc(), mixed.npcCc(), playerSkill));
 
         Map<String, Object> detail = detailOf(mixed.battleId(), world.token());
         assertThat(detail.get("status")).isEqualTo("FINISHED");

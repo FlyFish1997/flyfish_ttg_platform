@@ -1098,7 +1098,7 @@ export const battleApi = {
   act: (
     battleId: string,
     body: {
-      actionType: 'MOVE' | 'SKILL_DAMAGE' | 'ITEM_USE' | 'SKILL_CAST' | 'WEAPON_DAMAGE' | 'SAY'
+      actionType: 'MOVE' | 'SKILL_DAMAGE' | 'ITEM_USE' | 'SKILL_CAST' | 'WEAPON_DAMAGE' | 'SAY' | 'END_TURN'
       actorCampaignCharacterId: string
       toRowNo?: number
       toColNo?: number
@@ -1108,6 +1108,13 @@ export const battleApi = {
       characterItemId?: string
       /** `SAY` 专用（契约 §54.6）：对话内容，trim 后 1~500。 */
       sayText?: string
+      /**
+       * **代打**（契约 §55.5，批次 50）：`true` = 店家替**别人的卡**行动。
+       *
+       * 缺省不传 = 普通动作。默认口径下店家**不能**操作玩家的卡（§55.4，`40302`）；
+       * 玩家缺席时店家可代打，但要显式声明这一位，后端会写一条 `BATTLE_HOST_ACTION` 审计。
+       */
+      hosting?: boolean
     }
   ) => http.post<BattleActionView>(`/api/battles/${battleId}/actions`, body),
 

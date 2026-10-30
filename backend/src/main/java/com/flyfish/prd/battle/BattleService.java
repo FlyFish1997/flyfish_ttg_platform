@@ -497,8 +497,10 @@ public class BattleService {
         }
 
         ParticipantRef actor = requireParticipant(battleId, request.actorCampaignCharacterId());  // 40413
-        // 批次 49（契约 §54.8）：**店家 / 管理员，或行动者那张卡的卡主**（玩家操作自己的角色）。
-        requireActionPermission(battle, viewerId, actor);                                          // 40302
+        // 批次 50（契约 §55.4 / §55.5）：**卡主本人，或店家操作自己名下的 NPC 卡**；
+        // 店家操作玩家的卡要显式 `hosting = true`（代打，写审计），否则 40302。
+        boolean hosting = Boolean.TRUE.equals(request.hosting());
+        requireActionPermission(battle, viewerId, actor, hosting);                                 // 40302
         // 判定顺序固定 40935 → 40936 → 40916 → 40948（40948 最后：先告诉他"角色能不能动"，
         // 再告诉他"轮没轮到"——前者是可恢复的角色状态问题，后者是流程问题）。
         requireActable(actor, battle);                                                             // 40935 / 40936
@@ -520,6 +522,7 @@ public class BattleService {
             case BattleActionTypes.ITEM_USE -> itemUse(battle, actor, request);                    // §39.4
             case BattleActionTypes.SKILL_CAST -> skillCast(battle, actor, request);                // §39.5
             case BattleActionTypes.SAY -> say(battle, actor, request);                             // §54.6
+            case BattleActionTypes.END_TURN -> endTurn(battle, actor);                             // §55.3
             default -> throw new BizException(ErrorCode.PARAM_INVALID,
                     "actionType 只接受 " + BattleActionTypes.ALL + "，收到 " + actionType);
         };
@@ -530,26 +533,96 @@ public class BattleService {
     }
 
     /**
-     * 行动权限（批次 49 / 契约 §54.8）：**店家 / 管理员**，或**行动者是调用者名下角色卡**。
+     * 行动权限（批次 49 建立、**批次 50 收紧**：契约 §55.4 / §55.5）。
      *
-     * - 店家判定沿用「本战役的店家」：别的店家 / 管理员同样是 `40302`（`requireBattleWritable` 的原口径）；
-     * - 玩家判定看 `T_CHARACTER.user_id`（卡主）。**越权玩家 → `40302`**（§54.8 逐字），
-     *   不是 `40300`——他是玩家没错，只是这张卡不是他的。
-     * - 完全看不到这场战斗的账号在上一层就被 `requireBattleReadable` 挡成 `40412`，
-     *   所以这里只会看到「看得见但没权限」的调用方。
+     * 批次 49 的口径是「本战役店家一律放行」，于是**店家既能操作 NPC 卡又能操作玩家卡**——
+     * 用户 2026-10-29 手测发现这与业务规则对不上（待办 D76 ②）。现在的口径：
+     *
+     * 1. **卡主本人** → 放行（NPC 卡主是店家、玩家卡主是玩家，一条规则覆盖两边）；
+     * 2. **店家 / 管理员** → *只在行动者的卡是 `NPC` 且卡主就是他自己时*放行
+     *    （主持人的本职是操作自己名下的怪物 / 配角，不是替玩家打牌）；
+     * 3. **代打**（`hosting = true`，见 `requireHosting`）→ 本战役店家 / 管理员可操作别人的卡，
+     *    但必须显式声明并留审计；
+     * 4. 其余 → `40302`（他是玩家 / 店家没错，只是这张卡不归他操作）。
+     *
+     * 顺序固定：**可见性（`40412`）→ 代打声明 → 卡主 → 店家 NPC → 拒绝**。
+     * 「代打声明」放在最前，因为它改变第 2 / 4 两条的结论。
      */
-    private void requireActionPermission(BattleEntity battle, String viewerId, ParticipantRef actor) {
+    private void requireActionPermission(BattleEntity battle, String viewerId, ParticipantRef actor,
+                                         boolean hosting) {
         CampaignRef campaign = requireCampaign(battle.getCampaignId());   // 40412
-        if (campaign.shopId().equals(viewerId)) {
-            return;
+        boolean isCampaignShop = campaign.shopId().equals(viewerId);
+        boolean cardOwner = actor.characterId() != null && isCardOwner(actor.characterId(), viewerId);
+
+        if (hosting) {
+            // 代打：只有本战役店家 / 管理员能声明；卡主自己声明没有意义（等价普通动作，不写日志）
+            if (cardOwner) {
+                return;
+            }
+            if (isCampaignShop || Roles.ADMIN.equals(userTypeOf(viewerId))) {
+                recordHosting(battle, viewerId, actor);
+                return;
+            }
+            throw new BizException(ErrorCode.NOT_OWNER,
+                    "代打只能由本战役的店家 / 管理员发起");                                  // 40302
+        }
+
+        if (cardOwner) {
+            return;     // 1. 自己的卡（NPC 与玩家卡同一条）
+        }
+        if (isCampaignShop && isNpcCard(actor.characterId())) {
+            // 2. 店家操作自己名下的 NPC 卡是本职（卡主已在上一步排除，所以这里只可能是"别人的 NPC"，
+            //    而「别人的 NPC」按 §18.3 R3 本来就不能被这个店家放进自己的战役 → 交给上层可见性判）
+            throw new BizException(ErrorCode.NOT_OWNER, "只能操作自己名下的 NPC 卡（代打请用代打入口）");
         }
         if (isShopOrAdmin(viewerId)) {
-            throw new BizException(ErrorCode.NOT_OWNER, "只能操作自己开的战役下的战斗");   // 40302
+            throw new BizException(ErrorCode.NOT_OWNER,
+                    "主持人只能操作自己名下的 NPC 卡；玩家的卡由玩家自己操作（或显式代打）");  // 40302
         }
-        if (actor.characterId() != null && isCardOwner(actor.characterId(), viewerId)) {
-            return;
+        throw new BizException(ErrorCode.NOT_OWNER, "只能操作自己名下的角色卡");              // 40302
+    }
+
+    /** 这张角色卡是不是 NPC（`T_CHARACTER.character_kind`）；卡不存在按"不是"读。 */
+    private boolean isNpcCard(String characterId) {
+        if (characterId == null) {
+            return false;
         }
-        throw new BizException(ErrorCode.NOT_OWNER, "只能操作自己名下的角色卡");          // 40302
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_character where character_id = ? and character_kind = ?",
+                Integer.class, characterId, CharacterKinds.NPC);
+        return count != null && count > 0;
+    }
+
+    /** 调用方的账号类型（`T_USER.user_type`）；查不到返回 `null`。 */
+    private String userTypeOf(String userId) {
+        List<String> types = jdbc.queryForList(
+                "select user_type from public.t_user where user_id = ?", String.class, userId);
+        return types.isEmpty() ? null : types.get(0);
+    }
+
+    /**
+     * 写一条**代打审计**（契约 §55.5）：`BATTLE_HOST_ACTION`，detail 带上足够回溯的四项。
+     *
+     * 为什么必须留痕：「店家能替玩家打牌」是**例外**，不是本职。没有日志，事后无法回答
+     * 「这一步是谁的操作」。与行动同一事务（`OperationLogService` 靠调用方事务边界）。
+     */
+    private void recordHosting(BattleEntity battle, String operatorId, ParticipantRef actor) {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("battleId", battle.getBattleId());
+        detail.put("actorCampaignCharacterId", actor.campaignCharacterId());
+        detail.put("actorOwnerUserId", cardOwnerOf(actor.characterId()));
+        operationLogService.record(operatorId, OperationLogActions.BATTLE_HOST_ACTION,
+                OperationLogActions.TARGET_BATTLE, battle.getBattleId(), detail);
+    }
+
+    /** 角色卡的卡主（`T_CHARACTER.user_id`）；卡不存在返回 `null`。 */
+    private String cardOwnerOf(String characterId) {
+        if (characterId == null) {
+            return null;
+        }
+        List<String> ids = jdbc.queryForList(
+                "select user_id from public.t_character where character_id = ?", String.class, characterId);
+        return ids.isEmpty() ? null : ids.get(0);
     }
 
     /** 这张角色卡是不是这个用户名下的（`T_CHARACTER.user_id`）；卡不存在按"不是"读。 */
@@ -619,12 +692,19 @@ public class BattleService {
                 participantId);
     }
 
-    /** 本回合已有行动记录的参战者（`round_no` 过滤，与 AI 自动轮转的判据同一口径）。 */
+    /**
+     * 本回合**已结束行动**（已 `END_TURN`）的参战者（`round_no` 过滤）。
+     *
+     * ⚠️ **批次 50 起语义变了（契约 §55.2）**：批次 49 这里是「本回合有过**任何**行动记录的人」，
+     * 于是同一角色一回合只能做一个动作（用户 2026-10-29 手测发现，待办 D76 ①）。
+     * 现在只统计 **`action_type = END_TURN`** 的行 —— 行动多少次都不影响「轮到谁」，
+     * 只有显式交棒才算这个人这一回合过完了。
+     */
     private Set<String> actedParticipantIds(String battleId, int roundNo) {
         return new LinkedHashSet<>(jdbc.queryForList(
                 "select distinct actor_participant_id from public.t_battle_action"
-                        + " where battle_id = ? and round_no = ?",
-                String.class, battleId, roundNo));
+                        + " where battle_id = ? and round_no = ? and action_type = ?",
+                String.class, battleId, roundNo, BattleActionTypes.END_TURN));
     }
 
     /**
@@ -1135,6 +1215,26 @@ public class BattleService {
             requireAdjacentTarget(battle, actor, target);                                              // 40949
             action.setTargetParticipantId(target.participantId());
         }
+        actionRepository.save(action);
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    /**
+     * **结束回合**（批次 50 / 契约 §55.3）：把本回合交给下一位。
+     *
+     * 为什么需要它是独立动作：批次 49 用「本回合有没有行动记录」当回合结束判据，导致
+     * **一个角色一回合只能做一个动作**（用户 2026-10-29 手测发现，待办 D76 ①）。
+     * 改成「多次动作 + 显式交棒」后，只有这一步会让 `currentActor` 前进。
+     *
+     * 三条口径：
+     * 1. **不消耗任何资源**（体力 / 职业点 / 心灵点都不动，也不写目标 / 坐标）；
+     * 2. **只有当前行动者能结束自己的回合**——`execute` 里 `requireCurrentActor` 已经保证，
+     *    所以这里不再重复判定；
+     * 3. 全员都 `END_TURN` 之后由 `maybeAutoAdvanceRound` 自动推进到下一回合（同事务）。
+     */
+    private BattleDtos.BattleActionView endTurn(BattleEntity battle, ParticipantRef actor) {
+        LocalDateTime now = LocalDateTime.now();
+        BattleActionEntity action = newAction(battle, BattleActionTypes.END_TURN, actor, now);
         actionRepository.save(action);
         return BattleDtos.BattleActionView.of(action);
     }

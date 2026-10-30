@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ApiError } from '../../api/client'
@@ -23,6 +23,12 @@ import type {
 import { dict } from '../../stores/dict'
 import { auth } from '../../stores/auth'
 import CampaignBoardCanvas from '../../components/campaign/CampaignBoardCanvas.vue'
+// 批次 51（契约 §56.3）：当前行动者的背包 / 状态 / 装备三块（桌面下方）。
+import CampaignBagPanel from '../../components/campaign/CampaignBagPanel.vue'
+import CampaignStatePanel from '../../components/campaign/CampaignStatePanel.vue'
+import CampaignEquipPanel from '../../components/campaign/CampaignEquipPanel.vue'
+// 3D 渲染层（three.js 在组件内动态 import，不进主包）；2D 版本保留作回退。
+const CampaignBoard3D = defineAsyncComponent(() => import('../../components/campaign/CampaignBoard3D.vue'))
 import type { BoardCanvasBuilding, BoardCanvasCell, BoardCanvasToken } from '../../components/campaign/boardTypes'
 import PositionDialog from '../../components/position/PositionDialog.vue'
 import { cellKey, isAdjacent, reachableCells } from './boardLogic'
@@ -74,7 +80,13 @@ const router = useRouter()
 
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
 /** 右侧面板的四种行动模式（§54.1 第 4 条：移动 / 物品 / 技能 / 对话）。 */
-type PanelMode = 'none' | 'move' | 'item' | 'skill' | 'say'
+/**
+ * 行动面板的模式（批次 51 加 `attack`）。
+ *
+ * `attack` = **武器伤害**（`WEAPON_DAMAGE`）：批次 50（§55.4）把「店家不能替玩家操作玩家卡」
+ * 收紧之后，玩家在界面上发起攻击的**唯一入口**就是战役桌面——战斗台是店家专属页，玩家进不去。
+ */
+type PanelMode = 'none' | 'move' | 'item' | 'skill' | 'say' | 'attack'
 
 /** 路由参数名两条路由都用 `campaignId`。 */
 const campaignId = computed(() => String(route.params.campaignId ?? ''))
@@ -108,12 +120,42 @@ const acting = ref(false)
 const panelError = ref('')
 const panelHint = ref('')
 
+// ---------- 批次 50 / 51：渲染器、面板页签、结束回合、代打 ----------
+
+/** 3D 渲染开关（批次 51 / §56.2）：默认 3D；`?renderer=2d` 或 WebGL 不可用 → 回退 2D。 */
+const use3d = ref(route.query.renderer !== '2d')
+const board3dRef = ref<unknown>(null)
+/** 下方四面板的页签（批次 51 / §56.3：行动 / 背包 / 状态 / 装备）。 */
+const panelTab = ref<'action' | 'bag' | 'state' | 'equip' | 'battle'>('action')
+
+/**
+ * 3D 组件报告 WebGL 不可用 → 自动切回 2D（不打断用户操作，只降级；批次 51 / §56.2）。
+ *
+ * 组件用 `defineExpose` 把 `webglFailed` 暴露出来；它是 `ref`，模板里读它不会自动追踪，
+ * 所以这里用一个浅层的 watch 兜底（组件每次渲染都会重新赋值）。
+ */
+watch(
+  () => (board3dRef.value as { webglFailed?: boolean } | null)?.webglFailed,
+  (failed) => {
+    if (failed) {
+      use3d.value = false
+      panelHint.value = '3D 不可用（本机没有 WebGL2），已回退到 2D 平面图。'
+    }
+  }
+)
+/** 代打开关（批次 50 / §55.5）：点「代打」后本回合请求带 `hosting: true`，成功后复位。 */
+const hostingOnce = ref(false)
+
 /** 物品 / 技能候选（打开对应模式时才读）。 */
 const actorItems = ref<CharacterItemView[]>([])
 const actorSkills = ref<CharacterSkillView[]>([])
 const itemsLoading = ref(false)
 const skillsLoading = ref(false)
+/** 持有物品读不到时的说明（权限边界，不是错误条）。 */
+const itemsNote = ref('')
 const selectedItemId = ref('')
+/** 攻击选择的武器（`characterItemId`；**留空 = 空手**，§44.1 决策 3）。 */
+const selectedWeaponItemId = ref('')
 const selectedSkillId = ref('')
 const selectedTargetId = ref('')
 const sayText = ref('')
@@ -138,13 +180,56 @@ function mine(char: { ownerUserId: string | null }): boolean {
   return !!char.ownerUserId && char.ownerUserId === myUserId.value
 }
 
-/** 当前行动者（战斗内）。 */
+/**
+ * 「先手未结算」：本场**没有任何**参战者有先手值（`initiative_order` 全空）。
+ *
+ * 批次 50（§55.2）之后这条状态有明确语义：后端 `requireCurrentActor` 在这种状态下
+ * **直接放行**（谁都能动），因为「还没决定行动顺序」不该成为「一条动作都发不出去」的理由。
+ * 桌面的面板必须跟这个口径一致，否则玩家在先手未结算的战斗里就被锁死了。
+ */
+const initiativeUnresolved = computed(() => {
+  const b = battle.value
+  if (!b) {
+    return false
+  }
+  return !(b.participants ?? []).some((p) => p.initiativeOrder !== null)
+})
+
+/**
+ * 战斗内的「行动者」。
+ *
+ * 正常口径 = `battle.currentActorParticipantId`（回合引擎的唯一实现，§54.3 / §54.7）。
+ *
+ * **先手未结算的兜底**（§54.13）：`currentActorParticipantId` 为 `null` 有**两种**含义——
+ * ①「先手未结算」；②「本回合全员都已 END_TURN」。
+ * 第 ① 种情况下后端**直接放行**（谁都能动），所以这里回落到**一张我能操作的卡**
+ * （判据与后端 `requireActionPermission` 逐字对齐）：
+ * - 玩家模式 → 自己的卡；
+ * - 店家模式 → 自己名下的 **NPC** 卡（店家对玩家卡没有操作权，§55.4；
+ *   想代打必须走显式「代打」入口 → `hosting: true`，§55.5）。
+ * 第 ② 种情况不回落（那确实该等下一回合）。
+ */
 const currentParticipant = computed<CampaignBoardParticipantView | null>(() => {
   const b = battle.value
-  if (!b || !b.currentActorParticipantId) {
+  if (!b) {
     return null
   }
-  return b.participants.find((p) => p.participantId === b.currentActorParticipantId) ?? null
+  if (b.currentActorParticipantId) {
+    return b.participants.find((p) => p.participantId === b.currentActorParticipantId) ?? null
+  }
+  if (!initiativeUnresolved.value) {
+    return null   // 本回合全员已行动：等自动进入下一回合
+  }
+  const participants = (b.participants ?? []).filter((p) => p.participantStatus !== 'LEFT')
+  if (isPlayerMode.value) {
+    return participants.find((p) => !!p.ownerUserId && p.ownerUserId === myUserId.value) ?? null
+  }
+  // 店家：只回落到自己名下的 NPC 卡（玩家卡要显式代打）
+  return (
+    participants.find(
+      (p) => p.characterKind === 'NPC' && !!p.ownerUserId && p.ownerUserId === myUserId.value
+    ) ?? null
+  )
 })
 
 /** 当前行动者对应的**战役角色卡**（拿 `characterId` 去读体力 / 物品 / 技能）。 */
@@ -188,13 +273,36 @@ const moverPosition = computed<{ rowNo: number | null; colNo: number | null }>((
   return { rowNo: exploreActor.value?.rowNo ?? null, colNo: exploreActor.value?.colNo ?? null }
 })
 
-/** 「能不能由我来操作当前行动者」：店家恒可（§54.8 SHOP_OR_ADMIN），玩家只能操作自己的卡。 */
+/**
+ * 「能不能由我来操作当前行动者」（**批次 50 §55.4 收紧后的口径**）。
+ *
+ * 批次 49 的口径是「店家恒可」——于是店家能替玩家角色行动，与业务规则对不上（待办 D76 ②）。
+ * 现在的口径与后端 `requireActionPermission` **逐字对齐**：
+ *
+ * 1. **卡主本人** → 放行（NPC 卡主是店家、玩家卡主是玩家，一条规则覆盖两边）；
+ * 2. **店家 / 管理员** → 只在行动者的卡是 **NPC 且卡主就是自己**时放行；
+ * 3. **代打**（`hosting: true`，§55.5）→ 店家 / 管理员可操作别人的卡，但必须显式声明并留审计；
+ * 4. 其余 → `40302`（前端表现为「面板不可用 + 说明原因」）。
+ *
+ * ⚠️ 与批次 49 的差别会在**演示战役**上直接显形：当前行动者是玩家卡时，店家视角的面板
+ * **不再可用**，只给「代打」入口（§55.5）。这正是本批要修的行为。
+ */
 const canOperateActor = computed(() => {
   const participant = currentParticipant.value
   if (!participant) {
     return false
   }
-  return shopMode.value || (!!participant.ownerUserId && participant.ownerUserId === myUserId.value)
+  // 1. 卡主本人（NPC / 玩家卡同一条）
+  if (!!participant.ownerUserId && participant.ownerUserId === myUserId.value) {
+    return true
+  }
+  // 2. 店家 / 管理员：只操作自己名下的 NPC 卡
+  return (
+    shopMode.value &&
+    participant.characterKind === 'NPC' &&
+    !!participant.ownerUserId &&
+    participant.ownerUserId === myUserId.value
+  )
 })
 
 /**
@@ -213,15 +321,25 @@ const panelBlockedReason = computed(() => {
     return '这场战斗已经结束，桌面只读。'
   }
   if (!currentParticipant.value) {
-    const anyInitiative = b.participants.some((p) => p.initiativeOrder !== null)
-    return anyInitiative
-      ? '本回合所有角色都已行动（下一次行动会自动进入下一回合）。'
-      : '先手未结算：还没决定行动顺序，桌面暂不限制行动。'
+    if (initiativeUnresolved.value) {
+      // 先手未结算 → 后端不强制顺序（§54.13），但**我名下没有可操作的参战卡**才真的动不了
+      return shopMode.value
+        ? '先手未结算：还没决定行动顺序。你名下没有可操作的 NPC 卡（代打玩家卡请用「代打」入口）。'
+        : '先手未结算：还没决定行动顺序。你在这个战役里没有在用的角色卡。'
+    }
+    return '本回合所有角色都已行动（下一次行动会自动进入下一回合）。'
   }
   if (!canOperateActor.value) {
-    return `还没轮到你（当前行动者：${
-      currentParticipant.value.characterName ?? currentParticipant.value.campaignCharacterId
-    }）。`
+    const who = currentParticipant.value.characterName ?? currentParticipant.value.campaignCharacterId
+    // 代打已开启（§55.5）→ 面板**可用**，不再回「不能操作」（否则提示条与按钮状态自相矛盾，验证者 P3-2）
+    if (hostingOnce.value && canHostForCurrent.value) {
+      return ''
+    }
+    // 店家 / 管理员面前，当前行动者是**玩家的卡** → §55.4：不能直接操作，只能走「代打」入口。
+    if (shopMode.value && auth.isShop.value) {
+      return `当前行动者是玩家的卡（${who}）：主持人不能直接替玩家操作——要代打请点「代打（会记日志）」。`
+    }
+    return `还没轮到你（当前行动者：${who}）。`
   }
   return ''
 })
@@ -232,20 +350,38 @@ const exploreHint = computed(() =>
 )
 
 /**
+ * 能否替**当前行动者**代打（批次 50 / §55.5）：只有店家 / 管理员、且这张卡不是自己的。
+ *
+ * 判据在前端只是为了「不把注定失败的按钮摆出来」——真正的闸门在后端。
+ */
+const canHostForCurrent = computed(() => {
+  const p = currentParticipant.value
+  if (!p || !auth.isShop.value) {
+    return false
+  }
+  return p.ownerUserId !== myUserId.value
+})
+
+/**
  * 面板整体是否可用。
  *
- * - **有战斗**：进行中 + 有当前行动者 + 我能操作它（严格回合，§54.3 / §54.8）；
+ * - **有战斗**：进行中 + 有当前行动者 + 我能操作它（严格回合，§54.3 / §55.4）；
  * - **无战斗（探索站位）**：只要我名下有在图上、在用的角色卡就能移动（`PUT .../position` 是卡主写口）；
  *   物品 / 技能 / 对话**在探索模式下不给**——它们都是战斗内行动类型（§54.6 的 `SAY` 算一次
  *   战斗行动；战斗外的物品 / 技能有另一组端点，不在本页口径内）。
+ *
+ * ⚠️ **代打例外**（§55.5）：店家对**玩家的卡**没有直接操作权（§55.4），但**显式声明代打后**
+ * 就是合法的。所以「代打已开启」时面板同样可用——否则「代打」入口会变成一个按下去什么也做不了的
+ * 死按钮。真正的闸门仍在后端（`hosting: true` → 放行 + 写审计）。
  */
 const panelEnabled = computed(() => {
   if (!battle.value) {
     return !!exploreActor.value
   }
-  return (
-    battle.value.status === 'ONGOING' && !!currentParticipant.value && canOperateActor.value
-  )
+  if (battle.value.status !== 'ONGOING' || !currentParticipant.value) {
+    return false
+  }
+  return canOperateActor.value || (hostingOnce.value && canHostForCurrent.value)
 })
 
 /** 物品 / 技能 / 对话：**只在战斗内**可用（探索模式只给移动，见上）。 */
@@ -277,8 +413,12 @@ const roundText = computed(() => {
   }
   const round = b.roundNo === null ? '—' : String(b.roundNo)
   const actor = currentParticipant.value
+  // ⚠️ 先手未结算时 `currentParticipant` 会**回落**到一张可操作的卡（§56.5 修订 4），
+  //    所以「actor 为空」不再是「先手未结算」的判据 —— 单独判 `initiativeUnresolved`，
+  //    否则这句提示永远不显示（验证者 P2-1）。
+  const suffix = initiativeUnresolved.value ? ' · 先手未结算' : ''
   if (actor) {
-    return `第 ${round} 回合 · 轮到：${actor.characterName ?? actor.campaignCharacterId}`
+    return `第 ${round} 回合 · 轮到：${actor.characterName ?? actor.campaignCharacterId}${suffix}`
   }
   const anyInitiative = b.participants.some((p) => p.initiativeOrder !== null)
   return `第 ${round} 回合 · ${anyInitiative ? '本回合已全部行动' : '先手未结算'}`
@@ -376,7 +516,7 @@ const adjacentCharacters = computed(() => {
 
 /** 目标高亮：选目标模式下把邻格角色圈起来（画布只认 `campaignCharacterId`）。 */
 const targetCharacterIds = computed(() => {
-  if (mode.value === 'item' || mode.value === 'skill' || mode.value === 'say') {
+  if (mode.value === 'item' || mode.value === 'skill' || mode.value === 'say' || mode.value === 'attack') {
     const picked = selectedTargetId.value
     if (picked) {
       const char = characters.value.find((c) => c.campaignCharacterId === picked)
@@ -385,6 +525,24 @@ const targetCharacterIds = computed(() => {
     return adjacentCharacters.value.map((c) => c.campaignCharacterId)
   }
   return []
+})
+
+/**
+ * 攻击（武器伤害）的目标候选：**本场全部其他参战者**。
+ *
+ * 为什么不用 `adjacentCharacters`：契约 §44.3 的邻格限制只覆盖 `ITEM_USE` / `SKILL_CAST` / `SAY`
+ * （§54.7），`WEAPON_DAMAGE` **没有邻格约束**——后端 `weaponDamage` 也不调 `requireAdjacentTarget`。
+ * 所以这里给全部参战者（除自己），否则明明能打的人在下拉里根本选不到。
+ */
+const attackTargets = computed(() => {
+  const b = battle.value
+  if (!b) {
+    return []
+  }
+  const selfId = moverCharacter.value?.campaignCharacterId ?? ''
+  return (b.participants ?? []).filter(
+    (p) => p.campaignCharacterId !== selfId && p.participantStatus !== 'LEFT'
+  )
 })
 
 /** 行动者自己的卡名（面板标题用；探索模式显示我的站位角色）。 */
@@ -397,6 +555,34 @@ const actorName = computed(() => {
 const itemOptions = computed(() => actorItems.value.filter((row) => row.status === 'HELD' && row.itemType === 'CONSUMABLE'))
 /** 技能候选：已装配（`EQUIPPED`）的技能。 */
 const skillOptions = computed(() => actorSkills.value.filter((row) => row.status === 'EQUIPPED'))
+
+/**
+ * 武器候选：行动者**装备在手上**的武器（契约 §44.3 第 1 步）。
+ *
+ * 三个硬条件与后端 `requireHeldWeapon` 逐字对齐：`status = HELD`、`itemType = WEAPON`、
+ * `equip_slot ∈ {LEFT_HAND, RIGHT_HAND}`。少一个后端都会打 `40000`，所以前端先过滤掉。
+ *
+ * 同一个物品定义（`itemId`）只留一行：后端装备槽唯一约束保证同一只手只有一件，
+ * 但背包里可能散放着同一把武器的第二份 —— 重复列出来只会让用户选到必然报错的那一行。
+ */
+const weaponOptions = computed(() => {
+  const seen = new Set<string>()
+  const rows: CharacterItemView[] = []
+  for (const row of actorItems.value) {
+    if (row.status !== 'HELD' || row.itemType !== 'WEAPON') {
+      continue
+    }
+    if (row.equipSlot !== 'LEFT_HAND' && row.equipSlot !== 'RIGHT_HAND') {
+      continue
+    }
+    if (seen.has(row.itemId)) {
+      continue
+    }
+    seen.add(row.itemId)
+    rows.push(row)
+  }
+  return rows
+})
 
 /** 行动流水行（名字 / 类型 / 内容都拼好，模板里不再判空）。 */
 const actionRows = computed(() =>
@@ -669,11 +855,19 @@ async function refreshStamina(): Promise<void> {
   }
 }
 
-/** 读行动者的持有物品（只有「物品」模式需要）。 */
+/**
+ * 读行动者的持有物品（「物品」与「攻击」两个模式共用）。
+ *
+ * ⚠️ **权限边界不是页面故障**（§26.3）：玩家卡的持有物品**只有卡主本人能读**（`40406`）。
+ * 店家替玩家卡行动时读不到 → 只在面板里说清「按空手结算」，**不弹页面级错误条**：
+ * 否则「空手攻击」这条合法路径在玩家卡上根本点不下去（与战斗台同一条口径）。
+ */
 async function loadActorItems(): Promise<void> {
   const char = currentCharacter.value
   selectedItemId.value = ''
+  selectedWeaponItemId.value = ''
   actorItems.value = []
+  itemsNote.value = ''
   if (!char) {
     return
   }
@@ -683,7 +877,13 @@ async function loadActorItems(): Promise<void> {
     actorItems.value = data?.items ?? []
   } catch (e) {
     actorItems.value = []
-    panelError.value = errText(e)
+    if (e instanceof ApiError && (e.code === 40406 || e.code === 40302)) {
+      itemsNote.value =
+        '读不到该行动者身上的装备（玩家卡的持有物品只有卡主本人能读，§26.3）：' +
+        '本面板按「空手」结算；要选武器请让卡主自己操作。'
+    } else {
+      panelError.value = errText(e)
+    }
   } finally {
     itemsLoading.value = false
   }
@@ -721,6 +921,7 @@ async function loadActorSkills(): Promise<void> {
 function resetPanel(): void {
   mode.value = 'none'
   selectedItemId.value = ''
+  selectedWeaponItemId.value = ''
   selectedSkillId.value = ''
   selectedTargetId.value = ''
   sayText.value = ''
@@ -749,7 +950,7 @@ function setMode(next: PanelMode): void {
     panelHint.value = '绿色的格子是本回合能走到的地方（按剩余体力与地形消耗算）；点一格执行移动。'
     void refreshStamina()
   }
-  if (next === 'item') {
+  if (next === 'item' || next === 'attack') {
     void loadActorItems()
   }
   if (next === 'skill') {
@@ -797,7 +998,8 @@ async function onCellClick(rowNo: number, colNo: number): Promise<void> {
       actionType: 'MOVE',
       actorCampaignCharacterId: participant.campaignCharacterId,
       toRowNo: rowNo,
-      toColNo: colNo
+      toColNo: colNo,
+      hosting: hostingOnce.value || undefined
     })
     panelHint.value = `已移动到 (${action.toRowNo}, ${action.toColNo})` +
       (action.staminaCost === null ? '' : `，消耗体力 ${action.staminaCost}`)
@@ -850,7 +1052,7 @@ function onBoardCellClick(rowNo: number, colNo: number): void {
 
 /** 点棋子：选目标模式的快捷入口（选中该角色）。 */
 function onTokenClick(campaignCharacterId: string): void {
-  if (mode.value === 'item' || mode.value === 'skill' || mode.value === 'say') {
+  if (mode.value === 'item' || mode.value === 'skill' || mode.value === 'say' || mode.value === 'attack') {
     selectedTargetId.value = campaignCharacterId
   }
 }
@@ -875,7 +1077,8 @@ async function doItemUse(): Promise<void> {
       actionType: 'ITEM_USE',
       actorCampaignCharacterId: participant.campaignCharacterId,
       targetCampaignCharacterId: selectedTargetId.value,
-      characterItemId: selectedItemId.value
+      characterItemId: selectedItemId.value,
+      hosting: hostingOnce.value || undefined
     })
     panelHint.value =
       `已使用「${item?.itemName ?? result.itemId}」：目标生命 ${nz(result.healthBefore)} → ${nz(result.healthAfter)}`
@@ -905,9 +1108,44 @@ async function doSkillCast(): Promise<void> {
       actionType: 'SKILL_CAST',
       actorCampaignCharacterId: participant.campaignCharacterId,
       targetCampaignCharacterId: selectedTargetId.value,
-      skillId: skill?.skillId ?? ''
+      skillId: skill?.skillId ?? '',
+      hosting: hostingOnce.value || undefined
     })
     panelHint.value = `已施放「${skill?.skillName ?? skill?.skillId ?? ''}」（增益型，不产伤害）`
+    ElMessage.success(panelHint.value)
+    resetPanel()
+    await loadBoard()
+  })
+}
+
+/**
+ * 攻击（武器伤害，批次 51；沿用批次 37 的 `WEAPON_DAMAGE` 语义）。
+ *
+ * 为什么放在**战役桌面**而不是战斗台：批次 50（§55.4）收紧后店家不能替玩家打牌，
+ * 而战斗台是店家专属页、玩家进不去——玩家发起攻击的唯一入口就是这里。
+ *
+ * 武器**留空 = 空手**（§44.1 决策 3：允许空手）；目标**不要求邻格**
+ * （§54.7 的邻格限制只覆盖 `ITEM_USE` / `SKILL_CAST` / `SAY`，后端 `weaponDamage` 也不校验邻格）。
+ */
+async function doWeaponDamage(): Promise<void> {
+  const b = battle.value
+  const participant = currentParticipant.value
+  if (!b || !participant) {
+    return
+  }
+  if (!selectedTargetId.value) {
+    ElMessage.warning('请先选目标角色')
+    return
+  }
+  await runAction(async () => {
+    const result = await battleApi.act(b.battleId, {
+      actionType: 'WEAPON_DAMAGE',
+      actorCampaignCharacterId: participant.campaignCharacterId,
+      targetCampaignCharacterId: selectedTargetId.value,
+      characterItemId: selectedWeaponItemId.value || undefined,
+      hosting: hostingOnce.value || undefined
+    })
+    panelHint.value = `已攻击：命中 ${nz(result.hitValue)}（骰 ${nz(result.hitRoll)}）、伤害 ${nz(result.damageValue)}`
     ElMessage.success(panelHint.value)
     resetPanel()
     await loadBoard()
@@ -935,10 +1173,68 @@ async function doSay(): Promise<void> {
       actionType: 'SAY',
       actorCampaignCharacterId: participant.campaignCharacterId,
       targetCampaignCharacterId: selectedTargetId.value || undefined,
-      sayText: text
+      sayText: text,
+      // 代打（§55.5）：店家对玩家的卡发 SAY 同样要显式声明，否则 40302。
+      hosting: hostingOnce.value || undefined
     })
-    panelHint.value = '已发出对话（算一次行动，本场公开可见）'
+    panelHint.value = '已发出对话（一回合可多次行动；说完记得点「结束回合」）'
     ElMessage.success(panelHint.value)
+    resetPanel()
+    await loadBoard()
+  })
+}
+
+/**
+ * 本回合**当前行动者**已执行的动作数（批次 50 / §55.2：不再是「每人 1 次」）。
+ *
+ * 只数本回合、只数这个人的普通动作；`END_TURN` 不算（它只是交棒）。
+ */
+const roundActionCount = computed(() => {
+  const b = battle.value
+  const participant = currentParticipant.value
+  if (!b || !participant) {
+    return 0
+  }
+  return actions.value.filter(
+    (a) =>
+      a.roundNo === b.roundNo &&
+      a.actorParticipantId === participant.participantId &&
+      a.actionType !== 'END_TURN'
+  ).length
+})
+
+/**
+ * 能否替**当前行动者**代打（批次 50 / §55.5）：见上方 {@link canHostForCurrent}（定义在
+ * `panelEnabled` 之前——`panelEnabled` 的「代打例外」分支要用它）。
+ */
+
+/** 点「代打」：本回合剩余请求带 `hosting: true`（成功后复位，避免下一次忘了关）。 */
+function enableHosting(): void {
+  hostingOnce.value = true
+  panelHint.value = '本次代打会写审计日志；执行一个动作后自动取消代打。'
+}
+
+/**
+ * 结束回合（批次 50 / §55.3）：把回合交给下一位。
+ *
+ * 这是**唯一**能推进「轮到谁」的动作——行动多少次都不会自动换人。
+ * 全员都结束回合时后端自动进入下一回合（同事务回满体力 / 职业点、递减增益）。
+ */
+async function doEndTurn(): Promise<void> {
+  const b = battle.value
+  const participant = currentParticipant.value
+  if (!b || !participant) {
+    return
+  }
+  await runAction(async () => {
+    await battleApi.act(b.battleId, {
+      actionType: 'END_TURN',
+      actorCampaignCharacterId: participant.campaignCharacterId,
+      hosting: hostingOnce.value || undefined
+    })
+    panelHint.value = '已结束本回合'
+    ElMessage.success(panelHint.value)
+    hostingOnce.value = false
     resetPanel()
     await loadBoard()
   })
@@ -1054,7 +1350,7 @@ const actionLogEmptyText = computed(() => {
                 战役角色卡
               </el-button>
               <el-button data-testid="enter-campaign-battles" @click="router.push(`/campaigns/${campaignId}/battles`)">
-                战斗
+                战斗台（进阶）
               </el-button>
             </template>
             <el-button v-else @click="router.push('/my-campaigns')">返回我的战役</el-button>
@@ -1070,6 +1366,15 @@ const actionLogEmptyText = computed(() => {
         :data-my-turn="isMyTurn ? '1' : '0'"
       >
         <span class="turn-main" data-testid="board-round-text">{{ roundText }}</span>
+        <!--
+          先手未结算的**独立**标记（§54.13 / §56.5 修订 4）。
+          为什么不能只靠回合条文案：那时 `currentParticipant` 会回落到一张可操作的卡，
+          回合条恒显示「轮到 X」——「先手未结算」这件事就只能靠这条 tag 表达出来
+          （验证者 P2-1：首版这句提示永远不显示）。
+        -->
+        <el-tag v-if="battle && initiativeUnresolved" size="small" type="info" data-testid="board-initiative-note">
+          先手未结算（不强制顺序）
+        </el-tag>
         <!-- 「轮到我」的强提示（玩家模式专用；店家恒可操作，所以不对店家亮） -->
         <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" data-testid="board-my-turn">
           轮到你了，请行动
@@ -1125,7 +1430,23 @@ const actionLogEmptyText = computed(() => {
           </div>
         </template>
 
+        <!-- 3D 优先；?renderer=2d 或本机没有 WebGL2 → 回退 2D 等距图（批次 51 / §56.2） -->
+        <CampaignBoard3D
+          v-if="use3d"
+          ref="board3dRef"
+          :row-count="rowCount"
+          :col-count="colCount"
+          :cells="canvasCells"
+          :buildings="canvasBuildings"
+          :tokens="tokens"
+          :reachable="reachable.list"
+          :target-character-ids="targetCharacterIds"
+          :busy="acting"
+          @cell-click="onBoardCellClick"
+          @token-click="onTokenClick"
+        />
         <CampaignBoardCanvas
+          v-else
           :row-count="rowCount"
           :col-count="colCount"
           :cells="canvasCells"
@@ -1145,11 +1466,44 @@ const actionLogEmptyText = computed(() => {
       </el-card>
 
       <!-- 右侧行动面板：按「当前行动者是否属于我」启用 -->
+      <!-- ---------------- 底部行动记录（§54.4 GET /actions） ---------------- -->
+      <el-card v-if="board" v-loading="actionsLoading" class="log-card">
+        <template #header>
+          <div class="card-head">
+            <span data-testid="board-action-log-title">行动记录</span>
+            <div class="card-head-right">
+              <el-text size="small" type="info" data-testid="board-action-count">{{ actionRows.length }} 条</el-text>
+              <el-button size="small" :loading="actionsLoading" :disabled="!battle" data-testid="board-action-refresh" @click="loadActions">
+                刷新
+              </el-button>
+            </div>
+          </div>
+        </template>
+
+        <div v-if="actionRows.length > 0" class="log-list" data-testid="board-action-log">
+          <div v-for="row in actionRows" :key="row.actionId" class="log-item" data-testid="board-action-row">
+            <div class="log-head">
+              <el-tag size="small" :style="dict.color('BATTLE_ACTION_TYPE', row.actionType) ? { backgroundColor: dict.color('BATTLE_ACTION_TYPE', row.actionType), borderColor: dict.color('BATTLE_ACTION_TYPE', row.actionType), color: '#fff' } : {}">
+                {{ row.typeLabel }}
+              </el-tag>
+              <span class="log-actor">{{ row.actorLabel }}</span>
+              <el-text v-if="row.targetLabel !== '—'" size="small" type="info">→ {{ row.targetLabel }}</el-text>
+              <el-text size="small" type="info">第 {{ row.roundNo ?? '—' }} 回合</el-text>
+              <el-text size="small" type="info" class="log-time">{{ row.timeLabel }}</el-text>
+            </div>
+            <div v-if="row.actionType === 'SAY'" class="log-say" data-testid="board-action-say">「{{ row.sayText ?? '' }}」</div>
+            <el-text v-else-if="row.detailLabel" size="small" class="log-detail">{{ row.detailLabel }}</el-text>
+            <el-text v-if="row.moveLabel" size="small" type="info" class="log-detail">{{ row.moveLabel }}</el-text>
+          </div>
+        </div>
+        <el-empty v-else :description="actionLogEmptyText" data-testid="board-action-log-empty" />
+      </el-card>
+
       <el-card class="panel-card" :class="{ 'is-my-turn': isMyTurn }">
         <template #header>
           <div class="card-head">
             <span data-testid="board-panel-title">
-              行动面板
+              当前行动者面板
               <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" class="inline-tag" data-testid="board-panel-my-turn">
                 轮到你了
               </el-tag>
@@ -1161,7 +1515,7 @@ const actionLogEmptyText = computed(() => {
         <!-- 「轮到我」的强提示：玩家最容易漏看的就是这一条，所以单独一条 success 条 -->
         <el-alert
           v-if="isMyTurn"
-          title="轮到你了：右侧选「移动 / 使用物品 / 使用技能 / 对话」执行本回合的行动（每人每回合 1 次）。"
+          title="轮到你了：下方选「移动 / 使用物品 / 使用技能 / 对话」执行行动（本回合可做多个动作），做完点「结束回合」交给下一位。"
           type="success"
           :closable="false"
           show-icon
@@ -1188,6 +1542,9 @@ const actionLogEmptyText = computed(() => {
         <el-alert v-if="panelHint" :title="panelHint" type="success" :closable="false" class="alert" data-testid="board-panel-hint" />
         <el-alert v-if="staminaNote" :title="staminaNote" type="warning" :closable="false" class="alert" data-testid="board-stamina-note" />
 
+        <!-- 批次 51（§56.3）：下方四页签——行动 / 背包 / 状态 / 装备。 -->
+        <el-tabs v-model="panelTab" data-testid="board-panel-tabs">
+          <el-tab-pane label="行动" name="action">
         <div class="panel-actions">
           <el-button
             :type="mode === 'move' ? 'primary' : 'default'"
@@ -1214,6 +1571,14 @@ const actionLogEmptyText = computed(() => {
             使用技能
           </el-button>
           <el-button
+            :type="mode === 'attack' ? 'primary' : 'default'"
+            :disabled="!combatOnlyEnabled"
+            data-testid="board-attack-button"
+            @click="setMode('attack')"
+          >
+            攻击
+          </el-button>
+          <el-button
             :type="mode === 'say' ? 'primary' : 'default'"
             :disabled="!combatOnlyEnabled"
             data-testid="board-say-button"
@@ -1221,6 +1586,29 @@ const actionLogEmptyText = computed(() => {
           >
             对话
           </el-button>
+          <!-- 批次 50（§55.3）：结束回合是**唯一**能推进「轮到谁」的动作 -->
+          <el-button
+            type="warning"
+            plain
+            :disabled="!combatOnlyEnabled"
+            data-testid="board-end-turn"
+            @click="doEndTurn"
+          >
+            结束回合
+          </el-button>
+          <!-- 批次 50（§55.5）：代打要显式声明，并留审计日志 -->
+          <el-button
+            v-if="canHostForCurrent"
+            type="danger"
+            plain
+            data-testid="board-host-button"
+            @click="enableHosting"
+          >
+            代打（会记日志）
+          </el-button>
+          <el-text size="small" type="info" data-testid="board-turn-info">
+            第 {{ battle?.roundNo ?? '—' }} 回合 · 本回合已行动 {{ roundActionCount }} 次
+          </el-text>
         </div>
 
         <!-- 移动：显示体力与可达格数量 -->
@@ -1273,6 +1661,53 @@ const actionLogEmptyText = computed(() => {
           </el-button>
           <el-text v-if="!itemsLoading && itemOptions.length === 0" size="small" type="info">
             行动者身上没有「持有中」的消耗品。
+          </el-text>
+        </div>
+
+        <!-- 攻击（武器伤害）：武器可留空 = 空手（§44.1 决策 3） -->
+        <div v-if="mode === 'attack'" class="panel-body" data-testid="board-attack-panel">
+          <el-select
+            v-model="selectedWeaponItemId"
+            :loading="itemsLoading"
+            placeholder="选武器（留空 = 空手）"
+            class="w-full"
+            data-testid="board-attack-weapon"
+          >
+            <el-option label="空手" value="" />
+            <el-option
+              v-for="item in weaponOptions"
+              :key="item.characterItemId"
+              :label="item.itemName ?? item.characterItemId"
+              :value="item.characterItemId"
+            />
+          </el-select>
+          <el-select
+            v-model="selectedTargetId"
+            placeholder="选目标角色"
+            class="w-full"
+            data-testid="board-attack-target"
+          >
+            <el-option
+              v-for="p in attackTargets"
+              :key="p.campaignCharacterId"
+              :label="p.characterName ?? p.campaignCharacterId"
+              :value="p.campaignCharacterId"
+            />
+          </el-select>
+          <el-button
+            type="primary"
+            :loading="acting"
+            :disabled="!selectedTargetId"
+            data-testid="board-attack-confirm"
+            @click="doWeaponDamage"
+          >
+            攻击（算一次行动）
+          </el-button>
+          <el-text v-if="!itemsLoading && weaponOptions.length === 0" size="small" type="info">
+            行动者手上没有装备武器（按空手结算，武器修正 0）。
+          </el-text>
+          <el-text v-if="itemsNote" size="small" type="warning" data-testid="board-attack-items-note">
+            {{ itemsNote }}
           </el-text>
         </div>
 
@@ -1343,6 +1778,50 @@ const actionLogEmptyText = computed(() => {
           </el-button>
         </div>
 
+          </el-tab-pane>
+
+          <el-tab-pane label="背包" name="bag">
+            <CampaignBagPanel
+              :character-id="currentCharacter?.characterId ?? null"
+              :character-name="currentCharacter?.characterName ?? null"
+            />
+          </el-tab-pane>
+          <el-tab-pane label="状态" name="state">
+            <CampaignStatePanel
+              :character-id="currentCharacter?.characterId ?? null"
+              :character-name="currentCharacter?.characterName ?? null"
+              :map-id="board?.mapId ?? null"
+            />
+          </el-tab-pane>
+          <el-tab-pane label="装备" name="equip">
+            <CampaignEquipPanel
+              :character-id="currentCharacter?.characterId ?? null"
+              :character-name="currentCharacter?.characterName ?? null"
+            />
+          </el-tab-pane>
+
+          <!--
+            批次 51（§56.3 第 6 块）：战斗并入桌面。
+            日常回合（移动 / 物品 / 技能 / 对话）在「行动」页签里完成；
+            这里是**进阶战斗台**：建战斗 / 加参战者 / 结算先手 / 施加增益 / 结束战斗等
+            「管理一场战斗」的动作——它们不属于某个角色的回合，放在同一页会互相干扰。
+          -->
+          <el-tab-pane label="战斗" name="battle">
+            <div class="battle-pane" data-testid="board-battle-pane">
+              <el-text size="small" type="info">
+                战斗台：建战斗 / 加参战者 / 结算先手 / 施加增益 / 结束战斗。
+                角色在回合里的动作请在「行动」页签完成。
+              </el-text>
+              <el-button
+                type="primary"
+                data-testid="board-open-battles"
+                @click="router.push(`/campaigns/${campaignId}/battles`)">
+                打开战斗台
+              </el-button>
+            </div>
+          </el-tab-pane>
+        </el-tabs>
+
         <!-- 角色状态 -->
         <div class="panel-roster" data-testid="board-roster">
           <div class="sub-title">
@@ -1389,41 +1868,10 @@ const actionLogEmptyText = computed(() => {
             </template>
           </el-table>
         </div>
+
       </el-card>
     </div>
 
-    <!-- ---------------- 底部行动记录（§54.4 GET /actions） ---------------- -->
-    <el-card v-if="board" v-loading="actionsLoading" class="log-card">
-      <template #header>
-        <div class="card-head">
-          <span data-testid="board-action-log-title">行动记录</span>
-          <div class="card-head-right">
-            <el-text size="small" type="info" data-testid="board-action-count">{{ actionRows.length }} 条</el-text>
-            <el-button size="small" :loading="actionsLoading" :disabled="!battle" data-testid="board-action-refresh" @click="loadActions">
-              刷新
-            </el-button>
-          </div>
-        </div>
-      </template>
-
-      <div v-if="actionRows.length > 0" class="log-list" data-testid="board-action-log">
-        <div v-for="row in actionRows" :key="row.actionId" class="log-item" data-testid="board-action-row">
-          <div class="log-head">
-            <el-tag size="small" :style="dict.color('BATTLE_ACTION_TYPE', row.actionType) ? { backgroundColor: dict.color('BATTLE_ACTION_TYPE', row.actionType), borderColor: dict.color('BATTLE_ACTION_TYPE', row.actionType), color: '#fff' } : {}">
-              {{ row.typeLabel }}
-            </el-tag>
-            <span class="log-actor">{{ row.actorLabel }}</span>
-            <el-text v-if="row.targetLabel !== '—'" size="small" type="info">→ {{ row.targetLabel }}</el-text>
-            <el-text size="small" type="info">第 {{ row.roundNo ?? '—' }} 回合</el-text>
-            <el-text size="small" type="info" class="log-time">{{ row.timeLabel }}</el-text>
-          </div>
-          <div v-if="row.actionType === 'SAY'" class="log-say" data-testid="board-action-say">「{{ row.sayText ?? '' }}」</div>
-          <el-text v-else-if="row.detailLabel" size="small" class="log-detail">{{ row.detailLabel }}</el-text>
-          <el-text v-if="row.moveLabel" size="small" type="info" class="log-detail">{{ row.moveLabel }}</el-text>
-        </div>
-      </div>
-      <el-empty v-else :description="actionLogEmptyText" data-testid="board-action-log-empty" />
-    </el-card>
 
     <!-- 站位弹窗（批次 26 组件原样复用） -->
     <PositionDialog
@@ -1494,16 +1942,82 @@ const actionLogEmptyText = computed(() => {
 .turn-main {
   font-weight: 600;
 }
+/*
+ * 战役桌面的布局（批次 51 / 契约 §56.3）：
+ *   左列 = 3D 桌面；右列 = 行动记录（小窗）；**下方整行 = 四面板**（行动 / 背包 / 状态 / 装备）。
+ *
+ * ⚠️ **`.board-grid` 必须只有三个直接子元素**：`canvas-card` / `log-card` / `panel-card`。
+ * 批次 51 首版把 `log-card` 写在了 `.board-grid` 的 `</div>` **之后**，而下面的
+ * `.board-grid .log-card` 是**后代选择器**——元素不在容器里，规则永远匹配不到，
+ * 于是行动记录实际是「整行宽 + 贴在页面最底部」（用户第 ⑤ 条意见未达成，
+ * 独立验证记为 **P1**）。现在三块都在容器内，视觉位置由 `grid-column` / `grid-row` 决定，
+ * 与 DOM 顺序无关（DOM 顺序是「画布 → 行动记录 → 面板」，读屏顺序也自然）。
+ */
 .board-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 380px;
+  grid-template-columns: minmax(0, 1fr) 320px;
   gap: 14px;
   align-items: start;
+}
+/* 桌面：左上（主区） */
+.board-grid .canvas-card {
+  grid-column: 1;
+  grid-row: 1;
+  order: 1;
+}
+/* 行动记录：右上（小窗，固定高度可滚动） */
+.board-grid .log-card {
+  grid-column: 2;
+  grid-row: 1;
+  order: 2;
+  max-height: 640px;
+  overflow-y: auto;
+}
+/* 行动面板等四面板：下方整行 */
+.board-grid .panel-card {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  order: 3;
 }
 @media (max-width: 1280px) {
   .board-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+  .board-grid .canvas-card,
+  .board-grid .panel-card {
+    grid-column: 1;
+  }
+  .board-grid .log-card {
+    grid-column: 1;
+    grid-row: 2;
+    max-height: 320px;
+  }
+  .board-grid .panel-card {
+    grid-row: 3;
+  }
+}
+/* 批次 51（§56.3）：桌面下方三块（背包 / 状态 / 装备）——三列自适应，窄屏折行。 */
+.actor-panels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.battle-pane {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: 80px;
+}
+.divider-text {
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+/* 3D 画布容器：给一个确定高度（three 的 canvas 需要显式尺寸）。 */
+.canvas-card :deep(.board-3d),
+.canvas-card :deep(.board-canvas-wrap) {
+  min-height: 420px;
 }
 .card-head {
   display: flex;

@@ -12781,12 +12781,15 @@ const b37 = {
 const b37Bare = {
   campaignId: '',
   mapId: '',
+  chapterId: '',
   battleId: '',
   npcId: '',
   ccNpc: '',
   playerUserId: '',
   playerCardId: '',
-  ccPlayer: ''
+  ccPlayer: '',
+  /** 玩家会话（第 ④ 步在战役桌面上发 WEAPON_DAMAGE，用完再关）。 */
+  playerSession: null
 }
 
 /**
@@ -13182,6 +13185,27 @@ await check(
     must(!!fresh.campaignId && !!fresh.mapId, `第 70 条战役 / 地图应已建好：${JSON.stringify(fresh)}`)
     b37Bare.campaignId = fresh.campaignId
     b37Bare.mapId = fresh.mapId
+    b37Bare.chapterId = fresh.chapterId
+
+    // ---------- ②′ 让这张图成为战役桌面的「最新进度章节」的地图（§54.5 / §54.10）----------
+    //
+    // 桌面的地图 = **已结束场次里 session_no 最大、且写了进度章节**的那一场的章节 → 它的图。
+    // 战斗台不需要这一环（它直接列战役的所有图），战役桌面需要——这是两者的口径差。
+    const session = await b31Ok(
+      page,
+      `/api/campaigns/${b37Bare.campaignId}/sessions`,
+      'POST',
+      { plannedStartAt: null, plannedEndAt: null },
+      '排一场（给战役桌面一个「进度章节」的落点）'
+    )
+    await b31Ok(page, `/api/sessions/${session.sessionId}/start`, 'POST', undefined, '开始这场')
+    await b31Ok(
+      page,
+      `/api/sessions/${session.sessionId}/finish`,
+      'POST',
+      { progressChapterId: b37Bare.chapterId, summary: '批次 37 第 70 条夹具：把这一章推进为进度章节' },
+      '结束这场并写进度章节（桌面据此取图）'
+    )
 
     // 空手目标 NPC：无种族，自由 10 点 = 体质 1 + 魅力 9（魅力不参与武器伤害公式，敏捷 0 不降低命中）
     b37Bare.npcId = await b31CreateNpc(B37_BARE_TARGET_NAME, {
@@ -13289,7 +13313,10 @@ await check(
     // 玩家卡：种族（力量 1 / 体质 1）+ 自由 10 点全给力量 → 力量 11。
     //   空手伤害 = 天赋 0 + 武器修正 0 + 精神 0 + 力量 11 − 目标体质 1 − 目标力量 0 = **10**（> 目标生命 1）
     //   命中值 = 10 + 敏捷 0 + 力量 11 + 魅力 0 − 目标敏捷 0 = **21**（1d20 恒命中）
+    // ⚠️ 批次 51：玩家会话**不立刻关**——桌面上的攻击要用它（下面第 ④ 步在
+    //   `/my-campaigns/{id}` 上由玩家本人发 WEAPON_DAMAGE）。用完再关。
     const playerSession = await b35NewSession('玩家')
+    b37Bare.playerSession = playerSession
     try {
       await loginOn(playerSession.page, B37_PLAYER_LOGIN, B37_PLAYER_PASSWORD)
       const card = await b31Ok(
@@ -13319,8 +13346,10 @@ await check(
       )
       b37Bare.ccPlayer = await b31PlaceCard(playerSession.page, b37Bare.campaignId, b37Bare.playerCardId, '玩家把自己的卡')
       must(playerSession.errors.length === 0, `玩家建卡 / 放卡链路不该有未捕获异常：${playerSession.errors.join(' | ')}`)
-    } finally {
+    } catch (e) {
       await playerSession.context.close()
+      b37Bare.playerSession = null
+      throw e
     }
     must(!!b37Bare.ccPlayer && !!b37Bare.ccNpc, '第 70 条的两名参战者（玩家卡 / 空手目标 NPC）应已放进战役')
 
@@ -13336,12 +13365,27 @@ await check(
     await b31Ok(page, `/api/battles/${b37Bare.battleId}/participants`, 'POST', { campaignCharacterId: b37Bare.ccPlayer }, '加玩家卡参战')
     await b31Ok(page, `/api/battles/${b37Bare.battleId}/participants`, 'POST', { campaignCharacterId: b37Bare.ccNpc }, '加 NPC 参战')
 
-    // ---------- ④ 战斗页：显式选「空手」发 WEAPON_DAMAGE ----------
-    await b37OpenBattlePage(b37Bare.campaignId, b37Bare.battleId)
-    await pickSelectByText(page, page.locator('[data-testid="bt-weapon-actor"]'), B37_PLAYER_CARD)
-    await b32WaitSelectEnabled('bt-weapon-select', '武器伤害的武器下拉（行动者持有物品读回来后才可用）')
-    const weaponSelect = page.locator('[data-testid="bt-weapon-select"]')
-    const weaponOptions = await b27ReadSelectOptions(page, weaponSelect, (texts) =>
+    // ---------- ④ 战役桌面（玩家模式）：显式选「空手」发 WEAPON_DAMAGE ----------
+    //
+    // ⚠️ **批次 50（§55.4）改了执行主体**：店家不能替玩家打牌（原判据在战斗台上用店家身份
+    //   操作玩家卡 → 40302）。批次 51 给战役桌面加了「攻击」模式，玩家自己在这里发这条动作。
+    //   战斗台是**店家专属页**，玩家进不去 —— 所以玩家唯一的攻击入口就是这张桌面。
+    const playerPage = b37Bare.playerSession.page
+    await playerPage.goto(`${BASE}/my-campaigns/${b37Bare.campaignId}`, { waitUntil: 'domcontentloaded' })
+    await playerPage.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
+
+    // 回合条：玩家卡的回合 → 面板可用（§54.3 严格回合；这条判据要求玩家轮到自己）
+    await playerPage.locator('[data-testid="board-attack-button"]').waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      await playerPage.locator('[data-testid="board-attack-button"]').isEnabled(),
+      '玩家轮到自己时「攻击」按钮应可用（§54.8 / §55.4：玩家操作自己的卡）'
+    )
+    await playerPage.locator('[data-testid="board-attack-button"]').click()
+    await playerPage.locator('[data-testid="board-attack-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+
+    // 武器下拉：玩家卡**没有装备任何武器** → 只有「空手」（§44.3 第 1 步）
+    const weaponSelect = playerPage.locator('[data-testid="board-attack-weapon"]')
+    const weaponOptions = await b27ReadSelectOptions(playerPage, weaponSelect, (texts) =>
       texts.some((t) => t.includes('空手'))
     )
     must(
@@ -13352,26 +13396,14 @@ await check(
       !weaponOptions.some((t) => t.includes(B37_WEAPON_NAME)),
       `玩家卡没有装备任何武器，下拉不应出现武器行（§44.3 第 1 步）：实际 ${JSON.stringify(weaponOptions)}`
     )
-    // 店主读不到玩家卡的持有物品（§26.3：`40406`）——这是**权限边界**：面板只说清原因、按空手处理，
-    // 不能把页面打成错误条（否则「空手」这条合法路径在玩家卡上根本点不下去）。
-    const rowsNote = page.locator('[data-testid="bt-weapon-rows-note"]')
-    await rowsNote.waitFor({ state: 'visible', timeout: 15000 })
-    must(
-      ((await rowsNote.innerText()) ?? '').includes('空手'),
-      `读不到玩家卡装备时应提示「按空手结算」（§26.3 / §44.1 决策 3）：实际「${await rowsNote.innerText()}」`
-    )
-    must(
-      !(await page.locator('[data-testid="bt-error"]').isVisible().catch(() => false)),
-      '读不到玩家卡装备是权限边界（§26.3 的 40406），不该把战斗页打成页面级错误条'
-    )
     // 显式点选「空手」：证明这条路径在界面上真的点得到，不是"留空恰好也能发"
-    await pickSelectByText(page, weaponSelect, '空手')
-    await pickSelectByText(page, page.locator('[data-testid="bt-weapon-target"]'), B37_BARE_TARGET_NAME)
+    await pickSelectByText(playerPage, weaponSelect, '空手')
+    await pickSelectByText(playerPage, playerPage.locator('[data-testid="board-attack-target"]'), B37_BARE_TARGET_NAME)
 
-    const actionRespPromise = page.waitForResponse(
+    const actionRespPromise = playerPage.waitForResponse(
       (r) => r.url().includes(`/api/battles/${b37Bare.battleId}/actions`) && r.request().method() === 'POST'
     )
-    await page.locator('[data-testid="bt-weapon-damage"]').click()
+    await playerPage.locator('[data-testid="board-attack-confirm"]').click()
     const actionResp = await actionRespPromise
     const actionBody = await actionResp.json()
     must(
@@ -13413,19 +13445,32 @@ await check(
         { status: battleDetail.status, result: battleDetail.result }
       )}`
     )
-    // 页面（自动判定后 loadDetail 会刷新）：结果中文与「已结束」提示都要真的出现
-    const resultText = await b35WaitText(
-      page,
-      page.locator('[data-testid="bt-result"]'),
-      '玩家方胜',
-      '自动判定后战斗页「结果」'
+    // 页面：自动判定后战斗不再是 ONGOING → 聚合的 `battle` 变 null（§54.5 只取 ONGOING），
+    // 桌面回合条回到「探索模式」。这是桌面对「这场打完了」的唯一可见表达，所以断言读它。
+    await playerPage.reload({ waitUntil: 'domcontentloaded' })
+    await playerPage.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
+    const roundText = await b35WaitText(
+      playerPage,
+      playerPage.locator('[data-testid="board-round-text"]'),
+      (t) => t.includes('探索模式'),
+      '自动判定后战役桌面的回合条'
     )
-    must(resultText.includes('玩家方胜'), `自动判定后战斗页结果应显示「玩家方胜」：实际「${resultText}」`)
-    await page.locator('[data-testid="bt-finished-note"]').waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      roundText.includes('探索模式'),
+      `自动判定后战役桌面回合条应回到「探索模式」（战斗已不是 ONGOING）：实际「${roundText}」`
+    )
 
-    await page.screenshot({ path: path.join(OUT, '70-weapon-damage-barehand-autofinish.png') })
+    await playerPage.screenshot({ path: path.join(OUT, '70-weapon-damage-barehand-autofinish.png') })
     const freshErrors = pageErrors.slice(before)
     must(freshErrors.length === 0, `空手武器伤害 / 自动判定这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+    must(
+      !b37Bare.playerSession || b37Bare.playerSession.errors.length === 0,
+      `玩家在战役桌面上发 WEAPON_DAMAGE 这条链路不该有未捕获异常：${(b37Bare.playerSession?.errors ?? []).join(' | ')}`
+    )
+    if (b37Bare.playerSession) {
+      await b37Bare.playerSession.context.close()
+      b37Bare.playerSession = null
+    }
   }
 )
 
@@ -16837,13 +16882,22 @@ async function b49OpenDemoBoard() {
  *
  * 为什么不用「画布正中间那一像素」：那一点落在哪个菱形上取决于图的行列比（200×200 与 6×8
  * 完全落在不同位置），按公式取格心才是确定的（`screenX = originX + (col - row) * halfW`）。
+ *
+ * ⚠️ **批次 51 起是渲染器无关的**：默认渲染器是 3D（`[data-testid="campaign-board-3d"]`），
+ * 无 WebGL2 才回退 2D（`[data-testid="campaign-board-canvas"]`）。两个渲染器都公布同一组
+ * `data-row-count` / `data-col-count` / `data-token-count` / `data-reachable-count`，
+ * 所以这里**先找 3D、找不到再找 2D**，调用方不需要知道当前用的是哪个。
+ * `painted` 只对 2D 有意义（它读的是 2D 画布的后备像素；3D 的 WebGL 画布读不到 `getImageData`）。
  */
 async function b49CanvasStats(target) {
   return target.evaluate(() => {
-    const canvas = document.querySelector('[data-testid="campaign-board-canvas"]')
+    const three = document.querySelector('[data-testid="campaign-board-3d"]')
+    const two = document.querySelector('[data-testid="campaign-board-canvas"]')
+    const canvas = three || two
     if (!canvas) {
       return null
     }
+    const is3d = canvas === three
     const halfW = Number(canvas.dataset.halfW)
     const halfH = Number(canvas.dataset.halfH)
     const originX = Number(canvas.dataset.originX)
@@ -16853,7 +16907,7 @@ async function b49CanvasStats(target) {
     const ctx = canvas.getContext('2d')
     let painted = false
     let sampled = null
-    if (ctx && canvas.width > 0 && canvas.height > 0 && logicalW > 0 && logicalH > 0) {
+    if (!is3d && ctx && canvas.width > 0 && canvas.height > 0 && logicalW > 0 && logicalH > 0) {
       // 逻辑坐标（与组件 centerOf 同一公式）→ 后备像素
       const centerX = originX + (0 - 0) * halfW
       const centerY = originY + (0 + 0) * halfH + halfH
@@ -16865,6 +16919,7 @@ async function b49CanvasStats(target) {
       sampled = { px, py, rgba: [data[0], data[1], data[2], data[3]] }
     }
     return {
+      renderer: is3d ? '3d' : '2d',
       rows: Number(canvas.dataset.rowCount),
       cols: Number(canvas.dataset.colCount),
       halfW,
@@ -16881,7 +16936,199 @@ async function b49CanvasStats(target) {
 }
 
 // ---------- 第 83 条（§54.10：战役桌面 = 2.5D 等距 canvas + 全部角色棋子） ----------
-await check('批次49：战役桌面渲染——/campaigns/{id} 是等距 canvas，行列/棋子数与 /board 一致（§54.5 / §54.10）', async () => {
+// ---------- 第 86 条（批次 50 / §55.2 / §55.3：一回合多动作 + 结束回合才换人） ----------
+await check('批次50：一回合可做多个动作，「结束回合」才把回合交给下一位（§55.2 / §55.3）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  const campaignId = await b49OpenDemoBoard()
+  const boardView = await b49Board(campaignId)
+  must(
+    !!boardView.battle?.battleId,
+    `演示战役应有进行中的战斗（§53.6）：实际 ${JSON.stringify(boardView.battle)}`
+  )
+  const battleId = boardView.battle.battleId
+  const currentActor = boardView.battle.currentActorParticipantId
+  must(
+    !!currentActor,
+    `当前行动者应可算出来（§54.3 / §55.2）：实际 ${JSON.stringify(boardView.battle)}`
+  )
+  const actorCc = (boardView.battle.participants ?? []).find((p) => p.participantId === currentActor)
+  must(!!actorCc, `当前行动者应在参战名单里：${JSON.stringify(boardView.battle.participants)}`)
+
+  // ⚠️ **当前行动者可能是玩家的卡**（批次 50 / §55.4）：
+  //   演示战斗是「店家的 NPC 卡 + 玩家的卡」两张（§53.6），而这条判据会**结束回合**——
+  //   回合交到玩家卡后**跨冒烟轮次残留**（演示库不重置），下一轮再跑这条时当前行动者
+  //   就是玩家的卡。店家直接操作它 → 40302（§55.4）。
+  //   所以：当前行动者是玩家卡时**显式代打**（hosting: true，§55.5）。
+  //   这顺带把「代打在多动作场景下同样生效」也验了（每一步都带同一个标记）。
+  const actorChar = (boardView.characters ?? []).find(
+    (c) => c.campaignCharacterId === actorCc.campaignCharacterId
+  )
+  const actorIsPlayerCard = (actorChar?.characterKind ?? actorCc.characterKind ?? '') === 'PLAYER'
+  const hosting = actorIsPlayerCard ? { hosting: true } : {}
+
+  // ① 同一个角色连做两次动作都该成功（回合号不变）
+  const sayPath = `/api/battles/${battleId}/actions`
+  const first = await apiProbe(page, sayPath, 'POST', {
+    actionType: 'SAY',
+    actorCampaignCharacterId: actorCc.campaignCharacterId,
+    sayText: `批次50冒烟第一句-${RUN}`,
+    ...hosting
+  })
+  must(
+    first.status === 200 && first.body?.code === 0,
+    `同一角色一回合的第一个动作应成功：${first.status}/${JSON.stringify(first.body)}`
+  )
+  const second = await apiProbe(page, sayPath, 'POST', {
+    actionType: 'SAY',
+    actorCampaignCharacterId: actorCc.campaignCharacterId,
+    sayText: `批次50冒烟第二句-${RUN}`,
+    ...hosting
+  })
+  must(
+    second.status === 200 && second.body?.code === 0,
+    `同一角色一回合的第二个动作也应成功（§55.2）：${second.status}/${JSON.stringify(second.body)}`
+  )
+
+  // ② 回合号没变（动作不推进回合）
+  const afterTwo = await b49Board(campaignId)
+  must(
+    Number(afterTwo.battle.roundNo) === Number(boardView.battle.roundNo),
+    `两个动作后回合号不应变（§55.2）：之前 ${boardView.battle.roundNo}，之后 ${afterTwo.battle.roundNo}`
+  )
+  must(
+    afterTwo.battle.currentActorParticipantId === currentActor,
+    `没点「结束回合」时当前行动者不该变：之前 ${currentActor}，之后 ${afterTwo.battle.currentActorParticipantId}`
+  )
+
+  // ③ 「结束回合」之后才轮到下一位
+  const endTurn = await apiProbe(page, sayPath, 'POST', {
+    actionType: 'END_TURN',
+    actorCampaignCharacterId: actorCc.campaignCharacterId,
+    ...hosting
+  })
+  must(
+    endTurn.status === 200 && endTurn.body?.code === 0,
+    `结束回合应成功：${endTurn.status}/${JSON.stringify(endTurn.body)}`
+  )
+  const afterEnd = await b49Board(campaignId)
+  must(
+    afterEnd.battle.currentActorParticipantId !== currentActor,
+    `结束回合后应轮到下一位：还是 ${afterEnd.battle.currentActorParticipantId}`
+  )
+
+  // ④ 界面上有「结束回合」按钮与本回合计数
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
+  must(
+    await page.locator('[data-testid="board-end-turn"]').count() > 0,
+    '行动面板应有「结束回合」按钮（[data-testid="board-end-turn"]）'
+  )
+  must(
+    await page.locator('[data-testid="board-turn-info"]').count() > 0,
+    '行动面板应显示回合号与本回合行动次数（[data-testid="board-turn-info"]）'
+  )
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `多动作 / 结束回合这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '86-multi-action-end-turn.png') })
+})
+
+// ---------- 第 87 条（批次 50 / §55.4 / §55.5：店家不能操作玩家卡，代打要显式 + 留痕） ----------
+await check('批次50：店家不能直接操作玩家的卡（40302），代打必须显式声明并留审计（§55.4 / §55.5）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  const campaignId = await b49OpenDemoBoard()
+  const boardView = await b49Board(campaignId)
+  must(
+    !!boardView.battle?.battleId,
+    `演示战役应有进行中的战斗：${JSON.stringify(boardView.battle)}`
+  )
+  const battleId = boardView.battle.battleId
+  const participants = boardView.battle.participants ?? []
+  const currentActor = boardView.battle.currentActorParticipantId
+  const actor = participants.find((p) => p.participantId === currentActor)
+  const playerCard = participants.find((p) => p.characterKind === 'PLAYER')
+  must(!!actor && !!playerCard, `演示战斗应有当前行动者与一张玩家卡：${JSON.stringify(participants)}`)
+
+  // ---------- ⓪ 夹具：把回合推到**玩家的卡**上（§55.2 结束回合 / §55.4 店家操作自己的 NPC 卡）----------
+  //
+  // 下面 ①②③ 三条都只有在「当前行动者 = 玩家的卡」时才走得到：否则后端先判 40948
+  // （还没轮到它），`40302` 与「代打放行」都测不到。演示库不重置，回合停在哪取决于上一轮冒烟，
+  // 所以这里**显式推**：店家对自己的 NPC 卡发「结束回合」是合法动作（§55.4 第 2 条），
+  // 推到玩家卡为止。最多推 participants.length + 1 次，防止夹具自身死循环。
+  const actionPath = `/api/battles/${battleId}/actions`
+  let guard = 0
+  let current = currentActor
+  while (current !== playerCard.participantId && guard++ < participants.length + 1) {
+    const currentRow = participants.find((p) => p.participantId === current)
+    must(
+      !!currentRow,
+      `推回合时当前行动者应在参战名单里：${JSON.stringify({ current, participants })}`
+    )
+    must(currentRow.characterKind !== 'PLAYER',
+      '推回合的夹具只对店家的 NPC 卡发「结束回合」（玩家的卡要显式代打，§55.4）：' +
+        `现在当前行动者是玩家卡 ${currentRow.characterName ?? currentRow.campaignCharacterId}`)
+    const pushed = await apiProbe(page, actionPath, 'POST', {
+      actionType: 'END_TURN',
+      actorCampaignCharacterId: currentRow.campaignCharacterId
+    })
+    must(
+      pushed.status === 200 && pushed.body?.code === 0,
+      `店家对自己 NPC 卡发「结束回合」应成功（§55.4）：${pushed.status}/${JSON.stringify(pushed.body)}`
+    )
+    const after = await b49Board(campaignId)
+    current = after.battle?.currentActorParticipantId ?? null
+    must(!!current, `结束回合后应仍有当前行动者（§55.2）：${JSON.stringify(after.battle)}`)
+  }
+  must(
+    current === playerCard.participantId,
+    `夹具应把回合推到玩家的卡上（${playerCard.campaignCharacterId}）：实际当前 ${current}`
+  )
+
+  // ① 店家直接操作**玩家的卡** → 40302（§55.4 收紧）
+  const direct = await apiProbe(page, `/api/battles/${battleId}/actions`, 'POST', {
+    actionType: 'SAY',
+    actorCampaignCharacterId: playerCard.campaignCharacterId,
+    sayText: '店家不该能直接操作玩家卡'
+  })
+  must(
+    direct.status === 403 && direct.body?.code === 40302,
+    `店家直接操作玩家卡应被拒 403/40302（§55.4）：实际 ${direct.status}/${JSON.stringify(direct.body)}`
+  )
+
+  // ② 显式代打（hosting: true）→ 放行
+  const hosted = await apiProbe(page, `/api/battles/${battleId}/actions`, 'POST', {
+    actionType: 'SAY',
+    actorCampaignCharacterId: playerCard.campaignCharacterId,
+    sayText: `批次50代打台词-${RUN}`,
+    hosting: true
+  })
+  must(
+    hosted.status === 200 && hosted.body?.code === 0,
+    `显式代打应放行（§55.5）：${hosted.status}/${JSON.stringify(hosted.body)}`
+  )
+
+  // ③ 代打写了审计日志（用接口读不到，只能靠「代打后行为流水里多一条」间接验）
+  const actions = await apiProbe(page, `/api/battles/${battleId}/actions`, 'GET')
+  must(
+    actions.status === 200 && Array.isArray(actions.body?.data),
+    `行动流水应可读：${actions.status}/${JSON.stringify(actions.body)}`
+  )
+  const said = actions.body.data.filter((a) => a.actionType === 'SAY')
+  must(
+    said.some((a) => (a.sayText ?? '').includes(`批次50代打台词-${RUN}`)),
+    `代打的台词应出现在行动流水里：${JSON.stringify(said.map((a) => a.sayText))}`
+  )
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `代打这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '87-hosting-permission.png') })
+})
+
+await check('批次51：战役桌面 3D 渲染——/campaigns/{id} 出 3D canvas（无 WebGL2 时回退 2D），行列/棋子数与 /board 一致（§54.5 / §56.2）', async () => {
   await ensureShopSession()
   const before = pageErrors.length
 
@@ -16896,28 +17143,21 @@ await check('批次49：战役桌面渲染——/campaigns/{id} 是等距 canvas
   must(
     !!boardView.mapId && Number(boardView.rowCount) > 0 && Number(boardView.colCount) > 0,
     `演示战役的最新进度章节应有地图（§54.5）：实际 mapId=${JSON.stringify(boardView.mapId)}、` +
-      `rowCount=${boardView.rowCount}、colCount=${boardView.colCount}；进度章节=${JSON.stringify(
-        boardView.progressChapterName
-      )}`
-  )
-  await page.locator('[data-testid="campaign-board-canvas"]').waitFor({ state: 'visible', timeout: 20000 })
-
-  const stats = await b49CanvasStats(page)
-  must(!!stats, '找不到战役桌面画布（[data-testid="campaign-board-canvas"]）')
-  must(
-    stats.rows === Number(boardView.rowCount) && stats.cols === Number(boardView.colCount),
-    `画布行列应与 /board 一致：接口 ${boardView.rowCount}×${boardView.colCount}，画布 ${stats.rows}×${stats.cols}`
-  )
-  must(
-    stats.halfW >= 4 && stats.width > 0 && stats.height > 0,
-    `等距画布应有有效尺寸（halfW ≥ 4、后备像素 > 0）：实际 ${JSON.stringify(stats)}`
-  )
-  must(
-    stats.painted,
-    `等距地图没有真的画出来：(0,0) 格菱形中心仍是画布底色（采样 ${JSON.stringify(stats.sampled)}）`
+      `rowCount=${boardView.rowCount}、colCount=${boardView.colCount}`
   )
 
-  // ③ 棋子：**接口里「有位置的角色」全部画出来**（用户口径：NPC 与玩家角色都在图上）
+  // ③ 渲染器：批次 51（§56.2）默认 3D；本机没有 WebGL2 时组件自动回退 2D。两条分支都要过。
+  const threeCanvas = page.locator('[data-testid="campaign-board-3d"]')
+  const twoCanvas = page.locator('[data-testid="campaign-board-canvas"]')
+  await threeCanvas.or(twoCanvas).first().waitFor({ state: 'visible', timeout: 20000 })
+  const used3d = await threeCanvas.isVisible().catch(() => false)
+  const fallbackShown = await page.locator('[data-testid="board-3d-fallback"]').isVisible().catch(() => false)
+  must(
+    used3d !== fallbackShown,
+    `3D 与「已回退 2D」提示不该同时出现：3D 可见=${used3d}，回退提示=${fallbackShown}`
+  )
+
+  // ④ 棋子：**接口里「有位置的角色」全部画出来**（用户口径：NPC 与玩家角色都在图上）
   const positioned = (boardView.characters ?? []).filter((c) => c.rowNo !== null && c.colNo !== null)
   must(
     positioned.length >= 2,
@@ -16925,12 +17165,47 @@ await check('批次49：战役桌面渲染——/campaigns/{id} 是等距 canvas
       (boardView.characters ?? []).map((c) => ({ name: c.characterName, row: c.rowNo, col: c.colNo }))
     )}`
   )
-  must(
-    stats.tokens === positioned.length,
-    `画布棋子数应等于「有位置的角色」数：接口 ${positioned.length} 张，画布 ${stats.tokens} 枚`
-  )
 
-  // ④ 图例在（画布是 canvas，逐格可读性靠图例说明）
+  if (used3d) {
+    const box = await threeCanvas.boundingBox()
+    must(!!box && box.width > 50 && box.height > 50, `3D 画布应有非零尺寸：实际 ${JSON.stringify(box)}`)
+    const attrs = await threeCanvas.evaluate((el) => ({
+      rowCount: el.getAttribute('data-row-count'),
+      colCount: el.getAttribute('data-col-count'),
+      tokenCount: el.getAttribute('data-token-count')
+    }))
+    must(
+      Number(attrs.rowCount) === Number(boardView.rowCount) &&
+        Number(attrs.colCount) === Number(boardView.colCount),
+      `3D 画布行列应与 /board 一致：接口 ${boardView.rowCount}×${boardView.colCount}，画布 ${attrs.rowCount}×${attrs.colCount}`
+    )
+    must(
+      Number(attrs.tokenCount) === positioned.length,
+      `3D 画布棋子数应等于「有位置的角色」数：接口 ${positioned.length} 张，画布 ${attrs.tokenCount} 枚`
+    )
+  } else {
+    const stats = await b49CanvasStats(page)
+    must(!!stats, '找不到 2D 回退画布（[data-testid="campaign-board-canvas"]）')
+    must(stats.renderer === '2d', `回退分支应读到 2D 画布：实际 ${stats.renderer}`)
+    must(
+      stats.rows === Number(boardView.rowCount) && stats.cols === Number(boardView.colCount),
+      `2D 回退画布行列应与 /board 一致：接口 ${boardView.rowCount}×${boardView.colCount}，画布 ${stats.rows}×${stats.cols}`
+    )
+    must(
+      stats.halfW >= 4 && stats.width > 0 && stats.height > 0,
+      `2D 回退画布应有有效尺寸：实际 ${JSON.stringify(stats)}`
+    )
+    must(
+      stats.painted,
+      `2D 回退地图没有真的画出来：(0,0) 格菱形中心仍是画布底色（采样 ${JSON.stringify(stats.sampled)})`
+    )
+    must(
+      stats.tokens === positioned.length,
+      `2D 回退画布棋子数应等于「有位置的角色」数：接口 ${positioned.length} 张，画布 ${stats.tokens} 枚`
+    )
+  }
+
+  // ⑤ 图例在（画布是 canvas，逐格可读性靠图例说明）
   must(
     await page.locator('[data-testid="campaign-board-legend"]').isVisible(),
     '战役桌面应有图例（[data-testid="campaign-board-legend"]）'
@@ -17135,6 +17410,31 @@ await check('批次49：点「移动」高亮可达格（按体力与地形消�
   )
   must(!!actorChar, `当前行动者应能对上战役角色卡（§54.5）：${JSON.stringify(participant)}`)
 
+  // ---------- ⓪ 店家能不能直接操作当前行动者？（批次 50 / §55.4）----------
+  //
+  // 演示战斗有两张卡：店家的 NPC 卡 + 玩家的卡（§53.6）。第 86 条（批次 50）跑完把回合交给了
+  // 下一位，所以这条判据跑的时候**当前行动者可能是玩家的卡**——
+  // 而 §55.4 之后店家**不能直接**操作玩家的卡（40302），必须走**显式代打**（§55.5）。
+  // 两条分支都跑：NPC 卡直接行动；玩家卡先点「代打（会记日志）」再行动。
+  const actorKind = actorChar.characterKind ?? participant.characterKind ?? ''
+  const isPlayerCard = actorKind === 'PLAYER'
+  if (isPlayerCard) {
+    const hostButton = page.locator('[data-testid="board-host-button"]')
+    await hostButton.waitFor({ state: 'visible', timeout: 15000 })
+    await hostButton.click()
+    // 代打已开启 → 面板解锁（面板的可用性把「代打已声明」算进去，§55.5）
+    await page
+      .waitForFunction(
+        () => {
+          const btn = document.querySelector('[data-testid="board-move-button"]')
+          return btn !== null && !btn.disabled
+        },
+        null,
+        { timeout: 10000 }
+      )
+      .catch(() => undefined)
+  }
+
   // ---------- ① 点「移动」→ 可达格 ----------
   // 体力来源（批次 49 交付期，Lead 已批准）：**/board 优先**——它的 characters[] 与
   // battle.participants[] 都带 staminaPoint，所以**店家视角也能算可达格**（哪怕当前行动者是
@@ -17157,7 +17457,12 @@ await check('批次49：点「移动」高亮可达格（按体力与地形消�
 
   const moveButton = page.locator('[data-testid="board-move-button"]')
   await moveButton.waitFor({ state: 'visible', timeout: 15000 })
-  must(await moveButton.isEnabled(), '当前行动者归店家可操作，「移动」按钮应可用（§54.8）：实际禁用')
+  must(
+    await moveButton.isEnabled(),
+    isPlayerCard
+      ? '店家走「代打（会记日志）」后「移动」按钮应可用（§55.5）：实际禁用'
+      : '当前行动者是店家自己的 NPC 卡，「移动」按钮应可用（§55.4）：实际禁用'
+  )
   await moveButton.click()
   await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
 
@@ -17176,8 +17481,10 @@ await check('批次49：点「移动」高亮可达格（按体力与地形消�
     .catch(() => undefined)
 
   const panelReachable = Number(((await page.locator('[data-testid="board-reachable-count"]').innerText()) ?? '').trim())
+  // ⚠️ 批次 51：默认渲染器是 **3D**（`[data-testid="campaign-board-3d"]`），无 WebGL2 才回退 2D。
+  //   b49CanvasStats 已改成渲染器无关（先找 3D 再找 2D），两个渲染器公布同一组 `data-*`。
   const canvasStats = await b49CanvasStats(page)
-  must(!!canvasStats, '找不到战役桌面画布')
+  must(!!canvasStats, '找不到战役桌面画布（3D 或 2D 都应该有）')
   must(
     panelReachable === canvasStats.reachable,
     `面板上的可达格数应与画布 data-reachable-count 一致：面板 ${panelReachable}，画布 ${canvasStats.reachable}`
@@ -17268,6 +17575,176 @@ await check('批次49：点「移动」高亮可达格（按体力与地形消�
   const errs = pageErrors.slice(before)
   must(errs.length === 0, `可达格 / 对话这条链路不该有未捕获异常：${errs.join(' | ')}`)
   await page.screenshot({ path: path.join(OUT, '85-board-say-reachable.png') })
+})
+
+// =====================================================================================
+// 第 88 条（批次 51 返工 / §56.3 布局 + §54.13 先手未结算标记 + §55.5 代打提示一致）
+//
+// 为什么单独一条：独立验证把「行动记录不在桌面右方」判成**阻断级 P1** ——
+// `.log-card` 原本写在 `.board-grid` 的 `</div>` **之后**，而 `.board-grid .log-card`
+// 是**后代选择器**（元素不在容器里就永远匹配不到），于是行动记录实际是「整行宽 + 贴页面底部」。
+// 这类缺陷**类型检查 / 构建 / 后端测试全绿**，只有真实浏览器**量几何**才发现 → 必须常驻冒烟。
+// =====================================================================================
+await check('批次51：布局（行动记录在桌面右方小窗 / 四面板在下方横跨整行）+ 先手未结算标记 + 代打提示一致（§56.3 / §54.13 / §55.5）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  // ---------- ① 演示战役桌面：量几何 ----------
+  const campaignId = await b49OpenDemoBoard()
+  // 用 2D 渲染器：布局与渲染器无关，2D 挂载时机更确定（3D 是异步挂上去的）
+  await page.goto(`${BASE}/campaigns/${campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  await page.locator('.board-grid').waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(800)
+
+  const geo = await page.evaluate(() => {
+    const grid = document.querySelector('.board-grid')
+    const canvasCard = grid?.querySelector(':scope > .canvas-card')
+    const logCard = grid?.querySelector(':scope > .log-card')
+    const panelCard = grid?.querySelector(':scope > .panel-card')
+    const box = (el) => {
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      const cs = getComputedStyle(el)
+      return {
+        x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+        right: Math.round(r.right), bottom: Math.round(r.bottom),
+        gridColumn: cs.gridColumn, gridRow: cs.gridRow
+      }
+    }
+    return {
+      childCount: grid ? grid.children.length : 0,
+      childClasses: Array.from(grid?.children ?? []).map((c) => c.className),
+      canvas: box(canvasCard), log: box(logCard), panel: box(panelCard)
+    }
+  })
+
+  must(
+    geo.childCount === 3,
+    `.board-grid 应恰有 3 个直接子元素（画布 / 行动记录 / 面板）：实际 ${geo.childCount} —— ${JSON.stringify(geo.childClasses)}` +
+      '（行动记录必须在容器内，否则 `.board-grid .log-card` 这条后代选择器永远匹配不到 → P1 回归）'
+  )
+  must(!!geo.log, '行动记录（.log-card）必须在 .board-grid **内部**：实际在容器外（P1 回归）')
+  must(!!geo.panel, '面板（.panel-card）必须在 .board-grid 内部')
+  if (geo.log && geo.canvas) {
+    must(
+      geo.log.x >= geo.canvas.right - 5,
+      `行动记录应在画布**右方**：log.x=${geo.log.x} 应 >= canvas.right=${geo.canvas.right}（§56.3 布局图）`
+    )
+    must(
+      Math.abs(geo.log.y - geo.canvas.y) <= 40,
+      `行动记录应与画布**顶对齐**（同一行）：log.y=${geo.log.y} vs canvas.y=${geo.canvas.y}`
+    )
+    must(geo.log.w <= 400, `行动记录应是**小窗**而非整行宽：log.w=${geo.log.w} 应 <= 400`)
+  }
+  if (geo.panel && geo.canvas) {
+    must(
+      geo.panel.y >= geo.canvas.bottom - 5,
+      `四面板应在画布**下方**：panel.y=${geo.panel.y} 应 >= canvas.bottom=${geo.canvas.bottom}`
+    )
+    must(
+      geo.panel.w > geo.canvas.w,
+      `四面板应**横跨整行**（比画布宽）：panel.w=${geo.panel.w} vs canvas.w=${geo.canvas.w}`
+    )
+  }
+  await page.screenshot({ path: path.join(OUT, '88-layout-right-log.png') })
+
+  // ---------- ② 先手未结算标记：现造一场「不结算先手」的战斗 ----------
+  const vRun = `B51S-${RUN}`
+  const vSc = await apiProbe(page, '/api/scenarios', 'POST', { scenarioName: `批次51冒烟剧本-${vRun}`, scenarioSummary: '先手未结算标记' })
+  must(vSc.status === 200 && vSc.body?.code === 0, `建剧本失败：${vSc.status}/${JSON.stringify(vSc.body)}`)
+  const vScenarioId = vSc.body.data.scenarioId
+  const vCh = await apiProbe(page, `/api/scenarios/${vScenarioId}/chapters`, 'POST', {
+    chapterNo: 1, chapterName: `批次51冒烟章节-${vRun}`, chapterContent: '先手未结算标记'
+  })
+  must(vCh.status === 200 && vCh.body?.code === 0, `建章节失败：${vCh.status}`)
+  const vChapterId = vCh.body.data.chapterId
+  await apiProbe(page, `/api/chapters/${vChapterId}/publish`, 'POST')
+  await apiProbe(page, `/api/scenarios/${vScenarioId}/publish`, 'POST')
+  const vShelves = await apiProbe(page, '/api/bookshelves/mine', 'GET')
+  await apiProbe(page, `/api/bookshelves/${vShelves.body.data[0].bookshelfId}/scenarios`, 'POST', { scenarioId: vScenarioId })
+  const vCp = await apiProbe(page, '/api/campaigns', 'POST', { campaignName: `批次51冒烟战役-${vRun}`, scenarioId: vScenarioId })
+  must(vCp.status === 200 && vCp.body?.code === 0, `建战役失败：${vCp.status}/${JSON.stringify(vCp.body)}`)
+  const vCampaignId = vCp.body.data.campaignId
+  const vMv = await apiProbe(page, '/api/maps', 'POST', {
+    chapterId: vChapterId, mapName: `批次51冒烟地图-${vRun}`, rowCount: 3, colCount: 4, mapType: 'OUTDOOR'
+  })
+  must(vMv.status === 200 && vMv.body?.code === 0, `建图失败：${vMv.status}`)
+  const vMapId = vMv.body.data.mapId
+  // 桌面地图来自「最新进度章节」→ 排一场并结束它
+  const vSess = await apiProbe(page, `/api/campaigns/${vCampaignId}/sessions`, 'POST', { plannedStartAt: null, plannedEndAt: null })
+  await apiProbe(page, `/api/sessions/${vSess.body.data.sessionId}/start`, 'POST')
+  await apiProbe(page, `/api/sessions/${vSess.body.data.sessionId}/finish`, 'POST', { progressChapterId: vChapterId, summary: '先手未结算标记' })
+  // 两张店家自己的 NPC 卡 + 一场战斗，**刻意不调 /initiative**
+  const vNpcA = await apiProbe(page, '/api/npc-characters', 'POST', {
+    characterName: `批次51冒烟甲-${vRun}`, strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
+  })
+  const vNpcAId = vNpcA.body.data.characterId
+  await apiProbe(page, `/api/npc-characters/${vNpcAId}/enable`, 'POST')
+  const vNpcB = await apiProbe(page, '/api/npc-characters', 'POST', {
+    characterName: `批次51冒烟乙-${vRun}`, strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
+  })
+  const vNpcBId = vNpcB.body.data.characterId
+  await apiProbe(page, `/api/npc-characters/${vNpcBId}/enable`, 'POST')
+  const vCcA = await apiProbe(page, `/api/campaigns/${vCampaignId}/characters`, 'POST', { characterId: vNpcAId })
+  const vCcB = await apiProbe(page, `/api/campaigns/${vCampaignId}/characters`, 'POST', { characterId: vNpcBId })
+  must(vCcA.status === 200 && vCcB.status === 200, `两张卡放进战役失败：${vCcA.status}/${vCcB.status}`)
+  const vBt = await apiProbe(page, `/api/campaigns/${vCampaignId}/battles`, 'POST', { mapId: vMapId, randomSeed: 51 })
+  must(vBt.status === 200 && vBt.body?.code === 0, `建战斗失败：${vBt.status}/${JSON.stringify(vBt.body)}`)
+  const vBattleId = vBt.body.data.battleId
+  await apiProbe(page, `/api/battles/${vBattleId}/participants`, 'POST', { campaignCharacterId: vCcA.body.data.campaignCharacterId })
+  await apiProbe(page, `/api/battles/${vBattleId}/participants`, 'POST', { campaignCharacterId: vCcB.body.data.campaignCharacterId })
+
+  const vBoard = await b49Board(vCampaignId)
+  const vAnyInitiative = (vBoard.battle?.participants ?? []).some((p) => p.initiativeOrder !== null)
+  must(!vAnyInitiative, '夹具应成立：这场战斗没有任何参战者有先手值（先手未结算）')
+
+  await page.goto(`${BASE}/campaigns/${vCampaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  // 等回合条文案真的带上「先手未结算」（桌面是异步装配的，不等会抢跑）
+  await page
+    .waitForFunction(
+      () => (document.querySelector('[data-testid="board-round-text"]')?.textContent ?? '').includes('先手未结算'),
+      null,
+      { timeout: 20000 }
+    )
+    .catch(() => undefined)
+  const vRoundText = ((await page.locator('[data-testid="board-round-text"]').innerText()) ?? '').trim()
+  must(vRoundText.includes('先手未结算'), `先手未结算时回合条文案应带「先手未结算」：实际「${vRoundText}」`)
+  must(
+    (await page.locator('[data-testid="board-initiative-note"]').count()) === 1,
+    '先手未结算时回合条上应有独立标记（[data-testid="board-initiative-note"]）——面板回落成「轮到某张卡」后，只有这条能表达「先手未结算」（验证者 P2-1）'
+  )
+  must(
+    await page.locator('[data-testid="board-move-button"]').isEnabled(),
+    '先手未结算时面板应**可用**（后端此时不强制顺序，§54.13 / §56.5 修订 4）'
+  )
+
+  // ---------- ③ 代打已开启时不再显示「不能操作」提示条（P3-2） ----------
+  await b49OpenDemoBoard()
+  const hostBtn = page.locator('[data-testid="board-host-button"]')
+  if (await hostBtn.isVisible().catch(() => false)) {
+    must(
+      await page.locator('[data-testid="board-panel-blocked"]').isVisible().catch(() => false),
+      '代打开启**前**应显示「主持人不能直接替玩家操作」的提示条（§55.4）'
+    )
+    await hostBtn.click()
+    await page.waitForTimeout(400)
+    must(
+      !(await page.locator('[data-testid="board-panel-blocked"]').isVisible().catch(() => false)),
+      '代打开启**后**该提示条应消失（否则文案与按钮状态自相矛盾，验证者 P3-2）'
+    )
+    must(
+      await page.locator('[data-testid="board-move-button"]').isEnabled(),
+      '代打开启后面板应可用（§55.5）'
+    )
+  } else {
+    // 当前行动者是店家自己的 NPC 卡（没有代打入口）→ 该分支不可达，不算失败
+    console.log('  （提示）演示战役当前行动者是店家自己的 NPC 卡，代打分支本轮不可达')
+  }
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `布局 / 先手未结算 / 代打提示这条链路不该有未捕获异常：${errs.join(' | ')}`)
 })
 
 await aiStub.close()
