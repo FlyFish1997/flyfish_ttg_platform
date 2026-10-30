@@ -187,7 +187,7 @@ class AutoRotationFlowTest extends AbstractApiTest {
     /**
      * 战斗内：先手已结算、唯一在战参战者 = 已绑定人格的 NPC → 自动落一条待审，带
      * `battleId` / `roundNo`。批准后同回合**不再重复发起**（实现期解读 A′：AI 决策行也算
-     * 「本回合已行动」，否则 SAY 不写 `T_BATTLE_ACTION` 会让同一个 NPC 每 tick 重复发起）。
+     * 「本回合已行动」，否则 SAY 不写 `T_CAMPAIGN_ACTION` 会让同一个 NPC 每 tick 重复发起）。
      */
     @Test
     void battleCurrentActorNpcIsTriggeredAutomatically() {
@@ -208,7 +208,7 @@ class AutoRotationFlowTest extends AbstractApiTest {
         assertThat(decision.get("roundNo")).as("roundNo 由战斗现状取").isEqualTo(1);
         assertThat(decision.get("status")).isEqualTo("PENDING_REVIEW");
 
-        // 批准 → 执行（SAY 只写叙事，不写 T_BATTLE_ACTION）；A′ 仍视为本回合已行动。
+        // 批准 → 执行（SAY 只写叙事，不写 T_CAMPAIGN_ACTION）；A′ 仍视为本回合已行动。
         data(post("/api/campaigns/" + world.campaignId() + "/ai/decisions/"
                 + decision.get("decisionId") + "/approve", null, shopToken));
         awaitStill(world.campaignId(), 1, "A′：同一回合同一 NPC 不应重复发起");

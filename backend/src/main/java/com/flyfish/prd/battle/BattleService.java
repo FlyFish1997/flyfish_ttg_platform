@@ -217,7 +217,7 @@ public class BattleService {
 
     private final BattleRepository battleRepository;
     private final BattleParticipantRepository participantRepository;
-    private final BattleActionRepository actionRepository;
+    private final CampaignActionRepository actionRepository;
     private final BattleBuffRepository buffRepository;
     private final JdbcTemplate jdbc;
     /**
@@ -251,7 +251,7 @@ public class BattleService {
 
     public BattleService(BattleRepository battleRepository,
                          BattleParticipantRepository participantRepository,
-                         BattleActionRepository actionRepository,
+                         CampaignActionRepository actionRepository,
                          BattleBuffRepository buffRepository,
                          JdbcTemplate jdbc,
                          CharacterStaminaStore staminaStore,
@@ -389,7 +389,7 @@ public class BattleService {
      */
     private int joinRoundOf(String battleId, int roundNo) {
         Integer actions = jdbc.queryForObject(
-                "select count(*) from public.t_battle_action where battle_id = ?", Integer.class, battleId);
+                "select count(*) from public.t_campaign_action where battle_id = ?", Integer.class, battleId);
         boolean noActionYet = actions == null || actions == 0;
         return (noActionYet && roundNo == 1) ? 0 : roundNo;
     }
@@ -677,7 +677,7 @@ public class BattleService {
                 // 先手值相同的兜底：确定性（不靠数据库返回顺序），与 resolveInitiative 同口径
                 .thenComparing(ref -> createdAtOf(ref.participantId())));
         for (ParticipantRef candidate : candidates) {
-            if (!acted.contains(candidate.participantId())) {
+            if (!acted.contains(candidate.campaignCharacterId())) {
                 return candidate;
             }
         }
@@ -702,7 +702,7 @@ public class BattleService {
      */
     private Set<String> actedParticipantIds(String battleId, int roundNo) {
         return new LinkedHashSet<>(jdbc.queryForList(
-                "select distinct actor_participant_id from public.t_battle_action"
+                "select distinct actor_campaign_character_id from public.t_campaign_action"
                         + " where battle_id = ? and round_no = ? and action_type = ?",
                 String.class, battleId, roundNo, BattleActionTypes.END_TURN));
     }
@@ -833,7 +833,7 @@ public class BattleService {
                         + " where character_id = ? and map_id = ?",
                 toRowNo, toColNo, now, actor.characterId(), battle.getMapId());
 
-        BattleActionEntity action = newAction(battle, BattleActionTypes.MOVE, actor, now);
+        CampaignActionEntity action = newAction(battle, BattleActionTypes.MOVE, actor, now);
         action.setFromRowNo(from.rowNo());
         action.setFromColNo(from.colNo());
         action.setToRowNo(toRowNo);
@@ -890,8 +890,8 @@ public class BattleService {
         HitResult hit = resolveHit(battle, attacker, defender, attackerCell, defenderCell);
 
         LocalDateTime now = LocalDateTime.now();
-        BattleActionEntity action = newAction(battle, BattleActionTypes.SKILL_DAMAGE, actor, now);
-        action.setTargetParticipantId(target.participantId());
+        CampaignActionEntity action = newAction(battle, BattleActionTypes.SKILL_DAMAGE, actor, now);
+        action.setTargetCampaignCharacterId(target.campaignCharacterId());
         action.setSkillId(skillId);
         action.setHitValue(hit.hitValue());
         action.setHitRoll(hit.hitRoll());
@@ -977,8 +977,8 @@ public class BattleService {
         HitResult hit = resolveHit(battle, attacker, defender, attackerCell, defenderCell);
 
         LocalDateTime now = LocalDateTime.now();
-        BattleActionEntity action = newAction(battle, BattleActionTypes.WEAPON_DAMAGE, actor, now);
-        action.setTargetParticipantId(target.participantId());
+        CampaignActionEntity action = newAction(battle, BattleActionTypes.WEAPON_DAMAGE, actor, now);
+        action.setTargetCampaignCharacterId(target.campaignCharacterId());
         action.setItemId(weapon.itemId());   // 空手留空；未命中也要记下用的是哪把武器
         action.setHitValue(hit.hitValue());
         action.setHitRoll(hit.hitRoll());
@@ -1114,8 +1114,8 @@ public class BattleService {
                     CombatStatuses.FIGHTABLE, now, target.campaignCharacterId());
         }
 
-        BattleActionEntity action = newAction(battle, BattleActionTypes.ITEM_USE, actor, now);
-        action.setTargetParticipantId(target.participantId());
+        CampaignActionEntity action = newAction(battle, BattleActionTypes.ITEM_USE, actor, now);
+        action.setTargetCampaignCharacterId(target.campaignCharacterId());
         action.setItemId(applied.itemId());
         action.setHealthBefore(applied.healthBefore());
         action.setHealthAfter(applied.healthAfter());
@@ -1175,8 +1175,8 @@ public class BattleService {
             buffRepository.save(buff);
         }
 
-        BattleActionEntity action = newAction(battle, BattleActionTypes.SKILL_CAST, actor, now);
-        action.setTargetParticipantId(target.participantId());
+        CampaignActionEntity action = newAction(battle, BattleActionTypes.SKILL_CAST, actor, now);
+        action.setTargetCampaignCharacterId(target.campaignCharacterId());
         action.setSkillId(skillId);
         actionRepository.save(action);
         return BattleDtos.BattleActionView.of(action);
@@ -1205,7 +1205,7 @@ public class BattleService {
         }
 
         LocalDateTime now = LocalDateTime.now();
-        BattleActionEntity action = newAction(battle, BattleActionTypes.SAY, actor, now);
+        CampaignActionEntity action = newAction(battle, BattleActionTypes.SAY, actor, now);
         action.setSayText(sayText);
         // 目标可选：给了才校验（参战 / 未退出 / 邻格），不给就只是一句独白
         String targetCampaignCharacterId = request.targetCampaignCharacterId();
@@ -1213,7 +1213,7 @@ public class BattleService {
             ParticipantRef target = requireParticipant(battle.getBattleId(), targetCampaignCharacterId);  // 40413
             requireNotLeft(target);                                                                    // 40935
             requireAdjacentTarget(battle, actor, target);                                              // 40949
-            action.setTargetParticipantId(target.participantId());
+            action.setTargetCampaignCharacterId(target.campaignCharacterId());
         }
         actionRepository.save(action);
         return BattleDtos.BattleActionView.of(action);
@@ -1234,7 +1234,7 @@ public class BattleService {
      */
     private BattleDtos.BattleActionView endTurn(BattleEntity battle, ParticipantRef actor) {
         LocalDateTime now = LocalDateTime.now();
-        BattleActionEntity action = newAction(battle, BattleActionTypes.END_TURN, actor, now);
+        CampaignActionEntity action = newAction(battle, BattleActionTypes.END_TURN, actor, now);
         actionRepository.save(action);
         return BattleDtos.BattleActionView.of(action);
     }
@@ -1291,7 +1291,7 @@ public class BattleService {
     @Transactional(readOnly = true)
     public List<BattleDtos.BattleActionView> listActions(String battleId, String viewerId, Integer roundNo) {
         BattleEntity battle = requireBattleReadable(battleId, viewerId);   // 40412 / 40302
-        String sql = "select * from public.t_battle_action where battle_id = ?"
+        String sql = "select * from public.t_campaign_action where battle_id = ?"
                 + (roundNo == null ? "" : " and round_no = ?")
                 + " order by created_at, action_id";
         Object[] args = roundNo == null
@@ -1301,18 +1301,19 @@ public class BattleService {
     }
 
     /**
-     * 把一行 `T_BATTLE_ACTION` 读回实体（只为复用 {@link BattleDtos.BattleActionView#of}：
+     * 把一行 `T_CAMPAIGN_ACTION` 读回实体（只为复用 {@link BattleDtos.BattleActionView#of}：
      * 视图装配只有一处，读端和写端不会因为漏一列而分叉）。
      */
-    private BattleActionEntity mapActionRow(java.sql.ResultSet rs) {
+    private CampaignActionEntity mapActionRow(java.sql.ResultSet rs) {
         try {
-            BattleActionEntity action = new BattleActionEntity();
+            CampaignActionEntity action = new CampaignActionEntity();
             action.setActionId(rs.getString("action_id"));
-            action.setBattleId(rs.getString("battle_id"));
+            action.setCampaignId(rs.getString("campaign_id"));
             action.setRoundNo(rs.getObject("round_no", Integer.class));
+            action.setBattleId(rs.getString("battle_id"));
             action.setActionType(rs.getString("action_type"));
-            action.setActorParticipantId(rs.getString("actor_participant_id"));
-            action.setTargetParticipantId(rs.getString("target_participant_id"));
+            action.setActorCampaignCharacterId(rs.getString("actor_campaign_character_id"));
+            action.setTargetCampaignCharacterId(rs.getString("target_campaign_character_id"));
             action.setFromRowNo(rs.getObject("from_row_no", Integer.class));
             action.setFromColNo(rs.getObject("from_col_no", Integer.class));
             action.setToRowNo(rs.getObject("to_row_no", Integer.class));
@@ -1331,7 +1332,7 @@ public class BattleService {
             action.setUpdatedAt(rs.getObject("updated_at", LocalDateTime.class));
             return action;
         } catch (java.sql.SQLException ex) {
-            throw new IllegalStateException("读取 T_BATTLE_ACTION 行失败", ex);
+            throw new IllegalStateException("读取 T_CAMPAIGN_ACTION 行失败", ex);
         }
     }
 
@@ -2394,14 +2395,15 @@ public class BattleService {
         return rows;
     }
 
-    private BattleActionEntity newAction(BattleEntity battle, String actionType,
-                                         ParticipantRef actor, LocalDateTime now) {
-        BattleActionEntity action = new BattleActionEntity();
+    private CampaignActionEntity newAction(BattleEntity battle, String actionType,
+                                           ParticipantRef actor, LocalDateTime now) {
+        CampaignActionEntity action = new CampaignActionEntity();
         action.setActionId(UserService.newId());
-        action.setBattleId(battle.getBattleId());
+        action.setCampaignId(battle.getCampaignId());
         action.setRoundNo(battle.getRoundNo() == null ? 1 : battle.getRoundNo());
+        action.setBattleId(battle.getBattleId());
         action.setActionType(actionType);
-        action.setActorParticipantId(actor.participantId());
+        action.setActorCampaignCharacterId(actor.campaignCharacterId());
         action.setCreatedAt(now);
         action.setUpdatedAt(now);
         return action;

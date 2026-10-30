@@ -548,7 +548,7 @@ class SchemaInitTest {
                         + " 'BATTLE_PARTICIPANT_STATUS', 'CHARACTER_STATE_STATUS', 'WORLDVIEW_STATUS',"
                         + " 'CHARACTER_SHARE_STATUS',"
                         + " 'AI_DECISION_STATUS', 'AI_ACTION_TYPE', 'AI_REVIEW_SCOPE', 'AI_NARRATIVE_STATUS',"
-                        + " 'HAND_HOLD_MODE')",
+                        + " 'HAND_HOLD_MODE', 'CAMPAIGN_ACTION_TYPE')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
@@ -570,7 +570,8 @@ class SchemaInitTest {
         //          （类型数 52 → 53；实现期订正：§49.6 初稿误写「168 → 169」，按 2 条码值的真实值取 170）
         // 批次 49（契约 §54.2）：BATTLE_ACTION_TYPE 追加 SAY 1 个码值 → 170 + 1 = 171（类型数仍 53）
     // 批次 50（契约 §55.3）：BATTLE_ACTION_TYPE 追加 END_TURN 1 个码值 → 171 + 1 = 172（类型数仍 53）
-    assertThat(n).isEqualTo(172);
+    // 批次 52（契约 §57.2）：新增字典 CAMPAIGN_ACTION_TYPE 7 个码值 → 172 + 7 = 179（类型数 53 → 54）
+    assertThat(n).isEqualTo(179);
     }
 
     /**
@@ -839,6 +840,7 @@ class SchemaInitTest {
                 "结团日期（未结团留空）",
                 "计划人数上限",
                 "战役简介",
+                "当前回合序号（从 1 起；批次 52 / 契约 §57 起回合是战役层机制，无论有没有进行中的战斗都照样轮流、照样结束回合——这是回合号的唯一真源）",
                 "创建时间",
                 "最后修改时间",
                 "备用字段1（用途待定）",
@@ -1500,6 +1502,7 @@ class SchemaInitTest {
                         "状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）",
                         // 2026-10-13 批次 8：「不可战斗」按战役记（生命值归零 → 不可战斗，不新增阵亡 / 退役）
                         "战斗状态：可战斗 / 不可战斗（取字典 CAMPAIGN_COMBAT_STATUS）。生命值归零 → 不可战斗，可由物品 / 技能恢复；刻意不引入阵亡 / 退役",
+                        "战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。批次 52 / 契约 §57.2 起回合上移到战役层，与 T_BATTLE_PARTICIPANT.initiative_order 同语义，结算先手时同步写入）",
                         "加入本战役的时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_PROFESSION_LEVEL_EXP",
@@ -2715,7 +2718,7 @@ class SchemaInitTest {
      * + `T_BATTLE_PARTICIPANT` 的 `join_round` / `participant_status` / `left_round` 3 列
      * → 535 + 13 + 1 + 3 = **552**（表 44 + 1 = **45**）。
      * 批次 32（D53，契约 §39.2）：`T_ITEM.heal_amount` + `T_SKILL.buff_duration_rounds`
-     * + `T_BATTLE_ACTION.item_id` 3 列 → 552 + 3 = **555**（表仍 **45**）。
+     * + `t_campaign_action.item_id` 3 列 → 552 + 3 = **555**（表仍 **45**）。
      * 批次 34（D56，契约 §41.2）：新表 `T_CHARACTER_STATE` 13 字段 → 555 + 13 = **568**
      * （表 45 + 1 = **46**）。
      * 批次 35（D31，契约 §42.2）：新表 `T_WORLDVIEW` 10 字段 + `T_WORLDVIEW_SHARE` 10 字段
@@ -2734,7 +2737,7 @@ class SchemaInitTest {
      * `first_strike` 1 列 → 682 + 4 = **686**（表仍 **54**；字典 170 / 接口 213 不变）。
      * 批次 48（契约 §53.2）：`T_ITEM.creator_id` 1 列 → 686 + 1 = **687**
      * （表仍 **54**；字典 170 不变；接口 213 → **214**，见 `ShopPlayerDirectoryFlowTest`）。
-     * 批次 49（契约 §54.2）：`T_BATTLE_ACTION.say_text` 1 列 → 687 + 1 = **688**
+     * 批次 49（契约 §54.2）：`t_campaign_action.say_text` 1 列 → 687 + 1 = **688**
      * （表仍 **54**；字典 170 → **171**，接口 214 → **216**，见 `BattleTurnFlowTest`）。
      */
     @Test
@@ -2745,24 +2748,24 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(688);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(691);
     }
 
     /**
-     * 批次 49（契约 §54.2）：`T_BATTLE_ACTION` 加对话内容列 `say_text`（字符型 500、**可空**）。
+     * 批次 49（契约 §54.2）：`t_campaign_action` 加对话内容列 `say_text`（字符型 500、**可空**）。
      *
      * 可空是**兼容语义**：非 `SAY` 行动一律留空（NULL），加列之前的行动记录也没有这一列的值。
      * 这里只管列的形态；中文说明的逐字核对归 {@link #battleChineseCommentsLandedVerbatim()}。
      */
     @Test
     void batch49BattleActionSayTextColumnIsAdded() {
-        assertVarcharColumn("T_BATTLE_ACTION", "SAY_TEXT", 500);
+        assertVarcharColumn("T_CAMPAIGN_ACTION", "SAY_TEXT", 500);
         assertThat(jdbc.queryForList(
                 "select remarks from information_schema.columns"
-                        + " where table_name = 'T_BATTLE_ACTION' order by ordinal_position",
+                        + " where table_name = 'T_CAMPAIGN_ACTION' order by ordinal_position",
                 String.class))
-                .as("§54.2：say_text 的中文说明逐字落库")
-                .contains("对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空；批次 49 / 契约 §54）");
+                .as("§57.2：say_text 的中文说明逐字落库")
+                .contains("对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空）");
     }
 
     /**
@@ -2835,7 +2838,7 @@ class SchemaInitTest {
     void battleTablesAreCreatedByStartupScript() {
         assertThat(tableExists("T_BATTLE")).isTrue();
         assertThat(tableExists("T_BATTLE_PARTICIPANT")).isTrue();
-        assertThat(tableExists("T_BATTLE_ACTION")).isTrue();
+        assertThat(tableExists("T_CAMPAIGN_ACTION")).isTrue();
         // 批次 31（D42，契约 §38.2）：增益表
         assertThat(tableExists("T_BATTLE_BUFF")).isTrue();
     }
@@ -2853,8 +2856,8 @@ class SchemaInitTest {
                 .isEqualTo("战斗（一场战役里的一次战斗：回合进度与随机种子的容器）");
         assertThat(tableRemark("T_BATTLE_PARTICIPANT"))
                 .isEqualTo("参战者（一场战斗里的一个参战角色；先手顺序记在这里）");
-        assertThat(tableRemark("T_BATTLE_ACTION"))
-                .isEqualTo("行动记录（一场战斗里每一次行动的结果：移动 / 命中检定 / 伤害与骰值，供重放与审计）");
+        assertThat(tableRemark("T_CAMPAIGN_ACTION"))
+                .isEqualTo("战役行动记录（战役层回合里每一次行动的结果：移动 / 命中检定 / 伤害与骰值 / 对话，供重放与审计；批次 52 / 契约 §57 起替代 T_BATTLE_ACTION）");
 
         assertThat(columnRemarks("T_BATTLE")).containsExactly(
                 "战斗ID",
@@ -2886,28 +2889,28 @@ class SchemaInitTest {
                 "备用字段2（用途待定）",
                 "备用字段3（用途待定）");
 
-        assertThat(columnRemarks("T_BATTLE_ACTION")).containsExactly(
+        assertThat(columnRemarks("T_CAMPAIGN_ACTION")).containsExactly(
                 "行动记录ID",
-                "所属战斗（存战斗的 battle_id）",
-                "第几回合（从 1 起，与行动发生时战斗的回合号一致）",
-                "行动类型：移动 / 技能伤害 / 武器伤害 / 使用物品 / 施放技能（取字典 BATTLE_ACTION_TYPE；批次 8 起产出移动与技能伤害，批次 32 起产出使用物品与施放技能，批次 37 起产出武器伤害）",
-                "行动者（存参战者表的 participant_id）",
-                "目标（存参战者表的 participant_id；移动与无目标行动留空）",
+                "所属战役（存战役的 campaign_id；回合的归属，必填）",
+                "第几回合（从 1 起，与行动发生时战役的回合号一致；批次 52 / §57.3 起回合号是战役层的）",
+                "所属战斗（存战斗的 battle_id；该动作发生在战斗内时填写，非战斗内的行动留空）",
+                "行动类型：移动 / 技能伤害 / 武器伤害 / 使用物品 / 施放技能 / 对话 / 结束回合（取字典 CAMPAIGN_ACTION_TYPE）",
+                "行动者（存战役角色卡的 campaign_character_id；批次 52 起不再存参战者 ID——无战斗时也可能有行动）",
+                "目标（存战役角色卡的 campaign_character_id；移动与无目标行动留空）",
                 "移动起点行号（非移动行动留空）",
                 "移动起点列号（非移动行动留空）",
                 "移动终点行号（非移动行动留空）",
                 "移动终点列号（非移动行动留空）",
                 "本次移动消耗的体力点（= 进入的目标格的 move_cost；非移动行动留空）",
                 "使用的技能（存技能表的 skill_id；技能伤害 / 施放技能行动填写，其余留空）",
-                "使用的物品（存物品表的 item_id；使用物品行动、以及武器伤害行动所选武器填写，其余留空。批次 37 起武器伤害也填此列）",
+                "使用的物品（存物品表的 item_id；使用物品行动、以及武器伤害行动所选武器填写，其余留空）",
                 "命中值（10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正，再加格子加成；非攻击行动留空）",
                 "命中骰值（用本场战斗的 random_seed 掷出并写入，重放时逐值对齐；非攻击行动留空）",
                 "是否命中：0 未命中 / 1 命中（非攻击行动留空）",
                 "伤害值（技能伤害 = 技能基础伤害 + 各修正 − 目标各减免；武器伤害 = 武器 weapon_damage + 各修正 − 目标各减免；未命中或非攻击行动留空）",
                 "目标受击前的生命值（非攻击行动留空）",
                 "目标受击后的生命值（归零即把该角色在本战役置为「不可战斗」；非攻击行动留空）",
-                // 批次 49（契约 §54.2）：对话内容列（列顺序在 health_after 之后、created_at 之前）
-                "对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空；批次 49 / 契约 §54）",
+                "对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空）",
                 "行动发生时间",
                 "最后修改时间",
                 "备用字段1（用途待定）",

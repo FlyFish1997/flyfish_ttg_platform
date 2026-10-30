@@ -89,7 +89,14 @@ public final class BattleDtos {
              * 玩家缺席时店家可代打，但要显式声明这一位并留审计日志。
              * 卡主自己声明 `true` 没有意义（等价普通动作，不写日志）。
              */
-            Boolean hosting) {
+            Boolean hosting,
+
+            /**
+             * **战斗上下文**（批次 52 / 契约 §57.4）：可选。战斗内动作由服务端按
+             * 「该战役进行中的战斗」判定，**不信任请求体**——请求体给了就校验它确实是
+             * 本战役进行中的那一场，否则 `40000`；不给则由服务端自动取本战役进行中的战斗。
+             */
+            String battleId) {
 
         /**
          * 7 参构造器（不含 `sayText`）：留给**战斗内非对话**的程序化调用方
@@ -105,7 +112,7 @@ public final class BattleDtos {
                                    String targetCampaignCharacterId, String skillId,
                                    String characterItemId) {
             this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
-                    targetCampaignCharacterId, skillId, characterItemId, null, null);
+                    targetCampaignCharacterId, skillId, characterItemId, null, null, null);
         }
 
         /**
@@ -117,7 +124,7 @@ public final class BattleDtos {
                                    String targetCampaignCharacterId, String skillId,
                                    String characterItemId, String sayText) {
             this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
-                    targetCampaignCharacterId, skillId, characterItemId, sayText, null);
+                    targetCampaignCharacterId, skillId, characterItemId, sayText, null, null);
         }
     }
 
@@ -237,11 +244,12 @@ public final class BattleDtos {
      */
     public record BattleActionView(
             String actionId,
+            String campaignId,
             String battleId,
             Integer roundNo,
             String actionType,
-            String actorParticipantId,
-            String targetParticipantId,
+            String actorCampaignCharacterId,
+            String targetCampaignCharacterId,
             Integer fromRowNo,
             Integer fromColNo,
             Integer toRowNo,
@@ -258,10 +266,11 @@ public final class BattleDtos {
             LocalDateTime createdAt,
             String sayText) {
 
-        public static BattleActionView of(BattleActionEntity entity) {
+        public static BattleActionView of(CampaignActionEntity entity) {
             return new BattleActionView(
-                    entity.getActionId(), entity.getBattleId(), entity.getRoundNo(), entity.getActionType(),
-                    entity.getActorParticipantId(), entity.getTargetParticipantId(),
+                    entity.getActionId(), entity.getCampaignId(), entity.getBattleId(),
+                    entity.getRoundNo(), entity.getActionType(),
+                    entity.getActorCampaignCharacterId(), entity.getTargetCampaignCharacterId(),
                     entity.getFromRowNo(), entity.getFromColNo(), entity.getToRowNo(), entity.getToColNo(),
                     entity.getStaminaCost(), entity.getSkillId(), entity.getItemId(),
                     entity.getHitValue(), entity.getHitRoll(), entity.getIsHit(),

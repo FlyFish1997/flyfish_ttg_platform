@@ -202,8 +202,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertThat(action.get("healthBefore")).as("§39.3：填目标治疗前生命值").isEqualTo(0);
         assertThat(action.get("healthAfter")).isEqualTo(10);
         assertThat(action.get("roundNo")).isEqualTo(1);
-        assertThat(action.get("targetParticipantId"))
-                .isEqualTo(participantIdOf(duel.battleId(), duel.targetCc()));
+        assertThat(action.get("targetCampaignCharacterId"))
+                .isEqualTo(duel.targetCc());
 
         assertThat(healthOf(duel.targetCharacter())).as("治疗写回 T_CHARACTER.health_point").isEqualTo(10);
         assertThat(combatStatusOf(duel.targetCc()))
@@ -214,13 +214,13 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
 
         // 行动记录真的落库
         String actionId = action.get("actionId").toString();
-        assertThat(jdbc.queryForObject("select item_id from public.t_battle_action where action_id = ?",
+        assertThat(jdbc.queryForObject("select item_id from public.t_campaign_action where action_id = ?",
                 String.class, actionId)).isEqualTo(itemId);
         assertThat(jdbc.queryForObject(
-                "select health_before from public.t_battle_action where action_id = ?",
+                "select health_before from public.t_campaign_action where action_id = ?",
                 Integer.class, actionId)).isEqualTo(0);
         assertThat(jdbc.queryForObject(
-                "select health_after from public.t_battle_action where action_id = ?",
+                "select health_after from public.t_campaign_action where action_id = ?",
                 Integer.class, actionId)).isEqualTo(10);
         assertThat(logCount(ITEM_USE, duel.targetCharacter()))
                 .as("§39.4 第 6 条：战斗内写行动记录、不另写操作日志").isZero();
@@ -462,11 +462,11 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertThat(action.get("damageValue")).isNull();
         assertThat(action.get("healthBefore")).isNull();
         assertThat(action.get("healthAfter")).isNull();
-        assertThat(action.get("targetParticipantId"))
-                .isEqualTo(participantIdOf(duel.battleId(), duel.targetCc()));
+        assertThat(action.get("targetCampaignCharacterId"))
+                .isEqualTo(duel.targetCc());
         assertThat(professionOf(duel.actorCharacter())).as("扣职业点 2").isEqualTo(8);
         assertThat(jdbc.queryForObject(
-                "select skill_id from public.t_battle_action where action_id = ?",
+                "select skill_id from public.t_campaign_action where action_id = ?",
                 String.class, action.get("actionId"))).isEqualTo(skillId);
 
         List<Map<String, Object>> buffs = dataList(

@@ -688,7 +688,7 @@ class PositionFlowTest extends AbstractApiTest {
 
     // ---------- 批次 8：探索移动不是战斗行动 ----------
 
-    /** §16.4：探索移动**不写** `T_BATTLE_ACTION`（那是战斗中 `MOVE` 的事）。 */
+    /** §16.4：探索移动**不写** `T_CAMPAIGN_ACTION`（那是战斗中 `MOVE` 的事）。 */
     @Test
     void explorationMoveWritesNoBattleAction() {
         Fixture f = newFixture();
@@ -1388,7 +1388,7 @@ class PositionFlowTest extends AbstractApiTest {
     }
 
     private long countBattleActions() {
-        return jdbc.queryForObject("select count(*) from public.t_battle_action", Long.class);
+        return jdbc.queryForObject("select count(*) from public.t_campaign_action", Long.class);
     }
 
     /** 直接读库里那一行的 `entered_at`（用字符串读，避开 Timestamp → 纳秒/微秒的转换噪音）。 */

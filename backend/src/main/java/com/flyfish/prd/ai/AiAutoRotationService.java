@@ -95,8 +95,8 @@ public class AiAutoRotationService {
     private final AiDecisionService aiDecisionService;
     private final OperationLogService operationLogService;
     /**
-     * 只为一件事引 {@link JdbcTemplate}：查「本回合已有哪些参战者动过」（`T_BATTLE_ACTION`
-     * 的 `actor_participant_id`）。`battle` 包的仓库本批不在写范围（批次 45 只动 `ai` /
+     * 只为一件事引 {@link JdbcTemplate}：查「本回合已有哪些参战者动过」（`T_CAMPAIGN_ACTION`
+     * 的 `actor_campaign_character_id`）。`battle` 包的仓库本批不在写范围（批次 45 只动 `ai` /
      * `operationlog`），而在 ai 包里再写一份实体映射反而是第二个来源——这里只读、按
      * `battle_id + round_no` 取一列，与 {@code AiSnapshotBuilder} 用 JdbcTemplate 的理由相同。
      */
@@ -180,7 +180,7 @@ public class AiAutoRotationService {
             if (!BattleParticipantStatuses.isActive(participant.getParticipantStatus())) {
                 continue; // 已退出（或历史 null = 在战由 isActive 处理）
             }
-            if (actedParticipantIds.contains(participant.getParticipantId())) {
+            if (actedParticipantIds.contains(participant.getCampaignCharacterId())) {
                 continue; // 本回合已经用战斗行动动过
             }
             CharacterEntity character = characterOf(participant.getCampaignCharacterId());
@@ -199,10 +199,10 @@ public class AiAutoRotationService {
         // 全员都有痕迹：等主持人推进回合，本 tick 不发起（§51.9 不做回合推进）
     }
 
-    /** 本回合已有战斗行动的参战者（`T_BATTLE_ACTION.actor_participant_id`）。 */
+    /** 本回合已有战斗行动的参战者（`T_CAMPAIGN_ACTION.actor_campaign_character_id`）。 */
     private Set<String> actedParticipantIds(String battleId, int roundNo) {
         List<String> rows = jdbc.queryForList(
-                "select distinct actor_participant_id from public.t_battle_action"
+                "select distinct actor_campaign_character_id from public.t_campaign_action"
                         + " where battle_id = ? and round_no = ?",
                 String.class, battleId, roundNo);
         return new LinkedHashSet<>(rows);

@@ -8,38 +8,48 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 行动记录。对应 {@code T_BATTLE_ACTION}：一场战斗里**每一次行动的结果**。
+ * 战役行动记录。对应 {@code T_CAMPAIGN_ACTION}（批次 52 / 契约 §57.2 起替代 {@code T_BATTLE_ACTION}）：
+ * 战役层回合里**每一次行动的结果**，无论有没有进行中的战斗。
+ *
+ * 与旧 {@code T_BATTLE_ACTION} 的差异：
+ * - 归属从 {@code battle_id}（必填）改为 {@code campaign_id}（必填）+ {@code battle_id}（可空，
+ *   战斗内动作才填）；
+ * - 行动者 / 目标从「参战者 ID」改为「**战役角色卡 ID**」——无战斗时也有行动，没有参战者概念。
  *
  * 这张表是「重放与对账」的落点（决策 33）：
  * - **移动**：起止格 + `stamina_cost`；
- * - **技能伤害**：`hit_value` / `hit_roll` / `is_hit` / `damage_value` + 目标受击前后的生命值。
+ * - **技能伤害 / 武器伤害**：`hit_value` / `hit_roll` / `is_hit` / `damage_value` + 目标受击前后生命值。
  *
  * **不适用本行动的字段一律为 `null`**（不是 0）——「没掷骰」和「掷了个 0」必须能分开。
  */
 @Entity
-@Table(name = "T_BATTLE_ACTION")
-public class BattleActionEntity {
+@Table(name = "T_CAMPAIGN_ACTION")
+public class CampaignActionEntity {
 
     @Id
     @Column(name = "ACTION_ID", length = 32, nullable = false)
     private String actionId;
 
-    @Column(name = "BATTLE_ID", length = 32)
-    private String battleId;
+    @Column(name = "CAMPAIGN_ID", length = 32)
+    private String campaignId;
 
-    /** 行动发生时战斗的回合号。 */
+    /** 行动发生时战役的回合号（批次 52 起回合号是战役层的）。 */
     @Column(name = "ROUND_NO")
     private Integer roundNo;
 
-    /** 取字典 {@code BATTLE_ACTION_TYPE}。 */
+    /** 所属战斗（该动作发生在战斗内时填写；非战斗内的行动留空）。 */
+    @Column(name = "BATTLE_ID", length = 32)
+    private String battleId;
+
+    /** 取字典 {@code CAMPAIGN_ACTION_TYPE}。 */
     @Column(name = "ACTION_TYPE", length = 64)
     private String actionType;
 
-    @Column(name = "ACTOR_PARTICIPANT_ID", length = 32)
-    private String actorParticipantId;
+    @Column(name = "ACTOR_CAMPAIGN_CHARACTER_ID", length = 32)
+    private String actorCampaignCharacterId;
 
-    @Column(name = "TARGET_PARTICIPANT_ID", length = 32)
-    private String targetParticipantId;
+    @Column(name = "TARGET_CAMPAIGN_CHARACTER_ID", length = 32)
+    private String targetCampaignCharacterId;
 
     @Column(name = "FROM_ROW_NO")
     private Integer fromRowNo;
@@ -88,9 +98,6 @@ public class BattleActionEntity {
 
     /**
      * 对话内容（批次 49 / 契约 §54.2）：**仅 `SAY` 行动填写**（trim 后 1~500），其余行动留空。
-     *
-     * 与「不适用的字段一律 `null`」同一条纪律：非对话行动的 `say_text` 必须是 `null`，
-     * 不能落空串——「没说话」与「说了空话」不需要区分，但「没说话」不该有内容。
      */
     @Column(name = "SAY_TEXT", length = 500)
     private String sayText;
@@ -101,7 +108,7 @@ public class BattleActionEntity {
     @Column(name = "UPDATED_AT")
     private LocalDateTime updatedAt;
 
-    protected BattleActionEntity() {
+    protected CampaignActionEntity() {
     }
 
     public String getActionId() {
@@ -112,12 +119,12 @@ public class BattleActionEntity {
         this.actionId = actionId;
     }
 
-    public String getBattleId() {
-        return battleId;
+    public String getCampaignId() {
+        return campaignId;
     }
 
-    public void setBattleId(String battleId) {
-        this.battleId = battleId;
+    public void setCampaignId(String campaignId) {
+        this.campaignId = campaignId;
     }
 
     public Integer getRoundNo() {
@@ -128,6 +135,14 @@ public class BattleActionEntity {
         this.roundNo = roundNo;
     }
 
+    public String getBattleId() {
+        return battleId;
+    }
+
+    public void setBattleId(String battleId) {
+        this.battleId = battleId;
+    }
+
     public String getActionType() {
         return actionType;
     }
@@ -136,20 +151,20 @@ public class BattleActionEntity {
         this.actionType = actionType;
     }
 
-    public String getActorParticipantId() {
-        return actorParticipantId;
+    public String getActorCampaignCharacterId() {
+        return actorCampaignCharacterId;
     }
 
-    public void setActorParticipantId(String actorParticipantId) {
-        this.actorParticipantId = actorParticipantId;
+    public void setActorCampaignCharacterId(String actorCampaignCharacterId) {
+        this.actorCampaignCharacterId = actorCampaignCharacterId;
     }
 
-    public String getTargetParticipantId() {
-        return targetParticipantId;
+    public String getTargetCampaignCharacterId() {
+        return targetCampaignCharacterId;
     }
 
-    public void setTargetParticipantId(String targetParticipantId) {
-        this.targetParticipantId = targetParticipantId;
+    public void setTargetCampaignCharacterId(String targetCampaignCharacterId) {
+        this.targetCampaignCharacterId = targetCampaignCharacterId;
     }
 
     public Integer getFromRowNo() {

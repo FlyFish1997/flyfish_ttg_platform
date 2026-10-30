@@ -201,7 +201,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(action.get("isHit")).as("hitRoll ≤ hitValue 即命中")
                 .isEqualTo(roll <= 16 ? 1 : 0);
         // §16.3：骰值必须真的写进库（重放要能对账）
-        assertThat(jdbc.queryForObject("select hit_roll from public.t_battle_action where action_id = ?",
+        assertThat(jdbc.queryForObject("select hit_roll from public.t_campaign_action where action_id = ?",
                 Integer.class, action.get("actionId"))).isEqualTo(roll);
     }
 
@@ -253,10 +253,8 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(action.get("damageValue")).isEqualTo(9);
         assertThat(action.get("healthBefore")).isEqualTo(20);
         assertThat(action.get("healthAfter")).isEqualTo(11);
-        assertThat(action.get("targetParticipantId")).as("行动记录指向目标的参战者行")
-                .isEqualTo(jdbc.queryForObject("select participant_id from public.t_battle_participant"
-                        + " where battle_id = ? and campaign_character_id = ?",
-                        String.class, duel.battleId(), duel.targetCc()));
+        assertThat(action.get("targetCampaignCharacterId")).as("行动记录指向目标的战役角色卡")
+                .isEqualTo(duel.targetCc());
         assertThat(action.get("skillId")).isEqualTo(duel.skillId());
         assertThat(jdbc.queryForObject("select health_point from public.t_character where character_id = ?",
                 Integer.class, duel.targetCharacter())).as("扣血要落库").isEqualTo(11);
@@ -281,7 +279,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(action.get("healthAfter")).isNull();
         assertThat(jdbc.queryForObject("select health_point from public.t_character where character_id = ?",
                 Integer.class, duel.targetCharacter())).as("未命中不扣生命").isEqualTo(20);
-        assertThat(jdbc.queryForObject("select damage_value from public.t_battle_action where action_id = ?",
+        assertThat(jdbc.queryForObject("select damage_value from public.t_campaign_action where action_id = ?",
                 Integer.class, action.get("actionId"))).as("未命中时库里也留空，不是 0").isNull();
     }
 
@@ -320,7 +318,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertCode(move(world, duel, duel.targetCc(), 0, 1), HttpStatus.CONFLICT, ErrorCode.CHARACTER_NOT_FIGHTABLE);
         assertCode(attack(world, duel, duel.targetCc(), duel.actorCc(), duel.skillId()),
                 HttpStatus.CONFLICT, ErrorCode.CHARACTER_NOT_FIGHTABLE);
-        assertThat(jdbc.queryForObject("select count(*) from public.t_battle_action where battle_id = ?",
+        assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_action where battle_id = ?",
                 Integer.class, duel.battleId())).as("被拒的行动不落库").isEqualTo(1);
     }
 
@@ -382,7 +380,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(otherSeed).as("不同种子不是恒等序列").isNotEqualTo(firstRun);
         assertThat(firstRun).hasSize(6);
         // 每次掷骰的骰值都写进库（重放 = 重放请求 + 对账历史）
-        List<Integer> stored = jdbc.queryForList("select hit_roll from public.t_battle_action"
+        List<Integer> stored = jdbc.queryForList("select hit_roll from public.t_campaign_action"
                 + " where battle_id = ? and hit_roll is not null", Integer.class, duel.battleId());
         assertThat(stored).containsExactlyInAnyOrderElementsOf(firstRun);
     }
@@ -410,7 +408,7 @@ class BattleFlowTest extends AbstractApiTest {
                 body("campaignCharacterId", strangerCc), world.token()),
                 HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND);
 
-        assertThat(jdbc.queryForObject("select count(*) from public.t_battle_action where battle_id = ?",
+        assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_action where battle_id = ?",
                 Integer.class, duel.battleId())).as("被拒的行动 / 参战者都不得落库").isEqualTo(0);
         assertThat(jdbc.queryForObject("select count(*) from public.t_battle_participant where battle_id = ?",
                 Integer.class, duel.battleId())).isEqualTo(2);
@@ -565,7 +563,7 @@ class BattleFlowTest extends AbstractApiTest {
 
     // ==================== 战斗移动 ====================
 
-    /** 战斗中的移动：写 `T_BATTLE_ACTION`（起止格 + `staminaCost`）、扣体力、位置跟着走。 */
+    /** 战斗中的移动：写 `T_CAMPAIGN_ACTION`（起止格 + `staminaCost`）、扣体力、位置跟着走。 */
     @Test
     void battleMoveRecordsStartEndAndDeductsStamina() {
         World world = newWorld();
@@ -586,7 +584,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(action.get("hitRoll")).isNull();
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.actorCharacter())).as("扣该格的 move_cost").isEqualTo(2);
-        assertThat(jdbc.queryForObject("select stamina_cost from public.t_battle_action where action_id = ?",
+        assertThat(jdbc.queryForObject("select stamina_cost from public.t_campaign_action where action_id = ?",
                 Integer.class, action.get("actionId"))).as("移动也写行动记录").isEqualTo(3);
         assertThat(jdbc.queryForObject("select col_no from public.t_character_position"
                 + " where character_id = ? and map_id = ?", Integer.class, duel.actorCharacter(), world.mapId()))
@@ -625,7 +623,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject("select row_no from public.t_character_position"
                 + " where character_id = ? and map_id = ?", Integer.class, duel.actorCharacter(), world.mapId()))
                 .as("被拒的移动不改变位置").isEqualTo(0);
-        assertThat(jdbc.queryForObject("select count(*) from public.t_battle_action where battle_id = ?",
+        assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_action where battle_id = ?",
                 Integer.class, duel.battleId())).as("被拒的移动不落库").isEqualTo(0);
     }
 
@@ -907,7 +905,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(left.get("participantId")).isEqualTo(targetParticipant);
         assertThat(left.get("participantStatus")).isEqualTo("LEFT");
         assertThat(left.get("leftRound")).as("left_round = 当前回合").isEqualTo(1);
-        assertThat(jdbc.queryForObject("select count(*) from public.t_battle_action where battle_id = ?",
+        assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_action where battle_id = ?",
                 Integer.class, duel.battleId())).as("行动记录保留不删").isEqualTo(1);
 
         assertCode(attack(world.token(), duel.battleId(), duel.targetCc(), duel.actorCc(), duel.skillId()),

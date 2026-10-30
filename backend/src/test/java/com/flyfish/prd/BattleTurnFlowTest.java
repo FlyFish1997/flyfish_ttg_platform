@@ -283,9 +283,9 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(actions).as("两条行动按发生顺序返回").hasSize(2);
         assertThat(actions.get(0).get("actionId")).isEqualTo(first.get("actionId"));
         assertThat(actions.get(1).get("actionId")).isEqualTo(second.get("actionId"));
-        // 契约 §54.4：响应是 BattleActionView[]（27 项）——这里点住新增的 sayText 与既有字段
-        assertThat(actions.get(0)).containsKeys("actionId", "battleId", "roundNo", "actionType",
-                "actorParticipantId", "targetParticipantId", "hitValue", "hitRoll", "isHit",
+        // 契约 §57：响应是 BattleActionView——点住新增的 sayText 与既有字段
+        assertThat(actions.get(0)).containsKeys("actionId", "campaignId", "battleId", "roundNo", "actionType",
+                "actorCampaignCharacterId", "targetCampaignCharacterId", "hitValue", "hitRoll", "isHit",
                 "damageValue", "healthBefore", "healthAfter", "createdAt", "sayText");
         assertThat(actions.get(0).get("sayText")).as("技能伤害的 sayText 为 null").isNull();
         assertThat(actions.get(1).get("sayText")).as("对话行动带 sayText（trim 后）").isEqualTo("我在这里");
@@ -362,7 +362,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         Map<String, Object> action = data(say(world.token(), duel.battleId(), duel.actorCc(), "  你好  ", null));
         assertThat(action.get("actionType")).isEqualTo("SAY");
         assertThat(action.get("sayText")).as("trim 后落响应").isEqualTo("你好");
-        assertThat(action.get("targetParticipantId")).as("不给目标 → null").isNull();
+        assertThat(action.get("targetCampaignCharacterId")).as("不给目标 → null").isNull();
         assertThat(action.get("skillId")).isNull();
         assertThat(action.get("itemId")).isNull();
         assertThat(action.get("staminaCost")).isNull();
@@ -372,9 +372,9 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(action.get("healthAfter")).isNull();
 
         // 数据库里真的落了 say_text，且 trim 过
-        assertThat(jdbc.queryForObject("select say_text from public.t_battle_action where action_id = ?",
+        assertThat(jdbc.queryForObject("select say_text from public.t_campaign_action where action_id = ?",
                 String.class, action.get("actionId"))).isEqualTo("你好");
-        assertThat(jdbc.queryForObject("select action_type from public.t_battle_action where action_id = ?",
+        assertThat(jdbc.queryForObject("select action_type from public.t_campaign_action where action_id = ?",
                 String.class, action.get("actionId"))).isEqualTo("SAY");
 
         // 批次 50（§55.2）：说话**不再**用掉回合——同一角色可以继续说
@@ -421,8 +421,8 @@ class BattleTurnFlowTest extends AbstractApiTest {
 
         Map<String, Object> action = data(say(world.token(), duel.battleId(), duel.actorCc(), "你也在",
                 duel.targetCc()));
-        assertThat(action.get("targetParticipantId"))
-                .as("给了目标就记下来").isEqualTo(participantIdOf(duel.battleId(), duel.targetCc()));
+        assertThat(action.get("targetCampaignCharacterId"))
+                .as("给了目标就记下来").isEqualTo(duel.targetCc());
 
         // 挪到非邻格 → 40949
         jdbc.update("update public.t_character_position set row_no = 2, col_no = 2"
@@ -1207,7 +1207,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
     }
 
     private int actionCount(String battleId) {
-        return jdbc.queryForObject("select count(*) from public.t_battle_action where battle_id = ?",
+        return jdbc.queryForObject("select count(*) from public.t_campaign_action where battle_id = ?",
                 Integer.class, battleId);
     }
 

@@ -51,6 +51,14 @@ public class CampaignEntity {
     @Column(name = "SUMMARY", length = 1000)
     private String summary;
 
+    /**
+     * 当前回合序号（批次 52 / 契约 §57.2）：**战役层回合号**，从 1 起。
+     * 无论有没有进行中的战斗，战役都照样轮流、照样结束回合——这是回合号的唯一真源。
+     * 建战役时置 1；`BattleService.advanceRound` 推进它。
+     */
+    @Column(name = "ROUND_NO")
+    private Integer roundNo;
+
     @Column(name = "CREATED_AT")
     private LocalDateTime createdAt;
 
@@ -130,6 +138,14 @@ public class CampaignEntity {
 
     public void setSummary(String summary) {
         this.summary = summary;
+    }
+
+    public Integer getRoundNo() {
+        return roundNo;
+    }
+
+    public void setRoundNo(Integer roundNo) {
+        this.roundNo = roundNo;
     }
 
     public LocalDateTime getCreatedAt() {

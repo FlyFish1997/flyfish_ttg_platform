@@ -47,6 +47,13 @@ public class CampaignCharacterEntity {
     @Column(name = "COMBAT_STATUS", length = 64)
     private String combatStatus;
 
+    /**
+     * 战役层行动顺序（批次 52 / 契约 §57.2）：1 最小、先行动；为空 = 先手尚未结算。
+     * 与 `T_BATTLE_PARTICIPANT.initiative_order` 同语义，结算先手时同步写入。
+     */
+    @Column(name = "TURN_ORDER")
+    private Integer turnOrder;
+
     @Column(name = "CREATED_AT")
     private LocalDateTime createdAt;
 
@@ -94,6 +101,14 @@ public class CampaignCharacterEntity {
 
     public void setCombatStatus(String combatStatus) {
         this.combatStatus = combatStatus;
+    }
+
+    public Integer getTurnOrder() {
+        return turnOrder;
+    }
+
+    public void setTurnOrder(Integer turnOrder) {
+        this.turnOrder = turnOrder;
     }
 
     public LocalDateTime getCreatedAt() {
