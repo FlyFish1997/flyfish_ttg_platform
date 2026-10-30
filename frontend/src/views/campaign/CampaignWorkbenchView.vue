@@ -1866,11 +1866,11 @@ const actionLogEmptyText = computed(() => {
           </el-tab-pane>
 
           <!--
-            批次 52（§57.7 第 2 点）：战斗台独立页已删，六个主持动作（建战斗 / 加参战者 /
+            批次 52（§57.7 第 2 点）：战斗台独立页已删，主持动作（建战斗 / 加参战者 /
             结算先手 / 施加增益 / 中途退出 / 结束战斗）并入桌面「主持」区，testid 前缀 board-host-。
-            这些动作不属于某个角色的回合，放在同一页会互相干扰。
+            只对店家 / 管理员出现（战斗写接口店家专属）。
           -->
-          <el-tab-pane label="主持" name="battle">
+          <el-tab-pane v-if="shopMode" label="主持" name="battle">
             <CampaignBattleHostPanel :campaign-id="campaignId" @changed="loadBoard" />
           </el-tab-pane>
         </el-tabs>

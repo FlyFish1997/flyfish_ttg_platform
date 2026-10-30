@@ -824,26 +824,26 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
   must(noMapCampaign.body.code === 0, `建战役失败：${JSON.stringify(noMapCampaign.body)}`)
   const noMapCampaignId = noMapCampaign.body.data.campaignId
 
-  // ③ 进那个「剧本下还没有地图」的战役的战斗页 → 「建战斗」必须禁用，并写明原因
-  await page.goto(`${BASE}/campaigns/${noMapCampaignId}/battles`, { waitUntil: 'domcontentloaded' })
-  const btCreate = page.locator('[data-testid="bt-create-button"]')
+  // ③ 进那个「剧本下还没有地图」的战役桌面主持区 → 「建战斗」必须禁用，并写明原因
+  await b52OpenHostPanel(noMapCampaignId)
+  const btCreate = page.locator('[data-testid="board-host-create"]')
   await btCreate.waitFor({ state: 'visible', timeout: 15000 })
-  await page.waitForSelector('[data-testid="bt-create-reason"]', { timeout: 15000 })
+  await page.waitForSelector('[data-testid="board-host-create-reason"]', { timeout: 15000 })
   must(await btCreate.isDisabled(), '没有地图时「建战斗」必须是禁用状态')
   // 地图列表是异步读回来的：先等 loading 文案过去，再断言"没有地图"这句原因（否则会读到 loading 态）
   await page.waitForFunction(
     () => {
-      const el = document.querySelector('[data-testid="bt-create-reason"]')
+      const el = document.querySelector('[data-testid="board-host-create-reason"]')
       const text = el?.textContent ?? ''
       return text.includes('还没有地图') || text.includes('都已经被别的战斗用了')
     },
     null,
     { timeout: 15000 }
   )
-  const reason = (await page.locator('[data-testid="bt-create-reason"]').innerText()).trim()
+  const reason = (await page.locator('[data-testid="board-host-create-reason"]').innerText()).trim()
   must(reason.includes('还没有地图'), `没有地图时要说清原因，实际提示：${reason}`)
   must(
-    await page.locator('[data-testid="bt-skill-damage"]').isDisabled(),
+    await page.locator('[data-testid="board-host-skill-damage"]').isDisabled(),
     '「技能伤害（待技能模块）」按钮必须是禁用的（技能模块未建）'
   )
   await page.screenshot({ path: path.join(OUT, '13-battles-no-map.png') })
@@ -867,20 +867,20 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
     throw new Error(`建图后没有跳到地图详情页：${page.url()}；页面提示：${alerts}`)
   })
 
-  // ⑤ 回战斗页：地图下拉不再为空 → 建战斗
-  await page.goto(`${BASE}/campaigns/${noMapCampaignId}/battles`, { waitUntil: 'domcontentloaded' })
+  // ⑤ 回主持区：地图下拉不再为空 → 建战斗
+  await b52OpenHostPanel(noMapCampaignId)
   await btCreate.waitFor({ state: 'visible', timeout: 15000 })
   await page.waitForFunction(
     () => {
-      const btn = document.querySelector('[data-testid="bt-create-button"]')
+      const btn = document.querySelector('[data-testid="board-host-create"]')
       return btn !== null && !btn.hasAttribute('disabled')
     },
     null,
     { timeout: 15000 }
   )
-  await page.locator('[data-testid="bt-map-select"]').click()
+  await page.locator('[data-testid="board-host-map-select"]').click()
   await pickDropdownItemByText(page, MAP_NAME)
-  await page.locator('[data-testid="bt-map-select"]').press('Escape')
+  await page.locator('[data-testid="board-host-map-select"]').press('Escape')
   await btCreate.click()
 
   // ⑤ 加参战者。参战者只接受**本战役里「在用」**的卡（否则 40400）。
@@ -889,16 +889,16 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
   //    它的位置由第 ⑦ 步在 MOVE 之前设置（位置是批次 7 的模块）。
   const battleCardCharacterId = await createAndEnableNpc(NPC_NAME_4)
   await placeCampaignCharacter(noMapCampaignId, battleCardCharacterId, NPC_NAME_4)
-  await page.goto(`${BASE}/campaigns/${noMapCampaignId}/battles`, { waitUntil: 'domcontentloaded' })
-  await page.locator('[data-testid="bt-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
-  await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
-  const participantSelect = page.locator('[data-testid="bt-participant-select"]')
+  await b52OpenHostPanel(noMapCampaignId)
+  await page.locator('[data-testid="board-host-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="board-host-table"] .el-table__row').first().locator('button').first().click()
+  const participantSelect = page.locator('[data-testid="board-host-participant-select"]')
   await participantSelect.waitFor({ state: 'visible', timeout: 15000 })
   await participantSelect.click()
   await pickDropdownItemByText(page, NPC_NAME_4)
   await participantSelect.press('Escape')
-  await page.locator('[data-testid="bt-add-participant"]').click()
-  await waitForRowText(page.locator('[data-testid="bt-participants"]'), NPC_NAME_4).catch(async () => {
+  await page.locator('[data-testid="board-host-add-participant"]').click()
+  await waitForRowText(page.locator('[data-testid="board-host-participants"]'), NPC_NAME_4).catch(async () => {
     const flash = (await page.locator('.el-message').allInnerTexts()).join(' | ')
     const cards = await apiProbe(page, `/api/campaigns/${noMapCampaignId}/characters`, 'GET')
     throw new Error(
@@ -909,16 +909,16 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
   })
 
   // ⑥ 结算先手：断言拿到 1..n 的序号（结算前是「—」，不是 0）
-  await page.locator('[data-testid="bt-initiative-button"]').click()
+  await page.locator('[data-testid="board-host-initiative"]').click()
   await page.waitForFunction(
     () => {
-      const cells = Array.from(document.querySelectorAll('[data-testid="bt-initiative"]'))
+      const cells = Array.from(document.querySelectorAll('[data-testid="board-host-initiative-cell"]'))
       return cells.length > 0 && cells.every((c) => /^\d+$/.test((c.textContent ?? '').trim()))
     },
     null,
     { timeout: 15000 }
   )
-  const orders = await page.locator('[data-testid="bt-initiative"]').allInnerTexts()
+  const orders = await page.locator('[data-testid="board-host-initiative-cell"]').allInnerTexts()
   const numbers = orders.map((t) => Number(t.trim())).sort((a, b) => a - b)
   must(
     numbers.length >= 1 && numbers[0] === 1 && numbers.every((n, i) => n === i + 1),
@@ -946,14 +946,14 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
     placePosition.body.code === 0,
     `给行动者放位置失败（MOVE 的前置）：${JSON.stringify(placePosition.body)}`
   )
-  const actorSelect = page.locator('[data-testid="bt-actor-select"]')
+  const actorSelect = page.locator('[data-testid="board-host-actor-select"]')
   await actorSelect.click()
   await pickDropdownItemByText(page, NPC_NAME_4)
   await actorSelect.press('Escape')
-  await typeInto(page.locator('[data-testid="bt-to-row"] input'), 1)
-  await typeInto(page.locator('[data-testid="bt-to-col"] input'), 2)
-  await page.locator('[data-testid="bt-move-button"]').click()
-  const resultPanel = page.locator('[data-testid="bt-action-result"]')
+  await typeInto(page.locator('[data-testid="board-host-to-row"] input'), 1)
+  await typeInto(page.locator('[data-testid="board-host-to-col"] input'), 2)
+  await page.locator('[data-testid="board-host-move-button"]').click()
+  const resultPanel = page.locator('[data-testid="board-host-action-result"]')
   await resultPanel
     .locator('.el-descriptions__body')
     .waitFor({ state: 'visible', timeout: 15000 })
@@ -968,7 +968,7 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
   // ⑧ 下一回合：回合号 +1
   const roundBefore = Number(await descriptionsValue(page, '回合号'))
   must(Number.isInteger(roundBefore), `读不到移动前的回合号，实际：${String(roundBefore)}`)
-  await page.locator('[data-testid="bt-next-round"]').click()
+  await page.locator('[data-testid="board-host-next-round"]').click()
   await page.waitForFunction(
     (before2) => {
       const rows = Array.from(document.querySelectorAll('.el-descriptions__body tbody tr'))
@@ -987,17 +987,17 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
   )
 
   // ⑨ 结束战斗：二次确认 → 状态变「已结束」，写操作全部禁用
-  await page.locator('[data-testid="bt-finish-button"]').click()
+  await page.locator('[data-testid="board-host-finish"]').click()
   await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
   await page
-    .locator('[data-testid="bt-detail"]')
+    .locator('[data-testid="board-host-detail"]')
     .locator('.el-tag')
     .filter({ hasText: '已结束' })
     .first()
     .waitFor({ state: 'visible', timeout: 15000 })
-  must(await page.locator('[data-testid="bt-move-button"]').isDisabled(), '战斗结束后「移动」必须禁用')
-  must(await page.locator('[data-testid="bt-next-round"]').isDisabled(), '战斗结束后「下一回合」必须禁用')
-  must(await page.locator('[data-testid="bt-finish-button"]').isDisabled(), '战斗结束后「结束战斗」必须禁用')
+  must(await page.locator('[data-testid="board-host-move-button"]').isDisabled(), '战斗结束后「移动」必须禁用')
+  must(await page.locator('[data-testid="board-host-next-round"]').isDisabled(), '战斗结束后「下一回合」必须禁用')
+  must(await page.locator('[data-testid="board-host-finish"]').isDisabled(), '战斗结束后「结束战斗」必须禁用')
 
   const fresh = pageErrors.slice(before)
   must(fresh.length === 0, `战斗页抛了未捕获异常：${fresh.join(' | ')}`)
@@ -1082,8 +1082,8 @@ await check('批次11：玩家带自己的玩家卡进团，第二张降级为�
   }
 })
 
-// ---- 判据 5：权限——玩家敲两条店家专属 URL 都被守卫挡回 ----
-await check('批次11：玩家敲 /campaigns/{id}/characters 与 /battles 都被挡回 /my-characters', async () => {
+// ---- 判据 5：权限——玩家敲店家专属 URL 与已删路由都被挡回 ----
+await check('批次11：玩家敲 /campaigns/{id}/characters 被挡回 /my-characters；敲 /battles 命中 catch-all 落到 / 再分流到 /my-characters', async () => {
   await ensureShopSession()
   const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const playerPage = await playerContext.newPage()
@@ -1098,19 +1098,36 @@ await check('批次11：玩家敲 /campaigns/{id}/characters 与 /battles 都被
     await playerPage.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
     await playerPage.waitForSelector('.el-menu', { timeout: 15000 })
 
-    for (const suffix of ['characters', 'battles']) {
-      await playerPage.goto(`${BASE}/campaigns/${e2eCampaignId}/${suffix}`, { waitUntil: 'domcontentloaded' })
-      await playerPage.waitForFunction(
-        () => location.pathname === '/my-characters' || !/\/campaigns\/[^/]+\/(characters|battles)$/.test(location.pathname),
-        null,
-        { timeout: 15000 }
-      )
-      const landed = new URL(playerPage.url()).pathname
-      must(
-        landed === '/my-characters',
-        `玩家访问 /campaigns/{id}/${suffix} 应被挡回 /my-characters（不是只藏菜单），实际：${landed}`
-      )
-    }
+    // ① 店家专属路由（战役角色卡）仍被守卫挡回玩家首页
+    await playerPage.goto(`${BASE}/campaigns/${e2eCampaignId}/characters`, { waitUntil: 'domcontentloaded' })
+    await playerPage.waitForFunction(
+      () => location.pathname === '/my-characters' || !/\/campaigns\/[^/]+\/characters$/.test(location.pathname),
+      null,
+      { timeout: 15000 }
+    )
+    const landedChars = new URL(playerPage.url()).pathname
+    must(
+      landedChars === '/my-characters',
+      `玩家访问 /campaigns/{id}/characters 应被挡回 /my-characters，实际：${landedChars}`
+    )
+
+    // ② 已删路由 /battles：不再是有效路由 → catch-all → `/` → 玩家分流 /my-characters（§57.7 第 5 点）
+    await playerPage.goto(`${BASE}/campaigns/${e2eCampaignId}/battles`, { waitUntil: 'domcontentloaded' })
+    await playerPage.waitForFunction(
+      () => location.pathname === '/my-characters' || !/\/campaigns\/[^/]+\/battles$/.test(location.pathname),
+      null,
+      { timeout: 15000 }
+    )
+    const landedBattles = new URL(playerPage.url()).pathname
+    must(
+      landedBattles === '/my-characters',
+      `玩家访问 /campaigns/{id}/battles 应命中 catch-all → / → 分流 /my-characters，实际：${landedBattles}`
+    )
+    must(
+      landedBattles !== `/campaigns/${e2eCampaignId}/battles`,
+      '落点不能是战斗台 URL（该路由已删）'
+    )
+
     must(playerErrors.length === 0, `玩家页不该有未捕获异常：${playerErrors.join(' | ')}`)
   } finally {
     await playerContext.close()
@@ -1118,7 +1135,7 @@ await check('批次11：玩家敲 /campaigns/{id}/characters 与 /battles 都被
 })
 
 // ---- 判据 6：深链接与刷新 ----
-await check('批次11：店家直接 goto 两条新路由并 reload，页面仍渲染且无异常', async () => {
+await check('批次11：店家直接 goto 角色卡路由并 reload 渲染；/battles 不再是有效路由、命中 catch-all 落到 /（店家 → /scenarios）', async () => {
   await ensureShopSession()
   const before = pageErrors.length
 
@@ -1133,14 +1150,23 @@ await check('批次11：店家直接 goto 两条新路由并 reload，页面仍�
   must(title.includes('战役角色卡'), `刷新后角色卡页应仍渲染标题，实际：${title}`)
   must(!page.url().includes('/login'), '刷新后不该被踢回登录页')
 
+  // 已删路由 /battles → catch-all → `/` → 店家分流 /scenarios（§57.7 第 5 点）
   await page.goto(`${BASE}/campaigns/${e2eCampaignId}/battles`, { waitUntil: 'domcontentloaded' })
-  await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForSelector('.el-menu', { timeout: 15000 })
-  await page.waitForSelector('[data-testid="bt-create-button"]', { timeout: 15000 })
-  must(await page.locator('[data-testid="bt-table"]').isVisible(), '刷新后战斗页应仍渲染出战斗列表')
+  await page.waitForFunction(
+    () => location.pathname === '/scenarios' || !/\/campaigns\/[^/]+\/battles$/.test(location.pathname),
+    null,
+    { timeout: 15000 }
+  )
+  const landed = new URL(page.url()).pathname
+  must(
+    landed !== `/campaigns/${e2eCampaignId}/battles`,
+    `/campaigns/{id}/battles 不再是有效路由，命中 catch-all 落到 /，实际：${landed}`
+  )
+  must(landed === '/scenarios', `店家访问已删 /battles 路由应落到 /scenarios，实际：${landed}`)
 
   const fresh = pageErrors.slice(before)
-  must(fresh.length === 0, `刷新两条新路由时抛了未捕获异常：${fresh.join(' | ')}`)
+  must(fresh.length === 0, `刷新路由时抛了未捕获异常：${fresh.join(' | ')}`)
   await page.screenshot({ path: path.join(OUT, '15-deeplink-reload.png') })
 })
 
@@ -1174,15 +1200,15 @@ await check('批次11：移动表单坐标基准 0 起（min=0、填 0 不被夹
   const opened = await apiProbe(page, `/api/campaigns/${battleCampaignId}/battles`, 'POST', { mapId })
   must(opened.body.code === 0, `在同一张地图上再开一场战斗失败：${JSON.stringify(opened.body)}`)
 
-  await page.goto(`${BASE}/campaigns/${battleCampaignId}/battles`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('[data-testid="bt-table"]', { timeout: 15000 })
+  await b52OpenHostPanel(battleCampaignId)
+  await page.waitForSelector('[data-testid="board-host-table"]', { timeout: 15000 })
   // 同一张地图在列表里有两行（mapId 分不开），用状态文案把「进行中」那一行挑出来
-  const ongoingRow = page.locator('[data-testid="bt-table"] .el-table__row').filter({ hasText: '进行中' }).first()
+  const ongoingRow = page.locator('[data-testid="board-host-table"] .el-table__row').filter({ hasText: '进行中' }).first()
   await ongoingRow.waitFor({ state: 'visible', timeout: 15000 })
   await ongoingRow.locator('button').first().click()
 
-  const toRow = page.locator('[data-testid="bt-to-row"] input')
-  const toCol = page.locator('[data-testid="bt-to-col"] input')
+  const toRow = page.locator('[data-testid="board-host-to-row"] input')
+  const toCol = page.locator('[data-testid="board-host-to-col"] input')
   await toRow.waitFor({ state: 'visible', timeout: 15000 })
 
   // ① 两个数字框的 `min` 必须是 "0"（后端地图坐标 0 起；写成 1 → 第 0 行 / 第 0 列永远走不到）
@@ -1214,7 +1240,7 @@ await check('批次11：移动表单坐标基准 0 起（min=0、填 0 不被夹
   )
 
   // ③ 移动表单旁必须给出 0 起口径的文案（含 "0.."）
-  const note = (await page.locator('[data-testid="bt-coord-base-note"]').innerText()).trim()
+  const note = (await page.locator('[data-testid="board-host-coord-base-note"]').innerText()).trim()
   must(note.includes('0..'), `移动表单旁应写明 0 起坐标（文案要含 "0.."），实际：${note}`)
 
   const fresh = pageErrors.slice(before)
@@ -6069,38 +6095,38 @@ await check(
     await dialog.locator('[data-testid="position-close"]').click()
     await dialog.waitFor({ state: 'hidden', timeout: 15000 })
 
-    // ---------- ⑤ 战斗页：建战斗 → 加该 NPC → 发一次「移动」（D16 原缺口：以前没有位置记录会失败）----------
-    await page.goto(`${BASE}/campaigns/${fresh.campaignId}/battles`, { waitUntil: 'domcontentloaded' })
-    const btCreate = page.locator('[data-testid="bt-create-button"]')
+    // ---------- ⑤ 桌面主持区：建战斗 → 加该 NPC → 发一次「移动」（D16 原缺口：以前没有位置记录会失败）----------
+    await b52OpenHostPanel(fresh.campaignId)
+    const btCreate = page.locator('[data-testid="board-host-create"]')
     await btCreate.waitFor({ state: 'visible', timeout: 15000 })
     await page.waitForFunction(
       () => {
-        const btn = document.querySelector('[data-testid="bt-create-button"]')
+        const btn = document.querySelector('[data-testid="board-host-create"]')
         return btn !== null && !btn.hasAttribute('disabled')
       },
       null,
       { timeout: 15000 }
     )
-    await page.locator('[data-testid="bt-map-select"]').click()
+    await page.locator('[data-testid="board-host-map-select"]').click()
     await pickDropdownItemByText(page, B26_MAP_NAME)
-    await page.locator('[data-testid="bt-map-select"]').press('Escape')
+    await page.locator('[data-testid="board-host-map-select"]').press('Escape')
     await btCreate.click()
-    await page.locator('[data-testid="bt-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
-    await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+    await page.locator('[data-testid="board-host-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="board-host-table"] .el-table__row').first().locator('button').first().click()
 
-    const participantSelect = page.locator('[data-testid="bt-participant-select"]')
+    const participantSelect = page.locator('[data-testid="board-host-participant-select"]')
     await participantSelect.waitFor({ state: 'visible', timeout: 15000 })
     await participantSelect.click()
     await pickDropdownItemByText(page, B26_NPC_NAME)
     await participantSelect.press('Escape')
-    await page.locator('[data-testid="bt-add-participant"]').click()
-    await waitForRowText(page.locator('[data-testid="bt-participants"]'), B26_NPC_NAME)
+    await page.locator('[data-testid="board-host-add-participant"]').click()
+    await waitForRowText(page.locator('[data-testid="board-host-participants"]'), B26_NPC_NAME)
 
     // 先手结算（与批次 11 判据同一路径，避免行动顺序没结算时的边缘行为）
-    await page.locator('[data-testid="bt-initiative-button"]').click()
+    await page.locator('[data-testid="board-host-initiative"]').click()
     await page.waitForFunction(
       () => {
-        const cells = Array.from(document.querySelectorAll('[data-testid="bt-initiative"]'))
+        const cells = Array.from(document.querySelectorAll('[data-testid="board-host-initiative-cell"]'))
         return cells.length > 0 && cells.every((c) => /^\d+$/.test((c.textContent ?? '').trim()))
       },
       null,
@@ -6108,14 +6134,14 @@ await check(
     )
 
     // 移动：行动者 = 刚才放好位的 NPC，目标格 (1,1)（默认全图可通行）
-    const actorSelect = page.locator('[data-testid="bt-actor-select"]')
+    const actorSelect = page.locator('[data-testid="board-host-actor-select"]')
     await actorSelect.click()
     await pickDropdownItemByText(page, B26_NPC_NAME)
     await actorSelect.press('Escape')
-    await typeInto(page.locator('[data-testid="bt-to-row"] input'), 1)
-    await typeInto(page.locator('[data-testid="bt-to-col"] input'), 1)
-    await page.locator('[data-testid="bt-move-button"]').click()
-    const resultPanel = page.locator('[data-testid="bt-action-result"]')
+    await typeInto(page.locator('[data-testid="board-host-to-row"] input'), 1)
+    await typeInto(page.locator('[data-testid="board-host-to-col"] input'), 1)
+    await page.locator('[data-testid="board-host-move-button"]').click()
+    const resultPanel = page.locator('[data-testid="board-host-action-result"]')
     await resultPanel
       .locator('.el-descriptions__body')
       .waitFor({ state: 'visible', timeout: 15000 })
@@ -8211,24 +8237,24 @@ await check(
         '玩家把自己的卡'
       )
 
-      // ---------- ⑤ 界面建主战斗（此时这张地图还没被任何战斗用过，所以下拉里能选到它） ----------
-      await page.goto(`${BASE}/campaigns/${b31.campaignId}/battles`, { waitUntil: 'domcontentloaded' })
-      const btCreate = page.locator('[data-testid="bt-create-button"]')
+      // ---------- ⑤ 桌面主持区建主战斗（此时这张地图还没被任何战斗用过，所以下拉里能选到它） ----------
+      await b52OpenHostPanel(b31.campaignId)
+      const btCreate = page.locator('[data-testid="board-host-create"]')
       await btCreate.waitFor({ state: 'visible', timeout: 15000 })
       await page.waitForFunction(
         () => {
-          const btn = document.querySelector('[data-testid="bt-create-button"]')
+          const btn = document.querySelector('[data-testid="board-host-create"]')
           return btn !== null && !btn.hasAttribute('disabled')
         },
         null,
         { timeout: 15000 }
       )
-      await page.locator('[data-testid="bt-map-select"]').click()
+      await page.locator('[data-testid="board-host-map-select"]').click()
       await pickDropdownItemByText(page, B31_MAP_NAME)
-      await page.locator('[data-testid="bt-map-select"]').press('Escape')
+      await page.locator('[data-testid="board-host-map-select"]').press('Escape')
       await btCreate.click()
-      await page.locator('[data-testid="bt-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
-      await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+      await page.locator('[data-testid="board-host-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
+      await page.locator('[data-testid="board-host-table"] .el-table__row').first().locator('button').first().click()
 
       const battleList = await b31Ok(page, `/api/campaigns/${b31.campaignId}/battles`, 'GET', undefined, '读战斗列表')
       must(
@@ -8237,41 +8263,41 @@ await check(
       )
       b31.battleId = battleList[0].battleId
       await page.waitForFunction(
-        (id) => document.querySelector('[data-testid="bt-detail"]')?.textContent?.includes(id),
+        (id) => document.querySelector('[data-testid="board-host-detail"]')?.textContent?.includes(id),
         b31.battleId,
         { timeout: 15000 }
       )
 
       // ---------- ⑥ 界面加参战者：主 NPC + 玩家卡（都是本战役「在用」的卡） ----------
-      const participantSelect = page.locator('[data-testid="bt-participant-select"]')
+      const participantSelect = page.locator('[data-testid="board-host-participant-select"]')
       await participantSelect.waitFor({ state: 'visible', timeout: 15000 })
       for (const name of [B31_NPC_MAIN, B31_PLAYER_CARD]) {
         await participantSelect.click()
         await pickDropdownItemByText(page, name)
         await participantSelect.press('Escape')
-        await page.locator('[data-testid="bt-add-participant"]').click()
-        await waitForRowText(page.locator('[data-testid="bt-participants"]'), name)
+        await page.locator('[data-testid="board-host-add-participant"]').click()
+        await waitForRowText(page.locator('[data-testid="board-host-participants"]'), name)
       }
 
       // 初始名单的两位：参战状态「在战」、加入回合 0（§38.3：无行动且第 1 回合 → join_round = 0）
       const mainParticipantRow = page
-        .locator('[data-testid="bt-participants"] .el-table__row')
+        .locator('[data-testid="board-host-participants"] .el-table__row')
         .filter({ hasText: B31_NPC_MAIN })
         .first()
       const mainStatus = await b27WaitRowCellText(
         page,
-        mainParticipantRow.locator('[data-testid="bt-participant-status"]'),
+        mainParticipantRow.locator('[data-testid="board-host-participant-status"]'),
         '在战'
       )
       must(mainStatus === '在战', `初始参战者状态应是「在战」（字典 BATTLE_PARTICIPANT_STATUS）：实际「${mainStatus}」`)
       const mainJoinRound = await b27WaitRowCellText(
         page,
-        mainParticipantRow.locator('[data-testid="bt-join-round"]'),
+        mainParticipantRow.locator('[data-testid="board-host-join-round"]'),
         '0'
       )
       must(mainJoinRound === '0', `初始参战者的加入回合应是 0（§38.3）：实际「${mainJoinRound}」`)
       const playerParticipantRow = page
-        .locator('[data-testid="bt-participants"] .el-table__row')
+        .locator('[data-testid="board-host-participants"] .el-table__row')
         .filter({ hasText: B31_PLAYER_CARD })
         .first()
       await playerParticipantRow.waitFor({ state: 'visible', timeout: 15000 })
@@ -8287,31 +8313,31 @@ await check(
       b31.playerParticipantId = playerRosterRow.participantId
 
       // ---------- ⑦ 增益面板：界面施加一条（目标 / 属性 / 修正值 / 来源 / 剩余回合） → 列表出现 ----------
-      const buffCard = page.locator('[data-testid="bt-buff-card"]')
+      const buffCard = page.locator('[data-testid="board-host-buff-card"]')
       await buffCard.waitFor({ state: 'visible', timeout: 15000 })
-      const buffTargetSelect = buffCard.locator('[data-testid="bt-buff-form-target"]')
+      const buffTargetSelect = buffCard.locator('[data-testid="board-host-buff-form-target"]')
       await b27ReadSelectOptions(page, buffTargetSelect, (texts) => texts.some((t) => t.includes(B31_NPC_MAIN)))
       await pickSelectByText(page, buffTargetSelect, B31_NPC_MAIN)
-      const buffAttrSelect = buffCard.locator('[data-testid="bt-buff-form-attr"]')
+      const buffAttrSelect = buffCard.locator('[data-testid="board-host-buff-form-attr"]')
       await b27ReadSelectOptions(page, buffAttrSelect, (texts) => texts.some((t) => t.includes('力量')))
       await pickSelectByText(page, buffAttrSelect, '力量')
-      await typeInto(buffCard.locator('[data-testid="bt-buff-form-modifier"] input'), '2')
-      const buffSourceSelect = buffCard.locator('[data-testid="bt-buff-form-source-type"]')
+      await typeInto(buffCard.locator('[data-testid="board-host-buff-form-modifier"] input'), '2')
+      const buffSourceSelect = buffCard.locator('[data-testid="board-host-buff-form-source-type"]')
       await b27ReadSelectOptions(page, buffSourceSelect, (texts) => texts.some((t) => t.includes('技能')))
       await pickSelectByText(page, buffSourceSelect, '技能')
-      await buffCard.locator('[data-testid="bt-buff-form-source-id"]').fill(b31.skillId)
-      await typeInto(buffCard.locator('[data-testid="bt-buff-form-rounds"] input'), '3')
-      await buffCard.locator('[data-testid="bt-buff-apply"]').click()
+      await buffCard.locator('[data-testid="board-host-buff-form-source-id"]').fill(b31.skillId)
+      await typeInto(buffCard.locator('[data-testid="board-host-buff-form-rounds"] input'), '3')
+      await buffCard.locator('[data-testid="board-host-apply-buff"]').click()
 
       const buffRow = buffCard
-        .locator('[data-testid="bt-buffs"] .el-table__row')
+        .locator('[data-testid="board-host-buffs"] .el-table__row')
         .filter({ hasText: B31_NPC_MAIN })
         .first()
       await buffRow.waitFor({ state: 'visible', timeout: 15000 })
-      const buffAttr = (await buffRow.locator('[data-testid="bt-buff-attr"]').innerText()).trim()
-      const buffModifier = (await buffRow.locator('[data-testid="bt-buff-modifier"]').innerText()).trim()
-      const buffSource = (await buffRow.locator('[data-testid="bt-buff-source"]').innerText()).trim()
-      const buffRounds = (await buffRow.locator('[data-testid="bt-buff-rounds"]').innerText()).trim()
+      const buffAttr = (await buffRow.locator('[data-testid="board-host-buff-attr"]').innerText()).trim()
+      const buffModifier = (await buffRow.locator('[data-testid="board-host-buff-modifier"]').innerText()).trim()
+      const buffSource = (await buffRow.locator('[data-testid="board-host-buff-source"]').innerText()).trim()
+      const buffRounds = (await buffRow.locator('[data-testid="board-host-buff-rounds"]').innerText()).trim()
       must(buffAttr === '力量', `增益列表的属性列应显示字典中文「力量」：实际「${buffAttr}」`)
       must(buffModifier === '+2', `增益列表的修正值列应显示「+2」：实际「${buffModifier}」`)
       must(
@@ -8328,13 +8354,13 @@ await check(
         { mapId: b31.mapId, rowNo: 0, colNo: 0 },
         '给主 NPC 放位（移动的前置）'
       )
-      const actorSelect = page.locator('[data-testid="bt-actor-select"]')
+      const actorSelect = page.locator('[data-testid="board-host-actor-select"]')
       await pickSelectByText(page, actorSelect, B31_NPC_MAIN)
-      await typeInto(page.locator('[data-testid="bt-to-row"] input'), '1')
-      await typeInto(page.locator('[data-testid="bt-to-col"] input'), '2')
-      await page.locator('[data-testid="bt-move-button"]').click()
+      await typeInto(page.locator('[data-testid="board-host-to-row"] input'), '1')
+      await typeInto(page.locator('[data-testid="board-host-to-col"] input'), '2')
+      await page.locator('[data-testid="board-host-move-button"]').click()
       await page
-        .locator('[data-testid="bt-action-result"]')
+        .locator('[data-testid="board-host-action-result"]')
         .locator('.el-descriptions__body')
         .waitFor({ state: 'visible', timeout: 15000 })
         .catch(async () => {
@@ -8346,13 +8372,13 @@ await check(
       await participantSelect.click()
       await pickDropdownItemByText(page, B31_NPC_ATTACKER)
       await participantSelect.press('Escape')
-      await page.locator('[data-testid="bt-add-participant"]').click()
+      await page.locator('[data-testid="board-host-add-participant"]').click()
       const joinedRow = page
-        .locator('[data-testid="bt-participants"] .el-table__row')
+        .locator('[data-testid="board-host-participants"] .el-table__row')
         .filter({ hasText: B31_NPC_ATTACKER })
         .first()
       await joinedRow.waitFor({ state: 'visible', timeout: 15000 })
-      const joinedRound = await b27WaitRowCellText(page, joinedRow.locator('[data-testid="bt-join-round"]'), '1')
+      const joinedRound = await b27WaitRowCellText(page, joinedRow.locator('[data-testid="board-host-join-round"]'), '1')
       must(
         joinedRound === '1',
         `中途加入者的加入回合应是当前回合 1（§38.3：BATTLE_PARTICIPANT_NOT_YET_ACTABLE 的前置）：实际「${joinedRound}」`
@@ -8365,16 +8391,16 @@ await check(
         { mapId: b31.mapId, rowNo: 2, colNo: 0 },
         '给中途加入者放位'
       )
-      const errorAlert = page.locator('[data-testid="bt-error"]')
+      const errorAlert = page.locator('[data-testid="board-host-error"]')
       await pickSelectByText(page, actorSelect, B31_NPC_ATTACKER)
-      await typeInto(page.locator('[data-testid="bt-to-row"] input'), '2')
-      await typeInto(page.locator('[data-testid="bt-to-col"] input'), '1')
+      await typeInto(page.locator('[data-testid="board-host-to-row"] input'), '2')
+      await typeInto(page.locator('[data-testid="board-host-to-col"] input'), '1')
       // 负判据同时钉两处：**真实 HTTP 响应**（409 / 40936）+ 界面上**看得见的错误条**。
       // 只读错误条会有"上一轮的字还在"的竞态，所以先把响应等出来再断言文本。
       const notActableRespPromise = page.waitForResponse(
         (r) => r.url().includes(`/api/battles/${b31.battleId}/actions`) && r.request().method() === 'POST'
       )
-      await page.locator('[data-testid="bt-move-button"]').click()
+      await page.locator('[data-testid="board-host-move-button"]').click()
       const notActableResp = await notActableRespPromise
       const notActableBody = await notActableResp.json()
       must(
@@ -8384,7 +8410,7 @@ await check(
         )}`
       )
       await page.waitForFunction(
-        () => document.querySelector('[data-testid="bt-error"]')?.textContent?.includes('40936'),
+        () => document.querySelector('[data-testid="board-host-error"]')?.textContent?.includes('40936'),
         null,
         { timeout: 15000 }
       )
@@ -8402,7 +8428,7 @@ await check(
       const leaveRespPromise = page.waitForResponse(
         (r) => r.url().includes('/participants/') && r.url().endsWith('/leave') && r.request().method() === 'POST'
       )
-      await joinedRow.locator('[data-testid="bt-leave"]').click()
+      await joinedRow.locator('[data-testid="board-host-leave"]').click()
       await page.locator('.el-message-box').getByRole('button', { name: '确定退出' }).click()
       const leaveResp = await leaveRespPromise
       const leaveBody = await leaveResp.json()
@@ -8412,19 +8438,19 @@ await check(
       )
       const leftStatus = await b27WaitRowCellText(
         page,
-        joinedRow.locator('[data-testid="bt-participant-status"]'),
+        joinedRow.locator('[data-testid="board-host-participant-status"]'),
         '已退出'
       )
       must(leftStatus === '已退出', `中途退出后参战状态应是「已退出」（字典 BATTLE_PARTICIPANT_STATUS）：实际「${leftStatus}」`)
-      const leftRound = await b27WaitRowCellText(page, joinedRow.locator('[data-testid="bt-left-round"]'), '1')
+      const leftRound = await b27WaitRowCellText(page, joinedRow.locator('[data-testid="board-host-left-round"]'), '1')
       must(leftRound === '1', `中途退出应写退出回合 = 当前回合 1（§38.3）：实际「${leftRound}」`)
-      await joinedRow.locator('[data-testid="bt-leave-none"]').waitFor({ state: 'visible', timeout: 15000 })
+      await joinedRow.locator('[data-testid="board-host-leave-none"]').waitFor({ state: 'visible', timeout: 15000 })
 
       // ---------- ⑪ 对已退出者再行动 / 挂增益 → 均 40935（同样钉响应码 + 可见错误条） ----------
       const leftActRespPromise = page.waitForResponse(
         (r) => r.url().includes(`/api/battles/${b31.battleId}/actions`) && r.request().method() === 'POST'
       )
-      await page.locator('[data-testid="bt-move-button"]').click()
+      await page.locator('[data-testid="board-host-move-button"]').click()
       const leftActResp = await leftActRespPromise
       const leftActBody = await leftActResp.json()
       must(
@@ -8432,7 +8458,7 @@ await check(
         `已退出者再发起行动应回 HTTP 409 / 40935（§38.3）：实际 ${leftActResp.status()}/${JSON.stringify(leftActBody)}`
       )
       await page.waitForFunction(
-        () => document.querySelector('[data-testid="bt-error"]')?.textContent?.includes('40935'),
+        () => document.querySelector('[data-testid="board-host-error"]')?.textContent?.includes('40935'),
         null,
         { timeout: 15000 }
       )
@@ -8442,15 +8468,15 @@ await check(
       await pickSelectByText(page, buffTargetSelect, B31_NPC_ATTACKER)
       await b27ReadSelectOptions(page, buffAttrSelect, (texts) => texts.some((t) => t.includes('力量')))
       await pickSelectByText(page, buffAttrSelect, '力量')
-      await typeInto(buffCard.locator('[data-testid="bt-buff-form-modifier"] input'), '1')
+      await typeInto(buffCard.locator('[data-testid="board-host-buff-form-modifier"] input'), '1')
       await b27ReadSelectOptions(page, buffSourceSelect, (texts) => texts.some((t) => t.includes('技能')))
       await pickSelectByText(page, buffSourceSelect, '技能')
-      await buffCard.locator('[data-testid="bt-buff-form-source-id"]').fill(b31.skillId)
-      await typeInto(buffCard.locator('[data-testid="bt-buff-form-rounds"] input'), '1')
+      await buffCard.locator('[data-testid="board-host-buff-form-source-id"]').fill(b31.skillId)
+      await typeInto(buffCard.locator('[data-testid="board-host-buff-form-rounds"] input'), '1')
       const leftBuffRespPromise = page.waitForResponse(
         (r) => r.url().includes(`/api/battles/${b31.battleId}/buffs`) && r.request().method() === 'POST'
       )
-      await buffCard.locator('[data-testid="bt-buff-apply"]').click()
+      await buffCard.locator('[data-testid="board-host-apply-buff"]').click()
       const leftBuffResp = await leftBuffRespPromise
       const leftBuffBody = await leftBuffResp.json()
       must(
@@ -8460,13 +8486,13 @@ await check(
         )}`
       )
       await page.waitForFunction(
-        () => document.querySelector('[data-testid="bt-error"]')?.textContent?.includes('40935'),
+        () => document.querySelector('[data-testid="board-host-error"]')?.textContent?.includes('40935'),
         null,
         { timeout: 15000 }
       )
       const leftBuffText = (await errorAlert.innerText()).trim()
       must(leftBuffText.includes('40935'), `给已退出者挂增益应显示 40935（§38.3「目标已退出」）：实际「${leftBuffText}」`)
-      const buffRowsAfterFail = await buffCard.locator('[data-testid="bt-buffs"] .el-table__row').count()
+      const buffRowsAfterFail = await buffCard.locator('[data-testid="board-host-buffs"] .el-table__row').count()
       must(buffRowsAfterFail === 1, `被 40935 拒绝的增益不应落库：列表应仍是 1 行，实际 ${buffRowsAfterFail} 行`)
 
       // ---------- ⑫ 准备一场 NPC 对 NPC 的战斗，把受伤 NPC 打到生命 ≤ 0（得到真正的「不可战斗」） ----------
@@ -8606,21 +8632,21 @@ await check(
         `恢复可战斗应把 ≤ 0 的生命值置 1（§38.3）：实际 ${victimHealthAfter.healthPoint}`
       )
 
-      // ---------- ⑭ 回战斗页，界面「结束战斗」→ 选「平」→ 结果中文 + endedAt + 经验提示 ----------
-      await page.goto(`${BASE}/campaigns/${b31.campaignId}/battles`, { waitUntil: 'domcontentloaded' })
+      // ---------- ⑭ 回桌面主持区，界面「结束战斗」→ 选「平」→ 结果中文 + endedAt + 经验提示 ----------
+      await b52OpenHostPanel(b31.campaignId)
       // 准备战斗（已结束）比主战斗更晚创建 → 列表按 createdAt 倒序时它排第一；这里按状态「进行中」找主战斗
       const ongoingBattleRow = page
-        .locator('[data-testid="bt-table"] .el-table__row')
+        .locator('[data-testid="board-host-table"] .el-table__row')
         .filter({ hasText: '进行中' })
         .first()
       await ongoingBattleRow.waitFor({ state: 'visible', timeout: 15000 })
       await ongoingBattleRow.locator('button').first().click()
       await page.waitForFunction(
-        (id) => document.querySelector('[data-testid="bt-detail"]')?.textContent?.includes(id),
+        (id) => document.querySelector('[data-testid="board-host-detail"]')?.textContent?.includes(id),
         b31.battleId,
         { timeout: 15000 }
       )
-      await page.locator('[data-testid="bt-finish-button"]').click()
+      await page.locator('[data-testid="board-host-finish"]').click()
       const finishBox = page.locator('.el-message-box')
       await finishBox.waitFor({ state: 'visible', timeout: 15000 })
       // 默认必须是「中止」（契约 §38.3：缺省 / 为空 → ABORTED）
@@ -8632,19 +8658,19 @@ await check(
         defaultChecked === 'ABORTED',
         `「结束战斗」对话框的默认结果必须是「中止」（§38.3）：实际选中 ${defaultChecked}`
       )
-      await finishBox.locator('[data-testid="bt-finish-DRAW"]').click()
+      await finishBox.locator('[data-testid="board-host-finish-DRAW"]').click()
       const pickedChecked = await finishBox.locator('input.el-radio__original:checked').first().getAttribute('value')
       must(pickedChecked === 'DRAW', `点了「平」之后选中的结果应是 DRAW：实际 ${pickedChecked}`)
       await finishBox.getByRole('button', { name: '确定' }).click()
 
-      const resultText = await b27WaitRowCellText(page, page.locator('[data-testid="bt-result"]'), '平')
+      const resultText = await b27WaitRowCellText(page, page.locator('[data-testid="board-host-result"]'), '平')
       must(resultText === '平', `结束后详情的结果应显示中文「平」（字典 BATTLE_RESULT.DRAW）：实际「${resultText}」`)
-      const endedAtText = (await page.locator('[data-testid="bt-ended-at"]').innerText()).trim()
+      const endedAtText = (await page.locator('[data-testid="board-host-ended-at"]').innerText()).trim()
       must(
         endedAtText !== '' && endedAtText !== '—',
         `结束后详情应显示 endedAt（不是「—」）：实际「${endedAtText}」`
       )
-      const expHint = page.locator('[data-testid="bt-exp-hint"]')
+      const expHint = page.locator('[data-testid="board-host-exp-hint"]')
       await expHint.waitFor({ state: 'visible', timeout: 15000 })
       const expHintText = (await expHint.innerText()).replace(/\s+/g, ' ').trim()
       must(
@@ -8656,10 +8682,10 @@ await check(
         `经验提示里应能看到玩家卡 +10（§38.7）：实际「${expHintText}」`
       )
       // 结束后所有写操作必须禁用（§38.8：结束后详情只读）
-      must(await page.locator('[data-testid="bt-move-button"]').isDisabled(), '结束后「移动」必须禁用')
-      must(await page.locator('[data-testid="bt-next-round"]').isDisabled(), '结束后「下一回合」必须禁用')
-      must(await page.locator('[data-testid="bt-finish-button"]').isDisabled(), '结束后「结束战斗」必须禁用')
-      must(await page.locator('[data-testid="bt-buff-apply"]').isDisabled(), '结束后「施加增益」必须禁用')
+      must(await page.locator('[data-testid="board-host-move-button"]').isDisabled(), '结束后「移动」必须禁用')
+      must(await page.locator('[data-testid="board-host-next-round"]').isDisabled(), '结束后「下一回合」必须禁用')
+      must(await page.locator('[data-testid="board-host-finish"]').isDisabled(), '结束后「结束战斗」必须禁用')
+      must(await page.locator('[data-testid="board-host-apply-buff"]').isDisabled(), '结束后「施加增益」必须禁用')
 
       // ---------- ⑮ 经验补发（数量 + 原因）：主 NPC 已从结算拿到 10，再补 5 → 现在经验 15 ----------
       await page.goto(`${BASE}/campaigns/${b31.campaignId}/characters`, { waitUntil: 'domcontentloaded' })
@@ -9114,13 +9140,13 @@ async function b32CreateSkillViaUi(adminPage, skillName, buffRounds, costAmount)
   return def.skillId
 }
 
-/** 批次 32：打开本战役的战斗页并选中本轮唯一那场战斗（等详情真的回显 battleId）。 */
+/** 批次 32：进战役桌面 → 打开主持区 → 选中本轮唯一那场战斗（等详情真的回显 battleId）。 */
 async function b32OpenBattlePage() {
-  await page.goto(`${BASE}/campaigns/${b32.campaignId}/battles`, { waitUntil: 'domcontentloaded' })
-  await page.locator('[data-testid="bt-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
-  await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+  await b52OpenHostPanel(b32.campaignId)
+  await page.locator('[data-testid="board-host-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="board-host-table"] .el-table__row').first().locator('button').first().click()
   await page.waitForFunction(
-    (id) => document.querySelector('[data-testid="bt-detail"]')?.textContent?.includes(id),
+    (id) => document.querySelector('[data-testid="board-host-detail"]')?.textContent?.includes(id),
     b32.battleId,
     { timeout: 15000 }
   )
@@ -9319,14 +9345,14 @@ await check(
 
     // ---------- ⑧ 战斗页：使用物品（攻方 → 受方），断言响应 + 可见回执 + 行动记录 + 接口真值 ----------
     await b32OpenBattlePage()
-    const itemActorSelect = page.locator('[data-testid="bt-item-actor"]')
+    const itemActorSelect = page.locator('[data-testid="board-host-item-actor"]')
     await pickSelectByText(page, itemActorSelect, B32_NPC_ATTACKER)
-    await b32WaitSelectEnabled('bt-item-select', '使用物品的物品下拉（行动者持有物品读回来后才可用）')
-    const itemSelect = page.locator('[data-testid="bt-item-select"]')
+    await b32WaitSelectEnabled('board-host-item-select', '使用物品的物品下拉（行动者持有物品读回来后才可用）')
+    const itemSelect = page.locator('[data-testid="board-host-item-select"]')
     await b27ReadSelectOptions(page, itemSelect, (texts) => texts.some((t) => t.includes(B32_ITEM_NAME)))
     await pickSelectByText(page, itemSelect, B32_ITEM_NAME)
-    await pickSelectByText(page, page.locator('[data-testid="bt-item-target"]'), B32_NPC_VICTIM)
-    const healTipLocator = page.locator('[data-testid="bt-item-heal"]')
+    await pickSelectByText(page, page.locator('[data-testid="board-host-item-target"]'), B32_NPC_VICTIM)
+    const healTipLocator = page.locator('[data-testid="board-host-item-heal"]')
     await healTipLocator.waitFor({ state: 'visible', timeout: 15000 })
     const healTip = (await healTipLocator.innerText()).replace(/\s+/g, ' ').trim()
     must(
@@ -9337,7 +9363,7 @@ await check(
     const itemUseRespPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/battles/${b32.battleId}/actions`) && r.request().method() === 'POST'
     )
-    await page.locator('[data-testid="bt-item-use"]').click()
+    await page.locator('[data-testid="board-host-item-use"]').click()
     const itemUseResp = await itemUseRespPromise
     const itemUseBody = await itemUseResp.json()
     must(
@@ -9357,7 +9383,7 @@ await check(
         healthAfter: itemUseBody.data.healthAfter
       })}`
     )
-    const itemHint = page.locator('[data-testid="bt-item-hint"]')
+    const itemHint = page.locator('[data-testid="board-host-item-hint"]')
     await itemHint.waitFor({ state: 'visible', timeout: 15000 })
     const itemHintText = (await itemHint.innerText()).replace(/\s+/g, ' ').trim()
     must(
@@ -9396,14 +9422,14 @@ await check(
     )
 
     // ---------- ⑨ 战斗页：施放技能（攻方 → 受方），断言响应 + 增益列表 + 职业点 −2 + 行动记录 ----------
-    const castActorSelect = page.locator('[data-testid="bt-cast-actor"]')
+    const castActorSelect = page.locator('[data-testid="board-host-cast-actor"]')
     await pickSelectByText(page, castActorSelect, B32_NPC_ATTACKER)
-    await b32WaitSelectEnabled('bt-cast-skill', '施放技能的技能下拉（行动者技能清单读回来后才可用）')
-    const castSkillSelect = page.locator('[data-testid="bt-cast-skill"]')
+    await b32WaitSelectEnabled('board-host-cast-skill', '施放技能的技能下拉（行动者技能清单读回来后才可用）')
+    const castSkillSelect = page.locator('[data-testid="board-host-cast-skill"]')
     await b27ReadSelectOptions(page, castSkillSelect, (texts) => texts.some((t) => t.includes(B32_SKILL_NAME)))
     await pickSelectByText(page, castSkillSelect, B32_SKILL_NAME)
-    await pickSelectByText(page, page.locator('[data-testid="bt-cast-target"]'), B32_NPC_VICTIM)
-    const castCostTip = page.locator('[data-testid="bt-cast-cost"]')
+    await pickSelectByText(page, page.locator('[data-testid="board-host-cast-target"]'), B32_NPC_VICTIM)
+    const castCostTip = page.locator('[data-testid="board-host-cast-cost"]')
     await castCostTip.waitFor({ state: 'visible', timeout: 15000 })
     const castCostText = (await castCostTip.innerText()).replace(/\s+/g, ' ').trim()
     must(
@@ -9414,7 +9440,7 @@ await check(
     const castRespPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/battles/${b32.battleId}/actions`) && r.request().method() === 'POST'
     )
-    await page.locator('[data-testid="bt-cast-button"]').click()
+    await page.locator('[data-testid="board-host-cast-button"]').click()
     const castResp = await castRespPromise
     const castBody = await castResp.json()
     must(
@@ -9427,7 +9453,7 @@ await check(
       castBody.data.skillId === b32.skillId && castBody.data.healthBefore === null && castBody.data.healthAfter === null,
       `SKILL_CAST 的行动结果应带 skillId、生命值字段留 null（§39.3）：实际 ${JSON.stringify(castBody.data)}`
     )
-    const castHint = page.locator('[data-testid="bt-cast-hint"]')
+    const castHint = page.locator('[data-testid="board-host-cast-hint"]')
     await castHint.waitFor({ state: 'visible', timeout: 15000 })
     const castHintText = (await castHint.innerText()).replace(/\s+/g, ' ').trim()
     must(
@@ -9436,14 +9462,14 @@ await check(
     )
     // 增益列表：目标受方 / 属性力量 / 修正 +1 / 剩余 2 回合 / 来源技能 · skillId
     const buffRow = page
-      .locator('[data-testid="bt-buffs"] .el-table__row')
+      .locator('[data-testid="board-host-buffs"] .el-table__row')
       .filter({ hasText: B32_NPC_VICTIM })
       .first()
     await buffRow.waitFor({ state: 'visible', timeout: 15000 })
-    const buffAttr = ((await buffRow.locator('[data-testid="bt-buff-attr"]').innerText()) ?? '').trim()
-    const buffModifier = ((await buffRow.locator('[data-testid="bt-buff-modifier"]').innerText()) ?? '').trim()
-    const buffRounds = ((await buffRow.locator('[data-testid="bt-buff-rounds"]').innerText()) ?? '').trim()
-    const buffSource = ((await buffRow.locator('[data-testid="bt-buff-source"]').innerText()) ?? '').trim()
+    const buffAttr = ((await buffRow.locator('[data-testid="board-host-buff-attr"]').innerText()) ?? '').trim()
+    const buffModifier = ((await buffRow.locator('[data-testid="board-host-buff-modifier"]').innerText()) ?? '').trim()
+    const buffRounds = ((await buffRow.locator('[data-testid="board-host-buff-rounds"]').innerText()) ?? '').trim()
+    const buffSource = ((await buffRow.locator('[data-testid="board-host-buff-source"]').innerText()) ?? '').trim()
     must(buffAttr === '力量', `施放技能后增益列表的属性应是字典中文「力量」：实际「${buffAttr}」`)
     must(buffModifier === '+1', `增益列表的修正值应是「+1」（技能效果「力量 +1」）：实际「${buffModifier}」`)
     must(buffRounds === '2', `增益列表的剩余回合应是 2（技能定义 buff_duration_rounds = 2）：实际「${buffRounds}」`)
@@ -9665,16 +9691,16 @@ await check(
     )
 
     await b32OpenBattlePage()
-    await pickSelectByText(page, page.locator('[data-testid="bt-cast-actor"]'), B32_NPC_ATTACKER)
-    await b32WaitSelectEnabled('bt-cast-skill', '点数不足负控的技能下拉（行动者技能清单读回来后才可用）')
-    const noPointSkillSelect = page.locator('[data-testid="bt-cast-skill"]')
+    await pickSelectByText(page, page.locator('[data-testid="board-host-cast-actor"]'), B32_NPC_ATTACKER)
+    await b32WaitSelectEnabled('board-host-cast-skill', '点数不足负控的技能下拉（行动者技能清单读回来后才可用）')
+    const noPointSkillSelect = page.locator('[data-testid="board-host-cast-skill"]')
     await b27ReadSelectOptions(page, noPointSkillSelect, (texts) => texts.some((t) => t.includes(B32_SKILL_NAME)))
     await pickSelectByText(page, noPointSkillSelect, B32_SKILL_NAME)
-    await pickSelectByText(page, page.locator('[data-testid="bt-cast-target"]'), B32_NPC_VICTIM)
+    await pickSelectByText(page, page.locator('[data-testid="board-host-cast-target"]'), B32_NPC_VICTIM)
     const noPointRespPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/battles/${b32.battleId}/actions`) && r.request().method() === 'POST'
     )
-    await page.locator('[data-testid="bt-cast-button"]').click()
+    await page.locator('[data-testid="board-host-cast-button"]').click()
     const noPointResp = await noPointRespPromise
     const noPointBody = await noPointResp.json()
     must(
@@ -9682,11 +9708,11 @@ await check(
       `点数不足时战斗内施放应回 409/40937（§39.5 第 2 条）：实际 ${noPointResp.status()}/${JSON.stringify(noPointBody)}`
     )
     await page.waitForFunction(
-      () => document.querySelector('[data-testid="bt-error"]')?.textContent?.includes('40937'),
+      () => document.querySelector('[data-testid="board-host-error"]')?.textContent?.includes('40937'),
       null,
       { timeout: 15000 }
     )
-    const noPointErrorText = (await page.locator('[data-testid="bt-error"]').innerText()).replace(/\s+/g, ' ').trim()
+    const noPointErrorText = (await page.locator('[data-testid="board-host-error"]').innerText()).replace(/\s+/g, ' ').trim()
     must(
       noPointErrorText.includes('40937') && noPointErrorText.includes('点数不足'),
       `点数不足应在战斗页显示 40937 + 专门提示（§39.7）：实际「${noPointErrorText}」`
@@ -9822,13 +9848,13 @@ function b33ModifierRow(sourceName) {
     .first()
 }
 
-/** 批次 33：打开本轮战斗页并选中本轮唯一那场战斗（等详情真的回显 battleId）。 */
+/** 批次 33：进战役桌面 → 打开主持区 → 选中本轮唯一那场战斗（等详情真的回显 battleId）。 */
 async function b33OpenBattlePage() {
-  await page.goto(`${BASE}/campaigns/${b33.campaignId}/battles`, { waitUntil: 'domcontentloaded' })
-  await page.locator('[data-testid="bt-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
-  await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+  await b52OpenHostPanel(b33.campaignId)
+  await page.locator('[data-testid="board-host-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="board-host-table"] .el-table__row').first().locator('button').first().click()
   await page.waitForFunction(
-    (id) => document.querySelector('[data-testid="bt-detail"]')?.textContent?.includes(id),
+    (id) => document.querySelector('[data-testid="board-host-detail"]')?.textContent?.includes(id),
     b33.battleId,
     { timeout: 15000 }
   )
@@ -10298,13 +10324,13 @@ await check(
 
     // ---------- ⑤ 战斗页：对**攻方自己**施放主动技能（增益「力量 +3」、持续 1 回合） ----------
     await b33OpenBattlePage()
-    await pickSelectByText(page, page.locator('[data-testid="bt-cast-actor"]'), B33_BATTLE_NPC_ATTACKER)
-    await b32WaitSelectEnabled('bt-cast-skill', '施放技能的技能下拉（行动者已装配技能读回来后才可用）')
-    const castSkillSelect = page.locator('[data-testid="bt-cast-skill"]')
+    await pickSelectByText(page, page.locator('[data-testid="board-host-cast-actor"]'), B33_BATTLE_NPC_ATTACKER)
+    await b32WaitSelectEnabled('board-host-cast-skill', '施放技能的技能下拉（行动者已装配技能读回来后才可用）')
+    const castSkillSelect = page.locator('[data-testid="board-host-cast-skill"]')
     await b27ReadSelectOptions(page, castSkillSelect, (texts) => texts.some((t) => t.includes(B33_BATTLE_SKILL)))
     await pickSelectByText(page, castSkillSelect, B33_BATTLE_SKILL)
-    await pickSelectByText(page, page.locator('[data-testid="bt-cast-target"]'), B33_BATTLE_NPC_ATTACKER)
-    const castCostTip = page.locator('[data-testid="bt-cast-cost"]')
+    await pickSelectByText(page, page.locator('[data-testid="board-host-cast-target"]'), B33_BATTLE_NPC_ATTACKER)
+    const castCostTip = page.locator('[data-testid="board-host-cast-cost"]')
     await castCostTip.waitFor({ state: 'visible', timeout: 15000 })
     const castCostText = (await castCostTip.innerText()).replace(/\s+/g, ' ').trim()
     must(
@@ -10314,7 +10340,7 @@ await check(
     const castRespPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/battles/${b33.battleId}/actions`) && r.request().method() === 'POST'
     )
-    await page.locator('[data-testid="bt-cast-button"]').click()
+    await page.locator('[data-testid="board-host-cast-button"]').click()
     const castResp = await castRespPromise
     const castBody = await castResp.json()
     must(
@@ -10326,14 +10352,14 @@ await check(
 
     // 增益列表（可见文本）：目标 = 攻方自己 / 属性力量 / 修正 +3 / 剩余 1 回合 / 来源技能 · skillId
     const buffRow = page
-      .locator('[data-testid="bt-buffs"] .el-table__row')
+      .locator('[data-testid="board-host-buffs"] .el-table__row')
       .filter({ hasText: B33_BATTLE_NPC_ATTACKER })
       .first()
     await buffRow.waitFor({ state: 'visible', timeout: 15000 })
-    const buffAttr = ((await buffRow.locator('[data-testid="bt-buff-attr"]').innerText()) ?? '').trim()
-    const buffModifier = ((await buffRow.locator('[data-testid="bt-buff-modifier"]').innerText()) ?? '').trim()
-    const buffRounds = ((await buffRow.locator('[data-testid="bt-buff-rounds"]').innerText()) ?? '').trim()
-    const buffSource = ((await buffRow.locator('[data-testid="bt-buff-source"]').innerText()) ?? '').trim()
+    const buffAttr = ((await buffRow.locator('[data-testid="board-host-buff-attr"]').innerText()) ?? '').trim()
+    const buffModifier = ((await buffRow.locator('[data-testid="board-host-buff-modifier"]').innerText()) ?? '').trim()
+    const buffRounds = ((await buffRow.locator('[data-testid="board-host-buff-rounds"]').innerText()) ?? '').trim()
+    const buffSource = ((await buffRow.locator('[data-testid="board-host-buff-source"]').innerText()) ?? '').trim()
     must(buffAttr === '力量', `增益列表的属性应是字典中文「力量」：实际「${buffAttr}」`)
     must(buffModifier === '+3', `增益列表的修正值应是「+3」：实际「${buffModifier}」`)
     must(buffRounds === '1', `增益列表的剩余回合应是 1：实际「${buffRounds}」`)
@@ -10353,7 +10379,7 @@ await check(
     const nextRoundRespPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/battles/${b33.battleId}/rounds/next`) && r.request().method() === 'POST'
     )
-    await page.locator('[data-testid="bt-next-round"]').click()
+    await page.locator('[data-testid="board-host-next-round"]').click()
     const nextRoundResp = await nextRoundRespPromise
     const nextRoundBody = await nextRoundResp.json()
     must(
@@ -10362,7 +10388,7 @@ await check(
     )
     const expiredRoundsText = await b27WaitRowCellText(
       page,
-      buffRow.locator('[data-testid="bt-buff-rounds"]'),
+      buffRow.locator('[data-testid="board-host-buff-rounds"]'),
       '0（已失效）'
     )
     must(
@@ -10583,13 +10609,13 @@ const b34 = {
   ccSecond: ''
 }
 
-/** 批次 34：打开本轮战斗页并选中本轮唯一那场战斗（等详情回显 battleId）。 */
+/** 批次 34：进战役桌面 → 打开主持区 → 选中本轮唯一那场战斗（等详情回显 battleId）。 */
 async function b34OpenBattlePage() {
-  await page.goto(`${BASE}/campaigns/${b34.campaignId}/battles`, { waitUntil: 'domcontentloaded' })
-  await page.locator('[data-testid="bt-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
-  await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+  await b52OpenHostPanel(b34.campaignId)
+  await page.locator('[data-testid="board-host-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="board-host-table"] .el-table__row').first().locator('button').first().click()
   await page.waitForFunction(
-    (id) => document.querySelector('[data-testid="bt-detail"]')?.textContent?.includes(id),
+    (id) => document.querySelector('[data-testid="board-host-detail"]')?.textContent?.includes(id),
     b34.battleId,
     { timeout: 15000 }
   )
@@ -10914,7 +10940,7 @@ await check(
       const next1Promise = page.waitForResponse(
         (r) => r.url().includes(`/api/battles/${b34.battleId}/rounds/next`) && r.request().method() === 'POST'
       )
-      await page.locator('[data-testid="bt-next-round"]').click()
+      await page.locator('[data-testid="board-host-next-round"]').click()
       const next1 = await next1Promise
       const next1Body = await next1.json()
       must(
@@ -10936,7 +10962,7 @@ await check(
       const next2Promise = page.waitForResponse(
         (r) => r.url().includes(`/api/battles/${b34.battleId}/rounds/next`) && r.request().method() === 'POST'
       )
-      await page.locator('[data-testid="bt-next-round"]').click()
+      await page.locator('[data-testid="board-host-next-round"]').click()
       const next2 = await next2Promise
       must(
         next2.status() === 200 && (await next2.json())?.code === 0,
@@ -12895,16 +12921,16 @@ async function b37EquipToSlot(characterId, itemId, equipSlot) {
   return row.characterItemId
 }
 
-/** 批次 37：打开本战役的战斗页并选中指定战斗（等详情真的回显 battleId，不按「第一场」猜）。 */
+/** 批次 37：进战役桌面 → 打开主持区 → 选中指定战斗（等详情真的回显 battleId，不按「第一场」猜）。 */
 async function b37OpenBattlePage(campaignId, battleId) {
-  await page.goto(`${BASE}/campaigns/${campaignId}/battles`, { waitUntil: 'domcontentloaded' })
+  await b52OpenHostPanel(campaignId)
   await page
-    .locator('[data-testid="bt-table"] .el-table__row')
+    .locator('[data-testid="board-host-table"] .el-table__row')
     .first()
     .waitFor({ state: 'visible', timeout: 15000 })
-  await page.locator('[data-testid="bt-table"] .el-table__row').first().locator('button').first().click()
+  await page.locator('[data-testid="board-host-table"] .el-table__row').first().locator('button').first().click()
   await page.waitForFunction(
-    (id) => document.querySelector('[data-testid="bt-detail"]')?.textContent?.includes(id),
+    (id) => document.querySelector('[data-testid="board-host-detail"]')?.textContent?.includes(id),
     battleId,
     { timeout: 15000 }
   )
@@ -13046,9 +13072,9 @@ await check(
 
     // ---------- ⑤ 战斗页发 WEAPON_DAMAGE（真界面；断言接口响应 + 可见回执 + 行动结果面板） ----------
     await b37OpenBattlePage(b37.campaignId, b37.battleId)
-    await pickSelectByText(page, page.locator('[data-testid="bt-weapon-actor"]'), B37_ATTACKER_NAME)
-    await b32WaitSelectEnabled('bt-weapon-select', '武器伤害的武器下拉（行动者装备读回来后才可用）')
-    const weaponSelect = page.locator('[data-testid="bt-weapon-select"]')
+    await pickSelectByText(page, page.locator('[data-testid="board-host-weapon-actor"]'), B37_ATTACKER_NAME)
+    await b32WaitSelectEnabled('board-host-weapon-select', '武器伤害的武器下拉（行动者装备读回来后才可用）')
+    const weaponSelect = page.locator('[data-testid="board-host-weapon-select"]')
     const weaponOptions = await b27ReadSelectOptions(page, weaponSelect, (texts) =>
       texts.some((t) => t.includes(B37_WEAPON_NAME))
     )
@@ -13072,7 +13098,7 @@ await check(
     // 选中后 Vue 才渲染出「武器修正 N」：等待文案真的出现，不读渲染一半的 DOM
     const weaponTip = await b35WaitText(
       page,
-      page.locator('[data-testid="bt-weapon-damage-tip"]'),
+      page.locator('[data-testid="board-host-weapon-damage-tip"]'),
       String(B37_WEAPON_DAMAGE),
       `选中武器后的「武器伤害」提示（应含 ${B37_WEAPON_DAMAGE}）`
     )
@@ -13080,12 +13106,12 @@ await check(
       weaponTip.includes(String(B37_WEAPON_DAMAGE)),
       `选中武器后应显示武器伤害 ${B37_WEAPON_DAMAGE}（§44.6）：实际「${weaponTip}」`
     )
-    await pickSelectByText(page, page.locator('[data-testid="bt-weapon-target"]'), B37_VICTIM_NAME)
+    await pickSelectByText(page, page.locator('[data-testid="board-host-weapon-target"]'), B37_VICTIM_NAME)
 
     const actionRespPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/battles/${b37.battleId}/actions`) && r.request().method() === 'POST'
     )
-    await page.locator('[data-testid="bt-weapon-damage"]').click()
+    await page.locator('[data-testid="board-host-weapon-damage"]').click()
     const actionResp = await actionRespPromise
     const actionBody = await actionResp.json()
     must(
@@ -13124,7 +13150,7 @@ await check(
     // 可见回执（§44.6：结果区显示命中 / 伤害 / 目标剩余生命）
     const weaponHint = await b35WaitText(
       page,
-      page.locator('[data-testid="bt-weapon-hint"]'),
+      page.locator('[data-testid="board-host-weapon-hint"]'),
       '命中',
       '武器伤害的可见回执'
     )
@@ -13942,10 +13968,10 @@ await check(
     const finishRespPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/battles/${b38.battleId}/finish`) && r.request().method() === 'POST'
     )
-    await page.locator('[data-testid="bt-finish-button"]').click()
+    await page.locator('[data-testid="board-host-finish"]').click()
     const finishBox = page.locator('.el-message-box')
     await finishBox.waitFor({ state: 'visible', timeout: 15000 })
-    await finishBox.locator('[data-testid="bt-finish-NPC_WIN"]').click()
+    await finishBox.locator('[data-testid="board-host-finish-NPC_WIN"]').click()
     await finishBox.getByRole('button', { name: '确定' }).click()
     const finishResp = await finishRespPromise
     const finishBody = await finishResp.json()
@@ -13985,7 +14011,7 @@ await check(
     )
     const expHintText = await b35WaitText(
       page,
-      page.locator('[data-testid="bt-exp-hint"]'),
+      page.locator('[data-testid="board-host-exp-hint"]'),
       '等级 1 → 2（+1 级）',
       '结束战斗回执（应显示升级结果）'
     )
@@ -16111,7 +16137,7 @@ async function b47SettleInitiative() {
   const respPromise = page.waitForResponse(
     (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/battles/${b47.battleId}/initiative`
   )
-  await page.locator('[data-testid="bt-initiative-button"]').click()
+  await page.locator('[data-testid="board-host-initiative"]').click()
   const resp = await respPromise
   const body = await resp.json()
   must(
@@ -16130,13 +16156,13 @@ function b47OrderOf(participants, name) {
   return row.initiativeOrder
 }
 
-/** 战斗页参战者表里等某个角色的先手序号变成期望值（DOM 侧第二证据，等异步重载完成）。 */
+/** 主持区参战者表里等某个角色的先手序号变成期望值（DOM 侧第二证据，等异步重载完成）。 */
 async function b47WaitInitiativeCell(name, expected, timeout = 15000) {
   const cell = page
-    .locator('[data-testid="bt-participants"] .el-table__row')
+    .locator('[data-testid="board-host-participants"] .el-table__row')
     .filter({ hasText: name })
     .first()
-    .locator('[data-testid="bt-initiative"]')
+    .locator('[data-testid="board-host-initiative-cell"]')
   await cell.waitFor({ state: 'visible', timeout })
   const deadline = Date.now() + timeout
   let last = ''
@@ -16369,17 +16395,17 @@ await check(
       const applyBuffPromise = page.waitForResponse(
         (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/battles/${b47.battleId}/buffs`
       )
-      await pickSelectByText(page, page.locator('[data-testid="bt-buff-form-target"]'), new RegExp(B47_LOW_NAME))
-      await pickSelectByText(page, page.locator('[data-testid="bt-buff-form-attr"]'), '力量')
-      await typeInto(page.locator('[data-testid="bt-buff-form-modifier"] input'), '1')
-      await pickSelectByText(page, page.locator('[data-testid="bt-buff-form-source-type"]'), '技能')
-      await page.locator('[data-testid="bt-buff-form-source-id"]').fill(b47.skillId)
-      await typeInto(page.locator('[data-testid="bt-buff-form-rounds"] input'), '2')
-      const buffSwitch = page.locator('[data-testid="bt-buff-form-first-strike"]')
+      await pickSelectByText(page, page.locator('[data-testid="board-host-buff-form-target"]'), new RegExp(B47_LOW_NAME))
+      await pickSelectByText(page, page.locator('[data-testid="board-host-buff-form-attr"]'), '力量')
+      await typeInto(page.locator('[data-testid="board-host-buff-form-modifier"] input'), '1')
+      await pickSelectByText(page, page.locator('[data-testid="board-host-buff-form-source-type"]'), '技能')
+      await page.locator('[data-testid="board-host-buff-form-source-id"]').fill(b47.skillId)
+      await typeInto(page.locator('[data-testid="board-host-buff-form-rounds"] input'), '2')
+      const buffSwitch = page.locator('[data-testid="board-host-buff-form-first-strike"]')
       await buffSwitch.waitFor({ state: 'visible', timeout: 15000 })
       await b47WaitSwitch(page, buffSwitch, false, '施加增益时「必然先手」缺省必须是关')
       await buffSwitch.click()
-      await page.locator('[data-testid="bt-buff-apply"]').click()
+      await page.locator('[data-testid="board-host-apply-buff"]').click()
       const applyBuffResp = await applyBuffPromise
       const applyBuffBody = await applyBuffResp.json()
       must(
@@ -16390,12 +16416,12 @@ await check(
         b47FirstStrikeOn(applyBuffBody.data.firstStrike),
         `施加增益回执 firstStrike 应为 1（§52.5）：实际 ${JSON.stringify(applyBuffBody.data)}`
       )
-      const buffRow = page.locator('[data-testid="bt-buffs"] .el-table__row').filter({ hasText: b47.skillId }).first()
+      const buffRow = page.locator('[data-testid="board-host-buffs"] .el-table__row').filter({ hasText: b47.skillId }).first()
       await buffRow.waitFor({ state: 'visible', timeout: 15000 })
       // 列表由接口回包后重渲染：`isVisible()` 立即读会抢跑（首次跑实测误报），改为 waitFor 轮询，
       // 再以「行文本含先手」作行为层断言（testid 只是定位手段）。
       await buffRow
-        .locator('[data-testid="bt-buff-first-strike"]')
+        .locator('[data-testid="board-host-buff-first-strike"]')
         .first()
         .waitFor({ state: 'visible', timeout: 15000 })
       must(
@@ -16776,12 +16802,12 @@ await check('批次48：演示在途战役「迷雾灯塔·在途团」进行中
     )}`
   )
 
-  // 批次 49（§54.10）：状态 / 场次页签 / 战斗入口都在**管理页**；`/campaigns/{id}` 已是战役桌面
+  // 批次 49（§54.10）：状态 / 场次页签在**管理页**；`/campaigns/{id}` 已是战役桌面
   await b48CampaignRow.locator('[data-testid="campaign-manage-button"]').first().click()
   await page.waitForURL(/\/campaigns\/[^/]+\/manage$/, { timeout: 15000 })
   const b48CampaignId = new URL(page.url()).pathname.split('/')[2]
   must(!!b48CampaignId, `没从管理页 URL 拿到 campaignId：${page.url()}`)
-  await page.waitForSelector('[data-testid="enter-campaign-battles"]', { timeout: 15000 })
+  await page.waitForSelector('.el-descriptions', { timeout: 15000 })
 
   // 接口真值：状态 ONGOING（演示种子 §53.6 第 1 行）
   const b48CampaignProbe = await apiProbe(page, `/api/campaigns/${b48CampaignId}`, 'GET')
@@ -16826,10 +16852,9 @@ await check('批次48：演示在途战役「迷雾灯塔·在途团」进行中
     `「场次」页签应有已开始场次（状态仍是「计划中」+「进行中」标签，§14.4）：实际 ${JSON.stringify(b48SessionTexts)}`
   )
 
-  // ---------- ③ 战斗页：1 场「进行中」战斗 ----------
-  await page.locator('[data-testid="enter-campaign-battles"]').click()
-  await page.waitForURL(/\/campaigns\/[^/]+\/battles$/, { timeout: 15000 })
-  const b48BattleTable = page.locator('[data-testid="bt-table"]')
+  // ---------- ③ 桌面主持区：1 场「进行中」战斗 ----------
+  await b52OpenHostPanel(b48CampaignId)
+  const b48BattleTable = page.locator('[data-testid="board-host-table"]')
   await b48BattleTable.waitFor({ state: 'visible', timeout: 15000 })
   const b48BattleRows = b48BattleTable.locator('.el-table__row')
   await b48BattleRows.first().waitFor({ state: 'visible', timeout: 15000 })
