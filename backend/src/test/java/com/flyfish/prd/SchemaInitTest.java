@@ -841,6 +841,7 @@ class SchemaInitTest {
                 "计划人数上限",
                 "战役简介",
                 "当前回合序号（从 1 起；批次 52 / 契约 §57 起回合是战役层机制，无论有没有进行中的战斗都照样轮流、照样结束回合——这是回合号的唯一真源）",
+                "战役层掷骰种子（建战役时生成；批次 52 / 契约 §57 起无战斗时的攻击用它掷骰，有进行中战斗的攻击仍用该战斗的 T_BATTLE.random_seed）",
                 "创建时间",
                 "最后修改时间",
                 "备用字段1（用途待定）",
@@ -2748,7 +2749,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(691);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(692);
     }
 
     /**

@@ -145,6 +145,8 @@ public class CampaignService {
         campaign.setEndDate(request.endDate());
         campaign.setPlayerLimit(request.playerLimit());
         campaign.setSummary(request.summary());
+        campaign.setRoundNo(1);
+        campaign.setRandomSeed(java.util.concurrent.ThreadLocalRandom.current().nextInt());
         campaign.setCreatedAt(now);
         campaign.setUpdatedAt(now);
         campaignRepository.save(campaign);

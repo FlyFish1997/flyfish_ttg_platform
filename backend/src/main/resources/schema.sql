@@ -641,6 +641,7 @@ create table if not exists public.t_campaign (
     player_limit int,
     summary varchar(1000),
     round_no int,
+    random_seed int,
     created_at timestamp,
     updated_at timestamp,
     reserve_1 varchar(200),
@@ -659,6 +660,7 @@ comment on column public.t_campaign.end_date is '结团日期（未结团留空�
 comment on column public.t_campaign.player_limit is '计划人数上限';
 comment on column public.t_campaign.summary is '战役简介';
 comment on column public.t_campaign.round_no is '当前回合序号（从 1 起；批次 52 / 契约 §57 起回合是战役层机制，无论有没有进行中的战斗都照样轮流、照样结束回合——这是回合号的唯一真源）';
+comment on column public.t_campaign.random_seed is '战役层掷骰种子（建战役时生成；批次 52 / 契约 §57 起无战斗时的攻击用它掷骰，有进行中战斗的攻击仍用该战斗的 T_BATTLE.random_seed）';
 comment on column public.t_campaign.created_at is '创建时间';
 comment on column public.t_campaign.updated_at is '最后修改时间';
 comment on column public.t_campaign.reserve_1 is '备用字段1（用途待定）';

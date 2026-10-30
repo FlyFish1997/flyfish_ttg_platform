@@ -59,6 +59,13 @@ public class CampaignEntity {
     @Column(name = "ROUND_NO")
     private Integer roundNo;
 
+    /**
+     * 战役层掷骰种子（批次 52 / 契约 §57.2）：建战役时生成。
+     * 无战斗时的攻击用它掷骰；有进行中战斗的攻击仍用 `T_BATTLE.random_seed`。
+     */
+    @Column(name = "RANDOM_SEED")
+    private Integer randomSeed;
+
     @Column(name = "CREATED_AT")
     private LocalDateTime createdAt;
 
@@ -146,6 +153,14 @@ public class CampaignEntity {
 
     public void setRoundNo(Integer roundNo) {
         this.roundNo = roundNo;
+    }
+
+    public Integer getRandomSeed() {
+        return randomSeed;
+    }
+
+    public void setRandomSeed(Integer randomSeed) {
+        this.randomSeed = randomSeed;
     }
 
     public LocalDateTime getCreatedAt() {
