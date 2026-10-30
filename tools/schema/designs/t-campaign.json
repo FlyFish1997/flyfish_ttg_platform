@@ -13,6 +13,7 @@
     { "name": "end_date", "desc": "结团日期（未结团留空）", "type": "日期型" },
     { "name": "player_limit", "desc": "计划人数上限", "type": "整型" },
     { "name": "summary", "desc": "战役简介", "type": "字符型", "length": 1000 },
+    { "name": "round_no", "desc": "当前回合序号（从 1 起；批次 52 / 契约 §57 起回合是战役层机制，无论有没有进行中的战斗都照样轮流、照样结束回合——这是回合号的唯一真源）", "type": "整型" },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
     { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },

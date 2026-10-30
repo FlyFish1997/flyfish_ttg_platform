@@ -355,6 +355,20 @@
       ]
     },
     {
+      "_typeName": "战役行动类型",
+      "_typeName注意": "批次 52 / 契约 §57.2 起行动记录从 T_BATTLE_ACTION 迁到 T_CAMPAIGN_ACTION（回合上移到战役层），码值由 BATTLE_ACTION_TYPE 原样迁移。旧字典 BATTLE_ACTION_TYPE 保留不删——历史操作日志按码值回溯。旧字典同样只增不删。",
+      "dictType": "CAMPAIGN_ACTION_TYPE",
+      "items": [
+        { "itemCode": "MOVE", "itemLabel": "移动", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "SKILL_DAMAGE", "itemLabel": "技能伤害", "sortNo": 2, "colorValue": "#F56C6C" },
+        { "itemCode": "WEAPON_DAMAGE", "itemLabel": "武器伤害", "sortNo": 3, "colorValue": "#E6A23C" },
+        { "itemCode": "ITEM_USE", "itemLabel": "使用物品", "sortNo": 4, "colorValue": "#67C23A" },
+        { "itemCode": "SKILL_CAST", "itemLabel": "施放技能", "sortNo": 5, "colorValue": "#16A085" },
+        { "itemCode": "SAY", "itemLabel": "对话", "sortNo": 6, "colorValue": "#909399" },
+        { "itemCode": "END_TURN", "itemLabel": "结束回合", "sortNo": 7, "colorValue": "#606266" }
+      ]
+    },
+    {
       "_typeName": "操作动作类别",
       "_typeName注意": "批次 23 起（D33 整栋复原）使用；D34 仓库容量调整时追加码值。只增不删——历史操作日志按码值回溯。",
       "dictType": "OPERATION_ACTION",

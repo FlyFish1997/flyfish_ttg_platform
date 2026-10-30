@@ -221,68 +221,6 @@ alter table public.t_attr_value add constraint if not exists pk_t_attr_value pri
 
 create unique index if not exists uq_t_attr_value on public.t_attr_value (owner_type, owner_id, attr_code);
 
--- ======== t-battle-action.json ========
-create table if not exists public.t_battle_action (
-    action_id varchar(32) not null,
-    battle_id varchar(32),
-    round_no int,
-    action_type varchar(64),
-    actor_participant_id varchar(32),
-    target_participant_id varchar(32),
-    from_row_no int,
-    from_col_no int,
-    to_row_no int,
-    to_col_no int,
-    stamina_cost int,
-    skill_id varchar(32),
-    item_id varchar(32),
-    hit_value int,
-    hit_roll int,
-    is_hit int,
-    damage_value int,
-    health_before int,
-    health_after int,
-    say_text varchar(500),
-    created_at timestamp,
-    updated_at timestamp,
-    reserve_1 varchar(200),
-    reserve_2 varchar(200),
-    reserve_3 varchar(200)
-);
-
-comment on table public.t_battle_action is '行动记录（一场战斗里每一次行动的结果：移动 / 命中检定 / 伤害与骰值，供重放与审计）';
-comment on column public.t_battle_action.action_id is '行动记录ID';
-comment on column public.t_battle_action.battle_id is '所属战斗（存战斗的 battle_id）';
-comment on column public.t_battle_action.round_no is '第几回合（从 1 起，与行动发生时战斗的回合号一致）';
-comment on column public.t_battle_action.action_type is '行动类型：移动 / 技能伤害 / 武器伤害 / 使用物品 / 施放技能（取字典 BATTLE_ACTION_TYPE；批次 8 起产出移动与技能伤害，批次 32 起产出使用物品与施放技能，批次 37 起产出武器伤害）';
-comment on column public.t_battle_action.actor_participant_id is '行动者（存参战者表的 participant_id）';
-comment on column public.t_battle_action.target_participant_id is '目标（存参战者表的 participant_id；移动与无目标行动留空）';
-comment on column public.t_battle_action.from_row_no is '移动起点行号（非移动行动留空）';
-comment on column public.t_battle_action.from_col_no is '移动起点列号（非移动行动留空）';
-comment on column public.t_battle_action.to_row_no is '移动终点行号（非移动行动留空）';
-comment on column public.t_battle_action.to_col_no is '移动终点列号（非移动行动留空）';
-comment on column public.t_battle_action.stamina_cost is '本次移动消耗的体力点（= 进入的目标格的 move_cost；非移动行动留空）';
-comment on column public.t_battle_action.skill_id is '使用的技能（存技能表的 skill_id；技能伤害 / 施放技能行动填写，其余留空）';
-comment on column public.t_battle_action.item_id is '使用的物品（存物品表的 item_id；使用物品行动、以及武器伤害行动所选武器填写，其余留空。批次 37 起武器伤害也填此列）';
-comment on column public.t_battle_action.hit_value is '命中值（10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正，再加格子加成；非攻击行动留空）';
-comment on column public.t_battle_action.hit_roll is '命中骰值（用本场战斗的 random_seed 掷出并写入，重放时逐值对齐；非攻击行动留空）';
-comment on column public.t_battle_action.is_hit is '是否命中：0 未命中 / 1 命中（非攻击行动留空）';
-comment on column public.t_battle_action.damage_value is '伤害值（技能伤害 = 技能基础伤害 + 各修正 − 目标各减免；武器伤害 = 武器 weapon_damage + 各修正 − 目标各减免；未命中或非攻击行动留空）';
-comment on column public.t_battle_action.health_before is '目标受击前的生命值（非攻击行动留空）';
-comment on column public.t_battle_action.health_after is '目标受击后的生命值（归零即把该角色在本战役置为「不可战斗」；非攻击行动留空）';
-comment on column public.t_battle_action.say_text is '对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空；批次 49 / 契约 §54）';
-comment on column public.t_battle_action.created_at is '行动发生时间';
-comment on column public.t_battle_action.updated_at is '最后修改时间';
-comment on column public.t_battle_action.reserve_1 is '备用字段1（用途待定）';
-comment on column public.t_battle_action.reserve_2 is '备用字段2（用途待定）';
-comment on column public.t_battle_action.reserve_3 is '备用字段3（用途待定）';
-
-alter table public.t_battle_action add constraint if not exists pk_t_battle_action primary key (action_id);
-
-create index if not exists idx_t_battle_action_01 on public.t_battle_action (battle_id, round_no);
-
-create index if not exists idx_t_battle_action_02 on public.t_battle_action (actor_participant_id);
-
 -- ======== t-battle-buff.json ========
 create table if not exists public.t_battle_buff (
     buff_id varchar(32) not null,
@@ -561,6 +499,72 @@ alter table public.t_building add constraint if not exists pk_t_building primary
 
 create index if not exists idx_t_building_01 on public.t_building (owner_id);
 
+-- ======== t-campaign-action.json ========
+create table if not exists public.t_campaign_action (
+    action_id varchar(32) not null,
+    campaign_id varchar(32),
+    round_no int,
+    battle_id varchar(32),
+    action_type varchar(64),
+    actor_campaign_character_id varchar(32),
+    target_campaign_character_id varchar(32),
+    from_row_no int,
+    from_col_no int,
+    to_row_no int,
+    to_col_no int,
+    stamina_cost int,
+    skill_id varchar(32),
+    item_id varchar(32),
+    hit_value int,
+    hit_roll int,
+    is_hit int,
+    damage_value int,
+    health_before int,
+    health_after int,
+    say_text varchar(500),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_action is '战役行动记录（战役层回合里每一次行动的结果：移动 / 命中检定 / 伤害与骰值 / 对话，供重放与审计；批次 52 / 契约 §57 起替代 T_BATTLE_ACTION）';
+comment on column public.t_campaign_action.action_id is '行动记录ID';
+comment on column public.t_campaign_action.campaign_id is '所属战役（存战役的 campaign_id；回合的归属，必填）';
+comment on column public.t_campaign_action.round_no is '第几回合（从 1 起，与行动发生时战役的回合号一致；批次 52 / §57.3 起回合号是战役层的）';
+comment on column public.t_campaign_action.battle_id is '所属战斗（存战斗的 battle_id；该动作发生在战斗内时填写，非战斗内的行动留空）';
+comment on column public.t_campaign_action.action_type is '行动类型：移动 / 技能伤害 / 武器伤害 / 使用物品 / 施放技能 / 对话 / 结束回合（取字典 CAMPAIGN_ACTION_TYPE）';
+comment on column public.t_campaign_action.actor_campaign_character_id is '行动者（存战役角色卡的 campaign_character_id；批次 52 起不再存参战者 ID——无战斗时也可能有行动）';
+comment on column public.t_campaign_action.target_campaign_character_id is '目标（存战役角色卡的 campaign_character_id；移动与无目标行动留空）';
+comment on column public.t_campaign_action.from_row_no is '移动起点行号（非移动行动留空）';
+comment on column public.t_campaign_action.from_col_no is '移动起点列号（非移动行动留空）';
+comment on column public.t_campaign_action.to_row_no is '移动终点行号（非移动行动留空）';
+comment on column public.t_campaign_action.to_col_no is '移动终点列号（非移动行动留空）';
+comment on column public.t_campaign_action.stamina_cost is '本次移动消耗的体力点（= 进入的目标格的 move_cost；非移动行动留空）';
+comment on column public.t_campaign_action.skill_id is '使用的技能（存技能表的 skill_id；技能伤害 / 施放技能行动填写，其余留空）';
+comment on column public.t_campaign_action.item_id is '使用的物品（存物品表的 item_id；使用物品行动、以及武器伤害行动所选武器填写，其余留空）';
+comment on column public.t_campaign_action.hit_value is '命中值（10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正，再加格子加成；非攻击行动留空）';
+comment on column public.t_campaign_action.hit_roll is '命中骰值（用本场战斗的 random_seed 掷出并写入，重放时逐值对齐；非攻击行动留空）';
+comment on column public.t_campaign_action.is_hit is '是否命中：0 未命中 / 1 命中（非攻击行动留空）';
+comment on column public.t_campaign_action.damage_value is '伤害值（技能伤害 = 技能基础伤害 + 各修正 − 目标各减免；武器伤害 = 武器 weapon_damage + 各修正 − 目标各减免；未命中或非攻击行动留空）';
+comment on column public.t_campaign_action.health_before is '目标受击前的生命值（非攻击行动留空）';
+comment on column public.t_campaign_action.health_after is '目标受击后的生命值（归零即把该角色在本战役置为「不可战斗」；非攻击行动留空）';
+comment on column public.t_campaign_action.say_text is '对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空）';
+comment on column public.t_campaign_action.created_at is '行动发生时间';
+comment on column public.t_campaign_action.updated_at is '最后修改时间';
+comment on column public.t_campaign_action.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_action.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_action.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_action add constraint if not exists pk_t_campaign_action primary key (action_id);
+
+create index if not exists idx_t_campaign_action_01 on public.t_campaign_action (campaign_id, round_no);
+
+create index if not exists idx_t_campaign_action_02 on public.t_campaign_action (actor_campaign_character_id);
+
+create index if not exists idx_t_campaign_action_03 on public.t_campaign_action (battle_id);
+
 -- ======== t-campaign-character.json ========
 create table if not exists public.t_campaign_character (
     campaign_character_id varchar(32) not null,
@@ -568,6 +572,7 @@ create table if not exists public.t_campaign_character (
     character_id varchar(32),
     status varchar(64),
     combat_status varchar(64),
+    turn_order int,
     created_at timestamp,
     updated_at timestamp,
     reserve_1 varchar(200),
@@ -581,6 +586,7 @@ comment on column public.t_campaign_character.campaign_id is '所属战役（存
 comment on column public.t_campaign_character.character_id is '角色卡（存角色卡的 character_id；玩家角色与 NPC 都是角色卡）';
 comment on column public.t_campaign_character.status is '状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）';
 comment on column public.t_campaign_character.combat_status is '战斗状态：可战斗 / 不可战斗（取字典 CAMPAIGN_COMBAT_STATUS）。生命值归零 → 不可战斗，可由物品 / 技能恢复；刻意不引入阵亡 / 退役';
+comment on column public.t_campaign_character.turn_order is '战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。批次 52 / 契约 §57.2 起回合上移到战役层，与 T_BATTLE_PARTICIPANT.initiative_order 同语义，结算先手时同步写入）';
 comment on column public.t_campaign_character.created_at is '加入本战役的时间';
 comment on column public.t_campaign_character.updated_at is '最后修改时间';
 comment on column public.t_campaign_character.reserve_1 is '备用字段1（用途待定）';
@@ -634,6 +640,7 @@ create table if not exists public.t_campaign (
     end_date date,
     player_limit int,
     summary varchar(1000),
+    round_no int,
     created_at timestamp,
     updated_at timestamp,
     reserve_1 varchar(200),
@@ -651,6 +658,7 @@ comment on column public.t_campaign.start_date is '开团日期';
 comment on column public.t_campaign.end_date is '结团日期（未结团留空）';
 comment on column public.t_campaign.player_limit is '计划人数上限';
 comment on column public.t_campaign.summary is '战役简介';
+comment on column public.t_campaign.round_no is '当前回合序号（从 1 起；批次 52 / 契约 §57 起回合是战役层机制，无论有没有进行中的战斗都照样轮流、照样结束回合——这是回合号的唯一真源）';
 comment on column public.t_campaign.created_at is '创建时间';
 comment on column public.t_campaign.updated_at is '最后修改时间';
 comment on column public.t_campaign.reserve_1 is '备用字段1（用途待定）';
@@ -2581,6 +2589,41 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_BATTLE_ACTION_TYPE_END_TURN', 'BATTLE_ACTION_TYPE', 'END_TURN', '结束回合', null, 7, 1, '#606266', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'END_TURN');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CAMPAIGN_ACTION_TYPE_MOVE', 'CAMPAIGN_ACTION_TYPE', 'MOVE', '移动', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_ACTION_TYPE' and item_code = 'MOVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_04aff460b588c93467350287fc0', 'CAMPAIGN_ACTION_TYPE', 'SKILL_DAMAGE', '技能伤害', null, 2, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_ACTION_TYPE' and item_code = 'SKILL_DAMAGE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_48361f9d02d244f54d93639d9fd', 'CAMPAIGN_ACTION_TYPE', 'WEAPON_DAMAGE', '武器伤害', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_ACTION_TYPE' and item_code = 'WEAPON_DAMAGE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_fea2fda284848c8db218242d984', 'CAMPAIGN_ACTION_TYPE', 'ITEM_USE', '使用物品', null, 4, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_ACTION_TYPE' and item_code = 'ITEM_USE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_349c6e075873c381e17e8d4b0c4', 'CAMPAIGN_ACTION_TYPE', 'SKILL_CAST', '施放技能', null, 5, 1, '#16A085', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_ACTION_TYPE' and item_code = 'SKILL_CAST');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CAMPAIGN_ACTION_TYPE_SAY', 'CAMPAIGN_ACTION_TYPE', 'SAY', '对话', null, 6, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_ACTION_TYPE' and item_code = 'SAY');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_1d9c2d953d5ea1c413a71b7f474', 'CAMPAIGN_ACTION_TYPE', 'END_TURN', '结束回合', null, 7, 1, '#606266', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_ACTION_TYPE' and item_code = 'END_TURN');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
