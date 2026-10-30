@@ -219,7 +219,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         // 新回合里行动记录按 round_no 分开：第 2 回合的两人又都能动
         assertThat(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId())
                 .getStatusCode()).as("新回合重新轮转").isEqualTo(HttpStatus.OK);
-        assertThat(dataList(get("/api/battles/" + duel.battleId() + "/actions?roundNo=2", world.token())))
+        assertThat(dataList(get("/api/campaigns/" + world.campaignId() + "/actions?roundNo=2", world.token())))
                 .as("第 2 回合只数本回合的行动").hasSize(1);
     }
 
@@ -279,7 +279,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
                         "sayText", " 我在这里 "), world.token()));
 
         List<Map<String, Object>> actions =
-                dataList(get("/api/battles/" + duel.battleId() + "/actions", world.token()));
+                dataList(get("/api/campaigns/" + world.campaignId() + "/actions", world.token()));
         assertThat(actions).as("两条行动按发生顺序返回").hasSize(2);
         assertThat(actions.get(0).get("actionId")).isEqualTo(first.get("actionId"));
         assertThat(actions.get(1).get("actionId")).isEqualTo(second.get("actionId"));
@@ -310,12 +310,12 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(roundNoOf(duel.battleId())).as("两人都结束回合 → 第 2 回合").isEqualTo(2);
         data(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId()));
 
-        assertThat(dataList(get("/api/battles/" + duel.battleId() + "/actions", world.token())))
+        assertThat(dataList(get("/api/campaigns/" + world.campaignId() + "/actions", world.token())))
                 .as("不传 roundNo → 全部（含两条 END_TURN）").hasSize(6);
-        assertThat(dataList(get("/api/battles/" + duel.battleId() + "/actions?roundNo=1", world.token())))
+        assertThat(dataList(get("/api/campaigns/" + world.campaignId() + "/actions?roundNo=1", world.token())))
                 .as("第 1 回合：2 次攻击 + 1 次攻击 + 2 条 END_TURN").hasSize(5);
         List<Map<String, Object>> second = dataList(
-                get("/api/battles/" + duel.battleId() + "/actions?roundNo=2", world.token()));
+                get("/api/campaigns/" + world.campaignId() + "/actions?roundNo=2", world.token()));
         assertThat(second).as("第 2 回合一条").hasSize(1);
         assertThat(second.get(0).get("roundNo")).isEqualTo(2);
     }
@@ -334,15 +334,15 @@ class BattleTurnFlowTest extends AbstractApiTest {
         joinCampaign(world, member);
         data(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId()));
 
-        assertThat(dataList(get("/api/battles/" + duel.battleId() + "/actions", world.token())))
+        assertThat(dataList(get("/api/campaigns/" + world.campaignId() + "/actions", world.token())))
                 .as("店家可读").hasSize(1);
-        assertThat(dataList(get("/api/battles/" + duel.battleId() + "/actions", member)))
+        assertThat(dataList(get("/api/campaigns/" + world.campaignId() + "/actions", member)))
                 .as("在团成员可读").hasSize(1);
-        assertCode(get("/api/battles/" + duel.battleId() + "/actions", outsider),
-                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_NOT_FOUND);
-        assertCode(get("/api/battles/" + duel.battleId() + "/actions", otherShop),
+        assertCode(get("/api/campaigns/" + world.campaignId() + "/actions", outsider),
+                HttpStatus.NOT_FOUND, ErrorCode.CAMPAIGN_NOT_FOUND);
+        assertCode(get("/api/campaigns/" + world.campaignId() + "/actions", otherShop),
                 HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
-        assertCode(get("/api/battles/" + duel.battleId() + "/actions", null),
+        assertCode(get("/api/campaigns/" + world.campaignId() + "/actions", null),
                 HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED);
     }
 
@@ -446,7 +446,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         data(say(world.token(), duel.battleId(), duel.actorCc(), "所有人都听得到", null));
 
         List<Map<String, Object>> actions =
-                dataList(get("/api/battles/" + duel.battleId() + "/actions", member));
+                dataList(get("/api/campaigns/" + world.campaignId() + "/actions", member));
         assertThat(actions).hasSize(1);
         assertThat(actions.get(0).get("sayText")).as("战斗内公开可见").isEqualTo("所有人都听得到");
     }

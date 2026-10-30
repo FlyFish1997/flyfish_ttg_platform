@@ -83,6 +83,9 @@ public class CampaignBoardService {
 
         return new CampaignBoardDtos.CampaignBoardView(
                 campaign.campaignId(), campaign.campaignName(), campaign.status(),
+                // 批次 52（契约 §57.6）：回合号与当前行动者从**战役层**读（战斗内 `battle.roundNo` 保留做兼容）
+                campaign.roundNo(),
+                battleService.currentActorCampaignCharacterId(campaignId),
                 progress == null ? null : progress.chapterId(),
                 progress == null ? null : progress.chapterName(),
                 map == null ? null : map.mapId(),
@@ -118,11 +121,12 @@ public class CampaignBoardService {
 
     private CampaignRow findCampaign(String campaignId) {
         return jdbc.query(
-                "select campaign_id, campaign_name, shop_id, status from public.t_campaign"
+                "select campaign_id, campaign_name, shop_id, status, round_no from public.t_campaign"
                         + " where campaign_id = ?",
                 rs -> rs.next() ? new CampaignRow(
                         rs.getString("campaign_id"), rs.getString("campaign_name"),
-                        rs.getString("shop_id"), rs.getString("status")) : null,
+                        rs.getString("shop_id"), rs.getString("status"),
+                        rs.getObject("round_no", Integer.class)) : null,
                 campaignId);
     }
 
@@ -236,7 +240,7 @@ public class CampaignBoardService {
     private List<CampaignBoardDtos.CharacterView> charactersOf(String campaignId, String mapId) {
         List<CharacterRow> rows = jdbc.query(
                 "select cc.campaign_character_id, cc.character_id, cc.status, cc.combat_status,"
-                        + " c.character_name, c.character_kind, c.user_id"
+                        + " cc.turn_order, c.character_name, c.character_kind, c.user_id"
                         + " from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " where cc.campaign_id = ? and cc.status = ?"
@@ -244,7 +248,8 @@ public class CampaignBoardService {
                 (rs, rowNum) -> new CharacterRow(
                         rs.getString("campaign_character_id"), rs.getString("character_id"),
                         rs.getString("character_name"), rs.getString("character_kind"),
-                        rs.getString("user_id"), rs.getString("combat_status"), rs.getString("status")),
+                        rs.getString("user_id"), rs.getString("combat_status"), rs.getString("status"),
+                        rs.getObject("turn_order", Integer.class)),
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE);
         if (rows.isEmpty()) {
             return List.of();
@@ -256,6 +261,7 @@ public class CampaignBoardService {
             views.add(new CampaignBoardDtos.CharacterView(
                     row.campaignCharacterId(), row.characterId(), row.characterName(),
                     row.characterKind(), row.ownerUserId(), row.combatStatus(), row.status(),
+                    row.turnOrder(),
                     position == null ? null : position.rowNo(),
                     position == null ? null : position.colNo(),
                     stamina.current(), stamina.cap()));
@@ -339,7 +345,8 @@ public class CampaignBoardService {
 
     // ---------- 内部取值对象 ----------
 
-    private record CampaignRow(String campaignId, String campaignName, String shopId, String status) {
+    private record CampaignRow(String campaignId, String campaignName, String shopId, String status,
+                               Integer roundNo) {
     }
 
     private record ChapterRef(String chapterId, String chapterName) {
@@ -352,7 +359,8 @@ public class CampaignBoardService {
     }
 
     private record CharacterRow(String campaignCharacterId, String characterId, String characterName,
-                                String characterKind, String ownerUserId, String combatStatus, String status) {
+                                String characterKind, String ownerUserId, String combatStatus, String status,
+                                Integer turnOrder) {
     }
 
     private record ParticipantRow(String participantId, String campaignCharacterId, String characterId,

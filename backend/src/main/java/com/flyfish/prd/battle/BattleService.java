@@ -198,6 +198,8 @@ public class BattleService {
     private static final String STATUS_ENABLED = "ENABLED";
     /** 字典 `POSITION_STATUS` 的「在图中」。 */
     private static final String POSITION_ON_MAP = "ON_MAP";
+    /** 字典 `SESSION_STATUS` 的「已结束」：只由已结束场次写进度章节（契约 §54.5 / §57.4）。 */
+    private static final String SESSION_FINISHED = "FINISHED";
     /** 字典 `MAP_BUILDING_STATUS` 的「生效落位」= 完好 ∪ 已摧毁。 */
     private static final List<String> ACTIVE_PLACEMENT_STATUSES = List.of("INTACT", "DESTROYED");
 
@@ -446,6 +448,11 @@ public class BattleService {
                 entity.setInitiativeOrder(i + 1);
                 entity.setUpdatedAt(now);
             }
+            // 批次 52（契约 §57.5）：结算先手后把顺序**同事务同步**进战役层行动顺序
+            // （`T_CAMPAIGN_CHARACTER.turn_order`，同参战者、同值）。回合真源在战役层，
+            // 战斗层的 `initiative_order` 只是战斗内展示；两处必须同值，否则「谁先动」有两个答案。
+            jdbc.update("update public.t_campaign_character set turn_order = ?, updated_at = ?"
+                    + " where campaign_character_id = ?", i + 1, now, rows.get(i).campaignCharacterId());
         }
         // 顺序由 JPA 脏检查落库，而下面的视图装配走的是 JDBC 直读**同一个事务**——
         // 不先 flush，读回来的仍是旧值（`initiative_order` 会显示成 null）。
@@ -1279,28 +1286,6 @@ public class BattleService {
     }
 
     /**
-     * 行动流水（批次 49 / 契约 §54.4 第一行）：本战斗的全部行动记录，按 `created_at` 升序；
-     * `roundNo` 可选过滤。
-     *
-     * 可见性与 `GET /battles/{id}` **同一份**（战斗可见者：本战役店家 ∪ 在团成员 → 否则 `40412`，
-     * 别的店家 `40302`）——读口子不新增权限口径。
-     *
-     * 排序用 `created_at, action_id`：同一事务里多条行动的 `created_at` 可能相同，
-     * 补 `action_id` 才能保证「重放两次拿到的顺序一致」（与增益列表同一条做法）。
-     */
-    @Transactional(readOnly = true)
-    public List<BattleDtos.BattleActionView> listActions(String battleId, String viewerId, Integer roundNo) {
-        BattleEntity battle = requireBattleReadable(battleId, viewerId);   // 40412 / 40302
-        String sql = "select * from public.t_campaign_action where battle_id = ?"
-                + (roundNo == null ? "" : " and round_no = ?")
-                + " order by created_at, action_id";
-        Object[] args = roundNo == null
-                ? new Object[] {battle.getBattleId()}
-                : new Object[] {battle.getBattleId(), roundNo};
-        return jdbc.query(sql, (rs, rowNum) -> BattleDtos.BattleActionView.of(mapActionRow(rs)), args);
-    }
-
-    /**
      * 把一行 `T_CAMPAIGN_ACTION` 读回实体（只为复用 {@link BattleDtos.BattleActionView#of}：
      * 视图装配只有一处，读端和写端不会因为漏一列而分叉）。
      */
@@ -1386,6 +1371,10 @@ public class BattleService {
         LocalDateTime now = LocalDateTime.now();
         battle.setRoundNo((battle.getRoundNo() == null ? 1 : battle.getRoundNo()) + 1);
         battle.setUpdatedAt(now);
+        // 批次 52（契约 §57.3 / §57.5）：回合随战役层推进——`T_CAMPAIGN.round_no` 是回合号的唯一真源，
+        // 战斗内推进时必须**同事务**把它抬到同一个值，否则桌面（读战役层）与战斗页（读战斗层）看到两个回合号。
+        jdbc.update("update public.t_campaign set round_no = ?, updated_at = ? where campaign_id = ?",
+                battle.getRoundNo(), now, battle.getCampaignId());
         for (ParticipantRef participant : participantsOf(battleId)) {
             // 体力：唯一实现（Lead 裁定 Q2）
             staminaStore.refill(participant.characterId());
@@ -1417,6 +1406,634 @@ public class BattleService {
                         + "   where p.battle_id = ?)",
                 CharacterStates.EXPIRED, CharacterStates.ACTIVE, now,
                 CharacterStates.ACTIVE, battleId);
+    }
+
+    // ==================== 战役层回合（批次 52 / 契约 §57.3 读口） ====================
+
+    /**
+     * 战役层回合号（`T_CAMPAIGN.round_no`，空按 1 读）——回合号的**唯一真源**（契约 §57.2）。
+     *
+     * 桌面与行动端点都读这一个方法；`T_BATTLE.round_no` 只是战斗内展示字段（§57.5）。
+     */
+    public int campaignRoundNo(String campaignId) {
+        Integer roundNo = jdbc.queryForObject(
+                "select round_no from public.t_campaign where campaign_id = ?", Integer.class, campaignId);
+        return roundNo == null ? 1 : roundNo;
+    }
+
+    /**
+     * 战役层「当前行动者」（契约 §57.3）：本战役**在用** + **可战斗** + `turn_order` 非空者，
+     * 按 `turn_order` 升序取**本回合尚无 `END_TURN` 记录**的第一个。
+     *
+     * 返回 `null` 有两种语义，调用方必须区分（与战斗层 {@link #currentActor} 同一条约定）：
+     * 1. `turn_order` 全为空（先手未结算）→ **不强制顺序**（沿用 §54.13 边界）；
+     * 2. 全员本回合都已结束回合 → 该推进回合了。
+     */
+    public String currentActorCampaignCharacterId(String campaignId) {
+        List<CampaignActorRow> candidates = campaignActors(campaignId);
+        if (candidates.isEmpty()) {
+            return null;
+        }
+        Set<String> ended = campaignEndedActorIds(campaignId, campaignRoundNo(campaignId));
+        for (CampaignActorRow candidate : candidates) {
+            if (CombatStatuses.UNFIGHTABLE.equals(candidate.combatStatus())) {
+                continue;   // 不可战斗者本回合不能行动，也不该堵住后位
+            }
+            if (!ended.contains(candidate.campaignCharacterId())) {
+                return candidate.campaignCharacterId();
+            }
+        }
+        return null;
+    }
+
+    /** 本回合已显式「结束回合」的战役角色卡（`T_CAMPAIGN_ACTION`，战役 + 回合过滤）。 */
+    private Set<String> campaignEndedActorIds(String campaignId, int roundNo) {
+        return new LinkedHashSet<>(jdbc.queryForList(
+                "select distinct actor_campaign_character_id from public.t_campaign_action"
+                        + " where campaign_id = ? and round_no = ? and action_type = ?",
+                String.class, campaignId, roundNo, BattleActionTypes.END_TURN));
+    }
+
+    /**
+     * 回合顺序候选集：`status = 在用` 且 `turn_order` 非空的战役角色卡，按 `turn_order` 升序；
+     * 同值兜底用创建时间 + 主键（确定性，与先手结算同一条做法）。
+     */
+    private List<CampaignActorRow> campaignActors(String campaignId) {
+        return jdbc.query(
+                "select campaign_character_id, character_id, combat_status, turn_order"
+                        + " from public.t_campaign_character"
+                        + " where campaign_id = ? and status = ? and turn_order is not null"
+                        + " order by turn_order, created_at, campaign_character_id",
+                (rs, rowNum) -> new CampaignActorRow(
+                        rs.getString("campaign_character_id"), rs.getString("character_id"),
+                        rs.getString("combat_status"), rs.getObject("turn_order", Integer.class)),
+                campaignId, CAMPAIGN_CHARACTER_ACTIVE);
+    }
+
+    // ==================== 战役层行动端点（批次 52 / 契约 §57.4） ====================
+
+    /**
+     * 战役层执行一次行动（`POST /api/campaigns/{campaignId}/actions`，契约 §57.4）。
+     *
+     * 判定顺序（§57.4）：战役可见（`40411` / `40302`）→ 行动者是本战役在用角色卡（`40414`）
+     * → 操作者是否有权操作这张卡（`40302`）→（战斗内额外）`40935` / `40936` / `40916`
+     * → 是否当前行动者（`40948`）。战斗内动作由**服务端**按「该战役进行中的战斗」判定，
+     * 请求体带了 `battleId` 就只校验它确实是那一场（否则 `40000`）。
+     */
+    @Transactional
+    public BattleDtos.BattleActionView executeCampaignAction(
+            String campaignId, String viewerId, BattleDtos.BattleActionRequest request) {
+        CampaignRef campaign = requireCampaign(campaignId);                     // 40411
+        requireCampaignReadable(campaign, viewerId);                            // 40302 / 40411
+        String actionType = request.actionType() == null ? "" : request.actionType().trim();
+        if (!BattleActionTypes.ALL.contains(actionType)) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "actionType 只接受 " + BattleActionTypes.ALL + "，收到 " + request.actionType());
+        }
+        aiPendingGuard.requireClear(campaignId, null);                          // 40942
+
+        CampaignCharacterRef actor = findCampaignCharacter(request.actorCampaignCharacterId());
+        if (actor == null || !campaignId.equals(actor.campaignId())
+                || !CAMPAIGN_CHARACTER_ACTIVE.equals(actor.status())) {
+            throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);     // 40414
+        }
+        requireCampaignActionPermission(campaign, viewerId, actor, Boolean.TRUE.equals(request.hosting()));
+
+        String battleId = ongoingBattleId(campaignId);
+        String requestedBattleId = request.battleId();
+        if (requestedBattleId != null && !requestedBattleId.isBlank()
+                && !requestedBattleId.equals(battleId)) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "battleId 不是本战役进行中的战斗");  // 40000
+        }
+
+        // 战斗内：行动者就是这一场的参战者 → 战斗语义（命中 / 伤害需要它）
+        if (battleId != null && findParticipant(battleId, actor.campaignCharacterId()) != null) {
+            BattleEntity battle = requireBattle(battleId);
+            requireOngoing(battle);                                            // 40917
+            ParticipantRef participant = requireParticipant(battleId, actor.campaignCharacterId());
+            requireActable(participant, battle);                                // 40935 / 40936
+            requireFightable(participant);                                      // 40916
+            requireCampaignCurrentActor(campaignId, actor.campaignCharacterId()); // 40948
+            BattleDtos.BattleActionView view = switch (actionType) {
+                case BattleActionTypes.MOVE -> move(battle, participant, request);
+                case BattleActionTypes.SKILL_DAMAGE -> skillDamage(battle, participant, request);
+                case BattleActionTypes.WEAPON_DAMAGE -> weaponDamage(battle, participant, request);
+                case BattleActionTypes.ITEM_USE -> itemUse(battle, participant, request);
+                case BattleActionTypes.SKILL_CAST -> skillCast(battle, participant, request);
+                case BattleActionTypes.SAY -> say(battle, participant, request);
+                case BattleActionTypes.END_TURN -> endTurn(battle, participant);
+                default -> throw new BizException(ErrorCode.PARAM_INVALID,
+                        "actionType 只接受 " + BattleActionTypes.ALL + "，收到 " + actionType);
+            };
+            if (BattleActionTypes.SKILL_DAMAGE.equals(actionType)
+                    || BattleActionTypes.WEAPON_DAMAGE.equals(actionType)) {
+                tryAutoFinish(battle, viewerId);                                // §38.6 / §44.3
+            }
+            maybeAdvanceCampaignRound(campaignId);
+            return view;
+        }
+
+        // 无进行中的战斗（或行动者不在这一场里）：动作落在战役层，`battle_id` 落 `null`
+        requireCampaignCurrentActor(campaignId, actor.campaignCharacterId());   // 40948
+        CampaignActionContext context = campaignActionContext(campaignId);
+        BattleDtos.BattleActionView view = switch (actionType) {
+            case BattleActionTypes.MOVE -> campaignMove(context, actor, request);
+            case BattleActionTypes.SKILL_DAMAGE -> campaignSkillDamage(context, actor, request);
+            case BattleActionTypes.WEAPON_DAMAGE -> campaignWeaponDamage(context, actor, request);
+            case BattleActionTypes.ITEM_USE -> campaignItemUse(context, actor, request, viewerId);
+            case BattleActionTypes.SKILL_CAST -> campaignSkillCast(context, actor, request, viewerId);
+            case BattleActionTypes.SAY -> campaignSay(context, actor, request);
+            case BattleActionTypes.END_TURN -> campaignEndTurn(context, actor);
+            default -> throw new BizException(ErrorCode.PARAM_INVALID,
+                    "actionType 只接受 " + BattleActionTypes.ALL + "，收到 " + actionType);
+        };
+        maybeAdvanceCampaignRound(campaignId);
+        return view;
+    }
+
+    /**
+     * 战役层行动流水（`GET /api/campaigns/{campaignId}/actions`，契约 §57.4 第二行）：
+     * 按 `created_at, action_id` 升序，`roundNo` 可选过滤；可见性同战役桌面。
+     */
+    @Transactional(readOnly = true)
+    public List<BattleDtos.BattleActionView> listCampaignActions(
+            String campaignId, String viewerId, Integer roundNo) {
+        CampaignRef campaign = requireCampaign(campaignId);                     // 40411
+        requireCampaignReadable(campaign, viewerId);                            // 40302 / 40411
+        String sql = "select * from public.t_campaign_action where campaign_id = ?"
+                + (roundNo == null ? "" : " and round_no = ?")
+                + " order by created_at, action_id";
+        Object[] args = roundNo == null ? new Object[] {campaignId} : new Object[] {campaignId, roundNo};
+        return jdbc.query(sql, (rs, rowNum) -> BattleDtos.BattleActionView.of(mapActionRow(rs)), args);
+    }
+
+    /**
+     * 战役层行动权限（契约 §57.4 沿用 §55.4 / §55.5）：**卡主本人**；**代打**（`hosting = true`，
+     * 本战役店家 / 管理员，写审计）；其余 `40302`。店家操作自己名下的 NPC 卡同属「卡主本人」。
+     */
+    private void requireCampaignActionPermission(CampaignRef campaign, String viewerId,
+                                                CampaignCharacterRef actor, boolean hosting) {
+        boolean isCampaignShop = campaign.shopId().equals(viewerId);
+        boolean cardOwner = actor.characterId() != null && isCardOwner(actor.characterId(), viewerId);
+        if (hosting && !cardOwner) {
+            if (isCampaignShop || Roles.ADMIN.equals(userTypeOf(viewerId))) {
+                recordCampaignHosting(campaign.campaignId(), viewerId, actor);
+                return;
+            }
+            throw new BizException(ErrorCode.NOT_OWNER, "代打只能由本战役的店家 / 管理员发起");   // 40302
+        }
+        if (cardOwner) {
+            return;
+        }
+        if (isShopOrAdmin(viewerId)) {
+            throw new BizException(ErrorCode.NOT_OWNER,
+                    "主持人只能操作自己名下的 NPC 卡；玩家的卡由玩家自己操作（或显式代打）");   // 40302
+        }
+        throw new BizException(ErrorCode.NOT_OWNER, "只能操作自己名下的角色卡");              // 40302
+    }
+
+    /** 战役层代打审计（契约 §55.5 同口径；目标 = 战役）。 */
+    private void recordCampaignHosting(String campaignId, String operatorId, CampaignCharacterRef actor) {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("campaignId", campaignId);
+        detail.put("actorCampaignCharacterId", actor.campaignCharacterId());
+        detail.put("actorOwnerUserId", cardOwnerOf(actor.characterId()));
+        operationLogService.record(operatorId, OperationLogActions.BATTLE_HOST_ACTION,
+                OperationLogActions.TARGET_CAMPAIGN, campaignId, detail);
+    }
+
+    /** 行动权（契约 §57.3）：只有**当前行动者**能发起行动；未结算 / 已全员结束时放行（不强制顺序）。 */
+    private void requireCampaignCurrentActor(String campaignId, String actorCampaignCharacterId) {
+        String current = currentActorCampaignCharacterId(campaignId);
+        if (current == null) {
+            return;     // 先手未结算（或本回合已无人可动）：不强制顺序
+        }
+        if (!current.equals(actorCampaignCharacterId)) {
+            throw new BizException(ErrorCode.NOT_YOUR_TURN,
+                    "还没轮到这个角色行动，当前是 " + current);                     // 40948
+        }
+    }
+
+    /** 本战役进行中的战斗（取最新创建的一场；没有 → `null`）。 */
+    private String ongoingBattleId(String campaignId) {
+        List<String> ids = jdbc.queryForList(
+                "select battle_id from public.t_battle where campaign_id = ? and status = ?"
+                        + " order by created_at desc, battle_id",
+                String.class, campaignId, BattleStatuses.ONGOING);
+        return ids.isEmpty() ? null : ids.get(0);
+    }
+
+    /**
+     * 无战斗动作的上下文（契约 §57.4）：回合号取战役层、地图取**最新进度章节的地图**、
+     * 掷骰种子取 `T_CAMPAIGN.random_seed`（战役层种子，§57.2）。
+     */
+    private CampaignActionContext campaignActionContext(String campaignId) {
+        int roundNo = campaignRoundNo(campaignId);
+        Integer seed = jdbc.queryForObject(
+                "select random_seed from public.t_campaign where campaign_id = ?", Integer.class, campaignId);
+        String mapId = jdbc.query(
+                "select m.map_id from public.t_session s"
+                        + " join public.t_map m on m.chapter_id = s.progress_chapter_id"
+                        + " where s.campaign_id = ? and s.status = ? and s.progress_chapter_id is not null"
+                        + " order by s.session_no desc",
+                rs -> rs.next() ? rs.getString("map_id") : null,
+                campaignId, SESSION_FINISHED);
+        return new CampaignActionContext(campaignId, roundNo, mapId, seed);
+    }
+
+    /** 无战斗动作的行（`battle_id` 落 `null`；`round_no` 是战役层回合）。 */
+    private CampaignActionEntity newCampaignAction(CampaignActionContext context, String actionType,
+                                                   String actorCampaignCharacterId, LocalDateTime now) {
+        CampaignActionEntity action = new CampaignActionEntity();
+        action.setActionId(UserService.newId());
+        action.setCampaignId(context.campaignId());
+        action.setRoundNo(context.roundNo());
+        action.setBattleId(null);
+        action.setActionType(actionType);
+        action.setActorCampaignCharacterId(actorCampaignCharacterId);
+        action.setCreatedAt(now);
+        action.setUpdatedAt(now);
+        return action;
+    }
+
+    /** 战役层行动的目标：必须是本战役**在用**角色卡，否则 `40414`。 */
+    private CampaignCharacterRef requireCampaignActorTarget(String campaignId, String targetCampaignCharacterId) {
+        CampaignCharacterRef target = findCampaignCharacter(targetCampaignCharacterId);
+        if (target == null || !campaignId.equals(target.campaignId())
+                || !CAMPAIGN_CHARACTER_ACTIVE.equals(target.status())) {
+            throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);     // 40414
+        }
+        return target;
+    }
+
+    /** 无战斗移动：地图 = 最新进度章节地图；越界 `40003` → 不可通行 `40009` → 同格 `40913` → 体力 `40915`。 */
+    private BattleDtos.BattleActionView campaignMove(CampaignActionContext context,
+                                                    CampaignCharacterRef actor,
+                                                    BattleDtos.BattleActionRequest request) {
+        Integer toRowNo = request.toRowNo();
+        Integer toColNo = request.toColNo();
+        if (toRowNo == null || toColNo == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "MOVE 必须给 toRowNo / toColNo");
+        }
+        if (context.mapId() == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "战役还没有可用的地图（最新进度章节未定），不能移动");                 // 40000
+        }
+        MapRef map = requireMap(context.mapId());                              // 40407
+        if (toRowNo < 0 || toRowNo >= map.rowCount() || toColNo < 0 || toColNo >= map.colCount()) {
+            throw new BizException(ErrorCode.CELL_COORD_OUT_OF_RANGE,
+                    "坐标 (" + toRowNo + "," + toColNo + ") 超出地图范围 "
+                            + map.rowCount() + "×" + map.colCount());          // 40003
+        }
+        CellRef targetCell = mapCell(context.mapId(), toRowNo, toColNo);
+        if (targetCell == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "目标格不在这张图的网格里");
+        }
+        if (targetCell.passable() != 1) {
+            throw new BizException(ErrorCode.TARGET_CELL_NOT_PASSABLE,
+                    "目标格 (" + toRowNo + "," + toColNo + ") 不可通行");       // 40009
+        }
+        PositionRef from = positionOf(actor.characterId(), context.mapId());
+        if (from == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "行动者在这张地图上没有「在图中」的位置记录，无法结算移动");
+        }
+        if (occupiedByOther(context.mapId(), toRowNo, toColNo, actor.characterId())) {
+            throw new BizException(ErrorCode.CELL_OCCUPIED_BY_CHARACTER,
+                    "(" + toRowNo + "," + toColNo + ") 已经有别的角色了");      // 40913
+        }
+        requireStats(actor.characterId());
+        int staminaCost = targetCell.moveCost();
+        if (!staminaStore.deduct(actor.characterId(), staminaCost)) {
+            throw new BizException(ErrorCode.STAMINA_NOT_ENOUGH,
+                    "体力点不足：进入这一格需要 " + staminaCost + " 点");        // 40915
+        }
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("update public.t_character_position set row_no = ?, col_no = ?, updated_at = ?"
+                        + " where character_id = ? and map_id = ?",
+                toRowNo, toColNo, now, actor.characterId(), context.mapId());
+        CampaignActionEntity action = newCampaignAction(
+                context, BattleActionTypes.MOVE, actor.campaignCharacterId(), now);
+        action.setFromRowNo(from.rowNo());
+        action.setFromColNo(from.colNo());
+        action.setToRowNo(toRowNo);
+        action.setToColNo(toColNo);
+        action.setStaminaCost(staminaCost);
+        actionRepository.save(action);
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    /** 无战斗技能伤害（契约 §57.4：无进行中战斗时也允许；掷骰用战役种子，`battle_id` 落 `null`）。 */
+    private BattleDtos.BattleActionView campaignSkillDamage(CampaignActionContext context,
+                                                           CampaignCharacterRef actor,
+                                                           BattleDtos.BattleActionRequest request) {
+        String targetId = request.targetCampaignCharacterId();
+        if (targetId == null || targetId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 targetCampaignCharacterId");
+        }
+        CampaignCharacterRef target = requireCampaignActorTarget(context.campaignId(), targetId);  // 40414
+        String skillId = request.skillId();
+        if (skillId == null || skillId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 skillId");
+        }
+        requireEquippedSkill(actor.characterId(), skillId);                                    // 40000
+
+        BattleModifiers modifiers = BattleModifiers.ZERO;
+        CharacterStats attackerStats = requireStats(actor.characterId());
+        CharacterStats defenderStats = requireStats(target.characterId());
+        EffectiveAttrs attacker = campaignEffectiveAttrs(actor.characterId());
+        EffectiveAttrs defender = campaignEffectiveAttrs(target.characterId());
+        CellBonus attackerCell = campaignCellBonus(context, actor.characterId());
+        CellBonus defenderCell = campaignCellBonus(context, target.characterId());
+        HitResult hit = resolveCampaignHit(context, attacker, defender, attackerCell, defenderCell);
+
+        LocalDateTime now = LocalDateTime.now();
+        CampaignActionEntity action = newCampaignAction(
+                context, BattleActionTypes.SKILL_DAMAGE, actor.campaignCharacterId(), now);
+        action.setTargetCampaignCharacterId(target.campaignCharacterId());
+        action.setSkillId(skillId);
+        action.setHitValue(hit.hitValue());
+        action.setHitRoll(hit.hitRoll());
+        action.setIsHit(hit.hit() ? 1 : 0);
+        if (hit.hit()) {
+            int damageValue = modifiers.skillBaseDamage()
+                    + modifiers.talentModifier()
+                    + modifiers.weaponModifier()
+                    + attacker.strength() + attacker.spirit()
+                    - defender.constitution() - defender.charm()
+                    - modifiers.targetDamageReduction()
+                    + attackerCell.damage() - defenderCell.targetReduction();
+            applyCampaignDamage(action, target, defenderStats, damageValue, now);
+        }
+        actionRepository.save(action);
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    /** 无战斗武器伤害（契约 §57.4；公式与战斗内一字不差，种子改战役层）。 */
+    private BattleDtos.BattleActionView campaignWeaponDamage(CampaignActionContext context,
+                                                            CampaignCharacterRef actor,
+                                                            BattleDtos.BattleActionRequest request) {
+        String targetId = request.targetCampaignCharacterId();
+        if (targetId == null || targetId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "WEAPON_DAMAGE 必须给 targetCampaignCharacterId");
+        }
+        CampaignCharacterRef target = requireCampaignActorTarget(context.campaignId(), targetId);  // 40414
+        String characterItemId = request.characterItemId();
+        WeaponRef weapon = characterItemId == null
+                ? WeaponRef.EMPTY_HAND
+                : requireHeldWeapon(actor.characterId(), characterItemId);                     // 40416 / 40000
+
+        BattleModifiers modifiers = BattleModifiers.ZERO;
+        CharacterStats attackerStats = requireStats(actor.characterId());
+        CharacterStats defenderStats = requireStats(target.characterId());
+        EffectiveAttrs attacker = campaignEffectiveAttrs(actor.characterId());
+        EffectiveAttrs defender = campaignEffectiveAttrs(target.characterId());
+        CellBonus attackerCell = campaignCellBonus(context, actor.characterId());
+        CellBonus defenderCell = campaignCellBonus(context, target.characterId());
+        HitResult hit = resolveCampaignHit(context, attacker, defender, attackerCell, defenderCell);
+
+        LocalDateTime now = LocalDateTime.now();
+        CampaignActionEntity action = newCampaignAction(
+                context, BattleActionTypes.WEAPON_DAMAGE, actor.campaignCharacterId(), now);
+        action.setTargetCampaignCharacterId(target.campaignCharacterId());
+        action.setItemId(weapon.itemId());
+        action.setHitValue(hit.hitValue());
+        action.setHitRoll(hit.hitRoll());
+        action.setIsHit(hit.hit() ? 1 : 0);
+        if (hit.hit()) {
+            int damageValue = modifiers.talentModifier()
+                    + weapon.damage()
+                    + attacker.strength() + attacker.spirit()
+                    - defender.constitution() - defender.strength()
+                    - modifiers.targetDamageReduction()
+                    + attackerCell.damage() - defenderCell.targetReduction();
+            applyCampaignDamage(action, target, defenderStats, damageValue, now);
+        }
+        actionRepository.save(action);
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    /** 命中后的扣血与「不可战斗」（与战斗内两条公式共用同一段写库口径）。 */
+    private void applyCampaignDamage(CampaignActionEntity action, CampaignCharacterRef target,
+                                     CharacterStats defenderStats, int damageValue, LocalDateTime now) {
+        int healthBefore = defenderStats.healthPoint() == null ? 0 : defenderStats.healthPoint();
+        int healthAfter = healthBefore - damageValue;
+        jdbc.update("update public.t_character set health_point = ?, updated_at = ? where character_id = ?",
+                healthAfter, now, target.characterId());
+        if (healthAfter <= 0) {
+            jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
+                            + " where campaign_character_id = ?",
+                    CombatStatuses.UNFIGHTABLE, now, target.campaignCharacterId());
+        }
+        action.setDamageValue(damageValue);
+        action.setHealthBefore(healthBefore);
+        action.setHealthAfter(healthAfter);
+    }
+
+    /** 无战斗命中判定：公式与战斗内**同一份**，只有种子与骰序改读战役层（§57.2 / §57.4）。 */
+    private HitResult resolveCampaignHit(CampaignActionContext context, EffectiveAttrs attacker,
+                                         EffectiveAttrs defender, CellBonus attackerCell, CellBonus defenderCell) {
+        int hitValue = BASE_HIT_VALUE
+                + attacker.agility() + attacker.strength() + attacker.charm()
+                - defender.agility()
+                + attackerCell.hit() - defenderCell.dodge();
+        int seed = context.seed() == null ? 0 : context.seed();
+        int rollIndex = (int) actionRepository
+                .countByCampaignIdAndBattleIdIsNullAndHitRollIsNotNull(context.campaignId()) + 1;
+        int hitRoll = BattleDice.roll(seed, rollIndex);
+        return new HitResult(hitValue, hitRoll, hitRoll <= hitValue);
+    }
+
+    /** 战役层有效属性 = 角色卡的常驻三路（天赋 / 被动技能 / 物品；无本场增益）。 */
+    private EffectiveAttrs campaignEffectiveAttrs(String characterId) {
+        EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService.residentSums(characterId);
+        return new EffectiveAttrs(resident.strength(), resident.constitution(), resident.spirit(),
+                resident.agility(), resident.charm());
+    }
+
+    /** 战役层格子加成：没有地图就没有加成（与战斗内「没位置按无加成」同一条口径）。 */
+    private CellBonus campaignCellBonus(CampaignActionContext context, String characterId) {
+        return context.mapId() == null ? CellBonus.NONE : cellBonus(characterId, context.mapId());
+    }
+
+    /** 无战斗使用物品：走批次 34 的战役内唯一实现（治疗 / 扣件 / 恢复可战斗），再写行动记录。 */
+    private BattleDtos.BattleActionView campaignItemUse(CampaignActionContext context,
+                                                       CampaignCharacterRef actor,
+                                                       BattleDtos.BattleActionRequest request,
+                                                       String viewerId) {
+        if (request.characterItemId() == null || request.characterItemId().isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "ITEM_USE 必须给 characterItemId");
+        }
+        String targetId = request.targetCampaignCharacterId();
+        if (targetId == null || targetId.isBlank()) {
+            targetId = actor.campaignCharacterId();
+        }
+        var used = itemUseService.useInCampaign(context.campaignId(), actor.campaignCharacterId(),
+                request.characterItemId(), targetId, viewerId);
+        LocalDateTime now = LocalDateTime.now();
+        CampaignActionEntity action = newCampaignAction(
+                context, BattleActionTypes.ITEM_USE, actor.campaignCharacterId(), now);
+        action.setTargetCampaignCharacterId(targetId);
+        action.setItemId(used.itemId());
+        action.setHealthBefore(used.healthBefore());
+        action.setHealthAfter(used.healthAfter());
+        actionRepository.save(action);
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    /** 无战斗施放技能：走批次 34 的战役内唯一实现（扣点 / 生成角色状态），再写行动记录。 */
+    private BattleDtos.BattleActionView campaignSkillCast(CampaignActionContext context,
+                                                         CampaignCharacterRef actor,
+                                                         BattleDtos.BattleActionRequest request,
+                                                         String viewerId) {
+        String skillId = request.skillId();
+        if (skillId == null || skillId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_CAST 必须给 skillId");
+        }
+        String targetId = request.targetCampaignCharacterId();
+        if (targetId == null || targetId.isBlank()) {
+            targetId = actor.campaignCharacterId();
+        }
+        List<String> rows = jdbc.queryForList(
+                "select character_skill_id from public.t_character_skill"
+                        + " where character_id = ? and skill_id = ? and status = ?",
+                String.class, actor.characterId(), skillId, SKILL_EQUIPPED);
+        if (rows.isEmpty()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "技能未装配，不能施放");     // 40000
+        }
+        skillCastService.castInCampaign(context.campaignId(), actor.campaignCharacterId(),
+                rows.get(0), targetId, viewerId);
+        LocalDateTime now = LocalDateTime.now();
+        CampaignActionEntity action = newCampaignAction(
+                context, BattleActionTypes.SKILL_CAST, actor.campaignCharacterId(), now);
+        action.setTargetCampaignCharacterId(targetId);
+        action.setSkillId(skillId);
+        actionRepository.save(action);
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    /** 无战斗对话（§54.6 同口径）：`sayText` trim 后 1~500；给了目标就必须同战役且邻格。 */
+    private BattleDtos.BattleActionView campaignSay(CampaignActionContext context,
+                                                   CampaignCharacterRef actor,
+                                                   BattleDtos.BattleActionRequest request) {
+        String sayText = requireText(request.sayText(), "sayText");                            // 40000
+        if (sayText.length() > MAX_SAY_TEXT) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "sayText trim 后必须在 1 ~ " + MAX_SAY_TEXT + " 之间，收到 " + sayText.length() + " 字");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        CampaignActionEntity action = newCampaignAction(
+                context, BattleActionTypes.SAY, actor.campaignCharacterId(), now);
+        action.setSayText(sayText);
+        String targetId = request.targetCampaignCharacterId();
+        if (targetId != null && !targetId.isBlank()) {
+            CampaignCharacterRef target = requireCampaignActorTarget(context.campaignId(), targetId);  // 40414
+            requireCampaignAdjacent(context, actor, target);                                        // 40949
+            action.setTargetCampaignCharacterId(target.campaignCharacterId());
+        }
+        actionRepository.save(action);
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    /** 战役层邻格校验：任一方没有这张图的位置 → 放行（与战斗内 §54.7 同一口径）。 */
+    private void requireCampaignAdjacent(CampaignActionContext context, CampaignCharacterRef actor,
+                                         CampaignCharacterRef target) {
+        if (context.mapId() == null) {
+            return;
+        }
+        PositionRef from = positionOf(actor.characterId(), context.mapId());
+        PositionRef to = positionOf(target.characterId(), context.mapId());
+        if (from == null || to == null) {
+            return;
+        }
+        int distance = Math.abs(from.rowNo() - to.rowNo()) + Math.abs(from.colNo() - to.colNo());
+        if (distance != 1) {
+            throw new BizException(ErrorCode.TARGET_NOT_ADJACENT,
+                    "目标必须是邻格（曼哈顿距离 1），实际距离 " + distance);               // 40949
+        }
+    }
+
+    /** 无战斗结束回合：只写一条 `END_TURN`，不消耗任何资源。 */
+    private BattleDtos.BattleActionView campaignEndTurn(CampaignActionContext context,
+                                                       CampaignCharacterRef actor) {
+        LocalDateTime now = LocalDateTime.now();
+        CampaignActionEntity action = newCampaignAction(
+                context, BattleActionTypes.END_TURN, actor.campaignCharacterId(), now);
+        actionRepository.save(action);
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    /** 战役层自动推进：`turn_order` 已有结算且全员结束回合 → 同事务 `round_no + 1`（§57.3）。 */
+    private void maybeAdvanceCampaignRound(String campaignId) {
+        if (!campaignTurnResolved(campaignId)) {
+            return;     // 未结算先手 → 不强制顺序、也不自动推进（§54.13 边界沿用）
+        }
+        actionRepository.flush();
+        if (currentActorCampaignCharacterId(campaignId) != null) {
+            return;
+        }
+        boolean anyActable = campaignActors(campaignId).stream()
+                .anyMatch(row -> !CombatStatuses.UNFIGHTABLE.equals(row.combatStatus()));
+        if (!anyActable) {
+            return;     // 没有人在战：不该推进
+        }
+        advanceCampaignRound(campaignId);
+    }
+
+    /** 本战役有没有任何角色卡结算过战役层行动顺序。 */
+    private boolean campaignTurnResolved(String campaignId) {
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_character"
+                        + " where campaign_id = ? and turn_order is not null",
+                Integer.class, campaignId);
+        return count != null && count > 0;
+    }
+
+    /**
+     * 战役层回合推进（契约 §57.3）：`T_CAMPAIGN.round_no + 1`（同事务把进行中战斗的展示回合同步）、
+     * 回满体力与职业点、递减增益与角色状态。
+     */
+    private void advanceCampaignRound(String campaignId) {
+        LocalDateTime now = LocalDateTime.now();
+        int next = campaignRoundNo(campaignId) + 1;
+        jdbc.update("update public.t_campaign set round_no = ?, updated_at = ? where campaign_id = ?",
+                next, now, campaignId);
+        jdbc.update("update public.t_battle set round_no = ?, updated_at = ?"
+                        + " where campaign_id = ? and status = ?",
+                next, now, campaignId, BattleStatuses.ONGOING);
+        List<CampaignActorRow> actors = jdbc.query(
+                "select campaign_character_id, character_id, combat_status, turn_order"
+                        + " from public.t_campaign_character where campaign_id = ? and status = ?",
+                (rs, rowNum) -> new CampaignActorRow(
+                        rs.getString("campaign_character_id"), rs.getString("character_id"),
+                        rs.getString("combat_status"), rs.getObject("turn_order", Integer.class)),
+                campaignId, CAMPAIGN_CHARACTER_ACTIVE);
+        for (CampaignActorRow actor : actors) {
+            if (actor.characterId() == null) {
+                continue;
+            }
+            staminaStore.refill(actor.characterId());
+            CharacterStats stats = statsOf(actor.characterId());
+            if (stats != null) {
+                jdbc.update("update public.t_character set profession_point = ?, updated_at = ?"
+                        + " where character_id = ?", professionCap(stats), now, actor.characterId());
+            }
+        }
+        jdbc.update("update public.t_battle_buff set remaining_rounds ="
+                        + " case when remaining_rounds > 0 then remaining_rounds - 1 else 0 end,"
+                        + " updated_at = ? where battle_id in"
+                        + " (select battle_id from public.t_battle where campaign_id = ?)",
+                now, campaignId);
+        jdbc.update("update public.t_character_state set"
+                        + " remaining_rounds = case when coalesce(remaining_rounds, 0) > 0"
+                        + "   then remaining_rounds - 1 else 0 end,"
+                        + " status = case when coalesce(remaining_rounds, 0) <= 1 then ? else ? end,"
+                        + " updated_at = ?"
+                        + " where status = ? and character_id in ("
+                        + "   select character_id from public.t_campaign_character where campaign_id = ?)",
+                CharacterStates.EXPIRED, CharacterStates.ACTIVE, now,
+                CharacterStates.ACTIVE, campaignId);
     }
 
     /**
@@ -2421,6 +3038,15 @@ public class BattleService {
     // ==================== 内部取值对象 ====================
 
     private record CampaignRef(String campaignId, String shopId, String scenarioId) {
+    }
+
+    /** 战役层回合候选（批次 52 / 契约 §57.3）：战役角色卡 + 可战斗状态 + 行动顺序。 */
+    private record CampaignActorRow(String campaignCharacterId, String characterId,
+                                    String combatStatus, Integer turnOrder) {
+    }
+
+    /** 无战斗动作的上下文（批次 52 / 契约 §57.4）：战役 + 回合 + 最新进度章节地图 + 战役种子。 */
+    private record CampaignActionContext(String campaignId, int roundNo, String mapId, Integer seed) {
     }
 
     private record CampaignCharacterRef(String campaignCharacterId, String campaignId, String characterId,

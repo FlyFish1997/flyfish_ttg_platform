@@ -12,4 +12,7 @@ public interface CampaignActionRepository extends JpaRepository<CampaignActionEn
 
     /** 这场战斗里已经落了骰值的行动条数——即下一次掷骰的序号减一。 */
     long countByBattleIdAndHitRollIsNotNull(String battleId);
+
+    /** 这场**战役**里无战斗（`battle_id` 为空）且已落骰值的行动条数（批次 52 / §57.4：战役层掷骰序号）。 */
+    long countByCampaignIdAndBattleIdIsNullAndHitRollIsNotNull(String campaignId);
 }

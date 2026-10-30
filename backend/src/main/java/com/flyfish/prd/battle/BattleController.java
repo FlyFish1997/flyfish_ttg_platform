@@ -24,7 +24,6 @@ import java.util.List;
  * | POST | `/api/campaigns/{campaignId}/battles` | 该战役的店家 / 管理员 |
  * | GET | `/api/campaigns/{campaignId}/battles` | 该战役的店家 / 管理员 / 参战玩家 |
  * | GET | `/api/battles/{battleId}` | 同上 |
- * | GET | `/api/battles/{battleId}/actions` | **战斗可见者**（批次 49 / §54.4：按战斗可见性判） |
  * | POST | `/api/battles/{battleId}/participants` | 该战役的店家 / 管理员 |
  * | POST | `/api/battles/{battleId}/initiative` | 同上 |
  * | POST | `/api/battles/{battleId}/actions` | **该战役店家 / 管理员，或行动者那张卡的卡主**（批次 49 / §54.8） |
@@ -109,24 +108,15 @@ public class BattleController {
     }
 
     /**
-     * 行动流水（批次 49 / 契约 §54.4）：按 `created_at` 升序；`?roundNo=` 可选过滤。
-     *
-     * 可见性同 {@link #detail}：**只要求登录**，"能不能看"由服务层按战斗可见性判
-     * （不可见 `40412`、别的店家 `40302`）——读口子不新增权限口径。
-     */
-    @GetMapping("/battles/{battleId}/actions")
-    public ApiResponse<List<BattleDtos.BattleActionView>> listActions(
-            @PathVariable String battleId,
-            @RequestParam(required = false) Integer roundNo) {
-        return ApiResponse.ok(battleService.listActions(battleId, CurrentUser.id(), roundNo));
-    }
-
-    /**
      * 执行一次行动：移动 / 技能伤害 / 武器伤害 / 使用物品 / 施放技能 / 对话（批次 49 / §54.6）。
      *
      * 权限（批次 49 / 契约 §54.8）：**店家 / 管理员，或行动者那张卡的卡主**——
      * 所以这里只要求登录，归属判定在服务层（{@code requireActionPermission}，越权 → `40302`）。
      * 严格回合的行动权（非当前行动者 → `40948`）同样在服务层判。
+     *
+     * 批次 52（契约 §57.4）起**回合与行动的正摆在战役层**（`/api/campaigns/{campaignId}/actions`，
+     * 见 {@link CampaignActionController}）；本端点保留给战斗内的既有调用方与既有判据，
+     * 语义与错误码一字未改。行动流水读口改到战役层（§57.4 末行：删 `GET /battles/{id}/actions`）。
      */
     @PostMapping("/battles/{battleId}/actions")
     @PreAuthorize("isAuthenticated()")

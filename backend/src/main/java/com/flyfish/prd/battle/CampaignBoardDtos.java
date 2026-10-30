@@ -37,6 +37,10 @@ public final class CampaignBoardDtos {
             String campaignId,
             String campaignName,
             String status,
+            /** 战役层回合号（`T_CAMPAIGN.round_no`，批次 52 / 契约 §57.6；回合号的唯一真源）。 */
+            Integer roundNo,
+            /** 战役层当前行动者（战役角色卡 ID）；未结算先手或全员已结束回合时为 `null`（§57.3）。 */
+            String currentActorCampaignCharacterId,
             String progressChapterId,
             String progressChapterName,
             // ---- 地图（最新进度章节的地图；该章无图 → 五项全 null）----
@@ -98,6 +102,8 @@ public final class CampaignBoardDtos {
             String ownerUserId,
             String combatStatus,
             String status,
+            /** 战役层行动顺序（`T_CAMPAIGN_CHARACTER.turn_order`，批次 52 / 契约 §57.6）；未结算为 `null`。 */
+            Integer turnOrder,
             Integer rowNo,
             Integer colNo,
             /** 当前体力点（`T_CHARACTER.stamina_point` 经 {@code CharacterStaminaStore} 读；卡不存在为 `null`）。 */
