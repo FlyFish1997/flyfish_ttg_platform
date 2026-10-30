@@ -759,6 +759,11 @@ export interface CampaignBoardCharacterView {
   staminaPoint?: number | null
   /** 体力上限（同上，可空）。 */
   maxStaminaPoint?: number | null
+  /**
+   * **战役层行动顺序**（契约 **§57.6**，批次 52）：`1` 最小、先行动；`null` = 未结算。
+   * 与 `T_BATTLE_PARTICIPANT.initiative_order` 同语义，结算先手时同步写入。
+   */
+  turnOrder?: number | null
 }
 
 /** 进行中战斗的一个**参战者**（位置由后端拼好，前端不再 join 位置表）。 */
@@ -821,6 +826,16 @@ export interface CampaignBoardView {
   buildings: CampaignBoardBuildingView[]
   characters: CampaignBoardCharacterView[]
   battle: CampaignBoardBattleView | null
+  /**
+   * **战役层回合号**（契约 **§57.6**，批次 52）：回合的唯一真源，从 1 起。
+   * 无论有没有进行中的战斗都照常显示「第 N 回合」。
+   */
+  roundNo: number | null
+  /**
+   * **战役层当前行动者**（契约 **§57.6**，批次 52）：本战役「在用 + 可战斗 + 已结算先手」里
+   * 本回合尚无 `END_TURN` 记录的第一个（`campaignCharacterId`）。先手未结算时可能为 `null`。
+   */
+  currentActorCampaignCharacterId: string | null
 }
 
 // ---------- 地图 ----------
@@ -1714,6 +1729,40 @@ export interface BattleActionView {
    * **对话内容**（契约 **§54.6**，批次 49）：只有 `SAY` 行动有值（trim 后 1~500 字）；
    * 其它行动一律 `null`（不要当空串显示）。
    */
+  sayText: string | null
+  createdAt: string | null
+}
+
+/**
+ * **战役层行动记录**（契约 **§57.4**，批次 52）：`T_CAMPAIGN_ACTION` 是唯一写入口，
+ * 无论有没有进行中的战斗都记录到战役层。字段形状与 `BattleActionView` 同构，
+ * 差别在 `battleId` 可空（无战斗动作不填）与 `roundNo` 是战役层回合号。
+ */
+export interface CampaignActionView {
+  actionId: string
+  campaignId: string
+  /** 战役层回合号。 */
+  roundNo: number | null
+  /** 战斗内动作才填（命中 / 伤害计算需要它）；无战斗动作为 `null`。 */
+  battleId: string | null
+  actionType: string
+  /** 行动者（战役角色卡）。 */
+  actorCampaignCharacterId: string
+  /** 目标（可空）。 */
+  targetCampaignCharacterId: string | null
+  fromRowNo: number | null
+  fromColNo: number | null
+  toRowNo: number | null
+  toColNo: number | null
+  staminaCost: number | null
+  skillId: string | null
+  itemId: string | null
+  hitValue: number | null
+  hitRoll: number | null
+  isHit: number | null
+  damageValue: number | null
+  healthBefore: number | null
+  healthAfter: number | null
   sayText: string | null
   createdAt: string | null
 }

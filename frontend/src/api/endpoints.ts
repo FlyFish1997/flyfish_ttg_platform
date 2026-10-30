@@ -20,6 +20,7 @@ import type {
   BuildingDetailView,
   BuildingShareView,
   BuildingView,
+  CampaignActionView,
   CampaignBoardView,
   CampaignCharacterView,
   CampaignHistoryView,
@@ -684,6 +685,39 @@ export const campaignApi = {
 
   finish: (campaignId: string) => http.post<CampaignView>(`/api/campaigns/${campaignId}/finish`),
   cancel: (campaignId: string) => http.post<CampaignView>(`/api/campaigns/${campaignId}/cancel`),
+
+  /**
+   * **战役层行动**（契约 **§57.4**，批次 52）：`POST /api/campaigns/{campaignId}/actions`。
+   *
+   * 无论有没有进行中的战斗都发到这里（回合真源是战役层）。请求体沿用 `BattleActionRequest` 形状，
+   * 多一个可选 `battleId`——战斗内动作由服务端按「该战役进行中的战斗」判定，**不信任请求体**；
+   * 无进行中战斗时不传 `battleId`（此时没有 battleId 可用）。
+   */
+  act: (
+    campaignId: string,
+    body: {
+      actionType: 'MOVE' | 'SKILL_DAMAGE' | 'ITEM_USE' | 'SKILL_CAST' | 'WEAPON_DAMAGE' | 'SAY' | 'END_TURN'
+      actorCampaignCharacterId: string
+      /** 战斗内动作可选传；服务端按该战役进行中的战斗校验（给了必须是本场，否则 40000）。 */
+      battleId?: string
+      toRowNo?: number
+      toColNo?: number
+      targetCampaignCharacterId?: string
+      skillId?: string
+      characterItemId?: string
+      sayText?: string
+      hosting?: boolean
+    }
+  ) => http.post<CampaignActionView>(`/api/campaigns/${campaignId}/actions`, body),
+
+  /**
+   * **战役层行动流水**（契约 **§57.4**，批次 52）：`GET /api/campaigns/{campaignId}/actions`。
+   * 按 `created_at` 升序，可选 `?roundNo=`。
+   */
+  actions: (campaignId: string, roundNo?: number) =>
+    http.get<CampaignActionView[]>(
+      `/api/campaigns/${campaignId}/actions${roundNo === undefined ? '' : `?roundNo=${roundNo}`}`
+    ),
 
   // ---------- 店家侧：成员（拉人只能店家拉）----------
   members: (campaignId: string) => http.get<CampaignMemberView[]>(`/api/campaigns/${campaignId}/members`),

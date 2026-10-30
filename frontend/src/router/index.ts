@@ -203,14 +203,6 @@ const routes: RouteRecordRaw[] = [
         props: true,
         meta: { shopOnly: true }
       },
-      // 战斗控制台（契约 §16）：建战斗 / 加参战者 / 先手 / 移动 / 下一回合 / 结束（写接口店家专属）
-      {
-        path: 'campaigns/:campaignId/battles',
-        name: 'campaign-battles',
-        component: () => import('../views/campaign/shop/CampaignBattlesView.vue'),
-        props: true,
-        meta: { shopOnly: true }
-      },
       // AI 待审队列（契约 §46.8，批次 39 · D28）：托管配置 / 决策详情 / 通过 / 打回 / 代打 / 恢复 / 回滚；
       // 异议是玩家动作，本页只显示。**店家 / 管理员专属**（玩家敲 URL 被守卫挡回自己首页）。
       {

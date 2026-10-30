@@ -545,8 +545,19 @@ async function apiProbe(pageRef, path, method, body) {
   )
 }
 
+/**
+ * 批次 52（§57.7）：战斗台独立页已删，六个主持动作并入战役桌面「主持」区。
+ * 本辅助进 `/campaigns/:id`（战役桌面）→ 打开「主持」页签 → 等主持面板出现。
+ */
+async function b52OpenHostPanel(campaignId) {
+  await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
+  await page.getByRole('tab', { name: '主持' }).click()
+  await page.locator('[data-testid="board-host-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+}
+
 // ---- 判据 1：两个新入口 + 两页可打开 ----
-await check('批次11：战役详情有「战役角色卡」「战斗」两个入口，两页都能打开且无异常', async () => {
+await check('批次11：战役详情有「战役角色卡」入口且角色卡页能打开，战役桌面主持区（board-host-*）可见且无异常', async () => {
   await ensureShopSession()
   const before = pageErrors.length
 
@@ -555,9 +566,11 @@ await check('批次11：战役详情有「战役角色卡」「战斗」两个�
   must(!!e2eCampaignId, `没从战役详情页 URL 拿到 campaignId：${page.url()}`)
 
   const entryChars = page.locator('[data-testid="enter-campaign-characters"]')
-  const entryBattles = page.locator('[data-testid="enter-campaign-battles"]')
   must((await entryChars.innerText()).includes('战役角色卡'), '入口按钮文案应是「战役角色卡」')
-  must((await entryBattles.innerText()).includes('战斗'), '入口按钮文案应是「战斗」')
+  must(
+    (await page.locator('[data-testid="enter-campaign-battles"]').count()) === 0,
+    '战役详情不该再有「战斗」独立入口按钮（战斗台已删，§57.7 第 5 点）'
+  )
 
   await entryChars.click()
   await page.waitForURL(/\/campaigns\/[^/]+\/characters$/, { timeout: 15000 })
@@ -568,15 +581,16 @@ await check('批次11：战役详情有「战役角色卡」「战斗」两个�
   )
   await page.screenshot({ path: path.join(OUT, '11-campaign-characters-page.png') })
 
-  await page.goto(`${BASE}/campaigns/${e2eCampaignId}`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('[data-testid="enter-campaign-battles"]', { timeout: 15000 })
-  await page.locator('[data-testid="enter-campaign-battles"]').click()
-  await page.waitForURL(/\/campaigns\/[^/]+\/battles$/, { timeout: 15000 })
-  await page.waitForSelector('[data-testid="bt-table"]', { timeout: 15000 })
+  // 战役桌面 → 打开「主持」页签 → 主持区可见（§57.7 第 2 点）
+  await b52OpenHostPanel(e2eCampaignId)
+  must(
+    await page.locator('[data-testid="board-host-create"]').isVisible(),
+    '桌面主持区应有「建战斗」入口（board-host-create）'
+  )
 
   const fresh = pageErrors.slice(before)
   must(fresh.length === 0, `两个新页抛了未捕获异常：${fresh.join(' | ')}`)
-  await page.screenshot({ path: path.join(OUT, '11-campaign-battles-page.png') })
+  await page.screenshot({ path: path.join(OUT, '11-campaign-host-panel.png') })
 })
 
 /**

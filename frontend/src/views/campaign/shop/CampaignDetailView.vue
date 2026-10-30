@@ -39,8 +39,8 @@ import StaffWarehouseDialog from '../../../components/warehouse/StaffWarehouseDi
  *    这场还没记的人 `status = null`（前端显示"未记录"）。
  * 7. **32 位 `user_id` 展示（批次 21 · §28.4 / D36）**：成员列表与拉人选人下拉里，昵称下方灰色小字
  *    显示响应里的 `userId`（点击复制）；**不拿登录名 / 昵称替代**。
- * 8. **入口保留**（批次 49）：`enter-campaign-characters` / `enter-campaign-battles` 两个
- *    `data-testid` **必须留在本页**（批次 11 的冒烟判据按它们点进角色卡页与战斗页）；
+ * 8. **入口保留**（批次 49 / 52）：`enter-campaign-characters` 保留在本页（批次 11 冒烟判据按它点进角色卡页）；
+ *    `enter-campaign-battles` 已随战斗台独立页删除（批次 52 · §57.7），战斗主持动作并入战役桌面「主持」区；
  *    批次 49 起再加一个回桌面的入口（`back-to-campaign-board`）。
  */
 const route = useRoute()
@@ -791,9 +791,7 @@ watch(
             >
               战役角色卡
             </el-button>
-            <el-button data-testid="enter-campaign-battles" @click="router.push(`/campaigns/${campaignId}/battles`)">
-              战斗
-            </el-button>
+            <!-- 批次 52（§57.7）：战斗台独立页已删，战斗主持动作并入战役桌面「主持」区 -->
             <!-- 批次 39（契约 §46.8 / D28）：AI 待审队列 + 托管配置 -->
             <el-button data-testid="campaign-ai-review" @click="router.push(`/campaigns/${campaignId}/ai-review`)">
               待审队列
