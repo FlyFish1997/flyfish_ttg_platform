@@ -1,0 +1,20 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CELL_TYPE_STAMINA",
+  "tableDesc": "地图格类型 → 体力消耗的基础数据（键 = 字典 MAP_CELL_TYPE 的码值；管理员维护；新建地图的格子默认按它写 move_cost；批次 55 / 契约 §59）",
+  "fields": [
+    { "name": "cell_type_stamina_id", "desc": "记录ID", "type": "字符型", "length": 32 },
+    { "name": "cell_type", "desc": "地图格类型（取字典 MAP_CELL_TYPE 的码值：FLOOR / WALL / OBSTACLE / WATER / RUINS）", "type": "字符型", "length": 64 },
+    { "name": "stamina_cost", "desc": "进入该类型格子的默认体力消耗（0~99；新建地图写格子时用它填 move_cost）", "type": "整型" },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["cell_type_stamina_id"] },
+  "indexes": [
+    { "name": "uq_t_cell_type_stamina", "fields": ["cell_type"], "unique": true }
+  ]
+}

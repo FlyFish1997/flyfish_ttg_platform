@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { dict } from '../../stores/dict'
-import type { BoardCanvasBuilding, BoardCanvasCell, BoardCanvasToken } from './boardTypes'
+import type {
+  BoardCanvasBuilding,
+  BoardCanvasCell,
+  BoardCanvasToken,
+  BoardContextTarget
+} from './boardTypes'
+import type { PathStep } from '../../views/campaign/boardLogic'
 
 /**
  * 战役桌面的 **2.5D 等距 canvas**（`docs/接口契约.md` **§54.10**，批次 49）。
@@ -55,12 +61,24 @@ const props = withDefaults(
     tokens?: BoardCanvasToken[]
     /** 可达格（页面按体力 + `moveCost` 算好；**这里只负责高亮**，不算规则）。 */
     reachable?: Array<{ rowNo: number; colNo: number }>
+    /**
+     * **本次移动的路径**（批次 55 / 契约 §59.1 第 4 条）：页面用 `findPath` 算好后传进来。
+     * 第一项是起点、最后一项是目标；这里只负责高亮 + 动画（不算规则、不发请求）。
+     */
+    path?: PathStep[]
     /** 需要高亮的**目标角色**（选物品 / 技能 / 对话目标时传邻格角色）。 */
     targetCharacterIds?: string[]
     /** 请求进行中：暂时禁点（防连点重复发行动）。 */
     busy?: boolean
   }>(),
-  { buildings: () => [], tokens: () => [], reachable: () => [], targetCharacterIds: () => [], busy: false }
+  {
+    buildings: () => [],
+    tokens: () => [],
+    reachable: () => [],
+    path: () => [],
+    targetCharacterIds: () => [],
+    busy: false
+  }
 )
 
 const emit = defineEmits<{
@@ -68,6 +86,8 @@ const emit = defineEmits<{
   cellClick: [rowNo: number, colNo: number]
   /** 点了某个棋子（`campaignCharacterId`）。 */
   tokenClick: [campaignCharacterId: string]
+  /** 右键：命中棋子 / 格子（批次 55 / D80「查看详情」）。 */
+  contextMenu: [target: BoardContextTarget]
 }>()
 
 // ---------- 常量 ----------
@@ -88,6 +108,9 @@ const GRID_COLOR = 'rgba(15, 23, 42, 0.16)'
 const BLOCKED_COLOR = 'rgba(30, 41, 59, 0.55)'
 const REACHABLE_FILL = 'rgba(34, 197, 94, 0.34)'
 const REACHABLE_STROKE = 'rgba(22, 163, 74, 0.95)'
+/** 本次移动路径（批次 55）：与可达格不同色——「能走」是绿、当前这条「要走」是蓝。 */
+const PATH_FILL = 'rgba(37, 99, 235, 0.42)'
+const PATH_STROKE = 'rgba(29, 78, 216, 0.98)'
 const CURRENT_RING = '#f59e0b'
 const TARGET_RING = '#7c3aed'
 const TOKEN_NPC = '#334155'
@@ -161,6 +184,8 @@ const reachableKeys = computed(() => {
   }
   return set
 })
+
+/** 本次移动路径由页面算好传入（`props.path`，含起点）；绘制时逐格高亮 + 连成折线（批次 55）。 */
 
 const targetSet = computed(() => new Set(props.targetCharacterIds ?? []))
 
@@ -445,6 +470,40 @@ function draw(): void {
     ctx.stroke()
   }
 
+  // ---- 4b) 本次移动路径高亮（批次 55 / §59.1 第 4 条）：整条路径连成一条折线 + 逐格菱形 ----
+  const pathCellList = props.path ?? []
+  if (pathCellList.length > 0) {
+    const pathPoints = pathCellList.map((cell) => centerOf(cell.rowNo, cell.colNo))
+    // 折线：先整条描粗底，再画逐格高亮（与 3D 的蓝色格色呼应）
+    if (pathPoints.length >= 2) {
+      ctx.strokeStyle = PATH_STROKE
+      ctx.lineWidth = Math.max(2, Math.round(halfW.value / 5))
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.beginPath()
+      ctx.moveTo(pathPoints[0].x, pathPoints[0].y)
+      for (let i = 1; i < pathPoints.length; i += 1) {
+        ctx.lineTo(pathPoints[i].x, pathPoints[i].y)
+      }
+      ctx.stroke()
+      ctx.lineCap = 'butt'
+      ctx.lineJoin = 'miter'
+    }
+    ctx.fillStyle = PATH_FILL
+    ctx.beginPath()
+    for (const point of pathPoints) {
+      diamondPath(ctx, point.x, point.y)
+    }
+    ctx.fill()
+    ctx.strokeStyle = PATH_STROKE
+    ctx.lineWidth = Math.max(1.5, Math.round(halfW.value / 6))
+    ctx.beginPath()
+    for (const point of pathPoints) {
+      diamondPath(ctx, point.x, point.y)
+    }
+    ctx.stroke()
+  }
+
   // ---- 5) 移动消耗数字（halfW 够大才画，免得糊住格心） ----
   if (costLabels.length > 0) {
     ctx.fillStyle = 'rgba(15, 23, 42, 0.62)'
@@ -488,7 +547,8 @@ function draw(): void {
   // ---- 7) 棋子（按 y 升序，靠前的后画） ----
   const tokens = [...(props.tokens ?? [])].sort((a, b) => a.rowNo + a.colNo - (b.rowNo + b.colNo))
   for (const token of tokens) {
-    const { x, y } = centerOf(token.rowNo, token.colNo)
+    // 移动动画中的棋子按插值坐标画（批次 55；其余棋子仍在自己的格心）
+    const { x, y } = tokenCenterForDraw(token)
     if (!visible(x, y, elevation.value)) {
       continue
     }
@@ -648,6 +708,124 @@ function drawToken(
   }
 }
 
+// ---------- 移动动画（批次 55 / 契约 §59.1 第 4 条）----------
+
+/** 每格约 150ms（用户口径 120~180ms/格）。 */
+const MOVE_MS_PER_CELL = 150
+
+interface MoveAnimation {
+  campaignCharacterId: string
+  /** 起点格（棋子当前所在格）。 */
+  fromRow: number
+  fromCol: number
+  /** 目标路径（不含起点；最后一项 = 终点）。 */
+  path: PathStep[]
+  startedAt: number
+  /** 动画已播完但页面还没 `loadBoard()`：继续按终点画，避免棋子闪回旧位置。 */
+  done: boolean
+  resolve: () => void
+}
+
+let moveAnimation: MoveAnimation | null = null
+let moveMsPerCell = MOVE_MS_PER_CELL
+let animRafId = 0
+/** 是否正在播移动动画（模板上的 `data-animating`：验证脚本 / 冒烟据此判「动画真的在跑」）。 */
+const animating = ref(false)
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
+/**
+ * 动画中的棋子当前位置：沿路径线性插值（每格 `moveMsPerCell`）。
+ *
+ * 为什么在 draw 里算而不是缓存坐标：2D 版是按需重绘（滚动 / 缩放都会重画），
+ * 坐标一旦缓存就会在重绘后错位；每一帧用「已过时间」反算，重绘多少次都是同一位置。
+ */
+function tokenCenterForDraw(token: BoardCanvasToken): { x: number; y: number } {
+  const anim = moveAnimation
+  if (!anim || anim.campaignCharacterId !== token.campaignCharacterId) {
+    return centerOf(token.rowNo, token.colNo)
+  }
+  const total = anim.path.length
+  if (total === 0) {
+    return centerOf(token.rowNo, token.colNo)
+  }
+  const elapsed = nowMs() - anim.startedAt
+  const progress = Math.min(total, elapsed / Math.max(1, moveMsPerCell))
+  const index = Math.min(total - 1, Math.max(0, Math.floor(progress)))
+  const fraction = progress >= total ? 1 : Math.min(1, progress - index)
+  const step = anim.path[index]
+  const fromRow = index === 0 ? anim.fromRow : anim.path[index - 1].rowNo
+  const fromCol = index === 0 ? anim.fromCol : anim.path[index - 1].colNo
+  const from = centerOf(fromRow, fromCol)
+  const to = centerOf(step.rowNo, step.colNo)
+  return { x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction }
+}
+
+/**
+ * 播一段移动动画：棋子沿路径逐格移动，Promise 在动画结束时兑现。
+ *
+ * 与 3D 版同一契约：只做视觉、不发请求；页面在 MOVE 请求成功后调用，动画完再 `loadBoard()`。
+ */
+function playMovePath(
+  campaignCharacterId: string,
+  path: PathStep[],
+  msPerCell = MOVE_MS_PER_CELL
+): Promise<void> {
+  const token = (props.tokens ?? []).find((t) => t.campaignCharacterId === campaignCharacterId)
+  if (!token || path.length === 0) {
+    return Promise.resolve()
+  }
+  // 上一段还没收尾（防连点）：直接落定
+  finishMoveAnimation()
+  moveMsPerCell = Math.max(1, msPerCell)
+  animating.value = true
+  return new Promise<void>((resolve) => {
+    moveAnimation = {
+      campaignCharacterId,
+      fromRow: token.rowNo,
+      fromCol: token.colNo,
+      path: path.map((step) => ({ rowNo: step.rowNo, colNo: step.colNo })),
+      startedAt: nowMs(),
+      done: false,
+      resolve
+    }
+    if (animRafId === 0) {
+      animRafId = requestAnimationFrame(animTick)
+    }
+  })
+}
+
+/** 动画帧：重画 + 判结束；结束时兑现 Promise 但**保留终帧**（等 props 真值到位再清）。 */
+function animTick(): void {
+  animRafId = 0
+  const anim = moveAnimation
+  if (!anim || anim.done) {
+    return
+  }
+  draw()
+  const total = anim.path.length
+  if (nowMs() - anim.startedAt >= total * Math.max(1, moveMsPerCell)) {
+    anim.done = true
+    animating.value = false
+    anim.resolve()
+    return
+  }
+  animRafId = requestAnimationFrame(animTick)
+}
+
+/** 收尾（卸载 / 重新开始动画时用）：兑现 Promise，不留悬空 await。 */
+function finishMoveAnimation(): void {
+  if (!moveAnimation) {
+    return
+  }
+  const anim = moveAnimation
+  moveAnimation = null
+  animating.value = false
+  anim.resolve()
+}
+
 // ---------- 命中测试 ----------
 
 /** 事件坐标 → 逻辑坐标。 */
@@ -744,6 +922,38 @@ function onClick(ev: MouseEvent): void {
   }
 }
 
+/**
+ * 右键（批次 55 / 待办 D80「查看详情」）：命中棋子 → 角色；否则命中格子 → 格子 / 建筑。
+ *
+ * 阻止默认菜单是必须的（否则系统菜单盖住详情菜单）；只上报、不改数据。
+ */
+function onContextMenu(ev: MouseEvent): void {
+  ev.preventDefault()
+  const point = logicalPoint(ev)
+  const base = { clientX: ev.clientX, clientY: ev.clientY }
+  if (!point) {
+    emit('contextMenu', { ...base, rowNo: null, colNo: null, campaignCharacterId: null })
+    return
+  }
+  const token = tokenAt(point.x, point.y)
+  if (token) {
+    emit('contextMenu', {
+      ...base,
+      rowNo: token.rowNo,
+      colNo: token.colNo,
+      campaignCharacterId: token.campaignCharacterId
+    })
+    return
+  }
+  const cell = cellAt(point.x, point.y)
+  emit('contextMenu', {
+    ...base,
+    rowNo: cell?.rowNo ?? null,
+    colNo: cell?.colNo ?? null,
+    campaignCharacterId: null
+  })
+}
+
 // ---------- 生命周期 ----------
 
 let ro: ResizeObserver | null = null
@@ -759,8 +969,14 @@ function observeViewport(el: HTMLDivElement | null): void {
 }
 
 watch(
-  () => [props.cells, props.buildings, props.tokens, props.reachable, props.targetCharacterIds] as const,
-  () => scheduleDraw(),
+  () => [props.cells, props.buildings, props.tokens, props.reachable, props.path, props.targetCharacterIds] as const,
+  () => {
+    // 真值到位（`tokens` 换了引用）→ 清掉「已播完动画的终帧保留」，让棋子落到新位置
+    if (moveAnimation?.done) {
+      moveAnimation = null
+    }
+    scheduleDraw()
+  },
   { deep: true }
 )
 watch([rows, cols], () => scheduleDraw())
@@ -785,6 +1001,11 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  finishMoveAnimation()
+  if (animRafId !== 0) {
+    cancelAnimationFrame(animRafId)
+    animRafId = 0
+  }
   if (ro) {
     ro.disconnect()
     ro = null
@@ -808,7 +1029,16 @@ function resetZoom(): void {
   zoom.value = 1
 }
 
-defineExpose({ zoomIn, zoomOut, resetZoom })
+defineExpose({
+  zoomIn,
+  zoomOut,
+  resetZoom,
+  /**
+   * 播一段移动动画（批次 55 / §59.1 第 4 条）：棋子沿路径逐格移动，Promise 在动画结束时兑现。
+   * 与 3D 版同一契约（页面在两套渲染器之间可无缝切换）。
+   */
+  playMovePath
+})
 </script>
 
 <template>
@@ -845,10 +1075,13 @@ defineExpose({ zoomIn, zoomOut, resetZoom })
         :data-logical-height="logicalHeight"
         :data-token-count="(tokens ?? []).length"
         :data-reachable-count="reachableKeys.size"
+        :data-path-count="(path ?? []).length"
         :data-target-count="targetSet.size"
         :data-scale="Math.round(layoutScale * 1e6) / 1e6"
         :data-busy="busy ? '1' : '0'"
+        :data-animating="animating ? '1' : '0'"
         @click="onClick"
+        @contextmenu="onContextMenu"
       />
     </div>
 
@@ -860,6 +1093,7 @@ defineExpose({ zoomIn, zoomOut, resetZoom })
       <span class="legend-item"><i class="swatch swatch-ground" />地面（色取地形字典）</span>
       <span class="legend-item"><i class="swatch swatch-blocked" />✕ 不可通行</span>
       <span class="legend-item"><i class="swatch swatch-reachable" />■ 可达格</span>
+      <span class="legend-item"><i class="swatch swatch-path" />■ 本次路径</span>
       <span class="legend-item"><i class="swatch swatch-npc" />● NPC</span>
       <span class="legend-item"><i class="swatch swatch-player" />■ 玩家角色</span>
       <span class="legend-item"><i class="swatch swatch-current" />◯ 当前行动者</span>
@@ -927,6 +1161,10 @@ defineExpose({ zoomIn, zoomOut, resetZoom })
 .swatch-reachable {
   background: rgba(34, 197, 94, 0.45);
   border-color: #16a34a;
+}
+.swatch-path {
+  background: rgba(37, 99, 235, 0.5);
+  border-color: #1d4ed8;
 }
 .swatch-npc {
   border-radius: 50%;

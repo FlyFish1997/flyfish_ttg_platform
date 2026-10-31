@@ -133,6 +133,26 @@ public class ItemEntity {
     @Column(name = "FIRST_STRIKE")
     private Integer firstStrike;
 
+    /**
+     * 武器攻击距离（批次 55 / 契约 §59 / 应用层校验第 70 条）：**仅 {@code item_type = WEAPON} 可填**；
+     * 空 = 1；1~99。非武器填非空 → {@code 40000}。
+     *
+     * 只服务 `WEAPON_DAMAGE` 行动的距离判定（{@link com.flyfish.prd.battle.BattleService}）：
+     * 目标与本行动者的曼哈顿距离必须 ≤ 它；空手（未装备武器）= 1。
+     * 数据库不拦（条件跨两列），写入口在 {@link ItemService}。
+     */
+    @Column(name = "ATTACK_RANGE")
+    private Integer attackRange;
+
+    /**
+     * 物品使用距离（批次 55 / 契约 §59 / 应用层校验第 70 条）：空 = 1；1~99，**任何物品类型都可填**。
+     *
+     * 只服务 `ITEM_USE` 行动的距离判定；对自身使用恒合法（距离 0）。
+     * 数据库不拦，写入口在 {@link ItemService}。
+     */
+    @Column(name = "USE_RANGE")
+    private Integer useRange;
+
     /** 取字典 {@code ENABLE_STATUS}（{@link ItemStatuses}）。新定义的默认值是启用。 */
     @Column(name = "STATUS", length = 64)
     private String status;
@@ -269,6 +289,22 @@ public class ItemEntity {
 
     public void setFirstStrike(Integer firstStrike) {
         this.firstStrike = firstStrike;
+    }
+
+    public Integer getAttackRange() {
+        return attackRange;
+    }
+
+    public void setAttackRange(Integer attackRange) {
+        this.attackRange = attackRange;
+    }
+
+    public Integer getUseRange() {
+        return useRange;
+    }
+
+    public void setUseRange(Integer useRange) {
+        this.useRange = useRange;
     }
 
     public String getStatus() {

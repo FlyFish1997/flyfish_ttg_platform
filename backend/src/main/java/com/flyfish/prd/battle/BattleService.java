@@ -17,6 +17,7 @@ import com.flyfish.prd.item.HoldStatuses;
 import com.flyfish.prd.item.ItemStatuses;
 import com.flyfish.prd.item.ItemTypes;
 import com.flyfish.prd.item.ItemUseService;
+import com.flyfish.prd.map.MapDefaults;
 import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogService;
 import com.flyfish.prd.position.CharacterStaminaStore;
@@ -34,10 +35,12 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -498,7 +501,12 @@ public class BattleService {
         return participant.joinRound() == null ? 0 : participant.joinRound();
     }
 
-    /** 战斗中移动：越界 `40003` → 不可通行 `40009` → 同格占位 `40913` → 体力 `40915`。 */
+    /**
+     * 战斗中移动：越界 `40003` → 不可通行 `40009` → 同格占位 `40913` → 不可达 `40000` → 体力 `40915`。
+     *
+     * 批次 55（契约 §59）起体力按**最短路径**累计：从当前位置到目标格求 4 邻最短路径，
+     * 按进入每一格的 `move_cost` 累加（Dijkstra，0 权也正确），扣的是**总消耗**而不是目标格一格。
+     */
     private BattleDtos.BattleActionView move(BattleEntity battle, ParticipantRef actor,
                                              BattleDtos.BattleActionRequest request) {
         Integer toRowNo = request.toRowNo();
@@ -532,14 +540,19 @@ public class BattleService {
                     "(" + toRowNo + "," + toColNo + ") 已经有别的角色了");   // 40913
         }
 
-        // 角色卡必须存在（否则 40400）；体力够不够不在这里判——那是 CharacterStaminaStore 的事
+        // 角色卡必须存在（否则 40400）
         requireStats(actor.characterId());
-        int staminaCost = targetCell.moveCost();
+        int staminaCost = shortestPathCost(battle.getMapId(), from.rowNo(), from.colNo(),
+                toRowNo, toColNo, actor.characterId());
+        if (staminaCost < 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "目标不可达（没有可通行路径）");                           // 40000
+        }
         if (!staminaStore.deduct(actor.characterId(), staminaCost)) {
             // 先判后写：体力**不会被扣成负数**（§16.6 的钉子 / 校验第 27 条）。
             // 体力读写的唯一实现在 position/CharacterStaminaStore（Lead 裁定 Q2），本类不再写体力 SQL。
             throw new BizException(ErrorCode.STAMINA_NOT_ENOUGH,
-                    "体力点不足：进入这一格需要 " + staminaCost + " 点");   // 40915
+                    "体力点不足：本次移动共需 " + staminaCost + " 点");        // 40915
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -555,6 +568,99 @@ public class BattleService {
         action.setStaminaCost(staminaCost);
         actionRepository.save(action);
         return BattleDtos.BattleActionView.of(action);
+    }
+
+    /**
+     * 从 `(fromRow, fromCol)` 到 `(toRow, toCol)` 的**4 邻最短路径体力总消耗**（批次 55 / 契约 §59）。
+     *
+     * 口径：
+     * - 进入每一格的消耗取 `T_MAP_CELL.move_cost`（**不可通行的格子不能进**，也不作为通路）；
+     * - **被别的角色占着的格子不能穿过**（与前端「可达格」同口径：同格占位是硬约束）；
+     * - **Dijkstra**（优先队列）而不是纯 BFS：`move_cost` 不等权，且 **0 权**（契约 §59 允许 0~99）
+     *   在 Dijkstra 下同样正确（BFS 会把 0 权当成 1 步，算出偏大的值）；
+     * - 目标不可达（没有通路 / 目标不在网格里）返回 **-1**，由调用方翻成 `40000`；
+     * - 起点 = 终点返回 **0**（原地移动不耗体力）。
+     *
+     * 路径不落库：`T_CAMPAIGN_ACTION` 只记起止格与总消耗（与旧口径一致），前端预览用的路径由它自己算。
+     */
+    private int shortestPathCost(String mapId, int fromRow, int fromCol, int toRow, int toCol,
+                                 String movingCharacterId) {
+        long startKey = coordKey(fromRow, fromCol);
+        long targetKey = coordKey(toRow, toCol);
+        if (startKey == targetKey) {
+            return 0;
+        }
+
+        Map<Long, CellRef> cells = new HashMap<>();
+        for (CellRef cell : jdbc.query(
+                "select map_cell_id, row_no, col_no, passable, move_cost from public.t_map_cell"
+                        + " where map_id = ?",
+                (rs, rowNum) -> new CellRef(
+                        rs.getString("map_cell_id"),
+                        rs.getInt("passable"),
+                        rs.getObject("move_cost", Integer.class) == null
+                                ? MapDefaults.MOVE_COST : rs.getInt("move_cost"),
+                        rs.getInt("row_no"), rs.getInt("col_no")),
+                mapId)) {
+            cells.put(coordKey(cell.rowNo(), cell.colNo()), cell);
+        }
+        if (!cells.containsKey(targetKey)) {
+            return -1;
+        }
+
+        Set<Long> occupied = new HashSet<>();
+        for (long[] coord : jdbc.query(
+                "select row_no, col_no from public.t_character_position"
+                        + " where map_id = ? and status = ? and character_id <> ?",
+                (rs, rowNum) -> new long[] {rs.getInt("row_no"), rs.getInt("col_no")},
+                mapId, POSITION_ON_MAP, movingCharacterId)) {
+            occupied.add(coordKey((int) coord[0], (int) coord[1]));
+        }
+
+        Map<Long, Integer> best = new HashMap<>();
+        PriorityQueue<PathStep> queue = new PriorityQueue<>(Comparator.comparingInt(PathStep::cost));
+        best.put(startKey, 0);
+        queue.add(new PathStep(0, fromRow, fromCol));
+        while (!queue.isEmpty()) {
+            PathStep current = queue.poll();
+            long currentKey = coordKey(current.rowNo(), current.colNo());
+            Integer known = best.get(currentKey);
+            if (known == null || current.cost() > known) {
+                continue;   // 已找到更便宜的走法
+            }
+            if (currentKey == targetKey) {
+                return current.cost();
+            }
+            for (int[] direction : NEIGHBOUR_DIRECTIONS) {
+                int nextRow = current.rowNo() + direction[0];
+                int nextCol = current.colNo() + direction[1];
+                long nextKey = coordKey(nextRow, nextCol);
+                CellRef next = cells.get(nextKey);
+                if (next == null || next.passable() != 1 || occupied.contains(nextKey)) {
+                    continue;
+                }
+                int stepCost = Math.max(0, next.moveCost());
+                int candidate = current.cost() + stepCost;
+                Integer previous = best.get(nextKey);
+                if (previous == null || candidate < previous) {
+                    best.put(nextKey, candidate);
+                    queue.add(new PathStep(candidate, nextRow, nextCol));
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** 4 邻方向（上下左右）——距离 / 最短路径都只认这四条边（不含对角线）。 */
+    private static final int[][] NEIGHBOUR_DIRECTIONS = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+
+    /** 坐标 → 一个可做 Map key 的 long（行在高 32 位、列在低 32 位；行列为非负）。 */
+    private static long coordKey(int rowNo, int colNo) {
+        return ((long) rowNo << 32) | (colNo & 0xffffffffL);
+    }
+
+    /** Dijkstra 队列里的一步：已累计消耗 + 所在格。 */
+    private record PathStep(int cost, int rowNo, int colNo) {
     }
 
     /**
@@ -586,6 +692,10 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 skillId");
         }
         requireEquippedSkill(actor.characterId(), skillId);                                          // 40400
+        // 批次 55（契约 §59）：技能伤害也受技能释放距离限制（≤ skill.use_range）；
+        // 判在「技能存在且已装配」之后——可用性先于距离。
+        requireTargetInRange(battle.getMapId(), "技能伤害",
+                skillUseRange(skillId), actor.characterId(), target.characterId());                  // 40949
 
         // 本批恒为 0 的修正项统一从这里进来（接口留位）
         BattleModifiers modifiers = BattleModifiers.ZERO;
@@ -676,6 +786,10 @@ public class BattleService {
         WeaponRef weapon = characterItemId == null
                 ? WeaponRef.EMPTY_HAND
                 : requireHeldWeapon(actor.characterId(), characterItemId);                             // 40416 / 40000
+        // 批次 55（契约 §59）：武器伤害受武器攻击距离限制（≤ item.attack_range；空手 = 1）；
+        // 判在「武器行 / 装备槽 / 启用」校验之后——可用性先于距离。
+        requireTargetInRange(battle.getMapId(), "武器伤害",
+                weapon.attackRange(), actor.characterId(), target.characterId());                     // 40949
 
         // 天赋修正 / 目标减伤仍按本批口径取 0（接口留位）；武器修正从所选武器定义来，空手按 0
         BattleModifiers modifiers = BattleModifiers.ZERO;
@@ -756,7 +870,7 @@ public class BattleService {
     private WeaponRef requireHeldWeapon(String characterId, String characterItemId) {
         WeaponRow row = jdbc.query(
                 "select ci.character_id, ci.item_id, ci.equip_slot, ci.status,"
-                        + " i.item_type, i.status as item_status, i.weapon_damage"
+                        + " i.item_type, i.status as item_status, i.weapon_damage, i.attack_range"
                         + " from public.t_character_item ci"
                         + " left join public.t_item i on i.item_id = ci.item_id"
                         + " where ci.character_item_id = ?",
@@ -764,7 +878,8 @@ public class BattleService {
                         rs.getString("character_id"), rs.getString("item_id"),
                         rs.getString("equip_slot"), rs.getString("status"),
                         rs.getString("item_type"), rs.getString("item_status"),
-                        rs.getObject("weapon_damage", Integer.class)) : null,
+                        rs.getObject("weapon_damage", Integer.class),
+                        rs.getObject("attack_range", Integer.class)) : null,
                 characterItemId);
         if (row == null || characterId == null || !characterId.equals(row.characterId())) {
             throw new BizException(ErrorCode.CHARACTER_ITEM_NOT_FOUND,
@@ -784,7 +899,10 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "选中的武器没有装备在左手 / 右手槽");                                        // 40000
         }
-        return new WeaponRef(row.itemId(), row.weaponDamage() == null ? 0 : row.weaponDamage());
+        // 批次 55（契约 §59）：武器攻击距离，历史行 / 未填 → 1（与「空手 = 1」同一兜底）
+        int attackRange = row.attackRange() == null ? 1 : row.attackRange();
+        return new WeaponRef(row.itemId(), row.weaponDamage() == null ? 0 : row.weaponDamage(),
+                attackRange);
     }
 
     // ==================== 使用物品 / 施放技能（批次 32 / §39.3） ====================
@@ -814,10 +932,11 @@ public class BattleService {
         // 物品校验 / 消耗 / 治疗只有一份实现（ItemUseService.applyUse），这里只做战斗侧的派生与审计
         ItemUseService.AppliedUse applied = itemUseService.applyUse(
                 actor.characterId(), characterItemId, target.characterId());
-        // 批次 49（契约 §54.7）：**邻格判定放在物品校验之后**——「物品根本不能用」（40018 / 40415 /
-        // 40416）比「目标不邻格」更该先说：否则一件不能用的物品永远只报距离，掩盖真正的原因。
+        // 批次 49（契约 §54.7）起「距离」判在物品校验之后；批次 55（契约 §59）把判据从
+        // 「邻格（= 1）」改成「≤ 物品 use_range」——「物品根本不能用」比「目标超出距离」更该先说。
         // 此时物品已扣减，但抛出会回滚整笔事务（execute 是 @Transactional），所以不消耗。
-        requireAdjacentTarget(battle, actor, target);                                        // 40949
+        requireTargetInRange(battle.getMapId(), "使用物品",
+                itemUseRange(applied.itemId()), actor.characterId(), target.characterId());   // 40949
 
         LocalDateTime now = LocalDateTime.now();
         if (applied.healthAfter() != null && applied.healthAfter() > 0) {
@@ -866,9 +985,10 @@ public class BattleService {
                     "技能定义没有配置增益持续回合（buff_duration_rounds ≤ 0）");            // 40938
         }
         List<SkillCastService.SkillEffect> effects = skillCastService.requireBattleEffects(skillId);  // 40938
-        // 批次 49（契约 §54.7）：**邻格判定放在技能是否可施放之后**——「这个技能根本放不出来」
-        // （40423 / 40000 / 40938 / 40937）比「目标不邻格」更该先说，也与物品行动同序。
-        requireAdjacentTarget(battle, actor, target);                                        // 40949
+        // 批次 49（契约 §54.7）起「距离」判在技能可用性之后；批次 55（契约 §59）判据改为
+        // 「≤ 技能 use_range」——「这个技能根本放不出来」（40423 / 40000 / 40938 / 40937）更该先说。
+        requireTargetInRange(battle.getMapId(), "施放技能",
+                skillUseRange(skillId), actor.characterId(), target.characterId());           // 40949
 
         LocalDateTime now = LocalDateTime.now();
         for (SkillCastService.SkillEffect effect : effects) {
@@ -955,17 +1075,11 @@ public class BattleService {
     }
 
     /**
-     * **邻格**校验（批次 49 / 契约 §54.7）：双方在本战斗地图上**都有** `ON_MAP` 位置行时，
-     * 曼哈顿距离必须是 1（**不含对角线**）。
+     * **邻格**校验，只给 `SAY` 用（契约 §54.6 的「给了目标就必须邻格」）。
      *
-     * ⚠️ **任一方没有位置记录 → 直接放行，不拦**（实现期修订，Lead 2026-10-29）：
-     * 「战斗里的角色不一定有位置行」是**既有事实**——位置一直靠 `PositionDialog` 手动放
-     * （D48 §2.2 ① 记过这个缺口），大批既有战斗与用例根本没放位。若把「没位置」也判成
-     * `40949`，等于把历史数据的缺口变成硬失败，会一次打红十余个既有用例。
-     * 所以：**能判才判，判不了就不判**——邻格是「有位置时的约束」，不是「没位置时的拒绝」。
-     * - 位置行取法与战斗移动 / 格子加成**同一处**（{@link #positionOf}）：只认本战斗地图、只认 `ON_MAP`，
-     *   所以"在别的地图上"也等于"没有位置" → 同样放行。
-     * - 移动**不做**这个校验（§54.7 末行：仍是任意可达格，可达性由前端算、后端 8 条规则不变）。
+     * 批次 55（契约 §59）把物品 / 技能的距离判据换成了「≤ use_range / attack_range」
+     * （见 {@link #requireTargetInRange}），`SAY` 的口径没变：仍要求曼哈顿距离 = 1。
+     * 错误码沿用 **40949**（枚举名从「不在邻格」改成「超出距离」）。
      */
     private void requireAdjacentTarget(BattleEntity battle, ParticipantRef actor, ParticipantRef target) {
         PositionRef from = positionOf(actor.characterId(), battle.getMapId());
@@ -976,9 +1090,55 @@ public class BattleService {
         }
         int distance = Math.abs(from.rowNo() - to.rowNo()) + Math.abs(from.colNo() - to.colNo());
         if (distance != 1) {
-            throw new BizException(ErrorCode.TARGET_NOT_ADJACENT,
-                    "目标必须是邻格（曼哈顿距离 1），实际距离 " + distance);                       // 40949
+            throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
+                    "目标超出距离（对话目标必须在邻格，曼哈顿距离 1），实际距离 " + distance);   // 40949
         }
+    }
+
+    /**
+     * **距离限制**校验（批次 55 / 契约 §59）：目标的曼哈顿距离必须 ≤ `range`。
+     *
+     * 三条口径：
+     * 1. **目标 = 施放者本人 → 跳过**（对自身使用 / 施放恒合法，药品自用、增益自施都走这里）；
+     * 2. **任一方没有位置行 → 不判**（沿用批次 49 的「能判才判」：战斗里的角色不一定都放过位）；
+     * 3. 距离 = 曼哈顿（4 邻口径，与旧邻格判定一致）；
+     * 判不过 → `40949`（message 带实际距离与允许距离，方便前端提示）。
+     */
+    private void requireTargetInRange(String mapId, String actionLabel, int range,
+                                      String actorCharacterId, String targetCharacterId) {
+        if (actorCharacterId == null || targetCharacterId == null) {
+            return;
+        }
+        if (actorCharacterId.equals(targetCharacterId)) {
+            return;   // 目标是自己：恒合法（距离 0）
+        }
+        if (mapId == null || mapId.isBlank()) {
+            return;
+        }
+        PositionRef from = positionOf(actorCharacterId, mapId);
+        PositionRef to = positionOf(targetCharacterId, mapId);
+        if (from == null || to == null) {
+            return;   // 判不了就不判
+        }
+        int distance = Math.abs(from.rowNo() - to.rowNo()) + Math.abs(from.colNo() - to.colNo());
+        if (distance > range) {
+            throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
+                    actionLabel + "目标超出距离：实际距离 " + distance + "，允许 " + range);   // 40949
+        }
+    }
+
+    /** 物品的使用距离（批次 55 / 契约 §59）：`T_ITEM.use_range`，空 = 1。 */
+    private int itemUseRange(String itemId) {
+        Integer range = jdbc.queryForObject(
+                "select use_range from public.t_item where item_id = ?", Integer.class, itemId);
+        return range == null ? 1 : range;
+    }
+
+    /** 技能的释放距离（批次 55 / 契约 §59）：`T_SKILL.use_range`，空 = 1。 */
+    private int skillUseRange(String skillId) {
+        Integer range = jdbc.queryForObject(
+                "select use_range from public.t_skill where skill_id = ?", Integer.class, skillId);
+        return range == null ? 1 : range;
     }
 
     /**
@@ -1377,7 +1537,12 @@ public class BattleService {
         return target;
     }
 
-    /** 无战斗移动：地图 = 最新进度章节地图；越界 `40003` → 不可通行 `40009` → 同格 `40913` → 体力 `40915`。 */
+    /**
+     * 无战斗移动：地图 = 最新进度章节地图；
+     * 越界 `40003` → 不可通行 `40009` → 同格 `40913` → 不可达 `40000` → 体力 `40915`。
+     *
+     * 批次 55（契约 §59）：体力与战斗内同一套**最短路径累计**口径（共用 {@link #shortestPathCost}）。
+     */
     private BattleDtos.BattleActionView campaignMove(CampaignActionContext context,
                                                     CampaignCharacterRef actor,
                                                     BattleDtos.BattleActionRequest request) {
@@ -1414,10 +1579,14 @@ public class BattleService {
                     "(" + toRowNo + "," + toColNo + ") 已经有别的角色了");      // 40913
         }
         requireStats(actor.characterId());
-        int staminaCost = targetCell.moveCost();
+        int staminaCost = shortestPathCost(context.mapId(), from.rowNo(), from.colNo(),
+                toRowNo, toColNo, actor.characterId());
+        if (staminaCost < 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "目标不可达（没有可通行路径）");  // 40000
+        }
         if (!staminaStore.deduct(actor.characterId(), staminaCost)) {
             throw new BizException(ErrorCode.STAMINA_NOT_ENOUGH,
-                    "体力点不足：进入这一格需要 " + staminaCost + " 点");        // 40915
+                    "体力点不足：本次移动共需 " + staminaCost + " 点");        // 40915
         }
         LocalDateTime now = LocalDateTime.now();
         jdbc.update("update public.t_character_position set row_no = ?, col_no = ?, updated_at = ?"
@@ -1448,6 +1617,9 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 skillId");
         }
         requireEquippedSkill(actor.characterId(), skillId);                                    // 40000
+        // 批次 55（契约 §59）：战役层与战斗内同一套距离规则（技能伤害 ≤ skill.use_range）
+        requireTargetInRange(context.mapId(), "技能伤害",
+                skillUseRange(skillId), actor.characterId(), target.characterId());            // 40949
 
         BattleModifiers modifiers = BattleModifiers.ZERO;
         CharacterStats attackerStats = requireStats(actor.characterId());
@@ -1494,6 +1666,9 @@ public class BattleService {
         WeaponRef weapon = characterItemId == null
                 ? WeaponRef.EMPTY_HAND
                 : requireHeldWeapon(actor.characterId(), characterItemId);                     // 40416 / 40000
+        // 批次 55（契约 §59）：武器攻击距离（空手 = 1），与战斗内同一口径
+        requireTargetInRange(context.mapId(), "武器伤害",
+                weapon.attackRange(), actor.characterId(), target.characterId());              // 40949
 
         BattleModifiers modifiers = BattleModifiers.ZERO;
         CharacterStats attackerStats = requireStats(actor.characterId());
@@ -1580,8 +1755,15 @@ public class BattleService {
         if (targetId == null || targetId.isBlank()) {
             targetId = actor.campaignCharacterId();
         }
+        // 目标解析先做：距离判定需要目标**角色卡** id（行动句柄是战役角色卡 id），
+        // 顺带与战斗内同序（目标不存在 40414 先于距离 40949；即便内部结算再判一次也无副作用）。
+        CampaignCharacterRef healTarget = requireCampaignActorTarget(context.campaignId(), targetId);  // 40414
         var used = itemUseService.useInCampaign(context.campaignId(), actor.campaignCharacterId(),
                 request.characterItemId(), targetId, viewerId);
+        // 批次 55（契约 §59）：战役层与战斗内同一套距离规则（使用物品 ≤ item.use_range）；
+        // 物品已扣、治疗已结算，但抛出会回滚整笔事务（executeCampaignAction 是 @Transactional）。
+        requireTargetInRange(context.mapId(), "使用物品",
+                itemUseRange(used.itemId()), actor.characterId(), healTarget.characterId());    // 40949
         LocalDateTime now = LocalDateTime.now();
         CampaignActionEntity action = newCampaignAction(
                 context, BattleActionTypes.ITEM_USE, actor.campaignCharacterId(), now);
@@ -1606,6 +1788,7 @@ public class BattleService {
         if (targetId == null || targetId.isBlank()) {
             targetId = actor.campaignCharacterId();
         }
+        CampaignCharacterRef castTarget = requireCampaignActorTarget(context.campaignId(), targetId);  // 40414
         List<String> rows = jdbc.queryForList(
                 "select character_skill_id from public.t_character_skill"
                         + " where character_id = ? and skill_id = ? and status = ?",
@@ -1615,6 +1798,10 @@ public class BattleService {
         }
         skillCastService.castInCampaign(context.campaignId(), actor.campaignCharacterId(),
                 rows.get(0), targetId, viewerId);
+        // 批次 55（契约 §59）：战役层施放也受技能释放距离限制（≤ skill.use_range）；
+        // 施放已扣点 / 已生成状态，抛出会回滚整笔事务。
+        requireTargetInRange(context.mapId(), "施放技能",
+                skillUseRange(skillId), actor.characterId(), castTarget.characterId());      // 40949
         LocalDateTime now = LocalDateTime.now();
         CampaignActionEntity action = newCampaignAction(
                 context, BattleActionTypes.SKILL_CAST, actor.campaignCharacterId(), now);
@@ -1647,7 +1834,10 @@ public class BattleService {
         return BattleDtos.BattleActionView.of(action);
     }
 
-    /** 战役层邻格校验：任一方没有这张图的位置 → 放行（与战斗内 §54.7 同一口径）。 */
+    /**
+     * 战役层邻格校验（只给 `SAY` 用）：任一方没有这张图的位置 → 放行（与战斗内 §54.6 同一口径）。
+     * 批次 55（契约 §59）只改了错误码的枚举名与 message（40949 保留），`SAY` 的邻格口径不变。
+     */
     private void requireCampaignAdjacent(CampaignActionContext context, CampaignCharacterRef actor,
                                          CampaignCharacterRef target) {
         if (context.mapId() == null) {
@@ -1660,8 +1850,8 @@ public class BattleService {
         }
         int distance = Math.abs(from.rowNo() - to.rowNo()) + Math.abs(from.colNo() - to.colNo());
         if (distance != 1) {
-            throw new BizException(ErrorCode.TARGET_NOT_ADJACENT,
-                    "目标必须是邻格（曼哈顿距离 1），实际距离 " + distance);               // 40949
+            throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
+                    "目标超出距离（对话目标必须在邻格，曼哈顿距离 1），实际距离 " + distance);   // 40949
         }
     }
 
@@ -2496,10 +2686,11 @@ public class BattleService {
 
     private CellRef mapCell(String mapId, int rowNo, int colNo) {
         return jdbc.query(
-                "select map_cell_id, passable, move_cost from public.t_map_cell"
+                "select map_cell_id, passable, move_cost, row_no, col_no from public.t_map_cell"
                         + " where map_id = ? and row_no = ? and col_no = ?",
                 rs -> rs.next() ? new CellRef(
-                        rs.getString("map_cell_id"), nz(rs, "passable"), nz(rs, "move_cost")) : null,
+                        rs.getString("map_cell_id"), nz(rs, "passable"), nz(rs, "move_cost"),
+                        nz(rs, "row_no"), nz(rs, "col_no")) : null,
                 mapId, rowNo, colNo);
     }
 
@@ -2788,7 +2979,7 @@ public class BattleService {
     private record MapRef(String mapId, String chapterId, int rowCount, int colCount) {
     }
 
-    private record CellRef(String mapCellId, int passable, int moveCost) {
+    private record CellRef(String mapCellId, int passable, int moveCost, int rowNo, int colNo) {
     }
 
     private record PositionRef(int rowNo, int colNo) {
@@ -2807,17 +2998,19 @@ public class BattleService {
     }
 
     /**
-     * 武器伤害选中的武器：定义 ID（写 `T_BATTLE_ACTION.item_id`）+ 归一化后的武器修正。
-     * 空手用一个 `itemId = null`、修正 0 的常量表示（不是"没选"，而是"选了空手"）。
+     * 武器伤害选中的武器：定义 ID（写 `T_BATTLE_ACTION.item_id`）+ 归一化后的武器修正
+     * + 攻击距离（批次 55 / 契约 §59）。
+     * 空手用一个 `itemId = null`、修正 0、**攻击距离 1** 的常量表示（不是"没选"，而是"选了空手"）。
      */
-    private record WeaponRef(String itemId, int damage) {
+    private record WeaponRef(String itemId, int damage, int attackRange) {
 
-        static final WeaponRef EMPTY_HAND = new WeaponRef(null, 0);
+        static final WeaponRef EMPTY_HAND = new WeaponRef(null, 0, 1);
     }
 
-    /** 一条持有行 + 它引用的物品定义（武器伤害校验用；定义缺失时后三列为 NULL）。 */
+    /** 一条持有行 + 它引用的物品定义（武器伤害校验用；定义缺失时后四列为 NULL）。 */
     private record WeaponRow(String characterId, String itemId, String equipSlot, String status,
-                             String itemType, String itemStatus, Integer weaponDamage) {
+                             String itemType, String itemStatus, Integer weaponDamage,
+                             Integer attackRange) {
     }
 
     /**

@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { BoardCanvasBuilding, BoardCanvasCell, BoardCanvasToken } from './boardTypes'
+import type {
+  BoardCanvasBuilding,
+  BoardCanvasCell,
+  BoardCanvasToken,
+  BoardContextTarget
+} from './boardTypes'
+import type { PathStep } from '../../views/campaign/boardLogic'
 
 /**
  * 战役桌面的 **3D 渲染层**（批次 51 / 契约 §56.2）。
@@ -39,12 +45,24 @@ const props = withDefaults(
     tokens?: BoardCanvasToken[]
     /** 可达格（页面按体力 + `moveCost` 算好；这里只负责高亮，不算规则）。 */
     reachable?: Array<{ rowNo: number; colNo: number }>
+    /**
+     * **本次移动的路径**（批次 55 / 契约 §59.1 第 4 条）：页面用 `findPath` 算好后传进来。
+     * 第一项是起点、最后一项是目标；这里只负责高亮（不算规则、不发请求）。
+     */
+    path?: PathStep[]
     /** 需要高亮的目标角色（选物品 / 技能 / 对话目标时传邻格角色）。 */
     targetCharacterIds?: string[]
     /** 请求进行中：暂时禁点（防连点重复发行动）。 */
     busy?: boolean
   }>(),
-  { buildings: () => [], tokens: () => [], reachable: () => [], targetCharacterIds: () => [], busy: false }
+  {
+    buildings: () => [],
+    tokens: () => [],
+    reachable: () => [],
+    path: () => [],
+    targetCharacterIds: () => [],
+    busy: false
+  }
 )
 
 const emit = defineEmits<{
@@ -52,6 +70,8 @@ const emit = defineEmits<{
   cellClick: [rowNo: number, colNo: number]
   /** 点了某个棋子（`campaignCharacterId`）。 */
   tokenClick: [campaignCharacterId: string]
+  /** 右键：命中棋子 / 格子（批次 55 / D80「查看详情」）。 */
+  contextMenu: [target: BoardContextTarget]
 }>()
 
 // ---------- 容器与状态 ----------
@@ -103,6 +123,8 @@ function worldZ(rowNo: number): number {
 const COLOR_FLOOR = 0xe9edf2
 const COLOR_BLOCKED = 0xb9c2cf
 const COLOR_REACHABLE = 0x22c55e
+/** 本次移动路径（批次 55）：与可达格用不同色，一眼能分清「能走」与「要走这条」。 */
+const COLOR_PATH = 0x2563eb
 const COLOR_BUILDING = 0xc7d2fe
 const COLOR_BUILDING_DESTROYED = 0xcbd5e1
 const COLOR_TOKEN_NPC = 0xef4444
@@ -142,6 +164,7 @@ function rebuildScene(): void {
     const dummy = new THREE_.Object3D()
     const color = new THREE_.Color()
     const reachableSet = new Set(props.reachable.map((c) => `${c.rowNo}:${c.colNo}`))
+    const pathSet = new Set(props.path.map((c) => `${c.rowNo}:${c.colNo}`))
     const cellMap = new Map<string, BoardCanvasCell>()
     for (const cell of props.cells) {
       cellMap.set(`${cell.rowNo}:${cell.colNo}`, cell)
@@ -155,7 +178,10 @@ function rebuildScene(): void {
         const key = `${rowNo}:${colNo}`
         const cell = cellMap.get(key)
         const passable = cell?.passable ?? 1
-        if (reachableSet.has(key)) {
+        if (pathSet.has(key)) {
+          // 路径优先于可达格（同一格可能两色都命中；用户当前关心的是「要走这条」）
+          color.setHex(COLOR_PATH)
+        } else if (reachableSet.has(key)) {
           color.setHex(COLOR_REACHABLE)
         } else if (passable !== 1) {
           color.setHex(COLOR_BLOCKED)
@@ -378,6 +404,8 @@ function renderFrame(): void {
 }
 
 function tick(): void {
+  // 移动动画按帧插值（批次 55）；渲染仍是按需（动画期间 updateMoveAnimation 会把 needsRender 置真）
+  updateMoveAnimation()
   if (needsRender) {
     needsRender = false
     renderFrame()
@@ -410,6 +438,10 @@ let lastX = 0
 let lastY = 0
 
 function onPointerDown(event: PointerEvent): void {
+  // 只处理左键：右键走 contextmenu（批次 55「查看详情」），否则右键抬手会被当成一次点击
+  if (event.button !== 0) {
+    return
+  }
   dragging = true
   dragMoved = false
   lastX = event.clientX
@@ -513,6 +545,9 @@ function onPointerLeave(): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
+  if (event.button !== 0) {
+    return
+  }
   if (!dragging) {
     return
   }
@@ -572,6 +607,168 @@ function pickAt(event: PointerEvent): void {
   }
 }
 
+/**
+ * 右键（批次 55 / 待办 D80「查看详情」）：命中棋子 → 角色；否则命中格子 → 格子 / 建筑。
+ *
+ * 阻止浏览器默认菜单**必须**做（否则详情菜单会被系统菜单盖掉）；载荷里带视口坐标，
+ * 页面用 `position: fixed` 的浮层直接定位。只上报、不改数据。
+ */
+function onContextMenu(event: MouseEvent): void {
+  event.preventDefault()
+  const canvas = canvasRef.value
+  if (!canvas || !camera || !raycaster || !pointer) {
+    return
+  }
+  const rect = canvas.getBoundingClientRect()
+  if (rect.width === 0 || rect.height === 0) {
+    return
+  }
+  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
+  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
+  raycaster.setFromCamera(pointer, camera)
+
+  const base = { clientX: event.clientX, clientY: event.clientY }
+  // 1) 棋子优先（与左键同一口径）
+  const tokenHits = raycaster.intersectObjects([...tokenMeshes.values()], true)
+  if (tokenHits.length > 0) {
+    let node: import('three').Object3D | null = tokenHits[0].object
+    while (node && !node.userData.campaignCharacterId) {
+      node = node.parent
+    }
+    const id = node?.userData.campaignCharacterId
+    if (typeof id === 'string') {
+      const token = props.tokens.find((t) => t.campaignCharacterId === id)
+      emit('contextMenu', {
+        ...base,
+        rowNo: token?.rowNo ?? null,
+        colNo: token?.colNo ?? null,
+        campaignCharacterId: id
+      })
+      return
+    }
+  }
+  // 2) 格子
+  const cellHits = raycaster.intersectObjects(cellPickers, false)
+  if (cellHits.length > 0) {
+    const hit = cellHits[0].object
+    const rowNo = hit.userData.rowNo
+    const colNo = hit.userData.colNo
+    if (typeof rowNo === 'number' && typeof colNo === 'number') {
+      emit('contextMenu', { ...base, rowNo, colNo, campaignCharacterId: null })
+      return
+    }
+  }
+  emit('contextMenu', { ...base, rowNo: null, colNo: null, campaignCharacterId: null })
+}
+
+// ---------- 移动动画（批次 55 / 契约 §59.1 第 4 条）----------
+
+/** 每格约 150ms：用户要求「120~180ms/格」，取中值。 */
+const MOVE_MS_PER_CELL = 150
+
+interface MoveAnimation {
+  campaignCharacterId: string
+  /** 起点格（棋子当前所在格；页面在发请求前传入）。 */
+  fromRow: number
+  fromCol: number
+  /** 目标路径（不含起点；最后一项 = 终点）。 */
+  path: PathStep[]
+  startedAt: number
+  resolve: () => void
+}
+
+let moveAnimation: MoveAnimation | null = null
+
+/** 是否正在播移动动画（模板上的 `data-animating`：验证脚本 / 冒烟据此判「动画真的在跑」）。 */
+const animating = ref(false)
+
+/**
+ * 播一段移动动画：棋子沿路径**逐格**移动（每格 `MOVE_MS_PER_CELL` ms），返回 Promise 在动画结束时兑现。
+ *
+ * 为什么由页面调用而不是 watch props：动画是**一次动作的副作用**，页面拿到 POST 成功后才播；
+ * 动画结束后页面再 `loadBoard()` 用真值重建场景。这里只做视觉，不改任何数据。
+ */
+function playMovePath(
+  campaignCharacterId: string,
+  path: PathStep[],
+  msPerCell = MOVE_MS_PER_CELL
+): Promise<void> {
+  const group = tokenMeshes.get(campaignCharacterId)
+  const token = props.tokens.find((t) => t.campaignCharacterId === campaignCharacterId)
+  if (!group || !token || path.length === 0) {
+    return Promise.resolve()
+  }
+  // 上一段动画还没收尾（正常不会发生；防连点）→ 先落定
+  finishMoveAnimation()
+  return new Promise<void>((resolve) => {
+    moveAnimation = {
+      campaignCharacterId,
+      fromRow: token.rowNo,
+      fromCol: token.colNo,
+      path: path.map((step) => ({ rowNo: step.rowNo, colNo: step.colNo })),
+      startedAt: nowMs(),
+      resolve
+    }
+    // 让每格的时长跟随调用方（默认 150ms）
+    moveAnimationMsPerCell = Math.max(1, msPerCell)
+    animating.value = true
+    needsRender = true
+  })
+}
+
+/** 当前动画的每格时长（`playMovePath` 的第三个参数；默认 `MOVE_MS_PER_CELL`）。 */
+let moveAnimationMsPerCell = MOVE_MS_PER_CELL
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
+/** 把动画推进到当前时刻（不渲染；由 {@link tick} 每帧调用）。 */
+function updateMoveAnimation(): void {
+  if (!moveAnimation) {
+    return
+  }
+  const anim = moveAnimation
+  const group = tokenMeshes.get(anim.campaignCharacterId)
+  if (!group) {
+    finishMoveAnimation()
+    return
+  }
+  const elapsed = nowMs() - anim.startedAt
+  const segmentMs = Math.max(1, moveAnimationMsPerCell)
+  const totalSegments = anim.path.length
+  const progress = Math.min(totalSegments, elapsed / segmentMs)
+  const index = Math.min(totalSegments - 1, Math.max(0, Math.floor(progress)))
+  const frac = progress >= totalSegments ? 1 : Math.min(1, progress - index)
+  const step = anim.path[index]
+  const fromRow = index === 0 ? anim.fromRow : anim.path[index - 1].rowNo
+  const fromCol = index === 0 ? anim.fromCol : anim.path[index - 1].colNo
+  const x = worldX(fromCol) + (worldX(step.colNo) - worldX(fromCol)) * frac
+  const z = worldZ(fromRow) + (worldZ(step.rowNo) - worldZ(fromRow)) * frac
+  group.position.set(x, 0.16, z)
+  needsRender = true
+  if (progress >= totalSegments) {
+    finishMoveAnimation()
+  }
+}
+
+/** 收尾：棋子落到终点、兑现 Promise。 */
+function finishMoveAnimation(): void {
+  if (!moveAnimation) {
+    return
+  }
+  const anim = moveAnimation
+  moveAnimation = null
+  const group = tokenMeshes.get(anim.campaignCharacterId)
+  const last = anim.path[anim.path.length - 1]
+  if (group && last) {
+    group.position.set(worldX(last.colNo), 0.16, worldZ(last.rowNo))
+  }
+  animating.value = false
+  needsRender = true
+  anim.resolve()
+}
+
 // ---------- 生命周期 ----------
 
 async function init(): Promise<void> {
@@ -612,6 +809,8 @@ async function init(): Promise<void> {
 }
 
 function teardown(): void {
+  // 卸载时把未完成的动画兑现掉（否则页面 `await playMovePath(...)` 会永远挂住）
+  finishMoveAnimation()
   if (rafId) {
     cancelAnimationFrame(rafId)
     rafId = 0
@@ -643,9 +842,9 @@ onBeforeUnmount(() => {
   teardown()
 })
 
-// 数据变化 → 重建场景（图 / 角色 / 可达格都可能变）
+// 数据变化 → 重建场景（图 / 角色 / 可达格 / 本次路径都可能变）
 watch(
-  () => [props.cells, props.buildings, props.tokens, props.reachable, props.targetCharacterIds],
+  () => [props.cells, props.buildings, props.tokens, props.reachable, props.path, props.targetCharacterIds],
   () => {
     rebuildScene()
   },
@@ -665,6 +864,11 @@ defineExpose({
   webglFailed,
   /** 缩放档位（冒烟断言用）。 */
   zoom,
+  /**
+   * 播一段移动动画（批次 55 / §59.1 第 4 条）：棋子沿路径逐格移动，Promise 在动画结束时兑现。
+   * 页面在 MOVE 请求成功后调用，动画完再 `loadBoard()` 用真值重建。
+   */
+  playMovePath,
   /** 抬升视角（供调试）。 */
   resetView: () => {
     zoom.value = 1
@@ -685,12 +889,15 @@ defineExpose({
       :data-col-count="colCount"
       :data-token-count="tokens.length"
       :data-reachable-count="reachable.length"
+      :data-path-count="path.length"
+      :data-animating="animating ? '1' : '0'"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
       @pointercancel="onPointerUp"
       @pointerleave="onPointerLeave"
       @wheel="onWheel"
+      @contextmenu="onContextMenu"
     />
     <div v-if="webglFailed" class="fallback-hint" data-testid="board-3d-fallback">
       3D 不可用（{{ errorText }}），已回退到 2D 平面图。
@@ -700,7 +907,8 @@ defineExpose({
       <span class="dot player" /> 玩家角色
       <span class="dot current" /> 当前行动者
       <span class="dot reachable" /> 可达格
-      <span class="hint">拖拽旋转 · 滚轮缩放 · 点格移动</span>
+      <span class="dot path" /> 本次路径
+      <span class="hint">拖拽旋转 · 滚轮缩放 · 点格移动 · 右键看详情</span>
     </div>
   </div>
 </template>
@@ -771,6 +979,9 @@ defineExpose({
 }
 .dot.reachable {
   background: #22c55e;
+}
+.dot.path {
+  background: #2563eb;
 }
 .hint {
   margin-left: 6px;

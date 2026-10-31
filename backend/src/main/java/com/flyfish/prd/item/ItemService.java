@@ -100,6 +100,15 @@ import java.util.Set;
  * 读侧只有先手排序第 1 步（`BattleService#hasGuaranteedInitiative`），且还要求
  * 「角色已装备（`HELD` + 槽位非空）+ 本定义启用」（§52.3）。
  *
+ * ## 批次 55：两个距离字段（契约 §59 / 应用层校验第 70 条）
+ *
+ * 第 **6.9** 步加在必然先手之后：
+ * - `attack_range`（武器攻击距离）：**仅 {@code item_type = WEAPON} 可填**；武器缺省 / 空 → **1**，
+ *   非武器必须为空（填非空 → `40000`）。读侧只有 `WEAPON_DAMAGE` 的距离判定；
+ * - `use_range`（物品使用距离）：任何类型都可填，缺省 / 空 → **1**。读侧只有 `ITEM_USE` 的距离判定。
+ * 两者范围都是 **1~99**，越界 → `40000`。与 `hand_hold_mode` 同形：都归一成一个值而不是留 `null`
+ * （「没填」等价于最小距离 1，前端不必把 null 当第二种含义）。
+ *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = ITEM`）
  *
  * 用 {@link JdbcTemplate} 而不是给属性表建 JPA 实体：这张表是**多态**子表
@@ -126,6 +135,11 @@ public class ItemService {
 
     /** 武器伤害上限（批次 37，契约 §44.2 / 校验第 62 条：`weapon_damage` 0~999）。 */
     private static final int MAX_WEAPON_DAMAGE = 999;
+
+    /** 两个距离字段的范围（批次 55，契约 §59：`attack_range` / `use_range` 1~99，空 = 1）。 */
+    private static final int MIN_RANGE = 1;
+    private static final int MAX_RANGE = 99;
+    private static final int DEFAULT_RANGE = 1;
 
     private final ItemRepository itemRepository;
     private final DictService dictService;
@@ -456,6 +470,24 @@ public class ItemService {
             throw new BizException(ErrorCode.PARAM_INVALID, "firstStrike 只接受 0 或 1");
         }
 
+        // 6.9 批次 55（契约 §59 / 校验第 70 条）：
+        //   - attackRange 仅武器可填（武器缺省 / 空 → 1，非武器必须为空）；
+        //   - useRange 任何类型都可填（缺省 / 空 → 1）；
+        //   两者范围 1~99，越界 → 40000。
+        Integer attackRange = request.attackRange();
+        if (ItemTypes.WEAPON.equals(itemType)) {
+            if (attackRange == null) {
+                attackRange = DEFAULT_RANGE;
+            } else {
+                assertRange(attackRange, "attackRange");
+            }
+        } else if (attackRange != null) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "只有武器能填 attackRange（当前 itemType=" + itemType + "）");
+        }
+        Integer useRange = request.useRange() == null ? DEFAULT_RANGE : request.useRange();
+        assertRange(useRange, "useRange");
+
         // 7. 可堆叠：只收 0 / 1，缺省 0
         Integer stackable = request.stackable();
         if (stackable == null) {
@@ -497,7 +529,15 @@ public class ItemService {
 
         return new ValidItem(itemName, itemType, armorPart, volume, capacity,
                 request.itemDesc(), request.effectDesc(), healAmount, weaponDamage, handHoldMode,
-                stackable, isCurrency, firstStrike, checked);
+                stackable, isCurrency, firstStrike, attackRange, useRange, checked);
+    }
+
+    /** 距离字段的 1~99 校验（批次 55 / 契约 §59）：越界 → `40000`。 */
+    private static void assertRange(int value, String field) {
+        if (value < MIN_RANGE || value > MAX_RANGE) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    field + " 必须在 " + MIN_RANGE + " ~ " + MAX_RANGE + " 之间，当前 " + value);
+        }
     }
 
     /** 把校验过的值写到实体上（调用前 {@link #validate} 已全部通过）。 */
@@ -515,6 +555,8 @@ public class ItemService {
         item.setStackable(valid.stackable());
         item.setIsCurrency(valid.isCurrency());
         item.setFirstStrike(valid.firstStrike());
+        item.setAttackRange(valid.attackRange());
+        item.setUseRange(valid.useRange());
     }
 
     /**
@@ -619,6 +661,8 @@ public class ItemService {
             Integer stackable,
             Integer isCurrency,
             int firstStrike,
+            Integer attackRange,
+            Integer useRange,
             List<ItemDtos.ItemEffectInput> effects) {
     }
 

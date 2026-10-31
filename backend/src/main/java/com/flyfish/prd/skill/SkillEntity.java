@@ -82,6 +82,16 @@ public class SkillEntity {
     @Column(name = "FIRST_STRIKE")
     private Integer firstStrike;
 
+    /**
+     * 技能释放距离（批次 55 / 契约 §59 / 应用层校验第 70 条）：空 = 1；1~99。
+     *
+     * 只服务 `SKILL_CAST` / `SKILL_DAMAGE` 行动的距离判定
+     * （{@link com.flyfish.prd.battle.BattleService}）：目标与本行动者的曼哈顿距离必须 ≤ 它；
+     * 对自身施放恒合法（距离 0）。数据库不拦范围，写入口在 {@link SkillService}。
+     */
+    @Column(name = "USE_RANGE")
+    private Integer useRange;
+
     /** 状态，取字典 {@code ENABLE_STATUS}（{@link SkillStatuses}）。 */
     @Column(name = "STATUS", length = 64)
     private String status;
@@ -186,6 +196,14 @@ public class SkillEntity {
 
     public void setFirstStrike(Integer firstStrike) {
         this.firstStrike = firstStrike;
+    }
+
+    public Integer getUseRange() {
+        return useRange;
+    }
+
+    public void setUseRange(Integer useRange) {
+        this.useRange = useRange;
     }
 
     public String getStatus() {

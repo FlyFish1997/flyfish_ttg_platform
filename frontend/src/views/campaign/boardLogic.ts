@@ -152,7 +152,9 @@ export function reachableCells(options: ReachableOptions): ReachableResult {
   return { keys, list }
 }
 
-/** 曼哈顿距离（§54.7：邻格 = 曼哈顿 1，**不含对角线**）。 */
+/**
+ * 曼哈顿距离（§54.7：邻格 = 曼哈顿 1，**不含对角线**）。
+ */
 export function manhattan(
   a: { rowNo: number | null; colNo: number | null },
   b: { rowNo: number | null; colNo: number | null }
@@ -161,6 +163,222 @@ export function manhattan(
     return null
   }
   return Math.abs(a.rowNo - b.rowNo) + Math.abs(a.colNo - b.colNo)
+}
+
+// ---------- 移动路径（批次 55 / 契约 §59.1 第 4 条）----------
+
+/** 路径上的一格（**不含起点**；最后一项就是目标格）。 */
+export interface PathStep {
+  rowNo: number
+  colNo: number
+}
+
+export interface PathResult {
+  /** 从起点到目标的**最短路径**（不含起点；`[]` = 起点即目标）。 */
+  path: PathStep[]
+  /** 沿这条路径**进入目标格**的累计体力消耗（起点格不计；与后端 MOVE 的 `stamina_cost` 同口径）。 */
+  cost: number
+}
+
+export interface PathOptions {
+  rowCount: number
+  colCount: number
+  cells: BoardCanvasCell[]
+  /** 起点（行动者的当前格）。 */
+  startRow: number
+  startCol: number
+  /** 目标格（用户点的格子）。 */
+  targetRow: number
+  targetCol: number
+  /** 不可进入的格子（别的角色已占）：移动同格互斥（`40913`），所以路径不能穿过去。 */
+  blocked?: Set<string>
+}
+
+/**
+ * **4 邻最短路径**（契约 §59.1 第 4 条：移动体力按路径累计）。
+ *
+ * ## 口径（与 {@link reachableCells} 同一套，别在这里另加规则）
+ *
+ * - 邻接 = **4 邻**（上下左右）；
+ * - 边的代价 = **进入那一格**的 `moveCost`（`passable !== 1` 的格子不可进入）；
+ * - 被占格（`blocked`）不可进入——与移动的 `40913` 互斥口径一致；
+ * - 返回 `{path, cost}`：`path` **不含起点**、最后一项是目标；`cost` 是累计消耗。
+ *   起点 = 目标时返回 `{path: [], cost: 0}`；**没有路径**（含目标不可进入 / 越界）返回 `null`。
+ *
+ * ## 为什么是 Dijkstra 而不是 BFS
+ *
+ * `moveCost` 可以是 0~99 的任意值（梯度地形 / 0 权格），边权不全是 1；普通 BFS 只在
+ * 「边权全相同」时成立。这里用 **Dijkstra + 二叉堆**（非负权，0 权也正确）。
+ *
+ * ## 体力不在这里判
+ *
+ * 剩余体力是**行动者**的属性，不是地图的属性：本函数只回答「怎么走最短、代价多少」，
+ * 体力门槛由调用方按与 `reachableCells` **同一个口径**比较（体力 ≤ 0 时不能移动；
+ * `cost > 剩余体力` → 后端 `40915`，前端先提示）。这样「可达集」与「路径」不会各算一套体力规则。
+ */
+export function findPath(options: PathOptions): PathResult | null {
+  const rowCount = Math.max(0, Math.floor(options.rowCount ?? 0))
+  const colCount = Math.max(0, Math.floor(options.colCount ?? 0))
+  const startRow = Math.floor(options.startRow)
+  const startCol = Math.floor(options.startCol)
+  const targetRow = Math.floor(options.targetRow)
+  const targetCol = Math.floor(options.targetCol)
+  if (rowCount <= 0 || colCount <= 0) {
+    return null
+  }
+  const inside = (rowNo: number, colNo: number): boolean =>
+    rowNo >= 0 && colNo >= 0 && rowNo < rowCount && colNo < colCount
+  if (!inside(startRow, startCol) || !inside(targetRow, targetCol)) {
+    return null
+  }
+  const startKey = cellKey(startRow, startCol)
+  const targetKey = cellKey(targetRow, targetCol)
+  if (startKey === targetKey) {
+    return { path: [], cost: 0 }
+  }
+
+  const byKey = new Map<string, BoardCanvasCell>()
+  for (const cell of options.cells ?? []) {
+    byKey.set(cellKey(cell.rowNo, cell.colNo), cell)
+  }
+  const blocked = options.blocked ?? new Set<string>()
+  /** 目标格本身不可进入（不可通行 / 被占）→ 没有可完成的移动。 */
+  const targetCell = byKey.get(targetKey)
+  if (blocked.has(targetKey) || (targetCell?.passable ?? DEFAULT_PASSABLE) !== 1) {
+    return null
+  }
+
+  const dist = new Map<string, number>()
+  const prev = new Map<string, string>()
+  const heap: Array<{ key: string; rowNo: number; colNo: number; cost: number }> = []
+  dist.set(startKey, 0)
+  heapPush(heap, { key: startKey, rowNo: startRow, colNo: startCol, cost: 0 })
+
+  while (heap.length > 0) {
+    const current = heapPop(heap)
+    if (!current) {
+      break
+    }
+    const known = dist.get(current.key)
+    if (known === undefined || current.cost > known) {
+      continue // 堆里的过期项
+    }
+    if (current.key === targetKey) {
+      break
+    }
+    const neighbours: Array<[number, number]> = [
+      [current.rowNo - 1, current.colNo],
+      [current.rowNo + 1, current.colNo],
+      [current.rowNo, current.colNo - 1],
+      [current.rowNo, current.colNo + 1]
+    ]
+    for (const [nr, nc] of neighbours) {
+      if (!inside(nr, nc)) {
+        continue
+      }
+      const key = cellKey(nr, nc)
+      if (blocked.has(key)) {
+        continue
+      }
+      const cell = byKey.get(key)
+      if ((cell?.passable ?? DEFAULT_PASSABLE) !== 1) {
+        continue
+      }
+      const next = current.cost + Math.max(0, cell?.moveCost ?? DEFAULT_MOVE_COST)
+      const seen = dist.get(key)
+      if (seen !== undefined && seen <= next) {
+        continue
+      }
+      dist.set(key, next)
+      prev.set(key, current.key)
+      heapPush(heap, { key, rowNo: nr, colNo: nc, cost: next })
+    }
+  }
+
+  const total = dist.get(targetKey)
+  if (total === undefined) {
+    return null
+  }
+  const reversed: PathStep[] = []
+  let cursor = targetKey
+  while (cursor !== startKey) {
+    const parts = cursor.split(':')
+    reversed.push({ rowNo: Number(parts[0]), colNo: Number(parts[1]) })
+    const parent = prev.get(cursor)
+    if (parent === undefined) {
+      return null // 不该发生（dist 有值必有前驱链）
+    }
+    cursor = parent
+  }
+  reversed.reverse()
+  return { path: reversed, cost: total }
+}
+
+/** 最小堆：按 `cost` 升序，`cost` 相同按「行 → 列」稳定排序（同一张图每次给同一条路径）。 */
+function heapLess(
+  a: { rowNo: number; colNo: number; cost: number },
+  b: { rowNo: number; colNo: number; cost: number }
+): boolean {
+  if (a.cost !== b.cost) {
+    return a.cost < b.cost
+  }
+  if (a.rowNo !== b.rowNo) {
+    return a.rowNo < b.rowNo
+  }
+  return a.colNo < b.colNo
+}
+
+/** 往二叉堆里压入一项（原地修改）。 */
+function heapPush(
+  heap: Array<{ key: string; rowNo: number; colNo: number; cost: number }>,
+  entry: { key: string; rowNo: number; colNo: number; cost: number }
+): void {
+  heap.push(entry)
+  let index = heap.length - 1
+  while (index > 0) {
+    const parent = (index - 1) >> 1
+    if (!heapLess(heap[index], heap[parent])) {
+      break
+    }
+    const tmp = heap[parent]
+    heap[parent] = heap[index]
+    heap[index] = tmp
+    index = parent
+  }
+}
+
+/** 弹出最小项（空堆返回 `undefined`）。 */
+function heapPop(
+  heap: Array<{ key: string; rowNo: number; colNo: number; cost: number }>
+): { key: string; rowNo: number; colNo: number; cost: number } | undefined {
+  if (heap.length === 0) {
+    return undefined
+  }
+  const top = heap[0]
+  const last = heap.pop() as { key: string; rowNo: number; colNo: number; cost: number }
+  if (heap.length > 0) {
+    heap[0] = last
+    let index = 0
+    for (;;) {
+      const left = index * 2 + 1
+      const right = left + 1
+      let smallest = index
+      if (left < heap.length && heapLess(heap[left], heap[smallest])) {
+        smallest = left
+      }
+      if (right < heap.length && heapLess(heap[right], heap[smallest])) {
+        smallest = right
+      }
+      if (smallest === index) {
+        break
+      }
+      const tmp = heap[smallest]
+      heap[smallest] = heap[index]
+      heap[index] = tmp
+      index = smallest
+    }
+  }
+  return top
 }
 
 /** 是否邻格（曼哈顿 1）；任一方没位置 → `false`（后端同样按 `40949` 处理）。 */

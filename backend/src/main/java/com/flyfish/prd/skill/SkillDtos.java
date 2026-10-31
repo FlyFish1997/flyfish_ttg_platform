@@ -18,6 +18,9 @@ import java.util.List;
  *
  * 批次 47（契约 §52.5 / 校验第 68 条）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1
  * （否则 `40000`）；PUT 不传即回到 0（不声明必然先手）。
+ *
+ * 批次 55（契约 §59 / 校验第 70 条）加 `useRange`（技能释放距离）：**可选、缺省 / 空 = 1**、
+ * 1~99（越界 `40000`）；PUT 不传即回到 1。
  */
 public final class SkillDtos {
 
@@ -44,13 +47,16 @@ public final class SkillDtos {
             Integer costAmount,
             Integer buffDurationRounds,
             Integer firstStrike,
+            Integer useRange,
             List<EffectInput> effects) {
     }
 
     /**
      * 技能定义视图：字段顺序与契约 §36.3 的 `SkillView` 一致（13 项，`effects` 在其间；
      * 批次 32 加 `buffDurationRounds` 后 14 项，按列顺序落在 `costAmount` 与 `effects` 之间；
-     * 批次 47 / §52.5 加 `firstStrike`，按列顺序落在 `effects` 与 `status` 之间，共 15 项）。
+     * 批次 47 / §52.5 加 `firstStrike`，按列顺序落在 `effects` 与 `status` 之间，共 15 项；
+     * 批次 55 / §59 加 `useRange`，按列顺序落在 `firstStrike` 与 `status` 之间，共 **16 项**，
+     * 视图口径：历史 `NULL` → **1**）。
      */
     public record SkillView(
             String skillId,
@@ -65,6 +71,7 @@ public final class SkillDtos {
             Integer buffDurationRounds,
             List<EffectView> effects,
             Integer firstStrike,
+            Integer useRange,
             String status,
             LocalDateTime createdAt,
             LocalDateTime updatedAt) {
@@ -77,6 +84,8 @@ public final class SkillDtos {
                     skill.getBuffDurationRounds(), effects,
                     // 视图口径：NULL（历史行 / 未填）→ 0，前端不必区分 null 与 0（契约 §52.5）
                     skill.getFirstStrike() == null ? 0 : skill.getFirstStrike(),
+                    // 视图口径：NULL → 1（契约 §59「空 = 1」）
+                    skill.getUseRange() == null ? 1 : skill.getUseRange(),
                     skill.getStatus(), skill.getCreatedAt(), skill.getUpdatedAt());
         }
     }

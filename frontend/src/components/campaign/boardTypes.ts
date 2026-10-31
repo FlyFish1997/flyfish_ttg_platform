@@ -40,3 +40,21 @@ export interface BoardCanvasToken {
   /** 调用者名下的卡（实心亮色；否则略透明）。 */
   isMine: boolean
 }
+
+/**
+ * 右键（`contextmenu`）命中结果（批次 55 / 待办 D80：查看详情）。
+ *
+ * 两个渲染器（3D / 2D）**都发同一种载荷**，页面据此弹菜单：
+ * - `campaignCharacterId` 非空 = 命中了**棋子**（角色详情优先于格子 / 建筑）；
+ * - 否则用 `rowNo` / `colNo` 反查格子与（可能的）建筑；两者都为空 = 没命中任何东西。
+ *
+ * `clientX` / `clientY` 是**视口坐标**（`position: fixed` 的菜单直接用它定位）。
+ */
+export interface BoardContextTarget {
+  clientX: number
+  clientY: number
+  rowNo: number | null
+  colNo: number | null
+  /** 命中的棋子（`campaignCharacterId`）；没命中棋子为 `null`。 */
+  campaignCharacterId: string | null
+}

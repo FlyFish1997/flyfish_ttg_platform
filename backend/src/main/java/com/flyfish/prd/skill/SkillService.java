@@ -45,7 +45,9 @@ import java.util.Set;
  * 9. 批次 32（D53，契约 §39.2 / 校验第 58 条）：`buffDurationRounds` 0~99（缺省按 0 读；
  *    0 = 不产生增益）。只影响战斗内施放，战斗外施放不读它（§39.5 第 6 条）；
  * 10. 批次 47（契约 §52.2 / 应用层校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
- *    非 0 / 1 → `40000`。
+ *    非 0 / 1 → `40000`；
+ * 11. 批次 55（契约 §59 / 应用层校验第 70 条）：`useRange` **可选、缺省 / 空 = 1**，范围 1~99，
+ *    越界 → `40000`。只服务技能行动的距离判定（对自身施放恒合法）。
  *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = SKILL`）
  *
@@ -66,6 +68,11 @@ public class SkillService {
 
     /** 增益持续回合上限（批次 32，契约 §39.2：`buff_duration_rounds` 0~99）。 */
     private static final int MAX_BUFF_DURATION_ROUNDS = 99;
+
+    /** 技能释放距离（批次 55，契约 §59：`use_range` 1~99，空 = 1）。 */
+    private static final int MIN_USE_RANGE = 1;
+    private static final int MAX_USE_RANGE = 99;
+    private static final int DEFAULT_USE_RANGE = 1;
 
     /** 技能类型的字典编码：类型项 `num_value` 就是该类型允许的最高等级（§36.2）。 */
     private static final String DICT_TYPE_SKILL_TYPE = "SKILL_TYPE";
@@ -271,11 +278,19 @@ public class SkillService {
                             + " 之间，当前 " + buffDurationRounds);
         }
 
+        // 11. 批次 55（契约 §59 / 校验第 70 条）：技能释放距离，缺省 / 空 → 1，范围 1~99
+        Integer useRange = request.useRange() == null ? DEFAULT_USE_RANGE : request.useRange();
+        if (useRange < MIN_USE_RANGE || useRange > MAX_USE_RANGE) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "useRange 必须在 " + MIN_USE_RANGE + " ~ " + MAX_USE_RANGE
+                            + " 之间，当前 " + useRange);
+        }
+
         return new ValidSkill(skillName, request.skillDesc(), skillType, skillLevel,
                 request.effectDesc(), request.costDesc(), cost.costPointType(),
                 cost.costAmount(), buffDurationRounds,
                 // 10. 批次 47（契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
-                validateFirstStrike(request.firstStrike()), effects);
+                validateFirstStrike(request.firstStrike()), useRange, effects);
     }
 
     /**
@@ -372,6 +387,7 @@ public class SkillService {
         skill.setCostAmount(valid.costAmount());
         skill.setBuffDurationRounds(valid.buffDurationRounds());
         skill.setFirstStrike(valid.firstStrike());
+        skill.setUseRange(valid.useRange());
     }
 
     /**
@@ -468,6 +484,7 @@ public class SkillService {
             Integer costAmount,
             Integer buffDurationRounds,
             int firstStrike,
+            Integer useRange,
             List<SkillDtos.EffectInput> effects) {
     }
 

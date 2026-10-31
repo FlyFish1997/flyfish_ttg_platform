@@ -27,6 +27,7 @@ import type {
   CampaignSessionView,
   CampaignView,
   CellSpec,
+  CellTypeStaminaView,
   CellUpsert,
   ChapterSummary,
   ChapterView,
@@ -968,6 +969,30 @@ export const adminDictApi = {
 
   disable: (dictType: string, dictId: string) =>
     http.post<DictItemView>(`/api/dicts/${encodeURIComponent(dictType)}/items/${dictId}/disable`)
+}
+
+/**
+ * 管理员 · **格类型体力**基础数据（契约 **§59.1 第 5 条 / §59.2**，批次 55）。
+ *
+ * 语义（照抄契约，别在页面里另解释）：
+ * - `GET /api/admin/cell-type-stamina`：恒 5 行 `{cellType, staminaCost}`（`FLOOR` 1 / `WALL` 1 /
+ *   `OBSTACLE` 1 / `WATER` 2 / `RUINS` 1）；**库中无行时返回默认值**（不是空列表）；
+ * - `PUT /api/admin/cell-type-stamina/{cellType}` body `{staminaCost}`（0~99）：upsert 一行并回 `{cellType, staminaCost}`；
+ *   未知 `cellType` → `40000`；非管理员 → `40300`。
+ *
+ * 生效范围：**建图**时每格的 `move_cost` 取该 `cellType` 的表值（无行用默认值）；逐格 upsert 仍以请求体为准，
+ * **既有地图不回填**（§59.1 第 5 条）。
+ */
+export const cellTypeStaminaApi = {
+  /** 5 行（未落库的类型由后端补默认值，所以界面恒有 5 行可维护）。 */
+  list: () => http.get<CellTypeStaminaView[]>('/api/admin/cell-type-stamina'),
+
+  /** upsert 一行：`staminaCost` 0~99；未知码值 `40000`、非管理员 `40300`。 */
+  update: (cellType: string, staminaCost: number) =>
+    http.put<CellTypeStaminaView>(
+      `/api/admin/cell-type-stamina/${encodeURIComponent(cellType)}`,
+      { staminaCost }
+    )
 }
 
 /**

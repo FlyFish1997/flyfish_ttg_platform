@@ -252,6 +252,44 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(colTooFar.getBody().get("code")).isEqualTo(ErrorCode.CELL_COORD_OUT_OF_RANGE.code());
     }
 
+    /**
+     * 批次 55（契约 §59）：建图 / 补建格子的 `move_cost` 默认值取「格类型体力」基础数据；
+     * **显式逐格 upsert 仍以请求体为准**（既有优先序不变）。
+     */
+    @Test
+    void batch55CellMoveCostDefaultsComeFromCellTypeStaminaTable() {
+        String token = createShopAndLogin("it_map_b55_" + suffix);
+        String admin = createUserAndLogin("it_map_b55_admin_" + suffix, Roles.ADMIN);
+        try {
+            // ① 建图：每格默认类型 FLOOR，先把 FLOOR 的默认消耗改成 3 → 新图每格 move_cost = 3
+            assertThat(put("/api/admin/cell-type-stamina/FLOOR",
+                    Map.of("staminaCost", 3), admin).getStatusCode()).isEqualTo(HttpStatus.OK);
+            String mapId = createMap(token, createStandaloneChapter(token, "表值默认图"), "3×3", 3, 3);
+            assertThat(cellAt(token, mapId, 0, 0).get("moveCost")).as("建图取 FLOOR 表值").isEqualTo(3);
+            assertThat(cellAt(token, mapId, 2, 2).get("moveCost")).isEqualTo(3);
+
+            // ② 补建缺失格：WATER = 3 时，用 cellType=WATER 补建且不给 moveCost → 新格取表值 3
+            assertThat(put("/api/admin/cell-type-stamina/WATER",
+                    Map.of("staminaCost", 3), admin).getStatusCode()).isEqualTo(HttpStatus.OK);
+            jdbc.update("delete from public.t_map_cell where map_id = ? and row_no = ? and col_no = ?",
+                    mapId, 1, 1);
+            assertThat(put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
+                    Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.WATER))), token)
+                    .getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(cellAt(token, mapId, 1, 1).get("cellType")).isEqualTo(MapCellTypes.WATER);
+            assertThat(cellAt(token, mapId, 1, 1).get("moveCost")).as("补建的格子取 WATER 表值").isEqualTo(3);
+
+            // ③ 显式 moveCost 仍以请求体为准（不改既有优先序）
+            assertThat(put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
+                    Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.WATER,
+                            "moveCost", 7))), token).getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(cellAt(token, mapId, 0, 0).get("moveCost")).as("请求体优先").isEqualTo(7);
+        } finally {
+            // 基础数据是全局共享的：恢复成「五行都无行 = 默认值」，避免污染同库其它用例
+            jdbc.update("delete from public.t_cell_type_stamina");
+        }
+    }
+
     /** `passable` 只收 0/1；`moveCost ≥ 0`；否则 40000。 */
     @Test
     void cellFieldValidation() {

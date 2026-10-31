@@ -66,7 +66,7 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(created.keySet()).containsExactlyInAnyOrder(
                 "skillId", "skillName", "skillDesc", "skillType", "skillLevel", "effectDesc",
                 "costDesc", "costPointType", "costAmount", "buffDurationRounds", "effects", "status",
-                "createdAt", "updatedAt", "firstStrike");
+                "createdAt", "updatedAt", "firstStrike", "useRange");
         assertThat(effectsOf(created)).containsExactly(Map.of("attrCode", "SPIRIT", "numValue", 2));
 
         // PUT 整体替换：类型 PASSIVE（上限 3）、等级 3、消耗换心灵点、可空文本不传 = 清空
@@ -422,6 +422,44 @@ class SkillFlowTest extends AbstractApiTest {
         String player = createUserAndLogin("it_skl_read_" + suffix, Roles.PLAYER);
         assertThat(get("/api/skills", player).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(get("/api/skills/" + skillId, player).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    // ==================== 批次 55（契约 §59）：技能释放距离 ====================
+
+    /**
+     * §59：`useRange` **可选、缺省 / 空 = 1**、1~99（越界 `40000`）；PUT 整体替换回 1。
+     */
+    @Test
+    void batch55UseRangeIsValidatedAndStored() {
+        String admin = adminToken();
+
+        // 缺省 → 1（视图回显与库都归一）
+        Map<String, Object> created = createSkill(admin, skillBody("距离缺省技能-" + suffix));
+        String skillId = created.get("skillId").toString();
+        assertThat(created.get("useRange")).as("不传 useRange → 1").isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select use_range from public.t_skill where skill_id = ?", Integer.class, skillId))
+                .as("缺省值落库").isEqualTo(1);
+
+        // 显式值 + 边界 99
+        Map<String, Object> ranged = skillBody("远程技能-" + suffix);
+        ranged.put("useRange", 3);
+        assertThat(createSkill(admin, ranged).get("useRange")).isEqualTo(3);
+        Map<String, Object> max = skillBody("满距离技能-" + suffix);
+        max.put("useRange", 99);
+        assertThat(createSkill(admin, max).get("useRange")).isEqualTo(99);
+
+        // 越界 0 / 100 → 40000
+        for (int bad : new int[] {0, 100}) {
+            Map<String, Object> body = skillBody("越界距离技能-" + suffix);
+            body.put("useRange", bad);
+            assertParamInvalid(post("/api/skills", body, admin));
+        }
+
+        // PUT 整体替换：不传 useRange → 回到 1
+        ResponseEntity<Map> updated = put("/api/skills/" + skillId, skillBody("改名技能-" + suffix), admin);
+        assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(updated).get("useRange")).as("PUT 不传 = 回到 1").isEqualTo(1);
     }
 
     // ==================== 辅助 ====================

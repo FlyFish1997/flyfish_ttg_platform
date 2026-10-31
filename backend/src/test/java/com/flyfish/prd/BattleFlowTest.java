@@ -215,9 +215,11 @@ class BattleFlowTest extends AbstractApiTest {
         Duel duel = newDuel(world, 4);
         setCharacter(duel.actorCharacter(), 1, 0, 0, 0, 0, 0, 10, 10, 0);
         setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 8, 0, 10, 10, 0);   // 目标敏捷 8
+        // 批次 55（契约 §59）：`SKILL_DAMAGE` 也受技能释放距离限制（默认 1），所以目标必须邻格
+        // ——本条用例测的是命中公式的符号方向，与距离无关，保持邻格即可。
         place(duel.actorCharacter(), world.mapId(), 0, 0);
-        place(duel.targetCharacter(), world.mapId(), 1, 1);
-        setCellAttr("MAP_CELL", cellId(world.mapId(), 1, 1), "DODGE", 3);
+        place(duel.targetCharacter(), world.mapId(), 0, 1);
+        setCellAttr("MAP_CELL", cellId(world.mapId(), 0, 1), "DODGE", 3);
 
         Map<String, Object> action = data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
 
@@ -680,7 +682,13 @@ class BattleFlowTest extends AbstractApiTest {
                 Integer.class, duel.actorCharacter())).as("扣减时上限一并落库").isEqualTo(10);
     }
 
-    /** Q2 的另外两半：`level` / `agility` 也为 NULL 时上限退化为 `1×2 + 0 = 2`；超扣 `40915` 且不得为负。 */
+    /**
+     * 批次 55（契约 §59）：体力按**最短路径**累计——先判体力上限（这里上限 2），
+     * 然后放行恰好等于上限的路径；之后体力为 0，再走一格 → `40915` 且不得为负。
+     *
+     * 旧实现（只扣目标格）下这条用例的「恰好吃满」是造得出来的；新口径下要把中间格的
+     * `move_cost` 一起算进去，所以这里把 (0,1) 的消耗改成 2（= 上限），路径总消耗恰好 2。
+     */
     @Test
     void nullLevelAndAgilityFallBackToTwoPointsAndOverdrawIsRejected() {
         World world = newWorld();
@@ -695,19 +703,181 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.actorCharacter())).as("被拒时不落库").isNull();
 
-        // 2 ≤ 上限 2 → 允许，落 0 / 2
-        setCell(world.mapId(), 0, 2, 1, 2);
-        assertThat(move(world, duel, duel.actorCc(), 0, 2).getStatusCode()).isEqualTo(HttpStatus.OK);
+        // 单格消耗恰好 2 = 上限 2 → 允许，落 0 / 2（路径总消耗 = 进入 (0,1) 的 2）
+        setCell(world.mapId(), 0, 1, 1, 2);
+        assertThat(move(world, duel, duel.actorCc(), 0, 1).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.actorCharacter())).isEqualTo(0);
         assertThat(jdbc.queryForObject("select max_stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.actorCharacter())).isEqualTo(2);
 
         // 已经没有体力了：再走一格 → 40915，且**不得为负**
-        setCell(world.mapId(), 1, 0, 1, 1);
-        assertCode(move(world, duel, duel.actorCc(), 1, 0), HttpStatus.CONFLICT, ErrorCode.STAMINA_NOT_ENOUGH);
+        setCell(world.mapId(), 0, 2, 1, 1);
+        assertCode(move(world, duel, duel.actorCc(), 0, 2), HttpStatus.CONFLICT, ErrorCode.STAMINA_NOT_ENOUGH);
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.actorCharacter())).as("体力不得为负").isEqualTo(0);
+    }
+
+    // ==================== 批次 55（契约 §59）：体力按最短路径累计 ====================
+
+    /**
+     * §59：从当前位置到目标格按 4 邻最短路径累计 `move_cost`（不是只扣目标格）。
+     *
+     * 造两条路：经 (0,1) 的 4 格路（总 4）与经 (1,1)[消耗 5] 的 8 格路；期望取**最便宜**的 4，
+     * 这也同时证明实现真的在求最短路，而不是"按目标格一扣了事"。
+     */
+    @Test
+    void batch55MoveStaminaAccumulatesAlongShortestPath() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 551);
+        setCharacter(duel.actorCharacter(), 5, 0, 0, 0, 0, 0, 100, 10, 0);   // 体力 10
+        place(duel.actorCharacter(), world.mapId(), 0, 0);
+        setCell(world.mapId(), 0, 1, 1, 1);
+        setCell(world.mapId(), 0, 2, 1, 1);
+        setCell(world.mapId(), 1, 2, 1, 1);
+        setCell(world.mapId(), 2, 2, 1, 1);
+        setCell(world.mapId(), 1, 0, 1, 1);
+        setCell(world.mapId(), 1, 1, 1, 5);   // 绕行路更贵
+
+        Map<String, Object> action = data(move(world, duel, duel.actorCc(), 2, 2));
+
+        assertThat(action.get("staminaCost")).as("最短路径总消耗 = 1+1+1+1").isEqualTo(4);
+        assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
+                Integer.class, duel.actorCharacter())).as("扣的是总消耗").isEqualTo(6);
+        assertThat(jdbc.queryForObject("select stamina_cost from public.t_campaign_action where action_id = ?",
+                Integer.class, action.get("actionId"))).as("行动记录里落总消耗").isEqualTo(4);
+        assertThat(jdbc.queryForObject("select row_no from public.t_character_position"
+                        + " where character_id = ? and map_id = ?", Integer.class,
+                duel.actorCharacter(), world.mapId())).isEqualTo(2);
+    }
+
+    /** §59：「两格路径消耗 = 2」——进入 (0,1) 与 (0,2) 各 1，总消耗正好 2。 */
+    @Test
+    void batch55TwoCellPathCostIsSumOfCells() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 552);
+        setCharacter(duel.actorCharacter(), 5, 0, 0, 0, 0, 0, 100, 10, 0);
+        place(duel.actorCharacter(), world.mapId(), 0, 0);
+        setCell(world.mapId(), 0, 1, 1, 1);
+        setCell(world.mapId(), 0, 2, 1, 1);
+
+        Map<String, Object> action = data(move(world, duel, duel.actorCc(), 0, 2));
+
+        assertThat(action.get("staminaCost")).isEqualTo(2);
+        assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
+                Integer.class, duel.actorCharacter())).isEqualTo(8);
+    }
+
+    /**
+     * §59：**消耗为 0 的格子也正确**——0 权路径总消耗 0，体力不变。
+     * 纯 BFS 按"步数"算会把 0 权格当成 1，这条用例专门盯 Dijkstra 的正确性。
+     */
+    @Test
+    void batch55ZeroWeightCellsCostNothing() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 553);
+        setCharacter(duel.actorCharacter(), 5, 0, 0, 0, 0, 0, 100, 10, 0);
+        place(duel.actorCharacter(), world.mapId(), 0, 0);
+        setCell(world.mapId(), 0, 1, 1, 0);
+        setCell(world.mapId(), 0, 2, 1, 0);
+
+        Map<String, Object> action = data(move(world, duel, duel.actorCc(), 0, 2));
+
+        assertThat(action.get("staminaCost")).isEqualTo(0);
+        assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
+                Integer.class, duel.actorCharacter())).as("0 消耗不扣体力").isEqualTo(10);
+    }
+
+    /**
+     * §59：体力不足按**总消耗**判——单格看着够、路上加起来不够也要 `40915`，且拒绝不留痕。
+     *
+     * 否证力：旧实现只看目标格（消耗 1 ≤ 体力 1）会放行；新口径总消耗 2 > 1 必须拒绝。
+     */
+    @Test
+    void batch55PathTotalDecidesStaminaAndRejectsWithoutSideEffects() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 554);
+        setCharacter(duel.actorCharacter(), 5, 0, 0, 0, 0, 0, 100, 1, 0);   // 体力只有 1
+        place(duel.actorCharacter(), world.mapId(), 0, 0);
+        setCell(world.mapId(), 0, 1, 1, 1);
+        setCell(world.mapId(), 0, 2, 1, 1);
+
+        assertCode(move(world, duel, duel.actorCc(), 0, 2), HttpStatus.CONFLICT, ErrorCode.STAMINA_NOT_ENOUGH);
+
+        assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
+                Integer.class, duel.actorCharacter())).as("被拒时体力不变").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select col_no from public.t_character_position"
+                        + " where character_id = ? and map_id = ?", Integer.class,
+                duel.actorCharacter(), world.mapId())).as("被拒时位置不变").isEqualTo(0);
+        assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_action where battle_id = ?",
+                Integer.class, duel.battleId())).as("被拒的移动不落行动记录").isZero();
+    }
+
+    /** §59：目标不可达（没有可通行路径）→ `40000`（不是 40915 / 40009）。 */
+    @Test
+    void batch55UnreachableTargetIsParamInvalid() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 555);
+        setCharacter(duel.actorCharacter(), 5, 0, 0, 0, 0, 0, 100, 10, 0);
+        place(duel.actorCharacter(), world.mapId(), 0, 0);
+        // 把 (0,0) 的两个出口都堵死：目标在网格里、也可通行，但走不到
+        setCell(world.mapId(), 0, 1, 0, 1);
+        setCell(world.mapId(), 1, 0, 0, 1);
+
+        assertCode(move(world, duel, duel.actorCc(), 2, 2),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
+                Integer.class, duel.actorCharacter())).as("不可达不扣体力").isEqualTo(10);
+    }
+
+    /**
+     * §59：**战役层（无进行中战斗）的移动也按最短路径累计体力**——两处实现同一口径。
+     *
+     * 无战斗移动的地图取「最新进度章节」：造一场已结束场次，把进度指到这张图所在的章节。
+     * 覆盖：边界总消耗（2）、行动记录 `battleId = null` + 总消耗、体力不足 `40915`、不可达 `40000`。
+     */
+    @Test
+    void batch55CampaignLayerMoveAlsoAccumulatesPath() {
+        World world = newWorld();
+        String character = newNpcCard(world.token(), "战役层行者");
+        String cc = campaignCharacter(world.campaignId(), character, "ACTIVE");
+        setCharacter(character, 5, 0, 0, 0, 0, 0, 100, 10, 0);
+        place(character, world.mapId(), 0, 0);
+        setCell(world.mapId(), 0, 1, 1, 1);
+        setCell(world.mapId(), 0, 2, 1, 1);
+        String chapterId = jdbc.queryForObject(
+                "select chapter_id from public.t_map where map_id = ?", String.class, world.mapId());
+        String sessionId = data(post("/api/campaigns/" + world.campaignId() + "/sessions",
+                Map.of(), world.token())).get("sessionId").toString();
+        post("/api/sessions/" + sessionId + "/finish",
+                body("progressChapterId", chapterId), world.token());
+
+        // 两格路径：总消耗 2
+        Map<String, Object> action = data(post("/api/campaigns/" + world.campaignId() + "/actions",
+                body("actionType", "MOVE", "actorCampaignCharacterId", cc,
+                        "toRowNo", 0, "toColNo", 2), world.token()));
+        assertThat(action.get("actionType")).isEqualTo("MOVE");
+        assertThat(action.get("battleId")).as("无进行中战斗 → 落在战役层").isNull();
+        assertThat(action.get("staminaCost")).as("战役层同样记总消耗").isEqualTo(2);
+        assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
+                Integer.class, character)).as("扣总消耗").isEqualTo(8);
+
+        // 体力不足按**总消耗**判：站在 (0,2)、只剩 1 点，走到 (2,2) 要经 (1,2) 共 2 点
+        // → 40915（旧实现只看目标格 1 ≤ 1，会放行——这条就是否证）
+        jdbc.update("update public.t_character set stamina_point = 1 where character_id = ?", character);
+        assertCode(post("/api/campaigns/" + world.campaignId() + "/actions",
+                body("actionType", "MOVE", "actorCampaignCharacterId", cc,
+                        "toRowNo", 2, "toColNo", 2), world.token()),
+                HttpStatus.CONFLICT, ErrorCode.STAMINA_NOT_ENOUGH);
+
+        // 不可达：把 (0,2) 的两个出口都堵上 → 40000
+        jdbc.update("update public.t_character set stamina_point = 10 where character_id = ?", character);
+        setCell(world.mapId(), 0, 1, 0, 1);
+        setCell(world.mapId(), 1, 2, 0, 1);
+        assertCode(post("/api/campaigns/" + world.campaignId() + "/actions",
+                body("actionType", "MOVE", "actorCampaignCharacterId", cc,
+                        "toRowNo", 2, "toColNo", 2), world.token()),
+                HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
     }
 
     // ==================== 回合边界 ====================

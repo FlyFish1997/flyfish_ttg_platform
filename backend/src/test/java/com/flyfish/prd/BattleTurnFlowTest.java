@@ -429,11 +429,11 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(action.get("targetCampaignCharacterId"))
                 .as("给了目标就记下来").isEqualTo(duel.targetCc());
 
-        // 挪到非邻格 → 40949
+        // 挪到非邻格 → 40949（批次 55 / 契约 §59：码值不变，枚举名与 message 改为「超出距离」）
         jdbc.update("update public.t_character_position set row_no = 2, col_no = 2"
                 + " where character_id = ? and map_id = ?", duel.targetCharacter(), world.mapId());
         assertCode(say(world.token(), duel.battleId(), duel.actorCc(), "够不着", duel.targetCc()),
-                HttpStatus.CONFLICT, ErrorCode.TARGET_NOT_ADJACENT);
+                HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
 
         // 目标不在本战斗参战名单 → 40413（先判参战、再判距离）
         assertCode(say(world.token(), duel.battleId(), duel.actorCc(), "谁", "cc_missing_" + suffix),
@@ -459,7 +459,8 @@ class BattleTurnFlowTest extends AbstractApiTest {
     // ==================== 邻格限制（§54.7） ====================
 
     /**
-     * §54.7：战斗内 `ITEM_USE` 目标必须**曼哈顿距离 1**——距离 2 / 对角（斜一格）/ 同格全 `40949`；
+     * 批次 55（契约 §59）：战斗内 `ITEM_USE` 判据从「邻格（= 1）」改为「距离 ≤ 物品 use_range」；
+     * 缺省 `use_range = 1`，所以**距离 2 及以上 → `40949`、距离 0 / 1 放行**。
      * 邻格放行且物品真的被消耗。
      */
     @Test
@@ -475,16 +476,19 @@ class BattleTurnFlowTest extends AbstractApiTest {
         // 对角 (2,2)：曼哈顿距离 2 → 40949（能区分「误按切比雪夫距离 / 含对角线」的实现）
         place(duel.targetCharacter(), world.mapId(), 2, 2);
         assertCode(useItem(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), rowId),
-                HttpStatus.CONFLICT, ErrorCode.TARGET_NOT_ADJACENT);
-        // 同格（0）也拒绝
+                HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+        // 同格（距离 0）：≤ use_range(1) → 放行（§59「距离 0 = 对自己，恒合法」的泛化：
+        // 判据是「≤ 上限」而不是「= 邻格」）。这一条与批次 49 的「同格也拒绝」不同，是有意的语义变更。
         moveTargetTo(world, duel, 1, 1);
-        assertCode(useItem(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), rowId),
-                HttpStatus.CONFLICT, ErrorCode.TARGET_NOT_ADJACENT);
-        // 正上方两格 → 40949
+        Map<String, Object> sameCell = data(useItem(world.token(), duel.battleId(),
+                duel.actorCc(), duel.targetCc(), rowId));
+        assertThat(sameCell.get("actionType")).isEqualTo("ITEM_USE");
+        assertThat(itemQuantityOf(rowId)).as("距离 0 的使用真的消耗").isEqualTo(1);
+        // 正上方两格（距离 2）→ 40949
         moveTargetTo(world, duel, 3, 1);
         assertCode(useItem(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), rowId),
-                HttpStatus.CONFLICT, ErrorCode.TARGET_NOT_ADJACENT);
-        assertThat(itemQuantityOf(rowId)).as("被拒的使用不消耗物品").isEqualTo(2);
+                HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+        assertThat(itemQuantityOf(rowId)).as("被拒的使用不消耗物品").isEqualTo(1);
 
         // 邻格 (1,2) → 放行
         moveTargetTo(world, duel, 1, 2);
@@ -492,12 +496,12 @@ class BattleTurnFlowTest extends AbstractApiTest {
                 duel.actorCc(), duel.targetCc(), rowId));
         assertThat(action.get("actionType")).isEqualTo("ITEM_USE");
         assertThat(action.get("healthAfter")).isEqualTo(10);
-        assertThat(itemQuantityOf(rowId)).as("邻格使用真的消耗").isEqualTo(1);
+        assertThat(itemQuantityOf(rowId)).as("邻格使用真的消耗").isEqualTo(0);
     }
 
     /**
-     * §54.7 / §54.13：`SKILL_CAST` 与物品同规则；且**任一方没有位置行 → 放行**
-     * （实现期修订：邻格是「有位置时的约束」，不是「没位置时的拒绝」——见 §54.7 第 2 条）。
+     * §54.7 / §54.13 + 批次 55 §59：`SKILL_CAST` 与物品同规则（≤ skill.use_range）；
+     * 且**任一方没有位置行 → 放行**（邻格 / 距离是「有位置时的约束」，不是「没位置时的拒绝」）。
      */
     @Test
     void skillCastRequiresAdjacentTargetAndPositionRows() {
@@ -508,17 +512,17 @@ class BattleTurnFlowTest extends AbstractApiTest {
         equip(duel.actorCharacter(), skillId);
         setCharacter(duel.actorCharacter(), 1, 0, 0, 0, 5, 0, 100, 10, 10);
 
-        // 双方都没位置 → 不做邻格判定，放行（沿用批次 49 前的行为）
+        // 双方都没位置 → 不做距离判定，放行（沿用批次 49 前的行为）
         data(castSkill(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), skillId));
 
         // 只有行动者有位置、目标没位置 → 同样放行
         place(duel.actorCharacter(), world.mapId(), 1, 1);
         data(castSkill(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), skillId));
 
-        // 目标隔一格（距离 2）→ 40949：双方都有位置，邻格规则生效
+        // 目标隔一格（距离 2）→ 40949：双方都有位置，距离规则生效
         place(duel.targetCharacter(), world.mapId(), 1, 3);
         assertCode(castSkill(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), skillId),
-                HttpStatus.CONFLICT, ErrorCode.TARGET_NOT_ADJACENT);
+                HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
 
         // 邻格 → 放行，且生成增益
         moveTargetTo(world, duel, 1, 2);
@@ -549,6 +553,112 @@ class BattleTurnFlowTest extends AbstractApiTest {
                         "toRowNo", 4, "toColNo", 4), world.token()));
         assertThat(action.get("actionType")).isEqualTo("MOVE");
         assertThat(action.get("toRowNo")).as("远端格照样能走（不引入邻格限制）").isEqualTo(4);
+    }
+
+    // ==================== 批次 55（契约 §59）：距离按定义值判定 ====================
+
+    /**
+     * §59：`ITEM_USE` 的距离上限取**物品定义**的 `use_range`（不传 = 1）。
+     *
+     * 本用例把上限设为 2：距离 2 放行、距离 3 → `40949`；对自身使用恒合法。
+     */
+    @Test
+    void batch55ItemUseRangeComesFromItemDefinition() {
+        Board board = newDuelAt(null, 4914, 5, 6);
+        World world = board.world();
+        Duel duel = board.duel();
+        setVitals(duel.actorCharacter(), 10, 0, 10, 0, 0);
+        setVitals(duel.targetCharacter(), 10, 0, 10, 0, 0);
+        String itemId = newItemWithUseRange("远距药水", 10, 2);
+        String rowId = addCharacterItem(duel.actorCharacter(), itemId, "HELD", 3);
+        place(duel.actorCharacter(), world.mapId(), 1, 1);
+
+        // 距离 2 = use_range(2) 边界 → 放行
+        place(duel.targetCharacter(), world.mapId(), 1, 3);
+        Map<String, Object> inRange = data(useItem(world.token(), duel.battleId(),
+                duel.actorCc(), duel.targetCc(), rowId));
+        assertThat(inRange.get("actionType")).isEqualTo("ITEM_USE");
+
+        // 距离 3 > use_range(2) → 40949
+        moveTargetTo(world, duel, 1, 4);
+        assertCode(useItem(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), rowId),
+                HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+
+        // 对自身使用：目标 = 施放者本人 → 恒合法（跳过距离判定）
+        Map<String, Object> self = data(useItem(world.token(), duel.battleId(),
+                duel.actorCc(), duel.actorCc(), rowId));
+        assertThat(self.get("actionType")).isEqualTo("ITEM_USE");
+        assertThat(itemQuantityOf(rowId)).as("三次成功使用各消耗 1 件").isEqualTo(1);
+    }
+
+    /**
+     * §59：`SKILL_CAST` / `SKILL_DAMAGE` 的距离上限取**技能定义**的 `use_range`（不传 = 1）。
+     *
+     * 上限 2：距离 2 边界两种技能行动都放行；距离 3 都 `40949`；对自身施放恒合法。
+     */
+    @Test
+    void batch55SkillRangesComeFromSkillDefinition() {
+        Board board = newDuelAt(null, 4915, 5, 6);
+        World world = board.world();
+        Duel duel = board.duel();
+        String skillId = newSkillWithBuffAndRange("远距技能", 2);
+        equip(duel.actorCharacter(), skillId);
+        setCharacter(duel.actorCharacter(), 1, 0, 0, 0, 5, 0, 100, 10, 10);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 1, 0, 100, 10, 0);
+        place(duel.actorCharacter(), world.mapId(), 1, 1);
+
+        // 距离 2 = use_range(2) 边界 → SKILL_CAST / SKILL_DAMAGE 都放行
+        place(duel.targetCharacter(), world.mapId(), 1, 3);
+        assertThat(castSkill(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), skillId)
+                .getStatusCode()).as("距离 2 施放放行").isEqualTo(HttpStatus.OK);
+        assertThat(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), skillId)
+                .getStatusCode()).as("距离 2 技能伤害放行").isEqualTo(HttpStatus.OK);
+
+        // 距离 3 > use_range(2) → 40949（两种行动都受同一上限约束）
+        moveTargetTo(world, duel, 1, 4);
+        assertCode(castSkill(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), skillId),
+                HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+        assertCode(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), skillId),
+                HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+
+        // 对自身施放：目标 = 施放者本人 → 恒合法（跳过距离判定）
+        assertThat(castSkill(world.token(), duel.battleId(), duel.actorCc(), duel.actorCc(), skillId)
+                .getStatusCode()).as("对自己施放恒合法").isEqualTo(HttpStatus.OK);
+    }
+
+    /**
+     * §59：`WEAPON_DAMAGE` 的距离上限取**已装备武器**的 `attack_range`，**空手 = 1**。
+     */
+    @Test
+    void batch55WeaponAttackRangeComesFromWeaponDefinition() {
+        Board board = newDuelAt(null, 4916, 5, 6);
+        World world = board.world();
+        Duel duel = board.duel();
+        setCharacter(duel.actorCharacter(), 1, 5, 0, 0, 5, 0, 100, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 1, 0, 100, 10, 0);
+        String weaponItemId = newWeaponItem("长枪", 2);
+        String weaponRowId = addEquippedWeapon(duel.actorCharacter(), weaponItemId, "LEFT_HAND");
+        place(duel.actorCharacter(), world.mapId(), 1, 1);
+        place(duel.targetCharacter(), world.mapId(), 1, 3);   // 距离 2
+
+        // 长枪 attack_range = 2 → 距离 2 边界放行（行动记录 item_id = 武器定义）
+        Map<String, Object> action = data(weaponAttack(world.token(), duel.battleId(),
+                duel.actorCc(), duel.targetCc(), weaponRowId));
+        assertThat(action.get("actionType")).isEqualTo("WEAPON_DAMAGE");
+        assertThat(action.get("itemId")).isEqualTo(weaponItemId);
+
+        // 距离 3 > attack_range(2) → 40949
+        moveTargetTo(world, duel, 1, 4);
+        assertCode(weaponAttack(world.token(), duel.battleId(), duel.actorCc(),
+                duel.targetCc(), weaponRowId), HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+
+        // 空手 = 1：邻格放行、距离 2 → 40949
+        moveTargetTo(world, duel, 1, 2);
+        assertThat(weaponAttack(world.token(), duel.battleId(), duel.actorCc(),
+                duel.targetCc(), null).getStatusCode()).as("空手邻格放行").isEqualTo(HttpStatus.OK);
+        moveTargetTo(world, duel, 1, 3);
+        assertCode(weaponAttack(world.token(), duel.battleId(), duel.actorCc(),
+                duel.targetCc(), null), HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
     }
 
     // ==================== 玩家操作自己的卡（§54.8） ====================
@@ -918,6 +1028,20 @@ class BattleTurnFlowTest extends AbstractApiTest {
         return skillId;
     }
 
+    /** 带释放距离的增益技能（批次 55 / 契约 §59：`use_range` 决定技能行动的距离上限）。 */
+    private String newSkillWithBuffAndRange(String name, int useRange) {
+        String skillId = newId("sk");
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_skill (skill_id, skill_name, skill_type, status,"
+                        + " buff_duration_rounds, use_range, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?, ?, ?)",
+                skillId, name + "_" + suffix, "ACTIVE", "ENABLED", 2, useRange, now, now);
+        jdbc.update("insert into public.t_attr_value (attr_value_id, owner_type, owner_id, attr_code,"
+                        + " num_value, status, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
+                newId("av"), "SKILL", skillId, "STRENGTH", 1, "ENABLED", now, now);
+        return skillId;
+    }
+
     private void equip(String characterId, String skillId) {
         jdbc.update("insert into public.t_character_skill"
                         + " (character_skill_id, character_id, skill_id, status, created_at, updated_at)"
@@ -943,6 +1067,39 @@ class BattleTurnFlowTest extends AbstractApiTest {
                         + " (character_item_id, character_id, item_id, quantity, status, created_at, updated_at)"
                         + " values (?, ?, ?, ?, ?, ?, ?)",
                 rowId, characterId, itemId, quantity, status, LocalDateTime.now(), LocalDateTime.now());
+        return rowId;
+    }
+
+    /** 带使用距离的消耗品（批次 55 / 契约 §59：`use_range` 决定 ITEM_USE 的距离上限）。 */
+    private String newItemWithUseRange(String name, int healAmount, int useRange) {
+        String itemId = newId("it");
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_item (item_id, item_name, item_type, status, heal_amount,"
+                        + " stackable, use_range, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                itemId, name + "_" + suffix, "CONSUMABLE", "ENABLED", healAmount, 1, useRange, now, now);
+        return itemId;
+    }
+
+    /** 武器定义（批次 55：`attack_range` 决定 WEAPON_DAMAGE 的距离上限）。 */
+    private String newWeaponItem(String name, int attackRange) {
+        String itemId = newId("it");
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_item (item_id, item_name, item_type, status, weapon_damage,"
+                        + " attack_range, stackable, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                itemId, name + "_" + suffix, "WEAPON", "ENABLED", 2, attackRange, 0, now, now);
+        return itemId;
+    }
+
+    /** 已装备到某槽的武器持有行（`WEAPON_DAMAGE` 要求 HELD + 左右手槽）。 */
+    private String addEquippedWeapon(String characterId, String itemId, String equipSlot) {
+        String rowId = newId("ci");
+        jdbc.update("insert into public.t_character_item"
+                        + " (character_item_id, character_id, item_id, quantity, equip_slot, status,"
+                        + " created_at, updated_at) values (?, ?, ?, 1, ?, ?, ?, ?)",
+                rowId, characterId, itemId, equipSlot, "HELD",
+                LocalDateTime.now(), LocalDateTime.now());
         return rowId;
     }
 
@@ -1197,6 +1354,16 @@ class BattleTurnFlowTest extends AbstractApiTest {
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
                 "skillId", skillId), token);
+    }
+
+    /** 武器伤害；`characterItemId = null` = 空手（不传该字段）。 */
+    private ResponseEntity<Map> weaponAttack(String token, String battleId, String actorCc,
+                                             String targetCc, String characterItemId) {
+        return postAction(battleId, body(
+                "actionType", "WEAPON_DAMAGE",
+                "actorCampaignCharacterId", actorCc,
+                "targetCampaignCharacterId", targetCc,
+                "characterItemId", characterItemId), token);
     }
 
     private ResponseEntity<Map> applyBuff(String token, String battleId, String targetCc,

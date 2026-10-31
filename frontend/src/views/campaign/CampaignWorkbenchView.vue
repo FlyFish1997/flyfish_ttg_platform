@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ApiError } from '../../api/client'
@@ -12,6 +12,7 @@ import {
 } from '../../api/endpoints'
 import type {
   CampaignActionView,
+  CampaignBoardBuildingView,
   CampaignBoardCharacterView,
   CampaignBoardParticipantView,
   CampaignBoardView,
@@ -30,9 +31,15 @@ import CampaignStatePanel from '../../components/campaign/CampaignStatePanel.vue
 import CampaignEquipPanel from '../../components/campaign/CampaignEquipPanel.vue'
 // 3D 渲染层（three.js 在组件内动态 import，不进主包）；2D 版本保留作回退。
 const CampaignBoard3D = defineAsyncComponent(() => import('../../components/campaign/CampaignBoard3D.vue'))
-import type { BoardCanvasBuilding, BoardCanvasCell, BoardCanvasToken } from '../../components/campaign/boardTypes'
+import type {
+  BoardCanvasBuilding,
+  BoardCanvasCell,
+  BoardCanvasToken,
+  BoardContextTarget
+} from '../../components/campaign/boardTypes'
 import PositionDialog from '../../components/position/PositionDialog.vue'
-import { cellKey, isAdjacent, reachableCells } from './boardLogic'
+import { cellKey, findPath, isAdjacent, reachableCells } from './boardLogic'
+import type { PathStep } from './boardLogic'
 
 /**
  * **战役桌面**（`docs/接口契约.md` §54.10 / 方案 `docs/战役管理重做方案.md` §4，批次 49）。
@@ -126,6 +133,8 @@ const panelHint = ref('')
 /** 3D 渲染开关（批次 51 / §56.2）：默认 3D；`?renderer=2d` 或 WebGL 不可用 → 回退 2D。 */
 const use3d = ref(route.query.renderer !== '2d')
 const board3dRef = ref<unknown>(null)
+/** 2D 渲染器句柄（批次 55：移动动画也要在两套渲染器上都能播）。 */
+const board2dRef = ref<unknown>(null)
 /** 下方四面板的页签（批次 51 / §56.3：行动 / 背包 / 状态 / 装备）。 */
 const panelTab = ref<'action' | 'bag' | 'state' | 'equip' | 'battle'>('action')
 
@@ -587,6 +596,52 @@ const reachable = computed(() => {
   })
 })
 
+// ---------- 批次 55：移动路径预览 + 二次确认 + 动画（契约 §59.1 第 4 条）----------
+
+/**
+ * 「已选好目标、还没确认」的移动：点目标格**先算路径并高亮**，面板里给确认条；
+ * **确认后才发请求**（用户第 4 条：不要点一下就动）。
+ */
+interface PendingMove {
+  /** 起点格（画布路径高亮的第一格）。 */
+  fromRowNo: number
+  fromColNo: number
+  /** 目标格。 */
+  rowNo: number
+  colNo: number
+  /** 沿这条路径累计消耗的体力（与后端 MOVE 的 `stamina_cost` 同口径：进入格累加）。 */
+  cost: number
+  /** 不含起点的最短路径（`findPath` 的返回值）。 */
+  path: PathStep[]
+}
+
+const pendingMove = ref<PendingMove | null>(null)
+
+/** 画布要画的整条路径（含起点；渲染器只负责画，不算规则）。 */
+const pathCells = computed<PathStep[]>(() => {
+  const pending = pendingMove.value
+  if (!pending) {
+    return []
+  }
+  return [{ rowNo: pending.fromRowNo, colNo: pending.fromColNo }, ...pending.path]
+})
+
+/** 移动格数（不含起点）。 */
+const pendingMoveSteps = computed(() => pendingMove.value?.path.length ?? 0)
+/** 确认前先算好的「走完这条路径后剩余体力」。 */
+const pendingMoveRemain = computed(() => {
+  const pending = pendingMove.value
+  if (!pending || actorStamina.value === null) {
+    return null
+  }
+  return Math.max(0, actorStamina.value - pending.cost)
+})
+
+/** 取消预览：清掉画布高亮与面板确认条（不发任何请求）。 */
+function cancelPendingMove(): void {
+  pendingMove.value = null
+}
+
 /** 邻格角色（物品 / 技能 / 对话的目标候选；§54.7 曼哈顿 1，不含对角线）。 */
 const adjacentCharacters = computed(() => {
   const pos = panelActorPosition.value
@@ -802,7 +857,7 @@ function hintOf(code: number): string {
     case 40948:
       return '还没轮到这个角色行动（严格回合：按先手顺序轮流，每人每回合 1 次行动）'
     case 40949:
-      return '目标不在邻格（物品 / 技能 / 对话默认只能对邻格角色使用，曼哈顿距离 1，不含对角线）'
+      return '目标超出距离（物品使用距离 / 技能释放距离 / 武器攻击距离；曼哈顿距离口径，可对自己使用）'
     case 40909:
     case 40910:
     case 40911:
@@ -1007,6 +1062,8 @@ function resetPanel(): void {
   selectedTargetId.value = ''
   sayText.value = ''
   panelError.value = ''
+  // 批次 55：换模式 / 行动结束都要把「移动路径预览」一起清掉，否则高亮会留在画布上
+  pendingMove.value = null
 }
 
 /** 拉一次新数据前先把上一轮的回执清掉（避免旧回执挂在新数据上）。 */
@@ -1022,13 +1079,16 @@ function setMode(next: PanelMode): void {
   panelError.value = ''
   panelHint.value = ''
   selectedTargetId.value = ''
+  // 批次 55：换模式 = 放弃当前路径预览（画布高亮必须跟着清）
+  pendingMove.value = null
   if (mode.value === next) {
     mode.value = 'none'
     return
   }
   mode.value = next
   if (next === 'move') {
-    panelHint.value = '绿色的格子是本回合能走到的地方（按剩余体力与地形消耗算）；点一格执行移动。'
+    panelHint.value =
+      '绿色的格子是本回合能走到的地方（按剩余体力与地形消耗算）；点一格先预览路径（蓝色），再在下方确认。'
     void refreshStamina()
   }
   if (next === 'item' || next === 'attack') {
@@ -1082,8 +1142,165 @@ const actorCampaignCharacterId = computed(() => {
   return campaignActor.value?.campaignCharacterId ?? ''
 })
 
-/** 战斗内：点了某一格（移动模式下才当作移动目标）。 */
-async function onCellClick(rowNo: number, colNo: number): Promise<void> {
+/**
+ * 移动模式点目标格（批次 55 / 契约 §59.1 第 4 条）：**先算最短路径 → 画布高亮 → 面板内二次确认**；
+ * 确认后才发请求（战斗内 `POST /campaigns/{id}/actions`，探索模式 `PUT /characters/{id}/position`）。
+ *
+ * 三条纪律：
+ * 1. **体力门槛与可达格同一口径**：体力 ≤ 0 时不能移动（契约没有「免费移动」）；路径消耗 > 剩余体力
+ *    时先提示，不发必然 `40915` 的请求；
+ * 2. **路径由前端算**（契约 §59.3：后端不下发路径，只结算总消耗）；后端仍是唯一判定方；
+ * 3. **点一个没高亮的格子也照算路径**（可达格只是提示，§54.13 末条）——反过来点不到就说明真没路。
+ */
+function prepareMove(rowNo: number, colNo: number): void {
+  const pos = moverPosition.value
+  if (pos.rowNo === null || pos.colNo === null) {
+    ElMessage.warning('行动者还没有位置记录，没法算移动路径：先把它放到图上（「站位」）。')
+    return
+  }
+  if (pos.rowNo === rowNo && pos.colNo === colNo) {
+    ElMessage.info(`行动者已经站在 (${rowNo}, ${colNo}) 这一格`)
+    return
+  }
+  const stamina = actorStamina.value
+  if (stamina === null) {
+    ElMessage.warning('读不到剩余体力，无法预览移动路径；点「刷新」后重试。')
+    return
+  }
+  if (stamina <= 0) {
+    ElMessage.warning('剩余体力为 0，不能移动（契约没有「免费移动」）。')
+    return
+  }
+  const found = findPath({
+    rowCount: rowCount.value,
+    colCount: colCount.value,
+    cells: canvasCells.value,
+    startRow: pos.rowNo,
+    startCol: pos.colNo,
+    targetRow: rowNo,
+    targetCol: colNo,
+    blocked: occupiedKeys.value
+  })
+  if (!found) {
+    pendingMove.value = null
+    ElMessage.warning(
+      `从 (${pos.rowNo}, ${pos.colNo}) 到 (${rowNo}, ${colNo}) 没有可通行的路径（不可通行 / 已被占 / 越界）。`
+    )
+    return
+  }
+  if (found.cost > stamina) {
+    pendingMove.value = null
+    ElMessage.warning(`体力不足：这条路径要消耗 ${found.cost} 点，剩余 ${stamina} 点。`)
+    return
+  }
+  pendingMove.value = {
+    fromRowNo: pos.rowNo,
+    fromColNo: pos.colNo,
+    rowNo,
+    colNo,
+    cost: found.cost,
+    path: found.path
+  }
+}
+
+/**
+ * 确认移动（面板内确认条）：请求 → **移动动画**（棋子沿路径逐格移动）→ `loadBoard()` 拉真值。
+ *
+ * 动画放在 `loadBoard()` **之前**：服务端一写成功、`/board` 就会把棋子画到终点；先刷新再动画会
+ * 变成「先瞬移、再倒着走」。所以顺序固定为「请求 → 动画 → 刷新」，动画期间保留路径高亮。
+ */
+async function confirmPendingMove(): Promise<void> {
+  const pending = pendingMove.value
+  if (!pending) {
+    return
+  }
+  const battleNow = battle.value
+  const tokenId = battleNow
+    ? (currentParticipant.value?.campaignCharacterId ?? '')
+    : (exploreActor.value?.campaignCharacterId ?? '')
+  const animPath = pathCells.value
+  await runAction(async () => {
+    let hintText = ''
+    if (battleNow) {
+      const participant = currentParticipant.value
+      if (!participant) {
+        return
+      }
+      const action = await submitAction({
+        actionType: 'MOVE',
+        actorCampaignCharacterId: participant.campaignCharacterId,
+        toRowNo: pending.rowNo,
+        toColNo: pending.colNo,
+        hosting: hostingOnce.value || undefined
+      })
+      hintText =
+        `已移动到 (${action.toRowNo}, ${action.toColNo})` +
+        (action.staminaCost === null ? '' : `，消耗体力 ${action.staminaCost}`)
+    } else {
+      // **探索站位**：`PUT /characters/{id}/position`（卡主写口；判定全在后端，本批规则不变）
+      const char = exploreActor.value
+      if (!char) {
+        return
+      }
+      const placed = await positionApi.place(char.characterId, {
+        mapId: mapId.value,
+        rowNo: pending.rowNo,
+        colNo: pending.colNo
+      })
+      hintText =
+        `已把「${char.characterName ?? char.characterId}」移动到 (${placed.rowNo}, ${placed.colNo})；` +
+        `体力 ${nz(placed.staminaPoint)} / ${nz(placed.maxStaminaPoint)}`
+    }
+    // 先播动画（3D / 2D 两套渲染器都暴露 playMovePath），播完再拉真值
+    await playMoveAnimation(tokenId, animPath)
+    await loadBoard()
+    pendingMove.value = null
+    panelHint.value = hintText
+    ElMessage.success(hintText)
+    resetPanel()
+  })
+}
+
+/**
+ * 在两套渲染器里挑一个播移动动画（都用 `playMovePath(campaignCharacterId, path, msPerCell)`）。
+ * 没有可用的渲染器句柄（还没挂载 / WebGL 失败）就跳过动画——真值刷新不受影响。
+ */
+async function playMoveAnimation(tokenId: string, cells: PathStep[]): Promise<void> {
+  // `cells` 含起点（画高亮用）；动画只走「起点之后」的路径
+  const animPath = cells.slice(1)
+  if (!tokenId || animPath.length === 0) {
+    return
+  }
+  const handle = activeRendererHandle()
+  if (!handle || typeof handle.playMovePath !== 'function') {
+    return
+  }
+  try {
+    await handle.playMovePath(tokenId, animPath, 150)
+  } catch {
+    // 动画是纯视觉：失败不该把「服务端已成功的移动」报成错误
+  }
+}
+
+interface MovePlayable {
+  playMovePath?: (campaignCharacterId: string, path: PathStep[], msPerCell?: number) => Promise<void>
+}
+
+/** 当前生效的渲染器句柄（默认 3D；回退 / 指定 2D 时用 2D）。 */
+function activeRendererHandle(): MovePlayable | null {
+  const raw = use3d.value ? board3dRef.value : board2dRef.value
+  if (!raw || typeof raw !== 'object') {
+    return null
+  }
+  return raw as MovePlayable
+}
+
+/** 画布点格子：只有「移动模式」才处理；其它模式给一句指路提示。 */
+function onBoardCellClick(rowNo: number, colNo: number): void {
+  if (!panelEnabled.value) {
+    ElMessage.warning(panelBlockedReason.value || '当前不能行动')
+    return
+  }
   if (mode.value !== 'move') {
     // 不是移动模式时点格子什么都不做会让人以为点空了 → 明确指路（选目标请点棋子）
     ElMessage.info(
@@ -1093,71 +1310,7 @@ async function onCellClick(rowNo: number, colNo: number): Promise<void> {
     )
     return
   }
-  const b = battle.value
-  const participant = currentParticipant.value
-  if (!b || !participant) {
-    return
-  }
-  const pos = currentPosition.value
-  if (pos.rowNo === rowNo && pos.colNo === colNo) {
-    ElMessage.info(`行动者已经站在 (${rowNo}, ${colNo}) 这一格`)
-    return
-  }
-  await runAction(async () => {
-    const action = await submitAction({
-      actionType: 'MOVE',
-      actorCampaignCharacterId: participant.campaignCharacterId,
-      toRowNo: rowNo,
-      toColNo: colNo,
-      hosting: hostingOnce.value || undefined
-    })
-    panelHint.value = `已移动到 (${action.toRowNo}, ${action.toColNo})` +
-      (action.staminaCost === null ? '' : `，消耗体力 ${action.staminaCost}`)
-    ElMessage.success(panelHint.value)
-    resetPanel()
-    await loadBoard()
-  })
-}
-
-/**
- * **探索站位**：点了某一格 → `positionApi.place`（`PUT /characters/{id}/position`）。
- *
- * 三条纪律：
- * 1. **只动我名下的卡**：服务端 `requireCardOwned` 判卡主（非卡主 `40302`），所以这里也只挑我的卡；
- * 2. **不算"行动次数"**：探索阶段没有回合（§54.11「无战斗时不显示回合号」），体力仍按 `move_cost` 扣
- *    （那是批次 8 的规则，本批一个字没改）；
- * 3. **判定全在后端**：画布上的可达格只是提示，点一个没高亮的格子也照发请求（§54.13 末条）。
- */
-async function onExploreCellClick(rowNo: number, colNo: number): Promise<void> {
-  const char = exploreActor.value
-  if (!char) {
-    ElMessage.warning('探索模式下你没有「在图上」的角色卡：点「站位」先把它放到地图上。')
-    return
-  }
-  if (char.rowNo === rowNo && char.colNo === colNo) {
-    return
-  }
-  await runAction(async () => {
-    const placed = await positionApi.place(char.characterId, { mapId: mapId.value, rowNo, colNo })
-    panelHint.value =
-      `已把「${char.characterName ?? char.characterId}」移动到 (${placed.rowNo}, ${placed.colNo})；` +
-      `体力 ${nz(placed.staminaPoint)} / ${nz(placed.maxStaminaPoint)}`
-    ElMessage.success(panelHint.value)
-    await loadBoard()
-  })
-}
-
-/** 画布点格子：战斗内走战斗行动（`MOVE`），无战斗走探索站位（`positionApi.place`）。 */
-function onBoardCellClick(rowNo: number, colNo: number): void {
-  if (!panelEnabled.value) {
-    ElMessage.warning(panelBlockedReason.value || '当前不能行动')
-    return
-  }
-  if (battle.value) {
-    void onCellClick(rowNo, colNo)
-    return
-  }
-  void onExploreCellClick(rowNo, colNo)
+  prepareMove(rowNo, colNo)
 }
 
 /** 点棋子：选目标模式的快捷入口（选中该角色）。 */
@@ -1166,6 +1319,238 @@ function onTokenClick(campaignCharacterId: string): void {
     selectedTargetId.value = campaignCharacterId
   }
 }
+
+// ---------- 批次 55：右键「查看详情」（待办 D80）----------
+
+/**
+ * 右键详情**只读**：数据全部来自已有的 `GET /campaigns/{id}/board` 聚合，**不新增接口**。
+ * 命中优先级与 3D / 2D 渲染器的左键一致：棋子 → 建筑所占格 → 普通格子。
+ */
+type BoardContextKind = 'character' | 'cell' | 'building'
+
+interface BoardContextMenu {
+  /** 视口坐标（浮层用 `position: fixed` 直接定位）。 */
+  x: number
+  y: number
+  kind: BoardContextKind
+  /** 命中角色时的 `campaignCharacterId`；其它类型为空串。 */
+  campaignCharacterId: string
+  rowNo: number | null
+  colNo: number | null
+}
+
+const contextMenu = ref<BoardContextMenu | null>(null)
+/** 抽屉展示的目标（右键菜单点「查看详情」后菜单消失、抽屉打开——目标必须另存一份）。 */
+const detailTarget = ref<BoardContextMenu | null>(null)
+const detailVisible = ref(false)
+
+function contextMenuLabel(kind: BoardContextKind): string {
+  if (kind === 'character') {
+    return '查看详情（角色）'
+  }
+  if (kind === 'building') {
+    return '查看详情（建筑）'
+  }
+  return '查看详情（格子）'
+}
+
+const contextMenuText = computed(() => (contextMenu.value ? contextMenuLabel(contextMenu.value.kind) : ''))
+const detailTitle = computed(() => (detailTarget.value ? contextMenuLabel(detailTarget.value.kind) : '查看详情'))
+
+/** 这一格属于哪一栋落位（`board.buildings` 的 `cells` 覆盖该格；取第一栋）。 */
+function buildingAt(rowNo: number | null, colNo: number | null): CampaignBoardBuildingView | null {
+  if (rowNo === null || colNo === null) {
+    return null
+  }
+  return (
+    canvasBuildings.value.find((building) =>
+      (building.cells ?? []).some((cell) => cell.rowNo === rowNo && cell.colNo === colNo)
+    ) ?? null
+  )
+}
+
+/** 画布右键（3D / 2D 两个渲染器发同一种载荷）：算好命中类型 → 弹自定义浮层菜单。 */
+function onBoardContextMenu(target: BoardContextTarget): void {
+  contextMenu.value = null
+  detailVisible.value = false
+  if (target.campaignCharacterId) {
+    contextMenu.value = {
+      x: target.clientX,
+      y: target.clientY,
+      kind: 'character',
+      campaignCharacterId: target.campaignCharacterId,
+      rowNo: target.rowNo,
+      colNo: target.colNo
+    }
+    return
+  }
+  if (target.rowNo === null || target.colNo === null) {
+    return
+  }
+  const building = buildingAt(target.rowNo, target.colNo)
+  contextMenu.value = {
+    x: target.clientX,
+    y: target.clientY,
+    kind: building ? 'building' : 'cell',
+    campaignCharacterId: '',
+    rowNo: target.rowNo,
+    colNo: target.colNo
+  }
+}
+
+/** 菜单里的「查看详情」：记住目标 → 关菜单 → 开抽屉。 */
+function openContextDetail(): void {
+  if (!contextMenu.value) {
+    return
+  }
+  detailTarget.value = contextMenu.value
+  contextMenu.value = null
+  detailVisible.value = true
+}
+
+/** 点页面其它地方 / 按 Esc 都用它关菜单（不关抽屉——抽屉有自己的关闭按钮）。 */
+function closeContextMenu(): void {
+  contextMenu.value = null
+}
+
+/** 详情行（标签 + 值；没有数据的字段显示「—」，骨架允许后续增删）。 */
+interface DetailRow {
+  key: string
+  label: string
+  value: string
+}
+
+function characterDetailRows(campaignCharacterId: string): DetailRow[] {
+  const char = characters.value.find((c) => c.campaignCharacterId === campaignCharacterId) ?? null
+  const participant =
+    (battle.value?.participants ?? []).find((p) => p.campaignCharacterId === campaignCharacterId) ?? null
+  const rowNo = participant?.rowNo ?? char?.rowNo ?? null
+  const colNo = participant?.colNo ?? char?.colNo ?? null
+  const initiative = participant?.initiativeOrder ?? char?.turnOrder ?? null
+  return [
+    { key: 'name', label: '名称', value: char?.characterName ?? campaignCharacterId },
+    { key: 'kind', label: '类别', value: dict.label('CHARACTER_KIND', char?.characterKind) || '—' },
+    {
+      key: 'position',
+      label: '位置',
+      value: rowNo === null || colNo === null ? '未放位' : `第 ${rowNo} 行 · 第 ${colNo} 列`
+    },
+    {
+      key: 'combat',
+      label: '战斗状态',
+      value: dict.label('CAMPAIGN_COMBAT_STATUS', participant?.combatStatus ?? char?.combatStatus) || '—'
+    },
+    {
+      key: 'initiative',
+      label: '先手',
+      value: initiative === null || initiative === undefined ? '—' : String(initiative)
+    },
+    // 卡主昵称不在桌面聚合里（只有 `ownerUserId`）——按「无数据时显示 —」的口径先给 ID
+    { key: 'owner', label: '卡主', value: char?.ownerUserId ?? '—' },
+    {
+      key: 'card-status',
+      label: '卡状态',
+      value: dict.label('CAMPAIGN_CHARACTER_STATUS', char?.status) || char?.status || '—'
+    }
+  ]
+}
+
+function cellDetailRows(rowNo: number | null, colNo: number | null): DetailRow[] {
+  if (rowNo === null || colNo === null) {
+    return []
+  }
+  const cell = canvasCells.value.find((c) => c.rowNo === rowNo && c.colNo === colNo) ?? null
+  const building = buildingAt(rowNo, colNo)
+  const passable = cell?.passable ?? 1
+  return [
+    { key: 'position', label: '行列', value: `第 ${rowNo} 行 · 第 ${colNo} 列` },
+    {
+      key: 'cell-type',
+      label: '地形',
+      value: cell?.cellType ? dict.label('MAP_CELL_TYPE', cell.cellType) || cell.cellType : '—'
+    },
+    { key: 'passable', label: '可否通行', value: passable === 1 ? '可通行' : '不可通行' },
+    {
+      key: 'move-cost',
+      label: '移动消耗',
+      value: cell?.moveCost === null || cell?.moveCost === undefined ? '—' : String(cell.moveCost)
+    },
+    // 桌面聚合刻意不带 `effectDesc`（§54.5 只给地形 / 可否通行 / 消耗）——不新增接口，先按无数据显示
+    { key: 'effect', label: '效果说明', value: '—' },
+    {
+      key: 'in-building',
+      label: '是否在建筑内',
+      value: building ? `是（${building.buildingName ?? building.mapBuildingId}）` : '否'
+    }
+  ]
+}
+
+function buildingDetailRows(rowNo: number | null, colNo: number | null): DetailRow[] {
+  const building = buildingAt(rowNo, colNo)
+  if (!building) {
+    return []
+  }
+  const cells = building.cells ?? []
+  const minRow = cells.reduce((min, c) => Math.min(min, c.rowNo), Number.POSITIVE_INFINITY)
+  const maxRow = cells.reduce((max, c) => Math.max(max, c.rowNo), Number.NEGATIVE_INFINITY)
+  const minCol = cells.reduce((min, c) => Math.min(min, c.colNo), Number.POSITIVE_INFINITY)
+  const maxCol = cells.reduce((max, c) => Math.max(max, c.colNo), Number.NEGATIVE_INFINITY)
+  const entrances = cells.filter((c) => c.isEntrance === 1).length
+  const range =
+    cells.length === 0
+      ? '—'
+      : `第 ${minRow}..${maxRow} 行 / 第 ${minCol}..${maxCol} 列（${cells.length} 格）`
+  return [
+    { key: 'name', label: '名称', value: building.buildingName ?? '—' },
+    // 桌面聚合只带落位块（名称 / 状态 / 格子），没有说明与可摧毁——不新增接口，先显示「—」
+    { key: 'desc', label: '说明', value: '—' },
+    { key: 'destructible', label: '可摧毁', value: '—' },
+    {
+      key: 'status',
+      label: '落位状态',
+      value: dict.label('MAP_BUILDING_STATUS', building.status) || building.status || '—'
+    },
+    { key: 'range', label: '占格范围', value: range },
+    { key: 'entrance-count', label: '出入口数', value: String(entrances) }
+  ]
+}
+
+/** 抽屉行：按命中类型分发（角色 / 格子 / 建筑）。 */
+const detailRows = computed<DetailRow[]>(() => {
+  const target = detailTarget.value
+  if (!target) {
+    return []
+  }
+  if (target.kind === 'character') {
+    return characterDetailRows(target.campaignCharacterId)
+  }
+  if (target.kind === 'building') {
+    return buildingDetailRows(target.rowNo, target.colNo)
+  }
+  return cellDetailRows(target.rowNo, target.colNo)
+})
+
+/** 点页面别处关右键菜单（单击事件在菜单项点击后冒泡到 window，此时菜单已经关了，无副作用）。 */
+function onWindowClick(): void {
+  closeContextMenu()
+}
+
+function onWindowKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    closeContextMenu()
+    detailVisible.value = false
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('click', onWindowClick)
+  window.addEventListener('keydown', onWindowKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('click', onWindowClick)
+  window.removeEventListener('keydown', onWindowKeydown)
+})
 
 async function doItemUse(): Promise<void> {
   const actorId = actorCampaignCharacterId.value
@@ -1556,24 +1941,34 @@ const actionLogEmptyText = computed(() => {
           :buildings="canvasBuildings"
           :tokens="tokens"
           :reachable="reachable.list"
+          :path="pathCells"
           :target-character-ids="targetCharacterIds"
           :busy="acting"
           @cell-click="onBoardCellClick"
           @token-click="onTokenClick"
+          @context-menu="onBoardContextMenu"
         />
         <CampaignBoardCanvas
           v-else
+          ref="board2dRef"
           :row-count="rowCount"
           :col-count="colCount"
           :cells="canvasCells"
           :buildings="canvasBuildings"
           :tokens="tokens"
           :reachable="reachable.list"
+          :path="pathCells"
           :target-character-ids="targetCharacterIds"
           :busy="acting"
           @cell-click="onBoardCellClick"
           @token-click="onTokenClick"
+          @context-menu="onBoardContextMenu"
         />
+
+        <!-- 批次 55：右键命中说明（3D / 2D 都支持；数据来自现有 /board 聚合，不新增接口） -->
+        <el-text size="small" type="info" class="board-context-hint" data-testid="board-context-hint">
+          右键棋子 / 格子 / 建筑格可「查看详情」（只读，数据来自桌面聚合）
+        </el-text>
 
         <div v-if="!battle" class="explore-bar">
           <el-button type="primary" data-testid="board-open-position" @click="openMyPosition">站位</el-button>
@@ -1736,9 +2131,47 @@ const actionLogEmptyText = computed(() => {
             <el-descriptions-item label="可达格">
               <span data-testid="board-reachable-count">{{ reachable.list.length }}</span>
             </el-descriptions-item>
+            <el-descriptions-item label="本次路径">
+              <span data-testid="board-path-steps">{{ pendingMove ? `${pendingMoveSteps} 格` : '—' }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="本次消耗">
+              <span data-testid="board-path-cost">{{ pendingMove ? pendingMove.cost : '—' }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="目标格">
+              <span data-testid="board-path-target">
+                {{ pendingMove ? `(${pendingMove.rowNo}, ${pendingMove.colNo})` : '—' }}
+              </span>
+            </el-descriptions-item>
           </el-descriptions>
+
+          <!--
+            批次 55（用户第 4 条）：**二次确认条**。点目标格只算路径 + 高亮（不下发请求）；
+            确认后才发 MOVE / 位置写接口，然后播逐格移动动画、刷新真值。
+          -->
+          <div v-if="pendingMove" class="path-confirm" data-testid="board-path-confirm-bar">
+            <el-text type="primary" class="path-confirm-text" data-testid="board-path-preview">
+              本次移动 {{ pendingMoveSteps }} 格 / 消耗 {{ pendingMove.cost }} 点体力 /
+              剩余 {{ pendingMoveRemain === null ? '—' : pendingMoveRemain }}
+            </el-text>
+            <div class="path-confirm-actions">
+              <el-button
+                type="primary"
+                :loading="acting"
+                data-testid="board-path-confirm"
+                @click="confirmPendingMove"
+              >
+                确认移动
+              </el-button>
+              <el-button :disabled="acting" data-testid="board-path-cancel" @click="cancelPendingMove">
+                取消
+              </el-button>
+            </div>
+          </div>
+
           <el-text size="small" type="info" class="note">
-            绿色菱形 = 本回合按剩余体力与地形消耗算出的可达格（前端 BFS，4 邻）。点一格执行移动；
+            绿色菱形 = 本回合按剩余体力与地形消耗算出的可达格（前端 BFS，4 邻）。点一格**先预览路径**
+            （蓝色整条路径 + 下方确认条），确认后才移动并播逐格动画；
+            路径消耗按**进入每一格**的 move_cost 累加（后端 `stamina_cost` 记总消耗，§59.1 第 4 条）。
             进入建筑仍要经过出入口 ▲（后端 40909 / 40910 / 40911）。
           </el-text>
         </div>
@@ -1974,6 +2407,48 @@ const actionLogEmptyText = computed(() => {
       :character-id="positionTarget?.characterId ?? ''"
       :character-name="positionTarget?.characterName ?? ''"
     />
+
+    <!--
+      批次 55 / 待办 D80：右键菜单（自定义浮层）。
+      3D 与 2D 画布发同一种载荷（BoardContextTarget），命中优先级：棋子 → 建筑格 → 普通格子。
+    -->
+    <div
+      v-if="contextMenu"
+      class="board-context-menu"
+      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+      data-testid="board-context-menu"
+      @contextmenu.prevent
+      @click.stop
+    >
+      <button
+        type="button"
+        class="board-context-item"
+        data-testid="board-context-menu-item"
+        @click="openContextDetail"
+      >
+        {{ contextMenuText }}
+      </button>
+    </div>
+
+    <!-- 详情抽屉：只读骨架（无数据的字段显示「—」；数据全部来自已有 /board 聚合） -->
+    <el-drawer
+      v-model="detailVisible"
+      :title="detailTitle"
+      size="420px"
+      data-testid="board-detail-drawer"
+    >
+      <div :data-testid="`board-detail-${detailTarget?.kind ?? 'none'}`">
+        <el-descriptions :column="1" border size="small">
+          <el-descriptions-item v-for="row in detailRows" :key="row.key" :label="row.label">
+            <span :data-testid="`board-detail-${row.key}`">{{ row.value }}</span>
+          </el-descriptions-item>
+        </el-descriptions>
+      </div>
+      <el-text size="small" type="info" class="note">
+        只读详情：数据全部来自桌面聚合（`GET /campaigns/{id}/board`），本批**不新增接口**；
+        没有数据的字段显示「—」。
+      </el-text>
+    </el-drawer>
   </div>
 </template>
 
@@ -2185,5 +2660,55 @@ const actionLogEmptyText = computed(() => {
 .log-detail {
   display: block;
   margin-top: 4px;
+}
+/* 批次 55：本次移动的确认条（青色描边 + 两列操作，避免用户漏看「还没确认」） */
+.path-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--el-color-primary);
+  border-radius: 6px;
+  background: var(--el-color-primary-light-9);
+}
+.path-confirm-text {
+  font-weight: 600;
+}
+.path-confirm-actions {
+  display: inline-flex;
+  gap: 8px;
+}
+/* 右键详情提示（画布下方一行小字） */
+.board-context-hint {
+  display: block;
+  margin-top: 6px;
+}
+/* 右键菜单浮层：`position: fixed` 直接吃 clientX/clientY；z-index 压过 Element Plus 弹层 */
+.board-context-menu {
+  position: fixed;
+  z-index: 3000;
+  min-width: 150px;
+  padding: 4px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 6px;
+  background: var(--el-bg-color-overlay);
+  box-shadow: var(--el-box-shadow-light);
+}
+.board-context-item {
+  display: block;
+  width: 100%;
+  padding: 6px 12px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.board-context-item:hover {
+  background: var(--el-fill-color-light);
 }
 </style>

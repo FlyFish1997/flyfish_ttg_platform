@@ -60,6 +60,10 @@ public final class ItemDtos {
      *
      * 批次 47（契约 §52.5 / 校验第 68 条）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1
      * （否则 `40000`）；PUT 不传即回到 0（不声明必然先手）。
+     *
+     * 批次 55（契约 §59 / 校验第 70 条）加 `attackRange` / `useRange` 两个距离字段：
+     * `attackRange` **仅武器可填**（缺省 / 空 = 1，1~99；非武器填非空 → `40000`），
+     * `useRange` 任何类型都可填（缺省 / 空 = 1，1~99）。PUT 不传即回到 1（整体替换）。
      */
     public record SaveItemRequest(
             String itemName,
@@ -75,6 +79,8 @@ public final class ItemDtos {
             Integer stackable,
             Integer isCurrency,
             Integer firstStrike,
+            Integer attackRange,
+            Integer useRange,
             List<ItemEffectInput> effects) {
     }
 
@@ -103,6 +109,10 @@ public final class ItemDtos {
      * 批次 48（契约 §53.2）加 `creatorId`（按列顺序**插在 `itemId` 之后**），共 **19 项**。
      * 它是**可空**的：`null` = 本批之前创建的历史物品（只有管理员能维护），前端据此决定是否显示
      * 「编辑 / 停用 / 启用」——判定口径是 `isAdmin || item.creatorId === 当前用户 userId`（§53.5）。
+     *
+     * 批次 55（契约 §59）加 `attackRange` / `useRange`（按列顺序落在 `firstStrike` 与 `status` 之间），
+     * 共 **21 项**。视图口径：**武器恒返回 1~99**（历史 `NULL` 归一成 **1**），**非武器恒 `null`**
+     * （攻击距离不适用）；`useRange` 对任何类型都返回 1~99（历史 `NULL` 归一成 1）。
      */
     public record ItemView(
             String itemId,
@@ -120,6 +130,8 @@ public final class ItemDtos {
             Integer stackable,
             Integer isCurrency,
             Integer firstStrike,
+            Integer attackRange,
+            Integer useRange,
             String status,
             List<ItemEffectView> effects,
             LocalDateTime createdAt,
@@ -138,6 +150,12 @@ public final class ItemDtos {
                     item.getStackable(), item.getIsCurrency(),
                     // 视图口径：NULL → 0（契约 §52.5「可选、缺省 0」）
                     item.getFirstStrike() == null ? 0 : item.getFirstStrike(),
+                    // 批次 55（契约 §59）：武器 NULL → 1、非武器 null（攻击距离不适用）
+                    ItemTypes.WEAPON.equals(item.getItemType())
+                            ? (item.getAttackRange() == null ? 1 : item.getAttackRange())
+                            : null,
+                    // 批次 55（契约 §59）：任何类型都返回归一化后的 1~99
+                    item.getUseRange() == null ? 1 : item.getUseRange(),
                     item.getStatus(), effects, item.getCreatedAt(), item.getUpdatedAt());
         }
     }

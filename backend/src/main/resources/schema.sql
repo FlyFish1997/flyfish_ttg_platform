@@ -541,7 +541,7 @@ comment on column public.t_campaign_action.from_row_no is '移动起点行号（
 comment on column public.t_campaign_action.from_col_no is '移动起点列号（非移动行动留空）';
 comment on column public.t_campaign_action.to_row_no is '移动终点行号（非移动行动留空）';
 comment on column public.t_campaign_action.to_col_no is '移动终点列号（非移动行动留空）';
-comment on column public.t_campaign_action.stamina_cost is '本次移动消耗的体力点（= 进入的目标格的 move_cost；非移动行动留空）';
+comment on column public.t_campaign_action.stamina_cost is '本次移动消耗的体力点（= 最短路径上逐格 move_cost 之和；非移动行动留空；批次 55 / 契约 §59）';
 comment on column public.t_campaign_action.skill_id is '使用的技能（存技能表的 skill_id；技能伤害 / 施放技能行动填写，其余留空）';
 comment on column public.t_campaign_action.item_id is '使用的物品（存物品表的 item_id；使用物品行动、以及武器伤害行动所选武器填写，其余留空）';
 comment on column public.t_campaign_action.hit_value is '命中值（10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正，再加格子加成；非攻击行动留空）';
@@ -672,6 +672,32 @@ alter table public.t_campaign add constraint if not exists pk_t_campaign primary
 create index if not exists idx_t_campaign_01 on public.t_campaign (shop_id);
 
 create index if not exists idx_t_campaign_02 on public.t_campaign (scenario_id);
+
+-- ======== t-cell-type-stamina.json ========
+create table if not exists public.t_cell_type_stamina (
+    cell_type_stamina_id varchar(32) not null,
+    cell_type varchar(64),
+    stamina_cost int,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_cell_type_stamina is '地图格类型 → 体力消耗的基础数据（键 = 字典 MAP_CELL_TYPE 的码值；管理员维护；新建地图的格子默认按它写 move_cost；批次 55 / 契约 §59）';
+comment on column public.t_cell_type_stamina.cell_type_stamina_id is '记录ID';
+comment on column public.t_cell_type_stamina.cell_type is '地图格类型（取字典 MAP_CELL_TYPE 的码值：FLOOR / WALL / OBSTACLE / WATER / RUINS）';
+comment on column public.t_cell_type_stamina.stamina_cost is '进入该类型格子的默认体力消耗（0~99；新建地图写格子时用它填 move_cost）';
+comment on column public.t_cell_type_stamina.created_at is '创建时间';
+comment on column public.t_cell_type_stamina.updated_at is '最后修改时间';
+comment on column public.t_cell_type_stamina.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_cell_type_stamina.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_cell_type_stamina.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_cell_type_stamina add constraint if not exists pk_t_cell_type_stamina primary key (cell_type_stamina_id);
+
+create unique index if not exists uq_t_cell_type_stamina on public.t_cell_type_stamina (cell_type);
 
 -- ======== t-chapter.json ========
 create table if not exists public.t_chapter (
@@ -1084,6 +1110,8 @@ create table if not exists public.t_item (
     stackable int,
     is_currency int,
     first_strike int,
+    attack_range int,
+    use_range int,
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -1108,6 +1136,8 @@ comment on column public.t_item.hand_hold_mode is '手持方式：单手 / 双�
 comment on column public.t_item.stackable is '是否可以堆叠：0 不可 / 1 可';
 comment on column public.t_item.is_currency is '是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）';
 comment on column public.t_item.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装备该物品时先手排序排前；批次 47 / 契约 §52）';
+comment on column public.t_item.attack_range is '武器攻击距离（格；仅武器填写，其余留空；空 = 1；1~99；空手攻击距离 = 1；批次 55 / 契约 §59）';
+comment on column public.t_item.use_range is '物品使用距离（格；空 = 1；1~99；对自身使用恒合法（距离 0）；批次 55 / 契约 §59）';
 comment on column public.t_item.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_item.created_at is '创建时间';
 comment on column public.t_item.updated_at is '最后修改时间';
@@ -1690,6 +1720,7 @@ create table if not exists public.t_skill (
     cost_amount int,
     buff_duration_rounds int,
     first_strike int,
+    use_range int,
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -1710,6 +1741,7 @@ comment on column public.t_skill.cost_point_type is '施放消耗的点数类型
 comment on column public.t_skill.cost_amount is '每次施放消耗的点数（0~999；cost_point_type 为空时必须为 0）';
 comment on column public.t_skill.buff_duration_rounds is '施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）';
 comment on column public.t_skill.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；批次 47 / 契约 §52）';
+comment on column public.t_skill.use_range is '技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；批次 55 / 契约 §59）';
 comment on column public.t_skill.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_skill.created_at is '创建时间';
 comment on column public.t_skill.updated_at is '最后修改时间';

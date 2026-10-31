@@ -1443,6 +1443,9 @@ class SchemaInitTest {
                         "是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）",
                         // 批次 47（契约 §52.2）：必然先手列（列顺序在 is_currency 之后、status 之前）
                         "必然先手：0 不声明 / 1 必然先手（角色已装备该物品时先手排序排前；批次 47 / 契约 §52）",
+                        // 批次 55（契约 §59）：两个距离列（列顺序在 first_strike 之后、status 之前）
+                        "武器攻击距离（格；仅武器填写，其余留空；空 = 1；1~99；空手攻击距离 = 1；批次 55 / 契约 §59）",
+                        "物品使用距离（格；空 = 1；1~99；对自身使用恒合法（距离 0）；批次 55 / 契约 §59）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -1470,6 +1473,8 @@ class SchemaInitTest {
                         "施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）",
                         // 批次 47（契约 §52.2）：必然先手列（列顺序在 buff_duration_rounds 之后、status 之前）
                         "必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；批次 47 / 契约 §52）",
+                        // 批次 55（契约 §59）：技能释放距离（列顺序在 first_strike 之后、status 之前）
+                        "技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；批次 55 / 契约 §59）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -1511,6 +1516,15 @@ class SchemaInitTest {
                         "记录ID", "职业（存职业表的 profession_id）", "职业等级",
                         "从该职业等级升到下一级所需的经验值",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                // 批次 55（契约 §59）：新表「格类型 → 体力消耗」；键 = 字典 MAP_CELL_TYPE 的码值
+                new ExpectedTable("T_CELL_TYPE_STAMINA",
+                        "地图格类型 → 体力消耗的基础数据（键 = 字典 MAP_CELL_TYPE 的码值；管理员维护；新建地图的格子默认按它写 move_cost；批次 55 / 契约 §59）",
+                        List.of(
+                        "记录ID",
+                        "地图格类型（取字典 MAP_CELL_TYPE 的码值：FLOOR / WALL / OBSTACLE / WATER / RUINS）",
+                        "进入该类型格子的默认体力消耗（0~99；新建地图写格子时用它填 move_cost）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
 
@@ -2740,16 +2754,57 @@ class SchemaInitTest {
      * （表仍 **54**；字典 170 不变；接口 213 → **214**，见 `ShopPlayerDirectoryFlowTest`）。
      * 批次 49（契约 §54.2）：`t_campaign_action.say_text` 1 列 → 687 + 1 = **688**
      * （表仍 **54**；字典 170 → **171**，接口 214 → **216**，见 `BattleTurnFlowTest`）。
+     * 批次 50 / 52 的列与表也在后续批次累加过，当前基线是 **54 表 / 692 字段**。
+     * 批次 55（契约 §59）：新表 `T_CELL_TYPE_STAMINA` 8 字段 + `T_ITEM.attack_range` / `use_range`
+     * 2 列 + `T_SKILL.use_range` 1 列 → 692 + 11 = **703**（表 54 + 1 = **55**；
+     * 字典 179 / 接口不变，见 `CellTypeStaminaFlowTest`）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(54);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(55);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(692);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(703);
+    }
+
+    /**
+     * 批次 55（契约 §59）：三个新列的**形态** + 新表 `T_CELL_TYPE_STAMINA` 的键与类型。
+     *
+     * 中文说明的逐字核对归 {@link #newTablesChineseCommentsLandedVerbatim()}
+     * （T_ITEM / T_SKILL / T_CELL_TYPE_STAMINA 都在那一份清单里，同一契约只有一个 owner）。
+     */
+    @Test
+    void batch55DistanceColumnsAndCellTypeStaminaTableShape() {
+        // 三列都是「可空整型」（空 = 1 的归一化在应用层，DB 不设 DEFAULT）
+        assertIntegerColumn("T_ITEM", "ATTACK_RANGE");
+        assertIntegerColumn("T_ITEM", "USE_RANGE");
+        assertIntegerColumn("T_SKILL", "USE_RANGE");
+
+        // 新表：id / cell_type 字符型（id 是主键 → NOT NULL；其余列可空），stamina_cost 整型可空
+        assertThat(tableExists("T_CELL_TYPE_STAMINA")).isTrue();
+        Map<String, Object> idColumn = jdbc.queryForMap(
+                "select data_type, character_maximum_length, is_nullable"
+                        + " from information_schema.columns"
+                        + " where table_name = 'T_CELL_TYPE_STAMINA' and column_name = 'CELL_TYPE_STAMINA_ID'");
+        assertThat(idColumn.get("DATA_TYPE")).isEqualTo("CHARACTER VARYING");
+        assertThat(number(idColumn, "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
+        assertThat(idColumn.get("IS_NULLABLE")).as("主键列非空").isEqualTo("NO");
+        assertVarcharColumn("T_CELL_TYPE_STAMINA", "CELL_TYPE", 64);
+        assertIntegerColumn("T_CELL_TYPE_STAMINA", "STAMINA_COST");
+
+        // 键 = 格类型：唯一索引 uq_t_cell_type_stamina 真的建在 cell_type 上（upsert 依赖它）
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes"
+                        + " where table_name = 'T_CELL_TYPE_STAMINA' and index_type_name = 'UNIQUE INDEX'",
+                String.class)).as("cell_type 唯一索引").contains("UQ_T_CELL_TYPE_STAMINA");
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.index_columns"
+                        + " where table_name = 'T_CELL_TYPE_STAMINA'"
+                        + " and index_name = 'UQ_T_CELL_TYPE_STAMINA'",
+                String.class)).containsExactly("CELL_TYPE");
     }
 
     /**
@@ -2902,7 +2957,7 @@ class SchemaInitTest {
                 "移动起点列号（非移动行动留空）",
                 "移动终点行号（非移动行动留空）",
                 "移动终点列号（非移动行动留空）",
-                "本次移动消耗的体力点（= 进入的目标格的 move_cost；非移动行动留空）",
+                "本次移动消耗的体力点（= 最短路径上逐格 move_cost 之和；非移动行动留空；批次 55 / 契约 §59）",
                 "使用的技能（存技能表的 skill_id；技能伤害 / 施放技能行动填写，其余留空）",
                 "使用的物品（存物品表的 item_id；使用物品行动、以及武器伤害行动所选武器填写，其余留空）",
                 "命中值（10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正，再加格子加成；非攻击行动留空）",

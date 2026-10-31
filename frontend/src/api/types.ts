@@ -520,6 +520,13 @@ export interface SkillView {
    * 先手结算第 1 步读它（角色**已装配**该技能 + 定义启用才算，主动 / 被动都算）。
    */
   firstStrike?: number | boolean | null
+  /**
+   * **技能释放距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1。
+   *
+   * 判定口径是「**曼哈顿距离 ≤ useRange**」（与旧邻格判定同一距离口径，§59.1 第 1 条）；
+   * 目标是自己时距离按 0 算、恒合法（§59.1 第 2 条）。超距后端回 `40949`（语义已改为「目标超出距离」）。
+   */
+  useRange?: number | null
   effects: AbilityEffectsView[]
   /** 字典 `ENABLE_STATUS`。 */
   status: string
@@ -560,6 +567,11 @@ export interface SaveSkillRequest {
   costPointType?: string | null
   costAmount?: number | null
   buffDurationRounds?: number | null
+  /**
+   * **技能释放距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99` 的整数；空 / `null` = 1（后端口径）。
+   * `PUT` 是整体替换——不传会退回「空 = 1」，所以前端始终显式提交（空就提交 `null`）。
+   */
+  useRange?: number | null
   /** 必然先手（契约 **§52.5**，批次 47）：可选、缺省 0，只收 0 / 1；前端始终显式提交。 */
   firstStrike?: number
   effects?: AbilityEffectsView[]
@@ -881,6 +893,21 @@ export interface UpsertCellsResponse {
   updated: number
 }
 
+/**
+ * **格类型体力**一行（契约 **§59.1 第 5 条 / §59.2**，批次 55）：
+ * `T_CELL_TYPE_STAMINA`（键 = 字典 `MAP_CELL_TYPE` 码值，唯一）的 `{cellType, staminaCost}`。
+ *
+ * - `GET /api/admin/cell-type-stamina` 恒返回 5 行（`FLOOR` / `WALL` / `OBSTACLE` / `WATER` / `RUINS`）；
+ *   库中没有该行时后端给**默认值**（1 / 1 / 1 / 2 / 1），所以界面上永远能看到这 5 行；
+ * - `staminaCost` 0~99：**建图**时每格 `move_cost` 取这个值（§59.1 第 5 条；既有地图不回填）。
+ */
+export interface CellTypeStaminaView {
+  /** 字典 `MAP_CELL_TYPE` 的码值（`FLOOR` / `WALL` / `OBSTACLE` / `WATER` / `RUINS`）。 */
+  cellType: string
+  /** 进入该类型格的体力消耗（0~99）。 */
+  staminaCost: number
+}
+
 // ---------- 建筑与落位 ----------
 
 export interface BuildingCellView {
@@ -1139,6 +1166,18 @@ export interface ItemView {
    */
   handHoldMode: 'ONE_HAND' | 'TWO_HAND' | null
   /**
+   * **武器攻击距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1。
+   *
+   * **仅武器可填**，非武器必须为空（否则后端 `40000`）。判定口径「曼哈顿距离 ≤ attackRange」；
+   * 空手（未装备武器）= 1。超距后端回 `40949`（语义已改为「目标超出距离」）。
+   */
+  attackRange: number | null
+  /**
+   * **物品使用距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1。
+   * 判定口径「曼哈顿距离 ≤ useRange」；目标是自己时距离按 0 算、恒合法。
+   */
+  useRange: number | null
+  /**
    * 必然先手（契约 **§52.2 / §52.3**，批次 47）：`1` = 声明必然先手、`0`（缺省）= 不声明。
    * 先手结算第 1 步读它（角色**已装备**该物品 + 定义启用才算：`HELD` + 槽位非空）。
    */
@@ -1192,6 +1231,16 @@ export interface ItemUpsertRequest {
    * （否则后端 `40000`）。PUT 是整体替换，非武器要显式 `null` 才不会留下旧值。
    */
   handHoldMode?: 'ONE_HAND' | 'TWO_HAND' | null
+  /**
+   * **武器攻击距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1（后端口径）。
+   * **仅武器可填**，非武器必须提交 `null`（否则后端 `40000`）；`PUT` 整体替换，非武器要显式 `null`。
+   */
+  attackRange?: number | null
+  /**
+   * **物品使用距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1（后端口径）。
+   * `PUT` 整体替换——不传会退回「空 = 1」，所以前端始终显式提交（空就提交 `null`）。
+   */
+  useRange?: number | null
   /**
    * 必然先手（契约 **§52.5**，批次 47）：可选、缺省 0，只收 0 / 1（其它值 → `40000`）；
    * 与物品类型无关（先手判定只看「已装备 + 定义启用 + 值 = 1」）。前端始终显式提交 0 / 1。

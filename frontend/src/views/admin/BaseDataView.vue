@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   adminDictApi,
+  cellTypeStaminaApi,
   professionApi,
   professionCurveApi,
   raceApi,
@@ -14,6 +15,7 @@ import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
 import type {
   AbilityEffectsView,
+  CellTypeStaminaView,
   DictGroupView,
   DictItemView,
   ProfessionCurveView,
@@ -29,7 +31,7 @@ import type {
  * 管理员 · 基础数据维护（`docs/接口契约.md` **§35.4 / §35.5** 批次 28 · D30；
  * **§36.3 / §36.5** 批次 29 · D44-a 扩展；**§50.6** 批次 44 新增「职业曲线」页签）。
  *
- * **六个页签**、五套端点：
+ * **七个页签**、六套端点：
  * 1. **字典**：`GET /api/admin/dicts`（**全量含停用**）+ 4 个写端点（新增 / 改名称排序颜色 / 启用 / 停用）。
  *    公开读 `GET /api/dicts` **一行未改**：停用后立刻从公开读消失、再启用立刻恢复，所以本页的
  *    「停用」只该改**状态列**，不该让行消失（§35.2）；
@@ -43,6 +45,9 @@ import type {
  * 4. **职业曲线**：批次 44 新增（§50）——`/api/professions/{professionId}/level-exp` 的 5 个端点，
  *    职业下拉（取**启用**职业）→ 表格（等级 / 所需经验 / 状态 / 操作）→「新增行」弹窗 + 行内
  *    「编辑」（只改所需经验）/「停用」/「启用」。**没有删除**（删除一律用停用表达，§50.1 口径 3）。
+ * 5. **格类型体力**：批次 55 新增（§59.1 第 5 条）——`GET/PUT /api/admin/cell-type-stamina` 两个端点。
+ *    五行（字典 `MAP_CELL_TYPE`：FLOOR / WALL / OBSTACLE / WATER / RUINS），库中没有的行按默认值
+ *    （1 / 1 / 1 / 2 / 1）返回；**建图**时每格的 `move_cost` 取这里（既有地图不回填）。
  *
  * 四条必须由界面体现的口径（照抄契约，不在这里另解释）：
  * - **没有删除**：字典码值 / 种族 / 职业 / 天赋 / 技能 / 职业曲线都只停用（§35.2 / §27.8 / §36.1 / §50.1）；
@@ -63,7 +68,7 @@ import type {
 
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
 /** 六个页签：字典（D30）/ 种族 / 职业（批次 20+28）/ 天赋 / 技能（批次 29 · D44-a）/ 职业曲线（批次 44 · §50）。 */
-type TabName = 'dict' | 'race' | 'profession' | 'talent' | 'skill' | 'curve'
+type TabName = 'dict' | 'race' | 'profession' | 'talent' | 'skill' | 'curve' | 'cell-stamina'
 
 const isAdmin = computed(() => auth.isAdmin.value)
 const activeTab = ref<TabName>('dict')
@@ -82,6 +87,7 @@ function hintOf(code: number): string {
         '参数不合法：请对照契约 §35.3 / §36.4 / §50.3 检查字段——码值 ^[A-Z][A-Z0-9_]{0,63}$、名称必填 ≤ 200、' +
         '排序 0..9999、颜色 #RRGGBB、等级 ≥ 1 且不超过类型字典项的 num_value、' +
         '效果属性取字典 CHAR_ATTR 且同一属性不能重复、消耗点数量 0~999、技能装配上限 0~99、' +
+        '技能释放距离 1~99、格类型体力 0~99、' +
         '职业曲线的等级 1..999 与所需经验 1..999999'
       )
     case 40300:
@@ -1006,6 +1012,8 @@ const skillRowViews = computed(() =>
     costText: costLabelOf(s.costPointType, s.costAmount),
     /** 增益持续回合（批次 32 · §39.2）：0 / 空 = 不产生增益。 */
     buffRoundsText: s.buffDurationRounds && s.buffDurationRounds > 0 ? String(s.buffDurationRounds) : '—',
+    /** 释放距离（批次 55 · §59.1）：空 / null = 1（后端归一），显示「—」表示按默认 1 格。 */
+    useRangeText: s.useRange === null || s.useRange === undefined ? '—' : String(s.useRange),
     effectsText: effectsLabelOf(s.effects, s.effectDesc)
   }))
 )
@@ -1045,6 +1053,11 @@ interface SkillForm {
   costDesc: string
   /** 增益持续回合（批次 32 · §39.2 / §39.7）：0~99，0 = 不产生增益。 */
   buffDurationRounds: number | undefined
+  /**
+   * **技能释放距离**（批次 55 · §59.1 / §59.2）：1~99 的整数；**空 = 1**（后端口径）。
+   * 表单用 `undefined` 表示「空」，提交时显式 `null`（`PUT` 整体替换，漏字段会退回 1）。
+   */
+  useRange: number | undefined
   /** 必然先手（批次 47 · §52.2）：0 = 不声明（缺省）/ 1 = 声明。 */
   firstStrike: number
   effects: EffectFormRow[]
@@ -1064,6 +1077,7 @@ const skillForm = reactive<SkillForm>({
   costAmount: 0,
   costDesc: '',
   buffDurationRounds: 0,
+  useRange: undefined,
   firstStrike: 0,
   effects: []
 })
@@ -1081,6 +1095,7 @@ function resetSkillForm(): void {
   skillForm.costAmount = 0
   skillForm.costDesc = ''
   skillForm.buffDurationRounds = 0
+  skillForm.useRange = undefined
   skillForm.firstStrike = 0
   skillForm.effects = []
   skillFormError.value = ''
@@ -1104,6 +1119,8 @@ function openSkillEdit(row: SkillView): void {
   skillForm.costAmount = row.costAmount ?? 0
   skillForm.costDesc = row.costDesc ?? ''
   skillForm.buffDurationRounds = row.buffDurationRounds ?? 0
+  // 批次 55（§59.1）：空 / null = 1（后端归一），表单用 undefined 表示「空」
+  skillForm.useRange = row.useRange ?? undefined
   skillForm.firstStrike = firstStrikeOf(row.firstStrike)
   skillForm.effects = (row.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
   skillDialogVisible.value = true
@@ -1181,6 +1198,13 @@ function validateSkillForm(): string {
   if (!Number.isInteger(rounds) || rounds < 0 || rounds > 99) {
     return `增益持续回合必须是 0~99 的整数（0 = 不产生增益）：实际 ${JSON.stringify(rounds)}`
   }
+  // 批次 55（§59.1 / §59.2）：释放距离**可空**（空 = 1），填了就必须是 1~99 的整数
+  const useRange = skillForm.useRange
+  if (useRange !== undefined && useRange !== null) {
+    if (!Number.isInteger(useRange) || useRange < 1 || useRange > 99) {
+      return `释放距离必须是 1~99 的整数（空 = 1；§59.1）：实际 ${JSON.stringify(useRange)}`
+    }
+  }
   return validateEffects(skillForm.effects)
 }
 
@@ -1207,6 +1231,8 @@ async function submitSkill(): Promise<void> {
     costAmount: skillForm.costPointType ? Number(skillForm.costAmount ?? 0) : 0,
     // 批次 32（§39.2）：增益持续回合 0~99（0 = 不产生增益）；PUT 整体替换必须带上
     buffDurationRounds: Number(skillForm.buffDurationRounds ?? 0),
+    // 批次 55（§59.1 / §59.2）：释放距离 1~99，空 = 1（后端归一）。PUT 整体替换，始终显式提交
+    useRange: skillForm.useRange === undefined ? null : Number(skillForm.useRange),
     // 批次 47（§52.2 / §52.5）：必然先手只收 0 / 1；PUT 整体替换，始终显式提交
     firstStrike: firstStrikeOf(skillForm.firstStrike),
     effects: effectsPayload(skillForm.effects)
@@ -1520,6 +1546,80 @@ async function toggleCurve(row: ProfessionCurveView): Promise<void> {
 }
 
 // =====================================================================================
+// 页签七：格类型体力（契约 §59.1 第 5 条 / §59.2，批次 55）
+//
+// 口径（照抄契约，别在这里另解释）：
+// - `GET /api/admin/cell-type-stamina` **恒 5 行**（FLOOR / WALL / OBSTACLE / WATER / RUINS）；
+//   库中没有的行由后端补**默认值**（1 / 1 / 1 / 2 / 1），所以界面上永远有 5 行可维护；
+// - 每行一个 `staminaCost`（0~99），保存调用 `PUT /api/admin/cell-type-stamina/{cellType}`；
+//   未知码值 `40000`、非管理员 `40300`；
+// - 生效范围 = **建图**时每格的 `move_cost`（§59.1 第 5 条）；**既有地图不回填**。
+// =====================================================================================
+
+/** 一行：`cellType` 是键，`staminaCost` 是已保存值，`draft` 是输入框里**未保存**的值。 */
+interface CellStaminaRow {
+  cellType: string
+  staminaCost: number
+  draft: number | undefined
+}
+
+const cellStaminaRows = ref<CellStaminaRow[]>([])
+const cellStaminaLoading = ref(false)
+const cellStaminaError = ref('')
+/** 正在保存的那一行（防连点）。 */
+const cellStaminaSavingType = ref('')
+
+/** 格类型中文：字典 `MAP_CELL_TYPE`；查不到就显示码值原文。 */
+function cellTypeLabel(cellType: string): string {
+  return dict.label('MAP_CELL_TYPE', cellType) || cellType
+}
+
+async function loadCellTypeStamina(): Promise<void> {
+  if (!isAdmin.value) {
+    cellStaminaRows.value = []
+    return
+  }
+  cellStaminaLoading.value = true
+  cellStaminaError.value = ''
+  try {
+    const list = (await cellTypeStaminaApi.list()) ?? []
+    cellStaminaRows.value = list.map((row: CellTypeStaminaView) => ({
+      cellType: row.cellType,
+      staminaCost: row.staminaCost,
+      draft: row.staminaCost
+    }))
+  } catch (e) {
+    cellStaminaRows.value = []
+    cellStaminaError.value = errText(e)
+  } finally {
+    cellStaminaLoading.value = false
+  }
+}
+
+/** 保存一行：前端先按 0~99 拦（镜像后端校验），成功后就地回显、失败给提示。 */
+async function saveCellTypeStamina(row: CellStaminaRow): Promise<void> {
+  cellStaminaError.value = ''
+  const draft = row.draft
+  if (draft === undefined || draft === null || !Number.isInteger(draft) || draft < 0 || draft > 99) {
+    cellStaminaError.value = `「${cellTypeLabel(row.cellType)}」的体力消耗必须是 0~99 的整数：实际 ${JSON.stringify(draft)}`
+    return
+  }
+  cellStaminaSavingType.value = row.cellType
+  try {
+    const saved = await cellTypeStaminaApi.update(row.cellType, draft)
+    row.staminaCost = saved.staminaCost
+    row.draft = saved.staminaCost
+    ElMessage.success(`已保存「${cellTypeLabel(row.cellType)}」的体力消耗：${saved.staminaCost}`)
+  } catch (e) {
+    // 40000 = 越界 / 未知码值；40300 = 不是管理员
+    cellStaminaError.value = errText(e)
+    ElMessage.error(cellStaminaError.value)
+  } finally {
+    cellStaminaSavingType.value = ''
+  }
+}
+
+// =====================================================================================
 // 种族 / 职业「自带能力」弹窗（契约 §36.3：管理员**整体替换**自带清单）
 //
 // 一个弹窗服务两个页签（来源类型决定端点与锚点前缀：`race-abilities-*` / `profession-abilities-*`）：
@@ -1646,10 +1746,18 @@ onMounted(() => {
 /**
  * 页签切到「职业曲线」时才拉数据：职业列表可能刚在「职业」页签里新增 / 启停过，
  * 曲线行也可能刚被别的管理员改过——每次进页签都重读，不拿缓存当结论。
+ *
+ * 「格类型体力」（批次 55）同理：只在切到这个页签时读（5 行，代价小；每次进页签都读真值）。
  */
 watch(activeTab, (tab) => {
-  if (tab === 'curve' && isAdmin.value) {
+  if (!isAdmin.value) {
+    return
+  }
+  if (tab === 'curve') {
     void refreshCurveTab()
+  }
+  if (tab === 'cell-stamina') {
+    void loadCellTypeStamina()
   }
 })
 </script>
@@ -2091,6 +2199,12 @@ watch(activeTab, (tab) => {
                 <span data-testid="skill-row-buff-rounds">{{ row.buffRoundsText }}</span>
               </template>
             </el-table-column>
+            <!-- 批次 55（§59.1）：技能释放距离（1~99 格；空 = 1，显示「—」） -->
+            <el-table-column label="释放距离" width="100">
+              <template #default="{ row }">
+                <span data-testid="skill-row-use-range">{{ row.useRangeText }}</span>
+              </template>
+            </el-table-column>
             <el-table-column label="效果" min-width="180">
               <template #default="{ row }">
                 <span data-testid="skill-row-effect">{{ row.effectsText }}</span>
@@ -2137,7 +2251,8 @@ watch(activeTab, (tab) => {
           <el-text size="small" type="info" class="note">
             技能定义（`T_SKILL` + 效果写 `T_ATTR_VALUE`，owner_type = SKILL）：**只停用、不删除**；
             消耗点类型 `POINT_TYPE`（可空）与数量 0~999 必须一致（类型为空 ⇔ 数量为 0）；
-            增益回合（批次 32 · §39.2）是**战斗内施放**生成的增益持续回合（0 = 不产生增益），战斗外施放只扣点、不产生战斗效果。
+            增益回合（批次 32 · §39.2）是**战斗内施放**生成的增益持续回合（0 = 不产生增益），战斗外施放只扣点、不产生战斗效果；
+            释放距离（批次 55 · §59.1）1~99 格、空 = 1，判定为「曼哈顿距离 ≤ 该值」，超距后端回 40949。
           </el-text>
         </el-tab-pane>
 
@@ -2239,6 +2354,77 @@ watch(activeTab, (tab) => {
             职业经验曲线（`T_PROFESSION_LEVEL_EXP`）：**没有删除、只停用**；启停是独立端点且幂等。
             升级只累加**启用**行、按等级升序；停用一行 = 该级门槛消失（已超过该级的角色不会被降级，§50.10）。
             职业轨不升级通常就是这里没配曲线。
+          </el-text>
+        </el-tab-pane>
+
+        <!-- ================= 页签七：格类型体力（契约 §59.1 第 5 条，批次 55）================= -->
+        <el-tab-pane name="cell-stamina">
+          <template #label>
+            <span data-testid="base-data-tab-cell-stamina">格类型体力</span>
+          </template>
+
+          <div class="toolbar">
+            <el-button :loading="cellStaminaLoading" data-testid="cell-stamina-refresh" @click="loadCellTypeStamina">
+              刷新
+            </el-button>
+            <el-text size="small" type="info">
+              建图时每格的 move_cost 取这里的值；字典 MAP_CELL_TYPE 共 5 类，**库中没有的行按默认值显示**
+              （FLOOR 1 / WALL 1 / OBSTACLE 1 / WATER 2 / RUINS 1）
+            </el-text>
+          </div>
+
+          <el-alert
+            v-if="cellStaminaError"
+            :title="cellStaminaError"
+            type="error"
+            :closable="false"
+            class="alert"
+            data-testid="cell-stamina-error"
+          />
+
+          <el-table v-loading="cellStaminaLoading" :data="cellStaminaRows" border data-testid="cell-stamina-table">
+            <el-table-column label="格类型" min-width="180">
+              <template #default="{ row }">
+                <span data-testid="cell-stamina-cell-type">
+                  {{ cellTypeLabel(row.cellType) }}（{{ row.cellType }}）
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="体力消耗" width="180">
+              <template #default="{ row }">
+                <el-input-number
+                  v-model="row.draft"
+                  :min="0"
+                  :max="99"
+                  :step="1"
+                  :precision="0"
+                  data-testid="cell-stamina-input"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button
+                  link
+                  type="primary"
+                  :loading="cellStaminaSavingType === row.cellType"
+                  data-testid="cell-stamina-save"
+                  @click="saveCellTypeStamina(row)"
+                >
+                  保存
+                </el-button>
+              </template>
+            </el-table-column>
+
+            <template #empty>
+              <el-empty :description="cellStaminaError ? '加载失败，点上面的「刷新」重试' : '没有可维护的格类型'" />
+            </template>
+          </el-table>
+
+          <el-text size="small" type="info" class="note">
+            格类型体力（`T_CELL_TYPE_STAMINA`，键 = 字典 `MAP_CELL_TYPE` 码值）：每行 0~99，
+            保存调用 `PUT /api/admin/cell-type-stamina/{cellType}`（upsert）。**只影响新建地图**的每格
+            `move_cost`（§59.1 第 5 条），既有地图不回填；逐格 upsert 仍以请求体为准。
           </el-text>
         </el-tab-pane>
       </el-tabs>
@@ -2607,6 +2793,22 @@ watch(activeTab, (tab) => {
           />
           <el-text size="small" type="info" class="tip" data-testid="skill-form-buff-rounds-tip">
             战斗内施放后增益的持续回合（0 = 不产生增益；1~99 生效，回合开始递减）。战斗外施放不产生增益。
+          </el-text>
+        </el-form-item>
+        <!-- 批次 55（§59.1 / §59.2）：技能释放距离（1~99 格；空 = 1） -->
+        <el-form-item label="释放距离">
+          <el-input-number
+            v-model="skillForm.useRange"
+            :min="1"
+            :max="99"
+            :step="1"
+            :precision="0"
+            placeholder="空 = 1"
+            data-testid="skill-form-use-range"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="skill-form-use-range-tip">
+            技能释放距离（1~99 格；**空 = 1**）。判定口径是「曼哈顿距离 ≤ 该值」（§59.1），
+            目标是自己时距离按 0 算、恒合法；超距后端回 40949（语义已改为「目标超出距离」）。
           </el-text>
         </el-form-item>
         <!-- 批次 47（§52.2）：必然先手（0/1，缺省关）——已装配该技能时先手结算排进「必然先手」组 -->

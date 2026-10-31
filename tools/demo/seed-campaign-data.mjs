@@ -206,6 +206,38 @@ function attrsFor(race, add = { STRENGTH: 2, CONSTITUTION: 2, SPIRIT: 2, AGILITY
   }
 }
 
+/**
+ * 让验收卡的**体力上限恰好 = 10**（批次 55 / D79 第 4 条）：上限公式 = `等级 × 2 + 敏捷`，
+ * 且建卡校验要求「五项同给 + 每项 ≥ 种族值 + Σ(属性 − 种族值) = 10」。
+ * 取 `等级 = 4 / 敏捷 = 2`（8 + 2 = 10），剩余 10 点先补敏捷到 2，再均摊到其余四项。
+ */
+function tenStamina(race) {
+  const base = {
+    strength: race?.strength ?? 0,
+    constitution: race?.constitution ?? 0,
+    spirit: race?.spirit ?? 0,
+    agility: race?.agility ?? 0,
+    charm: race?.charm ?? 0,
+  }
+  const level = 4
+  const agility = 10 - level * 2 // = 2
+  const used = agility - base.agility
+  const rest = 10 - Math.max(0, used)
+  const keys = ['strength', 'constitution', 'spirit', 'charm']
+  const add = { strength: 0, constitution: 0, spirit: 0, charm: 0 }
+  for (let i = 0; i < rest; i += 1) {
+    add[keys[i % keys.length]] += 1
+  }
+  return {
+    level,
+    strength: base.strength + add.strength,
+    constitution: base.constitution + add.constitution,
+    spirit: base.spirit + add.spirit,
+    agility,
+    charm: base.charm + add.charm,
+  }
+}
+
 async function ensureNpc(shopToken, name, body) {
   const hit = await firstByName(async () => must(await call('GET', '/api/npc-characters', null, shopToken), '读我的 NPC'), 'characterName', name)
   if (hit) return await activateIfDraft(hit, shopToken, `/api/npc-characters/${hit.characterId}/enable`)
@@ -230,19 +262,33 @@ async function activateIfDraft(card, token, enablePath) {
 
 async function ensureItemDef(shopToken, body) {
   const hit = await firstByName(async () => must(await call('GET', '/api/items?status=ENABLED', null, shopToken), '读物品定义'), 'itemName', body.itemName)
-  if (hit) return hit
+  if (hit) {
+    // 已存在：整体替换一次，让新增字段（attack_range / use_range 等）落到历史定义上（幂等）。
+    const updated = await call('PUT', `/api/items/${hit.itemId}`, body, shopToken)
+    if (updated.status === 200 && updated.json?.code === 0) return updated.json.data
+    log(`  更新物品定义 ${body.itemName}：${updated.status}/${JSON.stringify(updated.json)}（沿用旧行）`)
+    return hit
+  }
   return must(await call('POST', '/api/items', body, shopToken), `建物品定义 ${body.itemName}`)
 }
 
 async function ensureTalentDef(shopToken, body) {
   const hit = await firstByName(async () => must(await call('GET', '/api/talents', null, shopToken), '读天赋定义'), 'talentName', body.talentName)
-  if (hit) return hit
+  if (hit) {
+    const updated = await call('PUT', `/api/talents/${hit.talentId}`, body, shopToken)
+    if (updated.status === 200 && updated.json?.code === 0) return updated.json.data
+    return hit
+  }
   return must(await call('POST', '/api/talents', body, shopToken), `建天赋定义 ${body.talentName}`)
 }
 
 async function ensureSkillDef(shopToken, body) {
   const hit = await firstByName(async () => must(await call('GET', '/api/skills', null, shopToken), '读技能定义'), 'skillName', body.skillName)
-  if (hit) return hit
+  if (hit) {
+    const updated = await call('PUT', `/api/skills/${hit.skillId}`, body, shopToken)
+    if (updated.status === 200 && updated.json?.code === 0) return updated.json.data
+    return hit
+  }
   return must(await call('POST', '/api/skills', body, shopToken), `建技能定义 ${body.skillName}`)
 }
 
@@ -364,6 +410,8 @@ async function ensureKitDefinitions(shopToken, namePrefix, adminToken) {
     weaponDamage: 3,
     handHoldMode: 'ONE_HAND',
     firstStrike: 0,
+    attackRange: 2,
+    useRange: 1,
     itemDesc: `${namePrefix}铁剑：单手武器。`,
     effectDesc: '武器伤害 +3',
     stackable: 0,
@@ -380,6 +428,8 @@ async function ensureKitDefinitions(shopToken, namePrefix, adminToken) {
     weaponDamage: 0,
     handHoldMode: null,
     firstStrike: 0,
+    attackRange: null,
+    useRange: 1,
     itemDesc: `${namePrefix}皮甲：上身防具。`,
     effectDesc: null,
     stackable: 0,
@@ -396,6 +446,8 @@ async function ensureKitDefinitions(shopToken, namePrefix, adminToken) {
     weaponDamage: 0,
     handHoldMode: null,
     firstStrike: 0,
+    attackRange: null,
+    useRange: 1,
     itemDesc: `${namePrefix}皮盔：头部防具。`,
     effectDesc: null,
     stackable: 0,
@@ -412,6 +464,8 @@ async function ensureKitDefinitions(shopToken, namePrefix, adminToken) {
     weaponDamage: 0,
     handHoldMode: null,
     firstStrike: 0,
+    attackRange: null,
+    useRange: 1,
     itemDesc: `${namePrefix}护腿：下身防具。`,
     effectDesc: null,
     stackable: 0,
@@ -428,6 +482,8 @@ async function ensureKitDefinitions(shopToken, namePrefix, adminToken) {
     weaponDamage: 0,
     handHoldMode: null,
     firstStrike: 0,
+    attackRange: null,
+    useRange: 1,
     itemDesc: `${namePrefix}行囊：背包容量 20。`,
     effectDesc: '背包容量 20',
     stackable: 0,
@@ -444,6 +500,8 @@ async function ensureKitDefinitions(shopToken, namePrefix, adminToken) {
     weaponDamage: 0,
     handHoldMode: null,
     firstStrike: 0,
+    attackRange: null,
+    useRange: 1,
     itemDesc: `${namePrefix}治疗药水：恢复 5 点生命。`,
     effectDesc: '恢复 5 点生命',
     stackable: 1,
@@ -482,6 +540,7 @@ async function ensureKitDefinitions(shopToken, namePrefix, adminToken) {
     costAmount: 0,
     buffDurationRounds: 2,
     firstStrike: 0,
+    useRange: 3,
     effects: [{ attrCode: 'CONSTITUTION', numValue: 2 }],
   })
   const skillPassive = await ensureSkillDef(adminToken, {
@@ -494,6 +553,7 @@ async function ensureKitDefinitions(shopToken, namePrefix, adminToken) {
     costAmount: 0,
     buffDurationRounds: 0,
     firstStrike: 0,
+    useRange: 1,
     effects: [{ attrCode: 'AGILITY', numValue: 1 }],
   })
 
@@ -751,26 +811,26 @@ const raceElf = races.find((r) => r.raceName === '精灵') ?? races[0]
 const profWarrior = professions.find((p) => p.professionName === '战士') ?? professions[0]
 const profRogue = professions.find((p) => p.professionName === '盗贼') ?? professions[0]
 const profMage = professions.find((p) => p.professionName === '法师') ?? professions[0]
-const attrHuman = attrsFor(await raceAttrValue(shopA.token, raceHuman.raceId))
-const attrDwarf = attrsFor(await raceAttrValue(shopA.token, raceDwarf.raceId))
-const attrElf = attrsFor(await raceAttrValue(shopA.token, raceElf.raceId))
+const tHuman = tenStamina(await raceAttrValue(shopA.token, raceHuman.raceId))
+const tDwarf = tenStamina(await raceAttrValue(shopA.token, raceDwarf.raceId))
+const tElf = tenStamina(await raceAttrValue(shopA.token, raceElf.raceId))
 
-const npcGuard = await ensureNpc(shopA.token, `${TAG}·守门人`, { gender: 'MALE', raceId: raceHuman.raceId, professionId: profWarrior.professionId, background: '守着钟楼三十年。', level: 3, ...attrHuman })
-const npcVeteran = await ensureNpc(shopA.token, `${TAG}·老兵`, { gender: 'MALE', raceId: raceDwarf.raceId, professionId: profWarrior.professionId, background: '退役的守备队队长。', level: 2, ...attrDwarf })
-const npcMerchant = await ensureNpc(shopA.token, `${TAG}·商人`, { gender: 'FEMALE', raceId: raceHuman.raceId, professionId: profRogue.professionId, background: '什么都卖，也什么都问。', level: 1, ...attrHuman })
-const npcSpy = await ensureNpc(shopA.token, `${TAG}·密探`, { gender: 'FEMALE', raceId: raceElf.raceId, professionId: profMage.professionId, background: '情报贩子（演示停用态）。', level: 1, ...attrElf })
-const npcNight = await ensureNpc(shopA.token, `${TAG}·AI守夜人`, { gender: 'MALE', raceId: raceHuman.raceId, professionId: profWarrior.professionId, background: '由 AI 托管人格驱动的 NPC。', level: 2, ...attrHuman })
+const npcGuard = await ensureNpc(shopA.token, `${TAG}·守门人`, { gender: 'MALE', raceId: raceHuman.raceId, professionId: profWarrior.professionId, background: '守着钟楼三十年。', ...tHuman })
+const npcVeteran = await ensureNpc(shopA.token, `${TAG}·老兵`, { gender: 'MALE', raceId: raceDwarf.raceId, professionId: profWarrior.professionId, background: '退役的守备队队长。', ...tDwarf })
+const npcMerchant = await ensureNpc(shopA.token, `${TAG}·商人`, { gender: 'FEMALE', raceId: raceHuman.raceId, professionId: profRogue.professionId, background: '什么都卖，也什么都问。', ...tHuman })
+const npcSpy = await ensureNpc(shopA.token, `${TAG}·密探`, { gender: 'FEMALE', raceId: raceElf.raceId, professionId: profMage.professionId, background: '情报贩子（演示停用态）。', ...tElf })
+const npcNight = await ensureNpc(shopA.token, `${TAG}·AI守夜人`, { gender: 'MALE', raceId: raceHuman.raceId, professionId: profWarrior.professionId, background: '由 AI 托管人格驱动的 NPC。', ...tHuman })
 if (npcSpy.status !== 'DISABLED') {
   await call('POST', `/api/npc-characters/${npcSpy.characterId}/disable`, null, shopA.token)
   log('密探已置为「已停用」（演示停用 NPC）')
 }
 
-const p1a = await ensurePlayerCard(p1.token, `${TAG}·游侠·甲`, { gender: 'MALE', raceId: raceHuman.raceId, professionId: profRogue.professionId, level: 2, ...attrHuman })
-const p1b = await ensurePlayerCard(p1.token, `${TAG}·游侠·乙`, { gender: 'FEMALE', raceId: raceElf.raceId, professionId: profMage.professionId, level: 1, ...attrElf })
-const p2a = await ensurePlayerCard(p2.token, `${TAG}·法师·丙`, { gender: 'MALE', raceId: raceHuman.raceId, professionId: profMage.professionId, level: 3, ...attrHuman })
-const p2b = await ensurePlayerCard(p2.token, `${TAG}·法师·戊`, { gender: 'FEMALE', raceId: raceElf.raceId, professionId: profMage.professionId, level: 1, ...attrElf })
-const p3a = await ensurePlayerCard(p3.token, `${TAG}·盗贼·丁`, { gender: 'FEMALE', raceId: raceDwarf.raceId, professionId: profRogue.professionId, level: 1, ...attrDwarf })
-const p1c = await ensurePlayerCard(p1.token, `${TAG}·游侠·己`, { gender: 'MALE', raceId: raceDwarf.raceId, professionId: profWarrior.professionId, level: 1, ...attrDwarf })
+const p1a = await ensurePlayerCard(p1.token, `${TAG}·游侠·甲`, { gender: 'MALE', raceId: raceHuman.raceId, professionId: profRogue.professionId, ...tHuman })
+const p1b = await ensurePlayerCard(p1.token, `${TAG}·游侠·乙`, { gender: 'FEMALE', raceId: raceElf.raceId, professionId: profMage.professionId, ...tElf })
+const p2a = await ensurePlayerCard(p2.token, `${TAG}·法师·丙`, { gender: 'MALE', raceId: raceHuman.raceId, professionId: profMage.professionId, ...tHuman })
+const p2b = await ensurePlayerCard(p2.token, `${TAG}·法师·戊`, { gender: 'FEMALE', raceId: raceElf.raceId, professionId: profMage.professionId, ...tElf })
+const p3a = await ensurePlayerCard(p3.token, `${TAG}·盗贼·丁`, { gender: 'FEMALE', raceId: raceDwarf.raceId, professionId: profRogue.professionId, ...tDwarf })
+const p1c = await ensurePlayerCard(p1.token, `${TAG}·游侠·己`, { gender: 'MALE', raceId: raceDwarf.raceId, professionId: profWarrior.professionId, ...tDwarf })
 summary.ids.characters = {
   npc: { 守门人: npcGuard.characterId, 老兵: npcVeteran.characterId, 商人: npcMerchant.characterId, 密探: npcSpy.characterId, AI守夜人: npcNight.characterId },
   player: { '游侠·甲': p1a.characterId, '游侠·乙': p1b.characterId, '法师·丙': p2a.characterId, '法师·戊': p2b.characterId, '盗贼·丁': p3a.characterId, '游侠·己': p1c.characterId },
@@ -1122,11 +1182,11 @@ log(`玩家一「我的战役」：${joined.map((c) => c.campaignName).join(' / 
 log(`玩家一「历史对局」：${joinedHist.map((c) => c.campaignName).join(' / ')}`)
 
 step('核对：12 张卡的物品 / 装备槽 / 天赋 / 技能（只读重读）')
-const verifyEntries = acceptCards.map((c) => ({ scope: '验收', characterName: c.characterName, characterId: c.characterId, token: c.token }))
+const verifyEntries = acceptCards.map((c) => ({ scope: '验收', characterName: c.characterName, characterId: c.characterId, token: c.token, kind: c.kind }))
 const demoVerified = Boolean(demoShop && demoPlayer && demoNpcCard && demoPlayerCard)
 if (demoVerified) {
-  verifyEntries.push({ scope: '演示', characterName: demoNpcCard.characterName, characterId: demoNpcCard.characterId, token: demoShop.token })
-  verifyEntries.push({ scope: '演示', characterName: demoPlayerCard.characterName, characterId: demoPlayerCard.characterId, token: demoPlayer.token })
+  verifyEntries.push({ scope: '演示', characterName: demoNpcCard.characterName, characterId: demoNpcCard.characterId, token: demoShop.token, kind: 'NPC' })
+  verifyEntries.push({ scope: '演示', characterName: demoPlayerCard.characterName, characterId: demoPlayerCard.characterId, token: demoPlayer.token, kind: 'PLAYER' })
 }
 const verifyRows = []
 for (const entry of verifyEntries) {
@@ -1151,6 +1211,31 @@ for (const entry of verifyEntries) {
     ok,
   })
 }
+// 批次 55：验收卡的**体力上限必须 = 10**（D79 第 4 条），定义里要有可演示的距离值。
+const staminaRows = []
+for (const entry of verifyEntries.filter((e) => e.scope === '验收')) {
+  const detailPath = entry.kind === 'NPC' ? `/api/npc-characters/${entry.characterId}` : `/api/characters/${entry.characterId}`
+  const detail = must(await call('GET', detailPath, null, entry.token), '读角色卡详情（体力上限）')
+  staminaRows.push({ name: entry.characterName, max: detail?.maxStaminaPoint ?? null })
+}
+const badStamina = staminaRows.filter((r) => r.max !== 10)
+if (badStamina.length > 0) {
+  throw new Error(`验收卡体力上限应为 10（等级 × 2 + 敏捷）：${badStamina.map((r) => `${r.name}=${r.max}`).join('；')}`)
+}
+log(`\n体力上限核对：${staminaRows.length}/${staminaRows.length} 张验收卡 = 10`)
+
+const itemDefs = must(await call('GET', '/api/items?status=ENABLED', null, shopA.token), '读物品定义')
+const swordDef = (itemDefs ?? []).find((i) => i.itemName === `${TAG}·铁剑`)
+const skillDefs = must(await call('GET', '/api/skills', null, admin.token), '读技能定义')
+const wallDef = (skillDefs ?? []).find((s) => s.skillName === `${TAG}·技能·铁壁`)
+if (!swordDef || (swordDef.attackRange ?? 1) <= 1) {
+  throw new Error('验收·铁剑应有 attackRange > 1（演示武器攻击距离）')
+}
+if (!wallDef || (wallDef.useRange ?? 1) <= 1) {
+  throw new Error('验收·技能·铁壁应有 useRange > 1（演示技能释放距离）')
+}
+log(`距离字段核对：${TAG}·铁剑 attackRange=${swordDef.attackRange}，${TAG}·技能·铁壁 useRange=${wallDef.useRange}`)
+
 const acceptRows = verifyRows.filter((r) => r.scope === '验收')
 const demoRows = verifyRows.filter((r) => r.scope === '演示')
 log(`\n验收侧 ${acceptRows.length} 张卡（4 NPC + 6 玩家卡）：`)

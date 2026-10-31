@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ItemDefinitionFlowTest extends AbstractApiTest {
 
     /**
-     * `ItemView` 的完整字段集（批次 48 起 **19 项**：18 + `creatorId`，契约 §53.2）。
+     * `ItemView` 的完整字段集（批次 55 起 **21 项**：19 + `attackRange` + `useRange`，契约 §53.2 / §59）。
      *
      * 写成哨兵而不是逐个断言字段存在：**少一个**（映射漏了）与**多一个**（顺手把别的列透出）
      * 都是契约漂移，而前端是按这份形状写的。
@@ -43,7 +43,8 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
     private static final Set<String> ITEM_VIEW_FIELDS = Set.of(
             "itemId", "creatorId", "itemName", "itemType", "armorPart", "volume", "capacity",
             "itemDesc", "effectDesc", "healAmount", "weaponDamage", "handHoldMode", "stackable",
-            "isCurrency", "firstStrike", "status", "effects", "createdAt", "updatedAt");
+            "isCurrency", "firstStrike", "attackRange", "useRange", "status", "effects",
+            "createdAt", "updatedAt");
 
     // ==================== B1：CRUD + 启停 ====================
 
@@ -665,6 +666,81 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         Map<String, Object> mapCode = weaponBody("混字典码-" + suffix);
         mapCode.put("effects", List.of(Map.of("attrCode", "HIT", "numValue", 1)));
         assertParamInvalid(post("/api/items", mapCode, admin));
+    }
+
+    // ==================== 批次 55（契约 §59）：两个距离字段 ====================
+
+    /**
+     * §59：`attackRange` **仅武器可填**（空 = 1，1~99）、`useRange` 任何类型都可填（空 = 1，1~99）。
+     *
+     * 覆盖四件事：缺省归一化、显式值落库 / 回显、越界与非武器填写都是 `40000`、PUT 整体替换回 1。
+     */
+    @Test
+    void batch55AttackRangeAndUseRangeAreValidatedAndStored() {
+        String admin = adminToken();
+
+        // 缺省：不传 → 武器 attackRange = 1、useRange = 1（视图与库都归一）
+        Map<String, Object> weapon = weaponBody("距离缺省剑-" + suffix);
+        Map<String, Object> created = createItemView(admin, weapon);
+        String itemId = created.get("itemId").toString();
+        assertThat(created.get("attackRange")).as("武器不传 attackRange → 1").isEqualTo(1);
+        assertThat(created.get("useRange")).as("不传 useRange → 1").isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select attack_range from public.t_item where item_id = ?", Integer.class, itemId))
+                .as("缺省值落库").isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select use_range from public.t_item where item_id = ?", Integer.class, itemId))
+                .as("缺省值落库").isEqualTo(1);
+
+        // 显式值：attackRange = 3 / useRange = 5 回显且落库
+        Map<String, Object> ranged = weaponBody("长柄武器-" + suffix);
+        ranged.put("attackRange", 3);
+        ranged.put("useRange", 5);
+        Map<String, Object> rangedView = createItemView(admin, ranged);
+        assertThat(rangedView.get("attackRange")).isEqualTo(3);
+        assertThat(rangedView.get("useRange")).isEqualTo(5);
+        String rangedId = rangedView.get("itemId").toString();
+        assertThat(jdbc.queryForObject(
+                "select attack_range from public.t_item where item_id = ?", Integer.class, rangedId))
+                .isEqualTo(3);
+
+        // 边界 1 / 99 合法
+        Map<String, Object> boundary = weaponBody("边界距离武器-" + suffix);
+        boundary.put("attackRange", 99);
+        boundary.put("useRange", 99);
+        assertThat(createItemView(admin, boundary).get("attackRange")).isEqualTo(99);
+        Map<String, Object> minimum = weaponBody("最小距离武器-" + suffix);
+        minimum.put("attackRange", 1);
+        minimum.put("useRange", 1);
+        assertThat(createItemView(admin, minimum).get("attackRange")).isEqualTo(1);
+
+        // 越界 / 非武器填 attackRange → 40000
+        for (int bad : new int[] {0, 100, -1}) {
+            Map<String, Object> outOfRange = weaponBody("越界距离武器-" + suffix);
+            outOfRange.put("attackRange", bad);
+            assertParamInvalid(post("/api/items", outOfRange, admin));
+
+            Map<String, Object> badUse = weaponBody("越界使用距离-" + suffix);
+            badUse.put("useRange", bad);
+            assertParamInvalid(post("/api/items", badUse, admin));
+        }
+        Map<String, Object> armorWithAttackRange = backpackBody("背包不许有攻击距离-" + suffix);
+        armorWithAttackRange.put("attackRange", 1);
+        assertParamInvalid(post("/api/items", armorWithAttackRange, admin));
+
+        // 非武器视图口径：attackRange 恒 null（不适用）、useRange 恒有值
+        Map<String, Object> backpack = backpackBody("普通背包-" + suffix);
+        backpack.put("useRange", 2);
+        Map<String, Object> backpackView = createItemView(admin, backpack);
+        assertThat(backpackView.get("attackRange")).as("非武器 attackRange 不适用 → null").isNull();
+        assertThat(backpackView.get("useRange")).isEqualTo(2);
+
+        // PUT 整体替换：不传两个距离 → 回到 1（不是「这一项不改」）
+        Map<String, Object> replaced = weaponBody("改名后的长柄-" + suffix);
+        ResponseEntity<Map> updated = put("/api/items/" + rangedId, replaced, admin);
+        assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(updated).get("attackRange")).as("PUT 不传 = 回到 1").isEqualTo(1);
+        assertThat(data(updated).get("useRange")).as("PUT 不传 = 回到 1").isEqualTo(1);
     }
 
     // ==================== 辅助 ====================

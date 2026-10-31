@@ -58,6 +58,11 @@ public class MapService {
     private final ChapterService chapterService;
     private final ChapterRepository chapterRepository;
     private final ScenarioRepository scenarioRepository;
+    /**
+     * 「格类型 → 默认体力消耗」的唯一读取入口（批次 55 / 契约 §59）：建图 / 补建格子时
+     * `move_cost` 的默认值来自它，不在本类里再写一份默认值表。
+     */
+    private final CellTypeStaminaService cellTypeStaminaService;
 
     /**
      * 落位相关的两个仓储**跨包只读**：占用判定要问 building 模块「这格被谁占着」。
@@ -75,7 +80,8 @@ public class MapService {
                       ChapterRepository chapterRepository,
                       ScenarioRepository scenarioRepository,
                       MapBuildingRepository mapBuildingRepository,
-                      MapBuildingCellRepository mapBuildingCellRepository) {
+                      MapBuildingCellRepository mapBuildingCellRepository,
+                      CellTypeStaminaService cellTypeStaminaService) {
         this.mapRepository = mapRepository;
         this.cellRepository = cellRepository;
         this.chapterService = chapterService;
@@ -83,6 +89,7 @@ public class MapService {
         this.scenarioRepository = scenarioRepository;
         this.mapBuildingRepository = mapBuildingRepository;
         this.mapBuildingCellRepository = mapBuildingCellRepository;
+        this.cellTypeStaminaService = cellTypeStaminaService;
     }
 
     // ---------- 建图 ----------
@@ -136,27 +143,35 @@ public class MapService {
         return map;
     }
 
-    /** 生成整张图的默认格。默认值集中在 {@link MapDefaults}，这里只负责铺满。 */
+    /**
+     * 生成整张图的默认格。默认值集中在 {@link MapDefaults}（类型 / 通行 / 状态），
+     * **体力消耗**取该格类型在「格类型体力」基础数据里的值（批次 55 / 契约 §59）。
+     */
     private List<MapCellEntity> generateCells(String mapId, int rowCount, int colCount, LocalDateTime now) {
         List<MapCellEntity> cells = new ArrayList<>(rowCount * colCount);
         for (int rowNo = 0; rowNo < rowCount; rowNo++) {
             for (int colNo = 0; colNo < colCount; colNo++) {
-                cells.add(defaultCell(mapId, rowNo, colNo, now));
+                cells.add(defaultCell(mapId, rowNo, colNo, MapDefaults.CELL_TYPE, now));
             }
         }
         return cells;
     }
 
-    /** 一个默认格。批量 upsert 里"不存在则建"也走这里，保证两条路径的默认值只有一份。 */
-    private MapCellEntity defaultCell(String mapId, int rowNo, int colNo, LocalDateTime now) {
+    /**
+     * 一个默认格。批量 upsert 里"不存在则建"也走这里，保证两条路径的默认值只有一份。
+     *
+     * `cellType` 由调用方给：建图恒 {@link MapDefaults#CELL_TYPE}；批量 upsert 补建缺格时
+     * 用**请求里的格类型**（没给才回默认类型）。`move_cost` 取该格类型的默认体力消耗。
+     */
+    private MapCellEntity defaultCell(String mapId, int rowNo, int colNo, String cellType, LocalDateTime now) {
         MapCellEntity cell = new MapCellEntity();
         cell.setMapCellId(UserService.newId());
         cell.setMapId(mapId);
         cell.setRowNo(rowNo);
         cell.setColNo(colNo);
-        cell.setCellType(MapDefaults.CELL_TYPE);
+        cell.setCellType(cellType);
         cell.setPassable(MapDefaults.PASSABLE);
-        cell.setMoveCost(MapDefaults.MOVE_COST);
+        cell.setMoveCost(cellTypeStaminaService.costOf(cellType));
         cell.setStatus(MapDefaults.CELL_STATUS);
         cell.setCreatedAt(now);
         cell.setUpdatedAt(now);
@@ -311,7 +326,9 @@ public class MapService {
 
             MapCellEntity cell = byCoord.get(key);
             if (cell == null) {
-                cell = defaultCell(mapId, rowNo, colNo, now);
+                // 兜底补建：格类型没给就回默认类型；move_cost 仍以请求体为准（没给才用该类型的默认值）
+                String cellType = entry.cellType() == null ? MapDefaults.CELL_TYPE : entry.cellType();
+                cell = defaultCell(mapId, rowNo, colNo, cellType, now);
                 byCoord.put(key, cell);
                 created.add(cell);
             }

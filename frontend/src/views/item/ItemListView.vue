@@ -161,6 +161,11 @@ const rowViews = computed(() =>
      * 非武器 `null`）。非武器显示「—」——「不适用」不是「单手」。
      */
     handHoldModeLabel: it.handHoldMode ? dict.label('HAND_HOLD_MODE', it.handHoldMode) || it.handHoldMode : '—',
+    /** 攻击距离（批次 55 · §59.1）：只有武器有值；空 / null = 1（后端口径），列表显示「—」= 按默认 1。 */
+    attackRangeLabel:
+      it.attackRange === null || it.attackRange === undefined ? '—' : String(it.attackRange),
+    /** 使用距离（批次 55 · §59.1）：空 / null = 1，列表显示「—」= 按默认 1。 */
+    useRangeLabel: it.useRange === null || it.useRange === undefined ? '—' : String(it.useRange),
     effectsLabel:
       it.effects.length === 0
         ? '—'
@@ -214,6 +219,13 @@ interface ItemForm {
   weaponDamage: number | undefined
   /** 手持方式（批次 43 · §49.2）：仅武器可填；其它类型提交时显式 null。 */
   handHoldMode: 'ONE_HAND' | 'TWO_HAND'
+  /**
+   * 武器攻击距离（批次 55 · §59.1 / §59.2）：**仅武器可填**，1~99 的整数；`undefined` = 空（后端按 1 读）。
+   * 其它类型提交时显式 null。
+   */
+  attackRange: number | undefined
+  /** 物品使用距离（批次 55 · §59.1 / §59.2）：1~99；`undefined` = 空（后端按 1 读）。 */
+  useRange: number | undefined
   /** 必然先手（批次 47 · §52.2）：0 = 不声明（缺省）/ 1 = 声明；提交与回显都折成 0/1。 */
   firstStrike: number
   stackable: number
@@ -237,6 +249,8 @@ const form = reactive<ItemForm>({
   healAmount: 0,
   weaponDamage: 0,
   handHoldMode: 'ONE_HAND',
+  attackRange: undefined,
+  useRange: undefined,
   firstStrike: 0,
   stackable: 0,
   itemDesc: '',
@@ -263,6 +277,8 @@ function resetForm(): void {
   form.healAmount = 0
   form.weaponDamage = 0
   form.handHoldMode = 'ONE_HAND'
+  form.attackRange = undefined
+  form.useRange = undefined
   form.firstStrike = 0
   form.stackable = 0
   form.itemDesc = ''
@@ -289,6 +305,9 @@ async function openEdit(row: ItemView): Promise<void> {
   form.healAmount = row.healAmount ?? 0
   form.weaponDamage = row.weaponDamage ?? 0
   form.handHoldMode = row.itemType === 'WEAPON' ? row.handHoldMode ?? 'ONE_HAND' : 'ONE_HAND'
+  // 批次 55（§59.1）：攻击距离仅武器有值；使用距离与类型无关（空 = 1 → 表单用 undefined）
+  form.attackRange = row.itemType === 'WEAPON' ? row.attackRange ?? undefined : undefined
+  form.useRange = row.useRange ?? undefined
   form.firstStrike = firstStrikeOf(row.firstStrike)
   form.stackable = row.stackable
   form.itemDesc = row.itemDesc ?? ''
@@ -308,6 +327,10 @@ async function openEdit(row: ItemView): Promise<void> {
     // 批次 43（§49.2）：手持方式只在武器上合法；武器缺省 / 空 = 单手（后端也归一，前端不区分 null）
     form.handHoldMode =
       fresh.itemType === 'WEAPON' ? fresh.handHoldMode ?? 'ONE_HAND' : 'ONE_HAND'
+    // 批次 55（§59.1）：攻击距离只在武器上合法（非武器的异常旧值不展示成可提交的值）；
+    // 使用距离与类型无关，空 / null = 1 → 表单用 undefined 表示「空」
+    form.attackRange = fresh.itemType === 'WEAPON' ? fresh.attackRange ?? undefined : undefined
+    form.useRange = fresh.useRange ?? undefined
     // 批次 47（§52.2）：必然先手与物品类型无关；后端按 0/1 返回，统一折成 0/1 回填
     form.firstStrike = firstStrikeOf(fresh.firstStrike)
     form.stackable = fresh.stackable
@@ -344,6 +367,8 @@ function onTypeChange(): void {
   // 批次 43（§49.2）：手持方式只对武器有意义；非武器固定「单手」占位（提交时显式 null）
   if (!isWeapon.value) {
     form.handHoldMode = 'ONE_HAND'
+    // 批次 55（§59.1）：攻击距离**仅武器可填**——切走武器类型时立刻清空（否则带着旧值提交必被 40000）
+    form.attackRange = undefined
   }
   if (isCurrency.value) {
     form.volume = 0
@@ -433,6 +458,21 @@ function validateForm(): string {
   if (isWeapon.value && form.handHoldMode !== 'ONE_HAND' && form.handHoldMode !== 'TWO_HAND') {
     return '手持方式只能是「单手」或「双手」（字典 HAND_HOLD_MODE；契约 §49.2）'
   }
+  // 批次 55（§59.1 / §59.2）：攻击距离**仅武器可填**、1~99；空 = 1（后端归一）。非武器必须为空。
+  if (!isWeapon.value && form.attackRange !== undefined && form.attackRange !== null) {
+    return '只有「武器」可以填攻击距离（其它类型必须为空；契约 §59.1）'
+  }
+  if (form.attackRange !== undefined && form.attackRange !== null) {
+    if (!Number.isInteger(form.attackRange) || form.attackRange < 1 || form.attackRange > 99) {
+      return '攻击距离必须是 1~99 的整数（空 = 1；契约 §59.1）'
+    }
+  }
+  // 批次 55（§59.1 / §59.2）：使用距离与物品类型无关；空 = 1，填了就必须 1~99 的整数。
+  if (form.useRange !== undefined && form.useRange !== null) {
+    if (!Number.isInteger(form.useRange) || form.useRange < 1 || form.useRange > 99) {
+      return '使用距离必须是 1~99 的整数（空 = 1；契约 §59.1）'
+    }
+  }
   const seen = new Set<string>()
   for (const [index, effect] of form.effects.entries()) {
     if (!effect.attrCode) {
@@ -476,6 +516,16 @@ async function submit(): Promise<void> {
     weaponDamage: isWeapon.value ? Number(form.weaponDamage ?? 0) : 0,
     // 批次 43（§49.2）：手持方式仅武器可填；非武器显式 null（PUT 整体替换，漏字段会留下旧值 → 40000）
     handHoldMode: isWeapon.value ? form.handHoldMode : null,
+    // 批次 55（§59.1 / §59.2）：攻击距离仅武器可填（非武器显式 null）；使用距离与类型无关。
+    // 空 = 1 是**后端**口径，前端把「空」提交成 null（不是 1）——1 也是合法值，显式 1 会让人分不清
+    // 「用户主动填了 1」和「留空按 1」。
+    attackRange: isWeapon.value
+      ? form.attackRange === undefined || form.attackRange === null
+        ? null
+        : Number(form.attackRange)
+      : null,
+    useRange:
+      form.useRange === undefined || form.useRange === null ? null : Number(form.useRange),
     // 批次 47（§52.2 / §52.5）：必然先手只收 0 / 1；PUT 整体替换，始终显式提交
     firstStrike: firstStrikeOf(form.firstStrike),
     itemDesc: form.itemDesc.trim() || null,
@@ -643,6 +693,18 @@ onMounted(() => {
             <span data-testid="item-hand-hold-mode">{{ row.handHoldModeLabel }}</span>
           </template>
         </el-table-column>
+        <!-- 批次 55（§59.1）：攻击距离（仅武器可填，1~99；空 = 1 → 显示「—」） -->
+        <el-table-column label="攻击距离" width="100">
+          <template #default="{ row }">
+            <span data-testid="item-attack-range">{{ row.attackRangeLabel }}</span>
+          </template>
+        </el-table-column>
+        <!-- 批次 55（§59.1）：使用距离（1~99；空 = 1 → 显示「—」） -->
+        <el-table-column label="使用距离" width="100">
+          <template #default="{ row }">
+            <span data-testid="item-use-range">{{ row.useRangeLabel }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="效果（属性 修正）" min-width="180">
           <template #default="{ row }">
             <span data-testid="item-effects">{{ row.effectsLabel }}</span>
@@ -704,6 +766,9 @@ onMounted(() => {
         `WEAPON_DAMAGE` 行动读取（不并入有效属性）。
         「手持方式」（批次 43 · §49.2）只有武器可填（字典 HAND_HOLD_MODE：单手 / 双手，缺省单手），其它类型固定为空；
         双手武器占左右两个手部槽——装备时两槽都必须空，装上后另一手不能再装任何武器（§49.3 / 校验 65）。
+        「攻击距离」（批次 55 · §59.1）只有武器可填（1~99 格，空 = 1），非武器固定为空；
+        「使用距离」（批次 55 · §59.1）与类型无关（1~99 格，空 = 1）。两处距离的判定口径都是
+        「曼哈顿距离 ≤ 该值」，超距后端回 40949（语义已从「目标不在邻格」改为「目标超出距离」）。
       </el-text>
     </el-card>
 
@@ -845,6 +910,44 @@ onMounted(() => {
           </el-select>
           <el-text size="small" type="info" class="tip" data-testid="item-hand-hold-mode-tip">
             单手 / 双手（字典 HAND_HOLD_MODE）。双手武器占左右两个手部槽，装备时两槽都必须空（§49.3）。
+          </el-text>
+        </el-form-item>
+
+        <!--
+          批次 55（§59.1 / §59.2）：**攻击距离仅武器可填**（1~99；空 = 1）。
+          非武器整块不渲染 + 提交显式 null（与「武器伤害 / 手持方式」同一个 v-if 理由：不制造
+          disabled → enabled 后 ARIA 停在旧值的坑）。
+        -->
+        <el-form-item v-if="isWeapon" label="攻击距离">
+          <el-input-number
+            v-model="form.attackRange"
+            :min="1"
+            :max="99"
+            :step="1"
+            :precision="0"
+            placeholder="空 = 1"
+            data-testid="item-attack-range-input"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="item-attack-range-tip">
+            武器攻击距离（1~99 格；**空 = 1**）。判定口径是「曼哈顿距离 ≤ 该值」（§59.1）；
+            空手（未装备武器）= 1，超距后端回 40949。
+          </el-text>
+        </el-form-item>
+
+        <!-- 批次 55（§59.1 / §59.2）：物品使用距离与类型无关（1~99；空 = 1） -->
+        <el-form-item label="使用距离">
+          <el-input-number
+            v-model="form.useRange"
+            :min="1"
+            :max="99"
+            :step="1"
+            :precision="0"
+            placeholder="空 = 1"
+            data-testid="item-use-range-input"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="item-use-range-tip">
+            物品使用距离（1~99 格；**空 = 1**）。判定口径是「曼哈顿距离 ≤ 该值」（§59.1）；
+            目标是自己时距离按 0 算、恒合法。
           </el-text>
         </el-form-item>
 

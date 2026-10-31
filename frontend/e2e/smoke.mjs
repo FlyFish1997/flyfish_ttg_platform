@@ -974,8 +974,10 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
   await actorSelect.click()
   await pickDropdownItemByText(page, NPC_NAME_4)
   await actorSelect.press('Escape')
-  await typeInto(page.locator('[data-testid="board-host-to-row"] input'), 1)
-  await typeInto(page.locator('[data-testid="board-host-to-col"] input'), 2)
+  // 批次 55（§59）：移动体力按**路径逐格累加**，旧夹具从 (0,0) 走到 (1,2) 要 3 点、
+  // 超过这张 NPC 卡的体力（1~2 点）→ 40915。这里改成**相邻一格**，判据仍验「战斗页移动产出行动结果」。
+  await typeInto(page.locator('[data-testid="board-host-to-row"] input'), 0)
+  await typeInto(page.locator('[data-testid="board-host-to-col"] input'), 1)
   await page.locator('[data-testid="board-host-move-button"]').click()
   const resultPanel = page.locator('[data-testid="board-host-action-result"]')
   await resultPanel
@@ -8380,8 +8382,8 @@ await check(
       )
       const actorSelect = page.locator('[data-testid="board-host-actor-select"]')
       await pickSelectByText(page, actorSelect, B31_NPC_MAIN)
-      await typeInto(page.locator('[data-testid="board-host-to-row"] input'), '1')
-      await typeInto(page.locator('[data-testid="board-host-to-col"] input'), '2')
+      await typeInto(page.locator('[data-testid="board-host-to-row"] input'), '0')
+      await typeInto(page.locator('[data-testid="board-host-to-col"] input'), '1')
       await page.locator('[data-testid="board-host-move-button"]').click()
       await page
         .locator('[data-testid="board-host-action-result"]')
