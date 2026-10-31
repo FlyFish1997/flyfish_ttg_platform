@@ -950,16 +950,31 @@ export interface UpsertCellsResponse {
 }
 
 /**
- * **格类型体力**一行（契约 **§59.1 第 5 条 / §59.2**，批次 55）：
- * `T_CELL_TYPE_STAMINA`（键 = 字典 `MAP_CELL_TYPE` 码值，唯一）的 `{cellType, staminaCost}`。
+ * **格类型体力**一行（契约 **§59.1 第 5 条 / §59.2**；批次 61 / **§62.1** 改为**按字典动态列出**）：
+ * `T_CELL_TYPE_STAMINA`（键 = 字典 `MAP_CELL_TYPE` 码值，唯一）的 `{cellType, cellTypeLabel, status, staminaCost}`。
  *
- * - `GET /api/admin/cell-type-stamina` 恒返回 5 行（`FLOOR` / `WALL` / `OBSTACLE` / `WATER` / `RUINS`）；
- *   库中没有该行时后端给**默认值**（1 / 1 / 1 / 2 / 1），所以界面上永远能看到这 5 行；
- * - `staminaCost` 0~99：**建图**时每格 `move_cost` 取这个值（§59.1 第 5 条；既有地图不回填）。
+ * - 行 = 字典 `MAP_CELL_TYPE` 的**全部码值**（含停用；停用的也返回，维护页要能看到），
+ *   按字典 `sortNo` 排序；**不再硬编码 5 类**——新增类型自动出现；
+ * - 消耗取值：库中有行用行值；无行按默认（`FLOOR` / `WALL` / `OBSTACLE` / `RUINS` = 1、`WATER` = 2、
+ *   **其它新增码值 = 1**）；
+ * - `staminaCost` 0~99：**建图 / 地图编辑器落笔**时每格 `move_cost` 取这个值（§62.1 第 4 条）。
  */
 export interface CellTypeStaminaView {
-  /** 字典 `MAP_CELL_TYPE` 的码值（`FLOOR` / `WALL` / `OBSTACLE` / `WATER` / `RUINS`）。 */
+  /** 字典 `MAP_CELL_TYPE` 的码值（动态，如 `FLOOR` / `WATER` / 新增的 `LAVA`）。 */
   cellType: string
+  /**
+   * 字典里该码值的**中文标签**（后端带出，含停用类型）。
+   *
+   * 可选：老后端还没带这个字段时前端退回 `dict.label('MAP_CELL_TYPE', cellType)`，再退回码值原文。
+   */
+  cellTypeLabel?: string | null
+  /**
+   * 该类型在字典里的**启停状态**（停用类型也返回，维护页要能看到）。
+   *
+   * ⚠️ 后端返回值与字典表同口径：**`1` = 启用 / `0` = 停用**（`DictItemView.status` 也是数字）；
+   * 这里同时兼容 `'ENABLED'` / `'DISABLED'` 字符串（历史 / 未来口径差异），页面统一归一后再展示。
+   */
+  status?: number | string
   /** 进入该类型格的体力消耗（0~99）。 */
   staminaCost: number
 }

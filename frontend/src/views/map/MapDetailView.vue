@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { buildingApi, chapterApi, mapApi, placementApi } from '../../api/endpoints'
+import { buildingApi, chapterApi, cellTypeStaminaApi, mapApi, placementApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import MapCanvasEditor from '../../components/map/MapCanvasEditor.vue'
@@ -69,6 +69,33 @@ const pendingCells = ref<Map<string, CellUpsert>>(new Map())
 const pendingCount = computed(() => pendingCells.value.size)
 const rowCountSafe = computed(() => map.value?.rowCount ?? 0)
 const colCountSafe = computed(() => map.value?.colCount ?? 0)
+
+// ---------- 批次 61（契约 §62.1 第 4 条）：格类型 → 体力消耗 映射（编辑器自动带入 move_cost） ----------
+
+/** 地图编辑器不再手工填「消耗」：进入编辑时读一次基础数据，落笔按类型自动带入。 */
+const cellTypeCosts = ref<Record<string, number>>({})
+/** 基础数据读不到时的说明（不阻断编辑，按 1 兜底）。 */
+const cellTypeCostsNote = ref('')
+
+/** 读「基础数据维护 → 格类型体力」（批次 61 起店家也可读）。失败只提示，不阻断地图编辑。 */
+async function loadCellTypeCosts(): Promise<void> {
+  try {
+    const list = (await cellTypeStaminaApi.list()) ?? []
+    const next: Record<string, number> = {}
+    for (const row of list) {
+      next[row.cellType] = row.staminaCost
+    }
+    cellTypeCosts.value = next
+    cellTypeCostsNote.value = ''
+  } catch (e) {
+    cellTypeCosts.value = {}
+    cellTypeCostsNote.value =
+      e instanceof ApiError
+        ? `读不到「格类型体力」基础数据（${e.message}）：落笔消耗按 1 兜底，不影响编辑`
+        : '读不到「格类型体力」基础数据：落笔消耗按 1 兜底，不影响编辑'
+    ElMessage.warning(cellTypeCostsNote.value)
+  }
+}
 
 const canvasRef = ref<InstanceType<typeof MapCanvasEditor> | null>(null)
 const selectedPlacementId = ref('')
@@ -183,6 +210,8 @@ async function refreshAll(): Promise<void> {
     }
   }
   await load()
+  // 批次 61：编辑器要用「格类型体力」自动带入消耗（基础数据另读，失败不阻断地图编辑）
+  await loadCellTypeCosts()
 }
 
 // ---------- 地图属性 ----------
@@ -318,10 +347,11 @@ function onCellEdit(row: TableRow): void {
     )
     return
   }
+  // 批次 61（§62.1 第 4 条）：**不再提交手工 moveCost**——改类型时由画布组件按
+  // 「格类型体力」自动带入（落笔 / 矩形 / 表格改类型同一套口径）。
   canvasRef.value?.paintCell(row.rowNo, row.colNo, {
     cellType: row.cellType || undefined,
     passable: row.passable ?? undefined,
-    moveCost: row.moveCost ?? undefined,
     effectDesc: row.effectDesc
   })
 }
@@ -781,7 +811,11 @@ function fmtPassable(v: number | null): string {
   return v === 1 ? '可通行' : '不可通行'
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  // 批次 61：进入编辑时读一次「格类型体力」，供画布落笔自动带入 move_cost
+  void loadCellTypeCosts()
+})
 </script>
 
 <template>
@@ -866,6 +900,7 @@ onMounted(load)
               size="small"
               :disabled="pendingCount === 0"
               :loading="savingCells"
+              data-testid="map-cells-save"
               @click="saveCells"
             >
               保存改动（{{ pendingCount }} 格）
@@ -910,6 +945,13 @@ onMounted(load)
           只提交改动过的格子：PUT /cells 的口径是「null / 不传 = 这一项不改」。被建筑占用（完好 / 已摧毁）的格子普通编辑改不了，
           只能逐格「变成废墟 / 恢复原状」（后端 40908；已撤下的不算占用）
         </el-text>
+        <el-text size="small" type="info" class="tip" data-testid="map-editor-cost-hint">
+          消耗不再手工填：落笔 / 矩形填充 / 表格改类型时，按「基础数据维护 → 格类型体力」自动带入 move_cost
+          （未加载到映射按 1 兜底）
+        </el-text>
+        <el-text v-if="cellTypeCostsNote" size="small" type="warning" class="tip" data-testid="map-editor-cost-note">
+          {{ cellTypeCostsNote }}
+        </el-text>
       </div>
 
       <!-- 画布始终挂载（v-show）：切到表格视图再切回来不该丢掉待保存集合 -->
@@ -923,6 +965,7 @@ onMounted(load)
           :place-shape="placeShape"
           :selection-blocked="selectionBlocked"
           :restoring-all="restoringAll"
+          :cell-type-costs="cellTypeCosts"
           @update:pending="onPending"
           @place="onCanvasPlace"
           @destroy="onCanvasDestroy"
@@ -939,7 +982,7 @@ onMounted(load)
           type="info"
           :closable="false"
           class="alert"
-          title="表格视图与画布共用同一个「待保存改动」集合：这里能按字段微调（包括画布笔刷画不到的「格子说明」），保存与 diff 口径完全一致；大图请用画布。被建筑占用的格子在表格里禁编辑（只能走画布上的「变成废墟 / 恢复原状」，后端会整批 40908）。"
+          title="表格视图与画布共用同一个「待保存改动」集合：这里能按字段微调（包括画布笔刷画不到的「格子说明」），保存与 diff 口径完全一致；大图请用画布。被建筑占用的格子在表格里禁编辑（只能走画布上的「变成废墟 / 恢复原状」，后端会整批 40908）。「消耗」列已改为只读：改「格子类型」时按「基础数据维护 → 格类型体力」自动带入 move_cost。"
         />
         <el-table :data="pagedRows" border size="small" max-height="520">
           <el-table-column prop="rowNo" label="行" width="70" />
@@ -974,16 +1017,16 @@ onMounted(load)
             </template>
           </el-table-column>
           <el-table-column label="消耗" width="120">
-            <template #default="{ row, $index }">
-              <el-input-number
-                v-model="row.moveCost"
-                size="small"
-                :min="0"
-                :controls="false"
-                :disabled="row.occupied"
-                class="w90"
-                @change="onCellEdit(pagedRows[$index])"
-              />
+            <template #default="{ row }">
+              <!--
+                批次 61（契约 §62.1 第 4 条）：消耗不再是手工输入 —— 改类型时按「格类型体力」自动带入，
+                这里只读展示（与画布格子上画的数字同源：都是 moveCost）。
+              -->
+              <el-tooltip
+                content="消耗由「基础数据维护 → 格类型体力」按类型自动带入（只读）；要改请去基础数据页"
+              >
+                <span class="move-cost-readonly" data-testid="map-cell-move-cost">{{ row.moveCost ?? '—' }}</span>
+              </el-tooltip>
             </template>
           </el-table-column>
           <el-table-column label="说明" min-width="220">
@@ -1283,6 +1326,11 @@ onMounted(load)
 }
 .w180 {
   width: 180px;
+}
+/* 批次 61：表格「消耗」列改为只读展示（值 = moveCost，由格类型自动带入） */
+.move-cost-readonly {
+  font-size: 12px;
+  color: var(--el-text-color-regular);
 }
 .w240 {
   width: 240px;

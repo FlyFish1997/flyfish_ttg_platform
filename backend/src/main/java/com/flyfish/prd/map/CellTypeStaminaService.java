@@ -2,6 +2,8 @@ package com.flyfish.prd.map;
 
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.dict.DictItemEntity;
+import com.flyfish.prd.dict.DictItemRepository;
 import com.flyfish.prd.user.UserService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -13,35 +15,37 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 「格类型体力」基础数据（`T_CELL_TYPE_STAMINA`，批次 55 / 契约 §59）。
+ * 「格类型体力」基础数据（`T_CELL_TYPE_STAMINA`，批次 55 / 契约 §59；
+ * 批次 61 / 契约 §62 改为**码值来源 = 字典**、读权限开放店家）。
  *
- * 三条口径：
+ * 四条口径：
  *
- * 1. **五行固定**：可取值的格类型就是字典 {@code MAP_CELL_TYPE} 的五个码值
- *    （{@link MapCellTypes}），`GET` 按固定顺序返回五行；未知 `cellType` → `40000`。
- * 2. **库中无行时返回默认值**：FLOOR 1 / WALL 1 / OBSTACLE 1 / WATER 2 / RUINS 1。
- *    所以「表是空的」与「都是默认值」对调用方是同一件事，管理员不必先初始化五行。
+ * 1. **码值唯一真源 = 字典 `MAP_CELL_TYPE`**：`GET` 返回该字典的**全部**行（含停用，
+ *    按 `sortNo` 升序、同值再按 `itemCode`），每行带 `cellType` / `cellTypeLabel` / `status` /
+ *    `staminaCost`。不再硬编码「五行」——管理员在字典页签新增类型，这里自动出现（§62.1 第 1、2 条）。
+ * 2. **库中无行时返回默认值**：`WATER` = 2，**其余码值（含新增类型）= 1**；
+ *    所以「表里没有这一行」与「它的消耗是默认值」对调用方是同一件事，管理员不必先初始化。
  * 3. **PUT 是 upsert**：`(cellType)` 上有唯一索引，存在则改、不存在则建；
  *    范围 0~99（**0 合法**：穿越该格不耗体力），越界 → `40000`。
+ *    码值必须**存在于字典 `MAP_CELL_TYPE`（含已停用）**，否则 `40000`——停用只影响「能不能新建 / 由
+ *    编辑器选到」，不拦管理员给历史类型改值（§62.1 第 3 条）。
+ * 4. **读 / 写权限分开**：`GET` 由 `Roles.SHOP_OR_ADMIN` 挡（地图编辑器要自动带入消耗），
+ *    `PUT` 仍仅管理员——权限在 {@link CellTypeStaminaController} 的注解上，本类不判。
  *
  * 建图侧读 {@link #costOf(String)}：`T_MAP_CELL.move_cost` 的默认值来自这里，
- * 显式逐格 upsert 仍以请求体为准（{@link MapService}）。
+ * 显式逐格 upsert 仍以请求体为准（{@link MapService}）——批次 61 只改「数据从哪来」，不改优先序。
  */
 @Service
 public class CellTypeStaminaService {
 
-    /** 五个格类型及其默认体力消耗（契约 §59 冻结值；顺序 = `GET` 的返回顺序）。 */
-    private static final Map<String, Integer> DEFAULTS;
+    /** 格类型码值所属字典（契约 §62.1 第 1 条：唯一真源）。 */
+    private static final String MAP_CELL_TYPE_DICT = "MAP_CELL_TYPE";
 
-    static {
-        Map<String, Integer> defaults = new LinkedHashMap<>();
-        defaults.put(MapCellTypes.FLOOR, 1);
-        defaults.put(MapCellTypes.WALL, 1);
-        defaults.put(MapCellTypes.OBSTACLE, 1);
-        defaults.put(MapCellTypes.WATER, 2);
-        defaults.put(MapCellTypes.RUINS, 1);
-        DEFAULTS = java.util.Collections.unmodifiableMap(defaults);
-    }
+    /** 体力消耗默认值：除 `WATER` 外的全部码值（含管理员新增的类型）都是 1（§62.1 第 2 条）。 */
+    private static final int DEFAULT_STAMINA_COST = 1;
+
+    /** `WATER` 的默认消耗（§59 起冻结的 2，§62 保留）。 */
+    private static final int WATER_DEFAULT_STAMINA_COST = 2;
 
     /** 体力消耗范围（契约 §59：0~99，含两端）。 */
     private static final int MIN_STAMINA_COST = 0;
@@ -49,23 +53,47 @@ public class CellTypeStaminaService {
 
     private final CellTypeStaminaRepository repository;
 
-    public CellTypeStaminaService(CellTypeStaminaRepository repository) {
+    /**
+     * 字典项只读仓储（批次 61）：码值集合与中文标签 / 启停状态的唯一真源。
+     *
+     * 为什么注入**仓储**而不是 `DictService`：要的是「含停用项的单个类型全量」，
+     * 而 `DictService` 的两个读口径（公开读只出启用项）是冻结契约，不能为了这里放宽；
+     * `DictAdminService` 的全量只有「按类型分组」的一版。本类只读、不写字典，
+     * 与 `PositionService` 注入 building 模块仓储同一条做法。
+     */
+    private final DictItemRepository dictItemRepository;
+
+    public CellTypeStaminaService(CellTypeStaminaRepository repository,
+                                  DictItemRepository dictItemRepository) {
         this.repository = repository;
+        this.dictItemRepository = dictItemRepository;
     }
 
-    /** 五行（固定顺序），库中无行的格类型回默认值。 */
+    /**
+     * 字典 `MAP_CELL_TYPE` 的全部码值（含停用），每行带上体力消耗：
+     * 库中有行用行值，无行用默认值（`WATER` = 2、其余 = 1）。
+     *
+     * 顺序由仓储方法名保证（`sortNo` 升序、同值 `itemCode` 升序）；码值为空的历史坏行直接跳过，
+     * 不让一个 null 码值出现在列表里。
+     */
     @Transactional(readOnly = true)
     public List<CellTypeStaminaDtos.CellTypeStaminaView> list() {
         Map<String, Integer> stored = new LinkedHashMap<>();
         for (CellTypeStaminaEntity row : repository.findAll()) {
             stored.put(row.getCellType(), row.getStaminaCost());
         }
-        List<CellTypeStaminaDtos.CellTypeStaminaView> views = new ArrayList<>(DEFAULTS.size());
-        DEFAULTS.forEach((cellType, fallback) -> {
+        List<CellTypeStaminaDtos.CellTypeStaminaView> views = new ArrayList<>();
+        for (DictItemEntity item : dictItemRepository
+                .findByDictTypeOrderBySortNoAscItemCodeAsc(MAP_CELL_TYPE_DICT)) {
+            String cellType = item.getItemCode();
+            if (cellType == null || cellType.isBlank()) {
+                continue;   // 字典坏行（码值为空）不参与列表
+            }
             Integer cost = stored.get(cellType);
             views.add(new CellTypeStaminaDtos.CellTypeStaminaView(
-                    cellType, cost == null ? fallback : cost));
-        });
+                    cellType, item.getItemLabel(), item.getStatus(),
+                    cost == null ? defaultCostOf(cellType) : cost));
+        }
         return views;
     }
 
@@ -74,11 +102,15 @@ public class CellTypeStaminaService {
      *
      * 判序：**未知格类型 → `40000`** 先于数值校验——「你要改的这个类型不存在」比「数值不合法」
      * 更该先说，否则调用方会去调数值而不知道类型本身错了。数值缺失 / 越界同样 `40000`。
+     *
+     * 「存在」= 字典 `MAP_CELL_TYPE` 里有这个码值（**含已停用**，§62.1 第 3 条）。
+     * 返回的行带字典里的标签与启停状态，与 `GET` 同一形状。
      */
     @Transactional
     public CellTypeStaminaDtos.CellTypeStaminaView update(String cellType, Integer staminaCost) {
-        String code = requireKnownCellType(cellType);
+        DictItemEntity definition = requireDictCellType(cellType);
         Integer cost = requireValidCost(staminaCost);
+        String code = definition.getItemCode();
 
         LocalDateTime now = LocalDateTime.now();
         CellTypeStaminaEntity row = repository.findByCellType(code).orElse(null);
@@ -88,13 +120,15 @@ public class CellTypeStaminaService {
         row.setStaminaCost(cost);
         row.setUpdatedAt(now);
         repository.save(row);
-        return new CellTypeStaminaDtos.CellTypeStaminaView(code, row.getStaminaCost());
+        return new CellTypeStaminaDtos.CellTypeStaminaView(
+                code, definition.getItemLabel(), definition.getStatus(), row.getStaminaCost());
     }
 
     /**
      * 一个格类型的默认体力消耗（建图 / 补建格子用）：有行取行的值，无行取默认值。
      *
      * 兜底方向与「库中无行 = 默认值」同一口径：**不会因为表没初始化就建出 move_cost = 0 的地图**。
+     * 新增码值（字典里有、表里没行）同样按 1 兜底（§62.1 第 2 条）。
      */
     @Transactional(readOnly = true)
     public int costOf(String cellType) {
@@ -104,18 +138,31 @@ public class CellTypeStaminaService {
         if (stored != null) {
             return stored;
         }
-        Integer fallback = DEFAULTS.get(cellType);
-        return fallback == null ? MapDefaults.MOVE_COST : fallback;
+        return defaultCostOf(cellType);
     }
 
-    /** 格类型必须是五个已知码值之一，否则 `40000`。 */
-    private static String requireKnownCellType(String cellType) {
+    /** 无行时的默认消耗：`WATER` = 2，其余（含新增码值）= 1。 */
+    private static int defaultCostOf(String cellType) {
+        return MapCellTypes.WATER.equals(cellType) ? WATER_DEFAULT_STAMINA_COST : DEFAULT_STAMINA_COST;
+    }
+
+    /**
+     * 格类型必须是字典 `MAP_CELL_TYPE` 里存在的码值（**含已停用**），否则 `40000`。
+     *
+     * 返回字典行：调用方要复用它的 `itemLabel` / `status`，也免得同一个码值查两次。
+     */
+    private DictItemEntity requireDictCellType(String cellType) {
         String code = cellType == null ? null : cellType.trim();
-        if (code == null || code.isEmpty() || !DEFAULTS.containsKey(code)) {
-            throw new BizException(ErrorCode.PARAM_INVALID,
-                    "未知格类型：" + cellType + "（只接受 " + DEFAULTS.keySet() + "）");
+        if (code != null && !code.isEmpty()) {
+            for (DictItemEntity item : dictItemRepository
+                    .findByDictTypeOrderBySortNoAscItemCodeAsc(MAP_CELL_TYPE_DICT)) {
+                if (code.equals(item.getItemCode())) {
+                    return item;
+                }
+            }
         }
-        return code;
+        throw new BizException(ErrorCode.PARAM_INVALID,
+                "未知格类型：" + cellType + "（必须取字典 " + MAP_CELL_TYPE_DICT + " 的码值，含已停用）");
     }
 
     /** 体力消耗必填、0~99，否则 `40000`。 */

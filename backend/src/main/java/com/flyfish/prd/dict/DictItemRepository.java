@@ -25,6 +25,15 @@ public interface DictItemRepository extends JpaRepository<DictItemEntity, String
     List<DictItemEntity> findByDictTypeAndStatusOrderBySortNoAscItemCodeAsc(String dictType, Integer status);
 
     /**
+     * 单个字典类型的**全部**项（含停用），批次 61 / 契约 §62 新增。
+     *
+     * 为什么需要第三个读口径：「格类型体力」要列出**全部** `MAP_CELL_TYPE` 码值（含停用，
+     * 各带 `cellTypeLabel` / `status`），而公开读只出启用项、管理员全量又只有按类型分组的那一版。
+     * 排序与公开读一致：`sortNo` 升序、同值时 `itemCode` 升序——前端列表顺序是接口契约的一部分。
+     */
+    List<DictItemEntity> findByDictTypeOrderBySortNoAscItemCodeAsc(String dictType);
+
+    /**
      * 全量（**含停用**），供 `GET /api/admin/dicts` 用（契约 §35.2）。
      *
      * 排序与公开读同一条口径：`dictType` 升序、组内 `sortNo` 升序再 `itemCode` 升序。

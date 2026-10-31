@@ -25,6 +25,12 @@ import type { CellUpsert, MapBuildingDetailView, MapCellView } from '../../api/t
  *   哪怕这一格自己是 `RUINS`（整栋摧毁后门口也还在画）——白色填充 + 深色描边；
  * - **生效格优先**（跨表决策 29）：通行性 / 消耗标记按「有完好 / 已摧毁覆盖就用覆盖值，否则用底色格」
  *   画在**覆盖层之上**——否则 RUINS 实填会把底色的「不可通行叉」整片盖掉（用户验收缺陷 B）。
+ *
+ * ## 批次 61（契约 §62.1 第 4 条）：**消耗不再手工填**
+ *
+ * 画笔只选「类型 / 通行」；**落笔 / 擦除 / 矩形填充 / 表格改类型**时，`move_cost` 按该类型的
+ * 格类型体力自动带入（父层 `MapDetailView` 进入编辑时读一次 `GET /api/admin/cell-type-stamina`
+ * 并传 `cellTypeCosts`，未加载到的类型按 1 兜底）。格子上仍画自动带入的数字（只读）。
  */
 
 /** 父层传进来的「待摆放建筑」：只需要建筑 ID、显示名与**局部坐标**集合。 */
@@ -79,8 +85,15 @@ const props = withDefaults(
     selectionBlocked?: { destroy: string; remove: string } | null
     /** 可选：整栋复原请求进行中（按钮 loading + 防重复点击；批次 23 · D33）。 */
     restoringAll?: boolean
+    /**
+     * **格类型 → 体力消耗**映射（批次 61 / 契约 §62.1 第 4 条）。
+     *
+     * 父层进入编辑时读一次 `GET /api/admin/cell-type-stamina`（店家已可读）并传进来；
+     * 落笔 / 矩形填充 / 表格改类型时按它自动写 `move_cost`。**未加载到的类型按 1 兜底**（不阻断编辑）。
+     */
+    cellTypeCosts?: Record<string, number>
   }>(),
-  { placeShape: null, selectionBlocked: null, restoringAll: false }
+  { placeShape: null, selectionBlocked: null, restoringAll: false, cellTypeCosts: () => ({}) }
 )
 
 const emit = defineEmits<{
@@ -106,11 +119,27 @@ const autoFit = ref(true)
 /** 自动适配被上下限夹过 / 被画布上限限制时的说明文案。 */
 const autoFitNote = ref('')
 const tool = ref<Tool>('brush')
+/**
+ * 画笔（批次 61 / §62.1 第 4 条）：**只选 类型 / 通行**，不再手工填「消耗」。
+ * 消耗由 `cellTypeCosts[cellType]` 自动带入（落笔 / 矩形填充 / 擦除都走 {@link autoMoveCost}）。
+ */
 const brush = reactive({
   cellType: DEFAULT_CELL_TYPE,
-  passable: DEFAULT_PASSABLE as number,
-  moveCost: DEFAULT_MOVE_COST as number
+  passable: DEFAULT_PASSABLE as number
 })
+
+/**
+ * 某类型的**自动体力消耗**（批次 61）：映射里有就用，没有按 1 兜底。
+ *
+ * 为什么兜底 1 而不是阻断：基础数据暂时读不到时编辑器仍要能用（契约 §62 第 1 条「不阻断编辑」）。
+ */
+function autoMoveCost(cellType: string): number {
+  const mapped = props.cellTypeCosts[cellType]
+  return typeof mapped === 'number' && Number.isFinite(mapped) ? mapped : DEFAULT_MOVE_COST
+}
+
+/** 当前画笔类型会带入的消耗（工具栏只读展示，让用户知道落笔会写多少）。 */
+const brushAutoCost = computed(() => autoMoveCost(brush.cellType))
 const localHint = ref('')
 const hover = ref<{ row: number; col: number } | null>(null)
 const selectedId = ref<string | null>(null)
@@ -589,10 +618,22 @@ function paintMany(list: Array<{ row: number; col: number }>, mode: 'brush' | 'e
     const key = keyOf(pos.row, pos.col)
     const cur = valuesAt(pos.row, pos.col)
     if (mode === 'erase') {
-      // 口径：擦除只恢复默认的「类型 / 通行 / 消耗」，说明列不动（不丢已有文本）
-      next.set(key, { ...cur, cellType: DEFAULT_CELL_TYPE, passable: DEFAULT_PASSABLE, moveCost: DEFAULT_MOVE_COST })
+      // 口径：擦除只恢复默认的「类型 / 通行 / 消耗」，说明列不动（不丢已有文本）。
+      // 批次 61：默认格的消耗也按基础数据带入（FLOOR 的配置值；读不到 = 1）。
+      next.set(key, {
+        ...cur,
+        cellType: DEFAULT_CELL_TYPE,
+        passable: DEFAULT_PASSABLE,
+        moveCost: autoMoveCost(DEFAULT_CELL_TYPE)
+      })
     } else {
-      next.set(key, { ...cur, cellType: brush.cellType, passable: brush.passable, moveCost: brush.moveCost })
+      // 批次 61（§62.1 第 4 条）：落笔的消耗 = 该类型的格类型体力（自动带入，不再手工填）
+      next.set(key, {
+        ...cur,
+        cellType: brush.cellType,
+        passable: brush.passable,
+        moveCost: autoMoveCost(brush.cellType)
+      })
     }
     wrote = true
   }
@@ -650,10 +691,20 @@ function paintCell(
   const key = keyOf(rowNo, colNo)
   const cur = valuesAt(rowNo, colNo)
   const next = new Map(pendingRaw.value)
+  const nextCellType = patch.cellType ?? cur.cellType
+  // 批次 61（§62.1 第 4 条）：**表格里改类型**时，消耗按该类型的格类型体力自动带入；
+  // 类型没变就不动 moveCost（避免把历史图里显式设置过的消耗悄悄改掉）。
+  const typeChanged = patch.cellType !== undefined && patch.cellType !== cur.cellType
+  const nextMoveCost =
+    patch.moveCost !== undefined
+      ? patch.moveCost
+      : typeChanged
+        ? autoMoveCost(nextCellType)
+        : cur.moveCost
   next.set(key, {
-    cellType: patch.cellType ?? cur.cellType,
+    cellType: nextCellType,
     passable: patch.passable ?? cur.passable,
-    moveCost: patch.moveCost ?? cur.moveCost,
+    moveCost: nextMoveCost,
     effectDesc: patch.effectDesc ?? cur.effectDesc
   })
   pendingRaw.value = next
@@ -1477,7 +1528,7 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
       </el-radio-group>
 
       <template v-if="tool === 'brush' || tool === 'rect'">
-        <el-select v-model="brush.cellType" size="small" class="w130" placeholder="格子类型">
+        <el-select v-model="brush.cellType" size="small" class="w130" placeholder="格子类型" data-testid="map-brush-type">
           <el-option
             v-for="item in cellTypeItems"
             :key="item.itemCode"
@@ -1488,11 +1539,19 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
         <el-select v-model="brush.passable" size="small" class="w110">
           <el-option v-for="opt in passableOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
-        <el-input-number v-model="brush.moveCost" size="small" :min="0" :max="9999" :controls="false" class="w80" />
-        <el-text size="small" type="info">笔刷：类型 / 通行 / 消耗</el-text>
+        <!--
+          批次 61（契约 §62.1 第 4 条）：**消耗不再手工填**——按「基础数据维护 → 格类型体力」自动带入。
+          这里只读展示落笔会写入的数值，让用户心里有数。
+        -->
+        <el-tag size="small" type="info" data-testid="map-brush-auto-cost">
+          消耗 {{ brushAutoCost }}（按类型自动）
+        </el-tag>
+        <el-text size="small" type="info" data-testid="map-brush-cost-hint">
+          笔刷：类型 / 通行 —— 消耗由「基础数据维护 → 格类型体力」按类型自动带入
+        </el-text>
       </template>
       <el-text v-else-if="tool === 'erase'" size="small" type="info">
-        擦除 = 恢复默认格（FLOOR / 可通行 / 消耗 1）
+        擦除 = 恢复默认格（FLOOR / 可通行 / 按基础数据带入的消耗）
       </el-text>
       <el-text v-else-if="tool === 'place'" size="small" :type="placeShape ? 'info' : 'warning'">
         {{
@@ -1557,10 +1616,11 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
       />
 
       <div class="canvas-wrap">
-        <div ref="viewportRef" class="viewport" @scroll="onScroll">
+        <div ref="viewportRef" class="viewport" data-testid="map-editor-viewport" @scroll="onScroll">
           <canvas
             ref="canvasRef"
             class="canvas"
+            data-testid="map-editor-canvas"
             :style="{ cursor: canvasCursor }"
             @mousedown.prevent="onMouseDown"
             @mousemove="onMouseMove"

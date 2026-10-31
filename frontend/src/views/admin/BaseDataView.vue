@@ -1546,19 +1546,29 @@ async function toggleCurve(row: ProfessionCurveView): Promise<void> {
 }
 
 // =====================================================================================
-// 页签七：格类型体力（契约 §59.1 第 5 条 / §59.2，批次 55）
+// 页签七：格类型体力（契约 §59.1 第 5 条 / §59.2；批次 61 / §62.1 改为**按字典动态列出**）
 //
 // 口径（照抄契约，别在这里另解释）：
-// - `GET /api/admin/cell-type-stamina` **恒 5 行**（FLOOR / WALL / OBSTACLE / WATER / RUINS）；
-//   库中没有的行由后端补**默认值**（1 / 1 / 1 / 2 / 1），所以界面上永远有 5 行可维护；
+// - `GET /api/admin/cell-type-stamina` 返回字典 `MAP_CELL_TYPE` 的**全部码值**（含停用），
+//   按字典 `sortNo` 排序；新增码值自动出现（默认消耗 1），**这里不再硬编码 5 类**；
 // - 每行一个 `staminaCost`（0~99），保存调用 `PUT /api/admin/cell-type-stamina/{cellType}`；
-//   未知码值 `40000`、非管理员 `40300`；
-// - 生效范围 = **建图**时每格的 `move_cost`（§59.1 第 5 条）；**既有地图不回填**。
+//   码值不在字典 `40000`、越界 `40000`、非管理员 `40300`；
+// - **类型码值的增 / 改 / 停用仍走「字典」页签（`MAP_CELL_TYPE`）**，本页只维护消耗；
+//   停用类型不再出现在地图编辑器，但**已建地图格保留原值**（§62.1 第 5 条）。
 // =====================================================================================
 
-/** 一行：`cellType` 是键，`staminaCost` 是已保存值，`draft` 是输入框里**未保存**的值。 */
+/** 一行：`cellType` 是键；`label` / `status` 来自后端（字典带出），`draft` 是输入框里**未保存**的值。 */
 interface CellStaminaRow {
   cellType: string
+  /** 字典中文标签（后端带出；可能为空，展示时退回 `dict.label` / 码值）。 */
+  label: string | null
+  /**
+   * 字典启停状态（停用类型也列出来，方便先设值再启用）。
+   *
+   * 后端与字典表同口径返回 **`1` / `0`**（不是 `ENABLED` / `DISABLED` 字符串）；
+   * 这里类型放宽成联合，页面统一走 {@link isCellTypeEnabled} 归一。
+   */
+  status: number | string
   staminaCost: number
   draft: number | undefined
 }
@@ -1569,22 +1579,42 @@ const cellStaminaError = ref('')
 /** 正在保存的那一行（防连点）。 */
 const cellStaminaSavingType = ref('')
 
-/** 格类型中文：字典 `MAP_CELL_TYPE`；查不到就显示码值原文。 */
+/** 格类型中文：优先用后端带出的 label，其次字典 `MAP_CELL_TYPE`，最后码值原文。 */
 function cellTypeLabel(cellType: string): string {
   return dict.label('MAP_CELL_TYPE', cellType) || cellType
 }
 
-async function loadCellTypeStamina(): Promise<void> {
-  if (!isAdmin.value) {
-    cellStaminaRows.value = []
-    return
+/**
+ * 启停归一（批次 61）：后端返回数字 `1` / `0`（与 `DictItemEntity` 同一口径），
+ * 也兼容 `'ENABLED'` / `'DISABLED'` 字符串；缺省按「启用」。
+ */
+function isCellTypeEnabled(status: number | string | undefined): boolean {
+  if (typeof status === 'number') {
+    return status === 1
   }
+  return (status ?? 'ENABLED').toUpperCase() !== 'DISABLED' && (status ?? '1') !== '0'
+}
+
+/** 状态文案：走字典 `ENABLE_STATUS`（启用 / 停用）；字典没加载时用同义兜底。 */
+function cellStaminaStatusLabel(row: CellStaminaRow): string {
+  const code = isCellTypeEnabled(row.status) ? 'ENABLED' : 'DISABLED'
+  return dict.label('ENABLE_STATUS', code) || (code === 'ENABLED' ? '启用' : '停用')
+}
+
+/** 行展示文案：`label（code）`。 */
+function cellStaminaLabel(row: CellStaminaRow): string {
+  return `${row.label || cellTypeLabel(row.cellType)}（${row.cellType}）`
+}
+
+async function loadCellTypeStamina(): Promise<void> {
   cellStaminaLoading.value = true
   cellStaminaError.value = ''
   try {
     const list = (await cellTypeStaminaApi.list()) ?? []
     cellStaminaRows.value = list.map((row: CellTypeStaminaView) => ({
       cellType: row.cellType,
+      label: row.cellTypeLabel ?? null,
+      status: row.status ?? 1,
       staminaCost: row.staminaCost,
       draft: row.staminaCost
     }))
@@ -1609,9 +1639,16 @@ async function saveCellTypeStamina(row: CellStaminaRow): Promise<void> {
     const saved = await cellTypeStaminaApi.update(row.cellType, draft)
     row.staminaCost = saved.staminaCost
     row.draft = saved.staminaCost
-    ElMessage.success(`已保存「${cellTypeLabel(row.cellType)}」的体力消耗：${saved.staminaCost}`)
+    // 后端可能带回新的 label / status（例如刚在字典页改了标签）：就地刷新，避免显示过期文案
+    if (saved.cellTypeLabel !== undefined) {
+      row.label = saved.cellTypeLabel ?? null
+    }
+    if (saved.status !== undefined) {
+      row.status = saved.status
+    }
+    ElMessage.success(`已保存「${cellStaminaLabel(row)}」的体力消耗：${saved.staminaCost}`)
   } catch (e) {
-    // 40000 = 越界 / 未知码值；40300 = 不是管理员
+    // 40000 = 越界 / 码值不在字典；40300 = 不是管理员
     cellStaminaError.value = errText(e)
     ElMessage.error(cellStaminaError.value)
   } finally {
@@ -2357,7 +2394,7 @@ watch(activeTab, (tab) => {
           </el-text>
         </el-tab-pane>
 
-        <!-- ================= 页签七：格类型体力（契约 §59.1 第 5 条，批次 55）================= -->
+        <!-- ================= 页签七：格类型体力（契约 §59.1 第 5 条；批次 61 / §62.1 动态化）================= -->
         <el-tab-pane name="cell-stamina">
           <template #label>
             <span data-testid="base-data-tab-cell-stamina">格类型体力</span>
@@ -2368,10 +2405,18 @@ watch(activeTab, (tab) => {
               刷新
             </el-button>
             <el-text size="small" type="info">
-              建图时每格的 move_cost 取这里的值；字典 MAP_CELL_TYPE 共 5 类，**库中没有的行按默认值显示**
-              （FLOOR 1 / WALL 1 / OBSTACLE 1 / WATER 2 / RUINS 1）
+              行 = 字典 MAP_CELL_TYPE 的**全部码值**（含停用，按字典排序）：新增类型自动出现（默认消耗 1）
             </el-text>
           </div>
+
+          <!-- 批次 61（§62.1 第 1 条）：类型码值的维护入口在「字典」页签，本页只说清边界 -->
+          <el-alert
+            type="info"
+            :closable="false"
+            class="alert"
+            data-testid="cell-stamina-type-hint"
+            title="类型码值的增 / 改 / 停用请到「字典」页签（MAP_CELL_TYPE）；停用后不再出现在地图编辑器，已建地图不变。本页只维护每个类型的体力消耗（0~99）。"
+          />
 
           <el-alert
             v-if="cellStaminaError"
@@ -2383,11 +2428,20 @@ watch(activeTab, (tab) => {
           />
 
           <el-table v-loading="cellStaminaLoading" :data="cellStaminaRows" border data-testid="cell-stamina-table">
-            <el-table-column label="格类型" min-width="180">
+            <el-table-column label="格类型" min-width="220">
               <template #default="{ row }">
-                <span data-testid="cell-stamina-cell-type">
-                  {{ cellTypeLabel(row.cellType) }}（{{ row.cellType }}）
-                </span>
+                <span data-testid="cell-stamina-cell-type">{{ cellStaminaLabel(row) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-tag
+                  size="small"
+                  :type="isCellTypeEnabled(row.status) ? 'success' : 'info'"
+                  data-testid="cell-stamina-status"
+                >
+                  {{ cellStaminaStatusLabel(row) }}
+                </el-tag>
               </template>
             </el-table-column>
             <el-table-column label="体力消耗" width="180">
@@ -2423,8 +2477,9 @@ watch(activeTab, (tab) => {
 
           <el-text size="small" type="info" class="note">
             格类型体力（`T_CELL_TYPE_STAMINA`，键 = 字典 `MAP_CELL_TYPE` 码值）：每行 0~99，
-            保存调用 `PUT /api/admin/cell-type-stamina/{cellType}`（upsert）。**只影响新建地图**的每格
-            `move_cost`（§59.1 第 5 条），既有地图不回填；逐格 upsert 仍以请求体为准。
+            保存调用 `PUT /api/admin/cell-type-stamina/{cellType}`（upsert；码值必须在字典里，含停用）。
+            **建图**与**地图编辑器落笔**都按类型自动带入 `move_cost`；既有地图不回填，
+            逐格 upsert 仍以请求体为准（§62.1 第 4 / 5 条）。
           </el-text>
         </el-tab-pane>
       </el-tabs>
