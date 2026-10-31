@@ -100,6 +100,38 @@ public class CharacterAbilityService {
         return buildView(characterService.requireOwnedByAnyKind(characterId, userId));
     }
 
+    /**
+     * 一张卡的**天赋 / 技能行视图**（批次 57 / 契约 §61）：供 `/board` 聚合复用，
+     * **不做权限判定**——调用方必须先自己判可见性（桌面的可见性在 `CampaignBoardService` 那一关）。
+     *
+     * 为什么开这个口：契约要求 board 的 `talents` / `skills` 与
+     * `GET /api/characters/{id}/abilities` 的数组**同源、同形状**。所以这里与 `abilities()` 共用
+     * {@link #buildRows}（行查询 + 定义批量读 + DTO 组装都只有一份），而不是在 board 里再写一份
+     * 「查行 + 摊定义」的 SQL。
+     *
+     * 返回**全部行**（含 `INVALID` 天赋 / `UNEQUIPPED` 技能，`status` 是行的真实状态）；
+     * 定义物理缺失时视图字段出 `null`（与 abilities 端点同一容错）。
+     */
+    @Transactional(readOnly = true)
+    public AbilityRows abilityRowsOf(String characterId) {
+        if (characterId == null || characterId.isBlank()) {
+            // 历史坏行（left join 没连上角色卡）：返回空数组而不是拿 null 去查库
+            return new AbilityRows(List.of(), List.of());
+        }
+        return buildRows(characterId);
+    }
+
+    /**
+     * 一张卡的天赋 / 技能行（不含装配槽上限那两项派生值）。
+     *
+     * 形状就是 abilities 端点返回的两个数组本身；`/board` 的 `CharacterView` 直接放这两个列表，
+     * 所以两处的 JSON 元素形状**必然一致**（同一个 record 类）。
+     */
+    public record AbilityRows(
+            List<CharacterAbilityDtos.CharacterTalentView> talents,
+            List<CharacterAbilityDtos.CharacterSkillView> skills) {
+    }
+
     // ---------- 天赋 ----------
 
     /**
@@ -310,7 +342,23 @@ public class CharacterAbilityService {
     /** 面板视图：行 + 定义字段（一次批量读定义，不做 N+1）；`created_at` 升序由查询保证。 */
     private CharacterAbilityDtos.CharacterAbilitiesView buildView(CharacterEntity character) {
         String characterId = character.getCharacterId();
+        AbilityRows rows = buildRows(characterId);
 
+        // 装配计数从**同一份行视图**里数（status 就是行状态），不再回头扫第二遍实体
+        long equippedSkillCount = rows.skills().stream()
+                .filter(row -> SkillHoldStatuses.EQUIPPED.equals(row.status()))
+                .count();
+
+        return new CharacterAbilityDtos.CharacterAbilitiesView(
+                characterId, skillSlotLimit(character), (int) equippedSkillCount,
+                rows.talents(), rows.skills());
+    }
+
+    /**
+     * 一张卡的天赋 / 技能行 + 定义摊平的**唯一组装实现**（`abilities()` 与 `/board` 都走这里）：
+     * 两个持仓仓各一次查询、定义按 id 批量读（不是逐行查），`created_at` 升序由仓储方法保证。
+     */
+    private AbilityRows buildRows(String characterId) {
         List<CharacterTalentEntity> talentRows = characterTalentRepository
                 .findByCharacterIdOrderByCreatedAtAscCharacterTalentIdAsc(characterId);
         List<CharacterSkillEntity> skillRows = characterSkillRepository
@@ -329,13 +377,7 @@ public class CharacterAbilityService {
                 .map(row -> CharacterAbilityDtos.CharacterSkillView.of(
                         row, skillDefinitions.get(row.getSkillId())))
                 .toList();
-
-        long equippedSkillCount = skillRows.stream()
-                .filter(row -> SkillHoldStatuses.EQUIPPED.equals(row.getStatus()))
-                .count();
-
-        return new CharacterAbilityDtos.CharacterAbilitiesView(
-                characterId, skillSlotLimit(character), (int) equippedSkillCount, talents, skills);
+        return new AbilityRows(talents, skills);
     }
 
     private static List<String> distinctTalentIds(List<CharacterTalentEntity> rows) {

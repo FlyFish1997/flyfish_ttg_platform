@@ -818,6 +818,20 @@ export interface CampaignBoardCharacterView {
   mindPoint?: number | null
   /** 心灵点上限。 */
   maxMindPoint?: number | null
+
+  // ---------- 批次 57（契约 §61.1 第 1 条：`/board` 的 CharacterView 再扩两个数组）----------
+  //
+  // 形状与 `GET /api/characters/{id}/abilities` 的 `talents[]` / `skills[]` **完全一致**
+  // （直接复用上面的 {@link CharacterTalentView} / {@link CharacterSkillView}，不另造形状）。
+  // **包含全部行**：未装配技能（UNEQUIPPED）与失效天赋（INVALID）也会返回，`status` 反映真实状态，
+  // 供桌面状态页区分展示。数据与 abilities 端点**同源**（§61.1 第 3 条），前端不另算一份。
+  //
+  // ⚠️ 声明为必填（契约已冻结）；运行期仍按 `?? []` 兜底，老后端 / 字段未落地时不会报错。
+
+  /** 该角色卡拥有的**天赋**（含失效行）。 */
+  talents: CharacterTalentView[]
+  /** 该角色卡拥有的**技能**（含已拆下行）。 */
+  skills: CharacterSkillView[]
 }
 
 /** 进行中战斗的一个**参战者**（位置由后端拼好，前端不再 join 位置表）。 */

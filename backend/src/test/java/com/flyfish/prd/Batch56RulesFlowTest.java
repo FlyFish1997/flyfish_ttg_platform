@@ -33,6 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | `temporaryStateDoesNotRaiseStaminaCap` | §21.2 第 2 条：临时状态不计入上限（但确实计入有效属性） |
  * | `boardCarriesCharacterStatusFields` | §60.1 第 3 条：`CharacterView` 15 个新字段一次给全（职业名 / 卡主昵称 / 资源值 / 上限） |
  * | `boardProfessionNameIsNullWithoutProfession` | §60.1 第 3 条：无职业卡 `professionName = null`（不猜） |
+ * | `boardCarriesTalentsAndSkillsFromAbilitiesSource` | **§61**（批次 57）：board 的 `talents[]` / `skills[]` 含失效 / 未装配行，且与 abilities 端点**同源逐元素相等** |
+ * | `boardReturnsEmptyTalentAndSkillArraysNotNull` | **§61**（批次 57）：没有能力行时返回**空数组**（不是 `null`） |
  *
  * # 夹具纪律
  *
@@ -398,6 +400,76 @@ class Batch56RulesFlowTest extends AbstractApiTest {
         assertThat(view.get("maxStaminaPoint")).as("2×2 + 1 = 5").isEqualTo(5);
     }
 
+    // ==================== 五、批次 57（契约 §61）：board 的天赋 / 技能数组 ====================
+
+    /**
+     * §61：board 的 `talents[]` / `skills[]` **包含全部行**（失效天赋 `INVALID`、未装配技能
+     * `UNEQUIPPED` 都返回，`status` 是行的真实状态），且与
+     * `GET /api/characters/{id}/abilities` 的两个数组**同源同形状**——这里直接断言两个数组
+     * 逐元素相等（同一个 DTO / 同一份读实现，形状不可能漂移）。
+     *
+     * 否证力：若 board 自己写一份 SQL 或过滤掉失效 / 未装配行，数量或 status 会先红；
+     * 若另造了一种形状，逐元素相等也会红（多 / 少字段）。
+     */
+    @SuppressWarnings("unchecked")
+    @Test
+    void boardCarriesTalentsAndSkillsFromAbilitiesSource() {
+        World world = newWorldWith(4, 4);
+        String card = newNpcCardWithNumbers(world.token(), "能力面板卡", 2, 1);
+        String cc = campaignCharacter(world.campaignId(), card);
+
+        // 2 个天赋：1 生效 + 1 失效；2 个技能：1 已装配（被动）+ 1 已拆下。每条都带一条效果明细
+        grantTalentWithStatus(card, "生效天赋", "AGILITY", 1, "EFFECTIVE");
+        grantTalentWithStatus(card, "失效天赋", "STRENGTH", 2, "INVALID");
+        grantSkillWithStatus(card, "装配被动", "PASSIVE", "EQUIPPED", "CONSTITUTION", 1);
+        grantSkillWithStatus(card, "拆下技能", "ACTIVE", "UNEQUIPPED", "STRENGTH", 1);
+
+        Map<String, Object> boardCharacter = boardCharacterOf(world, cc);
+        List<Map<String, Object>> boardTalents = (List<Map<String, Object>>) boardCharacter.get("talents");
+        List<Map<String, Object>> boardSkills = (List<Map<String, Object>>) boardCharacter.get("skills");
+
+        assertThat(boardTalents).as("2 个天赋行（含失效行）").hasSize(2);
+        assertThat(boardSkills).as("2 个技能行（含未装配行）").hasSize(2);
+        assertThat(boardTalents.stream().map(row -> row.get("status")))
+                .as("失效天赋也返回，status 是真实状态")
+                .containsExactlyInAnyOrder("EFFECTIVE", "INVALID");
+        assertThat(boardSkills.stream().map(row -> row.get("status")))
+                .as("未装配技能也返回，status 是真实状态")
+                .containsExactlyInAnyOrder("EQUIPPED", "UNEQUIPPED");
+        assertThat(boardTalents).allSatisfy(row ->
+                assertThat((List<?>) row.get("effects")).as("天赋效果明细非空").isNotEmpty());
+        assertThat(boardSkills).allSatisfy(row ->
+                assertThat((List<?>) row.get("effects")).as("技能效果明细非空").isNotEmpty());
+        assertThat(boardTalents).extracting(row -> row.get("talentName"))
+                .containsExactlyInAnyOrder("生效天赋_" + suffix, "失效天赋_" + suffix);
+        assertThat(boardSkills).extracting(row -> row.get("skillName"))
+                .containsExactlyInAnyOrder("装配被动_" + suffix, "拆下技能_" + suffix);
+
+        // 同源：与 abilities 端点（卡主可读）的两个数组逐元素相等
+        Map<String, Object> abilities = data(get("/api/characters/" + card + "/abilities", world.token()));
+        assertThat(boardTalents).as("talents 与 abilities 端点同源同形状")
+                .isEqualTo(abilities.get("talents"));
+        assertThat(boardSkills).as("skills 与 abilities 端点同源同形状")
+                .isEqualTo(abilities.get("skills"));
+    }
+
+    /** §61：没有天赋 / 技能的卡 → 两个字段是**空数组**（不是 `null`），前端不用判空态类型。 */
+    @SuppressWarnings("unchecked")
+    @Test
+    void boardReturnsEmptyTalentAndSkillArraysNotNull() {
+        World world = newWorldWith(4, 4);
+        String card = newNpcCard(world.token(), "空白能力卡");
+        String cc = campaignCharacter(world.campaignId(), card);
+
+        Map<String, Object> view = boardCharacterOf(world, cc);
+
+        assertThat(view).containsKeys("talents", "skills");
+        assertThat(view.get("talents")).as("空数组而不是 null").isInstanceOf(List.class);
+        assertThat((List<Object>) view.get("talents")).isEmpty();
+        assertThat(view.get("skills")).as("空数组而不是 null").isInstanceOf(List.class);
+        assertThat((List<Object>) view.get("skills")).isEmpty();
+    }
+
     // ==================== 夹具：世界 / 战斗 / 桌面 ====================
 
     /** 一套「店家 + 已发布且已上架的剧本 + 战役 + 地图」。 */
@@ -634,6 +706,15 @@ class Batch56RulesFlowTest extends AbstractApiTest {
 
     /** 天赋定义 + 属性行 + 角色持有一条 `EFFECTIVE` 行。 */
     private void grantTalent(String characterId, String name, String attrCode, int value) {
+        grantTalentWithStatus(characterId, name, attrCode, value, "EFFECTIVE");
+    }
+
+    /**
+     * 天赋定义 + 属性行 + 角色持有一行（状态由参数给，批次 57 用来造 `INVALID` 失效行）。
+     * 定义恒 `ENABLED + GENERAL`（批次 57 只验 board 的读取口径，不在这里验定义的启停）。
+     */
+    private void grantTalentWithStatus(String characterId, String name, String attrCode, int value,
+                                       String status) {
         String talentId = newId("tl");
         LocalDateTime now = LocalDateTime.now();
         jdbc.update("insert into public.t_talent (talent_id, talent_name, talent_type, status,"
@@ -643,21 +724,30 @@ class Batch56RulesFlowTest extends AbstractApiTest {
         jdbc.update("insert into public.t_character_talent"
                         + " (character_talent_id, character_id, talent_id, status, created_at, updated_at)"
                         + " values (?, ?, ?, ?, ?, ?)",
-                newId("ct"), characterId, talentId, "EFFECTIVE", now, now);
+                newId("ct"), characterId, talentId, status, now, now);
     }
 
     /** 被动技能定义（`skill_type = PASSIVE`）+ 属性行 + 角色已装配行。 */
     private void grantPassiveSkill(String characterId, String name, String attrCode, int value) {
+        grantSkillWithStatus(characterId, name, "PASSIVE", "EQUIPPED", attrCode, value);
+    }
+
+    /**
+     * 技能定义 + 属性行 + 角色持有一行（类型 / 状态由参数给，批次 57 用来造
+     * `UNEQUIPPED` 未装配行与 `ACTIVE` / `PASSIVE` 两种类型）。
+     */
+    private void grantSkillWithStatus(String characterId, String name, String skillType, String status,
+                                      String attrCode, int value) {
         String skillId = newId("sk");
         LocalDateTime now = LocalDateTime.now();
         jdbc.update("insert into public.t_skill (skill_id, skill_name, skill_type, status,"
                         + " created_at, updated_at) values (?, ?, ?, ?, ?, ?)",
-                skillId, name + "_" + suffix, "PASSIVE", "ENABLED", now, now);
+                skillId, name + "_" + suffix, skillType, "ENABLED", now, now);
         attrValue("SKILL", skillId, attrCode, value);
         jdbc.update("insert into public.t_character_skill"
                         + " (character_skill_id, character_id, skill_id, status, created_at, updated_at)"
                         + " values (?, ?, ?, ?, ?, ?)",
-                newId("cs"), characterId, skillId, "EQUIPPED", now, now);
+                newId("cs"), characterId, skillId, status, now, now);
     }
 
     /** 物品定义 + 属性行 + 角色已装备行（`HELD` 且槽位非空 → 计入有效属性）。 */

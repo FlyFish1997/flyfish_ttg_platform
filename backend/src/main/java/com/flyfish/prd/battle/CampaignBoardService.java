@@ -1,5 +1,6 @@
 package com.flyfish.prd.battle;
 
+import com.flyfish.prd.characterability.CharacterAbilityService;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.position.CharacterStaminaStore;
@@ -55,6 +56,16 @@ public class CampaignBoardService {
     private final BattleService battleService;
 
     /**
+     * 批次 57（契约 §61）：桌面状态页要展示每个角色的天赋 / 技能。**不在这里读行、摊定义**——
+     * 直接复用能力模块的读实现 `CharacterAbilityService#abilityRowsOf`，
+     * 保证 board 的 `talents[]` / `skills[]` 与 abilities 端点同源同形状。
+     *
+     * 它是**裸读**（不判权限）：桌面的可见性已由本类的 `requireVisibleCampaign` 判定，
+     * 这里的角色卡都在该战役下，不需要再过一次「卡主」判定（店家看玩家卡也能读）。
+     */
+    private final CharacterAbilityService characterAbilityService;
+
+    /**
      * 体力仓（Lead 2026-10-29 批准补进桌面）。桌面算**可达格**要体力，而店家读不了玩家卡的
      * `GET /characters/{id}/position`（卡主专属），所以由聚合口带出。
      * 体力读写只有 {@link CharacterStaminaStore} 一份实现（kickoff §9 修订 3），这里不自写 SQL。
@@ -62,10 +73,12 @@ public class CampaignBoardService {
     private final CharacterStaminaStore staminaStore;
 
     public CampaignBoardService(JdbcTemplate jdbc, BattleService battleService,
-                                CharacterStaminaStore staminaStore) {
+                                CharacterStaminaStore staminaStore,
+                                CharacterAbilityService characterAbilityService) {
         this.jdbc = jdbc;
         this.battleService = battleService;
         this.staminaStore = staminaStore;
+        this.characterAbilityService = characterAbilityService;
     }
 
     /** 战役桌面（§54.5）。 */
@@ -240,6 +253,11 @@ public class CampaignBoardService {
      * 批次 56（契约 §60.1 第 3 条）：角色详情字段由**这一次查询**补齐（`T_CHARACTER` 的数值列
      * + `T_PROFESSION.profession_name` + `T_USER.nickname`），不新增接口、也不在前端 join。
      * 体力两项走 {@link CharacterStaminaStore}（上限是推导值：等级 × 2 + 有效敏捷）。
+     *
+     * 批次 57（契约 §61）：天赋 / 技能数组由 {@link CharacterAbilityService#abilityRowsOf} 补
+     * （与 abilities 端点**同源**，含失效 / 未装配行）。这里是一个「角色数 × 4 次查询」的循环，
+     * 没有新增批量读口：桌面在场角色数量很小（一个战役的参战卡），且既有能力模块只有单卡读实现；
+     * 要批量化应改在能力模块里一次查全，那属于后续批次。
      */
     private List<CampaignBoardDtos.CharacterView> charactersOf(String campaignId, String mapId) {
         List<CharacterRow> rows = jdbc.query(
@@ -279,6 +297,8 @@ public class CampaignBoardService {
         for (CharacterRow row : rows) {
             PositionRef position = mapId == null ? null : positionOf(row.characterId(), mapId);
             CharacterStaminaStore.Stamina stamina = staminaStore.of(row.characterId());
+            CharacterAbilityService.AbilityRows abilities =
+                    characterAbilityService.abilityRowsOf(row.characterId());
             views.add(new CampaignBoardDtos.CharacterView(
                     row.campaignCharacterId(), row.characterId(), row.characterName(),
                     row.characterKind(), row.ownerUserId(), row.combatStatus(), row.status(),
@@ -292,7 +312,8 @@ public class CampaignBoardService {
                     row.spiritPoint(), row.maxSpiritPoint(),
                     row.professionPoint(), maxProfessionPointOf(row.level()), row.mindPoint(),
                     // 本批没有「心灵点上限」这个事实（无列、无公式）→ 恒 null，不用猜一个数
-                    null));
+                    null,
+                    abilities.talents(), abilities.skills()));
         }
         return views;
     }

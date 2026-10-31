@@ -1,5 +1,7 @@
 package com.flyfish.prd.battle;
 
+import com.flyfish.prd.characterability.CharacterAbilityDtos;
+
 import java.util.List;
 
 /**
@@ -98,6 +100,13 @@ public final class CampaignBoardDtos {
      * 卡主昵称、等级 / 职业 / 职业等级 / 两轨经验、生命 / 精神 / 职业点 / 心灵点及其上限。
      * 数据仍由 `/board` 的这一次查询补（`T_CHARACTER` + `T_PROFESSION.profession_name`
      * + `T_USER.nickname`），**不新增接口**。
+     *
+     * 批次 57（契约 §61）再追加两个数组：`talents` / `skills`——元素形状**直接复用**
+     * {@link com.flyfish.prd.characterability.CharacterAbilityDtos.CharacterTalentView} /
+     * {@link com.flyfish.prd.characterability.CharacterAbilityDtos.CharacterSkillView}，
+     * 与 `GET /api/characters/{id}/abilities` 的 `talents[]` / `skills[]` **完全一致**
+     * （同源实现：`CharacterAbilityService#abilityRowsOf`）。**包含未装配 / 失效行**，
+     * `status` 反映行的真实状态；没有行时是**空数组**（不是 `null`）。
      */
     public record CharacterView(
             String campaignCharacterId,
@@ -149,7 +158,17 @@ public final class CampaignBoardDtos {
             /** 心灵点（店家手动发放，无上限公式）。 */
             Integer mindPoint,
             /** 心灵点上限：**本批没有这个事实**（表里没有 `max_mind_point`、规则里没有公式）→ 恒 `null`。 */
-            Integer maxMindPoint) {
+            Integer maxMindPoint,
+            /**
+             * 天赋行（批次 57 / 契约 §61）：与 abilities 端点的 `talents[]` 同源同形状，
+             * **含 `INVALID`（失效）行**，`status` 是行的真实状态；没有行 → 空数组。
+             */
+            List<CharacterAbilityDtos.CharacterTalentView> talents,
+            /**
+             * 技能行（批次 57 / 契约 §61）：与 abilities 端点的 `skills[]` 同源同形状，
+             * **含 `UNEQUIPPED`（未装配）行**，`status` 是行的真实状态；没有行 → 空数组。
+             */
+            List<CharacterAbilityDtos.CharacterSkillView> skills) {
     }
 
     /**
