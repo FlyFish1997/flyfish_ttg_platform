@@ -179,6 +179,26 @@ const itemsNote = ref('')
 const selectedItemId = ref('')
 /** 攻击选择的武器（`characterItemId`；**留空 = 空手**，§44.1 决策 3）。 */
 const selectedWeaponItemId = ref('')
+/**
+ * 用户是否**亲手选过**武器（批次 59）。
+ *
+ * 为什么需要这个标记：`selectedWeaponItemId = ''` 同时是「空手」与「还没选」两种语义——
+ * 加载后需要「补默认第一件已装备武器」，但不能把用户显式选的「空手」覆盖掉。
+ * 所以只有「没亲手选过 + 当前为空」时才补默认；换行动者 / 换战役 / 武器被卸下时一起复位。
+ */
+const weaponSelectionTouched = ref(false)
+/** 选中武器变化：记下「用户亲手选过」（含显式选「空手」）。 */
+function onWeaponSelectionChange(): void {
+  weaponSelectionTouched.value = true
+}
+/**
+ * 当前 `actorItems` 是按哪张**战役角色卡**加载的（批次 59）。
+ *
+ * 用途：换人 / 换卡后必须丢掉上一张卡的武器选择——否则会把 A 的武器攻击距离用到 B 身上。
+ */
+const itemsOwnerCampaignCharacterId = ref('')
+/** 持有物品读数的序号：后发起的请求胜出（与 `loadBoard` 的 `boardSeq` 同一套写法，防换人时旧回包覆盖）。 */
+let itemsSeq = 0
 const selectedSkillId = ref('')
 const selectedTargetId = ref('')
 const sayText = ref('')
@@ -1200,7 +1220,9 @@ async function loadBoard(): Promise<void> {
       loading.value = false
     }
   }
-  await Promise.all([refreshStamina(), loadActions()])
+  // 批次 59：board 一到位就预载行动者持有物品——「攻击」按钮的可用性取决于
+  // 「已装备武器的 attackRange」，不能等用户先点开物品 / 攻击模式才去读武器。
+  await Promise.all([refreshStamina(), loadActions(), loadActorItems()])
 }
 
 /**
@@ -1330,35 +1352,77 @@ async function refreshStamina(): Promise<void> {
 }
 
 /**
- * 读行动者的持有物品（「物品」与「攻击」两个模式共用）。
+ * 读行动者的持有物品（「物品」与「攻击」两个模式共用；批次 59 起 board 到手即预载）。
  *
  * ⚠️ **权限边界不是页面故障**（§26.3）：玩家卡的持有物品**只有卡主本人能读**（`40406`）。
  * 店家替玩家卡行动时读不到 → 只在面板里说清「按空手结算」，**不弹页面级错误条**：
  * 否则「空手攻击」这条合法路径在玩家卡上根本点不下去（与战斗台同一条口径）。
+ *
+ * ## 批次 59 修（用户实测：移动后「攻击」按钮变灰）
+ *
+ * 旧实现有两条互相叠加的错：
+ * 1. 每次行动后 `resetPanel()` 清掉 `selectedWeaponItemId`；
+ * 2. 持有物品只在「进入 item / attack 模式」时才加载。
+ * → 移动一次后武器选择没了、也没有候选，`attackRange` 回落成「空手 1 格」，
+ * 目标在 2 格内时 `canAttack=false`，按钮灰。
+ *
+ * 现在的口径：
+ * - **同一张卡**的武器选择跨行动保留（`selectedWeaponItemId` 只在换卡 / 武器被卸下时丢）；
+ * - 加载后**总是补默认第一件已装备武器**（不再限定 attack 模式）——攻击按钮的距离判定
+ *   在"没点任何模式"时也要按当前武器算；
+ * - 用户亲手选过「空手」（值 `''`）就不再被默认值覆盖（空手是合法选择）；
+ * - 换了行动者 → 先丢弃上一张卡的武器选择，再按新卡补默认。
  */
 async function loadActorItems(): Promise<void> {
   const char = campaignActor.value
+  const seq = ++itemsSeq
   selectedItemId.value = ''
-  selectedWeaponItemId.value = ''
-  actorItems.value = []
-  itemsNote.value = ''
   if (!char) {
+    actorItems.value = []
+    selectedWeaponItemId.value = ''
+    weaponSelectionTouched.value = false
+    itemsOwnerCampaignCharacterId.value = ''
+    itemsNote.value = ''
     return
   }
   itemsLoading.value = true
   try {
     const data = await characterItemApi.list(char.characterId)
+    if (seq !== itemsSeq) {
+      return // 换人太快：这次回包已经过期（后发起的请求胜出）
+    }
     actorItems.value = data?.items ?? []
+    // 换了行动者：上一张卡的武器选择必须失效（不能把 A 的武器攻击距离用到 B 身上）
+    if (itemsOwnerCampaignCharacterId.value !== char.campaignCharacterId) {
+      selectedWeaponItemId.value = ''
+      weaponSelectionTouched.value = false
+    }
+    itemsOwnerCampaignCharacterId.value = char.campaignCharacterId
+    // 选中的武器已不在候选里（被卸下 / 换卡）→ 清掉，让下面的默认补位生效
+    if (
+      selectedWeaponItemId.value &&
+      !weaponOptions.value.some((row) => row.characterItemId === selectedWeaponItemId.value)
+    ) {
+      selectedWeaponItemId.value = ''
+      weaponSelectionTouched.value = false
+    }
     // 批次 56：目标过滤要用「消耗品的使用距离 / 武器的攻击距离」——持有列表不带这两个字段，
     // 读一次定义补上（只读、只补当前候选；失败按默认 1，不阻断面板）。
     void ensureItemRanges([...itemOptions.value, ...weaponOptions.value])
-    // 攻击入口：默认选上第一件已装备武器（§60.1：攻击距离取「已装备武器」）。
-    // 选「空手」可切回 1 格，与旧行为兼容（旧实现默认留空 = 空手）。
-    if (mode.value === 'attack' && !selectedWeaponItemId.value && weaponOptions.value.length > 0) {
+    // 批次 59：**总是**补默认第一件已装备武器（不只 attack 模式）——见本函数头部注释。
+    // 选「空手」= select 值 ''，用户显式选过就不覆盖。
+    if (!selectedWeaponItemId.value && !weaponSelectionTouched.value && weaponOptions.value.length > 0) {
       selectedWeaponItemId.value = weaponOptions.value[0].characterItemId
     }
   } catch (e) {
+    if (seq !== itemsSeq) {
+      return
+    }
     actorItems.value = []
+    // 读不到持有物品 = 不知道武器 → 按空手结算（保留这一明确语义，不猜武器）
+    selectedWeaponItemId.value = ''
+    weaponSelectionTouched.value = false
+    itemsOwnerCampaignCharacterId.value = char.campaignCharacterId
     if (e instanceof ApiError && (e.code === 40406 || e.code === 40302)) {
       itemsNote.value =
         '读不到该行动者身上的装备（玩家卡的持有物品只有卡主本人能读，§26.3）：' +
@@ -1367,7 +1431,9 @@ async function loadActorItems(): Promise<void> {
       panelError.value = errText(e)
     }
   } finally {
-    itemsLoading.value = false
+    if (seq === itemsSeq) {
+      itemsLoading.value = false
+    }
   }
 }
 
@@ -1401,11 +1467,14 @@ async function loadActorSkills(): Promise<void> {
  * ⚠️ 这里**不清 `panelHint`**：它是"上一次行动的回执"（如「已移动到 (2,4)，消耗体力 1」）。
  * 行动成功后先写 hint 再复位面板，如果复位把 hint 抹掉，用户就看不到任何结果——
  * 只有 `setMode`（用户主动换模式）才清 hint。`panelError` 同理清（错误是"这一次"的）。
+ *
+ * ⚠️ **批次 59：不再清 `selectedWeaponItemId`。** 攻击距离 = 已装备武器的 `attackRange`，
+ * 每次行动都清掉武器选择会让距离回落成「空手 1 格」——用户实测「移动后攻击按钮变灰」就是这条。
+ * 武器选择改由 {@link loadActorItems} 在「换卡 / 武器被卸下」时清理，其余行动之间保留。
  */
 function resetPanel(): void {
   mode.value = 'none'
   selectedItemId.value = ''
-  selectedWeaponItemId.value = ''
   selectedSkillId.value = ''
   selectedTargetId.value = ''
   sayText.value = ''
@@ -2136,19 +2205,33 @@ watch(
     void dict.load()
     clearHint()
     resetPanel()
+    // 批次 59：换战役 = 换卡，上一场战役的武器选择不能带过来（`resetPanel` 现在已经不清它了）
+    selectedWeaponItemId.value = ''
+    weaponSelectionTouched.value = false
+    itemsOwnerCampaignCharacterId.value = ''
     void loadBoard()
     void loadMyCards()
   },
   { immediate: true }
 )
 
-// 当前行动者变了（回合推进 / 换人）→ 体力与「我的卡」重读；模式回退到无，避免在别人身上点出行动。
+// 当前行动者变了（回合推进 / 换人；无战斗时看战役层 `campaignActor`）→
+// 体力重读、模式回退到无、**并按新卡预载持有物品**（批次 59：攻击距离要按新卡的武器重新判定，
+// 不能残留上一张卡的武器，也不能等到用户点开模式才加载）。
 // **回执不清**：换人往往正是上一次行动的结果，抹掉回执等于让人看不见刚做了什么。
 watch(
-  () => currentParticipant.value?.participantId ?? '',
+  () => [currentParticipant.value?.participantId ?? '', campaignActor.value?.campaignCharacterId ?? ''] as const,
   () => {
     resetPanel()
+    // 提前丢掉上一张卡的武器选择（立即消掉"用别人武器算距离"的窗口期）；
+    // 同一张卡保持原选择不动。随后 loadActorItems 会按新卡补默认第一件已装备武器。
+    const actorId = campaignActor.value?.campaignCharacterId ?? ''
+    if (itemsOwnerCampaignCharacterId.value !== actorId) {
+      selectedWeaponItemId.value = ''
+      weaponSelectionTouched.value = false
+    }
     void refreshStamina()
+    void loadActorItems()
   }
 )
 
@@ -2585,6 +2668,7 @@ const actionLogEmptyText = computed(() => {
             placeholder="选武器（留空 = 空手）"
             class="w-full"
             data-testid="board-attack-weapon"
+            @change="onWeaponSelectionChange"
           >
             <el-option label="空手" value="" />
             <el-option
