@@ -168,6 +168,39 @@ const positionTarget = ref<CampaignBoardCharacterView | null>(null)
 /** 玩家侧「我的卡」列表（店家模式下不用）。 */
 const myCards = ref<CampaignCharacterView[] | null>(null)
 
+/**
+ * **背包 / 状态 / 装备三块面板绑哪张卡**（批次 54 修）。
+ *
+ * 修前一律绑「当前行动者」：玩家打开桌面时当前行动者常常是别人的 NPC，
+ * 于是三块面板拿那张卡去读 → `40406` / `40302`（用户实测截图）。
+ *
+ * 口径：
+ * - **店家 / 管理员**：仍是当前行动者（那是他这一回合要主持的对象，读权限由战役店家身份放行）；
+ * - **玩家**：优先绑「当前行动者，且它确实是我的卡」，否则绑我在本战役的第一张在用卡。
+ *   玩家永远看不到别人的背包，这既符合权限，也符合「面板是给我用的」这一直觉。
+ */
+const myActiveOwnCard = computed<CampaignCharacterView | null>(
+  () => (myCards.value ?? []).find((card) => card.status === 'ACTIVE') ?? null
+)
+
+const panelCharacter = computed<{ id: string | null; name: string | null }>(() => {
+  if (!isPlayerMode.value) {
+    return {
+      id: campaignActor.value?.characterId ?? null,
+      name: campaignActor.value?.characterName ?? null
+    }
+  }
+  const actor = campaignActor.value
+  if (actor && actor.ownerUserId && actor.ownerUserId === myUserId.value) {
+    return { id: actor.characterId, name: actor.characterName }
+  }
+  const own = myActiveOwnCard.value
+  return { id: own?.characterId ?? null, name: own?.characterName ?? null }
+})
+
+/** 面板标题：玩家模式改成「我的角色卡面板」，避免把别人的当前行动者误认成自己的。 */
+const panelTitleText = computed(() => (isPlayerMode.value ? '我的角色卡面板' : '当前行动者面板'))
+
 // ---------- 派生 ----------
 
 const battle = computed(() => board.value?.battle ?? null)
@@ -433,8 +466,15 @@ const actorOperable = computed(() => {
 /** 攻击（武器伤害）：看**目标**——本场参战者里除自己外是否还有别人（§57.7 第 3 点）。 */
 const canAttack = computed(() => actorOperable.value && attackTargets.value.length > 0)
 
-/** 对话（SAY）：看**邻格**——行动者邻格（曼哈顿 1）是否还有别的角色（§57.7 第 3 点）。 */
-const canSay = computed(() => actorOperable.value && adjacentCharacters.value.length > 0)
+/**
+ * 对话（SAY）：**不再要求邻格**（批次 54 修，冒烟第 85 条实测复现）。
+ *
+ * 后端契约 §54.6 里 `targetCampaignCharacterId` 对 `SAY` 是**可选**的——不给就只是一句独白
+ * （`BattleService` 的 say 分支写明「目标可选：给了才校验」）。旧实现按「邻格有没有人」决定
+ * 按钮可用性，等于把一个合法的无目标对话锁掉：演示战役两张卡走开之后「对话」就永久禁用。
+ * 现在口径：**能动就能说话**；想对某个人说就选目标（选了才校验邻格）。
+ */
+const canSay = computed(() => actorOperable.value)
 
 /** 结束回合（§57.7 第 3 点）：**恒可用**（当前行动者的操作者才可见）——看战役层当前行动者能否由我操作。 */
 const canEndTurn = computed(() => canOperateChar(campaignActor.value))
@@ -587,12 +627,6 @@ const attackTargets = computed(() => {
     )
   }
   return characters.value.filter((c) => c.campaignCharacterId !== selfId && c.status === 'ACTIVE')
-})
-
-/** 行动者自己的卡名（面板标题用）。 */
-const actorName = computed(() => {
-  const char = campaignActor.value ?? currentParticipant.value ?? moverCharacter.value
-  return char?.characterName ?? '—'
 })
 
 /** 物品候选：行动者持有中（`HELD`）的消耗品。 */
@@ -1585,12 +1619,12 @@ const actionLogEmptyText = computed(() => {
         <template #header>
           <div class="card-head">
             <span data-testid="board-panel-title">
-              当前行动者面板
+              {{ panelTitleText }}
               <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" class="inline-tag" data-testid="board-panel-my-turn">
                 轮到你了
               </el-tag>
             </span>
-            <el-text v-if="campaignActor" size="small" type="info" data-testid="board-panel-actor">{{ actorName }}</el-text>
+            <el-text v-if="panelCharacter.name" size="small" type="info" data-testid="board-panel-actor">{{ panelCharacter.name }}</el-text>
           </div>
         </template>
 
@@ -1864,21 +1898,21 @@ const actionLogEmptyText = computed(() => {
 
           <el-tab-pane label="背包" name="bag">
             <CampaignBagPanel
-              :character-id="campaignActor?.characterId ?? null"
-              :character-name="campaignActor?.characterName ?? null"
+              :character-id="panelCharacter.id"
+              :character-name="panelCharacter.name"
             />
           </el-tab-pane>
           <el-tab-pane label="状态" name="state">
             <CampaignStatePanel
-              :character-id="campaignActor?.characterId ?? null"
-              :character-name="campaignActor?.characterName ?? null"
+              :character-id="panelCharacter.id"
+              :character-name="panelCharacter.name"
               :map-id="board?.mapId ?? null"
             />
           </el-tab-pane>
           <el-tab-pane label="装备" name="equip">
             <CampaignEquipPanel
-              :character-id="campaignActor?.characterId ?? null"
-              :character-name="campaignActor?.characterName ?? null"
+              :character-id="panelCharacter.id"
+              :character-name="panelCharacter.name"
             />
           </el-tab-pane>
         </el-tabs>

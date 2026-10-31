@@ -17,8 +17,24 @@ const props = defineProps<{
   characterName: string | null
 }>()
 
-/** 六个槽位（契约 §5.1 第 3 条的槽位集合；文案走字典 `EQUIP_SLOT`）。 */
-const SLOTS = ['LEFT_HAND', 'RIGHT_HAND', 'HEAD', 'UPPER_BODY', 'LOWER_BODY', 'BACKPACK'] as const
+/**
+ * 六个槽位（契约 §5.1 第 3 条的槽位集合）。
+ *
+ * ⚠️ **码值必须与字典 `EQUIP_SLOT` 完全一致**：字典里是 `HEAD` / `BODY` / `LEG`。
+ * 批次 54 修：这里原先写的是 `UPPER_BODY` / `LOWER_BODY`，字典查不到 → 界面直接显示英文码值，
+ * 而真正的 `BODY` / `LEG` 槽位上装备的物品反而永远不显示。
+ */
+const SLOTS = ['LEFT_HAND', 'RIGHT_HAND', 'HEAD', 'BODY', 'LEG', 'BACKPACK'] as const
+
+/** 字典未加载时的兜底中文（与字典种子逐字一致；只用于首帧，不替代字典）。 */
+const SLOT_FALLBACK: Record<string, string> = {
+  LEFT_HAND: '左手武器',
+  RIGHT_HAND: '右手武器',
+  HEAD: '头部防具',
+  BODY: '上身防具',
+  LEG: '下身防具',
+  BACKPACK: '背包'
+}
 
 const rows = ref<CharacterItemView[]>([])
 const loading = ref(false)
@@ -38,7 +54,7 @@ const bySlot = computed(() => {
 const slotRows = computed(() =>
   SLOTS.map((slot) => ({
     slot,
-    label: dict.label('EQUIP_SLOT', slot) || slot,
+    label: dict.label('EQUIP_SLOT', slot) || SLOT_FALLBACK[slot] || slot,
     item: bySlot.value.get(slot) ?? null
   }))
 )

@@ -252,6 +252,14 @@ function rebuildScene(): void {
     const label = buildLabelSprite(THREE_, token.characterName ?? token.characterId)
     label.position.y = 1.05
     group.add(label)
+    // 悬浮放大用：基础缩放记在 **group** 的 userData，鼠标移上去时按倍数放大（批次 54）。
+    // 为什么不直接读回 `label.scale.x`：`three-shim.d.ts` 只声明了 `scale.set(...)`，
+    // 没有 x / y 成员（本仓库不装 @types/three），所以基准值在创建时就存下来。
+    group.userData.labelSprite = label
+    const baseX = label.userData.baseScaleX
+    const baseY = label.userData.baseScaleY
+    group.userData.labelBaseScaleX = typeof baseX === 'number' ? baseX : 0
+    group.userData.labelBaseScaleY = typeof baseY === 'number' ? baseY : 0
 
     // 点棋子：把 campaignCharacterId 挂到整组（射线命中子网格时向上找）
     group.userData.campaignCharacterId = token.campaignCharacterId
@@ -265,6 +273,13 @@ function rebuildScene(): void {
   fitCamera()
   needsRender = true
 }
+
+/**
+ * 名字 Sprite 的基础缩放（批次 54 调小：原先名字压住棋盘，且多名角色互相重叠）。
+ * 世界坐标里 1 格 = 1 单位，约 0.005 → 四个汉字 ≈ 1 个格子宽；悬浮时再乘 2。
+ */
+const LABEL_BASE_SCALE = 0.005
+const LABEL_HOVER_MULTIPLIER = 2
 
 /** 用 canvas 画一段文字做成 Sprite（避免引字体加载器）。 */
 function buildLabelSprite(
@@ -298,8 +313,11 @@ function buildLabelSprite(
   texture.needsUpdate = true
   const material = new THREE_.SpriteMaterial({ map: texture, transparent: true })
   const sprite = new THREE_.Sprite(material)
-  const scale = 0.011
-  sprite.scale.set(canvas.width * scale, canvas.height * scale, 1)
+  const baseX = canvas.width * LABEL_BASE_SCALE
+  const baseY = canvas.height * LABEL_BASE_SCALE
+  sprite.scale.set(baseX, baseY, 1)
+  sprite.userData.baseScaleX = baseX
+  sprite.userData.baseScaleY = baseY
   return sprite
 }
 
@@ -401,6 +419,7 @@ function onPointerDown(event: PointerEvent): void {
 
 function onPointerMove(event: PointerEvent): void {
   if (!dragging) {
+    updateTokenHover(event)
     return
   }
   const dx = event.clientX - lastX
@@ -413,6 +432,84 @@ function onPointerMove(event: PointerEvent): void {
   yaw.value -= dx * 0.01
   pitch.value = Math.min(Math.PI / 2.2, Math.max(0.18, pitch.value + dy * 0.008))
   fitCamera()
+}
+
+/**
+ * 鼠标悬浮棋子时把它的名字放大（批次 54）：默认字号调小避免压住棋盘，
+ * 指向某个棋子时再放大到 2 倍，既是「悬浮提示」也避免多名角色名字叠在一起。
+ */
+function updateTokenHover(event: PointerEvent): void {
+  const canvas = canvasRef.value
+  if (!canvas || !camera || !raycaster || !pointer || !THREE) {
+    return
+  }
+  if (props.busy) {
+    return
+  }
+  const rect = canvas.getBoundingClientRect()
+  if (rect.width === 0 || rect.height === 0) {
+    return
+  }
+  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
+  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
+  raycaster.setFromCamera(pointer, camera)
+
+  const hits = raycaster.intersectObjects([...tokenMeshes.values()], true)
+  let hoveredId: string | null = null
+  if (hits.length > 0) {
+    let node: import('three').Object3D | null = hits[0].object
+    while (node && !node.userData.campaignCharacterId) {
+      node = node.parent
+    }
+    const id = node?.userData.campaignCharacterId
+    if (typeof id === 'string') {
+      hoveredId = id
+    }
+  }
+
+  applyLabelHover(hoveredId)
+  canvas.style.cursor = hoveredId ? 'pointer' : 'grab'
+}
+
+/**
+ * 把「哪个棋子被鼠标指着」应用到所有名字 Sprite：指着的放大 `LABEL_HOVER_MULTIPLIER` 倍，其余复原。
+ *
+ * 放大倍数记在 group 的 userData 里（`labelHoverFactor`），**不读回 `scale`**：
+ * three 的类型是本仓库自写的最小 shim，`scale` 只有 `set(...)` 方法，没有 `x` / `y` 成员。
+ */
+function applyLabelHover(hoveredId: string | null): void {
+  let changed = false
+  for (const [id, group] of tokenMeshes) {
+    const label = group.userData.labelSprite as import('three').Sprite | undefined
+    if (!label) {
+      continue
+    }
+    const baseX = group.userData.labelBaseScaleX
+    const baseY = group.userData.labelBaseScaleY
+    if (typeof baseX !== 'number' || typeof baseY !== 'number' || baseX <= 0 || baseY <= 0) {
+      continue
+    }
+    const factor = id === hoveredId ? LABEL_HOVER_MULTIPLIER : 1
+    const applied = group.userData.labelHoverFactor
+    if (typeof applied === 'number' && applied === factor) {
+      continue
+    }
+    label.scale.set(baseX * factor, baseY * factor, 1)
+    group.userData.labelHoverFactor = factor
+    changed = true
+  }
+  if (changed) {
+    needsRender = true
+  }
+}
+
+/** 鼠标离开画布：把放大的名字复原（否则名字会一直停在被指着的状态）。 */
+function onPointerLeave(): void {
+  applyLabelHover(null)
+  const canvas = canvasRef.value
+  if (canvas) {
+    canvas.style.cursor = ''
+  }
 }
 
 function onPointerUp(event: PointerEvent): void {
@@ -592,6 +689,7 @@ defineExpose({
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
       @pointercancel="onPointerUp"
+      @pointerleave="onPointerLeave"
       @wheel="onWheel"
     />
     <div v-if="webglFailed" class="fallback-hint" data-testid="board-3d-fallback">
