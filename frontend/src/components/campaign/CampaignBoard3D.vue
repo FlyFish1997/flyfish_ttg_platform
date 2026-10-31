@@ -7,6 +7,7 @@ import type {
   BoardContextTarget
 } from './boardTypes'
 import type { PathStep } from '../../views/campaign/boardLogic'
+import { dict } from '../../stores/dict'
 
 /**
  * 战役桌面的 **3D 渲染层**（批次 51 / 契约 §56.2）。
@@ -18,6 +19,18 @@ import type { PathStep } from '../../views/campaign/boardLogic'
  * **props / emits 逐一相同**，所以页面可以在两套渲染器之间直接替换；2D 版本保留作回退
  * （`?renderer=2d` 或本机没有 WebGL2 时）。两版共享 `boardTypes.ts` 的三个类型，
  * 坐标语义也一致：`rowNo ∈ [0, rowCount)`、`colNo ∈ [0, colCount)`，第 0 行在最远端。
+ *
+ * ## 批次 60：地面**按格类型上色** + 立体感
+ *
+ * 旧版地面只有「可通行 / 不可通行 / 可达 / 路径」四种固定色，整片灰；2D 渲染器却按字典
+ * `MAP_CELL_TYPE` 的 `colorValue` 上色——两边口径不一致。现在 3D 也**复用同一个真源**
+ * （`dict.color('MAP_CELL_TYPE', cellType)`），取不到才退回 `COLOR_FLOOR`。
+ *
+ * 覆盖优先级（从高到低）：**本次路径 > 可达格 > 不可通行 > 格类型色**。
+ * （「目标高亮」是棋子的紫环，不占用格子颜色。）
+ *
+ * 立体感：地面是**薄板**（`BoxGeometry(0.94, 0.08, 0.94)`，格间留 0.06 缝隙），
+ * 并在类型色上按 `(row + col) % 2` 做 ±4% 明暗，避免整片死板。**不开阴影**（性能口径不变）。
  *
  * ## 为什么 three 走动态 import
  *
@@ -34,7 +47,8 @@ import type { PathStep } from '../../views/campaign/boardLogic'
  * ## 性能
  *
  * 格子用 `InstancedMesh`（200×200 = 4 万格也只有 1 次 draw call）；角色是少量独立网格；
- * 不投阴影、不做后处理（D48 §4.5 的低配降级口径）。
+ * 不投阴影、不做后处理（D48 §4.5 的低配降级口径）。批次 60 只改**几何尺寸与实例颜色**，
+ * 实例数、draw call 数、拾取方式都没变。
  */
 const props = withDefaults(
   defineProps<{
@@ -132,6 +146,52 @@ const COLOR_TOKEN_PLAYER = 0x3b82f6
 const COLOR_TOKEN_CURRENT = 0xf59e0b
 const COLOR_BG = 0xf4f6fa
 
+// ---------- 批次 60：地面几何 / 格类型色 / 明暗 ----------
+
+/**
+ * 地面薄板尺寸（世界单位；1 格 = 1 单位）。
+ *
+ * 比格距略小 → 格与格之间留 0.06 的缝隙，侧面能看到 0.08 的厚度（立体感）；
+ * 位置仍在 `y = 0`（盒体中心），所以顶面在 `y = +0.04`、底面在 `y = -0.04`。
+ * 拾取平面在 `y = 0.07` 仍是最高的一层（点格 / 右键详情不受影响）。
+ */
+const CELL_BOX_WIDTH = 0.94
+const CELL_BOX_HEIGHT = 0.08
+const CELL_BOX_DEPTH = 0.94
+
+/** 棋盘格明暗（±4%）：只作用在「格类型色」上，避免整片同色死板；高亮色保持可辨识的纯色。 */
+const CELL_SHADE_EVEN = 1.04
+const CELL_SHADE_ODD = 0.96
+
+/**
+ * 把 `#rrggbb` 解析成 three 的数值色；解析不了返回 `null`（调用方回退 `COLOR_FLOOR`）。
+ *
+ * 为什么要自己解析：`dict.color()` 返回的是字典里存的字符串（`#RRGGBB`），而
+ * `InstancedMesh.setColorAt` 吃 `THREE.Color`；本仓库的 three shim 只声明了 `setHex(number)`。
+ */
+function parseHexColor(value: string | undefined | null): number | null {
+  if (!value) {
+    return null
+  }
+  const match = /^#?([0-9a-f]{6})$/i.exec(value.trim())
+  return match ? Number.parseInt(match[1], 16) : null
+}
+
+/** 按格类型取字典色（与 2D 的 `cellColor()` **同一真源**）；取不到用 `COLOR_FLOOR` 兜底。 */
+function cellTypeColor(cell: BoardCanvasCell | undefined): number {
+  const fromDict = parseHexColor(dict.color('MAP_CELL_TYPE', cell?.cellType ?? 'FLOOR'))
+  return fromDict ?? COLOR_FLOOR
+}
+
+/** 亮度微调（±4%）：逐通道缩放并夹到 0~255，返回新的数值色。 */
+function shadeColor(hex: number, factor: number): number {
+  const clamp = (value: number): number => Math.max(0, Math.min(255, Math.round(value)))
+  const r = clamp(((hex >> 16) & 0xff) * factor)
+  const g = clamp(((hex >> 8) & 0xff) * factor)
+  const b = clamp((hex & 0xff) * factor)
+  return (r << 16) | (g << 8) | b
+}
+
 // ---------- 场景搭建 ----------
 
 /** 建一张格子地面 + 建筑 + 角色（重建时整场清空，格子数少，代价可接受）。 */
@@ -155,8 +215,8 @@ function rebuildScene(): void {
   dir.position.set(6, 12, 8)
   scene.add(dir)
 
-  // 格子：InstancedMesh（不可通行 / 可达 / 普通三色用实例颜色区分）
-  const cellGeo = new THREE_.BoxGeometry(0.96, 0.12, 0.96)
+  // 格子：InstancedMesh（批次 60：薄板 + 按字典 `MAP_CELL_TYPE` 上色 + 棋盘格明暗）
+  const cellGeo = new THREE_.BoxGeometry(CELL_BOX_WIDTH, CELL_BOX_HEIGHT, CELL_BOX_DEPTH)
   const cellMat = new THREE_.MeshLambertMaterial()
   const total = props.rowCount * props.colCount
   if (total > 0) {
@@ -178,6 +238,7 @@ function rebuildScene(): void {
         const key = `${rowNo}:${colNo}`
         const cell = cellMap.get(key)
         const passable = cell?.passable ?? 1
+        // 覆盖优先级（批次 60 明确）：本次路径 > 可达格 > 不可通行 > 格类型色
         if (pathSet.has(key)) {
           // 路径优先于可达格（同一格可能两色都命中；用户当前关心的是「要走这条」）
           color.setHex(COLOR_PATH)
@@ -186,7 +247,9 @@ function rebuildScene(): void {
         } else if (passable !== 1) {
           color.setHex(COLOR_BLOCKED)
         } else {
-          color.setHex(COLOR_FLOOR)
+          // 批次 60：地面按格类型上色（字典 `MAP_CELL_TYPE`，与 2D 同源）+ 棋盘格轻微明暗
+          const base = cellTypeColor(cell)
+          color.setHex(shadeColor(base, (rowNo + colNo) % 2 === 0 ? CELL_SHADE_EVEN : CELL_SHADE_ODD))
         }
         instanced.setColorAt(i, color)
         i++
@@ -859,6 +922,20 @@ watch(
   }
 )
 
+/**
+ * 批次 60：地面颜色来自字典 `MAP_CELL_TYPE` 的 `colorValue`。
+ *
+ * 字典是**异步加载**的（页面进来时 `dict.load()`），而场景可能在字典到位前就建好——
+ * 那时只能拿 `COLOR_FLOOR` 兜底。所以字典加载状态一变就重建一次场景（代价：几毫秒，
+ * 且只在首次进入战役桌面时发生一次）。
+ */
+watch(
+  () => [dict.state.loaded, dict.state.groups.length] as const,
+  () => {
+    rebuildScene()
+  }
+)
+
 defineExpose({
   /** 能不能用 3D（false 时页面该回退到 2D）。 */
   webglFailed,
@@ -908,7 +985,7 @@ defineExpose({
       <span class="dot current" /> 当前行动者
       <span class="dot reachable" /> 可达格
       <span class="dot path" /> 本次路径
-      <span class="hint">拖拽旋转 · 滚轮缩放 · 点格移动 · 右键看详情</span>
+      <span class="hint">地面色按地形（字典）· 拖拽旋转 · 滚轮缩放 · 点格移动 · 右键看详情</span>
     </div>
   </div>
 </template>
