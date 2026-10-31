@@ -4,13 +4,17 @@ import { ApiError } from '../../api/client'
 import { characterItemApi } from '../../api/endpoints'
 import type { CharacterItemView } from '../../api/types'
 import { dict } from '../../stores/dict'
+import CampaignItemDetailDrawer from './CampaignItemDetailDrawer.vue'
 
 /**
- * 当前行动者的**装备**面板（批次 51 / 契约 §56.3 第 5 块）。
+ * 当前行动者的**装备**面板（批次 51 / 契约 §56.3 第 5 块；批次 58 槽位物品可点开详情）。
  *
  * 六个槽位是既有规则（§5.1 第 3 条）：左手 / 右手 / 头部 / 上身 / 下身 / 背包。
  * 这里**只读展示**谁占了哪个槽位——真正的「装备 / 卸下」是战斗外的写动作，
  * 不在战役桌面里发起（战斗内的装备变化由战斗规则决定）。
+ *
+ * 批次 58：槽位里的每一件都可点击打开**只读物品详情抽屉**（数据 = `GET /api/items/{itemId}`
+ * + 持有行字段），与背包页签共用同一个抽屉组件。
  */
 const props = defineProps<{
   characterId: string | null
@@ -59,6 +63,18 @@ const slotRows = computed(() =>
   }))
 )
 
+// ---------- 物品详情抽屉（批次 58）：与背包页签共用同一个组件 ----------
+const detailVisible = ref(false)
+const detailRow = ref<CharacterItemView | null>(null)
+
+function openDetail(item: CharacterItemView | null): void {
+  if (!item) {
+    return
+  }
+  detailRow.value = item
+  detailVisible.value = true
+}
+
 async function load(): Promise<void> {
   if (!props.characterId) {
     rows.value = []
@@ -97,10 +113,23 @@ defineExpose({ reload: load })
       <div v-for="row in slotRows" :key="row.slot" class="slot-cell" :class="{ 'is-empty': !row.item }">
         <div class="slot-label">{{ row.label }}</div>
         <div class="slot-item" :data-testid="`board-slot-${row.slot.toLowerCase()}`">
-          {{ row.item?.itemName ?? '空' }}
+          <!-- 批次 58：有物品时是一颗可点的按钮（打开只读详情抽屉）；空槽保持「空」 -->
+          <button
+            v-if="row.item"
+            type="button"
+            class="slot-item-button"
+            data-testid="board-equip-item"
+            :title="row.item.itemName ?? ''"
+            @click="openDetail(row.item)"
+          >
+            {{ row.item.itemName ?? '—' }}
+          </button>
+          <span v-else class="slot-empty">空</span>
         </div>
       </div>
     </div>
+
+    <CampaignItemDetailDrawer v-model="detailVisible" :character-item="detailRow" />
   </div>
 </template>
 
@@ -137,6 +166,23 @@ defineExpose({ reload: load })
 .slot-item {
   font-size: 14px;
   font-weight: 500;
+}
+.slot-item-button {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--el-color-primary);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.slot-item-button:hover {
+  text-decoration: underline;
+}
+.slot-empty {
+  color: var(--el-text-color-secondary);
+  font-weight: 400;
 }
 .alert {
   margin-bottom: 8px;
