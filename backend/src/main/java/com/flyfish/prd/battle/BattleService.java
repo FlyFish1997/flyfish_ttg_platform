@@ -1167,7 +1167,8 @@ public class BattleService {
         }
         requireCampaignActionPermission(campaign, viewerId, actor, Boolean.TRUE.equals(request.hosting()));
 
-        String battleId = resolveActionBattleId(campaignId, request.battleId());
+        String battleId = resolveActionBattleId(campaignId, request.battleId(),
+                request.actorCampaignCharacterId());
 
         // 战斗内：行动者就是这一场的参战者 → 战斗语义（命中 / 伤害需要它）
         if (battleId != null && findParticipant(battleId, actor.campaignCharacterId()) != null) {
@@ -1297,27 +1298,19 @@ public class BattleService {
         }
     }
 
-    /** 本战役进行中的战斗（取最新创建的一场；没有 → `null`）。 */
-    private String ongoingBattleId(String campaignId) {
-        List<String> ids = jdbc.queryForList(
-                "select battle_id from public.t_battle where campaign_id = ? and status = ?"
-                        + " order by created_at desc, battle_id",
-                String.class, campaignId, BattleStatuses.ONGOING);
-        return ids.isEmpty() ? null : ids.get(0);
-    }
-
     /**
      * 动作的战斗上下文（批次 53 / 契约 §58）：
-     * - 请求体给了 `battleId` 且它是**本战役、进行中**的战斗 → 用它（调用方指定哪一场）；
-     * - 给了但那一场**已结束**（或不是本战役）→ 已结束的**降级为纯战役层动作**（不报错），
+     * - 请求体给了 `battleId` 且它是**本战役**的战斗 → 进行中的用它；**已结束的降级为纯战役层动作**（不报错）；
      *   不是本战役的 → `40000`；
-     * - 没给 → 取本战役最新创建的进行中战斗；没有 → `null`（纯战役层动作）。
+     * - 没给 → 在**本战役全部进行中战斗**里选：优先**行动者是参战者**的那一场（多场都命中取最新一场），
+     *   都不命中再退化为最新创建的一场；没有进行中战斗 → `null`（纯战役层动作）。
      *
      * 为什么允许显式指定：一个战役里**可以同时有多场进行中的战斗**（旧数据 / 测试夹具都这样），
      * 只认「最新那场」会把动作写进错的战斗上下文（命中 / 伤害 / 种子都会跟着错）。
      * 为什么已结束的不报错：回合在战役层（§57），战斗只是动作的上下文——打完仗照样能探索。
      */
-    private String resolveActionBattleId(String campaignId, String requestedBattleId) {
+    private String resolveActionBattleId(String campaignId, String requestedBattleId,
+                                         String actorCampaignCharacterId) {
         if (requestedBattleId != null && !requestedBattleId.isBlank()) {
             BattleEntity battle = battleRepository.findById(requestedBattleId).orElse(null);
             if (battle == null || !campaignId.equals(battle.getCampaignId())) {
@@ -1325,7 +1318,19 @@ public class BattleService {
             }
             return BattleStatuses.ONGOING.equals(battle.getStatus()) ? requestedBattleId : null;
         }
-        return ongoingBattleId(campaignId);
+        List<String> ongoing = jdbc.queryForList(
+                "select battle_id from public.t_battle where campaign_id = ? and status = ?"
+                        + " order by created_at desc, battle_id",
+                String.class, campaignId, BattleStatuses.ONGOING);
+        if (ongoing.isEmpty()) {
+            return null;
+        }
+        for (String candidate : ongoing) {
+            if (findParticipant(candidate, actorCampaignCharacterId) != null) {
+                return candidate;     // 优先：行动者是这一场的参战者
+            }
+        }
+        return ongoing.get(0);        // 都不命中：最新创建的一场
     }
 
     /**

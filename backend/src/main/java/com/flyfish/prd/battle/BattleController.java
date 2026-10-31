@@ -16,8 +16,11 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 战斗接口（契约 §16.1 的 8 个端点 + 批次 31 / §38.3 新增的 4 个 + 批次 49 / §54.4 新增的 2 个，
- * 共 14 个；路径与字段名逐字照契约）。
+ * 战斗**管理**接口（契约 §16.1 / §38.3 / §49 / §54：建战斗、参战者、先手、回合、结束、增益）。
+ *
+ * ⚠️ **动作不在这里**（批次 53 / 契约 §58）：唯一入口是
+ * {@code POST /api/campaigns/{campaignId}/actions}，见 {@link CampaignActionController}；
+ * `POST` / `GET /api/battles/{battleId}/actions` 两个端点均已删除。
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
@@ -26,8 +29,7 @@ import java.util.List;
  * | GET | `/api/battles/{battleId}` | 同上 |
  * | POST | `/api/battles/{battleId}/participants` | 该战役的店家 / 管理员 |
  * | POST | `/api/battles/{battleId}/initiative` | 同上 |
- * | POST | `/api/battles/{battleId}/actions` | **该战役店家 / 管理员，或行动者那张卡的卡主**（批次 49 / §54.8） |
- * | POST | `/api/battles/{battleId}/rounds/next` | 该战役的店家 / 管理员 |
+ * | POST | `/api/battles/{battleId}/rounds/next` | 该战役的店家 / 管理员（推进**战役回合**，§58.1 第 6 条） |
  * | POST | `/api/battles/{battleId}/finish` | 同上（批次 31 起可带 `{result?}`） |
  * | GET | `/api/battles/{battleId}/buffs` | **战斗可见者**（只要求登录，按战斗可见性判） |
  * | POST | `/api/battles/{battleId}/buffs` | 该战役的店家 / 管理员 |
@@ -38,15 +40,8 @@ import java.util.List;
  *
  * 权限分两层（沿用 §14.1 的手法是「Controller 挡角色、Service 判归属」）：
  * - **写接口一律 {@code Roles.SHOP_OR_ADMIN}**——**玩家账号调 → `40300`**，在进服务层之前就被挡下；
- * - **读接口只要求登录**，"能看到哪一场"由 Service 按战役可见性判：不可见 → `40412`；
+ * - **读接口只要求登录**，"能看到哪一场"由 Service 按战斗可见性判：不可见 → `40412`；
  *   是店家但不是这个战役的店家 → `40302`（§16.5 / §38.3 的逐端点表）。
- *
- * # 批次 49（契约 §54.8）唯一的例外：`POST /actions`
- *
- * 「玩家操作自己的角色」要求玩家账号**能进服务层**（要在那里判"这张卡是不是他的"），
- * 所以这一个端点从 {@code Roles.SHOP_OR_ADMIN} 降为 **`isAuthenticated()` + 服务层判定**：
- * 店家 / 管理员 / 卡主放行，其余玩家 → **`40302`**（`NOT_OWNER`，不是 `40300`——
- * 他是玩家没错，只是这张卡不是他的）。**其余写端点一个字都没动**，仍是店家专属。
  */
 @RestController
 @RequestMapping("/api")

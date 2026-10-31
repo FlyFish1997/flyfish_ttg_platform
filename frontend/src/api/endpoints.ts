@@ -8,7 +8,6 @@ import type {
   AiNarrativeView,
   AiOverrideRequest,
   AiPersonaView,
-  BattleActionView,
   BattleBuffApplyRequest,
   BattleBuffView,
   BattleDetailView,
@@ -1113,55 +1112,6 @@ export const battleApi = {
   /** 结算先手顺序（**可重复调用**，重算覆盖）。 */
   initiative: (battleId: string) =>
     http.post<BattleParticipantView[]>(`/api/battles/${battleId}/initiative`),
-
-  /**
-   * 执行一次行动。批次 32（§39.3）起 `actionType` 从 `{MOVE, SKILL_DAMAGE}` 扩到
-   * `{MOVE, SKILL_DAMAGE, ITEM_USE, SKILL_CAST}`：
-   * - `ITEM_USE`：`actorCampaignCharacterId` / `targetCampaignCharacterId` / `characterItemId` 必填；
-   * - `SKILL_CAST`：`actorCampaignCharacterId` / `targetCampaignCharacterId` / `skillId` 必填
-   *   （技能须由行动者角色**已装配**，且定义 `buffDurationRounds ≥ 1` 且有可施放效果行）。
-   * 返回该次行动的结果（`ITEM_USE` 带 `itemId` 与目标治疗前后生命值）。
-   * 批次 37（契约 §44.3）再扩 `WEAPON_DAMAGE`：`characterItemId` **可省略** = 空手（武器修正 0）。
-   * 批次 49（契约 §54.6 / §54.7 / §54.8）三处变化：
-   * - 新增 `SAY`：`sayText` 必填（trim 后 1~500，否则 `40000`），`targetCampaignCharacterId` 可选，
-   *   给了必须是**邻格**角色；**算一次行动**；
-   * - 战斗内 `ITEM_USE` / `SKILL_CAST` 的目标必须与行动者**曼哈顿距离 = 1**，否则 `40949`；
-   * - 权限放开：`SHOP_OR_ADMIN` 或**该行动者是调用者名下角色卡**（§54.8）。
-   *   非当前行动者发起 → `40948`（§54.3「严格回合」）。
-   */
-  act: (
-    battleId: string,
-    body: {
-      actionType: 'MOVE' | 'SKILL_DAMAGE' | 'ITEM_USE' | 'SKILL_CAST' | 'WEAPON_DAMAGE' | 'SAY' | 'END_TURN'
-      actorCampaignCharacterId: string
-      toRowNo?: number
-      toColNo?: number
-      targetCampaignCharacterId?: string
-      skillId?: string
-      /** `ITEM_USE` 专用（契约 §39.3 的新请求字段）：行动者身上要使用的那件 `characterItemId`。 */
-      characterItemId?: string
-      /** `SAY` 专用（契约 §54.6）：对话内容，trim 后 1~500。 */
-      sayText?: string
-      /**
-       * **代打**（契约 §55.5，批次 50）：`true` = 店家替**别人的卡**行动。
-       *
-       * 缺省不传 = 普通动作。默认口径下店家**不能**操作玩家的卡（§55.4，`40302`）；
-       * 玩家缺席时店家可代打，但要显式声明这一位，后端会写一条 `BATTLE_HOST_ACTION` 审计。
-       */
-      hosting?: boolean
-    }
-  ) => http.post<BattleActionView>(`/api/battles/${battleId}/actions`, body),
-
-  /**
-   * **行动流水**（契约 **§54.4** 第 1 个新端点，批次 49）：按 `created_at` 升序；
-   * 可选 `roundNo` 只看某一回合。响应 = {@link BattleActionView}[]（每项带 `sayText`）。
-   *
-   * 可见性同 `GET /battles/{id}`（战斗可见者；玩家读得到自己那场）。
-   */
-  actions: (battleId: string, roundNo?: number) =>
-    http.get<BattleActionView[]>(
-      `/api/battles/${battleId}/actions${roundNo === undefined ? '' : `?roundNo=${roundNo}`}`
-    ),
 
   /** 进入下一回合：`roundNo + 1`，全体参战者体力点与职业点回满，**增益剩余回合递减**（批次 31 · §38.4）。 */
   nextRound: (battleId: string) => http.post<BattleView>(`/api/battles/${battleId}/rounds/next`),

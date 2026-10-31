@@ -419,6 +419,22 @@ class BattleFlowTest extends AbstractApiTest {
                 Integer.class, duel.battleId())).isEqualTo(2);
     }
 
+    /**
+     * 批次 53（契约 §58）：旧动作端点已删除——`POST` 与 `GET` 都必须 404。
+     * 没有这条守卫，「两个入口」被悄悄加回来时测试与冒烟都会全绿（独立验证 P2-2）。
+     */
+    @Test
+    void battleActionEndpointsAreGone() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 98);
+        assertCode(post("/api/battles/" + duel.battleId() + "/actions",
+                body("actionType", "MOVE", "actorCampaignCharacterId", duel.actorCc(),
+                        "toRowNo", 0, "toColNo", 0), world.token()),
+                HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND);
+        assertCode(get("/api/battles/" + duel.battleId() + "/actions", world.token()),
+                HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND);
+    }
+
     /** 参战者的两张卡校验：重复加 → `40918`；不存在 / 不是「在用」→ `40400`。 */
     @Test
     void duplicateParticipantAndUnusableCardAreRejected() {
