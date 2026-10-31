@@ -107,25 +107,6 @@ public class BattleController {
         return ApiResponse.ok(battleService.resolveInitiative(battleId, CurrentUser.id()));
     }
 
-    /**
-     * 执行一次行动：移动 / 技能伤害 / 武器伤害 / 使用物品 / 施放技能 / 对话（批次 49 / §54.6）。
-     *
-     * 权限（批次 49 / 契约 §54.8）：**店家 / 管理员，或行动者那张卡的卡主**——
-     * 所以这里只要求登录，归属判定在服务层（{@code requireActionPermission}，越权 → `40302`）。
-     * 严格回合的行动权（非当前行动者 → `40948`）同样在服务层判。
-     *
-     * 批次 52（契约 §57.4）起**回合与行动的正摆在战役层**（`/api/campaigns/{campaignId}/actions`，
-     * 见 {@link CampaignActionController}）；本端点保留给战斗内的既有调用方与既有判据，
-     * 语义与错误码一字未改。行动流水读口改到战役层（§57.4 末行：删 `GET /battles/{id}/actions`）。
-     */
-    @PostMapping("/battles/{battleId}/actions")
-    @PreAuthorize("isAuthenticated()")
-    public ApiResponse<BattleDtos.BattleActionView> act(
-            @PathVariable String battleId,
-            @Valid @RequestBody BattleDtos.BattleActionRequest request) {
-        return ApiResponse.ok(battleService.execute(battleId, CurrentUser.id(), request));
-    }
-
     /** 进入下一回合：`roundNo + 1`，全体参战者体力点与职业点回满，本场增益剩余回合 −1（下限 0）。 */
     @PostMapping("/battles/{battleId}/rounds/next")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)

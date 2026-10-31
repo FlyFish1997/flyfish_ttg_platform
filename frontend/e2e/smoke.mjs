@@ -529,7 +529,7 @@ async function addCardInDialog(pageRef, dialog, characterName) {
  * 所以这行不是当前假红的成因，只是**别让探针的读值依赖缓存策略**这道保险；对
  * POST / PUT 无副作用，对其它判据是向后兼容的（它们要的都是"刚读到的服务端真值"）。
  */
-async function apiProbe(pageRef, path, method, body) {
+async function rawApiProbe(pageRef, path, method, body) {
   return pageRef.evaluate(
     async (req) => {
       const token = localStorage.getItem('flyfish.token')
@@ -543,6 +543,30 @@ async function apiProbe(pageRef, path, method, body) {
     },
     { path, method, body: body ?? null }
   )
+}
+
+/**
+ * 批次 53（契约 §58）：动作**唯一入口**在战役层——`POST/GET /api/battles/{id}/actions` 已删除。
+ *
+ * 为了让既有探针继续表达「对**这一场**战斗发动作」，这里在探针层做一次改写：
+ * 按 `battleId` 反查 `campaignId` → 打到 `/api/campaigns/{campaignId}/actions`，
+ * 并在 POST body 里带上 `battleId`（战役里可能同时有多场进行中战斗，不能只认最新那场）。
+ * 反查优先用当前 page（它通常能读战斗）；读不到时退回主 page（负控用例里当前 page 可能无权）。
+ */
+async function apiProbe(pageRef, path, method, body) {
+  const match = /^\/api\/battles\/([^/]+)\/actions$/.exec(String(path))
+  if (!match) {
+    return rawApiProbe(pageRef, path, method, body)
+  }
+  const battleId = match[1]
+  let detail = await rawApiProbe(pageRef, `/api/battles/${battleId}`, 'GET', null)
+  if (detail.status !== 200 || !detail.body?.data?.campaignId) {
+    detail = await rawApiProbe(page, `/api/battles/${battleId}`, 'GET', null)
+  }
+  const campaignId = detail.body?.data?.campaignId
+  must(!!campaignId, `动作探针反查 campaignId 失败（battleId=${battleId}）：${detail.status}/${JSON.stringify(detail.body)}`)
+  const finalBody = method === 'POST' ? { ...(body ?? {}), battleId } : null
+  return rawApiProbe(pageRef, `/api/campaigns/${campaignId}/actions`, method, finalBody)
 }
 
 /**
@@ -8398,7 +8422,7 @@ await check(
       // 负判据同时钉两处：**真实 HTTP 响应**（409 / 40936）+ 界面上**看得见的错误条**。
       // 只读错误条会有"上一轮的字还在"的竞态，所以先把响应等出来再断言文本。
       const notActableRespPromise = page.waitForResponse(
-        (r) => r.url().includes(`/api/battles/${b31.battleId}/actions`) && r.request().method() === 'POST'
+        (r) => r.request().method() === 'POST' && /\/api\/(campaigns|battles)\/[^/]+\/actions$/.test(new URL(r.url()).pathname)
       )
       await page.locator('[data-testid="board-host-move-button"]').click()
       const notActableResp = await notActableRespPromise
@@ -8448,7 +8472,7 @@ await check(
 
       // ---------- ⑪ 对已退出者再行动 / 挂增益 → 均 40935（同样钉响应码 + 可见错误条） ----------
       const leftActRespPromise = page.waitForResponse(
-        (r) => r.url().includes(`/api/battles/${b31.battleId}/actions`) && r.request().method() === 'POST'
+        (r) => r.request().method() === 'POST' && /\/api\/(campaigns|battles)\/[^/]+\/actions$/.test(new URL(r.url()).pathname)
       )
       await page.locator('[data-testid="board-host-move-button"]').click()
       const leftActResp = await leftActRespPromise
@@ -9361,7 +9385,7 @@ await check(
     )
 
     const itemUseRespPromise = page.waitForResponse(
-      (r) => r.url().includes(`/api/battles/${b32.battleId}/actions`) && r.request().method() === 'POST'
+      (r) => r.request().method() === 'POST' && /\/api\/(campaigns|battles)\/[^/]+\/actions$/.test(new URL(r.url()).pathname)
     )
     await page.locator('[data-testid="board-host-item-use"]').click()
     const itemUseResp = await itemUseRespPromise
@@ -9438,7 +9462,7 @@ await check(
     )
 
     const castRespPromise = page.waitForResponse(
-      (r) => r.url().includes(`/api/battles/${b32.battleId}/actions`) && r.request().method() === 'POST'
+      (r) => r.request().method() === 'POST' && /\/api\/(campaigns|battles)\/[^/]+\/actions$/.test(new URL(r.url()).pathname)
     )
     await page.locator('[data-testid="board-host-cast-button"]').click()
     const castResp = await castRespPromise
@@ -9642,11 +9666,11 @@ await check(
         toColNo: 0
       })
       must(
-        // 批次 49（契约 §54.8）：`POST /battles/{id}/actions` 对登录玩家放行，由服务层判
-        // 「行动者是不是他的卡」。这里的玩家既不是该战役成员、行动者也不是他的卡，
-        // 所以按既有「不可见即 404」口径给 40412 —— 不再是角色守卫的 40300。
-        deniedActions.status === 404 && deniedActions.body?.code === 40412,
-        `玩家调别人战役的 actions 端点应被拒 404/40412（不可见即 404，§54.8 修订；` +
+        // 批次 53（契约 §58）：动作端点已改到战役层，可见性 = **战役可见性**——
+        // 玩家既不是该战役成员、这张卡也不是他的，所以是「不承认战役存在」→ 404 / 40411
+        // （不再是角色守卫的 40300，也不是旧战斗读口的 40412）。
+        deniedActions.status === 404 && deniedActions.body?.code === 40411,
+        `玩家调别人战役的 actions 端点应被拒 404/40411（战役不可见即 404，§58；` +
           `不再是 40300）：实际 ${deniedActions.status}/${JSON.stringify(
             deniedActions.body
           )}`
@@ -9698,7 +9722,7 @@ await check(
     await pickSelectByText(page, noPointSkillSelect, B32_SKILL_NAME)
     await pickSelectByText(page, page.locator('[data-testid="board-host-cast-target"]'), B32_NPC_VICTIM)
     const noPointRespPromise = page.waitForResponse(
-      (r) => r.url().includes(`/api/battles/${b32.battleId}/actions`) && r.request().method() === 'POST'
+      (r) => r.request().method() === 'POST' && /\/api\/(campaigns|battles)\/[^/]+\/actions$/.test(new URL(r.url()).pathname)
     )
     await page.locator('[data-testid="board-host-cast-button"]').click()
     const noPointResp = await noPointRespPromise
@@ -10338,7 +10362,7 @@ await check(
       `「施放技能」表单应显示增益持续 1 回合（§40.6）：实际「${castCostText}」`
     )
     const castRespPromise = page.waitForResponse(
-      (r) => r.url().includes(`/api/battles/${b33.battleId}/actions`) && r.request().method() === 'POST'
+      (r) => r.request().method() === 'POST' && /\/api\/(campaigns|battles)\/[^/]+\/actions$/.test(new URL(r.url()).pathname)
     )
     await page.locator('[data-testid="board-host-cast-button"]').click()
     const castResp = await castRespPromise

@@ -219,11 +219,11 @@ class CharacterStateFlowTest extends AbstractApiTest {
     // ==================== 回合递减 ====================
 
     /**
-     * §41.4 第 3 条：`rounds/next` 对该战斗**参战名单全部角色卡**（含已退出）的 ACTIVE 状态 −1；
-     * 到 0 → `EXPIRED`（行保留）；不在该战斗里的角色不受影响；战斗外不递减。
+     * 批次 53（契约 §58）：`rounds/next` 推进的是**战役回合**——同战役**全部在用角色卡**的
+     * ACTIVE 状态 −1（含已退出战斗的卡）；到 0 → `EXPIRED`（行保留）；战斗外不递减。
      */
     @Test
-    void nextRoundDecrementsStatesOfAllParticipantsIncludingLeftOnes() {
+    void nextRoundDecrementsStatesOfAllCampaignCharacters() {
         World world = newWorld();
         String admin = adminToken();
         Duel duel = newDuel(world, 3401);
@@ -249,7 +249,8 @@ class CharacterStateFlowTest extends AbstractApiTest {
         assertThat(stateStatus(targetState)).as("1 → 0 即失效").isEqualTo(EXPIRED);
         assertThat(stateRemaining(targetState)).isZero();
         assertThat(stateRemaining(lateState)).as("已退出者回合照常流逝").isEqualTo(1);
-        assertThat(stateRemaining(outsiderState)).as("不在该战斗里不受影响").isEqualTo(2);
+        // 批次 53（契约 §58）：回合是**战役层**的——同战役所有角色状态一起递减，场外角色也 −1
+        assertThat(stateRemaining(outsiderState)).as("战役回合递减覆盖同战役全部角色状态").isEqualTo(1);
 
         // 行都保留（约定 2），目标的失效状态从有效属性里消失
         assertThat(stateRowCount(duel.targetCharacter())).isEqualTo(1);
@@ -259,7 +260,8 @@ class CharacterStateFlowTest extends AbstractApiTest {
         ok(post("/api/battles/" + duel.battleId() + "/rounds/next", null, world.token()), "再下一回合");
         assertThat(stateStatus(actorState)).isEqualTo(EXPIRED);
         assertThat(outsiderCc).as("场外角色仍有一条 ACTIVE 状态行").isNotBlank();
-        assertThat(stateRemaining(outsiderState)).isEqualTo(2);
+        // 战役回合递减覆盖同战役全部角色状态：两轮之后 2 → 0
+        assertThat(stateRemaining(outsiderState)).as("同战役场外角色的状态两轮后归零").isZero();
     }
 
     /** 角色参与两场战斗时，每场 `rounds/next` 各递减一次（§17 第 2 条：回合只在战斗里存在）。 */
@@ -1105,7 +1107,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
     }
 
     private ResponseEntity<Map> attack(World world, Duel duel, String actorCc, String targetCc) {
-        return post("/api/battles/" + duel.battleId() + "/actions", body(
+        return postAction(duel.battleId(), body(
                 "actionType", "SKILL_DAMAGE",
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
@@ -1124,7 +1126,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
     }
 
     private DataAction castSkillInBattle(World world, Duel duel, String skillId) {
-        return new DataAction(ok(post("/api/battles/" + duel.battleId() + "/actions", body(
+        return new DataAction(ok(postAction(duel.battleId(), body(
                 "actionType", "SKILL_CAST",
                 "actorCampaignCharacterId", duel.actorCc(),
                 "targetCampaignCharacterId", duel.targetCc(),

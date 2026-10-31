@@ -274,7 +274,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
 
         Map<String, Object> first = data(attack(world.token(), duel.battleId(),
                 duel.actorCc(), duel.targetCc(), duel.skillId()));
-        Map<String, Object> second = data(post("/api/battles/" + duel.battleId() + "/actions",
+        Map<String, Object> second = data(postAction(duel.battleId(),
                 body("actionType", "SAY", "actorCampaignCharacterId", duel.targetCc(),
                         "sayText", " 我在这里 "), world.token()));
 
@@ -539,7 +539,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
             setCell(world.mapId(), 4, col, 1, 1);
         }
 
-        Map<String, Object> action = data(post("/api/battles/" + duel.battleId() + "/actions",
+        Map<String, Object> action = data(postAction(duel.battleId(),
                 body("actionType", "MOVE", "actorCampaignCharacterId", duel.actorCc(),
                         "toRowNo", 4, "toColNo", 4), world.token()));
         assertThat(action.get("actionType")).isEqualTo("MOVE");
@@ -625,8 +625,8 @@ class BattleTurnFlowTest extends AbstractApiTest {
     }
 
     /**
-     * §54.8：玩家**看不到**这场战斗时先落 `40412`（不承认它存在），
-     * 而不是先报 40302——判序与读端点一致。
+     * §54.8 → 批次 53（契约 §58）：玩家**看不到**这个战役时先落 `40411`（不承认它存在），
+     * 而不是先报 40302——动作端点的可见性口径已改为「战役可见性」（与桌面同源）。
      */
     @Test
     void outsiderGets404BeforeAnyForbidden() {
@@ -635,7 +635,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         String outsider = createUserAndLogin("it_b49_plain_" + suffix, Roles.PLAYER);
 
         assertCode(say(outsider, duel.battleId(), duel.actorCc(), "看不见", null),
-                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_NOT_FOUND);
+                HttpStatus.NOT_FOUND, ErrorCode.CAMPAIGN_NOT_FOUND);
         // 别的店家：看得见"有一场战斗"，但不是他的战役 → 40302
         String otherShop = createShopAndLogin("it_b49_otherb_" + suffix);
         assertCode(say(otherShop, duel.battleId(), duel.actorCc(), "别人的团", null),
@@ -1133,7 +1133,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
                 "select count(*) from public.t_operation_log where action_type = ?",
                 Integer.class, "BATTLE_HOST_ACTION");
 
-        assertThat(post("/api/battles/" + battleId + "/actions", body(
+        assertThat(postAction(battleId, body(
                 "actionType", "SKILL_DAMAGE",
                 "actorCampaignCharacterId", playerCc,
                 "targetCampaignCharacterId", npcCc,
@@ -1149,7 +1149,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
 
     private ResponseEntity<Map> attack(String token, String battleId, String actorCc,
                                        String targetCc, String skillId) {
-        return post("/api/battles/" + battleId + "/actions", body(
+        return postAction(battleId, body(
                 "actionType", "SKILL_DAMAGE",
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
@@ -1162,14 +1162,14 @@ class BattleTurnFlowTest extends AbstractApiTest {
      * `hosting` 缺省不传 = 普通动作（不许代打）。
      */
     private ResponseEntity<Map> endTurn(String token, String battleId, String actorCc) {
-        return post("/api/battles/" + battleId + "/actions", body(
+        return postAction(battleId, body(
                 "actionType", "END_TURN",
                 "actorCampaignCharacterId", actorCc), token);
     }
 
     private ResponseEntity<Map> say(String token, String battleId, String actorCc,
                                     String sayText, String targetCc) {
-        return post("/api/battles/" + battleId + "/actions", body(
+        return postAction(battleId, body(
                 "actionType", "SAY",
                 "actorCampaignCharacterId", actorCc,
                 "sayText", sayText,
@@ -1178,7 +1178,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
 
     private ResponseEntity<Map> useItem(String token, String battleId, String actorCc,
                                         String targetCc, String characterItemId) {
-        return post("/api/battles/" + battleId + "/actions", body(
+        return postAction(battleId, body(
                 "actionType", "ITEM_USE",
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
@@ -1187,7 +1187,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
 
     private ResponseEntity<Map> castSkill(String token, String battleId, String actorCc,
                                           String targetCc, String skillId) {
-        return post("/api/battles/" + battleId + "/actions", body(
+        return postAction(battleId, body(
                 "actionType", "SKILL_CAST",
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,

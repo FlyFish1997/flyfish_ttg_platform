@@ -13,7 +13,7 @@ import {
   scenarioApi
 } from '../../api/endpoints'
 import type {
-  BattleActionView,
+  CampaignActionView,
   BattleBuffApplyRequest,
   BattleBuffView,
   BattleDetailView,
@@ -70,7 +70,7 @@ const actorId = ref('')
 const toRowNo = ref<number | undefined>(undefined)
 const toColNo = ref<number | undefined>(undefined)
 const battleMapSize = ref<{ rowCount: number; colCount: number } | null>(null)
-const actionResult = ref<BattleActionView | null>(null)
+const actionResult = ref<CampaignActionView | null>(null)
 
 // ---------- 增益（§38.3 / §52.2 / §52.5） ----------
 const buffs = ref<BattleBuffView[]>([])
@@ -460,9 +460,15 @@ const resultFields = computed(() => {
   return [
     { label: '行动ID', value: r.actionId },
     { label: '回合号', value: nz(r.roundNo) },
-    { label: '行动类型', value: dict.label('BATTLE_ACTION_TYPE', r.actionType) || r.actionType },
-    { label: '行动者参战ID', value: r.actorParticipantId ?? '—' },
-    { label: '目标参战ID', value: r.targetParticipantId ?? '—' },
+    {
+      label: '行动类型',
+      value:
+        dict.label('CAMPAIGN_ACTION_TYPE', r.actionType) ||
+        dict.label('BATTLE_ACTION_TYPE', r.actionType) ||
+        r.actionType
+    },
+    { label: '行动者战役角色ID', value: r.actorCampaignCharacterId ?? '—' },
+    { label: '目标战役角色ID', value: r.targetCampaignCharacterId ?? '—' },
     { label: '起点行', value: nz(r.fromRowNo) },
     { label: '起点列', value: nz(r.fromColNo) },
     { label: '终点行', value: nz(r.toRowNo) },
@@ -791,7 +797,8 @@ async function doMove(): Promise<void> {
     return
   }
   await run(async () => {
-    actionResult.value = await battleApi.act(battleId, {
+    actionResult.value = await campaignApi.act(props.campaignId, {
+      battleId,
       actionType: 'MOVE',
       actorCampaignCharacterId: actorId.value,
       toRowNo: toRowNo.value,
@@ -974,7 +981,8 @@ async function doUseItem(): Promise<void> {
   const targetId = itemTargetId.value
   itemUseHint.value = ''
   await run(async () => {
-    const result = await battleApi.act(battleId, {
+    const result = await campaignApi.act(props.campaignId, {
+      battleId,
       actionType: 'ITEM_USE',
       actorCampaignCharacterId: itemActorId.value,
       targetCampaignCharacterId: targetId,
@@ -1012,7 +1020,8 @@ async function doCastSkill(): Promise<void> {
   const targetId = castTargetId.value
   skillCastHint.value = ''
   await run(async () => {
-    actionResult.value = await battleApi.act(battleId, {
+    actionResult.value = await campaignApi.act(props.campaignId, {
+      battleId,
       actionType: 'SKILL_CAST',
       actorCampaignCharacterId: castActorId.value,
       targetCampaignCharacterId: targetId,
@@ -1041,7 +1050,8 @@ async function doWeaponDamage(): Promise<void> {
   }
   const targetId = weaponTargetId.value
   const weaponRow = selectedWeaponRow.value
-  const body: Parameters<typeof battleApi.act>[1] = {
+  const body: Parameters<typeof campaignApi.act>[1] = {
+    battleId,
     actionType: 'WEAPON_DAMAGE',
     actorCampaignCharacterId: weaponActorId.value,
     targetCampaignCharacterId: targetId
@@ -1051,7 +1061,7 @@ async function doWeaponDamage(): Promise<void> {
   }
   weaponDamageHint.value = ''
   await run(async () => {
-    const result = await battleApi.act(battleId, body)
+    const result = await campaignApi.act(props.campaignId, body)
     actionResult.value = result
     const weaponName = weaponRow ? (weaponRow.itemName ?? itemNameOf(weaponRow.itemId)) : '空手（武器修正 0）'
     const outcome =

@@ -617,7 +617,7 @@ class BattleFirstStrikeDefenseFlowTest extends AbstractApiTest {
 
     private ResponseEntity<Map> attackSkill(String token, String battleId, String actorCc,
                                             String targetCc, String skillId) {
-        return post("/api/battles/" + battleId + "/actions", body(
+        return postAction(battleId, body(
                 "actionType", "SKILL_DAMAGE",
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
@@ -626,7 +626,7 @@ class BattleFirstStrikeDefenseFlowTest extends AbstractApiTest {
 
     private ResponseEntity<Map> attackWeapon(String token, String battleId, String actorCc,
                                              String targetCc, String characterItemId) {
-        return post("/api/battles/" + battleId + "/actions", body(
+        return postAction(battleId, body(
                 "actionType", "WEAPON_DAMAGE",
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,

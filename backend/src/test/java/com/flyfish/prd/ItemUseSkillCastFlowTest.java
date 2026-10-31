@@ -369,14 +369,17 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
                 HttpStatus.NOT_FOUND, ErrorCode.ITEM_NOT_FOUND);
 
         // 缺 characterItemId → 40000
-        ResponseEntity<Map> missing = post("/api/battles/" + duel.battleId() + "/actions",
+        ResponseEntity<Map> missing = postAction(duel.battleId(),
                 body("actionType", ITEM_USE,
                         "actorCampaignCharacterId", duel.actorCc(),
                         "targetCampaignCharacterId", duel.targetCc()), world.token());
         assertCode(missing, HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
     }
 
-    /** 战斗内物品行动的目标 / 行动者规则：`40413` / `40935` / `40916`（目标允许不可战斗者）。 */
+    /**
+     * 战斗内物品行动的目标 / 行动者规则（批次 53 / 契约 §58：动作端点改战役层）：
+     * 目标不在参战名单 → `40413`；行动者不是本战役在用卡 → `40414`；`40935` / `40916` 不变。
+     */
     @Test
     void battleItemUseTargetAndActorRules() {
         World world = newWorld();
@@ -386,12 +389,12 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
                 .get("itemId").toString();
         String rowId = addCharacterItem(duel.actorCharacter(), itemId, 5, null, HoldStatuses.HELD);
 
-        // 目标不在参战名单 → 40413
+        // 目标不在参战名单 → 40413（战斗内动作的目标判定沿用参战者口径）
         assertCode(useItemAction(world, duel, duel.actorCc(), "cc_missing_" + suffix, rowId),
                 HttpStatus.NOT_FOUND, ErrorCode.BATTLE_PARTICIPANT_NOT_FOUND);
-        // 行动者不在参战名单 → 40413（先于物品校验）
+        // 行动者不是本战役的在用角色卡 → 40414（先于物品校验）
         assertCode(useItemAction(world, duel, "cc_missing_" + suffix, duel.targetCc(), rowId),
-                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_PARTICIPANT_NOT_FOUND);
+                HttpStatus.NOT_FOUND, ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);
         // 行动者已不可战斗 → 40916
         jdbc.update("update public.t_campaign_character set combat_status = ?"
                 + " where campaign_character_id = ?", CombatStatuses.UNFIGHTABLE, duel.actorCc());
@@ -602,12 +605,12 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
                 HttpStatus.CONFLICT, ErrorCode.SKILL_NOT_CASTABLE);
 
         // 缺 skillId / targetCampaignCharacterId → 40000
-        assertCode(post("/api/battles/" + duel.battleId() + "/actions",
+        assertCode(postAction(duel.battleId(),
                 body("actionType", SKILL_CAST,
                         "actorCampaignCharacterId", duel.actorCc(),
                         "targetCampaignCharacterId", duel.targetCc()), world.token()),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
-        assertCode(post("/api/battles/" + duel.battleId() + "/actions",
+        assertCode(postAction(duel.battleId(),
                 body("actionType", SKILL_CAST,
                         "actorCampaignCharacterId", duel.actorCc(),
                         "skillId", disabledSkill), world.token()),
@@ -1067,20 +1070,17 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertThat(attack.get("itemId")).isNull();
 
         // 非法 actionType 仍 40000（批次 37 起 WEAPON_DAMAGE 已合法，这里换一个真正不存在的码值）
-        assertCode(post("/api/battles/" + duel.battleId() + "/actions", body(
+        assertCode(postAction(duel.battleId(), body(
                         "actionType", "TELEPORT",
                         "actorCampaignCharacterId", duel.actorCc(),
                         "toRowNo", 0, "toColNo", 0), world.token()),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
-        // 三类权限：非参战玩家 40412、他店 40302、匿名 401
-        // 批次 49（§54.8）：`POST /battles/{id}/actions` 对登录玩家放行，由服务层判归属；
-        // 所以「不是这个战役的人」不再被角色守卫挡成 40300，而是按既有「不可见即 404」→ 40412
-        // （不承认这场战斗存在，比 403 更符合 §16.5 / §38.3 的口径）。
+        // 三类权限（批次 53 / 契约 §58：动作端点按**战役可见性**判）：非参战玩家 40411、他店 40302、匿名 401
         String player = createUserAndLogin("it_b32_old_p_" + suffix, Roles.PLAYER);
         String otherShop = createShopAndLogin("it_b32_old_s_" + suffix);
         assertCode(useItemActionAs(player, duel, duel.actorCc(), duel.targetCc(), "x"),
-                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_NOT_FOUND);
+                HttpStatus.NOT_FOUND, ErrorCode.CAMPAIGN_NOT_FOUND);
         assertCode(useItemActionAs(otherShop, duel, duel.actorCc(), duel.targetCc(), "x"),
                 HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
         assertCode(useItemActionAs(null, duel, duel.actorCc(), duel.targetCc(), "x"),
@@ -1302,7 +1302,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
 
     private ResponseEntity<Map> useItemActionAs(String token, Duel duel, String actorCc, String targetCc,
                                                 String characterItemId) {
-        return post("/api/battles/" + duel.battleId() + "/actions", body(
+        return postAction(duel.battleId(), body(
                 "actionType", ITEM_USE,
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
@@ -1311,7 +1311,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
 
     private ResponseEntity<Map> castSkillAction(World world, Duel duel, String actorCc, String targetCc,
                                                 String skillId) {
-        return post("/api/battles/" + duel.battleId() + "/actions", body(
+        return postAction(duel.battleId(), body(
                 "actionType", SKILL_CAST,
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
@@ -1320,7 +1320,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
 
     private ResponseEntity<Map> attack(String token, String battleId, String actorCc,
                                        String targetCc, String skillId) {
-        return post("/api/battles/" + battleId + "/actions", body(
+        return postAction(battleId, body(
                 "actionType", "SKILL_DAMAGE",
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
@@ -1328,7 +1328,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
     }
 
     private ResponseEntity<Map> move(String token, String battleId, String actorCc, int rowNo, int colNo) {
-        return post("/api/battles/" + battleId + "/actions", body(
+        return postAction(battleId, body(
                 "actionType", "MOVE",
                 "actorCampaignCharacterId", actorCc,
                 "toRowNo", rowNo,

@@ -387,29 +387,34 @@ class BattleFlowTest extends AbstractApiTest {
 
     // ==================== 引用边界 ====================
 
-    /** 校验第 38 条：别场战斗的参战者 → `40413`、别场战役的角色卡 → `40400`，**都不得落库**。 */
+    /**
+     * 引用边界（批次 53 / 契约 §58 新口径）：**同一战役里、别场战斗的参战者** → 动作按**战役层**执行
+     * （`battle_id = null`，不再 `40413`）；**别场战役的角色卡** → `40414`，且不得落库。
+     */
     @Test
-    void crossBattleAndCrossCampaignReferencesAreRejected() {
+    void crossBattleReferencesFallBackToCampaignLayerAndCrossCampaignIsRejected() {
         World world = newWorld();
         Duel duel = newDuel(world, 10);
         Duel other = newDuel(world, 11);   // 同一战役里的第二场战斗
 
-        // 别场战斗的参战者：查询带 battle_id 条件 → 查不出来
-        assertCode(attack(world, duel, other.actorCc(), duel.targetCc(), duel.skillId()),
-                HttpStatus.NOT_FOUND, ErrorCode.BATTLE_PARTICIPANT_NOT_FOUND);
+        // 别场战斗的参战者：同战役 → 不是本场参战者，动作落战役层（§57 的回合口径）。
+        // 每人用自己的技能定义（技能必须装配在**行动者自己的角色卡**上，40000）。
+        Map<String, Object> crossActor =
+                data(attack(world, duel, other.actorCc(), duel.targetCc(), other.skillId()));
+        assertThat(crossActor.get("battleId")).as("非本场参战者的动作落战役层").isNull();
+        // 反过来：**本场参战者**打别场的目标 → 仍按战斗内规则判（目标不是本场参战者 → 40413）
         assertCode(attack(world, duel, duel.actorCc(), other.targetCc(), duel.skillId()),
                 HttpStatus.NOT_FOUND, ErrorCode.BATTLE_PARTICIPANT_NOT_FOUND);
 
-        // 别场战役的角色卡：不属于这一场战役
+        // 别场战役的角色卡：不属于这一场战役 → 40414
         World stranger = newWorldFor(world.token(), 2, 2);
         String strangerCc = campaignCharacter(stranger.campaignId(),
                 newNpcCard(stranger.token(), "外团角色"), "ACTIVE");
-        assertCode(post("/api/battles/" + duel.battleId() + "/participants",
-                body("campaignCharacterId", strangerCc), world.token()),
-                HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND);
+        assertCode(attack(world, duel, strangerCc, duel.targetCc(), duel.skillId()),
+                HttpStatus.NOT_FOUND, ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);
 
         assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_action where battle_id = ?",
-                Integer.class, duel.battleId())).as("被拒的行动 / 参战者都不得落库").isEqualTo(0);
+                Integer.class, duel.battleId())).as("非本场参战者的动作不写 battle_id").isEqualTo(0);
         assertThat(jdbc.queryForObject("select count(*) from public.t_battle_participant where battle_id = ?",
                 Integer.class, duel.battleId())).isEqualTo(2);
     }
@@ -445,7 +450,7 @@ class BattleFlowTest extends AbstractApiTest {
     void actionTypeAndRandomSeedAreValidated() {
         World world = newWorld();
         Duel duel = newDuel(world, 13);
-        String path = "/api/battles/" + duel.battleId() + "/actions";
+        String path = actionPathOf(duel.battleId());
 
         // 批次 37（契约 §44.3）：WEAPON_DAMAGE 已是真实行动，但 targetCampaignCharacterId 仍必填 → 40000
         Map<String, Object> weapon = body("actionType", "WEAPON_DAMAGE",
@@ -485,9 +490,12 @@ class BattleFlowTest extends AbstractApiTest {
                 Integer.class, world.campaignId())).isEqualTo(0);
     }
 
-    /** 已结束的战斗：`initiative` / `actions` / `participants` / `rounds/next` / `finish` 全部 `40917`。 */
+    /**
+     * 已结束的战斗（批次 53 / 契约 §58）：**战斗管理端点**仍 `40917`；**动作不再是「战斗写」**——
+     * 它按战役层执行（`battle_id = null`），所以照常 200。
+     */
     @Test
-    void finishedBattleRejectsEveryWriteWith40917() {
+    void finishedBattleKeepsManagementWritesRejectedAndActionsFallBackToCampaignLayer() {
         World world = newWorld();
         Duel duel = newDuel(world, 14);
         String battleId = duel.battleId();
@@ -502,12 +510,15 @@ class BattleFlowTest extends AbstractApiTest {
                 HttpStatus.CONFLICT, ErrorCode.BATTLE_ENDED);
         assertCode(post("/api/battles/" + battleId + "/rounds/next", null, world.token()),
                 HttpStatus.CONFLICT, ErrorCode.BATTLE_ENDED);
-        assertCode(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()),
-                HttpStatus.CONFLICT, ErrorCode.BATTLE_ENDED);
         assertCode(post("/api/battles/" + battleId + "/participants",
                 body("campaignCharacterId", campaignCharacter(world.campaignId(),
                         newNpcCard(world.token(), "迟到的人"), "ACTIVE")), world.token()),
                 HttpStatus.CONFLICT, ErrorCode.BATTLE_ENDED);
+
+        // 动作归战役层：战斗结束后照常可发，且不写 battle_id（§57 的「无战斗也有回合」）
+        Map<String, Object> afterFinish =
+                data(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId()));
+        assertThat(afterFinish.get("battleId")).as("战斗结束后的动作落战役层").isNull();
 
         // 读接口照常，且状态是终态
         assertThat(data(get("/api/battles/" + battleId, world.token())).get("status")).isEqualTo("FINISHED");
@@ -1277,9 +1288,10 @@ class BattleFlowTest extends AbstractApiTest {
                 .contains("\"levelDiff\":-2")
                 .contains("\"expAfter\":13");
 
-        assertCode(attack(world.token(), mixed.battleId(),
-                        mixed.npcCc(), mixed.playerCc(), mixed.skillId()),
-                HttpStatus.CONFLICT, ErrorCode.BATTLE_ENDED);
+        // 批次 53（契约 §58）：战斗结束后动作归战役层——不再是「战斗写」，所以不撞 40917
+        Map<String, Object> afterFinishAction = data(attack(world.token(), mixed.battleId(),
+                mixed.npcCc(), mixed.playerCc(), mixed.skillId()));
+        assertThat(afterFinishAction.get("battleId")).as("终局后的动作落战役层").isNull();
     }
 
     /** 最后一名 NPC 方在战者倒下 → `PLAYER_WIN`；双方等级相同 → 胜方 15 / 负方 5。 */
@@ -1776,7 +1788,7 @@ class BattleFlowTest extends AbstractApiTest {
         addSkillAttr(passiveId, "STRENGTH", 1);
         equip(duel.actorCharacter(), passiveId);
 
-        assertCode(post("/api/battles/" + duel.battleId() + "/actions", body(
+        assertCode(postAction(duel.battleId(), body(
                         "actionType", "SKILL_CAST",
                         "actorCampaignCharacterId", duel.actorCc(),
                         "targetCampaignCharacterId", duel.targetCc(),
@@ -1800,7 +1812,7 @@ class BattleFlowTest extends AbstractApiTest {
         jdbc.update("update public.t_skill set buff_duration_rounds = ? where skill_id = ?", 2, activeId);
         addSkillAttr(activeId, "STRENGTH", 1);
         equip(duel.actorCharacter(), activeId);
-        Map<String, Object> cast = data(post("/api/battles/" + duel.battleId() + "/actions", body(
+        Map<String, Object> cast = data(postAction(duel.battleId(), body(
                 "actionType", "SKILL_CAST",
                 "actorCampaignCharacterId", duel.actorCc(),
                 "targetCampaignCharacterId", duel.targetCc(),
@@ -1981,7 +1993,7 @@ class BattleFlowTest extends AbstractApiTest {
         jdbc.update("update public.t_skill set buff_duration_rounds = ? where skill_id = ?", 2, castSkill);
         addSkillAttr(castSkill, "AGILITY", 1);
         equip(duel.actorCharacter(), castSkill);
-        data(post("/api/battles/" + duel.battleId() + "/actions", body(
+        data(postAction(duel.battleId(), body(
                 "actionType", "SKILL_CAST",
                 "actorCampaignCharacterId", duel.actorCc(),
                 "targetCampaignCharacterId", duel.targetCc(),
@@ -2293,7 +2305,7 @@ class BattleFlowTest extends AbstractApiTest {
 
     private ResponseEntity<Map> attack(String token, String battleId, String actorCc,
                                        String targetCc, String skillId) {
-        return post("/api/battles/" + battleId + "/actions", body(
+        return postAction(battleId, body(
                 "actionType", "SKILL_DAMAGE",
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
@@ -2403,7 +2415,7 @@ class BattleFlowTest extends AbstractApiTest {
     }
 
     private ResponseEntity<Map> move(World world, String battleId, String actorCc, int rowNo, int colNo) {
-        return post("/api/battles/" + battleId + "/actions", body(
+        return postAction(battleId, body(
                 "actionType", "MOVE",
                 "actorCampaignCharacterId", actorCc,
                 "toRowNo", rowNo,
@@ -2415,7 +2427,7 @@ class BattleFlowTest extends AbstractApiTest {
                                                  String targetCc, String skillId, int times) {
         List<Map<String, Object>> results = new ArrayList<>();
         for (int i = 0; i < times; i++) {
-            ResponseEntity<Map> resp = post("/api/battles/" + battleId + "/actions", body(
+            ResponseEntity<Map> resp = postAction(battleId, body(
                     "actionType", "SKILL_DAMAGE",
                     "actorCampaignCharacterId", actorCc,
                     "targetCampaignCharacterId", targetCc,

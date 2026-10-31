@@ -1013,7 +1013,7 @@ public class AiDecisionService {
         Map<String, Object> params = paramsMap(decision);
         String battleActionType = battleActionType(actionType, params);
         String campaignCharacterId = requireCampaignCharacter(decision);
-        BattleDtos.BattleActionView action = battleService.execute(decision.getBattleId(),
+        BattleDtos.BattleActionView action = battleService.executeBattleDecision(decision.getBattleId(),
                 campaign.getShopId(),
                 new BattleDtos.BattleActionRequest(battleActionType, campaignCharacterId,
                         intOf(params.get("row")), intOf(params.get("col")),

@@ -445,7 +445,7 @@ class AiFlowTest extends AbstractApiTest {
         enableAi(shopToken, world.campaignId());
         String decisionId = triggerId(shopToken, world.campaignId(), npcId);
 
-        ResponseEntity<Map> action = post("/api/battles/" + battleId + "/actions", Map.of(
+        ResponseEntity<Map> action = postAction(battleId, Map.of(
                 "actionType", "MOVE",
                 "actorCampaignCharacterId", campaignCharacterId,
                 "toRowNo", 0,

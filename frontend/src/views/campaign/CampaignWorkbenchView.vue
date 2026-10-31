@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ApiError } from '../../api/client'
 import {
-  battleApi,
   campaignApi,
   campaignCharacterApi,
   characterAbilityApi,
@@ -1021,8 +1020,8 @@ async function runAction(fn: () => Promise<void>): Promise<void> {
 }
 
 /**
- * 发一次回合动作（§57.4）：有战斗走既有 `battleApi.act`（路径不变），
- * 无战斗走新的战役层行动端点 `campaignApi.act`（此时没有 battleId）。
+ * 发一次回合动作（批次 53 / 契约 §58）：动作唯一入口在战役层，战斗只作为上下文
+ * （有战斗时把 `battleId` 一并带上，由服务端校验它确实是本战役进行中的那一场）。
  * 请求体共用 `BattleActionRequest` 形状（`actorCampaignCharacterId` 等字段名不变）。
  */
 async function submitAction(body: {
@@ -1071,7 +1070,7 @@ async function onCellClick(rowNo: number, colNo: number): Promise<void> {
     return
   }
   await runAction(async () => {
-    const action = await battleApi.act(b.battleId, {
+    const action = await submitAction({
       actionType: 'MOVE',
       actorCampaignCharacterId: participant.campaignCharacterId,
       toRowNo: rowNo,
@@ -1301,7 +1300,7 @@ async function doEndTurn(): Promise<void> {
     return
   }
   await runAction(async () => {
-    // 无战斗时把 END_TURN 发给战役层行动端点（没有 battleId）；有战斗走 battleApi.act。
+    // 批次 53（契约 §58）：`END_TURN` 也走战役层动作入口（有战斗时带 battleId）
     await submitAction({
       actionType: 'END_TURN',
       actorCampaignCharacterId: actorId,

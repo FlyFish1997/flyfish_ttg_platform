@@ -275,7 +275,7 @@ class BattleWeaponDamageFlowTest extends AbstractApiTest {
         World world = newWorld();
         Duel duel = newDuel(world, 3707);
 
-        assertCode(post("/api/battles/" + duel.battleId() + "/actions",
+        assertCode(postAction(duel.battleId(),
                         body("actionType", "WEAPON_DAMAGE",
                                 "actorCampaignCharacterId", duel.actorCc()), world.token()),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
@@ -447,17 +447,21 @@ class BattleWeaponDamageFlowTest extends AbstractApiTest {
                 Integer.class, weaponId)).as("定义上的数值不被写回").isEqualTo(6);
     }
 
-    /** 已结束的战斗：`WEAPON_DAMAGE` 与其它写行动一样先撞 `40917`（§16.5 / §44.5 沿用既有）。 */
+    /**
+     * 已结束的战斗（批次 53 / 契约 §58）：`WEAPON_DAMAGE` 不再撞 `40917`——动作走战役层，
+     * 结果落 `T_CAMPAIGN_ACTION` 且 `battle_id = null`。
+     */
     @Test
-    void weaponDamageOnFinishedBattleIsRejected() {
+    void weaponDamageAfterBattleFinishFallsBackToCampaignLayer() {
         World world = newWorld();
         Duel duel = newDuel(world, 3714);
         String weaponId = newWeapon("收场后的武器", 7, "ENABLED");
         String characterItemId = heldItem(duel.actorCharacter(), weaponId, "RIGHT_HAND", "HELD");
         data(post("/api/battles/" + duel.battleId() + "/finish", null, world.token()));
 
-        assertCode(attackWeapon(world, duel, duel.actorCc(), duel.targetCc(), characterItemId),
-                HttpStatus.CONFLICT, ErrorCode.BATTLE_ENDED);
+        Map<String, Object> after =
+                data(attackWeapon(world, duel, duel.actorCc(), duel.targetCc(), characterItemId));
+        assertThat(after.get("battleId")).as("战斗结束后的动作落战役层").isNull();
         assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_action where battle_id = ?",
                 Integer.class, duel.battleId())).isZero();
     }
@@ -649,7 +653,7 @@ class BattleWeaponDamageFlowTest extends AbstractApiTest {
      */
     private ResponseEntity<Map> attackWeapon(String token, String battleId, String actorCc,
                                              String targetCc, String characterItemId) {
-        return post("/api/battles/" + battleId + "/actions", body(
+        return postAction(battleId, body(
                 "actionType", "WEAPON_DAMAGE",
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
@@ -658,7 +662,7 @@ class BattleWeaponDamageFlowTest extends AbstractApiTest {
 
     private ResponseEntity<Map> attackSkill(World world, Duel duel, String actorCc, String targetCc,
                                             String skillId) {
-        return post("/api/battles/" + duel.battleId() + "/actions", body(
+        return postAction(duel.battleId(), body(
                 "actionType", "SKILL_DAMAGE",
                 "actorCampaignCharacterId", actorCc,
                 "targetCampaignCharacterId", targetCc,
