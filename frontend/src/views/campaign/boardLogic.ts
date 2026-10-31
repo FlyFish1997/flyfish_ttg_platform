@@ -1,5 +1,5 @@
 /**
- * 战役桌面的**可达格计算**（`docs/接口契约.md` §54.7 / §54.10，批次 49）。
+ * 战役桌面的**可达格计算**（`docs/接口契约.md` §54.7 / §54.10 / **§60.1**，批次 49 / 55 / 56）。
  *
  * ## 口径（照抄契约，别在这里加规则）
  *
@@ -7,13 +7,15 @@
  *   **后端不新增可达性复核**（§54.7 末句 / §54.13 末条），所以这是**展示层**的提示，
  *   不是安全边界——真正的移动仍由后端那 8 条规则判（不可通行 `40009` / 同格占用 `40913` /
  *   体力不足 `40915` / 建筑内外 `40909` / `40910` / `40911`）。
- * - 邻接：**4 邻（上下左右）**。选 4 邻而不是 8 邻的理由是「邻格」在 §54.7 定义为
- *   **曼哈顿距离 = 1（不含对角线）**——物品 / 技能 / 对话的目标范围就是它；
- *   移动用同一套邻接，界面上「能走过去」与「能对它用物品」才是同一个几何直觉。
- * - 进入一格的代价 = **目标格**自己的 `moveCost`（与 `PositionService` /
- *   `BattleService.move` 扣体力的口径一致：扣的是"进入目标格"那一格）。
+ * - 邻接（**批次 56 / 契约 §60.1 改口径**）：**8 邻（四正 + 四斜）**，距离用**切比雪夫**
+ *   `max(|行差|, |列差|)`。移动、物品、技能、攻击、对话全部按这一个口径；
+ *   旧口径「4 邻 / 曼哈顿」已被取代（§60.1 第 1 条）。
+ * - **移动允许斜走**：寻路邻居同样是 8 邻；斜走**不额外加价**，消耗仍 = **进入目标格**的
+ *   `moveCost`（与 `PositionService` / `BattleService.move` 扣体力的口径一致）。
+ * - 进入一格的代价 = **目标格**自己的 `moveCost`（同上）。
  * - `passable` / `moveCost` 缺失时按后端 `MapDefaults` 兜底（可通行 / 消耗 1）——
  *   与 `MapCanvasEditor.defaultValues()` 同一口径。
+ * - **建筑出入口「四邻相邻」不受影响**（§60.1 第 1 条末句）：那是地图规则，不是角色邻格。
  *
  * ## 为什么单独一个文件
  *
@@ -63,12 +65,13 @@ export interface ReachableResult {
 }
 
 /**
- * 4 邻 BFS：从 `(startRow, startCol)` 出发，按「进入目标格的 `moveCost`」累加体力，
- * 累计消耗 ≤ 剩余体力的格子都算可达。
+ * **8 邻**松弛求可达集（批次 56 / 契约 §60.1）：从 `(startRow, startCol)` 出发，
+ * 按「进入目标格的 `moveCost`」累加体力，累计消耗 ≤ 剩余体力的格子都算可达。
  *
- * 复杂度 `O(行列数)`（4 万格量级也在毫秒级）；同一个格子可能被更便宜的路径先访问到，
- * 因为边权非负、`moveCost ≥ 0`，BFS + 「首次赋值即最优」在这里成立（代价是 0 或 1 的边用
- * 普通队列也仍然正确：0 消耗不会让总代价变大，只是可能少一次入队）。
+ * 邻居 = 四正 + 四斜（**允许斜走**，斜走不加价）；边权非负且**不相等**（`moveCost` 可 0~99），
+ * 所以这里用「可再入队的松弛」（SPFA 形态）：某格被更便宜的路径发现时会重新入队，
+ * 保证最终 `cost` 是真正的最小累计消耗（普通"首次赋值即最优"的 BFS 只对等权图成立）。
+ * 代价是 0 的边会让 0 消耗的连通块互相松弛，但每次松弛都严格减小 `cost`，必然收敛。
  */
 export function reachableCells(options: ReachableOptions): ReachableResult {
   const rowCount = Math.max(0, Math.floor(options.rowCount ?? 0))
@@ -104,11 +107,16 @@ export function reachableCells(options: ReachableOptions): ReachableResult {
     const [rowNo, colNo] = queue[head]
     head += 1
     const base = cost.get(cellKey(rowNo, colNo)) ?? 0
+    // 8 邻（批次 56 / §60.1）：四正 + 四斜；斜走消耗同样只算「进入目标格」的 moveCost
     const neighbours: Array<[number, number]> = [
       [rowNo - 1, colNo],
       [rowNo + 1, colNo],
       [rowNo, colNo - 1],
-      [rowNo, colNo + 1]
+      [rowNo, colNo + 1],
+      [rowNo - 1, colNo - 1],
+      [rowNo - 1, colNo + 1],
+      [rowNo + 1, colNo - 1],
+      [rowNo + 1, colNo + 1]
     ]
     for (const [nr, nc] of neighbours) {
       if (nr < 0 || nc < 0 || nr >= rowCount || nc >= colCount) {
@@ -153,7 +161,10 @@ export function reachableCells(options: ReachableOptions): ReachableResult {
 }
 
 /**
- * 曼哈顿距离（§54.7：邻格 = 曼哈顿 1，**不含对角线**）。
+ * 曼哈顿距离 `|行差| + |列差|`（**批次 56 起不再是判定口径**，见 {@link chebyshev}）。
+ *
+ * 保留导出只是为了不打断历史调用方 / 说明用（例如对照「四邻」的建筑出入口规则）；
+ * **角色相关的一切距离判定一律用切比雪夫**（契约 §60.1）。
  */
 export function manhattan(
   a: { rowNo: number | null; colNo: number | null },
@@ -163,6 +174,25 @@ export function manhattan(
     return null
   }
   return Math.abs(a.rowNo - b.rowNo) + Math.abs(a.colNo - b.colNo)
+}
+
+/**
+ * **切比雪夫距离** `max(|行差|, |列差|)`（契约 **§60.1**，批次 56 起的唯一距离口径）。
+ *
+ * 口径细节（与后端逐字一致）：
+ * - 邻格 = 8 邻 ⇔ 切比雪夫距离 = 1（四正四斜都算相邻）；
+ * - **任一方没有位置（`rowNo` / `colNo` 为 `null`）→ 返回 `null`**，表示「判不了」；
+ *   后端在同样情形下**不判距离**（契约「能判才判」），调用方必须把 `null` 当"放行"，
+ *   不要当成 0 或无穷大。
+ */
+export function chebyshev(
+  a: { rowNo: number | null; colNo: number | null },
+  b: { rowNo: number | null; colNo: number | null }
+): number | null {
+  if (a.rowNo === null || a.colNo === null || b.rowNo === null || b.colNo === null) {
+    return null
+  }
+  return Math.max(Math.abs(a.rowNo - b.rowNo), Math.abs(a.colNo - b.colNo))
 }
 
 // ---------- 移动路径（批次 55 / 契约 §59.1 第 4 条）----------
@@ -195,12 +225,13 @@ export interface PathOptions {
 }
 
 /**
- * **4 邻最短路径**（契约 §59.1 第 4 条：移动体力按路径累计）。
+ * **8 邻最短路径**（契约 §59.1 第 4 条 + **§60.1 第 1 条**：批次 56 起允许斜走）。
  *
  * ## 口径（与 {@link reachableCells} 同一套，别在这里另加规则）
  *
- * - 邻接 = **4 邻**（上下左右）；
+ * - 邻接 = **8 邻**（上下左右 + 四个对角）；
  * - 边的代价 = **进入那一格**的 `moveCost`（`passable !== 1` 的格子不可进入）；
+ *   **斜走不加价**（§60.1：斜走消耗仍按进入目标格的 `move_cost`）；
  * - 被占格（`blocked`）不可进入——与移动的 `40913` 互斥口径一致；
  * - 返回 `{path, cost}`：`path` **不含起点**、最后一项是目标；`cost` 是累计消耗。
  *   起点 = 目标时返回 `{path: [], cost: 0}`；**没有路径**（含目标不可进入 / 越界）返回 `null`。
@@ -266,11 +297,16 @@ export function findPath(options: PathOptions): PathResult | null {
     if (current.key === targetKey) {
       break
     }
+    // 8 邻（批次 56 / §60.1）：四正 + 四斜，斜走与其他方向同价
     const neighbours: Array<[number, number]> = [
       [current.rowNo - 1, current.colNo],
       [current.rowNo + 1, current.colNo],
       [current.rowNo, current.colNo - 1],
-      [current.rowNo, current.colNo + 1]
+      [current.rowNo, current.colNo + 1],
+      [current.rowNo - 1, current.colNo - 1],
+      [current.rowNo - 1, current.colNo + 1],
+      [current.rowNo + 1, current.colNo - 1],
+      [current.rowNo + 1, current.colNo + 1]
     ]
     for (const [nr, nc] of neighbours) {
       if (!inside(nr, nc)) {
@@ -381,10 +417,18 @@ function heapPop(
   return top
 }
 
-/** 是否邻格（曼哈顿 1）；任一方没位置 → `false`（后端同样按 `40949` 处理）。 */
+/**
+ * 是否邻格（**批次 56 / §60.1：切比雪夫距离 ≤ 1**，即 8 邻含四斜）；
+ * 任一方没位置 → `false`（后端同样按 `40949` 处理）。
+ *
+ * ⚠️ 距离「判不了」在**后端**是放行口径（能判才判），所以做**目标过滤**时不要只看本函数的
+ * `false`——要先判 `chebyshev(...) === null` 再决定是否放行（见页面里的 `withinRange`）。
+ * 本函数只回答"这两个已知坐标是否相邻"。
+ */
 export function isAdjacent(
   a: { rowNo: number | null; colNo: number | null },
   b: { rowNo: number | null; colNo: number | null }
 ): boolean {
-  return manhattan(a, b) === 1
+  const distance = chebyshev(a, b)
+  return distance !== null && distance <= 1
 }

@@ -721,10 +721,12 @@ class BattleFlowTest extends AbstractApiTest {
     // ==================== 批次 55（契约 §59）：体力按最短路径累计 ====================
 
     /**
-     * §59：从当前位置到目标格按 4 邻最短路径累计 `move_cost`（不是只扣目标格）。
+     * §59：从当前位置到目标格按最短路径累计 `move_cost`（不是只扣目标格）。
      *
-     * 造两条路：经 (0,1) 的 4 格路（总 4）与经 (1,1)[消耗 5] 的 8 格路；期望取**最便宜**的 4，
-     * 这也同时证明实现真的在求最短路，而不是"按目标格一扣了事"。
+     * 造两条路：经 (0,1) → (1,2) 的**直 + 斜混合路**（进入格消耗各 1，总 3）
+     * 与经 (1,1)[消耗 5] 的**斜穿路**（总 6）；期望取**最便宜**的 3。
+     * 批次 56（契约 §60.1）起邻居扩到 8 邻，所以 (0,1)→(1,2) 是斜走（消耗仍按进入格）；
+     * 这条同时证明实现真的在求最短路，而不是"按目标格一扣了事"（那只会是 1）。
      */
     @Test
     void batch55MoveStaminaAccumulatesAlongShortestPath() {
@@ -737,15 +739,15 @@ class BattleFlowTest extends AbstractApiTest {
         setCell(world.mapId(), 1, 2, 1, 1);
         setCell(world.mapId(), 2, 2, 1, 1);
         setCell(world.mapId(), 1, 0, 1, 1);
-        setCell(world.mapId(), 1, 1, 1, 5);   // 绕行路更贵
+        setCell(world.mapId(), 1, 1, 1, 5);   // 斜穿路更贵
 
         Map<String, Object> action = data(move(world, duel, duel.actorCc(), 2, 2));
 
-        assertThat(action.get("staminaCost")).as("最短路径总消耗 = 1+1+1+1").isEqualTo(4);
+        assertThat(action.get("staminaCost")).as("最短路径总消耗 = 1（直）+1（斜）+1（斜）").isEqualTo(3);
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
-                Integer.class, duel.actorCharacter())).as("扣的是总消耗").isEqualTo(6);
+                Integer.class, duel.actorCharacter())).as("扣的是总消耗").isEqualTo(7);
         assertThat(jdbc.queryForObject("select stamina_cost from public.t_campaign_action where action_id = ?",
-                Integer.class, action.get("actionId"))).as("行动记录里落总消耗").isEqualTo(4);
+                Integer.class, action.get("actionId"))).as("行动记录里落总消耗").isEqualTo(3);
         assertThat(jdbc.queryForObject("select row_no from public.t_character_position"
                         + " where character_id = ? and map_id = ?", Integer.class,
                 duel.actorCharacter(), world.mapId())).isEqualTo(2);
@@ -820,9 +822,11 @@ class BattleFlowTest extends AbstractApiTest {
         Duel duel = newDuel(world, 555);
         setCharacter(duel.actorCharacter(), 5, 0, 0, 0, 0, 0, 100, 10, 0);
         place(duel.actorCharacter(), world.mapId(), 0, 0);
-        // 把 (0,0) 的两个出口都堵死：目标在网格里、也可通行，但走不到
+        // 把 (0,0) 的**全部 8 邻出口**堵死（3×3 图上只有 (0,1)/(1,0)/(1,1) 三个）：
+        // 目标在网格里、也可通行，但走不到。批次 56 起邻居是 8 邻，只堵两条正交边不够。
         setCell(world.mapId(), 0, 1, 0, 1);
         setCell(world.mapId(), 1, 0, 0, 1);
+        setCell(world.mapId(), 1, 1, 0, 1);
 
         assertCode(move(world, duel, duel.actorCc(), 2, 2),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
@@ -862,17 +866,18 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
                 Integer.class, character)).as("扣总消耗").isEqualTo(8);
 
-        // 体力不足按**总消耗**判：站在 (0,2)、只剩 1 点，走到 (2,2) 要经 (1,2) 共 2 点
-        // → 40915（旧实现只看目标格 1 ≤ 1，会放行——这条就是否证）
+        // 体力不足按**总消耗**判：站在 (0,2)、只剩 1 点，走到 (2,2) 无论直走（经 (1,2)）还是
+        // 斜走（经 (1,1)）总消耗都是 2 点 → 40915（旧实现只看目标格 1 ≤ 1，会放行——这条就是否证）
         jdbc.update("update public.t_character set stamina_point = 1 where character_id = ?", character);
         assertCode(post("/api/campaigns/" + world.campaignId() + "/actions",
                 body("actionType", "MOVE", "actorCampaignCharacterId", cc,
                         "toRowNo", 2, "toColNo", 2), world.token()),
                 HttpStatus.CONFLICT, ErrorCode.STAMINA_NOT_ENOUGH);
 
-        // 不可达：把 (0,2) 的两个出口都堵上 → 40000
+        // 不可达：把 (0,2) 的**全部 8 邻出口**都堵上（3×3 图上只有 (0,1)/(1,1)/(1,2) 三个）→ 40000
         jdbc.update("update public.t_character set stamina_point = 10 where character_id = ?", character);
         setCell(world.mapId(), 0, 1, 0, 1);
+        setCell(world.mapId(), 1, 1, 0, 1);
         setCell(world.mapId(), 1, 2, 0, 1);
         assertCode(post("/api/campaigns/" + world.campaignId() + "/actions",
                 body("actionType", "MOVE", "actorCampaignCharacterId", cc,

@@ -86,7 +86,8 @@ public class SkillEntity {
      * 技能释放距离（批次 55 / 契约 §59 / 应用层校验第 70 条）：空 = 1；1~99。
      *
      * 只服务 `SKILL_CAST` / `SKILL_DAMAGE` 行动的距离判定
-     * （{@link com.flyfish.prd.battle.BattleService}）：目标与本行动者的曼哈顿距离必须 ≤ 它；
+     * （{@link com.flyfish.prd.battle.BattleService}）：目标与本行动者的**切比雪夫距离**
+     * （批次 56 / 契约 §60.1，邻格 = 8 邻）必须 ≤ 它；
      * 对自身施放恒合法（距离 0）。数据库不拦范围，写入口在 {@link SkillService}。
      */
     @Column(name = "USE_RANGE")

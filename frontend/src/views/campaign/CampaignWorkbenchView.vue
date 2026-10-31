@@ -8,7 +8,9 @@ import {
   campaignCharacterApi,
   characterAbilityApi,
   characterItemApi,
-  positionApi
+  itemApi,
+  positionApi,
+  skillApi
 } from '../../api/endpoints'
 import type {
   CampaignActionView,
@@ -38,7 +40,7 @@ import type {
   BoardContextTarget
 } from '../../components/campaign/boardTypes'
 import PositionDialog from '../../components/position/PositionDialog.vue'
-import { cellKey, findPath, isAdjacent, reachableCells } from './boardLogic'
+import { cellKey, chebyshev, findPath, reachableCells } from './boardLogic'
 import type { PathStep } from './boardLogic'
 
 /**
@@ -54,11 +56,17 @@ import type { PathStep } from './boardLogic'
  * 全部角色位置与状态 + 进行中战斗（含 `currentActorParticipantId`）。派生字段服务端拼好了，
  * 所以这里**不 join 任何别的列表接口**——否则「谁先行动」会有两个真源。
  *
- * 只有两处例外，都是"board 里没有、又必须知道"的：
- * 1. **剩余体力**（可达格 BFS 要用）：board 不带体力（§54.5 字段表里没有），走
- *    `GET /api/characters/{id}/position?mapId=`（`PositionView.staminaPoint`）。读不到
- *    （不是卡主 `40406` / 没位置 `40410`）就**不算可达格**，只提示——不猜一个体力值。
+ * 只有三处例外，都是"board 里没有、又必须知道"的：
+ * 1. **剩余体力 / 体力上限**：`/board` 自 `characters[].staminaPoint` / `battle.participants[].staminaPoint`
+ *    起就带上（批次 49 追加；批次 56 起**上限是推导值** `等级 × 2 + 有效敏捷`，§60.1 第 2 条）。
+ *    board 没带（老后端）时才兜底 `GET /api/characters/{id}/position?mapId=`；
+ *    两级都读不到就**不算可达格**，只提示——不猜一个体力值。
  * 2. **物品 / 技能候选**：`GET /api/characters/{id}/items` 与 `.../abilities`（面板打开时才读）。
+ * 3. **物品 / 技能的距离值**（批次 56 目标过滤要用）：距离在**定义**上，持有 / 装配列表不带 →
+ *    按需读 `GET /api/items/{id}` / `GET /api/skills/{id}` 并缓存（只读、失败按默认 1）。
+ *
+ * 角色详情（等级 / 职业 / 生命 / 精神 / 点数）**不在**例外里：批次 56 起由 `/board` 的角色聚合
+ * 一次给出（§60.1 第 3 条），状态页直接用，**不新增接口**。
  *
  * ## 严格回合（§54.3）与「面板是否可用」
  *
@@ -119,6 +127,11 @@ const actionsError = ref('')
 
 /** 当前行动者的剩余体力（可达格 BFS 用）；`null` = 读不到 / 没有位置。 */
 const actorStamina = ref<number | null>(null)
+/**
+ * 当前行动者的体力**上限**（批次 56 / 契约 §60.1 第 2 条：`/board` 给的是**推导值**
+ * `等级 × 2 + 有效敏捷`，不是 `max_stamina_point` 落点列）。与 {@link actorStamina} 同源读取。
+ */
+const actorMaxStamina = ref<number | null>(null)
 const staminaNote = ref('')
 
 // ---------- 行动面板 ----------
@@ -209,6 +222,21 @@ const panelCharacter = computed<{ id: string | null; name: string | null }>(() =
 
 /** 面板标题：玩家模式改成「我的角色卡面板」，避免把别人的当前行动者误认成自己的。 */
 const panelTitleText = computed(() => (isPlayerMode.value ? '我的角色卡面板' : '当前行动者面板'))
+
+/**
+ * **面板绑定那张卡的 `/board` 角色聚合**（批次 56 / 契约 §60.1 第 3 条）。
+ *
+ * 状态页的角色详情（等级 / 职业 / 生命 / 精神 / 点数）全部取这里——**不新增接口**，
+ * 也不去 join 角色卡详情接口。对不上时（`panelCharacter.id` 不在 board 里）给 `null`，
+ * 状态页各字段显示「—」。
+ */
+const panelBoardCharacter = computed<CampaignBoardCharacterView | null>(() => {
+  const id = panelCharacter.value.id
+  if (!id) {
+    return null
+  }
+  return characters.value.find((char) => char.characterId === id) ?? null
+})
 
 // ---------- 派生 ----------
 
@@ -472,8 +500,11 @@ const actorOperable = computed(() => {
   return canOperateChar(campaignActor.value)
 })
 
-/** 攻击（武器伤害）：看**目标**——本场参战者里除自己外是否还有别人（§57.7 第 3 点）。 */
-const canAttack = computed(() => actorOperable.value && attackTargets.value.length > 0)
+/**
+ * 攻击（武器伤害）：看**目标**——本场参战者里除自己外，**切比雪夫距离 ≤ 已装备武器攻击距离**
+ * 的还有没有（批次 56 / 契约 §60.1 第 4 条；空手 = 1 格）。
+ */
+const canAttack = computed(() => actorOperable.value && attackTargetCandidates.value.length > 0)
 
 /**
  * 对话（SAY）：**不再要求邻格**（批次 54 修，冒烟第 85 条实测复现）。
@@ -642,47 +673,57 @@ function cancelPendingMove(): void {
   pendingMove.value = null
 }
 
-/** 邻格角色（物品 / 技能 / 对话的目标候选；§54.7 曼哈顿 1，不含对角线）。 */
-const adjacentCharacters = computed(() => {
-  const pos = panelActorPosition.value
-  if (pos.rowNo === null || pos.colNo === null) {
-    return []
-  }
-  const selfId = campaignActor.value?.campaignCharacterId ?? ''
-  return characters.value.filter(
-    (char) => char.campaignCharacterId !== selfId && isAdjacent(pos, { rowNo: char.rowNo, colNo: char.colNo })
-  )
-})
+// ---------- 批次 56：目标候选按距离过滤（契约 §60.1 第 4 条，修用户第 1 条）----------
+//
+// 口径（与后端逐字对齐，前端只是**先过滤**，最终闸门仍在后端）：
+// - 邻格 = 8 邻、距离 = **切比雪夫** `max(|行差|, |列差|)`（§60.1 第 1 条，取代曼哈顿）；
+// - 物品 / 技能目标：距离 ≤ 选中定义的 `useRange`，**含自己**（施放者本人恒合法，§59.1 第 2 条）；
+// - 对话目标：切比雪夫 ≤ 1（8 邻，含四斜；不再只列 4 邻）；
+// - 攻击目标：距离 ≤ 选中武器的 `attackRange`（空手 = 1）；
+// - **任一方没有位置行 → 不判**（后端「能判才判」），前端同样放行而不是列空。
 
-/** 目标高亮：选目标模式下把邻格角色圈起来（画布只认 `campaignCharacterId`）。 */
-const targetCharacterIds = computed(() => {
-  if (mode.value === 'item' || mode.value === 'skill' || mode.value === 'say' || mode.value === 'attack') {
-    const picked = selectedTargetId.value
-    if (picked) {
-      const char = characters.value.find((c) => c.campaignCharacterId === picked)
-      return char ? [char.campaignCharacterId] : []
-    }
-    return adjacentCharacters.value.map((c) => c.campaignCharacterId)
-  }
-  return []
-})
+/** 目标候选的统一形状：只要「谁 / 在哪」，四个入口共用。 */
+interface TargetCandidate {
+  campaignCharacterId: string
+  characterName: string | null
+  rowNo: number | null
+  colNo: number | null
+}
+
+/** 行动者（施放者）的战役角色卡 ID：目标 = 自己时跳过距离判定。 */
+const selfCampaignCharacterId = computed(() => campaignActor.value?.campaignCharacterId ?? '')
+
+/** 本战役全部角色卡（物品 / 技能 / 对话候选来源；是否含自己由各入口决定）。 */
+const targetPool = computed<TargetCandidate[]>(() =>
+  characters.value.map((char) => ({
+    campaignCharacterId: char.campaignCharacterId,
+    characterName: char.characterName,
+    rowNo: char.rowNo,
+    colNo: char.colNo
+  }))
+)
+
+/** 行动者 → 目标 的切比雪夫距离；任一方没位置 → `null`（判不了，不是 0）。 */
+function distanceTo(char: { rowNo: number | null; colNo: number | null }): number | null {
+  return chebyshev(panelActorPosition.value, { rowNo: char.rowNo, colNo: char.colNo })
+}
 
 /**
- * 攻击（武器伤害）的目标候选：**本场全部其他参战者**；无战斗时退回**本战役其他在用角色卡**。
- *
- * 为什么不用 `adjacentCharacters`：契约 §44.3 的邻格限制只覆盖 `ITEM_USE` / `SKILL_CAST` / `SAY`
- * （§54.7），`WEAPON_DAMAGE` **没有邻格约束**——后端 `weaponDamage` 也不调 `requireAdjacentTarget`。
+ * 候选是否在距离内：`null`（判不了）按放行处理——与后端「任一方没有位置行 → 不判距离」同口径。
+ * 目标 = 自己恒放行（距离按 0 算，调用方只会在物品 / 技能入口把自己放进候选池）。
  */
-const attackTargets = computed(() => {
-  const selfId = campaignActor.value?.campaignCharacterId ?? ''
-  const b = battle.value
-  if (b) {
-    return (b.participants ?? []).filter(
-      (p) => p.campaignCharacterId !== selfId && p.participantStatus !== 'LEFT'
-    )
+function withinRange(char: { rowNo: number | null; colNo: number | null }, range: number): boolean {
+  const distance = distanceTo(char)
+  return distance === null || distance <= range
+}
+
+/** 下拉文案：施放者本人显示为「自己」（用户第 1 条的口径），其他人显示角色名。 */
+function targetLabel(char: TargetCandidate): string {
+  if (char.campaignCharacterId === selfCampaignCharacterId.value) {
+    return '自己'
   }
-  return characters.value.filter((c) => c.campaignCharacterId !== selfId && c.status === 'ACTIVE')
-})
+  return char.characterName ?? char.campaignCharacterId
+}
 
 /** 物品候选：行动者持有中（`HELD`）的消耗品。 */
 const itemOptions = computed(() => actorItems.value.filter((row) => row.status === 'HELD' && row.itemType === 'CONSUMABLE'))
@@ -716,6 +757,261 @@ const weaponOptions = computed(() => {
   }
   return rows
 })
+
+// ---------- 批次 56：距离值（来自物品 / 技能定义）+ 四个入口的目标候选 ----------
+//
+// ⚠️ 距离字段放在**定义**上（`T_ITEM.use_range` / `T_ITEM.attack_range` / `T_SKILL.use_range`），
+// 而角色持有列表（`GET /characters/{id}/items`）与技能列表（`.../abilities`）**不带**这些字段。
+// 所以这里按需读定义（`GET /api/items/{id}` / `GET /api/skills/{id}`，登录即可读的只读端点）并缓存；
+// 读不到就按后端默认值 1 兜底（「空 = 1」），**绝不猜一个更大的距离**（那会列出必然 40949 的目标）。
+
+/** 一件物品定义上的两个距离值（非武器 `attackRange` 也按 1 存，反正不会被读）。 */
+interface ItemRange {
+  useRange: number
+  attackRange: number
+}
+
+const itemRanges = ref<Record<string, ItemRange>>({})
+const itemRangesLoading = ref(false)
+const skillRanges = ref<Record<string, number>>({})
+const skillRangesLoading = ref(false)
+
+/** 距离归一：非数值 / 越界一律按 1（后端「空 = 1、1~99」）。 */
+function clampRange(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 1
+  }
+  return Math.min(99, Math.max(1, Math.floor(value)))
+}
+
+/** 补齐这些物品候选行的定义距离（已有的跳过；失败按默认 1，不阻断面板）。 */
+async function ensureItemRanges(rows: CharacterItemView[]): Promise<void> {
+  const itemIds = Array.from(new Set(rows.map((row) => row.itemId).filter(Boolean)))
+  const missing = itemIds.filter((itemId) => itemRanges.value[itemId] === undefined)
+  if (missing.length === 0) {
+    return
+  }
+  itemRangesLoading.value = true
+  const results = await Promise.allSettled(missing.map((itemId) => itemApi.get(itemId)))
+  const next: Record<string, ItemRange> = { ...itemRanges.value }
+  results.forEach((result, index) => {
+    const definition = result.status === 'fulfilled' ? result.value : null
+    next[missing[index]] = {
+      useRange: clampRange(definition?.useRange),
+      attackRange: clampRange(definition?.attackRange)
+    }
+  })
+  itemRanges.value = next
+  itemRangesLoading.value = false
+}
+
+/** 补齐这些技能候选行的定义释放距离（同上）。 */
+async function ensureSkillRanges(rows: CharacterSkillView[]): Promise<void> {
+  const skillIds = Array.from(new Set(rows.map((row) => row.skillId).filter(Boolean)))
+  const missing = skillIds.filter((skillId) => skillRanges.value[skillId] === undefined)
+  if (missing.length === 0) {
+    return
+  }
+  skillRangesLoading.value = true
+  const results = await Promise.allSettled(missing.map((skillId) => skillApi.get(skillId)))
+  const next: Record<string, number> = { ...skillRanges.value }
+  results.forEach((result, index) => {
+    next[missing[index]] = clampRange(result.status === 'fulfilled' ? result.value?.useRange : null)
+  })
+  skillRanges.value = next
+  skillRangesLoading.value = false
+}
+
+/** 选中的消耗品（决定「使用距离」）。 */
+const selectedItem = computed(
+  () => itemOptions.value.find((row) => row.characterItemId === selectedItemId.value) ?? null
+)
+/** 选中消耗品的**使用距离**（未选 → `null`；定义读不到按 1）。 */
+const itemUseRange = computed<number | null>(() => {
+  const item = selectedItem.value
+  if (!item) {
+    return null
+  }
+  return itemRanges.value[item.itemId]?.useRange ?? 1
+})
+
+/** 选中的技能（决定「释放距离」）。 */
+const selectedSkill = computed(
+  () => skillOptions.value.find((row) => row.characterSkillId === selectedSkillId.value) ?? null
+)
+/** 选中技能的**释放距离**（未选 → `null`；定义读不到按 1）。 */
+const skillUseRange = computed<number | null>(() => {
+  const skill = selectedSkill.value
+  if (!skill) {
+    return null
+  }
+  return skillRanges.value[skill.skillId] ?? 1
+})
+
+/** 选中的武器（决定「攻击距离」）。 */
+const selectedWeapon = computed(
+  () => weaponOptions.value.find((row) => row.characterItemId === selectedWeaponItemId.value) ?? null
+)
+/** **攻击距离** = 选中武器的 `attackRange`；空手（未选武器）= 1 格（契约 §60.1 / §20.1 第 2 条）。 */
+const attackRange = computed<number>(() => {
+  const weapon = selectedWeapon.value
+  if (!weapon) {
+    return 1
+  }
+  return itemRanges.value[weapon.itemId]?.attackRange ?? 1
+})
+
+/** 物品「使用」目标：距离 ≤ 选中消耗品 `useRange`，**含自己**（施放者本人恒合法）。 */
+const itemTargetCandidates = computed<TargetCandidate[]>(() => {
+  if (!selectedItem.value) {
+    return [] // 还没选物品就没有「它的使用距离」，先给空列表（面板里有一行说明）
+  }
+  const range = itemUseRange.value ?? 1
+  return targetPool.value.filter((char) => withinRange(char, range))
+})
+
+/** 技能「施放」目标：距离 ≤ 选中技能 `useRange`，**含自己**。 */
+const skillTargetCandidates = computed<TargetCandidate[]>(() => {
+  if (!selectedSkill.value) {
+    return []
+  }
+  const range = skillUseRange.value ?? 1
+  return targetPool.value.filter((char) => withinRange(char, range))
+})
+
+/**
+ * 对话（`SAY`）目标：**切比雪夫 ≤ 1**（8 邻，含四斜）。
+ *
+ * 排除自己：对自己说话没有意义；而且 `SAY` 的目标本来就是**可选**的（不给 = 独白，§54.6），
+ * 少列自己不会锁掉任何合法操作。
+ */
+const sayTargetCandidates = computed<TargetCandidate[]>(() => {
+  const selfId = selfCampaignCharacterId.value
+  return targetPool.value.filter(
+    (char) => char.campaignCharacterId !== selfId && withinRange(char, 1)
+  )
+})
+
+/**
+ * 攻击目标的来源池：**本场参战者**（战斗内）或**本战役在用角色卡**（无战斗）。
+ *
+ * 战斗内位置以**参战者块**为准（那是本场地图上的真值，§54.5），无战斗时用角色块。
+ */
+const attackPool = computed<TargetCandidate[]>(() => {
+  const b = battle.value
+  if (b) {
+    return (b.participants ?? [])
+      .filter((p) => p.participantStatus !== 'LEFT')
+      .map((p) => ({
+        campaignCharacterId: p.campaignCharacterId,
+        characterName: p.characterName,
+        rowNo: p.rowNo,
+        colNo: p.colNo
+      }))
+  }
+  return characters.value
+    .filter((c) => c.status === 'ACTIVE')
+    .map((c) => ({
+      campaignCharacterId: c.campaignCharacterId,
+      characterName: c.characterName,
+      rowNo: c.rowNo,
+      colNo: c.colNo
+    }))
+})
+
+/** 攻击目标：距离 ≤ 选中武器 `attackRange`（空手 = 1）；排除自己（伤害类动作不对自己）。 */
+const attackTargetCandidates = computed<TargetCandidate[]>(() => {
+  const range = attackRange.value
+  const selfId = selfCampaignCharacterId.value
+  return attackPool.value.filter(
+    (char) => char.campaignCharacterId !== selfId && withinRange(char, range)
+  )
+})
+
+/** 当前模式的目标候选（画布高亮 / 已选目标校验共用，避免两处各列一套）。 */
+const targetCandidateList = computed<TargetCandidate[]>(() => {
+  if (mode.value === 'item') {
+    return itemTargetCandidates.value
+  }
+  if (mode.value === 'skill') {
+    return skillTargetCandidates.value
+  }
+  if (mode.value === 'say') {
+    return sayTargetCandidates.value
+  }
+  if (mode.value === 'attack') {
+    return attackTargetCandidates.value
+  }
+  return []
+})
+
+/** 目标高亮：选目标模式下圈出全部候选；已选目标时只圈它（画布只认 `campaignCharacterId`）。 */
+const targetCharacterIds = computed(() => {
+  if (targetCandidateList.value.length === 0) {
+    return []
+  }
+  const picked = selectedTargetId.value
+  if (picked && targetCandidateList.value.some((char) => char.campaignCharacterId === picked)) {
+    return [picked]
+  }
+  return targetCandidateList.value.map((char) => char.campaignCharacterId)
+})
+
+/** 物品面板的一行说明（无目标时说明原因，选不到目标不再是一脸空白）。 */
+const itemTargetHint = computed(() => {
+  if (!selectedItem.value) {
+    return '先选一件消耗品：目标按它的「使用距离」过滤（自己恒可选）。'
+  }
+  if (itemTargetCandidates.value.length === 0) {
+    return `当前没有在使用距离内的目标（使用距离 ${itemUseRange.value ?? 1} 格）。`
+  }
+  return `目标候选 = 切比雪夫距离 ≤ ${itemUseRange.value ?? 1} 格的角色（含自己）。`
+})
+
+const skillTargetHint = computed(() => {
+  if (!selectedSkill.value) {
+    return '先选一个已装配技能：目标按它的「释放距离」过滤（自己恒可选）。'
+  }
+  if (skillTargetCandidates.value.length === 0) {
+    return `当前没有在释放距离内的目标（释放距离 ${skillUseRange.value ?? 1} 格）。`
+  }
+  return `目标候选 = 切比雪夫距离 ≤ ${skillUseRange.value ?? 1} 格的角色（含自己）。`
+})
+
+const sayTargetHint = computed(() => {
+  if (sayTargetCandidates.value.length === 0) {
+    return '附近没有可对话的角色（8 邻内没人）：也可以不选目标，直接说一句独白。'
+  }
+  return `对话目标 = 切比雪夫距离 ≤ 1 格的 8 邻角色（共 ${sayTargetCandidates.value.length} 个候选，可不选）。`
+})
+
+const attackTargetHint = computed(() => {
+  const weapon = selectedWeapon.value
+  const source = weapon ? `「${weapon.itemName ?? weapon.itemId}」` : '空手'
+  if (attackTargetCandidates.value.length === 0) {
+    return `当前没有在攻击距离内的目标（${source}攻击距离 ${attackRange.value} 格）。`
+  }
+  return `攻击目标 = 切比雪夫距离 ≤ ${attackRange.value} 格的其他角色（${source}）。`
+})
+
+/**
+ * 换了消耗品 / 技能 / 武器（距离变了）或换了行动者 → 已选目标可能已经超出范围：
+ * 直接清掉，避免点「使用 / 施放 / 攻击」才被后端打回 `40949`。
+ *
+ * ⚠️ 这里只清「已经不在候选里」的目标：候选因为定义距离**读回来变大**而变多时不会误清。
+ */
+watch(
+  () => [selectedTargetId.value, targetCandidateList.value.map((char) => char.campaignCharacterId).join(',')],
+  () => {
+    const picked = selectedTargetId.value
+    if (!picked) {
+      return
+    }
+    if (!targetCandidateList.value.some((char) => char.campaignCharacterId === picked)) {
+      selectedTargetId.value = ''
+    }
+  }
+)
 
 /** 行动流水行（名字 / 类型 / 内容都拼好，模板里不再判空）。 */
 const actionRows = computed(() =>
@@ -857,7 +1153,7 @@ function hintOf(code: number): string {
     case 40948:
       return '还没轮到这个角色行动（严格回合：按先手顺序轮流，每人每回合 1 次行动）'
     case 40949:
-      return '目标超出距离（物品使用距离 / 技能释放距离 / 武器攻击距离；曼哈顿距离口径，可对自己使用）'
+      return '目标超出距离（物品使用距离 / 技能释放距离 / 武器攻击距离；切比雪夫距离口径，可对自己使用）'
     case 40909:
     case 40910:
     case 40911:
@@ -949,6 +1245,44 @@ function boardStaminaOf(campaignCharacterId: string): number | null | undefined 
 }
 
 /**
+ * 从 `/board` 里取某张卡的体力**上限**（批次 56 / 契约 §60.1 第 2 条）。
+ *
+ * 注意它已经是**推导值**（`等级 × 2 + 有效敏捷`），不是 `T_CHARACTER.max_stamina_point` 落点列；
+ * 前端只显示、不再自己算一遍公式（两处算法就是两个真源）。取值优先级与 {@link boardStaminaOf} 相同：
+ * 战斗内先取参战者块，否则取角色块。
+ */
+function boardMaxStaminaOf(campaignCharacterId: string): number | null | undefined {
+  const participant = (battle.value?.participants ?? []).find(
+    (p) => p.campaignCharacterId === campaignCharacterId
+  )
+  if (participant && participant.maxStaminaPoint !== undefined) {
+    return participant.maxStaminaPoint
+  }
+  const char = characters.value.find((c) => c.campaignCharacterId === campaignCharacterId)
+  if (char && char.maxStaminaPoint !== undefined) {
+    return char.maxStaminaPoint
+  }
+  return undefined
+}
+
+/**
+ * 行动面板头部显示的体力（批次 56 / 契约 §60.1 第 4 条：体力数值从最右侧移到面板头部，含 当前 / 上限）。
+ *
+ * 真值优先级：**当前移动者**（`actorStamina` / `actorMaxStamina`，移动判定用的那一对）→
+ * 面板绑定那张卡的 board 值。第二段兜底只为了让"还没放位 / 读不到位置"时头部不至于空着。
+ */
+const staminaDisplay = computed<{ current: number | null; max: number | null }>(() => {
+  if (actorStamina.value !== null) {
+    return { current: actorStamina.value, max: actorMaxStamina.value }
+  }
+  const panelChar = panelBoardCharacter.value
+  if (panelChar && panelChar.staminaPoint !== undefined) {
+    return { current: panelChar.staminaPoint ?? null, max: panelChar.maxStaminaPoint ?? null }
+  }
+  return { current: null, max: null }
+})
+
+/**
  * 读行动者的剩余体力（可达格 BFS 的唯一输入）。
  *
  * 两级来源（顺序不可颠倒）：
@@ -960,16 +1294,19 @@ function boardStaminaOf(campaignCharacterId: string): number | null | undefined 
  */
 async function refreshStamina(): Promise<void> {
   actorStamina.value = null
+  actorMaxStamina.value = null
   staminaNote.value = ''
   const char = moverCharacter.value
   if (!char || !mapId.value) {
     return
   }
 
-  // ---- 第一级：board（店家也能读到玩家卡 / NPC 的体力）----
+  // ---- 第一级：board（店家也能读到玩家卡 / NPC 的体力；批次 56 起上限也是推导值）----
   const fromBoard = boardStaminaOf(char.campaignCharacterId)
   if (typeof fromBoard === 'number') {
     actorStamina.value = fromBoard
+    const maxFromBoard = boardMaxStaminaOf(char.campaignCharacterId)
+    actorMaxStamina.value = typeof maxFromBoard === 'number' ? maxFromBoard : null
     return
   }
 
@@ -977,6 +1314,7 @@ async function refreshStamina(): Promise<void> {
   try {
     const position = await positionApi.get(char.characterId, mapId.value)
     actorStamina.value = position.staminaPoint ?? null
+    actorMaxStamina.value = position.maxStaminaPoint ?? null
     if (actorStamina.value === null) {
       staminaNote.value = '这一格没读到体力点数：可达格不显示（仍可直接点格移动，判定在后端）。'
     }
@@ -1011,6 +1349,14 @@ async function loadActorItems(): Promise<void> {
   try {
     const data = await characterItemApi.list(char.characterId)
     actorItems.value = data?.items ?? []
+    // 批次 56：目标过滤要用「消耗品的使用距离 / 武器的攻击距离」——持有列表不带这两个字段，
+    // 读一次定义补上（只读、只补当前候选；失败按默认 1，不阻断面板）。
+    void ensureItemRanges([...itemOptions.value, ...weaponOptions.value])
+    // 攻击入口：默认选上第一件已装备武器（§60.1：攻击距离取「已装备武器」）。
+    // 选「空手」可切回 1 格，与旧行为兼容（旧实现默认留空 = 空手）。
+    if (mode.value === 'attack' && !selectedWeaponItemId.value && weaponOptions.value.length > 0) {
+      selectedWeaponItemId.value = weaponOptions.value[0].characterItemId
+    }
   } catch (e) {
     actorItems.value = []
     if (e instanceof ApiError && (e.code === 40406 || e.code === 40302)) {
@@ -1037,6 +1383,8 @@ async function loadActorSkills(): Promise<void> {
   try {
     const data = await characterAbilityApi.get(char.characterId)
     actorSkills.value = data?.skills ?? []
+    // 批次 56：技能释放距离在**定义**上（`T_SKILL.use_range`），已装配列表不带 → 读一次补上
+    void ensureSkillRanges(skillOptions.value)
   } catch (e) {
     actorSkills.value = []
     panelError.value = errText(e)
@@ -1088,7 +1436,7 @@ function setMode(next: PanelMode): void {
   mode.value = next
   if (next === 'move') {
     panelHint.value =
-      '绿色的格子是本回合能走到的地方（按剩余体力与地形消耗算）；点一格先预览路径（蓝色），再在下方确认。'
+      '绿色的格子是本回合能走到的地方（8 邻 / 允许斜走，按剩余体力与地形消耗算）；点一格先预览路径（蓝色），再在下方确认。'
     void refreshStamina()
   }
   if (next === 'item' || next === 'attack') {
@@ -1445,8 +1793,9 @@ function characterDetailRows(campaignCharacterId: string): DetailRow[] {
       label: '先手',
       value: initiative === null || initiative === undefined ? '—' : String(initiative)
     },
-    // 卡主昵称不在桌面聚合里（只有 `ownerUserId`）——按「无数据时显示 —」的口径先给 ID
-    { key: 'owner', label: '卡主', value: char?.ownerUserId ?? '—' },
+    // 卡主昵称：批次 56（契约 §60.1 第 3 条）`/board` 的角色聚合带 `ownerNickname`；
+    // 老后端没有该字段时退回 `ownerUserId`（比显示「—」更有信息量）。
+    { key: 'owner', label: '卡主', value: char?.ownerNickname ?? char?.ownerUserId ?? '—' },
     {
       key: 'card-status',
       label: '卡状态',
@@ -1562,7 +1911,7 @@ async function doItemUse(): Promise<void> {
     return
   }
   if (!selectedTargetId.value) {
-    ElMessage.warning('请选目标角色（默认只能对邻格角色使用）')
+    ElMessage.warning('请选目标角色（自己，或物品使用距离内的角色）')
     return
   }
   const item = itemOptions.value.find((row) => row.characterItemId === selectedItemId.value)
@@ -1592,7 +1941,7 @@ async function doSkillCast(): Promise<void> {
     return
   }
   if (!selectedTargetId.value) {
-    ElMessage.warning('请选目标角色（默认只能对邻格角色使用）')
+    ElMessage.warning('请选目标角色（自己，或技能释放距离内的角色）')
     return
   }
   const skill = skillOptions.value.find((row) => row.characterSkillId === selectedSkillId.value)
@@ -2019,7 +2368,21 @@ const actionLogEmptyText = computed(() => {
                 轮到你了
               </el-tag>
             </span>
-            <el-text v-if="panelCharacter.name" size="small" type="info" data-testid="board-panel-actor">{{ panelCharacter.name }}</el-text>
+            <div class="card-head-right">
+              <el-text v-if="panelCharacter.name" size="small" type="info" data-testid="board-panel-actor">{{ panelCharacter.name }}</el-text>
+              <!--
+                批次 56（契约 §60.1 第 4 条）：体力数值从最右侧移到**行动面板头部**，含「当前 / 上限」。
+                `board-stamina` 仍只放**当前值**（既有 e2e / 冒烟按它比对数字，别把这里改成 "x / y"）；
+                上限走新 testid `board-stamina-max`，整块另有 `board-stamina-chip` 便于定位。
+                窄屏：外层 flex-wrap + 本块 nowrap，数字不会被拆行（用户第 3 条：不能换行错位）。
+              -->
+              <span class="stamina-chip" data-testid="board-stamina-chip">
+                <span class="stamina-chip-label">体力</span>
+                <span class="stamina-chip-value" data-testid="board-stamina">{{ staminaDisplay.current === null ? '—' : staminaDisplay.current }}</span>
+                <span class="stamina-chip-sep">/</span>
+                <span class="stamina-chip-max" data-testid="board-stamina-max">{{ staminaDisplay.max === null ? '—' : staminaDisplay.max }}</span>
+              </span>
+            </div>
           </div>
         </template>
 
@@ -2122,12 +2485,9 @@ const actionLogEmptyText = computed(() => {
           </el-text>
         </div>
 
-        <!-- 移动：显示体力与可达格数量 -->
+        <!-- 移动：显示可达格数量与本次路径（体力数值已在面板头部：`board-stamina`） -->
         <div v-if="mode === 'move'" class="panel-body" data-testid="board-move-panel">
           <el-descriptions :column="2" border size="small">
-            <el-descriptions-item label="剩余体力">
-              <span data-testid="board-stamina">{{ actorStamina === null ? '—' : actorStamina }}</span>
-            </el-descriptions-item>
             <el-descriptions-item label="可达格">
               <span data-testid="board-reachable-count">{{ reachable.list.length }}</span>
             </el-descriptions-item>
@@ -2169,14 +2529,14 @@ const actionLogEmptyText = computed(() => {
           </div>
 
           <el-text size="small" type="info" class="note">
-            绿色菱形 = 本回合按剩余体力与地形消耗算出的可达格（前端 BFS，4 邻）。点一格**先预览路径**
-            （蓝色整条路径 + 下方确认条），确认后才移动并播逐格动画；
-            路径消耗按**进入每一格**的 move_cost 累加（后端 `stamina_cost` 记总消耗，§59.1 第 4 条）。
+            绿色菱形 = 本回合按剩余体力与地形消耗算出的可达格（前端 BFS，**8 邻 / 允许斜走**，批次 56 / §60.1）。
+            点一格**先预览路径**（蓝色整条路径 + 下方确认条），确认后才移动并播逐格动画；
+            路径消耗按**进入每一格**的 move_cost 累加（斜走不加价；后端 `stamina_cost` 记总消耗，§59.1 第 4 条）。
             进入建筑仍要经过出入口 ▲（后端 40909 / 40910 / 40911）。
           </el-text>
         </div>
 
-        <!-- 物品：只列行动者持有中的消耗品；目标默认只给邻格角色 -->
+        <!-- 物品：只列行动者持有中的消耗品；目标 = 距离 ≤ 该物品使用距离（含自己，§60.1） -->
         <div v-if="mode === 'item'" class="panel-body" data-testid="board-item-panel">
           <el-select
             v-model="selectedItemId"
@@ -2194,17 +2554,21 @@ const actionLogEmptyText = computed(() => {
           </el-select>
           <el-select
             v-model="selectedTargetId"
-            placeholder="选目标角色（只能对邻格使用）"
+            :loading="itemRangesLoading"
+            :placeholder="itemUseRange === null ? '选目标角色（先选消耗品）' : `选目标角色（切比雪夫距离 ≤ ${itemUseRange} 格，可对自己）`"
             class="w-full"
             data-testid="board-item-target"
           >
             <el-option
-              v-for="char in adjacentCharacters"
+              v-for="char in itemTargetCandidates"
               :key="char.campaignCharacterId"
-              :label="char.characterName ?? char.characterId"
+              :label="targetLabel(char)"
               :value="char.campaignCharacterId"
             />
           </el-select>
+          <el-text size="small" type="info" data-testid="board-item-target-hint">
+            {{ itemTargetHint }}
+          </el-text>
           <el-button type="primary" :loading="acting" :disabled="!selectedItemId" data-testid="board-item-confirm" @click="doItemUse">
             使用（算一次行动）
           </el-button>
@@ -2232,17 +2596,21 @@ const actionLogEmptyText = computed(() => {
           </el-select>
           <el-select
             v-model="selectedTargetId"
-            placeholder="选目标角色"
+            :loading="itemRangesLoading"
+            :placeholder="`选目标角色（切比雪夫距离 ≤ ${attackRange} 格）`"
             class="w-full"
             data-testid="board-attack-target"
           >
             <el-option
-              v-for="p in attackTargets"
-              :key="p.campaignCharacterId"
-              :label="p.characterName ?? p.campaignCharacterId"
-              :value="p.campaignCharacterId"
+              v-for="char in attackTargetCandidates"
+              :key="char.campaignCharacterId"
+              :label="char.characterName ?? char.campaignCharacterId"
+              :value="char.campaignCharacterId"
             />
           </el-select>
+          <el-text size="small" type="info" data-testid="board-attack-target-hint">
+            {{ attackTargetHint }}
+          </el-text>
           <el-button
             type="primary"
             :loading="acting"
@@ -2278,17 +2646,21 @@ const actionLogEmptyText = computed(() => {
           </el-select>
           <el-select
             v-model="selectedTargetId"
-            placeholder="选目标角色（只能对邻格使用）"
+            :loading="skillRangesLoading"
+            :placeholder="skillUseRange === null ? '选目标角色（先选技能）' : `选目标角色（切比雪夫距离 ≤ ${skillUseRange} 格，可对自己）`"
             class="w-full"
             data-testid="board-skill-target"
           >
             <el-option
-              v-for="char in adjacentCharacters"
+              v-for="char in skillTargetCandidates"
               :key="char.campaignCharacterId"
-              :label="char.characterName ?? char.characterId"
+              :label="targetLabel(char)"
               :value="char.campaignCharacterId"
             />
           </el-select>
+          <el-text size="small" type="info" data-testid="board-skill-target-hint">
+            {{ skillTargetHint }}
+          </el-text>
           <el-button type="primary" :loading="acting" :disabled="!selectedSkillId" data-testid="board-skill-confirm" @click="doSkillCast">
             施放（算一次行动）
           </el-button>
@@ -2297,22 +2669,25 @@ const actionLogEmptyText = computed(() => {
           </el-text>
         </div>
 
-        <!-- 对话 SAY（§54.6） -->
+        <!-- 对话 SAY（§54.6；目标 = 8 邻 / 切比雪夫 ≤ 1，批次 56 / §60.1） -->
         <div v-if="mode === 'say'" class="panel-body" data-testid="board-say-panel">
           <el-select
             v-model="selectedTargetId"
             clearable
-            placeholder="对话对象（可选，给了必须是邻格角色）"
+            placeholder="对话对象（可选；8 邻内角色，可不选）"
             class="w-full"
             data-testid="board-say-target"
           >
             <el-option
-              v-for="char in adjacentCharacters"
+              v-for="char in sayTargetCandidates"
               :key="char.campaignCharacterId"
-              :label="char.characterName ?? char.characterId"
+              :label="char.characterName ?? char.campaignCharacterId"
               :value="char.campaignCharacterId"
             />
           </el-select>
+          <el-text size="small" type="info" data-testid="board-say-target-hint">
+            {{ sayTargetHint }}
+          </el-text>
           <el-input
             v-model="sayText"
             type="textarea"
@@ -2340,6 +2715,7 @@ const actionLogEmptyText = computed(() => {
               :character-id="panelCharacter.id"
               :character-name="panelCharacter.name"
               :map-id="board?.mapId ?? null"
+              :board-character="panelBoardCharacter"
             />
           </el-tab-pane>
           <el-tab-pane label="装备" name="equip">
@@ -2620,6 +2996,37 @@ const actionLogEmptyText = computed(() => {
 }
 .inline-tag {
   margin-left: 6px;
+}
+/**
+ * 行动面板头部的体力块（批次 56 / 契约 §60.1 第 4 条）：
+ * 数值从最右侧移到头部并带上限；`nowrap` 保证窄屏不会把「当前 / 上限」拆成两行错位。
+ */
+.stamina-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--el-color-primary-light-9);
+  border: 1px solid var(--el-color-primary-light-7);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.stamina-chip-label {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.stamina-chip-value {
+  font-weight: 700;
+  color: var(--el-color-primary);
+}
+.stamina-chip-sep,
+.stamina-chip-max {
+  color: var(--el-text-color-regular);
+}
+.stamina-chip-max {
+  font-variant-numeric: tabular-nums;
 }
 .explore-bar {
   display: flex;

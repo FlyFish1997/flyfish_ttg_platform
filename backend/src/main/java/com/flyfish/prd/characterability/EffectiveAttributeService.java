@@ -183,6 +183,30 @@ public class EffectiveAttributeService {
         return sums(modifiers(characterId));
     }
 
+    /**
+     * **常驻三路之和**（天赋 `EFFECTIVE` + 已装配被动技能 + 已装备物品），
+     * **不含角色状态、不含战斗增益**（批次 56 / 契约 §60.1 第 2 条，业务规则 §21.2）。
+     *
+     * 为什么单独开一个读口而不是给 {@link #residentSums} 加参数：体力上限的公式只认
+     * 「角色卡上显示的敏捷去掉临时状态」这一半——它和战斗有效属性的差别**恰好就是角色状态那一路**，
+     * 这个差别是口径本身，不该藏在调用方的布尔开关里。天赋 / 被动技能 / 物品三路的过滤条件
+     * 仍只有这一份实现（{@link #talentModifiers} / {@link #passiveSkillModifiers} /
+     * {@link #itemModifiers}），所以「哪些来源算常驻」不会出现第二份定义。
+     *
+     * 调用方：`CharacterStaminaStore` 推导体力上限（`等级 × 2 + 有效敏捷`）。
+     */
+    @Transactional(readOnly = true)
+    public EffectiveAttrsDtos.AttrValues residentSumsWithoutState(String characterId) {
+        if (isBlank(characterId)) {
+            return EffectiveAttrsDtos.AttrValues.ZERO;
+        }
+        List<Modifier> rows = new ArrayList<>();
+        rows.addAll(talentModifiers(characterId));
+        rows.addAll(passiveSkillModifiers(characterId));
+        rows.addAll(itemModifiers(characterId));
+        return sums(rows);
+    }
+
     // ---------- 天赋：EFFECTIVE 行 + 定义 ENABLED + 属性行 ENABLED ----------
 
     private List<Modifier> talentModifiers(String characterId) {

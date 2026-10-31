@@ -1,5 +1,7 @@
 package com.flyfish.prd.position;
 
+import com.flyfish.prd.characterability.EffectiveAttrsDtos;
+import com.flyfish.prd.characterability.EffectiveAttributeService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -18,11 +20,18 @@ import java.util.List;
  * （"实体上没有字段就没有写入口"）。为了几个数值列再建一个同表的实体，等于把同一张表的映射
  * 变成两份。所以这里按 `ReferenceValidator` 的既有做法，只读写需要的列。
  *
- * # 口径（kickoff §3.5 / Lead 裁定 Q2）
+ * # 口径（批次 56 / 契约 §60.1 第 2 条，业务规则 §21.2；取代 kickoff §3.5 / Q2 的旧公式）
  *
- * - **上限（cap）= 等级 × 2 + 敏捷修正**（本批天赋 / 物品修正恒 0）。
- *   `level` 为 NULL 视为 **1**，`agility` 为 NULL 视为 **0**——"上限能算出来就不要存第二份"
- *   （表设计总览决策 35），所以 cap **每次都按公式算**，`max_stamina_point` 只是它的落点列；
+ * - **上限（cap）= 等级 × 2 + 有效敏捷**；
+ *   - 「等级」= `T_CHARACTER.level`，`NULL` 视为 **1**；
+ *   - 「有效敏捷」= **基础敏捷**（`T_CHARACTER.agility`，`NULL` 视为 **0**）
+ *     ＋ 天赋 `EFFECTIVE` 行 ＋ 已装配的**被动**技能 ＋ 已装备物品（`HELD` 且槽位非空）的
+ *     敏捷修正——**不含角色临时状态、不含本场战斗增益**（§21.2 第 2 条：临时来源不计入上限）；
+ *   - 常驻三路的求和**不在这里重写**：走 {@link EffectiveAttributeService#residentSumsWithoutState}
+ *     （天赋 / 被动技能 / 物品的过滤条件只有那一份实现），本类只负责「等级 × 2 + 基础 + 常驻」。
+ * - **上限是推导值**：每次都按公式算，`max_stamina_point` 只是它的落点列（契约 §60.1 第 2 条
+ *   「`max_stamina_point` 只作落点列」）；因此**改了天赋 / 技能 / 装备，下一次读取立即体现**，
+ *   没有缓存。上限提高**不补满**当前值（`stamina_point` 一个字节都不动）。
  * - **NULL = 未初始化 → 视为满值**：`stamina_point` 为 NULL 时，当前值 = cap。
  *   这不是"体力是 0"——角色卡的数值列本批没有任何写入口，把 NULL 读成 0 会让所有角色一步都走不动；
  * - **扣减**：`cost > 当前值` → **返回 `false` 且一行都不写**（调用方据此给 `40915`）；
@@ -45,15 +54,24 @@ public class CharacterStaminaStore {
 
     private final JdbcTemplate jdbc;
 
-    public CharacterStaminaStore(JdbcTemplate jdbc) {
+    /**
+     * 常驻三路（天赋 / 被动技能 / 装备）的求和——**只调用，不改它**。
+     * 依赖方向：position → characterability → character（`CharacterUseAccess`），没有回边，
+     * 所以不会成环；而「哪些来源计入有效敏捷」只有它一份实现。
+     */
+    private final EffectiveAttributeService effectiveAttributeService;
+
+    public CharacterStaminaStore(JdbcTemplate jdbc,
+                                 EffectiveAttributeService effectiveAttributeService) {
         this.jdbc = jdbc;
+        this.effectiveAttributeService = effectiveAttributeService;
     }
 
     /**
      * 归一化后的体力。
      *
      * @param current 「现在还能用多少」——库里为 NULL 时已经是 cap（未初始化 = 满值）
-     * @param cap     上限 = 等级 × 2 + 敏捷修正（NULL 按 1 / 0）
+     * @param cap     上限 = 等级 × 2 + 有效敏捷（等级 NULL 按 1、基础敏捷 NULL 按 0）
      */
     public record Stamina(int current, int cap) {
     }
@@ -64,25 +82,38 @@ public class CharacterStaminaStore {
                 "select stamina_point, level, agility from public.t_character where character_id = ?",
                 (rs, rowNum) -> {
                     Integer stored = (Integer) rs.getObject("stamina_point");
-                    int cap = capOf((Integer) rs.getObject("level"), (Integer) rs.getObject("agility"));
+                    int cap = capOf((Integer) rs.getObject("level"), (Integer) rs.getObject("agility"),
+                            residentAgilityOf(characterId));
                     return new Stamina(stored == null ? cap : stored, cap);
                 },
                 characterId);
         if (!rows.isEmpty()) {
             return rows.get(0);
         }
-        int cap = capOf(null, null);
+        int cap = capOf(null, null, effectiveAttributeService.residentSumsWithoutState(characterId));
         return new Stamina(cap, cap);
     }
 
     /**
-     * 上限公式：`等级 × 2 + 敏捷修正`（本批天赋 / 物品修正恒 0）。
-     * `level` NULL → 1、`agility` NULL → 0。
+     * 计算**推导上限**（批次 56 / 契约 §60.1 第 2 条）：`等级 × 2 + 基础敏捷 + 常驻三路敏捷`。
+     *
+     * `level` NULL → 1、基础 `agility` NULL → 0（kickoff 修订 3 的读法不变）；
+     * 「常驻三路敏捷」= 天赋 `EFFECTIVE` + 已装配被动技能 + 已装备物品（不含角色状态 / 战斗增益）。
+     * 私有实现细节：调用方只经 {@link #of} 读推导值，不直接调这里。
      */
-    private static int capOf(Integer level, Integer agility) {
-        int lv = level == null ? DEFAULT_LEVEL : level;
-        int ag = agility == null ? DEFAULT_AGILITY : agility;
-        return lv * 2 + ag;
+    private int capOf(Integer level, Integer agility, EffectiveAttrsDtos.AttrValues resident) {
+        int levelValue = level == null ? DEFAULT_LEVEL : level;
+        int agilityValue = agility == null ? DEFAULT_AGILITY : agility;
+        int residentAgility = resident == null ? 0 : resident.agility();
+        return levelValue * 2 + agilityValue + residentAgility;
+    }
+
+    /**
+     * 只取**常驻三路的敏捷**（天赋 / 被动技能 / 装备；不含角色状态与战斗增益）。
+     * 单独一个方法是为了让 {@link #of} 的读法一眼看清"上限里到底加了几路"。
+     */
+    private EffectiveAttrsDtos.AttrValues residentAgilityOf(String characterId) {
+        return effectiveAttributeService.residentSumsWithoutState(characterId);
     }
 
     /**

@@ -523,7 +523,7 @@ export interface SkillView {
   /**
    * **技能释放距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1。
    *
-   * 判定口径是「**曼哈顿距离 ≤ useRange**」（与旧邻格判定同一距离口径，§59.1 第 1 条）；
+   * 判定口径是「**切比雪夫距离 ≤ useRange**」（批次 56 / §60.1 把距离算法从曼哈顿换成切比雪夫）；
    * 目标是自己时距离按 0 算、恒合法（§59.1 第 2 条）。超距后端回 `40949`（语义已改为「目标超出距离」）。
    */
   useRange?: number | null
@@ -769,13 +769,55 @@ export interface CampaignBoardCharacterView {
    * 取值（见 `CampaignWorkbenchView` 的 `boardStaminaOf`），**不要**把它当必填来断言。
    */
   staminaPoint?: number | null
-  /** 体力上限（同上，可空）。 */
+  /**
+   * 体力上限（同上，可空）。
+   *
+   * **批次 56（契约 §60.1 第 2 条）起是推导值**：`等级 × 2 + 有效敏捷`（基础 + 天赋 EFFECTIVE +
+   * 已装配被动技能 + 已装备物品；**不含**临时状态 / 战斗增益）。`T_CHARACTER.max_stamina_point`
+   * 只作落点列，读侧一律按公式算。
+   */
   maxStaminaPoint?: number | null
   /**
    * **战役层行动顺序**（契约 **§57.6**，批次 52）：`1` 最小、先行动；`null` = 未结算。
    * 与 `T_BATTLE_PARTICIPANT.initiative_order` 同语义，结算先手时同步写入。
    */
   turnOrder?: number | null
+
+  // ---------- 批次 56（契约 §60.1 第 3 条：`/board` 的 CharacterView 扩字段）----------
+  //
+  // 全部**可选**：后端字段落地前是 `undefined`，界面按「无值显示 —」处理（状态页 §60 字段）。
+  // 数据全部由这一条聚合给出，**不新增接口**、前端也不去 join 角色卡详情。
+
+  /** 卡主昵称（`T_USER.nickname`；悬空 / 无卡主时 `null`）。 */
+  ownerNickname?: string | null
+  /** 角色等级（字典外的整型列）。 */
+  level?: number | null
+  /** 职业 ID（`T_PROFESSION`；无职业 `null`）。 */
+  professionId?: string | null
+  /** 职业名（后端一次查询带出；无职业 `null`）。 */
+  professionName?: string | null
+  /** 职业等级。 */
+  professionLevel?: number | null
+  /** 角色经验。 */
+  exp?: number | null
+  /** 职业经验。 */
+  professionExp?: number | null
+  /** 生命值（当前）。 */
+  healthPoint?: number | null
+  /** 生命值上限。 */
+  maxHealthPoint?: number | null
+  /** 精神值（当前）。 */
+  spiritPoint?: number | null
+  /** 精神值上限。 */
+  maxSpiritPoint?: number | null
+  /** 职业点（当前）。 */
+  professionPoint?: number | null
+  /** 职业点上限。 */
+  maxProfessionPoint?: number | null
+  /** 心灵点（当前）。 */
+  mindPoint?: number | null
+  /** 心灵点上限。 */
+  maxMindPoint?: number | null
 }
 
 /** 进行中战斗的一个**参战者**（位置由后端拼好，前端不再 join 位置表）。 */
@@ -1168,13 +1210,14 @@ export interface ItemView {
   /**
    * **武器攻击距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1。
    *
-   * **仅武器可填**，非武器必须为空（否则后端 `40000`）。判定口径「曼哈顿距离 ≤ attackRange」；
-   * 空手（未装备武器）= 1。超距后端回 `40949`（语义已改为「目标超出距离」）。
+   * **仅武器可填**，非武器必须为空（否则后端 `40000`）。判定口径「**切比雪夫距离** ≤ attackRange」
+   * （批次 56 / §60.1 把距离算法从曼哈顿换成切比雪夫）；空手（未装备武器）= 1。
+   * 超距后端回 `40949`（语义已改为「目标超出距离」）。
    */
   attackRange: number | null
   /**
    * **物品使用距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1。
-   * 判定口径「曼哈顿距离 ≤ useRange」；目标是自己时距离按 0 算、恒合法。
+   * 判定口径「**切比雪夫距离** ≤ useRange」（批次 56 / §60.1）；目标是自己时距离按 0 算、恒合法。
    */
   useRange: number | null
   /**

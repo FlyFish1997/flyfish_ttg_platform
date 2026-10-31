@@ -138,7 +138,8 @@ public class ItemEntity {
      * 空 = 1；1~99。非武器填非空 → {@code 40000}。
      *
      * 只服务 `WEAPON_DAMAGE` 行动的距离判定（{@link com.flyfish.prd.battle.BattleService}）：
-     * 目标与本行动者的曼哈顿距离必须 ≤ 它；空手（未装备武器）= 1。
+     * 目标与本行动者的**切比雪夫距离**（批次 56 / 契约 §60.1，邻格 = 8 邻）必须 ≤ 它；
+     * 空手（未装备武器）= 1。
      * 数据库不拦（条件跨两列），写入口在 {@link ItemService}。
      */
     @Column(name = "ATTACK_RANGE")

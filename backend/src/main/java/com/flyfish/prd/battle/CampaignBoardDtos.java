@@ -93,6 +93,11 @@ public final class CampaignBoardDtos {
      * `status` 是战役角色卡自己的状态（在用 / 已停用）；本接口**只返回「在用」的行**
      * （§54.5 的「全部在场角色」）——已停用的卡不该出现在桌面上。
      * 无位置记录时 `rowNo` / `colNo` 为 `null`（§54.5 逐字：无位置时行列 `null`）。
+     *
+     * 批次 56（契约 §60.1 第 3 条）扩了 15 个字段，供桌面「状态」页一次展示角色详情：
+     * 卡主昵称、等级 / 职业 / 职业等级 / 两轨经验、生命 / 精神 / 职业点 / 心灵点及其上限。
+     * 数据仍由 `/board` 的这一次查询补（`T_CHARACTER` + `T_PROFESSION.profession_name`
+     * + `T_USER.nickname`），**不新增接口**。
      */
     public record CharacterView(
             String campaignCharacterId,
@@ -106,10 +111,45 @@ public final class CampaignBoardDtos {
             Integer turnOrder,
             Integer rowNo,
             Integer colNo,
-            /** 当前体力点（`T_CHARACTER.stamina_point` 经 {@code CharacterStaminaStore} 读；卡不存在为 `null`）。 */
+            /**
+             * 当前体力点（经 {@code CharacterStaminaStore} 读；卡不存在为 `null`）。
+             *
+             * 批次 56 起与 `maxStaminaPoint` 一起是**推导口径**：上限 = 等级 × 2 + 有效敏捷
+             * （契约 §60.1 第 2 条），当前值仍取库存值。
+             */
             Integer staminaPoint,
-            /** 体力上限（`max_stamina_point`，同上）。桌面用它判断「读到了体力」而不是猜。 */
-            Integer maxStaminaPoint) {
+            /** 体力上限（推导值：`等级 × 2 + 有效敏捷`；`max_stamina_point` 只作落点列）。 */
+            Integer maxStaminaPoint,
+            /** 卡主昵称（`T_USER.nickname`；卡主账号不存在 / 历史行 → `null`）。 */
+            String ownerNickname,
+            /** 等级（`T_CHARACTER.level`；未填 → `null`）。 */
+            Integer level,
+            /** 职业 ID（未选职业 → `null`）。 */
+            String professionId,
+            /** 职业名（`T_PROFESSION.profession_name`；无职业 / 职业行缺失 → `null`）。 */
+            String professionName,
+            /** 职业等级（未填 → `null`）。 */
+            Integer professionLevel,
+            /** 角色经验（未填 → `null`）。 */
+            Integer exp,
+            /** 职业经验（未填 → `null`）。 */
+            Integer professionExp,
+            /** 当前生命值。 */
+            Integer healthPoint,
+            /** 生命值上限。 */
+            Integer maxHealthPoint,
+            /** 当前精神值。 */
+            Integer spiritPoint,
+            /** 精神值上限。 */
+            Integer maxSpiritPoint,
+            /** 职业点。 */
+            Integer professionPoint,
+            /** 职业点上限（推导值：`等级 × 10`，等级未填按 1；与战斗侧 `professionCap` 同一公式）。 */
+            Integer maxProfessionPoint,
+            /** 心灵点（店家手动发放，无上限公式）。 */
+            Integer mindPoint,
+            /** 心灵点上限：**本批没有这个事实**（表里没有 `max_mind_point`、规则里没有公式）→ 恒 `null`。 */
+            Integer maxMindPoint) {
     }
 
     /**

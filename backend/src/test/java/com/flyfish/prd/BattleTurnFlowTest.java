@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 自动推进 ×2 | §57.3：全员结束回合 → `round_no + 1` + 体力 / 职业点回满 + 增益递减；**同事务** |
  * | 行动流水 ×3 | §57.4：`GET /campaigns/{id}/actions` 按 `created_at` 升序、`?roundNo=` 过滤、可见性同桌面 |
  * | 对话 SAY ×4 | §54.6：`sayText` trim 1~500（否则 `40000`）、算一次行动、写 `say_text`、其余行动 `null` |
- * | 邻格 ×4 | §54.7 / §54.13：`ITEM_USE` / `SKILL_CAST` 目标曼哈顿距离 ≠ 1 或**任一方无位置** → `40949`；移动不受限 |
+ * | 邻格 ×4 | §54.7 / §54.13 / **§60.1**：`ITEM_USE` / `SKILL_CAST` 目标**切比雪夫距离** > use_range（缺省 1）或**任一方无位置** → `40949`；斜向相邻合法；移动不受限 |
  * | 玩家操作自己的卡 ×3 | §54.8：卡主可操作、**别人的卡 `40302`**、其余写端点仍店家专属 |
  * | 战役桌面 ×3 | §54.5：进度章节 / 地图 / 格子 / 落位 / 角色位置 / 战斗与当前行动者；无图 `mapId = null` |
  *
@@ -416,21 +416,30 @@ class BattleTurnFlowTest extends AbstractApiTest {
                 .as("先 trim 再判长度：500 字带两侧空白也合法").isEqualTo(HttpStatus.OK);
     }
 
-    /** §54.6：`targetCampaignCharacterId` 可选；给了必须**邻格**（不是邻格 → `40949`）。 */
+    /**
+     * §54.6 + 批次 56（契约 §60.1）：`targetCampaignCharacterId` 可选；给了必须**邻格**。
+     * 邻格 = **8 邻**（切比雪夫距离 ≤ 1），所以对角相邻合法，距离 2 才 `40949`。
+     */
     @Test
     void sayTargetMustBeAdjacentWhenGiven() {
         World world = newWorld();
         Duel duel = newDuel(world, 4910);
         place(duel.actorCharacter(), world.mapId(), 1, 1);
-        place(duel.targetCharacter(), world.mapId(), 1, 2);   // 邻格
+        place(duel.targetCharacter(), world.mapId(), 1, 2);   // 邻格（正交）
 
         Map<String, Object> action = data(say(world.token(), duel.battleId(), duel.actorCc(), "你也在",
                 duel.targetCc()));
         assertThat(action.get("targetCampaignCharacterId"))
                 .as("给了目标就记下来").isEqualTo(duel.targetCc());
 
-        // 挪到非邻格 → 40949（批次 55 / 契约 §59：码值不变，枚举名与 message 改为「超出距离」）
+        // 批次 56：对角 (2,2) 与 (1,1) 的切比雪夫距离 = 1 → **邻格合法**（旧曼哈顿口径这里是 2）
         jdbc.update("update public.t_character_position set row_no = 2, col_no = 2"
+                + " where character_id = ? and map_id = ?", duel.targetCharacter(), world.mapId());
+        assertThat(say(world.token(), duel.battleId(), duel.actorCc(), "对角也算挨着", duel.targetCc())
+                .getStatusCode()).as("斜向相邻（切比雪夫距离 1）合法").isEqualTo(HttpStatus.OK);
+
+        // 挪到距离 2 → 40949（批次 55 / 契约 §59：码值不变，枚举名与 message 改为「超出距离」）
+        jdbc.update("update public.t_character_position set row_no = 1, col_no = 3"
                 + " where character_id = ? and map_id = ?", duel.targetCharacter(), world.mapId());
         assertCode(say(world.token(), duel.battleId(), duel.actorCc(), "够不着", duel.targetCc()),
                 HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
@@ -461,6 +470,9 @@ class BattleTurnFlowTest extends AbstractApiTest {
     /**
      * 批次 55（契约 §59）：战斗内 `ITEM_USE` 判据从「邻格（= 1）」改为「距离 ≤ 物品 use_range」；
      * 缺省 `use_range = 1`，所以**距离 2 及以上 → `40949`、距离 0 / 1 放行**。
+     *
+     * 批次 56（契约 §60.1）把距离算法换成**切比雪夫**、邻格 = 8 邻：
+     * 所以**对角相邻（距离 1）也放行**——旧曼哈顿口径会把它算成 2 而拒绝。
      * 邻格放行且物品真的被消耗。
      */
     @Test
@@ -470,25 +482,27 @@ class BattleTurnFlowTest extends AbstractApiTest {
         Duel duel = board.duel();
         setVitals(duel.targetCharacter(), 10, 0, 10, 0, 0);
         String itemId = newItem("邻格药水", 10, 1);
-        String rowId = addCharacterItem(duel.actorCharacter(), itemId, "HELD", 2);
+        String rowId = addCharacterItem(duel.actorCharacter(), itemId, "HELD", 4);
         place(duel.actorCharacter(), world.mapId(), 1, 1);
 
-        // 对角 (2,2)：曼哈顿距离 2 → 40949（能区分「误按切比雪夫距离 / 含对角线」的实现）
+        // 对角 (2,2)：切比雪夫距离 = 1 → **合法邻格**（旧曼哈顿口径是 2，会 40949）
         place(duel.targetCharacter(), world.mapId(), 2, 2);
-        assertCode(useItem(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), rowId),
-                HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+        Map<String, Object> diagonal = data(useItem(world.token(), duel.battleId(),
+                duel.actorCc(), duel.targetCc(), rowId));
+        assertThat(diagonal.get("actionType")).isEqualTo("ITEM_USE");
+        assertThat(itemQuantityOf(rowId)).as("斜向相邻的使用真的消耗").isEqualTo(3);
         // 同格（距离 0）：≤ use_range(1) → 放行（§59「距离 0 = 对自己，恒合法」的泛化：
         // 判据是「≤ 上限」而不是「= 邻格」）。这一条与批次 49 的「同格也拒绝」不同，是有意的语义变更。
         moveTargetTo(world, duel, 1, 1);
         Map<String, Object> sameCell = data(useItem(world.token(), duel.battleId(),
                 duel.actorCc(), duel.targetCc(), rowId));
         assertThat(sameCell.get("actionType")).isEqualTo("ITEM_USE");
-        assertThat(itemQuantityOf(rowId)).as("距离 0 的使用真的消耗").isEqualTo(1);
+        assertThat(itemQuantityOf(rowId)).as("距离 0 的使用真的消耗").isEqualTo(2);
         // 正上方两格（距离 2）→ 40949
         moveTargetTo(world, duel, 3, 1);
         assertCode(useItem(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), rowId),
                 HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
-        assertThat(itemQuantityOf(rowId)).as("被拒的使用不消耗物品").isEqualTo(1);
+        assertThat(itemQuantityOf(rowId)).as("被拒的使用不消耗物品").isEqualTo(2);
 
         // 邻格 (1,2) → 放行
         moveTargetTo(world, duel, 1, 2);
@@ -496,7 +510,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
                 duel.actorCc(), duel.targetCc(), rowId));
         assertThat(action.get("actionType")).isEqualTo("ITEM_USE");
         assertThat(action.get("healthAfter")).isEqualTo(10);
-        assertThat(itemQuantityOf(rowId)).as("邻格使用真的消耗").isEqualTo(0);
+        assertThat(itemQuantityOf(rowId)).as("邻格使用真的消耗").isEqualTo(1);
     }
 
     /**

@@ -504,8 +504,9 @@ public class BattleService {
     /**
      * 战斗中移动：越界 `40003` → 不可通行 `40009` → 同格占位 `40913` → 不可达 `40000` → 体力 `40915`。
      *
-     * 批次 55（契约 §59）起体力按**最短路径**累计：从当前位置到目标格求 4 邻最短路径，
+     * 批次 55（契约 §59）起体力按**最短路径**累计：从当前位置到目标格求最短路径，
      * 按进入每一格的 `move_cost` 累加（Dijkstra，0 权也正确），扣的是**总消耗**而不是目标格一格。
+     * 批次 56（契约 §60.1）：邻居集合由 4 邻扩到 **8 邻，允许斜走**。
      */
     private BattleDtos.BattleActionView move(BattleEntity battle, ParticipantRef actor,
                                              BattleDtos.BattleActionRequest request) {
@@ -571,11 +572,14 @@ public class BattleService {
     }
 
     /**
-     * 从 `(fromRow, fromCol)` 到 `(toRow, toCol)` 的**4 邻最短路径体力总消耗**（批次 55 / 契约 §59）。
+     * 从 `(fromRow, fromCol)` 到 `(toRow, toCol)` 的**8 邻最短路径体力总消耗**
+     * （批次 55 / 契约 §59 建立口径；批次 56 / 契约 §60.1 把邻居集合由 4 邻扩到 8 邻，**允许斜走**）。
      *
      * 口径：
      * - 进入每一格的消耗取 `T_MAP_CELL.move_cost`（**不可通行的格子不能进**，也不作为通路）；
      * - **被别的角色占着的格子不能穿过**（与前端「可达格」同口径：同格占位是硬约束）；
+     *   起点自身不算被占（查询里排除了移动者本人），否则原地移动 / 起步都会被自己挡住；
+     * - **斜走消耗 = 进入目标格的 `move_cost`**，不额外加价（§21.1 第 3 条）；
      * - **Dijkstra**（优先队列）而不是纯 BFS：`move_cost` 不等权，且 **0 权**（契约 §59 允许 0~99）
      *   在 Dijkstra 下同样正确（BFS 会把 0 权当成 1 步，算出偏大的值）；
      * - 目标不可达（没有通路 / 目标不在网格里）返回 **-1**，由调用方翻成 `40000`；
@@ -651,8 +655,19 @@ public class BattleService {
         return -1;
     }
 
-    /** 4 邻方向（上下左右）——距离 / 最短路径都只认这四条边（不含对角线）。 */
-    private static final int[][] NEIGHBOUR_DIRECTIONS = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+    /**
+     * **8 邻方向**（四正 + 四斜）——批次 56（契约 §60.1 / 业务规则 §21.1）起，移动寻路允许斜走。
+     *
+     * 斜走**不额外加价**：消耗仍按「进入目标格」的 `move_cost`（§21.1 第 3 条）；
+     * 本批也**不判「切角」**（两条正交边都不可通行时斜穿不额外限制）——契约没有这条口径，
+     * 加一条就是发明规则。
+     *
+     * ⚠️ 只用于**角色移动寻路**；建筑出入口的「四邻相邻」是地图规则
+     * （`BuildingService` 的 `NEIGHBOURS_4`），**不跟着改**（§60.3 本批不做）。
+     */
+    private static final int[][] NEIGHBOUR_DIRECTIONS = {
+            {-1, 0}, {1, 0}, {0, -1}, {0, 1},        // 四正：上下左右
+            {-1, -1}, {-1, 1}, {1, -1}, {1, 1}};    // 四斜：左上 / 右上 / 左下 / 右下
 
     /** 坐标 → 一个可做 Map key 的 long（行在高 32 位、列在低 32 位；行列为非负）。 */
     private static long coordKey(int rowNo, int colNo) {
@@ -1078,7 +1093,9 @@ public class BattleService {
      * **邻格**校验，只给 `SAY` 用（契约 §54.6 的「给了目标就必须邻格」）。
      *
      * 批次 55（契约 §59）把物品 / 技能的距离判据换成了「≤ use_range / attack_range」
-     * （见 {@link #requireTargetInRange}），`SAY` 的口径没变：仍要求曼哈顿距离 = 1。
+     * （见 {@link #requireTargetInRange}）；批次 56（契约 §60.1 / 业务规则 §21.1）起
+     * **邻格 = 8 邻，距离 = 切比雪夫 `max(|行差|, |列差|)`**，判据是「**≤ 1**」——
+     * 对角相邻合法、同格（距离 0）也合法（§21.1 第 4 条逐字写的是「≤ 1」）。
      * 错误码沿用 **40949**（枚举名从「不在邻格」改成「超出距离」）。
      */
     private void requireAdjacentTarget(BattleEntity battle, ParticipantRef actor, ParticipantRef target) {
@@ -1088,20 +1105,21 @@ public class BattleService {
             // 判不了就不判：沿用批次 49 之前的行为（本类注释第 1 条）
             return;
         }
-        int distance = Math.abs(from.rowNo() - to.rowNo()) + Math.abs(from.colNo() - to.colNo());
-        if (distance != 1) {
+        int distance = chebyshev(from.rowNo(), from.colNo(), to.rowNo(), to.colNo());
+        if (distance > 1) {
             throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
-                    "目标超出距离（对话目标必须在邻格，曼哈顿距离 1），实际距离 " + distance);   // 40949
+                    "目标超出距离（对话目标必须在邻格=8 邻，切比雪夫距离 ≤ 1），实际距离 " + distance);   // 40949
         }
     }
 
     /**
-     * **距离限制**校验（批次 55 / 契约 §59）：目标的曼哈顿距离必须 ≤ `range`。
+     * **距离限制**校验（批次 55 / 契约 §59）：目标的距离必须 ≤ `range`。
      *
      * 三条口径：
      * 1. **目标 = 施放者本人 → 跳过**（对自身使用 / 施放恒合法，药品自用、增益自施都走这里）；
      * 2. **任一方没有位置行 → 不判**（沿用批次 49 的「能判才判」：战斗里的角色不一定都放过位）；
-     * 3. 距离 = 曼哈顿（4 邻口径，与旧邻格判定一致）；
+     * 3. 批次 56（契约 §60.1 / 业务规则 §21.1）起**距离 = 切比雪夫 `max(|行差|, |列差|)`**
+     *    （邻格 = 8 邻，四正四斜），不再用曼哈顿；
      * 判不过 → `40949`（message 带实际距离与允许距离，方便前端提示）。
      */
     private void requireTargetInRange(String mapId, String actionLabel, int range,
@@ -1120,11 +1138,21 @@ public class BattleService {
         if (from == null || to == null) {
             return;   // 判不了就不判
         }
-        int distance = Math.abs(from.rowNo() - to.rowNo()) + Math.abs(from.colNo() - to.colNo());
+        int distance = chebyshev(from.rowNo(), from.colNo(), to.rowNo(), to.colNo());
         if (distance > range) {
             throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
                     actionLabel + "目标超出距离：实际距离 " + distance + "，允许 " + range);   // 40949
         }
+    }
+
+    /**
+     * **切比雪夫距离** `max(|行差|, |列差|)`（批次 56 / 契约 §60.1 / 业务规则 §21.1）。
+     *
+     * 这是本批**唯一**的距离算法：邻格 = 8 邻（距离 1 含对角），对角隔两格 = 2。
+     * 战斗内、战役层、对话邻格三处判定都走这一处，免得三份「距离」各算各的。
+     */
+    private static int chebyshev(int fromRow, int fromCol, int toRow, int toCol) {
+        return Math.max(Math.abs(fromRow - toRow), Math.abs(fromCol - toCol));
     }
 
     /** 物品的使用距离（批次 55 / 契约 §59）：`T_ITEM.use_range`，空 = 1。 */
@@ -1542,6 +1570,7 @@ public class BattleService {
      * 越界 `40003` → 不可通行 `40009` → 同格 `40913` → 不可达 `40000` → 体力 `40915`。
      *
      * 批次 55（契约 §59）：体力与战斗内同一套**最短路径累计**口径（共用 {@link #shortestPathCost}）。
+     * 批次 56（契约 §60.1）：邻居 8 邻、允许斜走（战斗内 / 战役层同一份实现）。
      */
     private BattleDtos.BattleActionView campaignMove(CampaignActionContext context,
                                                     CampaignCharacterRef actor,
@@ -1836,7 +1865,9 @@ public class BattleService {
 
     /**
      * 战役层邻格校验（只给 `SAY` 用）：任一方没有这张图的位置 → 放行（与战斗内 §54.6 同一口径）。
-     * 批次 55（契约 §59）只改了错误码的枚举名与 message（40949 保留），`SAY` 的邻格口径不变。
+     * 批次 55（契约 §59）只改了错误码的枚举名与 message（40949 保留）；
+     * 批次 56（契约 §60.1 / 业务规则 §21.1 第 4 条）起邻格 = 8 邻，判据 = **切比雪夫距离 ≤ 1**
+     * （对角相邻合法，同格也合法）。
      */
     private void requireCampaignAdjacent(CampaignActionContext context, CampaignCharacterRef actor,
                                          CampaignCharacterRef target) {
@@ -1848,10 +1879,10 @@ public class BattleService {
         if (from == null || to == null) {
             return;
         }
-        int distance = Math.abs(from.rowNo() - to.rowNo()) + Math.abs(from.colNo() - to.colNo());
-        if (distance != 1) {
+        int distance = chebyshev(from.rowNo(), from.colNo(), to.rowNo(), to.colNo());
+        if (distance > 1) {
             throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
-                    "目标超出距离（对话目标必须在邻格，曼哈顿距离 1），实际距离 " + distance);   // 40949
+                    "目标超出距离（对话目标必须在邻格=8 邻，切比雪夫距离 ≤ 1），实际距离 " + distance);   // 40949
         }
     }
 

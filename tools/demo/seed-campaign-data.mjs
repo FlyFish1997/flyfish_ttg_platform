@@ -207,11 +207,13 @@ function attrsFor(race, add = { STRENGTH: 2, CONSTITUTION: 2, SPIRIT: 2, AGILITY
 }
 
 /**
- * 让验收卡的**体力上限恰好 = 10**（批次 55 / D79 第 4 条）：上限公式 = `等级 × 2 + 敏捷`，
- * 且建卡校验要求「五项同给 + 每项 ≥ 种族值 + Σ(属性 − 种族值) = 10」。
- * 取 `等级 = 4 / 敏捷 = 2`（8 + 2 = 10），剩余 10 点先补敏捷到 2，再均摊到其余四项。
+ * 让验收卡的**体力上限恰好 = 10**（D79 第 4 条；批次 56 起上限公式 = `等级×2 + 有效敏捷`）。
+ *
+ * 验收套每张卡的常驻敏捷修正固定为 **+3**（天赋·灵巧 +1、天赋·身法 +1、被动技能·轻身 +1），
+ * 所以「等级×2 + 基础敏捷 + 3 = 10」→ 按种族基础敏捷挑一组 (等级, 基础敏捷)，再把剩余的
+ * 可分配点数（建卡校验要求 Σ(属性 − 种族值) = 10）摊到力量 / 体质 / 精神 / 魅力上。
  */
-function tenStamina(race) {
+function tenStamina(race, residentBonus = 3) {
   const base = {
     strength: race?.strength ?? 0,
     constitution: race?.constitution ?? 0,
@@ -219,23 +221,26 @@ function tenStamina(race) {
     agility: race?.agility ?? 0,
     charm: race?.charm ?? 0,
   }
-  const level = 4
-  const agility = 10 - level * 2 // = 2
-  const used = agility - base.agility
-  const rest = 10 - Math.max(0, used)
-  const keys = ['strength', 'constitution', 'spirit', 'charm']
-  const add = { strength: 0, constitution: 0, spirit: 0, charm: 0 }
-  for (let i = 0; i < rest; i += 1) {
-    add[keys[i % keys.length]] += 1
+  for (let level = 1; level <= 5; level += 1) {
+    const agility = 10 - level * 2 - residentBonus
+    const used = agility - base.agility
+    if (agility < base.agility || used > 10) continue
+    const rest = 10 - Math.max(0, used)
+    const keys = ['strength', 'constitution', 'spirit', 'charm']
+    const add = { strength: 0, constitution: 0, spirit: 0, charm: 0 }
+    for (let i = 0; i < rest; i += 1) {
+      add[keys[i % keys.length]] += 1
+    }
+    return {
+      level,
+      strength: base.strength + add.strength,
+      constitution: base.constitution + add.constitution,
+      spirit: base.spirit + add.spirit,
+      agility,
+      charm: base.charm + add.charm,
+    }
   }
-  return {
-    level,
-    strength: base.strength + add.strength,
-    constitution: base.constitution + add.constitution,
-    spirit: base.spirit + add.spirit,
-    agility,
-    charm: base.charm + add.charm,
-  }
+  throw new Error(`体力上限 10 与种族基础敏捷不适配：${JSON.stringify(base)}`)
 }
 
 async function ensureNpc(shopToken, name, body) {
@@ -1092,9 +1097,11 @@ if (c4.status !== 'COMPLETED') {
   const ccVeteran = await ensureCampaignCharacter(shopA.token, c4.campaignId, npcVeteran.characterId)
   const ccP2b = await ensureCampaignCharacter(p2.token, c4.campaignId, p2b.characterId)
   const p2bDetail = await call('GET', `/api/characters/${p2b.characterId}`, null, p2.token)
+  // 经验补发只演示「到账」，**刻意不升级**：升级会改等级 → 体力上限变成 12 而不是要求的 10
+  // （批次 56 起上限 = 等级×2 + 有效敏捷；曲线 1→2 需 100 经验，这里补 60）。
   if ((p2bDetail.json?.data?.exp ?? 0) === 0) {
-    const exp = await call('POST', `/api/campaigns/${c4.campaignId}/characters/${ccP2b.campaignCharacterId}/exp`, { amount: 120, reason: `${TAG}：经验补发演示` }, shopA.token)
-    if (exp.status === 200 && exp.json?.code === 0) log(`经验补发：120（当前等级 ${exp.json.data?.levelAfter ?? '?'}）`)
+    const exp = await call('POST', `/api/campaigns/${c4.campaignId}/characters/${ccP2b.campaignCharacterId}/exp`, { amount: 60, reason: `${TAG}：经验补发演示` }, shopA.token)
+    if (exp.status === 200 && exp.json?.code === 0) log(`经验补发：60（当前等级 ${exp.json.data?.levelAfter ?? '?'}）`)
     else log(`  经验补发：${exp.status}/${JSON.stringify(exp.json)}`)
   }
   const c4Battles = must(await call('GET', `/api/campaigns/${c4.campaignId}/battles`, null, shopA.token), '读已完结战役战斗')

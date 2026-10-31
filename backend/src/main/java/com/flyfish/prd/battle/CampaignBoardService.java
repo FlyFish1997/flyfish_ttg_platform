@@ -236,20 +236,41 @@ public class CampaignBoardService {
      *
      * 位置按 `(character_id, map_id)` 一次查全再分组；`mapId == null`（这一章还没图）时
      * 位置一律 `null`——没有图就没有"在图上"这回事。
+     *
+     * 批次 56（契约 §60.1 第 3 条）：角色详情字段由**这一次查询**补齐（`T_CHARACTER` 的数值列
+     * + `T_PROFESSION.profession_name` + `T_USER.nickname`），不新增接口、也不在前端 join。
+     * 体力两项走 {@link CharacterStaminaStore}（上限是推导值：等级 × 2 + 有效敏捷）。
      */
     private List<CampaignBoardDtos.CharacterView> charactersOf(String campaignId, String mapId) {
         List<CharacterRow> rows = jdbc.query(
                 "select cc.campaign_character_id, cc.character_id, cc.status, cc.combat_status,"
-                        + " cc.turn_order, c.character_name, c.character_kind, c.user_id"
+                        + " cc.turn_order, c.character_name, c.character_kind, c.user_id,"
+                        + " c.level, c.profession_id, p.profession_name, c.profession_level,"
+                        + " c.exp, c.profession_exp, c.health_point, c.max_health_point,"
+                        + " c.spirit_point, c.max_spirit_point, c.profession_point, c.mind_point,"
+                        + " u.nickname as owner_nickname"
                         + " from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
+                        + " left join public.t_profession p on p.profession_id = c.profession_id"
+                        + " left join public.t_user u on u.user_id = c.user_id"
                         + " where cc.campaign_id = ? and cc.status = ?"
                         + " order by cc.created_at, cc.campaign_character_id",
                 (rs, rowNum) -> new CharacterRow(
                         rs.getString("campaign_character_id"), rs.getString("character_id"),
                         rs.getString("character_name"), rs.getString("character_kind"),
                         rs.getString("user_id"), rs.getString("combat_status"), rs.getString("status"),
-                        rs.getObject("turn_order", Integer.class)),
+                        rs.getObject("turn_order", Integer.class),
+                        rs.getObject("owner_nickname", String.class),
+                        rs.getObject("level", Integer.class),
+                        rs.getString("profession_id"), rs.getString("profession_name"),
+                        rs.getObject("profession_level", Integer.class),
+                        rs.getObject("exp", Integer.class), rs.getObject("profession_exp", Integer.class),
+                        rs.getObject("health_point", Integer.class),
+                        rs.getObject("max_health_point", Integer.class),
+                        rs.getObject("spirit_point", Integer.class),
+                        rs.getObject("max_spirit_point", Integer.class),
+                        rs.getObject("profession_point", Integer.class),
+                        rs.getObject("mind_point", Integer.class)),
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE);
         if (rows.isEmpty()) {
             return List.of();
@@ -264,9 +285,28 @@ public class CampaignBoardService {
                     row.turnOrder(),
                     position == null ? null : position.rowNo(),
                     position == null ? null : position.colNo(),
-                    stamina.current(), stamina.cap()));
+                    stamina.current(), stamina.cap(),
+                    row.ownerNickname(), row.level(), row.professionId(), row.professionName(),
+                    row.professionLevel(), row.exp(), row.professionExp(),
+                    row.healthPoint(), row.maxHealthPoint(),
+                    row.spiritPoint(), row.maxSpiritPoint(),
+                    row.professionPoint(), maxProfessionPointOf(row.level()), row.mindPoint(),
+                    // 本批没有「心灵点上限」这个事实（无列、无公式）→ 恒 null，不用猜一个数
+                    null));
         }
         return views;
+    }
+
+    /**
+     * 职业点上限（推导值）：`等级 × 10`，`level = NULL` 按 **1** 读。
+     *
+     * 与 `BattleService#professionCap` 同一公式（那边还带天赋 / 物品修正，本批恒 0）；
+     * 之所以在这里重算一遍而不是借战斗类：那是私有实现，且职业点上限的公式本身就是
+     * 「等级 × 10 + 修正」这一条，没有两份会被改岔的过滤条件。
+     */
+    private static Integer maxProfessionPointOf(Integer level) {
+        int levelValue = level == null ? 1 : level;
+        return Math.max(0, levelValue * 10);
     }
 
     // ---------- 战斗 ----------
@@ -360,7 +400,14 @@ public class CampaignBoardService {
 
     private record CharacterRow(String campaignCharacterId, String characterId, String characterName,
                                 String characterKind, String ownerUserId, String combatStatus, String status,
-                                Integer turnOrder) {
+                                Integer turnOrder,
+                                // ---- 批次 56（契约 §60.1 第 3 条）：角色详情 ----
+                                String ownerNickname, Integer level, String professionId,
+                                String professionName, Integer professionLevel,
+                                Integer exp, Integer professionExp,
+                                Integer healthPoint, Integer maxHealthPoint,
+                                Integer spiritPoint, Integer maxSpiritPoint,
+                                Integer professionPoint, Integer mindPoint) {
     }
 
     private record ParticipantRow(String participantId, String campaignCharacterId, String characterId,

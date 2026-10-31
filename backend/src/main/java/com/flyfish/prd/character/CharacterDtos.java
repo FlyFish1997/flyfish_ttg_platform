@@ -246,14 +246,19 @@ public final class CharacterDtos {
             Integer professionExpToNextLevel) {
 
         /**
-         * 装配视图（批次 38 / 契约 §45.3）。两个由等级直接算的派生字段在这里算；
-         * `professionExpToNextLevel` 要读职业曲线表，由调用方（{@code CharacterService#viewOf}）
-         * 经成长服务算好传进来——DTO 不碰数据库，保持它是纯形状。
+         * 装配视图（批次 38 / 契约 §45.3；体力两项批次 56 / 契约 §60.1 第 2 条）。两个由等级直接算的
+         * 派生字段在这里算；`professionExpToNextLevel` 与两项**推导体力**要读库（职业曲线 / 天赋 /
+         * 技能 / 装备），由调用方（{@code CharacterService#viewOf}）算好传进来——DTO 不碰数据库，
+         * 保持它是纯形状。
          *
          * `level` 为 `NULL`（建卡没给数值）时：`attrCap` / `expToNextLevel` 都是 `null`
          * （契约 §45.3 两张表都写明「`level` 为 `null` → `null`」）。
+         *
+         * 体力两项：上限 = `等级 × 2 + 有效敏捷`，是读侧推导值（`max_stamina_point` 只是落点列）。
+         * 「没给就不写」的旧口径仍然成立——调用方在建卡没写数值时传 `null` 进来（§25.2 第 7 条）。
          */
-        public static NpcCharacterView of(CharacterEntity entity, Integer professionExpToNextLevel) {
+        public static NpcCharacterView of(CharacterEntity entity, Integer professionExpToNextLevel,
+                                          Integer staminaPoint, Integer maxStaminaPoint) {
             Integer level = entity.getLevel();
             return new NpcCharacterView(
                     entity.getCharacterId(), entity.getUserId(), entity.getCharacterKind(),
@@ -265,7 +270,7 @@ public final class CharacterDtos {
                     entity.getSpirit(), entity.getAgility(), entity.getCharm(),
                     entity.getHealthPoint(), entity.getMaxHealthPoint(),
                     entity.getSpiritPoint(), entity.getMaxSpiritPoint(),
-                    entity.getStaminaPoint(), entity.getMaxStaminaPoint(),
+                    staminaPoint, maxStaminaPoint,
                     entity.getMindPoint(), entity.getProfessionPoint(),
                     // 五项属性共用同一上限 = 等级 × 10；角色轨到下一级 = 100 × 等级
                     level == null ? null : level * 10,

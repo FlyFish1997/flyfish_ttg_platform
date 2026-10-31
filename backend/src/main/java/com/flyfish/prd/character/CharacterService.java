@@ -3,6 +3,7 @@ package com.flyfish.prd.character;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.common.ReferenceValidator;
+import com.flyfish.prd.position.CharacterStaminaStore;
 import com.flyfish.prd.race.RaceAttrService;
 import com.flyfish.prd.race.RaceAttrs;
 import com.flyfish.prd.security.Roles;
@@ -77,19 +78,27 @@ public class CharacterService {
      * （唯一实现在 {@link CharacterProgressService#applyExperience}）。
      */
     private final CharacterProgressService progressService;
+    /**
+     * 批次 56（契约 §60.1 第 2 条）：**体力上限是推导值**（等级 × 2 + 有效敏捷），
+     * `max_stamina_point` 只作落点列。角色卡视图要把它读成推导值，所以借体力的唯一实现
+     * `CharacterStaminaStore`，不在这里再写一份公式（也不新增第二份体力 SQL）。
+     */
+    private final CharacterStaminaStore staminaStore;
 
     public CharacterService(CharacterRepository repository,
                             UserService userService,
                             ReferenceValidator referenceValidator,
                             RaceAttrService raceAttrService,
                             CharacterShareRepository shareRepository,
-                            CharacterProgressService progressService) {
+                            CharacterProgressService progressService,
+                            CharacterStaminaStore staminaStore) {
         this.repository = repository;
         this.userService = userService;
         this.referenceValidator = referenceValidator;
         this.raceAttrService = raceAttrService;
         this.shareRepository = shareRepository;
         this.progressService = progressService;
+        this.staminaStore = staminaStore;
     }
 
     /**
@@ -97,10 +106,33 @@ public class CharacterService {
      *
      * 两个由等级直接算的派生字段在 DTO 里算；`professionExpToNextLevel` 要读职业曲线表，
      * 所以借成长服务的同一个读口——这样"视图字段怎么算"也只有一个真源。
+     *
+     * **体力两项**（批次 56 / 契约 §60.1 第 2 条）：上限按公式推导（含天赋 / 被动技能 / 装备敏捷，
+     * 不含临时状态），当前值仍取库存值。**但"没给就不写"的口径不变**（§25.2 第 7 条）：
+     * 建卡时没写数值（两列都是 `NULL`）的卡，视图里这两项仍是 `NULL`，不会被推导成 2。
      */
     public CharacterDtos.NpcCharacterView viewOf(CharacterEntity character) {
+        CharacterStaminaStore.Stamina stamina = derivedStaminaOrNull(character);
         return CharacterDtos.NpcCharacterView.of(
-                character, progressService.professionExpToNextLevel(character));
+                character, progressService.professionExpToNextLevel(character),
+                stamina == null ? null : stamina.current(),
+                stamina == null ? null : stamina.cap());
+    }
+
+    /**
+     * 视图用的体力推导值；**两列都为 `NULL` → 返回 `null`**（未初始化的卡，视图照旧给 `null`）。
+     *
+     * 这样两个口径同时成立：`max_stamina_point` 列非真源（有值时按公式推导），
+     * 而「建卡没给数值 → 视图 17 项全 `null`」（契约 §25.2 第 7 条 / §28.2 第 6 条）不被推翻。
+     */
+    private CharacterStaminaStore.Stamina derivedStaminaOrNull(CharacterEntity character) {
+        if (character == null || character.getCharacterId() == null) {
+            return null;
+        }
+        if (character.getStaminaPoint() == null && character.getMaxStaminaPoint() == null) {
+            return null;
+        }
+        return staminaStore.of(character.getCharacterId());
     }
 
     // ---------- 建卡 ----------
