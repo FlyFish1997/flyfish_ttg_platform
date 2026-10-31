@@ -17091,10 +17091,21 @@ await check('批次50：一回合可做多个动作，「结束回合」才把�
   // ④ 界面上有「结束回合」按钮与本回合计数
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
+  // 批次 61 夹具修：`reload` 后只等 `campaign-workbench` 到可见就立刻 `count()` 有竞态——
+  // 容器先渲染、board 数据后到，行动面板里的按钮还没挂上，偶发「找不到结束回合」。
+  // 改成先等按钮真正可见（超时才是真缺陷），再断言存在；文案与判据语义不变。
+  await page
+    .locator('[data-testid="board-end-turn"]')
+    .waitFor({ state: 'visible', timeout: 20000 })
+    .catch(() => undefined)
   must(
     await page.locator('[data-testid="board-end-turn"]').count() > 0,
     '行动面板应有「结束回合」按钮（[data-testid="board-end-turn"]）'
   )
+  await page
+    .locator('[data-testid="board-turn-info"]')
+    .waitFor({ state: 'visible', timeout: 10000 })
+    .catch(() => undefined)
   must(
     await page.locator('[data-testid="board-turn-info"]').count() > 0,
     '行动面板应显示回合号与本回合行动次数（[data-testid="board-turn-info"]）'
