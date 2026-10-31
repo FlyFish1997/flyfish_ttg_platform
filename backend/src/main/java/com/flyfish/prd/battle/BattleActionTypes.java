@@ -8,7 +8,8 @@ package com.flyfish.prd.battle;
  * 用可选 `characterItemId` 选武器、空手时武器修正按 0。
  *
  * 批次 32（D53，契约 §39.3）追加 {@link #ITEM_USE} 与 {@link #SKILL_CAST}：
- * 走**既有** `POST /api/battles/{battleId}/actions`，分别用 `characterItemId` / `skillId`。
+ * 分别用 `characterItemId` / `skillId`；批次 53（契约 §58）起动作唯一入口是
+ * `POST /api/campaigns/{campaignId}/actions`（`POST /battles/{id}/actions` 已删除）。
  *
  * 批次 49（契约 §54.6）追加 {@link #SAY}：`sayText` + 可选目标，字典 `BATTLE_ACTION_TYPE` 同步
  * 追加第 6 个码值（「对话」）；码值集合的唯一定义点是 {@link #ALL}。

@@ -938,13 +938,14 @@ public class BattleService {
      *
      * 为什么需要它是独立动作：批次 49 用「本回合有没有行动记录」当回合结束判据，导致
      * **一个角色一回合只能做一个动作**（用户 2026-10-29 手测发现，待办 D76 ①）。
-     * 改成「多次动作 + 显式交棒」后，只有这一步会让 `currentActor` 前进。
+     * 改成「多次动作 + 显式交棒」后，只有这一步会让**战役层**当前行动者前进（批次 53 / §58 起
+     * 回合引擎只剩战役层一份）。
      *
      * 三条口径：
      * 1. **不消耗任何资源**（体力 / 职业点 / 心灵点都不动，也不写目标 / 坐标）；
-     * 2. **只有当前行动者能结束自己的回合**——`execute` 里 `requireCurrentActor` 已经保证，
-     *    所以这里不再重复判定；
-     * 3. 全员都 `END_TURN` 之后由 `maybeAutoAdvanceRound` 自动推进到下一回合（同事务）。
+     * 2. **只有当前行动者能结束自己的回合**——`executeCampaignAction` 里
+     *    `requireCampaignCurrentActor` 已经保证，所以这里不再重复判定；
+     * 3. 全员都 `END_TURN` 之后由 `maybeAdvanceCampaignRound` 自动推进到下一**战役**回合（同事务）。
      */
     private BattleDtos.BattleActionView endTurn(BattleEntity battle, ParticipantRef actor) {
         LocalDateTime now = LocalDateTime.now();
@@ -1079,7 +1080,7 @@ public class BattleService {
      * 战役层「当前行动者」（契约 §57.3）：本战役**在用** + **可战斗** + `turn_order` 非空者，
      * 按 `turn_order` 升序取**本回合尚无 `END_TURN` 记录**的第一个。
      *
-     * 返回 `null` 有两种语义，调用方必须区分（与战斗层 {@link #currentActor} 同一条约定）：
+     * 返回 `null` 有两种语义，调用方必须区分：
      * 1. `turn_order` 全为空（先手未结算）→ **不强制顺序**（沿用 §54.13 边界）；
      * 2. 全员本回合都已结束回合 → 该推进回合了。
      */

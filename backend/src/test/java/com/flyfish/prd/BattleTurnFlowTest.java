@@ -19,14 +19,19 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 批次 49 回合引擎 / 行动流水 / 战役桌面 / 对话 / 邻格 / 玩家操作自己的卡
  * 的端到端测试（口径正本：{@code docs/接口契约.md} §54）。
  *
+ * ⚠️ 批次 52 / 53（契约 §57 / §58）已把回合与动作整体上移战役层：
+ * **回合引擎只剩战役层一份**（`T_CAMPAIGN.round_no` + `T_CAMPAIGN_CHARACTER.turn_order`），
+ * 动作唯一入口是 `POST /api/campaigns/{campaignId}/actions`；本类用例的**语义**不变，
+ * 夹具与调用已按新入口改写（`AbstractApiTest#postAction`）。
+ *
  * # 每个用例保护哪一条契约
  *
  * | 用例 | 契约 |
  * |---|---|
- * | 严格顺序 ×2 | §54.3：按 `initiative_order` 升序轮流；**非当前行动者 → `40948`** |
- * | 先手未结算兼容 | §54.3 / §54.13：`initiative_order` 全空 → 谁都能动、**不自动推进** |
- * | 自动推进 ×2 | §54.3：全员行动完 → `round_no + 1` + 体力 / 职业点回满 + 增益递减；**同事务**、行动失败不推进 |
- * | 行动流水 ×3 | §54.4：`GET /battles/{id}/actions` 按 `created_at` 升序、`?roundNo=` 过滤、可见性同详情 |
+ * | 严格顺序 ×2 | §57.3 / §58：按 `turn_order` 升序轮流；**非当前行动者 → `40948`** |
+ * | 先手未结算兼容 | §54.13：`turn_order` 全空 → 谁都能动、**不自动推进** |
+ * | 自动推进 ×2 | §57.3：全员结束回合 → `round_no + 1` + 体力 / 职业点回满 + 增益递减；**同事务** |
+ * | 行动流水 ×3 | §57.4：`GET /campaigns/{id}/actions` 按 `created_at` 升序、`?roundNo=` 过滤、可见性同桌面 |
  * | 对话 SAY ×4 | §54.6：`sayText` trim 1~500（否则 `40000`）、算一次行动、写 `say_text`、其余行动 `null` |
  * | 邻格 ×4 | §54.7 / §54.13：`ITEM_USE` / `SKILL_CAST` 目标曼哈顿距离 ≠ 1 或**任一方无位置** → `40949`；移动不受限 |
  * | 玩家操作自己的卡 ×3 | §54.8：卡主可操作、**别人的卡 `40302`**、其余写端点仍店家专属 |
