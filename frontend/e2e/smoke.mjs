@@ -13109,7 +13109,9 @@ await check(
     await pickSelectByText(page, page.locator('[data-testid="board-host-weapon-target"]'), B37_VICTIM_NAME)
 
     const actionRespPromise = page.waitForResponse(
-      (r) => r.url().includes(`/api/battles/${b37.battleId}/actions`) && r.request().method() === 'POST'
+      (r) =>
+        r.request().method() === 'POST' &&
+        /\/api\/(campaigns|battles)\/[^/]+\/actions$/.test(new URL(r.url()).pathname)
     )
     await page.locator('[data-testid="board-host-weapon-damage"]').click()
     const actionResp = await actionRespPromise
@@ -13441,7 +13443,9 @@ await check(
     await pickSelectByText(playerPage, playerPage.locator('[data-testid="board-attack-target"]'), B37_BARE_TARGET_NAME)
 
     const actionRespPromise = playerPage.waitForResponse(
-      (r) => r.url().includes(`/api/battles/${b37Bare.battleId}/actions`) && r.request().method() === 'POST'
+      (r) =>
+        r.request().method() === 'POST' &&
+        /\/api\/campaigns\/[^/]+\/actions$/.test(new URL(r.url()).pathname)
     )
     await playerPage.locator('[data-testid="board-attack-confirm"]').click()
     const actionResp = await actionRespPromise
@@ -13485,19 +13489,20 @@ await check(
         { status: battleDetail.status, result: battleDetail.result }
       )}`
     )
-    // 页面：自动判定后战斗不再是 ONGOING → 聚合的 `battle` 变 null（§54.5 只取 ONGOING），
-    // 桌面回合条回到「探索模式」。这是桌面对「这场打完了」的唯一可见表达，所以断言读它。
+    // 页面：自动判定后战斗不再是 ONGOING → 聚合的 `battle` 变 null（§54.5 只取 ONGOING）。
+    // 批次 52（§57.7 第 4 点）：回合条改读**战役层** `board.roundNo`——无进行中战斗时照样显示
+    // 「第 N 回合」（先手未结算时写明原因）；旧的「探索模式」文案已随契约 §57 作废。
     await playerPage.reload({ waitUntil: 'domcontentloaded' })
     await playerPage.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
     const roundText = await b35WaitText(
       playerPage,
       playerPage.locator('[data-testid="board-round-text"]'),
-      (t) => t.includes('探索模式'),
-      '自动判定后战役桌面的回合条'
+      (t) => /第 \d+ 回合/.test(t),
+      '自动判定后战役桌面的回合条（战役层回合号）'
     )
     must(
-      roundText.includes('探索模式'),
-      `自动判定后战役桌面回合条应回到「探索模式」（战斗已不是 ONGOING）：实际「${roundText}」`
+      /第 \d+ 回合/.test(roundText) && /轮到|未结算|已全部行动/.test(roundText),
+      `无进行中战斗时回合条也应显示战役层「第 N 回合 · 轮到谁 / 未结算」（§57.7 第 4 点）：实际「${roundText}」`
     )
 
     await playerPage.screenshot({ path: path.join(OUT, '70-weapon-damage-barehand-autofinish.png') })
@@ -17151,7 +17156,7 @@ await check('批次50：店家不能直接操作玩家的卡（40302），代打
   )
 
   // ③ 代打写了审计日志（用接口读不到，只能靠「代打后行为流水里多一条」间接验）
-  const actions = await apiProbe(page, `/api/battles/${battleId}/actions`, 'GET')
+  const actions = await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'GET')
   must(
     actions.status === 200 && Array.isArray(actions.body?.data),
     `行动流水应可读：${actions.status}/${JSON.stringify(actions.body)}`
@@ -17256,7 +17261,7 @@ await check('批次51：战役桌面 3D 渲染——/campaigns/{id} 出 3D canva
 })
 
 // ---------- 第 84 条（§54.3 / §54.4：回合条 + 行动流水读口） ----------
-await check('批次49：回合条给出「第 N 回合 · 轮到谁」且与 /board 一致，行动流水 GET /battles/{id}/actions 可读（§54.3 / §54.4）', async () => {
+await check('批次49：回合条给出「第 N 回合 · 轮到谁」且与 /board 一致，行动流水 GET /campaigns/{id}/actions 可读（§54.3 / §54.4 / §57.6）', async () => {
   await ensureShopSession()
   const before = pageErrors.length
 
@@ -17264,17 +17269,21 @@ await check('批次49：回合条给出「第 N 回合 · 轮到谁」且与 /bo
   const boardView = await b49Board(b49CampaignId)
   must(!!boardView.battle, `演示战役应有 1 场进行中战斗（§53.6 演示种子）；${B48_DEMO_CAMPAIGN_NAME} 现在没有进行中战斗`)
 
-  // ① 回合条：第 N 回合（数字必须等于 /board 的 roundNo，不能是占位「—」）
+  // ① 回合条：第 N 回合（批次 52 / §57.6：回合真源在战役层，读 board.roundNo，不能是占位「—」）
+  const boardRoundNo = boardView.roundNo ?? boardView.battle.roundNo
   const roundText = (await page.locator('[data-testid="board-round-text"]').innerText()).replace(/\s+/g, ' ').trim()
   must(
-    roundText.includes(`第 ${boardView.battle.roundNo} 回合`),
-    `回合条应显示「第 ${boardView.battle.roundNo} 回合」：实际「${roundText}」`
+    roundText.includes(`第 ${boardRoundNo} 回合`),
+    `回合条应显示「第 ${boardRoundNo} 回合」：实际「${roundText}」`
   )
 
-  // ② 轮到谁：有当前行动者时，回合条 / 行动者标签 / 面板标题三处都要指向它
-  const actorId = boardView.battle.currentActorParticipantId
+  // ② 轮到谁（批次 52 / §57.6：`currentActorCampaignCharacterId`；战斗内视图字段保留作兼容）
+  const campaignActorId = boardView.currentActorCampaignCharacterId ?? null
+  const actorId = campaignActorId ?? boardView.battle.currentActorParticipantId
   if (actorId) {
-    const actor = (boardView.battle.participants ?? []).find((p) => p.participantId === actorId)
+    const actor = campaignActorId
+      ? (boardView.battle.participants ?? []).find((p) => p.campaignCharacterId === campaignActorId)
+      : (boardView.battle.participants ?? []).find((p) => p.participantId === actorId)
     must(
       !!actor,
       `当前行动者 ${actorId} 应在参战者列表里（§54.5）：实际 ${JSON.stringify(
@@ -17297,8 +17306,8 @@ await check('批次49：回合条给出「第 N 回合 · 轮到谁」且与 /bo
     )
   }
 
-  // ③ 行动流水读口（§54.4 第 1 个新端点）：可见者能读、形状是数组、每项带 sayText
-  const actionsPath = `/api/battles/${boardView.battle.battleId}/actions`
+  // ③ 行动流水读口（批次 52 / §57.4：已从 `/battles/{id}/actions` 迁到战役层）：可见者能读、形状是数组、每项带 sayText
+  const actionsPath = `/api/campaigns/${b49CampaignId}/actions`
   const actionsResp = await apiProbe(page, actionsPath, 'GET')
   must(
     actionsResp.status === 200 && actionsResp.body?.code === 0,
@@ -17572,7 +17581,7 @@ await check('批次49：点「移动」高亮可达格（按体力与地形消�
   )
   await sayBox.fill(sayLine)
 
-  const sayPath = `/api/battles/${boardView.battle.battleId}/actions`
+  const sayPath = `/api/campaigns/${b49CampaignId}/actions`
   const sayRespPromise = page.waitForResponse(
     (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === sayPath
   )

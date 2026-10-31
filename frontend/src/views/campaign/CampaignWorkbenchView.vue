@@ -12,7 +12,7 @@ import {
   positionApi
 } from '../../api/endpoints'
 import type {
-  BattleActionView,
+  CampaignActionView,
   CampaignBoardCharacterView,
   CampaignBoardParticipantView,
   CampaignBoardView,
@@ -107,7 +107,7 @@ const errorText = ref('')
 const board = ref<CampaignBoardView | null>(null)
 
 /** 行动流水（`GET /battles/{id}/actions`，§54.4；无战斗时为空）。 */
-const actions = ref<BattleActionView[]>([])
+const actions = ref<CampaignActionView[]>([])
 const actionsLoading = ref(false)
 const actionsError = ref('')
 
@@ -636,9 +636,14 @@ const actionRows = computed(() =>
     .sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')))
     .map((action) => ({
       ...action,
-      typeLabel: dict.label('BATTLE_ACTION_TYPE', action.actionType) || action.actionType,
-      actorLabel: participantName(action.actorParticipantId),
-      targetLabel: action.targetParticipantId ? participantName(action.targetParticipantId) : '—',
+      typeLabel:
+        dict.label('CAMPAIGN_ACTION_TYPE', action.actionType) ||
+        dict.label('BATTLE_ACTION_TYPE', action.actionType) ||
+        action.actionType,
+      actorLabel: campaignCharacterName(action.actorCampaignCharacterId),
+      targetLabel: action.targetCampaignCharacterId
+        ? campaignCharacterName(action.targetCampaignCharacterId)
+        : '—',
       moveLabel:
         action.actionType === 'MOVE' && action.toRowNo !== null && action.toColNo !== null
           ? `(${action.fromRowNo ?? '—'},${action.fromColNo ?? '—'}) → (${action.toRowNo},${action.toColNo})`
@@ -697,15 +702,16 @@ const campaignStatusTag = computed<TagType>(() => {
 
 // ---------- 小工具 ----------
 
-function participantName(participantId: string | null): string {
-  if (!participantId) {
+/**
+ * 战役角色卡 ID → 角色名（批次 52 / §57.4）：行动流水已改到**战役层**，
+ * 行动者 / 目标存的是 `campaignCharacterId`，名字从 `board.characters` 取。
+ */
+function campaignCharacterName(campaignCharacterId: string | null): string {
+  if (!campaignCharacterId) {
     return '—'
   }
-  const participant = (battle.value?.participants ?? []).find((p) => p.participantId === participantId)
-  if (!participant) {
-    return participantId
-  }
-  return participant.characterName ?? participant.campaignCharacterId
+  const char = characters.value.find((c) => c.campaignCharacterId === campaignCharacterId)
+  return char?.characterName ?? campaignCharacterId
 }
 
 function fmtTime(value: string | null | undefined): string {
@@ -717,7 +723,7 @@ function nz(value: number | null | undefined): string {
 }
 
 /** 一条行动流水的「细节」列：按类型给最有信息量的那几项。 */
-function detailOf(action: BattleActionView): string {
+function detailOf(action: CampaignActionView): string {
   if (action.actionType === 'SAY') {
     return action.sayText ?? '（空）'
   }
@@ -813,18 +819,15 @@ async function loadBoard(): Promise<void> {
   await Promise.all([refreshStamina(), loadActions()])
 }
 
-/** 行动流水：没有战斗就不发请求（§54.10「底部行动记录」只在战斗里有意义）。 */
+/**
+ * 行动流水（批次 52 / 契约 §57.4）：读口已从 `/battles/{id}/actions` 迁到战役层
+ * `/campaigns/{id}/actions`——**无进行中战斗时也有记录**（回合与行动都归战役层）。
+ */
 async function loadActions(): Promise<void> {
-  const b = battle.value
-  if (!b) {
-    actions.value = []
-    actionsError.value = ''
-    return
-  }
   actionsLoading.value = true
   actionsError.value = ''
   try {
-    actions.value = (await battleApi.actions(b.battleId)) ?? []
+    actions.value = (await campaignApi.actions(campaignId.value)) ?? []
   } catch (e) {
     actions.value = []
     actionsError.value = errText(e)
@@ -1032,11 +1035,10 @@ async function submitAction(body: {
   characterItemId?: string
   sayText?: string
   hosting?: boolean
-}): Promise<BattleActionView> {
-  if (battle.value) {
-    return battleApi.act(battle.value.battleId, body)
-  }
-  return campaignApi.act(campaignId.value, body) as unknown as BattleActionView
+}): Promise<CampaignActionView> {
+  // 批次 52（§57.4）：动作一律发到**战役层**端点；战斗内动作由服务端按「本战役进行中的战斗」判定，
+  // 请求体带 `battleId` 只是给服务端校验（不信任它）。
+  return campaignApi.act(campaignId.value, { ...body, battleId: battle.value?.battleId })
 }
 
 /** 本次行动的**行动者 campaignCharacterId**（战斗内 = 当前行动者；无战斗 = 战役层当前行动者）。 */
@@ -1261,15 +1263,17 @@ async function doSay(): Promise<void> {
  * 只数本回合、只数这个人的普通动作；`END_TURN` 不算（它只是交棒）。
  */
 const roundActionCount = computed(() => {
-  const b = battle.value
-  const participant = currentParticipant.value
-  if (!b || !participant) {
+  const roundNo = boardRoundNo.value
+  const actorKey = battle.value
+    ? currentParticipant.value?.campaignCharacterId
+    : campaignActor.value?.campaignCharacterId
+  if (roundNo === null || !actorKey) {
     return 0
   }
   return actions.value.filter(
     (a) =>
-      a.roundNo === b.roundNo &&
-      a.actorParticipantId === participant.participantId &&
+      a.roundNo === roundNo &&
+      a.actorCampaignCharacterId === actorKey &&
       a.actionType !== 'END_TURN'
   ).length
 })
@@ -1481,8 +1485,22 @@ const actionLogEmptyText = computed(() => {
       </el-empty>
     </el-card>
 
+    <!--
+      批次 52（§57.7 第 2 点）：战斗台独立页已删，主持动作（建战斗 / 加参战者 / 结算先手 /
+      施加增益 / 中途退出 / 结束战斗）并入桌面「主持」区，testid 前缀 board-host-。
+      **这一块不依赖地图**：没有地图时「建战斗」由面板自己禁用并写明原因（判据在 §57.7 之前就有）。
+      只对店家 / 管理员出现（战斗写接口店家专属）。
+    -->
+    <el-card v-if="board && shopMode" class="panel-card" data-testid="board-host-card">
+      <el-tabs data-testid="board-host-tabs">
+        <el-tab-pane label="主持" name="host">
+          <CampaignBattleHostPanel :campaign-id="campaignId" @changed="loadBoard" />
+        </el-tab-pane>
+      </el-tabs>
+    </el-card>
+
     <!-- ---------------- 中间画布 + 右侧行动面板 ---------------- -->
-    <div v-else-if="board" class="board-grid">
+    <div v-if="board && hasMap" class="board-grid">
       <el-card class="canvas-card">
         <template #header>
           <div class="card-head">
@@ -1863,15 +1881,6 @@ const actionLogEmptyText = computed(() => {
               :character-id="campaignActor?.characterId ?? null"
               :character-name="campaignActor?.characterName ?? null"
             />
-          </el-tab-pane>
-
-          <!--
-            批次 52（§57.7 第 2 点）：战斗台独立页已删，主持动作（建战斗 / 加参战者 /
-            结算先手 / 施加增益 / 中途退出 / 结束战斗）并入桌面「主持」区，testid 前缀 board-host-。
-            只对店家 / 管理员出现（战斗写接口店家专属）。
-          -->
-          <el-tab-pane v-if="shopMode" label="主持" name="battle">
-            <CampaignBattleHostPanel :campaign-id="campaignId" @changed="loadBoard" />
           </el-tab-pane>
         </el-tabs>
 
