@@ -955,7 +955,9 @@ class BattleFlowTest extends AbstractApiTest {
         // 在团成员：拉进战役 + 把他的卡放进参战名单（"参战玩家"）
         post("/api/campaigns/" + world.campaignId() + "/members",
                 body("userId", userIdOf(member)), world.token());
-        String memberCard = data(post("/api/characters", body("characterName", "参战玩家的卡"), member))
+        String memberCard = data(post("/api/characters",
+                body("characterName", "参战玩家的卡",
+                        "gender", "M", "raceId", fixtureRaceId()), member))
                 .get("characterId").toString();
         String memberCc = campaignCharacter(world.campaignId(), memberCard, "ACTIVE");
         addParticipant(world.token(), duel.battleId(), memberCc);
@@ -2254,13 +2256,17 @@ class BattleFlowTest extends AbstractApiTest {
     }
 
     private String newNpcCard(String token, String name) {
-        return data(post("/api/npc-characters", body("characterName", name + "_" + suffix), token))
+        return data(post("/api/npc-characters",
+                body("characterName", name + "_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), token))
                 .get("characterId").toString();
     }
 
     /** 建玩家角色卡（批次 31 的自动判定 / 经验用例需要 `CHARACTER_KIND = PLAYER` 的一方）。 */
     private String newPlayerCard(String token, String name) {
-        return data(post("/api/characters", body("characterName", name + "_" + suffix), token))
+        return data(post("/api/characters",
+                body("characterName", name + "_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), token))
                 .get("characterId").toString();
     }
 

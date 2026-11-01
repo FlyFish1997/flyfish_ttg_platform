@@ -30,13 +30,15 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
      *
      * 批次 17（契约 §25.4）起是「身份类 12 + 数值 17」；批次 38（§45.3）再加**派生 3 项**
      * （`attrCap` / `expToNextLevel` / `professionExpToNextLevel`，只读、不落库）。
+     * 批次 63（§4.2）再加 `portraitIsDefault`——两类卡共用同一个视图，所以玩家卡这边也要补。
      * 批次 21（§28.2 / D35）起玩家卡建卡**也能带数值**，
      * 所以数值项不再恒为 `null`——但字段本身**始终在响应形状里**，精确集合的断言仍然有意义：
      * 它守的是「不多出一个来路不明的字段」。给不给数值由 {@link PlayerCharacterNumericFlowTest} 覆盖。
      */
     private static final Set<String> CARD_FIELDS = Set.of(
             "characterId", "userId", "characterKind", "characterName", "gender", "raceId",
-            "professionId", "portraitUrl", "background", "status", "createdAt", "updatedAt",
+            "professionId", "portraitUrl", "portraitIsDefault", "background", "status",
+            "createdAt", "updatedAt",
             "level", "professionLevel", "exp", "professionExp",
             "strength", "constitution", "spirit", "agility", "charm",
             "healthPoint", "maxHealthPoint", "spiritPoint", "maxSpiritPoint",
@@ -79,6 +81,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
 
         ResponseEntity<Map> resp = post("/api/characters", Map.of(
                 "characterName", "想冒充的卡",
+                "gender", "M",
+                "raceId", seedRace(),
                 "userId", userIdOf(other),
                 "characterKind", "NPC"), token);
 
@@ -105,8 +109,11 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
     void tooLongNameIsRejected() {
         String token = newPlayer("long");
 
+        // 补齐必填的 gender / raceId，让这条只可能因为「名字超长」被拒
+        // （否则缺失必填项也会 400，判据就分不清是谁拒的）
         ResponseEntity<Map> resp = post("/api/characters",
-                Map.of("characterName", "名".repeat(201)), token);
+                Map.of("characterName", "名".repeat(201),
+                        "gender", "M", "raceId", seedRace()), token);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
@@ -117,8 +124,10 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
     void unknownRaceIdIsRejected() {
         String token = newPlayer("race");
 
+        // gender 必须给全，否则会先在必填校验上翻成 400，走不到种族存在性这一条
         ResponseEntity<Map> resp = post("/api/characters", Map.of(
                 "characterName", "不存在的种族",
+                "gender", "M",
                 "raceId", "it_missing_race_" + suffix), token);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
@@ -132,9 +141,9 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
         String shop = createShopAndLogin("it_pc_both2_" + suffix);
 
         ResponseEntity<Map> asPlayer = post("/api/characters",
-                Map.of("characterName", "玩家建的卡"), player);
+                Map.of("characterName", "玩家建的卡", "gender", "M", "raceId", seedRace()), player);
         ResponseEntity<Map> asShop = post("/api/characters",
-                Map.of("characterName", "店家建的玩家卡"), shop);
+                Map.of("characterName", "店家建的玩家卡", "gender", "M", "raceId", seedRace()), shop);
 
         assertThat(asPlayer.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(asShop.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -374,7 +383,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
         String otherPlayer = newPlayer("mine2");
         String myPlayerCard = createCard(shop, "店家的玩家卡");
         String myNpcCard = data(post("/api/npc-characters",
-                Map.of("characterName", "店家的NPC_" + suffix), shop)).get("characterId").toString();
+                Map.of("characterName", "店家的NPC_" + suffix,
+                        "gender", "M", "raceId", seedRace()), shop)).get("characterId").toString();
         String otherCard = createCard(otherPlayer, "别人的玩家卡");
 
         List<String> ids = dataList(get("/api/characters/mine", shop)).stream()
@@ -390,7 +400,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
     void npcCardIsInvisibleThroughPlayerEndpoints() {
         String shop = createShopAndLogin("it_pc_npc_" + suffix);
         String npcCardId = data(post("/api/npc-characters",
-                Map.of("characterName", "店家的NPC_" + suffix), shop)).get("characterId").toString();
+                Map.of("characterName", "店家的NPC_" + suffix,
+                        "gender", "M", "raceId", seedRace()), shop)).get("characterId").toString();
 
         ResponseEntity<Map> read = get("/api/characters/" + npcCardId, shop);
         assertThat(read.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
@@ -435,6 +446,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
 
         ResponseEntity<Map> resp = post("/api/characters", Map.of(
                 "characterName", "抄一份别人的",
+                "gender", "M",
+                "raceId", seedRace(),
                 "userId", userIdOf(victim)), token);
 
         assertThat(data(resp).get("userId")).isEqualTo(userIdOf(token));
@@ -453,7 +466,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
 
     private String createCard(String token, String name) {
         ResponseEntity<Map> resp = post("/api/characters",
-                Map.of("characterName", name + "_" + suffix), token);
+                Map.of("characterName", name + "_" + suffix,
+                        "gender", "M", "raceId", seedRace()), token);
         assertThat(resp.getStatusCode()).as("建玩家卡应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         return data(resp).get("characterId").toString();
     }
@@ -483,9 +497,6 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
 
     /** 造一条真实的种族定义——`T_RACE` 没有种子数据，但 `raceId` 必须真实存在。 */
     private String seedRace() {
-        String raceId = "it_race_" + suffix;
-        jdbc.update("insert into public.t_race (race_id, race_name, status) values (?, ?, 'ENABLED')",
-                raceId, "测试种族");
-        return raceId;
+        return fixtureRaceId();
     }
 }

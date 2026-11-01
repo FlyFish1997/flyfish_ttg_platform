@@ -640,6 +640,8 @@ class SchemaInitTest {
                 "剧本ID",
                 "剧本名",
                 "剧本简介",
+                // 批次 63（契约 §2.1）：封面列（列顺序在 scenario_summary 之后、worldview_id 之前）
+                "剧本封面图片地址（可空；为空表示用默认封面，读取时由服务端补默认图地址）",
                 // 批次 35（D31，契约 §42.2）：T_SCENARIO +1 列 worldview_id
                 "挂载的世界观（可空；存世界观的 worldview_id。首次发布时锁死，回退草稿也不解冻）",
                 "创建人（存用户表里的 user_id）",
@@ -2758,6 +2760,8 @@ class SchemaInitTest {
      * 批次 55（契约 §59）：新表 `T_CELL_TYPE_STAMINA` 8 字段 + `T_ITEM.attack_range` / `use_range`
      * 2 列 + `T_SKILL.use_range` 1 列 → 692 + 11 = **703**（表 54 + 1 = **55**；
      * 字典 179 / 接口不变，见 `CellTypeStaminaFlowTest`）。
+     * 批次 63（契约 §2.1 / §3.1）：`T_SCENARIO.cover_url` 1 列 + `T_WORLDVIEW.cover_url` 1 列
+     * → 703 + 2 = **705**（表仍 **55**；字典 179 / 接口 216 不变）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -2767,7 +2771,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(703);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(705);
     }
 
     /**
@@ -2861,6 +2865,41 @@ class SchemaInitTest {
                 String.class))
                 .as("该索引建在 creator_id 上")
                 .containsExactly("CREATOR_ID");
+    }
+
+    /**
+     * 批次 63（契约 §2.1 / §3.1）：`T_SCENARIO` 与 `T_WORLDVIEW` 各加一列封面地址 `cover_url`
+     * （字符型 500、**可空**），两列的中文说明逐字落库。
+     *
+     * **可空是语义的一部分，不是偷懒**：契约 §1.3 的 `DefaultAssets` 在**读侧**把空白补成默认图地址，
+     * 表里存的永远是「用户填了什么」（§4.3 同一条纪律：不写默认值，否则以后改默认图历史数据不跟着变）。
+     * 所以这条只验两件事：列形态是 `varchar(500)` 且可空；注释是设计源 `desc` 原文。
+     *
+     * 为什么 `T_WORLDVIEW` 的逐列注释清单也写在这里：批次 35 落地时只给了 `T_SCENARIO` 与
+     * `T_CHAPTER` 的清单（{@link #scenarioAndChapterChineseCommentsLandedVerbatim}），
+     * `T_WORLDVIEW` 一直**没有**逐列注释 owner——本批既然动了这张表的列，就把整张表的清单一次补齐，
+     * 免得这张表继续裸奔（否则「`cover_url` 注释对不对」根本没有判据）。
+     */
+    @Test
+    void batch63ScenarioAndWorldviewCoverUrlColumnsAndCommentsLanded() {
+        assertVarcharColumn("T_SCENARIO", "COVER_URL", 500);
+        assertVarcharColumn("T_WORLDVIEW", "COVER_URL", 500);
+
+        // T_SCENARIO 的整表清单归 #scenarioAndChapterChineseCommentsLandedVerbatim（批次 63 已插入 cover_url），
+        // 这里只钉 T_WORLDVIEW——它此前没有 owner。列顺序 = 设计源顺序（cover_url 在 worldview_content 之后）。
+        assertThat(columnRemarks("T_WORLDVIEW")).containsExactly(
+                "世界观ID",
+                "世界观标题",
+                "世界观正文（纯文本，允许 Markdown；上限 20000 字符）",
+                // 批次 63（契约 §3.1）：封面列（列顺序在 worldview_content 之后、creator_id 之前）
+                "世界观封面图片地址（可空；为空表示用默认封面，读取时由服务端补默认图地址）",
+                "创建者（存用户表里的 user_id；转让后改这一列）",
+                "状态：启用 / 停用（取字典 WORLDVIEW_STATUS；停用后已挂剧本继续可用、不能新挂）",
+                "创建时间",
+                "最后修改时间（同时是快照里的「版本时间」）",
+                "备用字段1（用途待定）",
+                "备用字段2（用途待定）",
+                "备用字段3（用途待定）");
     }
 
     /**

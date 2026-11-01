@@ -180,6 +180,7 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
 
         ResponseEntity<Map> created = post("/api/npc-characters", Map.of(
                 "characterName", "引用演示定义的 NPC-" + suffix,
+                "gender", "M",
                 "raceId", raceId,
                 "professionId", professionId), shop);
         assertThat(created.getStatusCode()).as("引用演示种族 / 职业建卡应当成功")

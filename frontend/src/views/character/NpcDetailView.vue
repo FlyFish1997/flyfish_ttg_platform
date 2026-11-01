@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { npcApi, professionApi, raceApi, aiApi } from '../../api/endpoints'
+import { npcApi, professionApi, raceApi, aiApi, assetDefaults } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
@@ -10,6 +10,7 @@ import CharacterAbilitiesPanel from '../../components/character/CharacterAbiliti
 import CharacterEffectiveAttrs from '../../components/character/CharacterEffectiveAttrs.vue'
 import PositionDialog from '../../components/position/PositionDialog.vue'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
+import ImageUploadField from '../../components/common/ImageUploadField.vue'
 import type { CharacterShareView, NpcCharacterView, ProfessionView, RaceView } from '../../api/types'
 import { attrWithCap, expProgressText, hasProfession, numText, professionExpProgressText } from './progressDisplay'
 
@@ -137,8 +138,35 @@ const form = reactive({
   gender: '',
   raceId: '',
   professionId: '',
+  /**
+   * **自定义**立绘 URL（批次 63 / 契约 §4.2 / §4.3），空串 = 用默认立绘。
+   *
+   * 注意它**不是** `detail.portraitUrl`：那个是**生效值**（后端补好默认图，永不为空）。
+   * 把生效值塞进表单会让"用户从没传过立绘"变成"用户传了默认图地址"，
+   * 保存一次就把它固化成自定义值——以后换默认图，这张卡不会跟着变（违反 §4.3）。
+   * 所以回填用 {@link customPortraitOf}。
+   */
   portraitUrl: '',
   background: ''
+})
+
+/**
+ * 从视图取**自定义**立绘（批次 63）：`portraitIsDefault = true` → 空串（用户没填）；
+ * 否则就是用户填的那个地址。这是表单回填的唯一读法。
+ */
+function customPortraitOf(c: NpcCharacterView): string {
+  return c.portraitIsDefault ? '' : (c.portraitUrl ?? '')
+}
+
+/** 立绘控件的默认图：这张卡**当前生效**的那张（后端已按种族 × 性别选好）。 */
+const defaultPortraitUrl = computed(() => detail.value?.portraitUrl ?? assetDefaults.portraitGeneric)
+
+/** 立绘控件的当前值（`v-model:custom-value` 双向绑定到表单字段）。 */
+const customPortrait = computed({
+  get: () => form.portraitUrl,
+  set: (value: string) => {
+    form.portraitUrl = value
+  }
 })
 
 const genderItems = computed(() => dict.items('GENDER'))
@@ -217,7 +245,8 @@ function fill(c: NpcCharacterView): void {
   form.gender = c.gender ?? ''
   form.raceId = c.raceId ?? ''
   form.professionId = c.professionId ?? ''
-  form.portraitUrl = c.portraitUrl ?? ''
+  // 批次 63（§4.3）：回填的是**自定义**值（默认立绘 → 空串），见 customPortraitOf 的注释
+  form.portraitUrl = customPortraitOf(c)
   form.background = c.background ?? ''
 }
 
@@ -425,13 +454,17 @@ async function save(): Promise<void> {
       patch.professionId = professionId
     }
   }
+  /**
+   * 立绘（批次 63 / 契约 §4.1 / §4.2）：这里**不同于**其它字段。
+   *
+   * 别的字段是「只改非空项」——清空没有口径，所以清空只提示不保存。
+   * 立绘不一样：后端把 `portraitUrl` 传**空串**定义为「清空自定义、回到默认立绘」
+   * （`DefaultAssets.portraitUrl` 里"非空白才用自定义值"的直接推论）。
+   * 所以这里清空要**真的发空串**，否则「使用默认图」按钮在详情页等于没功能。
+   */
   const portraitUrl = form.portraitUrl.trim()
-  if (portraitUrl !== (c.portraitUrl ?? '')) {
-    if (portraitUrl === '') {
-      cleared.push('立绘地址')
-    } else {
-      patch.portraitUrl = portraitUrl
-    }
+  if (portraitUrl !== customPortraitOf(c)) {
+    patch.portraitUrl = portraitUrl
   }
   const background = form.background.trim()
   if (background !== (c.background ?? '')) {
@@ -561,6 +594,31 @@ onMounted(() => {
       <el-empty v-else-if="!detail && !loading" description="没有读到角色卡（可能不存在或不是你的）" />
 
       <template v-else-if="detail">
+        <!--
+          立绘大图（批次 63 · 契约 §6.2）：`portraitUrl` 是生效值（后端补好默认立绘），直接画；
+          `portraitIsDefault` 为真时给「默认立绘」标签，让店家知道这卡还没专属立绘。
+          `el-image` + `preview-src-list` 支持点开看原尺寸（立绘 512×512）。
+        -->
+        <div class="portrait-head" data-testid="npc-detail-portrait-wrap">
+          <el-image
+            :src="detail.portraitUrl"
+            :preview-src-list="[detail.portraitUrl]"
+            :preview-teleported="true"
+            fit="cover"
+            class="portrait-large"
+            data-testid="npc-detail-portrait"
+          />
+          <el-tag
+            v-if="detail.portraitIsDefault"
+            size="small"
+            type="info"
+            effect="plain"
+            data-testid="npc-detail-portrait-default"
+          >
+            默认立绘
+          </el-tag>
+        </div>
+
         <el-descriptions :column="2" border class="meta">
           <el-descriptions-item label="角色ID">{{ detail?.characterId }}</el-descriptions-item>
           <el-descriptions-item label="卡主(userId)">{{ detail?.userId }}</el-descriptions-item>
@@ -726,8 +784,22 @@ onMounted(() => {
               data-testid="npc-detail-profession-id"
             />
           </el-form-item>
-          <el-form-item label="立绘地址">
-            <el-input v-model="form.portraitUrl" maxlength="500" />
+          <!--
+            批次 63（§6.1 / §6.2）：立绘控件替换掉原来那个「图片 URL」输入框。
+            默认图显示这张卡当前生效的那张（`defaultPortraitUrl`），所以"取消自定义"时
+            缩略图不会突然跳到兜底图——看到的就是它将会变成的样子。
+            改卡这里「使用默认图」发的是**空串**（后端语义：清空自定义 = 回到默认），
+            与其它字段「清空不发」的规则不同，见 save() 里的注释。
+          -->
+          <el-form-item label="立绘">
+            <ImageUploadField
+              v-model:custom-value="customPortrait"
+              :default-url="defaultPortraitUrl"
+              label="角色立绘"
+              aspect="portrait"
+              :disabled="saving"
+              scope="npc-detail-portrait-upload"
+            />
           </el-form-item>
           <el-form-item label="角色介绍">
             <el-input v-model="form.background" type="textarea" :rows="4" maxlength="2000" show-word-limit />
@@ -960,6 +1032,20 @@ onMounted(() => {
 }
 .meta {
   margin-bottom: 16px;
+}
+/* 立绘大图（批次 63）：128px 正方形，跟棋盘上的 1:1 立绘同比例 */
+.portrait-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.portrait-large {
+  width: 128px;
+  height: 128px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
 }
 .effective-block {
   margin-bottom: 16px;

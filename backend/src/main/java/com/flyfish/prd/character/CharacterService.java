@@ -6,6 +6,8 @@ import com.flyfish.prd.common.ReferenceValidator;
 import com.flyfish.prd.position.CharacterStaminaStore;
 import com.flyfish.prd.race.RaceAttrService;
 import com.flyfish.prd.race.RaceAttrs;
+import com.flyfish.prd.race.RaceEntity;
+import com.flyfish.prd.race.RaceRepository;
 import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.user.UserEntity;
 import com.flyfish.prd.user.UserService;
@@ -84,6 +86,14 @@ public class CharacterService {
      * `CharacterStaminaStore`，不在这里再写一份公式（也不新增第二份体力 SQL）。
      */
     private final CharacterStaminaStore staminaStore;
+    /**
+     * 种族定义（批次 63，契约 §4.2）：视图里的**默认立绘**要按「种族名 × 性别」挑图，
+     * 而卡上只存 `raceId`。这里只做**一个按主键的读**（{@link #raceNameOf}），
+     * 不复用 `ReferenceValidator`：那个类只回答"存不存在"，取不到名字。
+     *
+     * 依赖方向 character → race 与既有的 {@link RaceAttrService} 同向，没有环。
+     */
+    private final RaceRepository raceRepository;
 
     public CharacterService(CharacterRepository repository,
                             UserService userService,
@@ -91,7 +101,8 @@ public class CharacterService {
                             RaceAttrService raceAttrService,
                             CharacterShareRepository shareRepository,
                             CharacterProgressService progressService,
-                            CharacterStaminaStore staminaStore) {
+                            CharacterStaminaStore staminaStore,
+                            RaceRepository raceRepository) {
         this.repository = repository;
         this.userService = userService;
         this.referenceValidator = referenceValidator;
@@ -99,6 +110,7 @@ public class CharacterService {
         this.shareRepository = shareRepository;
         this.progressService = progressService;
         this.staminaStore = staminaStore;
+        this.raceRepository = raceRepository;
     }
 
     /**
@@ -114,9 +126,40 @@ public class CharacterService {
     public CharacterDtos.NpcCharacterView viewOf(CharacterEntity character) {
         CharacterStaminaStore.Stamina stamina = derivedStaminaOrNull(character);
         return CharacterDtos.NpcCharacterView.of(
-                character, progressService.professionExpToNextLevel(character),
+                character, raceNameOf(character),
+                progressService.professionExpToNextLevel(character),
                 stamina == null ? null : stamina.current(),
                 stamina == null ? null : stamina.cap());
+    }
+
+    /**
+     * 视图用的**种族名**（批次 63，契约 §4.2）：默认立绘按「种族名 × 性别」挑图，
+     * 而文件名里那三个 key（`human` / `elf` / `dwarf`）只能由名字映射出来——
+     * `raceId` 是随机 32 位，拿它拼路径永远命中不了任何一张图。
+     *
+     * 三个刻意的选择：
+     * <ul>
+     *   <li><b>用 {@code findById} 而不是"按状态过滤"</b>：种族可能已经停用，但卡还挂在上头。
+     *       停用不改变"这张卡是什么种族"，所以这里不过滤状态（Lead 已确认该方法是自带的
+     *       `JpaRepository#findById`）。</li>
+     *   <li><b>查不到就返回 {@code null}</b>，不抛：种族行缺失是数据卫生问题，
+     *       视图因此落兜底立绘就够了；为此让"看自己的卡"直接报错是拿不到任何好处的一侧。</li>
+     *   <li><b>只在装配视图这一处查</b>：DTO 保持纯形状（它不碰数据库），且这一个入口本来
+     *       就是所有返回 {@code NpcCharacterView} 的端点的唯一必经之路。</li>
+     * </ul>
+     *
+     * ⚠️ 已知的成本：列表接口是「每张卡一次按主键查询」。这与本类既有的
+     * {@code derivedStaminaOrNull} / {@code professionExpToNextLevel}（同样逐卡读库）
+     * 是同一种既有做法，不为本批单独引入批量读口；要批量化应统一在角色模块里做，属后续批次。
+     */
+    private String raceNameOf(CharacterEntity character) {
+        String raceId = character.getRaceId();
+        if (raceId == null || raceId.isBlank()) {
+            return null;
+        }
+        return raceRepository.findById(raceId)
+                .map(RaceEntity::getRaceName)
+                .orElse(null);
     }
 
     /**

@@ -3,10 +3,12 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError } from '../../api/client'
-import { chapterApi, scenarioApi, shareApi, worldviewApi } from '../../api/endpoints'
+import { chapterApi, scenarioApi, shareApi, worldviewApi, assetDefaults } from '../../api/endpoints'
 import type { ChapterSummary, ScenarioView, ScenarioWorldviewView, ShareView, WorldviewView } from '../../api/types'
 import { dict } from '../../stores/dict'
+import { auth } from '../../stores/auth'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
+import ImageUploadField from '../../components/common/ImageUploadField.vue'
 
 /**
  * 剧本详情：剧本信息 + 章节列表 + 章节正文 + 状态流转 + 分享授权。
@@ -76,6 +78,66 @@ const wvPick = ref<string | null>(null)
 
 const contentLength = computed(() => chapterForm.chapterContent.length)
 const contentTooLong = computed(() => contentLength.value > 20000)
+
+// ---- 封面（批次 63 · 契约 §2.2 / §6.2）----
+
+/**
+ * 封面面板是否可编辑：**只有作者**（后端 `40302` 的判据就是"非作者"）。
+ *
+ * 用什么判"我是作者"：详情响应里有 `creatorId`，当前登录用户来自 auth store。
+ * 不拿「有没有报错」猜——那会让只读用户也看到一个注定失败的上传按钮。
+ */
+const coverEditable = computed(() => {
+  const s = scenario.value
+  if (!s) {
+    return false
+  }
+  return !!auth.state.user && auth.state.user.userId === s.creatorId
+})
+
+/** 自定义封面（空串 = 用默认封面）。与 `scenario.coverUrl`（生效值）**不是**一回事。 */
+const coverCustom = ref('')
+const coverSaving = ref(false)
+/** 封面区单独的错误位（40302 / 40000 都落这里，不刷整页横幅）。 */
+const coverError = ref('')
+
+/** 这张剧本**当前**生效的封面（自定义或默认图），控件里当兜底图用。 */
+const coverEffective = computed(() => scenario.value?.coverUrl ?? assetDefaults.scenarioCover)
+
+/**
+ * 从视图取**自定义**封面（批次 63 / §2.2）：`coverIsDefault = true` → 空串。
+ *
+ * 回填不能直接用 `coverUrl`：那是生效值（服务端补的默认图），塞进表单再保存一次
+ * 就会把默认图固化成自定义封面，以后换默认图历史剧本不跟着变。
+ */
+function customCoverOf(s: ScenarioView): string {
+  return s.coverIsDefault ? '' : (s.coverUrl ?? '')
+}
+
+/** 保存封面（`PUT /api/scenarios/{id}` 只带 `coverUrl`：其它字段不动）。 */
+async function saveCover(): Promise<void> {
+  const s = scenario.value
+  if (!s) {
+    return
+  }
+  const next = coverCustom.value.trim()
+  if (next === customCoverOf(s)) {
+    ElMessage.info('封面没有改动')
+    return
+  }
+  coverSaving.value = true
+  coverError.value = ''
+  try {
+    // 空串 = 清空自定义、回到默认图（后端 §2.2 的 `coverUrl` 语义：`null` 才是「不改」）
+    scenario.value = await scenarioApi.update(s.scenarioId, { coverUrl: next })
+    coverCustom.value = customCoverOf(scenario.value)
+    ElMessage.success(next ? '封面已更新' : '已恢复默认封面')
+  } catch (e) {
+    coverError.value = errText(e)
+  } finally {
+    coverSaving.value = false
+  }
+}
 
 /** 当前挂载的世界观 ID（以剧本详情为准；`NONE` 时为 null）。 */
 const mountedWorldviewId = computed(() => scenario.value?.worldviewId ?? null)
@@ -193,6 +255,9 @@ async function loadScenario(): Promise<void> {
   errorText.value = ''
   try {
     scenario.value = await scenarioApi.get(props.scenarioId)
+    // 批次 63（§2.2）：封面区的表单值从**自定义**值回填（默认封面 → 空串）
+    coverCustom.value = customCoverOf(scenario.value)
+    coverError.value = ''
     await loadChapters()
     await loadShares()
     await loadWorldview()
@@ -596,6 +661,32 @@ watch(
       />
 
       <el-descriptions v-if="scenario" v-loading="loading" :column="2" border>
+        <!--
+          批次 63（契约 §2.2 / §6.2）：详情页顶部放大图。
+          `coverUrl` 是生效值（后端补好默认封面），直接画；`coverIsDefault` 为真给「默认封面」标签。
+          `el-image` + `preview-src-list` 让封面能点开看 768×512 原图。
+        -->
+        <el-descriptions-item label="封面" :span="2">
+          <div class="cover-head" data-testid="scenario-detail-cover-wrap">
+            <el-image
+              :src="scenario.coverUrl"
+              :preview-src-list="[scenario.coverUrl]"
+              :preview-teleported="true"
+              fit="cover"
+              class="cover-large"
+              data-testid="scenario-detail-cover"
+            />
+            <el-tag
+              v-if="scenario.coverIsDefault"
+              size="small"
+              type="info"
+              effect="plain"
+              data-testid="scenario-detail-cover-default"
+            >
+              默认封面
+            </el-tag>
+          </div>
+        </el-descriptions-item>
         <el-descriptions-item label="剧本名称">{{ scenario?.scenarioName }}</el-descriptions-item>
         <el-descriptions-item label="状态">
           <el-tag :type="statusTag(scenario?.status ?? '')">{{ statusLabel(scenario?.status) }}</el-tag>
@@ -613,6 +704,45 @@ watch(
         v-else-if="!loading"
         description="剧本不存在，或者你没有权限查看（未发布的剧本只有作者能看到）。"
       />
+    </el-card>
+
+    <!--
+      封面编辑（批次 63 · 契约 §2.2 / §6.2「编辑时可换」）：只给作者。
+      为什么单独一张卡而不是塞进上面的 `el-descriptions`：`descriptions` 是只读展示，
+      把上传控件放进去会让"只读区"出现可写入口，视觉上容易误判整页都可编辑。
+      保存走的仍是 `PUT /api/scenarios/{id}`（只带 `coverUrl`，其它字段不动）。
+    -->
+    <el-card v-if="scenario && coverEditable" class="section" data-testid="scenario-cover-card">
+      <template #header>
+        <div class="card-header">
+          <span>剧本封面</span>
+          <div class="actions">
+            <el-button :loading="coverSaving" data-testid="scenario-cover-save" @click="saveCover">保存封面</el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-alert
+        v-if="coverError"
+        data-testid="scenario-cover-error"
+        :title="coverError"
+        type="warning"
+        :closable="false"
+        class="alert"
+      />
+
+      <ImageUploadField
+        v-model:custom-value="coverCustom"
+        :default-url="coverEffective"
+        label="剧本封面"
+        aspect="cover"
+        :disabled="coverSaving"
+        scope="scenario-detail-cover-upload"
+      />
+      <el-text size="small" type="info" class="hint">
+        不传 = 用默认封面；「使用默认图」会把自定义封面清掉（服务端读侧补默认图地址）。
+        已发布 / 已归档的剧本同样可以换封面——封面不属于世界观快照，不受冻结影响。
+      </el-text>
     </el-card>
 
     <!-- 世界观（批次 35 · §42.3 / §42.6 / D31）
@@ -1006,5 +1136,18 @@ watch(
 .hint {
   display: block;
   margin-top: 8px;
+}
+/* 封面大图（批次 63）：3:2，与生成的 768×512 默认封面同比例 */
+.cover-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+.cover-large {
+  width: 240px;
+  height: 160px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
 }
 </style>

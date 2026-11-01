@@ -2,11 +2,13 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { npcApi, professionApi, raceApi, raceAttrApi } from '../../api/endpoints'
+import type { FormInstance, FormRules } from 'element-plus'
+import { npcApi, professionApi, raceApi, raceAttrApi, assetDefaults } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import PositionDialog from '../../components/position/PositionDialog.vue'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
+import ImageUploadField from '../../components/common/ImageUploadField.vue'
 import type {
   CopyableNpcView,
   NpcCharacterCreateRequest,
@@ -192,6 +194,32 @@ const form = reactive<NpcCreateForm>({
 })
 
 const genderItems = computed(() => dict.items('GENDER'))
+
+/**
+ * 建卡表单的校验规则（批次 63 · 契约 §4.1）：**种族**与**性别**改必填。
+ *
+ * 为什么用 `rules` 而不是只靠 `submit()` 里那两句拦：契约要求「`rules` 加 `required`」，
+ * 而且 `el-form` 的 `required` 会在标签上画出红点、失焦时即时报错——用户不用点「创建」
+ * 才知道漏了一项。`submit()` 里那两句是**兜底**（`el-form` 的 `validate()` 可能被绕过），
+ * 两处同源同文案，不冲突。
+ *
+ * 只给**建卡**加规则：改卡（`NpcDetailView`）按契约 §4.1 末句仍是「只改非空项」，不加必填。
+ */
+const createRules: FormRules = {
+  characterName: [{ required: true, message: '请填写角色名', trigger: 'blur' }],
+  raceId: [{ required: true, message: '请选择种族', trigger: 'change' }],
+  gender: [{ required: true, message: '请选择性别', trigger: 'change' }]
+}
+
+const createFormRef = ref<FormInstance | null>(null)
+
+/**
+ * 立绘控件的兜底图（批次 63 / 契约 §1.3 的 `portrait-generic.png`）。
+ *
+ * 只做「还没选种族 / 性别时控件里显示什么」用；服务端读侧的「种族 × 性别 → 默认立绘」
+ * 映射前端**不复刻**（§1.3「唯一实现」）。
+ */
+const DEFAULT_PORTRAIT_URL = assetDefaults.portraitGeneric
 const raceById = computed(() => {
   const m = new Map<string, RaceAttrView>()
   for (const r of raceAttrs.value) {
@@ -308,6 +336,8 @@ function openCreate(): void {
   form.level = undefined
   form.attrs = emptyAttrs()
   dialogVisible.value = true
+  // 清掉上一次留下的红字（弹窗是复用的，`clearValidate` 只清提示、不动值）
+  void createFormRef.value?.clearValidate()
 }
 
 async function load(): Promise<void> {
@@ -374,8 +404,10 @@ function buildPayload(): NpcCharacterCreateRequest {
   const payload: NpcCharacterCreateRequest = {
     // 空串一律不传：后端把「不传」当"不引用"，把空串当字段值，两者不是一回事
     characterName: form.characterName.trim(),
-    gender: form.gender || undefined,
-    raceId: form.raceId.trim() || undefined,
+    // 批次 63（契约 §4.1）：`gender` 与 `raceId` 变成**必填**，所以这里不再有 `|| undefined`
+    // 兜底——提交前 `submit()` 已经拦过空白，走到这里的都是真值（默认立绘按两者选图，缺一不可）。
+    gender: form.gender.trim(),
+    raceId: form.raceId.trim(),
     professionId: form.professionId.trim() || undefined,
     portraitUrl: form.portraitUrl.trim() || undefined,
     background: form.background.trim() || undefined
@@ -398,6 +430,20 @@ function buildPayload(): NpcCharacterCreateRequest {
 async function submit(): Promise<void> {
   if (!form.characterName.trim()) {
     ElMessage.warning('角色名必填')
+    return
+  }
+  /**
+   * 批次 63（契约 §4.1）：种族 / 性别改成**必填**，所以先本地拦一次。
+   *
+   * 为什么文案是「请选择种族」而不是「种族不能为空」：这两个字段在下拉里选，
+   * 「请选择」才是用户能照做的动作；`rules` 上的 `required` 也用的同一句（见模板）。
+   */
+  if (!form.raceId.trim()) {
+    ElMessage.warning('请选择种族')
+    return
+  }
+  if (!form.gender.trim()) {
+    ElMessage.warning('请选择性别')
     return
   }
   // 先本地拦一次（§25.8 第 2 条）：报文与后端同码，服务端仍兜底
@@ -472,6 +518,30 @@ onMounted(() => {
       <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
 
       <el-table v-loading="loading" :data="list" border>
+        <!--
+          批次 63（契约 §6.2）：立绘缩略图。`portraitUrl` 是**生效值**（后端补好默认立绘），
+          所以这里直接画、不自己判断"没填就画兜底图"。
+          `portraitIsDefault = true` 时挂一个「默认」小角标（契约里是可选项，这里做上：
+          店家一眼能看出"这卡还没专属立绘"，不用点进去才发现）。
+          `el-image` 带 `preview-src-list` = 点开看大图（立绘 512×512，列表里 44px 太小）。
+        -->
+        <el-table-column label="立绘" width="76">
+          <template #default="{ row }">
+            <div class="portrait-cell">
+              <el-image
+                :src="row.portraitUrl"
+                :preview-src-list="[row.portraitUrl]"
+                :preview-teleported="true"
+                fit="cover"
+                class="portrait-thumb"
+                data-testid="npc-row-portrait"
+              />
+              <el-tag v-if="row.portraitIsDefault" size="small" type="info" effect="plain" class="portrait-badge">
+                默认
+              </el-tag>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column prop="characterName" label="角色名" min-width="160">
           <template #default="{ row }">
             <el-button link type="primary" @click="router.push(`/npc-characters/${row.characterId}`)">
@@ -524,12 +594,18 @@ onMounted(() => {
     </el-card>
 
     <el-dialog v-model="dialogVisible" title="新建 NPC 角色卡" width="680px">
-      <el-form label-width="96px">
-        <el-form-item label="角色名" required>
+      <el-form ref="createFormRef" :model="form" :rules="createRules" label-width="96px">
+        <el-form-item label="角色名" prop="characterName" required>
           <el-input v-model="form.characterName" maxlength="200" show-word-limit placeholder="角色名（必填）" />
         </el-form-item>
-        <el-form-item label="性别">
-          <el-select v-model="form.gender" clearable placeholder="取字典 GENDER" class="w240">
+        <!-- 批次 63（契约 §4.1）：性别 **必填**（默认立绘按种族 × 性别选图，缺了只能走兜底图） -->
+        <el-form-item label="性别" prop="gender" required>
+          <el-select
+            v-model="form.gender"
+            placeholder="必须选择（取字典 GENDER）"
+            class="w240"
+            data-testid="npc-gender-select"
+          >
             <el-option
               v-for="item in genderItems"
               :key="item.itemCode"
@@ -539,17 +615,17 @@ onMounted(() => {
           </el-select>
         </el-form-item>
         <!--
-          种族 / 职业：**启用项下拉**（批次 20 · 契约 §27.6）。选项显示名称、值用 ID，可清空。
+          种族 / 职业：**启用项下拉**（批次 20 · 契约 §27.6）。选项显示名称、值用 ID。
           两个列表默认只返回启用项（§27.1）；**加载失败时降级为手填 ID**——建卡不能被列表接口挡住。
+          批次 63（契约 §4.1）：种族改为**必填**（默认立绘按种族选图）；职业仍可选、可清空。
         -->
-        <el-form-item label="种族">
+        <el-form-item label="种族" prop="raceId" required>
           <el-select
             v-if="!raceDefsError"
             v-model="form.raceId"
-            clearable
             filterable
             :loading="defsLoading"
-            placeholder="选启用中的种族（可清空）"
+            placeholder="必须选择一个启用中的种族"
             class="w240"
             data-testid="npc-race-select"
           >
@@ -634,8 +710,22 @@ onMounted(() => {
           </div>
         </el-form-item>
 
-        <el-form-item label="立绘地址">
-          <el-input v-model="form.portraitUrl" maxlength="500" placeholder="图片 URL，可留空" />
+        <!--
+          批次 63（契约 §6.1 / §6.2）：立绘控件替换掉原来那个「图片 URL」输入框。
+          左边缩略图显示 `customValue || defaultUrl`；默认图地址来自契约 §1.3 的 `portrait-generic.png`
+          （这里给的是**兜底图**：种族 / 性别选好之后服务端按「种族 × 性别」选图，
+          表单里没有那个映射表的第二份拷贝——建卡前还不知道最终会选中哪张）。
+          不填 = 用默认立绘，所以 `customValue` 保持空串即可，不需要额外的开关。
+        -->
+        <el-form-item label="立绘">
+          <ImageUploadField
+            v-model:custom-value="form.portraitUrl"
+            :default-url="DEFAULT_PORTRAIT_URL"
+            label="角色立绘"
+            aspect="portrait"
+            :disabled="saving"
+            scope="npc-portrait"
+          />
         </el-form-item>
         <el-form-item label="角色介绍">
           <el-input
@@ -811,5 +901,24 @@ onMounted(() => {
 }
 .race-note {
   display: block;
+}
+/* 立绘缩略图（批次 63）：正方形 44px + 「默认」角标 */
+.portrait-cell {
+  position: relative;
+  width: 44px;
+  height: 44px;
+}
+.portrait-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+}
+.portrait-badge {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  transform: scale(0.72);
+  transform-origin: left bottom;
 }
 </style>

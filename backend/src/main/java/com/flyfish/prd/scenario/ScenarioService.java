@@ -69,9 +69,26 @@ public class ScenarioService {
      *
      * 挂载规则同 §42.4.2，但「剧本归属 / 已冻结」对刚创建的剧本不适用，所以只剩三档：
      * 世界观存在（`40425`）→ 启用（`40939`）→ 创建者或有效授权（`40306`）。
+     *
+     * ⚠️ 批次 63（契约 §2.2）起这是**保留的旧重载**：封面走 5 参那个。留着它是因为
+     * 调用点很多（`DemoDataSeeder` 两处、剧本侧世界观的测试与将来的脚本），
+     * 而「不传封面」与「传 null 封面」是同一件事，没必要逼所有调用方改签名。
      */
     @Transactional
     public ScenarioEntity create(String name, String summary, String creatorId, String worldviewId) {
+        return create(name, summary, creatorId, worldviewId, null);
+    }
+
+    /**
+     * 建剧本的**完整入口**（批次 63，契约 §2.2 新增 `coverUrl`）。
+     *
+     * `coverUrl` 为 `null` / 空白 = 用默认封面——**不在这里补默认图地址**：
+     * 列里只存「用户填了什么」，生效值由读侧 `DefaultAssets` 换算（契约 §4.3 同一条道理，
+     * §2.1 的列注释也写明「读取时由服务端补默认图地址」）。
+     */
+    @Transactional
+    public ScenarioEntity create(String name, String summary, String creatorId,
+                                 String worldviewId, String coverUrl) {
         // 引用存在性：创建人必须是真实用户（校验第 8 条）
         userService.requireById(creatorId);
 
@@ -84,6 +101,7 @@ public class ScenarioService {
         scenario.setScenarioName(name);
         scenario.setScenarioSummary(summary);
         scenario.setWorldviewId(worldviewId);
+        scenario.setCoverUrl(coverUrl);
         scenario.setCreatorId(creatorId);
         scenario.setStatus(ContentStatuses.SCENARIO_DRAFT);
         LocalDateTime now = LocalDateTime.now();
@@ -136,12 +154,28 @@ public class ScenarioService {
 
     @Transactional
     public ScenarioEntity update(String scenarioId, String userId, String name, String summary) {
+        return update(scenarioId, userId, name, summary, null);
+    }
+
+    /**
+     * 改剧本（批次 63，契约 §2.2 新增 `coverUrl`）。
+     *
+     * 封面口径：**`null` = 不改**（与改卡「只改非空项」同一条习惯）；传空串是**有意义的业务值**——
+     * 「清掉自定义封面、回到默认图」，所以这里**不**把空串当"没传"折掉。
+     * 与 `summary` 一样直接落列：那一列存的是用户填了什么，生效值仍由读侧换算。
+     */
+    @Transactional
+    public ScenarioEntity update(String scenarioId, String userId, String name, String summary,
+                                 String coverUrl) {
         ScenarioEntity scenario = requireOwnedBy(scenarioId, userId);
         if (name != null && !name.isBlank()) {
             scenario.setScenarioName(name);
         }
         if (summary != null) {
             scenario.setScenarioSummary(summary);
+        }
+        if (coverUrl != null) {
+            scenario.setCoverUrl(coverUrl);
         }
         scenario.setUpdatedAt(LocalDateTime.now());
         return scenario;

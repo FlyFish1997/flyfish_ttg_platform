@@ -1,5 +1,6 @@
 package com.flyfish.prd.battle;
 
+import com.flyfish.prd.asset.DefaultAssets;
 import com.flyfish.prd.characterability.CharacterAbilityService;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
@@ -266,10 +267,15 @@ public class CampaignBoardService {
                         + " c.level, c.profession_id, p.profession_name, c.profession_level,"
                         + " c.exp, c.profession_exp, c.health_point, c.max_health_point,"
                         + " c.spirit_point, c.max_spirit_point, c.profession_point, c.mind_point,"
+                        + " c.portrait_url, c.gender, r.race_name,"
                         + " u.nickname as owner_nickname"
                         + " from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " left join public.t_profession p on p.profession_id = c.profession_id"
+                        // 批次 63（契约 §5）：默认立绘按「种族名 × 性别」挑图，所以种族名要在**这一次查询**里
+                        // 带出来。刻意不逐行回调角色服务：那会变成「角色数 × 1」次额外查询（N+1）。
+                        // 种族可能已停用，`left join` 不过滤状态——停用不改变"这张卡是什么种族"。
+                        + " left join public.t_race r on r.race_id = c.race_id"
                         + " left join public.t_user u on u.user_id = c.user_id"
                         + " where cc.campaign_id = ? and cc.status = ?"
                         + " order by cc.created_at, cc.campaign_character_id",
@@ -288,7 +294,8 @@ public class CampaignBoardService {
                         rs.getObject("spirit_point", Integer.class),
                         rs.getObject("max_spirit_point", Integer.class),
                         rs.getObject("profession_point", Integer.class),
-                        rs.getObject("mind_point", Integer.class)),
+                        rs.getObject("mind_point", Integer.class),
+                        rs.getString("portrait_url"), rs.getString("gender"), rs.getString("race_name")),
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE);
         if (rows.isEmpty()) {
             return List.of();
@@ -301,7 +308,11 @@ public class CampaignBoardService {
                     characterAbilityService.abilityRowsOf(row.characterId());
             views.add(new CampaignBoardDtos.CharacterView(
                     row.campaignCharacterId(), row.characterId(), row.characterName(),
-                    row.characterKind(), row.ownerUserId(), row.combatStatus(), row.status(),
+                    row.characterKind(),
+                    // 立绘生效值：与 NpcCharacterView 同一个解析实现（契约 §1.3 的唯一实现）
+                    DefaultAssets.portraitUrl(row.raceName(), row.gender(), row.portraitUrl()),
+                    DefaultAssets.isDefaultPortrait(row.portraitUrl()),
+                    row.ownerUserId(), row.combatStatus(), row.status(),
                     row.turnOrder(),
                     position == null ? null : position.rowNo(),
                     position == null ? null : position.colNo(),
@@ -359,11 +370,14 @@ public class CampaignBoardService {
     private List<CampaignBoardDtos.BoardParticipantView> participantsOf(String battleId, String mapId) {
         List<ParticipantRow> rows = jdbc.query(
                 "select p.participant_id, p.campaign_character_id, p.initiative_order, p.participant_status,"
-                        + " cc.character_id, cc.combat_status, c.character_name, c.character_kind, c.user_id"
+                        + " cc.character_id, cc.combat_status, c.character_name, c.character_kind, c.user_id,"
+                        + " c.portrait_url, c.gender, r.race_name"
                         + " from public.t_battle_participant p"
                         + " left join public.t_campaign_character cc"
                         + "   on cc.campaign_character_id = p.campaign_character_id"
                         + " left join public.t_character c on c.character_id = cc.character_id"
+                        // 批次 63（契约 §5）：立绘解析要种族名，仍然在**这一次查询**里带出来（不逐行回调）
+                        + " left join public.t_race r on r.race_id = c.race_id"
                         + " where p.battle_id = ?"
                         + " order by case when p.initiative_order is null then 1 else 0 end,"
                         + "   p.initiative_order, p.created_at, p.participant_id",
@@ -372,7 +386,8 @@ public class CampaignBoardService {
                         rs.getString("character_id"), rs.getString("character_name"),
                         rs.getString("character_kind"), rs.getString("user_id"),
                         rs.getString("combat_status"), rs.getString("participant_status"),
-                        rs.getObject("initiative_order", Integer.class)),
+                        rs.getObject("initiative_order", Integer.class),
+                        rs.getString("portrait_url"), rs.getString("gender"), rs.getString("race_name")),
                 battleId);
         List<CampaignBoardDtos.BoardParticipantView> views = new ArrayList<>(rows.size());
         for (ParticipantRow row : rows) {
@@ -380,7 +395,9 @@ public class CampaignBoardService {
             CharacterStaminaStore.Stamina stamina = staminaStore.of(row.characterId());
             views.add(new CampaignBoardDtos.BoardParticipantView(
                     row.participantId(), row.campaignCharacterId(), row.characterName(),
-                    row.characterKind(), row.ownerUserId(), row.combatStatus(),
+                    row.characterKind(),
+                    DefaultAssets.portraitUrl(row.raceName(), row.gender(), row.portraitUrl()),
+                    row.ownerUserId(), row.combatStatus(),
                     // 历史行 participant_status 为 NULL → 一律显示「在战」（与 BattleService 同口径）
                     row.participantStatus() == null ? BattleParticipantStatuses.ACTIVE : row.participantStatus(),
                     row.initiativeOrder(),
@@ -428,12 +445,18 @@ public class CampaignBoardService {
                                 Integer exp, Integer professionExp,
                                 Integer healthPoint, Integer maxHealthPoint,
                                 Integer spiritPoint, Integer maxSpiritPoint,
-                                Integer professionPoint, Integer mindPoint) {
+                                Integer professionPoint, Integer mindPoint,
+                                // ---- 批次 63（契约 §5）：立绘解析要用的三列 ----
+                                // portrait_url 是**用户填的值**（不是生效值），gender / race_name 供
+                                // DefaultAssets 挑默认图；三者一起算出视图里的 portraitUrl。
+                                String portraitUrl, String gender, String raceName) {
     }
 
     private record ParticipantRow(String participantId, String campaignCharacterId, String characterId,
                                   String characterName, String characterKind, String ownerUserId,
-                                  String combatStatus, String participantStatus, Integer initiativeOrder) {
+                                  String combatStatus, String participantStatus, Integer initiativeOrder,
+                                  // 批次 63（契约 §5）：参战者那一层同样要画立绘，三列同 CharacterRow
+                                  String portraitUrl, String gender, String raceName) {
     }
 
     private record PositionRef(Integer rowNo, Integer colNo) {

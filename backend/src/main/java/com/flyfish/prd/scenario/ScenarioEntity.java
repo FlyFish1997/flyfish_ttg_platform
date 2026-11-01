@@ -38,6 +38,15 @@ public class ScenarioEntity {
     @Column(name = "CREATOR_ID", length = 32, nullable = false)
     private String creatorId;
 
+    /**
+     * 封面图片地址（批次 63，契约 §2.1）：**可空**，存的是**用户填了什么**，不是生效值。
+     *
+     * 为空 = 用默认封面。补默认图地址是**读侧**的事（{@code DefaultAssets.scenarioCoverUrl}），
+     * 不写进这一列——否则以后换默认封面，历史剧本不会跟着变（契约 §4.3 同一条道理）。
+     */
+    @Column(name = "COVER_URL", length = 500)
+    private String coverUrl;
+
     @Column(name = "STATUS", length = 64, nullable = false)
     private String status;
 
@@ -88,6 +97,14 @@ public class ScenarioEntity {
 
     public void setCreatorId(String creatorId) {
         this.creatorId = creatorId;
+    }
+
+    public String getCoverUrl() {
+        return coverUrl;
+    }
+
+    public void setCoverUrl(String coverUrl) {
+        this.coverUrl = coverUrl;
     }
 
     public String getStatus() {

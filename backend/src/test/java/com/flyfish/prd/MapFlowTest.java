@@ -796,7 +796,8 @@ class MapFlowTest extends AbstractApiTest {
     /** 建 NPC 角色卡——位置接口要一张卡，这里只借它的宿主（位置自身的权限在 PositionFlowTest 覆盖）。 */
     private String newNpc(String token, String name) {
         ResponseEntity<Map> resp = post("/api/npc-characters",
-                Map.of("characterName", name + "_" + suffix), token);
+                Map.of("characterName", name + "_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), token);
         assertThat(resp.getStatusCode()).as("建 NPC 应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         return data(resp).get("characterId").toString();
     }

@@ -591,6 +591,9 @@ const tokens = computed<BoardCanvasToken[]>(() => {
       characterKind: char.characterKind,
       ownerUserId: char.ownerUserId,
       combatStatus: participant?.combatStatus ?? char.combatStatus,
+      // 批次 63（契约 §5 / §6.3）：立绘地址由 `/board` 的 characters[] 带出来（参战者块也带一份，
+      // 但角色块本来就是全量，所以只读它）。缺字段（老后端）时按 null 处理 → 3D 只画胶囊体。
+      portraitUrl: char.portraitUrl ?? null,
       rowNo,
       colNo,
       isCurrent: !!currentParticipant.value && currentParticipant.value.campaignCharacterId === char.campaignCharacterId,

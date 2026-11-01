@@ -7,6 +7,7 @@
     { "name": "scenario_id", "desc": "剧本ID", "type": "字符型", "length": 32 },
     { "name": "scenario_name", "desc": "剧本名", "type": "字符型", "length": 200 },
     { "name": "scenario_summary", "desc": "剧本简介", "type": "字符型", "length": 1000 },
+    { "name": "cover_url", "desc": "剧本封面图片地址（可空；为空表示用默认封面，读取时由服务端补默认图地址）", "type": "字符型", "length": 500 },
     { "name": "worldview_id", "desc": "挂载的世界观（可空；存世界观的 worldview_id。首次发布时锁死，回退草稿也不解冻）", "type": "字符型", "length": 32 },
     { "name": "creator_id", "desc": "创建人（存用户表里的 user_id）", "type": "字符型", "length": 32 },
     { "name": "status", "desc": "状态：草稿 / 已发布 / 已归档（取字典 SCENARIO_STATUS）", "type": "字符型", "length": 64 },

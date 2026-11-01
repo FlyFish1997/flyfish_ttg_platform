@@ -332,12 +332,16 @@ class RaceProfessionDefinitionFlowTest extends AbstractApiTest {
         String shop = createShopAndLogin("it_def_npc_" + suffix);
 
         // 指向不存在 → 仍是 40400（与批次 20 之前的口径一字不差）
+        // 批次 63 起 gender 必填，所以这里补上，让拒绝点落在「种族 / 职业不存在」这一条上
         assertError(post("/api/npc-characters", Map.of(
                         "characterName", "不存在种族-" + suffix,
+                        "gender", "M",
                         "raceId", "it_missing_race_" + suffix), shop),
                 HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND);
         assertError(post("/api/npc-characters", Map.of(
                         "characterName", "不存在职业-" + suffix,
+                        "gender", "M",
+                        "raceId", fixtureRaceId(),
                         "professionId", "it_missing_prof_" + suffix), shop),
                 HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND);
 
@@ -346,6 +350,7 @@ class RaceProfessionDefinitionFlowTest extends AbstractApiTest {
         String professionId = createProfession(admin, "可引用职业-" + suffix);
         ResponseEntity<Map> created = post("/api/npc-characters", Map.of(
                 "characterName", "带种族职业的 NPC-" + suffix,
+                "gender", "M",
                 "raceId", raceId,
                 "professionId", professionId), shop);
         assertThat(created.getStatusCode()).as("引用的定义真实存在 → 建卡成功")
@@ -357,6 +362,7 @@ class RaceProfessionDefinitionFlowTest extends AbstractApiTest {
         post("/api/races/" + raceId + "/disable", null, admin);
         assertThat(post("/api/npc-characters", Map.of(
                         "characterName", "引用停用种族的 NPC-" + suffix,
+                        "gender", "M",
                         "raceId", raceId), shop).getStatusCode())
                 .as("停用的定义仍可被引用（存在性校验不看状态）").isEqualTo(HttpStatus.OK);
     }

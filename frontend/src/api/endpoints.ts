@@ -98,6 +98,33 @@ import type {
 } from './types'
 
 /**
+ * **默认图片地址**（批次 63 / 契约 §1.1 / §1.3）。
+ *
+ * 为什么放在这个文件而不是各页面各写一份字面量：路径写在一个地方是本文件的既有纪律
+ * （文件头：「路径写在一个地方，页面里不要再手拼 URL」）。默认图有三个消费方
+ * （剧本封面控件 / 世界观封面控件 / 角色立绘控件），每个都拼一遍就等于三份会各自走偏的字面量。
+ *
+ * ⚠️ 这些只是**控件里给用户看的兜底图**。真正的「生效值」由服务端 `DefaultAssets` 解析后
+ * 放在 `ScenarioView.coverUrl` / `WorldviewView.coverUrl` / `NpcCharacterView.portraitUrl` 里，
+ * 前端**绝不**自己按「种族 × 性别」去拼立绘图名（§1.3「唯一实现」：
+ * 那份映射表只认三条，管理员自建的其它种族走兜底图——前端抄一份就会与后端分叉）。
+ */
+export const assetDefaults = {
+  /** 默认剧本封面（768×512）。 */
+  scenarioCover: '/api/assets/defaults/scenario-cover.png',
+  /** 默认世界观封面（768×512）。 */
+  worldviewCover: '/api/assets/defaults/worldview-cover.png',
+  /**
+   * 立绘兜底图（512×512 透明底）。
+   *
+   * 建卡表单只能用这一张：种族 / 性别是用户在表单里现选的，而服务端按「种族 × 性别」选图
+   * 是**读侧**行为（§4.3），表单里没有对应接口。选完保存后，列表 / 详情显示的是服务端给的
+   * 真正的默认立绘（`portraitUrl` + `portraitIsDefault = true`）。
+   */
+  portraitGeneric: '/api/assets/defaults/portrait-generic.png'
+} as const
+
+/**
  * 按模块分组的接口。**路径写在一个地方**，页面里不要再手拼 URL——
  * 后端改路径时只改这个文件（接口契约里每条都有对应章节）。
  */
@@ -257,14 +284,35 @@ export const shopGroupApi = {
 }
 
 export const scenarioApi = {
-  create: (scenarioName: string, scenarioSummary?: string, worldviewId?: string | null) =>
-    http.post<ScenarioView>('/api/scenarios', { scenarioName, scenarioSummary, worldviewId }),
+  /**
+   * 建剧本（批次 63 / 契约 §2.2）：新增可选 `coverUrl`（≤ 500，`null` = 用默认封面）。
+   *
+   * 为什么把可选参数**挂在末尾**而不是换成对象入参：既有调用点一处都没改（旧行为不变），
+   * 而「多一个可选参」比「改造所有调用点」风险小得多。
+   */
+  create: (
+    scenarioName: string,
+    scenarioSummary?: string,
+    worldviewId?: string | null,
+    coverUrl?: string | null
+  ) =>
+    http.post<ScenarioView>('/api/scenarios', { scenarioName, scenarioSummary, worldviewId, coverUrl }),
 
   listMine: () => http.get<ScenarioView[]>('/api/scenarios/mine'),
 
   get: (scenarioId: string) => http.get<ScenarioView>(`/api/scenarios/${scenarioId}`),
 
-  update: (scenarioId: string, body: { scenarioName?: string; scenarioSummary?: string }) =>
+  /**
+   * 改剧本（批次 63 / 契约 §2.2）：`coverUrl` **可选**——`null` / 不传 = **不改**该项
+   * （后端 `UpdateScenarioRequest` 的 `null` 语义），传空串才是「清空自定义封面、回到默认图」。
+   *
+   * ⚠️ 这个区别在页面上必须体现：`ImageUploadField` 的「使用默认图」发的是**空串**
+   * （`emit('update:customValue', '')`），而不是不发这个字段——发 `null` 会被后端当成「不改」。
+   */
+  update: (
+    scenarioId: string,
+    body: { scenarioName?: string; scenarioSummary?: string; coverUrl?: string | null }
+  ) =>
     http.put<ScenarioView>(`/api/scenarios/${scenarioId}`, body),
 
   publish: (scenarioId: string) => http.post<ScenarioView>(`/api/scenarios/${scenarioId}/publish`),
@@ -291,8 +339,9 @@ export const scenarioApi = {
 
 /** 世界观（批次 35 / D31）：店家自建、逐个授权同组店家、剧本发布后按剧本冻结。 */
 export const worldviewApi = {
-  create: (worldviewTitle: string, worldviewContent?: string) =>
-    http.post<WorldviewView>('/api/worldviews', { worldviewTitle, worldviewContent }),
+  /** 建世界观（批次 63 / 契约 §3.2）：新增可选 `coverUrl`（≤ 500），缺省 = 用默认封面。 */
+  create: (worldviewTitle: string, worldviewContent?: string, coverUrl?: string | null) =>
+    http.post<WorldviewView>('/api/worldviews', { worldviewTitle, worldviewContent, coverUrl }),
 
   /** 我创建的世界观（含停用）。 */
   listMine: () => http.get<WorldviewView[]>('/api/worldviews'),
@@ -305,8 +354,14 @@ export const worldviewApi = {
 
   get: (worldviewId: string) => http.get<WorldviewView>(`/api/worldviews/${worldviewId}`),
 
-  update: (worldviewId: string, body: { worldviewTitle?: string; worldviewContent?: string }) =>
-    http.put<WorldviewView>(`/api/worldviews/${worldviewId}`, body),
+  /**
+   * 改世界观（批次 63 / 契约 §3.2）：`coverUrl` 可选，`null` / 不传 = 不改；
+   * 空串 = 清空自定义封面、回到默认图（与 {@link scenarioApi.update} 同一口径）。
+   */
+  update: (
+    worldviewId: string,
+    body: { worldviewTitle?: string; worldviewContent?: string; coverUrl?: string | null }
+  ) => http.put<WorldviewView>(`/api/worldviews/${worldviewId}`, body),
 
   enable: (worldviewId: string) =>
     http.post<WorldviewView>(`/api/worldviews/${worldviewId}/enable`),

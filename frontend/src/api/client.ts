@@ -96,3 +96,74 @@ export const http = {
   post: <T>(path: string, body?: unknown, noAuth?: boolean) => request<T>('POST', path, body ?? {}, noAuth),
   put: <T>(path: string, body?: unknown, noAuth?: boolean) => request<T>('PUT', path, body ?? {}, noAuth)
 }
+
+/**
+ * `multipart/form-data` 上传（批次 63 / 契约 §6.1）：`POST /api/assets/images`，字段名 `file`。
+ *
+ * 三条都是**故意的**，改之前先看理由：
+ *
+ * 1. **不手动设 `Content-Type`**。`FormData` 必须由浏览器自己带 `boundary`——
+ *    手写 `multipart/form-data` 会丢掉 boundary，后端解析必然取不到文件。
+ *    注意这与 `request()` 里的 `headers['Content-Type'] = 'application/json'` 恰恰相反，
+ *    所以上传**不能复用它**：那函数会把请求体 `JSON.stringify`，文件对象会变成 `{}`。
+ * 2. **照旧带 `Authorization: Bearer`**。契约 §1.2：`POST /api/assets/images` 是**登录即可**
+ *    （任意角色），不带令牌就是 `401/40100`。
+ * 3. **照旧走统一响应解包与 401/40100 清令牌**。上传失败也是 `{code, message, data}`，
+ *    所以这里逐字复制 `request()` 的判定逻辑（同一个 `AUTH_EXPIRED_CODE`、同样的抛错文案），
+ *    页面才能用**同一套** `ApiError` 处理（例如把 `40000` 的后端 message 直接显示出来）。
+ *
+ * 不复用 `request()` 的代价是这十几行重复；收益是 `request()` 的既有行为**一个字都不动**
+ * （它是全站所有接口的唯一入口，动它的风险远大于这点重复）。
+ */
+export async function upload<T>(path: string, file: File): Promise<T> {
+  const form = new FormData()
+  form.append('file', file)
+
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  const token = getToken()
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+
+  const resp = await fetch(`${BASE}${path}`, { method: 'POST', headers, body: form })
+
+  const text = await resp.text()
+  let payload: ApiEnvelope<T> | null = null
+  if (text) {
+    try {
+      payload = JSON.parse(text) as ApiEnvelope<T>
+    } catch {
+      payload = null
+    }
+  }
+
+  // 与 `request()` 同一口径：**按业务码判**，不按 HTTP 状态码判（§23.1 / D22）
+  if (resp.status === 401) {
+    const code = payload?.code
+    if (code === AUTH_EXPIRED_CODE) {
+      clearToken()
+    }
+    throw new ApiError(code ?? AUTH_EXPIRED_CODE, payload?.message ?? '未登录或登录已失效')
+  }
+
+  if (!resp.ok || (payload !== null && payload.code !== 0)) {
+    throw new ApiError(payload?.code ?? resp.status, payload?.message ?? `上传失败（HTTP ${resp.status}）`)
+  }
+
+  return (payload?.data ?? null) as T
+}
+
+/** `POST /api/assets/images` 的响应：`{ url: "/api/assets/uploads/<32hex>" }`（契约 §1.2）。 */
+export interface UploadedAsset {
+  url: string
+}
+
+/**
+ * 图片上传的唯一入口（批次 63）：成功返回 `{ url }`（相对地址，直接能当 `<img src>` 用）。
+ *
+ * 响应类型用 {@link UploadedAsset} 而不是泛型参数硬写在调用处：路径只有一条，
+ * 形状再散到各个页面去就又是一份「前端自己猜后端形状」的隐患。
+ */
+export function uploadImage(file: File): Promise<UploadedAsset> {
+  return upload<UploadedAsset>('/api/assets/images', file)
+}

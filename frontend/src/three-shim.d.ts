@@ -47,6 +47,13 @@ declare module 'three' {
     matrix: unknown
     updateMatrix(): void
     getWorldPosition(target: Vector3): Vector3
+    /**
+     * 让物体朝向**世界坐标**里的一个点（批次 63 追加：立绘平面每次渲染前 `lookAt(camera.position)`）。
+     *
+     * 注意 three 的这个方法按**世界坐标**算，即使物体是某个 Group 的子节点也成立——
+     * 它内部会先取世界位置、再把结果转换回父空间的四元数。
+     */
+    lookAt(x: number, y: number, z: number): void
   }
 
   export class Vector3 {
@@ -101,12 +108,38 @@ declare module 'three' {
 
   export class Texture {
     needsUpdate: boolean
+    /**
+     * 已解码的位图（批次 63 追加，`CampaignBoard3D` 的立绘平面按它算宽高比）。
+     *
+     * `TextureLoader` 载入后是 `HTMLImageElement`（有 `width` / `height`）；
+     * `CanvasTexture` 是 `HTMLCanvasElement`（同样有）。**载入完成前可能还是 `undefined`**，
+     * 所以调用方一律要判空、拿不到就退回 1:1。
+     */
+    image: { width: number; height: number }
     dispose(): void
   }
 
   export class CanvasTexture extends Texture {
     constructor(canvas: HTMLCanvasElement)
   }
+
+  /**
+   * 图片贴图加载器（批次 63 追加，契约 §6.3 的立绘平面用）。
+   *
+   * 刻意**不声明 `loadAsync`**：本仓库只需要回调形式（`onError` 里静默降级），
+   * shim 只声明真正用到的成员（见文件头）。
+   */
+  export class TextureLoader {
+    load(
+      url: string,
+      onLoad: (texture: Texture) => void,
+      onProgress?: unknown,
+      onError?: (err: unknown) => void
+    ): void
+  }
+
+  /** 材质双面渲染（`DoubleSide` 的常量值是 2；写成常量是为了不硬编码魔法数字）。 */
+  export const DoubleSide: number
 
   export class Material {
     dispose(): void

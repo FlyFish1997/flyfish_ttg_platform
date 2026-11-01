@@ -52,9 +52,11 @@ public class ScenarioController {
     public ApiResponse<ScenarioDtos.ScenarioView> create(
             @Valid @RequestBody ScenarioDtos.CreateScenarioRequest request) {
         // 创建人由服务端按当前登录用户填，绝不从请求体收；
-        // worldviewId 可选，非空时按 §42.4.2 校验后「创建即挂载」（批次 35 / D31）
+        // worldviewId 可选，非空时按 §42.4.2 校验后「创建即挂载」（批次 35 / D31）；
+        // coverUrl 可选，空白 = 用默认封面（批次 63 / 契约 §2.2，生效值由视图补）
         ScenarioEntity scenario = scenarioService.create(
-                request.scenarioName(), request.scenarioSummary(), CurrentUser.id(), request.worldviewId());
+                request.scenarioName(), request.scenarioSummary(), CurrentUser.id(),
+                request.worldviewId(), request.coverUrl());
         return ApiResponse.ok(ScenarioDtos.ScenarioView.of(scenario));
     }
 
@@ -82,7 +84,7 @@ public class ScenarioController {
             @Valid @RequestBody ScenarioDtos.UpdateScenarioRequest request) {
         return ApiResponse.ok(ScenarioDtos.ScenarioView.of(
                 scenarioService.update(scenarioId, CurrentUser.id(),
-                        request.scenarioName(), request.scenarioSummary())));
+                        request.scenarioName(), request.scenarioSummary(), request.coverUrl())));
     }
 
     @PostMapping("/scenarios/{scenarioId}/publish")

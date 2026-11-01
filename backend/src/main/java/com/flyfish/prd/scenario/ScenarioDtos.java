@@ -1,5 +1,7 @@
 package com.flyfish.prd.scenario;
 
+import com.flyfish.prd.asset.DefaultAssets;
+
 import java.time.LocalDateTime;
 
 /**
@@ -27,18 +29,44 @@ public final class ScenarioDtos {
              * 可选：创建即挂载的世界观（批次 35 / D31，契约 §42.3「既有端点扩展」）。
              * 规则同 §42.4.2：存在（40425）→ 启用（40939）→ 创建者或有效授权（40306）。
              */
-            String worldviewId) {
+            String worldviewId,
+
+            /**
+             * 可选：封面地址（批次 63，契约 §2.2）。`null` / 空白 = 用默认封面。
+             * 列宽 500，与 `T_SCENARIO.cover_url` 一致。
+             *
+             * 顺序排在 `worldviewId` **之后**：本批是「只增既有字段」的扩展，
+             * 新字段追加在末尾，既有按位置传参的调用点一处都不用改。
+             */
+            @jakarta.validation.constraints.Size(max = 500) String coverUrl) {
     }
 
     public record UpdateScenarioRequest(
             @jakarta.validation.constraints.Size(max = 200) String scenarioName,
-            @jakarta.validation.constraints.Size(max = 1000) String scenarioSummary) {
+            @jakarta.validation.constraints.Size(max = 1000) String scenarioSummary,
+
+            /**
+             * 可选：封面地址（批次 63，契约 §2.2）。**`null` = 不改**（与改卡「只改非空项」同口径）；
+             * 传空串 = 「清掉自定义封面、回到默认图」——它是另一个业务动作，所以这里不把空串折成 null。
+             */
+            @jakarta.validation.constraints.Size(max = 500) String coverUrl) {
     }
 
+    /**
+     * 剧本视图。**列表页与详情页共用这一份**，所以封面两项两边都有。
+     *
+     * 批次 63（契约 §2.2）：在 `scenarioSummary` **之后**插入两项——
+     * `coverUrl`（**生效值**，永不为 `null`）与 `coverIsDefault`（`true` = 没有自定义封面）。
+     * 位置是契约钉死的，测试按顺序断言。
+     */
     public record ScenarioView(
             String scenarioId,
             String scenarioName,
             String scenarioSummary,
+            /** 封面**生效值**：自定义封面，或者服务端补上的默认封面地址（永不为 `null`）。 */
+            String coverUrl,
+            /** `true` = 这个剧本**没有**自定义封面，`coverUrl` 是默认图（契约 §2.2）。 */
+            boolean coverIsDefault,
             /** 挂载的世界观；未挂为 null（批次 35 / D31，只增既有字段）。 */
             String worldviewId,
             String creatorId,
@@ -47,8 +75,13 @@ public final class ScenarioDtos {
             LocalDateTime updatedAt) {
 
         public static ScenarioView of(ScenarioEntity entity) {
+            // 默认封面的补全是**读侧**行为（与契约 §4.3 同一条道理）：列里只存用户填的值，
+            // 生效值在这里由唯一实现 DefaultAssets 换算——不写库、也不把默认值塞回实体。
+            String customCoverUrl = entity.getCoverUrl();
             return new ScenarioView(
                     entity.getScenarioId(), entity.getScenarioName(), entity.getScenarioSummary(),
+                    DefaultAssets.scenarioCoverUrl(customCoverUrl),
+                    DefaultAssets.isDefaultScenarioCover(customCoverUrl),
                     entity.getWorldviewId(),
                     entity.getCreatorId(), entity.getStatus(),
                     entity.getCreatedAt(), entity.getUpdatedAt());

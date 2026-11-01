@@ -2,10 +2,11 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError } from '../../api/client'
-import { worldviewApi } from '../../api/endpoints'
+import { worldviewApi, assetDefaults } from '../../api/endpoints'
 import type { WorldviewShareView, WorldviewView } from '../../api/types'
 import { dict } from '../../stores/dict'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
+import ImageUploadField from '../../components/common/ImageUploadField.vue'
 
 /**
  * 世界观管理（契约 §42.3 / §42.6，批次 35 · D31）。
@@ -31,14 +32,27 @@ const errorText = ref('')
 
 // ---- 新建 ----
 const createVisible = ref(false)
-const createForm = reactive({ title: '', content: '' })
+/** `cover` = **自定义**封面（空串 = 用默认封面），与 `WorldviewView.coverUrl`（生效值）不是一回事。 */
+const createForm = reactive({ title: '', content: '', cover: '' })
 const createError = ref('')
 
 // ---- 编辑 ----
 const editVisible = ref(false)
 const editId = ref('')
-const editForm = reactive({ title: '', content: '' })
+const editForm = reactive({ title: '', content: '', cover: '' })
+/** 被编辑的那一行：用来判断封面到底有没有改过（只改过才提交 `coverUrl`）。 */
+const editRow = ref<WorldviewView | null>(null)
 const editError = ref('')
+
+/**
+ * 从视图取**自定义**封面（批次 63 / 契约 §3.2）：`coverIsDefault = true` → 空串。
+ *
+ * 回填不能直接用 `coverUrl`（生效值）：那会把服务端补的默认封面当成用户填的值，
+ * 保存一次就固化下来，以后换默认图历史世界观不跟着变。
+ */
+function customCoverOf(row: WorldviewView): string {
+  return row.coverIsDefault ? '' : (row.coverUrl ?? '')
+}
 
 // ---- 授权 / 撤回 ----
 const shareVisible = ref(false)
@@ -162,6 +176,7 @@ function fail(e: unknown): void {
 function openCreate(): void {
   createForm.title = ''
   createForm.content = ''
+  createForm.cover = ''
   createError.value = ''
   createVisible.value = true
 }
@@ -179,9 +194,13 @@ async function doCreate(): Promise<void> {
   acting.value = true
   createError.value = ''
   try {
-    await worldviewApi.create(title, createForm.content)
+    // 批次 63（§3.2）：`coverUrl` 可选；空串 → 用默认封面（服务端读侧补地址）
+    await worldviewApi.create(title, createForm.content, createForm.cover.trim() || null)
     ElMessage.success('世界观已创建（初始为启用）')
     createVisible.value = false
+    createForm.title = ''
+    createForm.content = ''
+    createForm.cover = ''
     await loadAll()
   } catch (e) {
     createError.value = errText(e)
@@ -193,8 +212,11 @@ async function doCreate(): Promise<void> {
 // ---- 编辑 ----
 function openEdit(row: WorldviewView): void {
   editId.value = row.worldviewId
+  editRow.value = row
   editForm.title = row.worldviewTitle
   editForm.content = row.worldviewContent ?? ''
+  // 批次 63（§3.2）：回填**自定义**封面（默认封面 → 空串）
+  editForm.cover = customCoverOf(row)
   editError.value = ''
   editVisible.value = true
 }
@@ -212,9 +234,21 @@ async function doEdit(): Promise<void> {
   acting.value = true
   editError.value = ''
   try {
+    /**
+     * 批次 63（§3.2）：`coverUrl` 只在**真的改过**时提交。
+     *
+     * - 没动过 → 不传（`undefined` = 不改；其它字段行为一字不变）；
+     * - 点了「使用默认图」→ 传**空串**（清空自定义、回到默认封面）；
+     * - 上传了新图 → 传新地址。
+     *
+     * 不能无条件传 `null`（= 不改，永远清不掉），也不能无条件传空串（会把没动过的封面静默清掉）。
+     */
+    const cover = editForm.cover.trim()
+    const before = editRow.value ? customCoverOf(editRow.value) : ''
     await worldviewApi.update(editId.value, {
       worldviewTitle: title,
-      worldviewContent: editForm.content
+      worldviewContent: editForm.content,
+      ...(cover === before ? {} : { coverUrl: cover })
     })
     ElMessage.success('已保存（停用的世界观也能编辑；不影响剧本里已冻结的快照）')
     editVisible.value = false
@@ -393,6 +427,24 @@ onMounted(() => {
         </template>
 
         <el-table v-loading="loading" :data="mineRows" border data-testid="wv-mine-table">
+          <!-- 批次 63（契约 §6.2）：每一行加封面缩略图；`coverIsDefault` 时挂「默认」角标 -->
+          <el-table-column label="封面" width="96">
+            <template #default="{ row }">
+              <div class="cover-cell">
+                <el-image
+                  :src="row.coverUrl"
+                  :preview-src-list="[row.coverUrl]"
+                  :preview-teleported="true"
+                  fit="cover"
+                  class="cover-thumb"
+                  data-testid="wv-row-cover"
+                />
+                <el-tag v-if="row.coverIsDefault" size="small" type="info" effect="plain" class="cover-badge">
+                  默认
+                </el-tag>
+              </div>
+            </template>
+          </el-table-column>
           <el-table-column label="标题" min-width="200">
             <template #default="{ row }">
               <el-link type="primary" data-testid="wv-view" @click="openView(row)">{{ row.worldviewTitle }}</el-link>
@@ -453,6 +505,24 @@ onMounted(() => {
         />
 
         <el-table v-loading="loading" :data="sharedRows" border data-testid="wv-shared-table">
+          <!-- 批次 63（契约 §6.2）：两个页签都有缩略图（同一个 `WorldviewView`，字段同源） -->
+          <el-table-column label="封面" width="96">
+            <template #default="{ row }">
+              <div class="cover-cell">
+                <el-image
+                  :src="row.coverUrl"
+                  :preview-src-list="[row.coverUrl]"
+                  :preview-teleported="true"
+                  fit="cover"
+                  class="cover-thumb"
+                  data-testid="wv-shared-row-cover"
+                />
+                <el-tag v-if="row.coverIsDefault" size="small" type="info" effect="plain" class="cover-badge">
+                  默认
+                </el-tag>
+              </div>
+            </template>
+          </el-table-column>
           <el-table-column label="标题" min-width="200">
             <template #default="{ row }">
               <el-link type="primary" data-testid="wv-view" @click="openView(row)">{{ row.worldviewTitle }}</el-link>
@@ -493,6 +563,17 @@ onMounted(() => {
     <!-- 新建 -->
     <el-dialog v-model="createVisible" title="新建世界观" width="640px">
       <el-form label-width="90px">
+        <!-- 批次 63（契约 §6.1 / §6.2）：新建弹窗加封面控件；不传 = 用默认封面 -->
+        <el-form-item label="封面">
+          <ImageUploadField
+            v-model:custom-value="createForm.cover"
+            :default-url="assetDefaults.worldviewCover"
+            label="世界观封面"
+            aspect="cover"
+            :disabled="acting"
+            scope="wv-create-cover"
+          />
+        </el-form-item>
         <el-form-item label="标题" required>
           <el-input v-model="createForm.title" maxlength="200" show-word-limit placeholder="必填，≤ 200 字" data-testid="wv-create-title" />
         </el-form-item>
@@ -529,6 +610,17 @@ onMounted(() => {
       <el-form label-width="90px">
         <el-form-item label="标题" required>
           <el-input v-model="editForm.title" maxlength="200" show-word-limit placeholder="必填，≤ 200 字" data-testid="wv-edit-title" />
+        </el-form-item>
+        <!-- 批次 63（契约 §6.2）：编辑弹窗可换封面。默认图给这个世界观当前生效的那张 -->
+        <el-form-item label="封面">
+          <ImageUploadField
+            v-model:custom-value="editForm.cover"
+            :default-url="editRow?.coverUrl ?? assetDefaults.worldviewCover"
+            label="世界观封面"
+            aspect="cover"
+            :disabled="acting"
+            scope="wv-edit-cover"
+          />
         </el-form-item>
         <el-form-item label="正文">
           <el-input
@@ -646,6 +738,22 @@ onMounted(() => {
     <!-- 查看正文（纯文本：white-space: pre-wrap，不渲染 Markdown / HTML） -->
     <el-dialog v-model="viewVisible" title="世界观正文" width="760px">
       <el-descriptions v-if="viewRow" :column="2" border>
+        <!-- 批次 63（契约 §6.2）：查看弹窗也给出封面大图（被授权者只能看，这里是唯一能看到大图的地方） -->
+        <el-descriptions-item label="封面" :span="2">
+          <div class="cover-head">
+            <el-image
+              :src="viewRow.coverUrl"
+              :preview-src-list="[viewRow.coverUrl]"
+              :preview-teleported="true"
+              fit="cover"
+              class="cover-large"
+              data-testid="wv-view-cover"
+            />
+            <el-tag v-if="viewRow.coverIsDefault" size="small" type="info" effect="plain" data-testid="wv-view-cover-default">
+              默认封面
+            </el-tag>
+          </div>
+        </el-descriptions-item>
         <el-descriptions-item label="标题" :span="2">{{ viewRow.worldviewTitle }}</el-descriptions-item>
         <el-descriptions-item label="状态">
           <el-tag size="small" :type="statusTag(viewRow.status)">
@@ -697,6 +805,37 @@ onMounted(() => {
 .view-hint {
   display: block;
   margin: 12px 0 6px;
+}
+/* 封面（批次 63）：列表缩略图 3:2 + 「默认」角标；查看弹窗 3:2 大图 */
+.cover-cell {
+  position: relative;
+  width: 64px;
+  height: 43px;
+}
+.cover-thumb {
+  width: 64px;
+  height: 43px;
+  border-radius: 3px;
+  background: var(--el-fill-color-light);
+}
+.cover-badge {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  transform: scale(0.66);
+  transform-origin: left bottom;
+}
+.cover-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+.cover-large {
+  width: 240px;
+  height: 160px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
 }
 .wv-content {
   margin: 0;

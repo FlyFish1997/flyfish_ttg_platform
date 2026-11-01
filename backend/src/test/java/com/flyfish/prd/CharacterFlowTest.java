@@ -67,6 +67,8 @@ class CharacterFlowTest extends AbstractApiTest {
 
         ResponseEntity<Map> resp = post("/api/npc-characters", Map.of(
                 "characterName", "想冒充的卡",
+                "gender", "M",
+                "raceId", seedRace(),
                 "userId", userIdOf(other),
                 "characterKind", "PLAYER",
                 "status", "ACTIVE"), token);
@@ -120,8 +122,10 @@ class CharacterFlowTest extends AbstractApiTest {
     void tooLongNameIsRejected() {
         String token = createShopAndLogin("it_npc_len_" + suffix);
 
+        // 补齐必填的 gender / raceId：否则缺失必填项也会 400，判据就分不清是谁拒的
         ResponseEntity<Map> resp = post("/api/npc-characters",
-                Map.of("characterName", "名".repeat(201)), token);
+                Map.of("characterName", "名".repeat(201),
+                        "gender", "M", "raceId", seedRace()), token);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
@@ -132,8 +136,10 @@ class CharacterFlowTest extends AbstractApiTest {
     void unknownRaceIdIsRejected() {
         String token = createShopAndLogin("it_npc_race_" + suffix);
 
+        // gender 必须给全，否则会先在必填校验上翻成 400，走不到种族存在性这一条
         ResponseEntity<Map> resp = post("/api/npc-characters", Map.of(
                 "characterName", "不存在的种族",
+                "gender", "M",
                 "raceId", "it_missing_race_" + suffix), token);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
@@ -144,8 +150,11 @@ class CharacterFlowTest extends AbstractApiTest {
     void unknownProfessionIdIsRejected() {
         String token = createShopAndLogin("it_npc_prof_" + suffix);
 
+        // 两个必填项都填合法值：否则会先在必填校验上翻成 400，走不到职业存在性这一条
         ResponseEntity<Map> resp = post("/api/npc-characters", Map.of(
                 "characterName", "不存在的职业",
+                "gender", "M",
+                "raceId", seedRace(),
                 "professionId", "it_missing_prof_" + suffix), token);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
@@ -165,7 +174,11 @@ class CharacterFlowTest extends AbstractApiTest {
         String cardId = createNpc(shop, "玩家的目标");
         String shopUserId = userIdOf(shop);
 
-        assertForbidden(post("/api/npc-characters", Map.of("characterName", "玩家想建的 NPC"), player));
+        // 请求体给全必填项：`@Valid` 的参数绑定发生在 `@PreAuthorize` 之前，
+        // 缺必填会先翻成 40000，这条就测不到 40300 了
+        assertForbidden(post("/api/npc-characters",
+                Map.of("characterName", "玩家想建的 NPC",
+                        "gender", "M", "raceId", seedRace()), player));
         assertForbidden(put("/api/npc-characters/" + cardId, Map.of("characterName", "玩家想改的"), player));
         assertForbidden(post("/api/npc-characters/" + cardId + "/enable", null, player));
         assertForbidden(post("/api/npc-characters/" + cardId + "/disable", null, player));
@@ -191,7 +204,8 @@ class CharacterFlowTest extends AbstractApiTest {
         String token = createUserAndLogin("it_npc_admin_" + suffix, Roles.ADMIN);
 
         ResponseEntity<Map> resp = post("/api/npc-characters",
-                Map.of("characterName", "管理员建的 NPC"), token);
+                Map.of("characterName", "管理员建的 NPC",
+                        "gender", "M", "raceId", seedRace()), token);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(data(resp).get("characterKind")).isEqualTo("NPC");
@@ -444,7 +458,8 @@ class CharacterFlowTest extends AbstractApiTest {
     }
 
     private String createNpc(String token, String name) {
-        ResponseEntity<Map> resp = post("/api/npc-characters", Map.of("characterName", name), token);
+        ResponseEntity<Map> resp = post("/api/npc-characters",
+                Map.of("characterName", name, "gender", "M", "raceId", seedRace()), token);
         assertThat(resp.getStatusCode()).as("建 NPC 应当成功").isEqualTo(HttpStatus.OK);
         return data(resp).get("characterId").toString();
     }
@@ -460,10 +475,7 @@ class CharacterFlowTest extends AbstractApiTest {
 
     /** 造一条真实的种族定义——`T_RACE` 没有种子数据，但 `raceId` 必须真实存在。 */
     private String seedRace() {
-        String raceId = "it_race_" + suffix;
-        jdbc.update("insert into public.t_race (race_id, race_name, status) values (?, ?, 'ENABLED')",
-                raceId, "测试种族");
-        return raceId;
+        return fixtureRaceId();
     }
 
     private String seedProfession() {

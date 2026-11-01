@@ -69,17 +69,30 @@ public class SecurityConfig {
                         // ⚠️ 批次 22（D40，契约 §29.3）：`/api/shop-groups`（**GET，仅启用组**）加入匿名面——
                         // 注册页要在**未登录**时拉组下拉。它是只读、只回 {groupId, groupName} 的公开列表，
                         // 管理端 CRUD 在 `/api/admin/shop-groups`（仍要管理员，不在这条 permitAll 里）。
-                        // 由此匿名面从 3 条变 4 条：CorsAndProductionConfigTest 的「匿名可达面」一节盯着这个边界。
+                        //
+                        // ⚠️ 批次 63（契约 §1.2）：两条**图片读口**加入匿名面——
+                        // `/api/assets/defaults/**`（九张内置图，文件名走白名单）与
+                        // `/api/assets/uploads/**`（32 位随机 fileId 取到的上传图）。
+                        // 为什么必须匿名：图片要塞进 `<img src>` 与 WebGL `TextureLoader`，这两条路
+                        // **带不了** `Authorization` 头（Bearer 存在 localStorage，只有 `fetch` 带得动），
+                        // 要令牌就等于封面 / 立绘 / 3D 棋子立绘全部画不出来。
+                        // 放开的是「只读、无归属、无隐私」的内容：内置图只有九张；
+                        // 上传图要**猜中**一个随机 UUID 才能取到，且没有任何列表接口能枚举它。
+                        // ⚠️ 上传口 `/api/assets/images` **不在这里**：它要登录（玩家也要能传自己的立绘）。
+                        // 由此匿名面从 4 条变 **6 条**：健康检查 / 注册 / 登录 / 公开分组列表
+                        // + 默认图 / 上传图——`CorsAndProductionConfigTest` 的「匿名可达面」一节盯着这个边界。
                         .requestMatchers("/api/health", "/api/auth/register", "/api/auth/login",
-                                "/api/shop-groups").permitAll()
+                                "/api/shop-groups",
+                                "/api/assets/defaults/**", "/api/assets/uploads/**").permitAll()
                         // ⚠️ 2026-10-13 批次 9：这里原有 `.requestMatchers("/h2-console/**").permitAll()`——
                         // **已删除**。它放行的是一个**从来不存在**的路径：Spring Boot 4 的 H2 控制台
                         // 自动配置在独立模块 `spring-boot-h2console` 里，本项目从未声明该依赖，
                         // 所以 `/h2-console/**` 一直是 404（详见 application.yml 同处注释与
                         // `.probe/BATCH9-KICKOFF.md` §9 修订 1）。一句放行不存在的路径的 permitAll，
                         // 唯一的实际作用就是：**将来有人补上依赖时，它会顺手把无认证的库入口放出去**。
-                        // 删掉它，匿名可达面就只剩上面的 permitAll 名单（批次 22 起四条：
-                        // 健康检查 / 注册 / 登录 / 公开分组列表，由 CorsAndProductionConfigTest 盯住）。
+                        // 删掉它，匿名可达面就只剩上面的 permitAll 名单（批次 22 起五条、
+                        // 批次 63 起**六条**：健康检查 / 注册 / 登录 / 公开分组列表 / 默认图 / 上传图，
+                        // 由 CorsAndProductionConfigTest 盯住）。
                         // ⚠️ 2026-10-13 批次 8（D10）：`/` / `/index.html` / `/demo.html` 的放行**已删除**——
                         // 那是「没前端也能看一眼」的临时体验页，连同 `static/` 目录一起删了。
                         // 正式前端是 `frontend/`（Vite 自己的端口），不依赖 Spring 的静态资源。

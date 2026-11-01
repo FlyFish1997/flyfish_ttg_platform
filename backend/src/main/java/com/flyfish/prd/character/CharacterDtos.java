@@ -1,5 +1,7 @@
 package com.flyfish.prd.character;
 
+import com.flyfish.prd.asset.DefaultAssets;
+
 import java.time.LocalDateTime;
 
 /**
@@ -40,8 +42,23 @@ public final class CharacterDtos {
             @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 200) String characterName,
 
+            /**
+             * 性别（批次 63，契约 §4.1）：**必填**，缺失 / 空白 → `400/40000`。
+             *
+             * 为什么改必填：默认立绘要按「种族 × 性别」挑图（契约 §1.3），性别为空就永远只能给兜底图，
+             * 而那是"没填"还是"不想填"分不出来。字典仍是 `M` / `F` / `U`；**取值合法性不在这里判**
+             * （Bean Validation 只管形状：非空即过），`U` 与历史脏值走兜底立绘。
+             */
+            @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 64) String gender,
 
+            /**
+             * 种族（批次 63，契约 §4.1）：**必填**，缺失 / 空白 → `400/40000`。
+             *
+             * 为什么改必填：同上——默认立绘按种族名挑图。存在性仍是另一件事：
+             * 非空但查不到 → `40400`（引用校验第 8 条，`ReferenceValidator`），两条判据不合并。
+             */
+            @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 32) String raceId,
 
             @jakarta.validation.constraints.Size(max = 32) String professionId,
@@ -145,8 +162,16 @@ public final class CharacterDtos {
             @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 200) String characterName,
 
+            /**
+             * 性别（批次 63，契约 §4.1）：**必填**，规则与 NPC 建卡**逐字相同**（见
+             * {@link CreateNpcCharacterRequest#gender}）——两类卡共用同一份默认立绘解析，
+             * 所以「必填」也只能是同一条口径。
+             */
+            @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 64) String gender,
 
+            /** 种族（批次 63，契约 §4.1）：**必填**，规则与 NPC 建卡**逐字相同**。 */
+            @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 32) String raceId,
 
             @jakarta.validation.constraints.Size(max = 32) String professionId,
@@ -219,7 +244,16 @@ public final class CharacterDtos {
             String gender,
             String raceId,
             String professionId,
+            /**
+             * 立绘**生效值**（批次 63，契约 §4.2）：自定义立绘，或者服务端按「种族 × 性别」补上的
+             * 默认立绘地址。**永不为 `null`**。
+             *
+             * 为什么是读侧解析而不是建卡时写进列：列里存的必须仍是「用户填了什么」，
+             * 否则以后换一套默认立绘，历史卡不会跟着变（契约 §4.3）——那就不是"默认"了。
+             */
             String portraitUrl,
+            /** `true` = 这张卡**没有**自定义立绘，`portraitUrl` 是默认图（契约 §4.2）。 */
+            boolean portraitIsDefault,
             String background,
             String status,
             LocalDateTime createdAt,
@@ -246,24 +280,35 @@ public final class CharacterDtos {
             Integer professionExpToNextLevel) {
 
         /**
-         * 装配视图（批次 38 / 契约 §45.3；体力两项批次 56 / 契约 §60.1 第 2 条）。两个由等级直接算的
-         * 派生字段在这里算；`professionExpToNextLevel` 与两项**推导体力**要读库（职业曲线 / 天赋 /
-         * 技能 / 装备），由调用方（{@code CharacterService#viewOf}）算好传进来——DTO 不碰数据库，
-         * 保持它是纯形状。
+         * 装配视图（批次 38 / 契约 §45.3；体力两项批次 56 / 契约 §60.1 第 2 条；立绘两项批次 63 / §4.2）。
+         *
+         * 两个由等级直接算的派生字段在这里算；`professionExpToNextLevel`、两项**推导体力**、
+         * 以及**立绘解析要用的种族名**都由调用方（{@code CharacterService#viewOf}）算好传进来——
+         * DTO 不碰数据库，保持它是纯形状。
          *
          * `level` 为 `NULL`（建卡没给数值）时：`attrCap` / `expToNextLevel` 都是 `null`
          * （契约 §45.3 两张表都写明「`level` 为 `null` → `null`」）。
          *
          * 体力两项：上限 = `等级 × 2 + 有效敏捷`，是读侧推导值（`max_stamina_point` 只是落点列）。
          * 「没给就不写」的旧口径仍然成立——调用方在建卡没写数值时传 `null` 进来（§25.2 第 7 条）。
+         *
+         * `raceName` 是**种族名**（`T_RACE.race_name`），不是 `raceId`：默认立绘按名字挑图
+         * （`人类` / `精灵` / `矮人`），而 `raceId` 是随机 32 位、拼出来永远命中不了任何一张图。
+         * 种族行缺失 / 已删 → 传 `null`，解析自会落兜底图。
          */
-        public static NpcCharacterView of(CharacterEntity entity, Integer professionExpToNextLevel,
+        public static NpcCharacterView of(CharacterEntity entity, String raceName,
+                                          Integer professionExpToNextLevel,
                                           Integer staminaPoint, Integer maxStaminaPoint) {
             Integer level = entity.getLevel();
+            // 立绘：列里存的是用户填的值，生效值在这里换算（契约 §4.3「只在读侧解析」）
+            String customPortraitUrl = entity.getPortraitUrl();
             return new NpcCharacterView(
                     entity.getCharacterId(), entity.getUserId(), entity.getCharacterKind(),
                     entity.getCharacterName(), entity.getGender(), entity.getRaceId(),
-                    entity.getProfessionId(), entity.getPortraitUrl(), entity.getBackground(),
+                    entity.getProfessionId(),
+                    DefaultAssets.portraitUrl(raceName, entity.getGender(), customPortraitUrl),
+                    DefaultAssets.isDefaultPortrait(customPortraitUrl),
+                    entity.getBackground(),
                     entity.getStatus(), entity.getCreatedAt(), entity.getUpdatedAt(),
                     level, entity.getProfessionLevel(), entity.getExp(),
                     entity.getProfessionExp(), entity.getStrength(), entity.getConstitution(),

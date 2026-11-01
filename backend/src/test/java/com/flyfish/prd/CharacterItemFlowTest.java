@@ -467,13 +467,15 @@ class CharacterItemFlowTest extends AbstractApiTest {
     }
 
     private String createNpc(String token, String name) {
-        ResponseEntity<Map> resp = post("/api/npc-characters", Map.of("characterName", name), token);
+        ResponseEntity<Map> resp = post("/api/npc-characters",
+                Map.of("characterName", name, "gender", "M", "raceId", fixtureRaceId()), token);
         assertThat(resp.getStatusCode()).as("建 NPC 应当成功").isEqualTo(HttpStatus.OK);
         return data(resp).get("characterId").toString();
     }
 
     private String createPlayerCard(String token, String name) {
-        ResponseEntity<Map> resp = post("/api/characters", Map.of("characterName", name), token);
+        ResponseEntity<Map> resp = post("/api/characters",
+                Map.of("characterName", name, "gender", "M", "raceId", fixtureRaceId()), token);
         assertThat(resp.getStatusCode()).as("建玩家卡应当成功").isEqualTo(HttpStatus.OK);
         return data(resp).get("characterId").toString();
     }

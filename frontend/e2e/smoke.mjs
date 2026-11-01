@@ -618,8 +618,138 @@ await check('批次11：战役详情有「战役角色卡」入口且角色卡�
 })
 
 /**
+ * 给「建卡」弹窗补上**批次 63 起必填**的种族与性别两项（契约 §63.4）。
+ *
+ * 为什么要抽成辅助：冒烟里有 4 处走界面建卡（`createAndEnableNpc` / 数值建卡 /
+ * `b47CreateNpcViaUi` / 玩家建卡），批次 63 之后**每一处都必须先选这两项**，
+ * 否则点「创建」会被表单校验拦下、弹窗不关，红的是"没建出来"而不是被测口径。
+ *
+ * 种族优先用**演示种族「人类」**（`DemoDataSeeder` §27.5 按名幂等，名字稳定）；
+ * 取不到时退回下拉里的**第一个**可选项——本辅助的职责是"让表单能提交"，
+ * 不承担"验证某个特定种族"的判据（那由批次 20 / 21 的专条覆盖）。
+ *
+ * `data-testid`：`npc-race-select` / `npc-gender-select`（店家侧）、
+ * `my-card-race-select` / `my-card-gender-select`（玩家侧）。
+ */
+async function fillNpcRequiredPickers(pageRef, dialog, label) {
+  const raceSelect = dialog.locator('[data-testid="npc-race-select"]')
+  if (await raceSelect.isVisible().catch(() => false)) {
+    // ⚠️ 必须选一个**种族值全空**的种族（`DemoDataSeeder` 的「人类 / 精灵 / 矮人」就是，它刻意不写
+    // `T_RACE_ATTR`）。理由：批次 17 / 21 / 47 等数值判据按「Σ(属性 − 种族值) = 10」算点数，
+    // 选到别的、带种族值的种族会让它们全部报「自由分配点必须正好 10 点」。
+    // 也不能直接取「下拉里的第一个」：跑过多轮之后下拉里堆满各轮自建的种族，顺序不可控。
+    await pickFirstOrNamedOption(pageRef, raceSelect, await zeroAttrRaceName(pageRef), label)
+  } else {
+    // 列表接口失败时表单会降级成手填 ID 输入框（批次 20 的口径）——那就填一个已知可用的 ID
+    const raceIdInput = dialog.locator('[data-testid="npc-race-id"] input')
+    if (await raceIdInput.isVisible().catch(() => false)) {
+      await typeInto(raceIdInput, await demoRaceIdOrDefault(pageRef))
+    }
+  }
+  const genderSelect = dialog.locator('[data-testid="npc-gender-select"]')
+  if (await genderSelect.isVisible().catch(() => false)) {
+    await pickFirstOrNamedOption(pageRef, genderSelect, '男', label)
+  }
+}
+
+/**
+ * 挑一个**种族值全空**的种族名，供建卡表单选种族用。
+ *
+ * 为什么不写死「人类」：判据不该依赖演示数据的具体名字（演示库关了就没有）。但**也不能随便挑**：
+ * 建卡表单的属性区会把种族值当**下限**，带种族值的种族会让「合计分配 = 10」的判据全体失真
+ * （批次 47 就是这么红的：随机选到一个带种族值的种族 → 已分配 7 点）。
+ * 所以按「先找演示种族、再找任意一个五项都为 null/0 的」两级回落。
+ */
+async function zeroAttrRaceName(pageRef) {
+  const attrsProbe = await apiProbe(pageRef, '/api/race-attrs', 'GET')
+  const rows = attrsProbe.body?.data ?? []
+  const zero = (v) => v === null || v === undefined || v === 0
+  const blank = rows.find(
+    (r) => zero(r.strength) && zero(r.constitution) && zero(r.spirit) && zero(r.agility) && zero(r.charm)
+  )
+  const demoNamed = blank && ['人类', '精灵', '矮人'].includes(blank.raceName)
+  const chosen = demoNamed ? blank.raceName : blank?.raceName
+  must(!!chosen, '找不到任何一个「种族值全空」的种族：建卡的「合计分配 10 点」判据无法成立')
+  return chosen
+}
+
+/**
+ * 在下拉里优先选 `preferredText`（传 `null` = 就选第一个），读的是**被点的这个 select 自己的**下拉。
+ *
+ * ⚠️ 第一个参数必须是 **Page 对象**（`page` / `playerPage` 之类），不能是 `Locator`：
+ * `openSelectOwnDropdown` 里用了 `target.waitForFunction(...)`，那是 Page/Frame 上的 API，
+ * 传 Locator 会静默走到超时（本项目踩过：于是「新建 NPC」弹窗一直关不掉）。
+ * Element Plus 的下拉是 teleport 到 `body` 的，用 Page 作用域找它才是对的。
+ */
+async function pickFirstOrNamedOption(target, selectLocator, preferredText, label) {
+  const ownDropdown = await openSelectOwnDropdown(target, selectLocator)
+  await ownDropdown.waitFor({ state: 'visible', timeout: 15000 })
+  const options = await ownDropdown.getByRole('option').allInnerTexts()
+  const texts = options.map((t) => t.trim()).filter((t) => t !== '')
+  must(texts.length > 0, `${label ?? '下拉'} 里一个可选项都没有（先确认定义接口有数据）`)
+  const chosen = preferredText && texts.includes(preferredText) ? preferredText : texts[0]
+  await pickDropdownItemByText(target, chosen, ownDropdown)
+  await selectLocator.press('Escape')
+}
+
+/**
+ * 演示种族「人类」的 `raceId`（批次 63 的必填项要它）；取不到时退回列表第一个。
+ *
+ * 每次调用都读一次接口而不是缓存：只有少数几处用它，读一次比维护缓存简单，
+ * 也不会出现"缓存了上一轮的 id、库被 -Reset 后失效"这种脏读。
+ *
+ * ⚠️ 刻意**不用模块级 `let` 缓存**：本文件是顶层 `await` 顺序执行的，第一个 `await check()`
+ * 在本行之前的代码处就跑起来了，而 `let` 在那时还在 TDZ，一读就 `ReferenceError`。
+ * 真需要缓存时用 `var`（提升后是 `undefined`，不会进 TDZ），不要用 `let` / `const`。
+ */
+async function demoRaceIdOrDefault(pageRef) {
+  const racesProbe = await apiProbe(pageRef, '/api/races', 'GET')
+  const races = racesProbe.body?.data ?? []
+  const demo = races.find((r) => r.raceName === '人类')
+  const picked = demo ?? races[0]
+  must(!!picked, `种族列表为空：演示库应至少有「人类 / 精灵 / 矮人」三条（§27.5）`)
+  return picked.raceId
+}
+
+/**
+ * **接口层建卡**要补的两个必填项（批次 63 / 契约 §63.4）。
+ *
+ * 冒烟里有一批判据是「绕过界面、直接打 `POST /api/{npc-}characters`」的（为了跳过 UI 开销）。
+ * 契约把那两个字段改成必填之后，这些请求必须带上它们，否则会变成「因为缺字段而 40000」——
+ * 而它们原本要证明的往往是**别的事**（数值校验、能力授予、战斗……）。
+ *
+ * 返回 `{ raceId, gender }`，调用处 spread 进请求体即可。
+ * `gender` 固定 `M`：这批判据没有一条关心性别，取值只要求"合法"。
+ */
+async function cardRequiredFields(pageRef) {
+  return { raceId: await demoRaceIdOrDefault(pageRef), gender: 'M' }
+}
+
+
+/** 玩家的「我的角色」建卡弹窗：同样补种族与性别两项（契约 §63.4 对玩家卡同规则）。 */
+async function fillPlayerCardRequiredPickers(target, dialog, label) {
+  const raceSelect = dialog.locator('[data-testid="my-card-race-select"]')
+  if (await raceSelect.isVisible().catch(() => false)) {
+    await pickFirstOrNamedOption(target, raceSelect, '人类', label)
+  } else {
+    const raceIdInput = dialog.locator('[data-testid="my-card-race-id"] input')
+    if (await raceIdInput.isVisible().catch(() => false)) {
+      await typeInto(raceIdInput, await demoRaceIdOrDefault(target))
+    }
+  }
+  const genderSelect = dialog.locator('[data-testid="my-card-gender-select"]')
+  if (await genderSelect.isVisible().catch(() => false)) {
+    await pickFirstOrNamedOption(target, genderSelect, '男', label)
+  }
+}
+
+/**
  * 在界面里建一张 NPC 卡并**启用**（新建出来是「草稿」，草稿卡加进战役会被拒 `40902`）。
  * `characterId` 从详情页 URL 取——走界面，不直插库。
+ *
+ * 批次 63（契约 §63.4）：建卡时**种族与性别已是必填**（缺失 / 空白 → `400/40000`），
+ * 所以这里必须先选这两项，否则点「创建」会被表单拦下、弹窗不关（判据会红在"没建出来"）。
+ * 选什么不重要——本判据要证明的是"界面能建出 NPC 并启用"，不是"种族选对了"。
  */
 async function createAndEnableNpc(npcName) {
   await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
@@ -627,6 +757,7 @@ async function createAndEnableNpc(npcName) {
   const npcDialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
   await npcDialog.waitFor({ state: 'visible', timeout: 15000 })
   await npcDialog.getByPlaceholder('角色名（必填）').fill(npcName)
+  await fillNpcRequiredPickers(page, npcDialog, npcName)
   await npcDialog.getByRole('button', { name: '创建' }).click()
   const npcRow = page.locator('.el-table__row').filter({ hasText: npcName }).first()
   await npcRow.waitFor({ state: 'visible', timeout: 15000 })
@@ -1050,7 +1181,10 @@ await check('批次11：玩家带自己的玩家卡进团，第二张降级为�
     //    上一轮留下的卡，那样"第二张降级"这条判据就不成立——它依赖"先有在用、再加第二张"）
     const created = []
     for (const name of [PLAYER_CARD_NAME, PLAYER_CARD2_NAME]) {
-      const made = await apiProbe(playerPage, '/api/characters', 'POST', { characterName: name })
+      const made = await apiProbe(playerPage, '/api/characters', 'POST', {
+        characterName: name,
+        ...(await cardRequiredFields(playerPage))
+      })
       must(made.body.code === 0, `建玩家卡失败：${JSON.stringify(made.body)}`)
       const enabled = await apiProbe(playerPage, `/api/characters/${made.body.data.characterId}/enable`, 'POST')
       must(enabled.body.code === 0, `启用玩家卡失败：${JSON.stringify(enabled.body)}`)
@@ -1818,6 +1952,8 @@ await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值�
   const numDialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
   await numDialog.waitFor({ state: 'visible', timeout: 15000 })
   await numDialog.getByPlaceholder('角色名（必填）').fill(numericNpcName)
+  // 批次 63（契约 §63.4）：种族 / 性别已必填，先选好再看数值校验——否则红的是「缺必填」而不是「合计≠10」
+  await fillNpcRequiredPickers(page, numDialog, numericNpcName)
   const numInput = (testId) => numDialog.locator(`[data-testid="${testId}"] input`)
   await typeInto(numInput('npc-level-input'), '3')
   for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
@@ -1853,8 +1989,11 @@ await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值�
   )
 
   // ② 服务端兜底：直接打接口提交同样的非法分配，必须 400 + 40010（不靠前端拦）
+  // 批次 63（契约 §63.4）：种族 / 性别已必填，所以这里补上合法值——
+  // 本条要证明的是「服务端自己拦下合计 11 点（40010）」，不是「缺字段（40000）」。
   const serverReject = await apiProbe(page, '/api/npc-characters', 'POST', {
     characterName: `${numericNpcName}-非法`,
+    ...(await cardRequiredFields(page)),
     level: 3,
     strength: 2,
     constitution: 2,
@@ -2879,7 +3018,10 @@ await check(
       await loginOn(playerPage, B24_T32_LOGIN, B24_PLAYER_PASSWORD)
 
       const cardName = `批次24冒烟玩家卡A-${RUN}`
-      const made = await apiProbe(playerPage, '/api/characters', 'POST', { characterName: cardName })
+      const made = await apiProbe(playerPage, '/api/characters', 'POST', {
+        characterName: cardName,
+        ...(await cardRequiredFields(playerPage))
+      })
       must(made.body?.code === 0, `建玩家卡失败：${JSON.stringify(made.body)}`)
       const b24CharacterId = made.body.data.characterId
 
@@ -3264,6 +3406,12 @@ await check('批次20：NPC 建卡种族/职业下拉出现演示定义、选中
     `选中后职业下拉应显示名称「${B20_DEMO_PROFESSION}」：实际「${(await professionSelect.innerText()).trim()}」`
   )
 
+  // 批次 63（契约 §63.4）：性别也是必填了。本条验的是「种族 / 职业下拉」，性别随便选一个合法值即可。
+  const b20GenderSelect = b20Dialog.locator('[data-testid="npc-gender-select"]')
+  if (await b20GenderSelect.isVisible().catch(() => false)) {
+    await pickFirstOrNamedOption(page, b20GenderSelect, '男', B20_NPC_NAME)
+  }
+
   // ---------- ④ 提交建卡：列表列显示名称（不是 32 位 ID）----------
   await b20Dialog.locator('[data-testid="npc-create-submit"]').click()
   await b20Dialog.waitFor({ state: 'hidden', timeout: 15000 })
@@ -3315,8 +3463,13 @@ await check('批次20：NPC 建卡种族/职业下拉出现演示定义、选中
 
   // ---------- ⑥ 引用校验不变（§27.7）：不存在的 raceId / professionId 仍 40400 ----------
   // 注意不是本批新增的 40417 / 40418（那两个是**查定义**的码，见 §27.4）。
+  //
+  // 批次 63（契约 §63.4）：`raceId` / `gender` 改必填后**判别顺序是「必填 → 引用校验」**，
+  // 所以这两条负控必须**补齐另一个必填项**、只留被测那一个非法——否则红的会是
+  // 「缺字段 40000」而不是本条要证明的「坏引用 40400」，判据就悄悄换了被测对象。
   const badRaceRef = await apiProbe(page, '/api/npc-characters', 'POST', {
     characterName: `${B20_NPC_NAME}-坏种族`,
+    gender: 'M',
     raceId: `NO-SUCH-RACE-${RUN}`
   })
   must(
@@ -3325,6 +3478,8 @@ await check('批次20：NPC 建卡种族/职业下拉出现演示定义、选中
   )
   const badProfessionRef = await apiProbe(page, '/api/npc-characters', 'POST', {
     characterName: `${B20_NPC_NAME}-坏职业`,
+    gender: 'M',
+    raceId: await demoRaceIdOrDefault(page),
     professionId: `NO-SUCH-PROFESSION-${RUN}`
   })
   must(
@@ -3431,6 +3586,12 @@ await check('批次21：玩家建卡填等级+五项属性成功、超点被前�
     )
     await pickSelectByText(playerPage, raceSelect, B20_DEMO_RACE)
 
+    // 批次 63（契约 §63.4）：性别也是必填了（玩家卡与 NPC 卡同规则），不选会被表单拦下
+    const genderSelect = dialog.locator('[data-testid="my-card-gender-select"]')
+    if (await genderSelect.isVisible().catch(() => false)) {
+      await pickFirstOrNamedOption(playerPage, genderSelect, '男', B21_PLAYER_CARD_NAME)
+    }
+
     await typeInto(playerPage.locator('[data-testid="my-card-level-input"] input'), '3')
     for (const key of B21_ATTR_KEYS) {
       await typeInto(
@@ -3524,15 +3685,21 @@ await check('批次21：玩家建卡填等级+五项属性成功、超点被前�
     )
 
     // ---------- ⑦ 接口非法数值：40000（只给部分属性）/ 40010（Σ ≠ 10）----------
+    // 批次 63（契约 §63.4）：`raceId` / `gender` 必填，所以两条负控都先补齐这两项——
+    // 它们要证明的是**数值校验**（§28.2 第 2 / 5 条），不是「缺字段」。
     const partialProbe = await apiProbe(playerPage, '/api/characters', 'POST', {
       characterName: `${B21_PLAYER_CARD_NAME}-缺属性`,
+      ...(await cardRequiredFields(playerPage)),
       strength: expectedAttrs.strength
     })
     must(
       partialProbe.status === 400 && partialProbe.body?.code === 40000,
       `只给一部分属性必须被拒 40000（§28.2 第 2 条）：实际 ${partialProbe.status}/${partialProbe.body?.code}`
     )
-    const overSumBody = { characterName: `${B21_PLAYER_CARD_NAME}-超点` }
+    const overSumBody = {
+      characterName: `${B21_PLAYER_CARD_NAME}-超点`,
+      ...(await cardRequiredFields(playerPage))
+    }
     for (const key of B21_ATTR_KEYS) {
       overSumBody[key] = raceValueOf(key) + 3 // 五项都 ≥ 种族值、合计分配 15 点 ≠ 10
     }
@@ -4562,7 +4729,10 @@ await check(
       const b24PlayerId = reg.userId
       await loginOn(playerPage, B24_T42_LOGIN, B24_PLAYER_PASSWORD)
       const cardName = `批次24冒烟玩家卡B-${RUN}`
-      const made = await apiProbe(playerPage, '/api/characters', 'POST', { characterName: cardName })
+      const made = await apiProbe(playerPage, '/api/characters', 'POST', {
+        characterName: cardName,
+        ...(await cardRequiredFields(playerPage))
+      })
       must(made.body?.code === 0, `建玩家卡失败：${JSON.stringify(made.body)}`)
       const characterId = made.body.data.characterId
 
@@ -6265,7 +6435,8 @@ await check(
     try {
       await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
       const madeCard = await apiProbe(playerPage, '/api/characters', 'POST', {
-        characterName: B26_P_CARD_NAME
+        characterName: B26_P_CARD_NAME,
+        ...(await cardRequiredFields(playerPage))
       })
       must(
         madeCard.status === 200 && madeCard.body?.code === 0,
@@ -7812,6 +7983,8 @@ await check(
       await ensureShopSession()
       const npcCreate = await apiProbe(page, '/api/npc-characters', 'POST', {
         characterName: B30_NPC_NAME,
+        // 批次 63（契约 §63.4）：`gender` 也是必填了，本条只关心能力授予，取值合法即可
+        gender: 'M',
         raceId: demoRace.raceId,
         professionId: warrior.professionId
       })
@@ -8017,7 +8190,10 @@ await check(
       must(!!playerSkillId, '管理员建玩家侧技能定义失败')
 
       await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
-      const cardCreate = await apiProbe(playerPage, '/api/characters', 'POST', { characterName: B30_PLAYER_CARD })
+      const cardCreate = await apiProbe(playerPage, '/api/characters', 'POST', {
+        characterName: B30_PLAYER_CARD,
+        ...(await cardRequiredFields(playerPage))
+      })
       must(
         cardCreate.status === 200 && cardCreate.body?.code === 0 && !!cardCreate.body?.data?.characterId,
         `玩家建角色卡「${B30_PLAYER_CARD}」失败：${cardCreate.status}/${JSON.stringify(cardCreate.body)}`
@@ -8158,7 +8334,8 @@ async function b31CreateNpc(name, numbers) {
     page,
     '/api/npc-characters',
     'POST',
-    { characterName: name, ...(numbers ?? {}) },
+    // 批次 63（契约 §63.4）：`raceId` / `gender` 已必填；`...(numbers)` 在后，数值键不冲突
+    { characterName: name, ...(await cardRequiredFields(page)), ...(numbers ?? {}) },
     `建 NPC「${name}」`
   )
   await b31Ok(page, `/api/npc-characters/${created.characterId}/enable`, 'POST', undefined, `启用 NPC「${name}」`)
@@ -8245,7 +8422,7 @@ await check(
         playerPage,
         '/api/characters',
         'POST',
-        { characterName: B31_PLAYER_CARD },
+        { characterName: B31_PLAYER_CARD, ...(await cardRequiredFields(playerPage)) },
         `玩家建卡「${B31_PLAYER_CARD}」`
       )
       await b31Ok(
@@ -8968,7 +9145,8 @@ async function b32CreateNpc(name, raceId, numbers) {
     page,
     '/api/npc-characters',
     'POST',
-    { characterName: name, raceId, ...numbers },
+    // 批次 63（契约 §63.4）：`gender` 也必填了；调用方给的 `raceId` 在后，覆盖默认值
+    { characterName: name, ...(await cardRequiredFields(page)), raceId, ...numbers },
     `建 NPC「${name}」`
   )
   await b31Ok(page, `/api/npc-characters/${created.characterId}/enable`, 'POST', undefined, `启用 NPC「${name}」`)
@@ -10452,7 +10630,7 @@ await check(
         playerPage,
         '/api/characters',
         'POST',
-        { characterName: B33_PLAYER_CARD },
+        { characterName: B33_PLAYER_CARD, ...(await cardRequiredFields(playerPage)) },
         '玩家建自己的角色卡'
       )
       must(!!playerCard?.characterId, `玩家建卡失败（玩家侧 effective-attrs 的前置）：${JSON.stringify(playerCard)}`)
@@ -10784,6 +10962,8 @@ await check(
         'POST',
         {
           characterName: B34_PLAYER_CARD,
+          // 批次 63（契约 §63.4）：补必填的 gender（raceId 由本条显式指定）
+          gender: 'M',
           raceId: b34.raceId,
           strength: 55,
           constitution: 10,
@@ -12419,7 +12599,7 @@ await check(
       page,
       '/api/characters',
       'POST',
-      { characterName: B36_PLAYER_CARD },
+      { characterName: B36_PLAYER_CARD, ...(await cardRequiredFields(page)) },
       '店家建一张玩家角色卡（负控）'
     )
     b36.playerCardId = playerCard.characterId
@@ -13393,6 +13573,8 @@ await check(
         'POST',
         {
           characterName: B37_PLAYER_CARD,
+          // 批次 63（契约 §63.4）：补必填的 gender（raceId 由本条显式指定）
+          gender: 'M',
           raceId: b37.raceId,
           strength: 11,
           constitution: 1,
@@ -13639,7 +13821,14 @@ async function b38CreateNoCurveProfession(pageRef, professionName) {
 
 /** 批次 38：建一张带种族 / 职业 / 等级 / 数值的 NPC 并启用，返回 `characterId`。 */
 async function b38CreateNpc(name, body) {
-  const created = await b31Ok(page, '/api/npc-characters', 'POST', { characterName: name, ...body }, `建 NPC「${name}」`)
+  // 批次 63（契约 §63.4）：`raceId` / `gender` 已必填；调用方给的 `body` 在后，可覆盖默认值
+  const created = await b31Ok(
+    page,
+    '/api/npc-characters',
+    'POST',
+    { characterName: name, ...(await cardRequiredFields(page)), ...body },
+    `建 NPC「${name}」`
+  )
   await b31Ok(page, `/api/npc-characters/${created.characterId}/enable`, 'POST', undefined, `启用 NPC「${name}」`)
   return created.characterId
 }
@@ -13942,7 +14131,8 @@ await check(
         playerSession.page,
         '/api/characters',
         'POST',
-        { characterName: B38_PLAYER_CARD, raceId: b38.raceId, level: 1, ...B38_NPC_NUMBERS },
+        // 批次 63（契约 §63.4）：`gender` 已必填，与本条显式给的 `raceId` 一起凑成必填两项
+        { characterName: B38_PLAYER_CARD, gender: 'M', raceId: b38.raceId, level: 1, ...B38_NPC_NUMBERS },
         `玩家建卡「${B38_PLAYER_CARD}」`
       )
       b38.playerCardId = card.characterId
@@ -16134,6 +16324,8 @@ async function b47CreateNpcViaUi(name, numbers) {
   const dialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
   await dialog.waitFor({ state: 'visible', timeout: 15000 })
   await dialog.getByPlaceholder('角色名（必填）').fill(name)
+  // 批次 63（契约 §63.4）：种族 / 性别已必填——不选就点「创建」会被表单拦下、弹窗不关
+  await fillNpcRequiredPickers(page, dialog, name)
   // 种族值 / 定义是异步拉的（`v-loading` 会在属性区盖一层遮罩，遮罩在时会挡住输入框的点击）：
   // 先等遮罩消失，再填数值，避免把「loading 未结束」当成「输入框填不进去」。
   await dialog.locator('.el-loading-mask').waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {})
@@ -17762,12 +17954,16 @@ await check('批次51：布局（行动记录在桌面右方小窗 / 四面板�
   await apiProbe(page, `/api/sessions/${vSess.body.data.sessionId}/finish`, 'POST', { progressChapterId: vChapterId, summary: '先手未结算标记' })
   // 两张店家自己的 NPC 卡 + 一场战斗，**刻意不调 /initiative**
   const vNpcA = await apiProbe(page, '/api/npc-characters', 'POST', {
-    characterName: `批次51冒烟甲-${vRun}`, strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
+    characterName: `批次51冒烟甲-${vRun}`,
+    ...(await cardRequiredFields(page)),
+    strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
   })
   const vNpcAId = vNpcA.body.data.characterId
   await apiProbe(page, `/api/npc-characters/${vNpcAId}/enable`, 'POST')
   const vNpcB = await apiProbe(page, '/api/npc-characters', 'POST', {
-    characterName: `批次51冒烟乙-${vRun}`, strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
+    characterName: `批次51冒烟乙-${vRun}`,
+    ...(await cardRequiredFields(page)),
+    strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
   })
   const vNpcBId = vNpcB.body.data.characterId
   await apiProbe(page, `/api/npc-characters/${vNpcBId}/enable`, 'POST')
@@ -17830,6 +18026,264 @@ await check('批次51：布局（行动记录在桌面右方小窗 / 四面板�
 
   const errs = pageErrors.slice(before)
   must(errs.length === 0, `布局 / 先手未结算 / 代打提示这条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
+// =====================================================================================
+// 批次 63（契约 §63）：默认封面 / 默认立绘 / 立绘 3D / 种族性别必填
+//
+// 这一组判据的取向与前面几批不同：**验的是「默认图真的画出来了」而不是「接口返回了字段」**。
+// 接口字段已由后端 `AssetAndCoverFlowTest` / `DefaultPortraitFlowTest` 钉死；这里只补
+// 只有真浏览器才能证明的两件事：① `<img>` 的 `src` 真的指向一张能 200 的图；
+// ② 3D 画布上真的建出了立绘平面（`data-portrait-count`）。
+// =====================================================================================
+
+/**
+ * 断言一个 `<img>` 的 `src` 指向的图片**真的能取到**（浏览器侧发出请求，走的是真实同源路径）。
+ *
+ * 为什么不用 `apiProbe` 单独打一次：`<img src>` 与接口请求在**权限、代理、缓存**上不完全等价
+ * （前者不带 `Authorization`，走的正是本批新增的两条匿名读口）。这里直接用页面里的
+ * `new Image()` 加载同一个 URL，成功/失败与用户看到的完全一致。
+ */
+async function assertImageLoads(pageRef, imgLocator, label) {
+  await imgLocator.first().waitFor({ state: 'visible', timeout: 15000 })
+  // `data-testid` 可能挂在 `el-image` 的**根 div** 上而不是 `<img>` 上（Element Plus 的 `el-image`
+  // 会再包一层占位 / 加载失败插槽），所以两种形态都要认——只按 `<img>` 取会拿到 null src。
+  const isImgItself = await imgLocator.first().evaluate((el) => el.tagName === 'IMG')
+  const img = isImgItself ? imgLocator.first() : imgLocator.first().locator('img').first()
+  await img.waitFor({ state: 'attached', timeout: 15000 })
+  const src = await img.getAttribute('src')
+  must(!!src, `${label} 的 <img> 应有 src：实际 ${JSON.stringify(src)}`)
+  const ok = await pageRef.evaluate(
+    (url) =>
+      new Promise((resolve) => {
+        const image = new Image()
+        image.onload = () => resolve({ ok: true, w: image.naturalWidth, h: image.naturalHeight })
+        image.onerror = () => resolve({ ok: false })
+        image.src = url
+        setTimeout(() => resolve({ ok: false, timeout: true }), 8000)
+      }),
+    src
+  )
+  must(ok.ok, `${label} 的图片加载失败（src=${src}）：${JSON.stringify(ok)}`)
+  must(ok.w > 0 && ok.h > 0, `${label} 的图片尺寸应非零：${JSON.stringify(ok)}`)
+  return src
+}
+
+await check('批次63：剧本列表与详情展示封面（默认封面有「默认」标识，且图真的能加载）；世界观同理（§63.4）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  // ---------- ① 剧本列表：每行都有封面缩略图，默认封面带标记 ----------
+  await page.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="scenario-row-cover"]').first().waitFor({ state: 'visible', timeout: 20000 })
+  const listCovers = page.locator('[data-testid="scenario-row-cover"]')
+  must(
+    (await listCovers.count()) > 0,
+    '剧本列表里至少要有一行的封面（`scenario-row-cover`）——演示库有「迷雾灯塔」'
+  )
+  const listCoverSrc = await assertImageLoads(page, listCovers, '剧本列表封面')
+  must(
+    listCoverSrc.startsWith('/api/assets/defaults/'),
+    `没传过封面的剧本应显示**默认封面**（/api/assets/defaults/…）：实际 ${listCoverSrc}`
+  )
+
+  // ---------- ② 剧本详情：大图 + 「默认封面」标签 ----------
+  const firstScenarioLink = page.locator('.el-table__row').first().locator('button, a').first()
+  await firstScenarioLink.click()
+  await page.waitForURL(/\/scenarios\/[^/]+$/, { timeout: 15000 })
+  const detailCover = page.locator('[data-testid="scenario-detail-cover"]')
+  await detailCover.waitFor({ state: 'visible', timeout: 15000 })
+  const detailSrc = await assertImageLoads(page, detailCover, '剧本详情封面')
+  must(
+    detailSrc.startsWith('/api/assets/defaults/scenario-cover.png'),
+    `剧本详情应展示默认剧本封面：实际 ${detailSrc}`
+  )
+  // 「默认封面」标签：只有用默认图时才出现——它是「我传了」与「我没传」的唯一可见区分。
+  // 用 `waitFor` 而不是 `isVisible()` 单次取值：详情页数据是异步拉的，标签与封面同一批渲染，
+  // 但断言紧跟在图片检查之后，单次取值仍可能撞上"数据还没到"的空窗。
+  const defaultTag = page.locator('[data-testid="scenario-detail-cover-default"]')
+  await defaultTag.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {})
+  must(
+    await defaultTag.isVisible().catch(() => false),
+    '未自定义封面的剧本，详情页应显示「默认封面」标识（`scenario-detail-cover-default`）；' +
+      `当前 URL=${page.url()}，详情封面 src=${detailSrc}`
+  )
+
+  // ---------- ③ 世界观列表：我创建的 / 授权给我的 两处都有缩略图 ----------
+  // 演示数据里**没有**世界观（`DemoDataSeeder` 只造剧本 / 章节 / 书架），所以这里先自查一遍：
+  // 没有就自己建一个（带本轮 RUN 后缀，幂等不冲突）。否则「列表里有行」这个前置在空库上不成立，
+  // 红的是夹具不是产品。
+  const wvProbe = await apiProbe(page, '/api/worldviews', 'GET')
+  must(
+    wvProbe.status === 200 && wvProbe.body?.code === 0,
+    `店家读世界观列表应成功：实际 ${wvProbe.status}/${JSON.stringify(wvProbe.body)}`
+  )
+  if ((wvProbe.body?.data ?? []).length === 0) {
+    const created = await apiProbe(page, '/api/worldviews', 'POST', {
+      worldviewTitle: `批次63冒烟世界观-${RUN}`,
+      worldviewContent: '冒烟用：只为验证封面展示。'
+    })
+    must(
+      created.status === 200 && created.body?.code === 0,
+      `自建世界观应成功（封面展示判据的前置）：实际 ${created.status}/${JSON.stringify(created.body)}`
+    )
+    // 建完立刻验一次接口口径：没传 coverUrl → 生效值是默认世界观封面、且标记为默认
+    must(
+      created.body.data.coverUrl === '/api/assets/defaults/worldview-cover.png' &&
+        created.body.data.coverIsDefault === true,
+      `新建世界观（不传 coverUrl）的 coverUrl 应为默认世界观封面且 coverIsDefault=true：` +
+        `实际 ${JSON.stringify({ coverUrl: created.body.data.coverUrl, isDefault: created.body.data.coverIsDefault })}`
+    )
+  }
+
+  await page.goto(`${BASE}/worldviews`, { waitUntil: 'domcontentloaded' })
+  const wvCover = page.locator('[data-testid="wv-row-cover"]').first()
+  await wvCover.waitFor({ state: 'visible', timeout: 20000 })
+  const wvSrc = await assertImageLoads(page, wvCover, '世界观列表封面')
+  must(
+    wvSrc.startsWith('/api/assets/defaults/worldview-cover.png'),
+    `没传过封面的世界观应显示**默认世界观封面**（不是剧本那张）：实际 ${wvSrc}`
+  )
+
+  // ---------- ④ 世界观查看弹窗：大图 ----------
+  // 用 `wv-view`（标题链接）而不是「行里第一个 button」：那一列的第一个按钮是「编辑」，
+  // 点它会开编辑弹窗、里面没有 `wv-view-cover`（本条要验的是**查看**弹窗的封面）。
+  await page.locator('[data-testid="wv-view"]').first().click()
+  const wvViewCover = page.locator('[data-testid="wv-view-cover"]')
+  await wvViewCover.waitFor({ state: 'visible', timeout: 15000 })
+  await assertImageLoads(page, wvViewCover, '世界观查看弹窗封面')
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `封面这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '89-b63-covers.png') })
+})
+
+await check('批次63：角色列表与详情展示立绘（默认立绘按种族×性别解析）；建卡时种族/性别必填（§63.4）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  // ---------- ① 列表行有立绘缩略图，且指向默认立绘（演示 NPC 卡没传过立绘） ----------
+  await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+  const rowPortrait = page.locator('[data-testid="npc-row-portrait"]').first()
+  await rowPortrait.waitFor({ state: 'visible', timeout: 20000 })
+  const portraitSrc = await assertImageLoads(page, rowPortrait, 'NPC 列表立绘')
+  must(
+    portraitSrc.startsWith('/api/assets/defaults/portrait-'),
+    `立绘应指向内置默认立绘（/api/assets/defaults/portrait-*.png）：实际 ${portraitSrc}`
+  )
+
+  // ---------- ② 详情页大图 + 「默认立绘」标签 ----------
+  await page.locator('.el-table__row').first().locator('button').first().click()
+  await page.waitForURL(/\/npc-characters\/[^/]+$/, { timeout: 15000 })
+  const detailPortrait = page.locator('[data-testid="npc-detail-portrait"]')
+  await detailPortrait.waitFor({ state: 'visible', timeout: 15000 })
+  const detailPortraitSrc = await assertImageLoads(page, detailPortrait, 'NPC 详情立绘')
+  must(
+    detailPortraitSrc.startsWith('/api/assets/defaults/portrait-'),
+    `NPC 详情立绘应是默认立绘：实际 ${detailPortraitSrc}`
+  )
+  must(
+    await page.locator('[data-testid="npc-detail-portrait-default"]').isVisible().catch(() => false),
+    '未自定义立绘的角色，详情应显示「默认立绘」标识（`npc-detail-portrait-default`）'
+  )
+
+  // ---------- ③ 建卡表单：种族 / 性别不选 → 点创建必须被拦（表单校验，不发请求） ----------
+  await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: '新建 NPC' }).click()
+  const dialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  const b63Name = `B63必填校验-${RUN}`
+  await dialog.getByPlaceholder('角色名（必填）').fill(b63Name)
+
+  // 只填名字、不选种族与性别 → 创建必须被拦下（弹窗不关、且不产生建卡请求）
+  let createPosts = 0
+  const countCreate = (request) => {
+    if (request.method() === 'POST' && request.url().includes('/api/npc-characters')) createPosts += 1
+  }
+  page.on('request', countCreate)
+  const postsBefore = createPosts
+  await dialog.locator('[data-testid="npc-create-submit"]').click()
+  await page.waitForTimeout(600)
+  must(
+    createPosts === postsBefore,
+    '种族 / 性别未选时点「创建」**不得**发出建卡请求（契约 §63.4 要求前端也拦一道）：' +
+      `实际新增了 ${createPosts - postsBefore} 次`
+  )
+  must(
+    await dialog.isVisible().catch(() => false),
+    '校验未通过时弹窗应保持打开（关掉会让用户以为建成功了）'
+  )
+  page.off('request', countCreate)
+  await dialog.locator('.el-dialog__headerbtn').click().catch(() => {})
+
+  // ---------- ④ 「我的角色」列表也有立绘 ----------
+  await page.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="my-card-row-portrait"]').first().waitFor({ state: 'visible', timeout: 20000 })
+  await assertImageLoads(page, page.locator('[data-testid="my-card-row-portrait"]'), '玩家角色列表立绘')
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `立绘这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '90-b63-portraits.png') })
+})
+
+await check('批次63：战役桌面 3D 用立绘展示角色——每个棋子都建出立绘平面（§63.5 / 契约 §6.3）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  // 用演示在途战役（它已有 NPC + 玩家角色在图上）
+  const mine = await apiProbe(page, '/api/campaigns/mine', 'GET')
+  const demoNames = ['迷雾灯塔·在途团', '演示·迷雾灯塔·在途团']
+  const target =
+    (mine.body?.data ?? []).find((c) => demoNames.includes(c.campaignName)) ?? (mine.body?.data ?? [])[0]
+  must(!!target, `应至少有一个进行中战役（演示库有「迷雾灯塔·在途团」）：${JSON.stringify(mine.body)}`)
+
+  const boardProbe = await apiProbe(page, `/api/campaigns/${target.campaignId}/board`, 'GET')
+  const boardRows = boardProbe.body?.data?.characters ?? []
+  must(boardRows.length > 0, '演示战役桌面上应至少有一个角色（§54.5）')
+  // 接口口径：每个角色都带生效立绘（后端 `DefaultPortraitFlowTest` 已钉死字段，这里只做前置校验）
+  for (const c of boardRows) {
+    must(
+      typeof c.portraitUrl === 'string' && c.portraitUrl.length > 0,
+      `/board` + ` 的角色「${c.characterName}」应带非空 portraitUrl：实际 ${JSON.stringify(c.portraitUrl)}`
+    )
+  }
+
+  await page.goto(`${BASE}/campaigns/${target.campaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+
+  // 3D 画布可能因无 WebGL2 回退 2D。**先把两种渲染器都等出来**再分支——
+  // 直接 `isVisible()` 单次取值会撞上 board 接口还没回来的空窗，于是这条判据会"因为没等到画布"
+  // 而静默跳过（那就成了空转判据，白写）。
+  const canvas3d = page.locator('[data-testid="campaign-board-3d"]')
+  const canvas2d = page.locator('[data-testid="campaign-board-canvas"]')
+  await canvas3d.or(canvas2d).first().waitFor({ state: 'visible', timeout: 25000 })
+  const has3d = await canvas3d.isVisible().catch(() => false)
+  must(
+    has3d,
+    '本机（RTX 5060 + Edge）**应当**走 3D 渲染器：`campaign-board-3d` 不可见说明 WebGL2 没起来，' +
+      '3D 立绘判据无法成立。若确认是无 GPU 环境，请显式设环境变量跳过，而不是让这条判据空转'
+  )
+  // `data-portrait-count` 是画布暴露的可判读据：>0 才说明真的为棋子建了贴图平面（只建棋子不建立绘会是 0）
+  await page.waitForFunction(
+    () => Number(document.querySelector('[data-testid="campaign-board-3d"]')?.getAttribute('data-portrait-count') ?? 0) > 0,
+    null,
+    { timeout: 25000 }
+  )
+  const portraitCount = Number(
+    (await canvas3d.getAttribute('data-portrait-count')) ?? 0
+  )
+  must(
+    portraitCount > 0,
+    `3D 画布上的立绘平面数应 > 0（说明棋子真的贴了立绘）：实际 ${portraitCount}`
+  )
+  must(
+    portraitCount <= boardRows.length,
+    `立绘平面数不应超过棋子数（多出来的是泄漏）：立绘 ${portraitCount} vs 棋子 ${boardRows.length}`
+  )
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `3D 立绘这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '91-b63-3d-portraits.png') })
 })
 
 await aiStub.close()

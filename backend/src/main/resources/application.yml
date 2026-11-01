@@ -20,6 +20,17 @@ spring:
       # 不吞错：建表失败必须让启动失败，否则会带着坏库继续跑
       continue-on-error: false
 
+  # ⚠️ 批次 63（契约 §1.2）：图片上传的两个容器上限**必须**比业务上限（2MB）大。
+  # 默认值是 max-file-size=1MB / max-request-size=10MB——1MB 会让 1~2MB 的图片在**进控制器之前**
+  # 就被容器拒掉，落到全局兜底翻成 413 / 41300，而契约要求「超过 2MB → 40000」，
+  # 于是**契约里那条 2MB 校验根本没机会跑**。两边一起抬到 10MB：
+  # 业务判据仍由 AssetStorage 按 2MB 给出 40000；容器这一档只兜「大到连收都不收」的请求，
+  # 由 AssetController 本地的处理器翻回 40000（见该类注释）。
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
+
   jpa:
     hibernate:
       # 表结构唯一真源是 tools/schema/designs/*.json -> schema.sql
@@ -75,6 +86,13 @@ app:
   # 生产**不要**打开。
   demo:
     enabled: ${APP_DEMO_ENABLED:false}
+
+  # 资源（图片）模块（批次 63，契约 §1.2 末段）。
+  assets:
+    # 上传图落盘目录。默认 `./data/uploads`（相对后端工作目录，已被 `.gitignore` 的 `backend/data/` 覆盖）。
+    # **默认值不要删**：不设环境变量时上传也要能落盘，否则本地一上传就 500。
+    # 目录**不在启动时创建**，第一次真的上传时才 mkdir（契约 §1.2 末段）。
+    upload-dir: ${APP_ASSETS_UPLOAD_DIR:./data/uploads}
 
   # 预设管理员账号（Q-48）：先有管理员，再由管理员创建店家账号。
   # 语义是"不存在才创建"，**绝不覆盖**——管理员改过的密码不会被这里的值冲回去。

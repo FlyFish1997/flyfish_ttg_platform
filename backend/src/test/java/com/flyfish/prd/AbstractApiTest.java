@@ -165,6 +165,35 @@ abstract class AbstractApiTest {
         return createUserAndLogin(loginName, com.flyfish.prd.security.Roles.SHOP);
     }
 
+    /**
+     * 夹具用的**真实存在**的种族 ID（批次 63 起建卡要求 `raceId` 与 `gender` 必填）。
+     *
+     * 为什么放在基类：批次 63 把这两个字段改成必填之后，**所有**建卡夹具都要给一个真实种族；
+     * 否则校验第 8 条（引用的对象必须真实存在）会把它翻成 `404`，或者必填校验翻成 `400`，
+     * 那些用例测的根本不是建卡本身。各测试类各写一份就会散成二十几份同样的代码。
+     *
+     * 为什么直接落 `T_RACE` 行而不走 `POST /api/races`：
+     * 1. 走接口要先造管理员并登录（两次额外 HTTP），而这里只是**造数据**、不是在被测行为上；
+     * 2. 本仓已有的四个 `seedRace()`（`CharacterFlowTest` / `NpcCharacterNumericFlowTest` /
+     *    `PlayerCharacterFlowTest` / `PlayerCharacterNumericFlowTest`）本来就是直接 insert，
+     *    这里只是把那份写法收成一份共用实现。
+     *
+     * 每个测试实例最多造一次并缓存：`suffix` 是实例级的，所以缓存键天然唯一，不会撞主键。
+     * 该种族**不写** `T_RACE_ATTR`（种族值按 0 读，数值类用例的分配判据因此可用）。
+     */
+    protected String fixtureRaceId() {
+        if (fixtureRaceIdCache == null) {
+            String raceId = "it_fx_race_" + suffix;
+            jdbc.update("insert into public.t_race (race_id, race_name, status) values (?, ?, 'ENABLED')",
+                    raceId, "夹具种族");
+            fixtureRaceIdCache = raceId;
+        }
+        return fixtureRaceIdCache;
+    }
+
+    /** {@link #fixtureRaceId()} 的每实例缓存。 */
+    private String fixtureRaceIdCache;
+
     // ---------- 批次 22：店家分组（D40）----------
 
     /**

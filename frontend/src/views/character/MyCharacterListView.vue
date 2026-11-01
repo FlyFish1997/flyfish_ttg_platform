@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { characterApi, playerApi, professionApi, raceApi, raceAttrApi } from '../../api/endpoints'
+import type { FormInstance, FormRules } from 'element-plus'
+import { characterApi, playerApi, professionApi, raceApi, raceAttrApi, assetDefaults } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
@@ -9,6 +10,7 @@ import CharacterAbilitiesPanel from '../../components/character/CharacterAbiliti
 import CharacterEffectiveAttrs from '../../components/character/CharacterEffectiveAttrs.vue'
 import PositionDialog from '../../components/position/PositionDialog.vue'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
+import ImageUploadField from '../../components/common/ImageUploadField.vue'
 import type {
   PlayerBriefView,
   PlayerCharacterCreateRequest,
@@ -159,6 +161,30 @@ const playerSearching = ref(false)
 const playerSearchHint = ref('')
 
 const genderItems = computed(() => dict.items('GENDER'))
+
+/**
+ * 建卡表单的校验规则（批次 63 · 契约 §4.1）：**种族**与**性别**改必填，与店家建 NPC 卡同一规则。
+ *
+ * ⚠️ 规则**只在建卡时生效**：编辑态（`editingId` 非空）走的是「只提交改动过的字段」，
+ * 后端改卡接口（PUT）也不收必填约束（§4.1 末句：「PUT（改卡）不变」）。
+ * 所以模板里 `el-form-item` 的 `prop` 与 `required` 都用 `!editingId` 收窄——
+ * 否则编辑一张历史卡（种族 / 性别为空）会被自己的校验挡住、永远保存不了。
+ */
+const createRules: FormRules = {
+  characterName: [{ required: true, message: '请填写角色名', trigger: 'blur' }],
+  raceId: [{ required: true, message: '请选择种族', trigger: 'change' }],
+  gender: [{ required: true, message: '请选择性别', trigger: 'change' }]
+}
+
+const formRef = ref<FormInstance | null>(null)
+
+/**
+ * 立绘控件的兜底图（批次 63 / 契约 §1.3 的 `portrait-generic.png`）。
+ *
+ * 建卡时种族 / 性别还没定，前端**不复刻**服务端的「种族 × 性别 → 默认立绘」映射
+ * （§1.3「唯一实现」）；保存后列表 / 详情显示的是后端给的那张。
+ */
+const DEFAULT_PORTRAIT_URL = assetDefaults.portraitGeneric
 
 /**
  * 种族 / 职业**定义**（批次 20 · 契约 §27）：建卡下拉的数据源，列表 / 详情也用它把 ID 显示成名称。
@@ -331,7 +357,7 @@ const detailRows = computed<DetailRow[]>(() => {
     { label: '生命上限', value: numText(c.maxHealthPoint), testid: 'my-card-detail-max-health' },
     { label: '精神上限', value: numText(c.maxSpiritPoint), testid: 'my-card-detail-max-spirit' },
     { label: '体力上限', value: numText(c.maxStaminaPoint), testid: 'my-card-detail-max-stamina' },
-    { label: '立绘地址', value: c.portraitUrl ?? '—' },
+    { label: '立绘', value: c.portraitIsDefault ? '默认立绘' : (c.portraitUrl ?? '—') },
     { label: '角色介绍', value: c.background ?? '—' },
     { label: '创建时间', value: fmt(c.createdAt) },
     { label: '更新时间', value: fmt(c.updatedAt) }
@@ -445,7 +471,26 @@ function openCreate(): void {
   editingOriginal.value = null
   resetForm()
   dialogVisible.value = true
+  // 弹窗复用：清掉上一次留下的红字（`clearValidate` 只清提示、不动值）
+  void formRef.value?.clearValidate()
 }
+
+/**
+ * 从视图取**自定义**立绘（批次 63 / §4.3）：`portraitIsDefault = true` → 空串。
+ *
+ * 与 NPC 详情页同一个读法：生效值不能塞回表单，否则保存一次就把默认图固化成自定义值。
+ */
+function customPortraitOf(c: PlayerCharacterView): string {
+  return c.portraitIsDefault ? '' : (c.portraitUrl ?? '')
+}
+
+/** 立绘控件的当前值（`v-model:custom-value` 绑到表单字段）。 */
+const customPortrait = computed({
+  get: () => form.portraitUrl,
+  set: (value: string) => {
+    form.portraitUrl = value
+  }
+})
 
 function openEdit(row: PlayerCharacterView): void {
   editingId.value = row.characterId
@@ -454,9 +499,12 @@ function openEdit(row: PlayerCharacterView): void {
   form.gender = row.gender ?? ''
   form.raceId = row.raceId ?? ''
   form.professionId = row.professionId ?? ''
-  form.portraitUrl = row.portraitUrl ?? ''
+  // 批次 63（§4.3）：回填**自定义**立绘（默认立绘 → 空串），见 customPortraitOf
+  form.portraitUrl = customPortraitOf(row)
   form.background = row.background ?? ''
   dialogVisible.value = true
+  // 编辑态不吃建卡的必填规则（后端 PUT 不收），进来先把上次的校验提示清掉
+  void formRef.value?.clearValidate()
 }
 
 interface CharacterPatch {
@@ -476,6 +524,22 @@ async function submit(): Promise<void> {
   }
 
   const original = editingOriginal.value
+  /**
+   * 批次 63（契约 §4.1）：建卡时种族 / 性别**必填**，先本地拦一次。
+   *
+   * 只在建卡（`!original`）拦：改卡接口（PUT）按 §4.1 末句仍是「只改非空项」，
+   * 编辑一张历史卡（种族 / 性别为空）必须仍能保存，不能被这条规则挡住。
+   */
+  if (!original) {
+    if (!form.raceId.trim()) {
+      ElMessage.warning('请选择种族')
+      return
+    }
+    if (!form.gender.trim()) {
+      ElMessage.warning('请选择性别')
+      return
+    }
+  }
   // 建卡先本地拦一次（§28.2 镜像 §25.2 的 1–5 条）：报文与后端同码，服务端仍兜底。
   // 编辑态不提交数值（改卡接口不收），所以不跑这套校验。
   if (!original) {
@@ -517,13 +581,16 @@ async function submit(): Promise<void> {
         patch.professionId = professionId
       }
     }
+    /**
+     * 立绘（批次 63 / §4.1 / §4.2）：**不同于**其它字段——清空要发空串。
+     *
+     * 后端把 `portraitUrl = ""` 定义为「清空自定义、回到默认立绘」（§1.3 的推论），
+     * 所以「使用默认图」按钮在这里必须真的生效，不能像种族 / 职业那样只提示不保存。
+     * 比较基准是 `customPortraitOf`（自定义值），不是 `portraitUrl`（生效值）。
+     */
     const portraitUrl = form.portraitUrl.trim()
-    if (portraitUrl !== (original.portraitUrl ?? '')) {
-      if (portraitUrl === '') {
-        cleared.push('立绘地址')
-      } else {
-        patch.portraitUrl = portraitUrl
-      }
+    if (portraitUrl !== customPortraitOf(original)) {
+      patch.portraitUrl = portraitUrl
     }
     const background = form.background.trim()
     if (background !== (original.background ?? '')) {
@@ -555,8 +622,10 @@ async function submit(): Promise<void> {
       // 数值「没填的一律不传」：都不填 → 数值全 null（旧行为不变），只填等级 → 只传等级。
       const payload: PlayerCharacterCreateRequest = {
         characterName: name,
-        gender: form.gender || undefined,
-        raceId: form.raceId.trim() || undefined,
+        // 批次 63（契约 §4.1）：种族 / 性别**必填**，不再有 `|| undefined` 兜底
+        // （提交前的本地拦截已保证非空；默认立绘按两者选图）
+        gender: form.gender.trim(),
+        raceId: form.raceId.trim(),
         professionId: form.professionId.trim() || undefined,
         portraitUrl: form.portraitUrl.trim() || undefined,
         background: form.background.trim() || undefined
@@ -725,6 +794,24 @@ onMounted(() => {
       <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
 
       <el-table v-loading="loading" :data="list" border>
+        <!-- 批次 63（契约 §6.2）：立绘缩略图；`portraitIsDefault` 时挂「默认」角标 -->
+        <el-table-column label="立绘" width="76">
+          <template #default="{ row }">
+            <div class="portrait-cell">
+              <el-image
+                :src="row.portraitUrl"
+                :preview-src-list="[row.portraitUrl]"
+                :preview-teleported="true"
+                fit="cover"
+                class="portrait-thumb"
+                data-testid="my-card-row-portrait"
+              />
+              <el-tag v-if="row.portraitIsDefault" size="small" type="info" effect="plain" class="portrait-badge">
+                默认
+              </el-tag>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="角色名" min-width="200">
           <template #default="{ row }">
             <div class="name-cell">
@@ -793,28 +880,40 @@ onMounted(() => {
 
     <!-- 新建 / 编辑 -->
     <el-dialog v-model="dialogVisible" :title="editingId ? '编辑角色卡' : '新建角色卡'" width="620px">
-      <el-form label-width="96px">
-        <el-form-item label="角色名" required>
+      <el-form ref="formRef" :model="form" :rules="createRules" label-width="96px">
+        <el-form-item label="角色名" prop="characterName" required>
           <el-input v-model="form.characterName" maxlength="200" show-word-limit placeholder="必填" />
         </el-form-item>
-        <el-form-item label="性别">
-          <el-select v-model="form.gender" clearable placeholder="取字典 GENDER" class="w240">
+        <!--
+          批次 63（契约 §4.1）：建卡时**性别必填**。编辑态不加 `prop` / `required`：
+          改卡接口（PUT）仍是「只改非空项」，历史卡允许没有性别，不能被这条校验挡住保存。
+        -->
+        <el-form-item label="性别" :prop="editingId ? undefined : 'gender'" :required="!editingId">
+          <el-select
+            v-model="form.gender"
+            :clearable="!!editingId"
+            placeholder="建卡必须选择（取字典 GENDER）"
+            class="w240"
+            data-testid="my-card-gender-select"
+          >
             <el-option v-for="item in genderItems" :key="item.itemCode" :label="item.itemLabel" :value="item.itemCode" />
           </el-select>
         </el-form-item>
         <!--
-          种族 / 职业：**启用项下拉**（批次 20 · 契约 §27.6）。选项显示名称、值用 ID，可清空。
+          种族 / 职业：**启用项下拉**（批次 20 · 契约 §27.6）。选项显示名称、值用 ID。
           列表默认只返回启用项（§27.1）；**加载失败时降级为手填 ID**——建卡不能被列表接口挡住。
           编辑态同样用下拉：只提交改动过的字段，清空仍按「后端只改非空项」给提示。
+          批次 63（契约 §4.1）：建卡时**种族必填**；编辑态不加必填（历史卡可能没有种族）。
+          建卡态同时**去掉 `clearable`**：必填字段给了清空入口就是自相矛盾（清空后提交必被拦）。
         -->
-        <el-form-item label="种族">
+        <el-form-item label="种族" :prop="editingId ? undefined : 'raceId'" :required="!editingId">
           <el-select
             v-if="!raceDefsError"
             v-model="form.raceId"
-            clearable
+            :clearable="!!editingId"
             filterable
             :loading="defsLoading"
-            placeholder="选启用中的种族（选填，可清空）"
+            :placeholder="editingId ? '选启用中的种族（选填，可清空）' : '建卡必须选择一个启用中的种族'"
             class="w240"
             data-testid="my-card-race-select"
           >
@@ -824,7 +923,7 @@ onMounted(() => {
             v-else
             v-model="form.raceId"
             maxlength="32"
-            placeholder="种族列表没读到：可手填种族ID（选填；须真实存在，否则 40400）"
+            placeholder="种族列表没读到：可手填种族ID（建卡必填；须真实存在，否则 40400）"
             data-testid="my-card-race-id"
           />
         </el-form-item>
@@ -904,8 +1003,20 @@ onMounted(() => {
             </div>
           </el-form-item>
         </template>
-        <el-form-item label="立绘地址">
-          <el-input v-model="form.portraitUrl" maxlength="500" placeholder="选填" />
+        <!--
+          批次 63（契约 §6.1 / §6.2）：立绘控件替换掉原来那个「图片 URL」输入框。
+          默认图给的是兜底图（建卡时种族 / 性别现选，前端不复刻服务端的选图映射，§1.3）；
+          编辑态给的是这张卡**当前生效**的那张，所以「取消自定义」时看到的就是将会变成的样子。
+        -->
+        <el-form-item label="立绘">
+          <ImageUploadField
+            v-model:custom-value="customPortrait"
+            :default-url="editingOriginal ? editingOriginal.portraitUrl : DEFAULT_PORTRAIT_URL"
+            label="角色立绘"
+            aspect="portrait"
+            :disabled="saving"
+            scope="my-card-portrait"
+          />
         </el-form-item>
         <el-form-item label="角色介绍">
           <el-input
@@ -962,6 +1073,26 @@ onMounted(() => {
     <el-drawer v-model="detailVisible" title="角色卡详情（只读）" size="620px">
       <el-skeleton v-if="detailLoading" :rows="6" animated />
       <template v-else-if="detailRows.length > 0">
+        <!-- 立绘大图（批次 63 · 契约 §6.2）：生效值直接画；默认立绘给标签 -->
+        <div class="portrait-head" data-testid="my-card-detail-portrait-wrap">
+          <el-image
+            :src="detail?.portraitUrl ?? ''"
+            :preview-src-list="detail ? [detail.portraitUrl] : []"
+            :preview-teleported="true"
+            fit="cover"
+            class="portrait-large"
+            data-testid="my-card-detail-portrait"
+          />
+          <el-tag
+            v-if="detail?.portraitIsDefault"
+            size="small"
+            type="info"
+            effect="plain"
+            data-testid="my-card-detail-portrait-default"
+          >
+            默认立绘
+          </el-tag>
+        </div>
         <el-descriptions :column="1" border>
           <el-descriptions-item v-for="d in detailRows" :key="d.label" :label="d.label">
             <!-- 批次 38（§45.4）：「到下一级还需 X」/「/ 上限 X」放在 testid 外层，既有「文本等于数字」断言不变 -->
@@ -1147,5 +1278,37 @@ onMounted(() => {
 }
 .w300 {
   width: 300px;
+}
+/* 立绘（批次 63）：列表缩略图 44px + 「默认」角标；详情抽屉 128px 大图 */
+.portrait-cell {
+  position: relative;
+  width: 44px;
+  height: 44px;
+}
+.portrait-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+}
+.portrait-badge {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  transform: scale(0.72);
+  transform-origin: left bottom;
+}
+.portrait-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.portrait-large {
+  width: 128px;
+  height: 128px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
 }
 </style>

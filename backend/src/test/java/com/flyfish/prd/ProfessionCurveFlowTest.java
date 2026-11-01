@@ -645,6 +645,8 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
     private String createNpc(String token, String name, String professionId) {
         Map<String, Object> request = body(
                 "characterName", name,
+                // 批次 63 起 raceId / gender 必填；夹具种族没有 T_RACE_ATTR 行 → 种族值按 0 读
+                "gender", "M", "raceId", fixtureRaceId(),
                 "professionId", professionId,
                 "level", 1,
                 "strength", 3, "constitution", 2, "spirit", 2, "agility", 2, "charm", 1);

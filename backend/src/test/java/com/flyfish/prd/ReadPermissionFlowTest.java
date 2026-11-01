@@ -60,7 +60,8 @@ class ReadPermissionFlowTest extends AbstractApiTest {
 
         // NPC 角色卡
         ResponseEntity<Map> npc = post("/api/npc-characters",
-                Map.of("characterName", "权限用例NPC"), shop);
+                Map.of("characterName", "权限用例NPC",
+                        "gender", "M", "raceId", fixtureRaceId()), shop);
         assertThat(npc.getStatusCode()).isEqualTo(HttpStatus.OK);
         npcId = data(npc).get("characterId").toString();
 

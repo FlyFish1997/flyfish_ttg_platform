@@ -517,7 +517,9 @@ class Batch56RulesFlowTest extends AbstractApiTest {
     }
 
     private String newNpcCard(String token, String name) {
-        return data(post("/api/npc-characters", body("characterName", name + "_" + suffix), token))
+        return data(post("/api/npc-characters",
+                body("characterName", name + "_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), token))
                 .get("characterId").toString();
     }
 
@@ -531,6 +533,8 @@ class Batch56RulesFlowTest extends AbstractApiTest {
         int charisma = 10 - 3 - agility;
         ResponseEntity<Map> resp = post("/api/npc-characters", body(
                 "characterName", name + "_" + suffix,
+                // 夹具种族没有 T_RACE_ATTR 行 → 五项种族值按 0 读，下面的分配合计正好 10 点
+                "gender", "M", "raceId", fixtureRaceId(),
                 "level", level,
                 "strength", 1, "constitution", 1, "spirit", 1, "agility", agility, "charm", charisma), token);
         assertThat(resp.getStatusCode()).as("建卡应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);

@@ -822,12 +822,16 @@ class CharacterStateFlowTest extends AbstractApiTest {
     }
 
     private String newNpcCard(String token, String name) {
-        return data(post("/api/npc-characters", body("characterName", name + "_" + suffix), token))
+        return data(post("/api/npc-characters",
+                body("characterName", name + "_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), token))
                 .get("characterId").toString();
     }
 
     private String newPlayerCard(String token, String name) {
-        return data(post("/api/characters", body("characterName", name + "_" + suffix), token))
+        return data(post("/api/characters",
+                body("characterName", name + "_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), token))
                 .get("characterId").toString();
     }
 

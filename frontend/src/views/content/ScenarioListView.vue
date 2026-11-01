@@ -3,10 +3,11 @@ import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError } from '../../api/client'
-import { scenarioApi, worldviewApi } from '../../api/endpoints'
+import { scenarioApi, worldviewApi, assetDefaults } from '../../api/endpoints'
 import type { ScenarioView, WorldviewView } from '../../api/types'
 import { dict } from '../../stores/dict'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
+import ImageUploadField from '../../components/common/ImageUploadField.vue'
 
 /**
  * 我的剧本。
@@ -32,10 +33,23 @@ const acting = ref(false)
 const errorText = ref('')
 
 const createVisible = ref(false)
-const createForm = reactive<{ scenarioName: string; scenarioSummary: string; worldviewId: string | null }>({
+/**
+ * 新建表单（批次 63 · 契约 §2.2 追加 `coverUrl`）。
+ *
+ * `coverUrl` 是**自定义**封面（空串 = 用默认封面），与 `ScenarioView.coverUrl`（生效值）不同：
+ * 后者永远是"能直接画"的地址，前者才是"用户填了什么"。两者混用会导致
+ * 「保存一次就把默认封面固化成自定义封面」，以后换默认图历史剧本不跟着变。
+ */
+const createForm = reactive<{
+  scenarioName: string
+  scenarioSummary: string
+  worldviewId: string | null
+  coverUrl: string
+}>({
   scenarioName: '',
   scenarioSummary: '',
-  worldviewId: null
+  worldviewId: null,
+  coverUrl: ''
 })
 /** 新建弹窗里的就地错误位（世界观挂载失败 40306 / 40939 落这里，不关弹窗）。 */
 const createError = ref('')
@@ -45,7 +59,10 @@ const worldviewLoading = ref(false)
 
 const editVisible = ref(false)
 const editId = ref('')
-const editForm = reactive({ scenarioName: '', scenarioSummary: '' })
+/** 编辑表单（批次 63）：同样只维护**自定义**封面（空串 = 用默认）。 */
+const editForm = reactive({ scenarioName: '', scenarioSummary: '', coverUrl: '' })
+/** 被编辑的那一行（回填时区分"本来就没自定义封面"与"用户刚点了使用默认图"）。 */
+const editRow = ref<ScenarioView | null>(null)
 
 const transferVisible = ref(false)
 const transferId = ref('')
@@ -154,9 +171,22 @@ function openDetail(row: ScenarioView): void {
 
 function openEdit(row: ScenarioView): void {
   editId.value = row.scenarioId
+  editRow.value = row
   editForm.scenarioName = row.scenarioName
   editForm.scenarioSummary = row.scenarioSummary ?? ''
+  // 批次 63（§2.2）：回填**自定义**封面——`coverIsDefault` 为真说明没有自定义值
+  editForm.coverUrl = customCoverOf(row)
   editVisible.value = true
+}
+
+/**
+ * 从视图取**自定义**封面（批次 63 / §2.2）：`coverIsDefault = true` → 空串。
+ *
+ * 这是表单回填的唯一读法。生效值（`row.coverUrl`）不能直接塞回表单：
+ * 那等于把服务端补的默认图当成用户填的值，保存一次就固化下来。
+ */
+function customCoverOf(row: ScenarioView): string {
+  return row.coverIsDefault ? '' : (row.coverUrl ?? '')
 }
 
 function openTransfer(row: ScenarioView): void {
@@ -174,6 +204,7 @@ async function openCreate(): Promise<void> {
   createForm.scenarioName = ''
   createForm.scenarioSummary = ''
   createForm.worldviewId = null
+  createForm.coverUrl = ''
   createError.value = ''
   createVisible.value = true
   worldviewLoading.value = true
@@ -197,12 +228,19 @@ async function doCreate(): Promise<void> {
   createError.value = ''
   try {
     // 批次 35（§42.3）：`worldviewId` 可选；`null` = 不挂。挂载规则与剧本侧同（40306 / 40939）。
-    await scenarioApi.create(name, createForm.scenarioSummary.trim(), createForm.worldviewId || null)
+    // 批次 63（§2.2）：`coverUrl` 可选；空串 → 用默认封面（服务端读侧补地址）。
+    await scenarioApi.create(
+      name,
+      createForm.scenarioSummary.trim(),
+      createForm.worldviewId || null,
+      createForm.coverUrl.trim() || null
+    )
     ElMessage.success('剧本已创建（初始为草稿）')
     createVisible.value = false
     createForm.scenarioName = ''
     createForm.scenarioSummary = ''
     createForm.worldviewId = null
+    createForm.coverUrl = ''
     await load()
   } catch (e) {
     // 世界观挂载失败就地提示（弹窗不关，候选可重新选择 / 可改为不挂）；
@@ -226,9 +264,22 @@ async function doEdit(): Promise<void> {
   acting.value = true
   errorText.value = ''
   try {
+    /**
+     * 批次 63（§2.2）：`coverUrl` 只在**真的改过**时才提交。
+     *
+     * - 没动过 → 不传这个字段（`undefined` = 不改，其它字段的行为一个字不变）；
+     * - 用户点了「使用默认图」→ 传**空串**（清空自定义封面、回到默认图）；
+     * - 上传了新图 → 传新地址。
+     *
+     * ⚠️ 不能无条件传 `null`：后端 `UpdateScenarioRequest.coverUrl` 的 `null` 是「不改」，
+     * 传了就永远清不掉封面；也不能无条件传空串：那会把没动过的自定义封面**静默清掉**。
+     */
+    const coverUrl = editForm.coverUrl.trim()
+    const before = editRow.value ? customCoverOf(editRow.value) : ''
     await scenarioApi.update(editId.value, {
       scenarioName: name,
-      scenarioSummary: editForm.scenarioSummary.trim()
+      scenarioSummary: editForm.scenarioSummary.trim(),
+      ...(coverUrl === before ? {} : { coverUrl })
     })
     ElMessage.success('已保存')
     editVisible.value = false
@@ -311,6 +362,28 @@ onMounted(() => {
     <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
 
     <el-table v-loading="loading" :data="rows" border>
+      <!--
+        批次 63（契约 §6.2）：列表每行加封面缩略图。
+        `coverUrl` 是生效值（后端补好默认封面），直接画；`coverIsDefault` 为真时挂「默认」小角标。
+        `el-image` + `preview-src-list` 支持点开看原图（封面是 3:2，列表里 64×43 只够认个色）。
+      -->
+      <el-table-column label="封面" width="96">
+        <template #default="{ row }">
+          <div class="cover-cell">
+            <el-image
+              :src="row.coverUrl"
+              :preview-src-list="[row.coverUrl]"
+              :preview-teleported="true"
+              fit="cover"
+              class="cover-thumb"
+              data-testid="scenario-row-cover"
+            />
+            <el-tag v-if="row.coverIsDefault" size="small" type="info" effect="plain" class="cover-badge">
+              默认
+            </el-tag>
+          </div>
+        </template>
+      </el-table-column>
       <el-table-column label="名称" min-width="200">
         <template #default="{ row }">
           <el-link type="primary" @click="openDetail(row)">{{ row.scenarioName }}</el-link>
@@ -352,6 +425,17 @@ onMounted(() => {
     <!-- 新建 -->
     <el-dialog v-model="createVisible" title="新建剧本" width="620px">
       <el-form label-width="90px">
+        <!-- 批次 63（契约 §6.1 / §6.2）：新建表单加封面控件；不传 = 用默认封面 -->
+        <el-form-item label="封面">
+          <ImageUploadField
+            v-model:custom-value="createForm.coverUrl"
+            :default-url="assetDefaults.scenarioCover"
+            label="剧本封面"
+            aspect="cover"
+            :disabled="acting"
+            scope="scenario-create-cover"
+          />
+        </el-form-item>
         <el-form-item label="剧本名称">
           <el-input v-model="createForm.scenarioName" placeholder="必填，≤ 200 字" data-testid="scenario-create-name" />
         </el-form-item>
@@ -415,6 +499,17 @@ onMounted(() => {
             placeholder="可选，≤ 1000 字"
           />
         </el-form-item>
+        <!-- 批次 63（契约 §6.2）：编辑时可换封面。默认图给这张剧本当前生效的那张 -->
+        <el-form-item label="封面">
+          <ImageUploadField
+            v-model:custom-value="editForm.coverUrl"
+            :default-url="editRow?.coverUrl ?? assetDefaults.scenarioCover"
+            label="剧本封面"
+            aspect="cover"
+            :disabled="acting"
+            scope="scenario-edit-cover"
+          />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editVisible = false">取消</el-button>
@@ -460,5 +555,24 @@ onMounted(() => {
 }
 .inline-hint {
   margin-left: 12px;
+}
+/* 封面缩略图（批次 63）：3:2（与 768×512 默认封面同比例）+ 「默认」角标 */
+.cover-cell {
+  position: relative;
+  width: 64px;
+  height: 43px;
+}
+.cover-thumb {
+  width: 64px;
+  height: 43px;
+  border-radius: 3px;
+  background: var(--el-fill-color-light);
+}
+.cover-badge {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  transform: scale(0.66);
+  transform-origin: left bottom;
 }
 </style>

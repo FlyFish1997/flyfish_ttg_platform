@@ -1582,6 +1582,7 @@ create table if not exists public.t_scenario (
     scenario_id varchar(32) not null,
     scenario_name varchar(200),
     scenario_summary varchar(1000),
+    cover_url varchar(500),
     worldview_id varchar(32),
     creator_id varchar(32),
     status varchar(64),
@@ -1596,6 +1597,7 @@ comment on table public.t_scenario is '剧本（多个章节构成一个剧本�
 comment on column public.t_scenario.scenario_id is '剧本ID';
 comment on column public.t_scenario.scenario_name is '剧本名';
 comment on column public.t_scenario.scenario_summary is '剧本简介';
+comment on column public.t_scenario.cover_url is '剧本封面图片地址（可空；为空表示用默认封面，读取时由服务端补默认图地址）';
 comment on column public.t_scenario.worldview_id is '挂载的世界观（可空；存世界观的 worldview_id。首次发布时锁死，回退草稿也不解冻）';
 comment on column public.t_scenario.creator_id is '创建人（存用户表里的 user_id）';
 comment on column public.t_scenario.status is '状态：草稿 / 已发布 / 已归档（取字典 SCENARIO_STATUS）';
@@ -1998,6 +2000,7 @@ create table if not exists public.t_worldview (
     worldview_id varchar(32) not null,
     worldview_title varchar(200),
     worldview_content varchar(20000),
+    cover_url varchar(500),
     creator_id varchar(32),
     status varchar(64),
     created_at timestamp,
@@ -2011,6 +2014,7 @@ comment on table public.t_worldview is '世界观（店家自建、可被多个�
 comment on column public.t_worldview.worldview_id is '世界观ID';
 comment on column public.t_worldview.worldview_title is '世界观标题';
 comment on column public.t_worldview.worldview_content is '世界观正文（纯文本，允许 Markdown；上限 20000 字符）';
+comment on column public.t_worldview.cover_url is '世界观封面图片地址（可空；为空表示用默认封面，读取时由服务端补默认图地址）';
 comment on column public.t_worldview.creator_id is '创建者（存用户表里的 user_id；转让后改这一列）';
 comment on column public.t_worldview.status is '状态：启用 / 停用（取字典 WORLDVIEW_STATUS；停用后已挂剧本继续可用、不能新挂）';
 comment on column public.t_worldview.created_at is '创建时间';

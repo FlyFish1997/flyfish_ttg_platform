@@ -925,9 +925,9 @@ class CharacterAbilityFlowTest extends AbstractApiTest {
     private String createNpc(String token, String name, String raceId, String professionId) {
         Map<String, Object> body = new HashMap<>();
         body.put("characterName", name);
-        if (raceId != null) {
-            body.put("raceId", raceId);
-        }
+        body.put("gender", "M");
+        // 批次 63 起 raceId 必填；调用方没指定就用夹具种族（真实存在，否则 404）
+        body.put("raceId", raceId != null ? raceId : fixtureRaceId());
         if (professionId != null) {
             body.put("professionId", professionId);
         }
@@ -940,9 +940,9 @@ class CharacterAbilityFlowTest extends AbstractApiTest {
     private String createPlayerCard(String token, String name, String raceId, String professionId) {
         Map<String, Object> body = new HashMap<>();
         body.put("characterName", name);
-        if (raceId != null) {
-            body.put("raceId", raceId);
-        }
+        body.put("gender", "M");
+        // 批次 63 起 raceId 必填；调用方没指定就用夹具种族（真实存在，否则 404）
+        body.put("raceId", raceId != null ? raceId : fixtureRaceId());
         if (professionId != null) {
             body.put("professionId", professionId);
         }

@@ -49,6 +49,24 @@ import { dict } from '../../stores/dict'
  * 格子用 `InstancedMesh`（200×200 = 4 万格也只有 1 次 draw call）；角色是少量独立网格；
  * 不投阴影、不做后处理（D48 §4.5 的低配降级口径）。批次 60 只改**几何尺寸与实例颜色**，
  * 实例数、draw call 数、拾取方式都没变。
+ *
+ * ## 批次 63：棋子立绘（契约 §6.3）
+ *
+ * 每个棋子除了原来的胶囊体 + 头 + 光环，**再加一块面向相机的立绘平面**。要点：
+ *
+ * - **贴图**：`THREE.TextureLoader` 异步载入 `token.portraitUrl`；**载入失败 / URL 为空一律静默**
+ *   （不抛异常、不弹提示、不阻塞——立绘只是好看，缺了它棋子照常可点可走）；
+ * - **朝向**：每帧（只在需要重绘时）让平面 `lookAt(camera.position)`，所以旋转 / 缩放后
+ *   立绘始终正对镜头，不会变成一条线；
+ * - **尺寸**：按贴图真实宽高比定（`image.width / image.height`），拿不到就用 1:1 兜底；
+ * - **不挡拾取**：平面打 `userData.isPortraitPlane = true`，三处射线拾取（左键 / 悬浮 / 右键）
+ *   在取第一项之前**先把它滤掉**。这样"点到立绘"等价于"点到它身后的棋子"，
+ *   拾取语义与批次 62 及之前完全一致（`Raycaster` 只认原来的胶囊体）；
+ * - **释放**：贴图在 `disposeObject` 里通过 `material.map` 释放（几何 / 材质本来就释放）；
+ *   载入是异步的，若组件在回调回来之前就销毁了，用 `disposed` 标记丢弃结果并就地释放那张贴图，
+ *   否则切换战役 / 离开页面会漏纹理内存。
+ *
+ * 2D 兜底（`?renderer=2d`）**一行未改**：立绘只上 3D。
  */
 const props = withDefaults(
   defineProps<{
@@ -117,6 +135,51 @@ let needsRender = true
 let cellPickers: import('three').Mesh[] = []
 /** 角色网格：`campaignCharacterId` → 网格（点击时反查）。 */
 const tokenMeshes = new Map<string, import('three').Object3D>()
+
+/**
+ * 立绘平面（批次 63）：`campaignCharacterId` → 平面网格。
+ *
+ * 单独一张表（而不是从 `tokenMeshes` 里翻子节点）：每帧要让它们朝向相机，走 Map 是 O(棋子数)，
+ * 遍历场景树则要碰 4 万个实例格。
+ */
+const portraitPlanes = new Map<string, import('three').Mesh>()
+
+/**
+ * 场景**构建代数**（批次 63）：每重建一次 +1，组件卸载时也 +1。
+ *
+ * 为什么用一个代数而不是一个 `disposed` 布尔：贴图是**异步**载入的，回调回来时场景可能已经
+ * 重建过（切换战役、字典到位触发重建、改尺寸）——布尔只能表达"销毁了没有"，
+ * 表达不了"我这次构建还算不算数"。代数对不上就说明这批平面已经作废：
+ * 回调里**就地 `dispose()` 掉那张贴图然后直接返回**，既不挂到已废弃的网格上，也不漏纹理内存。
+ */
+let buildGeneration = 0
+
+/**
+ * 立绘平面的高度（世界单位；1 格 = 1 单位，胶囊体通高约 0.5、头部到 0.8）。
+ *
+ * 取 0.9：够看清一张脸，又不至于横跨到相邻格把别人的棋子挡住。
+ */
+const PORTRAIT_HEIGHT = 0.9
+
+/**
+ * 立绘平面离地高度（中心点 = 1.25 → 平面竖直跨度 0.8~1.7）。
+ *
+ * 放在胶囊体 + **头部之上**（头部顶端约 0.8），而不是盖在棋子身上：
+ * 盖在身上的话，从 45° 俯视会挡住"这个棋子站在哪一格"，而格子归属恰恰是战棋最关键的信息。
+ */
+const PORTRAIT_CENTER_Y = 1.25
+
+/**
+ * 名字 Sprite 的高度（批次 63 调整：原先是 1.05）。
+ *
+ * 为什么要抬到 1.9：立绘平面现在占了 0.8~1.7，名字若仍在 1.05 就会**插在立绘中间**——
+ * 两个半透明物体叠在一起，谁在前取决于距离排序，视觉上会闪。抬到立绘**顶上**之后
+ * 竖向顺序变成「棋子 → 立绘 → 名字」，两层不重叠，排序无关紧要。
+ */
+const LABEL_CENTER_Y = 1.9
+
+/** 立绘平面相对棋子的水平偏移：0 = 与棋子同轴（正对相机时不会挡住自己）。 */
+const PORTRAIT_OFFSET_X = 0
 
 /** 逻辑尺寸（世界单位）：一格 = 1 × 1。 */
 const worldWidth = computed(() => Math.max(1, props.colCount))
@@ -206,6 +269,11 @@ function rebuildScene(): void {
   }
   cellPickers = []
   tokenMeshes.clear()
+  portraitPlanes.clear()
+  portraitPlaneCount.value = 0
+  // 旧一代的贴图回调若还在路上，回来时会发现代数对不上 → 自行释放并丢弃
+  buildGeneration += 1
+  const generation = buildGeneration
 
   const THREE_ = THREE
 
@@ -339,7 +407,7 @@ function rebuildScene(): void {
 
     // 名字（Canvas 贴图 → Sprite；不引字体加载器）
     const label = buildLabelSprite(THREE_, token.characterName ?? token.characterId)
-    label.position.y = 1.05
+    label.position.y = LABEL_CENTER_Y
     group.add(label)
     // 悬浮放大用：基础缩放记在 **group** 的 userData，鼠标移上去时按倍数放大（批次 54）。
     // 为什么不直接读回 `label.scale.x`：`three-shim.d.ts` 只声明了 `scale.set(...)`，
@@ -355,6 +423,10 @@ function rebuildScene(): void {
     body.userData.campaignCharacterId = token.campaignCharacterId
     head.userData.campaignCharacterId = token.campaignCharacterId
 
+    // 批次 63（契约 §6.3）：立绘平面。**胶囊体保留**（它是拾取目标 + 兜底外观），
+    // 立绘只是"再叠一块面片"。挂到 group 上，所以棋子移动动画会自动带着它走。
+    attachPortraitPlane(THREE_, group, token, generation)
+
     scene.add(group)
     tokenMeshes.set(token.campaignCharacterId, group)
   }
@@ -369,6 +441,120 @@ function rebuildScene(): void {
  */
 const LABEL_BASE_SCALE = 0.005
 const LABEL_HOVER_MULTIPLIER = 2
+
+/**
+ * 给一个棋子挂立绘平面（批次 63 / 契约 §6.3）。
+ *
+ * 三种「不画」的情形，全部**静默降级为只显示胶囊体**：
+ * 1. `portraitUrl` 为空 / 全空白（老后端没带这个字段，或角色卡没立绘）；
+ * 2. `TextureLoader` 载入失败（404 / 网络断 / 图片损坏）；
+ * 3. 组件在载入回调回来之前就重建过场景 / 卸载了（构建代数 `generation` 对不上）。
+ *
+ * **先建好平面再异步换贴图**：一开始用占位尺寸 1:1 的几何，贴图到位后按真实宽高比重建几何。
+ * 这样即便图片永远加载不出来，平面上也没有东西（`map` 为空、`visible = false`），
+ * 不会出现一块白板挡住棋子。
+ */
+function attachPortraitPlane(
+  THREE_: typeof import('three'),
+  group: import('three').Group,
+  token: BoardCanvasToken,
+  generation: number
+): void {
+  const url = (token.portraitUrl ?? '').trim()
+  if (!url) {
+    return
+  }
+
+  // 材质按契约 §6.3 逐字给：transparent + alphaTest 去掉立绘的透明底边缘，
+  // depthWrite=false 避免半透明面片之间互相遮挡出黑边；DoubleSide 让背面看也可见。
+  // 贴图**不在这里传**：它是异步来的，见下面回调里换材质。
+  const material = new THREE_.MeshBasicMaterial({
+    transparent: true,
+    alphaTest: 0.5,
+    depthWrite: false,
+    side: THREE_.DoubleSide
+  })
+  const plane = new THREE_.Mesh(new THREE_.PlaneGeometry(PORTRAIT_HEIGHT, PORTRAIT_HEIGHT), material)
+  // 留一份引用：贴图到位后要把这块"无贴图"的初始材质释放掉（`Mesh.material` 声明为
+  // `Material | Material[]`，从它身上读不回来单一材质）
+  const initialMaterial = material
+  plane.position.set(PORTRAIT_OFFSET_X, PORTRAIT_CENTER_Y, 0)
+  // 一开始不显示：贴图没到位时它就是一块有尺寸的空白面片
+  plane.visible = false
+  /**
+   * 拾取过滤标记（契约 §6.3「不要让立绘挡住拾取」的实现方式）。
+   *
+   * 三处射线拾取（`pickAt` / `updateTokenHover` / `onContextMenu`）都在取第一项前
+   * 先滤掉 `isPortraitPlane === true` 的命中，**不依赖 `raycast = () => {}`**
+   * ——那需要往 three 的类型 shim 里加一个成员，而本仓库不装 `@types/three`。
+   */
+  plane.userData.isPortraitPlane = true
+  group.add(plane)
+  portraitPlanes.set(token.campaignCharacterId, plane)
+  portraitPlaneCount.value = portraitPlanes.size
+
+  const loader = new THREE_.TextureLoader()
+  loader.load(
+    url,
+    (texture) => {
+      // 载入回来时场景可能已经重建 / 组件已卸载：就地释放，别把贴图挂到已废弃的网格上
+      if (generation !== buildGeneration) {
+        texture.dispose()
+        return
+      }
+      // 几何按贴图真实宽高比重建（立绘是 512×512，但用户也可能传 3:4 的图）
+      const width = texture.image?.width ?? 0
+      const height = texture.image?.height ?? 0
+      const ratio = height > 0 ? width / height : 1
+      const nextGeo = new THREE_.PlaneGeometry(PORTRAIT_HEIGHT * ratio, PORTRAIT_HEIGHT)
+      // 先换几何再丢旧几何：直接 dispose 再赋值会有一帧指向已释放的 buffer
+      plane.geometry.dispose()
+      plane.geometry = nextGeo
+      /**
+       * 换**整个材质**而不是给 `material.map` 赋值的理由有两个：
+       * 1. three 的 `Material.map` 不是所有材质都有的成员，shim 里也就没有声明它
+       *    （本仓库不装 `@types/three`，见 `three-shim.d.ts` 文件头）；
+       * 2. 换材质顺带丢掉「无贴图」的那份旧材质，避免它一直挂着一个没有被释放的实例。
+       * `Mesh.material` 是 shim 已声明且可写的成员，所以这条路不需要扩 shim。
+       */
+      const textured = new THREE_.MeshBasicMaterial({
+        map: texture,
+        transparent: true,
+        alphaTest: 0.5,
+        depthWrite: false,
+        side: THREE_.DoubleSide
+      })
+      initialMaterial.dispose()
+      plane.material = textured
+      plane.visible = true
+      needsRender = true
+    },
+    undefined,
+    () => {
+      // 载入失败：静默保持现状（契约 §6.3「加载失败 / URL 为空 → 静默保持现状，不抛异常」）
+      // 平面一直 invisible，所以视觉上就是"只有胶囊体"，与批次 63 之前一致。
+    }
+  )
+}
+
+/**
+ * 让所有立绘平面朝向相机（批次 63）。
+ *
+ * 放在每帧的 `tick()` 里、**只在 `needsRender` 为真时**调用：平面朝向只跟相机有关，
+ * 相机静止时反复 `lookAt` 纯属浪费（这个渲染层是"按需渲染"的，一帧都不该白算）。
+ *
+ * 用 `lookAt(camera.position)` 而不是 `quaternion.copy(camera.quaternion)`：
+ * `lookAt` 已经在 shim 里（`PerspectiveCamera` 用过），语义也正是"面片正面朝向某点"。
+ */
+function facePortraitsToCamera(): void {
+  if (!camera) {
+    return
+  }
+  const { x, y, z } = camera.position
+  for (const plane of portraitPlanes.values()) {
+    plane.lookAt(x, y, z)
+  }
+}
 
 /** 用 canvas 画一段文字做成 Sprite（避免引字体加载器）。 */
 function buildLabelSprite(
@@ -452,6 +638,9 @@ function disposeObject(obj: import('three').Object3D): void {
 function disposeMaterial(material: import('three').Material): void {
   const withMap = material as import('three').Material & { map?: import('three').Texture | null }
   if (withMap.map) {
+    // 批次 63：立绘贴图必须自己释放——`material.dispose()` **不会**连带释放 `map`。
+    // 不释放的后果是「切换战役 / 离开桌面后，浏览器仍持有一整张 512×512 的解码位图」，
+    // 多切几次就是可见的内存增长（GPU 侧纹理也要显式 dispose 才回收）。
     withMap.map.dispose()
   }
   material.dispose()
@@ -471,6 +660,9 @@ function tick(): void {
   updateMoveAnimation()
   if (needsRender) {
     needsRender = false
+    // 批次 63：立绘平面朝向相机。放在重绘之前 —— 相机（yaw / pitch / zoom）只在拖拽、滚轮、
+    // fitCamera 时变，而每一次都会把 needsRender 置真，所以「只在要重绘时转脸」既够用又不空转。
+    facePortraitsToCamera()
     renderFrame()
   }
   rafId = requestAnimationFrame(tick)
@@ -530,6 +722,34 @@ function onPointerMove(event: PointerEvent): void {
 }
 
 /**
+ * 从射线命中里取「第一个真正属于棋子的命中」，返回它的 `campaignCharacterId`（批次 63 抽象）。
+ *
+ * 为什么单独一个函数：三处拾取（左键 / 悬浮 / 右键）原来是三段复制粘贴的 while 循环，
+ * 批次 63 又要给每处都加一次「滤掉立绘平面」的需求——再复制三遍就是三份会各自走偏的逻辑。
+ *
+ * 立绘平面被滤掉的后果是**语义等价**的：平面就贴在棋子正上方，射线穿过它会继续命中
+ * 后面的胶囊体 / 头部，所以「点到立绘」照样算「点到这个棋子」。
+ */
+function firstTokenHit(
+  hits: Array<{ object: import('three').Object3D; distance: number }>
+): string | null {
+  for (const hit of hits) {
+    if (hit.object.userData.isPortraitPlane === true) {
+      continue
+    }
+    let node: import('three').Object3D | null = hit.object
+    while (node && !node.userData.campaignCharacterId) {
+      node = node.parent
+    }
+    const id = node?.userData.campaignCharacterId
+    if (typeof id === 'string') {
+      return id
+    }
+  }
+  return null
+}
+
+/**
  * 鼠标悬浮棋子时把它的名字放大（批次 54）：默认字号调小避免压住棋盘，
  * 指向某个棋子时再放大到 2 倍，既是「悬浮提示」也避免多名角色名字叠在一起。
  */
@@ -551,15 +771,9 @@ function updateTokenHover(event: PointerEvent): void {
 
   const hits = raycaster.intersectObjects([...tokenMeshes.values()], true)
   let hoveredId: string | null = null
-  if (hits.length > 0) {
-    let node: import('three').Object3D | null = hits[0].object
-    while (node && !node.userData.campaignCharacterId) {
-      node = node.parent
-    }
-    const id = node?.userData.campaignCharacterId
-    if (typeof id === 'string') {
-      hoveredId = id
-    }
+  const firstHit = firstTokenHit(hits)
+  if (firstHit) {
+    hoveredId = firstHit
   }
 
   applyLabelHover(hoveredId)
@@ -643,19 +857,13 @@ function pickAt(event: PointerEvent): void {
   pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
   raycaster.setFromCamera(pointer, camera)
 
-  // 1) 棋子优先（命中子网格时向上找 campaignCharacterId）
+  // 1) 棋子优先（命中子网格时向上找 campaignCharacterId；批次 63 起先滤掉立绘平面）
   const tokenTargets = [...tokenMeshes.values()]
   const tokenHits = raycaster.intersectObjects(tokenTargets, true)
-  if (tokenHits.length > 0) {
-    let node: import('three').Object3D | null = tokenHits[0].object
-    while (node && !node.userData.campaignCharacterId) {
-      node = node.parent
-    }
-    const id = node?.userData.campaignCharacterId
-    if (typeof id === 'string') {
-      emit('tokenClick', id)
-      return
-    }
+  const tokenId = firstTokenHit(tokenHits)
+  if (tokenId) {
+    emit('tokenClick', tokenId)
+    return
   }
 
   // 2) 格子
@@ -691,24 +899,18 @@ function onContextMenu(event: MouseEvent): void {
   raycaster.setFromCamera(pointer, camera)
 
   const base = { clientX: event.clientX, clientY: event.clientY }
-  // 1) 棋子优先（与左键同一口径）
+  // 1) 棋子优先（与左键同一口径；批次 63 起同样先滤掉立绘平面）
   const tokenHits = raycaster.intersectObjects([...tokenMeshes.values()], true)
-  if (tokenHits.length > 0) {
-    let node: import('three').Object3D | null = tokenHits[0].object
-    while (node && !node.userData.campaignCharacterId) {
-      node = node.parent
-    }
-    const id = node?.userData.campaignCharacterId
-    if (typeof id === 'string') {
-      const token = props.tokens.find((t) => t.campaignCharacterId === id)
-      emit('contextMenu', {
-        ...base,
-        rowNo: token?.rowNo ?? null,
-        colNo: token?.colNo ?? null,
-        campaignCharacterId: id
-      })
-      return
-    }
+  const contextTokenId = firstTokenHit(tokenHits)
+  if (contextTokenId) {
+    const token = props.tokens.find((t) => t.campaignCharacterId === contextTokenId)
+    emit('contextMenu', {
+      ...base,
+      rowNo: token?.rowNo ?? null,
+      colNo: token?.colNo ?? null,
+      campaignCharacterId: contextTokenId
+    })
+    return
   }
   // 2) 格子
   const cellHits = raycaster.intersectObjects(cellPickers, false)
@@ -744,6 +946,18 @@ let moveAnimation: MoveAnimation | null = null
 
 /** 是否正在播移动动画（模板上的 `data-animating`：验证脚本 / 冒烟据此判「动画真的在跑」）。 */
 const animating = ref(false)
+
+/**
+ * 已挂上的立绘平面数量（批次 63：模板上的 `data-portrait-count`，给冒烟一条**可判的读据**）。
+ *
+ * 为什么需要它：贴图的「载入成功」是异步且发生在 three 的纹理加载器内部，DOM 上无从观察；
+ * 而"给几个棋子建了立绘平面"是确定的（有 `portraitUrl` 的棋子数），既能证明这条链路真的跑了，
+ * 又不受图片请求快慢影响。**它不代表贴图已解码完成**（那一点由"静默降级"兜住）。
+ *
+ * 用 `ref` 而不是模板里直接读 `portraitPlanes.size`：`Map.size` 的变化不是响应式的，
+ * 模板不会因为它更新而重渲染（`rebuildScene` 里改完这里才刷得到）。
+ */
+const portraitPlaneCount = ref(0)
 
 /**
  * 播一段移动动画：棋子沿路径**逐格**移动（每格 `MOVE_MS_PER_CELL` ms），返回 Promise 在动画结束时兑现。
@@ -874,6 +1088,8 @@ async function init(): Promise<void> {
 function teardown(): void {
   // 卸载时把未完成的动画兑现掉（否则页面 `await playMovePath(...)` 会永远挂住）
   finishMoveAnimation()
+  // 批次 63：作废所有在途的立绘贴图回调（回来时会自行 dispose 掉贴图）
+  buildGeneration += 1
   if (rafId) {
     cancelAnimationFrame(rafId)
     rafId = 0
@@ -894,6 +1110,7 @@ function teardown(): void {
   pointer = null
   cellPickers = []
   tokenMeshes.clear()
+  portraitPlanes.clear()
   THREE = null
 }
 
@@ -968,6 +1185,7 @@ defineExpose({
       :data-reachable-count="reachable.length"
       :data-path-count="path.length"
       :data-animating="animating ? '1' : '0'"
+      :data-portrait-count="portraitPlaneCount"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"

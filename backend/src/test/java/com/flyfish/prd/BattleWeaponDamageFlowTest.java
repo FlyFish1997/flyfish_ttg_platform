@@ -518,7 +518,9 @@ class BattleWeaponDamageFlowTest extends AbstractApiTest {
     private Mixed newMixedBattle(World world, String playerToken, int seed) {
         String npcCharacter = newNpcCard(world.token(), "武器 NPC");
         String playerCharacter = data(post("/api/characters",
-                body("characterName", "武器玩家_" + suffix), playerToken)).get("characterId").toString();
+                body("characterName", "武器玩家_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), playerToken))
+                .get("characterId").toString();
         String npcCc = campaignCharacter(world.campaignId(), npcCharacter, "ACTIVE");
         String playerCc = campaignCharacter(world.campaignId(), playerCharacter, "ACTIVE");
         String battleId = startBattle(world.token(), world.campaignId(), world.mapId(), seed);
@@ -528,7 +530,9 @@ class BattleWeaponDamageFlowTest extends AbstractApiTest {
     }
 
     private String newNpcCard(String token, String name) {
-        return data(post("/api/npc-characters", body("characterName", name + "_" + suffix), token))
+        return data(post("/api/npc-characters",
+                body("characterName", name + "_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), token))
                 .get("characterId").toString();
     }
 

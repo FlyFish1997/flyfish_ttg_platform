@@ -108,6 +108,15 @@ export interface ScenarioView {
   scenarioId: string
   scenarioName: string
   scenarioSummary: string | null
+  /**
+   * 批次 63（契约 §2.2）：**生效**封面地址（自定义或默认图地址），**永不为 `null`**。
+   *
+   * 为什么给生效值而不是给「用户填了什么」：列表 / 详情都要直接画一张图，
+   * 让每个调用方自己拼默认图路径就等于把 `DefaultAssets` 抄 N 遍（§1.3「唯一实现」）。
+   */
+  coverUrl: string
+  /** `true` = 这个剧本**没有**自定义封面，`coverUrl` 是服务端补的默认图。 */
+  coverIsDefault: boolean
   /** 批次 35（契约 §42）：挂载的世界观；未挂为 null。剧本发布后锁死。 */
   worldviewId: string | null
   creatorId: string
@@ -199,6 +208,10 @@ export interface WorldviewView {
   worldviewId: string
   worldviewTitle: string
   worldviewContent: string | null
+  /** 批次 63（契约 §3.2）：**生效**封面地址（自定义或默认图，永不为 `null`），口径同 {@link ScenarioView.coverUrl}。 */
+  coverUrl: string
+  /** `true` = 没有自定义封面（用的是默认图）。三个列表（我创建的 / 授权给我的 / attachable）共用本视图。 */
+  coverIsDefault: boolean
   creatorId: string
   status: string
   createdAt: string | null
@@ -249,7 +262,15 @@ export interface NpcCharacterView {
   gender: string | null
   raceId: string | null
   professionId: string | null
-  portraitUrl: string | null
+  /**
+   * 批次 63（契约 §4.2）：**生效**立绘地址，**永不为 `null`**。
+   *
+   * 读侧解析（§4.3）：`T_CHARACTER.portrait_url` 仍是「用户填了什么」，没填时由服务端补默认立绘，
+   * 所以历史卡没填立绘也能直接画；以后改默认图，历史卡会跟着变。
+   */
+  portraitUrl: string
+  /** 批次 63（契约 §4.2）：`true` = 用的是**默认立绘**（用户没填 `portrait_url`）。 */
+  portraitIsDefault: boolean
   background: string | null
   status: string
   createdAt: string | null
@@ -314,8 +335,20 @@ export interface CopyableNpcView {
  */
 export interface NpcCharacterCreateRequest {
   characterName: string
-  gender?: string
-  raceId?: string
+  /**
+   * 批次 63（契约 §4.1）：**必填**（`@NotBlank`）；缺失 / 空白 → `400/40000`。
+   *
+   * 为什么要收紧：默认立绘按「种族 × 性别」选图（§1.3），性别空着就只能一律走兜底图，
+   * 「人类女精灵男各不相同」这个交付要求根本表达不出来。改卡（PUT）仍可空。
+   */
+  gender: string
+  /**
+   * 批次 63（契约 §4.1）：**必填**（`@NotBlank`），理由同上（默认立绘按种族选图）。
+   *
+   * ⚠️ 与 `GET /api/race-attrs` 的读法无关：种族值仍按 `raceId` 精确匹配、匹配不到一律按 0
+   * （§25.1），这里只是把这个 ID 变成必填。
+   */
+  raceId: string
   professionId?: string
   portraitUrl?: string
   background?: string
@@ -351,8 +384,10 @@ export type PlayerCharacterView = NpcCharacterView
  */
 export interface PlayerCharacterCreateRequest {
   characterName: string
-  gender?: string
-  raceId?: string
+  /** 批次 63（契约 §4.1）：**必填**，与 NPC 建卡同一规则（理由见 {@link NpcCharacterCreateRequest.gender}）。 */
+  gender: string
+  /** 批次 63（契约 §4.1）：**必填**，与 NPC 建卡同一规则。改卡（PUT）仍可空。 */
+  raceId: string
   professionId?: string
   portraitUrl?: string
   background?: string
@@ -752,6 +787,15 @@ export interface CampaignBoardCharacterView {
   characterName: string | null
   /** 字典 `CHARACTER_KIND`：`NPC` / `PLAYER`。 */
   characterKind: string | null
+  /**
+   * 批次 63（契约 §5）：**生效**立绘地址（口径同角色卡 `portraitUrl`，永不为 `null`）。
+   *
+   * 为什么由 `/board` 带：桌面上的棋子**全部角色都画**（NPC 与玩家角色），
+   * 而角色卡详情只对卡主可见——店家替玩家卡画棋子时，那个端点根本读不到。
+   */
+  portraitUrl: string
+  /** 批次 63（契约 §5）：`true` = 用的是默认立绘。 */
+  portraitIsDefault: boolean
   ownerUserId: string | null
   /** 字典 `CAMPAIGN_COMBAT_STATUS`：`FIGHTABLE` / `UNFIGHTABLE`。 */
   combatStatus: string | null
@@ -840,6 +884,12 @@ export interface CampaignBoardParticipantView {
   campaignCharacterId: string
   characterName: string | null
   characterKind: string | null
+  /**
+   * 批次 63（契约 §5）：**生效**立绘地址（永不为 `null`）。
+   *
+   * 参战者块**只加生效值、不加 `portraitIsDefault`**——桌面只需要能画，不需要区分默认 / 自定义。
+   */
+  portraitUrl: string
   ownerUserId: string | null
   combatStatus: string | null
   /** 字典 `BATTLE_PARTICIPANT_STATUS`：`ACTIVE` / `LEFT`。 */

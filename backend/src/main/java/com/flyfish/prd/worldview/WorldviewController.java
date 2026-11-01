@@ -39,7 +39,8 @@ public class WorldviewController {
     public ApiResponse<WorldviewDtos.WorldviewView> create(
             @Valid @RequestBody WorldviewDtos.CreateWorldviewRequest request) {
         return ApiResponse.ok(WorldviewDtos.WorldviewView.of(
-                worldviewService.create(CurrentUser.id(), request.worldviewTitle(), request.worldviewContent())));
+                worldviewService.create(CurrentUser.id(), request.worldviewTitle(),
+                        request.worldviewContent(), request.coverUrl())));
     }
 
     /** **我创建的**列表（含停用）。 */
@@ -77,7 +78,7 @@ public class WorldviewController {
                 worldviewService.requireVisibleBy(worldviewId, CurrentUser.id())));
     }
 
-    /** 部分更新标题 / 正文；仅创建者；停用也可编辑。 */
+    /** 部分更新标题 / 正文 / 封面；仅创建者；停用也可编辑。 */
     @PutMapping("/worldviews/{worldviewId}")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<WorldviewDtos.WorldviewView> update(
@@ -85,7 +86,7 @@ public class WorldviewController {
             @Valid @RequestBody WorldviewDtos.UpdateWorldviewRequest request) {
         return ApiResponse.ok(WorldviewDtos.WorldviewView.of(
                 worldviewService.update(worldviewId, CurrentUser.id(),
-                        request.worldviewTitle(), request.worldviewContent())));
+                        request.worldviewTitle(), request.worldviewContent(), request.coverUrl())));
     }
 
     // ---------- 启停（幂等）----------

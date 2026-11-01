@@ -374,7 +374,9 @@ class LevelUpFlowTest extends AbstractApiTest {
         jdbc.update("update public.t_character set level = 6, exp = 600 where character_id = ?", npcCharacter);
         String playerToken = createUserAndLogin("it_b38_player_" + suffix, Roles.PLAYER);
         String playerCharacter = data(post("/api/characters",
-                body("characterName", "零经验玩家_" + suffix), playerToken)).get("characterId").toString();
+                body("characterName", "零经验玩家_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), playerToken))
+                .get("characterId").toString();
         String npcCc = campaignCharacter(world.campaignId(), npcCharacter);
         String playerCc = campaignCharacter(world.campaignId(), playerCharacter);
         String battleId = startBattle(world, 3802);
@@ -422,7 +424,9 @@ class LevelUpFlowTest extends AbstractApiTest {
     void viewDerivedLevelFieldsAreNullWhenLevelIsNull() {
         World world = newWorld();
         String characterId = data(post("/api/npc-characters",
-                body("characterName", "无数值卡_" + suffix), world.token())).get("characterId").toString();
+                body("characterName", "无数值卡_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), world.token()))
+                .get("characterId").toString();
 
         Map<String, Object> view = viewOf(world.token(), characterId);
         assertThat(view.get("level")).isNull();
@@ -495,6 +499,9 @@ class LevelUpFlowTest extends AbstractApiTest {
     private String createNpcWithNumbers(String token, String name, String professionId) {
         Map<String, Object> request = body(
                 "characterName", name + "_" + suffix,
+                // 批次 63 起 raceId / gender 必填；夹具种族没有 T_RACE_ATTR 行 → 五项种族值按 0 读，
+                // 下面的属性合计正好 10 点，数值校验因此通过
+                "gender", "M", "raceId", fixtureRaceId(),
                 "professionId", professionId,
                 "level", 1,
                 "strength", 3, "constitution", 2, "spirit", 2, "agility", 2, "charm", 1);

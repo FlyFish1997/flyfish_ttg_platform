@@ -13,6 +13,12 @@ node_modules/
 .env-probe/
 tools/schema/.tmp/
 
+# ---- 默认图出图的**原始产物**（批次 63）----
+# `qwenimage-ncnn-vulkan` 吐出来的 1024×1024 原图单张 0.85~1.4 MB，9 张约 9 MB。
+# **入库的是预处理后的版本**（backend/src/main/resources/assets/defaults/，合计约 2.2 MB，
+# 已缩放 + 清过 alpha 边缘），原图只留在本地供重跑对比。参数与处理链见 docs/技术方案.md §12。
+out/
+
 # ---- DSH 宿主文件（会话本地，不属于项目内容）----
 .dsh-scope.json
 .dsh/

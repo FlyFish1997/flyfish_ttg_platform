@@ -290,7 +290,8 @@ class AiGateFlowTest extends AbstractApiTest {
     /** 店家自己的 NPC 卡；顺手把体力写到"走一步不会缺"（与 PositionFlowTest 同一套夹具口径）。 */
     private String newNpc(String token, String label) {
         ResponseEntity<Map> resp = post("/api/npc-characters",
-                Map.of("characterName", "闸门测试NPC_" + label + "_" + suffix), token);
+                Map.of("characterName", "闸门测试NPC_" + label + "_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), token);
         assertThat(resp.getStatusCode()).as("建 NPC 应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         String characterId = data(resp).get("characterId").toString();
         jdbc.update("update public.t_character set level = 10, agility = 0, "

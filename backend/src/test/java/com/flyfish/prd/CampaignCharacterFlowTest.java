@@ -242,7 +242,8 @@ class CampaignCharacterFlowTest extends AbstractApiTest {
         addMember(world.token(), world.campaignId(), player);
         String playerDraft = draftPlayerCard(player, "玩家的没启用卡");
         String npcDraft = data(post("/api/npc-characters",
-                Map.of("characterName", "店家的没启用NPC_" + suffix), world.token())).get("characterId").toString();
+                Map.of("characterName", "店家的没启用NPC_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), world.token())).get("characterId").toString();
 
         assertCode(addCard(player, world.campaignId(), playerDraft),
                 HttpStatus.CONFLICT, ErrorCode.STATUS_TRANSITION_NOT_ALLOWED);
@@ -709,20 +710,23 @@ class CampaignCharacterFlowTest extends AbstractApiTest {
 
     private String newNpcCard(String token, String name) {
         String characterId = data(post("/api/npc-characters",
-                Map.of("characterName", name + "_" + suffix), token)).get("characterId").toString();
+                Map.of("characterName", name + "_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), token)).get("characterId").toString();
         post("/api/npc-characters/" + characterId + "/enable", null, token);
         return characterId;
     }
 
     private String newPlayerCard(String token, String name) {
         String characterId = data(post("/api/characters",
-                Map.of("characterName", name + "_" + suffix), token)).get("characterId").toString();
+                Map.of("characterName", name + "_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), token)).get("characterId").toString();
         post("/api/characters/" + characterId + "/enable", null, token);
         return characterId;
     }
 
     private String draftPlayerCard(String token, String name) {
-        return data(post("/api/characters", Map.of("characterName", name + "_" + suffix), token))
+        return data(post("/api/characters", Map.of("characterName", name + "_" + suffix,
+                "gender", "M", "raceId", fixtureRaceId()), token))
                 .get("characterId").toString();
     }
 

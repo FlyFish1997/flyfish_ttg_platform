@@ -143,7 +143,7 @@ class RaceAttrFlowTest extends AbstractApiTest {
         // 这样只有第 4 条会拒绝——若第 4 条被摘掉，第 5 条不会顶上来（判据可判别，D26）
         ResponseEntity<Map> below = post("/api/npc-characters", Map.of(
                 "characterName", "低于种族值",
-                "raceId", raceId,
+                "raceId", raceId, "gender", "M",
                 "strength", 4, "constitution", 11, "spirit", 0, "agility", 0, "charm", 0), shop);
         assertThat(below.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(below.getBody().get("code")).isEqualTo(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID.code());
@@ -154,7 +154,7 @@ class RaceAttrFlowTest extends AbstractApiTest {
         // 其余四项种族值按 0 读，所以合计正好 10
         ResponseEntity<Map> ok = post("/api/npc-characters", Map.of(
                 "characterName", "按种族值补齐",
-                "raceId", raceId,
+                "raceId", raceId, "gender", "M",
                 "strength", 5, "constitution", 10, "spirit", 0, "agility", 0, "charm", 0), shop);
         assertThat(ok.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(data(ok).get("maxHealthPoint")).as("体质 10 → 生命上限 10").isEqualTo(10);

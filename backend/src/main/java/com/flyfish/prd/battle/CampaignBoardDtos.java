@@ -113,6 +113,16 @@ public final class CampaignBoardDtos {
             String characterId,
             String characterName,
             String characterKind,
+            /**
+             * 立绘**生效值**（批次 63，契约 §5）：自定义立绘，或服务端按「种族 × 性别」补的默认立绘。
+             * **永不为 `null`**——桌面要能画（3D 棋子贴图 / 状态页头像）。
+             *
+             * 与其他读口同一口径：`T_CHARACTER.portrait_url` 存的仍是用户填的值，
+             * 生效值只在读侧换算（契约 §4.3）。
+             */
+            String portraitUrl,
+            /** `true` = 这张卡**没有**自定义立绘，`portraitUrl` 是默认图（契约 §5）。 */
+            boolean portraitIsDefault,
             String ownerUserId,
             String combatStatus,
             String status,
@@ -194,6 +204,13 @@ public final class CampaignBoardDtos {
             String campaignCharacterId,
             String characterName,
             String characterKind,
+            /**
+             * 立绘**生效值**（批次 63，契约 §5）：口径与 {@link CharacterView#portraitUrl} 一致。
+             *
+             * 这里**只加生效值、不加 `portraitIsDefault`**：契约 §5 明写"桌面只需要能画"——
+             * 参战者那一层不展示"是否默认"，多一个没人读的布尔只会让人以为它有意义。
+             */
+            String portraitUrl,
             String ownerUserId,
             String combatStatus,
             String participantStatus,

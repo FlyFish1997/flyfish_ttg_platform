@@ -46,6 +46,7 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
 
         ResponseEntity<Map> resp = post("/api/characters", Map.of(
                 "characterName", "带数值的玩家卡",
+                "gender", "M",
                 "raceId", raceId,
                 "level", 3,
                 "strength", 2,
@@ -111,7 +112,7 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         // 若第 4 条被摘掉，第 5 条不会顶上来（判据可判别）
         ResponseEntity<Map> resp = post("/api/characters", Map.of(
                 "characterName", "低于种族值",
-                "raceId", raceId,
+                "raceId", raceId, "gender", "M",
                 "strength", 4, "constitution", 11, "spirit", 0, "agility", 0, "charm", 0), player);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
@@ -132,7 +133,7 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         // 多 1 点（11）
         ResponseEntity<Map> more = post("/api/characters", Map.of(
                 "characterName", "多给一点",
-                "raceId", raceId,
+                "raceId", raceId, "gender", "M",
                 "strength", 3, "constitution", 3, "spirit", 3, "agility", 2, "charm", 0), player);
         assertThat(more.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(more.getBody().get("code")).isEqualTo(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID.code());
@@ -140,7 +141,7 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         // 少 1 点（9）——同一个错误码的另一侧
         ResponseEntity<Map> less = post("/api/characters", Map.of(
                 "characterName", "少给一点",
-                "raceId", raceId,
+                "raceId", raceId, "gender", "M",
                 "strength", 2, "constitution", 2, "spirit", 2, "agility", 2, "charm", 1), player);
         assertThat(less.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(less.getBody().get("code")).isEqualTo(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID.code());
@@ -157,6 +158,7 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
 
         ResponseEntity<Map> resp = post("/api/characters", Map.of(
                 "characterName", "只给两项",
+                "gender", "M", "raceId", seedRace(),
                 "strength", 5, "constitution", 5), player);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
@@ -169,7 +171,8 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         String player = createUserAndLogin("it_pn_lvneg_" + suffix, Roles.PLAYER);
 
         ResponseEntity<Map> resp = post("/api/characters",
-                Map.of("characterName", "负等级", "level", -1), player);
+                Map.of("characterName", "负等级", "gender", "M", "raceId", seedRace(),
+                        "level", -1), player);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
@@ -183,7 +186,8 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         String player = createUserAndLogin("it_pn_old_" + suffix, Roles.PLAYER);
 
         ResponseEntity<Map> resp = post("/api/characters",
-                Map.of("characterName", "只有身份字段的玩家卡"), player);
+                Map.of("characterName", "只有身份字段的玩家卡",
+                        "gender", "M", "raceId", seedRace()), player);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
@@ -207,6 +211,7 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         String player = createUserAndLogin("it_pn_upd_" + suffix, Roles.PLAYER);
         ResponseEntity<Map> created = post("/api/characters", Map.of(
                 "characterName", "有数值的玩家卡",
+                "gender", "M", "raceId", seedRace(),
                 "level", 2,
                 "strength", 2, "constitution", 3, "spirit", 2, "agility", 3, "charm", 0), player);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -255,9 +260,6 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
 
     /** 造一条真实的种族定义——`T_RACE` 没有种子数据，但 `raceId` 必须真实存在。 */
     private String seedRace() {
-        String raceId = "it_pn_race_" + suffix;
-        jdbc.update("insert into public.t_race (race_id, race_name, status) values (?, ?, 'ENABLED')",
-                raceId, "玩家卡数值测试种族");
-        return raceId;
+        return fixtureRaceId();
     }
 }

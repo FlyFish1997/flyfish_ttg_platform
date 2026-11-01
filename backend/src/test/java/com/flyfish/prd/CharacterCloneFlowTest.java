@@ -377,7 +377,8 @@ class CharacterCloneFlowTest extends AbstractApiTest {
         Actor owner = shop(createGroup(admin()), "long_name");
         String longName = "长".repeat(200);
         ResponseEntity<Map> created = post("/api/npc-characters",
-                body("characterName", longName), owner.token());
+                body("characterName", longName,
+                        "gender", "M", "raceId", fixtureRaceId()), owner.token());
         assertThat(created.getStatusCode()).as("%s", created.getBody()).isEqualTo(HttpStatus.OK);
         String cardId = data(created).get("characterId").toString();
 
@@ -395,7 +396,8 @@ class CharacterCloneFlowTest extends AbstractApiTest {
         Actor admin = admin();
         Actor owner = shop(createGroup(admin), "player_copy");
         ResponseEntity<Map> created = post("/api/characters",
-                body("characterName", "玩家卡_" + suffix), owner.token());
+                body("characterName", "玩家卡_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), owner.token());
         assertThat(created.getStatusCode()).as("%s", created.getBody()).isEqualTo(HttpStatus.OK);
         String playerCardId = data(created).get("characterId").toString();
 
@@ -1057,13 +1059,12 @@ class CharacterCloneFlowTest extends AbstractApiTest {
         Map<String, Object> request = body(
                 "characterName", name,
                 "gender", "F",
+                // 批次 63 起 raceId 必填；调用方没指定就用夹具种族（真实存在，否则 404）
+                "raceId", raceId != null ? raceId : fixtureRaceId(),
                 "portraitUrl", "http://example.test/clone.png",
                 "background", "副本测试背景",
                 "level", 3,
                 "strength", 2, "constitution", 4, "spirit", 2, "agility", 2, "charm", 0);
-        if (raceId != null) {
-            request.put("raceId", raceId);
-        }
         if (professionId != null) {
             request.put("professionId", professionId);
         }

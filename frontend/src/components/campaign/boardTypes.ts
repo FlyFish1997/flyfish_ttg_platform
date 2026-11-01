@@ -33,6 +33,14 @@ export interface BoardCanvasToken {
   characterKind: string | null
   ownerUserId: string | null
   combatStatus: string | null
+  /**
+   * 立绘地址（批次 63 / 契约 §6.3）。
+   *
+   * `string | null` 而不是 `string`：这一型是**画布投影**，2D 渲染器根本不用它，
+   * 页面在字段缺失时也不该被迫编一个地址出来。3D 渲染器遇到 `null` / 空串就只画胶囊体
+   * （静默降级，不抛异常）。
+   */
+  portraitUrl: string | null
   rowNo: number
   colNo: number
   /** 当前行动者（画光环 + 名字加粗 + 名字变琥珀色）。 */

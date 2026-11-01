@@ -1291,7 +1291,8 @@ class PositionFlowTest extends AbstractApiTest {
      */
     private String newNpc(String token, String name) {
         ResponseEntity<Map> resp = post("/api/npc-characters",
-                Map.of("characterName", name + "_" + suffix), token);
+                Map.of("characterName", name + "_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), token);
         assertThat(resp.getStatusCode()).as("建 NPC 应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         String characterId = data(resp).get("characterId").toString();
         seedFullStamina(characterId);
@@ -1412,7 +1413,8 @@ class PositionFlowTest extends AbstractApiTest {
     /** 建玩家卡（§14.2）：店家与玩家都能建，卡主就是调用者；数值列同样给足（见 {@link #newNpc}）。 */
     private String newPlayerCard(String token, String name) {
         ResponseEntity<Map> resp = post("/api/characters",
-                Map.of("characterName", name + "_" + suffix), token);
+                Map.of("characterName", name + "_" + suffix,
+                        "gender", "M", "raceId", fixtureRaceId()), token);
         assertThat(resp.getStatusCode()).as("建玩家卡应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         String characterId = data(resp).get("characterId").toString();
         seedFullStamina(characterId);
