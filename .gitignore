@@ -25,6 +25,8 @@ out/
 
 # ---- 运行时数据（H2 文件库）----
 backend/data/
+# 冒烟专用库（`start.ps1 -Smoke` 用的独立库，批次 63 返工）。一次性数据，不入库。
+backend/data-smoke/
 *.mv.db
 *.trace.db
 

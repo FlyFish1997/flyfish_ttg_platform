@@ -62,6 +62,7 @@ import com.flyfish.prd.warehouse.WarehouseService;
 import com.flyfish.prd.warehouse.WarehouseTransferService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -134,6 +135,20 @@ import java.util.Set;
 public class DemoDataSeeder implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(DemoDataSeeder.class);
+
+    /**
+     * 只造「本批验收数据集」、**跳过老演示数据集**（批次 63 返工，用户 2026-11-01：
+     * 「每批次交付验收前，需要只留用于验收最新批次的测试数据，以免旧批次产生影响」）。
+     *
+     * 为什么用字段注入而不是构造函数参数：本类的构造函数已经有 18 个参数，三个测试类都手工
+     * `new DemoDataSeeder(...)`，再加一个参数就是第三/四处机械改动；而测试**不该**为
+     * 一个"验收库裁剪开关"付出改造成本。
+     *
+     * 默认 `false`（两者都造）——**冒烟依赖老演示数据（迷雾灯塔 / 在途战役 / 战斗 / 落位），
+     * 所以冒烟库必须保持 false**。
+     */
+    @Value("${app.demo.acceptance-only:false}")
+    private boolean acceptanceOnly;
 
     public static final String SHOP_LOGIN = "demo_shop";
     public static final String PLAYER_LOGIN = "demo_player";
@@ -643,32 +658,41 @@ public class DemoDataSeeder implements ApplicationRunner {
         // 4) 演示玩家仓库（批次 24 / D34）：不能挂在整体跳过之后，否则老演示库永远补不出来
         seedWarehouse();
 
-        // 5) 剧本 / 章节 / 书架 / 草稿：只在全新演示库造。
-        //    老库可能被人工删改过——不强行补建，交给第 6 步按「前置缺失」判并跳过
-        if (freshLibrary) {
-            seedScenarioAndShelf(shop.getUserId());
+        // 5)~7) 老演示数据集（迷雾灯塔剧本 / 书架 / 在途战役 / 场次 / 战斗 / 两张演示卡的落位）。
+        //    **`app.demo.acceptance-only=true` 时整段跳过**（批次 63 返工）：验收库只能留本批数据，
+        //    否则用户会在「战役管理」里看到一堆旧批次的东西（113 个战役那种），分不清哪个是验收对象。
+        //    ⚠️ 冒烟**依赖**这一段，所以冒烟库必须保持 acceptance-only=false。
+        if (acceptanceOnly) {
+            log.info("app.demo.acceptance-only=true：**跳过**老演示数据集（迷雾灯塔剧本 / 书架 / "
+                    + "在途战役 / 场次 / 战斗 / 演示卡落位），只造账号 / 定义 / 仓库 / 验收数据集");
         } else {
-            log.info("演示数据已存在（{}），跳过账号与剧本内容的创建；物品 / 仓库 / 战役按各自幂等键补齐",
-                    SHOP_LOGIN);
+            // 5) 剧本 / 章节 / 书架 / 草稿：只在全新演示库造。
+            //    老库可能被人工删改过——不强行补建，交给第 6 步按「前置缺失」判并跳过
+            if (freshLibrary) {
+                seedScenarioAndShelf(shop.getUserId());
+            } else {
+                log.info("演示数据已存在（{}），跳过账号与剧本内容的创建；物品 / 仓库 / 战役按各自幂等键补齐",
+                        SHOP_LOGIN);
+            }
+
+            // 6) 演示在途战役（批次 48，契约 §53.6）：幂等键 = 战役名；前置缺失只跳过、不抛
+            seedDemoCampaign(shop, player);
+
+            // 7) 批次 49（契约 §54）：两张演示卡在演示地图上的落位。
+            //    **刻意排在战役之后、且不挂在第 6 步的「战役已存在就整块跳过」里面**——
+            //    批次 48 建的演示库战役早就有了，挂在里面就永远补不出位置（与物品 creator_id 同一条坑）。
+            //    全新演示库里第 6 步内部已经放过一次（那时排在战斗之前，好让「加参战者回满」接上），
+            //    这里再调一次是**幂等空转**：已有 `ON_MAP` 行的卡直接跳过。
+            seedDemoPositions(shop, player);
         }
-
-        // 6) 演示在途战役（批次 48，契约 §53.6）：幂等键 = 战役名；前置缺失只跳过、不抛
-        seedDemoCampaign(shop, player);
-
-        // 7) 批次 49（契约 §54）：两张演示卡在演示地图上的落位。
-        //    **刻意排在战役之后、且不挂在第 6 步的「战役已存在就整块跳过」里面**——
-        //    批次 48 建的演示库战役早就有了，挂在里面就永远补不出位置（与物品 creator_id 同一条坑）。
-        //    全新演示库里第 6 步内部已经放过一次（那时排在战斗之前，好让「加参战者回满」接上），
-        //    这里再调一次是**幂等空转**：已有 `ON_MAP` 行的卡直接跳过。
-        seedDemoPositions(shop, player);
 
         // 10) 验收数据集（2026-11-01 用户手测口径；任务书统称「第 10 步」，实际就排在原第 7 步之后）。
         //     **刻意排在最后**：它建自己的账号 / 剧本 / 地图 / 卡 / 战役，不依赖上面的演示数据，
         //     也不改它们一行；整块自带兜底（失败只 warn），绝不让应用起不来。
         seedAcceptanceDataSet(shop, player);
 
-        log.info("演示数据就绪：店家 {} / 玩家 {} / {}，密码都是 {}",
-                SHOP_LOGIN, PLAYER_LOGIN, ACCEPTANCE_PLAYER2_LOGIN, DEMO_PASSWORD);
+        log.info("演示数据就绪：店家 {} / 玩家 {} / {}，密码都是 {}（acceptance-only={}）",
+                SHOP_LOGIN, PLAYER_LOGIN, ACCEPTANCE_PLAYER2_LOGIN, DEMO_PASSWORD, acceptanceOnly);
     }
 
     // ==================== 账号 / 分组 ====================

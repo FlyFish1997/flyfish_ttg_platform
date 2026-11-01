@@ -86,6 +86,11 @@ app:
   # 生产**不要**打开。
   demo:
     enabled: ${APP_DEMO_ENABLED:false}
+    # 批次 63 返工（用户 2026-11-01）：「**验收库**只留本批验收数据，旧批次数据不许进来」。
+    # true 时 DemoDataSeeder **跳过**老演示数据集（迷雾灯塔剧本 / 书架 / 在途战役 / 场次 / 战斗 / 落位），
+    # 只造：账号（含 demo_player2）+ 定义（种族 / 职业 / 物品 / 天赋 / 技能 / 曲线）+ 仓库 + **验收数据集**。
+    # 默认 false（两者都造）——**冒烟依赖老演示数据，所以冒烟库必须用 false**。
+    acceptance-only: ${APP_DEMO_ACCEPTANCE_ONLY:false}
 
   # 资源（图片）模块（批次 63，契约 §1.2 末段）。
   assets:

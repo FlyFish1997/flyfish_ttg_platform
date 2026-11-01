@@ -9,8 +9,19 @@
     .\start.ps1 -Demo -Reset -WithFrontend
     .\start.ps1 -Demo -Port 9090
 
-  -Demo 会造两套数据，账号密码都是 Demo12345：
+  **交付验收用**（库干净、只留本批数据）：
+    .\start.ps1 -Acceptance -Reset -WithFrontend
+        = 造账号 / 定义 / 仓库 / **验收数据集**，**跳过**老演示数据集
+          （迷雾灯塔剧本 / 书架 / 在途战役 / 场次 / 战斗 / 演示卡落位）→
+          「战役管理」里只有「验收·三章战役」，不会有旧批次的东西干扰验收。
+  **冒烟用**（独立库 + 独立端口，绝不污染验收库）：
+    .\start.ps1 -Smoke -Reset -WithFrontend
+        = 库 backend\data-smoke、后端 9091、前端 5174、AI 中心已开；
+          然后：$env:E2E_BASE="http://127.0.0.1:5174"; node frontend/e2e/smoke.mjs
+
+  -Demo / -Acceptance 造的数据，账号密码都是 Demo12345：
     ① 演示数据：店家 demo_shop / 玩家 demo_player（「迷雾灯塔·在途团」等，冒烟判据依赖它）
+       —— **-Acceptance 时跳过这一段**
     ② **验收数据**（批次 63，名字都以「验收·」开头，专门给用户手测）：
        - 店家 demo_shop、玩家 demo_player + **demo_player2**
        - 剧本「验收·三章剧本」（3 章）/ 书架「验收·书架」/ 每章一张地图
@@ -29,13 +40,39 @@ param(
     [switch]$Demo,
     [switch]$Reset,
     [switch]$WithFrontend,
-    [int]$Port = 8080
+    # 批次 63 返工（用户 2026-11-01）：
+    #   -Acceptance 只造「本批验收数据集」，跳过老演示数据集（迷雾灯塔…），用于**交付验收**；
+    #   -Smoke      用**独立库 + 独立端口**（9091 / 前端 5174）跑冒烟，绝不污染验收库。
+    [switch]$Acceptance,
+    [switch]$Smoke,
+    [int]$Port = 0,
+    [int]$FrontendPort = 0
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = $PSScriptRoot
 $backend  = Join-Path $repoRoot 'backend'
-$dataDir  = Join-Path $backend 'data'
+
+# ---- 端口与数据目录：普通 / 冒烟两套，互不重叠 ---------------------------------
+#  普通（验收用）：后端 8080、前端 5173、库 `backend\data`
+#  冒烟（-Smoke）：后端 9091、前端 5174、库 `backend\data-smoke`（**单独一个目录**，
+#                  这样 `-Reset` 永远不会把另一套库删掉）
+if (-not $PSBoundParameters.ContainsKey('Port')) {
+    $Port = if ($Smoke) { 9091 } else { 8080 }
+}
+if (-not $PSBoundParameters.ContainsKey('FrontendPort')) {
+    $FrontendPort = if ($Smoke) { 5174 } else { 5173 }
+}
+$dataDir = if ($Smoke) { Join-Path $backend 'data-smoke' } else { Join-Path $backend 'data' }
+if ($Smoke -and -not $Demo -and -not $Acceptance) {
+    # 冒烟脚本依赖老演示数据集（迷雾灯塔 / 在途战役 / 战斗 / 落位），所以 -Smoke 隐含 -Demo
+    Write-Host '[提示] -Smoke 隐含 -Demo（冒烟判据依赖演示数据）' -ForegroundColor DarkGray
+    $Demo = $true
+}
+if ($Acceptance) {
+    # 验收数据集本身就是演示数据的一部分，所以 -Acceptance 隐含 -Demo
+    $Demo = $true
+}
 $settings = Join-Path $repoRoot '.sandbox\settings.xml'
 
 if (-not (Test-Path $settings)) {
@@ -128,8 +165,40 @@ $mvnArgs += @('-f', 'backend/pom.xml', 'spring-boot:run')
 $env:APP_DEMO_ENABLED = if ($Demo) { 'true' } else { 'false' }
 if ($Port -ne 8080) { $env:SERVER_PORT = "$Port" }
 
+# 批次 63 返工：验收库 / 冒烟库两套的差异全部走环境变量，不写死在任何代码里。
+if ($Acceptance) {
+    $env:APP_DEMO_ACCEPTANCE_ONLY = 'true'
+} else {
+    Remove-Item Env:\APP_DEMO_ACCEPTANCE_ONLY -ErrorAction SilentlyContinue
+}
+if ($Smoke) {
+    # 独立库：`backend\data-smoke`（`-Reset` 只删这个目录，绝不动验收库 `backend\data`）
+    $env:SPRING_DATASOURCE_URL = 'jdbc:h2:file:./data-smoke/flyfish;AUTO_SERVER=TRUE'
+    # 批次 39 / 45 的冒烟判据要求 AI 中心可用（stub 由 smoke.mjs 自己拉起在 18991）
+    $env:APP_AI_CENTER_ENABLED = 'true'
+    $env:APP_AI_CENTER_BASE_URL = 'http://127.0.0.1:18991'
+    $env:APP_AI_CENTER_SECRET = 'dev-smoke'
+}
+
+# CORS 白名单必须包含**实际用到的前端源**。批次 63 实证：换了前端端口却没加白名单，
+# 真浏览器里每个请求都被 `Invalid CORS request` 拒掉 → 92 条里 89 条红，
+# 而且报错长得像"登录坏了"，很难往 CORS 上想（默认值只有 5173）。
+if ($FrontendPort -ne 5173) {
+    $env:APP_CORS_ALLOWED_ORIGINS =
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:$FrontendPort,http://127.0.0.1:$FrontendPort"
+} else {
+    Remove-Item Env:\APP_CORS_ALLOWED_ORIGINS -ErrorAction SilentlyContinue
+}
+
 Write-Host "      demo 数据：$($env:APP_DEMO_ENABLED)"
-if ($Demo) { Write-Host '      演示账号：demo_shop / demo_player，密码都是 Demo12345' -ForegroundColor Green }
+if ($Acceptance) {
+    Write-Host '      库形态：**只造验收数据集**（跳过老演示数据集：迷雾灯塔 / 在途战役 / 战斗 / 落位）' -ForegroundColor Green
+}
+if ($Smoke) {
+    Write-Host "      库形态：**冒烟专用**（库 data-smoke，端口 $Port，前端 $FrontendPort，AI 中心已开）" -ForegroundColor Yellow
+    Write-Host '      冒烟命令：$env:E2E_BASE="http://127.0.0.1:'$FrontendPort'"; node frontend/e2e/smoke.mjs' -ForegroundColor DarkGray
+}
+if ($Demo) { Write-Host '      演示账号：demo_shop / demo_player / demo_player2，密码都是 Demo12345' -ForegroundColor Green }
 
 # ---- 3.5 可选：先把前端在后台起起来（-WithFrontend；后端仍在前台）----
 #  契约见 docs/接口契约.md §21.2。前端起不来**不得**连累后端，一律降级为打印补救命令后继续。
@@ -137,7 +206,7 @@ if ($WithFrontend) {
     Write-Host '[前端] 在后台启动前端 ……' -ForegroundColor Cyan
     $frontendDir = Join-Path $repoRoot 'frontend'
     $probeDir    = Join-Path $repoRoot '.probe'
-    $frontendUrl = 'http://127.0.0.1:5173'
+    $frontendUrl = "http://127.0.0.1:$FrontendPort"
 
     # D21（契约 §22.2）：Get-NetTCPConnection 属于 NetTCPIP 模块。缺该模块的机器上
     # 「命令不存在」在这里是**终止性**错误（$ErrorActionPreference='Stop'），
@@ -150,10 +219,10 @@ if ($WithFrontend) {
         Write-Host '      无法探测端口（缺 NetTCPIP 模块 / Get-NetTCPConnection 不可用），已直接尝试启动前端' -ForegroundColor Yellow
         $listening = $null
     } else {
-        $listening = Get-NetTCPConnection -State Listen -LocalPort 5173 -ErrorAction SilentlyContinue
+        $listening = Get-NetTCPConnection -State Listen -LocalPort $FrontendPort -ErrorAction SilentlyContinue
     }
     if ($listening) {
-        Write-Host "      5173 已在运行，跳过启动（$frontendUrl）" -ForegroundColor Yellow
+        Write-Host "      $FrontendPort 已在运行，跳过启动（$frontendUrl）" -ForegroundColor Yellow
     } elseif (-not (Test-Path (Join-Path $frontendDir 'node_modules'))) {
         Write-Host '      frontend/node_modules 不存在，跳过前端（后端照常起）。补救：' -ForegroundColor Yellow
         Write-Host '        cd frontend; pnpm.cmd install' -ForegroundColor Yellow
@@ -173,7 +242,7 @@ if ($WithFrontend) {
                 $proxyTarget = "http://127.0.0.1:$Port"
                 $env:VITE_PROXY_TARGET = $proxyTarget
                 try {
-                    $fe = Start-Process -FilePath $pnpmExe -ArgumentList @('run', 'dev') `
+                    $fe = Start-Process -FilePath $pnpmExe -ArgumentList @('run', 'dev', '--', '--port', "$FrontendPort", '--strictPort') `
                             -WorkingDirectory $frontendDir `
                             -RedirectStandardOutput $outLog -RedirectStandardError $errLog `
                             -WindowStyle Hidden -PassThru
