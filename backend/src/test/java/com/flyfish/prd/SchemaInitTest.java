@@ -2993,7 +2993,7 @@ class SchemaInitTest {
                 "战斗发生的地图（存地图的 map_id；战斗中的移动都在这张图上结算）",
                 "状态：进行中 / 已结束（取字典 BATTLE_STATUS）",
                 "结果：NPC 方胜 / 玩家方胜 / 平 / 中止（取字典 BATTLE_RESULT；进行中留空；自动判定与店家结束共用这一列）",
-                "当前回合序号（从 1 起；「回合」只指战斗中的一回合，探索不按回合算）",
+                "当前回合序号（战斗内展示字段；回合的唯一真源是 T_CAMPAIGN.round_no，批次 52 / 契约 §57 起）",
                 "随机种子（服务端掷骰的可复现来源；一场战斗一个值，测试注入同一个种子就能重放同一串骰值）",
                 "战斗开始时间",
                 "战斗结束时间（未结束留空）",
@@ -3098,7 +3098,7 @@ class SchemaInitTest {
                 String.class))
                 .anyMatch(name -> "IDX_T_CHARACTER_STATE_01".equalsIgnoreCase(name));
         assertThat(tableRemark("T_CHARACTER_STATE")).isEqualTo(
-                "角色状态（跨战斗的持续效果：属性修正 + 剩余回合；回合只在战斗中推进，到期即失效但行保留）");
+                "角色状态（跨战斗的持续效果：属性修正 + 剩余回合；剩余回合按战役回合递减，批次 52 起不区分战斗 / 非战斗）");
         assertThat(columnRemarks("T_CHARACTER_STATE")).containsExactly(
                 "状态ID",
                 "角色卡（存角色卡的 character_id；状态挂在角色卡上、跨战役生效）",
@@ -3106,7 +3106,7 @@ class SchemaInitTest {
                 "属性修正值（可为负；并入有效属性时不受属性上限约束）",
                 "来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）",
                 "来源主键（技能存 skill_id、物品存 item_id）",
-                "剩余回合（角色参与的每场战斗进入新回合时 −1；为 0 即失效，行保留不物理删除）",
+                "剩余回合（每个战役回合 −1；为 0 即失效，行保留不物理删除）",
                 "状态：生效中 / 已失效（取字典 CHARACTER_STATE_STATUS）",
                 "创建时间",
                 "最后修改时间",

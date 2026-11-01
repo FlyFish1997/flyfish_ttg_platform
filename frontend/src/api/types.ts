@@ -2009,7 +2009,8 @@ export interface ItemUseView {
  *
  * 口径正本：契约 §41.4 / 业务规则 §17——战斗外主动技能施放成功后，对**目标角色卡**按技能每条
  * 效果行生成一条 `T_CHARACTER_STATE`；状态挂在**角色卡**上（跨战役生效），
- * `remaining_rounds` 只在**战斗回合**里递减（战斗外永不掉层），到 0 → `EXPIRED`（行保留）。
+ * `remaining_rounds` 只随**战役回合**推进递减（有没有战斗一个样，批次 52 / 契约 §57 起；
+ * 没有战役回合推进时不掉层），到 0 → `EXPIRED`（行保留）。
  *
  * 生效条件：`status = ACTIVE` 且 `remainingRounds > 0`（并入有效属性与战斗计算）；
  * `EXPIRED` / 0 回合不计，也不出现在 `effective-attrs` 的 `modifiers` 里（§41.4 第 7 条）。

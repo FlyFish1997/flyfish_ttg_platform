@@ -2130,7 +2130,7 @@ class BattleFlowTest extends AbstractApiTest {
     // ==================== 批次 34：跨战斗角色状态（D56 / 契约 §41） ====================
 
     /**
-     * §41.4 第 2、3 条：角色状态并入**战斗有效属性**，且随该战斗 `rounds/next` 递减、到期（EXPIRED）
+     * §41.4 第 2、3 条：角色状态并入**战斗有效属性**，且随**战役回合**（`rounds/next` 现语义）递减、到期（EXPIRED）
      * 后立即不再参与；到期行保留。
      */
     @Test
@@ -2442,7 +2442,7 @@ class BattleFlowTest extends AbstractApiTest {
 
     /**
      * 角色状态行（批次 34 / D56，契约 §41.2）：直接落库造「跨战斗状态已存在」的前置状态；
-     * 被断言的始终是战斗有效属性与 `rounds/next` 的递减结果。
+     * 被断言的始终是战斗有效属性与**战役回合**（`rounds/next` 现语义）递减的结果。
      */
     private void insertCharacterState(String characterId, String attrCode, int modifierValue,
                                       int remainingRounds, String status, String sourceId) {

@@ -434,7 +434,7 @@ async function castSkill(row: CharacterSkillView): Promise<void> {
     await ElMessageBox.confirm(
       `确定战斗外施放技能「${name}」吗？目标：${targetLabel}。消耗 ${costLabelOf(row)}（点数不足会被拒 40937）。` +
         '战斗外施放只扣点、不产生战斗效果（不生成战斗内增益、不改生命值），' +
-        '但会生成角色状态（按技能效果行，持续回合取技能定义；状态只在战斗回合里递减，到期消失）。',
+        '但会生成角色状态（按技能效果行，持续回合取技能定义；状态只在战役回合推进时递减（有没有战斗一个样），到期消失）。',
       '战斗外施放技能',
       { type: 'warning', confirmButtonText: '确定施放', cancelButtonText: '取消' }
     )
@@ -777,7 +777,7 @@ onMounted(() => {
       已装配的**主动**技能可**战斗外施放**：自用走 `POST /api/characters/{id}/skills/{characterSkillId}/cast`，
       指名目标走 `POST /api/campaigns/{cid}/characters/{casterCcId}/skills/{characterSkillId}/cast`；
       **消耗（点数）始终从施放者卡扣**，成功后会为**目标**生成**跨战斗的角色状态**（按技能效果行，
-      持续回合取技能定义；只在战斗回合里递减，到期消失）；战斗内施放请到战斗页。点数不足 40937。
+      持续回合取技能定义；只在战役回合推进时递减（有没有战斗一个样），到期消失）；战斗内施放请到战斗页。点数不足 40937。
       **被动**技能「装配即生效」（效果并入角色卡有效属性），**不提供施放**（直调施放接口回 40938）。
     </el-text>
   </el-card>

@@ -2,7 +2,7 @@
   "db": "h2",
   "schema": "public",
   "table": "T_CHARACTER_STATE",
-  "tableDesc": "角色状态（跨战斗的持续效果：属性修正 + 剩余回合；回合只在战斗中推进，到期即失效但行保留）",
+  "tableDesc": "角色状态（跨战斗的持续效果：属性修正 + 剩余回合；剩余回合按战役回合递减，批次 52 起不区分战斗 / 非战斗）",
   "fields": [
     { "name": "state_id", "desc": "状态ID", "type": "字符型", "length": 32 },
     { "name": "character_id", "desc": "角色卡（存角色卡的 character_id；状态挂在角色卡上、跨战役生效）", "type": "字符型", "length": 32 },
@@ -10,7 +10,7 @@
     { "name": "modifier_value", "desc": "属性修正值（可为负；并入有效属性时不受属性上限约束）", "type": "整型" },
     { "name": "source_type", "desc": "来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）", "type": "字符型", "length": 64 },
     { "name": "source_id", "desc": "来源主键（技能存 skill_id、物品存 item_id）", "type": "字符型", "length": 32 },
-    { "name": "remaining_rounds", "desc": "剩余回合（角色参与的每场战斗进入新回合时 −1；为 0 即失效，行保留不物理删除）", "type": "整型" },
+    { "name": "remaining_rounds", "desc": "剩余回合（每个战役回合 −1；为 0 即失效，行保留不物理删除）", "type": "整型" },
     { "name": "status", "desc": "状态：生效中 / 已失效（取字典 CHARACTER_STATE_STATUS）", "type": "字符型", "length": 64 },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },

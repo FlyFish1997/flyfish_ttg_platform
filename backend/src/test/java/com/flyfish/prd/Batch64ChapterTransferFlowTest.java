@@ -26,7 +26,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 本回合已行动过 | ③.2 #5 → `40950`（防止"动完再换章"白拿一个回合） |
  * | 章节越界 / 无图 | ③.2 #6 → `40952`；③.2 #7 → `40000` |
  * | 目标格不可通行 / 越界 / 被占 | ③.2 #8 → `40000` / `40003`；③.2 #9 → `40913` |
- * | 权限 / 状态 / 角色卡 | ③.2 #1 → `40300` / `40302`；#2 → `40902`；#3 → `40400` / `40902` |
+ * | 权限 / 状态 / 角色卡 | ③.2 #1 → `40300` / `40302`；#2 → `40902`；#3 → `40400` / `40948` |
+ * | 先手未结算（批次 65 / §18.1 #4） | `turn_order` 全空 → 当前行动者为空 → 放行，且不自动推进回合 |
  *
  * # 夹具纪律
  *
@@ -270,8 +271,12 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 契约 ③.2 #3：角色卡必须**在本战役里「在用」且 `turn_order` 非空**。
-     * 不存在的卡 → `40400`；在用但没结算行动顺序 → `40902`。
+     * 契约 ③.2 #3：角色卡必须**在本战役里「在用」**。
+     * 不存在的卡 → `40400`；在用但 `turn_order` 为空、而**已有别人是当前行动者** → **`40948`**。
+     *
+     * 批次 65（业务规则 §18.1 #4 / 契约 §2）改口径：`turn_order` 为空本身不再报 `40902`；
+     * 是否放行只看「当前行动者」——为空则放行（见 `transferSucceedsWhenNoTurnOrderIsSettled`），
+     * 非空且不是它才是 `40948`。
      */
     @Test
     void transferRejectsMissingOrUnorderedCampaignCharacter() {
@@ -285,7 +290,69 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
         assertCode(transfer(world, "it_b64_no_such_cc_" + suffix, 2, 1, 1),
                 HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND);
         assertCode(transfer(world, unorderedCc, 2, 1, 1),
-                HttpStatus.CONFLICT, ErrorCode.STATUS_TRANSITION_NOT_ALLOWED);
+                HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
+    }
+
+    // ==================== 先手未结算（批次 65 / 业务规则 §18.1 #4） ====================
+
+    /**
+     * 批次 65：**全部角色 `turn_order` 为空**（先手未结算）→ 当前行动者为 `null` → 换章放行。
+     *
+     * 口径与 `requireCampaignCurrentActor` 逐字一致（契约 §2）；断言：
+     * 1. 目标图落位（全局只剩一行 `ON_MAP`，旧图那行消失）；
+     * 2. 写 `TRANSFER_CHAPTER` + `END_TURN` 各一条；
+     * 3. `round_no` **不自动推进**（`maybeAdvanceCampaignRound` 在未结算先手时不动回合）。
+     */
+    @Test
+    void transferSucceedsWhenNoTurnOrderIsSettled() {
+        World world = newWorld();
+        world = advanceTo(world, 2);
+        String actorCharacter = newNpcCard(world.token(), "先手未结算角色");
+        String otherCharacter = newNpcCard(world.token(), "另一位未结算角色");
+        String actorCc = campaignCharacterWithTurnOrder(world, actorCharacter, null);
+        campaignCharacterWithTurnOrder(world, otherCharacter, null);
+        insertOnMapRow(actorCharacter, world.mapId(1), 0, 0);
+
+        Map<String, Object> view = data(transfer(world, actorCc, 2, 1, 2));
+
+        assertThat(view.get("campaignCharacterId")).isEqualTo(actorCc);
+        assertThat(view.get("chapterNo")).isEqualTo(2);
+        assertThat(view.get("rowNo")).isEqualTo(1);
+        assertThat(view.get("colNo")).isEqualTo(2);
+        assertThat(view.get("roundNo")).as("先手未结算不自动推进回合").isEqualTo(1);
+        assertThat(view.get("nextActorCampaignCharacterId"))
+                .as("未结算先手 → 没有当前行动者").isNull();
+
+        // 目标图落位、旧图那行消失、全局唯一
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_position where character_id = ?",
+                Integer.class, actorCharacter)).as("全局只剩一行").isEqualTo(1);
+        Map<String, Object> row = jdbc.queryForMap(
+                "select map_id, row_no, col_no, status from public.t_character_position"
+                        + " where character_id = ?", actorCharacter);
+        assertThat(row.get("MAP_ID")).isEqualTo(world.mapId(2));
+        assertThat(row.get("ROW_NO")).isEqualTo(1);
+        assertThat(row.get("COL_NO")).isEqualTo(2);
+        assertThat(row.get("STATUS")).isEqualTo("ON_MAP");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_position"
+                        + " where character_id = ? and map_id = ?",
+                Integer.class, actorCharacter, world.mapId(1))).as("旧图 ON_MAP 行消失").isZero();
+
+        // 两条行动流水
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_campaign_action"
+                        + " where campaign_id = ? and action_type = ? and actor_campaign_character_id = ?",
+                Integer.class, world.campaignId(), "TRANSFER_CHAPTER", actorCc)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_campaign_action"
+                        + " where campaign_id = ? and action_type = ? and actor_campaign_character_id = ?",
+                Integer.class, world.campaignId(), "END_TURN", actorCc)).isEqualTo(1);
+
+        // 回合真源（T_CAMPAIGN.round_no）不动：仍是第 1 回合
+        assertThat(jdbc.queryForObject(
+                "select round_no from public.t_campaign where campaign_id = ?",
+                Integer.class, world.campaignId())).as("不自动推进回合").isEqualTo(1);
     }
 
     // ==================== 夹具 ====================

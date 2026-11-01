@@ -10871,7 +10871,7 @@ async function b34WaitModifierRounds(pageRef, sourceName, expected, timeout = 15
   return actual
 }
 
-// ---------- 第 63 条（§41.6 战役内给别的卡上状态 + 战斗回合递减） ----------
+// ---------- 第 63 条（§41.6 战役内给别的卡上状态 + 战役回合递减） ----------
 await check(
   '批次34：管理员建「力量+3/2回合」主动技能 → 战役角色卡页对玩家卡施放（目标=玩家卡）→ 玩家卡有效力量+3 且明细含「状态 · 剩余 2 回合」→ 战斗 rounds/next 后剩余 1 → 再 next 后状态消失、力量回基础（§41.3 / §41.4 / §41.6 / D56）',
   async () => {
@@ -18816,6 +18816,417 @@ await check('批次64：主持人「推进章节」不结束场次把进度推�
   const errs = pageErrors.slice(before)
   must(errs.length === 0, `推进章节链路不该有未捕获异常：${errs.join(' | ')}`)
   await page.screenshot({ path: path.join(OUT, '95-b64-advance-chapter.png') })
+})
+
+// =====================================================================================
+// 批次 65（正本：`docs/业务规则契约.md` §18.1 / `docs/接口契约.md` §57.7 第 3 条 /
+// `.probe/BATCH65-CONTRACT.md` §4.2）：**回合是战役层的统一概念，不区分战斗回合与非战斗回合**。
+//
+// 数据依据：`验收·三章战役`（`DemoDataSeeder`）——**没有进行中的战斗、`turn_order` 全空**
+// （= 先手未结算）、1 张店家 NPC + 2 张玩家卡。这正是旧实现翻车的现场：
+// 移动按钮亮着却报「当前不能行动」，物品 / 技能 / 攻击 / 对话 / 结束回合全灰，换章落位被拦。
+//
+// ⚠️ **顺序**（与批次 64 三条同一纪律）：前三条**只读**（最多把「移动 / 对话」模式点开，
+//   不发任何写请求），第 4 条（换章落位）**会改冒烟库数据**（把店家 NPC 搬到第 2 章并结束它
+//   本回合），所以它**必须排最后**；跑完请用 `.\start.ps1 -Smoke -Reset -WithFrontend` 重建。
+// =====================================================================================
+
+/** 验收战役里**属于店家**的那张 NPC 卡（`DemoDataSeeder`：恰好 1 个 NPC，卡主 = `demo_shop`）。 */
+function b65ShopNpcCard(board) {
+  return (board.characters ?? []).find((c) => c.characterKind === 'NPC' && c.status === 'ACTIVE') ?? null
+}
+
+/**
+ * 在「第 1 章 ~ 当前进度章」里找**店家 NPC 已放位**的那一章（= 桌面能给出移动起点的那一章）。
+ *
+ * 为什么不用固定第 1 章：上一轮没 `-Reset` 时，第 4 条判据会把 NPC 换到第 2 章——按它**实际站的那章**
+ * 去找，才不会把「冒烟库没重建」误报成「面板坏了」。找不到返回 `null`（调用方给明确红）。
+ */
+async function b65ShopNpcChapter(campaignId, progressNo) {
+  for (let no = 1; no <= progressNo; no += 1) {
+    const chapterBoard = await b64Board(campaignId, no)
+    const npc = b65ShopNpcCard(chapterBoard)
+    if (npc && npc.rowNo !== null && npc.colNo !== null) {
+      return { chapterNo: no, npc, board: chapterBoard }
+    }
+  }
+  return null
+}
+
+/** 打开验收战役桌面并**切到指定章**（等待 `data-chapter-no` 变成目标，不靠固定 sleep）。 */
+async function b65OpenBoardAtChapter(campaignId, chapterNo) {
+  await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  const select = page.locator('[data-testid="board-chapter-select"]')
+  await select.waitFor({ state: 'visible', timeout: 20000 })
+  if ((await b64ChapterNoFromDom()) !== String(chapterNo)) {
+    await pickSelectByText(page, select, `第 ${chapterNo} 章`)
+    await b64WaitChapterNo(chapterNo)
+  }
+  return select
+}
+
+await check('批次65：无战斗、先手未结算时「移动」按钮可点 → 点进移动模式（board-move-panel 可见），不再弹「当前不能行动」（契约 §1.2 / §1.3 / §4.2 第 1 条）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  const campaignId = await b64AcceptanceCampaignId()
+  const progressBoard = await b64Board(campaignId)
+  const progressNo = progressBoard.chapterNo
+  must(
+    typeof progressNo === 'number' && progressNo >= 1,
+    `验收战役桌面应带 chapterNo（当前进度章）：实际 ${JSON.stringify(progressNo)}`
+  )
+
+  // ---------- ① 数据前置（就是这条判据要守的现场，不是"环境假设"）----------
+  const target = await b65ShopNpcChapter(campaignId, progressNo)
+  must(
+    !!target,
+    `验收数据里店家 NPC 应在第 1~${progressNo} 章之一的图上有位置（DemoDataSeeder 造的数据）；` +
+      '找不到说明冒烟库不干净——请用 .\\start.ps1 -Smoke -Reset -WithFrontend 重建'
+  )
+  const { chapterNo: viewChapterNo, npc, board: chapterBoard } = target
+  must(
+    !chapterBoard.battle,
+    `验收数据应**没有进行中的战斗**：实际 ${JSON.stringify(chapterBoard.battle)}`
+  )
+  must(
+    chapterBoard.currentActorCampaignCharacterId === null,
+    '验收数据应是 `turn_order` 全空（先手未结算）→ 战役层没有当前行动者；' +
+      `实际 currentActorCampaignCharacterId=${JSON.stringify(chapterBoard.currentActorCampaignCharacterId)}` +
+      '（若不是 null，说明冒烟库已被上一轮改过，请 -Smoke -Reset 重建）'
+  )
+  must(
+    (chapterBoard.characters ?? []).every((c) => c.turnOrder === null || c.turnOrder === undefined),
+    `验收数据应所有角色 turnOrder 为空（先手未结算）：实际 ${JSON.stringify(
+      (chapterBoard.characters ?? []).map((c) => `${c.characterName}=${c.turnOrder}`)
+    )}`
+  )
+  const meResp = await apiProbe(page, '/api/users/me', 'GET')
+  const me = meResp.body?.data ?? {}
+  must(
+    !!npc.ownerUserId && npc.ownerUserId === me.userId,
+    `验收数据的那张 NPC 卡应属于店家账号（店家才能操作它）：npc.ownerUserId=${JSON.stringify(
+      npc.ownerUserId
+    )} / me.userId=${JSON.stringify(me.userId)}`
+  )
+
+  // ---------- ② 打开桌面（切到 NPC 站的那一章）→ 移动按钮可点 ----------
+  await b65OpenBoardAtChapter(campaignId, viewChapterNo)
+  // 旧口径在「无战斗」时要求 exploreActor 才开面板；这里断的就是**面板有行动者就能点**（§1.2）。
+  must(
+    (await page.locator('[data-testid="board-panel-blocked"]').count()) === 0,
+    '无战斗 / 先手未结算时不该出现「面板不可用」的 info 条（panelBlockedReason 应为空串，契约 §1.2）'
+  )
+  const moveButton = page.locator('[data-testid="board-move-button"]')
+  await moveButton.waitFor({ state: 'visible', timeout: 20000 })
+  must(
+    await moveButton.isEnabled(),
+    '无战斗 / 先手未结算时「移动」按钮必须可点（panelEnabled 不再要求 exploreActor，契约 §1.2）'
+  )
+
+  // ---------- ③ 点「移动」→ 进入移动模式，且不弹旧口径的「当前不能行动」 ----------
+  await moveButton.click()
+  await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  const toasts = (await page.locator('.el-message').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim())
+  must(
+    toasts.every((t) => !t.includes('当前不能行动')),
+    `点「移动」不该报「当前不能行动」（旧口径把 move 也拿 actorOperable 拦了）：实际 toast=${JSON.stringify(toasts)}`
+  )
+  // 只读纪律：只进入模式，**没有**点格子 → 不该出现二次确认条，也没有发任何移动写请求
+  must(
+    (await page.locator('[data-testid="board-path-confirm"]').count()) === 0,
+    '只点「移动」不该出现「确认移动」条（那是点了目标格之后才有的），本条判据不写数据'
+  )
+  // 移动的行动者必须 = 面板行动者（契约 §1.3）：面板头部的卡名与体力条的数字都得是**这张 NPC** 的。
+  // 若移动者仍由 `exploreActor` 决定，这里会显示「图上站着的另一张卡」的名字 / 体力。
+  const panelActorName = ((await page.locator('[data-testid="board-panel-actor"]').innerText().catch(() => '')) ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  must(
+    panelActorName === (npc.characterName ?? npc.campaignCharacterId),
+    `面板头部应显示面板行动者「${npc.characterName ?? npc.campaignCharacterId}」：实际「${panelActorName}」`
+  )
+  if (typeof npc.staminaPoint === 'number') {
+    await page
+      .waitForFunction(
+        (want) => (document.querySelector('[data-testid="board-stamina"]')?.textContent ?? '').trim() === want,
+        String(npc.staminaPoint),
+        { timeout: 15000 }
+      )
+      .catch(() => undefined)
+    const staminaText = ((await page.locator('[data-testid="board-stamina"]').innerText()) ?? '').trim()
+    must(
+      staminaText === String(npc.staminaPoint),
+      `移动模式的体力应显示面板行动者「${npc.characterName}」的体力（${npc.staminaPoint}）：实际「${staminaText}」` +
+        '——数字不符说明移动者不是面板行动者（契约 §1.3 的「会把 B 挪走」就是这条）'
+    )
+  }
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `移动模式这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '96-b65-move-mode.png') })
+})
+
+await check('批次65：无战斗时「结束回合」「对话」（以及物品 / 技能）按钮按条件可用，不再全灰（契约 §1.2 / §4.2 第 2 条）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  const campaignId = await b64AcceptanceCampaignId()
+  const progressNo = (await b64Board(campaignId)).chapterNo
+  const target = await b65ShopNpcChapter(campaignId, progressNo)
+  must(!!target, '验收数据里应能找到已放位的店家 NPC（冒烟库不干净时请 -Smoke -Reset 重建）')
+  await b65OpenBoardAtChapter(campaignId, target.chapterNo)
+
+  const endTurn = page.locator('[data-testid="board-end-turn"]')
+  await endTurn.waitFor({ state: 'visible', timeout: 20000 })
+  must(
+    !(await endTurn.isDisabled()),
+    '无战斗 / 先手未结算时「结束回合」必须未禁用（canEndTurn 改看 panelActor，契约 §1.2）' +
+      '——若上一轮没 -Reset，回合可能已被改过，请用 -Smoke -Reset 重建'
+  )
+  const sayButton = page.locator('[data-testid="board-say-button"]')
+  await sayButton.waitFor({ state: 'visible', timeout: 15000 })
+  must(
+    !(await sayButton.isDisabled()),
+    '无战斗 / 先手未结算时「对话」必须未禁用（canSay = actorOperable，动作不区分战斗回合，契约 §1.2）'
+  )
+  // 物品 / 技能与「对话」同一判据（actorOperable）；攻击还要看目标距离，条件不满足时允许灰，所以不断言它
+  for (const [testid, label] of [
+    ['board-item-button', '使用物品'],
+    ['board-skill-button', '使用技能']
+  ]) {
+    const button = page.locator(`[data-testid="${testid}"]`)
+    await button.waitFor({ state: 'visible', timeout: 15000 })
+    must(!(await button.isDisabled()), `无战斗 / 先手未结算时「${label}」必须未禁用（actorOperable，契约 §1.2）`)
+  }
+
+  // 面板绑的应是**可操作的那张卡**（店家自己的 NPC），不是空 / 别人的卡（§1.2 panelCharacter）
+  const panelActorText = ((await page.locator('[data-testid="board-panel-actor"]').innerText().catch(() => '')) ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  must(
+    panelActorText === (target.npc.characterName ?? target.npc.campaignCharacterId),
+    `面板头部应显示面板行动者「${target.npc.characterName ?? target.npc.campaignCharacterId}」：实际「${panelActorText}」`
+  )
+  const turnInfo = ((await page.locator('[data-testid="board-turn-info"]').innerText()) ?? '').trim()
+  must(turnInfo.includes('本回合已行动'), `面板应显示「本回合已行动 N 次」：实际「${turnInfo}」`)
+
+  // 只读地验证「对话」模式真的能进（不发 SAY：不发请求、不写库）
+  await sayButton.click()
+  await page.locator('[data-testid="board-say-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  await sayButton.click()
+  await page.locator('[data-testid="board-say-panel"]').waitFor({ state: 'hidden', timeout: 15000 })
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `按钮可用性这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '97-b65-panel-buttons.png') })
+})
+
+await check('批次65：无战斗面板说明陈述实际行为，无「探索站位模式」「无战斗时桌面只读」等自造词（契约 §1.5 / §4.2 第 4 条）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  const campaignId = await b64AcceptanceCampaignId()
+  const dataBoard = await b64Board(campaignId)
+  const progressNo = dataBoard.chapterNo
+  const target = await b65ShopNpcChapter(campaignId, progressNo)
+  must(!!target, '验收数据里应能找到已放位的店家 NPC（冒烟库不干净时请 -Smoke -Reset 重建）')
+  await b65OpenBoardAtChapter(campaignId, target.chapterNo)
+
+  const hint = page.locator('[data-testid="board-panel-explore-hint"]')
+  await hint.waitFor({ state: 'visible', timeout: 20000 })
+  const hintText = ((await hint.innerText()) ?? '').replace(/\s+/g, ' ').trim()
+  // §1.5：陈述实际行为——没有进行中的战斗、点格可移动、绿色是可达格
+  must(
+    hintText.includes('没有进行中的战斗'),
+    `无战斗面板说明应陈述「没有进行中的战斗」这一实际状态：实际「${hintText}」`
+  )
+  must(
+    hintText.includes('绿色是可达格'),
+    `无战斗面板说明应说明可达格高亮（绿色是可达格）：实际「${hintText}」`
+  )
+  // 先手未结算（turn_order 全空）时还要点名这条状态（§1.5 的例子）——按接口读数判，不靠固定数据
+  const unresolved =
+    dataBoard.currentActorCampaignCharacterId === null &&
+    (dataBoard.characters ?? []).every((c) => c.turnOrder === null || c.turnOrder === undefined)
+  if (unresolved) {
+    must(
+      hintText.includes('先手未结算'),
+      `先手未结算（turn_order 全空）时面板说明应点名「先手未结算」：实际「${hintText}」`
+    )
+  }
+
+  // 全站可见文案不得出现自造词（2026-11-01 用户明确否掉的两条）
+  const workbenchText = ((await page.locator('[data-testid="campaign-workbench"]').innerText()) ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  for (const banned of ['探索站位模式', '无战斗时桌面只读', '当前不能行动']) {
+    must(
+      !workbenchText.includes(banned),
+      `桌面可见文案里不该出现「${banned}」（自造状态名 / 旧口径兜底文案，契约 §1.5）`
+    )
+  }
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `文案这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '98-b65-copy.png') })
+})
+
+await check('批次65：无战斗、先手未结算时「换章落位」可点 → 弹窗确认 200 → 角色只落在第 2 章图上（契约 §1.4 / §4.2 第 3 条）——本条会改冒烟库数据，排最后', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  const campaignId = await b64AcceptanceCampaignId()
+  const progressNo = (await b64Board(campaignId)).chapterNo
+  // 本条接在批次 64「推进章节」后面：进度章必须 ≥ 2（换到第 2 章才不越界）
+  must(
+    typeof progressNo === 'number' && progressNo >= 2,
+    `本条接在第 95 条「推进章节」后面：进度章应 ≥ 第 2 章；实际第 ${JSON.stringify(progressNo)} 章` +
+      '——若冒烟库没 -Reset 重跑，请用 .\\start.ps1 -Smoke -Reset -WithFrontend'
+  )
+  const target = await b65ShopNpcChapter(campaignId, progressNo)
+  must(!!target, '验收数据里应能找到已放位的店家 NPC（冒烟库不干净时请 -Smoke -Reset 重建）')
+  const npc = target.npc
+
+  // ---------- ① 选第 2 章图上一个「能落」的格：可通行 + 不在建筑里 + 没有别人 ----------
+  const ch2Board = await b64Board(campaignId, 2)
+  must(!!ch2Board.mapId, `第 2 章应有地图（验收数据：第二章地图已建）：实际 mapId=${JSON.stringify(ch2Board.mapId)}`)
+  const buildingKeys = new Set(
+    (ch2Board.buildings ?? []).flatMap((b) => (b.cells ?? []).map((c) => `${c.rowNo},${c.colNo}`))
+  )
+  const otherKeys = new Set(
+    (ch2Board.characters ?? [])
+      .filter(
+        (c) =>
+          c.campaignCharacterId !== npc.campaignCharacterId && c.rowNo !== null && c.colNo !== null
+      )
+      .map((c) => `${c.rowNo},${c.colNo}`)
+  )
+  const npcOnCh2 = (ch2Board.characters ?? []).find((c) => c.campaignCharacterId === npc.campaignCharacterId) ?? null
+  const dest = (ch2Board.cells ?? []).find(
+    (cell) =>
+      cell.passable === 1 &&
+      !buildingKeys.has(`${cell.rowNo},${cell.colNo}`) &&
+      !otherKeys.has(`${cell.rowNo},${cell.colNo}`) &&
+      // 同一章换位时别选自己脚下（那不是"换章落位"要验的东西）
+      !(npcOnCh2 && npcOnCh2.rowNo === cell.rowNo && npcOnCh2.colNo === cell.colNo)
+  )
+  must(
+    !!dest,
+    `第 2 章图上应有一个可通行、不在建筑里、且没有别人的空格（后端前置：目标格可通行 / 不被建筑占位 / 没人）：` +
+      `cells=${(ch2Board.cells ?? []).length} / buildings=${buildingKeys.size} / occupied=${otherKeys.size}`
+  )
+
+  // ---------- ② 桌面：换章落位按钮可点（旧口径在这里回「当前没有可行动的角色」并禁用）----------
+  await b65OpenBoardAtChapter(campaignId, target.chapterNo)
+  const transferButton = page.locator('[data-testid="board-transfer-chapter"]')
+  await transferButton.waitFor({ state: 'visible', timeout: 20000 })
+  must(
+    !(await transferButton.isDisabled()),
+    '无战斗 / 先手未结算时「换章落位」必须可点（transferBlockedReason 只看非店家 / 桌面没加载，契约 §1.4）' +
+      '——禁用说明仍在按 campaignActor 拦'
+  )
+  must(
+    (await page.locator('[data-testid="board-transfer-chapter-blocked"]').count()) === 0,
+    '「换章落位」旁边不该再显示「当前没有可行动的角色」这类原因（契约 §1.4 删掉了这条）'
+  )
+
+  // ---------- ③ 弹窗：角色 = 面板行动者 → 选第 2 章 → 填目标格 → 确认 ----------
+  await transferButton.click()
+  const dialog = page.locator('[data-testid="board-transfer-dialog"]')
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  const actorText = ((await dialog.locator('[data-testid="board-transfer-actor"]').innerText()) ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  must(
+    actorText === (npc.characterName ?? npc.campaignCharacterId),
+    `弹窗里的角色应是面板行动者「${npc.characterName ?? npc.campaignCharacterId}」：实际「${actorText}」`
+  )
+  const transferSelect = dialog.locator('[data-testid="board-transfer-chapter-select"]')
+  const optionTexts = await selectOptionTexts(page, transferSelect)
+  must(
+    optionTexts.some((t) => t.includes('第 2 章')),
+    `换章落位的章节下拉应列出第 2 章：实际 ${JSON.stringify(optionTexts)}`
+  )
+  await pickSelectByText(page, transferSelect, '第 2 章')
+  // el-input-number 的 testid 落在根 div 上，真正的输入框是它内部的 input（0 起的行列，与「站位」同口径）
+  const rowInput = dialog.locator('[data-testid="board-transfer-row"] input')
+  const colInput = dialog.locator('[data-testid="board-transfer-col"] input')
+  await rowInput.fill(String(dest.rowNo))
+  await rowInput.press('Tab')
+  await colInput.fill(String(dest.colNo))
+  await colInput.press('Tab')
+  must(
+    (await rowInput.inputValue()) === String(dest.rowNo) && (await colInput.inputValue()) === String(dest.colNo),
+    `行列输入框应被填成 (${dest.rowNo}, ${dest.colNo})：实际 (${await rowInput.inputValue()}, ${await colInput.inputValue()})`
+  )
+
+  const transferPath = `/api/campaigns/${campaignId}/actions/transfer-chapter`
+  const waitTransfer = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === transferPath,
+    { timeout: 25000 }
+  )
+  await dialog.locator('[data-testid="board-transfer-submit"]').click()
+  const transferResp = await waitTransfer
+  const transferBody = await transferResp.json()
+  must(
+    transferResp.status() === 200 && transferBody?.code === 0,
+    `换章落位应成功（200 / code 0）：${transferResp.status()} / ${JSON.stringify(transferBody)}` +
+      '——40902 = 后端仍在旧口径（还没结算行动顺序，契约 §2 要删这条分支）；' +
+      '40948 = 还没轮到 / 40950 = 本回合已行动 / 40952 = 该章还没推进到 / 40000 = 目标格不可用 / 40913 = 该格有人'
+  )
+  must(
+    transferBody.data?.chapterNo === 2 &&
+      transferBody.data?.rowNo === dest.rowNo &&
+      transferBody.data?.colNo === dest.colNo,
+    `回执应是第 2 章 (${dest.rowNo}, ${dest.colNo})：实际 ${JSON.stringify(transferBody.data)}`
+  )
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  // ---------- ④ 真值复核：角色只落在第 2 章图上（第 1 章图上没有 = 全局唯一） ----------
+  const chapters = (await b64Board(campaignId)).chapters ?? []
+  const mappedChapters = chapters.filter((c) => c.hasMap)
+  must(
+    mappedChapters.length >= 2,
+    `验收战役应有至少两章已建图（第 1、2 章）：实际 ${JSON.stringify(chapters.map((c) => `${c.chapterNo}:${c.hasMap}`))}`
+  )
+  for (const chapter of mappedChapters) {
+    const chapterBoard = await b64Board(campaignId, chapter.chapterNo)
+    const row = (chapterBoard.characters ?? []).find((c) => c.campaignCharacterId === npc.campaignCharacterId)
+    must(!!row, `第 ${chapter.chapterNo} 章桌面聚合里应含这张角色卡：${JSON.stringify(chapterBoard.characters)}`)
+    if (chapter.chapterNo === 2) {
+      must(
+        row.rowNo === dest.rowNo && row.colNo === dest.colNo,
+        `换章后该角色应在第 2 章图的 (${dest.rowNo}, ${dest.colNo})：实际 (${row.rowNo}, ${row.colNo})`
+      )
+    } else {
+      must(
+        row.rowNo === null && row.colNo === null,
+        `角色在 N 章图上就不该在别的章图上：第 ${chapter.chapterNo} 章仍有位置 (${row.rowNo}, ${row.colNo})`
+      )
+    }
+  }
+  must(
+    (ch2Board.characters ?? []).some((c) => c.campaignCharacterId === npc.campaignCharacterId),
+    '第 2 章桌面聚合里应有这张角色卡（换章前后 characters[] 都含本战役全部在用卡）'
+  )
+
+  // ---------- ⑤ 战役层流水：写一条 `TRANSFER_CHAPTER` + 一条 `END_TURN`（契约 §2 / §64.4）----------
+  const actionRows = (
+    await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'GET')
+  ).body?.data ?? []
+  must(
+    actionRows.some(
+      (a) => a.actionType === 'TRANSFER_CHAPTER' && a.actorCampaignCharacterId === npc.campaignCharacterId
+    ),
+    `行动流水里应有换章记录（TRANSFER_CHAPTER）：实际 ${JSON.stringify(
+      actionRows.slice(-5).map((a) => `${a.actionType}/${a.actorCampaignCharacterId}`)
+    )}`
+  )
+  must(
+    actionRows.some((a) => a.actionType === 'END_TURN' && a.actorCampaignCharacterId === npc.campaignCharacterId),
+    '行动流水里应有该角色的 END_TURN（换章会结束它本回合，契约 §64.4）'
+  )
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `换章落位这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '99-b65-transfer-chapter.png') })
 })
 
 await aiStub.close()

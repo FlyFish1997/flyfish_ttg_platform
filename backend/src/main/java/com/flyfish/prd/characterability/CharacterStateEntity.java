@@ -51,7 +51,7 @@ public class CharacterStateEntity {
     @Column(name = "SOURCE_ID", length = 32)
     private String sourceId;
 
-    /** 剩余回合：角色参与的每场战斗进入新回合时 −1；为 0 即失效（行保留）。 */
+    /** 剩余回合：每个**战役回合**推进时 −1（批次 52 起回合在战役层，不区分战斗 / 非战斗）；为 0 即失效（行保留）。 */
     @Column(name = "REMAINING_ROUNDS")
     private Integer remainingRounds;
 

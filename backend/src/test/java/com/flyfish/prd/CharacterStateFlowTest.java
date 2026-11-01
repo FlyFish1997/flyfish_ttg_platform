@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 失败整笔回滚 | §41.4 第 1 条：持续回合 0 / 无效果行 → `40938`；点数已扣也要回滚、不写状态 |
  * | 有效属性并入状态 | §41.4 第 2、7 条：`ACTIVE` + `remaining > 0` 才并入；`sourceType = STATE`、`remainingRounds`；不封顶；`EXPIRED` / 0 回合不出现 |
  * | 叠加 | §41.4 第 4 条：同一技能重复施放 → 多行累加（不合并、无层数上限） |
- * | 回合递减 | §41.4 第 3 条：`rounds/next` 对参战名单全部角色卡（含已退出）`−1`，到 0 → `EXPIRED`、行保留；战斗外不动 |
+ * | 回合递减 | §41.4 第 3 条（批次 52 / 契约 §57 起）：`rounds/next` 现语义 = 推进**战役回合**，同战役全部角色卡（不区分战斗 / 非战斗、含场外角色）的状态 `−1`，到 0 → `EXPIRED`、行保留；没有战役回合推进时不递减 |
  * | 战斗内叠加 | §41.4 第 5 条：战斗内 `SKILL_CAST` 仍写 `T_BATTLE_BUFF`，不写角色状态；战斗有效属性 = 常驻（含状态）+ 本场增益 |
  * | 战役内施放 | §41.3：消耗从施放者扣、状态写目标；视图归属（`SkillCastView.characterId` = 施放者、`states[].characterId` = 目标）；写日志 |
  * | 战役内使用物品 | §41.3：消耗从施放者扣、对目标治疗（封顶）、`health > 0` 恢复该战役可战斗；`ItemUseView.characterId` = 目标；写日志；不产生状态 |
@@ -264,7 +264,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
         assertThat(stateRemaining(outsiderState)).as("同战役场外角色的状态两轮后归零").isZero();
     }
 
-    /** 角色参与两场战斗时，每场 `rounds/next` 各递减一次（§17 第 2 条：回合只在战斗里存在）。 */
+    /** 角色参与两场战斗时，每场 `rounds/next` 都推进战役回合并各递减一次（批次 52 / 契约 §57 起回合在战役层，不区分战斗 / 非战斗）。 */
     @Test
     void eachBattleRoundDecrementsStateIndependently() {
         World world = newWorld();

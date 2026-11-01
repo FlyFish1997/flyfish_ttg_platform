@@ -1449,13 +1449,15 @@ public class BattleService {
      * **跨章节换位**（`POST /api/campaigns/{campaignId}/actions/transfer-chapter`，批次 64 / 契约 §64.3）。
      *
      * 用户第 3 条：一个角色在一个战役里全局站位唯一；要从第 N 章地图换到第 M 章地图时，
-     * **必须是该角色的回合、且本回合还没执行过任何行动**，由主持人手动指定目标格，
+     * **当前行动者存在时必须是该角色、且本回合还没执行过任何行动**（先手未结算 / 本回合
+     * 无人可动时放行，与 `requireCampaignCurrentActor` 同口径），由主持人手动指定目标格，
      * 指定完成后该角色回合结束。所以它不是"移动"，而是**主持人搬运 + 消耗回合**：
      * 不扣体力、不做路径判定，但会写一条 {@code TRANSFER_CHAPTER} 与一条 {@code END_TURN}。
      *
      * 判定顺序（Lead 2026-11-01 明确，改顺序相关用例会红）：
      * 归属（`40411` / `40302`）→ 闸门（`40902` 战役终态；`40942` 待审窗口）
-     * → 角色卡在用 + `turn_order` 非空（`40400` / `40902`）→ 是不是它的回合（`40948`）
+     * → 角色卡在用（`40400`）→ 是不是它的回合（`40948`；批次 65 起与
+     * `requireCampaignCurrentActor` 逐字一致：先手未结算 / 本回合无人可动 → 放行）
      * → 本回合是否已行动（`40950`）→ 章节范围（`40952`）→ 章节无图（`40000`）
      * → 目标格（`40000` / `40003` / `40909`）→ 同格占位（`40913`）。
      *
@@ -1480,24 +1482,17 @@ public class BattleService {
         // 批次 40（契约 §47.2）：换章会改变在团角色的现场状态，待审窗口内不放行。
         aiPendingGuard.requireClear(campaignId);                                 // 40942
 
-        // ---- 3. 角色卡在本战役里「在用」，且已结算过行动顺序（turn_order 非空）
+        // ---- 3. 角色卡在本战役里「在用」（批次 65 起不再要求已结算行动顺序：
+        //         turn_order 全空 = 先手未结算，按 §18.1 #4 谁都能动）
         CampaignCharacterRef actor = findCampaignCharacter(request.actorCampaignCharacterId());
         if (actor == null || !campaignId.equals(actor.campaignId())
                 || !CAMPAIGN_CHARACTER_ACTIVE.equals(actor.status())) {
             throw new BizException(ErrorCode.NOT_FOUND, "这个角色卡不在本战役里，或已停用");   // 40400
         }
-        if (actor.turnOrder() == null) {
-            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
-                    "这个战役还没有结算行动顺序（turn_order 为空），不能换章节站位");        // 40902
-        }
 
-        // ---- 4. 必须是它的回合（与 /board 的 currentActorCampaignCharacterId 同源）
-        String currentActor = currentActorCampaignCharacterId(campaignId);
-        if (!actor.campaignCharacterId().equals(currentActor)) {
-            throw new BizException(ErrorCode.NOT_YOUR_TURN,
-                    "还没轮到这个角色行动"
-                            + (currentActor == null ? "（本回合已无人可动）" : "，当前是 " + currentActor));   // 40948
-        }
+        // ---- 4. 必须是它的回合（与 /board 的当前行动者同源；与 requireCampaignCurrentActor
+        //         逐字一致：当前行动者为 null（先手未结算 / 本回合无人可动）→ 放行）
+        requireCampaignCurrentActor(campaignId, actor.campaignCharacterId());    // 40948
 
         // ---- 5. 本回合还没执行过任何行动（END_TURN 不算"行动"，它就是结束回合本身）
         int actionRoundNo = campaignRoundNo(campaignId);

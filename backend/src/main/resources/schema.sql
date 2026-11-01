@@ -321,7 +321,7 @@ comment on column public.t_battle.campaign_id is '所属战役（存战役的 ca
 comment on column public.t_battle.map_id is '战斗发生的地图（存地图的 map_id；战斗中的移动都在这张图上结算）';
 comment on column public.t_battle.status is '状态：进行中 / 已结束（取字典 BATTLE_STATUS）';
 comment on column public.t_battle.result is '结果：NPC 方胜 / 玩家方胜 / 平 / 中止（取字典 BATTLE_RESULT；进行中留空；自动判定与店家结束共用这一列）';
-comment on column public.t_battle.round_no is '当前回合序号（从 1 起；「回合」只指战斗中的一回合，探索不按回合算）';
+comment on column public.t_battle.round_no is '当前回合序号（战斗内展示字段；回合的唯一真源是 T_CAMPAIGN.round_no，批次 52 / 契约 §57 起）';
 comment on column public.t_battle.random_seed is '随机种子（服务端掷骰的可复现来源；一场战斗一个值，测试注入同一个种子就能重放同一串骰值）';
 comment on column public.t_battle.started_at is '战斗开始时间';
 comment on column public.t_battle.ended_at is '战斗结束时间（未结束留空）';
@@ -892,14 +892,14 @@ create table if not exists public.t_character_state (
     reserve_3 varchar(200)
 );
 
-comment on table public.t_character_state is '角色状态（跨战斗的持续效果：属性修正 + 剩余回合；回合只在战斗中推进，到期即失效但行保留）';
+comment on table public.t_character_state is '角色状态（跨战斗的持续效果：属性修正 + 剩余回合；剩余回合按战役回合递减，批次 52 起不区分战斗 / 非战斗）';
 comment on column public.t_character_state.state_id is '状态ID';
 comment on column public.t_character_state.character_id is '角色卡（存角色卡的 character_id；状态挂在角色卡上、跨战役生效）';
 comment on column public.t_character_state.attr_code is '修正的属性（取字典 CHAR_ATTR：力量 / 体质 / 精神 / 敏捷 / 魅力）';
 comment on column public.t_character_state.modifier_value is '属性修正值（可为负；并入有效属性时不受属性上限约束）';
 comment on column public.t_character_state.source_type is '来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）';
 comment on column public.t_character_state.source_id is '来源主键（技能存 skill_id、物品存 item_id）';
-comment on column public.t_character_state.remaining_rounds is '剩余回合（角色参与的每场战斗进入新回合时 −1；为 0 即失效，行保留不物理删除）';
+comment on column public.t_character_state.remaining_rounds is '剩余回合（每个战役回合 −1；为 0 即失效，行保留不物理删除）';
 comment on column public.t_character_state.status is '状态：生效中 / 已失效（取字典 CHARACTER_STATE_STATUS）';
 comment on column public.t_character_state.created_at is '创建时间';
 comment on column public.t_character_state.updated_at is '最后修改时间';
