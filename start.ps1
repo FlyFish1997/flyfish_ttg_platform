@@ -34,6 +34,60 @@ if (-not (Test-Path $settings)) {
     $settings = $null
 }
 
+# ---- 0. 预检：目标端口不得已被占用 ----------------------------------------
+# ⚠️ 这一步**必须在删开发库之前**（批次 63 的故障实证，2026-11-01）：
+#   后端用 `jdbc:h2:file:./data/flyfish;AUTO_SERVER=TRUE`。同一个库被第二个进程打开时，
+#   H2 不是报错，而是**连到第一个进程提供的共享服务**上。
+#   于是一个**忘了关的旧后端**会让 `-Reset` 变成这样：
+#     ① `Remove-Item backend\data` 成功（H2 用 FILE_SHARE_DELETE 打开库文件，文件被删了句柄还活着）；
+#     ② 旧进程继续在**已删除的文件**上跑，并不断重写 `flyfish.lock.db`；
+#     ③ 新进程连到旧实例的库 → `create table if not exists` 静默跳过（老表结构）→
+#        `comment on column public.t_scenario.cover_url` 报 `Column "COVER_URL" not found`；
+#     ④ 报错完全看不出真正原因，而且旧实例的库**已经被删了**（等于数据没了）。
+#   所以先在端口上把它们拦下来，输出「是哪个进程、怎么停」。
+$portTaken = $null
+$portProbeOk = $false
+try { $portProbeOk = [bool](Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) } catch { $portProbeOk = $false }
+if ($portProbeOk) {
+    $portTaken = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1
+}
+if ($portTaken) {
+    $ownerId = $portTaken.OwningProcess
+    $ownerName = '未知进程'
+    $ownerCmd = ''
+    try {
+        $proc = Get-Process -Id $ownerId -ErrorAction SilentlyContinue
+        if ($proc) { $ownerName = $proc.ProcessName }
+        $wmi = Get-CimInstance Win32_Process -Filter "ProcessId=$ownerId" -ErrorAction SilentlyContinue
+        if ($wmi) { $ownerCmd = [string]$wmi.CommandLine }
+    } catch { }
+
+    Write-Host ''
+    Write-Host "✗ 端口 $Port 已被占用，已中止（**没有**删开发库）。" -ForegroundColor Red
+    Write-Host "  占用进程：PID $ownerId（$ownerName）" -ForegroundColor Yellow
+    if ($ownerCmd -match 'flyfish|FlyfishPrdApplication') {
+        Write-Host '  这个进程看起来就是**本项目的后端**（很可能是一个忘了关的旧实例）。' -ForegroundColor Yellow
+        Write-Host '  它仍握着开发库；此时加 -Reset 会删掉库文件、再连回它的老库，报错会是' -ForegroundColor Yellow
+        Write-Host '  `Column "COVER_URL" not found` 这种看不懂的形式（批改表结构后尤其明显）。' -ForegroundColor Yellow
+    }
+    Write-Host ''
+    Write-Host '  怎么继续（二选一）：' -ForegroundColor Green
+    Write-Host "    ① 先停掉旧实例，再重跑本脚本：Stop-Process -Id $ownerId -Force" -ForegroundColor Green
+    Write-Host "       （或在旧实例那个窗口按 Ctrl+C）" -ForegroundColor Green
+    if ($Reset) {
+        Write-Host '    ② 换端口**不能**代替 ①：两个实例共用同一个 H2 开发库（AUTO_SERVER），' -ForegroundColor Yellow
+        Write-Host '       而 -Reset 要删的就是那个库 —— 必须先停掉旧实例。' -ForegroundColor Yellow
+    } else {
+        Write-Host "    ② 不想停旧实例就换个端口：.\start.ps1 -Port 9090 …" -ForegroundColor Green
+        Write-Host '       （前端代理会自动跟着换；两个实例共用同一个 H2 开发库，AUTO_SERVER 支持）' -ForegroundColor DarkGray
+    }
+    Write-Host ''
+    exit 1
+}
+if (-not $portProbeOk) {
+    Write-Host "[0/4] 无法探测端口（缺 NetTCPIP 模块 / Get-NetTCPConnection 不可用），跳过占用预检" -ForegroundColor Yellow
+}
+
 # ---- 1. 生成 schema.sql（表结构的唯一真源是 tools/schema/designs/*.json）----
 Write-Host '[1/4] 生成 schema.sql ……' -ForegroundColor Cyan
 Push-Location $repoRoot
