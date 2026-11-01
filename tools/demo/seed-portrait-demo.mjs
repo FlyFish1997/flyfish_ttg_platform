@@ -204,12 +204,6 @@ async function login(loginName, password) {
     nickname: r.json.data.nickname,
   }
 }
-async function register(loginName, nickname, password) {
-  const r = await call('POST', '/api/auth/register',
-    { loginName, password, nickname, groupId: groupId ?? undefined })
-  if (r.status === 200 && r.json?.code === 0) return r.json.data
-  return null
-}
 
 let groupId = null
 
