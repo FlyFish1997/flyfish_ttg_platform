@@ -277,6 +277,38 @@ const transferBlockedReason = computed(() => {
 /** 目标章节下限兜底：一个可选章节都没有时（老后端）也不崩。 */
 const transferChapterOptions = computed<BoardChapterView[]>(() => boardChapters.value)
 
+/**
+ * **结算行动顺序**（批次 66 / 契约 §2.2，主持人专用）。
+ *
+ * 为什么有这个入口：现行唯一写 `turn_order` 的路径是「建战斗 → 结算先手」，所以没打过仗的战役
+ * （验收战役就是）永远停在「行动顺序未排 / 谁都能动」的兜底状态（待办 **D85**）。
+ * 这里让主持人**不建战斗**也能排全场顺序；可重复点（每次重算并覆盖），
+ * **不改**「顺序未排 → 谁都能动」的既有兜底（契约 §4 效力边界第 1 条）。
+ */
+const initiativeActing = ref(false)
+
+/**
+ * 「结算行动顺序」按钮能不能点；`''` = 能点，否则是**不能点的原因**
+ * （显示在按钮旁边，不做无声禁用；契约 §2.2 的三个原因：桌面未加载 / 战役非 ONGOING / 没有在用角色卡）。
+ */
+const settleInitiativeBlockedReason = computed(() => {
+  if (!shopMode.value) {
+    return '只有店家 / 管理员能结算行动顺序'
+  }
+  const b = board.value
+  if (!b) {
+    return '桌面还没加载出来，无法结算行动顺序'
+  }
+  if (b.status !== 'ONGOING') {
+    return '战役不是进行中（只有进行中的战役才能结算行动顺序）'
+  }
+  // `/board` 的 `characters[]` 只含**在用（ACTIVE）**的卡；空 = 后端会回 `40902`（契约 §1.1 第 5 条）
+  if (characters.value.length === 0) {
+    return '本战役没有在用的角色卡，无法结算行动顺序'
+  }
+  return ''
+})
+
 /** 玩家侧「我的卡」列表（店家模式下不用）。 */
 const myCards = ref<CampaignCharacterView[] | null>(null)
 
@@ -631,7 +663,11 @@ const panelBlockedReason = computed(() => {
  * ⚠️ 2026-11-01 用户纠错：原来这里写过「**探索站位模式**：桌面只读展示…」——
  * 那个词和「只读」都是本组件自己造的，没有用户口径依据；而且「只读」是错的
  * （点格子真的会走 `PUT /characters/{id}/position`）。
- * 现在只说**会发生什么**：先手未结算时六类动作都在面板里，谁都能动；移动写口仍是「站位」的位置接口。
+ * 现在只说**会发生什么**：行动顺序未排（`turn_order` 全空）时六类动作都在面板里，谁都能动；
+ * 移动写口仍是「站位」的位置接口。
+ *
+ * 批次 66（契约 §2.3）：无战斗分支把「先手未结算」改成「行动顺序未排」——「先手」是战斗词，
+ * 战役层没有战斗可结算时该说「行动顺序」；其余行为不变。
  */
 const exploreHint = computed(() => {
   if (battle.value) {
@@ -641,7 +677,7 @@ const exploreHint = computed(() => {
   const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
   const canMove = '点地面格子可移动你能操作的卡（写口仍是「站位」的位置接口），绿色是可达格。'
   if (!campaignActor.value && !anyTurnOrder) {
-    return `第 ${round} 回合 · 先手未结算：这个战役没有进行中的战斗，任何一张你能操作的卡都可以行动；${canMove}`
+    return `第 ${round} 回合 · 行动顺序未排：这个战役没有进行中的战斗，任何一张你能操作的卡都可以行动；${canMove}`
   }
   if (!campaignActor.value) {
     return `第 ${round} 回合 · 本回合已全部行动：这个战役没有进行中的战斗，${canMove}`
@@ -735,17 +771,33 @@ const isMyTurn = computed(() => {
   return !!actor.ownerUserId && actor.ownerUserId === myUserId.value
 })
 
-/** 回合条文案（§57.7 第 4 点：读 `board.roundNo`；无进行中战斗时照样显示「第 N 回合 · 轮到：X」）。 */
+/**
+ * 回合条文案（§57.7 第 4 点：读 `board.roundNo`）。
+ *
+ * 有战斗：保持战斗词「先手未结算」（契约 §2.3：这一支不改）；
+ * 没有进行中的战斗（批次 66 / 契约 §2.3）：
+ * - 有当前行动者 → 「第 N 回合 · 轮到：X」（不变）；
+ * - 没有当前行动者且全场 `turnOrder` 都空 → 「第 N 回合 · 行动顺序未排（点「结算行动顺序」）」；
+ * - 没有当前行动者但已有 `turnOrder` → 「第 N 回合 · 本回合已全部行动」。
+ */
 const roundText = computed(() => {
   const round = boardRoundNo.value === null ? '—' : String(boardRoundNo.value)
   const actor = campaignActor.value
   // 战役层「当前行动者」= board.currentActorCampaignCharacterId；turn_order 全空（未结算）时为 null
   const suffix = initiativeUnresolved.value ? ' · 先手未结算' : ''
-  if (actor) {
-    return `第 ${round} 回合 · 轮到：${actor.characterName ?? actor.campaignCharacterId}${suffix}`
-  }
   const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
-  return `第 ${round} 回合 · ${anyTurnOrder ? '本回合已全部行动' : '先手未结算'}`
+  if (battle.value) {
+    // 有战斗：保持战斗词「先手未结算」（契约 §2.3：这一支不改，逐字沿用旧行为）
+    if (actor) {
+      return `第 ${round} 回合 · 轮到：${actor.characterName ?? actor.campaignCharacterId}${suffix}`
+    }
+    return `第 ${round} 回合 · ${anyTurnOrder ? '本回合已全部行动' : '先手未结算'}`
+  }
+  // 无战斗：这里说的是**战役层行动顺序**，不用战斗词「先手」（契约 §2.3）
+  if (actor) {
+    return `第 ${round} 回合 · 轮到：${actor.characterName ?? actor.campaignCharacterId}`
+  }
+  return `第 ${round} 回合 · ${anyTurnOrder ? '本回合已全部行动' : '行动顺序未排（点「结算行动顺序」）'}`
 })
 
 /** 画布棋子：**全部角色都画**（用户原话「NPC 与玩家角色都应该在地图上」）。 */
@@ -2520,6 +2572,40 @@ async function submitTransfer(): Promise<void> {
 }
 
 
+/**
+ * 结算行动顺序（批次 66 / 契约 §2.2）：`POST /campaigns/{id}/initiative` → 成功回执 → 重拉 `/board`。
+ *
+ * 回执里的 X 取**响应** `order` 里当前行动者的名字——那是服务端结算后重算的行动者，
+ * 不是前端猜的顺序（排序口径只有服务端一处）。当前行动者为空（本回合全员都已行动）时
+ * 不说「轮到 X」，改成明说本回合已结束。
+ * 真值必须从服务端回来：桌面（回合条 / 当前行动者 / 行动顺序）整体重拉，不在前端拼。
+ */
+async function settleInitiative(): Promise<void> {
+  if (initiativeActing.value) {
+    return
+  }
+  if (settleInitiativeBlockedReason.value) {
+    ElMessage.warning(settleInitiativeBlockedReason.value)
+    return
+  }
+  initiativeActing.value = true
+  try {
+    const view = await campaignApi.settleInitiative(campaignId.value)
+    const current = (view.order ?? []).find(
+      (entry) => entry.campaignCharacterId === view.currentActorCampaignCharacterId
+    )
+    const who = current?.characterName ?? view.currentActorCampaignCharacterId
+    ElMessage.success(
+      who ? `已结算行动顺序：轮到 ${who}` : '已结算行动顺序：本回合所有角色都已行动'
+    )
+    await loadBoard()
+  } catch (e) {
+    ElMessage.error(errText(e))
+  } finally {
+    initiativeActing.value = false
+  }
+}
+
 // ---------- 玩家侧「我的卡」（决定玩家模式下能操作谁） ----------
 
 /** 玩家模式读一次「我在这个战役里的卡」，用于「没有我的卡」时的提示。 */
@@ -2754,6 +2840,35 @@ const actionLogEmptyText = computed(() => {
         </el-text>
         <el-text v-else size="small" type="info">
           把当前行动者换到另一章地图的指定格（会结束该角色本回合；不扣体力）
+        </el-text>
+      </div>
+      <!--
+        批次 66（契约 §2.2）：主持人「结算行动顺序」入口，就在换章落位旁边。
+        为什么需要它：没打过仗的战役（没有战斗可结算先手）永远停在「行动顺序未排 / 谁都能动」的
+        兜底状态（待办 D85）；这个按钮让主持人**不建战斗**也能把全场顺序排出来。
+        可重复点（每次重算并覆盖），排完仍可再点。
+      -->
+      <div class="host-tools">
+        <el-button
+          type="primary"
+          plain
+          :loading="initiativeActing"
+          :disabled="!!settleInitiativeBlockedReason"
+          data-testid="board-settle-initiative"
+          @click="settleInitiative"
+        >
+          结算行动顺序
+        </el-button>
+        <el-text
+          v-if="settleInitiativeBlockedReason"
+          size="small"
+          type="info"
+          data-testid="board-settle-initiative-note"
+        >
+          {{ settleInitiativeBlockedReason }}
+        </el-text>
+        <el-text v-else size="small" type="info" data-testid="board-settle-initiative-note">
+          按敏捷 → 力量 → 体质 → 魅力 → 精神重新排全场行动顺序；可重复点
         </el-text>
       </div>
       <el-tabs data-testid="board-host-tabs">

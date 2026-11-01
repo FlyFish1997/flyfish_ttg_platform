@@ -1978,6 +1978,37 @@ export interface CampaignActionView {
   createdAt: string | null
 }
 
+// ---------- 战役级「结算行动顺序」（批次 66 / 契约 §2.1 / `docs/接口契约.md` §65）----------
+
+/**
+ * **一条行动顺序**（批次 66 `InitiativeEntry`，契约 §1.3）。
+ *
+ * `turnOrder` = `1` 最小、先行动（服务端写回 `T_CAMPAIGN_CHARACTER.turn_order`）。
+ * 排序由服务端按「必然先手 → 敏捷 → 力量 → 体质 → 魅力 → 精神 → created_at / id」排好，
+ * 前端**直接用、不重排**（排序口径只应有一处，与战斗 `resolveInitiative` 同序）。
+ */
+export interface InitiativeEntry {
+  campaignCharacterId: string
+  characterName: string | null
+  /** 服务端写入的顺序值（1 起）；不适用时按后端纪律为 `null`。 */
+  turnOrder: number | null
+}
+
+/**
+ * **主持人结算战役级行动顺序**的响应（批次 66 / 契约 §1.3 / §2.1，端点
+ * `POST /api/campaigns/{campaignId}/initiative`）。
+ *
+ * 可重复调用：每次**重算并覆盖**全场 `turn_order`（与战斗「结算先手」同一契约推定）。
+ * `currentActorCampaignCharacterId` 是**结算后重算**的战役层行动者（本回合已 `END_TURN` 的会被跳过），
+ * `null` = 本回合所有人都已行动。
+ */
+export interface CampaignInitiativeView {
+  campaignId: string
+  roundNo: number | null
+  currentActorCampaignCharacterId: string | null
+  order: InitiativeEntry[]
+}
+
 /**
  * **战斗外使用消耗品**的响应（契约 **§39.3** `ItemUseView`，批次 32 · D53；
  * 批次 34 / §41.3 起**战役内端点可对任意本战役在用卡使用**）。

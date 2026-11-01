@@ -466,6 +466,136 @@ public class BattleService {
         return participantViews(battleId);
     }
 
+    // ==================== 战役级结算行动顺序（批次 66 / 契约 §1） ====================
+
+    /**
+     * **主持人结算战役行动顺序**（`POST /api/campaigns/{campaignId}/initiative`，批次 66）。
+     *
+     * 为什么不在 {@link #resolveInitiative} 里补一个分支：那个方法的入口是「某一场战斗」
+     * （`battleId` 必填、写 `T_BATTLE_PARTICIPANT.initiative_order`），而验收/真实战役**没有战斗**。
+     * 本方法只写战役层 `T_CAMPAIGN_CHARACTER.turn_order`，是「不建战斗也能排顺序」的那个入口。
+     * 两处同值同源：战斗里点「结算先手」仍会覆盖 `turn_order`，允许（契约 §1 效力边界 ②）。
+     *
+     * 判定顺序（与既有写端点一致，契约 §1.1 表格逐行）：
+     * 归属（战役不存在 / 不可见 `40411`；别的店家 `40302`，玩家在 Controller 上被挡成 `40300`）
+     * → 待审窗口（`40942`）→ 战役必须 `ONGOING`（`40902`）
+     * → 本战役必须至少有一张 `status = 在用` 的角色卡（`40902`）。
+     *
+     * 算法与 {@link #resolveInitiative} **逐字同序**，差别只有「无战斗增益路」（没有战斗 → 没有
+     * 本场增益）：
+     * 1. 必然先手三路（{@link #hasFirstStrikeTalent} / {@link #hasFirstStrikeSkill} /
+     *    {@link #hasFirstStrikeItem}）命中者整组在前（`0` 在前）；
+     * 2. 组内 `agility` → `strength` → `constitution` → `charm` → `spirit` 逐项**大者优先**；
+     * 3. 全同兜底：`created_at` → `campaign_character_id`（确定性，不靠数据库返回顺序）。
+     *
+     * 属性取**有效值** = `T_CHARACTER` 五列基础值 ＋ {@link EffectiveAttributeService#residentSums}
+     * （天赋 / 被动技能 / 物品 / 角色状态；不含战斗增益）。
+     * ⚠️ **刻意不用 {@link #campaignEffectiveAttrs}**：它只返回 `residentSums`、缺基础值
+     * （本批登记为待办 D87，未修）；用它会算出「敏捷 0 的角色比敏捷 9 的先动」。
+     *
+     * 写库（同一事务）：`turn_order = i + 1`、`updated_at = now`。**可以重复调用**——每次重算并覆盖，
+     * 不报错（与 §16.1 对战斗先手的契约推定同一条）。
+     */
+    @Transactional
+    public BattleDtos.CampaignInitiativeView settleCampaignInitiative(String campaignId, String viewerId) {
+        // ---- 1. 归属（契约 §1.1 #1 #2）：战役不存在 40411；别的店家 40302
+        //        （玩家在 Controller 上就被 Roles.SHOP_OR_ADMIN 挡成 40300）
+        CampaignRef campaign = requireCampaign(campaignId);                        // 40411
+        requireCampaignWritable(campaign, viewerId);                               // 40302 / 40411
+        // ---- 2. 待审窗口（契约 §1.1 #3）：与其它会改变「谁先动」的写端点同一条闸门
+        aiPendingGuard.requireClear(campaignId);                                   // 40942
+        // ---- 3. 战役必须 ONGOING（契约 §1.1 #4）→ 40902
+        if (!CampaignStatuses.ONGOING.equals(campaign.status())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役当前状态是 " + campaign.status() + "，不能结算行动顺序");
+        }
+        // ---- 4. 候选 = 本战役 status = 在用 的角色卡（契约 §1.1 #5）→ 40902
+        List<CampaignInitiativeRow> rows = campaignInitiativeRows(campaignId);
+        if (rows.isEmpty()) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "本战役没有在用的角色卡，无法结算行动顺序");
+        }
+        // 必然先手三路（无战斗增益路）：与 resolveInitiative 同源；每个候选只查一次，
+        // 排序器只读结果（原因同 resolveInitiative：比较器会被反复调用）。
+        Map<String, Boolean> guaranteed = new HashMap<>();
+        for (CampaignInitiativeRow row : rows) {
+            guaranteed.put(row.campaignCharacterId(), hasFirstStrikeTalent(row.characterId())
+                    || hasFirstStrikeSkill(row.characterId())
+                    || hasFirstStrikeItem(row.characterId()));
+        }
+        rows.sort(Comparator
+                // 第 1 步：必然先手（0 在前）；有者整组在前
+                .comparingInt((CampaignInitiativeRow row) ->
+                        Boolean.TRUE.equals(guaranteed.get(row.campaignCharacterId())) ? 0 : 1)
+                // 第 2 步：组内五项属性逐项比较，数值大者优先（与 resolveInitiative 逐字同序）
+                .thenComparing(Comparator.comparingInt(CampaignInitiativeRow::agility).reversed())
+                .thenComparing(Comparator.comparingInt(CampaignInitiativeRow::strength).reversed())
+                .thenComparing(Comparator.comparingInt(CampaignInitiativeRow::constitution).reversed())
+                .thenComparing(Comparator.comparingInt(CampaignInitiativeRow::charm).reversed())
+                .thenComparing(Comparator.comparingInt(CampaignInitiativeRow::spirit).reversed())
+                // 全同的兜底：确定性，不靠数据库返回顺序
+                .thenComparing(row -> row.createdAt() == null ? LocalDateTime.MIN : row.createdAt())
+                .thenComparing(CampaignInitiativeRow::campaignCharacterId));
+
+        // 同一事务写 turn_order = 1..N + updated_at（可重复调用：重算覆盖）
+        LocalDateTime now = LocalDateTime.now();
+        List<BattleDtos.InitiativeEntry> order = new ArrayList<>(rows.size());
+        for (int i = 0; i < rows.size(); i++) {
+            CampaignInitiativeRow row = rows.get(i);
+            jdbc.update("update public.t_campaign_character set turn_order = ?, updated_at = ?"
+                    + " where campaign_character_id = ?", i + 1, now, row.campaignCharacterId());
+            order.add(new BattleDtos.InitiativeEntry(
+                    row.campaignCharacterId(), row.characterName(), i + 1));
+        }
+        // 当前行动者在**写库之后**重算（同事务读得到刚写的 turn_order；不可战斗 / 已 END_TURN 的会被跳过）
+        return new BattleDtos.CampaignInitiativeView(
+                campaignId, campaignRoundNo(campaignId),
+                currentActorCampaignCharacterId(campaignId), order);
+    }
+
+    /**
+     * 战役级先手候选：本战役 `status = 在用` 的战役角色卡 + **有效五项属性**。
+     *
+     * 有效值 = `T_CHARACTER` 五列基础值（NULL 按 0）＋ {@link EffectiveAttributeService#residentSums}
+     * （天赋 / 被动技能 / 物品 / 角色状态；**不含**战斗增益——本端点没有战斗上下文）。
+     *
+     * 属性数值在读行时**不嵌套查询**（同一连接上边读 ResultSet 边发新查询不可移植），
+     * 所以先取基础行，再逐行叠加常驻修正（与 {@link #initiativeRows} 同一手法）。
+     *
+     * 排序兜底用的 `created_at` 在这里一并取出；`characterName` 从 `T_CHARACTER` 派生，
+     * 给响应里的 {@link BattleDtos.InitiativeEntry} 直接用（前端不必为了名字多请求一次）。
+     */
+    private List<CampaignInitiativeRow> campaignInitiativeRows(String campaignId) {
+        List<CampaignInitiativeBaseRow> bases = jdbc.query(
+                "select cc.campaign_character_id, cc.character_id, cc.created_at,"
+                        + " c.character_name,"
+                        + " coalesce(c.agility, 0) as agility, coalesce(c.strength, 0) as strength,"
+                        + " coalesce(c.constitution, 0) as constitution, coalesce(c.charm, 0) as charm,"
+                        + " coalesce(c.spirit, 0) as spirit"
+                        + " from public.t_campaign_character cc"
+                        + " left join public.t_character c on c.character_id = cc.character_id"
+                        + " where cc.campaign_id = ? and cc.status = ?"
+                        + " order by cc.created_at, cc.campaign_character_id",
+                (rs, rowNum) -> new CampaignInitiativeBaseRow(
+                        rs.getString("campaign_character_id"), rs.getString("character_id"),
+                        rs.getString("character_name"), rs.getObject("created_at", LocalDateTime.class),
+                        rs.getInt("agility"), rs.getInt("strength"), rs.getInt("constitution"),
+                        rs.getInt("charm"), rs.getInt("spirit")),
+                campaignId, CAMPAIGN_CHARACTER_ACTIVE);
+        List<CampaignInitiativeRow> rows = new ArrayList<>(bases.size());
+        for (CampaignInitiativeBaseRow base : bases) {
+            EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService.residentSums(base.characterId());
+            rows.add(new CampaignInitiativeRow(base.campaignCharacterId(), base.characterId(),
+                    base.characterName(), base.createdAt(),
+                    base.agility() + resident.agility(),
+                    base.strength() + resident.strength(),
+                    base.constitution() + resident.constitution(),
+                    base.charm() + resident.charm(),
+                    base.spirit() + resident.spirit()));
+        }
+        return rows;
+    }
+
     // ==================== 行动（批次 53：唯一入口在战役层） ====================
     //
     // 批次 52 建了战役层动作端点后，这里曾保留一份**战斗层**的行动入口与回合引擎。
@@ -3340,6 +3470,23 @@ public class BattleService {
     private record InitiativeRow(String participantId, String campaignCharacterId, String characterId,
                                  LocalDateTime createdAt, int agility, int strength, int constitution,
                                  int charm, int spirit) {
+    }
+
+    /**
+     * 战役级先手基础行（批次 66 / 契约 §1.2）：战役角色卡 + 角色卡名字 + `T_CHARACTER` 五列基础值
+     * （未叠常驻修正），见 {@link #campaignInitiativeRows}。
+     */
+    private record CampaignInitiativeBaseRow(String campaignCharacterId, String characterId,
+                                             String characterName, LocalDateTime createdAt,
+                                             int agility, int strength, int constitution,
+                                             int charm, int spirit) {
+    }
+
+    /** 战役级先手比较用：战役角色卡 + **有效**五项属性（基础 + 常驻修正；无战斗增益）。 */
+    private record CampaignInitiativeRow(String campaignCharacterId, String characterId,
+                                         String characterName, LocalDateTime createdAt,
+                                         int agility, int strength, int constitution,
+                                         int charm, int spirit) {
     }
 
     /**

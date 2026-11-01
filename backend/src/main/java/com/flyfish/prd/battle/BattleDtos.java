@@ -386,4 +386,33 @@ public final class BattleDtos {
             Integer roundNo,
             String nextActorCampaignCharacterId) {
     }
+
+    /**
+     * 战役级「结算行动顺序」的响应（批次 66 / 契约 §1.3，端点
+     * `POST /api/campaigns/{campaignId}/initiative`）。
+     *
+     * `roundNo` / `currentActorCampaignCharacterId` 都是**结算之后**从战役层重算的值
+     * （与 `/board` 同源同口径）：`currentActorCampaignCharacterId = null` 有且只有两种语义——
+     * 本回合全员已行动完（该推进回合），或候选角色全部不可战斗。
+     *
+     * `order` 按 `turnOrder` 升序（`1..N`），与 `T_CAMPAIGN_CHARACTER.turn_order` 同值。
+     */
+    public record CampaignInitiativeView(
+            String campaignId,
+            Integer roundNo,
+            String currentActorCampaignCharacterId,
+            List<InitiativeEntry> order) {
+    }
+
+    /**
+     * 行动顺序里的一位（批次 66 / 契约 §1.3）。
+     *
+     * `characterName` 从 `T_CHARACTER` 派生（前端不再为了一个名字多请求一次）；
+     * `turnOrder` 从 1 起，与 `T_CAMPAIGN_CHARACTER.turn_order` 逐值相等。
+     */
+    public record InitiativeEntry(
+            String campaignCharacterId,
+            String characterName,
+            Integer turnOrder) {
+    }
 }

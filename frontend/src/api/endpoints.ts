@@ -23,6 +23,7 @@ import type {
   CampaignBoardView,
   CampaignCharacterView,
   CampaignHistoryView,
+  CampaignInitiativeView,
   CampaignMemberView,
   CampaignSessionView,
   CampaignView,
@@ -738,6 +739,19 @@ export const campaignApi = {
     http.get<CampaignBoardView>(
       `/api/campaigns/${campaignId}/board${chapterNo === undefined || chapterNo === null ? '' : `?chapterNo=${chapterNo}`}`
     ),
+
+  /**
+   * **主持人结算战役级行动顺序**（批次 66 / 契约 §2.1）：`POST /api/campaigns/{id}/initiative`。
+   *
+   * 为什么需要这个入口：现行唯一写 `turn_order` 的路径是「建战斗 → 结算先手」，
+   * 没打过仗的战役就永远停在「行动顺序未排 / 谁都能动」的兜底状态（待办 D85）。
+   * 这个端点让主持人**不建战斗**也能把全场顺序排出来；本批不改那条兜底。
+   *
+   * 可重复调用：每次重算并覆盖 `turn_order`（与战斗 `resolveInitiative` 同一契约推定）。
+   * 权限只有本战役店家 / 管理员（`40302` / `40300`），战役必须 `ONGOING`、且本战役有在用的角色卡（`40902`）。
+   */
+  settleInitiative: (campaignId: string) =>
+    http.post<CampaignInitiativeView>(`/api/campaigns/${campaignId}/initiative`),
 
   /**
    * **主持人推进章节**（批次 64 / 契约 §64.3）：`PUT /api/campaigns/{id}/current-chapter`。

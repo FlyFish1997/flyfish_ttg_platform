@@ -13737,8 +13737,8 @@ await check(
       '自动判定后战役桌面的回合条（战役层回合号）'
     )
     must(
-      /第 \d+ 回合/.test(roundText) && /轮到|未结算|已全部行动/.test(roundText),
-      `无进行中战斗时回合条也应显示战役层「第 N 回合 · 轮到谁 / 未结算」（§57.7 第 4 点）：实际「${roundText}」`
+      /第 \d+ 回合/.test(roundText) && /轮到|未结算|行动顺序未排|已全部行动/.test(roundText),
+      `无进行中战斗时回合条也应显示战役层「第 N 回合 · 轮到谁 / 行动顺序未排」（§57.7 第 4 点）：实际「${roundText}」`
     )
 
     await playerPage.screenshot({ path: path.join(OUT, '70-weapon-damage-barehand-autofinish.png') })
@@ -19042,14 +19042,20 @@ await check('批次65：无战斗面板说明陈述实际行为，无「探索�
     hintText.includes('绿色是可达格'),
     `无战斗面板说明应说明可达格高亮（绿色是可达格）：实际「${hintText}」`
   )
-  // 先手未结算（turn_order 全空）时还要点名这条状态（§1.5 的例子）——按接口读数判，不靠固定数据
+  // 行动顺序未排（turn_order 全空）时还要点名这条状态（§1.5 的例子）——按接口读数判，不靠固定数据。
+  // 批次 66（契约 §2.3）：无战斗分支把「先手未结算」改成「行动顺序未排」（「先手」是战斗词，
+  // 没战斗可结算时该说「行动顺序」），所以这里跟着改；同时**反向断言**不再出现的战斗词。
   const unresolved =
     dataBoard.currentActorCampaignCharacterId === null &&
     (dataBoard.characters ?? []).every((c) => c.turnOrder === null || c.turnOrder === undefined)
   if (unresolved) {
     must(
-      hintText.includes('先手未结算'),
-      `先手未结算（turn_order 全空）时面板说明应点名「先手未结算」：实际「${hintText}」`
+      hintText.includes('行动顺序未排'),
+      `行动顺序未排（turn_order 全空）时面板说明应点名「行动顺序未排」（批次 66 / 契约 §2.3）：实际「${hintText}」`
+    )
+    must(
+      !hintText.includes('先手未结算'),
+      `无战斗的面板说明不该再用战斗词「先手未结算」（批次 66 / 契约 §2.3）：实际「${hintText}」`
     )
   }
 
@@ -19227,6 +19233,170 @@ await check('批次65：无战斗、先手未结算时「换章落位」可点 �
   const errs = pageErrors.slice(before)
   must(errs.length === 0, `换章落位这条链路不该有未捕获异常：${errs.join(' | ')}`)
   await page.screenshot({ path: path.join(OUT, '99-b65-transfer-chapter.png') })
+})
+
+// =====================================================================================
+// 批次 66（正本：`.probe/BATCH66-CONTRACT.md` §2 / 业务规则契约 §18.1 #4 / 待办 D85）：
+// 主持人「结算行动顺序」——**不建战斗**也能把战役层 `turn_order` 排出来。
+//
+// 为什么它是本批的收口判据：`验收·三章战役`**没有战斗**、`turn_order` 全空（先手未结算）；
+// 旧实现唯一写 `turn_order` 的路径是「建战斗 → 结算先手」，所以这张桌面永远停在「行动顺序未排」。
+// 本批加主持人入口：点一下 → 回合条变「轮到：X」→ `/board` 的当前行动者与全场 `turnOrder` 都落地。
+//
+// ⚠️ 本条**会改冒烟库数据**（写 `turn_order`），所以**必须排最后**（在批次 65 换章落位之后）；
+//    跑完请用 `.\start.ps1 -Smoke -Reset -WithFrontend` 重建冒烟库。
+// =====================================================================================
+
+await check('批次66：主持人「结算行动顺序」→ 回合条从「行动顺序未排」变「轮到：」，/board 当前行动者非空且全场 turnOrder 非空（契约 §2.2 / §2.3 / §2.4）——本条会改冒烟库数据，排最后', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  const campaignId = await b64AcceptanceCampaignId()
+
+  // ---------- ① 数据前置：验收战役无战斗 + 从未结算过行动顺序（turn_order 全空）----------
+  const boardBefore = await b64Board(campaignId)
+  must(
+    !boardBefore.battle,
+    `验收数据应**没有进行中的战斗**（本条断的是无战斗分支）：实际 ${JSON.stringify(boardBefore.battle)}`
+  )
+  const charsBefore = boardBefore.characters ?? []
+  must(charsBefore.length > 0, '验收战役应有在用的角色卡（后端前置：没有在用角色卡 → 40902）')
+  must(
+    charsBefore.every((c) => c.turnOrder === null || c.turnOrder === undefined),
+    '本条的前置是 `turn_order` **全空**（从未结算过行动顺序）：实际 ' +
+      JSON.stringify(charsBefore.map((c) => `${c.characterName}=${c.turnOrder}`)) +
+      '——若冒烟库没 -Reset 重跑，请用 .\\start.ps1 -Smoke -Reset -WithFrontend'
+  )
+  must(
+    boardBefore.currentActorCampaignCharacterId === null,
+    '`turn_order` 全空时战役层当前行动者应为 null：实际 ' +
+      JSON.stringify(boardBefore.currentActorCampaignCharacterId)
+  )
+
+  // ---------- ② 打开桌面：回合条应写「行动顺序未排（点「结算行动顺序」）」 ----------
+  await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  const roundTextBefore = await b35WaitText(
+    page,
+    page.locator('[data-testid="board-round-text"]'),
+    (t) => t.includes('行动顺序未排'),
+    '无战斗且 turn_order 全空时回合条应写「行动顺序未排」（契约 §2.3）'
+  )
+  must(
+    roundTextBefore.includes('结算行动顺序'),
+    `回合条应提示去点「结算行动顺序」：实际「${roundTextBefore}」`
+  )
+  must(!roundTextBefore.includes('轮到：'), `还没结算时回合条不该写「轮到：」：实际「${roundTextBefore}」`)
+
+  // ---------- ③ 主持区入口：按钮可点 + 说明条写「可用」口径（不是不可用原因）----------
+  const settleButton = page.locator('[data-testid="board-settle-initiative"]')
+  await settleButton.waitFor({ state: 'visible', timeout: 20000 })
+  must(
+    await settleButton.isEnabled(),
+    '无战斗 / 有在用角色卡时「结算行动顺序」必须可点（settleInitiativeBlockedReason 只看店家 / 桌面 / ONGOING / 角色卡，契约 §2.2）'
+  )
+  const noteText = (
+    (await page.locator('[data-testid="board-settle-initiative-note"]').innerText().catch(() => '')) ?? ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim()
+  must(
+    noteText.includes('重新排全场行动顺序') && noteText.includes('可重复点'),
+    `可用时说明条应写「按敏捷 → 力量 → 体质 → 魅力 → 精神重新排全场行动顺序；可重复点」：实际「${noteText}」`
+  )
+
+  // ---------- ④ 点按钮 → `POST /campaigns/{id}/initiative` 200 ----------
+  const initiativePath = `/api/campaigns/${campaignId}/initiative`
+  const waitSettle = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === initiativePath,
+    { timeout: 25000 }
+  )
+  await settleButton.click()
+  const settleResp = await waitSettle
+  const settleBody = await settleResp.json()
+  must(
+    settleResp.status() === 200 && settleBody?.code === 0,
+    `结算行动顺序应成功（200 / code 0）：${settleResp.status()} / ${JSON.stringify(settleBody)}` +
+      '——40902 = 战役非 ONGOING / 没有在用角色卡；40942 = 待审窗口；40302 = 不是本战役店家；40411 = 战役不可见'
+  )
+  const settled = settleBody.data ?? {}
+  must(
+    Array.isArray(settled.order) && settled.order.length === charsBefore.length,
+    `响应 order 应覆盖全场在用角色卡（${charsBefore.length} 张）：实际 ${JSON.stringify(settled.order)}`
+  )
+  const settledOrders = settled.order.map((e) => e.turnOrder).sort((a, b) => a - b)
+  must(
+    settledOrders.every((v, i) => v === i + 1),
+    `响应 order 的 turnOrder 应是 1..${settled.order.length} 且不重复：实际 ${JSON.stringify(settledOrders)}`
+  )
+
+  // 成功 toast（契约 §2.2）：「已结算行动顺序：轮到 X」——桌面是异步装配的，轮询一小会儿再读
+  let settleToastText = ''
+  for (let i = 0; i < 50 && !settleToastText; i += 1) {
+    const messages = (await page.locator('.el-message').allInnerTexts().catch(() => [])) ?? []
+    settleToastText =
+      messages.map((t) => t.replace(/\s+/g, ' ').trim()).find((t) => t.includes('已结算行动顺序')) ?? ''
+    if (!settleToastText) {
+      await page.waitForTimeout(100)
+    }
+  }
+  must(
+    /已结算行动顺序：轮到\s*\S/.test(settleToastText),
+    `成功后应有 toast「已结算行动顺序：轮到 X」（契约 §2.2）：实际「${settleToastText}」`
+  )
+
+  // ---------- ⑤ 界面真值：回合条变「轮到：X」 ----------
+  const roundTextAfter = await b35WaitText(
+    page,
+    page.locator('[data-testid="board-round-text"]'),
+    (t) => t.includes('轮到：'),
+    '结算成功后回合条应写「轮到：X」（契约 §2.3）'
+  )
+  must(
+    !roundTextAfter.includes('行动顺序未排'),
+    `结算成功后回合条不该再写「行动顺序未排」：实际「${roundTextAfter}」`
+  )
+
+  // ---------- ⑥ 接口真值：/board 与响应同源 ----------
+  const boardAfter = await b64Board(campaignId)
+  must(
+    !!boardAfter.currentActorCampaignCharacterId,
+    '结算后 `/board`.currentActorCampaignCharacterId 应非空（契约 §2.4）：实际 ' +
+      JSON.stringify(boardAfter.currentActorCampaignCharacterId) +
+      '——本条接在批次 65「换章落位」之后，那张 NPC 已 END_TURN，结算后当前行动者应是别的卡；' +
+      '若为 null 说明本回合所有角色都已行动（冒烟库不干净时请 -Smoke -Reset 重建）'
+  )
+  must(
+    boardAfter.currentActorCampaignCharacterId === settled.currentActorCampaignCharacterId,
+    '响应与 /board 的当前行动者应同源同值：响应 ' +
+      JSON.stringify(settled.currentActorCampaignCharacterId) +
+      ' / board ' +
+      JSON.stringify(boardAfter.currentActorCampaignCharacterId)
+  )
+  const charsAfter = boardAfter.characters ?? []
+  must(charsAfter.length > 0, '结算后 /board.characters 不应为空')
+  must(
+    charsAfter.every((c) => typeof c.turnOrder === 'number'),
+    '结算后所有角色都应带 turnOrder（1..n）：实际 ' +
+      JSON.stringify(charsAfter.map((c) => `${c.characterName}=${c.turnOrder}`))
+  )
+  const ordersAfter = charsAfter.map((c) => c.turnOrder).sort((a, b) => a - b)
+  must(
+    ordersAfter.every((v, i) => v === i + 1),
+    `结算后 turn_order 应恰好是 1..${charsAfter.length}：实际 ${JSON.stringify(ordersAfter)}`
+  )
+  // 回合条里的 X 必须是**当前行动者的名字**（不是 id / 占位）
+  const currentActorRow =
+    charsAfter.find((c) => c.campaignCharacterId === boardAfter.currentActorCampaignCharacterId) ?? null
+  if (currentActorRow?.characterName) {
+    must(
+      roundTextAfter.includes(currentActorRow.characterName),
+      `回合条「轮到：X」的 X 应是当前行动者「${currentActorRow.characterName}」：实际「${roundTextAfter}」`
+    )
+  }
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `结算行动顺序这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '100-b66-settle-initiative.png') })
 })
 
 await aiStub.close()
