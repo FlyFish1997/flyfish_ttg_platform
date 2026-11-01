@@ -90,7 +90,7 @@ public enum ErrorCode {
      * 为什么单给 406 而不是并进 401：HTTP 语义上「我产不出你要的表示」与「你没登录」不是一回事。
      * 改前实测：这一路掉进安全出口，全站（**连 `permitAll` 的 `GET /api/health`**）答
      * `401` / `40100`，把调用方引向"重新登录"这个错误方向。这个码是**实测后**才加的，
-     * 证据见 `docs/批次12-验证报告.md` 与本批红日志。
+     * 证据见 `docs/批次文档/批次12-验证报告.md` 与本批红日志。
      */
     NOT_ACCEPTABLE(40600, HttpStatus.NOT_ACCEPTABLE, "无法按请求的 Accept 头产出响应"),
 

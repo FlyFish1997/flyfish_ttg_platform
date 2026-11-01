@@ -2025,7 +2025,7 @@ async function loginOn(target, loginName, password) {
 /**
  * 等「当前没有任何可见的 `el-select` 下拉」这个条件成立（最多等 `timeout` 毫秒，超时**不抛**）。
  *
- * 为什么必须有它（批次 20 独立验证的 P1，见 `docs/批次20-验证报告.md` §5）：
+ * 为什么必须有它（批次 20 独立验证的 P1，见 `docs/批次文档/批次20-验证报告.md` §5）：
  * Element Plus 关闭旧下拉有约 200ms 的 **leave 过渡**；过渡期内旧下拉仍然有**非零高度的盒子**
  * （实测高度从 110px 收缩到 0），Playwright 的 `:visible` 会把它算成可见，而 DOM 顺序上旧下拉在**前**。
  * 于是「点开新下拉后取第一个可见下拉」会拿到上一个 select 的选项。
