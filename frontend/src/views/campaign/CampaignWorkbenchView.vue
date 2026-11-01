@@ -45,7 +45,7 @@ import { cellKey, chebyshev, findPath, reachableCells } from './boardLogic'
 import type { PathStep } from './boardLogic'
 
 /**
- * **战役桌面**（`docs/接口契约.md` §54.10 / 方案 `docs/战役管理重做方案.md` §4，批次 49）。
+ * **战役桌面**（`docs/接口契约.md` §54.10，批次 49；原方案文档 `docs/战役管理重做方案.md` 已删除）。
  *
  * 同一个组件承载两条路由（§54.10）：
  * - `/campaigns/:id` → **店家模式**（可操作本战役全部 NPC，管理区入口指向 `/campaigns/:id/manage`）；
