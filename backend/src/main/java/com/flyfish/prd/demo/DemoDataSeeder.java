@@ -1958,7 +1958,8 @@ public class DemoDataSeeder implements ApplicationRunner {
      * 第 1 场：排 → 开始 → 结束（进度章节 = 第一章），**只建这一场**。
      *
      * 已有场次就整段跳过：场次是"已经打过的历史"，重建会打乱进度与序号；
-     * 进度章节只由**结束场次**写入（`CampaignBoardService` 的「最新进度章节」口径）。
+     * 进度章节由结束场次**同事务**抬到战役的 `current_chapter_no`（批次 64 / 契约 §64.2：
+     * 它不再是"最新已结束场次推导"，而是结束场次与「推进章节」端点共用的一个当前值，只升不降）。
      */
     private void seedAcceptanceSession(String campaignId, String shopId, ChapterEntity chapter1) {
         if (!campaignService.listSessions(campaignId, shopId).isEmpty()) {

@@ -5,6 +5,7 @@ import com.flyfish.prd.security.CurrentUser;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -32,9 +33,17 @@ public class CampaignBoardController {
         this.boardService = boardService;
     }
 
-    /** 战役桌面：战役进度章节 + 该章地图 + 格子 + 落位 + 全部在场角色 + 进行中战斗（§54.5）。 */
+    /**
+     * 战役桌面：战役进度章节 + 该章地图 + 格子 + 落位 + 全部在场角色 + 进行中战斗（§54.5）。
+     *
+     * 批次 64（契约 §64.2）：新增可选 `chapterNo` 查询参数——想看第几章的地图。
+     * **不传 = 当前进度章节**；`1 ≤ chapterNo ≤ currentChapterNo`，否则 `40952`。
+     * 章节切换是**查看参数、不落库**：不同用户可同时看不同章的地图，互不影响。
+     */
     @GetMapping("/{campaignId}/board")
-    public ApiResponse<CampaignBoardDtos.CampaignBoardView> board(@PathVariable String campaignId) {
-        return ApiResponse.ok(boardService.board(campaignId, CurrentUser.id()));
+    public ApiResponse<CampaignBoardDtos.CampaignBoardView> board(
+            @PathVariable String campaignId,
+            @RequestParam(required = false) Integer chapterNo) {
+        return ApiResponse.ok(boardService.board(campaignId, CurrentUser.id(), chapterNo));
     }
 }

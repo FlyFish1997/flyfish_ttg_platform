@@ -87,6 +87,13 @@ const props = withDefaults(
     targetCharacterIds?: string[]
     /** 请求进行中：暂时禁点（防连点重复发行动）。 */
     busy?: boolean
+    /**
+     * 当前渲染的是**第几章**的地图（批次 64 / 契约 §64.2）。
+     *
+     * 只用于在画布上公布 `data-chapter-no`（冒烟断言"切章真的切了"用的只读标尺），
+     * 渲染逻辑**不读它**——换章时整份 `/board` 数据都会变，这里不需要按章做任何特殊处理。
+     */
+    chapterNo?: number | null
   }>(),
   {
     buildings: () => [],
@@ -94,7 +101,8 @@ const props = withDefaults(
     reachable: () => [],
     path: () => [],
     targetCharacterIds: () => [],
-    busy: false
+    busy: false,
+    chapterNo: null
   }
 )
 
@@ -1194,6 +1202,7 @@ defineExpose({
       data-testid="campaign-board-3d"
       :data-row-count="rowCount"
       :data-col-count="colCount"
+      :data-chapter-no="chapterNo ?? ''"
       :data-token-count="tokens.length"
       :data-reachable-count="reachable.length"
       :data-path-count="path.length"

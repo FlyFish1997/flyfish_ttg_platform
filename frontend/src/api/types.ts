@@ -662,8 +662,18 @@ export interface CampaignView {
   memberCount: number
   /** 派生：场次数。 */
   sessionCount: number
-  /** 派生：`计划中` 场次里计划开始时间最早的一个；没有则 null。 */
+  /** 派生：下一场计划开始时间最早的一个；没有则 null。 */
   nextSessionAt: string | null
+  /**
+   * **当前进度章节序号**（批次 64 / 契约 **②.5**）：`T_CAMPAIGN.current_chapter_no` 的原值，从 1 起。
+   *
+   * 为什么由 `CampaignView` 带：管理页「推进章节」要按它筛候选章节（`chapterNo > currentChapterNo`），
+   * 而 `/board` 那个聚合带着整张地图的格子（最大 4 万格），为一个章节号去拉它不值。
+   *
+   * ⚠️ **过渡期可缺失**：后端字段落地前这里是 `undefined`，前端一律走
+   * 「`currentChapterNo ?? 按最新场次进度推`」的兜底（见 `CampaignDetailView` 的 `effectiveCurrentChapterNo`）。
+   */
+  currentChapterNo?: number | null
   createdAt: string | null
   updatedAt: string | null
 }
@@ -918,6 +928,25 @@ export interface CampaignBoardBattleView {
 }
 
 /**
+ * 桌面章节下拉里的一项（批次 64 / 契约 **§64.2**，`/board` 的 `chapters[]`）。
+ *
+ * **口径在服务端**：清单只含 `1..currentChapterNo`（即第 1 章 ~ 当前进度章节），
+ * 所以前端**不要再按「剧本有几章」「进度到第几章」自己算一遍范围**——两处算就是两个真源，
+ * 而且「第 X 章以后不能切」的后端硬拦截是 `40952`，前端多算必然露馅。
+ */
+export interface BoardChapterView {
+  chapterNo: number
+  chapterId: string
+  chapterName: string
+  /** 该章是否已有地图。**无图的章仍会出现在清单里**（能切过去，桌面显示空态，不是错误）。 */
+  hasMap: boolean
+  /** 是否可切换：恒为 true（清单里只放 1..currentChapterNo）。 */
+  switchable: boolean
+  /** 是否是**当前进度章节**（= 不传 `chapterNo` 时默认展示的那一个）。 */
+  isCurrent: boolean
+}
+
+/**
  * 战役桌面聚合（`GET /api/campaigns/{campaignId}/board`，契约 **§54.5**）。
  *
  * 口径（照抄 §54.5，别在这里另解释）：
@@ -954,6 +983,17 @@ export interface CampaignBoardView {
    * 本回合尚无 `END_TURN` 记录的第一个（`campaignCharacterId`）。先手未结算时可能为 `null`。
    */
   currentActorCampaignCharacterId: string | null
+
+  // ---------- 批次 64（契约 §64.2：桌面章节切换）----------
+
+  /**
+   * **正在看的是第几章**：= 请求里的 `chapterNo`，没传时 = `currentChapterNo`（当前进度章节）。
+   *
+   * ⚠️ 这是**查看参数**，不落库：两个人可以同时看不同章的地图，互不影响（契约 §64.9）。
+   */
+  chapterNo: number | null
+  /** 本战役**可切换**的章节清单（按 `chapterNo` 升序；第 1 章 ~ 当前进度章节）。 */
+  chapters: BoardChapterView[]
 }
 
 // ---------- 地图 ----------

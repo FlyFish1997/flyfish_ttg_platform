@@ -1,5 +1,7 @@
 package com.flyfish.prd.battle;
 
+import com.flyfish.prd.building.MapBuildingStatuses;
+import com.flyfish.prd.campaign.CampaignStatuses;
 import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.character.CharacterProgressService;
 import com.flyfish.prd.characterability.CharacterStates;
@@ -17,6 +19,7 @@ import com.flyfish.prd.item.HoldStatuses;
 import com.flyfish.prd.item.ItemStatuses;
 import com.flyfish.prd.item.ItemTypes;
 import com.flyfish.prd.item.ItemUseService;
+import com.flyfish.prd.map.MapCellTypes;
 import com.flyfish.prd.map.MapDefaults;
 import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogService;
@@ -1440,6 +1443,265 @@ public class BattleService {
         return jdbc.query(sql, (rs, rowNum) -> BattleDtos.BattleActionView.of(mapActionRow(rs)), args);
     }
 
+    // ==================== 跨章节换位（批次 64 / 契约 §64.3） ====================
+
+    /**
+     * **跨章节换位**（`POST /api/campaigns/{campaignId}/actions/transfer-chapter`，批次 64 / 契约 §64.3）。
+     *
+     * 用户第 3 条：一个角色在一个战役里全局站位唯一；要从第 N 章地图换到第 M 章地图时，
+     * **必须是该角色的回合、且本回合还没执行过任何行动**，由主持人手动指定目标格，
+     * 指定完成后该角色回合结束。所以它不是"移动"，而是**主持人搬运 + 消耗回合**：
+     * 不扣体力、不做路径判定，但会写一条 {@code TRANSFER_CHAPTER} 与一条 {@code END_TURN}。
+     *
+     * 判定顺序（Lead 2026-11-01 明确，改顺序相关用例会红）：
+     * 归属（`40411` / `40302`）→ 闸门（`40902` 战役终态；`40942` 待审窗口）
+     * → 角色卡在用 + `turn_order` 非空（`40400` / `40902`）→ 是不是它的回合（`40948`）
+     * → 本回合是否已行动（`40950`）→ 章节范围（`40952`）→ 章节无图（`40000`）
+     * → 目标格（`40000` / `40003` / `40909`）→ 同格占位（`40913`）。
+     *
+     * ⚠️ 「战役必须 ONGOING」用 **40902**（`STATUS_TRANSITION_NOT_ALLOWED`），不是 40905——
+     * 后者是 `PLACEMENT_OVERLAPS`「落位与已有建筑重叠」，契约 ②.3 / ③.2 在 2026-11-01 当晚已改正。
+     *
+     * 写库顺序（同一事务，契约 ③.2 第 2~5 步）：
+     * 删其它图的 `ON_MAP` 行 → 在目标图写/改 `ON_MAP` 行 → 写 `TRANSFER_CHAPTER` → 写 `END_TURN`
+     * → `maybeAdvanceCampaignRound`（全员结束就自动 +1 回合）。
+     */
+    @Transactional
+    public BattleDtos.TransferChapterView transferChapter(String campaignId, String viewerId,
+                                                          BattleDtos.TransferChapterRequest request) {
+        // ---- 1. 归属（契约 ③.2 #1）：战役不存在 40411；别的店家 40302（玩家在 Controller 上就被挡成 40300）
+        CampaignRef campaign = requireCampaign(campaignId);                      // 40411
+        requireCampaignWritable(campaign, viewerId);                             // 40302 / 40411
+        // ---- 2. 闸门（契约 ③.2 #2）：战役必须 ONGOING → 40902
+        if (!CampaignStatuses.ONGOING.equals(campaign.status())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役当前状态是 " + campaign.status() + "，不能换章节站位");
+        }
+        // 批次 40（契约 §47.2）：换章会改变在团角色的现场状态，待审窗口内不放行。
+        aiPendingGuard.requireClear(campaignId);                                 // 40942
+
+        // ---- 3. 角色卡在本战役里「在用」，且已结算过行动顺序（turn_order 非空）
+        CampaignCharacterRef actor = findCampaignCharacter(request.actorCampaignCharacterId());
+        if (actor == null || !campaignId.equals(actor.campaignId())
+                || !CAMPAIGN_CHARACTER_ACTIVE.equals(actor.status())) {
+            throw new BizException(ErrorCode.NOT_FOUND, "这个角色卡不在本战役里，或已停用");   // 40400
+        }
+        if (actor.turnOrder() == null) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "这个战役还没有结算行动顺序（turn_order 为空），不能换章节站位");        // 40902
+        }
+
+        // ---- 4. 必须是它的回合（与 /board 的 currentActorCampaignCharacterId 同源）
+        String currentActor = currentActorCampaignCharacterId(campaignId);
+        if (!actor.campaignCharacterId().equals(currentActor)) {
+            throw new BizException(ErrorCode.NOT_YOUR_TURN,
+                    "还没轮到这个角色行动"
+                            + (currentActor == null ? "（本回合已无人可动）" : "，当前是 " + currentActor));   // 40948
+        }
+
+        // ---- 5. 本回合还没执行过任何行动（END_TURN 不算"行动"，它就是结束回合本身）
+        int actionRoundNo = campaignRoundNo(campaignId);
+        Integer takenActions = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_action"
+                        + " where campaign_id = ? and round_no = ? and actor_campaign_character_id = ?"
+                        + " and action_type <> ?",
+                Integer.class, campaignId, actionRoundNo, actor.campaignCharacterId(),
+                BattleActionTypes.END_TURN);
+        if (takenActions != null && takenActions > 0) {
+            throw new BizException(ErrorCode.TURN_ACTION_ALREADY_TAKEN);        // 40950
+        }
+
+        // ---- 6. 目标章节范围：1 ≤ chapterNo ≤ current_chapter_no → 40952
+        Integer chapterNo = request.chapterNo();
+        if (chapterNo == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "chapterNo 必填");   // 40000
+        }
+        int currentChapterNo = campaign.currentChapterNo() == null ? 1 : campaign.currentChapterNo();
+        if (chapterNo < 1 || chapterNo > currentChapterNo) {
+            throw new BizException(ErrorCode.CHAPTER_NOT_SWITCHABLE,
+                    "第 " + chapterNo + " 章尚未推进到（本战役当前进度是第 " + currentChapterNo + " 章）");   // 40952
+        }
+
+        // ---- 7. 目标章节必须有地图 → 40000
+        MapRef targetMap = mapOfChapterNo(campaign.scenarioId(), chapterNo);
+        if (targetMap == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "目标章节还没有地图（第 " + chapterNo + " 章）");             // 40000
+        }
+
+        // ---- 8. 目标格：存在、passable = 1、建筑格按批次 8 同一套判定
+        Integer rowNo = request.rowNo();
+        Integer colNo = request.colNo();
+        if (rowNo == null || colNo == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "rowNo / colNo 必填");   // 40000
+        }
+        if (rowNo < 0 || rowNo >= targetMap.rowCount() || colNo < 0 || colNo >= targetMap.colCount()) {
+            throw new BizException(ErrorCode.CELL_COORD_OUT_OF_RANGE,
+                    "坐标 (" + rowNo + "," + colNo + ") 超出地图范围 "
+                            + targetMap.rowCount() + "×" + targetMap.colCount());        // 40003
+        }
+        // 旧位置：流水记录与「在不在目标建筑内」都要它（同一角色的 ON_MAP 行正常只有一条，
+        // 历史数据可能多行——取最近更新的那条作旧位置，其余在下面一并删掉）。
+        List<TransferOriginRow> origins = onMapRowsOf(actor.characterId());
+        TransferOriginRow originOnTargetMap = origins.stream()
+                .filter(row -> targetMap.mapId().equals(row.mapId()))
+                .findFirst()
+                .orElse(null);
+        TransferOriginRow origin = origins.isEmpty() ? null : origins.get(0);
+        TransferCell targetCell = transferCellAt(targetMap.mapId(), rowNo, colNo);
+        if (targetCell == null || targetCell.passable() != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "目标格 (" + rowNo + "," + colNo + ") 不存在或不可通行");          // 40000
+        }
+        boolean insideTargetBuilding = originOnTargetMap != null
+                && targetCell.buildingId() != null
+                && targetCell.buildingId().equals(originOnTargetMap.mapBuildingId());
+        if (targetCell.buildingId() != null && !targetCell.entrance() && !insideTargetBuilding) {
+            // 批次 8 规则 1 的同一套判定：还没进门就不能踩在完好的建筑格上（废墟格不算建筑格）
+            throw new BizException(ErrorCode.OUTSIDE_CANNOT_WALK_BUILDING,
+                    "目标格属于一栋完好的建筑，而角色不在建筑内（要从出入口格进入）");   // 40909
+        }
+
+        // ---- 9. 同图同格唯一 → 40913
+        if (occupiedByOther(targetMap.mapId(), rowNo, colNo, actor.characterId())) {
+            throw new BizException(ErrorCode.CELL_OCCUPIED_BY_CHARACTER,
+                    "(" + rowNo + "," + colNo + ") 已经有别的角色了");               // 40913
+        }
+
+        // ---------- 执行（契约 ③.2 第 2~6 步） ----------
+        LocalDateTime now = LocalDateTime.now();
+        // 2. 删除该角色在**所有其它地图**上的 ON_MAP 行（用户选①：删旧行，不写 LEFT、不留历史）
+        jdbc.update("delete from public.t_character_position"
+                        + " where character_id = ? and status = ? and map_id <> ?",
+                actor.characterId(), POSITION_ON_MAP, targetMap.mapId());
+        // 3. 在目标图 (rowNo, colNo) 写 ON_MAP 行（**不扣体力**：换章是主持人搬运，不是移动）
+        upsertOnMapPosition(actor.characterId(), targetMap.mapId(), rowNo, colNo,
+                targetCell.buildingId(), insideTargetBuilding, now);
+
+        // 4. 写 TRANSFER_CHAPTER 流水（回合号取动作发生时的战役回合）
+        CampaignActionContext context = campaignActionContext(campaignId);
+        CampaignActionEntity transfer = newCampaignAction(
+                context, BattleActionTypes.TRANSFER_CHAPTER, actor.campaignCharacterId(), now);
+        transfer.setFromRowNo(origin == null ? null : origin.rowNo());
+        transfer.setFromColNo(origin == null ? null : origin.colNo());
+        transfer.setToRowNo(rowNo);
+        transfer.setToColNo(colNo);
+        actionRepository.save(transfer);
+
+        // 5. 写 END_TURN：该角色回合结束（复用既有无战斗结束回合的落行逻辑）；全员结束则自动推进回合
+        campaignEndTurn(context, actor);
+        maybeAdvanceCampaignRound(campaignId);
+
+        // 6. 返回换位完成后的状态（回合可能已自动 +1，当前行动者也可能已换人）
+        return new BattleDtos.TransferChapterView(
+                actor.campaignCharacterId(), chapterNo, rowNo, colNo,
+                campaignRoundNo(campaignId), currentActorCampaignCharacterId(campaignId));
+    }
+
+    /** 剧本 + 章节序号 → 章节地图（`uq_t_map_chapter` 保证最多一张）；没有章节或没有地图 → `null`。 */
+    private MapRef mapOfChapterNo(String scenarioId, int chapterNo) {
+        if (scenarioId == null) {
+            return null;
+        }
+        return jdbc.query(
+                "select m.map_id, m.chapter_id, m.row_count, m.col_count"
+                        + " from public.t_chapter c join public.t_map m on m.chapter_id = c.chapter_id"
+                        + " where c.scenario_id = ? and c.chapter_no = ?",
+                rs -> rs.next() ? new MapRef(
+                        rs.getString("map_id"), rs.getString("chapter_id"),
+                        nz(rs, "row_count"), nz(rs, "col_count")) : null,
+                scenarioId, chapterNo);
+    }
+
+    /** 一个角色当前全部 `ON_MAP` 行的位置快照（历史数据可能多行，按更新时间倒序）。 */
+    private List<TransferOriginRow> onMapRowsOf(String characterId) {
+        return jdbc.query(
+                "select map_id, row_no, col_no, map_building_id from public.t_character_position"
+                        + " where character_id = ? and status = ?"
+                        + " order by updated_at desc, position_id",
+                (rs, rowNum) -> new TransferOriginRow(
+                        rs.getString("map_id"),
+                        rs.getObject("row_no", Integer.class), rs.getObject("col_no", Integer.class),
+                        rs.getString("map_building_id")),
+                characterId, POSITION_ON_MAP);
+    }
+
+    /**
+     * 目标格的地形（批次 8 同一套口径）：
+     * **生效落位**（`INTACT` ∪ `DESTROYED`）的物化格优先，其 `passable` 就是这一格的真值；
+     * 没有物化格时回落到 `T_MAP_CELL`；两者都没有 → `null`（目标格不存在）。
+     *
+     * `buildingId` 只在「**完好**落位 + 非废墟格」时非空——与 `PositionService` 的
+     * 「建筑格 = 完好落位的非 RUINS 物化格」逐字一致（所以废墟格不会触发 40909）。
+     */
+    private TransferCell transferCellAt(String mapId, int rowNo, int colNo) {
+        TransferCell materialized = jdbc.query(
+                "select b.map_building_id, b.status, c.cell_type, c.is_entrance, c.passable"
+                        + " from public.t_map_building b"
+                        + " join public.t_map_building_cell c on c.map_building_id = b.map_building_id"
+                        + " where b.map_id = ? and b.status in (?, ?) and c.row_no = ? and c.col_no = ?"
+                        + " order by b.created_at, b.map_building_id",
+                rs -> {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    String status = rs.getString("status");
+                    boolean ruins = MapCellTypes.RUINS.equals(rs.getString("cell_type"));
+                    String buildingId = MapBuildingStatuses.INTACT.equals(status) && !ruins
+                            ? rs.getString("map_building_id") : null;
+                    Integer passable = rs.getObject("passable", Integer.class);
+                    return new TransferCell(passable == null ? 1 : passable, buildingId,
+                            rs.getObject("is_entrance", Integer.class) != null
+                                    && rs.getObject("is_entrance", Integer.class) == 1);
+                },
+                mapId, ACTIVE_PLACEMENT_STATUSES.get(0), ACTIVE_PLACEMENT_STATUSES.get(1), rowNo, colNo);
+        if (materialized != null) {
+            return materialized;
+        }
+        CellRef cell = mapCell(mapId, rowNo, colNo);
+        return cell == null ? null : new TransferCell(cell.passable(), null, false);
+    }
+
+    /**
+     * 在目标图写/改 `ON_MAP` 行。
+     *
+     * ⚠️ **必须按 `(character_id, map_id)` 先查行**（哪怕它是 `OFF_MAP`）：表上有唯一约束
+     * `uq_t_character_position_char_map`，直接 insert 会撞约束掉进 500。目标图那一行可能是
+     * 「同图内移动」（原本就 `ON_MAP`）或「以前离场留下的行」（`OFF_MAP`，约定 2 不删行）。
+     *
+     * 建筑字段按判定结果落：出入口格 / 同图同栋内移动 → 记成"在这栋楼里"；
+     * 同图同栋内移动**保留原来的 `entered_at`**（换个位置不等于重新进门），其余情况清空（在建筑外）。
+     */
+    private void upsertOnMapPosition(String characterId, String mapId, int rowNo, int colNo,
+                                     String buildingId, boolean insideTargetBuilding, LocalDateTime now) {
+        List<String> existingRowIds = jdbc.queryForList(
+                "select position_id from public.t_character_position where character_id = ? and map_id = ?",
+                String.class, characterId, mapId);
+        if (existingRowIds.isEmpty()) {
+            jdbc.update("insert into public.t_character_position"
+                            + " (position_id, character_id, map_id, row_no, col_no, map_building_id,"
+                            + " status, entered_at, created_at, updated_at)"
+                            + " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    UserService.newId(), characterId, mapId, rowNo, colNo, buildingId,
+                    POSITION_ON_MAP, buildingId == null ? null : now, now, now);
+            return;
+        }
+        if (insideTargetBuilding) {
+            // 同一栋楼内换格：只动坐标，不动 entered_at（与批次 8「同栋内换格不重置进门时间」同一口径）
+            jdbc.update("update public.t_character_position"
+                            + " set row_no = ?, col_no = ?, map_building_id = ?, status = ?, updated_at = ?"
+                            + " where character_id = ? and map_id = ?",
+                    rowNo, colNo, buildingId, POSITION_ON_MAP, now, characterId, mapId);
+            return;
+        }
+        jdbc.update("update public.t_character_position"
+                        + " set row_no = ?, col_no = ?, map_building_id = ?, status = ?,"
+                        + " entered_at = ?, updated_at = ?"
+                        + " where character_id = ? and map_id = ?",
+                rowNo, colNo, buildingId, POSITION_ON_MAP,
+                buildingId == null ? null : now, now, characterId, mapId);
+    }
+
     /**
      * 战役层行动权限（契约 §57.4 沿用 §55.4 / §55.5）：**卡主本人**；**代打**（`hosting = true`，
      * 本战役店家 / 管理员，写审计）；其余 `40302`。店家操作自己名下的 NPC 卡同属「卡主本人」。
@@ -2617,9 +2879,11 @@ public class BattleService {
 
     private CampaignRef requireCampaign(String campaignId) {
         CampaignRef campaign = jdbc.query(
-                "select campaign_id, shop_id, scenario_id from public.t_campaign where campaign_id = ?",
+                "select campaign_id, shop_id, scenario_id, status, current_chapter_no"
+                        + " from public.t_campaign where campaign_id = ?",
                 rs -> rs.next() ? new CampaignRef(
-                        rs.getString("campaign_id"), rs.getString("shop_id"), rs.getString("scenario_id")) : null,
+                        rs.getString("campaign_id"), rs.getString("shop_id"), rs.getString("scenario_id"),
+                        rs.getString("status"), rs.getObject("current_chapter_no", Integer.class)) : null,
                 campaignId);
         if (campaign == null) {
             throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);   // 40411
@@ -2665,12 +2929,12 @@ public class BattleService {
             return null;
         }
         return jdbc.query(
-                "select campaign_character_id, campaign_id, character_id, status, combat_status"
+                "select campaign_character_id, campaign_id, character_id, status, combat_status, turn_order"
                         + " from public.t_campaign_character where campaign_character_id = ?",
                 rs -> rs.next() ? new CampaignCharacterRef(
                         rs.getString("campaign_character_id"), rs.getString("campaign_id"),
                         rs.getString("character_id"), rs.getString("status"),
-                        rs.getString("combat_status")) : null,
+                        rs.getString("combat_status"), rs.getObject("turn_order", Integer.class)) : null,
                 campaignCharacterId);
     }
 
@@ -2970,7 +3234,14 @@ public class BattleService {
 
     // ==================== 内部取值对象 ====================
 
-    private record CampaignRef(String campaignId, String shopId, String scenarioId) {
+    /**
+     * 战役引用（读账号 / 剧本 / 状态 / 进度章节）。
+     *
+     * 批次 64 追加 `status` / `currentChapterNo`：跨章换位要先判「战役是不是进行中」（`40902`）
+     * 与「目标章有没有推进到」（`40952`），这两个值本来就在同一行上，不再多查一次。
+     */
+    private record CampaignRef(String campaignId, String shopId, String scenarioId,
+                               String status, Integer currentChapterNo) {
     }
 
     /** 战役层回合候选（批次 52 / 契约 §57.3）：战役角色卡 + 可战斗状态 + 行动顺序。 */
@@ -2983,7 +3254,7 @@ public class BattleService {
     }
 
     private record CampaignCharacterRef(String campaignCharacterId, String campaignId, String characterId,
-                                        String status, String combatStatus) {
+                                        String status, String combatStatus, Integer turnOrder) {
     }
 
     /**
@@ -3014,6 +3285,19 @@ public class BattleService {
     }
 
     private record PositionRef(int rowNo, int colNo) {
+    }
+
+    /** 跨章换位的「旧位置」（批次 64 / 契约 §64.3 第 4 步：`from_row_no` / `from_col_no`）。 */
+    private record TransferOriginRow(String mapId, Integer rowNo, Integer colNo, String mapBuildingId) {
+    }
+
+    /**
+     * 跨章换位的目标格地形（批次 64 / 契约 §64.3 #8）。
+     *
+     * `buildingId` 非空 = 这一格是**完好落位的非废墟物化格**（批次 8 的"建筑格"口径），
+     * 那种格只有在出入口或"人已经在这栋楼里"时才允许站上去（否则 `40909`）。
+     */
+    private record TransferCell(int passable, String buildingId, boolean entrance) {
     }
 
     /**

@@ -640,6 +640,7 @@ create table if not exists public.t_campaign (
     end_date date,
     player_limit int,
     summary varchar(1000),
+    current_chapter_no int,
     round_no int,
     random_seed int,
     created_at timestamp,
@@ -659,6 +660,7 @@ comment on column public.t_campaign.start_date is '开团日期';
 comment on column public.t_campaign.end_date is '结团日期（未结团留空）';
 comment on column public.t_campaign.player_limit is '计划人数上限';
 comment on column public.t_campaign.summary is '战役简介';
+comment on column public.t_campaign.current_chapter_no is '本战役最新进度章节序号（1 起）';
 comment on column public.t_campaign.round_no is '当前回合序号（从 1 起；批次 52 / 契约 §57 起回合是战役层机制，无论有没有进行中的战斗都照样轮流、照样结束回合——这是回合号的唯一真源）';
 comment on column public.t_campaign.random_seed is '战役层掷骰种子（建战役时生成；批次 52 / 契约 §57 起无战斗时的攻击用它掷骰，有进行中战斗的攻击仍用该战斗的 T_BATTLE.random_seed）';
 comment on column public.t_campaign.created_at is '创建时间';
@@ -2048,6 +2050,19 @@ create index if not exists idx_t_worldview_01 on public.t_worldview (creator_id)
 --
 -- 但它**保留下来当逃生口**：将来若出现 ctdutil 确实表达不了的约束
 -- （例如 CHECK 约束），写回这里，不要去改生成器，更不要手工改 schema.sql。
+
+-- ── 批次 64（契约 §64.2）：T_CAMPAIGN.current_chapter_no 的非空 + 默认 1 ──────
+-- 契约要求这一列是 `INT NOT NULL DEFAULT 1`，但 ctdutil 只产出「主键 not null」，
+-- 既表达不了 `default`、也表达不了非主键列的 `not null`（全库 55 个 not null 全是主键、
+-- 0 个 default，可复核）。所以按 README 的约定走这个逃生口，而不是改生成器。
+--
+-- 为什么 DEFAULT 1 是必须的（不是锦上添花）：本仓大量测试夹具与演示数据用
+-- `insert into public.t_campaign (...)` 直接落行、不带这一列；没有默认值它们会因非空约束全部报错。
+-- 应用层仍然显式写 1（`CampaignService.create`），默认值只是兜住"没写这一列"的老写法。
+--
+-- 两条都天然幂等：重复执行只是把同一个默认值 / 非空约束再设一遍。
+alter table public.t_campaign alter column current_chapter_no set default 1;
+alter table public.t_campaign alter column current_chapter_no set not null;
 
 -- ======== seeds/*.json（字典初始码值，不存在才插入）========
 -- 语义是初始化，不是同步：库里已有这条就一个字都不动。

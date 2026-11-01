@@ -45,6 +45,20 @@ public final class BattleActionTypes {
      */
     public static final String END_TURN = "END_TURN";
 
+    /**
+     * 跨章节换位（批次 64 / 契约 §64.3 / ③.2）：主持人把一张卡从 A 章地图搬到 B 章地图。
+     *
+     * 它是**动作流水的记录类型**，不是 `POST /campaigns/{id}/actions` 能选的行动——
+     * 所以**刻意不进 {@link #ALL}**：那个清单是"通用动作端点接受哪些 actionType"的判定表，
+     * 把内部记录类型加进去会让调用方以为可以手发它。有独立端点
+     * `POST /campaigns/{id}/actions/transfer-chapter` 负责它。
+     *
+     * 字典 `BATTLE_ACTION_TYPE` 本批**不加码值**（契约 §64.7：字典 179 不变）——
+     * 这个类型只出现在 `T_CAMPAIGN_ACTION` 的行里，前端按前缀判断即可。
+     * 同一笔换章还会**再写一条 {@link #END_TURN}**（换章消耗该角色本回合，契约 ③.2 第 5 步）。
+     */
+    public static final String TRANSFER_CHAPTER = "TRANSFER_CHAPTER";
+
     /** 全部合法码值（`execute` 的分派清单；`BATTLE_ACTION_TYPE` 字典 7 个码值逐一对应）。 */
     public static final java.util.List<String> ALL = java.util.List.of(
             MOVE, SKILL_DAMAGE, WEAPON_DAMAGE, ITEM_USE, SKILL_CAST, SAY, END_TURN);

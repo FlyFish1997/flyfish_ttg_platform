@@ -120,6 +120,7 @@ const attendanceRows = computed(() => attendance.value)
 /** 已取消的场次不出现在出勤下拉里（那一场没开）。 */
 const selectableSessions = computed(() => sessions.value.filter((s) => s.status !== 'CANCELLED'))
 
+/** 场次里「最新进度章节」的 id：`session_no` 最大、且写了 `progress_chapter_id` 的那一场。 */
 const latestProgressChapterId = computed(() => {
   const withProgress = sessions.value
     .filter((s) => s.progressChapterId !== null && s.progressChapterId !== '')
@@ -128,10 +129,176 @@ const latestProgressChapterId = computed(() => {
   return withProgress[0]?.progressChapterId ?? ''
 })
 
+// ---------- 批次 64（契约 §64.3）：主持人「推进章节」 ----------
+
+/**
+ * **本战役当前进度章节序号**（用户口径里的 X）。
+ *
+ * **权威来源 = `CampaignView.currentChapterNo`**（契约 **②.5**，批次 64 追加，后端由
+ * `T_CAMPAIGN.current_chapter_no` 直出）。契约没给的老后端 / 字段未落地时按下面两级**过渡兜底**：
+ * 1. 本页刚调过 `PUT /current-chapter` → 用响应里的 `currentChapterNo`（比推的更准）；
+ * 2. 已加载场次的「最新进度章节」→ 章节号（页面本来就在展示「最新进度」，同源）。
+ *
+ * 取 `max`：进度**只能往前**（`40951`），所以其中最大的那个一定是真实（或至少不倒退的）进度。
+ * 这样「推进完成后不刷新页面再点一次」不会把刚推进的章当成"还能推进"的候选。
+ *
+ * ⚠️ 兜底只是**过渡**：后端 ②.5 落地后 `campaignCurrentChapterNo` 恒有值，前两级不再参与判断。
+ * 不直接读 `/board` 的理由：那个响应带着整张地图的格子（最大 200×200 = 4 万格），
+ * 为一个章节号把几百 KB~数 MB 的桌面数据拉进管理页不值。
+ */
+const currentChapterNo = ref<number | null>(null)
+
+/** 后端给的当前进度章节号（绑定 ②.5；字段缺失时 `null`，交给下面的兜底）。 */
+const campaignCurrentChapterNo = computed<number | null>(() => campaign.value?.currentChapterNo ?? null)
+
+/** 场次推出来的进度章节号（读不到章节列表时 `null`）。 */
+const latestProgressChapterNo = computed<number | null>(() => {
+  const id = latestProgressChapterId.value
+  if (!id) {
+    return null
+  }
+  const chapter = chapters.value.find((c) => c.chapterId === id)
+  return chapter?.chapterNo ?? null
+})
+
+/** 页面认定的当前进度章节号：`max(②.5 字段, 本地推进回执, 场次推导)`；都没有时按开团口径 = 1。 */
+const effectiveCurrentChapterNo = computed<number>(() =>
+  Math.max(
+    campaignCurrentChapterNo.value ?? 0,
+    currentChapterNo.value ?? 0,
+    latestProgressChapterNo.value ?? 0,
+    1
+  )
+)
+
+/**
+ * 「最新进度」那一行的文案。
+ *
+ * 批次 64 起按**页面认定的当前进度章节**（{@link effectiveCurrentChapterNo}）取章节名：
+ * 不结束场次的「推进章节」不会写 `T_SESSION`，只看场次会在推进成功后仍显示旧章（自相矛盾）。
+ * 章节列表还没读到时退回旧口径（按场次的进度章节 id 找名字），读不到就显示 —。
+ */
 const progressTextValue = computed(() => {
+  const chapter = chapters.value.find((c) => c.chapterNo === effectiveCurrentChapterNo.value)
+  if (chapter) {
+    return chapter.chapterName
+  }
   const id = latestProgressChapterId.value
   return id ? chapterNameById(id) : '—'
 })
+
+/**
+ * 可推进的章节 = **本战役剧本章节列表里 `chapterNo > 当前进度章节`** 的那些（按序号升序）。
+ *
+ * 来源就是页面已有的 `chapters`（`GET /api/scenarios/{id}/chapters`，结束场次也在用它），
+ * **不新造接口**；`currentChapterNo` 之后的范围由后端 `40952` 再兜一层。
+ */
+const advanceableChapters = computed<ChapterSummary[]>(() =>
+  chapters.value
+    .filter((ch) => (ch.chapterNo ?? 0) > effectiveCurrentChapterNo.value)
+    .slice()
+    .sort((a, b) => (a.chapterNo ?? 0) - (b.chapterNo ?? 0))
+)
+
+/** 按钮不能点的原因（空串 = 能点）；显示在按钮旁边，不做无声禁用。 */
+const advanceBlockedReason = computed(() => {
+  if (readonly.value) {
+    return '战役已完结 / 已取消，不能再推进章节'
+  }
+  // 契约 §64.3：推进章节要求战役 `ONGOING`。筹备中提前禁用，免得点下去只换回一个 40902。
+  const status = campaign.value?.status
+  if (status && status !== 'ONGOING') {
+    return '战役尚未开始（筹备中）：开团后才能推进章节'
+  }
+  if (chapters.value.length === 0) {
+    return chapterError.value || '还没读到本战役剧本的章节列表'
+  }
+  if (advanceableChapters.value.length === 0) {
+    return '本剧本没有比当前进度更靠后的章节（已经是最后一章），无需推进'
+  }
+  return ''
+})
+
+const advanceVisible = ref(false)
+const advanceChapterNo = ref<number | null>(null)
+const advanceActing = ref(false)
+const advanceError = ref('')
+
+function openAdvance(): void {
+  if (advanceBlockedReason.value) {
+    ElMessage.warning(advanceBlockedReason.value)
+    return
+  }
+  advanceChapterNo.value = advanceableChapters.value[0]?.chapterNo ?? null
+  advanceError.value = ''
+  advanceVisible.value = true
+}
+
+/**
+ * 「推进章节」错误码 → 可读中文（契约 §64.6）。
+ *
+ * 战役终态按 **2026-11-01 Lead 裁决**用 `40902`（`STATUS_TRANSITION_NOT_ALLOWED`）；
+ * `40905` 是 `PLACEMENT_OVERLAPS`（落位与已有建筑重叠），**不写成"战役已完结"**。
+ */
+function advanceHintOf(code: number): string {
+  switch (code) {
+    case 40000:
+      return '章节号不合法（必填、正整数、且不超过本剧本最后一章）'
+    case 40300:
+      return '只有店家（或管理员）能推进章节'
+    case 40302:
+      return '只能推进自己开的战役'
+    case 40402:
+      return '章节不存在，或不属于本战役所用的剧本'
+    case 40411:
+      return '战役不存在，或你不是它的店家 / 成员'
+    case 40902:
+      return '当前状态不允许这个操作（战役可能已结束）'
+    case 40905:
+      return '落位与已有建筑重叠'
+    case 40951:
+      return '章节进度只能往前推进，不能回退到更早的章'
+    default:
+      return ''
+  }
+}
+
+function advanceErrText(e: unknown): string {
+  if (e instanceof ApiError) {
+    const hint = advanceHintOf(e.code)
+    return `${e.message}（错误码 ${e.code}）${hint ? '，' + hint : ''}`
+  }
+  return e instanceof Error ? e.message : '推进章节失败，请稍后再试'
+}
+
+/**
+ * 确认推进：`PUT /api/campaigns/{id}/current-chapter {chapterNo}`。
+ *
+ * 成功后**刷新本页数据**（成员 / 场次 / 章节重读，`campaign` 也重读）——「最新进度」要跟着变。
+ * 不去动「结束场次」那条口径：推进章节是**不结束场次**的独立入口。
+ */
+async function submitAdvance(): Promise<void> {
+  if (advanceChapterNo.value === null) {
+    advanceError.value = '请选择要推进到的章节'
+    return
+  }
+  const target = chapters.value.find((c) => c.chapterNo === advanceChapterNo.value)
+  advanceActing.value = true
+  advanceError.value = ''
+  try {
+    const result = await campaignApi.putCurrentChapter(campaignId.value, advanceChapterNo.value)
+    currentChapterNo.value = result.currentChapterNo
+    ElMessage.success(
+      `已把战役进度推进到第 ${result.currentChapterNo} 章${target ? `（${target.chapterName}）` : ''}`
+    )
+    advanceVisible.value = false
+    await loadAll()
+  } catch (e) {
+    advanceError.value = advanceErrText(e)
+  } finally {
+    advanceActing.value = false
+  }
+}
 
 function hintOf(code: number): string {
   switch (code) {
@@ -797,6 +964,19 @@ watch(
               待审队列
             </el-button>
             <el-button data-testid="campaign-ai-config" @click="openAiConfig">AI 托管</el-button>
+            <!--
+              批次 64（契约 §64.3）：主持人**不结束场次**也能推进章节。
+              只有店家 / 管理员可见——本页本身已经按 `isShop` 整页挡住玩家（上面那个 `v-if="!isShop"` 分支）。
+            -->
+            <el-button
+              type="primary"
+              plain
+              :disabled="!!advanceBlockedReason"
+              data-testid="campaign-advance-chapter"
+              @click="openAdvance"
+            >
+              推进章节
+            </el-button>
             <el-button :disabled="readonly" @click="openEdit">编辑信息</el-button>
             <el-button v-if="!readonly" type="warning" :loading="acting" @click="doFinishCampaign">
               结束战役
@@ -814,6 +994,15 @@ watch(
         :closable="false"
         title="这是只读回看（已完结 / 已取消的战役）：所有写操作都已隐藏。"
         class="alert"
+      />
+      <!-- 批次 64（契约 §64.3）：「推进章节」不能点时必须**说清原因**，不做无声禁用 -->
+      <el-alert
+        v-if="campaign && !loading && advanceBlockedReason"
+        :title="`「推进章节」不可用：${advanceBlockedReason}`"
+        type="info"
+        :closable="false"
+        class="alert"
+        data-testid="campaign-advance-chapter-blocked"
       />
       <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
 
@@ -1256,6 +1445,64 @@ watch(
       <template #footer>
         <el-button @click="finishVisible = false">取消</el-button>
         <el-button type="primary" :loading="acting" @click="doFinishSession">确认结束本场</el-button>
+      </template>
+    </el-dialog>
+
+    <!--
+      批次 64（契约 §64.3）：「推进章节」弹窗。
+      候选 = **当前进度章节之后**的章节（`chapterNo > currentChapterNo`），来源是本战役剧本的
+      章节列表（页面已有 `loadChapters`，与「结束场次」的进度章节下拉同源，不新增接口）。
+    -->
+    <el-dialog
+      v-model="advanceVisible"
+      title="推进章节（不结束场次）"
+      width="560px"
+      data-testid="campaign-advance-dialog"
+    >
+      <el-alert
+        v-if="advanceError"
+        :title="advanceError"
+        type="error"
+        :closable="false"
+        class="alert"
+        data-testid="campaign-advance-error"
+      />
+      <el-form label-width="110px">
+        <el-form-item label="当前进度">
+          <el-text data-testid="campaign-advance-current">
+            第 {{ effectiveCurrentChapterNo }} 章
+          </el-text>
+        </el-form-item>
+        <el-form-item label="推进到">
+          <el-select
+            v-model="advanceChapterNo"
+            class="grow"
+            placeholder="选择要推进到的章节"
+            data-testid="campaign-advance-select"
+          >
+            <el-option
+              v-for="ch in advanceableChapters"
+              :key="ch.chapterId"
+              :label="chapterLabel(ch)"
+              :value="ch.chapterNo"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <el-text size="small" type="info">
+        推进章节只改「进度到第几章」：不结束场次、不改地图内容。进度「只能往前」（回退会报 40951）；
+        推进后战役桌面默认展示新章的地图，桌面上的章节下拉也会多出这一章。
+      </el-text>
+      <template #footer>
+        <el-button data-testid="campaign-advance-cancel" @click="advanceVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="advanceActing"
+          data-testid="campaign-advance-submit"
+          @click="submitAdvance"
+        >
+          确认推进
+        </el-button>
       </template>
     </el-dialog>
 

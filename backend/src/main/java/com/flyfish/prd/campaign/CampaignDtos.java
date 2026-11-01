@@ -98,6 +98,26 @@ public final class CampaignDtos {
             @jakarta.validation.constraints.NotBlank String status) {
     }
 
+    // ---------- 请求 / 出参：推进章节（批次 64，契约 §64.2） ----------
+
+    /**
+     * 主持人推进章节的请求体：`{ "chapterNo": 2 }`（契约 §64.2 冻结的形状）。
+     *
+     * **刻意不用 `@NotNull`**：契约要求「参数不合法 → `40000`」发生在**归属与闸门判定之后**
+     * （Lead 2026-11-01 明确了拒绝顺序：归属 → 闸门 → 参数 → 只能往前）。
+     * 把必填校验挂在这里会让 Spring 在进服务层之前就答 `40000`，
+     * 于是「已完结战役缺 chapterNo」会得到 `40000` 而不是 `40902`。与 `BattleActionRequest`
+     * 「缺字段同样是 40000，但判断写在服务层」同一条做法。
+     */
+    public record CurrentChapterRequest(Integer chapterNo) {
+    }
+
+    /** 推进章节的成功响应：`{ campaignId, currentChapterNo }`。 */
+    public record CurrentChapterView(
+            String campaignId,
+            Integer currentChapterNo) {
+    }
+
     // ---------- 出参（§14.4） ----------
 
     /**
@@ -121,10 +141,23 @@ public final class CampaignDtos {
             long sessionCount,
             LocalDateTime nextSessionAt,
             LocalDateTime createdAt,
-            LocalDateTime updatedAt) {
+            LocalDateTime updatedAt,
+            /**
+             * 战役当前进度章节序号（批次 64 / 契约 §64.2 / ②.5）：`T_CAMPAIGN.current_chapter_no`。
+             *
+             * **追加在最后**（不动既有字段顺序）：管理页的「推进章节」弹窗要列「当前进度之后的章节」。
+             * 没有这个字段时前端只能按"最新场次进度"推——别人推进过、页面重新打开就会低估进度，
+             * 候选里混进已推进过的章、点了报 `40951`；为拿真值去拉 `/board`（最大 4 万格）不值得。
+             */
+            Integer currentChapterNo) {
     }
 
-    /** 历史战役 = {@link CampaignView} 的全部字段 + {@link AttendanceSummary}。 */
+    /**
+     * 历史战役 = {@link CampaignView} 的全部字段 + {@link AttendanceSummary}。
+     *
+     * 批次 64 同样在末尾追加 `currentChapterNo`（历史战役也有进度值，前端复用同一个详情组件时
+     * 不必区分"这个战役是不是还在进行中"）。
+     */
     public record CampaignHistoryView(
             String campaignId,
             String campaignName,
@@ -141,14 +174,17 @@ public final class CampaignDtos {
             LocalDateTime nextSessionAt,
             LocalDateTime createdAt,
             LocalDateTime updatedAt,
-            AttendanceSummary attendanceSummary) {
+            AttendanceSummary attendanceSummary,
+            /** 当前进度章节序号（批次 64 / 契约 ②.5）：口径同 {@link CampaignView#currentChapterNo}。 */
+            Integer currentChapterNo) {
 
         public static CampaignHistoryView of(CampaignView view, AttendanceSummary attendanceSummary) {
             return new CampaignHistoryView(
                     view.campaignId(), view.campaignName(), view.shopId(), view.scenarioId(),
                     view.scenarioName(), view.status(), view.startDate(), view.endDate(),
                     view.playerLimit(), view.summary(), view.memberCount(), view.sessionCount(),
-                    view.nextSessionAt(), view.createdAt(), view.updatedAt(), attendanceSummary);
+                    view.nextSessionAt(), view.createdAt(), view.updatedAt(), attendanceSummary,
+                    view.currentChapterNo());
         }
     }
 

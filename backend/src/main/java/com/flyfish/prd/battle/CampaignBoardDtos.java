@@ -45,7 +45,7 @@ public final class CampaignBoardDtos {
             String currentActorCampaignCharacterId,
             String progressChapterId,
             String progressChapterName,
-            // ---- 地图（最新进度章节的地图；该章无图 → 五项全 null）----
+            // ---- 地图（正在查看的那一章的地图；该章无图 → 五项全 null）----
             String mapId,
             String mapName,
             Integer rowCount,
@@ -55,7 +55,40 @@ public final class CampaignBoardDtos {
             List<CellView> cells,
             List<BuildingView> buildings,
             List<CharacterView> characters,
-            BoardBattleView battle) {
+            BoardBattleView battle,
+            // ---- 批次 64（契约 §64.2 / ②.2）：章节切换 ----
+            /**
+             * 正在看的是第几章（= 请求里的 `chapterNo`，或默认的 `currentChapterNo`）。
+             *
+             * 消费方要靠它把「当前画的是哪一章」画到画布上（`data-chapter-no`），
+             * 所以默认路径下也**必须给值**，不能只在传参时才有。
+             */
+            Integer chapterNo,
+            /**
+             * 本战役可切换的章节清单（按 `chapterNo` 升序；第 1 章 ~ 当前进度章节）。
+             *
+             * 「第 X 章以后不能切换」靠**清单里根本不出现** 来实现（§64.2 末段的两道门之一：
+             * 另一道是传 X 之后的 `chapterNo` 直接 `40952`）。没有章节时是**空数组**，不是 `null`。
+             */
+            List<BoardChapterView> chapters) {
+    }
+
+    /**
+     * 章节切换器里的一项（批次 64 / 契约 §64.2 / ②.2，形状逐字来自契约）。
+     *
+     * `switchable` 目前**恒为 `true`**（清单里只放 1..currentChapterNo）：它存在是为了让前端
+     * 按字段判断而不是按"在不在数组里"判断，将来若出现"可看不可进"的章节不必改前端。
+     */
+    public record BoardChapterView(
+            Integer chapterNo,
+            String chapterId,
+            String chapterName,
+            /** 该章是否已有地图（无图的章仍可切，只是桌面为空——契约 §64.2 的无图章节规则）。 */
+            boolean hasMap,
+            /** 是否可切换：恒为 true（清单里只放 1..currentChapterNo）。 */
+            boolean switchable,
+            /** 是否是当前进度章节（默认展示的那一个）。 */
+            boolean isCurrent) {
     }
 
     /** 一格地形（`T_MAP_CELL` 原样；不与落位格合并——前端按「生效落位覆盖地形」画）。 */

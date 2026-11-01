@@ -67,6 +67,10 @@ function hintOf(code: number): string {
       return '这一格已经有别的角色了'
     case 40915:
       return '体力点不足，走不进这一格（移动会扣体力）'
+    // 批次 64（契约 §64.6 / ③.3）：本面板的地图下拉能选到别的图，但**跨图换位**要走主持人入口
+    // `POST /campaigns/{id}/actions/transfer-chapter`（会消耗该角色本回合，且要求是它的回合）。
+    case 40953:
+      return '跨章节换位请用主持人的「换章落位」（会消耗该角色本回合）；这里只做同图移动'
     default:
       return ''
   }

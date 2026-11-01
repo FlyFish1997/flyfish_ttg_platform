@@ -242,7 +242,19 @@ if ($WithFrontend) {
                 $proxyTarget = "http://127.0.0.1:$Port"
                 $env:VITE_PROXY_TARGET = $proxyTarget
                 try {
-                    $fe = Start-Process -FilePath $pnpmExe -ArgumentList @('run', 'dev', '--', '--port', "$FrontendPort", '--strictPort') `
+                    # 直接调 `node node_modules/vite/bin/vite.js`，**不再经 `pnpm run dev` 转发**。
+                    #
+                    # 批次 64 实证：`pnpm run dev -- --port 5174 --strictPort` 在 pnpm 10 上会把
+                    # `--` **原样**传给 vite（实测启动日志 `$ vite "--" "--port" "5174"`），
+                    # vite 忽略这些参数、仍旧起在默认 5173 —— 于是「换了前端端口」这件事静默失败，
+                    # 而表面上一切正常（5173 起来了、代理已指向新后端），极难发现。
+                    # 直接调 vite 既能确定性地传参，也少一层包装进程（停的时候不用 /T 连子进程）。
+                    $nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
+                    if (-not $nodeExe) { throw 'PATH 里找不到 node' }
+                    $viteEntry = Join-Path $frontendDir 'node_modules\vite\bin\vite.js'
+                    if (-not (Test-Path $viteEntry)) { throw "找不到 $viteEntry" }
+                    $fe = Start-Process -FilePath $nodeExe `
+                            -ArgumentList @($viteEntry, '--port', "$FrontendPort", '--strictPort') `
                             -WorkingDirectory $frontendDir `
                             -RedirectStandardOutput $outLog -RedirectStandardError $errLog `
                             -WindowStyle Hidden -PassThru

@@ -18482,6 +18482,342 @@ await check('批次63返工：演示库自带验收数据 —— 1 NPC + 2 玩�
   await page.screenshot({ path: path.join(OUT, '92-b63-acceptance-data.png') })
 })
 
+// =====================================================================================
+// 批次 64（用户 2026-11-01 第 2 条 / 第 4 条）：桌面章节切换 + 刷新 + 主持人推进章节
+//
+// ⚠️ **这三条的先后顺序是判据的一部分，别调换**：
+//   - 第 93 条（章节切换器）/ 第 94 条（刷新按钮）**只读**，跑多少遍都不改数据；
+//   - 第 95 条（推进章节）**会改冒烟库数据**（把「验收·三章战役」的进度章往前推一章），
+//     所以它**必须排最后**；前面所有依赖"进度还在第 1 章"的判据（尤其第 92 条）必须在它之前跑完。
+//   - 冒烟统一用 `.\start.ps1 -Smoke -Reset -WithFrontend`：每轮从第 1 章开始。若没 -Reset
+//     （上一轮已推到最后一章），第 95 条改为验「按钮禁用 + 给原因」并打提示，不会假红。
+//
+// 数据依据：`DemoDataSeeder` 的验收数据集（剧本 3 章 / 一章一张图 / 进度在第一章末尾），
+// 桌面默认展示 = 当前进度章节 → 首轮是第 1 章。
+// =====================================================================================
+
+/** 「验收·三章战役」的 campaignId（批次 63 返工造的演示数据）。 */
+async function b64AcceptanceCampaignId() {
+  const campaigns = await apiProbe(page, '/api/campaigns/mine', 'GET')
+  const acc = (campaigns.body?.data ?? []).find((c) => c.campaignName === '验收·三章战役')
+  must(
+    !!acc,
+    `演示库应自带「验收·三章战役」：现有 ${JSON.stringify(
+      (campaigns.body?.data ?? []).map((c) => c.campaignName)
+    )}`
+  )
+  return acc.campaignId
+}
+
+/** 读桌面聚合（可带章节号）；读不到直接抛，别让后面的断言拿 undefined 假通过。 */
+async function b64Board(campaignId, chapterNo) {
+  const path =
+    `/api/campaigns/${campaignId}/board` + (chapterNo === undefined ? '' : `?chapterNo=${chapterNo}`)
+  const resp = await apiProbe(page, path, 'GET')
+  must(
+    resp.status === 200 && resp.body?.code === 0,
+    `读桌面聚合失败（${path}）：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  return resp.body.data
+}
+
+/**
+ * 读画布公布的 `data-chapter-no`：**3D / 2D 两个渲染器的 canvas 都带它**（批次 64 加的只读标尺）；
+ * 没有画布时（该章无图的空态分支）回落到桌面根节点上的同名属性。
+ */
+async function b64ChapterNoFromDom() {
+  return page.evaluate(() => {
+    const canvas = document.querySelector(
+      '[data-testid="campaign-board-3d"], [data-testid="campaign-board-canvas"]'
+    )
+    const el = canvas ?? document.querySelector('[data-testid="campaign-workbench"]')
+    return el ? el.getAttribute('data-chapter-no') : null
+  })
+}
+
+/** 等 `data-chapter-no` 变成 `want`（切章 / 推进章节后都用它；比"等 500ms 再看一眼"可靠）。 */
+async function b64WaitChapterNo(want, timeout = 20000) {
+  await page.waitForFunction(
+    (expected) => {
+      const canvas = document.querySelector(
+        '[data-testid="campaign-board-3d"], [data-testid="campaign-board-canvas"]'
+      )
+      const el = canvas ?? document.querySelector('[data-testid="campaign-workbench"]')
+      return !!el && el.getAttribute('data-chapter-no') === String(expected)
+    },
+    want,
+    { timeout }
+  )
+}
+
+/** 从章节下拉的 option 文案里取「第 N 章」的 N（读不出返回 null；用于断言不出现未来章节）。 */
+function b64ChapterNoOfText(text) {
+  const matched = /第\s*(\d+)\s*章/.exec(String(text))
+  return matched ? Number(matched[1]) : null
+}
+
+await check('批次64：桌面章节下拉只列 1..当前进度章节，切到第 1 章后画布 data-chapter-no = 1（§64.2）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  const campaignId = await b64AcceptanceCampaignId()
+
+  // ---------- ① 接口真值：chapterNo + chapters[]（清单由后端给，前端不许自己算范围）----------
+  const board = await b64Board(campaignId)
+  must(
+    typeof board.chapterNo === 'number' && board.chapterNo >= 1,
+    `桌面应带 chapterNo（= 当前进度章节序号）：实际 ${JSON.stringify(board.chapterNo)}`
+  )
+  const chapterRows = board.chapters ?? []
+  must(chapterRows.length >= 1, `可切换章节清单至少 1 项：实际 ${chapterRows.length}`)
+  must(
+    chapterRows.length === board.chapterNo,
+    `章节清单应恰好是第 1~${board.chapterNo} 章（选项数 = 当前进度章序号）：实际 ${JSON.stringify(
+      chapterRows.map((c) => c.chapterNo)
+    )}`
+  )
+  must(
+    chapterRows.every((c) => c.chapterNo <= board.chapterNo),
+    `清单里不得出现当前进度之后的章节（第 X 章以后不能切）：${JSON.stringify(
+      chapterRows.map((c) => c.chapterNo)
+    )}`
+  )
+
+  // ---------- ② 界面：打开桌面 → 读下拉选项 ----------
+  await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  const select = page.locator('[data-testid="board-chapter-select"]')
+  await select.waitFor({ state: 'visible', timeout: 20000 })
+  const optionTexts = await selectOptionTexts(page, select)
+  must(
+    optionTexts.length === board.chapterNo,
+    `下拉选项数应 = 当前进度章序号 ${board.chapterNo}：实际 ${JSON.stringify(optionTexts)}`
+  )
+  must(
+    optionTexts.every((t) => {
+      const n = b64ChapterNoOfText(t)
+      return n === null || n <= board.chapterNo
+    }),
+    `下拉不得出现第 ${board.chapterNo} 章之后的章节：${JSON.stringify(optionTexts)}`
+  )
+  must(
+    optionTexts[0]?.includes('第 1 章'),
+    `第一个选项应是第 1 章：实际 ${JSON.stringify(optionTexts)}`
+  )
+
+  // ---------- ③ 切到第 1 章 → 画布 data-chapter-no = 1 ----------
+  await pickSelectByText(page, select, '第 1 章')
+  await b64WaitChapterNo(1)
+  must(
+    (await b64ChapterNoFromDom()) === '1',
+    `切到第 1 章后画布 data-chapter-no 应为 1：实际 ${await b64ChapterNoFromDom()}`
+  )
+  // 第 1 章有图（验收数据一章一张）→ 不该落到「这一章还没有地图」空态
+  must(
+    (await page.locator('[data-testid="board-chapter-empty"]').count()) === 0,
+    '第 1 章有地图，不该显示「这一章还没有地图」空态'
+  )
+  // 地图名真的跟着章走了（不只是属性对了）：画布卡片标题 = 第一章地图名
+  const canvasCardText = await page.locator('[data-testid="board-canvas-card"]').innerText()
+  must(
+    canvasCardText.includes('验收·第一章地图'),
+    `画布应展示第 1 章的地图名「验收·第一章地图」：实际「${canvasCardText.slice(0, 120)}」`
+  )
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `章节切换链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '93-b64-board-chapter-switch.png') })
+})
+
+await check('批次64：桌面「刷新」带当前 chapterNo 重新拉 /board（不是整页 reload），画布内容不丢（§64.4）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  // 承接第 93 条：此时仍在「验收·三章战役」桌面、看的是第 1 章
+  const select = page.locator('[data-testid="board-chapter-select"]')
+  await select.waitFor({ state: 'visible', timeout: 20000 })
+  must(
+    (await b64ChapterNoFromDom()) === '1',
+    `第 94 条接在第 93 条后面：此时应看第 1 章，实际 ${await b64ChapterNoFromDom()}`
+  )
+
+  // 点「刷新」→ 必须**真的发一次** GET /board，且**带着当前章节号**（这正是契约 §64.4 的口径）
+  const waitBoard = page.waitForResponse(
+    (resp) => {
+      if (resp.request().method() !== 'GET') {
+        return false
+      }
+      const url = new URL(resp.url())
+      return /\/api\/campaigns\/[^/]+\/board$/.test(url.pathname) && url.searchParams.get('chapterNo') === '1'
+    },
+    { timeout: 20000 }
+  )
+  await page.locator('[data-testid="board-refresh"]').click()
+  const resp = await waitBoard
+  must(resp.status() === 200, `刷新应重新拉 /board 且成功：HTTP ${resp.status()}`)
+  // 刷新**不得丢掉当前章节选择**（这正是"不整页 reload"的判据）
+  must(
+    (await b64ChapterNoFromDom()) === '1',
+    `刷新后仍应停在第 1 章：实际 ${await b64ChapterNoFromDom()}`
+  )
+
+  // 画布内容不丢：棋子数仍 > 0（第 1 章地图上落着 3 张验收卡）
+  await page.waitForFunction(
+    () => {
+      const canvas = document.querySelector(
+        '[data-testid="campaign-board-3d"], [data-testid="campaign-board-canvas"]'
+      )
+      return !!canvas && Number(canvas.getAttribute('data-token-count') ?? 0) > 0
+    },
+    null,
+    { timeout: 20000 }
+  )
+  const stats = await b49CanvasStats(page)
+  must(stats && stats.tokens > 0, `刷新后画布棋子不该丢：${JSON.stringify(stats)}`)
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `刷新链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '94-b64-board-refresh.png') })
+})
+
+await check('批次64：主持人「推进章节」不结束场次把进度推到下一章，桌面默认展示新章（§64.3）——本条会改冒烟库数据，排最后', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  const campaignId = await b64AcceptanceCampaignId()
+
+  // ---------- ① 接口真值：当前进度章 + 本剧本章节列表（候选 = 当前进度之后的章）----------
+  const board = await b64Board(campaignId)
+  const currentNo = board.chapterNo
+  must(
+    typeof currentNo === 'number' && currentNo >= 1,
+    `桌面应带 chapterNo（= 当前进度章节序号）：实际 ${JSON.stringify(currentNo)}`
+  )
+  const scenarios = await apiProbe(page, '/api/scenarios/mine', 'GET')
+  const scenario = (scenarios.body?.data ?? []).find((s) => s.scenarioName === '验收·三章剧本')
+  must(!!scenario, `演示库应自带剧本「验收·三章剧本」`)
+  // 契约 ②.5（Lead 2026-11-01 追加）：`CampaignView.currentChapterNo` 必须与 `/board` 的 `chapterNo` 同源同值。
+  // 管理页「推进章节」的候选就按它筛（字段缺失时前端有过渡兜底，但那是过渡，不该在正式判据里用到）。
+  const mineResp = await apiProbe(page, '/api/campaigns/mine', 'GET')
+  const accRow = (mineResp.body?.data ?? []).find((c) => c.campaignId === campaignId)
+  must(!!accRow, `「验收·三章战役」应在 /campaigns/mine 里`)
+  must(
+    accRow.currentChapterNo === currentNo,
+    `CampaignView.currentChapterNo（契约 ②.5）应与 /board 的 chapterNo 一致：` +
+      `campaign=${JSON.stringify(accRow.currentChapterNo)} / board=${JSON.stringify(currentNo)}`
+  )
+  const chapterResp = await apiProbe(page, `/api/scenarios/${scenario.scenarioId}/chapters`, 'GET')
+  const allChapters = chapterResp.body?.data ?? []
+  const candidates = allChapters
+    .filter((c) => (c.chapterNo ?? 0) > currentNo)
+    .slice()
+    .sort((a, b) => (a.chapterNo ?? 0) - (b.chapterNo ?? 0))
+
+  await page.goto(`${BASE}/campaigns/${campaignId}/manage`, { waitUntil: 'domcontentloaded' })
+  const advanceBtn = page.locator('[data-testid="campaign-advance-chapter"]')
+  await advanceBtn.waitFor({ state: 'visible', timeout: 20000 })
+
+  if (candidates.length === 0) {
+    // 冒烟库没 -Reset（上一轮已把进度推到最后一章）：没有可推进的章节 → 按钮必须**禁用并给原因**。
+    // 这条在「已是最后一章」时同样成立（页面读 `CampaignView.currentChapterNo` 判候选，契约 ②.5）。
+    await page
+      .locator('[data-testid="campaign-advance-chapter-blocked"]')
+      .waitFor({ state: 'visible', timeout: 20000 })
+    must(
+      await advanceBtn.isDisabled(),
+      `当前已是最后一章（第 ${currentNo} 章），没有可推进的章节，「推进章节」应禁用`
+    )
+    must(
+      board.chapters.length === currentNo,
+      `已是最后一章时章节清单仍应是 1~${currentNo}：实际 ${JSON.stringify(board.chapters.map((c) => c.chapterNo))}`
+    )
+    console.log(
+      `（提示）冒烟库已推到最后一章（第 ${currentNo} 章）：第 95 条验的是「按钮禁用 + 给原因」，` +
+        '要完整验推进正路请用 .\\start.ps1 -Smoke -Reset -WithFrontend'
+    )
+    return
+  }
+
+  const nextNo = candidates[0].chapterNo
+  await page.waitForFunction(
+    () => {
+      const btn = document.querySelector('[data-testid="campaign-advance-chapter"]')
+      return !!btn && !btn.disabled
+    },
+    null,
+    { timeout: 20000 }
+  )
+  must(!(await advanceBtn.isDisabled()), `还有第 ${nextNo} 章可推进，「推进章节」不该禁用`)
+
+  // ---------- ② 弹窗：候选只列当前进度之后 → 选下一章 → 确认 ----------
+  await advanceBtn.click()
+  const dialog = page.locator('[data-testid="campaign-advance-dialog"]')
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  must(
+    (await dialog.locator('[data-testid="campaign-advance-current"]').innerText()).includes(`第 ${currentNo} 章`),
+    `弹窗应显示当前进度 = 第 ${currentNo} 章`
+  )
+  const advanceSelect = dialog.locator('[data-testid="campaign-advance-select"]')
+  const optionTexts = await selectOptionTexts(page, advanceSelect)
+  must(
+    optionTexts.length === candidates.length,
+    `候选章节应只剩当前进度之后的 ${candidates.length} 章：实际 ${JSON.stringify(optionTexts)}`
+  )
+  must(
+    optionTexts[0]?.includes(`第 ${nextNo} 章`),
+    `第一条候选应是第 ${nextNo} 章：实际 ${JSON.stringify(optionTexts)}`
+  )
+  must(
+    optionTexts.every((t) => {
+      const n = b64ChapterNoOfText(t)
+      return n === null || n > currentNo
+    }),
+    `候选里不该出现当前进度章或更早的章：实际 ${JSON.stringify(optionTexts)}`
+  )
+
+  const waitPut = page.waitForResponse(
+    (resp) => resp.request().method() === 'PUT' && resp.url().includes(`/api/campaigns/${campaignId}/current-chapter`),
+    { timeout: 20000 }
+  )
+  await pickSelectByText(page, advanceSelect, `第 ${nextNo} 章`)
+  await dialog.locator('[data-testid="campaign-advance-submit"]').click()
+  const putResp = await waitPut
+  must(putResp.status() === 200, `推进章节应成功：HTTP ${putResp.status()}`)
+  const putBody = await putResp.json()
+  must(
+    putBody?.data?.currentChapterNo === nextNo,
+    `推进回执应是第 ${nextNo} 章：${JSON.stringify(putBody)}`
+  )
+  await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  // ---------- ③ 桌面「立刻」跟着变：下拉多出一项、默认展示新章地图 ----------
+  await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  const boardSelect = page.locator('[data-testid="board-chapter-select"]')
+  await boardSelect.waitFor({ state: 'visible', timeout: 20000 })
+  await b64WaitChapterNo(nextNo)
+  must(
+    (await b64ChapterNoFromDom()) === String(nextNo),
+    `推进后桌面 data-chapter-no 应为 ${nextNo}：实际 ${await b64ChapterNoFromDom()}`
+  )
+  const afterOptionTexts = await selectOptionTexts(page, boardSelect)
+  must(
+    afterOptionTexts.length === nextNo,
+    `推进后章节下拉应有 ${nextNo} 项（第 1~${nextNo} 章）：实际 ${JSON.stringify(afterOptionTexts)}`
+  )
+  must(
+    afterOptionTexts.some((t) => t.includes(`第 ${nextNo} 章`)),
+    `推进后下拉应出现第 ${nextNo} 章：实际 ${JSON.stringify(afterOptionTexts)}`
+  )
+  const afterBoard = await b64Board(campaignId)
+  must(
+    afterBoard.chapterNo === nextNo,
+    `推进后默认展示的章节应是第 ${nextNo} 章：实际 ${afterBoard.chapterNo}`
+  )
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `推进章节链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '95-b64-advance-chapter.png') })
+})
+
 await aiStub.close()
 
 await browser.close()

@@ -842,6 +842,7 @@ class SchemaInitTest {
                 "结团日期（未结团留空）",
                 "计划人数上限",
                 "战役简介",
+                "本战役最新进度章节序号（1 起）",
                 "当前回合序号（从 1 起；批次 52 / 契约 §57 起回合是战役层机制，无论有没有进行中的战斗都照样轮流、照样结束回合——这是回合号的唯一真源）",
                 "战役层掷骰种子（建战役时生成；批次 52 / 契约 §57 起无战斗时的攻击用它掷骰，有进行中战斗的攻击仍用该战斗的 T_BATTLE.random_seed）",
                 "创建时间",
@@ -853,6 +854,31 @@ class SchemaInitTest {
         assertThat(jdbc.queryForObject(
                 "select remarks from information_schema.tables where table_name = 'T_CAMPAIGN'",
                 String.class)).isEqualTo("战役（必须挂在店家名下，一个店家可持有多个）");
+    }
+
+    /**
+     * 批次 64（契约 §64.2 / ⑦）：`T_CAMPAIGN.current_chapter_no` 是**非空 + 默认 1 的整型**。
+     *
+     * 这一列是本批唯一一处「ctdutil 表达不了、走 `manual/constraints.sql` 逃生口」的约束，
+     * 所以必须在这里证明那两条 `alter table` **真的被执行了**（生成器把它并进 schema.sql 只是必要条件，
+     * 真正生效要读 `information_schema`）。三条断言各有分工：
+     * 1. 类型：整型（不是 varchar / bigint）；
+     * 2. `IS_NULLABLE = NO`：非空——否则「进度未知」会以 NULL 混进来；
+     * 3. `COLUMN_DEFAULT = 1`：默认 1——本仓大量夹具直接 `insert into t_campaign (...)` 不带这一列，
+     *    没有默认值它们会撞非空约束；同时它保证「开团没写这一列时」进度是 1 而不是空。
+     *
+     * 位置（`summary` 之后、`round_no` 之前）不在这里断言：`columnRemarks` 是按
+     * `ordinal_position` 顺序比对的，上面那条逐列注释用例已经把它钉住了。
+     */
+    @Test
+    void batch64CampaignCurrentChapterColumnIsIntNotNullDefaultOne() {
+        Map<String, Object> meta = jdbc.queryForMap(
+                "select data_type, is_nullable, column_default from information_schema.columns "
+                        + "where table_name = 'T_CAMPAIGN' and column_name = 'CURRENT_CHAPTER_NO'");
+        assertThat(meta.get("DATA_TYPE")).as("current_chapter_no 应是整型").isEqualTo("INTEGER");
+        assertThat(meta.get("IS_NULLABLE")).as("current_chapter_no 应非空（契约 §64.2）").isEqualTo("NO");
+        assertThat(String.valueOf(meta.get("COLUMN_DEFAULT"))).as("current_chapter_no 默认 1")
+                .isEqualTo("1");
     }
 
     /** 一个店家可以持有多个战役——别把约束加过头。 */
@@ -887,6 +913,11 @@ class SchemaInitTest {
      * 进度改成「看最新场次」之后（明确口径），战役表里**不该再有** current_chapter_id——
      * 留着它同一件事就有两个来源，正是选这个方案要避免的。
      * 这条既验证新路径能查，也防止那一列偷偷长回来。
+     *
+     * ⚠️ 批次 64（契约 §64.2）加了 **`current_chapter_no`**（序号），与这条**不冲突**：
+     * 被判"不该长回来"的是旧的 `current_chapter_id`（章节主键副本，与场次的
+     * `progress_chapter_id` 争同一个真源）；`current_chapter_no` 是「当前进度是第几章」的
+     * 当前值，用户要求「不结束场次也能推进章节」之后它成了唯一可写进度，属于新事实而不是旧副本。
      */
     @Test
     void campaignProgressIsDerivedFromLatestSession() {
@@ -2762,6 +2793,8 @@ class SchemaInitTest {
      * 字典 179 / 接口不变，见 `CellTypeStaminaFlowTest`）。
      * 批次 63（契约 §2.1 / §3.1）：`T_SCENARIO.cover_url` 1 列 + `T_WORLDVIEW.cover_url` 1 列
      * → 703 + 2 = **705**（表仍 **55**；字典 179 / 接口 216 不变）。
+     * 批次 64（契约 §64.2）：`T_CAMPAIGN.current_chapter_no` 1 列 → 705 + 1 = **706**
+     * （表仍 **55**；字典 179 不变；接口 221 → **223**，见 `Batch64ChapterSwitchFlowTest`）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -2771,7 +2804,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(705);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(706);
     }
 
     /**

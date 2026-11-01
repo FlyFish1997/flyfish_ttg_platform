@@ -65,7 +65,13 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(view.get("createdAt")).isNotNull();
     }
 
-    /** 唯一约束 `(character_id, map_id)`：一张图一行，再走一步是**改**不是**插**。 */
+    /**
+     * 唯一约束 `(character_id, map_id)`：一张图一行，再走一步是**改**不是**插**。
+     *
+     * ⚠️ **批次 64（契约 §64.3 / ③.1）改写了这条的跨图那一半**：一个角色在任一时刻只有一行生效落位，
+     * 目标图与当前所在图不同时旧端点直接 `40953`（跨章换位只能走主持人的「换章」操作）。
+     * 所以这里只验「同图复用同一行」，跨图那半见下一条用例。
+     */
     @Test
     void positionIsOneRowPerCharacterAndMap() {
         String token = createShopAndLogin(login("onerow"));
@@ -74,15 +80,73 @@ class PositionFlowTest extends AbstractApiTest {
         String npc = newNpc(token, "跨图NPC");
 
         String firstId = moveOk(token, npc, map1, 0, 0).get("positionId").toString();
-        moveOk(token, npc, map2, 1, 1);
         String againId = moveOk(token, npc, map1, 2, 2).get("positionId").toString();
 
         assertThat(againId).as("同一张图再走一步必须复用同一行").isEqualTo(firstId);
+        assertThat(data(readPosition(token, npc, map1)).get("rowNo")).isEqualTo(2);
+
+        // 批次 64：跨图放置被拒，且**一行都不写**（旧图那一行原样保留）
+        assertThat(move(token, npc, map2, 1, 1).getStatusCode())
+                .as("跨章节换位不能走旧端点").isEqualTo(HttpStatus.CONFLICT);
+        assertThat(move(token, npc, map2, 1, 1).getBody().get("code"))
+                .isEqualTo(ErrorCode.CROSS_CHAPTER_PLACE_FORBIDDEN.code());
         assertThat(jdbc.queryForObject(
                 "select count(*) from public.t_character_position where character_id = ?",
-                Integer.class, npc)).as("两张图两行").isEqualTo(2);
-        assertThat(data(readPosition(token, npc, map1)).get("rowNo")).isEqualTo(2);
-        assertThat(data(readPosition(token, npc, map2)).get("rowNo")).isEqualTo(1);
+                Integer.class, npc)).as("拒绝后仍然只有一行").isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select map_id from public.t_character_position where character_id = ?",
+                String.class, npc)).as("旧行仍在图一").isEqualTo(map1);
+    }
+
+    /**
+     * 批次 64（契约 §64.2 / ③.1）：**全局站位唯一**——写新行后删掉该角色在其它地图上的 `ON_MAP` 行。
+     *
+     * 正常 `place` 路径已经产生不了多行（跨图直接 `40953`），所以这里用**直接落库**复现
+     * 「历史库里本来就有两张图的行」这个状态：老版本允许同一张卡在多张图上各留一行。
+     * 这类数据必须在服务层被收敛成一行，否则桌面上会把一个角色同时画在两张图上。
+     *
+     * 判据：在同图（B）上再放一次 → 成功，且 A 图那行**被删掉**（不是置 `OFF_MAP`），
+     * 该角色只剩一行、`map_id = B`。
+     */
+    @Test
+    void placingRemovesOnMapRowsOnOtherMaps() {
+        String token = createShopAndLogin(login("globaluniq"));
+        String map1 = newMap(token, "历史图一", 3, 3);
+        String map2 = newMap(token, "历史图二", 3, 3);
+        String npc = newNpc(token, "历史多行NPC");
+        insertOnMapRow(npc, map1, 0, 0);
+        insertOnMapRow(npc, map2, 2, 1);
+
+        moveOk(token, npc, map2, 0, 1);
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_position where character_id = ? and status = 'ON_MAP'",
+                Integer.class, npc)).as("全局只能剩一行 ON_MAP").isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select map_id from public.t_character_position where character_id = ?",
+                String.class, npc)).as("剩的是目标图那一行").isEqualTo(map2);
+        // 旧图那一行是**删除**（用户选①：不写 LEFT、不保留历史），不是置成 OFF_MAP
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_position where character_id = ? and map_id = ?",
+                Integer.class, npc, map1)).as("旧图那一行被删掉").isZero();
+    }
+
+    /** 首次落位不受约束（契约 §64.3 / ③.3 第 1 条）：本来就没有 `ON_MAP` 行时，随便放哪张图都行。 */
+    @Test
+    void firstPlacementOnAnyMapIsAllowed() {
+        String token = createShopAndLogin(login("firstplace"));
+        String map1 = newMap(token, "首落图一", 3, 3);
+        String map2 = newMap(token, "首落图二", 3, 3);
+        String npc = newNpc(token, "首落NPC");
+
+        // 一个角色只有一次"首次落位"：放到图一之后，图二就是跨图了。
+        // 所以用两张卡分别证明"没有任何 ON_MAP 行时放任意图都行"，而不是让同一张卡放两次。
+        moveOk(token, npc, map1, 0, 0);
+        String otherNpc = newNpc(token, "首落NPC2");
+        moveOk(token, otherNpc, map2, 0, 0);
+
+        assertThat(data(readPosition(token, npc, map1)).get("status")).isEqualTo("ON_MAP");
+        assertThat(data(readPosition(token, otherNpc, map2)).get("status")).isEqualTo("ON_MAP");
     }
 
     @Test
@@ -443,15 +507,21 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.POSITION_NOT_FOUND.code());
     }
 
-    /** 传了 `mapId` 就只离那一张图（可选参数，见 Controller 注释与汇报里的存疑点）。 */
+    /**
+     * 传了 `mapId` 就只离那一张图（可选参数，见 Controller 注释与汇报里的存疑点）。
+     *
+     * ⚠️ 批次 64 起「同一张卡在两图上各有 `ON_MAP` 行」**正常路径已经造不出来**（`place` 跨图 → `40953`），
+     * 这两条 leave 用例改为**直接落库**复现历史数据——`leave` 的多图分支就是为老库保留的兼容分支
+     * （不清理会让一个已离场的人继续画在图上，见 `PositionService#leave` 的注释）。
+     */
     @Test
     void leaveWithMapIdNarrowsToThatMap() {
         String token = createShopAndLogin(login("leave1"));
         String map1 = newMap(token, "图一", 3, 3);
         String map2 = newMap(token, "图二", 3, 3);
         String npc = newNpc(token, "两图NPC");
-        moveOk(token, npc, map1, 0, 0);
-        moveOk(token, npc, map2, 1, 1);
+        insertOnMapRow(npc, map1, 0, 0);
+        insertOnMapRow(npc, map2, 1, 1);
 
         ResponseEntity<Map> leave = post(
                 "/api/characters/" + npc + "/position/leave?mapId=" + map1, null, token);
@@ -463,15 +533,15 @@ class PositionFlowTest extends AbstractApiTest {
                 .isEqualTo("ON_MAP");
     }
 
-    /** 不带 `mapId` 时，该角色在所有图上的行都离场。 */
+    /** 不带 `mapId` 时，该角色在所有图上的行都离场（同上：多图状态由历史数据夹具提供）。 */
     @Test
     void leaveWithoutMapIdLeavesEveryMap() {
         String token = createShopAndLogin(login("leave2"));
         String map1 = newMap(token, "图一", 3, 3);
         String map2 = newMap(token, "图二", 3, 3);
         String npc = newNpc(token, "两图NPC");
-        moveOk(token, npc, map1, 0, 0);
-        moveOk(token, npc, map2, 1, 1);
+        insertOnMapRow(npc, map1, 0, 0);
+        insertOnMapRow(npc, map2, 1, 1);
 
         ResponseEntity<Map> leave = post("/api/characters/" + npc + "/position/leave", null, token);
 
@@ -1144,6 +1214,21 @@ class PositionFlowTest extends AbstractApiTest {
         ResponseEntity<Map> resp = move(token, characterId, mapId, rowNo, colNo);
         assertThat(resp.getStatusCode()).as("移动应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         return data(resp);
+    }
+
+    /**
+     * 直接落一条 `ON_MAP` 位置行——**只为复现历史数据**（批次 64 之前同一张卡可以在多张图上各留一行）。
+     *
+     * 正常路径不再用得到它：`place` 跨图会 `40953`，换章端点会删旧行。用它造出的多图状态
+     * 是"老库里的样子"，用来验证 `leave` / `place` 的兼容分支能把它收敛掉。
+     */
+    private void insertOnMapRow(String characterId, String mapId, int rowNo, int colNo) {
+        jdbc.update("insert into public.t_character_position"
+                        + " (position_id, character_id, map_id, row_no, col_no, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, 'ON_MAP', ?, ?)",
+                "it_pos_" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 24),
+                characterId, mapId, rowNo, colNo,
+                java.time.LocalDateTime.now(), java.time.LocalDateTime.now());
     }
 
     private ResponseEntity<Map> readPosition(String token, String characterId, String mapId) {

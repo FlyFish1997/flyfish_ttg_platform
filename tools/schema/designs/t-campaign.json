@@ -13,6 +13,7 @@
     { "name": "end_date", "desc": "结团日期（未结团留空）", "type": "日期型" },
     { "name": "player_limit", "desc": "计划人数上限", "type": "整型" },
     { "name": "summary", "desc": "战役简介", "type": "字符型", "length": 1000 },
+    { "name": "current_chapter_no", "desc": "本战役最新进度章节序号（1 起）", "type": "整型" },
     { "name": "round_no", "desc": "当前回合序号（从 1 起；批次 52 / 契约 §57 起回合是战役层机制，无论有没有进行中的战斗都照样轮流、照样结束回合——这是回合号的唯一真源）", "type": "整型" },
     { "name": "random_seed", "desc": "战役层掷骰种子（建战役时生成；批次 52 / 契约 §57 起无战斗时的攻击用它掷骰，有进行中战斗的攻击仍用该战斗的 T_BATTLE.random_seed）", "type": "整型" },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },

@@ -456,6 +456,45 @@ public enum ErrorCode {
     TARGET_OUT_OF_RANGE(40949, HttpStatus.CONFLICT, "目标超出距离"),
 
     /**
+     * 批次 64（契约 §64.3 / ③.2）：**本回合已经行动过了，不能再换章节站位**。
+     *
+     * 换章会把该角色本回合直接结束掉（写一条 `END_TURN`），所以必须先证明它本回合还没动过
+     * （本回合 `T_CAMPAIGN_ACTION` 里没有它的任何非 `END_TURN` 行）——否则「换章」就成了
+     * 一条免费的重置手段：动完再换章，等于白拿一个回合。
+     *
+     * 与「还没轮到它」（40948）分开：那个是顺序问题，这个是本回合额度问题，前端提示不同。
+     */
+    TURN_ACTION_ALREADY_TAKEN(40950, HttpStatus.CONFLICT, "本回合已执行过行动，不能再换章节站位"),
+
+    /**
+     * 批次 64（契约 §64.3 / ②.3）：**章节进度只能往前推进**。
+     *
+     * 主持人推进章节（`PUT /api/campaigns/{id}/current-chapter`）的请求值小于当前进度时给这个码。
+     * 与「该章节尚未推进到」（40952）分开：那是"要看未来章节"，这是"想把进度倒回去"——两件事前端提示不同。
+     */
+    CHAPTER_PROGRESS_BACKWARD(40951, HttpStatus.CONFLICT, "章节进度只能往前推进"),
+
+    /**
+     * 批次 64（契约 §64.3 / ②.2）：**该章节尚未推进到**，不能查看或进入它的地图。
+     *
+     * 两处共用：`GET /board?chapterNo=` 传了进度之后的章节、跨章换位传了进度之后的章节。
+     * 「第 X 章以后不能切换」在接口层挡两次（章节清单里不出现 + 这里直接拒），
+     * 防止前端被改坏后越权读未来章节的地图（契约 §64.2 末段）。
+     */
+    CHAPTER_NOT_SWITCHABLE(40952, HttpStatus.CONFLICT, "该章节尚未推进到，不能查看或进入其地图"),
+
+    /**
+     * 批次 64（契约 §64.3 / ③.3）：**跨章节换位必须由主持人用「换章」操作**。
+     *
+     * 旧的 `PUT /api/characters/{id}/position` 只允许「同一张图内移动」：角色已经有 `ON_MAP` 行
+     * 时，目标图与当前所在图不同就给这个码——跨图换位要消耗该角色本回合（写 `END_TURN`），
+     * 只能走 `POST /api/campaigns/{id}/actions/transfer-chapter`。
+     * 「一次落位（本来就不在任何图上）」不受此限，用户口径明确要求首次落位不消耗回合。
+     */
+    CROSS_CHAPTER_PLACE_FORBIDDEN(40953, HttpStatus.CONFLICT,
+            "跨章节换位必须由主持人用「换章」操作（会消耗该角色本回合）"),
+
+    /**
      * 批次 39（契约 §46.6 / D28）：**AI 中心不可用**（连接失败 / 地址未配置）。
      */
     AI_CENTER_UNAVAILABLE(50200, HttpStatus.BAD_GATEWAY, "AI 中心不可用（连接失败）"),

@@ -35,19 +35,25 @@ import java.util.List;
  * 约束的是**同一口径**；这里是**不同口径**（契约明确分了两档），所以按 §54 的逐字要求实现，
  * 并在交付报告里点名这处差异。
  *
- * # 进度章节怎么定
+ * # 进度章节怎么定（批次 64 改写）
  *
- * 「最新进度章节」= 本战役**已结束**场次里 `session_no` 最大、且 `progress_chapter_id` 非空的那一场的
- * `progress_chapter_id`——与前端当前的推导口径（`CampaignDetailView.latestProgressChapterId`）**逐字一致**，
- * 也与 §34.5「进度只由结束场次写入」同源。没有这样的场次 → 进度章节为 `null`、`mapId = null`。
- * 章节 → 地图走 `T_MAP.chapter_id`（唯一索引 `uq_t_map_chapter`：一个章节最多一张图）。
+ * 批次 49 的口径是「最新进度章节 = 已结束场次里 `session_no` 最大且写了 `progress_chapter_id` 的那一场」。
+ * 批次 64（契约 §64.2）用户要求「主持人可以在不结束场次的条件下推进章节」，推导不出一个可写进度，
+ * 于是当前章节改由 **`T_CAMPAIGN.current_chapter_no`** 决定（开团 = 1，结束场次 / 推进章节端点
+ * 都只把它往大里抬）。`progressChapterId/progressChapterName` 两个字段**保留**，但取值改成
+ * 「`current_chapter_no` 那一章」——这样「推进章节」按钮一按，桌面立刻跟着变。
+ *
+ * `GET /board?chapterNo=<n>` 是**查看参数、不落库**（§64.9 效力边界③）：不同用户可同时看不同章的地图。
+ * 合法范围是 `1 ≤ n ≤ current_chapter_no`，否则 `40952`——「第 X 章以后不能切换」在
+ * 接口层挡两次（章节清单里不出现 + 越界直接拒），防止前端被改坏后越权读未来章节的地图。
+ * 章节 → 地图仍走 `T_MAP.chapter_id`（唯一索引 `uq_t_map_chapter`：一个章节最多一张图）；
+ * 该章没有地图**不是错误**，五项地图字段全 `null`。
  */
 @Service
 public class CampaignBoardService {
 
     private static final String CAMPAIGN_CHARACTER_ACTIVE = "ACTIVE";
     private static final String MEMBER_ACTIVE = "ACTIVE";
-    private static final String SESSION_FINISHED = "FINISHED";
     private static final String POSITION_ON_MAP = "ON_MAP";
     private static final String BATTLE_ONGOING = "ONGOING";
     /** 生效落位 = 完好 ∪ 已摧毁（撤下不画，与 PositionService / BattleService 同一口径）。 */
@@ -82,13 +88,36 @@ public class CampaignBoardService {
         this.characterAbilityService = characterAbilityService;
     }
 
-    /** 战役桌面（§54.5）。 */
+    /**
+     * 战役桌面（§54.5 + 批次 64 的章节切换）。
+     *
+     * @param chapterNo 想看第几章；`null` = 默认展示**当前进度章节**（`current_chapter_no`）
+     */
     @Transactional(readOnly = true)
-    public CampaignBoardDtos.CampaignBoardView board(String campaignId, String viewerId) {
+    public CampaignBoardDtos.CampaignBoardView board(String campaignId, String viewerId, Integer chapterNo) {
         CampaignRow campaign = requireVisibleCampaign(campaignId, viewerId);   // 40411 / 40302
 
-        ChapterRef progress = latestProgressChapter(campaignId);
-        MapRef map = progress == null ? null : mapOfChapter(progress.chapterId());
+        int currentChapterNo = campaign.currentChapterNo() == null ? 1 : campaign.currentChapterNo();
+        int targetChapterNo = chapterNo == null ? currentChapterNo : chapterNo;
+        // 契约 §64.2：1 ≤ chapterNo ≤ current_chapter_no，否则 40952（越界与"未来章节"同一个答案）
+        if (targetChapterNo < 1 || targetChapterNo > currentChapterNo) {
+            throw new BizException(ErrorCode.CHAPTER_NOT_SWITCHABLE,
+                    "第 " + targetChapterNo + " 章尚未推进到，本战役当前进度是第 " + currentChapterNo
+                            + " 章，只能查看第 1 ~ " + currentChapterNo + " 章");
+        }
+        // 进度章节（`progressChapterId/Name` 两个字段）**永远由 current_chapter_no 决定**，
+        // 与"正在看第几章"无关（契约 §64.2 / ②.4：按了「推进章节」桌面立刻跟着变，看旧章时进度不变）。
+        ChapterRef progress = chapterOf(campaign.scenarioId(), currentChapterNo);
+        ChapterRef viewed = targetChapterNo == currentChapterNo
+                ? progress : chapterOf(campaign.scenarioId(), targetChapterNo);
+        if (viewed == null && chapterNo != null) {
+            // 显式点了某一章却没有这一章（剧本章节被删 / 重排）：同样是"不能查看"
+            throw new BizException(ErrorCode.CHAPTER_NOT_SWITCHABLE,
+                    "本剧本没有第 " + targetChapterNo + " 章");
+        }
+        // 默认路径下章节行可能不存在（历史数据 / 剧本还没有章节）：按"没有进度章节"降级，
+        // 不拿 40952 把整张桌面打死——桌面没图是正常空态，打不开不是。
+        MapRef map = viewed == null ? null : mapOfChapter(viewed.chapterId());
 
         List<CampaignBoardDtos.CellView> cells = map == null ? List.of() : cellsOf(map.mapId());
         List<CampaignBoardDtos.BuildingView> buildings = map == null ? List.of() : buildingsOf(map.mapId());
@@ -108,7 +137,9 @@ public class CampaignBoardService {
                 map == null ? null : map.colCount(),
                 map == null ? null : map.mapType(),
                 cells, buildings, characters,
-                battleOf(campaignId, map == null ? null : map.mapId()));
+                battleOf(campaignId, map == null ? null : map.mapId()),
+                targetChapterNo,
+                chaptersOf(campaign.scenarioId(), currentChapterNo));
     }
 
     // ---------- 权限 ----------
@@ -135,12 +166,13 @@ public class CampaignBoardService {
 
     private CampaignRow findCampaign(String campaignId) {
         return jdbc.query(
-                "select campaign_id, campaign_name, shop_id, status, round_no from public.t_campaign"
-                        + " where campaign_id = ?",
+                "select campaign_id, campaign_name, shop_id, scenario_id, status, round_no, current_chapter_no"
+                        + " from public.t_campaign where campaign_id = ?",
                 rs -> rs.next() ? new CampaignRow(
                         rs.getString("campaign_id"), rs.getString("campaign_name"),
-                        rs.getString("shop_id"), rs.getString("status"),
-                        rs.getObject("round_no", Integer.class)) : null,
+                        rs.getString("shop_id"), rs.getString("scenario_id"),
+                        rs.getString("status"), rs.getObject("round_no", Integer.class),
+                        rs.getObject("current_chapter_no", Integer.class)) : null,
                 campaignId);
     }
 
@@ -161,21 +193,51 @@ public class CampaignBoardService {
     // ---------- 进度章节 / 地图 ----------
 
     /**
-     * 最新进度章节：**已结束**场次里 `session_no` 最大、且写了 `progress_chapter_id` 的那一场。
+     * 「第几章 → 哪一章」：按战役所用剧本 + 章节序号查章节行；没有这一章 → `null`。
      *
-     * 三个条件缺一不可：`FINISHED`（进度只由结束场次写入）、`progress_chapter_id` 非空
-     * （没推进的那一场不算）、`session_no` 最大（「最新」）。没有则 `null`。
+     * 查的是 `T_CHAPTER.scenario_id`（不是"最新已结束场次"）——批次 64 起当前章节是战役表上的
+     * 一个明确数值，桌面只负责把它翻译成章节行，不再自己推导进度（契约 §64.2）。
      */
-    private ChapterRef latestProgressChapter(String campaignId) {
+    private ChapterRef chapterOf(String scenarioId, int chapterNo) {
+        if (scenarioId == null) {
+            return null;
+        }
         return jdbc.query(
-                "select s.progress_chapter_id as chapter_id, c.chapter_name"
-                        + " from public.t_session s"
-                        + " left join public.t_chapter c on c.chapter_id = s.progress_chapter_id"
-                        + " where s.campaign_id = ? and s.status = ? and s.progress_chapter_id is not null"
-                        + " order by s.session_no desc",
+                "select chapter_id, chapter_name from public.t_chapter"
+                        + " where scenario_id = ? and chapter_no = ?",
                 rs -> rs.next() ? new ChapterRef(
                         rs.getString("chapter_id"), rs.getString("chapter_name")) : null,
-                campaignId, SESSION_FINISHED);
+                scenarioId, chapterNo);
+    }
+
+    /**
+     * 章节清单（章节切换器的数据源，契约 §64.2 / ②.2）：第 1 章 ~ 当前进度章节，
+     * 按 `chapterNo` 升序，每项带「有没有地图」与「是不是当前进度章节」。
+     *
+     * **一次查询**把地图带出来（`left join t_map`，`uq_t_map_chapter` 保证一章最多一张图）：
+     * 逐章再查一次地图会变成「章节数 + 1」次查询，切换器的数据量虽小，但没必要开这个头。
+     *
+     * 只放**真实存在**的章节行：章节序号可能有空洞（摘下 / 重排），列出不存在的章号会让切换器
+     * 点进去就 40952。
+     */
+    private List<CampaignBoardDtos.BoardChapterView> chaptersOf(String scenarioId, int currentChapterNo) {
+        if (scenarioId == null) {
+            return List.of();
+        }
+        return jdbc.query(
+                "select c.chapter_id, c.chapter_name, c.chapter_no, m.map_id"
+                        + " from public.t_chapter c"
+                        + " left join public.t_map m on m.chapter_id = c.chapter_id"
+                        + " where c.scenario_id = ? and c.chapter_no <= ?"
+                        + " order by c.chapter_no",
+                (rs, rowNum) -> new CampaignBoardDtos.BoardChapterView(
+                        rs.getObject("chapter_no", Integer.class),
+                        rs.getString("chapter_id"),
+                        rs.getString("chapter_name"),
+                        rs.getString("map_id") != null,
+                        true,
+                        Integer.valueOf(currentChapterNo).equals(rs.getObject("chapter_no", Integer.class))),
+                scenarioId, currentChapterNo);
     }
 
     /** 章节的地图（`uq_t_map_chapter` 保证最多一张）；该章没画图 → `null`。 */
@@ -423,8 +485,8 @@ public class CampaignBoardService {
 
     // ---------- 内部取值对象 ----------
 
-    private record CampaignRow(String campaignId, String campaignName, String shopId, String status,
-                               Integer roundNo) {
+    private record CampaignRow(String campaignId, String campaignName, String shopId, String scenarioId,
+                               String status, Integer roundNo, Integer currentChapterNo) {
     }
 
     private record ChapterRef(String chapterId, String chapterName) {

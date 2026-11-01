@@ -351,4 +351,39 @@ public final class BattleDtos {
                     entity.getEndedAt(), entity.getCreatedAt(), entity.getUpdatedAt(), expAwards);
         }
     }
+
+    /**
+     * 跨章节换位请求（批次 64 / 契约 §64.3 / ③.2，端点
+     * `POST /api/campaigns/{campaignId}/actions/transfer-chapter`）。
+     *
+     * 形状逐字来自契约：`{ actorCampaignCharacterId, chapterNo, rowNo, colNo }`。
+     *
+     * **刻意不用 Bean Validation**：契约要求拒绝顺序是
+     * 归属 → 闸门（战役必须 `ONGOING`，`40902`）→ 角色卡 / `turn_order` → 回合 → 本回合已行动 → 章节范围 → …
+     * 缺字段属"参数"（`40000`），但它排在归属与闸门之后——挂 `@NotNull` 会让 Spring 在进服务层前
+     * 就答 `40000`，把「已完结战役 + 缺字段」的答案变成 `40000` 而不是 `40902`。
+     * 所以必填判定写在服务层（与 {@link BattleActionRequest} 同一条做法）。
+     */
+    public record TransferChapterRequest(
+            String actorCampaignCharacterId,
+            Integer chapterNo,
+            Integer rowNo,
+            Integer colNo) {
+    }
+
+    /**
+     * 跨章节换位的成功响应（契约 §64.3 第 6 步冻结的形状）。
+     *
+     * `roundNo` 是**换位完成后**的战役回合号：该角色本回合被结束，若因此全员结束则回合已自动 +1，
+     * 前端拿这个数直接刷新回合条。`nextActorCampaignCharacterId` 同理是完成后重算的当前行动者
+     * （`null` = 先手未结算 / 本回合已无人可动，与 `/board` 同口径）。
+     */
+    public record TransferChapterView(
+            String campaignCharacterId,
+            Integer chapterNo,
+            Integer rowNo,
+            Integer colNo,
+            Integer roundNo,
+            String nextActorCampaignCharacterId) {
+    }
 }

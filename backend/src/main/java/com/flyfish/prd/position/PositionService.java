@@ -228,9 +228,26 @@ public class PositionService {
         MapEntity map = requireMap(mapId, userId);              // 40407
         // 批次 40（契约 §47.2）：待审窗口内不得改变在团角色的现场状态。
         requireNoPendingAiDecisionsOf(List.of(map));
-        assertInBounds(map, rowNo, colNo);                      // 40000 / 40003
 
         PositionEntity position = repository.findByCharacterIdAndMapId(characterId, mapId).orElse(null);
+        // ---- 批次 64（契约 §64.3 / ③.3 第 2 条）：全局站位唯一，旧端点只允许**同图移动** ----
+        // 一个角色卡在任一时刻只能有一行生效落位（ON_MAP）。跨图换位要消耗该角色本回合
+        // （写 END_TURN），只能走主持人的 `POST /campaigns/{id}/actions/transfer-chapter`；
+        // 这个端点不再提供"另放一张图"的能力（用户选①：换章删掉旧行，不保留历史）。
+        // 「首次落位」不受限：本来就没有任何 ON_MAP 行时，放哪张图都可以、也不消耗回合。
+        boolean onMapHere = position != null && PositionStatuses.ON_MAP.equals(position.getStatus());
+        PositionEntity onMapOnOtherMap = repository.findByCharacterIdOrderByUpdatedAtDesc(characterId).stream()
+                .filter(row -> PositionStatuses.ON_MAP.equals(row.getStatus()))
+                .filter(row -> !mapId.equals(row.getMapId()))
+                .findFirst()
+                .orElse(null);
+        if (onMapOnOtherMap != null && !onMapHere) {
+            throw new BizException(ErrorCode.CROSS_CHAPTER_PLACE_FORBIDDEN,
+                    "这个角色已经站在另一张地图上，跨章节换位要用「换章」操作（地图 "
+                            + onMapOnOtherMap.getMapId() + "）");
+        }
+
+        assertInBounds(map, rowNo, colNo);                      // 40000 / 40003
 
         // ---- 批次 8 ①：目标格这一格能不能走（40009）。只看 passable，不看 cellType ----
         CellTraits traits = cellTraitsAt(map.getMapId(), rowNo, colNo);
@@ -262,6 +279,17 @@ public class PositionService {
         position.setUpdatedAt(LocalDateTime.now());
 
         PositionEntity saved = repository.save(position);
+
+        // 批次 64（契约 §64.2 / ③.1）：**全局站位唯一**——写完新行后，删掉该角色在其它地图上的
+        // `ON_MAP` 行（用户选①：删旧行；不写 LEFT、不保留历史，行动流水足够追溯）。
+        // 正常路径走不到这里（跨图已经被上面的 40953 挡掉，同图移动只动一行）；但**历史库**里
+        // 确实可能同时存在多行 ON_MAP（旧版本 + 直接落库的夹具），这里顺手把状态收敛成一行，
+        // 免得「服务层单点约束」只在写入路径成立、读完却还是两张图上都有人。
+        for (PositionEntity row : repository.findByCharacterIdOrderByUpdatedAtDesc(characterId)) {
+            if (!mapId.equals(row.getMapId()) && PositionStatuses.ON_MAP.equals(row.getStatus())) {
+                repository.delete(row);
+            }
+        }
 
         // 扣体力放在"这步移动已经被接受"之后：拒绝的路径一行都不写，不用靠回滚兜底。
         // 它仍在同一个事务里，落库失败会一起回滚。扣减本身由 CharacterStaminaStore 负责
@@ -347,10 +375,14 @@ public class PositionService {
     /**
      * 离场：`status → OFF_MAP`，**行保留**（约定 2）。
      *
-     * ⚠️ 契约给的路径里**没有 mapId**，而位置是按 `(character, map)` 存的——一个角色可能在
-     * 多张图上各有一行（卡是跨战役复用的全局资产）。所以这里：
+     * ⚠️ 契约给的路径里**没有 mapId**，而位置是按 `(character, map)` 存的——批次 64 之前
+     * 一个角色可能在多张图上各有一行（卡是跨战役复用的全局资产）。所以这里：
      * - **不传 mapId**：把该角色的所有位置行都置为离场；
      * - **传了 mapId**（可选参数）：只处理那一行。
+     *
+     * ⚠️ **批次 64（契约 §64.3 / ③.1）之后正常路径已经造不出"多张图多行 ON_MAP"**：
+     * `place` 跨图直接 `40953`、换章端点会删旧行。这里保留多图分支是**历史数据兼容**
+     * （老库里确实可能有多行；不清理等于把一个已离场的人继续画在图上），不是现在的正常行为。
      * 这条语义（含可选 `mapId`）**已由 Lead 拍板并写入契约 §12.5**；契约给的路径本身没有变。
      *
      * 幂等：已经是 OFF_MAP 的行再离场一次照样成功（行还在，就不该给 404）。

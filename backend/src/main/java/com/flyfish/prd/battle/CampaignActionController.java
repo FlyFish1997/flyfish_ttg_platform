@@ -2,6 +2,7 @@ package com.flyfish.prd.battle;
 
 import com.flyfish.prd.common.ApiResponse;
 import com.flyfish.prd.security.CurrentUser;
+import com.flyfish.prd.security.Roles;
 import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -15,12 +16,13 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 战役层行动端点（批次 52 / D77，契约 §57.4，2 个端点）。
+ * 战役层行动端点（批次 52 / D77，契约 §57.4；批次 64 追加换章，§64.3，共 3 个端点）。
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
  * | POST | `/api/campaigns/{campaignId}/actions` | 卡主 / 本战役店家（自己名下 NPC 卡）/ 代打 |
  * | GET | `/api/campaigns/{campaignId}/actions` | 战役可见者 |
+ * | POST | `/api/campaigns/{campaignId}/actions/transfer-chapter` | **只有**本战役店家 / 管理员（批次 64 换章） |
  *
  * **回合真源在战役层**（§57.3）：无论有没有进行中的战斗，动作都发到这里。
  * `POST` 不挂 `SHOP_OR_ADMIN`（玩家要能操作自己的卡），归属与回合判定在
@@ -57,5 +59,20 @@ public class CampaignActionController {
             @PathVariable String campaignId,
             @Valid @RequestBody BattleDtos.BattleActionRequest request) {
         return ApiResponse.ok(battleService.executeCampaignAction(campaignId, CurrentUser.id(), request));
+    }
+
+    /**
+     * **跨章节换位**（批次 64 / 契约 §64.3）：主持人把一张卡从当前章节地图搬到目标章节地图。
+     *
+     * 只有本战役店家 / 管理员能调（玩家在这里被挡成 `40300`；别店店家在服务层给 `40302`）。
+     * 它**不是** `POST /actions` 的一种 `actionType`：换位会强制写一条 `END_TURN`（该角色回合结束），
+     * 语义与"执行一个动作"不同，所以单独成端点（契约 §64.3 的 6 步执行顺序都在服务层同一事务里）。
+     */
+    @PostMapping("/campaigns/{campaignId}/actions/transfer-chapter")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<BattleDtos.TransferChapterView> transferChapter(
+            @PathVariable String campaignId,
+            @Valid @RequestBody BattleDtos.TransferChapterRequest request) {
+        return ApiResponse.ok(battleService.transferChapter(campaignId, CurrentUser.id(), request));
     }
 }

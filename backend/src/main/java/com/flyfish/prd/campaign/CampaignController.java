@@ -92,6 +92,22 @@ public class CampaignController {
         return ApiResponse.ok(campaignService.update(campaignId, CurrentUser.id(), request));
     }
 
+    /**
+     * **主持人推进章节**（批次 64 / 契约 §64.2）：`{ "chapterNo": 2 }`，不结束场次也能推。
+     *
+     * 挂 `SHOP_OR_ADMIN` → 玩家在这里就被挡成 `40300`；进服务层再判「是不是本战役的」，
+     * **别的店家给 `40302`**（契约明确，与其它战役写接口的 40411 不同，见
+     * `CampaignService#requireCampaignOperator` 的注释）。
+     */
+    @PutMapping("/{campaignId}/current-chapter")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignDtos.CurrentChapterView> advanceCurrentChapter(
+            @PathVariable String campaignId,
+            @Valid @RequestBody CampaignDtos.CurrentChapterRequest request) {
+        return ApiResponse.ok(campaignService.advanceCurrentChapter(
+                campaignId, CurrentUser.id(), request.chapterNo()));
+    }
+
     /** **拉人**：只有该战役的店家能拉；目标必须是玩家；重复拉 → 40912。 */
     @PostMapping("/{campaignId}/members")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)

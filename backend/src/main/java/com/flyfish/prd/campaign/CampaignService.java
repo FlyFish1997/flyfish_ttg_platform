@@ -46,8 +46,10 @@ import java.util.Set;
  *    批次 27（§34.2 第 2 行）：命中的书架还必须是**启用**的，全停用 → `40931`。
  * 2. **拉人只能店家拉**（用户明确口径）：只有该战役的 `shop_id` 能调，**不做玩家自助报名**；
  *    目标必须是**玩家**；重复拉 → **40912**。
- * 3. **战役进度从最新一场已结束场次推导**（`T_SESSION.progress_chapter_id` 是唯一真源）——
- *    战役表上**没有**进度列，也不加；进度章节必须属于该战役的剧本（校验第 5 条）。
+ * 3. **战役进度**：批次 34 起由最新一场已结束场次的 `progress_chapter_id` 推导；批次 64（契约 §64.2）
+ *    用户要求「不结束场次也能推进章节」，于是改由 `T_CAMPAIGN.current_chapter_no` 持有当前值，
+ *    两条路抬升它（结束场次写进度章节、`PUT /{id}/current-chapter`），**只升不降**；
+ *    进度章节必须属于该战役的剧本（校验第 5 条）。
  * 4. **出勤以"是该战役在团成员"为前提**（校验第 6 条）；结束 / 取消战役是**改状态**，不删行。
  *
  * **可见性**（§14.1 判法：不可见 → **40411**）：
@@ -145,6 +147,8 @@ public class CampaignService {
         campaign.setEndDate(request.endDate());
         campaign.setPlayerLimit(request.playerLimit());
         campaign.setSummary(request.summary());
+        // 批次 64（契约 §64.2）：开团 = 第 1 章；之后只被「结束场次」与「推进章节」两条路抬升（只升不降）。
+        campaign.setCurrentChapterNo(1);
         campaign.setRoundNo(1);
         campaign.setRandomSeed(java.util.concurrent.ThreadLocalRandom.current().nextInt());
         campaign.setCreatedAt(now);
@@ -220,6 +224,107 @@ public class CampaignService {
         campaign.setUpdatedAt(LocalDateTime.now());
 
         return toViews(List.of(campaign)).get(0);
+    }
+
+    /**
+     * 主持人推进章节（`PUT /api/campaigns/{campaignId}/current-chapter`，批次 64 / 契约 §64.2 / ②.3）。
+     *
+     * 用户第 2 条要求：**不结束场次也能把战役进度往前推**，桌面因此能立刻切到新一章的地图。
+     * 这是 {@code current_chapter_no} 的第二条（也是唯一一条可以不经场次的）抬升路径；
+     * 第一条是「结束场次写进度章节」，两条都只升不降（{@link #raiseCurrentChapterTo}）。
+     *
+     * 判定顺序（Lead 2026-11-01 明确，改了顺序相关用例会红）：
+     * 归属（不存在 → `40411`；别店店家 → `40302`；玩家 / 无权限 → `40300`）
+     * → 待审闸门（`40942`，§47.2：改战役状态的写请求一律先过它）
+     * → 闸门：战役必须 `ONGOING`（`40902`，**不是** 40905——那是落位重叠）
+     * → 参数（`40000`：必填、正整数、必须真实存在且不超过本剧本最后一章）
+     * → 只能往前（`40951`：小于当前值才是"倒回去"，等于当前值是幂等成功）。
+     *
+     * 幂等分支刻意**不写库**：`updated_at` 不变——"原地推进"不是一次修改，
+     * 把它算成修改会让前端看到一次无意义的"最后修改时间"跳动。
+     */
+    @Transactional
+    public CampaignDtos.CurrentChapterView advanceCurrentChapter(String campaignId, String operatorId,
+                                                                 Integer chapterNo) {
+        CampaignEntity campaign = requireById(campaignId);                    // 40411
+        requireCampaignOperator(campaign, operatorId);                        // 40302 / 40300
+        // 批次 40（契约 §47.2）：待审窗口内不得改变战役状态。
+        aiPendingGuard.requireClear(campaignId);                              // 40942
+        // 契约 ②.3 的闸门是「战役必须 ONGOING」：筹备中（还没开始第一场）与终态都不放行。
+        // 为什么不是"终态才拦"：进度推进是给**已经在跑的团**用的；筹备中的团连第一场都没开，
+        // 此时往前推进等于把"还没跑过的章"写成已达成，桌面会直接跳图。
+        if (!CampaignStatuses.ONGOING.equals(campaign.getStatus())) {         // 40902
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役当前状态是 " + campaign.getStatus() + "，只有进行中（ONGOING）才能推进章节");
+        }
+        int current = currentChapterNoOf(campaign);
+        int target = requireChapterNoOfScenario(chapterNo, campaign.getScenarioId());   // 40000
+        if (target < current) {                                              // 40951
+            throw new BizException(ErrorCode.CHAPTER_PROGRESS_BACKWARD,
+                    "章节进度只能往前推进，当前是第 " + current + " 章，收到第 " + target + " 章");
+        }
+        if (target > current) {
+            campaign.setCurrentChapterNo(target);
+            campaign.setUpdatedAt(LocalDateTime.now());
+        }
+        return new CampaignDtos.CurrentChapterView(campaign.getCampaignId(), campaign.getCurrentChapterNo());
+    }
+
+    /** 战役当前章节序号（列非空，`null` 只是历史数据 / 外部改坏时的兜底，按 1 读）。 */
+    private static int currentChapterNoOf(CampaignEntity campaign) {
+        return campaign.getCurrentChapterNo() == null ? 1 : campaign.getCurrentChapterNo();
+    }
+
+    /**
+     * 校验「推进到第几章」：必填、正整数、且**该章真实存在于这个剧本**（不超过最后一章）。否则 `40000`。
+     *
+     * 为什么不只判 `≤ 最后一章`：章节可以被摘下 / 重排（{@code ChapterDetachRenumberTest}），
+     * 留一个不存在的章号会让桌面进到一个"没有章节的进度"状态。
+     *
+     * @return 命中的章节序号（用库里的真实值，不用请求值）
+     */
+    private int requireChapterNoOfScenario(Integer chapterNo, String scenarioId) {
+        if (chapterNo == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "chapterNo 必填");
+        }
+        if (chapterNo < 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "chapterNo 必须是正整数，收到 " + chapterNo);
+        }
+        List<ChapterEntity> chapters = chapterRepository.findByScenarioIdOrderByChapterNoAsc(scenarioId);
+        if (chapters.isEmpty()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "这个剧本还没有章节，无处可推进");
+        }
+        for (ChapterEntity chapter : chapters) {
+            if (Integer.valueOf(chapterNo).equals(chapter.getChapterNo())) {
+                return chapterNo;
+            }
+        }
+        int last = chapters.get(chapters.size() - 1).getChapterNo() == null
+                ? 0 : chapters.get(chapters.size() - 1).getChapterNo();
+        throw new BizException(ErrorCode.PARAM_INVALID,
+                "本剧本只有第 1 ~ " + last + " 章，没有第 " + chapterNo + " 章");
+    }
+
+    /**
+     * 「本战役店家 / 管理员」才可写的判定（批次 64 新端点专用）。
+     *
+     * 与其它战役写接口的 {@link #requireOwned} 不同——那里对别店店家给 `40411`（不可见即 404）；
+     * 本端点契约明确要求给 `40302`（"别店店家"），因为「推进章节」这个动作对别店店家是**已知存在**
+     * 的战役（他从桌面进去的），说"不存在"会把前端引向错误方向。
+     * 管理员是特殊的店家（跨表决策 24），可以推进任何战役。
+     */
+    private void requireCampaignOperator(CampaignEntity campaign, String operatorId) {
+        if (campaign.getShopId().equals(operatorId)) {
+            return;
+        }
+        UserEntity operator = userRepository.findById(operatorId).orElse(null);
+        if (operator != null && Roles.ADMIN.equals(operator.getUserType())) {
+            return;
+        }
+        if (operator != null && Roles.SHOP.equals(operator.getUserType())) {
+            throw new BizException(ErrorCode.NOT_OWNER, "只能推进自己开的战役");     // 40302
+        }
+        throw new BizException(ErrorCode.FORBIDDEN, "只有本战役的店家 / 管理员能推进章节");   // 40300
     }
 
     /** 结束战役：状态 → 已完结 + `end_date` = 今天。**改状态，不删行**（约定 2）。 */
@@ -540,8 +645,13 @@ public class CampaignService {
         aiPendingGuard.requireClear(campaign.getCampaignId());
         requirePlanned(session, "结束");                                   // 40902
         if (request.progressChapterId() != null && !request.progressChapterId().isBlank()) {
-            requireChapterOfScenario(request.progressChapterId(), campaign.getScenarioId());
+            ChapterEntity progressChapter = requireChapterOfScenario(
+                    request.progressChapterId(), campaign.getScenarioId());
             session.setProgressChapterId(request.progressChapterId());
+            // 批次 64（契约 §64.2 第 1 条）：写了进度章节就**同事务**把战役当前章节抬到该章（只升不降）。
+            // 这是批次 34「结束场次推进」的落点，原来的推导来源（最新已结束场次）改成本列后行为不变，
+            // 但「主持人推进章节」才能与它共用同一个真源。
+            raiseCurrentChapterTo(campaign, progressChapter.getChapterNo());
         }
         if (request.summary() != null) {
             session.setSummary(request.summary());
@@ -711,12 +821,36 @@ public class CampaignService {
         throw new BizException(ErrorCode.SHELF_ENTRY_NOT_FOUND, "这个剧本不在你的书架上，不能开团");
     }
 
-    /** 进度章节必须属于这个战役的剧本（校验第 5 条）。 */
-    private void requireChapterOfScenario(String chapterId, String scenarioId) {
+    /**
+     * 进度章节必须属于这个战役的剧本（校验第 5 条）。
+     *
+     * 批次 64 起把命中的章节行**返回**给调用方：结束场次要拿它的 `chapter_no` 抬战役当前章节
+     * （同一件事只查一次，别让调用方再查第二遍）。
+     */
+    private ChapterEntity requireChapterOfScenario(String chapterId, String scenarioId) {
         ChapterEntity chapter = chapterRepository.findById(chapterId)
                 .orElseThrow(() -> new BizException(ErrorCode.CHAPTER_NOT_FOUND, "进度章节不存在"));
         if (!scenarioId.equals(chapter.getScenarioId())) {
             throw new BizException(ErrorCode.CHAPTER_NOT_FOUND, "进度章节不属于这个战役所用的剧本");
+        }
+        return chapter;
+    }
+
+    /**
+     * 把战役的「当前进度章节」抬到 `chapterNo`：**取 `max(现值, 该章序号)`，只升不降**（契约 §64.2）。
+     *
+     * 为什么只升不降：进度是给玩家看的事实（"这个团打到第几章了"），它不该被一次结束场次或
+     * 一条过期请求倒回去。要往前推只能走 {@link #advanceCurrentChapter}，那个端点自己拒绝倒退（`40951`）。
+     *
+     * `chapterNo` 为空（数据被外力改坏）时不动——宁可保持现值，也不把进度写成一个不知道是什么的数。
+     */
+    private void raiseCurrentChapterTo(CampaignEntity campaign, Integer chapterNo) {
+        if (chapterNo == null) {
+            return;
+        }
+        int current = campaign.getCurrentChapterNo() == null ? 1 : campaign.getCurrentChapterNo();
+        if (chapterNo > current) {
+            campaign.setCurrentChapterNo(chapterNo);
         }
     }
 
@@ -840,7 +974,9 @@ public class CampaignService {
                     campaign.getPlayerLimit(), campaign.getSummary(),
                     activeMembers.getOrDefault(campaign.getCampaignId(), 0L),
                     sessions.size(), nextSessionAt(sessions),
-                    campaign.getCreatedAt(), campaign.getUpdatedAt()));
+                    campaign.getCreatedAt(), campaign.getUpdatedAt(),
+                    // 批次 64（契约 ②.5）：管理页的「推进章节」弹窗要真值，不能按"最新场次进度"自己推
+                    campaign.getCurrentChapterNo()));
         }
         return views;
     }

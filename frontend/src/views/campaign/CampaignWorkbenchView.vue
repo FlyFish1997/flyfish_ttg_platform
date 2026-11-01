@@ -13,6 +13,7 @@ import {
   skillApi
 } from '../../api/endpoints'
 import type {
+  BoardChapterView,
   CampaignActionView,
   CampaignBoardBuildingView,
   CampaignBoardCharacterView,
@@ -85,7 +86,7 @@ import type { PathStep } from './boardLogic'
  * ## 移动的两条出口（§54.7）
  *
  * - **战斗中**：`POST /api/battles/{id}/actions`（`MOVE`，`40948` / `40915` 由后端判）；
- * - **无战斗（探索站位）**：`PUT /api/characters/{id}/position`（`positionApi.place`，卡主才能动）。
+ * - **没有进行中的战斗时**：`PUT /api/characters/{id}/position`（`positionApi.place`，卡主才能动）。
  *
  * 可达格由前端 BFS（`boardLogic.reachableCells`）算，**只是高亮**：后端不新增可达性复核
  * （§54.13 末条），所以点一个没高亮的格子也不会被前端硬拦——真判定仍在后端。
@@ -119,6 +120,24 @@ const shopMode = computed(() => !isPlayerMode.value)
 const loading = ref(false)
 const errorText = ref('')
 const board = ref<CampaignBoardView | null>(null)
+
+/**
+ * **正在看的章节序号**（批次 64 / 契约 §64.2）。
+ *
+ * - `null` = 还没选过 → 第一次 `loadBoard` 不带 `chapterNo`，由后端给**当前进度章节**
+ *   （= 默认展示最新进度章的地图）；拿到响应后再把 `chapterNo` 记下来。
+ * - 之后每次刷新 / 切章都带上它，所以「刷新」不会把用户切过的章节丢掉、
+ *   也不会把整页 reload（那会丢选择）。
+ *
+ * ⚠️ 这里只存「用户想看哪章」，**可切换范围不在这里算**：`chapters[]` 由后端给
+ * （只有 1..当前进度章节），选未来的章后端回 `40952`。
+ */
+const selectedChapterNo = ref<number | null>(null)
+
+/** 正在看的是第几章（以**响应**为准，不用本地想当然的那个值）。 */
+const boardChapterNo = computed<number | null>(() => board.value?.chapterNo ?? null)
+/** 可切换的章节清单（后端已按 `chapterNo` 升序且只含 1..当前进度章节，前端不再二次过滤）。 */
+const boardChapters = computed<BoardChapterView[]>(() => board.value?.chapters ?? [])
 
 /** 行动流水（`GET /battles/{id}/actions`，§54.4；无战斗时为空）。 */
 const actions = ref<CampaignActionView[]>([])
@@ -206,6 +225,43 @@ const sayText = ref('')
 /** 站位弹窗（无战斗时的「站位」入口，复用批次 26 的 `PositionDialog`）。 */
 const positionVisible = ref(false)
 const positionTarget = ref<CampaignBoardCharacterView | null>(null)
+
+/**
+ * **换章落位**弹窗（批次 64 / 契约 §64.4，主持人专用）。
+ *
+ * 用户原话：「当角色需要从第 N 章地图切换到第 M 章地图站位时……可由主持人手动指定角色在
+ * 第 M 章地图的位置，指定完成后该角色回合结束」。所以这个入口是**主持人的搬运**，不是移动：
+ * 不扣体力、写一条 `TRANSFER_CHAPTER` + 一条 `END_TURN`，前置也由后端判
+ * （`40948` 没轮到 / `40950` 本回合已行动 / `40952` 该章没推进到 / `40000` 目标格不可用 / `40913` 该格有人）。
+ */
+const transferVisible = ref(false)
+/** 目标章节（默认 = 当前正在看的那章；契约不禁止换到同一章，所以不做排除）。 */
+const transferChapterNo = ref<number | null>(null)
+/** 行列按**现有「站位」面板的坐标口径**：0 起，第 0 行 / 第 0 列是左上角（见 `PositionDialog` 的 `40003` 文案）。 */
+const transferRowNo = ref(0)
+const transferColNo = ref(0)
+const transferActing = ref(false)
+const transferError = ref('')
+
+/** 要换章的角色 = **当前行动者**（用户口径「此时必须是该角色的回合」）。 */
+const transferActor = computed<CampaignBoardCharacterView | null>(() => campaignActor.value)
+
+/** 「换章落位」按钮能不能点；`''` = 能点，否则是**不能点的原因**（显示在按钮旁边，不做无声禁用）。 */
+const transferBlockedReason = computed(() => {
+  if (!shopMode.value) {
+    return '只有店家 / 管理员能换章落位'
+  }
+  if (!board.value) {
+    return '桌面还没加载出来'
+  }
+  if (!campaignActor.value) {
+    return '当前没有可行动的角色（先结算先手 / 等回合推进到自己人）'
+  }
+  return ''
+})
+
+/** 目标章节下限兜底：一个可选章节都没有时（老后端）也不崩。 */
+const transferChapterOptions = computed<BoardChapterView[]>(() => boardChapters.value)
 
 /** 玩家侧「我的卡」列表（店家模式下不用）。 */
 const myCards = ref<CampaignCharacterView[] | null>(null)
@@ -366,10 +422,10 @@ const currentPosition = computed<{ rowNo: number | null; colNo: number | null }>
 }))
 
 /**
- * **探索模式**（无战斗）下「可以动的那个角色」：我名下、在用、且在图上已放位的第一张卡。
+ * **没有进行中的战斗时**「可以动的那个角色」：我名下、在用、且在图上已放位的第一张卡。
  *
  * 为什么限定「已放位」：`PUT .../position` 从"没位置"到"有位置"是**放位**（也合法），
- * 但探索模式的**移动高亮**需要起点；没有起点就算不出可达格。第一张卡放上去之后就自然有起点了。
+ * 但**移动高亮**需要起点；没有起点就算不出可达格。第一张卡放上去之后就自然有起点了。
  */
 const exploreActor = computed<CampaignBoardCharacterView | null>(() => {
   const candidates = characters.value.filter(
@@ -378,12 +434,12 @@ const exploreActor = computed<CampaignBoardCharacterView | null>(() => {
   return candidates[0] ?? null
 })
 
-/** 移动的**行动者**（战斗内 = 当前行动者；无战斗 = 我的站位角色，MOVE 仍走探索站位）。 */
+/** 移动的**行动者**（战斗内 = 当前行动者；没有进行中的战斗 = 我名下的站位角色，MOVE 仍走「站位」的写口）。 */
 const moverCharacter = computed<CampaignBoardCharacterView | null>(() =>
   battle.value ? currentCharacter.value : exploreActor.value
 )
 
-/** 移动的起点（战斗内以参战者块为准；探索模式以角色块为准）。 */
+/** 移动的起点（战斗内以参战者块为准；没有进行中的战斗以角色块为准）。 */
 const moverPosition = computed<{ rowNo: number | null; colNo: number | null }>(() => {
   if (battle.value) {
     return currentPosition.value
@@ -432,17 +488,22 @@ const canOperateActor = computed(() => {
 /**
  * 面板**不可用**的原因（一句话，显示在面板顶部的 info 条里）。空串 = 可用。
  *
- * 注意这里只放"挡住操作的原因"：探索站位模式的说明走 {@link exploreHint}，
+ * 注意这里只放"挡住操作的原因"：没有战斗时的说明走 {@link exploreHint}，
  * 否则「可用」与「被挡住」两种状态会在同一条 info 条里混着显示。
  */
 const panelBlockedReason = computed(() => {
   const b = battle.value
   if (!b) {
-    // 探索站位：移动走 `PUT .../position`（卡主写口），需要"我的卡已在图上"才有起点
-    return exploreActor.value ? '' : '探索站位模式：你在本战役没有「已放位」的角色卡，先把卡放到图上（「站位」）才能移动。'
+    // 没有进行中的战斗：移动走 `PUT .../position`（卡主写口），需要"我的卡已在这张图上"才有起点。
+    // 批次 64 起桌面能切章，所以这句只说「这张图」（角色可能站在别的章地图上）。
+    return exploreActor.value
+      ? ''
+      : '你在这张图上没有「已放位」的角色卡：点「站位」把卡放到这张图上，或让主持人用「换章落位」把角色换过来。'
   }
   if (b.status !== 'ONGOING') {
-    return '这场战斗已经结束，桌面只读。'
+    // 用「只能查看」而不是「桌面只读」：2026-11-01 用户明确否掉了"只读"这个自造说法（契约 §64.1），
+    // 这里陈述实际行为——战斗结束后点格子 / 面板按钮都不发请求，只能看。
+    return '这场战斗已经结束：桌面只能查看，不能再发行动。'
   }
   if (!currentParticipant.value) {
     if (initiativeUnresolved.value) {
@@ -468,9 +529,18 @@ const panelBlockedReason = computed(() => {
   return ''
 })
 
-/** 探索站位模式的一句话说明（**可用**时也给，免得让人以为面板坏了）。 */
+/**
+ * 「没有进行中的战斗」时的一句话说明。
+ *
+ * ⚠️ 2026-11-01 用户纠错：原来这里写的是「**探索站位模式**：桌面只读展示…」——
+ * **"探索站位模式"这个词和"桌面只读"这个说法都是本组件自己造的，没有任何用户口径依据**；
+ * 而且"只读"是错的（点格子就会走 `PUT /characters/{id}/position` 真的移动）。
+ * 现在只陈述**实际会发生什么**，不再给状态起名字。
+ */
 const exploreHint = computed(() =>
-  battle.value ? '' : '探索站位模式：桌面只读展示，移动走「站位」面板（写接口与批次 8 的判定不变）；绿色可达格按我名下的角色算。'
+  battle.value
+    ? ''
+    : '这个战役当前没有进行中的战斗：点地面格子可移动你名下的角色（写口仍是「站位」的判定）；绿色是可达格。'
 )
 
 /**
@@ -490,8 +560,8 @@ const canHostForCurrent = computed(() => {
  * 面板整体是否可用。
  *
  * - **有战斗**：进行中 + 有当前行动者 + 我能操作它（严格回合，§54.3 / §55.4）；
- * - **无战斗（探索站位）**：只要我名下有在图上、在用的角色卡就能移动（`PUT .../position` 是卡主写口）；
- *   物品 / 技能 / 对话**在探索模式下不给**——它们都是战斗内行动类型（§54.6 的 `SAY` 算一次
+ * - **没有进行中的战斗时**：只要我名下有在图上、在用的角色卡就能移动（`PUT .../position` 是卡主写口）；
+ *   物品 / 技能 / 对话**在没有进行中的战斗时不给**——它们都是战斗内行动类型（§54.6 的 `SAY` 算一次
  *   战斗行动；战斗外的物品 / 技能有另一组端点，不在本页口径内）。
  *
  * ⚠️ **代打例外**（§55.5）：店家对**玩家的卡**没有直接操作权（§55.4），但**显式声明代打后**
@@ -623,7 +693,7 @@ const occupiedKeys = computed(() => {
  * 可达格：只有**正在移动模式**、有行动者、位置与体力都拿到时才算。
  *
  * 体力读的是 `GET /characters/{id}/position?mapId=`（`PositionView.staminaPoint`）：
- * 战斗内与探索都是**同一条位置行、同一列体力**（§54.7 没给战斗内体力另一套算法），
+ * 战斗内与战斗外都是**同一条位置行、同一列体力**（§54.7 没给战斗内体力另一套算法），
  * 所以两处共用一个输入——两套口径就是两个真源。
  */
 const reachable = computed(() => {
@@ -1036,6 +1106,17 @@ watch(
   }
 )
 
+/**
+ * **内部流水类型**的界面文案（批次 64）。
+ *
+ * 为什么放在前端、不进字典：`TRANSFER_CHAPTER` 是「主持人换章落位」这条链路的**内部流水标记**，
+ * 它不是可配置的业务码值（不进 `BattleActionTypes.ALL`、通用动作端点也不接受它），
+ * 放进字典反而会让「字典里有 = 能当动作发」这个误解成真。这里只解决**别给用户看英文**。
+ */
+const INTERNAL_ACTION_LABELS: Record<string, string> = {
+  TRANSFER_CHAPTER: '换章落位'
+}
+
 /** 行动流水行（名字 / 类型 / 内容都拼好，模板里不再判空）。 */
 const actionRows = computed(() =>
   actions.value
@@ -1046,6 +1127,7 @@ const actionRows = computed(() =>
       typeLabel:
         dict.label('CAMPAIGN_ACTION_TYPE', action.actionType) ||
         dict.label('BATTLE_ACTION_TYPE', action.actionType) ||
+        INTERNAL_ACTION_LABELS[action.actionType] ||
         action.actionType,
       actorLabel: campaignCharacterName(action.actorCampaignCharacterId),
       targetLabel: action.targetCampaignCharacterId
@@ -1177,6 +1259,9 @@ function hintOf(code: number): string {
       return '还没轮到这个角色行动（严格回合：按先手顺序轮流，每人每回合 1 次行动）'
     case 40949:
       return '目标超出距离（物品使用距离 / 技能释放距离 / 武器攻击距离；切比雪夫距离口径，可对自己使用）'
+    // 批次 64（契约 §64.6）：旧的「站位」写口只允许**同图移动**，跨图换位必须走主持人「换章落位」
+    case 40953:
+      return '跨章节换位请用主持人的「换章落位」（会消耗该角色本回合）'
     case 40909:
     case 40910:
     case 40911:
@@ -1198,6 +1283,14 @@ function errText(e: unknown): string {
 
 let boardSeq = 0
 
+/**
+ * 读桌面聚合（批次 64 起可指定**看哪一章**）。
+ *
+ * 参数口径：**默认用 {@link selectedChapterNo}**（刷新 / 行动后重拉都走这条）；
+ * `selectedChapterNo` 为 `null`（首次进页面）时不带 `chapterNo`，让后端给当前进度章节。
+ * 响应回来后把**服务端认定的** `chapterNo` 写回 `selectedChapterNo`——这样「刷新」和
+ * 「行动后重拉」都盯着同一章，不会因为本地记的值和真值不一致而跳章。
+ */
 async function loadBoard(): Promise<void> {
   const id = campaignId.value
   if (!id) {
@@ -1206,11 +1299,13 @@ async function loadBoard(): Promise<void> {
   const seq = ++boardSeq
   loading.value = true
   try {
-    const data = await campaignApi.board(id)
+    const data = await campaignApi.board(id, selectedChapterNo.value)
     if (seq !== boardSeq) {
       return
     }
     board.value = data
+    // 以响应为准同步「正在看第几章」：要么是首次（本地还空），要么服务端把范围收窄了
+    selectedChapterNo.value = data.chapterNo ?? null
     errorText.value = ''
   } catch (e) {
     if (seq !== boardSeq) {
@@ -1226,6 +1321,24 @@ async function loadBoard(): Promise<void> {
   // 批次 59：board 一到位就预载行动者持有物品——「攻击」按钮的可用性取决于
   // 「已装备武器的 attackRange」，不能等用户先点开物品 / 攻击模式才去读武器。
   await Promise.all([refreshStamina(), loadActions(), loadActorItems()])
+}
+
+/**
+ * 桌面头部「章节」下拉：选项文案 = `第 N 章 · 章节名`，无图的章补 `（暂无地图）`。
+ *
+ * 为什么无图的章也要列出来（而不是禁用）：契约 §64.2 明确「无图的章仍可切，只是桌面为空」，
+ * 切过去显示「这一章还没有地图」空态**不是错误**——主持人正是要能确认"下一章还没画图"。
+ */
+function chapterOptionLabel(chapter: BoardChapterView): string {
+  return `第 ${chapter.chapterNo} 章 · ${chapter.chapterName}${chapter.hasMap ? '' : '（暂无地图）'}`
+}
+
+/** 切章：改选择 → 带新 `chapterNo` 重新拉 `/board`（画布 / 行动记录 / 体力一起重读）。 */
+function onChapterChange(): void {
+  // 换章 = 换地图：上一章的移动预览（路径 / 可达格 / 确认条）必须清掉，否则会被画到新图上
+  resetPanel()
+  clearHint()
+  void loadBoard()
 }
 
 /**
@@ -1564,7 +1677,7 @@ const actorCampaignCharacterId = computed(() => {
 
 /**
  * 移动模式点目标格（批次 55 / 契约 §59.1 第 4 条）：**先算最短路径 → 画布高亮 → 面板内二次确认**；
- * 确认后才发请求（战斗内 `POST /campaigns/{id}/actions`，探索模式 `PUT /characters/{id}/position`）。
+ * 确认后才发请求（战斗内 `POST /campaigns/{id}/actions`，没有进行中的战斗时 `PUT /characters/{id}/position`）。
  *
  * 三条纪律：
  * 1. **体力门槛与可达格同一口径**：体力 ≤ 0 时不能移动（契约没有「免费移动」）；路径消耗 > 剩余体力
@@ -1657,7 +1770,7 @@ async function confirmPendingMove(): Promise<void> {
         `已移动到 (${action.toRowNo}, ${action.toColNo})` +
         (action.staminaCost === null ? '' : `，消耗体力 ${action.staminaCost}`)
     } else {
-      // **探索站位**：`PUT /characters/{id}/position`（卡主写口；判定全在后端，本批规则不变）
+      // **没有进行中的战斗**：`PUT /characters/{id}/position`（卡主写口；判定全在后端）
       const char = exploreActor.value
       if (!char) {
         return
@@ -2160,7 +2273,7 @@ function openPosition(char: CampaignBoardCharacterView): void {
   positionVisible.value = true
 }
 
-/** 探索模式下默认打开我的第一张卡站位（没有自己的卡就不给开）。 */
+/** 没有进行中的战斗时默认打开我的第一张卡站位（没有自己的卡就不给开）。 */
 function openMyPosition(): void {
   const char = board.value?.characters.find((c) => mine(c)) ?? null
   if (!char) {
@@ -2169,6 +2282,103 @@ function openMyPosition(): void {
   }
   openPosition(char)
 }
+
+/**
+ * 换章落位错误码 → 可读中文（契约 §64.6）。
+ *
+ * 只覆盖这个动作自己的码：`40948` / `40950` / `40952` / `40000` / `40913`，以及权限 / 状态两类。
+ * `40905` 按它**真实含义**写（`PLACEMENT_OVERLAPS`，落位与已有建筑重叠）——2026-11-01 Lead 裁决：
+ * 战役终态走的是 `40902`，不占用 `40905`。
+ */
+function transferHintOf(code: number): string {
+  switch (code) {
+    case 40000:
+      return '目标格不可用（格子不存在 / 不可通行 / 被建筑占位 / 目标章节还没有地图）'
+    case 40300:
+      return '只有店家（或管理员）能用换章落位'
+    case 40302:
+      return '只能主持自己的战役'
+    case 40902:
+      return '当前状态不允许这个操作（战役可能已结束）'
+    case 40905:
+      return '落位与已有建筑重叠'
+    case 40913:
+      return '这一格已经有别的角色了'
+    case 40948:
+      return '还没轮到这个角色行动（换章落位必须在该角色的回合内）'
+    case 40950:
+      return '该角色本回合已经执行过行动，不能再换章'
+    case 40952:
+      return '该章节还没推进到，不能把角色换过去'
+    case 40953:
+      return '跨章节换位必须用「换章落位」（会消耗该角色本回合）'
+    default:
+      return ''
+  }
+}
+
+/** 换章落位失败文案（后端 message + 错误码 + 上面的中文解释）。 */
+function transferErrText(e: unknown): string {
+  if (e instanceof ApiError) {
+    const hint = transferHintOf(e.code)
+    return `${e.message}（错误码 ${e.code}）${hint ? '，' + hint : ''}`
+  }
+  return e instanceof Error ? e.message : '换章落位失败，请稍后再试'
+}
+
+/** 打开「换章落位」弹窗：角色固定为当前行动者、目标章默认当前在看的那章、坐标默认 0/0。 */
+function openTransfer(): void {
+  if (transferBlockedReason.value) {
+    ElMessage.warning(transferBlockedReason.value)
+    return
+  }
+  transferChapterNo.value = boardChapterNo.value ?? boardChapters.value[0]?.chapterNo ?? null
+  transferRowNo.value = 0
+  transferColNo.value = 0
+  transferError.value = ''
+  transferVisible.value = true
+}
+
+/**
+ * 提交换章落位：`POST /campaigns/{id}/actions/transfer-chapter`。
+ *
+ * 成功后按用户口径给回执「已把 X 换到第 N 章 (r,c)，该角色本回合结束」，然后重拉
+ * `/board`（`loadBoard` 内部会一并重拉行动记录）——真值必须从服务端回来，不在前端拼。
+ */
+async function submitTransfer(): Promise<void> {
+  const actor = transferActor.value
+  if (!actor) {
+    transferError.value = transferBlockedReason.value || '当前没有可行动的角色'
+    return
+  }
+  if (transferChapterNo.value === null) {
+    transferError.value = '请选择目标章节'
+    return
+  }
+  transferActing.value = true
+  transferError.value = ''
+  try {
+    const result = await campaignApi.transferChapter(campaignId.value, {
+      actorCampaignCharacterId: actor.campaignCharacterId,
+      chapterNo: transferChapterNo.value,
+      rowNo: transferRowNo.value,
+      colNo: transferColNo.value
+    })
+    // 回执文案按用户口径逐字给：「已把 X 换到第 N 章 (r,c)，该角色本回合结束」
+    ElMessage.success(
+      `已把 ${actor.characterName ?? actor.campaignCharacterId} 换到第 ${result.chapterNo} 章 ` +
+        `(${result.rowNo}, ${result.colNo})，该角色本回合结束`
+    )
+    transferVisible.value = false
+    // 真值必须从服务端回来：桌面（含章节清单 / 回合条 / 行动记录）整体重拉
+    await loadBoard()
+  } catch (e) {
+    transferError.value = transferErrText(e)
+  } finally {
+    transferActing.value = false
+  }
+}
+
 
 // ---------- 玩家侧「我的卡」（决定玩家模式下能操作谁） ----------
 
@@ -2212,6 +2422,8 @@ watch(
     selectedWeaponItemId.value = ''
     weaponSelectionTouched.value = false
     itemsOwnerCampaignCharacterId.value = ''
+    // 批次 64：换战役 = 重新落到「最新进度章节」，别把上一场战役选过的章号带过来
+    selectedChapterNo.value = null
     void loadBoard()
     void loadMyCards()
   },
@@ -2240,7 +2452,8 @@ watch(
 
 const actionLogEmptyText = computed(() => {
   if (!battle.value) {
-    return '探索模式没有行动流水：行动记录只在战斗里产生。'
+    // 陈述实际行为，不给状态起名字（批次 64 / 契约 ①：用户否决了自造术语）
+    return '还没有行动记录：战斗内行动与「结束回合」都会记在这里。'
   }
   if (actionsError.value) {
     return actionsError.value
@@ -2250,7 +2463,16 @@ const actionLogEmptyText = computed(() => {
 </script>
 
 <template>
-  <div class="workbench" data-testid="campaign-workbench" v-loading="loading">
+  <!--
+    根节点也带 `data-chapter-no`（批次 64）：无图分支渲染的是空态卡片、没有画布，
+    冒烟需要一个**恒在**的读点；有画布时画布卡片另有同一个属性（口径一致）。
+  -->
+  <div
+    class="workbench"
+    data-testid="campaign-workbench"
+    :data-chapter-no="boardChapterNo ?? ''"
+    v-loading="loading"
+  >
     <!-- ---------------- 顶部条：战役名 / 状态 / 回合 / 轮到谁 ---------------- -->
     <el-card class="head-card">
       <template #header>
@@ -2266,6 +2488,28 @@ const actionLogEmptyText = computed(() => {
             <el-text v-else-if="board" size="small" type="info">（还没有进度章节）</el-text>
           </div>
           <div class="head-actions">
+            <!--
+              批次 64（契约 §64.2）：章节切换器。
+              选项**只来自响应的 `chapters[]`**（后端已限定 1..当前进度章节），前端不再自己算范围。
+              切换 = 带新 `chapterNo` 重新拉 `/board`（3D / 2D / 无图三种渲染分支共用同一份数据）。
+            -->
+            <div v-if="board && boardChapters.length > 0" class="chapter-picker">
+              <el-text size="small" type="info">章节</el-text>
+              <el-select
+                v-model="selectedChapterNo"
+                class="chapter-select"
+                placeholder="选择章节"
+                data-testid="board-chapter-select"
+                @change="onChapterChange"
+              >
+                <el-option
+                  v-for="ch in boardChapters"
+                  :key="ch.chapterNo"
+                  :label="chapterOptionLabel(ch)"
+                  :value="ch.chapterNo"
+                />
+              </el-select>
+            </div>
             <el-button :loading="loading" data-testid="board-refresh" @click="loadBoard">刷新</el-button>
             <template v-if="shopMode">
               <el-button data-testid="enter-campaign-manage" @click="router.push(`/campaigns/${campaignId}/manage`)">
@@ -2323,14 +2567,19 @@ const actionLogEmptyText = computed(() => {
       />
     </el-card>
 
-    <!-- ---------------- 无地图空态（§54.10：mapId = null） ---------------- -->
-    <el-card v-if="board && !hasMap" data-testid="board-no-map">
-      <el-empty description="这一节还没有地图">
+    <!--
+      ---------------- 无地图空态（§54.10 / 批次 64 契约 §64.2） ----------------
+      「这一章还没有地图」**不是错误**：章节清单里无图的章照样能切过来（主持人要能确认
+      "下一章还没画图"），所以这里给空态而**不是**报错条、也不是白屏。
+      `data-chapter-no` 与画布同一口径，冒烟在**无图分支**也能断言"切到的是哪一章"。
+    -->
+    <el-card v-if="board && !hasMap" data-testid="board-no-map" :data-chapter-no="boardChapterNo ?? ''">
+      <el-empty description="这一章还没有地图">
         <template #description>
           <div>
-            <div data-testid="board-no-map-text">这一节还没有地图</div>
+            <div data-testid="board-chapter-empty">这一章还没有地图</div>
             <el-text size="small" type="info">
-              最新进度章节下还没有地图，所以没有桌面可画。先到「地图」页给这一章建一张图，再回来。
+              这一章还没有建地图，所以没有桌面可画。先到「地图」页给这一章建一张图，再回来。
             </el-text>
           </div>
         </template>
@@ -2345,6 +2594,28 @@ const actionLogEmptyText = computed(() => {
       只对店家 / 管理员出现（战斗写接口店家专属）。
     -->
     <el-card v-if="board && shopMode" class="panel-card" data-testid="board-host-card">
+      <!--
+        批次 64（契约 §64.4）：主持人「换章落位」入口。
+        为什么放在主持区而不是画布下：这是**主持人的搬运**（要消耗该角色本回合），
+        与「站位」面板（卡主写口、不消耗回合）是两条不同出口。
+      -->
+      <div class="host-tools">
+        <el-button
+          type="warning"
+          plain
+          :disabled="!!transferBlockedReason"
+          data-testid="board-transfer-chapter"
+          @click="openTransfer"
+        >
+          换章落位
+        </el-button>
+        <el-text v-if="transferBlockedReason" size="small" type="info" data-testid="board-transfer-chapter-blocked">
+          {{ transferBlockedReason }}
+        </el-text>
+        <el-text v-else size="small" type="info">
+          把当前行动者换到另一章地图的指定格（会结束该角色本回合；不扣体力）
+        </el-text>
+      </div>
       <el-tabs data-testid="board-host-tabs">
         <el-tab-pane label="主持" name="host">
           <CampaignBattleHostPanel :campaign-id="campaignId" @changed="loadBoard" />
@@ -2354,7 +2625,11 @@ const actionLogEmptyText = computed(() => {
 
     <!-- ---------------- 中间画布 + 右侧行动面板 ---------------- -->
     <div v-if="board && hasMap" class="board-grid">
-      <el-card class="canvas-card">
+      <!--
+        画布卡片带 `data-chapter-no`：批次 64 冒烟用它断言"切章真的切了"。
+        3D / 2D 两个渲染器内部也各自在 `<canvas>` 上公布同一个属性（冒烟选哪个渲染器都能读）。
+      -->
+      <el-card class="canvas-card" data-testid="board-canvas-card" :data-chapter-no="boardChapterNo ?? ''">
         <template #header>
           <div class="card-head">
             <span>{{ board.mapName ?? '地图' }}</span>
@@ -2372,6 +2647,7 @@ const actionLogEmptyText = computed(() => {
           ref="board3dRef"
           :row-count="rowCount"
           :col-count="colCount"
+          :chapter-no="boardChapterNo"
           :cells="canvasCells"
           :buildings="canvasBuildings"
           :tokens="tokens"
@@ -2388,6 +2664,7 @@ const actionLogEmptyText = computed(() => {
           ref="board2dRef"
           :row-count="rowCount"
           :col-count="colCount"
+          :chapter-no="boardChapterNo"
           :cells="canvasCells"
           :buildings="canvasBuildings"
           :tokens="tokens"
@@ -2407,7 +2684,9 @@ const actionLogEmptyText = computed(() => {
 
         <div v-if="!battle" class="explore-bar">
           <el-button type="primary" data-testid="board-open-position" @click="openMyPosition">站位</el-button>
-          <el-text size="small" type="info">无战斗时桌面只读；点「站位」打开定位面板放位 / 移动。</el-text>
+          <el-text size="small" type="info">
+            没有进行中的战斗：点地面格子可移动你名下的角色；点「站位」打开定位面板放位 / 移动。
+          </el-text>
         </div>
       </el-card>
 
@@ -2872,6 +3151,74 @@ const actionLogEmptyText = computed(() => {
     />
 
     <!--
+      批次 64（契约 §64.4）：「换章落位」弹窗。
+      角色固定为**当前行动者**（只读展示，不做选择——用户口径就是"该角色的回合才能换"）；
+      坐标口径与「站位」面板完全一致：**0 起**的 `rowNo` / `colNo`（见 `PositionDialog` 的 `40003` 文案），
+      这里不另造一套 1 起坐标，否则同一张图会出现两套编号。
+    -->
+    <el-dialog
+      v-model="transferVisible"
+      title="换章落位（会结束该角色本回合）"
+      width="520px"
+      data-testid="board-transfer-dialog"
+    >
+      <el-alert
+        v-if="transferError"
+        :title="transferError"
+        type="error"
+        :closable="false"
+        class="alert"
+        data-testid="board-transfer-error"
+      />
+      <el-form label-width="110px">
+        <el-form-item label="角色">
+          <el-text data-testid="board-transfer-actor">
+            {{ transferActor?.characterName ?? '—' }}
+          </el-text>
+          <el-text size="small" type="info" class="inline-note">当前行动者（本回合结束）</el-text>
+        </el-form-item>
+        <el-form-item label="目标章节">
+          <el-select
+            v-model="transferChapterNo"
+            class="transfer-select"
+            placeholder="选择章节"
+            data-testid="board-transfer-chapter-select"
+          >
+            <el-option
+              v-for="ch in transferChapterOptions"
+              :key="ch.chapterNo"
+              :label="chapterOptionLabel(ch)"
+              :value="ch.chapterNo"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="第几行">
+          <el-input-number v-model="transferRowNo" :min="0" :step="1" data-testid="board-transfer-row" />
+          <el-text size="small" type="info" class="inline-note">从 0 开始（与「站位」面板同一口径）</el-text>
+        </el-form-item>
+        <el-form-item label="第几列">
+          <el-input-number v-model="transferColNo" :min="0" :step="1" data-testid="board-transfer-col" />
+          <el-text size="small" type="info" class="inline-note">从 0 开始</el-text>
+        </el-form-item>
+      </el-form>
+      <el-text size="small" type="info">
+        换章落位是主持人的搬运：不扣体力，但会写一条换章记录并「结束该角色本回合」。
+        前置由后端判定（没轮到 / 本回合已行动 / 该章没推进到 / 目标格不可用 / 该格已有人）。
+      </el-text>
+      <template #footer>
+        <el-button data-testid="board-transfer-cancel" @click="transferVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="transferActing"
+          data-testid="board-transfer-submit"
+          @click="submitTransfer"
+        >
+          确认换章
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!--
       批次 55 / 待办 D80：右键菜单（自定义浮层）。
       3D 与 2D 画布发同一种载荷（BoardContextTarget），命中优先级：棋子 → 建筑格 → 普通格子。
     -->
@@ -2942,6 +3289,30 @@ const actionLogEmptyText = computed(() => {
   display: inline-flex;
   gap: 8px;
   flex-wrap: wrap;
+  align-items: center;
+}
+/* 章节切换器（批次 64 / 契约 §64.2）：窄屏也不折成两行，下拉跟着文字走 */
+.chapter-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.chapter-select {
+  width: 220px;
+}
+/* 「主持」区里的换章落位入口（按钮 + 原因说明） */
+.host-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.transfer-select {
+  width: 260px;
+}
+.inline-note {
+  margin-left: 10px;
 }
 .turn-bar {
   display: flex;

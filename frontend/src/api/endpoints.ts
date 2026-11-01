@@ -729,8 +729,46 @@ export const campaignApi = {
    * 权限（§54.4）：**战役店家 / 在团玩家**可见；其它人按既有可见性 `40411` / `40302`。
    * 一条纪律：**派生字段由服务端拼好**，前端不要再调 `maps/{id}/cells`、`characters` 这些
    * 去自己 join（那会把一个请求变成 N 个，且两处口径容易分叉）。
+   *
+   * 批次 64（契约 §64.2）：`chapterNo` **可选**——不传 = 当前进度章节（默认最新进度章）；
+   * 传了就只看那一章（合法范围 `1..currentChapterNo`，越界 / 未来章节由后端回 `40952`）。
+   * 响应末尾带 `chapterNo`（实际看的是第几章）与 `chapters[]`（可切换清单）。
    */
-  board: (campaignId: string) => http.get<CampaignBoardView>(`/api/campaigns/${campaignId}/board`),
+  board: (campaignId: string, chapterNo?: number | null) =>
+    http.get<CampaignBoardView>(
+      `/api/campaigns/${campaignId}/board${chapterNo === undefined || chapterNo === null ? '' : `?chapterNo=${chapterNo}`}`
+    ),
+
+  /**
+   * **主持人推进章节**（批次 64 / 契约 §64.3）：`PUT /api/campaigns/{id}/current-chapter`。
+   *
+   * 不结束场次也能把进度往前推；**只能往前**（反了 `40951`，相等幂等成功）。
+   * 权限只有本战役店家 / 管理员（`40302` / `40300`），战役必须 `ONGOING`。
+   */
+  putCurrentChapter: (campaignId: string, chapterNo: number) =>
+    http.put<{ campaignId: string; currentChapterNo: number }>(
+      `/api/campaigns/${campaignId}/current-chapter`,
+      { chapterNo }
+    ),
+
+  /**
+   * **主持人换章落位**（批次 64 / 契约 §64.4）：`POST /api/campaigns/{id}/actions/transfer-chapter`。
+   *
+   * 把一个角色从别的地图搬到目标章节地图的指定格，并**写一条 `END_TURN`**（该角色本回合结束）。
+   * 前置：是它的回合、本回合没执行过别的行动、目标章已推进到、目标格可通行且没人。
+   */
+  transferChapter: (
+    campaignId: string,
+    body: { actorCampaignCharacterId: string; chapterNo: number; rowNo: number; colNo: number }
+  ) =>
+    http.post<{
+      campaignCharacterId: string
+      chapterNo: number
+      rowNo: number
+      colNo: number
+      roundNo: number | null
+      nextActorCampaignCharacterId: string | null
+    }>(`/api/campaigns/${campaignId}/actions/transfer-chapter`, body),
 
   /** **不允许换剧本**（会让已有场次的进度章节悬空）。 */
   update: (
