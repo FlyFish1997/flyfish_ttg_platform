@@ -325,6 +325,17 @@ const colCount = computed(() => board.value?.colCount ?? 0)
 const hasMap = computed(() => !!mapId.value && rowCount.value > 0 && colCount.value > 0)
 const characters = computed(() => board.value?.characters ?? [])
 
+/**
+ * **当前这张图上有位置的**角色（批次 64）。
+ *
+ * `/board` 的 `characters[]` 返回的是「本战役全部在用的卡」，每张卡各自带 `rowNo / colNo`
+ * （不在当前图上是 `null`）。用户口径是「角色在 N 章图上就不在 M 章图上」，
+ * 所以「图上几个角色」必须按 `rowNo !== null` 数，不能拿 `characters.length` 当图上人数。
+ */
+const charactersOnMap = computed(() =>
+  characters.value.filter((c) => c.rowNo !== null && c.colNo !== null)
+)
+
 function mine(char: { ownerUserId: string | null }): boolean {
   return !!char.ownerUserId && char.ownerUserId === myUserId.value
 }
@@ -2636,7 +2647,12 @@ const actionLogEmptyText = computed(() => {
             <el-text size="small" type="info">
               {{ dict.label('MAP_TYPE', board.mapType) || board.mapType || '' }}
               · {{ rowCount }} × {{ colCount }}
-              · {{ characters.length }} 个角色
+              <!--
+                批次 64：这里数的是**在当前这张图上**的角色，不是「本战役的角色总数」。
+                用户口径「角色在 N 章图上就不在 M 章图上」——若按总数显示，切到第二章会看到
+                「3 个角色」却一个棋子都没有，等于用文案否掉了规则。
+              -->
+              · 图上 {{ charactersOnMap.length }} / 共 {{ characters.length }} 个角色
             </el-text>
           </div>
         </template>
