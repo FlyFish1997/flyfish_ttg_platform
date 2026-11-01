@@ -4,10 +4,19 @@
   用法：
     .\start.ps1                    # 起后端，控制台/库都用开发默认值
     .\start.ps1 -WithFrontend      # 同时在后台起前端（一条命令就能用界面）
-    .\start.ps1 -Demo              # 额外造一套演示数据（店家 demo_shop / 玩家 demo_player，密码 Demo12345）
-    .\start.ps1 -Reset             # 先删掉开发库再起（改过表结构后必须这么做）
+    .\start.ps1 -Demo              # 额外造演示数据 + **验收数据**（见下）
+    .\start.ps1 -Reset             # 先删掉开发库再起（改过表结构后必须这么做；执行前会先做端口预检）
     .\start.ps1 -Demo -Reset -WithFrontend
     .\start.ps1 -Demo -Port 9090
+
+  -Demo 会造两套数据，账号密码都是 Demo12345：
+    ① 演示数据：店家 demo_shop / 玩家 demo_player（「迷雾灯塔·在途团」等，冒烟判据依赖它）
+    ② **验收数据**（批次 63，名字都以「验收·」开头，专门给用户手测）：
+       - 店家 demo_shop、玩家 demo_player + **demo_player2**
+       - 剧本「验收·三章剧本」（3 章）/ 书架「验收·书架」/ 每章一张地图
+       - 战役「验收·三章战役」：**1 个 NPC + 2 个玩家** 三张卡（**都是 5 级**，
+         物品 / 装备 / 天赋 / 技能 / 属性**各不相同**）
+       - 进度 = **第一章末尾**；**第二章地图已建好**（可进入，不预站人）
 
   不加 -WithFrontend 时只起后端（行为与以前完全一致）；
   加 -WithFrontend 时前端用 Start-Process 在后台起，日志落 .probe/frontend-dev.out.log /

@@ -684,12 +684,29 @@ async function zeroAttrRaceName(pageRef) {
 async function pickFirstOrNamedOption(target, selectLocator, preferredText, label) {
   const ownDropdown = await openSelectOwnDropdown(target, selectLocator)
   await ownDropdown.waitFor({ state: 'visible', timeout: 15000 })
-  const options = await ownDropdown.getByRole('option').allInnerTexts()
-  const texts = options.map((t) => t.trim()).filter((t) => t !== '')
+  const options = ownDropdown.getByRole('option')
+  const texts = (await options.allInnerTexts()).map((t) => t.trim()).filter((t) => t !== '')
   must(texts.length > 0, `${label ?? '下拉'} 里一个可选项都没有（先确认定义接口有数据）`)
   const chosen = preferredText && texts.includes(preferredText) ? preferredText : texts[0]
-  await pickDropdownItemByText(target, chosen, ownDropdown)
-  await selectLocator.press('Escape')
+  /**
+   * ⚠️ 必须按**文本完全相等**点，不能用 `getByRole('option', { name })`：
+   * Playwright 的 `name` 默认是**子串**匹配（`exact: false`）。批次 63 之后出现过真实事故：
+   * 想选 `冒烟种族-<RUN>`，却命中了 `批次39冒烟种族-<RUN>`（前者是后者的子串），
+   * 那个种族的种族值合计 3 → 建卡时「已分配 7 点 · 必须正好 10 点」直接报错。
+   */
+  const count = await options.count()
+  for (let i = 0; i < count; i++) {
+    if ((await options.nth(i).innerText()).trim() === chosen) {
+      try {
+        await options.nth(i).click({ timeout: 5000 })
+      } catch {
+        await options.nth(i).click({ force: true })
+      }
+      await selectLocator.press('Escape')
+      return
+    }
+  }
+  throw new Error(`下拉里没有与「${chosen}」**完全相等**的选项，实际：${JSON.stringify(texts.slice(0, 20))}`)
 }
 
 /**
@@ -906,7 +923,18 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
   // 这是 `el-select`：placeholder 是 DOM 文案（`<span class="el-select__placeholder">`）而**不是**
   // `input[placeholder]`，所以 `getByPlaceholder()` 一个也匹配不到（实测）；直接打它的搜索输入框。
   await addDialog.locator('input.el-select__input').fill(PLAYER_USER)
-  const playerOption = page.locator('.el-select-dropdown__item').filter({ hasText: PLAYER_USER }).first()
+  // ⚠️ 选项文本实测是 `${昵称} · ${登录名}${用户ID}`——**登录名与 userId 直接相连、没有分隔符**
+  // （`textContent` 实测：`演示玩家 · demo_player0eb281dc24b541878c5cb44a2d3afc19`）。
+  // 三个陷阱叠在一起：
+  //   ① `hasText: 'demo_player'` 会连 `demo_player2` 一起命中（登录名是前缀扩展）；
+  //   ② 列表按 `created_at DESC` 排 → `.first()` 正好点到 `demo_player2`；
+  //   ③ `$` / `(\s|$)` 锚定都不行（后面还粘着 userId，实测命中 0 个）。
+  // 所以锚「`· demo_player` + **恰好 32 位十六进制 userId** + 结尾」：
+  // `demo_player2` 那项在 `demo_player` 之后还剩 33 个字符（`2` + 32 hex），过不了 `{32}$`。
+  const playerOption = page
+    .locator('.el-select-dropdown__item')
+    .filter({ hasText: new RegExp(`·\\s*${PLAYER_USER}[0-9a-f]{32}$`) })
+    .first()
   await playerOption.waitFor({ state: 'visible', timeout: 15000 })
   await playerOption.click()
   await addDialog.getByRole('button', { name: '拉入' }).click()
@@ -16905,15 +16933,28 @@ await check('批次48：店家「玩家仓库」页列出本组玩家 → 打开
   )
   const b48RowsBefore = await b48Rows().count()
   await b48Search.fill(PLAYER_USER)
+  // ⚠️ 页面的搜索是 `nickname.includes(kw) || loginName.includes(kw)`（子串匹配）。
+  // 批次 63 之后多了 `demo_player2`，它会一起被 `demo_player` 命中 → 「过滤后恰好 1 行」这个
+  // 断言不再成立（2 行）。改成按**登录名列精确等于**锚定：既不再依赖行数，也仍然证明「搜到了这个人」。
   await page.waitForFunction(
     (login) => {
-      const rows = Array.from(document.querySelectorAll('[data-testid="shop-warehouse-table"] .el-table__row'))
-      return rows.length === 1 && (rows[0].textContent ?? '').includes(login)
+      const cells = Array.from(
+        document.querySelectorAll(
+          '[data-testid="shop-warehouse-table"] [data-testid="shop-warehouse-row-login"]'
+        )
+      )
+      return cells.some((c) => (c.textContent ?? '').trim() === login)
     },
     PLAYER_USER,
     { timeout: 15000 }
   )
-  const b48DemoPlayerRow = b48Rows().filter({ hasText: PLAYER_USER }).first()
+  const b48DemoPlayerRow = b48Rows()
+    .filter({
+      has: page.locator('[data-testid="shop-warehouse-row-login"]', {
+        hasText: new RegExp(`^${PLAYER_USER}$`)
+      })
+    })
+    .first()
   must(
     (await b48DemoPlayerRow.locator('[data-testid="shop-warehouse-row-open"]').count()) === 1,
     `演示玩家 ${PLAYER_USER} 行上应有「仓库」按钮（§53.5）`
@@ -18284,6 +18325,161 @@ await check('批次63：战役桌面 3D 用立绘展示角色——每个棋子�
   const errs = pageErrors.slice(before)
   must(errs.length === 0, `3D 立绘这条链路不该有未捕获异常：${errs.join(' | ')}`)
   await page.screenshot({ path: path.join(OUT, '91-b63-3d-portraits.png') })
+})
+
+// =====================================================================================
+// 批次 63 返工（用户 2026-11-01 手测反馈）：演示库自带一份「验收数据」，形状必须钉死
+//
+// 用户原话两条：「测试数据要**一个 NPC 两个玩家**，各有不相同的物品 / 天赋 / 技能 /
+// 装备 / 属性，**等级 5**」；「剧本**三个章节**，战役**进入第一章末尾**，**可以进入第二章地图**」。
+// 这批判据守的就是这两条——数据是 `DemoDataSeeder` 造的（`-Demo` 就有），不是靠手点。
+// =====================================================================================
+await check('批次63返工：演示库自带验收数据 —— 1 NPC + 2 玩家 / 都是 5 级 / 物品天赋技能属性各不相同 / 三章剧本 / 进度在第一章末尾 / 第二章地图已建（§63）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  const ACC_CAMPAIGN = '验收·三章战役'
+  const ACC_SCENARIO = '验收·三章剧本'
+  const ACC_CH2 = '验收·第二章·钟楼'
+  const ACC_MAP2 = '验收·第二章地图'
+
+  const campaigns = await apiProbe(page, '/api/campaigns/mine', 'GET')
+  const acc = (campaigns.body?.data ?? []).find((c) => c.campaignName === ACC_CAMPAIGN)
+  must(!!acc, `演示库应自带「${ACC_CAMPAIGN}」（DemoDataSeeder 造的验收数据）：现有 ${JSON.stringify(
+    (campaigns.body?.data ?? []).map((c) => c.campaignName)
+  )}`)
+
+  // ---------- ① 三个章节 + 第二章地图存在（「可以进入第二章地图」的地基）----------
+  const scenarios = await apiProbe(page, '/api/scenarios/mine', 'GET')
+  const scenario = (scenarios.body?.data ?? []).find((s) => s.scenarioName === ACC_SCENARIO)
+  must(!!scenario, `演示库应自带剧本「${ACC_SCENARIO}」`)
+  const chapters = await apiProbe(page, `/api/scenarios/${scenario.scenarioId}/chapters`, 'GET')
+  const chapterRows = chapters.body?.data ?? []
+  must(
+    chapterRows.length === 3,
+    `「${ACC_SCENARIO}」应有**恰好 3 章**：实际 ${chapterRows.length}（${JSON.stringify(chapterRows.map((c) => c.chapterName))}）`
+  )
+  must(
+    chapterRows.every((c) => c.status === 'PUBLISHED'),
+    `三章都应已发布（否则剧本发不出去）：实际 ${JSON.stringify(chapterRows.map((c) => c.status))}`
+  )
+  const maps = await apiProbe(page, '/api/maps/mine', 'GET')
+  const mapRows = maps.body?.data ?? []
+  must(
+    mapRows.some((m) => m.mapName === ACC_MAP2),
+    `第二章地图「${ACC_MAP2}」必须已建好（用户口径「可以进入第二章地图」）：现有 ${JSON.stringify(
+      mapRows.map((m) => m.mapName)
+    )}`
+  )
+
+  // ---------- ② 桌面：进度在第一章末尾、三张卡都在图上 ----------
+  const board = await apiProbe(page, `/api/campaigns/${acc.campaignId}/board`, 'GET')
+  const boardData = board.body?.data ?? {}
+  must(
+    boardData.progressChapterName === '验收·第一章·渡口',
+    `战役进度应在**第一章末尾**（最新已结束场次的进度章节 = 第一章）：实际 ${JSON.stringify(
+      boardData.progressChapterName
+    )}`
+  )
+  const chars = boardData.characters ?? []
+  must(chars.length === 3, `战役里应有**恰好 3 个角色**（1 NPC + 2 玩家）：实际 ${chars.length}`)
+  must(
+    chars.filter((c) => c.characterKind === 'NPC').length === 1 &&
+      chars.filter((c) => c.characterKind === 'PLAYER').length === 2,
+    `应是 **1 个 NPC + 2 个玩家**：实际 ${JSON.stringify(chars.map((c) => `${c.characterName}/${c.characterKind}`))}`
+  )
+  must(
+    chars.every((c) => c.level === 5),
+    `三张卡都应是**等级 5**：实际 ${JSON.stringify(chars.map((c) => `${c.characterName}=Lv${c.level}`))}`
+  )
+  must(
+    chars.every((c) => typeof c.portraitUrl === 'string' && c.portraitUrl.length > 0),
+    '三张卡都应带立绘（验收数据的一条硬要求）'
+  )
+
+  // ---------- ③ 三人的「物品 / 装备 / 天赋 / 技能」两两不同 ----------
+  // 注：五项属性**不在 `/board` 的 CharacterView 里**（它只带等级 / 生命 / 精神 / 资源等），
+  // 所以属性的「三人两两不同 + 合计 10」由后端 `DemoAcceptanceSeedTest` 直接读库断言；
+  // 这里验的是界面能看到的另外三样：物品 / 天赋 / 技能清单互不相同。
+  //
+  // ⚠️ 玩家卡的 `GET /characters/{id}/items` **只有卡主本人能读**（店家读自己的 NPC 可以，
+  // 读玩家的卡拿不到东西）。所以玩家卡要各自登录读自己的卡——两条一次性 context。
+  async function itemsAsOwner(loginName, characterId) {
+    const ownerCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const ownerPage = await ownerCtx.newPage()
+    try {
+      await loginOn(ownerPage, loginName, PLAYER_USER_PASSWORD)
+      const held = await apiProbe(ownerPage, `/api/characters/${characterId}/items`, 'GET')
+      return held.body?.data?.items ?? []
+    } finally {
+      await ownerCtx.close()
+    }
+  }
+
+  const shapes = []
+  for (const c of chars) {
+    const itemRows =
+      c.characterKind === 'NPC'
+        ? ((await apiProbe(page, `/api/characters/${c.characterId}/items`, 'GET')).body?.data?.items ?? [])
+        : await itemsAsOwner(
+            c.characterName === '验收·抄书人' ? PLAYER_USER : `${PLAYER_USER}2`,
+            c.characterId
+          )
+    const equipped = itemRows.filter((r) => !!r.equipSlot)
+    const talents = c.talents ?? []
+    const skills = (c.skills ?? []).filter((s) => s.status === 'EQUIPPED')
+    must(
+      itemRows.length > 0 && equipped.length > 0,
+      `「${c.characterName}」应有物品且已装备（验收数据要求各不相同的一套）：物品 ${itemRows.length} / 已装备 ${equipped.length}`
+    )
+    must(talents.length > 0, `「${c.characterName}」应有天赋：实际 ${talents.length}`)
+    must(skills.length > 0, `「${c.characterName}」应有已装配技能：实际 ${skills.length}`)
+    shapes.push({
+      name: c.characterName,
+      items: itemRows.map((r) => r.itemName).sort().join('|'),
+      talents: [...talents.map((t) => t.talentName)].sort().join('|'),
+      skills: [...skills.map((s) => s.skillName)].sort().join('|')
+    })
+  }
+  must(
+    new Set(shapes.map((s) => s.items)).size === 3,
+    `三人的**物品清单**应两两不同：${JSON.stringify(shapes.map((s) => s.items))}`
+  )
+  must(
+    new Set(shapes.map((s) => s.talents)).size === 3,
+    `三人的**天赋清单**应两两不同：${JSON.stringify(shapes.map((s) => s.talents))}`
+  )
+  must(
+    new Set(shapes.map((s) => s.skills)).size === 3,
+    `三人的**技能清单**应两两不同：${JSON.stringify(shapes.map((s) => s.skills))}`
+  )
+
+  // ---------- ④ 两个玩家都在团 ----------
+  // `CampaignMemberView` 没有 `userType`（只有 loginName / nickname / status），所以按**登录名**认人：
+  // 店家不是成员，成员表里只该有 demo_player 与 demo_player2 两个人。
+  const members = await apiProbe(page, `/api/campaigns/${acc.campaignId}/members`, 'GET')
+  const memberRows = members.body?.data ?? []
+  const memberLogins = memberRows.map((m) => m.loginName).sort()
+  must(
+    memberRows.length === 2 && memberLogins[0] === PLAYER_USER && memberLogins[1] === `${PLAYER_USER}2`,
+    `战役里应恰好有**两个玩家成员**（${PLAYER_USER} 与 ${PLAYER_USER}2）：实际 ${JSON.stringify(memberLogins)}`
+  )
+
+  // ---------- ⑤ 界面上真的能看到（不是只有接口有） ----------
+  await page.goto(`${BASE}/campaigns/${acc.campaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="campaign-board-3d"]')
+    return el && Number(el.getAttribute('data-token-count') ?? 0) === 3
+  }, null, { timeout: 25000 })
+  must(
+    (await page.locator('[data-testid="board-progress-chapter"]').innerText()).includes('第一章'),
+    '桌面顶部应显示进度章节 = 第一章'
+  )
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `验收数据这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '92-b63-acceptance-data.png') })
 })
 
 await aiStub.close()

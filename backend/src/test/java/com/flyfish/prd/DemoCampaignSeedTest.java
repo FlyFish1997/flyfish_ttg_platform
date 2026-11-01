@@ -5,7 +5,9 @@ import com.flyfish.prd.campaign.CampaignCharacterService;
 import com.flyfish.prd.campaign.CampaignDtos;
 import com.flyfish.prd.campaign.CampaignService;
 import com.flyfish.prd.character.CharacterService;
+import com.flyfish.prd.characterability.CharacterAbilityService;
 import com.flyfish.prd.demo.DemoDataSeeder;
+import com.flyfish.prd.item.CharacterItemService;
 import com.flyfish.prd.item.ItemService;
 import com.flyfish.prd.map.MapService;
 import com.flyfish.prd.position.CharacterStaminaStore;
@@ -17,8 +19,11 @@ import com.flyfish.prd.scenario.ScenarioService;
 import com.flyfish.prd.shelf.BookshelfService;
 import com.flyfish.prd.shelf.ScenarioShareService;
 import com.flyfish.prd.shopgroup.ShopGroupService;
+import com.flyfish.prd.skill.SkillService;
+import com.flyfish.prd.talent.TalentService;
 import com.flyfish.prd.user.UserRepository;
 import com.flyfish.prd.warehouse.WarehouseService;
+import com.flyfish.prd.warehouse.WarehouseTransferService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -117,6 +122,25 @@ class DemoCampaignSeedTest extends AbstractApiTest {
     private CharacterStaminaStore staminaStore;
 
     /**
+     * 2026-11-01 验收数据集新增的 5 个依赖（天赋 / 技能定义、角色物品、角色天赋技能、仓库搬运）。
+     * 构造种子器时**逐个列出**、不用反射：种子器加依赖时这里会编译失败，提醒新种子数据也要覆盖。
+     */
+    @Autowired
+    private TalentService talentService;
+
+    @Autowired
+    private SkillService skillService;
+
+    @Autowired
+    private CharacterItemService characterItemService;
+
+    @Autowired
+    private CharacterAbilityService characterAbilityService;
+
+    @Autowired
+    private WarehouseTransferService warehouseTransferService;
+
+    /**
      * 两次种子后：演示战役恰好 1 个且在途，成员 / 场次 / 出勤 / 角色卡 / 战斗都只有一份，
      * 两张演示卡在演示地图上各有 1 条 `ON_MAP` 位置行且不同格，四件演示物品的创建者是演示店家。
      */
@@ -129,10 +153,15 @@ class DemoCampaignSeedTest extends AbstractApiTest {
         String shopId = demoUserId(DemoDataSeeder.SHOP_LOGIN);
         String playerId = demoUserId(DemoDataSeeder.PLAYER_LOGIN);
 
-        // ---------- 战役：恰好 1 个，名称为「迷雾灯塔·在途团」，状态进行中 ----------
-        // 走服务读口（冒烟第 82 条读的就是它），而不是只信库里的行数
-        List<CampaignDtos.CampaignView> openCampaigns = campaignService.listMine(shopId);
-        assertThat(openCampaigns).as("演示店家名下应当恰好有一个未结束战役（重复种子不建第二个）")
+        // ---------- 战役：演示战役恰好 1 个，名称为「迷雾灯塔·在途团」，状态进行中 ----------
+        // 走服务读口（冒烟第 82 条读的就是它），而不是只信库里的行数。
+        // ⚠️ 2026-11-01 起演示店家名下**还有**「验收·三章战役」（验收数据集），
+        // 所以"恰好一个"必须**按名过滤后**再断言，不能拿整个 listMine 的行数当判据。
+        List<CampaignDtos.CampaignView> openCampaigns = campaignService.listMine(shopId).stream()
+                .filter(row -> DEMO_CAMPAIGN_NAME.equals(row.campaignName()))
+                .toList();
+        assertThat(openCampaigns)
+                .as("演示店家名下应当恰好有一个未结束的**演示**战役（重复种子不建第二个）")
                 .hasSize(1);
         CampaignDtos.CampaignView campaign = openCampaigns.get(0);
         assertThat(campaign.campaignName()).isEqualTo(DEMO_CAMPAIGN_NAME);
@@ -405,7 +434,10 @@ class DemoCampaignSeedTest extends AbstractApiTest {
         // 幂等「按名判存在」不能只看 listMine（它只返回未结束的战役）——这一小段就是那个分支的判据。
         jdbc.update("update public.t_campaign set status = 'COMPLETED', end_date = current_date"
                 + " where campaign_id = ?", campaignId);
-        assertThat(campaignService.listMine(shopId)).as("已结束的演示战役不在未结束列表里").isEmpty();
+        assertThat(campaignService.listMine(shopId).stream()
+                .filter(row -> DEMO_CAMPAIGN_NAME.equals(row.campaignName()))
+                .toList()).as("已结束的演示战役不在未结束列表里（按名过滤，验收战役不受影响）")
+                .isEmpty();
         assertThat(campaignService.listHistory(shopId)).as("已结束的演示战役出现在历史列表里").hasSize(1);
 
         demoDataSeeder().run(null);
@@ -431,7 +463,9 @@ class DemoCampaignSeedTest extends AbstractApiTest {
         return new DemoDataSeeder(userRepository, userService, scenarioService, chapterService,
                 bookshelfService, shareService, itemService, raceService, professionService,
                 shopGroupService, warehouseService, campaignService, mapService, characterService,
-                campaignCharacterService, battleService, positionService, staminaStore);
+                campaignCharacterService, battleService, positionService, staminaStore,
+                talentService, skillService, characterItemService, characterAbilityService,
+                warehouseTransferService);
     }
 
     /**

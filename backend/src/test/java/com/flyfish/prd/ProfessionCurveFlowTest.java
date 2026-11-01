@@ -5,8 +5,10 @@ import com.flyfish.prd.battle.CombatStatuses;
 import com.flyfish.prd.campaign.CampaignCharacterService;
 import com.flyfish.prd.campaign.CampaignService;
 import com.flyfish.prd.character.CharacterService;
+import com.flyfish.prd.characterability.CharacterAbilityService;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.demo.DemoDataSeeder;
+import com.flyfish.prd.item.CharacterItemService;
 import com.flyfish.prd.item.ItemService;
 import com.flyfish.prd.map.MapService;
 import com.flyfish.prd.position.CharacterStaminaStore;
@@ -19,8 +21,11 @@ import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.shelf.BookshelfService;
 import com.flyfish.prd.shelf.ScenarioShareService;
 import com.flyfish.prd.shopgroup.ShopGroupService;
+import com.flyfish.prd.skill.SkillService;
+import com.flyfish.prd.talent.TalentService;
 import com.flyfish.prd.user.UserRepository;
 import com.flyfish.prd.warehouse.WarehouseService;
+import com.flyfish.prd.warehouse.WarehouseTransferService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -137,6 +142,25 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
     /** 批次 49：补位后回满那 1 点体力，构造种子器时还要多一个 `CharacterStaminaStore`。 */
     @Autowired
     private CharacterStaminaStore staminaStore;
+
+    /**
+     * 2026-11-01 验收数据集新增的 5 个依赖。构造参数逐个列出（见 {@link #demoDataSeeder()}）：
+     * 种子器加依赖时这里会编译失败，提醒"新加的种子数据也要在测试里覆盖"。
+     */
+    @Autowired
+    private TalentService talentService;
+
+    @Autowired
+    private SkillService skillService;
+
+    @Autowired
+    private CharacterItemService characterItemService;
+
+    @Autowired
+    private CharacterAbilityService characterAbilityService;
+
+    @Autowired
+    private WarehouseTransferService warehouseTransferService;
 
     // ==================== §50.5 演示种子：3 职业 × 6 行，幂等且不覆盖 ====================
 
@@ -694,7 +718,9 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
         return new DemoDataSeeder(userRepository, userService, scenarioService, chapterService,
                 bookshelfService, shareService, itemService, raceService, professionService,
                 shopGroupService, warehouseService, campaignService, mapService, characterService,
-                campaignCharacterService, battleService, positionService, staminaStore);
+                campaignCharacterService, battleService, positionService, staminaStore,
+                talentService, skillService, characterItemService, characterAbilityService,
+                warehouseTransferService);
     }
 
     // ==================== 辅助：断言与造 body ====================

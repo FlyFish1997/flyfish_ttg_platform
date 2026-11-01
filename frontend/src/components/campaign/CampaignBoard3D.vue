@@ -52,16 +52,17 @@ import { dict } from '../../stores/dict'
  *
  * ## 批次 63：棋子立绘（契约 §6.3）
  *
- * 每个棋子除了原来的胶囊体 + 头 + 光环，**再加一块面向相机的立绘平面**。要点：
+ * **棋子本身就是立绘**：地图上**不再画胶囊体 + 头部模型**，只在格子地面上放一块
+ * 面向相机的立绘平面 + 一块很薄的**圆形底座片**（颜色区分类别 / 当前行动者）+ 名字。
+ * 要点：
  *
  * - **贴图**：`THREE.TextureLoader` 异步载入 `token.portraitUrl`；**载入失败 / URL 为空一律静默**
  *   （不抛异常、不弹提示、不阻塞——立绘只是好看，缺了它棋子照常可点可走）；
  * - **朝向**：每帧（只在需要重绘时）让平面 `lookAt(camera.position)`，所以旋转 / 缩放后
  *   立绘始终正对镜头，不会变成一条线；
  * - **尺寸**：按贴图真实宽高比定（`image.width / image.height`），拿不到就用 1:1 兜底；
- * - **不挡拾取**：平面打 `userData.isPortraitPlane = true`，三处射线拾取（左键 / 悬浮 / 右键）
- *   在取第一项之前**先把它滤掉**。这样"点到立绘"等价于"点到它身后的棋子"，
- *   拾取语义与批次 62 及之前完全一致（`Raycaster` 只认原来的胶囊体）；
+ * - **拾取**：立绘平面与底座片**都可被射线命中**，两者都挂 `userData.campaignCharacterId`，
+ *   所以「点到立绘」「点到脚下的底座」都等价于「点到这个棋子」；
  * - **释放**：贴图在 `disposeObject` 里通过 `material.map` 释放（几何 / 材质本来就释放）；
  *   载入是异步的，若组件在回调回来之前就销毁了，用 `disposed` 标记丢弃结果并就地释放那张贴图，
  *   否则切换战役 / 离开页面会漏纹理内存。
@@ -155,28 +156,42 @@ const portraitPlanes = new Map<string, import('three').Mesh>()
 let buildGeneration = 0
 
 /**
- * 立绘平面的高度（世界单位；1 格 = 1 单位，胶囊体通高约 0.5、头部到 0.8）。
+ * 立绘平面的高度（世界单位；1 格 = 1 单位）。
  *
  * 取 0.9：够看清一张脸，又不至于横跨到相邻格把别人的棋子挡住。
  */
 const PORTRAIT_HEIGHT = 0.9
 
 /**
- * 立绘平面离地高度（中心点 = 1.25 → 平面竖直跨度 0.8~1.7）。
+ * 立绘平面中心的高度：**立绘直接站在格子地面上**（底边贴地，跨度 0 ~ 0.9）。
  *
- * 放在胶囊体 + **头部之上**（头部顶端约 0.8），而不是盖在棋子身上：
- * 盖在身上的话，从 45° 俯视会挡住"这个棋子站在哪一格"，而格子归属恰恰是战棋最关键的信息。
+ * 批次 63 返工（用户 2026-11-01 手测反馈「立绘下面不需要这种模型，直接把立绘放在地图上即可」）：
+ * 原来立绘悬在胶囊体 + 头部之上（中心 1.25），现在角色模型整个删掉，
+ * 立绘改成「站在地上」——所以中心 = 高度的一半，再抬高一个底座片的厚度。
  */
-const PORTRAIT_CENTER_Y = 1.25
+const PORTRAIT_CENTER_Y = PORTRAIT_HEIGHT / 2 + 0.02
 
 /**
- * 名字 Sprite 的高度（批次 63 调整：原先是 1.05）。
+ * 底座片厚度（世界单位）。**很薄**：它只是"脚下的一圈颜色"，不是模型。
  *
- * 为什么要抬到 1.9：立绘平面现在占了 0.8~1.7，名字若仍在 1.05 就会**插在立绘中间**——
- * 两个半透明物体叠在一起，谁在前取决于距离排序，视觉上会闪。抬到立绘**顶上**之后
- * 竖向顺序变成「棋子 → 立绘 → 名字」，两层不重叠，排序无关紧要。
+ * 为什么仍然要有它（而不是纯立绘）：
+ * 1. 它是**拾取兜底**——立绘贴图异步载入、失败时平面一直不可见，没有底座就会出现
+ *    「这个棋子点不到」；
+ * 2. 它是**图例的唯一落点**——图例写着「NPC 红 / 玩家角色 蓝 / 当前行动者 橙」，
+ *    这三个颜色现在只能画在底座上（模型没了）。
  */
-const LABEL_CENTER_Y = 1.9
+const BASE_DISC_THICKNESS = 0.04
+
+/** 底座片半径（略小于一格，避免跨格看起来像占了两个格子）。 */
+const BASE_DISC_RADIUS = 0.3
+
+/**
+ * 名字 Sprite 的高度（批次 63 调整）。
+ *
+ * 立绘现在占 0 ~ 0.9，名字抬到 **1.35**（立绘顶上留一点空），否则会插在立绘中间来回闪；
+ * 同时与相邻棋子的名字拉开一点竖向距离（相邻两格的名字本来就会在屏幕上挤，抬一点少压脸）。
+ */
+const LABEL_CENTER_Y = 1.35
 
 /** 立绘平面相对棋子的水平偏移：0 = 与棋子同轴（正对相机时不会挡住自己）。 */
 const PORTRAIT_OFFSET_X = 0
@@ -358,28 +373,29 @@ function rebuildScene(): void {
     }
   }
 
-  // 角色：圆柱 + 名字 Sprite（当前行动者加光环并放大）
+  // 角色：**立绘直接站在地图上** + 脚下薄底座 + 名字（批次 63 返工）
+  //   用户口径（2026-11-01）：「立绘下面不需要这种模型，直接把立绘放在地图上即可」——
+  //   所以这里不再画胶囊体与头部，只留一块很薄的底座片（拾取兜底 + 图例颜色落点）。
   for (const token of props.tokens) {
     const group = new THREE_.Group()
-    group.position.set(worldX(token.colNo), 0.16, worldZ(token.rowNo))
+    // 略高于地面，避免底座与地面格共面产生 z-fighting
+    group.position.set(worldX(token.colNo), BASE_DISC_THICKNESS / 2, worldZ(token.rowNo))
 
     const bodyColor = token.isCurrent
       ? COLOR_TOKEN_CURRENT
       : token.characterKind === 'NPC'
         ? COLOR_TOKEN_NPC
         : COLOR_TOKEN_PLAYER
-    const bodyMat = new THREE_.MeshLambertMaterial({ color: bodyColor })
-    const body = new THREE_.Mesh(new THREE_.CylinderGeometry(0.28, 0.32, 0.5, 16), bodyMat)
-    body.position.y = 0.25
-    group.add(body)
+    // 脚下底座：扁圆柱（高度 0.04），颜色区分 NPC / 玩家 / 当前行动者
+    const baseMat = new THREE_.MeshLambertMaterial({ color: bodyColor })
+    const baseDisc = new THREE_.Mesh(
+      new THREE_.CylinderGeometry(BASE_DISC_RADIUS, BASE_DISC_RADIUS, BASE_DISC_THICKNESS, 24),
+      baseMat
+    )
+    baseDisc.position.y = 0
+    group.add(baseDisc)
 
-    // 头（小球，让人形好认一点）
-    const headMat = new THREE_.MeshLambertMaterial({ color: 0xfde68a })
-    const head = new THREE_.Mesh(new THREE_.SphereGeometry(0.18, 12, 12), headMat)
-    head.position.y = 0.62
-    group.add(head)
-
-    // 当前行动者光环（平放的圆环）
+    // 当前行动者光环（平放的圆环；放在底座外圈）
     if (token.isCurrent) {
       const ringMat = new THREE_.MeshBasicMaterial({
         color: COLOR_TOKEN_CURRENT,
@@ -388,7 +404,8 @@ function rebuildScene(): void {
       })
       const ring = new THREE_.Mesh(new THREE_.RingGeometry(0.42, 0.56, 24), ringMat)
       ring.rotation.x = -Math.PI / 2
-      ring.position.y = 0.02
+      // 抬高一点点，避免与地面/底座共面闪烁
+      ring.position.y = 0.06
       group.add(ring)
     }
 
@@ -401,7 +418,7 @@ function rebuildScene(): void {
       })
       const tRing = new THREE_.Mesh(new THREE_.RingGeometry(0.5, 0.62, 24), targetMat)
       tRing.rotation.x = -Math.PI / 2
-      tRing.position.y = 0.03
+      tRing.position.y = 0.07
       group.add(tRing)
     }
 
@@ -420,11 +437,10 @@ function rebuildScene(): void {
 
     // 点棋子：把 campaignCharacterId 挂到整组（射线命中子网格时向上找）
     group.userData.campaignCharacterId = token.campaignCharacterId
-    body.userData.campaignCharacterId = token.campaignCharacterId
-    head.userData.campaignCharacterId = token.campaignCharacterId
+    baseDisc.userData.campaignCharacterId = token.campaignCharacterId
 
-    // 批次 63（契约 §6.3）：立绘平面。**胶囊体保留**（它是拾取目标 + 兜底外观），
-    // 立绘只是"再叠一块面片"。挂到 group 上，所以棋子移动动画会自动带着它走。
+    // 批次 63（契约 §6.3 + 用户 2026-11-01 返工）：立绘平面**就是棋子本体**，
+    // 直接站在地图上（底边贴地）。挂到 group 上，所以棋子移动动画会自动带着它走。
     attachPortraitPlane(THREE_, group, token, generation)
 
     scene.add(group)
@@ -445,7 +461,8 @@ const LABEL_HOVER_MULTIPLIER = 2
 /**
  * 给一个棋子挂立绘平面（批次 63 / 契约 §6.3）。
  *
- * 三种「不画」的情形，全部**静默降级为只显示胶囊体**：
+ * 三种「不画」的情形，全部**静默降级为只显示脚下底座片**（批次 63 返工：模型已删，
+ * 底座片成为唯一的兜底外观）：
  * 1. `portraitUrl` 为空 / 全空白（老后端没带这个字段，或角色卡没立绘）；
  * 2. `TextureLoader` 载入失败（404 / 网络断 / 图片损坏）；
  * 3. 组件在载入回调回来之前就重建过场景 / 卸载了（构建代数 `generation` 对不上）。
@@ -482,13 +499,12 @@ function attachPortraitPlane(
   // 一开始不显示：贴图没到位时它就是一块有尺寸的空白面片
   plane.visible = false
   /**
-   * 拾取过滤标记（契约 §6.3「不要让立绘挡住拾取」的实现方式）。
+   * 立绘平面**就是棋子本体**（批次 63 返工：角色模型已删除）。
    *
-   * 三处射线拾取（`pickAt` / `updateTokenHover` / `onContextMenu`）都在取第一项前
-   * 先滤掉 `isPortraitPlane === true` 的命中，**不依赖 `raycast = () => {}`**
-   * ——那需要往 three 的类型 shim 里加一个成员，而本仓库不装 `@types/three`。
+   * 所以它必须能被射线命中——把 `campaignCharacterId` 挂上去，三处拾取
+   * （`pickAt` / `updateTokenHover` / `onContextMenu`）就能沿父链拿到同一个棋子 ID。
    */
-  plane.userData.isPortraitPlane = true
+  plane.userData.campaignCharacterId = token.campaignCharacterId
   group.add(plane)
   portraitPlanes.set(token.campaignCharacterId, plane)
   portraitPlaneCount.value = portraitPlanes.size
@@ -532,7 +548,7 @@ function attachPortraitPlane(
     undefined,
     () => {
       // 载入失败：静默保持现状（契约 §6.3「加载失败 / URL 为空 → 静默保持现状，不抛异常」）
-      // 平面一直 invisible，所以视觉上就是"只有胶囊体"，与批次 63 之前一致。
+      // 平面一直 invisible，所以视觉上就是"只有脚下那块底座片"，棋子照样可点可走。
     }
   )
 }
@@ -725,18 +741,15 @@ function onPointerMove(event: PointerEvent): void {
  * 从射线命中里取「第一个真正属于棋子的命中」，返回它的 `campaignCharacterId`（批次 63 抽象）。
  *
  * 为什么单独一个函数：三处拾取（左键 / 悬浮 / 右键）原来是三段复制粘贴的 while 循环，
- * 批次 63 又要给每处都加一次「滤掉立绘平面」的需求——再复制三遍就是三份会各自走偏的逻辑。
+ * 批次 63 又要给每处都加同一件事——再复制三遍就是三份会各自走偏的逻辑。
  *
- * 立绘平面被滤掉的后果是**语义等价**的：平面就贴在棋子正上方，射线穿过它会继续命中
- * 后面的胶囊体 / 头部，所以「点到立绘」照样算「点到这个棋子」。
+ * 批次 63 返工（用户 2026-11-01）：角色模型删掉之后，**立绘平面与脚下底座都是棋子本体的一部分**，
+ * 它们都挂了 `campaignCharacterId`，所以这里**不再过滤任何命中**，沿父链向上找即可。
  */
 function firstTokenHit(
   hits: Array<{ object: import('three').Object3D; distance: number }>
 ): string | null {
   for (const hit of hits) {
-    if (hit.object.userData.isPortraitPlane === true) {
-      continue
-    }
     let node: import('three').Object3D | null = hit.object
     while (node && !node.userData.campaignCharacterId) {
       node = node.parent

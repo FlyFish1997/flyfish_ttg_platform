@@ -8,14 +8,25 @@ import com.flyfish.prd.campaign.CampaignCharacterService;
 import com.flyfish.prd.campaign.CampaignCharacterStatuses;
 import com.flyfish.prd.campaign.CampaignDtos;
 import com.flyfish.prd.campaign.CampaignService;
+import com.flyfish.prd.campaign.CampaignStatuses;
+import com.flyfish.prd.campaign.MemberStatuses;
 import com.flyfish.prd.character.CharacterDtos;
 import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.character.CharacterStatuses;
+import com.flyfish.prd.characterability.CharacterAbilityDtos;
+import com.flyfish.prd.characterability.CharacterAbilityService;
+import com.flyfish.prd.item.CharacterItemService;
+import com.flyfish.prd.item.EquipSlots;
+import com.flyfish.prd.item.HandHoldModes;
+import com.flyfish.prd.item.HoldStatuses;
 import com.flyfish.prd.item.ItemDtos;
 import com.flyfish.prd.item.ItemService;
 import com.flyfish.prd.item.ItemTypes;
+import com.flyfish.prd.map.MapCellEntity;
+import com.flyfish.prd.map.MapCellTypes;
+import com.flyfish.prd.map.MapDtos;
 import com.flyfish.prd.map.MapEntity;
 import com.flyfish.prd.map.MapService;
 import com.flyfish.prd.position.CharacterStaminaStore;
@@ -29,6 +40,7 @@ import com.flyfish.prd.race.RaceDtos;
 import com.flyfish.prd.race.RaceService;
 import com.flyfish.prd.scenario.ChapterEntity;
 import com.flyfish.prd.scenario.ChapterService;
+import com.flyfish.prd.scenario.ContentStatuses;
 import com.flyfish.prd.scenario.ScenarioEntity;
 import com.flyfish.prd.scenario.ScenarioService;
 import com.flyfish.prd.security.Roles;
@@ -38,10 +50,16 @@ import com.flyfish.prd.shelf.ScenarioShareService;
 import com.flyfish.prd.shopgroup.ShopGroupDtos;
 import com.flyfish.prd.shopgroup.ShopGroupEntity;
 import com.flyfish.prd.shopgroup.ShopGroupService;
+import com.flyfish.prd.skill.SkillDtos;
+import com.flyfish.prd.skill.SkillService;
+import com.flyfish.prd.talent.TalentDtos;
+import com.flyfish.prd.talent.TalentService;
 import com.flyfish.prd.user.UserEntity;
 import com.flyfish.prd.user.UserRepository;
 import com.flyfish.prd.user.UserService;
+import com.flyfish.prd.warehouse.WarehouseDtos;
 import com.flyfish.prd.warehouse.WarehouseService;
+import com.flyfish.prd.warehouse.WarehouseTransferService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
@@ -52,7 +70,12 @@ import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 演示数据。**只在 `app.demo.enabled=true` 时生效**（默认关闭，生产不会有它）。
@@ -74,6 +97,17 @@ import java.util.List;
  * （`T_ITEM.creator_id` = 演示店家，契约 §53.2）；
  * 批次 49 起再给那两张演示卡**补落位**（契约 §54）——战役桌面以地图为主，
  * 「严格回合 + 邻格」都读位置行，没有位置就一动不能动。
+ *
+ * 2026-11-01 用户手测反馈（「一个 NPC 两个玩家、格子里的物品 / 天赋 / 技能 / 装备 / 属性都要不一样、
+ * 等级 5」「三章剧本、战役进到第一章末尾、能进第二章地图」）起，本类**再补一份独立的验收数据集**
+ * （见 {@link #ACCEPTANCE_SCENARIO_NAME} 与 {@link #seedAcceptanceDataSet}）：
+ * 第二个玩家账号 `demo_player2`、一个三章剧本 + 三张地图 + 一个书架、三张**等级 5** 的角色卡
+ * （种族 / 性别 / 职业 / 五项属性两两不同，且各自带一套互不重名的物品 / 装备 / 天赋 / 技能）、
+ * 一个挂该剧本的战役（两个玩家都在团、三张卡都在用）、场次只跑到**第一章末尾**，
+ * 三张卡落在**第一章地图**的相邻格上；第二章地图只建不站人（只证明"能进第二章"）。
+ * **验收数据全部带「验收·」前缀**，与上面对演示数据的名字一眼可分；
+ * 现有演示数据（剧本 / 在途团 / 两张卡 / 地图 / 战斗 / 场次）**一个字都不动**——
+ * 冒烟脚本有大量断言依赖它们的确切形状。
  *
  * 三条纪律：
  * 1. **幂等**：`demo_shop` 已存在就不重复建账号——重复启动不会造出第二套演示数据；
@@ -231,6 +265,268 @@ public class DemoDataSeeder implements ApplicationRunner {
     private static final CharacterDtos.CharacterNumbers NO_NUMBERS =
             new CharacterDtos.CharacterNumbers(null, null, null, null, null, null);
 
+    // ==================== 验收数据集（2026-11-01 用户手测口径） ====================
+    //
+    // 与上面那套演示数据**完全独立、互不引用**：幂等键都是名字，名字一律带「验收·」前缀，
+    // 于是同一张启动日志里"哪些是演示、哪些是验收"一眼可分，也不会和演示数据撞名。
+    // 「不要动现有演示数据」是硬约束：冒烟脚本大量断言依赖它们在库里的确切形状。
+
+    /** 第二个玩家账号（用户口径「一个 NPC 两个玩家」）。密码同 {@link #DEMO_PASSWORD}。 */
+    public static final String ACCEPTANCE_PLAYER2_LOGIN = "demo_player2";
+    public static final String ACCEPTANCE_PLAYER2_NICKNAME = "演示玩家2";
+
+    /** 验收剧本名（幂等键）。三章 + 逐章发布 → 再发布剧本（发布前置 = 所有章已发布）。 */
+    public static final String ACCEPTANCE_SCENARIO_NAME = "验收·三章剧本";
+
+    /** 三个章节名，下标 = 章节序号 − 1。 */
+    public static final List<String> ACCEPTANCE_CHAPTER_NAMES = List.of(
+            "验收·第一章·渡口", "验收·第二章·钟楼", "验收·第三章·地窖");
+
+    /** 验收书架名（幂等键）。开团前置：剧本必须上架在**启用**书架上。 */
+    public static final String ACCEPTANCE_SHELF_NAME = "验收·书架";
+
+    /** 三张地图名，下标 = 章节序号 − 1（一章一张，`uq_t_map_chapter` 的硬约束）。 */
+    public static final List<String> ACCEPTANCE_MAP_NAMES = List.of(
+            "验收·第一章地图", "验收·第二章地图", "验收·第三章地图");
+
+    /** 验收战役名（幂等键）。挂验收剧本；场次只跑到第一章末尾。 */
+    public static final String ACCEPTANCE_CAMPAIGN_NAME = "验收·三章战役";
+
+    /** 三张角色卡名（幂等键 = 卡主 + 类别 + 名字）。 */
+    public static final String ACCEPTANCE_NPC_CARD_NAME = "验收·守夜人";
+    public static final String ACCEPTANCE_PLAYER1_CARD_NAME = "验收·抄书人";
+    public static final String ACCEPTANCE_PLAYER2_CARD_NAME = "验收·撬锁匠";
+
+    /** 三张卡的种族（必须是 {@link #DEMO_RACES} 里的一条）与职业（必须是 {@link #DEMO_PROFESSIONS} 里的一条）。 */
+    public static final String ACCEPTANCE_NPC_RACE_NAME = "精灵";
+    public static final String ACCEPTANCE_PLAYER1_RACE_NAME = "人类";
+    public static final String ACCEPTANCE_PLAYER2_RACE_NAME = "矮人";
+    public static final String ACCEPTANCE_NPC_PROFESSION_NAME = "战士";
+    public static final String ACCEPTANCE_PLAYER1_PROFESSION_NAME = "法师";
+    public static final String ACCEPTANCE_PLAYER2_PROFESSION_NAME = "盗贼";
+
+    /** 三张卡都是等级 5（用户口径）。 */
+    public static final int ACCEPTANCE_CARD_LEVEL = 5;
+
+    /** 五条验收天赋名（定义数量断言 / 验收单都读它）。 */
+    public static final List<String> ACCEPTANCE_TALENT_NAMES = List.of(
+            "验收·夜眼", "验收·守誓", "验收·过目不忘", "验收·轻手轻脚", "验收·顺手牵羊");
+
+    /** 六条验收技能名。 */
+    public static final List<String> ACCEPTANCE_SKILL_NAMES = List.of(
+            "验收·盾墙", "验收·挑衅", "验收·火花箭", "验收·霜缚", "验收·疾风步", "验收·背刺");
+
+    /** 三张地图的尺寸（行 × 列），下标 = 章节序号 − 1。第二章**必须有图**——用户要"能进第二章"。 */
+    private static final List<int[]> ACCEPTANCE_MAP_SIZES = List.of(
+            new int[]{8, 8}, new int[]{8, 8}, new int[]{6, 6});
+
+    /**
+     * 三个章节正文。只用于建章，不参与任何校验。
+     */
+    private static final List<String> ACCEPTANCE_CHAPTER_CONTENTS = List.of(
+            "渡船靠岸，摆渡人说钟楼昨夜响过。",
+            "钟楼的门开着，里面一步一声回响。",
+            "地窖的台阶往下数不完，最底下有光。");
+
+    /** 验收战役简介 / 人数上限（≥ 2，用户口径「两个玩家」）/ 开团日期（相对今天）。 */
+    private static final String ACCEPTANCE_CAMPAIGN_SUMMARY =
+            "验收用战役：第 1 场已把进度推到第一章末尾，第二章地图已就绪。";
+    private static final int ACCEPTANCE_CAMPAIGN_PLAYER_LIMIT = 4;
+    private static final int ACCEPTANCE_CAMPAIGN_STARTED_DAYS_AGO = 3;
+
+    /**
+     * 三张卡在**第一章地图**上的落位（相邻三格，曼哈顿距离 1——「邻格」判定读位置行）。
+     *
+     * 坐标在 8×8 图的内部区域（外圈是 `WALL`），三格都落在 `FLOOR` 上；
+     * 第二章地图**只建不站人**（用户口径：只证明"可以进入"）。
+     */
+    private static final int ACCEPTANCE_NPC_ROW_NO = 2;
+    private static final int ACCEPTANCE_NPC_COL_NO = 2;
+    private static final int ACCEPTANCE_PLAYER1_ROW_NO = 2;
+    private static final int ACCEPTANCE_PLAYER1_COL_NO = 3;
+    private static final int ACCEPTANCE_PLAYER2_ROW_NO = 2;
+    private static final int ACCEPTANCE_PLAYER2_COL_NO = 4;
+
+    /**
+     * 一张验收角色卡的定义（种族 / 职业**按名字**存，建卡时再换成 id）。
+     *
+     * 五项属性的和必须恰好 = 10（契约 §25.2 第 5 条：自由分配点固定 10，演示种族值全空），
+     * 且三张卡两两不同（用户口径「属性不一样」）。
+     */
+    private record AcceptanceCard(String cardName, String kind, String raceName, String professionName,
+                                  String gender, CharacterDtos.CharacterNumbers numbers,
+                                  String background) {
+    }
+
+    private static final AcceptanceCard ACCEPTANCE_NPC_CARD = new AcceptanceCard(
+            ACCEPTANCE_NPC_CARD_NAME, CharacterKinds.NPC, ACCEPTANCE_NPC_RACE_NAME,
+            ACCEPTANCE_NPC_PROFESSION_NAME, "M",
+            new CharacterDtos.CharacterNumbers(ACCEPTANCE_CARD_LEVEL, 4, 2, 1, 2, 1),
+            "守夜人：认得每一种钟声，也认得每一种雾。");
+
+    private static final AcceptanceCard ACCEPTANCE_PLAYER1_CARD = new AcceptanceCard(
+            ACCEPTANCE_PLAYER1_CARD_NAME, CharacterKinds.PLAYER, ACCEPTANCE_PLAYER1_RACE_NAME,
+            ACCEPTANCE_PLAYER1_PROFESSION_NAME, "M",
+            new CharacterDtos.CharacterNumbers(ACCEPTANCE_CARD_LEVEL, 1, 2, 4, 2, 1),
+            "抄书人：把见过的每一页都背了下来。");
+
+    private static final AcceptanceCard ACCEPTANCE_PLAYER2_CARD = new AcceptanceCard(
+            ACCEPTANCE_PLAYER2_CARD_NAME, CharacterKinds.PLAYER, ACCEPTANCE_PLAYER2_RACE_NAME,
+            ACCEPTANCE_PLAYER2_PROFESSION_NAME, "F",
+            new CharacterDtos.CharacterNumbers(ACCEPTANCE_CARD_LEVEL, 2, 3, 1, 4, 0),
+            "撬锁匠：手比嘴快，开锁比说话利索。");
+
+    /** 一件验收物品定义：名字（幂等键）+ 建它的请求 + 装到哪个槽。 */
+    private record AcceptanceItem(String itemName, String equipSlot, ItemDtos.SaveItemRequest request) {
+    }
+
+    /**
+     * 验收物品定义：**每人 5 件**（背包 + 武器 + 头 / 上身 / 下身防具），三人的名字不重名。
+     *
+     * ⚠️ **背包必须排在列表第一位**：`CharacterItemService` 第 5 条校验要求「没装备背包时
+     * 非背包物品不许散放」（`40013`），所以拿到顺序 = 列表顺序，背包先到、先装。
+     */
+    private static final List<AcceptanceItem> ACCEPTANCE_NPC_ITEMS = List.of(
+            new AcceptanceItem("验收·守夜行囊", EquipSlots.BACKPACK,
+                    acceptanceBackpack("验收·守夜行囊", 24)),
+            new AcceptanceItem("验收·守夜长枪", EquipSlots.LEFT_HAND,
+                    acceptanceWeapon("验收·守夜长枪", 4, 2,
+                            List.of(new ItemDtos.ItemEffectInput("STRENGTH", 1)), "力量 +1")),
+            new AcceptanceItem("验收·守夜头巾", EquipSlots.HEAD,
+                    acceptanceArmor("验收·守夜头巾", "HEAD")),
+            new AcceptanceItem("验收·守夜锁甲", EquipSlots.BODY,
+                    acceptanceArmor("验收·守夜锁甲", "BODY")),
+            new AcceptanceItem("验收·守夜护腿", EquipSlots.LEG,
+                    acceptanceArmor("验收·守夜护腿", "LEG")));
+
+    private static final List<AcceptanceItem> ACCEPTANCE_PLAYER1_ITEMS = List.of(
+            new AcceptanceItem("验收·抄书书袋", EquipSlots.BACKPACK,
+                    acceptanceBackpack("验收·抄书书袋", 30)),
+            new AcceptanceItem("验收·抄书笔杖", EquipSlots.LEFT_HAND,
+                    acceptanceWeapon("验收·抄书笔杖", 2, 3,
+                            List.of(new ItemDtos.ItemEffectInput("SPIRIT", 1)), "精神 +1")),
+            new AcceptanceItem("验收·抄书软帽", EquipSlots.HEAD,
+                    acceptanceArmor("验收·抄书软帽", "HEAD")),
+            new AcceptanceItem("验收·抄书长袍", EquipSlots.BODY,
+                    acceptanceArmor("验收·抄书长袍", "BODY")),
+            new AcceptanceItem("验收·抄书布裤", EquipSlots.LEG,
+                    acceptanceArmor("验收·抄书布裤", "LEG")));
+
+    private static final List<AcceptanceItem> ACCEPTANCE_PLAYER2_ITEMS = List.of(
+            new AcceptanceItem("验收·撬锁腰包", EquipSlots.BACKPACK,
+                    acceptanceBackpack("验收·撬锁腰包", 18)),
+            new AcceptanceItem("验收·撬锁短刃", EquipSlots.LEFT_HAND,
+                    acceptanceWeapon("验收·撬锁短刃", 3, 1,
+                            List.of(new ItemDtos.ItemEffectInput("AGILITY", 1)), "敏捷 +1")),
+            new AcceptanceItem("验收·撬锁皮帽", EquipSlots.HEAD,
+                    acceptanceArmor("验收·撬锁皮帽", "HEAD")),
+            new AcceptanceItem("验收·撬锁皮衣", EquipSlots.BODY,
+                    acceptanceArmor("验收·撬锁皮衣", "BODY")),
+            new AcceptanceItem("验收·撬锁绑腿", EquipSlots.LEG,
+                    acceptanceArmor("验收·撬锁绑腿", "LEG")));
+
+    /**
+     * 验收物品里「全部名字」——种子测试与验收单都读它（不重复抄一份名字）。
+     */
+    public static List<String> acceptanceItemNames() {
+        List<String> names = new ArrayList<>();
+        for (AcceptanceItem item : allAcceptanceItems()) {
+            names.add(item.itemName());
+        }
+        return names;
+    }
+
+    /** 三套验收物品定义合在一起（建定义时只关心"这份全不全"）。 */
+    private static List<AcceptanceItem> allAcceptanceItems() {
+        List<AcceptanceItem> all = new ArrayList<>();
+        all.addAll(ACCEPTANCE_NPC_ITEMS);
+        all.addAll(ACCEPTANCE_PLAYER1_ITEMS);
+        all.addAll(ACCEPTANCE_PLAYER2_ITEMS);
+        return all;
+    }
+
+    /**
+     * 武器请求：`weaponDamage` / `handHoldMode=ONE_HAND` / `attackRange` 只有武器能填；
+     * `stackable=0`、`isCurrency=0`、`firstStrike=0`、`useRange=1` 是"不适用就填中性值"的口径。
+     */
+    private static ItemDtos.SaveItemRequest acceptanceWeapon(String itemName, int weaponDamage,
+                                                            int attackRange,
+                                                            List<ItemDtos.ItemEffectInput> effects,
+                                                            String effectDesc) {
+        return new ItemDtos.SaveItemRequest(itemName, ItemTypes.WEAPON, null, 2, null,
+                "验收数据：" + itemName, effectDesc, 0, weaponDamage, HandHoldModes.ONE_HAND, 0, 0, 0,
+                attackRange, 1, effects);
+    }
+
+    /** 防具请求：`armorPart` 必填且与槽位同名（HEAD / BODY / LEG，见 `ArmorParts`）。 */
+    private static ItemDtos.SaveItemRequest acceptanceArmor(String itemName, String armorPart) {
+        return new ItemDtos.SaveItemRequest(itemName, ItemTypes.ARMOR, armorPart, 2, null,
+                "验收数据：" + itemName, null, 0, 0, null, 0, 0, 0, null, 1, List.of());
+    }
+
+    /** 背包请求：只有背包能填 `capacity`，它是散放物品体积上限的真源。 */
+    private static ItemDtos.SaveItemRequest acceptanceBackpack(String itemName, int capacity) {
+        return new ItemDtos.SaveItemRequest(itemName, ItemTypes.BACKPACK, null, 1, capacity,
+                "验收数据：" + itemName, "背包容量 " + capacity, 0, 0, null, 0, 0, 0, null, 1,
+                List.of());
+    }
+
+    /**
+     * 五条验收天赋定义。
+     *
+     * ⚠️ `talentType` **必须**取字典 `TALENT_TYPE` 的启用码值：`GENERAL` / `COMBAT`——
+     * 写成 `PASSIVE` 这类"想当然"的值会直接 `40000`（字典里没有这个码）。
+     * 类型项的 `num_value` 是等级上限（GENERAL 5 / COMBAT 3），所以 COMBAT 只给 1~2 级。
+     */
+    private static final List<TalentDtos.SaveTalentRequest> ACCEPTANCE_TALENTS = List.of(
+            new TalentDtos.SaveTalentRequest("验收·夜眼", "在暗处也看得清。", "GENERAL", 2,
+                    "敏捷 +1", 0, List.of(new TalentDtos.EffectInput("AGILITY", 1))),
+            new TalentDtos.SaveTalentRequest("验收·守誓", "立过誓的人不怕疼。", "GENERAL", 1,
+                    "体质 +1", 0, List.of(new TalentDtos.EffectInput("CONSTITUTION", 1))),
+            new TalentDtos.SaveTalentRequest("验收·过目不忘", "翻过的书页都还在脑子里。", "GENERAL", 3,
+                    "精神 +1", 0, List.of(new TalentDtos.EffectInput("SPIRIT", 1))),
+            new TalentDtos.SaveTalentRequest("验收·轻手轻脚", "落地没有声音。", "COMBAT", 1,
+                    "敏捷 +2", 0, List.of(new TalentDtos.EffectInput("AGILITY", 2))),
+            new TalentDtos.SaveTalentRequest("验收·顺手牵羊", "拿了就走。", "COMBAT", 2,
+                    "力量 +1", 0, List.of(new TalentDtos.EffectInput("STRENGTH", 1))));
+
+    /**
+     * 六条验收技能定义。
+     *
+     * ⚠️ 两个字典字段别写错：`skillType` 取 `SKILL_TYPE`（`ACTIVE` / `PASSIVE`），
+     * `costPointType` 取 `POINT_TYPE`（`PROFESSION` / `MIND`）——写成 `SPIRIT` / `STAMINA` 会 `40000`。
+     * 技能类型项的 `num_value` 是等级上限（ACTIVE 5 / PASSIVE 3）。
+     */
+    private static final List<SkillDtos.SaveSkillRequest> ACCEPTANCE_SKILLS = List.of(
+            new SkillDtos.SaveSkillRequest("验收·盾墙", "把盾立在身前。", "PASSIVE", 2,
+                    "体质 +1", "不消耗", null, 0, 0, 0, 1,
+                    List.of(new SkillDtos.EffectInput("CONSTITUTION", 1))),
+            new SkillDtos.SaveSkillRequest("验收·挑衅", "吼一声把仇恨拉过来。", "ACTIVE", 1,
+                    "魅力 +1", "1 点职业点", "PROFESSION", 1, 2, 0, 1,
+                    List.of(new SkillDtos.EffectInput("CHARM", 1))),
+            new SkillDtos.SaveSkillRequest("验收·火花箭", "一支带火星的箭。", "ACTIVE", 2,
+                    "精神 +1", "2 点职业点", "PROFESSION", 2, 0, 0, 3,
+                    List.of(new SkillDtos.EffectInput("SPIRIT", 1))),
+            new SkillDtos.SaveSkillRequest("验收·霜缚", "冻住脚下的地面。", "ACTIVE", 1,
+                    "敏捷 -1", "2 点心灵点", "MIND", 2, 2, 0, 2,
+                    List.of(new SkillDtos.EffectInput("AGILITY", -1))),
+            new SkillDtos.SaveSkillRequest("验收·疾风步", "脚下生风。", "PASSIVE", 1,
+                    "敏捷 +2", "不消耗", null, 0, 0, 0, 1,
+                    List.of(new SkillDtos.EffectInput("AGILITY", 2))),
+            new SkillDtos.SaveSkillRequest("验收·背刺", "从背后捅一刀。", "ACTIVE", 3,
+                    "力量 +2", "2 点职业点", "PROFESSION", 2, 0, 0, 1,
+                    List.of(new SkillDtos.EffectInput("STRENGTH", 2))));
+
+    /** 每人一套天赋（NPC 2 / 玩家1 1 / 玩家2 2）与技能（2 / 3 / 1），三人两两不同。 */
+    private static final List<String> ACCEPTANCE_NPC_TALENTS = List.of("验收·夜眼", "验收·守誓");
+    private static final List<String> ACCEPTANCE_NPC_SKILLS = List.of("验收·盾墙", "验收·挑衅");
+    private static final List<String> ACCEPTANCE_PLAYER1_TALENTS = List.of("验收·过目不忘");
+    private static final List<String> ACCEPTANCE_PLAYER1_SKILLS =
+            List.of("验收·火花箭", "验收·霜缚", "验收·疾风步");
+    private static final List<String> ACCEPTANCE_PLAYER2_TALENTS =
+            List.of("验收·轻手轻脚", "验收·顺手牵羊");
+    private static final List<String> ACCEPTANCE_PLAYER2_SKILLS = List.of("验收·背刺");
+
     private final UserRepository userRepository;
     private final UserService userService;
     private final ScenarioService scenarioService;
@@ -265,6 +561,20 @@ public class DemoDataSeeder implements ApplicationRunner {
      */
     private final CharacterStaminaStore staminaStore;
 
+    /**
+     * 验收数据集（2026-11-01）要用的五个服务，全部**只用公开接口**造数据：
+     * - {@link TalentService} / {@link SkillService}：五条天赋 / 六条技能定义（全局库，无归属列）；
+     * - {@link CharacterItemService}：NPC 卡直接加物品 / 逐件装备（玩家卡必须走仓库，见下）；
+     * - {@link CharacterAbilityService}：授予天赋 / 技能并**装配**技能（不装配就一直是 `UNEQUIPPED`）；
+     * - {@link WarehouseTransferService}：玩家卡的物品只能「店家发到仓库 → 玩家取货到卡」这条路
+     *   （`CharacterItemService#add` 对玩家卡直接 `40000`）。
+     */
+    private final TalentService talentService;
+    private final SkillService skillService;
+    private final CharacterItemService characterItemService;
+    private final CharacterAbilityService characterAbilityService;
+    private final WarehouseTransferService warehouseTransferService;
+
     public DemoDataSeeder(UserRepository userRepository,
                           UserService userService,
                           ScenarioService scenarioService,
@@ -282,7 +592,12 @@ public class DemoDataSeeder implements ApplicationRunner {
                           CampaignCharacterService campaignCharacterService,
                           BattleService battleService,
                           PositionService positionService,
-                          CharacterStaminaStore staminaStore) {
+                          CharacterStaminaStore staminaStore,
+                          TalentService talentService,
+                          SkillService skillService,
+                          CharacterItemService characterItemService,
+                          CharacterAbilityService characterAbilityService,
+                          WarehouseTransferService warehouseTransferService) {
         this.userRepository = userRepository;
         this.userService = userService;
         this.scenarioService = scenarioService;
@@ -301,6 +616,11 @@ public class DemoDataSeeder implements ApplicationRunner {
         this.battleService = battleService;
         this.positionService = positionService;
         this.staminaStore = staminaStore;
+        this.talentService = talentService;
+        this.skillService = skillService;
+        this.characterItemService = characterItemService;
+        this.characterAbilityService = characterAbilityService;
+        this.warehouseTransferService = warehouseTransferService;
     }
 
     @Override
@@ -342,8 +662,13 @@ public class DemoDataSeeder implements ApplicationRunner {
         //    这里再调一次是**幂等空转**：已有 `ON_MAP` 行的卡直接跳过。
         seedDemoPositions(shop, player);
 
-        log.info("演示数据就绪：店家 {} / 玩家 {}，密码都是 {}",
-                SHOP_LOGIN, PLAYER_LOGIN, DEMO_PASSWORD);
+        // 10) 验收数据集（2026-11-01 用户手测口径；任务书统称「第 10 步」，实际就排在原第 7 步之后）。
+        //     **刻意排在最后**：它建自己的账号 / 剧本 / 地图 / 卡 / 战役，不依赖上面的演示数据，
+        //     也不改它们一行；整块自带兜底（失败只 warn），绝不让应用起不来。
+        seedAcceptanceDataSet(shop, player);
+
+        log.info("演示数据就绪：店家 {} / 玩家 {} / {}，密码都是 {}",
+                SHOP_LOGIN, PLAYER_LOGIN, ACCEPTANCE_PLAYER2_LOGIN, DEMO_PASSWORD);
     }
 
     // ==================== 账号 / 分组 ====================
@@ -582,8 +907,17 @@ public class DemoDataSeeder implements ApplicationRunner {
 
     /** 演示剧本（按名；必须是 `demo_shop` 名下的）。找不到返回 null，由调用方 warn 跳过。 */
     private ScenarioEntity scenarioByName(String shopId) {
+        return scenarioByName(shopId, DEMO_SCENARIO_NAME);
+    }
+
+    /**
+     * 按名找一个**我名下**的剧本（幂等键 = 剧本名）。
+     *
+     * 抽成带名字的版本是为了验收剧本复用同一份判法：两套数据都只按名判存在，不按 id 记死。
+     */
+    private ScenarioEntity scenarioByName(String shopId, String scenarioName) {
         for (ScenarioEntity scenario : scenarioService.listMine(shopId)) {
-            if (DEMO_SCENARIO_NAME.equals(scenario.getScenarioName())) {
+            if (scenarioName.equals(scenario.getScenarioName())) {
                 return scenario;
             }
         }
@@ -908,11 +1242,19 @@ public class DemoDataSeeder implements ApplicationRunner {
      * `RaceService` 没有 `idByName`，所以走公开的 `list(status, admin)`，不新增服务方法。
      */
     private String demoRaceId() {
-        String id = raceIdIn(raceService.list(null, true), DEMO_CARD_RACE_NAME);
+        return raceIdByName(DEMO_CARD_RACE_NAME);
+    }
+
+    /**
+     * 按名取种族 id（验收数据集要三种族，演示卡只要人类，所以把判法抽出来共用一份）。
+     * 先查启用，再查停用——管理员停用演示种族后，已存在的卡仍然引用得到它。
+     */
+    private String raceIdByName(String raceName) {
+        String id = raceIdIn(raceService.list(null, true), raceName);
         if (id != null) {
             return id;
         }
-        return raceIdIn(raceService.list("DISABLED", true), DEMO_CARD_RACE_NAME);
+        return raceIdIn(raceService.list("DISABLED", true), raceName);
     }
 
     private static String raceIdIn(List<RaceDtos.RaceView> races, String raceName) {
@@ -1008,6 +1350,643 @@ public class DemoDataSeeder implements ApplicationRunner {
         if (created > 0) {
             log.info("演示职业曲线已补 {} 行（{} 个职业 × {} 级）",
                     created, DEMO_PROFESSIONS.size(), DEMO_CURVE_LEVELS);
+        }
+    }
+
+    // ==================== 验收数据集（2026-11-01 用户手测口径） ====================
+    //
+    // 用户 2026-11-01 手测反馈：「测试数据要一个 NPC 两个玩家，格子里的物品 / 天赋 / 技能 / 装备 /
+    // 属性都不相同，等级 5」以及「三章剧本，战役进到第一章末尾，可以进入第二章地图」。
+    // 这一整段就是按这两句话造的**独立验收数据集**，与上面的演示数据互不引用、互不修改。
+
+    /**
+     * 验收数据集的总入口（`run()` 的最后一步，任务书里称「第 10 步」）。
+     *
+     * **整块兜底**：任何运行时异常只 `log.warn`，绝不让应用起不来——与
+     * {@link #seedDemoCampaign} / {@link #seedDemoPositions} 同一条纪律。
+     * 内部的物品 / 天赋 / 技能 / 落位还各自再兜一层，避免「某张卡的道具拿不到」把战役本身拖掉。
+     */
+    private void seedAcceptanceDataSet(UserEntity shop, UserEntity player) {
+        try {
+            doSeedAcceptanceDataSet(shop, player);
+        } catch (RuntimeException ex) {
+            log.warn("验收演示数据跳过：{}", ex.getMessage());
+        }
+    }
+
+    /** {@link #seedAcceptanceDataSet} 的实现体；异常由外层统一吞成 warn。 */
+    private void doSeedAcceptanceDataSet(UserEntity shop, UserEntity player) {
+        if (shop == null || player == null) {
+            log.warn("验收演示数据跳过：找不到演示店家 / 演示玩家账号（{} / {}）",
+                    SHOP_LOGIN, PLAYER_LOGIN);
+            return;
+        }
+        String shopId = shop.getUserId();
+
+        // ---------- 1) 第二个玩家账号（进同一个演示分组，密码同 DEMO_PASSWORD） ----------
+        UserEntity player2 = ensureDemoAccount(ACCEPTANCE_PLAYER2_LOGIN,
+                ACCEPTANCE_PLAYER2_NICKNAME, Roles.PLAYER, seedDefaultGroup());
+
+        // ---------- 2) 三张卡的种族 / 职业：必须是演示定义里已有的那几条 ----------
+        String npcRaceId = raceIdByName(ACCEPTANCE_NPC_RACE_NAME);
+        String player1RaceId = raceIdByName(ACCEPTANCE_PLAYER1_RACE_NAME);
+        String player2RaceId = raceIdByName(ACCEPTANCE_PLAYER2_RACE_NAME);
+        String npcProfessionId = professionService.professionIdByName(ACCEPTANCE_NPC_PROFESSION_NAME);
+        String player1ProfessionId = professionService.professionIdByName(ACCEPTANCE_PLAYER1_PROFESSION_NAME);
+        String player2ProfessionId = professionService.professionIdByName(ACCEPTANCE_PLAYER2_PROFESSION_NAME);
+        if (npcRaceId == null || player1RaceId == null || player2RaceId == null
+                || npcProfessionId == null || player1ProfessionId == null
+                || player2ProfessionId == null) {
+            log.warn("验收演示数据跳过：演示种族 / 职业缺席（精灵·人类·矮人 / 战士·法师·盗贼）");
+            return;
+        }
+
+        // ---------- 3) 剧本 + 三章（逐章发布 → 再发布剧本）+ 书架并上架 ----------
+        ScenarioEntity scenario = ensureAcceptanceScenario(shopId);
+        ensureAcceptanceChapters(shopId, scenario);
+        if (!publishAcceptanceContent(shopId, scenario)) {
+            log.warn("验收演示数据跳过：剧本「{}」没能发布（可能已被归档）", ACCEPTANCE_SCENARIO_NAME);
+            return;
+        }
+        BookshelfEntity shelf = ensureAcceptanceShelf(shopId);
+        bookshelfService.shelve(shelf.getBookshelfId(), shopId, scenario.getScenarioId());
+
+        // ---------- 4) 三张地图（一章一张；第一章 8×8 / 第二章 8×8 / 第三章 6×6） ----------
+        MapEntity chapter1Map = ensureAcceptanceMap(shopId, scenario, 1);
+        ensureAcceptanceMap(shopId, scenario, 2);
+        ensureAcceptanceMap(shopId, scenario, 3);
+        if (chapter1Map == null) {
+            log.warn("验收演示数据跳过：第一章地图建不出来（剧本「{}」）", ACCEPTANCE_SCENARIO_NAME);
+            return;
+        }
+
+        // ---------- 5) 三张等级 5 的卡（建完立刻启用，否则放不进战役 §18.3 R4） ----------
+        CharacterEntity npc = ensureAcceptanceCharacter(shopId, ACCEPTANCE_NPC_CARD,
+                npcRaceId, npcProfessionId);
+        CharacterEntity player1Card = ensureAcceptanceCharacter(player.getUserId(),
+                ACCEPTANCE_PLAYER1_CARD, player1RaceId, player1ProfessionId);
+        CharacterEntity player2Card = ensureAcceptanceCharacter(player2.getUserId(),
+                ACCEPTANCE_PLAYER2_CARD, player2RaceId, player2ProfessionId);
+
+        // ---------- 6) 每人一套物品 / 装备 / 天赋 / 技能（各自再兜底） ----------
+        seedAcceptanceLoadouts(shopId, npc, player1Card, player2Card,
+                player.getUserId(), player2.getUserId());
+
+        // ---------- 7) 战役 + 两个玩家成员 + 三张卡在用 + 第 1 场推到第一章末尾 ----------
+        seedAcceptanceCampaign(shop, player, player2, scenario,
+                acceptanceChapter(shopId, scenario, 1), npc, player1Card, player2Card);
+
+        // ---------- 8) 三张卡落在第一章地图的相邻格（第二章地图只建不站人） ----------
+        seedAcceptancePositions(shop, player, player2, chapter1Map, npc, player1Card, player2Card);
+
+        log.info("验收演示数据就绪：剧本 {} / 战役 {} / 卡 {} · {} · {} / 玩家 {} · {}，密码都是 {}",
+                ACCEPTANCE_SCENARIO_NAME, ACCEPTANCE_CAMPAIGN_NAME,
+                ACCEPTANCE_NPC_CARD_NAME, ACCEPTANCE_PLAYER1_CARD_NAME, ACCEPTANCE_PLAYER2_CARD_NAME,
+                PLAYER_LOGIN, ACCEPTANCE_PLAYER2_LOGIN, DEMO_PASSWORD);
+    }
+
+    // ---------- 验收：剧本 / 章节 / 书架 / 地图 ----------
+
+    /** 验收剧本（按名幂等；没有才建）。 */
+    private ScenarioEntity ensureAcceptanceScenario(String shopId) {
+        ScenarioEntity existing = scenarioByName(shopId, ACCEPTANCE_SCENARIO_NAME);
+        if (existing != null) {
+            return existing;
+        }
+        return scenarioService.create(ACCEPTANCE_SCENARIO_NAME,
+                "验收用三章剧本：渡口 → 钟楼 → 地窖。", shopId);
+    }
+
+    /** 三章按序号补：已有就复用（章节的幂等键是「剧本 + 序号」），不重建。 */
+    private void ensureAcceptanceChapters(String shopId, ScenarioEntity scenario) {
+        for (int chapterNo = 1; chapterNo <= ACCEPTANCE_CHAPTER_NAMES.size(); chapterNo++) {
+            if (acceptanceChapter(shopId, scenario, chapterNo) != null) {
+                continue;
+            }
+            chapterService.create(scenario.getScenarioId(), shopId, chapterNo,
+                    ACCEPTANCE_CHAPTER_NAMES.get(chapterNo - 1),
+                    ACCEPTANCE_CHAPTER_CONTENTS.get(chapterNo - 1));
+        }
+    }
+
+    /** 剧本下第 `chapterNo` 章；没有返回 `null`（**只读，不建**）。 */
+    private ChapterEntity acceptanceChapter(String shopId, ScenarioEntity scenario, int chapterNo) {
+        for (ChapterEntity chapter : chapterService.listVisibleByScenario(
+                scenario.getScenarioId(), shopId)) {
+            if (chapter.getChapterNo() != null && chapter.getChapterNo() == chapterNo) {
+                return chapter;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * **逐章发布 → 再发布剧本**（剧本发布的前置是它下面所有章节都已发布，否则 40930）。
+     *
+     * 已是 `PUBLISHED` 的一律跳过（`publish` 只能从草稿走）；剧本被归档时返回 `false`，
+     * 由调用方整块跳过——不为了验收数据把归档动作撤销掉。
+     */
+    private boolean publishAcceptanceContent(String shopId, ScenarioEntity scenario) {
+        for (ChapterEntity chapter : chapterService.listVisibleByScenario(
+                scenario.getScenarioId(), shopId)) {
+            if (ContentStatuses.CHAPTER_DRAFT.equals(chapter.getStatus())) {
+                chapterService.publish(chapter.getChapterId(), shopId);
+            }
+        }
+        ScenarioEntity current = scenarioService.requireById(scenario.getScenarioId());
+        if (ContentStatuses.SCENARIO_DRAFT.equals(current.getStatus())) {
+            scenarioService.publish(current.getScenarioId(), shopId);
+        }
+        return ContentStatuses.SCENARIO_PUBLISHED.equals(
+                scenarioService.requireById(scenario.getScenarioId()).getStatus());
+    }
+
+    /** 验收书架（按名幂等；没有才建）。开团前置：剧本上架在**启用**书架上。 */
+    private BookshelfEntity ensureAcceptanceShelf(String shopId) {
+        for (BookshelfEntity shelf : bookshelfService.listMine(shopId)) {
+            if (ACCEPTANCE_SHELF_NAME.equals(shelf.getBookshelfName())) {
+                return shelf;
+            }
+        }
+        return bookshelfService.create(shopId, ACCEPTANCE_SHELF_NAME);
+    }
+
+    /**
+     * 第 `chapterNo` 章的地图：**一章一张**（`uq_t_map_chapter`）——按 `chapterId` 命中就复用，
+     * 没有再按名建，建完把外圈铺成 `WALL`、内部铺成 `FLOOR`。
+     */
+    private MapEntity ensureAcceptanceMap(String shopId, ScenarioEntity scenario, int chapterNo) {
+        ChapterEntity chapter = acceptanceChapter(shopId, scenario, chapterNo);
+        if (chapter == null) {
+            log.warn("验收地图跳过：剧本「{}」下没有第 {} 章", ACCEPTANCE_SCENARIO_NAME, chapterNo);
+            return null;
+        }
+        for (MapEntity map : mapService.listMine(shopId)) {
+            if (chapter.getChapterId().equals(map.getChapterId())) {
+                shapeAcceptanceMap(map, shopId);
+                return map;
+            }
+        }
+        int[] size = ACCEPTANCE_MAP_SIZES.get(chapterNo - 1);
+        MapEntity created = mapService.create(shopId, chapter.getChapterId(),
+                ACCEPTANCE_MAP_NAMES.get(chapterNo - 1), size[0], size[1], "OUTDOOR",
+                "验收用" + ACCEPTANCE_CHAPTER_NAMES.get(chapterNo - 1) + "地图。");
+        shapeAcceptanceMap(created, shopId);
+        return created;
+    }
+
+    /**
+     * 铺格：外圈 `WALL`（`passable = 0`）、内部 `FLOOR`（`passable = 1`、`move_cost = 1`）。
+     *
+     * **只在"还没铺过"时铺**（这张图上已有任何一格 `passable = 0` 就算铺过）：重复启动是空转，
+     * 也不把用户在演示里改过的格子洗回去（与「已存在的绝不覆盖」同一条纪律）。
+     * 走公开的 `MapService#upsertCells`，不直接写 `T_MAP_CELL`。
+     */
+    private void shapeAcceptanceMap(MapEntity map, String shopId) {
+        for (MapCellEntity cell : mapService.cellsOf(map.getMapId(), shopId)) {
+            if (cell.getPassable() != null && cell.getPassable() == 0) {
+                return;
+            }
+        }
+        int rowCount = map.getRowCount();
+        int colCount = map.getColCount();
+        List<MapDtos.CellUpsert> upserts = new ArrayList<>();
+        for (int rowNo = 0; rowNo < rowCount; rowNo++) {
+            for (int colNo = 0; colNo < colCount; colNo++) {
+                boolean edge = rowNo == 0 || colNo == 0
+                        || rowNo == rowCount - 1 || colNo == colCount - 1;
+                upserts.add(new MapDtos.CellUpsert(rowNo, colNo,
+                        edge ? MapCellTypes.WALL : MapCellTypes.FLOOR,
+                        edge ? 0 : 1, 1, null));
+            }
+        }
+        mapService.upsertCells(map.getMapId(), shopId, upserts);
+    }
+
+    // ---------- 验收：角色卡 ----------
+
+    /**
+     * 取或建一张验收角色卡（幂等键 = 卡主 + 类别 + 名字），并**启用**它
+     * （`DRAFT` 的卡放不进战役，§18.3 R4）。
+     *
+     * 数值走 {@link CharacterDtos.CharacterNumbers}：等级 5 + 五项属性；五项之和必须 = 10
+     * （演示种族值全空，所以「五项之和 = 10」与契约 §25.2 第 5 条的分配点校验等价）。
+     */
+    private CharacterEntity ensureAcceptanceCharacter(String ownerId, AcceptanceCard card,
+                                                      String raceId, String professionId) {
+        CharacterEntity existing = demoCardOf(ownerId, card.kind(), card.cardName());
+        if (existing != null) {
+            ensureCharacterActive(existing, ownerId);
+            return existing;
+        }
+        CharacterEntity created = CharacterKinds.NPC.equals(card.kind())
+                ? characterService.create(ownerId, card.cardName(), card.gender(), raceId,
+                        professionId, null, card.background(), card.numbers())
+                : characterService.createPlayer(ownerId, card.cardName(), card.gender(), raceId,
+                        professionId, null, card.background(), card.numbers());
+        ensureCharacterActive(created, ownerId);
+        log.info("验收角色卡已创建：{}（{}/{}/Lv{}）", card.cardName(),
+                card.raceName(), card.professionName(), ACCEPTANCE_CARD_LEVEL);
+        return created;
+    }
+
+    // ---------- 验收：物品 / 装备 / 天赋 / 技能 ----------
+
+    /**
+     * 三张卡各自的一套物品 / 装备 / 天赋 / 技能。
+     *
+     * 定义先建、卡上的再发：某张卡的道具拿不到（仓库组闸 / 背包容量 / 卡在别的战役里…）时
+     * 只 warn，不让「验收战役 / 场次 / 落位」一起没了。
+     */
+    private void seedAcceptanceLoadouts(String shopId, CharacterEntity npc, CharacterEntity player1Card,
+                                        CharacterEntity player2Card, String player1Id, String player2Id) {
+        Map<String, String> itemIds;
+        try {
+            seedAcceptanceItemDefinitions(shopId);
+            seedAcceptanceAbilityDefinitions();
+            itemIds = acceptanceItemIds();
+        } catch (RuntimeException ex) {
+            log.warn("验收物品 / 天赋 / 技能定义跳过：{}", ex.getMessage());
+            return;
+        }
+        seedAcceptanceCardItems(shopId, npc, shopId, true, ACCEPTANCE_NPC_ITEMS, itemIds);
+        seedAcceptanceCardItems(shopId, player1Card, player1Id, false, ACCEPTANCE_PLAYER1_ITEMS, itemIds);
+        seedAcceptanceCardItems(shopId, player2Card, player2Id, false, ACCEPTANCE_PLAYER2_ITEMS, itemIds);
+        seedAcceptanceCardAbilities(npc, shopId, ACCEPTANCE_NPC_TALENTS, ACCEPTANCE_NPC_SKILLS);
+        seedAcceptanceCardAbilities(player1Card, player1Id,
+                ACCEPTANCE_PLAYER1_TALENTS, ACCEPTANCE_PLAYER1_SKILLS);
+        seedAcceptanceCardAbilities(player2Card, player2Id,
+                ACCEPTANCE_PLAYER2_TALENTS, ACCEPTANCE_PLAYER2_SKILLS);
+    }
+
+    /** 建 15 件验收物品定义（按名幂等；创建者 = 演示店家，店家在界面里能维护它们）。 */
+    private void seedAcceptanceItemDefinitions(String shopId) {
+        List<AcceptanceItem> all = allAcceptanceItems();
+        int created = 0;
+        for (AcceptanceItem item : all) {
+            if (itemService.existsByName(item.itemName())) {
+                continue;
+            }
+            itemService.create(shopId, item.request());
+            created++;
+        }
+        if (created > 0) {
+            log.info("验收物品定义已补 {} 件（共 {} 件）", created, all.size());
+        }
+    }
+
+    /** 建 5 条天赋 + 6 条技能定义（全局库，按名幂等；定义没有归属列）。 */
+    private void seedAcceptanceAbilityDefinitions() {
+        int talents = 0;
+        for (TalentDtos.SaveTalentRequest talent : ACCEPTANCE_TALENTS) {
+            if (talentIdByName(talent.talentName()) != null) {
+                continue;
+            }
+            talentService.create(talent);
+            talents++;
+        }
+        int skills = 0;
+        for (SkillDtos.SaveSkillRequest skill : ACCEPTANCE_SKILLS) {
+            if (skillIdByName(skill.skillName()) != null) {
+                continue;
+            }
+            skillService.create(skill);
+            skills++;
+        }
+        if (talents > 0 || skills > 0) {
+            log.info("验收天赋 / 技能定义已补 {} / {} 条", talents, skills);
+        }
+    }
+
+    /** 物品名 → id（一次列表读全，避免逐件按名查）。 */
+    private Map<String, String> acceptanceItemIds() {
+        Set<String> wanted = new HashSet<>(acceptanceItemNames());
+        Map<String, String> byName = new LinkedHashMap<>();
+        for (ItemDtos.ItemView item : itemService.list(null, null, true)) {
+            if (wanted.contains(item.itemName())) {
+                byName.putIfAbsent(item.itemName(), item.itemId());
+            }
+        }
+        return byName;
+    }
+
+    /** 天赋名 → id（按名判存在用；全局库没有唯一约束，所以走列表匹配）。 */
+    private String talentIdByName(String talentName) {
+        for (TalentDtos.TalentView talent : talentService.list(null, true)) {
+            if (talentName.equals(talent.talentName())) {
+                return talent.talentId();
+            }
+        }
+        return null;
+    }
+
+    /** 技能名 → id。 */
+    private String skillIdByName(String skillName) {
+        for (SkillDtos.SkillView skill : skillService.list(null, true)) {
+            if (skillName.equals(skill.skillName())) {
+                return skill.skillId();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 给一张卡补齐它那一套物品并**逐件装上**。
+     *
+     * 三条硬约束（踩过就会返工）：
+     * 1. **背包必须先到手、先装备**：没装备背包时非背包物品散放会被 `40013` 拒掉，
+     *    所以列表顺序 = 拿到顺序，背包排在第一位（见 {@link #ACCEPTANCE_NPC_ITEMS} 的注释）；
+     * 2. **玩家卡的物品只能从仓库取**（`CharacterItemService#add` 对玩家卡直接 `40000`）：
+     *    店家 `grant` 到玩家仓库 → `viewForPlayer` 取 `warehouseItemId` → `toCharacter` 落卡；
+     * 3. **装备槽不能用 `itemType` 当槽位**：武器 → `LEFT_HAND`，防具 → 它的 `armorPart`
+     *    （`ARMOR` 不是合法槽位），背包 → `BACKPACK`；{@link AcceptanceItem#equipSlot()} 已带好。
+     *
+     * 幂等：卡上已有这件（`HELD` 行）就不再发第二件；已在该槽就跳过 `equip`（`equip` 本身也幂等）。
+     * 单件失败只 warn，继续下一件——一件拿不到不该让整套都缺。
+     */
+    private void seedAcceptanceCardItems(String shopId, CharacterEntity card, String ownerId,
+                                         boolean npcCard, List<AcceptanceItem> items,
+                                         Map<String, String> itemIds) {
+        for (AcceptanceItem item : items) {
+            try {
+                String itemId = itemIds.get(item.itemName());
+                if (itemId == null) {
+                    log.warn("验收卡「{}」的「{}」跳过：物品定义不存在",
+                            card.getCharacterName(), item.itemName());
+                    continue;
+                }
+                ItemDtos.CharacterItemView row =
+                        heldAcceptanceItemRow(card.getCharacterId(), ownerId, itemId);
+                if (row == null) {
+                    row = npcCard
+                            ? characterItemService.add(card.getCharacterId(), ownerId,
+                                    new ItemDtos.AddItemRequest(itemId, 1))
+                            : takeAcceptanceItemFromWarehouse(shopId, ownerId,
+                                    card.getCharacterId(), itemId);
+                }
+                if (row == null) {
+                    continue;
+                }
+                if (!item.equipSlot().equals(row.equipSlot())) {
+                    characterItemService.equip(card.getCharacterId(), ownerId,
+                            row.characterItemId(), new ItemDtos.EquipItemRequest(item.equipSlot()));
+                }
+            } catch (RuntimeException ex) {
+                log.warn("验收卡「{}」的「{}」跳过：{}",
+                        card.getCharacterName(), item.itemName(), ex.getMessage());
+            }
+        }
+    }
+
+    /** 卡上「持有中」的这一件；没有返回 `null`。 */
+    private ItemDtos.CharacterItemView heldAcceptanceItemRow(String characterId, String ownerId,
+                                                             String itemId) {
+        for (ItemDtos.CharacterItemView row : characterItemService.list(characterId, ownerId).items()) {
+            if (HoldStatuses.HELD.equals(row.status()) && itemId.equals(row.itemId())) {
+                return row;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 玩家卡取物品的**唯一合法路径**：店家发到玩家仓库 → 玩家自己取货到卡
+     * （`CharacterItemService#add` 对玩家卡直接报 `40000 玩家卡物品只能从仓库取出`）。
+     *
+     * 仓库里已经有这件就**不再发**：`grant` 每次都会加一行，重复发会让演示库的仓库越滚越多。
+     */
+    private ItemDtos.CharacterItemView takeAcceptanceItemFromWarehouse(String shopId, String playerUserId,
+                                                                      String characterId, String itemId) {
+        String warehouseItemId = warehouseItemIdOf(playerUserId, itemId);
+        if (warehouseItemId == null) {
+            warehouseService.grant(shopId, false, playerUserId, itemId, 1);
+            warehouseItemId = warehouseItemIdOf(playerUserId, itemId);
+        }
+        if (warehouseItemId == null) {
+            log.warn("验收物品「{}」没能发到玩家 {} 的仓库", itemId, playerUserId);
+            return null;
+        }
+        warehouseTransferService.toCharacter(playerUserId, warehouseItemId,
+                new ItemDtos.TakeOutToCharacterRequest(characterId, 1));
+        return heldAcceptanceItemRow(characterId, playerUserId, itemId);
+    }
+
+    /** 玩家仓库里这件物品（`HELD` 且数量 ≥ 1）的仓库行 id；没有返回 `null`。 */
+    private String warehouseItemIdOf(String playerUserId, String itemId) {
+        for (WarehouseDtos.WarehouseItemView row : warehouseService.viewForPlayer(playerUserId).items()) {
+            if (itemId.equals(row.itemId()) && row.quantity() != null && row.quantity() >= 1) {
+                return row.warehouseItemId();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 给一张卡授予天赋 / 技能并**装配**技能。
+     *
+     * 为什么必须 `equipSkill`：`grantSkill` 落的状态是 `UNEQUIPPED`，不装配界面上就看不出
+     * 「装备了技能」——用户验收的时候正是看这个。
+     *
+     * 幂等：已有的天赋行不再授予（`grantTalent` 重复授予会 40934）；技能行存在就直接装配
+     * （`equipSkill` 对已装配的行幂等）。
+     */
+    private void seedAcceptanceCardAbilities(CharacterEntity card, String ownerId,
+                                             List<String> talentNames, List<String> skillNames) {
+        try {
+            CharacterAbilityDtos.CharacterAbilitiesView view =
+                    characterAbilityService.abilities(card.getCharacterId(), ownerId);
+            Set<String> grantedTalentIds = new HashSet<>();
+            for (CharacterAbilityDtos.CharacterTalentView row : view.talents()) {
+                grantedTalentIds.add(row.talentId());
+            }
+            Map<String, String> skillRowIds = new LinkedHashMap<>();
+            for (CharacterAbilityDtos.CharacterSkillView row : view.skills()) {
+                skillRowIds.putIfAbsent(row.skillId(), row.characterSkillId());
+            }
+            for (String talentName : talentNames) {
+                String talentId = talentIdByName(talentName);
+                if (talentId == null) {
+                    log.warn("验收天赋「{}」跳过：定义不存在", talentName);
+                    continue;
+                }
+                if (grantedTalentIds.contains(talentId)) {
+                    continue;
+                }
+                characterAbilityService.grantTalent(card.getCharacterId(), ownerId,
+                        new CharacterAbilityDtos.GrantTalentRequest(talentId));
+            }
+            for (String skillName : skillNames) {
+                String skillId = skillIdByName(skillName);
+                if (skillId == null) {
+                    log.warn("验收技能「{}」跳过：定义不存在", skillName);
+                    continue;
+                }
+                String rowId = skillRowIds.get(skillId);
+                if (rowId == null) {
+                    rowId = characterAbilityService.grantSkill(card.getCharacterId(), ownerId,
+                            new CharacterAbilityDtos.GrantSkillRequest(skillId)).characterSkillId();
+                }
+                characterAbilityService.equipSkill(card.getCharacterId(), ownerId, rowId);
+            }
+        } catch (RuntimeException ex) {
+            log.warn("验收卡「{}」的天赋 / 技能跳过：{}", card.getCharacterName(), ex.getMessage());
+        }
+    }
+
+    // ---------- 验收：战役 / 场次 ----------
+
+    /** 验收战役的「幂等命中」结果（列表视图与历史视图是两种 record，这里只留调用方要的两个字段）。 */
+    private record AcceptanceCampaignRef(String campaignId, String status) {
+    }
+
+    /**
+     * 验收战役：幂等键 = 战役名（`listMine` ∪ `listHistory`，与 {@link #demoCampaignExists} 同口径）。
+     *
+     * 建：挂验收剧本（前置：剧本已发布 + 上架在启用书架上）、`playerLimit ≥ 2`；
+     * 两个玩家都拉进成员、三张卡都在战役里且 `ACTIVE`；
+     * 第 1 场 → 开始 → 结束（进度章节 = 第一章）——**不建第 2 场**
+     * （用户口径：保持「第一章末尾、第二章还没开始」）。
+     */
+    private void seedAcceptanceCampaign(UserEntity shop, UserEntity player, UserEntity player2,
+                                        ScenarioEntity scenario, ChapterEntity chapter1,
+                                        CharacterEntity npc, CharacterEntity player1Card,
+                                        CharacterEntity player2Card) {
+        String shopId = shop.getUserId();
+        AcceptanceCampaignRef existing = acceptanceCampaign(shopId);
+        String campaignId;
+        if (existing == null) {
+            campaignId = campaignService.create(shopId, new CampaignDtos.CreateCampaignRequest(
+                            ACCEPTANCE_CAMPAIGN_NAME, scenario.getScenarioId(),
+                            ACCEPTANCE_CAMPAIGN_SUMMARY, ACCEPTANCE_CAMPAIGN_PLAYER_LIMIT,
+                            LocalDate.now().minusDays(ACCEPTANCE_CAMPAIGN_STARTED_DAYS_AGO), null))
+                    .campaignId();
+            log.info("验收战役已创建：{}", ACCEPTANCE_CAMPAIGN_NAME);
+        } else {
+            campaignId = existing.campaignId();
+            if (CampaignStatuses.isTerminal(existing.status())) {
+                // 演示时被人工结束 / 取消了：按名幂等（不再造第二个），也不把状态改回去
+                log.warn("验收战役「{}」已是 {}，成员 / 场次 / 落位不再补种",
+                        ACCEPTANCE_CAMPAIGN_NAME, existing.status());
+                return;
+            }
+        }
+        ensureAcceptanceMember(campaignId, shopId, player.getUserId());
+        ensureAcceptanceMember(campaignId, shopId, player2.getUserId());
+        ensureAcceptanceCampaignCharacter(campaignId, shopId, shopId,
+                npc.getCharacterId(), ACCEPTANCE_NPC_CARD_NAME);
+        ensureAcceptanceCampaignCharacter(campaignId, shopId, player.getUserId(),
+                player1Card.getCharacterId(), ACCEPTANCE_PLAYER1_CARD_NAME);
+        ensureAcceptanceCampaignCharacter(campaignId, shopId, player2.getUserId(),
+                player2Card.getCharacterId(), ACCEPTANCE_PLAYER2_CARD_NAME);
+        if (chapter1 == null) {
+            log.warn("验收场次跳过：找不到剧本「{}」的第一章", ACCEPTANCE_SCENARIO_NAME);
+            return;
+        }
+        seedAcceptanceSession(campaignId, shopId, chapter1);
+    }
+
+    /** 按名判验收战役是否存在（未结束 ∪ 历史）。 */
+    private AcceptanceCampaignRef acceptanceCampaign(String shopId) {
+        for (CampaignDtos.CampaignView campaign : campaignService.listMine(shopId)) {
+            if (ACCEPTANCE_CAMPAIGN_NAME.equals(campaign.campaignName())) {
+                return new AcceptanceCampaignRef(campaign.campaignId(), campaign.status());
+            }
+        }
+        for (CampaignDtos.CampaignHistoryView campaign : campaignService.listHistory(shopId)) {
+            if (ACCEPTANCE_CAMPAIGN_NAME.equals(campaign.campaignName())) {
+                return new AcceptanceCampaignRef(campaign.campaignId(), campaign.status());
+            }
+        }
+        return null;
+    }
+
+    /** 成员：已在团就跳过；不在就拉（退过团的会被 `addMember` 复用那一行改回在团）。 */
+    private void ensureAcceptanceMember(String campaignId, String shopId, String userId) {
+        for (CampaignDtos.CampaignMemberView member : campaignService.listMembers(campaignId, shopId)) {
+            if (userId.equals(member.userId()) && MemberStatuses.ACTIVE.equals(member.status())) {
+                return;
+            }
+        }
+        campaignService.addMember(campaignId, shopId, userId);
+    }
+
+    /** 战役角色卡：已有行就复用（不是 `ACTIVE` 就拉回在用），没有才 `add`。 */
+    private void ensureAcceptanceCampaignCharacter(String campaignId, String shopId, String ownerId,
+                                                   String characterId, String cardName) {
+        try {
+            for (CampaignCharacterDtos.CampaignCharacterView row
+                    : campaignCharacterService.list(campaignId, shopId)) {
+                if (characterId.equals(row.characterId())) {
+                    if (!CampaignCharacterStatuses.ACTIVE.equals(row.status())) {
+                        campaignCharacterService.activate(campaignId,
+                                row.campaignCharacterId(), ownerId);
+                    }
+                    return;
+                }
+            }
+            addCampaignCharacter(campaignId, ownerId, characterId);
+        } catch (RuntimeException ex) {
+            log.warn("验收战役角色卡「{}」跳过：{}", cardName, ex.getMessage());
+        }
+    }
+
+    /**
+     * 第 1 场：排 → 开始 → 结束（进度章节 = 第一章），**只建这一场**。
+     *
+     * 已有场次就整段跳过：场次是"已经打过的历史"，重建会打乱进度与序号；
+     * 进度章节只由**结束场次**写入（`CampaignBoardService` 的「最新进度章节」口径）。
+     */
+    private void seedAcceptanceSession(String campaignId, String shopId, ChapterEntity chapter1) {
+        if (!campaignService.listSessions(campaignId, shopId).isEmpty()) {
+            return;
+        }
+        LocalDateTime plannedStart = LocalDateTime.now().minusDays(2);
+        String sessionId = campaignService.createSession(campaignId, shopId,
+                new CampaignDtos.CreateSessionRequest(
+                        plannedStart, plannedStart.plusHours(3))).sessionId();
+        campaignService.startSession(sessionId, shopId);
+        campaignService.finishSession(sessionId, shopId,
+                new CampaignDtos.FinishSessionRequest(chapter1.getChapterId(),
+                        "第一章收尾：众人退到钟楼下，第二章的门就在眼前。"));
+        log.info("验收战役已推进到第一章末尾：{}", ACCEPTANCE_CHAPTER_NAMES.get(0));
+    }
+
+    // ---------- 验收：落位 ----------
+
+    /**
+     * 三张卡落在**第一章地图**的相邻三格（与 {@link #seedDemoPositions} 同一做法：`place` + 回满体力）。
+     *
+     * 这样桌面（桌面地图 = 最新进度章节 = 第一章的地图）能直接看到三个立绘；
+     * **第二章地图只建不站人**（用户口径：只证明"可以进入第二章"）。
+     * 幂等靠 {@link #placeDemoCard} 的「已有 `ON_MAP` 行就跳过」——不把用户挪过的棋子搬回去。
+     */
+    private void seedAcceptancePositions(UserEntity shop, UserEntity player, UserEntity player2,
+                                         MapEntity chapter1Map, CharacterEntity npc,
+                                         CharacterEntity player1Card, CharacterEntity player2Card) {
+        try {
+            placeAcceptanceCard(npc.getCharacterId(), shop.getUserId(), chapter1Map,
+                    ACCEPTANCE_NPC_ROW_NO, ACCEPTANCE_NPC_COL_NO, ACCEPTANCE_NPC_CARD_NAME);
+            placeAcceptanceCard(player1Card.getCharacterId(), player.getUserId(), chapter1Map,
+                    ACCEPTANCE_PLAYER1_ROW_NO, ACCEPTANCE_PLAYER1_COL_NO,
+                    ACCEPTANCE_PLAYER1_CARD_NAME);
+            placeAcceptanceCard(player2Card.getCharacterId(), player2.getUserId(), chapter1Map,
+                    ACCEPTANCE_PLAYER2_ROW_NO, ACCEPTANCE_PLAYER2_COL_NO,
+                    ACCEPTANCE_PLAYER2_CARD_NAME);
+        } catch (RuntimeException ex) {
+            log.warn("验收卡落位跳过：{}", ex.getMessage());
+        }
+    }
+
+    /** 放一张验收卡；真的放上去了才回满体力（`place` 进格按 §16.4 扣 `move_cost`）。 */
+    private void placeAcceptanceCard(String characterId, String ownerId, MapEntity map,
+                                     int rowNo, int colNo, String cardName) {
+        if (!inDemoBounds(map, rowNo, colNo)) {
+            log.warn("验收卡「{}」落位跳过：地图「{}」只有 {}×{}，放不下 ({},{})", cardName,
+                    map.getMapName(), map.getRowCount(), map.getColCount(), rowNo, colNo);
+            return;
+        }
+        if (placeDemoCard(characterId, ownerId, map.getMapId(), rowNo, colNo, cardName)) {
+            staminaStore.refill(characterId);
         }
     }
 }
