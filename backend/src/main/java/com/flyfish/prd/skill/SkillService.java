@@ -47,7 +47,12 @@ import java.util.Set;
  * 10. 批次 47（契约 §52.2 / 应用层校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
  *    非 0 / 1 → `40000`；
  * 11. 批次 55（契约 §59 / 应用层校验第 70 条）：`useRange` **可选、缺省 / 空 = 1**，范围 1~99，
- *    越界 → `40000`。只服务技能行动的距离判定（对自身施放恒合法）。
+ *    越界 → `40000`。只服务技能行动的距离判定（对自身施放恒合法）；
+ * 12. 批次 67（契约 §2 第 4 条）：`iconUrl` **可选、≤ 500**，超长 → `40000`。
+ *    **不做**"必填校验"：「必须上传图标或使用默认图标」由前端控件保证（契约 §2 第 5 条），
+ *    后端把空白当成"用默认图标"——在这里强制非空会把默认图标这条兜底路直接堵死。
+ *    也**不做** URL 形态校验：它和三类封面的 `coverUrl` 是同一个自由文本字段，
+ *    本批新增的只有"默认图怎么解析"。
  *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = SKILL`）
  *
@@ -61,6 +66,9 @@ public class SkillService {
     private static final int MAX_NAME_LENGTH = 200;
     private static final int MAX_TEXT_LENGTH = 2000;
     private static final int MAX_COST_DESC_LENGTH = 500;
+
+    /** 技能图标地址上限（批次 67，契约 §2 第 4 条：`iconUrl` ≤ 500，与列宽同源）。 */
+    private static final int MAX_ICON_URL_LENGTH = 500;
 
     /** 消耗点数上限：契约 §36.2 / §36.4。 */
     private static final int MIN_COST_AMOUNT = 1;
@@ -226,7 +234,7 @@ public class SkillService {
 
     // ---------- 校验 ----------
 
-    /** 校验并按契约顺序整理成值对象（**只判不改**）；顺序见类注释第 1–8 条。 */
+    /** 校验并按契约顺序整理成值对象（**只判不改**）；顺序见类注释第 1–12 条。 */
     private ValidSkill validate(SkillDtos.SaveSkillRequest request) {
         // 1. 名称
         String skillName = request.skillName();
@@ -286,11 +294,19 @@ public class SkillService {
                             + " 之间，当前 " + useRange);
         }
 
+        // 12. 批次 67（契约 §2 第 4 条）：技能图标可选、≤ 500，超长 → 40000
+        assertTextWithinLimit(request.iconUrl(), MAX_ICON_URL_LENGTH, "iconUrl");
+
         return new ValidSkill(skillName, request.skillDesc(), skillType, skillLevel,
                 request.effectDesc(), request.costDesc(), cost.costPointType(),
                 cost.costAmount(), buffDurationRounds,
                 // 10. 批次 47（契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
-                validateFirstStrike(request.firstStrike()), useRange, effects);
+                validateFirstStrike(request.firstStrike()), useRange,
+                // 12. 批次 67：图标地址原样落库（空白也原样留着，等读侧解析成默认图标）。
+                // 这里**不**把空白归一成 null：`T_SKILL.icon_url` 存的就是"用户填了什么"，
+                // 空串与 null 在读侧同义（DefaultAssets.skillIconUrl 的 hasText 一并覆盖），
+                // 多一次归一化只是让"库里到底是什么"多一种形态。
+                request.iconUrl(), effects);
     }
 
     /**
@@ -388,6 +404,7 @@ public class SkillService {
         skill.setBuffDurationRounds(valid.buffDurationRounds());
         skill.setFirstStrike(valid.firstStrike());
         skill.setUseRange(valid.useRange());
+        skill.setIconUrl(valid.iconUrl());
     }
 
     /**
@@ -485,6 +502,7 @@ public class SkillService {
             Integer buffDurationRounds,
             int firstStrike,
             Integer useRange,
+            String iconUrl,
             List<SkillDtos.EffectInput> effects) {
     }
 

@@ -102,11 +102,12 @@ import type {
  * **默认图片地址**（批次 63 / 契约 §1.1 / §1.3）。
  *
  * 为什么放在这个文件而不是各页面各写一份字面量：路径写在一个地方是本文件的既有纪律
- * （文件头：「路径写在一个地方，页面里不要再手拼 URL」）。默认图有三个消费方
- * （剧本封面控件 / 世界观封面控件 / 角色立绘控件），每个都拼一遍就等于三份会各自走偏的字面量。
+ * （文件头：「路径写在一个地方，页面里不要再手拼 URL」）。默认图有四个消费方
+ * （剧本封面控件 / 世界观封面控件 / 角色立绘控件 / 技能图标控件），每个都拼一遍就等于四份会各自走偏的字面量。
  *
  * ⚠️ 这些只是**控件里给用户看的兜底图**。真正的「生效值」由服务端 `DefaultAssets` 解析后
- * 放在 `ScenarioView.coverUrl` / `WorldviewView.coverUrl` / `NpcCharacterView.portraitUrl` 里，
+ * 放在 `ScenarioView.coverUrl` / `WorldviewView.coverUrl` / `NpcCharacterView.portraitUrl` /
+ * `SkillView.iconUrl` 里，
  * 前端**绝不**自己按「种族 × 性别」去拼立绘图名（§1.3「唯一实现」：
  * 那份映射表只认三条，管理员自建的其它种族走兜底图——前端抄一份就会与后端分叉）。
  */
@@ -122,7 +123,14 @@ export const assetDefaults = {
    * 是**读侧**行为（§4.3），表单里没有对应接口。选完保存后，列表 / 详情显示的是服务端给的
    * 真正的默认立绘（`portraitUrl` + `portraitIsDefault = true`）。
    */
-  portraitGeneric: '/api/assets/defaults/portrait-generic.png'
+  portraitGeneric: '/api/assets/defaults/portrait-generic.png',
+  /**
+   * 默认技能图标（512×512 透明底；批次 67 / 契约 §1）。
+   *
+   * 与上面三张同一口径：只有**用户没传**图标时才显示它，地址不写进 `SkillForm.iconUrl`
+   * （技能图标的 1:1 控件走 `ImageUploadField` 的 `aspect="portrait"`，复用同一套「空串 = 用默认图」语义）。
+   */
+  skillIcon: '/api/assets/defaults/skill-icon.png'
 } as const
 
 /**

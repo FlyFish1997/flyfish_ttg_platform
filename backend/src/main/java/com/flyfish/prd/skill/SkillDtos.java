@@ -1,5 +1,7 @@
 package com.flyfish.prd.skill;
 
+import com.flyfish.prd.asset.DefaultAssets;
+
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -21,6 +23,11 @@ import java.util.List;
  *
  * 批次 55（契约 §59 / 校验第 70 条）加 `useRange`（技能释放距离）：**可选、缺省 / 空 = 1**、
  * 1~99（越界 `40000`）；PUT 不传即回到 1。
+ *
+ * 批次 67（契约 §2 / §4）加 `iconUrl`（技能图标）：**可选、≤ 500、空白 = 用默认图标**；
+ * 与批次 63 的三类默认图同一条纪律——库里只存用户填的值，`SkillView.iconUrl` 给的是
+ * **生效值**（永不为 null），另用 `iconIsDefault` 说清楚"这个值是不是默认图"。
+ * 前端要靠这对字段决定「显示哪张图」与「按钮写'使用默认图标'还是'恢复默认'」。
  */
 public final class SkillDtos {
 
@@ -35,7 +42,13 @@ public final class SkillDtos {
     public record EffectView(String attrCode, Integer numValue) {
     }
 
-    /** 建 / 改技能定义（**POST 与 PUT 同一套字段**，契约 §36.3）。 */
+    /**
+     * 建 / 改技能定义（**POST 与 PUT 同一套字段**，契约 §36.3）。
+     *
+     * `iconUrl`（批次 67）按列顺序落在 `useRange` 之后、`effects` 之前——它不参与任何校验联动，
+     * 所以位置只影响可读性；**但 PUT 是整体替换**，不传它就等于「改回默认图标」，
+     * 这一点与 `useRange` 不传即回到 1 同源。
+     */
     public record SaveSkillRequest(
             String skillName,
             String skillDesc,
@@ -48,6 +61,8 @@ public final class SkillDtos {
             Integer buffDurationRounds,
             Integer firstStrike,
             Integer useRange,
+            /** 批次 67：技能图标地址，**可选**；不传 / `null` / 空串都等于「用默认技能图标」。 */
+            String iconUrl,
             List<EffectInput> effects) {
     }
 
@@ -55,8 +70,14 @@ public final class SkillDtos {
      * 技能定义视图：字段顺序与契约 §36.3 的 `SkillView` 一致（13 项，`effects` 在其间；
      * 批次 32 加 `buffDurationRounds` 后 14 项，按列顺序落在 `costAmount` 与 `effects` 之间；
      * 批次 47 / §52.5 加 `firstStrike`，按列顺序落在 `effects` 与 `status` 之间，共 15 项；
-     * 批次 55 / §59 加 `useRange`，按列顺序落在 `firstStrike` 与 `status` 之间，共 **16 项**，
-     * 视图口径：历史 `NULL` → **1**）。
+     * 批次 55 / §59 加 `useRange`，按列顺序落在 `firstStrike` 与 `status` 之间，共 16 项，
+     * 视图口径：历史 `NULL` → **1**；批次 67 / §2 加 `iconUrl` + `iconIsDefault` 两项，
+     * 按列顺序落在 `useRange` 与 `status` 之间，共 **18 项**）。
+     *
+     * `iconUrl` 是**生效值**（契约 §2 第 2 条：**永不为 null**），`iconIsDefault` 说它是不是默认图。
+     * 逐字保留"生效值"这个措辞：它不是 `T_SKILL.icon_url` 的直读——库里为 `null` / 空串时，
+     * 这里给的是 `DefaultAssets.defaultSkillIconUrl()`。两者分开，前端才知道该显示哪张图，
+     * 以及"恢复默认"按钮要不要显示。
      */
     public record SkillView(
             String skillId,
@@ -72,6 +93,10 @@ public final class SkillDtos {
             List<EffectView> effects,
             Integer firstStrike,
             Integer useRange,
+            /** 图标**生效值**：自定义图标，或者服务端补上的默认技能图标地址（永不为 `null`）。 */
+            String iconUrl,
+            /** `true` = 这个技能**没有**自定义图标，`iconUrl` 是默认图（契约 §2 第 2 条）。 */
+            boolean iconIsDefault,
             String status,
             LocalDateTime createdAt,
             LocalDateTime updatedAt) {
@@ -86,6 +111,10 @@ public final class SkillDtos {
                     skill.getFirstStrike() == null ? 0 : skill.getFirstStrike(),
                     // 视图口径：NULL → 1（契约 §59「空 = 1」）
                     skill.getUseRange() == null ? 1 : skill.getUseRange(),
+                    // 批次 67：生效值 + 是否默认。**解析只走 DefaultAssets**，不在这里重写
+                    // "空白就补默认图"的判断——那正是 DefaultAssets 存在要消掉的东西。
+                    DefaultAssets.skillIconUrl(skill.getIconUrl()),
+                    DefaultAssets.isDefaultSkillIcon(skill.getIconUrl()),
                     skill.getStatus(), skill.getCreatedAt(), skill.getUpdatedAt());
         }
     }

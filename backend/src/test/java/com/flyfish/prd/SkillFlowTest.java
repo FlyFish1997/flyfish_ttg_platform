@@ -66,7 +66,9 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(created.keySet()).containsExactlyInAnyOrder(
                 "skillId", "skillName", "skillDesc", "skillType", "skillLevel", "effectDesc",
                 "costDesc", "costPointType", "costAmount", "buffDurationRounds", "effects", "status",
-                "createdAt", "updatedAt", "firstStrike", "useRange");
+                "createdAt", "updatedAt", "firstStrike", "useRange",
+                // 批次 67（契约 §2 第 2 条）：生效图标地址 + 是否默认，两项都在 useRange 与 status 之间
+                "iconUrl", "iconIsDefault");
         assertThat(effectsOf(created)).containsExactly(Map.of("attrCode", "SPIRIT", "numValue", 2));
 
         // PUT 整体替换：类型 PASSIVE（上限 3）、等级 3、消耗换心灵点、可空文本不传 = 清空

@@ -16,6 +16,7 @@
     { "name": "buff_duration_rounds", "desc": "施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）", "type": "整型" },
     { "name": "first_strike", "desc": "必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；批次 47 / 契约 §52）", "type": "整型" },
     { "name": "use_range", "desc": "技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；批次 55 / 契约 §59）", "type": "整型" },
+    { "name": "icon_url", "desc": "技能图标图片地址（可空；为空表示用默认技能图标，读取时由服务端补默认图地址）", "type": "字符型", "length": 500 },
     { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）", "type": "字符型", "length": 64 },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },

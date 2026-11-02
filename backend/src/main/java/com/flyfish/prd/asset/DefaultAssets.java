@@ -6,9 +6,12 @@ import java.util.Map;
 /**
  * **默认图的唯一解析实现**（批次 63，契约 §1.3）。
  *
- * 剧本封面 / 世界观封面 / 角色立绘三处读侧都只调这里，谁都不许再写第二份
+ * 剧本封面 / 世界观封面 / 角色立绘 / 技能图标这四处读侧都只调这里，谁都不许再写第二份
  * 「空白就补默认图」的判断。这样「什么是默认图」只有一个真源：以后加一张默认图、
- * 或者改一次 URL 前缀，改的是这个类，而不是散在三个 Service 里的字符串常量。
+ * 或者改一次 URL 前缀，改的是这个类，而不是散在四个 Service 里的字符串常量。
+ *
+ * 技能图标是批次 67 加进来的第四处（契约 §2 第 1 条明文「与批次 63 三类默认图完全相同」）：
+ * 它连"空白 = 没填"这一条都照抄，因为技能表单撤掉图标之后提交的同样是空串。
  *
  * # 为什么是静态工具类而不是注入的 Bean
  *
@@ -20,14 +23,14 @@ import java.util.Map;
  * # 效力边界（已声明，契约 §1.3）
  *
  * **种族名映射只认三条**：`人类 → human`、`精灵 → elf`、`矮人 → dwarf`。这不是"种族表没读全"，
- * 是**刻意的**：默认图只有这九张，管理员自建的第四种、第五种种族没有对应图片。
+ * 是**刻意的**：默认图只有这些张，管理员自建的第四种、第五种种族没有对应图片。
  * 它们（以及种族为空 / 种族行缺失）一律落到 `portrait-generic.png`，这是**兜底**而不是错误。
  * 映射键必须与 `DemoDataSeeder.DEMO_RACES` 同名——那里种族名就是幂等键，不会改名。
  *
  * # 读侧解析，不落库
  *
- * 三个方法都**只做换算**，不写库（契约 §4.3）：`T_CHARACTER.portrait_url` 等列存的仍然是
- * 「用户填了什么」。否则以后换默认图，历史数据不会跟着变——那就不是"默认"了。
+ * 这些方法都**只做换算**，不写库（契约 §4.3）：`T_CHARACTER.portrait_url`、`T_SKILL.icon_url`
+ * 等列存的仍然是「用户填了什么」。否则以后换默认图，历史数据不会跟着变——那就不是"默认"了。
  */
 public final class DefaultAssets {
 
@@ -40,6 +43,15 @@ public final class DefaultAssets {
     public static final String SCENARIO_COVER_FILE = "scenario-cover.png";
     public static final String WORLDVIEW_COVER_FILE = "worldview-cover.png";
     public static final String PORTRAIT_GENERIC_FILE = "portrait-generic.png";
+
+    /**
+     * 默认技能图标（批次 67，契约 §4 落点第一行）。
+     *
+     * 只有**一张**兜底图标，不按技能类型分：本批的口径是「必须上传图标，或者用默认图标」，
+     * 类型细分（主动 / 被动各一张之类）是 §5 明写**不做**的加码——真要做，它应该是
+     * `T_SKILL.skill_type` 字典项上的一个属性，而不是在文件名里临时拼。
+     */
+    public static final String SKILL_ICON_FILE = "skill-icon.png";
 
     /**
      * 默认图**文件名白名单**（契约 §1.2 第一行）。
@@ -57,7 +69,10 @@ public final class DefaultAssets {
             "portrait-elf-female.png",
             "portrait-dwarf-male.png",
             "portrait-dwarf-female.png",
-            PORTRAIT_GENERIC_FILE);
+            PORTRAIT_GENERIC_FILE,
+            // 批次 67：技能默认图标。加进白名单这一步**不能忘**——忘了的表现是「技能列表全是碎图」，
+            // 因为读端点会对它回 404，而技能行本身、库里的数据、接口响应全都是对的。
+            SKILL_ICON_FILE);
 
     /**
      * 种族名 → 文件名里的种族 key。**只有这三条**（见类注释的效力边界）。
@@ -87,6 +102,11 @@ public final class DefaultAssets {
     /** 默认兜底立绘的生效 URL。 */
     public static String defaultPortraitUrl() {
         return DEFAULTS_PREFIX + PORTRAIT_GENERIC_FILE;
+    }
+
+    /** 默认技能图标的生效 URL（批次 67）。 */
+    public static String defaultSkillIconUrl() {
+        return DEFAULTS_PREFIX + SKILL_ICON_FILE;
     }
 
     /**
@@ -145,6 +165,23 @@ public final class DefaultAssets {
 
     /** 该角色是否**没有**自定义立绘（`true` = 用的是默认立绘）。 */
     public static boolean isDefaultPortrait(String customUrl) {
+        return !hasText(customUrl);
+    }
+
+    /**
+     * 技能图标的**生效值**（批次 67，口径与三处封面 / 立绘完全相同）：自定义非空白就用它，
+     * 否则用默认技能图标。
+     *
+     * 空白也算"没填"的理由与 {@link #scenarioCoverUrl} 一字不差：技能表单里把图标撤掉之后
+     * 提交的是空串，把它当自定义值会让 `<img>` 去请求一个空 URL——列表页上就是一行碎图，
+     * 而不是"回到默认图标"。
+     */
+    public static String skillIconUrl(String customUrl) {
+        return hasText(customUrl) ? customUrl : defaultSkillIconUrl();
+    }
+
+    /** 该技能是否**没有**自定义图标（`true` = 用的是默认技能图标）。 */
+    public static boolean isDefaultSkillIcon(String customUrl) {
         return !hasText(customUrl);
     }
 

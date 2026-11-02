@@ -71,12 +71,12 @@ public class SecurityConfig {
                         // 管理端 CRUD 在 `/api/admin/shop-groups`（仍要管理员，不在这条 permitAll 里）。
                         //
                         // ⚠️ 批次 63（契约 §1.2）：两条**图片读口**加入匿名面——
-                        // `/api/assets/defaults/**`（九张内置图，文件名走白名单）与
+                        // `/api/assets/defaults/**`（内置图，文件名走白名单）与
                         // `/api/assets/uploads/**`（32 位随机 fileId 取到的上传图）。
                         // 为什么必须匿名：图片要塞进 `<img src>` 与 WebGL `TextureLoader`，这两条路
                         // **带不了** `Authorization` 头（Bearer 存在 localStorage，只有 `fetch` 带得动），
                         // 要令牌就等于封面 / 立绘 / 3D 棋子立绘全部画不出来。
-                        // 放开的是「只读、无归属、无隐私」的内容：内置图只有九张；
+                        // 放开的是「只读、无归属、无隐私」的内容：内置图是有限的几张（批次 67 起十张）；
                         // 上传图要**猜中**一个随机 UUID 才能取到，且没有任何列表接口能枚举它。
                         // ⚠️ 上传口 `/api/assets/images` **不在这里**：它要登录（玩家也要能传自己的立绘）。
                         // 由此匿名面从 4 条变 **6 条**：健康检查 / 注册 / 登录 / 公开分组列表

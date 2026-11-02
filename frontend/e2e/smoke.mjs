@@ -7883,6 +7883,167 @@ await check(
 )
 
 // =====================================================================================
+// 批次 67（正本：`.probe/BATCH67-CONTRACT.md` §2 口径 / §5 不做）：**默认技能图标**。
+//
+// 验的是「图标真的画出来了」而不是「接口返回了字段」——接口形状（`iconUrl` 生效值永不为 null、
+// `iconIsDefault`）由后端测试钉死；这里只补真浏览器才能证明的三件事：
+//   ① 新建技能弹窗里的图标控件**恒在**，且预览 `src` 指向默认技能图标（= 「不传也能有图」）；
+//   ② 不传图标保存后，列表该行的图标 `src` 与弹窗预览**一致**（读侧解析出的生效值）+ 挂「默认」角标；
+//   ③ 弹窗预览与列表图标**真的能加载**（`<img src>` 走的真实同源路径，不是只看字符串）。
+//
+// ⚠️ 与批次 63 封面判据同一取向：**不点「上传图片」**（那要走文件选择器，本批不做裁剪 / 缩放，
+//    契约 §5），只验「默认图标兜底 + 列表展示生效值」这条本批真正新增的链路。
+// =====================================================================================
+
+const B67_SKILL_NAME = `冒烟技能图标-${RUN}`
+const B67_SKILL_TYPE_LABEL = '主动'
+const B67_DEFAULT_ICON = '/api/assets/defaults/skill-icon.png'
+
+await check('批次67：基础数据维护→技能新建时图标控件预览 = 默认技能图标 → 保存后列表该行图标与该预览一致（契约 §2）', async () => {
+  const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const adminPage = await adminContext.newPage()
+  const adminErrors = []
+  adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+  try {
+    await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+    await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+    await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
+
+    await adminPage.locator('[data-testid="base-data-tab-skill"]').click()
+    await adminPage.locator('[data-testid="skill-table"]').waitFor({ state: 'visible', timeout: 15000 })
+    await adminPage.locator('[data-testid="skill-create-button"]').click()
+    const skillDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
+    await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
+
+    // ---------- ① 图标控件恒在，且**没传图时预览就是默认技能图标** ----------
+    // 这一条是契约 §2 第 5 条「必须上传图标或使用默认图标由前端控件保证」的唯一可见证据：
+    // 表单里恒有一个 1:1 的图标控件，`customValue` 为空 → 预览 `defaultUrl`。
+    const iconPreview = skillDialog.locator('[data-testid="image-upload-preview"]')
+    await iconPreview.waitFor({ state: 'visible', timeout: 15000 })
+    const previewSrc = await iconPreview.getAttribute('src')
+    must(
+      previewSrc === B67_DEFAULT_ICON,
+      `新建技能弹窗里图标控件没传图时预览应指向默认技能图标（${B67_DEFAULT_ICON}）：实际 ${JSON.stringify(previewSrc)}`
+    )
+    must(
+      (await iconPreview.getAttribute('data-is-default')) === '1',
+      '没传图时图标控件应标记为「默认图」（`data-is-default="1"`）——否则用户分不清"我传了"与"用的默认图"'
+    )
+    // 「1:1」是技能图标的规格（512×512 透明底，契约 §1）：控件必须按 portrait 渲染
+    const thumbRatio = await iconPreview.evaluate((el) => {
+      const box = el.parentElement?.getBoundingClientRect()
+      return box ? box.width / box.height : null
+    })
+    must(
+      thumbRatio !== null && Math.abs(thumbRatio - 1) < 0.05,
+      `技能图标是 1:1（512×512），控件缩略区应接近正方形：实际宽高比 ${JSON.stringify(thumbRatio)}`
+    )
+    // 预览图**真的能加载**（只看 src 字符串不算「画出来了」）
+    const previewLoads = await adminPage.evaluate(
+      (url) =>
+        new Promise((resolve) => {
+          const image = new Image()
+          image.onload = () => resolve({ ok: true, w: image.naturalWidth, h: image.naturalHeight })
+          image.onerror = () => resolve({ ok: false })
+          image.src = url
+          setTimeout(() => resolve({ ok: false, timeout: true }), 8000)
+        }),
+      previewSrc
+    )
+    must(
+      previewLoads.ok && previewLoads.w > 0 && previewLoads.w === previewLoads.h,
+      `默认技能图标应能加载且是正方形（512×512）：实际 ${JSON.stringify(previewLoads)}`
+    )
+
+    // ---------- ② 不传图标直接保存 → 后端按「用默认图标」落库，列表显示生效值 ----------
+    await skillDialog.locator('[data-testid="skill-form-name"]').fill(B67_SKILL_NAME)
+    await pickSelectByText(
+      adminPage,
+      skillDialog.locator('[data-testid="skill-form-type"]'),
+      B67_SKILL_TYPE_LABEL
+    )
+    await skillDialog.locator('[data-testid="skill-form-level"] input').waitFor({ state: 'visible', timeout: 15000 })
+    await typeInto(skillDialog.locator('[data-testid="skill-form-level"] input'), '1')
+    await skillDialog.locator('[data-testid="skill-submit"]').click()
+    await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(adminPage, B67_SKILL_NAME)
+
+    const iconRow = b29Row(adminPage, 'skill-table', B67_SKILL_NAME)
+    const rowIcon = iconRow.locator('[data-testid="skill-icon-cell"]')
+    await rowIcon.waitFor({ state: 'visible', timeout: 15000 })
+    const rowIconSrc = await rowIcon.getAttribute('src')
+    must(
+      rowIconSrc === previewSrc,
+      `列表该行图标应与弹窗预览一致（都是默认技能图标 ${B67_DEFAULT_ICON}）：` +
+        `预热预览 ${JSON.stringify(previewSrc)} / 列表实际 ${JSON.stringify(rowIconSrc)}`
+    )
+    // 没传过图标的行必须挂「默认」角标（不然用户看不出这是兜底图还是自己传的）
+    must(
+      await iconRow.locator('[data-testid="skill-icon-default-badge"]').isVisible().catch(() => false),
+      '没传过图标的技能，列表行应显示「默认」角标（`skill-icon-default-badge`）'
+    )
+    // 列表图标真的能加载
+    const rowLoads = await adminPage.evaluate(
+      (url) =>
+        new Promise((resolve) => {
+          const image = new Image()
+          image.onload = () => resolve({ ok: true, w: image.naturalWidth, h: image.naturalHeight })
+          image.onerror = () => resolve({ ok: false })
+          image.src = url
+          setTimeout(() => resolve({ ok: false, timeout: true }), 8000)
+        }),
+      rowIconSrc
+    )
+    must(rowLoads.ok && rowLoads.w > 0, `列表图标加载失败（src=${rowIconSrc}）：${JSON.stringify(rowLoads)}`)
+
+    // ---------- ③ 接口第二证据：iconUrl 是生效值、iconIsDefault = true ----------
+    const iconListProbe = await apiProbe(adminPage, '/api/skills', 'GET')
+    const iconProbe = (iconListProbe.body?.data ?? []).find((s) => s.skillName === B67_SKILL_NAME)
+    must(
+      !!iconProbe?.skillId,
+      `GET /api/skills 应含新建技能「${B67_SKILL_NAME}」：实际 ${JSON.stringify(
+        (iconListProbe.body?.data ?? []).map((s) => s.skillName)
+      )}`
+    )
+    must(
+      iconProbe.iconUrl === B67_DEFAULT_ICON && iconProbe.iconIsDefault === true,
+      `不传图标时 iconUrl 应是生效值（默认技能图标）且 iconIsDefault = true（契约 §2 第 2 / 3 条）：` +
+        `实际 ${JSON.stringify({ iconUrl: iconProbe.iconUrl, iconIsDefault: iconProbe.iconIsDefault })}`
+    )
+
+    // ---------- ④ 编辑回显：默认图不能把默认地址固化进表单 ----------
+    // 这是批次 63 的教训（`customCoverOf`）：回填若直接用生效值，用户"点开编辑再保存"就把默认图
+    // 固化成自定义值，以后换默认图历史数据不跟着变。这里断言：重新打开编辑弹窗，预览仍是默认图
+    // 且标记为 default（不是被当成自定义值）。
+    await iconRow.locator('[data-testid="skill-edit"]').click()
+    const editDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑技能' }).first()
+    await editDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const editPreview = editDialog.locator('[data-testid="image-upload-preview"]')
+    await editPreview.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await editPreview.getAttribute('src')) === B67_DEFAULT_ICON,
+      `编辑回显时预览仍应是默认技能图标：实际 ${JSON.stringify(await editPreview.getAttribute('src'))}`
+    )
+    must(
+      (await editPreview.getAttribute('data-is-default')) === '1',
+      '编辑回显时默认图不能被固化成"自定义值"（`data-is-default` 应为 "1"，契约 §2 第 1 条）'
+    )
+    await editDialog.locator('[data-testid="skill-form-name"]').waitFor({ state: 'visible', timeout: 15000 })
+    // 用弹窗里的「取消」关掉（不按 Escape：焦点在输入框里，Esc 由谁先吃掉没有保证）
+    await editDialog.getByRole('button', { name: '取消' }).click()
+    await editDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+    await adminPage.screenshot({ path: path.join(OUT, '101-b67-skill-icon.png') })
+    must(
+      adminErrors.length === 0,
+      `「基础数据维护 → 技能图标」这条链路不该有未捕获异常：${adminErrors.join(' | ')}`
+    )
+  } finally {
+    await adminContext.close()
+  }
+})
+
+// =====================================================================================
 // 批次 30（契约 §37 · D44-b）：角色卡天赋 / 技能面板 + 刷新同步（第 55–56 条）
 //
 // 覆盖范围（§37.6）：

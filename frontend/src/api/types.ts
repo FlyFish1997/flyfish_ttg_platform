@@ -562,6 +562,21 @@ export interface SkillView {
    * 目标是自己时距离按 0 算、恒合法（§59.1 第 2 条）。超距后端回 `40949`（语义已改为「目标超出距离」）。
    */
   useRange?: number | null
+  /**
+   * **技能图标**（批次 67 / 契约 §2，`DefaultAssets.skillIconUrl` 的解析结果）：
+   * 与批次 63 的封面 / 立绘同口径——库里只存用户填的值，这里给的是**生效值**，**永不为 `null`**
+   * （没自定义图标时由服务端补 `/api/assets/defaults/skill-icon.png`）。
+   *
+   * 所以前端**不要**拿它做「有没有自定义图标」的判断，那是 `iconIsDefault` 的活。
+   */
+  iconUrl: string
+  /**
+   * 图标是不是默认图（批次 67 / 契约 §2）：`true` = 没有自定义图标、显示的是默认技能图标。
+   *
+   * 新建 / 编辑表单回填要用它把「默认图」还原成**空串**（见 `ImageUploadField` 头注释第 2 条），
+   * 否则用户保存一次就把默认图地址固化成了自定义值，以后换默认图历史技能不跟着变。
+   */
+  iconIsDefault: boolean
   effects: AbilityEffectsView[]
   /** 字典 `ENABLE_STATUS`。 */
   status: string
@@ -607,6 +622,13 @@ export interface SaveSkillRequest {
    * `PUT` 是整体替换——不传会退回「空 = 1」，所以前端始终显式提交（空就提交 `null`）。
    */
   useRange?: number | null
+  /**
+   * **技能图标**（批次 67 / 契约 §2）：**可选、≤ 500 字符**；空串与 `null` 同等视为「用默认图标」。
+   *
+   * 契约把「必须上传图标或使用默认图标」交给前端控件保证（`ImageUploadField` 恒带默认图预览），
+   * 所以这里的「空」是**合法**的常态，不是缺值。超长 → `40000`。
+   */
+  iconUrl?: string | null
   /** 必然先手（契约 **§52.5**，批次 47）：可选、缺省 0，只收 0 / 1；前端始终显式提交。 */
   firstStrike?: number
   effects?: AbilityEffectsView[]

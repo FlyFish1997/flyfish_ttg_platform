@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   adminDictApi,
+  assetDefaults,
   cellTypeStaminaApi,
   professionApi,
   professionCurveApi,
@@ -13,6 +14,7 @@ import {
 import { ApiError } from '../../api/client'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
+import ImageUploadField from '../../components/common/ImageUploadField.vue'
 import type {
   AbilityEffectsView,
   CellTypeStaminaView,
@@ -42,6 +44,8 @@ import type {
  * 3. **天赋 / 技能**：批次 29 新增（§36.3）——定义 6 端点 × 2，效果写 `T_ATTR_VALUE`
  *    （`owner_type = TALENT / SKILL`，属性取字典 `CHAR_ATTR`）；批次 32（§39.2 / §39.7）技能表单
  *    加**增益持续回合**（0~99，0 = 不产生增益）、物品定义页（`/items`）加**治疗量**。效果仍只存不算（§36.6）；
+ *    批次 67（§2）技能加**图标**：表单恒带 1:1 图标控件（不传 = 用默认技能图标），
+ *    列表显示服务端算出的生效值 + 「默认」角标。
  * 4. **职业曲线**：批次 44 新增（§50）——`/api/professions/{professionId}/level-exp` 的 5 个端点，
  *    职业下拉（取**启用**职业）→ 表格（等级 / 所需经验 / 状态 / 操作）→「新增行」弹窗 + 行内
  *    「编辑」（只改所需经验）/「停用」/「启用」。**没有删除**（删除一律用停用表达，§50.1 口径 3）。
@@ -1058,6 +1062,14 @@ interface SkillForm {
    * 表单用 `undefined` 表示「空」，提交时显式 `null`（`PUT` 整体替换，漏字段会退回 1）。
    */
   useRange: number | undefined
+  /**
+   * **技能图标**（批次 67 / 契约 §2）：**空串 = 用默认技能图标**（与 `SkillView.iconUrl`
+   * 的生效值不是一回事）。
+   *
+   * 表单里绝不存默认图地址（`ImageUploadField` 头注释第 2 条）：一旦把默认图写进这里，
+   * 用户保存一次就把它固化成了自定义值，以后换默认图历史技能不跟着变。
+   */
+  iconUrl: string
   /** 必然先手（批次 47 · §52.2）：0 = 不声明（缺省）/ 1 = 声明。 */
   firstStrike: number
   effects: EffectFormRow[]
@@ -1078,6 +1090,7 @@ const skillForm = reactive<SkillForm>({
   costDesc: '',
   buffDurationRounds: 0,
   useRange: undefined,
+  iconUrl: '',
   firstStrike: 0,
   effects: []
 })
@@ -1096,9 +1109,21 @@ function resetSkillForm(): void {
   skillForm.costDesc = ''
   skillForm.buffDurationRounds = 0
   skillForm.useRange = undefined
+  // 空串 = 用默认技能图标（默认图地址不进表单，见 `SkillForm.iconUrl` 的注释）
+  skillForm.iconUrl = ''
   skillForm.firstStrike = 0
   skillForm.effects = []
   skillFormError.value = ''
+}
+
+/**
+ * 从视图取**自定义**图标（批次 67 / 契约 §2）：`iconIsDefault = true` → 空串。
+ *
+ * 回填不能直接用 `iconUrl`（生效值）：那会把服务端补的默认图标当成用户填的值，
+ * 保存一次就固化下来，以后换默认图历史技能不跟着变（与批次 63 的 `customCoverOf` 同一条理由）。
+ */
+function customSkillIconOf(row: SkillView): string {
+  return row.iconIsDefault ? '' : (row.iconUrl ?? '')
 }
 
 function openSkillCreate(): void {
@@ -1121,6 +1146,7 @@ function openSkillEdit(row: SkillView): void {
   skillForm.buffDurationRounds = row.buffDurationRounds ?? 0
   // 批次 55（§59.1）：空 / null = 1（后端归一），表单用 undefined 表示「空」
   skillForm.useRange = row.useRange ?? undefined
+  skillForm.iconUrl = customSkillIconOf(row)
   skillForm.firstStrike = firstStrikeOf(row.firstStrike)
   skillForm.effects = (row.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
   skillDialogVisible.value = true
@@ -1205,6 +1231,10 @@ function validateSkillForm(): string {
       return `释放距离必须是 1~99 的整数（空 = 1；§59.1）：实际 ${JSON.stringify(useRange)}`
     }
   }
+  // 批次 67（§2）：图标地址可选、≤ 500 字符（超长后端回 40000，前端先按同一口径拦）
+  if (skillForm.iconUrl.length > 500) {
+    return '技能图标地址最长 500 个字符'
+  }
   return validateEffects(skillForm.effects)
 }
 
@@ -1233,6 +1263,9 @@ async function submitSkill(): Promise<void> {
     buffDurationRounds: Number(skillForm.buffDurationRounds ?? 0),
     // 批次 55（§59.1 / §59.2）：释放距离 1~99，空 = 1（后端归一）。PUT 整体替换，始终显式提交
     useRange: skillForm.useRange === undefined ? null : Number(skillForm.useRange),
+    // 批次 67（§2）：图标地址可选、空串与 null 同等 = 用默认图标。
+    // `PUT` 是整体替换，所以**始终显式提交**（用户点「使用默认图」时发空串，不是省略字段）
+    iconUrl: skillForm.iconUrl.trim(),
     // 批次 47（§52.2 / §52.5）：必然先手只收 0 / 1；PUT 整体替换，始终显式提交
     firstStrike: firstStrikeOf(skillForm.firstStrike),
     effects: effectsPayload(skillForm.effects)
@@ -2210,6 +2243,31 @@ watch(activeTab, (tab) => {
           <el-alert v-if="skillError" :title="skillError" type="error" :closable="false" class="alert" data-testid="skill-list-error" />
 
           <el-table v-loading="skillLoading" :data="skillRowViews" border data-testid="skill-table">
+            <!-- 批次 67（§2）：图标列显示服务端给的**生效值**（没自定义图标时就是默认技能图标）。
+                 用原生 `<img>`：要断言的正是 `src` 本身，`el-image` 会再包一层、判据得往下钻一层。 -->
+            <el-table-column label="图标" width="88">
+              <template #default="{ row }">
+                <div class="skill-icon-cell">
+                  <img
+                    :src="row.iconUrl"
+                    :alt="row.skillName"
+                    loading="lazy"
+                    class="skill-icon"
+                    data-testid="skill-icon-cell"
+                  />
+                  <el-tag
+                    v-if="row.iconIsDefault"
+                    size="small"
+                    type="info"
+                    effect="plain"
+                    class="skill-icon-badge"
+                    data-testid="skill-icon-default-badge"
+                  >
+                    默认
+                  </el-tag>
+                </div>
+              </template>
+            </el-table-column>
             <el-table-column label="名称" min-width="180">
               <template #default="{ row }">
                 <span data-testid="skill-row-name">{{ row.skillName }}</span>
@@ -2289,7 +2347,8 @@ watch(activeTab, (tab) => {
             技能定义（`T_SKILL` + 效果写 `T_ATTR_VALUE`，owner_type = SKILL）：**只停用、不删除**；
             消耗点类型 `POINT_TYPE`（可空）与数量 0~999 必须一致（类型为空 ⇔ 数量为 0）；
             增益回合（批次 32 · §39.2）是**战斗内施放**生成的增益持续回合（0 = 不产生增益），战斗外施放只扣点、不产生战斗效果；
-            释放距离（批次 55 · §59.1）1~99 格、空 = 1，判定为「曼哈顿距离 ≤ 该值」，超距后端回 40949。
+            释放距离（批次 55 · §59.1）1~99 格、空 = 1，判定为「曼哈顿距离 ≤ 该值」，超距后端回 40949；
+            图标（批次 67 · §2）不传就用默认技能图标，列表里显示的是服务端算出的**生效值**。
           </el-text>
         </el-tab-pane>
 
@@ -2753,6 +2812,21 @@ watch(activeTab, (tab) => {
     <!-- ================= 新建 / 编辑技能（比天赋多消耗点类型 / 数量 / 消耗说明）================= -->
     <el-dialog v-model="skillDialogVisible" :title="skillDialogTitle" width="700px" destroy-on-close>
       <el-form label-width="96px">
+        <!--
+          批次 67（§2 第 5 条）：「必须上传图标或使用默认图标」由**这个控件**保证——
+          技能表单恒带图标控件，默认值就是默认技能图标（`customValue` 为空时预览 `defaultUrl`）。
+          所以「没传图标」不是缺值，而是「用默认图」这一合法选择，提交时发空串。
+        -->
+        <el-form-item label="图标">
+          <ImageUploadField
+            v-model:custom-value="skillForm.iconUrl"
+            :default-url="assetDefaults.skillIcon"
+            label="技能图标"
+            aspect="portrait"
+            :disabled="skillSaving"
+            scope="skill-icon"
+          />
+        </el-form-item>
         <el-form-item label="名称" required>
           <el-input
             v-model="skillForm.skillName"
@@ -3131,5 +3205,27 @@ watch(activeTab, (tab) => {
 }
 .ability-select {
   width: 100%;
+}
+/* 批次 67（§2）：技能列表的图标格——1:1 缩略图 + 「默认」角标（角标压在盒内左下，照世界观封面的写法） */
+.skill-icon-cell {
+  position: relative;
+  width: 40px;
+  height: 40px;
+}
+.skill-icon {
+  display: block;
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 4px;
+  background-color: var(--el-fill-color-light);
+}
+.skill-icon-badge {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  transform: scale(0.66);
+  transform-origin: left bottom;
 }
 </style>

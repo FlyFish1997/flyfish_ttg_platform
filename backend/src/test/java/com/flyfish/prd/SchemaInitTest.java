@@ -1508,6 +1508,8 @@ class SchemaInitTest {
                         "必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；批次 47 / 契约 §52）",
                         // 批次 55（契约 §59）：技能释放距离（列顺序在 first_strike 之后、status 之前）
                         "技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；批次 55 / 契约 §59）",
+                        // 批次 67（契约 §2）：技能图标（列顺序在 use_range 之后、status 之前）
+                        "技能图标图片地址（可空；为空表示用默认技能图标，读取时由服务端补默认图地址）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -2795,6 +2797,8 @@ class SchemaInitTest {
      * → 703 + 2 = **705**（表仍 **55**；字典 179 / 接口 216 不变）。
      * 批次 64（契约 §64.2）：`T_CAMPAIGN.current_chapter_no` 1 列 → 705 + 1 = **706**
      * （表仍 **55**；字典 179 不变；接口 221 → **223**，见 `Batch64ChapterSwitchFlowTest`）。
+     * 批次 67（契约 §2）：`T_SKILL.icon_url` 1 列 → 706 + 1 = **707**
+     * （表仍 **55**；字典 179 不变；接口数不变——技能那 6 个端点只加字段不加端点）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -2804,7 +2808,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(706);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(707);
     }
 
     /**
@@ -2933,6 +2937,30 @@ class SchemaInitTest {
                 "备用字段1（用途待定）",
                 "备用字段2（用途待定）",
                 "备用字段3（用途待定）");
+    }
+
+    /**
+     * 批次 67（契约 §3）：`T_SKILL` 加一列技能图标地址 `icon_url`（字符型 500、**可空**）。
+     *
+     * 只管**列的形态**：可空本身就是口径（契约 §2 第 1 条「默认图不落库」——为空 =
+     * 用默认技能图标，生效值由 `DefaultAssets.skillIconUrl` 在读侧补）。若哪天有人把它改成
+     * `not null default '/api/assets/defaults/skill-icon.png'`，字段总数这条会绿、注释这条也会绿，
+     * 而"读侧解析"的纪律已经悄悄没了，所以这条单独钉可空 + 长度。
+     * 中文说明的逐字核对归 {@link #newTablesChineseCommentsLandedVerbatim()}（同一契约只有一个 owner）。
+     */
+    @Test
+    void batch67SkillIconColumnIsVarchar500Nullable() {
+        assertVarcharColumn("T_SKILL", "ICON_URL", 500);
+
+        // 列序也是口径（契约 §3 表格：use_range 之后、status 之前）——
+        // 「能往后追加就不算加列」是这张表上真实容易犯的错：位置错了以后，ALTER 出来的库
+        // 与新建出来的库列序不同，逐列注释比对会开始在不同机器上出现不同结果。
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_SKILL' order by ordinal_position",
+                String.class))
+                .as("icon_url 落在 use_range 之后、status 之前（契约 §3）")
+                .containsSubsequence("USE_RANGE", "ICON_URL", "STATUS");
     }
 
     /**

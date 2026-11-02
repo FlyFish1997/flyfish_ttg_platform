@@ -39,7 +39,7 @@ import java.util.concurrent.TimeUnit;
  *
  * 图片是要塞进 `<img src>` / `THREE.TextureLoader` 的：浏览器与 WebGL 拉图片时**不会**带
  * `Authorization` 头（Bearer 令牌存在 localStorage，只有 `fetch` 才带得动）。如果这两个端点要令牌，
- * 剧本封面、角色立绘、3D 棋子立绘就全部画不出来。放开的是**只读、无归属、无隐私**的九张内置图
+ * 剧本封面、角色立绘、3D 棋子立绘就全部画不出来。放开的是**只读、无归属、无隐私**的内置图
  * 与"知道 32 位 fileId 才能取到"的上传图——fileId 是随机 UUID，猜不到，也没有任何列表接口能枚举它。
  *
  * 两条放行写在 {@code SecurityConfig} 的 `permitAll` 名单里（匿名面因此从 4 条变 6 条）。
@@ -78,7 +78,7 @@ public class AssetController {
      * 读默认图（匿名）。文件名走**白名单**：不在白名单里的一律 `404 / 40400`。
      *
      * 白名单而不是"拼路径试试看"：`{fileName}` 是用户可控的，直接拼进 classpath 路径就能被
-     * `../` 走到 `application.yml` 之类的文件上。白名单让这条路只能取到那九张图。
+     * `../` 走到 `application.yml` 之类的文件上。白名单让这条路只能取到内置的那几张图。
      */
     @GetMapping("/defaults/{fileName}")
     public ResponseEntity<Resource> defaultImage(@PathVariable String fileName) {

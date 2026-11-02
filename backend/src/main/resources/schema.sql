@@ -1725,6 +1725,7 @@ create table if not exists public.t_skill (
     buff_duration_rounds int,
     first_strike int,
     use_range int,
+    icon_url varchar(500),
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -1746,6 +1747,7 @@ comment on column public.t_skill.cost_amount is '每次施放消耗的点数（0
 comment on column public.t_skill.buff_duration_rounds is '施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）';
 comment on column public.t_skill.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；批次 47 / 契约 §52）';
 comment on column public.t_skill.use_range is '技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；批次 55 / 契约 §59）';
+comment on column public.t_skill.icon_url is '技能图标图片地址（可空；为空表示用默认技能图标，读取时由服务端补默认图地址）';
 comment on column public.t_skill.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_skill.created_at is '创建时间';
 comment on column public.t_skill.updated_at is '最后修改时间';
