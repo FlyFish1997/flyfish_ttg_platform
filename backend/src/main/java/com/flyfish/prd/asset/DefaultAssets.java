@@ -107,7 +107,7 @@ public final class DefaultAssets {
         return DEFAULTS_PREFIX + PORTRAIT_GENERIC_FILE;
     }
 
-    /** 默认技能图标的生效 URL（批次 67）。 */
+    /** 默认技能图标的生效 URL（默认素材通用规则 §25 R2 / R3）。 */
     public static String defaultSkillIconUrl() {
         return DEFAULTS_PREFIX + SKILL_ICON_FILE;
     }
