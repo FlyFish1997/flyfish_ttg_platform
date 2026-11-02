@@ -1479,6 +1479,8 @@ class SchemaInitTest {
                         // 批次 55（契约 §59）：两个距离列（列顺序在 first_strike 之后、status 之前）
                         "武器攻击距离（格；仅武器填写，其余留空；空 = 1；1~99；空手攻击距离 = 1；批次 55 / 契约 §59）",
                         "物品使用距离（格；空 = 1；1~99；对自身使用恒合法（距离 0）；批次 55 / 契约 §59）",
+                        // 物品图标 `icon_url`（默认素材通用规则 §25 R2 / R3）：列顺序在 use_range 之后、status 之前
+                        "物品图标图片地址（可空；为空表示用默认物品图标，读取时由服务端按物品类型补默认图地址）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -1490,6 +1492,8 @@ class SchemaInitTest {
                         "效果说明（规则相关，先用文本描述）",
                         // 批次 47（契约 §52.2）：必然先手列（列顺序在 effect_desc 之后、status 之前）
                         "必然先手：0 不声明 / 1 必然先手（角色持有且生效时先手排序排前；批次 47 / 契约 §52）",
+                        // 天赋图标 `icon_url`（默认素材通用规则 §25 R2 / R3）：列顺序在 first_strike 之后、status 之前
+                        "天赋图标图片地址（可空；为空表示用默认天赋图标，读取时由服务端补默认图地址）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -2799,6 +2803,8 @@ class SchemaInitTest {
      * （表仍 **55**；字典 179 不变；接口 221 → **223**，见 `Batch64ChapterSwitchFlowTest`）。
      * `T_SKILL.icon_url` 1 列（技能图标，默认素材通用规则 §25 R3）→ 706 + 1 = **707**
      * （表仍 **55**；字典 179 不变；接口数不变——技能那 6 个端点只加字段不加端点）。
+     * `T_TALENT.icon_url` / `T_ITEM.icon_url` 各 1 列（天赋图标 / 物品图标，默认素材通用规则 §25 R2 / R3）
+     * → 707 + 2 = **709**（表仍 **55**；字典 179 不变；接口数不变——天赋 / 物品的定义端点只加字段不加端点）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -2808,7 +2814,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(707);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(709);
     }
 
     /**
@@ -2960,6 +2966,39 @@ class SchemaInitTest {
                         + "where table_name = 'T_SKILL' order by ordinal_position",
                 String.class))
                 .as("icon_url 落在 use_range 之后、status 之前（接口契约 §66.2 的列序）")
+                .containsSubsequence("USE_RANGE", "ICON_URL", "STATUS");
+    }
+
+    /**
+     * `T_TALENT` / `T_ITEM` 的 `icon_url` 列（天赋图标 / 物品图标地址，字符型 500、**可空**；
+     * 默认素材通用规则 §25 R2 / R3）。
+     *
+     * 只管**列的形态与列序**：可空本身就是口径（§25 R3「默认值不落库、读侧解析」——为空 =
+     * 用默认图标，生效值由 `DefaultAssets` 在读侧补）。若哪天有人把它改成
+     * `not null default '/api/assets/defaults/...'`，字段总数这条会绿、逐列注释那条也会绿，
+     * 而"读侧解析"的纪律已经悄悄没了，所以这里单独钉可空 + 长度。
+     * 中文说明的逐字核对归 {@link #newTablesChineseCommentsLandedVerbatim()}（同一契约只有一个 owner）。
+     */
+    @Test
+    void talentAndItemIconColumnsAreVarchar500Nullable() {
+        assertVarcharColumn("T_TALENT", "ICON_URL", 500);
+        assertVarcharColumn("T_ITEM", "ICON_URL", 500);
+
+        // 列序也是口径（默认素材通用规则 §25 R2 的列位：天赋在 first_strike 之后、
+        // 物品在 use_range 之后，两者都在 status 之前）——「能往后追加就不算加列」是这张表上
+        // 真实容易犯的错：位置错了以后，ALTER 出来的库与新建出来的库列序不同，
+        // 逐列注释比对会开始在不同机器上出现不同结果。
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_TALENT' order by ordinal_position",
+                String.class))
+                .as("天赋 icon_url 落在 first_strike 之后、status 之前")
+                .containsSubsequence("FIRST_STRIKE", "ICON_URL", "STATUS");
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_ITEM' order by ordinal_position",
+                String.class))
+                .as("物品 icon_url 落在 use_range 之后、status 之前")
                 .containsSubsequence("USE_RANGE", "ICON_URL", "STATUS");
     }
 

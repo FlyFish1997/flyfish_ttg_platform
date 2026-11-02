@@ -9,12 +9,24 @@ import java.util.Map;
  * 规则正本：`docs/业务规则契约.md` **§25 默认素材的通用规则**（R3「默认值不写进库，只在读侧解析」
  * 与 R4「是否默认必须可区分」）。接口落点见 `docs/接口契约.md` §63（封面 / 立绘）与 §66（技能图标）。
  *
- * 剧本封面 / 世界观封面 / 角色立绘 / 技能图标这四处读侧都只调这里，谁都不许再写第二份
- * 「空白就补默认图」的判断。这样「什么是默认图」只有一个真源：以后加一张默认图、
- * 或者改一次 URL 前缀，改的是这个类，而不是散在四个 Service 里的字符串常量。
+ * 剧本封面 / 世界观封面 / 角色立绘 / 技能图标 / 天赋图标 / 物品图标这六处读侧都只调这里，
+ * 谁都不许再写第二份「空白就补默认图」的判断。这样「什么是默认图」只有一个真源：以后加一张默认图、
+ * 或者改一次 URL 前缀，改的是这个类，而不是散在六个 Service 里的字符串常量。
  *
- * 技能图标是第四处（§25 明文：新增第五处同类素材照那六条做，不另立规则）：
- * 它连"空白 = 没填"这一条都照抄，因为技能表单撤掉图标之后提交的同样是空串。
+ * 技能图标是第四处，天赋图标与物品图标是第五、第六处（默认素材通用规则 §25 明文：
+ * 新增一处同类素材照那六条做，不另立规则）：它们连"空白 = 没填"这一条都照抄，
+ * 因为表单撤掉图标之后提交的同样是空串。
+ *
+ * # 选择规则的两类：单一兜底 vs 按属性挑图
+ *
+ * 封面 / 立绘 / 技能 / 天赋图标都只有**有限几张**：技能与天赋图标各自只有**一张**兜底图，
+ * 缺口径是"类型细分属于新的选图规则，须另立口径"。
+ *
+ * 物品图标是**按物品类型挑图**（`itemType` 取字典 {@code ITEM_TYPE} 的码值）：
+ * 七个码值各有对应的一张，`OTHER` / 空 / 未知码值落到通用兜底图 `item-icon.png`。
+ * 这条映射刻意**只依赖码值本身**、不依赖物品名（同一类型的所有物品共用一张默认图），
+ * 也因为码值真源是字典，这里只做"码值 → 文件名"的换算，不做码值是否合法的判定
+ * （合法性由写入口按字典校验，见 {@code ItemService}）。
  *
  * # 为什么是静态工具类而不是注入的 Bean
  *
@@ -57,6 +69,38 @@ public final class DefaultAssets {
     public static final String SKILL_ICON_FILE = "skill-icon.png";
 
     /**
+     * 默认天赋图标（默认素材通用规则 §25 R2：默认图随程序分发、加文件 + 进白名单即可，不加表）。
+     *
+     * 与技能图标同样只有**一张**兜底图，不按天赋类型分：`TALENT.talent_type` 不进选图规则。
+     */
+    public static final String TALENT_ICON_FILE = "talent-icon.png";
+
+    /**
+     * 通用默认物品图标（默认素材通用规则 §25 R2）：`OTHER` / 空 / 未知物品类型的兜底图。
+     *
+     * 它也是整套物品默认图标里唯一**不按类型分**的那张——其余六张按 {@link #ITEM_ICON_FILES} 挑。
+     */
+    public static final String ITEM_ICON_FILE = "item-icon.png";
+
+    /** 武器默认图标（`itemType = WEAPON`）。 */
+    public static final String ITEM_WEAPON_ICON_FILE = "item-weapon-icon.png";
+
+    /** 防具默认图标（`itemType = ARMOR`）。 */
+    public static final String ITEM_ARMOR_ICON_FILE = "item-armor-icon.png";
+
+    /** 背包默认图标（`itemType = BACKPACK`）。 */
+    public static final String ITEM_BACKPACK_ICON_FILE = "item-backpack-icon.png";
+
+    /** 消耗品默认图标（`itemType = CONSUMABLE`）。 */
+    public static final String ITEM_CONSUMABLE_ICON_FILE = "item-consumable-icon.png";
+
+    /** 材料默认图标（`itemType = MATERIAL`）。 */
+    public static final String ITEM_MATERIAL_ICON_FILE = "item-material-icon.png";
+
+    /** 货币默认图标（`itemType = CURRENCY`）。 */
+    public static final String ITEM_CURRENCY_ICON_FILE = "item-currency-icon.png";
+
+    /**
      * 默认图**文件名白名单**（接口契约 §63.3：读端点只认白名单里的名字）。
      *
      * 读默认图端点直接拿 URL 里的文件名拼 classpath 路径，如果不设白名单，
@@ -75,7 +119,36 @@ public final class DefaultAssets {
             PORTRAIT_GENERIC_FILE,
             // 技能默认图标。加进白名单这一步**不能忘**——忘了的表现是「技能列表全是碎图」，
             // 因为读端点会对它回 404，而技能行本身、库里的数据、接口响应全都是对的。
-            SKILL_ICON_FILE);
+            SKILL_ICON_FILE,
+            // 天赋 / 物品默认图标（默认素材通用规则 §25 R2）：同一处失败形态——漏一个名字就是一行碎图。
+            TALENT_ICON_FILE,
+            ITEM_ICON_FILE,
+            ITEM_WEAPON_ICON_FILE,
+            ITEM_ARMOR_ICON_FILE,
+            ITEM_BACKPACK_ICON_FILE,
+            ITEM_CONSUMABLE_ICON_FILE,
+            ITEM_MATERIAL_ICON_FILE,
+            ITEM_CURRENCY_ICON_FILE);
+
+    /**
+     * 物品类型码值 → 默认图标文件名（默认素材通用规则 §25 R3 的选图规则）。
+     *
+     * 键是字典 {@code ITEM_TYPE} 的码值（真源在 `tools/schema/seeds/dict.json`），
+     * 七个码值一个不少；查不到（`OTHER` / 空 / 历史上没有的码值）由
+     * {@link #itemIconFile} 统一落到 {@link #ITEM_ICON_FILE}。
+     *
+     * 为什么这么写而不是 `switch`：一一对应的表比分支语句更能一眼看出"哪七个码值"、
+     * 以及"有没有漏"。也刻意不 import `ItemTypes`——那会把 asset 包反向拖进 item 模块，
+     * 而本类对"类型"只应该知道**码值字符串**这一层。
+     */
+    private static final Map<String, String> ITEM_ICON_FILES = Map.of(
+            "WEAPON", ITEM_WEAPON_ICON_FILE,
+            "ARMOR", ITEM_ARMOR_ICON_FILE,
+            "BACKPACK", ITEM_BACKPACK_ICON_FILE,
+            "CONSUMABLE", ITEM_CONSUMABLE_ICON_FILE,
+            "MATERIAL", ITEM_MATERIAL_ICON_FILE,
+            "CURRENCY", ITEM_CURRENCY_ICON_FILE,
+            "OTHER", ITEM_ICON_FILE);
 
     /**
      * 种族名 → 文件名里的种族 key。**只有这三条**（见类注释的效力边界）。
@@ -184,6 +257,61 @@ public final class DefaultAssets {
 
     /** 该技能是否**没有**自定义图标（`true` = 用的是默认技能图标；§25 R4 的布尔来源）。 */
     public static boolean isDefaultSkillIcon(String customUrl) {
+        return !hasText(customUrl);
+    }
+
+    /** 默认天赋图标的生效 URL（默认素材通用规则 §25 R2 / R3）。 */
+    public static String defaultTalentIconUrl() {
+        return DEFAULTS_PREFIX + TALENT_ICON_FILE;
+    }
+
+    /**
+     * 天赋图标的**生效值**（默认素材通用规则 §25 R3）：自定义非空白就用它，否则用默认天赋图标。
+     *
+     * 空白也算"没填"的理由与 {@link #skillIconUrl} 一字不差：表单里把图标撤掉之后提交的是空串。
+     * 天赋类型（`talent_type`）**不参与**选图：默认天赋图标只有一张。
+     */
+    public static String talentIconUrl(String customUrl) {
+        return hasText(customUrl) ? customUrl : defaultTalentIconUrl();
+    }
+
+    /** 该天赋是否**没有**自定义图标（`true` = 用的是默认天赋图标；§25 R4 的布尔来源）。 */
+    public static boolean isDefaultTalentIcon(String customUrl) {
+        return !hasText(customUrl);
+    }
+
+    /**
+     * 物品类型 → 默认图标**文件名**（默认素材通用规则 §25 R3 的选图规则）。
+     *
+     * `itemType` 取字典 {@code ITEM_TYPE} 的码值；`null` / 空 / 未知码值一律落到通用兜底图
+     * {@link #ITEM_ICON_FILE}——这是**兜底**而不是错误：码值合法性由写入口按字典判
+     * （{@code ItemService}），读侧遇到历史脏值也不该抛异常、更不该给 `null`
+     * （§25 R4：生效值永不为 `null`）。
+     */
+    public static String itemIconFile(String itemType) {
+        if (itemType == null) {
+            return ITEM_ICON_FILE;
+        }
+        return ITEM_ICON_FILES.getOrDefault(itemType.trim(), ITEM_ICON_FILE);
+    }
+
+    /** 默认物品图标的生效 URL（按物品类型挑图，见 {@link #itemIconFile}）。 */
+    public static String defaultItemIconUrl(String itemType) {
+        return DEFAULTS_PREFIX + itemIconFile(itemType);
+    }
+
+    /**
+     * 物品图标的**生效值**（默认素材通用规则 §25 R3）：自定义非空白就用它，否则按物品类型给默认图。
+     *
+     * 顺序是**自定义优先**：用户挑了图就一定要显示它，与类型无关；「按类型选图」只发生在
+     * 用户没填的时候。
+     */
+    public static String itemIconUrl(String itemType, String customUrl) {
+        return hasText(customUrl) ? customUrl : defaultItemIconUrl(itemType);
+    }
+
+    /** 该物品是否**没有**自定义图标（`true` = 用的是默认物品图标；§25 R4 的布尔来源）。 */
+    public static boolean isDefaultItemIcon(String customUrl) {
         return !hasText(customUrl);
     }
 

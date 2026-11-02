@@ -154,6 +154,16 @@ public class ItemEntity {
     @Column(name = "USE_RANGE")
     private Integer useRange;
 
+    /**
+     * 物品图标图片地址（默认素材通用规则 §25 R2 / R3）：**可空**，存的就是"用户填了什么"。
+     *
+     * 为空 / 空白 = 用默认物品图标；默认图**按 `item_type` 挑**（七个码值各一张，未知落通用兜底图），
+     * 选图与补值都在读侧（{@link com.flyfish.prd.asset.DefaultAssets#itemIconUrl}，§25 R3）——
+     * 否则以后换默认图或改映射，历史物品不会跟着变。列顺序在设计源里是 `use_range` 之后、`status` 之前。
+     */
+    @Column(name = "ICON_URL", length = 500)
+    private String iconUrl;
+
     /** 取字典 {@code ENABLE_STATUS}（{@link ItemStatuses}）。新定义的默认值是启用。 */
     @Column(name = "STATUS", length = 64)
     private String status;
@@ -306,6 +316,14 @@ public class ItemEntity {
 
     public void setUseRange(Integer useRange) {
         this.useRange = useRange;
+    }
+
+    public String getIconUrl() {
+        return iconUrl;
+    }
+
+    public void setIconUrl(String iconUrl) {
+        this.iconUrl = iconUrl;
     }
 
     public String getStatus() {

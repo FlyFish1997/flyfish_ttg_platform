@@ -57,10 +57,12 @@ class TalentFlowTest extends AbstractApiTest {
         assertThat(created.get("status")).as("新建恒启用").isEqualTo("ENABLED");
         assertThat(created.get("createdAt")).isNotNull();
         assertThat(created.get("updatedAt")).isNotNull();
-        // 视图字段形状是契约的一部分（§36.3 的 TalentView 10 项，多一个少一个都算漂移）
+        // 视图字段形状是契约的一部分（§36.3 的 TalentView 10 项 + `firstStrike` + 图标两项，
+        // 多一个少一个都算漂移；图标两项见默认素材通用规则 §25 R4）
         assertThat(created.keySet()).containsExactlyInAnyOrder(
                 "talentId", "talentName", "talentDesc", "talentType", "talentLevel",
-                "effectDesc", "effects", "status", "createdAt", "updatedAt", "firstStrike");
+                "effectDesc", "effects", "iconUrl", "iconIsDefault", "status", "createdAt",
+                "updatedAt", "firstStrike");
         assertThat(effectsOf(created)).containsExactly(Map.of("attrCode", "STRENGTH", "numValue", 1));
 
         // 详情：登录即可读，带 effects（读侧不是另一套形状）

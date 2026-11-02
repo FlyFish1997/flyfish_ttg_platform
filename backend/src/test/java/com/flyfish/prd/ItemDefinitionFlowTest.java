@@ -35,7 +35,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ItemDefinitionFlowTest extends AbstractApiTest {
 
     /**
-     * `ItemView` 的完整字段集（批次 55 起 **21 项**：19 + `attackRange` + `useRange`，契约 §53.2 / §59）。
+     * `ItemView` 的完整字段集（批次 55 起 **21 项**：19 + `attackRange` + `useRange`，契约 §53.2 / §59；
+     * 再加 `iconUrl` + `iconIsDefault` 两项，共 **23 项**——默认素材通用规则 §25 R4）。
      *
      * 写成哨兵而不是逐个断言字段存在：**少一个**（映射漏了）与**多一个**（顺手把别的列透出）
      * 都是契约漂移，而前端是按这份形状写的。
@@ -43,8 +44,8 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
     private static final Set<String> ITEM_VIEW_FIELDS = Set.of(
             "itemId", "creatorId", "itemName", "itemType", "armorPart", "volume", "capacity",
             "itemDesc", "effectDesc", "healAmount", "weaponDamage", "handHoldMode", "stackable",
-            "isCurrency", "firstStrike", "attackRange", "useRange", "status", "effects",
-            "createdAt", "updatedAt");
+            "isCurrency", "firstStrike", "attackRange", "useRange", "iconUrl", "iconIsDefault",
+            "status", "effects", "createdAt", "updatedAt");
 
     // ==================== B1：CRUD + 启停 ====================
 

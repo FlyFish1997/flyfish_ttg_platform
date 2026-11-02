@@ -8044,6 +8044,362 @@ await check('批次67：基础数据维护→技能新建时图标控件预览 =
 })
 
 // =====================================================================================
+// 默认素材通用规则 §25：**默认天赋图标 / 默认物品图标**（R1 / R3 / R4 / R5）。
+//
+// 验的是「图标真的画出来了、物品图标真的按类型挑对了」，而不是「接口返回了字段」——
+// 接口形状（`iconUrl` 生效值是默认图、`iconIsDefault`、按类型选图）由后端测试钉死；
+// 这里只补真浏览器才能证明的四件事：
+//   ① 新建弹窗的图标控件**恒在**，没传图时预览指向对应的默认图（=「不传也能有图」）；
+//   ② 保存后列表该行图标 `src` 与弹窗预览**一致**（读侧解析出的生效值）+ 挂「默认」角标；
+//   ③ 默认图**真的能加载**（同源真实路径，不是只看字符串）；
+//   ④ 物品图标**随类型换图**；用户已选的自定义图切类型时**不被清掉**（只有空串才跟随类型）。
+//
+// ⚠️ 与技能图标判据同一取向：**不点「上传图片」**（那要走文件选择器；§25 R6 也不做裁剪 / 缩放）。
+//    自定义图「切类型不清图」用接口建一条带自定义 `iconUrl` 的物品来验——R6「图片不处理、不清理、
+//    不鉴权」意味着 `iconUrl` 就是一段自由地址，不需要真的上传一张文件。
+// =====================================================================================
+
+const TALENT_ICON_NAME = `冒烟天赋图标-${RUN}`
+const TALENT_ICON_TYPE_LABEL = '通用'
+const TALENT_ICON_DEFAULT = '/api/assets/defaults/talent-icon.png'
+const ITEM_ICON_NAME = `冒烟物品图标-${RUN}`
+const ITEM_ICON_CUSTOM_NAME = `冒烟物品自定义图标-${RUN}`
+const ITEM_ICON_CUSTOM_URL = '/api/assets/uploads/0123456789abcdef0123456789abcdef'
+const ITEM_ICON_GENERIC = '/api/assets/defaults/item-icon.png'
+const ITEM_ICON_WEAPON = '/api/assets/defaults/item-weapon-icon.png'
+const ITEM_ICON_ARMOR = '/api/assets/defaults/item-armor-icon.png'
+
+/** 轮询到 `<img>` 的 `src` 变成期望值：DOM 渲染与 props 更新之间的空窗不当作证据。 */
+async function waitImgSrc(target, locator, expected, label, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let last = 'unknown'
+  while (Date.now() < deadline) {
+    last = await locator.getAttribute('src').catch(() => 'unknown')
+    if (last === expected) {
+      return last
+    }
+    await target.waitForTimeout(120)
+  }
+  throw new Error(
+    `${label}：等了 ${timeout}ms src 仍未变成 ${JSON.stringify(expected)}（最后实测 ${JSON.stringify(last)}）`
+  )
+}
+
+/** 用页面自己的 `Image()` 真加载一次 URL（证明图能画出来，不是只有个字符串）。 */
+async function imageLoadsOn(pageRef, url) {
+  return pageRef.evaluate(
+    (u) =>
+      new Promise((resolve) => {
+        const image = new Image()
+        image.onload = () => resolve({ ok: true, w: image.naturalWidth, h: image.naturalHeight })
+        image.onerror = () => resolve({ ok: false })
+        image.src = u
+        setTimeout(() => resolve({ ok: false, timeout: true }), 8000)
+      }),
+    url
+  )
+}
+
+// ---------- 天赋图标（102）----------
+await check('默认素材 §25：基础数据维护→天赋新建时图标控件预览 = 默认天赋图标 → 保存后列表该行图标一致 + 编辑回显仍是默认', async () => {
+  const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const adminPage = await adminContext.newPage()
+  const adminErrors = []
+  adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+  try {
+    await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+    await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+    await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
+
+    await adminPage.locator('[data-testid="base-data-tab-talent"]').click()
+    await adminPage.locator('[data-testid="talent-table"]').waitFor({ state: 'visible', timeout: 15000 })
+    await adminPage.locator('[data-testid="talent-create-button"]').click()
+    const talentDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建天赋' }).first()
+    await talentDialog.waitFor({ state: 'visible', timeout: 15000 })
+
+    // ---------- ① 图标控件恒在，且没传图时预览就是默认天赋图标 ----------
+    // §25 R5「上传或默认二选一」的唯一可见证据：表单里恒有一个 1:1 图标控件，
+    // `customValue` 为空 → 预览 `defaultUrl`。
+    const iconPreview = talentDialog.locator('[data-testid="image-upload-preview"]')
+    await iconPreview.waitFor({ state: 'visible', timeout: 15000 })
+    const previewSrc = await iconPreview.getAttribute('src')
+    must(
+      previewSrc === TALENT_ICON_DEFAULT,
+      `新建天赋弹窗里图标控件没传图时预览应指向默认天赋图标（${TALENT_ICON_DEFAULT}）：实际 ${JSON.stringify(previewSrc)}`
+    )
+    must(
+      (await iconPreview.getAttribute('data-is-default')) === '1',
+      '没传图时图标控件应标记为「默认图」（`data-is-default="1"`）——否则用户分不清"我传了"与"用的默认图"'
+    )
+    // 天赋图标是 1:1（512×512 透明底，§25 R2）：控件必须按 portrait 渲染
+    const previewRatio = await iconPreview.evaluate((el) => {
+      const box = el.parentElement?.getBoundingClientRect()
+      return box ? box.width / box.height : null
+    })
+    must(
+      previewRatio !== null && Math.abs(previewRatio - 1) < 0.05,
+      `天赋图标是 1:1（512×512），控件缩略区应接近正方形：实际宽高比 ${JSON.stringify(previewRatio)}`
+    )
+    // 预览图**真的能加载**（只看 src 字符串不算「画出来了」）
+    const previewLoads = await imageLoadsOn(adminPage, previewSrc)
+    must(
+      previewLoads.ok && previewLoads.w > 0 && previewLoads.w === previewLoads.h,
+      `默认天赋图标应能加载且是正方形（512×512）：实际 ${JSON.stringify(previewLoads)}`
+    )
+
+    // ---------- ② 不传图标直接保存 → 列表显示生效值 + 「默认」角标 ----------
+    await talentDialog.locator('[data-testid="talent-form-name"]').fill(TALENT_ICON_NAME)
+    await pickSelectByText(
+      adminPage,
+      talentDialog.locator('[data-testid="talent-form-type"]'),
+      TALENT_ICON_TYPE_LABEL
+    )
+    await talentDialog.locator('[data-testid="talent-submit"]').click()
+    await talentDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(adminPage, TALENT_ICON_NAME)
+
+    const iconRow = b29Row(adminPage, 'talent-table', TALENT_ICON_NAME)
+    const rowIcon = iconRow.locator('[data-testid="talent-icon-cell"]')
+    await rowIcon.waitFor({ state: 'visible', timeout: 15000 })
+    const rowIconSrc = await waitImgSrc(adminPage, rowIcon, previewSrc, '天赋列表该行图标')
+    must(
+      rowIconSrc === previewSrc,
+      `列表该行图标应与弹窗预览一致（都是默认天赋图标 ${TALENT_ICON_DEFAULT}）：` +
+        `弹窗预览 ${JSON.stringify(previewSrc)} / 列表实际 ${JSON.stringify(rowIconSrc)}`
+    )
+    // 没传过图标的行必须挂「默认」角标（不然用户看不出这是兜底图还是自己传的）
+    must(
+      await iconRow.locator('[data-testid="talent-icon-default-badge"]').isVisible().catch(() => false),
+      '没传过图标的天赋，列表行应显示「默认」角标（`talent-icon-default-badge`）'
+    )
+    const rowLoads = await imageLoadsOn(adminPage, rowIconSrc)
+    must(rowLoads.ok && rowLoads.w > 0, `列表图标加载失败（src=${rowIconSrc}）：${JSON.stringify(rowLoads)}`)
+
+    // ---------- ③ 接口第二证据：iconUrl 是生效值、iconIsDefault = true ----------
+    const iconListProbe = await apiProbe(adminPage, '/api/talents', 'GET')
+    const iconProbe = (iconListProbe.body?.data ?? []).find((t) => t.talentName === TALENT_ICON_NAME)
+    must(
+      !!iconProbe?.talentId,
+      `GET /api/talents 应含新建天赋「${TALENT_ICON_NAME}」：实际 ${JSON.stringify(
+        (iconListProbe.body?.data ?? []).map((t) => t.talentName)
+      )}`
+    )
+    must(
+      iconProbe.iconUrl === TALENT_ICON_DEFAULT && iconProbe.iconIsDefault === true,
+      `不传图标时 iconUrl 应是生效值（默认天赋图标）且 iconIsDefault = true（§25 R3 / R4）：` +
+        `实际 ${JSON.stringify({ iconUrl: iconProbe.iconUrl, iconIsDefault: iconProbe.iconIsDefault })}`
+    )
+
+    // ---------- ④ 编辑回显：默认图不能被固化进表单 ----------
+    // 回填若直接用生效值，用户"点开编辑再保存"就把默认图固化成自定义值，以后换默认图历史数据不跟着变。
+    await iconRow.locator('[data-testid="talent-edit"]').click()
+    const editDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑天赋' }).first()
+    await editDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const editPreview = editDialog.locator('[data-testid="image-upload-preview"]')
+    await editPreview.waitFor({ state: 'visible', timeout: 15000 })
+    await waitImgSrc(adminPage, editPreview, TALENT_ICON_DEFAULT, '编辑天赋弹窗的图标预览')
+    must(
+      (await editPreview.getAttribute('data-is-default')) === '1',
+      '编辑回显时默认图不能被固化成"自定义值"（`data-is-default` 应为 "1"，§25 R3）'
+    )
+    await editDialog.locator('[data-testid="talent-form-name"]').waitFor({ state: 'visible', timeout: 15000 })
+    // 用弹窗里的「取消」关掉（不按 Escape：焦点在输入框里，Esc 由谁先吃掉没有保证）
+    await editDialog.getByRole('button', { name: '取消' }).click()
+    await editDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+    await adminPage.screenshot({ path: path.join(OUT, '102-default-talent-icon.png') })
+    must(
+      adminErrors.length === 0,
+      `「基础数据维护 → 天赋图标」这条链路不该有未捕获异常：${adminErrors.join(' | ')}`
+    )
+  } finally {
+    await adminContext.close()
+  }
+})
+
+// ---------- 物品图标（103）----------
+await check('默认素材 §25：物品定义页新建物品时默认图标随「类型」变化（武器 → 防具）→ 保存后列表该行图标 = 防具默认图；自定义图切类型不被清掉', async () => {
+  const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const adminPage = await adminContext.newPage()
+  const adminErrors = []
+  adminPage.on('pageerror', (e) => adminErrors.push(e.message))
+  try {
+    await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+    await adminPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+    await adminPage.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
+    await adminPage.locator('[data-testid="item-create-button"]').click()
+    const dialog = adminPage.locator('.el-dialog').filter({ hasText: '新建物品' }).first()
+    await dialog.waitFor({ state: 'visible', timeout: 15000 })
+
+    await dialog.locator('[data-testid="item-name-input"]').fill(ITEM_ICON_NAME)
+    const iconPreview = dialog.locator('[data-testid="image-upload-preview"]')
+    await iconPreview.waitFor({ state: 'visible', timeout: 15000 })
+
+    // ---------- ① 还没选类型：走通用兜底图（`OTHER` / 空 / 未知码值同一张） ----------
+    const defaultSrc = await iconPreview.getAttribute('src')
+    must(
+      defaultSrc === ITEM_ICON_GENERIC,
+      `没选类型时物品图标控件应显示通用兜底图（${ITEM_ICON_GENERIC}）：实际 ${JSON.stringify(defaultSrc)}`
+    )
+    // 1:1（512×512 透明底，§25 R2）
+    const previewRatio = await iconPreview.evaluate((el) => {
+      const box = el.parentElement?.getBoundingClientRect()
+      return box ? box.width / box.height : null
+    })
+    must(
+      previewRatio !== null && Math.abs(previewRatio - 1) < 0.05,
+      `物品图标是 1:1（512×512），控件缩略区应接近正方形：实际宽高比 ${JSON.stringify(previewRatio)}`
+    )
+
+    // ---------- ② 选「武器」→ 预览 = 武器默认图；改「防具」→ 预览跟随变防具默认图 ----------
+    await pickSelectByText(adminPage, dialog.locator('[data-testid="item-type-select"]'), '武器')
+    const weaponSrc = await waitImgSrc(adminPage, iconPreview, ITEM_ICON_WEAPON, '选「武器」后物品图标控件预览')
+    must(
+      weaponSrc === ITEM_ICON_WEAPON,
+      `类型选「武器」后预览应是武器默认图（${ITEM_ICON_WEAPON}）：实际 ${JSON.stringify(weaponSrc)}`
+    )
+    const weaponLoads = await imageLoadsOn(adminPage, weaponSrc)
+    must(
+      weaponLoads.ok && weaponLoads.w > 0 && weaponLoads.w === weaponLoads.h,
+      `武器默认图标应能加载且是正方形（512×512）：实际 ${JSON.stringify(weaponLoads)}`
+    )
+
+    await pickSelectByText(adminPage, dialog.locator('[data-testid="item-type-select"]'), '防具')
+    const armorSrc = await waitImgSrc(adminPage, iconPreview, ITEM_ICON_ARMOR, '改成「防具」后物品图标控件预览')
+    must(
+      armorSrc === ITEM_ICON_ARMOR,
+      `类型改成「防具」后预览应跟随变成防具默认图（${ITEM_ICON_ARMOR}）——` +
+        `默认图是按 itemType 挑的，不跟物品名走：实际 ${JSON.stringify(armorSrc)}`
+    )
+
+    // ---------- ③ 保存（防具必须选部位、体积必填）→ 列表该行图标 = 防具默认图 ----------
+    await pickSelectByText(adminPage, dialog.locator('[data-testid="item-armor-part-select"]'), '头部')
+    await typeInto(dialog.locator('[data-testid="item-volume-input"] input'), '0')
+    await dialog.locator('[data-testid="item-submit"]').click()
+    await dialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(adminPage, ITEM_ICON_NAME)
+
+    const itemRow = adminPage
+      .locator('[data-testid="item-table"] .el-table__row')
+      .filter({ hasText: ITEM_ICON_NAME })
+      .first()
+    const rowIcon = itemRow.locator('[data-testid="item-icon-cell"]')
+    await rowIcon.waitFor({ state: 'visible', timeout: 15000 })
+    const rowSrc = await waitImgSrc(adminPage, rowIcon, ITEM_ICON_ARMOR, '物品列表该行图标')
+    must(
+      rowSrc === ITEM_ICON_ARMOR,
+      `列表该行图标应是防具默认图（${ITEM_ICON_ARMOR}，§25 R4 的生效值）：实际 ${JSON.stringify(rowSrc)}`
+    )
+    must(
+      await itemRow.locator('[data-testid="item-icon-default-badge"]').isVisible().catch(() => false),
+      '没传过图标的物品，列表行应显示「默认」角标（`item-icon-default-badge`）'
+    )
+    const rowLoads = await imageLoadsOn(adminPage, rowSrc)
+    must(rowLoads.ok && rowLoads.w > 0, `列表图标加载失败（src=${rowSrc}）：${JSON.stringify(rowLoads)}`)
+
+    // ---------- ④ 接口第二证据：按类型选图（不是按 id / 不是按名字） ----------
+    const listProbe = await apiProbe(adminPage, '/api/items', 'GET')
+    const itemProbe = (listProbe.body?.data ?? []).find((it) => it.itemName === ITEM_ICON_NAME)
+    must(
+      !!itemProbe?.itemId,
+      `GET /api/items 应含新建物品「${ITEM_ICON_NAME}」：实际 ${JSON.stringify(
+        (listProbe.body?.data ?? []).map((it) => it.itemName)
+      )}`
+    )
+    must(
+      itemProbe.itemType === 'ARMOR' &&
+        itemProbe.iconUrl === ITEM_ICON_ARMOR &&
+        itemProbe.iconIsDefault === true,
+      `不传图标时视图应给「按 itemType 挑的生效值」+ iconIsDefault = true（§25 R3 / R4）：` +
+        `实际 ${JSON.stringify({
+          itemType: itemProbe.itemType,
+          iconUrl: itemProbe.iconUrl,
+          iconIsDefault: itemProbe.iconIsDefault
+        })}`
+    )
+
+    // ---------- ⑤ 编辑回显仍是默认（不把默认图地址固化进表单） ----------
+    await itemRow.locator('[data-testid="item-edit"]').click()
+    const itemEditDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+    await itemEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const editPreview = itemEditDialog.locator('[data-testid="image-upload-preview"]')
+    await editPreview.waitFor({ state: 'visible', timeout: 15000 })
+    await waitImgSrc(adminPage, editPreview, ITEM_ICON_ARMOR, '编辑物品弹窗的图标预览')
+    must(
+      (await editPreview.getAttribute('data-is-default')) === '1',
+      '编辑回显时默认图不能被固化成"自定义值"（`data-is-default` 应为 "1"，§25 R3）'
+    )
+    await itemEditDialog.getByRole('button', { name: '取消' }).click()
+    await itemEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+    // ---------- ⑥ 关键细节：**用户已选的自定义图，切类型不得被清掉** ----------
+    // 用接口建一条带自定义 `iconUrl` 的物品（§25 R6：图片不处理、不清理、不鉴权，地址只是一段字符串），
+    // 再在编辑弹窗里切类型：预览必须还是那张自定义图，不能被类型默认图顶掉。
+    const customItemProbe = await apiProbe(adminPage, '/api/items', 'POST', {
+      itemName: ITEM_ICON_CUSTOM_NAME,
+      itemType: 'MATERIAL',
+      isCurrency: 0,
+      armorPart: null,
+      volume: 0,
+      capacity: null,
+      itemDesc: null,
+      effectDesc: null,
+      stackable: 0,
+      effects: [],
+      iconUrl: ITEM_ICON_CUSTOM_URL
+    })
+    must(
+      customItemProbe.status === 200 && customItemProbe.body?.code === 0,
+      `建带自定义图标的物品失败：${customItemProbe.status}/${JSON.stringify(customItemProbe.body)}`
+    )
+
+    await adminPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+    await waitForRowText(adminPage, ITEM_ICON_CUSTOM_NAME)
+    const customRow = adminPage
+      .locator('[data-testid="item-table"] .el-table__row')
+      .filter({ hasText: ITEM_ICON_CUSTOM_NAME })
+      .first()
+    await customRow.locator('[data-testid="item-edit"]').click()
+    const customEditDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+    await customEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const customPreview = customEditDialog.locator('[data-testid="image-upload-preview"]')
+    await customPreview.waitFor({ state: 'visible', timeout: 15000 })
+    await waitImgSrc(adminPage, customPreview, ITEM_ICON_CUSTOM_URL, '自定义图物品的编辑弹窗预览')
+    must(
+      (await customPreview.getAttribute('data-is-default')) === '0',
+      '有自定义图标的物品，编辑回显不能把自定义图当成默认图（`data-is-default` 应为 "0"）'
+    )
+    // 材料 → 防具：切类型只该重算「默认图预览」，不该动 `form.iconUrl`（自定义图必须保留）
+    await pickSelectByText(
+      adminPage,
+      customEditDialog.locator('[data-testid="item-type-select"]'),
+      '防具'
+    )
+    const afterTypeSrc = await waitImgSrc(
+      adminPage,
+      customPreview,
+      ITEM_ICON_CUSTOM_URL,
+      '切类型后的自定义图预览（自定义图必须保留）'
+    )
+    must(
+      afterTypeSrc === ITEM_ICON_CUSTOM_URL,
+      `已选自定义图时切换物品类型**不得**清掉自定义图（只有空串才跟随类型变）：` +
+        `实际 ${JSON.stringify(afterTypeSrc)}`
+    )
+    await customEditDialog.getByRole('button', { name: '取消' }).click()
+    await customEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+    await adminPage.screenshot({ path: path.join(OUT, '103-default-item-icon.png') })
+    must(
+      adminErrors.length === 0,
+      `「物品定义 → 物品图标」这条链路不该有未捕获异常：${adminErrors.join(' | ')}`
+    )
+  } finally {
+    await adminContext.close()
+  }
+})
+
+// =====================================================================================
 // 批次 30（契约 §37 · D44-b）：角色卡天赋 / 技能面板 + 刷新同步（第 55–56 条）
 //
 // 覆盖范围（§37.6）：

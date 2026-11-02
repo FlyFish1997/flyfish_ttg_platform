@@ -43,6 +43,9 @@ import java.util.Set;
  *    不许重复（重复会撞 `uq_t_attr_value` 的唯一索引），全部 `40000`；
  * 7. 批次 47（契约 §52.2 / 应用层校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
  *    非 0 / 1 → `40000`。
+ * 8. `iconUrl` **可选、≤ 500**，超长 → `40000`（默认素材通用规则 §25 R5）。它**不做必填、
+ *    也不做 URL 形态校验**：'必须上传图标或使用默认图标'由界面保证（§25 R5），
+ *    后端一旦强制非空就把「使用默认天赋图标」这条兜底路堵死了。
  *
  * ## 等级上限为什么查字典而不是加列
  *
@@ -62,6 +65,9 @@ public class TalentService {
     /** 文本上限：契约 §36.4。 */
     private static final int MAX_NAME_LENGTH = 200;
     private static final int MAX_TEXT_LENGTH = 2000;
+
+    /** 天赋图标地址上限（默认素材通用规则 §25 R5：`iconUrl` ≤ 500，与列宽同源）。 */
+    private static final int MAX_ICON_URL_LENGTH = 500;
 
     /** 天赋类型的字典编码：类型项 `num_value` 就是该类型允许的最高等级（§36.2）。 */
     private static final String DICT_TYPE_TALENT_TYPE = "TALENT_TYPE";
@@ -225,7 +231,7 @@ public class TalentService {
     /**
      * 校验并按契约顺序整理成一个值对象（**只判不改**：失败时实体上一个字段都没动）。
      *
-     * 顺序见类注释的第 1–6 条。`effects` 已保证 `attrCode` 合法且不重复。
+     * 顺序见类注释的第 1–8 条。`effects` 已保证 `attrCode` 合法且不重复。
      */
     private ValidTalent validate(TalentDtos.SaveTalentRequest request) {
         // 1. 名称
@@ -268,8 +274,16 @@ public class TalentService {
         // 7. 批次 47（契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
         int firstStrike = validateFirstStrike(request.firstStrike());
 
+        // 8. 天赋图标可选、≤ 500，超长 → 40000（默认素材通用规则 §25 R5）
+        assertTextWithinLimit(request.iconUrl(), MAX_ICON_URL_LENGTH, "iconUrl");
+
         return new ValidTalent(talentName, request.talentDesc(), talentType, talentLevel,
-                request.effectDesc(), firstStrike, effects);
+                request.effectDesc(), firstStrike,
+                // 图标地址原样落库（空白也原样留着，等读侧解析成默认图标，§25 R3）。
+                // 这里**不**把空白归一成 null：`T_TALENT.icon_url` 存的就是"用户填了什么"，
+                // 空串与 null 在读侧同义（DefaultAssets.talentIconUrl 的 hasText 一并覆盖），
+                // 多一次归一化只是让"库里到底是什么"多一种形态。
+                request.iconUrl(), effects);
     }
 
     /**
@@ -342,6 +356,7 @@ public class TalentService {
         talent.setTalentLevel(valid.talentLevel());
         talent.setEffectDesc(valid.effectDesc());
         talent.setFirstStrike(valid.firstStrike());
+        talent.setIconUrl(valid.iconUrl());
     }
 
     /**
@@ -443,6 +458,7 @@ public class TalentService {
             Integer talentLevel,
             String effectDesc,
             int firstStrike,
+            String iconUrl,
             List<TalentDtos.EffectInput> effects) {
     }
 

@@ -1114,6 +1114,7 @@ create table if not exists public.t_item (
     first_strike int,
     attack_range int,
     use_range int,
+    icon_url varchar(500),
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -1140,6 +1141,7 @@ comment on column public.t_item.is_currency is '是否货币：0 不是 / 1 是�
 comment on column public.t_item.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装备该物品时先手排序排前；批次 47 / 契约 §52）';
 comment on column public.t_item.attack_range is '武器攻击距离（格；仅武器填写，其余留空；空 = 1；1~99；空手攻击距离 = 1；批次 55 / 契约 §59）';
 comment on column public.t_item.use_range is '物品使用距离（格；空 = 1；1~99；对自身使用恒合法（距离 0）；批次 55 / 契约 §59）';
+comment on column public.t_item.icon_url is '物品图标图片地址（可空；为空表示用默认物品图标，读取时由服务端按物品类型补默认图地址）';
 comment on column public.t_item.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_item.created_at is '创建时间';
 comment on column public.t_item.updated_at is '最后修改时间';
@@ -1768,6 +1770,7 @@ create table if not exists public.t_talent (
     talent_level int,
     effect_desc varchar(2000),
     first_strike int,
+    icon_url varchar(500),
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -1784,6 +1787,7 @@ comment on column public.t_talent.talent_type is '天赋类型码值（取字典
 comment on column public.t_talent.talent_level is '天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）';
 comment on column public.t_talent.effect_desc is '效果说明（规则相关，先用文本描述）';
 comment on column public.t_talent.first_strike is '必然先手：0 不声明 / 1 必然先手（角色持有且生效时先手排序排前；批次 47 / 契约 §52）';
+comment on column public.t_talent.icon_url is '天赋图标图片地址（可空；为空表示用默认天赋图标，读取时由服务端补默认图地址）';
 comment on column public.t_talent.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_talent.created_at is '创建时间';
 comment on column public.t_talent.updated_at is '最后修改时间';

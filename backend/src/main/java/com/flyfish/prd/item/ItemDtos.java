@@ -1,5 +1,7 @@
 package com.flyfish.prd.item;
 
+import com.flyfish.prd.asset.DefaultAssets;
+
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -20,6 +22,14 @@ import java.util.List;
  * - 角色持有 = 「持有列表 + 汇总 `{ backpackCapacity, looseVolume }`」（§26.3 原文）。
  *   `looseVolume` 用 `Long`：没有背包时它只是展示值、没有上限可借，写死 `int` 会留一个
  *   默默溢出的角落。
+ *
+ * 物品图标 `iconUrl`：**可选、≤ 500、空白 = 用默认物品图标**。规则正本是
+ * `docs/业务规则契约.md` **§25 默认素材的通用规则**（R1 上传或默认二选一 / R2 默认图随程序分发 /
+ * R3 默认值不落库、读侧解析 / R4 是否默认必须可区分 / R5 由界面保证不强制必填）——库里的
+ * `T_ITEM.icon_url` 只存用户填的值，`ItemView.iconUrl` 给的是**生效值**（永不为 `null`），
+ * 另用 `iconIsDefault` 说清楚"这个值是不是默认图"。
+ * 与其它默认图**不同的一点**：物品的默认图**按 `item_type` 挑**（七个码值各一张，未知落通用兜底图），
+ * 所以读侧解析除了自定义值还要带上类型（`DefaultAssets.itemIconUrl(itemType, customUrl)`）。
  */
 public final class ItemDtos {
 
@@ -64,6 +74,10 @@ public final class ItemDtos {
      * 批次 55（契约 §59 / 校验第 70 条）加 `attackRange` / `useRange` 两个距离字段：
      * `attackRange` **仅武器可填**（缺省 / 空 = 1，1~99；非武器填非空 → `40000`），
      * `useRange` 任何类型都可填（缺省 / 空 = 1，1~99）。PUT 不传即回到 1（整体替换）。
+     *
+     * `iconUrl` 按列顺序落在 `useRange` 之后、`effects` 之前。它是**自由文本、没有任何联动校验**
+     * （不强制必填、不校验 URL 形态，§25 R5：'必须上传或使用默认'由界面保证），
+     * 只有长度 ≤ 500 一条；**PUT 不传它就等于「改回默认物品图标」**（§25 R1：用默认是可撤销的选择）。
      */
     public record SaveItemRequest(
             String itemName,
@@ -81,6 +95,8 @@ public final class ItemDtos {
             Integer firstStrike,
             Integer attackRange,
             Integer useRange,
+            /** 物品图标地址，**可选**；不传 / `null` / 空串都等于「用默认物品图标」（§25 R3 / R5）。 */
+            String iconUrl,
             List<ItemEffectInput> effects) {
     }
 
@@ -113,6 +129,10 @@ public final class ItemDtos {
      * 批次 55（契约 §59）加 `attackRange` / `useRange`（按列顺序落在 `firstStrike` 与 `status` 之间），
      * 共 **21 项**。视图口径：**武器恒返回 1~99**（历史 `NULL` 归一成 **1**），**非武器恒 `null`**
      * （攻击距离不适用）；`useRange` 对任何类型都返回 1~99（历史 `NULL` 归一成 1）。
+     *
+     * 加 `iconUrl` + `iconIsDefault`（按列顺序落在 `useRange` 与 `status` 之间），共 **23 项**。
+     * `iconUrl` 是**生效值**（默认素材通用规则 §25 R4：**永不为 null**）：自定义地址，或者按
+     * `itemType` 挑出来的默认图地址；`iconIsDefault` 说它是不是默认图。
      */
     public record ItemView(
             String itemId,
@@ -132,6 +152,10 @@ public final class ItemDtos {
             Integer firstStrike,
             Integer attackRange,
             Integer useRange,
+            /** 图标**生效值**：自定义图标，或者按物品类型补上的默认图地址（永不为 `null`，§25 R4）。 */
+            String iconUrl,
+            /** `true` = 这件物品**没有**自定义图标，`iconUrl` 是按类型挑的默认图（§25 R4）。 */
+            boolean iconIsDefault,
             String status,
             List<ItemEffectView> effects,
             LocalDateTime createdAt,
@@ -156,6 +180,10 @@ public final class ItemDtos {
                             : null,
                     // 批次 55（契约 §59）：任何类型都返回归一化后的 1~99
                     item.getUseRange() == null ? 1 : item.getUseRange(),
+                    // 生效值 + 是否默认（§25 R3 / R4）。**按类型选图与补默认值都在 DefaultAssets**，
+                    // 不在这里重写映射：物品的默认图是七张，散开写迟早与其它调用方漂移。
+                    DefaultAssets.itemIconUrl(item.getItemType(), item.getIconUrl()),
+                    DefaultAssets.isDefaultItemIcon(item.getIconUrl()),
                     item.getStatus(), effects, item.getCreatedAt(), item.getUpdatedAt());
         }
     }

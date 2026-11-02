@@ -58,6 +58,16 @@ public class TalentEntity {
     @Column(name = "FIRST_STRIKE")
     private Integer firstStrike;
 
+    /**
+     * 天赋图标图片地址（默认素材通用规则 §25 R2 / R3）：**可空**，存的就是"用户填了什么"。
+     *
+     * 为空 / 空白 = 用默认天赋图标；默认图地址**不落库**，由 {@link com.flyfish.prd.asset.DefaultAssets#talentIconUrl}
+     * 在读侧补（§25 R3）——否则以后换默认图，历史天赋不会跟着变。列顺序在设计源里是
+     * `first_strike` 之后、`status` 之前。
+     */
+    @Column(name = "ICON_URL", length = 500)
+    private String iconUrl;
+
     /** 状态，取字典 {@code ENABLE_STATUS}（{@link TalentStatuses}）。 */
     @Column(name = "STATUS", length = 64)
     private String status;
@@ -130,6 +140,14 @@ public class TalentEntity {
 
     public void setFirstStrike(Integer firstStrike) {
         this.firstStrike = firstStrike;
+    }
+
+    public String getIconUrl() {
+        return iconUrl;
+    }
+
+    public void setIconUrl(String iconUrl) {
+        this.iconUrl = iconUrl;
     }
 
     public String getStatus() {

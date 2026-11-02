@@ -44,8 +44,8 @@ import type {
  * 3. **天赋 / 技能**：批次 29 新增（§36.3）——定义 6 端点 × 2，效果写 `T_ATTR_VALUE`
  *    （`owner_type = TALENT / SKILL`，属性取字典 `CHAR_ATTR`）；批次 32（§39.2 / §39.7）技能表单
  *    加**增益持续回合**（0~99，0 = 不产生增益）、物品定义页（`/items`）加**治疗量**。效果仍只存不算（§36.6）；
- *    技能还带**图标**（默认素材通用规则 §25 R1 / R4 / R5）：表单恒带 1:1 图标控件
- *    （不传 = 用默认技能图标），列表显示服务端算出的生效值 + 「默认」角标。
+ *    天赋与技能都带**图标**（默认素材通用规则 §25 R1 / R4 / R5）：表单恒带 1:1 图标控件
+ *    （不传 = 用对应的默认图标），列表显示服务端算出的生效值 + 「默认」角标。
  * 4. **职业曲线**：批次 44 新增（§50）——`/api/professions/{professionId}/level-exp` 的 5 个端点，
  *    职业下拉（取**启用**职业）→ 表格（等级 / 所需经验 / 状态 / 操作）→「新增行」弹窗 + 行内
  *    「编辑」（只改所需经验）/「停用」/「启用」。**没有删除**（删除一律用停用表达，§50.1 口径 3）。
@@ -821,6 +821,14 @@ interface TalentForm {
   talentLevel: number | undefined
   /** 必然先手（批次 47 · §52.2）：0 = 不声明（缺省）/ 1 = 声明。 */
   firstStrike: number
+  /**
+   * **天赋图标**（默认素材通用规则 §25 R3 / R5）：**空串 = 用默认天赋图标**
+   * （与 `TalentView.iconUrl` 的生效值不是一回事）。
+   *
+   * 表单里绝不存默认图地址（`ImageUploadField` 头注释第 2 条）：一旦把默认图写进这里，
+   * 用户保存一次就把它固化成了自定义值，以后换默认图历史天赋不跟着变。
+   */
+  iconUrl: string
   effects: EffectFormRow[]
 }
 
@@ -835,6 +843,7 @@ const talentForm = reactive<TalentForm>({
   talentType: '',
   talentLevel: 1,
   firstStrike: 0,
+  iconUrl: '',
   effects: []
 })
 
@@ -848,8 +857,20 @@ function resetTalentForm(): void {
   talentForm.talentType = ''
   talentForm.talentLevel = 1
   talentForm.firstStrike = 0
+  // 空串 = 用默认天赋图标（默认图地址不进表单，见 `TalentForm.iconUrl` 的注释）
+  talentForm.iconUrl = ''
   talentForm.effects = []
   talentFormError.value = ''
+}
+
+/**
+ * 从视图取**自定义**天赋图标（默认素材通用规则 §25 R4）：`iconIsDefault = true` → 空串。
+ *
+ * 回填不能直接用 `iconUrl`（生效值）：那会把服务端补的默认图标当成用户填的值，
+ * 保存一次就固化下来，以后换默认图历史天赋不跟着变（与 `customSkillIconOf` 同一条理由，§25 R3）。
+ */
+function customTalentIconOf(row: TalentView): string {
+  return row.iconIsDefault ? '' : (row.iconUrl ?? '')
 }
 
 function openTalentCreate(): void {
@@ -867,6 +888,7 @@ function openTalentEdit(row: TalentView): void {
   talentForm.talentType = row.talentType
   talentForm.talentLevel = row.talentLevel
   talentForm.firstStrike = firstStrikeOf(row.firstStrike)
+  talentForm.iconUrl = customTalentIconOf(row)
   talentForm.effects = (row.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
   talentDialogVisible.value = true
 }
@@ -915,6 +937,10 @@ function validateTalentForm(): string {
   if (cap !== null && level > cap) {
     return `等级不能超过类型「${dict.label('TALENT_TYPE', talentForm.talentType)}」的上限 ${cap}（取字典 TALENT_TYPE 的 num_value）`
   }
+  // 图标地址可选、≤ 500 字符（默认素材通用规则 §25 R5：超长后端回 40000，前端先按同一口径拦）
+  if (talentForm.iconUrl.length > 500) {
+    return '天赋图标地址最长 500 个字符'
+  }
   return validateEffects(talentForm.effects)
 }
 
@@ -937,6 +963,9 @@ async function submitTalent(): Promise<void> {
     effectDesc: talentForm.effectDesc.trim() || null,
     // 批次 47（§52.2 / §52.5）：只收 0 / 1；PUT 整体替换，始终显式提交
     firstStrike: firstStrikeOf(talentForm.firstStrike),
+    // 图标地址可选、空串与 null 同等 = 用默认天赋图标（默认素材通用规则 §25 R3 / R5）。
+    // `PUT` 是整体替换，所以**始终显式提交**（用户点「使用默认图」时发空串，不是省略字段）
+    iconUrl: talentForm.iconUrl.trim(),
     effects: effectsPayload(talentForm.effects)
   }
   talentSaving.value = true
@@ -2160,6 +2189,31 @@ watch(activeTab, (tab) => {
           />
 
           <el-table v-loading="talentLoading" :data="talentRowViews" border data-testid="talent-table">
+            <!-- 图标列显示服务端给的**生效值**（默认素材通用规则 §25 R4：没自定义图标时就是默认天赋图标）。
+                 用原生 `<img>`：要断言的正是 `src` 本身，`el-image` 会再包一层、判据得往下钻一层。 -->
+            <el-table-column label="图标" width="88">
+              <template #default="{ row }">
+                <div class="row-icon-cell">
+                  <img
+                    :src="row.iconUrl"
+                    :alt="row.talentName"
+                    loading="lazy"
+                    class="row-icon"
+                    data-testid="talent-icon-cell"
+                  />
+                  <el-tag
+                    v-if="row.iconIsDefault"
+                    size="small"
+                    type="info"
+                    effect="plain"
+                    class="row-icon-badge"
+                    data-testid="talent-icon-default-badge"
+                  >
+                    默认
+                  </el-tag>
+                </div>
+              </template>
+            </el-table-column>
             <el-table-column label="名称" min-width="180">
               <template #default="{ row }">
                 <span data-testid="talent-row-name">{{ row.talentName }}</span>
@@ -2247,12 +2301,12 @@ watch(activeTab, (tab) => {
                  用原生 `<img>`：要断言的正是 `src` 本身，`el-image` 会再包一层、判据得往下钻一层。 -->
             <el-table-column label="图标" width="88">
               <template #default="{ row }">
-                <div class="skill-icon-cell">
+                <div class="row-icon-cell">
                   <img
                     :src="row.iconUrl"
                     :alt="row.skillName"
                     loading="lazy"
-                    class="skill-icon"
+                    class="row-icon"
                     data-testid="skill-icon-cell"
                   />
                   <el-tag
@@ -2260,7 +2314,7 @@ watch(activeTab, (tab) => {
                     size="small"
                     type="info"
                     effect="plain"
-                    class="skill-icon-badge"
+                    class="row-icon-badge"
                     data-testid="skill-icon-default-badge"
                   >
                     默认
@@ -2691,6 +2745,21 @@ watch(activeTab, (tab) => {
     <!-- ================= 新建 / 编辑天赋（契约 §36.3：类型下拉显示等级上限 + 效果行编辑器）================= -->
     <el-dialog v-model="talentDialogVisible" :title="talentDialogTitle" width="700px" destroy-on-close>
       <el-form label-width="96px">
+        <!--
+          §25 R5「上传或默认二选一」由**这个控件**保证——
+          天赋表单恒带图标控件，默认值就是默认天赋图标（`customValue` 为空时预览 `defaultUrl`）。
+          所以「没传图标」不是缺值，而是「用默认图」这一合法选择，提交时发空串。
+        -->
+        <el-form-item label="图标">
+          <ImageUploadField
+            v-model:custom-value="talentForm.iconUrl"
+            :default-url="assetDefaults.talentIcon"
+            label="天赋图标"
+            aspect="portrait"
+            :disabled="talentSaving"
+            scope="talent-icon"
+          />
+        </el-form-item>
         <el-form-item label="名称" required>
           <el-input
             v-model="talentForm.talentName"
@@ -3206,13 +3275,13 @@ watch(activeTab, (tab) => {
 .ability-select {
   width: 100%;
 }
-/* 技能列表的图标格——1:1 缩略图 + 「默认」角标（§25 R4 的可见标记；角标压在盒内左下，照世界观封面的写法） */
-.skill-icon-cell {
+/* 技能 / 天赋列表的图标格——1:1 缩略图 + 「默认」角标（§25 R4 的可见标记；角标压在盒内左下，照世界观封面的写法） */
+.row-icon-cell {
   position: relative;
   width: 40px;
   height: 40px;
 }
-.skill-icon {
+.row-icon {
   display: block;
   width: 40px;
   height: 40px;
@@ -3221,7 +3290,7 @@ watch(activeTab, (tab) => {
   border-radius: 4px;
   background-color: var(--el-fill-color-light);
 }
-.skill-icon-badge {
+.row-icon-badge {
   position: absolute;
   left: 0;
   bottom: 0;

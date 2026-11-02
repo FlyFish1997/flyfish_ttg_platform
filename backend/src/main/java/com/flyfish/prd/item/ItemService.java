@@ -109,6 +109,14 @@ import java.util.Set;
  * 两者范围都是 **1~99**，越界 → `40000`。与 `hand_hold_mode` 同形：都归一成一个值而不是留 `null`
  * （「没填」等价于最小距离 1，前端不必把 null 当第二种含义）。
  *
+ * ## 物品图标（默认素材通用规则 §25 R5）
+ *
+ * 第 **6.10** 步加在两个距离字段之后：`icon_url` **可选、≤ 500**，超长 → `40000`。
+ * 它是自由文本，**不做 URL 形态校验、不强制必填**——'必须上传图标或使用默认图标'由界面保证
+ * （§25 R5），后端强制非空会把「用默认物品图标」这条兜底路堵死。
+ * 默认图不是一张而是**按 `item_type` 挑的七张**（未知 / 空落通用兜底图），但选图与补值
+ * 全在读侧（{@code DefaultAssets.itemIconUrl}，§25 R3）：本类只负责"用户填了什么就存什么"。
+ *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = ITEM`）
  *
  * 用 {@link JdbcTemplate} 而不是给属性表建 JPA 实体：这张表是**多态**子表
@@ -140,6 +148,9 @@ public class ItemService {
     private static final int MIN_RANGE = 1;
     private static final int MAX_RANGE = 99;
     private static final int DEFAULT_RANGE = 1;
+
+    /** 物品图标地址上限（默认素材通用规则 §25 R5：`iconUrl` ≤ 500，与列宽同源）。 */
+    private static final int MAX_ICON_URL_LENGTH = 500;
 
     private final ItemRepository itemRepository;
     private final DictService dictService;
@@ -488,6 +499,11 @@ public class ItemService {
         Integer useRange = request.useRange() == null ? DEFAULT_RANGE : request.useRange();
         assertRange(useRange, "useRange");
 
+        // 6.10 物品图标可选、≤ 500，超长 → 40000（默认素材通用规则 §25 R5）。
+        //      原样落库（空白也原样留着，等读侧按类型解析成默认图，§25 R3）——
+        //      `T_ITEM.icon_url` 存的就是"用户填了什么"，空串与 null 在读侧同义。
+        assertTextWithinLimit(request.iconUrl(), MAX_ICON_URL_LENGTH, "iconUrl");
+
         // 7. 可堆叠：只收 0 / 1，缺省 0
         Integer stackable = request.stackable();
         if (stackable == null) {
@@ -529,7 +545,8 @@ public class ItemService {
 
         return new ValidItem(itemName, itemType, armorPart, volume, capacity,
                 request.itemDesc(), request.effectDesc(), healAmount, weaponDamage, handHoldMode,
-                stackable, isCurrency, firstStrike, attackRange, useRange, checked);
+                stackable, isCurrency, firstStrike, attackRange, useRange,
+                request.iconUrl(), checked);
     }
 
     /** 距离字段的 1~99 校验（批次 55 / 契约 §59）：越界 → `40000`。 */
@@ -557,6 +574,7 @@ public class ItemService {
         item.setFirstStrike(valid.firstStrike());
         item.setAttackRange(valid.attackRange());
         item.setUseRange(valid.useRange());
+        item.setIconUrl(valid.iconUrl());
     }
 
     /**
@@ -663,6 +681,7 @@ public class ItemService {
             int firstStrike,
             Integer attackRange,
             Integer useRange,
+            String iconUrl,
             List<ItemDtos.ItemEffectInput> effects) {
     }
 

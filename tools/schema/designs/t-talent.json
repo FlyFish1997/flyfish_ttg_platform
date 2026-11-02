@@ -11,6 +11,7 @@
     { "name": "talent_level", "desc": "天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）", "type": "整型" },
     { "name": "effect_desc", "desc": "效果说明（规则相关，先用文本描述）", "type": "字符型", "length": 2000 },
     { "name": "first_strike", "desc": "必然先手：0 不声明 / 1 必然先手（角色持有且生效时先手排序排前；批次 47 / 契约 §52）", "type": "整型" },
+    { "name": "icon_url", "desc": "天赋图标图片地址（可空；为空表示用默认天赋图标，读取时由服务端补默认图地址）", "type": "字符型", "length": 500 },
     { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS）", "type": "字符型", "length": 64 },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },

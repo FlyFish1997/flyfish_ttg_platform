@@ -222,22 +222,26 @@ public class DemoDataSeeder implements ApplicationRunner {
      * 消耗品是可堆叠的（`stackable = 1`），用来验「合并单行 + 累加数量」；
      * 批次 32（D53，契约 §39.2）起消耗品带 `heal_amount = 10`，让演示数据里的治疗药水真的能喝。
      * 批次 48（契约 §53.2）起这四件物品的 `creator_id` = 演示店家。
+     * 图标一律传 `null`（= 用默认物品图标，默认素材通用规则 §25 R3）：演示数据的用途是
+     * "打开页面能看到东西"，而不是挑图标；给它们各配一张自定义图会把「默认图标这条兜底路通不通」
+     * 从验收视野里移走——而按类型选图正是这四件物品各自最该被看到的东西（武器 / 防具 / 背包 / 消耗品）。
      */
     private static final List<DemoItem> DEMO_ITEMS = List.of(
             // 批次 55（契约 §59）：距离字段不传 → 服务层归一成 attackRange = 1 / useRange = 1
             new DemoItem("演示·铁剑", new ItemDtos.SaveItemRequest(
                     "演示·铁剑", ItemTypes.WEAPON, null, 2, null,
-                    "一把很普通的铁剑。", "力量 +1", 0, 0, null, 0, 0, 0, null, null,
+                    "一把很普通的铁剑。", "力量 +1", 0, 0, null, 0, 0, 0, null, null, null,
                     List.of(new ItemDtos.ItemEffectInput("STRENGTH", 1)))),
             new DemoItem("演示·皮甲", new ItemDtos.SaveItemRequest(
                     "演示·皮甲", ItemTypes.ARMOR, "BODY", 2, null,
-                    "鞣制过的皮甲。", null, 0, 0, null, 0, 0, 0, null, null, List.of())),
+                    "鞣制过的皮甲。", null, 0, 0, null, 0, 0, 0, null, null, null, List.of())),
             new DemoItem("演示·行囊", new ItemDtos.SaveItemRequest(
                     "演示·行囊", ItemTypes.BACKPACK, null, 1, 20,
-                    "能装下不少东西的旅行背包。", "背包容量 20", 0, 0, null, 0, 0, 0, null, null, List.of())),
+                    "能装下不少东西的旅行背包。", "背包容量 20", 0, 0, null, 0, 0, 0, null, null, null,
+                    List.of())),
             new DemoItem("演示·治疗药水", new ItemDtos.SaveItemRequest(
                     "演示·治疗药水", ItemTypes.CONSUMABLE, null, 1, null,
-                    "喝下去会好受一点。", null, 10, 0, null, 1, 0, 0, null, null, List.of())));
+                    "喝下去会好受一点。", null, 10, 0, null, 1, 0, 0, null, null, null, List.of())));
 
     /**
      * 三条演示种族（契约 §27.5：人类 / 精灵 / 矮人）。
@@ -463,6 +467,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     /**
      * 武器请求：`weaponDamage` / `handHoldMode=ONE_HAND` / `attackRange` 只有武器能填；
      * `stackable=0`、`isCurrency=0`、`firstStrike=0`、`useRange=1` 是"不适用就填中性值"的口径。
+     * `iconUrl = null` → 用默认物品图标（按类型挑，§25 R3）。
      */
     private static ItemDtos.SaveItemRequest acceptanceWeapon(String itemName, int weaponDamage,
                                                             int attackRange,
@@ -470,19 +475,19 @@ public class DemoDataSeeder implements ApplicationRunner {
                                                             String effectDesc) {
         return new ItemDtos.SaveItemRequest(itemName, ItemTypes.WEAPON, null, 2, null,
                 "验收数据：" + itemName, effectDesc, 0, weaponDamage, HandHoldModes.ONE_HAND, 0, 0, 0,
-                attackRange, 1, effects);
+                attackRange, 1, null, effects);
     }
 
     /** 防具请求：`armorPart` 必填且与槽位同名（HEAD / BODY / LEG，见 `ArmorParts`）。 */
     private static ItemDtos.SaveItemRequest acceptanceArmor(String itemName, String armorPart) {
         return new ItemDtos.SaveItemRequest(itemName, ItemTypes.ARMOR, armorPart, 2, null,
-                "验收数据：" + itemName, null, 0, 0, null, 0, 0, 0, null, 1, List.of());
+                "验收数据：" + itemName, null, 0, 0, null, 0, 0, 0, null, 1, null, List.of());
     }
 
     /** 背包请求：只有背包能填 `capacity`，它是散放物品体积上限的真源。 */
     private static ItemDtos.SaveItemRequest acceptanceBackpack(String itemName, int capacity) {
         return new ItemDtos.SaveItemRequest(itemName, ItemTypes.BACKPACK, null, 1, capacity,
-                "验收数据：" + itemName, "背包容量 " + capacity, 0, 0, null, 0, 0, 0, null, 1,
+                "验收数据：" + itemName, "背包容量 " + capacity, 0, 0, null, 0, 0, 0, null, 1, null,
                 List.of());
     }
 
@@ -492,18 +497,21 @@ public class DemoDataSeeder implements ApplicationRunner {
      * ⚠️ `talentType` **必须**取字典 `TALENT_TYPE` 的启用码值：`GENERAL` / `COMBAT`——
      * 写成 `PASSIVE` 这类"想当然"的值会直接 `40000`（字典里没有这个码）。
      * 类型项的 `num_value` 是等级上限（GENERAL 5 / COMBAT 3），所以 COMBAT 只给 1~2 级。
+     *
+     * `iconUrl` 一律传 `null`（= 用默认天赋图标，默认素材通用规则 §25 R3）：验收数据的用途是
+     * "打开页面能看到东西"；给了自定义图就看不出「默认图标这条兜底路通不通」了。
      */
     private static final List<TalentDtos.SaveTalentRequest> ACCEPTANCE_TALENTS = List.of(
             new TalentDtos.SaveTalentRequest("验收·夜眼", "在暗处也看得清。", "GENERAL", 2,
-                    "敏捷 +1", 0, List.of(new TalentDtos.EffectInput("AGILITY", 1))),
+                    "敏捷 +1", 0, null, List.of(new TalentDtos.EffectInput("AGILITY", 1))),
             new TalentDtos.SaveTalentRequest("验收·守誓", "立过誓的人不怕疼。", "GENERAL", 1,
-                    "体质 +1", 0, List.of(new TalentDtos.EffectInput("CONSTITUTION", 1))),
+                    "体质 +1", 0, null, List.of(new TalentDtos.EffectInput("CONSTITUTION", 1))),
             new TalentDtos.SaveTalentRequest("验收·过目不忘", "翻过的书页都还在脑子里。", "GENERAL", 3,
-                    "精神 +1", 0, List.of(new TalentDtos.EffectInput("SPIRIT", 1))),
+                    "精神 +1", 0, null, List.of(new TalentDtos.EffectInput("SPIRIT", 1))),
             new TalentDtos.SaveTalentRequest("验收·轻手轻脚", "落地没有声音。", "COMBAT", 1,
-                    "敏捷 +2", 0, List.of(new TalentDtos.EffectInput("AGILITY", 2))),
+                    "敏捷 +2", 0, null, List.of(new TalentDtos.EffectInput("AGILITY", 2))),
             new TalentDtos.SaveTalentRequest("验收·顺手牵羊", "拿了就走。", "COMBAT", 2,
-                    "力量 +1", 0, List.of(new TalentDtos.EffectInput("STRENGTH", 1))));
+                    "力量 +1", 0, null, List.of(new TalentDtos.EffectInput("STRENGTH", 1))));
 
     /**
      * 六条验收技能定义。

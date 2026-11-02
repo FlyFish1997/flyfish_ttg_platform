@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { itemApi } from '../../api/endpoints'
+import { itemApi, itemIconOfType } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
+import ImageUploadField from '../../components/common/ImageUploadField.vue'
 import type { ItemUpsertRequest, ItemView } from '../../api/types'
 
 /**
@@ -232,6 +233,14 @@ interface ItemForm {
   itemDesc: string
   effectDesc: string
   effects: EffectForm[]
+  /**
+   * **物品图标**（默认素材通用规则 §25 R3 / R5）：**空串 = 用默认物品图标**
+   * （与 `ItemView.iconUrl` 的生效值不是一回事）。
+   *
+   * 表单里绝不存默认图地址（`ImageUploadField` 头注释第 2 条）：一旦把默认图写进这里，
+   * 用户保存一次就把它固化成了自定义值，以后换默认图 / 改类型历史物品不跟着变。
+   */
+  iconUrl: string
 }
 
 const dialogVisible = ref(false)
@@ -255,7 +264,8 @@ const form = reactive<ItemForm>({
   stackable: 0,
   itemDesc: '',
   effectDesc: '',
-  effects: []
+  effects: [],
+  iconUrl: ''
 })
 
 const dialogTitle = computed(() => (editingId.value === '' ? '新建物品' : '编辑物品'))
@@ -284,7 +294,19 @@ function resetForm(): void {
   form.itemDesc = ''
   form.effectDesc = ''
   form.effects = []
+  // 空串 = 用默认物品图标（默认图地址不进表单，见 `ItemForm.iconUrl` 的注释）
+  form.iconUrl = ''
   formError.value = ''
+}
+
+/**
+ * 从视图取**自定义**物品图标（默认素材通用规则 §25 R4）：`iconIsDefault = true` → 空串。
+ *
+ * 回填不能直接用 `iconUrl`（生效值）：那会把服务端按类型补的默认图标当成用户填的值，
+ * 保存一次就固化下来，以后换默认图 / 改物品类型历史物品不跟着变（§25 R3）。
+ */
+function customItemIconOf(row: ItemView): string {
+  return row.iconIsDefault ? '' : (row.iconUrl ?? '')
 }
 
 function openCreate(): void {
@@ -312,6 +334,8 @@ async function openEdit(row: ItemView): Promise<void> {
   form.stackable = row.stackable
   form.itemDesc = row.itemDesc ?? ''
   form.effectDesc = row.effectDesc ?? ''
+  // 图标（默认素材通用规则 §25 R4）：默认图必须还原成空串，否则保存一次就固化（见 `customItemIconOf`）
+  form.iconUrl = customItemIconOf(row)
   dialogVisible.value = true
   try {
     const fresh = await itemApi.get(row.itemId)
@@ -337,6 +361,8 @@ async function openEdit(row: ItemView): Promise<void> {
     form.itemDesc = fresh.itemDesc ?? ''
     form.effectDesc = fresh.effectDesc ?? ''
     form.effects = (fresh.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
+    // 图标回填同样走「默认 → 空串」（§25 R4；详情接口才是权威值，不拿列表行当证据）
+    form.iconUrl = customItemIconOf(fresh)
     // 货币物品的合法值由类型推导（批次 25 · 校验 47）：编辑时也锁成 0 / 1，避免展示出可改的幻象
     if (fresh.itemType === 'CURRENCY') {
       form.volume = 0
@@ -376,6 +402,9 @@ function onTypeChange(): void {
     form.armorPart = ''
     form.capacity = undefined
   }
+  // 物品图标（默认素材通用规则 §25 R3 / R5）：这里**刻意不动** `form.iconUrl`。
+  // 默认图由模板的 `:default-url="itemIconOfType(form.itemType)"` 随类型重算——只有 iconUrl
+  // 为空（= 用默认图）时预览才跟着类型变；用户已选的自定义图**必须原样保留**（切类型不清图）。
 }
 
 function addEffect(): void {
@@ -473,6 +502,10 @@ function validateForm(): string {
       return '使用距离必须是 1~99 的整数（空 = 1；契约 §59.1）'
     }
   }
+  // 图标地址可选、≤ 500 字符（默认素材通用规则 §25 R5：超长后端回 40000，前端先按同一口径拦）
+  if (form.iconUrl.length > 500) {
+    return '物品图标地址最长 500 个字符'
+  }
   const seen = new Set<string>()
   for (const [index, effect] of form.effects.entries()) {
     if (!effect.attrCode) {
@@ -526,6 +559,10 @@ async function submit(): Promise<void> {
       : null,
     useRange:
       form.useRange === undefined || form.useRange === null ? null : Number(form.useRange),
+    // 图标地址可选、空串与 null 同等 = 用默认物品图标（默认素材通用规则 §25 R3 / R5）。
+    // 空串 = 「跟随物品类型」：默认图是**读侧**由服务端按 itemType 挑的，前端绝不写默认图地址。
+    // `PUT` 是整体替换，所以**始终显式提交**（用户点「使用默认图」时发空串，不是省略字段）。
+    iconUrl: form.iconUrl.trim(),
     // 批次 47（§52.2 / §52.5）：必然先手只收 0 / 1；PUT 整体替换，始终显式提交
     firstStrike: firstStrikeOf(form.firstStrike),
     itemDesc: form.itemDesc.trim() || null,
@@ -635,6 +672,31 @@ onMounted(() => {
       <el-alert v-if="listError" :title="listError" type="error" :closable="false" class="alert" data-testid="item-list-error" />
 
       <el-table v-loading="loading" :data="rowViews" border data-testid="item-table">
+        <!-- 图标列显示服务端给的**生效值**（默认素材通用规则 §25 R4：没自定义图标时就是
+             该物品类型的默认物品图标）。用原生 `<img>`：要断言的正是 `src` 本身。 -->
+        <el-table-column label="图标" width="88">
+          <template #default="{ row }">
+            <div class="item-icon-cell">
+              <img
+                :src="row.iconUrl"
+                :alt="row.itemName"
+                loading="lazy"
+                class="item-icon"
+                data-testid="item-icon-cell"
+              />
+              <el-tag
+                v-if="row.iconIsDefault"
+                size="small"
+                type="info"
+                effect="plain"
+                class="item-icon-badge"
+                data-testid="item-icon-default-badge"
+              >
+                默认
+              </el-tag>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="名称" min-width="170">
           <template #default="{ row }">
             <span data-testid="item-name">{{ row.itemName }}</span>
@@ -769,6 +831,8 @@ onMounted(() => {
         「攻击距离」（批次 55 · §59.1）只有武器可填（1~99 格，空 = 1），非武器固定为空；
         「使用距离」（批次 55 · §59.1）与类型无关（1~99 格，空 = 1）。两处距离的判定口径都是
         「曼哈顿距离 ≤ 该值」，超距后端回 40949（语义已从「目标不在邻格」改为「目标超出距离」）。
+        「图标」（默认素材通用规则 §25 R3 / R4 / R5）不传就用**按物品类型**挑的默认物品图标；
+        列表显示服务端算出的生效值 + 「默认」角标；切换类型只影响默认图的预览，不清已选的自定义图。
       </el-text>
     </el-card>
 
@@ -784,6 +848,25 @@ onMounted(() => {
             <el-option v-for="o in typeItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
           </el-select>
           <el-text v-if="!typeItems.length" size="small" type="warning" class="tip">字典 ITEM_TYPE 未加载（刷新页面重试）</el-text>
+        </el-form-item>
+
+        <!--
+          默认素材通用规则 §25 R3 / R5：「上传或默认二选一」由**这个控件**保证——
+          物品表单恒带 1:1 图标控件，没自定义图时预览的就是**按当前类型**挑的默认物品图标
+          （`itemIconOfType`）。所以「没传图标」不是缺值，而是「用默认图」这一合法选择，提交时发空串。
+
+          ⚠️ 默认图随「类型」下拉变化是**只读预览**的变化：`customValue` 非空时控件始终显示
+          用户选的自定义图，切换类型**不会**把它清掉；只有空串（= 用默认图）时才跟随类型变。
+        -->
+        <el-form-item label="图标">
+          <ImageUploadField
+            v-model:custom-value="form.iconUrl"
+            :default-url="itemIconOfType(form.itemType)"
+            label="物品图标"
+            aspect="portrait"
+            :disabled="saving"
+            scope="item-icon"
+          />
         </el-form-item>
 
         <!-- 批次 25（§32.2 / 校验 47）：货币物品的合法值由类型自动推导并锁定 -->
@@ -1050,5 +1133,27 @@ onMounted(() => {
 }
 .effect-attr {
   width: 160px;
+}
+/* 物品列表的图标格——1:1 缩略图 + 「默认」角标（默认素材通用规则 §25 R4 的可见标记；角标压在盒内左下） */
+.item-icon-cell {
+  position: relative;
+  width: 40px;
+  height: 40px;
+}
+.item-icon {
+  display: block;
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 4px;
+  background-color: var(--el-fill-color-light);
+}
+.item-icon-badge {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  transform: scale(0.66);
+  transform-origin: left bottom;
 }
 </style>

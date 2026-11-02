@@ -102,14 +102,17 @@ import type {
  * **默认图片地址**（默认素材通用规则 §25 R2 / R3；接口落点 接口契约 §63.5 / §66.4）。
  *
  * 为什么放在这个文件而不是各页面各写一份字面量：路径写在一个地方是本文件的既有纪律
- * （文件头：「路径写在一个地方，页面里不要再手拼 URL」）。默认图有四个消费方
- * （剧本封面控件 / 世界观封面控件 / 角色立绘控件 / 技能图标控件），每个都拼一遍就等于四份会各自走偏的字面量。
+ * （文件头：「路径写在一个地方，页面里不要再手拼 URL」）。默认图有六个消费方
+ * （剧本封面控件 / 世界观封面控件 / 角色立绘控件 / 技能图标控件 / 天赋图标控件 / 物品图标控件），
+ * 每个都拼一遍就等于六份会各自走偏的字面量。
  *
  * ⚠️ 这些只是**控件里给用户看的兜底图**。真正的「生效值」由服务端 `DefaultAssets` 解析后
  * 放在 `ScenarioView.coverUrl` / `WorldviewView.coverUrl` / `NpcCharacterView.portraitUrl` /
- * `SkillView.iconUrl` 里，
+ * `SkillView.iconUrl` / `TalentView.iconUrl` / `ItemView.iconUrl` 里，
  * 前端**绝不**自己按「种族 × 性别」去拼立绘图名（§25「唯一解析实现」：
  * 那份映射表只认三条，管理员自建的其它种族走兜底图——前端抄一份就会与后端分叉）。
+ * 物品图标同理：**前端只有一张「码值 → 文件名」的展示映射**（见 {@link itemIconOfType}），
+ * 生效值仍以 `ItemView.iconUrl` 为准。
  */
 export const assetDefaults = {
   /** 默认剧本封面（768×512）。 */
@@ -130,8 +133,62 @@ export const assetDefaults = {
    * 与上面三张同一口径（§25 R2 / R3）：只有**用户没传**图标时才显示它，地址不写进 `SkillForm.iconUrl`
    * （技能图标的 1:1 控件走 `ImageUploadField` 的 `aspect="portrait"`，复用同一套「空串 = 用默认图」语义）。
    */
-  skillIcon: '/api/assets/defaults/skill-icon.png'
+  skillIcon: '/api/assets/defaults/skill-icon.png',
+  /**
+   * 默认天赋图标（512×512 透明底；默认素材通用规则 §25 R2 / R3）。
+   *
+   * 天赋图标**只有一张**、不按天赋类型分：控件里没自定义图时显示它，地址不写进
+   * `TalentForm.iconUrl`（空串 = 用默认图）。
+   */
+  talentIcon: '/api/assets/defaults/talent-icon.png',
+  /**
+   * 默认物品图标（512×512 透明底；默认素材通用规则 §25 R2 / R3）：**按物品类型分图**。
+   *
+   * ⚠️ 这七个键与后端 `DefaultAssets.itemIconFile` 是**同一张映射表**（码值 → 文件名）：
+   * 改一处必须同改另一处。前端这份只用于「表单里没自定义图时的兜底预览」，
+   * 真正的生效值仍由服务端解析后放在 `ItemView.iconUrl` 里（§25 唯一解析实现）。
+   */
+  itemIcons: {
+    /** `OTHER` / 空 / 未知码值的通用兜底图。 */
+    generic: '/api/assets/defaults/item-icon.png',
+    weapon: '/api/assets/defaults/item-weapon-icon.png',
+    armor: '/api/assets/defaults/item-armor-icon.png',
+    backpack: '/api/assets/defaults/item-backpack-icon.png',
+    currency: '/api/assets/defaults/item-currency-icon.png',
+    consumable: '/api/assets/defaults/item-consumable-icon.png',
+    material: '/api/assets/defaults/item-material-icon.png'
+  }
 } as const
+
+/**
+ * 按物品类型码值取**默认物品图标地址**（默认素材通用规则 §25 R3 / R4）。
+ *
+ * 码值取字典 `ITEM_TYPE`：`WEAPON` / `ARMOR` / `BACKPACK` / `CONSUMABLE` / `MATERIAL` /
+ * `CURRENCY`；`OTHER`、空串与**未知码值**一律落到通用兜底图 `item-icon.png`。
+ *
+ * ⚠️ **与后端 `DefaultAssets.itemIconFile` 是同一张映射表**：改一处必须同改另一处。
+ * 前端这份只用于「表单里没自定义图时的预览」（`ImageUploadField` 的 `defaultUrl`），
+ * 表单不存默认图地址；真正的生效值由服务端按同一规则解析后放在 `ItemView.iconUrl` 里。
+ */
+export function itemIconOfType(itemType: string): string {
+  switch ((itemType ?? '').trim()) {
+    case 'WEAPON':
+      return assetDefaults.itemIcons.weapon
+    case 'ARMOR':
+      return assetDefaults.itemIcons.armor
+    case 'BACKPACK':
+      return assetDefaults.itemIcons.backpack
+    case 'CONSUMABLE':
+      return assetDefaults.itemIcons.consumable
+    case 'MATERIAL':
+      return assetDefaults.itemIcons.material
+    case 'CURRENCY':
+      return assetDefaults.itemIcons.currency
+    default:
+      // `OTHER` / 空串 / 未知码值：通用兜底图（与后端 `itemIconFile` 的 `getOrDefault` 同源）
+      return assetDefaults.itemIcons.generic
+  }
+}
 
 /**
  * 按模块分组的接口。**路径写在一个地方**，页面里不要再手拼 URL——
