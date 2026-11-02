@@ -17,37 +17,37 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 67（契约 §2 默认技能图标）的端到端判据。
+ * 「默认技能图标」的端到端判据（规则正本：业务规则契约 §25 默认素材的通用规则；接口落点 §66）。
  *
  * 这一批的**全部内容**是「技能定义多了一个可选的图标地址，读侧补默认图」，而它的口径与
- * 批次 63 的三类默认图（剧本封面 / 世界观封面 / 角色立绘）完全相同。所以这里不重抄那一批的
+ * 三类默认图（剧本封面 / 世界观封面 / 角色立绘）完全相同（同一条 §25）。所以这里不重抄别处的
  * 结构，只钉住**技能这一侧新出现的四个分叉点**：
  *
- * 1. **默认图标只在读侧解析**（§2 第 1 条）——`T_SKILL.icon_url` 存的永远是「用户填了什么」。
+ * 1. **默认图标只在读侧解析**（§25 R3）——`T_SKILL.icon_url` 存的永远是「用户填了什么」。
  *    这条靠响应看不出来（响应里 URL 一定是对的，无论默认值来自读侧还是在建时写库），
  *    只有直接查库才分得出来，所以单独一条（{@link #defaultIconIsResolvedOnReadNotWrittenToDatabase()}）。
- * 2. **`iconUrl` 永不为 null + `iconIsDefault` 是布尔**（§2 第 2 条）——两者必须成对断言，
+ * 2. **`iconUrl` 永不为 null + `iconIsDefault` 是布尔**（§25 R4）——两者必须成对断言，
  *    只验其中一个会放过前端的两种退化：URL 为 null（画不出图）与布尔恒 false（把「恢复默认」按钮藏起来）。
- * 3. **空白与 `null` 同等**（§2 第 3 条）——前端把图标撤掉之后提交的是空串，不是 null。
+ * 3. **空白与 `null` 同等**（§25 R3）——前端把图标撤掉之后提交的是空串，不是 null。
  *    若实现只判 `== null`，用户点一下「移除图标」就会看到一行碎图。
- * 4. **PUT 是整体替换**（§2 第 4 条隐含）——与 `useRange` 不传即回到 1 同源：
- *    改技能时不传 `iconUrl`，图标必须退回默认，而不是"保持原值"。这一点与批次 63 的
+ * 4. **PUT 是整体替换**（接口契约 §66.3 + §25 R1）——与 `useRange` 不传即回到 1 同源：
+ *    改技能时不传 `iconUrl`，图标必须退回默认，而不是"保持原值"。这一点与剧本封面的
  *    `coverUrl` 恰好**相反**（那里是 `null = 不改`），所以必须单独钉住，不能凭类比推断。
  *
  * 数据一律用 {@link AbstractApiTest#suffix} 隔离：所有子类共用一个库，不能假设库是空的。
  */
 class SkillIconFlowTest extends AbstractApiTest {
 
-    /** 契约 §4 冻结的默认技能图标对外路径。 */
+    /** 默认技能图标对外路径（接口契约 §66.4 的默认图清单）。 */
     private static final String DEFAULT_SKILL_ICON = "/api/assets/defaults/skill-icon.png";
 
     // ==================== 一、默认图标：读侧生效值 + 布尔 ====================
 
     /**
-     * 契约 §2 第 1 / 2 条：不传 `iconUrl` → 详情与列表都给出默认图标地址，且 `iconIsDefault = true`。
+     * §25 R3 / R4：不传 `iconUrl` → 详情与列表都给出默认图标地址，且 `iconIsDefault = true`。
      *
      * 为什么**列表也要**验：`SkillView` 只有一个装配点（`SkillView.of`），但调用它的路径有三条
-     * （详情 / 列表 / 启停回显）。批次 63 的 `ScenarioView` 上「详情对、列表漏」是真实出现过的
+     * （详情 / 列表 / 启停回显）。`ScenarioView` 上「详情对、列表漏」是真实出现过的
      * 退化形态，而基础数据维护页正是列表页——用户第一眼看到的就是它。
      */
     @Test
@@ -57,7 +57,7 @@ class SkillIconFlowTest extends AbstractApiTest {
         Map<String, Object> created = createSkill(admin, skillBody("默认图标技能-" + suffix));
         String skillId = created.get("skillId").toString();
 
-        assertThat(created.get("iconUrl")).as("不传 iconUrl → 生效值 = 默认技能图标（§2 第 2 条：永不为 null）")
+        assertThat(created.get("iconUrl")).as("不传 iconUrl → 生效值 = 默认技能图标（§25 R4：永不为 null）")
                 .isEqualTo(DEFAULT_SKILL_ICON);
         assertThat(created.get("iconIsDefault")).as("没有自定义图标 → true").isEqualTo(true);
 
@@ -74,7 +74,7 @@ class SkillIconFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 契约 §2 第 1 条第一分支：传了自定义 `iconUrl` 就原样回显，`iconIsDefault = false`。
+     * §25 R3 第一分支：传了自定义 `iconUrl` 就原样回显，`iconIsDefault = false`。
      *
      * 这是**优先级**判据而不是回显判据：默认图一定算得出来（技能图标是单张兜底图，
      * 不像立绘要按种族 / 性别挑），所以实现若写成"先算默认再覆盖"或"只在算不出默认时才用自定义"，
@@ -89,7 +89,7 @@ class SkillIconFlowTest extends AbstractApiTest {
         body.put("iconUrl", customUrl);
         Map<String, Object> created = createSkill(admin, body);
 
-        assertThat(created.get("iconUrl")).as("自定义图标原样回显（§2 第 1 条第一分支优先）")
+        assertThat(created.get("iconUrl")).as("自定义图标原样回显（§25 R3 第一分支优先）")
                 .isEqualTo(customUrl);
         assertThat(created.get("iconIsDefault")).as("用了自定义图 → false").isEqualTo(false);
 
@@ -101,7 +101,7 @@ class SkillIconFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 契约 §2 第 3 条：`iconUrl` **空白（空串）与 `null` 同等**视为「用默认图标」。
+     * §25 R3：`iconUrl` **空白（空串）与 `null` 同等**视为「用默认图标」。
      *
      * 空串是**生产上最常见的真实输入**（表单里撤掉图标后提交的就是它），所以这条不是等价类里
      * 随手挑的一个值。若实现只判 `== null`，空串会被当成自定义值原样回显——前端 `<img src="">`
@@ -122,7 +122,7 @@ class SkillIconFlowTest extends AbstractApiTest {
             Map<String, Object> created = createSkill(admin, body);
 
             assertThat(created.get("iconUrl"))
-                    .as("iconUrl = \"%s\" 与 null 同等 → 默认图标（§2 第 3 条）", blank)
+                    .as("iconUrl = \"%s\" 与 null 同等 → 默认图标（§25 R3）", blank)
                     .isEqualTo(DEFAULT_SKILL_ICON);
             assertThat(created.get("iconIsDefault")).as("空白图标也算用默认图（\"%s\"）", blank)
                     .isEqualTo(true);
@@ -130,7 +130,7 @@ class SkillIconFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 契约 §2 第 1 条：**默认图标只在读侧解析**——`T_SKILL.icon_url` 仍然是空。
+     * §25 R3：**默认图标只在读侧解析**——`T_SKILL.icon_url` 仍然是空。
      *
      * 这条是本批**唯一一条靠响应看不出来的**判据：响应里 `iconUrl` 一定是对的，无论默认值
      * 来自读侧解析还是来自建技能时写库。只有直接查库分得出来。写库的后果具体是：
@@ -147,17 +147,17 @@ class SkillIconFlowTest extends AbstractApiTest {
                 .get("skillId").toString();
 
         assertNoCustomIconInDb(skillId, "库里必须仍是「用户填了什么」（这里是没填 → null / 空串），"
-                + "不能把默认图地址落库（§2 第 1 条）");
+                + "不能把默认图地址落库（§25 R3）");
 
         // 再读一次：读侧解析对**每一次读**都成立，不是只在建技能响应里补一次
         assertThat(data(get("/api/skills/" + skillId, admin)).get("iconUrl"))
                 .as("详情页读口同样给出默认图标").isEqualTo(DEFAULT_SKILL_ICON);
     }
 
-    // ==================== 二、字段约束（契约 §2 第 4 条）====================
+    // ==================== 二、字段约束（§25 R5）====================
 
     /**
-     * 契约 §2 第 4 条：`iconUrl` **可选、≤ 500**；超过 500（这里取 505）→ `400 / 40000`。
+     * §25 R5：`iconUrl` **可选、≤ 500**；超过 500（这里取 505）→ `400 / 40000`。
      *
      * 500 既是**列宽**又（沿用三类封面的口径）是应用层上限，同源。少了这条长度约束时，
      * 超长值会在写库那一刻才炸成 `500`（H2 的 `Value too long`），调用方拿到"服务器内部错误"
@@ -188,10 +188,10 @@ class SkillIconFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 契约 §2 第 4 条的反向守卫：`iconUrl` **不做必填**，也不做 URL 形态校验。
+     * §25 R5 的反向守卫：`iconUrl` **不做必填**，也不做 URL 形态校验。
      *
      * 这条防的是"把『必须上传图标或使用默认图标』理解成后端必填"这种读法。契约把它交给了
-     * 前端控件（§2 第 5 条），后端一旦强制非空，就把「使用默认图标」这条兜底路直接堵死了——
+     * 前端控件（§25 R5），后端一旦强制非空，就把「使用默认图标」这条兜底路直接堵死了——
      * 而这恰恰是本批要支持的场景。所以不传必须 200，传一个不像 URL 的字符串也必须 200。
      */
     @Test
@@ -200,7 +200,7 @@ class SkillIconFlowTest extends AbstractApiTest {
 
         // 完全不传 → 200（默认图标）
         assertThat(post("/api/skills", skillBody("不传图标-" + suffix), admin).getStatusCode())
-                .as("不传 iconUrl 必须成功（后端不强制上传图标，§2 第 5 条）")
+                .as("不传 iconUrl 必须成功（后端不强制上传图标，§25 R5）")
                 .isEqualTo(HttpStatus.OK);
 
         // 不像 URL 的值也应原样接受：本字段是自由文本，与本批其它默认图字段同一条口径
@@ -212,12 +212,12 @@ class SkillIconFlowTest extends AbstractApiTest {
         assertThat(created.get("iconIsDefault")).isEqualTo(false);
     }
 
-    // ==================== 三、PUT 整体替换（与批次 63 的 coverUrl 相反）====================
+    // ==================== 三、PUT 整体替换（与剧本封面 coverUrl 的语义相反）====================
 
     /**
-     * 契约 §2 第 4 条 + `SkillDtos` 的 PUT 纪律：改技能时**不传 `iconUrl` → 退回默认图标**。
+     * §25 R5 + `SkillDtos` 的 PUT 纪律（接口契约 §66.3）：改技能时**不传 `iconUrl` → 退回默认图标**。
      *
-     * ⚠️ 这一条与批次 63 的 `coverUrl` 是**相反**的口径（那边 `null = 不改`），必须单独钉住：
+     * ⚠️ 这一条与剧本封面的 `coverUrl` 是**相反**的口径（那边 `null = 不改`，接口契约 §63.4），必须单独钉住：
      * 凭"同是图片地址字段"去类比的实现会把改技能的图标静默保留成旧值，而用户期望的是
      * 「我就是没填图标」＝默认图标。技能定义这 6 个端点从批次 29 起就是整体替换，
      * 本批只是把一个新字段纳进同一条纪律。
@@ -260,7 +260,7 @@ class SkillIconFlowTest extends AbstractApiTest {
     // ==================== 四、图片真的能取到（白名单 + 资源都在）====================
 
     /**
-     * 契约 §1.2 / §4：`GET /api/assets/defaults/skill-icon.png` **匿名**可读、`image/png`、body 是真图。
+     * 接口契约 §63.3 / §66.4：`GET /api/assets/defaults/skill-icon.png` **匿名**可读、`image/png`、body 是真图。
      *
      * 这条是整批的**兜底判据**，理由是失败形态特别隐蔽：`iconUrl` 拼对了、库对了、接口响应全对，
      * 但只要 `DefaultAssets.DEFAULT_FILE_NAMES` 漏了 `skill-icon.png`（或打包漏了资源文件），
@@ -283,7 +283,7 @@ class SkillIconFlowTest extends AbstractApiTest {
 
         // 缓存头与其它默认图同口径：技能列表几十行都是同一张图，没有缓存就是几十次磁盘读
         String cacheControl = resp.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL);
-        assertThat(cacheControl).as("默认图必须带 Cache-Control（契约 §1.2 冻结值）").isNotNull();
+        assertThat(cacheControl).as("默认图必须带 Cache-Control（接口契约 §63.3 冻结值）").isNotNull();
     }
 
     // ==================== 辅助 ====================

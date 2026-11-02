@@ -25,7 +25,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 资源接口（批次 63，契约 §1.2，3 个端点）。
+ * 资源接口（接口契约 **§63.3**，3 个端点）。业务口径：默认素材通用规则 §25 R5 / R6。
  *
  * <table>
  *   <caption>端点与权限</caption>
@@ -41,6 +41,7 @@ import java.util.concurrent.TimeUnit;
  * `Authorization` 头（Bearer 令牌存在 localStorage，只有 `fetch` 才带得动）。如果这两个端点要令牌，
  * 剧本封面、角色立绘、3D 棋子立绘就全部画不出来。放开的是**只读、无归属、无隐私**的内置图
  * 与"知道 32 位 fileId 才能取到"的上传图——fileId 是随机 UUID，猜不到，也没有任何列表接口能枚举它。
+ * 这条是默认素材通用规则 **§25 R6** 的「读取不鉴权」。
  *
  * 两条放行写在 {@code SecurityConfig} 的 `permitAll` 名单里（匿名面因此从 4 条变 6 条）。
  *
@@ -48,7 +49,7 @@ import java.util.concurrent.TimeUnit;
  *
  * 见 {@link #handleTooLarge}：上传超过 `spring.servlet.multipart.max-file-size` 时，
  * 异常在**进方法之前**就由容器抛出，落到全局兜底会被 `ErrorResponse` 分支翻成
- * `413 / 41300`——而契约 §1.2 要求"超过 2MB"一律 `40000`。控制器本地的处理器优先于
+ * `413 / 41300`——而接口契约 §63.3 要求"超过 2MB"一律 `40000`。控制器本地的处理器优先于
  * {@code @RestControllerAdvice}，所以在这里把它翻回 `40000`，全局出口那条通用规则不必改。
  */
 @RestController
@@ -57,11 +58,11 @@ public class AssetController {
 
     private static final Logger log = LoggerFactory.getLogger(AssetController.class);
 
-    /** 默认图在 classpath 下的目录（契约 §0：`backend/src/main/resources/assets/defaults/`）。 */
+    /** 默认图在 classpath 下的目录（`backend/src/main/resources/assets/defaults/`，接口契约 §63.5）。 */
     private static final String DEFAULTS_CLASSPATH_DIR = "assets/defaults/";
 
     /**
-     * 图片缓存时长（契约 §1.2 第一行：`Cache-Control: public, max-age=86400`）。
+     * 图片缓存时长（接口契约 §63.3：`Cache-Control: public, max-age=86400`）。
      *
      * 上传图也用同一个值：`fileId` 每次上传都是新的、落盘之后**永不改写**，
      * 所以同一个 URL 的内容是恒定的，缓存一天不会有"改了图看不到"的问题。
@@ -97,7 +98,7 @@ public class AssetController {
     /**
      * 读上传图（匿名）。`fileId` 不匹配 `^[0-9a-f]{32}$` 或文件不存在 → `404 / 40400`。
      *
-     * 两种失效给同一个答案（契约 §1.2）：分开就提供了一条"这个 fileId 曾经存在吗"的探测通道。
+     * 两种失效给同一个答案（接口契约 §63.3）：分开就提供了一条"这个 fileId 曾经存在吗"的探测通道。
      */
     @GetMapping("/uploads/{fileId}")
     public ResponseEntity<Resource> uploadedImage(@PathVariable String fileId) {
@@ -110,11 +111,13 @@ public class AssetController {
     /**
      * 上传图片（登录即可，**任意角色**）。
      *
-     * 为什么玩家也要能传：玩家要给自己建的玩家卡设立绘（契约 §6.1 的共用控件）。
+     * 为什么玩家也要能传：玩家要给自己建的玩家卡设立绘（`ImageUploadField` 是共用控件，
+     * 见 `frontend/src/components/common/ImageUploadField.vue`）。默认素材通用规则 §25 R5 规定
+     * 「上传 / 使用默认」由界面提供，所以传图能力不能按角色收紧。
      * 所以这里**不挂** {@code @PreAuthorize}——`anyRequest().authenticated()` 已经保证
      * "必须登录"，而再收紧成店家专属会把玩家挡在自己的卡外面。
      *
-     * 校验顺序与错误码全在 {@link AssetStorage#store}（契约 §1.2 的 1→2→3，都是 `40000`）。
+     * 校验顺序与错误码全在 {@link AssetStorage#store}（接口契约 §63.3 的 1→2→3，都是 `40000`）。
      */
     @PostMapping("/images")
     public ApiResponse<AssetDtos.UploadedAssetView> upload(

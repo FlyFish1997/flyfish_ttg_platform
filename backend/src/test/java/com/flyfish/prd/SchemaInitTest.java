@@ -1508,7 +1508,7 @@ class SchemaInitTest {
                         "必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；批次 47 / 契约 §52）",
                         // 批次 55（契约 §59）：技能释放距离（列顺序在 first_strike 之后、status 之前）
                         "技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；批次 55 / 契约 §59）",
-                        // 批次 67（契约 §2）：技能图标（列顺序在 use_range 之后、status 之前）
+                        // 技能图标 `icon_url`（默认素材通用规则 §25 R3）：列顺序在 use_range 之后、status 之前
                         "技能图标图片地址（可空；为空表示用默认技能图标，读取时由服务端补默认图地址）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
@@ -2797,7 +2797,7 @@ class SchemaInitTest {
      * → 703 + 2 = **705**（表仍 **55**；字典 179 / 接口 216 不变）。
      * 批次 64（契约 §64.2）：`T_CAMPAIGN.current_chapter_no` 1 列 → 705 + 1 = **706**
      * （表仍 **55**；字典 179 不变；接口 221 → **223**，见 `Batch64ChapterSwitchFlowTest`）。
-     * 批次 67（契约 §2）：`T_SKILL.icon_url` 1 列 → 706 + 1 = **707**
+     * `T_SKILL.icon_url` 1 列（技能图标，默认素材通用规则 §25 R3）→ 706 + 1 = **707**
      * （表仍 **55**；字典 179 不变；接口数不变——技能那 6 个端点只加字段不加端点）。
      */
     @Test
@@ -2940,7 +2940,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 67（契约 §3）：`T_SKILL` 加一列技能图标地址 `icon_url`（字符型 500、**可空**）。
+     * `T_SKILL` 的 `icon_url` 列（技能图标地址，字符型 500、**可空**；默认素材通用规则 §25 R3）。
      *
      * 只管**列的形态**：可空本身就是口径（契约 §2 第 1 条「默认图不落库」——为空 =
      * 用默认技能图标，生效值由 `DefaultAssets.skillIconUrl` 在读侧补）。若哪天有人把它改成
@@ -2959,7 +2959,7 @@ class SchemaInitTest {
                 "select column_name from information_schema.columns "
                         + "where table_name = 'T_SKILL' order by ordinal_position",
                 String.class))
-                .as("icon_url 落在 use_range 之后、status 之前（契约 §3）")
+                .as("icon_url 落在 use_range 之后、status 之前（接口契约 §66.2 的列序）")
                 .containsSubsequence("USE_RANGE", "ICON_URL", "STATUS");
     }
 
