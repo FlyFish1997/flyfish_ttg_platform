@@ -11,6 +11,7 @@ import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogService;
+import com.flyfish.prd.scenario.forbidden.ScenarioForbiddenService;
 import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.user.UserEntity;
 import com.flyfish.prd.user.UserRepository;
@@ -47,6 +48,11 @@ import java.util.Objects;
  * 5. **启停幂等**（R9）：目标状态等于当前状态 → `200` 返回当前值，**不写库**
  *    （与 §16.5「先手重算不报错」同一取法）。
  *
+ * **批次 70 加的第 83 条**（契约 §69.5 / 业务规则 §27）：加卡要过剧本的禁用清单，命中 → `40955`。
+ * 它只落在 {@link #add} 的判序 ⑦（在 40920 之后、落库之前），判定实现整体在
+ * {@link ScenarioForbiddenService#assertCardAllowedInScenario}——本类只负责"什么时候问"，
+ * 不负责"怎么判"。`activate` 不判（用户拍板「只拦加卡 POST」）。
+ *
  * **派生字段一律批量取**（§18.2 明写前端不许多请求一次）：先取行 → 收集 `character_id` 做一次
  * `findAllById` → 再收集卡主做一次 `findAllById`。**没有逐行查库**。
  *
@@ -69,6 +75,14 @@ public class CampaignCharacterService {
      * 手动补发与战斗结算共用它，本类只负责权限、目标与日志。
      */
     private final CharacterProgressService characterProgressService;
+    /**
+     * **应用层校验第 83 条的唯一实现**（批次 70 / 契约 §69.5）：剧本禁用清单的拉卡拦截。
+     *
+     * 为什么本类只调它、不自己读那四张表：判定涉及 `T_SCENARIO_FORBIDDEN` + 角色卡三类生效行
+     * （天赋 / 技能 / 物品各一张），散在本类会让「加卡」这个 30 行的判序里插进一段跨五张表的查询；
+     * 而「候选范围（第 82 条）」也要读同一份清单，两处合成一个服务才不会出现两份清单语义。
+     */
+    private final ScenarioForbiddenService scenarioForbiddenService;
 
     public CampaignCharacterService(CampaignCharacterRepository repository,
                                     CampaignRepository campaignRepository,
@@ -77,7 +91,8 @@ public class CampaignCharacterService {
                                     CharacterRepository characterRepository,
                                     UserRepository userRepository,
                                     OperationLogService operationLogService,
-                                    CharacterProgressService characterProgressService) {
+                                    CharacterProgressService characterProgressService,
+                                    ScenarioForbiddenService scenarioForbiddenService) {
         this.repository = repository;
         this.campaignRepository = campaignRepository;
         this.campaignService = campaignService;
@@ -86,6 +101,7 @@ public class CampaignCharacterService {
         this.userRepository = userRepository;
         this.operationLogService = operationLogService;
         this.characterProgressService = characterProgressService;
+        this.scenarioForbiddenService = scenarioForbiddenService;
     }
 
     // ---------- 加卡 ----------
@@ -101,8 +117,13 @@ public class CampaignCharacterService {
      *   <li>类别分流（校验 18）：`NPC` 要归属方、`PLAYER` 要在团成员 → 否则 {@code 40411}；</li>
      *   <li>卡自身必须是「启用」→ {@code 40902}（R4）；</li>
      *   <li>同战役同卡已存在（`uq`）→ {@code 40920}（R5）；</li>
+     *   <li>【批次 70】剧本禁用清单命中 → {@code 40955}（应用层校验第 83 条，契约 §69.5）；</li>
      *   <li>定状态落库（R6）——**不报错**。</li>
      * </ol>
+     *
+     * **禁用清单这一判为什么排在 ⑥ 之后**（批次 70 / 契约 §69.5）：重复加卡这类更早的错先报，
+     * 避免「已经告诉我们这卡在战役里了，却又报另一条」。它**只在加卡这一刻判**——
+     * `activate` 不判、战斗与桌面动作不判、改清单不回溯存量行（用户 2026-11-03 拍板）。
      */
     @Transactional
     public CampaignCharacterDtos.CampaignCharacterView add(
@@ -116,7 +137,12 @@ public class CampaignCharacterService {
         if (repository.existsByCampaignIdAndCharacterId(campaignId, character.getCharacterId())) { // ⑥ 40920
             throw new BizException(ErrorCode.CARD_ALREADY_IN_CAMPAIGN);
         }
-        String status = initialStatus(campaign, character);                                      // ⑦ R6
+        // ⑦ 40955（应用层校验第 83 条，契约 §69.5）：卡上**当前生效**的技能 / 天赋 / 物品
+        // 与**该战役所属剧本**的禁用清单求交，命中就拒（message 带卡名与被命中的三个类别名）。
+        // 判定材料只读生效行（EFFECTIVE / EQUIPPED / HELD）——已拆下 / 失效 / 已移除的不算命中。
+        scenarioForbiddenService.assertCardAllowedInScenario(
+                campaign.getScenarioId(), character.getCharacterId(), character.getCharacterName());
+        String status = initialStatus(campaign, character);                                      // ⑧ R6
 
         LocalDateTime now = LocalDateTime.now();
         CampaignCharacterEntity row = new CampaignCharacterEntity();

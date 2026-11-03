@@ -131,6 +131,9 @@ function hintOf(code: number): string {
       return '这张卡已经在这个战役里了（同一张卡同一战役只有一行）'
     case 40921:
       return '这个战役里你已有一张在用的卡（校验 19）'
+    // ⚠️ 刻意**没有** `40955`（批次 70 · 契约 §69.5 / 业务规则 §27，拉卡被禁用清单拦）：
+    // 后端的 message 已经带了卡名与命中的技能 / 天赋 / 物品名字，自己造文案等于把信息丢掉。
+    // 走 `default` → `errText` 的「直接用 e.message」那一支（与玩家侧 MyCampaignView 同一口径）。
     default:
       return ''
   }

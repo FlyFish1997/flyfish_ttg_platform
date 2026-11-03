@@ -561,6 +561,16 @@
         { "itemCode": "VISIBLE", "itemLabel": "可见", "sortNo": 1, "colorValue": "#67C23A" },
         { "itemCode": "ROLLED_BACK", "itemLabel": "已撤回", "sortNo": 2, "colorValue": "#909399" }
       ]
+    },
+    {
+      "_typeName": "禁用清单类型",
+      "_typeName注意": "批次 70（D92，契约 §69 / 业务规则 §27）。T_SCENARIO_FORBIDDEN.forbidden_type：剧本上三份禁用清单各一类，target_id 按类型指向 T_SKILL / T_TALENT / T_ITEM。ITEM 覆盖全部物品类型（含装备、消耗品、材料、货币）——用户口径是「不可携带的物品（含装备）」。",
+      "dictType": "FORBIDDEN_TYPE",
+      "items": [
+        { "itemCode": "SKILL", "itemLabel": "技能", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "TALENT", "itemLabel": "天赋", "sortNo": 2, "colorValue": "#67C23A" },
+        { "itemCode": "ITEM", "itemLabel": "物品", "sortNo": 3, "colorValue": "#E6A23C" }
+      ]
     }
   ]
 }

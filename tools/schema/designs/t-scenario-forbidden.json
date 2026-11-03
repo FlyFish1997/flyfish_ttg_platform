@@ -1,0 +1,22 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_SCENARIO_FORBIDDEN",
+  "tableDesc": "剧本的禁用清单（不可使用的技能 / 不可使用的天赋 / 不可携带的物品；拉角色进战役时按它拦截；D92）",
+  "fields": [
+    { "name": "scenario_forbidden_id", "desc": "禁用清单行ID", "type": "字符型", "length": 32 },
+    { "name": "scenario_id", "desc": "剧本ID（T_SCENARIO）", "type": "字符型", "length": 32 },
+    { "name": "forbidden_type", "desc": "禁用类型：技能 / 天赋 / 物品（取字典 FORBIDDEN_TYPE；物品含装备、消耗品、材料、货币等全部物品类型）", "type": "字符型", "length": 64 },
+    { "name": "target_id", "desc": "被禁用的定义ID（按 forbidden_type 指向 T_SKILL.skill_id / T_TALENT.talent_id / T_ITEM.item_id）", "type": "字符型", "length": 32 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["scenario_forbidden_id"] },
+  "indexes": [
+    { "name": "uq_t_scenario_forbidden", "fields": ["scenario_id", "forbidden_type", "target_id"], "unique": true },
+    { "fields": ["scenario_id", "forbidden_type"] }
+  ]
+}

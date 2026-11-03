@@ -48,6 +48,9 @@ import type {
   DictItemView,
   EffectiveAttrsView,
   ExpAdjustView,
+  ForbiddenEntryView,
+  ForbiddenType,
+  ForbiddenView,
   ItemUpsertRequest,
   ItemUseView,
   ItemView,
@@ -73,6 +76,7 @@ import type {
   RaceAttrView,
   RaceUpsertRequest,
   RaceView,
+  SaveForbiddenRequest,
   SaveSkillRequest,
   SaveTalentRequest,
   ScenarioView,
@@ -404,7 +408,46 @@ export const scenarioApi = {
 
   /** 草稿 → `LIVE`（实时）；已发布 / 已归档 → `SNAPSHOT`；未挂 → `NONE`。契约 §42.4.4。 */
   getWorldview: (scenarioId: string) =>
-    http.get<ScenarioWorldviewView>(`/api/scenarios/${scenarioId}/worldview`)
+    http.get<ScenarioWorldviewView>(`/api/scenarios/${scenarioId}/worldview`),
+
+  /**
+   * 剧本的三份禁用清单（接口契约 **§69.3.1**，批次 70）。
+   *
+   * 每条**带定义视图**（`targetName` / `creatorId` / `definitionStatus`）：列表页要显示名字，
+   * 否则前端还得为每一行再打一次技能 / 天赋 / 物品详情接口（N+1，且名字缺失时没有兜底）。
+   * 只读也要 `SHOP_OR_ADMIN`（剧本模块既有口径，玩家 `40300`）；不是剧本创建者 → `40302`。
+   */
+  forbidden: (scenarioId: string) =>
+    http.get<ForbiddenView>(`/api/scenarios/${scenarioId}/forbidden`),
+
+  /**
+   * 「能加进清单」的**候选定义**（接口契约 **§69.3.2**）：后端已按候选范围过滤
+   * （`creator_id` 为空 ∪ 创建者是管理员 ∪ 创建者与剧本创建者同组），且**只出启用中的定义**。
+   *
+   * 前端不重复实现这条过滤（第 82 条的唯一实现应在后端）：拿回来直接用，
+   * 这样以后放宽 / 收紧口径只改一处。
+   */
+  forbiddenCandidates: (scenarioId: string, forbiddenType: ForbiddenType) =>
+    http.get<ForbiddenEntryView[]>(
+      `/api/scenarios/${scenarioId}/forbidden/candidates?forbiddenType=${forbiddenType}`
+    ),
+
+  /**
+   * 保存三份禁用清单（接口契约 **§69.3.3**）：**整体替换**，`null` / 空数组都按「清空」。
+   *
+   * 前端一律发**完整的三份 id 清单**（不是增量）：与种族 / 职业自带清单的整体替换同一取法，
+   * 也避免「先读后写」的差异计算在并发编辑时删掉对方刚加的项。
+   *
+   * 判序会按 `40400`（剧本不存在）→ `40302`（不是创建者）→ `40000`（id 空 / 重复）→
+   * `40423` / `40422` / `40415`（逐 id 不存在）→ `40310`（候选范围不满足）依次取码；
+   * 其中 `40310` / `40000` / `40302` 落到禁用清单区自己的错误位（不刷整页横幅）。
+   *
+   * ⚠️ 响应形状契约**未冻结**（§69.3.3 只钉了请求体与判序）→ 返回 `unknown`，
+   * 页面保存后**重读** {@link forbidden} 拿回显（与 `raceApi.saveAbilities` 同一条做法：
+   * 不猜回包）。
+   */
+  saveForbidden: (scenarioId: string, body: SaveForbiddenRequest) =>
+    http.put<unknown>(`/api/scenarios/${scenarioId}/forbidden`, body)
 }
 
 /** 世界观（批次 35 / D31）：店家自建、逐个授权同组店家、剧本发布后按剧本冻结。 */

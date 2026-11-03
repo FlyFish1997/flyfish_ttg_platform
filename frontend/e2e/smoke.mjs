@@ -20157,6 +20157,468 @@ async function b69DemoPlayerUserId() {
   return player.userId
 }
 
+// ---------- 批次 70（接口契约 §69 / 业务规则 §27）：剧本禁用清单 + 拉卡拦截 ----------
+//
+// 三条判据**排在文件最末**：它们会改冒烟库数据（新建定义、给演示玩家卡挂生效行、
+// 在剧本详情页写入清单），按本文件既有纪律「会改数据的判据排最后」（与批次 64 / 65 / 66 同理）。
+
+const B70_SKILL_NAME = `冒烟70技能-${RUN}`
+const B70_TALENT_NAME = `冒烟70天赋-${RUN}`
+const B70_ITEM_NAME = `冒烟70物品-${RUN}`
+const B70_SCENARIO_NAME = `冒烟70剧本-${RUN}`
+const B70_CHAPTER_NAME = `冒烟70章节-${RUN}`
+const B70_CAMPAIGN_NAME = `冒烟70战役-${RUN}`
+/** 演示库自带的验收玩家卡（`DemoDataSeeder`，§63）：它身上那套载荷是**真在生效**的。 */
+const B70_ACCEPTANCE_CARD = '验收·抄书人'
+const B70 = {
+  scenarioId: '',
+  campaignId: '',
+  playerUserId: '',
+  /** 第 107 条被拦的卡（与 108 条是同一张）。 */
+  playerCardId: '',
+  /** 第 106 条新加进清单的三条定义（店家自己建的，天然满足第 82 条）。 */
+  skillId: '',
+  talentId: '',
+  itemId: '',
+  /** 第 107 条要加进清单的三条**验收卡上真在生效**的定义。 */
+  cardSkill: { id: '', name: '' },
+  cardTalent: { id: '', name: '' },
+  cardItem: { id: '', name: '' }
+}
+
+/**
+ * 批次 70：在剧本详情页的禁用清单区，把某一段的某条定义**经界面**加进清单。
+ *
+ * 走的是真实链路：点「添加」→ 等弹窗 → 下拉里按**名字**选 → 点「加进清单」→
+ * 等那一行的名字出现在本段表格里。不直调 PUT——第 106 / 108 条要证明的正是
+ * 「界面上能加 / 能移出」，直调接口会让这两条失去意义。
+ */
+async function b70AddForbiddenViaUi(type, defName) {
+  await page.locator(`[data-testid="scenario-forbidden-add-${type}"]`).click()
+  const dialog = page.locator('.el-dialog').filter({ hasText: '加进禁用清单' }).first()
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  // 候选是异步拉的：等这个 select 真的列出目标名字再选（否则会选到空列表上）
+  const select = dialog.locator('[data-testid="scenario-forbidden-add-select"]')
+  await pickSelectByText(page, select, defName)
+  await dialog.locator('[data-testid="scenario-forbidden-add-submit"]').click()
+  await dialog.waitFor({ state: 'hidden', timeout: 20000 })
+  // 保存后是**重读**（PUT 回包形状不猜）：等这一行真的渲染出来
+  await page
+    .locator(`[data-testid="scenario-forbidden-table-${type}"] .el-table__row`)
+    .filter({ hasText: defName })
+    .first()
+    .waitFor({ state: 'visible', timeout: 20000 })
+}
+
+/** 批次 70：读取某一段表格里的行文本（每行一段字符串，供断言名字 / 角标）。 */
+async function b70ForbiddenRowTexts(type) {
+  return (
+    await page.locator(`[data-testid="scenario-forbidden-table-${type}"] .el-table__row`).allInnerTexts()
+  ).map((t) => t.replace(/\s+/g, ' ').trim())
+}
+
+/**
+ * 批次 70：取演示玩家**验收角色卡**身上真在生效的那套「技能 / 天赋 / 物品」。
+ *
+ * 为什么用演示库里已有的验收卡，而不是给新卡现挂内容：
+ *
+ * 1. **玩家卡的能力不能由店家直接授予**——`CharacterAbilityService#grantTalentByCardOwner`
+ *    / `grantSkillByCardOwner` 对玩家卡一律 `40309`（业务规则 §26 R8：玩家卡的能力只能
+ *    「商城购买 → 我的待授予 → 授予」拿到）。想在冒烟里给新卡现挂，就得先建货币物品、
+ *    定价、发货币到仓库、购买、再授予——那串前置比本判据要证明的东西复杂一个数量级，
+ *    而且任何一步的口径变动都会让本条变红在别的原因上。
+ * 2. `DemoDataSeeder` 的验收数据**已经**给 `demo_player` 的「验收·抄书人」配了一整套
+ *    真正生效的载荷（技能 `EQUIPPED` / 天赋 `EFFECTIVE` / 物品 `HELD`，§63），
+ *    而那套定义要么 `creator_id` 为空、要么归演示店家，**都落在第 82 条的候选范围内**——
+ *    正好能合法地加进本剧本的禁用清单。
+ *
+ * 三类各取一条，返回 `{ characterId, characterName, skill, talent, item }`（都带 id 与名字）。
+ */
+async function b70AcceptanceCardLoadout() {
+  const playerSession = await b35NewSession('批次70取验收卡载荷')
+  try {
+    await loginOn(playerSession.page, PLAYER_USER, PLAYER_USER_PASSWORD)
+    const cards = await apiProbe(playerSession.page, '/api/characters/mine', 'GET')
+    must(
+      cards.status === 200 && cards.body?.code === 0,
+      `演示玩家读自己的卡失败：${cards.status}/${JSON.stringify(cards.body)}`
+    )
+    const card = (cards.body.data ?? []).find((c) => c.characterName === B70_ACCEPTANCE_CARD)
+    must(
+      !!card?.characterId,
+      `演示库应自带验收玩家卡「${B70_ACCEPTANCE_CARD}」（§63 返回演示数据）：现有 ${JSON.stringify(
+        (cards.body.data ?? []).map((c) => c.characterName)
+      )}`
+    )
+    must(card.status === 'ACTIVE', `验收玩家卡应是「已启用」：实际 ${card.status}`)
+
+    // 三类**生效**行各取一条（§69.5.2 的三种生效条件）
+    const abilities = await apiProbe(playerSession.page, `/api/characters/${card.characterId}/abilities`, 'GET')
+    must(
+      abilities.status === 200 && abilities.body?.code === 0,
+      `读验收卡能力面板失败：${abilities.status}/${JSON.stringify(abilities.body)}`
+    )
+    const skill = (abilities.body.data?.skills ?? []).find((s) => s.status === 'EQUIPPED')
+    const talent = (abilities.body.data?.talents ?? []).find((t) => t.status === 'EFFECTIVE')
+    must(
+      !!skill?.skillId,
+      `验收卡应有**已装配**技能（EQUIPPED 才算生效，§69.5.2）：实际 ${JSON.stringify(abilities.body.data?.skills)}`
+    )
+    must(
+      !!talent?.talentId,
+      `验收卡应有**生效中**天赋（EFFECTIVE 才算生效）：实际 ${JSON.stringify(abilities.body.data?.talents)}`
+    )
+
+    const held = await apiProbe(playerSession.page, `/api/characters/${card.characterId}/items`, 'GET')
+    must(
+      held.status === 200 && held.body?.code === 0,
+      `读验收卡持有物品失败：${held.status}/${JSON.stringify(held.body)}`
+    )
+    const item = (held.body.data?.items ?? []).find((r) => r.status === 'HELD')
+    must(
+      !!item?.itemId,
+      `验收卡应有**持有中**物品（HELD 才算生效）：实际 ${JSON.stringify(held.body.data?.items)}`
+    )
+
+    return {
+      characterId: card.characterId,
+      characterName: card.characterName,
+      skill: { id: skill.skillId, name: skill.skillName },
+      talent: { id: talent.talentId, name: talent.talentName },
+      item: { id: item.itemId, name: item.itemName }
+    }
+  } finally {
+    await playerSession.context.close()
+  }
+}
+
+/** 批次 70：把演示玩家拉进战役（拉卡要求「在团成员」，§18.3 R3 校验 18 的类别分流）。 */
+async function b70AddCampaignMember(campaignId) {
+  const playerUserId = await b69DemoPlayerUserId()
+  B70.playerUserId = playerUserId
+  await b31Ok(
+    page,
+    `/api/campaigns/${campaignId}/members`,
+    'POST',
+    { userId: playerUserId },
+    '把演示玩家拉进批次70战役'
+  )
+}
+
+await check(
+  '批次70：剧本详情「禁用清单」区三段各加 1 条（技能 / 天赋 / 物品）→ 名字与候选一致，刷新后仍在（§69.3 / §69.7.3-106）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 本轮自建剧本（默认封面）+ 已发布章节 + 战役：不碰演示剧本，
+    //    避免整份清单被本判据改写后影响别的判据 ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B70_SCENARIO_NAME,
+      chapterName: B70_CHAPTER_NAME,
+      campaignName: B70_CAMPAIGN_NAME,
+      mapName: `冒烟70地图-${RUN}`,
+      rowCount: 3,
+      colCount: 3
+    })
+    must(!!fresh.scenarioId && !!fresh.campaignId, `批次70剧本 / 战役应已建好：${JSON.stringify(fresh)}`)
+    B70.scenarioId = fresh.scenarioId
+    B70.campaignId = fresh.campaignId
+
+    // ---------- ② 店家自己建三条定义（**自己建的**天然满足第 82 条候选范围） ----------
+    //    技能 / 天赋走独立页的「新建」；物品同理（§68.9 / §26.2 的既有表单）
+    await openSkillPage(page)
+    await page.locator('[data-testid="skill-create-button"]').click()
+    const skillDialog = page.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
+    await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await skillDialog.locator('[data-testid="skill-form-name"]').fill(B70_SKILL_NAME)
+    await pickSelectByText(page, skillDialog.locator('[data-testid="skill-form-type"]'), '主动')
+    await typeInto(skillDialog.locator('[data-testid="skill-form-level"] input'), '1')
+    await skillDialog.locator('[data-testid="skill-submit"]').click()
+    await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(page, B70_SKILL_NAME)
+
+    await openTalentPage(page)
+    await page.locator('[data-testid="talent-create-button"]').click()
+    const talentDialog = page.locator('.el-dialog').filter({ hasText: '新建天赋' }).first()
+    await talentDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await talentDialog.locator('[data-testid="talent-form-name"]').fill(B70_TALENT_NAME)
+    await pickSelectByText(page, talentDialog.locator('[data-testid="talent-form-type"]'), '通用')
+    await talentDialog.locator('[data-testid="talent-submit"]').click()
+    await talentDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(page, B70_TALENT_NAME)
+
+    await page.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="item-create-button"]').click()
+    const itemDialog = page.locator('.el-dialog').filter({ hasText: '新建物品' }).first()
+    await itemDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await itemDialog.locator('[data-testid="item-name-input"]').fill(B70_ITEM_NAME)
+    // 类型取最简单的「材料」（体积 0）：这条判据只关心「定义能不能被加进清单」，
+    // 不关心它的战斗语义——用最少的必填字段建出来就行。
+    await pickSelectByText(page, itemDialog.locator('[data-testid="item-type-select"]'), '材料')
+    await typeInto(itemDialog.locator('[data-testid="item-volume-input"] input'), '0')
+    await itemDialog.locator('[data-testid="item-submit"]').click()
+    await itemDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(page, B70_ITEM_NAME)
+
+    // 接口回读三个 id（建卡 / 挂生效行要用）
+    const skills = (await apiProbe(page, '/api/skills', 'GET')).body?.data ?? []
+    const talents = (await apiProbe(page, '/api/talents', 'GET')).body?.data ?? []
+    const items = (await apiProbe(page, '/api/items', 'GET')).body?.data ?? []
+    B70.skillId = (skills.find((s) => s.skillName === B70_SKILL_NAME) ?? {}).skillId ?? ''
+    B70.talentId = (talents.find((t) => t.talentName === B70_TALENT_NAME) ?? {}).talentId ?? ''
+    B70.itemId = (items.find((it) => it.itemName === B70_ITEM_NAME) ?? {}).itemId ?? ''
+    must(!!B70.skillId, `GET /api/skills 应含刚建的技能：${JSON.stringify(skills.map((s) => s.skillName))}`)
+    must(!!B70.talentId, `GET /api/talents 应含刚建的天赋：${JSON.stringify(talents.map((t) => t.talentName))}`)
+    must(!!B70.itemId, `GET /api/items 应含刚建的物品：${JSON.stringify(items.map((it) => it.itemName))}`)
+
+    // ---------- ③ 剧本详情：禁用清单区就位（位置在世界观区之后、章节区之前） ----------
+    await page.goto(`${BASE}/scenarios/${B70.scenarioId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="scenario-forbidden"]').waitFor({ state: 'visible', timeout: 20000 })
+    const sectionText = (await page.locator('[data-testid="scenario-forbidden"]').innerText()).replace(/\s+/g, ' ')
+    for (const title of ['不可使用的技能', '不可使用的天赋', '不可携带的物品（含装备）']) {
+      must(sectionText.includes(title), `禁用清单区应有三段固定标题「${title}」：实际「${sectionText}」`)
+    }
+    // 三段都是空表（新剧本，清单还没写）
+    for (const type of ['SKILL', 'TALENT', 'ITEM']) {
+      must(
+        (await page.locator(`[data-testid="scenario-forbidden-table-${type}"] .el-table__row`).count()) === 0,
+        `新剧本的「${type}」段应还没有行`
+      )
+    }
+    // 作者视角要给每一段的「添加」按钮（只读判定 = creatorId 等于当前用户）
+    for (const type of ['SKILL', 'TALENT', 'ITEM']) {
+      must(
+        (await page.locator(`[data-testid="scenario-forbidden-add-${type}"]`).count()) === 1,
+        `剧本作者应看到「${type}」段的「添加」按钮（§69.7.1 只读判定）`
+      )
+    }
+
+    // ---------- ④ 三段各加 1 条（界面操作） ----------
+    await b70AddForbiddenViaUi('SKILL', B70_SKILL_NAME)
+    await b70AddForbiddenViaUi('TALENT', B70_TALENT_NAME)
+    await b70AddForbiddenViaUi('ITEM', B70_ITEM_NAME)
+
+    // 每段恰好 1 行，且名字就是刚加进去的那条（与候选一致）
+    const expectations = [
+      ['SKILL', B70_SKILL_NAME],
+      ['TALENT', B70_TALENT_NAME],
+      ['ITEM', B70_ITEM_NAME]
+    ]
+    for (const [type, name] of expectations) {
+      const rows = await b70ForbiddenRowTexts(type)
+      must(rows.length === 1, `「${type}」段应有恰好 1 行：实际 ${JSON.stringify(rows)}`)
+      must(rows[0].includes(name), `「${type}」段那一行应是「${name}」：实际「${rows[0]}」`)
+    }
+
+    // ---------- ⑤ 接口真值：三段 id 都落库了（读回来按 targetId 集合比） ----------
+    const forbiddenRead = await apiProbe(page, `/api/scenarios/${B70.scenarioId}/forbidden`, 'GET')
+    must(
+      forbiddenRead.status === 200 && forbiddenRead.body?.code === 0,
+      `GET /api/scenarios/{id}/forbidden 失败：${forbiddenRead.status}/${JSON.stringify(forbiddenRead.body)}`
+    )
+    const fv = forbiddenRead.body.data
+    must(
+      (fv.skills ?? []).some((r) => r.targetId === B70.skillId && r.targetName === B70_SKILL_NAME),
+      `技能清单应含「${B70_SKILL_NAME}」：实际 ${JSON.stringify(fv.skills)}`
+    )
+    must(
+      (fv.talents ?? []).some((r) => r.targetId === B70.talentId && r.targetName === B70_TALENT_NAME),
+      `天赋清单应含「${B70_TALENT_NAME}」：实际 ${JSON.stringify(fv.talents)}`
+    )
+    must(
+      (fv.items ?? []).some((r) => r.targetId === B70.itemId && r.targetName === B70_ITEM_NAME),
+      `物品清单应含「${B70_ITEM_NAME}」：实际 ${JSON.stringify(fv.items)}`
+    )
+
+    // ---------- ⑥ 刷新页面后仍在（读回持久化，不是内存态） ----------
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="scenario-forbidden"]').waitFor({ state: 'visible', timeout: 20000 })
+    for (const [type, name] of expectations) {
+      // 卡片在 `scenario` 赋值后立刻可见，而禁用清单是**后续**一次独立请求（`loadForbidden`，
+      // 见 ScenarioDetailView.vue 的 loadScenario）；不等这一行渲染出来就数行会数到 0 ——
+      // 那是判据自己在抢跑，不是数据没落库（同一份数据在 ⑤ 已用接口读回）。
+      await page
+        .locator(`[data-testid="scenario-forbidden-table-${type}"] .el-table__row`)
+        .filter({ hasText: name })
+        .first()
+        .waitFor({ state: 'visible', timeout: 20000 })
+      const rows = await b70ForbiddenRowTexts(type)
+      must(rows.length === 1 && rows[0].includes(name), `刷新后「${type}」段仍应有「${name}」：实际 ${JSON.stringify(rows)}`)
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `禁用清单读写这条链路不该有未捕获异常：${errs.join(' | ')}`)
+    await page.screenshot({ path: path.join(OUT, '106-b70-forbidden-list.png') })
+  }
+)
+
+await check(
+  '批次70：拉卡被禁用清单拦下——提示里同时含「技能」「天赋」「物品」三个词与对应名字，且该卡没进战役列表（§69.5 / §69.7.3-107）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 前置：把演示玩家拉进战役 + 取来验收卡上真在生效的三类定义 ----------
+    await b70AddCampaignMember(B70.campaignId)
+    const loadout = await b70AcceptanceCardLoadout()
+    B70.playerCardId = loadout.characterId
+    B70.cardSkill = loadout.skill
+    B70.cardTalent = loadout.talent
+    B70.cardItem = loadout.item
+
+    // ---------- ② 剧本详情：把这三条**真的**加进本剧本清单（界面操作，仍是整体替换 PUT） ----------
+    //    验收卡那三条定义都能合法进清单：`creator_id` 为空或归演示店家，落在第 82 条候选范围内。
+    await page.goto(`${BASE}/scenarios/${B70.scenarioId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="scenario-forbidden"]').waitFor({ state: 'visible', timeout: 20000 })
+    await b70AddForbiddenViaUi('SKILL', B70.cardSkill.name)
+    await b70AddForbiddenViaUi('TALENT', B70.cardTalent.name)
+    await b70AddForbiddenViaUi('ITEM', B70.cardItem.name)
+
+    // ---------- ③ 玩家在「我的战役」里带这张验收卡进团 → 后端 40955 ----------
+    const playerSession = await b35NewSession('批次70拦卡玩家')
+    try {
+      await loginOn(playerSession.page, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const dialog = await openMyCardsDialog(playerSession.page, B70_CAMPAIGN_NAME)
+      const select = dialog.locator('[data-testid="my-cards-add-select"]')
+      await select.click()
+      await pickDropdownItemByText(playerSession.page, loadout.characterName)
+      await select.press('Escape')
+      await dialog.locator('[data-testid="my-cards-add-button"]').click()
+
+      // 错误位出现（后端 message 原样展示：§69.5.2 的格式带卡名 + 三个类别词 + 名字）
+      const errBox = dialog.locator('[data-testid="my-cards-error"]')
+      await errBox.waitFor({ state: 'visible', timeout: 20000 })
+      const errText = (await errBox.innerText()).replace(/\s+/g, ' ').trim()
+      must(errText.includes('40955'), `提示里应带错误码 40955：实际「${errText}」`)
+      // ⚠️ 这三条是 §69.5.2 的**逐字**要求：三类命中项都要列，不能只报第一条
+      for (const word of ['技能', '天赋', '物品']) {
+        must(errText.includes(word), `提示里应出现类别词「${word}」（三类都要列，§69.5.2）：实际「${errText}」`)
+      }
+      for (const name of [B70.cardSkill.name, B70.cardTalent.name, B70.cardItem.name]) {
+        must(errText.includes(name), `提示里应出现被禁定义的**名字**「${name}」：实际「${errText}」`)
+      }
+      must(
+        errText.includes(loadout.characterName),
+        `提示里应出现卡名「${loadout.characterName}」：实际「${errText}」`
+      )
+
+      // ④ 该卡**没有**出现在战役角色卡列表里（拦下了，不是"进来了但标记成停用"）
+      const mine = await apiProbe(playerSession.page, `/api/campaigns/${B70.campaignId}/characters/mine`, 'GET')
+      must(
+        mine.status === 200 && mine.body?.code === 0,
+        `玩家读本战役自己的卡失败：${mine.status}/${JSON.stringify(mine.body)}`
+      )
+      must(
+        !(mine.body.data ?? []).some((r) => r.characterId === B70.playerCardId),
+        `被拦的卡不该出现在战役角色卡列表里：实际 ${JSON.stringify(mine.body.data)}`
+      )
+      // 弹窗表格里也不该有它
+      must(
+        (await dialog.locator('.el-table__row').filter({ hasText: loadout.characterName }).count()) === 0,
+        '被拦的卡不该出现在弹窗的「我的角色卡（本战役）」表里'
+      )
+
+      const errs = playerSession.errors.slice(0)
+      must(errs.length === 0, `拦卡链路不该有未捕获异常：${errs.join(' | ')}`)
+      await playerSession.page.screenshot({ path: path.join(OUT, '107-b70-card-blocked.png') })
+    } finally {
+      await playerSession.context.close()
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
+await check(
+  '批次70：在剧本详情把三条移出清单 → 再拉同一张卡成功（列表里出现）（§69.3.3 不回溯 / §69.7.3-108）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 剧本详情：三条逐个「移出」（界面操作，整体替换 PUT） ----------
+    await page.goto(`${BASE}/scenarios/${B70.scenarioId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="scenario-forbidden"]').waitFor({ state: 'visible', timeout: 20000 })
+    const expectations = [
+      ['SKILL', B70.cardSkill.name],
+      ['TALENT', B70.cardTalent.name],
+      ['ITEM', B70.cardItem.name]
+    ]
+    for (const [type, name] of expectations) {
+      const row = page
+        .locator(`[data-testid="scenario-forbidden-table-${type}"] .el-table__row`)
+        .filter({ hasText: name })
+        .first()
+      await row.waitFor({ state: 'visible', timeout: 15000 })
+      await row.locator(`[data-testid="scenario-forbidden-remove-${type}"]`).click()
+      // 移出后这一行要消失（等条件成立，不用固定 sleep）
+      await page
+        .locator(`[data-testid="scenario-forbidden-table-${type}"] .el-table__row`)
+        .filter({ hasText: name })
+        .first()
+        .waitFor({ state: 'hidden', timeout: 20000 })
+    }
+
+    // 接口真值：这三条都从清单里消失了（整体替换语义：另两份也是按「当前清单 − 这一条」提交的，
+    // 所以第 106 条加进去的那三条必须**原样还在**——这是整体替换最容易写错的地方）
+    const afterRemove = await apiProbe(page, `/api/scenarios/${B70.scenarioId}/forbidden`, 'GET')
+    must(
+      afterRemove.status === 200 && afterRemove.body?.code === 0,
+      `移出后读清单失败：${afterRemove.status}/${JSON.stringify(afterRemove.body)}`
+    )
+    const rest = afterRemove.body.data
+    const pairs = [
+      ['skills', B70.cardSkill.id, B70.skillId],
+      ['talents', B70.cardTalent.id, B70.talentId],
+      ['items', B70.cardItem.id, B70.itemId]
+    ]
+    for (const [key, removedId, keptId] of pairs) {
+      const ids = (rest[key] ?? []).map((r) => r.targetId)
+      must(!ids.includes(removedId), `移出后「${key}」不该还有 ${removedId}：实际 ${JSON.stringify(ids)}`)
+      must(
+        ids.includes(keptId),
+        `移出一条不能连带清掉同段的其它条目（整体替换必须带全量）：「${key}」应仍有 ${keptId}，实际 ${JSON.stringify(ids)}`
+      )
+    }
+
+    // ---------- ② 玩家再拉同一张卡 → 这次成功，并出现在战役角色卡列表里 ----------
+    const playerSession = await b35NewSession('批次70放行玩家')
+    try {
+      await loginOn(playerSession.page, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const dialog = await openMyCardsDialog(playerSession.page, B70_CAMPAIGN_NAME)
+      const select = dialog.locator('[data-testid="my-cards-add-select"]')
+      await select.click()
+      await pickDropdownItemByText(playerSession.page, B70_ACCEPTANCE_CARD)
+      await select.press('Escape')
+      await dialog.locator('[data-testid="my-cards-add-button"]').click()
+      await waitForRowText(dialog, B70_ACCEPTANCE_CARD)
+
+      const mine = await apiProbe(playerSession.page, `/api/campaigns/${B70.campaignId}/characters/mine`, 'GET')
+      const row = (mine.body?.data ?? []).find((r) => r.characterId === B70.playerCardId)
+      must(
+        !!row,
+        `移出清单后再拉同一张卡应成功（列表里出现）：实际 ${JSON.stringify(mine.body?.data)}`
+      )
+      // 顺带确认没有残留的旧错误位（上一次的 40955 不该还挂在那里）
+      must(
+        !(await dialog.locator('[data-testid="my-cards-error"]').isVisible().catch(() => false)),
+        '拉卡成功后不该还留着上一次的错误提示'
+      )
+
+      const errs = playerSession.errors.slice(0)
+      must(errs.length === 0, `放行链路不该有未捕获异常：${errs.join(' | ')}`)
+      await playerSession.page.screenshot({ path: path.join(OUT, '108-b70-card-allowed.png') })
+    } finally {
+      await playerSession.context.close()
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

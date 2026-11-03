@@ -4,7 +4,16 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError } from '../../api/client'
 import { chapterApi, scenarioApi, shareApi, worldviewApi, assetDefaults } from '../../api/endpoints'
-import type { ChapterSummary, ScenarioView, ScenarioWorldviewView, ShareView, WorldviewView } from '../../api/types'
+import type {
+  ChapterSummary,
+  ForbiddenEntryView,
+  ForbiddenType,
+  ForbiddenView,
+  ScenarioView,
+  ScenarioWorldviewView,
+  ShareView,
+  WorldviewView
+} from '../../api/types'
 import { dict } from '../../stores/dict'
 import { auth } from '../../stores/auth'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
@@ -75,6 +84,39 @@ const wvError = ref('')
 const wvAttachables = ref<WorldviewView[]>([])
 /** 换挂下拉的当前选择（null = 未选；解挂走独立按钮，不靠清空下拉）。 */
 const wvPick = ref<string | null>(null)
+
+// ---- 禁用清单（批次 70 · 契约 §69 / 业务规则 §27）----
+
+/**
+ * 三份禁用清单（`GET /api/scenarios/{id}/forbidden`）。
+ *
+ * 为什么三份分开存而不是 `entries[]` + `type`：段落是**固定三段**（标题写死），
+ * 后端按类型分好直接给，前端再自己分组一次等于把结构信息丢掉再拼回来。
+ */
+const forbiddenView = ref<ForbiddenView | null>(null)
+/** 禁用清单区**自己的**错误位：`40302` / `40000` / `40310` 都落这里（不刷整页横幅，§69.4 布局纪律）。 */
+const forbiddenError = ref('')
+/** 只读说明位：读接口对非创建者回 `40302`，那时没有可展示的清单，用一句话说清而不是报错。 */
+const forbiddenReadonlyNote = ref('')
+const forbiddenSaving = ref(false)
+/**
+ * 「添加」弹窗：`visible` 与 `type` 分开两个量。
+ *
+ * 为什么不拿 `type` 直接当 `v-model`（`null` = 关）：`el-dialog` 的 `modelValue` 是
+ * **布尔**——把字符串塞进去在 `vue-tsc` 就是类型错误，而且「关着」与「还没选类型」
+ * 会被搅成同一个状态，关闭动画期间的 `closed` 回调也会分不清该不该清候选。
+ */
+const forbiddenDialogVisible = ref(false)
+const forbiddenDialogType = ref<ForbiddenType | null>(null)
+/**
+ * 弹窗**自己的**错误位：候选拉取失败要显示在弹窗里（用户正看着下拉），
+ * 而不是显示在被弹窗遮住的卡片上。保存失败则两处都写（见 `submitForbiddenAdd`）。
+ */
+const forbiddenDialogError = ref('')
+const forbiddenCandidates = ref<ForbiddenEntryView[]>([])
+const forbiddenCandidatesLoading = ref(false)
+/** 弹窗里选中的待加入定义（一次可以加多条：整体替换的 PUT 本来就一次提交全量）。 */
+const forbiddenPickIds = ref<string[]>([])
 
 const contentLength = computed(() => chapterForm.chapterContent.length)
 const contentTooLong = computed(() => contentLength.value > 20000)
@@ -166,12 +208,20 @@ function hintOf(code: number): string {
       return '只能修改自己创建的内容'
     case 40306:
       return '这个世界观没有授权给你（既非创建者，也没有有效授权），不能挂载'
+    case 40310:
+      return '不能把这个定义加进剧本的禁用清单：只能加同组店家、管理员建立的，或归属为空的历史定义'
     case 40401:
       return '剧本不存在'
     case 40402:
       return '章节不存在（草稿章节对非作者不可见）'
     case 40406:
       return '接收方账号不存在'
+    case 40415:
+      return '物品定义不存在（可能已被删除），刷新后再试'
+    case 40422:
+      return '天赋定义不存在（可能已被删除），刷新后再试'
+    case 40423:
+      return '技能定义不存在（可能已被删除），刷新后再试'
     case 40425:
       return '世界观不存在，或它没有授权给你'
     case 40901:
@@ -261,6 +311,8 @@ async function loadScenario(): Promise<void> {
     await loadChapters()
     await loadShares()
     await loadWorldview()
+    // 批次 70（§69）：禁用清单区独立读 / 独立错误位——它 40302 时不该让整页跟着空
+    await loadForbidden()
   } catch (e) {
     scenario.value = null
     chapters.value = []
@@ -269,6 +321,9 @@ async function loadScenario(): Promise<void> {
     wvAttachables.value = []
     wvPick.value = null
     wvError.value = ''
+    forbiddenView.value = null
+    forbiddenError.value = ''
+    forbiddenReadonlyNote.value = ''
     errorText.value = errText(e)
   } finally {
     loading.value = false
@@ -361,6 +416,190 @@ function doMount(): void {
 
 function doUnmount(): void {
   void doSetWorldview(null)
+}
+
+// ---------- 禁用清单（批次 70 · 契约 §69 / 业务规则 §27，应用层校验第 82 / 83 条）----------
+
+/**
+ * 三段的**固定**定义：`key` 同时是 `forbiddenType` 参数与 `data-testid` 后缀，
+ * `title` 是用户可见标题（冒烟按文案断言，改字要同步改 smoke，§69.7.1）。
+ *
+ * 顺序按用户原话（技能 → 天赋 → 物品），与请求体字段的字母序无关——
+ * 界面上先看到「技能」这一列，读起来才跟原话对得上。
+ */
+const FORBIDDEN_SECTIONS: { key: ForbiddenType; title: string; listKey: 'skills' | 'talents' | 'items' }[] = [
+  { key: 'SKILL', title: '不可使用的技能', listKey: 'skills' },
+  { key: 'TALENT', title: '不可使用的天赋', listKey: 'talents' },
+  { key: 'ITEM', title: '不可携带的物品（含装备）', listKey: 'items' }
+]
+
+/** 该段当前清单（后端已按 `created_at` 升序给好，这里原样用，不再排）。 */
+function forbiddenRows(listKey: 'skills' | 'talents' | 'items'): ForbiddenEntryView[] {
+  return forbiddenView.value?.[listKey] ?? []
+}
+
+/**
+ * 是否显示「添加 / 移出」：**只有剧本创建者**。
+ *
+ * 判据与封面区同一条（§69.4 只读判定）：用详情响应的 `creatorId` 比当前登录用户，
+ * **不拿「有没有报错」猜**——那会让只读用户看到一个注定失败的可写入口。
+ * 注意这是**界面层**的收敛：后端 `40302` 才是最终防线（管理员在这里也不特殊）。
+ */
+const forbiddenEditable = computed(() => {
+  const s = scenario.value
+  if (!s) {
+    return false
+  }
+  return !!auth.state.user && auth.state.user.userId === s.creatorId
+})
+
+/**
+ * 读三份清单（`GET /api/scenarios/{id}/forbidden`）。
+ *
+ * 失败落**本区**错误位：读接口对非创建者回 `40302`（§69.3 归属判定在服务层），
+ * 那不是"页面坏了"，给一句只读说明即可——不让整个详情页跟着变红。
+ */
+async function loadForbidden(): Promise<void> {
+  forbiddenError.value = ''
+  forbiddenReadonlyNote.value = ''
+  try {
+    forbiddenView.value = await scenarioApi.forbidden(props.scenarioId)
+  } catch (e) {
+    forbiddenView.value = null
+    if (e instanceof ApiError && e.code === 40302) {
+      forbiddenReadonlyNote.value = '只有剧本作者能查看 / 维护禁用清单（40302）；你看到的是别人的剧本。'
+    } else {
+      forbiddenError.value = errText(e)
+    }
+  }
+}
+
+/** 打开「添加」弹窗并按类型拉 candidates（已按候选范围过滤，前端不重复实现第 82 条）。 */
+async function openForbiddenAdd(type: ForbiddenType): Promise<void> {
+  forbiddenDialogType.value = type
+  forbiddenDialogVisible.value = true
+  forbiddenPickIds.value = []
+  forbiddenCandidates.value = []
+  forbiddenError.value = ''
+  forbiddenDialogError.value = ''
+  forbiddenCandidatesLoading.value = true
+  try {
+    forbiddenCandidates.value = (await scenarioApi.forbiddenCandidates(props.scenarioId, type)) ?? []
+    if (forbiddenCandidates.value.length === 0) {
+      forbiddenDialogError.value = '没有可加进清单的定义：候选只含同组店家、管理员建立的，以及归属为空的历史定义，且都必须是启用中的。'
+    }
+  } catch (e) {
+    forbiddenCandidates.value = []
+    forbiddenDialogError.value = errText(e)
+  } finally {
+    forbiddenCandidatesLoading.value = false
+  }
+}
+
+function closeForbiddenAdd(): void {
+  forbiddenDialogVisible.value = false
+  forbiddenDialogType.value = null
+  forbiddenPickIds.value = []
+  forbiddenCandidates.value = []
+  forbiddenDialogError.value = ''
+}
+
+/**
+ * 保存三份清单的**唯一实现**（`PUT`，整体替换语义，§69.3.3）。
+ *
+ * 为什么所有动作（添加 / 移出）都走这里、且都提交**完整三份**：
+ * 后端是整体替换——只发变动的那一份，另外两份会被当成「清空」。
+ * 保存成功后**重读**而不是用回包当回显：PUT 的响应形状契约未冻结（§69.3.3），
+ * 重读的 GET 才是唯一可信的现状（与种族 / 职业自带清单保存后的做法一致）。
+ *
+ * 失败时两处错误位都写：弹窗里那次是用户在弹窗里点的「加进清单」，
+ * 弹窗内不给反馈就等于点了没反应；卡片上那份是关闭弹窗之后唯一的线索。
+ */
+async function saveForbidden(next: {
+  talentIds: string[]
+  skillIds: string[]
+  itemIds: string[]
+}): Promise<boolean> {
+  forbiddenSaving.value = true
+  forbiddenError.value = ''
+  forbiddenDialogError.value = ''
+  forbiddenReadonlyNote.value = ''
+  try {
+    await scenarioApi.saveForbidden(props.scenarioId, next)
+    await loadForbidden()
+    return true
+  } catch (e) {
+    // 40310 候选范围不满足 / 40000 参数非法 / 40302 非作者：一律就地提示（不刷整页横幅）
+    const text = errText(e)
+    forbiddenError.value = text
+    forbiddenDialogError.value = text
+    return false
+  } finally {
+    forbiddenSaving.value = false
+  }
+}
+
+/** 当前三份清单 → 保存用的 id 数组（整体替换的「当前值」）。 */
+function currentForbiddenIds(): { talentIds: string[]; skillIds: string[]; itemIds: string[] } {
+  return {
+    talentIds: forbiddenRows('talents').map((r) => r.targetId),
+    skillIds: forbiddenRows('skills').map((r) => r.targetId),
+    itemIds: forbiddenRows('items').map((r) => r.targetId)
+  }
+}
+
+/** 把弹窗选中的定义**并进**对应那一份，一次 PUT 提交（前端不攒增量）。 */
+async function submitForbiddenAdd(): Promise<void> {
+  const type = forbiddenDialogType.value
+  if (!type) {
+    return
+  }
+  if (forbiddenPickIds.value.length === 0) {
+    forbiddenDialogError.value = '请先在下拉里选一个要加进清单的定义'
+    return
+  }
+  const current = currentForbiddenIds()
+  const next = { ...current }
+  if (type === 'SKILL') {
+    next.skillIds = [...new Set([...current.skillIds, ...forbiddenPickIds.value])]
+  } else if (type === 'TALENT') {
+    next.talentIds = [...new Set([...current.talentIds, ...forbiddenPickIds.value])]
+  } else {
+    next.itemIds = [...new Set([...current.itemIds, ...forbiddenPickIds.value])]
+  }
+  if (await saveForbidden(next)) {
+    ElMessage.success('已加进禁用清单（即时生效于之后拉卡；已在战役里的卡不受影响）')
+    closeForbiddenAdd()
+  }
+}
+
+/**
+ * 移出某一条（`PUT` 整体替换：把这条从对应那份里去掉，另两份原样提交）。
+ *
+ * 只在这里移出——**停用的定义不会自动消失**（§69.3.1 第 3 条：清单是剧本口径，
+ * 定义停用只打角标）。保存时也不做状态过滤（§69.3.3：只有 candidates 端点过滤）。
+ */
+async function removeForbiddenRow(
+  listKey: 'skills' | 'talents' | 'items',
+  row: ForbiddenEntryView
+): Promise<void> {
+  const current = currentForbiddenIds()
+  const next = { ...current }
+  if (listKey === 'skills') {
+    next.skillIds = current.skillIds.filter((id) => id !== row.targetId)
+  } else if (listKey === 'talents') {
+    next.talentIds = current.talentIds.filter((id) => id !== row.targetId)
+  } else {
+    next.itemIds = current.itemIds.filter((id) => id !== row.targetId)
+  }
+  if (await saveForbidden(next)) {
+    ElMessage.success(`已从禁用清单移出「${row.targetName}」`)
+  }
+}
+
+/** 定义状态角标：停用 → 「已停用」（清单里保留，不自动移出）。 */
+function forbiddenStatusTag(status: string): TagType {
+  return status === 'ENABLED' ? 'success' : 'warning'
 }
 
 function openCreateChapter(): void {
@@ -856,6 +1095,122 @@ watch(
       </template>
     </el-card>
 
+    <!-- 禁用清单（批次 70 · 契约 §69 / 业务规则 §27，应用层校验第 82 / 83 条）
+         位置：世界观区之后、章节区之前（用户原话把三份清单列在剧本内容配置里）。
+         只读判定与封面区同一条：`scenario.creatorId === 当前用户` 才给「添加 / 移出」；
+         后端 40302 才是最终防线（管理员在这里不特殊）。停用的定义显示「已停用」但**不自动移出**。 -->
+    <el-card v-if="scenario" class="section" data-testid="scenario-forbidden">
+      <template #header>
+        <div class="card-header">
+          <span>禁用清单（拉角色卡进战役时按它拦截）</span>
+          <div class="actions">
+            <el-button size="small" :loading="forbiddenSaving" @click="loadForbidden">刷新</el-button>
+          </div>
+        </div>
+      </template>
+
+      <!-- 独立错误位：40302 / 40000 / 40310 落这里，不刷整页横幅（§69.4 布局纪律） -->
+      <el-alert
+        v-if="forbiddenError"
+        data-testid="scenario-forbidden-error"
+        :title="forbiddenError"
+        type="warning"
+        :closable="false"
+        class="alert"
+      />
+      <el-alert
+        v-if="forbiddenReadonlyNote"
+        data-testid="scenario-forbidden-readonly"
+        :title="forbiddenReadonlyNote"
+        type="info"
+        :closable="false"
+        class="alert"
+      />
+
+      <el-text size="small" type="info">
+        清单是**剧本口径**：定义停用只在行上打「已停用」角标，不会自动移出本清单。
+        保存一律整体替换（PUT 三份 id 数组）；改动只约束**之后**的拉卡，不会把已在战役里的卡踢出去。
+      </el-text>
+
+      <section
+        v-for="sec in FORBIDDEN_SECTIONS"
+        :key="sec.key"
+        class="forbidden-section"
+        :data-testid="`scenario-forbidden-${sec.key.toLowerCase()}`"
+      >
+        <div class="card-header forbidden-section-head">
+          <span class="forbidden-section-title">{{ sec.title }}</span>
+          <div class="actions">
+            <el-tag size="small" type="info" data-testid="scenario-forbidden-count">
+              {{ forbiddenRows(sec.listKey).length }} 条
+            </el-tag>
+            <el-button
+              v-if="forbiddenEditable"
+              size="small"
+              type="primary"
+              :loading="forbiddenSaving"
+              :data-testid="`scenario-forbidden-add-${sec.key}`"
+              @click="openForbiddenAdd(sec.key)"
+            >
+              添加
+            </el-button>
+          </div>
+        </div>
+
+        <el-table
+          :data="forbiddenRows(sec.listKey)"
+          border
+          class="table"
+          :data-testid="`scenario-forbidden-table-${sec.key}`"
+        >
+          <el-table-column label="名称" min-width="200">
+            <template #default="{ row }">
+              <span :data-testid="`scenario-forbidden-row-${sec.key}`">{{ row.targetName }}</span>
+            </template>
+          </el-table-column>
+          <!-- 创建者ID：候选范围靠「谁建的」判定（§69.2），列出来才能解释某条为什么加得进去 -->
+          <el-table-column label="创建者ID" width="180">
+            <template #default="{ row }">{{ row.creatorId || '—（历史定义，归属为空）' }}</template>
+          </el-table-column>
+          <el-table-column label="定义状态" width="130">
+            <template #default="{ row }">
+              <el-tag
+                size="small"
+                :type="forbiddenStatusTag(row.definitionStatus)"
+                :data-testid="`scenario-forbidden-status-${sec.key}`"
+              >
+                {{ dict.label('ENABLE_STATUS', row.definitionStatus) || row.definitionStatus }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column v-if="forbiddenEditable" label="操作" width="100" fixed="right">
+            <template #default="{ row }">
+              <el-button
+                link
+                type="danger"
+                :loading="forbiddenSaving"
+                :data-testid="`scenario-forbidden-remove-${sec.key}`"
+                @click="removeForbiddenRow(sec.listKey, row)"
+              >
+                移出
+              </el-button>
+            </template>
+          </el-table-column>
+          <template #empty>
+            <el-empty
+              :image-size="50"
+              :description="`还没有加任何${sec.title.replace(/^不可(使用|携带)的/, '')}`"
+              :data-testid="`scenario-forbidden-empty-${sec.key}`"
+            />
+          </template>
+        </el-table>
+      </section>
+
+      <el-text v-if="!forbiddenEditable" size="small" type="info" class="hint">
+        只有剧本作者能改这份清单；你看到的是只读视图。
+      </el-text>
+    </el-card>
+
     <el-card v-if="scenario" class="section">
       <template #header>
         <div class="card-header">
@@ -1020,6 +1375,62 @@ watch(
       </template>
     </el-dialog>
 
+    <!-- 禁用清单：添加弹窗（批次 70 · §69.3.2）。下拉数据 = candidates（后端已按第 82 条过滤） -->
+    <el-dialog
+      v-model="forbiddenDialogVisible"
+      title="加进禁用清单"
+      width="620px"
+      :close-on-click-modal="false"
+      @closed="closeForbiddenAdd"
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        class="alert"
+        title="候选只含「同组店家 / 管理员建立的」以及「归属为空的历史定义」，且都必须是启用中的（§69.2 候选范围）。保存是整体替换，所以另两份清单会原样一起提交。"
+      />
+      <el-form label-width="110px" v-loading="forbiddenCandidatesLoading">
+        <el-form-item label="要禁用的定义">
+          <el-select
+            v-model="forbiddenPickIds"
+            multiple
+            filterable
+            clearable
+            class="grow"
+            placeholder="按名称搜索（可多选）"
+            data-testid="scenario-forbidden-add-select"
+          >
+            <el-option
+              v-for="c in forbiddenCandidates"
+              :key="c.targetId"
+              :label="c.targetName"
+              :value="c.targetId"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <el-alert
+        v-if="forbiddenDialogError"
+        :title="forbiddenDialogError"
+        type="warning"
+        :closable="false"
+        class="alert"
+        data-testid="scenario-forbidden-add-error"
+      />
+      <template #footer>
+        <el-button @click="forbiddenDialogVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="forbiddenSaving"
+          :disabled="forbiddenPickIds.length === 0 || forbiddenCandidatesLoading"
+          data-testid="scenario-forbidden-add-submit"
+          @click="submitForbiddenAdd"
+        >
+          加进清单
+        </el-button>
+      </template>
+    </el-dialog>
+
     <!-- 新增章节 -->
     <el-dialog v-model="createVisible" title="新增章节" width="640px">
       <el-form label-width="90px">
@@ -1132,6 +1543,16 @@ watch(
 }
 .wv-select {
   width: 320px;
+}
+/* 禁用清单（批次 70 · §69）：三段之间用间距分开，不靠表格边框凑视觉分组 */
+.forbidden-section {
+  margin-top: 16px;
+}
+.forbidden-section-head {
+  margin-bottom: 8px;
+}
+.forbidden-section-title {
+  font-weight: 600;
 }
 .hint {
   display: block;

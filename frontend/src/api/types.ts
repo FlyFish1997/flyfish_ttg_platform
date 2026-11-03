@@ -240,6 +240,64 @@ export interface ScenarioWorldviewView {
   versionTime: string | null
 }
 
+// ---------- 剧本禁用清单（批次 70 · 接口契约 §69 / 业务规则 §27）----------
+
+/**
+ * 禁用类型（字典 `FORBIDDEN_TYPE` 的三个码值，§69.2）。
+ *
+ * 为什么写成联合类型而不是 `string`：三个端点的 `forbiddenType` 参数、三段清单的
+ * 表格列、`data-testid` 后缀都用它当**同一个**键——用 `string` 就等于把这层对应关系
+ * 交给调用方各自拼，拼错只有到了运行时才暴露（后端对非法值回 `40000`）。
+ */
+export type ForbiddenType = 'SKILL' | 'TALENT' | 'ITEM'
+
+/**
+ * 禁用清单里的**一行**（§69.3.1 / §69.3.2 的 `ForbiddenEntryView`）。
+ *
+ * `targetName` **永不为 `null`**：定义被物理删掉的脏行后端直接不返回（§69.3.1 第 2 条），
+ * 所以前端拿到行就一定有名字可显示，不用再造一套「名字缺失」兜底文案。
+ */
+export interface ForbiddenEntryView {
+  /** 被禁用的定义 ID（按 `forbiddenType` 指向技能 / 天赋 / 物品定义）。 */
+  targetId: string
+  targetName: string
+  /** 定义创建者；历史定义的 `creator_id` 可能为空（§69.2 候选范围里「空归属」那一支）。 */
+  creatorId: string | null
+  /**
+   * **定义自身**的状态（字典 `ENABLE_STATUS`：`ENABLED` / `DISABLED`），不是清单行的状态。
+   *
+   * 停用的定义**仍留在清单里**（§69.3.1 第 3 条：清单是剧本口径，不因定义停用而自动清掉），
+   * 界面据此打「已停用」角标——**不**自动移出，否则用户每存一次清单就静默丢数据。
+   */
+  definitionStatus: string
+}
+
+/**
+ * 剧本的三份禁用清单（`GET /api/scenarios/{scenarioId}/forbidden`，§69.3.1）。
+ *
+ * 三份分开给（而不是一个 `entries[]` + `forbiddenType` 字段）：三段是三个**固定**标题，
+ * 平铺后前端还要按类型分组一次——那是把后端的结构信息丢掉再自己拼回来。
+ */
+export interface ForbiddenView {
+  scenarioId: string
+  talents: ForbiddenEntryView[]
+  skills: ForbiddenEntryView[]
+  items: ForbiddenEntryView[]
+}
+
+/**
+ * 保存三份禁用清单的请求体（`PUT /api/scenarios/{scenarioId}/forbidden`，§69.3.3）。
+ *
+ * **整体替换**语义：三个数组就是保存后的完整清单，不在此列的定义全部被删掉。
+ * `null` 与空数组都按「清空」——所以前端**不要自己攒增量**（先 GET 再算差异再 PUT 的写法
+ * 会在并发编辑时把对方刚加的项删掉，且与种族 / 职业自带清单的整体替换取法不一致）。
+ */
+export interface SaveForbiddenRequest {
+  talentIds: string[]
+  skillIds: string[]
+  itemIds: string[]
+}
+
 // ---------- NPC 角色卡 ----------
 
 /**

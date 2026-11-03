@@ -469,6 +469,15 @@ class SchemaInitTest {
                         + "where dict_type = 'ABILITY_GRANT_STATUS' and num_value is null",
                 Integer.class)).as("待授予状态只是码值，num_value 必须为空").isEqualTo(2);
 
+        // 批次 70（D92，契约 §69.2）：禁用清单的三类定义；只是码值，num_value 必须为空
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'FORBIDDEN_TYPE' order by sort_no",
+                String.class)).containsExactly("技能", "天赋", "物品");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_dict_item "
+                        + "where dict_type = 'FORBIDDEN_TYPE' and num_value is null",
+                Integer.class)).as("禁用类型只是码值，num_value 必须为空").isEqualTo(3);
+
         // 批次 29（D44-a，契约 §36.2）：天赋 / 技能类型 + 消耗点数类型 + 自带能力类型（10 条新码值）。
         // 类型项的 num_value 就是该类型允许的最高等级（应用层校验第 51 条），所以这里连数值一起钉住；
         // POINT_TYPE / ABILITY_TYPE 只是码值，num_value 必须为空（别把"上限"语义串到它们身上）。
@@ -558,7 +567,9 @@ class SchemaInitTest {
                         + " 'BATTLE_PARTICIPANT_STATUS', 'CHARACTER_STATE_STATUS', 'WORLDVIEW_STATUS',"
                         + " 'CHARACTER_SHARE_STATUS',"
                         + " 'AI_DECISION_STATUS', 'AI_ACTION_TYPE', 'AI_REVIEW_SCOPE', 'AI_NARRATIVE_STATUS',"
-                        + " 'HAND_HOLD_MODE', 'CAMPAIGN_ACTION_TYPE', 'ABILITY_GRANT_STATUS')",
+                        + " 'HAND_HOLD_MODE', 'CAMPAIGN_ACTION_TYPE', 'ABILITY_GRANT_STATUS',"
+                        // 批次 70（D92，契约 §69.2）：禁用清单的三类定义
+                        + " 'FORBIDDEN_TYPE')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
@@ -583,7 +594,9 @@ class SchemaInitTest {
     // 批次 52（契约 §57.2）：新增字典 CAMPAIGN_ACTION_TYPE 7 个码值 → 172 + 7 = 179（类型数 53 → 54）
     // 契约 §68.2（技能 / 天赋归属与商城）：TRADE_TYPE 加 SKILL_BUY / TALENT_BUY 2 个码值 +
     //          新字典 ABILITY_GRANT_STATUS 2（PENDING / GRANTED）→ 179 + 4 = 183（类型数 54 → 55）
-    assertThat(n).isEqualTo(183);
+    // 批次 70（D92，契约 §69.2）：新字典 FORBIDDEN_TYPE 3 个码值（SKILL 技能 / TALENT 天赋 / ITEM 物品）
+    //          → 183 + 3 = 186（类型数 55 → 56）
+    assertThat(n).isEqualTo(186);
     }
 
     /**
@@ -1618,6 +1631,16 @@ class SchemaInitTest {
                         "状态：待授予 / 已授予（取字典 ABILITY_GRANT_STATUS；行保留不物理删除）",
                         "授予到的角色卡ID（T_CHARACTER；为空 = 尚未授予）",
                         "授予时间（为空 = 尚未授予）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                // 批次 70（D92，契约 §69.2）：剧本禁用清单（9 列）
+                new ExpectedTable("T_SCENARIO_FORBIDDEN",
+                        "剧本的禁用清单（不可使用的技能 / 不可使用的天赋 / 不可携带的物品；拉角色进战役时按它拦截；D92）",
+                        List.of(
+                        "禁用清单行ID",
+                        "剧本ID（T_SCENARIO）",
+                        "禁用类型：技能 / 天赋 / 物品（取字典 FORBIDDEN_TYPE；物品含装备、消耗品、材料、货币等全部物品类型）",
+                        "被禁用的定义ID（按 forbidden_type 指向 T_SKILL.skill_id / T_TALENT.talent_id / T_ITEM.item_id）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
 
@@ -2868,16 +2891,21 @@ class SchemaInitTest {
      * 新表 `T_SKILL_PRICE` 11 列 + `T_TALENT_PRICE` 11 列 + `T_ABILITY_GRANT` 13 列
      * → 711 + 35 = 746；`T_TRADE_DETAIL.ability_type` / `ability_id` 各 1 列 → 746 + 2 = **748**；
      * 表 **55 → 58**；字典 179 → **183**；接口 224 → **236**。
+     *
+     * 批次 70（D92，契约 §69.2）：新表 `T_SCENARIO_FORBIDDEN` **9 列**
+     * （scenario_forbidden_id / scenario_id / forbidden_type / target_id / created_at / updated_at /
+     * reserve_1..3）→ 748 + 9 = **757**；表 **58 → 59**；
+     * 字典 183 → **186**（新类型 `FORBIDDEN_TYPE` 3 条码值 → 类型数 55 → 56）；接口 236 → **239**。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(58);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(59);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(748);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(757);
     }
 
     /**

@@ -117,6 +117,13 @@
       "label": "被分享"
     },
     {
+      "parent": "T_SCENARIO",
+      "child": "T_SCENARIO_FORBIDDEN",
+      "cardinality": "1:N",
+      "via": "T_SCENARIO_FORBIDDEN.scenario_id",
+      "label": "禁用清单"
+    },
+    {
       "parent": "T_USER",
       "child": "T_SCENARIO_SHARE",
       "cardinality": "1:N",

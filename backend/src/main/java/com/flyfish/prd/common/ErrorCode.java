@@ -530,6 +530,31 @@ public enum ErrorCode {
     ABILITY_GRANT_ALREADY_USED(40954, HttpStatus.CONFLICT, "这条待授予记录已经用掉了"),
 
     /**
+     * 批次 70（契约 §69.6 / 业务规则 §27，应用层校验**第 82 条**）：**这个定义不能进剧本的禁用清单**。
+     *
+     * 候选范围只有三种说法：`creator_id` 为空（历史定义 / 平台官方内容）、创建者是管理员、
+     * 创建者与**剧本创建者**同组。三者都不满足时给这个码，而不是 {@code 40000}：
+     * 前者说「你没资格把这件东西列为禁用品」（业务规则），后者说「字段本身不合法」（格式），
+     * 前端据此的提示与下一步动作完全不同。
+     *
+     * 判定唯一实现在 {@code ScenarioForbiddenService}（第 82 条只有一处落点，别在 Controller 再判一遍）。
+     */
+    FORBIDDEN_CONTENT_NOT_ALLOWED(40310, HttpStatus.FORBIDDEN,
+            "不能把这个定义加进剧本的禁用清单（只能加同组店家或管理员建立的）"),
+
+    /**
+     * 批次 70（契约 §69.5 / 业务规则 §27，应用层校验**第 83 条**）：**角色卡命中了剧本的禁用清单**。
+     *
+     * 只在「把卡放进战役」这一刻判（{@code CampaignCharacterService#add} 的判序 ⑦，在 40920 之后）：
+     * `activate` 不判、战斗与桌面动作不判、改清单不回溯存量行——所以这个码**只会**从加卡那一条路出现。
+     *
+     * 默认文案只是兜底：实际 message 由 {@code ScenarioForbiddenService} 按契约 §69.5 的格式覆盖，
+     * 带上卡名与被命中的技能 / 天赋 / 物品名（前端直接展示，不另造文案）。
+     */
+    CARD_FORBIDDEN_IN_SCENARIO(40955, HttpStatus.CONFLICT,
+            "角色卡有该剧本禁用的技能 / 天赋 / 物品，不能拉进这个战役"),
+
+    /**
      * 批次 39（契约 §46.6 / D28）：**AI 中心不可用**（连接失败 / 地址未配置）。
      */
     AI_CENTER_UNAVAILABLE(50200, HttpStatus.BAD_GATEWAY, "AI 中心不可用（连接失败）"),

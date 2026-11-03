@@ -1551,6 +1551,36 @@ comment on column public.t_race.reserve_3 is '备用字段3（用途待定）';
 
 alter table public.t_race add constraint if not exists pk_t_race primary key (race_id);
 
+-- ======== t-scenario-forbidden.json ========
+create table if not exists public.t_scenario_forbidden (
+    scenario_forbidden_id varchar(32) not null,
+    scenario_id varchar(32),
+    forbidden_type varchar(64),
+    target_id varchar(32),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_scenario_forbidden is '剧本的禁用清单（不可使用的技能 / 不可使用的天赋 / 不可携带的物品；拉角色进战役时按它拦截；D92）';
+comment on column public.t_scenario_forbidden.scenario_forbidden_id is '禁用清单行ID';
+comment on column public.t_scenario_forbidden.scenario_id is '剧本ID（T_SCENARIO）';
+comment on column public.t_scenario_forbidden.forbidden_type is '禁用类型：技能 / 天赋 / 物品（取字典 FORBIDDEN_TYPE；物品含装备、消耗品、材料、货币等全部物品类型）';
+comment on column public.t_scenario_forbidden.target_id is '被禁用的定义ID（按 forbidden_type 指向 T_SKILL.skill_id / T_TALENT.talent_id / T_ITEM.item_id）';
+comment on column public.t_scenario_forbidden.created_at is '创建时间';
+comment on column public.t_scenario_forbidden.updated_at is '最后修改时间';
+comment on column public.t_scenario_forbidden.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_scenario_forbidden.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_scenario_forbidden.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_scenario_forbidden add constraint if not exists pk_t_scenario_forbidden primary key (scenario_forbidden_id);
+
+create unique index if not exists uq_t_scenario_forbidden on public.t_scenario_forbidden (scenario_id, forbidden_type, target_id);
+
+create index if not exists idx_t_scenario_forbidden_02 on public.t_scenario_forbidden (scenario_id, forbidden_type);
+
 -- ======== t-scenario-share.json ========
 create table if not exists public.t_scenario_share (
     share_id varchar(32) not null,
@@ -3106,3 +3136,18 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_e184d7d65be2e86818438aba045', 'AI_NARRATIVE_STATUS', 'ROLLED_BACK', '已撤回', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'AI_NARRATIVE_STATUS' and item_code = 'ROLLED_BACK');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_FORBIDDEN_TYPE_SKILL', 'FORBIDDEN_TYPE', 'SKILL', '技能', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'FORBIDDEN_TYPE' and item_code = 'SKILL');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_FORBIDDEN_TYPE_TALENT', 'FORBIDDEN_TYPE', 'TALENT', '天赋', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'FORBIDDEN_TYPE' and item_code = 'TALENT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_FORBIDDEN_TYPE_ITEM', 'FORBIDDEN_TYPE', 'ITEM', '物品', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'FORBIDDEN_TYPE' and item_code = 'ITEM');
