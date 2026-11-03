@@ -1018,7 +1018,9 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         setVitals(playerCard, 10, 10, 10, 10, 0);
         String skillId = createdSkill(admin, "权限技能", null, null, 1,
                 List.of(effect("STRENGTH", 1))).get("skillId").toString();
-        String rowId = grantAndEquip(player, playerCard, skillId);
+        // 夹具用**直接落库**：业务规则 §26 R8 起玩家卡的能力只能从商城购买获得；
+        // 本条验的是**施放权限**，照「已经拥有」造前置。
+        String rowId = equipSkillRaw(playerCard, skillId);
 
         assertThat(ok(castSkillExternal(player, playerCard, rowId), "卡主施放").get("skillId"))
                 .isEqualTo(skillId);

@@ -512,9 +512,16 @@ class CharacterAbilityFlowTest extends AbstractApiTest {
         }
     }
 
-    /** NPC 卡与玩家卡共用同一套规则：玩家在自己的卡上能授予 / 装配，别人（含原店家）仍是 40302。 */
+    /**
+     * NPC 卡与玩家卡的**获得渠道不再相同**（业务规则 §26 R8 / 接口契约 §68.5 末段）：
+     * NPC 卡仍由店家从本端点直接授予（内部渠道，免付费）；**玩家卡直接授予 → `40309`**，
+     * 玩家卡的能力只能从「技能天赋商城购买 → 我的待授予 → 授予到卡」获得
+     * （那条链路由 `AbilityShopFlowTest#grantPutsAbilityOnOwnCard` 覆盖）。
+     *
+     * 卡主归属判定不变：别人（含原店家 / 原玩家）读别人的卡仍是 `40302`。
+     */
     @Test
-    void npcAndPlayerCardsShareTheSameRules() {
+    void npcCardAllowsDirectGrantButPlayerCardRequiresPurchase() {
         String admin = adminToken();
         String shop = createShopAndLogin("it_b30_kinds_" + suffix);
         String player = createUserAndLogin("it_b30_kplayer_" + suffix, Roles.PLAYER);
@@ -524,16 +531,19 @@ class CharacterAbilityFlowTest extends AbstractApiTest {
         String npcCard = createNpc(shop, "双类 NPC-" + suffix, null, null);
         String playerCard = createPlayerCard(player, "双类玩家卡-" + suffix, null, null);
 
-        // 两边都能走完整链路
+        // NPC 卡：店家内部渠道仍可用（给自家 NPC 配能力不涉及玩家资产）
         assertThat(grantTalentRowId(shop, npcCard, talentId)).isNotBlank();
         assertThat(grantSkillRowId(shop, npcCard, skillId)).isNotBlank();
-        assertThat(grantTalentRowId(player, playerCard, talentId)).isNotBlank();
-        String playerSkillRow = grantSkillRowId(player, playerCard, skillId);
-        assertThat(data(post(skillPath(playerCard, playerSkillRow, "equip"), null, player))
-                .get("status")).isEqualTo("EQUIPPED");
-        assertThat(abilities(player, playerCard).get("equippedSkillCount")).isEqualTo(1);
 
-        // 店家不是玩家卡的卡主 → 40302；玩家也不是 NPC 卡的卡主 → 40302
+        // 玩家卡：直接授予被拒 40309（没有获得渠道就不能落行）
+        assertError(grantTalent(player, playerCard, talentId),
+                HttpStatus.FORBIDDEN, ErrorCode.ABILITY_NOT_OBTAINED);
+        assertError(grantSkill(player, playerCard, skillId),
+                HttpStatus.FORBIDDEN, ErrorCode.ABILITY_NOT_OBTAINED);
+        assertThat(abilities(player, playerCard).get("talents")).as("被拒后卡上不应有天赋行")
+                .isEqualTo(List.of());
+
+        // 卡主归属判定不变：店家读玩家卡 / 玩家读 NPC 卡 → 40302
         assertError(get("/api/characters/" + playerCard + "/abilities", shop),
                 HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
         assertError(get("/api/characters/" + npcCard + "/abilities", player),

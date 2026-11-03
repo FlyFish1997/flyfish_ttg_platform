@@ -8,6 +8,7 @@ import com.flyfish.prd.ability.ProfessionAbilityRepository;
 import com.flyfish.prd.ability.RaceAbilityEntity;
 import com.flyfish.prd.ability.RaceAbilityRepository;
 import com.flyfish.prd.character.CharacterEntity;
+import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
@@ -139,7 +140,30 @@ public class CharacterAbilityService {
     // ---------- 天赋 ----------
 
     /**
-     * 授予天赋（卡主，§37.3）。
+     * **对外端点入口**：授予天赋（卡主，§37.3 + 接口契约 §68.5 末段 / 业务规则 §26 R8）。
+     *
+     * 与 {@link #grantTalent} 的差别只有一条：**先判获得渠道**——
+     * 玩家卡的能力只能通过「商城购买 → 我的待授予 → 授予」拿到（业务规则 §26 R8），
+     * 直接调本端点 → `40309`；店家给自己的 **NPC 卡**配能力（以及管理员）不受此限。
+     *
+     * 为什么把这条判定放在「端点入口」而不是 {@link #grantTalent} 里：待授予授予到卡走的是同一个
+     * 落行实现，它**必须**能绕过这道判定（那条路径已经付过钱了）。把两者合成一个方法会让
+     * 「谁是可信调用方」藏进一个布尔参数里，比两个命名明确的方法更难审计。
+     */
+    @Transactional
+    public CharacterAbilityDtos.CharacterTalentView grantTalentByCardOwner(
+            String characterId, String userId, boolean admin,
+            CharacterAbilityDtos.GrantTalentRequest request) {
+        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
+        assertObtainable(character, admin);
+        return grantTalent(characterId, userId, request);
+    }
+
+    /**
+     * 授予天赋（**受信内部入口**，§37.3）。
+     *
+     * 调用方只有两个：{@link #grantTalentByCardOwner}（已判过获得渠道）与
+     * {@code AbilityGrantService}（待授予凭据，已付费）。**不要**直接把它挂到控制器上。
      *
      * 校验顺序：`talentId` 缺失 → `40000`；定义不存在 → `40422`；定义非启用 → `40000`；
      * **组闸 → `40308`**（接口契约 §68.5 / 业务规则 §26 R3：店家建的天赋只能授予同组玩家的卡）；
@@ -203,8 +227,22 @@ public class CharacterAbilityService {
     // ---------- 技能 ----------
 
     /**
-     * 授予技能（卡主）：规则同授予天赋（含 **组闸 → `40308`**，接口契约 §68.5），
-     * 新行 `source_type = MANUAL`、`UNEQUIPPED`。
+     * **对外端点入口**：授予技能（卡主）。获得渠道判定同
+     * {@link #grantTalentByCardOwner}（玩家卡 → `40309`；NPC 卡 / 管理员放行）。
+     */
+    @Transactional
+    public CharacterAbilityDtos.CharacterSkillView grantSkillByCardOwner(
+            String characterId, String userId, boolean admin,
+            CharacterAbilityDtos.GrantSkillRequest request) {
+        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
+        assertObtainable(character, admin);
+        return grantSkill(characterId, userId, request);
+    }
+
+    /**
+     * 授予技能（**受信内部入口**）：规则同授予天赋（含 **组闸 → `40308`**，接口契约 §68.5），
+     * 新行 `source_type = MANUAL`、`UNEQUIPPED`。调用方只有 `grantSkillByCardOwner` 与
+     * `AbilityGrantService`（待授予凭据），**不要**直接挂到控制器上。
      */
     @Transactional
     public CharacterAbilityDtos.CharacterSkillView grantSkill(
@@ -557,5 +595,27 @@ public class CharacterAbilityService {
 
     /** 目标集合里的一项：来源类型 + 来源 id + 能力定义 id。 */
     private record SourceRef(String sourceType, String sourceId, String abilityId) {
+    }
+
+    /**
+     * **获得渠道判定**（业务规则 §26 R8 / 接口契约 §68.5 末段）：玩家卡的能力只能买来。
+     *
+     * 放行条件（任一）：
+     * 1. 调用者是管理员；
+     * 2. 目标卡是 **NPC 卡**——NPC 是店家的运营工具，店家给自家 NPC 配能力不涉及玩家资产，
+     *    沿批次 30 的既有工作流（角色卡面板「授予」）继续可用。
+     *
+     * 其余（玩家卡）→ {@link ErrorCode#ABILITY_NOT_OBTAINED}。玩家要拿能力走
+     * 「技能天赋商城购买 → 我的待授予 → 授予到卡」，那条路径已付费，走的是
+     * {@link #grantTalent} / {@link #grantSkill} 这两个受信入口，不经过本判定。
+     */
+    private static void assertObtainable(CharacterEntity character, boolean admin) {
+        if (admin) {
+            return;
+        }
+        if (CharacterKinds.NPC.equals(character.getCharacterKind())) {
+            return;
+        }
+        throw new BizException(ErrorCode.ABILITY_NOT_OBTAINED);
     }
 }

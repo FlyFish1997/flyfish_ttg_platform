@@ -446,7 +446,9 @@ class CharacterStateFlowTest extends AbstractApiTest {
         setPoints(caster, 10, 0);
         String skillId = createSkill(admin, "权限战役技能", "ACTIVE", null, null, 1,
                 List.of(effect("STRENGTH", 1))).get("skillId").toString();
-        String skillRowId = grantAndEquip(player, caster, skillId);
+        // 夹具用**直接落库**而不是「玩家自己授予」：业务规则 §26 R8 起，玩家卡的能力只能从商城购买获得，
+        // 这条用例验的是**施放权限**、不是获得渠道，所以照实际语义造「已经拥有」的前置状态。
+        String skillRowId = equipSkillRaw(caster, skillId);
 
         // 卡主（玩家）→ 200
         assertThat(ok(campaignCast(player, world.campaignId(), casterCc, skillRowId, targetCc),

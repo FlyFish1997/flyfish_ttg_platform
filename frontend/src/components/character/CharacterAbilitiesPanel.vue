@@ -51,6 +51,14 @@ const props = defineProps<{
   /** 卡名（只用于面板说明文字，可缺省）。 */
   characterName?: string
   /**
+   * 卡类别（字典 `CHARACTER_KIND`）：`'NPC'` / `'PLAYER'`，缺省按 `'NPC'` 处理。
+   *
+   * 业务规则 §26 R8 / 接口契约 §68.5 末段：「授予天赋 / 授予技能」两个端点是**店家内部渠道**，
+   * 只对 NPC 卡开放；玩家卡的能力必须在「技能天赋商城」购买后从「我的待授予」授予。
+   * 所以玩家卡上**不渲染**这两个授予控件（渲染出来就是必然 40309 的死按钮），改显示一句引导。
+   */
+  characterKind?: string
+  /**
    * 批次 34（§41.6）：从**战役角色卡页**进入时固定该战役（不传 = 自动发现该角色所在的未结束战役）。
    * 固定时施放目标候选只取这个战役的在用角色卡。
    */
@@ -211,6 +219,11 @@ const slotLimit = computed(() => data.value?.skillSlotLimit ?? 3)
 const equippedCount = computed(() => data.value?.equippedSkillCount ?? 0)
 /** 到达装配上限：装配按钮禁用 + 提示（再装配服务端回 `40933`）。 */
 const slotFull = computed(() => equippedCount.value >= slotLimit.value)
+/**
+ * 能否在本面板**直接授予**（业务规则 §26 R8）：只有 NPC 卡可以。
+ * 玩家卡不渲染授予控件——渲染出来只会 40309（`ABILITY_NOT_OBTAINED`）。
+ */
+const canDirectGrant = computed(() => (props.characterKind ?? 'NPC') !== 'PLAYER')
 
 async function load(): Promise<void> {
   loading.value = true
@@ -541,7 +554,7 @@ onMounted(() => {
     <!-- ================= 天赋 ================= -->
     <div class="section-head">
       <span class="section-title">天赋（{{ talents.length }}）</span>
-      <div class="grant-row">
+      <div v-if="canDirectGrant" class="grant-row">
         <el-select
           v-model="talentGrantId"
           filterable
@@ -561,6 +574,9 @@ onMounted(() => {
           授予天赋
         </el-button>
       </div>
+      <el-text v-else size="small" type="info" data-testid="ability-grant-via-shop-hint">
+        玩家卡的能力通过「技能天赋商城」购买后，在商城的「我的待授予」里授予到这张卡（业务规则 §26 R8）。
+      </el-text>
     </div>
 
     <el-table v-loading="loading" :data="talents" border data-testid="talent-table">
@@ -624,7 +640,7 @@ onMounted(() => {
     <!-- ================= 技能 ================= -->
     <div class="section-head skill-head">
       <span class="section-title">技能（{{ skills.length }}）</span>
-      <div class="grant-row">
+      <div v-if="canDirectGrant" class="grant-row">
         <el-select
           v-model="skillGrantId"
           filterable

@@ -8734,7 +8734,7 @@ await check(
 
 // ---------- 第 56 条（§37.6）：玩家侧 —— 授予技能 / 装配 / 拆下 + 店家越权 403/40302 ----------
 await check(
-  '批次30：玩家「我的角色卡」面板授予技能 → 装配 → 拆下；店家调该玩家卡能力端点 403/40302（§37.3 / §37.6 / D44-b）',
+  '批次30 + 69：玩家「我的角色卡」面板不再提供「授予技能」（改引导去商城，直调 403/40309）；店家调该玩家卡能力端点 403/40302（§37.3 / §37.6 / 业务规则 §26 R8）',
   async () => {
     const before = pageErrors.length
     const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
@@ -8762,7 +8762,9 @@ await check(
       )
       const playerCardId = cardCreate.body.data.characterId
 
-      // ---------- ② 「我的角色卡」行内入口 → 面板 → 授予技能 → 装配 → 拆下 ----------
+      // ---------- ② 「我的角色卡」行内入口 → 面板：**没有**授予控件，只有商城引导 ----------
+      // 业务规则 §26 R8：玩家卡的能力必须先在商城购买，再从「我的待授予」授予。
+      // 面板上不渲染授予控件（渲染出来就是必然 40309 的死按钮）。
       await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
       const playerCardRow = playerPage.locator('.el-table__row').filter({ hasText: B30_PLAYER_CARD }).first()
       await playerCardRow.waitFor({ state: 'visible', timeout: 15000 })
@@ -8772,37 +8774,29 @@ await check(
       const playerPanel = playerAbilitiesDialog.locator('[data-testid="ability-panel"]')
       await playerPanel.waitFor({ state: 'visible', timeout: 15000 })
 
-      await b27ReadSelectOptions(
-        playerPage,
-        playerPanel.locator('[data-testid="skill-grant-select"]'),
-        (texts) => texts.some((t) => t.includes(B30_PLAYER_SKILL))
+      must(
+        (await playerPanel.locator('[data-testid="skill-grant-select"]').count()) === 0,
+        '玩家卡面板不应出现「授予技能」下拉（业务规则 §26 R8：玩家卡只能从商城购买后授予）'
       )
-      await pickSelectByText(playerPage, playerPanel.locator('[data-testid="skill-grant-select"]'), B30_PLAYER_SKILL)
-      await playerPanel.locator('[data-testid="skill-grant-button"]').click()
-      await waitForRowText(playerPanel, B30_PLAYER_SKILL)
-      const playerSkillRow = b30Row(playerPanel, 'skill-table', B30_PLAYER_SKILL)
-      const grantedStatus = await b27WaitRowCellText(
-        playerPage,
-        playerSkillRow.locator('[data-testid="skill-row-status"]'),
-        '已拆下'
+      must(
+        (await playerPanel.locator('[data-testid="talent-grant-select"]').count()) === 0,
+        '玩家卡面板不应出现「授予天赋」下拉（同上）'
       )
-      must(grantedStatus === '已拆下', `玩家授予的技能默认应是「已拆下」：实际「${grantedStatus}」`)
+      must(
+        await playerPanel.locator('[data-testid="ability-grant-via-shop-hint"]').isVisible(),
+        '玩家卡面板应显示「去技能天赋商城购买后授予」的引导文案'
+      )
 
-      await playerSkillRow.locator('[data-testid="skill-equip"]').click()
-      const equippedStatus = await b27WaitRowCellText(
-        playerPage,
-        playerSkillRow.locator('[data-testid="skill-row-status"]'),
-        '已装配'
+      // 直调端点也必须被拒：403 / 40309（没有获得渠道就不能落行）
+      const playerSelfGrant = await apiProbe(playerPage, `/api/characters/${playerCardId}/skills`, 'POST', {
+        skillId: playerSkillId
+      })
+      must(
+        playerSelfGrant.status === 403 && playerSelfGrant.body?.code === 40309,
+        `玩家直接给自己卡授予未购买技能应被拒 403/40309：实际 ${playerSelfGrant.status}/${JSON.stringify(
+          playerSelfGrant.body
+        )}`
       )
-      must(equippedStatus === '已装配', `玩家装配技能后状态应是「已装配」：实际「${equippedStatus}」`)
-
-      await playerSkillRow.locator('[data-testid="skill-unequip"]').click()
-      const unequippedStatus = await b27WaitRowCellText(
-        playerPage,
-        playerSkillRow.locator('[data-testid="skill-row-status"]'),
-        '已拆下'
-      )
-      must(unequippedStatus === '已拆下', `玩家拆下技能后状态应是「已拆下」：实际「${unequippedStatus}」`)
 
       // ---------- ③ 负控：店家（非卡主）调该玩家卡的 abilities 端点 → 403 / 40302 ----------
       await ensureShopSession()

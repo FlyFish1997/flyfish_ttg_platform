@@ -1197,6 +1197,7 @@ onMounted(() => {
           v-if="abilitiesVisible"
           :character-id="abilitiesRow?.characterId ?? ''"
           :character-name="abilitiesRow?.characterName ?? ''"
+          character-kind="PLAYER"
           @changed="reloadEffectiveAttrs"
         />
       </div>

@@ -2,6 +2,7 @@ package com.flyfish.prd.characterability;
 
 import com.flyfish.prd.common.ApiResponse;
 import com.flyfish.prd.security.CurrentUser;
+import com.flyfish.prd.security.Roles;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -77,13 +78,18 @@ public class CharacterAbilityController {
         return ApiResponse.ok(characterAbilityService.refresh(characterId, CurrentUser.id()));
     }
 
-    /** 授予天赋 `{talentId}`：定义须启用；已拥有（含失效）→ `40934`。 */
+    /**
+     * 授予天赋 `{talentId}`（**店家内部渠道**，业务规则 §26 R8）。
+     *
+     * 定义须启用；已拥有（含失效）→ `40934`；**玩家卡直接调用 → `40309`**
+     * （玩家卡的能力必须先在「技能天赋商城」购买、再从「我的待授予」授予）。
+     */
     @PostMapping("/{characterId}/talents")
     public ApiResponse<CharacterAbilityDtos.CharacterTalentView> grantTalent(
             @PathVariable String characterId,
             @RequestBody CharacterAbilityDtos.GrantTalentRequest request) {
-        return ApiResponse.ok(characterAbilityService.grantTalent(
-                characterId, CurrentUser.id(), request));
+        return ApiResponse.ok(characterAbilityService.grantTalentByCardOwner(
+                characterId, CurrentUser.id(), isAdmin(), request));
     }
 
     /** 禁用天赋（幂等）：行 → 失效；行不存在 / 不属于该卡 → `40424`。 */
@@ -104,13 +110,17 @@ public class CharacterAbilityController {
                 characterId, CurrentUser.id(), characterTalentId));
     }
 
-    /** 授予技能 `{skillId}`：定义须启用；已拥有（含已拆下）→ `40934`；新行未装配。 */
+    /**
+     * 授予技能 `{skillId}`（**店家内部渠道**，业务规则 §26 R8）。
+     *
+     * 定义须启用；已拥有（含已拆下）→ `40934`；**玩家卡直接调用 → `40309`**；新行未装配。
+     */
     @PostMapping("/{characterId}/skills")
     public ApiResponse<CharacterAbilityDtos.CharacterSkillView> grantSkill(
             @PathVariable String characterId,
             @RequestBody CharacterAbilityDtos.GrantSkillRequest request) {
-        return ApiResponse.ok(characterAbilityService.grantSkill(
-                characterId, CurrentUser.id(), request));
+        return ApiResponse.ok(characterAbilityService.grantSkillByCardOwner(
+                characterId, CurrentUser.id(), isAdmin(), request));
     }
 
     /** 装配技能（幂等）：定义须启用；超职业 `skill_slot_limit` → `40933`。 */
@@ -143,5 +153,10 @@ public class CharacterAbilityController {
             @PathVariable String characterSkillId) {
         return ApiResponse.ok(skillCastService.cast(
                 characterId, characterSkillId, CurrentUser.id()));
+    }
+
+    /** 是否管理员（业务规则 §26 R8 的内部渠道之一）。裸字符串 `"ADMIN"`，与既有控制器同一写法。 */
+    private static boolean isAdmin() {
+        return Roles.ADMIN.equals(CurrentUser.type());
     }
 }
