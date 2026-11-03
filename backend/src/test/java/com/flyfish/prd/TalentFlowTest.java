@@ -19,10 +19,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 天赋定义接口的端到端测试（契约 §36.3 / §36.4，批次 29）。
  *
  * 判据主线：
- * - **A1** 管理员建 / 改 / 启停天赋：200；视图 10 字段；`effects` 写 `T_ATTR_VALUE`
- *   （`owner_type = TALENT`）且 PUT 整体替换；
- * - **A2** 列表默认只出启用、管理员可查停用；非管理员传 `status=DISABLED` → `40300`；
- * - **A3** 写接口只有管理员（店家 / 玩家 → `40300`，且 403 后无副作用）；
+ * - **A1** 管理员建 / 改 / 启停天赋：200；视图字段（§68.2 起 **14 项**）；`effects` 写
+ *   `T_ATTR_VALUE`（`owner_type = TALENT`）且 PUT 整体替换；
+ * - **A2** 列表默认只出启用、店家 / 管理员可查停用（玩家仍 `40300`）；
+ * - **A3** 写入口是 `SHOP_OR_ADMIN` + 归属：玩家 `40300`，店家只能写自己创建的（别人的 → `40302`）；
+ *   归属与字段校验的判序、以及 `creator_id = null` 历史行只归管理员，见
+ *   {@link AbilityOwnershipFlowTest}（那里是与技能合并后的完整矩阵）；
  * - **A4** 未知 talentId：按 id 定位的 4 个端点都是 `40422`；
  * - **A5** 字段校验（名称 / 文本上限 / 类型 / 等级 / effects 全部 `40000`）；
  * - **A6** **等级上限取类型字典项的 `num_value`**（应用层校验第 51 条；`num_value` null = 不限）；
@@ -57,12 +59,14 @@ class TalentFlowTest extends AbstractApiTest {
         assertThat(created.get("status")).as("新建恒启用").isEqualTo("ENABLED");
         assertThat(created.get("createdAt")).isNotNull();
         assertThat(created.get("updatedAt")).isNotNull();
-        // 视图字段形状是契约的一部分（§36.3 的 TalentView 10 项 + `firstStrike` + 图标两项，
-        // 多一个少一个都算漂移；图标两项见默认素材通用规则 §25 R4）
+        // 视图字段形状是契约的一部分（§36.3 的 TalentView 10 项 + `firstStrike` + 图标两项
+        // + §68.2 的 `creatorId`，共 14 项，多一个少一个都算漂移）
         assertThat(created.keySet()).containsExactlyInAnyOrder(
-                "talentId", "talentName", "talentDesc", "talentType", "talentLevel",
+                "talentId", "creatorId", "talentName", "talentDesc", "talentType", "talentLevel",
                 "effectDesc", "effects", "iconUrl", "iconIsDefault", "status", "createdAt",
                 "updatedAt", "firstStrike");
+        assertThat(created.get("creatorId")).as("管理员建天赋时创建者归属 = 管理员自身")
+                .isEqualTo(userIdOf(admin));
         assertThat(effectsOf(created)).containsExactly(Map.of("attrCode", "STRENGTH", "numValue", 1));
 
         // 详情：登录即可读，带 effects（读侧不是另一套形状）
@@ -130,10 +134,14 @@ class TalentFlowTest extends AbstractApiTest {
         assertThat(talentIds(get("/api/talents", shop))).contains(enabledId).doesNotContain(disabledId);
         assertThat(talentIds(get("/api/talents", admin))).contains(enabledId).doesNotContain(disabledId);
 
-        // 管理员显式查停用项；非管理员查停用项 → 40300（契约 §36.3：管理员专属）
+        // 店家显式查停用项（§68.3 由「仅管理员」放宽到 SHOP_OR_ADMIN）；
+        // 玩家查停用项仍 → 40300
         assertThat(talentIds(get("/api/talents?status=DISABLED", admin)))
                 .contains(disabledId).doesNotContain(enabledId);
-        assertError(get("/api/talents?status=DISABLED", shop),
+        assertThat(talentIds(get("/api/talents?status=DISABLED", shop)))
+                .as("店家也能查停用项（§68.3 放宽）").contains(disabledId);
+        String player = createUserAndLogin("it_tal_list_ply_" + suffix, Roles.PLAYER);
+        assertError(get("/api/talents?status=DISABLED", player),
                 HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
 
         // 显式 status=ENABLED 对非管理员是合法的（不是"带 status 就拒"）
@@ -148,29 +156,44 @@ class TalentFlowTest extends AbstractApiTest {
         assertThat(talentIds(get("/api/talents", shop))).contains(disabledId);
     }
 
-    // ==================== A3：非管理员不能写 ====================
+    // ==================== A3：谁能写 ====================
 
-    /** 写接口只有管理员：店家 / 玩家在 4 个写端点上都是 `40300`，且 403 之后没有副作用。 */
+    /**
+     * 写入口是 `SHOP_OR_ADMIN` + **归属**（接口契约 §68.3 / 业务规则契约 §26 R1）：
+     *
+     * - **玩家**在 4 个写端点上都是 `40300`（角色闸在控制器），且 403 之后没有副作用；
+     * - **店家**能建自己的；改别人创建的定义（这里是管理员建的那个）→ `40302`。
+     */
     @Test
-    void shopAndPlayerCannotWriteTalents() {
+    void playerCannotWriteAndShopOnlyWritesOwnTalents() {
         String admin = adminToken();
-        String talentId = createTalent(admin, talentBody("非管理员目标天赋-" + suffix))
+        String talentId = createTalent(admin, talentBody("归属目标天赋-" + suffix))
                 .get("talentId").toString();
         String shop = createShopAndLogin("it_tal_shop_" + suffix);
         String player = createUserAndLogin("it_tal_ply_" + suffix, Roles.PLAYER);
 
-        for (String token : List.of(shop, player)) {
-            assertForbidden(post("/api/talents", talentBody("非管理员想建-" + suffix), token));
-            assertForbidden(put("/api/talents/" + talentId,
-                    talentBody("非管理员想改-" + suffix), token));
-            assertForbidden(post("/api/talents/" + talentId + "/enable", null, token));
-            assertForbidden(post("/api/talents/" + talentId + "/disable", null, token));
-        }
+        // 玩家：角色闸挡在控制器 → 40300
+        assertForbidden(post("/api/talents", talentBody("玩家想建-" + suffix), player));
+        assertForbidden(put("/api/talents/" + talentId,
+                talentBody("玩家想改-" + suffix), player));
+        assertForbidden(post("/api/talents/" + talentId + "/enable", null, player));
+        assertForbidden(post("/api/talents/" + talentId + "/disable", null, player));
 
-        // 403 之后没有副作用：名字没被改、状态没被停
+        // 店家：能建，但改不了管理员创建的 → 40302
+        assertThat(post("/api/talents", talentBody("店家自建-" + suffix), shop).getStatusCode())
+                .as("店家能建自己的天赋").isEqualTo(HttpStatus.OK);
+        assertError(put("/api/talents/" + talentId,
+                        talentBody("店家想改管理员的-" + suffix), shop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertError(post("/api/talents/" + talentId + "/enable", null, shop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertError(post("/api/talents/" + talentId + "/disable", null, shop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+
+        // 403 / 40302 之后没有副作用：名字没被改、状态没被停
         assertThat(jdbc.queryForObject(
                 "select talent_name from public.t_talent where talent_id = ?", String.class, talentId))
-                .isEqualTo("非管理员目标天赋-" + suffix);
+                .isEqualTo("归属目标天赋-" + suffix);
         assertThat(data(get("/api/talents/" + talentId, admin)).get("status")).isEqualTo("ENABLED");
     }
 
@@ -375,6 +398,11 @@ class TalentFlowTest extends AbstractApiTest {
 
     private String adminToken() {
         return createUserAndLogin("it_tal_admin_" + suffix, Roles.ADMIN);
+    }
+
+    /** 令牌对应用户的 `userId`（归属断言的比对基准，§68.2 的 `creatorId`）。 */
+    private String userIdOf(String token) {
+        return data(get("/api/users/me", token)).get("userId").toString();
     }
 
     /** 建天赋的最小合法请求体：类型 GENERAL（上限 5）、等级 1。 */

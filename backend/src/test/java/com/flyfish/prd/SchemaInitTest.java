@@ -449,15 +449,25 @@ class SchemaInitTest {
                 "物品使用（战斗外）", "技能施放（战斗外）", "AI 决策处置");
 
         // 批次 25（D41，契约 §32.2）：交易三组字典——类型 3 / 状态 3 / 明细方向 2
+        // 契约 §68.2（技能 / 天赋可上架商城）：TRADE_TYPE 追加「购买技能」「购买天赋」两条 → 3 + 2 = 5
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'TRADE_TYPE' order by sort_no",
-                String.class)).containsExactly("购买", "出售", "玩家间交易");
+                String.class)).containsExactly("购买", "出售", "玩家间交易", "购买技能", "购买天赋");
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'TRADE_STATUS' order by sort_no",
                 String.class)).containsExactly("待确认", "已完成", "已拒绝");
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'TRADE_DIRECTION' order by sort_no",
                 String.class)).containsExactly("收到", "给出");
+
+        // 契约 §68.2（技能 / 天赋商城）：待授予状态两态；只是码值，num_value 必须为空
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item where dict_type = 'ABILITY_GRANT_STATUS' order by sort_no",
+                String.class)).containsExactly("待授予", "已授予");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_dict_item "
+                        + "where dict_type = 'ABILITY_GRANT_STATUS' and num_value is null",
+                Integer.class)).as("待授予状态只是码值，num_value 必须为空").isEqualTo(2);
 
         // 批次 29（D44-a，契约 §36.2）：天赋 / 技能类型 + 消耗点数类型 + 自带能力类型（10 条新码值）。
         // 类型项的 num_value 就是该类型允许的最高等级（应用层校验第 51 条），所以这里连数值一起钉住；
@@ -548,7 +558,7 @@ class SchemaInitTest {
                         + " 'BATTLE_PARTICIPANT_STATUS', 'CHARACTER_STATE_STATUS', 'WORLDVIEW_STATUS',"
                         + " 'CHARACTER_SHARE_STATUS',"
                         + " 'AI_DECISION_STATUS', 'AI_ACTION_TYPE', 'AI_REVIEW_SCOPE', 'AI_NARRATIVE_STATUS',"
-                        + " 'HAND_HOLD_MODE', 'CAMPAIGN_ACTION_TYPE')",
+                        + " 'HAND_HOLD_MODE', 'CAMPAIGN_ACTION_TYPE', 'ABILITY_GRANT_STATUS')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
@@ -571,7 +581,9 @@ class SchemaInitTest {
         // 批次 49（契约 §54.2）：BATTLE_ACTION_TYPE 追加 SAY 1 个码值 → 170 + 1 = 171（类型数仍 53）
     // 批次 50（契约 §55.3）：BATTLE_ACTION_TYPE 追加 END_TURN 1 个码值 → 171 + 1 = 172（类型数仍 53）
     // 批次 52（契约 §57.2）：新增字典 CAMPAIGN_ACTION_TYPE 7 个码值 → 172 + 7 = 179（类型数 53 → 54）
-    assertThat(n).isEqualTo(179);
+    // 契约 §68.2（技能 / 天赋归属与商城）：TRADE_TYPE 加 SKILL_BUY / TALENT_BUY 2 个码值 +
+    //          新字典 ABILITY_GRANT_STATUS 2（PENDING / GRANTED）→ 179 + 4 = 183（类型数 54 → 55）
+    assertThat(n).isEqualTo(183);
     }
 
     /**
@@ -1485,7 +1497,10 @@ class SchemaInitTest {
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_TALENT", "天赋（角色身上的天赋定义；天赋不可拆装）", List.of(
-                        "天赋ID", "天赋名", "天赋描述",
+                        "天赋ID",
+                        // 契约 §68.2（技能 / 天赋归属）：创建者归属列（列顺序插在 talent_id 之后）
+                        "创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史天赋，只有管理员能维护；店家只能维护自己创建的天赋）",
+                        "天赋名", "天赋描述",
                         // 批次 29（D44-a，契约 §36.2）：类型 + 等级；上限不在表上，在类型字典项的 num_value
                         "天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）",
                         "天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）",
@@ -1498,7 +1513,10 @@ class SchemaInitTest {
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_SKILL", "技能（角色身上的技能定义；技能可拆装）", List.of(
-                        "技能ID", "技能名", "技能描述",
+                        "技能ID",
+                        // 契约 §68.2（技能 / 天赋归属）：创建者归属列（列顺序插在 skill_id 之后）
+                        "创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史技能，只有管理员能维护；店家只能维护自己创建的技能）",
+                        "技能名", "技能描述",
                         // 批次 29（D44-a，契约 §36.2）：类型 / 等级 / 消耗两字段
                         "技能类型码值（取字典 SKILL_TYPE；该类型项的 num_value 就是此类型允许的最高等级）",
                         "技能等级（1 起；上限取类型字典项的 num_value，为空表示不限）",
@@ -1564,6 +1582,42 @@ class SchemaInitTest {
                         "记录ID",
                         "地图格类型（取字典 MAP_CELL_TYPE 的码值：FLOOR / WALL / OBSTACLE / WATER / RUINS）",
                         "进入该类型格子的默认体力消耗（0~99；新建地图写格子时用它填 move_cost）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                // 契约 §68.2（技能 / 天赋提级 + 归属 + 组闸 + 商城）：三张新表
+                new ExpectedTable("T_SKILL_PRICE",
+                        "技能价格表（技能 × 货币物品 → 单价；店家只能维护自己名下技能与自己的价；商城取本组最低价；D91）",
+                        List.of(
+                        "价格行ID",
+                        "店家（存用户表的 user_id，必须是 SHOP 账号；管理员定价时为管理员账号 = 平台直售、对所有组可见）",
+                        "技能ID（T_SKILL）",
+                        "货币物品ID（T_ITEM，is_currency = 1）",
+                        "单价（正整数，单位 = 该货币物品的数量）",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 下架，行保留不物理删除）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_TALENT_PRICE",
+                        "天赋价格表（天赋 × 货币物品 → 单价；店家只能维护自己名下天赋与自己的价；商城取本组最低价；D91）",
+                        List.of(
+                        "价格行ID",
+                        "店家（存用户表的 user_id，必须是 SHOP 账号；管理员定价时为管理员账号 = 平台直售、对所有组可见）",
+                        "天赋ID（T_TALENT）",
+                        "货币物品ID（T_ITEM，is_currency = 1）",
+                        "单价（正整数，单位 = 该货币物品的数量）",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 下架，行保留不物理删除）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_ABILITY_GRANT",
+                        "待授予清单（玩家在商城买到的技能 / 天赋先入这里，再由玩家自己授予自己的角色卡；D91）",
+                        List.of(
+                        "待授予行ID",
+                        "所属玩家（存用户表的 user_id；只有本人能看到与使用）",
+                        "能力类型：技能 / 天赋（取字典 ABILITY_TYPE）",
+                        "能力定义ID（按 ability_type 指向 T_SKILL.skill_id 或 T_TALENT.talent_id）",
+                        "来源交易ID（T_TRADE；为空 = 非购买来源）",
+                        "状态：待授予 / 已授予（取字典 ABILITY_GRANT_STATUS；行保留不物理删除）",
+                        "授予到的角色卡ID（T_CHARACTER；为空 = 尚未授予）",
+                        "授予时间（为空 = 尚未授予）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
 
@@ -2519,7 +2573,10 @@ class SchemaInitTest {
                 "明细ID",
                 "交易ID（T_TRADE）",
                 "方向（相对发起人）：收到 / 给出（取字典 TRADE_DIRECTION）",
-                "物品ID（T_ITEM；可以是货币物品）",
+                "物品ID（T_ITEM；可以是货币物品；技能 / 天赋买卖时为空）",
+                // 契约 §68.2（技能 / 天赋可上架商城）：两列插在 item_id 之后、quantity 之前
+                "能力类型：技能 / 天赋（取字典 ABILITY_TYPE；物品交易时为空；D91）",
+                "能力定义ID（按 ability_type 指向 T_SKILL.skill_id 或 T_TALENT.talent_id；物品交易时为空；D91）",
                 "数量（正整数）",
                 "创建时间", "最后修改时间",
                 "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
@@ -2805,16 +2862,22 @@ class SchemaInitTest {
      * （表仍 **55**；字典 179 不变；接口数不变——技能那 6 个端点只加字段不加端点）。
      * `T_TALENT.icon_url` / `T_ITEM.icon_url` 各 1 列（天赋图标 / 物品图标，默认素材通用规则 §25 R2 / R3）
      * → 707 + 2 = **709**（表仍 **55**；字典 179 不变；接口数不变——天赋 / 物品的定义端点只加字段不加端点）。
+     *
+     * 契约 §68.2（技能 / 天赋提级 + 归属 + 组闸 + 商城）：
+     * `T_SKILL.creator_id` / `T_TALENT.creator_id` 各 1 列（写权归属）→ 709 + 2 = 711；
+     * 新表 `T_SKILL_PRICE` 11 列 + `T_TALENT_PRICE` 11 列 + `T_ABILITY_GRANT` 13 列
+     * → 711 + 35 = 746；`T_TRADE_DETAIL.ability_type` / `ability_id` 各 1 列 → 746 + 2 = **748**；
+     * 表 **55 → 58**；字典 179 → **183**；接口 224 → **236**。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(55);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(58);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(709);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(748);
     }
 
     /**

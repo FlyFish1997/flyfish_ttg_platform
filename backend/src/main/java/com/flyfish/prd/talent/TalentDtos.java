@@ -69,7 +69,12 @@ public final class TalentDtos {
      * 天赋定义视图：字段顺序与契约 §36.3 的 `TalentView` 一致（10 项，`effects` 在其间）；
      * 批次 47（契约 §52.5）加 `firstStrike`（按列顺序落在 `effects` 与 `status` 之间），共 11 项；
      * 加 `iconUrl` + `iconIsDefault` 两项（落在 `effects` 之后、`firstStrike` 之前，接口形状见
-     * `docs/接口契约.md` 的天赋定义端点），共 **13 项**。
+     * `docs/接口契约.md` 的天赋定义端点），共 13 项。
+     *
+     * 接口契约 §68.2 加 `creatorId`，按列顺序**插在 `talentId` 之后**，共 **14 项**
+     * （与 `ItemView` 的 `creatorId` 同一位置口径）。它是**可空**的：`null` = 归属列引入之前
+     * 的历史天赋 / 平台官方内容，只有管理员能维护；前端据此决定是否显示「编辑 / 停用 / 启用」，
+     * 判定口径是 `isAdmin || talent.creatorId === 当前用户 userId`（接口契约 §68.3 / 业务规则契约 §26 R1）。
      *
      * `iconUrl` 是**生效值**（默认素材通用规则 §25 R4：**永不为 null**），`iconIsDefault` 说它是不是默认图。
      * 逐字保留"生效值"这个措辞：它不是 `T_TALENT.icon_url` 的直读——库里为 `null` / 空串时，
@@ -78,6 +83,8 @@ public final class TalentDtos {
      */
     public record TalentView(
             String talentId,
+            /** 创建者（存 `T_TALENT.creator_id`）；`null` = 历史天赋 / 平台官方内容，只有管理员能维护。 */
+            String creatorId,
             String talentName,
             String talentDesc,
             String talentType,
@@ -95,7 +102,8 @@ public final class TalentDtos {
 
         static TalentView of(TalentEntity talent, List<EffectView> effects) {
             return new TalentView(
-                    talent.getTalentId(), talent.getTalentName(), talent.getTalentDesc(),
+                    talent.getTalentId(), talent.getCreatorId(),
+                    talent.getTalentName(), talent.getTalentDesc(),
                     talent.getTalentType(), talent.getTalentLevel(), talent.getEffectDesc(), effects,
                     // 生效值 + 是否默认（§25 R3 / R4）。**解析只走 DefaultAssets**，
                     // 不在这里重写"空白就补默认图"的判断——那正是 DefaultAssets 存在要消掉的东西。

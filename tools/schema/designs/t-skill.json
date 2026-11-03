@@ -5,6 +5,7 @@
   "tableDesc": "技能（角色身上的技能定义；技能可拆装）",
   "fields": [
     { "name": "skill_id", "desc": "技能ID", "type": "字符型", "length": 32 },
+    { "name": "creator_id", "desc": "创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史技能，只有管理员能维护；店家只能维护自己创建的技能）", "type": "字符型", "length": 32 },
     { "name": "skill_name", "desc": "技能名", "type": "字符型", "length": 200 },
     { "name": "skill_desc", "desc": "技能描述", "type": "字符型", "length": 2000 },
     { "name": "skill_type", "desc": "技能类型码值（取字典 SKILL_TYPE；该类型项的 num_value 就是此类型允许的最高等级）", "type": "字符型", "length": 64 },
@@ -26,6 +27,7 @@
   ],
   "pk": { "fields": ["skill_id"] },
   "indexes": [
+    { "fields": ["creator_id"] },
     { "fields": ["skill_type"] }
   ]
 }

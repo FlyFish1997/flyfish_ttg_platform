@@ -1,5 +1,6 @@
 package com.flyfish.prd.characterability;
 
+import com.flyfish.prd.ability.AbilityGroupGate;
 import com.flyfish.prd.ability.AbilityStatuses;
 import com.flyfish.prd.ability.AbilityTypes;
 import com.flyfish.prd.ability.ProfessionAbilityEntity;
@@ -73,6 +74,7 @@ public class CharacterAbilityService {
     private final RaceAbilityRepository raceAbilityRepository;
     private final ProfessionAbilityRepository professionAbilityRepository;
     private final ProfessionRepository professionRepository;
+    private final AbilityGroupGate groupGate;
 
     public CharacterAbilityService(CharacterService characterService,
                                    CharacterTalentRepository characterTalentRepository,
@@ -81,7 +83,8 @@ public class CharacterAbilityService {
                                    SkillService skillService,
                                    RaceAbilityRepository raceAbilityRepository,
                                    ProfessionAbilityRepository professionAbilityRepository,
-                                   ProfessionRepository professionRepository) {
+                                   ProfessionRepository professionRepository,
+                                   AbilityGroupGate groupGate) {
         this.characterService = characterService;
         this.characterTalentRepository = characterTalentRepository;
         this.characterSkillRepository = characterSkillRepository;
@@ -90,6 +93,7 @@ public class CharacterAbilityService {
         this.raceAbilityRepository = raceAbilityRepository;
         this.professionAbilityRepository = professionAbilityRepository;
         this.professionRepository = professionRepository;
+        this.groupGate = groupGate;
     }
 
     // ---------- 读 ----------
@@ -138,19 +142,24 @@ public class CharacterAbilityService {
      * 授予天赋（卡主，§37.3）。
      *
      * 校验顺序：`talentId` 缺失 → `40000`；定义不存在 → `40422`；定义非启用 → `40000`；
+     * **组闸 → `40308`**（接口契约 §68.5 / 业务规则 §26 R3：店家建的天赋只能授予同组玩家的卡）；
      * 这张卡已有同一天赋行（**任意状态**）→ `40934`。新行 `source_type = MANUAL`、`EFFECTIVE`。
+     *
+     * 组闸排在「已拥有」之前：越权不该因为"正好已经拥有"而变成另一个错误码。
      */
     @Transactional
     public CharacterAbilityDtos.CharacterTalentView grantTalent(
             String characterId, String userId,
             CharacterAbilityDtos.GrantTalentRequest request) {
-        characterService.requireOwnedByAnyKind(characterId, userId);
+        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
 
         String talentId = request == null ? null : request.talentId();
         if (talentId == null || talentId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "talentId 必填");
         }
         TalentDtos.TalentView definition = requireEnabledTalentDefinition(talentId);
+        // 接口契约 §68.5 / 业务规则 §26 R3：判定基准是**卡主的组**（这里卡主 = 调用者本人）
+        groupGate.assertGrantable(definition.creatorId(), character.getUserId());
         if (characterTalentRepository.existsByCharacterIdAndTalentId(characterId, talentId)) {
             // 含已失效的行：唯一索引 (character_id, talent_id) 不带状态，重新授予也是「已拥有」（§37.5）
             throw new BizException(ErrorCode.ABILITY_ALREADY_GRANTED);
@@ -193,18 +202,23 @@ public class CharacterAbilityService {
 
     // ---------- 技能 ----------
 
-    /** 授予技能（卡主）：规则同授予天赋，新行 `source_type = MANUAL`、`UNEQUIPPED`。 */
+    /**
+     * 授予技能（卡主）：规则同授予天赋（含 **组闸 → `40308`**，接口契约 §68.5），
+     * 新行 `source_type = MANUAL`、`UNEQUIPPED`。
+     */
     @Transactional
     public CharacterAbilityDtos.CharacterSkillView grantSkill(
             String characterId, String userId,
             CharacterAbilityDtos.GrantSkillRequest request) {
-        characterService.requireOwnedByAnyKind(characterId, userId);
+        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
 
         String skillId = request == null ? null : request.skillId();
         if (skillId == null || skillId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "skillId 必填");
         }
         SkillDtos.SkillView definition = requireEnabledSkillDefinition(skillId, "授予");
+        // 接口契约 §68.5 / 业务规则 §26 R3：判定基准是**卡主的组**
+        groupGate.assertGrantable(definition.creatorId(), character.getUserId());
         if (characterSkillRepository.existsByCharacterIdAndSkillId(characterId, skillId)) {
             throw new BizException(ErrorCode.ABILITY_ALREADY_GRANTED);
         }

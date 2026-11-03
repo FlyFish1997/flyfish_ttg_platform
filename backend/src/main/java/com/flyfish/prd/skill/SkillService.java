@@ -6,6 +6,9 @@ import com.flyfish.prd.dict.DictDtos;
 import com.flyfish.prd.dict.DictService;
 import com.flyfish.prd.item.AttrOwnerTypes;
 import com.flyfish.prd.item.CharAttrs;
+import com.flyfish.prd.security.Roles;
+import com.flyfish.prd.user.UserEntity;
+import com.flyfish.prd.user.UserRepository;
 import com.flyfish.prd.user.UserService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -23,13 +26,29 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 技能定义（`T_SKILL`，契约 §36）。**全局库**：管理员维护，登录用户可读。
+ * 技能定义（`T_SKILL`，契约 §36）。**全局库**：登录用户可读，写入口是店家 / 管理员。
  *
  * 与 {@link com.flyfish.prd.talent.TalentService} 是**并行的一对**（§36.3 的 6 个端点同形）：
  * 字段约束、等级上限、列表口径、启停幂等全部一样，只有表、字段名、错误码（`40423`）
  * 与两个消耗字段不同。刻意各写一份而不抽公共基类：技能多出消耗规则、将来还会分叉
  * （施放扣点是 D44-b 之后的事），现在抽出来的「共性」很快会变成要加开关的抽象
  * （与 {@code RaceService} / {@code ProfessionService} 同一条理由）。
+ *
+ * ## 归属与写权限（接口契约 §68.3 / 业务规则契约 §26 R1、R2）
+ *
+ * `T_SKILL.creator_id` 只决定**谁能维护**，不决定「谁能用」——后者看组（§26 R3 / R4，
+ * 判定在 {@link com.flyfish.prd.ability.AbilityGroupGate}）。两者不互相推导（§26 R2）。
+ *
+ * - 新建（{@link #create}）：`creator_id` = 调用者 `user_id`，由控制器从令牌取、按参数传入；
+ *   请求体里没有这一项，所以库里这一列永远来自服务端（§68.3）。
+ * - 改 / 启停（{@link #update} / {@link #enable} / {@link #disable}）的判序是
+ *   **定义不存在 `40423` → 归属 `40302` → 字段校验 `40000`**（「改别人的东西不该先报参数错」）；
+ *   管理员放行全部，店家只能动自己创建的；`creator_id` 为空的历史技能对店家一律 `40302`
+ *   （空**不是**「公共技能」，只有管理员能维护）。
+ * - 列表 / 详情的**可见范围**按组过滤（{@link #list} / {@link #detail}，§68.4）；
+ *   `?status=DISABLED` 由「仅管理员」放宽到 `SHOP_OR_ADMIN`（玩家仍 `40300`）。
+ * - **内部入口不过滤**：{@link #viewsByIds} / {@link #requireSkill} / {@link #requireEnabled}
+ *   保持原样——角色卡能力面板、自带清单、施放校验都要能回显与引用历史定义（§68.4 末条）。
  *
  * ## 字段约束（契约 §36.4，顺序本身是判据）
  *
@@ -91,19 +110,50 @@ public class SkillService {
     private final SkillRepository skillRepository;
     private final DictService dictService;
     private final JdbcTemplate jdbc;
+    private final UserService userService;
+    private final UserRepository userRepository;
 
     public SkillService(SkillRepository skillRepository, DictService dictService,
-                        JdbcTemplate jdbc) {
+                        JdbcTemplate jdbc, UserService userService,
+                        UserRepository userRepository) {
         this.skillRepository = skillRepository;
         this.dictService = dictService;
         this.jdbc = jdbc;
+        this.userService = userService;
+        this.userRepository = userRepository;
     }
 
     // ---------- 读 ----------
 
     /**
-     * 列表：**默认只出启用项**；管理员可显式查停用项（契约 §36.3）。
-     * 非管理员传 `status=DISABLED` → `40300`；每条都带 `effects`（批量读，不做 N+1）。
+     * 列表：**默认只出启用项**；店家 / 管理员可显式查停用项（接口契约 §68.3）。
+     * 玩家传 `status=DISABLED` → `40300`；可见范围见 {@link #visibleCreators}。
+     *
+     * 每条都带 `effects`（批量读，不做 N+1）。
+     */
+    @Transactional(readOnly = true)
+    public List<SkillDtos.SkillView> list(String status, String callerId, boolean admin) {
+        VisibleCreators visible = visibleCreators(callerId, admin);
+        String statusFilter = resolveListStatus(status, visible.canManage());
+        List<SkillEntity> skills = skillRepository
+                .findByStatusOrderByCreatedAtDescSkillIdAsc(statusFilter).stream()
+                .filter(skill -> visible.covers(skill.getCreatorId()))
+                .toList();
+        Map<String, List<SkillDtos.EffectView>> effects = effectsOf(
+                skills.stream().map(SkillEntity::getSkillId).toList());
+        return skills.stream()
+                .map(skill -> SkillDtos.SkillView.of(skill,
+                        effects.getOrDefault(skill.getSkillId(), List.of())))
+                .toList();
+    }
+
+    /**
+     * 不指定调用者的列表（**不过滤可见范围**，`status=DISABLED` 仍按 `admin` 判）：
+     * 只给演示种子 / 验收夹具这类「服务端自己读全量」的场景用（它们传 `admin = true`）。
+     *
+     * 保留这个重载而不是去改那些调用点：它们不在定义层的职责里，而且语义上要的正是
+     * 「管理员视角的全量」。**不要**把它当成 `list(status, null, admin)` 的简写——
+     * 那样会落进「无组调用者」那一支，把管理员与别组的定义全过滤掉。
      */
     @Transactional(readOnly = true)
     public List<SkillDtos.SkillView> list(String status, boolean admin) {
@@ -118,10 +168,29 @@ public class SkillService {
                 .toList();
     }
 
-    /** 详情（**任意状态**都可读，契约 §36.3）；不存在 → `40423`。 */
+    /**
+     * 详情（**任意状态**都可读，契约 §36.3）；不存在 → `40423`。
+     *
+     * 这个无调用者版本**不过滤可见范围**：它是定义层的内部入口（写接口回显、角色卡能力面板、
+     * 自带清单、施放校验），历史行必须能按 id 取到（接口契约 §68.4 末条）。
+     * 对外的 `GET /api/skills/{id}` 走 {@link #detail(String, String, boolean)}。
+     */
     @Transactional(readOnly = true)
     public SkillDtos.SkillView detail(String skillId) {
         return viewOf(requireSkill(skillId));
+    }
+
+    /**
+     * 对外详情：**不存在或不在可见范围内都是 `40423`**（接口契约 §68.4：不区分「不存在」与「不可见」，
+     * 沿全项目「不可见即 404」判法）。
+     */
+    @Transactional(readOnly = true)
+    public SkillDtos.SkillView detail(String skillId, String callerId, boolean admin) {
+        SkillEntity skill = requireSkill(skillId);
+        if (!visibleCreators(callerId, admin).covers(skill.getCreatorId())) {
+            throw new BizException(ErrorCode.SKILL_NOT_FOUND);
+        }
+        return viewOf(skill);
     }
 
     /**
@@ -148,29 +217,53 @@ public class SkillService {
 
     // ---------- 写 ----------
 
-    /** 建技能定义（管理员）。新建恒 `status = ENABLED`；主键由服务端生成。 */
+    /**
+     * 建技能定义（`SHOP_OR_ADMIN`）。新建恒 `status = ENABLED`；主键由服务端生成；
+     * **创建者归属 = 调用者**（接口契约 §68.3）。
+     *
+     * `creatorId` 只由控制器从令牌取（{@code CurrentUser.id()}）；请求体 `SaveSkillRequest` 里没有
+     * 这一项，所以库里这一列永远来自服务端。
+     */
     @Transactional
-    public SkillDtos.SkillView create(SkillDtos.SaveSkillRequest request) {
+    public SkillDtos.SkillView create(String creatorId, SkillDtos.SaveSkillRequest request) {
         ValidSkill valid = validate(request);
         LocalDateTime now = LocalDateTime.now();
 
-        SkillEntity skill = SkillEntity.create(UserService.newId(), now);
+        SkillEntity skill = SkillEntity.create(UserService.newId(), creatorId, now);
         apply(skill, valid);
         // 新定义从「启用」起步：停用是管理员显式动作（/disable），不是默认值
         skill.setStatus(SkillStatuses.ENABLED);
         skillRepository.save(skill);
 
         replaceEffects(skill.getSkillId(), valid.effects(), now);
-        return detail(skill.getSkillId());
+        return viewOf(skill);
     }
 
     /**
-     * 改技能定义（管理员）。**不含 status**；不存在 → `40423`。
-     * PUT 是**整体替换**（可空字段 / `effects` 不传即清空）。
+     * 不指定创建者的建定义签名：`creator_id` 落 **`null`**。
+     *
+     * 只给**服务端自己的种子 / 夹具**用（`DemoDataSeeder` 建的验收技能就是这种）：
+     * 它们建出来的是「平台官方内容」，语义上正是 `creator_id` 为空那一类——
+     * 对所有人的卡都能授予（{@code AbilityGroupGate} 对空归属放行），只有管理员能维护。
+     * **对外端点一律走 {@link #create(String, SkillDtos.SaveSkillRequest)}**，
+     * 那里 `creator_id` 来自令牌；不要拿这个重载当"服务端代建"的入口。
      */
     @Transactional
-    public SkillDtos.SkillView update(String skillId, SkillDtos.SaveSkillRequest request) {
-        SkillEntity skill = requireSkill(skillId);
+    public SkillDtos.SkillView create(SkillDtos.SaveSkillRequest request) {
+        return create(null, request);
+    }
+
+    /**
+     * 改技能定义（`SHOP_OR_ADMIN`）。**不含 status**；不存在 → `40423`。
+     * PUT 是**整体替换**（可空字段 / `effects` 不传即清空）。
+     *
+     * 判序（接口契约 §68.3）：不存在 → `40423`；**归属判在字段校验之前**
+     * （改别人的东西不该先报参数错）——管理员放行，店家只能改自己创建的，否则 `40302`。
+     */
+    @Transactional
+    public SkillDtos.SkillView update(String skillId, String callerId, boolean admin,
+                                      SkillDtos.SaveSkillRequest request) {
+        SkillEntity skill = requireOwnedSkill(skillId, callerId, admin);
         ValidSkill valid = validate(request);
 
         apply(skill, valid);
@@ -178,27 +271,107 @@ public class SkillService {
         skillRepository.save(skill);
 
         replaceEffects(skillId, valid.effects(), skill.getUpdatedAt());
-        return detail(skillId);
+        return viewOf(skill);
     }
 
-    /** 启用（管理员，幂等）。 */
+    /** 启用（`SHOP_OR_ADMIN`，幂等）。归属判定同 {@link #update}。 */
     @Transactional
-    public SkillDtos.SkillView enable(String skillId) {
-        return setStatus(skillId, SkillStatuses.ENABLED);
+    public SkillDtos.SkillView enable(String skillId, String callerId, boolean admin) {
+        return setStatus(skillId, callerId, admin, SkillStatuses.ENABLED);
     }
 
-    /** 停用（管理员，幂等）：停用 = 不再是新授予 / 新装配的来源，不是删除（§36.1）。 */
+    /** 停用（`SHOP_OR_ADMIN`，幂等）：停用 = 不再是新授予 / 新装配的来源，不是删除（§36.1）。 */
     @Transactional
-    public SkillDtos.SkillView disable(String skillId) {
-        return setStatus(skillId, SkillStatuses.DISABLED);
+    public SkillDtos.SkillView disable(String skillId, String callerId, boolean admin) {
+        return setStatus(skillId, callerId, admin, SkillStatuses.DISABLED);
     }
 
-    private SkillDtos.SkillView setStatus(String skillId, String status) {
-        SkillEntity skill = requireSkill(skillId);
+    private SkillDtos.SkillView setStatus(String skillId, String callerId, boolean admin,
+                                          String status) {
+        SkillEntity skill = requireOwnedSkill(skillId, callerId, admin);
         skill.setStatus(status);
         skill.setUpdatedAt(LocalDateTime.now());
         skillRepository.save(skill);
         return viewOf(skill);
+    }
+
+    /**
+     * 取技能并断言**当前调用者能维护它**（接口契约 §68.3 / 业务规则契约 §26 R1）：
+     * 管理员放行；店家要求 `creator_id` 非空且等于调用者，否则 `40302`。
+     *
+     * `creator_id` 为空的历史技能对店家一律 `40302`——空**不是**「公共技能」，只有管理员能维护。
+     * 判序：先 {@link #requireSkill}（`40423`），再判归属，所以「不存在」永远报 `40423`。
+     */
+    private SkillEntity requireOwnedSkill(String skillId, String callerId, boolean admin) {
+        SkillEntity skill = requireSkill(skillId);
+        if (admin) {
+            return skill;
+        }
+        if (skill.getCreatorId() == null || !skill.getCreatorId().equals(callerId)) {
+            throw new BizException(ErrorCode.NOT_OWNER);
+        }
+        return skill;
+    }
+
+    /**
+     * 算出「调用者可见的创建者 id 集合」（接口契约 §68.4 的表，逐条都是判据）：
+     *
+     * | 调用者 | 可见 |
+     * |---|---|
+     * | 管理员 | 全部（`null` 表示不过滤） |
+     * | 店家（`group_id` 非空） | 自己 ∪ `creator_id is null` ∪ 同组店家创建的 |
+     * | 店家（`group_id` 为空） | 自己 ∪ `creator_id is null` ∪ 无组店家创建的 |
+     * | 玩家（`group_id` 非空） | `creator_id is null` ∪ 本组店家创建的 |
+     * | 玩家（`group_id` 为空） | `creator_id is null` ∪ 无组店家创建的 |
+     *
+     * **表外的一条必要补充**：表里只写了 `creator_id is null`，但管理员**现在**新建的定义
+     * 归属是本管理员自己的 `user_id`（§68.3：新建时 `creator_id` = 调用者，管理员也照此），
+     * 只有历史行才是空。而「管理员建的内容是平台官方内容、对所有人可用」是
+     * 业务规则契约 §26 R3 的明文口径（判组闸时管理员建的定义对任何卡都放行）——
+     * 读侧若不把管理员账号的 id 算进可见集合，店家 / 玩家就会**看不到**刚由管理员建的定义，
+     * 与「官方内容」自相矛盾。所以这里额外并上**全部管理员账号**的 id。
+     *
+     * 组判定沿项目口径（与 {@code AbilityGroupGate} 同一条）：**两侧都 NULL 视为同组**，
+     * 只有一侧 NULL 是不同组（NULL 不是通配符）。账号物理缺失按「无组」处理——那是脏数据，
+     * 不该把一条**存在**的定义打成 500。
+     *
+     * 为什么一次取出全量店家 / 管理员账号再内存过滤：账号规模小，`group_id` 上没有组合索引，
+     * 这样比逐定义 join 用户表直白（与 {@code ItemPriceService#activeShopIdsOfPlayer} 同一条理由）。
+     */
+    private VisibleCreators visibleCreators(String callerId, boolean admin) {
+        if (admin) {
+            return new VisibleCreators(true, null);
+        }
+        UserEntity caller = userService.findByIdOrNull(callerId);
+        String callerGroup = caller == null ? null : blankToNull(caller.getGroupId());
+        // 「能查处停用项」= 店家或管理员（接口契约 §68.3）；管理员上面已经返回了
+        boolean canManage = caller != null && Roles.SHOP.equals(caller.getUserType());
+
+        Set<String> creatorIds = new HashSet<>();
+        // `null` 恒可见：历史定义 / 平台官方内容
+        creatorIds.add(null);
+        // 管理员建的定义（`creator_id` = 管理员自己的 id）同样是平台官方内容，对所有人可见
+        for (UserEntity owner : userRepository.findByUserTypeInOrderByCreatedAtDesc(
+                List.of(Roles.ADMIN))) {
+            creatorIds.add(owner.getUserId());
+        }
+        // 本组店家创建的；店家自己恒在 SHOP 列表里且「自己与自己同组」，
+        // 所以「自己创建的」由同一份集合覆盖——多写一支会让人以为那是另一条规则。
+        for (UserEntity shop : userRepository.findByUserTypeInOrderByCreatedAtDesc(
+                List.of(Roles.SHOP))) {
+            if (sameGroup(callerGroup, blankToNull(shop.getGroupId()))) {
+                creatorIds.add(shop.getUserId());
+            }
+        }
+        return new VisibleCreators(canManage, creatorIds);
+    }
+
+    /** 同组判定：**两侧都 NULL 视为同组**，只有一侧 NULL 是不同组（沿项目口径）。 */
+    private static boolean sameGroup(String groupA, String groupB) {
+        if (groupA == null && groupB == null) {
+            return true;
+        }
+        return groupA != null && groupA.equals(groupB);
     }
 
     /** 单条视图（带 effects）：详情 / 写接口回显 / 启停回显都走它，保证形状只有一处定义。 */
@@ -471,8 +644,14 @@ public class SkillService {
         return value.stripTrailingZeros().toPlainString();
     }
 
-    /** 列表的 `status` 过滤口径（见 {@link #list}）。 */
-    private static String resolveListStatus(String status, boolean admin) {
+    /**
+     * 列表的 `status` 过滤口径（见 {@link #list}）。
+     *
+     * @param canManage 能不能查停用项（店家 / 管理员），不是「是不是管理员」——
+     *                  接口契约 §68.3 把 `?status=DISABLED` 由「仅管理员」放宽到 `SHOP_OR_ADMIN`，
+     *                  玩家仍 `40300`
+     */
+    private static String resolveListStatus(String status, boolean canManage) {
         String requested = blankToNull(status);
         if (requested == null) {
             return SkillStatuses.ENABLED;
@@ -483,10 +662,26 @@ public class SkillService {
                     "status 只接受 " + SkillStatuses.ENABLED
                             + " 或 " + SkillStatuses.DISABLED);
         }
-        if (SkillStatuses.DISABLED.equals(requested) && !admin) {
-            throw new BizException(ErrorCode.FORBIDDEN, "只有管理员能查看停用的技能定义");
+        if (SkillStatuses.DISABLED.equals(requested) && !canManage) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "只有店家或管理员能查看停用的技能定义");
         }
         return requested;
+    }
+
+    /**
+     * 一次调用者能看到的定义集合（接口契约 §68.4）。
+     *
+     * @param canManage 能不能查停用项（店家 / 管理员）；玩家传 `status=DISABLED` → `40300`
+     * @param creatorIds 可见的创建者 id 集合，`null` 元素代表「历史行 / 平台官方内容」；
+     *                   **`null` 整个字段 = 不过滤**（管理员看全部）
+     */
+    private record VisibleCreators(boolean canManage, Set<String> creatorIds) {
+
+        /** 这条定义（按 `creator_id`）在不在可见范围内。 */
+        boolean covers(String creatorId) {
+            return creatorIds == null || creatorIds.contains(creatorId);
+        }
     }
 
     /** 校验通过的技能字段（不可变）。 */

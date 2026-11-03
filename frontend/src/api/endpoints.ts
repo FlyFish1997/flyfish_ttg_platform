@@ -1,5 +1,8 @@
 import { http } from './client'
 import type {
+  AbilityGrantView,
+  AbilityPriceView,
+  AbilityShopItemView,
   AdminUserView,
   AiConfigSaveRequest,
   AiConfigView,
@@ -19,6 +22,7 @@ import type {
   BuildingDetailView,
   BuildingShareView,
   BuildingView,
+  BuyAbilityResponse,
   CampaignActionView,
   CampaignBoardView,
   CampaignCharacterView,
@@ -647,55 +651,68 @@ export const professionApi = {
 }
 
 /**
- * 天赋定义（契约 **§36.3**，批次 29 · D44-a）。**读登录即可、写全管理员**（非管理员 → `40300`）。
+ * 天赋定义（契约 **§36.3**，批次 29 · D44-a；写权限 **§68.3** 放开给店家）。
+ *
+ * 权限（§68.3 起，与物品定义 §53.3 同形）：
+ * - 读：`isAuthenticated()`，但**列表 / 详情按组过滤**（§68.4：管理员全部；店家 = 自己 ∪ 历史 ∪ 同组店家；
+ *   玩家 = 历史 ∪ 本组店家）——范围外按「不可见即 404」回 `40422`；
+ * - 写：`SHOP_OR_ADMIN`。新建时 `creator_id` 由服务端按令牌填（**请求体里没有这一项**）；
+ *   改 / 启停要求 `creator_id = 调用者`（管理员放行），否则 `40302`；
+ * - `?status=DISABLED` 由「仅管理员」放宽到 `SHOP_OR_ADMIN`（**玩家仍 `40300`**）。
  *
  * 口径（照抄 §36.3 / §36.4，别在页面里另解释）：
- * - 列表默认只出**启用**项；{@link listDisabled} 给管理员维护页看停用项；
+ * - 列表默认只出**启用**项；{@link listDisabled} 给维护页看停用项；
  * - 新建恒 `status = ENABLED`；`PUT` **整体替换**（缺少的可空字段 = 清空、`effects` 不传 = 清空）；
  * - **不收 `status`**（启停走 {@link enable} / {@link disable}，幂等）；**没有删除**（§36.1）；
  * - `talentLevel` 1 起、上限取 `TALENT_TYPE` 字典项的 `num_value`（为空 = 不限）→ 越界 `40000`；
  * - 效果写 `T_ATTR_VALUE`（`owner_type = TALENT`，属性取字典 `CHAR_ATTR`），本批只存不算；
- * - 批次 47（契约 **§52.5**）：`SaveTalentRequest` / `TalentView` 多可选 `firstStrike`（0/1，缺省 0，非 0/1 → `40000`）。
+ * - 批次 47（契约 **§52.5**）：`SaveTalentRequest` / `TalentView` 多可选 `firstStrike`（0/1，缺省 0，非 0/1 → `40000`）；
+ * - 批次 69（契约 **§68.2**）：`TalentView` 多 `creatorId`（按列顺序在 `talentId` 之后）；请求体**不变**。
  *
- * 错误码：`40422` 天赋不存在 / `40000` 字段与等级上限 / `40300` 非管理员。
+ * 错误码：`40422` 天赋不存在 / 不可见 / `40302` 改了别人建的 / `40000` 字段与等级上限。
  */
 export const talentApi = {
   list: () => http.get<TalentView[]>('/api/talents'),
 
-  /** 管理员维护页用：**停用**的天赋列表（`?status=DISABLED`，只有管理员能传 → 否则 `40300`）。 */
+  /** 维护页用：**停用**的天赋列表（`?status=DISABLED`；店家 / 管理员可传 → 否则 `40300`）。 */
   listDisabled: () => http.get<TalentView[]>('/api/talents?status=DISABLED'),
 
-  /** 详情：任意状态可读，响应带 `effects`；不存在 → `40422`。 */
+  /** 详情：任意状态可读（但按 §68.4 的可见范围，范围外 `40422`）；响应带 `effects`。 */
   get: (talentId: string) => http.get<TalentView>(`/api/talents/${talentId}`),
 
+  /** 建天赋（店家 / 管理员）：`creator_id` 由服务端按令牌填，**请求体里传了也不生效**（§68.3）。 */
   create: (body: SaveTalentRequest) => http.post<TalentView>('/api/talents', body),
 
+  /** 改天赋：店家只能改自己建的（否则 `40302`）；管理员不受限；`creatorId = null` 的历史项店家改 → `40302`。 */
   update: (talentId: string, body: SaveTalentRequest) =>
     http.put<TalentView>(`/api/talents/${talentId}`, body),
 
-  /** 启用（**幂等**）；不存在 → `40422`。 */
+  /** 启用（**幂等**）；归属判定同 {@link update}。 */
   enable: (talentId: string) => http.post<TalentView>(`/api/talents/${talentId}/enable`),
 
-  /** 停用（**幂等**）；停用只挡「新授予 / 新写入」，历史行不重写（§36.6 效力边界②）。 */
+  /** 停用（**幂等**；归属判定同 {@link update}）。停用只挡「新授予 / 新写入」，历史行不重写（§36.6）。 */
   disable: (talentId: string) => http.post<TalentView>(`/api/talents/${talentId}/disable`)
 }
 
 /**
- * 技能定义（契约 **§36.3**，批次 29 · D44-a），与 {@link talentApi} 一一对应；不存在 → `40423`。
+ * 技能定义（契约 **§36.3**，批次 29 · D44-a），与 {@link talentApi} 一一对应；权限与错误码同形
+ * （`40423` 技能不存在 / 不可见 / `40302` / `40000`）。
  *
  * 多四个消耗字段：`costPointType`（字典 `POINT_TYPE`，`null` = 不消耗点数）/ `costAmount`（0~999，
  * 「类型为空 ⇔ 数量为 0」）/ `costDesc`（≤ 500）。本批**不做技能施放 / 扣点**（§36.1 不做）。
  * 批次 47（契约 **§52.5**）：`SaveSkillRequest` / `SkillView` 多可选 `firstStrike`（0/1，缺省 0）。
+ * 批次 69（契约 **§68.2**）：`SkillView` 多 `creatorId`（列序在 `skillId` 之后）；请求体**不变**。
  */
 export const skillApi = {
   list: () => http.get<SkillView[]>('/api/skills'),
 
-  /** 管理员维护页用：**停用**的技能列表（`?status=DISABLED`，只有管理员能传 → 否则 `40300`）。 */
+  /** 维护页用：**停用**的技能列表（`?status=DISABLED`；店家 / 管理员可传 → 否则 `40300`）。 */
   listDisabled: () => http.get<SkillView[]>('/api/skills?status=DISABLED'),
 
-  /** 详情：任意状态可读，响应带 `effects`；不存在 → `40423`。 */
+  /** 详情：任意状态可读（但按 §68.4 的可见范围，范围外 `40423`）；响应带 `effects`。 */
   get: (skillId: string) => http.get<SkillView>(`/api/skills/${skillId}`),
 
+  /** 建技能（店家 / 管理员）：`creator_id` 由服务端按令牌填（§68.3）。 */
   create: (body: SaveSkillRequest) => http.post<SkillView>('/api/skills', body),
 
   update: (skillId: string, body: SaveSkillRequest) => http.put<SkillView>(`/api/skills/${skillId}`, body),
@@ -703,6 +720,83 @@ export const skillApi = {
   enable: (skillId: string) => http.post<SkillView>(`/api/skills/${skillId}/enable`),
 
   disable: (skillId: string) => http.post<SkillView>(`/api/skills/${skillId}/disable`)
+}
+
+// ---------- 技能 / 天赋定价（契约 §68.6）----------
+//
+// 两张价格表**完全同构**（唯一键 `(shop_id, 定义 id, currency_item_id)`），所以两个 api 常量也同形，
+// 只换路径前缀。**定价权 = 定义写权**：店家只能给自己创建的技能 / 天赋定价（否则 `40302`），管理员不限。
+//
+// 口径（照抄 §68.6，别在页面里另解释）：
+// - `list` 返回**全部**价格行（含 `DISABLED`），`updated_at` 倒序——维护页要能看到下架行；
+// - `upsert` 是 **PUT**（改价即覆盖，无历史版本），并顺带置 `ENABLED`（重新上架复用同一行）；
+// - `enable` / `disable` **幂等**；价格行不存在（或不属于这个定义）→ `40431`；
+// - `price` 1..999999（`40000`）；货币物品必须存在、启用、`is_currency = 1`（`40415` / `40000`）。
+
+/** 技能定价（契约 **§68.6**）。路径前缀 `/api/skills/{skillId}/prices`。 */
+export const skillPriceApi = {
+  /** 该技能的**全部**价格行（含下架），`updatedAt` 倒序；技能不存在 → `40423`。 */
+  list: (skillId: string) => http.get<AbilityPriceView[]>(`/api/skills/${skillId}/prices`),
+
+  /** upsert `{ price }` 并置 `ENABLED`（唯一键保证「再上架复用同一行」）。 */
+  upsert: (skillId: string, currencyItemId: string, price: number) =>
+    http.put<AbilityPriceView>(`/api/skills/${skillId}/prices/${currencyItemId}`, { price }),
+
+  /** 上架（幂等）：行不存在 → `40431`。 */
+  enable: (skillId: string, currencyItemId: string) =>
+    http.post<AbilityPriceView>(`/api/skills/${skillId}/prices/${currencyItemId}/enable`),
+
+  /** 下架（幂等）：行不存在 → `40431`。**不物理删除**，`status = DISABLED`（§68.6）。 */
+  disable: (skillId: string, currencyItemId: string) =>
+    http.post<AbilityPriceView>(`/api/skills/${skillId}/prices/${currencyItemId}/disable`)
+}
+
+/** 天赋定价（契约 **§68.6**）：与 {@link skillPriceApi} 逐项同形，路径前缀换 `/api/talents`。 */
+export const talentPriceApi = {
+  list: (talentId: string) => http.get<AbilityPriceView[]>(`/api/talents/${talentId}/prices`),
+
+  upsert: (talentId: string, currencyItemId: string, price: number) =>
+    http.put<AbilityPriceView>(`/api/talents/${talentId}/prices/${currencyItemId}`, { price }),
+
+  enable: (talentId: string, currencyItemId: string) =>
+    http.post<AbilityPriceView>(`/api/talents/${talentId}/prices/${currencyItemId}/enable`),
+
+  disable: (talentId: string, currencyItemId: string) =>
+    http.post<AbilityPriceView>(`/api/talents/${talentId}/prices/${currencyItemId}/disable`)
+}
+
+/**
+ * 技能天赋商城（玩家侧，契约 **§68.7**）：两个端点都是 `hasRole('PLAYER')`。
+ *
+ * **购买不判组闸**（§68.5）：买来的只是「待授予」凭据，越权在**授予**时按卡主组拒绝。
+ * 购买判序（顺序本身是判据，前端只做同一套的「点不出必然失败」那一层）：
+ * 定义可见且启用 → 本组最低价存在（否则 `40000`「未定价」）→ 货币物品合法（`40415` / `40000`）
+ * → 仓库货币够（`40927`）→ 同事务扣货币 + 写交易 + 建 `PENDING` 待授予行。
+ */
+export const abilityShopApi = {
+  /** 本组可买的技能与天赋 + 各货币最低价（只含启用定义 / 启用价格行；无价不出现）。 */
+  prices: () => http.get<AbilityShopItemView[]>('/api/ability-shop/prices'),
+
+  /** 购买（本批数量恒 1）：返回 `{ tradeId, grantId, ... }`，凭据落「我的待授予」。 */
+  buy: (body: { abilityType: string; abilityId: string; currencyItemId: string }) =>
+    http.post<BuyAbilityResponse>('/api/ability-shop/buy', body)
+}
+
+/**
+ * 「我的待授予」清单（玩家侧，契约 **§68.7**）：`hasRole('PLAYER')`。
+ *
+ * - `list` 缺省返回全部，`?status=PENDING|GRANTED` 可筛；`created_at` 倒序；
+ * - `grant` 把一条 `PENDING` 行授予到自己名下的一张卡：行不属于本人 → `40430`；
+ *   行已用掉 → `40954`；目标卡不是自己名下的 → `40406` / `40302`；定义已停用 → `40000`；
+ *   **组闸**（用卡主的组）→ `40308`；已拥有 → `40934`。
+ */
+export const abilityGrantApi = {
+  list: (status?: string) =>
+    http.get<AbilityGrantView[]>(`/api/ability-grants${status ? `?status=${status}` : ''}`),
+
+  /** 授予到卡（`characterId` 必须是自己的卡）；成功后该行置 `GRANTED`。 */
+  grant: (grantId: string, characterId: string) =>
+    http.post<AbilityGrantView>(`/api/ability-grants/${grantId}/grant`, { characterId })
 }
 
 /**

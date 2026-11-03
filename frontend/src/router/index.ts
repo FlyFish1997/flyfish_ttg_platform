@@ -268,6 +268,17 @@ const routes: RouteRecordRaw[] = [
         component: () => import('../views/trade/ShopView.vue'),
         meta: { playerOnly: true }
       },
+      /**
+       * 技能天赋商城（契约 **§68.7 / §68.9**）：玩家用货币买技能 / 天赋，买到的进「我的待授予」，
+       * 再由玩家自己授予到自己的卡。4 个端点全是 `hasRole('PLAYER')`，店家 / 管理员调回 `40300`，
+       * 所以这里 `playerOnly`（与 `/shop` 同一理由：店家没有仓库、不参与买卖）。
+       */
+      {
+        path: 'ability-shop',
+        name: 'ability-shop',
+        component: () => import('../views/ability/AbilityShopView.vue'),
+        meta: { playerOnly: true }
+      },
       // 交易（契约 §32.8）：玩家间 P2P 发起 / 待确认 / 记录；非玩家调用交易端点回 40300。
       {
         path: 'trades',
@@ -301,6 +312,28 @@ const routes: RouteRecordRaw[] = [
         meta: { shopOnly: true }
       },
 
+      /**
+       * 天赋定义（契约 **§36.3 / §68.3 / §68.9**）：从「基础数据维护」页第四页签**提级**成独立页。
+       *
+       * 为什么独立：`/admin/base-data` 是 `adminOnly`（店家进不去），而 §68.1 要求店家能维护技能 / 天赋。
+       * 权限与物品定义同形（§68.3）：读 = 登录即可但**按组过滤**（§68.4）；写 = `SHOP_OR_ADMIN` 且
+       * 店家只能改自己创建的（`40302`）。所以这里是 `shopOnly`——玩家敲 URL 被守卫挡回玩家首页。
+       */
+      {
+        path: 'talents',
+        name: 'talents',
+        component: () => import('../views/talent/TalentListView.vue'),
+        meta: { shopOnly: true }
+      },
+
+      // 技能定义（契约 §36.3 / §68.3 / §68.9）：与天赋页同一口径、同一套端点形态（`/api/skills`）。
+      {
+        path: 'skills',
+        name: 'skills',
+        component: () => import('../views/skill/SkillListView.vue'),
+        meta: { shopOnly: true }
+      },
+
       // 玩家仓库（契约 §53.4 / §53.5，批次 48）：店家侧「本组全部玩家」名单 + 行上「仓库」弹窗
       // （复用 `StaffWarehouseDialog`：读摘要 / 调容量 / 发放，组闸在后端：跨组 40925、组停用 40902）。
       // 菜单只在店家出现；玩家敲 URL 被守卫挡回自己首页。**保留**「战役详情 → 成员行 → 仓库」入口。
@@ -320,8 +353,9 @@ const routes: RouteRecordRaw[] = [
         meta: { adminOnly: true }
       },
 
-      // 基础数据维护（契约 §35.4，批次 28 · D30）：管理员专属；三页签 = 字典码值 / 种族 / 职业。
-      // 字典写接口是批次 28 新增的 5 个（§35.2），种族 / 职业复用批次 20 已冻结的 12 个（§27.2，后端零改动）。
+      // 基础数据维护（契约 §35.4，批次 28 · D30）：管理员专属；**五个页签** = 字典码值 / 种族 / 职业 /
+      // 职业曲线 / 格类型体力（§50 批次 44、§59 批次 55 各加一个）。
+      // 天赋 / 技能两个页签已**搬出**成独立页 `/talents`、`/skills`（§68.9），本页不再承载它们。
       {
         path: 'admin/base-data',
         name: 'admin-base-data',

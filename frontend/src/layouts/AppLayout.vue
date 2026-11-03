@@ -48,6 +48,11 @@ const MENUS: MenuItem[] = [
   // 物品定义（契约 §53.5，批次 48）：**下放给店家**——写权限按创建者归属（店家只能改 / 启停自己建的，
   // 管理员可维护全部；历史物品 `creatorId = null` 只有管理员能动），所以菜单给 `shop`（店家 + 管理员）。
   { index: '/items', label: '物品定义', audience: 'shop' },
+  // 技能 / 天赋定义（契约 §68.1 / §68.9）：从「基础数据维护」页提级成两个独立页，**紧邻物品定义**
+  // ——三者同一套归属口径（§68.3 照 §53.3）：店家只能维护自己创建的，管理员不限。
+  // `shop` = 店家 + 管理员；玩家敲 URL 会被 `shopOnly` 守卫挡回玩家首页。
+  { index: '/skills', label: '技能', audience: 'shop' },
+  { index: '/talents', label: '天赋', audience: 'shop' },
   // 玩家仓库（契约 §53.4 / §53.5，批次 48）：店家侧「本组全部玩家」名单，行上「仓库」弹窗复用
   // `StaffWarehouseDialog`（调容量 / 发放）。与「战役详情 → 成员行 → 仓库」两个入口并存。
   { index: '/player-warehouses', label: '玩家仓库', audience: 'shop' },
@@ -64,11 +69,15 @@ const MENUS: MenuItem[] = [
   // 店家 / 管理员没有仓库、也不参与买卖，所以这两项都是 `player`。
   { index: '/shop', label: '商店', audience: 'player' },
   { index: '/trades', label: '交易', audience: 'player' },
+  // 技能天赋商城（契约 §68.7 / §68.9）：玩家用货币买技能 / 天赋 → 进「我的待授予」→ 自己授予到卡。
+  // 端点全是 `hasRole('PLAYER')`，所以 `player`（店家 / 管理员没有仓库，也不参与买卖）。
+  { index: '/ability-shop', label: '技能天赋商城', audience: 'player' },
   // —— 管理员额外 ——（路径保持 `/admin/shops`，同一路由另有别名 `/admin/users`，见 router）
   { index: '/admin/shops', label: '账号管理', audience: 'admin' },
   // 店家分组（契约 §29.3 / §29.7，批次 22 · D40）：管理员专属 CRUD；账号管理里「改组」是它的唯一消费方
   { index: '/admin/groups', label: '店家分组', audience: 'admin' },
-  // 基础数据维护（契约 §35.4，批次 28 · D30）：管理员专属；字典码值 / 种族 / 职业三个页签。
+  // 基础数据维护（契约 §35.4，批次 28 · D30）：管理员专属；字典码值 / 种族 / 职业 / 职业曲线 / 格类型体力
+  // **五个页签**（§50 批次 44、§59 批次 55 各加一个页签；天赋 / 技能已提级成 `/skills`、`/talents`，§68.9）。
   // 路径是 `/admin/base-data`，与「账号管理 / 店家分组」同在管理员区块（高亮按最长前缀匹配）。
   { index: '/admin/base-data', label: '基础数据维护', audience: 'admin' }
 ]

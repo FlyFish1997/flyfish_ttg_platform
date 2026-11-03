@@ -508,6 +508,14 @@ export interface AbilityEffectsView {
  */
 export interface TalentView {
   talentId: string
+  /**
+   * 创建人（`T_TALENT.creator_id`，契约 **§68.2 / §68.3**）：存 `T_USER.user_id`；
+   * `null` = 本批之前的历史天赋（只有管理员能维护）。
+   *
+   * 前端只用它做**显示层**收窄（行内「编辑 / 停用 / 启用 / 定价」= `isAdmin || creatorId === 我的 userId`）；
+   * 真正的防线在后端（店家改别人的 → `40302`）。与 `ItemView.creatorId` 同一口径（§53.3）。
+   */
+  creatorId: string | null
   talentName: string
   talentDesc: string | null
   talentType: string
@@ -552,6 +560,11 @@ export interface TalentView {
  */
 export interface SkillView {
   skillId: string
+  /**
+   * 创建人（`T_SKILL.creator_id`，契约 **§68.2 / §68.3**）：语义与 {@link TalentView.creatorId} 一致——
+   * `null` = 历史技能（只有管理员能维护）；行内写操作按 `isAdmin || creatorId === 我的 userId` 显示。
+   */
+  creatorId: string | null
   skillName: string
   skillDesc: string | null
   skillType: string
@@ -2421,4 +2434,92 @@ export interface CreateProfessionCurveRequest {
  */
 export interface UpdateProfessionCurveRequest {
   requiredExp: number
+}
+
+// ---------- 技能 / 天赋定价（契约 §68.6）----------
+//
+// 价格表两张同构（`T_SKILL_PRICE` / `T_TALENT_PRICE`）：`shop_id` + 定义 id + 货币物品 + 单价 + 状态，
+// 唯一键 `(shop_id, 定义 id, currency_item_id)`。**价格行不物理删除**：下架 = `status = DISABLED`。
+
+/**
+ * 一条技能 / 天赋价格行（契约 **§68.6** `AbilityPriceView`，6 项）。
+ *
+ * `skillId` 与 `talentId` 是**二选一**的字段名（按表分别命名，不是两个都填）：技能价格行给 `skillId`、
+ * 天赋价格行给 `talentId`；另一项为 `null`。所以页面判断「这是哪个定义的价格行」时看自己调的是哪个端点，
+ * 不靠这两个字段反推。
+ */
+export interface AbilityPriceView {
+  skillId?: string | null
+  talentId?: string | null
+  /** 计价货币物品（`is_currency = 1` 的启用物品）。 */
+  currencyItemId: string
+  /** 货币物品名（后端摊平，可能为 `null` = 物品被物理删除）。 */
+  currencyName: string | null
+  /** 单价 1..999999（后端按 `40000` 校验）。 */
+  price: number
+  /** 字典 `ENABLE_STATUS`：`ENABLED` 上架 / `DISABLED` 下架（行保留）。 */
+  status: string
+  updatedAt: string
+}
+
+/**
+ * 玩家商城里的一个可买技能 / 天赋（契约 **§68.7** `AbilityShopItemView`）。
+ *
+ * 只含**启用**定义（且在调用者可见范围内，§68.4 同一口径）+ **启用**价格行 + 本组**状态正常**店家 +
+ * 组启用；同一 `(定义, 货币)` 取**最低单价**；**无价不出现**——所以「未定价」的表现是**它不在列表里**。
+ * 排序由后端定死（`abilityType` → `abilityId`），前端不再排。
+ */
+export interface AbilityShopItemView {
+  /** 字典 `ABILITY_TYPE`：`SKILL` / `TALENT`。 */
+  abilityType: 'SKILL' | 'TALENT'
+  abilityId: string
+  /** 定义被物理删除时为 `null`（后端不 500）。 */
+  abilityName: string | null
+  /** 生效图标地址（默认素材通用规则 §25 R4：没自定义就是默认图），可能为 `null`。 */
+  iconUrl: string | null
+  iconIsDefault: boolean
+  /** 定义等级（技能 `skillLevel` / 天赋 `talentLevel`）；定义缺失时 `null`。 */
+  abilityLevel: number | null
+  /** 类型码值：技能取 `SKILL_TYPE`、天赋取 `TALENT_TYPE`（字典没加载时退回码值原文）。 */
+  typeCode: string | null
+  /** 本组各货币**最低价**；空数组不会出现（无价不出现），但类型上仍按数组处理。 */
+  prices: { currencyItemId: string; currencyName: string | null; unitPrice: number }[]
+}
+
+/**
+ * 一条「我的待授予」记录（契约 **§68.7** `AbilityGrantView`）。
+ *
+ * 购买产生 `PENDING` 行；玩家点「授予到卡」后置 `GRANTED` 并落 `grantedCharacterId` / `grantedAt`。
+ * 定义被物理删除时名字 / 图标 / 等级 / 类型出 `null`（**不是错误**，只是回显不了）。
+ */
+export interface AbilityGrantView {
+  grantId: string
+  abilityType: 'SKILL' | 'TALENT'
+  abilityId: string
+  abilityName: string | null
+  iconUrl: string | null
+  abilityLevel: number | null
+  typeCode: string | null
+  /** 字典 `ABILITY_GRANT_STATUS`：`PENDING` 待授予 / `GRANTED` 已授予。 */
+  status: 'PENDING' | 'GRANTED'
+  grantedCharacterId: string | null
+  grantedAt: string | null
+  tradeId: string | null
+  createdAt: string
+}
+
+/**
+ * 购买技能 / 天赋的响应（契约 **§68.7** `BuyAbilityResponse`）。
+ *
+ * `amount` = `unitPrice × quantity`，本批**数量恒 1**（不做批量购买，§68.11）——
+ * 所以 `paidAmount` 与 `amount` 现在恒等，页面只显示 `paidAmount`（实际扣了多少）。
+ */
+export interface BuyAbilityResponse {
+  tradeId: string
+  grantId: string
+  abilityType: 'SKILL' | 'TALENT'
+  abilityId: string
+  currencyItemId: string
+  paidAmount: number
+  amount: number
 }

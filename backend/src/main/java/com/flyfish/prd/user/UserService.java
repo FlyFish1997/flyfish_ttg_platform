@@ -125,6 +125,21 @@ public class UserService {
     }
 
     /**
+     * 取账号，**不存在时返回 null**（不抛异常）。
+     *
+     * 给「另一个模块的二等数据」用：例如 {@code AbilityGroupGate} 要读定义创建者的 `group_id`，
+     * 而创建者已经物理缺失属于脏数据——这时按「无组」处理比让一条**存在**的定义打成 404 更合理。
+     * 主流程（登录 / 取当前账号）仍然一律走 {@link #requireById}，不要让 null 扩散。
+     */
+    @Transactional(readOnly = true)
+    public UserEntity findByIdOrNull(String userId) {
+        if (userId == null || userId.isBlank()) {
+            return null;
+        }
+        return repository.findById(userId).orElse(null);
+    }
+
+    /**
      * 取出来并断言「这是个店家账号」。
      *
      * 抽成公共方法是因为它有两处调用（转让剧本、转让独立章节）——

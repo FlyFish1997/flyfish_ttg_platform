@@ -385,12 +385,23 @@
     },
     {
       "_typeName": "交易类型",
-      "_typeName注意": "购买 / 出售 = 玩家与系统方（系统凭空生成物品、回收货币消失）；玩家间交易 = 双方物品交换。三种共用 T_TRADE + T_TRADE_DETAIL。",
+      "_typeName注意": "购买 / 出售 = 玩家与系统方（系统凭空生成物品、回收货币消失）；玩家间交易 = 双方物品交换。共用 T_TRADE + T_TRADE_DETAIL。技能 / 天赋购买同样即时完成：明细里用 ability_type / ability_id 指定义、item_id 留空。",
       "dictType": "TRADE_TYPE",
       "items": [
         { "itemCode": "BUY", "itemLabel": "购买", "sortNo": 1, "colorValue": "#409EFF" },
         { "itemCode": "SELL", "itemLabel": "出售", "sortNo": 2, "colorValue": "#67C23A" },
-        { "itemCode": "P2P", "itemLabel": "玩家间交易", "sortNo": 3, "colorValue": "#E6A23C" }
+        { "itemCode": "P2P", "itemLabel": "玩家间交易", "sortNo": 3, "colorValue": "#E6A23C" },
+        { "itemCode": "SKILL_BUY", "itemLabel": "购买技能", "sortNo": 4, "colorValue": "#909399" },
+        { "itemCode": "TALENT_BUY", "itemLabel": "购买天赋", "sortNo": 5, "colorValue": "#909399" }
+      ]
+    },
+    {
+      "_typeName": "待授予状态",
+      "_typeName注意": "T_ABILITY_GRANT.status（D91）：玩家在商城买到的技能 / 天赋先入 PENDING，由玩家自己授予自己的角色卡后置 GRANTED；行保留不物理删除（约定 2）。PENDING 行不参与任何数值计算。",
+      "dictType": "ABILITY_GRANT_STATUS",
+      "items": [
+        { "itemCode": "PENDING", "itemLabel": "待授予", "sortNo": 1, "colorValue": "#E6A23C" },
+        { "itemCode": "GRANTED", "itemLabel": "已授予", "sortNo": 2, "colorValue": "#67C23A" }
       ]
     },
     {

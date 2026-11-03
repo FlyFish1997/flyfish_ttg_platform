@@ -1,0 +1,26 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_ABILITY_GRANT",
+  "tableDesc": "待授予清单（玩家在商城买到的技能 / 天赋先入这里，再由玩家自己授予自己的角色卡；D91）",
+  "fields": [
+    { "name": "grant_id", "desc": "待授予行ID", "type": "字符型", "length": 32 },
+    { "name": "owner_user_id", "desc": "所属玩家（存用户表的 user_id；只有本人能看到与使用）", "type": "字符型", "length": 32 },
+    { "name": "ability_type", "desc": "能力类型：技能 / 天赋（取字典 ABILITY_TYPE）", "type": "字符型", "length": 64 },
+    { "name": "ability_id", "desc": "能力定义ID（按 ability_type 指向 T_SKILL.skill_id 或 T_TALENT.talent_id）", "type": "字符型", "length": 32 },
+    { "name": "trade_id", "desc": "来源交易ID（T_TRADE；为空 = 非购买来源）", "type": "字符型", "length": 32 },
+    { "name": "status", "desc": "状态：待授予 / 已授予（取字典 ABILITY_GRANT_STATUS；行保留不物理删除）", "type": "字符型", "length": 64 },
+    { "name": "granted_character_id", "desc": "授予到的角色卡ID（T_CHARACTER；为空 = 尚未授予）", "type": "字符型", "length": 32 },
+    { "name": "granted_at", "desc": "授予时间（为空 = 尚未授予）", "type": "时间戳" },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["grant_id"] },
+  "indexes": [
+    { "name": "idx_t_ability_grant_01", "fields": ["owner_user_id", "status"] },
+    { "name": "idx_t_ability_grant_02", "fields": ["ability_type", "ability_id"] }
+  ]
+}

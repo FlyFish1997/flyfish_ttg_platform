@@ -74,7 +74,12 @@ public final class SkillDtos {
      * 批次 47 / §52.5 加 `firstStrike`，按列顺序落在 `effects` 与 `status` 之间，共 15 项；
      * 批次 55 / §59 加 `useRange`，按列顺序落在 `firstStrike` 与 `status` 之间，共 16 项，
      * 视图口径：历史 `NULL` → **1**；加 `iconUrl` + `iconIsDefault` 两项，
-     * 按列顺序落在 `useRange` 与 `status` 之间，共 **18 项**，接口形状见 `docs/接口契约.md` §66.3）。
+     * 按列顺序落在 `useRange` 与 `status` 之间，共 18 项，接口形状见 `docs/接口契约.md` §66.3）。
+     *
+     * 接口契约 §68.2 加 `creatorId`，按列顺序**插在 `skillId` 之后**，共 **19 项**
+     * （与 `ItemView` 的 `creatorId` 同一位置口径）。它是**可空**的：`null` = 归属列引入之前
+     * 的历史技能 / 平台官方内容，只有管理员能维护；前端据此决定是否显示「编辑 / 停用 / 启用」，
+     * 判定口径是 `isAdmin || skill.creatorId === 当前用户 userId`（接口契约 §68.3 / 业务规则契约 §26 R1）。
      *
      * `iconUrl` 是**生效值**（默认素材通用规则 §25 R4：**永不为 null**），`iconIsDefault` 说它是不是默认图。
      * 逐字保留"生效值"这个措辞：它不是 `T_SKILL.icon_url` 的直读——库里为 `null` / 空串时，
@@ -83,6 +88,8 @@ public final class SkillDtos {
      */
     public record SkillView(
             String skillId,
+            /** 创建者（存 `T_SKILL.creator_id`）；`null` = 历史技能 / 平台官方内容，只有管理员能维护。 */
+            String creatorId,
             String skillName,
             String skillDesc,
             String skillType,
@@ -105,7 +112,8 @@ public final class SkillDtos {
 
         static SkillView of(SkillEntity skill, List<EffectView> effects) {
             return new SkillView(
-                    skill.getSkillId(), skill.getSkillName(), skill.getSkillDesc(),
+                    skill.getSkillId(), skill.getCreatorId(),
+                    skill.getSkillName(), skill.getSkillDesc(),
                     skill.getSkillType(), skill.getSkillLevel(), skill.getEffectDesc(),
                     skill.getCostDesc(), skill.getCostPointType(), skill.getCostAmount(),
                     skill.getBuffDurationRounds(), effects,

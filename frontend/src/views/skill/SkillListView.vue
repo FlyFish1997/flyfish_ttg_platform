@@ -1,0 +1,816 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { assetDefaults, skillApi } from '../../api/endpoints'
+import { auth } from '../../stores/auth'
+import { dict } from '../../stores/dict'
+import ImageUploadField from '../../components/common/ImageUploadField.vue'
+import AbilityEffectRows from '../../components/ability/AbilityEffectRows.vue'
+import AbilityPriceDialog from '../../components/ability/AbilityPriceDialog.vue'
+import {
+  abilityErrText,
+  effectsLabelOf,
+  effectsPayload,
+  firstStrikeOf,
+  levelCapOf,
+  statusCodeLabel,
+  statusTagOf,
+  typeOptionLabel,
+  validateEffects,
+  type EffectFormRow
+} from '../../components/ability/abilityShared'
+import type { SaveSkillRequest, SkillView } from '../../api/types'
+
+/**
+ * 技能定义（`docs/接口契约.md` **§36.3 / §36.5**，批次 29 · D44-a；**§68.3 / §68.9** 提级为独立页）。
+ *
+ * 本页是「基础数据维护」页第五页签的**整段搬出**（不是复制）：原来那一段的 script 状态、方法与
+ * template 已从 `admin/BaseDataView.vue` 删除，那页现在只剩五个页签。搬出来是为了让**店家**能维护
+ * 技能定义（`/admin/base-data` 是 `adminOnly`，店家进不去）。
+ *
+ * 口径（照抄契约，别在页面里另解释）：
+ * 1. **归属与写权限**（§68.3，与物品定义 §53.3 同形）：新建时 `creator_id` 由服务端按令牌填
+ *    （请求体里没有这一项）；改 / 启停要求 `creator_id = 调用者`，管理员放行，否则 `40302`；
+ *    `creatorId = null` 的历史技能**只有管理员**能维护。所以行内「编辑 / 停用 / 启用 / 定价」
+ *    只在 `isAdmin || creatorId === 我的 userId` 时显示（**显示层**收窄，防线在后端）。
+ * 2. **列表按组过滤**（§68.4）：店家看到「自己建的 ∪ 历史 ∪ 同组店家建的」，管理员看全部。
+ *    列表 = 启用 ∪ 停用（`list()` 与 `listDisabled()` 按 `skillId` 合并去重）——停用项必须留在维护
+ *    列表里，否则没有「启用」入口（§36.1 没有删除端点）。
+ * 3. **新建恒 `status = ENABLED`**；`PUT` **整体替换**（可空字段传 null = 清空、`effects` 不传 = 清空），
+ *    **不收 `status`**（启停走独立端点、幂等）；**没有删除**。
+ * 4. **等级上限取类型字典项的 `num_value`**（为空 = 不限）；**消耗点类型为空 ⇔ 数量为 0**（§36.4）；
+ *    增益回合 0~99（0 = 不产生增益）；释放距离 1~99（**空 = 1**，后端口径）。
+ * 5. **图标**（默认素材通用规则 §25 R3 / R4 / R5）：表单恒带 1:1 图标控件，**空串 = 用默认技能图标**
+ *    （默认图地址绝不写进表单，否则保存一次就固化成自定义值）；列表显示服务端算出的生效值 + 「默认」角标。
+ * 6. **定价在行内**（§68.9）：每行「定价」按钮打开价格弹窗（货币下拉只列 `is_currency = 1` 的启用物品 +
+ *    单价 + 已有价格行 + 上架 / 下架）。
+ *
+ * 路由：`/skills`，`meta.shopOnly`（店家 / 管理员可进；玩家敲 URL 会被守卫挡回玩家首页）。
+ */
+
+const isAdmin = computed(() => auth.isAdmin.value)
+/** 当前登录用户的 `user_id`（§68.3：归属判定用它，不是登录名）。 */
+const myUserId = computed(() => auth.state.user?.userId ?? '')
+
+/**
+ * 行操作可见性（§68.3 / §68.9）：`isAdmin || skill.creatorId === 当前用户 userId`。
+ *
+ * `creatorId` 为 `null` = 本批之前创建的历史技能 → **只有管理员**能维护（店家看到「无权维护」）。
+ * 这是**显示层**的收窄，真正的防线在后端（§68.3 判序：存在 → 归属 → 字段）。
+ */
+function canManage(row: { creatorId: string | null }): boolean {
+  if (isAdmin.value) {
+    return true
+  }
+  return row.creatorId !== null && row.creatorId !== '' && row.creatorId === myUserId.value
+}
+
+// ---------- 字典 ----------
+
+const skillTypeItems = computed(() => dict.items('SKILL_TYPE'))
+const pointTypeItems = computed(() => dict.items('POINT_TYPE'))
+
+// ---------- 列表 ----------
+
+const skills = ref<SkillView[]>([])
+const loading = ref(false)
+const listError = ref('')
+/** 正在启用 / 停用的那一行（防连点）。 */
+const actingId = ref('')
+
+/** 消耗文案：不消耗点数时显示「不消耗」，否则「职业点 2」（中文取字典 POINT_TYPE）。 */
+function costLabelOf(costPointType: string | null, costAmount: number | null): string {
+  if (!costPointType) {
+    return '不消耗'
+  }
+  return `${dict.label('POINT_TYPE', costPointType) || costPointType} ${costAmount ?? 0}`
+}
+
+const rowViews = computed(() =>
+  skills.value.map((s) => ({
+    ...s,
+    /** §68.9：这一行能不能改 / 启停 / 定价（`isAdmin || creatorId === 我的 userId`）。 */
+    manageable: canManage(s),
+    typeLabel: dict.label('SKILL_TYPE', s.skillType),
+    statusLabel: statusCodeLabel(s.status),
+    statusTag: statusTagOf(s.status),
+    isEnabled: s.status === 'ENABLED',
+    costText: costLabelOf(s.costPointType, s.costAmount),
+    /** 增益持续回合（§39.2）：0 / 空 = 不产生增益。 */
+    buffRoundsText: s.buffDurationRounds && s.buffDurationRounds > 0 ? String(s.buffDurationRounds) : '—',
+    /** 释放距离（§59.1）：空 / null = 1（后端归一），显示「—」表示按默认 1 格。 */
+    useRangeText: s.useRange === null || s.useRange === undefined ? '—' : String(s.useRange),
+    effectsText: effectsLabelOf(s.effects, s.effectDesc)
+  }))
+)
+
+/** 启用 ∪ 停用，按 `skillId` 去重合并（维护列表要含停用项，§36.3）。 */
+async function load(): Promise<void> {
+  if (!auth.isShop.value) {
+    // 玩家不白跑一次必然 40300 的请求（路由守卫本来就会先挡下）
+    skills.value = []
+    return
+  }
+  loading.value = true
+  listError.value = ''
+  try {
+    const [enabled, disabled] = await Promise.all([skillApi.list(), skillApi.listDisabled()])
+    const merged = new Map<string, SkillView>()
+    for (const s of [...(enabled ?? []), ...(disabled ?? [])]) {
+      if (s?.skillId && !merged.has(s.skillId)) {
+        merged.set(s.skillId, s)
+      }
+    }
+    skills.value = Array.from(merged.values())
+  } catch (e) {
+    skills.value = []
+    listError.value = abilityErrText(e)
+  } finally {
+    loading.value = false
+  }
+}
+
+// ---------- 建 / 改（同一张弹窗）----------
+
+interface SkillForm {
+  skillName: string
+  skillDesc: string
+  effectDesc: string
+  skillType: string
+  skillLevel: number | undefined
+  costPointType: string
+  costAmount: number | undefined
+  costDesc: string
+  /** 增益持续回合（§39.2 / §39.7）：0~99，0 = 不产生增益。 */
+  buffDurationRounds: number | undefined
+  /**
+   * **技能释放距离**（§59.1 / §59.2）：1~99 的整数；**空 = 1**（后端口径）。
+   * 表单用 `undefined` 表示「空」，提交时显式 `null`（`PUT` 整体替换，漏字段会退回 1）。
+   */
+  useRange: number | undefined
+  /**
+   * **技能图标**（默认素材通用规则 §25 R3 / R5）：**空串 = 用默认技能图标**
+   * （与 `SkillView.iconUrl` 的生效值不是一回事）。
+   *
+   * 表单里绝不存默认图地址（`ImageUploadField` 头注释第 2 条）：一旦把默认图写进这里，
+   * 用户保存一次就把它固化成了自定义值，以后换默认图历史技能不跟着变。
+   */
+  iconUrl: string
+  /** 必然先手（§52.2）：0 = 不声明（缺省）/ 1 = 声明。 */
+  firstStrike: number
+  effects: EffectFormRow[]
+}
+
+const dialogVisible = ref(false)
+const editingId = ref('')
+const saving = ref(false)
+const formError = ref('')
+const form = reactive<SkillForm>({
+  skillName: '',
+  skillDesc: '',
+  effectDesc: '',
+  skillType: '',
+  skillLevel: 1,
+  costPointType: '',
+  costAmount: 0,
+  costDesc: '',
+  buffDurationRounds: 0,
+  useRange: undefined,
+  iconUrl: '',
+  firstStrike: 0,
+  effects: []
+})
+
+const dialogTitle = computed(() => (editingId.value === '' ? '新建技能' : '编辑技能'))
+const levelCap = computed(() => levelCapOf(skillTypeItems.value, form.skillType))
+
+function resetForm(): void {
+  form.skillName = ''
+  form.skillDesc = ''
+  form.effectDesc = ''
+  form.skillType = ''
+  form.skillLevel = 1
+  form.costPointType = ''
+  form.costAmount = 0
+  form.costDesc = ''
+  form.buffDurationRounds = 0
+  form.useRange = undefined
+  // 空串 = 用默认技能图标（默认图地址不进表单，见 `SkillForm.iconUrl` 的注释）
+  form.iconUrl = ''
+  form.firstStrike = 0
+  form.effects = []
+  formError.value = ''
+}
+
+/**
+ * 从视图取**自定义**图标（默认素材通用规则 §25 R4）：`iconIsDefault = true` → 空串。
+ *
+ * 回填不能直接用 `iconUrl`（生效值）：那会把服务端补的默认图标当成用户填的值，
+ * 保存一次就固化下来，以后换默认图历史技能不跟着变（与天赋页 `customIconOf` 同一条理由，§25 R3）。
+ */
+function customIconOf(row: SkillView): string {
+  return row.iconIsDefault ? '' : (row.iconUrl ?? '')
+}
+
+function openCreate(): void {
+  editingId.value = ''
+  resetForm()
+  dialogVisible.value = true
+}
+
+function openEdit(row: SkillView): void {
+  editingId.value = row.skillId
+  resetForm()
+  form.skillName = row.skillName
+  form.skillDesc = row.skillDesc ?? ''
+  form.effectDesc = row.effectDesc ?? ''
+  form.skillType = row.skillType
+  form.skillLevel = row.skillLevel
+  form.costPointType = row.costPointType ?? ''
+  form.costAmount = row.costAmount ?? 0
+  form.costDesc = row.costDesc ?? ''
+  form.buffDurationRounds = row.buffDurationRounds ?? 0
+  // §59.1：空 / null = 1（后端归一），表单用 undefined 表示「空」
+  form.useRange = row.useRange ?? undefined
+  form.iconUrl = customIconOf(row)
+  form.firstStrike = firstStrikeOf(row.firstStrike)
+  form.effects = (row.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
+  dialogVisible.value = true
+}
+
+function onTypeChange(): void {
+  const cap = levelCap.value
+  const level = form.skillLevel ?? 1
+  if (level < 1) {
+    form.skillLevel = 1
+  } else if (cap !== null && level > cap) {
+    form.skillLevel = cap
+  }
+}
+
+/** 消耗点类型变化：**清空类型时数量必须归 0**（§36.4「类型为空而数量非 0 → 40000」）；
+ *  选上类型后数量从 0 补成 1（后端在「类型非空」分支要求 1~999，0 会被 `40000`）。 */
+function onCostTypeChange(): void {
+  if (!form.costPointType) {
+    form.costAmount = 0
+  } else if ((form.costAmount ?? 0) < 1) {
+    form.costAmount = 1
+  }
+}
+
+function validate(): string {
+  const name = form.skillName.trim()
+  if (name === '') {
+    return '技能名称必填'
+  }
+  if (name.length > 200) {
+    return '技能名称最长 200 个字符'
+  }
+  if (form.skillDesc.length > 2000) {
+    return '技能描述最长 2000 个字符'
+  }
+  if (form.effectDesc.length > 2000) {
+    return '效果说明最长 2000 个字符'
+  }
+  if (form.costDesc.length > 500) {
+    return '消耗说明最长 500 个字符'
+  }
+  if (!form.skillType) {
+    return '技能类型必填（取字典 SKILL_TYPE）'
+  }
+  const level = form.skillLevel
+  if (level === undefined || level === null || !Number.isInteger(level) || level < 1) {
+    return '等级必须是 ≥ 1 的整数'
+  }
+  const cap = levelCap.value
+  if (cap !== null && level > cap) {
+    return `等级不能超过类型「${dict.label('SKILL_TYPE', form.skillType)}」的上限 ${cap}（取字典 SKILL_TYPE 的 num_value）`
+  }
+  if (!form.costPointType) {
+    if ((form.costAmount ?? 0) !== 0) {
+      return '不选消耗点类型时，消耗数量必须为 0（§36.4）'
+    }
+  } else {
+    const amount = form.costAmount
+    // 后端在「类型非空」分支要求 1~999（0 与「不消耗」重复，被 40000 拒），前端先按同一口径拦
+    if (amount === undefined || amount === null || !Number.isInteger(amount) || amount < 1 || amount > 999) {
+      return `选了消耗点类型时，消耗数量必须是 1~999 的整数：实际 ${JSON.stringify(amount)}`
+    }
+  }
+  // §39.2 / §39.7：增益持续回合 0~99 的整数（0 = 不产生增益）
+  const rounds = form.buffDurationRounds ?? 0
+  if (!Number.isInteger(rounds) || rounds < 0 || rounds > 99) {
+    return `增益持续回合必须是 0~99 的整数（0 = 不产生增益）：实际 ${JSON.stringify(rounds)}`
+  }
+  // §59.1 / §59.2：释放距离**可空**（空 = 1），填了就必须是 1~99 的整数
+  const useRange = form.useRange
+  if (useRange !== undefined && useRange !== null) {
+    if (!Number.isInteger(useRange) || useRange < 1 || useRange > 99) {
+      return `释放距离必须是 1~99 的整数（空 = 1；§59.1）：实际 ${JSON.stringify(useRange)}`
+    }
+  }
+  // 图标地址可选、≤ 500 字符（§25 R5：超长后端回 40000，前端先按同一口径拦）
+  if (form.iconUrl.length > 500) {
+    return '技能图标地址最长 500 个字符'
+  }
+  return validateEffects(form.effects)
+}
+
+async function submit(): Promise<void> {
+  formError.value = ''
+  const invalid = validate()
+  if (invalid !== '') {
+    formError.value = invalid
+    return
+  }
+  const body: SaveSkillRequest = {
+    skillName: form.skillName.trim(),
+    skillDesc: form.skillDesc.trim() || null,
+    skillType: form.skillType,
+    skillLevel: Number(form.skillLevel),
+    effectDesc: form.effectDesc.trim() || null,
+    costDesc: form.costDesc.trim() || null,
+    costPointType: form.costPointType || null,
+    // 契约：类型为空 ⇔ 数量为 0；0 是合法值，不能用 `|| 3` 那类写法吞掉
+    costAmount: form.costPointType ? Number(form.costAmount ?? 0) : 0,
+    // §39.2：增益持续回合 0~99（0 = 不产生增益）；PUT 整体替换必须带上
+    buffDurationRounds: Number(form.buffDurationRounds ?? 0),
+    // §59.1 / §59.2：释放距离 1~99，空 = 1（后端归一）。PUT 整体替换，始终显式提交
+    useRange: form.useRange === undefined ? null : Number(form.useRange),
+    // 图标地址可选、空串与 null 同等 = 用默认图标（§25 R3 / R5）。
+    // `PUT` 是整体替换，所以**始终显式提交**（用户点「使用默认图」时发空串，不是省略字段）
+    iconUrl: form.iconUrl.trim(),
+    // §52.2 / §52.5：必然先手只收 0 / 1；PUT 整体替换，始终显式提交
+    firstStrike: firstStrikeOf(form.firstStrike),
+    effects: effectsPayload(form.effects)
+  }
+  saving.value = true
+  try {
+    if (editingId.value === '') {
+      const created = await skillApi.create(body)
+      ElMessage.success(`技能「${created.skillName}」已创建（默认启用）`)
+    } else {
+      const updated = await skillApi.update(editingId.value, body)
+      ElMessage.success(`技能「${updated.skillName}」已保存`)
+    }
+    dialogVisible.value = false
+    await load()
+  } catch (e) {
+    // 40000 = 等级超类型上限 / 消耗字段矛盾 / 效果属性非法；40302 = 不是自己建的；40423 = 技能没了 / 不可见
+    formError.value = abilityErrText(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function toggleStatus(row: SkillView): Promise<void> {
+  const enable = row.status !== 'ENABLED'
+  try {
+    await ElMessageBox.confirm(
+      enable
+        ? `确定启用技能「${row.skillName}」吗？启用后它才会出现在「自带能力」的可选列表与商城里。`
+        : `确定停用技能「${row.skillName}」吗？停用只挡「新授予 / 新写入 / 商城上架」，已有清单与历史行不重写（§36.6），随时可以重新启用。`,
+      enable ? '启用技能' : '停用技能',
+      { type: enable ? 'info' : 'warning', confirmButtonText: enable ? '确认启用' : '确认停用', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+
+  actingId.value = row.skillId
+  listError.value = ''
+  try {
+    if (enable) {
+      await skillApi.enable(row.skillId)
+      ElMessage.success(`已启用「${row.skillName}」`)
+    } else {
+      await skillApi.disable(row.skillId)
+      ElMessage.success(`已停用「${row.skillName}」`)
+    }
+    await load()
+  } catch (e) {
+    // 40302 = 不是自己建的（历史定义只有管理员能动）
+    listError.value = abilityErrText(e)
+    ElMessage.error(listError.value)
+  } finally {
+    actingId.value = ''
+  }
+}
+
+// ---------- 定价（§68.6 / §68.9）----------
+
+const priceVisible = ref(false)
+const priceTarget = ref<SkillView | null>(null)
+
+function openPrice(row: SkillView): void {
+  priceTarget.value = row
+  priceVisible.value = true
+}
+
+onMounted(() => {
+  void dict.load()
+  void load()
+})
+</script>
+
+<template>
+  <div class="page">
+    <el-card class="block">
+      <template #header>
+        <div class="card-header">
+          <span class="title" data-testid="skill-list-title">技能定义（{{ rowViews.length }}）</span>
+          <div class="actions">
+            <el-button :loading="loading" data-testid="skill-refresh" @click="load">刷新</el-button>
+            <el-button type="primary" data-testid="skill-create-button" @click="openCreate">新建技能</el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-alert
+        v-if="listError"
+        :title="listError"
+        type="error"
+        :closable="false"
+        class="alert"
+        data-testid="skill-list-error"
+      />
+
+      <el-text size="small" type="info" class="note">
+        列表 = 启用 ∪ 停用（§36.3：维护列表要含停用项，否则没有「启用」入口）；可见范围按组过滤（§68.4）：
+        店家看到「自己建的 ∪ 历史 ∪ 同组店家建的」。消耗点类型取字典 POINT_TYPE（可空 = 不消耗）；增益回合 0~99。
+      </el-text>
+
+      <el-table v-loading="loading" :data="rowViews" border data-testid="skill-table">
+        <!-- 图标列显示服务端给的**生效值**（§25 R4：没自定义图标时就是默认技能图标）。
+             用原生 `<img>`：要断言的正是 `src` 本身，`el-image` 会再包一层、判据得往下钻一层。 -->
+        <el-table-column label="图标" width="88">
+          <template #default="{ row }">
+            <div class="row-icon-cell">
+              <img
+                :src="row.iconUrl"
+                :alt="row.skillName"
+                loading="lazy"
+                class="row-icon"
+                data-testid="skill-icon-cell"
+              />
+              <el-tag
+                v-if="row.iconIsDefault"
+                size="small"
+                type="info"
+                effect="plain"
+                class="row-icon-badge"
+                data-testid="skill-icon-default-badge"
+              >
+                默认
+              </el-tag>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="名称" min-width="180">
+          <template #default="{ row }">
+            <span data-testid="skill-row-name">{{ row.skillName }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="类型" width="120">
+          <template #default="{ row }">
+            <span data-testid="skill-row-type">{{ row.typeLabel }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="等级" width="80">
+          <template #default="{ row }">
+            <span data-testid="skill-row-level">{{ row.skillLevel }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="消耗" width="140">
+          <template #default="{ row }">
+            <span data-testid="skill-row-cost">{{ row.costText }}</span>
+          </template>
+        </el-table-column>
+        <!-- §39.2 / §39.7：增益持续回合（战斗内施放生成的增益回合数；0 / 空 = 不产生增益） -->
+        <el-table-column label="增益回合" width="100">
+          <template #default="{ row }">
+            <span data-testid="skill-row-buff-rounds">{{ row.buffRoundsText }}</span>
+          </template>
+        </el-table-column>
+        <!-- §59.1：技能释放距离（1~99 格；空 = 1，显示「—」） -->
+        <el-table-column label="释放距离" width="100">
+          <template #default="{ row }">
+            <span data-testid="skill-row-use-range">{{ row.useRangeText }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="效果" min-width="180">
+          <template #default="{ row }">
+            <span data-testid="skill-row-effect">{{ row.effectsText }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.statusTag" data-testid="skill-row-status">
+              {{ row.statusLabel }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="230" fixed="right">
+          <template #default="{ row }">
+            <!--
+              §68.3 / §68.9：写权限按创建者归属收窄。能改的行给按钮；
+              别人的 / 历史技能（`creatorId = null`）只给「无权维护」提示——点不出必然 40302 的按钮。
+            -->
+            <template v-if="row.manageable">
+              <el-button link type="primary" data-testid="skill-edit" @click="openEdit(row)">编辑</el-button>
+              <el-button link type="warning" data-testid="skill-price" @click="openPrice(row)">定价</el-button>
+              <el-button
+                v-if="row.isEnabled"
+                link
+                type="danger"
+                :loading="actingId === row.skillId"
+                data-testid="skill-disable"
+                @click="toggleStatus(row)"
+              >
+                停用
+              </el-button>
+              <el-button
+                v-else
+                link
+                type="success"
+                :loading="actingId === row.skillId"
+                data-testid="skill-enable"
+                @click="toggleStatus(row)"
+              >
+                启用
+              </el-button>
+            </template>
+            <el-text v-else size="small" type="info" data-testid="skill-no-permission">无权维护</el-text>
+          </template>
+        </el-table-column>
+
+        <template #empty>
+          <el-empty :description="listError ? '加载失败，点上面的「刷新」重试' : '还没有技能，点右上角「新建技能」'" />
+        </template>
+      </el-table>
+
+      <el-text size="small" type="info" class="note">
+        技能定义（`T_SKILL` + 效果写 `T_ATTR_VALUE`，owner_type = SKILL）：**只停用、不删除**；
+        消耗点类型 `POINT_TYPE`（可空）与数量 0~999 必须一致（类型为空 ⇔ 数量为 0）；
+        增益回合（§39.2）是**战斗内施放**生成的增益持续回合（0 = 不产生增益），战斗外施放只扣点、不产生战斗效果；
+        释放距离（§59.1）1~99 格、空 = 1，超距后端回 40949；
+        图标（默认素材通用规则 §25 R1 / R4）不传就用默认技能图标，列表里显示的是服务端算出的**生效值**。
+        「定价」（§68.6）= 给这个技能配「货币物品 + 单价」：定价权 = 定义写权；
+        下架只是 status = DISABLED，价格行不删除。商城里只出现**启用且有启用价格行**的技能（§68.7）。
+      </el-text>
+    </el-card>
+
+    <!-- 新建 / 编辑技能（比天赋多消耗点类型 / 数量 / 消耗说明，以及增益回合 / 释放距离） -->
+    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="700px" destroy-on-close>
+      <el-form label-width="96px">
+        <!--
+          §25 R5「上传或默认二选一」由**这个控件**保证——
+          技能表单恒带图标控件，默认值就是默认技能图标（`customValue` 为空时预览 `defaultUrl`）。
+          所以「没传图标」不是缺值，而是「用默认图」这一合法选择，提交时发空串。
+        -->
+        <el-form-item label="图标">
+          <ImageUploadField
+            v-model:custom-value="form.iconUrl"
+            :default-url="assetDefaults.skillIcon"
+            label="技能图标"
+            aspect="portrait"
+            :disabled="saving"
+            scope="skill-icon"
+          />
+        </el-form-item>
+        <el-form-item label="名称" required>
+          <el-input
+            v-model="form.skillName"
+            maxlength="200"
+            show-word-limit
+            placeholder="必填，≤ 200 字"
+            data-testid="skill-form-name"
+          />
+        </el-form-item>
+        <el-form-item label="类型" required>
+          <el-select
+            v-model="form.skillType"
+            placeholder="取字典 SKILL_TYPE"
+            data-testid="skill-form-type"
+            @change="onTypeChange"
+          >
+            <el-option
+              v-for="o in skillTypeItems"
+              :key="o.itemCode"
+              :label="typeOptionLabel(skillTypeItems, o.itemCode)"
+              :value="o.itemCode"
+            />
+          </el-select>
+          <el-text v-if="!skillTypeItems.length" size="small" type="warning" class="tip">
+            字典 SKILL_TYPE 未加载（刷新页面重试）
+          </el-text>
+        </el-form-item>
+        <el-form-item label="等级" required>
+          <el-input-number
+            v-model="form.skillLevel"
+            :min="1"
+            :max="levelCap ?? 9999"
+            :step="1"
+            :precision="0"
+            data-testid="skill-form-level"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="skill-form-level-hint">
+            {{ levelCap === null ? '该类型不限等级（类型字典项 num_value 为空）' : `该类型等级上限 ${levelCap}` }}
+          </el-text>
+        </el-form-item>
+        <el-form-item label="消耗点类型">
+          <el-select
+            v-model="form.costPointType"
+            clearable
+            placeholder="不消耗（可空）"
+            data-testid="skill-form-cost-type"
+            @change="onCostTypeChange"
+          >
+            <el-option v-for="o in pointTypeItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="消耗数量">
+          <!--
+            ⚠️ `:key` 不是装饰：Element Plus 2.14.5 的 `el-input-number` 只在 **onMounted** 里写
+            `aria-disabled`（onUpdated 只重写 `aria-valuenow`）。本字段「没选消耗点类型」时 disabled、
+            选了类型后变 enabled，但输入框上的 `aria-disabled` 会**停在 "true"**——原生 `disabled` 属性其实
+            已被移除、真人能输入，可读屏器与 Playwright 的 enabled 判定（role=spinbutton 认 `aria-disabled`）
+            会一直认为它是禁用态。按「有没有消耗点类型」重挂载这个输入，让 onMounted 写对 ARIA；
+            **disabled 语义保持不变**（没选类型仍然不可填，契约 §36.4）。
+          -->
+          <el-input-number
+            :key="form.costPointType ? 'cost-amount-on' : 'cost-amount-off'"
+            v-model="form.costAmount"
+            :min="form.costPointType ? 1 : 0"
+            :max="999"
+            :step="1"
+            :precision="0"
+            :disabled="!form.costPointType"
+            data-testid="skill-form-cost-amount"
+          />
+          <el-text size="small" type="info" class="tip">
+            不选消耗点类型时必须为 0；选了类型后 1~999（契约 §36.4 / 后端同一口径）
+          </el-text>
+        </el-form-item>
+        <el-form-item label="消耗说明">
+          <el-input
+            v-model="form.costDesc"
+            maxlength="500"
+            show-word-limit
+            placeholder="可选，≤ 500 字"
+            data-testid="skill-form-cost-desc"
+          />
+        </el-form-item>
+        <!-- §39.2 / §39.7：战斗内施放生成的增益持续回合（0~99，0 = 不产生增益） -->
+        <el-form-item label="增益回合">
+          <el-input-number
+            v-model="form.buffDurationRounds"
+            :min="0"
+            :max="99"
+            :step="1"
+            :precision="0"
+            data-testid="skill-form-buff-rounds"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="skill-form-buff-rounds-tip">
+            战斗内施放后增益的持续回合（0 = 不产生增益；1~99 生效，回合开始递减）。战斗外施放不产生增益。
+          </el-text>
+        </el-form-item>
+        <!-- §59.1 / §59.2：技能释放距离（1~99 格；空 = 1） -->
+        <el-form-item label="释放距离">
+          <el-input-number
+            v-model="form.useRange"
+            :min="1"
+            :max="99"
+            :step="1"
+            :precision="0"
+            placeholder="空 = 1"
+            data-testid="skill-form-use-range"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="skill-form-use-range-tip">
+            技能释放距离（1~99 格；**空 = 1**）。判定口径是「切比雪夫距离 ≤ 该值」（§59.1 / §60.1），
+            目标是自己时距离按 0 算、恒合法；超距后端回 40949（语义已改为「目标超出距离」）。
+          </el-text>
+        </el-form-item>
+        <!-- §52.2：必然先手（0/1，缺省关）——已装配该技能时先手结算排进「必然先手」组 -->
+        <el-form-item label="必然先手">
+          <el-switch
+            v-model="form.firstStrike"
+            :active-value="1"
+            :inactive-value="0"
+            data-testid="skill-form-first-strike"
+          />
+          <el-text size="small" type="info" class="tip">
+            角色已装配该技能（主动 / 被动都算）且定义启用时，先手结算把它排进「必然先手」组（§52.3）；缺省关。
+          </el-text>
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input
+            v-model="form.skillDesc"
+            type="textarea"
+            :rows="2"
+            maxlength="2000"
+            show-word-limit
+            placeholder="可选，≤ 2000 字"
+            data-testid="skill-form-desc"
+          />
+        </el-form-item>
+        <el-form-item label="效果说明">
+          <el-input
+            v-model="form.effectDesc"
+            type="textarea"
+            :rows="2"
+            maxlength="2000"
+            show-word-limit
+            placeholder="可选，≤ 2000 字"
+            data-testid="skill-form-effect-desc"
+          />
+        </el-form-item>
+        <el-form-item label="数值效果">
+          <AbilityEffectRows :rows="form.effects" prefix="skill-effect" />
+        </el-form-item>
+      </el-form>
+
+      <el-alert
+        v-if="formError"
+        :title="formError"
+        type="error"
+        :closable="false"
+        class="alert"
+        data-testid="skill-form-error"
+      />
+
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" data-testid="skill-submit" @click="submit">
+          {{ editingId === '' ? '创建' : '保存' }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 行内定价（§68.6）：技能页与天赋页共用同一个弹窗组件 -->
+    <AbilityPriceDialog
+      v-model="priceVisible"
+      ability-kind="skill"
+      :ability-id="priceTarget?.skillId ?? ''"
+      :ability-name="priceTarget?.skillName ?? ''"
+    />
+  </div>
+</template>
+
+<style scoped>
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.block {
+  width: 100%;
+}
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.title {
+  font-weight: 600;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.alert {
+  margin-bottom: 12px;
+}
+.note {
+  display: block;
+  margin-bottom: 12px;
+}
+.tip {
+  margin-left: 12px;
+}
+/* 图标格——1:1 缩略图 + 「默认」角标（§25 R4 的可见标记；角标压在盒内左下，照物品定义页的写法） */
+.row-icon-cell {
+  position: relative;
+  width: 40px;
+  height: 40px;
+}
+.row-icon {
+  display: block;
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 4px;
+  background-color: var(--el-fill-color-light);
+}
+.row-icon-badge {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  transform: scale(0.66);
+  transform-origin: left bottom;
+}
+</style>

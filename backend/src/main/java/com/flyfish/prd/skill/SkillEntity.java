@@ -23,6 +23,11 @@ import java.time.LocalDateTime;
  *    （{@code owner_type = SKILL}、属性码取字典 {@code CHAR_ATTR}），见 {@link SkillService}。
  *
  * `reserve_1/2/3` 刻意不映射：本期没有对外的读写口径（与 {@code ItemEntity} 同一条纪律）。
+ *
+ * ## 创建者归属（接口契约 §68.2 / 业务规则契约 §26 R1）
+ *
+ * `creator_id` 只决定**谁能维护**（写权），不决定「谁能用」——后者看组，判定在
+ * {@link com.flyfish.prd.ability.AbilityGroupGate}。新建时由服务端按令牌填，请求体里没有这一项。
  */
 @Entity
 @Table(name = "T_SKILL")
@@ -31,6 +36,16 @@ public class SkillEntity {
     @Id
     @Column(name = "SKILL_ID", length = 32, nullable = false)
     private String skillId;
+
+    /**
+     * 创建人（存 {@code T_USER.user_id}，**可空**）。
+     *
+     * 可空是**兼容语义**：为空 = 归属列引入之前的历史技能 / 平台官方内容，只有管理员能维护；
+     * 店家对空归属的技能一律 `40302`（接口契约 §68.3）。列顺序排在 {@code skill_id} 之后
+     * （与 {@code T_ITEM.creator_id} 同一位置口径）。
+     */
+    @Column(name = "CREATOR_ID", length = 32)
+    private String creatorId;
 
     @Column(name = "SKILL_NAME", length = 200)
     private String skillName;
@@ -117,17 +132,37 @@ public class SkillEntity {
     protected SkillEntity() {
     }
 
-    /** 新建一个技能定义：主键与审计时间由服务层给，状态由服务层定（启用）。 */
-    static SkillEntity create(String skillId, LocalDateTime now) {
+    /**
+     * 新建一个技能定义：主键与审计时间由服务层给，状态由服务层定（启用）。
+     *
+     * `creatorId` 由写入口按令牌传（接口契约 §68.3）；**老签名保留**为「无归属」的重载——
+     * 演示种子（{@code DemoDataSeeder}）与历史夹具不属于定义层，它们建出来的行语义上正是
+     * 「平台官方内容 / 历史行」（`creator_id` 为空），所以不需要改调用点。
+     */
+    static SkillEntity create(String skillId, String creatorId, LocalDateTime now) {
         SkillEntity skill = new SkillEntity();
         skill.skillId = skillId;
+        skill.creatorId = creatorId;
         skill.createdAt = now;
         skill.updatedAt = now;
         return skill;
     }
 
+    /** 不指定创建者的旧签名（等价于 `create(skillId, null, now)`）。 */
+    static SkillEntity create(String skillId, LocalDateTime now) {
+        return create(skillId, null, now);
+    }
+
     public String getSkillId() {
         return skillId;
+    }
+
+    public String getCreatorId() {
+        return creatorId;
+    }
+
+    public void setCreatorId(String creatorId) {
+        this.creatorId = creatorId;
     }
 
     public String getSkillName() {

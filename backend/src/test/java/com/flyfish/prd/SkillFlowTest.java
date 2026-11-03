@@ -20,10 +20,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * 与 {@link TalentFlowTest} 是并行的一对（6 个端点同形），本类额外盯住**技能特有的两个消耗字段**
  * 与 `40423`：
- * - **B1** 管理员建 / 改 / 启停技能：视图 13 字段；`effects` 写 `T_ATTR_VALUE`
+ * - **B1** 管理员建 / 改 / 启停技能：视图字段（§68.2 起 **19 项**）；`effects` 写 `T_ATTR_VALUE`
  *   （`owner_type = SKILL`）且 PUT 整体替换；
- * - **B2** 列表默认只出启用、管理员可查停用；非管理员传 `status=DISABLED` → `40300`；
- * - **B3** 写接口只有管理员（`40300`，且 403 后无副作用）；
+ * - **B2** 列表默认只出启用、店家 / 管理员可查停用（玩家仍 `40300`）；
+ * - **B3** 写入口是 `SHOP_OR_ADMIN` + 归属：玩家 `40300`，店家只能写自己创建的（别人的 → `40302`）；
+ *   归属与字段校验的判序、以及 `creator_id = null` 历史行只归管理员，见
+ *   {@link AbilityOwnershipFlowTest}`（那里是与天赋合并后的完整矩阵）；
  * - **B4** 未知 skillId：4 个按 id 定位的端点都是 `40423`；
  * - **B5** 字段校验（名称 / 文本上限 / 类型 / 等级 / effects 全部 `40000`）；
  * - **B6** 等级上限取类型字典项的 `num_value`（校验第 51 条；null = 不限，需构造）；
@@ -62,13 +64,16 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(created.get("costPointType")).isEqualTo("PROFESSION");
         assertThat(created.get("costAmount")).isEqualTo(2);
         assertThat(created.get("status")).as("新建恒启用").isEqualTo("ENABLED");
-        // 视图字段形状是契约的一部分（§36.3 的 SkillView 13 项 + 批次 32 的 buffDurationRounds）
+        // 视图字段形状是契约的一部分（§36.3 的 SkillView 13 项 + 批次 32 的 buffDurationRounds；
+        // §68.2 再加 creatorId，共 19 项——多一个少一个都算漂移）
         assertThat(created.keySet()).containsExactlyInAnyOrder(
-                "skillId", "skillName", "skillDesc", "skillType", "skillLevel", "effectDesc",
-                "costDesc", "costPointType", "costAmount", "buffDurationRounds", "effects", "status",
-                "createdAt", "updatedAt", "firstStrike", "useRange",
+                "skillId", "creatorId", "skillName", "skillDesc", "skillType", "skillLevel",
+                "effectDesc", "costDesc", "costPointType", "costAmount", "buffDurationRounds",
+                "effects", "status", "createdAt", "updatedAt", "firstStrike", "useRange",
                 // 批次 67（契约 §2 第 2 条）：生效图标地址 + 是否默认，两项都在 useRange 与 status 之间
                 "iconUrl", "iconIsDefault");
+        assertThat(created.get("creatorId")).as("管理员建技能时创建者归属 = 管理员自身")
+                .isEqualTo(userIdOf(admin));
         assertThat(effectsOf(created)).containsExactly(Map.of("attrCode", "SPIRIT", "numValue", 2));
 
         // PUT 整体替换：类型 PASSIVE（上限 3）、等级 3、消耗换心灵点、可空文本不传 = 清空
@@ -138,9 +143,14 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(skillIds(get("/api/skills", shop))).contains(enabledId).doesNotContain(disabledId);
         assertThat(skillIds(get("/api/skills", admin))).contains(enabledId).doesNotContain(disabledId);
 
+        // 接口契约 §68.3：`?status=DISABLED` 由「仅管理员」放宽到 `SHOP_OR_ADMIN`
         assertThat(skillIds(get("/api/skills?status=DISABLED", admin)))
                 .contains(disabledId).doesNotContain(enabledId);
-        assertError(get("/api/skills?status=DISABLED", shop),
+        assertThat(skillIds(get("/api/skills?status=DISABLED", shop)))
+                .as("店家也能查停用项（§68.3 放宽）").contains(disabledId);
+        // 玩家仍 `40300`
+        String player = createUserAndLogin("it_skl_list_ply_" + suffix, Roles.PLAYER);
+        assertError(get("/api/skills?status=DISABLED", player),
                 HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
         assertThat(skillIds(get("/api/skills?status=ENABLED", shop)))
                 .contains(enabledId).doesNotContain(disabledId);
@@ -151,27 +161,43 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(skillIds(get("/api/skills", shop))).contains(disabledId);
     }
 
-    // ==================== B3：非管理员不能写 ====================
+    // ==================== B3：谁能写 ====================
 
+    /**
+     * 写入口是 `SHOP_OR_ADMIN` + **归属**（接口契约 §68.3 / 业务规则契约 §26 R1）：
+     *
+     * - **玩家**在 4 个写端点上都是 `40300`（角色闸在控制器），且 403 之后没有副作用；
+     * - **店家**能建自己的；改别人创建的定义（这里是管理员建的那个）→ `40302`。
+     */
     @Test
-    void shopAndPlayerCannotWriteSkills() {
+    void playerCannotWriteAndShopOnlyWritesOwnSkills() {
         String admin = adminToken();
-        String skillId = createSkill(admin, skillBody("非管理员目标技能-" + suffix))
+        String skillId = createSkill(admin, skillBody("归属目标技能-" + suffix))
                 .get("skillId").toString();
         String shop = createShopAndLogin("it_skl_shop_" + suffix);
         String player = createUserAndLogin("it_skl_ply_" + suffix, Roles.PLAYER);
 
-        for (String token : List.of(shop, player)) {
-            assertForbidden(post("/api/skills", skillBody("非管理员想建-" + suffix), token));
-            assertForbidden(put("/api/skills/" + skillId,
-                    skillBody("非管理员想改-" + suffix), token));
-            assertForbidden(post("/api/skills/" + skillId + "/enable", null, token));
-            assertForbidden(post("/api/skills/" + skillId + "/disable", null, token));
-        }
+        // 玩家：角色闸挡在控制器 → 40300
+        assertForbidden(post("/api/skills", skillBody("玩家想建-" + suffix), player));
+        assertForbidden(put("/api/skills/" + skillId,
+                skillBody("玩家想改-" + suffix), player));
+        assertForbidden(post("/api/skills/" + skillId + "/enable", null, player));
+        assertForbidden(post("/api/skills/" + skillId + "/disable", null, player));
+
+        // 店家：能建（§68.3 写入口下放），但改不了管理员创建的 → 40302
+        assertThat(post("/api/skills", skillBody("店家自建-" + suffix), shop).getStatusCode())
+                .as("店家能建自己的技能").isEqualTo(HttpStatus.OK);
+        assertError(put("/api/skills/" + skillId,
+                        skillBody("店家想改管理员的-" + suffix), shop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertError(post("/api/skills/" + skillId + "/enable", null, shop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
+        assertError(post("/api/skills/" + skillId + "/disable", null, shop),
+                HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
 
         assertThat(jdbc.queryForObject(
                 "select skill_name from public.t_skill where skill_id = ?", String.class, skillId))
-                .isEqualTo("非管理员目标技能-" + suffix);
+                .as("403 / 40302 之后没有副作用").isEqualTo("归属目标技能-" + suffix);
         assertThat(data(get("/api/skills/" + skillId, admin)).get("status")).isEqualTo("ENABLED");
     }
 
@@ -468,6 +494,11 @@ class SkillFlowTest extends AbstractApiTest {
 
     private String adminToken() {
         return createUserAndLogin("it_skl_admin_" + suffix, Roles.ADMIN);
+    }
+
+    /** 令牌对应用户的 `userId`（归属断言的比对基准，§68.2 的 `creatorId`）。 */
+    private String userIdOf(String token) {
+        return data(get("/api/users/me", token)).get("userId").toString();
     }
 
     /** 建技能的最小合法请求体：类型 ACTIVE（上限 5）、等级 1、不消耗点数。 */

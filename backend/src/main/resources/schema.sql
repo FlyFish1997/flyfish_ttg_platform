@@ -5,6 +5,44 @@
 -- 目标库：H2（文件模式） | 生成器：ctdutil 2.2.0
 -- 已改写为幂等形态（if not exists），可被 Spring Boot 在每次启动时安全重复执行。
 
+-- ======== t-ability-grant.json ========
+create table if not exists public.t_ability_grant (
+    grant_id varchar(32) not null,
+    owner_user_id varchar(32),
+    ability_type varchar(64),
+    ability_id varchar(32),
+    trade_id varchar(32),
+    status varchar(64),
+    granted_character_id varchar(32),
+    granted_at timestamp,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_ability_grant is '待授予清单（玩家在商城买到的技能 / 天赋先入这里，再由玩家自己授予自己的角色卡；D91）';
+comment on column public.t_ability_grant.grant_id is '待授予行ID';
+comment on column public.t_ability_grant.owner_user_id is '所属玩家（存用户表的 user_id；只有本人能看到与使用）';
+comment on column public.t_ability_grant.ability_type is '能力类型：技能 / 天赋（取字典 ABILITY_TYPE）';
+comment on column public.t_ability_grant.ability_id is '能力定义ID（按 ability_type 指向 T_SKILL.skill_id 或 T_TALENT.talent_id）';
+comment on column public.t_ability_grant.trade_id is '来源交易ID（T_TRADE；为空 = 非购买来源）';
+comment on column public.t_ability_grant.status is '状态：待授予 / 已授予（取字典 ABILITY_GRANT_STATUS；行保留不物理删除）';
+comment on column public.t_ability_grant.granted_character_id is '授予到的角色卡ID（T_CHARACTER；为空 = 尚未授予）';
+comment on column public.t_ability_grant.granted_at is '授予时间（为空 = 尚未授予）';
+comment on column public.t_ability_grant.created_at is '创建时间';
+comment on column public.t_ability_grant.updated_at is '最后修改时间';
+comment on column public.t_ability_grant.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_ability_grant.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_ability_grant.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_ability_grant add constraint if not exists pk_t_ability_grant primary key (grant_id);
+
+create index if not exists idx_t_ability_grant_01 on public.t_ability_grant (owner_user_id, status);
+
+create index if not exists idx_t_ability_grant_02 on public.t_ability_grant (ability_type, ability_id);
+
 -- ======== t-ai-campaign-config.json ========
 create table if not exists public.t_ai_campaign_config (
     config_id varchar(32) not null,
@@ -1713,9 +1751,44 @@ alter table public.t_shop_group add constraint if not exists pk_t_shop_group pri
 
 create unique index if not exists uq_t_shop_group_group_name on public.t_shop_group (group_name);
 
+-- ======== t-skill-price.json ========
+create table if not exists public.t_skill_price (
+    skill_price_id varchar(32) not null,
+    shop_id varchar(32),
+    skill_id varchar(32),
+    currency_item_id varchar(32),
+    price int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_skill_price is '技能价格表（技能 × 货币物品 → 单价；店家只能维护自己名下技能与自己的价；商城取本组最低价；D91）';
+comment on column public.t_skill_price.skill_price_id is '价格行ID';
+comment on column public.t_skill_price.shop_id is '店家（存用户表的 user_id，必须是 SHOP 账号；管理员定价时为管理员账号 = 平台直售、对所有组可见）';
+comment on column public.t_skill_price.skill_id is '技能ID（T_SKILL）';
+comment on column public.t_skill_price.currency_item_id is '货币物品ID（T_ITEM，is_currency = 1）';
+comment on column public.t_skill_price.price is '单价（正整数，单位 = 该货币物品的数量）';
+comment on column public.t_skill_price.status is '状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 下架，行保留不物理删除）';
+comment on column public.t_skill_price.created_at is '创建时间';
+comment on column public.t_skill_price.updated_at is '最后修改时间';
+comment on column public.t_skill_price.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_skill_price.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_skill_price.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_skill_price add constraint if not exists pk_t_skill_price primary key (skill_price_id);
+
+create unique index if not exists uq_t_skill_price_01 on public.t_skill_price (shop_id, skill_id, currency_item_id);
+
+create index if not exists idx_t_skill_price_02 on public.t_skill_price (skill_id, currency_item_id);
+
 -- ======== t-skill.json ========
 create table if not exists public.t_skill (
     skill_id varchar(32) not null,
+    creator_id varchar(32),
     skill_name varchar(200),
     skill_desc varchar(2000),
     skill_type varchar(64),
@@ -1738,6 +1811,7 @@ create table if not exists public.t_skill (
 
 comment on table public.t_skill is '技能（角色身上的技能定义；技能可拆装）';
 comment on column public.t_skill.skill_id is '技能ID';
+comment on column public.t_skill.creator_id is '创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史技能，只有管理员能维护；店家只能维护自己创建的技能）';
 comment on column public.t_skill.skill_name is '技能名';
 comment on column public.t_skill.skill_desc is '技能描述';
 comment on column public.t_skill.skill_type is '技能类型码值（取字典 SKILL_TYPE；该类型项的 num_value 就是此类型允许的最高等级）';
@@ -1759,11 +1833,48 @@ comment on column public.t_skill.reserve_3 is '备用字段3（用途待定）';
 
 alter table public.t_skill add constraint if not exists pk_t_skill primary key (skill_id);
 
-create index if not exists idx_t_skill_01 on public.t_skill (skill_type);
+create index if not exists idx_t_skill_01 on public.t_skill (creator_id);
+
+create index if not exists idx_t_skill_02 on public.t_skill (skill_type);
+
+-- ======== t-talent-price.json ========
+create table if not exists public.t_talent_price (
+    talent_price_id varchar(32) not null,
+    shop_id varchar(32),
+    talent_id varchar(32),
+    currency_item_id varchar(32),
+    price int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_talent_price is '天赋价格表（天赋 × 货币物品 → 单价；店家只能维护自己名下天赋与自己的价；商城取本组最低价；D91）';
+comment on column public.t_talent_price.talent_price_id is '价格行ID';
+comment on column public.t_talent_price.shop_id is '店家（存用户表的 user_id，必须是 SHOP 账号；管理员定价时为管理员账号 = 平台直售、对所有组可见）';
+comment on column public.t_talent_price.talent_id is '天赋ID（T_TALENT）';
+comment on column public.t_talent_price.currency_item_id is '货币物品ID（T_ITEM，is_currency = 1）';
+comment on column public.t_talent_price.price is '单价（正整数，单位 = 该货币物品的数量）';
+comment on column public.t_talent_price.status is '状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 下架，行保留不物理删除）';
+comment on column public.t_talent_price.created_at is '创建时间';
+comment on column public.t_talent_price.updated_at is '最后修改时间';
+comment on column public.t_talent_price.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_talent_price.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_talent_price.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_talent_price add constraint if not exists pk_t_talent_price primary key (talent_price_id);
+
+create unique index if not exists uq_t_talent_price_01 on public.t_talent_price (shop_id, talent_id, currency_item_id);
+
+create index if not exists idx_t_talent_price_02 on public.t_talent_price (talent_id, currency_item_id);
 
 -- ======== t-talent.json ========
 create table if not exists public.t_talent (
     talent_id varchar(32) not null,
+    creator_id varchar(32),
     talent_name varchar(200),
     talent_desc varchar(2000),
     talent_type varchar(64),
@@ -1781,6 +1892,7 @@ create table if not exists public.t_talent (
 
 comment on table public.t_talent is '天赋（角色身上的天赋定义；天赋不可拆装）';
 comment on column public.t_talent.talent_id is '天赋ID';
+comment on column public.t_talent.creator_id is '创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史天赋，只有管理员能维护；店家只能维护自己创建的天赋）';
 comment on column public.t_talent.talent_name is '天赋名';
 comment on column public.t_talent.talent_desc is '天赋描述';
 comment on column public.t_talent.talent_type is '天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）';
@@ -1797,7 +1909,9 @@ comment on column public.t_talent.reserve_3 is '备用字段3（用途待定）'
 
 alter table public.t_talent add constraint if not exists pk_t_talent primary key (talent_id);
 
-create index if not exists idx_t_talent_01 on public.t_talent (talent_type);
+create index if not exists idx_t_talent_01 on public.t_talent (creator_id);
+
+create index if not exists idx_t_talent_02 on public.t_talent (talent_type);
 
 -- ======== t-trade-detail.json ========
 create table if not exists public.t_trade_detail (
@@ -1805,6 +1919,8 @@ create table if not exists public.t_trade_detail (
     trade_id varchar(32),
     direction varchar(64),
     item_id varchar(32),
+    ability_type varchar(64),
+    ability_id varchar(32),
     quantity int,
     created_at timestamp,
     updated_at timestamp,
@@ -1817,7 +1933,9 @@ comment on table public.t_trade_detail is '交易明细（方向相对发起人�
 comment on column public.t_trade_detail.trade_detail_id is '明细ID';
 comment on column public.t_trade_detail.trade_id is '交易ID（T_TRADE）';
 comment on column public.t_trade_detail.direction is '方向（相对发起人）：收到 / 给出（取字典 TRADE_DIRECTION）';
-comment on column public.t_trade_detail.item_id is '物品ID（T_ITEM；可以是货币物品）';
+comment on column public.t_trade_detail.item_id is '物品ID（T_ITEM；可以是货币物品；技能 / 天赋买卖时为空）';
+comment on column public.t_trade_detail.ability_type is '能力类型：技能 / 天赋（取字典 ABILITY_TYPE；物品交易时为空；D91）';
+comment on column public.t_trade_detail.ability_id is '能力定义ID（按 ability_type 指向 T_SKILL.skill_id 或 T_TALENT.talent_id；物品交易时为空；D91）';
 comment on column public.t_trade_detail.quantity is '数量（正整数）';
 comment on column public.t_trade_detail.created_at is '创建时间';
 comment on column public.t_trade_detail.updated_at is '最后修改时间';
@@ -2738,6 +2856,26 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_TRADE_TYPE_P2P', 'TRADE_TYPE', 'P2P', '玩家间交易', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_TYPE' and item_code = 'P2P');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TRADE_TYPE_SKILL_BUY', 'TRADE_TYPE', 'SKILL_BUY', '购买技能', null, 4, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_TYPE' and item_code = 'SKILL_BUY');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_TRADE_TYPE_TALENT_BUY', 'TRADE_TYPE', 'TALENT_BUY', '购买天赋', null, 5, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'TRADE_TYPE' and item_code = 'TALENT_BUY');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_3703f5ab98244507de624deea15', 'ABILITY_GRANT_STATUS', 'PENDING', '待授予', null, 1, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ABILITY_GRANT_STATUS' and item_code = 'PENDING');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_8982083d6aeba2ae7e7dbac81f8', 'ABILITY_GRANT_STATUS', 'GRANTED', '已授予', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ABILITY_GRANT_STATUS' and item_code = 'GRANTED');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)

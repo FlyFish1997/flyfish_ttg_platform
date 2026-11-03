@@ -297,7 +297,7 @@ await check('恢复主 context 的店家登录态（后续店家判据的前置�
  * 2. 断言**菜单条数 + 三个菜单名都在 + 被挡回后的落点**，而不是"菜单里没有某个字"——
  *    后者碰上改文案就假绿（本项目已经吃过"看着绿其实没验到"的亏）。
  */
-await check('权限分离：玩家只有六项菜单（批次 25 起含「我的仓库」「商店」「交易」），且敲店家 URL 被挡回（批次 6）', async () => {
+await check('权限分离：玩家只有七项菜单（含「技能天赋商城」，契约 §68.9），且敲店家 URL 被挡回（批次 6）', async () => {
   const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const playerPage = await playerContext.newPage()
   const playerErrors = []
@@ -317,11 +317,11 @@ await check('权限分离：玩家只有六项菜单（批次 25 起含「我的
     const menuTexts = await playerPage.locator('.el-menu > .el-menu-item').allInnerTexts()
     const joined = menuTexts.map((t) => t.trim()).join(' | ')
     must(
-      menuTexts.length === 6,
-      `玩家菜单应恰好 6 项（我的角色卡 / 我的战役 / 历史对局 / 我的仓库 / 商店 / 交易，批次 25 · §32.8），` +
+      menuTexts.length === 7,
+      `玩家菜单应恰好 7 项（我的角色卡 / 我的战役 / 历史对局 / 我的仓库 / 商店 / 交易 / 技能天赋商城，契约 §68.9），` +
         `实际 ${menuTexts.length} 项：${joined}`
     )
-    for (const expected of ['我的角色卡', '我的战役', '历史对局', '我的仓库', '商店', '交易']) {
+    for (const expected of ['我的角色卡', '我的战役', '历史对局', '我的仓库', '商店', '交易', '技能天赋商城']) {
       must(joined.includes(expected), `玩家菜单缺「${expected}」，实际：${joined}`)
     }
 
@@ -395,6 +395,25 @@ async function typeInto(locator, value) {
   await locator.click()
   await locator.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
   await locator.pressSequentially(String(value), { delay: 10 })
+}
+
+/**
+ * 打开「技能定义」独立页（接口契约 §68.9：技能 / 天赋已从「基础数据维护」页提级为独立路由）。
+ *
+ * 为什么抽成一个函数：本文件有 8 处判据要进这两个页面（新建 / 编辑 / 启停 / 定价 / 图标），
+ * 每处各抄一遍 `goto + 等标题` 会在路由或标题文案变动时要改 8 个地方。
+ */
+async function openSkillPage(target) {
+  await target.goto(`${BASE}/skills`, { waitUntil: 'domcontentloaded' })
+  await target.locator('[data-testid="skill-list-title"]').waitFor({ state: 'visible', timeout: 15000 })
+  await target.locator('[data-testid="skill-table"]').waitFor({ state: 'visible', timeout: 15000 })
+}
+
+/** 打开「天赋定义」独立页（与 {@link openSkillPage} 同一条理由）。 */
+async function openTalentPage(target) {
+  await target.goto(`${BASE}/talents`, { waitUntil: 'domcontentloaded' })
+  await target.locator('[data-testid="talent-list-title"]').waitFor({ state: 'visible', timeout: 15000 })
+  await target.locator('[data-testid="talent-table"]').waitFor({ state: 'visible', timeout: 15000 })
 }
 
 /**
@@ -7556,9 +7575,9 @@ await check(
       await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
       await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
 
-      // ---------- ① 天赋页签：新建（类型「通用」/ 等级 2 / 效果「力量 +1」）----------
-      await adminPage.locator('[data-testid="base-data-tab-talent"]').click()
-      await adminPage.locator('[data-testid="talent-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      // ---------- ① 天赋页：新建（类型「通用」/ 等级 2 / 效果「力量 +1」）----------
+      // 接口契约 §68.9：天赋已从「基础数据维护」页提级为独立路由 `/talents`
+      await openTalentPage(adminPage)
       await adminPage.locator('[data-testid="talent-create-button"]').click()
       const talentDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建天赋' }).first()
       await talentDialog.waitFor({ state: 'visible', timeout: 15000 })
@@ -7634,9 +7653,9 @@ await check(
         )}`
       )
 
-      // ---------- ② 技能页签：新建（类型「主动」/ 等级 1 / 消耗「职业点」2）----------
-      await adminPage.locator('[data-testid="base-data-tab-skill"]').click()
-      await adminPage.locator('[data-testid="skill-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      // ---------- ② 技能页：新建（类型「主动」/ 等级 1 / 消耗「职业点」2）----------
+      // 接口契约 §68.9：技能已提级为独立路由 `/skills`
+      await openSkillPage(adminPage)
       await adminPage.locator('[data-testid="skill-create-button"]').click()
       const skillDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
       await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
@@ -7704,6 +7723,10 @@ await check(
         )}`
       )
 
+      // 种族 / 职业仍在「基础数据维护」页（接口契约 §68.9：只把天赋 / 技能两个页签提级出去），
+      // 所以这里必须先回到该页，再点「种族」页签。
+      await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
+      await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
       await adminPage.locator('[data-testid="base-data-tab-race"]').click()
       await waitForRowText(adminPage, B29_DEMO_RACE)
       const demoRaceRow = adminPage
@@ -7906,11 +7929,8 @@ await check('批次67：基础数据维护→技能新建时图标控件预览 =
   adminPage.on('pageerror', (e) => adminErrors.push(e.message))
   try {
     await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
-    await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
-    await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
-
-    await adminPage.locator('[data-testid="base-data-tab-skill"]').click()
-    await adminPage.locator('[data-testid="skill-table"]').waitFor({ state: 'visible', timeout: 15000 })
+    // 接口契约 §68.9：技能已提级为独立路由 `/skills`
+    await openSkillPage(adminPage)
     await adminPage.locator('[data-testid="skill-create-button"]').click()
     const skillDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
     await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
@@ -8108,11 +8128,8 @@ await check('默认素材 §25：基础数据维护→天赋新建时图标控�
   adminPage.on('pageerror', (e) => adminErrors.push(e.message))
   try {
     await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
-    await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
-    await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
-
-    await adminPage.locator('[data-testid="base-data-tab-talent"]').click()
-    await adminPage.locator('[data-testid="talent-table"]').waitFor({ state: 'visible', timeout: 15000 })
+    // 接口契约 §68.9：天赋已提级为独立路由 `/talents`
+    await openTalentPage(adminPage)
     await adminPage.locator('[data-testid="talent-create-button"]').click()
     const talentDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建天赋' }).first()
     await talentDialog.waitFor({ state: 'visible', timeout: 15000 })
@@ -9829,10 +9846,8 @@ async function b32CreateConsumableViaUi(adminPage, itemName, healAmount) {
  * 断言：列表「增益回合」列回显 / 重开编辑回显 / `GET /api/skills` 的 `buffDurationRounds` 真值。
  */
 async function b32CreateSkillViaUi(adminPage, skillName, buffRounds, costAmount) {
-  await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
-  await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
-  await adminPage.locator('[data-testid="base-data-tab-skill"]').click()
-  await adminPage.locator('[data-testid="skill-table"]').waitFor({ state: 'visible', timeout: 15000 })
+  // 接口契约 §68.9：技能已提级为独立路由 `/skills`
+  await openSkillPage(adminPage)
   await adminPage.locator('[data-testid="skill-create-button"]').click()
   const dialog = adminPage.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
   await dialog.waitFor({ state: 'visible', timeout: 15000 })
@@ -16955,10 +16970,8 @@ await check(
       const adminPage = adminSession.page
 
       // ---------- ① 天赋：界面新建 + 「必然先手」开 → 落库 / 编辑回显 ----------
-      await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
-      await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
-      await adminPage.locator('[data-testid="base-data-tab-talent"]').click()
-      await adminPage.locator('[data-testid="talent-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      // 接口契约 §68.9：天赋已提级为独立路由 `/talents`
+      await openTalentPage(adminPage)
       await adminPage.locator('[data-testid="talent-create-button"]').click()
       const talentDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建天赋' }).first()
       await talentDialog.waitFor({ state: 'visible', timeout: 15000 })
@@ -16990,8 +17003,8 @@ await check(
       await talentEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
 
       // ---------- ② 技能：界面新建 + 「必然先手」开 → 落库 / 编辑回显 ----------
-      await adminPage.locator('[data-testid="base-data-tab-skill"]').click()
-      await adminPage.locator('[data-testid="skill-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      // 接口契约 §68.9：技能已提级为独立路由 `/skills`
+      await openSkillPage(adminPage)
       await adminPage.locator('[data-testid="skill-create-button"]').click()
       const skillDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
       await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
@@ -17128,11 +17141,8 @@ await check(
       await b47WaitInitiativeCell(B47_HIGH_NAME, 2)
       await page.screenshot({ path: path.join(OUT, '79-first-strike-talent.png') })
 
-      // ---------- ⑦ 天赋页签禁用该天赋 → 重算先手 → 回到逐项比较（高敏捷 4 > 低敏捷 1）----------
-      await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
-      await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
-      await adminPage.locator('[data-testid="base-data-tab-talent"]').click()
-      await adminPage.locator('[data-testid="talent-table"]').waitFor({ state: 'visible', timeout: 15000 })
+      // ---------- ⑦ 天赋页禁用该天赋 → 重算先手 → 回到逐项比较（高敏捷 4 > 低敏捷 1）----------
+      await openTalentPage(adminPage)
       const talentRow = b29Row(adminPage, 'talent-table', B47_TALENT_NAME)
       await talentRow.waitFor({ state: 'visible', timeout: 15000 })
       await talentRow.locator('[data-testid="talent-disable"]').click()
@@ -19915,6 +19925,243 @@ await check('批次66：主持人「结算行动顺序」→ 回合条从「行�
   must(errs.length === 0, `结算行动顺序这条链路不该有未捕获异常：${errs.join(' | ')}`)
   await page.screenshot({ path: path.join(OUT, '100-b66-settle-initiative.png') })
 })
+
+// ---------- 批次 69（接口契约 §68 / 业务规则 §26）：技能 / 天赋提级 + 归属 + 行内定价 + 商城 ----------
+
+const B69_SKILL_NAME = `冒烟69技能-${RUN}`
+const B69_CURRENCY_NAME = `冒烟69货币-${RUN}`
+const B69 = { skillId: '', skillCreatorId: '', currencyId: '' }
+
+await check(
+  '批次69：店家菜单有「技能」「天赋」且能进独立页；自建行有「编辑 / 定价」、无权维护的行没有；行内定价保存后价格行落库（契约 §68.9 / §68.3 / §68.6）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 菜单两项（接口契约 §68.9：店家侧新增「技能」「天赋」）----------
+    const menuTexts = (await page.locator('.el-menu-item').allInnerTexts()).map((t) =>
+      t.replace(/\s+/g, '').trim()
+    )
+    must(menuTexts.includes('技能'), `店家菜单应有「技能」：实际 ${JSON.stringify(menuTexts)}`)
+    must(menuTexts.includes('天赋'), `店家菜单应有「天赋」：实际 ${JSON.stringify(menuTexts)}`)
+
+    // ---------- ② 天赋独立页能打开（提级后仍是原先那套表格与按钮）----------
+    await openTalentPage(page)
+    must(
+      (await page.locator('[data-testid="talent-create-button"]').count()) === 1,
+      '天赋独立页应有「新建天赋」按钮（§68.9：页签原样搬走，不是重做）'
+    )
+
+    // ---------- ③ 技能独立页：界面新建一个自己的技能 ----------
+    await openSkillPage(page)
+    await page.locator('[data-testid="skill-create-button"]').click()
+    const skillDialog = page.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
+    await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await skillDialog.locator('[data-testid="skill-form-name"]').fill(B69_SKILL_NAME)
+    await pickSelectByText(page, skillDialog.locator('[data-testid="skill-form-type"]'), '主动')
+    await typeInto(skillDialog.locator('[data-testid="skill-form-level"] input'), '1')
+    await skillDialog.locator('[data-testid="skill-submit"]').click()
+    await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(page, B69_SKILL_NAME)
+
+    // ④ 接口真值：新建即归属调用者（§68.3 服务端按令牌填，请求体里没有这一项）
+    const skillProbe = await apiProbe(page, '/api/skills', 'GET')
+    must(
+      skillProbe.status === 200 && skillProbe.body?.code === 0,
+      `店家读技能列表失败：${skillProbe.status}/${JSON.stringify(skillProbe.body)}`
+    )
+    const skills = skillProbe.body.data ?? []
+    const mine = skills.find((s) => s.skillName === B69_SKILL_NAME)
+    must(
+      !!mine?.skillId,
+      `新建的技能应出现在列表里：实际 ${JSON.stringify(skills.map((s) => s.skillName))}`
+    )
+    must(!!mine.creatorId, `店家新建的技能 creatorId 应为调用者，不能为空（§68.3）：实际 ${JSON.stringify(mine.creatorId)}`)
+    B69.skillId = mine.skillId
+    B69.skillCreatorId = mine.creatorId
+
+    // ---------- ⑤ 行内权限：自己的行有「编辑 / 定价」，不是自己的行没有 ----------
+    const mineRow = b29Row(page, 'skill-table', B69_SKILL_NAME)
+    must(
+      (await mineRow.locator('[data-testid="skill-edit"]').count()) === 1,
+      '自己创建的定义行应有「编辑」（§68.3 店家只能维护自己创建的）'
+    )
+    must((await mineRow.locator('[data-testid="skill-price"]').count()) === 1, '自己创建的定义行应有「定价」')
+    const foreign = skills.find((s) => s.creatorId !== B69.skillCreatorId)
+    must(
+      !!foreign?.skillName,
+      '冒烟库应存在至少一条不是本店家创建的定义（历史 / 管理员内容），用来验「无权维护」这一半'
+    )
+    const foreignRow = b29Row(page, 'skill-table', foreign.skillName)
+    must(
+      (await foreignRow.locator('[data-testid="skill-edit"]').count()) === 0,
+      `无权维护的行不该出现「编辑」：${foreign.skillName}`
+    )
+    must(
+      (await foreignRow.locator('[data-testid="skill-price"]').count()) === 0,
+      `无权维护的行不该出现「定价」（定价权 = 定义写权，§68.6）：${foreign.skillName}`
+    )
+
+    // ---------- ⑥ 行内定价：管理员建货币物品 → 店家给自建技能定价 ----------
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminContext.newPage()
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      const currency = await b25CreateItem(adminPage, {
+        itemName: B69_CURRENCY_NAME,
+        itemType: 'CURRENCY',
+        isCurrency: 1,
+        armorPart: null,
+        volume: 0,
+        capacity: null,
+        itemDesc: null,
+        effectDesc: null,
+        stackable: 1,
+        effects: []
+      })
+      B69.currencyId = currency.itemId
+    } finally {
+      await adminContext.close()
+    }
+
+    await mineRow.locator('[data-testid="skill-price"]').click()
+    const priceDialog = page.locator('[data-testid="skill-price-dialog"]')
+    await priceDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(page, priceDialog.locator('[data-testid="skill-price-currency-select"]'), B69_CURRENCY_NAME)
+    await typeInto(priceDialog.locator('[data-testid="skill-price-price-input"] input'), '120')
+    await priceDialog.locator('[data-testid="skill-price-save"]').click()
+    // 价格行落库 + 弹窗表格回显（§68.6：upsert 后置 ENABLED）
+    await priceDialog
+      .locator(`[data-testid="skill-price-row-price"]`)
+      .filter({ hasText: '120' })
+      .first()
+      .waitFor({ state: 'visible', timeout: 15000 })
+    const priceRow = priceDialog
+      .locator('.el-table__row')
+      .filter({ hasText: B69_CURRENCY_NAME })
+      .first()
+    must(
+      (await priceRow.locator('[data-testid="skill-price-row-status"]').innerText()).includes('启用'),
+      '定价成功后价格行应是启用状态（§68.6）'
+    )
+    const priceProbe = await apiProbe(page, `/api/skills/${B69.skillId}/prices`, 'GET')
+    must(
+      priceProbe.status === 200 && (priceProbe.body?.data ?? []).some((r) => r.price === 120),
+      `GET /api/skills/{id}/prices 应含刚定的 120：${priceProbe.status}/${JSON.stringify(priceProbe.body)}`
+    )
+    await priceDialog.locator('.el-dialog__headerbtn').click().catch(() => {})
+    await priceDialog.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {})
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+    await page.screenshot({ path: path.join(OUT, '104-b69-def-pages-price.png') })
+  }
+)
+
+await check(
+  '批次69：玩家在「技能天赋商城」看到本组已定价的技能 → 购买扣仓库货币 → 待授予出现 → 授予到自己的卡（契约 §68.7 / 业务规则 §26 R6）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 前置：本组玩家账号 + 给玩家的仓库发本批货币 ----------
+    const playerUserId = await b69DemoPlayerUserId()
+    await b31Ok(
+      page,
+      `/api/warehouse/${playerUserId}/items`,
+      'POST',
+      { itemId: B69.currencyId, quantity: 500 },
+      '给 demo_player 发放本批货币'
+    )
+
+    // ---------- ② 玩家登录 → 商城页：本组已定价的技能应出现 ----------
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+      await playerPage.goto(`${BASE}/ability-shop`, { waitUntil: 'domcontentloaded' })
+      await playerPage.locator('[data-testid="ability-shop-title"]').waitFor({ state: 'visible', timeout: 20000 })
+      const card = playerPage.locator(`[data-testid="ability-shop-skill-card-${B69.skillId}"]`)
+      await card.waitFor({ state: 'visible', timeout: 20000 })
+
+      // ③ 购买：选货币 → 提交
+      await playerPage.locator(`[data-testid="ability-shop-buy-${B69.skillId}"]`).click()
+      const buyDialog = playerPage.locator('[data-testid="ability-shop-buy-dialog"]')
+      await buyDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await pickSelectByText(playerPage, buyDialog.locator('[data-testid="ability-shop-buy-currency"]'), B69_CURRENCY_NAME)
+      await buyDialog.locator('[data-testid="ability-shop-buy-submit"]').click()
+      await buyDialog.waitFor({ state: 'hidden', timeout: 20000 })
+
+      // ④ 待授予清单出现这一条（PENDING）
+      const grantsProbe = await apiProbe(playerPage, '/api/ability-grants', 'GET')
+      must(
+        grantsProbe.status === 200 && grantsProbe.body?.code === 0,
+        `玩家读待授予清单失败：${grantsProbe.status}/${JSON.stringify(grantsProbe.body)}`
+      )
+      const grant = (grantsProbe.body.data ?? []).find(
+        (g) => g.abilityId === B69.skillId && g.status === 'PENDING'
+      )
+      must(!!grant?.grantId, `购买后应生成一条 PENDING 待授予记录：实际 ${JSON.stringify(grantsProbe.body.data)}`)
+
+      // 仓库货币确实被扣（§68.7 判序 ④/⑤）：500 - 120 = 380
+      const warehouse = await apiProbe(playerPage, '/api/warehouse', 'GET')
+      const currencyRow = (warehouse.body?.data?.items ?? []).find((it) => it.itemId === B69.currencyId)
+      must(
+        Number(currencyRow?.quantity) === 380,
+        `购买应扣掉 120 货币（500 → 380）：实际 ${JSON.stringify(currencyRow)}`
+      )
+
+      // ⑤ 授予到自己的卡
+      const cardsProbe = await apiProbe(playerPage, '/api/characters/mine', 'GET')
+      const myCard = (cardsProbe.body?.data ?? [])[0]
+      must(!!myCard?.characterId, `demo_player 名下有玩家卡（授予目标）：实际 ${JSON.stringify(cardsProbe.body)}`)
+      await playerPage
+        .locator(`[data-testid="ability-grant-to-card-${grant.grantId}"]`)
+        .click()
+      const grantDialog = playerPage.locator('[data-testid="ability-grant-dialog"]')
+      await grantDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await pickSelectByText(playerPage, grantDialog.locator('[data-testid="ability-grant-card-select"]'), myCard.characterName)
+      await grantDialog.locator('[data-testid="ability-grant-submit"]').click()
+      await grantDialog.waitFor({ state: 'hidden', timeout: 20000 })
+
+      // ⑥ 结果：凭据 GRANTED + 卡上真出现该技能
+      const afterProbe = await apiProbe(playerPage, '/api/ability-grants', 'GET')
+      const used = (afterProbe.body?.data ?? []).find((g) => g.grantId === grant.grantId)
+      must(
+        used?.status === 'GRANTED' && used?.grantedCharacterId === myCard.characterId,
+        `授予后凭据应 GRANTED 且带 grantedCharacterId：实际 ${JSON.stringify(used)}`
+      )
+      const abilities = await apiProbe(playerPage, `/api/characters/${myCard.characterId}/abilities`, 'GET')
+      must(
+        (abilities.body?.data?.skills ?? []).some((s) => s.skillId === B69.skillId),
+        `授予后角色卡能力面板应出现该技能：实际 ${JSON.stringify(abilities.body?.data?.skills)}`
+      )
+
+      const errs = playerErrors.slice(0)
+      must(errs.length === 0, `商城购买 / 授予链路不该有未捕获异常：${errs.join(' | ')}`)
+      await playerPage.screenshot({ path: path.join(OUT, '105-b69-ability-shop-grant.png') })
+    } finally {
+      await playerContext.close()
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
+/** 批次 69：取 demo_player 的 userId（店家会话走「本组玩家」名单，避免依赖演示库角色的 id）。 */
+async function b69DemoPlayerUserId() {
+  const probe = await apiProbe(page, '/api/shop/players', 'GET')
+  must(
+    probe.status === 200 && probe.body?.code === 0,
+    `店家读本组玩家名单失败：${probe.status}/${JSON.stringify(probe.body)}`
+  )
+  const player = (probe.body.data ?? []).find((p) => p.loginName === PLAYER_USER)
+  must(!!player?.userId, `本组玩家名单应含 ${PLAYER_USER}：实际 ${JSON.stringify(probe.body.data)}`)
+  return player.userId
+}
 
 await aiStub.close()
 

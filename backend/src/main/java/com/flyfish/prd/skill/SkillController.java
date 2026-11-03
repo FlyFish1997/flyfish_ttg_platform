@@ -20,11 +20,22 @@ import java.util.List;
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
- * | GET | `/api/skills` | 登录（默认只出启用项；管理员可看停用项） |
- * | GET | `/api/skills/{skillId}` | 登录（**任意状态**都读得到） |
- * | POST | `/api/skills` | **管理员** |
- * | PUT | `/api/skills/{skillId}` | **管理员**（整体替换，不收 status） |
- * | POST | `/api/skills/{skillId}/enable` `/disable` | **管理员**（幂等） |
+ * | GET | `/api/skills` | 登录（默认只出启用项；**按组过滤**，店家 / 管理员可传 `status=DISABLED`） |
+ * | GET | `/api/skills/{skillId}` | 登录（**按组过滤**；范围外与不存在一样都是 `40423`） |
+ * | POST | `/api/skills` | `SHOP_OR_ADMIN`（创建者 = 调用者） |
+ * | PUT | `/api/skills/{skillId}` | `SHOP_OR_ADMIN`（管理员全部；店家只能改自己创建的） |
+ * | POST | `/api/skills/{skillId}/enable` `/disable` | 同上 |
+ *
+ * 权限分工（接口契约 §68.3 / 业务规则契约 §26 R1、R2）：技能定义仍是**全局库**，
+ * 但加了归属列 `T_SKILL.creator_id`——所以写权限是**角色 + 归属**两层：
+ * 角色由本类的方法注解判（`Roles.SHOP_OR_ADMIN`，玩家 `40300`），归属由
+ * {@link SkillService#update} / {@link SkillService#enable} / {@link SkillService#disable} 判
+ * （店家改别人创建的 → `40302`）。读侧的按组可见范围在
+ * {@link SkillService#list} / {@link SkillService#detail}。
+ *
+ * 归属与可见范围的**入参来源**只有这里：`CurrentUser.id()`（调用者）与
+ * `Roles.ADMIN.equals(CurrentUser.type())`（是否管理员）。请求体里没有 `creatorId`，
+ * 所以客户端传不了别人的归属。
  *
  * 与天赋相比多两个消耗字段（`costPointType` / `costAmount`），联动规则见
  * {@link SkillService}；效果同样落 {@code T_ATTR_VALUE}（{@code owner_type = SKILL}）。
@@ -39,47 +50,55 @@ public class SkillController {
         this.skillService = skillService;
     }
 
-    /** 列表。`status` 缺省看启用项；`DISABLED` 是管理员专属（非管理员 → `40300`）。 */
+    /** 列表。`status` 缺省看启用项；`DISABLED` 是店家 / 管理员的能力（玩家 → `40300`）。 */
     @GetMapping
     @PreAuthorize("isAuthenticated()")
     public ApiResponse<List<SkillDtos.SkillView>> list(
             @RequestParam(required = false) String status) {
-        return ApiResponse.ok(skillService.list(
-                status, Roles.ADMIN.equals(CurrentUser.type())));
+        return ApiResponse.ok(skillService.list(status, CurrentUser.id(), isAdmin()));
     }
 
-    /** 详情：任意状态；不存在 → `40423`。响应带 `effects`。 */
+    /** 详情：任意状态；**范围外与不存在一样都是 `40423`**（接口契约 §68.4）。响应带 `effects`。 */
     @GetMapping("/{skillId}")
     @PreAuthorize("isAuthenticated()")
     public ApiResponse<SkillDtos.SkillView> get(@PathVariable String skillId) {
-        return ApiResponse.ok(skillService.detail(skillId));
+        return ApiResponse.ok(skillService.detail(skillId, CurrentUser.id(), isAdmin()));
     }
 
+    /** 新建：`creator_id` 取令牌里的调用者，**请求体里没有这一项**。 */
     @PostMapping
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<SkillDtos.SkillView> create(
             @RequestBody SkillDtos.SaveSkillRequest request) {
-        return ApiResponse.ok(skillService.create(request));
+        return ApiResponse.ok(skillService.create(CurrentUser.id(), request));
     }
 
-    /** 改名称 / 描述 / 类型 / 等级 / 效果 / 消耗（整体替换）；不存在 → `40423`。 */
+    /** 改名称 / 描述 / 类型 / 等级 / 效果 / 消耗（整体替换）；管理员放行，店家只能改自己创建的。 */
     @PutMapping("/{skillId}")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<SkillDtos.SkillView> update(
             @PathVariable String skillId,
             @RequestBody SkillDtos.SaveSkillRequest request) {
-        return ApiResponse.ok(skillService.update(skillId, request));
+        return ApiResponse.ok(skillService.update(
+                skillId, CurrentUser.id(), isAdmin(), request));
     }
 
+    /** 启用：归属判定同 PUT。 */
     @PostMapping("/{skillId}/enable")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<SkillDtos.SkillView> enable(@PathVariable String skillId) {
-        return ApiResponse.ok(skillService.enable(skillId));
+        return ApiResponse.ok(skillService.enable(skillId, CurrentUser.id(), isAdmin()));
     }
 
+    /** 停用：归属判定同 PUT。 */
     @PostMapping("/{skillId}/disable")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<SkillDtos.SkillView> disable(@PathVariable String skillId) {
-        return ApiResponse.ok(skillService.disable(skillId));
+        return ApiResponse.ok(skillService.disable(skillId, CurrentUser.id(), isAdmin()));
+    }
+
+    /** 是否管理员：只有它决定「归属判定的管理员放行」与「列表不过滤」这两支。 */
+    private static boolean isAdmin() {
+        return Roles.ADMIN.equals(CurrentUser.type());
     }
 }

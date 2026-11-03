@@ -5,6 +5,7 @@
   "tableDesc": "天赋（角色身上的天赋定义；天赋不可拆装）",
   "fields": [
     { "name": "talent_id", "desc": "天赋ID", "type": "字符型", "length": 32 },
+    { "name": "creator_id", "desc": "创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史天赋，只有管理员能维护；店家只能维护自己创建的天赋）", "type": "字符型", "length": 32 },
     { "name": "talent_name", "desc": "天赋名", "type": "字符型", "length": 200 },
     { "name": "talent_desc", "desc": "天赋描述", "type": "字符型", "length": 2000 },
     { "name": "talent_type", "desc": "天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）", "type": "字符型", "length": 64 },
@@ -21,6 +22,7 @@
   ],
   "pk": { "fields": ["talent_id"] },
   "indexes": [
+    { "fields": ["creator_id"] },
     { "fields": ["talent_type"] }
   ]
 }

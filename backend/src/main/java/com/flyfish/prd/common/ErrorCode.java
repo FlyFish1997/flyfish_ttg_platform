@@ -495,6 +495,32 @@ public enum ErrorCode {
             "跨章节换位必须由主持人用「换章」操作（会消耗该角色本回合）"),
 
     /**
+     * 批次 69（契约 §68.5 / D91）：**店家创建的能力定义只能授予给同组玩家**。
+     *
+     * 判定见 {@code AbilityGroupGate}：定义 `creator_id` 为空 → 放行；否则取创建者 `group_id`
+     * 与**目标卡卡主的 `group_id`** 比较，两侧都 NULL 视为同组、只一侧 NULL 是不同组。
+     * 作用点只有「授予天赋 / 授予技能」两条写路径；种族 / 职业自带刷新同步不拦（用户拍板）。
+     */
+    ABILITY_GROUP_MISMATCH(40308, HttpStatus.FORBIDDEN,
+            "这个技能 / 天赋只能授予给同组玩家"),
+
+    /**
+     * 批次 69（契约 §68.6 / D91）：**待授予记录不存在**（或不属于本人）。
+     */
+    ABILITY_GRANT_NOT_FOUND(40430, HttpStatus.NOT_FOUND, "待授予记录不存在（或不属于本人）"),
+
+    /**
+     * 批次 69（契约 §68.4 / D91）：**价格行不存在**（或不属于这个技能 / 天赋）。
+     */
+    ABILITY_PRICE_NOT_FOUND(40431, HttpStatus.NOT_FOUND,
+            "价格行不存在（或不属于这个技能 / 天赋）"),
+
+    /**
+     * 批次 69（契约 §68.6 / D91）：**待授予记录已经用掉了**（`status = GRANTED`）。
+     */
+    ABILITY_GRANT_ALREADY_USED(40954, HttpStatus.CONFLICT, "这条待授予记录已经用掉了"),
+
+    /**
      * 批次 39（契约 §46.6 / D28）：**AI 中心不可用**（连接失败 / 地址未配置）。
      */
     AI_CENTER_UNAVAILABLE(50200, HttpStatus.BAD_GATEWAY, "AI 中心不可用（连接失败）"),

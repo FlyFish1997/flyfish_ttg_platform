@@ -20,18 +20,22 @@ import java.util.List;
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
- * | GET | `/api/talents` | 登录（默认只出启用项；管理员可看停用项） |
- * | GET | `/api/talents/{talentId}` | 登录（**任意状态**都读得到） |
- * | POST | `/api/talents` | **管理员** |
- * | PUT | `/api/talents/{talentId}` | **管理员**（整体替换，不收 status） |
- * | POST | `/api/talents/{talentId}/enable` `/disable` | **管理员**（幂等） |
+ * | GET | `/api/talents` | 登录（默认只出启用项；**按组过滤**，店家 / 管理员可传 `status=DISABLED`） |
+ * | GET | `/api/talents/{talentId}` | 登录（**按组过滤**；范围外与不存在一样都是 `40422`） |
+ * | POST | `/api/talents` | `SHOP_OR_ADMIN`（创建者 = 调用者） |
+ * | PUT | `/api/talents/{talentId}` | `SHOP_OR_ADMIN`（管理员全部；店家只能改自己创建的） |
+ * | POST | `/api/talents/{talentId}/enable` `/disable` | 同上 |
+ *
+ * 写权限是**角色 + 归属**两层（接口契约 §68.3 / 业务规则契约 §26 R1）：角色由本类的方法注解判
+ * （`Roles.SHOP_OR_ADMIN`，玩家 `40300`），归属由 {@link TalentService#update} /
+ * {@link TalentService#enable} / {@link TalentService#disable} 判（店家改别人的 → `40302`）。
+ * 读侧的按组可见范围在 {@link TalentService#list} / {@link TalentService#detail}。
  *
  * 读侧只要登录：建卡 / 角色面板要拿天赋下拉，而 `GET` 不含写能力。
- * 详情**不按状态过滤**（停用天赋可能已被旧卡引用，前端要能显示它是谁）。
+ * 详情**不按状态过滤**（停用天赋可能已被旧卡引用，前端要能显示它是谁），但**按组过滤**。
  *
- * 管理员判定用 {@code hasRole('ADMIN')} 的既有写法（与 {@code ItemController} /
- * {@code RaceController} 一致）：{@code Roles.ADMIN} 是裸字符串 {@code "ADMIN"}，
- * 直接写进注解不是 SpEL，会启动即报错。
+ * 角色判定用注解里的常量（与 {@code ItemController} 一致）：{@code Roles.ADMIN} 是裸字符串
+ * {@code "ADMIN"}，直接写进注解不是 SpEL，会启动即报错。
  *
  * 效果的读写都在 {@link TalentService}：`effects` 落 {@code T_ATTR_VALUE}
  * （{@code owner_type = TALENT}），本批只存不算（§36.6 效力边界 ③）。
@@ -46,47 +50,55 @@ public class TalentController {
         this.talentService = talentService;
     }
 
-    /** 列表。`status` 缺省看启用项；`DISABLED` 是管理员专属（非管理员 → `40300`）。 */
+    /** 列表。`status` 缺省看启用项；`DISABLED` 是店家 / 管理员的能力（玩家 → `40300`）。 */
     @GetMapping
     @PreAuthorize("isAuthenticated()")
     public ApiResponse<List<TalentDtos.TalentView>> list(
             @RequestParam(required = false) String status) {
-        return ApiResponse.ok(talentService.list(
-                status, Roles.ADMIN.equals(CurrentUser.type())));
+        return ApiResponse.ok(talentService.list(status, CurrentUser.id(), isAdmin()));
     }
 
-    /** 详情：任意状态；不存在 → `40422`。响应带 `effects`。 */
+    /** 详情：任意状态；**范围外与不存在一样都是 `40422`**（接口契约 §68.4）。响应带 `effects`。 */
     @GetMapping("/{talentId}")
     @PreAuthorize("isAuthenticated()")
     public ApiResponse<TalentDtos.TalentView> get(@PathVariable String talentId) {
-        return ApiResponse.ok(talentService.detail(talentId));
+        return ApiResponse.ok(talentService.detail(talentId, CurrentUser.id(), isAdmin()));
     }
 
+    /** 新建：`creator_id` 取令牌里的调用者，**请求体里没有这一项**。 */
     @PostMapping
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<TalentDtos.TalentView> create(
             @RequestBody TalentDtos.SaveTalentRequest request) {
-        return ApiResponse.ok(talentService.create(request));
+        return ApiResponse.ok(talentService.create(CurrentUser.id(), request));
     }
 
-    /** 改名称 / 描述 / 类型 / 等级 / 效果说明 / 效果（整体替换）；不存在 → `40422`。 */
+    /** 改名称 / 描述 / 类型 / 等级 / 效果说明 / 效果（整体替换）；管理员放行，店家只能改自己创建的。 */
     @PutMapping("/{talentId}")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<TalentDtos.TalentView> update(
             @PathVariable String talentId,
             @RequestBody TalentDtos.SaveTalentRequest request) {
-        return ApiResponse.ok(talentService.update(talentId, request));
+        return ApiResponse.ok(talentService.update(
+                talentId, CurrentUser.id(), isAdmin(), request));
     }
 
+    /** 启用：归属判定同 PUT。 */
     @PostMapping("/{talentId}/enable")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<TalentDtos.TalentView> enable(@PathVariable String talentId) {
-        return ApiResponse.ok(talentService.enable(talentId));
+        return ApiResponse.ok(talentService.enable(talentId, CurrentUser.id(), isAdmin()));
     }
 
+    /** 停用：归属判定同 PUT。 */
     @PostMapping("/{talentId}/disable")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<TalentDtos.TalentView> disable(@PathVariable String talentId) {
-        return ApiResponse.ok(talentService.disable(talentId));
+        return ApiResponse.ok(talentService.disable(talentId, CurrentUser.id(), isAdmin()));
+    }
+
+    /** 是否管理员：只有它决定「归属判定的管理员放行」与「列表不过滤」这两支。 */
+    private static boolean isAdmin() {
+        return Roles.ADMIN.equals(CurrentUser.type());
     }
 }
