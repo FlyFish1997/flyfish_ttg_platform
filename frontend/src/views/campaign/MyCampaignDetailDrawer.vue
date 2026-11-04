@@ -44,7 +44,7 @@ const sessions = ref<CampaignSessionView[]>([])
 const loading = ref(false)
 const errorText = ref('')
 
-// ---------- 叙事消息（批次 39 · 契约 §46.8 / D28）----------
+// ---------- 叙事消息（· 契约 §46.8 / D28）----------
 //
 // 玩家侧只读**已批准且可见**（`VISIBLE`）的台词 / 叙述；被店家逻辑回滚后后端置 `ROLLED_BACK`，
 // 玩家列表里直接消失（回滚不反算数值，只改可见性 + 审计）。

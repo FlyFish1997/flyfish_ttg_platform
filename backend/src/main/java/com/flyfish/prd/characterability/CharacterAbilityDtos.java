@@ -7,7 +7,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 角色卡能力接口的传输对象（批次 30，契约 §37.3）。
+ * 角色卡能力接口的传输对象（契约 §37.3）。
  *
  * 三个刻意的形状选择：
  *
@@ -16,7 +16,7 @@ import java.util.List;
  *    （与角色持有物品列表摊物品字段同一条口径）。
  * 2. **`sourceType` / `sourceId` 是行自己的字段**，不是定义的：同一天赋可以从种族自带，
  *    也可以是商家手动授予，前端「来源」列读这两个字段（§37.2）。
- * 3. **`effects` 复用定义层的元素形状**（{@code {attrCode, numValue}}）：天赋 / 技能的效果
+ * 3. **`effects` 复用定义层的元素形状**（{@code {attrCode,numValue}}）：天赋 / 技能的效果
  *    都来自 `T_ATTR_VALUE`（`owner_type = TALENT / SKILL`），没必要再造一种元素形状。
  *
  * 定义行理论上不会被删（本批不提供删除），但「引用的定义物理缺失」时视图字段出 `null`
@@ -79,7 +79,7 @@ public final class CharacterAbilityDtos {
     }
 
     /**
-     * 角色技能行视图：契约 §37.3 的 14 项 + 批次 32 的 `buffDurationRounds`（15 项，
+     * 角色技能行视图：契约 §37.3 的 14 项 + 的 `buffDurationRounds`（15 项，
      * 按定义字段顺序落在 `costAmount` 与 `effects` 之间）。
      */
     public record CharacterSkillView(
@@ -116,7 +116,7 @@ public final class CharacterAbilityDtos {
     }
 
     /**
-     * 战斗外施放技能的响应（批次 32 / §39.3 的 `SkillCastView`；批次 34 / §41.3 加 `states`）。
+     * 战斗外施放技能的响应（§39.3 的 `SkillCastView`；§41.3 加 `states`）。
      *
      * `characterId` / `characterSkillId` 是**施放者**（`characterSkillId` 与扣点都落在它身上）；
      * `states` 是本次施放**新生成的角色状态**——战斗外目标就是施放者本人，

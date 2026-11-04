@@ -9,7 +9,7 @@ import java.util.List;
  * 一条纪律：**不适用的字段一律 `null`**（不是 0）——「没掷骰」与「掷了个 0」必须能分开；
  * 「没移动」与「移动到 0,0」也一样。所以视图里的整型全部是包装类型。
  *
- * 批次 31（D42 战斗扩展）在这里加了：
+ * 契约 §38（D42 战斗扩展）在这里加了：
  * `result`（战斗视图 / 详情）、参战者三列（`joinRound` / `participantStatus` / `leftRound`）、
  * `BattleBuffView`、`BattleFinishView` + `ExpAwardView`，以及两个请求体。
  */
@@ -44,21 +44,21 @@ public final class BattleDtos {
     /**
      * 执行一次行动。
      *
-     * `actionType` 只收 `MOVE` / `SKILL_DAMAGE`（批次 8）、批次 37 的 `WEAPON_DAMAGE`（契约 §44.3）
-     * 与批次 32 的 `ITEM_USE` / `SKILL_CAST`；别的值都是 `40000`。
+     * `actionType` 只收 `MOVE` / `SKILL_DAMAGE` 的 `WEAPON_DAMAGE`（契约 §44.3）
+     * 与（契约 §39）的 `ITEM_USE` / `SKILL_CAST`；别的值都是 `40000`。
      * 坐标 / 目标 / 技能 / 物品字段**按行动类型分派**校验，所以都不用 `@NotNull`：
      * 缺字段同样是 `40000`，但判断写在服务层、与 `actionType` 的校验在同一处。
      *
-     * 批次 32（D53，契约 §39.3）：
+     * （D53，契约 §39.3）：
      * - `ITEM_USE` 用 {@code characterItemId}（新增；行动者角色卡身上的消耗品）；
      * - `SKILL_CAST` 用既有 {@code skillId}（行动者角色已装配的技能）；
      * - 两者都要求 {@code targetCampaignCharacterId}（目标可以是「不可战斗」的参战者，但不能已退出）。
      *
-     * 批次 37（契约 §44.3）：`WEAPON_DAMAGE` 也要求 {@code targetCampaignCharacterId}；
+     * （契约 §44.3）：`WEAPON_DAMAGE` 也要求 {@code targetCampaignCharacterId}；
      * {@code characterItemId} **可省**（省 = 空手、武器修正按 0），给了才校验
      * 「行动者身上的 HELD 武器 + 已装备在左右手槽 + 定义启用」。
      *
-     * 批次 49（契约 §54.6）：`SAY` 用 {@code sayText}（新增）——**不给 `@Size`**：契约的口径是
+     * （契约 §54.6）：`SAY` 用 {@code sayText}（新增）——**不给 `@Size`**：契约的口径是
      * 「**trim 后** 1~500」，而 `@Size` 判的是原始长度，`"  " + 500 字 + `"  "` 这种合法输入会被它误杀、
      * 对不上「先 trim 再判」。所以长度判定只在服务层一处（统一 40000）。
      * `targetCampaignCharacterId` 对 `SAY` 仍可选：给了就必须是邻格角色。
@@ -83,7 +83,7 @@ public final class BattleDtos {
             String sayText,
 
             /**
-             * **代打**（批次 50 / 契约 §55.5）：`true` = 「我要替**别人的卡**行动」。
+             * **代打**（契约 §55.5）：`true` = 「我要替**别人的卡**行动」。
              *
              * 缺省 `false`。默认口径下**店家不能操作玩家的卡**（§55.4）；
              * 玩家缺席时店家可代打，但要显式声明这一位并留审计日志。
@@ -92,7 +92,7 @@ public final class BattleDtos {
             Boolean hosting,
 
             /**
-             * **战斗上下文**（批次 52 / 契约 §57.4）：可选。战斗内动作由服务端按
+             * **战斗上下文**（契约 §57.4）：可选。战斗内动作由服务端按
              * 「该战役进行中的战斗」判定，**不信任请求体**——请求体给了就校验它确实是
              * 本战役进行中的那一场，否则 `40000`；不给则由服务端自动取本战役进行中的战斗。
              */
@@ -103,7 +103,7 @@ public final class BattleDtos {
          * （`ai/AiDecisionService` 执行 AI 决策时按旧签名构造）。
          *
          * 为什么不改那个调用方：AI 的台词走 `T_AI_NARRATIVE_MESSAGE`（`writeNarrative`），
-         * 从来不经战斗行动写 `say_text`；批次 49 的战斗动作清单（MOVE / ATTACK / USE_ITEM）
+         * 从来不经战斗行动写 `say_text`；契约 §54 的战斗动作清单（MOVE / ATTACK / USE_ITEM）
          * 里也没有 SAY。所以「不给 sayText」在语义上就是 `null`，加一个重载比在 ai 包里
          * 塞一个恒 null 的实参更清楚，也不会让 ai 包多知道一个列。
          */
@@ -116,8 +116,8 @@ public final class BattleDtos {
         }
 
         /**
-         * 8 参构造器（不含 `hosting`）：留给批次 49 及以前的调用方（含 `sayText` 但不代打）。
-         * 缺省 `hosting = null` → 服务层按 `false` 读，语义与批次 49 完全一致。
+         * 8 参构造器（不含 `hosting`）：留给（契约 §54）及以前的调用方（含 `sayText` 但不代打）。
+         * 缺省 `hosting = null` → 服务层按 `false` 读，语义与（契约 §54）完全一致。
          */
         public BattleActionRequest(String actionType, String actorCampaignCharacterId,
                                    Integer toRowNo, Integer toColNo,
@@ -129,14 +129,14 @@ public final class BattleDtos {
     }
 
     /**
-     * 施加一条增益（批次 31，契约 §38.3 第 2 行）。
+     * 施加一条增益（契约 §38.3 第 2 行）。
      *
      * `modifierValue` / `remainingRounds` 声明成 {@link Object}，理由同
      * {@link CreateBattleRequest#randomSeed()}：非法类型要在服务层落 `40000`，
      * 而不是在反序列化阶段变成 `50000`。其余字段的「空 / 非字典码值 / 来源不存在」
      * 也都在服务层逐条判（40000 / 40423 / 40415）。
      *
-     * 批次 47（契约 §52.5）加 `firstStrike`：**可选、缺省 0**；与两个数值字段一样声明成
+     * （契约 §52.5）加 `firstStrike`：**可选、缺省 0**；与两个数值字段一样声明成
      * {@link Object}，非整数 / 非 0、1 → 服务层 `40000`（应用层校验第 68 条）。
      */
     public record ApplyBuffRequest(
@@ -150,7 +150,7 @@ public final class BattleDtos {
     }
 
     /**
-     * 结束战斗的**可选 body**（批次 31，契约 §38.3 最后一行）。
+     * 结束战斗的**可选 body**（契约 §38.3 最后一行）。
      *
      * `result` 取 `BATTLE_RESULT` 四值；**缺省 / 为空 → `ABORTED`**。非法值 → `40000`。
      */
@@ -232,14 +232,14 @@ public final class BattleDtos {
     /**
      * 行动结果视图（契约 §16.2 / §39.3）：不适用本行动的字段都是 `null`。
      *
-     * 批次 32 加 `itemId`：`ITEM_USE` 非空（使用物品行动）；
+     * 契约 §39 加 `itemId`：`ITEM_USE` 非空（使用物品行动）；
      * `ITEM_USE` 的 `healthBefore` / `healthAfter` 填**目标**治疗前后的生命值，
      * `damageValue` / `hit*` 仍为 `null`。
      *
-     * 批次 37（契约 §44.3）：`WEAPON_DAMAGE` 也填 `itemId`（所用武器的定义 ID；**空手 `null`**），
+     * （契约 §44.3）：`WEAPON_DAMAGE` 也填 `itemId`（所用武器的定义 ID；**空手 `null`**），
      * 命中 / 伤害 / 生命字段与 `SKILL_DAMAGE` 同形——未命中时伤害相关字段全 `null`。
      *
-     * 批次 49（契约 §54.6）：`sayText` 落在末尾——`SAY` 行动有值，其余行动 `null`
+     * （契约 §54.6）：`sayText` 落在末尾——`SAY` 行动有值，其余行动 `null`
      * （与「不适用的字段一律 `null`」同一条纪律）。
      */
     public record BattleActionView(
@@ -285,7 +285,7 @@ public final class BattleDtos {
      * `campaignCharacterId` / `characterName` 是**派生字段**（增益挂在参战者身上，
      * 前端不该再自己 join 一次）；`remainingRounds = 0` 的行仍然返回（约定 2：行保留）。
      *
-     * 批次 47（契约 §52.5）加 `firstStrike`（按列顺序落在 `remainingRounds` 之后）：
+     * （契约 §52.5）加 `firstStrike`（按列顺序落在 `remainingRounds` 之后）：
      * **统一返回归一化后的整数**（NULL → 0），前端不必区分 `null` 与 0。
      */
     public record BattleBuffView(
@@ -308,7 +308,7 @@ public final class BattleDtos {
      *
      * `expNow` = 发放后的 `T_CHARACTER.exp`（**经验只累加、不扣减**）。
      *
-     * 批次 38（D65，契约 §45.3）追加升级结果 4 项：`levelAfter` / `levelsGained` /
+     * （D65，契约 §45.3）追加升级结果 4 项：`levelAfter` / `levelsGained` /
      * `professionLevelAfter` / `professionLevelsGained`。经验到账后会**自动升级**
      * （`CharacterProgressService#applyExperience` 是唯一实现点），所以「发完经验等级是多少」
      * 必须随回执返回；无职业时后两项为 `null`（职业轨根本不动）。
@@ -353,10 +353,10 @@ public final class BattleDtos {
     }
 
     /**
-     * 跨章节换位请求（批次 64 / 契约 §64.3 / ③.2，端点
+     * 跨章节换位请求（契约 §64.3 / ③.2，端点
      * `POST /api/campaigns/{campaignId}/actions/transfer-chapter`）。
      *
-     * 形状逐字来自契约：`{ actorCampaignCharacterId, chapterNo, rowNo, colNo }`。
+     * 形状逐字来自契约：`{ actorCampaignCharacterId,chapterNo,rowNo,colNo }`。
      *
      * **刻意不用 Bean Validation**：契约要求拒绝顺序是
      * 归属 → 闸门（战役必须 `ONGOING`，`40902`）→ 角色卡 / `turn_order` → 回合 → 本回合已行动 → 章节范围 → …
@@ -388,7 +388,7 @@ public final class BattleDtos {
     }
 
     /**
-     * 战役级「结算行动顺序」的响应（批次 66 / 契约 §1.3，端点
+     * 战役级「结算行动顺序」的响应（契约 §1.3，端点
      * `POST /api/campaigns/{campaignId}/initiative`）。
      *
      * `roundNo` / `currentActorCampaignCharacterId` 都是**结算之后**从战役层重算的值
@@ -405,7 +405,7 @@ public final class BattleDtos {
     }
 
     /**
-     * 行动顺序里的一位（批次 66 / 契约 §1.3）。
+     * 行动顺序里的一位（契约 §1.3）。
      *
      * `characterName` 从 `T_CHARACTER` 派生（前端不再为了一个名字多请求一次）；
      * `turnOrder` 从 1 起，与 `T_CAMPAIGN_CHARACTER.turn_order` 逐值相等。

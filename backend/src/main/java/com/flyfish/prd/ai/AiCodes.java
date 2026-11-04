@@ -1,7 +1,7 @@
 package com.flyfish.prd.ai;
 
 /**
- * AI 托管用的码值常量（批次 39 / D28，契约 §46）。
+ * AI 托管用的码值常量（D28，契约 §46）。
  *
  * 与字典 {@code AI_DECISION_STATUS} / {@code AI_ACTION_TYPE} / {@code AI_REVIEW_SCOPE} /
  * {@code AI_NARRATIVE_STATUS} 一一对应——**这���是编译期名字，不是第二份真源**：
@@ -51,7 +51,7 @@ public final class AiCodes {
     /** 打回上限：最多 3 次尝试（业务规则 §18.2 第 4 条）。 */
     public static final int MAX_ATTEMPT = 3;
 
-    // ---------- 自动轮转（批次 45 / D71，契约 §51）----------
+    // ---------- 自动轮转（D71，契约 §51）----------
 
     /**
      * `detail.action` 的取值：**调度器自动暂停托管**（契约 §51.3 失败处理）。

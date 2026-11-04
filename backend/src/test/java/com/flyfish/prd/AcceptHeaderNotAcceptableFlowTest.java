@@ -15,7 +15,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * `Accept` 头协商失败那一档的端到端测试（契约 {@code docs/接口契约.md} §20.1，批次 12 / 待办 D15）。
+ * `Accept` 头协商失败那一档的端到端测试（契约 {@code docs/接口契约.md} §20.1，/ 待办 D15）。
  *
  * **真实 HTTP**（{@link AbstractApiTest} 的随机端口 + 真安全过滤器链），不用 MockMvc：
  * 这条路径上「内容协商 → `HttpMessageConverter` → 安全出口」谁先接手只有真发请求才看得到。
@@ -90,7 +90,7 @@ class AcceptHeaderNotAcceptableFlowTest extends AbstractApiTest {
         assertThat(codeOf(resp)).as("body %s", resp.getBody()).isEqualTo(ErrorCode.UNAUTHORIZED.code());
     }
 
-    // ==================== §20.1.1 错误路径（批次 12 验证者发现的 D18） ====================
+    // ==================== §20.1.1 错误路径（验证者发现的 D18） ====================
 
     /**
      * **业务错误 + `Accept: application/xml` → 自己的状态码与错误码，且**必须**留下包装**。

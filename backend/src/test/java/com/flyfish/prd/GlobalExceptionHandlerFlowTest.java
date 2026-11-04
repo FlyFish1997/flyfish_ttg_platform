@@ -15,7 +15,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 异常出口的端到端测试（契约 {@code docs/接口契约.md} §19，批次 10.1）。
+ * 异常出口的端到端测试（契约 {@code docs/接口契约.md} §19，.1）。
  *
  * **真实 HTTP**（{@link AbstractApiTest} 的随机端口 + 真安全过滤器链），不用 MockMvc：
  * 本批验的恰好是「请求体在**进入 Controller 之前**就坏了」这条路径——内容协商、`HttpMessageConverter`

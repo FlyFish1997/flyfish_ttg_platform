@@ -9,14 +9,14 @@ import java.time.LocalDateTime;
 
 /**
  * 种族定义。对应 {@code T_RACE}——真源是 {@code tools/schema/designs/t-race.json}，这里只映射，
- * 不靠 JPA 反改表（{@code ddl-auto: none}）。
+ * 不靠 JPA 反改表（{@code ddl-auto:none}）。
  *
  * 两条使用线，别混：
- * - **批次 17**：`GET /api/race-attrs` 要返回「全部种族」，所以 {@code RaceAttrService} 用它读；
- * - **批次 20**（契约 §27）：种族定义自身的维护接口用 {@link RaceService} 读写本表。
+ * - **（契约 §25）**：`GET /api/race-attrs` 要返回「全部种族」，所以 {@code RaceAttrService} 用它读；
+ * - ****（契约 §27）：种族定义自身的维护接口用 {@link RaceService} 读写本表。
  *
  * 种族值 `T_RACE_ATTR` **不在本实体上**：一张种族行配一行数值（{@link RaceAttrEntity}），
- * 新建种族时**不写数值行**——「没配 = 五项按 0 读」是批次 17 的冻结口径（§27.5）。
+ * 新建种族时**不写数值行**——「没配 = 五项按 0 读」是（契约 §25）的冻结口径（§27.5）。
  */
 @Entity
 @Table(name = "T_RACE")

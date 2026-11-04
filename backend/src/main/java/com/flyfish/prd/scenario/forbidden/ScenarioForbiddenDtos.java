@@ -3,7 +3,7 @@ package com.flyfish.prd.scenario.forbidden;
 import java.util.List;
 
 /**
- * 剧本禁用清单的传输对象（批次 70 / 契约 §69.3）。
+ * 剧本禁用清单的传输对象（契约 §69.3）。
  *
  * 三个 record 的形状是**契约原文钉死的**（前端下拉与表格直接复用同一份），不要为了"复用"去合并：
  *

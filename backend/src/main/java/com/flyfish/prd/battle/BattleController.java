@@ -18,7 +18,7 @@ import java.util.List;
 /**
  * 战斗**管理**接口（契约 §16.1 / §38.3 / §49 / §54：建战斗、参战者、先手、回合、结束、增益）。
  *
- * ⚠️ **动作不在这里**（批次 53 / 契约 §58）：唯一入口是
+ * ⚠️ **动作不在这里**（契约 §58）：唯一入口是
  * {@code POST /api/campaigns/{campaignId}/actions}，见 {@link CampaignActionController}；
  * `POST` / `GET /api/battles/{battleId}/actions` 两个端点均已删除。
  *
@@ -30,12 +30,12 @@ import java.util.List;
  * | POST | `/api/battles/{battleId}/participants` | 该战役的店家 / 管理员 |
  * | POST | `/api/battles/{battleId}/initiative` | 同上 |
  * | POST | `/api/battles/{battleId}/rounds/next` | 该战役的店家 / 管理员（推进**战役回合**，§58.1 第 6 条） |
- * | POST | `/api/battles/{battleId}/finish` | 同上（批次 31 起可带 `{result?}`） |
+ * | POST | `/api/battles/{battleId}/finish` | 同上（契约 §38 起可带 `{result?}`） |
  * | GET | `/api/battles/{battleId}/buffs` | **战斗可见者**（只要求登录，按战斗可见性判） |
  * | POST | `/api/battles/{battleId}/buffs` | 该战役的店家 / 管理员 |
  * | POST | `/api/battles/{battleId}/participants/{participantId}/leave` | 该战役的店家 / 管理员 |
  *
- * 另两个批次 31 端点挂在战役角色卡路径下（`restore-combat` / `exp`），见
+ * 另两个（契约 §38）端点挂在战役角色卡路径下（`restore-combat` / `exp`），见
  * {@code campaign.CampaignCharacterController}。
  *
  * 权限分两层（沿用 §14.1 的手法是「Controller 挡角色、Service 判归属」）：
@@ -76,7 +76,7 @@ public class BattleController {
 
     /**
      * 加参战者：只能加本战役里「在用」的角色卡；重复加 → `40918`。
-     * 批次 31 起按「无行动且第 1 回合 → 加入回合 0，否则当前回合」记录 `join_round`。
+     * 契约 §38 起按「无行动且第 1 回合 → 加入回合 0，否则当前回合」记录 `join_round`。
      */
     @PostMapping("/battles/{battleId}/participants")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
@@ -95,7 +95,7 @@ public class BattleController {
         return ApiResponse.ok(battleService.leave(battleId, participantId, CurrentUser.id()));
     }
 
-    /** 结算先手顺序（批次 31 起按**有效属性**比较）：返回按 `initiativeOrder` 升序的参战者。**可重复调用**。 */
+    /** 结算先手顺序（契约 §38 起按**有效属性**比较）：返回按 `initiativeOrder` 升序的参战者。**可重复调用**。 */
     @PostMapping("/battles/{battleId}/initiative")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<BattleDtos.BattleParticipantView>> initiative(@PathVariable String battleId) {
@@ -130,8 +130,8 @@ public class BattleController {
 
     /**
      * 施加一条增益（店家 / 管理员）：
-     * `{targetCampaignCharacterId, attrCode, modifierValue, sourceType, sourceId, remainingRounds, firstStrike?}`
-     * （`firstStrike` 批次 47 / §52.5 起可选、缺省 0、只收 0/1）。
+     * `{targetCampaignCharacterId,attrCode,modifierValue,sourceType,sourceId,remainingRounds,firstStrike?}`
+     * （`firstStrike` §52.5 起可选、缺省 0、只收 0/1）。
      */
     @PostMapping("/battles/{battleId}/buffs")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)

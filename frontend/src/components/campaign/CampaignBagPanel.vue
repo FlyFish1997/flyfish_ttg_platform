@@ -7,12 +7,12 @@ import { dict } from '../../stores/dict'
 import CampaignItemDetailDrawer from './CampaignItemDetailDrawer.vue'
 
 /**
- * 当前行动者的**背包**面板（批次 51 / 契约 §56.3 第 3 块；批次 58 只列散放物品 + 可点详情）。
+ * 当前行动者的**背包**面板（契约 §56.3 第 3 块；只列散放物品 + 可点详情）。
  *
  * 数据源：`GET /api/characters/{characterId}/items`（角色持有列表 + 汇总）——
  * 与 NPC 详情页、玩家「我的角色卡」用的是**同一个端点**，这里只做只读展示。
  *
- * 两条口径（批次 58 / 用户要求）：
+ * 两条口径（/ 用户要求）：
  * 1. **只列散放物品**（`equipSlot` 为空）。已装备的物品属于「装备」页签，背包里不再重复列，
  *    否则同一个东西在两处出现，用户分不清"背包里到底有什么"；
  * 2. 每一行**可点击**打开只读物品详情抽屉（数据 = `GET /api/items/{itemId}` + 持有行字段）。
@@ -32,12 +32,12 @@ const rows = ref<CharacterItemView[]>([])
 const loading = ref(false)
 const errorText = ref('')
 
-/** 已装备的（`equipSlot` 非空）。只用于头部计数与空态引导——**不在背包里列出**（批次 58）。 */
+/** 已装备的（`equipSlot` 非空）。只用于头部计数与空态引导——**不在背包里列出**。 */
 const equipped = computed(() => rows.value.filter((r) => !!r.equipSlot))
 /** 散放的（`equipSlot` 为空）：背包页签的**唯一**列表内容。 */
 const loose = computed(() => rows.value.filter((r) => !r.equipSlot))
 
-// ---------- 物品详情抽屉（批次 58）----------
+// ---------- 物品详情抽屉----------
 const detailVisible = ref(false)
 const detailRow = ref<CharacterItemView | null>(null)
 

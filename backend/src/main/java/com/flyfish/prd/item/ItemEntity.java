@@ -13,15 +13,15 @@ import java.time.LocalDateTime;
  * 真源是 {@code tools/schema/designs/t-item.json}，表由生成器产出，**不手工改 schema.sql**。
  *
  * 三条要读的口径：
- * - **有创建者归属列，但仍是全局库**（批次 48，契约 §53.2）：物品定义谁都能读、能发给角色、能各自定价，
+ * - **有创建者归属列，但仍是全局库**（契约 §53.2）：物品定义谁都能读、能发给角色、能各自定价，
  *   归属只决定**谁能改**——管理员可维护全部，店家只能改 / 启停自己创建的物品（否则 `40302`）；
  *   `creator_id` 为空的**历史物品只有管理员能维护**，它**不是**「公共物品」（§53.10）。
  * - **`armor_part` / `capacity` 是条件字段**：前者只在 {@code item_type = ARMOR} 时填，
  *   后者只在 {@code item_type = BACKPACK} 时填，其余类型必须为空（§26.2）。数据库不拦，
  *   属于应用层校验——因为「为空」本身也是唯一合法状态，用 CHECK 表达反而更难读。
- * - **没有价格列**：单价按「店家 × 物品 × 货币物品」写在 `T_ITEM_PRICE`（批次 25 / D41，
+ * - **没有价格列**：单价按「店家 × 物品 × 货币物品」写在 `T_ITEM_PRICE`（D41，
  *   §32.2）——同一件物品在不同店家可以不同价，价格不是物品定义的属性。
- *   批次 25 起 `T_ITEM` 有 `is_currency` 标记（货币也是物品），但**仍没有余额列**：
+ *   契约 §32 起 `T_ITEM` 有 `is_currency` 标记（货币也是物品），但**仍没有余额列**：
  *   持有量 = 仓库 / 角色身上该物品的数量合计（§15 第 2 条）。
  *
  * `effects`（物品固有数值修正）**不在这张表上**：它按 Q-24 / §5.4 第 9 条写进通用属性子表
@@ -40,7 +40,7 @@ public class ItemEntity {
     private String itemId;
 
     /**
-     * 创建人（批次 48 / 契约 §53.2）：存 {@code T_USER.user_id}，**可空**。
+     * 创建人（契约 §53.2）：存 {@code T_USER.user_id}，**可空**。
      *
      * 可空是**兼容语义**：为空 = 本批之前创建的历史物品，只有管理员能维护；
      * 它**不等于**「公共物品」——店家对空归属的物品一律 `40302`（§53.10）。
@@ -76,7 +76,7 @@ public class ItemEntity {
     private String effectDesc;
 
     /**
-     * 使用消耗品时恢复的生命值（批次 32 / D53，契约 §39.2 / 应用层校验第 57 条）：
+     * 使用消耗品时恢复的生命值（D53，契约 §39.2 / 应用层校验第 57 条）：
      * **0 或空 = 不治疗**；1~999；**仅 {@code item_type = CONSUMABLE} 可 > 0**，其它类型必须 0 / 空。
      *
      * 条件跨两列（类型 + 数值），数据库不拦，由 {@link ItemService} 的写入口保证。
@@ -86,7 +86,7 @@ public class ItemEntity {
     private Integer healAmount;
 
     /**
-     * 武器提供的伤害修正值（批次 37 / 契约 §44.2 / 应用层校验第 62 条）：
+     * 武器提供的伤害修正值（契约 §44.2 / 应用层校验第 62 条）：
      * **`null` 归一化为 0**（= 无加成）；范围 0~999；**只有 {@code item_type = WEAPON} 可以 > 0**。
      *
      * 它**不进 `T_ATTR_VALUE`**（决策 41）：`CHAR_ATTR` 是五项角色属性的码值表，而武器伤害是行动
@@ -98,7 +98,7 @@ public class ItemEntity {
     private Integer weaponDamage;
 
     /**
-     * 手持方式（批次 43 / 契约 §49.2 / 应用层校验第 65 条）：取字典 {@code HAND_HOLD_MODE}
+     * 手持方式（契约 §49.2 / 应用层校验第 65 条）：取字典 {@code HAND_HOLD_MODE}
      * （{@link HandHoldModes}）——{@code ONE_HAND}（单手）/ {@code TWO_HAND}（双手）。
      *
      * **仅 {@code item_type = WEAPON} 可填**；武器缺省 / 空 → {@code ONE_HAND}（落库与视图都归一），
@@ -113,7 +113,7 @@ public class ItemEntity {
     private Integer stackable;
 
     /**
-     * 是否货币：0 不是 / 1 是（批次 25 / D41，契约 §32.2）。
+     * 是否货币：0 不是 / 1 是（D41，契约 §32.2）。
      *
      * 与 `item_type` 是**双条件**（应用层校验第 47 条）：`is_currency = 1` ⟺ `item_type = CURRENCY`；
      * 是货币时必须体积 0、可堆叠、`capacity` / `armor_part` 留空。数据库不拦（条件本身跨四列），
@@ -123,7 +123,7 @@ public class ItemEntity {
     private Integer isCurrency;
 
     /**
-     * 必然先手（批次 47 / 契约 §52.2 / 应用层校验第 68 条）：**0 不声明 / 1 必然先手**；
+     * 必然先手（契约 §52.2 / 应用层校验第 68 条）：**0 不声明 / 1 必然先手**；
      * `NULL`（历史行 / 未填）按 **0** 读，落库与视图都归一成 0 / 1。
      *
      * 与 {@link #weaponDamage} 是同一种形状：不是 `CHAR_ATTR` 属性、**不进有效属性**；
@@ -134,11 +134,11 @@ public class ItemEntity {
     private Integer firstStrike;
 
     /**
-     * 武器攻击距离（批次 55 / 契约 §59 / 应用层校验第 70 条）：**仅 {@code item_type = WEAPON} 可填**；
+     * 武器攻击距离（契约 §59 / 应用层校验第 70 条）：**仅 {@code item_type = WEAPON} 可填**；
      * 空 = 1；1~99。非武器填非空 → {@code 40000}。
      *
      * 只服务 `WEAPON_DAMAGE` 行动的距离判定（{@link com.flyfish.prd.battle.BattleService}）：
-     * 目标与本行动者的**切比雪夫距离**（批次 56 / 契约 §60.1，邻格 = 8 邻）必须 ≤ 它；
+     * 目标与本行动者的**切比雪夫距离**（契约 §60.1，邻格 = 8 邻）必须 ≤ 它；
      * 空手（未装备武器）= 1。
      * 数据库不拦（条件跨两列），写入口在 {@link ItemService}。
      */
@@ -146,7 +146,7 @@ public class ItemEntity {
     private Integer attackRange;
 
     /**
-     * 物品使用距离（批次 55 / 契约 §59 / 应用层校验第 70 条）：空 = 1；1~99，**任何物品类型都可填**。
+     * 物品使用距离（契约 §59 / 应用层校验第 70 条）：空 = 1；1~99，**任何物品类型都可填**。
      *
      * 只服务 `ITEM_USE` 行动的距离判定；对自身使用恒合法（距离 0）。
      * 数据库不拦，写入口在 {@link ItemService}。

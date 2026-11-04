@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 世界观接口（批次 35 / D31，契约 §42.3，12 个端点）。
+ * 世界观接口（D31，契约 §42.3，12 个端点）。
  *
  * 整个模块**读写都挂 {@code @PreAuthorize(Roles.SHOP_OR_ADMIN)}**：玩家 → `40300`。
  * 写操作的「不是创建者」由服务层判 `40302`；读详情「看不到」判 `40425`（不泄露存在性）。

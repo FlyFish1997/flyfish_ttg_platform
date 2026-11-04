@@ -61,11 +61,11 @@ import java.util.Set;
  * 7. `effects`：`attrCode` 取字典 {@code CHAR_ATTR}、`numValue` 必填、同一 `attrCode` 不许重复；
  * 8. 消耗两字段联动：`costPointType` 空 → `costAmount` 必须为 0（或空）；
  *    非空 → 必须是字典 {@code POINT_TYPE} 启用码值且 `costAmount` 1~999；
- * 9. 批次 32（D53，契约 §39.2 / 校验第 58 条）：`buffDurationRounds` 0~99（缺省按 0 读；
+ * 9. （D53，契约 §39.2 / 校验第 58 条）：`buffDurationRounds` 0~99（缺省按 0 读；
  *    0 = 不产生增益）。只影响战斗内施放，战斗外施放不读它（§39.5 第 6 条）；
- * 10. 批次 47（契约 §52.2 / 应用层校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
+ * 10. （契约 §52.2 / 应用层校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
  *    非 0 / 1 → `40000`；
- * 11. 批次 55（契约 §59 / 应用层校验第 70 条）：`useRange` **可选、缺省 / 空 = 1**，范围 1~99，
+ * 11. （契约 §59 / 应用层校验第 70 条）：`useRange` **可选、缺省 / 空 = 1**，范围 1~99，
  *    越界 → `40000`。只服务技能行动的距离判定（对自身施放恒合法）；
  * 12. `iconUrl` **可选、≤ 500**，超长 → `40000`（默认素材通用规则 §25 R5）。
  *    **不做**"必填校验"：「必须上传图标或使用默认图标」由前端控件保证（§25 R5），
@@ -76,7 +76,7 @@ import java.util.Set;
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = SKILL`）
  *
  * 照 {@code ItemService#replaceEffects} 的做法用 {@link JdbcTemplate} **先删后插**，
- * 避开 `(owner_type, owner_id, attr_code)` 唯一索引在 JPA flush 顺序下的冲突。
+ * 避开 `(owner_type,owner_id,attr_code)` 唯一索引在 JPA flush 顺序下的冲突。
  */
 @Service
 public class SkillService {
@@ -93,10 +93,10 @@ public class SkillService {
     private static final int MIN_COST_AMOUNT = 1;
     private static final int MAX_COST_AMOUNT = 999;
 
-    /** 增益持续回合上限（批次 32，契约 §39.2：`buff_duration_rounds` 0~99）。 */
+    /** 增益持续回合上限（契约 §39.2：`buff_duration_rounds` 0~99）。 */
     private static final int MAX_BUFF_DURATION_ROUNDS = 99;
 
-    /** 技能释放距离（批次 55，契约 §59：`use_range` 1~99，空 = 1）。 */
+    /** 技能释放距离（契约 §59：`use_range` 1~99，空 = 1）。 */
     private static final int MIN_USE_RANGE = 1;
     private static final int MAX_USE_RANGE = 99;
     private static final int DEFAULT_USE_RANGE = 1;
@@ -450,7 +450,7 @@ public class SkillService {
         // 8. 消耗两字段联动
         Cost cost = validateCost(request.costPointType(), request.costAmount());
 
-        // 9. 批次 32（D53，契约 §39.2 / 校验第 58 条）：增益持续回合 0~99，缺省按 0 读
+        // 9. （D53，契约 §39.2 / 校验第 58 条）：增益持续回合 0~99，缺省按 0 读
         Integer buffDurationRounds = request.buffDurationRounds() == null
                 ? 0 : request.buffDurationRounds();
         if (buffDurationRounds < 0 || buffDurationRounds > MAX_BUFF_DURATION_ROUNDS) {
@@ -459,7 +459,7 @@ public class SkillService {
                             + " 之间，当前 " + buffDurationRounds);
         }
 
-        // 11. 批次 55（契约 §59 / 校验第 70 条）：技能释放距离，缺省 / 空 → 1，范围 1~99
+        // 11. （契约 §59 / 校验第 70 条）：技能释放距离，缺省 / 空 → 1，范围 1~99
         Integer useRange = request.useRange() == null ? DEFAULT_USE_RANGE : request.useRange();
         if (useRange < MIN_USE_RANGE || useRange > MAX_USE_RANGE) {
             throw new BizException(ErrorCode.PARAM_INVALID,
@@ -473,7 +473,7 @@ public class SkillService {
         return new ValidSkill(skillName, request.skillDesc(), skillType, skillLevel,
                 request.effectDesc(), request.costDesc(), cost.costPointType(),
                 cost.costAmount(), buffDurationRounds,
-                // 10. 批次 47（契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
+                // 10. （契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
                 validateFirstStrike(request.firstStrike()), useRange,
                 // 12. 图标地址原样落库（空白也原样留着，等读侧解析成默认图标，§25 R3）。
                 // 这里**不**把空白归一成 null：`T_SKILL.icon_url` 存的就是"用户填了什么"，
@@ -483,7 +483,7 @@ public class SkillService {
     }
 
     /**
-     * `firstStrike` 的归一化 + 范围校验（批次 47 / 契约 §52.2 / 应用层校验第 68 条）：
+     * `firstStrike` 的归一化 + 范围校验（契约 §52.2 / 应用层校验第 68 条）：
      * **缺省（`null`）= 0**（不声明必然先手），只收 0 / 1；其它值 → `40000`。
      */
     private static int validateFirstStrike(Integer firstStrike) {

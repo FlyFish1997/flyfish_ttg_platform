@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 地图格增减益挂靠（模板行）。对应 {@code T_MAP_CELL_BUFF}（批次 71 / 契约 §70.2 / 业务规则 §28 R1）。
+ * 地图格增减益挂靠（模板行）。对应 {@code T_MAP_CELL_BUFF}（契约 §70.2 / 业务规则 §28 R1）。
  *
  * ## 它只在「地图编辑」里存在
  *
@@ -18,7 +18,7 @@ import java.time.LocalDateTime;
  *
  * ## 唯一键是「同一增减益在同一格只有一份」的落点
  *
- * `uq_t_map_cell_buff (map_cell_id, buff_id)`（业务规则 §28 R4）：重复挂靠 = **刷新持续回合**，
+ * `uq_t_map_cell_buff (map_cell_id,buff_id)`（业务规则 §28 R4）：重复挂靠 = **刷新持续回合**，
  * 不新增行。所以 `PUT` 走 upsert，不是无脑 insert。
  *
  * `map_id` 是**冗余列**（契约 §70.2 明写）：供「按图列出」与「按章节物化」用——

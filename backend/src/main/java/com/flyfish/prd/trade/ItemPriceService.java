@@ -26,7 +26,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 物品价格（`T_ITEM_PRICE`，批次 25 / D41，契约 §32.2–§32.4）。
+ * 物品价格（`T_ITEM_PRICE`，D41，契约 §32.2–§32.4）。
  *
  * 本类是价格表的**唯一服务入口**；`TradeService`（backend-b 的交易模块）复用
  * {@link #lowestPriceForPlayer} 取「玩家本组最低价」——那是**冻结签名**，不得改名 / 改参数 / 改返回类型。
@@ -41,7 +41,7 @@ import java.util.Set;
  *
  * ## 价格口径（§32.5 / §15 第 1、3 条）
  *
- * - 同一 `(item, currency)` 跨店家只取**最低单价**（买家视角）；
+ * - 同一 `(item,currency)` 跨店家只取**最低单价**（买家视角）；
  * - 店家自己看到的是**自己的全部价格行**（不聚合）；
  * - 价格表**没有历史版本**：PUT 即 upsert，旧价被覆盖（§32.9 效力边界 ⑧）。
  *

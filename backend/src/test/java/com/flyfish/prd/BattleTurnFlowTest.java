@@ -16,10 +16,10 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 49 回合引擎 / 行动流水 / 战役桌面 / 对话 / 邻格 / 玩家操作自己的卡
+ * 回合引擎 / 行动流水 / 战役桌面 / 对话 / 邻格 / 玩家操作自己的卡
  * 的端到端测试（口径正本：{@code docs/接口契约.md} §54）。
  *
- * ⚠️ 批次 52 / 53（契约 §57 / §58）已把回合与动作整体上移战役层：
+ * ⚠️ 契约 §57 / §58 已把回合与动作整体上移战役层：
  * **回合引擎只剩战役层一份**（`T_CAMPAIGN.round_no` + `T_CAMPAIGN_CHARACTER.turn_order`），
  * 动作唯一入口是 `POST /api/campaigns/{campaignId}/actions`；本类用例的**语义**不变，
  * 夹具与调用已按新入口改写（`AbstractApiTest#postAction`）。
@@ -54,7 +54,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
 
     /**
      * §55.2 / §55.3：先手已结算 → **只有排第一的人是当前行动者**，非当前行动者 → `40948`；
-     * **当前行动者可以连续行动多次**（批次 50 修掉「一动作就换人」），
+     * **当前行动者可以连续行动多次**（修掉「一动作就换人」），
      * 只有 `END_TURN` 才把回合交给下一位。
      */
     @Test
@@ -126,7 +126,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(attack(world.token(), battleId, firstCc, thirdCc, skillId).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
 
-        // 甲**没结束回合** → 乙 / 丙仍不能动（批次 50：行动不换人）
+        // 甲**没结束回合** → 乙 / 丙仍不能动（：行动不换人）
         assertCode(attack(world.token(), battleId, thirdCc, firstCc, skillId),
                 HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
         assertCode(attack(world.token(), battleId, secondCc, thirdCc, skillId),
@@ -184,7 +184,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
      * §55.2 / §55.3：**全员都 `END_TURN` → 自动 `round + 1`**，并在同一事务里回满体力与职业点、
      * 递减本场增益（与手工 `rounds/next` 同一份实现）。
      *
-     * 批次 50 的口径变更：**行动本身不推进回合**（一回合可多动作），推进只由 `END_TURN` 触发。
+     * 的口径变更：**行动本身不推进回合**（一回合可多动作），推进只由 `END_TURN` 触发。
      *
      * 体力上限 = 等级 3 × 2 + 敏捷 4 = 10；职业点上限 = 3 × 10 = 30（§3.5，天赋 / 物品修正为 0）。
      */
@@ -256,7 +256,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         // 甲仍能正常行动（失败没有"用掉"他的回合）；之后乙才被放行
         assertThat(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId())
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
-        // 批次 50（§55.2）：行动不换人，必须先 END_TURN 乙才轮得到
+        // （契约 §55.2）：行动不换人，必须先 END_TURN 乙才轮得到
         assertThat(roundNoOf(duel.battleId())).as("行动不推进").isEqualTo(1);
         assertThat(endTurn(world.token(), duel.battleId(), duel.actorCc()).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
@@ -305,7 +305,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 1, 0, 500, 10, 0);
         resolveInitiative(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc());
 
-        // 批次 50（§55.2）：行动不换人；先手甲动两次 + 乙动一次都在第 1 回合
+        // （契约 §55.2）：行动不换人；先手甲动两次 + 乙动一次都在第 1 回合
         data(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId()));
         data(attack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), duel.skillId()));
         data(endTurn(world.token(), duel.battleId(), duel.actorCc()));
@@ -355,7 +355,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
 
     /**
      * §54.6 + §55.2：`SAY` 写 `say_text`、其余字段全 `null`；
-     * **批次 50 起「算一次行动」不再等于「用掉回合」**——同一角色还能继续说话 / 行动，
+     * **此前「算一次行动」不再等于「用掉回合」**——同一角色还能继续说话 / 行动，
      * 只有 `END_TURN` 才换人。
      */
     @Test
@@ -382,7 +382,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject("select action_type from public.t_campaign_action where action_id = ?",
                 String.class, action.get("actionId"))).isEqualTo("SAY");
 
-        // 批次 50（§55.2）：说话**不再**用掉回合——同一角色可以继续说
+        // （契约 §55.2）：说话**不再**用掉回合——同一角色可以继续说
         assertThat(say(world.token(), duel.battleId(), duel.actorCc(), "再说一句", null).getStatusCode())
                 .as("一回合可以多次行动（对话也不例外）").isEqualTo(HttpStatus.OK);
         assertThat(roundNoOf(duel.battleId())).as("行动不推进回合").isEqualTo(1);
@@ -417,7 +417,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
     }
 
     /**
-     * §54.6 + 批次 56（契约 §60.1）：`targetCampaignCharacterId` 可选；给了必须**邻格**。
+     * §54.6 + （契约 §60.1）：`targetCampaignCharacterId` 可选；给了必须**邻格**。
      * 邻格 = **8 邻**（切比雪夫距离 ≤ 1），所以对角相邻合法，距离 2 才 `40949`。
      */
     @Test
@@ -432,13 +432,13 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(action.get("targetCampaignCharacterId"))
                 .as("给了目标就记下来").isEqualTo(duel.targetCc());
 
-        // 批次 56：对角 (2,2) 与 (1,1) 的切比雪夫距离 = 1 → **邻格合法**（旧曼哈顿口径这里是 2）
+        // ：对角 (2,2) 与 (1,1) 的切比雪夫距离 = 1 → **邻格合法**（旧曼哈顿口径这里是 2）
         jdbc.update("update public.t_character_position set row_no = 2, col_no = 2"
                 + " where character_id = ? and map_id = ?", duel.targetCharacter(), world.mapId());
         assertThat(say(world.token(), duel.battleId(), duel.actorCc(), "对角也算挨着", duel.targetCc())
                 .getStatusCode()).as("斜向相邻（切比雪夫距离 1）合法").isEqualTo(HttpStatus.OK);
 
-        // 挪到距离 2 → 40949（批次 55 / 契约 §59：码值不变，枚举名与 message 改为「超出距离」）
+        // 挪到距离 2 → 40949（契约 §59：码值不变，枚举名与 message 改为「超出距离」）
         jdbc.update("update public.t_character_position set row_no = 1, col_no = 3"
                 + " where character_id = ? and map_id = ?", duel.targetCharacter(), world.mapId());
         assertCode(say(world.token(), duel.battleId(), duel.actorCc(), "够不着", duel.targetCc()),
@@ -468,10 +468,10 @@ class BattleTurnFlowTest extends AbstractApiTest {
     // ==================== 邻格限制（§54.7） ====================
 
     /**
-     * 批次 55（契约 §59）：战斗内 `ITEM_USE` 判据从「邻格（= 1）」改为「距离 ≤ 物品 use_range」；
+     * （契约 §59）：战斗内 `ITEM_USE` 判据从「邻格（= 1）」改为「距离 ≤ 物品 use_range」；
      * 缺省 `use_range = 1`，所以**距离 2 及以上 → `40949`、距离 0 / 1 放行**。
      *
-     * 批次 56（契约 §60.1）把距离算法换成**切比雪夫**、邻格 = 8 邻：
+     * （契约 §60.1）把距离算法换成**切比雪夫**、邻格 = 8 邻：
      * 所以**对角相邻（距离 1）也放行**——旧曼哈顿口径会把它算成 2 而拒绝。
      * 邻格放行且物品真的被消耗。
      */
@@ -492,7 +492,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(diagonal.get("actionType")).isEqualTo("ITEM_USE");
         assertThat(itemQuantityOf(rowId)).as("斜向相邻的使用真的消耗").isEqualTo(3);
         // 同格（距离 0）：≤ use_range(1) → 放行（§59「距离 0 = 对自己，恒合法」的泛化：
-        // 判据是「≤ 上限」而不是「= 邻格」）。这一条与批次 49 的「同格也拒绝」不同，是有意的语义变更。
+        // 判据是「≤ 上限」而不是「= 邻格」）。这一条与的「同格也拒绝」不同，是有意的语义变更。
         moveTargetTo(world, duel, 1, 1);
         Map<String, Object> sameCell = data(useItem(world.token(), duel.battleId(),
                 duel.actorCc(), duel.targetCc(), rowId));
@@ -514,7 +514,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
     }
 
     /**
-     * §54.7 / §54.13 + 批次 55 §59：`SKILL_CAST` 与物品同规则（≤ skill.use_range）；
+     * §54.7 / §54.13 + §59：`SKILL_CAST` 与物品同规则（≤ skill.use_range）；
      * 且**任一方没有位置行 → 放行**（邻格 / 距离是「有位置时的约束」，不是「没位置时的拒绝」）。
      */
     @Test
@@ -526,7 +526,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         equip(duel.actorCharacter(), skillId);
         setCharacter(duel.actorCharacter(), 1, 0, 0, 0, 5, 0, 100, 10, 10);
 
-        // 双方都没位置 → 不做距离判定，放行（沿用批次 49 前的行为）
+        // 双方都没位置 → 不做距离判定，放行（沿用前的行为）
         data(castSkill(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), skillId));
 
         // 只有行动者有位置、目标没位置 → 同样放行
@@ -569,7 +569,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(action.get("toRowNo")).as("远端格照样能走（不引入邻格限制）").isEqualTo(4);
     }
 
-    // ==================== 批次 55（契约 §59）：距离按定义值判定 ====================
+    // ==================== （契约 §59）：距离按定义值判定 ====================
 
     /**
      * §59：`ITEM_USE` 的距离上限取**物品定义**的 `use_range`（不传 = 1）。
@@ -754,7 +754,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
     }
 
     /**
-     * §54.8 → 批次 53（契约 §58）：玩家**看不到**这个战役时先落 `40411`（不承认它存在），
+     * §54.8 → （契约 §58）：玩家**看不到**这个战役时先落 `40411`（不承认它存在），
      * 而不是先报 40302——动作端点的可见性口径已改为「战役可见性」（与桌面同源）。
      */
     @Test
@@ -1046,7 +1046,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         return skillId;
     }
 
-    /** 带释放距离的增益技能（批次 55 / 契约 §59：`use_range` 决定技能行动的距离上限）。 */
+    /** 带释放距离的增益技能（契约 §59：`use_range` 决定技能行动的距离上限）。 */
     private String newSkillWithBuffAndRange(String name, int useRange) {
         String skillId = newId("sk");
         LocalDateTime now = LocalDateTime.now();
@@ -1088,7 +1088,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         return rowId;
     }
 
-    /** 带使用距离的消耗品（批次 55 / 契约 §59：`use_range` 决定 ITEM_USE 的距离上限）。 */
+    /** 带使用距离的消耗品（契约 §59：`use_range` 决定 ITEM_USE 的距离上限）。 */
     private String newItemWithUseRange(String name, int healAmount, int useRange) {
         String itemId = newId("it");
         LocalDateTime now = LocalDateTime.now();
@@ -1099,7 +1099,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         return itemId;
     }
 
-    /** 武器定义（批次 55：`attack_range` 决定 WEAPON_DAMAGE 的距离上限）。 */
+    /** 武器定义（：`attack_range` 决定 WEAPON_DAMAGE 的距离上限）。 */
     private String newWeaponItem(String name, int attackRange) {
         String itemId = newId("it");
         LocalDateTime now = LocalDateTime.now();
@@ -1194,13 +1194,13 @@ class BattleTurnFlowTest extends AbstractApiTest {
                 .as("先手顺序").containsExactly(expectedCampaignCharacterIds);
     }
 
-    // ==================== 批次 50：一回合多动作 + 操作权（§55.2 / §55.4 / §55.5） ====================
+    // ==================== ：一回合多动作 + 操作权（§55.2 / §55.4 / §55.5） ====================
 
     /**
      * §55.2（用户手测意见 ①）：**同一角色在一个回合里可以做多个动作**，
      * 直到他显式 `END_TURN` 才轮到下一位。
      *
-     * 这条是批次 49 的真缺陷回归判据：旧实现对「本回合有任何行动记录」就不再让他动，
+     * 这条是的真缺陷回归判据：旧实现对「本回合有任何行动记录」就不再让他动，
      * 于是每个角色一回合只能做一个动作。
      */
     @Test
@@ -1276,7 +1276,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         setCharacter(npcCharacter, 1, 0, 0, 0, 9, 0, 500, 10, 0);
         setCharacter(playerCharacter, 1, 5, 0, 0, 5, 5, 500, 10, 0);
 
-        // 店家拿店家 token 去操作**玩家的卡** → 40302（批次 49 这里是 200）
+        // 店家拿店家 token 去操作**玩家的卡** → 40302（这里是 200）
         assertCode(attack(world.token(), battleId, playerCc, npcCc, skillId),
                 HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER);
         // 卡主自己操作 → 200
@@ -1337,7 +1337,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 结束回合（批次 50 / 契约 §55.3）：只有它能推进「轮到谁」。
+     * 结束回合（契约 §55.3）：只有它能推进「轮到谁」。
      *
      * `hosting` 缺省不传 = 普通动作（不许代打）。
      */

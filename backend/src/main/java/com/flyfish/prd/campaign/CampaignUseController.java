@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 战役内「使用物品 / 施放技能」接口（批次 34 / D56，契约 §41.3 第 3、4 行，2 个端点）。
+ * 战役内「使用物品 / 施放技能」接口（D56，契约 §41.3 第 3、4 行，2 个端点）。
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

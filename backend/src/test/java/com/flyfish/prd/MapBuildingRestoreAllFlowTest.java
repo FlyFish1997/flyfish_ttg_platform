@@ -15,7 +15,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 整栋复原（批次 23 / D33，契约 {@code docs/接口契约.md} §30.3）的端到端测试。
+ * 整栋复原（契约 {@code docs/接口契约.md} §30.3）的端到端测试。
  *
  * 只覆盖后端口径：
  * 1. **成功路径**：{@code POST /api/maps/{mapId}/buildings/{mapBuildingId}/restore}——
@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * ⚠️ 断言强度的关键：整栋 `destroy` **只改 `cell_type`**（其余列不动），所以"只摧毁后直接复原"
  * 是看不出"抄回五项"的——`passable` / `move_cost` 本来就和模板一样。这里刻意制造差异：
- * 逐格 `ruin` 把门口格的 `passable` 落成 0（批次 8 F1 的接口能力），再用 JDBC 注入另一格的
+ * 逐格 `ruin` 把门口格的 `passable` 落成 0（F1 的接口能力），再用 JDBC 注入另一格的
  * 其余列（与既有逐格恢复用例 {@code BuildingFlowTest#restoreCellCopiesTemplateValuesBack} 同一手法）。
  * 这样"复原了"与"没复原"在库里可区分。
  *

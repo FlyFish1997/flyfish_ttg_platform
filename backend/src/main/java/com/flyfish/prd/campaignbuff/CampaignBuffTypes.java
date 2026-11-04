@@ -1,7 +1,7 @@
 package com.flyfish.prd.campaignbuff;
 
 /**
- * 战役增减益的目标类型码值，对应字典 {@code CAMPAIGN_BUFF_TARGET}（批次 71 / 契约 §70.2）。
+ * 战役增减益的目标类型码值，对应字典 {@code CAMPAIGN_BUFF_TARGET}（契约 §70.2）。
  *
  * 只有两项，都**真的被分支依赖**：`MAP_CELL` 由 {@link MapCellBuffManager#materializeChapter} 物化，
  * {@code CHARACTER} 由施加端点写、由有效属性并入读（契约 §70.9 只认 {@code CHARACTER}）。

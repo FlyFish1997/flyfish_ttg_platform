@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 战斗增益。对应 {@code T_BATTLE_BUFF}（批次 31 / D42，契约 §38.2 / §38.4）。
+ * 战斗增益。对应 {@code T_BATTLE_BUFF}（D42，契约 §38.2 / §38.4）。
  *
  * 一条增益 = 「目标参战者 + 属性码 + 修正值 + 来源 + 剩余回合」：
  *
@@ -57,7 +57,7 @@ public class BattleBuffEntity {
     private Integer remainingRounds;
 
     /**
-     * 必然先手（批次 47 / 契约 §52.2 / 应用层校验第 68 条）：**0 不声明 / 1 必然先手**；
+     * 必然先手（契约 §52.2 / 应用层校验第 68 条）：**0 不声明 / 1 必然先手**；
      * `NULL`（历史行 / 非本批写入方）按 **0** 读。
      *
      * 由「施加增益」请求落在此行上（§52.5），**不依赖来源定义当前状态**——来源定义启用是

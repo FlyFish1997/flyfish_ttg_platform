@@ -3,7 +3,7 @@ package com.flyfish.prd.profession;
 import java.time.LocalDateTime;
 
 /**
- * 职业等级经验曲线接口的传输对象（契约 §50.2 / §50.3，批次 44）。
+ * 职业等级经验曲线接口的传输对象（契约 §50.2 / §50.3）。
  *
  * 三个刻意的口径，与职业定义（{@link ProfessionDtos}）的写法一致：
  * 1. 入参**没有** `levelExpId`（主键服务端生成）、**没有** `status`（启停走独立端点）；

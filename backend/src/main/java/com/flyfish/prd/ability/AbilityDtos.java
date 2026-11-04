@@ -6,7 +6,7 @@ import com.flyfish.prd.talent.TalentDtos;
 import java.util.List;
 
 /**
- * 自带能力清单接口的传输对象（批次 29，契约 §36.3）。
+ * 自带能力清单接口的传输对象（契约 §36.3）。
  *
  * 读响应把**定义视图直接嵌进来**（`talents:[TalentView]` / `skills:[SkillView]`），
  * 不是只回 id 列表：维护页与卡面板要显示名称 / 类型 / 效果，一次请求就够了；

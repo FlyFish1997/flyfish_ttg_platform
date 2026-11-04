@@ -8,10 +8,10 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * AI 审核策略规则。对应 {@code T_AI_REVIEW_RULE}（批次 39 / D28，契约 §46.5 / §46.7）——
+ * AI 审核策略规则。对应 {@code T_AI_REVIEW_RULE}（D28，契约 §46.5 / §46.7）——
  * 战役维度按「内容类别」或「指定 NPC」关闭人审；**默认全部人审**，自动通过必须在这里显式配置。
  *
- * 唯一键 {@code (campaign_id, scope_type, scope_value)} 保证同一范围只有一条规则；
+ * 唯一键 {@code (campaign_id,scope_type,scope_value)} 保证同一范围只有一条规则；
  * 两者同时命中时**指定 NPC 优先**（契约 §46.7）。
  */
 @Entity

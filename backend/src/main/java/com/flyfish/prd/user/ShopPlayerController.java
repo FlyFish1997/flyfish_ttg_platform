@@ -11,9 +11,9 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 店家侧「玩家仓库」页的名单接口（批次 48 / 契约 §53.4，接口 213 → 214）。
+ * 店家侧「玩家仓库」页的名单接口（契约 §53.4，接口 213 → 214）。
  *
- * 为什么需要它：店家管理本组玩家仓库的后端从批次 24 就有（`WarehouseController` 全部
+ * 为什么需要它：店家管理本组玩家仓库的后端从契约 §31 就有（`WarehouseController` 全部
  * `SHOP_OR_ADMIN` + 组闸），但前端**唯一入口**是「战役详情 → 成员行 → 仓库」——
  * 看不到不在本战役里的本组玩家。本端点只解决「列出名单」这一件事。
  *

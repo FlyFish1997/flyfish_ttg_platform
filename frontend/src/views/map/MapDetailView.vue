@@ -32,7 +32,7 @@ import type {
 } from '../../api/types'
 
 /**
- * 地图详情（契约 §6 / §7）：**图形化 canvas 编辑器**是主编辑面（批次 3），
+ * 地图详情（契约 §6 / §7）：**图形化 canvas 编辑器**是主编辑面，
  * 原来的分页表格降级成「表格视图（只读核对）」——编辑只有一个入口，避免两套状态各说各话。
  *
  * 冻结口径继续成立：
@@ -78,7 +78,7 @@ const savingCells = ref(false)
 const acting = ref(false)
 const placing = ref(false)
 const loadingShape = ref(false)
-/** 整栋复原请求进行中（批次 23 · D33）：按钮 loading + 防重复点击。 */
+/** 整栋复原请求进行中：按钮 loading + 防重复点击。 */
 const restoringAll = ref(false)
 
 const meta = reactive({ mapName: '', mapType: '', effectDesc: '' })
@@ -93,14 +93,14 @@ const pendingCount = computed(() => pendingCells.value.size)
 const rowCountSafe = computed(() => map.value?.rowCount ?? 0)
 const colCountSafe = computed(() => map.value?.colCount ?? 0)
 
-// ---------- 批次 61（契约 §62.1 第 4 条）：格类型 → 体力消耗 映射（编辑器自动带入 move_cost） ----------
+// ---------- （契约 §62.1 第 4 条）：格类型 → 体力消耗 映射（编辑器自动带入 move_cost） ----------
 
 /** 地图编辑器不再手工填「消耗」：进入编辑时读一次基础数据，落笔按类型自动带入。 */
 const cellTypeCosts = ref<Record<string, number>>({})
 /** 基础数据读不到时的说明（不阻断编辑，按 1 兜底）。 */
 const cellTypeCostsNote = ref('')
 
-/** 读「基础数据维护 → 格类型体力」（批次 61 起店家也可读）。失败只提示，不阻断地图编辑。 */
+/** 读「基础数据维护 → 格类型体力」（此后起店家也可读）。失败只提示，不阻断地图编辑。 */
 async function loadCellTypeCosts(): Promise<void> {
   try {
     const list = (await cellTypeStaminaApi.list()) ?? []
@@ -150,7 +150,7 @@ function isOccupiedCell(rowNo: number, colNo: number): boolean {
 const page = ref(1)
 const pageSize = ref(50)
 
-// ---------- 批次 71（契约 §70.6 / §70.10）：格子增减益挂靠 ----------
+// ---------- （契约 §70.6 / §70.10）：格子增减益挂靠 ----------
 //
 // 这是**模板层**（`T_MAP_CELL_BUFF`）：这里挂的增减益只在地图编辑里存在，
 // 战役里的实例行由 `MapCellBuffManager#materializeChapter` 在该章开放时物化（§70.8）。
@@ -363,7 +363,7 @@ async function refreshAll(): Promise<void> {
     }
   }
   await load()
-  // 批次 61：编辑器要用「格类型体力」自动带入消耗（基础数据另读，失败不阻断地图编辑）
+  // ：编辑器要用「格类型体力」自动带入消耗（基础数据另读，失败不阻断地图编辑）
   await loadCellTypeCosts()
 }
 
@@ -489,7 +489,7 @@ function onSizeChange(): void {
 }
 
 /**
- * 表格行点击 = **把「增减益目标格」切到这一行**（批次 71 / §70.10）。
+ * 表格行点击 = **把「增减益目标格」切到这一行**（§70.10）。
  *
  * 为什么不在这里直接打开弹窗：表格行点击在既有交互里用于别的读操作，直接弹窗会抢走点击；
  * 切目标格 + 工具栏上的「增减益」按钮点开，是**一步不多**且不改变现有表格行为的做法。
@@ -510,7 +510,7 @@ function onCellEdit(row: TableRow): void {
     )
     return
   }
-  // 批次 61（§62.1 第 4 条）：**不再提交手工 moveCost**——改类型时由画布组件按
+  // （§62.1 第 4 条）：**不再提交手工 moveCost**——改类型时由画布组件按
   // 「格类型体力」自动带入（落笔 / 矩形 / 表格改类型同一套口径）。
   canvasRef.value?.paintCell(row.rowNo, row.colNo, {
     cellType: row.cellType || undefined,
@@ -550,7 +550,7 @@ function buildingLabel(buildingId: string): string {
 }
 
 /**
- * 列表里显示建筑名：**优先用落位视图自带的 `buildingName`**（§13.3 批次 5 新增）。
+ * 列表里显示建筑名：**优先用落位视图自带的 `buildingName`**（§13.3 新增）。
  *
  * 为什么不能只查 `myBuildings`：落位归地图方、建筑可以被转让——转让之后我按 `buildingId`
  * 就查不到名字了；后端在落位查询里带出来的名字才是权威。查不到才退回旧文案。
@@ -694,7 +694,7 @@ const selectionBlocked = computed(() => {
 
 function onSelectPlacement(mapBuildingId: string | null): void {
   selectedPlacementId.value = mapBuildingId ?? ''
-  // 批次 71：在画布上选中落位时，把「增减益目标格」同步到该落位的左上角——
+  // ：在画布上选中落位时，把「增减益目标格」同步到该落位的左上角——
   // 这样「选中格子 → 增减益」这条动线不用再手工抄坐标（画布组件本身本批不改）。
   if (mapBuildingId) {
     const p = placements.value.find((x) => x.mapBuildingId === mapBuildingId)
@@ -818,7 +818,7 @@ async function onCanvasRemove(mapBuildingId: string): Promise<void> {
   await removePlacement(p)
 }
 
-// ---------- 整栋复原（批次 23 · D33 / 契约 §30.3）----------
+// ---------- 整栋复原（ / 契约 §30.3）----------
 
 /**
  * 整栋复原被挡住的原因；空串 = 可以复原。
@@ -984,7 +984,7 @@ function fmtPassable(v: number | null): string {
 
 onMounted(() => {
   void load()
-  // 批次 61：进入编辑时读一次「格类型体力」，供画布落笔自动带入 move_cost
+  // ：进入编辑时读一次「格类型体力」，供画布落笔自动带入 move_cost
   void loadCellTypeCosts()
 })
 </script>
@@ -1694,7 +1694,7 @@ onMounted(() => {
 .w180 {
   width: 180px;
 }
-/* 批次 61：表格「消耗」列改为只读展示（值 = moveCost，由格类型自动带入） */
+/* ：表格「消耗」列改为只读展示（值 = moveCost，由格类型自动带入） */
 .move-cost-readonly {
   font-size: 12px;
   color: var(--el-text-color-regular);

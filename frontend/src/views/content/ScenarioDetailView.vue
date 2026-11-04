@@ -28,16 +28,16 @@ import ImageUploadField from '../../components/common/ImageUploadField.vue'
  * 2. **分享授权**只有剧本作者能管（别人会拿到 40302）：拿不到就只显示一句说明，
  *    不让整个页面跟着报错。
  *
- * 批次 21 补两处（后端零改动）：
+ * 补两处（后端零改动）：
  * - **D39（§28.5）**：剧本详情也显示完整 32 位剧本ID（点击复制）；
  * - **D38（§28.3）**：章节区新增「挂载独立章节」入口——用 `GET /api/chapters/mine` 列出自己名下
  *   **未挂载**的独立章节，选一章 + 填序号（默认当前最大序号 + 1）→ `POST /api/chapters/{id}/attach`。
  *   同序号冲突是 `40901`，**就地提示「序号已被占用」**；挂载后**不重排**（只刷新章节列表）。
  *
- * 批次 27（契约 §34.2 / D43-①）：**剧本发布要求它下面所有章节都已发布**，否则后端返回 `40930`。
+ * （契约 §34.2 / D43-①）：**剧本发布要求它下面所有章节都已发布**，否则后端返回 `40930`。
  * 前端不替后端判定（发布前的章节状态可能是旧快照），只把 `40930` 翻译成「先把所有章节发布」的人话。
  *
- * 批次 35（契约 §42.3 / §42.6，D31）：新增**世界观区**。
+ * （契约 §42.3 / §42.6，D31）：新增**世界观区**。
  * - `GET /api/scenarios/{id}/worldview` 的 `source` 口径（§42.4.4）：**有快照 → `SNAPSHOT`**（与剧本状态无关，
  *   回退草稿也仍是快照 + 「已冻结」）；无快照且已挂 → `LIVE`（实时）；未挂 → `NONE`；
  * - 草稿（且无快照）→「挂载 / 换挂 / 解挂」+ 实时正文；`SNAPSHOT` → 快照正文 + 「已冻结」，不给改挂操作；
@@ -60,7 +60,7 @@ const shareError = ref('')
 const createVisible = ref(false)
 const createForm = reactive({ chapterNo: 1, chapterName: '', chapterContent: '' })
 
-// ---- 挂载独立章节（批次 21 · §28.3 / D38）----
+// ---- 挂载独立章节（§28.3 / D38）----
 const attachVisible = ref(false)
 /** 候选 = `GET /api/chapters/mine` 里自己名下**未挂载**的独立章节。 */
 const attachChapters = ref<ChapterSummary[]>([])
@@ -76,7 +76,7 @@ const chapterForm = reactive({ chapterId: '', chapterName: '', chapterContent: '
 
 const shareToUserId = ref('')
 
-// ---- 世界观（批次 35 · §42.3 / §42.6 / D31）----
+// ---- 世界观（§42.3 / §42.6 / D31）----
 const wvView = ref<ScenarioWorldviewView | null>(null)
 /** 世界观区单独的错误位：`40940` / `40306` / `40939` 都落这里（不刷全局横幅）。 */
 const wvError = ref('')
@@ -85,7 +85,7 @@ const wvAttachables = ref<WorldviewView[]>([])
 /** 换挂下拉的当前选择（null = 未选；解挂走独立按钮，不靠清空下拉）。 */
 const wvPick = ref<string | null>(null)
 
-// ---- 禁用清单（批次 70 · 契约 §69 / 业务规则 §27）----
+// ---- 禁用清单（· 契约 §69 / 业务规则 §27）----
 
 /**
  * 三份禁用清单（`GET /api/scenarios/{id}/forbidden`）。
@@ -121,7 +121,7 @@ const forbiddenPickIds = ref<string[]>([])
 const contentLength = computed(() => chapterForm.chapterContent.length)
 const contentTooLong = computed(() => contentLength.value > 20000)
 
-// ---- 封面（批次 63 · 契约 §2.2 / §6.2）----
+// ---- 封面（· 契约 §2.2 / §6.2）----
 
 /**
  * 封面面板是否可编辑：**只有作者**（后端 `40302` 的判据就是"非作者"）。
@@ -147,7 +147,7 @@ const coverError = ref('')
 const coverEffective = computed(() => scenario.value?.coverUrl ?? assetDefaults.scenarioCover)
 
 /**
- * 从视图取**自定义**封面（批次 63 / §2.2）：`coverIsDefault = true` → 空串。
+ * 从视图取**自定义**封面（§2.2）：`coverIsDefault = true` → 空串。
  *
  * 回填不能直接用 `coverUrl`：那是生效值（服务端补的默认图），塞进表单再保存一次
  * 就会把默认图固化成自定义封面，以后换默认图历史剧本不跟着变。
@@ -305,13 +305,13 @@ async function loadScenario(): Promise<void> {
   errorText.value = ''
   try {
     scenario.value = await scenarioApi.get(props.scenarioId)
-    // 批次 63（§2.2）：封面区的表单值从**自定义**值回填（默认封面 → 空串）
+    // （§2.2）：封面区的表单值从**自定义**值回填（默认封面 → 空串）
     coverCustom.value = customCoverOf(scenario.value)
     coverError.value = ''
     await loadChapters()
     await loadShares()
     await loadWorldview()
-    // 批次 70（§69）：禁用清单区独立读 / 独立错误位——它 40302 时不该让整页跟着空
+    // （§69）：禁用清单区独立读 / 独立错误位——它 40302 时不该让整页跟着空
     await loadForbidden()
   } catch (e) {
     scenario.value = null
@@ -418,7 +418,7 @@ function doUnmount(): void {
   void doSetWorldview(null)
 }
 
-// ---------- 禁用清单（批次 70 · 契约 §69 / 业务规则 §27，应用层校验第 82 / 83 条）----------
+// ---------- 禁用清单（· 契约 §69 / 业务规则 §27，应用层校验第 82 / 83 条）----------
 
 /**
  * 三段的**固定**定义：`key` 同时是 `forbiddenType` 参数与 `data-testid` 后缀，
@@ -1544,7 +1544,7 @@ watch(
 .wv-select {
   width: 320px;
 }
-/* 禁用清单（批次 70 · §69）：三段之间用间距分开，不靠表格边框凑视觉分组 */
+/* 禁用清单（§69）：三段之间用间距分开，不靠表格边框凑视觉分组 */
 .forbidden-section {
   margin-top: 16px;
 }
@@ -1558,7 +1558,7 @@ watch(
   display: block;
   margin-top: 8px;
 }
-/* 封面大图（批次 63）：3:2，与生成的 768×512 默认封面同比例 */
+/* 封面大图：3:2，与生成的 768×512 默认封面同比例 */
 .cover-head {
   display: flex;
   align-items: flex-end;

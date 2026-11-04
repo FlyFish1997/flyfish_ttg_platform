@@ -10,13 +10,13 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 27：**停用书架不能开新团**（契约 §34.2 第 2 行 / §34.3 的 40931、§34.7 效力边界②）。
+ * ：**停用书架不能开新团**（契约 §34.2 第 2 行 / §34.3 的 40931、§34.7 效力边界②）。
  *
  * 本类只管建战役时的「书架闸」，用自有 helper 造数据（建店 / 建剧本 / 建章 / 发布章节 /
- * 发布剧本 / 上架 / 建战役），不改 {@code CampaignFlowTest}（它由批次 27 的发布前置适配任务负责）。
+ * 发布剧本 / 上架 / 建战役），不改 {@code CampaignFlowTest}（它由的发布前置适配任务负责）。
  *
  * 三条错误的实现各自会被哪条判据打红：
- * - **完全没判书架状态**（批次 27 之前的行为）：剧本在停用书架上仍能开团 → `disabledShelf...` 变红；
+ * - **完全没判书架状态**（此前的行为）：剧本在停用书架上仍能开团 → `disabledShelf...` 变红；
  * - **命中任意停用书架就拒**：同一剧本同时在启用 / 停用书架上时被误拦 → `scenarioAlsoOnEnabledShelf...` 变红；
  * - **把「书架上没有 SHELVED 条目」也报 40931**：本该 40405 的场景错了码 →
  *   `noShelvedEntry...` 变红（它专门用「条目已下架」与「压根没条目」两种形态覆盖）。
@@ -182,7 +182,7 @@ class CampaignShelfGateTest extends AbstractApiTest {
     }
 
     /**
-     * 造一个**已发布**的剧本：新口径（批次 27 / 契约 §34.2 第 1 行）要求发布剧本前
+     * 造一个**已发布**的剧本：新口径（契约 §34.2 第 1 行）要求发布剧本前
      * 它下面的章节全部已发布，所以这里先建一章并发布，再发布剧本。
      */
     private String publishedScenario(String token, String name) {

@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 物品定义接口（契约 §26.2，批次 18；批次 48 起写权限下放给店家）。
+ * 物品定义接口（契约 §26.2 契约 §53 起写权限下放给店家）。
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
@@ -26,8 +26,8 @@ import java.util.List;
  * | PUT | `/api/items/{itemId}` | `SHOP_OR_ADMIN`（管理员全部；店家只能改自己创建的） |
  * | POST | `/api/items/{itemId}/enable` `/disable` | 同上 |
  *
- * 权限分工的口径（批次 48 / 契约 §53.3）：物品定义仍是**全局库**（谁能读、能发、能定价都不变），
- * 但批次 48 加了归属列 `T_ITEM.creator_id`——所以写权限是**角色 + 归属**两层：
+ * 权限分工的口径（契约 §53.3）：物品定义仍是**全局库**（谁能读、能发、能定价都不变），
+ * 但（契约 §53）加了归属列 `T_ITEM.creator_id`——所以写权限是**角色 + 归属**两层：
  * 角色由本类的方法注解判（`Roles.SHOP_OR_ADMIN`，玩家 `40300`），归属由
  * {@link ItemService#update}/{@link ItemService#enable}/{@link ItemService#disable} 判
  * （店家改别人创建的历史物品 → `40302`）。
@@ -57,7 +57,7 @@ public class ItemController {
     /**
      * 列表。查询参数两个都可省：
      * `itemType` 取字典 `ITEM_TYPE`（非法值 → `40000`）；
-     * `status` 缺省 `ENABLED`；`DISABLED` 是店家 / 管理员的能力（批次 48 放宽，玩家仍 `40300`）。
+     * `status` 缺省 `ENABLED`；`DISABLED` 是店家 / 管理员的能力（契约 §53 放宽，玩家仍 `40300`）。
      *
      * `canManage` 的实参刻意用 {@link CurrentUser#isShop()}：它正是「店家或管理员」的定义
      * （管理员算店家），与写入口的 {@code SHOP_OR_ADMIN} 是同一个口径。

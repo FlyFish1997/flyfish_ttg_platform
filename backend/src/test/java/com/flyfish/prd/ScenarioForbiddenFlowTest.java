@@ -17,7 +17,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 剧本禁用清单的端到端测试（接口契约 §69，业务规则 §27；批次 70 / D92）。
+ * 剧本禁用清单的端到端测试（接口契约 §69，业务规则 §27；）。
  *
  * 与 {@link ScenarioFlowTest} / {@link CampaignCharacterFlowTest} 的分工：那两个类守剧本的字段 /
  * 状态机与加卡的既有判序，本类只守本批新增的两条**应用层校验**：
@@ -30,9 +30,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * ## 夹具为什么大量直插库
  *
- * 玩家卡的能力只能从商城购买获得（批次 69 / `40309`），技能还要装配、物品还要发放——
+ * 玩家卡的能力只能从商城购买获得（/ `40309`），技能还要装配、物品还要发放——
  * 走接口造「卡上已有生效行」这个**前置状态**要三四步而且会牵进别的规则。
- * 本仓批次 69 起既有的做法就是直插 `T_CHARACTER_SKILL` / `T_CHARACTER_TALENT` /
+ * 本仓此前既有的做法就是直插 `T_CHARACTER_SKILL` / `T_CHARACTER_TALENT` /
  * `T_CHARACTER_ITEM` 的生效行（见 {@code CharacterStateFlowTest} / {@code ItemUseSkillCastFlowTest}）：
  * 这里测的是「禁用清单拦不拦」，不是「能力怎么获得」。
  *
@@ -520,7 +520,7 @@ class ScenarioForbiddenFlowTest extends AbstractApiTest {
         return data(resp).get("itemId").toString();
     }
 
-    /** `creator_id` 为空的历史定义（批次 69 的归属列引入之前的那一类）：候选范围必须放行。 */
+    /** `creator_id` 为空的历史定义（的归属列引入之前的那一类）：候选范围必须放行。 */
     private String insertLegacySkill(String name) {
         String skillId = newId("legacy_skl_");
         LocalDateTime now = LocalDateTime.now();

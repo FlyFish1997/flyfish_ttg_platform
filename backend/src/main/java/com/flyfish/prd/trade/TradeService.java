@@ -24,7 +24,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 交易（`T_TRADE` + `T_TRADE_DETAIL`，批次 25 / D41，契约 §32.4 / §32.5）。
+ * 交易（`T_TRADE` + `T_TRADE_DETAIL`，D41，契约 §32.4 / §32.5）。
  *
  * 交易**本质是物品交换**：一条主记录 + 多行明细（方向相对发起人 IN / OUT）。
  * 购买 / 出售是「玩家 ↔ 系统」即时成交（`COMPLETED`，counterparty 为空）；P2P 是

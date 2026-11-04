@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 玩家仓库。对应 {@code T_WAREHOUSE}（批次 24 / D34，契约 §31.2）——**每玩家一个**。
+ * 玩家仓库。对应 {@code T_WAREHOUSE}（D34，契约 §31.2）——**每玩家一个**。
  *
  * 三条要读的口径：
  * - **没有 `used_volume` 列**：已占体积由物品行实时计算（`Σ(T_ITEM.volume × quantity)`，只算 HELD），
@@ -17,7 +17,7 @@ import java.time.LocalDateTime;
  * - **店家 / 管理员没有仓库**：只有玩家才有这一行（§31.1「不做 NPC 卡建仓库」）。
  *
  * 真源是 {@code tools/schema/designs/t-warehouse.json}，表由生成器产出，**不要反向改表**
- * （{@code ddl-auto: none}）。
+ * （{@code ddl-auto:none}）。
  *
  * `reserve_1/2/3` 刻意不映射（本批没有读写口径，与 `CharacterItemEntity` 同一条纪律）。
  */

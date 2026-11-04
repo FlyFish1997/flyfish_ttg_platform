@@ -12,7 +12,7 @@ import type { ShopGroupBriefView } from '../../api/types'
  * 密码策略 Q-49：9~13 位、必须同时含英文字母和数字、不得含特殊字符。
  * 后端 `ValidPassword` 才是唯一防线，这里的规则只是**提前告知**，不改后端口径。
  *
- * 批次 22（契约 §29.3 / §29.7 · D40）：**店家组必选**。
+ * （契约 §29.3 / §29.7 · D40）：**店家组必选**。
  * 组下拉走**匿名** `GET /api/shop-groups?keyword=`（只出启用组、可搜索）；未选组时表单校验拦住提交，
  * 提交时请求体带 `groupId`。组归属之后只能由管理员改（玩家不能自行改组）。
  */
@@ -26,7 +26,7 @@ const form = reactive({ loginName: '', password: '', groupId: '', nickname: '' }
 const loading = ref(false)
 const errorText = ref('')
 
-// ---- 店家组下拉（批次 22 · D40）：匿名接口，可搜索 ----
+// ---- 店家组下拉：匿名接口，可搜索 ----
 const groupOptions = ref<ShopGroupBriefView[]>([])
 const groupLoading = ref(false)
 const groupError = ref('')
@@ -66,7 +66,7 @@ const rules: FormRules = {
       trigger: 'blur'
     }
   ],
-  // 批次 22（§29.7）：组**必填**——注册时没有组归属，后端会 40000，前端提前拦住并给可读提示。
+  // （§29.7）：组**必填**——注册时没有组归属，后端会 40000，前端提前拦住并给可读提示。
   groupId: [{ required: true, message: '请选择所属店家组（必填）', trigger: 'change' }],
   nickname: [{ max: 100, message: '昵称最长 100 个字符', trigger: 'blur' }]
 }

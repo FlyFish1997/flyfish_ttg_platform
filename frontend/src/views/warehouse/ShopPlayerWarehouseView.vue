@@ -8,9 +8,9 @@ import StaffWarehouseDialog from '../../components/warehouse/StaffWarehouseDialo
 import type { PlayerBriefView } from '../../api/types'
 
 /**
- * 店家侧 · 玩家仓库（`docs/接口契约.md` **§53.4 / §53.5**，批次 48）。
+ * 店家侧 · 玩家仓库（`docs/接口契约.md` **§53.4 / §53.5**）。
  *
- * 为什么有这一页：店家管「本组玩家仓库」的后端能力批次 24 就有（`WarehouseController` 全是
+ * 为什么有这一页：店家管「本组玩家仓库」的后端能力就有（`WarehouseController` 全是
  * `SHOP_OR_ADMIN` + 组闸），但前端**唯一入口**是「战役详情 → 成员行 → 仓库」——不在本战役里的
  * 同组玩家就找不到。本页列出**本组全部玩家**，行上给同一个「仓库」弹窗（复用 `StaffWarehouseDialog`）。
  *

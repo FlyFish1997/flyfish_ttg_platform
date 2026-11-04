@@ -32,7 +32,7 @@ export interface UserProfile {
   lastLoginAt: string | null
   createdAt: string | null
   /**
-   * 所属店家组（契约 §29.2 / 批次 22 · D40）：`T_USER.group_id` **可空**，管理员恒为 `null`；
+   * 所属店家组（契约 §29.2 / ）：`T_USER.group_id` **可空**，管理员恒为 `null`；
    * 历史账号（本批之前创建的）也可能为 `null`（兼容口径：两侧 group 都为 NULL 视为同组）。
    */
   groupId: string | null
@@ -41,7 +41,7 @@ export interface UserProfile {
 }
 
 /**
- * `PUT /api/users/me` 的请求体（后端 `UserDtos.UpdateProfileRequest`，批次 41 · 契约 §48.2 / D68）。
+ * `PUT /api/users/me` 的请求体（后端 `UserDtos.UpdateProfileRequest`，契约 §48.2）。
  *
  * **三个字段全部可选**，缺省或 `null` = **不改该字段**（部分更新）：
  * - `nickname`：trim 后 1~100 字，**不可清空**（空串 / 全空格 → `40000`）；
@@ -57,7 +57,7 @@ export interface UpdateProfileRequest {
 }
 
 /**
- * 管理员视角的账号视图（后端 `UserDtos.AdminUserView`，批次 23 · D45）。
+ * 管理员视角的账号视图（后端 `UserDtos.AdminUserView`）。
  *
  * 与 {@link UserProfile} 的区别**只在两个组字段**：`/api/admin/users` 与
  * `POST /api/admin/shops` 用它给人看「这个店 / 这个玩家属于哪个组」；
@@ -80,7 +80,7 @@ export interface AdminUserView {
   groupName: string | null
 }
 
-// ---------- 店家分组（契约 §29，批次 22 · D40）----------
+// ---------- 店家分组（契约 §29）----------
 
 /**
  * 注册页用的组摘要：匿名 `GET /api/shop-groups` 的返回项，**只返回启用组**，只有两个字段。
@@ -109,7 +109,7 @@ export interface ScenarioView {
   scenarioName: string
   scenarioSummary: string | null
   /**
-   * 批次 63（契约 §2.2）：**生效**封面地址（自定义或默认图地址），**永不为 `null`**。
+   * （契约 §2.2）：**生效**封面地址（自定义或默认图地址），**永不为 `null`**。
    *
    * 为什么给生效值而不是给「用户填了什么」：列表 / 详情都要直接画一张图，
    * 让每个调用方自己拼默认图路径就等于把 `DefaultAssets` 抄 N 遍（§1.3「唯一实现」）。
@@ -117,7 +117,7 @@ export interface ScenarioView {
   coverUrl: string
   /** `true` = 这个剧本**没有**自定义封面，`coverUrl` 是服务端补的默认图。 */
   coverIsDefault: boolean
-  /** 批次 35（契约 §42）：挂载的世界观；未挂为 null。剧本发布后锁死。 */
+  /** （契约 §42）：挂载的世界观；未挂为 null。剧本发布后锁死。 */
   worldviewId: string | null
   creatorId: string
   status: string
@@ -201,14 +201,14 @@ export interface SharedToMeView {
   status: string
 }
 
-// ---------- 世界观（批次 35 / D31） ----------
+// ---------- 世界观 ----------
 
 /** 世界观：店家自建、纯文本（允许 Markdown，前端按纯文本展示）。 */
 export interface WorldviewView {
   worldviewId: string
   worldviewTitle: string
   worldviewContent: string | null
-  /** 批次 63（契约 §3.2）：**生效**封面地址（自定义或默认图，永不为 `null`），口径同 {@link ScenarioView.coverUrl}。 */
+  /** （契约 §3.2）：**生效**封面地址（自定义或默认图，永不为 `null`），口径同 {@link ScenarioView.coverUrl}。 */
   coverUrl: string
   /** `true` = 没有自定义封面（用的是默认图）。三个列表（我创建的 / 授权给我的 / attachable）共用本视图。 */
   coverIsDefault: boolean
@@ -240,7 +240,7 @@ export interface ScenarioWorldviewView {
   versionTime: string | null
 }
 
-// ---------- 剧本禁用清单（批次 70 · 接口契约 §69 / 业务规则 §27）----------
+// ---------- 剧本禁用清单（· 接口契约 §69 / 业务规则 §27）----------
 
 /**
  * 禁用类型（字典 `FORBIDDEN_TYPE` 的三个码值，§69.2）。
@@ -303,10 +303,10 @@ export interface SaveForbiddenRequest {
 /**
  * NPC 角色卡（契约 §5 + **§25.4** 的 17 个数值字段）。
  *
- * 数值字段的读法（批次 17 起；不是我发明的，是 §25.2 第 6/7 条与 §25.4 末段冻结的）：
+ * 数值字段的读法（此后起；不是我发明的，是 §25.2 第 6/7 条与 §25.4 末段冻结的）：
  * - **建卡不给数值** → 17 个字段全 `null`（旧请求行为不变）；
  * - **只给等级** → 只有 `level` 有值，上限与当前值仍 `null`（上限由属性推导，缺属性不猜）；
- * - **玩家卡**（批次 21 · §28.2 / D35 修订）建卡**也可以给数值**：给了就填、没给仍 `null`
+ * - **玩家卡**（§28.2 / D35 修订）建卡**也可以给数值**：给了就填、没给仍 `null`
  *   （共用一套视图，不做两份）。
  *
  * 所以界面上 `null` 一律显示「—」，**不要当 0**。
@@ -321,13 +321,13 @@ export interface NpcCharacterView {
   raceId: string | null
   professionId: string | null
   /**
-   * 批次 63（契约 §4.2）：**生效**立绘地址，**永不为 `null`**。
+   * （契约 §4.2）：**生效**立绘地址，**永不为 `null`**。
    *
    * 读侧解析（§4.3）：`T_CHARACTER.portrait_url` 仍是「用户填了什么」，没填时由服务端补默认立绘，
    * 所以历史卡没填立绘也能直接画；以后改默认图，历史卡会跟着变。
    */
   portraitUrl: string
-  /** 批次 63（契约 §4.2）：`true` = 用的是**默认立绘**（用户没填 `portrait_url`）。 */
+  /** （契约 §4.2）：`true` = 用的是**默认立绘**（用户没填 `portrait_url`）。 */
   portraitIsDefault: boolean
   background: string | null
   status: string
@@ -351,7 +351,7 @@ export interface NpcCharacterView {
   maxStaminaPoint: number | null
   mindPoint: number | null
   professionPoint: number | null
-  // ---- 派生字段 3 项（批次 38 / 契约 §45.3，只读、不落库）----
+  // ---- 派生字段 3 项（契约 §45.3，只读、不落库）----
   /** 属性上限 = `level × 10`（五项共用）；`level` 为 `null` → `null`。**只展示，本批不做写入校验**。 */
   attrCap: number | null
   /** 角色轨「从当前等级升下一级所需」= `100 × level`；`level` 为 `null` → `null`。 */
@@ -361,7 +361,7 @@ export interface NpcCharacterView {
 }
 
 /**
- * NPC 复制授权（批次 36 / 契约 §43）。
+ * NPC 复制授权（契约 §43）。
  * **一次性**：复制成功 → `USED`（`usedAt` 落库）；用掉后可再次授权（复用同一行 → `ACTIVE`）。
  */
 export interface CharacterShareView {
@@ -394,14 +394,14 @@ export interface CopyableNpcView {
 export interface NpcCharacterCreateRequest {
   characterName: string
   /**
-   * 批次 63（契约 §4.1）：**必填**（`@NotBlank`）；缺失 / 空白 → `400/40000`。
+   * （契约 §4.1）：**必填**（`@NotBlank`）；缺失 / 空白 → `400/40000`。
    *
    * 为什么要收紧：默认立绘按「种族 × 性别」选图（§1.3），性别空着就只能一律走兜底图，
    * 「人类女精灵男各不相同」这个交付要求根本表达不出来。改卡（PUT）仍可空。
    */
   gender: string
   /**
-   * 批次 63（契约 §4.1）：**必填**（`@NotBlank`），理由同上（默认立绘按种族选图）。
+   * （契约 §4.1）：**必填**（`@NotBlank`），理由同上（默认立绘按种族选图）。
    *
    * ⚠️ 与 `GET /api/race-attrs` 的读法无关：种族值仍按 `raceId` 精确匹配、匹配不到一律按 0
    * （§25.1），这里只是把这个 ID 变成必填。
@@ -420,12 +420,12 @@ export interface NpcCharacterCreateRequest {
   charm?: number
 }
 
-// ---------- 玩家角色卡 / 开团（批次 6） ----------
+// ---------- 玩家角色卡 / 开团 ----------
 
 /**
  * 玩家角色卡：**与 `NpcCharacterView` 完全同构**（同一张 `T_CHARACTER`，靠 `characterKind` 区分）。
  *
- * 批次 17 起数值字段进了共享视图；**批次 21（§28.2 / D35）修订**：玩家卡建卡**也会写数值**——
+ * 起数值字段进了共享视图；**（§28.2 / D35）修订**：玩家卡建卡**也会写数值**——
  * 请求给了数值就填，没给仍 `null`（改卡接口仍不收数值，§28.2 末段）。
  */
 export type PlayerCharacterView = NpcCharacterView
@@ -442,9 +442,9 @@ export type PlayerCharacterView = NpcCharacterView
  */
 export interface PlayerCharacterCreateRequest {
   characterName: string
-  /** 批次 63（契约 §4.1）：**必填**，与 NPC 建卡同一规则（理由见 {@link NpcCharacterCreateRequest.gender}）。 */
+  /** （契约 §4.1）：**必填**，与 NPC 建卡同一规则（理由见 {@link NpcCharacterCreateRequest.gender}）。 */
   gender: string
-  /** 批次 63（契约 §4.1）：**必填**，与 NPC 建卡同一规则。改卡（PUT）仍可空。 */
+  /** （契约 §4.1）：**必填**，与 NPC 建卡同一规则。改卡（PUT）仍可空。 */
   raceId: string
   professionId?: string
   portraitUrl?: string
@@ -459,7 +459,7 @@ export interface PlayerCharacterCreateRequest {
   charm?: number
 }
 
-// ---------- 种族数值（契约 §25.5，批次 17）----------
+// ---------- 种族数值（契约 §25.5）----------
 
 /**
  * `GET /api/race-attrs` 的返回项：一个种族 + 五项种族值。
@@ -478,13 +478,13 @@ export interface RaceAttrView {
   charm: number | null
 }
 
-// ---------- 种族 / 职业定义（契约 §27，批次 20）----------
+// ---------- 种族 / 职业定义（契约 §27）----------
 
 /**
  * 种族**定义**（`GET /api/races` 列表项 / `GET /api/races/{raceId}` 详情）。
  *
  * 与上面的 {@link RaceAttrView} 不是一回事：那个是种族**值**（五项属性修正），这个是种族本身的
- * 名称 / 说明 / 启停状态。批次 20 前端**只读**（建卡下拉 + 列表 / 详情显示名称）；批次 28 · D30 起
+ * 名称 / 说明 / 启停状态。前端**只读**（建卡下拉 + 列表 / 详情显示名称）； 起
  * 管理员的写入口在「基础数据维护」页（`views/admin/BaseDataView.vue`），请求体见 {@link RaceUpsertRequest}。
  *
  * 响应字段按契约 §27.3「`raceId`、名称、说明、`status`、`createdAt`、`updatedAt`」——
@@ -512,7 +512,7 @@ export interface ProfessionView {
   /** 字典 `ENABLE_STATUS`；列表默认只返回启用项。 */
   status: string
   /**
-   * 同时装配技能数量上限（契约 **§36.3**「`ProfessionView` 形状变更」，批次 29 · D44-a）：
+   * 同时装配技能数量上限（契约 **§36.3**「`ProfessionView` 形状变更」，-a）：
    * 整数 **0~99**，**0 = 不能装配技能**；库内为空时后端**按 3 返回**。
    */
   skillSlotLimit: number
@@ -521,7 +521,7 @@ export interface ProfessionView {
 }
 
 /**
- * 新建 / 修改种族请求体（契约 **§27.3**，批次 28 · D30 起管理员界面开始消费）：
+ * 新建 / 修改种族请求体（契约 **§27.3**， 起管理员界面开始消费）：
  * `POST /api/races` 与 `PUT /api/races/{raceId}` **同一套字段**。
  *
  * 校验：`raceName` 必填、≤200（空白串 → `40000`）；`raceDesc` 可选、≤2000。
@@ -535,7 +535,7 @@ export interface RaceUpsertRequest {
 /**
  * 新建 / 修改职业请求体，与 {@link RaceUpsertRequest} 一一对应（`/api/professions`）。
  *
- * 批次 29（契约 §36.3）追加可选 `skillSlotLimit`：**缺省 = 3**、越界（不在 0~99）→ `40000`。
+ * （契约 §36.3）追加可选 `skillSlotLimit`：**缺省 = 3**、越界（不在 0~99）→ `40000`。
  */
 export interface ProfessionUpsertRequest {
   professionName: string
@@ -544,7 +544,7 @@ export interface ProfessionUpsertRequest {
   skillSlotLimit?: number | null
 }
 
-// ---------- 天赋 / 技能定义 + 自带能力清单（契约 §36，批次 29 · D44-a）----------
+// ---------- 天赋 / 技能定义 + 自带能力清单（契约 §36，-a）----------
 
 /**
  * 一条**效果数值行**（后端 `T_ATTR_VALUE`，`owner_type = TALENT / SKILL`；契约 §36.3 的
@@ -559,7 +559,7 @@ export interface AbilityEffectsView {
 }
 
 /**
- * 天赋定义（契约 **§36.3** `TalentView`，批次 29 · D44-a）。
+ * 天赋定义（契约 **§36.3** `TalentView`，-a）。
  *
  * `talentType` 取字典 `TALENT_TYPE`（GENERAL 通用 / COMBAT 战斗）；`talentLevel` **1 起**，
  * 上限取该类型字典项的 `num_value`（为空 = 不限）。**只停用不删除**（§36.1 不做删除）。
@@ -596,7 +596,7 @@ export interface TalentView {
    */
   iconIsDefault: boolean
   /**
-   * 必然先手（契约 **§52.2 / §52.3**，批次 47）：`1` = 声明必然先手、`0`（缺省）= 不声明。
+   * 必然先手（契约 **§52.2 / §52.3**）：`1` = 声明必然先手、`0`（缺省）= 不声明。
    *
    * 先手结算第 1 步读它（角色**持有该天赋行且生效** + 定义启用才算）；`0/1` 两态，非 0/1 → `40000`。
    * 后端按 0/1 返回；`undefined` / `null` / `true` 都按「不声明 / 声明」归一（见各页 `firstStrikeOf`）。
@@ -609,12 +609,12 @@ export interface TalentView {
 }
 
 /**
- * 技能定义（契约 **§36.3** `SkillView`，批次 29 · D44-a）：比天赋多**消耗点数类型 / 数量**与消耗说明。
+ * 技能定义（契约 **§36.3** `SkillView`，-a）：比天赋多**消耗点数类型 / 数量**与消耗说明。
  *
  * `costPointType` 取字典 `POINT_TYPE`（`null` = 不消耗点数）；`costAmount` 0~999，
  * 且「`costPointType` 为空 ⇔ `costAmount` = 0」（否则 `40000`，§36.4）。
  *
- * 批次 32（§39.2 / §39.3）加 `buffDurationRounds`：战斗内施放时生成的增益持续回合（0/空 = 不产生增益）。
+ * （§39.2 / §39.3）加 `buffDurationRounds`：战斗内施放时生成的增益持续回合（0/空 = 不产生增益）。
  */
 export interface SkillView {
   skillId: string
@@ -632,19 +632,19 @@ export interface SkillView {
   costPointType: string | null
   costAmount: number | null
   /**
-   * 施放后增益的持续回合（契约 **§39.2 / §39.3**，批次 32 · D53）：`0` / `null` = 不产生增益；
+   * 施放后增益的持续回合（契约 **§39.2 / §39.3**）：`0` / `null` = 不产生增益；
    * `1~99`；**战斗内**施放按此值生成一条 `T_BATTLE_BUFF`（`remaining_rounds`）。
    */
   buffDurationRounds: number | null
   /**
-   * 必然先手（契约 **§52.2 / §52.3**，批次 47）：`1` = 声明必然先手、`0`（缺省）= 不声明。
+   * 必然先手（契约 **§52.2 / §52.3**）：`1` = 声明必然先手、`0`（缺省）= 不声明。
    * 先手结算第 1 步读它（角色**已装配**该技能 + 定义启用才算，主动 / 被动都算）。
    */
   firstStrike?: number | boolean | null
   /**
-   * **技能释放距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1。
+   * **技能释放距离**（格；契约 **§59.1 / §59.2**）：`1~99`；空 / `null` = 1。
    *
-   * 判定口径是「**切比雪夫距离 ≤ useRange**」（批次 56 / §60.1 把距离算法从曼哈顿换成切比雪夫）；
+   * 判定口径是「**切比雪夫距离 ≤ useRange**」（§60.1 把距离算法从曼哈顿换成切比雪夫）；
    * 目标是自己时距离按 0 算、恒合法（§59.1 第 2 条）。超距后端回 `40949`（语义已改为「目标超出距离」）。
    */
   useRange?: number | null
@@ -684,7 +684,7 @@ export interface SaveTalentRequest {
   talentLevel: number
   effectDesc?: string | null
   /**
-   * 必然先手（契约 **§52.5**，批次 47）：**可选、缺省 0**，只收 0 / 1（其它值 → `40000`）。
+   * 必然先手（契约 **§52.5**）：**可选、缺省 0**，只收 0 / 1（其它值 → `40000`）。
    * 前端始终显式提交 0 / 1——`PUT` 是整体替换，漏字段等于把已开的开关关掉。
    */
   firstStrike?: number
@@ -701,7 +701,7 @@ export interface SaveTalentRequest {
 }
 
 /** 新建 / 修改技能请求体（契约 §36.3 `SaveSkillRequest`），除公共字段外多四个消耗字段；
- *  批次 32（§39.2）再加 `buffDurationRounds`（0~99，`PUT` 整体替换时不传会退回 0）。
+ *  （§39.2）再加 `buffDurationRounds`（0~99，`PUT` 整体替换时不传会退回 0）。
  */
 export interface SaveSkillRequest {
   skillName: string
@@ -714,7 +714,7 @@ export interface SaveSkillRequest {
   costAmount?: number | null
   buffDurationRounds?: number | null
   /**
-   * **技能释放距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99` 的整数；空 / `null` = 1（后端口径）。
+   * **技能释放距离**（格；契约 **§59.1 / §59.2**）：`1~99` 的整数；空 / `null` = 1（后端口径）。
    * `PUT` 是整体替换——不传会退回「空 = 1」，所以前端始终显式提交（空就提交 `null`）。
    */
   useRange?: number | null
@@ -725,7 +725,7 @@ export interface SaveSkillRequest {
    * 所以这里的「空」是**合法**的常态，不是缺值。超长 → `40000`。
    */
   iconUrl?: string | null
-  /** 必然先手（契约 **§52.5**，批次 47）：可选、缺省 0，只收 0 / 1；前端始终显式提交。 */
+  /** 必然先手（契约 **§52.5**）：可选、缺省 0，只收 0 / 1；前端始终显式提交。 */
   firstStrike?: number
   effects?: AbilityEffectsView[]
 }
@@ -783,7 +783,7 @@ export interface CampaignView {
   /** 派生：下一场计划开始时间最早的一个；没有则 null。 */
   nextSessionAt: string | null
   /**
-   * **当前进度章节序号**（批次 64 / 契约 **②.5**）：`T_CAMPAIGN.current_chapter_no` 的原值，从 1 起。
+   * **当前进度章节序号**（/ 契约 **②.5**）：`T_CAMPAIGN.current_chapter_no` 的原值，从 1 起。
    *
    * 为什么由 `CampaignView` 带：管理页「推进章节」要按它筛候选章节（`chapterNo > currentChapterNo`），
    * 而 `/board` 那个聚合带着整张地图的格子（最大 4 万格），为一个章节号去拉它不值。
@@ -873,7 +873,7 @@ export interface MyAttendanceView {
   plannedStartAt: string | null
 }
 
-// ---------- 战役桌面（契约 §54.5，批次 49）----------
+// ---------- 战役桌面（契约 §54.5）----------
 
 /**
  * 桌面聚合里的一格**地形**（`T_MAP_CELL` 原值；契约 §54.5「地形」）。
@@ -916,13 +916,13 @@ export interface CampaignBoardCharacterView {
   /** 字典 `CHARACTER_KIND`：`NPC` / `PLAYER`。 */
   characterKind: string | null
   /**
-   * 批次 63（契约 §5）：**生效**立绘地址（口径同角色卡 `portraitUrl`，永不为 `null`）。
+   * （契约 §5）：**生效**立绘地址（口径同角色卡 `portraitUrl`，永不为 `null`）。
    *
    * 为什么由 `/board` 带：桌面上的棋子**全部角色都画**（NPC 与玩家角色），
    * 而角色卡详情只对卡主可见——店家替玩家卡画棋子时，那个端点根本读不到。
    */
   portraitUrl: string
-  /** 批次 63（契约 §5）：`true` = 用的是默认立绘。 */
+  /** （契约 §5）：`true` = 用的是默认立绘。 */
   portraitIsDefault: boolean
   ownerUserId: string | null
   /** 字典 `CAMPAIGN_COMBAT_STATUS`：`FIGHTABLE` / `UNFIGHTABLE`。 */
@@ -932,7 +932,7 @@ export interface CampaignBoardCharacterView {
   rowNo: number | null
   colNo: number | null
   /**
-   * **剩余体力**（批次 49 交付期追加，Lead 已批准）：可达格 BFS 的唯一输入。
+   * **剩余体力**（交付期追加，Lead 已批准）：可达格 BFS 的唯一输入。
    *
    * 为什么必须由 `/board` 带：`GET /characters/{id}/position` 只给**卡主**（非卡主 `40302`），
    * 而店家要替 NPC、也要看到「玩家卡轮到行动时可走到哪」——只靠那个端点就永远没有高亮。
@@ -944,18 +944,18 @@ export interface CampaignBoardCharacterView {
   /**
    * 体力上限（同上，可空）。
    *
-   * **批次 56（契约 §60.1 第 2 条）起是推导值**：`等级 × 2 + 有效敏捷`（基础 + 天赋 EFFECTIVE +
+   * **（契约 §60.1 第 2 条）起是推导值**：`等级 × 2 + 有效敏捷`（基础 + 天赋 EFFECTIVE +
    * 已装配被动技能 + 已装备物品；**不含**临时状态 / 战斗增益）。`T_CHARACTER.max_stamina_point`
    * 只作落点列，读侧一律按公式算。
    */
   maxStaminaPoint?: number | null
   /**
-   * **战役层行动顺序**（契约 **§57.6**，批次 52）：`1` 最小、先行动；`null` = 未结算。
+   * **战役层行动顺序**（契约 **§57.6**）：`1` 最小、先行动；`null` = 未结算。
    * 与 `T_BATTLE_PARTICIPANT.initiative_order` 同语义，结算先手时同步写入。
    */
   turnOrder?: number | null
 
-  // ---------- 批次 56（契约 §60.1 第 3 条：`/board` 的 CharacterView 扩字段）----------
+  // ---------- （契约 §60.1 第 3 条：`/board` 的 CharacterView 扩字段）----------
   //
   // 全部**可选**：后端字段落地前是 `undefined`，界面按「无值显示 —」处理（状态页 §60 字段）。
   // 数据全部由这一条聚合给出，**不新增接口**、前端也不去 join 角色卡详情。
@@ -991,7 +991,7 @@ export interface CampaignBoardCharacterView {
   /** 心灵点上限。 */
   maxMindPoint?: number | null
 
-  // ---------- 批次 57（契约 §61.1 第 1 条：`/board` 的 CharacterView 再扩两个数组）----------
+  // ---------- （契约 §61.1 第 1 条：`/board` 的 CharacterView 再扩两个数组）----------
   //
   // 形状与 `GET /api/characters/{id}/abilities` 的 `talents[]` / `skills[]` **完全一致**
   // （直接复用上面的 {@link CharacterTalentView} / {@link CharacterSkillView}，不另造形状）。
@@ -1013,7 +1013,7 @@ export interface CampaignBoardParticipantView {
   characterName: string | null
   characterKind: string | null
   /**
-   * 批次 63（契约 §5）：**生效**立绘地址（永不为 `null`）。
+   * （契约 §5）：**生效**立绘地址（永不为 `null`）。
    *
    * 参战者块**只加生效值、不加 `portraitIsDefault`**——桌面只需要能画，不需要区分默认 / 自定义。
    */
@@ -1046,7 +1046,7 @@ export interface CampaignBoardBattleView {
 }
 
 /**
- * 桌面章节下拉里的一项（批次 64 / 契约 **§64.2**，`/board` 的 `chapters[]`）。
+ * 桌面章节下拉里的一项（契约 **§64.2**，`/board` 的 `chapters[]`）。
  *
  * **口径在服务端**：清单只含 `1..currentChapterNo`（即第 1 章 ~ 当前进度章节），
  * 所以前端**不要再按「剧本有几章」「进度到第几章」自己算一遍范围**——两处算就是两个真源，
@@ -1092,17 +1092,17 @@ export interface CampaignBoardView {
   characters: CampaignBoardCharacterView[]
   battle: CampaignBoardBattleView | null
   /**
-   * **战役层回合号**（契约 **§57.6**，批次 52）：回合的唯一真源，从 1 起。
+   * **战役层回合号**（契约 **§57.6**）：回合的唯一真源，从 1 起。
    * 无论有没有进行中的战斗都照常显示「第 N 回合」。
    */
   roundNo: number | null
   /**
-   * **战役层当前行动者**（契约 **§57.6**，批次 52）：本战役「在用 + 可战斗 + 已结算先手」里
+   * **战役层当前行动者**（契约 **§57.6**）：本战役「在用 + 可战斗 + 已结算先手」里
    * 本回合尚无 `END_TURN` 记录的第一个（`campaignCharacterId`）。先手未结算时可能为 `null`。
    */
   currentActorCampaignCharacterId: string | null
 
-  // ---------- 批次 64（契约 §64.2：桌面章节切换）----------
+  // ---------- （契约 §64.2：桌面章节切换）----------
 
   /**
    * **正在看的是第几章**：= 请求里的 `chapterNo`，没传时 = `currentChapterNo`（当前进度章节）。
@@ -1158,7 +1158,7 @@ export interface UpsertCellsResponse {
 }
 
 /**
- * **格类型体力**一行（契约 **§59.1 第 5 条 / §59.2**；批次 61 / **§62.1** 改为**按字典动态列出**）：
+ * **格类型体力**一行（契约 **§59.1 第 5 条 / §59.2**；**§62.1** 改为**按字典动态列出**）：
  * `T_CELL_TYPE_STAMINA`（键 = 字典 `MAP_CELL_TYPE` 码值，唯一）的 `{cellType, cellTypeLabel, status, staminaCost}`。
  *
  * - 行 = 字典 `MAP_CELL_TYPE` 的**全部码值**（含停用；停用的也返回，维护页要能看到），
@@ -1255,7 +1255,7 @@ export interface MapBuildingView {
   mapId: string
   buildingId: string
   /**
-   * 建筑名与说明（批次 5 新增，`docs/接口契约.md` §13.3）。
+   * 建筑名与说明（新增，`docs/接口契约.md` §13.3）。
    *
    * **为什么放在落位视图里**：落位归地图方，而建筑可以被转让——前端按 `buildingId` 再去查
    * 建筑详情会查不到（对当前用户不可见）。所以由后端在落位查询里带出来。
@@ -1291,7 +1291,7 @@ export interface MapBuildingDetailView extends MapBuildingView {
   cells: MapBuildingCellView[]
 }
 
-// ---------- 角色位置（契约 §12.4 / §15；批次 26 · §33.2 的两个只读端点）----------
+// ---------- 角色位置（契约 §12.4 / §15；§33.2 的两个只读端点）----------
 
 /**
  * 角色位置（`GET /api/characters/{id}/position?mapId=`，契约 §12.4）。
@@ -1384,7 +1384,7 @@ export interface PositionMapDetailView {
   position: PositionView | null
 }
 
-// ---------- 物品与装备（契约 §26，批次 18）----------
+// ---------- 物品与装备（契约 §26）----------
 
 /**
  * 物品的一条数值效果（契约 §26.2 的 `effects` 元素）。
@@ -1409,7 +1409,7 @@ export interface ItemEffectView {
 export interface ItemView {
   itemId: string
   /**
-   * 创建人（`T_ITEM.creator_id`，契约 **§53.2 / §53.3 / §53.5**，批次 48）：存创建者的 `user_id`。
+   * 创建人（`T_ITEM.creator_id`，契约 **§53.2 / §53.3 / §53.5**）：存创建者的 `user_id`。
    *
    * `null` = **本批之前创建的历史物品**，只有管理员能维护（店家调写接口回 `40302`）。
    * 它只决定**谁能改**（编辑 / 启停：`isAdmin || creatorId === 当前用户 userId`），
@@ -1426,18 +1426,18 @@ export interface ItemView {
   /** 可容纳体积上限（仅背包有值，其余 `null`）。 */
   capacity: number | null
   /**
-   * 使用消耗品时恢复的生命值（契约 **§39.2 / §39.3**，批次 32 · D53）：
+   * 使用消耗品时恢复的生命值（契约 **§39.2 / §39.3**）：
    * `0` / `null` = 不治疗；`1~999`；**仅 `itemType = CONSUMABLE` 可 > 0**，其它类型必须 0 / 空。
    */
   healAmount: number | null
   /**
-   * 武器自身提供的伤害修正值（契约 **§44.2 / §44.4**，批次 37）：`0` / `null` = 无加成；
+   * 武器自身提供的伤害修正值（契约 **§44.2 / §44.4**）：`0` / `null` = 无加成；
    * `0~999`；**仅 `itemType = WEAPON` 可 > 0**，其它类型必须 0 / 空。
    * 只被 `WEAPON_DAMAGE` 行动读取（§44.3 第 6 步），不并入有效属性。
    */
   weaponDamage: number | null
   /**
-   * 手持方式（契约 **§49.2**，批次 43）：字典 `HAND_HOLD_MODE` 的 `ONE_HAND`（单手）/ `TWO_HAND`（双手）。
+   * 手持方式（契约 **§49.2**）：字典 `HAND_HOLD_MODE` 的 `ONE_HAND`（单手）/ `TWO_HAND`（双手）。
    *
    * 视图口径：**武器恒为 `ONE_HAND` / `TWO_HAND`**（落库 NULL 也归一成 `ONE_HAND`），
    * **非武器恒 `null`**（「不适用」不是「单手」）。双手武器占左右两个手部槽：
@@ -1445,16 +1445,16 @@ export interface ItemView {
    */
   handHoldMode: 'ONE_HAND' | 'TWO_HAND' | null
   /**
-   * **武器攻击距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1。
+   * **武器攻击距离**（格；契约 **§59.1 / §59.2**）：`1~99`；空 / `null` = 1。
    *
    * **仅武器可填**，非武器必须为空（否则后端 `40000`）。判定口径「**切比雪夫距离** ≤ attackRange」
-   * （批次 56 / §60.1 把距离算法从曼哈顿换成切比雪夫）；空手（未装备武器）= 1。
+   * （§60.1 把距离算法从曼哈顿换成切比雪夫）；空手（未装备武器）= 1。
    * 超距后端回 `40949`（语义已改为「目标超出距离」）。
    */
   attackRange: number | null
   /**
-   * **物品使用距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1。
-   * 判定口径「**切比雪夫距离** ≤ useRange」（批次 56 / §60.1）；目标是自己时距离按 0 算、恒合法。
+   * **物品使用距离**（格；契约 **§59.1 / §59.2**）：`1~99`；空 / `null` = 1。
+   * 判定口径「**切比雪夫距离** ≤ useRange」（§60.1）；目标是自己时距离按 0 算、恒合法。
    */
   useRange: number | null
   /**
@@ -1474,7 +1474,7 @@ export interface ItemView {
    */
   iconIsDefault: boolean
   /**
-   * 必然先手（契约 **§52.2 / §52.3**，批次 47）：`1` = 声明必然先手、`0`（缺省）= 不声明。
+   * 必然先手（契约 **§52.2 / §52.3**）：`1` = 声明必然先手、`0`（缺省）= 不声明。
    * 先手结算第 1 步读它（角色**已装备**该物品 + 定义启用才算：`HELD` + 槽位非空）。
    */
   firstStrike?: number | boolean | null
@@ -1503,7 +1503,7 @@ export interface ItemView {
  * 两条前端必须自己先拦的规则（后端同样会拦，`40000`）：
  * 1. `armorPart` **仅**防具必填、其它类型必须为空；
  * 2. `capacity` **仅**背包必填、其它类型必须为空。
- * 批次 32 起多一条（§39.2）：
+ * 此后起多一条（§39.2）：
  * 3. `healAmount` **仅**消耗品可 > 0（1~999）；其它类型必须 0 / 空。
  * 所以这里对两个「不适用」字段用 `null` 显式提交（不是省略）——省略在"只改非空项"的语义下
  * 会留下旧值，而契约要求这两个字段**随类型变化清空**。
@@ -1514,26 +1514,26 @@ export interface ItemUpsertRequest {
   armorPart?: string | null
   volume: number
   capacity?: number | null
-  /** 治疗量（契约 §39.2，批次 32）：仅 `itemType = CONSUMABLE` 可 > 0（1~999）；其它类型提交 0。 */
+  /** 治疗量（契约 §39.2）：仅 `itemType = CONSUMABLE` 可 > 0（1~999）；其它类型提交 0。 */
   healAmount?: number | null
   /**
-   * 武器伤害修正值（契约 §44.4，批次 37）：仅 `itemType = WEAPON` 可 > 0（0~999）；
+   * 武器伤害修正值（契约 §44.4）：仅 `itemType = WEAPON` 可 > 0（0~999）；
    * 其它类型提交 0。缺省归一化为 0。
    */
   weaponDamage?: number | null
   /**
-   * 手持方式（契约 §49.2，批次 43）：字典 `HAND_HOLD_MODE` 的 `ONE_HAND` / `TWO_HAND`。
+   * 手持方式（契约 §49.2）：字典 `HAND_HOLD_MODE` 的 `ONE_HAND` / `TWO_HAND`。
    * **仅 `itemType = WEAPON` 可填**；缺省 / 空归一成 `ONE_HAND`，非武器必须提交 `null`
    * （否则后端 `40000`）。PUT 是整体替换，非武器要显式 `null` 才不会留下旧值。
    */
   handHoldMode?: 'ONE_HAND' | 'TWO_HAND' | null
   /**
-   * **武器攻击距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1（后端口径）。
+   * **武器攻击距离**（格；契约 **§59.1 / §59.2**）：`1~99`；空 / `null` = 1（后端口径）。
    * **仅武器可填**，非武器必须提交 `null`（否则后端 `40000`）；`PUT` 整体替换，非武器要显式 `null`。
    */
   attackRange?: number | null
   /**
-   * **物品使用距离**（格；契约 **§59.1 / §59.2**，批次 55）：`1~99`；空 / `null` = 1（后端口径）。
+   * **物品使用距离**（格；契约 **§59.1 / §59.2**）：`1~99`；空 / `null` = 1（后端口径）。
    * `PUT` 整体替换——不传会退回「空 = 1」，所以前端始终显式提交（空就提交 `null`）。
    */
   useRange?: number | null
@@ -1549,7 +1549,7 @@ export interface ItemUpsertRequest {
    */
   iconUrl?: string | null
   /**
-   * 必然先手（契约 **§52.5**，批次 47）：可选、缺省 0，只收 0 / 1（其它值 → `40000`）；
+   * 必然先手（契约 **§52.5**）：可选、缺省 0，只收 0 / 1（其它值 → `40000`）；
    * 与物品类型无关（先手判定只看「已装备 + 定义启用 + 值 = 1」）。前端始终显式提交 0 / 1。
    */
   firstStrike?: number
@@ -1558,7 +1558,7 @@ export interface ItemUpsertRequest {
   stackable?: number
   effects?: ItemEffectView[]
   /**
-   * 是否货币（契约 §32.2，批次 25）：`1` = 货币物品，缺省按 `0`；与 `itemType` 构成
+   * 是否货币（契约 §32.2）：`1` = 货币物品，缺省按 `0`；与 `itemType` 构成
    * **双条件**（校验 47：`isCurrency = 1 ⟺ itemType = CURRENCY`），是货币时体积必须 0、可堆叠、
    * 无部位 / 容量。
    *
@@ -1612,7 +1612,7 @@ export interface CharacterItemsView {
   items: CharacterItemView[]
 }
 
-// ---------- 角色卡天赋 / 技能（契约 §37.3，批次 30 · D44-b）----------
+// ---------- 角色卡天赋 / 技能（契约 §37.3，-b）----------
 
 /**
  * 角色卡上的一条**天赋**（`CharacterTalentView`，契约 §37.3）。
@@ -1620,7 +1620,7 @@ export interface CharacterItemsView {
  * - `status` 取字典 **`TALENT_HOLD_STATUS`**：`EFFECTIVE` 生效 / `INVALID` 失效（天赋不可拆装）；
  * - `sourceType` 取字典 **`ABILITY_SOURCE`**：`RACE` 种族自带 / `PROFESSION` 职业自带 / `MANUAL` 手动授予；
  *   `sourceId` 在 RACE 时是 `raceId`、PROFESSION 时是 `professionId`、MANUAL 为 `null`；
- * - `effects` 与批次 29 的定义同形（`T_ATTR_VALUE`，本批只存不算）。
+ * - `effects` 与定义同形（`T_ATTR_VALUE`，本批只存不算）。
  */
 export interface CharacterTalentView {
   characterTalentId: string
@@ -1642,7 +1642,7 @@ export interface CharacterTalentView {
  * 角色卡上的一条**技能**（`CharacterSkillView`，契约 §37.3）。
  *
  * - `status` 取字典 **`SKILL_HOLD_STATUS`**：`EQUIPPED` 已装配 / `UNEQUIPPED` 已拆下（技能可拆装）；
- * - 消耗两字段与批次 29 的技能定义同口径（`costPointType` 为空 = 不消耗点数，`costAmount` 0）。
+ * - 消耗两字段与技能定义同口径（`costPointType` 为空 = 不消耗点数，`costAmount` 0）。
  */
 export interface CharacterSkillView {
   characterSkillId: string
@@ -1655,7 +1655,7 @@ export interface CharacterSkillView {
   costPointType: string | null
   costAmount: number | null
   /**
-   * 技能定义上的**增益持续回合**（契约 §39.3，批次 32 · D53）：`0` / `null` = 不产生增益；
+   * 技能定义上的**增益持续回合**（契约 §39.3）：`0` / `null` = 不产生增益；
    * 面板据此显示「增益 N 回合」，战斗页「施放技能」也据此提示。
    */
   buffDurationRounds: number | null
@@ -1681,7 +1681,7 @@ export interface CharacterAbilitiesView {
   skills: CharacterSkillView[]
 }
 
-// ---------- 仓库（契约 §31.4，批次 24 · D34）----------
+// ---------- 仓库（契约 §31.4）----------
 
 /**
  * 玩家仓库里的一行（`T_WAREHOUSE_ITEM` + 物品定义的展示字段；`GET /api/warehouse` 的 `items[]`）。
@@ -1732,7 +1732,7 @@ export interface WarehouseSummaryView {
   usedVolume: number
 }
 
-// ---------- 货币与交易（契约 §32，批次 25 · D41）----------
+// ---------- 货币与交易（契约 §32）----------
 
 /**
  * 商店里一件物品在**某一种货币**下的本组最低价（`GET /api/shop/prices` 的行内 `prices[]`）。
@@ -1855,7 +1855,7 @@ export interface DictGroupView {
 }
 
 /**
- * 新建码值请求体（契约 **§35.2**：`POST /api/dicts/{dictType}`，批次 28 · D30）。
+ * 新建码值请求体（契约 **§35.2**：`POST /api/dicts/{dictType}`）。
  *
  * - `itemCode` 必须匹配 `^[A-Z][A-Z0-9_]{0,63}$`（否则 `40000`）；同类型下重复 → `40932`（**停用项也占名**）；
  * - `sortNo` 缺省 0（`0..9999`）；`colorValue` 缺省 `null`（`#RRGGBB`）；
@@ -1880,7 +1880,7 @@ export interface DictItemUpdateRequest {
   colorValue?: string | null
 }
 
-// ---------- 战役角色卡（契约 §18，批次 11 前端首次消费）----------
+// ---------- 战役角色卡（契约 §18，前端首次消费）----------
 
 /**
  * 战役角色卡的一行（**§18.2 冻结的 11 个字段**，三个读口子与两个写口子共用这一个形状）。
@@ -1899,13 +1899,13 @@ export interface CampaignCharacterView {
   ownerNickname: string | null
   /** 字典 `CAMPAIGN_CHARACTER_STATUS` 的码值：`ACTIVE`（在用）/ `INACTIVE`（已停用）。**文案走字典**。 */
   status: string
-  /** 字典 `CAMPAIGN_COMBAT_STATUS`：`FIGHTABLE` / `UNFIGHTABLE`（批次 8 起由战斗写）。 */
+  /** 字典 `CAMPAIGN_COMBAT_STATUS`：`FIGHTABLE` / `UNFIGHTABLE`（此后起由战斗写）。 */
   combatStatus: string | null
   createdAt: string | null
   updatedAt: string | null
 }
 
-// ---------- 战斗（契约 §16，批次 11 前端首次消费）----------
+// ---------- 战斗（契约 §16，前端首次消费）----------
 
 /**
  * 一场战斗（§16.2）。
@@ -1924,7 +1924,7 @@ export interface BattleView {
   startedAt: string | null
   endedAt: string | null
   /**
-   * 结果（契约 **§38.3**，批次 31）：字典 `BATTLE_RESULT` 的码值
+   * 结果（契约 **§38.3**）：字典 `BATTLE_RESULT` 的码值
    * （`NPC_WIN` / `PLAYER_WIN` / `DRAW` / `ABORTED`）；**进行中为 `null`**。
    */
   result: string | null
@@ -1933,7 +1933,7 @@ export interface BattleView {
 }
 
 /**
- * 参战者（§16.2 + 批次 31 · §38.3）：`characterName` 与 `combatStatus` 由后端派生；
+ * 参战者（§16.2 + §38.3）：`characterName` 与 `combatStatus` 由后端派生；
  * `initiativeOrder` 结算先手前为 `null`。
  */
 export interface BattleParticipantView {
@@ -1956,11 +1956,11 @@ export interface BattleParticipantView {
 }
 
 /**
- * 一条战斗增益（契约 **§38.3** `BattleBuffView`，批次 31）。
+ * 一条战斗增益（契约 **§38.3** `BattleBuffView`）。
  *
  * 口径（§38.4）：`remainingRounds > 0` 才参与「有效属性」计算；`= 0` 的行**不生效、行保留**
  * （不物理删除）。`attrCode` 取字典 `CHAR_ATTR`（只作用于五项属性，不是生命 / 精神 / 体力点数）。
- * 批次 47（契约 §52.3 第 4 路 / §52.5）：多一个 `firstStrike`——本场 `remainingRounds > 0` 且
+ * （契约 §52.3 第 4 路 / §52.5）：多一个 `firstStrike`——本场 `remainingRounds > 0` 且
  * `firstStrike = 1` 的增益行，会让该参战者在**先手重算**时进入「必然先手」组。
  */
 export interface BattleBuffView {
@@ -1984,7 +1984,7 @@ export interface BattleBuffView {
   createdAt: string | null
 }
 
-/** 给一场战斗里的在战参战者施加一条增益的请求体（契约 §38.3 的 body；批次 47 加 `firstStrike`）。 */
+/** 给一场战斗里的在战参战者施加一条增益的请求体（契约 §38.3 的 body；加 `firstStrike`）。 */
 export interface BattleBuffApplyRequest {
   targetCampaignCharacterId: string
   attrCode: string
@@ -1992,11 +1992,11 @@ export interface BattleBuffApplyRequest {
   sourceType: string
   sourceId: string
   remainingRounds: number
-  /** 必然先手（契约 **§52.5**，批次 47）：可选、缺省 0，只收 0 / 1；前端始终显式提交。 */
+  /** 必然先手（契约 **§52.5**）：可选、缺省 0，只收 0 / 1；前端始终显式提交。 */
   firstStrike?: number
 }
 
-/** 一条经验结算结果（契约 §38.3 `ExpAwardView`，批次 31；批次 38 加升级结果，§45.3）。 */
+/** 一条经验结算结果（契约 §38.3 `ExpAwardView`；加升级结果，§45.3）。 */
 export interface ExpAwardView {
   campaignCharacterId: string
   characterId: string
@@ -2005,13 +2005,13 @@ export interface ExpAwardView {
   expAwarded: number
   /** 结算后的角色经验（`T_CHARACTER.exp`）。 */
   expNow: number
-  /** 本次到账后的角色等级（批次 38）。 */
+  /** 本次到账后的角色等级。 */
   levelAfter: number
-  /** 本次升了几级（0 = 没升；批次 38）。 */
+  /** 本次升了几级（0 = 没升）。 */
   levelsGained: number
-  /** 本次到账后的职业等级；**无职业 → `null`**（批次 38）。 */
+  /** 本次到账后的职业等级；**无职业 → `null`**。 */
   professionLevelAfter: number | null
-  /** 职业轨升了几级；**无职业 → `null`**（批次 38）。 */
+  /** 职业轨升了几级；**无职业 → `null`**。 */
   professionLevelsGained: number | null
 }
 
@@ -2026,22 +2026,22 @@ export interface BattleFinishView extends BattleView {
   expAwards: ExpAwardView[]
 }
 
-/** 手动经验补发（只加）的响应（契约 §38.3 `ExpAdjustView`，批次 31；批次 38 加升级结果，§45.3 / §45.6）。 */
+/** 手动经验补发（只加）的响应（契约 §38.3 `ExpAdjustView`；加升级结果，§45.3 / §45.6）。 */
 export interface ExpAdjustView {
   campaignCharacterId: string
   characterId: string
   characterName: string | null
-  /** 本次补发量（**正整数**；批次 38 起 `amount ≤ 0` → `40000`，恒等于请求的 `amount`）。 */
+  /** 本次补发量（**正整数**；此后起 `amount ≤ 0` → `40000`，恒等于请求的 `amount`）。 */
   expAwarded: number
-  /** 补发后的角色经验（`expBefore + amount`，批次 38 起不再夹取）。 */
+  /** 补发后的角色经验（`expBefore + amount`，此后起不再夹取）。 */
   expNow: number
-  /** 本次到账后的角色等级（批次 38）。 */
+  /** 本次到账后的角色等级。 */
   levelAfter: number
-  /** 本次升了几级（0 = 没升；批次 38）。 */
+  /** 本次升了几级（0 = 没升）。 */
   levelsGained: number
-  /** 本次到账后的职业等级；**无职业 → `null`**（批次 38）。 */
+  /** 本次到账后的职业等级；**无职业 → `null`**。 */
   professionLevelAfter: number | null
-  /** 职业轨升了几级；**无职业 → `null`**（批次 38）。 */
+  /** 职业轨升了几级；**无职业 → `null`**。 */
   professionLevelsGained: number | null
 }
 
@@ -2056,9 +2056,9 @@ export interface BattleActionView {
   battleId: string
   roundNo: number | null
   /**
-   * 字典 `BATTLE_ACTION_TYPE`：`MOVE` / `SKILL_DAMAGE` / `ITEM_USE`（批次 32 新增）/
-   * `SKILL_CAST`（批次 32 新增）/ `WEAPON_DAMAGE`（批次 37 新增，契约 §44）/
-   * `SAY`（批次 49 新增，契约 §54.6：对话，内容在 `sayText`）。
+   * 字典 `BATTLE_ACTION_TYPE`：`MOVE` / `SKILL_DAMAGE` / `ITEM_USE`（新增）/
+   * `SKILL_CAST`（新增）/ `WEAPON_DAMAGE`（新增，契约 §44）/
+   * `SAY`（新增，契约 §54.6：对话，内容在 `sayText`）。
    */
   actionType: string
   actorParticipantId: string | null
@@ -2070,8 +2070,8 @@ export interface BattleActionView {
   staminaCost: number | null
   skillId: string | null
   /**
-   * `ITEM_USE` 使用的物品定义 ID（契约 **§39.3**，批次 32 · D53）；
-   * `WEAPON_DAMAGE` 使用的武器定义 ID（契约 **§44.3**，批次 37；空手为 `null`）；**其它行动一律 `null`**。
+   * `ITEM_USE` 使用的物品定义 ID（契约 **§39.3**）；
+   * `WEAPON_DAMAGE` 使用的武器定义 ID（契约 **§44.3**；空手为 `null`）；**其它行动一律 `null`**。
    * 对应的物品名由界面用物品定义列表映射（本视图不带名称）。
    */
   itemId: string | null
@@ -2082,7 +2082,7 @@ export interface BattleActionView {
   healthBefore: number | null
   healthAfter: number | null
   /**
-   * **对话内容**（契约 **§54.6**，批次 49）：只有 `SAY` 行动有值（trim 后 1~500 字）；
+   * **对话内容**（契约 **§54.6**）：只有 `SAY` 行动有值（trim 后 1~500 字）；
    * 其它行动一律 `null`（不要当空串显示）。
    */
   sayText: string | null
@@ -2090,7 +2090,7 @@ export interface BattleActionView {
 }
 
 /**
- * **战役层行动记录**（契约 **§57.4**，批次 52）：`T_CAMPAIGN_ACTION` 是唯一写入口，
+ * **战役层行动记录**（契约 **§57.4**）：`T_CAMPAIGN_ACTION` 是唯一写入口，
  * 无论有没有进行中的战斗都记录到战役层。字段形状与 `BattleActionView` 同构，
  * 差别在 `battleId` 可空（无战斗动作不填）与 `roundNo` 是战役层回合号。
  */
@@ -2123,10 +2123,10 @@ export interface CampaignActionView {
   createdAt: string | null
 }
 
-// ---------- 战役级「结算行动顺序」（批次 66 / 契约 §2.1 / `docs/接口契约.md` §65）----------
+// ---------- 战役级「结算行动顺序」（契约 §2.1 / `docs/接口契约.md` §65）----------
 
 /**
- * **一条行动顺序**（批次 66 `InitiativeEntry`，契约 §1.3）。
+ * **一条行动顺序**（`InitiativeEntry`，契约 §1.3）。
  *
  * `turnOrder` = `1` 最小、先行动（服务端写回 `T_CAMPAIGN_CHARACTER.turn_order`）。
  * 排序由服务端按「必然先手 → 敏捷 → 力量 → 体质 → 魅力 → 精神 → created_at / id」排好，
@@ -2140,7 +2140,7 @@ export interface InitiativeEntry {
 }
 
 /**
- * **主持人结算战役级行动顺序**的响应（批次 66 / 契约 §1.3 / §2.1，端点
+ * **主持人结算战役级行动顺序**的响应（契约 §1.3 / §2.1，端点
  * `POST /api/campaigns/{campaignId}/initiative`）。
  *
  * 可重复调用：每次**重算并覆盖**全场 `turn_order`（与战斗「结算先手」同一契约推定）。
@@ -2155,11 +2155,11 @@ export interface CampaignInitiativeView {
 }
 
 /**
- * **战斗外使用消耗品**的响应（契约 **§39.3** `ItemUseView`，批次 32 · D53；
- * 批次 34 / §41.3 起**战役内端点可对任意本战役在用卡使用**）。
+ * **战斗外使用消耗品**的响应（契约 **§39.3** `ItemUseView`；
+ * §41.3 起**战役内端点可对任意本战役在用卡使用**）。
  *
  * - character-scoped 端点（`POST /api/characters/{id}/items/{ciId}/use`）：目标恒为**使用者本人**；
- * - campaign-scoped 端点（批次 34，`POST /api/campaigns/{cid}/characters/{casterCcId}/items/{ciId}/use`）：
+ * - campaign-scoped 端点（`POST /api/campaigns/{cid}/characters/{casterCcId}/items/{ciId}/use`）：
  *   消耗仍从**施放者卡**扣，治疗作用于 body 里的 `targetCampaignCharacterId`。
  *
  * `quantityLeft` 是消耗 1 件后的剩余数量（不可堆叠物品会改为 `REMOVED`，此时也是 0）。
@@ -2181,11 +2181,11 @@ export interface ItemUseView {
 }
 
 /**
- * 一条**角色状态**（契约 **§41.3** `CharacterStateView`，批次 34 · D56）。
+ * 一条**角色状态**（契约 **§41.3** `CharacterStateView`）。
  *
  * 口径正本：契约 §41.4 / 业务规则 §17——战斗外主动技能施放成功后，对**目标角色卡**按技能每条
  * 效果行生成一条 `T_CHARACTER_STATE`；状态挂在**角色卡**上（跨战役生效），
- * `remaining_rounds` 只随**战役回合**推进递减（有没有战斗一个样，批次 52 / 契约 §57 起；
+ * `remaining_rounds` 只随**战役回合**推进递减（有没有战斗一个样，契约 §57 起；
  * 没有战役回合推进时不掉层），到 0 → `EXPIRED`（行保留）。
  *
  * 生效条件：`status = ACTIVE` 且 `remainingRounds > 0`（并入有效属性与战斗计算）；
@@ -2213,11 +2213,11 @@ export interface CharacterStateView {
 }
 
 /**
- * **战斗外施放技能**的响应（契约 **§39.3** `SkillCastView`，批次 32 · D53；
- * 批次 34 / §41.3 **行为变更**：不再「只扣点、无效果」）。
+ * **战斗外施放技能**的响应（契约 **§39.3** `SkillCastView`；
+ * §41.3 **行为变更**：不再「只扣点、无效果」）。
  *
  * - character-scoped 端点（`POST /api/characters/{id}/skills/{csId}/cast`）：扣点后为**该角色**生成角色状态；
- * - campaign-scoped 端点（批次 34，`POST /api/campaigns/{cid}/characters/{casterCcId}/skills/{csId}/cast`）：
+ * - campaign-scoped 端点（`POST /api/campaigns/{cid}/characters/{casterCcId}/skills/{csId}/cast`）：
  *   按施放者卡扣点，按技能效果给 **body 里的目标卡**生成角色状态。
  *
  * `states` = 本次生成的角色状态（数据来源，不是给前端重算用的）。
@@ -2236,16 +2236,16 @@ export interface SkillCastView {
   states: CharacterStateView[]
 }
 
-// ---------- 角色卡有效属性（契约 §40.3，批次 33 · D54；批次 34 §41.3 加 STATE）----------
+// ---------- 角色卡有效属性（契约 §40.3；§41.3 加 STATE）----------
 
 /**
- * 一条**有效属性来源**（契约 **§40.3** `EffectiveAttrModifierView`，批次 33 · D54；批次 34 扩 `STATE`）。
+ * 一条**有效属性来源**（契约 **§40.3** `EffectiveAttrModifierView`；§41.3 扩 `STATE`）。
  *
  * 口径正本：契约 §40.4 / §41.4、业务规则 §16 / §17——角色卡有效属性 = 基础五项
  * ＋ 天赋（`EFFECTIVE` 行）＋ 已装配的**被动**技能 ＋ 已装备物品 ＋ **生效中的角色状态**
  * （`status = ACTIVE` 且 `remainingRounds > 0`）；各来源**累加、不受属性上限约束**。
  *
- * - `sourceType`：`TALENT` / `SKILL` / `ITEM` / **`STATE`**（批次 34；后端的 `T_ATTR_VALUE.owner_type`
+ * - `sourceType`：`TALENT` / `SKILL` / `ITEM` / **`STATE`**（；后端的 `T_ATTR_VALUE.owner_type`
  *   与角色状态来源；注意字典里**没有**这个联合枚举类型，界面中文标注见
  *   `components/character/CharacterEffectiveAttrs.vue` 的本地映射）；
  * - `sourceId` / `sourceName` = 天赋 / 技能 / 物品 / 状态来源（技能）的定义 ID 与名称；
@@ -2269,7 +2269,7 @@ export interface EffectiveAttrModifierView {
 }
 
 /**
- * 角色卡**有效属性**（契约 **§40.3** `EffectiveAttrsView`，批次 33 · D54）。
+ * 角色卡**有效属性**（契约 **§40.3** `EffectiveAttrsView`）。
  *
  * - `base` 取自 `T_CHARACTER` 五项（历史空值按 0 读）；
  * - `effective` = `base` + 全部 `modifiers` 求和；**不做上限裁剪、不含本场战斗增益**
@@ -2298,7 +2298,7 @@ export interface EffectiveAttrsView {
   }
 }
 
-// ---------- AI 托管与人工审核（契约 §46，批次 39 · D28）----------
+// ---------- AI 托管与人工审核（契约 §46）----------
 //
 // 形状逐字对齐后端 `com.flyfish.prd.ai.AiDtos` 的 record；口径正本见
 // [`docs/AI中心协议.md`](../../../docs/AI中心协议.md) 与 [`docs/业务规则契约.md`](../../../docs/业务规则契约.md) §18。
@@ -2335,7 +2335,7 @@ export interface AiAutoPauseView {
  *
  * `aiEnabled` 是**战役开关**；`aiCenterEnabled` 是**后端配置项**（`app.ai-center`）是否就绪——
  * 后者为 `false` 时发起决策一律 `40941`，与战役开关无关。
- * 批次 45（契约 §51.5）加 `autoRotationEnabled` / `autoRotationIntervalSeconds` 两字段（表只加 2 列），
+ * （契约 §51.5）加 `autoRotationEnabled` / `autoRotationIntervalSeconds` 两字段（表只加 2 列），
  * `GET` 额外返回 `lastAutoPause`（系统自动暂停的原因，前端展示用）。
  */
 export interface AiConfigView {
@@ -2354,7 +2354,7 @@ export interface AiConfigView {
 /**
  * 保存托管配置的请求体（**整体替换**）：规则唯一键 `(scopeType, scopeValue)`。
  *
- * 批次 45 起带上自动轮转两字段（契约 §51.5）；缺省 = `false` / `3`，所以**老调用方**
+ * 此后起带上自动轮转两字段（契约 §51.5）；缺省 = `false` / `3`，所以**老调用方**
  * 不传也合法，但会把轮转**关掉**（整体替换的语义）。
  */
 export interface AiConfigSaveRequest {
@@ -2447,14 +2447,14 @@ export interface AiOverrideRequest {
   reason: string
 }
 
-// ---------- 职业经验曲线（契约 §50，批次 44）----------
+// ---------- 职业经验曲线（契约 §50）----------
 //
-// `T_PROFESSION_LEVEL_EXP` 早在批次 8 就接进了职业轨升级（`CharacterProgressService#curveOf`
-// **只读启用行**），但一直没有维护入口；批次 44 补上管理员端点与「基础数据维护」页第 4 个页签。
+// `T_PROFESSION_LEVEL_EXP` 早已接进职业轨升级（`CharacterProgressService#curveOf`
+// **只读启用行**），但一直没有维护入口；补上管理员端点与「基础数据维护」页第 4 个页签。
 // **表结构零改动**，曲线的唯一消费者仍是升级逻辑（§50.1 口径 4）。
 
 /**
- * 一条职业经验曲线行（契约 **§50.2** 的视图字段，批次 44）。
+ * 一条职业经验曲线行（契约 **§50.2** 的视图字段）。
  *
  * 语义：**升到该职业等级所需的经验**。读取方只累加 `status = ENABLED` 的行、按
  * `professionLevel` 升序；**停用一行 = 该级门槛消失**，升级判定按剩余启用行继续（§50.1 口径 4）。
@@ -2582,7 +2582,7 @@ export interface BuyAbilityResponse {
   amount: number
 }
 
-// ---------- 增减益（契约 §70，批次 71 · D74）----------
+// ---------- 增减益（契约 §70）----------
 //
 // 三层结构（`docs/业务规则契约.md` **§28 R1**），字段名**逐字照抄**接口契约 §70.3 / §70.6 / §70.7：
 // 1. **定义层** `T_BUFF` + `T_BUFF_EFFECT` → {@link BuffView} / {@link SaveBuffRequest}；

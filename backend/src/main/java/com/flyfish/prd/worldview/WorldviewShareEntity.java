@@ -8,10 +8,10 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 世界观授权。对应 {@code T_WORLDVIEW_SHARE}（批次 35 / D31，契约 §42.2）——
+ * 世界观授权。对应 {@code T_WORLDVIEW_SHARE}（D31，契约 §42.2）——
  * 创建者把世界观**逐个授权给同组店家**，被授权者才能在自己剧本里挂载（§42.4.5）。
  *
- * 唯一约束 `(worldview_id, to_user_id)` 带来与剧本分享同样的后果：撤回之后再授权给同一个人，
+ * 唯一约束 `(worldview_id,to_user_id)` 带来与剧本分享同样的后果：撤回之后再授权给同一个人，
  * 不能插新行，只能把已有那行置回 {@link WorldviewStatuses#SHARE_ACTIVE}。所以授权是 upsert。
  *
  * **有效授权的判定在读取时做**：`status = ACTIVE` 且 `from_user_id` = 世界观**当前** `creator_id`

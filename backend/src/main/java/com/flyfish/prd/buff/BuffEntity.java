@@ -8,9 +8,9 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 增减益定义。对应 {@code T_BUFF}（批次 71 / D74，契约 §70.2 / 业务规则契约 §28 R1）。
+ * 增减益定义。对应 {@code T_BUFF}（D74，契约 §70.2 / 业务规则契约 §28 R1）。
  *
- * 真源是 {@code tools/schema/designs/t-buff.json}，这里只映射，不靠 JPA 反改表（{@code ddl-auto: none}）。
+ * 真源是 {@code tools/schema/designs/t-buff.json}，这里只映射，不靠 JPA 反改表（{@code ddl-auto:none}）。
  *
  * ## 这张表是「定义层」，效果行在 {@code T_BUFF_EFFECT}
  *

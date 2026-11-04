@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 「取货到卡」端点（契约 §31.4 第 5 行，批次 24 D34）：**1 个端点**。
+ * 「取货到卡」端点（契约 §31.4 第 5 行D34）：**1 个端点**。
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

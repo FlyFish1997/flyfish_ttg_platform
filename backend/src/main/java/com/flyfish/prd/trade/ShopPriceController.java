@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 价格表接口（批次 25 / D41，契约 §32.4 的前 3 行）。前缀 **`/api/shop`**：
+ * 价格表接口（D41，契约 §32.4 的前 3 行）。前缀 **`/api/shop`**：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

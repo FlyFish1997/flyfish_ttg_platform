@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * NPC 角色卡接口（契约 §5，批次 1）。7 个端点：
+ * NPC 角色卡接口（契约 §5）。7 个端点：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
@@ -36,9 +36,9 @@ import java.util.List;
  * 那里是玩家自己的卡、**不收紧**。所以"NPC 这条线"整体是店家专属的。
  *
  * 卡主（`user_id`）与类别（`character_kind`）由服务端填，请求体里没有这两项；
- * **数值 17 项进响应但不进改卡请求**（批次 17，契约 §25.4 / §25.9）：
+ * **数值 17 项进响应但不进改卡请求**（契约 §25.4 / §25.9）：
  * 建卡时可以带等级 + 五属性，改卡接口一个字都不收。
- * **响应一律经 {@link CharacterService#viewOf} 装配**——批次 38 起多了 3 个派生字段
+ * **响应一律经 {@link CharacterService#viewOf} 装配**——（契约 §45）起多了 3 个派生字段
  * （`attrCap` / `expToNextLevel` / `professionExpToNextLevel`，契约 §45.3），
  * 其中职业轨那项要读职业曲线表，不能在这里自己拼。
  */

@@ -5,11 +5,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * AI 托管接口的请求 / 响应形状（批次 39 / D28，契约 §46.4）。
+ * AI 托管接口的请求 / 响应形状（D28，契约 §46.4）。
  *
  * 全部用 record：与项目其它模块保持一致（DTO 不带行为）。
  *
- * # 批次 45（D71，契约 §51.5）在这份形状上的增量
+ * # （D71，契约 §51.5）在这份形状上的增量
  *
  * - `SaveConfigRequest` / `ConfigView` 加 `autoRotationEnabled` / `autoRotationIntervalSeconds`
  *   （`PUT` 仍是**整体替换**：缺省 `false` / `3`）；

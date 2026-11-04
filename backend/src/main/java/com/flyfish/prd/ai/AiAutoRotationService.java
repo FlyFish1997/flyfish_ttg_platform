@@ -32,7 +32,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * **自动轮转的核心规则**（批次 45 / D71，契约 §51.2 / §51.3）。定时触发在
+ * **自动轮转的核心规则**（D71，契约 §51.2 / §51.3）。定时触发在
  * {@link AiAutoRotationScheduler}；本类只回答「这个战役这一 tick 该不该发起、以谁发起」，
  * 以及「AI 中心失败后怎么暂停」。
  *
@@ -96,7 +96,7 @@ public class AiAutoRotationService {
     private final OperationLogService operationLogService;
     /**
      * 只为一件事引 {@link JdbcTemplate}：查「本回合已有哪些参战者动过」（`T_CAMPAIGN_ACTION`
-     * 的 `actor_campaign_character_id`）。`battle` 包的仓库本批不在写范围（批次 45 只动 `ai` /
+     * 的 `actor_campaign_character_id`）。`battle` 包的仓库本批不在写范围（契约 §51 只动 `ai` /
      * `operationlog`），而在 ai 包里再写一份实体映射反而是第二个来源——这里只读、按
      * `battle_id + round_no` 取一列，与 {@code AiSnapshotBuilder} 用 JdbcTemplate 的理由相同。
      */

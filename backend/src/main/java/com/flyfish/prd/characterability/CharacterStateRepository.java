@@ -5,7 +5,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import java.util.List;
 
 /**
- * 角色状态行查询（批次 34 / D56，契约 §41.2）。
+ * 角色状态行查询（D56，契约 §41.2）。
  *
  * 写侧只有「战斗外施放技能生成状态」；读侧的有效属性走 `JdbcTemplate`（要 join 定义表取来源名，
  * 与 {@link EffectiveAttributeService} 的另外三路同一做法），所以这里只保留两条最常用的定位查询。

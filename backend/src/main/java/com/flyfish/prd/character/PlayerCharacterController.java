@@ -36,9 +36,9 @@ import java.util.List;
  * **玩家卡一律不可复制**。所以这里不是"先开着以后再说"，而是压根没有这个方法。
  *
  * 类别与卡主都由服务端填，请求体里没有这两项；建卡可带**可选数值 6 项**（等级 + 五属性），
- * 规则与 NPC 卡完全一致（批次 21 D35，契约 §28.2），响应数值 17 项**给了就填、没给仍 `null`**
+ * 规则与 NPC 卡完全一致（D35，契约 §28.2），响应数值 17 项**给了就填、没给仍 `null`**
  * （见 {@link CharacterDtos.NpcCharacterView}——那份视图两类卡共用）。改卡接口仍**不收**数值。
- * **响应一律经 {@link CharacterService#viewOf} 装配**（批次 38 的 3 个派生字段，契约 §45.3）。
+ * **响应一律经 {@link CharacterService#viewOf} 装配**（的 3 个派生字段，契约 §45.3）。
  */
 @RestController
 @RequestMapping("/api/characters")

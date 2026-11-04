@@ -14,7 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 战役桌面聚合读口（批次 49 / 契约 §54.4 第二行 / §54.5）。
+ * 战役桌面聚合读口（契约 §54.4 第二行 / §54.5）。
  *
  * # 为什么是一个聚合接口而不是让前端 join 五个接口
  *
@@ -35,10 +35,10 @@ import java.util.List;
  * 约束的是**同一口径**；这里是**不同口径**（契约明确分了两档），所以按 §54 的逐字要求实现，
  * 并在交付报告里点名这处差异。
  *
- * # 进度章节怎么定（批次 64 改写）
+ * # 进度章节怎么定（契约 §64 改写）
  *
- * 批次 49 的口径是「最新进度章节 = 已结束场次里 `session_no` 最大且写了 `progress_chapter_id` 的那一场」。
- * 批次 64（契约 §64.2）用户要求「主持人可以在不结束场次的条件下推进章节」，推导不出一个可写进度，
+ * 契约 §54 的口径是「最新进度章节 = 已结束场次里 `session_no` 最大且写了 `progress_chapter_id` 的那一场」。
+ * （契约 §64.2）用户要求「主持人可以在不结束场次的条件下推进章节」，推导不出一个可写进度，
  * 于是当前章节改由 **`T_CAMPAIGN.current_chapter_no`** 决定（开团 = 1，结束场次 / 推进章节端点
  * 都只把它往大里抬）。`progressChapterId/progressChapterName` 两个字段**保留**，但取值改成
  * 「`current_chapter_no` 那一章」——这样「推进章节」按钮一按，桌面立刻跟着变。
@@ -63,7 +63,7 @@ public class CampaignBoardService {
     private final BattleService battleService;
 
     /**
-     * 批次 57（契约 §61）：桌面状态页要展示每个角色的天赋 / 技能。**不在这里读行、摊定义**——
+     * （契约 §61）：桌面状态页要展示每个角色的天赋 / 技能。**不在这里读行、摊定义**——
      * 直接复用能力模块的读实现 `CharacterAbilityService#abilityRowsOf`，
      * 保证 board 的 `talents[]` / `skills[]` 与 abilities 端点同源同形状。
      *
@@ -89,7 +89,7 @@ public class CampaignBoardService {
     }
 
     /**
-     * 战役桌面（§54.5 + 批次 64 的章节切换）。
+     * 战役桌面（§54.5 + 契约 §64 的章节切换）。
      *
      * @param chapterNo 想看第几章；`null` = 默认展示**当前进度章节**（`current_chapter_no`）
      */
@@ -126,7 +126,7 @@ public class CampaignBoardService {
 
         return new CampaignBoardDtos.CampaignBoardView(
                 campaign.campaignId(), campaign.campaignName(), campaign.status(),
-                // 批次 52（契约 §57.6）：回合号与当前行动者从**战役层**读（战斗内 `battle.roundNo` 保留做兼容）
+                // （契约 §57.6）：回合号与当前行动者从**战役层**读（战斗内 `battle.roundNo` 保留做兼容）
                 campaign.roundNo(),
                 battleService.currentActorCampaignCharacterId(campaignId),
                 progress == null ? null : progress.chapterId(),
@@ -195,7 +195,7 @@ public class CampaignBoardService {
     /**
      * 「第几章 → 哪一章」：按战役所用剧本 + 章节序号查章节行；没有这一章 → `null`。
      *
-     * 查的是 `T_CHAPTER.scenario_id`（不是"最新已结束场次"）——批次 64 起当前章节是战役表上的
+     * 查的是 `T_CHAPTER.scenario_id`（不是"最新已结束场次"）——（契约 §64）起当前章节是战役表上的
      * 一个明确数值，桌面只负责把它翻译成章节行，不再自己推导进度（契约 §64.2）。
      */
     private ChapterRef chapterOf(String scenarioId, int chapterNo) {
@@ -310,14 +310,14 @@ public class CampaignBoardService {
     /**
      * 全部在场角色（§54.5）：本战役**在用**的战役角色卡 + 角色卡 + 在本战斗地图上的位置。
      *
-     * 位置按 `(character_id, map_id)` 一次查全再分组；`mapId == null`（这一章还没图）时
+     * 位置按 `(character_id,map_id)` 一次查全再分组；`mapId == null`（这一章还没图）时
      * 位置一律 `null`——没有图就没有"在图上"这回事。
      *
-     * 批次 56（契约 §60.1 第 3 条）：角色详情字段由**这一次查询**补齐（`T_CHARACTER` 的数值列
+     * （契约 §60.1 第 3 条）：角色详情字段由**这一次查询**补齐（`T_CHARACTER` 的数值列
      * + `T_PROFESSION.profession_name` + `T_USER.nickname`），不新增接口、也不在前端 join。
      * 体力两项走 {@link CharacterStaminaStore}（上限是推导值：等级 × 2 + 有效敏捷）。
      *
-     * 批次 57（契约 §61）：天赋 / 技能数组由 {@link CharacterAbilityService#abilityRowsOf} 补
+     * （契约 §61）：天赋 / 技能数组由 {@link CharacterAbilityService#abilityRowsOf} 补
      * （与 abilities 端点**同源**，含失效 / 未装配行）。这里是一个「角色数 × 4 次查询」的循环，
      * 没有新增批量读口：桌面在场角色数量很小（一个战役的参战卡），且既有能力模块只有单卡读实现；
      * 要批量化应改在能力模块里一次查全，那属于后续批次。
@@ -334,7 +334,7 @@ public class CampaignBoardService {
                         + " from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " left join public.t_profession p on p.profession_id = c.profession_id"
-                        // 批次 63（契约 §5）：默认立绘按「种族名 × 性别」挑图，所以种族名要在**这一次查询**里
+                        // （契约 §5）：默认立绘按「种族名 × 性别」挑图，所以种族名要在**这一次查询**里
                         // 带出来。刻意不逐行回调角色服务：那会变成「角色数 × 1」次额外查询（N+1）。
                         // 种族可能已停用，`left join` 不过滤状态——停用不改变"这张卡是什么种族"。
                         + " left join public.t_race r on r.race_id = c.race_id"
@@ -438,7 +438,7 @@ public class CampaignBoardService {
                         + " left join public.t_campaign_character cc"
                         + "   on cc.campaign_character_id = p.campaign_character_id"
                         + " left join public.t_character c on c.character_id = cc.character_id"
-                        // 批次 63（契约 §5）：立绘解析要种族名，仍然在**这一次查询**里带出来（不逐行回调）
+                        // （契约 §5）：立绘解析要种族名，仍然在**这一次查询**里带出来（不逐行回调）
                         + " left join public.t_race r on r.race_id = c.race_id"
                         + " where p.battle_id = ?"
                         + " order by case when p.initiative_order is null then 1 else 0 end,"
@@ -501,14 +501,14 @@ public class CampaignBoardService {
     private record CharacterRow(String campaignCharacterId, String characterId, String characterName,
                                 String characterKind, String ownerUserId, String combatStatus, String status,
                                 Integer turnOrder,
-                                // ---- 批次 56（契约 §60.1 第 3 条）：角色详情 ----
+                                // ---- （契约 §60.1 第 3 条）：角色详情 ----
                                 String ownerNickname, Integer level, String professionId,
                                 String professionName, Integer professionLevel,
                                 Integer exp, Integer professionExp,
                                 Integer healthPoint, Integer maxHealthPoint,
                                 Integer spiritPoint, Integer maxSpiritPoint,
                                 Integer professionPoint, Integer mindPoint,
-                                // ---- 批次 63（契约 §5）：立绘解析要用的三列 ----
+                                // ---- （契约 §5）：立绘解析要用的三列 ----
                                 // portrait_url 是**用户填的值**（不是生效值），gender / race_name 供
                                 // DefaultAssets 挑默认图；三者一起算出视图里的 portraitUrl。
                                 String portraitUrl, String gender, String raceName) {
@@ -517,7 +517,7 @@ public class CampaignBoardService {
     private record ParticipantRow(String participantId, String campaignCharacterId, String characterId,
                                   String characterName, String characterKind, String ownerUserId,
                                   String combatStatus, String participantStatus, Integer initiativeOrder,
-                                  // 批次 63（契约 §5）：参战者那一层同样要画立绘，三列同 CharacterRow
+                                  // （契约 §5）：参战者那一层同样要画立绘，三列同 CharacterRow
                                   String portraitUrl, String gender, String raceName) {
     }
 

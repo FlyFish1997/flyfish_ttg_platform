@@ -8,15 +8,15 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 剧本禁用清单的一行。对应 {@code T_SCENARIO_FORBIDDEN}（批次 70，契约 §69.2 / 业务规则 §27）。
+ * 剧本禁用清单的一行。对应 {@code T_SCENARIO_FORBIDDEN}（契约 §69.2 / 业务规则 §27）。
  *
  * 真源是 {@code tools/schema/designs/t-scenario-forbidden.json}，这里只映射，不靠 JPA 反改表
- * （{@code ddl-auto: none}）。
+ * （{@code ddl-auto:none}）。
  *
  * ## 一行 = 一种「某个剧本不许出现某个定义」
  *
  * - {@link #forbiddenType} 决定 {@link #targetId} 指向哪张定义表（字典 {@code FORBIDDEN_TYPE}）；
- * - 唯一键 `uq_t_scenario_forbidden (scenario_id, forbidden_type, target_id)` 保证同一剧本里
+ * - 唯一键 `uq_t_scenario_forbidden (scenario_id,forbidden_type,target_id)` 保证同一剧本里
  *   同一类同一件东西只出现一次——`PUT` 的整体替换是「先删后建」，所以这条约束是并发下的最终防线。
  *
  * ## 为什么没有 `creator_id`、也没有状态列

@@ -8,7 +8,7 @@ import BuyDialog from '../../components/trade/BuyDialog.vue'
 import type { ShopItemView, TradeView } from '../../api/types'
 
 /**
- * 玩家 · 商店（`docs/接口契约.md` **§32.4 / §32.5 / §32.8**，批次 25 · D41）。
+ * 玩家 · 商店（`docs/接口契约.md` **§32.4 / §32.5 / §32.8**）。
  *
  * 一页两件事：列出**本组可买**的物品与各货币**最低价**、点「购买」打开购买弹窗。
  *

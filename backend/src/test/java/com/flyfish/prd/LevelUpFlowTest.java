@@ -16,7 +16,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 38（D65 / D66，契约 §45）自动升级 + 上限重算 + 视图派生字段的端到端测试。
+ * （D65 / D66，契约 §45）自动升级 + 上限重算 + 视图派生字段的端到端测试。
  *
  * # 每个用例保护哪一条契约
  *
@@ -499,7 +499,7 @@ class LevelUpFlowTest extends AbstractApiTest {
     private String createNpcWithNumbers(String token, String name, String professionId) {
         Map<String, Object> request = body(
                 "characterName", name + "_" + suffix,
-                // 批次 63 起 raceId / gender 必填；夹具种族没有 T_RACE_ATTR 行 → 五项种族值按 0 读，
+                // 此前 raceId / gender 必填；夹具种族没有 T_RACE_ATTR 行 → 五项种族值按 0 读，
                 // 下面的属性合计正好 10 点，数值校验因此通过
                 "gender", "M", "raceId", fixtureRaceId(),
                 "professionId", professionId,

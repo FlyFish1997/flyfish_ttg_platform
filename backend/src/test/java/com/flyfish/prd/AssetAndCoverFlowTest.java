@@ -20,7 +20,7 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 63（契约 §1 资源模块 + §2 剧本封面 + §3 世界观封面）的端到端判据。
+ * （契约 §1 资源模块 + §2 剧本封面 + §3 世界观封面）的端到端判据。
  *
  * 这一批新增了一个**对外可观察的新面**：图片仓库。它同时带来三个方向的风险，本类每个方向至少一条判据：
  *
@@ -168,7 +168,7 @@ class AssetAndCoverFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 契约 §1.2 + 批次 22 起的「匿名可达面」口径：放行两张**图**不得连带放开业务接口。
+     * 契约 §1.2 + 此前的「匿名可达面」口径：放行两张**图**不得连带放开业务接口。
      *
      * 为什么这条与 {@link CorsAndProductionConfigTest} 里的匿名面判据不重复：那边钉的是
      * 「白名单那四条（健康检查 / 注册 / 登录 / 公开分组）还在」；本批新增的 `permitAll`
@@ -480,7 +480,7 @@ class AssetAndCoverFlowTest extends AbstractApiTest {
      * 契约 §2 / §3 都只加字段、**不动权限**：玩家依然拿不到剧本与世界观。
      *
      * 为什么这条必须单独存在：这一批动了 `ScenarioController` 的 DTO 与 `ScenarioView`，
-     * 而玩家在剧本与世界观两边都是 `40300`（批次 35 起整个世界观模块对玩家关闭）。
+     * 而玩家在剧本与世界观两边都是 `40300`（此前整个世界观模块对玩家关闭）。
      * 加字段时"顺手把 `@PreAuthorize` 调整一下"是最常见的附带损伤，代价是整条内容链对玩家可见
      * ——那是产品口径上明确说"不做"的东西（见 `ScenarioController` 类注释里的已知推论）。
      */

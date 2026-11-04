@@ -17,9 +17,9 @@ import ImageUploadField from '../../components/common/ImageUploadField.vue'
  * 转让只有「已发布」的内容能做（Q-51/Q-54），本页仍把按钮给出来、让后端拒绝后显示人话，
  * 避免前端把后端口径抄一遍后两边走偏。
  *
- * 批次 21（§28.5 / D39）：列表新增「剧本ID」列，显示完整 32 位 `scenarioId`（点击复制）。
+ * （§28.5 / D39）：列表新增「剧本ID」列，显示完整 32 位 `scenarioId`（点击复制）。
  *
- * 批次 35（契约 §42.3 / §42.6，D31）：新建表单加**可选「世界观」下拉**（`GET /api/worldviews/attachable`），
+ * （契约 §42.3 / §42.6，D31）：新建表单加**可选「世界观」下拉**（`GET /api/worldviews/attachable`），
  * 默认不挂；提交走 `POST /api/scenarios` 的可选 `worldviewId`。挂载失败（40306 未授权 / 40939 已停用）
  * **就地**提示在弹窗里，不关弹窗、不刷屏。
  */
@@ -34,7 +34,7 @@ const errorText = ref('')
 
 const createVisible = ref(false)
 /**
- * 新建表单（批次 63 · 契约 §2.2 追加 `coverUrl`）。
+ * 新建表单（· 契约 §2.2 追加 `coverUrl`）。
  *
  * `coverUrl` 是**自定义**封面（空串 = 用默认封面），与 `ScenarioView.coverUrl`（生效值）不同：
  * 后者永远是"能直接画"的地址，前者才是"用户填了什么"。两者混用会导致
@@ -59,7 +59,7 @@ const worldviewLoading = ref(false)
 
 const editVisible = ref(false)
 const editId = ref('')
-/** 编辑表单（批次 63）：同样只维护**自定义**封面（空串 = 用默认）。 */
+/** 编辑表单：同样只维护**自定义**封面（空串 = 用默认）。 */
 const editForm = reactive({ scenarioName: '', scenarioSummary: '', coverUrl: '' })
 /** 被编辑的那一行（回填时区分"本来就没自定义封面"与"用户刚点了使用默认图"）。 */
 const editRow = ref<ScenarioView | null>(null)
@@ -174,13 +174,13 @@ function openEdit(row: ScenarioView): void {
   editRow.value = row
   editForm.scenarioName = row.scenarioName
   editForm.scenarioSummary = row.scenarioSummary ?? ''
-  // 批次 63（§2.2）：回填**自定义**封面——`coverIsDefault` 为真说明没有自定义值
+  // （§2.2）：回填**自定义**封面——`coverIsDefault` 为真说明没有自定义值
   editForm.coverUrl = customCoverOf(row)
   editVisible.value = true
 }
 
 /**
- * 从视图取**自定义**封面（批次 63 / §2.2）：`coverIsDefault = true` → 空串。
+ * 从视图取**自定义**封面（§2.2）：`coverIsDefault = true` → 空串。
  *
  * 这是表单回填的唯一读法。生效值（`row.coverUrl`）不能直接塞回表单：
  * 那等于把服务端补的默认图当成用户填的值，保存一次就固化下来。
@@ -227,8 +227,8 @@ async function doCreate(): Promise<void> {
   acting.value = true
   createError.value = ''
   try {
-    // 批次 35（§42.3）：`worldviewId` 可选；`null` = 不挂。挂载规则与剧本侧同（40306 / 40939）。
-    // 批次 63（§2.2）：`coverUrl` 可选；空串 → 用默认封面（服务端读侧补地址）。
+    // （§42.3）：`worldviewId` 可选；`null` = 不挂。挂载规则与剧本侧同（40306 / 40939）。
+    // （§2.2）：`coverUrl` 可选；空串 → 用默认封面（服务端读侧补地址）。
     await scenarioApi.create(
       name,
       createForm.scenarioSummary.trim(),
@@ -265,7 +265,7 @@ async function doEdit(): Promise<void> {
   errorText.value = ''
   try {
     /**
-     * 批次 63（§2.2）：`coverUrl` 只在**真的改过**时才提交。
+     * （§2.2）：`coverUrl` 只在**真的改过**时才提交。
      *
      * - 没动过 → 不传这个字段（`undefined` = 不改，其它字段的行为一个字不变）；
      * - 用户点了「使用默认图」→ 传**空串**（清空自定义封面、回到默认图）；
@@ -556,7 +556,7 @@ onMounted(() => {
 .inline-hint {
   margin-left: 12px;
 }
-/* 封面缩略图（批次 63）：3:2（与 768×512 默认封面同比例）+ 「默认」角标 */
+/* 封面缩略图：3:2（与 768×512 默认封面同比例）+ 「默认」角标 */
 .cover-cell {
   position: relative;
   width: 64px;

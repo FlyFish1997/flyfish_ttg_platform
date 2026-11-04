@@ -8,7 +8,7 @@ import PositionMapCanvas from './PositionMapCanvas.vue'
 import type { PositionMapDetailView, PositionMapOptionView } from '../../api/types'
 
 /**
- * 角色「站位」面板（`docs/接口契约.md` **§33.2 / §33.4**，批次 26 · D16）。
+ * 角色「站位」面板（`docs/接口契约.md` **§33.2 / §33.4**）。
  *
  * 双端复用一个组件：**店家给 NPC 卡放位**、**玩家给自己的玩家卡放位**——权限由后端按卡主判
  * （读 `40406`、地图不在可用范围 `40407`），前端只在卡主可见的页面挂入口。
@@ -16,7 +16,7 @@ import type { PositionMapDetailView, PositionMapOptionView } from '../../api/typ
  * 一条链路：
  * 1. 地图下拉 = `GET /api/characters/{id}/position/maps`（玩家只含在团且未结束战役的图；店家只含自己的图）；
  * 2. 网格 = `GET .../position/maps/{mapId}`（地形 + 生效落位 + 当前位置，服务端不合并，画布按落位覆盖地形画）；
- * 3. 点格子 = `PUT /api/characters/{id}/position` 放位 / 移动（写接口与判定**批次 7/8 冻结，一行未改**）；
+ * 3. 点格子 = `PUT /api/characters/{id}/position` 放位 / 移动（写接口与判定**契约 §33.3 冻结，一行未改**）；
  * 4. 「离场」= `POST .../position/leave?mapId=` → `status = OFF_MAP`（行保留，不物理删）。
  *
  * 口径照后端错误码给 hint（§33.4）：`40009` 目标不可通行 / `40913` 同格已有人 /
@@ -67,7 +67,7 @@ function hintOf(code: number): string {
       return '这一格已经有别的角色了'
     case 40915:
       return '体力点不足，走不进这一格（移动会扣体力）'
-    // 批次 64（契约 §64.6 / ③.3）：本面板的地图下拉能选到别的图，但**跨图换位**要走主持人入口
+    // （契约 §64.6 / ③.3）：本面板的地图下拉能选到别的图，但**跨图换位**要走主持人入口
     // `POST /campaigns/{id}/actions/transfer-chapter`（会消耗该角色本回合，且要求是它的回合）。
     case 40953:
       return '跨章节换位请用主持人的「换章落位」（会消耗该角色本回合）；这里只做同图移动'

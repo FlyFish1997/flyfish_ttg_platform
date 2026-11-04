@@ -8,13 +8,13 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 操作日志。对应 {@code T_OPERATION_LOG}（批次 23 / D33 新建，契约 §30.2）。
+ * 操作日志。对应 {@code T_OPERATION_LOG}（D33 新建，契约 §30.2）。
  *
  * **只写不读**：本批没有日志读接口，这张表的行只能由后端测试用 JDBC 查表证明
  * （§30.7 效力边界 ①）。行一旦写入就是留痕，业务侧没有任何接口能改它。
  *
  * 表结构真源是 {@code tools/schema/designs/t-operation-log.json} →
- * {@code schema.sql}；这里只是 JPA 映射，**不要反向改表**（{@code ddl-auto: none}）。
+ * {@code schema.sql}；这里只是 JPA 映射，**不要反向改表**（{@code ddl-auto:none}）。
  *
  * 11 个字段里 {@code reserve_1..3} 是项目统一的备用列，本批不写。
  */

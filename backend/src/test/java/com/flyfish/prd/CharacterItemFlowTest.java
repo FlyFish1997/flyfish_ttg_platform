@@ -13,7 +13,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 角色持有物品接口的端到端测试（契约 §26.3 / §26.4，批次 18）。
+ * 角色持有物品接口的端到端测试（契约 §26.3 / §26.4）。
  *
  * 判据编号对应 `.probe/BATCH18-KICKOFF.md` §6：
  *
@@ -385,7 +385,7 @@ class CharacterItemFlowTest extends AbstractApiTest {
     /**
      * 「NPC 与玩家卡通用」是 §26.3 / §5.4 第 4 条的明文：操作者 = 卡主，卡类别不参与判断。
      *
-     * 批次 24（§31.5）起玩家卡多一条**来源**上的分岔：卡上的物品只能从本人仓库取出，
+     * （契约 §31.5）起玩家卡多一条**来源**上的分岔：卡上的物品只能从本人仓库取出，
      * 「按 itemId 直接加」被拒（`40000`，校验第 44 条）。除此之外读 / 装备 / 汇总规则与 NPC 卡一致。
      *
      * 这是**独立的契约风险**（不是 B11 的重复）：`/api/npc-characters` 与 `/api/characters`
@@ -403,7 +403,7 @@ class CharacterItemFlowTest extends AbstractApiTest {
 
         String backpack = createItem(admin, backpackBody("玩家卡背包-" + suffix, 1, 10));
 
-        // 批次 24：玩家卡「直接加物品」→ 40000（消息指明只能从仓库取）
+        // ：玩家卡「直接加物品」→ 40000（消息指明只能从仓库取）
         ResponseEntity<Map> rejected = addItem(owner, cardId, backpack, 1);
         assertError(rejected, HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID.code());
         assertThat(rejected.getBody().get("message").toString()).contains("玩家卡物品只能从仓库取出");
@@ -436,7 +436,7 @@ class CharacterItemFlowTest extends AbstractApiTest {
         return createUserAndLogin("it_ci_admin_" + suffix, Roles.ADMIN);
     }
 
-    /** 按登录名取 user_id（批次 24：发放 / 取货这条链路要 userId）。 */
+    /** 按登录名取 user_id（：发放 / 取货这条链路要 userId）。 */
     private String userIdOf(String loginName) {
         return jdbc.queryForObject(
                 "select user_id from public.t_user where login_name = ?", String.class, loginName);

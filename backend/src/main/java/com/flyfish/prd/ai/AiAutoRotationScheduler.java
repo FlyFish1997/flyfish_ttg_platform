@@ -8,7 +8,7 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * 自动轮转的**定时触发器**（批次 45 / D71，契约 §51.3）。真正的规则在
+ * 自动轮转的**定时触发器**（D71，契约 §51.3）。真正的规则在
  * {@link AiAutoRotationService}；本类只做四件事：
  *
  * 1. 按配置项 {@code app.ai-center.auto-rotation.tick-ms} 定时跑（{@code fixedDelay}：

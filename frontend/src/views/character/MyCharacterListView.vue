@@ -40,7 +40,7 @@ import { hasProfession, numText } from './progressDisplay'
  * 我的角色卡（`docs/接口契约.md` §14.2，`/api/characters`）。**玩家侧主页面**。
  *
  * 四条口径直接体现在实现里：
- * 1. **建卡可写数值（批次 21 · §28.2 / D35）**：等级 + 五项属性只在**建卡**时提交，
+ * 1. **建卡可写数值（§28.2 / D35）**：等级 + 五项属性只在**建卡**时提交，
  *    规则与店家建 NPC 卡**完全一致**（复用 `./attrRules`，不复制第二套）：五项同给同省、
  *    每项 ≥ 该种族族值、`Σ(属性 − 种族值)` 正好 10 点；剩余为 0 时输入框上限卡住，加不上去。
  *    解析与推导（生命 / 精神 / 体力上限）仍由服务端做（§25.3），表单里没有这些字段。
@@ -50,16 +50,16 @@ import { hasProfession, numText } from './progressDisplay'
  * 3. **转让 = 这张卡不再属于我**：接收方必须是**玩家**账号（转给店家/管理员、转给自己都是 `40000`），
  *    选人走 §14.5 的 `GET /api/players?keyword=`（**keyword ≥ 2 字、最多 20 条**——这是契约里有意的隐私限制，
  *    所以下拉是"远程搜索"而不是一次性列全部玩家）；
- * 4. **物品面板复用 `CharacterItemsPanel`**（§26.5，批次 19 补上；批次 24 · §31.5 改造）：
+ * 4. **物品面板复用 `CharacterItemsPanel`**（§26.5，补上；§31.5 改造）：
  *    玩家卡与 NPC 卡共用同一条 `/api/characters/{id}/items`（§26.3），权限按卡主由后端判；
  *    **玩家卡不能再「直接加物品」**（后端 40000），面板改为「从仓库取出」，卸下 / 移除回仓库。
  *    本页只在行上加「物品」入口，弹窗里挂同一个组件、**关闭即卸载**——再次打开重新拉取，避免展示陈旧行。
- * 5. **种族 / 职业是启用项下拉**（批次 20 · §27.6）：建卡表单不再手填 ID，选项显示名称、值用 ID；
+ * 5. **种族 / 职业是启用项下拉**（§27.6）：建卡表单不再手填 ID，选项显示名称、值用 ID；
  *    列表 / 详情显示名称，**拿不到名称回退 ID**。两个定义列表默认只返回启用项（§27.1）；
  *    加载失败时降级为手填 ID，**不挡建卡**。
- * 6. **32 位 `user_id` 展示（批次 21 · §28.4 / D36）**：列表里角色名下方、转让选人下拉与已选摘要里
+ * 6. **32 位 `user_id` 展示（§28.4 / D36）**：列表里角色名下方、转让选人下拉与已选摘要里
  *    显示响应里的 `userId`（灰色小字、点击复制）；**不拿登录名 / 昵称替代**。
- * 7. **批次 38 成长展示（§45.3 / §45.4 / D65 / D66）**：详情抽屉里经验显示「当前 / 到下一级还需 X」、
+ * 7. **成长展示（§45.3 / §45.4 / D65 / D66）**：详情抽屉里经验显示「当前 / 到下一级还需 X」、
  *    五项属性显示「当前值 / 上限 `attrCap`」；有职业才显示职业行（职业经验同样带「到下一级还需」）。
  *    派生字段只读展示——本批没有属性上限的写入拦截点（§45.5 边界 ①），页面不拿它做校验。
  *    现有的 `my-card-detail-*` 测试位仍只包**纯数值**（上限 / 下一级所需放在同一行的 span 外面），
@@ -109,7 +109,7 @@ const detail = ref<PlayerCharacterView | null>(null)
 const detailLoading = ref(false)
 
 /**
- * 详情抽屉里的「有效属性」区（批次 33 · §40.3 / §40.6）：挂的是共用组件
+ * 详情抽屉里的「有效属性」区（§40.3 / §40.6）：挂的是共用组件
  * `CharacterEffectiveAttrs`（与 NPC 详情页同一个），它自己按 `characterId` 拉新端点。
  *
  * 抽屉打开 = 重新拉一次（`detail` 换人时组件 `watch` 也会重拉）；物品 / 技能弹窗在列表行上，
@@ -121,11 +121,11 @@ function reloadEffectiveAttrs(): void {
   void effectiveAttrsRef.value?.reload()
 }
 
-// ---- 物品（批次 19：复用 NPC 详情页那块面板，§26.5）----
+// ---- 物品（：复用 NPC 详情页那块面板，§26.5）----
 const itemsVisible = ref(false)
 const itemsRow = ref<PlayerCharacterView | null>(null)
 
-// ---- 天赋 / 技能（批次 30 · §37.6 / D44-b：与 NPC 详情页共用 CharacterAbilitiesPanel）----
+// ---- 天赋 / 技能（§37.6 / D44-b：与 NPC 详情页共用 CharacterAbilitiesPanel）----
 const abilitiesVisible = ref(false)
 const abilitiesRow = ref<PlayerCharacterView | null>(null)
 
@@ -140,7 +140,7 @@ function openAbilities(row: PlayerCharacterView): void {
   abilitiesVisible.value = true
 }
 
-// ---- 站位（批次 26 · §33.4 / D16）：玩家给自己的卡放位 / 移动 / 离场 ----
+// ---- 站位（§33.4 / D16）：玩家给自己的卡放位 / 移动 / 离场 ----
 const positionVisible = ref(false)
 const positionRow = ref<PlayerCharacterView | null>(null)
 
@@ -163,7 +163,7 @@ const playerSearchHint = ref('')
 const genderItems = computed(() => dict.items('GENDER'))
 
 /**
- * 建卡表单的校验规则（批次 63 · 契约 §4.1）：**种族**与**性别**改必填，与店家建 NPC 卡同一规则。
+ * 建卡表单的校验规则（· 契约 §4.1）：**种族**与**性别**改必填，与店家建 NPC 卡同一规则。
  *
  * ⚠️ 规则**只在建卡时生效**：编辑态（`editingId` 非空）走的是「只提交改动过的字段」，
  * 后端改卡接口（PUT）也不收必填约束（§4.1 末句：「PUT（改卡）不变」）。
@@ -179,7 +179,7 @@ const createRules: FormRules = {
 const formRef = ref<FormInstance | null>(null)
 
 /**
- * 立绘控件的兜底图（批次 63 / 契约 §1.3 的 `portrait-generic.png`）。
+ * 立绘控件的兜底图（契约 §1.3 的 `portrait-generic.png`）。
  *
  * 建卡时种族 / 性别还没定，前端**不复刻**服务端的「种族 × 性别 → 默认立绘」映射
  * （§1.3「唯一实现」）；保存后列表 / 详情显示的是后端给的那张。
@@ -187,7 +187,7 @@ const formRef = ref<FormInstance | null>(null)
 const DEFAULT_PORTRAIT_URL = assetDefaults.portraitGeneric
 
 /**
- * 种族 / 职业**定义**（批次 20 · 契约 §27）：建卡下拉的数据源，列表 / 详情也用它把 ID 显示成名称。
+ * 种族 / 职业**定义**（· 契约 §27）：建卡下拉的数据源，列表 / 详情也用它把 ID 显示成名称。
  *
  * 两个列表默认只返回**启用项**（§27.1）。加载失败**不挡建卡**：那一项降级成手填 ID
  * （§27.6「加载失败时降级为可手填输入」），显示处按「拿不到名称回退 ID」。
@@ -313,7 +313,7 @@ interface DetailRow {
   label: string
   value: string
   testid?: string
-  /** 批次 38（§45.4）：同行的**补充展示**（「到下一级还需 X」/「/ 上限 X」）。 */
+  /** （§45.4）：同行的**补充展示**（「到下一级还需 X」/「/ 上限 X」）。 */
   suffix?: string
 }
 
@@ -324,7 +324,7 @@ const detailRows = computed<DetailRow[]>(() => {
   }
   const professionRows: DetailRow[] = hasProfession(c)
     ? [
-        // 批次 38（§45.4）：无职业时**不显示职业行**；有职业时职业轨同样给进度
+        // （§45.4）：无职业时**不显示职业行**；有职业时职业轨同样给进度
         { label: '职业等级', value: numText(c.professionLevel), testid: 'my-card-detail-profession-level' },
         {
           label: '职业经验',
@@ -343,8 +343,8 @@ const detailRows = computed<DetailRow[]>(() => {
     { label: '性别', value: dict.label('GENDER', c.gender) || '—' },
     { label: '种族', value: raceNameOf(c.raceId) },
     { label: '职业', value: professionNameOf(c.professionId) },
-    // ---- 数值（批次 21 · D35）：建卡给了就填、没给仍是「—」（§28.2 修订 §25.4）----
-    // 批次 38：这些 `testid` 仍只包**纯数值**，补充信息放 `suffix`（既有冒烟断言不变）
+    // ---- 数值：建卡给了就填、没给仍是「—」（§28.2 修订 §25.4）----
+    // ：这些 `testid` 仍只包**纯数值**，补充信息放 `suffix`（既有冒烟断言不变）
     { label: '等级', value: numText(c.level), testid: 'my-card-detail-level' },
     { label: '经验', value: numText(c.exp), testid: 'my-card-detail-exp', suffix: ` / 到下一级还需 ${numText(c.expToNextLevel)}` },
     ...professionRows,
@@ -414,7 +414,7 @@ async function load(): Promise<void> {
 }
 
 /**
- * 拉种族 / 职业**定义**（批次 20 · 契约 §27.2 的 `GET /api/races` 与 `/api/professions`）：
+ * 拉种族 / 职业**定义**（· 契约 §27.2 的 `GET /api/races` 与 `/api/professions`）：
  * 建卡下拉 + 列表 / 详情显示名称都靠它。
  *
  * 加载失败**不挡建卡**：那一项降级成手填 ID（§27.6）。两个请求互不牵连。
@@ -476,7 +476,7 @@ function openCreate(): void {
 }
 
 /**
- * 从视图取**自定义**立绘（批次 63 / §4.3）：`portraitIsDefault = true` → 空串。
+ * 从视图取**自定义**立绘（§4.3）：`portraitIsDefault = true` → 空串。
  *
  * 与 NPC 详情页同一个读法：生效值不能塞回表单，否则保存一次就把默认图固化成自定义值。
  */
@@ -499,7 +499,7 @@ function openEdit(row: PlayerCharacterView): void {
   form.gender = row.gender ?? ''
   form.raceId = row.raceId ?? ''
   form.professionId = row.professionId ?? ''
-  // 批次 63（§4.3）：回填**自定义**立绘（默认立绘 → 空串），见 customPortraitOf
+  // （§4.3）：回填**自定义**立绘（默认立绘 → 空串），见 customPortraitOf
   form.portraitUrl = customPortraitOf(row)
   form.background = row.background ?? ''
   dialogVisible.value = true
@@ -525,7 +525,7 @@ async function submit(): Promise<void> {
 
   const original = editingOriginal.value
   /**
-   * 批次 63（契约 §4.1）：建卡时种族 / 性别**必填**，先本地拦一次。
+   * （契约 §4.1）：建卡时种族 / 性别**必填**，先本地拦一次。
    *
    * 只在建卡（`!original`）拦：改卡接口（PUT）按 §4.1 末句仍是「只改非空项」，
    * 编辑一张历史卡（种族 / 性别为空）必须仍能保存，不能被这条规则挡住。
@@ -582,7 +582,7 @@ async function submit(): Promise<void> {
       }
     }
     /**
-     * 立绘（批次 63 / §4.1 / §4.2）：**不同于**其它字段——清空要发空串。
+     * 立绘（§4.1 / §4.2）：**不同于**其它字段——清空要发空串。
      *
      * 后端把 `portraitUrl = ""` 定义为「清空自定义、回到默认立绘」（§1.3 的推论），
      * 所以「使用默认图」按钮在这里必须真的生效，不能像种族 / 职业那样只提示不保存。
@@ -622,7 +622,7 @@ async function submit(): Promise<void> {
       // 数值「没填的一律不传」：都不填 → 数值全 null（旧行为不变），只填等级 → 只传等级。
       const payload: PlayerCharacterCreateRequest = {
         characterName: name,
-        // 批次 63（契约 §4.1）：种族 / 性别**必填**，不再有 `|| undefined` 兜底
+        // （契约 §4.1）：种族 / 性别**必填**，不再有 `|| undefined` 兜底
         // （提交前的本地拦截已保证非空；默认立绘按两者选图）
         gender: form.gender.trim(),
         raceId: form.raceId.trim(),
@@ -669,7 +669,7 @@ async function openDetail(row: PlayerCharacterView): Promise<void> {
 }
 
 /**
- * 打开某张卡的物品面板（§26.5 批次 19）。
+ * 打开某张卡的物品面板（§26.5 ）。
  *
  * 面板内部自己按 `characterId` 拉 `/api/characters/{id}/items`；本页不预取、不缓存——
  * 关闭时 `v-if` 把面板卸载，下次点开是**新挂载**，天然重新加载（不会展示上一次的陈旧行）。
@@ -1280,7 +1280,7 @@ onMounted(() => {
 .w300 {
   width: 300px;
 }
-/* 立绘（批次 63）：列表缩略图 44px + 「默认」角标；详情抽屉 128px 大图 */
+/* 立绘：列表缩略图 44px + 「默认」角标；详情抽屉 128px 大图 */
 .portrait-cell {
   position: relative;
   width: 44px;

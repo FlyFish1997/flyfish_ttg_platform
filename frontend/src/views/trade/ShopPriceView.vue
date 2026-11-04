@@ -10,7 +10,7 @@ import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import type { ItemView, ShopPriceRowView, UserProfile } from '../../api/types'
 
 /**
- * 店家 / 管理员 · 价格表（`docs/接口契约.md` **§32.3 / §32.4 / §32.8**，批次 25 · D41）。
+ * 店家 / 管理员 · 价格表（`docs/接口契约.md` **§32.3 / §32.4 / §32.8**）。
  *
  * 口径（照后端，前端不自己造）：
  * 1. **店家**只能维护**自己**的价（`shopId` = 登录账号的 `user_id`）；改别人的店 → `40302`；

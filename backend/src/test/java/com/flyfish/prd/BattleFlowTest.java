@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 用例 | 契约 |
  * |---|---|
  * | create / list | §16.2 的 {@code BattleView} 字段 + §16.3「种子两种都落库、且要进响应」 |
- * | initiative ×3 | §3.2 先手两步（批次 47 起「必然先手」四路已落地：天赋 / 技能 / 物品 / 增益；双方都有则继续逐项比较）+ §16.1「可重复调用」 |
+ * | initiative ×3 | §3.2 先手两步（此前「必然先手」四路已落地：天赋 / 技能 / 物品 / 增益；双方都有则继续逐项比较）+ §16.1「可重复调用」 |
  * | hitValue ×2 | §16.2 第 1 步的公式 + §16.4 格子加成 `HIT` / `DODGE` 真的被读 |
  * | damage ×2 | §16.2 第 3 步的公式（本批恒 0 的项按 0 计）+ 未命中不扣血 |
  * | health to zero | §3.3「生命归零 → 本场战役不可战斗」+ 校验第 39 条 `40916` |
@@ -36,7 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 回合边界 | §3.5「每回合回满」+ 体力 / 职业点上限公式 |
  * | 权限 | §16.1 三类判定（`40300` / `40302` / `40412`）+ 在团成员可读 |
  *
- * # 批次 31（D42，契约 §38）新增用例保护哪一条
+ * # （D42，契约 §38）新增用例保护哪一条
  *
  * | 用例 | 契约 |
  * |---|---|
@@ -49,10 +49,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 结束战斗 ×6 | §38.3 / §38.7：可选 `result`（缺省 → `ABORTED` 不结算）、非法值 40000、只结算一次 |
  * | 经验结算 ×3 | §38.7：10 × 系数（15/10/5）+ 等级差修正夹 ±5、对手平均等级向下取整、每人一行 `BATTLE_EXP_GRANT` |
  * | 恢复可战斗 ×3 | §38.3：`FIGHTABLE` + 血量 ≤ 0 置 1、幂等、`BATTLE_COMBAT_RESTORE` 日志、权限 / 40414 |
- * | 经验补发 ×2 | §38.3 / §38.7 + **批次 38 / §45.6**：`amount` 必须是正整数（负数 → `40000`）、经验只加不夹取、`CHAR_EXP_ADJUST` 日志（含升级前后等级）、权限 / 40414 |
+ * | 经验补发 ×2 | §38.3 / §38.7 + **§45.6**：`amount` 必须是正整数（负数 → `40000`）、经验只加不夹取、`CHAR_EXP_ADJUST` 日志（含升级前后等级）、权限 / 40414 |
  * | 权限矩阵 | §38.3：读增益按战斗可见性；5 个写端点玩家 `40300`、别的店家 `40302`、匿名 `401` |
  *
- * # 批次 33（D54，契约 §40）新增用例保护哪一条
+ * # （D54，契约 §40）新增用例保护哪一条
  *
  * | 用例 | 契约 |
  * |---|---|
@@ -66,7 +66,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * # 夹具的一条纪律
  *
  * 「战役角色卡」（`T_CAMPAIGN_CHARACTER`）与「角色位置」本批**没有对应的写接口**
- * （玩家侧把卡放进战役、以及位置接口的批次 8 变更分别属于别的任务），所以夹具**直接落库造数据**：
+ * （玩家侧把卡放进战役、以及位置接口的变更分别属于别的任务），所以夹具**直接落库造数据**：
  * 造的是**前置状态**，不是被测行为。所有断言仍然打在被测接口 / 库里的真实结果上。
  *
  * 属性值同理：建卡接口**刻意不接收数值列**（§5.2 / §14.2），所以公式类用例用 `UPDATE` 造数值——
@@ -215,7 +215,7 @@ class BattleFlowTest extends AbstractApiTest {
         Duel duel = newDuel(world, 4);
         setCharacter(duel.actorCharacter(), 1, 0, 0, 0, 0, 0, 10, 10, 0);
         setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 8, 0, 10, 10, 0);   // 目标敏捷 8
-        // 批次 55（契约 §59）：`SKILL_DAMAGE` 也受技能释放距离限制（默认 1），所以目标必须邻格
+        // （契约 §59）：`SKILL_DAMAGE` 也受技能释放距离限制（默认 1），所以目标必须邻格
         // ——本条用例测的是命中公式的符号方向，与距离无关，保持邻格即可。
         place(duel.actorCharacter(), world.mapId(), 0, 0);
         place(duel.targetCharacter(), world.mapId(), 0, 1);
@@ -390,7 +390,7 @@ class BattleFlowTest extends AbstractApiTest {
     // ==================== 引用边界 ====================
 
     /**
-     * 引用边界（批次 53 / 契约 §58 新口径）：**同一战役里、别场战斗的参战者** → 动作按**战役层**执行
+     * 引用边界（契约 §58 新口径）：**同一战役里、别场战斗的参战者** → 动作按**战役层**执行
      * （`battle_id = null`，不再 `40413`）；**别场战役的角色卡** → `40414`，且不得落库。
      */
     @Test
@@ -422,7 +422,7 @@ class BattleFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 批次 53（契约 §58）：旧动作端点已删除——`POST` 与 `GET` 都必须 404。
+     * （契约 §58）：旧动作端点已删除——`POST` 与 `GET` 都必须 404。
      * 没有这条守卫，「两个入口」被悄悄加回来时测试与冒烟都会全绿（独立验证 P2-2）。
      */
     @Test
@@ -470,7 +470,7 @@ class BattleFlowTest extends AbstractApiTest {
         Duel duel = newDuel(world, 13);
         String path = actionPathOf(duel.battleId());
 
-        // 批次 37（契约 §44.3）：WEAPON_DAMAGE 已是真实行动，但 targetCampaignCharacterId 仍必填 → 40000
+        // （契约 §44.3）：WEAPON_DAMAGE 已是真实行动，但 targetCampaignCharacterId 仍必填 → 40000
         Map<String, Object> weapon = body("actionType", "WEAPON_DAMAGE",
                 "actorCampaignCharacterId", duel.actorCc());
         assertCode(post(path, weapon, world.token()), HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
@@ -509,7 +509,7 @@ class BattleFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 已结束的战斗（批次 53 / 契约 §58）：**战斗管理端点**仍 `40917`；**动作不再是「战斗写」**——
+     * 已结束的战斗（契约 §58）：**战斗管理端点**仍 `40917`；**动作不再是「战斗写」**——
      * 它按战役层执行（`battle_id = null`），所以照常 200。
      */
     @Test
@@ -683,7 +683,7 @@ class BattleFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 批次 55（契约 §59）：体力按**最短路径**累计——先判体力上限（这里上限 2），
+     * （契约 §59）：体力按**最短路径**累计——先判体力上限（这里上限 2），
      * 然后放行恰好等于上限的路径；之后体力为 0，再走一格 → `40915` 且不得为负。
      *
      * 旧实现（只扣目标格）下这条用例的「恰好吃满」是造得出来的；新口径下要把中间格的
@@ -718,14 +718,14 @@ class BattleFlowTest extends AbstractApiTest {
                 Integer.class, duel.actorCharacter())).as("体力不得为负").isEqualTo(0);
     }
 
-    // ==================== 批次 55（契约 §59）：体力按最短路径累计 ====================
+    // ==================== （契约 §59）：体力按最短路径累计 ====================
 
     /**
      * §59：从当前位置到目标格按最短路径累计 `move_cost`（不是只扣目标格）。
      *
      * 造两条路：经 (0,1) → (1,2) 的**直 + 斜混合路**（进入格消耗各 1，总 3）
      * 与经 (1,1)[消耗 5] 的**斜穿路**（总 6）；期望取**最便宜**的 3。
-     * 批次 56（契约 §60.1）起邻居扩到 8 邻，所以 (0,1)→(1,2) 是斜走（消耗仍按进入格）；
+     * （契约 §60.1）起邻居扩到 8 邻，所以 (0,1)→(1,2) 是斜走（消耗仍按进入格）；
      * 这条同时证明实现真的在求最短路，而不是"按目标格一扣了事"（那只会是 1）。
      */
     @Test
@@ -823,7 +823,7 @@ class BattleFlowTest extends AbstractApiTest {
         setCharacter(duel.actorCharacter(), 5, 0, 0, 0, 0, 0, 100, 10, 0);
         place(duel.actorCharacter(), world.mapId(), 0, 0);
         // 把 (0,0) 的**全部 8 邻出口**堵死（3×3 图上只有 (0,1)/(1,0)/(1,1) 三个）：
-        // 目标在网格里、也可通行，但走不到。批次 56 起邻居是 8 邻，只堵两条正交边不够。
+        // 目标在网格里、也可通行，但走不到。此前邻居是 8 邻，只堵两条正交边不够。
         setCell(world.mapId(), 0, 1, 0, 1);
         setCell(world.mapId(), 1, 0, 0, 1);
         setCell(world.mapId(), 1, 1, 0, 1);
@@ -962,7 +962,7 @@ class BattleFlowTest extends AbstractApiTest {
         String memberCc = campaignCharacter(world.campaignId(), memberCard, "ACTIVE");
         addParticipant(world.token(), duel.battleId(), memberCc);
 
-        // 在团的玩家调战斗写端点：批次 49（§54.8）起**不再**是角色守卫的 40300——
+        // 在团的玩家调战斗写端点：（契约 §54.8）起**不再**是角色守卫的 40300——
         // `POST /battles/{id}/actions` 对登录玩家放行，由服务层判「行动者是不是他的卡」，
         // 所以这里（行动者是店家的 NPC 卡）应得 40302。
         assertCode(attack(world, duel, duel.actorCc(), duel.targetCc(), duel.skillId(), member),
@@ -997,7 +997,7 @@ class BattleFlowTest extends AbstractApiTest {
                 HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED);
     }
 
-    // ==================== 批次 31（D42 契约 §38）：视图新字段 ====================
+    // ==================== （D42 契约 §38）：视图新字段 ====================
 
     /**
      * `BattleView` / `BattleDetailView` 加 `result`（进行中 `null`）；
@@ -1026,7 +1026,7 @@ class BattleFlowTest extends AbstractApiTest {
                 .get(0).get("result")).as("结束后 result 落库并在列表可见").isEqualTo("ABORTED");
     }
 
-    // ==================== 批次 31：中途加入（join_round / 40936） ====================
+    // ==================== ：中途加入（join_round / 40936） ====================
 
     /**
      * 契约 §38.3：战斗**尚未产生任何行动记录且 round_no = 1** → `join_round = 0`；
@@ -1093,7 +1093,7 @@ class BattleFlowTest extends AbstractApiTest {
                 .isEqualTo(HttpStatus.OK);
     }
 
-    // ==================== 批次 31：中途退出（LEFT / 40935） ====================
+    // ==================== ：中途退出（LEFT / 40935） ====================
 
     /** 退出：`LEFT` + `left_round`；行动记录保留；行动者 / 目标 / 增益目标 / 重复退出全部 `40935`。 */
     @Test
@@ -1149,7 +1149,7 @@ class BattleFlowTest extends AbstractApiTest {
                 HttpStatus.CONFLICT, ErrorCode.BATTLE_ENDED);
     }
 
-    // ==================== 批次 31：增益（T_BATTLE_BUFF） ====================
+    // ==================== ：增益（T_BATTLE_BUFF） ====================
 
     /** 施加增益：返回契约 §38.3 的 `BattleBuffView` 全字段；列表按 `createdAt` 升序（含已到期行）。 */
     @Test
@@ -1367,7 +1367,7 @@ class BattleFlowTest extends AbstractApiTest {
                 HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED);
     }
 
-    // ==================== 批次 31：有效属性（物品 CHAR_ATTR 与增益） ====================
+    // ==================== ：有效属性（物品 CHAR_ATTR 与增益） ====================
 
     /**
      * 已装备物品的 `CHAR_ATTR` 修正并进有效属性（契约 §38.6）：
@@ -1447,7 +1447,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(remaining).as("全体增益同事务递减、下限 0").containsExactly(2, 0);
     }
 
-    // ==================== 批次 31：胜负自动判定 + 经验结算 ====================
+    // ==================== ：胜负自动判定 + 经验结算 ====================
 
     /**
      * 最后一名玩家方在战者倒下 → 自动 `FINISHED` + `NPC_WIN` +
@@ -1481,7 +1481,7 @@ class BattleFlowTest extends AbstractApiTest {
                 .contains("\"levelDiff\":-2")
                 .contains("\"expAfter\":13");
 
-        // 批次 53（契约 §58）：战斗结束后动作归战役层——不再是「战斗写」，所以不撞 40917
+        // （契约 §58）：战斗结束后动作归战役层——不再是「战斗写」，所以不撞 40917
         Map<String, Object> afterFinishAction = data(attack(world.token(), mixed.battleId(),
                 mixed.npcCc(), mixed.playerCc(), mixed.skillId()));
         assertThat(afterFinishAction.get("battleId")).as("终局后的动作落战役层").isNull();
@@ -1492,7 +1492,7 @@ class BattleFlowTest extends AbstractApiTest {
     void killingLastNpcParticipantAutoFinishesWithPlayerWin() {
         World world = newWorld();
         String playerToken = createUserAndLogin("it_bt_auto_p2_" + suffix, Roles.PLAYER);
-        // 批次 50（§55.4）：玩家要**自己操作**自己的卡，就必须先是在团成员
+        // （契约 §55.4）：玩家要**自己操作**自己的卡，就必须先是在团成员
         // （`execute` 的第一层是 `requireBattleReadable`，不在团 → 40412）。
         joinCampaign(world, playerToken);
         Mixed mixed = newMixedBattle(world, playerToken, 152);
@@ -1501,7 +1501,7 @@ class BattleFlowTest extends AbstractApiTest {
         setCharacter(mixed.playerCharacter(), 1, 5, 0, 0, 5, 5, 100, 10, 0);
         setCharacter(mixed.npcCharacter(), 1, 0, 0, 0, 0, 0, 5, 10, 0);
 
-        // 批次 50（契约 §55.4）：店家**不能**再操作玩家的卡（否则 40302）。
+        // （契约 §55.4）：店家**不能**再操作玩家的卡（否则 40302）。
         // 这里打的是「玩家自己的卡」→ 必须用玩家自己的 token。
         data(attack(playerToken, mixed.battleId(), mixed.playerCc(), mixed.npcCc(), playerSkill));
 
@@ -1563,7 +1563,7 @@ class BattleFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 自动判定的**触发点**只在实际结算了一次伤害行动之后（`MOVE` 不触发；批次 37 起
+     * 自动判定的**触发点**只在实际结算了一次伤害行动之后（`MOVE` 不触发；此前
      * 「伤害行动」= `SKILL_DAMAGE` ∪ `WEAPON_DAMAGE`，§38.6 / §44.3 第 6 步）。
      */
     @Test
@@ -1591,7 +1591,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(detail.get("result")).isEqualTo("NPC_WIN");
     }
 
-    // ==================== 批次 31：结束战斗（可选 result + 经验） ====================
+    // ==================== ：结束战斗（可选 result + 经验） ====================
 
     /** `finish` 无 body → `ABORTED`：`status = FINISHED`、`expAwards` 空数组、**不结算经验**。 */
     @Test
@@ -1719,7 +1719,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(expOf(duel.actorCharacter())).isNull();
     }
 
-    // ==================== 批次 31：恢复可战斗 / 经验补发（战役角色卡侧） ====================
+    // ==================== ：恢复可战斗 / 经验补发（战役角色卡侧） ====================
 
     /**
      * 恢复可战斗：`combat_status = FIGHTABLE`、生命值 `≤ 0`（含 NULL）置 1、
@@ -1799,7 +1799,7 @@ class BattleFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 经验补发（批次 38 / §45.6 收紧）：**只加不减**，`exp = expBefore + amount`（不再 `max(0)` 夹取）；
+     * 经验补发（契约 §45.6 收紧）：**只加不减**，`exp = expBefore + amount`（不再 `max(0)` 夹取）；
      * `expAwarded` 恒等于请求的 `amount`；写 `CHAR_EXP_ADJUST` 日志，detail 追加两轨升级前后等级；
      * 负数 → `40000`，且经验一个字不改（旧口径「扣到 0」已按 §45.6 撤销）。
      */
@@ -1829,7 +1829,7 @@ class BattleFlowTest extends AbstractApiTest {
                 .contains("\"levelBefore\":1")
                 .contains("\"levelAfter\":1");
 
-        // 批次 38（§45.6）：负数不再扣经验 → 40000，且经验一个字不改
+        // （契约 §45.6）：负数不再扣经验 → 40000，且经验一个字不改
         assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), -100, "扣回"),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
         assertThat(expOf(duel.actorCharacter())).as("被拒的负数补发不改经验").isEqualTo(15);
@@ -1852,7 +1852,7 @@ class BattleFlowTest extends AbstractApiTest {
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
         assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), 0, null),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
-        // 批次 38 / §45.6：负数不再合法（旧口径「可为负、夹到 0」已撤销）
+        // 契约 §45.6：负数不再合法（旧口径「可为负、夹到 0」已撤销）
         assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), -1, null),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
         assertCode(adjustExp(world.token(), world.campaignId(), duel.actorCc(), "abc", null),
@@ -1874,7 +1874,7 @@ class BattleFlowTest extends AbstractApiTest {
                 HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
     }
 
-    // ==================== 批次 33：有效属性扩四路（天赋 / 被动技能 / 物品 / 增益） ====================
+    // ==================== ：有效属性扩四路（天赋 / 被动技能 / 物品 / 增益） ====================
 
     /**
      * 天赋 + 被动技能参与**先手 / 命中 / 伤害**；主动技能装配后**不并入**（§40.4 第 2–4、7 条）。
@@ -2127,7 +2127,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(expired.get("damageValue")).as("增益到期：7 + 3 = 10").isEqualTo(10);
     }
 
-    // ==================== 批次 34：跨战斗角色状态（D56 / 契约 §41） ====================
+    // ==================== ：跨战斗角色状态（D56 / 契约 §41） ====================
 
     /**
      * §41.4 第 2、3 条：角色状态并入**战斗有效属性**，且随**战役回合**（`rounds/next` 现语义）递减、到期（EXPIRED）
@@ -2226,7 +2226,7 @@ class BattleFlowTest extends AbstractApiTest {
         String chapterId = data(post("/api/scenarios/" + scenarioId + "/chapters", body(
                 "chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文"), token))
                 .get("chapterId").toString();
-        // 批次 27（契约 §34.2 第 1 行）：章节先发布，剧本才能发布（否则 40930）
+        // （契约 §34.2 第 1 行）：章节先发布，剧本才能发布（否则 40930）
         post("/api/chapters/" + chapterId + "/publish", null, token);
         post("/api/scenarios/" + scenarioId + "/publish", null, token);
         String bookshelfId = data(post("/api/bookshelves",
@@ -2262,7 +2262,7 @@ class BattleFlowTest extends AbstractApiTest {
                 .get("characterId").toString();
     }
 
-    /** 建玩家角色卡（批次 31 的自动判定 / 经验用例需要 `CHARACTER_KIND = PLAYER` 的一方）。 */
+    /** 建玩家角色卡（的自动判定 / 经验用例需要 `CHARACTER_KIND = PLAYER` 的一方）。 */
     private String newPlayerCard(String token, String name) {
         return data(post("/api/characters",
                 body("characterName", name + "_" + suffix,
@@ -2289,7 +2289,7 @@ class BattleFlowTest extends AbstractApiTest {
         return skillId;
     }
 
-    /** 物品定义（批次 31 有效属性夹具：直接落库造前置状态，物品写接口由 ItemDefinitionFlowTest 覆盖）。 */
+    /** 物品定义（有效属性夹具：直接落库造前置状态，物品写接口由 ItemDefinitionFlowTest 覆盖）。 */
     private String newItem(String name, String status) {
         String itemId = newId("it");
         jdbc.update("insert into public.t_item (item_id, item_name, item_type, status, created_at, updated_at)"
@@ -2315,7 +2315,7 @@ class BattleFlowTest extends AbstractApiTest {
                 LocalDateTime.now(), LocalDateTime.now());
     }
 
-    /** 一套「NPC 一方 + 玩家一方」的战斗（批次 31 自动判定 / 经验用例的夹具）。 */
+    /** 一套「NPC 一方 + 玩家一方」的战斗（自动判定 / 经验用例的夹具）。 */
     private record Mixed(String battleId, String npcCc, String playerCc,
                          String npcCharacter, String playerCharacter, String skillId) {
     }
@@ -2394,10 +2394,10 @@ class BattleFlowTest extends AbstractApiTest {
                 LocalDateTime.now(), LocalDateTime.now());
     }
 
-    // ---------- 批次 33：天赋 / 被动技能的有效属性夹具 ----------
+    // ---------- ：天赋 / 被动技能的有效属性夹具 ----------
 
     /**
-     * 天赋定义（批次 33 夹具）：定义走**直接落库**（本批的写接口由 `TalentFlowTest` / 契约 §36 覆盖），
+     * 天赋定义（夹具）：定义走**直接落库**（本批的写接口由 `TalentFlowTest` / 契约 §36 覆盖），
      * 造的是「已启用、带效果」的前置状态；被断言的始终是战斗公式与有效属性端点的读数。
      */
     private String newTalent(String name) {
@@ -2424,7 +2424,7 @@ class BattleFlowTest extends AbstractApiTest {
                 newId("ct"), characterId, talentId, "MANUAL", "EFFECTIVE", now, now);
     }
 
-    /** 技能定义（带 `skill_type`；批次 33 需要区分 PASSIVE / ACTIVE）。 */
+    /** 技能定义（带 `skill_type`；需要区分 PASSIVE / ACTIVE）。 */
     private String newTypedSkill(String name, String skillType) {
         String skillId = newId("s");
         LocalDateTime now = LocalDateTime.now();
@@ -2441,7 +2441,7 @@ class BattleFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 角色状态行（批次 34 / D56，契约 §41.2）：直接落库造「跨战斗状态已存在」的前置状态；
+     * 角色状态行（契约 §41.2）：直接落库造「跨战斗状态已存在」的前置状态；
      * 被断言的始终是战斗有效属性与**战役回合**（`rounds/next` 现语义）递减的结果。
      */
     private void insertCharacterState(String characterId, String attrCode, int modifierValue,

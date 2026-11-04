@@ -9,7 +9,7 @@ import ImageUploadField from '../../components/common/ImageUploadField.vue'
 import type { ItemUpsertRequest, ItemView } from '../../api/types'
 
 /**
- * 物品定义（`docs/接口契约.md` **§26.2 / §26.5** 批次 18；写权限 **§53.3 / §53.5** 批次 48 放开）。
+ * 物品定义（`docs/接口契约.md` **§26.2 / §26.5** ；写权限 **§53.3 / §53.5** 放开）。
  *
  * 口径照抄契约，别在前端抄成另一个版本：
  * 1. **物品定义是全局库**（§5.4 第 3 条 / §53.10）：`T_ITEM.creator_id` **只决定谁能改**，
@@ -26,38 +26,38 @@ import type { ItemUpsertRequest, ItemView } from '../../api/types'
  *    显式传 `null`——**不是省略**（省略在"只改非空项"的语义下会把旧值留在库里）。
  * 4. **`effects` 是「属性 + 数值」成对**（§26.2）：`attrCode` 取字典 **`CHAR_ATTR`**（不是 `MAP_ATTR`），
  *    `numValue` 是整数、可负。本批**只存不算**（§5.4 第 9 条）。
- * 5. **货币物品（批次 25 · §32.2 / 校验 47）**：`is_currency = 1 ⟺ item_type = CURRENCY`——
+ * 5. **货币物品（§32.2 / 校验 47）**：`is_currency = 1 ⟺ item_type = CURRENCY`——
  *    选了类型「货币」就**自动**提交 `isCurrency = 1`，并锁定「体积 = 0、可堆叠 = 1」、
  *    部位 / 容量保持为空；其它类型恒提交 `isCurrency = 0`。后端 PUT 是**整体替换**，
  *    所以编辑货币物品时也必须带上 `isCurrency = 1`（本页由类型推导，天然满足）。
- * 6. **治疗量（批次 32 · §39.2 / §39.7）**：`healAmount` **仅消耗品可 > 0**（1~999），
+ * 6. **治疗量（§39.2 / §39.7）**：`healAmount` **仅消耗品可 > 0**（1~999），
  *    `0` / 空 = 不治疗；其它类型**必须 0 / 空**（否则后端 `40000`）。表单按类型禁用并自动置 0。
- * 7. **武器伤害（批次 37 · §44.2 / §44.4）**：`weaponDamage` **仅武器可 > 0**（0~999），
+ * 7. **武器伤害（§44.2 / §44.4）**：`weaponDamage` **仅武器可 > 0**（0~999），
  *    `0` / 空 = 无加成；其它类型**必须 0 / 空**（否则后端 `40000`）。它只被 `WEAPON_DAMAGE` 行动读取，
  *    不并入有效属性——所以列表里单独一列展示，提交规则与 `healAmount` 同构（非武器显式 0，PUT 整体替换不漏旧值）。
- * 8. **手持方式（批次 43 · §49.2 / 校验 65）**：`handHoldMode` **仅武器可填**（取字典 `HAND_HOLD_MODE`：
+ * 8. **手持方式（§49.2 / 校验 65）**：`handHoldMode` **仅武器可填**（取字典 `HAND_HOLD_MODE`：
  *    `ONE_HAND` / `TWO_HAND`），武器缺省 = 单手；其它类型必须为空（填非空 → `40000`）。
  *    所以表单里「手持方式」下拉**仅 `itemType = WEAPON` 时渲染**，非武器提交显式 `null`；
  *    双手武器占左右两个手部槽，装备判定在后端（§49.3），本页只负责录入这个值。
- * 9. **必然先手（批次 47 · §52.2 / §52.5）**：`firstStrike` 取 **0 / 1**，缺省 0（关）；不按物品类型限制。
+ * 9. **必然先手（§52.2 / §52.5）**：`firstStrike` 取 **0 / 1**，缺省 0（关）；不按物品类型限制。
  *    先手结算时，该物品被角色**已装备**（`HELD` + 装备槽非空）且定义启用才计入（§52.3 第 3 路）。
  *    `PUT` 是整体替换，所以提交时始终显式带 0 / 1，避免漏字段把已开的开关关掉。
  *
  * 路由：`/items`，`meta.shopOnly`（**店家 / 管理员可进**；玩家敲 URL 会被守卫挡回玩家首页，
  * 见 `router/index.ts`）。
  *
- * 变更（批次 48 · §53.5）：原先「只有管理员能维护」的整页限制**已作废**——店家可进、可新建，
+ * 变更（§53.5）：原先「只有管理员能维护」的整页限制**已作废**——店家可进、可新建，
  * 只在「编辑 / 停用 / 启用」上按归属收窄；「看停用」对店家开放。
  */
 
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
 
 const isAdmin = computed(() => auth.isAdmin.value)
-/** 当前登录用户的 `user_id`（批次 48 · §53.3：归属判定用它，不是登录名）。 */
+/** 当前登录用户的 `user_id`（§53.3：归属判定用它，不是登录名）。 */
 const myUserId = computed(() => auth.state.user?.userId ?? '')
 
 /**
- * 行操作可见性（批次 48 · §53.5）：`isAdmin || item.creatorId === 当前用户 userId`。
+ * 行操作可见性（§53.5）：`isAdmin || item.creatorId === 当前用户 userId`。
  *
  * `creatorId` 为 `null` = 本批之前创建的历史物品 → **只有管理员**能维护（店家看到「无权维护」，
  * 点不出必然 `40302` 的按钮）。这是**显示层**的收窄，真正的防线在后端（§53.3 判序：40415 → 归属 → 字段）。
@@ -104,7 +104,7 @@ function numText(v: number | null | undefined): string {
 }
 
 /**
- * 必然先手（批次 47 · §52.2）归一成 0 / 1：后端按 0/1 整数返回，但也容忍 `true` / `null` / 缺字段，
+ * 必然先手（§52.2）归一成 0 / 1：后端按 0/1 整数返回，但也容忍 `true` / `null` / 缺字段，
  * 免得旧响应或序列化差异把「已开」显示成关。
  */
 function firstStrikeOf(v: number | boolean | null | undefined): number {
@@ -116,7 +116,7 @@ function firstStrikeOf(v: number | boolean | null | undefined): number {
 const typeItems = computed(() => dict.items('ITEM_TYPE'))
 const armorPartItems = computed(() => dict.items('ARMOR_PART'))
 const attrItems = computed(() => dict.items('CHAR_ATTR'))
-/** 手持方式（批次 43 · §49.2）：字典 `HAND_HOLD_MODE`——单手 / 双手。 */
+/** 手持方式（§49.2）：字典 `HAND_HOLD_MODE`——单手 / 双手。 */
 const handHoldModeItems = computed(() => dict.items('HAND_HOLD_MODE'))
 
 // ---------- 列表 ----------
@@ -127,7 +127,7 @@ const listError = ref('')
 /**
  * 筛选。`status` 只有两个取值：
  * - `''`（默认，**不传**）：契约 §26.2 的默认行为 = **只返回启用项**；
- * - `'DISABLED'`：看停用项（批次 48 · §53.3：**店家也可用**，原「仅管理员」；玩家传仍 `40300`）。
+ * - `'DISABLED'`：看停用项（§53.3：**店家也可用**，原「仅管理员」；玩家传仍 `40300`）。
  * 刻意**不提供「只看启用」**这个选项：它就是默认行为，多一个会让"传 status=ENABLED 后端认不认"变成新问题。
  */
 const filter = reactive<{ itemType: string; status: '' | 'DISABLED' }>({ itemType: '', status: '' })
@@ -137,7 +137,7 @@ const actingId = ref('')
 const rowViews = computed(() =>
   rows.value.map((it) => ({
     ...it,
-    /** 批次 48（§53.5）：这一行能不能改 / 启停（`isAdmin || creatorId === 我的 userId`）。 */
+    /** （§53.5）：这一行能不能改 / 启停（`isAdmin || creatorId === 我的 userId`）。 */
     manageable: canManage(it),
     itemTypeLabel: dict.label('ITEM_TYPE', it.itemType),
     armorPartLabel: it.armorPart ? dict.label('ARMOR_PART', it.armorPart) : '—',
@@ -145,12 +145,12 @@ const rowViews = computed(() =>
     statusTag: statusTagOf(it.status),
     isEnabled: it.status === 'ENABLED',
     stackableLabel: it.stackable === 1 ? '可堆叠' : '不可堆叠',
-    /** 货币行显示「货币」标签（批次 25 · §32.2；后端 `isCurrency` 缺失时按 `itemType` 兜底）。 */
+    /** 货币行显示「货币」标签（§32.2；后端 `isCurrency` 缺失时按 `itemType` 兜底）。 */
     isCurrency: it.isCurrency === 1 || it.itemType === 'CURRENCY',
-    /** 治疗量（批次 32 · §39.2）：只有消耗品可 > 0；`null` / 0 = 不治疗，显示「—」。 */
+    /** 治疗量（§39.2）：只有消耗品可 > 0；`null` / 0 = 不治疗，显示「—」。 */
     healLabel: it.healAmount !== null && it.healAmount !== undefined && it.healAmount > 0 ? String(it.healAmount) : '—',
     /**
-     * 武器伤害（批次 37 · §44.2 / §44.4）：只有武器可 > 0；`null` / 0 = 无加成，显示「—」。
+     * 武器伤害（§44.2 / §44.4）：只有武器可 > 0；`null` / 0 = 无加成，显示「—」。
      * 与治疗量同一套显示口径——**0 不是值**，显示成 0 会让人以为武器有 0 点伤害修正这回事。
      */
     weaponDamageLabel:
@@ -158,14 +158,14 @@ const rowViews = computed(() =>
         ? String(it.weaponDamage)
         : '—',
     /**
-     * 手持方式（批次 43 · §49.2）：**只有武器有值**（视图口径：武器恒 `ONE_HAND` / `TWO_HAND`，
+     * 手持方式（§49.2）：**只有武器有值**（视图口径：武器恒 `ONE_HAND` / `TWO_HAND`，
      * 非武器 `null`）。非武器显示「—」——「不适用」不是「单手」。
      */
     handHoldModeLabel: it.handHoldMode ? dict.label('HAND_HOLD_MODE', it.handHoldMode) || it.handHoldMode : '—',
-    /** 攻击距离（批次 55 · §59.1）：只有武器有值；空 / null = 1（后端口径），列表显示「—」= 按默认 1。 */
+    /** 攻击距离（§59.1）：只有武器有值；空 / null = 1（后端口径），列表显示「—」= 按默认 1。 */
     attackRangeLabel:
       it.attackRange === null || it.attackRange === undefined ? '—' : String(it.attackRange),
-    /** 使用距离（批次 55 · §59.1）：空 / null = 1，列表显示「—」= 按默认 1。 */
+    /** 使用距离（§59.1）：空 / null = 1，列表显示「—」= 按默认 1。 */
     useRangeLabel: it.useRange === null || it.useRange === undefined ? '—' : String(it.useRange),
     effectsLabel:
       it.effects.length === 0
@@ -214,20 +214,20 @@ interface ItemForm {
   armorPart: string
   volume: number | undefined
   capacity: number | undefined
-  /** 治疗量（批次 32 · §39.2）：仅消耗品可 > 0；其它类型固定 0。 */
+  /** 治疗量（§39.2）：仅消耗品可 > 0；其它类型固定 0。 */
   healAmount: number | undefined
-  /** 武器伤害（批次 37 · §44.2）：仅武器可 > 0；其它类型固定 0。 */
+  /** 武器伤害（§44.2）：仅武器可 > 0；其它类型固定 0。 */
   weaponDamage: number | undefined
-  /** 手持方式（批次 43 · §49.2）：仅武器可填；其它类型提交时显式 null。 */
+  /** 手持方式（§49.2）：仅武器可填；其它类型提交时显式 null。 */
   handHoldMode: 'ONE_HAND' | 'TWO_HAND'
   /**
-   * 武器攻击距离（批次 55 · §59.1 / §59.2）：**仅武器可填**，1~99 的整数；`undefined` = 空（后端按 1 读）。
+   * 武器攻击距离（§59.1 / §59.2）：**仅武器可填**，1~99 的整数；`undefined` = 空（后端按 1 读）。
    * 其它类型提交时显式 null。
    */
   attackRange: number | undefined
-  /** 物品使用距离（批次 55 · §59.1 / §59.2）：1~99；`undefined` = 空（后端按 1 读）。 */
+  /** 物品使用距离（§59.1 / §59.2）：1~99；`undefined` = 空（后端按 1 读）。 */
   useRange: number | undefined
-  /** 必然先手（批次 47 · §52.2）：0 = 不声明（缺省）/ 1 = 声明；提交与回显都折成 0/1。 */
+  /** 必然先手（§52.2）：0 = 不声明（缺省）/ 1 = 声明；提交与回显都折成 0/1。 */
   firstStrike: number
   stackable: number
   itemDesc: string
@@ -271,11 +271,11 @@ const form = reactive<ItemForm>({
 const dialogTitle = computed(() => (editingId.value === '' ? '新建物品' : '编辑物品'))
 const isArmor = computed(() => form.itemType === 'ARMOR')
 const isBackpack = computed(() => form.itemType === 'BACKPACK')
-/** 货币物品（批次 25 · §32.2）：体积恒 0、必须可堆叠、不可装备（部位 / 容量为空）。 */
+/** 货币物品（§32.2）：体积恒 0、必须可堆叠、不可装备（部位 / 容量为空）。 */
 const isCurrency = computed(() => form.itemType === 'CURRENCY')
-/** 消耗品（批次 32 · §39.2）：**唯一**允许填治疗量 > 0 的类型。 */
+/** 消耗品（§39.2）：**唯一**允许填治疗量 > 0 的类型。 */
 const isConsumable = computed(() => form.itemType === 'CONSUMABLE')
-/** 武器（批次 37 · §44.2）：**唯一**允许填武器伤害 > 0 的类型。 */
+/** 武器（§44.2）：**唯一**允许填武器伤害 > 0 的类型。 */
 const isWeapon = computed(() => form.itemType === 'WEAPON')
 
 function resetForm(): void {
@@ -327,7 +327,7 @@ async function openEdit(row: ItemView): Promise<void> {
   form.healAmount = row.healAmount ?? 0
   form.weaponDamage = row.weaponDamage ?? 0
   form.handHoldMode = row.itemType === 'WEAPON' ? row.handHoldMode ?? 'ONE_HAND' : 'ONE_HAND'
-  // 批次 55（§59.1）：攻击距离仅武器有值；使用距离与类型无关（空 = 1 → 表单用 undefined）
+  // （§59.1）：攻击距离仅武器有值；使用距离与类型无关（空 = 1 → 表单用 undefined）
   form.attackRange = row.itemType === 'WEAPON' ? row.attackRange ?? undefined : undefined
   form.useRange = row.useRange ?? undefined
   form.firstStrike = firstStrikeOf(row.firstStrike)
@@ -344,18 +344,18 @@ async function openEdit(row: ItemView): Promise<void> {
     form.armorPart = fresh.armorPart ?? ''
     form.volume = fresh.volume
     form.capacity = fresh.capacity ?? undefined
-    // 批次 32（§39.2）：治疗量只在消耗品上合法；非消耗品的旧值（数据异常）不展示成可提交的值
+    // （§39.2）：治疗量只在消耗品上合法；非消耗品的旧值（数据异常）不展示成可提交的值
     form.healAmount = fresh.itemType === 'CONSUMABLE' ? fresh.healAmount ?? 0 : 0
-    // 批次 37（§44.2）：武器伤害只在武器上合法；非武器的旧值（数据异常）同样不展示成可提交的值
+    // （§44.2）：武器伤害只在武器上合法；非武器的旧值（数据异常）同样不展示成可提交的值
     form.weaponDamage = fresh.itemType === 'WEAPON' ? fresh.weaponDamage ?? 0 : 0
-    // 批次 43（§49.2）：手持方式只在武器上合法；武器缺省 / 空 = 单手（后端也归一，前端不区分 null）
+    // （§49.2）：手持方式只在武器上合法；武器缺省 / 空 = 单手（后端也归一，前端不区分 null）
     form.handHoldMode =
       fresh.itemType === 'WEAPON' ? fresh.handHoldMode ?? 'ONE_HAND' : 'ONE_HAND'
-    // 批次 55（§59.1）：攻击距离只在武器上合法（非武器的异常旧值不展示成可提交的值）；
+    // （§59.1）：攻击距离只在武器上合法（非武器的异常旧值不展示成可提交的值）；
     // 使用距离与类型无关，空 / null = 1 → 表单用 undefined 表示「空」
     form.attackRange = fresh.itemType === 'WEAPON' ? fresh.attackRange ?? undefined : undefined
     form.useRange = fresh.useRange ?? undefined
-    // 批次 47（§52.2）：必然先手与物品类型无关；后端按 0/1 返回，统一折成 0/1 回填
+    // （§52.2）：必然先手与物品类型无关；后端按 0/1 返回，统一折成 0/1 回填
     form.firstStrike = firstStrikeOf(fresh.firstStrike)
     form.stackable = fresh.stackable
     form.itemDesc = fresh.itemDesc ?? ''
@@ -363,7 +363,7 @@ async function openEdit(row: ItemView): Promise<void> {
     form.effects = (fresh.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
     // 图标回填同样走「默认 → 空串」（§25 R4；详情接口才是权威值，不拿列表行当证据）
     form.iconUrl = customItemIconOf(fresh)
-    // 货币物品的合法值由类型推导（批次 25 · 校验 47）：编辑时也锁成 0 / 1，避免展示出可改的幻象
+    // 货币物品的合法值由类型推导（· 校验 47）：编辑时也锁成 0 / 1，避免展示出可改的幻象
     if (fresh.itemType === 'CURRENCY') {
       form.volume = 0
       form.stackable = 1
@@ -374,7 +374,7 @@ async function openEdit(row: ItemView): Promise<void> {
 }
 
 /** 类型变化：不适用的两个字段**立刻清空**（否则会带着旧值提交，后端一定 `40000`）。
- *  货币（批次 25 · 校验 47）还要求**体积 0、可堆叠 1**——这里一并自动锁成合法值。 */
+ *  货币（· 校验 47）还要求**体积 0、可堆叠 1**——这里一并自动锁成合法值。 */
 function onTypeChange(): void {
   if (!isArmor.value) {
     form.armorPart = ''
@@ -382,18 +382,18 @@ function onTypeChange(): void {
   if (!isBackpack.value) {
     form.capacity = undefined
   }
-  // 批次 32（§39.2）：非消耗品必须没有治疗量——切类型时立刻置 0（否则带着旧值提交必被 40000）
+  // （§39.2）：非消耗品必须没有治疗量——切类型时立刻置 0（否则带着旧值提交必被 40000）
   if (!isConsumable.value) {
     form.healAmount = 0
   }
-  // 批次 37（§44.2）：非武器必须没有武器伤害——同一个理由：旧值不能跟着类型切换混进提交体
+  // （§44.2）：非武器必须没有武器伤害——同一个理由：旧值不能跟着类型切换混进提交体
   if (!isWeapon.value) {
     form.weaponDamage = 0
   }
-  // 批次 43（§49.2）：手持方式只对武器有意义；非武器固定「单手」占位（提交时显式 null）
+  // （§49.2）：手持方式只对武器有意义；非武器固定「单手」占位（提交时显式 null）
   if (!isWeapon.value) {
     form.handHoldMode = 'ONE_HAND'
-    // 批次 55（§59.1）：攻击距离**仅武器可填**——切走武器类型时立刻清空（否则带着旧值提交必被 40000）
+    // （§59.1）：攻击距离**仅武器可填**——切走武器类型时立刻清空（否则带着旧值提交必被 40000）
     form.attackRange = undefined
   }
   if (isCurrency.value) {
@@ -434,7 +434,7 @@ function validateForm(): string {
   if (form.itemType === 'ARMOR' && !form.armorPart) {
     return '防具必须选择部位（取字典 ARMOR_PART）—— 其它类型必须为空'
   }
-  // 货币物品（批次 25 · 校验 47）：体积 0、必须可堆叠、不可装备（部位 / 容量为空）。
+  // 货币物品（· 校验 47）：体积 0、必须可堆叠、不可装备（部位 / 容量为空）。
   // 表单在选类型时已自动锁成这些值；这里再兜一次，防止将来有人把锁去掉。
   if (isCurrency.value) {
     if (form.volume !== 0) {
@@ -461,7 +461,7 @@ function validateForm(): string {
       return '背包容量必须是 ≥ 0 的整数'
     }
   }
-  // 批次 32（§39.2）：治疗量仅消耗品可 > 0（0 / 空 = 不治疗）；其它类型必须 0 / 空。
+  // （§39.2）：治疗量仅消耗品可 > 0（0 / 空 = 不治疗）；其它类型必须 0 / 空。
   if (form.healAmount !== undefined && form.healAmount !== null && !Number.isFinite(form.healAmount)) {
     return '治疗量必须是整数'
   }
@@ -472,7 +472,7 @@ function validateForm(): string {
   if (isConsumable.value && (!Number.isInteger(heal) || heal < 0 || heal > 999)) {
     return '治疗量必须是 0~999 的整数（0 = 不治疗；契约 §39.2）'
   }
-  // 批次 37（§44.4）：武器伤害仅武器可 > 0（0 / 空 = 无加成）；其它类型必须 0 / 空。
+  // （§44.4）：武器伤害仅武器可 > 0（0 / 空 = 无加成）；其它类型必须 0 / 空。
   if (form.weaponDamage !== undefined && form.weaponDamage !== null && !Number.isFinite(form.weaponDamage)) {
     return '武器伤害必须是整数'
   }
@@ -483,11 +483,11 @@ function validateForm(): string {
   if (isWeapon.value && (!Number.isInteger(weaponDamage) || weaponDamage < 0 || weaponDamage > 999)) {
     return '武器伤害必须是 0~999 的整数（0 = 无加成；契约 §44.4）'
   }
-  // 批次 43（§49.2）：手持方式仅武器可填（字典 HAND_HOLD_MODE：ONE_HAND / TWO_HAND）。
+  // （§49.2）：手持方式仅武器可填（字典 HAND_HOLD_MODE：ONE_HAND / TWO_HAND）。
   if (isWeapon.value && form.handHoldMode !== 'ONE_HAND' && form.handHoldMode !== 'TWO_HAND') {
     return '手持方式只能是「单手」或「双手」（字典 HAND_HOLD_MODE；契约 §49.2）'
   }
-  // 批次 55（§59.1 / §59.2）：攻击距离**仅武器可填**、1~99；空 = 1（后端归一）。非武器必须为空。
+  // （§59.1 / §59.2）：攻击距离**仅武器可填**、1~99；空 = 1（后端归一）。非武器必须为空。
   if (!isWeapon.value && form.attackRange !== undefined && form.attackRange !== null) {
     return '只有「武器」可以填攻击距离（其它类型必须为空；契约 §59.1）'
   }
@@ -496,7 +496,7 @@ function validateForm(): string {
       return '攻击距离必须是 1~99 的整数（空 = 1；契约 §59.1）'
     }
   }
-  // 批次 55（§59.1 / §59.2）：使用距离与物品类型无关；空 = 1，填了就必须 1~99 的整数。
+  // （§59.1 / §59.2）：使用距离与物品类型无关；空 = 1，填了就必须 1~99 的整数。
   if (form.useRange !== undefined && form.useRange !== null) {
     if (!Number.isInteger(form.useRange) || form.useRange < 1 || form.useRange > 99) {
       return '使用距离必须是 1~99 的整数（空 = 1；契约 §59.1）'
@@ -536,20 +536,20 @@ async function submit(): Promise<void> {
   const body: ItemUpsertRequest = {
     itemName: form.itemName.trim(),
     itemType: form.itemType,
-    // 批次 25（§32.2 / 校验 47）：`is_currency = 1 ⟺ item_type = CURRENCY`。
+    // （§32.2 / 校验 47）：`is_currency = 1 ⟺ item_type = CURRENCY`。
     // 由类型推导而不是单独开关——PUT 是整体替换，省得改货币物品时漏带 1 被后端 40000。
     isCurrency: form.itemType === 'CURRENCY' ? 1 : 0,
     // 不适用 = 显式 null（契约：其它类型必须为空）
     armorPart: form.itemType === 'ARMOR' ? form.armorPart : null,
     volume: Number(form.volume),
     capacity: form.itemType === 'BACKPACK' ? Number(form.capacity) : null,
-    // 批次 32（§39.2）：治疗量仅消耗品可 > 0；其它类型显式提交 0（PUT 整体替换，漏字段会留下旧值）
+    // （§39.2）：治疗量仅消耗品可 > 0；其它类型显式提交 0（PUT 整体替换，漏字段会留下旧值）
     healAmount: isConsumable.value ? Number(form.healAmount ?? 0) : 0,
-    // 批次 37（§44.2 / §44.4）：武器伤害仅武器可 > 0；其它类型显式提交 0（同一个整体替换理由）
+    // （§44.2 / §44.4）：武器伤害仅武器可 > 0；其它类型显式提交 0（同一个整体替换理由）
     weaponDamage: isWeapon.value ? Number(form.weaponDamage ?? 0) : 0,
-    // 批次 43（§49.2）：手持方式仅武器可填；非武器显式 null（PUT 整体替换，漏字段会留下旧值 → 40000）
+    // （§49.2）：手持方式仅武器可填；非武器显式 null（PUT 整体替换，漏字段会留下旧值 → 40000）
     handHoldMode: isWeapon.value ? form.handHoldMode : null,
-    // 批次 55（§59.1 / §59.2）：攻击距离仅武器可填（非武器显式 null）；使用距离与类型无关。
+    // （§59.1 / §59.2）：攻击距离仅武器可填（非武器显式 null）；使用距离与类型无关。
     // 空 = 1 是**后端**口径，前端把「空」提交成 null（不是 1）——1 也是合法值，显式 1 会让人分不清
     // 「用户主动填了 1」和「留空按 1」。
     attackRange: isWeapon.value
@@ -563,7 +563,7 @@ async function submit(): Promise<void> {
     // 空串 = 「跟随物品类型」：默认图是**读侧**由服务端按 itemType 挑的，前端绝不写默认图地址。
     // `PUT` 是整体替换，所以**始终显式提交**（用户点「使用默认图」时发空串，不是省略字段）。
     iconUrl: form.iconUrl.trim(),
-    // 批次 47（§52.2 / §52.5）：必然先手只收 0 / 1；PUT 整体替换，始终显式提交
+    // （§52.2 / §52.5）：必然先手只收 0 / 1；PUT 整体替换，始终显式提交
     firstStrike: firstStrikeOf(form.firstStrike),
     itemDesc: form.itemDesc.trim() || null,
     effectDesc: form.effectDesc.trim() || null,

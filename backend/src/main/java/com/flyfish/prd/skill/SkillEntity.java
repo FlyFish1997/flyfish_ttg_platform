@@ -9,9 +9,9 @@ import java.time.LocalDateTime;
 
 /**
  * 技能定义。对应 {@code T_SKILL}——真源是 {@code tools/schema/designs/t-skill.json}，
- * 这里只映射，不靠 JPA 反改表（{@code ddl-auto: none}）。
+ * 这里只映射，不靠 JPA 反改表（{@code ddl-auto:none}）。
  *
- * 三条要读的口径（批次 29，契约 §36.2 / §36.3）：
+ * 三条要读的口径（契约 §36.2 / §36.3）：
  *
  * 1. `skill_type` 取字典 {@code SKILL_TYPE}，`skill_level` 从 1 起；
  *    **等级上限不在表上**：它是「类型字典项」的 `num_value`（为空 = 不限）——
@@ -78,7 +78,7 @@ public class SkillEntity {
     private Integer costAmount;
 
     /**
-     * 施放后增益的持续回合（批次 32 / D53，契约 §39.2 / 应用层校验第 58 条）：
+     * 施放后增益的持续回合（D53，契约 §39.2 / 应用层校验第 58 条）：
      * **0 或空 = 不产生增益**；1~99；**战斗内施放**时生效，每次进入新回合 `-1`（与 §38.4 的增益递减同一条）。
      *
      * 战斗外施放**不产生任何数值效果**（§39.1 不做；跨战斗持续状态登记 D56），
@@ -88,7 +88,7 @@ public class SkillEntity {
     private Integer buffDurationRounds;
 
     /**
-     * 必然先手（批次 47 / 契约 §52.2 / 应用层校验第 68 条）：**0 不声明 / 1 必然先手**；
+     * 必然先手（契约 §52.2 / 应用层校验第 68 条）：**0 不声明 / 1 必然先手**；
      * `NULL`（历史行 / 未填）按 **0** 读，落库与视图都归一成 0 / 1。
      *
      * 它**不进有效属性**：只服务先手排序第 1 步，且判定还要求「角色已装配该技能 + 本定义启用」
@@ -98,11 +98,11 @@ public class SkillEntity {
     private Integer firstStrike;
 
     /**
-     * 技能释放距离（批次 55 / 契约 §59 / 应用层校验第 70 条）：空 = 1；1~99。
+     * 技能释放距离（契约 §59 / 应用层校验第 70 条）：空 = 1；1~99。
      *
      * 只服务 `SKILL_CAST` / `SKILL_DAMAGE` 行动的距离判定
      * （{@link com.flyfish.prd.battle.BattleService}）：目标与本行动者的**切比雪夫距离**
-     * （批次 56 / 契约 §60.1，邻格 = 8 邻）必须 ≤ 它；
+     * （契约 §60.1，邻格 = 8 邻）必须 ≤ 它；
      * 对自身施放恒合法（距离 0）。数据库不拦范围，写入口在 {@link SkillService}。
      */
     @Column(name = "USE_RANGE")

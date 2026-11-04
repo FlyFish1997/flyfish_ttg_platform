@@ -25,7 +25,7 @@ public interface UserRepository extends JpaRepository<UserEntity, String> {
     List<UserEntity> findByUserTypeInOrderByCreatedAtDesc(List<String> userTypes);
 
     /**
-     * 批次 48（契约 §53.4）：店家侧「玩家仓库」页的名单——**某一类账号的全部**。
+     * （契约 §53.4）：店家侧「玩家仓库」页的名单——**某一类账号的全部**。
      *
      * 排序写进方法名（`created_at` 倒序、`user_id` 升序）而不是调用方 `sort()`：排序是接口契约的一部分
      * （§53.4 明文「确定性」），散在调用处迟早漂移。`user_id` 升序是同一时刻的兜底，

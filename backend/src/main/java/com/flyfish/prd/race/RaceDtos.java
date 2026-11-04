@@ -3,7 +3,7 @@ package com.flyfish.prd.race;
 import java.time.LocalDateTime;
 
 /**
- * 种族定义接口的传输对象（契约 §27.2 / §27.3，批次 20）。
+ * 种族定义接口的传输对象（契约 §27.2 / §27.3）。
  *
  * 两个与其它模块一致的纪律：
  *

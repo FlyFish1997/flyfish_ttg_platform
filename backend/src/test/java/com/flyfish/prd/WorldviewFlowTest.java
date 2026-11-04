@@ -15,7 +15,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 35 / D31：**世界观模块**的端到端判据（契约 {@code docs/接口契约.md} §42）。
+ * ：**世界观模块**的端到端判据（契约 {@code docs/接口契约.md} §42）。
  *
  * 覆盖四组口径，每组都尽量同时给出**正对照**与**负控**（只验"拦得住"会被"一律拒绝"骗过，
  * 只验"放得行"会被"完全没检查"骗过）：

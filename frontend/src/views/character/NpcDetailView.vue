@@ -24,18 +24,18 @@ import { attrWithCap, expProgressText, hasProfession, numText, professionExpProg
  *    所以本页把它们**显示出来但不给输入框**——放了输入框就是骗人。
  * 3. **`null` 显示「—」不是 0**：建卡没填数值、或这是玩家卡时后端给 `null`（§25.4），别当 0 看。
  * 4. **转让后就不是我的卡了**：读接口对非卡主返回 40406，所以转让成功后回列表页。
- * 5. **种族 / 职业显示名称、改卡用启用项下拉**（批次 20 · §27.6）：上面只读区显示名称
+ * 5. **种族 / 职业显示名称、改卡用启用项下拉**（§27.6）：上面只读区显示名称
  *    （拿不到名称回退 ID），下面的表单从手填 ID 改成下拉（选项显示名称、值用 ID）；
  *    定义列表加载失败时降级为手填，**不挡改卡**。
  *
- * 批次 36（契约 §43 / D61）：新增**复制授权**区。
+ * （契约 §43 / D61）：新增**复制授权**区。
  * - 「复制我的 NPC」= 卡主自复制：**不占授权、不消耗次数**；副本 = 全卡复制（数值 / 持有物品 / 天赋 / 技能），
  *   名称固定加 `（副本）`（§43.4.4）。
  * - 授权是**一次性同组授权**：被授权者复制成功 → 该行置 `USED` 并落 `usedAt`；用掉后可**再次授权**
  *   （同一「卡 + 店家」只有一行，复用并置回 `ACTIVE`、清空 `usedAt`）。
  * - 玩家角色卡不可复制 → `40000`；无有效授权 → `40307`；授权记录不属于本卡 → `40427`。
  *
- * 批次 38（契约 §45.3 / §45.4 / D65 / D66）：数值区补**成长展示**——
+ * （契约 §45.3 / §45.4 / D65 / D66）：数值区补**成长展示**——
  * 经验改成「当前 / 到下一级还需 X」（用只读派生字段 `expToNextLevel`），五项属性显示「当前值 / 上限 `attrCap`」；
  * **无职业不渲染职业行**（`professionId` 为空时后端职业轨字段也是 `null`）。派生字段**只展示**：
  * 本批没有属性上限的写入拦截点（§45.5 边界 ①），所以页面不拿它做任何校验。
@@ -49,11 +49,11 @@ const loading = ref(false)
 const saving = ref(false)
 const acting = ref(false)
 const errorText = ref('')
-/** 批次 38（§45.4）：无职业时**不显示职业行**（职业等级 / 职业经验都隐藏）。 */
+/** （§45.4）：无职业时**不显示职业行**（职业等级 / 职业经验都隐藏）。 */
 const professionVisible = computed(() => hasProfession(detail.value))
 const toUserId = ref('')
 
-// ---- 复制授权（批次 36 · §43 / D61）----
+// ---- 复制授权（§43 / D61）----
 const shares = ref<CharacterShareView[]>([])
 const sharesLoading = ref(false)
 /** 授权区单独的错误位：40000 / 40302 / 40427 / 40307 都落这里（不整页报错）。 */
@@ -64,7 +64,7 @@ const copyActing = ref(false)
 /** 「复制我的 NPC」单独的错误位（玩家卡不可复制 40000 等）。 */
 const copyError = ref('')
 
-// ---------- 人格绑定（批次 39 · 契约 §46.4 第 13 行 / D28）----------
+// ---------- 人格绑定（· 契约 §46.4 第 13 行 / D28）----------
 //
 // 口径：AI 托管只对**已绑定人格**的 NPC 发起决策（`personaId` 为空 → 40000）；
 // 人格 ID 由外部 AI 中心维护，项目只存一个字符串，**空串 = 解绑**。
@@ -105,18 +105,18 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : '操作失败，请稍后再试'
 }
 
-/** 站位面板（批次 26 · §33.4 / D16）：店家给自己的 NPC 卡放位 / 移动 / 离场。 */
+/** 站位面板（§33.4 / D16）：店家给自己的 NPC 卡放位 / 移动 / 离场。 */
 const positionVisible = ref(false)
 
 /**
- * 天赋 / 技能面板（批次 30 · §37.6 / D44-b）：卡主 = 店家（NPC 卡），弹窗里挂
+ * 天赋 / 技能面板（§37.6 / D44-b）：卡主 = 店家（NPC 卡），弹窗里挂
  * `CharacterAbilitiesPanel`（与玩家侧「我的角色卡」共用同一个组件）。
  * 关闭即卸载（`v-if`）→ 再次打开重新拉取，不展示陈旧行。
  */
 const abilitiesVisible = ref(false)
 
 /**
- * 有效属性区（批次 33 · §40.3 / §40.6）：基础五项 + 天赋（生效行）+ 已装配被动技能 + 已装备物品。
+ * 有效属性区（§40.3 / §40.6）：基础五项 + 天赋（生效行）+ 已装配被动技能 + 已装备物品。
  *
  * 授予 / 禁用天赋、装配 / 拆下技能、装备 / 卸下物品都会改变它，所以两个面板成功后都调
  * {@link reloadEffectiveAttrs} 重新拉取（面板只发 `changed`，不自己算有效属性——两处算就是两个真源）。
@@ -139,7 +139,7 @@ const form = reactive({
   raceId: '',
   professionId: '',
   /**
-   * **自定义**立绘 URL（批次 63 / 契约 §4.2 / §4.3），空串 = 用默认立绘。
+   * **自定义**立绘 URL（契约 §4.2 / §4.3），空串 = 用默认立绘。
    *
    * 注意它**不是** `detail.portraitUrl`：那个是**生效值**（后端补好默认图，永不为空）。
    * 把生效值塞进表单会让"用户从没传过立绘"变成"用户传了默认图地址"，
@@ -151,7 +151,7 @@ const form = reactive({
 })
 
 /**
- * 从视图取**自定义**立绘（批次 63）：`portraitIsDefault = true` → 空串（用户没填）；
+ * 从视图取**自定义**立绘：`portraitIsDefault = true` → 空串（用户没填）；
  * 否则就是用户填的那个地址。这是表单回填的唯一读法。
  */
 function customPortraitOf(c: NpcCharacterView): string {
@@ -173,7 +173,7 @@ const genderItems = computed(() => dict.items('GENDER'))
 const isActive = computed(() => detail.value?.status === 'ACTIVE')
 
 /**
- * 种族 / 职业**定义**（批次 20 · 契约 §27）：本页用来看名称、改卡时换 ID。
+ * 种族 / 职业**定义**（· 契约 §27）：本页用来看名称、改卡时换 ID。
  *
  * 两个列表默认只返回**启用项**（§27.1）。加载失败**不挡改卡**：对应项降级成手填 ID
  * （§27.6「加载失败时降级为可手填输入」）；名称显示按「拿不到名称回退 ID」。
@@ -245,7 +245,7 @@ function fill(c: NpcCharacterView): void {
   form.gender = c.gender ?? ''
   form.raceId = c.raceId ?? ''
   form.professionId = c.professionId ?? ''
-  // 批次 63（§4.3）：回填的是**自定义**值（默认立绘 → 空串），见 customPortraitOf 的注释
+  // （§4.3）：回填的是**自定义**值（默认立绘 → 空串），见 customPortraitOf 的注释
   form.portraitUrl = customPortraitOf(c)
   form.background = c.background ?? ''
 }
@@ -259,7 +259,7 @@ async function load(): Promise<void> {
     fill(c)
     // 复制授权列表（只有卡主能看；非卡主会在服务端 40406 之前就看不到这张卡）
     await loadShares()
-    // 人格绑定（批次 39）：读不到只影响这一块，不把整页打成错误
+    // 人格绑定：读不到只影响这一块，不把整页打成错误
     await loadPersona()
   } catch (e) {
     // 不可见即 404（契约 §5：别人的卡对调用方返回 40406，不是 403）
@@ -388,7 +388,7 @@ async function copySelf(): Promise<void> {
 }
 
 /**
- * 拉种族 / 职业**定义**（批次 20 · 契约 §27.2）：本页用来看名称、改卡时换 ID。
+ * 拉种族 / 职业**定义**（· 契约 §27.2）：本页用来看名称、改卡时换 ID。
  * 加载失败**不挡改卡**：对应项降级成手填 ID（§27.6）。两个请求互不牵连。
  */
 async function loadDefinitions(): Promise<void> {
@@ -455,7 +455,7 @@ async function save(): Promise<void> {
     }
   }
   /**
-   * 立绘（批次 63 / 契约 §4.1 / §4.2）：这里**不同于**其它字段。
+   * 立绘（契约 §4.1 / §4.2）：这里**不同于**其它字段。
    *
    * 别的字段是「只改非空项」——清空没有口径，所以清空只提示不保存。
    * 立绘不一样：后端把 `portraitUrl` 传**空串**定义为「清空自定义、回到默认立绘」
@@ -1033,7 +1033,7 @@ onMounted(() => {
 .meta {
   margin-bottom: 16px;
 }
-/* 立绘大图（批次 63）：128px 正方形，跟棋盘上的 1:1 立绘同比例 */
+/* 立绘大图：128px 正方形，跟棋盘上的 1:1 立绘同比例 */
 .portrait-head {
   display: flex;
   align-items: flex-end;

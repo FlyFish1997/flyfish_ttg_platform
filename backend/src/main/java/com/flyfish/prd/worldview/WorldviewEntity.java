@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 世界观。对应 {@code T_WORLDVIEW}（批次 35 / D31，契约 §42.2）。
+ * 世界观。对应 {@code T_WORLDVIEW}（D31，契约 §42.2）。
  *
  * 店家自建、**纯文本**（允许 Markdown，但不做渲染）、**可停用、不物理删**（约定 2）。
  * 一个世界观可以被多个剧本挂载；剧本首次发布时抄一份快照（{@link ScenarioWorldviewSnapshotEntity}），
@@ -42,7 +42,7 @@ public class WorldviewEntity {
     private String creatorId;
 
     /**
-     * 封面图片地址（批次 63，契约 §3.1）：**可空**，存的是**用户填了什么**，不是生效值。
+     * 封面图片地址（契约 §3.1）：**可空**，存的是**用户填了什么**，不是生效值。
      *
      * 为空 = 用默认封面。补默认图地址是**读侧**的事（{@code DefaultAssets.worldviewCoverUrl}），
      * 不写进这一列——否则以后换默认封面，历史世界观不会跟着变（契约 §4.3 同一条道理）。

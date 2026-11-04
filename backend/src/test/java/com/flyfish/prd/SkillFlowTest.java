@@ -16,7 +16,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 技能定义接口的端到端测试（契约 §36.3 / §36.4，批次 29）。
+ * 技能定义接口的端到端测试（契约 §36.3 / §36.4）。
  *
  * 与 {@link TalentFlowTest} 是并行的一对（6 个端点同形），本类额外盯住**技能特有的两个消耗字段**
  * 与 `40423`：
@@ -64,13 +64,13 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(created.get("costPointType")).isEqualTo("PROFESSION");
         assertThat(created.get("costAmount")).isEqualTo(2);
         assertThat(created.get("status")).as("新建恒启用").isEqualTo("ENABLED");
-        // 视图字段形状是契约的一部分（§36.3 的 SkillView 13 项 + 批次 32 的 buffDurationRounds；
+        // 视图字段形状是契约的一部分（§36.3 的 SkillView 13 项 + 的 buffDurationRounds；
         // §68.2 再加 creatorId，共 19 项——多一个少一个都算漂移）
         assertThat(created.keySet()).containsExactlyInAnyOrder(
                 "skillId", "creatorId", "skillName", "skillDesc", "skillType", "skillLevel",
                 "effectDesc", "costDesc", "costPointType", "costAmount", "buffDurationRounds",
                 "effects", "status", "createdAt", "updatedAt", "firstStrike", "useRange",
-                // 批次 67（契约 §2 第 2 条）：生效图标地址 + 是否默认，两项都在 useRange 与 status 之间
+                // （契约 §2 第 2 条）：生效图标地址 + 是否默认，两项都在 useRange 与 status 之间
                 "iconUrl", "iconIsDefault");
         assertThat(created.get("creatorId")).as("管理员建技能时创建者归属 = 管理员自身")
                 .isEqualTo(userIdOf(admin));
@@ -452,7 +452,7 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(get("/api/skills/" + skillId, player).getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
-    // ==================== 批次 55（契约 §59）：技能释放距离 ====================
+    // ==================== （契约 §59）：技能释放距离 ====================
 
     /**
      * §59：`useRange` **可选、缺省 / 空 = 1**、1~99（越界 `40000`）；PUT 整体替换回 1。

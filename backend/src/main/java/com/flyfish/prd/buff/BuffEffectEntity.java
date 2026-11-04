@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 增减益的一行效果。对应 {@code T_BUFF_EFFECT}（批次 71 / D74，契约 §70.2 / 业务规则契约 §28 R2）。
+ * 增减益的一行效果。对应 {@code T_BUFF_EFFECT}（D74，契约 §70.2 / 业务规则契约 §28 R2）。
  *
  * 真源是 {@code tools/schema/designs/t-buff-effect.json}，这里只映射，不靠 JPA 反改表。
  *
@@ -24,7 +24,7 @@ import java.time.LocalDateTime;
  *
  * ## 唯一键只兜住 ATTR 行
  *
- * `uq_t_buff_effect (buff_id, effect_target, attr_code)`：H2 把 NULL 视为互不相同，
+ * `uq_t_buff_effect (buff_id,effect_target,attr_code)`：H2 把 NULL 视为互不相同，
  * 而非 `ATTR` 行的 `attr_code` 是 NULL，所以「同一增减益同一非属性目标只能一行」
  * **只能由应用层保证**（{@code BuffService#validate} 的重复判定），这条唯一键只兜住 `ATTR` 行。
  * 别把它当成完整的重复防线。

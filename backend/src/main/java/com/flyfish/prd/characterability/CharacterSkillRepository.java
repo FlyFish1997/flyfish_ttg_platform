@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * 角色技能行查询（批次 30，契约 §37.3）。与 {@link CharacterTalentRepository} 一一对应：
+ * 角色技能行查询（契约 §37.3）。与 {@link CharacterTalentRepository} 一一对应：
  * 列表 / 同步读整卡行（含已拆下，按 `created_at` 升序）、按「行 id + 角色 id」定位（`40424`）、
  * 判重不带 status（`40934`）。多出来的一条是**装配数**：数 `EQUIPPED` 行（校验第 52 条）。
  */

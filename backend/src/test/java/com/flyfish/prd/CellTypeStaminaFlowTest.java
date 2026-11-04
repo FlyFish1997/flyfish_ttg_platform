@@ -15,7 +15,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 「格类型体力」基础数据的端到端测试（批次 55 / 契约 §59；批次 61 / 契约 §62 改口径）。
+ * 「格类型体力」基础数据的端到端测试（契约 §59；契约 §62 改口径）。
  *
  * 保护的口径：
  * - **码值来源 = 字典 `MAP_CELL_TYPE` 的全部行**（含停用，按 `sortNo` 排序）：
@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   **`PUT` 仍仅管理员**（店家 / 玩家 `40300`）；
  * - **`PUT` 是 upsert**：存在则改、不存在则建；0~99（0 合法）；码值必须**存在于字典（含已停用）**
  *   否则 `40000`；数值缺失 / 越界同样 `40000`；
- * - **建图取表值**：补建指定类型缺格时 `move_cost` 取该类型的 `staminaCost`（批次 61 起新增码值也走这条）。
+ * - **建图取表值**：补建指定类型缺格时 `move_cost` 取该类型的 `staminaCost`（此前新增码值也走这条）。
  *
  * 这张表与字典都是**全局基础数据**（同一 `mvn test` 内所有测试类共用一个库）：
  * - `T_CELL_TYPE_STAMINA` 每个用例结束清空（「无行 = 默认值」的初始状态还给其它用例）；

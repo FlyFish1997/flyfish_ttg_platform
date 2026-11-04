@@ -1,5 +1,5 @@
 /**
- * 战役桌面画布的**纯数据类型**（`components/campaign/CampaignBoardCanvas.vue` 用，批次 49）。
+ * 战役桌面画布的**纯数据类型**（`components/campaign/CampaignBoardCanvas.vue` 用）。
  *
  * 为什么单独一个 `.ts`：`<script setup>` **不允许 ES 模块导出**（`export interface` 会直接编译失败），
  * 而页面、冒烟包装与画布之间要共享这几个形状——放在组件外面是唯一合法位置。
@@ -34,7 +34,7 @@ export interface BoardCanvasToken {
   ownerUserId: string | null
   combatStatus: string | null
   /**
-   * 立绘地址（批次 63 / 契约 §6.3）。
+   * 立绘地址（契约 §6.3）。
    *
    * `string | null` 而不是 `string`：这一型是**画布投影**，2D 渲染器根本不用它，
    * 页面在字段缺失时也不该被迫编一个地址出来。3D 渲染器遇到 `null` / 空串就只画胶囊体
@@ -50,7 +50,7 @@ export interface BoardCanvasToken {
 }
 
 /**
- * 右键（`contextmenu`）命中结果（批次 55 / 待办 D80：查看详情）。
+ * 右键（`contextmenu`）命中结果（/ 待办 D80：查看详情）。
  *
  * 两个渲染器（3D / 2D）**都发同一种载荷**，页面据此弹菜单：
  * - `campaignCharacterId` 非空 = 命中了**棋子**（角色详情优先于格子 / 建筑）；

@@ -20,7 +20,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 战役增减益的端到端测试（接口契约 §70.7 / §70.8 / §70.9；业务规则 §28 R2 / R4 / R6 / R7；批次 71 / D74）。
+ * 战役增减益的端到端测试（接口契约 §70.7 / §70.8 / §70.9；业务规则 §28 R2 / R4 / R6 / R7；）。
  *
  * 守四条判据，每条都成对做（正控 + 负控），因为最典型的坏实现是「一律放行」或「一律拒绝」：
  *
@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ## 回合推进走哪条路（夹具的关键决定）
  *
  * 「战役回合推进」没有独立端点——它是「全员 `END_TURN` 后自动推进」与
- * `POST /api/battles/{battleId}/rounds/next` 两条路的**共同落点**（批次 53 / 契约 §58：
+ * `POST /api/battles/{battleId}/rounds/next` 两条路的**共同落点**（契约 §58：
  * 回合引擎只剩战役层一份）。造「全员结束回合」这个前置要建战斗 / 加参战者 / 结算先手 /
  * 逐个 `END_TURN` 四步，那是 {@link BattleTurnFlowTest} 的判据范围；本类只守增减益自身的行为，
  * 所以走 `rounds/next` 这条一步到位的入口——它内部调用的正是
@@ -467,7 +467,7 @@ class CampaignBuffFlowTest extends AbstractApiTest {
      * ## 为什么用「三次独立测量」而不是「同一角色一次」
      *
      * 先取一次**基准**（无增减益），再给攻方挂 `+5 敏捷` 量一次、再给守方挂 `+2 敏捷` 量一次，
-     * 三次的**差值**就是要验的并入量。同一角色可以连续发起多个动作（批次 50 / 契约 §55.2：
+     * 三次的**差值**就是要验的并入量。同一角色可以连续发起多个动作（契约 §55.2：
      * 一回合多动作，`END_TURN` 才轮换），所以三次测量不会触发回合推进——
      * 这一点很重要：一旦推进回合，增减益的剩余回合会被扣掉，判据就被污染了。
      * 夹具里 `turn_order` 全为 NULL，`maybeAdvanceCampaignRound` 会因「先手未结算」直接返回。
@@ -708,7 +708,7 @@ class CampaignBuffFlowTest extends AbstractApiTest {
     /**
      * 推进一个战役回合：走 `POST /api/battles/{battleId}/rounds/next`。
      *
-     * 这条是 `advanceCampaignRound` 的**一步到位入口**（批次 53 契约 §58 保留路径），
+     * 这条是 `advanceCampaignRound` 的**一步到位入口**（契约 §58 保留路径），
      * 与「全员 END_TURN 自动推进」进的是同一个方法；选它是因为造前置只要一场进行中的战斗，
      * 不牵进先手与行动权判定（那是 {@link BattleTurnFlowTest} 的判据范围）。
      *

@@ -7,7 +7,7 @@ import { dict } from '../../stores/dict'
 import type { ShopPriceEntryView, TradeView, WarehouseItemView } from '../../api/types'
 
 /**
- * 出售弹窗（`docs/接口契约.md` **§32.4 / §32.5 / §32.8**，批次 25 · D41）。
+ * 出售弹窗（`docs/接口契约.md` **§32.4 / §32.5 / §32.8**）。
  *
  * 「我的仓库」每行「出售」打开：选货币 + 数量，回收价 = **`floor(本组最低单价 / 2)`**，
  * 调 `POST /api/trade/sell`——物品从本人仓库扣减、货币入本人仓库（货币体积 0、不占容量）。

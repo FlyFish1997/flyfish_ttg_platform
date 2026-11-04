@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * 职业等级经验曲线的查询（批次 44，契约 §50.2）。
+ * 职业等级经验曲线的查询（契约 §50.2）。
  *
  * 与 {@link ProfessionRepository} 同一条纪律：**过滤与排序写在方法名里**，不靠调用方查出来再筛。
  * 「按 `profession_level` 升序」是契约 §50.2 第一行的对外行为，放在方法名里就没有
@@ -29,9 +29,9 @@ public interface ProfessionLevelExpRepository extends JpaRepository<ProfessionLe
     /**
      * 同一职业同一等级是否已有行（**任意状态都算占用**）。
      *
-     * 与库内唯一索引 {@code uq_t_profession_level_exp (profession_id, profession_level)} 同口径：
+     * 与库内唯一索引 {@code uq_t_profession_level_exp (profession_id,profession_level)} 同口径：
      * 索引不看状态，所以判重也不能加 {@code status = ENABLED} 的条件——否则
-     * 「停用第 N 级 → 再建第 N 级 → 数据库报 500」（与批次 28 字典判重同一条道理，§50.3）。
+     * 「停用第 N 级 → 再建第 N 级 → 数据库报 500」（与契约 §35 字典判重同一条道理，§50.3）。
      */
     boolean existsByProfessionIdAndProfessionLevel(String professionId, Integer professionLevel);
 }

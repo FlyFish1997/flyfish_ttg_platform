@@ -13,7 +13,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 63（契约 §4 种族 / 性别必选 + 默认立绘，§5 战役桌面立绘）的端到端判据。
+ * （契约 §4 种族 / 性别必选 + 默认立绘，§5 战役桌面立绘）的端到端判据。
  *
  * 这一批在角色卡上有两个**互相独立**的口径，混在一起就会互相掩盖，所以分开验：
  *
@@ -404,7 +404,7 @@ class DefaultPortraitFlowTest extends AbstractApiTest {
     private World newWorld(String campaignName) {
         String token = createShopAndLogin("it_b63p_shop_" + suffix);
 
-        // 1. 剧本 + 一章（批次 27 契约 §34.2：剧本发布前置 = 章节全部已发布）
+        // 1. 剧本 + 一章（契约 §34.2：剧本发布前置 = 章节全部已发布）
         String scenarioId = data(post("/api/scenarios",
                 Map.of("scenarioName", "立绘剧本_" + suffix, "scenarioSummary", "自动化测试"), token))
                 .get("scenarioId").toString();

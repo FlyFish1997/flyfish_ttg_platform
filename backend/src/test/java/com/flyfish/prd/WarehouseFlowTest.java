@@ -14,7 +14,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 仓库模块的端到端测试（批次 24 / D34，契约 §31.1–§31.4、§31.6、§31.7）。
+ * 仓库模块的端到端测试（契约 §31.1–§31.4、§31.6、§31.7）。
  *
  * 覆盖（与 task-5 的验收项一一对应）：
  *

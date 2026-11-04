@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 角色卡能力接口的端到端测试（契约 §37.3 / §37.4 / §37.5，批次 30）。
+ * 角色卡能力接口的端到端测试（契约 §37.3 / §37.4 / §37.5）。
  *
  * 判据主线：
  * - **A** 视图形状 / 授予 / 启停 / 拆装 / 幂等 / `40424` / `40422`·`40423` / `40000` / `40934`；
@@ -936,7 +936,7 @@ class CharacterAbilityFlowTest extends AbstractApiTest {
         Map<String, Object> body = new HashMap<>();
         body.put("characterName", name);
         body.put("gender", "M");
-        // 批次 63 起 raceId 必填；调用方没指定就用夹具种族（真实存在，否则 404）
+        // 此前 raceId 必填；调用方没指定就用夹具种族（真实存在，否则 404）
         body.put("raceId", raceId != null ? raceId : fixtureRaceId());
         if (professionId != null) {
             body.put("professionId", professionId);
@@ -951,7 +951,7 @@ class CharacterAbilityFlowTest extends AbstractApiTest {
         Map<String, Object> body = new HashMap<>();
         body.put("characterName", name);
         body.put("gender", "M");
-        // 批次 63 起 raceId 必填；调用方没指定就用夹具种族（真实存在，否则 404）
+        // 此前 raceId 必填；调用方没指定就用夹具种族（真实存在，否则 404）
         body.put("raceId", raceId != null ? raceId : fixtureRaceId());
         if (professionId != null) {
             body.put("professionId", professionId);

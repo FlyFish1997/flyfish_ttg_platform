@@ -21,7 +21,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * **验收库裁剪**的判据（批次 63 返工，用户 2026-11-01 口径：
+ * **验收库裁剪**的判据（返工，用户 2026-11-01 口径：
  * 「每批次交付验收前，需要**只留用于验收最新批次的测试数据**，以免旧批次产生影响」）。
  *
  * 做法是 `app.demo.acceptance-only=true`：{@link DemoDataSeeder} 跳过老演示数据集

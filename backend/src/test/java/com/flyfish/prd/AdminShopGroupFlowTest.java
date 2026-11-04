@@ -13,7 +13,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 22（D40，契约 §29.3 / §29.8）：**管理员店家分组 CRUD + 权限 + 校验 + 改组**。
+ * （D40，契约 §29.3 / §29.8）：**管理员店家分组 CRUD + 权限 + 校验 + 改组**。
  *
  * 端点覆盖（7 个新端点里的 6 个 + 改组那 1 个）：
  * - 匿名 `GET /api/shop-groups`：只出启用项、只有 `{groupId, groupName}`、`keyword` ≤ 20 字；

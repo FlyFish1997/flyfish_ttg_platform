@@ -18,7 +18,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 增减益定义（`T_BUFF` + `T_BUFF_EFFECT`，批次 71 / D74，契约 §70.3 / §70.4 / §70.5；
+ * 增减益定义（`T_BUFF` + `T_BUFF_EFFECT`，D74，契约 §70.3 / §70.4 / §70.5；
  * 业务规则契约 §28 R1–R3）。
  *
  * ## 三层结构里本类只管最上面一层
@@ -53,7 +53,7 @@ import java.util.Set;
  *    - `effectTarget = ATTR` → `attrCode` 必填且是字典 {@code CHAR_ATTR} 的启用项；
  *      **其它目标 → `attrCode` 必须为空**（`null` / 空白串归一为 `null` 不算错误，
  *      但**给了一个真属性码是 `40000`**——「必须为空」是校验不是建议，见 {@code validateEffects}）；
- *    - **同一增减益内 `(effectTarget, attrCode)` 不得重复**；
+ *    - **同一增减益内 `(effectTarget,attrCode)` 不得重复**；
  * 5. `PUT` 是**整体替换**：`effects` 先删后插（同一事务）。改动**不回溯**已施加的战役行；
  * 6. 停用后不能新施加 / 新挂靠（`40000`），**已存在的行照原回合数走完**——所以“启用”判定只在
  *    写入口与 {@link #requireEnabled} 里，读侧一律不看状态。

@@ -29,15 +29,15 @@ import java.nio.charset.StandardCharsets;
  * 2. **框架异常要翻译**：参数校验、请求体不可读、权限不足都翻成自己的错误码，不让 Spring 默认体漏出去——
  *    否则同一套接口会出现两种错误响应形状；
  * 3. **未知异常记日志、对外只给通用文案**：内部细节不外泄，但服务端必须留痕；
- * 4. **错误响应自己写，不过内容协商**（2026-10-15 批次 12 补，见下）。
+ * 4. **错误响应自己写，不过内容协商**（2026-10-15 契约 §20 补，见下）。
  *
  * <h2>为什么每个出口都直接写 {@link HttpServletResponse}，而不是返回 {@code ResponseEntity}</h2>
  *
  * 返回 {@code ResponseEntity} 时，Spring 写出响应体前要按**请求的 `Accept` 头**挑转换器。
- * 客户端写 `Accept: application/xml`（本项目只提供 JSON）时，这一步会再抛一次
+ * 客户端写 `Accept:application/xml`（本项目只提供 JSON）时，这一步会再抛一次
  * {@link HttpMediaTypeNotAcceptableException}；此时已经在"处理异常"的过程里，不会被本类接住，
  * 结果是**响应被已提交、body 丢掉**：改前实测业务错误变 `500` + **零字节**、
- * 未知路由变 `404` + 零字节（批次 12 验证者发现的 D18）。
+ * 未知路由变 `404` + 零字节（契约 §20 验证者发现的 D18）。
  *
  * 错误出口的职责是"把 code 与 message 送到调用方"，不是"满足调用方的表示偏好"：
  * 因此这里统一用 {@link #write} 直接把统一包装的 JSON 写进响应（与
@@ -78,7 +78,7 @@ public class GlobalExceptionHandler {
      * {@link MissingServletRequestParameterException}，它**不属于**上面那条
      * {@code MethodArgumentNotValidException}，于是掉进最后的兜底分支 → 对外报
      * `50000 服务器内部错误`。而"你没传 mapId"明明是**调用方**的问题，报成"服务器坏了"会
-     * 让前端与排错的人都找错方向（这条是批次 4 位置模块的实现者发现的真缺口）。
+     * 让前端与排错的人都找错方向（这条是契约 §12 位置模块的实现者发现的真缺口）。
      */
     @ExceptionHandler(MissingServletRequestParameterException.class)
     public void handleMissingParam(MissingServletRequestParameterException ex, HttpServletResponse response)
@@ -87,7 +87,7 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 方法参数上的 Bean Validation 失败（2026-10-11 补，批次 6 实现者发现）。
+     * 方法参数上的 Bean Validation 失败（2026-10-11 补，契约 §14 实现者发现）。
      *
      * `@RequestParam` / `@PathVariable` 上挂校验注解时，抛的是这一类而**不是**
      * {@code MethodArgumentNotValidException}（那只管 `@RequestBody`）——不接它就会掉进兜底报成
@@ -103,13 +103,13 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * **请求体读不出来**（2026-10-14 补，批次 10.1）。
+     * **请求体读不出来**（2026-10-14 补，契约 §18.1）。
      *
      * 为什么必须显式接这一类：body 不是合法 JSON（`{not json`）或干脆是空的时，Jackson 在
      * {@code @RequestBody} 的反序列化阶段就抛 {@link HttpMessageNotReadableException}，
      * 走不到 {@code @Valid} 那一档，于是掉进最后的兜底 → 对外报 `50000 服务器内部错误`。
      * 而"你的 JSON 语法错了"明明是**调用方**的问题，报成"服务器坏了"会让前端与排障的人都找错方向
-     * （这条是批次 10 独立验证者的 F1；同形状的畸形 JSON 打到批次 6 的既有端点也是 50000，
+     * （这条是契约 §18 独立验证者的 F1；同形状的畸形 JSON 打到契约 §14 的既有端点也是 50000，
      * 所以根因在**所有写端点共用**的异常出口，不属任何单个模块）。
      *
      * 注意与 {@code MethodArgumentNotValidException} 的分工：那一档管"JSON 合法但字段值不过关"，
@@ -124,7 +124,7 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * **`Content-Type` 不是 JSON**（2026-10-14 补，批次 10.1）。
+     * **`Content-Type` 不是 JSON**（2026-10-14 补，契约 §18.1）。
      *
      * 改前实测：`text/plain` 打到 `POST /api/auth/login` 同样掉进兜底报 `50000`（见
      * `.probe/b101-impl-red.log`）。HTTP 语义上这一类的正解是 **415**，与 400 不是一回事，
@@ -146,9 +146,9 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * **产不出客户端接受的表示**（2026-10-15 补，批次 12；待办 D15）。
+     * **产不出客户端接受的表示**（2026-10-15 补，契约 §20；待办 D15）。
      *
-     * 改前实测：`Accept: application/xml`（或 `text/html`）打**任何**端点——连 `permitAll` 的
+     * 改前实测：`Accept:application/xml`（或 `text/html`）打**任何**端点——连 `permitAll` 的
      * `GET /api/health` 也一样——拿到的是 `401` / `40100`「未登录或登录已失效」。原因是这一类
      * 异常没被接住，沿过滤器链上浮后被安全出口翻成了 401（见 `.probe/b12-d15-red.log`）。
      * 把「我产不出你要的表示」报成「你没登录」，会把前端与排障的人都引向"重新登录"这个错误方向。

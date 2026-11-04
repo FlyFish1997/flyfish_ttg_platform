@@ -7,7 +7,7 @@ import { dict } from '../../stores/dict'
 import type { ItemView, ShopPriceRowView } from '../../api/types'
 
 /**
- * 价格编辑弹窗（`docs/接口契约.md` **§32.3 / §32.4 / §32.8**，批次 25 · D41）。
+ * 价格编辑弹窗（`docs/接口契约.md` **§32.3 / §32.4 / §32.8**）。
  *
  * `PUT /api/shop/{shopId}/prices/{itemId}/{currencyItemId}` 是 **upsert**：
  * - 新建：选物品 + 货币 + 单价；

@@ -1,7 +1,7 @@
 package com.flyfish.prd.characterability;
 
 /**
- * 角色状态（`T_CHARACTER_STATE`）用到的码值（批次 34 / D56，契约 §41.2；应用层校验第 60 条）。
+ * 角色状态（`T_CHARACTER_STATE`）用到的码值（D56，契约 §41.2；应用层校验第 60 条）。
  *
  * 真源仍是 {@code tools/schema/seeds/dict.json}，这里只是代码引用它时的名字：
  * - 行状态取字典 {@code CHARACTER_STATE_STATUS}：{@link #ACTIVE} / {@link #EXPIRED}；

@@ -36,7 +36,7 @@ const MENUS: MenuItem[] = [
   // —— 店家侧（§14.1 全部 `SHOP_OR_ADMIN`）——
   { index: '/scenarios', label: '剧本', audience: 'shop' },
   { index: '/chapters', label: '独立章节', audience: 'shop' },
-  // 世界观管理（契约 §42.6，批次 35 · D31）：店家自建的纯文本世界观；剧本可挂载，首次发布后冻结。
+  // 世界观管理（契约 §42.6）：店家自建的纯文本世界观；剧本可挂载，首次发布后冻结。
   { index: '/worldviews', label: '世界观', audience: 'shop' },
   { index: '/bookshelves', label: '书架', audience: 'shop' },
   { index: '/shares', label: '别人分享给我的', audience: 'shop' },
@@ -45,7 +45,7 @@ const MENUS: MenuItem[] = [
   { index: '/buildings', label: '建筑', audience: 'shop' },
   { index: '/campaigns', label: '战役管理', audience: 'shop' },
   { index: '/campaigns/history', label: '历史战役', audience: 'shop' },
-  // 物品定义（契约 §53.5，批次 48）：**下放给店家**——写权限按创建者归属（店家只能改 / 启停自己建的，
+  // 物品定义（契约 §53.5）：**下放给店家**——写权限按创建者归属（店家只能改 / 启停自己建的，
   // 管理员可维护全部；历史物品 `creatorId = null` 只有管理员能动），所以菜单给 `shop`（店家 + 管理员）。
   { index: '/items', label: '物品定义', audience: 'shop' },
   // 技能 / 天赋定义（契约 §68.1 / §68.9）：从「基础数据维护」页提级成两个独立页，**紧邻物品定义**
@@ -53,22 +53,22 @@ const MENUS: MenuItem[] = [
   // `shop` = 店家 + 管理员；玩家敲 URL 会被 `shopOnly` 守卫挡回玩家首页。
   { index: '/skills', label: '技能', audience: 'shop' },
   { index: '/talents', label: '天赋', audience: 'shop' },
-  // 增减益定义（契约 §70.3 / §70.10，批次 71 · D74）：**紧邻技能 / 天赋**——三者同一套归属与可见范围
+  // 增减益定义（契约 §70.3 / §70.10）：**紧邻技能 / 天赋**——三者同一套归属与可见范围
   // 口径（§70.3 照 §68.3 / §68.4）：店家只能维护自己创建的，管理员不限；玩家敲 URL 被 `shopOnly` 挡回。
   { index: '/buffs', label: '增减益', audience: 'shop' },
-  // 玩家仓库（契约 §53.4 / §53.5，批次 48）：店家侧「本组全部玩家」名单，行上「仓库」弹窗复用
+  // 玩家仓库（契约 §53.4 / §53.5）：店家侧「本组全部玩家」名单，行上「仓库」弹窗复用
   // `StaffWarehouseDialog`（调容量 / 发放）。与「战役详情 → 成员行 → 仓库」两个入口并存。
   { index: '/player-warehouses', label: '玩家仓库', audience: 'shop' },
-  // 价格表（契约 §32.8，批次 25 · D41）：店家维护自己的价格；管理员进同一页可切换 SHOP 账号。
+  // 价格表（契约 §32.8）：店家维护自己的价格；管理员进同一页可切换 SHOP 账号。
   { index: '/shop-prices', label: '价格表', audience: 'shop' },
   // —— 玩家侧（§14.2 / §14.3）：放在店家项之后，店家看到的才是"自己的活 + 一张自己的玩家卡"——
   { index: '/my-characters', label: '我的角色卡', audience: 'login' },
   { index: '/my-campaigns', label: '我的战役', audience: 'player' },
   { index: '/my-campaigns/history', label: '历史对局', audience: 'player' },
-  // 我的仓库（契约 §31.8，批次 24 · D34）：**仅玩家**——每玩家一个仓库，店家 / 管理员没有自己的，
+  // 我的仓库（契约 §31.8）：**仅玩家**——每玩家一个仓库，店家 / 管理员没有自己的，
   // 他们看玩家的仓库走「账号管理」「战役成员」行上的「仓库」弹窗。
   { index: '/my-warehouse', label: '我的仓库', audience: 'player' },
-  // 商店 / 交易（契约 §32.8，批次 25 · D41）：玩家浏览本组价、购买；玩家间发起 / 确认交易。
+  // 商店 / 交易（契约 §32.8）：玩家浏览本组价、购买；玩家间发起 / 确认交易。
   // 店家 / 管理员没有仓库、也不参与买卖，所以这两项都是 `player`。
   { index: '/shop', label: '商店', audience: 'player' },
   { index: '/trades', label: '交易', audience: 'player' },
@@ -77,10 +77,10 @@ const MENUS: MenuItem[] = [
   { index: '/ability-shop', label: '技能天赋商城', audience: 'player' },
   // —— 管理员额外 ——（路径保持 `/admin/shops`，同一路由另有别名 `/admin/users`，见 router）
   { index: '/admin/shops', label: '账号管理', audience: 'admin' },
-  // 店家分组（契约 §29.3 / §29.7，批次 22 · D40）：管理员专属 CRUD；账号管理里「改组」是它的唯一消费方
+  // 店家分组（契约 §29.3 / §29.7）：管理员专属 CRUD；账号管理里「改组」是它的唯一消费方
   { index: '/admin/groups', label: '店家分组', audience: 'admin' },
-  // 基础数据维护（契约 §35.4，批次 28 · D30）：管理员专属；字典码值 / 种族 / 职业 / 职业曲线 / 格类型体力
-  // **五个页签**（§50 批次 44、§59 批次 55 各加一个页签；天赋 / 技能已提级成 `/skills`、`/talents`，§68.9）。
+  // 基础数据维护（契约 §35.4）：管理员专属；字典码值 / 种族 / 职业 / 职业曲线 / 格类型体力
+  // **五个页签**（§50 、§59 各加一个页签；天赋 / 技能已提级成 `/skills`、`/talents`，§68.9）。
   // 路径是 `/admin/base-data`，与「账号管理 / 店家分组」同在管理员区块（高亮按最长前缀匹配）。
   { index: '/admin/base-data', label: '基础数据维护', audience: 'admin' }
 ]
@@ -164,7 +164,7 @@ async function onLogout(): Promise<void> {
 const showChangePassword = ref(false)
 
 /**
- * 「个人资料」弹窗（契约 §48.3，批次 41 · D68）。
+ * 「个人资料」弹窗（契约 §48.3）。
  *
  * 入口放在「修改密码」与「退出登录」之间：前两个都改"我这个账号"，最后一个是离开。
  * 保存成功后弹窗自己刷新 auth store 的用户对象，所以这里**不需要**做任何收尾——

@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 技能定义接口（契约 §36.3，批次 29）。6 个端点，与 {@code TalentController} 一一对应：
+ * 技能定义接口（契约 §36.3）。6 个端点，与 {@code TalentController} 一一对应：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

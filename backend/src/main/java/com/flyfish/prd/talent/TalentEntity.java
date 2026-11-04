@@ -9,9 +9,9 @@ import java.time.LocalDateTime;
 
 /**
  * 天赋定义。对应 {@code T_TALENT}——真源是 {@code tools/schema/designs/t-talent.json}，
- * 这里只映射，不靠 JPA 反改表（{@code ddl-auto: none}）。
+ * 这里只映射，不靠 JPA 反改表（{@code ddl-auto:none}）。
  *
- * 三条要读的口径（批次 29，契约 §36.2 / §36.3）：
+ * 三条要读的口径（契约 §36.2 / §36.3）：
  *
  * 1. `talent_type` 取字典 {@code TALENT_TYPE}，`talent_level` 从 1 起；
  *    **等级上限不在表上**：它是「类型字典项」的 `num_value`（为空 = 不限）——
@@ -64,7 +64,7 @@ public class TalentEntity {
     private String effectDesc;
 
     /**
-     * 必然先手（批次 47 / 契约 §52.2 / 应用层校验第 68 条）：**0 不声明 / 1 必然先手**；
+     * 必然先手（契约 §52.2 / 应用层校验第 68 条）：**0 不声明 / 1 必然先手**；
      * `NULL`（历史行 / 未填）按 **0** 读，落库与视图都归一成 0 / 1。
      *
      * 它**不进有效属性**（不是 `CHAR_ATTR` 修正项）：只服务先手排序第 1 步，且判定还要求

@@ -14,7 +14,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 64（契约 §64.3 / §64.8 后端判据 7、8）：跨章节换位端点
+ * （契约 §64.3 / §64.8 后端判据 7、8）：跨章节换位端点
  * `POST /api/campaigns/{campaignId}/actions/transfer-chapter` 的端到端测试。
  *
  * # 每个用例保护哪一条契约
@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 章节越界 / 无图 | ③.2 #6 → `40952`；③.2 #7 → `40000` |
  * | 目标格不可通行 / 越界 / 被占 | ③.2 #8 → `40000` / `40003`；③.2 #9 → `40913` |
  * | 权限 / 状态 / 角色卡 | ③.2 #1 → `40300` / `40302`；#2 → `40902`；#3 → `40400` / `40948` |
- * | 先手未结算（批次 65 / §18.1 #4） | `turn_order` 全空 → 当前行动者为空 → 放行，且不自动推进回合 |
+ * | 先手未结算（契约 §18.1 #4） | `turn_order` 全空 → 当前行动者为空 → 放行，且不自动推进回合 |
  *
  * # 夹具纪律
  *
@@ -274,7 +274,7 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
      * 契约 ③.2 #3：角色卡必须**在本战役里「在用」**。
      * 不存在的卡 → `40400`；在用但 `turn_order` 为空、而**已有别人是当前行动者** → **`40948`**。
      *
-     * 批次 65（业务规则 §18.1 #4 / 契约 §2）改口径：`turn_order` 为空本身不再报 `40902`；
+     * （业务规则 §18.1 #4 / 契约 §2）改口径：`turn_order` 为空本身不再报 `40902`；
      * 是否放行只看「当前行动者」——为空则放行（见 `transferSucceedsWhenNoTurnOrderIsSettled`），
      * 非空且不是它才是 `40948`。
      */
@@ -293,10 +293,10 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
                 HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
     }
 
-    // ==================== 先手未结算（批次 65 / 业务规则 §18.1 #4） ====================
+    // ==================== 先手未结算（/ 业务规则 §18.1 #4） ====================
 
     /**
-     * 批次 65：**全部角色 `turn_order` 为空**（先手未结算）→ 当前行动者为 `null` → 换章放行。
+     * ：**全部角色 `turn_order` 为空**（先手未结算）→ 当前行动者为 `null` → 换章放行。
      *
      * 口径与 `requireCampaignCurrentActor` 逐字一致（契约 §2）；断言：
      * 1. 目标图落位（全局只剩一行 `ON_MAP`，旧图那行消失）；

@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * NPC 复制接口（批次 36 / D61，契约 §43.3，6 个端点）。
+ * NPC 复制接口（D61，契约 §43.3，6 个端点）。
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
@@ -35,7 +35,7 @@ import java.util.List;
 public class CharacterCloneController {
 
     private final CharacterCloneService cloneService;
-    /** 视图装配统一走 {@link CharacterService#viewOf}：批次 38 的派生字段要读职业曲线表。 */
+    /** 视图装配统一走 {@link CharacterService#viewOf}：契约 §45 的派生字段要读职业曲线表。 */
     private final CharacterService characterService;
 
     public CharacterCloneController(CharacterCloneService cloneService, CharacterService characterService) {

@@ -26,13 +26,13 @@ public final class ScenarioDtos {
             @jakarta.validation.constraints.Size(max = 1000) String scenarioSummary,
 
             /**
-             * 可选：创建即挂载的世界观（批次 35 / D31，契约 §42.3「既有端点扩展」）。
+             * 可选：创建即挂载的世界观（D31，契约 §42.3「既有端点扩展」）。
              * 规则同 §42.4.2：存在（40425）→ 启用（40939）→ 创建者或有效授权（40306）。
              */
             String worldviewId,
 
             /**
-             * 可选：封面地址（批次 63，契约 §2.2）。`null` / 空白 = 用默认封面。
+             * 可选：封面地址（契约 §2.2）。`null` / 空白 = 用默认封面。
              * 列宽 500，与 `T_SCENARIO.cover_url` 一致。
              *
              * 顺序排在 `worldviewId` **之后**：本批是「只增既有字段」的扩展，
@@ -46,7 +46,7 @@ public final class ScenarioDtos {
             @jakarta.validation.constraints.Size(max = 1000) String scenarioSummary,
 
             /**
-             * 可选：封面地址（批次 63，契约 §2.2）。**`null` = 不改**（与改卡「只改非空项」同口径）；
+             * 可选：封面地址（契约 §2.2）。**`null` = 不改**（与改卡「只改非空项」同口径）；
              * 传空串 = 「清掉自定义封面、回到默认图」——它是另一个业务动作，所以这里不把空串折成 null。
              */
             @jakarta.validation.constraints.Size(max = 500) String coverUrl) {
@@ -55,7 +55,7 @@ public final class ScenarioDtos {
     /**
      * 剧本视图。**列表页与详情页共用这一份**，所以封面两项两边都有。
      *
-     * 批次 63（契约 §2.2）：在 `scenarioSummary` **之后**插入两项——
+     * （契约 §2.2）：在 `scenarioSummary` **之后**插入两项——
      * `coverUrl`（**生效值**，永不为 `null`）与 `coverIsDefault`（`true` = 没有自定义封面）。
      * 位置是契约钉死的，测试按顺序断言。
      */
@@ -67,7 +67,7 @@ public final class ScenarioDtos {
             String coverUrl,
             /** `true` = 这个剧本**没有**自定义封面，`coverUrl` 是默认图（契约 §2.2）。 */
             boolean coverIsDefault,
-            /** 挂载的世界观；未挂为 null（批次 35 / D31，只增既有字段）。 */
+            /** 挂载的世界观；未挂为 null（D31，只增既有字段）。 */
             String worldviewId,
             String creatorId,
             String status,

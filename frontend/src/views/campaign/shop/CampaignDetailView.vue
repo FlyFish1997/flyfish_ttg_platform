@@ -23,7 +23,7 @@ import StaffWarehouseDialog from '../../../components/warehouse/StaffWarehouseDi
  * 战役详情（店家侧，§14.3 / §14.4 / §14.6）：成员（拉人 / 移出）、场次（排 / 开始 / 结束 / 取消）、
  * 出勤、结束/取消战役。
  *
- * ⚠️ **批次 49 起这一页的地址是 `/campaigns/:id/manage`**（契约 §54.10）：`/campaigns/:id`
+ * ⚠️ **此后起这一页的地址是 `/campaigns/:id/manage`**（契约 §54.10）：`/campaigns/:id`
  * 改成**战役桌面**（`CampaignWorkbenchView`）。本文件**一行业务逻辑都没删**——成员 / 场次 /
  * 出勤 / 结束取消仍然只在这里做，桌面只是"看地图与行动"的那一面。
  *
@@ -37,11 +37,11 @@ import StaffWarehouseDialog from '../../../components/warehouse/StaffWarehouseDi
  * 5. **结束场次的进度章节与纪都可选**（"本场没推进"要能记）——前端**不做必填拦截**；
  * 6. **出勤行直接来自 `GET /api/sessions/{id}/attendance`**：它列出本战役**在团成员**，
  *    这场还没记的人 `status = null`（前端显示"未记录"）。
- * 7. **32 位 `user_id` 展示（批次 21 · §28.4 / D36）**：成员列表与拉人选人下拉里，昵称下方灰色小字
+ * 7. **32 位 `user_id` 展示（§28.4 / D36）**：成员列表与拉人选人下拉里，昵称下方灰色小字
  *    显示响应里的 `userId`（点击复制）；**不拿登录名 / 昵称替代**。
- * 8. **入口保留**（批次 49 / 52）：`enter-campaign-characters` 保留在本页（批次 11 冒烟判据按它点进角色卡页）；
- *    `enter-campaign-battles` 已随战斗台独立页删除（批次 52 · §57.7），战斗主持动作并入战役桌面「主持」区；
- *    批次 49 起再加一个回桌面的入口（`back-to-campaign-board`）。
+ * 8. **入口保留**（/ 52）：`enter-campaign-characters` 保留在本页（冒烟判据按它点进角色卡页）；
+ *    `enter-campaign-battles` 已随战斗台独立页删除（§57.7），战斗主持动作并入战役桌面「主持」区；
+ *    此后起再加一个回桌面的入口（`back-to-campaign-board`）。
  */
 const route = useRoute()
 const router = useRouter()
@@ -129,12 +129,12 @@ const latestProgressChapterId = computed(() => {
   return withProgress[0]?.progressChapterId ?? ''
 })
 
-// ---------- 批次 64（契约 §64.3）：主持人「推进章节」 ----------
+// ---------- （契约 §64.3）：主持人「推进章节」 ----------
 
 /**
  * **本战役当前进度章节序号**（用户口径里的 X）。
  *
- * **权威来源 = `CampaignView.currentChapterNo`**（契约 **②.5**，批次 64 追加，后端由
+ * **权威来源 = `CampaignView.currentChapterNo`**（契约 **②.5**，追加，后端由
  * `T_CAMPAIGN.current_chapter_no` 直出）。契约没给的老后端 / 字段未落地时按下面两级**过渡兜底**：
  * 1. 本页刚调过 `PUT /current-chapter` → 用响应里的 `currentChapterNo`（比推的更准）；
  * 2. 已加载场次的「最新进度章节」→ 章节号（页面本来就在展示「最新进度」，同源）。
@@ -174,7 +174,7 @@ const effectiveCurrentChapterNo = computed<number>(() =>
 /**
  * 「最新进度」那一行的文案。
  *
- * 批次 64 起按**页面认定的当前进度章节**（{@link effectiveCurrentChapterNo}）取章节名：
+ * 此后起按**页面认定的当前进度章节**（{@link effectiveCurrentChapterNo}）取章节名：
  * 不结束场次的「推进章节」不会写 `T_SESSION`，只看场次会在推进成功后仍显示旧章（自相矛盾）。
  * 章节列表还没读到时退回旧口径（按场次的进度章节 id 找名字），读不到就显示 —。
  */
@@ -649,7 +649,7 @@ function doRemoveMember(row: CampaignMemberView): void {
   )
 }
 
-// ---------- 玩家仓库弹窗（批次 24 · 契约 §31.3 / §31.4 / §31.8，D34）----------
+// ---------- 玩家仓库弹窗（· 契约 §31.3 / §31.4 / §31.8，D34）----------
 
 /**
  * 店家的入口在「战役成员」每行：打开共用 `StaffWarehouseDialog`（传成员 `userId`）。
@@ -808,14 +808,14 @@ function doCancelCampaign(): void {
   )
 }
 
-// ---------- AI 托管配置弹窗（契约 §46.8，批次 39 · D28；批次 45 加自动轮转）----------
+// ---------- AI 托管配置弹窗（契约 §46.8；加自动轮转）----------
 //
 // 口径（契约 §46.7 / 业务规则 §18.2 / §51.2 / §51.6）：
 // 1. **默认全审**：本弹窗里没勾的类别 / NPC 都仍要人审；
 // 2. 审核粒度 = 内容类别 + 指定 NPC **叠加**，两者同时命中时**指定 NPC 优先**；
 // 3. 保存 = **整体替换**（`rules` 里没有的旧规则被后端删除），所以这里只按当前勾选重建；
 // 4. `aiEnabled` 是战役开关；`aiCenterEnabled` 是**后端配置项**（`app.ai-center`）是否就绪，只读展示；
-// 5. **自动轮转**（批次 45 · §51.6）也是整体替换的一部分：开关 + 间隔秒数 1..60（缺省 3），
+// 5. **自动轮转**（§51.6）也是整体替换的一部分：开关 + 间隔秒数 1..60（缺省 3），
 //    关掉 = 不自动发起（主持人仍可手动发起）；开着时由后端调度器按 §51.2 规则发起。
 const aiConfigVisible = ref(false)
 const aiConfigLoading = ref(false)
@@ -900,7 +900,7 @@ async function saveAiConfig(): Promise<void> {
   try {
     const saved = await aiApi.saveConfig(campaignId.value, {
       aiEnabled: aiConfigForm.aiEnabled,
-      // 批次 45（§51.5）：PUT 是整体替换，这两字段不传就等于关轮转 / 回到缺省 3 秒
+      // （§51.5）：PUT 是整体替换，这两字段不传就等于关轮转 / 回到缺省 3 秒
       autoRotationEnabled: aiConfigForm.autoRotationEnabled,
       autoRotationIntervalSeconds: aiConfigForm.autoRotationIntervalSeconds,
       note: aiConfigForm.note.trim(),

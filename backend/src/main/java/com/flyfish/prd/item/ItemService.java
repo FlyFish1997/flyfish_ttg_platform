@@ -23,9 +23,9 @@ import java.util.Set;
 /**
  * 物品定义（`T_ITEM`，契约 §26.2）。**全局库**：登录用户可读，写入口是店家 / 管理员。
  *
- * ## 批次 48：创建者归属（契约 §53.2–§53.3 / 应用层校验第 69 条）
+ * ##：创建者归属（契约 §53.2–§53.3 / 应用层校验第 69 条）
  *
- * `T_ITEM.creator_id` 是批次 48 加的归属列，它**只决定谁能改**，不改「物品定义是全局库」的其余口径
+ * `T_ITEM.creator_id` 是（契约 §53）加的归属列，它**只决定谁能改**，不改「物品定义是全局库」的其余口径
  * （读、发放到仓库、定价都不看归属，§53.10）。
  *
  * - 新建（{@link #create}）：`creator_id` = 调用者 `user_id`，由控制器从令牌取、按参数传入；
@@ -50,13 +50,13 @@ import java.util.Set;
  * 6. `itemDesc` / `effectDesc` ≤ 2000；
  * 7. `stackable` 只收 0 / 1，缺省 0；
  * 8. `effects`：`attrCode` 取字典 `CHAR_ATTR`、`numValue` 必填可负；同一 `attrCode` 不许重复
- *    （属性子表的唯一索引 `uq_t_attr_value (owner_type, owner_id, attr_code)` 是最终防线，
+ *    （属性子表的唯一索引 `uq_t_attr_value (owner_type,owner_id,attr_code)` 是最终防线，
  *    这里提前给 `40000`，否则会以约束违例掉成 `500`）。
  *
  * 3 与 5 是同一类错误（**条件字段**：类型决定它该不该有值），都报 `40000`——
  * 契约 §26.4 明确把它们归进「其余参数非法」。
  *
- * ## 批次 25：货币物品（D41，契约 §32.2 / 应用层校验第 47 条）
+ * ##：货币物品（D41，契约 §32.2 / 应用层校验第 47 条）
  *
  * 第 **2.5** 步加在「类型」之后：`is_currency = 1` ⟺ `item_type = CURRENCY`（缺省按 0 读）；
  * 是货币时额外要求 `volume = 0`（第 4 步后判）、`stackable = 1`（第 7 步后判），
@@ -66,7 +66,7 @@ import java.util.Set;
  * 货币的「数量」不落任何余额表：仓库里按 `T_WAREHOUSE_ITEM` 的 HELD 数量合计（§15 第 2 条），
  * 所以这里只负责「这件物品定义是不是钱」，不负责「谁有多少钱」。
  *
- * ## 批次 32：治疗量（D53，契约 §39.2 / 应用层校验第 57 条）
+ * ##：治疗量（D53，契约 §39.2 / 应用层校验第 57 条）
  *
  * 第 **6.5** 步加在「文本长度」之后（类型与文本都已判完，条件字段也已归位）：
  * `heal_amount` 缺省按 **0** 读（与 `stackable` 同一条归一化），必须 0~999；
@@ -74,7 +74,7 @@ import java.util.Set;
  * 「0 或空 = 不治疗」与「消耗品健康量为 0」是同一件事，所以归一化到 0 而不是保留 null——
  * 前端表单不该把 `null` 与 `0` 当两种「不治疗」。
  *
- * ## 批次 37：武器伤害（契约 §44.4 / 应用层校验第 62 条）
+ * ##：武器伤害（契约 §44.4 / 应用层校验第 62 条）
  *
  * 第 **6.6** 步加在治疗量之后，形状与 `heal_amount` 完全一样：`weapon_damage` 缺省按 **0** 读
  * （「0 或空 = 无加成」归一化成一个值），必须 0~999；**仅 {@code item_type = WEAPON} 可 > 0**，
@@ -84,7 +84,7 @@ import java.util.Set;
  * `BattleService` 的 `WEAPON_DAMAGE` 行动按 `T_ITEM.weapon_damage` 取「武器修正」。
  * 它刻意**不进 `T_ATTR_VALUE`**（决策 41）：武器伤害是行动公式里的独立项，不是角色五项属性。
  *
- * ## 批次 43：手持方式（契约 §49.2 / 应用层校验第 65 条）
+ * ##：手持方式（契约 §49.2 / 应用层校验第 65 条）
  *
  * 第 **6.7** 步加在武器伤害之后：`hand_hold_mode` 取字典 `HAND_HOLD_MODE`（{@link HandHoldModes}），
  * **仅 {@code item_type = WEAPON} 可填**；武器缺省 / 空 → **`ONE_HAND`**（落库与视图都归一），
@@ -92,7 +92,7 @@ import java.util.Set;
  * 它不取「0」而取「单手」——「这件武器是几只手拿」对武器恒有答案，`null` 只表示「不适用」。
  * 两槽占用的判定在 {@link CharacterItemService#equip}，本类只负责这一列的值是否合法。
  *
- * ## 批次 47：必然先手（契约 §52.2 / 应用层校验第 68 条）
+ * ##：必然先手（契约 §52.2 / 应用层校验第 68 条）
  *
  * 第 **6.8** 步加在手持方式之后：`first_strike` **可选、缺省 0**（不声明必然先手），
  * 只收 0 / 1，其它值 → `40000`。它**对任何物品类型都可填**（不像 `heal_amount` / `weapon_damage`
@@ -100,7 +100,7 @@ import java.util.Set;
  * 读侧只有先手排序第 1 步（`BattleService#hasGuaranteedInitiative`），且还要求
  * 「角色已装备（`HELD` + 槽位非空）+ 本定义启用」（§52.3）。
  *
- * ## 批次 55：两个距离字段（契约 §59 / 应用层校验第 70 条）
+ * ##：两个距离字段（契约 §59 / 应用层校验第 70 条）
  *
  * 第 **6.9** 步加在必然先手之后：
  * - `attack_range`（武器攻击距离）：**仅 {@code item_type = WEAPON} 可填**；武器缺省 / 空 → **1**，
@@ -129,7 +129,7 @@ import java.util.Set;
  *
  * ⚠️ **只存不算**（§5.4 第 9 条）：这里写入的数值修正**不参与战斗计算**，
  * `BattleService` 的「物品修正本批取 0」一字不变。**`weapon_damage` 不在此列**：它是独立的
- * 「武器修正」项，由 `BattleService` 在武器伤害行动里直接读（批次 37 / §44）。
+ * 「武器修正」项，由 `BattleService` 在武器伤害行动里直接读（§44）。
  */
 @Service
 public class ItemService {
@@ -138,13 +138,13 @@ public class ItemService {
     private static final int MAX_NAME_LENGTH = 200;
     private static final int MAX_DESC_LENGTH = 2000;
 
-    /** 消耗品治疗量上限（批次 32，契约 §39.2：`heal_amount` 0~999）。 */
+    /** 消耗品治疗量上限（契约 §39.2：`heal_amount` 0~999）。 */
     private static final int MAX_HEAL_AMOUNT = 999;
 
-    /** 武器伤害上限（批次 37，契约 §44.2 / 校验第 62 条：`weapon_damage` 0~999）。 */
+    /** 武器伤害上限（契约 §44.2 / 校验第 62 条：`weapon_damage` 0~999）。 */
     private static final int MAX_WEAPON_DAMAGE = 999;
 
-    /** 两个距离字段的范围（批次 55，契约 §59：`attack_range` / `use_range` 1~99，空 = 1）。 */
+    /** 两个距离字段的范围（契约 §59：`attack_range` / `use_range` 1~99，空 = 1）。 */
     private static final int MIN_RANGE = 1;
     private static final int MAX_RANGE = 99;
     private static final int DEFAULT_RANGE = 1;
@@ -272,7 +272,7 @@ public class ItemService {
     }
 
     /**
-     * 取物品并断言**当前调用者能维护它**（批次 48 / 契约 §53.3）：
+     * 取物品并断言**当前调用者能维护它**（契约 §53.3）：
      * 管理员放行；店家要求 `creator_id` 非空且等于调用者，否则 `40302`。
      *
      * `creator_id` 为空的历史物品对店家一律 `40302`——空**不是**「公共物品」，只有管理员能维护
@@ -335,7 +335,7 @@ public class ItemService {
     }
 
     /**
-     * 演示数据用（批次 48 / 契约 §53.3）：把**名字匹配且 `creator_id` 为空**的物品补上创建者。
+     * 演示数据用（契约 §53.3）：把**名字匹配且 `creator_id` 为空**的物品补上创建者。
      *
      * 为什么需要它：`T_ITEM` 的归属列是本批加的，**老演示库**里那 4 件演示物品的 `creator_id` 是空的，
      * 而演示种子的幂等键是物品名（不会重建这些行）——不补的话，demo_shop 在演示环境里改不了自己的物品。
@@ -382,7 +382,7 @@ public class ItemService {
         }
         dictService.requireCode(ItemTypes.DICT_TYPE, itemType, "itemType");
 
-        // 2.5 批次 25（D41，校验第 47 条）：is_currency 与 item_type 是**双条件**
+        // 2.5 契约 §32（D41，校验第 47 条）：is_currency 与 item_type 是**双条件**
         //     is_currency = 1 ⟺ item_type = CURRENCY；缺省按 0 读（既有物品都不是货币）
         Integer isCurrency = request.isCurrency() == null ? 0 : request.isCurrency();
         if (isCurrency != 0 && isCurrency != 1) {
@@ -413,7 +413,7 @@ public class ItemService {
         if (volume < 0) {
             throw new BizException(ErrorCode.PARAM_INVALID, "volume 不能为负");
         }
-        // 批次 25（校验第 47 条）：货币的体积必须是 0（它不占仓库容量）
+        // 契约 §32（校验第 47 条）：货币的体积必须是 0（它不占仓库容量）
         if (isCurrency == 1 && volume != 0) {
             throw new BizException(ErrorCode.PARAM_INVALID, "货币物品的 volume 必须为 0");
         }
@@ -435,7 +435,7 @@ public class ItemService {
         assertTextWithinLimit(request.itemDesc(), MAX_DESC_LENGTH, "itemDesc");
         assertTextWithinLimit(request.effectDesc(), MAX_DESC_LENGTH, "effectDesc");
 
-        // 6.5 批次 32（D53，契约 §39.2 / 校验第 57 条）：治疗量 0~999，且仅消耗品可 > 0。
+        // 6.5 （D53，契约 §39.2 / 校验第 57 条）：治疗量 0~999，且仅消耗品可 > 0。
         //     缺省按 0 读（「0 或空 = 不治疗」归一化成一个值，前端不必区分 null / 0）。
         Integer healAmount = request.healAmount() == null ? 0 : request.healAmount();
         if (healAmount < 0 || healAmount > MAX_HEAL_AMOUNT) {
@@ -447,7 +447,7 @@ public class ItemService {
                     "只有消耗品能填 healAmount > 0（当前 itemType=" + itemType + "）");
         }
 
-        // 6.6 批次 37（契约 §44.4 / 校验第 62 条）：武器伤害 0~999，且仅武器可 > 0。
+        // 6.6 （契约 §44.4 / 校验第 62 条）：武器伤害 0~999，且仅武器可 > 0。
         //     与 healAmount 同一条归一化：缺省按 0 读（「0 或空 = 无加成」只留一个值）。
         Integer weaponDamage = request.weaponDamage() == null ? 0 : request.weaponDamage();
         if (weaponDamage < 0 || weaponDamage > MAX_WEAPON_DAMAGE) {
@@ -459,7 +459,7 @@ public class ItemService {
                     "只有武器能填 weaponDamage > 0（当前 itemType=" + itemType + "）");
         }
 
-        // 6.7 批次 43（契约 §49.2 / 校验第 65 条）：手持方式只对武器有意义。
+        // 6.7 （契约 §49.2 / 校验第 65 条）：手持方式只对武器有意义。
         //     武器缺省 / 空 → ONE_HAND（落库与视图都归一，前端不必区分 null）；
         //     非武器恒 NULL，填非空 → 40000（与 armorPart / capacity 的「条件字段」同一类错误）。
         String handHoldMode = blankToNull(request.handHoldMode());
@@ -474,14 +474,14 @@ public class ItemService {
                     "只有武器能填 handHoldMode（当前 itemType=" + itemType + "）");
         }
 
-        // 6.8 批次 47（契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1。
+        // 6.8 （契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1。
         //     与 is_currency 同一条归一化写法（「null 与 0 都表示不声明」，前端不必区分）。
         Integer firstStrike = request.firstStrike() == null ? 0 : request.firstStrike();
         if (firstStrike != 0 && firstStrike != 1) {
             throw new BizException(ErrorCode.PARAM_INVALID, "firstStrike 只接受 0 或 1");
         }
 
-        // 6.9 批次 55（契约 §59 / 校验第 70 条）：
+        // 6.9 （契约 §59 / 校验第 70 条）：
         //   - attackRange 仅武器可填（武器缺省 / 空 → 1，非武器必须为空）；
         //   - useRange 任何类型都可填（缺省 / 空 → 1）；
         //   两者范围 1~99，越界 → 40000。
@@ -512,7 +512,7 @@ public class ItemService {
         if (stackable != 0 && stackable != 1) {
             throw new BizException(ErrorCode.PARAM_INVALID, "stackable 只接受 0 或 1");
         }
-        // 批次 25（校验第 47 条）：货币必须可堆叠（仓库里按数量合计，不占行数）
+        // 契约 §32（校验第 47 条）：货币必须可堆叠（仓库里按数量合计，不占行数）
         if (isCurrency == 1 && stackable != 1) {
             throw new BizException(ErrorCode.PARAM_INVALID, "货币物品的 stackable 必须为 1");
         }
@@ -549,7 +549,7 @@ public class ItemService {
                 request.iconUrl(), checked);
     }
 
-    /** 距离字段的 1~99 校验（批次 55 / 契约 §59）：越界 → `40000`。 */
+    /** 距离字段的 1~99 校验（契约 §59）：越界 → `40000`。 */
     private static void assertRange(int value, String field) {
         if (value < MIN_RANGE || value > MAX_RANGE) {
             throw new BizException(ErrorCode.PARAM_INVALID,
@@ -646,7 +646,7 @@ public class ItemService {
     /**
      * 列表的 `status` 过滤口径（见 {@link #list}）。
      *
-     * `DISABLED` 从「仅管理员」放宽到「店家 / 管理员」（批次 48 / 契约 §53.3）；`canManage` 由控制器按
+     * `DISABLED` 从「仅管理员」放宽到「店家 / 管理员」（契约 §53.3）；`canManage` 由控制器按
      * `CurrentUser.isShop()` 传入（管理员算店家，跨表决策 24），**玩家 `40300`**。
      */
     private static String resolveListStatus(String status, boolean canManage) {

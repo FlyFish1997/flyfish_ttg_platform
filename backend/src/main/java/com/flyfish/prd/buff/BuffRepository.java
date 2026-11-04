@@ -5,7 +5,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import java.util.List;
 
 /**
- * 增减益定义查询（批次 71 / D74，契约 §70.3）。
+ * 增减益定义查询（D74，契约 §70.3）。
  *
  * **过滤写在方法名里**（与 {@code SkillRepository} / {@code ItemRepository} 同一条纪律）：
  * 「列表默认只出启用项」是 §70.3 的对外行为，放在方法名里就没有"调用方忘了过滤"的机会。

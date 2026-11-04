@@ -6,8 +6,8 @@ import { dict } from '../../stores/dict'
 import type { EffectiveAttrModifierView, EffectiveAttrsView } from '../../api/types'
 
 /**
- * 角色卡**有效属性**展示（`docs/接口契约.md` **§40.3 / §40.6**，批次 33 · D54；
- * 批次 34 · D56 加**角色状态 STATE**）。
+ * 角色卡**有效属性**展示（`docs/接口契约.md` **§40.3 / §40.6**；
+ *  加**角色状态 STATE**）。
  *
  * 同一个组件挂两处（与 `CharacterItemsPanel` / `CharacterAbilitiesPanel` 同一套复用口径）：
  * - **NPC 详情页**（卡主 = 店家）；
@@ -59,7 +59,7 @@ const SOURCE_TYPE_LABELS: Record<string, string> = {
   TALENT: '天赋',
   SKILL: '技能',
   ITEM: '物品',
-  /** 批次 34（§41.4）：跨战斗的**角色状态**（战斗外施放技能产生；含剩余回合）。 */
+  /** （§41.4）：跨战斗的**角色状态**（战斗外施放技能产生；含剩余回合）。 */
   STATE: '状态'
 }
 

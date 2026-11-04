@@ -8,18 +8,18 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 物品价格。对应 {@code T_ITEM_PRICE}（批次 25 / D41，契约 §32.2）——一行 =
+ * 物品价格。对应 {@code T_ITEM_PRICE}（D41，契约 §32.2）——一行 =
  * 「某店家把某件物品按某货币物品的单价」。
  *
  * 三条要读的口径：
- * - **带 `shop_id`**：同一 `(物品, 货币物品)` 可以被多个店家各定一个价（§15 第 1 条），
+ * - **带 `shop_id`**：同一 `(物品,货币物品)` 可以被多个店家各定一个价（§15 第 1 条），
  *   买家按**本组最低价**成交（见 {@link ItemPriceService#lowestPriceForPlayer}）。
- * - **唯一约束 `uq_t_item_price_01 (shop_id, item_id, currency_item_id)`**：一个店家的同一对
- *   (物品, 货币) 只有一行；改价是 **upsert**（§32.4 的 PUT），不是新插一行。
+ * - **唯一约束 `uq_t_item_price_01 (shop_id,item_id,currency_item_id)`**：一个店家的同一对
+ *   (物品,货币) 只有一行；改价是 **upsert**（§32.4 的 PUT），不是新插一行。
  * - **没有历史版本**（§32.9 效力边界 ⑧）：改价即覆盖，`updated_at` 变、旧价不留痕。
  *
  * 真源是 {@code tools/schema/designs/t-item-price.json}，表由生成器产出，**不要反向改表**
- * （{@code ddl-auto: none}）。`reserve_1/2/3` 刻意不映射（本批没有读写口径）。
+ * （{@code ddl-auto:none}）。`reserve_1/2/3` 刻意不映射（本批没有读写口径）。
  */
 @Entity
 @Table(name = "T_ITEM_PRICE")

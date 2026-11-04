@@ -28,7 +28,7 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const BASE = process.env.E2E_BASE ?? 'http://127.0.0.1:5173'
 const USER = process.env.E2E_USER ?? 'demo_shop'
 const PASSWORD = process.env.E2E_PASSWORD ?? 'Demo12345'
-/** 玩家侧流程（批次 6 的权限分离与批次 11 的带卡进团）用的账号，与店家分开。 */
+/** 玩家侧流程（权限分离与带卡进团）用的账号，与店家分开。 */
 const PLAYER_USER = process.env.E2E_PLAYER_USER ?? 'demo_player'
 const PLAYER_USER_PASSWORD = process.env.E2E_PLAYER_PASSWORD ?? 'Demo12345'
 const OUT = process.env.E2E_OUT ?? path.resolve(here, '../../.probe/e2e-shots')
@@ -84,7 +84,7 @@ console.log(`账号：  ${USER}`)
 console.log(`截图：  ${OUT}\n`)
 
 /**
- * 批次 39（契约 §46.8 / D28）：**stub AI 中心**必须与后端同时就绪。
+ * （契约 §46.8 / D28）：**stub AI 中心**必须与后端同时就绪。
  *
  * 后端启动参数（Lead 统一起，见任务约定）：
  *   APP_AI_CENTER_ENABLED=true
@@ -113,7 +113,7 @@ page.on('console', (m) => {
 
 /**
  * 记录运行期出现的 401。**只有业务码 `40100` 会**触发 `frontend/src/api/client.ts` 的 `clearToken()`
- * （批次 15 / D22 之后按业务码判，不再按 HTTP 状态码判——`40103` 那类同样走 401，但只抛错、不清令牌），
+ * （/ D22 之后按业务码判，不再按 HTTP 状态码判——`40103` 那类同样走 401，但只抛错、不清令牌），
  * 那时主 context 会掉登录，后面所有判据会连着红一片。
  * 以前这类间歇红只能靠猜；现在失败时至少能看到是**哪个请求**返回的 401。
  */
@@ -261,8 +261,8 @@ await check('退出登录回到登录页', async () => {
  * 少一次重判就会放行到受保护页面，要第二次导航才回登录页。
  *
  * ⚠️ 这一条跑完，主 context 是**未登录**状态（它故意把令牌写成垃圾值）。
- * 所以紧接着要**重新登录店家**：批次 11 之前，这条判据后面没有别的主 context 判据，
- * 缺这一步不会被打红；批次 11 的三条店家判据加在后面，漏了就会全部假红
+ * 所以紧接着要**重新登录店家**：此前，这条判据后面没有别的主 context 判据，
+ * 缺这一步不会被打红；三条店家判据加在后面，漏了就会全部假红
  * （2026-10-14 实测：6 条新判据全红，根因就在这一处）。
  */
 await check('失效令牌首次导航被送回登录页（且令牌被清掉）', async () => {
@@ -289,7 +289,7 @@ await check('恢复主 context 的店家登录态（后续店家判据的前置�
 })
 
 /**
- * 回归判据（批次 6，用户验收要求）：**权限分离**——玩家只能看到/进入自己的三项，
+ * 回归判据（用户验收要求）：**权限分离**——玩家只能看到/进入自己的三项，
  * 且**直接敲店家专属 URL 会被挡回**（"只把菜单藏起来"不算数）。
  *
  * 两条设计要点：
@@ -331,7 +331,7 @@ await check('权限分离：玩家只有七项菜单（含「技能天赋商城�
     const landed = new URL(playerPage.url()).pathname
     must(landed === '/my-characters', `玩家访问 /scenarios 应落到 /my-characters，实际：${landed}`)
 
-    // 批次 35 新增的店家专属页同样必须被守卫挡回（契约 §42.6：`/worldviews` 是 shopOnly）
+    // 新增的店家专属页同样必须被守卫挡回（契约 §42.6：`/worldviews` 是 shopOnly）
     await playerPage.goto(`${BASE}/worldviews`, { waitUntil: 'domcontentloaded' })
     await playerPage.waitForFunction(() => location.pathname !== '/worldviews', null, { timeout: 15000 })
     must(
@@ -348,7 +348,7 @@ await check('权限分离：玩家只有七项菜单（含「技能天赋商城�
 
 /**
  * =====================================================================================
- * 批次 11（契约 §18 战役角色卡 / §16 战斗）：店家侧两个新页 + 玩家侧「带卡进团」
+ * （契约 §18 战役角色卡 / §16 战斗）：店家侧两个新页 + 玩家侧「带卡进团」
  *
  * 纪律与前面各条一致：
  * - **每轮用 `Date.now()` 命名新建对象**：演示库会累积，判据只看本轮创建的那几条；
@@ -419,9 +419,9 @@ async function openTalentPage(target) {
 /**
  * 从战役列表点进「迷雾灯塔」那条战役的详情页（这条演示数据是 seeder 保证存在的）。
  *
- * ⚠️ **别用它做批次 11 的前置**：演示数据里**只有剧本**，一场战役都没有
+ * ⚠️ **别用它做前置**：演示数据里**只有剧本**，一场战役都没有
  * （`DemoDataSeeder` 不建战役），而战役页只列「我参加的 / 我开的」战役。
- * 批次 11 的判据因此**自己在界面里新建战役**（见 `createCampaign`）。
+ * 判据因此**自己在界面里新建战役**（见 `createCampaign`）。
  */
 async function openDemoCampaignDetail() {
   await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
@@ -474,7 +474,7 @@ async function pickOptionByText(root, selectTestId, text) {
  *
  * `dropdownLocator`（可选）：调用方已经绑定好的「这次点开的那个 select **自己的**下拉」，
  * 由 `openSelectOwnDropdown` 返回。批 20 P1 修法的入口——不传时仍按原来的「当前可见下拉」取，
- * 既有直接调用点（批次 3 / 11 / 19 里没传的）行为一字不变。
+ * 既有直接调用点（/ 11 / 19 里没传的）行为一字不变。
  *
  * 两个实测得来的写法（2026-10-14）：
  * 1. 不按 `value` 选：Element Plus 渲染出来的 `<li class="el-select-dropdown__item">`
@@ -565,7 +565,7 @@ async function rawApiProbe(pageRef, path, method, body) {
 }
 
 /**
- * 批次 53（契约 §58）：动作**唯一入口**在战役层——`POST/GET /api/battles/{id}/actions` 已删除。
+ * （契约 §58）：动作**唯一入口**在战役层——`POST/GET /api/battles/{id}/actions` 已删除。
  *
  * 为了让既有探针继续表达「对**这一场**战斗发动作」，这里在探针层做一次改写：
  * 按 `battleId` 反查 `campaignId` → 打到 `/api/campaigns/{campaignId}/actions`，
@@ -589,7 +589,7 @@ async function apiProbe(pageRef, path, method, body) {
 }
 
 /**
- * 批次 52（§57.7）：战斗台独立页已删，六个主持动作并入战役桌面「主持」区。
+ * （§57.7）：战斗台独立页已删，六个主持动作并入战役桌面「主持」区。
  * 本辅助进 `/campaigns/:id`（战役桌面）→ 打开「主持」页签 → 等主持面板出现。
  */
 async function b52OpenHostPanel(campaignId) {
@@ -637,10 +637,10 @@ await check('批次11：战役详情有「战役角色卡」入口且角色卡�
 })
 
 /**
- * 给「建卡」弹窗补上**批次 63 起必填**的种族与性别两项（契约 §63.4）。
+ * 给「建卡」弹窗补上**此后起必填**的种族与性别两项（契约 §63.4）。
  *
  * 为什么要抽成辅助：冒烟里有 4 处走界面建卡（`createAndEnableNpc` / 数值建卡 /
- * `b47CreateNpcViaUi` / 玩家建卡），批次 63 之后**每一处都必须先选这两项**，
+ * `b47CreateNpcViaUi` / 玩家建卡），此后**每一处都必须先选这两项**，
  * 否则点「创建」会被表单校验拦下、弹窗不关，红的是"没建出来"而不是被测口径。
  *
  * 种族优先用**演示种族「人类」**（`DemoDataSeeder` §27.5 按名幂等，名字稳定）；
@@ -659,7 +659,7 @@ async function fillNpcRequiredPickers(pageRef, dialog, label) {
     // 也不能直接取「下拉里的第一个」：跑过多轮之后下拉里堆满各轮自建的种族，顺序不可控。
     await pickFirstOrNamedOption(pageRef, raceSelect, await zeroAttrRaceName(pageRef), label)
   } else {
-    // 列表接口失败时表单会降级成手填 ID 输入框（批次 20 的口径）——那就填一个已知可用的 ID
+    // 列表接口失败时表单会降级成手填 ID 输入框（口径）——那就填一个已知可用的 ID
     const raceIdInput = dialog.locator('[data-testid="npc-race-id"] input')
     if (await raceIdInput.isVisible().catch(() => false)) {
       await typeInto(raceIdInput, await demoRaceIdOrDefault(pageRef))
@@ -676,7 +676,7 @@ async function fillNpcRequiredPickers(pageRef, dialog, label) {
  *
  * 为什么不写死「人类」：判据不该依赖演示数据的具体名字（演示库关了就没有）。但**也不能随便挑**：
  * 建卡表单的属性区会把种族值当**下限**，带种族值的种族会让「合计分配 = 10」的判据全体失真
- * （批次 47 就是这么红的：随机选到一个带种族值的种族 → 已分配 7 点）。
+ * （就是这么红的：随机选到一个带种族值的种族 → 已分配 7 点）。
  * 所以按「先找演示种族、再找任意一个五项都为 null/0 的」两级回落。
  */
 async function zeroAttrRaceName(pageRef) {
@@ -709,7 +709,7 @@ async function pickFirstOrNamedOption(target, selectLocator, preferredText, labe
   const chosen = preferredText && texts.includes(preferredText) ? preferredText : texts[0]
   /**
    * ⚠️ 必须按**文本完全相等**点，不能用 `getByRole('option', { name })`：
-   * Playwright 的 `name` 默认是**子串**匹配（`exact: false`）。批次 63 之后出现过真实事故：
+   * Playwright 的 `name` 默认是**子串**匹配（`exact: false`）。此后出现过真实事故：
    * 想选 `冒烟种族-<RUN>`，却命中了 `批次39冒烟种族-<RUN>`（前者是后者的子串），
    * 那个种族的种族值合计 3 → 建卡时「已分配 7 点 · 必须正好 10 点」直接报错。
    */
@@ -729,7 +729,7 @@ async function pickFirstOrNamedOption(target, selectLocator, preferredText, labe
 }
 
 /**
- * 演示种族「人类」的 `raceId`（批次 63 的必填项要它）；取不到时退回列表第一个。
+ * 演示种族「人类」的 `raceId`（必填项要它）；取不到时退回列表第一个。
  *
  * 每次调用都读一次接口而不是缓存：只有少数几处用它，读一次比维护缓存简单，
  * 也不会出现"缓存了上一轮的 id、库被 -Reset 后失效"这种脏读。
@@ -748,7 +748,7 @@ async function demoRaceIdOrDefault(pageRef) {
 }
 
 /**
- * **接口层建卡**要补的两个必填项（批次 63 / 契约 §63.4）。
+ * **接口层建卡**要补的两个必填项（契约 §63.4）。
  *
  * 冒烟里有一批判据是「绕过界面、直接打 `POST /api/{npc-}characters`」的（为了跳过 UI 开销）。
  * 契约把那两个字段改成必填之后，这些请求必须带上它们，否则会变成「因为缺字段而 40000」——
@@ -783,7 +783,7 @@ async function fillPlayerCardRequiredPickers(target, dialog, label) {
  * 在界面里建一张 NPC 卡并**启用**（新建出来是「草稿」，草稿卡加进战役会被拒 `40902`）。
  * `characterId` 从详情页 URL 取——走界面，不直插库。
  *
- * 批次 63（契约 §63.4）：建卡时**种族与性别已是必填**（缺失 / 空白 → `400/40000`），
+ * （契约 §63.4）：建卡时**种族与性别已是必填**（缺失 / 空白 → `400/40000`），
  * 所以这里必须先选这两项，否则点「创建」会被表单拦下、弹窗不关（判据会红在"没建出来"）。
  * 选什么不重要——本判据要证明的是"界面能建出 NPC 并启用"，不是"种族选对了"。
  */
@@ -933,7 +933,7 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
 
   // ① 拉 demo_player 进团（判据 4 的「带卡进团」要用到这个成员身份），
   //    并给这个战役放一张「在用」的 NPC 卡（判据 2 那张卡放的是判据 1 的战役，不是这个）
-  // 批次 49（§54.10）：拉人弹窗在**管理页**（`/campaigns/{id}/manage`），`/campaigns/{id}` 已是战役桌面
+  // （§54.10）：拉人弹窗在**管理页**（`/campaigns/{id}/manage`），`/campaigns/{id}` 已是战役桌面
   await page.goto(`${BASE}/campaigns/${battleCampaignId}/manage`, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('[data-testid="enter-campaign-characters"]', { timeout: 15000 })
   await page.getByRole('button', { name: '拉人进战役' }).click()
@@ -983,7 +983,7 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
    * 建剧本 → 建章节 → 发布章节 → 发布剧本 → 上架 → 建战役，全部走真实端点（界面用的就是这些端点）。
    * 新建的章节天然没有地图，于是「禁用 + 说明文案」这一段每轮都是真的在验。
    *
-   * 批次 27（契约 §34.2）：`POST /api/scenarios/{id}/publish` **要求该剧本下所有章节都已发布**
+   * （契约 §34.2）：`POST /api/scenarios/{id}/publish` **要求该剧本下所有章节都已发布**
    * （否则 `40930`），所以这里必须先 `POST /api/chapters/{id}/publish` 再发布剧本。
    */
   const freshScenario = await apiProbe(page, '/api/scenarios', 'POST', {
@@ -1088,7 +1088,7 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
   // ⑤ 加参战者。参战者只接受**本战役里「在用」**的卡（否则 40400）。
   //    用刚建的那张 NPC 卡（**它有自己的名字**：判据 3 前面那张 `NPC_NAME_3` 是另一张卡，
   //    若同名，这里的下拉与参战者行都会分不清是哪一张）。
-  //    它的位置由第 ⑦ 步在 MOVE 之前设置（位置是批次 7 的模块）。
+  //    它的位置由第 ⑦ 步在 MOVE 之前设置（位置是模块）。
   const battleCardCharacterId = await createAndEnableNpc(NPC_NAME_4)
   await placeCampaignCharacter(noMapCampaignId, battleCardCharacterId, NPC_NAME_4)
   await b52OpenHostPanel(noMapCampaignId)
@@ -1131,7 +1131,7 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
   //
   // 前置：**行动者必须先在这张图上有「在图中」的位置记录**，否则 `MOVE` 直接 `40000`
   // （实测文案：「行动者在这张战斗地图上没有「在图中」的位置记录，无法结算移动」）。
-  // 位置是**批次 7 的模块**（§12.4 / §15），本批不重做它的界面——所以这里用它的真实端点把角色
+  // 位置是**模块**（§12.4 / §15），本批不重做它的界面——所以这里用它的真实端点把角色
   // 放到左上角，再用**战斗页的界面**发这次移动（判据要验的是后者）。
   const battleListForMap = await apiProbe(page, `/api/campaigns/${noMapCampaignId}/battles`, 'GET')
   must(
@@ -1152,7 +1152,7 @@ await check('批次11：无地图时建战斗禁用 → 建图 → 建战斗 →
   await actorSelect.click()
   await pickDropdownItemByText(page, NPC_NAME_4)
   await actorSelect.press('Escape')
-  // 批次 55（§59）：移动体力按**路径逐格累加**，旧夹具从 (0,0) 走到 (1,2) 要 3 点、
+  // （§59）：移动体力按**路径逐格累加**，旧夹具从 (0,0) 走到 (1,2) 要 3 点、
   // 超过这张 NPC 卡的体力（1~2 点）→ 40915。这里改成**相邻一格**，判据仍验「战斗页移动产出行动结果」。
   await typeInto(page.locator('[data-testid="board-host-to-row"] input'), 0)
   await typeInto(page.locator('[data-testid="board-host-to-col"] input'), 1)
@@ -1455,9 +1455,9 @@ await check('批次11：移动表单坐标基准 0 起（min=0、填 0 不被夹
   await page.screenshot({ path: path.join(OUT, '16-move-coordinate-base.png') })
 })
 
-// ---- 判据 8（批次 12 · D17）：陈旧令牌仍在 localStorage 时，密码正确必须能登进去 ----
+// ---- 判据 8：陈旧令牌仍在 localStorage 时，密码正确必须能登进去 ----
 /**
- * 缺陷（D17，批次 11 复验者发现，契约 §20.2）：`frontend/src/api/client.ts` 的 `request()`
+ * 缺陷（D17，批次 11 复验者发现，契约 §20.2）：`frontend/src/api/client.ts` 的 `request`
  * **无条件**给每个请求加 `Authorization`——包括 `POST /api/auth/login`；后端安全过滤器
  * 在匹配 `permitAll` **之前**先处理 `Authorization`，非法令牌一律先回 `401/40100`。
  * 于是「旧令牌还在、`refreshMe()` 的 401 还没回来就提交登录」→ 密码正确也提示「未登录或登录已失效」。
@@ -1514,11 +1514,11 @@ await check('批次12：localStorage 残留陈旧令牌时，密码正确仍能�
 })
 
 /**
- * 回归判据（批次 13，待办 D19）：**被 abort 的 `GET /api/users/me` 不得把令牌清掉**。
+ * 回归判据（待办 D19）：**被 abort 的 `GET /api/users/me` 不得把令牌清掉**。
  *
  * 原实现（`stores/auth.ts` 的 `refreshMe()`）对**任何**异常都 `clearToken()`：`page.reload()`
  * 打断在飞的 `GET /api/users/me` 会得到 `net::ERR_ABORTED`，于是令牌被清、守卫把人送回 `/login`——
- * **全程没有任何 401**。批次 12 的验证者用「延迟 500ms + 在飞时 reload」确定性复现过这个症状，
+ * **全程没有任何 401**。验证者用「延迟 500ms + 在飞时 reload」确定性复现过这个症状，
  * 并把它登记为 D19（当轮 6 次冒烟里有 1 次就是被它弄红的）。
  *
  * 为什么这样写判据：
@@ -1584,7 +1584,7 @@ await check('批次13：被 abort 的 /api/users/me 不得清掉令牌、不得�
 
 /**
  * =====================================================================================
- * 批次 14（契约 §22.1 / D8）：改密的**版本闸**必须真的生效，且演示账号必须被复原
+ * （契约 §22.1 / D8）：改密的**版本闸**必须真的生效，且演示账号必须被复原
  *
  * 这一条故意放在**最后**：它会 `token_version + 1`，把**所有设备**（含主 context 此刻手里的
  * 令牌）一起踢下线——放中间会让后面所有店家判据成片假红。既有 26 条的语义一个字没改。
@@ -1779,10 +1779,10 @@ await check('批次14：改密后旧令牌立刻失效、新密码可登录，�
 })
 
 /**
- * 回归判据（批次 15，待办 D22）：**改密时填错「当前密码」不得把登录态清掉**。
+ * 回归判据（待办 D22）：**改密时填错「当前密码」不得把登录态清掉**。
  *
  * 根因：`api/client.ts` 原先写 `if (resp.status === 401) { clearToken() }` —— **按 HTTP 状态码判**。
- * 而批次 14 新增的 `40103`（原密码不正确，契约 §22.1）**故意也用 HTTP 401**（它属于"未通过认证"这一类）。
+ * 而新增的 `40103`（原密码不正确，契约 §22.1）**故意也用 HTTP 401**（它属于"未通过认证"这一类）。
  * 于是用户把当前密码打错一次：弹窗提示是对的，但**本地令牌已被清** → 下一次导航被守卫送回 `/login`；
  * 而服务端那个令牌其实仍然有效（契约 §23.1）。
  *
@@ -1857,9 +1857,9 @@ await check('批次15：改密时填错当前密码不得清掉登录态、不�
 })
 
 /**
- * 回归判据（批次 16，待办 D23）：**服务端吊销令牌后，`client.ts` 必须清掉 localStorage 的令牌**。
+ * 回归判据（待办 D23）：**服务端吊销令牌后，`client.ts` 必须清掉 localStorage 的令牌**。
  *
- * 为什么需要它（批次 15 验证者的发现）：把 `client.ts` 的 401 分支改成"**永不清令牌**"，
+ * 为什么需要它（验证者的发现）：把 `client.ts` 的 401 分支改成"**永不清令牌**"，
  * 冒烟**仍然全绿** —— 因为既有两条 401 判据都不经过 `client.ts`：
  * 第 14 条的令牌是 `stores/auth.ts` 的 `refreshMe()` 清的；第 25 条走 `noAuth` 登录。
  * 也就是说「`401` + `40100` 必须清 localStorage 令牌」这条性质**没有交付判据盯住**。
@@ -1904,7 +1904,7 @@ await check('批次16：服务端吊销令牌后，同一文档里打一次受�
     //    并放两个"无整页重载"守卫。
     //    ⚠️ 必须点**与当前页不同**的菜单：登录后已落在 `/scenarios`，点同一个「剧本」会被
     //    Vue Router 当重复导航短路（`history` 调用 0 次、pathname 不变）—— 那样"SPA 导航"名不副实，
-    //    守卫也就没东西可守（批次 16 验证者 v2 实测指出）。
+    //    守卫也就没东西可守（验证者 v2 实测指出）。
     //    ⚠️ 顺序：先导航、后吊销。顺序反了不影响判据正确性，但报错会落在下一步 `waitForSelector`
     //    超时上、看不到"整页重载"这个真因（诊断质量更差）。
     //    `window` 属性跨 SPA 导航保留、整页重载后消失；`load` 事件只在整页加载时触发。
@@ -1999,7 +1999,7 @@ await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值�
   const numDialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
   await numDialog.waitFor({ state: 'visible', timeout: 15000 })
   await numDialog.getByPlaceholder('角色名（必填）').fill(numericNpcName)
-  // 批次 63（契约 §63.4）：种族 / 性别已必填，先选好再看数值校验——否则红的是「缺必填」而不是「合计≠10」
+  // （契约 §63.4）：种族 / 性别已必填，先选好再看数值校验——否则红的是「缺必填」而不是「合计≠10」
   await fillNpcRequiredPickers(page, numDialog, numericNpcName)
   const numInput = (testId) => numDialog.locator(`[data-testid="${testId}"] input`)
   await typeInto(numInput('npc-level-input'), '3')
@@ -2036,7 +2036,7 @@ await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值�
   )
 
   // ② 服务端兜底：直接打接口提交同样的非法分配，必须 400 + 40010（不靠前端拦）
-  // 批次 63（契约 §63.4）：种族 / 性别已必填，所以这里补上合法值——
+  // （契约 §63.4）：种族 / 性别已必填，所以这里补上合法值——
   // 本条要证明的是「服务端自己拦下合计 11 点（40010）」，不是「缺字段（40000）」。
   const serverReject = await apiProbe(page, '/api/npc-characters', 'POST', {
     characterName: `${numericNpcName}-非法`,
@@ -2111,8 +2111,8 @@ await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值�
 })
 
 // =====================================================================================
-// 批次 18（契约 §26 / 业务规则契约 §5.4）：物品定义 + NPC 物品面板（第 31 条）
-// 批次 48（契约 §53.3 / §53.5 / §53.7）：物品定义**下放给店家**并加创建者归属——第 ② 步判据整条改写。
+// （契约 §26 / 业务规则契约 §5.4）：物品定义 + NPC 物品面板（第 31 条）
+// （契约 §53.3 / §53.5 / §53.7）：物品定义**下放给店家**并加创建者归属——第 ② 步判据整条改写。
 //
 // 这一条要验的链路，每一步都对应契约条文，**不是"页面没崩"就算过**：
 //   1. 管理员登录 → 菜单里有「物品定义」→ 界面建 4 件物品（武器 / 防具 / 背包 / 消耗品）；
@@ -2131,7 +2131,7 @@ await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值�
 //   9. 汇总「已用体积」与公式一致（最后 = 防具 1 + 消耗品 4 = 5）。
 //
 // 用**独立 browser context** 登管理员：主 context 是店家（整轮判据都靠它），
-// 在它上面登管理员会把后面所有店家判据连累红一片（与批次 14 同一条理由）。
+// 在它上面登管理员会把后面所有店家判据连累红一片（与既有同一条理由）。
 // 第 ② 步验「玩家仍被挡」也开**独立 context**（同一个理由：不能污染主 context 的店家会话）。
 // =====================================================================================
 
@@ -2180,7 +2180,7 @@ const B18_ITEMS = {
 const B18_BACKPACK_CAPACITY = 10
 
 /**
- * 批次 48（契约 §53.3 / §53.5 / §53.7 第 31 条）：**店家自己**在「物品定义」页新建的那一件。
+ * （契约 §53.3 / §53.5 / §53.7 第 31 条）：**店家自己**在「物品定义」页新建的那一件。
  *
  * 名字带 `RUN` 后缀（与 `B18_ITEMS` 同一惯例）：每轮都真的走一遍「店家界面新建」，不会复用旧行。
  * 选「材料」类型：表单无部位 / 容量必填项，最省事，也不参与后面 NPC 物品链路的算术。
@@ -2211,7 +2211,7 @@ async function loginOn(target, loginName, password) {
 /**
  * 等「当前没有任何可见的 `el-select` 下拉」这个条件成立（最多等 `timeout` 毫秒，超时**不抛**）。
  *
- * 为什么必须有它（批次 20 独立验证的 P1，见 `docs/批次文档/批次20-验证报告.md` §5）：
+ * 为什么必须有它（独立验证的 P1，见 `docs/批次文档/批次20-验证报告.md` §5）：
  * Element Plus 关闭旧下拉有约 200ms 的 **leave 过渡**；过渡期内旧下拉仍然有**非零高度的盒子**
  * （实测高度从 110px 收缩到 0），Playwright 的 `:visible` 会把它算成可见，而 DOM 顺序上旧下拉在**前**。
  * 于是「点开新下拉后取第一个可见下拉」会拿到上一个 select 的选项。
@@ -2236,7 +2236,7 @@ async function waitForNoVisibleDropdown(target, timeout = 3000) {
 /**
  * 点开 `selectLocator` 这个 `el-select`，返回**它自己的**下拉（`.el-select-dropdown` 定位器）。
  *
- * 根因与修法（批次 20 P1）：旧实现用 `.el-select-dropdown:visible`.first() **按位置猜**「第几个
+ * 根因与修法（P1）：旧实现用 `.el-select-dropdown:visible`.first **按位置猜**「第几个
  * 可见下拉」，在上一个下拉的 leave 过渡期里会猜错。这里改成**按 ARIA 绑定认人**：
  * Element Plus 给每个 select 的 combobox 输入框渲染 `aria-controls=<contentId>`，而下拉内部那个
  * 滚动容器（`role="listbox"`）的 id 就是同一个 contentId（每个 option 的 id 是 `${contentId}-索引`），
@@ -2308,7 +2308,7 @@ async function openSelectOwnDropdown(target, selectLocator) {
 /**
  * 点开一个 `el-select`（用 `selectLocator` 定位）并按 option 的**可见文案**选一项。
  * 不按 `value` 选：Element Plus 的 `<li>` 不带 `value` 属性（见 `pickDropdownItemByText` 的说明）。
- * 下拉用 `openSelectOwnDropdown` **绑到这个 select 自己**，不按「第几个可见下拉」猜（批次 20 P1）。
+ * 下拉用 `openSelectOwnDropdown` **绑到这个 select 自己**，不按「第几个可见下拉」猜（P1）。
  * 末尾那次 `Escape` 与既有 `createCampaign` 的写法一致：收掉下拉，不会关掉外层弹窗。
  */
 async function pickSelectByText(target, selectLocator, optionText) {
@@ -2319,7 +2319,7 @@ async function pickSelectByText(target, selectLocator, optionText) {
 
 /**
  * 打开下拉、读全部 option 文案、再收起来（用于断言「槽位下拉按类型过滤」）。
- * 与 `pickSelectByText` 同一条纪律：读的是**被点的这个 select 自己的**下拉（批次 20 P1）。
+ * 与 `pickSelectByText` 同一条纪律：读的是**被点的这个 select 自己的**下拉（P1）。
  */
 async function selectOptionTexts(target, selectLocator) {
   const ownDropdown = await openSelectOwnDropdown(target, selectLocator)
@@ -2574,7 +2574,7 @@ await check('批次18+48：管理员建物品 → 店家可进物品页 / 可新
     await adminContext.close()
   }
 
-  // ---------- ④ 店家：可进物品页、可新建自己的物品；他人的行无维护按钮；玩家仍被挡回（批次 48 · §53.7）----------
+  // ---------- ④ 店家：可进物品页、可新建自己的物品；他人的行无维护按钮；玩家仍被挡回（§53.7）----------
   // 批次 48 把原判据「店家敲 /items 被 adminOnly 挡回、菜单里没有物品定义」**整条作废**：
   // 物品定义下放给店家（`/items` 路由改 `shopOnly`、菜单 audience 改 `shop`），写权限按创建者归属收窄。
   await ensureShopSession()
@@ -2637,7 +2637,7 @@ await check('批次18+48：管理员建物品 → 店家可进物品页 / 可新
     )}，期望 ${shopUserId}`
   )
 
-  // ④ 玩家敲 /items 仍被守卫挡回玩家首页（批次 48 只放开到店家；用独立 context，不污染主 context 的店家会话）
+  // ④ 玩家敲 /items 仍被守卫挡回玩家首页（只放开到店家；用独立 context，不污染主 context 的店家会话）
   const b48PlayerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const b48PlayerPage = await b48PlayerContext.newPage()
   try {
@@ -2904,9 +2904,9 @@ await check('批次18+48：管理员建物品 → 店家可进物品页 / 可新
 })
 
 // =====================================================================================
-// 批次 24（契约 §31.4 / §31.5 / §31.8）：仓库引入后的**玩家卡物品链路**（第 32 条改造）
+// （契约 §31.4 / §31.5 / §31.8）：仓库引入后的**玩家卡物品链路**（第 32 条改造）
 //
-// 为什么必须改造：批次 19 那条走的是「玩家卡按 itemId 直接加物品」；批次 24 起
+// 为什么必须改造：批次 19 那条走的是「玩家卡按 itemId 直接加物品」；此后起
 // `POST /api/characters/{id}/items` 对**玩家卡**一律 `40000`（§31.5：玩家卡物品只能从
 // 本人仓库取出），旧流程必红。新流程逐条对应契约 §31.8 的原文：
 //   发放背包 / 武器 → 玩家在 `/my-warehouse` 看到 → 取出到卡并装备 →
@@ -2981,7 +2981,7 @@ async function b24ShopGrant(pageRef, userId, itemId, quantity = 1) {
   return resp.body.data
 }
 
-/** 打开「我的角色卡」里某张卡的物品弹窗（沿用批次 19 的 `player-items-*` 锚点）。 */
+/** 打开「我的角色卡」里某张卡的物品弹窗（沿用 `player-items-*` 锚点）。 */
 async function b24OpenPlayerItems(playerPage, cardName) {
   await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
   await playerPage.waitForSelector('.el-table__row', { timeout: 15000 })
@@ -3340,7 +3340,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 20（契约 §27）：种族 / 职业定义下拉（第 33 条）
+// （契约 §27）：种族 / 职业定义下拉（第 33 条）
 //
 // 契约 §27.6 原文：「NPC 建卡表单、玩家卡建卡表单：`raceId` / `professionId` 由**手填文本框**
 // 改成**启用项下拉**（可清空）；列表 / 详情展示种族、职业的**名称**（拿不到名称时回退显示 ID）」。
@@ -3453,7 +3453,7 @@ await check('批次20：NPC 建卡种族/职业下拉出现演示定义、选中
     `选中后职业下拉应显示名称「${B20_DEMO_PROFESSION}」：实际「${(await professionSelect.innerText()).trim()}」`
   )
 
-  // 批次 63（契约 §63.4）：性别也是必填了。本条验的是「种族 / 职业下拉」，性别随便选一个合法值即可。
+  // （契约 §63.4）：性别也是必填了。本条验的是「种族 / 职业下拉」，性别随便选一个合法值即可。
   const b20GenderSelect = b20Dialog.locator('[data-testid="npc-gender-select"]')
   if (await b20GenderSelect.isVisible().catch(() => false)) {
     await pickFirstOrNamedOption(page, b20GenderSelect, '男', B20_NPC_NAME)
@@ -3511,7 +3511,7 @@ await check('批次20：NPC 建卡种族/职业下拉出现演示定义、选中
   // ---------- ⑥ 引用校验不变（§27.7）：不存在的 raceId / professionId 仍 40400 ----------
   // 注意不是本批新增的 40417 / 40418（那两个是**查定义**的码，见 §27.4）。
   //
-  // 批次 63（契约 §63.4）：`raceId` / `gender` 改必填后**判别顺序是「必填 → 引用校验」**，
+  // （契约 §63.4）：`raceId` / `gender` 改必填后**判别顺序是「必填 → 引用校验」**，
   // 所以这两条负控必须**补齐另一个必填项**、只留被测那一个非法——否则红的会是
   // 「缺字段 40000」而不是本条要证明的「坏引用 40400」，判据就悄悄换了被测对象。
   const badRaceRef = await apiProbe(page, '/api/npc-characters', 'POST', {
@@ -3540,7 +3540,7 @@ await check('批次20：NPC 建卡种族/职业下拉出现演示定义、选中
 })
 
 // =====================================================================================
-// 批次 21（契约 §28）：D35 玩家卡数值 / D38 剧本内挂载独立章节 / D36 user_id 展示 / D39 剧本ID
+// （契约 §28）：D35 玩家卡数值 / D38 剧本内挂载独立章节 / D36 user_id 展示 / D39 剧本ID
 // （第 34–37 条）
 //
 // 四条判据都取「真实页面文本 / 接口返回」，不用 stub：
@@ -3633,7 +3633,7 @@ await check('批次21：玩家建卡填等级+五项属性成功、超点被前�
     )
     await pickSelectByText(playerPage, raceSelect, B20_DEMO_RACE)
 
-    // 批次 63（契约 §63.4）：性别也是必填了（玩家卡与 NPC 卡同规则），不选会被表单拦下
+    // （契约 §63.4）：性别也是必填了（玩家卡与 NPC 卡同规则），不选会被表单拦下
     const genderSelect = dialog.locator('[data-testid="my-card-gender-select"]')
     if (await genderSelect.isVisible().catch(() => false)) {
       await pickFirstOrNamedOption(playerPage, genderSelect, '男', B21_PLAYER_CARD_NAME)
@@ -3732,7 +3732,7 @@ await check('批次21：玩家建卡填等级+五项属性成功、超点被前�
     )
 
     // ---------- ⑦ 接口非法数值：40000（只给部分属性）/ 40010（Σ ≠ 10）----------
-    // 批次 63（契约 §63.4）：`raceId` / `gender` 必填，所以两条负控都先补齐这两项——
+    // （契约 §63.4）：`raceId` / `gender` 必填，所以两条负控都先补齐这两项——
     // 它们要证明的是**数值校验**（§28.2 第 2 / 5 条），不是「缺字段」。
     const partialProbe = await apiProbe(playerPage, '/api/characters', 'POST', {
       characterName: `${B21_PLAYER_CARD_NAME}-缺属性`,
@@ -3960,7 +3960,7 @@ await check('批次21：账号管理与战役成员页显示响应里的 32 位 
     `把演示玩家拉进战役失败：${addedMember.status}/${JSON.stringify(addedMember.body)}`
   )
 
-  // 批次 49（§54.10）：成员表在**管理页**
+  // （§54.10）：成员表在**管理页**
   await page.goto(`${BASE}/campaigns/${b21CampaignId}/manage`, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('[data-testid="campaign-member-user-id"]', { timeout: 15000 })
   const memberRow = page.locator('.el-table__row').filter({ hasText: '演示玩家' }).first()
@@ -4014,7 +4014,7 @@ await check('批次21：剧本列表「剧本ID」列显示响应里的完整 32
 })
 
 // =====================================================================================
-// 批次 22（契约 §29.3 / §29.7）：D40 店家分组（第 38–39 条）
+// （契约 §29.3 / §29.7）：D40 店家分组（第 38–39 条）
 //
 // 两条判据都取「真实页面文本 / 接口返回」，不用 stub：
 //   38：注册页出现**演示组**（匿名 `GET /api/shop-groups` 的数据）→ **不选组提交被拦**
@@ -4157,7 +4157,7 @@ await check('批次22：分组页建组、账号管理用组建店家、改组�
   adminPage.on('pageerror', (e) => adminErrors.push(e.message))
   try {
     await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
-    // 菜单里有「店家分组」入口（批次 22 新增，admin 专属）
+    // 菜单里有「店家分组」入口（新增，admin 专属）
     const adminMenuText = await adminPage.locator('.el-menu').innerText()
     must(adminMenuText.includes('店家分组'), `管理员菜单应有「店家分组」：实际「${adminMenuText}」`)
 
@@ -4341,7 +4341,7 @@ await check('批次22：分组页建组、账号管理用组建店家、改组�
 })
 
 // =====================================================================================
-// 批次 23（契约 §30.6）：D32 出入口 ▲ 与落位状态解耦（第 40 条）+ D33 整栋复原（第 41 条）
+// （契约 §30.6）：D32 出入口 ▲ 与落位状态解耦（第 40 条）+ D33 整栋复原（第 41 条）
 //
 // 两条判据都要求「真跑」：
 //   40（D32）：整栋摧毁后，出入口格**自己是 RUINS** 仍画出入口 ▲。判据用真实浏览器 canvas 取色：
@@ -4374,7 +4374,7 @@ const B23_BUILDING_NAME = `批次23冒烟建筑-${RUN}`
 /**
  * 2×2 的建筑形状，左上角那格是出入口（isEntrance=1）：画布上 ▲ 只看这一格。
  *
- * ⚠️ `cellType` **每格必填**（批次 4 起用户要求「格子不许无类型」；后端 `BuildingService`
+ * ⚠️ `cellType` **每格必填**（此后起用户要求「格子不许无类型」；后端 `BuildingService`
  * 对空白/缺失整批回 `40000`「格子的 cellType 必填」——批次 23 冒烟首跑就是漏了它而红）。
  * `passable` / `moveCost` 后端有默认值（1 / 1），这里显式写出来让请求体自解释。
  */
@@ -4392,7 +4392,7 @@ const B23_FLOOR_MIN = 1000
 
 let b23BuildingId = ''
 
-/** 批次 23 的建筑模板（2×2、左上角出入口）：两条判据共用；建一次，重试不重复建。 */
+/** 建筑模板（2×2、左上角出入口）：两条判据共用；建一次，重试不重复建。 */
 async function b23EnsureBuilding() {
   if (b23BuildingId) {
     return b23BuildingId
@@ -4752,7 +4752,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 24（契约 §31.4 / §31.5 / §31.8）：玩家仓库接口口径（第 42 条）
+// （契约 §31.4 / §31.5 / §31.8）：玩家仓库接口口径（第 42 条）
 //
 // 判据对应契约原文，一条不省：
 //   ① 新玩家仓库**初始容量 100**（懒建，§31.2）；② 发放后 `usedVolume = Σ(volume × quantity)`、
@@ -4981,7 +4981,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 24（契约 §31.3 / §31.4 / §31.8）：店家仓库操作弹窗（第 43 条）
+// （契约 §31.3 / §31.4 / §31.8）：店家仓库操作弹窗（第 43 条）
 //
 // 判据对应契约原文：
 //   ① 战役成员行有「仓库」按钮 → 弹窗显示目标玩家**容量 / 已占**（`GET /api/warehouse/{userId}`）；
@@ -5010,7 +5010,7 @@ await check(
     )
 
     // ---------- ② 战役详情 → 成员 tab → 该玩家行「仓库」按钮 → 弹窗摘要 ----------
-    // 批次 49（§54.10）：成员行在**管理页**
+    // （§54.10）：成员行在**管理页**
     await page.goto(`${BASE}/campaigns/${e2eCampaignId}/manage`, { waitUntil: 'domcontentloaded' })
     await page.waitForSelector('.el-table__row', { timeout: 15000 })
     const memberRow = page.locator('.el-table__row').filter({ hasText: targetNickname }).first()
@@ -5170,7 +5170,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 25（契约 §32）：货币 / 价格表 / 购买 / 出售 / 玩家间交易（第 44–46 条）
+// （契约 §32）：货币 / 价格表 / 购买 / 出售 / 玩家间交易（第 44–46 条）
 //
 // 三条判据都走**真实浏览器链路**（界面点击 + 接口探针交叉验证），每条都自证「真跑了」：
 //   44：管理员建**货币物品 + 商品 + 未定价物品** → 店家在「价格表」页界面定价 →
@@ -5181,11 +5181,11 @@ await check(
 //       A 与自己交易 → 40929。
 //
 // 依赖（都是本批次内自建的，不吃历史数据）：
-// - 物品由**管理员在「物品定义」页用界面**建（第 44 条验批次 25 新增的货币入口：类型选「货币」后
+// - 物品由**管理员在「物品定义」页用界面**建（第 44 条验新增的货币入口：类型选「货币」后
 //   体积自动 0 且锁定、可堆叠自动 1 且锁定，提交 `isCurrency = 1`；商品 / 未定价物品复用
 //   `createItemViaUi` 建 MATERIAL）；第 46 条的交换物仍用管理员令牌直调建（它不验物品 UI）；
-// - 玩家账号**现注册**（`b24RegisterPlayer`，沿用批次 24 的 helper），货币 / 物品由店家发放进仓库
-//   （`b24ShopGrant`，批次 24 的发放接口）；
+// - 玩家账号**现注册**（`b24RegisterPlayer`，沿用 helper），货币 / 物品由店家发放进仓库
+//   （`b24ShopGrant`，发放接口）；
 // - 价格由**店家 UI**在 `/shop-prices` 设定（第 44 条同时验价格表页），管理员价格表的「切换店家」
 //   下拉也在第 44 条验一次。
 // =====================================================================================
@@ -5291,7 +5291,7 @@ await check(
     await ensureShopSession()
     const before = pageErrors.length
 
-    // ---------- ① 管理员：**在物品定义页用界面**建货币物品（批次 25 新增的 isCurrency 入口）----------
+    // ---------- ① 管理员：**在物品定义页用界面**建货币物品（新增的 isCurrency 入口）----------
     const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const adminPage = await adminContext.newPage()
     const adminErrors = []
@@ -5356,7 +5356,7 @@ await check(
       must(currencyDef.stackable === 1, `货币物品应可堆叠：实际 ${currencyDef.stackable}`)
       B25.currencyId = currencyDef.itemId
 
-      // 商品 / 未定价物品也用界面建（复用批次 18 的 createItemViaUi，MATERIAL 类型）
+      // 商品 / 未定价物品也用界面建（复用 createItemViaUi，MATERIAL 类型）
       await createItemViaUi(adminPage, { name: B25_GOODS_NAME, typeLabel: '材料', volume: 1, stackable: true })
       await createItemViaUi(adminPage, { name: B25_UNPRICED_NAME, typeLabel: '材料', volume: 1, stackable: false })
       const defsProbe = await apiProbe(adminPage, '/api/items', 'GET')
@@ -5748,7 +5748,7 @@ await check(
         await loginOn(pa, B25_A_LOGIN, B24_PLAYER_PASSWORD)
         await loginOn(pb, B25_B_LOGIN, B24_PLAYER_PASSWORD)
 
-        // 店家发放：A 3 件、B 2 件（同组，走批次 24 的发放接口）
+        // 店家发放：A 3 件、B 2 件（同组，走发放接口）
         await ensureShopSession()
         await b24ShopGrant(page, B25.aId, tradeItemId, 3)
         await b24ShopGrant(page, B25.bId, tradeItemId, 2)
@@ -5931,9 +5931,9 @@ await check(
 )
 
 // =====================================================================================
-// 批次 26（契约 §33）：D16 位置界面 —— 站位面板（放位 / 移动 / 离场）+ 第 47 / 48 条
+// （契约 §33）：D16 位置界面 —— 站位面板（放位 / 移动 / 离场）+ 第 47 / 48 条
 //
-// 背景（D16 原始缺口）：批次 8 起战斗「移动」要求**行动者在这张战斗地图上已有「在图中」的位置
+// 背景（D16 原始缺口）：此后起战斗「移动」要求**行动者在这张战斗地图上已有「在图中」的位置
 // 记录**（否则 `40000`）；但当时**没有放位的界面**，只能靠接口手工放。本批把「放位」变成可点界面：
 //   47（店家侧）：店家进 NPC 详情 → 站位 → 选自己的图 → 点格放位 → 移到相邻可通行格（体力可见地减少）
 //                 → 战斗页建战斗 + 加该 NPC 为参战者 → 战斗「移动」成功（**D16 缺口打通**）→ 离场；
@@ -5942,7 +5942,7 @@ await check(
 //
 // 依赖（都在本批次内自建，不吃历史数据）：
 // - 新剧本 / 章节 / 发布 / 上架 / 战役 / 地图 全部走真实端点（界面用的就是这些端点）；
-// - 站位面板数据来自批次 26 新增的**两个只读端点**（`position/maps`、`position/maps/{mapId}`），
+// - 站位面板数据来自新增的**两个只读端点**（`position/maps`、`position/maps/{mapId}`），
 //   写操作仍是批次 7 / 8 冻结的 `PUT .../position` 与 `POST .../leave`（一行未改）；
 // - 判据遵守「先等元素可见再断言」与「失败信息带实测值」。
 // =====================================================================================
@@ -5967,7 +5967,7 @@ const B26_OUT_MAP_NAME = `批次26冒烟圈外地图-${RUN}`
  *
  * 全走真实端点（界面也是这些端点）：`POST /api/scenarios`、`.../chapters`、`/api/chapters/{id}/publish`、
  * `.../publish`、`POST /api/bookshelves/{id}/scenarios`、`POST /api/campaigns`、`POST /api/maps`。
- * **批次 27（契约 §34.2）起剧本发布要求所有章节先发布**，所以这里必须先发章节、再发剧本。
+ * **（契约 §34.2）起剧本发布要求所有章节先发布**，所以这里必须先发章节、再发剧本。
  * `campaignName` 省略 = 不建战役（用来造「玩家不在团」的图）。
  */
 async function b26CreateScenarioCampaignMap(opts) {
@@ -5992,7 +5992,7 @@ async function b26CreateScenarioCampaignMap(opts) {
   )
   const chapterId = ch.body.data.chapterId
 
-  // 批次 27（§34.2）：章节必须先发布，否则剧本发布会被 40930 拒。
+  // （§34.2）：章节必须先发布，否则剧本发布会被 40930 拒。
   const chapterPub = await apiProbe(page, `/api/chapters/${chapterId}/publish`, 'POST')
   must(
     chapterPub.status === 200 && chapterPub.body?.code === 0,
@@ -6007,7 +6007,7 @@ async function b26CreateScenarioCampaignMap(opts) {
     `发布剧本失败（章节已全部发布后仍被拒）：${pub.status}/${JSON.stringify(pub.body)}`
   )
 
-  // 上架：剧本要先在书架上，战役才能被玩家看到（与批次 11 判据同一条链路）
+  // 上架：剧本要先在书架上，战役才能被玩家看到（与既有判据同一条链路）
   const shelves = await apiProbe(page, '/api/bookshelves/mine', 'GET')
   must(
     shelves.body?.code === 0 && (shelves.body.data ?? []).length > 0,
@@ -6065,7 +6065,7 @@ async function b26OpenPositionOnMap(target, openButtonLocator, mapName) {
 }
 
 /**
- * 等弹窗里画布格子数 = 行 × 列（批次 37 / D63：画布是 canvas，**不再数 button**）。
+ * 等弹窗里画布格子数 = 行 × 列（/ D63：画布是 canvas，**不再数 button**）。
  *
  * 读的是 canvas 上暴露的 `data-row-count / data-col-count`（同时确认几何属性与像素尺寸可用），
  * 顺带断言「canvas 每边 ≤ 4096 px」「2D context 存在」——这三条都是 D63 的硬要求。
@@ -6107,7 +6107,7 @@ async function b26WaitCellCount(target, expected) {
 }
 
 /**
- * 批次 37 / D63：点画布上的某一格（绝对坐标）。
+ * 点画布上的某一格（绝对坐标）。
  *
  * 换算公式（与 `PositionMapCanvas` 的绘制公式同一条）：
  * - 逻辑左缘 = `pad + col * (cellSize + gap)`，逻辑中心 = 左缘 + `cellSize / 2`；
@@ -6162,7 +6162,7 @@ async function b26CanvasDomStats(target) {
 }
 
 /**
- * 批次 37 / D63：取某一格**中心**的像素（`getImageData`）。
+ * 取某一格**中心**的像素（`getImageData`）。
  *
  * 画布绘制用的是逻辑坐标 + `ctx.setTransform(scale*backingRatio)`；`getImageData` 读的是后备像素，
  * 所以换算 = `逻辑坐标 × canvas.width / 逻辑宽`（同理 height）。这样不依赖 data-scale / dpr 的取值。
@@ -6365,7 +6365,7 @@ await check(
     await page.locator('[data-testid="board-host-add-participant"]').click()
     await waitForRowText(page.locator('[data-testid="board-host-participants"]'), B26_NPC_NAME)
 
-    // 先手结算（与批次 11 判据同一路径，避免行动顺序没结算时的边缘行为）
+    // 先手结算（与既有判据同一路径，避免行动顺序没结算时的边缘行为）
     await page.locator('[data-testid="board-host-initiative"]').click()
     await page.waitForFunction(
       () => {
@@ -6590,9 +6590,9 @@ await check(
 )
 
 // =====================================================================================
-// 批次 27（契约 §34）：D43 内容与开团收口 —— 站位之后的三条判据（第 49 / 50 / 51 条）
+// （契约 §34）：D43 内容与开团收口 —— 站位之后的三条判据（第 49 / 50 / 51 条）
 //
-// 背景：批次 27 新增两条业务闸（接口形状不变、接口数 134 不变）：
+// 背景：新增两条业务闸（接口形状不变、接口数 134 不变）：
 //   ① `POST /api/scenarios/{id}/publish`（与 `unarchive`）要求该剧本下**所有章节已发布**，否则 `40930`；
 //   ② `POST /api/campaigns` 要求剧本在本店**启用书架**上且条目 `SHELVED`，所有命中书架都停用 → `40931`；
 //      没有 `SHELVED` 条目仍是 `40405`；已在进行的战役不受影响；
@@ -7080,10 +7080,10 @@ await check('批次27：撤回分享后接收方书架条目自动下架——�
 })
 
 // =====================================================================================
-// 批次 28（契约 §35）：D30 基础数据维护页（第 52–53 条）
+// （契约 §35）：D30 基础数据维护页（第 52–53 条）
 //
 // 两套端点、三个页签：字典码值（§35.2 新增的 5 个写接口，管理列表**全量含停用**）+ 种族 / 职业
-// （§27.2 批次 20 已冻结的 12 个端点，本批只补前端管理入口、**后端零改动**）。
+// （§27.2 已冻结的 12 个端点，本批只补前端管理入口、**后端零改动**）。
 //
 // 判据纪律（与既有 51 条一致）：
 //   - 先等目标真的可见 / 选项真的渲染出来再断言，**不拿空列表当结论**（负判据必须同时证明
@@ -7513,7 +7513,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 29（契约 §36 · D44-a）：天赋 / 技能定义 + 种族自带能力 + 职业技能装配上限（第 54 条）
+// （契约 §36 · D44-a）：天赋 / 技能定义 + 种族自带能力 + 职业技能装配上限（第 54 条）
 //
 // 覆盖范围（§36.5）：天赋页签新建（类型「通用」num_value=5、等级 2、效果「力量 +1」）→ 类型 / 等级 / 效果回显；
 // 技能页签新建（类型「主动」、等级 1、消耗「职业点」2）→ 列表回显；种族页签给**演示种族**挂该天赋 + 技能 →
@@ -7537,13 +7537,13 @@ const B29_SKILL_TYPE_LABEL = '主动'
 const B29_POINT_TYPE_LABEL = '职业点'
 const B29_ATTR_LABEL = '力量'
 
-/** 批次 29：按名称在某个表格里定位那一行（名称带 RUN，全局唯一）。 */
+/** ：按名称在某个表格里定位那一行（名称带 RUN，全局唯一）。 */
 function b29Row(target, tableTestId, name) {
   return target.locator(`[data-testid="${tableTestId}"] .el-table__row`).filter({ hasText: name }).first()
 }
 
 /**
- * 批次 29：「先填后启用」字段的时序护栏——**轮询到元素真的是 enabled 再操作**。
+ * ：「先填后启用」字段的时序护栏——**轮询到元素真的是 enabled 再操作**。
  *
  * 为什么不直接 `waitFor({ state: 'visible' })`：`skill-form-cost-amount` 在「未选消耗点类型」时
  * disabled，选了类型后才开放填写（契约 §36.4）。可见 ≠ 可填；这里等 `isEnabled()` 为 true，
@@ -7906,7 +7906,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 67（正本：`.probe/BATCH67-CONTRACT.md` §2 口径 / §5 不做）：**默认技能图标**。
+// **默认技能图标**。
 //
 // 验的是「图标真的画出来了」而不是「接口返回了字段」——接口形状（`iconUrl` 生效值永不为 null、
 // `iconIsDefault`）由后端测试钉死；这里只补真浏览器才能证明的三件事：
@@ -7914,7 +7914,7 @@ await check(
 //   ② 不传图标保存后，列表该行的图标 `src` 与弹窗预览**一致**（读侧解析出的生效值）+ 挂「默认」角标；
 //   ③ 弹窗预览与列表图标**真的能加载**（`<img src>` 走的真实同源路径，不是只看字符串）。
 //
-// ⚠️ 与批次 63 封面判据同一取向：**不点「上传图片」**（那要走文件选择器，本批不做裁剪 / 缩放，
+// ⚠️ 与既有封面判据同一取向：**不点「上传图片」**（那要走文件选择器，本批不做裁剪 / 缩放，
 //    契约 §5），只验「默认图标兜底 + 列表展示生效值」这条本批真正新增的链路。
 // =====================================================================================
 
@@ -8032,7 +8032,7 @@ await check('批次67：基础数据维护→技能新建时图标控件预览 =
     )
 
     // ---------- ④ 编辑回显：默认图不能把默认地址固化进表单 ----------
-    // 这是批次 63 的教训（`customCoverOf`）：回填若直接用生效值，用户"点开编辑再保存"就把默认图
+    // 这是教训（`customCoverOf`）：回填若直接用生效值，用户"点开编辑再保存"就把默认图
     // 固化成自定义值，以后换默认图历史数据不跟着变。这里断言：重新打开编辑弹窗，预览仍是默认图
     // 且标记为 default（不是被当成自定义值）。
     await iconRow.locator('[data-testid="skill-edit"]').click()
@@ -8417,7 +8417,7 @@ await check('默认素材 §25：物品定义页新建物品时默认图标随�
 })
 
 // =====================================================================================
-// 批次 30（契约 §37 · D44-b）：角色卡天赋 / 技能面板 + 刷新同步（第 55–56 条）
+// （契约 §37 · D44-b）：角色卡天赋 / 技能面板 + 刷新同步（第 55–56 条）
 //
 // 覆盖范围（§37.6）：
 //   55（店家 NPC 侧）：管理员经 API 给演示种族设自带能力（PUT /api/races/{id}/abilities）并把演示职业
@@ -8441,7 +8441,7 @@ const B30_PROFESSION_NAME = '战士'
 const B30_PLAYER_CARD = `批次30冒烟玩家卡-${RUN}`
 const B30_PLAYER_SKILL = `批次30玩家技能-${RUN}`
 
-/** 批次 30：管理员经 API 建一条**启用**天赋定义，返回 talentId（定义接口批次 29 已冻结）。 */
+/** ：管理员经 API 建一条**启用**天赋定义，返回 talentId（定义接口已冻结）。 */
 async function b30CreateTalent(adminPage, name, typeCode = 'GENERAL', level = 1) {
   const resp = await apiProbe(adminPage, '/api/talents', 'POST', {
     talentName: name,
@@ -8458,7 +8458,7 @@ async function b30CreateTalent(adminPage, name, typeCode = 'GENERAL', level = 1)
   return resp.body.data.talentId
 }
 
-/** 批次 30：管理员经 API 建一条**启用**技能定义（无消耗点），返回 skillId。 */
+/** ：管理员经 API 建一条**启用**技能定义（无消耗点），返回 skillId。 */
 async function b30CreateSkill(adminPage, name, typeCode = 'ACTIVE', level = 1) {
   const resp = await apiProbe(adminPage, '/api/skills', 'POST', {
     skillName: name,
@@ -8478,7 +8478,7 @@ async function b30CreateSkill(adminPage, name, typeCode = 'ACTIVE', level = 1) {
   return resp.body.data.skillId
 }
 
-/** 批次 30：在某个面板表格里按名称定位那一行（名称带 RUN，全局唯一）。 */
+/** ：在某个面板表格里按名称定位那一行（名称带 RUN，全局唯一）。 */
 function b30Row(panel, tableTestId, name) {
   return panel.locator(`[data-testid="${tableTestId}"] .el-table__row`).filter({ hasText: name }).first()
 }
@@ -8545,7 +8545,7 @@ await check(
       await ensureShopSession()
       const npcCreate = await apiProbe(page, '/api/npc-characters', 'POST', {
         characterName: B30_NPC_NAME,
-        // 批次 63（契约 §63.4）：`gender` 也是必填了，本条只关心能力授予，取值合法即可
+        // （契约 §63.4）：`gender` 也是必填了，本条只关心能力授予，取值合法即可
         gender: 'M',
         raceId: demoRace.raceId,
         professionId: warrior.professionId
@@ -8830,7 +8830,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 31（契约 §38 · D42 战斗扩展）：增益 / 中途进出 / 胜负结果 / 恢复可战斗 / 经验结算（第 57–58 条）
+// （契约 §38 · D42 战斗扩展）：增益 / 中途进出 / 胜负结果 / 恢复可战斗 / 经验结算（第 57–58 条）
 //
 // 覆盖范围（§38.8）：
 //   57（店家全链路）：界面新建战斗 → 加 NPC 与玩家卡 → 界面施加一条增益（列表出现、剩余回合正确）→
@@ -8890,7 +8890,7 @@ async function b31CreateNpc(name, numbers) {
     page,
     '/api/npc-characters',
     'POST',
-    // 批次 63（契约 §63.4）：`raceId` / `gender` 已必填；`...(numbers)` 在后，数值键不冲突
+    // （契约 §63.4）：`raceId` / `gender` 已必填；`...(numbers)` 在后，数值键不冲突
     { characterName: name, ...(await cardRequiredFields(page)), ...(numbers ?? {}) },
     `建 NPC「${name}」`
   )
@@ -9279,7 +9279,7 @@ await check(
         { campaignCharacterId: b31.victimCampaignCharacterId },
         '准备战斗加受伤者'
       )
-      // 技能施放的前置：给攻方授予 + 装配该技能（既有批次 30 的角色卡能力端点）
+      // 技能施放的前置：给攻方授予 + 装配该技能（既有角色卡能力端点）
       await b31Ok(
         page,
         `/api/characters/${npcAttackerId}/skills`,
@@ -9617,7 +9617,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 32（契约 §39 · D53 物品使用 / 技能施放）：战斗内行动 + 战斗外使用施放 + 负控（第 59–60 条）
+// （契约 §39 · D53 物品使用 / 技能施放）：战斗内行动 + 战斗外使用施放 + 负控（第 59–60 条）
 //
 // 覆盖范围（§39.7）：
 //   59（战斗内）：管理员**经界面**建消耗品（治疗量 10）与技能（效果「力量 +1」、增益 2 回合、
@@ -9672,7 +9672,7 @@ const b32 = {
   attackerMaterialRowId: ''
 }
 
-/** 批次 32：管理员建一个种族并整体替换五项族值（`PUT /api/race-attrs/{raceId}`）。 */
+/** ：管理员建一个种族并整体替换五项族值（`PUT /api/race-attrs/{raceId}`）。 */
 async function b32CreateRace(adminPage, raceName, attrs) {
   const race = await b31Ok(
     adminPage,
@@ -9689,19 +9689,19 @@ async function b32CreateRace(adminPage, raceName, attrs) {
   return race.raceId
 }
 
-/** 批次 32：管理员经 API 建一条物品定义，返回 `itemId`。 */
+/** ：管理员经 API 建一条物品定义，返回 `itemId`。 */
 async function b32CreateItem(adminPage, body) {
   const item = await b31Ok(adminPage, '/api/items', 'POST', body, `建物品「${body.itemName}」`)
   return item.itemId
 }
 
-/** 批次 32：店家建一张带种族的 NPC 卡并启用，返回 `characterId`。 */
+/** ：店家建一张带种族的 NPC 卡并启用，返回 `characterId`。 */
 async function b32CreateNpc(name, raceId, numbers) {
   const created = await b31Ok(
     page,
     '/api/npc-characters',
     'POST',
-    // 批次 63（契约 §63.4）：`gender` 也必填了；调用方给的 `raceId` 在后，覆盖默认值
+    // （契约 §63.4）：`gender` 也必填了；调用方给的 `raceId` 在后，覆盖默认值
     { characterName: name, ...(await cardRequiredFields(page)), raceId, ...numbers },
     `建 NPC「${name}」`
   )
@@ -9710,7 +9710,7 @@ async function b32CreateNpc(name, raceId, numbers) {
 }
 
 /**
- * 批次 32：给一张 NPC 卡装备一个背包（没有背包时加散放物品会被拒 `40013`），
+ * ：给一张 NPC 卡装备一个背包（没有背包时加散放物品会被拒 `40013`），
  * 之后才能发消耗品 / 材料。
  */
 async function b32EquipBackpack(characterId, backpackDefId) {
@@ -9730,7 +9730,7 @@ async function b32EquipBackpack(characterId, backpackDefId) {
   )
 }
 
-/** 批次 32：给角色卡发物品，返回新行（可堆叠物品合并到同一行）。 */
+/** ：给角色卡发物品，返回新行（可堆叠物品合并到同一行）。 */
 async function b32AddItem(characterId, itemId, quantity) {
   return b31Ok(
     page,
@@ -9741,24 +9741,24 @@ async function b32AddItem(characterId, itemId, quantity) {
   )
 }
 
-/** 批次 32：读角色卡持有物品行（只含 HELD）。 */
+/** ：读角色卡持有物品行（只含 HELD）。 */
 async function b32ItemsOf(characterId) {
   const view = await b31Ok(page, `/api/characters/${characterId}/items`, 'GET', undefined, '读角色持有物品')
   return view?.items ?? []
 }
 
-/** 批次 32：读 NPC 卡（拿 `healthPoint` / `professionPoint` 等真值）。 */
+/** ：读 NPC 卡（拿 `healthPoint` / `professionPoint` 等真值）。 */
 async function b32Npc(npcId) {
   return b31Ok(page, `/api/npc-characters/${npcId}`, 'GET', undefined, '读 NPC 卡')
 }
 
-/** 批次 32：读某张卡在本战役里的行（拿 `combatStatus` 真值）。 */
+/** ：读某张卡在本战役里的行（拿 `combatStatus` 真值）。 */
 async function b32CampaignCharacter(campaignId, campaignCharacterId) {
   const rows = await b31Ok(page, `/api/campaigns/${campaignId}/characters`, 'GET', undefined, '读战役角色卡')
   return (rows ?? []).find((r) => r.campaignCharacterId === campaignCharacterId) ?? null
 }
 
-/** 批次 32：给角色卡授予并装配一个技能，返回角色技能行 ID（战斗外施放端点收它）。 */
+/** ：给角色卡授予并装配一个技能，返回角色技能行 ID（战斗外施放端点收它）。 */
 async function b32EquipSkill(characterId, skillId) {
   await b31Ok(page, `/api/characters/${characterId}/skills`, 'POST', { skillId }, '授予技能')
   const abilities = await b31Ok(page, `/api/characters/${characterId}/abilities`, 'GET', undefined, '读能力清单')
@@ -9775,7 +9775,7 @@ async function b32EquipSkill(characterId, skillId) {
 }
 
 /**
- * 批次 32：管理员**经界面**新建消耗品（走一遍「治疗量」字段，§39.2 / §39.7）。
+ * ：管理员**经界面**新建消耗品（走一遍「治疗量」字段，§39.2 / §39.7）。
  *
  * 同时验前端镜像校验：没选类型时治疗量输入禁用；选「消耗品」后变可填。
  * 断言三层：列表「治疗量」列回显 / 重开编辑回显 / `GET /api/items` 的 `healAmount` 真值。
@@ -9834,7 +9834,7 @@ async function b32CreateConsumableViaUi(adminPage, itemName, healAmount) {
 }
 
 /**
- * 批次 32：管理员**经界面**新建技能（走一遍「增益回合」字段 + 效果行，§39.2 / §39.7）。
+ * ：管理员**经界面**新建技能（走一遍「增益回合」字段 + 效果行，§39.2 / §39.7）。
  *
  * 目标技能：类型「主动」/ 等级 1 / 消耗「职业点」2 / 增益 2 回合 / 效果「力量 +1」。
  * 断言：列表「增益回合」列回显 / 重开编辑回显 / `GET /api/skills` 的 `buffDurationRounds` 真值。
@@ -9853,7 +9853,7 @@ async function b32CreateSkillViaUi(adminPage, skillName, buffRounds, costAmount)
   const costInput = dialog.locator('[data-testid="skill-form-cost-amount"] input')
   await b29WaitEnabled(adminPage, costInput, '消耗数量输入（选了「职业点」后应可填）')
   await typeInto(costInput, String(costAmount))
-  // 批次 32（§39.2）：增益持续回合 0~99
+  // （§39.2）：增益持续回合 0~99
   await typeInto(dialog.locator('[data-testid="skill-form-buff-rounds"] input'), String(buffRounds))
   // 可施放效果行：力量 +1
   await dialog.locator('[data-testid="skill-effect-add"]').click()
@@ -9898,7 +9898,7 @@ async function b32CreateSkillViaUi(adminPage, skillName, buffRounds, costAmount)
   return def.skillId
 }
 
-/** 批次 32：进战役桌面 → 打开主持区 → 选中本轮唯一那场战斗（等详情真的回显 battleId）。 */
+/** ：进战役桌面 → 打开主持区 → 选中本轮唯一那场战斗（等详情真的回显 battleId）。 */
 async function b32OpenBattlePage() {
   await b52OpenHostPanel(b32.campaignId)
   await page.locator('[data-testid="board-host-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
@@ -9910,7 +9910,7 @@ async function b32OpenBattlePage() {
   )
 }
 
-/** 批次 32：等「本次行动结果」里某个 `el-descriptions` 标签变成期望值（异步行 / 重读会晚一拍）。 */
+/** ：等「本次行动结果」里某个 `el-descriptions` 标签变成期望值（异步行 / 重读会晚一拍）。 */
 async function b32WaitDescription(label, expected, timeout = 15000) {
   const deadline = Date.now() + timeout
   let actual = ''
@@ -9924,7 +9924,7 @@ async function b32WaitDescription(label, expected, timeout = 15000) {
   return actual
 }
 
-/** 批次 32：等页面里某个 `el-select`（按 data-testid）从 disabled 变成可操作（异步候选列表读回来才算数）。 */
+/** ：等页面里某个 `el-select`（按 data-testid）从 disabled 变成可操作（异步候选列表读回来才算数）。 */
 async function b32WaitSelectEnabled(testId, label, timeout = 15000) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
@@ -10328,7 +10328,7 @@ await check(
     // ---------- ② 战斗外施放技能（攻方 NPC 详情页「天赋 / 技能」面板「施放」，确认框说明只扣点） ----------
     // ⚠️ ① 的「使用物品」是在**受方 NPC** 详情页做的，技能只授予 / 装配在**攻方 NPC** 身上：
     // 这里必须先导航到攻方卡的详情页，否则打开的是受方的能力面板，`skill-table` 里没有该技能。
-    // 页面锚点用 `npc-race-name`（详情 GET 回来后才渲染，与批次 30 第 55 条同一写法）。
+    // 页面锚点用 `npc-race-name`（详情 GET 回来后才渲染，与既有判据同一写法）。
     await page.goto(`${BASE}/npc-characters/${b32.attackerId}`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="npc-race-name"]').waitFor({ state: 'visible', timeout: 15000 })
     await page.locator('[data-testid="npc-detail-abilities"]').click()
@@ -10400,7 +10400,7 @@ await check(
         toColNo: 0
       })
       must(
-        // 批次 53（契约 §58）：动作端点已改到战役层，可见性 = **战役可见性**——
+        // （契约 §58）：动作端点已改到战役层，可见性 = **战役可见性**——
         // 玩家既不是该战役成员、这张卡也不是他的，所以是「不承认战役存在」→ 404 / 40411
         // （不再是角色守卫的 40300，也不是旧战斗读口的 40412）。
         deniedActions.status === 404 && deniedActions.body?.code === 40411,
@@ -10483,7 +10483,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 33（D54）：角色卡有效属性（`docs/接口契约.md` §40.3 / §40.4 / §40.6）
+// 角色卡有效属性（`docs/接口契约.md` §40.3 / §40.4 / §40.6）
 // 覆盖范围（§40.6，冒烟 60 → 62；**既有 60 条一个字都没改**，下面是追加的第 61、62 条）：
 //
 //   61（店家 NPC 侧）：管理员建天赋「力量 +2」→ 界面授予 → 详情**有效力量 = 基础 + 2** 且
@@ -10498,9 +10498,9 @@ await check(
 //     玩家侧：`GET /api/characters/{自己的卡}/effective-attrs` 200 且 `effective = base + modifiers`；
 //     负控：**他店店家**调该端点 → 40302（§40.3 的 CharacterUseAccess 权限）。
 //
-// 依赖的接口（全部来自契约 §40.3，后端批次 33 实现）：
+// 依赖的接口（全部来自契约 §40.3，后端已实现）：
 //   GET  /api/characters/{characterId}/effective-attrs   → EffectiveAttrsView
-//   POST /api/talents、POST /api/skills（管理员建定义，沿用批次 29 已冻结端点，仅造前置数据）
+//   POST /api/talents、POST /api/skills（管理员建定义，沿用契约已冻结端点，仅造前置数据）
 //   POST /api/characters/{id}/talents|skills、.../skills/{characterSkillId}/equip（界面点，不直调）
 //   POST /api/battles/{battleId}/actions（SKILL_DAMAGE 数值断言；战斗页「技能伤害」按钮本批仍留位不可点）
 // 说明：判据纪律与既有 62 条一致——**真浏览器点击 + 接口真值双证据**；名字都带 `RUN`，重跑不撞名。
@@ -10549,7 +10549,7 @@ const b33 = {
   ccTarget: ''
 }
 
-/** 批次 33：管理员经 API 建一条天赋定义（可带效果行，效果写 T_ATTR_VALUE），返回 talentId。 */
+/** ：管理员经 API 建一条天赋定义（可带效果行，效果写 T_ATTR_VALUE），返回 talentId。 */
 async function b33CreateTalent(adminPage, name, effects) {
   const resp = await apiProbe(adminPage, '/api/talents', 'POST', {
     talentName: name,
@@ -10566,7 +10566,7 @@ async function b33CreateTalent(adminPage, name, effects) {
   return resp.body.data.talentId
 }
 
-/** 批次 33：管理员经 API 建一条技能定义（可带类型 / 效果行 / 增益回合），返回 skillId。 */
+/** ：管理员经 API 建一条技能定义（可带类型 / 效果行 / 增益回合），返回 skillId。 */
 async function b33CreateSkill(adminPage, name, typeCode, effects, opts = {}) {
   const { buffRounds = 0, costPointType = null, costAmount = 0 } = opts
   const resp = await apiProbe(adminPage, '/api/skills', 'POST', {
@@ -10590,7 +10590,7 @@ async function b33CreateSkill(adminPage, name, typeCode, effects, opts = {}) {
   return resp.body.data.skillId
 }
 
-/** 批次 33：读「有效属性」区里某个 `data-testid` 的可见文案（等它变成期望值）。 */
+/** ：读「有效属性」区里某个 `data-testid` 的可见文案（等它变成期望值）。 */
 async function b33WaitEffectiveText(pageRef, testId, expected, timeout = 15000) {
   const locator = pageRef
     .locator(`[data-testid="effective-attrs"] [data-testid="${testId}"]`)
@@ -10598,7 +10598,7 @@ async function b33WaitEffectiveText(pageRef, testId, expected, timeout = 15000) 
   return b27WaitRowCellText(pageRef, locator, expected, timeout)
 }
 
-/** 批次 33：「属性来源」明细里按来源名定位那一行。 */
+/** ：「属性来源」明细里按来源名定位那一行。 */
 function b33ModifierRow(sourceName) {
   return page
     .locator('[data-testid="effective-modifier-table"] .el-table__row')
@@ -10606,7 +10606,7 @@ function b33ModifierRow(sourceName) {
     .first()
 }
 
-/** 批次 33：进战役桌面 → 打开主持区 → 选中本轮唯一那场战斗（等详情真的回显 battleId）。 */
+/** ：进战役桌面 → 打开主持区 → 选中本轮唯一那场战斗（等详情真的回显 battleId）。 */
 async function b33OpenBattlePage() {
   await b52OpenHostPanel(b33.campaignId)
   await page.locator('[data-testid="board-host-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
@@ -10618,7 +10618,7 @@ async function b33OpenBattlePage() {
   )
 }
 
-/** 批次 33：同攻击者 / 同目标 / 同种子的 SKILL_DAMAGE（返回 `hitValue` 真值，用于数值断言）。 */
+/** ：同攻击者 / 同目标 / 同种子的 SKILL_DAMAGE（返回 `hitValue` 真值，用于数值断言）。 */
 async function b33SkillDamage(label) {
   return b31Ok(
     page,
@@ -10905,7 +10905,7 @@ await check(
       '已装配'
     )
     must(activeEquippedStatus === '已装配', `主动技能装配后状态应是「已装配」：实际「${activeEquippedStatus}」`)
-    // 正向对照：主动技能行**保留**「施放」（批次 32 的能力仍在，不能被被动分支误伤）
+    // 正向对照：主动技能行**保留**「施放」（能力仍在，不能被被动分支误伤）
     must(
       await activeRow.locator('[data-testid="skill-cast"]').isVisible(),
       '主动技能行应保留「施放」按钮（§40.6：主动技能行保留「施放」）'
@@ -11296,7 +11296,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 34（D56）：跨战斗角色状态 + 战斗外指名目标（`docs/接口契约.md` §41.3 / §41.4 / §41.6）
+// 跨战斗角色状态 + 战斗外指名目标（`docs/接口契约.md` §41.3 / §41.4 / §41.6）
 // 覆盖范围（§41.6，冒烟 62 → 64；**既有 62 条一个字都没改**，下面是追加的第 63、64 条）：
 //
 //   63（战役内给别的卡上状态 + 回合递减）：管理员建**主动**技能（效果「力量 +3」、持续 2 回合、消耗 0）→
@@ -11308,7 +11308,7 @@ await check(
 //     消耗来自**施放者（NPC）卡**；负控：① 他店店家调战役内施放 → 403/40302；
 //     ② 跨战役目标 → 404/40414；③ 被动技能施放 → 409/40938。
 //
-// 依赖的接口（契约 §41.3，后端批次 34 实现）：
+// 依赖的接口（契约 §41.3，后端已实现）：
 //   POST /api/campaigns/{cid}/characters/{casterCcId}/skills/{characterSkillId}/cast  body {targetCampaignCharacterId}
 //   POST /api/campaigns/{cid}/characters/{casterCcId}/items/{characterItemId}/use       body {targetCampaignCharacterId}
 //   GET  /api/characters/{id}/effective-attrs（modifiers 新 sourceType = STATE + remainingRounds）
@@ -11367,7 +11367,7 @@ const b34 = {
   ccSecond: ''
 }
 
-/** 批次 34：进战役桌面 → 打开主持区 → 选中本轮唯一那场战斗（等详情回显 battleId）。 */
+/** ：进战役桌面 → 打开主持区 → 选中本轮唯一那场战斗（等详情回显 battleId）。 */
 async function b34OpenBattlePage() {
   await b52OpenHostPanel(b34.campaignId)
   await page.locator('[data-testid="board-host-table"] .el-table__row').first().waitFor({ state: 'visible', timeout: 15000 })
@@ -11379,7 +11379,7 @@ async function b34OpenBattlePage() {
   )
 }
 
-/** 批次 34：等「属性来源」里某来源行的「（剩余 N 回合）」变成期望值（刷新是异步的）。 */
+/** ：等「属性来源」里某来源行的「（剩余 N 回合）」变成期望值（刷新是异步的）。 */
 async function b34WaitModifierRounds(pageRef, sourceName, expected, timeout = 15000) {
   let actual = ''
   const deadline = Date.now() + timeout
@@ -11516,7 +11516,7 @@ await check(
         'POST',
         {
           characterName: B34_PLAYER_CARD,
-          // 批次 63（契约 §63.4）：补必填的 gender（raceId 由本条显式指定）
+          // （契约 §63.4）：补必填的 gender（raceId 由本条显式指定）
           gender: 'M',
           raceId: b34.raceId,
           strength: 55,
@@ -12008,7 +12008,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 35（D31 世界观，契约 §42.3 / §42.4 / §42.5 / §42.6）：第 65 / 66 条
+// 契约 §42.3 / §42.4 / §42.5 / §42.6：第 65 / 66 条
 //
 // 65（建 → 挂 → 发布 → 快照 → 回退草稿仍锁）：
 //   管理员建「同组店家」→ 该店家建世界观（标题 + 正文）→ 新建剧本并挂载 →
@@ -12063,7 +12063,7 @@ const b35 = {
   bScenarioId: ''
 }
 
-/** 批次 35：新建一个独立 browser context + page（收集未捕获异常）。 */
+/** ：新建一个独立 browser context + page（收集未捕获异常）。 */
 async function b35NewSession(label) {
   const sessionContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const sessionPage = await sessionContext.newPage()
@@ -12813,7 +12813,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 36（D61 NPC 复制，契约 §43.3 / §43.4 / §43.5 / §43.6）：第 67 / 68 条
+// 契约 §43.3 / §43.4 / §43.5 / §43.6：第 67 / 68 条
 //
 // 67（卡主自复制）：店家建 NPC（带数值 + 背包 / 消耗品 + 天赋 / 技能）→ 详情点「复制我的 NPC」→
 //   副本名 = 原名 +「（副本）」、数值 / 持有物品 / 天赋 / 技能与源卡一致、源卡不变、副本可正常打开；
@@ -12824,7 +12824,7 @@ await check(
 //   卡主**再次授权** B（复用同一行、清 usedAt）→ B 可再复制一次；
 //   负控：未授权 / 别组店家复制 → 403/40307；授权给别组 / 玩家 → 400/40000。
 //
-// 复用批次 35 的通用 helper（独立 session / 管理员建组建店 / 接口轮询）与批次 32/33 的定义 helper；
+// 复用既有的通用 helper（独立 session / 管理员建组建店 / 接口轮询）与既有/33 的定义 helper；
 // 卡主 = 主 context 的演示店家（demo_shop），写操作都走真界面点击。名字都带 `RUN`，重跑不撞名。
 // =====================================================================================
 
@@ -12884,7 +12884,7 @@ const b36 = {
   playerUserId: ''
 }
 
-/** 批次 36：持有物品行的对比签名（item_id / quantity / equip_slot / status；§43.4.4）。 */
+/** ：持有物品行的对比签名（item_id / quantity / equip_slot / status；§43.4.4）。 */
 function b36ItemsSignature(rows) {
   return (rows ?? [])
     .map((r) => `${r.itemId}|${r.quantity}|${r.equipSlot ?? ''}|${r.status}`)
@@ -12892,7 +12892,7 @@ function b36ItemsSignature(rows) {
     .join(';')
 }
 
-/** 批次 36：天赋 / 技能行的对比签名（按 id / status / sourceType 原样照抄；§43.4.4）。 */
+/** ：天赋 / 技能行的对比签名（按 id / status / sourceType 原样照抄；§43.4.4）。 */
 function b36AbilitiesSignature(view, kind) {
   const key = kind === 'talents' ? 'talentId' : 'skillId'
   return ((view?.[kind]) ?? [])
@@ -13509,7 +13509,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 37（武器伤害 WEAPON_DAMAGE，契约 §44.3 / §44.4 / §44.6）：第 69 / 70 条
+// 契约 §44.3 / §44.4 / §44.6：第 69 / 70 条
 //
 // 69（武器伤害主路径）：管理员**界面**建武器（`weapon_damage = 7`，走一遍新字段的显示 / 回显）→
 //   给攻方 NPC 装备到右手 → 固定 `randomSeed` 建战斗（§16.3 的测试注入字段）→ **战斗页**发 `WEAPON_DAMAGE` →
@@ -13542,7 +13542,7 @@ const B37_PLAYER_CARD = `批次37冒烟玩家卡-${RUN}`
 /**
  * 第 70 条的**专用同组玩家**（不用 demo_player）。
  *
- * 原因：批次 36 的第 68 条会走「建同组」兜底，把 demo_shop 移进 `批次36同组-<RUN>`——它读的
+ * 原因：第 68 条会走「建同组」兜底，把 demo_shop 移进 `批次36同组-<RUN>`——它读的
  * `GET /api/users/me` 响应里**没有 `groupId`**（§29.3 明确该视图不变），于是 `if (!ownerGroupId)`
  * 恒成立，演示店家每轮都会被挪进一个新组。此后 demo_player 与 demo_shop 不同组，
  * 「店家拉人进战役」会被 D40 的组闸以 **40925** 拒（正确行为）。所以本条自己注册一个
@@ -13593,9 +13593,9 @@ const b37Bare = {
 }
 
 /**
- * 批次 37：管理员**经界面**新建一件武器，走「武器伤害」字段（契约 §44.4 / §44.6）。
+ * ：管理员**经界面**新建一件武器，走「武器伤害」字段（契约 §44.4 / §44.6）。
  *
- * 断言三层，与批次 32 的 `b32CreateConsumableViaUi` 同构：
+ * 断言三层，与 `b32CreateConsumableViaUi` 同构：
  * 1. 没选类型时该字段**不显示**（契约「仅武器类型显示」）；
  * 2. 列表「武器伤害」列回显 / 重开编辑回显（回显走 `GET /api/items/{id}`，不拿提交前的 DOM 当证据）；
  * 3. `GET /api/items` 的 `weaponDamage` 真值 = 提交值。
@@ -13668,7 +13668,7 @@ async function b37CreateWeaponViaUi(adminPage, itemName, weaponDamage) {
   return def.itemId
 }
 
-/** 批次 37：给角色卡发一件物品并装到指定装备槽（`RIGHT_HAND` 等），返回 `characterItemId`。 */
+/** ：给角色卡发一件物品并装到指定装备槽（`RIGHT_HAND` 等），返回 `characterItemId`。 */
 async function b37EquipToSlot(characterId, itemId, equipSlot) {
   const row = await b32AddItem(characterId, itemId, 1)
   await b31Ok(
@@ -13681,7 +13681,7 @@ async function b37EquipToSlot(characterId, itemId, equipSlot) {
   return row.characterItemId
 }
 
-/** 批次 37：进战役桌面 → 打开主持区 → 选中指定战斗（等详情真的回显 battleId，不按「第一场」猜）。 */
+/** ：进战役桌面 → 打开主持区 → 选中指定战斗（等详情真的回显 battleId，不按「第一场」猜）。 */
 async function b37OpenBattlePage(campaignId, battleId) {
   await b52OpenHostPanel(campaignId)
   await page
@@ -14115,7 +14115,7 @@ await check(
     // 玩家卡：种族（力量 1 / 体质 1）+ 自由 10 点全给力量 → 力量 11。
     //   空手伤害 = 天赋 0 + 武器修正 0 + 精神 0 + 力量 11 − 目标体质 1 − 目标力量 0 = **10**（> 目标生命 1）
     //   命中值 = 10 + 敏捷 0 + 力量 11 + 魅力 0 − 目标敏捷 0 = **21**（1d20 恒命中）
-    // ⚠️ 批次 51：玩家会话**不立刻关**——桌面上的攻击要用它（下面第 ④ 步在
+    // ⚠️ ：玩家会话**不立刻关**——桌面上的攻击要用它（下面第 ④ 步在
     //   `/my-campaigns/{id}` 上由玩家本人发 WEAPON_DAMAGE）。用完再关。
     const playerSession = await b35NewSession('玩家')
     b37Bare.playerSession = playerSession
@@ -14127,7 +14127,7 @@ await check(
         'POST',
         {
           characterName: B37_PLAYER_CARD,
-          // 批次 63（契约 §63.4）：补必填的 gender（raceId 由本条显式指定）
+          // （契约 §63.4）：补必填的 gender（raceId 由本条显式指定）
           gender: 'M',
           raceId: b37.raceId,
           strength: 11,
@@ -14171,7 +14171,7 @@ await check(
 
     // ---------- ④ 战役桌面（玩家模式）：显式选「空手」发 WEAPON_DAMAGE ----------
     //
-    // ⚠️ **批次 50（§55.4）改了执行主体**：店家不能替玩家打牌（原判据在战斗台上用店家身份
+    // ⚠️ **（§55.4）改了执行主体**：店家不能替玩家打牌（原判据在战斗台上用店家身份
     //   操作玩家卡 → 40302）。批次 51 给战役桌面加了「攻击」模式，玩家自己在这里发这条动作。
     //   战斗台是**店家专属页**，玩家进不去 —— 所以玩家唯一的攻击入口就是这张桌面。
     const playerPage = b37Bare.playerSession.page
@@ -14252,7 +14252,7 @@ await check(
       )}`
     )
     // 页面：自动判定后战斗不再是 ONGOING → 聚合的 `battle` 变 null（§54.5 只取 ONGOING）。
-    // 批次 52（§57.7 第 4 点）：回合条改读**战役层** `board.roundNo`——无进行中战斗时照样显示
+    // （§57.7 第 4 点）：回合条改读**战役层** `board.roundNo`——无进行中战斗时照样显示
     // 「第 N 回合」（先手未结算时写明原因）；旧的「探索模式」文案已随契约 §57 作废。
     await playerPage.reload({ waitUntil: 'domcontentloaded' })
     await playerPage.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
@@ -14282,7 +14282,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 38（D65 升级入口 + D66 属性上限展示，契约 §45.3 / §45.4 / §45.6）：第 71 / 72 条
+// 契约 §45.3 / §45.4 / §45.6：第 71 / 72 条
 //
 // 71（手动补发 → 连升 + 上限重算）：管理员建种族（力量 1 / 体质 1 / 精神 0 / 敏捷 1 / 魅力 0）+
 //   建一个**无曲线临时职业** `SMOKE_PROF_NOCURVE_<RUN>` → 店家建 NPC（等级 1、该职业、力量 1 /
@@ -14290,7 +14290,7 @@ await check(
 //   断言角色轨连升 2 级、上限重算（当前值不变）、`attrCap = 30`；职业轨无启用曲线行 →
 //   **不升级但经验照加**；详情页 / 回执文案都断言。
 //
-//   ⚠️ 为什么不用演示职业：批次 44（契约 §50.5）给演示职业（战士 / 法师 / 盗贼）各配了 6 级曲线，
+//   ⚠️ 为什么不用演示职业：（契约 §50.5）给演示职业（战士 / 法师 / 盗贼）各配了 6 级曲线，
 //   「演示职业无曲线」不再成立。§45.5 边界③（无曲线不升级）仍然要验，只能换一个**没有曲线行的自建职业**。
 //
 // 72（战斗结算触发升级 + 前端回执 + 负控）：NPC 先垫 90 经验（等级 1）→ 固定种子建战斗 → 结束战斗选
@@ -14317,7 +14317,7 @@ const B38_72_MAP_NAME = `批次38冒烟地图B-${RUN}`
 /**
  * 第 71 条用的**无曲线临时职业名**（按 `SMOKE_*_<RUN>` 惯例；临时数据不清理，与 `SMOKE_ITEM_TYPE_<RUN>` 同一处理）。
  *
- * 演示职业自批次 44 起有 6 级曲线（契约 §50.5），不能再用来验「无曲线 → 职业轨不升级」（§45.5 边界③）。
+ * 演示职业自此后起有 6 级曲线（契约 §50.5），不能再用来验「无曲线 → 职业轨不升级」（§45.5 边界③）。
  */
 const B38_NOCURVE_PROFESSION_NAME = `SMOKE_PROF_NOCURVE_${RUN}`
 /** 固定种子（§16.3）：本条只用来满足「固定种子建战斗」，胜负是手动选的，不依赖骰值。 */
@@ -14357,7 +14357,7 @@ const b38 = {
 /**
  * 批次 38 / 44：第 71 条前置——管理员建一个**没有任何曲线行**的临时职业，返回 `professionId`。
  *
- * 为什么不用演示职业：批次 44（契约 §50.5）给演示职业（战士 / 法师 / 盗贼）各配了 6 级曲线
+ * 为什么不用演示职业：（契约 §50.5）给演示职业（战士 / 法师 / 盗贼）各配了 6 级曲线
  * （`required_exp = 100 × 等级`），`GET /api/professions` 读到的演示职业已不再是「无曲线」；
  * 而 §45.5 边界③ 要验的正是「曲线表无启用行 → 职业轨不升级」。
  *
@@ -14373,9 +14373,9 @@ async function b38CreateNoCurveProfession(pageRef, professionName) {
   return resp.body.data.professionId
 }
 
-/** 批次 38：建一张带种族 / 职业 / 等级 / 数值的 NPC 并启用，返回 `characterId`。 */
+/** ：建一张带种族 / 职业 / 等级 / 数值的 NPC 并启用，返回 `characterId`。 */
 async function b38CreateNpc(name, body) {
-  // 批次 63（契约 §63.4）：`raceId` / `gender` 已必填；调用方给的 `body` 在后，可覆盖默认值
+  // （契约 §63.4）：`raceId` / `gender` 已必填；调用方给的 `body` 在后，可覆盖默认值
   const created = await b31Ok(
     page,
     '/api/npc-characters',
@@ -14387,7 +14387,7 @@ async function b38CreateNpc(name, body) {
   return created.characterId
 }
 
-/** 批次 38：API 层手动补发经验（返回 `ExpAdjustView`；用于垫前置经验，判据本身走界面）。 */
+/** ：API 层手动补发经验（返回 `ExpAdjustView`；用于垫前置经验，判据本身走界面）。 */
 async function b38AdjustExp(campaignId, campaignCharacterId, amount, reason) {
   return b31Ok(
     page,
@@ -14398,7 +14398,7 @@ async function b38AdjustExp(campaignId, campaignCharacterId, amount, reason) {
   )
 }
 
-/** 批次 38：打开本战役角色卡页，并按角色名点开该行的「经验补发」弹窗。 */
+/** ：打开本战役角色卡页，并按角色名点开该行的「经验补发」弹窗。 */
 async function b38OpenExpDialog(campaignId, rowName) {
   await page.goto(`${BASE}/campaigns/${campaignId}/characters`, { waitUntil: 'domcontentloaded' })
   const row = page.locator('.el-table__row').filter({ hasText: rowName }).first()
@@ -14410,7 +14410,7 @@ async function b38OpenExpDialog(campaignId, rowName) {
 }
 
 /**
- * 批次 38（§45.6 / §45.4）：经验补发输入框必须是**正整数**语义（`:min="1"`）。
+ * （§45.6 / §45.4）：经验补发输入框必须是**正整数**语义（`:min="1"`）。
  * Element Plus 的 `el-input-number` 把 `min` 写在内部 input 的 `aria-valuemin` 上（不是 `min` 属性），
  * 所以断言读 `aria-valuemin`；等它挂载完再读。
  */
@@ -14429,7 +14429,7 @@ async function b38AssertExpAmountPositiveOnly(dialog) {
   throw new Error(`经验补发输入框的 aria-valuemin 应为「1」（批次 38 · §45.6：只加不减）：实际 ${JSON.stringify(minAttr)}`)
 }
 
-/** 批次 38：在已打开的经验补发弹窗里填数量并提交，返回接口响应的 `data`（`ExpAdjustView`）。 */
+/** ：在已打开的经验补发弹窗里填数量并提交，返回接口响应的 `data`（`ExpAdjustView`）。 */
 async function b38SubmitExpDialog(dialog, amount, reason) {
   const input = dialog.locator('[data-testid="cc-exp-amount"] input')
   await typeInto(input, String(amount))
@@ -14685,7 +14685,7 @@ await check(
         playerSession.page,
         '/api/characters',
         'POST',
-        // 批次 63（契约 §63.4）：`gender` 已必填，与本条显式给的 `raceId` 一起凑成必填两项
+        // （契约 §63.4）：`gender` 已必填，与本条显式给的 `raceId` 一起凑成必填两项
         { characterName: B38_PLAYER_CARD, gender: 'M', raceId: b38.raceId, level: 1, ...B38_NPC_NUMBERS },
         `玩家建卡「${B38_PLAYER_CARD}」`
       )
@@ -14902,7 +14902,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 39（D28 AI 托管与人工审核，契约 §46.8；口径正本业务规则 §18）：第 73 / 74 条
+// 契约 §46.8；口径正本业务规则 §18：第 73 / 74 条
 //
 // **stub AI 中心**在脚本启动时已起（端口 `E2E_AI_CENTER_PORT`，默认 **18991**）；后端必须带
 // `APP_AI_CENTER_ENABLED=true` + `APP_AI_CENTER_BASE_URL=http://127.0.0.1:18991` 启动
@@ -15115,7 +15115,7 @@ await check(
     )
 
     // ---------- ④ 战役详情「AI 托管」配置弹窗：开关打开 + 6 个内容类别都渲染出来，保存即整体替换 ----------
-    // 批次 49（§54.10）：「AI 托管」与「待审队列」入口在**管理页**
+    // （§54.10）：「AI 托管」与「待审队列」入口在**管理页**
     await page.goto(`${BASE}/campaigns/${b39.campaignId}/manage`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="campaign-ai-config"]').waitFor({ state: 'visible', timeout: 20000 })
     await page.locator('[data-testid="campaign-ai-config"]').click()
@@ -15677,7 +15677,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 41（D68 用户资料修改，契约 §48）：第 75 条
+// 契约 §48：第 75 条
 //
 // 75（正路径 + 负控 + 还原）：店家登录 → 打开「个人资料」（入口在「修改密码」与「退出登录」之间）
 //   → 弹窗回显当前资料 → 改昵称 / 头像 / 简介 → 保存 → **顶部身份栏昵称立即变**（不用重新登录）
@@ -15896,7 +15896,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 43（Q-26 手持方式，契约 §49 / 业务规则 §19.1）：第 76 条
+// 契约 §49 / 业务规则 §19.1：第 76 条
 //
 // 76（正路径 + 负控 + 清理）：管理员**经界面**建「双手武器」（手持方式下拉只对武器渲染、
 //   默认「单手」、选「双手」）→ 发给店家 NPC 卡 → 装右手 200 → 再拿一件「单手武器」装左手
@@ -15913,7 +15913,7 @@ const B43_BACKPACK_NAME = `批次43背包-${RUN}`
 const B43_NPC_NAME = `批次43NPC-${RUN}`
 
 /**
- * 批次 43：管理员**经界面**新建一件双手武器，走「手持方式」字段（契约 §49.2）。
+ * ：管理员**经界面**新建一件双手武器，走「手持方式」字段（契约 §49.2）。
  *
  * 断言四层：
  * 1. 没选类型时「手持方式」整块**不渲染**（契约「仅武器显示」，与武器伤害同一个 `v-if` 写法）；
@@ -16179,7 +16179,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 44（契约 §50）：第 77 条
+// （契约 §50）：第 77 条
 //
 // 77（正路径 + 负控）：管理员 →「基础数据维护」→「职业曲线」页签 → 选演示职业「战士」→
 //   断言 6 行且第 1 行 requiredExp = 100 → **界面**新建临时职业 `SMOKE_PROF_<RUN>` → 给它加 2 行
@@ -16492,7 +16492,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 45（契约 §51）：第 78 条
+// （契约 §51）：第 78 条
 //
 // 78（正路径 + 失败暂停 + 恢复）：店家 → 新建战役（放进一张**已绑定人格**的 NPC 卡）→
 //   战役详情「AI 托管」弹窗里开启托管 + 开启自动轮转（间隔 **1** 秒）并保存（PUT 整体替换）→
@@ -16588,7 +16588,7 @@ await check(
       const stubCallsBefore = aiStub.requests.length
 
       // ---------- ② 界面：AI 托管弹窗 → 开托管 + 开自动轮转（间隔 1 秒）→ 保存（整体替换）----------
-      // 批次 49（§54.10）：「AI 托管」入口在**管理页**
+      // （§54.10）：「AI 托管」入口在**管理页**
       await page.goto(`${BASE}/campaigns/${campaignId}/manage`, { waitUntil: 'domcontentloaded' })
       await page.locator('[data-testid="campaign-ai-config"]').waitFor({ state: 'visible', timeout: 20000 })
       await page.locator('[data-testid="campaign-ai-config"]').click()
@@ -16771,7 +16771,7 @@ await check(
       await banner.waitFor({ state: 'hidden', timeout: 20000 })
 
       // 收尾：关掉自动轮转（经弹窗保存），避免残留轮转影响后续条目 / 重复运行（§51.7 末条）
-      // 批次 49（§54.10）：「AI 托管」入口在**管理页**
+      // （§54.10）：「AI 托管」入口在**管理页**
       await page.goto(`${BASE}/campaigns/${campaignId}/manage`, { waitUntil: 'domcontentloaded' })
       await page.locator('[data-testid="campaign-ai-config"]').waitFor({ state: 'visible', timeout: 20000 })
       await page.locator('[data-testid="campaign-ai-config"]').click()
@@ -16810,7 +16810,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 47（契约 §52）：第 79 条
+// （契约 §52）：第 79 条
 //
 // 79（必然先手：定义表单开关 + 天赋路径 + 逐项比较回退 + 增益路径）：
 //   管理员在「基础数据维护 → 天赋 / 技能」与「物品定义」三处表单各开一次「必然先手」并断言落库真值
@@ -16878,7 +16878,7 @@ async function b47CreateNpcViaUi(name, numbers) {
   const dialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
   await dialog.waitFor({ state: 'visible', timeout: 15000 })
   await dialog.getByPlaceholder('角色名（必填）').fill(name)
-  // 批次 63（契约 §63.4）：种族 / 性别已必填——不选就点「创建」会被表单拦下、弹窗不关
+  // （契约 §63.4）：种族 / 性别已必填——不选就点「创建」会被表单拦下、弹窗不关
   await fillNpcRequiredPickers(page, dialog, name)
   // 种族值 / 定义是异步拉的（`v-loading` 会在属性区盖一层遮罩，遮罩在时会挡住输入框的点击）：
   // 先等遮罩消失，再填数值，避免把「loading 未结束」当成「输入框填不进去」。
@@ -17227,7 +17227,7 @@ await check(
 )
 
 // =====================================================================================
-// 批次 48（契约 §53.3 / §53.7 第 80 条）：物品定义的**创建者归属**写权限
+// （契约 §53.3 / §53.7 第 80 条）：物品定义的**创建者归属**写权限
 //
 // 三条判据都读**接口真值**，不是"按钮藏了就算过"：
 //   ① 店家改**自己创建的**物品 → 200，落库生效，且 `creatorId` 不被改写；
@@ -17388,7 +17388,7 @@ await check('批次48：物品归属——店家改自己的 200 / 改或启停�
 })
 
 // =====================================================================================
-// 批次 48（契约 §53.4 / §53.5 / §53.7 第 81 条）：店家侧「玩家仓库」页
+// （契约 §53.4 / §53.5 / §53.7 第 81 条）：店家侧「玩家仓库」页
 //
 // 判据：① 菜单有入口、能进页；② 名单含同组演示玩家 `demo_player`（接口真值：形状恰好 3 字段、
 // 只读、不返回店家 / 管理员）；③ 客户端搜索按昵称 / 登录名过滤（不发请求：过滤后行数就地变化）；
@@ -17455,7 +17455,7 @@ await check('批次48：店家「玩家仓库」页列出本组玩家 → 打开
   const b48RowsBefore = await b48Rows().count()
   await b48Search.fill(PLAYER_USER)
   // ⚠️ 页面的搜索是 `nickname.includes(kw) || loginName.includes(kw)`（子串匹配）。
-  // 批次 63 之后多了 `demo_player2`，它会一起被 `demo_player` 命中 → 「过滤后恰好 1 行」这个
+  // 此后多了 `demo_player2`，它会一起被 `demo_player` 命中 → 「过滤后恰好 1 行」这个
   // 断言不再成立（2 行）。改成按**登录名列精确等于**锚定：既不再依赖行数，也仍然证明「搜到了这个人」。
   await page.waitForFunction(
     (login) => {
@@ -17562,7 +17562,7 @@ await check('批次48：店家「玩家仓库」页列出本组玩家 → 打开
 })
 
 // =====================================================================================
-// 批次 48（契约 §53.6 / §53.7 第 82 条）：演示库「在途战役」
+// （契约 §53.6 / §53.7 第 82 条）：演示库「在途战役」
 //
 // 判据：① `demo_shop` 的战役列表里有「迷雾灯塔·在途团」且状态「进行中」；
 // ② 进详情 → 「场次」页签里既有已结束、也有已开始未结束（界面用「进行中」标签区分，§14.4）；
@@ -17587,7 +17587,7 @@ await check('批次48：演示在途战役「迷雾灯塔·在途团」进行中
     )}`
   )
 
-  // 批次 49（§54.10）：状态 / 场次页签在**管理页**；`/campaigns/{id}` 已是战役桌面
+  // （§54.10）：状态 / 场次页签在**管理页**；`/campaigns/{id}` 已是战役桌面
   await b48CampaignRow.locator('[data-testid="campaign-manage-button"]').first().click()
   await page.waitForURL(/\/campaigns\/[^/]+\/manage$/, { timeout: 15000 })
   const b48CampaignId = new URL(page.url()).pathname.split('/')[2]
@@ -17663,7 +17663,7 @@ await check('批次48：演示在途战役「迷雾灯塔·在途团」进行中
 })
 
 // =====================================================================================
-// 批次 49（契约 §54）：第 83 / 84 / 85 条
+// （契约 §54）：第 83 / 84 / 85 条
 //
 // 83（战役桌面渲染）：/campaigns/{id} 就是战役桌面 —— 2.5D 等距 canvas 画出来、行列数与
 //   /board 接口一致、棋子数 = 接口里「有位置的角色」数、图例在、无未捕获异常。
@@ -17673,7 +17673,7 @@ await check('批次48：演示在途战役「迷雾灯塔·在途团」进行中
 //   点「对话」发一次 SAY → 底部行动记录出现这句台词（§54.6）。
 //
 // ⚠️ 三条都跑在**演示在途战役**上（幂等键 §53.6）：它自带 1 场进行中战斗 + 2 张有位置的卡
-//   （批次 49 demo-board 补位）。**不新建战役 / 战斗**——第 82 条断言该战役恰好 1 场 ONGOING 战斗，
+//   （demo-board 补位）。**不新建战役 / 战斗**——第 82 条断言该战役恰好 1 场 ONGOING 战斗，
 //   在这里再造一场会让它变红（同一条链路两个真源就一定会互相拆台）。
 // =====================================================================================
 
@@ -17707,7 +17707,7 @@ async function b49OpenDemoBoard() {
  * 为什么不用「画布正中间那一像素」：那一点落在哪个菱形上取决于图的行列比（200×200 与 6×8
  * 完全落在不同位置），按公式取格心才是确定的（`screenX = originX + (col - row) * halfW`）。
  *
- * ⚠️ **批次 51 起是渲染器无关的**：默认渲染器是 3D（`[data-testid="campaign-board-3d"]`），
+ * ⚠️ **此后起是渲染器无关的**：默认渲染器是 3D（`[data-testid="campaign-board-3d"]`），
  * 无 WebGL2 才回退 2D（`[data-testid="campaign-board-canvas"]`）。两个渲染器都公布同一组
  * `data-row-count` / `data-col-count` / `data-token-count` / `data-reachable-count`，
  * 所以这里**先找 3D、找不到再找 2D**，调用方不需要知道当前用的是哪个。
@@ -17760,7 +17760,7 @@ async function b49CanvasStats(target) {
 }
 
 // ---------- 第 83 条（§54.10：战役桌面 = 2.5D 等距 canvas + 全部角色棋子） ----------
-// ---------- 第 86 条（批次 50 / §55.2 / §55.3：一回合多动作 + 结束回合才换人） ----------
+// ---------- 第 86 条（§55.2 / §55.3：一回合多动作 + 结束回合才换人） ----------
 await check('批次50：一回合可做多个动作，「结束回合」才把回合交给下一位（§55.2 / §55.3）', async () => {
   await ensureShopSession()
   const before = pageErrors.length
@@ -17780,7 +17780,7 @@ await check('批次50：一回合可做多个动作，「结束回合」才把�
   const actorCc = (boardView.battle.participants ?? []).find((p) => p.participantId === currentActor)
   must(!!actorCc, `当前行动者应在参战名单里：${JSON.stringify(boardView.battle.participants)}`)
 
-  // ⚠️ **当前行动者可能是玩家的卡**（批次 50 / §55.4）：
+  // ⚠️ **当前行动者可能是玩家的卡**（§55.4）：
   //   演示战斗是「店家的 NPC 卡 + 玩家的卡」两张（§53.6），而这条判据会**结束回合**——
   //   回合交到玩家卡后**跨冒烟轮次残留**（演示库不重置），下一轮再跑这条时当前行动者
   //   就是玩家的卡。店家直接操作它 → 40302（§55.4）。
@@ -17845,7 +17845,7 @@ await check('批次50：一回合可做多个动作，「结束回合」才把�
   // ④ 界面上有「结束回合」按钮与本回合计数
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
-  // 批次 61 夹具修：`reload` 后只等 `campaign-workbench` 到可见就立刻 `count()` 有竞态——
+  // 批次 61 夹具修：`reload` 后只等 `campaign-workbench` 到可见就立刻 `count` 有竞态——
   // 容器先渲染、board 数据后到，行动面板里的按钮还没挂上，偶发「找不到结束回合」。
   // 改成先等按钮真正可见（超时才是真缺陷），再断言存在；文案与判据语义不变。
   await page
@@ -17870,7 +17870,7 @@ await check('批次50：一回合可做多个动作，「结束回合」才把�
   await page.screenshot({ path: path.join(OUT, '86-multi-action-end-turn.png') })
 })
 
-// ---------- 第 87 条（批次 50 / §55.4 / §55.5：店家不能操作玩家卡，代打要显式 + 留痕） ----------
+// ---------- 第 87 条（§55.4 / §55.5：店家不能操作玩家卡，代打要显式 + 留痕） ----------
 await check('批次50：店家不能直接操作玩家的卡（40302），代打必须显式声明并留审计（§55.4 / §55.5）', async () => {
   await ensureShopSession()
   const before = pageErrors.length
@@ -17981,7 +17981,7 @@ await check('批次51：战役桌面 3D 渲染——/campaigns/{id} 出 3D canva
       `rowCount=${boardView.rowCount}、colCount=${boardView.colCount}`
   )
 
-  // ③ 渲染器：批次 51（§56.2）默认 3D；本机没有 WebGL2 时组件自动回退 2D。两条分支都要过。
+  // ③ 渲染器：（§56.2）默认 3D；本机没有 WebGL2 时组件自动回退 2D。两条分支都要过。
   const threeCanvas = page.locator('[data-testid="campaign-board-3d"]')
   const twoCanvas = page.locator('[data-testid="campaign-board-canvas"]')
   await threeCanvas.or(twoCanvas).first().waitFor({ state: 'visible', timeout: 20000 })
@@ -18060,7 +18060,7 @@ await check('批次49：回合条给出「第 N 回合 · 轮到谁」且与 /bo
   const boardView = await b49Board(b49CampaignId)
   must(!!boardView.battle, `演示战役应有 1 场进行中战斗（§53.6 演示种子）；${B48_DEMO_CAMPAIGN_NAME} 现在没有进行中战斗`)
 
-  // ① 回合条：第 N 回合（批次 52 / §57.6：回合真源在战役层，读 board.roundNo，不能是占位「—」）
+  // ① 回合条：第 N 回合（§57.6：回合真源在战役层，读 board.roundNo，不能是占位「—」）
   const boardRoundNo = boardView.roundNo ?? boardView.battle.roundNo
   const roundText = (await page.locator('[data-testid="board-round-text"]').innerText()).replace(/\s+/g, ' ').trim()
   must(
@@ -18068,7 +18068,7 @@ await check('批次49：回合条给出「第 N 回合 · 轮到谁」且与 /bo
     `回合条应显示「第 ${boardRoundNo} 回合」：实际「${roundText}」`
   )
 
-  // ② 轮到谁（批次 52 / §57.6：`currentActorCampaignCharacterId`；战斗内视图字段保留作兼容）
+  // ② 轮到谁（§57.6：`currentActorCampaignCharacterId`；战斗内视图字段保留作兼容）
   const campaignActorId = boardView.currentActorCampaignCharacterId ?? null
   const actorId = campaignActorId ?? boardView.battle.currentActorParticipantId
   if (actorId) {
@@ -18097,7 +18097,7 @@ await check('批次49：回合条给出「第 N 回合 · 轮到谁」且与 /bo
     )
   }
 
-  // ③ 行动流水读口（批次 52 / §57.4：已从 `/battles/{id}/actions` 迁到战役层）：可见者能读、形状是数组、每项带 sayText
+  // ③ 行动流水读口（§57.4：已从 `/battles/{id}/actions` 迁到战役层）：可见者能读、形状是数组、每项带 sayText
   const actionsPath = `/api/campaigns/${b49CampaignId}/actions`
   const actionsResp = await apiProbe(page, actionsPath, 'GET')
   must(
@@ -18119,7 +18119,7 @@ await check('批次49：回合条给出「第 N 回合 · 轮到谁」且与 /bo
     `行动记录条数应与接口一致（${actions.length} 条）：实际「${countText}」`
   )
 
-  // ④ 「轮到我」强提示（批次 49 交付期，Lead 要求）：**店家侧恒不亮**——
+  // ④ 「轮到我」强提示（交付期，Lead 要求）：**店家侧恒不亮**——
   //    店家任何时候都能替本战役的 NPC 行动，恒亮就等于不亮；这个提示只对玩家有意义。
   const shopMyTurn = await page.locator('[data-testid="board-turn-bar"]').getAttribute('data-my-turn')
   must(
@@ -18249,9 +18249,9 @@ await check('批次49：点「移动」高亮可达格（按体力与地形消�
   )
   must(!!actorChar, `当前行动者应能对上战役角色卡（§54.5）：${JSON.stringify(participant)}`)
 
-  // ---------- ⓪ 店家能不能直接操作当前行动者？（批次 50 / §55.4）----------
+  // ---------- ⓪ 店家能不能直接操作当前行动者？（§55.4）----------
   //
-  // 演示战斗有两张卡：店家的 NPC 卡 + 玩家的卡（§53.6）。第 86 条（批次 50）跑完把回合交给了
+  // 演示战斗有两张卡：店家的 NPC 卡 + 玩家的卡（§53.6）。第 86 条跑完把回合交给了
   // 下一位，所以这条判据跑的时候**当前行动者可能是玩家的卡**——
   // 而 §55.4 之后店家**不能直接**操作玩家的卡（40302），必须走**显式代打**（§55.5）。
   // 两条分支都跑：NPC 卡直接行动；玩家卡先点「代打（会记日志）」再行动。
@@ -18275,7 +18275,7 @@ await check('批次49：点「移动」高亮可达格（按体力与地形消�
   }
 
   // ---------- ① 点「移动」→ 可达格 ----------
-  // 体力来源（批次 49 交付期，Lead 已批准）：**/board 优先**——它的 characters[] 与
+  // 体力来源（交付期，Lead 已批准）：**/board 优先**——它的 characters[] 与
   // battle.participants[] 都带 staminaPoint，所以**店家视角也能算可达格**（哪怕当前行动者是
   // 玩家卡；位置接口只给卡主，以前那条路径下店家永远没有高亮）。
   // 兜底仍是 GET /characters/{id}/position（只有卡主能读）。
@@ -18320,7 +18320,7 @@ await check('批次49：点「移动」高亮可达格（按体力与地形消�
     .catch(() => undefined)
 
   const panelReachable = Number(((await page.locator('[data-testid="board-reachable-count"]').innerText()) ?? '').trim())
-  // ⚠️ 批次 51：默认渲染器是 **3D**（`[data-testid="campaign-board-3d"]`），无 WebGL2 才回退 2D。
+  // ⚠️ ：默认渲染器是 **3D**（`[data-testid="campaign-board-3d"]`），无 WebGL2 才回退 2D。
   //   b49CanvasStats 已改成渲染器无关（先找 3D 再找 2D），两个渲染器公布同一组 `data-*`。
   const canvasStats = await b49CanvasStats(page)
   must(!!canvasStats, '找不到战役桌面画布（3D 或 2D 都应该有）')
@@ -18417,7 +18417,7 @@ await check('批次49：点「移动」高亮可达格（按体力与地形消�
 })
 
 // =====================================================================================
-// 第 88 条（批次 51 返工 / §56.3 布局 + §54.13 先手未结算标记 + §55.5 代打提示一致）
+// 第 88 条（返工 / §56.3 布局 + §54.13 先手未结算标记 + §55.5 代打提示一致）
 //
 // 为什么单独一条：独立验证把「行动记录不在桌面右方」判成**阻断级 P1** ——
 // `.log-card` 原本写在 `.board-grid` 的 `</div>` **之后**，而 `.board-grid .log-card`
@@ -18591,7 +18591,7 @@ await check('批次51：布局（行动记录在桌面右方小窗 / 四面板�
 })
 
 // =====================================================================================
-// 批次 63（契约 §63）：默认封面 / 默认立绘 / 立绘 3D / 种族性别必填
+// （契约 §63）：默认封面 / 默认立绘 / 立绘 3D / 种族性别必填
 //
 // 这一组判据的取向与前面几批不同：**验的是「默认图真的画出来了」而不是「接口返回了字段」**。
 // 接口字段已由后端 `AssetAndCoverFlowTest` / `DefaultPortraitFlowTest` 钉死；这里只补
@@ -19017,7 +19017,7 @@ await check('批次63返工：演示库自带验收数据 —— 1 NPC + 2 玩�
 // 桌面默认展示 = 当前进度章节 → 首轮是第 1 章。
 // =====================================================================================
 
-/** 「验收·三章战役」的 campaignId（批次 63 返工造的演示数据）。 */
+/** 「验收·三章战役」的 campaignId（返工造的演示数据）。 */
 async function b64AcceptanceCampaignId() {
   const campaigns = await apiProbe(page, '/api/campaigns/mine', 'GET')
   const acc = (campaigns.body?.data ?? []).find((c) => c.campaignName === '验收·三章战役')
@@ -19043,7 +19043,7 @@ async function b64Board(campaignId, chapterNo) {
 }
 
 /**
- * 读画布公布的 `data-chapter-no`：**3D / 2D 两个渲染器的 canvas 都带它**（批次 64 加的只读标尺）；
+ * 读画布公布的 `data-chapter-no`：**3D / 2D 两个渲染器的 canvas 都带它**（加的只读标尺）；
  * 没有画布时（该章无图的空态分支）回落到桌面根节点上的同名属性。
  */
 async function b64ChapterNoFromDom() {
@@ -19347,7 +19347,7 @@ await check('批次64：主持人「推进章节」不结束场次把进度推�
 // （= 先手未结算）、1 张店家 NPC + 2 张玩家卡。这正是旧实现翻车的现场：
 // 移动按钮亮着却报「当前不能行动」，物品 / 技能 / 攻击 / 对话 / 结束回合全灰，换章落位被拦。
 //
-// ⚠️ **顺序**（与批次 64 三条同一纪律）：前三条**只读**（最多把「移动 / 对话」模式点开，
+// ⚠️ **顺序**（与既有三条同一纪律）：前三条**只读**（最多把「移动 / 对话」模式点开，
 //   不发任何写请求），第 4 条（换章落位）**会改冒烟库数据**（把店家 NPC 搬到第 2 章并结束它
 //   本回合），所以它**必须排最后**；跑完请用 `.\start.ps1 -Smoke -Reset -WithFrontend` 重建。
 // =====================================================================================
@@ -19564,7 +19564,7 @@ await check('批次65：无战斗面板说明陈述实际行为，无「探索�
     `无战斗面板说明应说明可达格高亮（绿色是可达格）：实际「${hintText}」`
   )
   // 行动顺序未排（turn_order 全空）时还要点名这条状态（§1.5 的例子）——按接口读数判，不靠固定数据。
-  // 批次 66（契约 §2.3）：无战斗分支把「先手未结算」改成「行动顺序未排」（「先手」是战斗词，
+  // （契约 §2.3）：无战斗分支把「先手未结算」改成「行动顺序未排」（「先手」是战斗词，
   // 没战斗可结算时该说「行动顺序」），所以这里跟着改；同时**反向断言**不再出现的战斗词。
   const unresolved =
     dataBoard.currentActorCampaignCharacterId === null &&
@@ -19601,7 +19601,7 @@ await check('批次65：无战斗、先手未结算时「换章落位」可点 �
   const before = pageErrors.length
   const campaignId = await b64AcceptanceCampaignId()
   const progressNo = (await b64Board(campaignId)).chapterNo
-  // 本条接在批次 64「推进章节」后面：进度章必须 ≥ 2（换到第 2 章才不越界）
+  // 本条接在「推进章节」后面：进度章必须 ≥ 2（换到第 2 章才不越界）
   must(
     typeof progressNo === 'number' && progressNo >= 2,
     `本条接在第 95 条「推进章节」后面：进度章应 ≥ 第 2 章；实际第 ${JSON.stringify(progressNo)} 章` +
@@ -19757,14 +19757,14 @@ await check('批次65：无战斗、先手未结算时「换章落位」可点 �
 })
 
 // =====================================================================================
-// 批次 66（正本：`.probe/BATCH66-CONTRACT.md` §2 / 业务规则契约 §18.1 #4 / 待办 D85）：
+// 契约 §18.1 #4 / 待办 D85：
 // 主持人「结算行动顺序」——**不建战斗**也能把战役层 `turn_order` 排出来。
 //
 // 为什么它是本批的收口判据：`验收·三章战役`**没有战斗**、`turn_order` 全空（先手未结算）；
 // 旧实现唯一写 `turn_order` 的路径是「建战斗 → 结算先手」，所以这张桌面永远停在「行动顺序未排」。
 // 本批加主持人入口：点一下 → 回合条变「轮到：X」→ `/board` 的当前行动者与全场 `turnOrder` 都落地。
 //
-// ⚠️ 本条**会改冒烟库数据**（写 `turn_order`），所以**必须排最后**（在批次 65 换章落位之后）；
+// ⚠️ 本条**会改冒烟库数据**（写 `turn_order`），所以**必须排最后**（在换章落位之后）；
 //    跑完请用 `.\start.ps1 -Smoke -Reset -WithFrontend` 重建冒烟库。
 // =====================================================================================
 
@@ -19920,7 +19920,7 @@ await check('批次66：主持人「结算行动顺序」→ 回合条从「行�
   await page.screenshot({ path: path.join(OUT, '100-b66-settle-initiative.png') })
 })
 
-// ---------- 批次 69（接口契约 §68 / 业务规则 §26）：技能 / 天赋提级 + 归属 + 行内定价 + 商城 ----------
+// ---------- 契约 §68 / 业务规则 §26：技能 / 天赋提级 + 归属 + 行内定价 + 商城 ----------
 
 const B69_SKILL_NAME = `冒烟69技能-${RUN}`
 const B69_CURRENCY_NAME = `冒烟69货币-${RUN}`
@@ -20145,7 +20145,7 @@ await check(
   }
 )
 
-/** 批次 69：取 demo_player 的 userId（店家会话走「本组玩家」名单，避免依赖演示库角色的 id）。 */
+/** ：取 demo_player 的 userId（店家会话走「本组玩家」名单，避免依赖演示库角色的 id）。 */
 async function b69DemoPlayerUserId() {
   const probe = await apiProbe(page, '/api/shop/players', 'GET')
   must(
@@ -20157,10 +20157,10 @@ async function b69DemoPlayerUserId() {
   return player.userId
 }
 
-// ---------- 批次 70（接口契约 §69 / 业务规则 §27）：剧本禁用清单 + 拉卡拦截 ----------
+// ---------- 契约 §69 / 业务规则 §27：剧本禁用清单 + 拉卡拦截 ----------
 //
 // 三条判据**排在文件最末**：它们会改冒烟库数据（新建定义、给演示玩家卡挂生效行、
-// 在剧本详情页写入清单），按本文件既有纪律「会改数据的判据排最后」（与批次 64 / 65 / 66 同理）。
+// 在剧本详情页写入清单），按本文件既有纪律「会改数据的判据排最后」（与既有/ 65 / 66 同理）。
 
 const B70_SKILL_NAME = `冒烟70技能-${RUN}`
 const B70_TALENT_NAME = `冒烟70天赋-${RUN}`
@@ -20187,7 +20187,7 @@ const B70 = {
 }
 
 /**
- * 批次 70：在剧本详情页的禁用清单区，把某一段的某条定义**经界面**加进清单。
+ * ：在剧本详情页的禁用清单区，把某一段的某条定义**经界面**加进清单。
  *
  * 走的是真实链路：点「添加」→ 等弹窗 → 下拉里按**名字**选 → 点「加进清单」→
  * 等那一行的名字出现在本段表格里。不直调 PUT——第 106 / 108 条要证明的正是
@@ -20210,7 +20210,7 @@ async function b70AddForbiddenViaUi(type, defName) {
     .waitFor({ state: 'visible', timeout: 20000 })
 }
 
-/** 批次 70：读取某一段表格里的行文本（每行一段字符串，供断言名字 / 角标）。 */
+/** ：读取某一段表格里的行文本（每行一段字符串，供断言名字 / 角标）。 */
 async function b70ForbiddenRowTexts(type) {
   return (
     await page.locator(`[data-testid="scenario-forbidden-table-${type}"] .el-table__row`).allInnerTexts()
@@ -20218,7 +20218,7 @@ async function b70ForbiddenRowTexts(type) {
 }
 
 /**
- * 批次 70：取演示玩家**验收角色卡**身上真在生效的那套「技能 / 天赋 / 物品」。
+ * ：取演示玩家**验收角色卡**身上真在生效的那套「技能 / 天赋 / 物品」。
  *
  * 为什么用演示库里已有的验收卡，而不是给新卡现挂内容：
  *
@@ -20292,7 +20292,7 @@ async function b70AcceptanceCardLoadout() {
   }
 }
 
-/** 批次 70：把演示玩家拉进战役（拉卡要求「在团成员」，§18.3 R3 校验 18 的类别分流）。 */
+/** ：把演示玩家拉进战役（拉卡要求「在团成员」，§18.3 R3 校验 18 的类别分流）。 */
 async function b70AddCampaignMember(campaignId) {
   const playerUserId = await b69DemoPlayerUserId()
   B70.playerUserId = playerUserId
@@ -20619,12 +20619,12 @@ await check(
   }
 )
 
-// ==================== 批次 71「增减益模块」：定义 CRUD / 地图格挂靠 / 战役施加与回合递减 ====================
+// ==================== 「增减益模块」：定义 CRUD / 地图格挂靠 / 战役施加与回合递减 ====================
 // 三条判据都复用主 page（文件开头已登录为店家 demo_shop），不新建 session。
 // 名字带 Date.now() 后缀，保证非干净库连跑也不撞名；每条末尾自清理（停用 / 取消挂靠 / 移除实例行）。
 
 /**
- * 批次 71 专用：用接口直接建一个**启用态**增减益定义（110 / 111 的夹具）。
+ * 本批专用：用接口直接建一个**启用态**增减益定义（110 / 111 的夹具）。
  * 走 `POST /api/buffs` 而不是再点一遍 UI——UI 建定义是 109 的判据，这里只造前置依赖，省时间。
  */
 async function b71CreateEnabledBuff(buffName, effects, durationRounds = 2) {
@@ -20643,7 +20643,7 @@ async function b71CreateEnabledBuff(buffName, effects, durationRounds = 2) {
   return resp.body.data.buffId
 }
 
-/** 批次 71 专用：把定义停用（自清理，定义层没有删除端点，只能停用到 DISABLED 列表）。 */
+/** 本批专用：把定义停用（自清理，定义层没有删除端点，只能停用到 DISABLED 列表）。 */
 async function b71DisableBuff(buffId) {
   const resp = await apiProbe(page, `/api/buffs/${buffId}/disable`, 'POST')
   must(
@@ -20653,7 +20653,7 @@ async function b71DisableBuff(buffId) {
 }
 
 /**
- * 批次 71 专用：填一个 `el-input-number`（testid 落在根 div，真正输入框是内部 `input`）。
+ * 本批专用：填一个 `el-input-number`（testid 落在根 div，真正输入框是内部 `input`）。
  * 值提交在 blur 上，填完必须 `Tab` 失焦再点保存，否则表单拿到的是旧值（文件里批次 24 /
  * 48 的既有纪律，见 `setCapacity` / `board-transfer-*`）。
  */

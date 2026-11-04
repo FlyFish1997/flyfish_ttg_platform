@@ -13,13 +13,13 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * NPC 建卡的数值字段（契约 §25.2 / §25.3 / §25.4，批次 17）。
+ * NPC 建卡的数值字段（契约 §25.2 / §25.3 / §25.4）。
  *
  * 判据编号对应 `.probe/BATCH17-KICKOFF.md` §6：
  * B1（写数值 + 派生上限）、B2（旧请求全 null）、B3（只给一部分 → 40000）、
  * B4（属性为负 → 40000）、B5（合计 ≠ 10 → 40010）、B6（低于种族值 → 40010）、
  * B7（只给等级）、
- * B13（玩家卡**不给数值**时 17 字段仍全 null——批次 21 §28.2 起玩家卡也能带数值，
+ * B13（玩家卡**不给数值**时 17 字段仍全 null——§28.2 起玩家卡也能带数值，
  * 这条守的是「旧请求行为一字不变」的那一侧；玩家卡带数值见 {@link PlayerCharacterNumericFlowTest}）。
  *
  * 「无种族行按 0 读」由 B1 覆盖：那个用例的种族**只存在于 `T_RACE`、没有 `T_RACE_ATTR` 行**，
@@ -103,7 +103,7 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
     void oldRequestWithoutNumbersKeepsAllSeventeenNull() {
         String shop = createShopAndLogin("it_num_b2_" + suffix);
 
-        // 批次 63 起 raceId / gender 必填，但数值六项仍然可以一个都不给
+        // 此前 raceId / gender 必填，但数值六项仍然可以一个都不给
         ResponseEntity<Map> resp = post("/api/npc-characters",
                 Map.of("characterName", "只有身份字段",
                         "gender", "M", "raceId", seedRace()), shop);
@@ -288,7 +288,7 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
     /**
      * 旧请求（不带数值）的兼容侧：玩家卡这 17 项仍全 `null`。
      *
-     * 批次 21 §28.2 起玩家卡建卡**也能带数值**（「给了就填」），所以这条不再是"玩家卡恒 null"，
+     * §28.2 起玩家卡建卡**也能带数值**（「给了就填」），所以这条不再是"玩家卡恒 null"，
      * 而是"没给就不写"——带数值的正面用例见 {@link PlayerCharacterNumericFlowTest}。
      */
     @Test

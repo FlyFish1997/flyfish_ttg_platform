@@ -7,13 +7,13 @@ import { dict } from '../../stores/dict'
 import CampaignItemDetailDrawer from './CampaignItemDetailDrawer.vue'
 
 /**
- * 当前行动者的**装备**面板（批次 51 / 契约 §56.3 第 5 块；批次 58 槽位物品可点开详情）。
+ * 当前行动者的**装备**面板（契约 §56.3 第 5 块；槽位物品可点开详情）。
  *
  * 六个槽位是既有规则（§5.1 第 3 条）：左手 / 右手 / 头部 / 上身 / 下身 / 背包。
  * 这里**只读展示**谁占了哪个槽位——真正的「装备 / 卸下」是战斗外的写动作，
  * 不在战役桌面里发起（战斗内的装备变化由战斗规则决定）。
  *
- * 批次 58：槽位里的每一件都可点击打开**只读物品详情抽屉**（数据 = `GET /api/items/{itemId}`
+ * ：槽位里的每一件都可点击打开**只读物品详情抽屉**（数据 = `GET /api/items/{itemId}`
  * + 持有行字段），与背包页签共用同一个抽屉组件。
  */
 const props = defineProps<{
@@ -25,7 +25,7 @@ const props = defineProps<{
  * 六个槽位（契约 §5.1 第 3 条的槽位集合）。
  *
  * ⚠️ **码值必须与字典 `EQUIP_SLOT` 完全一致**：字典里是 `HEAD` / `BODY` / `LEG`。
- * 批次 54 修：这里原先写的是 `UPPER_BODY` / `LOWER_BODY`，字典查不到 → 界面直接显示英文码值，
+ * 修：这里原先写的是 `UPPER_BODY` / `LOWER_BODY`，字典查不到 → 界面直接显示英文码值，
  * 而真正的 `BODY` / `LEG` 槽位上装备的物品反而永远不显示。
  */
 const SLOTS = ['LEFT_HAND', 'RIGHT_HAND', 'HEAD', 'BODY', 'LEG', 'BACKPACK'] as const
@@ -63,7 +63,7 @@ const slotRows = computed(() =>
   }))
 )
 
-// ---------- 物品详情抽屉（批次 58）：与背包页签共用同一个组件 ----------
+// ---------- 物品详情抽屉：与背包页签共用同一个组件 ----------
 const detailVisible = ref(false)
 const detailRow = ref<CharacterItemView | null>(null)
 

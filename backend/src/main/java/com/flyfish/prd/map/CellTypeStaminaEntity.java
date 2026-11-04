@@ -9,11 +9,11 @@ import java.time.LocalDateTime;
 
 /**
  * 格类型 → 体力消耗的基础数据。对应 {@code T_CELL_TYPE_STAMINA}
- * （批次 55 / 契约 §59；真源 {@code tools/schema/designs/t-cell-type-stamina.json}）。
+ * （契约 §59；真源 {@code tools/schema/designs/t-cell-type-stamina.json}）。
  *
  * 口径：
  * - **一行一个格类型**，`cell_type` 取字典 {@code MAP_CELL_TYPE} 的码值（{@link MapCellTypes} 是
- *   种子里的 5 个；批次 61 / 契约 §62 起管理员可在字典页签新增类型，本表随 GET 自动出现新行），
+ *   种子里的 5 个契约 §62 起管理员可在字典页签新增类型，本表随 GET 自动出现新行），
  *   并有唯一索引 {@code uq_t_cell_type_stamina}——所以维护接口是 upsert；
  * - `stamina_cost` = **进入该类型格子的默认体力消耗**（0~99）。建图 / 补建格子时用它填
  *   `T_MAP_CELL.move_cost`；没有这一行的格类型按 {@link CellTypeStaminaService} 里的默认值读；

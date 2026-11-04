@@ -3,7 +3,7 @@ package com.flyfish.prd.profession;
 import java.time.LocalDateTime;
 
 /**
- * 职业定义接口的传输对象（契约 §27.2 / §27.3，批次 20；批次 29 追加 `skillSlotLimit`）。
+ * 职业定义接口的传输对象（契约 §27.2 / §27.3 契约 §36 追加 `skillSlotLimit`）。
  *
  * 与 {@code RaceDtos} 同形：入参没有 `status`（启停走独立端点）、没有 `professionId`
  * （主键服务端生成），字段错误统一报 `40000` 且判定顺序由服务层掌握，
@@ -26,7 +26,7 @@ public final class ProfessionDtos {
      * 建 / 改职业定义（**POST 与 PUT 同一套字段**）。
      *
      * PUT 是**整体替换**：名称必填、说明不传即清空，与种族定义同一条口径。
-     * 批次 29 追加可选 `skillSlotLimit`（0~99）：**不传 = 3**（不是"保留旧值"）——
+     * 契约 §36 追加可选 `skillSlotLimit`（0~99）：**不传 = 3**（不是"保留旧值"）——
      * 整体替换语义的必然结果，与 §36.3「缺省 = 3」一致。
      */
     public record SaveProfessionRequest(
@@ -38,7 +38,7 @@ public final class ProfessionDtos {
          * 兼容只给两个字段的既有调用方（演示数据）：`skillSlotLimit` 取缺省 3。
          *
          * record 的紧凑构造之外再开一个两参构造，是为了不把"新增可选字段"变成
-         * 对演示数据播种代码的强制改动——那属于批次 29 的写入范围之外。
+         * 对演示数据播种代码的强制改动——那属于契约 §36 的写入范围之外。
          */
         public SaveProfessionRequest(String professionName, String professionDesc) {
             this(professionName, professionDesc, null);
@@ -46,7 +46,7 @@ public final class ProfessionDtos {
     }
 
     /**
-     * 职业定义视图：既有 6 字段 + 批次 29 追加的 `skillSlotLimit`（契约 §36.3）。
+     * 职业定义视图：既有 6 字段 + 追加的 `skillSlotLimit`（契约 §36.3）。
      *
      * `skillSlotLimit` 放在 `professionDesc` 之后、`status` 之前：与字典 / 天赋 / 技能视图
      * "可变业务字段在前、状态与时间在后"的排法一致。库内为空时 `of` 把它读成 3。

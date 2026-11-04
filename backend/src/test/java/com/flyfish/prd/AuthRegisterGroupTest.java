@@ -13,7 +13,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 22（D40，契约 §29.3 / §29.8）：**注册与建店家必须选组**。
+ * （D40，契约 §29.3 / §29.8）：**注册与建店家必须选组**。
  *
  * 覆盖四条判据（每条都有正向与反向）：
  * - `groupId` 缺失 / 空白 → `40000`；

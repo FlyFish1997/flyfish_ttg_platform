@@ -12,7 +12,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 种族数值接口的端到端测试（契约 §25.5 / §25.6，批次 17）。
+ * 种族数值接口的端到端测试（契约 §25.5 / §25.6）。
  *
  * 这一组用例盯的是**两个读法不能混**：
  * - `GET /api/race-attrs` 是给前端看的：没有数值行或列为 NULL → 响应里是 **`null`**（§25.5）；

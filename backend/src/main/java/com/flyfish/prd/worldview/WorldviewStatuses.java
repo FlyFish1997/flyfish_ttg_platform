@@ -2,7 +2,7 @@ package com.flyfish.prd.worldview;
 
 /**
  * 世界观模块的两个状态码值，对应字典 {@code WORLDVIEW_STATUS} 与 {@code SHARE_STATUS}
- * （批次 35 / D31，契约 §42.2）。
+ * （D31，契约 §42.2）。
  *
  * 与 {@code Roles} / {@code ContentStatuses} / {@code ShelfStatuses} 同理：
  * 真源在 {@code tools/schema/seeds/dict.json}，这里只是代码里的名字。

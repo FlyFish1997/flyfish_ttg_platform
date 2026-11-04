@@ -9,17 +9,17 @@ import java.time.LocalDateTime;
 
 /**
  * 职业定义。对应 {@code T_PROFESSION}——真源是 {@code tools/schema/designs/t-profession.json}，
- * 这里只映射，不靠 JPA 反改表（{@code ddl-auto: none}）。
+ * 这里只映射，不靠 JPA 反改表（{@code ddl-auto:none}）。
  *
  * 契约 §27 之前，这张表只被 {@code ReferenceValidator} 用 SQL 查存在性（建卡时
- * `professionId` 必须真实存在，应用层校验第 8 条）；批次 20 起有了自己的维护接口
+ * `professionId` 必须真实存在，应用层校验第 8 条）；契约 §27 起有了自己的维护接口
  * （{@link ProfessionService}）。
  *
  * **职业等级经验曲线不在这里**：`T_PROFESSION_LEVEL_EXP` 是另一张表、另属成长批次（§27.8），
  * 所以本实体没有等级 / 经验字段——它们长在角色卡上（`profession_level` / `profession_exp`）。
  *
- * 批次 29（契约 §36.2）加 `skill_slot_limit`：同时装配技能的数量上限（0~99，0 = 不能装配；
- * **库内为空按 3 读**）。它是批次 30「装配校验第 52 条」的唯一数据来源——上限按职业配，
+ * （契约 §36.2）加 `skill_slot_limit`：同时装配技能的数量上限（0~99，0 = 不能装配；
+ * **库内为空按 3 读**）。它是（契约 §37）「装配校验第 52 条」的唯一数据来源——上限按职业配，
  * 天赋不设数量上限，所以这个列只出现在职业上。
  *
  * `reserve_1/2/3` 刻意不映射：本期没有对外的读写口径（与 {@code ItemEntity} 同一条纪律）。

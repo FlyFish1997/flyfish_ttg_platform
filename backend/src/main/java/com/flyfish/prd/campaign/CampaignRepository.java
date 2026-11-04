@@ -24,7 +24,7 @@ public interface CampaignRepository extends JpaRepository<CampaignEntity, String
     List<CampaignEntity> findByCampaignIdIn(Collection<String> campaignIds);
 
     /**
-     * 批次 40（契约 §47.2 第 5 条）：**某剧本下状态给定的战役**——待审闸门用它做
+     * （契约 §47.2 第 5 条）：**某剧本下状态给定的战役**——待审闸门用它做
      * 「地图 → 章节 → 剧本 → 任一 OPEN 战役」的战役发现（`PositionService` 调用）。
      *
      * ⚠️ 这是本仓库里**唯一不按 `shop_id` 收口**的列表查询，刻意如此：同一张地图可能被

@@ -4,7 +4,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 交易模块的传输对象（契约 §32.4 / §32.5，批次 25 D41）。
+ * 交易模块的传输对象（契约 §32.4 / §32.5D41）。
  *
  * 与项目其它模块一致的纪律：
  *

@@ -22,10 +22,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 批次 46 / 质量收尾：{@link AiCenterClient} 的**三种失败码**在客户端层的运行期判据
- * （契约 §46.2 / §46.6；批次 45 §51.3 的「失败暂停」依赖这三种码）。
+ * 质量收尾：{@link AiCenterClient} 的**三种失败码**在客户端层的运行期判据
+ * （契约 §46.2 / §46.6；§51.3 的「失败暂停」依赖这三种码）。
  *
- * 为什么补这一组：批次 45 的独立验证只把 `50201`（超时）写成**代码审查**结论，
+ * 为什么补这一组：的独立验证只把 `50201`（超时）写成**代码审查**结论，
  * 运行期没有覆盖（`AutoRotationFlowTest` 只制造了 `50202` 与 `50200`）。本类不启 Spring
  * 上下文，直接用 JDK {@code HttpServer} 打真实往返，把三个码全部打实：
  *
@@ -61,7 +61,7 @@ class AiCenterClientFailureCodesTest {
     /**
      * 「接受连接但立刻关闭、永不回 HTTP 响应」的裸 TCP 服务：客户端会拿到 IO 失败 → `50200`。
      * 不用「关掉的端口」来造 50200：Windows 上关端口后建连可能落成**请求超时**（`50201`），
-     * 判据会飘（批次 46 实测踩到）。
+     * 判据会飘（实测踩到）。
      */
     private static java.net.ServerSocket closingSocket;
     private static String closingBaseUrl;
@@ -133,7 +133,7 @@ class AiCenterClientFailureCodesTest {
         }
     }
 
-    /** 对端睡过超时 → `50201`（批次 45 §51.3 失败暂停的三码之一，此前只有代码审查）。 */
+    /** 对端睡过超时 → `50201`（§51.3 失败暂停的三码之一，此前只有代码审查）。 */
     @Test
     void slowPeerYields50201Timeout() {
         BizException ex = expectFailure(slowBaseUrl, TIMEOUT_MS);

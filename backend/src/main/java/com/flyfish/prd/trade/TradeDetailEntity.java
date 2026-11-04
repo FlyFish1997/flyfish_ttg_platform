@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 交易明细。对应 {@code T_TRADE_DETAIL}（批次 25 / D41，契约 §32.2）——一行 = 「这次交易里某物品的一进或一出」。
+ * 交易明细。对应 {@code T_TRADE_DETAIL}（D41，契约 §32.2）——一行 = 「这次交易里某物品的一进或一出」。
  *
  * `direction` 取字典 {@code TRADE_DIRECTION}（IN / OUT）且**相对发起人**：
  * - 购买：`OUT` 货币 / `IN` 物品（发起人付出货币、收到物品）；

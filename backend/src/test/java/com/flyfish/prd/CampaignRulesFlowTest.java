@@ -17,7 +17,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 27 的规则判据（D43-⑤⑥⑦，契约 {@code docs/接口契约.md} §34.5）。
+ * 的规则判据（D43-⑤⑥⑦，契约 {@code docs/接口契约.md} §34.5）。
  *
  * 这一批**不新增生产行为**（§34.5 的结论是"⑤⑥⑦ 已落地，只补判据"），所以本类不改任何
  * 生产代码，只把既有口径钉成**能变红**的判据——每条用例的注释写明「它能区分哪种错法」，
@@ -392,7 +392,7 @@ class CampaignRulesFlowTest extends AbstractApiTest {
     /**
      * 造一个能开团的剧本：建章节 → **逐章发布** → 发布剧本 → 上架。
      *
-     * ⚠️ 批次 27（§34.2 第 1 行）起，**发布剧本前所有章节必须已发布**（否则 40930）；
+     * ⚠️ （契约 §34.2 第 1 行）起，**发布剧本前所有章节必须已发布**（否则 40930）；
      * 所以 helper 把"发布章节"放在"发布剧本"之前，顺序不能反。
      */
     private PublishedScenario publishedScenario(String token, String name, List<String> chapterNames) {

@@ -102,7 +102,7 @@ public class MapBuildingCellEntity {
     }
 
     /**
-     * 逐格降级为废墟（§12.3 的逐格 `ruin`，批次 8 起带可选通行性）：`cellType = RUINS`，
+     * 逐格降级为废墟（§12.3 的逐格 `ruin`，契约 §16 起带可选通行性）：`cellType = RUINS`，
      * 并**把这一格的 `passable` 落成给定值**。
      *
      * 口径来自 F1 / 应用层校验第 37 条：废墟格的通行性**逐格可选、默认不可通行**——

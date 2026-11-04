@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 仓库接口（批次 24 / D34，契约 §31.4）。本类 4 个端点，前缀 **`/api/warehouse`**：
+ * 仓库接口（D34，契约 §31.4）。本类 4 个端点，前缀 **`/api/warehouse`**：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

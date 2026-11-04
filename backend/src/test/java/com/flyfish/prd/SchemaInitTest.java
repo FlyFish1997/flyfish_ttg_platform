@@ -192,7 +192,7 @@ class SchemaInitTest {
         assertThat(number(userColumn("PASSWORD_HASH"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(100);
         assertThat(number(userColumn("AVATAR_URL"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(500);
         assertThat(number(userColumn("INTRO"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(1000);
-        // 批次 22（契约 §29.2）：T_USER 加 group_id（可空、varchar(32)、普通索引）
+        // （契约 §29.2）：T_USER 加 group_id（可空、varchar(32)、普通索引）
         assertThat(number(userColumn("GROUP_ID"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
         assertThat(userColumn("GROUP_ID").get("IS_NULLABLE")).isEqualTo("YES");
         assertThat(number(userColumn("RESERVE_1"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
@@ -229,7 +229,7 @@ class SchemaInitTest {
                 "最后一次登录时间",
                 "注册时间",
                 "资料最后修改时间",
-                // 批次 22（D40，契约 §29.2）：所属店家分组（可空；管理员恒为 NULL）
+                // （D40，契约 §29.2）：所属店家分组（可空；管理员恒为 NULL）
                 "所属店家分组（存分组表的 group_id；可空，管理员恒为 NULL）",
                 "备用字段1（用途待定）",
                 "备用字段2（用途待定）",
@@ -327,12 +327,12 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'SHARE_STATUS' order by sort_no",
                 String.class)).containsExactly("有效", "已撤回");
 
-        // 批次 35（D31，契约 §42.2）：新字典 WORLDVIEW_STATUS——启用 / 停用两态（停用只拦新挂载）
+        // （D31，契约 §42.2）：新字典 WORLDVIEW_STATUS——启用 / 停用两态（停用只拦新挂载）
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'WORLDVIEW_STATUS' order by sort_no",
                 String.class)).containsExactly("启用", "停用");
 
-        // 批次 36（D61，契约 §43.2）：新字典 CHARACTER_SHARE_STATUS——一次性复制授权的三态
+        // （D61，契约 §43.2）：新字典 CHARACTER_SHARE_STATUS——一次性复制授权的三态
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item"
                         + " where dict_type = 'CHARACTER_SHARE_STATUS' order by sort_no",
@@ -346,7 +346,7 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'CHARACTER_KIND' order by sort_no",
                 String.class)).containsExactly("玩家角色", "NPC");
 
-        // 批次 25（D41，契约 §32.2）：ITEM_TYPE 加「货币」（sort_no 6，排在「其他」sort_no 99 之前）
+        // （D41，契约 §32.2）：ITEM_TYPE 加「货币」（sort_no 6，排在「其他」sort_no 99 之前）
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'ITEM_TYPE' order by sort_no",
                 String.class)).containsExactly("武器", "防具", "背包", "消耗品", "材料", "货币", "其他");
@@ -359,7 +359,7 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'EQUIP_SLOT' order by sort_no",
                 String.class)).containsExactly("背包", "左手武器", "右手武器", "头部防具", "上身防具", "下身防具");
 
-        // 批次 43（契约 §49.2 / 业务规则 §19.1）：新字典 HAND_HOLD_MODE——单手 / 双手两态
+        // （契约 §49.2 / 业务规则 §19.1）：新字典 HAND_HOLD_MODE——单手 / 双手两态
         // （只有武器填；双手武器占左右两个手部槽，判定由「存在 TWO_HAND 手部行」推导）
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'HAND_HOLD_MODE' order by sort_no",
@@ -399,8 +399,8 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'MAP_BUILDING_STATUS' order by sort_no",
                 String.class)).containsExactly("完好", "已摧毁", "已撤下");
 
-        // 批次 18（契约 §5.4 第 1、2 条）：owner_type 加 CHARACTER / ITEM（排序 5 / 6），
-        // 批次 29（契约 §36.2）：再加 TALENT / SKILL（排序 7 / 8）——天赋 / 技能的效果也走属性子表；
+        // （契约 §5.4 第 1、2 条）：owner_type 加 CHARACTER / ITEM（排序 5 / 6），
+        // （契约 §36.2）：再加 TALENT / SKILL（排序 7 / 8）——天赋 / 技能的效果也走属性子表；
         // 属性码值按 owner_type 分流——地图类用 MAP_ATTR，角色 / 物品 / 天赋 / 技能用 CHAR_ATTR
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'ATTR_OWNER_TYPE' order by sort_no",
@@ -415,8 +415,8 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'MAP_ATTR' order by sort_no",
                 String.class)).containsExactly("命中修正", "伤害修正", "防御修正", "躲避修正", "减伤");
 
-        // 批次 8：不可战斗按战役记（字典 CAMPAIGN_COMBAT_STATUS）、战斗两态、行动类型两态；
-        // 批次 32（D53，契约 §39.2）：BATTLE_ACTION_TYPE 追加「使用物品 / 施放技能」→ 5 个码值
+        // ：不可战斗按战役记（字典 CAMPAIGN_COMBAT_STATUS）、战斗两态、行动类型两态；
+        // （D53，契约 §39.2）：BATTLE_ACTION_TYPE 追加「使用物品 / 施放技能」→ 5 个码值
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item "
                         + "where dict_type = 'CAMPAIGN_COMBAT_STATUS' order by sort_no",
@@ -438,17 +438,17 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'POSITION_STATUS' order by sort_no",
                 String.class)).containsExactly("在图上", "已离场");
 
-        // 批次 23（D33，契约 §30.2）：操作日志的动作类别，本批只有「整栋复原」1 个码值；
-        // 批次 24（D34，契约 §31.2）：加「仓库容量调整」→ 2 个码值（只增不删，历史日志按码值回溯）；
-        // 批次 31（D42，契约 §38.2）：追加「战斗经验结算 / 角色经验调整 / 恢复可战斗」→ 5 个码值；
-        // 批次 32（D53，契约 §39.2）：追加「物品使用（战斗外）/ 技能施放（战斗外）」→ 7 个码值
-        // 批次 39（D28，契约 §46.9）：追加「AI 决策处置」→ 8 个码值
+        // （D33，契约 §30.2）：操作日志的动作类别，本批只有「整栋复原」1 个码值；
+        // （D34，契约 §31.2）：加「仓库容量调整」→ 2 个码值（只增不删，历史日志按码值回溯）；
+        // （D42，契约 §38.2）：追加「战斗经验结算 / 角色经验调整 / 恢复可战斗」→ 5 个码值；
+        // （D53，契约 §39.2）：追加「物品使用（战斗外）/ 技能施放（战斗外）」→ 7 个码值
+        // （D28，契约 §46.9）：追加「AI 决策处置」→ 8 个码值
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'OPERATION_ACTION' order by sort_no",
                 String.class)).containsExactly("整栋复原", "仓库容量调整", "战斗经验结算", "角色经验调整", "恢复可战斗",
                 "物品使用（战斗外）", "技能施放（战斗外）", "AI 决策处置");
 
-        // 批次 25（D41，契约 §32.2）：交易三组字典——类型 3 / 状态 3 / 明细方向 2
+        // （D41，契约 §32.2）：交易三组字典——类型 3 / 状态 3 / 明细方向 2
         // 契约 §68.2（技能 / 天赋可上架商城）：TRADE_TYPE 追加「购买技能」「购买天赋」两条 → 3 + 2 = 5
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'TRADE_TYPE' order by sort_no",
@@ -469,7 +469,7 @@ class SchemaInitTest {
                         + "where dict_type = 'ABILITY_GRANT_STATUS' and num_value is null",
                 Integer.class)).as("待授予状态只是码值，num_value 必须为空").isEqualTo(2);
 
-        // 批次 70（D92，契约 §69.2）：禁用清单的三类定义；只是码值，num_value 必须为空
+        // （D92，契约 §69.2）：禁用清单的三类定义；只是码值，num_value 必须为空
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'FORBIDDEN_TYPE' order by sort_no",
                 String.class)).containsExactly("技能", "天赋", "物品");
@@ -478,7 +478,7 @@ class SchemaInitTest {
                         + "where dict_type = 'FORBIDDEN_TYPE' and num_value is null",
                 Integer.class)).as("禁用类型只是码值，num_value 必须为空").isEqualTo(3);
 
-        // 批次 29（D44-a，契约 §36.2）：天赋 / 技能类型 + 消耗点数类型 + 自带能力类型（10 条新码值）。
+        // （D44-a，契约 §36.2）：天赋 / 技能类型 + 消耗点数类型 + 自带能力类型（10 条新码值）。
         // 类型项的 num_value 就是该类型允许的最高等级（应用层校验第 51 条），所以这里连数值一起钉住；
         // POINT_TYPE / ABILITY_TYPE 只是码值，num_value 必须为空（别把"上限"语义串到它们身上）。
         assertThat(jdbc.queryForList(
@@ -517,7 +517,7 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'ABILITY_TYPE' order by sort_no",
                 String.class)).containsExactly("天赋", "技能");
 
-        // 批次 30（D44-b，契约 §37.2）：能力来源三态——刷新同步只自动失效 RACE / PROFESSION 行
+        // （D44-b，契约 §37.2）：能力来源三态——刷新同步只自动失效 RACE / PROFESSION 行
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'ABILITY_SOURCE' order by sort_no",
                 String.class)).containsExactly("种族自带", "职业自带", "手动授予");
@@ -526,7 +526,7 @@ class SchemaInitTest {
                         + "where dict_type = 'ABILITY_SOURCE' and num_value is null",
                 Integer.class)).as("能力来源只是码值，没有等级上限语义，num_value 必须为空").isEqualTo(3);
 
-        // 批次 31（D42，契约 §38.2）：战斗结果 4 / 增益来源 2 / 参战状态 2（共 8 条新码值）
+        // （D42，契约 §38.2）：战斗结果 4 / 增益来源 2 / 参战状态 2（共 8 条新码值）
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'BATTLE_RESULT' order by sort_no",
                 String.class)).containsExactly("NPC 方胜", "玩家方胜", "平", "中止");
@@ -536,7 +536,7 @@ class SchemaInitTest {
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'BATTLE_PARTICIPANT_STATUS' order by sort_no",
                 String.class)).containsExactly("在战", "已退出");
-        // 批次 34（D56，契约 §41.2）：角色状态行的两态；只是码值，num_value 必须为空
+        // （D56，契约 §41.2）：角色状态行的两态；只是码值，num_value 必须为空
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'CHARACTER_STATE_STATUS' order by sort_no",
                 String.class)).containsExactly("生效中", "已失效");
@@ -568,38 +568,38 @@ class SchemaInitTest {
                         + " 'CHARACTER_SHARE_STATUS',"
                         + " 'AI_DECISION_STATUS', 'AI_ACTION_TYPE', 'AI_REVIEW_SCOPE', 'AI_NARRATIVE_STATUS',"
                         + " 'HAND_HOLD_MODE', 'CAMPAIGN_ACTION_TYPE', 'ABILITY_GRANT_STATUS',"
-                        // 批次 70（D92，契约 §69.2）：禁用清单的三类定义
-                        // 批次 71（D74，契约 §70.2）：增减益的三组字典类型——**加进白名单这一步不能漏**，
+                        // （D92，契约 §69.2）：禁用清单的三类定义
+                        // （D74，契约 §70.2）：增减益的三组字典类型——**加进白名单这一步不能漏**，
                         // 漏了的表现是「期望改了、实际数还是旧值」，因为下面这条 SQL 是 dict_type in (白名单)
                         // 而不是 select count(*) from t_dict_item（后者会把测试自己插的脏行也数进去）。
                         + " 'FORBIDDEN_TYPE', 'BUFF_CATEGORY', 'BUFF_EFFECT_TARGET', 'CAMPAIGN_BUFF_TARGET')",
                 Integer.class);
-        // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
-        // 批次 23：新字典 OPERATION_ACTION +1 → 104
-        // 批次 24：OPERATION_ACTION 再加 1 个码值（WAREHOUSE_CAPACITY_ADJUST）→ 105
-        // 批次 25：ITEM_TYPE 加 CURRENCY 1 + 新字典 TRADE_TYPE 3 / TRADE_STATUS 3 / TRADE_DIRECTION 2 → 114
-        // 批次 29：ATTR_OWNER_TYPE 加 TALENT / SKILL 2 + 新字典 TALENT_TYPE 2 / SKILL_TYPE 2 /
+        // ：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
+        // ：新字典 OPERATION_ACTION +1 → 104
+        // ：OPERATION_ACTION 再加 1 个码值（WAREHOUSE_CAPACITY_ADJUST）→ 105
+        // ：ITEM_TYPE 加 CURRENCY 1 + 新字典 TRADE_TYPE 3 / TRADE_STATUS 3 / TRADE_DIRECTION 2 → 114
+        // ：ATTR_OWNER_TYPE 加 TALENT / SKILL 2 + 新字典 TALENT_TYPE 2 / SKILL_TYPE 2 /
         //          POINT_TYPE 2 / ABILITY_TYPE 2 → 124
-        // 批次 30：新字典 ABILITY_SOURCE 3（RACE / PROFESSION / MANUAL）→ 127
-        // 批次 31：OPERATION_ACTION 再加 3 个码值 + 新字典 BATTLE_RESULT 4 / BATTLE_BUFF_SOURCE 2 /
+        // ：新字典 ABILITY_SOURCE 3（RACE / PROFESSION / MANUAL）→ 127
+        // ：OPERATION_ACTION 再加 3 个码值 + 新字典 BATTLE_RESULT 4 / BATTLE_BUFF_SOURCE 2 /
         //          BATTLE_PARTICIPANT_STATUS 2 → 127 + 11 = 138
-        // 批次 32（D53，契约 §39.2）：BATTLE_ACTION_TYPE +2 / OPERATION_ACTION +2 → 138 + 4 = 142
-        // 批次 34（D56，契约 §41.2）：新字典 CHARACTER_STATE_STATUS 2 → 142 + 2 = 144
-        // 批次 35（D31，契约 §42.2）：新字典 WORLDVIEW_STATUS 2 → 144 + 2 = 146
-        // 批次 36（D61，契约 §43.2）：新字典 CHARACTER_SHARE_STATUS 3 → 146 + 3 = 149
-        // 批次 39（D28，契约 §46.5）：新字典 AI_DECISION_STATUS 8 / AI_ACTION_TYPE 6 /
+        // （D53，契约 §39.2）：BATTLE_ACTION_TYPE +2 / OPERATION_ACTION +2 → 138 + 4 = 142
+        // （D56，契约 §41.2）：新字典 CHARACTER_STATE_STATUS 2 → 142 + 2 = 144
+        // （D31，契约 §42.2）：新字典 WORLDVIEW_STATUS 2 → 144 + 2 = 146
+        // （D61，契约 §43.2）：新字典 CHARACTER_SHARE_STATUS 3 → 146 + 3 = 149
+        // （D28，契约 §46.5）：新字典 AI_DECISION_STATUS 8 / AI_ACTION_TYPE 6 /
         //          AI_REVIEW_SCOPE 2 / AI_NARRATIVE_STATUS 2（+18）+ OPERATION_ACTION 加 AI_DECISION_REVIEW 1
         //          → 149 + 18 + 1 = 168
-        // 批次 43（契约 §49.2）：新字典 HAND_HOLD_MODE 2（ONE_HAND / TWO_HAND）→ 168 + 2 = 170
+        // （契约 §49.2）：新字典 HAND_HOLD_MODE 2（ONE_HAND / TWO_HAND）→ 168 + 2 = 170
         //          （类型数 52 → 53；实现期订正：§49.6 初稿误写「168 → 169」，按 2 条码值的真实值取 170）
-        // 批次 49（契约 §54.2）：BATTLE_ACTION_TYPE 追加 SAY 1 个码值 → 170 + 1 = 171（类型数仍 53）
-    // 批次 50（契约 §55.3）：BATTLE_ACTION_TYPE 追加 END_TURN 1 个码值 → 171 + 1 = 172（类型数仍 53）
-    // 批次 52（契约 §57.2）：新增字典 CAMPAIGN_ACTION_TYPE 7 个码值 → 172 + 7 = 179（类型数 53 → 54）
+        // （契约 §54.2）：BATTLE_ACTION_TYPE 追加 SAY 1 个码值 → 170 + 1 = 171（类型数仍 53）
+    // （契约 §55.3）：BATTLE_ACTION_TYPE 追加 END_TURN 1 个码值 → 171 + 1 = 172（类型数仍 53）
+    // （契约 §57.2）：新增字典 CAMPAIGN_ACTION_TYPE 7 个码值 → 172 + 7 = 179（类型数 53 → 54）
     // 契约 §68.2（技能 / 天赋归属与商城）：TRADE_TYPE 加 SKILL_BUY / TALENT_BUY 2 个码值 +
     //          新字典 ABILITY_GRANT_STATUS 2（PENDING / GRANTED）→ 179 + 4 = 183（类型数 54 → 55）
-    // 批次 70（D92，契约 §69.2）：新字典 FORBIDDEN_TYPE 3 个码值（SKILL 技能 / TALENT 天赋 / ITEM 物品）
+    // （D92，契约 §69.2）：新字典 FORBIDDEN_TYPE 3 个码值（SKILL 技能 / TALENT 天赋 / ITEM 物品）
     //          → 183 + 3 = 186（类型数 55 → 56）
-    // 批次 71（D74，契约 §70.2）：新字典 BUFF_CATEGORY 2（BUFF / DEBUFF）+ BUFF_EFFECT_TARGET 6
+    // （D74，契约 §70.2）：新字典 BUFF_CATEGORY 2（BUFF / DEBUFF）+ BUFF_EFFECT_TARGET 6
     //          + CAMPAIGN_BUFF_TARGET 2 → 186 + 10 = 196（类型数 56 → 59）
     assertThat(n).isEqualTo(196);
     }
@@ -670,9 +670,9 @@ class SchemaInitTest {
                 "剧本ID",
                 "剧本名",
                 "剧本简介",
-                // 批次 63（契约 §2.1）：封面列（列顺序在 scenario_summary 之后、worldview_id 之前）
+                // （契约 §2.1）：封面列（列顺序在 scenario_summary 之后、worldview_id 之前）
                 "剧本封面图片地址（可空；为空表示用默认封面，读取时由服务端补默认图地址）",
-                // 批次 35（D31，契约 §42.2）：T_SCENARIO +1 列 worldview_id
+                // （D31，契约 §42.2）：T_SCENARIO +1 列 worldview_id
                 "挂载的世界观（可空；存世界观的 worldview_id。首次发布时锁死，回退草稿也不解冻）",
                 "创建人（存用户表里的 user_id）",
                 "状态：草稿 / 已发布 / 已归档（取字典 SCENARIO_STATUS）",
@@ -887,7 +887,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 64（契约 §64.2 / ⑦）：`T_CAMPAIGN.current_chapter_no` 是**非空 + 默认 1 的整型**。
+     * （契约 §64.2 / ⑦）：`T_CAMPAIGN.current_chapter_no` 是**非空 + 默认 1 的整型**。
      *
      * 这一列是本批唯一一处「ctdutil 表达不了、走 `manual/constraints.sql` 逃生口」的约束，
      * 所以必须在这里证明那两条 `alter table` **真的被执行了**（生成器把它并进 schema.sql 只是必要条件，
@@ -944,7 +944,7 @@ class SchemaInitTest {
      * 留着它同一件事就有两个来源，正是选这个方案要避免的。
      * 这条既验证新路径能查，也防止那一列偷偷长回来。
      *
-     * ⚠️ 批次 64（契约 §64.2）加了 **`current_chapter_no`**（序号），与这条**不冲突**：
+     * ⚠️ （契约 §64.2）加了 **`current_chapter_no`**（序号），与这条**不冲突**：
      * 被判"不该长回来"的是旧的 `current_chapter_id`（章节主键副本，与场次的
      * `progress_chapter_id` 争同一个真源）；`current_chapter_no` 是「当前进度是第几章」的
      * 当前值，用户要求「不结束场次也能推进章节」之后它成了唯一可写进度，属于新事实而不是旧副本。
@@ -1478,35 +1478,35 @@ class SchemaInitTest {
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_PROFESSION", "职业（角色卡可选，带独立的职业等级与职业经验）", List.of(
                         "职业ID", "职业名", "职业说明",
-                        // 批次 29（D44-a，契约 §36.2）：装配上限列（批次 30 的校验第 52 条读它）
+                        // （D44-a，契约 §36.2）：装配上限列（的校验第 52 条读它）
                         "同时装配技能的数量上限（0~99；0 = 不能装配技能；为空按 3 读）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_ITEM", "物品（武器 / 防具 / 背包 / 消耗品 / 材料都是物品）", List.of(
                         "物品ID",
-                        // 批次 48（契约 §53.2）：创建者归属列（列顺序插在 item_id 之后）
+                        // （契约 §53.2）：创建者归属列（列顺序插在 item_id 之后）
                         "创建人（存用户表的 user_id；为空 = 本批之前创建的历史物品，只有管理员能维护；店家只能维护自己创建的物品）",
                         "物品名",
-                        // 批次 25（D41，契约 §32.2）：字典 ITEM_TYPE 加 CURRENCY，列注释同步加「货币」
+                        // （D41，契约 §32.2）：字典 ITEM_TYPE 加 CURRENCY，列注释同步加「货币」
                         "物品类型：武器 / 防具 / 背包 / 消耗品 / 材料 / 货币 / 其他（取字典 ITEM_TYPE）",
                         "防具部位：头部 / 上身 / 下身（仅防具填写，其余留空；取字典 ARMOR_PART）",
                         "本物品每件占用的体积",
                         "可容纳的体积上限（仅背包类物品填写，其余留空）",
                         "物品描述", "效果说明（规则相关，先用文本描述）",
-                        // 批次 32（D53，契约 §39.2）：治疗量列（列顺序在 effect_desc 之后）
+                        // （D53，契约 §39.2）：治疗量列（列顺序在 effect_desc 之后）
                         "使用消耗品时恢复的生命值（0 或空 = 不治疗；1~999；仅消耗品可 > 0）",
-                        // 批次 37（契约 §44.2）：武器伤害列（列顺序在 heal_amount 之后、stackable 之前）
+                        // （契约 §44.2）：武器伤害列（列顺序在 heal_amount 之后、stackable 之前）
                         "武器提供的伤害修正值（0 或空 = 无加成；0~999；仅武器可 > 0；批次 37 / 契约 §44）",
-                        // 批次 43（契约 §49.2）：手持方式列（列顺序在 weapon_damage 之后、stackable 之前）
+                        // （契约 §49.2）：手持方式列（列顺序在 weapon_damage 之后、stackable 之前）
                         "手持方式：单手 / 双手（仅武器填写，其余留空；取字典 HAND_HOLD_MODE；双手武器占两个手部槽；批次 43 / 契约 §49）",
                         "是否可以堆叠：0 不可 / 1 可",
-                        // 批次 25（D41，契约 §32.2，列顺序在 stackable 之后）：货币也是物品，
+                        // （D41，契约 §32.2，列顺序在 stackable 之后）：货币也是物品，
                         // 与 item_type = CURRENCY 是双条件（校验第 47 条）
                         "是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）",
-                        // 批次 47（契约 §52.2）：必然先手列（列顺序在 is_currency 之后、status 之前）
+                        // （契约 §52.2）：必然先手列（列顺序在 is_currency 之后、status 之前）
                         "必然先手：0 不声明 / 1 必然先手（角色已装备该物品时先手排序排前；批次 47 / 契约 §52）",
-                        // 批次 55（契约 §59）：两个距离列（列顺序在 first_strike 之后、status 之前）
+                        // （契约 §59）：两个距离列（列顺序在 first_strike 之后、status 之前）
                         "武器攻击距离（格；仅武器填写，其余留空；空 = 1；1~99；空手攻击距离 = 1；批次 55 / 契约 §59）",
                         "物品使用距离（格；空 = 1；1~99；对自身使用恒合法（距离 0）；批次 55 / 契约 §59）",
                         // 物品图标 `icon_url`（默认素材通用规则 §25 R2 / R3）：列顺序在 use_range 之后、status 之前
@@ -1519,11 +1519,11 @@ class SchemaInitTest {
                         // 契约 §68.2（技能 / 天赋归属）：创建者归属列（列顺序插在 talent_id 之后）
                         "创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史天赋，只有管理员能维护；店家只能维护自己创建的天赋）",
                         "天赋名", "天赋描述",
-                        // 批次 29（D44-a，契约 §36.2）：类型 + 等级；上限不在表上，在类型字典项的 num_value
+                        // （D44-a，契约 §36.2）：类型 + 等级；上限不在表上，在类型字典项的 num_value
                         "天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）",
                         "天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）",
                         "效果说明（规则相关，先用文本描述）",
-                        // 批次 47（契约 §52.2）：必然先手列（列顺序在 effect_desc 之后、status 之前）
+                        // （契约 §52.2）：必然先手列（列顺序在 effect_desc 之后、status 之前）
                         "必然先手：0 不声明 / 1 必然先手（角色持有且生效时先手排序排前；批次 47 / 契约 §52）",
                         // 天赋图标 `icon_url`（默认素材通用规则 §25 R2 / R3）：列顺序在 first_strike 之后、status 之前
                         "天赋图标图片地址（可空；为空表示用默认天赋图标，读取时由服务端补默认图地址）",
@@ -1535,18 +1535,18 @@ class SchemaInitTest {
                         // 契约 §68.2（技能 / 天赋归属）：创建者归属列（列顺序插在 skill_id 之后）
                         "创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史技能，只有管理员能维护；店家只能维护自己创建的技能）",
                         "技能名", "技能描述",
-                        // 批次 29（D44-a，契约 §36.2）：类型 / 等级 / 消耗两字段
+                        // （D44-a，契约 §36.2）：类型 / 等级 / 消耗两字段
                         "技能类型码值（取字典 SKILL_TYPE；该类型项的 num_value 就是此类型允许的最高等级）",
                         "技能等级（1 起；上限取类型字典项的 num_value，为空表示不限）",
                         "效果说明（规则相关，先用文本描述）",
                         "消耗说明（规则相关，先用文本描述）",
                         "施放消耗的点数类型（取字典 POINT_TYPE：职业点 / 心灵点；为空 = 不消耗点数）",
                         "每次施放消耗的点数（0~999；cost_point_type 为空时必须为 0）",
-                        // 批次 32（D53，契约 §39.2）：增益持续回合列（列顺序在 cost_amount 之后）
+                        // （D53，契约 §39.2）：增益持续回合列（列顺序在 cost_amount 之后）
                         "施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）",
-                        // 批次 47（契约 §52.2）：必然先手列（列顺序在 buff_duration_rounds 之后、status 之前）
+                        // （契约 §52.2）：必然先手列（列顺序在 buff_duration_rounds 之后、status 之前）
                         "必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；批次 47 / 契约 §52）",
-                        // 批次 55（契约 §59）：技能释放距离（列顺序在 first_strike 之后、status 之前）
+                        // （契约 §59）：技能释放距离（列顺序在 first_strike 之后、status 之前）
                         "技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；批次 55 / 契约 §59）",
                         // 技能图标 `icon_url`（默认素材通用规则 §25 R3）：列顺序在 use_range 之后、status 之前
                         "技能图标图片地址（可空；为空表示用默认技能图标，读取时由服务端补默认图地址）",
@@ -1563,7 +1563,7 @@ class SchemaInitTest {
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_CHARACTER_TALENT", "角色拥有的天赋（天赋不唯一、且不可拆装）", List.of(
                         "记录ID", "角色（存角色卡的 character_id）", "天赋（存天赋表的 talent_id）",
-                        // 批次 30（D44-b，契约 §37.2）：来源两列——刷新同步据此判断「来源是否还在」
+                        // （D44-b，契约 §37.2）：来源两列——刷新同步据此判断「来源是否还在」
                         "来源类型：RACE 种族自带 / PROFESSION 职业自带 / MANUAL 手动授予（取字典 ABILITY_SOURCE）；刷新同步据此判断「来源是否还在」",
                         "来源 ID（种族自带存 race_id、职业自带存 profession_id；MANUAL 留空）",
                         "状态：生效 / 失效（取字典 TALENT_HOLD_STATUS）——天赋不可拆装，故没有「已拆下」",
@@ -1581,7 +1581,7 @@ class SchemaInitTest {
                         "记录ID", "所属战役（存战役的 campaign_id）",
                         "角色卡（存角色卡的 character_id；玩家角色与 NPC 都是角色卡）",
                         "状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）",
-                        // 2026-10-13 批次 8：「不可战斗」按战役记（生命值归零 → 不可战斗，不新增阵亡 / 退役）
+                        // 2026-10-13 ：「不可战斗」按战役记（生命值归零 → 不可战斗，不新增阵亡 / 退役）
                         "战斗状态：可战斗 / 不可战斗（取字典 CAMPAIGN_COMBAT_STATUS）。生命值归零 → 不可战斗，可由物品 / 技能恢复；刻意不引入阵亡 / 退役",
                         "战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。批次 52 / 契约 §57.2 起回合上移到战役层，与 T_BATTLE_PARTICIPANT.initiative_order 同语义，结算先手时同步写入）",
                         "加入本战役的时间", "最后修改时间",
@@ -1593,7 +1593,7 @@ class SchemaInitTest {
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
-                // 批次 55（契约 §59）：新表「格类型 → 体力消耗」；键 = 字典 MAP_CELL_TYPE 的码值
+                // （契约 §59）：新表「格类型 → 体力消耗」；键 = 字典 MAP_CELL_TYPE 的码值
                 new ExpectedTable("T_CELL_TYPE_STAMINA",
                         "地图格类型 → 体力消耗的基础数据（键 = 字典 MAP_CELL_TYPE 的码值；管理员维护；新建地图的格子默认按它写 move_cost；批次 55 / 契约 §59）",
                         List.of(
@@ -1638,7 +1638,7 @@ class SchemaInitTest {
                         "授予时间（为空 = 尚未授予）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
-                // 批次 70（D92，契约 §69.2）：剧本禁用清单（9 列）
+                // （D92，契约 §69.2）：剧本禁用清单（9 列）
                 new ExpectedTable("T_SCENARIO_FORBIDDEN",
                         "剧本的禁用清单（不可使用的技能 / 不可使用的天赋 / 不可携带的物品；拉角色进战役时按它拦截；D92）",
                         List.of(
@@ -1648,7 +1648,7 @@ class SchemaInitTest {
                         "被禁用的定义ID（按 forbidden_type 指向 T_SKILL.skill_id / T_TALENT.talent_id / T_ITEM.item_id）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
-                // 批次 71（D74，契约 §70.2）：增减益四张表（13 + 10 + 10 + 11 列）
+                // （D74，契约 §70.2）：增减益四张表（13 + 10 + 10 + 11 列）
                 new ExpectedTable("T_BUFF",
                         "增减益定义（增益 / 减益两类；效果行见 T_BUFF_EFFECT；可施加到角色，也可挂靠在地图格上；D93）",
                         List.of(
@@ -2375,10 +2375,10 @@ class SchemaInitTest {
                 id, ownerType, ownerId, attrCode, numValue);
     }
 
-    // ---------------- 批次 17：T_RACE_ATTR 种族数值 ----------------
+    // ---------------- ：T_RACE_ATTR 种族数值 ----------------
 
     /**
-     * 批次 17 的新表（契约 §25.1 / §25.7）：建表存在、五列 `INTEGER`、主键是 `race_id`。
+     * 的新表（契约 §25.1 / §25.7）：建表存在、五列 `INTEGER`、主键是 `race_id`。
      *
      * 为什么连「可空」也钉住：§4.5 第 1 条的口径是「行不存在**或列为 NULL**按 0 读」，
      * 一旦有人把某列改成 `not null` 并顺手补个默认值 0，「没填过」与「填了 0」就分不开，
@@ -2435,17 +2435,17 @@ class SchemaInitTest {
                 "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
     }
 
-    // ---------------- 批次 8：战斗 3 表 + 「不可战斗」状态列 ----------------
+    // ---------------- ：战斗 3 表 + 「不可战斗」状态列 ----------------
 
     private String tableRemark(String table) {
         return jdbc.queryForObject(
                 "select remarks from information_schema.tables where table_name = ?", String.class, table);
     }
 
-    // ---------------- 批次 22：T_SHOP_GROUP 店家分组 + T_USER.group_id ----------------
+    // ---------------- ：T_SHOP_GROUP 店家分组 + T_USER.group_id ----------------
 
     /**
-     * 批次 22（D40，契约 §29.2）：新表 `T_SHOP_GROUP` 的形态与两个索引。
+     * （D40，契约 §29.2）：新表 `T_SHOP_GROUP` 的形态与两个索引。
      *
      * 「组名唯一」是**唯一索引**而不是应用层判重：停用组也占名，所以唯一约束不能带
      * `status = ENABLED` 条件；`T_USER.group_id` 按要求是**普通索引**（`idx_t_user_group_id`）。
@@ -2473,7 +2473,7 @@ class SchemaInitTest {
                 .as("T_USER.group_id 要求普通索引").isNotEmpty();
     }
 
-    /** 批次 22 新表的中文说明逐字核对（表注释 + 全部字段注释）。 */
+    /** 新表的中文说明逐字核对（表注释 + 全部字段注释）。 */
     @Test
     void shopGroupChineseCommentsLandedVerbatim() {
         assertThat(tableRemark("T_SHOP_GROUP"))
@@ -2487,7 +2487,7 @@ class SchemaInitTest {
                 "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
     }
 
-    /** 批次 23（D33，契约 §30.2）新表的中文说明逐字核对（表注释 + 全部 11 列注释）。 */
+    /** （D33，契约 §30.2）新表的中文说明逐字核对（表注释 + 全部 11 列注释）。 */
     @Test
     void operationLogChineseCommentsLandedVerbatim() {
         assertThat(tableRemark("T_OPERATION_LOG"))
@@ -2520,7 +2520,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 24（D34，契约 §31.2）：两张新表的中文说明逐字核对（表注释 + 全部列注释）。
+     * （D34，契约 §31.2）：两张新表的中文说明逐字核对（表注释 + 全部列注释）。
      *
      * `T_WAREHOUSE` 8 列、`T_WAREHOUSE_ITEM` 9 列——列数本身就是口径：
      * 仓库**没有** `used_volume` 列（已占体积实时算），物品行**没有** `equip_slot` 列
@@ -2550,7 +2550,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 24 新表真的被建出来，且设计源里的索引都在。
+     * 新表真的被建出来，且设计源里的索引都在。
      *
      * `uq_t_warehouse_user_id` 必须存在，否则「每玩家一个仓库」只剩应用层自觉：
      * 懒建的并发请求会建出第二个仓库，两个仓库各算各的已占体积。
@@ -2575,10 +2575,10 @@ class SchemaInitTest {
         assertThat(indexes).anyMatch(name -> "IDX_T_WAREHOUSE_ITEM_02".equalsIgnoreCase(name));
     }
 
-    // ---------------- 批次 25：T_ITEM.is_currency + 价格表 / 交易两表 ----------------
+    // ---------------- ：T_ITEM.is_currency + 价格表 / 交易两表 ----------------
 
     /**
-     * 批次 25（D41，契约 §32.2）：三张新表真的建出来，唯一约束与三条索引都在。
+     * （D41，契约 §32.2）：三张新表真的建出来，唯一约束与三条索引都在。
      *
      * `uq_t_item_price_01 (shop_id, item_id, currency_item_id)` 是「一个店家对同一对 (物品, 货币)
      * 只有一行」的最终防线（改价必须走 upsert，不能新插一行）；另外三条索引分别服务
@@ -2613,7 +2613,7 @@ class SchemaInitTest {
                 .anyMatch(name -> "IDX_T_TRADE_DETAIL_01".equalsIgnoreCase(name));
     }
 
-    /** 批次 25 三张新表的中文说明逐字核对（表注释 + 全部 10 + 10 + 10 列注释）。 */
+    /** 三张新表的中文说明逐字核对（表注释 + 全部 10 + 10 + 10 列注释）。 */
     @Test
     void batch25ChineseCommentsLandedVerbatim() {
         assertThat(tableRemark("T_ITEM_PRICE"))
@@ -2679,9 +2679,9 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 25（契约 §32.2）：`T_ITEM.is_currency` 是可空整型（设计源未加 `not null`）。
+     * （契约 §32.2）：`T_ITEM.is_currency` 是可空整型（设计源未加 `not null`）。
      *
-     * 刻意**不加 not null**：既有物品是批次 25 之前建的，`is_currency` 为 NULL 时按 0 读
+     * 刻意**不加 not null**：既有物品是此前建的，`is_currency` 为 NULL 时按 0 读
      * （「不是货币」），与 `T_RACE_ATTR` 的「行 / 列为空按 0 读」是同一条兼容纪律。
      */
     @Test
@@ -2700,10 +2700,10 @@ class SchemaInitTest {
                 id, shopId, itemId, currencyItemId, price);
     }
 
-    // ---------------- 批次 29：T_RACE_ABILITY / T_PROFESSION_ABILITY + 定义表加列 ----------------
+    // ---------------- ：T_RACE_ABILITY / T_PROFESSION_ABILITY + 定义表加列 ----------------
 
     /**
-     * 批次 29（D44-a，契约 §36.2）：两张自带能力清单表真的建出来，且设计源里的索引都在。
+     * （D44-a，契约 §36.2）：两张自带能力清单表真的建出来，且设计源里的索引都在。
      *
      * 唯一键是**三元组** `(owner_id, ability_type, ability_id)`：同一 owner 下同一个 id
      * 换个 `ability_type` 必须能进（天赋与技能是两套定义表）；而重复的同一三元组必须被拦——
@@ -2740,7 +2740,7 @@ class SchemaInitTest {
         jdbc.update("delete from public.t_race_ability where race_id like 'it-b29-race%'");
     }
 
-    /** 批次 29（D44-a，契约 §36.2）两张新表的中文说明逐字核对（表注释 + 全部 10 列注释）。 */
+    /** （D44-a，契约 §36.2）两张新表的中文说明逐字核对（表注释 + 全部 10 列注释）。 */
     @Test
     void batch29ChineseCommentsLandedVerbatim() {
         assertThat(tableRemark("T_RACE_ABILITY"))
@@ -2767,11 +2767,11 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 29（D44-a，契约 §36.2）：三张既有定义表加列的类型与可空性。
+     * （D44-a，契约 §36.2）：三张既有定义表加列的类型与可空性。
      *
      * **全部可空**是刻意的：加列之前建的行没有这些列的值，靠「读侧兜底」兼容——
      * 技能类型/等级为空的历史行不参与类型上限判定，职业 `skill_slot_limit` 为空按 3 读。
-     * 一旦有人把它们改成 `not null`，"批次 29 之前的行"就会在迁移时被拦下。
+     * 一旦有人把它们改成 `not null`，"此前的行"就会在迁移时被拦下。
      */
     @Test
     void batch29DefinitionColumnsAreAdded() {
@@ -2783,7 +2783,7 @@ class SchemaInitTest {
         assertVarcharColumn("T_SKILL", "COST_POINT_TYPE", 64);
         assertIntegerColumn("T_SKILL", "COST_AMOUNT");
 
-        // 批次 30 的装配校验第 52 条读它；为空按 3 读，所以必须可空
+        // 的装配校验第 52 条读它；为空按 3 读，所以必须可空
         assertIntegerColumn("T_PROFESSION", "SKILL_SLOT_LIMIT");
     }
 
@@ -2816,12 +2816,12 @@ class SchemaInitTest {
         assertThat(meta.get("IS_NULLABLE")).as("%s.%s 应可空", table, column).isEqualTo("YES");
     }
 
-    // ---------------- 批次 30：T_CHARACTER_TALENT / T_CHARACTER_SKILL 加来源两列 ----------------
+    // ---------------- ：T_CHARACTER_TALENT / T_CHARACTER_SKILL 加来源两列 ----------------
 
     /**
-     * 批次 30（D44-b，契约 §37.2）：两张角色能力关联表各加 `source_type` / `source_id`。
+     * （D44-b，契约 §37.2）：两张角色能力关联表各加 `source_type` / `source_id`。
      *
-     * **两列都可空**是刻意的：加列之前建的行（以及「批次 30 之前就在库里的卡」）没有来源，
+     * **两列都可空**是刻意的：加列之前建的行（以及「此前就在库里的卡」）没有来源，
      * 刷新同步按「既不是 RACE 也不是 PROFESSION」处理、不自动失效（保守方向，不误伤历史数据）。
      * 同时钉住唯一索引还在：加列若顺带重建表，索引可能丢——而「同一张卡同一能力只有一行」
      * 是刷新同步幂等与 `40934` 的数据库兜底。
@@ -2848,7 +2848,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 30：唯一索引 `(character_id, talent_id)` / `(character_id, skill_id)` 真的拦重复行。
+     * ：唯一索引 `(character_id, talent_id)` / `(character_id, skill_id)` 真的拦重复行。
      *
      * 刷新同步的「不重复插行」是**先查后写 + 唯一索引兜底**两层一起成立的；这条只验第二层——
      * 把唯一索引去掉（或改成带 status 的条件索引），这里立刻变红。
@@ -2880,56 +2880,56 @@ class SchemaInitTest {
      * **owner 边界**：`node tools/schema/generate.mjs --check` 管「设计源 ↔ schema.sql」，
      * 这条管「schema.sql ↔ 运行时库」——它是 `create table if not exists` 那句静默跳过
      * （tools/schema/README.md 的约束 2：表已存在但结构不同时不报错）在**库这一侧**的唯一判据。
-     * 两个数来自 `tools/schema/designs/*.json`（批次 30 起 44 份设计源、535 个字段；
-     * 批次 22 新增的是 `T_SHOP_GROUP` 的 8 个字段与 `T_USER.group_id` 这 1 列，
-     * 批次 23 新增的是 `T_OPERATION_LOG` 的 11 个字段，
-     * 批次 24 新增的是 `T_WAREHOUSE` 的 8 个字段与 `T_WAREHOUSE_ITEM` 的 10 个字段，
-     * 批次 25 新增的是 `T_ITEM.is_currency` 1 列与 `T_ITEM_PRICE` / `T_TRADE` / `T_TRADE_DETAIL`
+     * 两个数来自 `tools/schema/designs/*.json`（此前 44 份设计源、535 个字段；
+     * 新增的是 `T_SHOP_GROUP` 的 8 个字段与 `T_USER.group_id` 这 1 列，
+     * 新增的是 `T_OPERATION_LOG` 的 11 个字段，
+     * 新增的是 `T_WAREHOUSE` 的 8 个字段与 `T_WAREHOUSE_ITEM` 的 10 个字段，
+     * 新增的是 `T_ITEM.is_currency` 1 列与 `T_ITEM_PRICE` / `T_TRADE` / `T_TRADE_DETAIL`
      * 各 10 个字段，
-     * 批次 29（D44-a）新增的是 `T_RACE_ABILITY` / `T_PROFESSION_ABILITY` 各 10 个字段
+     * （D44-a）新增的是 `T_RACE_ABILITY` / `T_PROFESSION_ABILITY` 各 10 个字段
      * 与三张定义表加列：`T_TALENT` +2、`T_SKILL` +4、`T_PROFESSION` +1，
-     * 批次 30（D44-b）新增的是 `T_CHARACTER_TALENT` / `T_CHARACTER_SKILL` 各加
+     * （D44-b）新增的是 `T_CHARACTER_TALENT` / `T_CHARACTER_SKILL` 各加
      * `source_type` + `source_id` 2 列），改设计源必须同步改这里。
      *
-     * ⚠️ 批次 24 计数：契约 §31.2 初稿误写「T_WAREHOUSE_ITEM（9 字段）」「字段 472」，**已订正为
+     * ⚠️ 计数：契约 §31.2 初稿误写「T_WAREHOUSE_ITEM（9 字段）」「字段 472」，**已订正为
      * 10 字段 / 473**（Lead 2026-10-19 裁定）。设计源 `t-warehouse-item.json` 实际是 10 列
      * （warehouse_item_id / warehouse_id / item_id / quantity / status / created_at / updated_at /
      * reserve_1..3），`generate.mjs` 生成的 schema.sql 与运行时库也都是 10 列；455 + 8 + 10 = **473**。
      * 这里按**设计源与库的真实值**断言，不按初稿那句算错的数。
-     * 批次 29 计数：504 + 2 + 4 + 1 + 10 + 10 = **531**（表 42 + 2 = **44**）。
-     * 批次 30 计数：531 + 2 + 2 = **535**（表仍 **44**）。
-     * 批次 31（D42，契约 §38.2）：新表 `T_BATTLE_BUFF` 13 字段 + `T_BATTLE.result` 1 列
+     * 计数：504 + 2 + 4 + 1 + 10 + 10 = **531**（表 42 + 2 = **44**）。
+     * 计数：531 + 2 + 2 = **535**（表仍 **44**）。
+     * （D42，契约 §38.2）：新表 `T_BATTLE_BUFF` 13 字段 + `T_BATTLE.result` 1 列
      * + `T_BATTLE_PARTICIPANT` 的 `join_round` / `participant_status` / `left_round` 3 列
      * → 535 + 13 + 1 + 3 = **552**（表 44 + 1 = **45**）。
-     * 批次 32（D53，契约 §39.2）：`T_ITEM.heal_amount` + `T_SKILL.buff_duration_rounds`
+     * （D53，契约 §39.2）：`T_ITEM.heal_amount` + `T_SKILL.buff_duration_rounds`
      * + `t_campaign_action.item_id` 3 列 → 552 + 3 = **555**（表仍 **45**）。
-     * 批次 34（D56，契约 §41.2）：新表 `T_CHARACTER_STATE` 13 字段 → 555 + 13 = **568**
+     * （D56，契约 §41.2）：新表 `T_CHARACTER_STATE` 13 字段 → 555 + 13 = **568**
      * （表 45 + 1 = **46**）。
-     * 批次 35（D31，契约 §42.2）：新表 `T_WORLDVIEW` 10 字段 + `T_WORLDVIEW_SHARE` 10 字段
+     * （D31，契约 §42.2）：新表 `T_WORLDVIEW` 10 字段 + `T_WORLDVIEW_SHARE` 10 字段
      * + `T_SCENARIO_WORLDVIEW_SNAPSHOT` 12 字段 + `T_SCENARIO.worldview_id` 1 列
      * → 568 + 10 + 10 + 12 + 1 = **601**（表 46 + 3 = **49**）。
-     * 批次 36（D61，契约 §43.2）：新表 `T_CHARACTER_SHARE` 11 字段 → 601 + 11 = **612**
+     * （D61，契约 §43.2）：新表 `T_CHARACTER_SHARE` 11 字段 → 601 + 11 = **612**
      * （表 49 + 1 = **50**）。
-     * 批次 37（契约 §44.2）：`T_ITEM.weapon_damage` 1 列 → 612 + 1 = **613**（表仍 **50**）。
-     * 批次 39（D28，契约 §46.5）：新表 `T_AI_CAMPAIGN_CONFIG` 9 + `T_AI_REVIEW_RULE` 11 +
+     * （契约 §44.2）：`T_ITEM.weapon_damage` 1 列 → 612 + 1 = **613**（表仍 **50**）。
+     * （D28，契约 §46.5）：新表 `T_AI_CAMPAIGN_CONFIG` 9 + `T_AI_REVIEW_RULE` 11 +
      * `T_AI_DECISION` 33 + `T_AI_NARRATIVE_MESSAGE` 12 = 65 字段，加 `T_CHARACTER.persona_id` 1 列
      * → 613 + 66 = **679**（表 50 + 4 = **54**）。
-     * 批次 43（契约 §49.2）：`T_ITEM.hand_hold_mode` 1 列 → 679 + 1 = **680**（表仍 **54**）。
-     * 批次 45（D71，契约 §51.4）：`T_AI_CAMPAIGN_CONFIG` 加 `auto_rotation_enabled` +
+     * （契约 §49.2）：`T_ITEM.hand_hold_mode` 1 列 → 679 + 1 = **680**（表仍 **54**）。
+     * （D71，契约 §51.4）：`T_AI_CAMPAIGN_CONFIG` 加 `auto_rotation_enabled` +
      * `auto_rotation_interval_seconds` 2 列 → 680 + 2 = **682**（表仍 **54**；字典 170 不变）。
-     * 批次 47（契约 §52.2）：`T_TALENT` / `T_SKILL` / `T_ITEM` / `T_BATTLE_BUFF` 各加
+     * （契约 §52.2）：`T_TALENT` / `T_SKILL` / `T_ITEM` / `T_BATTLE_BUFF` 各加
      * `first_strike` 1 列 → 682 + 4 = **686**（表仍 **54**；字典 170 / 接口 213 不变）。
-     * 批次 48（契约 §53.2）：`T_ITEM.creator_id` 1 列 → 686 + 1 = **687**
+     * （契约 §53.2）：`T_ITEM.creator_id` 1 列 → 686 + 1 = **687**
      * （表仍 **54**；字典 170 不变；接口 213 → **214**，见 `ShopPlayerDirectoryFlowTest`）。
-     * 批次 49（契约 §54.2）：`t_campaign_action.say_text` 1 列 → 687 + 1 = **688**
+     * （契约 §54.2）：`t_campaign_action.say_text` 1 列 → 687 + 1 = **688**
      * （表仍 **54**；字典 170 → **171**，接口 214 → **216**，见 `BattleTurnFlowTest`）。
-     * 批次 50 / 52 的列与表也在后续批次累加过，当前基线是 **54 表 / 692 字段**。
-     * 批次 55（契约 §59）：新表 `T_CELL_TYPE_STAMINA` 8 字段 + `T_ITEM.attack_range` / `use_range`
+     * 契约 §55 / §57 的列与表也在中间几批累加过；**当前基线以本段末尾的合计为准**（见下方各批累加式）。
+     * （契约 §59）：新表 `T_CELL_TYPE_STAMINA` 8 字段 + `T_ITEM.attack_range` / `use_range`
      * 2 列 + `T_SKILL.use_range` 1 列 → 692 + 11 = **703**（表 54 + 1 = **55**；
      * 字典 179 / 接口不变，见 `CellTypeStaminaFlowTest`）。
-     * 批次 63（契约 §2.1 / §3.1）：`T_SCENARIO.cover_url` 1 列 + `T_WORLDVIEW.cover_url` 1 列
+     * （契约 §2.1 / §3.1）：`T_SCENARIO.cover_url` 1 列 + `T_WORLDVIEW.cover_url` 1 列
      * → 703 + 2 = **705**（表仍 **55**；字典 179 / 接口 216 不变）。
-     * 批次 64（契约 §64.2）：`T_CAMPAIGN.current_chapter_no` 1 列 → 705 + 1 = **706**
+     * （契约 §64.2）：`T_CAMPAIGN.current_chapter_no` 1 列 → 705 + 1 = **706**
      * （表仍 **55**；字典 179 不变；接口 221 → **223**，见 `Batch64ChapterSwitchFlowTest`）。
      * `T_SKILL.icon_url` 1 列（技能图标，默认素材通用规则 §25 R3）→ 706 + 1 = **707**
      * （表仍 **55**；字典 179 不变；接口数不变——技能那 6 个端点只加字段不加端点）。
@@ -2942,12 +2942,12 @@ class SchemaInitTest {
      * → 711 + 35 = 746；`T_TRADE_DETAIL.ability_type` / `ability_id` 各 1 列 → 746 + 2 = **748**；
      * 表 **55 → 58**；字典 179 → **183**；接口 224 → **236**。
      *
-     * 批次 70（D92，契约 §69.2）：新表 `T_SCENARIO_FORBIDDEN` **9 列**
+     * （D92，契约 §69.2）：新表 `T_SCENARIO_FORBIDDEN` **9 列**
      * （scenario_forbidden_id / scenario_id / forbidden_type / target_id / created_at / updated_at /
      * reserve_1..3）→ 748 + 9 = **757**；表 **58 → 59**；
      * 字典 183 → **186**（新类型 `FORBIDDEN_TYPE` 3 条码值 → 类型数 55 → 56）；接口 236 → **239**。
      *
-     * 批次 71（D74，契约 §70.2）：四张新表 `T_BUFF` **13 列** + `T_BUFF_EFFECT` **10 列** +
+     * （D74，契约 §70.2）：四张新表 `T_BUFF` **13 列** + `T_BUFF_EFFECT` **10 列** +
      * `T_MAP_CELL_BUFF` **10 列** + `T_CAMPAIGN_BUFF` **11 列** → 757 + 44 = **801**；
      * 表 **59 → 63**；字典 186 → **196**（`BUFF_CATEGORY` 2 + `BUFF_EFFECT_TARGET` 6 +
      * `CAMPAIGN_BUFF_TARGET` 2 → 类型数 56 → 59）；接口 239 → **251**。
@@ -2964,7 +2964,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 55（契约 §59）：三个新列的**形态** + 新表 `T_CELL_TYPE_STAMINA` 的键与类型。
+     * （契约 §59）：三个新列的**形态** + 新表 `T_CELL_TYPE_STAMINA` 的键与类型。
      *
      * 中文说明的逐字核对归 {@link #newTablesChineseCommentsLandedVerbatim()}
      * （T_ITEM / T_SKILL / T_CELL_TYPE_STAMINA 都在那一份清单里，同一契约只有一个 owner）。
@@ -3001,7 +3001,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 49（契约 §54.2）：`t_campaign_action` 加对话内容列 `say_text`（字符型 500、**可空**）。
+     * （契约 §54.2）：`t_campaign_action` 加对话内容列 `say_text`（字符型 500、**可空**）。
      *
      * 可空是**兼容语义**：非 `SAY` 行动一律留空（NULL），加列之前的行动记录也没有这一列的值。
      * 这里只管列的形态；中文说明的逐字核对归 {@link #battleChineseCommentsLandedVerbatim()}。
@@ -3018,7 +3018,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 47（契约 §52.2）：四张表各加一列 `first_strike`（整数 0 / 1；DB 无 DEFAULT、应用层缺省 0）。
+     * （契约 §52.2）：四张表各加一列 `first_strike`（整数 0 / 1；DB 无 DEFAULT、应用层缺省 0）。
      *
      * 这里只管**列的形态**（整型 + 可空：历史行 NULL 按 0 读）；中文说明的逐字核对归
      * {@link #newTablesChineseCommentsLandedVerbatim()}（T_TALENT / T_SKILL / T_ITEM）与
@@ -3033,7 +3033,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 48（契约 §53.2）：`T_ITEM` 加创建者归属列 `creator_id`（字符型 32、**可空**、单列索引）。
+     * （契约 §53.2）：`T_ITEM` 加创建者归属列 `creator_id`（字符型 32、**可空**、单列索引）。
      *
      * 可空是**兼容语义**（不是「公共物品」）：为空 = 本批之前创建的历史物品，只有管理员能维护
      * （§53.10）。这里只管列的形态；中文说明的逐字核对归
@@ -3057,14 +3057,14 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 63（契约 §2.1 / §3.1）：`T_SCENARIO` 与 `T_WORLDVIEW` 各加一列封面地址 `cover_url`
+     * （契约 §2.1 / §3.1）：`T_SCENARIO` 与 `T_WORLDVIEW` 各加一列封面地址 `cover_url`
      * （字符型 500、**可空**），两列的中文说明逐字落库。
      *
      * **可空是语义的一部分，不是偷懒**：契约 §1.3 的 `DefaultAssets` 在**读侧**把空白补成默认图地址，
      * 表里存的永远是「用户填了什么」（§4.3 同一条纪律：不写默认值，否则以后改默认图历史数据不跟着变）。
      * 所以这条只验两件事：列形态是 `varchar(500)` 且可空；注释是设计源 `desc` 原文。
      *
-     * 为什么 `T_WORLDVIEW` 的逐列注释清单也写在这里：批次 35 落地时只给了 `T_SCENARIO` 与
+     * 为什么 `T_WORLDVIEW` 的逐列注释清单也写在这里：落地时只给了 `T_SCENARIO` 与
      * `T_CHAPTER` 的清单（{@link #scenarioAndChapterChineseCommentsLandedVerbatim}），
      * `T_WORLDVIEW` 一直**没有**逐列注释 owner——本批既然动了这张表的列，就把整张表的清单一次补齐，
      * 免得这张表继续裸奔（否则「`cover_url` 注释对不对」根本没有判据）。
@@ -3074,13 +3074,13 @@ class SchemaInitTest {
         assertVarcharColumn("T_SCENARIO", "COVER_URL", 500);
         assertVarcharColumn("T_WORLDVIEW", "COVER_URL", 500);
 
-        // T_SCENARIO 的整表清单归 #scenarioAndChapterChineseCommentsLandedVerbatim（批次 63 已插入 cover_url），
+        // T_SCENARIO 的整表清单归 #scenarioAndChapterChineseCommentsLandedVerbatim（已插入 cover_url），
         // 这里只钉 T_WORLDVIEW——它此前没有 owner。列顺序 = 设计源顺序（cover_url 在 worldview_content 之后）。
         assertThat(columnRemarks("T_WORLDVIEW")).containsExactly(
                 "世界观ID",
                 "世界观标题",
                 "世界观正文（纯文本，允许 Markdown；上限 20000 字符）",
-                // 批次 63（契约 §3.1）：封面列（列顺序在 worldview_content 之后、creator_id 之前）
+                // （契约 §3.1）：封面列（列顺序在 worldview_content 之后、creator_id 之前）
                 "世界观封面图片地址（可空；为空表示用默认封面，读取时由服务端补默认图地址）",
                 "创建者（存用户表里的 user_id；转让后改这一列）",
                 "状态：启用 / 停用（取字典 WORLDVIEW_STATUS；停用后已挂剧本继续可用、不能新挂）",
@@ -3149,7 +3149,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 45（D71，契约 §51.4）：`T_AI_CAMPAIGN_CONFIG` 的两列**真的建出来**、
+     * （D71，契约 §51.4）：`T_AI_CAMPAIGN_CONFIG` 的两列**真的建出来**、
      * 且表注释 + 11 列注释逐字落库。
      *
      * 新列的注释是口径的一部分（「仅在 ai_enabled = 1 时生效」「范围 1..60，缺省 3」），
@@ -3180,12 +3180,12 @@ class SchemaInitTest {
         assertThat(tableExists("T_BATTLE")).isTrue();
         assertThat(tableExists("T_BATTLE_PARTICIPANT")).isTrue();
         assertThat(tableExists("T_CAMPAIGN_ACTION")).isTrue();
-        // 批次 31（D42，契约 §38.2）：增益表
+        // （D42，契约 §38.2）：增益表
         assertThat(tableExists("T_BATTLE_BUFF")).isTrue();
     }
 
     /**
-     * 批次 8 三张新表的中文说明逐字核对（表注释 + 全部字段注释）。
+     * 三张新表的中文说明逐字核对（表注释 + 全部字段注释）。
      *
      * 表结构本身是规则口径的落点：先手在参战者上、随机种子在战斗上、
      * 「不可战斗」不在这三张表里（它在 T_CAMPAIGN_CHARACTER，见下一条）——
@@ -3260,7 +3260,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 31（D42，契约 §38.2）：新表 `T_BATTLE_BUFF` 真的建出来，且设计源里的两条普通索引都在。
+     * （D42，契约 §38.2）：新表 `T_BATTLE_BUFF` 真的建出来，且设计源里的两条普通索引都在。
      *
      * 增益**没有唯一约束**：同一参战者可以同时挂多条（不同属性、甚至同一属性多条，取值时求和）。
      */
@@ -3274,7 +3274,7 @@ class SchemaInitTest {
                 .anyMatch(name -> "IDX_T_BATTLE_BUFF_02".equalsIgnoreCase(name));
     }
 
-    /** 批次 31（D42，契约 §38.2）新表的中文说明逐字核对（表注释 + 全部 14 列注释；批次 47 加 `first_strike`）。 */
+    /** （D42，契约 §38.2）新表的中文说明逐字核对（表注释 + 全部 14 列注释；加 `first_strike`）。 */
     @Test
     void batch31ChineseCommentsLandedVerbatim() {
         assertThat(tableRemark("T_BATTLE_BUFF"))
@@ -3288,7 +3288,7 @@ class SchemaInitTest {
                 "来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）",
                 "来源主键（技能存 skill_id、物品存 item_id）",
                 "剩余回合（每次进入新回合 −1；为 0 即失效，行保留不物理删除）",
-                // 批次 47（契约 §52.2）：必然先手列（列顺序在 remaining_rounds 之后）
+                // （契约 §52.2）：必然先手列（列顺序在 remaining_rounds 之后）
                 "必然先手：0 不声明 / 1 必然先手（本场剩余回合 > 0 时先手排序排前；批次 47 / 契约 §52）",
                 "创建时间",
                 "最后修改时间",
@@ -3298,7 +3298,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 34（D56，契约 §41.2）：新表 `T_CHARACTER_STATE` 真的建出来、
+     * （D56，契约 §41.2）：新表 `T_CHARACTER_STATE` 真的建出来、
      * `character_id` 普通索引在，且设计源里的表注释 + 13 列注释逐字落库。
      *
      * 状态**没有唯一约束**：同一角色同一属性可以有多条（重复施放叠加，不合并、不设层数上限）。
@@ -3329,7 +3329,7 @@ class SchemaInitTest {
     }
 
     /**
-     * 批次 31（D42，契约 §38.2）：`T_BATTLE` 加 `result`、`T_BATTLE_PARTICIPANT` 加三列。
+     * （D42，契约 §38.2）：`T_BATTLE` 加 `result`、`T_BATTLE_PARTICIPANT` 加三列。
      *
      * **全部可空**是刻意的：加列之前的战斗行没有这些值（进行中 `result` 留空、
      * 初始名单 `join_round` 读作 0、退出列留空），改成 `not null` 会把历史行拦下。

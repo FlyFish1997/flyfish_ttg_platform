@@ -10,7 +10,7 @@ import type { PathStep } from '../../views/campaign/boardLogic'
 import { dict } from '../../stores/dict'
 
 /**
- * 战役桌面的 **3D 渲染层**（批次 51 / 契约 §56.2）。
+ * 战役桌面的 **3D 渲染层**（契约 §56.2）。
  *
  * 用户 2026-10-29 手测反馈「等效 2.5D 看起来还是太丑」→ 这一版换成真 3D（three.js）。
  *
@@ -20,7 +20,7 @@ import { dict } from '../../stores/dict'
  * （`?renderer=2d` 或本机没有 WebGL2 时）。两版共享 `boardTypes.ts` 的三个类型，
  * 坐标语义也一致：`rowNo ∈ [0, rowCount)`、`colNo ∈ [0, colCount)`，第 0 行在最远端。
  *
- * ## 批次 60：地面**按格类型上色** + 立体感
+ * ## ：地面**按格类型上色** + 立体感
  *
  * 旧版地面只有「可通行 / 不可通行 / 可达 / 路径」四种固定色，整片灰；2D 渲染器却按字典
  * `MAP_CELL_TYPE` 的 `colorValue` 上色——两边口径不一致。现在 3D 也**复用同一个真源**
@@ -47,10 +47,10 @@ import { dict } from '../../stores/dict'
  * ## 性能
  *
  * 格子用 `InstancedMesh`（200×200 = 4 万格也只有 1 次 draw call）；角色是少量独立网格；
- * 不投阴影、不做后处理（D48 §4.5 的低配降级口径）。批次 60 只改**几何尺寸与实例颜色**，
+ * 不投阴影、不做后处理（D48 §4.5 的低配降级口径）。只改**几何尺寸与实例颜色**，
  * 实例数、draw call 数、拾取方式都没变。
  *
- * ## 批次 63：棋子立绘（契约 §6.3）
+ * ## ：棋子立绘（契约 §6.3）
  *
  * **棋子本身就是立绘**：地图上**不再画胶囊体 + 头部模型**，只在格子地面上放一块
  * 面向相机的立绘平面 + 一块很薄的**圆形底座片**（颜色区分类别 / 当前行动者）+ 名字。
@@ -79,7 +79,7 @@ const props = withDefaults(
     /** 可达格（页面按体力 + `moveCost` 算好；这里只负责高亮，不算规则）。 */
     reachable?: Array<{ rowNo: number; colNo: number }>
     /**
-     * **本次移动的路径**（批次 55 / 契约 §59.1 第 4 条）：页面用 `findPath` 算好后传进来。
+     * **本次移动的路径**（契约 §59.1 第 4 条）：页面用 `findPath` 算好后传进来。
      * 第一项是起点、最后一项是目标；这里只负责高亮（不算规则、不发请求）。
      */
     path?: PathStep[]
@@ -88,7 +88,7 @@ const props = withDefaults(
     /** 请求进行中：暂时禁点（防连点重复发行动）。 */
     busy?: boolean
     /**
-     * 当前渲染的是**第几章**的地图（批次 64 / 契约 §64.2）。
+     * 当前渲染的是**第几章**的地图（契约 §64.2）。
      *
      * 只用于在画布上公布 `data-chapter-no`（冒烟断言"切章真的切了"用的只读标尺），
      * 渲染逻辑**不读它**——换章时整份 `/board` 数据都会变，这里不需要按章做任何特殊处理。
@@ -111,7 +111,7 @@ const emit = defineEmits<{
   cellClick: [rowNo: number, colNo: number]
   /** 点了某个棋子（`campaignCharacterId`）。 */
   tokenClick: [campaignCharacterId: string]
-  /** 右键：命中棋子 / 格子（批次 55 / D80「查看详情」）。 */
+  /** 右键：命中棋子 / 格子（/ D80「查看详情」）。 */
   contextMenu: [target: BoardContextTarget]
 }>()
 
@@ -146,7 +146,7 @@ let cellPickers: import('three').Mesh[] = []
 const tokenMeshes = new Map<string, import('three').Object3D>()
 
 /**
- * 立绘平面（批次 63）：`campaignCharacterId` → 平面网格。
+ * 立绘平面：`campaignCharacterId` → 平面网格。
  *
  * 单独一张表（而不是从 `tokenMeshes` 里翻子节点）：每帧要让它们朝向相机，走 Map 是 O(棋子数)，
  * 遍历场景树则要碰 4 万个实例格。
@@ -154,7 +154,7 @@ const tokenMeshes = new Map<string, import('three').Object3D>()
 const portraitPlanes = new Map<string, import('three').Mesh>()
 
 /**
- * 场景**构建代数**（批次 63）：每重建一次 +1，组件卸载时也 +1。
+ * 场景**构建代数**：每重建一次 +1，组件卸载时也 +1。
  *
  * 为什么用一个代数而不是一个 `disposed` 布尔：贴图是**异步**载入的，回调回来时场景可能已经
  * 重建过（切换战役、字典到位触发重建、改尺寸）——布尔只能表达"销毁了没有"，
@@ -173,7 +173,7 @@ const PORTRAIT_HEIGHT = 0.9
 /**
  * 立绘平面中心的高度：**立绘直接站在格子地面上**（底边贴地，跨度 0 ~ 0.9）。
  *
- * 批次 63 返工（用户 2026-11-01 手测反馈「立绘下面不需要这种模型，直接把立绘放在地图上即可」）：
+ * 返工（用户 2026-11-01 手测反馈「立绘下面不需要这种模型，直接把立绘放在地图上即可」）：
  * 原来立绘悬在胶囊体 + 头部之上（中心 1.25），现在角色模型整个删掉，
  * 立绘改成「站在地上」——所以中心 = 高度的一半，再抬高一个底座片的厚度。
  */
@@ -194,7 +194,7 @@ const BASE_DISC_THICKNESS = 0.04
 const BASE_DISC_RADIUS = 0.3
 
 /**
- * 名字 Sprite 的高度（批次 63 调整）。
+ * 名字 Sprite 的高度（调整）。
  *
  * 立绘现在占 0 ~ 0.9，名字抬到 **1.35**（立绘顶上留一点空），否则会插在立绘中间来回闪；
  * 同时与相邻棋子的名字拉开一点竖向距离（相邻两格的名字本来就会在屏幕上挤，抬一点少压脸）。
@@ -223,7 +223,7 @@ function worldZ(rowNo: number): number {
 const COLOR_FLOOR = 0xe9edf2
 const COLOR_BLOCKED = 0xb9c2cf
 const COLOR_REACHABLE = 0x22c55e
-/** 本次移动路径（批次 55）：与可达格用不同色，一眼能分清「能走」与「要走这条」。 */
+/** 本次移动路径：与可达格用不同色，一眼能分清「能走」与「要走这条」。 */
 const COLOR_PATH = 0x2563eb
 const COLOR_BUILDING = 0xc7d2fe
 const COLOR_BUILDING_DESTROYED = 0xcbd5e1
@@ -232,7 +232,7 @@ const COLOR_TOKEN_PLAYER = 0x3b82f6
 const COLOR_TOKEN_CURRENT = 0xf59e0b
 const COLOR_BG = 0xf4f6fa
 
-// ---------- 批次 60：地面几何 / 格类型色 / 明暗 ----------
+// ---------- ：地面几何 / 格类型色 / 明暗 ----------
 
 /**
  * 地面薄板尺寸（世界单位；1 格 = 1 单位）。
@@ -306,7 +306,7 @@ function rebuildScene(): void {
   dir.position.set(6, 12, 8)
   scene.add(dir)
 
-  // 格子：InstancedMesh（批次 60：薄板 + 按字典 `MAP_CELL_TYPE` 上色 + 棋盘格明暗）
+  // 格子：InstancedMesh（：薄板 + 按字典 `MAP_CELL_TYPE` 上色 + 棋盘格明暗）
   const cellGeo = new THREE_.BoxGeometry(CELL_BOX_WIDTH, CELL_BOX_HEIGHT, CELL_BOX_DEPTH)
   const cellMat = new THREE_.MeshLambertMaterial()
   const total = props.rowCount * props.colCount
@@ -329,7 +329,7 @@ function rebuildScene(): void {
         const key = `${rowNo}:${colNo}`
         const cell = cellMap.get(key)
         const passable = cell?.passable ?? 1
-        // 覆盖优先级（批次 60 明确）：本次路径 > 可达格 > 不可通行 > 格类型色
+        // 覆盖优先级（明确）：本次路径 > 可达格 > 不可通行 > 格类型色
         if (pathSet.has(key)) {
           // 路径优先于可达格（同一格可能两色都命中；用户当前关心的是「要走这条」）
           color.setHex(COLOR_PATH)
@@ -338,7 +338,7 @@ function rebuildScene(): void {
         } else if (passable !== 1) {
           color.setHex(COLOR_BLOCKED)
         } else {
-          // 批次 60：地面按格类型上色（字典 `MAP_CELL_TYPE`，与 2D 同源）+ 棋盘格轻微明暗
+          // ：地面按格类型上色（字典 `MAP_CELL_TYPE`，与 2D 同源）+ 棋盘格轻微明暗
           const base = cellTypeColor(cell)
           color.setHex(shadeColor(base, (rowNo + colNo) % 2 === 0 ? CELL_SHADE_EVEN : CELL_SHADE_ODD))
         }
@@ -381,7 +381,7 @@ function rebuildScene(): void {
     }
   }
 
-  // 角色：**立绘直接站在地图上** + 脚下薄底座 + 名字（批次 63 返工）
+  // 角色：**立绘直接站在地图上** + 脚下薄底座 + 名字（返工）
   //   用户口径（2026-11-01）：「立绘下面不需要这种模型，直接把立绘放在地图上即可」——
   //   所以这里不再画胶囊体与头部，只留一块很薄的底座片（拾取兜底 + 图例颜色落点）。
   for (const token of props.tokens) {
@@ -434,7 +434,7 @@ function rebuildScene(): void {
     const label = buildLabelSprite(THREE_, token.characterName ?? token.characterId)
     label.position.y = LABEL_CENTER_Y
     group.add(label)
-    // 悬浮放大用：基础缩放记在 **group** 的 userData，鼠标移上去时按倍数放大（批次 54）。
+    // 悬浮放大用：基础缩放记在 **group** 的 userData，鼠标移上去时按倍数放大。
     // 为什么不直接读回 `label.scale.x`：`three-shim.d.ts` 只声明了 `scale.set(...)`，
     // 没有 x / y 成员（本仓库不装 @types/three），所以基准值在创建时就存下来。
     group.userData.labelSprite = label
@@ -447,7 +447,7 @@ function rebuildScene(): void {
     group.userData.campaignCharacterId = token.campaignCharacterId
     baseDisc.userData.campaignCharacterId = token.campaignCharacterId
 
-    // 批次 63（契约 §6.3 + 用户 2026-11-01 返工）：立绘平面**就是棋子本体**，
+    // （契约 §6.3 + 用户 2026-11-01 返工）：立绘平面**就是棋子本体**，
     // 直接站在地图上（底边贴地）。挂到 group 上，所以棋子移动动画会自动带着它走。
     attachPortraitPlane(THREE_, group, token, generation)
 
@@ -460,16 +460,16 @@ function rebuildScene(): void {
 }
 
 /**
- * 名字 Sprite 的基础缩放（批次 54 调小：原先名字压住棋盘，且多名角色互相重叠）。
+ * 名字 Sprite 的基础缩放（调小：原先名字压住棋盘，且多名角色互相重叠）。
  * 世界坐标里 1 格 = 1 单位，约 0.005 → 四个汉字 ≈ 1 个格子宽；悬浮时再乘 2。
  */
 const LABEL_BASE_SCALE = 0.005
 const LABEL_HOVER_MULTIPLIER = 2
 
 /**
- * 给一个棋子挂立绘平面（批次 63 / 契约 §6.3）。
+ * 给一个棋子挂立绘平面（契约 §6.3）。
  *
- * 三种「不画」的情形，全部**静默降级为只显示脚下底座片**（批次 63 返工：模型已删，
+ * 三种「不画」的情形，全部**静默降级为只显示脚下底座片**（返工：模型已删，
  * 底座片成为唯一的兜底外观）：
  * 1. `portraitUrl` 为空 / 全空白（老后端没带这个字段，或角色卡没立绘）；
  * 2. `TextureLoader` 载入失败（404 / 网络断 / 图片损坏）；
@@ -507,7 +507,7 @@ function attachPortraitPlane(
   // 一开始不显示：贴图没到位时它就是一块有尺寸的空白面片
   plane.visible = false
   /**
-   * 立绘平面**就是棋子本体**（批次 63 返工：角色模型已删除）。
+   * 立绘平面**就是棋子本体**（返工：角色模型已删除）。
    *
    * 所以它必须能被射线命中——把 `campaignCharacterId` 挂上去，三处拾取
    * （`pickAt` / `updateTokenHover` / `onContextMenu`）就能沿父链拿到同一个棋子 ID。
@@ -562,7 +562,7 @@ function attachPortraitPlane(
 }
 
 /**
- * 让所有立绘平面朝向相机（批次 63）。
+ * 让所有立绘平面朝向相机。
  *
  * 放在每帧的 `tick()` 里、**只在 `needsRender` 为真时**调用：平面朝向只跟相机有关，
  * 相机静止时反复 `lookAt` 纯属浪费（这个渲染层是"按需渲染"的，一帧都不该白算）。
@@ -662,7 +662,7 @@ function disposeObject(obj: import('three').Object3D): void {
 function disposeMaterial(material: import('three').Material): void {
   const withMap = material as import('three').Material & { map?: import('three').Texture | null }
   if (withMap.map) {
-    // 批次 63：立绘贴图必须自己释放——`material.dispose()` **不会**连带释放 `map`。
+    // ：立绘贴图必须自己释放——`material.dispose` **不会**连带释放 `map`。
     // 不释放的后果是「切换战役 / 离开桌面后，浏览器仍持有一整张 512×512 的解码位图」，
     // 多切几次就是可见的内存增长（GPU 侧纹理也要显式 dispose 才回收）。
     withMap.map.dispose()
@@ -680,11 +680,11 @@ function renderFrame(): void {
 }
 
 function tick(): void {
-  // 移动动画按帧插值（批次 55）；渲染仍是按需（动画期间 updateMoveAnimation 会把 needsRender 置真）
+  // 移动动画按帧插值；渲染仍是按需（动画期间 updateMoveAnimation 会把 needsRender 置真）
   updateMoveAnimation()
   if (needsRender) {
     needsRender = false
-    // 批次 63：立绘平面朝向相机。放在重绘之前 —— 相机（yaw / pitch / zoom）只在拖拽、滚轮、
+    // ：立绘平面朝向相机。放在重绘之前 —— 相机（yaw / pitch / zoom）只在拖拽、滚轮、
     // fitCamera 时变，而每一次都会把 needsRender 置真，所以「只在要重绘时转脸」既够用又不空转。
     facePortraitsToCamera()
     renderFrame()
@@ -717,7 +717,7 @@ let lastX = 0
 let lastY = 0
 
 function onPointerDown(event: PointerEvent): void {
-  // 只处理左键：右键走 contextmenu（批次 55「查看详情」），否则右键抬手会被当成一次点击
+  // 只处理左键：右键走 contextmenu（「查看详情」），否则右键抬手会被当成一次点击
   if (event.button !== 0) {
     return
   }
@@ -746,12 +746,12 @@ function onPointerMove(event: PointerEvent): void {
 }
 
 /**
- * 从射线命中里取「第一个真正属于棋子的命中」，返回它的 `campaignCharacterId`（批次 63 抽象）。
+ * 从射线命中里取「第一个真正属于棋子的命中」，返回它的 `campaignCharacterId`（抽象）。
  *
  * 为什么单独一个函数：三处拾取（左键 / 悬浮 / 右键）原来是三段复制粘贴的 while 循环，
- * 批次 63 又要给每处都加同一件事——再复制三遍就是三份会各自走偏的逻辑。
+ * 又要给每处都加同一件事——再复制三遍就是三份会各自走偏的逻辑。
  *
- * 批次 63 返工（用户 2026-11-01）：角色模型删掉之后，**立绘平面与脚下底座都是棋子本体的一部分**，
+ * 返工（用户 2026-11-01）：角色模型删掉之后，**立绘平面与脚下底座都是棋子本体的一部分**，
  * 它们都挂了 `campaignCharacterId`，所以这里**不再过滤任何命中**，沿父链向上找即可。
  */
 function firstTokenHit(
@@ -771,7 +771,7 @@ function firstTokenHit(
 }
 
 /**
- * 鼠标悬浮棋子时把它的名字放大（批次 54）：默认字号调小避免压住棋盘，
+ * 鼠标悬浮棋子时把它的名字放大：默认字号调小避免压住棋盘，
  * 指向某个棋子时再放大到 2 倍，既是「悬浮提示」也避免多名角色名字叠在一起。
  */
 function updateTokenHover(event: PointerEvent): void {
@@ -878,7 +878,7 @@ function pickAt(event: PointerEvent): void {
   pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
   raycaster.setFromCamera(pointer, camera)
 
-  // 1) 棋子优先（命中子网格时向上找 campaignCharacterId；批次 63 起先滤掉立绘平面）
+  // 1) 棋子优先（命中子网格时向上找 campaignCharacterId；此后起先滤掉立绘平面）
   const tokenTargets = [...tokenMeshes.values()]
   const tokenHits = raycaster.intersectObjects(tokenTargets, true)
   const tokenId = firstTokenHit(tokenHits)
@@ -900,7 +900,7 @@ function pickAt(event: PointerEvent): void {
 }
 
 /**
- * 右键（批次 55 / 待办 D80「查看详情」）：命中棋子 → 角色；否则命中格子 → 格子 / 建筑。
+ * 右键（/ 待办 D80「查看详情」）：命中棋子 → 角色；否则命中格子 → 格子 / 建筑。
  *
  * 阻止浏览器默认菜单**必须**做（否则详情菜单会被系统菜单盖掉）；载荷里带视口坐标，
  * 页面用 `position: fixed` 的浮层直接定位。只上报、不改数据。
@@ -920,7 +920,7 @@ function onContextMenu(event: MouseEvent): void {
   raycaster.setFromCamera(pointer, camera)
 
   const base = { clientX: event.clientX, clientY: event.clientY }
-  // 1) 棋子优先（与左键同一口径；批次 63 起同样先滤掉立绘平面）
+  // 1) 棋子优先（与左键同一口径；此后起同样先滤掉立绘平面）
   const tokenHits = raycaster.intersectObjects([...tokenMeshes.values()], true)
   const contextTokenId = firstTokenHit(tokenHits)
   if (contextTokenId) {
@@ -947,7 +947,7 @@ function onContextMenu(event: MouseEvent): void {
   emit('contextMenu', { ...base, rowNo: null, colNo: null, campaignCharacterId: null })
 }
 
-// ---------- 移动动画（批次 55 / 契约 §59.1 第 4 条）----------
+// ---------- 移动动画（契约 §59.1 第 4 条）----------
 
 /** 每格约 150ms：用户要求「120~180ms/格」，取中值。 */
 const MOVE_MS_PER_CELL = 150
@@ -969,7 +969,7 @@ let moveAnimation: MoveAnimation | null = null
 const animating = ref(false)
 
 /**
- * 已挂上的立绘平面数量（批次 63：模板上的 `data-portrait-count`，给冒烟一条**可判的读据**）。
+ * 已挂上的立绘平面数量（：模板上的 `data-portrait-count`，给冒烟一条**可判的读据**）。
  *
  * 为什么需要它：贴图的「载入成功」是异步且发生在 three 的纹理加载器内部，DOM 上无从观察；
  * 而"给几个棋子建了立绘平面"是确定的（有 `portraitUrl` 的棋子数），既能证明这条链路真的跑了，
@@ -1109,7 +1109,7 @@ async function init(): Promise<void> {
 function teardown(): void {
   // 卸载时把未完成的动画兑现掉（否则页面 `await playMovePath(...)` 会永远挂住）
   finishMoveAnimation()
-  // 批次 63：作废所有在途的立绘贴图回调（回来时会自行 dispose 掉贴图）
+  // ：作废所有在途的立绘贴图回调（回来时会自行 dispose 掉贴图）
   buildGeneration += 1
   if (rafId) {
     cancelAnimationFrame(rafId)
@@ -1161,7 +1161,7 @@ watch(
 )
 
 /**
- * 批次 60：地面颜色来自字典 `MAP_CELL_TYPE` 的 `colorValue`。
+ * ：地面颜色来自字典 `MAP_CELL_TYPE` 的 `colorValue`。
  *
  * 字典是**异步加载**的（页面进来时 `dict.load()`），而场景可能在字典到位前就建好——
  * 那时只能拿 `COLOR_FLOOR` 兜底。所以字典加载状态一变就重建一次场景（代价：几毫秒，
@@ -1180,7 +1180,7 @@ defineExpose({
   /** 缩放档位（冒烟断言用）。 */
   zoom,
   /**
-   * 播一段移动动画（批次 55 / §59.1 第 4 条）：棋子沿路径逐格移动，Promise 在动画结束时兑现。
+   * 播一段移动动画（§59.1 第 4 条）：棋子沿路径逐格移动，Promise 在动画结束时兑现。
    * 页面在 MOVE 请求成功后调用，动画完再 `loadBoard()` 用真值重建。
    */
   playMovePath,

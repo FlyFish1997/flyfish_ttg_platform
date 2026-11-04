@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 增减益定义接口（批次 71 / D74，契约 §70.3）。6 个端点，接口数 239 → 245：
+ * 增减益定义接口（D74，契约 §70.3）。6 个端点，接口数 239 → 245：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

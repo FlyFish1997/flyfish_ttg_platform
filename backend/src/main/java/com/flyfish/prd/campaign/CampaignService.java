@@ -43,10 +43,10 @@ import java.util.Set;
  *    `T_BOOKSHELF_SCENARIO` 里存在一条 **`SHELVED`** 的行（**已下架不算**，§14.6）——
  *    不是"剧本是不是我创建的"（别人分享给我上架的剧本，我照样能开）。
  *    另沿用校验第 15 条 / Q-22：**剧本必须已发布**。
- *    批次 27（§34.2 第 2 行）：命中的书架还必须是**启用**的，全停用 → `40931`。
+ *    （契约 §34.2 第 2 行）：命中的书架还必须是**启用**的，全停用 → `40931`。
  * 2. **拉人只能店家拉**（用户明确口径）：只有该战役的 `shop_id` 能调，**不做玩家自助报名**；
  *    目标必须是**玩家**；重复拉 → **40912**。
- * 3. **战役进度**：批次 34 起由最新一场已结束场次的 `progress_chapter_id` 推导；批次 64（契约 §64.2）
+ * 3. **战役进度**：契约 §41 起由最新一场已结束场次的 `progress_chapter_id` 推导（契约 §64.2）
  *    用户要求「不结束场次也能推进章节」，于是改由 `T_CAMPAIGN.current_chapter_no` 持有当前值，
  *    两条路抬升它（结束场次写进度章节、`PUT /{id}/current-chapter`），**只升不降**；
  *    进度章节必须属于该战役的剧本（校验第 5 条）。
@@ -71,7 +71,7 @@ public class CampaignService {
     private final SessionRepository sessionRepository;
     private final SessionAttendanceRepository attendanceRepository;
     /**
-     * 批次 10 只为一件事注入它：**退团时把该成员的玩家卡置停用**（§18.3 R10）。
+     * 契约 §18 只为一件事注入它：**退团时把该成员的玩家卡置停用**（§18.3 R10）。
      *
      * ⚠️ 依赖方向是单向的：{@link CampaignCharacterService} 依赖本服务（借可见性），
      * 本服务**只注入它的仓储**、绝不注入那个服务——否则两个 bean 互相注入，Spring 起不来。
@@ -85,13 +85,13 @@ public class CampaignService {
     private final ChapterRepository chapterRepository;
     private final UserRepository userRepository;
     /**
-     * 批次 40（契约 §47.2）：**待审窗口闸门**——结束 / 取消战役、结束 / 取消场次都会改变战役状态，
+     * （契约 §47.2）：**待审窗口闸门**——结束 / 取消战役、结束 / 取消场次都会改变战役状态，
      * 与战斗行动同一口径，先过 {@code AiPendingGuard}。只调用，不改 ai 包。
      */
     private final AiPendingGuard aiPendingGuard;
 
     /**
-     * 批次 71（契约 §70.8）：**地图格增减益的物化器**。
+     * （契约 §70.8）：**地图格增减益的物化器**。
      *
      * 依赖方向是单向的：它只依赖仓储（战役 / 章节 / 地图 / 两张增减益表），**不依赖本服务**；
      * 本服务注入它做物化，没有回边，不会成环。
@@ -157,7 +157,7 @@ public class CampaignService {
         campaign.setEndDate(request.endDate());
         campaign.setPlayerLimit(request.playerLimit());
         campaign.setSummary(request.summary());
-        // 批次 64（契约 §64.2）：开团 = 第 1 章；之后只被「结束场次」与「推进章节」两条路抬升（只升不降）。
+        // （契约 §64.2）：开团 = 第 1 章；之后只被「结束场次」与「推进章节」两条路抬升（只升不降）。
         campaign.setCurrentChapterNo(1);
         campaign.setRoundNo(1);
         campaign.setRandomSeed(java.util.concurrent.ThreadLocalRandom.current().nextInt());
@@ -165,7 +165,7 @@ public class CampaignService {
         campaign.setUpdatedAt(now);
         campaignRepository.save(campaign);
 
-        // 批次 71（契约 §70.8）：建战役即物化**第 1 章**的地图格增减益。
+        // （契约 §70.8）：建战役即物化**第 1 章**的地图格增减益。
         // 之后只在章节开放时物化新章（raiseCurrentChapterTo / advanceCurrentChapter 各一次）。
         materializeChapterBuffs(campaign.getCampaignId(), 1);
 
@@ -241,7 +241,7 @@ public class CampaignService {
     }
 
     /**
-     * 主持人推进章节（`PUT /api/campaigns/{campaignId}/current-chapter`，批次 64 / 契约 §64.2 / ②.3）。
+     * 主持人推进章节（`PUT /api/campaigns/{campaignId}/current-chapter` 契约 §64.2 / ②.3）。
      *
      * 用户第 2 条要求：**不结束场次也能把战役进度往前推**，桌面因此能立刻切到新一章的地图。
      * 这是 {@code current_chapter_no} 的第二条（也是唯一一条可以不经场次的）抬升路径；
@@ -262,7 +262,7 @@ public class CampaignService {
                                                                  Integer chapterNo) {
         CampaignEntity campaign = requireById(campaignId);                    // 40411
         requireCampaignOperator(campaign, operatorId);                        // 40302 / 40300
-        // 批次 40（契约 §47.2）：待审窗口内不得改变战役状态。
+        // （契约 §47.2）：待审窗口内不得改变战役状态。
         aiPendingGuard.requireClear(campaignId);                              // 40942
         // 契约 ②.3 的闸门是「战役必须 ONGOING」：筹备中（还没开始第一场）与终态都不放行。
         // 为什么不是"终态才拦"：进度推进是给**已经在跑的团**用的；筹备中的团连第一场都没开，
@@ -280,7 +280,7 @@ public class CampaignService {
         if (target > current) {
             campaign.setCurrentChapterNo(target);
             campaign.setUpdatedAt(LocalDateTime.now());
-            // 批次 71（契约 §70.8）：推进章节时对新开放的每一章各物化一次（与结束场次共用同一实现）。
+            // （契约 §70.8）：推进章节时对新开放的每一章各物化一次（与结束场次共用同一实现）。
             // 幂等分支（target == current）刻意不走这里：原地推进不是一次修改，物化也不该重跑。
             materializeOpenedChapters(campaign.getCampaignId(), current, target);
         }
@@ -323,7 +323,7 @@ public class CampaignService {
     }
 
     /**
-     * 「本战役店家 / 管理员」才可写的判定（批次 64 新端点专用）。
+     * 「本战役店家 / 管理员」才可写的判定（契约 §64 新端点专用）。
      *
      * 与其它战役写接口的 {@link #requireOwned} 不同——那里对别店店家给 `40411`（不可见即 404）；
      * 本端点契约明确要求给 `40302`（"别店店家"），因为「推进章节」这个动作对别店店家是**已知存在**
@@ -358,7 +358,7 @@ public class CampaignService {
 
     private CampaignDtos.CampaignView transitToTerminal(String campaignId, String shopId, String target) {
         CampaignEntity campaign = requireOwned(campaignId, shopId);
-        // 批次 40（契约 §47.2 第 1、2 条）：待审窗口内任何会改变战役状态的写请求一律 40942。
+        // （契约 §47.2 第 1、2 条）：待审窗口内任何会改变战役状态的写请求一律 40942。
         // 顺序按 §47.2 第 3 条：归属（40411）先于闸门，闸门先于其余业务校验（40902）。
         aiPendingGuard.requireClear(campaignId);
         if (CampaignStatuses.isTerminal(campaign.getStatus())) {
@@ -431,13 +431,13 @@ public class CampaignService {
      * 拉人进战役。**只有该战役的店家能拉**（用户明确口径）；**目标必须是玩家**；
      * **不做玩家自助报名**（没有"我加入"的接口，这是有意的）。
      *
-     * 批次 22（D40，应用层校验第 43 条 / 契约 §29.3）：目标玩家必须与该战役店家**同组**，
+     * （D40，应用层校验第 43 条 / 契约 §29.3）：目标玩家必须与该战役店家**同组**，
      * 否则 `40925`。**两侧 group 都为 NULL 视为同组**——这是为历史数据与既有测试账号
      * （它们走 `userService.createUser` 造，没有分组）留的兼容分支；**只有一侧为 NULL 是不同组**，
      * NULL 不是通配符。判定见 {@link #sameShopGroup}。
      *
      * 重复拉 → **40912**。"重复"指**他还在这团**（`ACTIVE`）：一个已退团的人再被拉回来，
-     * 是**复用那一行**改回在团——唯一约束 `(campaign_id, user_id)` 不允许插新行
+     * 是**复用那一行**改回在团——唯一约束 `(campaign_id,user_id)` 不允许插新行
      * （与"下架后再上架"同一类 upsert），否则这一团就成了"退一次就永远回不来"的死路。
      */
     @Transactional
@@ -485,9 +485,9 @@ public class CampaignService {
     }
 
     /**
-     * 应用层校验第 43 条（批次 22）：**同组**判定，且**两侧都为 NULL 视为同组**。
+     * 应用层校验第 43 条（契约 §29）：**同组**判定，且**两侧都为 NULL 视为同组**。
      *
-     * 为什么 NULL 兼容不是"偷懒"：分组是批次 22 才有的，历史用户行与既有测试造出来的账号
+     * 为什么 NULL 兼容不是"偷懒"：分组是（契约 §29）才有的，历史用户行与既有测试造出来的账号
      * 都是 NULL；若无条件把 NULL 当不同组，升级后会有一大批老账号突然拉不进任何战役。
      * 但**只有一侧为 NULL 仍是不同组**——NULL 不是通配符，真实注册 / 建店家都强制选组
      * （校验第 42 条），所以「店家有组、玩家没组」只可能是数据异常，拒绝才是对的。
@@ -523,7 +523,7 @@ public class CampaignService {
     /**
      * 移出成员：状态 → 已退团，**不删行**（约定 2）。已经退过 → 40902。
      *
-     * **顺带把该成员在本战役的玩家卡全部置 `INACTIVE`**（§18.3 R10，批次 10 补）：
+     * **顺带把该成员在本战役的玩家卡全部置 `INACTIVE`**（§18.3 R10，契约 §18 补）：
      * 校验 14 只看"未结束战役里的 `ACTIVE` 行"，而退团者已经**看不到这个战役**
      * （{@link #requireVisibleCampaign} → 40411），**没法自行停用**——不自动停用，
      * 他的卡就被一个他已看不见的战役永久占住。
@@ -650,7 +650,7 @@ public class CampaignService {
      * 进度章节必须**属于该战役的剧本**（校验第 5 条）——对这个战役而言它就是"不存在的章节"，
      * 所以给 **40402**。章节与纪要都可选（§14.6）：不传就是"本场没推进 / 没写纪要"。
      *
-     * **批次 40（契约 §47.2 第 2 条）**：结束场次也改变战役状态，待审窗口内 → `40942`。
+     * **（契约 §47.2 第 2 条）**：结束场次也改变战役状态，待审窗口内 → `40942`。
      * 顺序：归属（`40400` / `40411`）→ 闸门 → 其余业务校验（`40902` / `40402`）。
      */
     @Transactional
@@ -658,15 +658,15 @@ public class CampaignService {
                                                   CampaignDtos.FinishSessionRequest request) {
         SessionEntity session = requireOwnedSession(sessionId, shopId);   // 40400 / 40411
         CampaignEntity campaign = requireById(session.getCampaignId());
-        // 批次 40（契约 §47.2）：待审窗口内任何会改变战役状态的写请求一律 40942。
+        // （契约 §47.2）：待审窗口内任何会改变战役状态的写请求一律 40942。
         aiPendingGuard.requireClear(campaign.getCampaignId());
         requirePlanned(session, "结束");                                   // 40902
         if (request.progressChapterId() != null && !request.progressChapterId().isBlank()) {
             ChapterEntity progressChapter = requireChapterOfScenario(
                     request.progressChapterId(), campaign.getScenarioId());
             session.setProgressChapterId(request.progressChapterId());
-            // 批次 64（契约 §64.2 第 1 条）：写了进度章节就**同事务**把战役当前章节抬到该章（只升不降）。
-            // 这是批次 34「结束场次推进」的落点，原来的推导来源（最新已结束场次）改成本列后行为不变，
+            // （契约 §64.2 第 1 条）：写了进度章节就**同事务**把战役当前章节抬到该章（只升不降）。
+            // 这是（契约 §41）「结束场次推进」的落点，原来的推导来源（最新已结束场次）改成本列后行为不变，
             // 但「主持人推进章节」才能与它共用同一个真源。
             raiseCurrentChapterTo(campaign, progressChapter.getChapterNo());
         }
@@ -679,11 +679,11 @@ public class CampaignService {
         return toSessionViews(List.of(session)).get(0);
     }
 
-    /** 取消本场：计划中 → 已取消。已经结束 / 已取消 → 40902。待审窗口内 → 40942（批次 40，§47.2）。 */
+    /** 取消本场：计划中 → 已取消。已经结束 / 已取消 → 40902。待审窗口内 → 40942（契约 §47，§47.2）。 */
     @Transactional
     public CampaignDtos.SessionView cancelSession(String sessionId, String shopId) {
         SessionEntity session = requireOwnedSession(sessionId, shopId);   // 40400 / 40411
-        // 批次 40（契约 §47.2）：与 end 同一闸门；顺序同 finishSession。
+        // （契约 §47.2）：与 end 同一闸门；顺序同 finishSession。
         aiPendingGuard.requireClear(session.getCampaignId());
         requirePlanned(session, "取消");                                   // 40902
         session.setStatus(SessionStatuses.CANCELLED);
@@ -810,7 +810,7 @@ public class CampaignService {
      * 反过来，我自己创作的剧本只要没上架就不能开团——书架是"我现在在卖什么"的清单，
      * 不是"我历史上写过什么"。
      *
-     * 批次 27（契约 §34.2 第 2 行 / D43-③ / Q-58）：条目上架还不够，**命中的书架必须是启用状态**；
+     * （契约 §34.2 第 2 行 / D43-③ / Q-58）：条目上架还不够，**命中的书架必须是启用状态**；
      * 三种情形分开报，前端才知道往哪修：
      * - 命中「启用书架 + SHELVED 条目」→ 通过（同一剧本同时在启用 / 停用书架上时也算通过）；
      * - 有 SHELVED 条目、但命中的书架**全部停用** → `40931`（去启用书架）；
@@ -841,7 +841,7 @@ public class CampaignService {
     /**
      * 进度章节必须属于这个战役的剧本（校验第 5 条）。
      *
-     * 批次 64 起把命中的章节行**返回**给调用方：结束场次要拿它的 `chapter_no` 抬战役当前章节
+     * 契约 §64 起把命中的章节行**返回**给调用方：结束场次要拿它的 `chapter_no` 抬战役当前章节
      * （同一件事只查一次，别让调用方再查第二遍）。
      */
     private ChapterEntity requireChapterOfScenario(String chapterId, String scenarioId) {
@@ -868,15 +868,15 @@ public class CampaignService {
         int current = campaign.getCurrentChapterNo() == null ? 1 : campaign.getCurrentChapterNo();
         if (chapterNo > current) {
             campaign.setCurrentChapterNo(chapterNo);
-            // 批次 71（契约 §70.8）：**只物化新开放的章**（current+1 .. chapterNo）——
+            // （契约 §70.8）：**只物化新开放的章**（current+1 .. chapterNo）——
             // 已经物化过的章不重做（物化本身也幂等，但这里先从源上避免无谓的整章复制）。
-            // 只升不降沿批次 64 口径：章节进度倒退时不回收已物化的实例行（回收会凭空产生"负回合"）。
+            // 只升不降沿（契约 §64）口径：章节进度倒退时不回收已物化的实例行（回收会凭空产生"负回合"）。
             materializeOpenedChapters(campaign.getCampaignId(), current, chapterNo);
         }
     }
 
     /**
-     * 批次 71（契约 §70.8）：把 `fromChapterNo+1 .. toChapterNo` 这几章的地图格增减益各物化一次。
+     * （契约 §70.8）：把 `fromChapterNo+1 .. toChapterNo` 这几章的地图格增减益各物化一次。
      *
      * **两条抬升路径共用这一个私有方法**（契约 §70.8 明写）：
      * 结束场次写进度章节（{@link #finishSession}）与主持人推进章节（{@link #advanceCurrentChapter}）。
@@ -938,11 +938,11 @@ public class CampaignService {
      * 但**历史数据不回收**：「我的历史对局」`/joined/history` 走
      * {@link #listMyHistory} 的"有没有成员行"口径，退团者照样看得到他打过的那几场与自己的出勤。
      *
-     * ⚠️ 批次 10 起**放宽为包内可见**（不加 `public`）：角色卡服务
+     * ⚠️ （契约 §18）起**放宽为包内可见**（不加 `public`）：角色卡服务
      * （{@code CampaignCharacterService}）的 5 个端点**也用它**做 R1 判定——
      * §18.3 R1 明写"判定必须复用，不得写第二份实现"，两份实现迟早漂移。
      *
-     * ⚠️ **批次 71（契约 §70.7）起改回 `public`**：战役增减益模块（`campaignbuff` 包）的列表端点
+     * ⚠️ **（契约 §70.7）起改回 `public`**：战役增减益模块（`campaignbuff` 包）的列表端点
      * 也要判"能不能看这个战役"，同样只能复用这一份实现。放宽可见性而不是在那边再写一份
      * `shop_id / 在团成员` 的判定——那正是上面这条纪律要禁止的事。
      */
@@ -959,7 +959,7 @@ public class CampaignService {
     /**
      * 是不是这个战役的**在团**成员——"能看什么"的统一判据。
      *
-     * ⚠️ 批次 10 起**放宽为包内可见**：角色卡服务用它判"玩家能不能把玩家卡放进这个战役"
+     * ⚠️ （契约 §18）起**放宽为包内可见**：角色卡服务用它判"玩家能不能把玩家卡放进这个战役"
      * （§18.3 R3 / 校验 18），同样是"只此一份实现"。
      */
     boolean isActiveMember(String campaignId, String userId) {
@@ -1024,7 +1024,7 @@ public class CampaignService {
                     activeMembers.getOrDefault(campaign.getCampaignId(), 0L),
                     sessions.size(), nextSessionAt(sessions),
                     campaign.getCreatedAt(), campaign.getUpdatedAt(),
-                    // 批次 64（契约 ②.5）：管理页的「推进章节」弹窗要真值，不能按"最新场次进度"自己推
+                    // 契约 §64（契约 ②.5）：管理页的「推进章节」弹窗要真值，不能按"最新场次进度"自己推
                     campaign.getCurrentChapterNo()));
         }
         return views;

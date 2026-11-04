@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 39 / D28：**AI 托管与人工审核**的端到端判据（契约 {@code docs/接口契约.md} §46）。
+ * ：**AI 托管与人工审核**的端到端判据（契约 {@code docs/接口契约.md} §46）。
  *
  * 用 JDK 自带 {@code com.sun.net.httpserver.HttpServer} 起一个**假 AI 中心**（不引依赖、端口 0），
  * 按 {@code docs/AI中心协议.md} 回固定回执；这样"项目侧"的整条链（组装快照 → 出站调用 →
@@ -424,7 +424,7 @@ class AiFlowTest extends AbstractApiTest {
                 .as("非归属方 / 非成员不可见").isEqualTo(CAMPAIGN_NOT_FOUND);
     }
 
-    // ============================================================ 6. 批次 40（契约 §47.7）：Java 层守卫
+    // ============================================================ 6. （契约 §47.7）：Java 层守卫
 
     /**
      * §47.7 第 1 行：**战斗闸门**。待审决策存在时，人类发起的战斗行动与位置离场都必须 `409 / 40942`。
@@ -657,7 +657,7 @@ class AiFlowTest extends AbstractApiTest {
         data(put("/api/campaigns/" + campaignId + "/ai/config", body, shopToken));
     }
 
-    // ---------- 批次 40：建战斗 / 位置闸门用例需要真实归属链（剧本 → 章节 → 书架 → 战役 → 地图）----------
+    // ---------- ：建战斗 / 位置闸门用例需要真实归属链（剧本 → 章节 → 书架 → 战役 → 地图）----------
 
     private record AiWorld(String campaignId, String mapId) {
     }

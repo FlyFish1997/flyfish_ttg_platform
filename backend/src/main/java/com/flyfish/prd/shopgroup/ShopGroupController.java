@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 店家分组接口（批次 22，契约 §29.3）。**7 个新端点**（接口数 109 → 116）：
+ * 店家分组接口（契约 §29.3）。**7 个新端点**（接口数 109 → 116）：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

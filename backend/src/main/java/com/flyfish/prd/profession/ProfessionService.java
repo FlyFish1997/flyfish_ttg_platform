@@ -17,13 +17,13 @@ import java.util.List;
  * 刻意各写一份而不抽公共基类：两张表将来会分叉（职业要挂等级经验曲线，§27.8），
  * 现在抽出来的「共性」很快会变成要加开关的抽象。
  *
- * 字段约束（§27.3 + 批次 29 的 §36.3）：`professionName` 必填（空白串 → `40000`）、≤ 200；
+ * 字段约束（§27.3 + 契约 §36 的 §36.3）：`professionName` 必填（空白串 → `40000`）、≤ 200；
  * `professionDesc` 可选、≤ 2000；`skillSlotLimit` 可选、0~99（缺省 3，越界 → `40000`）；
  * 状态只走 `enable` / `disable`。
  *
- * # 批次 44：职业等级经验曲线（契约 §50）
+ * #：职业等级经验曲线（契约 §50）
  *
- * 本类从批次 44 起**同时维护**职业的等级经验曲线（`T_PROFESSION_LEVEL_EXP`，接口挂在
+ * 本类从契约 §50 起**同时维护**职业的等级经验曲线（`T_PROFESSION_LEVEL_EXP`，接口挂在
  * `/api/professions/{professionId}/level-exp`）。曲线操作并入本类、不另开一个服务，理由有两条：
  * 1. 曲线的每一次写都要先过「职业存在」这道前置（不存在 → `40418`），与职业维护共用同一个
  *    {@link #requireProfession}，拆开只会让同一道校验出现两个入口；
@@ -83,7 +83,7 @@ public class ProfessionService {
         return ProfessionDtos.ProfessionView.of(requireProfession(professionId));
     }
 
-    // ---------- 读：职业等级经验曲线（批次 44，契约 §50.2） ----------
+    // ---------- 读：职业等级经验曲线（契约 §50.2） ----------
 
     /**
      * 某职业的曲线行，**按 `professionLevel` 升序**（契约 §50.2 第一行）。
@@ -115,7 +115,7 @@ public class ProfessionService {
         ProfessionEntity profession = ProfessionEntity.create(UserService.newId(), now);
         profession.setProfessionName(valid.professionName());
         profession.setProfessionDesc(valid.professionDesc());
-        // 批次 29：装配上限落库（缺省 3）；0 是合法值（不能装配技能），不是"没填"
+        // 契约 §36：装配上限落库（缺省 3）；0 是合法值（不能装配技能），不是"没填"
         profession.setSkillSlotLimit(valid.skillSlotLimit());
         profession.setStatus(ProfessionStatuses.ENABLED);
         professionRepository.save(profession);
@@ -160,7 +160,7 @@ public class ProfessionService {
         return ProfessionDtos.ProfessionView.of(profession);
     }
 
-    // ---------- 写：职业等级经验曲线（批次 44，契约 §50.2 / §50.3） ----------
+    // ---------- 写：职业等级经验曲线（契约 §50.2 / §50.3） ----------
 
     /**
      * 新增一行曲线（管理员）。新行**一律启用**起步，`levelExpId` 由服务端生成（§50.2 第 2 行）。
@@ -251,7 +251,7 @@ public class ProfessionService {
     }
 
     /**
-     * 演示数据用（批次 44，契约 §50.5）：按职业名取 id，不存在 → `null`。
+     * 演示数据用（契约 §50.5）：按职业名取 id，不存在 → `null`。
      *
      * 重名时取创建最早的一条（名称唯一性未定口径，见
      * {@link ProfessionRepository#findFirstByProfessionNameOrderByCreatedAtAscProfessionIdAsc}）；
@@ -269,7 +269,7 @@ public class ProfessionService {
     }
 
     /**
-     * 演示数据用（批次 44，契约 §50.5「按职业 + 等级幂等」）：某职业的某个等级是否已有曲线行。
+     * 演示数据用（契约 §50.5「按职业 + 等级幂等」）：某职业的某个等级是否已有曲线行。
      *
      * **停用行也算已有**——种子不覆盖管理员改过的值，也不把停用的行重新插一遍。
      */

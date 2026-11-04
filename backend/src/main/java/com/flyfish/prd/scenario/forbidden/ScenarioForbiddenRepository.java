@@ -8,7 +8,7 @@ import org.springframework.data.repository.query.Param;
 import java.util.List;
 
 /**
- * 剧本禁用清单仓储（批次 70，契约 §69）。
+ * 剧本禁用清单仓储（契约 §69）。
  *
  * 只有两个用途，各自一个方法——这张表上没有别的读法：
  *
@@ -19,7 +19,7 @@ import java.util.List;
  * ## 为什么删除写成批量 DML 而不是派生 `deleteByScenarioId`
  *
  * 派生删除是「先查出来再逐行 `remove`」，而 Hibernate 的动作队列**先执行 insert 再执行 delete**——
- * 同一个 `(scenario_id, forbidden_type, target_id)` 在整体替换里会「先插新行、后删旧行」，
+ * 同一个 `(scenario_id,forbidden_type,target_id)` 在整体替换里会「先插新行、后删旧行」，
  * 撞 `uq_t_scenario_forbidden` 变成 500。批量 `delete` 是直接下发的 DML（配 `flushAutomatically`
  * 先把事务里未落库的改动刷出去），它在语句执行时就生效，顺序问题从根上不存在。
  *

@@ -9,7 +9,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 27（D43-①，契约 §34.2 第 1 行 / §34.3）：**剧本发布前置**。
+ * （D43-①，契约 §34.2 第 1 行 / §34.3）：**剧本发布前置**。
  *
  * 口径：`POST /api/scenarios/{id}/publish` 与 `POST /api/scenarios/{id}/unarchive`（恢复为已发布）时，
  * 该剧本下**所有章节**必须 `CHAPTER_STATUS = PUBLISHED`，否则 **`40930`**（HTTP 409）；

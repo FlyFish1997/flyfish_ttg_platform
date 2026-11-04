@@ -1,7 +1,7 @@
 package com.flyfish.prd.scenario.forbidden;
 
 /**
- * 禁用清单的类型码值，对应字典 {@code FORBIDDEN_TYPE}（批次 70 / 契约 §69.2 / 业务规则 §27）。
+ * 禁用清单的类型码值，对应字典 {@code FORBIDDEN_TYPE}（契约 §69.2 / 业务规则 §27）。
  *
  * 与 {@code ItemTypes} / {@code CharacterKinds} 同理：真源在
  * {@code tools/schema/seeds/dict.json}，这里只是代码引用它时的名字。

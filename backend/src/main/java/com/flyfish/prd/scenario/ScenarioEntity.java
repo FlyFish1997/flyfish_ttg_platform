@@ -27,7 +27,7 @@ public class ScenarioEntity {
     private String scenarioSummary;
 
     /**
-     * 挂载的世界观（批次 35 / D31，契约 §42.2 / §42.4.2）：可空；存 `T_WORLDVIEW.worldview_id`。
+     * 挂载的世界观（D31，契约 §42.2 / §42.4.2）：可空；存 `T_WORLDVIEW.worldview_id`。
      *
      * **首次发布后锁死**：一旦存在世界观快照，换挂 / 解挂一律 `40940`，回退草稿也不解冻。
      */
@@ -39,7 +39,7 @@ public class ScenarioEntity {
     private String creatorId;
 
     /**
-     * 封面图片地址（批次 63，契约 §2.1）：**可空**，存的是**用户填了什么**，不是生效值。
+     * 封面图片地址（契约 §2.1）：**可空**，存的是**用户填了什么**，不是生效值。
      *
      * 为空 = 用默认封面。补默认图地址是**读侧**的事（{@code DefaultAssets.scenarioCoverUrl}），
      * 不写进这一列——否则以后换默认封面，历史剧本不会跟着变（契约 §4.3 同一条道理）。

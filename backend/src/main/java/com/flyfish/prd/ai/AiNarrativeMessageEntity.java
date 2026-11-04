@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * AI 叙事消息。对应 {@code T_AI_NARRATIVE_MESSAGE}（批次 39 / D28，契约 §46.5）——
+ * AI 叙事消息。对应 {@code T_AI_NARRATIVE_MESSAGE}（D28，契约 §46.5）——
  * 已批准并执行的台词 / 叙述；玩家只读 {@code VISIBLE}，店家回滚后置 {@code ROLLED_BACK}（行保留）。
  */
 @Entity

@@ -15,7 +15,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 34（D56）端到端测试：**跨战斗角色状态 + 战斗外指名目标**（契约 `docs/接口契约.md` §41；
+ * （D56）端到端测试：**跨战斗角色状态 + 战斗外指名目标**（契约 `docs/接口契约.md` §41；
  * 规则正本 `docs/业务规则契约.md` §17；应用层校验第 60 条）。
  *
  * # 每个用例保护哪一条契约
@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 失败整笔回滚 | §41.4 第 1 条：持续回合 0 / 无效果行 → `40938`；点数已扣也要回滚、不写状态 |
  * | 有效属性并入状态 | §41.4 第 2、7 条：`ACTIVE` + `remaining > 0` 才并入；`sourceType = STATE`、`remainingRounds`；不封顶；`EXPIRED` / 0 回合不出现 |
  * | 叠加 | §41.4 第 4 条：同一技能重复施放 → 多行累加（不合并、无层数上限） |
- * | 回合递减 | §41.4 第 3 条（批次 52 / 契约 §57 起）：`rounds/next` 现语义 = 推进**战役回合**，同战役全部角色卡（不区分战斗 / 非战斗、含场外角色）的状态 `−1`，到 0 → `EXPIRED`、行保留；没有战役回合推进时不递减 |
+ * | 回合递减 | §41.4 第 3 条（契约 §57 起）：`rounds/next` 现语义 = 推进**战役回合**，同战役全部角色卡（不区分战斗 / 非战斗、含场外角色）的状态 `−1`，到 0 → `EXPIRED`、行保留；没有战役回合推进时不递减 |
  * | 战斗内叠加 | §41.4 第 5 条：战斗内 `SKILL_CAST` 仍写 `T_BATTLE_BUFF`，不写角色状态；战斗有效属性 = 常驻（含状态）+ 本场增益 |
  * | 战役内施放 | §41.3：消耗从施放者扣、状态写目标；视图归属（`SkillCastView.characterId` = 施放者、`states[].characterId` = 目标）；写日志 |
  * | 战役内使用物品 | §41.3：消耗从施放者扣、对目标治疗（封顶）、`health > 0` 恢复该战役可战斗；`ItemUseView.characterId` = 目标；写日志；不产生状态 |
@@ -219,7 +219,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
     // ==================== 回合递减 ====================
 
     /**
-     * 批次 53（契约 §58）：`rounds/next` 推进的是**战役回合**——同战役**全部在用角色卡**的
+     * （契约 §58）：`rounds/next` 推进的是**战役回合**——同战役**全部在用角色卡**的
      * ACTIVE 状态 −1（含已退出战斗的卡）；到 0 → `EXPIRED`（行保留）；战斗外不递减。
      */
     @Test
@@ -249,7 +249,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
         assertThat(stateStatus(targetState)).as("1 → 0 即失效").isEqualTo(EXPIRED);
         assertThat(stateRemaining(targetState)).isZero();
         assertThat(stateRemaining(lateState)).as("已退出者回合照常流逝").isEqualTo(1);
-        // 批次 53（契约 §58）：回合是**战役层**的——同战役所有角色状态一起递减，场外角色也 −1
+        // （契约 §58）：回合是**战役层**的——同战役所有角色状态一起递减，场外角色也 −1
         assertThat(stateRemaining(outsiderState)).as("战役回合递减覆盖同战役全部角色状态").isEqualTo(1);
 
         // 行都保留（约定 2），目标的失效状态从有效属性里消失
@@ -264,7 +264,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
         assertThat(stateRemaining(outsiderState)).as("同战役场外角色的状态两轮后归零").isZero();
     }
 
-    /** 角色参与两场战斗时，每场 `rounds/next` 都推进战役回合并各递减一次（批次 52 / 契约 §57 起回合在战役层，不区分战斗 / 非战斗）。 */
+    /** 角色参与两场战斗时，每场 `rounds/next` 都推进战役回合并各递减一次（契约 §57 起回合在战役层，不区分战斗 / 非战斗）。 */
     @Test
     void eachBattleRoundDecrementsStateIndependently() {
         World world = newWorld();
@@ -776,7 +776,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
     private record World(String token, String campaignId, String scenarioId, String mapId) {
     }
 
-    /** 一场最小战斗：两名 NPC 参战者 + 一个「行动者已装配」的战斗技能（批次 8 的 SKILL_DAMAGE 用）。 */
+    /** 一场最小战斗：两名 NPC 参战者 + 一个「行动者已装配」的战斗技能（的 SKILL_DAMAGE 用）。 */
     private record Duel(String battleId, String actorCc, String targetCc,
                         String actorCharacter, String targetCharacter, String skillId) {
     }

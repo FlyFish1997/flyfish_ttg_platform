@@ -20,23 +20,23 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 施放技能（批次 32 / D53，契约 §39.5；批次 34 / D56 起战斗外施放**生成角色状态**，契约 §41）。
+ * 施放技能（D53，契约 §39.5；D56 起战斗外施放**生成角色状态**，契约 §41）。
  *
  * 三条入口共用 {@link #prepareCast}（前置 + 扣点）：
  *
  * 1. **战斗外（角色卡范围）**（{@link #cast}，`POST /api/characters/{characterId}/skills/{characterSkillId}/cast`）：
  *    扣点后为**该角色**生成 `T_CHARACTER_STATE`（目标恒为自己），写 `SKILL_CAST` 操作日志；返回带 `states` 的视图。
- * 2. **战斗外（战役内指名目标）**（{@link #castInCampaign}，批次 34 新增）：
+ * 2. **战斗外（战役内指名目标）**（{@link #castInCampaign}，契约 §41 新增）：
  *    消耗从**施放者卡**扣、状态写在**目标卡**上；归属 / 权限判定见 {@link CharacterUseAccess#requireCampaignUse}。
  * 3. **战斗内**（`BattleService` 的 `SKILL_CAST` 行动）：调用 {@link #prepareCast} 后，
  *    再要求 `buff_duration_rounds ≥ 1` 且有可施放效果行（否则 `40938`），
  *    用 {@link #requireBattleEffects} 拿到效果行、由 `BattleService` 生成 `T_BATTLE_BUFF` 并写行动记录；
  *    **战斗内不写 `T_CHARACTER_STATE`**（§41.4 第 5 条）。
  *
- * # 校验顺序（§39.5 第 1–2 条 + 批次 33 的「被动不得施放」，顺序本身就是判据）
+ * # 校验顺序（§39.5 第 1–2 条 + 契约 §40 的「被动不得施放」，顺序本身就是判据）
  *
  * 1. 技能定义存在（`40423`）且 `status = ENABLED`（否则 `40423`）；
- * 2. **被动技能不得施放**（批次 33 / §40.4 第 7 条）：定义 `skill_type = PASSIVE` → `40938`；
+ * 2. **被动技能不得施放**（§40.4 第 7 条）：定义 `skill_type = PASSIVE` → `40938`；
  * 3. 角色已拥有该技能且 `T_CHARACTER_SKILL.status = EQUIPPED`（否则 `40000`「技能未装配」）；
  * 4. 按定义扣点：`cost_amount = 0` / 类型为空 → 不扣；`PROFESSION` → `profession_point`、
  *    `MIND` → `mind_point`；不足 → `40937`；扣到 0 为止，**不得为负**；
@@ -54,7 +54,7 @@ public class SkillCastService {
     private static final String POINT_MIND = "MIND";
 
     /**
-     * 字典 {@code SKILL_TYPE} 的「被动」（批次 33 / §40.4 第 7 条）：
+     * 字典 {@code SKILL_TYPE} 的「被动」（§40.4 第 7 条）：
      * **被动技能装配即生效，不得施放**——放进来就 `40938`（`SKILL_NOT_CASTABLE`）。
      */
     private static final String SKILL_TYPE_PASSIVE = "PASSIVE";
@@ -124,7 +124,7 @@ public class SkillCastService {
     }
 
     /**
-     * **战役内**施放技能（批次 34 / §41.3 第 3 行）：给**本战役任意在用的角色卡**挂角色状态。
+     * **战役内**施放技能（§41.3 第 3 行）：给**本战役任意在用的角色卡**挂角色状态。
      *
      * 归属 / 权限判定见 {@link CharacterUseAccess#requireCampaignUse}（`40000` / `40411` / `40414` / `40302`）；
      * 路径里的 `characterSkillId` 不属于施放者 → `40000`（§41.4 第 8 条，与「技能未装配」同类）；
@@ -173,7 +173,7 @@ public class SkillCastService {
         if (skill == null || !SkillStatuses.ENABLED.equals(skill.status())) {
             throw new BizException(ErrorCode.SKILL_NOT_FOUND, "技能定义不存在或已停用");   // 40423
         }
-        // 批次 33 / §40.4 第 7 条：被动技能**不得施放**（装配即生效）→ 40938。
+        // 契约 §40.4 第 7 条：被动技能**不得施放**（装配即生效）→ 40938。
         // 只按字典 SKILL_TYPE 判定，不按技能名 / 效果行内容猜（§40.7 效力边界 ⑥）；
         // 放在「定义存在且启用」之后、「已装配」之前：这是定义自身的属性，与角色装配状态无关。
         if (SKILL_TYPE_PASSIVE.equals(skill.skillType())) {
@@ -228,7 +228,7 @@ public class SkillCastService {
     }
 
     /**
-     * 生成角色状态的前置（批次 34 / §41.4 第 1 条）：`buff_duration_rounds ≥ 1` 且**有效果行**，
+     * 生成角色状态的前置（§41.4 第 1 条）：`buff_duration_rounds ≥ 1` 且**有效果行**，
      * 否则 `40938`。与战斗内 {@link #requireBattleEffects} 是同一组判据，只是错误信息按「状态」措辞。
      *
      * 点数此时**已经扣减**（`prepareCast` 先执行）；抛异常时整笔事务回滚，点数不会白扣。
@@ -275,7 +275,7 @@ public class SkillCastService {
     }
 
     /**
-     * 施放审计（§41.4 第 8 条）：角色卡范围的施放沿用批次 32 的 detail 五字段；
+     * 施放审计（§41.4 第 8 条）：角色卡范围的施放沿用（契约 §39）的 detail 五字段；
      * 战役内施放额外带 `campaignId` / 双方 `campaignCharacterId`，`target` 都是**目标角色卡**。
      */
     private void recordCastLog(String operatorId, String targetCharacterId, CastInfo info,
@@ -362,7 +362,7 @@ public class SkillCastService {
         return value == null || value.isBlank() ? null : value;
     }
 
-    /** 技能定义里施放要用的七列（批次 33 加 `skill_type`：被动技能不得施放）。 */
+    /** 技能定义里施放要用的七列（契约 §40 加 `skill_type`：被动技能不得施放）。 */
     private record SkillRow(String skillId, String skillName, String skillType, String status,
                             String costPointType, Integer costAmount, Integer buffDurationRounds) {
     }

@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 职业定义接口（契约 §27.2，批次 20）。6 个端点，与 {@code RaceController} 一一对应：
+ * 职业定义接口（契约 §27.2）。6 个端点，与 {@code RaceController} 一一对应：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
@@ -26,7 +26,7 @@ import java.util.List;
  * | PUT | `/api/professions/{professionId}` | **管理员** |
  * | POST | `/api/professions/{professionId}/enable` `/disable` | **管理员** |
  *
- * 批次 44（契约 §50.2）在本控制器上再挂 **5 个职业等级经验曲线端点**（接口数 208 → 213）：
+ * （契约 §50.2）在本控制器上再挂 **5 个职业等级经验曲线端点**（接口数 208 → 213）：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
@@ -92,7 +92,7 @@ public class ProfessionController {
         return ApiResponse.ok(professionService.disable(professionId));
     }
 
-    // ---------- 职业等级经验曲线（批次 44，契约 §50.2） ----------
+    // ---------- 职业等级经验曲线（契约 §50.2） ----------
 
     /** 曲线列表：按 `professionLevel` 升序；默认只出启用项，`DISABLED` 是管理员专属（`40300`）。 */
     @GetMapping("/{professionId}/level-exp")

@@ -8,13 +8,13 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * NPC 复制授权。对应 {@code T_CHARACTER_SHARE}（批次 36 / D61，契约 §43.2）——
+ * NPC 复制授权。对应 {@code T_CHARACTER_SHARE}（D61，契约 §43.2）——
  * 卡主**一次性**授权同组店家复制自己的 NPC；复制成功即置「已使用」，可再次授权。
  *
  * 与剧本分享 / 建筑复制授权同一套范式，多出的两处是「一次性」带来的：
  * - {@link #usedAt}：复制成功那一刻；未使用为空；
  * - `USED` 之后卡主**再次授权**（upsert 复用同一行）会把它置回 `ACTIVE` 并**清空** `used_at`
- *   （唯一约束 `(character_id, to_user_id)` 决定同一「卡 + 店家」只有一行，不保留历史）。
+ *   （唯一约束 `(character_id,to_user_id)` 决定同一「卡 + 店家」只有一行，不保留历史）。
  *
  * **有效授权的判定在读取时做**：`status = ACTIVE` 且 `from_user_id` = NPC **当前**卡主
  * ——所以卡片转让之后旧授权自动失效（与剧本分享 / 建筑授权同一条做法）。

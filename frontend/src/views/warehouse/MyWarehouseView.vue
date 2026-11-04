@@ -9,7 +9,7 @@ import SellDialog from '../../components/trade/SellDialog.vue'
 import type { TradeView, WarehouseItemView, WarehouseView } from '../../api/types'
 
 /**
- * 我的仓库（`docs/接口契约.md` **§31.4 / §31.5 / §31.8**，批次 24 · D34）。
+ * 我的仓库（`docs/接口契约.md` **§31.4 / §31.5 / §31.8**）。
  *
  * 口径（照后端，前端只显示 + 做「点不出必然失败的操作」这一层）：
  * 1. **每玩家一个仓库，多张卡共享**；容量默认 100，店家 / 管理员可调 0~999（不得低于已占）；
@@ -18,7 +18,7 @@ import type { TradeView, WarehouseItemView, WarehouseView } from '../../api/type
  * 3. 物品只能「**取出到卡**」：仓库行扣数量 + 角色卡加行（扣源 + 加目标）；取到卡上后仍是散放，
  *    装备要去玩家卡物品面板操作；
  * 4. 玩家卡的「加物品」入口**本批起被后端拒绝**（`40000`），所以本页就是玩家获得卡上物品的正路；
- * 5. **出售**（批次 25 · §32.8 / D41）：每行「出售」→ 弹窗显示回收价（= `floor(本组最低价 × 50%)`），
+ * 5. **出售**（§32.8 / D41）：每行「出售」→ 弹窗显示回收价（= `floor(本组最低价 × 50%)`），
  *    调用 `POST /api/trade/sell`——物品从仓库扣减、货币进仓库（货币体积 0、不占容量）；
  *    未定价的物品在本组没有价格，弹窗里直接说明「未定价不能卖」（后端回 `40000`）。
  *
@@ -102,7 +102,7 @@ function onTaken(): void {
   void load()
 }
 
-// ---------- 出售（批次 25 · §32.8：物品 → 货币，只动仓库）----------
+// ---------- 出售（§32.8：物品 → 货币，只动仓库）----------
 
 const sellVisible = ref(false)
 const sellTarget = ref<WarehouseItemView | null>(null)

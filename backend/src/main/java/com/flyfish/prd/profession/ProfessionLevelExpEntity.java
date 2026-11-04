@@ -10,15 +10,15 @@ import java.time.LocalDateTime;
 /**
  * 职业等级经验曲线的一行。对应 {@code T_PROFESSION_LEVEL_EXP}——真源是
  * {@code tools/schema/designs/t-profession-level-exp.json}，这里只映射，不靠 JPA 反改表
- * （{@code ddl-auto: none}）。
+ * （{@code ddl-auto:none}）。
  *
- * **表早在批次 8 就建好并接进升级逻辑**（{@code CharacterProgressService#curveOf} 只读启用行），
- * 但一直没有维护入口与种子行；批次 44（契约 §50）补上管理员维护端点，本实体就是那 5 个端点的
+ * **表早在契约 §16 就建好并接进升级逻辑**（{@code CharacterProgressService#curveOf} 只读启用行），
+ * 但一直没有维护入口与种子行（契约 §50）补上管理员维护端点，本实体就是那 5 个端点的
  * 读写目标。语义按 §50.1 第 4 条：曲线唯一的消费者仍是 {@code CharacterProgressService}——
  * **只读 {@code status = 启用} 的行、按 `profession_level` 升序累加**；停用一行 = 该级门槛消失。
  *
  * 一行 = 一个等级的「升到下一级所需经验」（`required_exp`），不是累计值——累计由读取方算。
- * 同一职业同一等级只有一行：库内唯一索引 {@code uq_t_profession_level_exp (profession_id, profession_level)}
+ * 同一职业同一等级只有一行：库内唯一索引 {@code uq_t_profession_level_exp (profession_id,profession_level)}
  * 是最终防线，应用层前置判重是为了给出 {@code 40947}（契约 §50.3 第 3 行）。
  *
  * `reserve_1/2/3` 刻意不映射：本期没有对外的读写口径（与 {@link ProfessionEntity} 同一条纪律）。

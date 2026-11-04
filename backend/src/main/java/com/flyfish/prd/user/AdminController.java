@@ -27,12 +27,12 @@ import java.util.Objects;
  * 2. **账号管理**（2026-10-11 新增，契约 §12.1）：查看 / 筛选所有店家与玩家、对店家启用 / 禁用。
  *    玩家**只读**；管理员自己不在管理范围内（列表不含管理员、按 id 查也当不存在）。
  *
- * 批次 22（D40，契约 §29.3）在本控制器加两处：
+ * （D40，契约 §29.3）在本控制器加两处：
  * - `GET /api/admin/users` 每行补 `groupId` / `groupName`，并加可选 `groupId` 精确过滤；
  * - `POST /api/admin/users/{userId}/group` 改组（把 SHOP / PLAYER 换到另一个启用组）。
  * 分组定义本身的 CRUD 在 `ShopGroupController`，不在这里（职责不重叠）。
  *
- * 批次 23（D45，契约 §30.3）：`POST /api/admin/shops` 的响应由 `UserProfile` 改为
+ * （D45，契约 §30.3）：`POST /api/admin/shops` 的响应由 `UserProfile` 改为
  * `AdminUserView`——建完店当场就能拿到 `groupId` / `groupName`，与管理员列表同一个视图。
  * **`GET /api/users/me` 的形状不变**：它仍出 `UserProfile`（11 字段）；差的正是
  * `groupId` / `groupName` 这两列（`AdminUserView` 13 字段）。
@@ -50,7 +50,7 @@ public class AdminController {
     }
 
     /**
-     * 建店家账号（Q-48）。批次 23（D45，契约 §30.3）：响应改 {@link UserDtos.AdminUserView}——
+     * 建店家账号（Q-48）。（D45，契约 §30.3）：响应改 {@link UserDtos.AdminUserView}——
      * 与 `GET /api/admin/users` 同视图，带 `groupId` / `groupName`。
      *
      * `groupName` 走 {@link ShopGroupService#namesByIds}（与列表同一取法，不另写一套）；
@@ -70,7 +70,7 @@ public class AdminController {
 
     /**
      * 列出账号。`userType` 缺省 = 店家 + 玩家都返回；`keyword` 模糊匹配登录名与昵称；
-     * `groupId`（批次 22，契约 §29.3）按组**精确**过滤，缺省 = 全部。
+     * `groupId`（契约 §29.3）按组**精确**过滤，缺省 = 全部。
      * **不含管理员**——管理员之间互不管（避免一条误操作把系统锁死）。
      */
     @GetMapping("/users")
@@ -111,7 +111,7 @@ public class AdminController {
     }
 
     /**
-     * 改组（批次 22，契约 §29.3）：把 **SHOP / PLAYER** 改到另一个**启用**分组。
+     * 改组（契约 §29.3）：把 **SHOP / PLAYER** 改到另一个**启用**分组。
      *
      * 错误码：目标是 ADMIN / 不存在 → `40000`；组缺失 / 空白 → `40000`；
      * 组不存在 → `40419`；组停用 → `40902`。判定全在 {@link UserService#assignGroup}。

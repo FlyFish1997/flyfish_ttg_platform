@@ -17,7 +17,7 @@ import java.time.LocalDateTime;
  *
  * ⚠️ 与 {@code DictItemEntity} 同一个取法：**`reserve_1/2/3` 不映射**——本期没有对外的读写口径。
  *
- * 唯一约束 `uq_t_campaign_character (campaign_id, character_id)` 已由批次 6 建好：
+ * 唯一约束 `uq_t_campaign_character (campaign_id,character_id)` 已由契约 §14 建好：
  * 同一张卡在同一个战役里只有一行，"重复登记"就是撞它 → `40920`（§18.3 R5）。
  */
 @Entity
@@ -39,7 +39,7 @@ public class CampaignCharacterEntity {
     private String status;
 
     /**
-     * 取字典 {@code CAMPAIGN_COMBAT_STATUS}（批次 8 加列）：可战斗 / 不可战斗。
+     * 取字典 {@code CAMPAIGN_COMBAT_STATUS}（契约 §16 加列）：可战斗 / 不可战斗。
      *
      * **本类只映射、不解释**：「不可战斗」由战斗结算写
      * （{@code BattleService} 生命值归零时 `update combat_status`），这里只负责读出来给前端看。
@@ -48,7 +48,7 @@ public class CampaignCharacterEntity {
     private String combatStatus;
 
     /**
-     * 战役层行动顺序（批次 52 / 契约 §57.2）：1 最小、先行动；为空 = 先手尚未结算。
+     * 战役层行动顺序（契约 §57.2）：1 最小、先行动；为空 = 先手尚未结算。
      * 与 `T_BATTLE_PARTICIPANT.initiative_order` 同语义，结算先手时同步写入。
      */
     @Column(name = "TURN_ORDER")

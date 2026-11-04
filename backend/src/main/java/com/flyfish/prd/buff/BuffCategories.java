@@ -1,7 +1,7 @@
 package com.flyfish.prd.buff;
 
 /**
- * 增减益类别码值（字典 {@code BUFF_CATEGORY}；批次 71 / D74，契约 §70.1 第 1 条、业务规则 §28 R3）。
+ * 增减益类别码值（字典 {@code BUFF_CATEGORY}；D74，契约 §70.1 第 1 条、业务规则 §28 R3）。
  *
  * **这是展示分类，不参与任何计算**：效果方向由 {@code T_BUFF_EFFECT.effect_value} 的正负表达，
  * 一个 {@code DEBUFF} 也可以带正值效果。别在这里加 {@code isBeneficial()} 之类的推导——

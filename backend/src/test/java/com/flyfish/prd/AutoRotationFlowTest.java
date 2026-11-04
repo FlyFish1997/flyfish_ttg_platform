@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 /**
- * 批次 45 / D71：**自动轮转调度器**的端到端判据（契约 {@code docs/接口契约.md} §51）。
+ * ：**自动轮转调度器**的端到端判据（契约 {@code docs/接口契约.md} §51）。
  *
  * 与 {@code AiFlowTest} 同一套手法：JDK 自带 {@code com.sun.net.httpserver.HttpServer} 起假 AI
  * 中心（不引依赖、端口 0），真实 HTTP 跑「调度器 tick → 内部发起 → 落待审 / 失败暂停 → 主持人恢复」

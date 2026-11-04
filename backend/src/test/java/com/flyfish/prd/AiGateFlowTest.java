@@ -13,7 +13,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 40（契约 {@code docs/接口契约.md} §47.2）：**6 个写端点的待审闸门**。
+ * （契约 {@code docs/接口契约.md} §47.2）：**6 个写端点的待审闸门**。
  *
  * 判据（§47.2）：
  * 1. **窗口期** = 该战役存在 `PENDING_REVIEW` 或 `SUSPENDED` 决策（超时暂停也算未完成，§46.11 第 2 条）；
@@ -228,7 +228,7 @@ class AiGateFlowTest extends AbstractApiTest {
         String shopToken = createShopAndLogin(login(label));
         String scenarioId = newScenario(shopToken, label);
         String chapterId = newChapter(shopToken, scenarioId, label);
-        // 批次 27（契约 §34.2 第 1 行）：剧本发布会要求章节先全部发布；建战役要求剧本已上架。
+        // （契约 §34.2 第 1 行）：剧本发布会要求章节先全部发布；建战役要求剧本已上架。
         assertThat(post("/api/chapters/" + chapterId + "/publish", null, shopToken).getStatusCode())
                 .as("发布章节应当成功").isEqualTo(HttpStatus.OK);
         assertThat(post("/api/scenarios/" + scenarioId + "/publish", null, shopToken).getStatusCode())

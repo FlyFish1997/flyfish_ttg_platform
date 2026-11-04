@@ -4,7 +4,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 增减益定义接口的传输对象（批次 71 / D74，契约 §70.3）。
+ * 增减益定义接口的传输对象（D74，契约 §70.3）。
  *
  * 三个 record 的形状是**契约原文钉死的**，不要为了"复用"去合并或改名：
  *

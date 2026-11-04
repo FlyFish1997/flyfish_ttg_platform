@@ -10,7 +10,7 @@ declare module 'vue-router' {
     /** 店家专属：只有 `SHOP_OR_ADMIN` 能进（§14.1 权限矩阵）。玩家敲 URL 会被挡回玩家首页。 */
     shopOnly?: boolean
     /**
-     * 仅玩家：与 `shopOnly` 互斥（批次 24 · §31.1）。仓库是「**每玩家一个**」，店家 / 管理员
+     * 仅玩家：与 `shopOnly` 互斥（§31.1）。仓库是「**每玩家一个**」，店家 / 管理员
      * 没有自己的仓库（他们看玩家的仓库走管理员 / 战役成员页的弹窗）。玩家敲 URL 才该进。
      */
     playerOnly?: boolean
@@ -89,7 +89,7 @@ const routes: RouteRecordRaw[] = [
         meta: { shopOnly: true }
       },
 
-      // 世界观管理（契约 §42.3 / §42.6，批次 35 · D31）：店家自建、逐个授权同组店家；
+      // 世界观管理（契约 §42.3 / §42.6）：店家自建、逐个授权同组店家；
       // 剧本创建 / 详情页负责挂载与快照展示。玩家敲 URL 被守卫挡回自己首页。
       {
         path: 'worldviews',
@@ -175,7 +175,7 @@ const routes: RouteRecordRaw[] = [
         meta: { shopOnly: true }
       },
       /**
-       * 战役桌面（契约 **§54.10**，批次 49）：`/campaigns/:id` 从「详情」改成**桌面**——
+       * 战役桌面（契约 **§54.10**）：`/campaigns/:id` 从「详情」改成**桌面**——
        * 最新进度章节的地图 + 全部角色 + 回合条 + 行动面板 + 行动记录。
        *
        * 原详情（成员 / 场次 / 出勤 / 结束取消）**原样**迁到 `:campaignId/manage`（下面那条），
@@ -203,7 +203,7 @@ const routes: RouteRecordRaw[] = [
         props: true,
         meta: { shopOnly: true }
       },
-      // AI 待审队列（契约 §46.8，批次 39 · D28）：托管配置 / 决策详情 / 通过 / 打回 / 代打 / 恢复 / 回滚；
+      // AI 待审队列（契约 §46.8）：托管配置 / 决策详情 / 通过 / 打回 / 代打 / 恢复 / 回滚；
       // 异议是玩家动作，本页只显示。**店家 / 管理员专属**（玩家敲 URL 被守卫挡回自己首页）。
       {
         path: 'campaigns/:campaignId/ai-review',
@@ -213,7 +213,7 @@ const routes: RouteRecordRaw[] = [
         meta: { shopOnly: true }
       },
 
-      // 价格表（契约 §32.8，批次 25 · D41）：店家维护自己的价格、管理员可切换 SHOP 账号。
+      // 价格表（契约 §32.8）：店家维护自己的价格、管理员可切换 SHOP 账号。
       // `shopOnly` = SHOP_OR_ADMIN（管理员算店家），玩家敲 URL 被挡回自己首页。
       {
         path: 'shop-prices',
@@ -239,7 +239,7 @@ const routes: RouteRecordRaw[] = [
         component: () => import('../views/campaign/MyCampaignHistoryView.vue')
       },
       /**
-       * **玩家侧的战役桌面**（契约 **§54.10**，批次 49）：同一个 `CampaignWorkbenchView`，
+       * **玩家侧的战役桌面**（契约 **§54.10**）：同一个 `CampaignWorkbenchView`，
        * 由页面按**路由名**切换成玩家模式——右侧行动面板只在自己的角色轮到行动时可用，
        * 管理区（成员 / 场次 / 托管）入口不出现。
        *
@@ -252,7 +252,7 @@ const routes: RouteRecordRaw[] = [
         component: () => import('../views/campaign/CampaignWorkbenchView.vue'),
         props: true
       },
-      // 我的仓库（契约 §31.8，批次 24 · D34）：玩家仓库存放「店家 / 管理员发放」的物品，
+      // 我的仓库（契约 §31.8）：玩家仓库存放「店家 / 管理员发放」的物品，
       // 玩家把物品「取出到卡」。**每玩家一个仓库**，店家 / 管理员没有，所以 `playerOnly`。
       {
         path: 'my-warehouse',
@@ -260,7 +260,7 @@ const routes: RouteRecordRaw[] = [
         component: () => import('../views/warehouse/MyWarehouseView.vue'),
         meta: { playerOnly: true }
       },
-      // 商店（契约 §32.8，批次 25 · D41）：玩家浏览本组可买物品 / 购买；购买**只动仓库**。
+      // 商店（契约 §32.8）：玩家浏览本组可买物品 / 购买；购买**只动仓库**。
       // 店家 / 管理员没有仓库、也不参与买卖，所以 `playerOnly`。
       {
         path: 'shop',
@@ -301,7 +301,7 @@ const routes: RouteRecordRaw[] = [
         meta: { adminOnly: true }
       },
 
-      // 物品定义（契约 §26.2 / §26.5 批次 18；**§53.3 / §53.5 批次 48 下放给店家**）：
+      // 物品定义（契约 §26.2 / §26.5 ；**§53.3 / §53.5 下放给店家**）：
       // 4 个写端点 `SHOP_OR_ADMIN`，但店家只能改 / 启停**自己创建的**物品（`creatorId = 当前用户 userId`，
       // 否则 `40302`）；`creatorId = null` 的历史物品只有管理员能维护。读列表仍是登录即可（默认只返回启用项）。
       // 所以这里是 `shopOnly`（店家 / 管理员可进）；**玩家敲 URL 会被守卫挡回玩家首页**。
@@ -335,7 +335,7 @@ const routes: RouteRecordRaw[] = [
       },
 
       /**
-       * 增减益定义（契约 **§70.3 / §70.5 / §70.10**，批次 71 · D74）。
+       * 增减益定义（契约 **§70.3 / §70.5 / §70.10**）。
        *
        * 权限与物品 / 技能 / 天赋定义**逐行同构**（§70.3 照 §68.3 / §68.4）：读 = 登录即可但按组过滤
        * （范围外与不存在都 `40432`）；写 = `SHOP_OR_ADMIN` 且店家只能改自己创建的（`40302`），
@@ -349,7 +349,7 @@ const routes: RouteRecordRaw[] = [
         meta: { shopOnly: true }
       },
 
-      // 玩家仓库（契约 §53.4 / §53.5，批次 48）：店家侧「本组全部玩家」名单 + 行上「仓库」弹窗
+      // 玩家仓库（契约 §53.4 / §53.5）：店家侧「本组全部玩家」名单 + 行上「仓库」弹窗
       // （复用 `StaffWarehouseDialog`：读摘要 / 调容量 / 发放，组闸在后端：跨组 40925、组停用 40902）。
       // 菜单只在店家出现；玩家敲 URL 被守卫挡回自己首页。**保留**「战役详情 → 成员行 → 仓库」入口。
       {
@@ -359,7 +359,7 @@ const routes: RouteRecordRaw[] = [
         meta: { shopOnly: true }
       },
 
-      // 店家分组（契约 §29.3 / §29.7，批次 22 · D40）：管理员专属 CRUD；
+      // 店家分组（契约 §29.3 / §29.7）：管理员专属 CRUD；
       // 注册页 / 建店家的「组必选」下拉分别走匿名 `/api/shop-groups` 与管理员 `/api/admin/shop-groups`。
       {
         path: 'admin/groups',
@@ -368,8 +368,8 @@ const routes: RouteRecordRaw[] = [
         meta: { adminOnly: true }
       },
 
-      // 基础数据维护（契约 §35.4，批次 28 · D30）：管理员专属；**五个页签** = 字典码值 / 种族 / 职业 /
-      // 职业曲线 / 格类型体力（§50 批次 44、§59 批次 55 各加一个）。
+      // 基础数据维护（契约 §35.4）：管理员专属；**五个页签** = 字典码值 / 种族 / 职业 /
+      // 职业曲线 / 格类型体力（§50 、§59 各加一个）。
       // 天赋 / 技能两个页签已**搬出**成独立页 `/talents`、`/skills`（§68.9），本页不再承载它们。
       {
         path: 'admin/base-data',

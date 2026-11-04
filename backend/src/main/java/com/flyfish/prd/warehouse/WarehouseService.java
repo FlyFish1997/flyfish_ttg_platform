@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 仓库（`T_WAREHOUSE` + `T_WAREHOUSE_ITEM`，批次 24 / D34，契约 §31）。
+ * 仓库（`T_WAREHOUSE` + `T_WAREHOUSE_ITEM`，D34，契约 §31）。
  *
  * 本类是「仓库」这块数据的**唯一服务入口**；`WarehouseTransferService`（取货到卡，另一个成员负责）
  * 复用这里的 {@link #takeOut} / {@link #receive} / {@link #ensureWarehouse}。
@@ -31,7 +31,7 @@ import java.util.Map;
  *    （容量 {@value #DEFAULT_CAPACITY}）；`user_id` 的唯一索引是并发下的最终防线。
  * 2. **没有 `used_volume` 列**：已占体积 = `Σ(T_ITEM.volume × quantity)`，只算 `status = HELD` 的行，
  *    每次实时算（{@link #usedVolume}），不落库。
- * 3. **`T_WAREHOUSE_ITEM` 不建 `(warehouse_id, item_id)` 唯一索引**：不可堆叠物品允许同物品多行；
+ * 3. **`T_WAREHOUSE_ITEM` 不建 `(warehouse_id,item_id)` 唯一索引**：不可堆叠物品允许同物品多行；
  *    可堆叠物品「同一仓库只保留一行」由本类保证，合并逻辑只在 {@link #putInto} 一处。
  *
  * ## 判序（顺序本身是判据）
@@ -279,7 +279,7 @@ public class WarehouseService {
         putInto(warehouse, item, quantity);
     }
 
-    // ---------- 给交易模块（TradeService）的入口（批次 25 / D41） ----------
+    // ---------- 给交易模块（TradeService）的入口（D41） ----------
 
     /**
      * 仓库内某物品的 **HELD 数量合计**（§32.5：货币也是物品，持有量一律按仓库行数量合计，没有余额表）。

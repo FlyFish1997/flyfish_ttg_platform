@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * NPC 复制（批次 36 / D61，契约 §43）。
+ * NPC 复制（D61，契约 §43）。
  *
  * 两组口径落在这里：
  *

@@ -10,12 +10,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 种族 / 职业自带能力清单接口（契约 §36.3，批次 29）。4 个端点：
+ * 种族 / 职业自带能力清单接口（契约 §36.3）。4 个端点：
  *
  * | 方法 | 路径 | 谁 | 说明 |
  * |---|---|---|---|
- * | GET | `/api/races/{raceId}/abilities` | 登录 | `{raceId, talents:[TalentView], skills:[SkillView]}`，只含启用行 |
- * | PUT | `/api/races/{raceId}/abilities` | **管理员** | `{talentIds, skillIds}` 整体替换（不删行） |
+ * | GET | `/api/races/{raceId}/abilities` | 登录 | `{raceId,talents:[TalentView],skills:[SkillView]}`，只含启用行 |
+ * | PUT | `/api/races/{raceId}/abilities` | **管理员** | `{talentIds,skillIds}` 整体替换（不删行） |
  * | GET | `/api/professions/{professionId}/abilities` | 登录 | 同种族，`professionId` 换掉 `raceId` |
  * | PUT | `/api/professions/{professionId}/abilities` | **管理员** | 同上 |
  *

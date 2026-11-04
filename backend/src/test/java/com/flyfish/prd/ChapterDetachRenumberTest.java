@@ -12,10 +12,10 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 23（D37，契约 §30.3）——**摘章节的两条新规则**：
+ * （D37，契约 §30.3）——**摘章节的两条新规则**：
  *
  * 1. 所属剧本状态为「已发布」或「已归档」→ `40902`（Q-57 的答案；只看**剧本**状态，
- *    不看章节自身状态）。「已归档」是批次 24 收尾（2026-10-19 用户拍板）补上的；
+ *    不看章节自身状态）。「已归档」是收尾（2026-10-19 用户拍板）补上的；
  * 2. 草稿剧本摘掉一章后，同剧本其余章节按原序号升序**重排为连续 1..n**
  *    （只改 `chapter_no`；章节 id / 内容 / 归属不动；不留单独记录，靠 `updated_at`）。
  *
@@ -23,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 这里不做"有没有抛异常"这种弱断言：直接断言**序号集合恰为 {1..n}**。如果实现跳过重排，
  * 集合会是 `{1,3,4}`；如果撞了唯一索引，请求本身就是 40901，用例同样会红。
  *
- * 已发布 / 已归档的拦截只判**剧本**状态、不看章节状态。批次 27 起「剧本发布前置 = 章节全部已发布」
+ * 已发布 / 已归档的拦截只判**剧本**状态、不看章节状态。此前「剧本发布前置 = 章节全部已发布」
  * （契约 §34.2 第 1 行），所以这里先逐章发布再发布剧本；要构造「已发布剧本 + 草稿章节」只能
  * **发布后再新增**一章草稿（效力边界①：发布后新增的草稿章节不拦发布动作），
  * 用它来证明摘除判定与章节自身状态无关。
@@ -42,7 +42,7 @@ class ChapterDetachRenumberTest extends AbstractApiTest {
         String first = createChapter(owner, scenarioId, 1, "第一章", "正文1");
         String second = createChapter(owner, scenarioId, 2, "第二章", "正文2");
 
-        // 批次 27（契约 §34.2 第 1 行）：剧本发布前置要求章节全部已发布，先逐章发布再发布剧本
+        // （契约 §34.2 第 1 行）：剧本发布前置要求章节全部已发布，先逐章发布再发布剧本
         post("/api/chapters/" + first + "/publish", null, owner);
         post("/api/chapters/" + second + "/publish", null, owner);
         assertThat(post("/api/scenarios/" + scenarioId + "/publish", null, owner).getStatusCode())
@@ -68,7 +68,7 @@ class ChapterDetachRenumberTest extends AbstractApiTest {
         String owner = createShopAndLogin("it_dr_unpub_" + suffix);
         String scenarioId = createScenario(owner, "撤回后可摘_" + suffix);
         String chapterId = createChapter(owner, scenarioId, 1, "第一章", "正文1");
-        // 批次 27（契约 §34.2 第 1 行）：先发布章节，再发布剧本
+        // （契约 §34.2 第 1 行）：先发布章节，再发布剧本
         post("/api/chapters/" + chapterId + "/publish", null, owner);
         post("/api/scenarios/" + scenarioId + "/publish", null, owner);
 
@@ -82,10 +82,10 @@ class ChapterDetachRenumberTest extends AbstractApiTest {
     }
 
     /**
-     * 批次 24 收尾（2026-10-19 用户拍板）：**已归档（ARCHIVED）的剧本也禁止摘章节**。
+     * 收尾（2026-10-19 用户拍板）：**已归档（ARCHIVED）的剧本也禁止摘章节**。
      *
      * 路径是 `草稿 → 发布 → 归档 → 摘`，三处都要否证：
-     * 1. 归档态摘章必须 409/40902（批次 23 的实现只拦 PUBLISHED，这里会放行 → 用例会红）；
+     * 1. 归档态摘章必须 409/40902（的实现只拦 PUBLISHED，这里会放行 → 用例会红）；
      * 2. 被拒后章节仍挂在剧本上（`scenario_id` 非空、序号不变、章节列表仍含它）——
      *    只断言状态码不看落库，抓不到"先摘一半再回滚失败"这类实现；
      * 3. 归档只是内容管理侧状态，「已发布」侧不许回归：`unarchive` 回发布后摘章**仍然** 40902；
@@ -99,7 +99,7 @@ class ChapterDetachRenumberTest extends AbstractApiTest {
         String first = createChapter(owner, scenarioId, 1, "第一章", "正文1");
         String second = createChapter(owner, scenarioId, 2, "第二章", "正文2");
 
-        // 批次 27（契约 §34.2 第 1 行）：剧本发布前置要求章节全部已发布，先逐章发布再发布剧本
+        // （契约 §34.2 第 1 行）：剧本发布前置要求章节全部已发布，先逐章发布再发布剧本
         post("/api/chapters/" + first + "/publish", null, owner);
         post("/api/chapters/" + second + "/publish", null, owner);
         assertThat(post("/api/scenarios/" + scenarioId + "/publish", null, owner).getStatusCode())

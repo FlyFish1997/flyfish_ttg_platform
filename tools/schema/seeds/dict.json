@@ -7,36 +7,96 @@
       "_typeName注意": "字典表本身没有存「类型中文名」的列（当初定的是单表方案），这一行只是给维护者看的说明，不进数据库。",
       "dictType": "USER_TYPE",
       "items": [
-        { "itemCode": "PLAYER", "itemLabel": "玩家", "itemShort": "玩家", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "SHOP", "itemLabel": "店家", "itemShort": "店家", "sortNo": 2, "colorValue": "#E6A23C" },
-        { "itemCode": "ADMIN", "itemLabel": "管理员", "itemShort": "管理", "sortNo": 99, "colorValue": "#F56C6C" }
+        {
+          "itemCode": "PLAYER",
+          "itemLabel": "玩家",
+          "itemShort": "玩家",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "SHOP",
+          "itemLabel": "店家",
+          "itemShort": "店家",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "ADMIN",
+          "itemLabel": "管理员",
+          "itemShort": "管理",
+          "sortNo": 99,
+          "colorValue": "#F56C6C"
+        }
       ]
     },
     {
       "_typeName": "用户状态",
       "dictType": "USER_STATUS",
       "items": [
-        { "itemCode": "ACTIVE", "itemLabel": "正常", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "DISABLED", "itemLabel": "禁用", "sortNo": 2, "colorValue": "#E6A23C" },
-        { "itemCode": "CLOSED", "itemLabel": "注销", "sortNo": 3, "colorValue": "#909399" }
+        {
+          "itemCode": "ACTIVE",
+          "itemLabel": "正常",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "DISABLED",
+          "itemLabel": "禁用",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "CLOSED",
+          "itemLabel": "注销",
+          "sortNo": 3,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
       "_typeName": "性别",
       "dictType": "GENDER",
       "items": [
-        { "itemCode": "M", "itemLabel": "男", "sortNo": 1 },
-        { "itemCode": "F", "itemLabel": "女", "sortNo": 2 },
-        { "itemCode": "U", "itemLabel": "未指定", "sortNo": 3 }
+        {
+          "itemCode": "M",
+          "itemLabel": "男",
+          "sortNo": 1
+        },
+        {
+          "itemCode": "F",
+          "itemLabel": "女",
+          "sortNo": 2
+        },
+        {
+          "itemCode": "U",
+          "itemLabel": "未指定",
+          "sortNo": 3
+        }
       ]
     },
     {
       "_typeName": "剧本状态",
       "dictType": "SCENARIO_STATUS",
       "items": [
-        { "itemCode": "DRAFT", "itemLabel": "草稿", "sortNo": 1, "colorValue": "#909399" },
-        { "itemCode": "PUBLISHED", "itemLabel": "已发布", "sortNo": 2, "colorValue": "#67C23A" },
-        { "itemCode": "ARCHIVED", "itemLabel": "已归档", "sortNo": 3, "colorValue": "#E6A23C" }
+        {
+          "itemCode": "DRAFT",
+          "itemLabel": "草稿",
+          "sortNo": 1,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "PUBLISHED",
+          "itemLabel": "已发布",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "ARCHIVED",
+          "itemLabel": "已归档",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        }
       ]
     },
     {
@@ -44,34 +104,84 @@
       "_typeName注意": "与剧本状态分开：章节可能先于剧本完稿，两者状态机不一定同步。",
       "dictType": "CHAPTER_STATUS",
       "items": [
-        { "itemCode": "DRAFT", "itemLabel": "草稿", "sortNo": 1, "colorValue": "#909399" },
-        { "itemCode": "PUBLISHED", "itemLabel": "已发布", "sortNo": 2, "colorValue": "#67C23A" }
+        {
+          "itemCode": "DRAFT",
+          "itemLabel": "草稿",
+          "sortNo": 1,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "PUBLISHED",
+          "itemLabel": "已发布",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        }
       ]
     },
     {
       "_typeName": "书架状态",
       "dictType": "BOOKSHELF_STATUS",
       "items": [
-        { "itemCode": "ENABLED", "itemLabel": "启用", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "DISABLED", "itemLabel": "停用", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "ENABLED",
+          "itemLabel": "启用",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "DISABLED",
+          "itemLabel": "停用",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
       "_typeName": "书架剧本状态",
       "dictType": "SHELF_SCENARIO_STATUS",
       "items": [
-        { "itemCode": "SHELVED", "itemLabel": "上架", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "UNSHELVED", "itemLabel": "下架", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "SHELVED",
+          "itemLabel": "上架",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "UNSHELVED",
+          "itemLabel": "下架",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
       "_typeName": "战役状态",
       "dictType": "CAMPAIGN_STATUS",
       "items": [
-        { "itemCode": "PREPARING", "itemLabel": "筹备中", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "ONGOING", "itemLabel": "进行中", "sortNo": 2, "colorValue": "#67C23A" },
-        { "itemCode": "COMPLETED", "itemLabel": "已完结", "sortNo": 3, "colorValue": "#909399" },
-        { "itemCode": "CANCELLED", "itemLabel": "已取消", "sortNo": 4, "colorValue": "#F56C6C" }
+        {
+          "itemCode": "PREPARING",
+          "itemLabel": "筹备中",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "ONGOING",
+          "itemLabel": "进行中",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "COMPLETED",
+          "itemLabel": "已完结",
+          "sortNo": 3,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "CANCELLED",
+          "itemLabel": "已取消",
+          "sortNo": 4,
+          "colorValue": "#F56C6C"
+        }
       ]
     },
     {
@@ -79,27 +189,72 @@
       "_typeName注意": "只有两个码值：加入审核由业务层控制，不在表结构里表达（明确口径）。",
       "dictType": "CAMPAIGN_MEMBER_STATUS",
       "items": [
-        { "itemCode": "ACTIVE", "itemLabel": "在团", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "LEFT", "itemLabel": "已退团", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "ACTIVE",
+          "itemLabel": "在团",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "LEFT",
+          "itemLabel": "已退团",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
       "_typeName": "场次状态",
       "dictType": "SESSION_STATUS",
       "items": [
-        { "itemCode": "PLANNED", "itemLabel": "计划中", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "FINISHED", "itemLabel": "已结束", "sortNo": 2, "colorValue": "#67C23A" },
-        { "itemCode": "CANCELLED", "itemLabel": "已取消", "sortNo": 3, "colorValue": "#F56C6C" }
+        {
+          "itemCode": "PLANNED",
+          "itemLabel": "计划中",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "FINISHED",
+          "itemLabel": "已结束",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "CANCELLED",
+          "itemLabel": "已取消",
+          "sortNo": 3,
+          "colorValue": "#F56C6C"
+        }
       ]
     },
     {
       "_typeName": "出勤状态",
       "dictType": "ATTENDANCE_STATUS",
       "items": [
-        { "itemCode": "PRESENT", "itemLabel": "到场", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "LATE", "itemLabel": "迟到", "sortNo": 2, "colorValue": "#E6A23C" },
-        { "itemCode": "ABSENT", "itemLabel": "缺席", "sortNo": 3, "colorValue": "#F56C6C" },
-        { "itemCode": "LEAVE", "itemLabel": "请假", "sortNo": 4, "colorValue": "#909399" }
+        {
+          "itemCode": "PRESENT",
+          "itemLabel": "到场",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "LATE",
+          "itemLabel": "迟到",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "ABSENT",
+          "itemLabel": "缺席",
+          "sortNo": 3,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "LEAVE",
+          "itemLabel": "请假",
+          "sortNo": 4,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -107,8 +262,18 @@
       "_typeName注意": "按「单向授权」设计：分享即刻生效，不需要接收方点同意。要改成待接受流程，在这里加码值即可。",
       "dictType": "SHARE_STATUS",
       "items": [
-        { "itemCode": "ACTIVE", "itemLabel": "有效", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "REVOKED", "itemLabel": "已撤回", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "ACTIVE",
+          "itemLabel": "有效",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "REVOKED",
+          "itemLabel": "已撤回",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -116,8 +281,18 @@
       "_typeName注意": "只有「启用 / 停用」两态：停用 = 不能新挂载到剧本，已挂的剧本与已生成的快照不受影响；不提供物理删除（约定 2）。",
       "dictType": "WORLDVIEW_STATUS",
       "items": [
-        { "itemCode": "ENABLED", "itemLabel": "启用", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "DISABLED", "itemLabel": "停用", "sortNo": 2, "colorValue": "#E6A23C" }
+        {
+          "itemCode": "ENABLED",
+          "itemLabel": "启用",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "DISABLED",
+          "itemLabel": "停用",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        }
       ]
     },
     {
@@ -125,9 +300,24 @@
       "_typeName注意": "一次性授权：有效 = 可复制一次；复制成功即「已使用」（used_at 落库）；撤回 / 放弃 = 已撤回。用掉后可再次授权（复用同一行，回到有效）。",
       "dictType": "CHARACTER_SHARE_STATUS",
       "items": [
-        { "itemCode": "ACTIVE", "itemLabel": "有效", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "USED", "itemLabel": "已使用", "sortNo": 2, "colorValue": "#409EFF" },
-        { "itemCode": "REVOKED", "itemLabel": "已撤回", "sortNo": 3, "colorValue": "#909399" }
+        {
+          "itemCode": "ACTIVE",
+          "itemLabel": "有效",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "USED",
+          "itemLabel": "已使用",
+          "sortNo": 2,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "REVOKED",
+          "itemLabel": "已撤回",
+          "sortNo": 3,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -135,9 +325,24 @@
       "_typeName注意": "只有「草稿 / 启用 / 停用」三个与规则无关的码值。「阵亡」「退役」这类是否存在的状态取决于自研规则，等规则文档定稿后在这里加码值即可——表结构不用动。",
       "dictType": "CHARACTER_STATUS",
       "items": [
-        { "itemCode": "DRAFT", "itemLabel": "草稿", "sortNo": 1, "colorValue": "#909399" },
-        { "itemCode": "ACTIVE", "itemLabel": "启用", "sortNo": 2, "colorValue": "#67C23A" },
-        { "itemCode": "DISABLED", "itemLabel": "停用", "sortNo": 3, "colorValue": "#E6A23C" }
+        {
+          "itemCode": "DRAFT",
+          "itemLabel": "草稿",
+          "sortNo": 1,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "ACTIVE",
+          "itemLabel": "启用",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "DISABLED",
+          "itemLabel": "停用",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        }
       ]
     },
     {
@@ -145,8 +350,18 @@
       "_typeName注意": "玩家角色与 NPC 共用一张角色卡表，靠这个码值区分；user_id 对两者都表示「这张卡归谁」。",
       "dictType": "CHARACTER_KIND",
       "items": [
-        { "itemCode": "PLAYER", "itemLabel": "玩家角色", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "NPC", "itemLabel": "NPC", "sortNo": 2, "colorValue": "#E6A23C" }
+        {
+          "itemCode": "PLAYER",
+          "itemLabel": "玩家角色",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "NPC",
+          "itemLabel": "NPC",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        }
       ]
     },
     {
@@ -154,13 +369,48 @@
       "_typeName注意": "背包也在其中——按明确口径，背包是一种可以装物品的特殊物品；武器与防具同样是物品。",
       "dictType": "ITEM_TYPE",
       "items": [
-        { "itemCode": "WEAPON", "itemLabel": "武器", "sortNo": 1, "colorValue": "#F56C6C" },
-        { "itemCode": "ARMOR", "itemLabel": "防具", "sortNo": 2, "colorValue": "#409EFF" },
-        { "itemCode": "BACKPACK", "itemLabel": "背包", "sortNo": 3, "colorValue": "#E6A23C" },
-        { "itemCode": "CONSUMABLE", "itemLabel": "消耗品", "sortNo": 4, "colorValue": "#67C23A" },
-        { "itemCode": "MATERIAL", "itemLabel": "材料", "sortNo": 5, "colorValue": "#909399" },
-        { "itemCode": "CURRENCY", "itemLabel": "货币", "sortNo": 6, "colorValue": "#B88230" },
-        { "itemCode": "OTHER", "itemLabel": "其他", "sortNo": 99, "colorValue": "#909399" }
+        {
+          "itemCode": "WEAPON",
+          "itemLabel": "武器",
+          "sortNo": 1,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "ARMOR",
+          "itemLabel": "防具",
+          "sortNo": 2,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "BACKPACK",
+          "itemLabel": "背包",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "CONSUMABLE",
+          "itemLabel": "消耗品",
+          "sortNo": 4,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "MATERIAL",
+          "itemLabel": "材料",
+          "sortNo": 5,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "CURRENCY",
+          "itemLabel": "货币",
+          "sortNo": 6,
+          "colorValue": "#B88230"
+        },
+        {
+          "itemCode": "OTHER",
+          "itemLabel": "其他",
+          "sortNo": 99,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -168,9 +418,24 @@
       "_typeName注意": "只给防具用；判断「这顶头盔能不能戴在头部槽」要靠它——数据库不做拦截，属于应用层校验。",
       "dictType": "ARMOR_PART",
       "items": [
-        { "itemCode": "HEAD", "itemLabel": "头部", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "BODY", "itemLabel": "上身", "sortNo": 2, "colorValue": "#67C23A" },
-        { "itemCode": "LEG", "itemLabel": "下身", "sortNo": 3, "colorValue": "#E6A23C" }
+        {
+          "itemCode": "HEAD",
+          "itemLabel": "头部",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "BODY",
+          "itemLabel": "上身",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "LEG",
+          "itemLabel": "下身",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        }
       ]
     },
     {
@@ -178,12 +443,42 @@
       "_typeName注意": "角色卡上的六个位置不是六列，而是本字典的码值。放在背包里「散装」的物品，其 equip_slot 留空——这也是「同一个装备槽最多一件」那条唯一约束不拦散装物品的原因（NULL 不参与唯一比较）。",
       "dictType": "EQUIP_SLOT",
       "items": [
-        { "itemCode": "BACKPACK", "itemLabel": "背包", "sortNo": 1, "colorValue": "#E6A23C" },
-        { "itemCode": "LEFT_HAND", "itemLabel": "左手武器", "sortNo": 2, "colorValue": "#F56C6C" },
-        { "itemCode": "RIGHT_HAND", "itemLabel": "右手武器", "sortNo": 3, "colorValue": "#F56C6C" },
-        { "itemCode": "HEAD", "itemLabel": "头部防具", "sortNo": 4, "colorValue": "#409EFF" },
-        { "itemCode": "BODY", "itemLabel": "上身防具", "sortNo": 5, "colorValue": "#409EFF" },
-        { "itemCode": "LEG", "itemLabel": "下身防具", "sortNo": 6, "colorValue": "#409EFF" }
+        {
+          "itemCode": "BACKPACK",
+          "itemLabel": "背包",
+          "sortNo": 1,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "LEFT_HAND",
+          "itemLabel": "左手武器",
+          "sortNo": 2,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "RIGHT_HAND",
+          "itemLabel": "右手武器",
+          "sortNo": 3,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "HEAD",
+          "itemLabel": "头部防具",
+          "sortNo": 4,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "BODY",
+          "itemLabel": "上身防具",
+          "sortNo": 5,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "LEG",
+          "itemLabel": "下身防具",
+          "sortNo": 6,
+          "colorValue": "#409EFF"
+        }
       ]
     },
     {
@@ -191,8 +486,18 @@
       "_typeName注意": "种族 / 职业 / 物品 / 天赋 / 技能这五张「定义表」共用同一组码值——它们的状态是同一件事（这条定义还能不能用），没必要各造一套同义词。若将来某张表长出真正的生命周期（如草稿 / 上架 / 下架），再为它单独建一个字典。",
       "dictType": "ENABLE_STATUS",
       "items": [
-        { "itemCode": "ENABLED", "itemLabel": "启用", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "DISABLED", "itemLabel": "停用", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "ENABLED",
+          "itemLabel": "启用",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "DISABLED",
+          "itemLabel": "停用",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -200,9 +505,24 @@
       "_typeName注意": "建筑原本与其它「定义表」共用 ENABLE_STATUS，2026-10-11 用户要求「建筑可删除」，它就此长出真正的生命周期（启用 / 停用 / 已删除），于是按 ENABLE_STATUS 注释里写好的办法**单独建一个字典**——不往共用的 ENABLE_STATUS 里塞「已删除」，否则地图格子、种族、职业那些地方的状态下拉会冒出这个码值。「已删除」是**状态**不是物理删除（约定 2）：行留着，只是从店家的列表里隐藏。",
       "dictType": "BUILDING_STATUS",
       "items": [
-        { "itemCode": "ENABLED", "itemLabel": "启用", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "DISABLED", "itemLabel": "停用", "sortNo": 2, "colorValue": "#909399" },
-        { "itemCode": "DELETED", "itemLabel": "已删除", "sortNo": 3, "colorValue": "#F56C6C" }
+        {
+          "itemCode": "ENABLED",
+          "itemLabel": "启用",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "DISABLED",
+          "itemLabel": "停用",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "DELETED",
+          "itemLabel": "已删除",
+          "sortNo": 3,
+          "colorValue": "#F56C6C"
+        }
       ]
     },
     {
@@ -210,8 +530,18 @@
       "_typeName注意": "角色在某张地图上的位置只有两种状态：还在图上 / 已离场。已离场保留行（约定 2），表达「这个角色曾经在这张图上」——将来要做行程履历也是从这里长出去。",
       "dictType": "POSITION_STATUS",
       "items": [
-        { "itemCode": "ON_MAP", "itemLabel": "在图上", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "OFF_MAP", "itemLabel": "已离场", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "ON_MAP",
+          "itemLabel": "在图上",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "OFF_MAP",
+          "itemLabel": "已离场",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -219,8 +549,18 @@
       "_typeName注意": "「装备 / 卸下」由 equip_slot 表达，「还拥有 / 已移除」由这个状态表达——两个维度分开，避免同一件事两个来源。",
       "dictType": "HOLD_STATUS",
       "items": [
-        { "itemCode": "HELD", "itemLabel": "持有中", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "REMOVED", "itemLabel": "已移除", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "HELD",
+          "itemLabel": "持有中",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "REMOVED",
+          "itemLabel": "已移除",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -228,8 +568,18 @@
       "_typeName注意": "刻意没有「已拆下」：天赋不可拆装。要拆装天赋，先回来改这里的码值并重新讨论表结构。",
       "dictType": "TALENT_HOLD_STATUS",
       "items": [
-        { "itemCode": "EFFECTIVE", "itemLabel": "生效", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "INVALID", "itemLabel": "失效", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "EFFECTIVE",
+          "itemLabel": "生效",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "INVALID",
+          "itemLabel": "失效",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -237,8 +587,18 @@
       "_typeName注意": "「已拆下」就是技能可拆装的落点：拆下不删行，改状态。",
       "dictType": "SKILL_HOLD_STATUS",
       "items": [
-        { "itemCode": "EQUIPPED", "itemLabel": "已装配", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "UNEQUIPPED", "itemLabel": "已拆下", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "EQUIPPED",
+          "itemLabel": "已装配",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "UNEQUIPPED",
+          "itemLabel": "已拆下",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -246,8 +606,18 @@
       "_typeName注意": "刻意只有两态：「阵亡」这类是**角色卡自己的状态**（CHARACTER_STATUS），不混进这张关联表——同「装备/卸下」与「还拥有/已移除」分开记是同一条道理。「同时只有一张在用」这条约束数据库表达不了（H2 没有部分唯一索引），写在应用层。",
       "dictType": "CAMPAIGN_CHARACTER_STATUS",
       "items": [
-        { "itemCode": "ACTIVE", "itemLabel": "在用", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "INACTIVE", "itemLabel": "已停用", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "ACTIVE",
+          "itemLabel": "在用",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "INACTIVE",
+          "itemLabel": "已停用",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -255,10 +625,30 @@
       "_typeName注意": "地图自身的属性之一。**这 4 个码值已是正式清单**（Q-61 于 2026-10-16 拍板：先用现有值、保留扩展可能，规则正本见 docs/业务规则契约.md §3.4.1）。**仍未定的是「每个码值具体影响什么数值」**；定稿后在这里增删码值即可，不用迁移表（这正是枚举走字典的理由）。",
       "dictType": "MAP_TYPE",
       "items": [
-        { "itemCode": "INDOOR", "itemLabel": "室内", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "OUTDOOR", "itemLabel": "室外", "sortNo": 2, "colorValue": "#67C23A" },
-        { "itemCode": "UNDERGROUND", "itemLabel": "地下", "sortNo": 3, "colorValue": "#E6A23C" },
-        { "itemCode": "OTHER", "itemLabel": "其他", "sortNo": 99, "colorValue": "#909399" }
+        {
+          "itemCode": "INDOOR",
+          "itemLabel": "室内",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "OUTDOOR",
+          "itemLabel": "室外",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "UNDERGROUND",
+          "itemLabel": "地下",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "OTHER",
+          "itemLabel": "其他",
+          "sortNo": 99,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -266,11 +656,36 @@
       "_typeName注意": "格子的「类型」是给人和规则看的标签：可不可到达由同一行的 `passable` 单独表达，不靠类型推（类型与可通行性不是一回事：水域可能可涉水、也可能不可）。**这 5 个码值已是正式清单**（Q-61 于 2026-10-16 拍板：先用现有值、保留扩展可能，规则正本见 docs/业务规则契约.md §3.4.1）。",
       "dictType": "MAP_CELL_TYPE",
       "items": [
-        { "itemCode": "FLOOR", "itemLabel": "地面", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "WALL", "itemLabel": "墙", "sortNo": 2, "colorValue": "#909399" },
-        { "itemCode": "OBSTACLE", "itemLabel": "障碍", "sortNo": 3, "colorValue": "#E6A23C" },
-        { "itemCode": "WATER", "itemLabel": "水域", "sortNo": 4, "colorValue": "#409EFF" },
-        { "itemCode": "RUINS", "itemLabel": "废墟", "sortNo": 5, "colorValue": "#909399" }
+        {
+          "itemCode": "FLOOR",
+          "itemLabel": "地面",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "WALL",
+          "itemLabel": "墙",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "OBSTACLE",
+          "itemLabel": "障碍",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "WATER",
+          "itemLabel": "水域",
+          "sortNo": 4,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "RUINS",
+          "itemLabel": "废墟",
+          "sortNo": 5,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -278,57 +693,162 @@
       "_typeName注意": "「可不可被摧毁」是**建筑**的属性（T_BUILDING.destructible），「这一栋被打掉了没有」是**落位**的状态——两个不同的东西，分开放（跨表决策 27）。三态里刻意有「已撤下」：项目口径不物理删除（约定 2），店家把自己的建筑从地图上撤下来就是改状态，行留着。",
       "dictType": "MAP_BUILDING_STATUS",
       "items": [
-        { "itemCode": "INTACT", "itemLabel": "完好", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "DESTROYED", "itemLabel": "已摧毁", "sortNo": 2, "colorValue": "#F56C6C" },
-        { "itemCode": "REMOVED", "itemLabel": "已撤下", "sortNo": 3, "colorValue": "#909399" }
+        {
+          "itemCode": "INTACT",
+          "itemLabel": "完好",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "DESTROYED",
+          "itemLabel": "已摧毁",
+          "sortNo": 2,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "REMOVED",
+          "itemLabel": "已撤下",
+          "sortNo": 3,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
       "_typeName": "属性主体类型",
-      "_typeName注意": "T_ATTR_VALUE 的 owner_type：属性值挂在谁身上。**多态外键**（项目不用外键，所以这里只是一列类型码值 + 一列 ID）。**八个码值**：前四个是四处「带属性的东西」（地图、地图自身格子、建筑形状格子、落位物化格子，用字典 MAP_ATTR）；批次 18 新增 CHARACTER（角色身上的持久数值修正）与 ITEM（物品自身固有效果），这两类用字典 CHAR_ATTR（属性码值按 owner_type 分流）；批次 29 再新增 TALENT / SKILL（天赋 / 技能定义的效果数值，同样用 CHAR_ATTR）。**刻意不加 RACE**：种族值真源是 T_RACE_ATTR 五列（批次 17），再进这里就是同一个事实两个来源。",
+      "_typeName注意": "T_ATTR_VALUE 的 owner_type：属性值挂在谁身上。**多态外键**（项目不用外键，所以这里只是一列类型码值 + 一列 ID）。**八个码值**：前四个是四处「带属性的东西」（地图、地图自身格子、建筑形状格子、落位物化格子，用字典 MAP_ATTR）；新增 CHARACTER（角色身上的持久数值修正）与 ITEM（物品自身固有效果），这两类用字典 CHAR_ATTR（属性码值按 owner_type 分流）；再新增 TALENT / SKILL（天赋 / 技能定义的效果数值，同样用 CHAR_ATTR）。**刻意不加 RACE**：种族值真源是 T_RACE_ATTR 五列，再进这里就是同一个事实两个来源。",
       "dictType": "ATTR_OWNER_TYPE",
       "items": [
-        { "itemCode": "MAP", "itemLabel": "地图", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "MAP_CELL", "itemLabel": "地图格子", "sortNo": 2, "colorValue": "#67C23A" },
-        { "itemCode": "BUILDING_CELL", "itemLabel": "建筑格子", "sortNo": 3, "colorValue": "#E6A23C" },
-        { "itemCode": "MAP_BUILDING_CELL", "itemLabel": "落位格子", "sortNo": 4, "colorValue": "#909399" },
-        { "itemCode": "CHARACTER", "itemLabel": "角色", "sortNo": 5, "colorValue": "#F56C6C" },
-        { "itemCode": "ITEM", "itemLabel": "物品", "sortNo": 6, "colorValue": "#B88230" },
-        { "itemCode": "TALENT", "itemLabel": "天赋", "sortNo": 7, "colorValue": "#8E44AD" },
-        { "itemCode": "SKILL", "itemLabel": "技能", "sortNo": 8, "colorValue": "#16A085" }
+        {
+          "itemCode": "MAP",
+          "itemLabel": "地图",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "MAP_CELL",
+          "itemLabel": "地图格子",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "BUILDING_CELL",
+          "itemLabel": "建筑格子",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "MAP_BUILDING_CELL",
+          "itemLabel": "落位格子",
+          "sortNo": 4,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "CHARACTER",
+          "itemLabel": "角色",
+          "sortNo": 5,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "ITEM",
+          "itemLabel": "物品",
+          "sortNo": 6,
+          "colorValue": "#B88230"
+        },
+        {
+          "itemCode": "TALENT",
+          "itemLabel": "天赋",
+          "sortNo": 7,
+          "colorValue": "#8E44AD"
+        },
+        {
+          "itemCode": "SKILL",
+          "itemLabel": "技能",
+          "sortNo": 8,
+          "colorValue": "#16A085"
+        }
       ]
     },
     {
       "_typeName": "角色与物品属性",
-      "_typeName注意": "T_ATTR_VALUE 在 owner_type = CHARACTER / ITEM 时使用的属性码值（批次 18 拍板：与地图类的 MAP_ATTR 分流，一张码值字典不混两种语义）。**这 5 个码值就是角色卡的五个属性**，与 T_CHARACTER 的五列同名同义——把「角色属性」作为修正维度引用，不新建列、不把属性摊成列名。物品效果「数值修正进 T_ATTR_VALUE」（Q-24）靠这张字典表达。",
+      "_typeName注意": "T_ATTR_VALUE 在 owner_type = CHARACTER / ITEM 时使用的属性码值（拍板：与地图类的 MAP_ATTR 分流，一张码值字典不混两种语义）。**这 5 个码值就是角色卡的五个属性**，与 T_CHARACTER 的五列同名同义——把「角色属性」作为修正维度引用，不新建列、不把属性摊成列名。物品效果「数值修正进 T_ATTR_VALUE」（Q-24）靠这张字典表达。",
       "dictType": "CHAR_ATTR",
       "items": [
-        { "itemCode": "STRENGTH", "itemLabel": "力量", "sortNo": 1 },
-        { "itemCode": "CONSTITUTION", "itemLabel": "体质", "sortNo": 2 },
-        { "itemCode": "SPIRIT", "itemLabel": "精神", "sortNo": 3 },
-        { "itemCode": "AGILITY", "itemLabel": "敏捷", "sortNo": 4 },
-        { "itemCode": "CHARM", "itemLabel": "魅力", "sortNo": 5 }
+        {
+          "itemCode": "STRENGTH",
+          "itemLabel": "力量",
+          "sortNo": 1
+        },
+        {
+          "itemCode": "CONSTITUTION",
+          "itemLabel": "体质",
+          "sortNo": 2
+        },
+        {
+          "itemCode": "SPIRIT",
+          "itemLabel": "精神",
+          "sortNo": 3
+        },
+        {
+          "itemCode": "AGILITY",
+          "itemLabel": "敏捷",
+          "sortNo": 4
+        },
+        {
+          "itemCode": "CHARM",
+          "itemLabel": "魅力",
+          "sortNo": 5
+        }
       ]
     },
     {
       "_typeName": "地图与格子属性",
-      "_typeName注意": "通用属性值子表 T_ATTR_VALUE 的「加哪几维」由这里维护——规则定稿后在这里增删码值即可，不用迁移表。**这 5 个码值已是正式清单**（Q-61 于 2026-10-16 拍板：先用现有值、保留扩展可能，规则正本见 docs/业务规则契约.md §3.4.1）；批次 8 起参与战斗计算的是 HIT / DAMAGE（出手方所在格）与 DODGE / DAMAGE_REDUCTION（目标所在格），**批次 47 起 DEFENSE 也有落点**：目标格减免 = DAMAGE_REDUCTION + DEFENSE（契约 §52.4）。刻意**没有**「移动消耗修正」：移动消耗已经有格子上的 move_cost 列，再放一个属性就是同一个事实两个来源。",
+      "_typeName注意": "通用属性值子表 T_ATTR_VALUE 的「加哪几维」由这里维护——规则定稿后在这里增删码值即可，不用迁移表。**这 5 个码值已是正式清单**（Q-61 于 2026-10-16 拍板：先用现有值、保留扩展可能，规则正本见 docs/业务规则契约.md §3.4.1）；此前参与战斗计算的是 HIT / DAMAGE（出手方所在格）与 DODGE / DAMAGE_REDUCTION（目标所在格），**此前 DEFENSE 也有落点**：目标格减免 = DAMAGE_REDUCTION + DEFENSE（契约 §52.4）。刻意**没有**「移动消耗修正」：移动消耗已经有格子上的 move_cost 列，再放一个属性就是同一个事实两个来源。",
       "dictType": "MAP_ATTR",
       "items": [
-        { "itemCode": "HIT", "itemLabel": "命中修正", "sortNo": 1 },
-        { "itemCode": "DAMAGE", "itemLabel": "伤害修正", "sortNo": 2 },
-        { "itemCode": "DEFENSE", "itemLabel": "防御修正", "sortNo": 3 },
-        { "itemCode": "DODGE", "itemLabel": "躲避修正", "sortNo": 4 },
-        { "itemCode": "DAMAGE_REDUCTION", "itemLabel": "减伤", "sortNo": 5 }
+        {
+          "itemCode": "HIT",
+          "itemLabel": "命中修正",
+          "sortNo": 1
+        },
+        {
+          "itemCode": "DAMAGE",
+          "itemLabel": "伤害修正",
+          "sortNo": 2
+        },
+        {
+          "itemCode": "DEFENSE",
+          "itemLabel": "防御修正",
+          "sortNo": 3
+        },
+        {
+          "itemCode": "DODGE",
+          "itemLabel": "躲避修正",
+          "sortNo": 4
+        },
+        {
+          "itemCode": "DAMAGE_REDUCTION",
+          "itemLabel": "减伤",
+          "sortNo": 5
+        }
       ]
     },
     {
       "_typeName": "战役内战斗状态",
-      "_typeName注意": "「不可战斗」**按战役记**（用户在批次 8 明确：生命值归零 → 该角色在本场战役进入不可战斗，可由物品 / 技能恢复）。刻意**只有两个码值**：用户明确**不要**阵亡 / 退役，所以这里不塞那类状态；将来要加也在这里加码值，不用迁移表。放在 T_CAMPAIGN_CHARACTER 上而不是角色卡上——同一次「不可战斗」只对本场战役成立。",
+      "_typeName注意": "「不可战斗」**按战役记**（用户明确：生命值归零 → 该角色在本场战役进入不可战斗，可由物品 / 技能恢复）。刻意**只有两个码值**：用户明确**不要**阵亡 / 退役，所以这里不塞那类状态；将来要加也在这里加码值，不用迁移表。放在 T_CAMPAIGN_CHARACTER 上而不是角色卡上——同一次「不可战斗」只对本场战役成立。",
       "dictType": "CAMPAIGN_COMBAT_STATUS",
       "items": [
-        { "itemCode": "FIGHTABLE", "itemLabel": "可战斗", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "UNFIGHTABLE", "itemLabel": "不可战斗", "sortNo": 2, "colorValue": "#F56C6C" }
+        {
+          "itemCode": "FIGHTABLE",
+          "itemLabel": "可战斗",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "UNFIGHTABLE",
+          "itemLabel": "不可战斗",
+          "sortNo": 2,
+          "colorValue": "#F56C6C"
+        }
       ]
     },
     {
@@ -336,51 +856,171 @@
       "_typeName注意": "一场战斗只有两态：还在打 / 打完了。「谁先手」不在这里，它记在参战者的 initiative_order 上（先手是对人算出来的，不是战斗自身的属性）。",
       "dictType": "BATTLE_STATUS",
       "items": [
-        { "itemCode": "ONGOING", "itemLabel": "进行中", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "FINISHED", "itemLabel": "已结束", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "ONGOING",
+          "itemLabel": "进行中",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "FINISHED",
+          "itemLabel": "已结束",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
       "_typeName": "战斗行动类型",
-      "_typeName注意": "批次 8 只产出 MOVE 与 SKILL_DAMAGE 两种。**WEAPON_DAMAGE 先占位**：用户口径是「武器伤害留到物品批次」，但公式已在契约里定义、接口留位，所以码值先登记，本批不产生这种记录——删掉它以后再补就要动种子数据。",
+      "_typeName注意": "只产出 MOVE 与 SKILL_DAMAGE 两种。**WEAPON_DAMAGE 先占位**：用户口径是「武器伤害留到物品批次」，但公式已在契约里定义、接口留位，所以码值先登记，本批不产生这种记录——删掉它以后再补就要动种子数据。",
       "dictType": "BATTLE_ACTION_TYPE",
       "items": [
-        { "itemCode": "MOVE", "itemLabel": "移动", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "SKILL_DAMAGE", "itemLabel": "技能伤害", "sortNo": 2, "colorValue": "#F56C6C" },
-        { "itemCode": "WEAPON_DAMAGE", "itemLabel": "武器伤害", "sortNo": 3, "colorValue": "#E6A23C" },
-        { "itemCode": "ITEM_USE", "itemLabel": "使用物品", "sortNo": 4, "colorValue": "#67C23A" },
-        { "itemCode": "SKILL_CAST", "itemLabel": "施放技能", "sortNo": 5, "colorValue": "#16A085" },
-        { "itemCode": "SAY", "itemLabel": "对话", "sortNo": 6, "colorValue": "#909399" },
-        { "itemCode": "END_TURN", "itemLabel": "结束回合", "sortNo": 7, "colorValue": "#606266" }
+        {
+          "itemCode": "MOVE",
+          "itemLabel": "移动",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "SKILL_DAMAGE",
+          "itemLabel": "技能伤害",
+          "sortNo": 2,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "WEAPON_DAMAGE",
+          "itemLabel": "武器伤害",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "ITEM_USE",
+          "itemLabel": "使用物品",
+          "sortNo": 4,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "SKILL_CAST",
+          "itemLabel": "施放技能",
+          "sortNo": 5,
+          "colorValue": "#16A085"
+        },
+        {
+          "itemCode": "SAY",
+          "itemLabel": "对话",
+          "sortNo": 6,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "END_TURN",
+          "itemLabel": "结束回合",
+          "sortNo": 7,
+          "colorValue": "#606266"
+        }
       ]
     },
     {
       "_typeName": "战役行动类型",
-      "_typeName注意": "批次 52 / 契约 §57.2 起行动记录从 T_BATTLE_ACTION 迁到 T_CAMPAIGN_ACTION（回合上移到战役层），码值由 BATTLE_ACTION_TYPE 原样迁移。旧字典 BATTLE_ACTION_TYPE 保留不删——历史操作日志按码值回溯。旧字典同样只增不删。",
+      "_typeName注意": "契约 §57.2 起行动记录从 T_BATTLE_ACTION 迁到 T_CAMPAIGN_ACTION（回合上移到战役层），码值由 BATTLE_ACTION_TYPE 原样迁移。旧字典 BATTLE_ACTION_TYPE 保留不删——历史操作日志按码值回溯。旧字典同样只增不删。",
       "dictType": "CAMPAIGN_ACTION_TYPE",
       "items": [
-        { "itemCode": "MOVE", "itemLabel": "移动", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "SKILL_DAMAGE", "itemLabel": "技能伤害", "sortNo": 2, "colorValue": "#F56C6C" },
-        { "itemCode": "WEAPON_DAMAGE", "itemLabel": "武器伤害", "sortNo": 3, "colorValue": "#E6A23C" },
-        { "itemCode": "ITEM_USE", "itemLabel": "使用物品", "sortNo": 4, "colorValue": "#67C23A" },
-        { "itemCode": "SKILL_CAST", "itemLabel": "施放技能", "sortNo": 5, "colorValue": "#16A085" },
-        { "itemCode": "SAY", "itemLabel": "对话", "sortNo": 6, "colorValue": "#909399" },
-        { "itemCode": "END_TURN", "itemLabel": "结束回合", "sortNo": 7, "colorValue": "#606266" }
+        {
+          "itemCode": "MOVE",
+          "itemLabel": "移动",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "SKILL_DAMAGE",
+          "itemLabel": "技能伤害",
+          "sortNo": 2,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "WEAPON_DAMAGE",
+          "itemLabel": "武器伤害",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "ITEM_USE",
+          "itemLabel": "使用物品",
+          "sortNo": 4,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "SKILL_CAST",
+          "itemLabel": "施放技能",
+          "sortNo": 5,
+          "colorValue": "#16A085"
+        },
+        {
+          "itemCode": "SAY",
+          "itemLabel": "对话",
+          "sortNo": 6,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "END_TURN",
+          "itemLabel": "结束回合",
+          "sortNo": 7,
+          "colorValue": "#606266"
+        }
       ]
     },
     {
       "_typeName": "操作动作类别",
-      "_typeName注意": "批次 23 起（D33 整栋复原）使用；D34 仓库容量调整时追加码值。只增不删——历史操作日志按码值回溯。",
+      "_typeName注意": "此前（D33 整栋复原）使用；D34 仓库容量调整时追加码值。只增不删——历史操作日志按码值回溯。",
       "dictType": "OPERATION_ACTION",
       "items": [
-        { "itemCode": "MAP_BUILDING_RESTORE", "itemLabel": "整栋复原", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "WAREHOUSE_CAPACITY_ADJUST", "itemLabel": "仓库容量调整", "sortNo": 2, "colorValue": "#E6A23C" },
-        { "itemCode": "BATTLE_EXP_GRANT", "itemLabel": "战斗经验结算", "sortNo": 3, "colorValue": "#409EFF" },
-        { "itemCode": "CHAR_EXP_ADJUST", "itemLabel": "角色经验调整", "sortNo": 4, "colorValue": "#E6A23C" },
-        { "itemCode": "BATTLE_COMBAT_RESTORE", "itemLabel": "恢复可战斗", "sortNo": 5, "colorValue": "#67C23A" },
-        { "itemCode": "ITEM_USE", "itemLabel": "物品使用（战斗外）", "sortNo": 6, "colorValue": "#67C23A" },
-        { "itemCode": "SKILL_CAST", "itemLabel": "技能施放（战斗外）", "sortNo": 7, "colorValue": "#16A085" },
-        { "itemCode": "AI_DECISION_REVIEW", "itemLabel": "AI 决策处置", "sortNo": 8, "colorValue": "#8E44AD" }
+        {
+          "itemCode": "MAP_BUILDING_RESTORE",
+          "itemLabel": "整栋复原",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "WAREHOUSE_CAPACITY_ADJUST",
+          "itemLabel": "仓库容量调整",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "BATTLE_EXP_GRANT",
+          "itemLabel": "战斗经验结算",
+          "sortNo": 3,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "CHAR_EXP_ADJUST",
+          "itemLabel": "角色经验调整",
+          "sortNo": 4,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "BATTLE_COMBAT_RESTORE",
+          "itemLabel": "恢复可战斗",
+          "sortNo": 5,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "ITEM_USE",
+          "itemLabel": "物品使用（战斗外）",
+          "sortNo": 6,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "SKILL_CAST",
+          "itemLabel": "技能施放（战斗外）",
+          "sortNo": 7,
+          "colorValue": "#16A085"
+        },
+        {
+          "itemCode": "AI_DECISION_REVIEW",
+          "itemLabel": "AI 决策处置",
+          "sortNo": 8,
+          "colorValue": "#8E44AD"
+        }
       ]
     },
     {
@@ -388,11 +1028,36 @@
       "_typeName注意": "购买 / 出售 = 玩家与系统方（系统凭空生成物品、回收货币消失）；玩家间交易 = 双方物品交换。共用 T_TRADE + T_TRADE_DETAIL。技能 / 天赋购买同样即时完成：明细里用 ability_type / ability_id 指定义、item_id 留空。",
       "dictType": "TRADE_TYPE",
       "items": [
-        { "itemCode": "BUY", "itemLabel": "购买", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "SELL", "itemLabel": "出售", "sortNo": 2, "colorValue": "#67C23A" },
-        { "itemCode": "P2P", "itemLabel": "玩家间交易", "sortNo": 3, "colorValue": "#E6A23C" },
-        { "itemCode": "SKILL_BUY", "itemLabel": "购买技能", "sortNo": 4, "colorValue": "#909399" },
-        { "itemCode": "TALENT_BUY", "itemLabel": "购买天赋", "sortNo": 5, "colorValue": "#909399" }
+        {
+          "itemCode": "BUY",
+          "itemLabel": "购买",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "SELL",
+          "itemLabel": "出售",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "P2P",
+          "itemLabel": "玩家间交易",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "SKILL_BUY",
+          "itemLabel": "购买技能",
+          "sortNo": 4,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "TALENT_BUY",
+          "itemLabel": "购买天赋",
+          "sortNo": 5,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -400,8 +1065,18 @@
       "_typeName注意": "T_ABILITY_GRANT.status（D91）：玩家在商城买到的技能 / 天赋先入 PENDING，由玩家自己授予自己的角色卡后置 GRANTED；行保留不物理删除（约定 2）。PENDING 行不参与任何数值计算。",
       "dictType": "ABILITY_GRANT_STATUS",
       "items": [
-        { "itemCode": "PENDING", "itemLabel": "待授予", "sortNo": 1, "colorValue": "#E6A23C" },
-        { "itemCode": "GRANTED", "itemLabel": "已授予", "sortNo": 2, "colorValue": "#67C23A" }
+        {
+          "itemCode": "PENDING",
+          "itemLabel": "待授予",
+          "sortNo": 1,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "GRANTED",
+          "itemLabel": "已授予",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        }
       ]
     },
     {
@@ -409,9 +1084,24 @@
       "_typeName注意": "购买 / 出售即时已完成；玩家间交易从待确认经对方确认 → 已完成，或经对方拒绝 → 已拒绝。记录只增不改：不退款、不撤销。",
       "dictType": "TRADE_STATUS",
       "items": [
-        { "itemCode": "PENDING", "itemLabel": "待确认", "sortNo": 1, "colorValue": "#E6A23C" },
-        { "itemCode": "COMPLETED", "itemLabel": "已完成", "sortNo": 2, "colorValue": "#67C23A" },
-        { "itemCode": "REJECTED", "itemLabel": "已拒绝", "sortNo": 3, "colorValue": "#909399" }
+        {
+          "itemCode": "PENDING",
+          "itemLabel": "待确认",
+          "sortNo": 1,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "COMPLETED",
+          "itemLabel": "已完成",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "REJECTED",
+          "itemLabel": "已拒绝",
+          "sortNo": 3,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
@@ -419,8 +1109,18 @@
       "_typeName注意": "方向一律相对发起人：给出 = 发起人付出，收到 = 发起人得到。购买时 给出=货币、收到=物品；出售反过来；玩家间交易双方各自的行也按这个方向拆。",
       "dictType": "TRADE_DIRECTION",
       "items": [
-        { "itemCode": "IN", "itemLabel": "收到", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "OUT", "itemLabel": "给出", "sortNo": 2, "colorValue": "#F56C6C" }
+        {
+          "itemCode": "IN",
+          "itemLabel": "收到",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "OUT",
+          "itemLabel": "给出",
+          "sortNo": 2,
+          "colorValue": "#F56C6C"
+        }
       ]
     },
     {
@@ -428,8 +1128,20 @@
       "_typeName注意": "天赋定义用（T_TALENT.talent_type）。**num_value 就是该类型允许的最高等级**：天赋等级（talent_level）必须落在 1..num_value；num_value 为空表示该类型不限等级。类型码与等级上限都由这里维护（口径：全自定义）。",
       "dictType": "TALENT_TYPE",
       "items": [
-        { "itemCode": "GENERAL", "itemLabel": "通用", "sortNo": 1, "colorValue": "#409EFF", "numValue": 5 },
-        { "itemCode": "COMBAT", "itemLabel": "战斗", "sortNo": 2, "colorValue": "#F56C6C", "numValue": 3 }
+        {
+          "itemCode": "GENERAL",
+          "itemLabel": "通用",
+          "sortNo": 1,
+          "colorValue": "#409EFF",
+          "numValue": 5
+        },
+        {
+          "itemCode": "COMBAT",
+          "itemLabel": "战斗",
+          "sortNo": 2,
+          "colorValue": "#F56C6C",
+          "numValue": 3
+        }
       ]
     },
     {
@@ -437,8 +1149,20 @@
       "_typeName注意": "技能定义用（T_SKILL.skill_type）。**num_value 就是该类型允许的最高等级**：技能等级（skill_level）必须落在 1..num_value；num_value 为空表示该类型不限等级。",
       "dictType": "SKILL_TYPE",
       "items": [
-        { "itemCode": "ACTIVE", "itemLabel": "主动", "sortNo": 1, "colorValue": "#E6A23C", "numValue": 5 },
-        { "itemCode": "PASSIVE", "itemLabel": "被动", "sortNo": 2, "colorValue": "#67C23A", "numValue": 3 }
+        {
+          "itemCode": "ACTIVE",
+          "itemLabel": "主动",
+          "sortNo": 1,
+          "colorValue": "#E6A23C",
+          "numValue": 5
+        },
+        {
+          "itemCode": "PASSIVE",
+          "itemLabel": "被动",
+          "sortNo": 2,
+          "colorValue": "#67C23A",
+          "numValue": 3
+        }
       ]
     },
     {
@@ -446,8 +1170,18 @@
       "_typeName注意": "技能施放消耗的点数种类（T_SKILL.cost_point_type）。职业点每回合回满、心灵点不回满——两者都是既有角色卡上的当前值列（口径见业务规则契约 §4.2）。",
       "dictType": "POINT_TYPE",
       "items": [
-        { "itemCode": "PROFESSION", "itemLabel": "职业点", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "MIND", "itemLabel": "心灵点", "sortNo": 2, "colorValue": "#8E44AD" }
+        {
+          "itemCode": "PROFESSION",
+          "itemLabel": "职业点",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "MIND",
+          "itemLabel": "心灵点",
+          "sortNo": 2,
+          "colorValue": "#8E44AD"
+        }
       ]
     },
     {
@@ -455,8 +1189,18 @@
       "_typeName注意": "种族 / 职业自带能力清单与角色卡能力行的类型判别（T_RACE_ABILITY / T_PROFESSION_ABILITY 的 ability_type）。用一张关联表同时承载天赋与技能两种定义引用；ability_id 按它指向 T_TALENT 或 T_SKILL。",
       "dictType": "ABILITY_TYPE",
       "items": [
-        { "itemCode": "TALENT", "itemLabel": "天赋", "sortNo": 1, "colorValue": "#8E44AD" },
-        { "itemCode": "SKILL", "itemLabel": "技能", "sortNo": 2, "colorValue": "#16A085" }
+        {
+          "itemCode": "TALENT",
+          "itemLabel": "天赋",
+          "sortNo": 1,
+          "colorValue": "#8E44AD"
+        },
+        {
+          "itemCode": "SKILL",
+          "itemLabel": "技能",
+          "sortNo": 2,
+          "colorValue": "#16A085"
+        }
       ]
     },
     {
@@ -464,143 +1208,373 @@
       "_typeName注意": "角色卡能力行（T_CHARACTER_TALENT / T_CHARACTER_SKILL 的 source_type）的来源。**刷新同步只按 RACE / PROFESSION 判断「来源还在不在」**；MANUAL 行永不被自动失效。RACE / PROFESSION 行必须同时存 source_id（race_id / profession_id），MANUAL 行 source_id 留空。",
       "dictType": "ABILITY_SOURCE",
       "items": [
-        { "itemCode": "RACE", "itemLabel": "种族自带", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "PROFESSION", "itemLabel": "职业自带", "sortNo": 2, "colorValue": "#E6A23C" },
-        { "itemCode": "MANUAL", "itemLabel": "手动授予", "sortNo": 3, "colorValue": "#909399" }
+        {
+          "itemCode": "RACE",
+          "itemLabel": "种族自带",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "PROFESSION",
+          "itemLabel": "职业自带",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "MANUAL",
+          "itemLabel": "手动授予",
+          "sortNo": 3,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
       "_typeName": "战斗结果",
-      "_typeName注意": "批次 31（D42，契约 §38）。战斗结束（自动判定或店家提前结束）时写入 T_BATTLE.result；进行中留空。NPC 方 / 玩家方按参战者角色卡的 CHARACTER_KIND 划分。",
+      "_typeName注意": "（D42，契约 §38）。战斗结束（自动判定或店家提前结束）时写入 T_BATTLE.result；进行中留空。NPC 方 / 玩家方按参战者角色卡的 CHARACTER_KIND 划分。",
       "dictType": "BATTLE_RESULT",
       "items": [
-        { "itemCode": "NPC_WIN", "itemLabel": "NPC 方胜", "sortNo": 1, "colorValue": "#F56C6C" },
-        { "itemCode": "PLAYER_WIN", "itemLabel": "玩家方胜", "sortNo": 2, "colorValue": "#67C23A" },
-        { "itemCode": "DRAW", "itemLabel": "平", "sortNo": 3, "colorValue": "#909399" },
-        { "itemCode": "ABORTED", "itemLabel": "中止", "sortNo": 4, "colorValue": "#E6A23C" }
+        {
+          "itemCode": "NPC_WIN",
+          "itemLabel": "NPC 方胜",
+          "sortNo": 1,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "PLAYER_WIN",
+          "itemLabel": "玩家方胜",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "DRAW",
+          "itemLabel": "平",
+          "sortNo": 3,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "ABORTED",
+          "itemLabel": "中止",
+          "sortNo": 4,
+          "colorValue": "#E6A23C"
+        }
       ]
     },
     {
       "_typeName": "增益来源类别",
-      "_typeName注意": "批次 31（D42，契约 §38）。T_BATTLE_BUFF.source_type 只收技能 / 物品两类；本批由店家手动施加，技能施放 / 物品使用端点留后续批次。",
+      "_typeName注意": "（D42，契约 §38）。T_BATTLE_BUFF.source_type 只收技能 / 物品两类；本批由店家手动施加，技能施放 / 物品使用端点留后续批次。",
       "dictType": "BATTLE_BUFF_SOURCE",
       "items": [
-        { "itemCode": "SKILL", "itemLabel": "技能", "sortNo": 1, "colorValue": "#16A085" },
-        { "itemCode": "ITEM", "itemLabel": "物品", "sortNo": 2, "colorValue": "#409EFF" }
+        {
+          "itemCode": "SKILL",
+          "itemLabel": "技能",
+          "sortNo": 1,
+          "colorValue": "#16A085"
+        },
+        {
+          "itemCode": "ITEM",
+          "itemLabel": "物品",
+          "sortNo": 2,
+          "colorValue": "#409EFF"
+        }
       ]
     },
     {
       "_typeName": "参战状态",
-      "_typeName注意": "批次 31（D42，契约 §38）。中途退出只改状态、不删行（约定 2），行动记录保留；已退出者不参与胜负判定、不能行动、不能作为目标。",
+      "_typeName注意": "（D42，契约 §38）。中途退出只改状态、不删行（约定 2），行动记录保留；已退出者不参与胜负判定、不能行动、不能作为目标。",
       "dictType": "BATTLE_PARTICIPANT_STATUS",
       "items": [
-        { "itemCode": "ACTIVE", "itemLabel": "在战", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "LEFT", "itemLabel": "已退出", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "ACTIVE",
+          "itemLabel": "在战",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "LEFT",
+          "itemLabel": "已退出",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
       "_typeName": "角色状态状态",
-      "_typeName注意": "批次 34（D56，契约 §41）。T_CHARACTER_STATE.status：回合递减到 0 即置 EXPIRED，行保留不物理删除（约定 2）；只有 ACTIVE 且 remaining_rounds > 0 的状态参与有效属性计算。",
+      "_typeName注意": "（D56，契约 §41）。T_CHARACTER_STATE.status：回合递减到 0 即置 EXPIRED，行保留不物理删除（约定 2）；只有 ACTIVE 且 remaining_rounds > 0 的状态参与有效属性计算。",
       "dictType": "CHARACTER_STATE_STATUS",
       "items": [
-        { "itemCode": "ACTIVE", "itemLabel": "生效中", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "EXPIRED", "itemLabel": "已失效", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "ACTIVE",
+          "itemLabel": "生效中",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "EXPIRED",
+          "itemLabel": "已失效",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
       "_typeName": "AI 决策状态",
-      "_typeName注意": "批次 39（D28，契约 §46）。T_AI_DECISION.status：PENDING_REVIEW → APPROVED / REJECTED / OVERRIDDEN / SUSPENDED / FAILED；APPROVED 校验执行后 → EXECUTED；已执行后店家可逻辑回滚 → ROLLED_BACK。同一 request_id 的每次尝试各占一行，历史行不改写（约定 2）。",
+      "_typeName注意": "（D28，契约 §46）。T_AI_DECISION.status：PENDING_REVIEW → APPROVED / REJECTED / OVERRIDDEN / SUSPENDED / FAILED；APPROVED 校验执行后 → EXECUTED；已执行后店家可逻辑回滚 → ROLLED_BACK。同一 request_id 的每次尝试各占一行，历史行不改写（约定 2）。",
       "dictType": "AI_DECISION_STATUS",
       "items": [
-        { "itemCode": "PENDING_REVIEW", "itemLabel": "待审", "sortNo": 1, "colorValue": "#E6A23C" },
-        { "itemCode": "APPROVED", "itemLabel": "已通过", "sortNo": 2, "colorValue": "#409EFF" },
-        { "itemCode": "REJECTED", "itemLabel": "已打回", "sortNo": 3, "colorValue": "#F56C6C" },
-        { "itemCode": "OVERRIDDEN", "itemLabel": "已代打", "sortNo": 4, "colorValue": "#909399" },
-        { "itemCode": "EXECUTED", "itemLabel": "已执行", "sortNo": 5, "colorValue": "#67C23A" },
-        { "itemCode": "SUSPENDED", "itemLabel": "超时暂停", "sortNo": 6, "colorValue": "#C45656" },
-        { "itemCode": "ROLLED_BACK", "itemLabel": "已回滚", "sortNo": 7, "colorValue": "#909399" },
-        { "itemCode": "FAILED", "itemLabel": "回执失败", "sortNo": 8, "colorValue": "#F56C6C" }
+        {
+          "itemCode": "PENDING_REVIEW",
+          "itemLabel": "待审",
+          "sortNo": 1,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "APPROVED",
+          "itemLabel": "已通过",
+          "sortNo": 2,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "REJECTED",
+          "itemLabel": "已打回",
+          "sortNo": 3,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "OVERRIDDEN",
+          "itemLabel": "已代打",
+          "sortNo": 4,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "EXECUTED",
+          "itemLabel": "已执行",
+          "sortNo": 5,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "SUSPENDED",
+          "itemLabel": "超时暂停",
+          "sortNo": 6,
+          "colorValue": "#C45656"
+        },
+        {
+          "itemCode": "ROLLED_BACK",
+          "itemLabel": "已回滚",
+          "sortNo": 7,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "FAILED",
+          "itemLabel": "回执失败",
+          "sortNo": 8,
+          "colorValue": "#F56C6C"
+        }
       ]
     },
     {
       "_typeName": "AI 动作类型",
-      "_typeName注意": "批次 39（D28，契约 §46）。决策回执的动作类型；也是审核策略「按内容类别关审核」的类别码值。阶段 1 + 2 只收这 6 个，AI 不得越界；战斗动作由项目校验后转成既有战斗行动。",
+      "_typeName注意": "（D28，契约 §46）。决策回执的动作类型；也是审核策略「按内容类别关审核」的类别码值。阶段 1 + 2 只收这 6 个，AI 不得越界；战斗动作由项目校验后转成既有战斗行动。",
       "dictType": "AI_ACTION_TYPE",
       "items": [
-        { "itemCode": "SAY", "itemLabel": "台词", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "NARRATE", "itemLabel": "叙述", "sortNo": 2, "colorValue": "#16A085" },
-        { "itemCode": "MOVE", "itemLabel": "移动", "sortNo": 3, "colorValue": "#E6A23C" },
-        { "itemCode": "ATTACK", "itemLabel": "攻击", "sortNo": 4, "colorValue": "#F56C6C" },
-        { "itemCode": "USE_ITEM", "itemLabel": "使用物品", "sortNo": 5, "colorValue": "#8E44AD" },
-        { "itemCode": "END_TURN", "itemLabel": "结束行动", "sortNo": 6, "colorValue": "#909399" }
+        {
+          "itemCode": "SAY",
+          "itemLabel": "台词",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "NARRATE",
+          "itemLabel": "叙述",
+          "sortNo": 2,
+          "colorValue": "#16A085"
+        },
+        {
+          "itemCode": "MOVE",
+          "itemLabel": "移动",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "ATTACK",
+          "itemLabel": "攻击",
+          "sortNo": 4,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "USE_ITEM",
+          "itemLabel": "使用物品",
+          "sortNo": 5,
+          "colorValue": "#8E44AD"
+        },
+        {
+          "itemCode": "END_TURN",
+          "itemLabel": "结束行动",
+          "sortNo": 6,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
       "_typeName": "AI 审核范围类型",
-      "_typeName注意": "批次 39（D28，契约 §46）。T_AI_REVIEW_RULE.scope_type：按内容类别（AI_ACTION_TYPE 码值）或按指定 NPC（character_id）关闭人审；两者同时命中时指定 NPC 优先。",
+      "_typeName注意": "（D28，契约 §46）。T_AI_REVIEW_RULE.scope_type：按内容类别（AI_ACTION_TYPE 码值）或按指定 NPC（character_id）关闭人审；两者同时命中时指定 NPC 优先。",
       "dictType": "AI_REVIEW_SCOPE",
       "items": [
-        { "itemCode": "ACTION_TYPE", "itemLabel": "内容类别", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "CHARACTER", "itemLabel": "指定 NPC", "sortNo": 2, "colorValue": "#E6A23C" }
+        {
+          "itemCode": "ACTION_TYPE",
+          "itemLabel": "内容类别",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "CHARACTER",
+          "itemLabel": "指定 NPC",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        }
       ]
     },
     {
       "_typeName": "手持方式",
-      "_typeName注意": "批次 43（契约 §49.2 / 业务规则 §19.1）。T_ITEM.hand_hold_mode 只给武器填：武器缺省 / 空归一为 ONE_HAND（落库与视图都归一），非武器恒空。双手武器占左右两个手部槽（装备时两槽都必须空），但**不写第二行、不加占用列**——「另一手被占」由「存在 TWO_HAND 手部行」推导。",
+      "_typeName注意": "（契约 §49.2 / 业务规则 §19.1）。T_ITEM.hand_hold_mode 只给武器填：武器缺省 / 空归一为 ONE_HAND（落库与视图都归一），非武器恒空。双手武器占左右两个手部槽（装备时两槽都必须空），但**不写第二行、不加占用列**——「另一手被占」由「存在 TWO_HAND 手部行」推导。",
       "dictType": "HAND_HOLD_MODE",
       "items": [
-        { "itemCode": "ONE_HAND", "itemLabel": "单手", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "TWO_HAND", "itemLabel": "双手", "sortNo": 2, "colorValue": "#F56C6C" }
+        {
+          "itemCode": "ONE_HAND",
+          "itemLabel": "单手",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "TWO_HAND",
+          "itemLabel": "双手",
+          "sortNo": 2,
+          "colorValue": "#F56C6C"
+        }
       ]
     },
     {
       "_typeName": "AI 叙事消息状态",
-      "_typeName注意": "批次 39（D28，契约 §46）。T_AI_NARRATIVE_MESSAGE.status：玩家只读 VISIBLE；店家逻辑回滚后置 ROLLED_BACK，行保留不物理删除（约定 2）。",
+      "_typeName注意": "（D28，契约 §46）。T_AI_NARRATIVE_MESSAGE.status：玩家只读 VISIBLE；店家逻辑回滚后置 ROLLED_BACK，行保留不物理删除（约定 2）。",
       "dictType": "AI_NARRATIVE_STATUS",
       "items": [
-        { "itemCode": "VISIBLE", "itemLabel": "可见", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "ROLLED_BACK", "itemLabel": "已撤回", "sortNo": 2, "colorValue": "#909399" }
+        {
+          "itemCode": "VISIBLE",
+          "itemLabel": "可见",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "ROLLED_BACK",
+          "itemLabel": "已撤回",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
       ]
     },
     {
       "_typeName": "禁用清单类型",
-      "_typeName注意": "批次 70（D92，契约 §69 / 业务规则 §27）。T_SCENARIO_FORBIDDEN.forbidden_type：剧本上三份禁用清单各一类，target_id 按类型指向 T_SKILL / T_TALENT / T_ITEM。ITEM 覆盖全部物品类型（含装备、消耗品、材料、货币）——用户口径是「不可携带的物品（含装备）」。",
+      "_typeName注意": "（D92，契约 §69 / 业务规则 §27）。T_SCENARIO_FORBIDDEN.forbidden_type：剧本上三份禁用清单各一类，target_id 按类型指向 T_SKILL / T_TALENT / T_ITEM。ITEM 覆盖全部物品类型（含装备、消耗品、材料、货币）——用户口径是「不可携带的物品（含装备）」。",
       "dictType": "FORBIDDEN_TYPE",
       "items": [
-        { "itemCode": "SKILL", "itemLabel": "技能", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "TALENT", "itemLabel": "天赋", "sortNo": 2, "colorValue": "#67C23A" },
-        { "itemCode": "ITEM", "itemLabel": "物品", "sortNo": 3, "colorValue": "#E6A23C" }
+        {
+          "itemCode": "SKILL",
+          "itemLabel": "技能",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "TALENT",
+          "itemLabel": "天赋",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "ITEM",
+          "itemLabel": "物品",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        }
       ]
     },
     {
       "_typeName": "增减益类别",
-      "_typeName注意": "批次 71（D74，契约 §70 / 业务规则 §28）。T_BUFF.buff_category：增益 / 减益两类。这是纯展示分类——效果方向由 T_BUFF_EFFECT.effect_value 的正负表达，一个「增益」也可以带负值效果（用户口径：类别只是归类，不参与计算）。",
+      "_typeName注意": "（D74，契约 §70 / 业务规则 §28）。T_BUFF.buff_category：增益 / 减益两类。这是纯展示分类——效果方向由 T_BUFF_EFFECT.effect_value 的正负表达，一个「增益」也可以带负值效果（用户口径：类别只是归类，不参与计算）。",
       "dictType": "BUFF_CATEGORY",
       "items": [
-        { "itemCode": "BUFF", "itemLabel": "增益", "sortNo": 1, "colorValue": "#67C23A" },
-        { "itemCode": "DEBUFF", "itemLabel": "减益", "sortNo": 2, "colorValue": "#F56C6C" }
+        {
+          "itemCode": "BUFF",
+          "itemLabel": "增益",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "DEBUFF",
+          "itemLabel": "减益",
+          "sortNo": 2,
+          "colorValue": "#F56C6C"
+        }
       ]
     },
     {
       "_typeName": "增减益效果目标",
-      "_typeName注意": "批次 71（D74，契约 §70 / 业务规则 §28）。T_BUFF_EFFECT.effect_target：生命值 / 精神值 / 体力点 / 心灵点 / 职业点 / 五项属性（ATTR）。前五类即时结算（施加时直接改当前值，到期不回滚），ATTR 类并入有效属性（持续期间生效，到期不再加成）。ATTR 类必须同时给 attr_code（取字典 CHAR_ATTR）。",
+      "_typeName注意": "（D74，契约 §70 / 业务规则 §28）。T_BUFF_EFFECT.effect_target：生命值 / 精神值 / 体力点 / 心灵点 / 职业点 / 五项属性（ATTR）。前五类即时结算（施加时直接改当前值，到期不回滚），ATTR 类并入有效属性（持续期间生效，到期不再加成）。ATTR 类必须同时给 attr_code（取字典 CHAR_ATTR）。",
       "dictType": "BUFF_EFFECT_TARGET",
       "items": [
-        { "itemCode": "HEALTH_POINT", "itemLabel": "生命值", "sortNo": 1, "colorValue": "#F56C6C" },
-        { "itemCode": "SPIRIT_POINT", "itemLabel": "精神值", "sortNo": 2, "colorValue": "#909399" },
-        { "itemCode": "STAMINA_POINT", "itemLabel": "体力点", "sortNo": 3, "colorValue": "#E6A23C" },
-        { "itemCode": "MIND_POINT", "itemLabel": "心灵点", "sortNo": 4, "colorValue": "#409EFF" },
-        { "itemCode": "PROFESSION_POINT", "itemLabel": "职业点", "sortNo": 5, "colorValue": "#C2783C" },
-        { "itemCode": "ATTR", "itemLabel": "五项属性", "sortNo": 6, "colorValue": "#67C23A" }
+        {
+          "itemCode": "HEALTH_POINT",
+          "itemLabel": "生命值",
+          "sortNo": 1,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "SPIRIT_POINT",
+          "itemLabel": "精神值",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "STAMINA_POINT",
+          "itemLabel": "体力点",
+          "sortNo": 3,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "MIND_POINT",
+          "itemLabel": "心灵点",
+          "sortNo": 4,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "PROFESSION_POINT",
+          "itemLabel": "职业点",
+          "sortNo": 5,
+          "colorValue": "#C2783C"
+        },
+        {
+          "itemCode": "ATTR",
+          "itemLabel": "五项属性",
+          "sortNo": 6,
+          "colorValue": "#67C23A"
+        }
       ]
     },
     {
       "_typeName": "战役增减益挂靠目标类型",
-      "_typeName注意": "批次 71（D74，契约 §70 / 业务规则 §28）。T_CAMPAIGN_BUFF.target_type：MAP_CELL = 地图格上挂靠（由模板 T_MAP_CELL_BUFF 在章节推进时物化出来的副本）、CHARACTER = 挂在角色身上。同一（战役, 目标类型, 目标, 增减益）同时只有一份，重复施加 = 刷新剩余回合。",
+      "_typeName注意": "（D74，契约 §70 / 业务规则 §28）。T_CAMPAIGN_BUFF.target_type：MAP_CELL = 地图格上挂靠（由模板 T_MAP_CELL_BUFF 在章节推进时物化出来的副本）、CHARACTER = 挂在角色身上。同一（战役, 目标类型, 目标, 增减益）同时只有一份，重复施加 = 刷新剩余回合。",
       "dictType": "CAMPAIGN_BUFF_TARGET",
       "items": [
-        { "itemCode": "MAP_CELL", "itemLabel": "地图格", "sortNo": 1, "colorValue": "#409EFF" },
-        { "itemCode": "CHARACTER", "itemLabel": "角色", "sortNo": 2, "colorValue": "#67C23A" }
+        {
+          "itemCode": "MAP_CELL",
+          "itemLabel": "地图格",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "CHARACTER",
+          "itemLabel": "角色",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        }
       ]
     }
   ]

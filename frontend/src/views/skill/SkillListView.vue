@@ -22,7 +22,7 @@ import {
 import type { SaveSkillRequest, SkillView } from '../../api/types'
 
 /**
- * 技能定义（`docs/接口契约.md` **§36.3 / §36.5**，批次 29 · D44-a；**§68.3 / §68.9** 提级为独立页）。
+ * 技能定义（`docs/接口契约.md` **§36.3 / §36.5**，-a；**§68.3 / §68.9** 提级为独立页）。
  *
  * 本页是「基础数据维护」页第五页签的**整段搬出**（不是复制）：原来那一段的 script 状态、方法与
  * template 已从 `admin/BaseDataView.vue` 删除，那页现在只剩五个页签。搬出来是为了让**店家**能维护

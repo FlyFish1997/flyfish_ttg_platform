@@ -14,7 +14,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 店家侧「玩家仓库」名单接口（`GET /api/shop/players`，批次 48 / 契约 §53.4）的端到端测试。
+ * 店家侧「玩家仓库」名单接口（`GET /api/shop/players`，契约 §53.4）的端到端测试。
  *
  * 单独一个文件、而不是并进 {@link PlayerDirectoryFlowTest}：两者**口径不同**，混在一起会让
  * 「哪个接口坏了」变模糊——

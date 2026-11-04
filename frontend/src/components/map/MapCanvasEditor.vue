@@ -4,7 +4,7 @@ import { dict } from '../../stores/dict'
 import type { CellUpsert, MapBuildingDetailView, MapCellView } from '../../api/types'
 
 /**
- * 图形化地图格子编辑器（批次 3，**canvas 渲染**）。
+ * 图形化地图格子编辑器（**canvas 渲染**）。
  *
  * 为什么必须是 canvas：地图上限 200×200 = 40000 格，一DOM节点一格会直接卡死。
  * 但 canvas 有三层尺寸，必须一起算对，否则会「看得见但点不准」：
@@ -21,12 +21,12 @@ import type { CellUpsert, MapBuildingDetailView, MapCellView } from '../../api/t
  * - 擦除 = 恢复默认格（FLOOR / 可通行 / 消耗 1），口径同后端 `MapDefaults`；
  * - 落位覆盖层：`INTACT` 半透明底 + 描边 + 出入口 ▲；`DESTROYED` 用 RUINS 字典色 + 深色斜纹；
  *   `REMOVED` 只画虚线轮廓（不填充 = 让位给地图底色），且**默认由父层过滤掉、根本不传进来**；
- *   ▲ 与落位状态**解耦**（批次 23 · D32）：该格 `isEntrance === 1` 且落位不是 `REMOVED` 就画，
+ *   ▲ 与落位状态**解耦**：该格 `isEntrance === 1` 且落位不是 `REMOVED` 就画，
  *   哪怕这一格自己是 `RUINS`（整栋摧毁后门口也还在画）——白色填充 + 深色描边；
  * - **生效格优先**（跨表决策 29）：通行性 / 消耗标记按「有完好 / 已摧毁覆盖就用覆盖值，否则用底色格」
  *   画在**覆盖层之上**——否则 RUINS 实填会把底色的「不可通行叉」整片盖掉（用户验收缺陷 B）。
  *
- * ## 批次 61（契约 §62.1 第 4 条）：**消耗不再手工填**
+ * ## （契约 §62.1 第 4 条）：**消耗不再手工填**
  *
  * 画笔只选「类型 / 通行」；**落笔 / 擦除 / 矩形填充 / 表格改类型**时，`move_cost` 按该类型的
  * 格类型体力自动带入（父层 `MapDetailView` 进入编辑时读一次 `GET /api/admin/cell-type-stamina`
@@ -63,7 +63,7 @@ const SELECT_COLOR = '#7c3aed'
 /** canvas 后备存储的像素上限：大图 + 大格子时也不能把显存/内存打爆。 */
 const MAX_BACKING_PIXELS = 40_000_000
 
-// ---- 格子大小（批次 3 用户验收：原来的 12px 默认 / 32px 上限在大屏上太小，没法点）----
+// ---- 格子大小（用户验收：原来的 12px 默认 / 32px 上限在大屏上太小，没法点）----
 
 /** 滑杆范围：下限 4，**上限 32 → 128**。 */
 const CELL_MIN = 4
@@ -83,10 +83,10 @@ const props = withDefaults(
     placeShape?: PlaceShape | null
     /** 可选：选中落位的操作禁用原因（父层按建筑 destructible / 状态算出来）。空串 = 可用。 */
     selectionBlocked?: { destroy: string; remove: string } | null
-    /** 可选：整栋复原请求进行中（按钮 loading + 防重复点击；批次 23 · D33）。 */
+    /** 可选：整栋复原请求进行中（按钮 loading + 防重复点击；）。 */
     restoringAll?: boolean
     /**
-     * **格类型 → 体力消耗**映射（批次 61 / 契约 §62.1 第 4 条）。
+     * **格类型 → 体力消耗**映射（契约 §62.1 第 4 条）。
      *
      * 父层进入编辑时读一次 `GET /api/admin/cell-type-stamina`（店家已可读）并传进来；
      * 落笔 / 矩形填充 / 表格改类型时按它自动写 `move_cost`。**未加载到的类型按 1 兜底**（不阻断编辑）。
@@ -106,7 +106,7 @@ const emit = defineEmits<{
   (e: 'ruin', payload: { mapBuildingId: string; rowNo: number; colNo: number }): void
   /** 逐格恢复原状（§12.3）。 */
   (e: 'restore', payload: { mapBuildingId: string; rowNo: number; colNo: number }): void
-  /** 整栋复原（批次 23 · D33 / §30.3）：只对「已摧毁」落位出现。 */
+  /** 整栋复原（ / §30.3）：只对「已摧毁」落位出现。 */
   (e: 'restoreAll', mapBuildingId: string): void
 }>()
 
@@ -120,7 +120,7 @@ const autoFit = ref(true)
 const autoFitNote = ref('')
 const tool = ref<Tool>('brush')
 /**
- * 画笔（批次 61 / §62.1 第 4 条）：**只选 类型 / 通行**，不再手工填「消耗」。
+ * 画笔（§62.1 第 4 条）：**只选 类型 / 通行**，不再手工填「消耗」。
  * 消耗由 `cellTypeCosts[cellType]` 自动带入（落笔 / 矩形填充 / 擦除都走 {@link autoMoveCost}）。
  */
 const brush = reactive({
@@ -129,7 +129,7 @@ const brush = reactive({
 })
 
 /**
- * 某类型的**自动体力消耗**（批次 61）：映射里有就用，没有按 1 兜底。
+ * 某类型的**自动体力消耗**：映射里有就用，没有按 1 兜底。
  *
  * 为什么兜底 1 而不是阻断：基础数据暂时读不到时编辑器仍要能用（契约 §62 第 1 条「不阻断编辑」）。
  */
@@ -385,7 +385,7 @@ const intactCells = computed(() => {
  * `REMOVED` 不算覆盖——它已让位，露出的就是地图底色（只在开关打开时画虚线轮廓）。
  * 后建的落位覆盖先建的，与绘制层叠顺序一致。
  *
- * 这个集合同时也是批次 4 的「**被建筑占用的格子**」：与后端 `MapService.occupiedCoords`
+ * 这个集合同时也是「**被建筑占用的格子**」：与后端 `MapService.occupiedCoords`
  * 同一口径（完好 ∪ 已摧毁；已撤下不算）——普通笔刷一律不许写这些格子（40908）。
  */
 const overlayValues = computed(() => {
@@ -619,7 +619,7 @@ function paintMany(list: Array<{ row: number; col: number }>, mode: 'brush' | 'e
     const cur = valuesAt(pos.row, pos.col)
     if (mode === 'erase') {
       // 口径：擦除只恢复默认的「类型 / 通行 / 消耗」，说明列不动（不丢已有文本）。
-      // 批次 61：默认格的消耗也按基础数据带入（FLOOR 的配置值；读不到 = 1）。
+      // ：默认格的消耗也按基础数据带入（FLOOR 的配置值；读不到 = 1）。
       next.set(key, {
         ...cur,
         cellType: DEFAULT_CELL_TYPE,
@@ -627,7 +627,7 @@ function paintMany(list: Array<{ row: number; col: number }>, mode: 'brush' | 'e
         moveCost: autoMoveCost(DEFAULT_CELL_TYPE)
       })
     } else {
-      // 批次 61（§62.1 第 4 条）：落笔的消耗 = 该类型的格类型体力（自动带入，不再手工填）
+      // （§62.1 第 4 条）：落笔的消耗 = 该类型的格类型体力（自动带入，不再手工填）
       next.set(key, {
         ...cur,
         cellType: brush.cellType,
@@ -692,7 +692,7 @@ function paintCell(
   const cur = valuesAt(rowNo, colNo)
   const next = new Map(pendingRaw.value)
   const nextCellType = patch.cellType ?? cur.cellType
-  // 批次 61（§62.1 第 4 条）：**表格里改类型**时，消耗按该类型的格类型体力自动带入；
+  // （§62.1 第 4 条）：**表格里改类型**时，消耗按该类型的格类型体力自动带入；
   // 类型没变就不动 moveCost（避免把历史图里显式设置过的消耗悄悄改掉）。
   const typeChanged = patch.cellType !== undefined && patch.cellType !== cur.cellType
   const nextMoveCost =
@@ -1112,7 +1112,7 @@ function draw(): void {
       const cur = pending.get(key) ?? base.get(key)
       // 生效值（跨表决策 29 + §13.4）：有「完好 / 已摧毁」覆盖就用落位物化格的值，
       // 否则用地图底色格；已撤下 = 让位，不算覆盖（它只在开关打开时画虚线轮廓）。
-      // **类型也走生效值**——这是批次 5 的真缺陷修复：逐格变废墟 / 恢复原状要立刻在画面上生效，
+      // **类型也走生效值**——这是真缺陷修复：逐格变废墟 / 恢复原状要立刻在画面上生效，
       // 而不是"整栋是什么状态就整栋画什么"。
       const cover = overlayValues.value.get(key)
       const cellType = cover ? cover.cellType : (cur?.cellType ?? DEFAULT_CELL_TYPE)
@@ -1284,7 +1284,7 @@ function draw(): void {
  *   `INTACT` = 实线描边 + ▲（出入口）、半透明底（只压非废墟格，废墟格保持本色）；
  *   `DESTROYED` = 深色描边（"废墟基调"由各格自己的 RUINS 值呈现，不再整栋刷色）；
  *   `REMOVED` = 虚线轮廓、不填充（让位给地图底色）。
- * - ▲ 按**格**判、与落位状态**解耦**（批次 23 · D32 / 契约 §30.6）：只要该格 `isEntrance === 1`
+ * - ▲ 按**格**判、与落位状态**解耦**（ / 契约 §30.6）：只要该格 `isEntrance === 1`
  *   （且落位不是 `REMOVED`）就画——**不再排除 `RUINS`**：整栋摧毁后门口仍是「门的位置」，
  *   ▲ 继续画（白填 + 深色描边）；逐格恢复把 `is_entrance` 抄回来时它本来也该在。
  */
@@ -1366,7 +1366,7 @@ function drawPlacements(ctx: CanvasRenderingContext2D, size: number): void {
     ctx.stroke()
     ctx.restore()
 
-    // 4) 出入口 ▲：**按格判、与落位状态解耦**（批次 23 · D32 / 契约 §30.6）：
+    // 4) 出入口 ▲：**按格判、与落位状态解耦**（ / 契约 §30.6）：
     //    只要这一格 isEntrance === 1 就画，**该格自己是 RUINS 也画**（整栋摧毁后门口仍要能看见）；
     //    画法 = 白色填充 + 深色描边：白色在 RUINS 灰 / 地面绿上都够醒目，
     //    描边取画布既有的深色系（与整栋边框 rgba(31,45,61) 同色），线宽随格子缩放但不小于 2px。
@@ -1829,7 +1829,7 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
   background: rgba(15, 23, 42, 0.2);
   border: 2px solid #1f2d3d;
 }
-/* ▲ 出入口：白填 + 深色描边的三角形（批次 23 · D32；画布上完好 / 已摧毁都画） */
+/* ▲ 出入口：白填 + 深色描边的三角形（；画布上完好 / 已摧毁都画） */
 .swatch-entrance {
   border-color: transparent;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M7 1.5 L13 12.5 L1 12.5 Z' fill='%23ffffff' stroke='%231f2d3d' stroke-width='2'/%3E%3C/svg%3E")

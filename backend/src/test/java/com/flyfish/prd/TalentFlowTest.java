@@ -16,7 +16,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 天赋定义接口的端到端测试（契约 §36.3 / §36.4，批次 29）。
+ * 天赋定义接口的端到端测试（契约 §36.3 / §36.4）。
  *
  * 判据主线：
  * - **A1** 管理员建 / 改 / 启停天赋：200；视图字段（§68.2 起 **14 项**）；`effects` 写

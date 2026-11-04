@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 剧本禁用清单接口（批次 70，契约 §69.3）。三个端点，接口数 236 → 239：
+ * 剧本禁用清单接口（契约 §69.3）。三个端点，接口数 236 → 239：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

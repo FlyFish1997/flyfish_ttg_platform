@@ -7,7 +7,7 @@ import { dict } from '../../stores/dict'
 import type { ItemView, PlayerBriefView, TradeView, WarehouseItemView } from '../../api/types'
 
 /**
- * 发起玩家间交易（P2P）弹窗（`docs/接口契约.md` **§32.4 / §32.5 / §32.8**，批次 25 · D41）。
+ * 发起玩家间交易（P2P）弹窗（`docs/接口契约.md` **§32.4 / §32.5 / §32.8**）。
  *
  * 一次交易 = 一个对方 + 两组物品行：
  * - **我给（give）**：从**我的仓库**里选（这里拿得到真实持有量，选完能提示上限）；

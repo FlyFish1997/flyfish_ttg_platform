@@ -15,8 +15,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 「格类型体力」基础数据（`T_CELL_TYPE_STAMINA`，批次 55 / 契约 §59；
- * 批次 61 / 契约 §62 改为**码值来源 = 字典**、读权限开放店家）。
+ * 「格类型体力」基础数据（`T_CELL_TYPE_STAMINA` 契约 §59；
+ * 契约 §62 改为**码值来源 = 字典**、读权限开放店家）。
  *
  * 四条口径：
  *
@@ -33,7 +33,7 @@ import java.util.Map;
  *    `PUT` 仍仅管理员——权限在 {@link CellTypeStaminaController} 的注解上，本类不判。
  *
  * 建图侧读 {@link #costOf(String)}：`T_MAP_CELL.move_cost` 的默认值来自这里，
- * 显式逐格 upsert 仍以请求体为准（{@link MapService}）——批次 61 只改「数据从哪来」，不改优先序。
+ * 显式逐格 upsert 仍以请求体为准（{@link MapService}）——（契约 §62）只改「数据从哪来」，不改优先序。
  */
 @Service
 public class CellTypeStaminaService {
@@ -54,7 +54,7 @@ public class CellTypeStaminaService {
     private final CellTypeStaminaRepository repository;
 
     /**
-     * 字典项只读仓储（批次 61）：码值集合与中文标签 / 启停状态的唯一真源。
+     * 字典项只读仓储（契约 §62）：码值集合与中文标签 / 启停状态的唯一真源。
      *
      * 为什么注入**仓储**而不是 `DictService`：要的是「含停用项的单个类型全量」，
      * 而 `DictService` 的两个读口径（公开读只出启用项）是冻结契约，不能为了这里放宽；

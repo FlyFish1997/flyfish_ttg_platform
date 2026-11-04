@@ -7,7 +7,7 @@ import { dict } from '../../stores/dict'
 import type { ShopItemView, TradeView } from '../../api/types'
 
 /**
- * 购买弹窗（`docs/接口契约.md` **§32.4 / §32.5 / §32.8**，批次 25 · D41）。
+ * 购买弹窗（`docs/接口契约.md` **§32.4 / §32.5 / §32.8**）。
  *
  * 玩家商店里点「购买」打开：选**货币** + 数量，总价 = 本组最低单价 × 数量，调 `POST /api/trade/buy`。
  *

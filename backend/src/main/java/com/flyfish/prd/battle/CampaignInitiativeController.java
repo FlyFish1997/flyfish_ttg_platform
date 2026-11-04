@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 战役级「结算行动顺序」端点（批次 66 / 契约 §1.1；业务规则 §18.1 #4 + §3.2 / §52.3）。
+ * 战役级「结算行动顺序」端点（契约 §1.1；业务规则 §18.1 #4 + §3.2 / §52.3）。
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

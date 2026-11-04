@@ -4,8 +4,8 @@ import { dict } from '../../stores/dict'
 import type { PositionMapCellView, PositionMapDetailView, PositionPlacementCellView } from '../../api/types'
 
 /**
- * 站位面板的**只读地图画布**（`docs/接口契约.md` **§33.2 / §33.4**，批次 26 · D16；
- * 批次 37 / D63 把「一格一个 `<button>`」改成 **canvas 2D 绘制**）。
+ * 站位面板的**只读地图画布**（`docs/接口契约.md` **§33.2 / §33.4**；
+ * / D63 把「一格一个 `<button>`」改成 **canvas 2D 绘制**）。
  *
  * 三条纪律（都是契约原文，别在这里加编辑器能力）：
  * 1. **只读**：没有画笔、没有拖拽、没有编辑动作——只有「点一格」这一个交互（选目标格）；
@@ -14,7 +14,7 @@ import type { PositionMapCellView, PositionMapDetailView, PositionPlacementCellV
  * 3. **配色走字典**：格子底色取 `dict.color('MAP_CELL_TYPE', ...)`，不在组件里写死枚举色；
  *    出入口 ▲、不可通行 ✕、移动消耗数字、当前站位 ◆ 都是**标记**，不改变底色。
  *
- * ## 为什么是 canvas（批次 37 / D63）
+ * ## 为什么是 canvas
  *
  * 地图上限 200×200 = 40000 格；一 DOM 节点一格会生成约 4 万个节点（D48 探针实测 40,008 节点 /
  * 建 219ms + 布局 324ms / JS 堆 1.93MB）。改成 canvas 后 **DOM 与图大小无关**：

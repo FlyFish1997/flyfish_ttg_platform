@@ -6,7 +6,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 技能定义接口的传输对象（批次 29，契约 §36.3）。
+ * 技能定义接口的传输对象（契约 §36.3）。
  *
  * 与 {@code TalentDtos} 同形，多两个消耗字段与 `costDesc`；同样的纪律：
  * 入参没有 `status` / `skillId`，不挂 Bean Validation（判定顺序由服务层掌握，
@@ -15,13 +15,13 @@ import java.util.List;
  * `costPointType` / `costAmount` 是**成对的**（§36.4）：类型为空时不消耗点数、数量必须为 0；
  * 类型非空时数量 1~999。读响应里 `costAmount` 恒有值（不消耗时为 0，不是 null）。
  *
- * 批次 32（D53，契约 §39.2 / 校验第 58 条）加 `buffDurationRounds`：**0 或空 = 不产生增益**
+ * （D53，契约 §39.2 / 校验第 58 条）加 `buffDurationRounds`：**0 或空 = 不产生增益**
  * （归一化后落 0），1~99；只影响**战斗内施放**（§39.5 第 3 条：`≥ 1` 才可施放）。
  *
- * 批次 47（契约 §52.5 / 校验第 68 条）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1
+ * （契约 §52.5 / 校验第 68 条）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1
  * （否则 `40000`）；PUT 不传即回到 0（不声明必然先手）。
  *
- * 批次 55（契约 §59 / 校验第 70 条）加 `useRange`（技能释放距离）：**可选、缺省 / 空 = 1**、
+ * （契约 §59 / 校验第 70 条）加 `useRange`（技能释放距离）：**可选、缺省 / 空 = 1**、
  * 1~99（越界 `40000`）；PUT 不传即回到 1。
  *
  * 技能图标 `iconUrl`：**可选、≤ 500、空白 = 用默认图标**。规则正本是
@@ -70,9 +70,9 @@ public final class SkillDtos {
 
     /**
      * 技能定义视图：字段顺序与契约 §36.3 的 `SkillView` 一致（13 项，`effects` 在其间；
-     * 批次 32 加 `buffDurationRounds` 后 14 项，按列顺序落在 `costAmount` 与 `effects` 之间；
-     * 批次 47 / §52.5 加 `firstStrike`，按列顺序落在 `effects` 与 `status` 之间，共 15 项；
-     * 批次 55 / §59 加 `useRange`，按列顺序落在 `firstStrike` 与 `status` 之间，共 16 项，
+     * 契约 §39 加 `buffDurationRounds` 后 14 项，按列顺序落在 `costAmount` 与 `effects` 之间；
+     * 契约 §52.5 加 `firstStrike`，按列顺序落在 `effects` 与 `status` 之间，共 15 项；
+     * 契约 §59 加 `useRange`，按列顺序落在 `firstStrike` 与 `status` 之间，共 16 项，
      * 视图口径：历史 `NULL` → **1**；加 `iconUrl` + `iconIsDefault` 两项，
      * 按列顺序落在 `useRange` 与 `status` 之间，共 18 项，接口形状见 `docs/接口契约.md` §66.3）。
      *

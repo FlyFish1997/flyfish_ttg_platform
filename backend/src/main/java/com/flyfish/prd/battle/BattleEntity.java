@@ -38,7 +38,7 @@ public class BattleEntity {
     private String status;
 
     /**
-     * 战斗结果（批次 31 / D42，契约 §38.2）：取字典 {@code BATTLE_RESULT} 四值
+     * 战斗结果（D42，契约 §38.2）：取字典 {@code BATTLE_RESULT} 四值
      * （{@code NPC_WIN} / {@code PLAYER_WIN} / {@code DRAW} / {@code ABORTED}）。
      *
      * **进行中为 {@code null}**；自动判定与店家手动 `finish` 共用这一列。

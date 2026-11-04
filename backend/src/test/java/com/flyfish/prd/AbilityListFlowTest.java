@@ -14,7 +14,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 种族 / 职业自带能力清单接口的端到端测试（契约 §36.3 / §36.4，批次 29）。
+ * 种族 / 职业自带能力清单接口的端到端测试（契约 §36.3 / §36.4）。
  *
  * 判据主线：
  * - **C1** 种族清单：GET 空 → PUT `{talentIds, skillIds}` → GET 回显（嵌定义视图）；

@@ -16,13 +16,13 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 字典接口的端到端测试：公开读（批次 2）+ 管理员码值维护（批次 28，契约 §35.2 / §35.3）。
+ * 字典接口的端到端测试：公开读+ 管理员码值维护（契约 §35.2 / §35.3）。
  *
  * 要盯住的是**约定 6**（枚举值走字典、不写死在代码里）能不能真的用起来：
  * 前端下拉框的全部显示内容都来自这里，所以「顺序」「只出启用项」「字段名」都不是实现细节，
  * 而是契约——顺序错了下拉框就乱序，字段名错了前端直接读不到。
  *
- * 批次 28 的两条主线：① 维护页的 5 个管理员端点能真的改到**公开读**看到的东西
+ * 的两条主线：① 维护页的 5 个管理员端点能真的改到**公开读**看到的东西
  * （新建出现 / 停用消失 / 再启用恢复）；② 停用一个码值后，**新写入**引用它会被
  * {@code DictService.requireCode} 按 `40000` 拒掉（历史数据不重写）。
  *
@@ -208,7 +208,7 @@ class DictFlowTest extends AbstractApiTest {
         assertThat(codesOf(inGroup)).isEqualTo(codesOf(byType));
     }
 
-    // ==================== 批次 28：管理员码值维护（契约 §35.2 / §35.3）====================
+    // ==================== ：管理员码值维护（契约 §35.2 / §35.3）====================
 
     /**
      * `GET /api/admin/dicts` **含停用项**（公开读不含）。
@@ -235,7 +235,7 @@ class DictFlowTest extends AbstractApiTest {
         assertThat(items.get(0).get("dictId")).isEqualTo(enabledId);
         assertThat(items.get(1).get("dictId")).isEqualTo(disabledId);
 
-        // 公开读仍是"只出启用项"（批次 2 的口径一行不改）
+        // 公开读仍是"只出启用项"（的口径一行不改）
         assertThat(codesOf(dataList(get("/api/dicts/" + type, admin)))).containsExactly("ON");
     }
 
@@ -578,7 +578,7 @@ class DictFlowTest extends AbstractApiTest {
 
     // ---------- 辅助 ----------
 
-    /** 造一个管理员（批次 28 的写入口都只认它）。 */
+    /** 造一个管理员（的写入口都只认它）。 */
     private String adminToken() {
         return createUserAndLogin("it_dc_admin_" + suffix, Roles.ADMIN);
     }
@@ -656,7 +656,7 @@ class DictFlowTest extends AbstractApiTest {
         return "IT_DICT_" + suffix;
     }
 
-    /** 直接落库造一项（返回 `dictId`；批次 28 起部分用例要拿它去调管理员接口）。 */
+    /** 直接落库造一项（返回 `dictId`；此前部分用例要拿它去调管理员接口）。 */
     private String seedDictItem(String dictType, String itemCode, String itemLabel, int sortNo, int status) {
         return seedDictItem(dictType, itemCode, itemLabel, sortNo, status, null, null);
     }

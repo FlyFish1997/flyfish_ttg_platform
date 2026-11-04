@@ -83,20 +83,20 @@ import java.util.Set;
  *
  * 目的是让"把项目跑起来看一眼"这件事**不用先手工点二十次接口**：
  * 造好一个店家、一个玩家、一本带三章的已发布剧本、一个书架，并把它上架；
- * 批次 18 起再补四件演示物品（武器 / 防具 / 背包 / 消耗品各一件），
+ * 契约 §26 起再补四件演示物品（武器 / 防具 / 背包 / 消耗品各一件），
  * 否则物品界面与冒烟脚本没有可选项（契约 §26.6）；
- * 批次 20 起再补三条演示种族与三条演示职业（契约 §27.5），
+ * 契约 §27 起再补三条演示种族与三条演示职业（契约 §27.5），
  * 否则建卡表单的种族 / 职业下拉是空的；
- * 批次 22 起再补一个默认店家分组「演示店家组」，并把演示店家 / 演示玩家归入（契约 §29.6）——
+ * 契约 §29 起再补一个默认店家分组「演示店家组」，并把演示店家 / 演示玩家归入（契约 §29.6）——
  * 注册 / 建店家从本批起**必须选组**，没有组就连演示玩家都造不出来；
- * 批次 24 起再给演示玩家**幂等建仓库**（D34，契约 §31.2）——否则「我的仓库」页与冒烟第 42 条没有起始数据；
- * 批次 44 起再给 3 个演示职业**各补 6 级经验曲线**（D70，契约 §50.5）——
+ * 契约 §31 起再给演示玩家**幂等建仓库**（D34，契约 §31.2）——否则「我的仓库」页与冒烟第 42 条没有起始数据；
+ * 契约 §50 起再给 3 个演示职业**各补 6 级经验曲线**（D70，契约 §50.5）——
  * 否则演示库的职业轨永远不升级（曲线为空时 `CharacterProgressService` 保持职业等级不变）；
- * 批次 48 起再补一场**在途战役**「迷雾灯塔·在途团」（契约 §53.6）——
+ * 契约 §53 起再补一场**在途战役**「迷雾灯塔·在途团」（契约 §53.6）——
  * 进行中战役 + 成员 + 3 场次 + 出勤 + 双角色卡 + 1 场进行中战斗，
  * 否则演示环境里「在途战役」相关界面没有一行可看；同批起演示物品带**创建者归属**
  * （`T_ITEM.creator_id` = 演示店家，契约 §53.2）；
- * 批次 49 起再给那两张演示卡**补落位**（契约 §54）——战役桌面以地图为主，
+ * 契约 §54 起再给那两张演示卡**补落位**（契约 §54）——战役桌面以地图为主，
  * 「严格回合 + 邻格」都读位置行，没有位置就一动不能动。
  *
  * 2026-11-01 用户手测反馈（「一个 NPC 两个玩家、格子里的物品 / 天赋 / 技能 / 装备 / 属性都要不一样、
@@ -123,11 +123,11 @@ import java.util.Set;
  *    演示物品的 `creator_id` 同理：老库**只补空**（`ItemService#backfillCreatorIfAbsent`），已有归属不覆盖；
  *    演示战役只要同名已存在（含已结束 / 已取消的历史战役）就**整块跳过**。
  *
- * 批次 48 的执行顺序（契约 §53.6 / kickoff §6.1）：
+ * 的执行顺序（契约 §53.6 / kickoff §6.1）：
  * 定义类数据 → 默认分组 → **确保演示账号存在** → 物品（此时才有 `user_id` 可写创建者）→
  * 仓库 → fresh 才建剧本 / 章节 / 书架 → 在途战役（前置缺失只 `log.warn` 跳过，**绝不让启动失败**）。
- * 批次 49 在**最后**再加一步「两张演示卡的落位」（契约 §54）——刻意排在战役之后、且不在它的
- * 整块跳过分支里，否则批次 48 建的老演示库永远补不出位置。
+ * 在**最后**再加一步「两张演示卡的落位」（契约 §54）——刻意排在战役之后、且不在它的
+ * 整块跳过分支里，否则（契约 §53）建的老演示库永远补不出位置。
  */
 @Component
 @ConditionalOnProperty(name = "app.demo.enabled", havingValue = "true")
@@ -137,7 +137,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(DemoDataSeeder.class);
 
     /**
-     * 只造「本批验收数据集」、**跳过老演示数据集**（批次 63 返工，用户 2026-11-01：
+     * 只造「本批验收数据集」、**跳过老演示数据集**（见契约 §63，用户 2026-11-01：
      * 「每批次交付验收前，需要只留用于验收最新批次的测试数据，以免旧批次产生影响」）。
      *
      * 为什么用字段注入而不是构造函数参数：本类的构造函数已经有 18 个参数，三个测试类都手工
@@ -160,14 +160,14 @@ public class DemoDataSeeder implements ApplicationRunner {
      */
     public static final String DEMO_GROUP_NAME = "演示店家组";
 
-    /** 演示剧本名（批次 27 起就有，契约 §34.2 第 1 行）。**在途战役的前置之一**。 */
+    /** 演示剧本名（契约 §34 起就有，契约 §34.2 第 1 行）。**在途战役的前置之一**。 */
     public static final String DEMO_SCENARIO_NAME = "迷雾灯塔";
 
-    /** 演示书架名（批次 27 起就有）。开团要求剧本**上架在启用书架上**（校验第 2 条）。 */
+    /** 演示书架名（契约 §34 起就有）。开团要求剧本**上架在启用书架上**（校验第 2 条）。 */
     public static final String DEMO_SHELF_NAME = "本店招牌本";
 
     /**
-     * 演示在途战役名（批次 48，契约 §53.6）。**名字就是幂等键，不要改名**——
+     * 演示在途战役名（契约 §53.6）。**名字就是幂等键，不要改名**——
      * 判存在 = `listMine` ∪ `listHistory`（按名），改了会被当成新战役再建一遍。
      */
     public static final String DEMO_CAMPAIGN_NAME = "迷雾灯塔·在途团";
@@ -195,7 +195,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     private static final int DEMO_MAP_COL_COUNT = 8;
 
     /**
-     * 批次 49（契约 §54）：两张演示卡在演示地图上的落位——**同一行、相邻两列**
+     * （契约 §54）：两张演示卡在演示地图上的落位——**同一行、相邻两列**
      * （曼哈顿距离 = 1，正好满足 §54.7「物品 / 技能只能对邻格使用」）。
      *
      * 行列都在 {@link #DEMO_MAP_ROW_COUNT} × {@link #DEMO_MAP_COL_COUNT} 之内；
@@ -220,14 +220,14 @@ public class DemoDataSeeder implements ApplicationRunner {
      * 只有武器带一条数值修正（力量 +1，`CHAR_ATTR`），用来验「`effects` 写 `T_ATTR_VALUE`」；
      * 演示背包容量 20，够装下另外三件（2 + 2 + 1 体积）。
      * 消耗品是可堆叠的（`stackable = 1`），用来验「合并单行 + 累加数量」；
-     * 批次 32（D53，契约 §39.2）起消耗品带 `heal_amount = 10`，让演示数据里的治疗药水真的能喝。
-     * 批次 48（契约 §53.2）起这四件物品的 `creator_id` = 演示店家。
+     * （D53，契约 §39.2）起消耗品带 `heal_amount = 10`，让演示数据里的治疗药水真的能喝。
+     * （契约 §53.2）起这四件物品的 `creator_id` = 演示店家。
      * 图标一律传 `null`（= 用默认物品图标，默认素材通用规则 §25 R3）：演示数据的用途是
      * "打开页面能看到东西"，而不是挑图标；给它们各配一张自定义图会把「默认图标这条兜底路通不通」
      * 从验收视野里移走——而按类型选图正是这四件物品各自最该被看到的东西（武器 / 防具 / 背包 / 消耗品）。
      */
     private static final List<DemoItem> DEMO_ITEMS = List.of(
-            // 批次 55（契约 §59）：距离字段不传 → 服务层归一成 attackRange = 1 / useRange = 1
+            // （契约 §59）：距离字段不传 → 服务层归一成 attackRange = 1 / useRange = 1
             new DemoItem("演示·铁剑", new ItemDtos.SaveItemRequest(
                     "演示·铁剑", ItemTypes.WEAPON, null, 2, null,
                     "一把很普通的铁剑。", "力量 +1", 0, 0, null, 0, 0, 0, null, null, null,
@@ -257,7 +257,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     /**
      * 三条演示职业（契约 §27.5：战士 / 法师 / 盗贼）。
      *
-     * 同样按名幂等。批次 44（契约 §50.5）起它们的**等级经验曲线**由 {@link #seedProfessionCurves()}
+     * 同样按名幂等。（契约 §50.5）起它们的**等级经验曲线**由 {@link #seedProfessionCurves()}
      * 单独补：`required_exp = 100 × 等级`，各 6 级；曲线按「职业 + 等级」幂等，改了名就会
      * 被当成新职业再插一遍（曲线也跟着再补一份），所以**不要改名**。
      */
@@ -520,7 +520,7 @@ public class DemoDataSeeder implements ApplicationRunner {
      * `costPointType` 取 `POINT_TYPE`（`PROFESSION` / `MIND`）——写成 `SPIRIT` / `STAMINA` 会 `40000`。
      * 技能类型项的 `num_value` 是等级上限（ACTIVE 5 / PASSIVE 3）。
      *
-     * 批次 67 起 `SaveSkillRequest` 多一个 `iconUrl`（在 `useRange` 之后、`effects` 之前）。
+     * 契约 §66 起 `SaveSkillRequest` 多一个 `iconUrl`（在 `useRange` 之后、`effects` 之前）。
      * 这里六条**一律传 `null`**（= 用默认技能图标）：验收数据的用途是"打开页面能看到东西"，
      * 而不是挑图标；给它们各配一张自定义图会把「默认图标这条兜底路通不通」从验收视野里移走。
      */
@@ -565,21 +565,21 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final ProfessionService professionService;
     private final ShopGroupService shopGroupService;
     private final WarehouseService warehouseService;
-    /** 批次 48：在途战役（契约 §53.6）。全部只用公开服务接口，不直接写库。 */
+    /**：在途战役（契约 §53.6）。全部只用公开服务接口，不直接写库。 */
     private final CampaignService campaignService;
     private final MapService mapService;
     private final CharacterService characterService;
     private final CampaignCharacterService campaignCharacterService;
     private final BattleService battleService;
     /**
-     * 批次 49（契约 §54）：战役桌面以地图为主，「严格回合 + 邻格」都靠位置行判定，
+     * （契约 §54）：战役桌面以地图为主，「严格回合 + 邻格」都靠位置行判定，
      * 所以演示库的两张卡必须有落位。**只用公开的 `place` / `view`**，不直接写
      * `T_CHARACTER_POSITION`（纪律 2：位置判定只有 `PositionService` 一份实现）。
      */
     private final PositionService positionService;
 
     /**
-     * 体力仓（批次 49 补落位用）。**只**用于补位之后把那一点回满，不参与其它种子流程。
+     * 体力仓（契约 §54 补落位用）。**只**用于补位之后把那一点回满，不参与其它种子流程。
      *
      * 为什么必须注入它：`place` 是探索移动，进格按 §16.4 扣 `move_cost` 点体力。全新库由
      * 「加参战者时回满」补回，但**升级路径**（老演示库、战役与战斗已存在、补位在 `run()` 末尾单独跑）
@@ -657,21 +657,21 @@ public class DemoDataSeeder implements ApplicationRunner {
         seedProfessionCurves();
         String demoGroupId = seedDefaultGroup();
 
-        // 2) 批次 48（契约 §53.6）：**先确保演示账号存在**——物品要写创建者、战役要拉人，
+        // 2) （契约 §53.6）：**先确保演示账号存在**——物品要写创建者、战役要拉人，
         //    都必须先拿到 demo_shop / demo_player 的 user_id。老库只补空分组，不覆盖。
         boolean freshLibrary = !userRepository.existsByLoginName(SHOP_LOGIN);
         UserEntity shop = ensureDemoAccount(SHOP_LOGIN, "演示店家", Roles.SHOP, demoGroupId);
         UserEntity player = ensureDemoAccount(PLAYER_LOGIN, "演示玩家", Roles.PLAYER, demoGroupId);
         assignDemoUsersToGroup(demoGroupId);
 
-        // 3) 演示物品：新建时带创建者；老演示库（批次 48 之前建的）**只补空** creator_id
+        // 3) 演示物品：新建时带创建者；老演示库（契约 §53 之前建的）**只补空** creator_id
         seedItems(shop.getUserId());
 
-        // 4) 演示玩家仓库（批次 24 / D34）：不能挂在整体跳过之后，否则老演示库永远补不出来
+        // 4) 演示玩家仓库（D34）：不能挂在整体跳过之后，否则老演示库永远补不出来
         seedWarehouse();
 
         // 5)~7) 老演示数据集（迷雾灯塔剧本 / 书架 / 在途战役 / 场次 / 战斗 / 两张演示卡的落位）。
-        //    **`app.demo.acceptance-only=true` 时整段跳过**（批次 63 返工）：验收库只能留本批数据，
+        //    **`app.demo.acceptance-only=true` 时整段跳过**（见契约 §63）：验收库只能留本批数据，
         //    否则用户会在「战役管理」里看到一堆旧批次的东西（113 个战役那种），分不清哪个是验收对象。
         //    ⚠️ 冒烟**依赖**这一段，所以冒烟库必须保持 acceptance-only=false。
         if (acceptanceOnly) {
@@ -687,12 +687,12 @@ public class DemoDataSeeder implements ApplicationRunner {
                         SHOP_LOGIN);
             }
 
-            // 6) 演示在途战役（批次 48，契约 §53.6）：幂等键 = 战役名；前置缺失只跳过、不抛
+            // 6) 演示在途战役（契约 §53.6）：幂等键 = 战役名；前置缺失只跳过、不抛
             seedDemoCampaign(shop, player);
 
-            // 7) 批次 49（契约 §54）：两张演示卡在演示地图上的落位。
+            // 7) （契约 §54）：两张演示卡在演示地图上的落位。
             //    **刻意排在战役之后、且不挂在第 6 步的「战役已存在就整块跳过」里面**——
-            //    批次 48 建的演示库战役早就有了，挂在里面就永远补不出位置（与物品 creator_id 同一条坑）。
+            //    契约 §53 建的演示库战役早就有了，挂在里面就永远补不出位置（与物品 creator_id 同一条坑）。
             //    全新演示库里第 6 步内部已经放过一次（那时排在战斗之前，好让「加参战者回满」接上），
             //    这里再调一次是**幂等空转**：已有 `ON_MAP` 行的卡直接跳过。
             seedDemoPositions(shop, player);
@@ -710,7 +710,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     // ==================== 账号 / 分组 ====================
 
     /**
-     * 确保演示账号存在（批次 48 起这是**物品与战役的前置**）：
+     * 确保演示账号存在（契约 §53 起这是**物品与战役的前置**）：
      * 已有就原样返回（**绝不覆盖**），没有才按默认密码与演示分组创建。
      *
      * 与旧实现的差别：旧代码是「`demo_shop` 在就整体跳过」，于是 `demo_player` 被人工删掉时
@@ -724,8 +724,8 @@ public class DemoDataSeeder implements ApplicationRunner {
     }
 
     /**
-     * 补默认演示分组（批次 22，契约 §29.6）：**按名幂等**，且**独立于 `demo_shop` 的整体跳过分支**——
-     * 老演示库里账号早就在了，而分组是批次 22 才有的；挂在整体跳过后面它就永远补不出来。
+     * 补默认演示分组（契约 §29.6）：**按名幂等**，且**独立于 `demo_shop` 的整体跳过分支**——
+     * 老演示库里账号早就在了，而分组是（契约 §29）才有的；挂在整体跳过后面它就永远补不出来。
      *
      * 返回分组 ID 供下面的账号归组使用（已存在则复用，不重复建）。
      */
@@ -743,7 +743,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     /**
      * 把演示店家 / 演示玩家归入默认分组（契约 §29.6）：**只补空，绝不覆盖**已有归属。
      *
-     * 老的演示库升级上来时，两个演示账号是批次 22 之前建的（`group_id = NULL`）；
+     * 老的演示库升级上来时，两个演示账号是（契约 §29）之前建的（`group_id = NULL`）；
      * 不补的话，演示环境里「拉人同组闸」与「选人按组过滤」两条都看不到演示数据。
      * `admin` 保持 NULL（管理员不属于任何组，§29.2）。
      */
@@ -760,10 +760,10 @@ public class DemoDataSeeder implements ApplicationRunner {
     /**
      * 补四件演示物品（**按物品名不存在才插**，保持幂等）。
      *
-     * 为什么不跟账号一起"整体跳过"：物品是批次 18 才有的演示数据，而一个已经跑过批次的
+     * 为什么不跟账号一起"整体跳过"：物品是（契约 §26）才有的演示数据，而一个已经跑过批次的
      * 演示库里 `demo_shop` 早就在了——整体跳过会让它永远看不到物品，界面与冒烟脚本也就没得选。
      *
-     * 批次 48（契约 §53.2）：新建时把 `creatorId` 传成演示店家（调用者语义）；
+     * （契约 §53.2）：新建时把 `creatorId` 传成演示店家（调用者语义）；
      * 老演示库里的物品 `creator_id` 为空 → 走 {@code ItemService#backfillCreatorIfAbsent} **只补空**；
      * 已有创建者（含管理员后来改过归属的）**不覆盖**。
      */
@@ -790,7 +790,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     // ==================== 仓库 ====================
 
     /**
-     * 给演示玩家**幂等**建仓库（批次 24 / D34，契约 §31.2：容量默认 100）。
+     * 给演示玩家**幂等**建仓库（D34，契约 §31.2：容量默认 100）。
      *
      * 幂等本身由 {@link WarehouseService#ensureWarehouse} 保证（按 `user_id` 取，没有才建；
      * 库里 `uq_t_warehouse_user_id` 是最终防线），所以重复启动不会建出第二个。
@@ -834,7 +834,7 @@ public class DemoDataSeeder implements ApplicationRunner {
         scenarioService.create("半成品剧本（草稿）", "故意留成草稿，用来试「未发布不能上架」。", shopId);
     }
 
-    // ==================== 在途战役（批次 48 / 契约 §53.6） ====================
+    // ==================== 在途战役（契约 §53.6） ====================
 
     /**
      * 演示在途战役「迷雾灯塔·在途团」：进行中战役 + 成员 + 3 场次（1 已结束 / 1 已开始 / 1 计划中）
@@ -909,7 +909,7 @@ public class DemoDataSeeder implements ApplicationRunner {
                     playerCard.getCharacterId());
 
             seedDemoSessions(campaignId, shopId, firstChapter.getChapterId(), player.getUserId());
-            // 落位刻意排在战斗**之前**：探路进格会扣 1 点体力（`place` 的批次 8 第 ③ 关），
+            // 落位刻意排在战斗**之前**：探路进格会扣 1 点体力（`place` 的契约 §16 第 ③ 关），
             // 排在后面的话「加参战者时回满」已经跑过，演示开局就是残体力；排在这里由它补回来。
             seedDemoPositions(shop, player);
             seedDemoBattle(campaignId, shopId, map.getMapId(), npcRowId, playerRowId);
@@ -1043,7 +1043,7 @@ public class DemoDataSeeder implements ApplicationRunner {
      * **只读**地按名找一张演示角色卡（找不到返回 `null`）。
      *
      * 与 {@link #ensureDemoCharacter} 共用同一份「卡主 + 类别 + 名字」判法，但**不建卡、不改状态**：
-     * 批次 49 的补位步骤只给已存在的演示卡放棋子，不能顺手把用户删掉的卡又造回来、
+     * 契约 §54 的补位步骤只给已存在的演示卡放棋子，不能顺手把用户删掉的卡又造回来、
      * 也不能因为它顺手改状态（补位是「补位置」，不是「补卡」）。
      */
     private CharacterEntity demoCardOf(String ownerId, String kind, String characterName) {
@@ -1137,7 +1137,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     }
 
     /**
-     * 批次 49（契约 §54）：把两张演示卡放到演示地图的**相邻两格**上。
+     * （契约 §54）：把两张演示卡放到演示地图的**相邻两格**上。
      *
      * 战役桌面以地图为主，而「严格回合」与「邻格判定」都读位置行（§54.3 / §54.7：
      * 任一方无位置记录 → `40949`）。没有这一步，演示库一打开就是「棋子不在图上、动不了」。
@@ -1318,12 +1318,12 @@ public class DemoDataSeeder implements ApplicationRunner {
     // ==================== 种族 / 职业 / 曲线 ====================
 
     /**
-     * 补三条演示种族与三条演示职业（契约 §27.5，批次 20）。
+     * 补三条演示种族与三条演示职业（契约 §27.5）。
      *
      * **按名字不存在才插**，两份数据各自独立判存在——重复启动、重复调用都不会插第二遍。
      * 与 {@link #seedItems(String)} 同一条理由：这些是后加的演示数据，不能挂在 `demo_shop` 的整体跳过后面。
      *
-     * ⚠️ **不写 `T_RACE_ATTR`**：种族值保持留空，建卡时五项按 0 读（批次 17 冻结口径，§27.5）。
+     * ⚠️ **不写 `T_RACE_ATTR`**：种族值保持留空，建卡时五项按 0 读（契约 §25 冻结口径，§27.5）。
      * 本方法只调定义维护服务，连 `RaceAttrService` 都不注入——从结构上避免「顺手补一行数值」。
      */
     private void seedDefinitions() {
@@ -1353,7 +1353,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     }
 
     /**
-     * 补 3 个演示职业各 6 级的经验曲线（批次 44，契约 §50.5）。
+     * 补 3 个演示职业各 6 级的经验曲线（契约 §50.5）。
      *
      * 三个口径：
      * 1. **幂等按「职业 + 等级」**：已有行（**含停用行**）就跳过——重启不重复插，也**不覆盖**
@@ -1970,7 +1970,7 @@ public class DemoDataSeeder implements ApplicationRunner {
      * 第 1 场：排 → 开始 → 结束（进度章节 = 第一章），**只建这一场**。
      *
      * 已有场次就整段跳过：场次是"已经打过的历史"，重建会打乱进度与序号；
-     * 进度章节由结束场次**同事务**抬到战役的 `current_chapter_no`（批次 64 / 契约 §64.2：
+     * 进度章节由结束场次**同事务**抬到战役的 `current_chapter_no`（契约 §64.2：
      * 它不再是"最新已结束场次推导"，而是结束场次与「推进章节」端点共用的一个当前值，只升不降）。
      */
     private void seedAcceptanceSession(String campaignId, String shopId, ChapterEntity chapter1) {

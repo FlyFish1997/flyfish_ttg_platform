@@ -12,12 +12,12 @@ import type { CharacterItemView, CharacterItemsView, ItemView } from '../../api/
 /**
  * 角色卡的**物品面板**（`docs/接口契约.md` **§26.3 / §26.5**）。
  *
- * 同一个组件挂两处：**NPC 详情页**（卡主 = 店家，批次 18）与**「我的角色卡」列表的「物品」弹窗**
- * （卡主 = 玩家，批次 19 补上，§26.5）。权限一律由后端按「卡主」判（不可见 `40406` / 非卡主 `40302`）。
+ * 同一个组件挂两处：**NPC 详情页**（卡主 = 店家）与**「我的角色卡」列表的「物品」弹窗**
+ * （卡主 = 玩家，补上，§26.5）。权限一律由后端按「卡主」判（不可见 `40406` / 非卡主 `40302`）。
  *
- * **批次 24（D34 / §31.5）起两类卡的物品来源与落点不同**，所以调用方必须显式传 `characterKind`：
+ * **（D34 / §31.5）起两类卡的物品来源与落点不同**，所以调用方必须显式传 `characterKind`：
  *
- * | 动作 | NPC 卡（行为不变） | 玩家卡（批次 24 起） |
+ * | 动作 | NPC 卡（行为不变） | 玩家卡（此后起） |
  * |---|---|---|
  * | 加物品 `POST .../items` | 保留入口 | **后端拒绝 `40000`** → 去掉入口，改「从仓库取出」 |
  * | 卸下 | 回背包散放；放不下报 `40013` / `40014` | 回背包散放；放不下**自动回仓库**（仓库满 `40017`） |
@@ -35,23 +35,23 @@ import type { CharacterItemView, CharacterItemsView, ItemView } from '../../api/
  *    槽位下拉过滤掉不匹配的项 = 让用户点不出必然 `40011` 的操作；后端的 `40011` 仍是最终防线。
  * 4. **同槽重复 `40923`、超容量 `40014`、背包里还有散放物品时卸下 / 移除背包 `40016`**：
  *    这些后端会拒，本页按**后端错误码 + 文案**原样展示（见 `errText`），不自己编一套。
- * 5. **战斗外「使用」可指名目标**（批次 34 · §41.6 / D56）：默认自己；候选 = 该角色所在**未结束战役**的
+ * 5. **战斗外「使用」可指名目标**（§41.6 / D56）：默认自己；候选 = 该角色所在**未结束战役**的
  *    在用角色卡（从战役角色卡页进入时由调用方传 `campaignId` + `campaignCharacterId` **固定该战役**）。
  *    指名目标走**战役内端点**（`POST /api/campaigns/{cid}/characters/{casterCcId}/items/{ciId}/use`）：
- *    物品仍从**施放者卡**扣，治疗作用于**目标卡**；自用仍是 character-scoped 端点（行为同批次 32）。
+ *    物品仍从**施放者卡**扣，治疗作用于**目标卡**；自用仍是 character-scoped 端点（行为同）。
  */
 
 const props = defineProps<{
   characterId: string
   /**
-   * 卡类别（批次 24 · §31.5）：决定「能不能直接加物品」与「卸下 / 移除往哪落」。
+   * 卡类别（§31.5）：决定「能不能直接加物品」与「卸下 / 移除往哪落」。
    * **必须由调用方传**（NPC 详情页 = NPC、「我的角色卡」= PLAYER），组件不按登录角色猜。
    */
   characterKind: 'PLAYER' | 'NPC'
   /** 卡名（只用于「取出到卡」弹窗里的说明文字，可缺省）。 */
   characterName?: string
   /**
-   * 批次 34（§41.6 / D56）：从**战役角色卡页**进入时固定该战役（不传 = 自动发现该角色所在的未结束战役）。
+   * （§41.6 / D56）：从**战役角色卡页**进入时固定该战役（不传 = 自动发现该角色所在的未结束战役）。
    * 固定时「使用」的目标候选只取这个战役的在用角色卡。
    */
   campaignId?: string
@@ -65,7 +65,7 @@ const props = defineProps<{
 const isPlayerCard = computed(() => props.characterKind === 'PLAYER')
 
 /**
- * 物品行变化通知（批次 33 · §40.6）：装备 / 卸下 / 移除 / 加物品都会改变**角色卡有效属性**
+ * 物品行变化通知（§40.6）：装备 / 卸下 / 移除 / 加物品都会改变**角色卡有效属性**
  * （已装备物品的 `T_ATTR_VALUE` 并入有效属性，§40.4 第 4 条）。面板不自己算有效属性，
  * 只把「变了」告诉调用方，由调用方重拉 `GET /api/characters/{id}/effective-attrs`。
  */
@@ -79,13 +79,13 @@ const data = ref<CharacterItemsView | null>(null)
 /** 面板级错误（加载失败 / 加物品 / 卸下 / 移除失败都在这里显示；装备失败显示在装备弹窗里）。 */
 const errorText = ref('')
 /**
- * 上一次**战斗外使用消耗品**的可见回执（契约 §39.4 / §39.7，批次 32 · D53）：
+ * 上一次**战斗外使用消耗品**的可见回执（契约 §39.4 / §39.7）：
  * 「生命 A → B，剩余 X 件」。放在面板里而不是只弹 message——冒烟要用**可见文本**判据。
  */
 const useHint = ref('')
 
 /**
- * 战斗外「使用」的**目标候选**（批次 34 · §41.6 / D56）：默认 `''` = **自己**（character-scoped 端点）。
+ * 战斗外「使用」的**目标候选**（§41.6 / D56）：默认 `''` = **自己**（character-scoped 端点）。
  * 其它值 = 战役内目标（`campaignId|casterCcId|targetCcId`）：物品从本卡扣、治疗作用于目标卡。
  */
 const useTargets = ref<CampaignCastTargetOption[]>([])
@@ -208,7 +208,7 @@ const backpackCapacity = computed(() => data.value?.backpackCapacity ?? 0)
 const looseVolume = computed(() => data.value?.looseVolume ?? 0)
 const rows = computed(() => data.value?.items ?? [])
 
-// ---------- 战斗外使用消耗品（契约 §39.4 / §39.7，批次 32 · D53）----------
+// ---------- 战斗外使用消耗品（契约 §39.4 / §39.7）----------
 
 /**
  * 物品定义候选（**只列启用项**，`GET /api/items` 默认口径）。
@@ -243,7 +243,7 @@ function canUse(row: CharacterItemView): boolean {
 }
 
 /**
- * 战斗外使用消耗品（批次 32 行为：自用，§39.1；批次 34 · §41.3/§41.6：可指名本战役任意在用卡）。
+ * 战斗外使用消耗品（行为：自用，§39.1；§41.3/§41.6：可指名本战役任意在用卡）。
  *
  * 成功后把后端回执原样摆出来「生命 A → B，剩余 X 件」（`ItemUseView` 的
  * `healthBefore` / `healthAfter` / `quantityLeft`），指名目标时再补一句目标名。
@@ -279,7 +279,7 @@ async function useItem(row: CharacterItemView): Promise<void> {
   }
 }
 
-/** 战斗外「使用」的目标候选（批次 34 · §41.6）：读不到就退化成「只能选自己」，不影响使用。 */
+/** 战斗外「使用」的目标候选（§41.6）：读不到就退化成「只能选自己」，不影响使用。 */
 async function loadUseTargets(): Promise<void> {
   useTargetsLoading.value = true
   try {
@@ -304,7 +304,7 @@ async function loadUseTargets(): Promise<void> {
 
 // ---------- 读 ----------
 
-// ---------- 加物品（**仅 NPC 卡**；玩家卡批次 24 起没有这个入口）----------
+// ---------- 加物品（**仅 NPC 卡**；玩家卡此后起没有这个入口）----------
 
 /**
  * 读物品定义（启用项）：NPC 卡的「加物品」下拉 + 两种卡都要用的「使用」按钮（`healAmount`）。
@@ -365,7 +365,7 @@ async function addItem(): Promise<void> {
   }
 }
 
-// ---------- 从仓库取出（**仅玩家卡**，批次 24 · §31.5 / §31.8）----------
+// ---------- 从仓库取出（**仅玩家卡**，§31.5 / §31.8）----------
 
 const takeVisible = ref(false)
 

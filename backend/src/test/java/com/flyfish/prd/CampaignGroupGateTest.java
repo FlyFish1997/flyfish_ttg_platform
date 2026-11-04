@@ -12,7 +12,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 22（D40，契约 §29.3 / §29.8，应用层校验第 43 条）：**拉人同组闸**。
+ * （D40，契约 §29.3 / §29.8，应用层校验第 43 条）：**拉人同组闸**。
  *
  * 三条判据，缺一不可：
  * 1. 同组 → 放行（否则功能等于被关掉）；
@@ -175,7 +175,7 @@ class CampaignGroupGateTest extends AbstractApiTest {
      *
      * ⚠️ `loginPrefix` **不含后缀**——本方法内部自己拼 `+ suffix`；调用方若再拼一次，
      * 实际注册名会变成 `..._<suffix><suffix>`，之后按「含一次后缀」的名字登录必然 401
-     * （批次 22 踩过这个坑，所以写在参数名与注释里）。
+     * （踩过这个坑，所以写在参数名与注释里）。
      */
     private String registerPlayer(String loginPrefix, String groupId) {
         ResponseEntity<Map> resp = post("/api/auth/register", Map.of(
@@ -215,7 +215,7 @@ class CampaignGroupGateTest extends AbstractApiTest {
                 Map.of("chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文"), token);
         assertThat(chapter.getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        // 批次 27（契约 §34.2 第 1 行）：剧本发布前置 = 章节全部已发布
+        // （契约 §34.2 第 1 行）：剧本发布前置 = 章节全部已发布
         String chapterId = data(chapter).get("chapterId").toString();
         ResponseEntity<Map> publishedChapter = post("/api/chapters/" + chapterId + "/publish", null, token);
         assertThat(publishedChapter.getStatusCode()).as("发布章节应当成功：%s", publishedChapter.getBody())

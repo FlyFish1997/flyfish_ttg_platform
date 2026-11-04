@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 种族定义接口（契约 §27.2，批次 20）。6 个端点：
+ * 种族定义接口（契约 §27.2）。6 个端点：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

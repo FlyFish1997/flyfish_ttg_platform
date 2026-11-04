@@ -5,15 +5,15 @@ import com.flyfish.prd.asset.DefaultAssets;
 import java.time.LocalDateTime;
 
 /**
- * 世界观模块的传输对象（批次 35 / D31，契约 §42.3）。
+ * 世界观模块的传输对象（D31，契约 §42.3）。
  *
  * 与项目其它 DTO 同一条纪律：**入参里没有 `creatorId`、没有 `status`**——创建人由服务端
  * 按当前登录用户填，状态由服务端决定；`worldviewId` 也绝不从请求体收。
  *
- * 视图字段与契约 §42.3 的冻结形状逐字一致（只增不减），批次 63 起各加封面两项：
+ * 视图字段与契约 §42.3 的冻结形状逐字一致（只增不减），契约 §63 起各加封面两项：
  * - {@link WorldviewView}：9 字段（§42.3 的 7 项 + §3.2 的封面 2 项）；
  * - {@link WorldviewShareView}：5 字段（**不含** `fromUserId` / `updatedAt`，这是契约的冻结形状）；
- * - {@link ScenarioWorldviewView}：6 字段，`source ∈ {NONE, LIVE, SNAPSHOT}`。
+ * - {@link ScenarioWorldviewView}：6 字段，`source ∈ {NONE,LIVE,SNAPSHOT}`。
  *   它**不加**封面：它是「剧本读到的世界观正文 + 版本时间」，封面不属于那个视图（契约 §3.2 只点名 WorldviewView）。
  */
 public final class WorldviewDtos {
@@ -32,7 +32,7 @@ public final class WorldviewDtos {
             String worldviewContent,
 
             /**
-             * 可选：封面地址（批次 63，契约 §3.2）。`null` / 空白 = 用默认封面。
+             * 可选：封面地址（契约 §3.2）。`null` / 空白 = 用默认封面。
              * 列宽 500，与 `T_WORLDVIEW.cover_url` 一致。追加在末尾，既有调用点不用改。
              */
             @jakarta.validation.constraints.Size(max = 500) String coverUrl) {
@@ -47,7 +47,7 @@ public final class WorldviewDtos {
             String worldviewContent,
 
             /**
-             * 可选：封面地址（批次 63，契约 §3.2）。**`null` = 不改**；
+             * 可选：封面地址（契约 §3.2）。**`null` = 不改**；
              * 空串 = 「清掉自定义封面、回到默认图」——它是另一个业务动作，所以不折成 null。
              */
             @jakarta.validation.constraints.Size(max = 500) String coverUrl) {
@@ -56,7 +56,7 @@ public final class WorldviewDtos {
     /**
      * 世界观视图。**三个列表（我创建的 / 授权给我的 / attachable）与详情共用这一份**。
      *
-     * 批次 63（契约 §3.2）在 `worldviewContent` 之后插入两项，与 `ScenarioView` 的封面两项**同位同口径**：
+     * （契约 §3.2）在 `worldviewContent` 之后插入两项，与 `ScenarioView` 的封面两项**同位同口径**：
      * `coverUrl`（**生效值**，永不为 `null`）与 `coverIsDefault`（`true` = 没有自定义封面）。
      */
     public record WorldviewView(

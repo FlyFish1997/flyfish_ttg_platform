@@ -41,7 +41,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * AI 托管与人工审核的核心服务（批次 39 / D28，契约 §46；口径正本业务规则 §18）。
+ * AI 托管与人工审核的核心服务（D28，契约 §46；口径正本业务规则 §18）。
  *
  * 一条决策的完整路径（协议见 {@code docs/AI中心协议.md}）：
  * <ol>
@@ -54,7 +54,7 @@ import java.util.Set;
  * 两条刻意做成「惰性」的东西：**人审 60 秒超时**和**过期待审的暂停**都不靠后台定时器，
  * 只在读取 / 写入路径上判定（契约 §46.9 边界 ②）。
  *
- * # 批次 40（D67，契约 §47）在这份实现上的增量
+ * # （D67，契约 §47）在这份实现上的增量
  *
  * - **§47.3 回执 `params` 越界预校验**：`validateResponse` 在落 `PENDING_REVIEW` **之前**按协议 §5
  *   逐动作校验 `MOVE` / `ATTACK` / `USE_ITEM` 的 `params`，越界 → `50202`、该次尝试保持 `FAILED`、
@@ -63,7 +63,7 @@ import java.util.Set;
  *   `move_cost ≤ 当前体力` ∩ ≠当前格）、`ATTACK.targets / damageKinds / itemIds / skillIds`、
  *   `USE_ITEM.items / targets` 的真实取值；战斗外清单不变（只有 `SAY` / `NARRATE` / `END_TURN`）。
  *
- * # 批次 45（D71，契约 §51）在这份实现上的增量
+ * # （D71，契约 §51）在这份实现上的增量
  *
  * - `PUT ai/config` 增 `autoRotationEnabled` / `autoRotationIntervalSeconds`（整体替换，缺省
  *   `false` / 3，越界 `40000`；应用层校验第 67 条），`GET ai/config` 额外回 `lastAutoPause`；
@@ -92,12 +92,12 @@ public class AiDecisionService {
     /** 体力读写的唯一实现（`position/CharacterStaminaStore`，Lead 裁定 Q2）；AI 侧只读当前值。 */
     private final CharacterStaminaStore staminaStore;
     private final OperationLogService operationLogService;
-    /** 只读：批次 45 的 `GET ai/config.lastAutoPause` 要取该战役最近一条系统暂停日志（契约 §51.5）。 */
+    /** 只读：的 `GET ai/config.lastAutoPause` 要取该战役最近一条系统暂停日志（契约 §51.5）。 */
     private final OperationLogRepository operationLogRepository;
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
     /**
-     * 执行 AI 动作要独立事务（批次 39 修 P2 / verifier F-20）。
+     * 执行 AI 动作要独立事务（见契约 §46 / 验证者 F-20）。
      *
      * 原因：`approve` 是 `@Transactional`，而 `BattleService.execute` 也是 `@Transactional`；
      * 内层抛 `BizException` 会把它所在事务标成 rollback-only，外层再想「catch 后置 REJECTED」
@@ -165,7 +165,7 @@ public class AiDecisionService {
         if (request == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "请求体不能为空");
         }
-        // 批次 45（契约 §51.4 / §51.5；应用层校验第 67 条）：整体替换语义下先校验再写，
+        // （契约 §51.4 / §51.5；应用层校验第 67 条）：整体替换语义下先校验再写，
         // 缺省 = false / 3；开关只收 0 / 1、间隔只收 1..60，越界一律 40000。
         boolean autoRotationEnabled = autoRotationEnabledOf(request.autoRotationEnabled());
         int autoRotationIntervalSeconds = autoRotationIntervalOf(request.autoRotationIntervalSeconds());
@@ -185,7 +185,7 @@ public class AiDecisionService {
         config.setUpdatedAt(now);
         configRepository.save(config);
         replaceRules(campaign.getCampaignId(), request.rules(), now);
-        // 批次 45 / §51.3：主持人重新开启托管 = **恢复动作**，要写日志。是否叫「恢复」由
+        // 契约 §51.3：主持人重新开启托管 = **恢复动作**，要写日志。是否叫「恢复」由
         // 「本次把 ai_enabled 从 0 打开、且此前有过系统暂停日志」判定（多算一次只读查询，
         // 换来审计里能一眼分出「首次开启」与「被系统暂停后恢复」）。
         String action = !wasAiEnabled
@@ -259,7 +259,7 @@ public class AiDecisionService {
         for (AiReviewRuleEntity rule : reviewRuleRepository.findByCampaignIdOrderByCreatedAtAsc(campaignId)) {
             existing.put(key(rule.getScopeType(), rule.getScopeValue()), rule);
         }
-        // 批次 39 修 P2（verifier F-12）：入参也要按 (scopeType, scopeValue) 去重。
+        // （见契约 §46 / 验证者 F-12）：入参也要按 (scopeType,scopeValue) 去重。
         // 两条同键入参都进 saveAll 会撞唯一键 `uq_t_ai_review_rule`，被全局兜底成 500/50000。
         List<AiReviewRuleEntity> keep = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
@@ -311,7 +311,7 @@ public class AiDecisionService {
                 .map(rule -> new AiDtos.RuleView(rule.getScopeType(), rule.getScopeValue(),
                         Integer.valueOf(1).equals(rule.getAutoApprove()), rule.getNote()))
                 .toList();
-        // 批次 45 / §51.5：两列可空 → 读侧归一（关 / 3），与 PUT 的缺省语义一致。
+        // 契约 §51.5：两列可空 → 读侧归一（关 / 3），与 PUT 的缺省语义一致。
         boolean autoRotationEnabled = config != null
                 && Integer.valueOf(1).equals(config.getAutoRotationEnabled());
         int interval = config == null || config.getAutoRotationIntervalSeconds() == null
@@ -324,7 +324,7 @@ public class AiDecisionService {
     }
 
     /**
-     * 该战役**最近一条由系统写入的暂停日志**（批次 45 / 契约 §51.5 的 `lastAutoPause`）。
+     * 该战役**最近一条由系统写入的暂停日志**（契约 §51.5 的 `lastAutoPause`）。
      *
      * 判据固定三层：`target_type = CAMPAIGN` + 该战役 + `operator_id = SYSTEM`（系统写入）
      * + `action_type = AI_DECISION_REVIEW`（复用既有字典码值），再按 `detail.action =
@@ -386,7 +386,7 @@ public class AiDecisionService {
     public AiDtos.PersonaView persona(String characterId, String userId) {
         CharacterEntity character = characterRepository.findById(characterId)
                 .orElseThrow(() -> new BizException(ErrorCode.CHARACTER_NOT_FOUND));
-        // 批次 39 修 P2：读也要跟随「卡主 / 同组店家 / 管理员」，否则任意店家可读他人 NPC 的人格 ID。
+        // （见契约 §46）：读也要跟随「卡主 / 同组店家 / 管理员」，否则任意店家可读他人 NPC 的人格 ID。
         if (!canManageCharacter(character, userId)) {
             throw new BizException(ErrorCode.NOT_OWNER, "只有卡主 / 同组店家 / 管理员可以查看人格绑定");
         }
@@ -441,7 +441,7 @@ public class AiDecisionService {
     }
 
     /**
-     * **自动轮转的内部发起路径**（批次 45 / D71，契约 §51.2 / §51.3）——与 {@link #trigger}
+     * **自动轮转的内部发起路径**（D71，契约 §51.2 / §51.3）——与 {@link #trigger}
      * 同一条路径（同一套感知快照、合法动作、审核策略、自动通过与待审窗口），区别只有三点：
      *
      * 1. **没有登录用户**：不做「归属店家」校验（调度器不是人），但硬前置一个不少——
@@ -536,10 +536,10 @@ public class AiDecisionService {
     /**
      * 发起一次尝试：先落行（{@code FAILED}），调用 AI 中心，成功后按审核策略置「待审」或直接执行。
      *
-     * 批次 40 / §47.3：回执校验（含 `params` 越界）在**置待审之前**；不合法时抛 `50202`，
+     * 契约 §47.3：回执校验（含 `params` 越界）在**置待审之前**；不合法时抛 `50202`，
      * 本次尝试保持落库时的 `FAILED`（`trigger` / `reject` 都标了 `noRollbackFor = BizException`）。
      *
-     * 批次 45 拆成两步（{@link #prepareAttempt} + {@link #exchangeAttempt}）：自动轮转要在
+     * 契约 §51 拆成两步（{@link #prepareAttempt} + {@link #exchangeAttempt}）：自动轮转要在
      * 「落行之后、出站之前」失败时仍知道那一行的 `decisionId`（§51.3 的日志要带它）。
      */
     private AiDecisionEntity requestAttempt(String requestId, int attemptNo, CampaignEntity campaign,
@@ -621,12 +621,12 @@ public class AiDecisionService {
             decision.setReviewerUserId(null);
             decision.setReviewedAt(LocalDateTime.now());
             executeSafely(decision, campaign);
-            // 批次 39 修 P2：自动通过也必须写审计（契约 §46.7 末句 / 业务规则 §18.2 第 2 条）。
+            // （见契约 §46）：自动通过也必须写审计（契约 §46.7 末句 / 业务规则 §18.2 第 2 条）。
             audit(campaign.getShopId(), "auto_approve", decision);
         } else {
             decision.setAutoApproved(0);
             decision.setStatus(AiCodes.PENDING_REVIEW);
-            // 批次 39 修 P2（verifier F-12 诊断）：deadline 必须由**同一个 now** 推出来，
+            // （见契约 §46 / 验证者 F-12）：deadline 必须由**同一个 now** 推出来，
             // 否则 created_at 与 review_deadline_at 差 60.x 秒，前端按 60 秒倒计时会显示 61。
             decision.setReviewDeadlineAt(now.plusSeconds(AiCodes.REVIEW_TIMEOUT_SECONDS));
         }
@@ -642,7 +642,7 @@ public class AiDecisionService {
     }
 
     /**
-     * 回执校验（协议 §6）。批次 40 / 契约 §47.3 补最后一关：**回执 `params` 越界预校验**。
+     * 回执校验（协议 §6）。契约 §47.3 补最后一关：**回执 `params` 越界预校验**。
      *
      * 顺序固定在「落 `PENDING_REVIEW` 之前」：不合格 → `50202`，该次尝试保持 `FAILED`，
      * **不产生待审行**（§47.3）。执行阶段的既有校验一行不改（防御性双保险）。
@@ -828,7 +828,7 @@ public class AiDecisionService {
         CampaignEntity campaign = requireCampaignWritable(campaignId, userId);
         pendingGuard.suspendExpired(campaignId);
         AiDecisionEntity decision = requireDecision(campaignId, decisionId);
-        // 批次 39 修 P2：执行失败的 `REJECTED` 行允许继续打回重试，保持 §46.3 的重试链
+        // （见契约 §46）：执行失败的 `REJECTED` 行允许继续打回重试，保持 §46.3 的重试链
         // （否则 approve 校验失败后 reject 会给 40943，链断在这里）。
         if (AiCodes.SUSPENDED.equals(decision.getStatus())) {
             throw new BizException(ErrorCode.AI_REVIEW_TIMEOUT);
@@ -841,7 +841,7 @@ public class AiDecisionService {
         if (decision.getAttemptNo() != null && decision.getAttemptNo() >= AiCodes.MAX_ATTEMPT) {
             throw new BizException(ErrorCode.AI_RETRY_EXHAUSTED);
         }
-        // 批次 39 修 P2（verifier F-19）：同一条尝试只能打回一次。
+        // （见契约 §46 / 验证者 F-19）：同一条尝试只能打回一次。
         // 否则对已 REJECTED 的 attempt1 再打回会再建 attempt2，撞 (request_id, attempt_no) 唯一键 → 500。
         if (decision.getAttemptNo() != null && decisionRepository
                 .findByRequestIdAndAttemptNo(decision.getRequestId(), decision.getAttemptNo() + 1)

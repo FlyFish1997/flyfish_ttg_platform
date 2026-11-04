@@ -34,14 +34,14 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 角色卡天赋 / 技能（`T_CHARACTER_TALENT` / `T_CHARACTER_SKILL`，契约 §37，批次 30）。
+ * 角色卡天赋 / 技能（`T_CHARACTER_TALENT` / `T_CHARACTER_SKILL`，契约 §37）。
  *
  * 8 个端点全部**卡主**：权限轴只有一条——归属。所以入口统一走
  * {@link CharacterService#requireOwnedByAnyKind}（NPC 卡主是店家、玩家卡主是玩家，同一套规则）：
  * 卡不存在 / 类别未知 → `40406`；卡存在但不是调用者的 → `40302`（§37.3 权限）。
  * 不在这里自己读卡判类别（那会变成第二份「角色卡谁能操作」的真源）。
  *
- * ## 三种来源（批次 30 的新维度）
+ * ## 三种来源（契约 §37 的新维度）
  *
  * 行上的 `source_type` / `source_id`（字典 {@code ABILITY_SOURCE}）把「谁给的」记下来：
  * 种族自带、职业自带、手动授予。**只有前两种会被刷新同步自动失效**，`MANUAL` 行永不被自动改动
@@ -106,7 +106,7 @@ public class CharacterAbilityService {
     }
 
     /**
-     * 一张卡的**天赋 / 技能行视图**（批次 57 / 契约 §61）：供 `/board` 聚合复用，
+     * 一张卡的**天赋 / 技能行视图**（契约 §61）：供 `/board` 聚合复用，
      * **不做权限判定**——调用方必须先自己判可见性（桌面的可见性在 `CampaignBoardService` 那一关）。
      *
      * 为什么开这个口：契约要求 board 的 `talents` / `skills` 与
@@ -603,7 +603,7 @@ public class CharacterAbilityService {
      * 放行条件（任一）：
      * 1. 调用者是管理员；
      * 2. 目标卡是 **NPC 卡**——NPC 是店家的运营工具，店家给自家 NPC 配能力不涉及玩家资产，
-     *    沿批次 30 的既有工作流（角色卡面板「授予」）继续可用。
+     *    沿（契约 §37）的既有工作流（角色卡面板「授予」）继续可用。
      *
      * 其余（玩家卡）→ {@link ErrorCode#ABILITY_NOT_OBTAINED}。玩家要拿能力走
      * 「技能天赋商城购买 → 我的待授予 → 授予到卡」，那条路径已付费，走的是

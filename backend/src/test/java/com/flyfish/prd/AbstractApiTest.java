@@ -72,7 +72,7 @@ abstract class AbstractApiTest {
     }
 
     /**
-     * **动作的唯一入口**（批次 53 / 契约 §58）：按 `battleId` 反查 `campaignId` 得到战役层动作路径。
+     * **动作的唯一入口**（契约 §58）：按 `battleId` 反查 `campaignId` 得到战役层动作路径。
      *
      * 为什么测试也要走这条路：`POST /api/battles/{id}/actions` 已删除，动作只剩战役层一个入口；
      * 判据要覆盖的就是生产上真正被调用的那条路径。反查走 JDBC 而不是读接口，理由有两个：
@@ -166,9 +166,9 @@ abstract class AbstractApiTest {
     }
 
     /**
-     * 夹具用的**真实存在**的种族 ID（批次 63 起建卡要求 `raceId` 与 `gender` 必填）。
+     * 夹具用的**真实存在**的种族 ID（此前建卡要求 `raceId` 与 `gender` 必填）。
      *
-     * 为什么放在基类：批次 63 把这两个字段改成必填之后，**所有**建卡夹具都要给一个真实种族；
+     * 为什么放在基类：把这两个字段改成必填之后，**所有**建卡夹具都要给一个真实种族；
      * 否则校验第 8 条（引用的对象必须真实存在）会把它翻成 `404`，或者必填校验翻成 `400`，
      * 那些用例测的根本不是建卡本身。各测试类各写一份就会散成二十几份同样的代码。
      *
@@ -194,7 +194,7 @@ abstract class AbstractApiTest {
     /** {@link #fixtureRaceId()} 的每实例缓存。 */
     private String fixtureRaceIdCache;
 
-    // ---------- 批次 22：店家分组（D40）----------
+    // ---------- ：店家分组（D40）----------
 
     /**
      * 管理员造一个分组（**走真实接口**，顺带覆盖管理端新建），返回 `groupId`。
@@ -208,7 +208,7 @@ abstract class AbstractApiTest {
         return data(resp).get("groupId").toString();
     }
 
-    /** 管理员把账号改组（批次 22，契约 §29.3），返回响应 `data`。 */
+    /** 管理员把账号改组（契约 §29.3），返回响应 `data`。 */
     protected Map<String, Object> assignUserGroup(String adminToken, String userId, String groupId) {
         ResponseEntity<Map> resp = post("/api/admin/users/" + userId + "/group",
                 Map.of("groupId", groupId), adminToken);

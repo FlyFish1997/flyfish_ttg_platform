@@ -3,7 +3,7 @@ package com.flyfish.prd.battle;
 import java.util.List;
 
 /**
- * 战斗结果码值，对应字典 {@code BATTLE_RESULT}（批次 31 / D42，契约 §38.2）。
+ * 战斗结果码值，对应字典 {@code BATTLE_RESULT}（D42，契约 §38.2）。
  *
  * 写入 {@code T_BATTLE.result}：**进行中留空**；自动判定与店家手动 `finish` 共用这一列。
  * 一方 = 参战者角色卡的 {@code CHARACTER_KIND}（{@code NPC} 一方 / {@code PLAYER} 一方）。

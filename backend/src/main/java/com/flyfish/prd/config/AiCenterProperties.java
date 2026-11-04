@@ -4,7 +4,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 /**
- * AI 中心接入配置（批次 39 / D28，契约 §46.2）。
+ * AI 中心接入配置（D28，契约 §46.2）。
  *
  * 口径「共享密钥、配置项控制」（2026-10-22 用户拍板）——**地址与密钥不进库**，
  * 全部走配置项，因此没有管理界面，也不需要迁移。

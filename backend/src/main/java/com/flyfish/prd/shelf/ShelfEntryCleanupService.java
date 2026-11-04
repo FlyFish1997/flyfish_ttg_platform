@@ -10,7 +10,7 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
- * 授权失效后的**自动下架**（批次 27，契约 §34.2 第 3/4 行 / D43-④）。
+ * 授权失效后的**自动下架**（契约 §34.2 第 3/4 行 / D43-④）。
  *
  * 为什么单独一个类：撤回分享在 {@link ScenarioShareService}、转让在
  * {@code com.flyfish.prd.scenario.ContentTransferService}，两边都要做同一件事——
@@ -22,7 +22,7 @@ import java.util.stream.Collectors;
  * 口径（契约 §34.2 的判序约定与 §34.7 效力边界）：
  * - **只碰 `SHELVED` 行**，已经是 `UNSHELVED` 的不再动（不刷新它的 `updated_at`）；
  * - **同一事务**：本类方法用默认传播（`REQUIRED`）加入调用方事务，授权状态与书架条目一起提交 / 一起回滚；
- * - 上架是 upsert（唯一约束 `(bookshelf_id, scenario_id)`），所以重新授权后再上架**复用同一行**，
+ * - 上架是 upsert（唯一约束 `(bookshelf_id,scenario_id)`），所以重新授权后再上架**复用同一行**，
  *   本类不需要删任何数据。
  */
 @Service

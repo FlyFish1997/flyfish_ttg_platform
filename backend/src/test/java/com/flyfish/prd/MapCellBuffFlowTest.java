@@ -16,7 +16,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 地图格增减益挂靠的端到端测试（接口契约 §70.6，业务规则 §28 R4 / R5 / R8；批次 71 / D74）。
+ * 地图格增减益挂靠的端到端测试（接口契约 §70.6，业务规则 §28 R4 / R5 / R8；）。
  *
  * 与 {@link MapFlowTest} 的分工：那个类守地图 / 格子本身的 6 个既有端点与建图口径，
  * 本类只守本批新增的三个挂靠端点与它们的两条规则：

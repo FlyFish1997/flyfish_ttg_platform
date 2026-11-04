@@ -24,7 +24,7 @@ public final class CampaignCharacterDtos {
     }
 
     /**
-     * 手动补发经验（批次 31 / D42，契约 §38.3；批次 38 / §45.6 收紧）：
+     * 手动补发经验（D42，契约 §38.3；§45.6 收紧）：
      * `amount` **必须是 > 0 的整数**（`≤ 0` → `40000`，不再允许扣经验）；`reason` 可选（进操作日志）。
      *
      * `amount` 声明成 {@link Object} 是**故意的**（与 `BattleDtos.CreateBattleRequest#randomSeed`
@@ -34,8 +34,8 @@ public final class CampaignCharacterDtos {
     }
 
     /**
-     * 经验补发结果（批次 31，契约 §38.3；批次 38 追加升级结果，§45.3）：
-     * `expAwarded` = 本次补发量，**恒等于请求里的 `amount`**（§45.6 起没有 `max(0, …)` 夹取，
+     * 经验补发结果（契约 §38.3；契约 §45 追加升级结果，§45.3）：
+     * `expAwarded` = 本次补发量，**恒等于请求里的 `amount`**（§45.6 起没有 `max(0,…)` 夹取，
      * 也就不再有「实际生效增量」这层语义）；`expNow` = `expBefore + amount`。
      *
      * 追加 4 项升级结果（`levelAfter` / `levelsGained` / `professionLevelAfter` /
@@ -58,7 +58,7 @@ public final class CampaignCharacterDtos {
      * 战役角色卡视图——**三个读口子与两个写口子共用这一个形状**（§18.2）。
      *
      * `ownerNickname` 取不到时给 `null`，**不留空串**（§18.2 明确）。
-     * `combatStatus` 是这一行自己的列（批次 8 起由战斗写），本批只读不解释。
+     * `combatStatus` 是这一行自己的列（契约 §16 起由战斗写），本批只读不解释。
      */
     public record CampaignCharacterView(
             String campaignCharacterId,

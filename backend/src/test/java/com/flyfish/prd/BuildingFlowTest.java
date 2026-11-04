@@ -22,14 +22,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  *    撤下**完全不动格子数据**；两个终态都不再接受摧毁/撤下 → 40902。
  * 4. **判法总纲**（§7.2）：不可见 → 404（`40408`/`40407`），看得见但不许写 → 403（`40302`）——
  *    **读接口与写接口同一套**，落位列表还带物化格子（`data[].cells[]`）。
- * 5. **批次 4**（§12.2 / §12.3）：建筑删除（有生效落位 40907、删后不可见）、被授权者放弃授权、
+ * 5. ****（§12.2 / §12.3）：建筑删除（有生效落位 40907、删后不可见）、被授权者放弃授权、
  *    创建时 `cellType` 必填、逐格废墟 / 恢复（含「已摧毁的落位全格恢复后回到完好」）；
  *    以及 2026-10-11 的放宽——**撤下允许作用在「已摧毁」的落位上**（解掉"有废墟的建筑删不掉"的死路）。
- * 6. **批次 5**（§13.1 / §13.2 / §13.3）：出入口的 **3 条**校验（`40008` 自身可通行 →
+ * 6. ****（§13.1 / §13.2 / §13.3）：出入口的 **3 条**校验（`40008` 自身可通行 →
  *    `40006` 形状内要有可通行的 4 邻 → `40007` 要有 4 邻在形状外；对角不算相邻）、
  *    重叠范围扩到「完好 ∪ 已摧毁」、落位视图带建筑名与说明。
  *
- * ⚠️ 批次 5 起**"孤零零一格"不再是合法建筑**（§13.1 的第 1、3 条它都过不了→ 先 40008），
+ * ⚠️ 此前**"孤零零一格"不再是合法建筑**（§13.1 的第 1、3 条它都过不了→ 先 40008），
  * 所以不关心形状细节的用例统一用 {@code minimalShape()}（门口 + 一格内室）。
  *
  * 有几类事实**权限测试照不到**（比如"摧毁只改 cell_type"、"撤下没删格子"），
@@ -994,7 +994,7 @@ class BuildingFlowTest extends AbstractApiTest {
         assertThat(ids).doesNotContain(theirBuilding);
     }
 
-    // ==================== 批次 4：删除建筑（§12.2）====================
+    // ==================== ：删除建筑（§12.2）====================
 
     /** 有「生效落位」（完好 / 已摧毁）时不能删 → 40907；「已撤下」不算。 */
     @Test
@@ -1131,7 +1131,7 @@ class BuildingFlowTest extends AbstractApiTest {
                 String.class, buildingId)).isEqualTo("REVOKED");
     }
 
-    // ==================== 批次 4：放弃授权（§12.2）====================
+    // ==================== ：放弃授权（§12.2）====================
 
     /** 被授权者本人可以放弃：`/copyable` 不再返回，之后也复制不了了。 */
     @Test
@@ -1225,12 +1225,12 @@ class BuildingFlowTest extends AbstractApiTest {
         assertThat(second.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
-    // ==================== 批次 4：cellType 必填（§12.3）====================
+    // ==================== ：cellType 必填（§12.3）====================
 
     /**
-     * `cellType` 缺失 / 空白 → 40000（批次 4 起必填）。
+     * `cellType` 缺失 / 空白 → 40000（此前必填）。
      *
-     * 这里的载荷故意还是**单格**（批次 5 起单格本身也不合法）：`cellType` 是**逐格**校验的，
+     * 这里的载荷故意还是**单格**（此前单格本身也不合法）：`cellType` 是**逐格**校验的，
      * 排在出入口相邻规则**之前**——所以缺类型先撞 40000，而不是 40006。
      * 这条顺序本身也值得钉住：用户填了空类型时，该告诉他"类型没填"，不是"门口没邻居"。
      */
@@ -1273,16 +1273,16 @@ class BuildingFlowTest extends AbstractApiTest {
                 Integer.class, buildingId)).isEqualTo(1);
     }
 
-    // ==================== 批次 4：逐格废墟 / 恢复（§12.3）====================
+    // ==================== ：逐格废墟 / 恢复（§12.3）====================
 
     /**
-     * 逐格废墟：`cellType → RUINS`，并按批次 8 的 F1 落这一格的通行性——**缺省 0（不可通行）**；
+     * 逐格废墟：`cellType → RUINS`，并按的 F1 落这一格的通行性——**缺省 0（不可通行）**；
      * 其余属性（`move_cost` / `effect_desc` / `is_entrance`）一律不动，**落位状态仍是完好**。
      *
      * 门口用 `WATER`（`passable=1`）满足 §13.1 第 3 条；`move_cost=7`、`effect_desc=涉水门口`
      * 都是"特有的值"，这样"其余列没被顺手重置成默认值"才验得出来。
      *
-     * ⚠️ 批次 8 之前这里断言"`passable` 仍是 1"（Q-62 未定、不猜）；§16.4 把缺省定成 **0**，
+     * ⚠️ 此前这里断言"`passable` 仍是 1"（Q-62 未定、不猜）；§16.4 把缺省定成 **0**，
      * 所以这条断言按新契约改成 0 ——**改的是被推翻的旧期望，不是产品行为回归**。
      */
     @Test
@@ -1304,7 +1304,7 @@ class BuildingFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject(
                 "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
                 String.class, placementId)).isEqualTo("RUINS");
-        // 批次 8：ruin 缺省 `passable = 0`（废墟默认不可通行，F1）
+        // ：ruin 缺省 `passable = 0`（废墟默认不可通行，F1）
         assertThat(jdbc.queryForObject(
                 "select passable from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
                 Integer.class, placementId)).as("缺省 = 不可通行").isEqualTo(0);
@@ -1475,7 +1475,7 @@ class BuildingFlowTest extends AbstractApiTest {
         String mapId = newMap(owner, 3, 3);
         String placementId = placeBuilding(owner, mapId, buildingId, 0, 0);
 
-        // 不是我的图 → 地图对外不可见 → 40407（与批次 1 的 destroy / remove 同一判法）
+        // 不是我的图 → 地图对外不可见 → 40407（与的 destroy / remove 同一判法）
         ResponseEntity<Map> byOther = post(
                 "/api/maps/" + mapId + "/buildings/" + placementId + "/cells/0/0/ruin", null, other);
         assertThat(byOther.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
@@ -1533,7 +1533,7 @@ class BuildingFlowTest extends AbstractApiTest {
                 String.class, placementId)).isEqualTo("FLOOR");
     }
 
-    // ==================== 批次 5：出入口相邻校验（§13.1）====================
+    // ==================== ：出入口相邻校验（§13.1）====================
 
     /**
      * 门口在形状内**没有可通行的相邻格** → `40006`（进门后进不了楼里）。
@@ -1660,7 +1660,7 @@ class BuildingFlowTest extends AbstractApiTest {
                 Integer.class, buildingId)).isEqualTo(1);
     }
 
-    // ==================== 批次 5：重叠含已摧毁（§13.2）====================
+    // ==================== ：重叠含已摧毁（§13.2）====================
 
     /**
      * 与**已摧毁**落位重叠也拒 `40905`（§13.2）：废墟还占着格子。
@@ -1692,7 +1692,7 @@ class BuildingFlowTest extends AbstractApiTest {
                 Integer.class, mapId)).isEqualTo(3);
     }
 
-    // ==================== 批次 5：落位视图带建筑名（§13.3）====================
+    // ==================== ：落位视图带建筑名（§13.3）====================
 
     /** 落位（与它的详情）都带 `buildingName` / `buildingDesc`。 */
     @Test
@@ -1765,7 +1765,7 @@ class BuildingFlowTest extends AbstractApiTest {
     /**
      * **最小的合法形状**（§13.1 之后）：一格门口 + 一格可通行的内室。
      *
-     * 批次 5 起"孤零零一格"不再是合法建筑——门口既要在形状内有一个可通行的相邻格（否则 40006），
+     * 此前"孤零零一格"不再是合法建筑——门口既要在形状内有一个可通行的相邻格（否则 40006），
      * 又要有一个 4 邻在形状外（否则 40007）；1 格形状连第一个条件都过不了。
      * 所以凡是不关心形状细节的用例，都用这个 2 格形状。
      */

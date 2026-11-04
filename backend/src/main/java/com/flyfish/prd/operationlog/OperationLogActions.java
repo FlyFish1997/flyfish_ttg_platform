@@ -19,42 +19,42 @@ public final class OperationLogActions {
     public static final String MAP_BUILDING_RESTORE = "MAP_BUILDING_RESTORE";
 
     /**
-     * 「仓库容量调整」（D34，批次 24，契约 §31.4）。
+     * 「仓库容量调整」（D34 契约 §31.4）。
      *
      * 本批**只有容量调整**写操作日志；发放 / 搬运刻意不写（§31.1「不做」与 §31.9 效力边界 ②）。
      */
     public static final String WAREHOUSE_CAPACITY_ADJUST = "WAREHOUSE_CAPACITY_ADJUST";
 
     /**
-     * 「战斗经验结算」（批次 31 / D42，契约 §38.7）：一场战斗结束时**每人一行**——
+     * 「战斗经验结算」（D42，契约 §38.7）：一场战斗结束时**每人一行**——
      * 自动判定与店家手动 `finish` 都走这一条，`ABORTED` 不写。
      */
     public static final String BATTLE_EXP_GRANT = "BATTLE_EXP_GRANT";
 
-    /** 「角色经验调整」（批次 31，契约 §38.3 第 5 行）：店家手动补发 / 修正。 */
+    /** 「角色经验调整」（契约 §38.3 第 5 行）：店家手动补发 / 修正。 */
     public static final String CHAR_EXP_ADJUST = "CHAR_EXP_ADJUST";
 
-    /** 「恢复可战斗」（批次 31，契约 §38.3 第 4 行）：店家手动把战役角色卡置回可战斗。 */
+    /** 「恢复可战斗」（契约 §38.3 第 4 行）：店家手动把战役角色卡置回可战斗。 */
     public static final String BATTLE_COMBAT_RESTORE = "BATTLE_COMBAT_RESTORE";
 
     /**
-     * 「物品使用（战斗外）」（批次 32 / D53，契约 §39.4 第 6 条）：**只在战斗外**写操作日志；
+     * 「物品使用（战斗外）」（D53，契约 §39.4 第 6 条）：**只在战斗外**写操作日志；
      * 战斗内的使用物品写 `T_BATTLE_ACTION`（不另写日志）。
      */
     public static final String ITEM_USE = "ITEM_USE";
 
     /**
-     * 「技能施放（战斗外）」（批次 32 / D53，契约 §39.5 第 6 条）：战斗外只扣点 + 审计，
+     * 「技能施放（战斗外）」（D53，契约 §39.5 第 6 条）：战斗外只扣点 + 审计，
      * 不生成增益、不改生命值；战斗内的施放写 `T_BATTLE_ACTION`。
      */
     public static final String SKILL_CAST = "SKILL_CAST";
 
     /**
-     * 「AI 决策处置」（批次 39 / D28，契约 §46.9 第 8 条）：通过 / 打回 / 代打 / 恢复 / 异议 / 回滚
+     * 「AI 决策处置」（D28，契约 §46.9 第 8 条）：通过 / 打回 / 代打 / 恢复 / 异议 / 回滚
      * 都写一行。**发起决策本身不写**——请求与回执原文已经在 {@code T_AI_DECISION} 里（三段式），
      * 再抄一份就是第二个来源。
      *
-     * 批次 45（D71，契约 §51.3 / §51.5）起这一条**还承载「自动暂停托管」与「重新开启托管」**：
+     * （D71，契约 §51.3 / §51.5）起这一条**还承载「自动暂停托管」与「重新开启托管」**：
      * 字典 {@code OPERATION_ACTION} 本批**不加码值**（契约写死「字典 170 不变」），
      * 区分方式在 `detail.action`（{@link com.flyfish.prd.ai.AiCodes#AUTO_PAUSE_ACTION} /
      * {@link com.flyfish.prd.ai.AiCodes#AUTO_RESUME_ACTION}），`operator_id` 用
@@ -63,14 +63,14 @@ public final class OperationLogActions {
     public static final String AI_DECISION_REVIEW = "AI_DECISION_REVIEW";
 
     /**
-     * 系统操作者（批次 45 / D71，契约 §51.3「操作者 = 系统」）：没有登录用户的写入
+     * 系统操作者（D71，契约 §51.3「操作者 = 系统」）：没有登录用户的写入
      * （目前只有调度器的「失败自动暂停托管」）。与真实 `user_id`（32 位 UUID 去横杠）不会撞值。
      */
     public static final String SYSTEM_OPERATOR = "SYSTEM";
 
     /** 目标类型：AI 决策（`T_AI_DECISION.decision_id`）。 */
     /**
-     * 代打（批次 50 / 契约 §55.5）：店家替**别人的卡**（通常是玩家的玩家卡）行动时写一行。
+     * 代打（契约 §55.5）：店家替**别人的卡**（通常是玩家的玩家卡）行动时写一行。
      *
      * 为什么必须留痕：「主持人能替玩家打牌」是**例外**不是本职（用户 2026-10-29 手测指出
      * 店家不该能操作玩家卡，待办 D76 ②）。`detail` 带 `battleId` / `actorCampaignCharacterId` /

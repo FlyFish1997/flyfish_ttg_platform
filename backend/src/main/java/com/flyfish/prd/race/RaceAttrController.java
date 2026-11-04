@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 种族数值接口（契约 §25.5，批次 17 新增 2 个端点；接口数 84 → 86）。
+ * 种族数值接口（契约 §25.5新增 2 个端点；接口数 84 → 86）。
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

@@ -8,12 +8,12 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 战役 AI 托管配置。对应 {@code T_AI_CAMPAIGN_CONFIG}（批次 39 / D28，契约 §46.5）——
+ * 战役 AI 托管配置。对应 {@code T_AI_CAMPAIGN_CONFIG}（D28，契约 §46.5）——
  * 每个战役最多一行，`ai_enabled = 1` 才允许发起 AI 决策（否则 {@code 40941}）。
  *
  * AI 中心的地址与共享密钥**不在这张表**：它们是配置项（口径「共享密钥、配置项控制」）。
  *
- * # 批次 45（D71，契约 §51.4）新增两列
+ * # （D71，契约 §51.4）新增两列
  *
  * - {@code auto_rotation_enabled}：该战役是否参与**自动轮转**（缺省 0 = 关；只有
  *   {@code ai_enabled = 1} 时才有意义）。它是**每战役**的开关，与配置项
@@ -39,11 +39,11 @@ public class AiCampaignConfigEntity {
     @Column(name = "AI_ENABLED")
     private Integer aiEnabled;
 
-    /** 是否开启自动轮转：0 关 / 1 开（缺省 `null` 读作关；批次 45 / 契约 §51.4）。 */
+    /** 是否开启自动轮转：0 关 / 1 开（缺省 `null` 读作关契约 §51.4）。 */
     @Column(name = "AUTO_ROTATION_ENABLED")
     private Integer autoRotationEnabled;
 
-    /** 自动轮转间隔秒数（1..60；缺省 `null` 读作 3；批次 45 / 契约 §51.4）。 */
+    /** 自动轮转间隔秒数（1..60；缺省 `null` 读作 3 契约 §51.4）。 */
     @Column(name = "AUTO_ROTATION_INTERVAL_SECONDS")
     private Integer autoRotationIntervalSeconds;
 

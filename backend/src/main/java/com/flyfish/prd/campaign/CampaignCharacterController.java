@@ -15,14 +15,14 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 战役角色卡接口（§18.1 的 5 个 + 批次 31 / §38.3 新增的 2 个，共 7 个）。
+ * 战役角色卡接口（§18.1 的 5 个 + §38.3 新增的 2 个，共 7 个）。
  *
  * **权限刻意不挂 {@code Roles.SHOP_OR_ADMIN}**：加卡与启停两个写口子对**店家与玩家都开放**
  * ——玩家放自己的玩家卡、店家放自己的 NPC 卡，判定在
  * {@link CampaignCharacterService}（§18.3 R3 / 校验 18）。
  * 挂上角色注解会把玩家的那条路直接堵死（40300），那正是本批要补上的那条路。
  *
- * 批次 31 的两个新端点（**恢复可战斗 / 经验补发**）是**店家 / 管理员专属**：
+ * 契约 §38 的两个新端点（**恢复可战斗 / 经验补发**）是**店家 / 管理员专属**：
  * 方法上挂 {@code Roles.SHOP_OR_ADMIN}（玩家调 → `40300`），归属判定在服务层（不是这个战役的店家 → `40302`）。
  *
  * 三个读口子**只要求登录**：由 {@code SecurityConfig} 的
@@ -83,7 +83,7 @@ public class CampaignCharacterController {
     }
 
     /**
-     * **恢复可战斗**（批次 31，契约 §38.3）：店家 / 管理员专属；
+     * **恢复可战斗**（契约 §38.3）：店家 / 管理员专属；
      * 目标必须是本战役角色卡（`40414`）；置 `combat_status = FIGHTABLE`、生命值 `≤ 0` 时置 1；
      * 已可战斗 → 幂等 `200`；写 `BATTLE_COMBAT_RESTORE` 操作日志。
      */
@@ -97,8 +97,8 @@ public class CampaignCharacterController {
     }
 
     /**
-     * **经验补发**（批次 31，契约 §38.3；批次 38 / §45.6 收紧）：店家 / 管理员专属；
-     * body `{amount, reason?}`；`amount` **必须是 > 0 的整数**（`≤ 0` → `40000`）；
+     * **经验补发**（契约 §38.3；§45.6 收紧）：店家 / 管理员专属；
+     * body `{amount,reason?}`；`amount` **必须是 > 0 的整数**（`≤ 0` → `40000`）；
      * 经验累加后**自动两轨升级并重算上限**（§45.2），回执带升级结果；写 `CHAR_EXP_ADJUST` 日志。
      */
     @PostMapping("/{campaignCharacterId}/exp")

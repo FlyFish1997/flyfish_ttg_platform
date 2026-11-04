@@ -7,13 +7,13 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * 物品价格查询（`T_ITEM_PRICE`，批次 25 / D41）。
+ * 物品价格查询（`T_ITEM_PRICE`，D41）。
  *
  * 过滤写在方法名里（与 `ItemRepository` / `WarehouseItemRepository` 同一条纪律）：
- * 「某店家自己的价」「一组店家对同一 (物品, 货币) 的价」都是**对外行为**，
+ * 「某店家自己的价」「一组店家对同一 (物品,货币) 的价」都是**对外行为**，
  * 不留给调用方查全表再筛。
  *
- * **顺序是接口契约的一部分**：店家价格列表按 `(item_id, currency_item_id)` 升序——
+ * **顺序是接口契约的一部分**：店家价格列表按 `(item_id,currency_item_id)` 升序——
  * 同一店家的价格行顺序稳定，前端不用每次重排（与其它列表同一条做法）。
  */
 public interface ItemPriceRepository extends JpaRepository<ItemPriceEntity, String> {

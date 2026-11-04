@@ -3,7 +3,7 @@ package com.flyfish.prd.characterability;
 import java.time.LocalDateTime;
 
 /**
- * 角色状态接口的传输对象（批次 34 / D56，契约 §41.3）。
+ * 角色状态接口的传输对象（D56，契约 §41.3）。
  *
  * 本期没有「状态列表」端点——`CharacterStateView` 只作为 `SkillCastView.states`
  * （本次施放生成的**新建状态行**）返回；角色卡上「当前生效的来源」通过

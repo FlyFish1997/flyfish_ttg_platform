@@ -5,7 +5,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import java.util.List;
 
 /**
- * 种族自带能力清单查询（批次 29，契约 §36.3）。
+ * 种族自带能力清单查询（契约 §36.3）。
  *
  * 两条查询的用途不同，别混：
  * - 带 `status` 的那条给 **GET** 用（只出启用行 = 当前自带来源）；

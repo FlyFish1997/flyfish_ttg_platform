@@ -94,7 +94,7 @@ public class MapController {
                 mapService.upsertCells(mapId, CurrentUser.id(), request.cells())));
     }
 
-    // ---------- 地图格增减益挂靠（批次 71 / 契约 §70.6，接口 245 → 248）----------
+    // ---------- 地图格增减益挂靠（契约 §70.6，接口 245 → 248）----------
     //
     // 三个端点都挂 SHOP_OR_ADMIN（玩家调 → 40300），**地图归属走 requireOwnedBy**（不是我的图 → 40407）。
     // 增减益定义的校验与组闸在地图服务里调用 buff 包，不在控制器里做任何判定。

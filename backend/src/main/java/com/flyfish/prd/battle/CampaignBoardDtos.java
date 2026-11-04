@@ -5,7 +5,7 @@ import com.flyfish.prd.characterability.CharacterAbilityDtos;
 import java.util.List;
 
 /**
- * 战役桌面的聚合视图（批次 49 / 契约 §54.5，端点 `GET /api/campaigns/{campaignId}/board`）。
+ * 战役桌面的聚合视图（契约 §54.5，端点 `GET /api/campaigns/{campaignId}/board`）。
  *
  * # 形状为什么这样定
  *
@@ -39,7 +39,7 @@ public final class CampaignBoardDtos {
             String campaignId,
             String campaignName,
             String status,
-            /** 战役层回合号（`T_CAMPAIGN.round_no`，批次 52 / 契约 §57.6；回合号的唯一真源）。 */
+            /** 战役层回合号（`T_CAMPAIGN.round_no` 契约 §57.6；回合号的唯一真源）。 */
             Integer roundNo,
             /** 战役层当前行动者（战役角色卡 ID）；未结算先手或全员已结束回合时为 `null`（§57.3）。 */
             String currentActorCampaignCharacterId,
@@ -56,7 +56,7 @@ public final class CampaignBoardDtos {
             List<BuildingView> buildings,
             List<CharacterView> characters,
             BoardBattleView battle,
-            // ---- 批次 64（契约 §64.2 / ②.2）：章节切换 ----
+            // ---- （契约 §64.2 / ②.2）：章节切换 ----
             /**
              * 正在看的是第几章（= 请求里的 `chapterNo`，或默认的 `currentChapterNo`）。
              *
@@ -74,7 +74,7 @@ public final class CampaignBoardDtos {
     }
 
     /**
-     * 章节切换器里的一项（批次 64 / 契约 §64.2 / ②.2，形状逐字来自契约）。
+     * 章节切换器里的一项（契约 §64.2 / ②.2，形状逐字来自契约）。
      *
      * `switchable` 目前**恒为 `true`**（清单里只放 1..currentChapterNo）：它存在是为了让前端
      * 按字段判断而不是按"在不在数组里"判断，将来若出现"可看不可进"的章节不必改前端。
@@ -129,12 +129,12 @@ public final class CampaignBoardDtos {
      * （§54.5 的「全部在场角色」）——已停用的卡不该出现在桌面上。
      * 无位置记录时 `rowNo` / `colNo` 为 `null`（§54.5 逐字：无位置时行列 `null`）。
      *
-     * 批次 56（契约 §60.1 第 3 条）扩了 15 个字段，供桌面「状态」页一次展示角色详情：
+     * （契约 §60.1 第 3 条）扩了 15 个字段，供桌面「状态」页一次展示角色详情：
      * 卡主昵称、等级 / 职业 / 职业等级 / 两轨经验、生命 / 精神 / 职业点 / 心灵点及其上限。
      * 数据仍由 `/board` 的这一次查询补（`T_CHARACTER` + `T_PROFESSION.profession_name`
      * + `T_USER.nickname`），**不新增接口**。
      *
-     * 批次 57（契约 §61）再追加两个数组：`talents` / `skills`——元素形状**直接复用**
+     * （契约 §61）再追加两个数组：`talents` / `skills`——元素形状**直接复用**
      * {@link com.flyfish.prd.characterability.CharacterAbilityDtos.CharacterTalentView} /
      * {@link com.flyfish.prd.characterability.CharacterAbilityDtos.CharacterSkillView}，
      * 与 `GET /api/characters/{id}/abilities` 的 `talents[]` / `skills[]` **完全一致**
@@ -147,7 +147,7 @@ public final class CampaignBoardDtos {
             String characterName,
             String characterKind,
             /**
-             * 立绘**生效值**（批次 63，契约 §5）：自定义立绘，或服务端按「种族 × 性别」补的默认立绘。
+             * 立绘**生效值**（契约 §5）：自定义立绘，或服务端按「种族 × 性别」补的默认立绘。
              * **永不为 `null`**——桌面要能画（3D 棋子贴图 / 状态页头像）。
              *
              * 与其他读口同一口径：`T_CHARACTER.portrait_url` 存的仍是用户填的值，
@@ -159,14 +159,14 @@ public final class CampaignBoardDtos {
             String ownerUserId,
             String combatStatus,
             String status,
-            /** 战役层行动顺序（`T_CAMPAIGN_CHARACTER.turn_order`，批次 52 / 契约 §57.6）；未结算为 `null`。 */
+            /** 战役层行动顺序（`T_CAMPAIGN_CHARACTER.turn_order` 契约 §57.6）；未结算为 `null`。 */
             Integer turnOrder,
             Integer rowNo,
             Integer colNo,
             /**
              * 当前体力点（经 {@code CharacterStaminaStore} 读；卡不存在为 `null`）。
              *
-             * 批次 56 起与 `maxStaminaPoint` 一起是**推导口径**：上限 = 等级 × 2 + 有效敏捷
+             * 契约 §60 起与 `maxStaminaPoint` 一起是**推导口径**：上限 = 等级 × 2 + 有效敏捷
              * （契约 §60.1 第 2 条），当前值仍取库存值。
              */
             Integer staminaPoint,
@@ -203,12 +203,12 @@ public final class CampaignBoardDtos {
             /** 心灵点上限：**本批没有这个事实**（表里没有 `max_mind_point`、规则里没有公式）→ 恒 `null`。 */
             Integer maxMindPoint,
             /**
-             * 天赋行（批次 57 / 契约 §61）：与 abilities 端点的 `talents[]` 同源同形状，
+             * 天赋行（契约 §61）：与 abilities 端点的 `talents[]` 同源同形状，
              * **含 `INVALID`（失效）行**，`status` 是行的真实状态；没有行 → 空数组。
              */
             List<CharacterAbilityDtos.CharacterTalentView> talents,
             /**
-             * 技能行（批次 57 / 契约 §61）：与 abilities 端点的 `skills[]` 同源同形状，
+             * 技能行（契约 §61）：与 abilities 端点的 `skills[]` 同源同形状，
              * **含 `UNEQUIPPED`（未装配）行**，`status` 是行的真实状态；没有行 → 空数组。
              */
             List<CharacterAbilityDtos.CharacterSkillView> skills) {
@@ -238,7 +238,7 @@ public final class CampaignBoardDtos {
             String characterName,
             String characterKind,
             /**
-             * 立绘**生效值**（批次 63，契约 §5）：口径与 {@link CharacterView#portraitUrl} 一致。
+             * 立绘**生效值**（契约 §5）：口径与 {@link CharacterView#portraitUrl} 一致。
              *
              * 这里**只加生效值、不加 `portraitIsDefault`**：契约 §5 明写"桌面只需要能画"——
              * 参战者那一层不展示"是否默认"，多一个没人读的布尔只会让人以为它有意义。

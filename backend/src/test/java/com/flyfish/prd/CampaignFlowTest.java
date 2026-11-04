@@ -98,7 +98,7 @@ class CampaignFlowTest extends AbstractApiTest {
         String token = createShopAndLogin("it_cp_delist_" + suffix);
         String scenarioId = createScenario(token, "会下架的剧本");
         String chapterId = createChapter(token, scenarioId, 1, "第一章", "正文");
-        // 批次 27（契约 §34.2 第 1 行）：发布剧本的前置是章节全部已发布
+        // （契约 §34.2 第 1 行）：发布剧本的前置是章节全部已发布
         post("/api/chapters/" + chapterId + "/publish", null, token);
         post("/api/scenarios/" + scenarioId + "/publish", null, token);
         String bookshelfId = newBookshelf(token);
@@ -379,7 +379,7 @@ class CampaignFlowTest extends AbstractApiTest {
         String owner = createShopAndLogin("it_cp_sess_" + suffix);
         String scenarioId = createScenario(owner, "场次");
         String chapterId = createChapter(owner, scenarioId, 1, "第一章", "正文");
-        // 批次 27（契约 §34.2 第 1 行）：章节先发布，剧本才能发布
+        // （契约 §34.2 第 1 行）：章节先发布，剧本才能发布
         post("/api/chapters/" + chapterId + "/publish", null, owner);
         post("/api/scenarios/" + scenarioId + "/publish", null, owner);
         shelve(owner, scenarioId);
@@ -824,7 +824,7 @@ class CampaignFlowTest extends AbstractApiTest {
     private String shelveNewScenario(String token, String name) {
         String scenarioId = createScenario(token, name);
         String chapterId = createChapter(token, scenarioId, 1, "第一章", "正文");
-        // 批次 27（契约 §34.2 第 1 行）：剧本发布前置 = 章节全部已发布
+        // （契约 §34.2 第 1 行）：剧本发布前置 = 章节全部已发布
         post("/api/chapters/" + chapterId + "/publish", null, token);
         post("/api/scenarios/" + scenarioId + "/publish", null, token);
         shelve(token, scenarioId);

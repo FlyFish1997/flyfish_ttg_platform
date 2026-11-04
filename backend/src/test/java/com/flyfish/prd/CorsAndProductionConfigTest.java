@@ -21,7 +21,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 9「生产形态」的口径测试（依据 `.probe/BATCH9-KICKOFF.md` §3.2 / §3.3 + §9 修订 1）。
+ * 「生产形态」的口径测试（依据 `.probe/BATCH9-KICKOFF.md` §3.2 / §3.3 + §9 修订 1）。
  *
  * 它盯住三组**对外可观察**的契约，每组只有一个主 owner：
  *
@@ -29,8 +29,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *    与收紧后的两个头；**白名单外的源一个 CORS 头都拿不到**（否证性判据，§8 第一行风险）。
  *    这是跨域行为的**唯一**判据层：Node 的 `fetch` 不实现 CORS，用脚本打后端永远测不出缺陷。
  * 2. **匿名可达面**（§3.3 + 修订 1）——`/h2-console/` 与普通业务接口都必须**要令牌**且走统一包装，
- *    只有四条放行路径仍匿名可达（批次 22 起加 `/api/shop-groups`：注册页要未登录选组）。
- *    批次 9 删掉了 `.requestMatchers("/h2-console/**").permitAll()`
+ *    只有四条放行路径仍匿名可达（此前加 `/api/shop-groups`：注册页要未登录选组）。
+ *    删掉了 `.requestMatchers("/h2-console/**").permitAll`
  *    （它放行的是一个**从来不存在**的路径，见 application.yml 同处注释），本用例就是那行删除的回归网。
  *    刻意断言 **401 而不是 404**：`404` 在「路径不存在」和「控制台被关掉」两种情况下都会出现，
  *    是个恒真判据；`401` 才能因为「有人把 permitAll 加回来」而变红（test-audit 闸门要求）。
@@ -136,7 +136,7 @@ class CorsAndProductionConfigTest extends AbstractApiTest {
 
     @Test
     void h2ConsoleIsNoLongerAnonymousAndTheDocumentedAnonymousPathStillWorks() {
-        // 批次 9 修订 1 删掉了这行的 permitAll；它现在必须回到「需要令牌」。
+        // 修订 1 删掉了这行的 permitAll；它现在必须回到「需要令牌」。
         // 若有人把它加回来，这里会从 401 变成 404/200 → 红。
         ResponseEntity<Map> console = exchange(HttpMethod.GET, "/h2-console/", null, null);
         assertThat(console.getStatusCode())

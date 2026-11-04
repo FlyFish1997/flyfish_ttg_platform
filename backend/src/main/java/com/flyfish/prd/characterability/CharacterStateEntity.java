@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 角色状态。对应 {@code T_CHARACTER_STATE}（批次 34 / D56，契约 §41.2 / §41.4）。
+ * 角色状态。对应 {@code T_CHARACTER_STATE}（D56，契约 §41.2 / §41.4）。
  *
  * 一行 = 「某张角色卡上的某条持续效果」：
  *
@@ -51,7 +51,7 @@ public class CharacterStateEntity {
     @Column(name = "SOURCE_ID", length = 32)
     private String sourceId;
 
-    /** 剩余回合：每个**战役回合**推进时 −1（批次 52 起回合在战役层，不区分战斗 / 非战斗）；为 0 即失效（行保留）。 */
+    /** 剩余回合：每个**战役回合**推进时 −1（契约 §57 起回合在战役层，不区分战斗 / 非战斗）；为 0 即失效（行保留）。 */
     @Column(name = "REMAINING_ROUNDS")
     private Integer remainingRounds;
 

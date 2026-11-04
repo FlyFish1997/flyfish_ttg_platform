@@ -20,7 +20,7 @@ import { auth } from '../../../stores/auth'
  * 候选是用现成接口拼的（`shelfApi.listMine()` + `shelfApi.get(bookshelfId)`，按书架数 N+1 次），
  * 没有新增接口；将来若加 `GET /api/campaigns/shelf-scenarios`，改 `loadScenarioOptions` 一处即可。
  *
- * 批次 27（契约 §34.2 / D43-③）：**停用书架不能开新团**——候选只取 `status = ENABLED` 的书架条目；
+ * （契约 §34.2 / D43-③）：**停用书架不能开新团**——候选只取 `status = ENABLED` 的书架条目；
  * 后端在「所有命中的书架都停用」时返回 `40931`（`40405` 仍是「没有 SHELVED 条目」），两者提示要分开。
  * 已在进行的战役不受影响（本页只挡「新建」）。
  */
@@ -144,7 +144,7 @@ function scenarioOptionLabel(opt: ScenarioOption): string {
 }
 
 /**
- * 打开一条战役。批次 49（契约 **§54.10**）起「详情」分两处：
+ * 打开一条战役。（契约 **§54.10**）起「详情」分两处：
  * - **桌面**（`/campaigns/{id}`）= 地图 + 回合 + 行动面板（默认落点，「详情」按钮走它）；
  * - **管理**（`/campaigns/{id}/manage`）= 成员 / 场次 / 出勤 / 结束取消（行上「管理」按钮）。
  *
@@ -176,7 +176,7 @@ async function load(): Promise<void> {
  * 本店家书架上的剧本 = **启用书架**条目里「上架」的那些（按 scenarioId 去重）。
  * **不是** `shelvable()`：那个回答的是"我能不能上架"，包含"别人分享给我的、我还没上架的"。
  *
- * 批次 27（§34.2 / D43-③）：**停用书架不能开新团**，所以候选先按 `shelf.status === 'ENABLED'`
+ * （§34.2 / D43-③）：**停用书架不能开新团**，所以候选先按 `shelf.status === 'ENABLED'`
  * 过滤再取明细——停用书架上的剧本即使 `SHELVED` 也不该出现在这里（后端同样会拒 `40931`）。
  */
 async function loadScenarioOptions(): Promise<void> {

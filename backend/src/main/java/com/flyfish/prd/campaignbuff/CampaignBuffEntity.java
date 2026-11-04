@@ -8,13 +8,13 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 战役增减益实例。对应 {@code T_CAMPAIGN_BUFF}（批次 71 / 契约 §70.2 / 业务规则 §28 R1）。
+ * 战役增减益实例。对应 {@code T_CAMPAIGN_BUFF}（契约 §70.2 / 业务规则 §28 R1）。
  *
  * ## 一行 = 「某个战役里，某个目标身上还有某个增减益，还剩几回合」
  *
  * - {@link #targetType} 决定 {@link #targetId} 指向地图格还是战役角色卡
  *   （字典 {@code CAMPAIGN_BUFF_TARGET}，见 {@link CampaignBuffTypes}）；
- * - 唯一键 `uq_t_campaign_buff (campaign_id, target_type, target_id, buff_id)` 是
+ * - 唯一键 `uq_t_campaign_buff (campaign_id,target_type,target_id,buff_id)` 是
  *   「同一目标同一增减益恒一份」的落点（业务规则 §28 R4）——重复施加走**刷新**而不是新插一行；
  * - **本行只存 `buff_id` 与剩余回合**，不存效果数值：效果在**读取时**按定义展开
  *   （契约 §70.7 第 3 条）。这样改了定义的效果，未到期的实例立刻跟着变，符合「只向前生效」。

@@ -6,7 +6,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 价格表接口的传输对象（批次 25 / D41，契约 §32.4 的前 3 行）。
+ * 价格表接口的传输对象（D41，契约 §32.4 的前 3 行）。
  *
  * 两条与其它模块一致的纪律：
  *

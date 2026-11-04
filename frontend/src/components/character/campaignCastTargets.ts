@@ -2,7 +2,7 @@ import { campaignApi, campaignCharacterApi } from '../../api/endpoints'
 import type { CampaignCharacterView } from '../../api/types'
 
 /**
- * **战斗外「指名目标」的候选加载**（`docs/接口契约.md` **§41.6**，批次 34 · D56）。
+ * **战斗外「指名目标」的候选加载**（`docs/接口契约.md` **§41.6**）。
  *
  * 契约口径：战斗外施放 / 使用支持**指名目标**——默认自己；候选 = 该角色所在**未结束战役**的
  * **在用（`ACTIVE`）角色卡**；**从战役角色卡页进入时固定该战役**。
@@ -18,7 +18,7 @@ import type { CampaignCharacterView } from '../../api/types'
  * - 未固定：`GET /api/campaigns/mine`（店家我开的）+ `GET /api/campaigns/joined`（玩家我参加的），
  *   两个都试、失败/无权限的那一侧忽略（`Promise.allSettled`），再逐个战役查角色卡名单。
  *
- * 拿不到任何候选时**不报错**：面板退回「只能以自己为目标」（character-scoped 端点，行为同批次 32/33）。
+ * 拿不到任何候选时**不报错**：面板退回「只能以自己为目标」（character-scoped 端点，行为同/33）。
  */
 
 /** 一个可选的目标（`value = ''` 表示自己，走 character-scoped 端点）。 */

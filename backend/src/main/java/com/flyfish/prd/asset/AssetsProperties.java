@@ -4,7 +4,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 /**
- * 资源（图片）配置（批次 63，契约 §1.2 末段）。
+ * 资源（图片）配置（契约 §1.2 末段）。
  *
  * 目前只有一个配置项：**上传图落盘目录**。为什么走配置项而不是写死常量：
  * 后端的工作目录在开发 / 测试 / 部署三种场景下不同（`mvn test` 跑在 `backend/`，

@@ -17,7 +17,7 @@ import { auth } from '../../../stores/auth'
 import CopyableIdText from '../../../components/common/CopyableIdText.vue'
 
 /**
- * 待审队列（店家 / 管理员，契约 **§46.8**，批次 39 · D28）。
+ * 待审队列（店家 / 管理员，契约 **§46.8**）。
  *
  * 口径（全部来自契约 §46 与业务规则 §18，页面只照做）：
  * 1. **默认全审**：决策一律先落「待审」，主持人处置后才执行；列表默认只筛 `PENDING_REVIEW`；
@@ -33,7 +33,7 @@ import CopyableIdText from '../../../components/common/CopyableIdText.vue'
  * 页面判据（冒烟第 73/74 条）：详情抽屉必须同时显示**请求原文 / 回执原文 / 理由 / 台词 / 倒计时**，
  * 并提供通过 / 打回 / 代打 / 恢复 / 回滚入口。
  *
- * 批次 45（契约 §51.6）追加：调度器失败自动暂停托管后，本页顶部出现「托管已被系统自动暂停」横幅
+ * （契约 §51.6）追加：调度器失败自动暂停托管后，本页顶部出现「托管已被系统自动暂停」横幅
  * （错误码 / 时间 / 简述）与「重新开启托管」按钮；横幅判据是 `aiEnabled = 0` 且 `lastAutoPause != null`
  * （冒烟第 78 条）。
  */
@@ -245,7 +245,7 @@ async function loadAll(): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
-  // 批次 45：刷新时连托管配置一起重读——「自动暂停」横幅就是靠 config 的 aiEnabled / lastAutoPause 判的
+  // ：刷新时连托管配置一起重读——「自动暂停」横幅就是靠 config 的 aiEnabled / lastAutoPause 判的
   await Promise.all([loadList(), loadOptions(), loadConfig()])
 }
 
@@ -477,7 +477,7 @@ async function submitTrigger(): Promise<void> {
 const config = ref<AiConfigView | null>(null)
 
 /**
- * 批次 45（契约 §51.3 / §51.6）：失败策略 = **自动暂停该战役托管**（不在本页重试、不自动恢复）。
+ * （契约 §51.3 / §51.6）：失败策略 = **自动暂停该战役托管**（不在本页重试、不自动恢复）。
  *
  * 横幅条件：`aiEnabled = false` **且** `lastAutoPause != null`（后端取最近一条系统写入的暂停日志）。
  * 只有这一种情况显示「已被系统自动暂停」，并把错误码 / 时间 / 简述给主持人看。
@@ -548,7 +548,7 @@ async function loadConfig(): Promise<void> {
 /**
  * 返回**管理页**（成员 / 场次 / 出勤 / 结束取消）。
  *
- * 批次 49（契约 §54.10）：`/campaigns/{id}` 已是**战役桌面**，「AI 托管」与「待审队列」
+ * （契约 §54.10）：`/campaigns/{id}` 已是**战役桌面**，「AI 托管」与「待审队列」
  * 的入口都在管理页——所以这里回到管理页才与来路一致（回到桌面会点不到同一个入口）。
  */
 function goBack(): void {

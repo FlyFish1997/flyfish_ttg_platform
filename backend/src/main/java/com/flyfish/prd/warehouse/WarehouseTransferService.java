@@ -8,7 +8,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 仓库 ↔ 角色卡搬运（契约 §31.4 第 5 行、§31.5，批次 24 D34）。
+ * 仓库 ↔ 角色卡搬运（契约 §31.4 第 5 行、§31.5D34）。
  *
  * 本批只有**一个方向**：仓库 → 角色卡（「取货到卡」）。反向（卸下 / 移除回仓库）不是端点，
  * 而是既有角色物品端点的新语义，落在 {@link CharacterItemService} 里。
@@ -16,7 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
  * ## 守恒：扣源 + 加目标（应用层校验第 44 条）
  *
  * 一次搬运 = `WarehouseService#takeOut`（校验仓库行属本人且 HELD、数量，扣数量 / 归零置
- * `REMOVED`）+ `CharacterItemService#addFromWarehouse`（按批次 18 加物品那一套校验并落卡）。
+ * `REMOVED`）+ `CharacterItemService#addFromWarehouse`（按契约 §26 加物品那一套校验并落卡）。
  * 两步在**同一个事务**里：后者抛错（无背包 `40013`、超背包容量 `40014`、物品停用 `40000` 等）
  * 时，前一步的扣减整笔回滚——**不许凭空增减**。
  *
@@ -64,7 +64,7 @@ public class WarehouseTransferService {
         WarehouseDtos.TakenItem taken =
                 warehouseService.takeOut(playerUserId, warehouseItemId, quantity);
 
-        // 2. 加目标：批次 18 加物品那套校验（背包前置 / 体积 / 堆叠合并 / 物品启用）+ 卡归属。
+        // 2. 加目标：契约 §26 加物品那套校验（背包前置 / 体积 / 堆叠合并 / 物品启用）+ 卡归属。
         //    失败 → 异常上抛，本事务连第 1 步的扣减一起回滚
         return characterItemService.addFromWarehouse(
                 characterId, playerUserId, taken.itemId(), quantity);

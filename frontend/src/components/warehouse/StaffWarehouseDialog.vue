@@ -7,7 +7,7 @@ import { dict } from '../../stores/dict'
 import type { ItemView, WarehouseSummaryView } from '../../api/types'
 
 /**
- * 店家 / 管理员 · 玩家仓库操作弹窗（`docs/接口契约.md` **§31.3 / §31.4 / §31.8**，批次 24 · D34）。
+ * 店家 / 管理员 · 玩家仓库操作弹窗（`docs/接口契约.md` **§31.3 / §31.4 / §31.8**）。
  *
  * 两个入口共用一个组件（只传 `userId` + `who`）：
  * - 管理员：「账号管理」每行（`AdminShopView.vue`）——**管理员不受组限制**；

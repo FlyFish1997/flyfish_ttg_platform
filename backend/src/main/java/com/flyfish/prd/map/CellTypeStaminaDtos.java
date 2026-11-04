@@ -1,10 +1,10 @@
 package com.flyfish.prd.map;
 
 /**
- * 「格类型体力」基础数据的传输对象（批次 55 / 契约 §59；批次 61 / 契约 §62 扩两个字段）。
+ * 「格类型体力」基础数据的传输对象（契约 §59 契约 §62 扩两个字段）。
  *
  * `GET` 返回**字典 `MAP_CELL_TYPE` 的全部码值**（含停用）每行四项：
- * `{cellType, cellTypeLabel, status, staminaCost}`——标签与启停状态来自字典，
+ * `{cellType,cellTypeLabel,status,staminaCost}`——标签与启停状态来自字典，
  * 消耗来自本表或默认值。`PUT` 收 `{staminaCost}`，回同一形状（改后的那一行）。
  * 刻意不暴露 `cellTypeStaminaId` / 时间戳——这是**基础数据**，前端只按格类型读写。
  */

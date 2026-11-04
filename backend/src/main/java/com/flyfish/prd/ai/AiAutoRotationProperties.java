@@ -5,7 +5,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 /**
- * 自动轮转调度器的配置项（批次 45 / D71，契约 §51.3）。**不进库**——它控制的是「调度器本身」；
+ * 自动轮转调度器的配置项（D71，契约 §51.3）。**不进库**——它控制的是「调度器本身」；
  * 每个战役是否轮转看 {@code T_AI_CAMPAIGN_CONFIG.auto_rotation_enabled}（缺省 0 = 关）。
  *
  * 两个配置项：

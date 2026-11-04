@@ -18,14 +18,14 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 32（D53）端到端测试：物品使用 / 技能施放（契约 {@code docs/接口契约.md} §39；
+ * （D53）端到端测试：物品使用 / 技能施放（契约 {@code docs/接口契约.md} §39；
  * 应用层校验第 57 / 58 条）。
  *
  * # 每个用例保护哪一条契约
  *
  * | 用例 | 契约 |
  * |---|---|
- * | 物品定义 ×2 | §39.2 / §39.3：`healAmount` 落库、视图 15 项（批次 37 起 16 项，多 `weaponDamage`）；校验 0~999、**仅消耗品可 > 0**、PUT 整体替换 |
+ * | 物品定义 ×2 | §39.2 / §39.3：`healAmount` 落库、视图 15 项（此前 16 项，多 `weaponDamage`）；校验 0~999、**仅消耗品可 > 0**、PUT 整体替换 |
  * | 技能定义 | §39.2 / §39.3：`buffDurationRounds` 视图字段；校验 0~99、缺省 0、PUT 整体替换 |
  * | 角色卡技能视图 | §39.3：`CharacterSkillView` 加 `buffDurationRounds` |
  * | 战斗内使用物品 ×6 | §39.3 / §39.4：`ITEM_USE` 行动记录（`item_id` + 目标治疗前后生命值）、治疗封顶、满血仍消耗、堆叠减量到 0 → `REMOVED` 清槽、不可堆叠直接 `REMOVED`、不可用物品 `40018` / `40415` / `40416` |
@@ -33,9 +33,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 战斗内施放技能 ×4 | §39.5：扣职业点 / 心灵点、生成 `T_BATTLE_BUFF`（`source_type = SKILL`、`remaining = 定义值`）、重复施放叠加新行、多效果行、目标不可战斗 |
  * | 不可施放 ×2 | §39.5：`40423` / `40000` / `40938`（无持续回合 / 无效果行）、`40937` 点数不足、失败回滚不扣点 |
  * | 战斗外使用物品 ×4 | §39.4 第 4–7 条：治疗、`ItemUseView` 全字段、所有未结束战役恢复可战斗（终态不动）、写 `T_OPERATION_LOG`、无战役行只改生命 |
- * | 战斗外技能 ×3 | 批次 32 / §39.5 的扣点与日志 + **批次 34 / §41.4 第 1 条**：扣点后为目标生成 `T_CHARACTER_STATE`（`states`）；不生成战斗增益、不改生命；不消耗点数时点数字段为 null |
+ * | 战斗外技能 ×3 | 契约 §39.5 的扣点与日志 + **§41.4 第 1 条**：扣点后为目标生成 `T_CHARACTER_STATE`（`states`）；不生成战斗增益、不改生命；不消耗点数时点数字段为 null |
  * | 权限矩阵 ×2 | §39.3：卡主 / 该角色进行中战役的店家 → 200；其它人 → `40302`；匿名 → `401`；角色不可见 → `40406` |
- * | 旧行动不回归 | §16.2 / §38.3：`MOVE` / `SKILL_DAMAGE` 与三类权限判定在扩了三种 actionType（批次 37 再加 `WEAPON_DAMAGE`）后行为不变 |
+ * | 旧行动不回归 | §16.2 / §38.3：`MOVE` / `SKILL_DAMAGE` 与三类权限判定在扩了三种 actionType（再加 `WEAPON_DAMAGE`）后行为不变 |
  *
  * # 夹具纪律
  *
@@ -85,7 +85,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertCode(createItem(admin, "武器带治疗", ItemTypes.WEAPON, 5, 0),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
-        // 批次 48（契约 §53.3）：店家**可以**建物品（创建者归属 = 店家）；玩家仍然写不了 → 40300
+        // （契约 §53.3）：店家**可以**建物品（创建者归属 = 店家）；玩家仍然写不了 → 40300
         String shop = createShopAndLogin("it_b32_item_shop_" + suffix);
         Map<String, Object> shopItem = ok(createItem(shop, "店家自建物品", ItemTypes.CONSUMABLE, 1, 1),
                 "店家可建物品（批次 48 起）");
@@ -377,7 +377,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 战斗内物品行动的目标 / 行动者规则（批次 53 / 契约 §58：动作端点改战役层）：
+     * 战斗内物品行动的目标 / 行动者规则（契约 §58：动作端点改战役层）：
      * 目标不在参战名单 → `40413`；行动者不是本战役在用卡 → `40414`；`40935` / `40916` 不变。
      */
     @Test
@@ -840,8 +840,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
     // ==================== 战斗外：施放技能（§39.5） ====================
 
     /**
-     * 战斗外施放：扣点 + 写 `SKILL_CAST` 日志（批次 32），并**按技能效果行生成角色状态**
-     * （批次 34 / §41.4 第 1 条：`remaining_rounds = buff_duration_rounds`、`status = ACTIVE`）；
+     * 战斗外施放：扣点 + 写 `SKILL_CAST` 日志，并**按技能效果行生成角色状态**
+     * （契约 §41.4 第 1 条：`remaining_rounds = buff_duration_rounds`、`status = ACTIVE`）；
      * **不生成战斗增益、不改生命值**（战斗内才写 `T_BATTLE_BUFF`，§41.4 第 5 条）。
      */
     @Test
@@ -909,7 +909,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
 
     /**
      * 不消耗点数（类型空 / 数量 0）→ 点数字段为 null、点数不变；`MIND` 扣心灵点。
-     * 两个技能都带持续回合与效果行（批次 34 起战斗外施放要求 `buff_duration_rounds ≥ 1`，否则 `40938`）。
+     * 两个技能都带持续回合与效果行（此前战斗外施放要求 `buff_duration_rounds ≥ 1`，否则 `40938`）。
      */
     @Test
     void externalSkillCastNoCostAndMindPoint() {
@@ -985,7 +985,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertThat(professionOf(characterId)).isEqualTo(1);
         assertThat(logCount(SKILL_CAST, characterId)).isZero();
 
-        // 批次 34 / §41.4 第 1 条：持续回合 0 → 40938；点数已在生成前扣减、失败整笔回滚（不白扣）
+        // 契约 §41.4 第 1 条：持续回合 0 → 40938；点数已在生成前扣减、失败整笔回滚（不白扣）
         String noDuration = createdSkill(admin, "无持续回合技能", "PROFESSION", 1, 0,
                 List.of(effect("STRENGTH", 1))).get("skillId").toString();
         String noDurationRow = equipSkillRaw(characterId, noDuration);
@@ -1071,14 +1071,14 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertThat(attack.get("actionType")).isEqualTo("SKILL_DAMAGE");
         assertThat(attack.get("itemId")).isNull();
 
-        // 非法 actionType 仍 40000（批次 37 起 WEAPON_DAMAGE 已合法，这里换一个真正不存在的码值）
+        // 非法 actionType 仍 40000（此前 WEAPON_DAMAGE 已合法，这里换一个真正不存在的码值）
         assertCode(postAction(duel.battleId(), body(
                         "actionType", "TELEPORT",
                         "actorCampaignCharacterId", duel.actorCc(),
                         "toRowNo", 0, "toColNo", 0), world.token()),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
-        // 三类权限（批次 53 / 契约 §58：动作端点按**战役可见性**判）：非参战玩家 40411、他店 40302、匿名 401
+        // 三类权限（契约 §58：动作端点按**战役可见性**判）：非参战玩家 40411、他店 40302、匿名 401
         String player = createUserAndLogin("it_b32_old_p_" + suffix, Roles.PLAYER);
         String otherShop = createShopAndLogin("it_b32_old_s_" + suffix);
         assertCode(useItemActionAs(player, duel, duel.actorCc(), duel.targetCc(), "x"),
@@ -1127,7 +1127,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         return new World(token, campaignId, scenarioId, mapId);
     }
 
-    /** 同一剧本下再开一个战役（默认 `PREPARING`；批次 32 的「进行中战役」测试要多种状态）。 */
+    /** 同一剧本下再开一个战役（默认 `PREPARING`；的「进行中战役」测试要多种状态）。 */
     private String newCampaign(World world, String status) {
         String campaignId = data(post("/api/campaigns", body(
                 "campaignName", "批次32团_" + UUID.randomUUID(), "scenarioId", world.scenarioId()),

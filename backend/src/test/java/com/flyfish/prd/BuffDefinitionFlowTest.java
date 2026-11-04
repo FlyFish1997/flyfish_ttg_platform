@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 增减益**定义模块**的端到端测试（接口契约 §70.3 / §70.4 / §70.5，业务规则契约 §28 R1–R3；
- * 批次 71 / D74）。
+ * ）。
  *
  * 与同批另外两个测试类的分工：
  * - {@code MapCellBuffFlowTest}（地图格挂靠 + 组闸的**调用点**）与

@@ -88,11 +88,11 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
     @Autowired
     private ShopGroupService shopGroupService;
 
-    /** 批次 24（D34）：种子器要给演示玩家建仓库，构造它时需要这个依赖（见 {@link #demoDataSeeder()}）。 */
+    /** （D34）：种子器要给演示玩家建仓库，构造它时需要这个依赖（见 {@link #demoDataSeeder}）。 */
     @Autowired
     private WarehouseService warehouseService;
 
-    /** 批次 48（契约 §53.6）：演示在途战役的 5 个依赖（见 {@link #demoDataSeeder()}）。 */
+    /** （契约 §53.6）：演示在途战役的 5 个依赖（见 {@link #demoDataSeeder}）。 */
     @Autowired
     private CampaignService campaignService;
 
@@ -108,11 +108,11 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
     @Autowired
     private BattleService battleService;
 
-    /** 批次 49（契约 §54）：演示种子给两张演示卡补落位，构造它时要多一个 `PositionService`。 */
+    /** （契约 §54）：演示种子给两张演示卡补落位，构造它时要多一个 `PositionService`。 */
     @Autowired
     private PositionService positionService;
 
-    /** 批次 49：补位后回满那 1 点体力，构造种子器时还要多一个 `CharacterStaminaStore`。 */
+    /** ：补位后回满那 1 点体力，构造种子器时还要多一个 `CharacterStaminaStore`。 */
     @Autowired
     private CharacterStaminaStore staminaStore;
 
@@ -140,7 +140,7 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
      * 1. 第一次造出 3 种族 + 3 职业；
      * 2. 第二次不重复插（按名判存在）——两次之后表里仍是 3 + 3，账号也只有一份；
      * 3. 演示定义可用：登录用户能从接口读到、建 NPC 时引用它们是 200；
-     * 4. `T_RACE_ATTR` 仍留空（批次 17 口径：没配 = 五项按 0 读，§27.5）。
+     * 4. `T_RACE_ATTR` 仍留空（口径：没配 = 五项按 0 读，§27.5）。
      */
     @Test
     void demoDefinitionsAreSeededIdempotentlyAndUsable() {
@@ -160,7 +160,7 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
                 DemoDataSeeder.SHOP_LOGIN))
                 .as("演示账号也只有一份").isEqualTo(1);
 
-        // 批次 24（D34，契约 §31.2）：演示玩家有一个仓库（容量默认 100），重复种子不得建第二个
+        // （D34，契约 §31.2）：演示玩家有一个仓库（容量默认 100），重复种子不得建第二个
         assertThat(jdbc.queryForObject(
                 "select count(*) from public.t_warehouse w join public.t_user u "
                         + "on u.user_id = w.user_id where u.login_name = ?",
@@ -214,7 +214,7 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
     }
 
     /**
-     * 批次 22（契约 §29.6）：默认分组「演示店家组」按名幂等，演示店家 / 玩家归入，管理员保持 NULL。
+     * （契约 §29.6）：默认分组「演示店家组」按名幂等，演示店家 / 玩家归入，管理员保持 NULL。
      *
      * 判据分三层：
      * 1. **幂等**：跑两次种子后同名分组仍只有一行（按名判存在，不靠随机 ID）；
@@ -227,7 +227,7 @@ class DemoRaceProfessionSeedTest extends AbstractApiTest {
     @Test
     void demoDefaultShopGroupIsSeededIdempotentlyAndAccountsAreAssigned() {
         // 先在「演示账号已存在」的状态下跑一次（同一库文件可能保留了上次运行的演示账号），
-        // 再把它们的 group_id 清空 —— 这就精确复现了「批次 22 之前建的老演示库」。
+        // 再把它们的 group_id 清空 —— 这就精确复现了「此前建的老演示库」。
         demoDataSeeder().run(null);
         jdbc.update("update public.t_user set group_id = null where login_name in (?, ?)",
                 DemoDataSeeder.SHOP_LOGIN, DemoDataSeeder.PLAYER_LOGIN);

@@ -14,7 +14,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 64（契约 §64.2 / §64.8 后端判据 1~6、9、10、12）：章节地图切换 + 主持人推进章节
+ * （契约 §64.2 / §64.8 后端判据 1~6、9、10、12）：章节地图切换 + 主持人推进章节
  * + 全局站位唯一的端到端测试。
  *
  * # 每个用例保护哪一条契约
@@ -328,7 +328,7 @@ class Batch64ChapterSwitchFlowTest extends AbstractApiTest {
     /**
      * 契约 ②.4：结束场次写 `progress_chapter_id = 第 3 章` → 同事务把 `current_chapter_no` 抬到 3。
      *
-     * 这条守的是批次 34「结束场次推进」的既有行为：本批把桌面推导来源从场次改成战役列，
+     * 这条守的是「结束场次推进」的既有行为：本批把桌面推导来源从场次改成战役列，
      * 但「结束场次仍然会推进」必须一字不差。
      */
     @Test

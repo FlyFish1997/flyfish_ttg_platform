@@ -602,7 +602,7 @@ class CampaignCharacterFlowTest extends AbstractApiTest {
     /**
      * **这批为什么存在**：§16.1 的 `campaignCharacterId` **第一次能从真实接口拿到**——
      * 用本批的加卡端点登记一张卡，把返回的 id 直接喂给真实的战斗加参战者端点，
-     * 中途**没有任何直插库的夹具**（批次 8 的测试只能直插 `T_CAMPAIGN_CHARACTER`）。
+     * 中途**没有任何直插库的夹具**（的测试只能直插 `T_CAMPAIGN_CHARACTER`）。
      */
     @Test
     void campaignCharacterIdFromThisEndpointIsAcceptedByBattle() {
@@ -613,7 +613,7 @@ class CampaignCharacterFlowTest extends AbstractApiTest {
         String chapterId = data(post("/api/scenarios/" + scenarioId + "/chapters",
                 Map.of("chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文"), token))
                 .get("chapterId").toString();
-        // 批次 27（契约 §34.2 第 1 行）：先发布章节，再发布剧本（否则 40930）
+        // （契约 §34.2 第 1 行）：先发布章节，再发布剧本（否则 40930）
         post("/api/chapters/" + chapterId + "/publish", null, token);
         post("/api/scenarios/" + scenarioId + "/publish", null, token);
         String bookshelfId = data(post("/api/bookshelves", Map.of("bookshelfName", "书架_" + suffix), token))
@@ -683,7 +683,7 @@ class CampaignCharacterFlowTest extends AbstractApiTest {
         String chapterId = data(post("/api/scenarios/" + scenarioId + "/chapters",
                 Map.of("chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文"), token))
                 .get("chapterId").toString();
-        // 批次 27（契约 §34.2 第 1 行）：剧本发布前置 = 章节全部已发布
+        // （契约 §34.2 第 1 行）：剧本发布前置 = 章节全部已发布
         post("/api/chapters/" + chapterId + "/publish", null, token);
         post("/api/scenarios/" + scenarioId + "/publish", null, token);
         String bookshelfId = data(post("/api/bookshelves", Map.of("bookshelfName", "书架_" + suffix), token))

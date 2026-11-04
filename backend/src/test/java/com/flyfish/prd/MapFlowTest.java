@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * - 格子批量 upsert：**存在则更新、不存在则建**（两个分支都真的走到）、坐标越界 40003、
  *   passable / moveCost 非法 40000、整批原子；
  * - 归属：地图编辑权 = 章节归属方（含**剧本转让后归属跟着走**），别人的图一律 40407；
- * - 批次 8：**废墟格通行性逐格可选、缺省不可通行**，且移动真的按它判（`ruin` 缺省 → 40009；
+ * - ：**废墟格通行性逐格可选、缺省不可通行**，且移动真的按它判（`ruin` 缺省 → 40009；
  *   `ruin?passable=1` → 能走进去且 `insideBuilding = false`）；
  * - `T_ATTR_VALUE` 没有任何写入口。
  *
@@ -253,7 +253,7 @@ class MapFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 批次 55（契约 §59）：建图 / 补建格子的 `move_cost` 默认值取「格类型体力」基础数据；
+     * （契约 §59）：建图 / 补建格子的 `move_cost` 默认值取「格类型体力」基础数据；
      * **显式逐格 upsert 仍以请求体为准**（既有优先序不变）。
      */
     @Test
@@ -315,7 +315,7 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(cellAt(token, mapId, 0, 0).get("moveCost")).isEqualTo(0);
     }
 
-    // ---------- 批次 4：被建筑占用的格子不许普通写入（§12.3）----------
+    // ---------- ：被建筑占用的格子不许普通写入（§12.3）----------
 
     /**
      * 占用格被拒 → **整批 40908**；并且**全或无**：同一批里那格合法格**一格都没被改动**。
@@ -563,7 +563,7 @@ class MapFlowTest extends AbstractApiTest {
         String scenarioId = createScenario(from, "待转让的剧本");
         String chapterId = createChapter(from, scenarioId, 1, "第一章");
         String mapId = createMap(from, chapterId, "随剧本走的图", 2, 2);
-        // 批次 27（契约 §34.2 第 1 行）：章节先发布，剧本才能发布（否则 40930）
+        // （契约 §34.2 第 1 行）：章节先发布，剧本才能发布（否则 40930）
         post("/api/chapters/" + chapterId + "/publish", null, from);
         post("/api/scenarios/" + scenarioId + "/publish", null, from);
 
@@ -615,7 +615,7 @@ class MapFlowTest extends AbstractApiTest {
                 .as("格子不该被写入任何属性值").isZero();
     }
 
-    // ---------- 批次 8：废墟格的通行性（F1 / 应用层校验第 37 条）----------
+    // ---------- ：废墟格的通行性（F1 / 应用层校验第 37 条）----------
     //
     // 分工（同一契约只留一个最强边界的主 owner）：
     // - **BuildingFlowTest** 自己那两条钉「`ruin` 把哪个值写进 `passable`」（缺省 0 / 显式 1 / 非法 40000，库层断言）；
@@ -776,10 +776,10 @@ class MapFlowTest extends AbstractApiTest {
         return data(get("/api/users/me", token)).get("userId").toString();
     }
 
-    // ---------- 批次 8 的辅助 ----------
+    // ---------- 的辅助 ----------
 
     /**
-     * 逐格变废墟（§12.3 的 `ruin` 端点）。批次 8 起它带可选 `passable`：
+     * 逐格变废墟（§12.3 的 `ruin` 端点）。此前它带可选 `passable`：
      * `null` = 不传 = 缺省 **0（不可通行）**，`1` = 这一格废墟可以走进去。
      */
     private void ruinCell(String token, String mapId, String placementId,

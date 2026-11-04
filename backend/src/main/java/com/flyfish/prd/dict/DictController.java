@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 字典接口。7 个端点（批次 28 加 5 个管理员维护入口，契约 §35.2）：
+ * 字典接口。7 个端点（加 5 个管理员维护入口，契约 §35.2）：
  *
  * | 方法 | 路径 | 谁 | 说明 |
  * |---|---|---|---|
@@ -24,8 +24,8 @@ import java.util.List;
  * | PUT | `/api/dicts/{dictType}/items/{dictId}` | **管理员** | 改名称 / 排序 / 颜色（整体替换） |
  * | POST | `/api/dicts/{dictType}/items/{dictId}/enable` `/disable` | **管理员** | 启停（幂等） |
  *
- * **公开读两个端点一行不改**（批次 2 冻结）：任何登录用户可读，刻意不挂 `@PreAuthorize`——
- * 它们对角色没有要求，挂上只会多一层无用判定。批次 28 只**新增**管理员写侧，
+ * **公开读两个端点一行不改**（契约 §2 冻结）：任何登录用户可读，刻意不挂 `@PreAuthorize`——
+ * 它们对角色没有要求，挂上只会多一层无用判定。契约 §35 只**新增**管理员写侧，
  * 停用后从公开读消失、再启用恢复是既有"只出启用项"的直接结果，没有改读侧逻辑。
  *
  * ⚠️ 也**刻意不把公开读加进 SecurityConfig 的 permitAll**：字典是内部码表，
@@ -49,7 +49,7 @@ public class DictController {
         this.dictAdminService = dictAdminService;
     }
 
-    // ---------- 公开读（批次 2 冻结，一行不改）----------
+    // ---------- 公开读（契约 §2 冻结，一行不改）----------
 
     @GetMapping("/dicts")
     public ApiResponse<List<DictDtos.DictGroupView>> all() {
@@ -61,7 +61,7 @@ public class DictController {
         return ApiResponse.ok(dictService.listByType(dictType));
     }
 
-    // ---------- 管理员维护（批次 28，契约 §35.2）----------
+    // ---------- 管理员维护（契约 §35.2）----------
 
     /** 全量（**含停用**），维护页用；字段与公开读同一 `DictItemView`（11 字段形状不变）。 */
     @GetMapping("/admin/dicts")

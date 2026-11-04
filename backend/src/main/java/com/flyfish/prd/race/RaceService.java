@@ -22,7 +22,7 @@ import java.util.List;
  * 2. `raceDesc` 可选、≤ 2000；
  * 3. 状态只走 `enable` / `disable`；`PUT` 不收 `status`。
  *
- * ## 与批次 17 的种族值（`T_RACE_ATTR`）的关系
+ * ## 与（契约 §25）的种族值（`T_RACE_ATTR`）的关系
  *
  * **本类不写 `T_RACE_ATTR`，也不读它**：种族值由 {@code RaceAttrService} 单独维护。
  * 契约 §27.5 明说「种族值仍留空：没配 = 五项按 0 读」，所以这里新建种族后**不会**顺手

@@ -9,7 +9,7 @@ import java.time.LocalDateTime;
 import java.util.Optional;
 
 /**
- * 剧本世界观快照的写与读（批次 35 / D31，契约 §42.4.3）。
+ * 剧本世界观快照的写与读（D31，契约 §42.4.3）。
  *
  * 与 {@link ScenarioWorldviewService} 分成两个类是有意的：{@code ScenarioService.publish}
  * 需要**写**快照，而 {@link ScenarioWorldviewService} 需要 {@code ScenarioService} 判剧本归属——

@@ -1,7 +1,7 @@
 package com.flyfish.prd.buff;
 
 /**
- * 增减益效果目标的码值（字典 {@code BUFF_EFFECT_TARGET}；批次 71 / D74，契约 §70.2 / 业务规则 §28 R2）。
+ * 增减益效果目标的码值（字典 {@code BUFF_EFFECT_TARGET}；D74，契约 §70.2 / 业务规则 §28 R2）。
  *
  * ## 六个码值，两类消费路径（这是为什么要写全六个常量）
  *

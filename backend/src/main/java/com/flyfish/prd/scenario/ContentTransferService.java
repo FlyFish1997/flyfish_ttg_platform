@@ -79,7 +79,7 @@ public class ContentTransferService {
         // 只有查库断言能验到它。
         shareService.revokeAllForScenario(scenarioId);
 
-        // 批次 27（契约 §34.2 第 4 行 / D43-④）：与上面「旧分享作废」同一事务，
+        // （契约 §34.2 第 4 行 / D43-④）：与上面「旧分享作废」同一事务，
         // 把**除新作者外**所有书架上该剧本的已上架条目自动下架。
         // 新作者名下的条目保留——转让之后这就是他的内容，不该被误伤。
         // 只碰 SHELVED 行；重新授权后上架仍复用同一行（upsert）。

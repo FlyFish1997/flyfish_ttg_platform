@@ -5,7 +5,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import java.util.List;
 
 /**
- * 技能定义查询（批次 29，契约 §36.3）。
+ * 技能定义查询（契约 §36.3）。
  *
  * **过滤写在方法名里**（与 {@code ItemRepository} / {@code TalentRepository} 同一条纪律）：
  * 「列表默认只出启用项」是 §36.3 的对外行为，放在方法名里就没有"调用方忘了过滤"的机会。

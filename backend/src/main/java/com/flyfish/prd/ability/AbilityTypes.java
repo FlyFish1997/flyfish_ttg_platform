@@ -1,7 +1,7 @@
 package com.flyfish.prd.ability;
 
 /**
- * 自带能力清单行 / 能力类型码值，对应字典 {@code ABILITY_TYPE}（批次 29，契约 §36.2）。
+ * 自带能力清单行 / 能力类型码值，对应字典 {@code ABILITY_TYPE}（契约 §36.2）。
  *
  * `T_RACE_ABILITY` / `T_PROFESSION_ABILITY` 两张表的 `ability_type` 只有这两个取值：
  * `TALENT` 指向 `T_TALENT.talent_id`、`SKILL` 指向 `T_SKILL.skill_id`——

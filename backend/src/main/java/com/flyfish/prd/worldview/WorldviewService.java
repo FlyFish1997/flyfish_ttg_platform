@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * 世界观（批次 35 / D31，契约 §42.4）。
+ * 世界观（D31，契约 §42.4）。
  *
  * 本类落地的口径：
  * - **可见性**（§42.4.8）：详情 / 列表只对创建者或**被有效授权者**开口；
@@ -50,7 +50,7 @@ public class WorldviewService {
      * 建世界观。`creatorId` 由 Controller 按当前登录用户填，绝不从请求体收；
      * 状态固定从启用起步（停用只能是后续动作）。
      *
-     * ⚠️ 批次 63（契约 §3.2）起这是**保留的旧重载**：封面走 4 参那个。留着它是为了让
+     * ⚠️ （契约 §3.2）起这是**保留的旧重载**：封面走 4 参那个。留着它是为了让
      * 既有调用点（脚本 / 将来的演示数据）一处都不用改——「不传封面」与「传 null 封面」是同一件事。
      */
     @Transactional
@@ -59,7 +59,7 @@ public class WorldviewService {
     }
 
     /**
-     * 建世界观的**完整入口**（批次 63，契约 §3.2 新增 `coverUrl`）。
+     * 建世界观的**完整入口**（契约 §3.2 新增 `coverUrl`）。
      *
      * `coverUrl` 为 `null` / 空白 = 用默认封面——**不在这里补默认图地址**：
      * 列里只存「用户填了什么」，生效值由读侧 {@code DefaultAssets} 换算（与剧本封面同一条道理）。
@@ -84,7 +84,7 @@ public class WorldviewService {
     /**
      * 部分更新：只改标题 / 正文，不动状态与创建者；**停用也可编辑**（§42.3）。
      *
-     * 批次 63 起这是**保留的旧重载**（封面走 5 参那个），理由同 {@link #create}。
+     * 契约 §63 起这是**保留的旧重载**（封面走 5 参那个），理由同 {@link #create}。
      */
     @Transactional
     public WorldviewEntity update(String worldviewId, String userId,
@@ -93,7 +93,7 @@ public class WorldviewService {
     }
 
     /**
-     * 部分更新（批次 63，契约 §3.2 新增 `coverUrl`）。
+     * 部分更新（契约 §3.2 新增 `coverUrl`）。
      *
      * 封面口径：**`null` = 不改**（与其它字段同一条「只改非空项」习惯）；传空串是**有意义的业务值**
      * ——「清掉自定义封面、回到默认图」，所以不把空串当"没传"折掉。

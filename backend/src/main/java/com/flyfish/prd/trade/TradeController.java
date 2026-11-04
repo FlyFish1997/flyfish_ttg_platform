@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 交易接口（契约 §32.4，批次 25 / D41）。**7 个端点**（前缀 `/api/trade` 与 `/api/trades`）：
+ * 交易接口（契约 §32.4，D41）。**7 个端点**（前缀 `/api/trade` 与 `/api/trades`）：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

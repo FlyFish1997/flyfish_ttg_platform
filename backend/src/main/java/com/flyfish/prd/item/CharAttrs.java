@@ -1,7 +1,7 @@
 package com.flyfish.prd.item;
 
 /**
- * 角色与物品属性码值，对应字典 {@code CHAR_ATTR}（批次 18 新增，契约 §5.4 第 1 条）。
+ * 角色与物品属性码值，对应字典 {@code CHAR_ATTR}（新增，契约 §5.4 第 1 条）。
  *
  * `T_ATTR_VALUE.attr_code` 按 `owner_type` **分流**：地图类四个 owner 用 `MAP_ATTR`，
  * `CHARACTER` / `ITEM` 用这张 `CHAR_ATTR`。一张字典不混两种语义。

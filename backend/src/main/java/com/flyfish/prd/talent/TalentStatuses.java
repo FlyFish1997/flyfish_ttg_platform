@@ -1,7 +1,7 @@
 package com.flyfish.prd.talent;
 
 /**
- * 天赋定义的状态码值，对应字典 {@code ENABLE_STATUS}（批次 29，契约 §36）。
+ * 天赋定义的状态码值，对应字典 {@code ENABLE_STATUS}（契约 §36）。
  *
  * 与 {@code RaceStatuses} / {@code ItemStatuses} 等**同一组码值**：真源在
  * {@code tools/schema/seeds/dict.json}，这里只是代码引用它时的名字。

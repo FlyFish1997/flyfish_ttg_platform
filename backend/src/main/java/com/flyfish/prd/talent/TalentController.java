@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 天赋定义接口（契约 §36.3，批次 29）。6 个端点：
+ * 天赋定义接口（契约 §36.3）。6 个端点：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

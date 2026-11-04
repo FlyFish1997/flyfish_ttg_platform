@@ -17,7 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * AI 托管与人工审核接口（批次 39 / D28，契约 §46.4）。整组 13 个端点。
+ * AI 托管与人工审核接口（D28，契约 §46.4）。整组 13 个端点。
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

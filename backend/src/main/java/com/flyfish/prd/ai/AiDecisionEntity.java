@@ -8,10 +8,10 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * AI 决策记录。对应 {@code T_AI_DECISION}（批次 39 / D28，契约 §46.3 / §46.5）——
+ * AI 决策记录。对应 {@code T_AI_DECISION}（D28，契约 §46.3 / §46.5）——
  * 三段式（请求快照 / 回执原文 / 审核轨迹）+ 异议 + 回滚，**一次尝试一行**。
  *
- * 归组键是 {@code (request_id, attempt_no)}（唯一）；`request_id` 也是发给 AI 中心的幂等键。
+ * 归组键是 {@code (request_id,attempt_no)}（唯一）；`request_id` 也是发给 AI 中心的幂等键。
  * 历史行只增不改（约定 2）：状态变更只改状态与轨迹字段，不改写请求 / 回执原文。
  */
 @Entity

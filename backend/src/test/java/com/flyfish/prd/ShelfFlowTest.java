@@ -189,9 +189,9 @@ class ShelfFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 撤回分享会**自动下架**接收方书架上该剧本的已上架条目（批次 27，契约 §34.2 第 3 行 / D43-④）。
+     * 撤回分享会**自动下架**接收方书架上该剧本的已上架条目（契约 §34.2 第 3 行 / D43-④）。
      *
-     * 本用例改写自批次 27 之前的 `revokingShareLeavesExistingShelfEntryAlone`：旧口径是
+     * 本用例改写自此前的 `revokingShareLeavesExistingShelfEntryAlone`：旧口径是
      * 「撤回只拦住**新的**上架、不替用户改书架」，新口径改成同一事务内自动下架，
      * 否则「授权已被撤回、剧本却还挂在店里卖」无法收拾。
      *
@@ -457,7 +457,7 @@ class ShelfFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 转让剧本会**自动下架除新作者外**所有书架上的已上架条目（批次 27，契约 §34.2 第 4 行 / D43-④）。
+     * 转让剧本会**自动下架除新作者外**所有书架上的已上架条目（契约 §34.2 第 4 行 / D43-④）。
      *
      * 覆盖面：旧作者的条目、两个接收方的条目都要落成 `UNSHELVED`；新作者名下的条目
      * **保留 `SHELVED`**（转让之后那就是他的内容）；同一事务里旧分享仍是 `REVOKED`。

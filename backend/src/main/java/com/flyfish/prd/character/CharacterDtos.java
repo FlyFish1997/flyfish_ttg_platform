@@ -11,7 +11,7 @@ import java.time.LocalDateTime;
  * **入参里没有 `userId`、没有 `characterKind`、也没有 `status`**——
  * 卡主、类别、状态由服务端决定，绝不让调用方声明（校验第 8 条从根上断掉）。
  *
- * 出参是**身份类 12 项 + 数值 17 项 + 派生 3 项**（批次 17，契约 §25.4；派生 3 项批次 38 / §45.3）。批次 21（D35，§28.2）起，
+ * 出参是**身份类 12 项 + 数值 17 项 + 派生 3 项**（契约 §25.4；派生 3 项 §45.3）。契约 §28（D35，§28.2）起，
  * 玩家卡与 NPC 卡共用**同一条**数值规则：建卡请求**给了数值就填，没给仍 `null`**——
  * 不带数值的旧请求行为一字不变。请求**入参**里仍然没有 `max_*` 与资源点当前值——
  * 那是服务端推导的（§25.2 末段）。
@@ -30,7 +30,7 @@ public final class CharacterDtos {
     /**
      * 建 NPC 卡（契约 §5 + §25.2）。
      *
-     * 身份类 6 项之外，批次 17 新增**可选**数值输入：等级 + 五项属性。
+     * 身份类 6 项之外，（契约 §25）新增**可选**数值输入：等级 + 五项属性。
      * 注意这里**没有** `max_*`、也没有三种资源点的当前值——契约 §25.2 明说
      * 「客户端不得提交上限与当前值」，它们由服务端按 §25.3 推导。
      *
@@ -43,7 +43,7 @@ public final class CharacterDtos {
             @jakarta.validation.constraints.Size(max = 200) String characterName,
 
             /**
-             * 性别（批次 63，契约 §4.1）：**必填**，缺失 / 空白 → `400/40000`。
+             * 性别（契约 §4.1）：**必填**，缺失 / 空白 → `400/40000`。
              *
              * 为什么改必填：默认立绘要按「种族 × 性别」挑图（契约 §1.3），性别为空就永远只能给兜底图，
              * 而那是"没填"还是"不想填"分不出来。字典仍是 `M` / `F` / `U`；**取值合法性不在这里判**
@@ -53,7 +53,7 @@ public final class CharacterDtos {
             @jakarta.validation.constraints.Size(max = 64) String gender,
 
             /**
-             * 种族（批次 63，契约 §4.1）：**必填**，缺失 / 空白 → `400/40000`。
+             * 种族（契约 §4.1）：**必填**，缺失 / 空白 → `400/40000`。
              *
              * 为什么改必填：同上——默认立绘按种族名挑图。存在性仍是另一件事：
              * 非空但查不到 → `40400`（引用校验第 8 条，`ReferenceValidator`），两条判据不合并。
@@ -149,7 +149,7 @@ public final class CharacterDtos {
     // ---------- 玩家角色卡（§14.2）----------
 
     /**
-     * 建玩家卡（契约 §14.2；批次 21 D35 起支持可选数值输入，§28.2）。
+     * 建玩家卡（契约 §14.2；契约 §28D35 起支持可选数值输入，§28.2）。
      *
      * 字段与 NPC 的建卡请求**一样是身份类 6 项 + 可选数值 6 项**——没有 `characterKind`、没有 `userId`：
      * 类别由端点决定（这个前缀恒 `PLAYER`），卡主是当前登录者。
@@ -163,14 +163,14 @@ public final class CharacterDtos {
             @jakarta.validation.constraints.Size(max = 200) String characterName,
 
             /**
-             * 性别（批次 63，契约 §4.1）：**必填**，规则与 NPC 建卡**逐字相同**（见
+             * 性别（契约 §4.1）：**必填**，规则与 NPC 建卡**逐字相同**（见
              * {@link CreateNpcCharacterRequest#gender}）——两类卡共用同一份默认立绘解析，
              * 所以「必填」也只能是同一条口径。
              */
             @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 64) String gender,
 
-            /** 种族（批次 63，契约 §4.1）：**必填**，规则与 NPC 建卡**逐字相同**。 */
+            /** 种族（契约 §4.1）：**必填**，规则与 NPC 建卡**逐字相同**。 */
             @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 32) String raceId,
 
@@ -222,7 +222,7 @@ public final class CharacterDtos {
 
     /**
      * 角色卡视图：**NPC 与玩家卡共用同一份字段定义**——身份类 12 项 + 数值 17 项 + 派生 3 项
-     * （契约 §5.2 / §14.2 / §25.4；派生 3 项批次 38 / §45.3）。
+     * （契约 §5.2 / §14.2 / §25.4；派生 3 项 §45.3）。
      *
      * 名字里的 `Npc` 是历史原因（§5 先落地），**不是"只能给 NPC 用"**：玩家卡接口直接复用它。
      * 为什么不分两个 record：一旦复制成两份，迟早有一份被人加上 `level`、另一份没加，
@@ -232,7 +232,7 @@ public final class CharacterDtos {
      * 数值 17 项的顺序与契约 §25.4 一致：等级 / 职业等级 / 经验 / 职业经验 / 五属性 /
      * 生命（当前 + 上限）/ 精神（当前 + 上限）/ 体力（当前 + 上限）/ 心灵点 / 职业点。
      *
-     * 派生 3 项（批次 38，**只读、不落库**）追加在末尾：`attrCap` / `expToNextLevel` /
+     * 派生 3 项（契约 §45，**只读、不落库**）追加在末尾：`attrCap` / `expToNextLevel` /
      * `professionExpToNextLevel`。前两项由等级直接算；第三项要读职业曲线表，所以装配时必须走
      * {@code CharacterService#viewOf}（**不要在控制器里直接调 {@link #of}**）。
      */
@@ -245,7 +245,7 @@ public final class CharacterDtos {
             String raceId,
             String professionId,
             /**
-             * 立绘**生效值**（批次 63，契约 §4.2）：自定义立绘，或者服务端按「种族 × 性别」补上的
+             * 立绘**生效值**（契约 §4.2）：自定义立绘，或者服务端按「种族 × 性别」补上的
              * 默认立绘地址。**永不为 `null`**。
              *
              * 为什么是读侧解析而不是建卡时写进列：列里存的必须仍是「用户填了什么」，
@@ -280,7 +280,7 @@ public final class CharacterDtos {
             Integer professionExpToNextLevel) {
 
         /**
-         * 装配视图（批次 38 / 契约 §45.3；体力两项批次 56 / 契约 §60.1 第 2 条；立绘两项批次 63 / §4.2）。
+         * 装配视图（契约 §45.3；体力两项契约 §60.1 第 2 条；立绘两项 §4.2）。
          *
          * 两个由等级直接算的派生字段在这里算；`professionExpToNextLevel`、两项**推导体力**、
          * 以及**立绘解析要用的种族名**都由调用方（{@code CharacterService#viewOf}）算好传进来——

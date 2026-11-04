@@ -26,9 +26,9 @@ import type {
 import { dict } from '../../stores/dict'
 import { auth } from '../../stores/auth'
 import CampaignBoardCanvas from '../../components/campaign/CampaignBoardCanvas.vue'
-// 批次 52（§57.7）：战斗台独立页已删，主持动作搬进桌面的「主持」区。
+// （§57.7）：战斗台独立页已删，主持动作搬进桌面的「主持」区。
 import CampaignBattleHostPanel from '../../components/campaign/CampaignBattleHostPanel.vue'
-// 批次 51（契约 §56.3）：当前行动者的背包 / 状态 / 装备三块（桌面下方）。
+// （契约 §56.3）：当前行动者的背包 / 状态 / 装备三块（桌面下方）。
 import CampaignBagPanel from '../../components/campaign/CampaignBagPanel.vue'
 import CampaignStatePanel from '../../components/campaign/CampaignStatePanel.vue'
 import CampaignEquipPanel from '../../components/campaign/CampaignEquipPanel.vue'
@@ -46,7 +46,7 @@ import { cellKey, chebyshev, findPath, reachableCells } from './boardLogic'
 import type { PathStep } from './boardLogic'
 
 /**
- * **战役桌面**（`docs/接口契约.md` §54.10，批次 49；原方案文档 `docs/战役管理重做方案.md` 已删除）。
+ * **战役桌面**（`docs/接口契约.md` §54.10；原方案文档 `docs/战役管理重做方案.md` 已删除）。
  *
  * 同一个组件承载两条路由（§54.10）：
  * - `/campaigns/:id` → **店家模式**（可操作本战役全部 NPC，管理区入口指向 `/campaigns/:id/manage`）；
@@ -60,14 +60,14 @@ import type { PathStep } from './boardLogic'
  *
  * 只有三处例外，都是"board 里没有、又必须知道"的：
  * 1. **剩余体力 / 体力上限**：`/board` 自 `characters[].staminaPoint` / `battle.participants[].staminaPoint`
- *    起就带上（批次 49 追加；批次 56 起**上限是推导值** `等级 × 2 + 有效敏捷`，§60.1 第 2 条）。
+ *    起就带上（追加；此后起**上限是推导值** `等级 × 2 + 有效敏捷`，§60.1 第 2 条）。
  *    board 没带（老后端）时才兜底 `GET /api/characters/{id}/position?mapId=`；
  *    两级都读不到就**不算可达格**，只提示——不猜一个体力值。
  * 2. **物品 / 技能候选**：`GET /api/characters/{id}/items` 与 `.../abilities`（面板打开时才读）。
- * 3. **物品 / 技能的距离值**（批次 56 目标过滤要用）：距离在**定义**上，持有 / 装配列表不带 →
+ * 3. **物品 / 技能的距离值**（目标过滤要用）：距离在**定义**上，持有 / 装配列表不带 →
  *    按需读 `GET /api/items/{id}` / `GET /api/skills/{id}` 并缓存（只读、失败按默认 1）。
  *
- * 角色详情（等级 / 职业 / 生命 / 精神 / 点数）**不在**例外里：批次 56 起由 `/board` 的角色聚合
+ * 角色详情（等级 / 职业 / 生命 / 精神 / 点数）**不在**例外里：此后起由 `/board` 的角色聚合
  * 一次给出（§60.1 第 3 条），状态页直接用，**不新增接口**。
  *
  * ## 严格回合（§54.3）与「面板是否可用」
@@ -77,7 +77,7 @@ import type { PathStep } from './boardLogic'
  * - 店家：当前行动者是任何参战者都能操作（§54.8 后端 `SHOP_OR_ADMIN` 放行）；
  * - 玩家：只有当前行动者**是自己的卡**时面板可用，否则提示「还没轮到你」（`40948`）。
  *
- * ## 无战斗时的面板行动者（批次 65 / 业务规则契约 §18.1、接口契约 §57.7 第 3 条）
+ * ## 无战斗时的面板行动者（/ 业务规则契约 §18.1、接口契约 §57.7 第 3 条）
  *
  * 回合是**战役层**的统一概念，**不区分「战斗回合」与「非战斗回合」**；战斗只是回合内的一种行为场景。
  * 所以「没有进行中的战斗」不等于「面板不可用」：`turn_order` 全空（先手未结算）时
@@ -111,9 +111,9 @@ const router = useRouter()
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
 /** 右侧面板的四种行动模式（§54.1 第 4 条：移动 / 物品 / 技能 / 对话）。 */
 /**
- * 行动面板的模式（批次 51 加 `attack`）。
+ * 行动面板的模式（加 `attack`）。
  *
- * `attack` = **武器伤害**（`WEAPON_DAMAGE`）：批次 50（§55.4）把「店家不能替玩家操作玩家卡」
+ * `attack` = **武器伤害**（`WEAPON_DAMAGE`）：（§55.4）把「店家不能替玩家操作玩家卡」
  * 收紧之后，玩家在界面上发起攻击的**唯一入口**就是战役桌面——战斗台是店家专属页，玩家进不去。
  */
 type PanelMode = 'none' | 'move' | 'item' | 'skill' | 'say' | 'attack'
@@ -135,7 +135,7 @@ const errorText = ref('')
 const board = ref<CampaignBoardView | null>(null)
 
 /**
- * **正在看的章节序号**（批次 64 / 契约 §64.2）。
+ * **正在看的章节序号**（契约 §64.2）。
  *
  * - `null` = 还没选过 → 第一次 `loadBoard` 不带 `chapterNo`，由后端给**当前进度章节**
  *   （= 默认展示最新进度章的地图）；拿到响应后再把 `chapterNo` 记下来。
@@ -160,7 +160,7 @@ const actionsError = ref('')
 /** 当前行动者的剩余体力（可达格 BFS 用）；`null` = 读不到 / 没有位置。 */
 const actorStamina = ref<number | null>(null)
 /**
- * 当前行动者的体力**上限**（批次 56 / 契约 §60.1 第 2 条：`/board` 给的是**推导值**
+ * 当前行动者的体力**上限**（契约 §60.1 第 2 条：`/board` 给的是**推导值**
  * `等级 × 2 + 有效敏捷`，不是 `max_stamina_point` 落点列）。与 {@link actorStamina} 同源读取。
  */
 const actorMaxStamina = ref<number | null>(null)
@@ -173,18 +173,18 @@ const acting = ref(false)
 const panelError = ref('')
 const panelHint = ref('')
 
-// ---------- 批次 50 / 51：渲染器、面板页签、结束回合、代打 ----------
+// ---------- 渲染器、面板页签、结束回合、代打 ----------
 
-/** 3D 渲染开关（批次 51 / §56.2）：默认 3D；`?renderer=2d` 或 WebGL 不可用 → 回退 2D。 */
+/** 3D 渲染开关（§56.2）：默认 3D；`?renderer=2d` 或 WebGL 不可用 → 回退 2D。 */
 const use3d = ref(route.query.renderer !== '2d')
 const board3dRef = ref<unknown>(null)
-/** 2D 渲染器句柄（批次 55：移动动画也要在两套渲染器上都能播）。 */
+/** 2D 渲染器句柄（：移动动画也要在两套渲染器上都能播）。 */
 const board2dRef = ref<unknown>(null)
-/** 下方四面板的页签（批次 51 / §56.3：行动 / 背包 / 状态 / 装备）。 */
+/** 下方四面板的页签（§56.3：行动 / 背包 / 状态 / 装备）。 */
 const panelTab = ref<'action' | 'bag' | 'state' | 'equip' | 'battle'>('action')
 
 /**
- * 3D 组件报告 WebGL 不可用 → 自动切回 2D（不打断用户操作，只降级；批次 51 / §56.2）。
+ * 3D 组件报告 WebGL 不可用 → 自动切回 2D（不打断用户操作，只降级；§56.2）。
  *
  * 组件用 `defineExpose` 把 `webglFailed` 暴露出来；它是 `ref`，模板里读它不会自动追踪，
  * 所以这里用一个浅层的 watch 兜底（组件每次渲染都会重新赋值）。
@@ -198,7 +198,7 @@ watch(
     }
   }
 )
-/** 代打开关（批次 50 / §55.5）：点「代打」后本回合请求带 `hosting: true`，成功后复位。 */
+/** 代打开关（§55.5）：点「代打」后本回合请求带 `hosting: true`，成功后复位。 */
 const hostingOnce = ref(false)
 
 /** 物品 / 技能候选（打开对应模式时才读）。 */
@@ -212,7 +212,7 @@ const selectedItemId = ref('')
 /** 攻击选择的武器（`characterItemId`；**留空 = 空手**，§44.1 决策 3）。 */
 const selectedWeaponItemId = ref('')
 /**
- * 用户是否**亲手选过**武器（批次 59）。
+ * 用户是否**亲手选过**武器。
  *
  * 为什么需要这个标记：`selectedWeaponItemId = ''` 同时是「空手」与「还没选」两种语义——
  * 加载后需要「补默认第一件已装备武器」，但不能把用户显式选的「空手」覆盖掉。
@@ -224,7 +224,7 @@ function onWeaponSelectionChange(): void {
   weaponSelectionTouched.value = true
 }
 /**
- * 当前 `actorItems` 是按哪张**战役角色卡**加载的（批次 59）。
+ * 当前 `actorItems` 是按哪张**战役角色卡**加载的。
  *
  * 用途：换人 / 换卡后必须丢掉上一张卡的武器选择——否则会把 A 的武器攻击距离用到 B 身上。
  */
@@ -235,12 +235,12 @@ const selectedSkillId = ref('')
 const selectedTargetId = ref('')
 const sayText = ref('')
 
-/** 站位弹窗（无战斗时的「站位」入口，复用批次 26 的 `PositionDialog`）。 */
+/** 站位弹窗（无战斗时的「站位」入口，复用 `PositionDialog`）。 */
 const positionVisible = ref(false)
 const positionTarget = ref<CampaignBoardCharacterView | null>(null)
 
 /**
- * **增减益弹窗**（批次 71 / 契约 §70.7 / §70.10）。
+ * **增减益弹窗**（契约 §70.7 / §70.10）。
  *
  * 数据全部由 `CampaignBuffPanel` 自己读 `GET /api/campaigns/{id}/buffs`——`/board` 聚合里
  * **没有**增减益（§70.7 是独立端点），所以这里不抄进桌面聚合，避免同一份数据两个真源。
@@ -249,7 +249,7 @@ const positionTarget = ref<CampaignBoardCharacterView | null>(null)
 const buffPanelVisible = ref(false)
 
 /**
- * **换章落位**弹窗（批次 64 / 契约 §64.4，主持人专用）。
+ * **换章落位**弹窗（契约 §64.4，主持人专用）。
  *
  * 用户原话：「当角色需要从第 N 章地图切换到第 M 章地图站位时……可由主持人手动指定角色在
  * 第 M 章地图的位置，指定完成后该角色回合结束」。所以这个入口是**主持人的搬运**，不是移动：
@@ -265,7 +265,7 @@ const transferColNo = ref(0)
 const transferActing = ref(false)
 const transferError = ref('')
 
-/** 要换章的角色 = **面板的行动者**（批次 65 / 契约 §1.4：无战斗、先手未结算时回落到我可操作的那张卡）。 */
+/** 要换章的角色 = **面板的行动者**（契约 §1.4：无战斗、先手未结算时回落到我可操作的那张卡）。 */
 const transferActor = computed<CampaignBoardCharacterView | null>(() => panelActor.value)
 
 /** 「换章落位」按钮能不能点；`''` = 能点，否则是**不能点的原因**（显示在按钮旁边，不做无声禁用）。 */
@@ -276,7 +276,7 @@ const transferBlockedReason = computed(() => {
   if (!board.value) {
     return '桌面还没加载出来'
   }
-  // 批次 65 / 契约 §1.4：无战斗、先手未结算（turn_order 全空）时战役层没有「当前行动者」，
+  // 契约 §1.4：无战斗、先手未结算（turn_order 全空）时战役层没有「当前行动者」，
   // 但这不是「不能换章」——只要面板有可操作的行动者就能换。只有**一张卡都没有**时才拦。
   if (!panelActor.value) {
     return '本战役没有可换章的角色卡'
@@ -288,7 +288,7 @@ const transferBlockedReason = computed(() => {
 const transferChapterOptions = computed<BoardChapterView[]>(() => boardChapters.value)
 
 /**
- * **结算行动顺序**（批次 66 / 契约 §2.2，主持人专用）。
+ * **结算行动顺序**（契约 §2.2，主持人专用）。
  *
  * 为什么有这个入口：现行唯一写 `turn_order` 的路径是「建战斗 → 结算先手」，所以没打过仗的战役
  * （验收战役就是）永远停在「行动顺序未排 / 谁都能动」的兜底状态（待办 **D85**）。
@@ -323,7 +323,7 @@ const settleInitiativeBlockedReason = computed(() => {
 const myCards = ref<CampaignCharacterView[] | null>(null)
 
 /**
- * **背包 / 状态 / 装备三块面板绑哪张卡**（批次 54 修）。
+ * **背包 / 状态 / 装备三块面板绑哪张卡**（修）。
  *
  * 修前一律绑「当前行动者」：玩家打开桌面时当前行动者常常是别人的 NPC，
  * 于是三块面板拿那张卡去读 → `40406` / `40302`（用户实测截图）。
@@ -338,7 +338,7 @@ const myActiveOwnCard = computed<CampaignCharacterView | null>(
 )
 
 const panelCharacter = computed<{ id: string | null; name: string | null }>(() => {
-  // 批次 65 / 契约 §1.2：店家 / 管理员绑**面板行动者**（无战斗、先手未结算时它也非空，
+  // 契约 §1.2：店家 / 管理员绑**面板行动者**（无战斗、先手未结算时它也非空，
   // 否则背包 / 状态 / 装备三块会在「无战斗」时永远空着）。
   if (!isPlayerMode.value) {
     return {
@@ -346,7 +346,7 @@ const panelCharacter = computed<{ id: string | null; name: string | null }>(() =
       name: panelActor.value?.characterName ?? null
     }
   }
-  // 玩家：优先绑自己的面板行动者，否则绑我在本战役的第一张在用卡（既有玩家口径，批次 54 修）。
+  // 玩家：优先绑自己的面板行动者，否则绑我在本战役的第一张在用卡（既有玩家口径，修）。
   const actor = panelActor.value
   if (actor && actor.ownerUserId && actor.ownerUserId === myUserId.value) {
     return { id: actor.characterId, name: actor.characterName }
@@ -359,7 +359,7 @@ const panelCharacter = computed<{ id: string | null; name: string | null }>(() =
 const panelTitleText = computed(() => (isPlayerMode.value ? '我的角色卡面板' : '当前行动者面板'))
 
 /**
- * **面板绑定那张卡的 `/board` 角色聚合**（批次 56 / 契约 §60.1 第 3 条）。
+ * **面板绑定那张卡的 `/board` 角色聚合**（契约 §60.1 第 3 条）。
  *
  * 状态页的角色详情（等级 / 职业 / 生命 / 精神 / 点数）全部取这里——**不新增接口**，
  * 也不去 join 角色卡详情接口。对不上时（`panelCharacter.id` 不在 board 里）给 `null`，
@@ -385,7 +385,7 @@ const hasMap = computed(() => !!mapId.value && rowCount.value > 0 && colCount.va
 const characters = computed(() => board.value?.characters ?? [])
 
 /**
- * **当前这张图上有位置的**角色（批次 64）。
+ * **当前这张图上有位置的**角色。
  *
  * `/board` 的 `characters[]` 返回的是「本战役全部在用的卡」，每张卡各自带 `rowNo / colNo`
  * （不在当前图上是 `null`）。用户口径是「角色在 N 章图上就不在 M 章图上」，
@@ -402,7 +402,7 @@ function mine(char: { ownerUserId: string | null }): boolean {
 /**
  * 「先手未结算」：本场**没有任何**参战者有先手值（`initiative_order` 全空）。
  *
- * 批次 50（§55.2）之后这条状态有明确语义：后端 `requireCurrentActor` 在这种状态下
+ * （§55.2）之后这条状态有明确语义：后端 `requireCurrentActor` 在这种状态下
  * **直接放行**（谁都能动），因为「还没决定行动顺序」不该成为「一条动作都发不出去」的理由。
  * 桌面的面板必须跟这个口径一致，否则玩家在先手未结算的战斗里就被锁死了。
  */
@@ -461,7 +461,7 @@ const currentCharacter = computed<CampaignBoardCharacterView | null>(() => {
 })
 
 /**
- * **战役层当前行动者**（契约 **§57.3 / §57.6**，批次 52）：`board.currentActorCampaignCharacterId`
+ * **战役层当前行动者**（契约 **§57.3 / §57.6**）：`board.currentActorCampaignCharacterId`
  * 对应的角色卡。回合真源是战役层，**无论有没有进行中的战斗**都有当前行动者。
  */
 const campaignActor = computed<CampaignBoardCharacterView | null>(() => {
@@ -494,7 +494,7 @@ const currentPosition = computed<{ rowNo: number | null; colNo: number | null }>
 /**
  * **没有进行中的战斗时**「可以动的那个角色」：我名下、在用、且在图上已放位的第一张卡。
  *
- * 批次 65 起它的**唯一用途是当 {@link campaignFallbackActor} 的首选**（面板行动者回落时优先挑
+ * 此后起它的**唯一用途是当 {@link campaignFallbackActor} 的首选**（面板行动者回落时优先挑
  * 「已经在图上、能直接移动」的那张）；移动本身一律按 `moverCharacter`（= 面板行动者）算，
  * 不再回落到这里——否则会出现「面板行动者是 A、实际挪走 B」。
  *
@@ -509,7 +509,7 @@ const exploreActor = computed<CampaignBoardCharacterView | null>(() => {
 })
 
 /**
- * **面板行动者的回落**（批次 65 / 契约 §1.1，业务规则契约 §18.1）。
+ * **面板行动者的回落**（契约 §1.1，业务规则契约 §18.1）。
  *
  * 只在「没有进行中的战斗」且战役层没有当前行动者（`turn_order` 全空 = **先手未结算**）时生效：
  * 那种状态不是「谁都不能动」，而是「谁都能动」——所以面板回落到**一张我能操作的卡**：
@@ -530,7 +530,7 @@ const campaignFallbackActor = computed<CampaignBoardCharacterView | null>(() => 
 })
 
 /**
- * **面板 / 动作的行动者**（批次 65 / 契约 §1.1）：面板的所有读点统一看它。
+ * **面板 / 动作的行动者**（契约 §1.1）：面板的所有读点统一看它。
  *
  * - 有战斗 → 严格回合的当前行动者 {@link currentCharacter}（既有逻辑一行不动）；
  * - 无战斗 → 战役层当前行动者 {@link campaignActor}，没有就回落到 {@link campaignFallbackActor}。
@@ -540,14 +540,14 @@ const panelActor = computed<CampaignBoardCharacterView | null>(() =>
 )
 
 /**
- * 移动的**行动者**（批次 65 / 契约 §1.3）：有战斗 = 严格回合的当前行动者；
+ * 移动的**行动者**（契约 §1.3）：有战斗 = 严格回合的当前行动者；
  * 没有进行中的战斗 = **面板行动者** {@link panelActor}（且它得在图上，否则为 `null`）。
  *
  * ⚠️ 不能再回落到 `exploreActor`：`panelActor` 是我的卡 A（不在图上）、图上站着我的另一张 B 时，
  * 用 B 当移动者等于把 B 挪走。`setMode('move')` / `prepareMove` / `confirmPendingMove` /
  * 移动动画都必须用**同一个** `moverCharacter`。
  *
- * 批次 65 / 契约 §1.6：无战斗的移动写口仍是 `PUT /characters/{id}/position`，**不改**战役层 `MOVE`。
+ * 契约 §1.6：无战斗的移动写口仍是 `PUT /characters/{id}/position`，**不改**战役层 `MOVE`。
  */
 const moverCharacter = computed<CampaignBoardCharacterView | null>(() => {
   if (battle.value) {
@@ -568,8 +568,8 @@ const moverPosition = computed<{ rowNo: number | null; colNo: number | null }>((
 /**
  * 行动面板的**行动者位置**（§57.7 第 3 点）：物品 / 技能 / 攻击 / 对话的距离都从这里算。
  *
- * 批次 65 / 契约 §1.2：无战斗时按**面板行动者** {@link panelActor}（先手未结算时它有值）；
- * 有战斗时保持批次 57.7 的战役层口径不动（战斗内距离判定不在本批范围）。
+ * 契约 §1.2：无战斗时按**面板行动者** {@link panelActor}（先手未结算时它有值）；
+ * 有战斗时保持契约 §57.7 的战役层口径不动（战斗内距离判定不在本批范围）。
  */
 const panelActorPosition = computed<{ rowNo: number | null; colNo: number | null }>(() => {
   if (battle.value) {
@@ -585,9 +585,9 @@ const panelActorPosition = computed<{ rowNo: number | null; colNo: number | null
 })
 
 /**
- * 「能不能由我来操作当前行动者」（**批次 50 §55.4 收紧后的口径**）。
+ * 「能不能由我来操作当前行动者」（**§55.4 收紧后的口径**）。
  *
- * 批次 49 的口径是「店家恒可」——于是店家能替玩家角色行动，与业务规则对不上（待办 D76 ②）。
+ * 口径是「店家恒可」——于是店家能替玩家角色行动，与业务规则对不上（待办 D76 ②）。
  * 现在的口径与后端 `requireActionPermission` **逐字对齐**：
  *
  * 1. **卡主本人** → 放行（NPC 卡主是店家、玩家卡主是玩家，一条规则覆盖两边）；
@@ -595,7 +595,7 @@ const panelActorPosition = computed<{ rowNo: number | null; colNo: number | null
  * 3. **代打**（`hosting: true`，§55.5）→ 店家 / 管理员可操作别人的卡，但必须显式声明并留审计；
  * 4. 其余 → `40302`（前端表现为「面板不可用 + 说明原因」）。
  *
- * ⚠️ 与批次 49 的差别会在**演示战役**上直接显形：当前行动者是玩家卡时，店家视角的面板
+ * ⚠️ 与差别会在**演示战役**上直接显形：当前行动者是玩家卡时，店家视角的面板
  * **不再可用**，只给「代打」入口（§55.5）。这正是本批要修的行为。
  */
 const canOperateActor = computed(() => {
@@ -625,7 +625,7 @@ const canOperateActor = computed(() => {
 const panelBlockedReason = computed(() => {
   const b = battle.value
   if (!b) {
-    // 批次 65 / 契约 §1.2：无战斗时分**三种**情况——不能一律返回空串，
+    // 契约 §1.2：无战斗时分**三种**情况——不能一律返回空串，
     // 否则「`turn_order` 已结算、当前是别人的卡」时按钮会弹兜底「当前不能行动」，
     // 而提示条还写着「任何一张你能操作的卡都可以行动」。
     const actor = panelActor.value
@@ -668,7 +668,7 @@ const panelBlockedReason = computed(() => {
 })
 
 /**
- * 「没有进行中的战斗」时的一句话说明（批次 65 / 契约 §1.5：陈述实际行为，不给状态起名字）。
+ * 「没有进行中的战斗」时的一句话说明（契约 §1.5：陈述实际行为，不给状态起名字）。
  *
  * ⚠️ 2026-11-01 用户纠错：原来这里写过「**探索站位模式**：桌面只读展示…」——
  * 那个词和「只读」都是本组件自己造的，没有用户口径依据；而且「只读」是错的
@@ -676,7 +676,7 @@ const panelBlockedReason = computed(() => {
  * 现在只说**会发生什么**：行动顺序未排（`turn_order` 全空）时六类动作都在面板里，谁都能动；
  * 移动写口仍是「站位」的位置接口。
  *
- * 批次 66（契约 §2.3）：无战斗分支把「先手未结算」改成「行动顺序未排」——「先手」是战斗词，
+ * （契约 §2.3）：无战斗分支把「先手未结算」改成「行动顺序未排」——「先手」是战斗词，
  * 战役层没有战斗可结算时该说「行动顺序」；其余行为不变。
  */
 const exploreHint = computed(() => {
@@ -696,7 +696,7 @@ const exploreHint = computed(() => {
 })
 
 /**
- * 能否替**当前行动者**代打（批次 50 / §55.5）：只有店家 / 管理员、且这张卡不是自己的。
+ * 能否替**当前行动者**代打（§55.5）：只有店家 / 管理员、且这张卡不是自己的。
  *
  * 判据在前端只是为了「不把注定失败的按钮摆出来」——真正的闸门在后端。
  */
@@ -714,7 +714,7 @@ const canHostForCurrent = computed(() => {
  * - **有战斗**：进行中 + 有当前行动者 + 我能操作它（严格回合，§54.3 / §55.4）；
  * - **没有进行中的战斗时**：只要面板有行动者（{@link panelActor}）就可用——不再要求
  *   「我的卡已经放位在这张图上」。回合是战役层的统一概念，**不区分战斗回合与非战斗回合**：
- *   物品 / 技能 / 攻击 / 对话 / 结束回合与移动一样都能用（批次 65 / 业务规则契约 §18.1、
+ *   物品 / 技能 / 攻击 / 对话 / 结束回合与移动一样都能用（/ 业务规则契约 §18.1、
  *   接口契约 §57.7 第 3 条）。移动自己的前置（行动者得在图上）由 `setMode('move')` 单独说明。
  *
  * ⚠️ **代打例外**（§55.5）：店家对**玩家的卡**没有直接操作权（§55.4），但**显式声明代打后**
@@ -735,7 +735,7 @@ const panelEnabled = computed(() => {
  * **统一「面板行动者可操作」**（§57.7 第 3 点）：去掉「与 battle 的与运算」——
  * 有战斗按既有严格回合 / 代打判；无战斗按**面板行动者** {@link panelActor} 是否可由我操作判
  * （`canOperateChar` 与后端 `requireActionPermission` 逐字对齐；先手未结算时它回落到我的卡，
- * 批次 65 / 契约 §1.2）。
+ * 契约 §1.2）。
  */
 const actorOperable = computed(() => {
   if (battle.value) {
@@ -746,12 +746,12 @@ const actorOperable = computed(() => {
 
 /**
  * 攻击（武器伤害）：看**目标**——本场参战者里除自己外，**切比雪夫距离 ≤ 已装备武器攻击距离**
- * 的还有没有（批次 56 / 契约 §60.1 第 4 条；空手 = 1 格）。
+ * 的还有没有（契约 §60.1 第 4 条；空手 = 1 格）。
  */
 const canAttack = computed(() => actorOperable.value && attackTargetCandidates.value.length > 0)
 
 /**
- * 对话（SAY）：**不再要求邻格**（批次 54 修，冒烟第 85 条实测复现）。
+ * 对话（SAY）：**不再要求邻格**（修，冒烟第 85 条实测复现）。
  *
  * 后端契约 §54.6 里 `targetCampaignCharacterId` 对 `SAY` 是**可选**的——不给就只是一句独白
  * （`BattleService` 的 say 分支写明「目标可选：给了才校验」）。旧实现按「邻格有没有人」决定
@@ -761,13 +761,13 @@ const canAttack = computed(() => actorOperable.value && attackTargetCandidates.v
 const canSay = computed(() => actorOperable.value)
 
 /** 结束回合（§57.7 第 3 点）：**恒可用**（当前行动者的操作者才可见）——看**面板行动者**能否由我操作。
- *  批次 65 / 契约 §1.2：无战斗、先手未结算时面板行动者回落到我的卡，所以这里也不再恒灰。 */
+ *  契约 §1.2：无战斗、先手未结算时面板行动者回落到我的卡，所以这里也不再恒灰。 */
 const canEndTurn = computed(() => canOperateChar(panelActor.value))
 
 /**
  * **「轮到我」**：当前行动者（战役层）是**我的卡**、且我能操作它。
  *
- * 为什么单独一个标记（批次 49 交付期，Lead 要求）：玩家最容易漏看的是"该我动了"——
+ * 为什么单独一个标记（交付期，Lead 要求）：玩家最容易漏看的是"该我动了"——
  * 顶部条要变绿、面板标题要写「轮到你了」、并给一条 success 提示。纯前端派生，不新增接口。
  *
  * 口径：**店家视角不算「轮到我」**（店家任何时候都能替 NPC 行动，恒亮就等于不亮）；
@@ -785,7 +785,7 @@ const isMyTurn = computed(() => {
  * 回合条文案（§57.7 第 4 点：读 `board.roundNo`）。
  *
  * 有战斗：保持战斗词「先手未结算」（契约 §2.3：这一支不改）；
- * 没有进行中的战斗（批次 66 / 契约 §2.3）：
+ * 没有进行中的战斗（契约 §2.3）：
  * - 有当前行动者 → 「第 N 回合 · 轮到：X」（不变）；
  * - 没有当前行动者且全场 `turnOrder` 都空 → 「第 N 回合 · 行动顺序未排（点「结算行动顺序」）」；
  * - 没有当前行动者但已有 `turnOrder` → 「第 N 回合 · 本回合已全部行动」。
@@ -832,7 +832,7 @@ const tokens = computed<BoardCanvasToken[]>(() => {
       characterKind: char.characterKind,
       ownerUserId: char.ownerUserId,
       combatStatus: participant?.combatStatus ?? char.combatStatus,
-      // 批次 63（契约 §5 / §6.3）：立绘地址由 `/board` 的 characters[] 带出来（参战者块也带一份，
+      // （契约 §5 / §6.3）：立绘地址由 `/board` 的 characters[] 带出来（参战者块也带一份，
       // 但角色块本来就是全量，所以只读它）。缺字段（老后端）时按 null 处理 → 3D 只画胶囊体。
       portraitUrl: char.portraitUrl ?? null,
       rowNo,
@@ -891,7 +891,7 @@ const reachable = computed(() => {
   })
 })
 
-// ---------- 批次 55：移动路径预览 + 二次确认 + 动画（契约 §59.1 第 4 条）----------
+// ---------- ：移动路径预览 + 二次确认 + 动画（契约 §59.1 第 4 条）----------
 
 /**
  * 「已选好目标、还没确认」的移动：点目标格**先算路径并高亮**，面板里给确认条；
@@ -937,7 +937,7 @@ function cancelPendingMove(): void {
   pendingMove.value = null
 }
 
-// ---------- 批次 56：目标候选按距离过滤（契约 §60.1 第 4 条，修用户第 1 条）----------
+// ---------- ：目标候选按距离过滤（契约 §60.1 第 4 条，修用户第 1 条）----------
 //
 // 口径（与后端逐字对齐，前端只是**先过滤**，最终闸门仍在后端）：
 // - 邻格 = 8 邻、距离 = **切比雪夫** `max(|行差|, |列差|)`（§60.1 第 1 条，取代曼哈顿）；
@@ -955,7 +955,7 @@ interface TargetCandidate {
 }
 
 /** 行动者（施放者）的战役角色卡 ID：目标 = 自己时跳过距离判定。
- *  批次 65 / 契约 §1.2：无战斗按**面板行动者**（先手未结算时它有值）；有战斗保持战役层口径不动。 */
+ *  契约 §1.2：无战斗按**面板行动者**（先手未结算时它有值）；有战斗保持战役层口径不动。 */
 const selfCampaignCharacterId = computed(() => {
   const actor = battle.value ? campaignActor.value : panelActor.value
   return actor?.campaignCharacterId ?? ''
@@ -1026,7 +1026,7 @@ const weaponOptions = computed(() => {
   return rows
 })
 
-// ---------- 批次 56：距离值（来自物品 / 技能定义）+ 四个入口的目标候选 ----------
+// ---------- ：距离值（来自物品 / 技能定义）+ 四个入口的目标候选 ----------
 //
 // ⚠️ 距离字段放在**定义**上（`T_ITEM.use_range` / `T_ITEM.attack_range` / `T_SKILL.use_range`），
 // 而角色持有列表（`GET /characters/{id}/items`）与技能列表（`.../abilities`）**不带**这些字段。
@@ -1282,7 +1282,7 @@ watch(
 )
 
 /**
- * **内部流水类型**的界面文案（批次 64）。
+ * **内部流水类型**的界面文案。
  *
  * 为什么放在前端、不进字典：`TRANSFER_CHAPTER` 是「主持人换章落位」这条链路的**内部流水标记**，
  * 它不是可配置的业务码值（不进 `BattleActionTypes.ALL`、通用动作端点也不接受它），
@@ -1367,7 +1367,7 @@ const campaignStatusTag = computed<TagType>(() => {
 // ---------- 小工具 ----------
 
 /**
- * 战役角色卡 ID → 角色名（批次 52 / §57.4）：行动流水已改到**战役层**，
+ * 战役角色卡 ID → 角色名（§57.4）：行动流水已改到**战役层**，
  * 行动者 / 目标存的是 `campaignCharacterId`，名字从 `board.characters` 取。
  */
 function campaignCharacterName(campaignCharacterId: string | null): string {
@@ -1434,7 +1434,7 @@ function hintOf(code: number): string {
       return '还没轮到这个角色行动（严格回合：按先手顺序轮流，每人每回合 1 次行动）'
     case 40949:
       return '目标超出距离（物品使用距离 / 技能释放距离 / 武器攻击距离；切比雪夫距离口径，可对自己使用）'
-    // 批次 64（契约 §64.6）：旧的「站位」写口只允许**同图移动**，跨图换位必须走主持人「换章落位」
+    // （契约 §64.6）：旧的「站位」写口只允许**同图移动**，跨图换位必须走主持人「换章落位」
     case 40953:
       return '跨章节换位请用主持人的「换章落位」（会消耗该角色本回合）'
     case 40909:
@@ -1459,7 +1459,7 @@ function errText(e: unknown): string {
 let boardSeq = 0
 
 /**
- * 读桌面聚合（批次 64 起可指定**看哪一章**）。
+ * 读桌面聚合（此后起可指定**看哪一章**）。
  *
  * 参数口径：**默认用 {@link selectedChapterNo}**（刷新 / 行动后重拉都走这条）；
  * `selectedChapterNo` 为 `null`（首次进页面）时不带 `chapterNo`，让后端给当前进度章节。
@@ -1493,7 +1493,7 @@ async function loadBoard(): Promise<void> {
       loading.value = false
     }
   }
-  // 批次 59：board 一到位就预载行动者持有物品——「攻击」按钮的可用性取决于
+  // ：board 一到位就预载行动者持有物品——「攻击」按钮的可用性取决于
   // 「已装备武器的 attackRange」，不能等用户先点开物品 / 攻击模式才去读武器。
   await Promise.all([refreshStamina(), loadActions(), loadActorItems()])
 }
@@ -1517,7 +1517,7 @@ function onChapterChange(): void {
 }
 
 /**
- * 行动流水（批次 52 / 契约 §57.4）：读口已从 `/battles/{id}/actions` 迁到战役层
+ * 行动流水（契约 §57.4）：读口已从 `/battles/{id}/actions` 迁到战役层
  * `/campaigns/{id}/actions`——**无进行中战斗时也有记录**（回合与行动都归战役层）。
  */
 async function loadActions(): Promise<void> {
@@ -1534,7 +1534,7 @@ async function loadActions(): Promise<void> {
 }
 
 /**
- * 从 `/board` 里取某张卡的体力（**首选来源**，批次 49 交付期追加、Lead 已批准）。
+ * 从 `/board` 里取某张卡的体力（**首选来源**，交付期追加、Lead 已批准）。
  *
  * 为什么必须优先读它：`GET /characters/{id}/position` 只给**卡主**（非卡主 `40302` /
  * `40406`），店家替 NPC 行动、或要看到「玩家卡轮到时可走到哪」时就永远没有高亮。
@@ -1558,7 +1558,7 @@ function boardStaminaOf(campaignCharacterId: string): number | null | undefined 
 }
 
 /**
- * 从 `/board` 里取某张卡的体力**上限**（批次 56 / 契约 §60.1 第 2 条）。
+ * 从 `/board` 里取某张卡的体力**上限**（契约 §60.1 第 2 条）。
  *
  * 注意它已经是**推导值**（`等级 × 2 + 有效敏捷`），不是 `T_CHARACTER.max_stamina_point` 落点列；
  * 前端只显示、不再自己算一遍公式（两处算法就是两个真源）。取值优先级与 {@link boardStaminaOf} 相同：
@@ -1579,7 +1579,7 @@ function boardMaxStaminaOf(campaignCharacterId: string): number | null | undefin
 }
 
 /**
- * 行动面板头部显示的体力（批次 56 / 契约 §60.1 第 4 条：体力数值从最右侧移到面板头部，含 当前 / 上限）。
+ * 行动面板头部显示的体力（契约 §60.1 第 4 条：体力数值从最右侧移到面板头部，含 当前 / 上限）。
  *
  * 真值优先级：**当前移动者**（`actorStamina` / `actorMaxStamina`，移动判定用的那一对）→
  * 面板绑定那张卡的 board 值。第二段兜底只为了让"还没放位 / 读不到位置"时头部不至于空着。
@@ -1614,7 +1614,7 @@ async function refreshStamina(): Promise<void> {
     return
   }
 
-  // ---- 第一级：board（店家也能读到玩家卡 / NPC 的体力；批次 56 起上限也是推导值）----
+  // ---- 第一级：board（店家也能读到玩家卡 / NPC 的体力；此后起上限也是推导值）----
   const fromBoard = boardStaminaOf(char.campaignCharacterId)
   if (typeof fromBoard === 'number') {
     actorStamina.value = fromBoard
@@ -1643,13 +1643,13 @@ async function refreshStamina(): Promise<void> {
 }
 
 /**
- * 读行动者的持有物品（「物品」与「攻击」两个模式共用；批次 59 起 board 到手即预载）。
+ * 读行动者的持有物品（「物品」与「攻击」两个模式共用；此后起 board 到手即预载）。
  *
  * ⚠️ **权限边界不是页面故障**（§26.3）：玩家卡的持有物品**只有卡主本人能读**（`40406`）。
  * 店家替玩家卡行动时读不到 → 只在面板里说清「按空手结算」，**不弹页面级错误条**：
  * 否则「空手攻击」这条合法路径在玩家卡上根本点不下去（与战斗台同一条口径）。
  *
- * ## 批次 59 修（用户实测：移动后「攻击」按钮变灰）
+ * ## 修（用户实测：移动后「攻击」按钮变灰）
  *
  * 旧实现有两条互相叠加的错：
  * 1. 每次行动后 `resetPanel()` 清掉 `selectedWeaponItemId`；
@@ -1665,7 +1665,7 @@ async function refreshStamina(): Promise<void> {
  * - 换了行动者 → 先丢弃上一张卡的武器选择，再按新卡补默认。
  */
 async function loadActorItems(): Promise<void> {
-  // 批次 65 / 契约 §1.2：按**面板行动者**取 characterId——先手未结算 / 无战斗时它回落到我的卡，
+  // 契约 §1.2：按**面板行动者**取 characterId——先手未结算 / 无战斗时它回落到我的卡，
   // 否则「物品 / 攻击」在无战斗时永远是空候选。
   const char = panelActor.value
   const seq = ++itemsSeq
@@ -1699,10 +1699,10 @@ async function loadActorItems(): Promise<void> {
       selectedWeaponItemId.value = ''
       weaponSelectionTouched.value = false
     }
-    // 批次 56：目标过滤要用「消耗品的使用距离 / 武器的攻击距离」——持有列表不带这两个字段，
+    // ：目标过滤要用「消耗品的使用距离 / 武器的攻击距离」——持有列表不带这两个字段，
     // 读一次定义补上（只读、只补当前候选；失败按默认 1，不阻断面板）。
     void ensureItemRanges([...itemOptions.value, ...weaponOptions.value])
-    // 批次 59：**总是**补默认第一件已装备武器（不只 attack 模式）——见本函数头部注释。
+    // ：**总是**补默认第一件已装备武器（不只 attack 模式）——见本函数头部注释。
     // 选「空手」= select 值 ''，用户显式选过就不覆盖。
     if (!selectedWeaponItemId.value && !weaponSelectionTouched.value && weaponOptions.value.length > 0) {
       selectedWeaponItemId.value = weaponOptions.value[0].characterItemId
@@ -1730,7 +1730,7 @@ async function loadActorItems(): Promise<void> {
   }
 }
 
-/** 读行动者的技能清单（只有「技能」模式需要；批次 65：按面板行动者取 characterId）。 */
+/** 读行动者的技能清单（只有「技能」模式需要；：按面板行动者取 characterId）。 */
 async function loadActorSkills(): Promise<void> {
   const char = panelActor.value
   selectedSkillId.value = ''
@@ -1742,7 +1742,7 @@ async function loadActorSkills(): Promise<void> {
   try {
     const data = await characterAbilityApi.get(char.characterId)
     actorSkills.value = data?.skills ?? []
-    // 批次 56：技能释放距离在**定义**上（`T_SKILL.use_range`），已装配列表不带 → 读一次补上
+    // ：技能释放距离在**定义**上（`T_SKILL.use_range`），已装配列表不带 → 读一次补上
     void ensureSkillRanges(skillOptions.value)
   } catch (e) {
     actorSkills.value = []
@@ -1761,7 +1761,7 @@ async function loadActorSkills(): Promise<void> {
  * 行动成功后先写 hint 再复位面板，如果复位把 hint 抹掉，用户就看不到任何结果——
  * 只有 `setMode`（用户主动换模式）才清 hint。`panelError` 同理清（错误是"这一次"的）。
  *
- * ⚠️ **批次 59：不再清 `selectedWeaponItemId`。** 攻击距离 = 已装备武器的 `attackRange`，
+ * ⚠️ **：不再清 `selectedWeaponItemId`。** 攻击距离 = 已装备武器的 `attackRange`，
  * 每次行动都清掉武器选择会让距离回落成「空手 1 格」——用户实测「移动后攻击按钮变灰」就是这条。
  * 武器选择改由 {@link loadActorItems} 在「换卡 / 武器被卸下」时清理，其余行动之间保留。
  */
@@ -1772,7 +1772,7 @@ function resetPanel(): void {
   selectedTargetId.value = ''
   sayText.value = ''
   panelError.value = ''
-  // 批次 55：换模式 / 行动结束都要把「移动路径预览」一起清掉，否则高亮会留在画布上
+  // ：换模式 / 行动结束都要把「移动路径预览」一起清掉，否则高亮会留在画布上
   pendingMove.value = null
 }
 
@@ -1782,7 +1782,7 @@ function clearHint(): void {
 }
 
 /**
- * 切换行动模式（批次 65 / 契约 §1.3：闸门**按模式判**）。
+ * 切换行动模式（契约 §1.3：闸门**按模式判**）。
  *
  * - **六类动作统一先过 {@link actorOperable}**——`panelEnabled` 只决定按钮亮不亮，不再拿来放行：
  *   否则「`turn_order` 已结算、当前是别人的卡」时 `panelActor` 非空（按钮亮）但不可操作，
@@ -1813,7 +1813,7 @@ function setMode(next: PanelMode): void {
   panelError.value = ''
   panelHint.value = ''
   selectedTargetId.value = ''
-  // 批次 55：换模式 = 放弃当前路径预览（画布高亮必须跟着清）
+  // ：换模式 = 放弃当前路径预览（画布高亮必须跟着清）
   pendingMove.value = null
   if (mode.value === next) {
     mode.value = 'none'
@@ -1848,7 +1848,7 @@ async function runAction(fn: () => Promise<void>): Promise<void> {
 }
 
 /**
- * 发一次回合动作（批次 53 / 契约 §58）：动作唯一入口在战役层，战斗只作为上下文
+ * 发一次回合动作（契约 §58）：动作唯一入口在战役层，战斗只作为上下文
  * （有战斗时把 `battleId` 一并带上，由服务端校验它确实是本战役进行中的那一场）。
  * 请求体共用 `BattleActionRequest` 形状（`actorCampaignCharacterId` 等字段名不变）。
  */
@@ -1863,13 +1863,13 @@ async function submitAction(body: {
   sayText?: string
   hosting?: boolean
 }): Promise<CampaignActionView> {
-  // 批次 52（§57.4）：动作一律发到**战役层**端点；战斗内动作由服务端按「本战役进行中的战斗」判定，
+  // （§57.4）：动作一律发到**战役层**端点；战斗内动作由服务端按「本战役进行中的战斗」判定，
   // 请求体带 `battleId` 只是给服务端校验（不信任它）。
   return campaignApi.act(campaignId.value, { ...body, battleId: battle.value?.battleId })
 }
 
 /** 本次行动的**行动者 campaignCharacterId**（战斗内 = 当前行动者；无战斗 = 面板行动者 `panelActor`，
- *  批次 65 / 契约 §1.2：先手未结算时它回落到我可操作的那张卡，动作才发得出去）。 */
+ *  契约 §1.2：先手未结算时它回落到我可操作的那张卡，动作才发得出去）。 */
 const actorCampaignCharacterId = computed(() => {
   if (battle.value) {
     return currentParticipant.value?.campaignCharacterId ?? ''
@@ -1878,7 +1878,7 @@ const actorCampaignCharacterId = computed(() => {
 })
 
 /**
- * 移动模式点目标格（批次 55 / 契约 §59.1 第 4 条）：**先算最短路径 → 画布高亮 → 面板内二次确认**；
+ * 移动模式点目标格（契约 §59.1 第 4 条）：**先算最短路径 → 画布高亮 → 面板内二次确认**；
  * 确认后才发请求（战斗内 `POST /campaigns/{id}/actions`，没有进行中的战斗时 `PUT /characters/{id}/position`）。
  *
  * 三条纪律：
@@ -1950,7 +1950,7 @@ async function confirmPendingMove(): Promise<void> {
     return
   }
   const battleNow = battle.value
-  // 批次 65 / 契约 §1.3：移动者与动画棋子都用 `moverCharacter`（无战斗时 = 面板行动者且在图上的那张），
+  // 契约 §1.3：移动者与动画棋子都用 `moverCharacter`（无战斗时 = 面板行动者且在图上的那张），
   // 不再回落 `exploreActor`——否则会挪走图上站着的**另一张**卡。
   const mover = moverCharacter.value
   const tokenId = mover?.campaignCharacterId ?? ''
@@ -2055,7 +2055,7 @@ function onTokenClick(campaignCharacterId: string): void {
   }
 }
 
-// ---------- 批次 55：右键「查看详情」（待办 D80）----------
+// ---------- ：右键「查看详情」（待办 D80）----------
 
 /**
  * 右键详情**只读**：数据全部来自已有的 `GET /campaigns/{id}/board` 聚合，**不新增接口**。
@@ -2180,7 +2180,7 @@ function characterDetailRows(campaignCharacterId: string): DetailRow[] {
       label: '先手',
       value: initiative === null || initiative === undefined ? '—' : String(initiative)
     },
-    // 卡主昵称：批次 56（契约 §60.1 第 3 条）`/board` 的角色聚合带 `ownerNickname`；
+    // 卡主昵称：（契约 §60.1 第 3 条）`/board` 的角色聚合带 `ownerNickname`；
     // 老后端没有该字段时退回 `ownerUserId`（比显示「—」更有信息量）。
     { key: 'owner', label: '卡主', value: char?.ownerNickname ?? char?.ownerUserId ?? '—' },
     {
@@ -2348,9 +2348,9 @@ async function doSkillCast(): Promise<void> {
 }
 
 /**
- * 攻击（武器伤害，批次 51；沿用批次 37 的 `WEAPON_DAMAGE` 语义）。
+ * 攻击（武器伤害；沿用 `WEAPON_DAMAGE` 语义）。
  *
- * 为什么放在**战役桌面**而不是战斗台：批次 50（§55.4）收紧后店家不能替玩家打牌，
+ * 为什么放在**战役桌面**而不是战斗台：（§55.4）收紧后店家不能替玩家打牌，
  * 而战斗台是店家专属页、玩家进不去——玩家发起攻击的唯一入口就是这里。
  *
  * 武器**留空 = 空手**（§44.1 决策 3：允许空手）；目标**不要求邻格**
@@ -2412,7 +2412,7 @@ async function doSay(): Promise<void> {
 }
 
 /**
- * 本回合**当前行动者**已执行的动作数（批次 50 / §55.2：不再是「每人 1 次」）。
+ * 本回合**当前行动者**已执行的动作数（§55.2：不再是「每人 1 次」）。
  *
  * 只数本回合、只数这个人的普通动作；`END_TURN` 不算（它只是交棒）。
  */
@@ -2433,7 +2433,7 @@ const roundActionCount = computed(() => {
 })
 
 /**
- * 能否替**当前行动者**代打（批次 50 / §55.5）：见上方 {@link canHostForCurrent}（定义在
+ * 能否替**当前行动者**代打（§55.5）：见上方 {@link canHostForCurrent}（定义在
  * `panelEnabled` 之前——`panelEnabled` 的「代打例外」分支要用它）。
  */
 
@@ -2444,7 +2444,7 @@ function enableHosting(): void {
 }
 
 /**
- * 结束回合（批次 50 / §55.3）：把回合交给下一位。
+ * 结束回合（§55.3）：把回合交给下一位。
  *
  * 这是**唯一**能推进「轮到谁」的动作——行动多少次都不会自动换人。
  * 全员都结束回合时后端自动进入下一回合（同事务回满体力 / 职业点、递减增益）。
@@ -2455,7 +2455,7 @@ async function doEndTurn(): Promise<void> {
     return
   }
   await runAction(async () => {
-    // 批次 53（契约 §58）：`END_TURN` 也走战役层动作入口（有战斗时带 battleId）
+    // （契约 §58）：`END_TURN` 也走战役层动作入口（有战斗时带 battleId）
     await submitAction({
       actionType: 'END_TURN',
       actorCampaignCharacterId: actorId,
@@ -2469,7 +2469,7 @@ async function doEndTurn(): Promise<void> {
   })
 }
 
-/** 无战斗时的「站位」入口：复用批次 26 的 `PositionDialog`（写接口与判定都不变）。 */
+/** 无战斗时的「站位」入口：复用 `PositionDialog`（写接口与判定都不变）。 */
 function openPosition(char: CampaignBoardCharacterView): void {
   positionTarget.value = char
   positionVisible.value = true
@@ -2583,7 +2583,7 @@ async function submitTransfer(): Promise<void> {
 
 
 /**
- * 结算行动顺序（批次 66 / 契约 §2.2）：`POST /campaigns/{id}/initiative` → 成功回执 → 重拉 `/board`。
+ * 结算行动顺序（契约 §2.2）：`POST /campaigns/{id}/initiative` → 成功回执 → 重拉 `/board`。
  *
  * 回执里的 X 取**响应** `order` 里当前行动者的名字——那是服务端结算后重算的行动者，
  * 不是前端猜的顺序（排序口径只有服务端一处）。当前行动者为空（本回合全员都已行动）时
@@ -2654,11 +2654,11 @@ watch(
     void dict.load()
     clearHint()
     resetPanel()
-    // 批次 59：换战役 = 换卡，上一场战役的武器选择不能带过来（`resetPanel` 现在已经不清它了）
+    // ：换战役 = 换卡，上一场战役的武器选择不能带过来（`resetPanel` 现在已经不清它了）
     selectedWeaponItemId.value = ''
     weaponSelectionTouched.value = false
     itemsOwnerCampaignCharacterId.value = ''
-    // 批次 64：换战役 = 重新落到「最新进度章节」，别把上一场战役选过的章号带过来
+    // ：换战役 = 重新落到「最新进度章节」，别把上一场战役选过的章号带过来
     selectedChapterNo.value = null
     void loadBoard()
     void loadMyCards()
@@ -2667,7 +2667,7 @@ watch(
 )
 
 // 面板行动者变了（回合推进 / 换人；无战斗时看战役层 `campaignActor` 与回落后的 `panelActor`）→
-// 体力重读、模式回退到无、**并按新卡预载持有物品**（批次 59：攻击距离要按新卡的武器重新判定，
+// 体力重读、模式回退到无、**并按新卡预载持有物品**（：攻击距离要按新卡的武器重新判定，
 // 不能残留上一张卡的武器，也不能等到用户点开模式才加载）。
 // **回执不清**：换人往往正是上一次行动的结果，抹掉回执等于让人看不见刚做了什么。
 watch(
@@ -2688,7 +2688,7 @@ watch(
 
 const actionLogEmptyText = computed(() => {
   if (!battle.value) {
-    // 陈述实际行为，不给状态起名字（批次 64 / 契约 ①：用户否决了自造术语）
+    // 陈述实际行为，不给状态起名字（/ 契约 ①：用户否决了自造术语）
     return '还没有行动记录：战斗内行动与「结束回合」都会记在这里。'
   }
   if (actionsError.value) {
@@ -3580,7 +3580,7 @@ const actionLogEmptyText = computed(() => {
   flex-wrap: wrap;
   align-items: center;
 }
-/* 章节切换器（批次 64 / 契约 §64.2）：窄屏也不折成两行，下拉跟着文字走 */
+/* 章节切换器（契约 §64.2）：窄屏也不折成两行，下拉跟着文字走 */
 .chapter-picker {
   display: inline-flex;
   align-items: center;
@@ -3632,11 +3632,11 @@ const actionLogEmptyText = computed(() => {
   font-weight: 600;
 }
 /*
- * 战役桌面的布局（批次 51 / 契约 §56.3）：
+ * 战役桌面的布局（契约 §56.3）：
  *   左列 = 3D 桌面；右列 = 行动记录（小窗）；**下方整行 = 四面板**（行动 / 背包 / 状态 / 装备）。
  *
  * ⚠️ **`.board-grid` 必须只有三个直接子元素**：`canvas-card` / `log-card` / `panel-card`。
- * 批次 51 首版把 `log-card` 写在了 `.board-grid` 的 `</div>` **之后**，而下面的
+ * 首版把 `log-card` 写在了 `.board-grid` 的 `</div>` **之后**，而下面的
  * `.board-grid .log-card` 是**后代选择器**——元素不在容器里，规则永远匹配不到，
  * 于是行动记录实际是「整行宽 + 贴在页面最底部」（用户第 ⑤ 条意见未达成，
  * 独立验证记为 **P1**）。现在三块都在容器内，视觉位置由 `grid-column` / `grid-row` 决定，
@@ -3685,7 +3685,7 @@ const actionLogEmptyText = computed(() => {
     grid-row: 3;
   }
 }
-/* 批次 51（§56.3）：桌面下方三块（背包 / 状态 / 装备）——三列自适应，窄屏折行。 */
+/* （§56.3）：桌面下方三块（背包 / 状态 / 装备）——三列自适应，窄屏折行。 */
 .actor-panels {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
@@ -3745,7 +3745,7 @@ const actionLogEmptyText = computed(() => {
   margin-left: 6px;
 }
 /**
- * 行动面板头部的体力块（批次 56 / 契约 §60.1 第 4 条）：
+ * 行动面板头部的体力块（契约 §60.1 第 4 条）：
  * 数值从最右侧移到头部并带上限；`nowrap` 保证窄屏不会把「当前 / 上限」拆成两行错位。
  */
 .stamina-chip {
@@ -3815,7 +3815,7 @@ const actionLogEmptyText = computed(() => {
   display: block;
   margin-top: 4px;
 }
-/* 批次 55：本次移动的确认条（青色描边 + 两列操作，避免用户漏看「还没确认」） */
+/* ：本次移动的确认条（青色描边 + 两列操作，避免用户漏看「还没确认」） */
 .path-confirm {
   display: flex;
   align-items: center;

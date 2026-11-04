@@ -33,7 +33,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 演示在途战役种子的幂等 / 补种测试（批次 48，契约 §53.6；kickoff §6.3）。
+ * 演示在途战役种子的幂等 / 补种测试（契约 §53.6；kickoff §6.3）。
  *
  * 与 {@link DemoRaceProfessionSeedTest} 用**同一个独立库**（`target/it-db/demo-seed`）：
  * `DemoDataSeeder` 不是测试上下文里的 Bean（`app.demo.enabled` 默认关闭），要手工 new 出来跑；
@@ -42,10 +42,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 判据分两层：
  * 1. **幂等**：跑两次种子后，战役 / 成员 / 场次 / 出勤 / 角色卡 / 战斗 / 物品归属 / **两卡落位**
  *    都只有一份；
- * 2. **老库补种**：把四件演示物品的 `creator_id` 清空、把演示战役整块删掉（= 批次 48 之前的
+ * 2. **老库补种**：把四件演示物品的 `creator_id` 清空、把演示战役整块删掉（= 此前的
  *    演示库形态），再跑两次种子——物品归属补回、战役重建一次且不重复、落位不叠加也不搬家。
  *
- * 批次 49（契约 §54）追加的判据：两张演示卡在演示地图上各有 1 条 `ON_MAP` 位置行、**不同格**、
+ * （契约 §54）追加的判据：两张演示卡在演示地图上各有 1 条 `ON_MAP` 位置行、**不同格**、
  * 坐标在地图范围内；以及**人工挪过的坐标再跑种子不得被搬回原格**（补位只补「没有位置」的卡）。
  * 这一条是战役桌面的前置——桌面以地图为主，「严格回合 + 邻格」都读位置行。
  *
@@ -113,11 +113,11 @@ class DemoCampaignSeedTest extends AbstractApiTest {
     @Autowired
     private BattleService battleService;
 
-    /** 批次 49（契约 §54）：演示种子的第 6 个依赖——两张演示卡的落位走 `PositionService`。 */
+    /** （契约 §54）：演示种子的第 6 个依赖——两张演示卡的落位走 `PositionService`。 */
     @Autowired
     private PositionService positionService;
 
-    /** 批次 49：第 7 个依赖——补位后把那 1 点体力回满（升级路径没有「加参战者时回满」）。 */
+    /** ：第 7 个依赖——补位后把那 1 点体力回满（升级路径没有「加参战者时回满」）。 */
     @Autowired
     private CharacterStaminaStore staminaStore;
 
@@ -267,7 +267,7 @@ class DemoCampaignSeedTest extends AbstractApiTest {
         assertThat(demoItemsOwnedByCount(shopId))
                 .as("四件演示物品都由演示店家创建").isEqualTo(DEMO_ITEM_NAMES.size());
 
-        // ---------- 批次 49（契约 §54）：两张演示卡在演示地图上各有 1 条 ON_MAP，且不同格 ----------
+        // ---------- （契约 §54）：两张演示卡在演示地图上各有 1 条 ON_MAP，且不同格 ----------
         // 战役桌面以地图为主，「严格回合 + 邻格」都读位置行——没有落位就一动不能动。
         String demoMapId = jdbc.queryForObject(
                 "select map_id from public.t_map where map_name = ?",
@@ -364,13 +364,13 @@ class DemoCampaignSeedTest extends AbstractApiTest {
 
         String shopId = demoUserId(DemoDataSeeder.SHOP_LOGIN);
 
-        // ---------- 制造「批次 48 之前的演示库」 ----------
+        // ---------- 制造「此前的演示库」 ----------
         // 1) 物品没有创建者（本批之前 T_ITEM 根本没有这一列）
         jdbc.update("update public.t_item set creator_id = null where item_name in (?, ?, ?, ?)",
                 DEMO_ITEM_NAMES.get(0), DEMO_ITEM_NAMES.get(1),
                 DEMO_ITEM_NAMES.get(2), DEMO_ITEM_NAMES.get(3));
         assertThat(demoItemsOwnedByCount(shopId)).as("前置：物品归属已被清空").isZero();
-        // 2) 演示战役整块不存在（批次 48 之前演示库没有任何战役）
+        // 2) 演示战役整块不存在（此前演示库没有任何战役）
         deleteDemoCampaignRows();
         assertThat(jdbc.queryForObject(
                 "select count(*) from public.t_campaign where campaign_name = ?",
@@ -414,7 +414,7 @@ class DemoCampaignSeedTest extends AbstractApiTest {
                         + "join public.t_battle b on b.battle_id = p.battle_id where b.campaign_id = ?",
                 Integer.class, campaignId)).as("重建的战斗同样有 2 名参战者").isEqualTo(2);
 
-        // ---------- 批次 49（契约 §54）：重建战役不得把演示卡的落位搬家或叠加 ----------
+        // ---------- （契约 §54）：重建战役不得把演示卡的落位搬家或叠加 ----------
         // 位置行的幂等键是「角色 + 地图」，**与战役无关**：删战役不会删位置行，
         // 而补位那一步见「已有 ON_MAP 行」就跳过 → 行数仍是各 1，坐标也一字不动。
         String demoMapId = jdbc.queryForObject(
@@ -529,7 +529,7 @@ class DemoCampaignSeedTest extends AbstractApiTest {
                 DEMO_ITEM_NAMES.get(2), DEMO_ITEM_NAMES.get(3), ownerUserId);
     }
 
-    /** 把演示战役连同它的战斗 / 场次 / 出勤 / 角色卡 / 成员整块删掉（模拟"批次 48 之前没有战役"）。 */
+    /** 把演示战役连同它的战斗 / 场次 / 出勤 / 角色卡 / 成员整块删掉（模拟"此前没有战役"）。 */
     private void deleteDemoCampaignRows() {
         String campaignIds = "(select campaign_id from public.t_campaign where campaign_name = ?)";
         jdbc.update("delete from public.t_campaign_action where battle_id in "

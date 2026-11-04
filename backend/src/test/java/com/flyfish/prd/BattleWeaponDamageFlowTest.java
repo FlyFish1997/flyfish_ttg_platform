@@ -16,7 +16,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 37（契约 §44）武器伤害 `WEAPON_DAMAGE` 的端到端测试。
+ * （契约 §44）武器伤害 `WEAPON_DAMAGE` 的端到端测试。
  *
  * # 每个用例保护哪一条契约
  *
@@ -448,7 +448,7 @@ class BattleWeaponDamageFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 已结束的战斗（批次 53 / 契约 §58）：`WEAPON_DAMAGE` 不再撞 `40917`——动作走战役层，
+     * 已结束的战斗（契约 §58）：`WEAPON_DAMAGE` 不再撞 `40917`——动作走战役层，
      * 结果落 `T_CAMPAIGN_ACTION` 且 `battle_id = null`。
      */
     @Test

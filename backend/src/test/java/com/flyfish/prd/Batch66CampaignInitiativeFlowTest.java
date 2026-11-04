@@ -16,7 +16,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 66（契约 §1.1 / §1.2 / §1.4）：战役级「结算行动顺序」端点
+ * （契约 §1.1 / §1.2 / §1.4）：战役级「结算行动顺序」端点
  * `POST /api/campaigns/{campaignId}/initiative` 的端到端测试。
  *
  * # 每个用例保护哪一条契约
@@ -288,7 +288,7 @@ class Batch66CampaignInitiativeFlowTest extends AbstractApiTest {
 
     /**
      * 把战役推到 `ONGOING`：建一场场次并「开始本场」——这是「筹备中 → 进行中」的唯一触发动作
-     * （`CampaignService#startSession`），与批次 64 换章夹具同一做法。
+     * （`CampaignService#startSession`），与换章夹具同一做法。
      */
     private void startCampaign(World world) {
         String sessionId = data(post("/api/campaigns/" + world.campaignId() + "/sessions",

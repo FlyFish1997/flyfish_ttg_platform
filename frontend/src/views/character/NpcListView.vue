@@ -36,20 +36,20 @@ import type { NpcAttrKey } from './attrRules'
 /**
  * NPC 角色卡列表 + 新建（契约 §5 + **§25.2 / §25.8**）。
  *
- * 本页在建卡时能填**等级 + 五项属性**（批次 17 才打开写入）；上限与资源点当前值
+ * 本页在建卡时能填**等级 + 五项属性**（才打开写入）；上限与资源点当前值
  * **由服务端按公式推导**（§25.3），所以表单里**没有**这些输入框——加了就是错的。
  *
  * 三条口径直接体现在实现里：
  * 1. **旧行为一字不变**：数值一个都不填 = 请求里一个字不传 → 17 个数值字段全 `null`（§25.2 第 6 条）；
  * 2. **五项属性同给同省**：填一项就得五项都填，每项 ≥ 该种族族值，`Σ(属性−种族值)` 正好 10 点，
  *    否则点「创建」先被拦（同 §25.2 第 2/3/4/5 条，报文带 `40000` / `40010`，服务端仍兜底）；
- * 3. **种族值只是显示用的**：`raceId` 仍是请求字段（批次 20 起由**启用项下拉**选出的 ID，
+ * 3. **种族值只是显示用的**：`raceId` 仍是请求字段（此后起由**启用项下拉**选出的 ID，
  *    加载失败时降级为手填），`GET /api/race-attrs` 按 `raceId` **精确匹配**，
  *    匹配不到（或该种族没有种族值行、列为 NULL）一律按 **0** 算（§25.1 的读法）。
- * 4. **种族 / 职业显示名称**（批次 20 · §27.6）：下拉选项显示名称、值用 ID；列表列显示名称，
+ * 4. **种族 / 职业显示名称**（§27.6）：下拉选项显示名称、值用 ID；列表列显示名称，
  *    拿不到名称（定义列表没读到 / 该定义已停用）就回退显示 ID。
  *
- * 批次 36（契约 §43 / D61）：新增「可复制的 NPC」入口——`GET /api/copyable-npc-characters` 只回
+ * （契约 §43 / D61）：新增「可复制的 NPC」入口——`GET /api/copyable-npc-characters` 只回
  * **别人授权给我且授权 `ACTIVE`** 的 NPC；行内「复制」= 调 `POST /api/npc-characters/{id}/copy`，
  * 复制成功后该授权变 `USED`，这一行随即从列表消失（一次性授权；卡主可再次授权）。
  */
@@ -62,7 +62,7 @@ const errorText = ref('')
 const dialogVisible = ref(false)
 const saving = ref(false)
 
-// ---- 可复制的 NPC（批次 36 · §43 / D61）：别人授权给我、且授权 ACTIVE 的 NPC ----
+// ---- 可复制的 NPC（§43 / D61）：别人授权给我、且授权 ACTIVE 的 NPC ----
 const copyableVisible = ref(false)
 const copyableRows = ref<CopyableNpcView[]>([])
 const copyableLoading = ref(false)
@@ -140,7 +140,7 @@ async function copyFromRow(row: CopyableNpcView): Promise<void> {
   }
 }
 
-/** 站位面板（批次 26 · §33.4 / D16）：NPC 列表行直接给自己的 NPC 卡放位 / 移动 / 离场。 */
+/** 站位面板（§33.4 / D16）：NPC 列表行直接给自己的 NPC 卡放位 / 移动 / 离场。 */
 const positionVisible = ref(false)
 const positionRow = ref<NpcCharacterView | null>(null)
 
@@ -155,7 +155,7 @@ const raceLoading = ref(false)
 const raceErrorText = ref('')
 
 /**
- * 种族 / 职业**定义**（批次 20 · 契约 §27）：建卡表单的下拉数据源，列表也用它把 ID 显示成名称。
+ * 种族 / 职业**定义**（· 契约 §27）：建卡表单的下拉数据源，列表也用它把 ID 显示成名称。
  *
  * 两个列表**默认只返回启用项**（§27.1），正是建卡要的；加载失败**不挡建卡**：
  * 对应下拉降级成手填 ID（§27.6 的「加载失败时降级为可手填输入」）。
@@ -196,7 +196,7 @@ const form = reactive<NpcCreateForm>({
 const genderItems = computed(() => dict.items('GENDER'))
 
 /**
- * 建卡表单的校验规则（批次 63 · 契约 §4.1）：**种族**与**性别**改必填。
+ * 建卡表单的校验规则（· 契约 §4.1）：**种族**与**性别**改必填。
  *
  * 为什么用 `rules` 而不是只靠 `submit()` 里那两句拦：契约要求「`rules` 加 `required`」，
  * 而且 `el-form` 的 `required` 会在标签上画出红点、失焦时即时报错——用户不用点「创建」
@@ -214,7 +214,7 @@ const createRules: FormRules = {
 const createFormRef = ref<FormInstance | null>(null)
 
 /**
- * 立绘控件的兜底图（批次 63 / 契约 §1.3 的 `portrait-generic.png`）。
+ * 立绘控件的兜底图（契约 §1.3 的 `portrait-generic.png`）。
  *
  * 只做「还没选种族 / 性别时控件里显示什么」用；服务端读侧的「种族 × 性别 → 默认立绘」
  * 映射前端**不复刻**（§1.3「唯一实现」）。
@@ -367,7 +367,7 @@ async function loadRaceAttrs(): Promise<void> {
 }
 
 /**
- * 拉种族 / 职业**定义**（批次 20 · 契约 §27.2 的 `GET /api/races` 与 `/api/professions`）：建卡下拉的数据源。
+ * 拉种族 / 职业**定义**（· 契约 §27.2 的 `GET /api/races` 与 `/api/professions`）：建卡下拉的数据源。
  *
  * 两个列表默认只返回**启用项**（§27.1）。任一失败都**不挡建卡**：那一项的下拉降级成手填 ID
  * （§27.6「加载失败时降级为可手填输入」），列表列则按「拿不到名称回退 ID」显示。
@@ -404,7 +404,7 @@ function buildPayload(): NpcCharacterCreateRequest {
   const payload: NpcCharacterCreateRequest = {
     // 空串一律不传：后端把「不传」当"不引用"，把空串当字段值，两者不是一回事
     characterName: form.characterName.trim(),
-    // 批次 63（契约 §4.1）：`gender` 与 `raceId` 变成**必填**，所以这里不再有 `|| undefined`
+    // （契约 §4.1）：`gender` 与 `raceId` 变成**必填**，所以这里不再有 `|| undefined`
     // 兜底——提交前 `submit()` 已经拦过空白，走到这里的都是真值（默认立绘按两者选图，缺一不可）。
     gender: form.gender.trim(),
     raceId: form.raceId.trim(),
@@ -433,7 +433,7 @@ async function submit(): Promise<void> {
     return
   }
   /**
-   * 批次 63（契约 §4.1）：种族 / 性别改成**必填**，所以先本地拦一次。
+   * （契约 §4.1）：种族 / 性别改成**必填**，所以先本地拦一次。
    *
    * 为什么文案是「请选择种族」而不是「种族不能为空」：这两个字段在下拉里选，
    * 「请选择」才是用户能照做的动作；`rules` 上的 `required` 也用的同一句（见模板）。
@@ -902,7 +902,7 @@ onMounted(() => {
 .race-note {
   display: block;
 }
-/* 立绘缩略图（批次 63）：正方形 44px + 「默认」角标 */
+/* 立绘缩略图：正方形 44px + 「默认」角标 */
 .portrait-cell {
   position: relative;
   width: 44px;

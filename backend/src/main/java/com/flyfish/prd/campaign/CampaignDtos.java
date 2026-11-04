@@ -98,7 +98,7 @@ public final class CampaignDtos {
             @jakarta.validation.constraints.NotBlank String status) {
     }
 
-    // ---------- 请求 / 出参：推进章节（批次 64，契约 §64.2） ----------
+    // ---------- 请求 / 出参：推进章节（契约 §64.2） ----------
 
     /**
      * 主持人推进章节的请求体：`{ "chapterNo": 2 }`（契约 §64.2 冻结的形状）。
@@ -143,7 +143,7 @@ public final class CampaignDtos {
             LocalDateTime createdAt,
             LocalDateTime updatedAt,
             /**
-             * 战役当前进度章节序号（批次 64 / 契约 §64.2 / ②.5）：`T_CAMPAIGN.current_chapter_no`。
+             * 战役当前进度章节序号（契约 §64.2 / ②.5）：`T_CAMPAIGN.current_chapter_no`。
              *
              * **追加在最后**（不动既有字段顺序）：管理页的「推进章节」弹窗要列「当前进度之后的章节」。
              * 没有这个字段时前端只能按"最新场次进度"推——别人推进过、页面重新打开就会低估进度，
@@ -155,7 +155,7 @@ public final class CampaignDtos {
     /**
      * 历史战役 = {@link CampaignView} 的全部字段 + {@link AttendanceSummary}。
      *
-     * 批次 64 同样在末尾追加 `currentChapterNo`（历史战役也有进度值，前端复用同一个详情组件时
+     * 契约 §64 同样在末尾追加 `currentChapterNo`（历史战役也有进度值，前端复用同一个详情组件时
      * 不必区分"这个战役是不是还在进行中"）。
      */
     public record CampaignHistoryView(
@@ -175,7 +175,7 @@ public final class CampaignDtos {
             LocalDateTime createdAt,
             LocalDateTime updatedAt,
             AttendanceSummary attendanceSummary,
-            /** 当前进度章节序号（批次 64 / 契约 ②.5）：口径同 {@link CampaignView#currentChapterNo}。 */
+            /** 当前进度章节序号（契约 §64 / 契约 ②.5）：口径同 {@link CampaignView#currentChapterNo}。 */
             Integer currentChapterNo) {
 
         public static CampaignHistoryView of(CampaignView view, AttendanceSummary attendanceSummary) {

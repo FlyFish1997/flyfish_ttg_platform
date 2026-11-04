@@ -18,7 +18,7 @@ import type { BuildingDetailView, BuildingShareView, CellSpec } from '../../api/
  * - 写操作只有**所有者**能做（不是所有者 → 40302）；被授权者在这里只能看形状，
  *   要「用」就回列表页复制一份（复制须有有效授权，否则 40304）。
  *
- * 批次 4（§12.2）：建筑状态走**新字典 `BUILDING_STATUS`**（启用 / 停用 / 已删除）；
+ * （§12.2）：建筑状态走**新字典 `BUILDING_STATUS`**（启用 / 停用 / 已删除）；
  * 被删除的建筑对所有人不可见，所以本页会拿到 `40408`——提示里点明「也可能已被删除」。
  * 建筑**格子**的 `status` 仍走 `ENABLE_STATUS`（后端 `BuildingStatuses`：两组字典别混用）。
  */

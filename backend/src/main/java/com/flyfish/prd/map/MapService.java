@@ -47,10 +47,10 @@ import java.util.Set;
  * 本类落地的口径（§6.2）：
  * - 建图一次性生成 n×m 行 {@code T_MAP_CELL}，默认值全部来自 {@link MapDefaults}；
  * - 尺寸 `1..200` 且 `n×m ≤ 40000`，越界 → 40005；
- * - 格子批量 upsert：按 `(map_id, row_no, col_no)` 存在则更新、不存在则建；坐标越界 → 40003；
+ * - 格子批量 upsert：按 `(map_id,row_no,col_no)` 存在则更新、不存在则建；坐标越界 → 40003；
  *   `passable` 只收 0/1、`move_cost ≥ 0`，否则 40000。
  *
- * 批次 4 追加一条（§12.3 第一行）：**被建筑占用的格子不许普通写入**——
+ * 契约 §12 追加一条（§12.3 第一行）：**被建筑占用的格子不许普通写入**——
  * 坐标若落在该地图上「生效落位」的物化格上 → 整批 **40908**（这类格子只能走
  * 「逐格变废墟」或「恢复原状」两个动作，接口在 building 模块）。占用口径见
  * {@link #occupiedCoords}。
@@ -71,13 +71,13 @@ public class MapService {
     private final ChapterRepository chapterRepository;
     private final ScenarioRepository scenarioRepository;
     /**
-     * 「格类型 → 默认体力消耗」的唯一读取入口（批次 55 / 契约 §59）：建图 / 补建格子时
+     * 「格类型 → 默认体力消耗」的唯一读取入口（契约 §59）：建图 / 补建格子时
      * `move_cost` 的默认值来自它，不在本类里再写一份默认值表。
      */
     private final CellTypeStaminaService cellTypeStaminaService;
 
     /**
-     * 批次 71（契约 §70.6）：地图格增减益挂靠的模板行仓储 + 定义读取 + 组闸。
+     * （契约 §70.6）：地图格增减益挂靠的模板行仓储 + 定义读取 + 组闸。
      *
      * 只注入 buff 包的**服务与组闸**（不注入它的实体 / 仓储）：一条增减益"存在吗 / 启用吗 /
      * 创建者是谁"的判定与读取只有 `buff` 包一份实现（契约 §70.5 末条），地图模块不复制。
@@ -174,7 +174,7 @@ public class MapService {
 
     /**
      * 生成整张图的默认格。默认值集中在 {@link MapDefaults}（类型 / 通行 / 状态），
-     * **体力消耗**取该格类型在「格类型体力」基础数据里的值（批次 55 / 契约 §59）。
+     * **体力消耗**取该格类型在「格类型体力」基础数据里的值（契约 §59）。
      */
     private List<MapCellEntity> generateCells(String mapId, int rowCount, int colCount, LocalDateTime now) {
         List<MapCellEntity> cells = new ArrayList<>(rowCount * colCount);
@@ -232,7 +232,7 @@ public class MapService {
     }
 
     /**
-     * **地图归属方的 `user_id`**（批次 71 / 契约 §70.5）。
+     * **地图归属方的 `user_id`**（契约 §70.5）。
      *
      * 来源与 {@link #isOwnedBy} 完全相同（章节 → {@link ChapterService#ownerOf}），
      * 这里只是把「求归属方」与「比对某个人」拆成两步：增减益的组闸要的是**归属方是谁**
@@ -485,7 +485,7 @@ public class MapService {
         return rowNo + ":" + colNo;
     }
 
-    // ---------- 地图格增减益挂靠（批次 71 / 契约 §70.6）----------
+    // ---------- 地图格增减益挂靠（契约 §70.6）----------
     //
     // 三件事都在这里而不是在 campaignbuff 包：它们是**地图编辑期**的写读口，
     // 权限/归属全部来自地图（`requireOwnedBy` → 40407），与增减益实例、战役无关。

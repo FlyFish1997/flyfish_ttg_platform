@@ -13,11 +13,11 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 「格类型体力」基础数据（批次 55 / 契约 §59；批次 61 / 契约 §62 改权限与返回行数，2 个端点）。
+ * 「格类型体力」基础数据（契约 §59 契约 §62 改权限与返回行数，2 个端点）。
  *
  * | 方法 | 路径 | 谁 | 说明 |
  * |---|---|---|---|
- * | GET | `/api/admin/cell-type-stamina` | **店家 / 管理员** | 字典 `MAP_CELL_TYPE` 全部码值（含停用）`{cellType, cellTypeLabel, status, staminaCost}`；库中无行时返回默认值 |
+ * | GET | `/api/admin/cell-type-stamina` | **店家 / 管理员** | 字典 `MAP_CELL_TYPE` 全部码值（含停用）`{cellType,cellTypeLabel,status,staminaCost}`；库中无行时返回默认值 |
  * | PUT | `/api/admin/cell-type-stamina/{cellType}` | **仅管理员** | upsert 一行；码值必须存在于字典（含停用），否则 `40000` |
  *
  * 为什么读放开到店家（§62.1 第 2 条）：地图编辑器要按格类型**自动带入** `move_cost`，

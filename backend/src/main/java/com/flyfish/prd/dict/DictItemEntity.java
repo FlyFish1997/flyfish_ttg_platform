@@ -14,7 +14,7 @@ import java.time.LocalDateTime;
  * 真源是 {@code tools/schema/designs/t-dict-item.json}，这里只映射，不靠 JPA 反改表。
  *
  * 映射**接口要出的 11 列** + 两个审计列。审计列（`created_at` / `updated_at`）**不对外**：
- * {@code DictItemView} 恒定 11 个字段（契约 §35.2）；但批次 28 起字典有了管理员写入口，
+ * {@code DictItemView} 恒定 11 个字段（契约 §35.2）；但（契约 §35）起字典有了管理员写入口，
  * 新建 / 修改要落时间，否则维护页产生的行会缺「什么时候建的」。
  * `reserve_1/2/3` 仍不映射（没有用途就先别加噪声）。
  *
@@ -75,7 +75,7 @@ public class DictItemEntity {
     @Column(name = "REMARK", length = 500)
     private String remark;
 
-    /** 审计列：只写不读（不出接口），批次 28 起由管理员写入口维护。 */
+    /** 审计列：只写不读（不出接口），（契约 §35）起由管理员写入口维护。 */
     @Column(name = "CREATED_AT")
     private LocalDateTime createdAt;
 

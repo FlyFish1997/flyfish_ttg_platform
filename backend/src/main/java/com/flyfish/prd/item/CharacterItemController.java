@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 角色物品接口（契约 §26.3，批次 18）。5 个端点，前缀 **`/api/characters`**：
+ * 角色物品接口（契约 §26.3）。5 个端点，前缀 **`/api/characters`**：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
@@ -19,13 +19,13 @@ import org.springframework.web.bind.annotation.RestController;
  * | POST | `/api/characters/{characterId}/items/{characterItemId}/equip` | 卡主 |
  * | POST | `/api/characters/{characterId}/items/{characterItemId}/unequip` | 卡主 |
  * | POST | `/api/characters/{characterId}/items/{characterItemId}/remove` | 卡主 |
- * | POST | `/api/characters/{characterId}/items/{characterItemId}/use` | **卡主**，或该角色进行中战役的店家 / 管理员（批次 32，§39.3） |
+ * | POST | `/api/characters/{characterId}/items/{characterItemId}/use` | **卡主**，或该角色进行中战役的店家 / 管理员（契约 §39，§39.3） |
  *
  * **前 5 个端点一个 `@PreAuthorize` 都没有**：权限轴只有一条——**归属**（角色卡只能被卡主操作）。
  * 那是服务层判的（{@code CharacterItemService} 走 {@code CharacterService} 的
  * `requireOwnedByAnyKind` / `requireVisibleToAnyKind`），与 `/api/characters` 那条线同一做法。
  *
- * 批次 32 的 `use` 多出第二条权限轴（该角色进行中战役的店家 / 管理员），判定收在
+ * 契约 §39 的 `use` 多出第二条权限轴（该角色进行中战役的店家 / 管理员），判定收在
  * {@code CharacterUseAccess}（`40406` / `40302`），所以这里仍不挂角色注解——
  * 这个端点本来就允许**非店家**的卡主调用，挂 `SHOP_OR_ADMIN` 会把玩家卡主挡在外面。
  *
@@ -92,7 +92,7 @@ public class CharacterItemController {
     }
 
     /**
-     * **战斗外使用消耗品**（批次 32 / D53，契约 §39.3 第 2 行）：目标 = 该角色本人。
+     * **战斗外使用消耗品**（D53，契约 §39.3 第 2 行）：目标 = 该角色本人。
      *
      * 谁：卡主（NPC 卡主 = 店家），或该角色进行中战役的店家 / 管理员（否则 `40302`；
      * 角色不可见 → `40406`）。返回 `ItemUseView`（含治疗前后生命值与剩余数量）。

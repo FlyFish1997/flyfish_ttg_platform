@@ -16,13 +16,13 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * **角色卡有效属性**的唯一实现（批次 33 / D54，契约 §40.4；规则正本
+ * **角色卡有效属性**的唯一实现（D54，契约 §40.4；规则正本
  * `业务规则契约.md` §16；应用层校验第 59 条）。
  *
  * # 口径
  *
  * 有效属性 = `T_CHARACTER` 基础五项 ＋ **天赋 `EFFECTIVE` 行** ＋ **已装配的被动技能** ＋ **已装备物品**
- * 的 `T_ATTR_VALUE` 求和 ＋ **角色状态**（批次 34 / §41.4：`ACTIVE` 且 `remaining_rounds > 0` 的
+ * 的 `T_ATTR_VALUE` 求和 ＋ **角色状态**（§41.4：`ACTIVE` 且 `remaining_rounds > 0` 的
  * `T_CHARACTER_STATE` 行）（四路都要求**定义启用**、`attr_code ∈ CHAR_ATTR`、属性行启用）；
  * **不受属性上限约束**（不封顶、不取整）。
  *
@@ -34,7 +34,7 @@ import java.util.List;
  * # 三个容易写错的地方
  *
  * 1. **主动技能不常驻**：技能这一路额外要求定义 `skill_type = PASSIVE`——
- *    主动技能的效果只在施放时生成增益（批次 32），装配后**不**并入有效属性（§40.4 第 3 条）；
+ *    主动技能的效果只在施放时生成增益（契约 §39），装配后**不**并入有效属性（§40.4 第 3 条）；
  * 2. **状态过滤在查询里**：天赋行 `EFFECTIVE`（不是 `INVALID`）、技能行 `EQUIPPED`
  *    （不是 `UNEQUIPPED`）、物品行 `HELD` 且 `equip_slot` 非空（散放 / 已移除不算）——
  *    失效 / 拆下 / 卸下后**下一次计算立即不再计入**，不靠调用方记得；
@@ -44,7 +44,7 @@ import java.util.List;
  * # 权限
  *
  * 端点 {@code GET /api/characters/{characterId}/effective-attrs} 的判定**复用**
- * {@link CharacterUseAccess}（批次 32 的「使用物品 / 施放技能」同一套）：
+ * {@link CharacterUseAccess}（契约 §39 的「使用物品 / 施放技能」同一套）：
  * **卡主**，或该角色**未结束战役**（`PREPARING / ONGOING`）的店家 / 管理员 → 放行；
  * 其它人 → `40302`；角色不可见 → `40406`。本类不自己再写一份判权。
  *
@@ -74,7 +74,7 @@ public class EffectiveAttributeService {
     private static final String SOURCE_TYPE_SKILL = "SKILL";
     private static final String SOURCE_TYPE_ITEM = "ITEM";
 
-    /** 来源类别的展示排序：天赋 → 技能 → 物品 → 状态（§40.3；批次 34 / §41.3 追加 STATE）。 */
+    /** 来源类别的展示排序：天赋 → 技能 → 物品 → 状态（§40.3；§41.3 追加 STATE）。 */
     private static final int SOURCE_RANK_TALENT = 0;
     private static final int SOURCE_RANK_SKILL = 1;
     private static final int SOURCE_RANK_ITEM = 2;
@@ -173,10 +173,10 @@ public class EffectiveAttributeService {
     }
 
     /**
-     * 常驻四路之和（逐属性求和、**不封顶**）。战斗侧用它替代批次 31 的「物品一路」：
+     * 常驻四路之和（逐属性求和、**不封顶**）。战斗侧用它替代（契约 §38）的「物品一路」：
      * `BattleService` 的有效属性 = 基础（它自己的读数）＋ 本方法结果（含角色状态）＋ 本场生效增益。
      *
-     * `characterId` 为空（参战者角色卡缺失的坏数据）→ 全 0，与批次 31 的读法一致。
+     * `characterId` 为空（参战者角色卡缺失的坏数据）→ 全 0，与（契约 §38）的读法一致。
      */
     @Transactional(readOnly = true)
     public EffectiveAttrsDtos.AttrValues residentSums(String characterId) {
@@ -185,7 +185,7 @@ public class EffectiveAttributeService {
 
     /**
      * **常驻三路之和**（天赋 `EFFECTIVE` + 已装配被动技能 + 已装备物品），
-     * **不含角色状态、不含战斗增益**（批次 56 / 契约 §60.1 第 2 条，业务规则 §21.2）。
+     * **不含角色状态、不含战斗增益**（契约 §60.1 第 2 条，业务规则 §21.2）。
      *
      * 为什么单独开一个读口而不是给 {@link #residentSums} 加参数：体力上限的公式只认
      * 「角色卡上显示的敏捷去掉临时状态」这一半——它和战斗有效属性的差别**恰好就是角色状态那一路**，
@@ -278,7 +278,7 @@ public class EffectiveAttributeService {
                 CHAR_ATTR_CODES.get(3), CHAR_ATTR_CODES.get(4));
     }
 
-    // ---------- 角色状态：ACTIVE + remaining_rounds > 0（批次 34 / §41.4 第 2 条） ----------
+    // ---------- 角色状态：ACTIVE + remaining_rounds > 0（§41.4 第 2 条） ----------
 
     /**
      * 角色状态的修正明细：`T_CHARACTER_STATE`（挂角色卡）→ `status = ACTIVE` 且

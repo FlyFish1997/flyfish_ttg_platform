@@ -15,11 +15,11 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 物品定义接口的端到端测试（契约 §26.2 / §26.4，批次 18；批次 48 加创建者归属口径 §53）。
+ * 物品定义接口的端到端测试（契约 §26.2 / §26.4，；加创建者归属口径 §53）。
  *
  * 判据编号对应 `.probe/BATCH18-KICKOFF.md` §6：
  * - **B1** 物品定义 CRUD + 启停；**玩家**写 `40300`；未知 itemId `40415`；
- *   批次 48（契约 §53.3）起店家能写，但只能维护**自己创建的**（否则 `40302`）；
+ *   （契约 §53.3）起店家能写，但只能维护**自己创建的**（否则 `40302`）；
  * - **B2** 条件字段（`armorPart` 仅防具、`capacity` 仅背包、其它类型必须为空）与 `effects` 码值 → `40000`；
  * - **B3** 列表默认只返回启用项；店家 / 管理员 `status=DISABLED` 可看停用（玩家仍 `40300`）；
  *   启停即时生效；
@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ItemDefinitionFlowTest extends AbstractApiTest {
 
     /**
-     * `ItemView` 的完整字段集（批次 55 起 **21 项**：19 + `attackRange` + `useRange`，契约 §53.2 / §59；
+     * `ItemView` 的完整字段集（此前 **21 项**：19 + `attackRange` + `useRange`，契约 §53.2 / §59；
      * 再加 `iconUrl` + `iconIsDefault` 两项，共 **23 项**——默认素材通用规则 §25 R4）。
      *
      * 写成哨兵而不是逐个断言字段存在：**少一个**（映射漏了）与**多一个**（顺手把别的列透出）
@@ -111,7 +111,7 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 玩家在 4 个写端点上仍是 `40300`（批次 48 只把店家放进写入口，玩家的边界没变，契约 §53.3）。
+     * 玩家在 4 个写端点上仍是 `40300`（只把店家放进写入口，玩家的边界没变，契约 §53.3）。
      *
      * 403 之后必须没有副作用：名字没被改、状态没被停。
      */
@@ -133,7 +133,7 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 批次 48（契约 §53.2 / §53.3）：店家能建物品，且**创建者归属 = 店家自身 `userId`**。
+     * （契约 §53.2 / §53.3）：店家能建物品，且**创建者归属 = 店家自身 `userId`**。
      *
      * 覆盖三处会漂移的地方：响应里的 `creatorId`、详情 / 列表是否也带（不是只在创建响应里塞一个值）、
      * 以及这一列**真的落库**。最后一条是「请求体传 `creatorId` 也不生效」——归属只由令牌定（§53.10）。
@@ -169,7 +169,7 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 批次 48（契约 §53.3，应用层校验第 69 条）：店家只能改 / 启停**自己创建的**物品。
+     * （契约 §53.3，应用层校验第 69 条）：店家只能改 / 启停**自己创建的**物品。
      *
      * 六条判据：
      * 1. 管理员建的 → 店家改 / 启 / 停都 `40302`，且没有副作用；
@@ -359,10 +359,10 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         assertThat(post("/api/items", ok, admin).getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
-    // ==================== 批次 25：货币物品（校验第 47 条） ====================
+    // ==================== ：货币物品（校验第 47 条） ====================
 
     /**
-     * 货币物品的双条件与四条附带约束（批次 25 / D41，契约 §32.2 / 校验第 47 条）。
+     * 货币物品的双条件与四条附带约束（契约 §32.2 / 校验第 47 条）。
      *
      * 每条都单独打一次接口：一次只错一项，失败原因才唯一。最后给正向与 PUT 的整体替换语义
      * 各一条，证明「拒绝」不是「什么货币都拒」。
@@ -449,7 +449,7 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         return body;
     }
 
-    // ==================== 批次 37：武器伤害（契约 §44.4 / 校验第 62 条） ====================
+    // ==================== ：武器伤害（契约 §44.4 / 校验第 62 条） ====================
 
     /**
      * `weaponDamage`：`null` 归一化 0、0~999、**仅武器可 > 0**；视图与库都带这一列。
@@ -525,7 +525,7 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 旧数据（批次 37 之前建的物品）`weapon_damage` 是 NULL：视图必须返回归一化后的 **0**，
+     * 旧数据（此前建的物品）`weapon_damage` 是 NULL：视图必须返回归一化后的 **0**，
      * 不是 `null`（契约 §44.4「视图统一返回归一化后的整数」）。
      */
     @Test
@@ -563,7 +563,7 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         assertThat(adminDefaultIds).doesNotContain(disabledId);
         assertThat(itemIds(get("/api/items", player))).contains(enabledId).doesNotContain(disabledId);
 
-        // 批次 48（契约 §53.3）：`status=DISABLED` 由「仅管理员」放宽到店家也可查；
+        // （契约 §53.3）：`status=DISABLED` 由「仅管理员」放宽到店家也可查；
         // 玩家仍 40300（角色边界没变，只是店家的读范围变宽）
         assertThat(itemIds(get("/api/items?status=DISABLED", admin))).contains(disabledId);
         assertThat(itemIds(get("/api/items?status=DISABLED", shop))).as("店家可查停用项")
@@ -669,7 +669,7 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         assertParamInvalid(post("/api/items", mapCode, admin));
     }
 
-    // ==================== 批次 55（契约 §59）：两个距离字段 ====================
+    // ==================== （契约 §59）：两个距离字段 ====================
 
     /**
      * §59：`attackRange` **仅武器可填**（空 = 1，1~99）、`useRange` 任何类型都可填（空 = 1，1~99）。
@@ -750,7 +750,7 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         return createUserAndLogin("it_item_admin_" + suffix, Roles.ADMIN);
     }
 
-    /** 令牌对应用户的 `userId`（批次 48 的归属断言要比对调用者 ID）。 */
+    /** 令牌对应用户的 `userId`（的归属断言要比对调用者 ID）。 */
     private String userIdOf(String token) {
         return data(get("/api/users/me", token)).get("userId").toString();
     }
@@ -779,7 +779,7 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         return data(resp).get("itemId").toString();
     }
 
-    /** 建一件物品并返回完整视图（批次 37 的字段回显用例要直接读响应）。 */
+    /** 建一件物品并返回完整视图（的字段回显用例要直接读响应）。 */
     private Map<String, Object> createItemView(String token, Map<String, Object> body) {
         ResponseEntity<Map> resp = post("/api/items", body, token);
         assertThat(resp.getStatusCode()).as("建物品应当成功：%s", body).isEqualTo(HttpStatus.OK);

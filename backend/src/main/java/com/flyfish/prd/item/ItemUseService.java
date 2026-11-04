@@ -16,14 +16,14 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 使用消耗品（批次 32 / D53，契约 §39.4；应用层校验第 57 条）。
+ * 使用消耗品（D53，契约 §39.4；应用层校验第 57 条）。
  *
  * 三条入口共用 {@link #applyUse}：
  *
  * 1. **战斗外（角色卡范围）**（{@link #use}，`POST /api/characters/{characterId}/items/{characterItemId}/use`）：
  *    目标恒为**使用者本人**；治疗后生命值 > 0 时把该角色在**所有未结束战役**里的
  *    `UNFIGHTABLE` 行置 `FIGHTABLE`（§39.4 第 5 条），并写 `T_OPERATION_LOG`（第 6 条）。
- * 2. **战斗外（战役内指名目标）**（{@link #useInCampaign}，批次 34 新增）：
+ * 2. **战斗外（战役内指名目标）**（{@link #useInCampaign}，契约 §41 新增）：
  *    消耗从**施放者卡**扣、治疗**目标卡**；治疗后 > 0 恢复该**战役**的可战斗状态；
  *    写 `ITEM_USE` 日志（detail 额外带 campaignId / 双方 campaignCharacterId）。§41.4 第 6 条：
  *    物品使用**只治疗、不产生角色状态**。
@@ -103,7 +103,7 @@ public class ItemUseService {
     }
 
     /**
-     * **战役内**给本战役任意在用角色卡使用消耗品（批次 34 / §41.3 第 4 行）。
+     * **战役内**给本战役任意在用角色卡使用消耗品（§41.3 第 4 行）。
      *
      * - 归属 / 权限判定见 {@link CharacterUseAccess#requireCampaignUse}
      *   （`40000` / `40411` / `40414` / `40302`）；
@@ -254,7 +254,7 @@ public class ItemUseService {
     }
 
     /**
-     * 使用审计（§39.4 第 6 条 + 批次 34 / §41.4 第 8 条）：角色卡范围的使用沿用批次 32 的 detail 五字段；
+     * 使用审计（§39.4 第 6 条 + §41.4 第 8 条）：角色卡范围的使用沿用（契约 §39）的 detail 五字段；
      * 战役内使用额外带 `campaignId` / 双方 `campaignCharacterId`（`target` 都是**治疗目标**）。
      */
     private void recordUseLog(String operatorId, String characterId, AppliedUse applied,

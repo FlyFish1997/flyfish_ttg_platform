@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 战役增减益接口（批次 71，契约 §70.7）。三个端点，接口数 248 → 251：
+ * 战役增减益接口（契约 §70.7）。三个端点，接口数 248 → 251：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|

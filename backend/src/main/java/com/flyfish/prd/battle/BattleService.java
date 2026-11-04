@@ -52,17 +52,17 @@ import java.util.concurrent.ThreadLocalRandom;
  *
  * # 六个"最容易做错的地方"在这里怎么落地
  *
- * 1. **掷骰可复现**：骰值是 `(本场战斗的 random_seed, 第几次掷骰)` 的**纯函数**
+ * 1. **掷骰可复现**：骰值是 `(本场战斗的 random_seed,第几次掷骰)` 的**纯函数**
  *    （{@link BattleDice}），序号来自**已落库的 `hit_roll` 条数**。所以「重放同一串请求」与
  *    「对账历史骰值」都不依赖进程内状态；
  * 2. **本批恒为 0 的修正**：天赋 / 物品修正与技能基础伤害统一从
  *    {@link BattleModifiers#ZERO} 进来（§16.2 第 5 步），算式里留着位置；
- *    **武器修正是例外**——批次 37 起 `WEAPON_DAMAGE` 从所选武器的 `T_ITEM.weapon_damage` 取值
+ *    **武器修正是例外**——（契约 §44）起 `WEAPON_DAMAGE` 从所选武器的 `T_ITEM.weapon_damage` 取值
  *    （空手 0），`SKILL_DAMAGE` 的武器修正仍按 0（§44.7 效力边界 ⑤：技能公式一字不改）；
  * 3. **格子加成真的被读**：出手方格读 `HIT` / `DAMAGE`、目标格读 `DODGE` / `DAMAGE_REDUCTION` / `DEFENSE`
  *    （`T_ATTR_VALUE`，`owner_type` = `MAP_CELL` 或 `MAP_BUILDING_CELL`，校验第 36 条）——
  *    有落位物化格用落位格，否则用地图底色格；目标格减免 = `DAMAGE_REDUCTION + DEFENSE`
- *    （批次 47 / 契约 §52.4）；
+ *    （契约 §52.4）；
  * 4. **不可战斗按战役记**：生命值归零写 `T_CAMPAIGN_CHARACTER.combat_status = UNFIGHTABLE`，
  *    **不动 `T_CHARACTER.status`**、**不新增阵亡 / 退役码值**（决策 34）；
  * 5. **体力不会被扣成负数**：不足直接 `40915`，先判后写（校验第 27 条）。
@@ -82,13 +82,13 @@ import java.util.concurrent.ThreadLocalRandom;
  *
  * # 刻意不发明的东西
  *
- * - 批次 8 的「不判胜负 / 不做中途退出 / 不提供恢复可战斗 / 不做增益」（Q-70 ~ Q-73）
- *   **已在批次 31 由 §38 落地**（见下节）；批次 32 起本类**加** `ITEM_USE` / `SKILL_CAST`
- *   两种行动（§39）；批次 33 起**把天赋 / 被动技能效果并进常驻公式**（D54，§40，见下节）；
+ * - （契约 §16）的「不判胜负 / 不做中途退出 / 不提供恢复可战斗 / 不做增益」（Q-70 ~ Q-73）
+ *   **已在契约 §38 由 §38 落地**（见下节）；契约 §39 起本类**加** `ITEM_USE` / `SKILL_CAST`
+ *   两种行动（§39）；契约 §40 起**把天赋 / 被动技能效果并进常驻公式**（D54，§40，见下节）；
  * - **战斗移动不重复建筑内外判定**（§12.4 的 `40909`–`40911`）：契约给 `actions` 的错误码表里
  *   没有它们，本批只做「越界 / 不可通行 / 同格占位 / 体力」（§16.2 的字段表逐条）。
  *
- * # 批次 47（契约 §52）在这份实现上的增量
+ * # （契约 §52）在这份实现上的增量
  *
  * - **先手第 1 步转正**：{@link #hasGuaranteedInitiative} 从占位变成四路真查询——
  *   天赋（持有且 `EFFECTIVE` + 定义启用）/ 技能（`EQUIPPED` + 定义启用，主动被动都算）/
@@ -103,7 +103,7 @@ import java.util.concurrent.ThreadLocalRandom;
  * - **增益**：`ApplyBuffRequest` / `BattleBuffView` 加 `firstStrike`（可选、缺省 0、只收 0/1，
  *   非 0/1 → `40000`，校验第 68 条）；增益行只在**重算先手**时影响顺序（§52.10）。
  *
- * # 批次 38（D65，契约 §45）在这份实现上的增量
+ * # （D65，契约 §45）在这份实现上的增量
  *
  * - 经验结算不再直接写 `T_CHARACTER.exp`：每人算出的 `expAwarded` 交给
  *   {@link CharacterProgressService#applyExperience} 落库，并**顺带完成两轨自动升级 + 上限重算**
@@ -114,7 +114,7 @@ import java.util.concurrent.ThreadLocalRandom;
  * - `expAwarded = 0`（等级差修正把经验压到 0）时升级服务**什么都不写**（§45.2），
  *   战斗仍照常写日志（「发了 0 点」也是一条事实）。
  *
- * # 批次 37（契约 §44）在这份实现上的增量
+ * # （契约 §44）在这份实现上的增量
  *
  * - `execute` 的 `actionType` 再扩一个 `WEAPON_DAMAGE`：`targetCampaignCharacterId` 必填
  *   （`40000` / `40413` / `40935`），`characterItemId` **可省**（省 = 空手、武器修正 0）；
@@ -122,13 +122,13 @@ import java.util.concurrent.ThreadLocalRandom;
  *   （行不存在 / 不属于行动者 → `40416`，其余不合格 → `40000`，§44.3 第 1 步）；
  * - 命中与 `SKILL_DAMAGE` **同一公式、同一 1d20 序列**（命中判定收拢在 {@link #resolveHit} 一份实现）；
  * - 伤害 = 武器修正（`weapon_damage`，空手 0）+ 力量 + 精神 − 目标体质 − **目标力量**
- *   − 目标减伤(0) + 出手格 `DAMAGE` − 目标格 `DAMAGE_REDUCTION`（批次 47 起再加目标格 `DEFENSE`，
+ *   − 目标减伤(0) + 出手格 `DAMAGE` − 目标格 `DAMAGE_REDUCTION`（契约 §52 起再加目标格 `DEFENSE`，
  *   §52.4）；天赋修正仍按 0。
  *   与技能伤害的差异只有两处：目标端减项是**目标力量**（技能用目标魅力）、且**没有**「技能情况」基数项；
  * - **胜负自动判定**的触发条件从「只 `SKILL_DAMAGE`」扩为「`SKILL_DAMAGE` 或 `WEAPON_DAMAGE`」
  *   （§44.3 第 6 步，含未命中）；判定逻辑本身一字不改，`SKILL_DAMAGE` 行为不变。
  *
- * # 批次 33（D54，契约 §40）在这份实现上的增量
+ * # （D54，契约 §40）在这份实现上的增量
  *
  * - **有效属性扩到四路**：先手 / 命中 / 伤害里的五项属性改读
  *   「角色卡有效属性（基础 + 天赋 `EFFECTIVE` 行 + 已装配 `PASSIVE` 技能 + 已装备物品）
@@ -137,9 +137,9 @@ import java.util.concurrent.ThreadLocalRandom;
  * - **被动技能不得施放**：`SKILL_CAST` 的定义 `skill_type = PASSIVE` → `40938`
  *   （判定在 {@link SkillCastService#prepareCast}，战斗内外共用；本类不重复判）。
  *
- * # 批次 32（D53，契约 §39）在这份实现上的增量
+ * # （D53，契约 §39）在这份实现上的增量
  *
- * - `execute` 的 `actionType` 扩到 `{MOVE, SKILL_DAMAGE, ITEM_USE, SKILL_CAST}`；
+ * - `execute` 的 `actionType` 扩到 `{MOVE,SKILL_DAMAGE,ITEM_USE,SKILL_CAST}`；
  * - `ITEM_USE`：物品结算（校验 / 消耗 / 治疗）走 {@link ItemUseService#applyUse} 这一份实现，
  *   本类只补「恢复本战役可战斗」与 `T_BATTLE_ACTION`（`item_id` + 目标治疗前后生命值）；
  * - `SKILL_CAST`：前置 + 扣点走 {@link SkillCastService#prepareCast}；战斗内额外要求
@@ -148,12 +148,12 @@ import java.util.concurrent.ThreadLocalRandom;
  * - 行动者的可战斗 / 可行动 / 在战判定与移动 / 技能伤害**完全一致**（40413 → 40935 → 40936 → 40916）；
  *   目标额外允许「不可战斗者」（救人的场景），但仍不得是已退出者（`40935`）。
  *
- * # 批次 31（D42，契约 §38）在这份实现上的增量
+ * # （D42，契约 §38）在这份实现上的增量
  *
  * - 参战者 `join_round` / `participant_status` / `left_round`：中途加入的回合门槛（`40936`）、
  *   中途退出（`40935`，行动记录保留）；
  * - `T_BATTLE_BUFF`：店家手动施加的增益（五属性），`nextRound` 同事务递减（下限 0，行保留）；
- * - **有效属性**（批次 31 的版本，批次 33 已扩为四路、见上节）：先手 / 命中 / 伤害里的五项属性
+ * - **有效属性**（契约 §38 的版本，契约 §40 已扩为四路、见上节）：先手 / 命中 / 伤害里的五项属性
  *   改读「卡属性 + 已装备物品 `CHAR_ATTR` 修正 + 本场生效增益」，
  *   **§3.5 公式本身一个字不改**；
  * - **胜负自动判定**：按参战者角色卡的 `CHARACTER_KIND` 分方，只算在战者；一方在战者全部
@@ -178,7 +178,7 @@ public class BattleService {
     private static final String ATTR_DODGE = "DODGE";
     private static final String ATTR_DAMAGE_REDUCTION = "DAMAGE_REDUCTION";
     /**
-     * 目标格防御修正（批次 47 / 契约 §52.4）：与 `DAMAGE_REDUCTION` **同向叠加**成「目标减免」，
+     * 目标格防御修正（契约 §52.4）：与 `DAMAGE_REDUCTION` **同向叠加**成「目标减免」，
      * 只进伤害公式、不进命中公式。
      */
     private static final String ATTR_DEFENSE = "DEFENSE";
@@ -191,7 +191,7 @@ public class BattleService {
     private static final String ATTR_CHARM = "CHARM";
 
     /**
-     * 批次 71（契约 §70.9）：**战役增减益**的读取口径两个码值。
+     * （契约 §70.9）：**战役增减益**的读取口径两个码值。
      *
      * - `CAMPAIGN_BUFF_TARGET_CHARACTER`：只有挂在角色身上的实例行才进有效属性
      *   （`MAP_CELL` 的增减益**本批不挂到角色**，契约 §70.12 第 1 条）；
@@ -236,7 +236,7 @@ public class BattleService {
     private static final int EXP_BASE_LOSE = 5;
     private static final int MAX_LEVEL_DIFF = 5;
 
-    /** 对话内容上限（批次 49 / 契约 §54.2 / §54.6）：`T_BATTLE_ACTION.say_text` 是 varchar(500)，trim 后 1~500。 */
+    /** 对话内容上限（契约 §54.2 / §54.6）：`T_BATTLE_ACTION.say_text` 是 varchar(500)，trim 后 1~500。 */
     private static final int MAX_SAY_TEXT = 500;
 
     private final BattleRepository battleRepository;
@@ -245,7 +245,7 @@ public class BattleService {
     private final BattleBuffRepository buffRepository;
     private final JdbcTemplate jdbc;
     /**
-     * 批次 71（契约 §70.8 / 业务规则 §28 R6 / R7）：**地图格增减益管理器的唯一实现**。
+     * （契约 §70.8 / 业务规则 §28 R6 / R7）：**地图格增减益管理器的唯一实现**。
      *
      * 本类只用它的 {@code tickCampaignRound}——战役回合推进时递减实例行剩余回合、归零即删。
      * 依赖方向是单向的：它只依赖仓储（战役 / 章节 / 地图 / 两张增减益表），**不依赖本类**，
@@ -259,24 +259,24 @@ public class BattleService {
     private final CharacterStaminaStore staminaStore;
     /** 字典码值校验（`attrCode` / `sourceType` 必须是启用项 → 否则 `40000`）。 */
     private final DictService dictService;
-    /** 操作日志（批次 31：经验结算 / 手调经验 / 恢复可战斗）。事务边界在调用方。 */
+    /** 操作日志（契约 §38：经验结算 / 手调经验 / 恢复可战斗）。事务边界在调用方。 */
     private final OperationLogService operationLogService;
-    /** 使用物品的唯一结算实现（批次 32 / §39.4）：战斗外端点与这里共用 {@code applyUse}。 */
+    /** 使用物品的唯一结算实现（§39.4）：战斗外端点与这里共用 {@code applyUse}。 */
     private final ItemUseService itemUseService;
-    /** 施放技能的前置 + 扣点唯一实现（批次 32 / §39.5）：战斗外端点与这里共用 {@code prepareCast}。 */
+    /** 施放技能的前置 + 扣点唯一实现（§39.5）：战斗外端点与这里共用 {@code prepareCast}。 */
     private final SkillCastService skillCastService;
     /**
-     * **角色卡有效属性**的唯一实现（批次 33 / D54，契约 §40.4）：天赋 + 被动技能 + 物品三路。
+     * **角色卡有效属性**的唯一实现（D54，契约 §40.4）：天赋 + 被动技能 + 物品三路。
      * 本类只把它的读数加上「本场生效增益」，不自己写这三路的 SQL。
      */
     private final EffectiveAttributeService effectiveAttributeService;
     /**
-     * **经验到账 → 两轨升级 → 重算上限**的唯一实现（批次 38 / D65，契约 §45.2）。
+     * **经验到账 → 两轨升级 → 重算上限**的唯一实现（D65，契约 §45.2）。
      * 战斗结算只负责算「本次发多少」，发下去之后的升级 / 上限 / 经验落库全交给它。
      */
     private final CharacterProgressService characterProgressService;
     /**
-     * 「待审窗口」闸门（批次 39 / D28，契约 §46.3）：该战役还有 `PENDING_REVIEW` 决策时，
+     * 「待审窗口」闸门（D28，契约 §46.3）：该战役还有 `PENDING_REVIEW` 决策时，
      * 后续战斗行动一律 `40942`——依据业务规则 §18.1「前位角色未完成行动时，后位角色不能行动」。
      */
     private final com.flyfish.prd.ai.AiPendingGuard aiPendingGuard;
@@ -365,7 +365,7 @@ public class BattleService {
      * 顺带**回满体力点**：「进入战斗时回满」（§16.2 第 6 步）的唯一落点就是这里
      * ——参战者加入的那一刻就是他"进入战斗"。
      *
-     * **中途加入规则（批次 31，契约 §38.3）**：
+     * **中途加入规则（契约 §38.3）**：
      * - 战斗**尚未产生任何行动记录且 `round_no = 1`** → `join_round = 0`（初始名单，第 1 回合即可行动）；
      * - 否则 → `join_round = 当前 round_no`（**从下一回合起**可行动，本回合发起行动 → `40936`）。
      *
@@ -431,7 +431,7 @@ public class BattleService {
     // ==================== 先手 ====================
 
     /**
-     * 结算先手顺序（§3.2；批次 47 / 契约 §52.3 把第 1 步转正）：
+     * 结算先手顺序（§3.2 契约 §52.3 把第 1 步转正）：
      *
      * 1. 先按**是否必然先手**分组：有者（{@link #hasGuaranteedInitiative} 命中）在前。
      *    四路来源 = 天赋 / 技能 / 物品 / 本场增益，**任一命中即成立**；每个参战者只查一次；
@@ -480,7 +480,7 @@ public class BattleService {
                 entity.setInitiativeOrder(i + 1);
                 entity.setUpdatedAt(now);
             }
-            // 批次 52（契约 §57.5）：结算先手后把顺序**同事务同步**进战役层行动顺序
+            // （契约 §57.5）：结算先手后把顺序**同事务同步**进战役层行动顺序
             // （`T_CAMPAIGN_CHARACTER.turn_order`，同参战者、同值）。回合真源在战役层，
             // 战斗层的 `initiative_order` 只是战斗内展示；两处必须同值，否则「谁先动」有两个答案。
             jdbc.update("update public.t_campaign_character set turn_order = ?, updated_at = ?"
@@ -492,10 +492,10 @@ public class BattleService {
         return participantViews(battleId);
     }
 
-    // ==================== 战役级结算行动顺序（批次 66 / 契约 §1） ====================
+    // ==================== 战役级结算行动顺序（契约 §1） ====================
 
     /**
-     * **主持人结算战役行动顺序**（`POST /api/campaigns/{campaignId}/initiative`，批次 66）。
+     * **主持人结算战役行动顺序**（`POST /api/campaigns/{campaignId}/initiative`，契约 §65）。
      *
      * 为什么不在 {@link #resolveInitiative} 里补一个分支：那个方法的入口是「某一场战斗」
      * （`battleId` 必填、写 `T_BATTLE_PARTICIPANT.initiative_order`），而验收/真实战役**没有战斗**。
@@ -622,10 +622,10 @@ public class BattleService {
         return rows;
     }
 
-    // ==================== 行动（批次 53：唯一入口在战役层） ====================
+    // ==================== 行动（契约 §58：唯一入口在战役层） ====================
     //
-    // 批次 52 建了战役层动作端点后，这里曾保留一份**战斗层**的行动入口与回合引擎。
-    // 批次 53（契约 §58）把它删掉：动作一律走 {@link #executeCampaignAction}，
+    // 契约 §57 建了战役层动作端点后，这里曾保留一份**战斗层**的行动入口与回合引擎。
+    // （契约 §58）把它删掉：动作一律走 {@link #executeCampaignAction}，
     // 战斗只作为动作的上下文（命中 / 伤害需要它），不再有自己的回合引擎。
 
     /** 调用方的账号类型（`T_USER.user_type`）；查不到返回 `null`。 */
@@ -653,7 +653,7 @@ public class BattleService {
         return count != null && count > 0;
     }
 
-    // ==================== 回合引擎（批次 53：唯一实现在战役层，见本节末尾） ====================
+    // ==================== 回合引擎（契约 §58：唯一实现在战役层，见本节末尾） ====================
 
     /** 参战者的 `join_round`（历史行 `NULL` 按 0 读，与 {@link #requireActable} 同一口径）。 */
     private int joinRoundValueOf(ParticipantRef participant) {
@@ -663,9 +663,9 @@ public class BattleService {
     /**
      * 战斗中移动：越界 `40003` → 不可通行 `40009` → 同格占位 `40913` → 不可达 `40000` → 体力 `40915`。
      *
-     * 批次 55（契约 §59）起体力按**最短路径**累计：从当前位置到目标格求最短路径，
+     * （契约 §59）起体力按**最短路径**累计：从当前位置到目标格求最短路径，
      * 按进入每一格的 `move_cost` 累加（Dijkstra，0 权也正确），扣的是**总消耗**而不是目标格一格。
-     * 批次 56（契约 §60.1）：邻居集合由 4 邻扩到 **8 邻，允许斜走**。
+     * （契约 §60.1）：邻居集合由 4 邻扩到 **8 邻，允许斜走**。
      */
     private BattleDtos.BattleActionView move(BattleEntity battle, ParticipantRef actor,
                                              BattleDtos.BattleActionRequest request) {
@@ -731,8 +731,8 @@ public class BattleService {
     }
 
     /**
-     * 从 `(fromRow, fromCol)` 到 `(toRow, toCol)` 的**8 邻最短路径体力总消耗**
-     * （批次 55 / 契约 §59 建立口径；批次 56 / 契约 §60.1 把邻居集合由 4 邻扩到 8 邻，**允许斜走**）。
+     * 从 `(fromRow,fromCol)` 到 `(toRow,toCol)` 的**8 邻最短路径体力总消耗**
+     * （契约 §59 建立口径契约 §60.1 把邻居集合由 4 邻扩到 8 邻，**允许斜走**）。
      *
      * 口径：
      * - 进入每一格的消耗取 `T_MAP_CELL.move_cost`（**不可通行的格子不能进**，也不作为通路）；
@@ -815,7 +815,7 @@ public class BattleService {
     }
 
     /**
-     * **8 邻方向**（四正 + 四斜）——批次 56（契约 §60.1 / 业务规则 §21.1）起，移动寻路允许斜走。
+     * **8 邻方向**（四正 + 四斜）——（契约 §60.1 / 业务规则 §21.1）起，移动寻路允许斜走。
      *
      * 斜走**不额外加价**：消耗仍按「进入目标格」的 `move_cost`（§21.1 第 3 条）；
      * 本批也**不判「切角」**（两条正交边都不可通行时斜穿不额外限制）——契约没有这条口径，
@@ -838,13 +838,13 @@ public class BattleService {
     }
 
     /**
-     * 技能伤害（§16.2 第 1–4 步；批次 31 起五项属性改读**有效属性**，§38.6）：
+     * 技能伤害（§16.2 第 1–4 步；契约 §38 起五项属性改读**有效属性**，§38.6）：
      *
      * 1. 命中值 = 10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正 + 出手方格 `HIT` − 目标格 `DODGE`；
      * 2. 掷 1d20（本场种子）→ `hitRoll ≤ hitValue` 即命中；
      * 3. 命中才算伤害 = 技能基础伤害(0) + 天赋修正(0) + 武器修正(0) + 力量修正 + 精神修正
      *    − 目标体质修正 − 目标魅力修正 − 目标减伤(0) + 出手方格 `DAMAGE`
-     *    − 目标格减免（`DAMAGE_REDUCTION + DEFENSE`，批次 47 / 契约 §52.4）；
+     *    − 目标格减免（`DAMAGE_REDUCTION + DEFENSE` 契约 §52.4）；
      * 4. 写 `healthBefore` / `healthAfter`；归零 ⇒ 目标在本战役进入「不可战斗」。
      *
      * **公式一个字不改**：只是把式子里的五项属性换成有效属性
@@ -866,7 +866,7 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 skillId");
         }
         requireEquippedSkill(actor.characterId(), skillId);                                          // 40400
-        // 批次 55（契约 §59）：技能伤害也受技能释放距离限制（≤ skill.use_range）；
+        // （契约 §59）：技能伤害也受技能释放距离限制（≤ skill.use_range）；
         // 判在「技能存在且已装配」之后——可用性先于距离。
         requireTargetInRange(battle.getMapId(), "技能伤害",
                 skillUseRange(skillId), actor.characterId(), target.characterId());                  // 40949
@@ -928,7 +928,7 @@ public class BattleService {
         return BattleDtos.BattleActionView.of(action);
     }
 
-    // ==================== 武器伤害（批次 37 / §44.3） ====================
+    // ==================== 武器伤害（§44.3） ====================
 
     /**
      * 武器伤害（契约 §44.3，规则正本 §3.5 的「武器伤害」行）：
@@ -940,7 +940,7 @@ public class BattleService {
      * 3. 命中与 `SKILL_DAMAGE` **同一公式、同一 1d20 序列**（{@link #resolveHit}）；
      * 4. 伤害 = 天赋修正(0) + **武器修正（`weapon_damage`，空手 0）** + 力量 + 精神
      *    − 目标体质 − **目标力量** − 目标减伤(0) + 出手格 `DAMAGE`
-     *    − 目标格减免（`DAMAGE_REDUCTION + DEFENSE`，批次 47 / 契约 §52.4）。
+     *    − 目标格减免（`DAMAGE_REDUCTION + DEFENSE` 契约 §52.4）。
      *    与技能伤害的差异只有两处：目标端减项是**目标力量**（技能用目标魅力）、且**没有**
      *    「技能情况」基数项；
      * 5. 写 `T_BATTLE_ACTION`（`item_id` = 武器定义 ID，空手留空）；命中才扣血、
@@ -962,7 +962,7 @@ public class BattleService {
         WeaponRef weapon = characterItemId == null
                 ? WeaponRef.EMPTY_HAND
                 : requireHeldWeapon(actor.characterId(), characterItemId);                             // 40416 / 40000
-        // 批次 55（契约 §59）：武器伤害受武器攻击距离限制（≤ item.attack_range；空手 = 1）；
+        // （契约 §59）：武器伤害受武器攻击距离限制（≤ item.attack_range；空手 = 1）；
         // 判在「武器行 / 装备槽 / 启用」校验之后——可用性先于距离。
         requireTargetInRange(battle.getMapId(), "武器伤害",
                 weapon.attackRange(), actor.characterId(), target.characterId());                     // 40949
@@ -1077,13 +1077,13 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "选中的武器没有装备在左手 / 右手槽");                                        // 40000
         }
-        // 批次 55（契约 §59）：武器攻击距离，历史行 / 未填 → 1（与「空手 = 1」同一兜底）
+        // （契约 §59）：武器攻击距离，历史行 / 未填 → 1（与「空手 = 1」同一兜底）
         int attackRange = row.attackRange() == null ? 1 : row.attackRange();
         return new WeaponRef(row.itemId(), row.weaponDamage() == null ? 0 : row.weaponDamage(),
                 attackRange);
     }
 
-    // ==================== 使用物品 / 施放技能（批次 32 / §39.3） ====================
+    // ==================== 使用物品 / 施放技能（§39.3） ====================
 
     /**
      * 战斗内使用消耗品（契约 §39.3 的 `ITEM_USE` / §39.4）：
@@ -1110,7 +1110,7 @@ public class BattleService {
         // 物品校验 / 消耗 / 治疗只有一份实现（ItemUseService.applyUse），这里只做战斗侧的派生与审计
         ItemUseService.AppliedUse applied = itemUseService.applyUse(
                 actor.characterId(), characterItemId, target.characterId());
-        // 批次 49（契约 §54.7）起「距离」判在物品校验之后；批次 55（契约 §59）把判据从
+        // （契约 §54.7）起「距离」判在物品校验之后（契约 §59）把判据从
         // 「邻格（= 1）」改成「≤ 物品 use_range」——「物品根本不能用」比「目标超出距离」更该先说。
         // 此时物品已扣减，但抛出会回滚整笔事务（execute 是 @Transactional），所以不消耗。
         requireTargetInRange(battle.getMapId(), "使用物品",
@@ -1139,7 +1139,7 @@ public class BattleService {
      *
      * 1. `targetCampaignCharacterId` / `skillId` 缺 → `40000`；目标参战 + 未退出同上（`40413` / `40935`）；
      * 2. 前置与扣点走 {@link SkillCastService#prepareCast}（定义停用 / 不存在 → `40423`；
-     *    **被动技能** → `40938`（批次 33 / §40.4 第 7 条，装配即生效、不得施放）；
+     *    **被动技能** → `40938`（§40.4 第 7 条，装配即生效、不得施放）；
      *    未装配 → `40000`；点数不足 → `40937`）；
      * 3. 战斗内额外要求：`buff_duration_rounds ≥ 1` 且有可施放效果行，否则 `40938`；
      * 4. 按每条效果行生成一条 `T_BATTLE_BUFF`（`source_type = SKILL`、`source_id = skill_id`、
@@ -1163,7 +1163,7 @@ public class BattleService {
                     "技能定义没有配置增益持续回合（buff_duration_rounds ≤ 0）");            // 40938
         }
         List<SkillCastService.SkillEffect> effects = skillCastService.requireBattleEffects(skillId);  // 40938
-        // 批次 49（契约 §54.7）起「距离」判在技能可用性之后；批次 55（契约 §59）判据改为
+        // （契约 §54.7）起「距离」判在技能可用性之后（契约 §59）判据改为
         // 「≤ 技能 use_range」——「这个技能根本放不出来」（40423 / 40000 / 40938 / 40937）更该先说。
         requireTargetInRange(battle.getMapId(), "施放技能",
                 skillUseRange(skillId), actor.characterId(), target.characterId());           // 40949
@@ -1179,7 +1179,7 @@ public class BattleService {
             buff.setSourceType(BattleBuffSources.SKILL);
             buff.setSourceId(skillId);
             buff.setRemainingRounds(remainingRounds);
-            // first_strike 不在施放路径生成：它是「施加增益」请求的可选字段（批次 47 / §52.5）；
+            // first_strike 不在施放路径生成：它是「施加增益」请求的可选字段（§52.5）；
             // 技能自身是否必然先手走 T_SKILL.first_strike（§52.3 技能路），不复制到增益行。
             buff.setFirstStrike(0);
             buff.setCreatedAt(now);
@@ -1194,7 +1194,7 @@ public class BattleService {
         return BattleDtos.BattleActionView.of(action);
     }
 
-    // ==================== 对话行动（批次 49 / 契约 §54.6） ====================
+    // ==================== 对话行动（契约 §54.6） ====================
 
     /**
      * 对话行动（`SAY`，契约 §54.6）：
@@ -1232,11 +1232,11 @@ public class BattleService {
     }
 
     /**
-     * **结束回合**（批次 50 / 契约 §55.3）：把本回合交给下一位。
+     * **结束回合**（契约 §55.3）：把本回合交给下一位。
      *
-     * 为什么需要它是独立动作：批次 49 用「本回合有没有行动记录」当回合结束判据，导致
+     * 为什么需要它是独立动作：契约 §54 用「本回合有没有行动记录」当回合结束判据，导致
      * **一个角色一回合只能做一个动作**（用户 2026-10-29 手测发现，待办 D76 ①）。
-     * 改成「多次动作 + 显式交棒」后，只有这一步会让**战役层**当前行动者前进（批次 53 / §58 起
+     * 改成「多次动作 + 显式交棒」后，只有这一步会让**战役层**当前行动者前进（§58 起
      * 回合引擎只剩战役层一份）。
      *
      * 三条口径：
@@ -1255,9 +1255,9 @@ public class BattleService {
     /**
      * **邻格**校验，只给 `SAY` 用（契约 §54.6 的「给了目标就必须邻格」）。
      *
-     * 批次 55（契约 §59）把物品 / 技能的距离判据换成了「≤ use_range / attack_range」
-     * （见 {@link #requireTargetInRange}）；批次 56（契约 §60.1 / 业务规则 §21.1）起
-     * **邻格 = 8 邻，距离 = 切比雪夫 `max(|行差|, |列差|)`**，判据是「**≤ 1**」——
+     * （契约 §59）把物品 / 技能的距离判据换成了「≤ use_range / attack_range」
+     * （见 {@link #requireTargetInRange}）（契约 §60.1 / 业务规则 §21.1）起
+     * **邻格 = 8 邻，距离 = 切比雪夫 `max(|行差|,|列差|)`**，判据是「**≤ 1**」——
      * 对角相邻合法、同格（距离 0）也合法（§21.1 第 4 条逐字写的是「≤ 1」）。
      * 错误码沿用 **40949**（枚举名从「不在邻格」改成「超出距离」）。
      */
@@ -1265,7 +1265,7 @@ public class BattleService {
         PositionRef from = positionOf(actor.characterId(), battle.getMapId());
         PositionRef to = positionOf(target.characterId(), battle.getMapId());
         if (from == null || to == null) {
-            // 判不了就不判：沿用批次 49 之前的行为（本类注释第 1 条）
+            // 判不了就不判：沿用（契约 §54）之前的行为（本类注释第 1 条）
             return;
         }
         int distance = chebyshev(from.rowNo(), from.colNo(), to.rowNo(), to.colNo());
@@ -1276,12 +1276,12 @@ public class BattleService {
     }
 
     /**
-     * **距离限制**校验（批次 55 / 契约 §59）：目标的距离必须 ≤ `range`。
+     * **距离限制**校验（契约 §59）：目标的距离必须 ≤ `range`。
      *
      * 三条口径：
      * 1. **目标 = 施放者本人 → 跳过**（对自身使用 / 施放恒合法，药品自用、增益自施都走这里）；
-     * 2. **任一方没有位置行 → 不判**（沿用批次 49 的「能判才判」：战斗里的角色不一定都放过位）；
-     * 3. 批次 56（契约 §60.1 / 业务规则 §21.1）起**距离 = 切比雪夫 `max(|行差|, |列差|)`**
+     * 2. **任一方没有位置行 → 不判**（沿用契约 §54 的「能判才判」：战斗里的角色不一定都放过位）；
+     * 3. （契约 §60.1 / 业务规则 §21.1）起**距离 = 切比雪夫 `max(|行差|,|列差|)`**
      *    （邻格 = 8 邻，四正四斜），不再用曼哈顿；
      * 判不过 → `40949`（message 带实际距离与允许距离，方便前端提示）。
      */
@@ -1309,7 +1309,7 @@ public class BattleService {
     }
 
     /**
-     * **切比雪夫距离** `max(|行差|, |列差|)`（批次 56 / 契约 §60.1 / 业务规则 §21.1）。
+     * **切比雪夫距离** `max(|行差|,|列差|)`（契约 §60.1 / 业务规则 §21.1）。
      *
      * 这是本批**唯一**的距离算法：邻格 = 8 邻（距离 1 含对角），对角隔两格 = 2。
      * 战斗内、战役层、对话邻格三处判定都走这一处，免得三份「距离」各算各的。
@@ -1318,14 +1318,14 @@ public class BattleService {
         return Math.max(Math.abs(fromRow - toRow), Math.abs(fromCol - toCol));
     }
 
-    /** 物品的使用距离（批次 55 / 契约 §59）：`T_ITEM.use_range`，空 = 1。 */
+    /** 物品的使用距离（契约 §59）：`T_ITEM.use_range`，空 = 1。 */
     private int itemUseRange(String itemId) {
         Integer range = jdbc.queryForObject(
                 "select use_range from public.t_item where item_id = ?", Integer.class, itemId);
         return range == null ? 1 : range;
     }
 
-    /** 技能的释放距离（批次 55 / 契约 §59）：`T_SKILL.use_range`，空 = 1。 */
+    /** 技能的释放距离（契约 §59）：`T_SKILL.use_range`，空 = 1。 */
     private int skillUseRange(String skillId) {
         Integer range = jdbc.queryForObject(
                 "select use_range from public.t_skill where skill_id = ?", Integer.class, skillId);
@@ -1333,7 +1333,7 @@ public class BattleService {
     }
 
     /**
-     * 本场战斗里**当前行动者对应的 `participant_id`**（批次 53 / 契约 §58：回合引擎只剩战役层一份）。
+     * 本场战斗里**当前行动者对应的 `participant_id`**（契约 §58：回合引擎只剩战役层一份）。
      *
      * 口径：先取战役层当前行动者（战役角色卡 ID），再在本场参战名单里找它；
      * 当前行动者不在本场、或先手未结算 / 全员已结束回合 → `null`。
@@ -1395,18 +1395,18 @@ public class BattleService {
      * 职业点上限 = `等级 × 10 + 天赋修正 + 物品修正`（职业点不是体力，仍在本类算）。
      * **心灵点不回满**（§3.5：店家手动发放、不回满）。
      *
-     * 批次 31 起**同事务**对本场**全部**增益 `remaining_rounds − 1`（下限 0，行保留不删，§38.4 第 3 条）。
-     * 批次 34（D56，契约 §41.4 第 3 条）起**再同事务**对本场参战名单里**全部角色卡**（含已退出者）
+     * 契约 §38 起**同事务**对本场**全部**增益 `remaining_rounds − 1`（下限 0，行保留不删，§38.4 第 3 条）。
+     * （D56，契约 §41.4 第 3 条）起**再同事务**对本场参战名单里**全部角色卡**（含已退出者）
      * 的 `ACTIVE` 角色状态 `remaining_rounds − 1`，减到 0 → `EXPIRED`（行保留）；战斗外不递减。
      */
     @Transactional
     public BattleDtos.BattleView nextRound(String battleId, String viewerId) {
         BattleEntity battle = requireBattleWritable(battleId, viewerId);   // 40412 / 40302
         requireOngoing(battle);                                            // 40917
-        // 批次 39（D28，契约 §46.3）：待审窗口内不推进回合。
+        // （D28，契约 §46.3）：待审窗口内不推进回合。
         aiPendingGuard.requireClear(battle.getCampaignId());
 
-        // 批次 53（契约 §58）：回合引擎只剩战役层一份——`rounds/next` 保留路径，语义 = 推进**战役回合**，
+        // （契约 §58）：回合引擎只剩战役层一份——`rounds/next` 保留路径，语义 = 推进**战役回合**，
         // 战斗内的展示回合同事务抬到同一个值（`advanceCampaignRound` 里做）。
         advanceCampaignRound(battle.getCampaignId());
         battle.setRoundNo(campaignRoundNo(battle.getCampaignId()));
@@ -1414,7 +1414,7 @@ public class BattleService {
         return BattleDtos.BattleView.of(battle);
     }
 
-    // ==================== 战役层回合（批次 52 / 契约 §57.3 读口） ====================
+    // ==================== 战役层回合（契约 §57.3 读口） ====================
 
     /**
      * 战役层回合号（`T_CAMPAIGN.round_no`，空按 1 读）——回合号的**唯一真源**（契约 §57.2）。
@@ -1476,7 +1476,7 @@ public class BattleService {
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE);
     }
 
-    // ==================== 战役层行动端点（批次 52 / 契约 §57.4） ====================
+    // ==================== 战役层行动端点（契约 §57.4） ====================
 
     /**
      * 战役层执行一次行动（`POST /api/campaigns/{campaignId}/actions`，契约 §57.4）。
@@ -1493,10 +1493,10 @@ public class BattleService {
     }
 
     /**
-     * 同上，外加「放行正在被 AI 审核执行的那一条决策」（批次 39 修 P1 / verifier F-21）。
+     * 同上，外加「放行正在被 AI 审核执行的那一条决策」（见契约 §46 / 验证者 F-21）。
      *
      * AI 侧执行走 REQUIRES_NEW 内层事务，内层读不到外层尚未提交的 `APPROVED`，该决策在库里仍是
-     * `PENDING_REVIEW`；不放行就会自己挡自己。批次 53（契约 §58）起 AI 也走**这一条**动作通道，
+     * `PENDING_REVIEW`；不放行就会自己挡自己。（契约 §58）起 AI 也走**这一条**动作通道，
      * 人类发起的行动传 `ignore = null`，闸门语义不变。
      */
     @Transactional
@@ -1568,11 +1568,11 @@ public class BattleService {
     }
 
     /**
-     * **AI 决策执行入口**（批次 53 / 契约 §58）：按 `battleId` 反查战役，再走**同一条**战役层动作通道。
+     * **AI 决策执行入口**（契约 §58）：按 `battleId` 反查战役，再走**同一条**战役层动作通道。
      *
-     * 为什么保留这个入口：AI 决策行里只有 `battleId`（批次 39 / §46），没有 `campaignId`；
+     * 为什么保留这个入口：AI 决策行里只有 `battleId`（§46），没有 `campaignId`；
      * 但它执行的必须是同一个引擎，否则 AI 代打与人类行动又会分成两套口径。
-     * `ignorePendingDecisionId` 语义沿用批次 39 F-21（放行正在执行的这一条待审决策）。
+     * `ignorePendingDecisionId` 语义沿用（契约 §46）F-21（放行正在执行的这一条待审决策）。
      */
     @Transactional
     public BattleDtos.BattleActionView executeBattleDecision(
@@ -1603,10 +1603,10 @@ public class BattleService {
         return jdbc.query(sql, (rs, rowNum) -> BattleDtos.BattleActionView.of(mapActionRow(rs)), args);
     }
 
-    // ==================== 跨章节换位（批次 64 / 契约 §64.3） ====================
+    // ==================== 跨章节换位（契约 §64.3） ====================
 
     /**
-     * **跨章节换位**（`POST /api/campaigns/{campaignId}/actions/transfer-chapter`，批次 64 / 契约 §64.3）。
+     * **跨章节换位**（`POST /api/campaigns/{campaignId}/actions/transfer-chapter` 契约 §64.3）。
      *
      * 用户第 3 条：一个角色在一个战役里全局站位唯一；要从第 N 章地图换到第 M 章地图时，
      * **当前行动者存在时必须是该角色、且本回合还没执行过任何行动**（先手未结算 / 本回合
@@ -1616,7 +1616,7 @@ public class BattleService {
      *
      * 判定顺序（Lead 2026-11-01 明确，改顺序相关用例会红）：
      * 归属（`40411` / `40302`）→ 闸门（`40902` 战役终态；`40942` 待审窗口）
-     * → 角色卡在用（`40400`）→ 是不是它的回合（`40948`；批次 65 起与
+     * → 角色卡在用（`40400`）→ 是不是它的回合（`40948`；契约 §64 起与
      * `requireCampaignCurrentActor` 逐字一致：先手未结算 / 本回合无人可动 → 放行）
      * → 本回合是否已行动（`40950`）→ 章节范围（`40952`）→ 章节无图（`40000`）
      * → 目标格（`40000` / `40003` / `40909`）→ 同格占位（`40913`）。
@@ -1639,10 +1639,10 @@ public class BattleService {
             throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
                     "战役当前状态是 " + campaign.status() + "，不能换章节站位");
         }
-        // 批次 40（契约 §47.2）：换章会改变在团角色的现场状态，待审窗口内不放行。
+        // （契约 §47.2）：换章会改变在团角色的现场状态，待审窗口内不放行。
         aiPendingGuard.requireClear(campaignId);                                 // 40942
 
-        // ---- 3. 角色卡在本战役里「在用」（批次 65 起不再要求已结算行动顺序：
+        // ---- 3. 角色卡在本战役里「在用」（契约 §64 起不再要求已结算行动顺序：
         //         turn_order 全空 = 先手未结算，按 §18.1 #4 谁都能动）
         CampaignCharacterRef actor = findCampaignCharacter(request.actorCampaignCharacterId());
         if (actor == null || !campaignId.equals(actor.campaignId())
@@ -1684,7 +1684,7 @@ public class BattleService {
                     "目标章节还没有地图（第 " + chapterNo + " 章）");             // 40000
         }
 
-        // ---- 8. 目标格：存在、passable = 1、建筑格按批次 8 同一套判定
+        // ---- 8. 目标格：存在、passable = 1、建筑格按契约 §16 同一套判定
         Integer rowNo = request.rowNo();
         Integer colNo = request.colNo();
         if (rowNo == null || colNo == null) {
@@ -1712,7 +1712,7 @@ public class BattleService {
                 && targetCell.buildingId() != null
                 && targetCell.buildingId().equals(originOnTargetMap.mapBuildingId());
         if (targetCell.buildingId() != null && !targetCell.entrance() && !insideTargetBuilding) {
-            // 批次 8 规则 1 的同一套判定：还没进门就不能踩在完好的建筑格上（废墟格不算建筑格）
+            // 契约 §16 规则 1 的同一套判定：还没进门就不能踩在完好的建筑格上（废墟格不算建筑格）
             throw new BizException(ErrorCode.OUTSIDE_CANNOT_WALK_BUILDING,
                     "目标格属于一栋完好的建筑，而角色不在建筑内（要从出入口格进入）");   // 40909
         }
@@ -1782,7 +1782,7 @@ public class BattleService {
     }
 
     /**
-     * 目标格的地形（批次 8 同一套口径）：
+     * 目标格的地形（契约 §16 同一套口径）：
      * **生效落位**（`INTACT` ∪ `DESTROYED`）的物化格优先，其 `passable` 就是这一格的真值；
      * 没有物化格时回落到 `T_MAP_CELL`；两者都没有 → `null`（目标格不存在）。
      *
@@ -1842,7 +1842,7 @@ public class BattleService {
             return;
         }
         if (insideTargetBuilding) {
-            // 同一栋楼内换格：只动坐标，不动 entered_at（与批次 8「同栋内换格不重置进门时间」同一口径）
+            // 同一栋楼内换格：只动坐标，不动 entered_at（与契约 §16「同栋内换格不重置进门时间」同一口径）
             jdbc.update("update public.t_character_position"
                             + " set row_no = ?, col_no = ?, map_building_id = ?, status = ?, updated_at = ?"
                             + " where character_id = ? and map_id = ?",
@@ -1905,7 +1905,7 @@ public class BattleService {
     }
 
     /**
-     * 动作的战斗上下文（批次 53 / 契约 §58）：
+     * 动作的战斗上下文（契约 §58）：
      * - 请求体给了 `battleId` 且它是**本战役**的战斗 → 进行中的用它；**已结束的降级为纯战役层动作**（不报错）；
      *   不是本战役的 → `40000`；
      * - 没给 → 在**本战役全部进行中战斗**里选：优先**行动者是参战者**的那一场（多场都命中取最新一场），
@@ -1986,8 +1986,8 @@ public class BattleService {
      * 无战斗移动：地图 = 最新进度章节地图；
      * 越界 `40003` → 不可通行 `40009` → 同格 `40913` → 不可达 `40000` → 体力 `40915`。
      *
-     * 批次 55（契约 §59）：体力与战斗内同一套**最短路径累计**口径（共用 {@link #shortestPathCost}）。
-     * 批次 56（契约 §60.1）：邻居 8 邻、允许斜走（战斗内 / 战役层同一份实现）。
+     * （契约 §59）：体力与战斗内同一套**最短路径累计**口径（共用 {@link #shortestPathCost}）。
+     * （契约 §60.1）：邻居 8 邻、允许斜走（战斗内 / 战役层同一份实现）。
      */
     private BattleDtos.BattleActionView campaignMove(CampaignActionContext context,
                                                     CampaignCharacterRef actor,
@@ -2063,7 +2063,7 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 skillId");
         }
         requireEquippedSkill(actor.characterId(), skillId);                                    // 40000
-        // 批次 55（契约 §59）：战役层与战斗内同一套距离规则（技能伤害 ≤ skill.use_range）
+        // （契约 §59）：战役层与战斗内同一套距离规则（技能伤害 ≤ skill.use_range）
         requireTargetInRange(context.mapId(), "技能伤害",
                 skillUseRange(skillId), actor.characterId(), target.characterId());            // 40949
 
@@ -2114,7 +2114,7 @@ public class BattleService {
         WeaponRef weapon = characterItemId == null
                 ? WeaponRef.EMPTY_HAND
                 : requireHeldWeapon(actor.characterId(), characterItemId);                     // 40416 / 40000
-        // 批次 55（契约 §59）：武器攻击距离（空手 = 1），与战斗内同一口径
+        // （契约 §59）：武器攻击距离（空手 = 1），与战斗内同一口径
         requireTargetInRange(context.mapId(), "武器伤害",
                 weapon.attackRange(), actor.characterId(), target.characterId());              // 40949
 
@@ -2183,7 +2183,7 @@ public class BattleService {
 
     /**
      * 战役层有效属性 = 角色卡的常驻三路（天赋 / 被动技能 / 物品；无本场增益）
-     * **+ 本战役该角色身上的 ATTR 增减益**（批次 71 / 契约 §70.9）。
+     * **+ 本战役该角色身上的 ATTR 增减益**（契约 §70.9）。
      *
      * ⚠️ **基础五项仍然缺**：本方法只返回 `residentSums`，没有加 `T_CHARACTER` 的 `strength` 等基础列——
      * 这是**待办 D87 的既有问题**（已登记、未确认），本批**刻意不修**（那是另一个口径，
@@ -2209,7 +2209,7 @@ public class BattleService {
     }
 
     /**
-     * **本战役该角色身上的 ATTR 增减益之和**（批次 71 / 契约 §70.9）。
+     * **本战役该角色身上的 ATTR 增减益之和**（契约 §70.9）。
      *
      * 口径逐条（改任何一条都要回契约对一遍）：
      *
@@ -2258,7 +2258,7 @@ public class BattleService {
         return context.mapId() == null ? CellBonus.NONE : cellBonus(characterId, context.mapId());
     }
 
-    /** 无战斗使用物品：走批次 34 的战役内唯一实现（治疗 / 扣件 / 恢复可战斗），再写行动记录。 */
+    /** 无战斗使用物品：走（契约 §41）的战役内唯一实现（治疗 / 扣件 / 恢复可战斗），再写行动记录。 */
     private BattleDtos.BattleActionView campaignItemUse(CampaignActionContext context,
                                                        CampaignCharacterRef actor,
                                                        BattleDtos.BattleActionRequest request,
@@ -2275,7 +2275,7 @@ public class BattleService {
         CampaignCharacterRef healTarget = requireCampaignActorTarget(context.campaignId(), targetId);  // 40414
         var used = itemUseService.useInCampaign(context.campaignId(), actor.campaignCharacterId(),
                 request.characterItemId(), targetId, viewerId);
-        // 批次 55（契约 §59）：战役层与战斗内同一套距离规则（使用物品 ≤ item.use_range）；
+        // （契约 §59）：战役层与战斗内同一套距离规则（使用物品 ≤ item.use_range）；
         // 物品已扣、治疗已结算，但抛出会回滚整笔事务（executeCampaignAction 是 @Transactional）。
         requireTargetInRange(context.mapId(), "使用物品",
                 itemUseRange(used.itemId()), actor.characterId(), healTarget.characterId());    // 40949
@@ -2290,7 +2290,7 @@ public class BattleService {
         return BattleDtos.BattleActionView.of(action);
     }
 
-    /** 无战斗施放技能：走批次 34 的战役内唯一实现（扣点 / 生成角色状态），再写行动记录。 */
+    /** 无战斗施放技能：走（契约 §41）的战役内唯一实现（扣点 / 生成角色状态），再写行动记录。 */
     private BattleDtos.BattleActionView campaignSkillCast(CampaignActionContext context,
                                                          CampaignCharacterRef actor,
                                                          BattleDtos.BattleActionRequest request,
@@ -2313,7 +2313,7 @@ public class BattleService {
         }
         skillCastService.castInCampaign(context.campaignId(), actor.campaignCharacterId(),
                 rows.get(0), targetId, viewerId);
-        // 批次 55（契约 §59）：战役层施放也受技能释放距离限制（≤ skill.use_range）；
+        // （契约 §59）：战役层施放也受技能释放距离限制（≤ skill.use_range）；
         // 施放已扣点 / 已生成状态，抛出会回滚整笔事务。
         requireTargetInRange(context.mapId(), "施放技能",
                 skillUseRange(skillId), actor.characterId(), castTarget.characterId());      // 40949
@@ -2351,8 +2351,8 @@ public class BattleService {
 
     /**
      * 战役层邻格校验（只给 `SAY` 用）：任一方没有这张图的位置 → 放行（与战斗内 §54.6 同一口径）。
-     * 批次 55（契约 §59）只改了错误码的枚举名与 message（40949 保留）；
-     * 批次 56（契约 §60.1 / 业务规则 §21.1 第 4 条）起邻格 = 8 邻，判据 = **切比雪夫距离 ≤ 1**
+     * （契约 §59）只改了错误码的枚举名与 message（40949 保留）；
+     * （契约 §60.1 / 业务规则 §21.1 第 4 条）起邻格 = 8 邻，判据 = **切比雪夫距离 ≤ 1**
      * （对角相邻合法，同格也合法）。
      */
     private void requireCampaignAdjacent(CampaignActionContext context, CampaignCharacterRef actor,
@@ -2412,7 +2412,7 @@ public class BattleService {
      * 战役层回合推进（契约 §57.3）：`T_CAMPAIGN.round_no + 1`（同事务把进行中战斗的展示回合同步）、
      * 回满体力与职业点、递减增益与角色状态。
      *
-     * **批次 71（契约 §70.8 / 业务规则 §28 R6）追加一步**：战役增减益实例行的剩余回合递减，
+     * **（契约 §70.8 / 业务规则 §28 R6）追加一步**：战役增减益实例行的剩余回合递减，
      * 归零即**物理删除**。调用位置是**判据本身**——用户口径「当前回合结束、下一回合开始前」，
      * 所以必须**先** {@code tickCampaignRound}、**再** `round_no + 1`：
      * 反过来的话，刚施加 1 回合的增减益会在施加当回合就被扣掉，等于一施加就过期。
@@ -2421,7 +2421,7 @@ public class BattleService {
      */
     private void advanceCampaignRound(String campaignId) {
         LocalDateTime now = LocalDateTime.now();
-        // 批次 71（契约 §70.8）：**先**递减增减益实例（归零即删），**再**把回合号 +1。
+        // （契约 §70.8）：**先**递减增减益实例（归零即删），**再**把回合号 +1。
         mapCellBuffManager.tickCampaignRound(campaignId);
         int next = campaignRoundNo(campaignId) + 1;
         jdbc.update("update public.t_campaign set round_no = ?, updated_at = ? where campaign_id = ?",
@@ -2464,7 +2464,7 @@ public class BattleService {
     }
 
     /**
-     * 结束战斗（批次 31 起带结果）：`status → FINISHED`、写 `ended_at` / `result`，
+     * 结束战斗（契约 §38 起带结果）：`status → FINISHED`、写 `ended_at` / `result`，
      * 并按 §38.7 结算经验。
      *
      * `result` 缺省 / 为空 → `ABORTED`（**不结算经验**）；非法值 → `40000`；
@@ -2474,14 +2474,14 @@ public class BattleService {
     public BattleDtos.BattleFinishView finish(String battleId, String viewerId, String result) {
         BattleEntity battle = requireBattleWritable(battleId, viewerId);   // 40412 / 40302
         requireOngoing(battle);                                            // 40917
-        // 批次 39（D28，契约 §46.3）：待审窗口内不结束战斗。
+        // （D28，契约 §46.3）：待审窗口内不结束战斗。
         aiPendingGuard.requireClear(battle.getCampaignId());
         String finalResult = normalizeResult(result);                      // 40000
         List<BattleDtos.ExpAwardView> awards = finishAndSettle(battle, finalResult, viewerId);
         return BattleDtos.BattleFinishView.of(battle, awards);
     }
 
-    // ==================== 增益（批次 31 / §38.3–§38.4） ====================
+    // ==================== 增益（§38.3–§38.4） ====================
 
     /** 增益列表：**战斗可见者**可读（不可见 → `40412`），按 `createdAt` 升序。 */
     @Transactional(readOnly = true)
@@ -2500,7 +2500,7 @@ public class BattleService {
      * 5. `sourceType` ∈ 字典 `BATTLE_BUFF_SOURCE`；`sourceId` 对应技能 / 物品定义
      *    **真实存在且启用** → 否则 `40423` / `40415`（技能用 40423：§38.3 冻结稿笔误已订正）；
      * 6. `remainingRounds` 1 ~ 99 → 否则 `40000`；
-     * 7. 批次 47（契约 §52.5 / 校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
+     * 7. （契约 §52.5 / 校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
      *    非 0 / 1 → `40000`（增益行上的「必然先手」，先手重算时生效，§52.3 增益路）。
      *
      * **当回合立即生效（本回合不递减）**；返回新建的 `BattleBuffView`。
@@ -2528,7 +2528,7 @@ public class BattleService {
         if (remainingRounds < MIN_BUFF_ROUNDS || remainingRounds > MAX_BUFF_ROUNDS) {
             throw new BizException(ErrorCode.PARAM_INVALID, "remainingRounds 必须在 1 ~ 99 之间");
         }
-        // 批次 47（契约 §52.5 / 校验第 68 条）：firstStrike 可选、缺省 0、只收 0 / 1。
+        // （契约 §52.5 / 校验第 68 条）：firstStrike 可选、缺省 0、只收 0 / 1。
         // 它落在**增益行**上，不在施加时校验来源定义——来源定义的启用已由第 5 条判过。
         int firstStrike = request.firstStrike() == null
                 ? 0 : requireInt(request.firstStrike(), "firstStrike");                             // 40000
@@ -2612,11 +2612,11 @@ public class BattleService {
                 battleId);
     }
 
-    // ==================== 胜负自动判定 + 经验结算（批次 31 / §38.6–§38.7） ====================
+    // ==================== 胜负自动判定 + 经验结算（§38.6–§38.7） ====================
 
     /**
      * 一次 `SKILL_DAMAGE` 或 `WEAPON_DAMAGE` 行动结算完成后尝试自动判定
-     * （契约 §38.6；批次 37 / §44.3 第 6 步把触发条件从「只 `SKILL_DAMAGE`」扩为「两种伤害行动」）：
+     * （契约 §38.6；§44.3 第 6 步把触发条件从「只 `SKILL_DAMAGE`」扩为「两种伤害行动」）：
      *
      * - 一方 = 参战者角色卡的 `CHARACTER_KIND`（`NPC` / `PLAYER`）；
      * - **只有在战（非 LEFT）参战者参与判定**；**双方在战者都 ≥ 1** 才判；
@@ -2675,13 +2675,13 @@ public class BattleService {
     }
 
     /**
-     * 经验结算（契约 §38.7；批次 38 起 §45.2 的升级接在这里）：
+     * 经验结算（契约 §38.7；契约 §45 起 §45.2 的升级接在这里）：
      *
      * - 基数 = 10 × 胜负系数：胜 15 / 平 10 / 负 5；
-     * - 等级差修正 = clamp(对手方在战参战者平均等级（向下取整） − 本人等级, −5, +5)；
+     * - 等级差修正 = clamp(对手方在战参战者平均等级（向下取整） − 本人等级,−5,+5)；
      *   对手方无在战者 → 修正 0；
-     * - 最终 = max(0, 基数 + 修正)，交给 {@link CharacterProgressService#applyExperience}
-     *   **累加进 `T_CHARACTER.exp` 并完成两轨自动升级 + 升级后重算上限**（批次 38 / §45.2）；
+     * - 最终 = max(0,基数 + 修正)，交给 {@link CharacterProgressService#applyExperience}
+     *   **累加进 `T_CHARACTER.exp` 并完成两轨自动升级 + 升级后重算上限**（§45.2）；
      *   本类不再自己写 `exp`，也不自己判升级——规则只有一份实现；
      * - 结算对象 = 结算时**在战**的全部参战者（含已不可战斗者）；**已退出者不结算**；
      * - `ABORTED` 不结算；每人一行 `T_OPERATION_LOG`（`BATTLE_EXP_GRANT` / `target_type = CHARACTER`），
@@ -2711,7 +2711,7 @@ public class BattleService {
                     : Math.max(-MAX_LEVEL_DIFF, Math.min(MAX_LEVEL_DIFF, opponentAverage - ownLevel));
             int expAwarded = Math.max(0, base + levelDiff);
 
-            // 经验落库 + 两轨升级 + 上限重算：唯一实现点（批次 38 / §45.2）
+            // 经验落库 + 两轨升级 + 上限重算：唯一实现点（§45.2）
             CharacterProgressService.ProgressResult progress =
                     characterProgressService.applyExperience(row.characterId(), expAwarded);
 
@@ -2723,7 +2723,7 @@ public class BattleService {
             detail.put("opponentAverageLevel", opponentAverage == null ? 0 : opponentAverage);
             detail.put("levelDiff", levelDiff);
             detail.put("expAfter", progress.expAfter());
-            // 批次 38（§45.2）：日志追加两轨升级前后等级（无职业时职业两项为 null）
+            // （契约 §45.2）：日志追加两轨升级前后等级（无职业时职业两项为 null）
             detail.put("levelBefore", progress.levelBefore());
             detail.put("levelAfter", progress.levelAfter());
             detail.put("professionLevelBefore", progress.professionLevelBefore());
@@ -2778,19 +2778,19 @@ public class BattleService {
         return !CombatStatuses.UNFIGHTABLE.equals(combatStatus);
     }
 
-    // ==================== 有效属性（批次 31 / §38.6；批次 33 / §40.4 扩四路；批次 34 / §41.4 加角色状态） ====================
+    // ==================== 有效属性（§38.6；§40.4 扩四路；§41.4 加角色状态） ====================
     //
     // 有效属性 = 角色卡有效属性 + Σ 本场生效增益（remaining_rounds > 0）
     //   角色卡有效属性 = T_CHARACTER 基础五项
     //                  + Σ 天赋 EFFECTIVE 行的 CHAR_ATTR 效果（定义启用）
     //                  + Σ 已装配 PASSIVE 技能行的 CHAR_ATTR 效果（定义启用）
     //                  + Σ 已装备物品的 CHAR_ATTR 修正（持有中 + equip_slot 非空 + 定义启用）
-    //                  + Σ 角色状态（ACTIVE 且 remaining_rounds > 0；批次 34 / D56）
+    //                  + Σ 角色状态（ACTIVE 且 remaining_rounds > 0；D56）
     // 常驻四路（天赋 / 被动技能 / 物品 / 角色状态）只有一份实现：EffectiveAttributeService
-    // （批次 33 / D54 + 批次 34 / D56，契约 §40.4 / §41.4）；本类**只加**本场增益。§3.5 公式结构一个字不改。
+    // （D54 + D56，契约 §40.4 / §41.4）；本类**只加**本场增益。§3.5 公式结构一个字不改。
     // 不受属性上限约束；增益到期（remaining_rounds = 0）后立即不再参与。
     //
-    // 批次 71（契约 §70.9）在**本类**再叠一路：本战役 `target_type = CHARACTER` 且
+    // （契约 §70.9）在**本类**再叠一路：本战役 `target_type = CHARACTER` 且
     // `remaining_rounds > 0` 的 `effect_target = ATTR` 效果之和。它**不并进**
     // EffectiveAttributeService：那个服务的读口是跨战役的（GET /characters/{id}/effective-attrs），
     // 把战役增减益并进去会让「A 战役的诅咒」出现在「B 战役的命中计算」里（§70.13 第 5 条）。
@@ -2798,7 +2798,7 @@ public class BattleService {
     /**
      * 用基础属性构造有效属性（先手 / 命中 / 伤害共用这一处）。
      *
-     * 批次 71（契约 §70.9）加 `campaignBuff`：战斗内也要叠加**本战役**的 ATTR 增减益——
+     * （契约 §70.9）加 `campaignBuff`：战斗内也要叠加**本战役**的 ATTR 增减益——
      * 战斗发生在战役里，「只在战役内生效」不等于「只在战役层无战斗动作里生效」。
      */
     private EffectiveAttrs effectiveAttrs(String battleId, String participantId,
@@ -2842,11 +2842,11 @@ public class BattleService {
         return sum == null ? 0 : sum.intValue();
     }
 
-    // ==================== 先手：第 1 步的查询口（批次 47 / 契约 §52.3） ====================
+    // ==================== 先手：第 1 步的查询口（契约 §52.3） ====================
 
     /**
      * 先手第 1 步：**天赋 / 技能 / 物品 / 增益**四路里有没有「必然先手」——**任一命中即成立**
-     * （批次 47 / 契约 §52.3，用户 2026-10-27 拍板）。
+     * （契约 §52.3，用户 2026-10-27 拍板）。
      *
      * - 天赋：角色持有该天赋行且**生效**（`EFFECTIVE`，非禁用）；
      * - 技能：角色**已装配**（`T_CHARACTER_SKILL.status = EQUIPPED`），**主动 / 被动都算**；
@@ -3006,7 +3006,7 @@ public class BattleService {
      * 行动者必须在战（`40935`），且 `round_no > join_round`——
      * 中途加入者**本回合发起行动 → `40936`**（下一回合起才可行动）。
      *
-     * 历史行 `join_round` 为 `NULL` → 按 0 读（批次 31 之前的参战者都是初始名单）。
+     * 历史行 `join_round` 为 `NULL` → 按 0 读（契约 §38 之前的参战者都是初始名单）。
      */
     private void requireActable(ParticipantRef participant, BattleEntity battle) {
         requireNotLeft(participant);                                         // 40935
@@ -3022,7 +3022,7 @@ public class BattleService {
      * 物品 → `ITEM_NOT_FOUND`（`40415`）。
      *
      * 技能这里用 `40423` 而不是 `40422`：契约 §38.3 / §38.5 冻结稿把技能写成了 `40422`，
-     * 但 `40422` 在批次 29 已被 `TALENT_NOT_FOUND` 占用；Lead 已把契约订正为 `40423`
+     * 但 `40422` 在契约 §36 已被 `TALENT_NOT_FOUND` 占用；Lead 已把契约订正为 `40423`
      * （§38.5 末尾的「笔误已订正」说明），本实现按订正后的码值。
      */
     private void requireBuffSourceEnabled(String sourceType, String sourceId) {
@@ -3157,7 +3157,7 @@ public class BattleService {
      * 参战者 + 它的战役角色卡 + 角色卡（`combat_status` 从战役角色卡取，见决策 34）。
      * 缺失的战役角色卡行不会让查询失败：`combat_status` 为 `null` 时按"可战斗"处理。
      *
-     * 批次 31 起同时取 `participant_status` / `join_round`（`40935` / `40936` 的判据）。
+     * 契约 §38 起同时取 `participant_status` / `join_round`（`40935` / `40936` 的判据）。
      */
     private ParticipantRef findParticipant(String battleId, String campaignCharacterId) {
         if (campaignCharacterId == null || campaignCharacterId.isBlank()) {
@@ -3279,11 +3279,11 @@ public class BattleService {
     }
 
     /**
-     * 胜负判定 / 经验结算用的花名册（批次 31，契约 §38.6 / §38.7）：
+     * 胜负判定 / 经验结算用的花名册（契约 §38.6 / §38.7）：
      * 参战者 + 战役角色卡 + 角色卡（类别 / 等级 / 名字）。
      *
      * 排序确定（加入时间 → `participant_id`），所以经验发放明细与日志顺序可重放。
-     * `exp` 不在这里读：批次 38 起经验写入与升级都归 {@link CharacterProgressService} 管，
+     * `exp` 不在这里读：契约 §45 起经验写入与升级都归 {@link CharacterProgressService} 管，
      * 本类只读花名册算「发多少」，不自己持有经验值。
      */
     private List<RosterRow> rosterOf(String battleId) {
@@ -3323,7 +3323,7 @@ public class BattleService {
 
     /**
      * 读角色**所在格**的加成：出手方格用 `HIT` / `DAMAGE`、目标格用 `DODGE` / `DAMAGE_REDUCTION` /
-     * `DEFENSE`（批次 47 / 契约 §52.4：`DEFENSE` 与 `DAMAGE_REDUCTION` 同向叠加成「目标减免」）。
+     * `DEFENSE`（契约 §52.4：`DEFENSE` 与 `DAMAGE_REDUCTION` 同向叠加成「目标减免」）。
      *
      * **分层取法**（跨表决策 29 / 规则 §3.4 的注）：这一格有**生效落位**的物化格就用它
      * （`owner_type = MAP_BUILDING_CELL`），否则用地图底色格（`MAP_CELL`）——
@@ -3422,7 +3422,7 @@ public class BattleService {
                         rs.getString("combat_status"),
                         rs.getObject("initiative_order", Integer.class),
                         rs.getObject("join_round", Integer.class),
-                        // 历史行（批次 31 之前）该列为 NULL：对调用方一律显示「在战」。
+                        // 历史行（契约 §38 之前）该列为 NULL：对调用方一律显示「在战」。
                         rs.getString("participant_status") == null
                                 ? BattleParticipantStatuses.ACTIVE : rs.getString("participant_status"),
                         rs.getObject("left_round", Integer.class),
@@ -3431,7 +3431,7 @@ public class BattleService {
     }
 
     /**
-     * 先手用的参战者行：**有效属性**（批次 31 起，契约 §38.6）。
+     * 先手用的参战者行：**有效属性**（契约 §38 起，契约 §38.6）。
      *
      * 先查基础属性行，再逐行叠加「已装备物品 `CHAR_ATTR` 修正 + 本场生效增益」——
      * 不在 JDBC 行回调里嵌套查询（同一连接上边读 ResultSet 边发新查询不可移植）。
@@ -3454,7 +3454,7 @@ public class BattleService {
                         rs.getInt("charm"), rs.getInt("spirit")),
                 battleId);
         List<InitiativeRow> rows = new ArrayList<>(bases.size());
-        // 批次 71（契约 §70.9）：先手也读有效属性，所以战役增减益同样计入——
+        // （契约 §70.9）：先手也读有效属性，所以战役增减益同样计入——
         // 「只在战役内生效」对战斗内先手结算一样成立。battle_id → campaign_id 只查一次。
         String campaignId = campaignIdOfBattle(battleId);
         for (InitiativeBaseRow base : bases) {
@@ -3504,19 +3504,19 @@ public class BattleService {
     /**
      * 战役引用（读账号 / 剧本 / 状态 / 进度章节）。
      *
-     * 批次 64 追加 `status` / `currentChapterNo`：跨章换位要先判「战役是不是进行中」（`40902`）
+     * 契约 §64 追加 `status` / `currentChapterNo`：跨章换位要先判「战役是不是进行中」（`40902`）
      * 与「目标章有没有推进到」（`40952`），这两个值本来就在同一行上，不再多查一次。
      */
     private record CampaignRef(String campaignId, String shopId, String scenarioId,
                                String status, Integer currentChapterNo) {
     }
 
-    /** 战役层回合候选（批次 52 / 契约 §57.3）：战役角色卡 + 可战斗状态 + 行动顺序。 */
+    /** 战役层回合候选（契约 §57.3）：战役角色卡 + 可战斗状态 + 行动顺序。 */
     private record CampaignActorRow(String campaignCharacterId, String characterId,
                                     String combatStatus, Integer turnOrder) {
     }
 
-    /** 无战斗动作的上下文（批次 52 / 契约 §57.4）：战役 + 回合 + 最新进度章节地图 + 战役种子。 */
+    /** 无战斗动作的上下文（契约 §57.4）：战役 + 回合 + 最新进度章节地图 + 战役种子。 */
     private record CampaignActionContext(String campaignId, int roundNo, String mapId, Integer seed) {
     }
 
@@ -3525,10 +3525,10 @@ public class BattleService {
     }
 
     /**
-     * 参战者引用：身份 + 战役内战斗状态 + 参战状态 + 加入回合（批次 31 起后两项用于
+     * 参战者引用：身份 + 战役内战斗状态 + 参战状态 + 加入回合（契约 §38 起后两项用于
      * `40935` / `40936` 判定；历史行 `participantStatus` / `joinRound` 为 `NULL`）。
      *
-     * 批次 49（契约 §54.3）加 `initiativeOrder`：回合引擎按它升序找「当前行动者」；
+     * （契约 §54.3）加 `initiativeOrder`：回合引擎按它升序找「当前行动者」；
      * `null` = 先手尚未结算（该参战者不参与"当前"判定）。
      */
     private record ParticipantRef(String participantId, String campaignCharacterId, String characterId,
@@ -3554,14 +3554,14 @@ public class BattleService {
     private record PositionRef(int rowNo, int colNo) {
     }
 
-    /** 跨章换位的「旧位置」（批次 64 / 契约 §64.3 第 4 步：`from_row_no` / `from_col_no`）。 */
+    /** 跨章换位的「旧位置」（契约 §64.3 第 4 步：`from_row_no` / `from_col_no`）。 */
     private record TransferOriginRow(String mapId, Integer rowNo, Integer colNo, String mapBuildingId) {
     }
 
     /**
-     * 跨章换位的目标格地形（批次 64 / 契约 §64.3 #8）。
+     * 跨章换位的目标格地形（契约 §64.3 #8）。
      *
-     * `buildingId` 非空 = 这一格是**完好落位的非废墟物化格**（批次 8 的"建筑格"口径），
+     * `buildingId` 非空 = 这一格是**完好落位的非废墟物化格**（契约 §16 的"建筑格"口径），
      * 那种格只有在出入口或"人已经在这栋楼里"时才允许站上去（否则 `40909`）。
      */
     private record TransferCell(int passable, String buildingId, boolean entrance) {
@@ -3581,7 +3581,7 @@ public class BattleService {
 
     /**
      * 武器伤害选中的武器：定义 ID（写 `T_BATTLE_ACTION.item_id`）+ 归一化后的武器修正
-     * + 攻击距离（批次 55 / 契约 §59）。
+     * + 攻击距离（契约 §59）。
      * 空手用一个 `itemId = null`、修正 0、**攻击距离 1** 的常量表示（不是"没选"，而是"选了空手"）。
      */
     private record WeaponRef(String itemId, int damage, int attackRange) {
@@ -3597,14 +3597,14 @@ public class BattleService {
 
     /**
      * 有效属性：角色卡有效属性（基础 + 天赋 + 被动技能 + 物品，§40.4 第 2–4 条）
-     * + 本场生效增益（§40.4 第 6 条）+ 本战役 ATTR 增减益（批次 71 / 契约 §70.9）。
+     * + 本场生效增益（§40.4 第 6 条）+ 本战役 ATTR 增减益（契约 §70.9）。
      * 常驻三路来自 {@link EffectiveAttributeService}。
      */
     private record EffectiveAttrs(int strength, int constitution, int spirit, int agility, int charm) {
     }
 
     /**
-     * 「哪一份战役增减益要计入有效属性」（批次 71 / 契约 §70.9）：`campaign_id` + 战役角色卡 id。
+     * 「哪一份战役增减益要计入有效属性」（契约 §70.9）：`campaign_id` + 战役角色卡 id。
      *
      * 两个值都**可空**（战斗可能还没落到战役上 / 参战者行缺角色卡）：为空时
      * {@link #campaignBuffAttrBonus} 直接返回 0，不让脏数据把一次命中结算打成 500。
@@ -3640,7 +3640,7 @@ public class BattleService {
     }
 
     /**
-     * 战役级先手基础行（批次 66 / 契约 §1.2）：战役角色卡 + 角色卡名字 + `T_CHARACTER` 五列基础值
+     * 战役级先手基础行（契约 §1.2）：战役角色卡 + 角色卡名字 + `T_CHARACTER` 五列基础值
      * （未叠常驻修正），见 {@link #campaignInitiativeRows}。
      */
     private record CampaignInitiativeBaseRow(String campaignCharacterId, String characterId,
@@ -3659,7 +3659,7 @@ public class BattleService {
     /**
      * 一格的五项加成；没有就是全 0。
      *
-     * 目标端的「减免」是**两项同向相加**（批次 47 / 契约 §52.4）：
+     * 目标端的「减免」是**两项同向相加**（契约 §52.4）：
      * `DAMAGE_REDUCTION + DEFENSE`，统一从 {@link #targetReduction()} 读——
      * 两种伤害行动（`SKILL_DAMAGE` / `WEAPON_DAMAGE`）都只走这一个入口，不各写一遍加法。
      */

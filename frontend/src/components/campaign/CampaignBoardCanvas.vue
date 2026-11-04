@@ -10,7 +10,7 @@ import type {
 import type { PathStep } from '../../views/campaign/boardLogic'
 
 /**
- * 战役桌面的 **2.5D 等距 canvas**（`docs/接口契约.md` **§54.10**，批次 49）。
+ * 战役桌面的 **2.5D 等距 canvas**（`docs/接口契约.md` **§54.10**）。
  *
  * ## 为什么自己算投影、不引 three.js
  *
@@ -62,7 +62,7 @@ const props = withDefaults(
     /** 可达格（页面按体力 + `moveCost` 算好；**这里只负责高亮**，不算规则）。 */
     reachable?: Array<{ rowNo: number; colNo: number }>
     /**
-     * **本次移动的路径**（批次 55 / 契约 §59.1 第 4 条）：页面用 `findPath` 算好后传进来。
+     * **本次移动的路径**（契约 §59.1 第 4 条）：页面用 `findPath` 算好后传进来。
      * 第一项是起点、最后一项是目标；这里只负责高亮 + 动画（不算规则、不发请求）。
      */
     path?: PathStep[]
@@ -71,7 +71,7 @@ const props = withDefaults(
     /** 请求进行中：暂时禁点（防连点重复发行动）。 */
     busy?: boolean
     /**
-     * 当前渲染的是**第几章**的地图（批次 64 / 契约 §64.2）。
+     * 当前渲染的是**第几章**的地图（契约 §64.2）。
      *
      * 只用于在画布上公布 `data-chapter-no`（冒烟断言"切章真的切了"用的只读标尺）；
      * 渲染逻辑不读它——换章时整份 `/board` 数据都会变。
@@ -94,7 +94,7 @@ const emit = defineEmits<{
   cellClick: [rowNo: number, colNo: number]
   /** 点了某个棋子（`campaignCharacterId`）。 */
   tokenClick: [campaignCharacterId: string]
-  /** 右键：命中棋子 / 格子（批次 55 / D80「查看详情」）。 */
+  /** 右键：命中棋子 / 格子（/ D80「查看详情」）。 */
   contextMenu: [target: BoardContextTarget]
 }>()
 
@@ -116,7 +116,7 @@ const GRID_COLOR = 'rgba(15, 23, 42, 0.16)'
 const BLOCKED_COLOR = 'rgba(30, 41, 59, 0.55)'
 const REACHABLE_FILL = 'rgba(34, 197, 94, 0.34)'
 const REACHABLE_STROKE = 'rgba(22, 163, 74, 0.95)'
-/** 本次移动路径（批次 55）：与可达格不同色——「能走」是绿、当前这条「要走」是蓝。 */
+/** 本次移动路径：与可达格不同色——「能走」是绿、当前这条「要走」是蓝。 */
 const PATH_FILL = 'rgba(37, 99, 235, 0.42)'
 const PATH_STROKE = 'rgba(29, 78, 216, 0.98)'
 const CURRENT_RING = '#f59e0b'
@@ -193,7 +193,7 @@ const reachableKeys = computed(() => {
   return set
 })
 
-/** 本次移动路径由页面算好传入（`props.path`，含起点）；绘制时逐格高亮 + 连成折线（批次 55）。 */
+/** 本次移动路径由页面算好传入（`props.path`，含起点）；绘制时逐格高亮 + 连成折线。 */
 
 const targetSet = computed(() => new Set(props.targetCharacterIds ?? []))
 
@@ -478,7 +478,7 @@ function draw(): void {
     ctx.stroke()
   }
 
-  // ---- 4b) 本次移动路径高亮（批次 55 / §59.1 第 4 条）：整条路径连成一条折线 + 逐格菱形 ----
+  // ---- 4b) 本次移动路径高亮（§59.1 第 4 条）：整条路径连成一条折线 + 逐格菱形 ----
   const pathCellList = props.path ?? []
   if (pathCellList.length > 0) {
     const pathPoints = pathCellList.map((cell) => centerOf(cell.rowNo, cell.colNo))
@@ -555,7 +555,7 @@ function draw(): void {
   // ---- 7) 棋子（按 y 升序，靠前的后画） ----
   const tokens = [...(props.tokens ?? [])].sort((a, b) => a.rowNo + a.colNo - (b.rowNo + b.colNo))
   for (const token of tokens) {
-    // 移动动画中的棋子按插值坐标画（批次 55；其余棋子仍在自己的格心）
+    // 移动动画中的棋子按插值坐标画（；其余棋子仍在自己的格心）
     const { x, y } = tokenCenterForDraw(token)
     if (!visible(x, y, elevation.value)) {
       continue
@@ -716,7 +716,7 @@ function drawToken(
   }
 }
 
-// ---------- 移动动画（批次 55 / 契约 §59.1 第 4 条）----------
+// ---------- 移动动画（契约 §59.1 第 4 条）----------
 
 /** 每格约 150ms（用户口径 120~180ms/格）。 */
 const MOVE_MS_PER_CELL = 150
@@ -931,7 +931,7 @@ function onClick(ev: MouseEvent): void {
 }
 
 /**
- * 右键（批次 55 / 待办 D80「查看详情」）：命中棋子 → 角色；否则命中格子 → 格子 / 建筑。
+ * 右键（/ 待办 D80「查看详情」）：命中棋子 → 角色；否则命中格子 → 格子 / 建筑。
  *
  * 阻止默认菜单是必须的（否则系统菜单盖住详情菜单）；只上报、不改数据。
  */
@@ -1042,7 +1042,7 @@ defineExpose({
   zoomOut,
   resetZoom,
   /**
-   * 播一段移动动画（批次 55 / §59.1 第 4 条）：棋子沿路径逐格移动，Promise 在动画结束时兑现。
+   * 播一段移动动画（§59.1 第 4 条）：棋子沿路径逐格移动，Promise 在动画结束时兑现。
    * 与 3D 版同一契约（页面在两套渲染器之间可无缝切换）。
    */
   playMovePath

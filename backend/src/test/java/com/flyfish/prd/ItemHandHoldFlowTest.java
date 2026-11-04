@@ -13,7 +13,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 手持方式（Q-26）的端到端测试（批次 43，契约 §49 / 业务规则 §19.1 / 应用层校验第 65 条）。
+ * 手持方式（Q-26）的端到端测试（契约 §49 / 业务规则 §19.1 / 应用层校验第 65 条）。
  *
  * 本类只覆盖**本批新长出来的口径**，既有的 §26.2 / §26.3 行为仍由
  * {@link ItemDefinitionFlowTest} / {@link CharacterItemFlowTest} 守：

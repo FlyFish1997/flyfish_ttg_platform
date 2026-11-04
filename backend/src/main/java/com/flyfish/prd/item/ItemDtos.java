@@ -17,9 +17,9 @@ import java.util.List;
  *    会把顺序交给框架，报出的 message 也不再是契约里那几句（与 {@code CharacterDtos} 同一条理由）。
  *
  * 出参形状：
- * - 物品定义 = 契约 §26.2 的字段集 + 后续批次按列顺序追加的列（批次 48 起 **19 项**），
+ * - 物品定义 = 契约 §26.2 的字段集 + 后续批次按列顺序追加的列（契约 §53 起 **19 项**），
  *   `effects` 来自 `T_ATTR_VALUE`（`owner_type = ITEM`）；
- * - 角色持有 = 「持有列表 + 汇总 `{ backpackCapacity, looseVolume }`」（§26.3 原文）。
+ * - 角色持有 = 「持有列表 + 汇总 `{ backpackCapacity,looseVolume }`」（§26.3 原文）。
  *   `looseVolume` 用 `Long`：没有背包时它只是展示值、没有上限可借，写死 `int` 会留一个
  *   默默溢出的角落。
  *
@@ -29,7 +29,7 @@ import java.util.List;
  * `T_ITEM.icon_url` 只存用户填的值，`ItemView.iconUrl` 给的是**生效值**（永不为 `null`），
  * 另用 `iconIsDefault` 说清楚"这个值是不是默认图"。
  * 与其它默认图**不同的一点**：物品的默认图**按 `item_type` 挑**（七个码值各一张，未知落通用兜底图），
- * 所以读侧解析除了自定义值还要带上类型（`DefaultAssets.itemIconUrl(itemType, customUrl)`）。
+ * 所以读侧解析除了自定义值还要带上类型（`DefaultAssets.itemIconUrl(itemType,customUrl)`）。
  */
 public final class ItemDtos {
 
@@ -54,24 +54,24 @@ public final class ItemDtos {
      * 因此 PUT 是**整体替换**：`armorPart` / `capacity` 在"不该有值的类型"上不传就会被写成空，
      * `effects` 不传就是"这件物品没有固有修正"（清空），不是"这一项不改"。
      *
-     * 批次 25（D41，契约 §32.2）加 `isCurrency`：缺省按 0 读（既有物品都不是货币）。
+     * （D41，契约 §32.2）加 `isCurrency`：缺省按 0 读（既有物品都不是货币）。
      * 它与 `itemType` 构成**双条件**（校验第 47 条）：`isCurrency = 1` ⟺ `itemType = CURRENCY`，
      * 所以在 PUT 里把一件货币物品的 `isCurrency` 省掉 → `itemType` 仍是 `CURRENCY`，
      * 双条件不成立 → `40000`。这是「整体替换」的直接后果，不是漏判。
      *
-     * 批次 32（D53，契约 §39.2 / 校验第 57 条）加 `healAmount`：**0 或空 = 不治疗**（归一化后落 0），
+     * （D53，契约 §39.2 / 校验第 57 条）加 `healAmount`：**0 或空 = 不治疗**（归一化后落 0），
      * 1~999；**仅 CONSUMABLE 可 > 0**，其它类型必须 0 / 空。
      *
-     * 批次 37（契约 §44.4 / 校验第 62 条）加 `weaponDamage`：同一条归一化 / 校验写法——
+     * （契约 §44.4 / 校验第 62 条）加 `weaponDamage`：同一条归一化 / 校验写法——
      * 缺省按 0 读、0~999；**仅 WEAPON 可 > 0**，其它类型填正数 → `40000`。
      *
-     * 批次 43（契约 §49.2 / 校验第 65 条）加 `handHoldMode`：**仅 WEAPON 可填**；
+     * （契约 §49.2 / 校验第 65 条）加 `handHoldMode`：**仅 WEAPON 可填**；
      * 武器缺省 / 空 → `ONE_HAND`（落库与视图都归一），非武器必须为空（填非空 → `40000`）。
      *
-     * 批次 47（契约 §52.5 / 校验第 68 条）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1
+     * （契约 §52.5 / 校验第 68 条）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1
      * （否则 `40000`）；PUT 不传即回到 0（不声明必然先手）。
      *
-     * 批次 55（契约 §59 / 校验第 70 条）加 `attackRange` / `useRange` 两个距离字段：
+     * （契约 §59 / 校验第 70 条）加 `attackRange` / `useRange` 两个距离字段：
      * `attackRange` **仅武器可填**（缺省 / 空 = 1，1~99；非武器填非空 → `40000`），
      * `useRange` 任何类型都可填（缺省 / 空 = 1，1~99）。PUT 不传即回到 1（整体替换）。
      *
@@ -106,27 +106,27 @@ public final class ItemDtos {
 
     /**
      * 物品定义视图：字段顺序与契约 §26.2 的响应列表一致（`isCurrency` 按 T_ITEM 的列顺序
-     * 落在 `stackable` 之后；批次 25 起 14 项）。
+     * 落在 `stackable` 之后；契约 §32 起 14 项）。
      *
-     * 批次 32（D53，契约 §39.3）加 `healAmount`（按列顺序落在 `effectDesc` 与 `stackable` 之间），
+     * （D53，契约 §39.3）加 `healAmount`（按列顺序落在 `effectDesc` 与 `stackable` 之间），
      * 共 15 项。旧数据该列为 NULL → 响应里是 `null`（= 不治疗，与 0 同义；写入口会归一化）。
      *
-     * 批次 37（契约 §44.4）加 `weaponDamage`（按列顺序落在 `healAmount` 与 `stackable` 之间），
+     * （契约 §44.4）加 `weaponDamage`（按列顺序落在 `healAmount` 与 `stackable` 之间），
      * 共 16 项。它**统一返回归一化后的整数**：旧数据该列为 NULL 时响应是 `0`（= 无加成），
      * 前端不必区分 `null` 与 0。
      *
-     * 批次 43（契约 §49.2）加 `handHoldMode`（按列顺序落在 `weaponDamage` 与 `stackable` 之间），
+     * （契约 §49.2）加 `handHoldMode`（按列顺序落在 `weaponDamage` 与 `stackable` 之间），
      * 共 17 项。视图口径：**武器恒返回 `ONE_HAND` / `TWO_HAND`**（旧数据 NULL 归一成 `ONE_HAND`），
      * **非武器恒 `null`**——与「不适用就是 null」的全站口径一致，前端不必再用类型兜底。
      *
-     * 批次 47（契约 §52.5）加 `firstStrike`（按列顺序落在 `isCurrency` 与 `status` 之间），共 18 项。
+     * （契约 §52.5）加 `firstStrike`（按列顺序落在 `isCurrency` 与 `status` 之间），共 18 项。
      * 它**统一返回归一化后的整数**：旧数据该列为 NULL 时响应是 `0`（= 不声明），前端不必区分 `null` 与 0。
      *
-     * 批次 48（契约 §53.2）加 `creatorId`（按列顺序**插在 `itemId` 之后**），共 **19 项**。
+     * （契约 §53.2）加 `creatorId`（按列顺序**插在 `itemId` 之后**），共 **19 项**。
      * 它是**可空**的：`null` = 本批之前创建的历史物品（只有管理员能维护），前端据此决定是否显示
      * 「编辑 / 停用 / 启用」——判定口径是 `isAdmin || item.creatorId === 当前用户 userId`（§53.5）。
      *
-     * 批次 55（契约 §59）加 `attackRange` / `useRange`（按列顺序落在 `firstStrike` 与 `status` 之间），
+     * （契约 §59）加 `attackRange` / `useRange`（按列顺序落在 `firstStrike` 与 `status` 之间），
      * 共 **21 项**。视图口径：**武器恒返回 1~99**（历史 `NULL` 归一成 **1**），**非武器恒 `null`**
      * （攻击距离不适用）；`useRange` 对任何类型都返回 1~99（历史 `NULL` 归一成 1）。
      *
@@ -174,11 +174,11 @@ public final class ItemDtos {
                     item.getStackable(), item.getIsCurrency(),
                     // 视图口径：NULL → 0（契约 §52.5「可选、缺省 0」）
                     item.getFirstStrike() == null ? 0 : item.getFirstStrike(),
-                    // 批次 55（契约 §59）：武器 NULL → 1、非武器 null（攻击距离不适用）
+                    // （契约 §59）：武器 NULL → 1、非武器 null（攻击距离不适用）
                     ItemTypes.WEAPON.equals(item.getItemType())
                             ? (item.getAttackRange() == null ? 1 : item.getAttackRange())
                             : null,
-                    // 批次 55（契约 §59）：任何类型都返回归一化后的 1~99
+                    // （契约 §59）：任何类型都返回归一化后的 1~99
                     item.getUseRange() == null ? 1 : item.getUseRange(),
                     // 生效值 + 是否默认（§25 R3 / R4）。**按类型选图与补默认值都在 DefaultAssets**，
                     // 不在这里重写映射：物品的默认图是七张，散开写迟早与其它调用方漂移。
@@ -234,7 +234,7 @@ public final class ItemDtos {
         }
     }
 
-    // ---------- 战斗外使用消耗品（§39.3，批次 32）----------
+    // ---------- 战斗外使用消耗品（§39.3，契约 §39）----------
 
     /**
      * 战斗外使用消耗品的响应（契约 §39.3 的 `ItemUseView`，10 项）。
@@ -258,7 +258,7 @@ public final class ItemDtos {
             String characterItemStatus) {
     }
 
-    // ---------- 仓库取货到卡（§31.4，批次 24）----------
+    // ---------- 仓库取货到卡（§31.4，契约 §31）----------
 
     /**
      * 取货到卡 `{characterId, quantity}`：从**本人仓库**的一行取出若干件，加到**本人角色卡**上。

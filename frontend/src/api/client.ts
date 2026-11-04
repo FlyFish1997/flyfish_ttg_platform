@@ -33,7 +33,7 @@ const BASE: string = import.meta.env.VITE_API_BASE ?? ''
  *
  * 为什么需要它：后端安全过滤器在匹配 `permitAll` **之前**先处理 `Authorization` 头，
  * 任何非法令牌一律先回 `401/40100`。所以 `POST /api/auth/login` 若带上 localStorage 里
- * 残留的陈旧令牌，**密码正确也登不进去**（批次 11 复验报告 L1，确定性 3/3）。
+ * 残留的陈旧令牌，**密码正确也登不进去**。
  * 默认 `false`：需认证的端点照旧带令牌，行为一个字不变。
  */
 async function request<T>(method: string, path: string, body?: unknown, noAuth = false): Promise<T> {
@@ -88,7 +88,7 @@ export const http = {
   /**
    * `noAuth`（可选）= **公开端点，不带 `Authorization`**（与 `post` / `put` 同一含义）。
    *
-   * 为什么 GET 也需要它（批次 22 · §29.3）：`GET /api/shop-groups` 是**匿名**端点（注册页用），
+   * 为什么 GET 也需要它（§29.3）：`GET /api/shop-groups` 是**匿名**端点（注册页用），
    * 而注册页可能在「localStorage 里还有陈旧令牌」时被打开——带上陈旧令牌会让安全过滤器先回
    * `401/40100`（§20.2 / D17 同一个坑），下拉就永远空着。默认 `false`：既有调用一字不变。
    */
@@ -98,7 +98,7 @@ export const http = {
 }
 
 /**
- * `multipart/form-data` 上传（批次 63 / 契约 §6.1）：`POST /api/assets/images`，字段名 `file`。
+ * `multipart/form-data` 上传（契约 §6.1）：`POST /api/assets/images`，字段名 `file`。
  *
  * 三条都是**故意的**，改之前先看理由：
  *
@@ -159,7 +159,7 @@ export interface UploadedAsset {
 }
 
 /**
- * 图片上传的唯一入口（批次 63）：成功返回 `{ url }`（相对地址，直接能当 `<img src>` 用）。
+ * 图片上传的唯一入口：成功返回 `{ url }`（相对地址，直接能当 `<img src>` 用）。
  *
  * 响应类型用 {@link UploadedAsset} 而不是泛型参数硬写在调用处：路径只有一条，
  * 形状再散到各个页面去就又是一份「前端自己猜后端形状」的隐患。

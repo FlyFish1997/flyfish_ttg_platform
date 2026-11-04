@@ -36,7 +36,7 @@ public class BattleParticipantEntity {
     private Integer initiativeOrder;
 
     /**
-     * 加入时的回合号（批次 31 / D42，契约 §38.3）：
+     * 加入时的回合号（D42，契约 §38.3）：
      * {@code 0} = 战斗开始前就在名单里（第 1 回合即可行动）；
      * {@code N} = 第 N 回合中途加入（**从下一回合起**可行动，即 {@code round_no > join_round}）。
      *
@@ -46,7 +46,7 @@ public class BattleParticipantEntity {
     private Integer joinRound;
 
     /**
-     * 参战状态（批次 31 / D42，契约 §38.2）：字典 {@code BATTLE_PARTICIPANT_STATUS}
+     * 参战状态（D42，契约 §38.2）：字典 {@code BATTLE_PARTICIPANT_STATUS}
      * （{@code ACTIVE} / {@code LEFT}）。历史行为 `NULL`，读侧按在战处理。
      */
     @Column(name = "PARTICIPANT_STATUS", length = 64)

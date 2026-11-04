@@ -19,7 +19,7 @@
 -- 但它**保留下来当逃生口**：将来若出现 ctdutil 确实表达不了的约束
 -- （例如 CHECK 约束），写回这里，不要去改生成器，更不要手工改 schema.sql。
 
--- ── 批次 64（契约 §64.2）：T_CAMPAIGN.current_chapter_no 的非空 + 默认 1 ──────
+-- ── 契约 §64.2：T_CAMPAIGN.current_chapter_no 的非空 + 默认 1 ───────────────
 -- 契约要求这一列是 `INT NOT NULL DEFAULT 1`，但 ctdutil 只产出「主键 not null」，
 -- 既表达不了 `default`、也表达不了非主键列的 `not null`（全库 55 个 not null 全是主键、
 -- 0 个 default，可复核）。所以按 README 的约定走这个逃生口，而不是改生成器。

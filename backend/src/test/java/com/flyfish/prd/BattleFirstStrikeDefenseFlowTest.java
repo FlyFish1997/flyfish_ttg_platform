@@ -16,7 +16,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 47（契约 §52）端到端测试：**必然先手四路** + **`DEFENSE` 进目标减免**。
+ * （契约 §52）端到端测试：**必然先手四路** + **`DEFENSE` 进目标减免**。
  *
  * # 每个用例保护哪一条契约
  *

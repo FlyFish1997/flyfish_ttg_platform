@@ -20,7 +20,7 @@ public final class UserDtos {
      * 登录请求**刻意不套这条**：策略是"设置密码时"的规则，不是"校验密码时"的；
      * 拿它去卡登录只会把"密码不合法"和"密码错误"搅成两种错，还会把历史密码挡在门外。
      *
-     * 批次 22（契约 §29.3）：新增**必填** `groupId`。**不挂 `@NotBlank`**——「缺失 / 空白 → `40000`」
+     * （契约 §29.3）：新增**必填** `groupId`。**不挂 `@NotBlank`**——「缺失 / 空白 → `40000`」
      * 与「组不存在 → `40419`」「组停用 → `40902`」是**顺序判据**，交给服务层一处判（与 `CharacterDtos` 同理）。
      */
     public record RegisterRequest(
@@ -46,7 +46,7 @@ public final class UserDtos {
      * **店家不能自行注册**——注册接口只产生玩家账号，店家账号只能由管理员建。
      * 手机号是**可重复的联系方式**（一个手机号可绑多个账号仍成立），不是登录凭据。
      *
-     * 批次 22（契约 §29.3）：`groupId` **必填**，错误码与注册一致（缺失/空白 → `40000`）。
+     * （契约 §29.3）：`groupId` **必填**，错误码与注册一致（缺失/空白 → `40000`）。
      */
     public record CreateShopRequest(
             @jakarta.validation.constraints.NotBlank
@@ -62,7 +62,7 @@ public final class UserDtos {
             String groupId) {
     }
 
-    /** 管理员改组（批次 22，契约 §29.3）：把 SHOP / PLAYER 换到另一个**启用**组。 */
+    /** 管理员改组（契约 §29.3）：把 SHOP / PLAYER 换到另一个**启用**组。 */
     public record AssignGroupRequest(String groupId) {
     }
 
@@ -70,7 +70,7 @@ public final class UserDtos {
     }
 
     /**
-     * 改密请求（批次 14，契约 §22.1）。
+     * 改密请求（契约 §22.1）。
      *
      * 两个字段都必填：`oldPassword` 用 {@code @NotBlank}（**刻意不套强度策略**——它是"当前密码"，
      * 历史密码可能不满足现在的策略，套上去会把合法用户挡在门外）；
@@ -84,7 +84,7 @@ public final class UserDtos {
     }
 
     /**
-     * 改自己的资料（批次 41，契约 **§48.2** / 待办 D68）：**三个字段全部可选**，
+     * 改自己的资料（契约 §48，契约 **§48.2** / 待办 D68）：**三个字段全部可选**，
      * 缺省或 `null` = **不改该字段**。
      *
      * 三个字段**一个约束注解都不挂**，长度口径**全部在服务层按 `trim` 后判**
@@ -122,7 +122,7 @@ public final class UserDtos {
     }
 
     /**
-     * 管理员账号列表的一行（批次 22，契约 §29.3）：在 {@link UserProfile} 之外补
+     * 管理员账号列表的一行（契约 §29.3）：在 {@link UserProfile} 之外补
      * `groupId` / `groupName`——账号管理页要显示「这个店 / 这个玩家属于哪个组」。
      *
      * 为什么**不**直接给 {@code UserProfile} 加两个字段：`UserProfile` 也是

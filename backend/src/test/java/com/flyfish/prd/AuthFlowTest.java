@@ -61,7 +61,7 @@ class AuthFlowTest extends AbstractApiTest {
     @Value("${app.bootstrap-admin.default-password}")
     private String adminDefaultPassword;
 
-    /** 批次 22：本类共用的启用分组（懒建，见 {@link #groupId()}）。 */
+    /** ：本类共用的启用分组（懒建，见 {@link #groupId}）。 */
     private String registerGroupId;
 
     private String adminPassword() {
@@ -69,7 +69,7 @@ class AuthFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 批次 22（D24 的后续：契约 §29.3）——注册与建店家**必须选组**。
+     * （D24 的后续：契约 §29.3）——注册与建店家**必须选组**。
      *
      * 这里**懒建**一个启用分组：只有真正调用 `register` / `admin/shops` 的用例才付
      * 「管理员登录 + 建组」的开销，纯登录 / 改密 / 权限类的用例不受影响。
@@ -82,7 +82,7 @@ class AuthFlowTest extends AbstractApiTest {
         return registerGroupId;
     }
 
-    /** 注册请求体（补上批次 22 必填的 `groupId`）。 */
+    /** 注册请求体（补上必填的 `groupId`）。 */
     private Map<String, Object> registerBody(String loginName, String password) {
         Map<String, Object> body = new HashMap<>();
         body.put("loginName", loginName);
@@ -97,7 +97,7 @@ class AuthFlowTest extends AbstractApiTest {
         return body;
     }
 
-    /** 建店家请求体（补上批次 22 必填的 `groupId`）。 */
+    /** 建店家请求体（补上必填的 `groupId`）。 */
     private Map<String, Object> shopBody(String loginName, String password) {
         Map<String, Object> body = new HashMap<>();
         body.put("loginName", loginName);
@@ -194,7 +194,7 @@ class AuthFlowTest extends AbstractApiTest {
         post("/api/auth/register", registerBody(login, "secret123"), null);
 
         // 第二次也必须带合法 groupId：否则会先命中「groupId 必填 → 40000」，
-        // 这条用例就测不到「登录名重复 → 409」了（批次 22 改坏过一次，故写明）。
+        // 这条用例就测不到「登录名重复 → 409」了（改坏过一次，故写明）。
         ResponseEntity<Map> again = post("/api/auth/register",
                 registerBody(login, "secret123"), null);
 
@@ -283,7 +283,7 @@ class AuthFlowTest extends AbstractApiTest {
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.UNAUTHORIZED.code());
     }
 
-    // ---------- 改密与登出（批次 14，契约 §22.1 / 待办 D8） ----------
+    // ---------- 改密与登出（契约 §22.1 / 待办 D8） ----------
 
     /**
      * **核心判据（两步）**：改密成功后，用**改密前**的令牌再打一次需认证端点 → `40100`。
@@ -507,7 +507,7 @@ class AuthFlowTest extends AbstractApiTest {
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(data(created).get("userType")).isEqualTo(Roles.SHOP);
 
-        // 批次 22（契约 §29.3）：建店家时选的组必须真的落库
+        // （契约 §29.3）：建店家时选的组必须真的落库
         assertThat(jdbc.queryForObject(
                 "select group_id from public.t_user where login_name = ?", String.class, shopLogin))
                 .as("建店家必须写入所选分组").isEqualTo(groupId());
@@ -537,7 +537,7 @@ class AuthFlowTest extends AbstractApiTest {
     void createShopAlsoEnforcesPasswordPolicy() {
         String adminToken = login(adminLogin, adminPassword());
 
-        // 带上合法 groupId，确保被拒的唯一原因是密码策略（批次 22 起组是必填项）
+        // 带上合法 groupId，确保被拒的唯一原因是密码策略（此前组是必填项）
         ResponseEntity<Map> resp = exchange(HttpMethod.POST, "/api/admin/shops",
                 shopBody("it_weakshop_" + suffix, "abc"), adminToken);
 

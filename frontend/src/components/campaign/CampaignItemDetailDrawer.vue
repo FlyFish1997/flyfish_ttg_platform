@@ -6,7 +6,7 @@ import type { CharacterItemView, ItemView } from '../../api/types'
 import { dict } from '../../stores/dict'
 
 /**
- * **物品只读详情抽屉**（批次 58 / 用户需求：背包与装备页的物品都能点开看详情）。
+ * **物品只读详情抽屉**（/ 用户需求：背包与装备页的物品都能点开看详情）。
  *
  * 数据 = 两端拼起来：
  * 1. **物品定义**：`GET /api/items/{itemId}`（登录即可读；含 `attackRange` / `useRange` /

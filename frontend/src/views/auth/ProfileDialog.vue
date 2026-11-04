@@ -7,7 +7,7 @@ import { authApi } from '../../api/endpoints'
 import { auth } from '../../stores/auth'
 
 /**
- * 个人资料（批次 41，契约 **§48.3** / 待办 D68）：端点 `PUT /api/users/me`。
+ * 个人资料（契约 **§48.3** / 待办 D68）：端点 `PUT /api/users/me`。
  *
  * 三条必须由界面体现的口径：
  * 1. **昵称必填、不可清空**（§48.2）：前端只做「必填 + 长度上限」这两条**纯界面**规则，

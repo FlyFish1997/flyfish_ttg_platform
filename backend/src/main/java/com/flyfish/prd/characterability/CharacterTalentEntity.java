@@ -12,11 +12,11 @@ import java.time.LocalDateTime;
  *
  * 真源是 {@code tools/schema/designs/t-character-talent.json}，这里只映射，不靠 JPA 反改表。
  *
- * 批次 30（契约 §37.2）加两列，让「这条天赋从哪来」可判定：
+ * （契约 §37.2）加两列，让「这条天赋从哪来」可判定：
  * - {@link #sourceType}：字典 {@code ABILITY_SOURCE}（{@code RACE} / {@code PROFESSION} / {@code MANUAL}）；
  * - {@link #sourceId}：种族自带存 `race_id`、职业自带存 `profession_id`、手动授予留空。
  *
- * ⚠️ 唯一索引 `uq_t_character_talent (character_id, talent_id)` **不带状态**：
+ * ⚠️ 唯一索引 `uq_t_character_talent (character_id,talent_id)` **不带状态**：
  * 「同一张卡拥有同一个天赋」只有一行，失效后重新授予仍是 {@code 40934}——
  * 所以刷新同步的「不重复插行」有数据库兜底（§37.4 第 4 条）。
  *

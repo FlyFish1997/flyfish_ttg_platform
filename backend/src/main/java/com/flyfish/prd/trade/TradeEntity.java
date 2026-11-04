@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 交易主记录。对应 {@code T_TRADE}（批次 25 / D41，契约 §32.2）——
+ * 交易主记录。对应 {@code T_TRADE}（D41，契约 §32.2）——
  * 购买 / 出售 / 玩家间交易**共用**一条主记录 + 多行明细（{@link TradeDetailEntity}）。
  *
  * 三个维度分开，别混：

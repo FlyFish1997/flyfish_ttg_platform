@@ -6,7 +6,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 天赋定义接口的传输对象（批次 29，契约 §36.3）。
+ * 天赋定义接口的传输对象（契约 §36.3）。
  *
  * 与其它定义表一致的纪律：
  *
@@ -16,7 +16,7 @@ import java.util.List;
  *    等级 → 效果」是契约 §36.4 的顺序；交给 {@code @NotBlank} / {@code @Size} 会把顺序交给框架
  *    （与 {@code ItemDtos} / {@code RaceDtos} 同一条理由）。
  *
- * `effects` 的形状与物品定义同形（`{attrCode, numValue}`）：属性码取字典 {@code CHAR_ATTR}，
+ * `effects` 的形状与物品定义同形（`{attrCode,numValue}`）：属性码取字典 {@code CHAR_ATTR}，
  * 数值可为负；落库在 {@code T_ATTR_VALUE}（{@code owner_type = TALENT}）。
  *
  * 天赋图标 `iconUrl`：**可选、≤ 500、空白 = 用默认天赋图标**。规则正本是
@@ -46,7 +46,7 @@ public final class TalentDtos {
      * `effects` 不传 = 这件天赋没有固有修正（清空），不是"这一项不改"。
      * 不收 `status`（启停走独立端点）。
      *
-     * 批次 47（契约 §52.5）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1（否则 `40000`，
+     * （契约 §52.5）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1（否则 `40000`，
      * 应用层校验第 68 条）；同一条「整体替换」语义——PUT 不传即回到 0（不声明必然先手）。
      *
      * `iconUrl` 落在 `firstStrike` 之后、`effects` 之前：它不参与任何校验联动，位置只影响可读性；
@@ -67,7 +67,7 @@ public final class TalentDtos {
 
     /**
      * 天赋定义视图：字段顺序与契约 §36.3 的 `TalentView` 一致（10 项，`effects` 在其间）；
-     * 批次 47（契约 §52.5）加 `firstStrike`（按列顺序落在 `effects` 与 `status` 之间），共 11 项；
+     * （契约 §52.5）加 `firstStrike`（按列顺序落在 `effects` 与 `status` 之间），共 11 项；
      * 加 `iconUrl` + `iconIsDefault` 两项（落在 `effects` 之后、`firstStrike` 之前，接口形状见
      * `docs/接口契约.md` 的天赋定义端点），共 13 项。
      *

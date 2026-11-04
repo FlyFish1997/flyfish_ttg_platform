@@ -20,13 +20,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 感知快照与合法动作取值的**只读装配**（批次 39 / D28，契约 §46.2；
- * 批次 40 / D67 补 §47.4 / §47.5，协议 {@code docs/AI中心协议.md} §4 / §5）。
+ * 感知快照与合法动作取值的**只读装配**（D28，契约 §46.2；
+ * D67 补 §47.4 / §47.5，协议 {@code docs/AI中心协议.md} §4 / §5）。
  *
  * **只发生成 NPC 自己能感知的信息**：以它当前所在格为中心、半径 6 格（Chebyshev 距离）内的
  * 地图格子与其它角色。玩家 OOC、隐藏数值、未揭示的地图一律不出现。
  *
- * 批次 40 把两处旧「效力边界」关掉，并补上协议 §4 的字段：
+ * 契约 §47 把两处旧「效力边界」关掉，并补上协议 §4 的字段：
  * - **遮挡**（§47.5）：`visibleCells` 逐格做 Bresenham 超覆盖视线判定——行动者格到目标格的直线
  *   （含对角步）上只要存在**中间格** `passable = 0` 就遮挡；行动者自身格与 8 邻格**恒可见**；
  * - **听觉**（§47.5）：`audibleEvents` = 该战役最近 20 条已批准叙事消息（`status = VISIBLE`），
@@ -85,7 +85,7 @@ public class AiSnapshotBuilder {
     public record VisibleCell(int row, int col, String terrainCode, int passable, int moveCost) {
     }
 
-    /** 一个可见的其它角色（协议 §4 的 `knownTargets`；批次 40 补 `combatStatus`）。 */
+    /** 一个可见的其它角色（协议 §4 的 `knownTargets`；契约 §47 补 `combatStatus`）。 */
     public record KnownTarget(String characterId, String characterName, String kind,
                               int row, int col, String combatStatus) {
     }

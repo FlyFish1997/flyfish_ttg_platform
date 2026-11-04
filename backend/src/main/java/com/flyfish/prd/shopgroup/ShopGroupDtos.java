@@ -3,7 +3,7 @@ package com.flyfish.prd.shopgroup;
 import java.time.LocalDateTime;
 
 /**
- * 店家分组接口的传输对象（批次 22，契约 §29.3）。
+ * 店家分组接口的传输对象（契约 §29.3）。
  *
  * 两条与其它模块一致的纪律：
  *

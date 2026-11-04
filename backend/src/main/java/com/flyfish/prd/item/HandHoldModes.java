@@ -1,7 +1,7 @@
 package com.flyfish.prd.item;
 
 /**
- * 手持方式码值，对应字典 {@code HAND_HOLD_MODE}（契约 §49.2 / 业务规则 §19.1，批次 43）。
+ * 手持方式码值，对应字典 {@code HAND_HOLD_MODE}（契约 §49.2 / 业务规则 §19.1）。
  *
  * 这一列**只对武器有意义**：{@code T_ITEM.hand_hold_mode} 仅 {@code item_type = WEAPON} 可填，
  * 武器缺省 / 空归一为 {@link #ONE_HAND}（落库与视图都归一，前端不必区分 null），非武器恒 {@code NULL}。

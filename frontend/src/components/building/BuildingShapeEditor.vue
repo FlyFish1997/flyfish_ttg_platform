@@ -6,13 +6,13 @@ import type { ShapeIssue } from './shapeRules'
 import type { CellSpec } from '../../api/types'
 
 /**
- * 建筑形状编辑器（批次 3，**点格子式**）。
+ * 建筑形状编辑器（**点格子式**）。
  *
  * `v-model` 直接绑 `CellSpec[]`（局部坐标从 0 起）——「没有被点亮的格子」= 不在数组里，
  * 不是「类型为空」。口径与后端 `BuildingService.assertShapeValid` 对齐：
  * 形状非空、坐标非负不重复、**至少一个出入口**（否则 40002）。
  *
- * 批次 5（契约 §13.1）再加三条出入口规则，**本地实时报警**（规则在 `./shapeRules`，
+ * （契约 §13.1）再加三条出入口规则，**本地实时报警**（规则在 `./shapeRules`，
  * 与提交前的本地校验同一个函数）：每个出入口格
  * 1. **自己必须可通行**（显式 `passable=0` → 40008：门口就是你要踏上去的那一格，进不去）；
  * 2. 形状内至少有一个 `passable=1` 的 4 邻格（否则 40006：进门后进不了楼里）；
@@ -235,7 +235,7 @@ const gridCells = computed<GridCell[]>(() => {
   return out
 })
 
-/** 单格边长（px）：批次 3 用户验收里 26px 偏小、点起来费劲 → 调到 34px（12×12 上限也放得下）。 */
+/** 单格边长（px）：用户验收里 26px 偏小、点起来费劲 → 调到 34px（12×12 上限也放得下）。 */
 const CELL_PX = 34
 
 const gridStyle = computed<Record<string, string>>(() => ({

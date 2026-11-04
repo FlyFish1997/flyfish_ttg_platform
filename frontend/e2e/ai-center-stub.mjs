@@ -1,5 +1,5 @@
 /**
- * stub AI 中心（批次 39 · D28，契约 §46.8；协议正本 `docs/AI中心协议.md` v1.0）。
+ * stub AI 中心（契约 §46.8；协议正本 `docs/AI中心协议.md` v1.0）。
  *
  * 为什么要有它：项目侧是**客户端**（出站一次同步 `POST {base-url}/v1/decisions`），
  * 真模型联调是演示项、不进自动化判据；冒烟只需要一个「按协议回包」的假服务端，
@@ -24,7 +24,7 @@
  * - `requestId` / `attemptNo` 用请求里的值（这是本协议最容易被写错的一条）；
  * - `dialogueText` 带一个固定前缀 + 请求摘要，`reason` 固定一句话；其余字段按协议给齐。
  *
- * 批次 45（契约 §51.7）追加两个**控制端点**（只给冒烟用，不属于 AI 中心协议，不参与后端约定）：
+ * （契约 §51.7）追加两个**控制端点**（只给冒烟用，不属于 AI 中心协议，不参与后端约定）：
  * - `POST /__control/fail-next`：让**下一次** `/v1/decisions` 返回 HTTP 500（只失败一次，之后恢复）；
  * - `POST /__control/reset`：清掉上面攒下的「失败一次」次数（失败用例收尾 / 重复运行）。
  * 两者都回 `{code:'OK', ...}`；失败的请求也会记进 `requests`（`failed: true` / `actionType: null`），
@@ -93,7 +93,7 @@ export async function startAiCenterStub(options = {}) {
   const logPath = options.logPath ?? resolveLogPath()
   mkdirSync(path.dirname(logPath), { recursive: true })
   const requests = []
-  /** 批次 45：还欠几次「下一次决策请求返回 500」（`POST /__control/fail-next` 加、失败一次减）。 */
+  /** ：还欠几次「下一次决策请求返回 500」（`POST /__control/fail-next` 加、失败一次减）。 */
   let failNextCount = 0
 
   const log = (line) => {
@@ -108,7 +108,7 @@ export async function startAiCenterStub(options = {}) {
     void (async () => {
       const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
 
-      // ---------- 批次 45（契约 §51.7）：控制端点（不参与 AI 中心协议，只给冒烟用） ----------
+      // ---------- （契约 §51.7）：控制端点（不参与 AI 中心协议，只给冒烟用） ----------
       if (req.method === 'POST' && pathname === '/__control/fail-next') {
         failNextCount += 1
         log(`CONTROL fail-next → 下一次 /v1/decisions 回 500（已排队 ${failNextCount} 次）`)
@@ -141,7 +141,7 @@ export async function startAiCenterStub(options = {}) {
       const legalActions = Array.isArray(payload?.legalActions) ? payload.legalActions : []
       const legalTypes = legalActions.map((a) => a?.actionType).filter(Boolean)
       const actionType = legalTypes.includes('SAY') ? 'SAY' : legalTypes[0] ?? 'END_TURN'
-      // 批次 45：控制端点设的「失败一次」优先于正常回包（后端会按网络/回执失败处理 → 自动暂停托管）。
+      // ：控制端点设的「失败一次」优先于正常回包（后端会按网络/回执失败处理 → 自动暂停托管）。
       if (failNextCount > 0) {
         failNextCount -= 1
         const failedEntry = {

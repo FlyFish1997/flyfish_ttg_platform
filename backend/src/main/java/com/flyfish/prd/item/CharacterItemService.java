@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 角色持有物品（`T_CHARACTER_ITEM`，契约 §26.3；批次 24 按 §31.5 改造玩家卡行为）。
+ * 角色持有物品（`T_CHARACTER_ITEM`，契约 §26.3；契约 §31 按 §31.5 改造玩家卡行为）。
  *
  * ## 权限：操作者 = 卡主
  *
@@ -30,7 +30,7 @@ import java.util.Map;
  * - 卡存在但不是卡主还要写 → `40302`；
  * - 记录不属于这个角色 → `40416`（「引用的对象必须真实存在」，校验第 8 条）。
  *
- * ## 批次 24：玩家卡与 NPC 卡在「物品从哪来 / 回哪去」上分岔（§31.5）
+ * ## 契约 §31：玩家卡与 NPC 卡在「物品从哪来 / 回哪去」上分岔（§31.5）
  *
  * 「玩家卡 / NPC 卡」按**卡主的 `user_type`** 判（{@link #isPlayerCard}）：卡主是玩家 → 玩家卡，
  * 卡主是店家 / 管理员 → NPC 卡。这与项目一贯的「NPC 卡主是店家、玩家卡主是玩家」框架一致。
@@ -39,7 +39,7 @@ import java.util.Map;
  *   （「玩家卡物品只能从仓库取出」，校验第 44 条）；NPC 卡行为不变。玩家卡加物品的唯一通道是
  *   仓库取货（{@link #addFromWarehouse}，由 {@code WarehouseTransferService} 在同一事务里调）；
  * - **卸下**：清槽后按散放规则复核（§31.5）——
- *   背包 → **散放豁免**（它自己就是容量真源，不需要另有一件背包容纳它），但仍按批次 18 的
+ *   背包 → **散放豁免**（它自己就是容量真源，不需要另有一件背包容纳它），但仍按契约 §26 的
  *   `40016` 守卫：卡上还有散放物品时不能卸下它。非背包物品 → 必须有已装备背包（`40013`）、
  *   散放体积（含本件）≤ 容量（`40014`）；**玩家卡**在这两种拒绝情形下不报错、自动改道
  *   `warehouseService.receive(...)` 回仓库（卡上行 `REMOVED` + 清槽，仓库不足 `40017` 整笔回滚）；
@@ -70,7 +70,7 @@ import java.util.Map;
  * （`armor_part` 与槽位码值同名，见 {@link ArmorParts}）；背包槽只放**背包**。
  * 「两把单手武器可同时装备」靠左右手两个槽天然成立。
  *
- * ## 批次 43：手持方式的两槽占用（契约 §49.3 / 应用层校验第 65 条）
+ * ##：手持方式的两槽占用（契约 §49.3 / 应用层校验第 65 条）
  *
  * 武器按 `T_ITEM.hand_hold_mode`（{@link HandHoldModes}）判两槽，判定是**推导**出来的，
  * **不写第二行、不加「占用」列**：
@@ -87,7 +87,7 @@ import java.util.Map;
  *
  * ## 卸下 / 移除
  *
- * - 卸下 = `equip_slot` 清空，回到散放（批次 24 起清槽后要按散放规则复核，见上）；
+ * - 卸下 = `equip_slot` 清空，回到散放（契约 §31 起清槽后要按散放规则复核，见上）；
  * - 移除 = `status = REMOVED` **且同时清空 `equip_slot`**——唯一索引 `uq_t_character_item_slot`
  *   不带 status，不清槽会把那个槽永久占死；
  * - 卸下 / 移除的是**已装备的背包**、且角色还有散放物品 → `40016`（那些物品失去容量真源）；
@@ -153,7 +153,7 @@ public class CharacterItemService {
     /**
      * 加物品（POST，卡主）：新加的行一律**散放**（装备是另一个动作）。
      *
-     * 批次 24（§31.5）：**玩家卡直接加物品 → `40000`**（「玩家卡物品只能从仓库取出」）；
+     * （契约 §31.5）：**玩家卡直接加物品 → `40000`**（「玩家卡物品只能从仓库取出」）；
      * NPC 卡行为不变。玩家卡的物品只能经仓库取货进入（{@link #addFromWarehouse}）。
      */
     @Transactional
@@ -162,7 +162,7 @@ public class CharacterItemService {
                                           ItemDtos.AddItemRequest request) {
         // 1. 角色卡存在且是调用者的：40406 / 40302（先判归属，别拿别人的卡探测账号类型）
         CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
-        // 批次 24：玩家卡没有「凭空加物品」这条通道（校验第 44 条）
+        // 契约 §31：玩家卡没有「凭空加物品」这条通道（校验第 44 条）
         requireNpcCard(character, "玩家卡物品只能从仓库取出");
 
         // 2. 物品存在（40415）且启用（40000）
@@ -173,7 +173,7 @@ public class CharacterItemService {
     }
 
     /**
-     * **仓库取货落卡**（§31.4，批次 24）：由 {@code WarehouseTransferService} 在**同一事务**里
+     * **仓库取货落卡**（§31.4，契约 §31）：由 {@code WarehouseTransferService} 在**同一事务**里
      * 先 `takeOut` 扣仓库、再调这里加卡。
      *
      * 校验与 {@link #add} 的第 2–6 步完全一致（物品启用、数量、可堆叠合并、背包前置、体积上限），
@@ -284,7 +284,7 @@ public class CharacterItemService {
         // 校验第 9 条：槽位与类型 / 部位匹配
         assertSlotMatches(item, equipSlot);
 
-        // 6.5 批次 43（契约 §49.3 / 校验第 65 条）：武器按手持方式判两槽占用。
+        // 6.5 （契约 §49.3 / 校验第 65 条）：武器按手持方式判两槽占用。
         //     同槽幂等已在上面的分支返回，所以走到这里一定是「要占一个新槽」。
         if (ItemTypes.WEAPON.equals(item.getItemType())) {
             assertHandHoldAllows(characterId, item);
@@ -310,7 +310,7 @@ public class CharacterItemService {
     }
 
     /**
-     * 卸下（POST，卡主）：`equip_slot` 清空，回到散放；批次 24 起清槽后**再按散放规则复核**（§31.5）。
+     * 卸下（POST，卡主）：`equip_slot` 清空，回到散放；契约 §31 起清槽后**再按散放规则复核**（§31.5）。
      *
      * 1. 背包 → **散放豁免**（它自己就是容量真源），但 `40016` 守卫保留：卡上还有散放物品时不能卸下它；
      * 2. 其它物品 → 必须有已装备背包（`40013`）、散放体积（含本件）≤ 容量（`40014`）；
@@ -384,7 +384,7 @@ public class CharacterItemService {
             assertNoLooseItems(characterId, "移除");
         }
 
-        // 批次 24：玩家卡「移除 = 回仓库」；NPC 卡保持原「丢弃」
+        // 契约 §31：玩家卡「移除 = 回仓库」；NPC 卡保持原「丢弃」
         if (isPlayerCard(character)) {
             return returnToWarehouse(character, row, item);
         }
@@ -396,7 +396,7 @@ public class CharacterItemService {
         return ItemDtos.CharacterItemView.of(row, item);
     }
 
-    // ---------- 批次 24：仓库落点分岔 ----------
+    // ---------- （契约 §31）：仓库落点分岔 ----------
 
     /**
      * 卸下的拒绝分支：**玩家卡改道回仓库**（不报错），**NPC 卡照旧报错**（§31.5 第 4 步）。
@@ -551,7 +551,7 @@ public class CharacterItemService {
     }
 
     /**
-     * 批次 43（契约 §49.3 / 校验第 65 条）：按手持方式判两槽占用（都报 `40923`）。
+     * （契约 §49.3 / 校验第 65 条）：按手持方式判两槽占用（都报 `40923`）。
      *
      * 判定是**推导**出来的——**不写第二行、不加「占用」列**：
      *

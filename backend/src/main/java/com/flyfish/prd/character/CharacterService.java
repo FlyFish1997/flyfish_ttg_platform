@@ -32,8 +32,8 @@ import java.util.List;
  *
  * | 形态 | 谁用 | 类别怎么判 |
  * |---|---|---|
- * | 不带 `kind`（`create` / `requireVisibleTo(id, viewer)` …）| NPC 控制器（签名冻结）| 恒 `NPC` |
- * | 带 `kind`（`requireVisibleTo(id, viewer, kind)` …）| 两个控制器各传自己那一种 | 必须等于 `kind` |
+ * | 不带 `kind`（`create` / `requireVisibleTo(id,viewer)` …）| NPC 控制器（签名冻结）| 恒 `NPC` |
+ * | 带 `kind`（`requireVisibleTo(id,viewer,kind)` …）| 两个控制器各传自己那一种 | 必须等于 `kind` |
  * | `*AnyKind`（`requireVisibleToAnyKind` …）| 位置模块（§15.1）| **白名单**：`NPC` / `PLAYER`，其它一律 40406 |
  *
  * 这样"玩家卡另起一套"在结构上就写不出来——也正因如此，位置模块**不需要**自己去读卡判类别。
@@ -46,9 +46,9 @@ import java.util.List;
  * - **第 20 条**：**复制一律没有落点**——NPC 复制要授权表 + Q-46 未定，玩家卡**明确不可复制**；
  *   所以本类与两个控制器里**没有任何复制方法**（不是忘了，是校验第 20 条的另一半）。
  *
- * ⚠️ **数值列的写入面只有两处**（批次 17 契约 §25；批次 21 D35 扩到玩家卡）：`create` 与
+ * ⚠️ **数值列的写入面只有两处**（契约 §25；契约 §28D35 扩到玩家卡）：`create` 与
  * `createPlayer` **都**经 {@link #applyNumbers} 写等级 + 五项属性 + 由服务端推导的三种上限与当前值；
- * 批次 38（契约 §45）起**经验到账**走 {@link CharacterProgressService#applyExperience}（写 `exp` /
+ * （契约 §45）起**经验到账**走 {@link CharacterProgressService#applyExperience}（写 `exp` /
  * `profession_exp` / 两轨等级 / 升级后的上限）。不给数值的旧请求一个字符也不写（§25.2 第 6 条）；
  * 改卡接口（`update` / `updateOfKind`）**签名里没有数值字段**，不是"忘了判"。
  */
@@ -69,25 +69,25 @@ public class CharacterService {
     private final ReferenceValidator referenceValidator;
     private final RaceAttrService raceAttrService;
     /**
-     * 批次 36 收尾（D62-③，契约 §43.4 第 7 条同一做法）：**NPC 转让成功后**把该卡的复制授权行
+     * 收尾（D62-③，契约 §43.4 第 7 条同一做法）：**NPC 转让成功后**把该卡的复制授权行
      * 全部置 `REVOKED`（数据卫生）。真正的拦截仍是读取时判定（`from_user_id = 当前卡主`），
      * 所以就算这段没跑，旧授权也不会被当成有效——它只保证授权列表里不留下"显示有效却没用"的行。
      */
     private final CharacterShareRepository shareRepository;
     /**
-     * 成长（批次 38 / 契约 §45）：视图里的 `professionExpToNextLevel` 要读职业曲线表，
+     * 成长（契约 §45）：视图里的 `professionExpToNextLevel` 要读职业曲线表，
      * 而 DTO 不碰数据库，所以装配视图这一处由本类借它算。**升级本身不在这里**
      * （唯一实现在 {@link CharacterProgressService#applyExperience}）。
      */
     private final CharacterProgressService progressService;
     /**
-     * 批次 56（契约 §60.1 第 2 条）：**体力上限是推导值**（等级 × 2 + 有效敏捷），
+     * （契约 §60.1 第 2 条）：**体力上限是推导值**（等级 × 2 + 有效敏捷），
      * `max_stamina_point` 只作落点列。角色卡视图要把它读成推导值，所以借体力的唯一实现
      * `CharacterStaminaStore`，不在这里再写一份公式（也不新增第二份体力 SQL）。
      */
     private final CharacterStaminaStore staminaStore;
     /**
-     * 种族定义（批次 63，契约 §4.2）：视图里的**默认立绘**要按「种族名 × 性别」挑图，
+     * 种族定义（契约 §4.2）：视图里的**默认立绘**要按「种族名 × 性别」挑图，
      * 而卡上只存 `raceId`。这里只做**一个按主键的读**（{@link #raceNameOf}），
      * 不复用 `ReferenceValidator`：那个类只回答"存不存在"，取不到名字。
      *
@@ -114,12 +114,12 @@ public class CharacterService {
     }
 
     /**
-     * 角色卡视图装配（批次 38 / 契约 §45.3）：**所有返回 {@code NpcCharacterView} 的端点都经这里**。
+     * 角色卡视图装配（契约 §45.3）：**所有返回 {@code NpcCharacterView} 的端点都经这里**。
      *
      * 两个由等级直接算的派生字段在 DTO 里算；`professionExpToNextLevel` 要读职业曲线表，
      * 所以借成长服务的同一个读口——这样"视图字段怎么算"也只有一个真源。
      *
-     * **体力两项**（批次 56 / 契约 §60.1 第 2 条）：上限按公式推导（含天赋 / 被动技能 / 装备敏捷，
+     * **体力两项**（契约 §60.1 第 2 条）：上限按公式推导（含天赋 / 被动技能 / 装备敏捷，
      * 不含临时状态），当前值仍取库存值。**但"没给就不写"的口径不变**（§25.2 第 7 条）：
      * 建卡时没写数值（两列都是 `NULL`）的卡，视图里这两项仍是 `NULL`，不会被推导成 2。
      */
@@ -133,7 +133,7 @@ public class CharacterService {
     }
 
     /**
-     * 视图用的**种族名**（批次 63，契约 §4.2）：默认立绘按「种族名 × 性别」挑图，
+     * 视图用的**种族名**（契约 §4.2）：默认立绘按「种族名 × 性别」挑图，
      * 而文件名里那三个 key（`human` / `elf` / `dwarf`）只能由名字映射出来——
      * `raceId` 是随机 32 位，拿它拼路径永远命中不了任何一张图。
      *
@@ -181,9 +181,9 @@ public class CharacterService {
     // ---------- 建卡 ----------
 
     /**
-     * 建 NPC 卡（§5 + 批次 17 §25.2 的数值输入）。
+     * 建 NPC 卡（§5 + 契约 §25§25.2 的数值输入）。
      *
-     * `numbers` 六项全可空：全空时行为与批次 17 之前**一字不变**（§25.2 第 6 条）。
+     * `numbers` 六项全可空：全空时行为与（契约 §25）之前**一字不变**（§25.2 第 6 条）。
      */
     @Transactional
     public CharacterEntity create(String ownerId,
@@ -199,7 +199,7 @@ public class CharacterService {
     }
 
     /**
-     * 建玩家卡（§14.2；批次 21 D35 起支持可选数值，§28.2）：类别强制 {@code PLAYER}，
+     * 建玩家卡（§14.2；契约 §28D35 起支持可选数值，§28.2）：类别强制 {@code PLAYER}，
      * **数值规则与 NPC 卡完全一致**——同一个 {@link #applyNumbers}，不给数值照样不写（§25.2 第 6 条）。
      */
     @Transactional
@@ -219,7 +219,7 @@ public class CharacterService {
      * 建卡的**唯一实现**。两类卡只差一个 `kind` 字面量：
      * 卡主由服务端按当前登录者填、引用的种族/职业照第 8 条校验、状态从草稿起步。
      *
-     * 数值对两类卡都由 {@link #applyNumbers} 写入（批次 21 §28.2：玩家卡与 NPC 同一条规则）——
+     * 数值对两类卡都由 {@link #applyNumbers} 写入（契约 §28§28.2：玩家卡与 NPC 同一条规则）——
      * 写入判断收敛在这里的唯一入口上，而不是散在控制器里"记得传/记得别传"。
      */
     private CharacterEntity createOfKind(String kind,
@@ -250,7 +250,7 @@ public class CharacterService {
         character.setBackground(background);
         // 数值对两类卡同一条规则（§25.2 / §28.2）：六项全空时 applyNumbers 是空操作，旧请求行为不变
         applyNumbers(character, numbers, raceId);
-        // 新卡从「草稿」起步，由卡主调 /enable 启用。沿用批次 1 已批准的口径
+        // 新卡从「草稿」起步，由卡主调 /enable 启用。沿用（契约 §5）已批准的口径
         // （「草稿态什么时候用」是 Q-14，契约 §5/§14.2 都没规定初始状态）——两类卡一致。
         character.setStatus(CharacterStatuses.CHARACTER_DRAFT);
         LocalDateTime now = LocalDateTime.now();
@@ -260,7 +260,7 @@ public class CharacterService {
     }
 
     /**
-     * 校验并按 §25.3 写入数值列（**NPC 与玩家卡建卡共用的唯一入口**，批次 21 §28.2）。
+     * 校验并按 §25.3 写入数值列（**NPC 与玩家卡建卡共用的唯一入口**，契约 §28§28.2）。
      *
      * 校验顺序照契约 §25.2 逐条落地，**顺序本身是判据**（同一条错误码可能对应多处问题时，
      * 先报哪一条由契约固定）：
@@ -556,10 +556,10 @@ public class CharacterService {
      * 顺序是有意的：**先判卡主**（40302）再校验接收方——否则别人可以拿我的卡去试
      * "这个用户ID存不存在 / 是不是玩家"，等于开了一个探测接口。
      *
-     * 批次 36 收尾（D62-③）：成功路径在**同一事务**里把该 NPC 的复制授权行全部置 `REVOKED`。
+     * 契约 §43 收尾（D62-③）：成功路径在**同一事务**里把该 NPC 的复制授权行全部置 `REVOKED`。
      * ⚠️ 这是**数据卫生、不是拦截**——有效授权本来就靠读取时判定（`from_user_id = 当前卡主`），
      * 转让后旧授权自动失效；这段只是让授权列表别留着"显示有效却复制不了"的行
-     * （与批次 35 世界观转让同一条做法）。
+     * （与契约 §42 世界观转让同一条做法）。
      */
     @Transactional
     public CharacterEntity transfer(String characterId, String fromUserId, String toUserId) {

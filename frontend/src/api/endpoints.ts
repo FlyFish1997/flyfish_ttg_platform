@@ -219,7 +219,7 @@ export const authApi = {
   /**
    * 注册**只产生玩家账号**（Q-48）；店家账号只能由管理员建。同样**不带 `Authorization`**（§20.2）。
    *
-   * 批次 22（契约 §29.3 / D40）：请求体加**必填 `groupId`**——注册时必须选中一个**启用**的分组；
+   * （契约 §29.3 / D40）：请求体加**必填 `groupId`**——注册时必须选中一个**启用**的分组；
    * 缺失/空 → `40000`，组不存在 → `40419`，组停用 → `40902`。
    */
   register: (loginName: string, password: string, groupId: string, nickname?: string) =>
@@ -228,7 +228,7 @@ export const authApi = {
   me: () => http.get<UserProfile>('/api/users/me'),
 
   /**
-   * 改自己的资料（契约 **§48.2**，批次 41 · D68）：端点 `PUT /api/users/me`，请求体三字段**全部可选**
+   * 改自己的资料（契约 **§48.2**）：端点 `PUT /api/users/me`，请求体三字段**全部可选**
    * （{@link UpdateProfileRequest}）——缺省或 `null` = 不改该项、空串 `avatarUrl` / `intro` = 清空。
    *
    * **路径里没有用户 ID**：改谁只由令牌 `sub` 决定，所以「改别人的资料」在形式上不存在。
@@ -262,10 +262,10 @@ export const authApi = {
 
 export const adminApi = {
   /**
-   * 建店家账号（Q-48）。批次 22（契约 §29.3 / D40）：请求体加**必填 `groupId`**——
+   * 建店家账号（Q-48）。（契约 §29.3 / D40）：请求体加**必填 `groupId`**——
    * 组必须存在且为**启用**状态（缺失/空 `40000`、不存在 `40419`、停用 `40902`）。
    *
-   * 批次 23（契约 §30.3 / D45）：响应由 `UserProfile` 改为 {@link AdminUserView}
+   * （契约 §30.3 / D45）：响应由 `UserProfile` 改为 {@link AdminUserView}
    * （多 `groupId` / `groupName`，与 `GET /api/admin/users` 同视图）；`/api/users/me` 不变。
    */
   createShop: (body: {
@@ -279,7 +279,7 @@ export const adminApi = {
   /**
    * 账号管理（契约 §12.1）：列出**店家与玩家**，**不含管理员**（管理员之间互不管，避免自锁）。
    * `keyword` 同时匹配登录名与昵称；`userType` 缺省 = 两类都返回。
-   * 批次 22 起每行多 `groupId` / `groupName`，并新增可选精确过滤参数 `groupId`（§29.3）。
+   * 此后起每行多 `groupId` / `groupName`，并新增可选精确过滤参数 `groupId`（§29.3）。
    *
    * `http.get` 不收 params，所以这里手工拼 query（不引第三方库）。
    */
@@ -308,7 +308,7 @@ export const adminApi = {
   enableUser: (userId: string) => http.post<UserProfile>(`/api/admin/users/${userId}/enable`),
   disableUser: (userId: string) => http.post<UserProfile>(`/api/admin/users/${userId}/disable`),
 
-  // ---------- 店家分组（契约 §29.3，批次 22 · D40）----------
+  // ---------- 店家分组（契约 §29.3）----------
 
   /** 全部分组（**含停用**）；`keyword` 模糊匹配组名。管理员专属（非管理员 → `40300`）。 */
   listGroups: (query: { keyword?: string } = {}) => {
@@ -345,7 +345,7 @@ export const adminApi = {
 }
 
 /**
- * 店家分组的**匿名**只读口（契约 §29.3，批次 22 · D40）：注册页的组下拉用它。
+ * 店家分组的**匿名**只读口（契约 §29.3）：注册页的组下拉用它。
  *
  * - 只返回**启用**组，形状 `{groupId, groupName}`；`keyword` 模糊匹配组名（≤ 20 字，不分页，最多 50 条）；
  * - **不带 `Authorization`**（`noAuth`）：注册页可能带着陈旧令牌打开，带上会让安全过滤器先回
@@ -416,7 +416,7 @@ export const scenarioApi = {
     http.get<ScenarioWorldviewView>(`/api/scenarios/${scenarioId}/worldview`),
 
   /**
-   * 剧本的三份禁用清单（接口契约 **§69.3.1**，批次 70）。
+   * 剧本的三份禁用清单（接口契约 **§69.3.1**）。
    *
    * 每条**带定义视图**（`targetName` / `creatorId` / `definitionStatus`）：列表页要显示名字，
    * 否则前端还得为每一行再打一次技能 / 天赋 / 物品详情接口（N+1，且名字缺失时没有兜底）。
@@ -455,7 +455,7 @@ export const scenarioApi = {
     http.put<unknown>(`/api/scenarios/${scenarioId}/forbidden`, body)
 }
 
-/** 世界观（批次 35 / D31）：店家自建、逐个授权同组店家、剧本发布后按剧本冻结。 */
+/** 世界观：店家自建、逐个授权同组店家、剧本发布后按剧本冻结。 */
 export const worldviewApi = {
   /** 建世界观（接口契约 §63.4）：可选 `coverUrl`（≤ 500），缺省 = 用默认封面（§25 R3）。 */
   create: (worldviewTitle: string, worldviewContent?: string, coverUrl?: string | null) =>
@@ -587,7 +587,7 @@ export const npcApi = {
   transfer: (characterId: string, toUserId: string) =>
     http.post<NpcCharacterView>(`/api/npc-characters/${characterId}/transfer`, { toUserId }),
 
-  /** 批次 36 / 契约 §43：被授权给我复制的 NPC（授权 ACTIVE）。 */
+  /** 契约 §43：被授权给我复制的 NPC（授权 ACTIVE）。 */
   listCopyable: () => http.get<CopyableNpcView[]>('/api/copyable-npc-characters'),
 
   /** 卡主授权给同组店家（一次性；重复授权复用同一行并置回 `ACTIVE`）。 */
@@ -609,7 +609,7 @@ export const npcApi = {
 }
 
 /**
- * 种族数值（契约 **§25.5**，批次 17，接口数 84 → 86 的那两个里前端只用 `GET`）。
+ * 种族数值（契约 **§25.5**，接口数 84 → 86 的那两个里前端只用 `GET`）。
  *
  * **干什么用**：店家建 NPC 时要显示「种族值 / 已分配 X 点 / 剩余 Y 点」，缺了它算不出来。
  *
@@ -622,8 +622,8 @@ export const raceAttrApi = {
 }
 
 /**
- * 种族 / 职业**定义**（契约 **§27.2**，批次 20；批次 28 · §35.4 / D30 补管理员写入口；
- * 批次 29 · §36.3 / D44-a 补**自带能力清单**读写）。别和上面的
+ * 种族 / 职业**定义**（契约 **§27.2**；§35.4 / D30 补管理员写入口；
+ * §36.3 / D44-a 补**自带能力清单**读写）。别和上面的
  * `raceAttrApi` 混：`raceAttrApi` 是种族**值**（五项属性修正），这里是种族 / 职业的**名称 / 说明 / 启停状态**
  * 以及**自带天赋 / 技能清单**。
  *
@@ -670,7 +670,7 @@ export const raceApi = {
 
 /**
  * 职业定义（契约 §27.2），与 {@link raceApi} 一一对应；不存在 → `40418`。
- * 批次 29 起 `ProfessionView` 多 `skillSlotLimit`（0~99，0 = 不能装配技能，空按 3 读），见 {@link ProfessionView}。
+ * 此后起 `ProfessionView` 多 `skillSlotLimit`（0~99，0 = 不能装配技能，空按 3 读），见 {@link ProfessionView}。
  */
 export const professionApi = {
   list: () => http.get<ProfessionView[]>('/api/professions'),
@@ -699,7 +699,7 @@ export const professionApi = {
 }
 
 /**
- * 天赋定义（契约 **§36.3**，批次 29 · D44-a；写权限 **§68.3** 放开给店家）。
+ * 天赋定义（契约 **§36.3**，-a；写权限 **§68.3** 放开给店家）。
  *
  * 权限（§68.3 起，与物品定义 §53.3 同形）：
  * - 读：`isAuthenticated()`，但**列表 / 详情按组过滤**（§68.4：管理员全部；店家 = 自己 ∪ 历史 ∪ 同组店家；
@@ -714,8 +714,8 @@ export const professionApi = {
  * - **不收 `status`**（启停走 {@link enable} / {@link disable}，幂等）；**没有删除**（§36.1）；
  * - `talentLevel` 1 起、上限取 `TALENT_TYPE` 字典项的 `num_value`（为空 = 不限）→ 越界 `40000`；
  * - 效果写 `T_ATTR_VALUE`（`owner_type = TALENT`，属性取字典 `CHAR_ATTR`），本批只存不算；
- * - 批次 47（契约 **§52.5**）：`SaveTalentRequest` / `TalentView` 多可选 `firstStrike`（0/1，缺省 0，非 0/1 → `40000`）；
- * - 批次 69（契约 **§68.2**）：`TalentView` 多 `creatorId`（按列顺序在 `talentId` 之后）；请求体**不变**。
+ * - 契约 **§52.5**：`SaveTalentRequest` / `TalentView` 多可选 `firstStrike`（0/1，缺省 0，非 0/1 → `40000`）；
+ * - 契约 **§68.2**：`TalentView` 多 `creatorId`（按列顺序在 `talentId` 之后）；请求体**不变**。
  *
  * 错误码：`40422` 天赋不存在 / 不可见 / `40302` 改了别人建的 / `40000` 字段与等级上限。
  */
@@ -743,13 +743,13 @@ export const talentApi = {
 }
 
 /**
- * 技能定义（契约 **§36.3**，批次 29 · D44-a），与 {@link talentApi} 一一对应；权限与错误码同形
+ * 技能定义（契约 **§36.3**，-a），与 {@link talentApi} 一一对应；权限与错误码同形
  * （`40423` 技能不存在 / 不可见 / `40302` / `40000`）。
  *
  * 多四个消耗字段：`costPointType`（字典 `POINT_TYPE`，`null` = 不消耗点数）/ `costAmount`（0~999，
  * 「类型为空 ⇔ 数量为 0」）/ `costDesc`（≤ 500）。本批**不做技能施放 / 扣点**（§36.1 不做）。
- * 批次 47（契约 **§52.5**）：`SaveSkillRequest` / `SkillView` 多可选 `firstStrike`（0/1，缺省 0）。
- * 批次 69（契约 **§68.2**）：`SkillView` 多 `creatorId`（列序在 `skillId` 之后）；请求体**不变**。
+ * 契约 **§52.5**：`SaveSkillRequest` / `SkillView` 多可选 `firstStrike`（0/1，缺省 0）。
+ * 契约 **§68.2**：`SkillView` 多 `creatorId`（列序在 `skillId` 之后）；请求体**不变**。
  */
 export const skillApi = {
   list: () => http.get<SkillView[]>('/api/skills'),
@@ -866,7 +866,7 @@ export const characterApi = {
   get: (characterId: string) => http.get<PlayerCharacterView>(`/api/characters/${characterId}`),
 
   /**
-   * **角色卡有效属性**（契约 **§40.3** `EffectiveAttrsView`，批次 33 · D54）：
+   * **角色卡有效属性**（契约 **§40.3** `EffectiveAttrsView`）：
    * 基础五项 ＋ 天赋（`EFFECTIVE` 行）＋ 已装配**被动**技能 ＋ 已装备物品，**不受属性上限约束**；
    * 主动技能装配**不并入**（其效果走战斗内施放增益），**不含本场战斗增益**（§40.4 第 6/7 条）。
    *
@@ -931,14 +931,14 @@ export const campaignApi = {
   get: (campaignId: string) => http.get<CampaignView>(`/api/campaigns/${campaignId}`),
 
   /**
-   * **战役桌面聚合**（契约 **§54.5**，批次 49）：
+   * **战役桌面聚合**（契约 **§54.5**）：
    * 最新进度章节的地图 + 格子 + 落位 + 全部角色位置与状态 + 进行中战斗（含当前行动者）。
    *
    * 权限（§54.4）：**战役店家 / 在团玩家**可见；其它人按既有可见性 `40411` / `40302`。
    * 一条纪律：**派生字段由服务端拼好**，前端不要再调 `maps/{id}/cells`、`characters` 这些
    * 去自己 join（那会把一个请求变成 N 个，且两处口径容易分叉）。
    *
-   * 批次 64（契约 §64.2）：`chapterNo` **可选**——不传 = 当前进度章节（默认最新进度章）；
+   * （契约 §64.2）：`chapterNo` **可选**——不传 = 当前进度章节（默认最新进度章）；
    * 传了就只看那一章（合法范围 `1..currentChapterNo`，越界 / 未来章节由后端回 `40952`）。
    * 响应末尾带 `chapterNo`（实际看的是第几章）与 `chapters[]`（可切换清单）。
    */
@@ -948,7 +948,7 @@ export const campaignApi = {
     ),
 
   /**
-   * **主持人结算战役级行动顺序**（批次 66 / 契约 §2.1）：`POST /api/campaigns/{id}/initiative`。
+   * **主持人结算战役级行动顺序**（契约 §2.1）：`POST /api/campaigns/{id}/initiative`。
    *
    * 为什么需要这个入口：现行唯一写 `turn_order` 的路径是「建战斗 → 结算先手」，
    * 没打过仗的战役就永远停在「行动顺序未排 / 谁都能动」的兜底状态（待办 D85）。
@@ -961,7 +961,7 @@ export const campaignApi = {
     http.post<CampaignInitiativeView>(`/api/campaigns/${campaignId}/initiative`),
 
   /**
-   * **主持人推进章节**（批次 64 / 契约 §64.3）：`PUT /api/campaigns/{id}/current-chapter`。
+   * **主持人推进章节**（契约 §64.3）：`PUT /api/campaigns/{id}/current-chapter`。
    *
    * 不结束场次也能把进度往前推；**只能往前**（反了 `40951`，相等幂等成功）。
    * 权限只有本战役店家 / 管理员（`40302` / `40300`），战役必须 `ONGOING`。
@@ -973,7 +973,7 @@ export const campaignApi = {
     ),
 
   /**
-   * **主持人换章落位**（批次 64 / 契约 §64.4）：`POST /api/campaigns/{id}/actions/transfer-chapter`。
+   * **主持人换章落位**（契约 §64.4）：`POST /api/campaigns/{id}/actions/transfer-chapter`。
    *
    * 把一个角色从别的地图搬到目标章节地图的指定格，并**写一条 `END_TURN`**（该角色本回合结束）。
    * 前置：是它的回合、本回合没执行过别的行动、目标章已推进到、目标格可通行且没人。
@@ -1001,7 +1001,7 @@ export const campaignApi = {
   cancel: (campaignId: string) => http.post<CampaignView>(`/api/campaigns/${campaignId}/cancel`),
 
   /**
-   * **战役层行动**（契约 **§57.4**，批次 52）：`POST /api/campaigns/{campaignId}/actions`。
+   * **战役层行动**（契约 **§57.4**）：`POST /api/campaigns/{campaignId}/actions`。
    *
    * 无论有没有进行中的战斗都发到这里（回合真源是战役层）。请求体沿用 `BattleActionRequest` 形状，
    * 多一个可选 `battleId`——战斗内动作由服务端按「该战役进行中的战斗」判定，**不信任请求体**；
@@ -1025,7 +1025,7 @@ export const campaignApi = {
   ) => http.post<CampaignActionView>(`/api/campaigns/${campaignId}/actions`, body),
 
   /**
-   * **战役层行动流水**（契约 **§57.4**，批次 52）：`GET /api/campaigns/{campaignId}/actions`。
+   * **战役层行动流水**（契约 **§57.4**）：`GET /api/campaigns/{campaignId}/actions`。
    * 按 `created_at` 升序，可选 `?roundNo=`。
    */
   actions: (campaignId: string, roundNo?: number) =>
@@ -1192,7 +1192,7 @@ export const placementApi = {
     ),
 
   /**
-   * **整栋复原**（契约 §30.3 / D33，批次 23）：一次事务把该落位的**全部**物化格
+   * **整栋复原**（契约 §30.3 / D33）：一次事务把该落位的**全部**物化格
    * 按建筑模板同局部坐标抄回五项，状态回 `INTACT`，并写 1 行操作日志（`MAP_BUILDING_RESTORE`）。
    *
    * 只允许 `status = DESTROYED` 的落位；`INTACT` / `REMOVED` → `40902`。
@@ -1203,10 +1203,10 @@ export const placementApi = {
 }
 
 /**
- * 角色位置（契约 **§12.4 / §15**；批次 26 · §33.2 给「站位界面」补的 2 个**只读**端点）。
+ * 角色位置（契约 **§12.4 / §15**；§33.2 给「站位界面」补的 2 个**只读**端点）。
  *
  * 三条纪律：
- * 1. **写接口一行未改**（批次 7 / 8 冻结）：放位 / 移动都走 {@link place}（`PUT .../position`），
+ * 1. **写接口一行未改**（/ 8 冻结）：放位 / 移动都走 {@link place}（`PUT .../position`），
  *    离场走 {@link leave}（`POST .../leave`）；请求体里**没有** `status` / `mapBuildingId`
  *    ——「在不在建筑里」由服务端判定；
  * 2. 两个只读端点是**面板专用数据**：{@link maps} 给下拉（按调用者类型分派：
@@ -1230,7 +1230,7 @@ export const positionApi = {
     ),
 
   /**
-   * **放置 / 移动**：只给"我想去哪一格"，服务端按批次 8 的 8 条规则判定
+   * **放置 / 移动**：只给"我想去哪一格"，服务端按 8 条规则判定
    * （目标不可通行 `40009`、同格占用 `40913`、体力不足 `40915`、建筑内外 `40909` / `40910` / `40911`）。
    */
   place: (characterId: string, body: { mapId: string; rowNo: number; colNo: number }) =>
@@ -1254,7 +1254,7 @@ export const dictApi = {
 }
 
 /**
- * 管理员 · 字典码值维护（契约 **§35.2**，批次 28 · D30；接口数 134 → 139 的那 5 个）。
+ * 管理员 · 字典码值维护（契约 **§35.2**；接口数 134 → 139 的那 5 个）。
  *
  * 与公开的 {@link dictApi} 的差别只有一条，但很关键：{@link all} 是**全量（含停用）**，
  * 所以「停用」在维护页表现为**状态列变化**、而不是行消失（§35.2：公开读一行未改，停用后立刻消失）。
@@ -1286,10 +1286,10 @@ export const adminDictApi = {
 }
 
 /**
- * **格类型体力**基础数据（契约 **§59.1 第 5 条 / §59.2**；批次 61 / **§62.1** 改为**按字典动态列出**）。
+ * **格类型体力**基础数据（契约 **§59.1 第 5 条 / §59.2**；/ **§62.1** 改为**按字典动态列出**）。
  *
  * 语义（照抄契约，别在页面里另解释）：
- * - `GET /api/admin/cell-type-stamina`：**店家 / 管理员可读**（批次 61 放宽——地图编辑器要自动带入消耗）；
+ * - `GET /api/admin/cell-type-stamina`：**店家 / 管理员可读**（放宽——地图编辑器要自动带入消耗）；
  *   返回字典 `MAP_CELL_TYPE` 的**全部码值**（含停用）`{cellType, cellTypeLabel, status, staminaCost}`，
  *   按字典 `sortNo` 排序；库中无行的类型由后端补**默认值**（FLOOR/WALL/OBSTACLE/RUINS = 1、WATER = 2、
  *   其它新增码值 = 1），**新增类型自动出现**；
@@ -1314,7 +1314,7 @@ export const cellTypeStaminaApi = {
 }
 
 /**
- * 战役角色卡（契约 **§18**，批次 10 后端落地、批次 11 前端首次消费）。
+ * 战役角色卡（契约 **§18**，后端落地、前端首次消费）。
  *
  * 三条必须由界面体现的口径：
  * 1. **谁放哪类卡**（§18.3 R3）：**店家放自己名下的 NPC 卡；在团玩家放自己的玩家卡**——
@@ -1348,7 +1348,7 @@ export const campaignCharacterApi = {
     ),
 
   /**
-   * **恢复可战斗**（契约 **§38.3** 第 4 个新端点，批次 31 · D42；该战役店家 / 管理员）。
+   * **恢复可战斗**（契约 **§38.3** 第 4 个新端点；该战役店家 / 管理员）。
    *
    * 置 `combat_status = FIGHTABLE`，且**当前生命值 ≤ 0 时置 1**（否则派生规则会立刻再判不可战斗）；
    * 已经是可战斗 → **幂等 200**；写操作日志（`BATTLE_COMBAT_RESTORE`）。
@@ -1362,9 +1362,9 @@ export const campaignCharacterApi = {
     ),
 
   /**
-   * **经验补发**（契约 **§38.3** 第 5 个新端点，批次 31 · D42；该战役店家 / 管理员）。
+   * **经验补发**（契约 **§38.3** 第 5 个新端点；该战役店家 / 管理员）。
    *
-   * 批次 38 / §45.6 起 `amount` **必须是 > 0 的整数**（`≤ 0` → `40000`，**不再支持负数**）；
+   * §45.6 起 `amount` **必须是 > 0 的整数**（`≤ 0` → `40000`，**不再支持负数**）；
    * `expNow = expBefore + amount`；到账后**自动升级**（两轨；回执带 `levelAfter/levelsGained` 等）。
    * 写操作日志（`CHAR_EXP_ADJUST`，`detail` 含 amount / reason / expBefore / expAfter 与升级字段）。
    * 目标必须是本战役角色卡（否则 `40414`）。返回 {@link ExpAdjustView}。
@@ -1379,14 +1379,14 @@ export const campaignCharacterApi = {
       body
     ),
 
-  // ---------- 批次 34（§41.3）：战役内「给本战役任意在用卡施放 / 使用」 ----------
+  // ---------- （§41.3）：战役内「给本战役任意在用卡施放 / 使用」 ----------
   //
   // 两个端点的权限口径相同：调用者须能操作**施放者卡**（卡主 / 该战役店家 / 管理员，否则 40302）；
   // 施放者与目标都必须是该战役**在用（ACTIVE）**角色卡（否则 40414）；消耗仍从**施放者卡**扣。
   // 目标卡的卡主是谁**不设限**（可给本战役任意角色卡使用）；跨战役目标 → 40414。
 
   /**
-   * **战役内施放技能**（契约 **§41.3**，批次 34 · D56）：按技能效果给**目标卡**生成角色状态。
+   * **战役内施放技能**（契约 **§41.3**）：按技能效果给**目标卡**生成角色状态。
    *
    * - body `targetCampaignCharacterId`（**必填**）；施放者与目标都必须是本战役在用角色卡（否则 `40414`）；
    * - 技能须由**施放者**已装配（`40000`）、按施放者卡扣点（`40937`）；
@@ -1408,7 +1408,7 @@ export const campaignCharacterApi = {
     ),
 
   /**
-   * **战役内使用消耗品**（契约 **§41.3**，批次 34 · D56）：消耗**施放者卡**持有的物品 1 件，
+   * **战役内使用消耗品**（契约 **§41.3**）：消耗**施放者卡**持有的物品 1 件，
    * 对**目标卡**治疗（规则同 §39.4：封顶最大生命 + `health > 0` 恢复该战役「可战斗」）。
    *
    * - body `targetCampaignCharacterId`（**必填**）；施放者与目标都必须是本战役在用角色卡（否则 `40414`）；
@@ -1429,14 +1429,14 @@ export const campaignCharacterApi = {
 }
 
 /**
- * 战斗（契约 **§16**；批次 31 · §38 追加 3 个端点：增益查询 / 施加、中途退出，`finish` 加可选结果）。
+ * 战斗（契约 **§16**；§38 追加 3 个端点：增益查询 / 施加、中途退出，`finish` 加可选结果）。
  * **写接口全部是「该战役的店家 / 管理员」**（`@PreAuthorize` → 玩家调拿 `40300`），
  * 读接口登录即可、按战役可见性判（增益查询玩家也能读）。
  *
- * ⚠️ **战斗控制台界面本批支持 `MOVE` / `ITEM_USE` / `SKILL_CAST`**（批次 32 · §39.3）：
+ * ⚠️ **战斗控制台界面本批支持 `MOVE` / `ITEM_USE` / `SKILL_CAST`**（§39.3）：
  * `ITEM_USE` 用新请求字段 `characterItemId`、`SKILL_CAST` 用既有 `skillId`，两者都要求
  * `targetCampaignCharacterId`。`SKILL_DAMAGE`（伤害）仍只留位——本批只做**增益型施放**、不产伤害；
- * `WEAPON_DAMAGE` 批次 8 起就返回 `40000`。
+ * `WEAPON_DAMAGE` 此后起就返回 `40000`。
  */
 export const battleApi = {
   /** 建战斗：`mapId` 必须是**该战役所用剧本**下章节的地图，否则 `40407`。 */
@@ -1456,11 +1456,11 @@ export const battleApi = {
   initiative: (battleId: string) =>
     http.post<BattleParticipantView[]>(`/api/battles/${battleId}/initiative`),
 
-  /** 进入下一回合：`roundNo + 1`，全体参战者体力点与职业点回满，**增益剩余回合递减**（批次 31 · §38.4）。 */
+  /** 进入下一回合：`roundNo + 1`，全体参战者体力点与职业点回满，**增益剩余回合递减**（§38.4）。 */
   nextRound: (battleId: string) => http.post<BattleView>(`/api/battles/${battleId}/rounds/next`),
 
   /**
-   * 结束战斗（契约 §38.3 批次 31 起**加可选结果**）：body `{result?}`，
+   * 结束战斗（契约 §38.3 此后起**加可选结果**）：body `{result?}`，
    * `result` ∈ 字典 `BATTLE_RESULT` 四值（否则 `40000`）；**缺省 / 为空 → `ABORTED`**。
    *
    * 写 `status = FINISHED`、`ended_at`、`result`，并按 §38.7 结算经验（`ABORTED` 不结算）；
@@ -1469,7 +1469,7 @@ export const battleApi = {
   finish: (battleId: string, result?: string) =>
     http.post<BattleFinishView>(`/api/battles/${battleId}/finish`, result ? { result } : {}),
 
-  // ---------- 批次 31（契约 §38.3）：增益 / 中途退出 ----------
+  // ---------- （契约 §38.3）：增益 / 中途退出 ----------
 
   /**
    * 本场战斗的增益列表（按 `createdAt` 升序）。**战斗可见者**可读（玩家也能读）；
@@ -1483,7 +1483,7 @@ export const battleApi = {
    * `attrCode` 取字典 `CHAR_ATTR` 启用项、`modifierValue` 非 0 且 |值| ≤ 999、
    * `sourceType` ∈ `BATTLE_BUFF_SOURCE`、`sourceId` 对应定义真实存在且启用
    * （物品不存在 / 停用 → `40415`；技能不存在 / 停用 → `40423`——`40422` 是天赋不存在）、`remainingRounds` 1~99（否则 `40000`）。
-   * 批次 47（§52.5）：body / 视图多可选 `firstStrike`（0/1，缺省 0）；`1` 且 `remainingRounds > 0`
+   * （§52.5）：body / 视图多可选 `firstStrike`（0/1，缺省 0）；`1` 且 `remainingRounds > 0`
    * 时，**先手重算**会把该参战者排进「必然先手」组（§52.3 第 4 路）。
    */
   applyBuff: (battleId: string, body: BattleBuffApplyRequest) =>
@@ -1499,16 +1499,16 @@ export const battleApi = {
 }
 
 /**
- * 物品定义（契约 **§26.2**，批次 18；写权限 **§53.3** 批次 48 放宽）。
+ * 物品定义（契约 **§26.2**；写权限 **§53.3** 放宽）。
  *
- * 权限（批次 48 起）：**4 个写端点 `SHOP_OR_ADMIN`**，但店家只能改 / 启停**自己创建的**物品
+ * 权限（此后起）：**4 个写端点 `SHOP_OR_ADMIN`**，但店家只能改 / 启停**自己创建的**物品
  * （`item.creatorId = 调用者 user_id`），否则 `40302`；管理员可维护全部；`creatorId = null` 的
  * 历史物品只有管理员能维护。**读登录即可**，且列表默认**只返回启用项**（发放 / 定价的既有口径不变）。
  *
- * `status`（`ENABLED` / `DISABLED`）：批次 48 起店家也能传 `DISABLED` 看停用项；**玩家传仍 `40300`**
+ * `status`（`ENABLED` / `DISABLED`）：此后起店家也能传 `DISABLED` 看停用项；**玩家传仍 `40300`**
  * （后端不静默忽略，免得把权限问题伪装成数据问题）。
- * 批次 47（契约 **§52.5**）：`ItemUpsertRequest` / `ItemView` 多可选 `firstStrike`（0/1，缺省 0）。
- * 批次 48（契约 **§53.2**）：`ItemView` 多 `creatorId`（按列顺序在 `itemId` 之后）；请求体 `SaveItemRequest` **不变**。
+ * 契约 **§52.5**：`ItemUpsertRequest` / `ItemView` 多可选 `firstStrike`（0/1，缺省 0）。
+ * 契约 **§53.2**：`ItemView` 多 `creatorId`（按列顺序在 `itemId` 之后）；请求体 `SaveItemRequest` **不变**。
  */
 export const itemApi = {
   /** `itemType` 可选过滤（字典 `ITEM_TYPE`）；`status`（`ENABLED` / `DISABLED`）店家 / 管理员有效。 */
@@ -1547,7 +1547,7 @@ export const itemApi = {
 }
 
 /**
- * 角色持有物品（契约 **§26.3**，批次 18；路径用 `/api/characters/{id}/items`——**NPC 卡与玩家卡同一条**，
+ * 角色持有物品（契约 **§26.3**；路径用 `/api/characters/{id}/items`——**NPC 卡与玩家卡同一条**，
  * 权限按「卡主」判：NPC 卡主是店家、玩家卡主是玩家；不可见 `40406` / 非卡主 `40302`）。
  *
  * 读的响应形状与后端 `ItemDtos.CharacterItemsView` 逐字对齐
@@ -1563,7 +1563,7 @@ export const characterItemApi = {
   /**
    * 加物品：新加的行**一律散放**（`equipSlot = null`）。校验顺序见契约 §26.3（`40013` / `40014` 等）。
    *
-   * ⚠️ **批次 24（§31.5）起玩家卡走这条会被拒 `40000`**（「玩家卡物品只能从仓库取出」）；
+   * ⚠️ **（§31.5）起玩家卡走这条会被拒 `40000`**（「玩家卡物品只能从仓库取出」）；
    * NPC 卡行为不变。玩家卡面板因此**没有**这个入口，改走
    * {@link warehouseApi.toCharacter}（`/api/warehouse/items/{id}/to-character`）。
    */
@@ -1583,7 +1583,7 @@ export const characterItemApi = {
     http.post<unknown>(`/api/characters/${characterId}/items/${characterItemId}/remove`),
 
   /**
-   * **战斗外使用消耗品**（契约 **§39.3-B / §39.4**，批次 32 · D53）：目标 = **该角色本人**。
+   * **战斗外使用消耗品**（契约 **§39.3-B / §39.4**）：目标 = **该角色本人**。
    *
    * 权限 = 卡主（NPC 卡主 = 店家）或该角色**进行中战役**（`PREPARING` / `ONGOING`）的店家 / 管理员，
    * 其它人 → `40302`；物品必须是启用定义、`CONSUMABLE` 且 `healAmount ≥ 1`（否则 `40018`）；
@@ -1597,7 +1597,7 @@ export const characterItemApi = {
 }
 
 /**
- * 角色卡**天赋 / 技能**（契约 **§37.3**，批次 30 · D44-b）。8 个端点：
+ * 角色卡**天赋 / 技能**（契约 **§37.3**，-b）。8 个端点：
  * 查看 / 授予天赋 / 天赋禁用 / 天赋启用 / 授予技能 / 装配 / 拆下 / 刷新同步。
  *
  * 三条口径（照抄 §37.3 / §37.4，别在面板里另算）：
@@ -1652,8 +1652,8 @@ export const characterAbilityApi = {
     http.post<CharacterAbilitiesView>(`/api/characters/${characterId}/abilities/refresh`),
 
   /**
-   * **战斗外施放技能**（契约 **§39.3-B / §39.5**，批次 32 · D53；
-   * 批次 34 / §41.3 **行为变更**：扣点后为目标角色生成**跨战斗的角色状态**）。
+   * **战斗外施放技能**（契约 **§39.3-B / §39.5**；
+   * §41.3 **行为变更**：扣点后为目标角色生成**跨战斗的角色状态**）。
    *
    * character-scoped 版本：目标恒为**该角色本人**，扣该角色的点数，生成的角色状态挂在它身上。
    * 要求技能定义 `buffDurationRounds ≥ 1` 且有可施放效果行，否则 `40938`（被动技能也 `40938`）。
@@ -1662,14 +1662,14 @@ export const characterAbilityApi = {
    * 技能定义必须存在且启用（`40423`）、角色已拥有且 `EQUIPPED`（否则 `40000`）；
    * 点数不足 → `40937`；扣到 0 为止，不为负。返回 {@link SkillCastView}（含本次生成的 `states`）。
    *
-   * 要给**本战役的其它卡**施放：用 {@link campaignCharacterApi.castSkill}（批次 34 新增）。
+   * 要给**本战役的其它卡**施放：用 {@link campaignCharacterApi.castSkill}（新增）。
    */
   skillCast: (characterId: string, characterSkillId: string) =>
     http.post<SkillCastView>(`/api/characters/${characterId}/skills/${characterSkillId}/cast`)
 }
 
 /**
- * 玩家仓库（契约 **§31**，批次 24 · D34）。
+ * 玩家仓库（契约 **§31**）。
  *
  * 两条权力线**分开**（§31.3），别在这个对象里混：
  * - 玩家本人：{@link mine}、{@link toCharacter}（非 `PLAYER` 调用 → `40300`）；
@@ -1704,7 +1704,7 @@ export const warehouseApi = {
     http.post<WarehouseSummaryView>(`/api/warehouse/${userId}/items`, body),
 
   /**
-   * **取货到卡**：从本人仓库行扣数量、角色卡加行（事务，合并规则沿用批次 18 加物品）。
+   * **取货到卡**：从本人仓库行扣数量、角色卡加行（事务，合并规则沿用加物品）。
    * 仓库行不属于本人 / 不是持有中 → `40420`；角色卡校验 `40406` / `40302`；数量越界 `40000`；
    * 散放体积 / 背包前置 `40013` / `40014`（§31.4）。响应 = 更新后的 `CharacterItemsView`。
    */
@@ -1713,7 +1713,7 @@ export const warehouseApi = {
 }
 
 /**
- * 店家侧「玩家仓库」名单（契约 **§53.4**，批次 48）。
+ * 店家侧「玩家仓库」名单（契约 **§53.4**）。
  *
  * 一个只读端点 `GET /api/shop/players`（`SHOP_OR_ADMIN`）→ `PlayerBriefView[]`（**3 字段**：
  * `userId` / `loginName` / `nickname`，与 {@link playerApi.search} 同形状，不新增 DTO）：
@@ -1732,7 +1732,7 @@ export const shopPlayerApi = {
 }
 
 /**
- * 店铺价格（契约 **§32**，批次 25 · D41）。
+ * 店铺价格（契约 **§32**）。
  *
  * 两条权力线：
  * - **玩家**：只看 {@link prices}（本组可买物品与各货币最低价，只含启用物品 / 货币，**无价不出现**）；
@@ -1764,7 +1764,7 @@ export const shopApi = {
 }
 
 /**
- * 交易（契约 **§32**，批次 25 · D41）。
+ * 交易（契约 **§32**）。
  *
  * 三条纪律（§32.3 / §32.5，页面照此做，不另算）：
  * 1. **只动仓库**：购买 / 出售 / P2P 一律只读写 `T_WAREHOUSE_ITEM`，角色卡物品不参与；
@@ -1816,7 +1816,7 @@ export const tradeApi = {
 }
 
 /**
- * AI 托管与人工审核（契约 **§46.4**，批次 39 · D28；对外协议 [AI中心协议.md](../../../docs/AI中心协议.md)）。
+ * AI 托管与人工审核（契约 **§46.4**；对外协议 [AI中心协议.md](../../../docs/AI中心协议.md)）。
  *
  * 14 个端点分三组，权限口径不同，**页面按角色决定渲染入口，真正的判定在后端**：
  * - 托管配置 / 决策队列 / 处置 / 叙事（店家视图）：该战役归属**店家或管理员**，否则 `40302`，战役不可见 `40411`；
@@ -1833,14 +1833,14 @@ export const aiApi = {
   /**
    * 读托管配置 + 审核策略 + 自动轮转两字段 + `lastAutoPause`（系统自动暂停记录，无则 `null`）。
    *
-   * 批次 45（契约 §51.5）：**不新增端点**，只在既有响应上扩字段；`lastAutoPause` 取最近一条
+   * （契约 §51.5）：**不新增端点**，只在既有响应上扩字段；`lastAutoPause` 取最近一条
    * 系统操作者写入的暂停日志。
    */
   config: (campaignId: string) => http.get<AiConfigView>(`/api/campaigns/${campaignId}/ai/config`),
 
   /**
    * 保存（**整体替换**）：`rules` 里没有的旧规则会被删除；规则唯一键 `(scopeType, scopeValue)`。
-   * 批次 45 起同时整体替换 `autoRotationEnabled` / `autoRotationIntervalSeconds`（缺省 `false` / `3`），
+   * 此后起同时整体替换 `autoRotationEnabled` / `autoRotationIntervalSeconds`（缺省 `false` / `3`），
    * 所以只想改轮转时也要把 `aiEnabled` / `note` / `rules` 按当前值回传。
    */
   saveConfig: (campaignId: string, body: AiConfigSaveRequest) =>
@@ -1942,16 +1942,16 @@ export const aiApi = {
 }
 
 /**
- * 职业经验曲线维护（契约 **§50.2**，批次 44）——「基础数据维护」页第 4 个页签。
+ * 职业经验曲线维护（契约 **§50.2**）——「基础数据维护」页第 4 个页签。
  *
  * 口径（照抄 §50.1 / §50.2，别在页面里另解释）：
- * - 路径前缀 `/api/professions/{professionId}/level-exp`；职业不存在 → `40418`（复用批次 20 码值），
+ * - 路径前缀 `/api/professions/{professionId}/level-exp`；职业不存在 → `40418`（复用既有码值），
  *   曲线行不存在**或不属于该职业** → `40429`（本批新增）；
  * - 读：**登录即可**。`list()` 默认只返回**启用**行（按 `professionLevel` 升序）；
  *   管理员带 `status=DISABLED` 看停用行（非管理员带 → `40300`）；
  * - 写：**仅管理员**（非管理员 → `40300`）。新增行 `levelExpId` 服务端生成、**一律启用**起步；
  *   `PUT` **只收 `requiredExp`**（不收 `professionLevel` / `status`）；启停走独立端点且**幂等**；
- * - **没有删除**（沿批次 28「已引用码值不可删」口径，删除一律用停用表达）——所以页面上只有启停。
+ * - **没有删除**（沿「已引用码值不可删」口径，删除一律用停用表达）——所以页面上只有启停。
  */
 export const professionCurveApi = {
   /**
@@ -1985,7 +1985,7 @@ export const professionCurveApi = {
     http.post<ProfessionCurveView>(`/api/professions/${professionId}/level-exp/${levelExpId}/disable`)
 }
 
-// ---------- 增减益（契约 §70，批次 71 · D74）----------
+// ---------- 增减益（契约 §70）----------
 //
 // 三组端点**按层分开**，不要混着调（业务规则契约 §28 R1）：
 // - {@link buffApi} = **定义层**（`T_BUFF` + `T_BUFF_EFFECT`），店家 / 管理员维护；

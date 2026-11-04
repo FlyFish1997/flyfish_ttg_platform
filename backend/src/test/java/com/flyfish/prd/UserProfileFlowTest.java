@@ -15,7 +15,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 用户资料修改（批次 41，契约 **§48** / 待办 **D68**）：`PUT /api/users/me` 的端到端判据。
+ * 用户资料修改（契约 **§48** / 待办 **D68**）：`PUT /api/users/me` 的端到端判据。
  *
  * 为什么用**真实 HTTP**（与其它 *FlowTest 一样）：这条端点要验的正是「改谁只认令牌」——
  * 路径里没有用户 ID、未登录必须 `401/40100`、改完**令牌不失效**。这些都挂在安全过滤器链上，
@@ -228,7 +228,7 @@ class UserProfileFlowTest extends AbstractApiTest {
         assertThat(String.valueOf(profile.get("intro"))).hasSize(1000);
     }
 
-    // ---------- ④-b 长度按 **trim 后** 判（批次 41 口径订正的钉子）----------
+    // ---------- ④-b 长度按 **trim 后** 判（口径订正的钉子）----------
 
     /**
      * 「100 个字 + 2 个尾随空格」必须 **200** 且落库为 trim 后的 100 字。

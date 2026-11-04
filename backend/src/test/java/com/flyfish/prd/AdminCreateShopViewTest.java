@@ -11,7 +11,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 23（D45，契约 §30.3）：`POST /api/admin/shops` 的响应改 `AdminUserView`。
+ * （D45，契约 §30.3）：`POST /api/admin/shops` 的响应改 `AdminUserView`。
  *
  * 为什么单开一个测试类：这条改的是**既有接口的出参形状**，最容易出现"库里写对了、
  * 回给前端的还是旧视图"——只看 HTTP 200 看不出来。这里直接断言字段集合与取值。
@@ -29,7 +29,7 @@ class AdminCreateShopViewTest extends AbstractApiTest {
             "avatarUrl", "gender", "intro", "status", "lastLoginAt", "createdAt",
             "groupId", "groupName");
 
-    /** `UserProfile`：`/api/users/me` 的形状，批次 23 不改它。 */
+    /** `UserProfile`：`/api/users/me` 的形状，不改它。 */
     private static final Set<String> PROFILE_FIELDS = Set.of(
             "userId", "userType", "loginName", "nickname", "phone",
             "avatarUrl", "gender", "intro", "status", "lastLoginAt", "createdAt");

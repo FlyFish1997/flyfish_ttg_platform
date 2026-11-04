@@ -31,12 +31,12 @@ import java.util.Objects;
 
 /**
  * 战役角色卡（契约 {@code docs/接口契约.md} §18）：**"把某张卡放进战役"这一步**，
- * 也就是批次 8 的战斗要用的 `campaign_character_id` 唯一的来源。
+ * 也就是（契约 §16）的战斗要用的 `campaign_character_id` 唯一的来源。
  *
  * **最容易做错的五条，这里是明确落地的口径**：
  *
  * 1. **可见性只有一份实现**（R1）：读写全部先过 {@link CampaignService#requireVisibleCampaign}
- *    （批次 10 起放宽为包内可见）——不可见一律 **40411**，不承认它存在。这里刻意**不再写一遍**
+ *    （契约 §18 起放宽为包内可见）——不可见一律 **40411**，不承认它存在。这里刻意**不再写一遍**
  *    "是不是归属方 / 是不是在团成员"，两份实现迟早漂移。
  * 2. **谁放哪类卡**（R3 / 校验 18）：`NPC` 只许**该战役归属方**（`T_CAMPAIGN.shop_id = 调用者`），
  *    `PLAYER` 只许**卡主本人且是该战役在团成员**——违反都按 §18.3 给 **40411**
@@ -48,7 +48,7 @@ import java.util.Objects;
  * 5. **启停幂等**（R9）：目标状态等于当前状态 → `200` 返回当前值，**不写库**
  *    （与 §16.5「先手重算不报错」同一取法）。
  *
- * **批次 70 加的第 83 条**（契约 §69.5 / 业务规则 §27）：加卡要过剧本的禁用清单，命中 → `40955`。
+ * **加的第 83 条**（契约 §69.5 / 业务规则 §27）：加卡要过剧本的禁用清单，命中 → `40955`。
  * 它只落在 {@link #add} 的判序 ⑦（在 40920 之后、落库之前），判定实现整体在
  * {@link ScenarioForbiddenService#assertCardAllowedInScenario}——本类只负责"什么时候问"，
  * 不负责"怎么判"。`activate` 不判（用户拍板「只拦加卡 POST」）。
@@ -71,12 +71,12 @@ public class CampaignCharacterService {
     private final UserRepository userRepository;
     private final OperationLogService operationLogService;
     /**
-     * **经验到账 → 两轨升级 → 重算上限**的唯一实现（批次 38 / D65，契约 §45.2）。
+     * **经验到账 → 两轨升级 → 重算上限**的唯一实现（D65，契约 §45.2）。
      * 手动补发与战斗结算共用它，本类只负责权限、目标与日志。
      */
     private final CharacterProgressService characterProgressService;
     /**
-     * **应用层校验第 83 条的唯一实现**（批次 70 / 契约 §69.5）：剧本禁用清单的拉卡拦截。
+     * **应用层校验第 83 条的唯一实现**（契约 §69.5）：剧本禁用清单的拉卡拦截。
      *
      * 为什么本类只调它、不自己读那四张表：判定涉及 `T_SCENARIO_FORBIDDEN` + 角色卡三类生效行
      * （天赋 / 技能 / 物品各一张），散在本类会让「加卡」这个 30 行的判序里插进一段跨五张表的查询；
@@ -117,11 +117,11 @@ public class CampaignCharacterService {
      *   <li>类别分流（校验 18）：`NPC` 要归属方、`PLAYER` 要在团成员 → 否则 {@code 40411}；</li>
      *   <li>卡自身必须是「启用」→ {@code 40902}（R4）；</li>
      *   <li>同战役同卡已存在（`uq`）→ {@code 40920}（R5）；</li>
-     *   <li>【批次 70】剧本禁用清单命中 → {@code 40955}（应用层校验第 83 条，契约 §69.5）；</li>
+     *   <li>【】剧本禁用清单命中 → {@code 40955}（应用层校验第 83 条，契约 §69.5）；</li>
      *   <li>定状态落库（R6）——**不报错**。</li>
      * </ol>
      *
-     * **禁用清单这一判为什么排在 ⑥ 之后**（批次 70 / 契约 §69.5）：重复加卡这类更早的错先报，
+     * **禁用清单这一判为什么排在 ⑥ 之后**（契约 §69.5）：重复加卡这类更早的错先报，
      * 避免「已经告诉我们这卡在战役里了，却又报另一条」。它**只在加卡这一刻判**——
      * `activate` 不判、战斗与桌面动作不判、改清单不回溯存量行（用户 2026-11-03 拍板）。
      */
@@ -238,7 +238,7 @@ public class CampaignCharacterService {
         return toView(row);
     }
 
-    // ---------- 恢复可战斗 / 经验补发（批次 31 / D42，契约 §38.3） ----------
+    // ---------- 恢复可战斗 / 经验补发（D42，契约 §38.3） ----------
 
     /**
      * **恢复可战斗**（店家 / 管理员）：置 `combat_status = FIGHTABLE`，且当前生命值
@@ -286,12 +286,12 @@ public class CampaignCharacterService {
     }
 
     /**
-     * **手动补发经验**（店家 / 管理员，契约 §38.3 第 5 行；批次 38 / §45.6 收紧）：
+     * **手动补发经验**（店家 / 管理员，契约 §38.3 第 5 行；§45.6 收紧）：
      * `amount` 必须是 **> 0 的整数**（`≤ 0` → `40000`，不再允许扣经验）；目标必须是本战役角色卡
      * → `40414`；经验累加 + 两轨自动升级 + 上限重算走
      * {@link CharacterProgressService#applyExperience}（唯一实现点）。
      *
-     * 写 `CHAR_EXP_ADJUST` 日志（`amount` / `reason` / `expBefore` / `expAfter`，批次 38 追加
+     * 写 `CHAR_EXP_ADJUST` 日志（`amount` / `reason` / `expBefore` / `expAfter`，契约 §45 追加
      * `levelBefore` / `levelAfter` / `professionLevelBefore` / `professionLevelAfter`）；
      * 返回 `ExpAdjustView`，其中 `expAwarded` **恒等于 `amount`**、`expNow = expBefore + amount`。
      */
@@ -306,7 +306,7 @@ public class CampaignCharacterService {
         CharacterEntity character = characterRepository.findById(row.getCharacterId())
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "这一行的角色卡已经不存在了"));
 
-        // 经验累加 + 两轨升级 + 重算上限：唯一实现点（批次 38 / §45.2）
+        // 经验累加 + 两轨升级 + 重算上限：唯一实现点（§45.2）
         CharacterProgressService.ProgressResult progress =
                 characterProgressService.applyExperience(character.getCharacterId(), amount);
 
@@ -317,7 +317,7 @@ public class CampaignCharacterService {
         detail.put("reason", reason);
         detail.put("expBefore", progress.expBefore());
         detail.put("expAfter", progress.expAfter());
-        // 批次 38（§45.2）：日志追加两轨升级前后等级（无职业时职业两项为 null）
+        // （契约 §45.2）：日志追加两轨升级前后等级（无职业时职业两项为 null）
         detail.put("levelBefore", progress.levelBefore());
         detail.put("levelAfter", progress.levelAfter());
         detail.put("professionLevelBefore", progress.professionLevelBefore());
@@ -335,7 +335,7 @@ public class CampaignCharacterService {
     // ---------- 规则 ----------
 
     /**
-     * 战役写权限（批次 31 的两个新端点）：**该战役的店家 / 管理员**。
+     * 战役写权限（契约 §38 的两个新端点）：**该战役的店家 / 管理员**。
      *
      * 三段判定与 `BattleService#requireBattleWritable` 同形：战役不存在 → `40411`；
      * 是店家 / 管理员但不是这个战役的 → `40302`；其余（控制器已挡玩家，理论上到不了）→ `40411`。
@@ -363,7 +363,7 @@ public class CampaignCharacterService {
 
     /**
      * 补发经验的 `amount`：必填整数、**必须 > 0**、不超整型 → 否则 `40000`
-     * （批次 38 / 契约 §45.6：不再允许负数扣经验）。
+     * （契约 §45.6：不再允许负数扣经验）。
      */
     private int requireExpAmount(Object raw) {
         if (raw == null) {

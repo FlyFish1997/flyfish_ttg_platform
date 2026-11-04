@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 战役行动记录。对应 {@code T_CAMPAIGN_ACTION}（批次 52 / 契约 §57.2 起替代 {@code T_BATTLE_ACTION}）：
+ * 战役行动记录。对应 {@code T_CAMPAIGN_ACTION}（契约 §57.2 起替代 {@code T_BATTLE_ACTION}）：
  * 战役层回合里**每一次行动的结果**，无论有没有进行中的战斗。
  *
  * 与旧 {@code T_BATTLE_ACTION} 的差异：
@@ -33,7 +33,7 @@ public class CampaignActionEntity {
     @Column(name = "CAMPAIGN_ID", length = 32)
     private String campaignId;
 
-    /** 行动发生时战役的回合号（批次 52 起回合号是战役层的）。 */
+    /** 行动发生时战役的回合号（契约 §57 起回合号是战役层的）。 */
     @Column(name = "ROUND_NO")
     private Integer roundNo;
 
@@ -70,7 +70,7 @@ public class CampaignActionEntity {
     private String skillId;
 
     /**
-     * 使用物品行动记录物品（批次 32 / D53，契约 §39.2）：**仅 `ITEM_USE` 填**，其它行动留空。
+     * 使用物品行动记录物品（D53，契约 §39.2）：**仅 `ITEM_USE` 填**，其它行动留空。
      * 技能施放记录的是上面的 `skill_id`（`SKILL_CAST`）。
      */
     @Column(name = "ITEM_ID", length = 32)
@@ -97,7 +97,7 @@ public class CampaignActionEntity {
     private Integer healthAfter;
 
     /**
-     * 对话内容（批次 49 / 契约 §54.2）：**仅 `SAY` 行动填写**（trim 后 1~500），其余行动留空。
+     * 对话内容（契约 §54.2）：**仅 `SAY` 行动填写**（trim 后 1~500），其余行动留空。
      */
     @Column(name = "SAY_TEXT", length = 500)
     private String sayText;

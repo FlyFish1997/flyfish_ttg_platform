@@ -1,7 +1,7 @@
 package com.flyfish.prd.characterability;
 
 /**
- * 角色能力行的来源类型码值，对应字典 {@code ABILITY_SOURCE}（批次 30，契约 §37.2）。
+ * 角色能力行的来源类型码值，对应字典 {@code ABILITY_SOURCE}（契约 §37.2）。
  *
  * 为什么要有这一列：`T_CHARACTER_TALENT` / `T_CHARACTER_SKILL` 的行有两种来路——
  * 「种族 / 职业自带」与「商家手动授予」。刷新同步只该动前者：手动授予的行如果也被

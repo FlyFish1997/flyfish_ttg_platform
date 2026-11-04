@@ -12,7 +12,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 玩家卡建卡的数值字段（契约 §28.2 / §25.2 / §25.3 / §25.4，批次 21 D35）。
+ * 玩家卡建卡的数值字段（契约 §28.2 / §25.2 / §25.3 / §25.4，D35）。
  *
  * 口径与 NPC 建卡**完全一致**：字段名、校验顺序（`40000` / `40010`）、派生值公式都一样，
  * 因为两侧走的是**同一个** {@code CharacterService.applyNumbers}。所以这里不重复抄 NPC 的每条边界，

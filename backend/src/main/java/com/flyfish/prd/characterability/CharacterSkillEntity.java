@@ -11,13 +11,13 @@ import java.time.LocalDateTime;
  * 角色拥有的技能行。对应 {@code T_CHARACTER_SKILL}——一行 = 「这张卡上有这个技能」。
  *
  * 真源是 {@code tools/schema/designs/t-character-skill.json}；与
- * {@link CharacterTalentEntity} 同形（批次 30 同样加 `source_type` / `source_id` 两列，§37.2）。
+ * {@link CharacterTalentEntity} 同形（契约 §37 同样加 `source_type` / `source_id` 两列，§37.2）。
  *
  * 两个维度分开：**来源**（{@link #sourceType} / {@link #sourceId}）与**装没装**
  * （{@link #status}，字典 {@code SKILL_HOLD_STATUS}）。装配数上限不在这张表上——
  * 它是卡**当前职业**的 `skill_slot_limit`（校验第 52 条），由服务层每次装配时读。
  *
- * ⚠️ 唯一索引 `uq_t_character_skill (character_id, skill_id)` **不带状态**：
+ * ⚠️ 唯一索引 `uq_t_character_skill (character_id,skill_id)` **不带状态**：
  * 拆下后重新授予仍是 {@code 40934}，刷新同步不会插出第二条。
  */
 @Entity

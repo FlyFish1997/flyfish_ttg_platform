@@ -8,7 +8,7 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 剧本世界观快照。对应 {@code T_SCENARIO_WORLDVIEW_SNAPSHOT}（批次 35 / D31，契约 §42.2）。
+ * 剧本世界观快照。对应 {@code T_SCENARIO_WORLDVIEW_SNAPSHOT}（D31，契约 §42.2）。
  *
  * **一个剧本最多一份**（唯一约束 `uq_t_scenario_worldview_snapshot`）：只在剧本首次发布时抄一份，
  * 之后世界观怎么改都不影响已发布剧本；快照行不可改、永不更新（{@code unarchive} 不重拍）。

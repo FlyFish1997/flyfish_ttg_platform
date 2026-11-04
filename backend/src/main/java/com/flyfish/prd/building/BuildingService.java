@@ -104,7 +104,7 @@ public class BuildingService {
      * 形状校验：非空、局部坐标非负且不重复、**每格必须有 `cellType`**、至少一个出入口、
      * 且**每个出入口都可用**（§13.1）。
      *
-     * `cellType` 从批次 4 起**必填**（用户要求「格子不许无类型」）：空白或缺失一律 40000。
+     * `cellType` 从契约 §12 起**必填**（用户要求「格子不许无类型」）：空白或缺失一律 40000。
      * `passable` / `moveCost` 仍可缺省（默认 1 / 1）——它们是数值属性，有天然默认值；
      * 「类型」没有，缺了就没法渲染、也没法判通行。
      *
@@ -234,7 +234,7 @@ public class BuildingService {
         cell.setBuildingId(buildingId);
         cell.setRowNo(spec.rowNo());
         cell.setColNo(spec.colNo());
-        // 不设默认值：cellType 已在 assertShapeValid 里强制必填（批次 4）
+        // 不设默认值：cellType 已在 assertShapeValid 里强制必填（契约 §12）
         cell.setCellType(spec.cellType());
         cell.setPassable(spec.passable() == null ? DEFAULT_PASSABLE : spec.passable());
         cell.setMoveCost(spec.moveCost() == null ? DEFAULT_MOVE_COST : spec.moveCost());

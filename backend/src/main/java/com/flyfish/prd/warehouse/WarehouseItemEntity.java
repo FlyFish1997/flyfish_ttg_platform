@@ -9,14 +9,14 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 仓库物品行。对应 {@code T_WAREHOUSE_ITEM}（批次 24 / D34，契约 §31.2）——
+ * 仓库物品行。对应 {@code T_WAREHOUSE_ITEM}（D34，契约 §31.2）——
  * 一行 = 「某个仓库里的某件东西」。
  *
  * 与角色物品行（{@code CharacterItemEntity}）的分工：这里**没有 `equip_slot`**——
  * 仓库里的东西不装备，只有数量与「持有中 / 已移除」两态。
  *
  * 两条必须由应用层守住的约束（数据库没有对应的唯一索引）：
- * 1. **可堆叠物品同一仓库只保留一行**（发放 / 回仓都合并数量）——`(warehouse_id, item_id)` 刻意
+ * 1. **可堆叠物品同一仓库只保留一行**（发放 / 回仓都合并数量）——`(warehouse_id,item_id)` 刻意
  *    **不建唯一索引**：不可堆叠物品允许同物品多行（§31.2 原文），一建就把合法数据拦掉；
  * 2. **已移除的行置 `REMOVED`、不物理删除**（取货扣到 0 时也一样）——留痕，且索引不承担历史负担。
  *

@@ -25,26 +25,26 @@ import type {
 } from '../../api/types'
 
 /**
- * 管理员 · 基础数据维护（`docs/接口契约.md` **§35.4 / §35.5** 批次 28 · D30；
- * **§36.3 / §36.5** 批次 29 · D44-a 扩展；**§50.6** 批次 44 新增「职业曲线」页签；
- * **§59.4** 批次 55 新增「格类型体力」页签；**§68.9** 天赋 / 技能两个页签**已搬出**成独立页）。
+ * 管理员 · 基础数据维护（`docs/接口契约.md` **§35.4 / §35.5** ；
+ * **§36.3 / §36.5** -a 扩展；**§50.6** 新增「职业曲线」页签；
+ * **§59.4** 新增「格类型体力」页签；**§68.9** 天赋 / 技能两个页签**已搬出**成独立页）。
  *
  * **五个页签**、五套端点：
  * 1. **字典**：`GET /api/admin/dicts`（**全量含停用**）+ 4 个写端点（新增 / 改名称排序颜色 / 启用 / 停用）。
  *    公开读 `GET /api/dicts` **一行未改**：停用后立刻从公开读消失、再启用立刻恢复，所以本页的
  *    「停用」只该改**状态列**，不该让行消失（§35.2）；
- * 2. **种族 / 职业**：复用批次 20 已冻结的 12 个端点（§27.2）。列表 =
+ * 2. **种族 / 职业**：复用既有已冻结的 12 个端点（§27.2）。列表 =
  *    `GET /api/races`（启用）∪ `GET /api/races?status=DISABLED`（管理员）按 `raceId` 合并去重；
- *    批次 29 起每行多「自带能力」弹窗（`GET/PUT .../abilities`，整体替换清单，§36.3），
+ *    此后起每行多「自带能力」弹窗（`GET/PUT .../abilities`，整体替换清单，§36.3），
  *    职业表单 / 列表多 `skillSlotLimit`（0~99，0 = 不能装配技能，空按 3 读）；
- * 3. **职业曲线**：批次 44 新增（§50）——`/api/professions/{professionId}/level-exp` 的 5 个端点，
+ * 3. **职业曲线**：新增（§50）——`/api/professions/{professionId}/level-exp` 的 5 个端点，
  *    职业下拉（取**启用**职业）→ 表格（等级 / 所需经验 / 状态 / 操作）→「新增行」弹窗 + 行内
  *    「编辑」（只改所需经验）/「停用」/「启用」。**没有删除**（删除一律用停用表达，§50.1 口径 3）。
- * 4. **格类型体力**：批次 55 新增（§59.1 第 5 条）——`GET/PUT /api/admin/cell-type-stamina` 两个端点。
+ * 4. **格类型体力**：新增（§59.1 第 5 条）——`GET/PUT /api/admin/cell-type-stamina` 两个端点。
  *    五行（字典 `MAP_CELL_TYPE`：FLOOR / WALL / OBSTACLE / WATER / RUINS），库中没有的行按默认值
  *    （1 / 1 / 1 / 2 / 1）返回；**建图**时每格的 `move_cost` 取这里（既有地图不回填）。
  *
- * ⚠️ **天赋 / 技能定义不在本页**（§68.1 口径 1）：批次 69 把它们**提级成独立页**
+ * ⚠️ **天赋 / 技能定义不在本页**（§68.1 口径 1）：把它们**提级成独立页**
  * `/talents`、`/skills`，菜单各一项（`audience: 'shop'`），因为店家也要能维护它们，而本页是
  * `adminOnly`。原先那两个页签的 script 状态、方法与 template **已整段删除**（搬走，不是复制）——
  * 本页只保留「种族 / 职业自带能力」弹窗里**读**定义下拉所需的那两个 `list()` 调用。
@@ -68,7 +68,7 @@ import type {
  */
 
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
-/** 五个页签：字典（D30）/ 种族 / 职业（批次 20+28）/ 职业曲线（§50）/ 格类型体力（§59）。 */
+/** 五个页签：字典（D30）/ 种族 / 职业（+28）/ 职业曲线（§50）/ 格类型体力（§59）。 */
 type TabName = 'dict' | 'race' | 'profession' | 'curve' | 'cell-stamina'
 
 const isAdmin = computed(() => auth.isAdmin.value)
@@ -362,7 +362,7 @@ async function toggleDict(row: DictItemView): Promise<void> {
 }
 
 // =====================================================================================
-// 页签二：种族（契约 §27.2 的 6 个端点，批次 28 只是补管理入口）
+// 页签二：种族（契约 §27.2 的 6 个端点，只是补管理入口）
 // =====================================================================================
 
 const races = ref<RaceView[]>([])
@@ -683,7 +683,7 @@ async function toggleProfession(row: ProfessionView): Promise<void> {
 }
 
 // =====================================================================================
-// 页签四：职业经验曲线（契约 §50，批次 44）
+// 页签四：职业经验曲线（契约 §50）
 //
 // 曲线是**职业轨升级**的唯一数据源（`CharacterProgressService#curveOf` 只读 `status = ENABLED` 的行、
 // 按 `professionLevel` 升序累加）。本页只做维护，不解释升级算法。
@@ -939,7 +939,7 @@ async function toggleCurve(row: ProfessionCurveView): Promise<void> {
 }
 
 // =====================================================================================
-// 页签五：格类型体力（契约 §59.1 第 5 条 / §59.2；批次 61 / §62.1 改为**按字典动态列出**）
+// 页签五：格类型体力（契约 §59.1 第 5 条 / §59.2；§62.1 改为**按字典动态列出**）
 //
 // 口径（照抄契约，别在这里另解释）：
 // - `GET /api/admin/cell-type-stamina` 返回字典 `MAP_CELL_TYPE` 的**全部码值**（含停用），
@@ -978,7 +978,7 @@ function cellTypeLabel(cellType: string): string {
 }
 
 /**
- * 启停归一（批次 61）：后端返回数字 `1` / `0`（与 `DictItemEntity` 同一口径），
+ * 启停归一：后端返回数字 `1` / `0`（与 `DictItemEntity` 同一口径），
  * 也兼容 `'ENABLED'` / `'DISABLED'` 字符串；缺省按「启用」。
  */
 function isCellTypeEnabled(status: number | string | undefined): boolean {
@@ -1076,7 +1076,7 @@ const abilitiesTitle = computed(
   () => `${abilitiesKind.value === 'race' ? '种族' : '职业'}自带能力：${abilitiesTargetName.value}`
 )
 
-/** 弹窗内锚点按来源类型分（与批次 28 的命名风格一致）：`race-abilities-dialog` 等。 */
+/** 弹窗内锚点按来源类型分（与命名风格一致）：`race-abilities-dialog` 等。 */
 function abilitiesTestId(suffix: string): string {
   return `${abilitiesKind.value}-abilities-${suffix}`
 }
@@ -1177,7 +1177,7 @@ onMounted(() => {
  * 页签切到「职业曲线」时才拉数据：职业列表可能刚在「职业」页签里新增 / 启停过，
  * 曲线行也可能刚被别的管理员改过——每次进页签都重读，不拿缓存当结论。
  *
- * 「格类型体力」（批次 55）同理：只在切到这个页签时读（5 行，代价小；每次进页签都读真值）。
+ * 「格类型体力」同理：只在切到这个页签时读（5 行，代价小；每次进页签都读真值）。
  */
 watch(activeTab, (tab) => {
   if (!isAdmin.value) {

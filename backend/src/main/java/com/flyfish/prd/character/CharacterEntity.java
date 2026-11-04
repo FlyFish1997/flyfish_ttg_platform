@@ -12,11 +12,11 @@ import java.time.LocalDateTime;
  *
  * 真源是 {@code tools/schema/designs/t-character.json}，这里只映射，不靠 JPA 反改表。
  *
- * ⚠️ **数值列的地位在批次 17 变了**（契约 §25）：列**早就在表里**，本批开始把它们映射出来。
- * 批次 21（D35，§28.2）起，**NPC 与玩家卡建卡共用同一个 {@code CharacterService.applyNumbers}**：
+ * ⚠️ **数值列的地位在变了**（契约 §25）：列**早就在表里**，本批开始把它们映射出来。
+ * 契约 §28（D35，§28.2）起，**NPC 与玩家卡建卡共用同一个 {@code CharacterService.applyNumbers}**：
  * 只写等级 + 五项属性 + 由服务端推导的三种上限与当前值；建卡请求**不给数值**时这些列仍全 `null`
  * （旧请求行为一字不变）。建卡仍**一个都不写**：经验 / 职业等级 / 职业经验 / 心灵点 / 职业点
- * ——前三个从批次 38（契约 §45）起由经验到账流程
+ * ——前三个从（契约 §45）起由经验到账流程
  * {@link CharacterProgressService#applyExperience} 写，后两个仍属 Q-76 续项。
  *
  * 改卡接口（`PUT /api/npc-characters/{id}` 与 `PUT /api/characters/{id}`）**都不收**数值字段，
@@ -50,8 +50,8 @@ public class CharacterEntity {
     @Column(name = "PROFESSION_ID", length = 32)
     private String professionId;
 
-    // ----- 批次 17：数值列（契约 §25；列早已存在，本批只是打开写入与校验）-----
-    // 批次 21（§28.2）起写入面扩到玩家卡建卡，但仍是 CharacterService 里同一个 applyNumbers。
+    // -----：数值列（契约 §25；列早已存在，本批只是打开写入与校验）-----
+    // （契约 §28.2）起写入面扩到玩家卡建卡，但仍是 CharacterService 里同一个 applyNumbers。
     //
     // 全部用 Integer（可空）而不是 int：不填就是「没初始化」，与填了 0 是两回事
     // （战斗那边把 NULL 的 level 按 1 读，见 BattleService.DEFAULT_LEVEL）。
@@ -60,15 +60,15 @@ public class CharacterEntity {
     @Column(name = "LEVEL")
     private Integer level;
 
-    /** 职业等级。建卡时不写；批次 38（契约 §45）起由经验到账流程按职业曲线升级时写。 */
+    /** 职业等级。建卡时不写（契约 §45）起由经验到账流程按职业曲线升级时写。 */
     @Column(name = "PROFESSION_LEVEL")
     private Integer professionLevel;
 
-    /** 现有经验值（累计值）。批次 38 起由 {@link CharacterProgressService#applyExperience} 只增不减地写。 */
+    /** 现有经验值（累计值）。契约 §45 起由 {@link CharacterProgressService#applyExperience} 只增不减地写。 */
     @Column(name = "EXP")
     private Integer exp;
 
-    /** 职业现有经验值（累计值）。批次 38 起与角色经验**同值**累加；无职业时不写。 */
+    /** 职业现有经验值（累计值）。契约 §45 起与角色经验**同值**累加；无职业时不写。 */
     @Column(name = "PROFESSION_EXP")
     private Integer professionExp;
 
@@ -132,7 +132,7 @@ public class CharacterEntity {
     private String portraitUrl;
 
     /**
-     * AI 中心侧的人格 ID（批次 39 / D28，契约 §46.5）。只有 NPC 会绑定；
+     * AI 中心侧的人格 ID（D28，契约 §46.5）。只有 NPC 会绑定；
      * 为空 = 这张卡不托管；玩家卡一律为空。人格内容存在 AI 中心，不进本项目。
      */
     @Column(name = "PERSONA_ID", length = 128)
@@ -255,7 +255,7 @@ public class CharacterEntity {
         this.updatedAt = updatedAt;
     }
 
-    // ----- 批次 17：数值列的读写（写入口是 CharacterService.applyNumbers，NPC 与玩家卡建卡共用）-----
+    // ----- （契约 §25）：数值列的读写（写入口是 CharacterService.applyNumbers，NPC 与玩家卡建卡共用）-----
 
     public Integer getLevel() {
         return level;

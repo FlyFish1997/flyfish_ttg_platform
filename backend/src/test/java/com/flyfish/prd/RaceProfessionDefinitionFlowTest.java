@@ -14,7 +14,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 种族 / 职业定义接口的端到端测试（契约 §27.2 / §27.3 / §27.4，批次 20）。
+ * 种族 / 职业定义接口的端到端测试（契约 §27.2 / §27.3 / §27.4）。
  *
  * 判据编号对应 `.probe/BATCH20-KICKOFF.md` §6：
  * - **B1** 管理员建种族 / 职业并改名称与说明：200，响应含 id / 名称 / 说明 / 状态 / 时间；
@@ -331,8 +331,8 @@ class RaceProfessionDefinitionFlowTest extends AbstractApiTest {
         String admin = adminToken();
         String shop = createShopAndLogin("it_def_npc_" + suffix);
 
-        // 指向不存在 → 仍是 40400（与批次 20 之前的口径一字不差）
-        // 批次 63 起 gender 必填，所以这里补上，让拒绝点落在「种族 / 职业不存在」这一条上
+        // 指向不存在 → 仍是 40400（与此前的口径一字不差）
+        // 此前 gender 必填，所以这里补上，让拒绝点落在「种族 / 职业不存在」这一条上
         assertError(post("/api/npc-characters", Map.of(
                         "characterName", "不存在种族-" + suffix,
                         "gender", "M",
@@ -367,7 +367,7 @@ class RaceProfessionDefinitionFlowTest extends AbstractApiTest {
                 .as("停用的定义仍可被引用（存在性校验不看状态）").isEqualTo(HttpStatus.OK);
     }
 
-    // ==================== 批次 29：职业的 skillSlotLimit（契约 §36.2 / §36.3）====================
+    // ==================== ：职业的 skillSlotLimit（契约 §36.2 / §36.3）====================
 
     /**
      * `ProfessionView` 追加 `skillSlotLimit`（**既有 6 字段 + 1**）；`RaceView` 不变。
@@ -388,7 +388,7 @@ class RaceProfessionDefinitionFlowTest extends AbstractApiTest {
                 "professionId", "professionName", "professionDesc", "skillSlotLimit",
                 "status", "createdAt", "updatedAt");
 
-        // 库内为空按 3 读：直接落一行 skill_slot_limit = null 的"旧职业"（批次 29 之前的行）
+        // 库内为空按 3 读：直接落一行 skill_slot_limit = null 的"旧职业"（此前的行）
         String legacyId = "it_legacy_prof_" + suffix;
         jdbc.update("insert into public.t_profession "
                         + "(profession_id, profession_name, status, created_at, updated_at) "

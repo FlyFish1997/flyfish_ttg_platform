@@ -16,7 +16,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 56（契约 §60 / 业务规则 §21）的端到端测试：**8 邻方向 / 切比雪夫距离 / 斜走寻路 /
+ * （契约 §60 / 业务规则 §21）的端到端测试：**8 邻方向 / 切比雪夫距离 / 斜走寻路 /
  * 体力上限取有效敏捷 / 桌面角色详情字段**。
  *
  * # 每个用例保护哪一条口径
@@ -33,8 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | `temporaryStateDoesNotRaiseStaminaCap` | §21.2 第 2 条：临时状态不计入上限（但确实计入有效属性） |
  * | `boardCarriesCharacterStatusFields` | §60.1 第 3 条：`CharacterView` 15 个新字段一次给全（职业名 / 卡主昵称 / 资源值 / 上限） |
  * | `boardProfessionNameIsNullWithoutProfession` | §60.1 第 3 条：无职业卡 `professionName = null`（不猜） |
- * | `boardCarriesTalentsAndSkillsFromAbilitiesSource` | **§61**（批次 57）：board 的 `talents[]` / `skills[]` 含失效 / 未装配行，且与 abilities 端点**同源逐元素相等** |
- * | `boardReturnsEmptyTalentAndSkillArraysNotNull` | **§61**（批次 57）：没有能力行时返回**空数组**（不是 `null`） |
+ * | `boardCarriesTalentsAndSkillsFromAbilitiesSource` | **§61**：board 的 `talents[]` / `skills[]` 含失效 / 未装配行，且与 abilities 端点**同源逐元素相等** |
+ * | `boardReturnsEmptyTalentAndSkillArraysNotNull` | **§61**：没有能力行时返回**空数组**（不是 `null`） |
  *
  * # 夹具纪律
  *
@@ -400,7 +400,7 @@ class Batch56RulesFlowTest extends AbstractApiTest {
         assertThat(view.get("maxStaminaPoint")).as("2×2 + 1 = 5").isEqualTo(5);
     }
 
-    // ==================== 五、批次 57（契约 §61）：board 的天赋 / 技能数组 ====================
+    // ==================== 五、（契约 §61）：board 的天赋 / 技能数组 ====================
 
     /**
      * §61：board 的 `talents[]` / `skills[]` **包含全部行**（失效天赋 `INVALID`、未装配技能
@@ -714,8 +714,8 @@ class Batch56RulesFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 天赋定义 + 属性行 + 角色持有一行（状态由参数给，批次 57 用来造 `INVALID` 失效行）。
-     * 定义恒 `ENABLED + GENERAL`（批次 57 只验 board 的读取口径，不在这里验定义的启停）。
+     * 天赋定义 + 属性行 + 角色持有一行（状态由参数给，用来造 `INVALID` 失效行）。
+     * 定义恒 `ENABLED + GENERAL`（只验 board 的读取口径，不在这里验定义的启停）。
      */
     private void grantTalentWithStatus(String characterId, String name, String attrCode, int value,
                                        String status) {
@@ -737,7 +737,7 @@ class Batch56RulesFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 技能定义 + 属性行 + 角色持有一行（类型 / 状态由参数给，批次 57 用来造
+     * 技能定义 + 属性行 + 角色持有一行（类型 / 状态由参数给，用来造
      * `UNEQUIPPED` 未装配行与 `ACTIVE` / `PASSIVE` 两种类型）。
      */
     private void grantSkillWithStatus(String characterId, String name, String skillType, String status,

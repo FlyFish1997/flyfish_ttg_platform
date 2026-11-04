@@ -42,7 +42,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 职业等级经验曲线维护端点的端到端测试（批次 44 / D70，契约 §50）。
+ * 职业等级经验曲线维护端点的端到端测试（契约 §50）。
  *
  * # 每个用例保护哪一条判据
  *
@@ -117,7 +117,7 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
     private WarehouseService warehouseService;
 
     /**
-     * 批次 48（契约 §53.6）：演示种子新增了「在途战役」的 5 个依赖。
+     * （契约 §53.6）：演示种子新增了「在途战役」的 5 个依赖。
      * 构造参数逐个列出是刻意的（见 {@link #demoDataSeeder()}）。
      */
     @Autowired
@@ -135,11 +135,11 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
     @Autowired
     private BattleService battleService;
 
-    /** 批次 49（契约 §54）：演示种子给两张演示卡补落位，构造它时要多一个 `PositionService`。 */
+    /** （契约 §54）：演示种子给两张演示卡补落位，构造它时要多一个 `PositionService`。 */
     @Autowired
     private PositionService positionService;
 
-    /** 批次 49：补位后回满那 1 点体力，构造种子器时还要多一个 `CharacterStaminaStore`。 */
+    /** ：补位后回满那 1 点体力，构造种子器时还要多一个 `CharacterStaminaStore`。 */
     @Autowired
     private CharacterStaminaStore staminaStore;
 
@@ -669,7 +669,7 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
     private String createNpc(String token, String name, String professionId) {
         Map<String, Object> request = body(
                 "characterName", name,
-                // 批次 63 起 raceId / gender 必填；夹具种族没有 T_RACE_ATTR 行 → 种族值按 0 读
+                // 此前 raceId / gender 必填；夹具种族没有 T_RACE_ATTR 行 → 种族值按 0 读
                 "gender", "M", "raceId", fixtureRaceId(),
                 "professionId", professionId,
                 "level", 1,

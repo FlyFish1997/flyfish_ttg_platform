@@ -42,7 +42,7 @@ class PositionFlowTest extends AbstractApiTest {
     /**
      * 位置出参的完整字段集——多一个少一个都要被这条哨兵看见。
      *
-     * 批次 8 追加 `staminaPoint` / `maxStaminaPoint` 两列（§16.4：移动会扣体力，
+     * 追加 `staminaPoint` / `maxStaminaPoint` 两列（§16.4：移动会扣体力，
      * 扣了就得让调用方看得见）。这两列取自 `T_CHARACTER`，是**派生值**。
      */
     private static final Set<String> POSITION_FIELDS = Set.of(
@@ -68,7 +68,7 @@ class PositionFlowTest extends AbstractApiTest {
     /**
      * 唯一约束 `(character_id, map_id)`：一张图一行，再走一步是**改**不是**插**。
      *
-     * ⚠️ **批次 64（契约 §64.3 / ③.1）改写了这条的跨图那一半**：一个角色在任一时刻只有一行生效落位，
+     * ⚠️ **（契约 §64.3 / ③.1）改写了这条的跨图那一半**：一个角色在任一时刻只有一行生效落位，
      * 目标图与当前所在图不同时旧端点直接 `40953`（跨章换位只能走主持人的「换章」操作）。
      * 所以这里只验「同图复用同一行」，跨图那半见下一条用例。
      */
@@ -85,7 +85,7 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(againId).as("同一张图再走一步必须复用同一行").isEqualTo(firstId);
         assertThat(data(readPosition(token, npc, map1)).get("rowNo")).isEqualTo(2);
 
-        // 批次 64：跨图放置被拒，且**一行都不写**（旧图那一行原样保留）
+        // ：跨图放置被拒，且**一行都不写**（旧图那一行原样保留）
         assertThat(move(token, npc, map2, 1, 1).getStatusCode())
                 .as("跨章节换位不能走旧端点").isEqualTo(HttpStatus.CONFLICT);
         assertThat(move(token, npc, map2, 1, 1).getBody().get("code"))
@@ -99,7 +99,7 @@ class PositionFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 批次 64（契约 §64.2 / ③.1）：**全局站位唯一**——写新行后删掉该角色在其它地图上的 `ON_MAP` 行。
+     * （契约 §64.2 / ③.1）：**全局站位唯一**——写新行后删掉该角色在其它地图上的 `ON_MAP` 行。
      *
      * 正常 `place` 路径已经产生不了多行（跨图直接 `40953`），所以这里用**直接落库**复现
      * 「历史库里本来就有两张图的行」这个状态：老版本允许同一张卡在多张图上各留一行。
@@ -510,7 +510,7 @@ class PositionFlowTest extends AbstractApiTest {
     /**
      * 传了 `mapId` 就只离那一张图（可选参数，见 Controller 注释与汇报里的存疑点）。
      *
-     * ⚠️ 批次 64 起「同一张卡在两图上各有 `ON_MAP` 行」**正常路径已经造不出来**（`place` 跨图 → `40953`），
+     * ⚠️ 此前「同一张卡在两图上各有 `ON_MAP` 行」**正常路径已经造不出来**（`place` 跨图 → `40953`），
      * 这两条 leave 用例改为**直接落库**复现历史数据——`leave` 的多图分支就是为老库保留的兼容分支
      * （不清理会让一个已离场的人继续画在图上，见 `PositionService#leave` 的注释）。
      */
@@ -551,11 +551,11 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(data(readPosition(token, npc, map2)).get("status")).isEqualTo("OFF_MAP");
     }
 
-    // ---------- 规则 8：移动写哪些数值列（批次 8 改写）----------
+    // ---------- 规则 8：移动写哪些数值列（改写）----------
 
     /**
-     * ⚠️ **本用例是批次 4 `movingDoesNotDeductStamina` 的改写版**：那条口径（"本批不扣体力"）
-     * 已被 §16.4 明文推翻——批次 8 起**探索移动按格扣体力**。这里保留它**仍然成立的那一半**：
+     * ⚠️ **本用例是`movingDoesNotDeductStamina` 的改写版**：那条口径（"本批不扣体力"）
+     * 已被 §16.4 明文推翻——此前**探索移动按格扣体力**。这里保留它**仍然成立的那一半**：
      * 移动**只**动体力那两列（`stamina_point` / `max_stamina_point`），角色卡上别的数值列一行都不碰
      * （"移动顺手把角色卡改了"仍然是要防的越界）。
      *
@@ -613,7 +613,7 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(staminaInDb(f.characterId)).as("拒绝时一行不写，更不可能是负数").isEqualTo(0);
     }
 
-    // ---------- 批次 8：按格扣体力（§16.4 / 应用层校验第 27 条）----------
+    // ---------- ：按格扣体力（§16.4 / 应用层校验第 27 条）----------
 
     /**
      * 进入目标格扣**该格** `move_cost`，且**不回满**（探索与战斗的区别，kickoff §3.4）。
@@ -702,7 +702,7 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(resp.getBody().get("code")).as("先判能不能走，再判建筑内外").isEqualTo(40009);
     }
 
-    // ---------- 批次 8：同格占位唯一（§16.4 / 应用层校验第 35 条）----------
+    // ---------- ：同格占位唯一（§16.4 / 应用层校验第 35 条）----------
 
     /** 一格只能站一个角色：第二个人被 `40913` 拒绝，**且不留痕、不静默丢人**。 */
     @Test
@@ -747,7 +747,7 @@ class PositionFlowTest extends AbstractApiTest {
                 .as("先到的人仍是离场").isEqualTo("OFF_MAP");
     }
 
-    // ---------- 批次 8：废墟格的通行性（F1 / 应用层校验第 37 条）----------
+    // ---------- ：废墟格的通行性（F1 / 应用层校验第 37 条）----------
     //
     // 这里**不**再自造废墟格："逐格 ruin（缺省 0 / 显式 1）→ 移动读不读它"这条端到端契约
     // 由 MapFlowTest 的两个用例 own（`ruinedCellDefaultsToImpassableAndCannotBeEntered` /
@@ -756,7 +756,7 @@ class PositionFlowTest extends AbstractApiTest {
     // 本类只留既有的 `rule4_*`：它们盯的是**位置规则**怎么读废墟格（`cellType = RUINS` 不算建筑格），
     // 用 jdbc 造状态正是为了不把两件事耦在一起。
 
-    // ---------- 批次 8：探索移动不是战斗行动 ----------
+    // ---------- ：探索移动不是战斗行动 ----------
 
     /** §16.4：探索移动**不写** `T_CAMPAIGN_ACTION`（那是战斗中 `MOVE` 的事）。 */
     @Test
@@ -770,13 +770,13 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(countBattleActions()).as("探索移动不该写战斗行动记录").isEqualTo(before);
     }
 
-    // ---------- 批次 7：玩家角色的位置可用性（契约 §15.1 / §15.2）----------
+    // ---------- ：玩家角色的位置可用性（契约 §15.1 / §15.2）----------
     //
     // 这一节只盯"**谁能调**、**能在哪张图上调**"。玩法判定不在这里重验（它在上面那批规则用例里），
     // 唯一例外是最后一条 ⑨：§15.3 要求玩家与 NPC **同规则**，所以用玩家卡再验一次"未进门踩建筑格"，
     // 防止"开放入口时把玩法判定一起放过了"。
 
-    /** §15.1：**玩家卡（kind=PLAYER）也能用位置**——批次 4 时这里会因为"卡不是 NPC"而 40406。 */
+    /** §15.1：**玩家卡（kind=PLAYER）也能用位置**——时这里会因为"卡不是 NPC"而 40406。 */
     @Test
     void playerCardWorksOnMapOwnedByCaller() {
         String shop = createShopAndLogin(login("p7own"));
@@ -814,7 +814,7 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
     }
 
-    /** **已退团**（`LEFT`）不再授予图上权限（与批次 6 的 D5b 同口径）。 */
+    /** **已退团**（`LEFT`）不再授予图上权限（与的 D5b 同口径）。 */
     @Test
     void leftMemberLosesMapAccess() {
         CampaignAccess access = newCampaignAccess();
@@ -914,12 +914,12 @@ class PositionFlowTest extends AbstractApiTest {
         String playerId = userIdOf(player);
 
         // 剧本 → 章节 → 发布章节 → 发布剧本 → 挂上自己的书架
-        // （建战役的前置是校验 2「剧本必须在本店家书架上」；批次 27 起发布剧本还要求章节全部已发布）
+        // （建战役的前置是校验 2「剧本必须在本店家书架上」；此前发布剧本还要求章节全部已发布）
         String scenarioId = newScenario(shop, "参战剧本");
 
         // 章节 + 图：图挂在**该剧本下的章节**上，§15.2 的链路才成立
         String chapterId = newChapter(shop, scenarioId, 1, "参战章节");
-        // 批次 27（契约 §34.2 第 1 行）：先发布章节，再发布剧本（否则 40930）
+        // （契约 §34.2 第 1 行）：先发布章节，再发布剧本（否则 40930）
         post("/api/chapters/" + chapterId + "/publish", null, shop);
         post("/api/scenarios/" + scenarioId + "/publish", null, shop);
         shelveScenario(shop, scenarioId, "参战书架");
@@ -933,7 +933,7 @@ class PositionFlowTest extends AbstractApiTest {
         return new CampaignAccess(shop, player, playerId, campaignId, memberId, scenarioId, mapId, playerCard);
     }
 
-    // ==================== 批次 26（D16）：只读的「站位界面」数据 ====================
+    // ==================== （D16）：只读的「站位界面」数据 ====================
 
     /**
      * 店家视角的可选地图列表（§33.2 第一行）：**自己名下的图**，按 `createdAt` 升序。
@@ -979,7 +979,7 @@ class PositionFlowTest extends AbstractApiTest {
         String playerId = userIdOf(player);
 
         // 在团 + 未结束：剧本 → 章节 → 发布章节 → 发布剧本 → 图 → 战役 → 拉人
-        // （批次 27 起「发布剧本」要求章节全部已发布，所以章节要先建、先发布）
+        // （此前「发布剧本」要求章节全部已发布，所以章节要先建、先发布）
         String scenario = newScenario(shop, "可选剧本A");
         String chapter = newChapter(shop, scenario, 1, "可选章节A");
         post("/api/chapters/" + chapter + "/publish", null, shop);
@@ -1217,7 +1217,7 @@ class PositionFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 直接落一条 `ON_MAP` 位置行——**只为复现历史数据**（批次 64 之前同一张卡可以在多张图上各留一行）。
+     * 直接落一条 `ON_MAP` 位置行——**只为复现历史数据**（此前同一张卡可以在多张图上各留一行）。
      *
      * 正常路径不再用得到它：`place` 跨图会 `40953`，换章端点会删旧行。用它造出的多图状态
      * 是"老库里的样子"，用来验证 `leave` / `place` 的兼容分支能把它收敛掉。
@@ -1235,7 +1235,7 @@ class PositionFlowTest extends AbstractApiTest {
         return get("/api/characters/" + characterId + "/position?mapId=" + mapId, token);
     }
 
-    // ---------- 批次 26（D16）：只读端点辅助 ----------
+    // ---------- （D16）：只读端点辅助 ----------
 
     private ResponseEntity<Map> readAvailableMaps(String token, String characterId) {
         return get("/api/characters/" + characterId + "/position/maps", token);
@@ -1370,7 +1370,7 @@ class PositionFlowTest extends AbstractApiTest {
     /**
      * 建 NPC 角色卡。**顺手给它写上数值列**（`level=10 / agility=0 / 体力 20/20` → 上限 20）。
      *
-     * 为什么要给：批次 8 起"未初始化 = 满值"，而 `level`/`agility` 都为 NULL 时满值只有 **2**——
+     * 为什么要给：此前"未初始化 = 满值"，而 `level`/`agility` 都为 NULL 时满值只有 **2**——
      * 位置规则用例（同格、进出建筑、废墟……）本来就不该被体力边界干扰。体力口径由专门的用例负责，
      * 需要"出厂状态"的那条自己 {@link #clearStamina}。
      */
@@ -1387,7 +1387,7 @@ class PositionFlowTest extends AbstractApiTest {
     /**
      * 把**单独一格**物化格改成废墟。
      *
-     * 为什么用 jdbc 而不是（批次 8 已经做好的）`ruin` 端点：本类要验的是**位置规则怎么读**废墟格
+     * 为什么用 jdbc 而不是（已经做好的）`ruin` 端点：本类要验的是**位置规则怎么读**废墟格
      * （`cellType = RUINS` 不算建筑格），不是 `ruin` 端点本身——`ruin` 的契约由 MapFlowTest 的
      * 端到端用例与 BuildingFlowTest 的两条 own。用 jdbc 造状态，两件事就不互相绑架。
      */
@@ -1398,7 +1398,7 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(updated).as("应当恰好改到一格物化格").isEqualTo(1);
     }
 
-    // ---------- 批次 8 的夹具 ----------
+    // ---------- 的夹具 ----------
 
     /**
      * 给角色写上"够用"的数值：`level=10 / agility=0 / stamina_point=20 / max_stamina_point=20`

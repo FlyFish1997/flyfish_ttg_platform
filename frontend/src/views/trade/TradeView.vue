@@ -9,7 +9,7 @@ import TradeRequestDialog from '../../components/trade/TradeRequestDialog.vue'
 import type { TradeRequestView, TradeView } from '../../api/types'
 
 /**
- * 玩家 · 交易（`docs/接口契约.md` **§32.4 / §32.5 / §32.8**，批次 25 · D41）。
+ * 玩家 · 交易（`docs/接口契约.md` **§32.4 / §32.5 / §32.8**）。
  *
  * 一页三块，全部只读「待确认 / 记录」+ 一个「发起」入口：
  * 1. **收到的待确认**（`GET /api/trade/requests?direction=incoming`）：可确认 / 拒绝；

@@ -9,7 +9,7 @@ import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
 
 /**
- * 世界观管理（契约 §42.3 / §42.6，批次 35 · D31）。
+ * 世界观管理（契约 §42.3 / §42.6）。
  *
  * 两条口径直接体现在页面上：
  * 1. **两个页签**：「我创建的」= `GET /api/worldviews`（含停用）；「授权给我的」= `GET /api/worldviews/shared`
@@ -45,7 +45,7 @@ const editRow = ref<WorldviewView | null>(null)
 const editError = ref('')
 
 /**
- * 从视图取**自定义**封面（批次 63 / 契约 §3.2）：`coverIsDefault = true` → 空串。
+ * 从视图取**自定义**封面（契约 §3.2）：`coverIsDefault = true` → 空串。
  *
  * 回填不能直接用 `coverUrl`（生效值）：那会把服务端补的默认封面当成用户填的值，
  * 保存一次就固化下来，以后换默认图历史世界观不跟着变。
@@ -194,7 +194,7 @@ async function doCreate(): Promise<void> {
   acting.value = true
   createError.value = ''
   try {
-    // 批次 63（§3.2）：`coverUrl` 可选；空串 → 用默认封面（服务端读侧补地址）
+    // （§3.2）：`coverUrl` 可选；空串 → 用默认封面（服务端读侧补地址）
     await worldviewApi.create(title, createForm.content, createForm.cover.trim() || null)
     ElMessage.success('世界观已创建（初始为启用）')
     createVisible.value = false
@@ -215,7 +215,7 @@ function openEdit(row: WorldviewView): void {
   editRow.value = row
   editForm.title = row.worldviewTitle
   editForm.content = row.worldviewContent ?? ''
-  // 批次 63（§3.2）：回填**自定义**封面（默认封面 → 空串）
+  // （§3.2）：回填**自定义**封面（默认封面 → 空串）
   editForm.cover = customCoverOf(row)
   editError.value = ''
   editVisible.value = true
@@ -235,7 +235,7 @@ async function doEdit(): Promise<void> {
   editError.value = ''
   try {
     /**
-     * 批次 63（§3.2）：`coverUrl` 只在**真的改过**时提交。
+     * （§3.2）：`coverUrl` 只在**真的改过**时提交。
      *
      * - 没动过 → 不传（`undefined` = 不改；其它字段行为一字不变）；
      * - 点了「使用默认图」→ 传**空串**（清空自定义、回到默认封面）；
@@ -806,7 +806,7 @@ onMounted(() => {
   display: block;
   margin: 12px 0 6px;
 }
-/* 封面（批次 63）：列表缩略图 3:2 + 「默认」角标；查看弹窗 3:2 大图 */
+/* 封面：列表缩略图 3:2 + 「默认」角标；查看弹窗 3:2 大图 */
 .cover-cell {
   position: relative;
   width: 64px;

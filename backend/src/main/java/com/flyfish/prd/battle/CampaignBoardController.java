@@ -9,7 +9,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 战役桌面聚合读口（批次 49 / 契约 §54.4 第二行 / §54.5）。
+ * 战役桌面聚合读口（契约 §54.4 第二行 / §54.5）。
  *
  * 路径挂在战役下（`/api/campaigns/{campaignId}/board`），但**实现落在 battle 包**：
  * 桌面要拼的主体是「进行中战斗 + 当前行动者 + 参战者位置」——当前行动者只能问回合引擎
@@ -36,7 +36,7 @@ public class CampaignBoardController {
     /**
      * 战役桌面：战役进度章节 + 该章地图 + 格子 + 落位 + 全部在场角色 + 进行中战斗（§54.5）。
      *
-     * 批次 64（契约 §64.2）：新增可选 `chapterNo` 查询参数——想看第几章的地图。
+     * （契约 §64.2）：新增可选 `chapterNo` 查询参数——想看第几章的地图。
      * **不传 = 当前进度章节**；`1 ≤ chapterNo ≤ currentChapterNo`，否则 `40952`。
      * 章节切换是**查看参数、不落库**：不同用户可同时看不同章的地图，互不影响。
      */

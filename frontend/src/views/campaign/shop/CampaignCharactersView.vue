@@ -13,7 +13,7 @@ import CharacterItemsPanel from '../../character/CharacterItemsPanel.vue'
 import { levelUpLabel, professionLevelUpLabel } from '../../character/progressDisplay'
 
 /**
- * 战役角色卡（店家侧，契约 §18 + **批次 31 · §38.8 的两个店家入口**）。
+ * 战役角色卡（店家侧，契约 §18 + **§38.8 的两个店家入口**）。
  *
  * 三条口径写死在界面上（都是 §18 冻结的，不是我发明的规则）：
  * 1. **店家只放自己名下的 NPC 卡**（R3 / §18.3）：下拉只列 `npcApi.listMine()` 里**已启用**的卡
@@ -23,13 +23,13 @@ import { levelUpLabel, professionLevelUpLabel } from '../../character/progressDi
  * 3. **启停只有卡主能做**（R9）：不是卡主 → `40302`。**玩家的卡一律不给按钮**——
  *    界面不该摆一个必然被拒的按钮。
  *
- * 批次 31（§38.8 第二段）在本页补两个**店家 / 管理员**入口（不新增路由）：
+ * （§38.8 第二段）在本页补两个**店家 / 管理员**入口（不新增路由）：
  * - **恢复可战斗**（`POST .../restore-combat`，§38.3 第 4 个新端点）：只对「不可战斗」的行出现；
  * - **经验补发**（`POST .../exp`，§38.3 第 5 个新端点）：数量 + 原因。
- *   批次 38（§45.6）起数量**只能是正整数**（`≤ 0` → `40000`，不再有「扣经验」语义）；
+ *   （§45.6）起数量**只能是正整数**（`≤ 0` → `40000`，不再有「扣经验」语义）；
  *   回执同时显示升级结果（`levelsGained` / `professionLevelsGained`，§45.3 ② / §45.4）。
  *
- * 批次 34（§41.6 / D56）再补两个**战斗外**入口（本页 = 已固定战役，所以直接传 `campaignId` +
+ * （§41.6 / D56）再补两个**战斗外**入口（本页 = 已固定战役，所以直接传 `campaignId` +
  * 该行的 `campaignCharacterId` 进面板）：
  * - **战斗外施放**：打开天赋 / 技能面板，可把主动技能施放到本战役**任意在用卡**（角色状态生成到目标卡）；
  * - **战斗外使用**：打开物品面板，可用本卡持有的消耗品治疗本战役**任意在用卡**（物品仍从本卡扣）。
@@ -55,15 +55,15 @@ const addCharacterId = ref('')
 const lastAdded = ref<CampaignCharacterView | null>(null)
 const addedHint = ref('')
 
-/** 站位面板（批次 26 · §33.4 / D16）：只给自己的 NPC 卡放位；玩家卡由玩家自己的页面处理。 */
+/** 站位面板（§33.4 / D16）：只给自己的 NPC 卡放位；玩家卡由玩家自己的页面处理。 */
 const positionVisible = ref(false)
 const positionCharacterId = ref('')
 const positionCharacterName = ref('')
 
-// ---------- 批次 31 · §38.8：恢复可战斗 / 经验补发（店家 / 管理员入口） ----------
+// ---------- §38.8：恢复可战斗 / 经验补发（店家 / 管理员入口） ----------
 /** 最近一次「恢复可战斗」的结果提示（持久显示，不靠一闪而过的 message）。 */
 const restoreHint = ref('')
-/** 经验补发弹窗：目标行 + 数量（**正整数**，批次 38 起无「扣经验」）+ 原因。 */
+/** 经验补发弹窗：目标行 + 数量（**正整数**，此后起无「扣经验」）+ 原因。 */
 const expVisible = ref(false)
 const expRow = ref<CampaignCharacterView | null>(null)
 const expAmount = ref<number | undefined>(undefined)
@@ -72,7 +72,7 @@ const expSubmitting = ref(false)
 /** 最近一次经验补发的回执（`expNow` 来自 `ExpAdjustView`——列表视图本身不带经验字段）。 */
 const expHint = ref('')
 
-// ---------- 批次 34（§41.6 / D56）：战斗外施放 / 使用（固定本战役 + 施放者行 ID） ----------
+// ---------- （§41.6 / D56）：战斗外施放 / 使用（固定本战役 + 施放者行 ID） ----------
 //
 // 本页本来就在某个战役下，所以直接把它作为**固定战役**传给两个面板：目标候选只取本战役在用卡，
 // 战役内端点需要的 `campaignCharacterId`（施放者在本战役的行）就是表格这一行。
@@ -131,7 +131,7 @@ function hintOf(code: number): string {
       return '这张卡已经在这个战役里了（同一张卡同一战役只有一行）'
     case 40921:
       return '这个战役里你已有一张在用的卡（校验 19）'
-    // ⚠️ 刻意**没有** `40955`（批次 70 · 契约 §69.5 / 业务规则 §27，拉卡被禁用清单拦）：
+    // ⚠️ 刻意**没有** `40955`（· 契约 §69.5 / 业务规则 §27，拉卡被禁用清单拦）：
     // 后端的 message 已经带了卡名与命中的技能 / 天赋 / 物品名字，自己造文案等于把信息丢掉。
     // 走 `default` → `errText` 的「直接用 e.message」那一支（与玩家侧 MyCampaignView 同一口径）。
     default:
@@ -173,7 +173,7 @@ const rowViews = computed(() =>
     statusCode: r.status,
     canToggle: canToggle(r),
     /**
-     * 批次 34（§41.6）：战斗外施放 / 使用入口。**只对「我名下 + 在用」的卡出现**——
+     * （§41.6）：战斗外施放 / 使用入口。**只对「我名下 + 在用」的卡出现**——
      * 面板的读接口（能力 / 物品清单）按**卡主**判（非卡主 `40302`），别的卡连面板都读不出来；
      * 但**目标**可以是本战役任意在用卡（目标卡主不设限，§41.3 权限细则）。
      */
@@ -290,7 +290,7 @@ function confirmToggle(row: CampaignCharacterView): void {
     .catch(() => undefined)
 }
 
-// ---------- 批次 31 · §38.3 第 4 / 5 个新端点：恢复可战斗 / 经验补发 ----------
+// ---------- §38.3 第 4 / 5 个新端点：恢复可战斗 / 经验补发 ----------
 
 /**
  * 恢复可战斗（店家手动，§38.3）：置 `combat_status = FIGHTABLE`，且**当前生命值 ≤ 0 时置 1**
@@ -324,7 +324,7 @@ function openExpDialog(row: CampaignCharacterView): void {
 }
 
 /**
- * 经验补发（§38.3，批次 38 · §45.6 收紧）：`amount` 必须是**大于 0 的整数**（`≤ 0` → `40000`）。
+ * 经验补发（§38.3，§45.6 收紧）：`amount` 必须是**大于 0 的整数**（`≤ 0` → `40000`）。
  * 后端在**同一事务**里写经验 + 自动升级（两轨）+ 重算上限；响应 `ExpAdjustView` 带升级结果。
  * 回执 = 「补发量 + 现在经验 + 等级/职业等级的升级结果」（§45.4 要求显示升级结果），
  * 无职业时不显示职业行（`professionLevelAfter = null`）。

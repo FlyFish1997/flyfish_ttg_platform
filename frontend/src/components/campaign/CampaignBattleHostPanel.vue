@@ -32,7 +32,7 @@ import { dict } from '../../stores/dict'
 import { levelUpLabel, professionLevelUpLabel } from '../../views/character/progressDisplay'
 
 /**
- * **战役桌面「主持」区**（契约 **§57.7 第 2 点**，批次 52）。
+ * **战役桌面「主持」区**（契约 **§57.7 第 2 点**）。
  *
  * 战斗台独立页已删，原战斗控制台**整体**并入桌面「主持」区，testid 前缀统一 `board-host-`：
  * 六个主持动作（建战斗 / 加参战者 / 结算先手 / 施加增益 / 中途退出 / 结束战斗）+ 战斗内的

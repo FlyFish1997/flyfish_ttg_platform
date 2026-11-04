@@ -1,7 +1,7 @@
 package com.flyfish.prd.character;
 
 /**
- * NPC 复制授权的状态码值，对应字典 {@code CHARACTER_SHARE_STATUS}（批次 36 / D61，契约 §43.2）。
+ * NPC 复制授权的状态码值，对应字典 {@code CHARACTER_SHARE_STATUS}（D61，契约 §43.2）。
  *
  * 与 {@code ShelfStatuses} / {@code WorldviewStatuses} 同理：真源在
  * {@code tools/schema/seeds/dict.json}，这里只是代码里的名字。

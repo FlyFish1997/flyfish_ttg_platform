@@ -15,7 +15,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 33（D54）端到端测试：**角色卡有效属性**（契约 `docs/接口契约.md` §40；
+ * （D54）端到端测试：**角色卡有效属性**（契约 `docs/接口契约.md` §40；
  * 规则正本 `docs/业务规则契约.md` §16；应用层校验第 59 条）。
  *
  * # 每个用例保护哪一条契约
@@ -37,7 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 权限矩阵（拒绝） | §40.3 / §40.5：他店店家 / 其他玩家 / 非归属管理员 → `40302`；匿名 → `401`；不可见 → `40406`；战役已结束 → `40302` |
  *
  * 战斗侧（天赋 + 被动技能参与先手 / 命中 / 伤害、增益只算临时、被动技能施放 → `40938`）
- * 在 `BattleFlowTest` 的「批次 33」一节，那边已有战斗夹具。
+ * 在 `BattleFlowTest` 的「」一节，那边已有战斗夹具。
  *
  * # 夹具纪律
  *
@@ -460,7 +460,7 @@ class EffectiveAttrsFlowTest extends AbstractApiTest {
                 HttpStatus.NOT_FOUND, ErrorCode.CHARACTER_NOT_FOUND);
     }
 
-    // ==================== 批次 34：角色状态（D56 / 契约 §41） ====================
+    // ==================== ：角色状态（D56 / 契约 §41） ====================
 
     /**
      * §41.3 / §41.4 第 2、7 条：`ACTIVE` 且 `remaining_rounds > 0` 的角色状态并入有效属性——
@@ -623,7 +623,7 @@ class EffectiveAttrsFlowTest extends AbstractApiTest {
                 "授予技能应当成功").get("characterSkillId").toString();
     }
 
-    /** 授予并装配（批次 34 的状态来源：被动技能 / 主动技能都需要「已装配」才能进各自路径）。 */
+    /** 授予并装配（的状态来源：被动技能 / 主动技能都需要「已装配」才能进各自路径）。 */
     private void equipSkill(String token, String characterId, String skillId) {
         String rowId = grantSkill(token, characterId, skillId);
         ok(post("/api/characters/" + characterId + "/skills/" + rowId + "/equip", null, token),

@@ -46,8 +46,8 @@ import java.util.Set;
 
 /**
  * 角色位置与「建筑内外行动」（契约 §12.4，应用层校验第 33 条）。
- * 批次 8 起同一个端点上追加「按格扣体力 / 通行性 / 同格占位唯一」（契约 §16.4，
- * 应用层校验第 27、35、37 条）——见下面的「批次 8 追加的三道关」。
+ * 契约 §16 起同一个端点上追加「按格扣体力 / 通行性 / 同格占位唯一」（契约 §16.4，
+ * 应用层校验第 27、35、37 条）——见下面的「（契约 §16）追加的三道关」。
  *
  * # 核心概念：两个"建筑身份"
  *
@@ -81,14 +81,14 @@ import java.util.Set;
  * 这里按**错误码文案**做了唯一化分配：40909 给"还没进门就想踩进楼里"（文案正是这句），
  * 40911 留给"楼到楼没走两侧门口"这个规则 5 的反面——**已由 Lead 拍板并写入契约 §12.5**。
  *
- * # 权限与"能在哪些图上用"（批次 7 起，契约 §15）
+ * # 权限与"能在哪些图上用"（契约 §15 起，契约 §15）
  *
  * 本类只做两件事的判定，**玩法判定不掺进来**：
  *
  * 1. **谁能调**（§15.1）：**角色卡的归属方**——不再要求卡是 NPC（玩家卡同规则）。
  *    错误码照旧：读不可见（不存在 / **类别非法** / 不是我的）→ `40406`；写非卡主 → `40302`；
  * 2. **能在哪些图上调**（§15.2）：
- *    - 店家 / 管理员 → **自己的图**（`MapService.requireOwnedBy`，批次 4 的判法；管理员不特殊）；
+ *    - 店家 / 管理员 → **自己的图**（`MapService.requireOwnedBy`，契约 §12 的判法；管理员不特殊）；
  *    - **玩家** → 自己**在团**（`MemberStatuses.ACTIVE`）且战役**未结束**（`CampaignStatuses.OPEN`）
  *      的战役所挂剧本的章节下的地图（链路见 {@link #campaignChapterIdsOf}）。
  *
@@ -107,7 +107,7 @@ import java.util.Set;
  *   暂不产出（§16.5、表设计总览第 36 条）。本类只做"同格已有别人 → 拒绝"这一半：
  *   **拒绝时必须报错，不得静默丢人**。
  *
- * # 批次 8 追加的三道关（§16.4，落在同一个端点上）
+ * # 契约 §16 追加的三道关（§16.4，落在同一个端点上）
  *
  * | 关 | 判什么 | 错误码 |
  * |---|---|---|
@@ -140,19 +140,19 @@ public class PositionService {
     private final ChapterRepository chapterRepository;
     private final MapBuildingRepository placementRepository;
     private final MapBuildingCellRepository placementCellRepository;
-    /** 地图地形（普通格）——批次 8 起移动要读它的 `passable` / `move_cost`。 */
+    /** 地图地形（普通格）——（契约 §16）起移动要读它的 `passable` / `move_cost`。 */
     private final MapCellRepository cellRepository;
     /** 角色体力（`T_CHARACTER` 的两个数值列），见 {@link CharacterStaminaStore}。 */
     private final CharacterStaminaStore staminaStore;
     /**
-     * 批次 26（D16）只读面板要显示建筑名：落位只存 `building_id`，名称在 `T_BUILDING`。
+     * 契约 §33（D16）只读面板要显示建筑名：落位只存 `building_id`，名称在 `T_BUILDING`。
      * 与 `MapService` 注入 building 模块仓储同一条做法——**只读，不写**。
      */
     private final BuildingRepository buildingRepository;
-    /** 批次 26：可选地图列表要显示剧本名（玩家视角的图来自战役所挂剧本）。 */
+    /** （契约 §33）：可选地图列表要显示剧本名（玩家视角的图来自战役所挂剧本）。 */
     private final ScenarioRepository scenarioRepository;
     /**
-     * 批次 40（契约 §47.2）：**待审窗口闸门**——位置写接口会改变在团角色的现场状态，
+     * （契约 §47.2）：**待审窗口闸门**——位置写接口会改变在团角色的现场状态，
      * 所以与战斗行动同一口径，先过 {@code AiPendingGuard}。只调用，不改 ai 包。
      */
     private final AiPendingGuard aiPendingGuard;
@@ -211,7 +211,7 @@ public class PositionService {
     /**
      * 放置或移动。服务端按 8 条规则校验，并**自动判定进出建筑**（没有任何"进入/离开"入参）。
      *
-     * 顺序：权限 → 地图 → **待审闸门（批次 40，契约 §47.2）** → 参数 → **批次 8 的三道关
+     * 顺序：权限 → 地图 → **待审闸门（契约 §47.2）** → 参数 → **的三道关
      * （通行性 / 同格唯一 / 体力）** → 建筑内外规则。
      * 权限在最前面是刻意的：不该被参数错误盖过去（与 {@code MapService.create} 同一条道理）；
      * 闸门也放在**归属 / 权限之后、其余业务校验之前**（§47.2 第 3 条），这样「不是你的卡」不会被
@@ -226,11 +226,11 @@ public class PositionService {
                                            String mapId, Integer rowNo, Integer colNo) {
         requireCardOwned(characterId, userId);   // 40406 / 40302（§15.1：归属方即可，不限类别）
         MapEntity map = requireMap(mapId, userId);              // 40407
-        // 批次 40（契约 §47.2）：待审窗口内不得改变在团角色的现场状态。
+        // （契约 §47.2）：待审窗口内不得改变在团角色的现场状态。
         requireNoPendingAiDecisionsOf(List.of(map));
 
         PositionEntity position = repository.findByCharacterIdAndMapId(characterId, mapId).orElse(null);
-        // ---- 批次 64（契约 §64.3 / ③.3 第 2 条）：全局站位唯一，旧端点只允许**同图移动** ----
+        // ---- （契约 §64.3 / ③.3 第 2 条）：全局站位唯一，旧端点只允许**同图移动** ----
         // 一个角色卡在任一时刻只能有一行生效落位（ON_MAP）。跨图换位要消耗该角色本回合
         // （写 END_TURN），只能走主持人的 `POST /campaigns/{id}/actions/transfer-chapter`；
         // 这个端点不再提供"另放一张图"的能力（用户选①：换章删掉旧行，不保留历史）。
@@ -249,14 +249,14 @@ public class PositionService {
 
         assertInBounds(map, rowNo, colNo);                      // 40000 / 40003
 
-        // ---- 批次 8 ①：目标格这一格能不能走（40009）。只看 passable，不看 cellType ----
+        // ---- （契约 §16）①：目标格这一格能不能走（40009）。只看 passable，不看 cellType ----
         CellTraits traits = cellTraitsAt(map.getMapId(), rowNo, colNo);
         assertTargetPassable(traits, rowNo, colNo);
 
-        // ---- 批次 8 ②：同格占位唯一（40913，应用层校验第 35 条）----
+        // ---- （契约 §16）②：同格占位唯一（40913，应用层校验第 35 条）----
         assertCellNotOccupied(map.getMapId(), rowNo, colNo, characterId);
 
-        // ---- 批次 8 ③：体力（40915）。"进入目标格"才扣：原地重放同一格不算进入 ----
+        // ---- （契约 §16）③：体力（40915）。"进入目标格"才扣：原地重放同一格不算进入 ----
         boolean entersCell = isEntering(position, rowNo, colNo);
         CharacterStaminaStore.Stamina stamina = entersCell ? staminaStore.of(characterId) : null;
         assertStaminaEnough(stamina, traits, rowNo, colNo);
@@ -280,7 +280,7 @@ public class PositionService {
 
         PositionEntity saved = repository.save(position);
 
-        // 批次 64（契约 §64.2 / ③.1）：**全局站位唯一**——写完新行后，删掉该角色在其它地图上的
+        // （契约 §64.2 / ③.1）：**全局站位唯一**——写完新行后，删掉该角色在其它地图上的
         // `ON_MAP` 行（用户选①：删旧行；不写 LEFT、不保留历史，行动流水足够追溯）。
         // 正常路径走不到这里（跨图已经被上面的 40953 挡掉，同图移动只动一行）；但**历史库**里
         // 确实可能同时存在多行 ON_MAP（旧版本 + 直接落库的夹具），这里顺手把状态收敛成一行，
@@ -375,12 +375,12 @@ public class PositionService {
     /**
      * 离场：`status → OFF_MAP`，**行保留**（约定 2）。
      *
-     * ⚠️ 契约给的路径里**没有 mapId**，而位置是按 `(character, map)` 存的——批次 64 之前
+     * ⚠️ 契约给的路径里**没有 mapId**，而位置是按 `(character,map)` 存的——（契约 §64）之前
      * 一个角色可能在多张图上各有一行（卡是跨战役复用的全局资产）。所以这里：
      * - **不传 mapId**：把该角色的所有位置行都置为离场；
      * - **传了 mapId**（可选参数）：只处理那一行。
      *
-     * ⚠️ **批次 64（契约 §64.3 / ③.1）之后正常路径已经造不出"多张图多行 ON_MAP"**：
+     * ⚠️ **（契约 §64.3 / ③.1）之后正常路径已经造不出"多张图多行 ON_MAP"**：
      * `place` 跨图直接 `40953`、换章端点会删旧行。这里保留多图分支是**历史数据兼容**
      * （老库里确实可能有多行；不清理等于把一个已离场的人继续画在图上），不是现在的正常行为。
      * 这条语义（含可选 `mapId`）**已由 Lead 拍板并写入契约 §12.5**；契约给的路径本身没有变。
@@ -388,7 +388,7 @@ public class PositionService {
      * 幂等：已经是 OFF_MAP 的行再离场一次照样成功（行还在，就不该给 404）。
      * 只有"这个角色在这张图（或任何图）上**根本没有行**"才是 40410。
      *
-     * **批次 40（契约 §47.2）**：离场同样改变在团角色的现场状态，待审窗口内 →`40942`。
+     * **（契约 §47.2）**：离场同样改变在团角色的现场状态，待审窗口内 →`40942`。
      * 判定顺序：卡归属（`40406` / `40302`）→ 地图（`40407`）→ **闸门** → 其余业务校验（`40410`）。
      * 不传 `mapId` 时这次请求影响该角色**所有在库的图**，任一涉及地图命中即拦
      * （与「同一地图被多个战役共用时任一命中即拦」同一取法，§47.2 第 5 条）；
@@ -418,7 +418,7 @@ public class PositionService {
                     .toList();
         }
 
-        // 批次 40（契约 §47.2）：待审窗口内不得离场。
+        // （契约 §47.2）：待审窗口内不得离场。
         requireNoPendingAiDecisionsOf(involvedMaps);
 
         if (rows.isEmpty()) {
@@ -509,7 +509,7 @@ public class PositionService {
         return cell.getIsEntrance() != null && cell.getIsEntrance() == 1;
     }
 
-    // ---------- 批次 8：地形（能不能走 / 走一格多少体力）----------
+    // ---------- （契约 §16）：地形（能不能走 / 走一格多少体力）----------
 
     /**
      * 一个坐标上的**地形**：`passable` + `move_cost` + 这一格是谁（供格子加成读取定位）。
@@ -521,7 +521,7 @@ public class PositionService {
     }
 
     /**
-     * 取一个坐标的**地形**（批次 8 起移动要判的两列）。
+     * 取一个坐标的**地形**（契约 §16 起移动要判的两列）。
      *
      * 口径与 §12.3 的占用判定**同一套**：
      * - **生效落位**（完好 ∪ 已摧毁）的物化格是这一格的物理地形——建筑一旦落位，格子就物化出来了，
@@ -582,7 +582,7 @@ public class PositionService {
         }
     }
 
-    // ---------- 批次 8：同格占位唯一（应用层校验第 35 条）----------
+    // ---------- （契约 §16）：同格占位唯一（应用层校验第 35 条）----------
 
     /**
      * 同一张图上、同一个坐标**已有别的在图角色** → **40913**。
@@ -605,7 +605,7 @@ public class PositionService {
         }
     }
 
-    // ---------- 批次 8：按格扣体力（应用层校验第 27 条）----------
+    // ---------- （契约 §16）：按格扣体力（应用层校验第 27 条）----------
 
     /**
      * 体力够不够。三条口径逐字来自 §16.4 与验收边界：
@@ -651,7 +651,7 @@ public class PositionService {
      *
      * | 调用者 | 允许的图 |
      * |---|---|
-     * | 店家 / 管理员 | **自己的图**（`MapService.requireOwnedBy`，批次 4 的判法） |
+     * | 店家 / 管理员 | **自己的图**（`MapService.requireOwnedBy`，契约 §12 的判法） |
      * | **玩家** | 自己**在团**且战役**未结束**的战役所挂剧本的章节下的地图 |
      *
      * 分派按**库里的 `user_type`** 而不是令牌里的 claim：这里的答案决定"你能动哪张图"，
@@ -697,11 +697,11 @@ public class PositionService {
      * `T_CAMPAIGN_MEMBER(在团)` → `T_CAMPAIGN.scenario_id`（且战役未结束）→ `T_CHAPTER.scenario_id`。
      *
      * 两个"算不算"的口径**都复用 campaign 包的常量**，不在本模块重新定义：
-     * - 在团 = {@link MemberStatuses#ACTIVE}（与批次 6 的 D5b 同口径）；
+     * - 在团 = {@link MemberStatuses#ACTIVE}（与契约 §14 的 D5b 同口径）；
      * - 未结束 = {@link CampaignStatuses#OPEN}（筹备中 / 进行中）——**已完结 / 已取消不授予图上权限**
      *   （保守取法），与 {@code CampaignService.listJoined} 的判法完全一致。
      *
-     * 过滤链路收敛在 {@link #openCampaignsOf}（批次 27 D47-①）。这里只取**章节 id 集合**，
+     * 过滤链路收敛在 {@link #openCampaignsOf}（契约 §34D47-①）。这里只取**章节 id 集合**，
      * 集合没有顺序语义——顺序上的要求由 {@link #playerAvailableMaps} 负责。
      */
     private Set<String> campaignChapterIdsOf(String userId) {
@@ -715,7 +715,7 @@ public class PositionService {
 
     /**
      * 我在团（{@link MemberStatuses#ACTIVE}）且战役未结束（{@link CampaignStatuses#OPEN}）的
-     * **战役集合**——批次 27（D47-①）抽出的**唯一**过滤链路。
+     * **战役集合**——契约 §34（D47-①）抽出的**唯一**过滤链路。
      *
      * 抽出来的理由：{@link #campaignChapterIdsOf}（"这张图能不能动"）与
      * {@link #playerAvailableMaps}（"下拉里出不出现这张图"）原本各抄一遍 member → campaign 的
@@ -740,7 +740,7 @@ public class PositionService {
                 .toList();
     }
 
-    // ---------- 批次 40（契约 §47.2）：待审窗口闸门 ----------
+    // ---------- （契约 §47.2）：待审窗口闸门 ----------
 
     /**
      * 这些地图所属剧本下**任一** `OPEN` 战役存在待审 / 超时暂停决策 → `40942`（契约 §47.2）。
@@ -782,15 +782,14 @@ public class PositionService {
      * （剧本可上架到他店、地图是剧本下章节的地图），所以必须按 `T_CAMPAIGN.scenario_id` 找
      * （§47.2 第 5 条「任一命中即拦」）。
      *
-     * 仓储方法 {@link CampaignRepository#findByScenarioIdAndStatusInOrderByCreatedAtAsc} 是批次 40
-     * 为此新增的：`scenario_id` 上已有索引 `idx_t_campaign_02`，不再需要把战役整表捞进内存筛。
+     * 仓储方法 {@link CampaignRepository#findByScenarioIdAndStatusInOrderByCreatedAtAsc} 是（契约 §47）* 为此新增的：`scenario_id` 上已有索引 `idx_t_campaign_02`，不再需要把战役整表捞进内存筛。
      */
     private List<CampaignEntity> openCampaignsOfScenario(String scenarioId) {
         return campaignRepository.findByScenarioIdAndStatusInOrderByCreatedAtAsc(
                 scenarioId, CampaignStatuses.OPEN);
     }
 
-    // ---------- 批次 26（D16）：只读的「站位界面」数据 ----------
+    // ---------- 契约 §33（D16）：只读的「站位界面」数据 ----------
     //
     // 两个方法都**只读**，且只复用既有判定（§33.7 效力边界 ①：位置写接口与判定一行未改）：
     // - 卡可见性走与 view 同一个入口（requireCardVisible → 40406）；

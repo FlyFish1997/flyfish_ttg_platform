@@ -39,7 +39,7 @@ async function login(loginName: string, password: string): Promise<void> {
 /**
  * 注册**只产生玩家账号**（Q-48）。注册成功后就地登录，省得再让用户输一遍。
  *
- * 批次 22（契约 §29.3 / D40）：`groupId` **必填**（注册页选中的启用分组），
+ * （契约 §29.3 / D40）：`groupId` **必填**（注册页选中的启用分组），
  * 由页面传进来；store 只负责把它原样带进请求，不在前端猜默认组。
  */
 async function register(
@@ -69,7 +69,7 @@ async function refreshMe(): Promise<void> {
       state.user = null
     } else {
       // 被 abort（`page.reload()` / 导航打断）、断网、`5xx` 等**都不是令牌失效**：
-      // 清令牌是破坏性动作，会把**可恢复的失败**升级成掉登录——批次 12 那 1/6 次偶发红就是这么来的
+      // 清令牌是破坏性动作，会把**可恢复的失败**升级成掉登录——那 1/6 次偶发红就是这么来的
       // （待办 D19）。令牌保留、`user` 留空：守卫按"有没有令牌"放行，页面自己的请求失败会自己报错。
       state.user = null
     }

@@ -6,7 +6,7 @@ import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
- * 前后端分离必需：只放行白名单内的前端源（跨域形态，见批次 9 §3.1）。
+ * 前后端分离必需：只放行白名单内的前端源（跨域形态，见契约 §17§3.1）。
  *
  * 两条口径都来自配置 / 冻结值，**不硬编码**：
  * 1. 白名单来自 `app.cors.allowed-origins`（环境变量 `APP_CORS_ALLOWED_ORIGINS`），

@@ -16,7 +16,7 @@ public interface RaceRepository extends JpaRepository<RaceEntity, String> {
     List<RaceEntity> findAllByOrderByRaceIdAsc();
 
     /**
-     * 某状态的种族定义（批次 20，契约 §27.2 的列表）：默认查启用；管理员可查停用。
+     * 某状态的种族定义（契约 §27.2 的列表）：默认查启用；管理员可查停用。
      *
      * 过滤写在方法名里，不靠调用方查出来再筛——「列表默认只出启用项」是**对外行为**，
      * 放在方法名里就没有「调用方忘了过滤」的机会（与 {@code ItemRepository} 同一条纪律）。

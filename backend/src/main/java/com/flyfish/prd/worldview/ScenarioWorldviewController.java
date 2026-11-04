@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 剧本侧的世界观接口（批次 35 / D31，契约 §42.3 最后两行）。
+ * 剧本侧的世界观接口（D31，契约 §42.3 最后两行）。
  *
  * - `PUT /api/scenarios/{scenarioId}/worldview`：挂载 / 换挂 / 解挂，**仅剧本作者**；
  *   已冻结 → `40940`；同值幂等。返回更新后的 {@link ScenarioDtos.ScenarioView}

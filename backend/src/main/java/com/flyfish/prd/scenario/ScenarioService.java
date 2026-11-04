@@ -33,12 +33,12 @@ public class ScenarioService {
     private final ScenarioRepository repository;
     private final UserService userService;
     /**
-     * 发布前置要看章节状态（批次 27 / D43-①，契约 §34.2 第 1 行）。
+     * 发布前置要看章节状态（D43-①，契约 §34.2 第 1 行）。
      * **注入仓储而不是 {@link ChapterService}**：后者已经依赖本类，反过来直接成环。
      */
     private final ChapterRepository chapterRepository;
     /**
-     * 批次 35（D31，契约 §42.4.2 / §42.4.3）：
+     * （D31，契约 §42.4.2 / §42.4.3）：
      * - 建剧本时可「创建即挂载」→ 挂载校验复用世界观模块的唯一入口；
      * - 首次发布时同事务抄一份世界观快照（{@link ScenarioWorldviewSnapshotService}）。
      *
@@ -65,12 +65,12 @@ public class ScenarioService {
     }
 
     /**
-     * 建剧本，可选**创建即挂载**一个世界观（批次 35 / D31，契约 §42.3）。
+     * 建剧本，可选**创建即挂载**一个世界观（D31，契约 §42.3）。
      *
      * 挂载规则同 §42.4.2，但「剧本归属 / 已冻结」对刚创建的剧本不适用，所以只剩三档：
      * 世界观存在（`40425`）→ 启用（`40939`）→ 创建者或有效授权（`40306`）。
      *
-     * ⚠️ 批次 63（契约 §2.2）起这是**保留的旧重载**：封面走 5 参那个。留着它是因为
+     * ⚠️ （契约 §2.2）起这是**保留的旧重载**：封面走 5 参那个。留着它是因为
      * 调用点很多（`DemoDataSeeder` 两处、剧本侧世界观的测试与将来的脚本），
      * 而「不传封面」与「传 null 封面」是同一件事，没必要逼所有调用方改签名。
      */
@@ -80,7 +80,7 @@ public class ScenarioService {
     }
 
     /**
-     * 建剧本的**完整入口**（批次 63，契约 §2.2 新增 `coverUrl`）。
+     * 建剧本的**完整入口**（契约 §2.2 新增 `coverUrl`）。
      *
      * `coverUrl` 为 `null` / 空白 = 用默认封面——**不在这里补默认图地址**：
      * 列里只存「用户填了什么」，生效值由读侧 `DefaultAssets` 换算（契约 §4.3 同一条道理，
@@ -158,7 +158,7 @@ public class ScenarioService {
     }
 
     /**
-     * 改剧本（批次 63，契约 §2.2 新增 `coverUrl`）。
+     * 改剧本（契约 §2.2 新增 `coverUrl`）。
      *
      * 封面口径：**`null` = 不改**（与改卡「只改非空项」同一条习惯）；传空串是**有意义的业务值**——
      * 「清掉自定义封面、回到默认图」，所以这里**不**把空串当"没传"折掉。
@@ -223,7 +223,7 @@ public class ScenarioService {
         }
         scenario.setStatus(to);
         scenario.setUpdatedAt(LocalDateTime.now());
-        // 批次 35（D31，契约 §42.4.3）：**只有首次发布（草稿 → 已发布）**时同事务写快照。
+        // （D31，契约 §42.4.3）：**只有首次发布（草稿 → 已发布）**时同事务写快照。
         // unarchive（已归档 → 已发布）不重拍；已存在的快照永不更新。
         // 这里不再校验世界观的启用 / 授权状态——"已挂剧本继续可用"（§42.4.6）。
         if (ContentStatuses.SCENARIO_DRAFT.equals(from) && ContentStatuses.SCENARIO_PUBLISHED.equals(to)) {
@@ -238,7 +238,7 @@ public class ScenarioService {
     }
 
     /**
-     * 发布（含"从已归档恢复"）前的额外前置检查（批次 27 / D43-①，契约 §34.2 第 1 行）。
+     * 发布（含"从已归档恢复"）前的额外前置检查（D43-①，契约 §34.2 第 1 行）。
      *
      * 口径（Q-43 的答案）：该剧本下**所有章节**必须 `CHAPTER_STATUS = PUBLISHED`，
      * 否则 `40930`（`SCENARIO_CHAPTERS_NOT_PUBLISHED`）。**零章节视为通过**（空真）——

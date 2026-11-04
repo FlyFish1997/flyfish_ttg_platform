@@ -3,14 +3,14 @@ package com.flyfish.prd.character;
 import java.time.LocalDateTime;
 
 /**
- * NPC 复制模块的传输对象（批次 36 / D61，契约 §43.3）。
+ * NPC 复制模块的传输对象（D61，契约 §43.3）。
  *
  * 与项目其它 DTO 同一条纪律：**入参里没有 `fromUserId`、没有 `status`、没有 `usedAt`**——
  * 授权者是服务端按当前卡主填的，状态与使用时间由复制动作决定。
  *
  * 视图字段与契约 §43.3 的冻结形状逐字一致：
- * - {@link CharacterShareView}：`{shareId, characterId, toUserId, status, usedAt, createdAt}`；
- * - {@link CopyableNpcView}：`{characterId, characterName, ownerId, shareId}`。
+ * - {@link CharacterShareView}：`{shareId,characterId,toUserId,status,usedAt,createdAt}`；
+ * - {@link CopyableNpcView}：`{characterId,characterName,ownerId,shareId}`。
  */
 public final class CharacterCloneDtos {
 

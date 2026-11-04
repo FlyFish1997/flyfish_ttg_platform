@@ -14,7 +14,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批次 36 / D61：**NPC 复制**的端到端判据（契约 {@code docs/接口契约.md} §43）。
+ * ：**NPC 复制**的端到端判据（契约 {@code docs/接口契约.md} §43）。
  *
  * 覆盖四组口径，正反两面都钉：
  *
@@ -841,7 +841,7 @@ class CharacterCloneFlowTest extends AbstractApiTest {
      * **卡片转让后旧授权自动失效**（读取时判定，§43.4 第 2 条）：`copyable` 不再返回、复制 → `40307`；
      * 新卡主可自复制。
      *
-     * 批次 36 收尾（D62-③）：转让成功路径在**同一事务**里把该 NPC 的 share 行全部置 `REVOKED`
+     * 收尾（D62-③）：转让成功路径在**同一事务**里把该 NPC 的 share 行全部置 `REVOKED`
      *（数据卫生）。所以这里同时钉两件事：**接口层**列表看到 `REVOKED`、**H2 里**没有非 `REVOKED` 行。
      * 拦截仍靠读取时判定——上面两步（copyable 空 / copy 40307）不依赖清理先发生。
      */
@@ -1059,7 +1059,7 @@ class CharacterCloneFlowTest extends AbstractApiTest {
         Map<String, Object> request = body(
                 "characterName", name,
                 "gender", "F",
-                // 批次 63 起 raceId 必填；调用方没指定就用夹具种族（真实存在，否则 404）
+                // 此前 raceId 必填；调用方没指定就用夹具种族（真实存在，否则 404）
                 "raceId", raceId != null ? raceId : fixtureRaceId(),
                 "portraitUrl", "http://example.test/clone.png",
                 "background", "副本测试背景",

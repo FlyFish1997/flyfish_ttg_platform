@@ -5,7 +5,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import java.util.List;
 
 /**
- * 职业自带能力清单查询（批次 29，契约 §36.3）。与 {@link RaceAbilityRepository} 一一对应：
+ * 职业自带能力清单查询（契约 §36.3）。与 {@link RaceAbilityRepository} 一一对应：
  *
  * - 带 `status` 的那条给 **GET** 用（只出启用行 = 当前自带来源）；
  * - 不带 `status` 的那条给 **PUT 整体替换**用（含停用行，复用而不是重复插入）。

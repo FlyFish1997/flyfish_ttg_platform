@@ -299,7 +299,7 @@ public class MapBuildingService {
         return BuildingDtos.MapBuildingView.of(placement, building);
     }
 
-    // ---------- 整栋复原（批次 23 / D33）----------
+    // ---------- 整栋复原（D33）----------
 
     /**
      * 整栋复原：{@code DESTROYED → INTACT}，把该落位的**全部物化格**按建筑模板的**同局部坐标**
@@ -415,7 +415,7 @@ public class MapBuildingService {
     // ---------- 逐格废墟 / 恢复（§12.3）----------
 
     /**
-     * 把**这一格**变成废墟：`cellType = RUINS`，并按批次 8 的 F1 **落这一格的可通行性**。
+     * 把**这一格**变成废墟：`cellType = RUINS`，并按契约 §16 的 F1 **落这一格的可通行性**。
      *
      * **不改落位状态**（§12.3 写死的口径）：能改落位状态的只有两个动作——整栋摧毁、撤下。
      * 「已经全格废墟」也不自动变成"已摧毁"：整栋摧毁是一个显式动作，逐格敲不出它来。
@@ -482,7 +482,7 @@ public class MapBuildingService {
      *                              ↓ 地图是我的，但这个落位不在其中 → 40409
      * ```
      *
-     * 与批次 1 的 destroy / remove 是**同一套判法**（当时已冻结：非归属方拿 40407），
+     * 与（契约 §5）的 destroy / remove 是**同一套判法**（当时已冻结：非归属方拿 40407），
      * 所以四个落位动作在外层不可见时的返回码完全一致（§12.5 把这条写死）。
      */
     private MapBuildingEntity requireCellOpPlacement(String mapId, String mapBuildingId, String userId) {
