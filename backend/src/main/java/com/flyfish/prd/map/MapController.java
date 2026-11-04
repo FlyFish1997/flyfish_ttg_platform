@@ -1,5 +1,6 @@
 package com.flyfish.prd.map;
 
+import com.flyfish.prd.campaignbuff.CampaignBuffDtos;
 import com.flyfish.prd.common.ApiResponse;
 import com.flyfish.prd.security.CurrentUser;
 import com.flyfish.prd.security.Roles;
@@ -91,5 +92,43 @@ public class MapController {
             @Valid @RequestBody MapDtos.UpsertCellsRequest request) {
         return ApiResponse.ok(new MapDtos.UpsertCellsResponse(
                 mapService.upsertCells(mapId, CurrentUser.id(), request.cells())));
+    }
+
+    // ---------- 地图格增减益挂靠（批次 71 / 契约 §70.6，接口 245 → 248）----------
+    //
+    // 三个端点都挂 SHOP_OR_ADMIN（玩家调 → 40300），**地图归属走 requireOwnedBy**（不是我的图 → 40407）。
+    // 增减益定义的校验与组闸在地图服务里调用 buff 包，不在控制器里做任何判定。
+
+    /** 该图全部格挂靠，按 `row_no, col_no, created_at` 升序（契约 §70.6 第 1 行）。 */
+    @GetMapping("/{mapId}/cell-buffs")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<List<CampaignBuffDtos.MapCellBuffView>> cellBuffs(@PathVariable String mapId) {
+        return ApiResponse.ok(mapService.listCellBuffs(mapId, CurrentUser.id()));
+    }
+
+    /**
+     * upsert 挂靠（契约 §70.6 第 2 行）：`{durationRounds?}`，存在则只改持续回合。
+     *
+     * 请求体**可缺省**（`required = false`）：只挂一条默认持续回合的增减益时，
+     * 前端不必为了一个空 body 多写一行——缺省就取定义上的默认值。
+     */
+    @PutMapping("/{mapId}/cells/{mapCellId}/buffs/{buffId}")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignBuffDtos.MapCellBuffView> attachCellBuff(
+            @PathVariable String mapId,
+            @PathVariable String mapCellId,
+            @PathVariable String buffId,
+            @RequestBody(required = false) CampaignBuffDtos.AttachCellBuffRequest request) {
+        return ApiResponse.ok(mapService.attachCellBuff(mapId, mapCellId, buffId, CurrentUser.id(), request));
+    }
+
+    /** 取消挂靠（契约 §70.6 第 3 行）：物理删除模板行，**对不存在的挂靠幂等成功**。 */
+    @PostMapping("/{mapId}/cells/{mapCellId}/buffs/{buffId}/remove")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<Void> removeCellBuff(@PathVariable String mapId,
+                                            @PathVariable String mapCellId,
+                                            @PathVariable String buffId) {
+        mapService.removeCellBuff(mapId, mapCellId, buffId, CurrentUser.id());
+        return ApiResponse.ok();
     }
 }

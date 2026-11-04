@@ -571,6 +571,37 @@
         { "itemCode": "TALENT", "itemLabel": "天赋", "sortNo": 2, "colorValue": "#67C23A" },
         { "itemCode": "ITEM", "itemLabel": "物品", "sortNo": 3, "colorValue": "#E6A23C" }
       ]
+    },
+    {
+      "_typeName": "增减益类别",
+      "_typeName注意": "批次 71（D74，契约 §70 / 业务规则 §28）。T_BUFF.buff_category：增益 / 减益两类。这是纯展示分类——效果方向由 T_BUFF_EFFECT.effect_value 的正负表达，一个「增益」也可以带负值效果（用户口径：类别只是归类，不参与计算）。",
+      "dictType": "BUFF_CATEGORY",
+      "items": [
+        { "itemCode": "BUFF", "itemLabel": "增益", "sortNo": 1, "colorValue": "#67C23A" },
+        { "itemCode": "DEBUFF", "itemLabel": "减益", "sortNo": 2, "colorValue": "#F56C6C" }
+      ]
+    },
+    {
+      "_typeName": "增减益效果目标",
+      "_typeName注意": "批次 71（D74，契约 §70 / 业务规则 §28）。T_BUFF_EFFECT.effect_target：生命值 / 精神值 / 体力点 / 心灵点 / 职业点 / 五项属性（ATTR）。前五类即时结算（施加时直接改当前值，到期不回滚），ATTR 类并入有效属性（持续期间生效，到期不再加成）。ATTR 类必须同时给 attr_code（取字典 CHAR_ATTR）。",
+      "dictType": "BUFF_EFFECT_TARGET",
+      "items": [
+        { "itemCode": "HEALTH_POINT", "itemLabel": "生命值", "sortNo": 1, "colorValue": "#F56C6C" },
+        { "itemCode": "SPIRIT_POINT", "itemLabel": "精神值", "sortNo": 2, "colorValue": "#909399" },
+        { "itemCode": "STAMINA_POINT", "itemLabel": "体力点", "sortNo": 3, "colorValue": "#E6A23C" },
+        { "itemCode": "MIND_POINT", "itemLabel": "心灵点", "sortNo": 4, "colorValue": "#409EFF" },
+        { "itemCode": "PROFESSION_POINT", "itemLabel": "职业点", "sortNo": 5, "colorValue": "#C2783C" },
+        { "itemCode": "ATTR", "itemLabel": "五项属性", "sortNo": 6, "colorValue": "#67C23A" }
+      ]
+    },
+    {
+      "_typeName": "战役增减益挂靠目标类型",
+      "_typeName注意": "批次 71（D74，契约 §70 / 业务规则 §28）。T_CAMPAIGN_BUFF.target_type：MAP_CELL = 地图格上挂靠（由模板 T_MAP_CELL_BUFF 在章节推进时物化出来的副本）、CHARACTER = 挂在角色身上。同一（战役, 目标类型, 目标, 增减益）同时只有一份，重复施加 = 刷新剩余回合。",
+      "dictType": "CAMPAIGN_BUFF_TARGET",
+      "items": [
+        { "itemCode": "MAP_CELL", "itemLabel": "地图格", "sortNo": 1, "colorValue": "#409EFF" },
+        { "itemCode": "CHARACTER", "itemLabel": "角色", "sortNo": 2, "colorValue": "#67C23A" }
+      ]
     }
   ]
 }

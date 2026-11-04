@@ -53,6 +53,9 @@ const MENUS: MenuItem[] = [
   // `shop` = 店家 + 管理员；玩家敲 URL 会被 `shopOnly` 守卫挡回玩家首页。
   { index: '/skills', label: '技能', audience: 'shop' },
   { index: '/talents', label: '天赋', audience: 'shop' },
+  // 增减益定义（契约 §70.3 / §70.10，批次 71 · D74）：**紧邻技能 / 天赋**——三者同一套归属与可见范围
+  // 口径（§70.3 照 §68.3 / §68.4）：店家只能维护自己创建的，管理员不限；玩家敲 URL 被 `shopOnly` 挡回。
+  { index: '/buffs', label: '增减益', audience: 'shop' },
   // 玩家仓库（契约 §53.4 / §53.5，批次 48）：店家侧「本组全部玩家」名单，行上「仓库」弹窗复用
   // `StaffWarehouseDialog`（调容量 / 发放）。与「战役详情 → 成员行 → 仓库」两个入口并存。
   { index: '/player-warehouses', label: '玩家仓库', audience: 'shop' },

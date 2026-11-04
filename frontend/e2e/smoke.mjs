@@ -20619,6 +20619,361 @@ await check(
   }
 )
 
+// ==================== 批次 71「增减益模块」：定义 CRUD / 地图格挂靠 / 战役施加与回合递减 ====================
+// 三条判据都复用主 page（文件开头已登录为店家 demo_shop），不新建 session。
+// 名字带 Date.now() 后缀，保证非干净库连跑也不撞名；每条末尾自清理（停用 / 取消挂靠 / 移除实例行）。
+
+/**
+ * 批次 71 专用：用接口直接建一个**启用态**增减益定义（110 / 111 的夹具）。
+ * 走 `POST /api/buffs` 而不是再点一遍 UI——UI 建定义是 109 的判据，这里只造前置依赖，省时间。
+ */
+async function b71CreateEnabledBuff(buffName, effects, durationRounds = 2) {
+  const resp = await apiProbe(page, '/api/buffs', 'POST', {
+    buffName,
+    buffDesc: null,
+    buffCategory: 'DEBUFF',
+    durationRounds,
+    effectDesc: null,
+    effects
+  })
+  must(
+    resp.status === 200 && resp.body?.code === 0 && resp.body?.data?.buffId,
+    `建启用态增减益「${buffName}」应成功：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  return resp.body.data.buffId
+}
+
+/** 批次 71 专用：把定义停用（自清理，定义层没有删除端点，只能停用到 DISABLED 列表）。 */
+async function b71DisableBuff(buffId) {
+  const resp = await apiProbe(page, `/api/buffs/${buffId}/disable`, 'POST')
+  must(
+    resp.status === 200 && resp.body?.code === 0,
+    `停用增减益 ${buffId} 应成功：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+}
+
+/**
+ * 批次 71 专用：填一个 `el-input-number`（testid 落在根 div，真正输入框是内部 `input`）。
+ * 值提交在 blur 上，填完必须 `Tab` 失焦再点保存，否则表单拿到的是旧值（文件里批次 24 /
+ * 48 的既有纪律，见 `setCapacity` / `board-transfer-*`）。
+ */
+async function b71Num(root, testid, value) {
+  const input = root.locator(`[data-testid="${testid}"] input`)
+  await typeInto(input, String(value))
+  await input.press('Tab')
+}
+
+// ---------- 判据 109：增减益定义 CRUD（UI 为主）----------
+await check('批次71-109：增减益定义新建（两条效果行：生命值 + 五项属性）/ PUT 改数值 / 停用落到 DISABLED 列表（§70.3 / §70.4 / §70.10）', async () => {
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+  const buffName = `B71增益_${suffix}`
+  let createdBuffId = ''
+
+  try {
+    await page.goto(`${BASE}/buffs`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="buff-page"]').waitFor({ state: 'visible', timeout: 20000 })
+
+    // ① 弹窗：名称 / 类别（增益）/ 默认持续回合
+    await page.locator('[data-testid="buff-new"]').click()
+    // `el-input` 的 data-testid 落在**原生 input** 上（既有 `.fill()` 写法见 item-name-input），
+    // 不是根 div；只有 el-input-number 才需要 `[data-testid=...] input`。
+    await page.locator('[data-testid="buff-name"]').fill(buffName)
+    await pickSelectByText(page, page.locator('[data-testid="buff-category"]'), '增益')
+    await b71Num(page, 'buff-duration', 2)
+
+    // ② 效果行编辑器：默认已有第 0 行；点「添加一条」出第 1 行。
+    //    第 0 行 = 生命值（非 ATTR，不带 attrCode）；第 1 行必须**先**选「五项属性」目标，
+    //    `buff-effect-attr-1` 才会渲染出来（BuffListView.vue 的 isAttrRow 门控），再选属性码 + 数值。
+    await page.locator('[data-testid="buff-effect-add"]').click()
+    await pickSelectByText(page, page.locator('[data-testid="buff-effect-target-0"]'), '生命值')
+    await b71Num(page, 'buff-effect-value-0', 5)
+    await pickSelectByText(page, page.locator('[data-testid="buff-effect-target-1"]'), '五项属性')
+    await pickSelectByText(page, page.locator('[data-testid="buff-effect-attr-1"]'), '力量')
+    await b71Num(page, 'buff-effect-value-1', 3)
+
+    const waitSave = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/buffs'
+    )
+    await page.locator('[data-testid="buff-save"]').click()
+    const saveResp = await waitSave
+    const saveBody = await saveResp.json()
+    must(
+      saveResp.status() === 200 && saveBody?.code === 0,
+      `界面新建增减益应成功：${saveResp.status()}/${JSON.stringify(saveBody)}`
+    )
+
+    // ③ UI 列表里出现这一行（含名字）
+    const row = page.locator('[data-testid="buff-row"]').filter({ hasText: buffName }).first()
+    await row.waitFor({ state: 'visible', timeout: 15000 })
+    must((await row.innerText()).includes(buffName), `列表行应含「${buffName}」`)
+
+    // ④ 接口真值：从 GET /api/buffs 里按名字找回刚建的定义
+    const listed = await apiProbe(page, '/api/buffs', 'GET')
+    must(listed.body?.code === 0, `读 /api/buffs 应成功：${JSON.stringify(listed.body)}`)
+    const created = (listed.body?.data ?? []).find((b) => b.buffName === buffName)
+    must(!!created, `GET /api/buffs 应含刚建的「${buffName}」`)
+    createdBuffId = created.buffId
+    const hpBefore = (created.effects ?? []).find((e) => e.effectTarget === 'HEALTH_POINT')
+    const attrBefore = (created.effects ?? []).find((e) => e.effectTarget === 'ATTR')
+    must(hpBefore?.effectValue === 5, `生命值效果初始应为 5：${JSON.stringify(created.effects)}`)
+    must(attrBefore?.attrCode === 'STRENGTH' && attrBefore?.effectValue === 3,
+      `五项属性效果应为 力量 +3：${JSON.stringify(created.effects)}`)
+
+    // ⑤ PUT 整体替换：把 HEALTH_POINT 的 effectValue 改成 7（其余字段照原样回传）
+    const putBody = {
+      buffName,
+      buffDesc: created.buffDesc ?? null,
+      buffCategory: created.buffCategory,
+      durationRounds: created.durationRounds,
+      effectDesc: created.effectDesc ?? null,
+      effects: (created.effects ?? []).map((e) => ({
+        effectTarget: e.effectTarget,
+        attrCode: e.attrCode ?? null,
+        effectValue: e.effectTarget === 'HEALTH_POINT' ? 7 : e.effectValue
+      }))
+    }
+    const updated = await apiProbe(page, `/api/buffs/${createdBuffId}`, 'PUT', putBody)
+    must(
+      updated.status === 200 && updated.body?.code === 0,
+      `PUT 改效果数值应成功：${updated.status}/${JSON.stringify(updated.body)}`
+    )
+    const detail = await apiProbe(page, `/api/buffs/${createdBuffId}`, 'GET')
+    const hpAfter = (detail.body?.data?.effects ?? []).find((e) => e.effectTarget === 'HEALTH_POINT')
+    must(
+      hpAfter?.effectValue === 7,
+      `GET /api/buffs/{id} 的 effects 里生命值应已被改成 7：实际 ${JSON.stringify(detail.body?.data?.effects)}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '109-b71-buff-definition-crud.png') })
+  } finally {
+    // 自清理：定义层没有删除端点，停用到 DISABLED（复跑不累积）
+    if (createdBuffId) {
+      await b71DisableBuff(createdBuffId).catch(() => {})
+    }
+  }
+
+  // ⑥ 停用语义：默认列表不再出现、?status=DISABLED 里出现（用 finally 之后单独的接口读，避免清理时序影响）
+  const disabledId = createdBuffId
+  must(!!disabledId, '本条应先建好定义才能验停用语义')
+  const enabledList = await apiProbe(page, '/api/buffs', 'GET')
+  must(
+    !(enabledList.body?.data ?? []).some((b) => b.buffId === disabledId),
+    `停用后默认 GET /api/buffs 里不该再有 ${disabledId}`
+  )
+  const disabledList = await apiProbe(page, '/api/buffs?status=DISABLED', 'GET')
+  must(
+    (disabledList.body?.data ?? []).some((b) => b.buffId === disabledId),
+    `停用后 GET /api/buffs?status=DISABLED 里应有 ${disabledId}：实际 ${JSON.stringify(disabledList.body)}`
+  )
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
+// ---------- 判据 110：地图格挂靠（UI + 接口真值，upsert 幂等 + 刷新）----------
+await check('批次71-110：地图格挂靠增减益（UI 挂上去）/ 连续两次 PUT upsert 只有 1 行且刷新为 3 回合 / 取消挂靠列表空（§70.6）', async () => {
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+  const buffName = `B71挂靠_${suffix}`
+  // 109 把定义停用了 → 挂靠会 40000；本条自己建一个启用态定义
+  const buffId = await b71CreateEnabledBuff(buffName, [{ effectTarget: 'MIND_POINT', attrCode: null, effectValue: 1 }])
+
+  // 地图 + 目标格（照既有判据的取法：GET /api/maps/mine → GET /api/maps/{mapId}/cells）。
+  // ⚠️ `openCellBuffDialog` 不重置 `buffCell`，弹窗默认操作 **(0,0)** 格；`cellRows[0]` 未必是 (0,0)
+  //（格子列表按 row_no,col_no 升序，通常恰是，但别赌）——所以按坐标找 (0,0) 那一格的 mapCellId。
+  const maps = await apiProbe(page, '/api/maps/mine', 'GET')
+  const mapRows = maps.body?.data ?? []
+  must(mapRows.length > 0, `店家名下应至少有一张地图：${JSON.stringify(maps.body)}`)
+  const mapId = mapRows[0].mapId
+  const cells = await apiProbe(page, `/api/maps/${mapId}/cells`, 'GET')
+  const cellRows = cells.body?.data ?? []
+  const targetCell = cellRows.find((c) => c.rowNo === 0 && c.colNo === 0) ?? cellRows[0]
+  must(!!targetCell?.mapCellId, `地图 ${mapId} 应至少有一格：${JSON.stringify(cells.body)}`)
+  const mapCellId = targetCell.mapCellId
+
+  try {
+    // ① UI：打开地图页 → 点开格子增减益弹窗 → 选定义 / 填 2 回合 → 保存
+    await page.goto(`${BASE}/maps/${mapId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="cell-buff-open"]').waitFor({ state: 'visible', timeout: 20000 })
+    await page.locator('[data-testid="cell-buff-open"]').click()
+    await page.locator('[data-testid="cell-buff-dialog"]').waitFor({ state: 'visible', timeout: 15000 })
+    // 显式把弹窗目标格设成 (0,0)，UI 挂靠的 cellId 才与我们要断言的 mapCellId 一致
+    await b71Num(page, 'cell-buff-cell-row', 0)
+    await b71Num(page, 'cell-buff-cell-col', 0)
+    await pickSelectByText(page, page.locator('[data-testid="cell-buff-select"]'), buffName)
+    await b71Num(page, 'cell-buff-duration', 2)
+
+    const waitAttach = page.waitForResponse(
+      (r) => r.request().method() === 'PUT' &&
+        new URL(r.url()).pathname.endsWith(`/buffs/${buffId}`)
+    )
+    await page.locator('[data-testid="cell-buff-save"]').click()
+    const attachResp = await waitAttach
+    const attachBody = await attachResp.json()
+    must(
+      attachResp.status() === 200 && attachBody?.code === 0,
+      `界面挂靠应成功：${attachResp.status()}/${JSON.stringify(attachBody)}`
+    )
+
+    // ② 接口真值：同一格同一 buff 连续 PUT 两次 {durationRounds:3} → 仍只有 1 行、且被刷新成 3
+    const upsertPath = `/api/maps/${mapId}/cells/${mapCellId}/buffs/${buffId}`
+    const put1 = await apiProbe(page, upsertPath, 'PUT', { durationRounds: 3 })
+    must(put1.status === 200 && put1.body?.code === 0,
+      `第一次 upsert 应成功：${put1.status}/${JSON.stringify(put1.body)}`)
+    const put2 = await apiProbe(page, upsertPath, 'PUT', { durationRounds: 3 })
+    must(put2.status === 200 && put2.body?.code === 0,
+      `第二次 upsert（幂等）应成功：${put2.status}/${JSON.stringify(put2.body)}`)
+    const cellBuffs = await apiProbe(page, `/api/maps/${mapId}/cell-buffs`, 'GET')
+    const rowsForCell = (cellBuffs.body?.data ?? []).filter(
+      (r) => r.mapCellId === mapCellId && r.buffId === buffId
+    )
+    must(
+      rowsForCell.length === 1,
+      `同一格同一定义应只有 1 行（upsert 幂等）：实际 ${rowsForCell.length} 行 ${JSON.stringify(rowsForCell)}`
+    )
+    must(
+      rowsForCell[0].durationRounds === 3,
+      `重复 PUT 应把持续回合刷新成 3：实际 ${JSON.stringify(rowsForCell[0])}`
+    )
+
+    // ③ 取消挂靠 → 该格该定义列表空
+    const removed = await apiProbe(page, `${upsertPath}/remove`, 'POST')
+    must(removed.status === 200 && removed.body?.code === 0,
+      `取消挂靠应成功：${removed.status}/${JSON.stringify(removed.body)}`)
+    const afterRemove = await apiProbe(page, `/api/maps/${mapId}/cell-buffs`, 'GET')
+    must(
+      !(afterRemove.body?.data ?? []).some((r) => r.mapCellId === mapCellId && r.buffId === buffId),
+      `取消挂靠后列表里不该再有这一行：${JSON.stringify(afterRemove.body?.data)}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '110-b71-map-cell-buff.png') })
+  } finally {
+    // 自清理：无论中途哪步失败，都取消挂靠 + 停用定义（不累积模板行 / 定义）
+    await apiProbe(page, `/api/maps/${mapId}/cells/${mapCellId}/buffs/${buffId}/remove`, 'POST').catch(() => {})
+    await b71DisableBuff(buffId).catch(() => {})
+  }
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
+// ---------- 判据 111：战役施加与回合递减（UI + 接口真值）----------
+await check('批次71-111：战役桌面施加 HEALTH_POINT 负值增减益 / 两次战役回合推进后剩余 2→1→物理删除（§70.7 / §70.8 / §28 R6）', async () => {
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+  const buffName = `B71施加_${suffix}`
+  // 新建一个启用态、生命值 -1 的即时结算定义（施加那一刻直接扣角色卡当前生命，到期不回滚）
+  const buffId = await b71CreateEnabledBuff(buffName, [{ effectTarget: 'HEALTH_POINT', attrCode: null, effectValue: -1 }])
+
+  // 自建一套干净的战役夹具（照 b26 / b31 / b32 的既有写法），而不是复用 `/api/campaigns/mine`
+  // 里的历史战役：历史战役可能挂着 PENDING_REVIEW 的 AI 决策，`rounds/next` 会被 40942 闸门挡；
+  // 而且即时扣血会污染共享演示卡。自建 = 无 AI 待审 + 专用 NPC 卡 + 已知进行中战斗。
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: `B71剧本_${suffix}`,
+    chapterName: `B71章节_${suffix}`,
+    campaignName: `B71战役_${suffix}`,
+    mapName: `B71地图_${suffix}`,
+    rowCount: 3,
+    colCount: 4
+  })
+  must(!!fresh.campaignId && !!fresh.mapId, `本轮战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+  const campaignId = fresh.campaignId
+
+  // 专用 NPC（五项属性各 2，合计 10；建卡时当前生命初始化为体质上限），放进战役 → ACTIVE 行
+  const npcId = await b31CreateNpc(`B71受术NPC_${suffix}`, {
+    strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
+  })
+  const ccId = await b31PlaceCard(page, campaignId, npcId, 'B71 受术 NPC')
+
+  // 从 /board 读角色名（施加弹窗下拉的 option 文案就是它），顺便记下施加前的生命值
+  const board = await apiProbe(page, `/api/campaigns/${campaignId}/board`, 'GET')
+  const ccRows = (board.body?.data?.characters ?? []).filter((c) => !c.status || c.status === 'ACTIVE')
+  const cc = ccRows.find((c) => c.campaignCharacterId === ccId)
+  must(!!cc, `战役 ${campaignId} 的 /board 应含刚放进去的在用角色 ${ccId}`)
+  const ccName = cc.characterName ?? ccId
+  const hpBefore = cc.healthPoint
+
+  // 回合推进入口：`POST /api/battles/{battleId}/rounds/next`（后端 `advanceCampaignRound` 的一步到位
+  // 入口，`CampaignBuffFlowTest#advanceRoundOk` 同款；战斗只是引入口，递减不依赖参战者）。
+  // 注意这里**不能**用 `/api/battles/{id}/actions`（会被 apiProbe 改写到战役层）。
+  const opened = await apiProbe(page, `/api/campaigns/${campaignId}/battles`, 'POST', { mapId: fresh.mapId })
+  must(opened.body?.code === 0 && opened.body?.data?.battleId,
+    `建一场进行中战斗用于推回合失败：${JSON.stringify(opened.body)}`)
+  const battleId = opened.body.data.battleId
+
+  const buffListPath = `/api/campaigns/${campaignId}/buffs?targetType=CHARACTER`
+  let trowId = ''
+  try {
+    // ① 真 UI 交互：打开战役桌面 → 点开增减益面板 → 选角色 / 选定义 / 填 2 回合 → 施加
+    await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
+    await page.locator('[data-testid="campaign-buff-open"]').click()
+    await page.locator('[data-testid="campaign-buff-dialog"]').waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(page, page.locator('[data-testid="campaign-buff-apply-target"]'), ccName)
+    await pickSelectByText(page, page.locator('[data-testid="campaign-buff-apply-select"]'), buffName)
+    await b71Num(page, 'campaign-buff-apply-duration', 2)
+
+    const waitApply = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/campaigns/${campaignId}/buffs`
+    )
+    await page.locator('[data-testid="campaign-buff-apply-save"]').click()
+    const applyResp = await waitApply
+    const applyBody = await applyResp.json()
+    must(
+      applyResp.status() === 200 && applyBody?.code === 0,
+      `界面施加应成功：${applyResp.status()}/${JSON.stringify(applyBody)}`
+    )
+
+    // ② 接口真值：该角色该定义只有 1 行，remainingRounds === 2
+    const applied = await apiProbe(page, buffListPath, 'GET')
+    const trows0 = (applied.body?.data ?? []).filter((r) => r.targetId === ccId && r.buffId === buffId)
+    must(trows0.length === 1, `施加后该角色该定义应只有 1 行：实际 ${JSON.stringify(trows0)}`)
+    trowId = trows0[0].campaignBuffId
+    must(trows0[0].remainingRounds === 2,
+      `施加时填 2 回合 → remainingRounds 应为 2：实际 ${JSON.stringify(trows0[0])}`)
+
+    // ②' 即时结算真值：HEALTH_POINT -1 应在施加那一刻写进角色卡（/board 读，不靠 UI）
+    if (Number.isFinite(hpBefore)) {
+      const boardAfter = await apiProbe(page, `/api/campaigns/${campaignId}/board`, 'GET')
+      const ccAfter = (boardAfter.body?.data?.characters ?? []).find((c) => c.campaignCharacterId === ccId)
+      must(
+        ccAfter?.healthPoint === hpBefore - 1,
+        `即时结算类（生命值 -1）应在施加时把角色卡当前生命从 ${hpBefore} 扣到 ${hpBefore - 1}：实际 ${JSON.stringify(ccAfter?.healthPoint)}`
+      )
+    }
+
+    // ③ 推进一次战役回合 → 剩余 2−1 = 1
+    const advance1 = await apiProbe(page, `/api/battles/${battleId}/rounds/next`, 'POST')
+    must(advance1.status === 200 && advance1.body?.code === 0,
+      `第一次「下一回合」应成功：${advance1.status}/${JSON.stringify(advance1.body)}`)
+    const after1 = await apiProbe(page, buffListPath, 'GET')
+    const trows1 = (after1.body?.data ?? []).filter((r) => r.targetId === ccId && r.buffId === buffId)
+    must(trows1.length === 1 && trows1[0].remainingRounds === 1,
+      `推进一回合后应剩 1 回合：实际 ${JSON.stringify(trows1)}`)
+
+    // ④ 再推进一次 → 归零即物理删除，该行消失
+    const advance2 = await apiProbe(page, `/api/battles/${battleId}/rounds/next`, 'POST')
+    must(advance2.status === 200 && advance2.body?.code === 0,
+      `第二次「下一回合」应成功：${advance2.status}/${JSON.stringify(advance2.body)}`)
+    const after2 = await apiProbe(page, buffListPath, 'GET')
+    const trows2 = (after2.body?.data ?? []).filter((r) => r.targetId === ccId && r.buffId === buffId)
+    must(trows2.length === 0,
+      `再推进一回合后归零的行应被物理删除（§28 R6）：实际 ${JSON.stringify(trows2)}`)
+
+    await page.screenshot({ path: path.join(OUT, '111-b71-campaign-buff-tick.png') })
+  } finally {
+    // 自清理：移除可能残留的实例行 + 停用定义（战役 / 剧本 / 图 / 卡与其它批次同口径，无删除端点）
+    if (trowId) {
+      await apiProbe(page, `/api/campaigns/${campaignId}/buffs/${trowId}/remove`, 'POST').catch(() => {})
+    }
+    await b71DisableBuff(buffId).catch(() => {})
+  }
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
 await aiStub.close()
 
 await browser.close()

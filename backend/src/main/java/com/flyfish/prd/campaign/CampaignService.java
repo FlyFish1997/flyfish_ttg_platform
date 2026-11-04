@@ -90,6 +90,14 @@ public class CampaignService {
      */
     private final AiPendingGuard aiPendingGuard;
 
+    /**
+     * 批次 71（契约 §70.8）：**地图格增减益的物化器**。
+     *
+     * 依赖方向是单向的：它只依赖仓储（战役 / 章节 / 地图 / 两张增减益表），**不依赖本服务**；
+     * 本服务注入它做物化，没有回边，不会成环。
+     */
+    private final com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager;
+
     public CampaignService(CampaignRepository campaignRepository,
                            CampaignMemberRepository memberRepository,
                            SessionRepository sessionRepository,
@@ -101,7 +109,8 @@ public class CampaignService {
                            ScenarioService scenarioService,
                            ChapterRepository chapterRepository,
                            UserRepository userRepository,
-                           AiPendingGuard aiPendingGuard) {
+                           AiPendingGuard aiPendingGuard,
+                           com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager) {
         this.campaignRepository = campaignRepository;
         this.memberRepository = memberRepository;
         this.sessionRepository = sessionRepository;
@@ -114,6 +123,7 @@ public class CampaignService {
         this.chapterRepository = chapterRepository;
         this.userRepository = userRepository;
         this.aiPendingGuard = aiPendingGuard;
+        this.mapCellBuffManager = mapCellBuffManager;
     }
 
     // ---------- 战役 ----------
@@ -154,6 +164,10 @@ public class CampaignService {
         campaign.setCreatedAt(now);
         campaign.setUpdatedAt(now);
         campaignRepository.save(campaign);
+
+        // 批次 71（契约 §70.8）：建战役即物化**第 1 章**的地图格增减益。
+        // 之后只在章节开放时物化新章（raiseCurrentChapterTo / advanceCurrentChapter 各一次）。
+        materializeChapterBuffs(campaign.getCampaignId(), 1);
 
         return toViews(List.of(campaign)).get(0);
     }
@@ -266,6 +280,9 @@ public class CampaignService {
         if (target > current) {
             campaign.setCurrentChapterNo(target);
             campaign.setUpdatedAt(LocalDateTime.now());
+            // 批次 71（契约 §70.8）：推进章节时对新开放的每一章各物化一次（与结束场次共用同一实现）。
+            // 幂等分支（target == current）刻意不走这里：原地推进不是一次修改，物化也不该重跑。
+            materializeOpenedChapters(campaign.getCampaignId(), current, target);
         }
         return new CampaignDtos.CurrentChapterView(campaign.getCampaignId(), campaign.getCurrentChapterNo());
     }
@@ -851,7 +868,34 @@ public class CampaignService {
         int current = campaign.getCurrentChapterNo() == null ? 1 : campaign.getCurrentChapterNo();
         if (chapterNo > current) {
             campaign.setCurrentChapterNo(chapterNo);
+            // 批次 71（契约 §70.8）：**只物化新开放的章**（current+1 .. chapterNo）——
+            // 已经物化过的章不重做（物化本身也幂等，但这里先从源上避免无谓的整章复制）。
+            // 只升不降沿批次 64 口径：章节进度倒退时不回收已物化的实例行（回收会凭空产生"负回合"）。
+            materializeOpenedChapters(campaign.getCampaignId(), current, chapterNo);
         }
+    }
+
+    /**
+     * 批次 71（契约 §70.8）：把 `fromChapterNo+1 .. toChapterNo` 这几章的地图格增减益各物化一次。
+     *
+     * **两条抬升路径共用这一个私有方法**（契约 §70.8 明写）：
+     * 结束场次写进度章节（{@link #finishSession}）与主持人推进章节（{@link #advanceCurrentChapter}）。
+     * 共用而不是各写一遍，是因为「哪些章算新开放」这件事只能有一处判断。
+     *
+     * 幂等由 {@link com.flyfish.prd.campaignbuff.MapCellBuffManager#materializeChapter} 保证
+     * （唯一键命中即跳过），所以这里不做额外的"物化过没有"记录——多一份记录就是多一个会漂的真源。
+     *
+     * 空转不报错：某章没有地图 / 没有挂靠都不影响建团与推进（物化不是业务动作）。
+     */
+    private void materializeOpenedChapters(String campaignId, int fromChapterNo, int toChapterNo) {
+        for (int chapterNo = fromChapterNo + 1; chapterNo <= toChapterNo; chapterNo++) {
+            materializeChapterBuffs(campaignId, chapterNo);
+        }
+    }
+
+    /** 单章物化的唯一调用形状（建战役第 1 章、抬升章节批量物化都经它）。 */
+    private void materializeChapterBuffs(String campaignId, int chapterNo) {
+        mapCellBuffManager.materializeChapter(campaignId, chapterNo);
     }
 
     private void assertPlayerLimit(Integer playerLimit) {
@@ -897,8 +941,13 @@ public class CampaignService {
      * ⚠️ 批次 10 起**放宽为包内可见**（不加 `public`）：角色卡服务
      * （{@code CampaignCharacterService}）的 5 个端点**也用它**做 R1 判定——
      * §18.3 R1 明写"判定必须复用，不得写第二份实现"，两份实现迟早漂移。
+     *
+     * ⚠️ **批次 71（契约 §70.7）起改回 `public`**：战役增减益模块（`campaignbuff` 包）的列表端点
+     * 也要判"能不能看这个战役"，同样只能复用这一份实现。放宽可见性而不是在那边再写一份
+     * `shop_id / 在团成员` 的判定——那正是上面这条纪律要禁止的事。
      */
-    CampaignEntity requireVisibleCampaign(String campaignId, String viewerId) {
+    @Transactional(readOnly = true)
+    public CampaignEntity requireVisibleCampaign(String campaignId, String viewerId) {
         CampaignEntity campaign = campaignRepository.findById(campaignId)
                 .orElseThrow(() -> new BizException(ErrorCode.CAMPAIGN_NOT_FOUND));
         if (campaign.getShopId().equals(viewerId) || isActiveMember(campaignId, viewerId)) {

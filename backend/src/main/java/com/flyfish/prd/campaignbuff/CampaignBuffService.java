@@ -1,0 +1,481 @@
+package com.flyfish.prd.campaignbuff;
+
+import com.flyfish.prd.battle.CombatStatuses;
+import com.flyfish.prd.buff.BuffDtos;
+import com.flyfish.prd.buff.BuffEffectTargets;
+import com.flyfish.prd.buff.BuffEntity;
+import com.flyfish.prd.buff.BuffService;
+import com.flyfish.prd.campaign.CampaignCharacterEntity;
+import com.flyfish.prd.campaign.CampaignCharacterRepository;
+import com.flyfish.prd.campaign.CampaignCharacterStatuses;
+import com.flyfish.prd.campaign.CampaignEntity;
+import com.flyfish.prd.campaign.CampaignRepository;
+import com.flyfish.prd.campaign.CampaignStatuses;
+import com.flyfish.prd.common.BizException;
+import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.user.UserService;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * 战役增减益实例的施加 / 列表 / 移除（批次 71 / 契约 §70.7；业务规则 §28 R2 / R4）。
+ *
+ * ## 这个服务与「定义」和「管理器」的分工
+ *
+ * | 谁 | 管什么 |
+ * |---|---|
+ * | {@code buff.BuffService} | 定义层（`T_BUFF` / `T_BUFF_EFFECT`）：长什么样、谁能维护、怎么读效果行 |
+ * | {@link MapCellBuffManager} | 地图格模板的物化与回合递减（契约 §70.8 的唯一实现） |
+ * | 本类 | **挂在角色身上的实例行**：施加 / 列表 / 移除，以及施加那一下的**即时结算** |
+ *
+ * 三者都只引用定义，不复制定义：实例行只存 `buff_id` 与剩余回合，效果在**读取时**按定义展开
+ * （契约 §70.7 第 3 条），所以改了定义的效果，未到期的实例立刻跟着变——这正是「只向前生效」。
+ *
+ * ## 两类效果语义（业务规则 §28 R2），混不得
+ *
+ * - **即时结算**（生命值 / 精神值 / 体力点 / 心灵点 / 职业点）：施加那一刻直接改角色卡当前值，
+ *   **封顶且不低于 0**，**到期不回滚**（等于伤害 / 治疗）；
+ * - **属性类**（`ATTR`）：**不落列**，只在有效属性里并入（{@code BattleService} 那一侧，契约 §70.9）。
+ *
+ * ## 依赖方向
+ *
+ * 只依赖 `buff` 包与 `campaign` 包的**仓储**，**不依赖 `CampaignService`**：那个服务要调用
+ * {@link MapCellBuffManager} 做物化，本类若反过来注入它会成环。归属判定按
+ * `CampaignService#requireOwned` 的**同一判法**在这里就地写一次（`shop_id` 相等），
+ * 理由与 `CampaignService#isActiveMember` 的包内可见同构：判法是两句比较，没有可漂移的细节。
+ * 可见性（列表端点的"能看什么"）不在本类重复实现——由 `CampaignService#requireVisibleCampaign`
+ * 在控制器侧先判，本类只接 `campaignId`。
+ */
+@Service
+public class CampaignBuffService {
+
+    /** 持续回合取值范围（契约 §70.7 第 5 条，与 `T_BUFF.duration_rounds` 同一区间）。 */
+    private static final int MIN_DURATION_ROUNDS = 1;
+    private static final int MAX_DURATION_ROUNDS = 99;
+
+    /** `T_CAMPAIGN_CHARACTER` 的「在用」（施加目标必须是它，契约 §70.7 判序第 3 条）。 */
+    private static final String CAMPAIGN_CHARACTER_ACTIVE = CampaignCharacterStatuses.ACTIVE;
+
+    private final CampaignBuffRepository campaignBuffRepository;
+    private final CampaignRepository campaignRepository;
+    private final CampaignCharacterRepository campaignCharacterRepository;
+    private final BuffService buffService;
+    /** 即时结算要往 `T_CHARACTER` 的五个数值列写——那些列**刻意不在实体上**（无写入口），
+     *  与 `CharacterStaminaStore` / `BattleService` 同一个取法：按列读写，不建第二个实体。 */
+    private final JdbcTemplate jdbc;
+
+    public CampaignBuffService(CampaignBuffRepository campaignBuffRepository,
+                               CampaignRepository campaignRepository,
+                               CampaignCharacterRepository campaignCharacterRepository,
+                               BuffService buffService,
+                               JdbcTemplate jdbc) {
+        this.campaignBuffRepository = campaignBuffRepository;
+        this.campaignRepository = campaignRepository;
+        this.campaignCharacterRepository = campaignCharacterRepository;
+        this.buffService = buffService;
+        this.jdbc = jdbc;
+    }
+
+    // ---------- 读 ----------
+
+    /**
+     * 本战役全部实例行（契约 §70.7 第 1 行）。`targetType` 非空时只出该类（`MAP_CELL` / `CHARACTER`）。
+     *
+     * 排序口径契约没写死，这里按「目标类型 → 目标 id → 增减益 id」升序：
+     * 结果**确定可重放**（与全库其它列表一致），前端按 `targetLabel` 分组时也不会因为
+     * 数据库返回顺序不同而跳来跳去。
+     *
+     * 三列都显式写了 `Comparator.<String>naturalOrder()` 的类型参数：`nullsLast` 与 `comparing`
+     * 叠在一起时 javac 推不出 `naturalOrder()` 的元素类型（`Object` 与 `String` 都能满足），
+     * 不写类型参数会编译失败。`nullsLast` 本身是必要的——这三列在表里都可空（无外键）。
+     */
+    @Transactional(readOnly = true)
+    public List<CampaignBuffDtos.CampaignBuffView> list(String campaignId, String targetType) {
+        List<CampaignBuffEntity> rows = (targetType == null || targetType.isBlank())
+                ? campaignBuffRepository.findByCampaignId(campaignId)
+                : campaignBuffRepository.findByCampaignIdAndTargetType(campaignId, targetType);
+        List<CampaignBuffEntity> sorted = new ArrayList<>(rows);
+        sorted.sort(Comparator
+                .comparing(CampaignBuffEntity::getTargetType,
+                        Comparator.<String>nullsLast(Comparator.<String>naturalOrder()))
+                .thenComparing(CampaignBuffEntity::getTargetId,
+                        Comparator.<String>nullsLast(Comparator.<String>naturalOrder()))
+                .thenComparing(CampaignBuffEntity::getBuffId,
+                        Comparator.<String>nullsLast(Comparator.<String>naturalOrder())));
+        return viewsOf(sorted);
+    }
+
+    // ---------- 施加 ----------
+
+    /**
+     * 施加增减益到角色（契约 §70.7）。判序**就是优先级**，改顺序会让测试与前端提示一起偏：
+     *
+     * 1. 战役不存在 / 已结束（状态不在 `PREPARING` / `ONGOING`）→ `40411`；
+     * 2. 不是该战役店家（含非归属管理员）→ `40411`（沿 `CampaignService#requireOwned` 判法）；
+     * 3. `campaignCharacterId` 不属于该战役 / 不是 `ACTIVE` → `40414`；
+     * 4. 增减益不存在 → `40432`；停用 → `40000`；
+     * 5. `durationRounds` 1..99（缺省取定义值）→ 否则 `40000`。
+     *
+     * 判完之后是两件事，顺序也有讲究：
+     *
+     * - **即时结算**（改角色卡五列 + 生命 ≤ 0 置不可战斗）；
+     * - **实例行 upsert**（已存在则只刷新 `remaining_rounds`，不新增行）。
+     *
+     * 即使实例行已存在，即时结算**也每次都算**（契约 §70.7 行为第 4 条 / §70.14 第 1 条：
+     * 这是本批取的口径，不是遗漏——要改成「只刷新不结算」只需删掉下面的一次调用）。
+     */
+    @Transactional
+    public CampaignBuffDtos.CampaignBuffView apply(String campaignId, String shopId,
+                                                   CampaignBuffDtos.ApplyBuffRequest request) {
+        if (request == null) {
+            // 整个 body 缺失：框架层一般已由 HttpMessageNotReadableException → 40000 兜住，
+            // 走到这里只可能是内部调用显式传 null。仍按参数错拒绝，别让它变成 500。
+            throw new BizException(ErrorCode.PARAM_INVALID, "请求体必填");
+        }
+        CampaignEntity campaign = requireOngoingCampaign(campaignId, shopId);          // 40411 ×2
+        CampaignCharacterEntity target = requireActiveCampaignCharacter(
+                campaign.getCampaignId(), request.campaignCharacterId());              // 40414
+
+        String buffId = request.buffId();
+        BuffEntity buff = buffService.requireEnabled(buffId);                          // 40432 / 40000
+        int remainingRounds = resolveDurationRounds(request.durationRounds(), buff);   // 40000
+        String characterId = target.getCharacterId();
+
+        // ---- 1. 即时结算（每次都算；到期不回滚，业务规则 §28 R2）----
+        settleInstantEffects(characterId, target.getCampaignCharacterId(), buffId);
+
+        // ---- 2. 实例行 upsert（同一角色同一增减益恒一份，业务规则 §28 R4）----
+        LocalDateTime now = LocalDateTime.now();
+        Optional<CampaignBuffEntity> existing = campaignBuffRepository
+                .findByCampaignIdAndTargetTypeAndTargetIdAndBuffId(
+                        campaignId, CampaignBuffTypes.CHARACTER, target.getCampaignCharacterId(), buffId);
+        CampaignBuffEntity row;
+        if (existing.isPresent()) {
+            row = existing.get();
+            row.setRemainingRounds(remainingRounds);     // 刷新，不新增行
+            row.setUpdatedAt(now);
+        } else {
+            row = CampaignBuffEntity.create(UserService.newId(), campaignId,
+                    CampaignBuffTypes.CHARACTER, target.getCampaignCharacterId(), buffId,
+                    remainingRounds, now);
+        }
+        campaignBuffRepository.saveAndFlush(row);
+        return viewsOf(List.of(row)).get(0);
+    }
+
+    // ---------- 移除 ----------
+
+    /**
+     * 移除一条实例行（**物理删除**，与到期删除同一口径，契约 §70.7 末段）。
+     *
+     * **「不存在」与「不属于本战役」刻意分开**（Lead 2026-11-04 裁定，`40433` 的定义是
+     * 「不存在（**或**不属于这个战役）」）：
+     *
+     * - `campaignBuffId` 查不到 → **幂等成功**：前端「取消」按钮重复点不该报错，
+     *   而「这条已经没了」与「刚删掉了」对调用方是同一个结果；
+     * - 查到了但 `campaign_id` 不是本战役 → **`40433`**：这是一个**可判的事实**，
+     *   跨战役删除必须被拒绝，否则凭一个 id 就能删别人战役的增减益。
+     *
+     * 别把这两条合并成「一律 40433」——那会让重复点按钮报错；
+     * 也别合并成「一律幂等」——那等于把越权删除放行。
+     */
+    @Transactional
+    public void remove(String campaignId, String shopId, String campaignBuffId) {
+        requireOwnedCampaign(campaignId, shopId);                                       // 40411
+        Optional<CampaignBuffEntity> row = campaignBuffRepository.findById(campaignBuffId);
+        if (row.isEmpty()) {
+            return;                                                                     // 幂等：本来就不存在
+        }
+        if (!campaignId.equals(row.get().getCampaignId())) {
+            throw new BizException(ErrorCode.CAMPAIGN_BUFF_NOT_FOUND);                  // 40433：不属于本战役
+        }
+        campaignBuffRepository.delete(row.get());
+    }
+
+    // ---------- 即时结算 ----------
+
+    /**
+     * **即时结算类效果写进角色卡**（契约 §70.7 行为第 1–2 条）。
+     *
+     * - 生命 / 精神 / 体力：**封顶到对应上限列**、不低于 0。上限列是 `max_health_point` /
+     *   `max_spirit_point` / `max_stamina_point`（`T_CHARACTER` 上真有这三列）；
+     * - 心灵点 / 职业点：**没有上限列**，只保证不低于 0；
+     * - **同一次施加的多条同类效果累加后一次落库**（业务规则 §28 R2 末条）：
+     *   所以先按目标把效果求和，再逐目标写一次，不是逐条效果各写一次——
+     *   逐条写会让「+5 生命，-8 生命」在中间态把角色打成 0 血而不是 -3 血；
+     * - **生命值被降到 0 及以下** → 同事务把**该战役该角色**置 `UNFIGHTABLE`
+     *   （沿「生命 ≤ 0 即不可战斗」口径，只动 `T_CAMPAIGN_CHARACTER`，不动 `T_CHARACTER.status`）。
+     *
+     * **属性类效果不在这里**：它们不落列，由 `BattleService` 并入有效属性（契约 §70.9）。
+     */
+    private void settleInstantEffects(String characterId, String campaignCharacterId, String buffId) {
+        // 当前值 + 三个上限列一次读回（上限可能为空：历史行 / 没跑过属性分配）
+        CharacterPoints points = requirePoints(characterId);
+
+        // 按目标累加（一次施加可以同时改多项，也可以同一目标出现多行——定义层已禁止，
+        // 但这里用 merge 而非覆盖，免得将来定义层放宽时这里静默丢掉一条）
+        Map<String, Integer> deltas = new HashMap<>();
+        for (BuffDtos.BuffEffectView effect : buffService.effectsOf(buffId)) {
+            if (effect == null || effect.effectTarget() == null || effect.effectValue() == null) {
+                continue;   // 脏数据行：不结算，也不抛错
+            }
+            if (BuffEffectTargets.ATTR.equals(effect.effectTarget())) {
+                continue;   // 属性类不落列（契约 §70.7 行为第 3 条）
+            }
+            deltas.merge(effect.effectTarget(), effect.effectValue(), Integer::sum);
+        }
+        if (deltas.isEmpty()) {
+            return;         // 纯属性类增减益：角色卡一列都不动
+        }
+
+        int health = points.healthPoint() + deltas.getOrDefault(BuffEffectTargets.HEALTH_POINT, 0);
+        int spirit = points.spiritPoint() + deltas.getOrDefault(BuffEffectTargets.SPIRIT_POINT, 0);
+        int stamina = points.staminaPoint() + deltas.getOrDefault(BuffEffectTargets.STAMINA_POINT, 0);
+        int mind = points.mindPoint() + deltas.getOrDefault(BuffEffectTargets.MIND_POINT, 0);
+        int profession = points.professionPoint() + deltas.getOrDefault(BuffEffectTargets.PROFESSION_POINT, 0);
+
+        // 封顶（有上限列的三个）与不低于 0（五个全是）
+        health = clamp(health, points.maxHealthPoint());
+        spirit = clamp(spirit, points.maxSpiritPoint());
+        stamina = clamp(stamina, points.maxStaminaPoint());
+        mind = Math.max(0, mind);
+        profession = Math.max(0, profession);
+
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("update public.t_character set health_point = ?, spirit_point = ?,"
+                        + " stamina_point = ?, mind_point = ?, profession_point = ?, updated_at = ?"
+                        + " where character_id = ?",
+                health, spirit, stamina, mind, profession, now, characterId);
+
+        if (health <= 0) {
+            // 「不可战斗」按**战役**记：只动 T_CAMPAIGN_CHARACTER.combat_status（决策 34）
+            jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
+                            + " where campaign_character_id = ?",
+                    CombatStatuses.UNFIGHTABLE, now, campaignCharacterId);
+        }
+    }
+
+    /**
+     * 读五个当前值 + 三个上限列。
+     *
+     * **`NULL` 按 0 读**：本仓的角色卡数值列在没做过属性分配时全是 `NULL`
+     * （`CharacterService#applyNumbers` 第 6 条），把它读成 0 与「血量真的是 0」分不开——
+     * 但这里要的是**可结算的数值**，`NULL` 参与加减会把整条链路变成空指针。
+     * 这与 `CharacterStaminaStore` 的「NULL = 未初始化 → 视为满值」是**两条不同口径**：
+     * 那边算的是「还能走几步」，这边算的是「被增减益改成了多少」，本批不为它引入第三套读法。
+     *
+     * 角色卡缺失 → `40400`：施加方刚刚在同一事务里取过战役角色卡，走到这里还缺属于数据被改坏。
+     */
+    private CharacterPoints requirePoints(String characterId) {
+        List<CharacterPoints> rows = jdbc.query(
+                "select coalesce(health_point, 0) as health_point,"
+                        + " coalesce(spirit_point, 0) as spirit_point,"
+                        + " coalesce(stamina_point, 0) as stamina_point,"
+                        + " coalesce(mind_point, 0) as mind_point,"
+                        + " coalesce(profession_point, 0) as profession_point,"
+                        + " max_health_point, max_spirit_point, max_stamina_point"
+                        + " from public.t_character where character_id = ?",
+                (rs, rowNum) -> new CharacterPoints(
+                        rs.getInt("health_point"), rs.getInt("spirit_point"), rs.getInt("stamina_point"),
+                        rs.getInt("mind_point"), rs.getInt("profession_point"),
+                        rs.getObject("max_health_point", Integer.class),
+                        rs.getObject("max_spirit_point", Integer.class),
+                        rs.getObject("max_stamina_point", Integer.class)),
+                characterId);
+        if (rows.isEmpty()) {
+            throw new BizException(ErrorCode.NOT_FOUND, "角色卡不存在：" + characterId);
+        }
+        return rows.get(0);
+    }
+
+    /**
+     * 封顶到上限列：`cap` 为空（历史上限没算过）**不封顶**——把「上限未知」当成 0 会让
+     * 一次治疗把当前值夹成 0，那是把缺少的数据变成一个破坏性后果。
+     */
+    private static int clamp(int value, Integer cap) {
+        if (value < 0) {
+            return 0;
+        }
+        return cap == null ? value : Math.min(value, Math.max(0, cap));
+    }
+
+    // ---------- 装配 ----------
+
+    /**
+     * 实例行 → 视图（契约 §70.7 的 12 项）。
+     *
+     * 三处派生都在这里一次算完，前端不再逐行请求：
+     * - `targetLabel`：`MAP_CELL` → `"第 {row+1} 行第 {col+1} 列"`（**从 0 起存储、从 1 起显示**）；
+     *   `CHARACTER` → 角色名，取不到回落 `campaignCharacterId`；
+     * - `buffName` / `buffCategory`：从定义读（`findOrNull`，停用的也要显示得出来）；
+     * - `effects`：按定义**读取时展开**（实例行不存效果数值）。
+     *
+     * 定义 / 地图格 / 角色卡缺失（脏数据）时对应字段为 `null` 或空列表，**不抛错**：
+     * 一条历史脏行不该让整张列表 500。
+     *
+     * ⚠️ **每次读都重新查派生数据**（不做跨请求缓存）：`buffService.findOrNull` / `effectsOf` 的
+     * 结果会随定义被改而变，而「改了定义的效果，未到期的实例立刻跟着变」正是契约 §70.7
+     * 行为第 3 条要的。同一请求内的多条实例才共享这次查询（下面两张 map）。
+     */
+    private List<CampaignBuffDtos.CampaignBuffView> viewsOf(List<CampaignBuffEntity> rows) {
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        // 三类派生数据一次批量取齐（绝不逐行查：一屏几十条就是几十次往返）
+        Map<String, BuffEntity> buffs = new HashMap<>();
+        Map<String, List<BuffDtos.BuffEffectView>> effects = new HashMap<>();
+        for (CampaignBuffEntity row : rows) {
+            if (row.getBuffId() != null && !buffs.containsKey(row.getBuffId())) {
+                buffs.put(row.getBuffId(), buffService.findOrNull(row.getBuffId()));
+                // 效果行按定义展开（契约 §70.7 第 3 条）：同一增减益的多条实例共用一份展开结果
+                effects.put(row.getBuffId(), buffService.effectsOf(row.getBuffId()));
+            }
+        }
+        Map<String, String> cellLabels = new HashMap<>();
+        Map<String, String> characterNames = new HashMap<>();
+        for (CampaignBuffEntity row : rows) {
+            if (CampaignBuffTypes.MAP_CELL.equals(row.getTargetType()) && row.getTargetId() != null
+                    && !cellLabels.containsKey(row.getTargetId())) {
+                cellLabels.put(row.getTargetId(), cellLabelOf(row.getTargetId()));
+            }
+            if (CampaignBuffTypes.CHARACTER.equals(row.getTargetType()) && row.getTargetId() != null
+                    && !characterNames.containsKey(row.getTargetId())) {
+                characterNames.put(row.getTargetId(), characterNameOf(row.getTargetId()));
+            }
+        }
+
+        List<CampaignBuffDtos.CampaignBuffView> views = new ArrayList<>(rows.size());
+        for (CampaignBuffEntity row : rows) {
+            BuffEntity buff = row.getBuffId() == null ? null : buffs.get(row.getBuffId());
+            String targetLabel;
+            if (CampaignBuffTypes.MAP_CELL.equals(row.getTargetType())) {
+                targetLabel = cellLabels.get(row.getTargetId());
+            } else {
+                String name = characterNames.get(row.getTargetId());
+                // 契约 §70.7：「取不到时回落 campaignCharacterId」——但两者都为空时给空串而不是 null，
+                // 前端按 label 分组，null 会变成一个叫 "null" 的分组
+                targetLabel = name == null ? (row.getTargetId() == null ? "" : row.getTargetId()) : name;
+            }
+            views.add(new CampaignBuffDtos.CampaignBuffView(
+                    row.getCampaignBuffId(), row.getCampaignId(), row.getTargetType(), row.getTargetId(),
+                    targetLabel, row.getBuffId(),
+                    buff == null ? null : buff.getBuffName(),
+                    buff == null ? null : buff.getBuffCategory(),
+                    row.getRemainingRounds(),
+                    row.getBuffId() == null ? List.of()
+                            : effects.getOrDefault(row.getBuffId(), List.of()),
+                    row.getCreatedAt(), row.getUpdatedAt()));
+        }
+        return views;
+    }
+
+    /** 地图格坐标 → `"第 X 行第 Y 列"`（存储从 0 起、显示从 1 起，契约 §70.7）。 */
+    private String cellLabelOf(String mapCellId) {
+        List<int[]> coords = jdbc.query(
+                "select row_no, col_no from public.t_map_cell where map_cell_id = ?",
+                (rs, rowNum) -> new int[]{rs.getInt("row_no"), rs.getInt("col_no")},
+                mapCellId);
+        if (coords.isEmpty()) {
+            return "";
+        }
+        return "第 " + (coords.get(0)[0] + 1) + " 行第 " + (coords.get(0)[1] + 1) + " 列";
+    }
+
+    /** 战役角色卡 → 角色名（`T_CHARACTER.character_name`）；取不到返回 `null`（由调用方回落）。 */
+    private String characterNameOf(String campaignCharacterId) {
+        List<String> names = jdbc.query(
+                "select c.character_name from public.t_campaign_character cc"
+                        + " join public.t_character c on c.character_id = cc.character_id"
+                        + " where cc.campaign_character_id = ?",
+                (rs, rowNum) -> rs.getString("character_name"),
+                campaignCharacterId);
+        return names.isEmpty() ? null : names.get(0);
+    }
+
+    // ---------- 判定 ----------
+
+    /**
+     * 施加的前两关（契约 §70.7 判序 1–2）：战役存在且未结束 → 调用者是该战役店家。
+     *
+     * 「已结束」= 状态不在 `PREPARING` / `ONGOING` 内，与 `CampaignService#requireOwned` 的
+     * `shop_id` 比较**同一判法**（不是这个战役的店家 → 与「战役不存在」同为 `40411`：
+     * 战役对非归属方不可见）。
+     */
+    private CampaignEntity requireOngoingCampaign(String campaignId, String shopId) {
+        CampaignEntity campaign = requireOwnedCampaign(campaignId, shopId);             // 40411
+        if (!CampaignStatuses.OPEN.contains(campaign.getStatus())) {
+            throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND,
+                    "战役已结束（状态 " + campaign.getStatus() + "），不能施加增减益");
+        }
+        return campaign;
+    }
+
+    /** 战役存在且是本店家的（否则 `40411`，与 `CampaignService#requireOwned` 同一判法）。 */
+    private CampaignEntity requireOwnedCampaign(String campaignId, String shopId) {
+        CampaignEntity campaign = campaignRepository.findById(campaignId)
+                .orElseThrow(() -> new BizException(ErrorCode.CAMPAIGN_NOT_FOUND));
+        if (!campaign.getShopId().equals(shopId)) {
+            throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);
+        }
+        return campaign;
+    }
+
+    /**
+     * 施加目标：必须是**本战役且在用**的战役角色卡，否则 `40414`（契约 §70.7 判序第 3 条）。
+     *
+     * 用 `findInCampaign` 一次判完「存不存在 + 属不属于本战役」：不属于就当不存在，
+     * 不另给一个「存在但不是你的」的码——那等于承认别的战役里有哪些卡。
+     */
+    private CampaignCharacterEntity requireActiveCampaignCharacter(String campaignId, String campaignCharacterId) {
+        if (campaignCharacterId == null || campaignCharacterId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "campaignCharacterId 必填");
+        }
+        CampaignCharacterEntity target = campaignCharacterRepository
+                .findInCampaign(campaignId, campaignCharacterId)
+                .orElseThrow(() -> new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND));
+        if (!CAMPAIGN_CHARACTER_ACTIVE.equals(target.getStatus())) {
+            throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND,
+                    "战役角色卡已停用，不能施加增减益：" + campaignCharacterId);
+        }
+        return target;
+    }
+
+    /**
+     * 持续回合：缺省取 `T_BUFF.duration_rounds`（定义值，历史行为空时按 1 读），
+     * 给值必须 1..99 —— 否则 `40000`（契约 §70.7 判序第 5 条）。
+     *
+     * 定义值也过一遍 1..99：定义层已校验，但历史行可能没有这一列（`NULL`），
+     * 拿 `NULL` 当持续回合会让实例行一插入就"到期"。
+     */
+    private int resolveDurationRounds(Integer requested, BuffEntity buff) {
+        if (requested == null) {
+            Integer defined = buff.getDurationRounds();
+            return defined == null ? MIN_DURATION_ROUNDS : defined;
+        }
+        if (requested < MIN_DURATION_ROUNDS || requested > MAX_DURATION_ROUNDS) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "durationRounds 必须在 " + MIN_DURATION_ROUNDS + " ~ " + MAX_DURATION_ROUNDS + " 之间");
+        }
+        return requested;
+    }
+
+    /**
+     * 角色卡上参与即时结算的五个当前值 + 三个上限列。
+     *
+     * 上限列**可空**（`Integer`）：「上限未知」与「上限是 0」是两回事，
+     * 折成 int 之后 {@link #clamp} 就再也分不开了。
+     */
+    private record CharacterPoints(int healthPoint, int spiritPoint, int staminaPoint,
+                                   int mindPoint, int professionPoint,
+                                   Integer maxHealthPoint, Integer maxSpiritPoint, Integer maxStaminaPoint) {
+    }
+}

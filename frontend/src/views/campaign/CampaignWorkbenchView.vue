@@ -32,6 +32,7 @@ import CampaignBattleHostPanel from '../../components/campaign/CampaignBattleHos
 import CampaignBagPanel from '../../components/campaign/CampaignBagPanel.vue'
 import CampaignStatePanel from '../../components/campaign/CampaignStatePanel.vue'
 import CampaignEquipPanel from '../../components/campaign/CampaignEquipPanel.vue'
+import CampaignBuffPanel from '../../components/campaign/CampaignBuffPanel.vue'
 // 3D 渲染层（three.js 在组件内动态 import，不进主包）；2D 版本保留作回退。
 const CampaignBoard3D = defineAsyncComponent(() => import('../../components/campaign/CampaignBoard3D.vue'))
 import type {
@@ -237,6 +238,15 @@ const sayText = ref('')
 /** 站位弹窗（无战斗时的「站位」入口，复用批次 26 的 `PositionDialog`）。 */
 const positionVisible = ref(false)
 const positionTarget = ref<CampaignBoardCharacterView | null>(null)
+
+/**
+ * **增减益弹窗**（批次 71 / 契约 §70.7 / §70.10）。
+ *
+ * 数据全部由 `CampaignBuffPanel` 自己读 `GET /api/campaigns/{id}/buffs`——`/board` 聚合里
+ * **没有**增减益（§70.7 是独立端点），所以这里不抄进桌面聚合，避免同一份数据两个真源。
+ * 施加 / 移除只对店家模式开放（面板按 `can-apply` 自己收窄 UI）。
+ */
+const buffPanelVisible = ref(false)
 
 /**
  * **换章落位**弹窗（批次 64 / 契约 §64.4，主持人专用）。
@@ -2737,6 +2747,12 @@ const actionLogEmptyText = computed(() => {
               </el-select>
             </div>
             <el-button :loading="loading" data-testid="board-refresh" @click="loadBoard">刷新</el-button>
+            <!--
+              批次 71（契约 §70.7 / §70.10）：战役增减益入口。
+              **两种模式都给**：玩家也能看到自己角色身上有什么（读端点对战役可见者开放），
+              只是弹窗里的「施加 / 移除」只在店家模式渲染（写端点是 `SHOP_OR_ADMIN`）。
+            -->
+            <el-button data-testid="campaign-buff-open" @click="buffPanelVisible = true">增减益</el-button>
             <template v-if="shopMode">
               <el-button data-testid="enter-campaign-manage" @click="router.push(`/campaigns/${campaignId}/manage`)">
                 管理（成员 / 场次）
@@ -3408,6 +3424,19 @@ const actionLogEmptyText = computed(() => {
       v-model="positionVisible"
       :character-id="positionTarget?.characterId ?? ''"
       :character-name="positionTarget?.characterName ?? ''"
+    />
+
+    <!--
+      批次 71（契约 §70.7 / §70.10）：战役增减益弹窗。
+      `characters` 直接用 `/board` 的角色聚合（施加弹窗的角色下拉要在用的卡，§70.7 判序第 3 条），
+      实例行由面板自己读端点——**不经过** `/board`（那里没有增减益字段）。
+    -->
+    <CampaignBuffPanel
+      v-model="buffPanelVisible"
+      :campaign-id="campaignId"
+      :characters="characters"
+      :can-apply="shopMode"
+      @changed="loadBoard"
     />
 
     <!--

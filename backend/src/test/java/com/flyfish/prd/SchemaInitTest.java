@@ -569,7 +569,10 @@ class SchemaInitTest {
                         + " 'AI_DECISION_STATUS', 'AI_ACTION_TYPE', 'AI_REVIEW_SCOPE', 'AI_NARRATIVE_STATUS',"
                         + " 'HAND_HOLD_MODE', 'CAMPAIGN_ACTION_TYPE', 'ABILITY_GRANT_STATUS',"
                         // 批次 70（D92，契约 §69.2）：禁用清单的三类定义
-                        + " 'FORBIDDEN_TYPE')",
+                        // 批次 71（D74，契约 §70.2）：增减益的三组字典类型——**加进白名单这一步不能漏**，
+                        // 漏了的表现是「期望改了、实际数还是旧值」，因为下面这条 SQL 是 dict_type in (白名单)
+                        // 而不是 select count(*) from t_dict_item（后者会把测试自己插的脏行也数进去）。
+                        + " 'FORBIDDEN_TYPE', 'BUFF_CATEGORY', 'BUFF_EFFECT_TARGET', 'CAMPAIGN_BUFF_TARGET')",
                 Integer.class);
         // 批次 18：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // 批次 23：新字典 OPERATION_ACTION +1 → 104
@@ -596,7 +599,9 @@ class SchemaInitTest {
     //          新字典 ABILITY_GRANT_STATUS 2（PENDING / GRANTED）→ 179 + 4 = 183（类型数 54 → 55）
     // 批次 70（D92，契约 §69.2）：新字典 FORBIDDEN_TYPE 3 个码值（SKILL 技能 / TALENT 天赋 / ITEM 物品）
     //          → 183 + 3 = 186（类型数 55 → 56）
-    assertThat(n).isEqualTo(186);
+    // 批次 71（D74，契约 §70.2）：新字典 BUFF_CATEGORY 2（BUFF / DEBUFF）+ BUFF_EFFECT_TARGET 6
+    //          + CAMPAIGN_BUFF_TARGET 2 → 186 + 10 = 196（类型数 56 → 59）
+    assertThat(n).isEqualTo(196);
     }
 
     /**
@@ -1641,6 +1646,51 @@ class SchemaInitTest {
                         "剧本ID（T_SCENARIO）",
                         "禁用类型：技能 / 天赋 / 物品（取字典 FORBIDDEN_TYPE；物品含装备、消耗品、材料、货币等全部物品类型）",
                         "被禁用的定义ID（按 forbidden_type 指向 T_SKILL.skill_id / T_TALENT.talent_id / T_ITEM.item_id）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                // 批次 71（D74，契约 §70.2）：增减益四张表（13 + 10 + 10 + 11 列）
+                new ExpectedTable("T_BUFF",
+                        "增减益定义（增益 / 减益两类；效果行见 T_BUFF_EFFECT；可施加到角色，也可挂靠在地图格上；D93）",
+                        List.of(
+                        "增减益ID",
+                        "创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史增减益，只有管理员能维护；店家只能维护自己创建的增减益）",
+                        "增减益名称",
+                        "增减益描述",
+                        "类别：增益 / 减益（取字典 BUFF_CATEGORY；纯展示分类，不参与效果计算）",
+                        "默认持续回合（1~99；施加到角色或挂靠到地图格时可覆盖，缺省取本值）",
+                        "效果说明（规则相关，先用文本描述）",
+                        "状态：启用 / 停用（取字典 ENABLE_STATUS；停用后不能新施加、不能新挂靠，已存在的行照原回合数走完）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_BUFF_EFFECT",
+                        "增减益效果行（一行一种效果；一个增减益可同时改多项；属性能量类即时结算，属性类并入有效属性）",
+                        List.of(
+                        "效果行ID",
+                        "所属增减益（存增减益的 buff_id）",
+                        "作用目标：生命值 / 精神值 / 体力点 / 心灵点 / 职业点 / 五项属性（取字典 BUFF_EFFECT_TARGET）",
+                        "属性码（取字典 CHAR_ATTR；只有 effect_target = ATTR 时有值，其余目标必须为空）",
+                        "效果数值（可为负；不得为 0；|值| ≤ 999；负值即为减益方向，与 buff_category 无关）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_MAP_CELL_BUFF",
+                        "地图格增减益挂靠（地图编辑期维护的模板行：一格可挂多条，同一条在同一格只能挂一份；战役建立时按章节物化成战役副本）",
+                        List.of(
+                        "地图格增减益行ID",
+                        "地图格子（存地图格子的 map_cell_id）",
+                        "所属地图（存地图的 map_id；冗余列，供按图列出与按章节物化使用）",
+                        "增减益定义（存增减益定义的 buff_id）",
+                        "挂在格上的持续回合（1~99，覆盖增减益定义的默认值）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_CAMPAIGN_BUFF",
+                        "战役增减益实例（按战役隔离：地图格挂靠物化出来的副本与施加到角色身上的增减益都落这里；战役回合推进时剩余回合 −1，为 0 即删除行）",
+                        List.of(
+                        "战役增减益行ID",
+                        "所属战役（存战役的 campaign_id；增减益实例按战役隔离）",
+                        "挂靠目标类型：地图格 / 角色（取字典 CAMPAIGN_BUFF_TARGET）",
+                        "目标ID（按 target_type 指向 T_MAP_CELL.map_cell_id 或 T_CAMPAIGN_CHARACTER.campaign_character_id）",
+                        "增减益定义（存增减益定义的 buff_id）",
+                        "剩余回合（每个战役回合 −1；为 0 即删除本行；挂到角色时重复施加 = 刷新本列而不是新增行）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
 
@@ -2896,16 +2946,21 @@ class SchemaInitTest {
      * （scenario_forbidden_id / scenario_id / forbidden_type / target_id / created_at / updated_at /
      * reserve_1..3）→ 748 + 9 = **757**；表 **58 → 59**；
      * 字典 183 → **186**（新类型 `FORBIDDEN_TYPE` 3 条码值 → 类型数 55 → 56）；接口 236 → **239**。
+     *
+     * 批次 71（D74，契约 §70.2）：四张新表 `T_BUFF` **13 列** + `T_BUFF_EFFECT` **10 列** +
+     * `T_MAP_CELL_BUFF` **10 列** + `T_CAMPAIGN_BUFF` **11 列** → 757 + 44 = **801**；
+     * 表 **59 → 63**；字典 186 → **196**（`BUFF_CATEGORY` 2 + `BUFF_EFFECT_TARGET` 6 +
+     * `CAMPAIGN_BUFF_TARGET` 2 → 类型数 56 → 59）；接口 239 → **251**。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(59);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(63);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(757);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(801);
     }
 
     /**

@@ -21,10 +21,12 @@ import type {
   BookshelfView,
   BuildingDetailView,
   BuildingShareView,
+  BuffView,
   BuildingView,
   BuyAbilityResponse,
   CampaignActionView,
   CampaignBoardView,
+  CampaignBuffView,
   CampaignCharacterView,
   CampaignHistoryView,
   CampaignInitiativeView,
@@ -57,6 +59,7 @@ import type {
   JoinedCampaignView,
   MapBuildingDetailView,
   MapBuildingView,
+  MapCellBuffView,
   MapCellView,
   MapView,
   MyAttendanceView,
@@ -76,6 +79,8 @@ import type {
   RaceAttrView,
   RaceUpsertRequest,
   RaceView,
+  SaveBuffRequest,
+  SaveCampaignBuffRequest,
   SaveForbiddenRequest,
   SaveSkillRequest,
   SaveTalentRequest,
@@ -1978,4 +1983,119 @@ export const professionCurveApi = {
    */
   disable: (professionId: string, levelExpId: string) =>
     http.post<ProfessionCurveView>(`/api/professions/${professionId}/level-exp/${levelExpId}/disable`)
+}
+
+// ---------- 增减益（契约 §70，批次 71 · D74）----------
+//
+// 三组端点**按层分开**，不要混着调（业务规则契约 §28 R1）：
+// - {@link buffApi} = **定义层**（`T_BUFF` + `T_BUFF_EFFECT`），店家 / 管理员维护；
+// - {@link mapCellBuffApi} = **模板层**（`T_MAP_CELL_BUFF`），只在地图编辑里用；
+// - {@link campaignBuffApi} = **实例层**（`T_CAMPAIGN_BUFF`），战役桌面用。
+//
+// 权限与可见范围照技能 / 天赋定义（§70.3 照 §68.3 / §68.4）：
+// 读 = 登录即可但**按组过滤**（范围外与不存在都是 `40432`）；写 = `SHOP_OR_ADMIN` 且
+// 店家只能改自己创建的（`creatorId` 为空的历史定义只有管理员能动，否则 `40302`）。
+
+/**
+ * 增减益**定义**（契约 **§70.3**，6 个端点）。
+ *
+ * 口径（照抄 §70.3 / §70.4，别在页面里另解释）：
+ * - 列表默认只出**启用**项；{@link listDisabled} 给维护页看停用项（`?status=DISABLED`）；
+ * - 新建恒 `status = ENABLED`，`creator_id` 由服务端按令牌填（**请求体里没有这一项**）；
+ * - `PUT` **整体替换**（`effects` 先删后插）；**不收 `status`**（启停走 {@link enable} / {@link disable}，幂等）；
+ *   **没有删除**；
+ * - `durationRounds` 可选、缺省 1，给值必须 1..99（`40000`）；
+ * - `effects` 至少 1 条；`effectValue` 非 0 且 |v| ≤ 999；`effectTarget = ATTR` 时必须给 `attrCode`
+ *   （字典 `CHAR_ATTR`），其它目标 `attrCode` 必须为空；同一增减益内 `(effectTarget, attrCode)` 不得重复。
+ *
+ * 错误码：`40432` 不存在 / 不可见 · `40302` 改别人建的定义 · `40000` 字段校验。
+ */
+export const buffApi = {
+  list: () => http.get<BuffView[]>('/api/buffs'),
+
+  /** 维护页用：**停用**的增减益列表（`?status=DISABLED`；店家 / 管理员可传 → 否则 `40300`）。 */
+  listDisabled: () => http.get<BuffView[]>('/api/buffs?status=DISABLED'),
+
+  /** 详情：任意状态可读（但按 §70.5 的可见范围，范围外 `40432`）；响应带 `effects`。 */
+  get: (buffId: string) => http.get<BuffView>(`/api/buffs/${buffId}`),
+
+  /** 建增减益（店家 / 管理员）：`creator_id` 由服务端按令牌填（§70.3）。 */
+  create: (body: SaveBuffRequest) => http.post<BuffView>('/api/buffs', body),
+
+  /** 改增减益（**整体替换**）：店家只能改自己建的（`40302`）；管理员不限。 */
+  update: (buffId: string, body: SaveBuffRequest) => http.put<BuffView>(`/api/buffs/${buffId}`, body),
+
+  /** 启用（**幂等**）；归属判定同 {@link update}。 */
+  enable: (buffId: string) => http.post<BuffView>(`/api/buffs/${buffId}/enable`),
+
+  /**
+   * 停用（**幂等**；归属判定同 {@link update}）。停用后**不能新施加、不能新挂靠**（`40000`），
+   * 但**已存在的战役实例行照原回合数走完**（§70.4 第 6 条）。
+   */
+  disable: (buffId: string) => http.post<BuffView>(`/api/buffs/${buffId}/disable`)
+}
+
+/**
+ * **地图格挂靠**（契约 **§70.6**，3 个端点；模板层 `T_MAP_CELL_BUFF`）。
+ *
+ * 口径（照抄 §70.6）：
+ * - 地图归属走 `MapService#requireOwnedBy`（不是我的图 → `40407`，**不是 40302**）；
+ * - 判序：地图归属（`40407`）→ 格子属于该图（`40407`）→ 增减益存在（`40432`）→
+ *   增减益启用（`40000`）→ **组闸（`40311`）** → `durationRounds` 1..99（`40000`）；
+ * - `upsert` **幂等**：同一格同一增减益已存在 → 只改持续回合（§28 R4「重复挂靠 = 刷新持续回合」）；
+ * - `durationRounds` 缺省 → 取 `T_BUFF.duration_rounds`；
+ * - `remove` 对不存在的挂靠行**幂等成功**（前端「取消挂靠」重复点不该报错）；
+ * - **改动只向前生效**（§28 R8）：已建战役里物化出来的实例行不受影响。
+ */
+export const mapCellBuffApi = {
+  /** 该图**全部**格挂靠行（按 `row_no, col_no, created_at` 升序）。 */
+  list: (mapId: string) => http.get<MapCellBuffView[]>(`/api/maps/${mapId}/cell-buffs`),
+
+  /**
+   * upsert 一条挂靠（body 只有可选 `durationRounds`）：存在则只改持续回合。
+   *
+   * 缺省回合时**显式发空对象**（后端取定义默认值）；`http.put` 的 body 缺省本身就是 `{}`，
+   * 这里写清楚是为了让「不改回合数」这件事在调用处一眼可见。
+   */
+  upsert: (mapId: string, mapCellId: string, buffId: string, durationRounds?: number) =>
+    http.put<MapCellBuffView>(
+      `/api/maps/${mapId}/cells/${mapCellId}/buffs/${buffId}`,
+      durationRounds === undefined ? {} : { durationRounds }
+    ),
+
+  /** 取消挂靠（**物理删除模板行**；对不存在的挂靠幂等成功）。 */
+  remove: (mapId: string, mapCellId: string, buffId: string) =>
+    http.post<unknown>(`/api/maps/${mapId}/cells/${mapCellId}/buffs/${buffId}/remove`)
+}
+
+/**
+ * **战役增减益实例**（契约 **§70.7**，3 个端点；实例层 `T_CAMPAIGN_BUFF`）。
+ *
+ * 口径（照抄 §70.7）：
+ * - 读 = 战役可见者（`?targetType=MAP_CELL|CHARACTER` 可过滤）；
+ * - 施加只**施加到角色**（`{campaignCharacterId, buffId, durationRounds?}`）：格上的实例行由
+ *   `MapCellBuffManager#materializeChapter` 物化产生，**不从这个端点写**（§70.1 第 10 条）；
+ * - 施加**即时结算类效果立刻写角色卡**（封顶且不低于 0；生命降到 0 → 该战役该角色 `UNFIGHTABLE`）；
+ *   属性类不落列，读取时按定义展开；
+ * - 同一角色同一增减益只有一份：已存在 → **刷新剩余回合**、不新增行（即时效果每次都结算，§70.14 第 1 条）；
+ * - `remove` 物理删除该行，不存在 → 幂等成功；
+ * - 回合递减在 `advanceCampaignRound` 里做（先 tick 再 `round_no + 1`），**没有前端可调的 tick 端点**。
+ *
+ * 错误码：`40411` 战役不可见 / 不是该战役店家 · `40414` 角色不在本战役 `ACTIVE` ·
+ * `40432` 增减益不存在 · `40000` 停用 / 回合越界。
+ */
+export const campaignBuffApi = {
+  /** 本战役**全部**实例行；`targetType` 可选 `MAP_CELL` / `CHARACTER`。 */
+  list: (campaignId: string, targetType?: 'MAP_CELL' | 'CHARACTER') =>
+    http.get<CampaignBuffView[]>(
+      `/api/campaigns/${campaignId}/buffs${targetType ? `?targetType=${targetType}` : ''}`
+    ),
+
+  /** 施加到**角色**（`SHOP_OR_ADMIN` 且是该战役店家）。 */
+  apply: (campaignId: string, body: SaveCampaignBuffRequest) =>
+    http.post<CampaignBuffView>(`/api/campaigns/${campaignId}/buffs`, body),
+
+  /** 移除一条实例行（物理删除；不存在幂等成功）。 */
+  remove: (campaignId: string, campaignBuffId: string) =>
+    http.post<unknown>(`/api/campaigns/${campaignId}/buffs/${campaignBuffId}/remove`)
 }

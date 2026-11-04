@@ -1,0 +1,25 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_BUFF",
+  "tableDesc": "战役增减益实例（按战役隔离：地图格挂靠物化出来的副本与施加到角色身上的增减益都落这里；战役回合推进时剩余回合 −1，为 0 即删除行）",
+  "fields": [
+    { "name": "campaign_buff_id", "desc": "战役增减益行ID", "type": "字符型", "length": 32 },
+    { "name": "campaign_id", "desc": "所属战役（存战役的 campaign_id；增减益实例按战役隔离）", "type": "字符型", "length": 32 },
+    { "name": "target_type", "desc": "挂靠目标类型：地图格 / 角色（取字典 CAMPAIGN_BUFF_TARGET）", "type": "字符型", "length": 64 },
+    { "name": "target_id", "desc": "目标ID（按 target_type 指向 T_MAP_CELL.map_cell_id 或 T_CAMPAIGN_CHARACTER.campaign_character_id）", "type": "字符型", "length": 32 },
+    { "name": "buff_id", "desc": "增减益定义（存增减益定义的 buff_id）", "type": "字符型", "length": 32 },
+    { "name": "remaining_rounds", "desc": "剩余回合（每个战役回合 −1；为 0 即删除本行；挂到角色时重复施加 = 刷新本列而不是新增行）", "type": "整型" },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["campaign_buff_id"] },
+  "indexes": [
+    { "name": "uq_t_campaign_buff", "fields": ["campaign_id", "target_type", "target_id", "buff_id"], "unique": true },
+    { "fields": ["campaign_id"] },
+    { "fields": ["target_type", "target_id"] }
+  ]
+}

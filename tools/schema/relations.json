@@ -479,6 +479,41 @@
       "cardinality": "1:N",
       "via": "T_AI_NARRATIVE_MESSAGE.campaign_id",
       "label": "叙事消息"
+    },
+    {
+      "parent": "T_BUFF",
+      "child": "T_BUFF_EFFECT",
+      "cardinality": "1:N",
+      "via": "T_BUFF_EFFECT.buff_id",
+      "label": "效果行"
+    },
+    {
+      "parent": "T_MAP_CELL",
+      "child": "T_MAP_CELL_BUFF",
+      "cardinality": "1:N",
+      "via": "T_MAP_CELL_BUFF.map_cell_id",
+      "label": "格上挂靠"
+    },
+    {
+      "parent": "T_BUFF",
+      "child": "T_MAP_CELL_BUFF",
+      "cardinality": "1:N",
+      "via": "T_MAP_CELL_BUFF.buff_id",
+      "label": "被挂在格上"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_CAMPAIGN_BUFF",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_BUFF.campaign_id",
+      "label": "战役增减益实例"
+    },
+    {
+      "parent": "T_BUFF",
+      "child": "T_CAMPAIGN_BUFF",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_BUFF.buff_id",
+      "label": "被物化成实例"
     }
   ]
 }

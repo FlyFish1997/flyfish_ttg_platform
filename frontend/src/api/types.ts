@@ -2581,3 +2581,149 @@ export interface BuyAbilityResponse {
   paidAmount: number
   amount: number
 }
+
+// ---------- 增减益（契约 §70，批次 71 · D74）----------
+//
+// 三层结构（`docs/业务规则契约.md` **§28 R1**），字段名**逐字照抄**接口契约 §70.3 / §70.6 / §70.7：
+// 1. **定义层** `T_BUFF` + `T_BUFF_EFFECT` → {@link BuffView} / {@link SaveBuffRequest}；
+// 2. **模板层** `T_MAP_CELL_BUFF`（地图编辑里的格挂靠）→ {@link MapCellBuffView}；
+// 3. **实例层** `T_CAMPAIGN_BUFF`（战役内的角色 / 格实例）→ {@link CampaignBuffView}。
+//
+// 两层语义混不得（§28 R2）：**即时结算**目标（生命 / 精神 / 体力 / 心灵 / 职业点）在**施加那一刻**
+// 直接改角色卡当前值、到期**不回滚**；**属性**目标（`ATTR` + `attrCode`）只在实例存活期间并入有效属性。
+// 类别（`buffCategory`）**只是展示分类、不参与计算**（§28 R3）——方向由 `effectValue` 的正负表达。
+
+/**
+ * 增减益的**一条效果行**（契约 §70.3 `BuffEffectView`，3 项；表 `T_BUFF_EFFECT`）。
+ *
+ * - `effectTarget` 取字典 **`BUFF_EFFECT_TARGET`** 的启用码值：
+ *   `HEALTH_POINT` / `SPIRIT_POINT` / `STAMINA_POINT` / `MIND_POINT` / `PROFESSION_POINT` / `ATTR`；
+ * - `attrCode` 取字典 **`CHAR_ATTR`**：**只有** `effectTarget = ATTR` 时有值，其它目标必须为空
+ *   （后端把 `null` / 空白串都归一为 `null`，不算错误，§70.4 第 4 条）；
+ * - `effectValue` 整数、**非 0 且绝对值 ≤ 999**（可负——负号就是「减少」）。
+ */
+export interface BuffEffectView {
+  /** 字典 `BUFF_EFFECT_TARGET`。 */
+  effectTarget: string
+  /** 字典 `CHAR_ATTR`；`effectTarget = ATTR` 时必填，否则为 `null`。 */
+  attrCode: string | null
+  /** 整数、非 0、绝对值 ≤ 999。 */
+  effectValue: number
+}
+
+/**
+ * 增减益**定义**（契约 §70.3 `BuffView`，12 项；表 `T_BUFF` + `effects` 来自 `T_BUFF_EFFECT`）。
+ *
+ * 与技能 / 天赋定义同形（§70.3 照 §68.3）：`creatorId = null` = 历史定义（只有管理员能维护）；
+ * 行内「编辑 / 启停」按 `isAdmin || creatorId === 我的 userId` 显示（显示层收窄，防线在后端）。
+ */
+export interface BuffView {
+  buffId: string
+  /** `T_BUFF.creator_id`；`null` = 管理员创建 / 历史定义。 */
+  creatorId: string | null
+  buffName: string
+  buffDesc: string | null
+  /** 字典 `BUFF_CATEGORY`：`BUFF` 增益 / `DEBUFF` 减益。**只是展示分类**（§28 R3）。 */
+  buffCategory: string
+  /** `buffCategory` 的**字典中文**（服务端拼好）；字典没加载时退回码值原文。 */
+  buffCategoryLabel: string | null
+  /** 默认持续回合 1..99；施加 / 挂靠时可覆盖（§70.1 第 4 条）。 */
+  durationRounds: number
+  effectDesc: string | null
+  /** 字典 `ENABLE_STATUS`。 */
+  status: string
+  effects: BuffEffectView[]
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 新建 / 修改增减益的请求体（契约 §70.3 `SaveBuffRequest`：`POST` 与 `PUT` 同一套字段）。
+ *
+ * **`PUT` 是整体替换**（§70.4 第 5 条）：`effects` 先删后插，不传 = 清空（但校验要求至少 1 条）；
+ * **不收 `status`**（启停走 `enable` / `disable`，幂等）；**没有删除**。
+ * `creator_id` 由服务端按令牌填，**请求体里没有这一项**。
+ */
+export interface SaveBuffRequest {
+  buffName: string
+  buffDesc?: string | null
+  buffCategory: string
+  /** 可选、缺省 1；给值必须 1..99（§70.4 第 3 条）。 */
+  durationRounds?: number
+  effectDesc?: string | null
+  /** 至少 1 条；同一增减益内 `(effectTarget, attrCode)` 不得重复（§70.4 第 4 条）。 */
+  effects: BuffEffectView[]
+}
+
+/**
+ * 地图格挂靠行（契约 §70.6 `MapCellBuffView`，12 项；表 `T_MAP_CELL_BUFF`）。
+ *
+ * 这只是**模板层**：它只在**地图编辑**里存在，战役里的实例由 `MapCellBuffManager#materializeChapter`
+ * 在章节开放时物化（§70.8）。**模板改动只向前生效**（§28 R8）——改这里不影响已建战役的副本。
+ *
+ * ⚠️ 注意与战役层的字段名差异：这里读作 `durationRounds`（模板的持续回合），实例层是
+ * `remainingRounds`（剩余回合）。**不是同一个字段的两种叫法**，不要互换。
+ */
+export interface MapCellBuffView {
+  mapCellBuffId: string
+  mapId: string
+  mapCellId: string
+  rowNo: number
+  colNo: number
+  buffId: string
+  buffName: string | null
+  /** 字典 `BUFF_CATEGORY`（`BUFF` / `DEBUFF`）。 */
+  buffCategory: string | null
+  /** 挂在格上的持续回合 1..99（**覆盖定义默认值**）。 */
+  durationRounds: number
+  /** 增减益定义当前状态（字典 `ENABLE_STATUS`）；停用的定义**不能新挂靠**（§70.4 第 6 条）。 */
+  buffStatus: string | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 战役增减益实例行（契约 §70.7 `CampaignBuffView`，12 项；表 `T_CAMPAIGN_BUFF`）。
+ *
+ * **按战役隔离**（`campaignId`）。`remainingRounds` 每战役回合 −1，**归零即物理删除本行**
+ * （§28 R6：全库唯一「到期删除」的表，刻意不留墓碑行）。
+ * `effects` 是**读取时按定义展开**的（§70.7 施加行为第 3 条），所以改了定义的效果，
+ * 未到期的实例立刻跟着变——这也是「只向前生效」的一面。
+ */
+export interface CampaignBuffView {
+  campaignBuffId: string
+  campaignId: string
+  /** 字典 `CAMPAIGN_BUFF_TARGET`：`MAP_CELL` 地图格 / `CHARACTER` 角色。 */
+  targetType: string
+  /** 按类型指向 `T_MAP_CELL.map_cell_id` 或 `T_CAMPAIGN_CHARACTER.campaign_character_id`。 */
+  targetId: string
+  /**
+   * 人类可读的目标标签（服务端拼好，§70.7）：
+   * `MAP_CELL` → `"第 {row+1} 行第 {col+1} 列"`（**1 起**，与桌面坐标口径一致）；
+   * `CHARACTER` → 角色名（取不到时回落 `campaignCharacterId`）。
+   */
+  targetLabel: string | null
+  buffId: string
+  buffName: string | null
+  /** 字典 `BUFF_CATEGORY`（`BUFF` / `DEBUFF`）。 */
+  buffCategory: string | null
+  /** 剩余回合；为 0 的行已被物理删除，所以正常读到的都 ≥ 1。 */
+  remainingRounds: number
+  effects: BuffEffectView[]
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/**
+ * 给战役角色**施加**一条增减益的请求体（契约 §70.7 `POST /api/campaigns/{campaignId}/buffs`）。
+ *
+ * 端点**只支持施加到角色**（`target_type = CHARACTER`）：地图格的实例行由物化产生，
+ * 不从这里写（§70.1 第 10 条：本批不做「地图格增减益如何挂到角色身上」）。
+ */
+export interface SaveCampaignBuffRequest {
+  /** `T_CAMPAIGN_CHARACTER.campaign_character_id`，必须是本战役 `ACTIVE` 的卡（否则 `40414`）。 */
+  campaignCharacterId: string
+  buffId: string
+  /** 可选、缺省取定义值；给值必须 1..99（§70.7 施加判序第 5 条）。 */
+  durationRounds?: number
+}

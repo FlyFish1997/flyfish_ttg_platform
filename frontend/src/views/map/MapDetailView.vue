@@ -2,11 +2,34 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { buildingApi, chapterApi, cellTypeStaminaApi, mapApi, placementApi } from '../../api/endpoints'
+import {
+  buffApi,
+  buildingApi,
+  chapterApi,
+  cellTypeStaminaApi,
+  mapApi,
+  mapCellBuffApi,
+  placementApi
+} from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import MapCanvasEditor from '../../components/map/MapCanvasEditor.vue'
-import type { BuildingView, CellUpsert, MapBuildingDetailView, MapCellView, MapView } from '../../api/types'
+import {
+  buffErrText,
+  categoryLabelOf,
+  roundsTextOf,
+  statusCodeLabel,
+  statusTagOf
+} from '../buff/buffShared'
+import type {
+  BuffView,
+  BuildingView,
+  CellUpsert,
+  MapBuildingDetailView,
+  MapCellBuffView,
+  MapCellView,
+  MapView
+} from '../../api/types'
 
 /**
  * 地图详情（契约 §6 / §7）：**图形化 canvas 编辑器**是主编辑面（批次 3），
@@ -126,6 +149,136 @@ function isOccupiedCell(rowNo: number, colNo: number): boolean {
 
 const page = ref(1)
 const pageSize = ref(50)
+
+// ---------- 批次 71（契约 §70.6 / §70.10）：格子增减益挂靠 ----------
+//
+// 这是**模板层**（`T_MAP_CELL_BUFF`）：这里挂的增减益只在地图编辑里存在，
+// 战役里的实例行由 `MapCellBuffManager#materializeChapter` 在该章开放时物化（§70.8）。
+// 所以**改这里不影响已建战役的副本**（§28 R8 只向前生效）——界面上的提示按这条写。
+//
+// 判序（§70.6）：地图归属（`40407`）→ 格子属于该图（`40407`）→ 增减益存在（`40432`）→
+// 增减益启用（`40000`）→ **组闸（`40311`）** → `durationRounds` 1..99（`40000`）。
+// 组闸是「增减益创建者的组 vs 地图归属方的组」，前端**不预判**（组名可能都看不到），
+// 只把 `40311` 的文案说清楚（`buffShared.buffHintOf`）。
+
+/** 当前要挂增减益的格子（行 / 列，0 起，与画布 / 表格同一套坐标）。 */
+const buffCell = reactive({ rowNo: 0, colNo: 0 })
+/** 该图**全部**格挂靠行（一个请求拿全图，前端按 mapCellId 过滤出这一格）。 */
+const cellBuffs = ref<MapCellBuffView[]>([])
+const cellBuffsLoading = ref(false)
+/** 可挂的增减益候选（`GET /api/buffs` 默认只返回**启用**项——停用的不能新挂靠，§70.4 第 6 条）。 */
+const buffOptions = ref<BuffView[]>([])
+const cellBuffDialogVisible = ref(false)
+const cellBuffError = ref('')
+const cellBuffSaving = ref(false)
+/** 新增挂靠的表单：选增减益 + 可选持续回合（空 = 取定义默认值）。 */
+const cellBuffForm = reactive<{ buffId: string; durationRounds: number | undefined }>({
+  buffId: '',
+  durationRounds: undefined
+})
+
+/** 按行列找到这一格的 `mapCellId`（挂靠端点要的是格子 ID，不是坐标）。 */
+const buffCellView = computed<MapCellView | null>(
+  () => cells.value.find((c) => c.rowNo === buffCell.rowNo && c.colNo === buffCell.colNo) ?? null
+)
+
+/** 当前格已有的挂靠行（按 `rowNo, colNo, createdAt` 升序由后端给，这里只过滤）。 */
+const buffCellRows = computed(() => {
+  const id = buffCellView.value?.mapCellId
+  if (!id) {
+    return []
+  }
+  return cellBuffs.value.filter((r) => r.mapCellId === id)
+})
+
+/** 当前格的坐标文案（**1 起**展示，与战役桌面 `targetLabel` 同口径「第 X 行第 Y 列」）。 */
+const buffCellLabel = computed(() => `第 ${buffCell.rowNo + 1} 行第 ${buffCell.colNo + 1} 列`)
+
+/** 读全图挂靠 + 可挂增减益候选（进页面读一次；挂靠增删后重读）。 */
+async function loadCellBuffs(): Promise<void> {
+  cellBuffsLoading.value = true
+  try {
+    const [rows, buffs] = await Promise.all([mapCellBuffApi.list(props.mapId), buffApi.list()])
+    cellBuffs.value = rows ?? []
+    buffOptions.value = buffs ?? []
+  } catch (e) {
+    cellBuffs.value = []
+    buffOptions.value = []
+    // 读不到不阻断地图编辑：只在挂靠区提示（地图主体照常可用）
+    ElMessage.warning(e instanceof ApiError ? `读不到格子增减益：${e.message}` : '读不到格子增减益')
+  } finally {
+    cellBuffsLoading.value = false
+  }
+}
+
+/** 表格里点一行 = 选中这一格（改用「增减益」入口时的目标格）。 */
+function selectBuffCell(rowNo: number, colNo: number): void {
+  buffCell.rowNo = rowNo
+  buffCell.colNo = colNo
+}
+
+/** 打开格子增减益弹窗（先刷新一次真值，避免列表过期）。 */
+async function openCellBuffDialog(): Promise<void> {
+  cellBuffError.value = ''
+  cellBuffForm.buffId = ''
+  cellBuffForm.durationRounds = undefined
+  cellBuffDialogVisible.value = true
+  await loadCellBuffs()
+}
+
+/** 在当前格添加 / 刷新一条挂靠（`PUT` 幂等：已存在则只改持续回合）。 */
+async function addCellBuff(): Promise<void> {
+  cellBuffError.value = ''
+  const cellId = buffCellView.value?.mapCellId
+  if (!cellId) {
+    cellBuffError.value = `(${buffCell.rowNo}, ${buffCell.colNo}) 不是这张图的格子：换一个行列再试`
+    return
+  }
+  if (!cellBuffForm.buffId) {
+    cellBuffError.value = '请先选要挂的增减益'
+    return
+  }
+  const rounds = cellBuffForm.durationRounds
+  if (rounds !== undefined && rounds !== null) {
+    if (!Number.isInteger(rounds) || rounds < 1 || rounds > 99) {
+      cellBuffError.value = `持续回合必须是 1~99 的整数（空 = 用增减益定义的默认值）：实际 ${JSON.stringify(rounds)}`
+      return
+    }
+  }
+  cellBuffSaving.value = true
+  try {
+    await mapCellBuffApi.upsert(props.mapId, cellId, cellBuffForm.buffId, rounds ?? undefined)
+    ElMessage.success(
+      `已挂到${buffCellLabel.value}（模板改动只对**之后**新建的战役、以及之后才开放的章节生效，§28 R8）`
+    )
+    cellBuffForm.buffId = ''
+    cellBuffForm.durationRounds = undefined
+    await loadCellBuffs()
+  } catch (e) {
+    cellBuffError.value = buffErrText(e)
+  } finally {
+    cellBuffSaving.value = false
+  }
+}
+
+/** 取消挂靠（物理删除模板行；后端对不存在的行幂等成功，所以不做二次确认）。 */
+async function removeCellBuff(row: MapCellBuffView): Promise<void> {
+  cellBuffError.value = ''
+  // 用**行自带的** `mapCellId`，不用当前目标格：列表是按目标格过滤出来的，
+  // 但「删哪一行」只能由那一行自己决定（用户可能刚改过目标格坐标）。
+  const cellId = row.mapCellId
+  if (!cellId) {
+    cellBuffError.value = '这一行没有格子 ID，刷新后再试'
+    return
+  }
+  try {
+    await mapCellBuffApi.remove(props.mapId, cellId, row.buffId)
+    ElMessage.success(`已取消挂靠「${row.buffName ?? row.buffId}」`)
+    await loadCellBuffs()
+  } catch (e) {
+    cellBuffError.value = buffErrText(e)
+  }
+}
 
 const mapTypeItems = computed(() => dict.items('MAP_TYPE'))
 const cellTypeItems = computed(() => dict.items('MAP_CELL_TYPE'))
@@ -336,6 +489,16 @@ function onSizeChange(): void {
 }
 
 /**
+ * 表格行点击 = **把「增减益目标格」切到这一行**（批次 71 / §70.10）。
+ *
+ * 为什么不在这里直接打开弹窗：表格行点击在既有交互里用于别的读操作，直接弹窗会抢走点击；
+ * 切目标格 + 工具栏上的「增减益」按钮点开，是**一步不多**且不改变现有表格行为的做法。
+ */
+function onTableRowClick(row: TableRow): void {
+  selectBuffCell(row.rowNo, row.colNo)
+}
+
+/**
  * 表格视图里的字段改动**交给画布**（`paintCell`）：两处编辑共用一个待保存集合，
  * 所以「只提交改动过的格子」的 diff 口径不会因为从哪个视图改而不同。
  */
@@ -531,6 +694,14 @@ const selectionBlocked = computed(() => {
 
 function onSelectPlacement(mapBuildingId: string | null): void {
   selectedPlacementId.value = mapBuildingId ?? ''
+  // 批次 71：在画布上选中落位时，把「增减益目标格」同步到该落位的左上角——
+  // 这样「选中格子 → 增减益」这条动线不用再手工抄坐标（画布组件本身本批不改）。
+  if (mapBuildingId) {
+    const p = placements.value.find((x) => x.mapBuildingId === mapBuildingId)
+    if (p) {
+      selectBuffCell(p.originRow, p.originCol)
+    }
+  }
 }
 
 /** 表格里点「选中」→ 画布同步高亮（画布组件始终挂载，只是可能被 v-show 隐藏）。 */
@@ -941,6 +1112,21 @@ onMounted(() => {
           <el-button size="small" @click="openPlace">用坐标落位</el-button>
         </template>
 
+        <!--
+          批次 71（契约 §70.6 / §70.10）：格子增减益入口。
+          为什么是「工具栏按钮 + 弹窗里的坐标输入」而不是往画布浮层里塞：画布组件是批次 3 冻结的
+          既有资产，本批不改它——所以「选中格子」这条动线由**表格视图点行**与**画布上选中落位**
+          自动带入目标格（见 `onTableRowClick` / `onSelectPlacement`），弹窗里也能直接改坐标。
+        -->
+        <div class="cell-buff-tools">
+          <el-button size="small" type="warning" plain data-testid="cell-buff-open" @click="openCellBuffDialog">
+            增减益（{{ buffCellLabel }}）
+          </el-button>
+          <el-text size="small" type="info">
+            先在画布选中落位、或到表格视图点一行，目标格会跟着变；弹窗里也能直接填行列
+          </el-text>
+        </div>
+
         <el-text size="small" type="info" class="tip">
           只提交改动过的格子：PUT /cells 的口径是「null / 不传 = 这一项不改」。被建筑占用（完好 / 已摧毁）的格子普通编辑改不了，
           只能逐格「变成废墟 / 恢复原状」（后端 40908；已撤下的不算占用）
@@ -984,7 +1170,7 @@ onMounted(() => {
           class="alert"
           title="表格视图与画布共用同一个「待保存改动」集合：这里能按字段微调（包括画布笔刷画不到的「格子说明」），保存与 diff 口径完全一致；大图请用画布。被建筑占用的格子在表格里禁编辑（只能走画布上的「变成废墟 / 恢复原状」，后端会整批 40908）。「消耗」列已改为只读：改「格子类型」时按「基础数据维护 → 格类型体力」自动带入 move_cost。"
         />
-        <el-table :data="pagedRows" border size="small" max-height="520">
+        <el-table :data="pagedRows" border size="small" max-height="520" @row-click="onTableRowClick">
           <el-table-column prop="rowNo" label="行" width="70" />
           <el-table-column prop="colNo" label="列" width="70" />
           <el-table-column label="格子类型" width="210">
@@ -1260,6 +1446,163 @@ onMounted(() => {
         <el-button type="primary" :loading="placing" @click="submitPlace">落位</el-button>
       </template>
     </el-dialog>
+
+    <!--
+      批次 71（契约 §70.6 / §70.10）：格子增减益挂靠弹窗。
+      两段 = 「这一格已有的挂靠（可取消）」+「添加一条（增减益下拉 + 持续回合）」。
+
+      口径提示（写在弹窗里，别只在文档里）：这里挂的是**模板**，战役里的实例行由物化产生——
+      所以改动**只对之后新建的战役、以及之后才开放的章节**生效（§28 R8）。
+    -->
+    <el-dialog
+      v-model="cellBuffDialogVisible"
+      :title="`格子增减益 · ${buffCellLabel}`"
+      width="720px"
+      data-testid="cell-buff-dialog"
+    >
+      <el-alert
+        v-if="cellBuffError"
+        :title="cellBuffError"
+        type="error"
+        :closable="false"
+        class="alert"
+        data-testid="cell-buff-error"
+      />
+
+      <el-alert
+        type="info"
+        :closable="false"
+        class="alert"
+        title="这是地图上的**模板挂靠**：战役里的实例行由「章节开放时物化」产生，所以这里的改动只对之后新建的战役、以及之后才开放的章节生效（§28 R8）。挂靠要过同组闸：增减益创建者与地图归属方不同组会回 40311（§28 R5）。"
+      />
+
+      <div class="cell-buff-head">
+        <span>该格已有挂靠（{{ buffCellRows.length }}）</span>
+        <el-button size="small" :loading="cellBuffsLoading" data-testid="cell-buff-refresh" @click="loadCellBuffs">
+          刷新
+        </el-button>
+      </div>
+
+      <el-table
+        v-if="buffCellRows.length > 0"
+        :data="buffCellRows"
+        border
+        size="small"
+        data-testid="cell-buff-table"
+      >
+        <el-table-column label="增减益" min-width="180">
+          <template #default="{ row }">
+            <span data-testid="cell-buff-row">{{ row.buffName ?? row.buffId }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="类别" width="90">
+          <template #default="{ row }">{{ categoryLabelOf(row.buffCategory) }}</template>
+        </el-table-column>
+        <el-table-column label="持续回合" width="100">
+          <template #default="{ row }">
+            <span data-testid="cell-buff-duration-cell">{{ roundsTextOf(row.durationRounds) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="定义状态" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="statusTagOf(row.buffStatus)">
+              {{ statusCodeLabel(row.buffStatus ?? '') || '—' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="110" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="danger" data-testid="cell-buff-remove" @click="removeCellBuff(row)">
+              取消挂靠
+            </el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="这一格还没有挂任何增减益" :image-size="50" />
+        </template>
+      </el-table>
+      <el-empty v-else description="这一格还没有挂任何增减益" :image-size="50" />
+
+      <el-divider content-position="left">添加一条挂靠</el-divider>
+
+      <el-form label-width="110px">
+        <el-form-item label="目标格">
+          <el-input-number
+            v-model="buffCell.rowNo"
+            :min="0"
+            :max="Math.max(0, rowCountSafe - 1)"
+            :step="1"
+            :precision="0"
+            controls-position="right"
+            class="w110"
+            data-testid="cell-buff-cell-row"
+          />
+          <el-input-number
+            v-model="buffCell.colNo"
+            :min="0"
+            :max="Math.max(0, colCountSafe - 1)"
+            :step="1"
+            :precision="0"
+            controls-position="right"
+            class="w110"
+            data-testid="cell-buff-cell-col"
+          />
+          <el-text size="small" type="info" class="tip">
+            {{ buffCellLabel }}（0 起，与画布 / 表格同一套坐标）；改这里 = 换一格操作
+          </el-text>
+        </el-form-item>
+        <el-form-item label="增减益">
+          <el-select
+            v-model="cellBuffForm.buffId"
+            filterable
+            class="w420"
+            placeholder="选一个启用中的增减益"
+            data-testid="cell-buff-select"
+          >
+            <el-option
+              v-for="b in buffOptions"
+              :key="b.buffId"
+              :label="`${b.buffName}（${categoryLabelOf(b.buffCategory)} · 默认 ${b.durationRounds} 回合）`"
+              :value="b.buffId"
+            />
+          </el-select>
+          <el-text v-if="!buffOptions.length" size="small" type="warning" class="tip">
+            没有可选增减益：可能一个都没建，或它们都被停用了（停用的不能新挂靠，§70.4 第 6 条）
+          </el-text>
+        </el-form-item>
+        <el-form-item label="持续回合">
+          <el-input-number
+            v-model="cellBuffForm.durationRounds"
+            :min="1"
+            :max="99"
+            :step="1"
+            :precision="0"
+            placeholder="空 = 用定义默认值"
+            data-testid="cell-buff-duration"
+          />
+          <el-text size="small" type="info" class="tip">
+            留空 = 取增减益定义上的默认值（§70.6「durationRounds 缺省 → 取 T_BUFF.duration_rounds」）
+          </el-text>
+        </el-form-item>
+      </el-form>
+
+      <el-text size="small" type="info" class="block-note">
+        同一格同一增减益只有一份：重复添加 = **刷新持续回合**、不新增行（§28 R4）。
+        取消挂靠是**物理删除模板行**，对不存在的挂靠幂等成功（重复点不会报错）。
+      </el-text>
+
+      <template #footer>
+        <el-button @click="cellBuffDialogVisible = false">关闭</el-button>
+        <el-button
+          type="primary"
+          :loading="cellBuffSaving"
+          data-testid="cell-buff-save"
+          @click="addCellBuff"
+        >
+          挂上去
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1323,6 +1666,30 @@ onMounted(() => {
 }
 .tip {
   margin-left: 12px;
+}
+.w110 {
+  width: 110px;
+}
+.w420 {
+  width: 420px;
+}
+.cell-buff-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cell-buff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.block-note {
+  display: block;
+  margin-top: 8px;
 }
 .w180 {
   width: 180px;

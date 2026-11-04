@@ -1,0 +1,22 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_BUFF_EFFECT",
+  "tableDesc": "增减益效果行（一行一种效果；一个增减益可同时改多项；属性能量类即时结算，属性类并入有效属性）",
+  "fields": [
+    { "name": "buff_effect_id", "desc": "效果行ID", "type": "字符型", "length": 32 },
+    { "name": "buff_id", "desc": "所属增减益（存增减益的 buff_id）", "type": "字符型", "length": 32 },
+    { "name": "effect_target", "desc": "作用目标：生命值 / 精神值 / 体力点 / 心灵点 / 职业点 / 五项属性（取字典 BUFF_EFFECT_TARGET）", "type": "字符型", "length": 64 },
+    { "name": "attr_code", "desc": "属性码（取字典 CHAR_ATTR；只有 effect_target = ATTR 时有值，其余目标必须为空）", "type": "字符型", "length": 64 },
+    { "name": "effect_value", "desc": "效果数值（可为负；不得为 0；|值| ≤ 999；负值即为减益方向，与 buff_category 无关）", "type": "整型" },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["buff_effect_id"] },
+  "indexes": [
+    { "name": "uq_t_buff_effect", "fields": ["buff_id", "effect_target", "attr_code"], "unique": true }
+  ]
+}

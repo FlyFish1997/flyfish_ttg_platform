@@ -5,6 +5,12 @@ import com.flyfish.prd.building.MapBuildingCellRepository;
 import com.flyfish.prd.building.MapBuildingEntity;
 import com.flyfish.prd.building.MapBuildingRepository;
 import com.flyfish.prd.building.MapBuildingStatuses;
+import com.flyfish.prd.buff.BuffEntity;
+import com.flyfish.prd.buff.BuffGroupGate;
+import com.flyfish.prd.buff.BuffService;
+import com.flyfish.prd.campaignbuff.CampaignBuffDtos;
+import com.flyfish.prd.campaignbuff.MapCellBuffEntity;
+import com.flyfish.prd.campaignbuff.MapCellBuffRepository;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.scenario.ChapterRepository;
@@ -18,10 +24,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -53,6 +61,10 @@ import java.util.Set;
 @Service
 public class MapService {
 
+    /** 挂在格上的持续回合区间（契约 §70.6：1..99，与 `T_BUFF.duration_rounds` 同一区间）。 */
+    private static final int MIN_BUFF_DURATION_ROUNDS = 1;
+    private static final int MAX_BUFF_DURATION_ROUNDS = 99;
+
     private final MapRepository mapRepository;
     private final MapCellRepository cellRepository;
     private final ChapterService chapterService;
@@ -63,6 +75,17 @@ public class MapService {
      * `move_cost` 的默认值来自它，不在本类里再写一份默认值表。
      */
     private final CellTypeStaminaService cellTypeStaminaService;
+
+    /**
+     * 批次 71（契约 §70.6）：地图格增减益挂靠的模板行仓储 + 定义读取 + 组闸。
+     *
+     * 只注入 buff 包的**服务与组闸**（不注入它的实体 / 仓储）：一条增减益"存在吗 / 启用吗 /
+     * 创建者是谁"的判定与读取只有 `buff` 包一份实现（契约 §70.5 末条），地图模块不复制。
+     * 方向是 map → buff（buff 不依赖 map），不会成环。
+     */
+    private final MapCellBuffRepository mapCellBuffRepository;
+    private final BuffService buffService;
+    private final BuffGroupGate buffGroupGate;
 
     /**
      * 落位相关的两个仓储**跨包只读**：占用判定要问 building 模块「这格被谁占着」。
@@ -81,7 +104,10 @@ public class MapService {
                       ScenarioRepository scenarioRepository,
                       MapBuildingRepository mapBuildingRepository,
                       MapBuildingCellRepository mapBuildingCellRepository,
-                      CellTypeStaminaService cellTypeStaminaService) {
+                      CellTypeStaminaService cellTypeStaminaService,
+                      MapCellBuffRepository mapCellBuffRepository,
+                      BuffService buffService,
+                      BuffGroupGate buffGroupGate) {
         this.mapRepository = mapRepository;
         this.cellRepository = cellRepository;
         this.chapterService = chapterService;
@@ -90,6 +116,9 @@ public class MapService {
         this.mapBuildingRepository = mapBuildingRepository;
         this.mapBuildingCellRepository = mapBuildingCellRepository;
         this.cellTypeStaminaService = cellTypeStaminaService;
+        this.mapCellBuffRepository = mapCellBuffRepository;
+        this.buffService = buffService;
+        this.buffGroupGate = buffGroupGate;
     }
 
     // ---------- 建图 ----------
@@ -198,18 +227,44 @@ public class MapService {
 
     /** 地图的归属看它的章节（构成剧本时看剧本创建者，独立章节看自己的 creator_id）。 */
     private boolean isOwnedBy(MapEntity map, String userId) {
+        String ownerId = ownerOfMap(map);
+        return ownerId != null && ownerId.equals(userId);
+    }
+
+    /**
+     * **地图归属方的 `user_id`**（批次 71 / 契约 §70.5）。
+     *
+     * 来源与 {@link #isOwnedBy} 完全相同（章节 → {@link ChapterService#ownerOf}），
+     * 这里只是把「求归属方」与「比对某个人」拆成两步：增减益的组闸要的是**归属方是谁**
+     * （拿他的 `group_id` 去比），而不是「是不是我」。契约 §70.5 明写「与
+     * `MapService#isOwnedBy` 同一个来源，**不许**在这里另写一份」，所以两处共用本方法。
+     *
+     * **返回 `null` 的语义**（调用方必须按它处理，别当成"没有归属"）：章节行不存在、
+     * 或章节的剧本已经不在了（数据被外力改坏）——两种情况归属**无从判定**。
+     * `isOwnedBy` 因此对外一致地回答"看不到"（40407），而组闸那边
+     * `BuffGroupGate#assertCellAttachable` 对 `mapOwnerId = null` 的口径是「按无组处理」，
+     * 于是「归属方未知 + 增减益有归属」会判成不同组 —— 这是**保守**的方向：
+     * 宁可拒绝一次挂靠，也不把别组的增减益挂到可能不属于自己的图上。
+     * 走到 `null` 时 `requireOwnedBy` 已经先给了 40407，所以组闸实际见不到这个分支。
+     */
+    @Transactional(readOnly = true)
+    public String ownerOfMap(String mapId) {
+        return mapRepository.findById(mapId).map(this::ownerOfMap).orElse(null);
+    }
+
+    /** {@link #ownerOfMap(String)} 的实体版（组闸路径上已经取过实体，不再查一次）。 */
+    @Transactional(readOnly = true)
+    public String ownerOfMap(MapEntity map) {
         return chapterRepository.findById(map.getChapterId())
                 .map(chapter -> {
                     try {
-                        return chapterService.ownerOf(chapter).equals(userId);
+                        return chapterService.ownerOf(chapter);
                     } catch (BizException ex) {
-                        // 章节的剧本已经不在了（数据被外力改坏）：归属无从判定 → 对外一致地"看不到"。
-                        // 不让 40401 漏出去，是为了守住「地图对外只有 40407 一种否定答案」这条不变式。
-                        return false;
+                        // 章节的剧本已经不在了（数据被外力改坏）：归属无从判定 → null（见方法注释）
+                        return null;
                     }
                 })
-                // 章节不在了 → 地图没有主人可言 → 对外就是"看不到"
-                .orElse(false);
+                .orElse(null);
     }
 
     /**
@@ -428,6 +483,172 @@ public class MapService {
 
     private static String coordKey(Integer rowNo, Integer colNo) {
         return rowNo + ":" + colNo;
+    }
+
+    // ---------- 地图格增减益挂靠（批次 71 / 契约 §70.6）----------
+    //
+    // 三件事都在这里而不是在 campaignbuff 包：它们是**地图编辑期**的写读口，
+    // 权限/归属全部来自地图（`requireOwnedBy` → 40407），与增减益实例、战役无关。
+    // 增减益定义的读与组闸都**调用** buff 包（`BuffService` / `BuffGroupGate`），不重写一份。
+
+    /**
+     * 该图全部格挂靠（契约 §70.6 第 1 行）。
+     *
+     * 排序口径「`row_no, col_no, created_at` 升序」：**坐标不在本表**（在 `T_MAP_CELL` 上），
+     * 所以 SQL 排不出来——先按 `map_id` 取挂靠行，再从整张图的格子建 `map_cell_id → (row, col)` 映射，
+     * 最后在服务层显式排序（不交给数据库方言，与全库其它列表同一纪律）。
+     *
+     * 挂靠行指向一张**已经不存在的格子**（脏数据，无外键）时排到最后而不是抛错：
+     * 一条历史脏行不该让整张列表读不出来。
+     */
+    @Transactional(readOnly = true)
+    public List<CampaignBuffDtos.MapCellBuffView> listCellBuffs(String mapId, String userId) {
+        requireOwnedBy(mapId, userId);                                                  // 40407
+        List<MapCellBuffEntity> rows = mapCellBuffRepository.findByMapId(mapId);
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Map<String, MapCellEntity> cells = new HashMap<>();
+        for (MapCellEntity cell : cellRepository.findByMapIdOrderByRowNoAscColNoAsc(mapId)) {
+            cells.put(cell.getMapCellId(), cell);
+        }
+
+        List<MapCellBuffEntity> sorted = new ArrayList<>(rows);
+        sorted.sort(Comparator
+                .comparingInt((MapCellBuffEntity row) -> rowNoOf(cells.get(row.getMapCellId()), Integer.MAX_VALUE))
+                .thenComparingInt(row -> colNoOf(cells.get(row.getMapCellId()), Integer.MAX_VALUE))
+                .thenComparing(row -> row.getCreatedAt() == null ? LocalDateTime.MIN : row.getCreatedAt())
+                .thenComparing(MapCellBuffEntity::getMapCellBuffId));
+
+        List<CampaignBuffDtos.MapCellBuffView> views = new ArrayList<>(sorted.size());
+        // 定义按 id 缓存：同一格 / 相邻格常挂同一个增减益，逐行查会变成 N+1。
+        // 用 `findOrNull`（**不过滤可见范围、不判状态**）：已挂着的行即使定义停用也要显示得出来
+        // （契约 §70.4 第 6 条：已存在的行照原回合数走完）。
+        Map<String, BuffEntity> buffs = new HashMap<>();
+        for (MapCellBuffEntity row : sorted) {
+            MapCellEntity cell = cells.get(row.getMapCellId());
+            BuffEntity buff = row.getBuffId() == null ? null
+                    : buffs.computeIfAbsent(row.getBuffId(), buffService::findOrNull);
+            views.add(new CampaignBuffDtos.MapCellBuffView(
+                    row.getMapCellBuffId(), row.getMapId(), row.getMapCellId(),
+                    rowNoOf(cell, null), colNoOf(cell, null),
+                    row.getBuffId(),
+                    buff == null ? null : buff.getBuffName(),
+                    buff == null ? null : buff.getBuffCategory(),
+                    row.getDurationRounds(),
+                    buff == null ? null : buff.getStatus(),
+                    row.getCreatedAt(), row.getUpdatedAt()));
+        }
+        return views;
+    }
+
+    /**
+     * **upsert 挂靠**（契约 §70.6 第 2 行）：存在则只改持续回合，不存在则新建。
+     *
+     * 判序**就是优先级**（契约 §70.6 明写，改顺序会让前端提示与测试一起偏）：
+     * 地图归属（`40407`）→ 格子属于该图（`40407`）→ 增减益存在（`40432`）→
+     * 增减益启用（`40000`）→ **组闸（`40311`）** → `durationRounds` 1..99（`40000`）。
+     *
+     * 组闸放在「参数校验」之前是刻意的：一条别组的增减益**根本不能挂**，
+     * 这时候先抱怨"回合数写错了"会把人引到错的方向（先认领对象、再判参数，与建图同一手法）。
+     *
+     * `durationRounds` 缺省取 `T_BUFF.duration_rounds`（定义值，历史行为空时按 1 读）。
+     */
+    @Transactional
+    public CampaignBuffDtos.MapCellBuffView attachCellBuff(String mapId, String mapCellId, String buffId,
+                                                           String userId,
+                                                           CampaignBuffDtos.AttachCellBuffRequest request) {
+        MapEntity map = requireOwnedBy(mapId, userId);                                  // 40407
+        MapCellEntity cell = requireCellOfMap(mapId, mapCellId);                        // 40407
+        BuffEntity buff = buffService.requireEnabled(buffId);                           // 40432 / 40000
+        // 组闸：增减益创建者必须与**地图归属方**同组（应用层校验第 85 条，唯一实现在 buff 包）
+        buffGroupGate.assertCellAttachable(buff.getCreatorId(), ownerOfMap(map));       // 40311
+        Integer requested = request == null ? null : request.durationRounds();
+        int durationRounds = resolveCellBuffDuration(requested, buff);                  // 40000
+
+        LocalDateTime now = LocalDateTime.now();
+        Optional<MapCellBuffEntity> existing =
+                mapCellBuffRepository.findByMapCellIdAndBuffId(cell.getMapCellId(), buffId);
+        MapCellBuffEntity row;
+        if (existing.isPresent()) {
+            row = existing.get();
+            row.setDurationRounds(durationRounds);      // 重复挂靠 = 刷新持续回合（业务规则 §28 R4）
+            row.setUpdatedAt(now);
+        } else {
+            row = MapCellBuffEntity.create(UserService.newId(), cell.getMapCellId(), mapId,
+                    buffId, durationRounds, now);
+        }
+        mapCellBuffRepository.saveAndFlush(row);
+        // 回显复用列表的装配（12 项派生字段只定义一次）
+        MapCellEntity cellOfRow = cellRepository.findById(row.getMapCellId()).orElse(null);
+        BuffEntity saved = buffService.findOrNull(row.getBuffId());
+        return new CampaignBuffDtos.MapCellBuffView(
+                row.getMapCellBuffId(), row.getMapId(), row.getMapCellId(),
+                rowNoOf(cellOfRow, null), colNoOf(cellOfRow, null),
+                row.getBuffId(),
+                saved == null ? null : saved.getBuffName(),
+                saved == null ? null : saved.getBuffCategory(),
+                row.getDurationRounds(),
+                saved == null ? null : saved.getStatus(),
+                row.getCreatedAt(), row.getUpdatedAt());
+    }
+
+    /**
+     * **取消挂靠**（契约 §70.6 第 3 行）：物理删除模板行。
+     *
+     * 判序只到「格子属于该图」为止——不再判增减益存不存在 / 启用 / 组闸：
+     * 取消一个已经停用的增减益挂靠**必须能成功**，否则定义一停用，
+     * 那条挂靠就永远删不掉了（§70.6 的幂等语义是"以这张图这个格子为准"）。
+     *
+     * 对不存在的挂靠行**幂等成功**（不新增错误码）：前端「取消挂靠」重复点不该报错。
+     */
+    @Transactional
+    public void removeCellBuff(String mapId, String mapCellId, String buffId, String userId) {
+        requireOwnedBy(mapId, userId);                                                  // 40407
+        MapCellEntity cell = requireCellOfMap(mapId, mapCellId);                        // 40407
+        mapCellBuffRepository.deleteByMapCellIdAndBuffId(cell.getMapCellId(), buffId);   // 幂等
+    }
+
+    /**
+     * 格子必须属于这张图，否则 **40407**（与"地图不是我的"同一个码）。
+     *
+     * 为什么不是 40003 / 40400：对调用方而言「这张图上没有这个格子」与「没有这张图」
+     * 是同一类答案——他要的东西不在这儿。给不同的码反而成了一条"某个 mapCellId 存不存在"的探测通道。
+     */
+    private MapCellEntity requireCellOfMap(String mapId, String mapCellId) {
+        if (mapCellId == null || mapCellId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "mapCellId 必填");
+        }
+        return cellRepository.findById(mapCellId)
+                .filter(cell -> mapId.equals(cell.getMapId()))
+                .orElseThrow(() -> new BizException(ErrorCode.MAP_NOT_FOUND));
+    }
+
+    /**
+     * 挂在格上的持续回合：缺省取定义值（历史行为空按 1 读），给值必须 1..99 —— 否则 `40000`。
+     *
+     * 定义值也要过一遍区间：定义层已校验，但历史行的 `NULL` 拿来做持续回合会让
+     * 物化出来的实例行一建出来就"到期"（业务规则 §28 R6 会当场删掉它）。
+     */
+    private int resolveCellBuffDuration(Integer requested, BuffEntity buff) {
+        if (requested == null) {
+            Integer defined = buff.getDurationRounds();
+            return defined == null ? MIN_BUFF_DURATION_ROUNDS
+                    : Math.max(MIN_BUFF_DURATION_ROUNDS, Math.min(MAX_BUFF_DURATION_ROUNDS, defined));
+        }
+        if (requested < MIN_BUFF_DURATION_ROUNDS || requested > MAX_BUFF_DURATION_ROUNDS) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "durationRounds 必须在 " + MIN_BUFF_DURATION_ROUNDS + " ~ " + MAX_BUFF_DURATION_ROUNDS + " 之间");
+        }
+        return requested;
+    }
+
+    private static int rowNoOf(MapCellEntity cell, Integer fallback) {
+        return cell == null || cell.getRowNo() == null ? (fallback == null ? 0 : fallback) : cell.getRowNo();
+    }
+
+    private static int colNoOf(MapCellEntity cell, Integer fallback) {
+        return cell == null || cell.getColNo() == null ? (fallback == null ? 0 : fallback) : cell.getColNo();
     }
 
     // ---------- 校验 ----------

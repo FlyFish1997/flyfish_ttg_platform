@@ -190,6 +190,22 @@ public class BattleService {
     private static final String ATTR_AGILITY = "AGILITY";
     private static final String ATTR_CHARM = "CHARM";
 
+    /**
+     * 批次 71（契约 §70.9）：**战役增减益**的读取口径两个码值。
+     *
+     * - `CAMPAIGN_BUFF_TARGET_CHARACTER`：只有挂在角色身上的实例行才进有效属性
+     *   （`MAP_CELL` 的增减益**本批不挂到角色**，契约 §70.12 第 1 条）；
+     * - `ATTR_EFFECT_TARGET`：只有 `ATTR` 类效果并入有效属性；另外五类是即时结算，
+     *   施加时已经写进角色卡，再叠一次就是重复结算（业务规则 §28 R2）。
+     *
+     * 从 `campaignbuff.CampaignBuffTypes` / `buff.BuffEffectTargets` 引用而不是在这里
+     * 再写一遍字符串：码值的真源只有一份。
+     */
+    private static final String CAMPAIGN_BUFF_TARGET_CHARACTER =
+            com.flyfish.prd.campaignbuff.CampaignBuffTypes.CHARACTER;
+    private static final String ATTR_EFFECT_TARGET =
+            com.flyfish.prd.buff.BuffEffectTargets.ATTR;
+
     /** 格子加成主体：地图底色格 / 落位物化格（字典 `ATTR_OWNER_TYPE`）。 */
     private static final String OWNER_MAP_CELL = "MAP_CELL";
     private static final String OWNER_MAP_BUILDING_CELL = "MAP_BUILDING_CELL";
@@ -228,6 +244,14 @@ public class BattleService {
     private final CampaignActionRepository actionRepository;
     private final BattleBuffRepository buffRepository;
     private final JdbcTemplate jdbc;
+    /**
+     * 批次 71（契约 §70.8 / 业务规则 §28 R6 / R7）：**地图格增减益管理器的唯一实现**。
+     *
+     * 本类只用它的 {@code tickCampaignRound}——战役回合推进时递减实例行剩余回合、归零即删。
+     * 依赖方向是单向的：它只依赖仓储（战役 / 章节 / 地图 / 两张增减益表），**不依赖本类**，
+     * 所以注入它不会成环。
+     */
+    private final com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager;
     /**
      * **体力的唯一实现**（Lead 裁定 Q2）：本类不写任何体力 SQL，只调它的
      * `of` / `deduct` / `refill`；口诀是「NULL = 未初始化 → 视为满值」。
@@ -269,7 +293,8 @@ public class BattleService {
                          SkillCastService skillCastService,
                          EffectiveAttributeService effectiveAttributeService,
                          CharacterProgressService characterProgressService,
-                         com.flyfish.prd.ai.AiPendingGuard aiPendingGuard) {
+                         com.flyfish.prd.ai.AiPendingGuard aiPendingGuard,
+                         com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -283,6 +308,7 @@ public class BattleService {
         this.effectiveAttributeService = effectiveAttributeService;
         this.characterProgressService = characterProgressService;
         this.aiPendingGuard = aiPendingGuard;
+        this.mapCellBuffManager = mapCellBuffManager;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -850,9 +876,11 @@ public class BattleService {
         CharacterStats attackerStats = requireStats(actor.characterId());
         CharacterStats defenderStats = requireStats(target.characterId());
         EffectiveAttrs attacker = effectiveAttrs(battle.getBattleId(), actor.participantId(),
-                actor.characterId(), attackerStats);
+                actor.characterId(), attackerStats,
+                new CampaignBuffScope(battle.getCampaignId(), actor.campaignCharacterId()));
         EffectiveAttrs defender = effectiveAttrs(battle.getBattleId(), target.participantId(),
-                target.characterId(), defenderStats);
+                target.characterId(), defenderStats,
+                new CampaignBuffScope(battle.getCampaignId(), target.campaignCharacterId()));
         CellBonus attackerCell = cellBonus(actor.characterId(), battle.getMapId());
         CellBonus defenderCell = cellBonus(target.characterId(), battle.getMapId());
 
@@ -944,9 +972,11 @@ public class BattleService {
         CharacterStats attackerStats = requireStats(actor.characterId());
         CharacterStats defenderStats = requireStats(target.characterId());
         EffectiveAttrs attacker = effectiveAttrs(battle.getBattleId(), actor.participantId(),
-                actor.characterId(), attackerStats);
+                actor.characterId(), attackerStats,
+                new CampaignBuffScope(battle.getCampaignId(), actor.campaignCharacterId()));
         EffectiveAttrs defender = effectiveAttrs(battle.getBattleId(), target.participantId(),
-                target.characterId(), defenderStats);
+                target.characterId(), defenderStats,
+                new CampaignBuffScope(battle.getCampaignId(), target.campaignCharacterId()));
         CellBonus attackerCell = cellBonus(actor.characterId(), battle.getMapId());
         CellBonus defenderCell = cellBonus(target.characterId(), battle.getMapId());
 
@@ -2040,8 +2070,10 @@ public class BattleService {
         BattleModifiers modifiers = BattleModifiers.ZERO;
         CharacterStats attackerStats = requireStats(actor.characterId());
         CharacterStats defenderStats = requireStats(target.characterId());
-        EffectiveAttrs attacker = campaignEffectiveAttrs(actor.characterId());
-        EffectiveAttrs defender = campaignEffectiveAttrs(target.characterId());
+        EffectiveAttrs attacker = campaignEffectiveAttrs(
+                context.campaignId(), actor.campaignCharacterId(), actor.characterId());
+        EffectiveAttrs defender = campaignEffectiveAttrs(
+                context.campaignId(), target.campaignCharacterId(), target.characterId());
         CellBonus attackerCell = campaignCellBonus(context, actor.characterId());
         CellBonus defenderCell = campaignCellBonus(context, target.characterId());
         HitResult hit = resolveCampaignHit(context, attacker, defender, attackerCell, defenderCell);
@@ -2089,8 +2121,10 @@ public class BattleService {
         BattleModifiers modifiers = BattleModifiers.ZERO;
         CharacterStats attackerStats = requireStats(actor.characterId());
         CharacterStats defenderStats = requireStats(target.characterId());
-        EffectiveAttrs attacker = campaignEffectiveAttrs(actor.characterId());
-        EffectiveAttrs defender = campaignEffectiveAttrs(target.characterId());
+        EffectiveAttrs attacker = campaignEffectiveAttrs(
+                context.campaignId(), actor.campaignCharacterId(), actor.characterId());
+        EffectiveAttrs defender = campaignEffectiveAttrs(
+                context.campaignId(), target.campaignCharacterId(), target.characterId());
         CellBonus attackerCell = campaignCellBonus(context, actor.characterId());
         CellBonus defenderCell = campaignCellBonus(context, target.characterId());
         HitResult hit = resolveCampaignHit(context, attacker, defender, attackerCell, defenderCell);
@@ -2147,11 +2181,76 @@ public class BattleService {
         return new HitResult(hitValue, hitRoll, hitRoll <= hitValue);
     }
 
-    /** 战役层有效属性 = 角色卡的常驻三路（天赋 / 被动技能 / 物品；无本场增益）。 */
-    private EffectiveAttrs campaignEffectiveAttrs(String characterId) {
+    /**
+     * 战役层有效属性 = 角色卡的常驻三路（天赋 / 被动技能 / 物品；无本场增益）
+     * **+ 本战役该角色身上的 ATTR 增减益**（批次 71 / 契约 §70.9）。
+     *
+     * ⚠️ **基础五项仍然缺**：本方法只返回 `residentSums`，没有加 `T_CHARACTER` 的 `strength` 等基础列——
+     * 这是**待办 D87 的既有问题**（已登记、未确认），本批**刻意不修**（那是另一个口径，
+     * 顺手修会把这一批的 diff 变成两件事）。所以这里只在原值上**同比叠加**增减益：
+     * 缺基础值时两边都缺，相对量是对的。真要修 D87 时只需在本方法里把基础值补上，增减益这一项不用动。
+     * {@code settleCampaignInitiative} 因此也**刻意不用**本方法（它自己取了基础行，
+     * 见 {@link #campaignInitiativeRows}）。
+     *
+     * @param campaignId           本战役（增减益实例按战役隔离，业务规则 §28 R7）
+     * @param campaignCharacterId  战役角色卡：增减益实例的 `target_id` 是**它**，不是 `T_CHARACTER` 那张卡
+     * @param characterId          角色卡（常驻三路要按它取）
+     */
+    private EffectiveAttrs campaignEffectiveAttrs(String campaignId, String campaignCharacterId,
+                                                  String characterId) {
         EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService.residentSums(characterId);
-        return new EffectiveAttrs(resident.strength(), resident.constitution(), resident.spirit(),
-                resident.agility(), resident.charm());
+        CampaignBuffAttrBonus bonus = campaignBuffAttrBonus(campaignId, campaignCharacterId);
+        return new EffectiveAttrs(
+                resident.strength() + bonus.strength(),
+                resident.constitution() + bonus.constitution(),
+                resident.spirit() + bonus.spirit(),
+                resident.agility() + bonus.agility(),
+                resident.charm() + bonus.charm());
+    }
+
+    /**
+     * **本战役该角色身上的 ATTR 增减益之和**（批次 71 / 契约 §70.9）。
+     *
+     * 口径逐条（改任何一条都要回契约对一遍）：
+     *
+     * 1. 只算 `target_type = CHARACTER` 且 `remaining_rounds > 0` 的实例行——
+     *    `MAP_CELL` 的增减益**本批不挂到角色身上**（契约 §70.12 第 1 条，用户明确划出范围）；
+     * 2. 只算 `effect_target = ATTR` 的效果行：即时结算那五类在施加时已经写进角色卡，
+     *    再在这里加一次就是重复结算（业务规则 §28 R2）；
+     * 3. **不 join `T_BUFF.status`**：定义停用后，已在战役里的实例行**继续生效**
+     *    （契约 §70.4 第 6 条）——加了状态过滤会让「停用定义」变成一次隐式清除；
+     * 4. 只在本战役内生效：`EffectiveAttributeService` 那四路一个字不改，
+     *    跨战役读口 `GET /characters/{id}/effective-attrs` 不含它（契约 §70.9 / §70.13 第 5 条）。
+     *
+     * 一次查询取齐五项（`group by attr_code`），不按属性各查一次：本方法在每次命中 / 伤害结算里
+     * 对攻守双方各调一次，逐项查会把一次行动放大成 10 次往返。
+     */
+    private CampaignBuffAttrBonus campaignBuffAttrBonus(String campaignId, String campaignCharacterId) {
+        if (campaignId == null || campaignCharacterId == null) {
+            return CampaignBuffAttrBonus.NONE;
+        }
+        List<AttrSum> rows = jdbc.query(
+                "select e.attr_code as attr_code, coalesce(sum(e.effect_value), 0) as total"
+                        + " from public.t_campaign_buff b"
+                        + " join public.t_buff_effect e on e.buff_id = b.buff_id"
+                        + " where b.campaign_id = ? and b.target_type = ? and b.target_id = ?"
+                        + "   and b.remaining_rounds > 0 and e.effect_target = ?"
+                        + " group by e.attr_code",
+                (rs, rowNum) -> new AttrSum(rs.getString("attr_code"), rs.getInt("total")),
+                campaignId, CAMPAIGN_BUFF_TARGET_CHARACTER, campaignCharacterId, ATTR_EFFECT_TARGET);
+        Map<String, Integer> sums = new HashMap<>();
+        for (AttrSum row : rows) {
+            // `attr_code` 为空（脏数据）：不并进任何一项，也不抛错——它不影响其余四项的求和
+            if (row.attrCode() != null) {
+                sums.merge(row.attrCode(), row.value(), Integer::sum);
+            }
+        }
+        return new CampaignBuffAttrBonus(
+                sums.getOrDefault(ATTR_STRENGTH, 0),
+                sums.getOrDefault(ATTR_CONSTITUTION, 0),
+                sums.getOrDefault(ATTR_SPIRIT, 0),
+                sums.getOrDefault(ATTR_AGILITY, 0),
+                sums.getOrDefault(ATTR_CHARM, 0));
     }
 
     /** 战役层格子加成：没有地图就没有加成（与战斗内「没位置按无加成」同一条口径）。 */
@@ -2312,9 +2411,18 @@ public class BattleService {
     /**
      * 战役层回合推进（契约 §57.3）：`T_CAMPAIGN.round_no + 1`（同事务把进行中战斗的展示回合同步）、
      * 回满体力与职业点、递减增益与角色状态。
+     *
+     * **批次 71（契约 §70.8 / 业务规则 §28 R6）追加一步**：战役增减益实例行的剩余回合递减，
+     * 归零即**物理删除**。调用位置是**判据本身**——用户口径「当前回合结束、下一回合开始前」，
+     * 所以必须**先** {@code tickCampaignRound}、**再** `round_no + 1`：
+     * 反过来的话，刚施加 1 回合的增减益会在施加当回合就被扣掉，等于一施加就过期。
+     * 递减口径与 `T_BATTLE_BUFF` / `T_CHARACTER_STATE` 那两条**故意不一致**（它们留墓碑行、本表删行），
+     * 理由写在业务规则 §28 R6，不是漏了。
      */
     private void advanceCampaignRound(String campaignId) {
         LocalDateTime now = LocalDateTime.now();
+        // 批次 71（契约 §70.8）：**先**递减增减益实例（归零即删），**再**把回合号 +1。
+        mapCellBuffManager.tickCampaignRound(campaignId);
         int next = campaignRoundNo(campaignId) + 1;
         jdbc.update("update public.t_campaign set round_no = ?, updated_at = ? where campaign_id = ?",
                 next, now, campaignId);
@@ -2681,24 +2789,46 @@ public class BattleService {
     // 常驻四路（天赋 / 被动技能 / 物品 / 角色状态）只有一份实现：EffectiveAttributeService
     // （批次 33 / D54 + 批次 34 / D56，契约 §40.4 / §41.4）；本类**只加**本场增益。§3.5 公式结构一个字不改。
     // 不受属性上限约束；增益到期（remaining_rounds = 0）后立即不再参与。
+    //
+    // 批次 71（契约 §70.9）在**本类**再叠一路：本战役 `target_type = CHARACTER` 且
+    // `remaining_rounds > 0` 的 `effect_target = ATTR` 效果之和。它**不并进**
+    // EffectiveAttributeService：那个服务的读口是跨战役的（GET /characters/{id}/effective-attrs），
+    // 把战役增减益并进去会让「A 战役的诅咒」出现在「B 战役的命中计算」里（§70.13 第 5 条）。
 
-    /** 用基础属性构造有效属性（先手 / 命中 / 伤害共用这一处）。 */
+    /**
+     * 用基础属性构造有效属性（先手 / 命中 / 伤害共用这一处）。
+     *
+     * 批次 71（契约 §70.9）加 `campaignBuff`：战斗内也要叠加**本战役**的 ATTR 增减益——
+     * 战斗发生在战役里，「只在战役内生效」不等于「只在战役层无战斗动作里生效」。
+     */
     private EffectiveAttrs effectiveAttrs(String battleId, String participantId,
-                                          String characterId, CharacterStats base) {
+                                          String characterId, CharacterStats base,
+                                          CampaignBuffScope campaignBuff) {
         return effectiveAttrs(battleId, participantId, characterId,
-                base.strength(), base.constitution(), base.spirit(), base.agility(), base.charm());
+                base.strength(), base.constitution(), base.spirit(), base.agility(), base.charm(),
+                campaignBuff);
     }
 
     private EffectiveAttrs effectiveAttrs(String battleId, String participantId, String characterId,
-                                          int strength, int constitution, int spirit, int agility, int charm) {
+                                          int strength, int constitution, int spirit, int agility, int charm,
+                                          CampaignBuffScope campaignBuff) {
         // 角色卡有效属性（常驻三路）→ 唯一实现；本类不再自己写天赋 / 技能 / 物品的 SQL
         EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService.residentSums(characterId);
+        // 本场战斗增益（T_BATTLE_BUFF）与本战役增减益（T_CAMPAIGN_BUFF）**并存但不合并**
+        // （契约 §70.12 第 6 条 / §70.13 末条）：两路各自求和后同向相加，谁也不改写谁。
+        CampaignBuffAttrBonus campaignBonus = campaignBuffAttrBonus(
+                campaignBuff.campaignId(), campaignBuff.campaignCharacterId());
         return new EffectiveAttrs(
-                strength + resident.strength() + buffAttrBonus(battleId, participantId, ATTR_STRENGTH),
-                constitution + resident.constitution() + buffAttrBonus(battleId, participantId, ATTR_CONSTITUTION),
-                spirit + resident.spirit() + buffAttrBonus(battleId, participantId, ATTR_SPIRIT),
-                agility + resident.agility() + buffAttrBonus(battleId, participantId, ATTR_AGILITY),
-                charm + resident.charm() + buffAttrBonus(battleId, participantId, ATTR_CHARM));
+                strength + resident.strength() + buffAttrBonus(battleId, participantId, ATTR_STRENGTH)
+                        + campaignBonus.strength(),
+                constitution + resident.constitution() + buffAttrBonus(battleId, participantId, ATTR_CONSTITUTION)
+                        + campaignBonus.constitution(),
+                spirit + resident.spirit() + buffAttrBonus(battleId, participantId, ATTR_SPIRIT)
+                        + campaignBonus.spirit(),
+                agility + resident.agility() + buffAttrBonus(battleId, participantId, ATTR_AGILITY)
+                        + campaignBonus.agility(),
+                charm + resident.charm() + buffAttrBonus(battleId, participantId, ATTR_CHARM)
+                        + campaignBonus.charm());
     }
 
     /** 本场本参战者生效增益的修正之和（`remaining_rounds > 0`；0 的行不生效、行保留）。 */
@@ -3324,14 +3454,26 @@ public class BattleService {
                         rs.getInt("charm"), rs.getInt("spirit")),
                 battleId);
         List<InitiativeRow> rows = new ArrayList<>(bases.size());
+        // 批次 71（契约 §70.9）：先手也读有效属性，所以战役增减益同样计入——
+        // 「只在战役内生效」对战斗内先手结算一样成立。battle_id → campaign_id 只查一次。
+        String campaignId = campaignIdOfBattle(battleId);
         for (InitiativeBaseRow base : bases) {
             EffectiveAttrs effective = effectiveAttrs(battleId, base.participantId(), base.characterId(),
-                    base.strength(), base.constitution(), base.spirit(), base.agility(), base.charm());
+                    base.strength(), base.constitution(), base.spirit(), base.agility(), base.charm(),
+                    new CampaignBuffScope(campaignId, base.campaignCharacterId()));
             rows.add(new InitiativeRow(base.participantId(), base.campaignCharacterId(), base.characterId(),
                     base.createdAt(), effective.agility(), effective.strength(), effective.constitution(),
                     effective.charm(), effective.spirit()));
         }
         return rows;
+    }
+
+    /** 一场战斗所属的战役（先手 / 有效属性并入要按它取战役增减益，契约 §70.9）。查不到返回 null。 */
+    private String campaignIdOfBattle(String battleId) {
+        List<String> ids = jdbc.query(
+                "select campaign_id from public.t_battle where battle_id = ?",
+                (rs, rowNum) -> rs.getString("campaign_id"), battleId);
+        return ids.isEmpty() ? null : ids.get(0);
     }
 
     private CampaignActionEntity newAction(BattleEntity battle, String actionType,
@@ -3455,9 +3597,34 @@ public class BattleService {
 
     /**
      * 有效属性：角色卡有效属性（基础 + 天赋 + 被动技能 + 物品，§40.4 第 2–4 条）
-     * + 本场生效增益（§40.4 第 6 条）。常驻三路来自 {@link EffectiveAttributeService}。
+     * + 本场生效增益（§40.4 第 6 条）+ 本战役 ATTR 增减益（批次 71 / 契约 §70.9）。
+     * 常驻三路来自 {@link EffectiveAttributeService}。
      */
     private record EffectiveAttrs(int strength, int constitution, int spirit, int agility, int charm) {
+    }
+
+    /**
+     * 「哪一份战役增减益要计入有效属性」（批次 71 / 契约 §70.9）：`campaign_id` + 战役角色卡 id。
+     *
+     * 两个值都**可空**（战斗可能还没落到战役上 / 参战者行缺角色卡）：为空时
+     * {@link #campaignBuffAttrBonus} 直接返回 0，不让脏数据把一次命中结算打成 500。
+     */
+    private record CampaignBuffScope(String campaignId, String campaignCharacterId) {
+    }
+
+    /**
+     * 本战役该角色身上的 ATTR 增减益之和（五项一次算完）。
+     *
+     * 单独一个 record 而不是在 {@link #campaignBuffAttrBonus} 里逐项查：一次行动要对攻守双方各算一次，
+     * 逐项查会把一次结算放大成 10 次往返。{@link #NONE} 给「没有战役上下文」的路径用。
+     */
+    private record CampaignBuffAttrBonus(int strength, int constitution, int spirit, int agility, int charm) {
+
+        static final CampaignBuffAttrBonus NONE = new CampaignBuffAttrBonus(0, 0, 0, 0, 0);
+    }
+
+    /** 一次 `group by attr_code` 的求和行（`attr_code` 可空：脏数据行按不并入处理）。 */
+    private record AttrSum(String attrCode, int value) {
     }
 
     /** 先手基础行（未经有效属性叠加），见 {@link #initiativeRows}。 */

@@ -433,6 +433,74 @@ alter table public.t_bookshelf add constraint if not exists pk_t_bookshelf prima
 
 create index if not exists idx_t_bookshelf_01 on public.t_bookshelf (shop_id);
 
+-- ======== t-buff-effect.json ========
+create table if not exists public.t_buff_effect (
+    buff_effect_id varchar(32) not null,
+    buff_id varchar(32),
+    effect_target varchar(64),
+    attr_code varchar(64),
+    effect_value int,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_buff_effect is '增减益效果行（一行一种效果；一个增减益可同时改多项；属性能量类即时结算，属性类并入有效属性）';
+comment on column public.t_buff_effect.buff_effect_id is '效果行ID';
+comment on column public.t_buff_effect.buff_id is '所属增减益（存增减益的 buff_id）';
+comment on column public.t_buff_effect.effect_target is '作用目标：生命值 / 精神值 / 体力点 / 心灵点 / 职业点 / 五项属性（取字典 BUFF_EFFECT_TARGET）';
+comment on column public.t_buff_effect.attr_code is '属性码（取字典 CHAR_ATTR；只有 effect_target = ATTR 时有值，其余目标必须为空）';
+comment on column public.t_buff_effect.effect_value is '效果数值（可为负；不得为 0；|值| ≤ 999；负值即为减益方向，与 buff_category 无关）';
+comment on column public.t_buff_effect.created_at is '创建时间';
+comment on column public.t_buff_effect.updated_at is '最后修改时间';
+comment on column public.t_buff_effect.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_buff_effect.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_buff_effect.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_buff_effect add constraint if not exists pk_t_buff_effect primary key (buff_effect_id);
+
+create unique index if not exists uq_t_buff_effect on public.t_buff_effect (buff_id, effect_target, attr_code);
+
+-- ======== t-buff.json ========
+create table if not exists public.t_buff (
+    buff_id varchar(32) not null,
+    creator_id varchar(32),
+    buff_name varchar(200),
+    buff_desc varchar(2000),
+    buff_category varchar(64),
+    duration_rounds int,
+    effect_desc varchar(2000),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_buff is '增减益定义（增益 / 减益两类；效果行见 T_BUFF_EFFECT；可施加到角色，也可挂靠在地图格上；D93）';
+comment on column public.t_buff.buff_id is '增减益ID';
+comment on column public.t_buff.creator_id is '创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史增减益，只有管理员能维护；店家只能维护自己创建的增减益）';
+comment on column public.t_buff.buff_name is '增减益名称';
+comment on column public.t_buff.buff_desc is '增减益描述';
+comment on column public.t_buff.buff_category is '类别：增益 / 减益（取字典 BUFF_CATEGORY；纯展示分类，不参与效果计算）';
+comment on column public.t_buff.duration_rounds is '默认持续回合（1~99；施加到角色或挂靠到地图格时可覆盖，缺省取本值）';
+comment on column public.t_buff.effect_desc is '效果说明（规则相关，先用文本描述）';
+comment on column public.t_buff.status is '状态：启用 / 停用（取字典 ENABLE_STATUS；停用后不能新施加、不能新挂靠，已存在的行照原回合数走完）';
+comment on column public.t_buff.created_at is '创建时间';
+comment on column public.t_buff.updated_at is '最后修改时间';
+comment on column public.t_buff.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_buff.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_buff.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_buff add constraint if not exists pk_t_buff primary key (buff_id);
+
+create index if not exists idx_t_buff_01 on public.t_buff (creator_id);
+
+create index if not exists idx_t_buff_02 on public.t_buff (buff_category);
+
 -- ======== t-building-cell.json ========
 create table if not exists public.t_building_cell (
     building_cell_id varchar(32) not null,
@@ -602,6 +670,42 @@ create index if not exists idx_t_campaign_action_01 on public.t_campaign_action 
 create index if not exists idx_t_campaign_action_02 on public.t_campaign_action (actor_campaign_character_id);
 
 create index if not exists idx_t_campaign_action_03 on public.t_campaign_action (battle_id);
+
+-- ======== t-campaign-buff.json ========
+create table if not exists public.t_campaign_buff (
+    campaign_buff_id varchar(32) not null,
+    campaign_id varchar(32),
+    target_type varchar(64),
+    target_id varchar(32),
+    buff_id varchar(32),
+    remaining_rounds int,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_buff is '战役增减益实例（按战役隔离：地图格挂靠物化出来的副本与施加到角色身上的增减益都落这里；战役回合推进时剩余回合 −1，为 0 即删除行）';
+comment on column public.t_campaign_buff.campaign_buff_id is '战役增减益行ID';
+comment on column public.t_campaign_buff.campaign_id is '所属战役（存战役的 campaign_id；增减益实例按战役隔离）';
+comment on column public.t_campaign_buff.target_type is '挂靠目标类型：地图格 / 角色（取字典 CAMPAIGN_BUFF_TARGET）';
+comment on column public.t_campaign_buff.target_id is '目标ID（按 target_type 指向 T_MAP_CELL.map_cell_id 或 T_CAMPAIGN_CHARACTER.campaign_character_id）';
+comment on column public.t_campaign_buff.buff_id is '增减益定义（存增减益定义的 buff_id）';
+comment on column public.t_campaign_buff.remaining_rounds is '剩余回合（每个战役回合 −1；为 0 即删除本行；挂到角色时重复施加 = 刷新本列而不是新增行）';
+comment on column public.t_campaign_buff.created_at is '创建时间';
+comment on column public.t_campaign_buff.updated_at is '最后修改时间';
+comment on column public.t_campaign_buff.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_buff.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_buff.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_buff add constraint if not exists pk_t_campaign_buff primary key (campaign_buff_id);
+
+create unique index if not exists uq_t_campaign_buff on public.t_campaign_buff (campaign_id, target_type, target_id, buff_id);
+
+create index if not exists idx_t_campaign_buff_02 on public.t_campaign_buff (campaign_id);
+
+create index if not exists idx_t_campaign_buff_03 on public.t_campaign_buff (target_type, target_id);
 
 -- ======== t-campaign-character.json ========
 create table if not exists public.t_campaign_character (
@@ -1264,6 +1368,38 @@ alter table public.t_map_building add constraint if not exists pk_t_map_building
 create index if not exists idx_t_map_building_01 on public.t_map_building (map_id);
 
 create index if not exists idx_t_map_building_02 on public.t_map_building (building_id);
+
+-- ======== t-map-cell-buff.json ========
+create table if not exists public.t_map_cell_buff (
+    map_cell_buff_id varchar(32) not null,
+    map_cell_id varchar(32),
+    map_id varchar(32),
+    buff_id varchar(32),
+    duration_rounds int,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_map_cell_buff is '地图格增减益挂靠（地图编辑期维护的模板行：一格可挂多条，同一条在同一格只能挂一份；战役建立时按章节物化成战役副本）';
+comment on column public.t_map_cell_buff.map_cell_buff_id is '地图格增减益行ID';
+comment on column public.t_map_cell_buff.map_cell_id is '地图格子（存地图格子的 map_cell_id）';
+comment on column public.t_map_cell_buff.map_id is '所属地图（存地图的 map_id；冗余列，供按图列出与按章节物化使用）';
+comment on column public.t_map_cell_buff.buff_id is '增减益定义（存增减益定义的 buff_id）';
+comment on column public.t_map_cell_buff.duration_rounds is '挂在格上的持续回合（1~99，覆盖增减益定义的默认值）';
+comment on column public.t_map_cell_buff.created_at is '创建时间';
+comment on column public.t_map_cell_buff.updated_at is '最后修改时间';
+comment on column public.t_map_cell_buff.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_map_cell_buff.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_map_cell_buff.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_map_cell_buff add constraint if not exists pk_t_map_cell_buff primary key (map_cell_buff_id);
+
+create unique index if not exists uq_t_map_cell_buff on public.t_map_cell_buff (map_cell_id, buff_id);
+
+create index if not exists idx_t_map_cell_buff_02 on public.t_map_cell_buff (map_id);
 
 -- ======== t-map-cell.json ========
 create table if not exists public.t_map_cell (
@@ -3151,3 +3287,53 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_FORBIDDEN_TYPE_ITEM', 'FORBIDDEN_TYPE', 'ITEM', '物品', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'FORBIDDEN_TYPE' and item_code = 'ITEM');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_BUFF_CATEGORY_BUFF', 'BUFF_CATEGORY', 'BUFF', '增益', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BUFF_CATEGORY' and item_code = 'BUFF');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_BUFF_CATEGORY_DEBUFF', 'BUFF_CATEGORY', 'DEBUFF', '减益', null, 2, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BUFF_CATEGORY' and item_code = 'DEBUFF');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_b4a27ba1b6ee69c4b49de1c00e4', 'BUFF_EFFECT_TARGET', 'HEALTH_POINT', '生命值', null, 1, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BUFF_EFFECT_TARGET' and item_code = 'HEALTH_POINT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_560304833107dadd854a65612ba', 'BUFF_EFFECT_TARGET', 'SPIRIT_POINT', '精神值', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BUFF_EFFECT_TARGET' and item_code = 'SPIRIT_POINT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_69478830dafe76c2d6a942a5685', 'BUFF_EFFECT_TARGET', 'STAMINA_POINT', '体力点', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BUFF_EFFECT_TARGET' and item_code = 'STAMINA_POINT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_10ae827750749b17f7a644f3d95', 'BUFF_EFFECT_TARGET', 'MIND_POINT', '心灵点', null, 4, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BUFF_EFFECT_TARGET' and item_code = 'MIND_POINT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_f72e44eea5a6713303067549789', 'BUFF_EFFECT_TARGET', 'PROFESSION_POINT', '职业点', null, 5, 1, '#C2783C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BUFF_EFFECT_TARGET' and item_code = 'PROFESSION_POINT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_BUFF_EFFECT_TARGET_ATTR', 'BUFF_EFFECT_TARGET', 'ATTR', '五项属性', null, 6, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'BUFF_EFFECT_TARGET' and item_code = 'ATTR');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_f55cab0c7302854cc719951780e', 'CAMPAIGN_BUFF_TARGET', 'MAP_CELL', '地图格', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_BUFF_TARGET' and item_code = 'MAP_CELL');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_6ea8732b73d7927799353ad349d', 'CAMPAIGN_BUFF_TARGET', 'CHARACTER', '角色', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_BUFF_TARGET' and item_code = 'CHARACTER');

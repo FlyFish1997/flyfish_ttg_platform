@@ -1,0 +1,26 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_BUFF",
+  "tableDesc": "增减益定义（增益 / 减益两类；效果行见 T_BUFF_EFFECT；可施加到角色，也可挂靠在地图格上；D93）",
+  "fields": [
+    { "name": "buff_id", "desc": "增减益ID", "type": "字符型", "length": 32 },
+    { "name": "creator_id", "desc": "创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史增减益，只有管理员能维护；店家只能维护自己创建的增减益）", "type": "字符型", "length": 32 },
+    { "name": "buff_name", "desc": "增减益名称", "type": "字符型", "length": 200 },
+    { "name": "buff_desc", "desc": "增减益描述", "type": "字符型", "length": 2000 },
+    { "name": "buff_category", "desc": "类别：增益 / 减益（取字典 BUFF_CATEGORY；纯展示分类，不参与效果计算）", "type": "字符型", "length": 64 },
+    { "name": "duration_rounds", "desc": "默认持续回合（1~99；施加到角色或挂靠到地图格时可覆盖，缺省取本值）", "type": "整型" },
+    { "name": "effect_desc", "desc": "效果说明（规则相关，先用文本描述）", "type": "字符型", "length": 2000 },
+    { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS；停用后不能新施加、不能新挂靠，已存在的行照原回合数走完）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["buff_id"] },
+  "indexes": [
+    { "fields": ["creator_id"] },
+    { "fields": ["buff_category"] }
+  ]
+}
