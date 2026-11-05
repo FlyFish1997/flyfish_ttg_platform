@@ -2,7 +2,7 @@
   "db": "h2",
   "schema": "public",
   "table": "T_CHARACTER_STATE",
-  "tableDesc": "角色状态（跨战斗的持续效果：属性修正 + 剩余回合；剩余回合按战役回合递减，批次 52 起不区分战斗 / 非战斗）",
+  "tableDesc": "角色状态（跨战斗的持续效果：属性修正 + 剩余回合；剩余回合按战役回合递减，不区分战斗 / 非战斗）",
   "fields": [
     { "name": "state_id", "desc": "状态ID", "type": "字符型", "length": 32 },
     { "name": "character_id", "desc": "角色卡（存角色卡的 character_id；状态挂在角色卡上、跨战役生效）", "type": "字符型", "length": 32 },

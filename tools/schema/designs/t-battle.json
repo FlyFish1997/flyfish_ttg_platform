@@ -9,7 +9,7 @@
     { "name": "map_id", "desc": "战斗发生的地图（存地图的 map_id；战斗中的移动都在这张图上结算）", "type": "字符型", "length": 32 },
     { "name": "status", "desc": "状态：进行中 / 已结束（取字典 BATTLE_STATUS）", "type": "字符型", "length": 64 },
     { "name": "result", "desc": "结果：NPC 方胜 / 玩家方胜 / 平 / 中止（取字典 BATTLE_RESULT；进行中留空；自动判定与店家结束共用这一列）", "type": "字符型", "length": 64 },
-    { "name": "round_no", "desc": "当前回合序号（战斗内展示字段；回合的唯一真源是 T_CAMPAIGN.round_no，批次 52 / 契约 §57 起）", "type": "整型" },
+    { "name": "round_no", "desc": "当前回合序号（战斗内展示字段；回合的唯一真源是 T_CAMPAIGN.round_no，契约 §57 起）", "type": "整型" },
     { "name": "random_seed", "desc": "随机种子（服务端掷骰的可复现来源；一场战斗一个值，测试注入同一个种子就能重放同一串骰值）", "type": "整型" },
     { "name": "started_at", "desc": "战斗开始时间", "type": "时间戳" },
     { "name": "ended_at", "desc": "战斗结束时间（未结束留空）", "type": "时间戳" },

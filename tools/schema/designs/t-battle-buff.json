@@ -12,7 +12,7 @@
     { "name": "source_type", "desc": "来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）", "type": "字符型", "length": 64 },
     { "name": "source_id", "desc": "来源主键（技能存 skill_id、物品存 item_id）", "type": "字符型", "length": 32 },
     { "name": "remaining_rounds", "desc": "剩余回合（每次进入新回合 −1；为 0 即失效，行保留不物理删除）", "type": "整型" },
-    { "name": "first_strike", "desc": "必然先手：0 不声明 / 1 必然先手（本场剩余回合 > 0 时先手排序排前；批次 47 / 契约 §52）", "type": "整型" },
+    { "name": "first_strike", "desc": "必然先手：0 不声明 / 1 必然先手（本场剩余回合 > 0 时先手排序排前；契约 §52）", "type": "整型" },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
     { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },

@@ -62,8 +62,8 @@ comment on table public.t_ai_campaign_config is '战役 AI 托管配置（每个
 comment on column public.t_ai_campaign_config.config_id is '配置ID';
 comment on column public.t_ai_campaign_config.campaign_id is '所属战役（存战役表的 campaign_id；一个战役最多一行，唯一）';
 comment on column public.t_ai_campaign_config.ai_enabled is '是否开启 AI 托管：0 未开启 / 1 已开启（未开启时不能请求 AI 决策，40941）';
-comment on column public.t_ai_campaign_config.auto_rotation_enabled is '是否开启自动轮转：0 关 / 1 开（仅在 ai_enabled = 1 时生效；缺省 0 = 关；批次 45 / 契约 §51.4）';
-comment on column public.t_ai_campaign_config.auto_rotation_interval_seconds is '自动轮转间隔秒数（非战斗叙事两次发起之间的最小间隔；范围 1..60，缺省 3；批次 45 / 契约 §51.4）';
+comment on column public.t_ai_campaign_config.auto_rotation_enabled is '是否开启自动轮转：0 关 / 1 开（仅在 ai_enabled = 1 时生效；缺省 0 = 关；契约 §51.4）';
+comment on column public.t_ai_campaign_config.auto_rotation_interval_seconds is '自动轮转间隔秒数（非战斗叙事两次发起之间的最小间隔；范围 1..60，缺省 3；契约 §51.4）';
 comment on column public.t_ai_campaign_config.note is '备注（主持人自由填写）';
 comment on column public.t_ai_campaign_config.created_at is '创建时间';
 comment on column public.t_ai_campaign_config.updated_at is '最后修改时间';
@@ -286,7 +286,7 @@ comment on column public.t_battle_buff.modifier_value is '属性修正值（可�
 comment on column public.t_battle_buff.source_type is '来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）';
 comment on column public.t_battle_buff.source_id is '来源主键（技能存 skill_id、物品存 item_id）';
 comment on column public.t_battle_buff.remaining_rounds is '剩余回合（每次进入新回合 −1；为 0 即失效，行保留不物理删除）';
-comment on column public.t_battle_buff.first_strike is '必然先手：0 不声明 / 1 必然先手（本场剩余回合 > 0 时先手排序排前；批次 47 / 契约 §52）';
+comment on column public.t_battle_buff.first_strike is '必然先手：0 不声明 / 1 必然先手（本场剩余回合 > 0 时先手排序排前；契约 §52）';
 comment on column public.t_battle_buff.created_at is '创建时间';
 comment on column public.t_battle_buff.updated_at is '最后修改时间';
 comment on column public.t_battle_buff.reserve_1 is '备用字段1（用途待定）';
@@ -359,7 +359,7 @@ comment on column public.t_battle.campaign_id is '所属战役（存战役的 ca
 comment on column public.t_battle.map_id is '战斗发生的地图（存地图的 map_id；战斗中的移动都在这张图上结算）';
 comment on column public.t_battle.status is '状态：进行中 / 已结束（取字典 BATTLE_STATUS）';
 comment on column public.t_battle.result is '结果：NPC 方胜 / 玩家方胜 / 平 / 中止（取字典 BATTLE_RESULT；进行中留空；自动判定与店家结束共用这一列）';
-comment on column public.t_battle.round_no is '当前回合序号（战斗内展示字段；回合的唯一真源是 T_CAMPAIGN.round_no，批次 52 / 契约 §57 起）';
+comment on column public.t_battle.round_no is '当前回合序号（战斗内展示字段；回合的唯一真源是 T_CAMPAIGN.round_no，契约 §57 起）';
 comment on column public.t_battle.random_seed is '随机种子（服务端掷骰的可复现来源；一场战斗一个值，测试注入同一个种子就能重放同一串骰值）';
 comment on column public.t_battle.started_at is '战斗开始时间';
 comment on column public.t_battle.ended_at is '战斗结束时间（未结束留空）';
@@ -635,19 +635,19 @@ create table if not exists public.t_campaign_action (
     reserve_3 varchar(200)
 );
 
-comment on table public.t_campaign_action is '战役行动记录（战役层回合里每一次行动的结果：移动 / 命中检定 / 伤害与骰值 / 对话，供重放与审计；批次 52 / 契约 §57 起替代 T_BATTLE_ACTION）';
+comment on table public.t_campaign_action is '战役行动记录（战役层回合里每一次行动的结果：移动 / 命中检定 / 伤害与骰值 / 对话，供重放与审计；契约 §57 起替代 T_BATTLE_ACTION）';
 comment on column public.t_campaign_action.action_id is '行动记录ID';
 comment on column public.t_campaign_action.campaign_id is '所属战役（存战役的 campaign_id；回合的归属，必填）';
-comment on column public.t_campaign_action.round_no is '第几回合（从 1 起，与行动发生时战役的回合号一致；批次 52 / §57.3 起回合号是战役层的）';
+comment on column public.t_campaign_action.round_no is '第几回合（从 1 起，与行动发生时战役的回合号一致；契约 §57.3 起回合号是战役层的）';
 comment on column public.t_campaign_action.battle_id is '所属战斗（存战斗的 battle_id；该动作发生在战斗内时填写，非战斗内的行动留空）';
 comment on column public.t_campaign_action.action_type is '行动类型：移动 / 技能伤害 / 武器伤害 / 使用物品 / 施放技能 / 对话 / 结束回合（取字典 CAMPAIGN_ACTION_TYPE）';
-comment on column public.t_campaign_action.actor_campaign_character_id is '行动者（存战役角色卡的 campaign_character_id；批次 52 起不再存参战者 ID——无战斗时也可能有行动）';
+comment on column public.t_campaign_action.actor_campaign_character_id is '行动者（存战役角色卡的 campaign_character_id；不再存参战者 ID——无战斗时也可能有行动）';
 comment on column public.t_campaign_action.target_campaign_character_id is '目标（存战役角色卡的 campaign_character_id；移动与无目标行动留空）';
 comment on column public.t_campaign_action.from_row_no is '移动起点行号（非移动行动留空）';
 comment on column public.t_campaign_action.from_col_no is '移动起点列号（非移动行动留空）';
 comment on column public.t_campaign_action.to_row_no is '移动终点行号（非移动行动留空）';
 comment on column public.t_campaign_action.to_col_no is '移动终点列号（非移动行动留空）';
-comment on column public.t_campaign_action.stamina_cost is '本次移动消耗的体力点（= 最短路径上逐格 move_cost 之和；非移动行动留空；批次 55 / 契约 §59）';
+comment on column public.t_campaign_action.stamina_cost is '本次移动消耗的体力点（= 最短路径上逐格 move_cost 之和；非移动行动留空；契约 §59）';
 comment on column public.t_campaign_action.skill_id is '使用的技能（存技能表的 skill_id；技能伤害 / 施放技能行动填写，其余留空）';
 comment on column public.t_campaign_action.item_id is '使用的物品（存物品表的 item_id；使用物品行动、以及武器伤害行动所选武器填写，其余留空）';
 comment on column public.t_campaign_action.hit_value is '命中值（10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正，再加格子加成；非攻击行动留空）';
@@ -728,7 +728,7 @@ comment on column public.t_campaign_character.campaign_id is '所属战役（存
 comment on column public.t_campaign_character.character_id is '角色卡（存角色卡的 character_id；玩家角色与 NPC 都是角色卡）';
 comment on column public.t_campaign_character.status is '状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）';
 comment on column public.t_campaign_character.combat_status is '战斗状态：可战斗 / 不可战斗（取字典 CAMPAIGN_COMBAT_STATUS）。生命值归零 → 不可战斗，可由物品 / 技能恢复；刻意不引入阵亡 / 退役';
-comment on column public.t_campaign_character.turn_order is '战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。批次 52 / 契约 §57.2 起回合上移到战役层，与 T_BATTLE_PARTICIPANT.initiative_order 同语义，结算先手时同步写入）';
+comment on column public.t_campaign_character.turn_order is '战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。契约 §57.2 起回合上移到战役层，与 T_BATTLE_PARTICIPANT.initiative_order 同语义，结算先手时同步写入）';
 comment on column public.t_campaign_character.created_at is '加入本战役的时间';
 comment on column public.t_campaign_character.updated_at is '最后修改时间';
 comment on column public.t_campaign_character.reserve_1 is '备用字段1（用途待定）';
@@ -803,8 +803,8 @@ comment on column public.t_campaign.end_date is '结团日期（未结团留空�
 comment on column public.t_campaign.player_limit is '计划人数上限';
 comment on column public.t_campaign.summary is '战役简介';
 comment on column public.t_campaign.current_chapter_no is '本战役最新进度章节序号（1 起）';
-comment on column public.t_campaign.round_no is '当前回合序号（从 1 起；批次 52 / 契约 §57 起回合是战役层机制，无论有没有进行中的战斗都照样轮流、照样结束回合——这是回合号的唯一真源）';
-comment on column public.t_campaign.random_seed is '战役层掷骰种子（建战役时生成；批次 52 / 契约 §57 起无战斗时的攻击用它掷骰，有进行中战斗的攻击仍用该战斗的 T_BATTLE.random_seed）';
+comment on column public.t_campaign.round_no is '当前回合序号（从 1 起；契约 §57 起回合是战役层机制，无论有没有进行中的战斗都照样轮流、照样结束回合——这是回合号的唯一真源）';
+comment on column public.t_campaign.random_seed is '战役层掷骰种子（建战役时生成；契约 §57 起无战斗时的攻击用它掷骰，有进行中战斗的攻击仍用该战斗的 T_BATTLE.random_seed）';
 comment on column public.t_campaign.created_at is '创建时间';
 comment on column public.t_campaign.updated_at is '最后修改时间';
 comment on column public.t_campaign.reserve_1 is '备用字段1（用途待定）';
@@ -829,7 +829,7 @@ create table if not exists public.t_cell_type_stamina (
     reserve_3 varchar(200)
 );
 
-comment on table public.t_cell_type_stamina is '地图格类型 → 体力消耗的基础数据（键 = 字典 MAP_CELL_TYPE 的码值；管理员维护；新建地图的格子默认按它写 move_cost；批次 55 / 契约 §59）';
+comment on table public.t_cell_type_stamina is '地图格类型 → 体力消耗的基础数据（键 = 字典 MAP_CELL_TYPE 的码值；管理员维护；新建地图的格子默认按它写 move_cost；契约 §59）';
 comment on column public.t_cell_type_stamina.cell_type_stamina_id is '记录ID';
 comment on column public.t_cell_type_stamina.cell_type is '地图格类型（取字典 MAP_CELL_TYPE 的码值：FLOOR / WALL / OBSTACLE / WATER / RUINS）';
 comment on column public.t_cell_type_stamina.stamina_cost is '进入该类型格子的默认体力消耗（0~99；新建地图写格子时用它填 move_cost）';
@@ -1034,7 +1034,7 @@ create table if not exists public.t_character_state (
     reserve_3 varchar(200)
 );
 
-comment on table public.t_character_state is '角色状态（跨战斗的持续效果：属性修正 + 剩余回合；剩余回合按战役回合递减，批次 52 起不区分战斗 / 非战斗）';
+comment on table public.t_character_state is '角色状态（跨战斗的持续效果：属性修正 + 剩余回合；剩余回合按战役回合递减，不区分战斗 / 非战斗）';
 comment on column public.t_character_state.state_id is '状态ID';
 comment on column public.t_character_state.character_id is '角色卡（存角色卡的 character_id；状态挂在角色卡上、跨战役生效）';
 comment on column public.t_character_state.attr_code is '修正的属性（取字典 CHAR_ATTR：力量 / 体质 / 精神 / 敏捷 / 魅力）';
@@ -1151,7 +1151,7 @@ comment on column public.t_character.agility is '敏捷属性';
 comment on column public.t_character.charm is '魅力属性';
 comment on column public.t_character.background is '角色介绍';
 comment on column public.t_character.portrait_url is '立绘图片地址';
-comment on column public.t_character.persona_id is 'AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，批次 39 / D28）';
+comment on column public.t_character.persona_id is 'AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，见待办 D28）';
 comment on column public.t_character.status is '状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）';
 comment on column public.t_character.created_at is '创建时间';
 comment on column public.t_character.updated_at is '最后修改时间';
@@ -1276,13 +1276,13 @@ comment on column public.t_item.capacity is '可容纳的体积上限（仅背�
 comment on column public.t_item.item_desc is '物品描述';
 comment on column public.t_item.effect_desc is '效果说明（规则相关，先用文本描述）';
 comment on column public.t_item.heal_amount is '使用消耗品时恢复的生命值（0 或空 = 不治疗；1~999；仅消耗品可 > 0）';
-comment on column public.t_item.weapon_damage is '武器提供的伤害修正值（0 或空 = 无加成；0~999；仅武器可 > 0；批次 37 / 契约 §44）';
-comment on column public.t_item.hand_hold_mode is '手持方式：单手 / 双手（仅武器填写，其余留空；取字典 HAND_HOLD_MODE；双手武器占两个手部槽；批次 43 / 契约 §49）';
+comment on column public.t_item.weapon_damage is '武器提供的伤害修正值（0 或空 = 无加成；0~999；仅武器可 > 0；契约 §44）';
+comment on column public.t_item.hand_hold_mode is '手持方式：单手 / 双手（仅武器填写，其余留空；取字典 HAND_HOLD_MODE；双手武器占两个手部槽；契约 §49）';
 comment on column public.t_item.stackable is '是否可以堆叠：0 不可 / 1 可';
 comment on column public.t_item.is_currency is '是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）';
-comment on column public.t_item.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装备该物品时先手排序排前；批次 47 / 契约 §52）';
-comment on column public.t_item.attack_range is '武器攻击距离（格；仅武器填写，其余留空；空 = 1；1~99；空手攻击距离 = 1；批次 55 / 契约 §59）';
-comment on column public.t_item.use_range is '物品使用距离（格；空 = 1；1~99；对自身使用恒合法（距离 0）；批次 55 / 契约 §59）';
+comment on column public.t_item.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装备该物品时先手排序排前；契约 §52）';
+comment on column public.t_item.attack_range is '武器攻击距离（格；仅武器填写，其余留空；空 = 1；1~99；空手攻击距离 = 1；契约 §59）';
+comment on column public.t_item.use_range is '物品使用距离（格；空 = 1；1~99；对自身使用恒合法（距离 0）；契约 §59）';
 comment on column public.t_item.icon_url is '物品图标图片地址（可空；为空表示用默认物品图标，读取时由服务端按物品类型补默认图地址）';
 comment on column public.t_item.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_item.created_at is '创建时间';
@@ -1987,8 +1987,8 @@ comment on column public.t_skill.cost_desc is '消耗说明（规则相关，先
 comment on column public.t_skill.cost_point_type is '施放消耗的点数类型（取字典 POINT_TYPE：职业点 / 心灵点；为空 = 不消耗点数）';
 comment on column public.t_skill.cost_amount is '每次施放消耗的点数（0~999；cost_point_type 为空时必须为 0）';
 comment on column public.t_skill.buff_duration_rounds is '施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）';
-comment on column public.t_skill.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；批次 47 / 契约 §52）';
-comment on column public.t_skill.use_range is '技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；批次 55 / 契约 §59）';
+comment on column public.t_skill.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；契约 §52）';
+comment on column public.t_skill.use_range is '技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；契约 §59）';
 comment on column public.t_skill.icon_url is '技能图标图片地址（可空；为空表示用默认技能图标，读取时由服务端补默认图地址）';
 comment on column public.t_skill.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_skill.created_at is '创建时间';
@@ -2064,7 +2064,7 @@ comment on column public.t_talent.talent_desc is '天赋描述';
 comment on column public.t_talent.talent_type is '天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）';
 comment on column public.t_talent.talent_level is '天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）';
 comment on column public.t_talent.effect_desc is '效果说明（规则相关，先用文本描述）';
-comment on column public.t_talent.first_strike is '必然先手：0 不声明 / 1 必然先手（角色持有且生效时先手排序排前；批次 47 / 契约 §52）';
+comment on column public.t_talent.first_strike is '必然先手：0 不声明 / 1 必然先手（角色持有且生效时先手排序排前；契约 §52）';
 comment on column public.t_talent.icon_url is '天赋图标图片地址（可空；为空表示用默认天赋图标，读取时由服务端补默认图地址）';
 comment on column public.t_talent.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_talent.created_at is '创建时间';

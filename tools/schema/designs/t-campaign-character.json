@@ -9,7 +9,7 @@
     { "name": "character_id", "desc": "角色卡（存角色卡的 character_id；玩家角色与 NPC 都是角色卡）", "type": "字符型", "length": 32 },
     { "name": "status", "desc": "状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）", "type": "字符型", "length": 64 },
     { "name": "combat_status", "desc": "战斗状态：可战斗 / 不可战斗（取字典 CAMPAIGN_COMBAT_STATUS）。生命值归零 → 不可战斗，可由物品 / 技能恢复；刻意不引入阵亡 / 退役", "type": "字符型", "length": 64 },
-    { "name": "turn_order", "desc": "战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。批次 52 / 契约 §57.2 起回合上移到战役层，与 T_BATTLE_PARTICIPANT.initiative_order 同语义，结算先手时同步写入）", "type": "整型" },
+    { "name": "turn_order", "desc": "战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。契约 §57.2 起回合上移到战役层，与 T_BATTLE_PARTICIPANT.initiative_order 同语义，结算先手时同步写入）", "type": "整型" },
     { "name": "created_at", "desc": "加入本战役的时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
     { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },

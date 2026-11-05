@@ -2,7 +2,7 @@
   "db": "h2",
   "schema": "public",
   "table": "T_CELL_TYPE_STAMINA",
-  "tableDesc": "地图格类型 → 体力消耗的基础数据（键 = 字典 MAP_CELL_TYPE 的码值；管理员维护；新建地图的格子默认按它写 move_cost；批次 55 / 契约 §59）",
+  "tableDesc": "地图格类型 → 体力消耗的基础数据（键 = 字典 MAP_CELL_TYPE 的码值；管理员维护；新建地图的格子默认按它写 move_cost；契约 §59）",
   "fields": [
     { "name": "cell_type_stamina_id", "desc": "记录ID", "type": "字符型", "length": 32 },
     { "name": "cell_type", "desc": "地图格类型（取字典 MAP_CELL_TYPE 的码值：FLOOR / WALL / OBSTACLE / WATER / RUINS）", "type": "字符型", "length": 64 },
