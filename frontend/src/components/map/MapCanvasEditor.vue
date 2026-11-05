@@ -4,6 +4,18 @@ import { dict } from '../../stores/dict'
 import type { CellUpsert, MapBuildingDetailView, MapCellView } from '../../api/types'
 
 /**
+ * 父层传进来的「图上角色标记」批次 74（D94）：地图编辑里放 / 移 NPC 的**只读展示数据**。
+ * 坐标是 0 起的行列（与格子同一套）；`status = ON_MAP` 的行才画，`OFF_MAP` 不画。
+ */
+export interface MapCharacterMark {
+  characterId: string
+  characterName: string
+  rowNo: number | null
+  colNo: number | null
+  status: string
+}
+
+/**
  * 图形化地图格子编辑器（**canvas 渲染**）。
  *
  * 为什么必须是 canvas：地图上限 200×200 = 40000 格，一DOM节点一格会直接卡死。
@@ -40,7 +52,7 @@ interface PlaceShape {
   cells: Array<{ rowNo: number; colNo: number }>
 }
 
-type Tool = 'brush' | 'erase' | 'rect' | 'place' | 'select'
+type Tool = 'brush' | 'erase' | 'rect' | 'place' | 'npc' | 'select'
 
 interface CellValues {
   cellType: string
@@ -92,8 +104,13 @@ const props = withDefaults(
      * 落笔 / 矩形填充 / 表格改类型时按它自动写 `move_cost`。**未加载到的类型按 1 兜底**（不阻断编辑）。
      */
     cellTypeCosts?: Record<string, number>
+    /**
+     * （批次 74 / D94）图上角色标记（只读展示 + 「放 NPC」工具点击目标）：
+     * 父层从 `GET /api/maps/{id}/characters` 读回来传进来；画布只负责画 ◆ 与点击回传。
+     */
+    characters?: MapCharacterMark[]
   }>(),
-  { placeShape: null, selectionBlocked: null, restoringAll: false, cellTypeCosts: () => ({}) }
+  { placeShape: null, selectionBlocked: null, restoringAll: false, cellTypeCosts: () => ({}), characters: () => [] }
 )
 
 const emit = defineEmits<{
@@ -108,6 +125,11 @@ const emit = defineEmits<{
   (e: 'restore', payload: { mapBuildingId: string; rowNo: number; colNo: number }): void
   /** 整栋复原（ / §30.3）：只对「已摧毁」落位出现。 */
   (e: 'restoreAll', mapBuildingId: string): void
+  /**
+   * （批次 74 / D94）「放 NPC」工具下点了一格：父层调 `PUT /api/characters/{id}/position`
+   * 完成放置 / 移动（判定全在服务端）；画布只回传坐标。
+   */
+  (e: 'npcCell', payload: { rowNo: number; colNo: number }): void
 }>()
 
 // ---------- 状态 ----------
@@ -410,6 +432,21 @@ function isOccupied(rowNo: number, colNo: number): boolean {
   return overlayValues.value.has(keyOf(rowNo, colNo))
 }
 
+/**
+ * （批次 74 / D94）「这一格站着谁」：`status = ON_MAP` 的角色标记按坐标索引。
+ * 同格理论上放不下两个角色（后端同格唯一 40913），所以每格至多一个标记。
+ */
+const characterCells = computed(() => {
+  const m = new Map<string, MapCharacterMark>()
+  for (const ch of props.characters ?? []) {
+    if (ch.status !== 'ON_MAP' || ch.rowNo === null || ch.colNo === null) {
+      continue
+    }
+    m.set(keyOf(ch.rowNo, ch.colNo), ch)
+  }
+  return m
+})
+
 /** 选中的占用格（含它属于哪个落位、当前生效类型），给浮层里的两个逐格动作面板用。 */
 const selectedCellInfo = computed(() => {
   const c = selectedCell.value
@@ -509,7 +546,9 @@ const hoverInfo = computed(() => {
     /** 被生效落位占用 = 普通笔刷改不了（只能逐格变废墟 / 恢复原状） */
     occupied: cover !== undefined,
     changed: pendingCells.value.has(key),
-    placement: placementCells.value.get(key) ?? null
+    placement: placementCells.value.get(key) ?? null,
+    /** （批次 74 / D94）这一格站着谁（ON_MAP 角色标记；没有则 null）。 */
+    character: characterCells.value.get(key) ?? null
   }
 })
 
@@ -586,7 +625,7 @@ watch(selectedCellInfo, () => {
 })
 
 const canvasCursor = computed(() => {
-  if (tool.value === 'select') {
+  if (tool.value === 'select' || tool.value === 'npc') {
     return 'pointer'
   }
   // 普通笔刷不许改被建筑占用的格子 → 光标直接给禁止反馈（悬停浮层另有文字说明）
@@ -890,6 +929,14 @@ function onMouseDown(ev: MouseEvent): void {
   // 必须照旧给出「越界 40004 / 与完好落位重叠 40905」的提示（别被下面的占用格分支抢走）。
   if (tool.value === 'place') {
     placeAt(pos.row, pos.col)
+    scheduleDraw()
+    return
+  }
+
+  // （批次 74 / D94）「放 NPC」：选了角色后点一格 = 放置 / 移动（判定全在服务端）；
+  // 没选角色给可读提示。点被建筑占用的格也是合法试探——后端会给 40909 / 40911。
+  if (tool.value === 'npc') {
+    emit('npcCell', { rowNo: pos.row, colNo: pos.col })
     scheduleDraw()
     return
   }
@@ -1226,6 +1273,10 @@ function draw(): void {
     )
   }
 
+  // 7.6)（批次 74 / D94）图上角色标记 ◆：画在格子中央，白填深边（与出入口 ▲ 同一套高对比画法）；
+  // 「放 NPC」工具下悬停的格再给一圈青色预览描边，让人看清这一下会落到哪格。
+  drawCharacterMarks(ctx, size)
+
   // 8) 矩形填充预览：**按格画**，被建筑占用的格子不填（预览与实际写入口径一致）
   if (tool.value === 'rect' && dragging.value && rectAnchor.value && rectEnd.value) {
     const a = rectAnchor.value
@@ -1414,6 +1465,47 @@ function drawSelection(ctx: CanvasRenderingContext2D, size: number): void {
   ctx.restore()
 }
 
+/**
+ * （批次 74 / D94）图上角色标记：`status = ON_MAP` 的角色画一个 ◆（白填 + 深色描边），
+ * 只画可视窗口内的格子；格子 ≥ 20px 时在 ◆ 旁边写角色名首两字（避免整名糊住小图）。
+ */
+function drawCharacterMarks(ctx: CanvasRenderingContext2D, size: number): void {
+  const marks = characterCells.value
+  if (marks.size === 0) {
+    return
+  }
+  const showName = size >= 20
+  ctx.save()
+  ctx.fillStyle = '#ffffff'
+  ctx.strokeStyle = '#0f766e'
+  ctx.lineWidth = Math.max(1.5, Math.round(size / 20))
+  for (const [key, ch] of marks) {
+    const parts = key.split(':')
+    const r = Number(parts[0])
+    const c = Number(parts[1])
+    const cx = c * size + size / 2
+    const cy = r * size + size / 2
+    const rr = Math.max(2.5, size * 0.3)
+    ctx.beginPath()
+    ctx.moveTo(cx, cy - rr)
+    ctx.lineTo(cx + rr, cy)
+    ctx.lineTo(cx, cy + rr)
+    ctx.lineTo(cx - rr, cy)
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+    if (showName) {
+      ctx.fillStyle = '#0f172a'
+      ctx.font = `${Math.max(9, Math.min(12, Math.round(size / 2.8)))}px sans-serif`
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'top'
+      ctx.fillText(ch.characterName.slice(0, 2), c * size + 2, r * size + 1)
+      ctx.fillStyle = '#ffffff'
+    }
+  }
+  ctx.restore()
+}
+
 // ---------- 生命周期 ----------
 
 let ro: ResizeObserver | null = null
@@ -1464,6 +1556,11 @@ watch(
 )
 watch(pendingRaw, () => scheduleDraw())
 watch(cellSize, () => scheduleDraw())
+watch(
+  () => props.characters,
+  () => scheduleDraw(),
+  { deep: true }
+)
 watch(tool, () => {
   localHint.value = ''
   scheduleDraw()
@@ -1524,6 +1621,7 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
         <el-radio-button value="erase">擦除</el-radio-button>
         <el-radio-button value="rect">矩形填充</el-radio-button>
         <el-radio-button value="place">摆放建筑</el-radio-button>
+        <el-radio-button value="npc">放 NPC</el-radio-button>
         <el-radio-button value="select">选择</el-radio-button>
       </el-radio-group>
 
@@ -1559,6 +1657,9 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
             ? `已载入「${placeShape.label}」（${placeShape.cells.length} 格）：点画布定左上角；绿框可放、红框 = 越界或压到完好落位`
             : '还没选建筑：先在上方「选建筑 → 点画布定左上角」下拉里选一栋我名下已启用的建筑'
         }}
+      </el-text>
+      <el-text v-else-if="tool === 'npc'" size="small" type="info" data-testid="map-npc-tool-hint">
+        「放 NPC」：在上方下拉选一个我名下的 NPC，再点画布放位 / 移动；判定全在服务端（同格 40913、体力 40915、进出建筑 40909/40910/40911）
       </el-text>
       <el-text v-else size="small" type="info">
         点落位格子选中：整栋给「摧毁 / 撤下」（已摧毁的还有「整体复原」），被建筑占用的那一格给「变成废墟 / 恢复原状」
@@ -1600,6 +1701,9 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
       </span>
       <span class="legend-item"><i class="swatch swatch-removed" />已撤下（虚线轮廓）</span>
       <span class="legend-item"><i class="swatch swatch-locked" />被建筑占用（普通笔刷改不了）</span>
+      <span class="legend-item">
+        <i class="swatch" style="color: #0f766e">◆</i>图上角色（ON_MAP）
+      </span>
       <el-text size="small" type="info" class="grid-size">
         {{ hasGrid ? `${cols} × ${rows} = ${cols * rows} 格` : '0 格' }}
       </el-text>
@@ -1649,6 +1753,9 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
           </div>
           <div v-if="hoverInfo.changed" class="line pending">待保存：这一格已改动（还没提交）</div>
           <div v-else class="line">已保存：与服务端一致</div>
+          <div v-if="hoverInfo.character" class="line wrap">
+            站着：{{ hoverInfo.character.characterName }}
+          </div>
           <div v-if="hoverInfo.placement" class="line">
             落位 {{ hoverInfo.placement.mapBuildingId }} ·
             {{ dict.label('MAP_BUILDING_STATUS', hoverInfo.placement.status) }}

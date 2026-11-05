@@ -1335,6 +1335,18 @@ export interface PositionMapOptionView {
   campaignName: string | null
 }
 
+/**
+ * （批次 74 / D94）图上角色标记（`GET /api/maps/{mapId}/characters`）：
+ * 地图编辑页画 ◆ / 「放 NPC」用的最小字段集；`status = ON_MAP` 的行才会出现。
+ */
+export interface MapCharacterView {
+  characterId: string
+  characterName: string
+  rowNo: number | null
+  colNo: number | null
+  status: string
+}
+
 /** 站位面板里的地图元信息（只要画布需要的四项 + 类型）。 */
 export interface PositionMapSummaryView {
   mapId: string

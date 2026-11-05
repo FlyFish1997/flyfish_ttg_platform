@@ -812,4 +812,52 @@ class MapFlowTest extends AbstractApiTest {
                 "select count(*) from public.t_character_position where character_id = ? and map_id = ?",
                 Integer.class, characterId, mapId);
     }
+
+    // ---------- （D94，契约 §71.2）图上角色标记端点 ----------
+
+    /**
+     * 图上角色标记（`GET /api/maps/{mapId}/characters`）：
+     * 只有 `ON_MAP` 行出现（放 1 个、离场 1 个、再放 1 个 → 只有 1 行）、
+     * 坐标 / 名字正确；别人的图 40407；玩家 40300（权限在控制器 `SHOP_OR_ADMIN`）。
+     */
+    @Test
+    void mapCharactersListsOnlyOnMapRowsAndGuardsOwnership() {
+        String token = createShopAndLogin("it_map_chars_" + suffix);
+        String otherShop = createShopAndLogin("it_map_chars_o_" + suffix);
+        String player = createUserAndLogin("it_map_chars_p_" + suffix, Roles.PLAYER);
+        String chapterId = createStandaloneChapter(token, "图上角色");
+        String mapId = createMap(token, chapterId, "有人的图", 3, 3);
+        String npcA = newNpc(token, "标记A");
+        String npcB = newNpc(token, "标记B");
+
+        // 初始为空
+        assertThat(dataList(get("/api/maps/" + mapId + "/characters", token))).isEmpty();
+
+        // 放 A 到 (0,0)、B 到 (1,1) → 两行
+        assertThat(move(token, npcA, mapId, 0, 0).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(move(token, npcB, mapId, 1, 1).getStatusCode()).isEqualTo(HttpStatus.OK);
+        List<Map<String, Object>> two = dataList(get("/api/maps/" + mapId + "/characters", token));
+        assertThat(two).hasSize(2);
+        assertThat(two.stream().map(row -> row.get("characterId")).toList())
+                .containsExactlyInAnyOrder(npcA, npcB);
+        Map<String, Object> rowA = two.stream()
+                .filter(row -> npcA.equals(row.get("characterId"))).findFirst().orElseThrow();
+        assertThat(rowA.get("rowNo")).isEqualTo(0);
+        assertThat(rowA.get("colNo")).isEqualTo(0);
+        assertThat(rowA.get("status")).isEqualTo("ON_MAP");
+        assertThat(rowA.get("characterName")).asString().contains("标记A");
+
+        // A 离场 → 只剩 B
+        assertThat(post("/api/characters/" + npcA + "/position/leave?mapId=" + mapId, null, token)
+                .getStatusCode()).isEqualTo(HttpStatus.OK);
+        List<Map<String, Object>> one = dataList(get("/api/maps/" + mapId + "/characters", token));
+        assertThat(one).hasSize(1);
+        assertThat(one.get(0).get("characterId")).isEqualTo(npcB);
+
+        // 别人的图 → 40407（另一店家与玩家都拿不到——玩家在权限层被 SHOP_OR_ADMIN 拦下）
+        assertThat(get("/api/maps/" + mapId + "/characters", otherShop).getBody().get("code"))
+                .isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+        assertThat(get("/api/maps/" + mapId + "/characters", player).getBody().get("code"))
+                .isEqualTo(ErrorCode.FORBIDDEN.code());
+    }
 }

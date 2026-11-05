@@ -20974,6 +20974,121 @@ await check('批次71-111：战役桌面施加 HEALTH_POINT 负值增减益 / �
   must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
 })
 
+// ---------- 判据 112（批次 74 / D94）：地图编辑里放 / 移 NPC（UI 全链路）----------
+await check('批次74-112：地图编辑「放 NPC」——下拉选 NPC 自动切工具 / 点画布放位 / 再点邻格移动 / 离场 / ◆ 标记随放位出现且随离场消失（§71.1）', async () => {
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+
+  // 夹具：一张 3×4 的图 + 一张专用 NPC（复用既有取法；用图编辑动线，不需要战役）
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: `B74剧本_${suffix}`,
+    chapterName: `B74章节_${suffix}`,
+    mapName: `B74地图_${suffix}`,
+    rowCount: 3,
+    colCount: 4
+  })
+  must(!!fresh.mapId, `本轮地图应已建好：${JSON.stringify(fresh)}`)
+  const npcId = await b31CreateNpc(`B74站位NPC_${suffix}`, {
+    strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
+  })
+  const npcName = `B74站位NPC_${suffix}`
+
+  // ① 真界面：打开地图详情 → NPC 下拉出现该卡 → 选中后自动切「放 NPC」工具
+  await page.goto(`${BASE}/maps/${fresh.mapId}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="map-npc-select"]').waitFor({ state: 'visible', timeout: 20000 })
+  await pickSelectByText(page, page.locator('[data-testid="map-npc-select"]'), npcName)
+  await page.locator('[data-testid="map-npc-tool-hint"]').waitFor({ state: 'visible', timeout: 15000 })
+  await page
+    .locator('.el-radio-group .el-radio-button')
+    .filter({ hasText: '放 NPC' })
+    .locator('input[type="radio"]')
+    .waitFor({ state: 'visible', timeout: 15000 })
+    .catch(() => {})
+  // 工具选中态用 checked 属性判（radio input）
+  const npcToolChecked = await page
+    .locator('.el-radio-group .el-radio-button')
+    .filter({ hasText: '放 NPC' })
+    .locator('input[type="radio"]')
+    .isChecked()
+  must(npcToolChecked, '选中 NPC 后「放 NPC」工具应自动成为当前工具')
+
+  // ② 点画布 (0,0) 放位：等 PUT .../position 返回 200 → ◆ 标记出现（/characters 读回 1 行）
+  const editorCanvas = page.locator('[data-testid="map-editor-canvas"]')
+  await editorCanvas.waitFor({ state: 'visible', timeout: 15000 })
+  /** 点画布某一格格心：编辑器画布的格宽是自动适配的（不可写死像素），从 CSS 实际尺寸反算。 */
+  async function clickEditorCell(rowNo, colNo) {
+    const geom = await editorCanvas.evaluate((el) => ({ w: el.clientWidth, h: el.clientHeight }))
+    const cols = 4
+    const rows = 3
+    await editorCanvas.click({
+      position: {
+        x: ((colNo + 0.5) / cols) * geom.w,
+        y: ((rowNo + 0.5) / rows) * geom.h
+      }
+    })
+  }
+  const waitPlace1 = page.waitForResponse(
+    (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/characters/${npcId}/position`
+  )
+  await clickEditorCell(0, 0)
+  const place1 = await waitPlace1
+  const place1Body = await place1.json()
+  must(
+    place1.status() === 200 && place1Body?.code === 0 && place1Body?.data?.status === 'ON_MAP',
+    `点画布 (0,0) 放位应成功：${place1.status()}/${JSON.stringify(place1Body)}`
+  )
+  await page.waitForFunction(
+    (name) => document.querySelector('[data-testid="map-npc-onmap"]')?.textContent?.includes('(0, 0)'),
+    undefined,
+    { timeout: 15000 }
+  )
+  const marks1 = await apiProbe(page, `/api/maps/${fresh.mapId}/characters`, 'GET')
+  must(
+    marks1.body?.code === 0 && (marks1.body.data ?? []).length === 1 &&
+      marks1.body.data[0].characterId === npcId && marks1.body.data[0].rowNo === 0,
+    `放位后 /characters 应返回 1 行 ON_MAP 在 (0,0)：${JSON.stringify(marks1.body)}`
+  )
+
+  // ③ 再点邻格 (1,0) = 移动（同一端点；体力被扣，状态仍 ON_MAP）
+  const waitPlace2 = page.waitForResponse(
+    (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/characters/${npcId}/position`
+  )
+  await clickEditorCell(1, 0)
+  const place2 = await waitPlace2
+  const place2Body = await place2.json()
+  must(
+    place2.status() === 200 && place2Body?.code === 0 &&
+      place2Body?.data?.rowNo === 1 && place2Body?.data?.status === 'ON_MAP',
+    `再点 (1,0) 应移动成功：${place2.status()}/${JSON.stringify(place2Body)}`
+  )
+  const marks2 = await apiProbe(page, `/api/maps/${fresh.mapId}/characters`, 'GET')
+  must(
+    (marks2.body?.data ?? []).length === 1 && marks2.body.data[0].rowNo === 1,
+    `移动后 /characters 仍 1 行且坐标变 (1,0)：${JSON.stringify(marks2.body)}`
+  )
+
+  // ④ 工具栏「离场」→ 二次确认 → OFF_MAP、标记消失
+  await page.locator('[data-testid="map-npc-leave"]').click()
+  const leaveBox = page.locator('.el-message-box').filter({ hasText: '离场' })
+  await leaveBox.waitFor({ state: 'visible', timeout: 15000 })
+  await leaveBox.locator('.el-button--primary').click()
+  await page.waitForFunction(
+    (name) => document.querySelector('[data-testid="map-npc-onmap"]')?.textContent?.includes('未在图上'),
+    undefined,
+    { timeout: 15000 }
+  )
+  const marks3 = await apiProbe(page, `/api/maps/${fresh.mapId}/characters`, 'GET')
+  must(
+    marks3.body?.code === 0 && (marks3.body.data ?? []).length === 0,
+    `离场后 /characters 应为空：${JSON.stringify(marks3.body)}`
+  )
+
+  await page.screenshot({ path: path.join(OUT, '112-b74-map-editor-npc.png') })
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
 await aiStub.close()
 
 await browser.close()

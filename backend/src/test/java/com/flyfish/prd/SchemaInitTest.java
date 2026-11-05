@@ -2951,6 +2951,9 @@ class SchemaInitTest {
      * `T_MAP_CELL_BUFF` **10 列** + `T_CAMPAIGN_BUFF` **11 列** → 757 + 44 = **801**；
      * 表 **59 → 63**；字典 186 → **196**（`BUFF_CATEGORY` 2 + `BUFF_EFFECT_TARGET` 6 +
      * `CAMPAIGN_BUFF_TARGET` 2 → 类型数 56 → 59）；接口 239 → **251**。
+     *
+     * （D94，契约 §71.2）：**零表改动**（字段 / 表 / 字典全不变）；只读端点
+     * `GET /api/maps/{mapId}/characters` 1 个 → 接口 251 → **252**（见 `MapEditorNpcFlowTest`）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {

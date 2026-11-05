@@ -9,7 +9,9 @@ import {
   cellTypeStaminaApi,
   mapApi,
   mapCellBuffApi,
-  placementApi
+  npcApi,
+  placementApi,
+  positionApi
 } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
@@ -28,7 +30,9 @@ import type {
   MapBuildingDetailView,
   MapCellBuffView,
   MapCellView,
-  MapView
+  MapCharacterView,
+  MapView,
+  NpcCharacterView
 } from '../../api/types'
 
 /**
@@ -311,6 +315,8 @@ async function load(): Promise<void> {
     myBuildings.value = bs
     page.value = 1
     void loadChapterLabel(m.chapterId)
+    // （批次 74 / D94）图上角色标记（读不到不阻断地图编辑）
+    void loadMapCharacters()
   } catch (e) {
     // 地图不存在或不是我的 → 40407（契约 §6：地图本期只对归属方可见）
     errorText.value = e instanceof ApiError ? e.message : '加载地图失败，请稍后再试'
@@ -522,6 +528,144 @@ function onCellEdit(row: TableRow): void {
 watch(cells, () => {
   page.value = 1
 })
+
+// ---------- （批次 74 / D94）地图编辑里放 / 移 NPC ----------
+//
+// 写口是**既有**位置端点（`PUT /api/characters/{id}/position`、`POST .../leave`），
+// 判定（同格 40913 / 体力 40915 / 进出建筑 40909-40911 / 通行 40009）全在服务端——
+// 这里只补「从地图编辑动线里操作」的入口与画布标记，不复制任何规则。
+// 「谁在图上」的读侧是本批新端点 `GET /api/maps/{id}/characters`。
+
+/** 我名下的 NPC（下拉候选；停用卡也能选——后端归属判定说了算，不在这里预判）。 */
+const myNpcs = ref<NpcCharacterView[]>([])
+/** 「放 NPC」工具当前选中的角色卡。空串 = 还没选（点画布会提示）。 */
+const npcCharacterId = ref('')
+/** 图上角色标记（画 ◆ 用），放 / 移 / 离场成功后重读。 */
+const mapCharacters = ref<MapCharacterView[]>([])
+
+const npcById = computed(() => {
+  const m = new Map<string, NpcCharacterView>()
+  for (const c of myNpcs.value) {
+    m.set(c.characterId, c)
+  }
+  return m
+})
+
+/** 选中 NPC 在这张图上的状态文案（看 `mapCharacters`，不额外发请求）。 */
+const npcOnMapText = computed(() => {
+  const mark = mapCharacters.value.find((c) => c.characterId === npcCharacterId.value)
+  if (!mark || mark.rowNo === null || mark.colNo === null) {
+    return '未在图上'
+  }
+  return `站在 (${mark.rowNo}, ${mark.colNo})`
+})
+
+/** 读图上角色标记（放 / 移 / 离场之后都要重读一次）。 */
+async function loadMapCharacters(): Promise<void> {
+  try {
+    mapCharacters.value = (await mapApi.characters(props.mapId)) ?? []
+  } catch (e) {
+    // 读不到不阻断地图编辑：只提示（主体编辑照常可用）
+    ElMessage.warning(e instanceof ApiError ? `读不到图上角色：${e.message}` : '读不到图上角色')
+  }
+}
+
+/** 读我名下 NPC（进页面读一次）。 */
+async function loadMyNpcs(): Promise<void> {
+  try {
+    myNpcs.value = (await npcApi.listMine()) ?? []
+  } catch {
+    myNpcs.value = []
+  }
+}
+
+/** 选中 NPC 后切到「放 NPC」工具（照「选建筑 → 自动切 place 工具」同一条动线）。 */
+function onNpcCharacterChange(characterId: string): void {
+  if (characterId) {
+    canvasRef.value?.setTool('npc')
+  }
+}
+
+/** 画布「放 NPC」点击 = 放置 / 移动（同一端点，服务端按有没有行判定）。 */
+async function onCanvasNpcCell(payload: { rowNo: number; colNo: number }): Promise<void> {
+  const characterId = npcCharacterId.value
+  if (!characterId) {
+    ElMessage.warning('先在上方下拉里选一个我名下的 NPC，再点画布放位')
+    return
+  }
+  acting.value = true
+  try {
+    const placed = await positionApi.place(characterId, {
+      mapId: props.mapId,
+      rowNo: payload.rowNo,
+      colNo: payload.colNo
+    })
+    const label = npcById.value.get(characterId)?.characterName ?? characterId
+    ElMessage.success(
+      `${label} 已站在 (${placed.rowNo}, ${placed.colNo})；体力 ${placed.staminaPoint ?? '—'} / ${placed.maxStaminaPoint ?? '—'}`
+    )
+    await loadMapCharacters()
+  } catch (e) {
+    if (e instanceof ApiError) {
+      ElMessage.error(`${e.message}（错误码 ${e.code}）${npcPositionHint(e.code)}`)
+    } else {
+      ElMessage.error('放位失败，请稍后再试')
+    }
+  } finally {
+    acting.value = false
+  }
+}
+
+/** （批次 74 / D94）错误码 hint：文案口径与 PositionDialog 一致，写在这里免得为它挂全局组件。 */
+function npcPositionHint(code: number): string {
+  switch (code) {
+    case 40009:
+      return '，目标格不可通行'
+    case 40913:
+      return '，这一格已经有别的角色了'
+    case 40915:
+      return '，体力不足（移动会扣体力）'
+    case 40909:
+      return '，还没进建筑不能踩建筑格（先走出入口 ▲）'
+    case 40910:
+      return '，在建筑内不能直接走出去（要走出入口 ▲）'
+    case 40911:
+      return '，进出建筑必须经过出入口格（▲）'
+    case 40953:
+      return '，这个角色已站在另一张图上：跨图换位要走主持人的「换章落位」'
+    default:
+      return ''
+  }
+}
+
+/** 让选中的 NPC 从这张图离场（二次确认；与「站位」面板同一端点）。 */
+async function leaveNpc(): Promise<void> {
+  const characterId = npcCharacterId.value
+  if (!characterId) {
+    ElMessage.warning('先在上方下拉里选一个我名下的 NPC')
+    return
+  }
+  const label = npcById.value.get(characterId)?.characterName ?? characterId
+  try {
+    await ElMessageBox.confirm(
+      `确定让「${label}」从这张地图离场吗？离场后状态变为「已离场」，历史行保留；再次放位可以重新站上去。`,
+      '离场',
+      { type: 'warning', confirmButtonText: '确认离场', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  acting.value = true
+  try {
+    await positionApi.leave(characterId, props.mapId)
+    ElMessage.success(`${label} 已离场（OFF_MAP）`)
+    await loadMapCharacters()
+  } catch (e) {
+    ElMessage.error(e instanceof ApiError ? `${e.message}（错误码 ${e.code}）` : '离场失败，请稍后再试')
+  } finally {
+    acting.value = false
+  }
+}
 
 // ---------- 摆放建筑 ----------
 
@@ -986,6 +1130,8 @@ onMounted(() => {
   void load()
   // ：进入编辑时读一次「格类型体力」，供画布落笔自动带入 move_cost
   void loadCellTypeCosts()
+  // （批次 74 / D94）：我名下 NPC 下拉（读不到不阻断地图编辑）
+  void loadMyNpcs()
 })
 </script>
 
@@ -1110,6 +1256,40 @@ onMounted(() => {
           </el-text>
           <el-text v-else size="small" type="info">还没有载入建筑形状</el-text>
           <el-button size="small" @click="openPlace">用坐标落位</el-button>
+
+          <!--
+            （批次 74 / D94）地图编辑里放 / 移 NPC：写口是既有位置端点，判定全在服务端。
+            下拉选 NPC → 自动切「放 NPC」工具 → 点画布放位 / 移动；「离场」给二次确认。
+          -->
+          <el-select
+            v-model="npcCharacterId"
+            size="small"
+            class="w260"
+            clearable
+            filterable
+            data-testid="map-npc-select"
+            placeholder="选 NPC → 点画布放位 / 移动"
+            @change="onNpcCharacterChange"
+          >
+            <el-option
+              v-for="c in myNpcs"
+              :key="c.characterId"
+              :label="`${c.characterName}（${dict.label('ENABLE_STATUS', c.status)}）`"
+              :value="c.characterId"
+            />
+          </el-select>
+          <el-text v-if="npcCharacterId" size="small" type="info" data-testid="map-npc-onmap">
+            {{ npcOnMapText }}
+          </el-text>
+          <el-button
+            v-if="npcCharacterId"
+            size="small"
+            :loading="acting"
+            data-testid="map-npc-leave"
+            @click="leaveNpc"
+          >
+            离场
+          </el-button>
         </template>
 
         <!--
@@ -1152,6 +1332,7 @@ onMounted(() => {
           :selection-blocked="selectionBlocked"
           :restoring-all="restoringAll"
           :cell-type-costs="cellTypeCosts"
+          :characters="mapCharacters"
           @update:pending="onPending"
           @place="onCanvasPlace"
           @destroy="onCanvasDestroy"
@@ -1160,6 +1341,7 @@ onMounted(() => {
           @restore="onCanvasRestore"
           @restore-all="onCanvasRestoreAll"
           @select="onSelectPlacement"
+          @npc-cell="onCanvasNpcCell"
         />
       </div>
 

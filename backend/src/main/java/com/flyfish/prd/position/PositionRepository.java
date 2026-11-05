@@ -26,6 +26,15 @@ public interface PositionRepository extends JpaRepository<PositionEntity, String
     List<PositionEntity> findByCharacterIdOrderByUpdatedAtDesc(String characterId);
 
     /**
+     * 一张图上的全部位置行（批次 74 / D94：地图编辑页「谁在图上」的读源）。
+     *
+     * 调用方（{@code MapService#charactersOn}）自己过滤 `status = ON_MAP`——
+     * 刻意**不**把状态写进方法名：`OFF_MAP` 行在地图编辑页也是"有记录"这个事实的一部分，
+     * 将来要做「历史站位」之类仍然用得到同一份查询。
+     */
+    List<PositionEntity> findByMapId(String mapId);
+
+    /**
      * 同一张图上、同一个坐标、且**在图上**（`status = ON_MAP`）的所有位置行。
      *
      * 用途只有一个：**同格占位唯一**（应用层校验第 35 条）。刻意**不加**数据库唯一约束

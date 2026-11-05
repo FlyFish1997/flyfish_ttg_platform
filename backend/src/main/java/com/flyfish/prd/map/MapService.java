@@ -11,8 +11,13 @@ import com.flyfish.prd.buff.BuffService;
 import com.flyfish.prd.campaignbuff.CampaignBuffDtos;
 import com.flyfish.prd.campaignbuff.MapCellBuffEntity;
 import com.flyfish.prd.campaignbuff.MapCellBuffRepository;
+import com.flyfish.prd.character.CharacterEntity;
+import com.flyfish.prd.character.CharacterRepository;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.position.PositionEntity;
+import com.flyfish.prd.position.PositionRepository;
+import com.flyfish.prd.position.PositionStatuses;
 import com.flyfish.prd.scenario.ChapterRepository;
 import com.flyfish.prd.scenario.ChapterService;
 import com.flyfish.prd.scenario.ScenarioEntity;
@@ -97,6 +102,14 @@ public class MapService {
     private final MapBuildingRepository mapBuildingRepository;
     private final MapBuildingCellRepository mapBuildingCellRepository;
 
+    /**
+     * （批次 74 / D94）图上角色读源：`T_CHARACTER_POSITION`（只调查询，一行不写）+
+     * `T_CHARACTER`（取角色名）。沿用「跨包注入仓储只读」的既有做法——
+     * 位置写判定只有 {@code PositionService} 一份实现，本类不复制任何规则。
+     */
+    private final PositionRepository positionRepository;
+    private final CharacterRepository characterRepository;
+
     public MapService(MapRepository mapRepository,
                       MapCellRepository cellRepository,
                       ChapterService chapterService,
@@ -107,7 +120,9 @@ public class MapService {
                       CellTypeStaminaService cellTypeStaminaService,
                       MapCellBuffRepository mapCellBuffRepository,
                       BuffService buffService,
-                      BuffGroupGate buffGroupGate) {
+                      BuffGroupGate buffGroupGate,
+                      PositionRepository positionRepository,
+                      CharacterRepository characterRepository) {
         this.mapRepository = mapRepository;
         this.cellRepository = cellRepository;
         this.chapterService = chapterService;
@@ -119,6 +134,8 @@ public class MapService {
         this.mapCellBuffRepository = mapCellBuffRepository;
         this.buffService = buffService;
         this.buffGroupGate = buffGroupGate;
+        this.positionRepository = positionRepository;
+        this.characterRepository = characterRepository;
     }
 
     // ---------- 建图 ----------
@@ -490,6 +507,39 @@ public class MapService {
     // 三件事都在这里而不是在 campaignbuff 包：它们是**地图编辑期**的写读口，
     // 权限/归属全部来自地图（`requireOwnedBy` → 40407），与增减益实例、战役无关。
     // 增减益定义的读与组闸都**调用** buff 包（`BuffService` / `BuffGroupGate`），不重写一份。
+
+    // ---------- 图上角色（批次 74 / D94：地图编辑里放 / 移 NPC 的读侧） ----------
+    //
+    // 只有**一个只读端点**（`GET /api/maps/{mapId}/characters`，接口 248 → 249）：
+    // 「放 / 移 / 离场」仍然走既有位置端点（`PUT /api/characters/{id}/position` 等），
+    // 判定只有 PositionService 一份实现——本方法只回答「这张图上现在站着谁」。
+
+    /**
+     * 图上的角色标记（`status = ON_MAP` 的位置行 × 角色名）。
+     *
+     * 权限与其它地图读口同一张表：地图归属（`requireOwnedBy` → 40407）；玩家 40300 由控制器
+     * 的 `SHOP_OR_ADMIN` 兜住。位置行指向的角色卡查不到（脏数据，无外键）→ 跳过该行，
+     * 不让一条脏数据把整张图的标记读挂（与 {@link #listCellBuffs} 对挂靠脏行同一手法）。
+     * 排序照位置仓储的返回顺序即可——画布按坐标索引，顺序无语义。
+     */
+    @Transactional(readOnly = true)
+    public List<MapDtos.MapCharacterView> charactersOn(String mapId, String userId) {
+        requireOwnedBy(mapId, userId);                                                  // 40407
+        List<MapDtos.MapCharacterView> views = new ArrayList<>();
+        for (PositionEntity row : positionRepository.findByMapId(mapId)) {
+            if (!PositionStatuses.ON_MAP.equals(row.getStatus())) {
+                continue;
+            }
+            CharacterEntity character = characterRepository.findById(row.getCharacterId()).orElse(null);
+            if (character == null) {
+                continue;
+            }
+            views.add(new MapDtos.MapCharacterView(
+                    character.getCharacterId(), character.getCharacterName(),
+                    row.getRowNo(), row.getColNo(), row.getStatus()));
+        }
+        return views;
+    }
 
     /**
      * 该图全部格挂靠（契约 §70.6 第 1 行）。

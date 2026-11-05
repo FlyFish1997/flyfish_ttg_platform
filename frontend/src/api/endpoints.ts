@@ -61,6 +61,7 @@ import type {
   MapBuildingView,
   MapCellBuffView,
   MapCellView,
+  MapCharacterView,
   MapView,
   MyAttendanceView,
   NpcCharacterCreateRequest,
@@ -1103,7 +1104,13 @@ export const mapApi = {  /** 建图：服务端**一次性生成 n×m 个格子*
 
   /** 批量 upsert：`null`/不传的字段 = 不改。响应 `{ updated: N }`。 */
   upsertCells: (mapId: string, cells: CellUpsert[]) =>
-    http.put<UpsertCellsResponse>(`/api/maps/${mapId}/cells`, { cells })
+    http.put<UpsertCellsResponse>(`/api/maps/${mapId}/cells`, { cells }),
+
+  /**
+   * （批次 74 / D94）图上角色标记：`status = ON_MAP` 的位置行 + 角色名。
+   * 地图编辑页画 ◆ 用；「放 / 移 / 离场」仍走 {@link positionApi}（判定只有后端一份实现）。
+   */
+  characters: (mapId: string) => http.get<MapCharacterView[]>(`/api/maps/${mapId}/characters`)
 }
 
 export const buildingApi = {

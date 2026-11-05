@@ -95,7 +95,6 @@ public class MapController {
     }
 
     // ---------- 地图格增减益挂靠（契约 §70.6，接口 245 → 248）----------
-    //
     // 三个端点都挂 SHOP_OR_ADMIN（玩家调 → 40300），**地图归属走 requireOwnedBy**（不是我的图 → 40407）。
     // 增减益定义的校验与组闸在地图服务里调用 buff 包，不在控制器里做任何判定。
 
@@ -120,6 +119,17 @@ public class MapController {
             @PathVariable String buffId,
             @RequestBody(required = false) CampaignBuffDtos.AttachCellBuffRequest request) {
         return ApiResponse.ok(mapService.attachCellBuff(mapId, mapCellId, buffId, CurrentUser.id(), request));
+    }
+
+    /**
+     * （批次 74 / D94）图上角色标记：`status = ON_MAP` 的位置行 + 角色名，
+     * 地图编辑页画 ◆ 用。权限照地图读口（玩家 40300、别人的图 40407）；
+     * 「放 / 移 / 离场」不在这里——那仍是既有位置端点（判定只有一份实现）。
+     */
+    @GetMapping("/{mapId}/characters")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<List<MapDtos.MapCharacterView>> characters(@PathVariable String mapId) {
+        return ApiResponse.ok(mapService.charactersOn(mapId, CurrentUser.id()));
     }
 
     /** 取消挂靠（契约 §70.6 第 3 行）：物理删除模板行，**对不存在的挂靠幂等成功**。 */

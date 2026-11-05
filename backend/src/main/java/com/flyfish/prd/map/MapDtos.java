@@ -139,4 +139,19 @@ public final class MapDtos {
                     entity.getCreatedAt(), entity.getUpdatedAt());
         }
     }
+
+    /**
+     * （批次 74 / D94）图上角色标记：地图编辑页画 ◆ 用的最小字段集。
+     *
+     * 数据源是 `T_CHARACTER_POSITION`（`status = ON_MAP` 的行）+ `T_CHARACTER.character_name`；
+     * `rowNo` / `colNo` 理论上不会为空（ON_MAP 行必带坐标），声明成包装类型是照抄
+     * 既有 View 的风格——真遇到脏数据由前端按「画不了就跳过」兜底。
+     */
+    public record MapCharacterView(
+            String characterId,
+            String characterName,
+            Integer rowNo,
+            Integer colNo,
+            String status) {
+    }
 }
