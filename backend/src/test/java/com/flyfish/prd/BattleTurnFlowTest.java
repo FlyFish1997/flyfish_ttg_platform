@@ -47,6 +47,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 自动推进判定读的是「本回合（`round_no` 过滤）已有行动记录的参战者」——与
  * {@code ai/AiAutoRotationService#actedParticipantIds} 同一口径（Lead 2026-10-29 明确要求
  * 按 `round_no` 过滤、不要看历史全量）。同一参战者在**上一回合**动过，不影响本回合的轮转。
+ *
+ * # 口径变更：生命值 ≤ 0 的角色（契约 §75.4 / 业务规则 §32 R3）
+ *
+ * 两条距离用例原本把行动者 / 目标的生命值随手设成 0，新口径下会先撞鬼魂态两道闸门
+ * （行动者只能 `END_TURN`、非复活物品不给 0 血目标加血），测到的就不是距离了。
+ * 所以这两处的生命值夹具改为 10——判据仍是 §54.7 / §59 / §60.1 的距离。
+ * 0 血角色的行为本身由 `GhostReviveRulesFlowTest` 覆盖。
  */
 class BattleTurnFlowTest extends AbstractApiTest {
 
@@ -480,7 +487,9 @@ class BattleTurnFlowTest extends AbstractApiTest {
         Board board = newDuelAt(null, 4912, 5, 5);
         World world = board.world();
         Duel duel = board.duel();
-        setVitals(duel.targetCharacter(), 10, 0, 10, 0, 0);
+        // 目标生命 10（不是 0）：本用例验的是**距离**；生命 0 会先撞「鬼魂态只可结束回合 /
+        // 非复活物品不加血」两道闸门（契约 §75.4），测到的就不是邻格了。
+        setVitals(duel.targetCharacter(), 10, 10, 10, 0, 0);
         String itemId = newItem("邻格药水", 10, 1);
         String rowId = addCharacterItem(duel.actorCharacter(), itemId, "HELD", 4);
         place(duel.actorCharacter(), world.mapId(), 1, 1);
@@ -581,8 +590,10 @@ class BattleTurnFlowTest extends AbstractApiTest {
         Board board = newDuelAt(null, 4914, 5, 6);
         World world = board.world();
         Duel duel = board.duel();
-        setVitals(duel.actorCharacter(), 10, 0, 10, 0, 0);
-        setVitals(duel.targetCharacter(), 10, 0, 10, 0, 0);
+        // 双方生命 10：本用例验的是**距离**；行动者生命 0 会被鬼魂闸挡成 40916（契约 §75.4），
+        // 目标生命 0 则普通物品加不了血——两者都会把判据从「距离」带偏。
+        setVitals(duel.actorCharacter(), 10, 10, 10, 0, 0);
+        setVitals(duel.targetCharacter(), 10, 10, 10, 0, 0);
         String itemId = newItemWithUseRange("远距药水", 10, 2);
         String rowId = addCharacterItem(duel.actorCharacter(), itemId, "HELD", 3);
         place(duel.actorCharacter(), world.mapId(), 1, 1);

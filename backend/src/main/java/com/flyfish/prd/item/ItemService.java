@@ -100,9 +100,17 @@ import java.util.Set;
  * 读侧只有先手排序第 1 步（`BattleService#hasGuaranteedInitiative`），且还要求
  * 「角色已装备（`HELD` + 槽位非空）+ 本定义启用」（§52.3）。
  *
+ * ##：复活效果（契约 §75.3 / 业务规则 §32 R4）
+ *
+ * 第 **6.9** 步加在必然先手之后：`revive_effect` **可选、缺省 0**，只收 0 / 1（其它值 → `40000`）。
+ * 它**与物品类型无关**（`heal_amount` / `weapon_damage` 是类型条件字段，这一列不是）：
+ * 「这件物品是否带复活效果」是效果语义。语义只有一条：**生命值归 0 的角色只可被拥有复活效果的
+ * 技能与物品增加生命值**——本类只负责这一列的值合法，读它的闸门在
+ * {@link com.flyfish.prd.item.ItemUseService#applyUse}（§75.4）。
+ *
  * ##：两个距离字段（契约 §59 / 应用层校验第 70 条）
  *
- * 第 **6.9** 步加在必然先手之后：
+ * 第 **6.10** 步加在复活效果之后：
  * - `attack_range`（武器攻击距离）：**仅 {@code item_type = WEAPON} 可填**；武器缺省 / 空 → **1**，
  *   非武器必须为空（填非空 → `40000`）。读侧只有 `WEAPON_DAMAGE` 的距离判定；
  * - `use_range`（物品使用距离）：任何类型都可填，缺省 / 空 → **1**。读侧只有 `ITEM_USE` 的距离判定。
@@ -111,7 +119,7 @@ import java.util.Set;
  *
  * ## 物品图标（默认素材通用规则 §25 R5）
  *
- * 第 **6.10** 步加在两个距离字段之后：`icon_url` **可选、≤ 500**，超长 → `40000`。
+ * 第 **6.11** 步加在两个距离字段之后：`icon_url` **可选、≤ 500**，超长 → `40000`。
  * 它是自由文本，**不做 URL 形态校验、不强制必填**——'必须上传图标或使用默认图标'由界面保证
  * （§25 R5），后端强制非空会把「用默认物品图标」这条兜底路堵死。
  * 默认图不是一张而是**按 `item_type` 挑的七张**（未知 / 空落通用兜底图），但选图与补值
@@ -481,7 +489,14 @@ public class ItemService {
             throw new BizException(ErrorCode.PARAM_INVALID, "firstStrike 只接受 0 或 1");
         }
 
-        // 6.9 （契约 §59 / 校验第 70 条）：
+        // 6.9 （契约 §75.3 / 业务规则 §32 R4）：复活效果，缺省按 0 读，只收 0 / 1。
+        //     与 itemType 无关——它是效果语义，不是类型条件字段（读它的加血闸门在 ItemUseService）。
+        Integer reviveEffect = request.reviveEffect() == null ? 0 : request.reviveEffect();
+        if (reviveEffect != 0 && reviveEffect != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "reviveEffect 只接受 0 或 1");
+        }
+
+        // 6.10 （契约 §59 / 校验第 70 条）：
         //   - attackRange 仅武器可填（武器缺省 / 空 → 1，非武器必须为空）；
         //   - useRange 任何类型都可填（缺省 / 空 → 1）；
         //   两者范围 1~99，越界 → 40000。
@@ -499,7 +514,7 @@ public class ItemService {
         Integer useRange = request.useRange() == null ? DEFAULT_RANGE : request.useRange();
         assertRange(useRange, "useRange");
 
-        // 6.10 物品图标可选、≤ 500，超长 → 40000（默认素材通用规则 §25 R5）。
+        // 6.11 物品图标可选、≤ 500，超长 → 40000（默认素材通用规则 §25 R5）。
         //      原样落库（空白也原样留着，等读侧按类型解析成默认图，§25 R3）——
         //      `T_ITEM.icon_url` 存的就是"用户填了什么"，空串与 null 在读侧同义。
         assertTextWithinLimit(request.iconUrl(), MAX_ICON_URL_LENGTH, "iconUrl");
@@ -545,7 +560,7 @@ public class ItemService {
 
         return new ValidItem(itemName, itemType, armorPart, volume, capacity,
                 request.itemDesc(), request.effectDesc(), healAmount, weaponDamage, handHoldMode,
-                stackable, isCurrency, firstStrike, attackRange, useRange,
+                stackable, isCurrency, firstStrike, reviveEffect, attackRange, useRange,
                 request.iconUrl(), checked);
     }
 
@@ -572,6 +587,7 @@ public class ItemService {
         item.setStackable(valid.stackable());
         item.setIsCurrency(valid.isCurrency());
         item.setFirstStrike(valid.firstStrike());
+        item.setReviveEffect(valid.reviveEffect());
         item.setAttackRange(valid.attackRange());
         item.setUseRange(valid.useRange());
         item.setIconUrl(valid.iconUrl());
@@ -679,6 +695,7 @@ public class ItemService {
             Integer stackable,
             Integer isCurrency,
             int firstStrike,
+            int reviveEffect,
             Integer attackRange,
             Integer useRange,
             String iconUrl,

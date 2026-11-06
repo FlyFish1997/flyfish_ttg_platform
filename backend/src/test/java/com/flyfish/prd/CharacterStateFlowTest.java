@@ -38,6 +38,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * 技能 / 物品**定义**与角色行的部分状态（战役角色卡、角色数值、状态行）直接落库或走管理端接口
  * 造**前置状态**；被断言的东西一律打在被测端点与真实库上（与 `BattleFlowTest` / `EffectiveAttrsFlowTest` 同一做法）。
+ *
+ * # 口径变更：治疗生命值 ≤ 0 的目标要 `revive_effect = 1`（契约 §75.4 第 4 条 / 业务规则 §32 R4）
+ *
+ * 「战役内使用物品」与「战斗外物品使用」两条用例的目标生命值都是 0（旧口径直接从 0 起算治疗）。
+ * 新口径下鬼魂态只认「拥有复活效果」的物品：普通物品不加血（生命不变、`healAmount = 0`）但仍消耗。
+ * 所以这两处夹具物品改为**复活药水**（{@link #createReviveConsumable}）——判据仍是 §41.3 / §41.4
+ * 的治疗与可战斗恢复；鬼魂态规则本身由 `GhostReviveRulesFlowTest` 覆盖。
  */
 class CharacterStateFlowTest extends AbstractApiTest {
 
@@ -590,7 +597,8 @@ class CharacterStateFlowTest extends AbstractApiTest {
         jdbc.update("update public.t_campaign_character set combat_status = ? where campaign_character_id = ?",
                 "UNFIGHTABLE", otherTargetCc);
         setHealth(target, 0, 10);
-        String itemId = createConsumable(admin, "战役治疗药水", 10);
+        // 目标生命 0（鬼魂态）→ 复活药水，否则这张卡加不了血（契约 §75.4 第 4 条）
+        String itemId = createReviveConsumable(admin, "战役治疗药水", 10);
         String itemRowId = addCharacterItem(world.token(), caster, itemId);
 
         Map<String, Object> view = ok(campaignUse(world.token(), world.campaignId(), casterCc,
@@ -760,7 +768,8 @@ class CharacterStateFlowTest extends AbstractApiTest {
         String admin = adminToken();
         String characterId = newNpcCard(world.token(), "物品自用角色");
         setHealth(characterId, 0, 10);
-        String itemId = createConsumable(admin, "自用药水", 6);
+        // 角色生命 0（鬼魂态）→ 复活药水（契约 §75.4 第 4 条）
+        String itemId = createReviveConsumable(admin, "自用药水", 6);
         String itemRowId = addCharacterItem(world.token(), characterId, itemId);
 
         Map<String, Object> view = ok(post("/api/characters/" + characterId + "/items/"
@@ -997,6 +1006,20 @@ class CharacterStateFlowTest extends AbstractApiTest {
     private String createConsumable(String admin, String name, int healAmount) {
         return ok(createItemRaw(admin, name, "CONSUMABLE", healAmount), "建消耗品应当成功")
                 .get("itemId").toString();
+    }
+
+    /**
+     * **带复活效果**的消耗品（契约 §75.4 第 4 条 / 业务规则 §32 R4）：治疗生命值 ≤ 0 的目标时，
+     * 只有 `revive_effect = 1` 的物品能加血，普通物品会把生命值原样留着、回执 `healAmount = 0`。
+     *
+     * 本类那两条用例的目标都是「生命 0」的卡（验的是 §41.3 / §41.4 的治疗与可战斗恢复），
+     * 所以夹具物品按复活药水造。`revive_effect` 的写入口（接口字段）由 `ReviveEffectFlagFlowTest` 覆盖，
+     * 这里直插列只是造前置状态。
+     */
+    private String createReviveConsumable(String admin, String name, int healAmount) {
+        String itemId = createConsumable(admin, name, healAmount);
+        jdbc.update("update public.t_item set revive_effect = 1 where item_id = ?", itemId);
+        return itemId;
     }
 
     private String grantSkill(String token, String characterId, String skillId) {

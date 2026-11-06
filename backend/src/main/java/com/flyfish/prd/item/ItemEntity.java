@@ -134,6 +134,18 @@ public class ItemEntity {
     private Integer firstStrike;
 
     /**
+     * 是否拥有复活效果（业务规则 §32 R4）：**1 有 / 0 无**；`NULL`（历史行 / 未填）按 **0** 读。
+     *
+     * 语义只有一条：**生命值归 0 的角色只可被拥有复活效果的技能与物品增加生命值**。
+     * 唯一判点是「治疗一个生命值 ≤ 0 的目标」：
+     * {@link ItemUseService#applyUse} 读到目标生命 ≤ 0 时，`revive_effect = 1` 才允许 `heal_amount`
+     * 生效；`0` 时生命值不变（物品仍消耗，回执 `healAmount = 0`）。
+     * 生命值 > 0 的普通治疗不看这一列。
+     */
+    @Column(name = "REVIVE_EFFECT")
+    private Integer reviveEffect;
+
+    /**
      * 武器攻击距离（契约 §59 / 应用层校验第 70 条）：**仅 {@code item_type = WEAPON} 可填**；
      * 空 = 1；1~99。非武器填非空 → {@code 40000}。
      *
@@ -300,6 +312,14 @@ public class ItemEntity {
 
     public void setFirstStrike(Integer firstStrike) {
         this.firstStrike = firstStrike;
+    }
+
+    public Integer getReviveEffect() {
+        return reviveEffect;
+    }
+
+    public void setReviveEffect(Integer reviveEffect) {
+        this.reviveEffect = reviveEffect;
     }
 
     public Integer getAttackRange() {

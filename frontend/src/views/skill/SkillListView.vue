@@ -13,6 +13,7 @@ import {
   effectsPayload,
   firstStrikeOf,
   levelCapOf,
+  reviveEffectOf,
   statusCodeLabel,
   statusTagOf,
   typeOptionLabel,
@@ -44,6 +45,10 @@ import type { SaveSkillRequest, SkillView } from '../../api/types'
  *    （默认图地址绝不写进表单，否则保存一次就固化成自定义值）；列表显示服务端算出的生效值 + 「默认」角标。
  * 6. **定价在行内**（§68.9）：每行「定价」按钮打开价格弹窗（货币下拉只列 `is_currency = 1` 的启用物品 +
  *    单价 + 已有价格行 + 上架 / 下架）。
+ * 7. **复活效果**（契约 **§75.2 / §75.3**，业务规则 **§32 R4**）：`reviveEffect` 取 **0 / 1**，
+ *    缺省 0（关）；列表里开着的行挂「复活」标签。语义是「生命值归 0 的角色只能被拥有复活效果的
+ *    技能 / 物品加血」——技能当前没有加血路径，这一列在技能上只落库 / 可维护（契约 §75.6），
+ *    不影响技能施放与属性增益。
  *
  * 路由：`/skills`，`meta.shopOnly`（店家 / 管理员可进；玩家敲 URL 会被守卫挡回玩家首页）。
  */
@@ -100,6 +105,8 @@ const rowViews = computed(() =>
     buffRoundsText: s.buffDurationRounds && s.buffDurationRounds > 0 ? String(s.buffDurationRounds) : '—',
     /** 释放距离（§59.1）：空 / null = 1（后端归一），显示「—」表示按默认 1 格。 */
     useRangeText: s.useRange === null || s.useRange === undefined ? '—' : String(s.useRange),
+    /** 复活效果（契约 §75.2）：0 = 无（缺省）/ 1 = 有；列表只给开着的行挂「复活」标签。 */
+    reviveEffectOn: reviveEffectOf(s.reviveEffect) === 1,
     effectsText: effectsLabelOf(s.effects, s.effectDesc)
   }))
 )
@@ -158,6 +165,8 @@ interface SkillForm {
   iconUrl: string
   /** 必然先手（§52.2）：0 = 不声明（缺省）/ 1 = 声明。 */
   firstStrike: number
+  /** 复活效果（契约 §75.2 / §75.3）：0 = 无（缺省）/ 1 = 有；提交与回显都折成 0/1。 */
+  reviveEffect: number
   effects: EffectFormRow[]
 }
 
@@ -178,6 +187,7 @@ const form = reactive<SkillForm>({
   useRange: undefined,
   iconUrl: '',
   firstStrike: 0,
+  reviveEffect: 0,
   effects: []
 })
 
@@ -198,6 +208,8 @@ function resetForm(): void {
   // 空串 = 用默认技能图标（默认图地址不进表单，见 `SkillForm.iconUrl` 的注释）
   form.iconUrl = ''
   form.firstStrike = 0
+  // 复活效果缺省关（契约 §75.3：缺省 0）
+  form.reviveEffect = 0
   form.effects = []
   formError.value = ''
 }
@@ -234,6 +246,8 @@ function openEdit(row: SkillView): void {
   form.useRange = row.useRange ?? undefined
   form.iconUrl = customIconOf(row)
   form.firstStrike = firstStrikeOf(row.firstStrike)
+  // 复活效果（契约 §75.2）：后端读侧把 NULL 归一成 0，这里再折一次 0/1 回填
+  form.reviveEffect = reviveEffectOf(row.reviveEffect)
   form.effects = (row.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
   dialogVisible.value = true
 }
@@ -342,6 +356,8 @@ async function submit(): Promise<void> {
     iconUrl: form.iconUrl.trim(),
     // §52.2 / §52.5：必然先手只收 0 / 1；PUT 整体替换，始终显式提交
     firstStrike: firstStrikeOf(form.firstStrike),
+    // 契约 §75.3：复活效果只收 0 / 1；PUT 整体替换，始终显式提交
+    reviveEffect: reviveEffectOf(form.reviveEffect),
     effects: effectsPayload(form.effects)
   }
   saving.value = true
@@ -469,6 +485,16 @@ onMounted(() => {
         <el-table-column label="名称" min-width="180">
           <template #default="{ row }">
             <span data-testid="skill-row-name">{{ row.skillName }}</span>
+            <!-- 契约 §75.2：拥有复活效果的定义单独挂标签，列表里一眼能认出来 -->
+            <el-tag
+              v-if="row.reviveEffectOn"
+              size="small"
+              type="success"
+              class="revive-tag"
+              data-testid="skill-revive-tag"
+            >
+              复活
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="类型" width="120">
@@ -703,6 +729,19 @@ onMounted(() => {
             角色已装配该技能（主动 / 被动都算）且定义启用时，先手结算把它排进「必然先手」组（§52.3）；缺省关。
           </el-text>
         </el-form-item>
+        <!-- 契约 §75.2 / §75.3：复活效果（0/1，缺省关）——生命值归 0 的角色只能被拥有复活效果的技能加血 -->
+        <el-form-item label="复活效果">
+          <el-switch
+            v-model="form.reviveEffect"
+            :active-value="1"
+            :inactive-value="0"
+            data-testid="skill-form-revive-effect"
+          />
+          <el-text size="small" type="info" class="tip">
+            生命值归 0 的角色只能被拥有复活效果的技能 / 物品加血（业务规则 §32 R4）；缺省关。
+            技能当前没有「加血」实现路径，开这一项只是把属性落库、供将来读取（契约 §75.6）。
+          </el-text>
+        </el-form-item>
         <el-form-item label="描述">
           <el-input
             v-model="form.skillDesc"
@@ -790,6 +829,10 @@ onMounted(() => {
 }
 .tip {
   margin-left: 12px;
+}
+/* 复活效果标签（契约 §75.2）：跟在名称后面，别挤在一起 */
+.revive-tag {
+  margin-left: 6px;
 }
 /* 图标格——1:1 缩略图 + 「默认」角标（§25 R4 的可见标记；角标压在盒内左下，照物品定义页的写法） */
 .row-icon-cell {

@@ -21,6 +21,11 @@ import java.util.List;
  * （契约 §52.5 / 校验第 68 条）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1
  * （否则 `40000`）；PUT 不传即回到 0（不声明必然先手）。
  *
+ * （契约 §75.2 / §75.3 / 业务规则 §32 R4）加 `reviveEffect`（是否拥有复活效果）：**可选、缺省 0**、
+ * 只收 0 / 1（否则 `40000`）；PUT 不传即回到 0（不拥有复活效果）。
+ * 语义只有一条：**生命值归 0 的角色只可被拥有复活效果的技能与物品增加生命值**——
+ * 本列不参与有效属性、不参与先手排序，也不改任何「能不能施放」的判定（§75.6 效力边界）。
+ *
  * （契约 §59 / 校验第 70 条）加 `useRange`（技能释放距离）：**可选、缺省 / 空 = 1**、
  * 1~99（越界 `40000`）；PUT 不传即回到 1。
  *
@@ -62,6 +67,8 @@ public final class SkillDtos {
             Integer costAmount,
             Integer buffDurationRounds,
             Integer firstStrike,
+            /** 是否拥有复活效果（契约 §75.3）：**可选、缺省 0**、只收 0 / 1（否则 `40000`）。 */
+            Integer reviveEffect,
             Integer useRange,
             /** 技能图标地址，**可选**；不传 / `null` / 空串都等于「用默认技能图标」（§25 R3 / R5）。 */
             String iconUrl,
@@ -80,6 +87,10 @@ public final class SkillDtos {
      * （与 `ItemView` 的 `creatorId` 同一位置口径）。它是**可空**的：`null` = 归属列引入之前
      * 的历史技能 / 平台官方内容，只有管理员能维护；前端据此决定是否显示「编辑 / 停用 / 启用」，
      * 判定口径是 `isAdmin || skill.creatorId === 当前用户 userId`（接口契约 §68.3 / 业务规则契约 §26 R1）。
+     *
+     * （契约 §75.3）加 `reviveEffect`，按列顺序落在 `firstStrike` 与 `useRange` 之间，共 **20 项**。
+     * 它**统一返回归一化后的整数**：旧数据该列为 NULL 时响应是 `0`（= 不拥有复活效果），
+     * 前端不必区分 `null` 与 0（与 `firstStrike` 同一条视图口径）。
      *
      * `iconUrl` 是**生效值**（默认素材通用规则 §25 R4：**永不为 null**），`iconIsDefault` 说它是不是默认图。
      * 逐字保留"生效值"这个措辞：它不是 `T_SKILL.icon_url` 的直读——库里为 `null` / 空串时，
@@ -101,6 +112,8 @@ public final class SkillDtos {
             Integer buffDurationRounds,
             List<EffectView> effects,
             Integer firstStrike,
+            /** 是否拥有复活效果（契约 §75.3）：**1 有 / 0 无**；历史 `NULL` 归一成 `0`。 */
+            Integer reviveEffect,
             Integer useRange,
             /** 图标**生效值**：自定义图标，或者服务端补上的默认技能图标地址（永不为 `null`，§25 R4）。 */
             String iconUrl,
@@ -119,6 +132,8 @@ public final class SkillDtos {
                     skill.getBuffDurationRounds(), effects,
                     // 视图口径：NULL（历史行 / 未填）→ 0，前端不必区分 null 与 0（契约 §52.5）
                     skill.getFirstStrike() == null ? 0 : skill.getFirstStrike(),
+                    // 视图口径：NULL → 0（契约 §75.3「1 有 / 0 无」，历史行按 0 读）
+                    skill.getReviveEffect() == null ? 0 : skill.getReviveEffect(),
                     // 视图口径：NULL → 1（契约 §59「空 = 1」）
                     skill.getUseRange() == null ? 1 : skill.getUseRange(),
                     // 生效值 + 是否默认（§25 R3 / R4）。**解析只走 DefaultAssets**，不在这里重写

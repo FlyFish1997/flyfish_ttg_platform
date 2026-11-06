@@ -403,6 +403,11 @@ public class CampaignBoardService {
      * （与 abilities 端点**同源**，含失效 / 未装配行）。这里是一个「角色数 × 4 次查询」的循环，
      * 没有新增批量读口：桌面在场角色数量很小（一个战役的参战卡），且既有能力模块只有单卡读实现；
      * 要批量化应改在能力模块里一次查全，那属于后续批次。
+     *
+     * （契约 §75.3 / 业务规则 §32 R1）：**鬼魂态**在这里派生——生效生命值 ≤ 0 时
+     * `ghost = true`、`portraitUrl` 换成鬼魂立绘、`portraitIsDefault = false`。
+     * 判定用的是**同一次查询已经读到的 `stats`**（NPC 副本 / 玩家实际卡），
+     * 所以鬼魂态与数值段不可能各算各的；读侧派生，一个字节都不回写。
      */
     private List<CampaignBoardDtos.CharacterView> charactersOf(String campaignId, String mapId) {
         List<CharacterRow> rows = jdbc.query(
@@ -456,21 +461,32 @@ public class CampaignBoardService {
                     && stats.source() == com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader.EffectiveStats.Source.SNAPSHOT;
             CharacterAbilityService.AbilityRows abilities =
                     characterAbilityService.abilityRowsOf(row.characterId());
+            // （契约 §75.3 / 业务规则 §32 R1）鬼魂态 = **生效生命值 ≤ 0**：
+            // NPC 读副本行、玩家卡读实际卡（与数值段同一份 stats，不另写第三条读法）。
+            // `healthPoint` 为 null（数值列没初始化）**不算鬼魂态**——「未初始化」与「真的是 0」必须分得开。
+            Integer effectiveHealth = mirrored ? stats.healthPoint() : row.healthPoint();
+            boolean ghost = effectiveHealth != null && effectiveHealth <= 0;
+            // 立绘生效值：与 NpcCharacterView 同一个解析实现（契约 §1.3 的唯一实现）；
+            // （D95）镜像行的 portrait_url / race_id / gender 以镜像时刻为准。
+            // 鬼魂态例外（契约 §75.3）：换成那张通用鬼魂图，且 `portraitIsDefault = false`
+            // （展示的不是「默认立绘」，是状态派生的一张图）。
+            String portraitUrl = ghost
+                    ? DefaultAssets.ghostPortraitUrl()
+                    : (mirrored
+                            ? com.flyfish.prd.asset.DefaultAssets.portraitUrl(
+                                    raceNameOfMirror(stats.mirror().getRaceId()), stats.mirror().getGender(),
+                                    stats.mirror().getPortraitUrl())
+                            : DefaultAssets.portraitUrl(row.raceName(), row.gender(), row.portraitUrl()));
+            boolean portraitIsDefault = !ghost && (mirrored
+                    ? DefaultAssets.isDefaultPortrait(stats.mirror().getPortraitUrl())
+                    : DefaultAssets.isDefaultPortrait(row.portraitUrl()));
             views.add(new CampaignBoardDtos.CharacterView(
                     row.campaignCharacterId(), row.characterId(),
                     // （D95 双轨）：NPC 的名字以镜像时刻为准（副本行不回实际卡刷新）
                     mirrored ? stats.characterName() : row.characterName(),
                     row.characterKind(),
-                    // 立绘生效值：与 NpcCharacterView 同一个解析实现（契约 §1.3 的唯一实现）；
-                    // （D95）镜像行的 portrait_url / race_id / gender 以镜像时刻为准
-                    mirrored
-                            ? com.flyfish.prd.asset.DefaultAssets.portraitUrl(
-                                    raceNameOfMirror(stats.mirror().getRaceId()), stats.mirror().getGender(),
-                                    stats.mirror().getPortraitUrl())
-                            : DefaultAssets.portraitUrl(row.raceName(), row.gender(), row.portraitUrl()),
-                    mirrored
-                            ? DefaultAssets.isDefaultPortrait(stats.mirror().getPortraitUrl())
-                            : DefaultAssets.isDefaultPortrait(row.portraitUrl()),
+                    portraitUrl,
+                    portraitIsDefault,
                     row.ownerUserId(), row.combatStatus(), row.status(),
                     row.turnOrder(),
                     position == null ? null : position.rowNo(),
@@ -493,7 +509,9 @@ public class CampaignBoardService {
                     mirrored ? stats.mindPoint() : row.mindPoint(),
                     // 本批没有「心灵点上限」这个事实（无列、无公式）→ 恒 null，不用猜一个数
                     null,
-                    abilities.talents(), abilities.skills()));
+                    abilities.talents(), abilities.skills(),
+                    // （契约 §75.3）鬼魂态：生效生命值 ≤ 0（NULL 不算）；与 portraitUrl 同一次判定
+                    ghost));
         }
         return views;
     }

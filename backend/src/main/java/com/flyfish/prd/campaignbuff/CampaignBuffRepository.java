@@ -1,6 +1,9 @@
 package com.flyfish.prd.campaignbuff;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
 import java.util.List;
@@ -27,4 +30,29 @@ public interface CampaignBuffRepository extends JpaRepository<CampaignBuffEntity
     /** 物化幂等判据：这一章已物化过哪些「目标 × 增减益」（一次取回，避免逐行查）。 */
     List<CampaignBuffEntity> findByCampaignIdAndTargetTypeAndTargetIdIn(
             String campaignId, String targetType, Collection<String> targetIds);
+
+    /**
+     * **删掉某战役某目标身上的全部实例行**（业务规则 §32 R2 / 契约 §75.4 第 1 条：
+     * 生效生命值归 0 时把该角色的增减益全部删除）。
+     *
+     * 三个条件缺一不可，它们正是「只删该删的」的判据：
+     * - `campaign_id`：增减益按战役隔离（§28 R7），不能顺手删另一个战役同名角色的行；
+     * - `target_type`：调用方目前只传 `CHARACTER`——格子级实例行（`MAP_CELL`）不是
+     *   「角色身上的增减益」，归 0 不该动它们（§32 R2）；
+     * - `target_id`：`CHARACTER` 时它是 `campaign_character_id`（不是 `character_id`，
+     *   同角色在别的战役里是另一行）。
+     *
+     * 派生删除**必须**显式标 `@Modifying`：不标的话 Spring Data 会把它当查询、静默不删
+     * （与 `MapCellBuffRepository#deleteByMapCellIdAndBuffId` 同一条纪律）。
+     * `flushAutomatically = true` 是因为「把生命打到 0 的那一条」正是在**同一事务里刚被
+     * `saveAndFlush` 插进去/刷新过**的行：先落库、再按结算后的生命判定、再删。
+     *
+     * @return 实际删除的行数
+     */
+    @Modifying(flushAutomatically = true)
+    @Query("delete from CampaignBuffEntity b where b.campaignId = :campaignId"
+            + " and b.targetType = :targetType and b.targetId = :targetId")
+    int deleteByCampaignIdAndTargetTypeAndTargetId(@Param("campaignId") String campaignId,
+                                                   @Param("targetType") String targetType,
+                                                   @Param("targetId") String targetId);
 }

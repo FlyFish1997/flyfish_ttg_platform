@@ -642,6 +642,13 @@ export interface SkillView {
    */
   firstStrike?: number | boolean | null
   /**
+   * 是否拥有**复活效果**（契约 **§75.2 / §75.3**，业务规则 **§32 R4**）：`1` = 有、`0`（缺省）= 无。
+   *
+   * 读侧由后端把 `NULL`（历史行 / 未填）归一成 `0`。语义：生命值归 0 的角色**只能**被拥有复活效果的
+   * 技能 / 物品加血；技能当前没有「加血」实现路径，这一列在技能上只落库 / 可维护（契约 §75.6）。
+   */
+  reviveEffect: number
+  /**
    * **技能释放距离**（格；契约 **§59.1 / §59.2**）：`1~99`；空 / `null` = 1。
    *
    * 判定口径是「**切比雪夫距离 ≤ useRange**」（§60.1 把距离算法从曼哈顿换成切比雪夫）；
@@ -727,6 +734,13 @@ export interface SaveSkillRequest {
   iconUrl?: string | null
   /** 必然先手（契约 **§52.5**）：可选、缺省 0，只收 0 / 1；前端始终显式提交。 */
   firstStrike?: number
+  /**
+   * 是否拥有**复活效果**（契约 **§75.3**）：**可选、缺省 0**，只收 0 / 1（其它值 → `40000`）。
+   *
+   * `PUT` 是整体替换，前端始终显式提交 0 / 1——漏字段等于把已开的开关关掉。
+   * 语义见 {@link SkillView.reviveEffect}（业务规则 §32 R4）。
+   */
+  reviveEffect?: number
   effects?: AbilityEffectsView[]
 }
 
@@ -949,6 +963,17 @@ export interface CampaignBoardCharacterView {
   portraitUrl: string
   /** （契约 §5）：`true` = 用的是默认立绘。 */
   portraitIsDefault: boolean
+  /**
+   * **鬼魂态**（契约 **§75.3**，业务规则 **§32 R1**）：`true` = 生效生命值 ≤ 0。
+   *
+   * 派生值、不另存：生命值 > 0 后立即恢复原立绘；`healthPoint` 为 `null` **不算**鬼魂态
+   * （「未初始化」与「真的是 0」必须分得开）。
+   *
+   * 处于鬼魂态时后端把 {@link portraitUrl} 换成 `/api/assets/defaults/portrait-ghost.png`、
+   * {@link portraitIsDefault} 置 `false`（正在展示的不是「默认立绘」），所以 3D 桌面自动换图。
+   * 鬼魂态角色**本回合只能结束回合**（契约 §75.4 第 2 条 → `409 / 40916`）。
+   */
+  ghost: boolean
   ownerUserId: string | null
   /** 字典 `CAMPAIGN_COMBAT_STATUS`：`FIGHTABLE` / `UNFIGHTABLE`。 */
   combatStatus: string | null
@@ -1528,6 +1553,13 @@ export interface ItemView {
    * 先手结算第 1 步读它（角色**已装备**该物品 + 定义启用才算：`HELD` + 槽位非空）。
    */
   firstStrike?: number | boolean | null
+  /**
+   * 是否拥有**复活效果**（契约 **§75.2 / §75.3**，业务规则 **§32 R4**）：`1` = 有、`0`（缺省）= 无。
+   *
+   * 读侧由后端把 `NULL`（历史行 / 未填）归一成 `0`。语义：目标生命值 ≤ 0 时，**只有**
+   * `reviveEffect = 1` 的物品能给它**增加**生命值（契约 §75.4 第 4 条）；生命值 > 0 时不看这一列。
+   */
+  reviveEffect: number
   itemDesc: string | null
   effectDesc: string | null
   /** `0` 不可堆叠 / `1` 可堆叠。 */
@@ -1603,6 +1635,12 @@ export interface ItemUpsertRequest {
    * 与物品类型无关（先手判定只看「已装备 + 定义启用 + 值 = 1」）。前端始终显式提交 0 / 1。
    */
   firstStrike?: number
+  /**
+   * 是否拥有**复活效果**（契约 **§75.3**）：**可选、缺省 0**，只收 0 / 1（其它值 → `40000`）。
+   *
+   * `PUT` 是整体替换，前端始终显式提交 0 / 1。语义见 {@link ItemView.reviveEffect}（业务规则 §32 R4）。
+   */
+  reviveEffect?: number
   itemDesc?: string | null
   effectDesc?: string | null
   stackable?: number

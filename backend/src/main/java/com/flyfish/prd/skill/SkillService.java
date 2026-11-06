@@ -65,6 +65,9 @@ import java.util.Set;
  *    0 = 不产生增益）。只影响战斗内施放，战斗外施放不读它（§39.5 第 6 条）；
  * 10. （契约 §52.2 / 应用层校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
  *    非 0 / 1 → `40000`；
+ * 10.5 （契约 §75.3 / 业务规则 §32 R4）：`reviveEffect` **可选、缺省 0**，只收 0 / 1，
+ *    非 0 / 1 → `40000`。语义只有一条：**生命值归 0 的角色只可被拥有复活效果的技能与物品
+ *    增加生命值**——本列不参与有效属性、不参与先手排序，也不改任何「能不能施放」的判定（§75.6）；
  * 11. （契约 §59 / 应用层校验第 70 条）：`useRange` **可选、缺省 / 空 = 1**，范围 1~99，
  *    越界 → `40000`。只服务技能行动的距离判定（对自身施放恒合法）；
  * 12. `iconUrl` **可选、≤ 500**，超长 → `40000`（默认素材通用规则 §25 R5）。
@@ -407,7 +410,7 @@ public class SkillService {
 
     // ---------- 校验 ----------
 
-    /** 校验并按契约顺序整理成值对象（**只判不改**）；顺序见类注释第 1–12 条。 */
+    /** 校验并按契约顺序整理成值对象（**只判不改**）；顺序见类注释第 1–12 条与第 10.5 条。 */
     private ValidSkill validate(SkillDtos.SaveSkillRequest request) {
         // 1. 名称
         String skillName = request.skillName();
@@ -474,7 +477,10 @@ public class SkillService {
                 request.effectDesc(), request.costDesc(), cost.costPointType(),
                 cost.costAmount(), buffDurationRounds,
                 // 10. （契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
-                validateFirstStrike(request.firstStrike()), useRange,
+                validateFirstStrike(request.firstStrike()),
+                // 10.5 （契约 §75.3 / 业务规则 §32 R4）：复活效果，缺省按 0 读，只收 0 / 1
+                validateReviveEffect(request.reviveEffect()),
+                useRange,
                 // 12. 图标地址原样落库（空白也原样留着，等读侧解析成默认图标，§25 R3）。
                 // 这里**不**把空白归一成 null：`T_SKILL.icon_url` 存的就是"用户填了什么"，
                 // 空串与 null 在读侧同义（DefaultAssets.skillIconUrl 的 hasText 一并覆盖），
@@ -490,6 +496,21 @@ public class SkillService {
         int value = firstStrike == null ? 0 : firstStrike;
         if (value != 0 && value != 1) {
             throw new BizException(ErrorCode.PARAM_INVALID, "firstStrike 只接受 0 或 1");
+        }
+        return value;
+    }
+
+    /**
+     * `reviveEffect` 的归一化 + 范围校验（契约 §75.3 / 业务规则 §32 R4）：
+     * **缺省（`null`）= 0**（不拥有复活效果），只收 0 / 1；其它值 → `40000`。
+     *
+     * 与 {@link #validateFirstStrike} 同形：这是「布尔语义的属性列」，缺省按 0 读，
+     * 落库也归一成 0 / 1，前端不必把 `null` 与 0 当两种「没有复活效果」。
+     */
+    private static int validateReviveEffect(Integer reviveEffect) {
+        int value = reviveEffect == null ? 0 : reviveEffect;
+        if (value != 0 && value != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "reviveEffect 只接受 0 或 1");
         }
         return value;
     }
@@ -576,6 +597,7 @@ public class SkillService {
         skill.setCostAmount(valid.costAmount());
         skill.setBuffDurationRounds(valid.buffDurationRounds());
         skill.setFirstStrike(valid.firstStrike());
+        skill.setReviveEffect(valid.reviveEffect());
         skill.setUseRange(valid.useRange());
         skill.setIconUrl(valid.iconUrl());
     }
@@ -696,6 +718,7 @@ public class SkillService {
             Integer costAmount,
             Integer buffDurationRounds,
             int firstStrike,
+            int reviveEffect,
             Integer useRange,
             String iconUrl,
             List<SkillDtos.EffectInput> effects) {

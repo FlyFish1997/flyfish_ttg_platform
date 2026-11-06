@@ -184,6 +184,10 @@ public final class CampaignBoardDtos {
              *
              * 与其他读口同一口径：`T_CHARACTER.portrait_url` 存的仍是用户填的值，
              * 生效值只在读侧换算（契约 §4.3）。
+             *
+             * **鬼魂态例外**（契约 §75.3）：`ghost = true` 时这里**恒为**鬼魂立绘
+             * `/api/assets/defaults/portrait-ghost.png`，不是「按种族 × 性别」那张默认立绘——
+             * 见 {@link #ghost}。
              */
             String portraitUrl,
             /** `true` = 这张卡**没有**自定义立绘，`portraitUrl` 是默认图（契约 §5）。 */
@@ -243,7 +247,21 @@ public final class CampaignBoardDtos {
              * 技能行（契约 §61）：与 abilities 端点的 `skills[]` 同源同形状，
              * **含 `UNEQUIPPED`（未装配）行**，`status` 是行的真实状态；没有行 → 空数组。
              */
-            List<CharacterAbilityDtos.CharacterSkillView> skills) {
+            List<CharacterAbilityDtos.CharacterSkillView> skills,
+            /**
+             * 是否**鬼魂态**（契约 §75.3 / 业务规则 §32 R1）：**生效生命值 ≤ 0**。
+             *
+             * - `true` 时 `portraitUrl` 恒为鬼魂立绘、`portraitIsDefault = false`
+             *   （正在展示的不是「默认立绘」，而是状态派生的一张图）；
+             * - `healthPoint` 为 `null` **不算鬼魂态**：「未初始化」与「生命值真的是 0」必须分得开
+             *   （与 `T_CHARACTER` 数值列全可空的既有读法一致）；
+             * - **派生、不落库**：生命值一变（伤害 / 治疗 / 复活）下一次 `/board` 立刻跟着变，
+             *   不新增「是否鬼魂」列，也不写任何状态码。
+             *
+             * 作用范围只到这张卡：参战者块 {@link BoardParticipantView} **不带**这个标记
+             * （它没有生命值字段，桌面 3D 也只消费 `characters[]`，契约 §75.6）。
+             */
+            boolean ghost) {
     }
 
     /**

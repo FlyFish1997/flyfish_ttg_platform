@@ -1506,6 +1506,9 @@ class SchemaInitTest {
                         "是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）",
                         // （契约 §52.2）：必然先手列（列顺序在 is_currency 之后、status 之前）
                         "必然先手：0 不声明 / 1 必然先手（角色已装备该物品时先手排序排前；契约 §52）",
+                        // （契约 §75.2 / 业务规则 §32 R4）：复活效果列（列顺序在 first_strike 之后、
+                        // attack_range 之前）
+                        "是否拥有复活效果：1 有 / 0 无（只有拥有复活效果的技能与物品能给生命值归 0 的角色增加生命值；业务规则 §32）",
                         // （契约 §59）：两个距离列（列顺序在 first_strike 之后、status 之前）
                         "武器攻击距离（格；仅武器填写，其余留空；空 = 1；1~99；空手攻击距离 = 1；契约 §59）",
                         "物品使用距离（格；空 = 1；1~99；对自身使用恒合法（距离 0）；契约 §59）",
@@ -1546,6 +1549,9 @@ class SchemaInitTest {
                         "施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）",
                         // （契约 §52.2）：必然先手列（列顺序在 buff_duration_rounds 之后、status 之前）
                         "必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；契约 §52）",
+                        // （契约 §75.2 / 业务规则 §32 R4）：复活效果列（列顺序在 first_strike 之后、
+                        // use_range 之前）
+                        "是否拥有复活效果：1 有 / 0 无（只有拥有复活效果的技能与物品能给生命值归 0 的角色增加生命值；业务规则 §32）",
                         // （契约 §59）：技能释放距离（列顺序在 first_strike 之后、status 之前）
                         "技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；契约 §59）",
                         // 技能图标 `icon_url`（默认素材通用规则 §25 R3）：列顺序在 use_range 之后、status 之前
@@ -3035,6 +3041,10 @@ class SchemaInitTest {
      * `T_CAMPAIGN_MAP_SNAPSHOT` **15 列** + `T_CAMPAIGN_MAP_CELL_SNAPSHOT` **14 列** +
      * `T_CAMPAIGN_CHARACTER_SNAPSHOT` **33 列** → 801 + 77 = **878**；表 **63 → 67**
      * （字典与接口数不动：本批只落表结构，镜像读写端点归 task-2 / task-3）。
+     *
+     * （契约 §75.2 / §75.3 / 业务规则 §32 R4）：`T_SKILL.revive_effect` / `T_ITEM.revive_effect`
+     * 各 1 列 → 878 + 2 = **880**（表仍 **67**；字典 196 / 接口数不变——技能 / 物品定义端点**只加字段
+     * 不加端点**）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -3044,7 +3054,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(878);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(880);
     }
 
     /**
@@ -3114,6 +3124,36 @@ class SchemaInitTest {
             // 整型 + 可空（NULL 按 0 读；设计源没有 not null / DEFAULT，见 §52.2）
             assertIntegerColumn(table, "FIRST_STRIKE");
         }
+    }
+
+    /**
+     * （契约 §75.2 / 业务规则 §32 R4）：`T_SKILL` / `T_ITEM` 各加一列 `revive_effect`
+     * （是否拥有复活效果：**1 有 / 0 无**；整数、**可空**——历史行 `NULL` 按 0 读）。
+     *
+     * 这里只管**列的形态与列序**（DB 不设 `DEFAULT`、缺省 0 在应用层归一化，与 `first_strike` 同一条纪律）；
+     * 中文说明的逐字核对归 {@link #newTablesChineseCommentsLandedVerbatim()}（同一契约只有一个 owner）。
+     * 列序也是口径：两表都在 `first_strike` 之后（`T_SKILL` 在 `use_range` 之前、`T_ITEM` 在
+     * `attack_range` 之前）——位置错了以后，ALTER 出来的库与新建出来的库列序不同，
+     * 逐列注释比对会开始在不同机器上出现不同结果。
+     */
+    @Test
+    void reviveEffectColumnsAreAddedOnSkillAndItem() {
+        // 整型 + 可空（NULL 按 0 读；设计源没有 not null / DEFAULT）
+        assertIntegerColumn("T_SKILL", "REVIVE_EFFECT");
+        assertIntegerColumn("T_ITEM", "REVIVE_EFFECT");
+
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_SKILL' order by ordinal_position",
+                String.class))
+                .as("技能 revive_effect 落在 first_strike 之后、use_range 之前（契约 §75.2 的列序）")
+                .containsSubsequence("FIRST_STRIKE", "REVIVE_EFFECT", "USE_RANGE");
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_ITEM' order by ordinal_position",
+                String.class))
+                .as("物品 revive_effect 落在 first_strike 之后、attack_range 之前（契约 §75.2 的列序）")
+                .containsSubsequence("FIRST_STRIKE", "REVIVE_EFFECT", "ATTACK_RANGE");
     }
 
     /**

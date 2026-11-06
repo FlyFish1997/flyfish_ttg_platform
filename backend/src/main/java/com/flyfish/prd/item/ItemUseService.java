@@ -47,6 +47,18 @@ import java.util.Map;
  * - 不可堆叠行：直接 `status = REMOVED`（`quantity` 列保留原值不动，与「移除」的既有写法一致）。
  *
  * 返回的 `quantityLeft` 是**使用后剩余数量**：不可堆叠行已 REMOVED → 0。
+ *
+ * ## 加血闸门：鬼魂态只认「复活效果」（契约 §75.4 第 4 条 / 业务规则 §32 R4）
+ *
+ * 目标**生效生命值 ≤ 0**（鬼魂态）时，只有 `T_ITEM.revive_effect = 1` 的物品能给它**增加**生命值：
+ *
+ * - `revive_effect` 不是 1 → **不加血**：`healthAfter` 原样保留、回执 `healAmount = 0`，
+ *   物品**照常消耗**，战斗状态仍 `UNFIGHTABLE`（三条入口共用本类，所以三条一起生效）；
+ * - `revive_effect = 1` → 按原治疗逻辑处理（从 0 起算、封顶到上限）；生命 > 0 后由各入口的
+ *   `restoreFightable*` 恢复可战斗（不在这里，本类只管治疗数值）。
+ *
+ * 目标生命值 > 0 时**完全不看**这一列（普通治疗照旧）。生命值 `NULL` **不算鬼魂态**：
+ * 「未初始化」与「真的是 0」必须分得开（业务规则 §32 R1），所以判据用的是读回的 `Integer` 原值。
  */
 @Service
 public class ItemUseService {
@@ -229,11 +241,30 @@ public class ItemUseService {
         if (target == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "使用目标的角色卡不存在");
         }
-        int healthBefore = target.healthPoint() == null ? 0 : target.healthPoint();
-        int healed = Math.max(0, healthBefore) + item.getHealAmount();
-        // 上限 = T_CHARACTER.max_health_point；历史行上限为 NULL 时按「无上限」处理（不封顶也不出错）
-        int healthAfter = target.maxHealthPoint() == null
-                ? healed : Math.min(target.maxHealthPoint(), healed);
+        Integer targetHealth = target.healthPoint();
+        // 既有口径：当前生命 NULL 按 0 读（用于「从 0 起算」与回执）
+        int healthBefore = targetHealth == null ? 0 : targetHealth;
+
+        // 4.1 **加血闸门**（契约 §75.4 第 4 条 / 业务规则 §32 R4）：
+        //     目标处于**鬼魂态**（生效生命值 ≤ 0）时，只有 `revive_effect = 1` 的物品能给它加血。
+        //     判据用**原值** `targetHealth`：NULL（未初始化）**不算**鬼魂态——与 `ghost` 的读侧派生
+        //     同一口径（业务规则 §32 R1）。
+        boolean ghost = targetHealth != null && targetHealth <= 0;
+        boolean reviveItem = item.getReviveEffect() != null && item.getReviveEffect() == 1;
+        int healAmount;
+        int healthAfter;
+        if (ghost && !reviveItem) {
+            // 不复活：生命值**原样不变**（-3 还是 -3，不夹成 0）、回执 healAmount = 0；
+            // 物品**照常消耗**（下面第 5 步不变），战斗状态仍 UNFIGHTABLE（由 healthAfter ≤ 0 派生）。
+            healAmount = 0;
+            healthAfter = healthBefore;
+        } else {
+            healAmount = item.getHealAmount();
+            int healed = Math.max(0, healthBefore) + healAmount;
+            // 上限 = T_CHARACTER.max_health_point；历史行上限为 NULL 时按「无上限」处理（不封顶也不出错）
+            healthAfter = target.maxHealthPoint() == null
+                    ? healed : Math.min(target.maxHealthPoint(), healed);
+        }
 
         // 5. 消耗 1 件（§39.4 第 3 条）：减到 0 / 不可堆叠 → REMOVED 且清空 equip_slot（校验 12）
         LocalDateTime now = LocalDateTime.now();
@@ -258,7 +289,7 @@ public class ItemUseService {
                     healthAfter, now, healTargetCharacterId);
         }
 
-        return new AppliedUse(item.getItemId(), item.getItemName(), item.getHealAmount(),
+        return new AppliedUse(item.getItemId(), item.getItemName(), healAmount,
                 healthBefore, healthAfter, remaining, row.getStatus());
     }
 

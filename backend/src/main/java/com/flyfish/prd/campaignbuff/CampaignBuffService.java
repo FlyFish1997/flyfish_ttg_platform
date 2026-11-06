@@ -46,6 +46,20 @@ import java.util.Optional;
  *   **封顶且不低于 0**，**到期不回滚**（等于伤害 / 治疗）；
  * - **属性类**（`ATTR`）：**不落列**，只在有效属性里并入（{@code BattleService} 那一侧，契约 §70.9）。
  *
+ * ## 生命值归 0 → 该角色的增减益全部删除（业务规则 §32 R2 / 契约 §75.4 第 1 条）
+ *
+ * {@link #clearCharacterBuffs} 是这条规则的**唯一实现**：只删 `target_type = CHARACTER`
+ * 且 `target_id = campaignCharacterId` 的实例行，定义行与格子级实例行都不动；
+ * **`T_BATTLE_BUFF` 不在此列**（战斗内五属性增益是另一张表、另一套生命周期，§75.6 效力边界）。
+ *
+ * 归 0 的两个来源都在本类之外/之内各一处：{@code BattleService} 的三条伤害路径，
+ * 以及本类的即时结算（结算 → 挂载 → 按结算后的生命判定 → 删除，所以「把生命打到 0 的那一条」也删）。
+ *
+ * ## 鬼魂态目标不能靠增减益加血（业务规则 §32 R4）
+ *
+ * 即时结算的**生命增量为正**时，若目标处于鬼魂态（生效生命值 ≤ 0）则生命增量不生效——
+ * 增减益不是技能 / 物品，一律不能复活（其它数值增量照常）。见 {@link #settleInstantEffects}。
+ *
  * ## 依赖方向
  *
  * 只依赖 `buff` / `campaign` 包的**仓储**与 `campaignsnapshot` 包的镜像读 / 写口
@@ -232,7 +246,7 @@ public class CampaignBuffService {
                                                               String characterId, String buffId,
                                                               int remainingRounds) {
         // ---- 1. 即时结算（每次都算；到期不回滚，业务规则 §28 R2）----
-        settleInstantEffects(characterId, campaignCharacterId, buffId);
+        boolean ghostAfterSettle = settleInstantEffects(characterId, campaignCharacterId, buffId);
 
         // ---- 2. 实例行 upsert（同一角色同一增减益恒一份，业务规则 §28 R4）----
         LocalDateTime now = LocalDateTime.now();
@@ -250,7 +264,41 @@ public class CampaignBuffService {
                     remainingRounds, now);
         }
         campaignBuffRepository.saveAndFlush(row);
+
+        // ---- 3. 结算后已归 0 → 删掉该角色的**全部**角色级实例行（业务规则 §32 R2）----
+        // 顺序是判据（契约 §75.4 第 1 条）：先结算、再挂载、**最后**按结算后的生命判定，
+        // 所以「把生命打到 0 的那一条」也在删除范围内。清完之后返回的视图仍是这一行
+        // （响应回执描述的是「这次施加发生了」，前端列表刷新时才看不到它）——
+        // 不为这个状态单造一个「已失效」码值，R4 的行语义（挂上 / 删掉）保持不变。
+        if (ghostAfterSettle) {
+            clearCharacterBuffs(campaignId, campaignCharacterId);
+        }
         return viewsOf(List.of(row)).get(0);
+    }
+
+    /**
+     * **删掉某角色在本战役里的全部增减益实例行**（业务规则 §32 R2 / 契约 §75.4 第 1 条）。
+     *
+     * 这是「生命值归 0 时清增减益」的**唯一实现**，三处调用：{@link #settleAndUpsert}
+     * （即时结算把生命打到 0，含「那一条自己」）与 {@code BattleService} 的三条伤害路径
+     * （技能伤害 / 武器伤害 / 战役层伤害，和置 `UNFIGHTABLE` 同一事务）。
+     *
+     * 只删 **`target_type = CHARACTER` 且 `target_id = campaignCharacterId`** 的行：
+     *
+     * - 增减益**定义行**（`T_BUFF` / `T_BUFF_EFFECT`）不删——定义是公共内容；
+     * - **格子级实例行**（`MAP_CELL`）不删——它们不是「角色身上的增减益」，归 0 不该连带地图；
+     * - **`T_BATTLE_BUFF` 不清**（契约 §75.6 效力边界）：那是战斗内五属性增益，挂在参战者上、
+     *   战斗结束即失效，不属于本规则说的「增减益」，本方法也不碰它。
+     *
+     * 幂等：没有行时删 0 行并成功返回，不抛错（归 0 的写入可能重复发生）。
+     */
+    @Transactional
+    public void clearCharacterBuffs(String campaignId, String campaignCharacterId) {
+        if (campaignId == null || campaignCharacterId == null) {
+            return;     // 内部调用方都握着这两个 id；缺一律视为无事可做，不制造第二套错误码
+        }
+        campaignBuffRepository.deleteByCampaignIdAndTargetTypeAndTargetId(
+                campaignId, CampaignBuffTypes.CHARACTER, campaignCharacterId);
     }
 
     // ---------- 移除 ----------
@@ -300,8 +348,18 @@ public class CampaignBuffService {
      *   （沿「生命 ≤ 0 即不可战斗」口径，只动 `T_CAMPAIGN_CHARACTER`，不动 `T_CHARACTER.status`）。
      *
      * **属性类效果不在这里**：它们不落列，由 `BattleService` 并入有效属性（契约 §70.9）。
+     *
+     * ## 加血闸门（契约 §75.4 第 4 条 / 业务规则 §32 R4）
+     *
+     * 目标处于**鬼魂态**（生效生命值 ≤ 0）时，本结算的**生命增量若为正**则**不生效**
+     * （生命保持原值，其它四项数值增量照常落库）：增减益**不是**技能 / 物品，
+     * 一律不能复活鬼魂态角色。目标生命值 > 0 时完全不看这条，普通回复照旧。
+     *
+     * @return **结算后**是否处于鬼魂态（生命值 ≤ 0），供 {@link #settleAndUpsert} 判断
+     *         「要不要清空增减益」：写了生命值就用刚写进去的值判，纯属性增量（一列都没写）
+     *         用结算前的判定——所以「把生命打到 0 的那一条」也在删除范围内，不必第二次读库
      */
-    private void settleInstantEffects(String characterId, String campaignCharacterId, String buffId) {
+    private boolean settleInstantEffects(String characterId, String campaignCharacterId, String buffId) {
         // 当前值 + 上限从**生效卡面**读回（读 / 写同一张表；上限可能为空：历史行 / 没跑过属性分配）
         CharacterPoints points = pointsOf(campaignCharacterId);
 
@@ -318,14 +376,21 @@ public class CampaignBuffService {
             deltas.merge(effect.effectTarget(), effect.effectValue(), Integer::sum);
         }
         if (deltas.isEmpty()) {
-            return;         // 纯属性类增减益：角色卡一列都不动
+            // 纯属性类增减益：角色卡一列都不动，鬼魂态沿用结算前的判定（什么都没写）
+            return points.ghost();
         }
 
-        int health = points.healthPoint() + deltas.getOrDefault(BuffEffectTargets.HEALTH_POINT, 0);
+        int healthDelta = deltas.getOrDefault(BuffEffectTargets.HEALTH_POINT, 0);
+        int health = points.healthPoint() + healthDelta;
         int spirit = points.spiritPoint() + deltas.getOrDefault(BuffEffectTargets.SPIRIT_POINT, 0);
         int stamina = points.staminaPoint() + deltas.getOrDefault(BuffEffectTargets.STAMINA_POINT, 0);
         int mind = points.mindPoint() + deltas.getOrDefault(BuffEffectTargets.MIND_POINT, 0);
         int profession = points.professionPoint() + deltas.getOrDefault(BuffEffectTargets.PROFESSION_POINT, 0);
+
+        // （契约 §75.4 第 4 条）加血闸门：鬼魂态目标的生命增量**不生效**，其它数值增量照常
+        if (healthDelta > 0 && points.ghost()) {
+            health = points.healthPoint();
+        }
 
         // 封顶（有上限列的三个）与不低于 0（五个全是）
         health = clamp(health, points.maxHealthPoint());
@@ -348,6 +413,9 @@ public class CampaignBuffService {
                             + " where campaign_character_id = ?",
                     CombatStatuses.UNFIGHTABLE, now, campaignCharacterId);
         }
+        // 结算后生命值就是刚写进去的 `health`（本方法只在有非属性增量时才写五列）；
+        // 归 0 → 调用方清空该角色的增减益（业务规则 §32 R2）。
+        return health <= 0;
     }
 
     /**
@@ -376,7 +444,11 @@ public class CampaignBuffService {
                 zeroIfNull(stats.healthPoint()), zeroIfNull(stats.spiritPoint()),
                 zeroIfNull(stats.staminaPoint()), zeroIfNull(stats.mindPoint()),
                 zeroIfNull(stats.professionPoint()),
-                stats.maxHealthPoint(), stats.maxSpiritPoint(), stats.maxStaminaPoint());
+                stats.maxHealthPoint(), stats.maxSpiritPoint(), stats.maxStaminaPoint(),
+                // 鬼魂态（契约 §75.3 / 业务规则 §32 R1）：**已知生命值 ≤ 0**。
+                // 生命值 NULL 不算鬼魂态——「未初始化」与「真的是 0」必须分得开；
+                // 上面五个「当前值」仍按 NULL = 0 读，那是**可结算数值**口径，两条不冲突。
+                stats.healthPoint() != null && stats.healthPoint() <= 0);
     }
 
     /** 「NULL 按 0 读」（见 {@link #pointsOf} 的注释；上限列不走这里）。 */
@@ -556,13 +628,18 @@ public class CampaignBuffService {
     }
 
     /**
-     * 角色卡上参与即时结算的五个当前值 + 三个上限列。
+     * 角色卡上参与即时结算的五个当前值 + 三个上限列 + **鬼魂态**。
      *
      * 上限列**可空**（`Integer`）：「上限未知」与「上限是 0」是两回事，
      * 折成 int 之后 {@link #clamp} 就再也分不开了。
+     *
+     * `ghost`（契约 §75.3 / 业务规则 §32 R1）= 生效卡面的生命值**已知且 ≤ 0**：
+     * 它用 {@code Integer} 原值判，不能拿折成 0 的 `healthPoint` 判——
+     * 否则「生命值 NULL（未初始化）」会被误当成鬼魂态。
      */
     private record CharacterPoints(int healthPoint, int spiritPoint, int staminaPoint,
                                    int mindPoint, int professionPoint,
-                                   Integer maxHealthPoint, Integer maxSpiritPoint, Integer maxStaminaPoint) {
+                                   Integer maxHealthPoint, Integer maxSpiritPoint, Integer maxStaminaPoint,
+                                   boolean ghost) {
     }
 }

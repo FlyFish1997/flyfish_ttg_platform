@@ -17,6 +17,15 @@ import java.util.Map;
  * 新增一处同类素材照那六条做，不另立规则）：它们连"空白 = 没填"这一条都照抄，
  * 因为表单撤掉图标之后提交的同样是空串。
  *
+ * # 鬼魂立绘：另一类选图（契约 §75.1 / 业务规则 §32 R1）
+ *
+ * {@link #PORTRAIT_GHOST_FILE} 与上面几张**不是同一种规则**：上面全是「用户没填 → 补默认图」，
+ * 鬼魂立绘是「**生命值状态** → 换一张图」（战役内生效生命值 ≤ 0）。它仍然留在这个类里、
+ * 仍然只在读侧换算，因为「哪张图长什么样、文件名是什么、白名单有哪些」必须只有一个真源；
+ * 但「什么时候用它」是业务判定，落在 `CampaignBoardService#charactersOf`（读卡面生命值的那一处），
+ * 本类只提供 {@link #ghostPortraitUrl()} 这一条纯换算。反过来也不成立：
+ * 鬼魂态**不影响** `portraitIsDefault` 的普通含义以外的任何列，库里一个字节都不写。
+ *
  * # 选择规则的两类：单一兜底 vs 按属性挑图
  *
  * 封面 / 立绘 / 技能 / 天赋图标都只有**有限几张**：技能与天赋图标各自只有**一张**兜底图，
@@ -58,6 +67,19 @@ public final class DefaultAssets {
     public static final String SCENARIO_COVER_FILE = "scenario-cover.png";
     public static final String WORLDVIEW_COVER_FILE = "worldview-cover.png";
     public static final String PORTRAIT_GENERIC_FILE = "portrait-generic.png";
+
+    /**
+     * 默认**鬼魂**立绘（契约 §75.1 / 业务规则 §32 R1）：战役内**生效生命值 ≤ 0** 时桌面展示的那一张。
+     *
+     * 为什么是**一张通用图**而不是按「种族 × 性别」挑：用户口径是「鬼魂立绘」单数，
+     * 「按种族 × 性别挑图」是**普通立绘**的规则（{@link #portraitUrl}），不延伸到鬼魂态
+     * （契约 §75.6 效力边界）。所以这里刻意不提供 `portraitUrl(raceName, gender, ghost)` 那种重载：
+     * 鬼魂态只有一张图，多一个参数就是多一条没人用的规则。
+     *
+     * 与其它默认图同一条纪律：**读侧派生、不落库**——生命值一变，取哪张图立刻跟着变
+     * （`T_CHARACTER.portrait_url` 里存的仍是用户填的值，§25 R3）。
+     */
+    public static final String PORTRAIT_GHOST_FILE = "portrait-ghost.png";
 
     /**
      * 默认技能图标（默认素材通用规则 §25 R2：默认图由系统内置、不进用户目录）。
@@ -117,6 +139,9 @@ public final class DefaultAssets {
             "portrait-dwarf-male.png",
             "portrait-dwarf-female.png",
             PORTRAIT_GENERIC_FILE,
+            // 鬼魂立绘（契约 §75.1）：白名单从 18 张变 19 张。漏加这一步的表现与其它默认图一样——
+            // 桌面上那张鬼魂图是碎图（读端点对它回 404），而 `/board` 响应里的 URL 完全正确。
+            PORTRAIT_GHOST_FILE,
             // 技能默认图标。加进白名单这一步**不能忘**——忘了的表现是「技能列表全是碎图」，
             // 因为读端点会对它回 404，而技能行本身、库里的数据、接口响应全都是对的。
             SKILL_ICON_FILE,
@@ -178,6 +203,18 @@ public final class DefaultAssets {
     /** 默认兜底立绘的生效 URL。 */
     public static String defaultPortraitUrl() {
         return DEFAULTS_PREFIX + PORTRAIT_GENERIC_FILE;
+    }
+
+    /**
+     * **鬼魂立绘**的生效 URL（契约 §75.1 / 业务规则 §32 R1）。
+     *
+     * 调用方只有一个：`CampaignBoardService#charactersOf` 在**生效生命值 ≤ 0** 时用它替换
+     * 普通立绘的生效值。判定在那边做（生命值从 `CampaignSnapshotReader` 的生效卡面读），
+     * 本方法只做「文件名 → URL」这一件纯换算，不碰数据库、不看生命值：
+     * 默认图的解析规则都在这个类里，但「什么时候用哪张图」是读侧的业务判定。
+     */
+    public static String ghostPortraitUrl() {
+        return DEFAULTS_PREFIX + PORTRAIT_GHOST_FILE;
     }
 
     /** 默认技能图标的生效 URL（默认素材通用规则 §25 R2 / R3）。 */

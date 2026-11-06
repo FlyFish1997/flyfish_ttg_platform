@@ -158,6 +158,19 @@ import java.util.concurrent.ThreadLocalRandom;
  * - **胜负自动判定**：按参战者角色卡的 `CHARACTER_KIND` 分方，只算在战者；一方在战者全部
  *   `UNFIGHTABLE` → 另一方胜（同时全灭 → `DRAW`），**同事务**结束战斗并按 §38.7 结算经验；
  * - `finish` 加可选 `result`（缺省 / 空 → `ABORTED`，不结算经验），响应 `BattleFinishView`。
+ *
+ * # （契约 §75 / 业务规则 §32）在这份实现上的增量：生命值 ≤ 0 的鬼魂态
+ *
+ * - **鬼魂闸**（§75.4 第 2 条）：行动者**生效生命值 ≤ 0** 时，战役层动作端点只接受 `END_TURN`，
+ *   其余 6 种 → `40916`（{@link #requireGhostCanOnlyEndTurn}，两个分支共用一份实现）；
+ *   战斗内既有的 `requireFightable`（`40916`）**对 `END_TURN` 放行**——否则倒下的角色
+ *   永远结束不掉自己的回合。判定用生命值（`CampaignSnapshotReader` 唯一读口）而不是
+ *   `combat_status`：店家人工「恢复可战斗」会把状态置 `FIGHTABLE` 而生命值仍是 0。
+ * - **归 0 时点清空增减益**（§75.4 第 1 条）：三条伤害路径（技能 / 武器 / 战役层）在
+ *   `healthAfter ≤ 0` 分支里与置 `UNFIGHTABLE` 同事务调
+ *   {@code CampaignBuffService#clearCharacterBuffs}；`T_BATTLE_BUFF` 不清（§75.6）。
+ * - **0 血角色仍在回合顺序里**（§75.4 第 3 条，口径变更）：{@link #currentActorCampaignCharacterId}
+ *   **不再跳过** `UNFIGHTABLE`——轮到它时它就是当前行动者，只能结束回合。
  */
 @Service
 public class BattleService {
@@ -283,6 +296,21 @@ public class BattleService {
      * NPC（有副本的）落副本表、玩家卡落实际卡。本类**不许**再按 character_kind 散着判。
      */
     private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
+    /**
+     * （契约 §75.4 第 1 条 / 业务规则 §32 R2）：生命值归 0 时**清空该角色增减益**的唯一实现
+     * （{@code CampaignBuffService#clearCharacterBuffs}）。
+     *
+     * 本类只在三条伤害路径的「生命 ≤ 0」分支里调它（与置 `UNFIGHTABLE` 同一事务）：
+     * 「哪些行算角色身上的增减益」是那一处的判定，本类不自己写删除 SQL——否则
+     * 「伤害清一次、即时结算清一次」会变成两份过滤条件。
+     */
+    private final com.flyfish.prd.campaignbuff.CampaignBuffService campaignBuffService;
+    /**
+     * （契约 §75.4 第 2 条 / 业务规则 §32 R1）：**生效生命值**的唯一读口，
+     * 鬼魂闸（行动者生命值 ≤ 0 只能结束回合）用它判定——不用 {@code combat_status}：
+     * 店家人工「恢复可战斗」会把状态置 `FIGHTABLE`，但生命值可能仍是 0。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader;
 
     /**
      * **移动管理器**（批次 77 / D97 契约 §1 的唯一实现）：解析 / 校验移动路径 + 按途经格触发增减益。
@@ -307,6 +335,8 @@ public class BattleService {
                          com.flyfish.prd.ai.AiPendingGuard aiPendingGuard,
                          com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager,
                          com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
+                         com.flyfish.prd.campaignbuff.CampaignBuffService campaignBuffService,
+                         com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader,
                          MovementManager movementManager) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
@@ -323,6 +353,8 @@ public class BattleService {
         this.aiPendingGuard = aiPendingGuard;
         this.mapCellBuffManager = mapCellBuffManager;
         this.campaignSnapshotManager = campaignSnapshotManager;
+        this.campaignBuffService = campaignBuffService;
+        this.campaignSnapshotReader = campaignSnapshotReader;
         this.movementManager = movementManager;
     }
 
@@ -836,6 +868,9 @@ public class BattleService {
                 jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
                                 + " where campaign_character_id = ?",
                         CombatStatuses.UNFIGHTABLE, now, target.campaignCharacterId());
+                // （契约 §75.4 第 1 条 / 业务规则 §32 R2）生命归 0 → 同事务删掉该角色的全部
+                // 角色级增减益实例行（唯一实现：CampaignBuffService#clearCharacterBuffs）
+                campaignBuffService.clearCharacterBuffs(battle.getCampaignId(), target.campaignCharacterId());
             }
             action.setDamageValue(damageValue);
             action.setHealthBefore(healthBefore);
@@ -926,6 +961,8 @@ public class BattleService {
                 jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
                                 + " where campaign_character_id = ?",
                         CombatStatuses.UNFIGHTABLE, now, target.campaignCharacterId());
+                // （契约 §75.4 第 1 条）与技能伤害同口径：归 0 → 同事务清空该角色增减益
+                campaignBuffService.clearCharacterBuffs(battle.getCampaignId(), target.campaignCharacterId());
             }
             action.setDamageValue(damageValue);
             action.setHealthBefore(healthBefore);
@@ -1349,12 +1386,19 @@ public class BattleService {
     }
 
     /**
-     * 战役层「当前行动者」（契约 §57.3）：本战役**在用** + **可战斗** + `turn_order` 非空者，
+     * 战役层「当前行动者」（契约 §57.3 / §75.4 第 3 条）：本战役**在用** + `turn_order` 非空者，
      * 按 `turn_order` 升序取**本回合尚无 `END_TURN` 记录**的第一个。
      *
-     * 返回 `null` 有两种语义，调用方必须区分：
+     * **不跳过 `UNFIGHTABLE`**（契约 §75.4 第 3 条 / 业务规则 §32 R3，口径变更）：
+     * 生命值归 0 的角色**仍在回合顺序里**——轮到它时它就是当前行动者，
+     * 它只能 `END_TURN`（鬼魂闸见 {@link #requireGhostCanOnlyEndTurn}），它不结束回合，回合不推进。
+     * 旧口径「不可战斗者跳过、不堵后位」在此废止：跳过会让倒下的 NPC 永远不需要有人替它结束回合，
+     * 与用户口径「轮到生命值归 0 的角色行动时，它只可以结束回合」直接冲突。
+     *
+     * 返回 `null` 有三种语义，调用方必须区分：
      * 1. `turn_order` 全为空（先手未结算）→ **不强制顺序**（沿用 §54.13 边界）；
-     * 2. 全员本回合都已结束回合 → 该推进回合了。
+     * 2. 全员本回合都已结束回合 → 该推进回合了；
+     * 3. 本战役没有可行动的在用卡（空战役 / 全部已停用）。
      */
     public String currentActorCampaignCharacterId(String campaignId) {
         List<CampaignActorRow> candidates = campaignActors(campaignId);
@@ -1363,9 +1407,6 @@ public class BattleService {
         }
         Set<String> ended = campaignEndedActorIds(campaignId, campaignRoundNo(campaignId));
         for (CampaignActorRow candidate : candidates) {
-            if (CombatStatuses.UNFIGHTABLE.equals(candidate.combatStatus())) {
-                continue;   // 不可战斗者本回合不能行动，也不该堵住后位
-            }
             if (!ended.contains(candidate.campaignCharacterId())) {
                 return candidate.campaignCharacterId();
             }
@@ -1406,6 +1447,10 @@ public class BattleService {
      * → 操作者是否有权操作这张卡（`40302`）→（战斗内额外）`40935` / `40936` / `40916`
      * → 是否当前行动者（`40948`）。战斗内动作由**服务端**按「该战役进行中的战斗」判定，
      * 请求体带了 `battleId` 就只校验它确实是那一场（否则 `40000`）。
+     *
+     * **鬼魂闸**（契约 §75.4 第 2 条）在**两个分支各调用一次**、实现只有
+     * {@link #requireGhostCanOnlyEndTurn} 一份：0 血行动者只放行 `END_TURN`，其余 6 种 →
+     * `40916`（与 §57.4 的判序一致：`40916` 先于 `40948`）。
      */
     @Transactional
     public BattleDtos.BattleActionView executeCampaignAction(
@@ -1449,7 +1494,11 @@ public class BattleService {
             requireOngoing(battle);                                            // 40917
             ParticipantRef participant = requireParticipant(battleId, actor.campaignCharacterId());
             requireActable(participant, battle);                                // 40935 / 40936
-            requireFightable(participant);                                      // 40916
+            // （契约 §75.4 第 2 条）鬼魂闸：生效生命值 ≤ 0 的行动者只可 END_TURN（40916）。
+            // 排在 requireFightable **之前**：0 血行动者因此拿到「只能结束回合」这条明确提示，
+            // 而不是笼统的「不可战斗」——两者同一错误码，判序仍与契约 §57.4（40916 先于 40948）一致。
+            requireGhostCanOnlyEndTurn(campaignId, actor.campaignCharacterId(), actionType);
+            requireFightable(participant, actionType);                          // 40916（END_TURN 放行）
             requireCampaignCurrentActor(campaignId, actor.campaignCharacterId()); // 40948
             BattleDtos.BattleActionView view = switch (actionType) {
                 case BattleActionTypes.MOVE -> move(battle, participant, request);
@@ -1471,6 +1520,8 @@ public class BattleService {
         }
 
         // 无进行中的战斗（或行动者不在这一场里）：动作落在战役层，`battle_id` 落 `null`
+        // （契约 §75.4 第 2 条）鬼魂闸在本分支同样成立（两个分支都要有，且只有这一份实现）
+        requireGhostCanOnlyEndTurn(campaignId, actor.campaignCharacterId(), actionType);  // 40916
         requireCampaignCurrentActor(campaignId, actor.campaignCharacterId());   // 40948
         CampaignActionContext context = campaignActionContext(campaignId);
         BattleDtos.BattleActionView view = switch (actionType) {
@@ -2150,6 +2201,9 @@ public class BattleService {
             jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
                             + " where campaign_character_id = ?",
                     CombatStatuses.UNFIGHTABLE, now, target.campaignCharacterId());
+            // （契约 §75.4 第 1 条）战役层伤害与战斗内两条路径同口径：归 0 → 同事务清空增减益。
+            // 战役 id 从这一行的行动记录取（newCampaignAction 已写好），不必再要一个参数。
+            campaignBuffService.clearCharacterBuffs(action.getCampaignId(), target.campaignCharacterId());
         }
         action.setDamageValue(damageValue);
         action.setHealthBefore(healthBefore);
@@ -3012,7 +3066,49 @@ public class BattleService {
         return participant;
     }
 
-    private void requireFightable(ParticipantRef participant) {
+    /**
+     * **鬼魂闸**（契约 §75.4 第 2 条 / 业务规则 §32 R3）：行动者处于**鬼魂态**时只放行 `END_TURN`。
+     *
+     * 判定用**生效生命值**（{@link com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader} 唯一读口），
+     * 不用 `combat_status`：
+     * - 店家人工「恢复可战斗」（`CampaignCharacterService#restoreCombat`）会把状态置 `FIGHTABLE`，
+     *   但生命值仍是 0——按状态判就会漏掉这条；
+     * - 反过来 `UNFIGHTABLE` 也可能来自其他数据修正，按生命值判才是本规则要的那件事。
+     *
+     * 生命值为 `NULL`（数值列未初始化）**不算鬼魂态**（业务规则 §32 R1：与「真的是 0」必须分得开），
+     * 所以这里要求 `health != null` 才拦。
+     *
+     * 两个分支（战斗内 / 战役层）共用这一份实现：调用它在 {@link #executeCampaignAction}
+     * 的战斗内分支（`requireFightable` 之前）与战役层分支（`requireCampaignCurrentActor` 之前）。
+     */
+    private void requireGhostCanOnlyEndTurn(String campaignId, String campaignCharacterId, String actionType) {
+        if (BattleActionTypes.END_TURN.equals(actionType)) {
+            return;     // 结束回合不受鬼魂态影响：它不消耗资源、不需要目标（§32 R3 末条）
+        }
+        if (campaignId == null || campaignCharacterId == null) {
+            return;     // 数据不完整不判：走到这里说明前面的「本战役在用卡」校验已经拦过
+        }
+        com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader.EffectiveStats stats =
+                campaignSnapshotReader.statsOf(campaignCharacterId);
+        Integer health = stats == null ? null : stats.healthPoint();
+        if (health != null && health <= 0) {
+            throw new BizException(ErrorCode.CHARACTER_NOT_FIGHTABLE,
+                    "角色生命值已归零，本回合只能结束回合");                          // 40916
+        }
+    }
+
+    /**
+     * 可战斗校验（`40916`）：契约 §75.4 第 2 条起**对 `END_TURN` 放行**——
+     * 生命值归 0 / 不可战斗的角色仍必须能结束自己的回合，否则回合永远不推进
+     * （它现在还在回合顺序里，见 {@link #currentActorCampaignCharacterId}）。
+     *
+     * 其余 6 种行动类型语义不变：`UNFIGHTABLE` 一律 `40916`；鬼魂态（生命值 ≤ 0 但状态还是
+     * `FIGHTABLE`）由 {@link #requireGhostCanOnlyEndTurn} 在调用本方法之前先拦。
+     */
+    private void requireFightable(ParticipantRef participant, String actionType) {
+        if (BattleActionTypes.END_TURN.equals(actionType)) {
+            return;
+        }
         if (CombatStatuses.UNFIGHTABLE.equals(participant.combatStatus())) {
             throw new BizException(ErrorCode.CHARACTER_NOT_FIGHTABLE);        // 40916
         }

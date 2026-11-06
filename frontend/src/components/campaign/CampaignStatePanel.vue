@@ -259,6 +259,17 @@ defineExpose({ reload: load })
     <div class="panel-head">
       <span>状态</span>
       <el-text size="small" type="info">{{ characterName ?? '—' }}</el-text>
+      <!-- 契约 §75.3 / 业务规则 §32 R1：鬼魂态（生效生命值 ≤ 0）在状态面板同样给可见标记；
+           生命值行在下方「角色详情」里（`board-state-health`），两处说的是同一张生效卡面。 -->
+      <el-tag
+        v-if="boardCharacter?.ghost"
+        size="small"
+        type="info"
+        effect="dark"
+        data-testid="board-ghost-badge"
+      >
+        鬼魂
+      </el-tag>
       <el-button link type="primary" data-testid="board-state-refresh" @click="load">刷新</el-button>
     </div>
 

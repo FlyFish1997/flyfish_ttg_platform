@@ -1454,6 +1454,7 @@ create table if not exists public.t_item (
     stackable int,
     is_currency int,
     first_strike int,
+    revive_effect int,
     attack_range int,
     use_range int,
     icon_url varchar(500),
@@ -1481,6 +1482,7 @@ comment on column public.t_item.hand_hold_mode is '手持方式：单手 / 双�
 comment on column public.t_item.stackable is '是否可以堆叠：0 不可 / 1 可';
 comment on column public.t_item.is_currency is '是否货币：0 不是 / 1 是（是货币时必须体积 0、可堆叠、类型为 CURRENCY；D41）';
 comment on column public.t_item.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装备该物品时先手排序排前；契约 §52）';
+comment on column public.t_item.revive_effect is '是否拥有复活效果：1 有 / 0 无（只有拥有复活效果的技能与物品能给生命值归 0 的角色增加生命值；业务规则 §32）';
 comment on column public.t_item.attack_range is '武器攻击距离（格；仅武器填写，其余留空；空 = 1；1~99；空手攻击距离 = 1；契约 §59）';
 comment on column public.t_item.use_range is '物品使用距离（格；空 = 1；1~99；对自身使用恒合法（距离 0）；契约 §59）';
 comment on column public.t_item.icon_url is '物品图标图片地址（可空；为空表示用默认物品图标，读取时由服务端按物品类型补默认图地址）';
@@ -2165,6 +2167,7 @@ create table if not exists public.t_skill (
     cost_amount int,
     buff_duration_rounds int,
     first_strike int,
+    revive_effect int,
     use_range int,
     icon_url varchar(500),
     status varchar(64),
@@ -2188,6 +2191,7 @@ comment on column public.t_skill.cost_point_type is '施放消耗的点数类型
 comment on column public.t_skill.cost_amount is '每次施放消耗的点数（0~999；cost_point_type 为空时必须为 0）';
 comment on column public.t_skill.buff_duration_rounds is '施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）';
 comment on column public.t_skill.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；契约 §52）';
+comment on column public.t_skill.revive_effect is '是否拥有复活效果：1 有 / 0 无（只有拥有复活效果的技能与物品能给生命值归 0 的角色增加生命值；业务规则 §32）';
 comment on column public.t_skill.use_range is '技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；契约 §59）';
 comment on column public.t_skill.icon_url is '技能图标图片地址（可空；为空表示用默认技能图标，读取时由服务端补默认图地址）';
 comment on column public.t_skill.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';

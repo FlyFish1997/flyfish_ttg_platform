@@ -51,6 +51,16 @@ export function firstStrikeOf(v: number | boolean | null | undefined): number {
   return v === true || v === 1 ? 1 : 0
 }
 
+/**
+ * **复活效果**（契约 **§75.2 / §75.3**）归一成 0 / 1。
+ *
+ * 与 {@link firstStrikeOf} 同一条理由：后端读侧把 `NULL`（历史行 / 未填）归一成 `0`，
+ * 这里再容忍 `true` / `null` / 缺字段，避免「已开」被显示成关。
+ */
+export function reviveEffectOf(v: number | boolean | null | undefined): number {
+  return v === true || v === 1 ? 1 : 0
+}
+
 // ---------- 错误文案（与 ItemListView / ShopPriceView 同一套写法：后端 message 已是人话，前端只补「这一码该怎么办」）----------
 
 /**

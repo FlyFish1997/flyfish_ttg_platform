@@ -9783,7 +9783,7 @@ async function b32EquipSkill(characterId, skillId) {
  * 同时验前端镜像校验：没选类型时治疗量输入禁用；选「消耗品」后变可填。
  * 断言三层：列表「治疗量」列回显 / 重开编辑回显 / `GET /api/items` 的 `healAmount` 真值。
  */
-async function b32CreateConsumableViaUi(adminPage, itemName, healAmount) {
+async function b32CreateConsumableViaUi(adminPage, itemName, healAmount, reviveEffect = 0) {
   await adminPage.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
   await adminPage.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
   await adminPage.locator('[data-testid="item-create-button"]').click()
@@ -9801,6 +9801,11 @@ async function b32CreateConsumableViaUi(adminPage, itemName, healAmount) {
   await typeInto(healInput, String(healAmount))
   // 可堆叠（数量要能 −1 且行仍是 HELD，便于第 60 条断言数量）
   await dialog.locator('[data-testid="item-stackable-switch"]').click()
+  // 契约 §75.2 / 业务规则 §32 R4：生命值归 0 的目标只可被「拥有复活效果」的物品加血，
+  // 所以「用物品把 0 血的人救回来」这类判据的物品必须开这一开关（缺省关 = 只能给活人治疗）。
+  if (reviveEffect === 1) {
+    await dialog.locator('[data-testid="item-form-revive-effect"]').click()
+  }
   await dialog.locator('[data-testid="item-submit"]').click()
   await dialog.waitFor({ state: 'hidden', timeout: 15000 })
   await waitForRowText(adminPage, itemName)
@@ -9830,8 +9835,10 @@ async function b32CreateConsumableViaUi(adminPage, itemName, healAmount) {
     !!def?.itemId &&
       def.itemType === 'CONSUMABLE' &&
       def.healAmount === healAmount &&
-      def.stackable === 1,
-    `消耗品落库应是 type=CONSUMABLE / healAmount=${healAmount} / stackable=1：实际 ${JSON.stringify(def)}`
+      def.stackable === 1 &&
+      // 契约 §75.2：复活效果随界面开关落库（缺省 0；本条判据救人要求 1）
+      (def.reviveEffect ?? 0) === reviveEffect,
+    `消耗品落库应是 type=CONSUMABLE / healAmount=${healAmount} / stackable=1 / reviveEffect=${reviveEffect}：实际 ${JSON.stringify(def)}`
   )
   return def.itemId
 }
@@ -9945,7 +9952,7 @@ async function b32WaitSelectEnabled(testId, label, timeout = 15000) {
 
 // ---------- 第 59 条（§39.7 战斗内：使用物品救人 + 施放技能挂增益） ----------
 await check(
-  '批次32：管理员界面建消耗品（治疗量 10）/技能（力量+1、2 回合、职业点 2）→ 发物品+装配 → 战斗页使用物品救人（HP 0→10、回可战斗）+ 施放技能（增益 2 回合、职业点 −2、行动记录）（§39.2 / §39.4 / §39.5 / §39.7 / D53）',
+  '批次32：管理员界面建消耗品（治疗量 10、复活效果开——0 血只能被复活效果物品加血，业务规则 §32 R4）/技能（力量+1、2 回合、职业点 2）→ 发物品+装配 → 战斗页使用物品救人（HP 0→10、回可战斗）+ 施放技能（增益 2 回合、职业点 −2、行动记录）（§39.2 / §39.4 / §39.5 / §39.7 / D53）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -9957,7 +9964,9 @@ await check(
     adminPage.on('pageerror', (e) => adminErrors.push(e.message))
     try {
       await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
-      b32.itemId = await b32CreateConsumableViaUi(adminPage, B32_ITEM_NAME, 10)
+      // 契约 §75.2 / 业务规则 §32 R4：本条的判据是「用物品把生命 ≤ 0 的受方救回来」，
+      // 所以这张消耗品必须带复活效果（reviveEffect = 1）；普通消耗品给 0 血目标加血会被拦住。
+      b32.itemId = await b32CreateConsumableViaUi(adminPage, B32_ITEM_NAME, 10, 1)
       b32.skillId = await b32CreateSkillViaUi(adminPage, B32_SKILL_NAME, 2, 2)
       b32.backpackDefId = await b32CreateItem(adminPage, {
         itemName: B32_BACKPACK_NAME,
@@ -22448,6 +22457,479 @@ await check('批次77-117：pathCells 负控（首格不相邻 / 终点不符 / 
   const errs = pageErrors.slice(before)
   must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
 })
+
+// =====================================================================================
+// 判据 118（契约 §75.2 / §75.3）：技能 / 物品「复活效果」开关的界面保存与回读
+//
+// 三层断言：① 新建表单缺省关 → 勾选后保存；② 列表标签（`skill-revive-tag` / `item-revive-tag`）；
+// ③ `GET /api/skills|items` 的视图真值 `reviveEffect === 1` + 重开编辑回显为开。
+// 表单控件与「必然先手」同形（`el-switch` + 0/1），所以这条同时守住「PUT 是整体替换、漏字段会关掉开关」。
+// =====================================================================================
+
+const B75_SKILL_NAME = `B75复活技能-${RUN}`
+const B75_ITEM_NAME = `B75复活物品-${RUN}`
+
+/** 轮询一个 `el-switch` 的选中态（回显要等异步数据回填；`is-checked` 是 Element Plus 的稳定类名）。 */
+async function b75WaitSwitch(target, locator, expected, label, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let last = null
+  while (Date.now() < deadline) {
+    last = await locator.evaluate((el) => el.classList.contains('is-checked')).catch(() => null)
+    if (last === expected) {
+      return
+    }
+    await target.waitForTimeout(100)
+  }
+  throw new Error(`${label}：开关选中态应为 ${expected}，等 ${timeout}ms 后实测 ${JSON.stringify(last)}`)
+}
+
+/** 复活效果（契约 §75.3）归一：后端视图把 `NULL` 归一成 0；`true` / `1` 都算「有」。 */
+function b75ReviveOn(value) {
+  return value === true || value === 1
+}
+
+await check('118（契约 §75.2 / §75.3）：技能 / 物品「复活效果」开关保存与回读——缺省关 / 勾选落库 / 列表标签 / 编辑回显', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  // ---------- ① 技能定义：新建时缺省关 → 勾选 → 保存 → 列表标签 / 接口真值 / 重开回显 ----------
+  await openSkillPage(page)
+  await page.locator('[data-testid="skill-create-button"]').click()
+  const skillDialog = page.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
+  await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await skillDialog.locator('[data-testid="skill-form-name"]').fill(B75_SKILL_NAME)
+  await pickSelectByText(page, skillDialog.locator('[data-testid="skill-form-type"]'), '主动')
+  const skillSwitch = skillDialog.locator('[data-testid="skill-form-revive-effect"]')
+  await skillSwitch.waitFor({ state: 'visible', timeout: 15000 })
+  await b75WaitSwitch(page, skillSwitch, false, '新建技能时「复活效果」缺省必须是关（契约 §75.3：缺省 0）')
+  await skillSwitch.click()
+  await b75WaitSwitch(page, skillSwitch, true, '点了「复活效果」之后开关应变成开')
+  await skillDialog.locator('[data-testid="skill-submit"]').click()
+  await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await waitForRowText(page, B75_SKILL_NAME)
+  await b29Row(page, 'skill-table', B75_SKILL_NAME)
+    .locator('[data-testid="skill-revive-tag"]')
+    .waitFor({ state: 'visible', timeout: 15000 })
+
+  const skillList = (await apiProbe(page, '/api/skills', 'GET')).body?.data ?? []
+  const skillView = skillList.find((s) => s.skillName === B75_SKILL_NAME)
+  must(
+    !!skillView?.skillId,
+    `GET /api/skills 应含新建技能「${B75_SKILL_NAME}」：实际 ${JSON.stringify(skillList.map((s) => s.skillName))}`
+  )
+  must(
+    b75ReviveOn(skillView.reviveEffect),
+    `技能落库 reviveEffect 应为 1（契约 §75.3 视图字段）：实际 ${JSON.stringify(skillView.reviveEffect)}`
+  )
+
+  await b29Row(page, 'skill-table', B75_SKILL_NAME).locator('[data-testid="skill-edit"]').click()
+  const skillEditDialog = page.locator('.el-dialog').filter({ hasText: '编辑技能' }).first()
+  await skillEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await b75WaitSwitch(
+    page,
+    skillEditDialog.locator('[data-testid="skill-form-revive-effect"]'),
+    true,
+    '编辑技能时「复活效果」必须回显为开'
+  )
+  await skillEditDialog.getByRole('button', { name: '取消' }).click()
+  await skillEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  // ---------- ② 物品定义：同上（列表里还多一个「复活」标签） ----------
+  await page.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="item-create-button"]').click()
+  const itemDialog = page.locator('.el-dialog').filter({ hasText: '新建物品' }).first()
+  await itemDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await itemDialog.locator('[data-testid="item-name-input"]').fill(B75_ITEM_NAME)
+  await pickSelectByText(page, itemDialog.locator('[data-testid="item-type-select"]'), '其他')
+  const itemSwitch = itemDialog.locator('[data-testid="item-form-revive-effect"]')
+  await itemSwitch.waitFor({ state: 'visible', timeout: 15000 })
+  await b75WaitSwitch(page, itemSwitch, false, '新建物品时「复活效果」缺省必须是关（契约 §75.3：缺省 0）')
+  await itemSwitch.click()
+  await b75WaitSwitch(page, itemSwitch, true, '点了「复活效果」之后开关应变成开')
+  await itemDialog.locator('[data-testid="item-submit"]').click()
+  await itemDialog.waitFor({ state: 'hidden', timeout: 15000 })
+  await waitForRowText(page, B75_ITEM_NAME)
+  const itemRow = page.locator('.el-table__row').filter({ hasText: B75_ITEM_NAME }).first()
+  await itemRow.locator('[data-testid="item-revive-tag"]').waitFor({ state: 'visible', timeout: 15000 })
+
+  const itemList = (await apiProbe(page, '/api/items', 'GET')).body?.data ?? []
+  const itemView = itemList.find((it) => it.itemName === B75_ITEM_NAME)
+  must(
+    !!itemView?.itemId,
+    `GET /api/items 应含新建物品「${B75_ITEM_NAME}」：实际 ${JSON.stringify(itemList.map((it) => it.itemName))}`
+  )
+  must(
+    b75ReviveOn(itemView.reviveEffect),
+    `物品落库 reviveEffect 应为 1（契约 §75.3 视图字段）：实际 ${JSON.stringify(itemView.reviveEffect)}`
+  )
+
+  await itemRow.locator('[data-testid="item-edit"]').click()
+  const itemEditDialog = page.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+  await itemEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await b75WaitSwitch(
+    page,
+    itemEditDialog.locator('[data-testid="item-form-revive-effect"]'),
+    true,
+    '编辑物品时「复活效果」必须回显为开'
+  )
+  await itemEditDialog.getByRole('button', { name: '取消' }).click()
+  await itemEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+  await page.screenshot({ path: path.join(OUT, '118-b75-revive-effect.png') })
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
+// =====================================================================================
+// 判据 119（契约 §75.3 / §75.4，业务规则 §32 R3 / R4）：生命值归 0 → 鬼魂立绘 + 只可结束回合
+//
+// 自包含夹具（不复用演示战役，免得被历史数据 / AI 待审污染）：
+//   剧本 → 章节 → 战役 → 3×4 图 → 两张店家 NPC（先鬼魂、后治疗者；`/board.characters` 按创建时间排，
+//   无战斗时面板回落到「第一张我可操作且在图的卡」= 鬼魂）→ 生命值 -999 的即时结算增减益打到 0。
+//
+// 断言层次：
+//   API  —— `/board.characters[]` 的 `ghost` / `portraitUrl` / `portraitIsDefault` / `healthPoint`；
+//          鬼魂态发 `SAY` → `409 / 40916`（后端闸门，前端禁用之外的第二层证据）；
+//   DOM  —— 3D 画布 `data-portrait-count > 0`（立绘平面真的建了）、面板行动者是鬼魂、五按钮 disabled、
+//          「结束回合」可点 + 提示条文案 + 花名册「鬼魂」标签；
+//   回归 —— 点「结束回合」200 → 治疗 NPC 用 `reviveEffect = 1` 的物品给鬼魂加血 → `ghost = false`。
+// =====================================================================================
+
+const b75 = { ghostId: '', healerId: '', ccGhost: '', ccHealer: '', campaignId: '', mapId: '' }
+
+/** 建一件启用物品定义（夹具用；成功即断言回包的 `reviveEffect` 与请求一致）。 */
+async function b75CreateItem(body) {
+  const resp = await apiProbe(page, '/api/items', 'POST', {
+    armorPart: null,
+    capacity: null,
+    itemDesc: null,
+    effectDesc: null,
+    weaponDamage: 0,
+    handHoldMode: null,
+    stackable: 0,
+    isCurrency: 0,
+    firstStrike: 0,
+    reviveEffect: 0,
+    attackRange: null,
+    useRange: null,
+    iconUrl: '',
+    effects: [],
+    ...body
+  })
+  must(
+    resp.status === 200 && resp.body?.code === 0 && resp.body?.data?.itemId,
+    `建物品「${body.itemName}」应成功：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  must(
+    resp.body.data.reviveEffect === (body.reviveEffect ?? 0),
+    `建物品「${body.itemName}」回包 reviveEffect 应与请求一致：实际 ${JSON.stringify(resp.body.data.reviveEffect)}`
+  )
+  return resp.body.data.itemId
+}
+
+/** 把一件物品加进角色卡持有行（`quantity = 1`），返回这次的 `characterItemId`。 */
+async function b75AddItemToCharacter(characterId, itemId, label) {
+  await b31Ok(
+    page,
+    `/api/characters/${characterId}/items`,
+    'POST',
+    { itemId, quantity: 1 },
+    `${label} 加物品`
+  )
+  const items = await b31Ok(
+    page,
+    `/api/characters/${characterId}/items`,
+    'GET',
+    undefined,
+    `${label} 读物品列表`
+  )
+  const row = (items.items ?? []).find((r) => r.itemId === itemId && r.status === 'HELD')
+  must(
+    !!row?.characterItemId,
+    `${label} 的持有行里应能读到刚加的物品 ${itemId}：实际 ${JSON.stringify(items.items)}`
+  )
+  return row.characterItemId
+}
+
+await check(
+  '119（契约 §75.3 / §75.4，业务规则 §32 R3 / R4）：生命值归 0 → /board ghost + 鬼魂立绘 + 3D 立绘平面；鬼魂态五按钮禁用 / 只能结束回合；复活效果物品加血后 ghost=false',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+    const buffName = `B75归零_${suffix}`
+    const ghostName = `B75鬼魂NPC_${suffix}`
+    const healerName = `B75治疗NPC_${suffix}`
+    let buffId = ''
+    try {
+      // ---------- ① 夹具：剧本 / 章节 / 发布 / 上架 / 战役 / 3×4 图（全走真实端点） ----------
+      const fresh = await b26CreateScenarioCampaignMap({
+        scenarioName: `B75剧本_${suffix}`,
+        chapterName: `B75章节_${suffix}`,
+        campaignName: `B75战役_${suffix}`,
+        mapName: `B75地图_${suffix}`,
+        rowCount: 3,
+        colCount: 4
+      })
+      must(!!fresh.campaignId && !!fresh.mapId, `本轮战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+      const campaignId = fresh.campaignId
+      const mapId = fresh.mapId
+      b75.campaignId = campaignId
+      b75.mapId = mapId
+
+      // ---------- ② 两张店家 NPC（体质 2 → 生命上限 2，§25.3）+ 相邻放位（0,0）/（0,1） ----------
+      // 先建先放的鬼魂排 `/board.characters` 第一位——无战斗且未排行动顺序时，面板行动者回落到它。
+      b75.ghostId = await b31CreateNpc(ghostName, {
+        strength: 2,
+        constitution: 2,
+        spirit: 2,
+        agility: 2,
+        charm: 2
+      })
+      b75.healerId = await b31CreateNpc(healerName, {
+        strength: 2,
+        constitution: 2,
+        spirit: 2,
+        agility: 2,
+        charm: 2
+      })
+      b75.ccGhost = await b31PlaceCard(page, campaignId, b75.ghostId, '鬼魂 NPC')
+      b75.ccHealer = await b31PlaceCard(page, campaignId, b75.healerId, '治疗 NPC')
+      await b31Ok(
+        page,
+        `/api/characters/${b75.ghostId}/position`,
+        'PUT',
+        { mapId, rowNo: 0, colNo: 0 },
+        '鬼魂 NPC 放到 (0,0)'
+      )
+      await b31Ok(
+        page,
+        `/api/characters/${b75.healerId}/position`,
+        'PUT',
+        { mapId, rowNo: 0, colNo: 1 },
+        '治疗 NPC 放到 (0,1)'
+      )
+
+      // ---------- ③ 生命值 -999 的即时结算增减益：施加后生效生命从 2 封顶到 0（契约 §70.7 同口径） ----------
+      buffId = await b71CreateEnabledBuff(
+        buffName,
+        [{ effectTarget: 'HEALTH_POINT', attrCode: null, effectValue: -999 }],
+        2
+      )
+      const applied = await apiProbe(page, `/api/campaigns/${campaignId}/buffs`, 'POST', {
+        campaignCharacterId: b75.ccGhost,
+        buffId
+      })
+      must(
+        applied.status === 200 && applied.body?.code === 0,
+        `施加生命值 -999 的增减益应成功：${applied.status}/${JSON.stringify(applied.body)}`
+      )
+
+      // ---------- ④ API 真值：ghost / 鬼魂立绘 / portraitIsDefault / healthPoint ----------
+      const boardAfter = await b64Board(campaignId)
+      const ghostRow = (boardAfter.characters ?? []).find((c) => c.campaignCharacterId === b75.ccGhost)
+      must(
+        !!ghostRow,
+        `/board 应含鬼魂 NPC（${b75.ccGhost}）：实际 ${JSON.stringify(
+          (boardAfter.characters ?? []).map((c) => c.campaignCharacterId)
+        )}`
+      )
+      must(
+        ghostRow.healthPoint === 0,
+        `被 -999 打到 0 血后 healthPoint 应封顶为 0（不出现负值）：实际 ${JSON.stringify(ghostRow.healthPoint)}`
+      )
+      must(
+        ghostRow.ghost === true,
+        `生命值 0 的角色 /board.ghost 应为 true（契约 §75.3）：实际 ${JSON.stringify(ghostRow.ghost)}`
+      )
+      must(
+        String(ghostRow.portraitUrl ?? '').endsWith('/portrait-ghost.png'),
+        `ghost = true 时 portraitUrl 应换成鬼魂立绘：实际 ${JSON.stringify(ghostRow.portraitUrl)}`
+      )
+      must(
+        ghostRow.portraitIsDefault === false,
+        `鬼魂立绘不是「默认立绘」（契约 §75.3：portraitIsDefault = false）：实际 ${JSON.stringify(
+          ghostRow.portraitIsDefault
+        )}`
+      )
+      const healerRowAfter = (boardAfter.characters ?? []).find((c) => c.campaignCharacterId === b75.ccHealer)
+      must(
+        healerRowAfter && healerRowAfter.ghost === false,
+        `治疗 NPC 生命值 > 0，ghost 应为 false（鬼魂态只看自己那张卡）：实际 ${JSON.stringify(
+          healerRowAfter?.ghost
+        )}`
+      )
+
+      // 契约 §75.4 第 2 条负控：鬼魂态发 END_TURN 之外的动作一律 409 / 40916
+      const sayByGhost = await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'POST', {
+        actionType: 'SAY',
+        actorCampaignCharacterId: b75.ccGhost,
+        sayText: '鬼魂还能说话吗'
+      })
+      must(
+        sayByGhost.status === 409 && sayByGhost.body?.code === 40916,
+        `鬼魂态发 SAY 应被拒 409/40916：实际 ${sayByGhost.status}/${JSON.stringify(sayByGhost.body)}`
+      )
+
+      // ---------- ⑤ 真浏览器：3D 桌面换鬼魂立绘 + 鬼魂态只可结束回合 ----------
+      await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+      await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+
+      // 3D 画布可能因无 WebGL2 回退 2D：先两种都等，再按本条要求断言 3D（与 3D 立绘判据同一纪律）
+      const canvas3d = page.locator('[data-testid="campaign-board-3d"]')
+      const canvas2d = page.locator('[data-testid="campaign-board-canvas"]')
+      await canvas3d.or(canvas2d).first().waitFor({ state: 'visible', timeout: 25000 })
+      must(
+        await canvas3d.isVisible().catch(() => false),
+        '本机应走 3D 渲染器：campaign-board-3d 不可见说明 WebGL2 没起来，鬼魂立绘判据无法成立'
+      )
+      // `data-portrait-count` 是画布暴露的可判读据：鬼魂立绘也是立绘，> 0 才说明真的建了贴图平面
+      await page.waitForFunction(
+        () =>
+          Number(
+            document.querySelector('[data-testid="campaign-board-3d"]')?.getAttribute('data-portrait-count') ?? 0
+          ) > 0,
+        null,
+        { timeout: 25000 }
+      )
+      const portraitCount = Number((await canvas3d.getAttribute('data-portrait-count')) ?? 0)
+      must(portraitCount > 0, `3D 画布上的立绘平面数应 > 0（鬼魂立绘也是立绘）：实际 ${portraitCount}`)
+
+      // 面板行动者 = 鬼魂：无战斗、未排行动顺序时回落到第一张我可操作且在图的卡（本条先建的就是鬼魂）
+      const panelActorText = ((await page.locator('[data-testid="board-panel-actor"]').innerText()) ?? '').trim()
+      must(
+        panelActorText === ghostName,
+        `无战斗时面板行动者应回落到鬼魂 NPC（「${ghostName}」）：实际「${panelActorText}」`
+      )
+
+      // 提示条常驻 + 文案（`data-testid="board-ghost-only-end-turn"`）
+      const ghostHint = page.locator('[data-testid="board-ghost-only-end-turn"]')
+      await ghostHint.waitFor({ state: 'visible', timeout: 20000 })
+      must(
+        ((await ghostHint.innerText()) ?? '').includes('本回合只能结束回合'),
+        `鬼魂态提示条应写清「本回合只能结束回合」：实际「${await ghostHint.innerText()}」`
+      )
+
+      // 五个动作按钮全部禁用，只有「结束回合」可用
+      for (const testid of [
+        'board-move-button',
+        'board-item-button',
+        'board-skill-button',
+        'board-attack-button',
+        'board-say-button'
+      ]) {
+        must(
+          await page.locator(`[data-testid="${testid}"]`).isDisabled(),
+          `鬼魂态「${testid}」应禁用（契约 §75.4 第 2 条）`
+        )
+      }
+      const endTurnButton = page.locator('[data-testid="board-end-turn"]')
+      must(await endTurnButton.isEnabled(), '鬼魂态「结束回合」必须可点（END_TURN 放行）')
+
+      // 花名册 / 状态面板的「鬼魂」标签：花名册那一个随每行渲染，状态面板在「状态」页签里，
+      // 两处共用同一 testid（契约不区分位置）。这里按花名册精确定位，避免和页签里的那个抢 first()。
+      const rosterGhostBadge = page.locator(
+        '[data-testid="board-roster"] [data-testid="board-ghost-badge"]'
+      )
+      await rosterGhostBadge.first().waitFor({ state: 'attached', timeout: 20000 })
+      must(
+        (await rosterGhostBadge.count()) === 1,
+        `花名册里应恰有 1 个「鬼魂」标签（本条只有鬼魂 NPC 处于鬼魂态）：实际 ${await rosterGhostBadge.count()}`
+      )
+      must(
+        ((await rosterGhostBadge.first().innerText()) ?? '').trim() === '鬼魂',
+        `花名册「鬼魂」标签文案应为「鬼魂」：实际「${await rosterGhostBadge.first().innerText()}」`
+      )
+
+      // 点「结束回合」→ 200 / code 0（END_TURN 是鬼魂态唯一放行的动作）
+      const endTurnWait = page.waitForResponse(
+        (r) =>
+          r.request().method() === 'POST' &&
+          new URL(r.url()).pathname === `/api/campaigns/${campaignId}/actions`
+      )
+      await endTurnButton.click()
+      const endTurnResp = await endTurnWait
+      const endTurnBody = await endTurnResp.json()
+      must(
+        endTurnResp.status() === 200 && endTurnBody?.code === 0 && endTurnBody?.data?.actionType === 'END_TURN',
+        `鬼魂态点「结束回合」应 200 / code 0 / actionType = END_TURN：实际 ${endTurnResp.status()}/${JSON.stringify(
+          endTurnBody
+        )}`
+      )
+      await page.waitForTimeout(500)
+
+      // ---------- ⑥ 复活回归（API 级）：reviveEffect = 1 的物品给鬼魂加血 → ghost = false ----------
+      // 治疗 NPC 先得有背包（散放消耗品要占容量），再由它给鬼魂使用复活物品（鬼魂自己不能动作）。
+      const backpackId = await b75CreateItem({
+        itemName: `B75背包_${suffix}`,
+        itemType: 'BACKPACK',
+        volume: 0,
+        capacity: 10
+      })
+      const reviveItemId = await b75CreateItem({
+        itemName: `B75复活药_${suffix}`,
+        itemType: 'CONSUMABLE',
+        volume: 1,
+        capacity: null,
+        healAmount: 5,
+        reviveEffect: 1,
+        useRange: 2
+      })
+      const backpackRowId = await b75AddItemToCharacter(b75.healerId, backpackId, '治疗 NPC')
+      await b31Ok(
+        page,
+        `/api/characters/${b75.healerId}/items/${backpackRowId}/equip`,
+        'POST',
+        { equipSlot: 'BACKPACK' },
+        '治疗 NPC 装备背包'
+      )
+      const reviveRowId = await b75AddItemToCharacter(b75.healerId, reviveItemId, '治疗 NPC')
+      const revived = await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'POST', {
+        actionType: 'ITEM_USE',
+        actorCampaignCharacterId: b75.ccHealer,
+        characterItemId: reviveRowId,
+        targetCampaignCharacterId: b75.ccGhost
+      })
+      must(
+        revived.status === 200 && revived.body?.code === 0,
+        `治疗 NPC 用带复活效果的物品给鬼魂加血应成功：${revived.status}/${JSON.stringify(revived.body)}`
+      )
+      must(
+        revived.body?.data?.healthBefore === 0 && revived.body?.data?.healthAfter > 0,
+        `复活回执应是生命 0 → 正数：实际 ${JSON.stringify({
+          healthBefore: revived.body?.data?.healthBefore,
+          healthAfter: revived.body?.data?.healthAfter
+        })}`
+      )
+      const boardRevived = await b64Board(campaignId)
+      const revivedRow = (boardRevived.characters ?? []).find((c) => c.campaignCharacterId === b75.ccGhost)
+      must(
+        typeof revivedRow?.healthPoint === 'number' && revivedRow.healthPoint > 0,
+        `复活后生命值应 > 0：实际 ${JSON.stringify(revivedRow?.healthPoint)}`
+      )
+      must(
+        revivedRow?.ghost === false,
+        `复活后 ghost 应为 false（业务规则 §32 R5：生命值 > 0 立即恢复）：实际 ${JSON.stringify(revivedRow?.ghost)}`
+      )
+      must(
+        !String(revivedRow?.portraitUrl ?? '').endsWith('/portrait-ghost.png'),
+        `复活后 portraitUrl 应回原立绘：实际 ${JSON.stringify(revivedRow?.portraitUrl)}`
+      )
+
+      await page.screenshot({ path: path.join(OUT, '119-b75-ghost.png') })
+    } finally {
+      // 自清理：停用本条的增减益定义（定义层没有删除端点；战役 / 剧本 / 图 / 卡与其它判据同口径，无删除端点）
+      if (buffId) {
+        await b71DisableBuff(buffId).catch(() => {})
+      }
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
 
 await aiStub.close()
 

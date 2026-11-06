@@ -346,6 +346,12 @@ class BattleFlowTest extends AbstractApiTest {
         String skillId = newSkill("第二场的技能");
         equip(duel.targetCharacter(), skillId);
         place(duel.targetCharacter(), second.mapId(), 0, 0);
+        // 契约 §75.4 第 2 条 / 业务规则 §32 R1：**鬼魂态由生命值派生**（不看 combat_status），
+        // 所以「换一场战役他还能行动」这条判据必须先把生命值恢复到 > 0——
+        // 上一行的 `combatStatus = FIGHTABLE` 已经证明「不可战斗按战役记」（决策 34 的口径没变）；
+        // 但同一张角色卡的生命值仍是上一场被打空的那一份（0），不恢复就处于鬼魂态、只能结束回合（40916）。
+        // 这是本类唯一因新口径需要补的一句前置，不是把旧判据放宽。
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 5, 10, 0);
         assertThat(move(second, battleId, cc, 0, 1).getStatusCode())
                 .as("在第二场战役里他还能行动").isEqualTo(HttpStatus.OK);
     }

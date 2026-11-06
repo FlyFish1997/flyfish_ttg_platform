@@ -98,6 +98,20 @@ public class SkillEntity {
     private Integer firstStrike;
 
     /**
+     * 是否拥有复活效果（业务规则 §32 R4）：**1 有 / 0 无**；`NULL`（历史行 / 未填）按 **0** 读。
+     *
+     * 语义只有一条：**生命值归 0 的角色只可被拥有复活效果的技能与物品增加生命值**。
+     * 本列不参与有效属性、不参与先手排序，也不改任何「能不能施放」的判定——
+     * 它只在「给生命值 ≤ 0 的目标加血」这一步被读（见 {@link com.flyfish.prd.item.ItemUseService}）。
+     *
+     * 当前技能侧没有「增加生命值」的实现路径（`SKILL_CAST` 只生成 `T_BATTLE_BUFF` 的五属性修正），
+     * 所以这一列在技能上暂时只是一个**已落库、可在接口与界面维护**的属性；
+     * 出现技能加血路径时按同一条闸门生效（契约 §75.2 / §75.6）。
+     */
+    @Column(name = "REVIVE_EFFECT")
+    private Integer reviveEffect;
+
+    /**
      * 技能释放距离（契约 §59 / 应用层校验第 70 条）：空 = 1；1~99。
      *
      * 只服务 `SKILL_CAST` / `SKILL_DAMAGE` 行动的距离判定
@@ -243,6 +257,14 @@ public class SkillEntity {
 
     public void setFirstStrike(Integer firstStrike) {
         this.firstStrike = firstStrike;
+    }
+
+    public Integer getReviveEffect() {
+        return reviveEffect;
+    }
+
+    public void setReviveEffect(Integer reviveEffect) {
+        this.reviveEffect = reviveEffect;
     }
 
     public Integer getUseRange() {

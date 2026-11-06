@@ -42,6 +42,10 @@ import type { ItemUpsertRequest, ItemView } from '../../api/types'
  * 9. **必然先手（§52.2 / §52.5）**：`firstStrike` 取 **0 / 1**，缺省 0（关）；不按物品类型限制。
  *    先手结算时，该物品被角色**已装备**（`HELD` + 装备槽非空）且定义启用才计入（§52.3 第 3 路）。
  *    `PUT` 是整体替换，所以提交时始终显式带 0 / 1，避免漏字段把已开的开关关掉。
+ * 10. **复活效果（契约 §75.2 / §75.3，业务规则 §32 R4）**：`reviveEffect` 取 **0 / 1**，缺省 0（关）；
+ *    不按物品类型限制。语义：目标生命值 ≤ 0 时，**只有** `reviveEffect = 1` 的物品能给它增加生命值
+ *    （普通治疗的 `healAmount` 不生效、物品照常消耗；契约 §75.4 第 4 条）；生命值 > 0 时不看这一列。
+ *    列表里开着的行挂「复活」标签；`PUT` 整体替换，提交时始终显式带 0 / 1。
  *
  * 路由：`/items`，`meta.shopOnly`（**店家 / 管理员可进**；玩家敲 URL 会被守卫挡回玩家首页，
  * 见 `router/index.ts`）。
@@ -111,6 +115,14 @@ function firstStrikeOf(v: number | boolean | null | undefined): number {
   return v === true || v === 1 ? 1 : 0
 }
 
+/**
+ * 复活效果（契约 **§75.2 / §75.3**）归一成 0 / 1：后端读侧把 `NULL` 归一成 `0`，
+ * 这里与 {@link firstStrikeOf} 同一套容忍（`true` / `null` / 缺字段都不该把「已开」显示成关）。
+ */
+function reviveEffectOf(v: number | boolean | null | undefined): number {
+  return v === true || v === 1 ? 1 : 0
+}
+
 // ---------- 字典 ----------
 
 const typeItems = computed(() => dict.items('ITEM_TYPE'))
@@ -167,6 +179,8 @@ const rowViews = computed(() =>
       it.attackRange === null || it.attackRange === undefined ? '—' : String(it.attackRange),
     /** 使用距离（§59.1）：空 / null = 1，列表显示「—」= 按默认 1。 */
     useRangeLabel: it.useRange === null || it.useRange === undefined ? '—' : String(it.useRange),
+    /** 复活效果（契约 §75.2）：0 = 无（缺省）/ 1 = 有；列表只给开着的行挂「复活」标签。 */
+    reviveEffectOn: reviveEffectOf(it.reviveEffect) === 1,
     effectsLabel:
       it.effects.length === 0
         ? '—'
@@ -229,6 +243,8 @@ interface ItemForm {
   useRange: number | undefined
   /** 必然先手（§52.2）：0 = 不声明（缺省）/ 1 = 声明；提交与回显都折成 0/1。 */
   firstStrike: number
+  /** 复活效果（契约 §75.2 / §75.3）：0 = 无（缺省）/ 1 = 有；提交与回显都折成 0/1。 */
+  reviveEffect: number
   stackable: number
   itemDesc: string
   effectDesc: string
@@ -261,6 +277,7 @@ const form = reactive<ItemForm>({
   attackRange: undefined,
   useRange: undefined,
   firstStrike: 0,
+  reviveEffect: 0,
   stackable: 0,
   itemDesc: '',
   effectDesc: '',
@@ -290,6 +307,8 @@ function resetForm(): void {
   form.attackRange = undefined
   form.useRange = undefined
   form.firstStrike = 0
+  // 复活效果缺省关（契约 §75.3：缺省 0）
+  form.reviveEffect = 0
   form.stackable = 0
   form.itemDesc = ''
   form.effectDesc = ''
@@ -331,6 +350,8 @@ async function openEdit(row: ItemView): Promise<void> {
   form.attackRange = row.itemType === 'WEAPON' ? row.attackRange ?? undefined : undefined
   form.useRange = row.useRange ?? undefined
   form.firstStrike = firstStrikeOf(row.firstStrike)
+  // 复活效果（契约 §75.2）：后端读侧把 NULL 归一成 0，这里再折一次 0/1 回填
+  form.reviveEffect = reviveEffectOf(row.reviveEffect)
   form.stackable = row.stackable
   form.itemDesc = row.itemDesc ?? ''
   form.effectDesc = row.effectDesc ?? ''
@@ -357,6 +378,8 @@ async function openEdit(row: ItemView): Promise<void> {
     form.useRange = fresh.useRange ?? undefined
     // （§52.2）：必然先手与物品类型无关；后端按 0/1 返回，统一折成 0/1 回填
     form.firstStrike = firstStrikeOf(fresh.firstStrike)
+    // 复活效果（契约 §75.2）：详情接口是权威值，同样折成 0/1（与列表行同一个归一函数）
+    form.reviveEffect = reviveEffectOf(fresh.reviveEffect)
     form.stackable = fresh.stackable
     form.itemDesc = fresh.itemDesc ?? ''
     form.effectDesc = fresh.effectDesc ?? ''
@@ -565,6 +588,8 @@ async function submit(): Promise<void> {
     iconUrl: form.iconUrl.trim(),
     // （§52.2 / §52.5）：必然先手只收 0 / 1；PUT 整体替换，始终显式提交
     firstStrike: firstStrikeOf(form.firstStrike),
+    // 契约 §75.3：复活效果只收 0 / 1；PUT 整体替换，始终显式提交
+    reviveEffect: reviveEffectOf(form.reviveEffect),
     itemDesc: form.itemDesc.trim() || null,
     effectDesc: form.effectDesc.trim() || null,
     stackable: form.stackable,
@@ -714,6 +739,16 @@ onMounted(() => {
               data-testid="item-currency-tag"
             >
               货币
+            </el-tag>
+            <!-- 契约 §75.2：拥有复活效果的定义单独挂标签，列表里一眼能认出来 -->
+            <el-tag
+              v-if="row.reviveEffectOn"
+              size="small"
+              type="success"
+              class="revive-tag"
+              data-testid="item-revive-tag"
+            >
+              复活
             </el-tag>
           </template>
         </el-table-column>
@@ -934,6 +969,20 @@ onMounted(() => {
           </el-text>
         </el-form-item>
 
+        <!-- 契约 §75.2 / §75.3：复活效果（0/1，缺省关）——生命值归 0 的角色只能被拥有复活效果的物品加血 -->
+        <el-form-item label="复活效果">
+          <el-switch
+            v-model="form.reviveEffect"
+            :active-value="1"
+            :inactive-value="0"
+            data-testid="item-form-revive-effect"
+          />
+          <el-text size="small" type="info" class="tip">
+            目标生命值归 0 时，只有拥有复活效果的物品能给它加血（业务规则 §32 R4）；缺省关。
+            生命值 > 0 时这一项不影响普通治疗（契约 §75.4 第 4 条）。
+          </el-text>
+        </el-form-item>
+
         <!-- 批次 32（§39.2 / §39.7）：治疗量只对「消耗品」开放；其它类型锁定 0（契约要求必须 0 / 空） -->
         <el-form-item label="治疗量">
           <!--
@@ -1108,6 +1157,10 @@ onMounted(() => {
   margin-bottom: 12px;
 }
 .currency-tag {
+  margin-left: 6px;
+}
+/* 复活效果标签（契约 §75.2）：与货币标签同一套排布 */
+.revive-tag {
   margin-left: 6px;
 }
 .currency-tip {

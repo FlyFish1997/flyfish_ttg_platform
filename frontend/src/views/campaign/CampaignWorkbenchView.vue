@@ -543,6 +543,30 @@ const panelActor = computed<CampaignBoardCharacterView | null>(() =>
   battle.value ? currentCharacter.value : (campaignActor.value ?? campaignFallbackActor.value)
 )
 
+/** 鬼魂态的一句话提示（契约 §75.4 第 2 条）：行动区提示条与「按钮被禁用」的 toast 共用同一句。 */
+const GHOST_ONLY_END_TURN_HINT = '生命值归零（鬼魂态）：本回合只能结束回合'
+
+/**
+ * **面板行动者是否处于鬼魂态**（契约 **§75.4 第 2 条**，业务规则 **§32 R3**）：生效生命值 ≤ 0。
+ *
+ * 两层判据：
+ * 1. `/board.characters[].ghost`（契约 **§75.3** 的派生值，唯一读口，后端按生效卡面算）；
+ * 2. `healthPoint <= 0` 兜底——后端字段落地前 / 旧响应缺字段时，桌面不能因此把「只可结束回合」整块失效。
+ *
+ * `healthPoint` 为 `null` **不算**鬼魂态（「未初始化」与「真的是 0」必须分得开，业务规则 §32 R1）。
+ * 真正的防线在后端：非 `END_TURN` 动作一律 `409 / 40916`。
+ */
+const ghostActor = computed(() => {
+  const actor = panelActor.value
+  if (!actor) {
+    return false
+  }
+  if (actor.ghost === true) {
+    return true
+  }
+  return typeof actor.healthPoint === 'number' && actor.healthPoint <= 0
+})
+
 /**
  * 移动的**行动者**（契约 §1.3）：有战斗 = 严格回合的当前行动者；
  * 没有进行中的战斗 = **面板行动者** {@link panelActor}（且它得在图上，否则为 `null`）。
@@ -744,6 +768,11 @@ const panelEnabled = computed(() => {
  * 契约 §1.2）。
  */
 const actorOperable = computed(() => {
+  // 契约 §75.4 第 2 条：鬼魂态优先——面板行动者生命值 ≤ 0 时**只可结束回合**，
+  // 移动 / 使用物品 / 使用技能 / 攻击 / 对话五个入口一律不可用（后端同样回 409 / 40916）。
+  if (ghostActor.value) {
+    return false
+  }
   if (battle.value) {
     return panelEnabled.value
   }
@@ -1801,7 +1830,10 @@ function setMode(next: PanelMode): void {
   if (next !== 'none') {
     // 契约 §1.3：六类动作统一要 `actorOperable`（`panelEnabled` 只决定按钮亮不亮）
     if (!actorOperable.value) {
-      ElMessage.warning(panelBlockedReason.value || '当前不能行动')
+      // 契约 §75.4 第 2 条：鬼魂态给专用提示，别混成「还没轮到你」
+      ElMessage.warning(
+        ghostActor.value ? GHOST_ONLY_END_TURN_HINT : (panelBlockedReason.value || '当前不能行动')
+      )
       return
     }
     if (next === 'move') {
@@ -2096,6 +2128,11 @@ function activeRendererHandle(): MovePlayable | null {
 
 /** 画布点格子：只有「移动模式」才处理；其它模式给一句指路提示。 */
 function onBoardCellClick(rowNo: number, colNo: number): void {
+  // 契约 §75.4 第 2 条：鬼魂态连移动都不许（点格子不出预览、不发必然 40916 的请求）
+  if (ghostActor.value) {
+    ElMessage.warning(GHOST_ONLY_END_TURN_HINT)
+    return
+  }
   if (!panelEnabled.value) {
     ElMessage.warning(panelBlockedReason.value || '当前不能行动')
     return
@@ -3175,6 +3212,16 @@ const actionLogEmptyText = computed(() => {
           class="alert"
           data-testid="board-my-turn-alert"
         />
+        <!-- 契约 §75.4 第 2 条：鬼魂态只可结束回合——提示条常驻，别让五个灰按钮无解释 -->
+        <el-alert
+          v-if="ghostActor"
+          :title="GHOST_ONLY_END_TURN_HINT"
+          type="warning"
+          :closable="false"
+          show-icon
+          class="alert"
+          data-testid="board-ghost-only-end-turn"
+        />
         <el-alert
           v-if="panelBlockedReason"
           :title="panelBlockedReason"
@@ -3201,7 +3248,7 @@ const actionLogEmptyText = computed(() => {
         <div class="panel-actions">
           <el-button
             :type="mode === 'move' ? 'primary' : 'default'"
-            :disabled="!panelEnabled"
+            :disabled="!panelEnabled || ghostActor"
             data-testid="board-move-button"
             @click="setMode('move')"
           >
@@ -3520,6 +3567,17 @@ const actionLogEmptyText = computed(() => {
                   {{ row.characterName ?? row.characterId }}
                 </span>
                 <el-tag v-if="row.isMine" size="small" type="success" class="inline-tag">我的</el-tag>
+                <!-- 契约 §75.3 / 业务规则 §32 R1：鬼魂态（生效生命值 ≤ 0）在花名册里给可见标记 -->
+                <el-tag
+                  v-if="row.ghost"
+                  size="small"
+                  type="info"
+                  effect="dark"
+                  class="inline-tag"
+                  data-testid="board-ghost-badge"
+                >
+                  鬼魂
+                </el-tag>
               </template>
             </el-table-column>
             <el-table-column label="类别" width="80">

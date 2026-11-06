@@ -42,6 +42,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 与被测行为无关的**前置状态**（战役角色卡、角色身上的物品行、生命 / 点数数值）直接落库——
  * 这些列本批没有写接口（与 `BattleFlowTest` 同一条做法）；被断言的东西一律打在真实接口 / 库上。
  * 物品 / 技能**定义**走真实管理端接口，因此顺带覆盖了新增字段的写入口。
+ *
+ * # 口径变更：治疗生命值 ≤ 0 的目标要 `revive_effect = 1`（契约 §75.4 第 4 条 / 业务规则 §32 R4）
+ *
+ * 本类多处用例的目标是「生命 0 / 负数」的卡（治疗封顶的「从 0 起算」、战斗内救人、
+ * 战斗外从 0 治疗），它们在**旧口径**下用普通物品直接加血。新口径下鬼魂态只认
+ * 「拥有复活效果」的物品：普通物品**不加血**（生命不变、`healAmount = 0`）但仍照常消耗。
+ * 因此这些用例的物品夹具改为**复活药水**（{@link #createdReviveItem}）——判据仍是
+ * §39.4 / §41.3 的治疗算术，不重复验鬼魂态规则本身（那由 `GhostReviveRulesFlowTest` 覆盖）。
  */
 class ItemUseSkillCastFlowTest extends AbstractApiTest {
 
@@ -186,8 +194,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         setVitals(duel.targetCharacter(), 10, 0, 10, 0, 0);
         jdbc.update("update public.t_campaign_character set combat_status = ?"
                 + " where campaign_character_id = ?", CombatStatuses.UNFIGHTABLE, duel.targetCc());
-        Map<String, Object> item = createdItem(admin, "战斗用药水", ItemTypes.CONSUMABLE, 10, 1);
-        String itemId = item.get("itemId").toString();
+        // 目标生命 0（鬼魂态）→ 夹具物品按复活药水造，否则这张卡加不了血（契约 §75.4 第 4 条）
+        String itemId = createdReviveItem(admin, "战斗用药水", 10, 1);
         String rowId = addCharacterItem(duel.actorCharacter(), itemId, 2, null, HoldStatuses.HELD);
 
         Map<String, Object> action = ok(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), rowId),
@@ -235,8 +243,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         World world = newWorld();
         String admin = adminToken();
         Duel duel = newDuel(world, 3202);
-        String itemId = createdItem(admin, "封顶药水", ItemTypes.CONSUMABLE, 10, 1)
-                .get("itemId").toString();
+        // 后半段目标生命是 -5（鬼魂态）→ 复活药水（契约 §75.4 第 4 条）；前半段 8/10 不看这一列
+        String itemId = createdReviveItem(admin, "封顶药水", 10, 1);
         String rowId = addCharacterItem(duel.actorCharacter(), itemId, 2, null, HoldStatuses.HELD);
 
         setVitals(duel.targetCharacter(), 10, 8, 10, 0, 0);
@@ -282,8 +290,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         String admin = adminToken();
         Duel duel = newDuel(world, 3204);
         setVitals(duel.targetCharacter(), 10, 0, 10, 0, 0);
-        String itemId = createdItem(admin, "最后一件药水", ItemTypes.CONSUMABLE, 5, 1)
-                .get("itemId").toString();
+        // 目标生命 0（鬼魂态）且用例断言 healthAfter = 5 → 复活药水（契约 §75.4 第 4 条）
+        String itemId = createdReviveItem(admin, "最后一件药水", 5, 1);
         String rowId = addCharacterItem(duel.actorCharacter(), itemId, 1, "LEFT_HAND",
                 HoldStatuses.HELD);
 
@@ -682,8 +690,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         setVitals(characterId, 10, 0, 10, 0, 0);
 
         String itemName = "战斗外药水";
-        String itemId = createdItem(admin, itemName, ItemTypes.CONSUMABLE, 10, 1)
-                .get("itemId").toString();
+        // 角色生命 0（鬼魂态）→ 复活药水（契约 §75.4 第 4 条）
+        String itemId = createdReviveItem(admin, itemName, 10, 1);
         String rowId = addCharacterItem(characterId, itemId, 2, null, HoldStatuses.HELD);
 
         Map<String, Object> view = ok(useItemExternal(world.token(), characterId, rowId),
@@ -728,8 +736,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         String admin = adminToken();
         String characterId = newNpcCard(world.token(), "无战役角色");
         setVitals(characterId, 10, 0, 10, 0, 0);
-        String itemId = createdItem(admin, "无战役药水", ItemTypes.CONSUMABLE, 7, 1)
-                .get("itemId").toString();
+        // 角色生命 0（鬼魂态）→ 复活药水（契约 §75.4 第 4 条）
+        String itemId = createdReviveItem(admin, "无战役药水", 7, 1);
         String rowId = addCharacterItem(characterId, itemId, 1, null, HoldStatuses.HELD);
 
         Map<String, Object> view = ok(useItemExternal(world.token(), characterId, rowId),
@@ -808,8 +816,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         String playerCard = newPlayerCard(player, "玩家卡");
         campaignCharacter(world.campaignId(), playerCard, CombatStatuses.FIGHTABLE);
         setVitals(playerCard, 10, 0, 10, 0, 0);
-        String itemId = createdItem(admin, "权限药水", ItemTypes.CONSUMABLE, 3, 1)
-                .get("itemId").toString();
+        // 玩家卡生命 0（鬼魂态）→ 复活药水，否则这里测到的会是「加不了血」（契约 §75.4 第 4 条）
+        String itemId = createdReviveItem(admin, "权限药水", 3, 1);
 
         // 卡主（玩家）：合法
         String ownerRow = addCharacterItem(playerCard, itemId, 1, null, HoldStatuses.HELD);
@@ -1226,6 +1234,22 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
     private Map<String, Object> createdItem(String admin, String name, String itemType,
                                             Integer healAmount, Integer stackable) {
         return ok(createItem(admin, name, itemType, healAmount, stackable), "建物品应当成功");
+    }
+
+    /**
+     * **带复活效果**的消耗品（契约 §75.4 第 4 条 / 业务规则 §32 R4）：治疗**生命值 ≤ 0** 的目标时，
+     * 只有 `revive_effect = 1` 的物品才能加血，普通物品会把生命值原样留着、回执 `healAmount = 0`。
+     *
+     * 本类多处判据的对象是「生命 0 / 负数」的目标（治疗封顶、从 0 起算、救人），
+     * 它们验的是 §39.4 / §41.3 的治疗算术，所以夹具物品按**复活药水**造。
+     * `revive_effect` 的写入口（接口字段）由 `ReviveEffectFlagFlowTest` 覆盖，
+     * 这里直插列只是造前置状态——本类不重复验那一条。
+     */
+    private String createdReviveItem(String admin, String name, int healAmount, int stackable) {
+        String itemId = createdItem(admin, name, ItemTypes.CONSUMABLE, healAmount, stackable)
+                .get("itemId").toString();
+        jdbc.update("update public.t_item set revive_effect = 1 where item_id = ?", itemId);
+        return itemId;
     }
 
     /** 角色身上的物品行：`status = HELD`，`equipSlot = null` = 散放（本批无「使用」以外的写接口要求）。 */

@@ -263,6 +263,19 @@ public class CampaignCharacterService {
      * **幂等**：已经是可战斗再调仍 `200`（状态与血量不再变），但每次成功调用都写一行
      * `BATTLE_COMBAT_RESTORE` 操作日志（Lead 裁定：重复调用也留痕）。
      * 返回既有形状 `CampaignCharacterView`。
+     *
+     * ## 效力边界：本方法**不**受「复活效果」闸门约束（契约 §75.6 / 业务规则 §32.5 末段）
+     *
+     * 生命值归 0 的复活规则（契约 §75.4 第 4 条）只收「**技能 / 物品**」这两类来源；
+     * 本方法是**主持人的数据修正手段**（把倒下的卡扶起来继续跑团），不是游戏内道具，
+     * 所以这里**保持原行为**：生命 ≤ 0（或 NULL——读作 0）时置 1、状态置 `FIGHTABLE`。
+     *
+     * 由此有两个刻意的后果，不要当成缺陷来「修」：
+     * 1. 它**不删除**也不再生成增减益（清空只发生在生命值归 0 的那个时点，见
+     *    {@code CampaignBuffService#clearCharacterBuffs}）；
+     * 2. 它把生命值补到 1 之后，鬼魂态与鬼魂立绘**自然消失**（鬼魂态由生命值派生，不另存标记），
+     *    但这条恢复路径不经过技能 / 物品，因此不受 `revive_effect` 限制——
+     *    是否也要收紧**待用户确认**（契约 §75.6 已登记该疑问）。
      */
     @Transactional
     public CampaignCharacterDtos.CampaignCharacterView restoreCombat(

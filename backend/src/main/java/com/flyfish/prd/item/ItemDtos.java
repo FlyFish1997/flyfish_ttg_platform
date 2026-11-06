@@ -71,6 +71,13 @@ public final class ItemDtos {
      * （契约 §52.5 / 校验第 68 条）加 `firstStrike`：**可选、缺省 0**、只收 0 / 1
      * （否则 `40000`）；PUT 不传即回到 0（不声明必然先手）。
      *
+     * （契约 §75.3 / 业务规则 §32 R4）加 `reviveEffect`（是否拥有复活效果）：**可选、缺省 0**、
+     * 只收 0 / 1（否则 `40000`）；PUT 不传即回到 0（不拥有复活效果）。
+     * 语义只有一条：**生命值归 0 的角色只可被拥有复活效果的技能与物品增加生命值**。
+     * 它**与物品类型无关**（不像 `healAmount` / `weaponDamage` 只在特定类型上有意义）——
+     * 「这件物品是否带复活效果」是效果语义，不是类型条件字段；真正读它的是
+     * {@code ItemUseService#applyUse} 的加血闸门（§75.4）。
+     *
      * （契约 §59 / 校验第 70 条）加 `attackRange` / `useRange` 两个距离字段：
      * `attackRange` **仅武器可填**（缺省 / 空 = 1，1~99；非武器填非空 → `40000`），
      * `useRange` 任何类型都可填（缺省 / 空 = 1，1~99）。PUT 不传即回到 1（整体替换）。
@@ -93,6 +100,8 @@ public final class ItemDtos {
             Integer stackable,
             Integer isCurrency,
             Integer firstStrike,
+            /** 是否拥有复活效果（契约 §75.3）：**可选、缺省 0**、只收 0 / 1（否则 `40000`）。 */
+            Integer reviveEffect,
             Integer attackRange,
             Integer useRange,
             /** 物品图标地址，**可选**；不传 / `null` / 空串都等于「用默认物品图标」（§25 R3 / R5）。 */
@@ -130,7 +139,11 @@ public final class ItemDtos {
      * 共 **21 项**。视图口径：**武器恒返回 1~99**（历史 `NULL` 归一成 **1**），**非武器恒 `null`**
      * （攻击距离不适用）；`useRange` 对任何类型都返回 1~99（历史 `NULL` 归一成 1）。
      *
-     * 加 `iconUrl` + `iconIsDefault`（按列顺序落在 `useRange` 与 `status` 之间），共 **23 项**。
+     * （契约 §75.3）加 `reviveEffect`（按列顺序落在 `firstStrike` 与 `attackRange` 之间），共 **22 项**。
+     * 它**统一返回归一化后的整数**：旧数据该列为 NULL 时响应是 `0`（= 不拥有复活效果），
+     * 前端不必区分 `null` 与 0（与 `firstStrike` 同一条视图口径）。
+     *
+     * 加 `iconUrl` + `iconIsDefault`（按列顺序落在 `useRange` 与 `status` 之间），共 **24 项**。
      * `iconUrl` 是**生效值**（默认素材通用规则 §25 R4：**永不为 null**）：自定义地址，或者按
      * `itemType` 挑出来的默认图地址；`iconIsDefault` 说它是不是默认图。
      */
@@ -150,6 +163,8 @@ public final class ItemDtos {
             Integer stackable,
             Integer isCurrency,
             Integer firstStrike,
+            /** 是否拥有复活效果（契约 §75.3）：**1 有 / 0 无**；历史 `NULL` 归一成 `0`。 */
+            Integer reviveEffect,
             Integer attackRange,
             Integer useRange,
             /** 图标**生效值**：自定义图标，或者按物品类型补上的默认图地址（永不为 `null`，§25 R4）。 */
@@ -174,6 +189,8 @@ public final class ItemDtos {
                     item.getStackable(), item.getIsCurrency(),
                     // 视图口径：NULL → 0（契约 §52.5「可选、缺省 0」）
                     item.getFirstStrike() == null ? 0 : item.getFirstStrike(),
+                    // 视图口径：NULL → 0（契约 §75.3「1 有 / 0 无」，历史行按 0 读）
+                    item.getReviveEffect() == null ? 0 : item.getReviveEffect(),
                     // （契约 §59）：武器 NULL → 1、非武器 null（攻击距离不适用）
                     ItemTypes.WEAPON.equals(item.getItemType())
                             ? (item.getAttackRange() == null ? 1 : item.getAttackRange())
