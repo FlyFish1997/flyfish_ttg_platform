@@ -83,6 +83,11 @@ public class CampaignCharacterService {
      * 而「候选范围（第 82 条）」也要读同一份清单，两处合成一个服务才不会出现两份清单语义。
      */
     private final ScenarioForbiddenService scenarioForbiddenService;
+    /**
+     * **战役镜像的唯一写入口**（契约 §72，D95）：拉卡落库后（判序 ⑧ 之后）调
+     * {@code snapshotCharacterIfNeeded}。只调用，不改镜像包；依赖方向单向，没有回边。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
 
     public CampaignCharacterService(CampaignCharacterRepository repository,
                                     CampaignRepository campaignRepository,
@@ -92,7 +97,8 @@ public class CampaignCharacterService {
                                     UserRepository userRepository,
                                     OperationLogService operationLogService,
                                     CharacterProgressService characterProgressService,
-                                    ScenarioForbiddenService scenarioForbiddenService) {
+                                    ScenarioForbiddenService scenarioForbiddenService,
+                                    com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
         this.repository = repository;
         this.campaignRepository = campaignRepository;
         this.campaignService = campaignService;
@@ -102,6 +108,7 @@ public class CampaignCharacterService {
         this.operationLogService = operationLogService;
         this.characterProgressService = characterProgressService;
         this.scenarioForbiddenService = scenarioForbiddenService;
+        this.campaignSnapshotManager = campaignSnapshotManager;
     }
 
     // ---------- 加卡 ----------
@@ -161,6 +168,11 @@ public class CampaignCharacterService {
             // 并发下"先查后插"可能双双通过：唯一约束 uq_t_campaign_character 才是最终防线
             throw new BizException(ErrorCode.CARD_ALREADY_IN_CAMPAIGN);
         }
+        // （契约 §72 / 业务规则 §29 R2，D95）：判序 ⑧ 落库**之后**拉卡即镜像。
+        // 只有 NPC 卡复制（玩家卡在 Manager 里跳过）；幂等（唯一键命中即跳过，不刷新）；
+        // 镜像失败随事务回滚——镜像不成功不能算「拉卡成功」。
+        campaignSnapshotManager.snapshotCharacterIfNeeded(
+                campaignId, row.getCampaignCharacterId(), character.getCharacterId());
         return toView(row);
     }
 
@@ -259,17 +271,16 @@ public class CampaignCharacterService {
         CampaignCharacterEntity row = requireRowOfCampaign(campaignId, campaignCharacterId); // 40414
 
         String combatStatusBefore = row.getCombatStatus();
-        CharacterEntity character = row.getCharacterId() == null ? null
-                : characterRepository.findById(row.getCharacterId()).orElse(null);
-        Integer healthBefore = character == null ? null : character.getHealthPoint();
+        // （D95 双轨）：恢复可战斗的「生命值 ≤ 0 时置 1」要按卡面所在侧读写——
+        // NPC 读 / 写副本行，玩家卡读写实际卡（应用层校验第 86 条的唯一分流点）。
+        Integer healthBefore = campaignSnapshotManager.healthOf(campaignCharacterId);
 
         LocalDateTime now = LocalDateTime.now();
         row.setCombatStatus(CombatStatuses.FIGHTABLE);
         row.setUpdatedAt(now);
         Integer healthAfter = healthBefore;
-        if (character != null && (healthBefore == null || healthBefore <= 0)) {
-            character.setHealthPoint(1);
-            character.setUpdatedAt(now);
+        if (healthBefore == null || healthBefore <= 0) {
+            campaignSnapshotManager.writeHealth(campaignCharacterId, 1, now);
             healthAfter = 1;
         }
 
@@ -306,30 +317,65 @@ public class CampaignCharacterService {
         CharacterEntity character = characterRepository.findById(row.getCharacterId())
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "这一行的角色卡已经不存在了"));
 
-        // 经验累加 + 两轨升级 + 重算上限：唯一实现点（§45.2）
-        CharacterProgressService.ProgressResult progress =
-                characterProgressService.applyExperience(character.getCharacterId(), amount);
+        // （D95 双轨）经验到账分流：NPC → 副本（CampaignSnapshotManager#applyExperience，
+        // 升级算法复用 CharacterProgressService 的正本逻辑落副本表）；玩家卡 → 原路径（§45.2 唯一实现点）。
+        int expAfter;
+        int levelAfter;
+        int levelsGained;
+        Integer professionLevelAfter;
+        Integer professionLevelsGained;
+        Integer expBeforeForLog;
+        Integer levelBeforeForLog;
+        Integer professionLevelBeforeForLog;
+        LocalDateTime now = LocalDateTime.now();
+        com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager.SnapshotProgress snapshotProgress =
+                campaignSnapshotManager.applyExperience(campaignCharacterId, amount, now);
+        if (snapshotProgress.expAfter() != null) {
+            // NPC：副本侧到账（expAfter 非 null 是「走了副本」的标记）
+            expAfter = snapshotProgress.expAfter();
+            levelAfter = snapshotProgress.levelAfter();
+            levelsGained = snapshotProgress.levelsGained();
+            professionLevelAfter = snapshotProgress.professionLevelAfter();
+            professionLevelsGained = snapshotProgress.professionLevelsGained();
+            expBeforeForLog = snapshotProgress.expBefore();
+            levelBeforeForLog = snapshotProgress.levelBefore();
+            professionLevelBeforeForLog = snapshotProgress.professionLevelBefore();
+        } else {
+            // 玩家卡（含**没有镜像行的历史 NPC 行**，走实际卡兜底）：原路径（唯一实现点 §45.2），
+            // 四个「前后值」全部取自 ProgressResult——兜底路径的回执形状必须与镜像前完全一致。
+            CharacterProgressService.ProgressResult progress =
+                    characterProgressService.applyExperience(character.getCharacterId(), amount);
+            expAfter = progress.expAfter();
+            levelAfter = progress.levelAfter();
+            levelsGained = progress.levelsGained();
+            professionLevelAfter = progress.professionLevelAfter();
+            professionLevelsGained = progress.professionLevelsGained();
+            expBeforeForLog = progress.expBefore();
+            levelBeforeForLog = progress.levelBefore();
+            professionLevelBeforeForLog = progress.professionLevelBefore();
+        }
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("campaignId", campaignId);
         detail.put("characterId", character.getCharacterId());
         detail.put("amount", amount);
         detail.put("reason", reason);
-        detail.put("expBefore", progress.expBefore());
-        detail.put("expAfter", progress.expAfter());
-        // （契约 §45.2）：日志追加两轨升级前后等级（无职业时职业两项为 null）
-        detail.put("levelBefore", progress.levelBefore());
-        detail.put("levelAfter", progress.levelAfter());
-        detail.put("professionLevelBefore", progress.professionLevelBefore());
-        detail.put("professionLevelAfter", progress.professionLevelAfter());
+        detail.put("expBefore", expBeforeForLog != null ? expBeforeForLog : expAfter - amount);
+        detail.put("expAfter", expAfter);
+        // （契约 §45.2）：日志追加两轨升级前后等级（无职业时职业两项为 null；
+        // D95 起 NPC 副本侧职业轨同样落副本列，所以两类卡的回执形状一致）
+        detail.put("levelBefore", levelBeforeForLog != null ? levelBeforeForLog : levelAfter - levelsGained);
+        detail.put("levelAfter", levelAfter);
+        detail.put("professionLevelBefore", professionLevelBeforeForLog);
+        detail.put("professionLevelAfter", professionLevelAfter);
         operationLogService.record(operatorId, OperationLogActions.CHAR_EXP_ADJUST,
                 OperationLogActions.TARGET_CAMPAIGN_CHARACTER, campaignCharacterId, detail);
 
         return new CampaignCharacterDtos.ExpAdjustView(
                 campaignCharacterId, character.getCharacterId(), character.getCharacterName(),
-                amount, progress.expAfter(),
-                progress.levelAfter(), progress.levelsGained(),
-                progress.professionLevelAfter(), progress.professionLevelsGained());
+                amount, expAfter,
+                levelAfter, levelsGained,
+                professionLevelAfter, professionLevelsGained);
     }
 
     // ---------- 规则 ----------

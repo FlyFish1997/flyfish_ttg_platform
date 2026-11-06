@@ -1692,6 +1692,82 @@ class SchemaInitTest {
                         "增减益定义（存增减益定义的 buff_id）",
                         "剩余回合（每个战役回合 −1；为 0 即删除本行；挂到角色时重复施加 = 刷新本列而不是新增行）",
                         "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                // （D95，契约 §72.2）：战役镜像四张快照表（15 + 15 + 14 + 33 列）
+                new ExpectedTable("T_CAMPAIGN_SCENARIO_SNAPSHOT",
+                        "战役剧本镜像（拉卡建战役时从实际剧本与章节整批复制；之后两边各自变化互不影响，D95）", List.of(
+                        "快照行ID",
+                        "所属战役（存战役的 campaign_id；镜像行按战役隔离）",
+                        "来源剧本（存剧本的 scenario_id；只作溯源，运行时读本表不回查实际剧本）",
+                        "镜像时的剧本名",
+                        "来源章节（存章节的 chapter_id；为空 = 本行是剧本级镜像行，只镜像剧本不镜像章节）",
+                        "镜像时的章节序号（剧本级行为空）",
+                        "镜像时的章节名（剧本级行为空）",
+                        "镜像时的章节内容（剧本级行为空）",
+                        "镜像时战役的最新进度章节序号（从战役的 current_chapter_no 复制，之后战役推进只改战役表，不回写镜像）",
+                        "镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 该章节在本战役内不再可进入，行保留不物理删除）",
+                        "镜像时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_CAMPAIGN_MAP_SNAPSHOT",
+                        "战役地图镜像（战役实际用到的地图在拉卡建战役时逐张复制；之后地图怎么改都不影响本战役，格子镜像见 T_CAMPAIGN_MAP_CELL_SNAPSHOT，D95）", List.of(
+                        "地图快照ID",
+                        "所属战役（存战役的 campaign_id；镜像行按战役隔离）",
+                        "来源地图（存地图的 map_id；只作溯源，运行时读本表不回查实际地图）",
+                        "所属章节（存来源章节的 chapter_id；沿用实际地图「一个章节一张地图」的口径）",
+                        "镜像时的地图名",
+                        "镜像时的行数 n",
+                        "镜像时的列数 m",
+                        "镜像时的地图类型（取字典 MAP_TYPE）",
+                        "镜像时的地图属性对战斗的影响（规则相关，先用文本描述）",
+                        "镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这张镜像地图，行保留不物理删除）",
+                        "镜像时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_CAMPAIGN_MAP_CELL_SNAPSHOT",
+                        "战役地图格子镜像（拉卡建战役时逐格复制实际地图的地形；之后格子怎么改都不影响本战役，与实际格子彻底脱钩，D95）", List.of(
+                        "格子快照ID",
+                        "所属地图快照（存地图快照的 map_snapshot_id）",
+                        "来源格子（存地图格子的 map_cell_id；只作溯源，运行时读本表不回查实际格子）",
+                        "镜像时的行号（从 0 起）",
+                        "镜像时的列号（从 0 起）",
+                        "镜像时的格子类型（取字典 MAP_CELL_TYPE）",
+                        "镜像时是否可以到达：0 不可到达 / 1 可通行",
+                        "镜像时进入这一格消耗的体力点（不可到达的格子该值无意义）",
+                        "镜像时这一格的属性对战斗的影响（规则相关，先用文本描述）",
+                        "镜像时是否出入口：0 不是 / 1 是（从落位物化格复制）",
+                        "来源落位（存落位的 map_building_id；为空 = 本格不是落位物化出来的建筑格）",
+                        "镜像时是否废墟：0 不是 / 1 是（cell_type = RUINS 即 1；废墟格的通行性看 passable 列，F1）",
+                        "镜像时间", "最后修改时间")),
+                new ExpectedTable("T_CAMPAIGN_CHARACTER_SNAPSHOT",
+                        "战役 NPC 卡镜像（拉卡进战役时从实际 NPC 卡复制一份数值；之后战斗只写副本、实际卡只写实际，两边互不影响，D95）", List.of(
+                        "快照行ID",
+                        "所属战役（存战役的 campaign_id；镜像行按战役隔离）",
+                        "战役角色（存战役角色卡的 campaign_character_id；本战役内唯一，一个战役角色最多一份镜像）",
+                        "来源角色卡（存角色卡的 character_id；只作溯源，运行时读本表不回查实际卡）",
+                        "镜像时的角色名（姓名）",
+                        "镜像时的种族（存种族表的 race_id）",
+                        "镜像时的性别（取字典 GENDER）",
+                        "镜像时的等级",
+                        "镜像时的现有经验值",
+                        "镜像时的职业（存职业表的 profession_id）",
+                        "镜像时的职业等级",
+                        "镜像时的职业现有经验值",
+                        "镜像时的当前生命值（上限见 max_health；副本侧战斗从这里扣）",
+                        "镜像时的生命值上限",
+                        "镜像时的当前精神值（与「精神属性 spirit_attr」是两回事；上限见 max_spirit）",
+                        "镜像时的精神值上限",
+                        "镜像时的心灵点",
+                        "镜像时的职业点",
+                        "镜像时的当前体力点（上限见 max_stamina）",
+                        "镜像时的体力点上限",
+                        "镜像时的力量属性",
+                        "镜像时的体质属性",
+                        "精神属性（副本；与当前精神值 spirit_point 是两回事）",
+                        "镜像时的敏捷属性",
+                        "镜像时的魅力属性",
+                        "镜像时的角色介绍",
+                        "镜像时的立绘图片地址",
+                        "镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这份镜像，行保留不物理删除）",
+                        "镜像时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
 
         for (ExpectedTable t : expected) {
@@ -2954,16 +3030,21 @@ class SchemaInitTest {
      *
      * （D94，契约 §71.2）：**零表改动**（字段 / 表 / 字典全不变）；只读端点
      * `GET /api/maps/{mapId}/characters` 1 个 → 接口 251 → **252**（见 `MapEditorNpcFlowTest`）。
+     *
+     * （D95，契约 §72.2）：四张快照新表 `T_CAMPAIGN_SCENARIO_SNAPSHOT` **15 列** +
+     * `T_CAMPAIGN_MAP_SNAPSHOT` **15 列** + `T_CAMPAIGN_MAP_CELL_SNAPSHOT` **14 列** +
+     * `T_CAMPAIGN_CHARACTER_SNAPSHOT` **33 列** → 801 + 77 = **878**；表 **63 → 67**
+     * （字典与接口数不动：本批只落表结构，镜像读写端点归 task-2 / task-3）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(63);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(67);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(801);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(878);
     }
 
     /**

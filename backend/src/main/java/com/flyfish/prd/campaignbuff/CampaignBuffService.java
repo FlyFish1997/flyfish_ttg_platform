@@ -72,17 +72,24 @@ public class CampaignBuffService {
     /** 即时结算要往 `T_CHARACTER` 的五个数值列写——那些列**刻意不在实体上**（无写入口），
      *  与 `CharacterStaminaStore` / `BattleService` 同一个取法：按列读写，不建第二个实体。 */
     private final JdbcTemplate jdbc;
+    /**
+     * （D95 双轨）数值双轨的唯一分流点（应用层校验第 86 条）：即时结算按
+     * 「NPC 副本 / 玩家实际卡」落列。只调用，不改镜像包；campaignbuff → campaignsnapshot 单向。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
 
     public CampaignBuffService(CampaignBuffRepository campaignBuffRepository,
                                CampaignRepository campaignRepository,
                                CampaignCharacterRepository campaignCharacterRepository,
                                BuffService buffService,
-                               JdbcTemplate jdbc) {
+                               JdbcTemplate jdbc,
+                               com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
         this.campaignBuffRepository = campaignBuffRepository;
         this.campaignRepository = campaignRepository;
         this.campaignCharacterRepository = campaignCharacterRepository;
         this.buffService = buffService;
         this.jdbc = jdbc;
+        this.campaignSnapshotManager = campaignSnapshotManager;
     }
 
     // ---------- 读 ----------
@@ -251,10 +258,12 @@ public class CampaignBuffService {
         profession = Math.max(0, profession);
 
         LocalDateTime now = LocalDateTime.now();
-        jdbc.update("update public.t_character set health_point = ?, spirit_point = ?,"
-                        + " stamina_point = ?, mind_point = ?, profession_point = ?, updated_at = ?"
-                        + " where character_id = ?",
-                health, spirit, stamina, mind, profession, now, characterId);
+        // （D95 双轨）：增减益即时结算的数值写走唯一分流点（应用层校验第 86 条，
+        // CampaignSnapshotManager 是唯一实现）——NPC 写副本五列、玩家卡写实际卡五列；
+        // 封顶口径与既有实现一致（上限沿用读到的值）。
+        campaignSnapshotManager.writeInstantPoints(campaignCharacterId, characterId,
+                health, points.maxHealthPoint(), spirit, points.maxSpiritPoint(),
+                stamina, points.maxStaminaPoint(), mind, profession, now);
 
         if (health <= 0) {
             // 「不可战斗」按**战役**记：只动 T_CAMPAIGN_CHARACTER.combat_status（决策 34）

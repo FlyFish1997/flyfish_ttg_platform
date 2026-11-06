@@ -1,0 +1,26 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_MAP_CELL_SNAPSHOT",
+  "tableDesc": "战役地图格子镜像（拉卡建战役时逐格复制实际地图的地形；之后格子怎么改都不影响本战役，与实际格子彻底脱钩，D95）",
+  "fields": [
+    { "name": "cell_snapshot_id", "desc": "格子快照ID", "type": "字符型", "length": 32 },
+    { "name": "map_snapshot_id", "desc": "所属地图快照（存地图快照的 map_snapshot_id）", "type": "字符型", "length": 32 },
+    { "name": "source_map_cell_id", "desc": "来源格子（存地图格子的 map_cell_id；只作溯源，运行时读本表不回查实际格子）", "type": "字符型", "length": 32 },
+    { "name": "row_no", "desc": "镜像时的行号（从 0 起）", "type": "整型" },
+    { "name": "col_no", "desc": "镜像时的列号（从 0 起）", "type": "整型" },
+    { "name": "cell_type", "desc": "镜像时的格子类型（取字典 MAP_CELL_TYPE）", "type": "字符型", "length": 64 },
+    { "name": "passable", "desc": "镜像时是否可以到达：0 不可到达 / 1 可通行", "type": "整型" },
+    { "name": "move_cost", "desc": "镜像时进入这一格消耗的体力点（不可到达的格子该值无意义）", "type": "整型" },
+    { "name": "effect_desc", "desc": "镜像时这一格的属性对战斗的影响（规则相关，先用文本描述）", "type": "字符型", "length": 2000 },
+    { "name": "is_entrance", "desc": "镜像时是否出入口：0 不是 / 1 是（从落位物化格复制）", "type": "整型" },
+    { "name": "map_building_id", "desc": "来源落位（存落位的 map_building_id；为空 = 本格不是落位物化出来的建筑格）", "type": "字符型", "length": 32 },
+    { "name": "ruin_flag", "desc": "镜像时是否废墟：0 不是 / 1 是（cell_type = RUINS 即 1；废墟格的通行性看 passable 列，F1）", "type": "整型" },
+    { "name": "created_at", "desc": "镜像时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" }
+  ],
+  "pk": { "fields": ["cell_snapshot_id"] },
+  "indexes": [
+    { "name": "uq_t_campaign_map_cell_snapshot", "fields": ["map_snapshot_id", "source_map_cell_id"], "unique": true }
+  ]
+}

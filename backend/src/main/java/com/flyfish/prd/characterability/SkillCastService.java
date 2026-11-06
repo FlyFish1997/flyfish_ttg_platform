@@ -68,17 +68,24 @@ public class SkillCastService {
     private final CharacterUseAccess characterUseAccess;
     private final OperationLogService operationLogService;
     private final JdbcTemplate jdbc;
+    /**
+     * （D95 双轨）扣点也要按卡面所在侧落库：NPC 落副本、玩家卡落实际卡。
+     * 有无战役上下文用 {@code campaignCharacterId} 是否为空区分。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
 
     public SkillCastService(CharacterSkillRepository characterSkillRepository,
                             CharacterStateRepository characterStateRepository,
                             CharacterUseAccess characterUseAccess,
                             OperationLogService operationLogService,
-                            JdbcTemplate jdbc) {
+                            JdbcTemplate jdbc,
+                            com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
         this.characterSkillRepository = characterSkillRepository;
         this.characterStateRepository = characterStateRepository;
         this.characterUseAccess = characterUseAccess;
         this.operationLogService = operationLogService;
         this.jdbc = jdbc;
+        this.campaignSnapshotManager = campaignSnapshotManager;
     }
 
     /** 一次施放的「前置 + 扣点」结果（战斗内外共用的中间值）。 */
@@ -145,7 +152,7 @@ public class SkillCastService {
                 .findByCharacterSkillIdAndCharacterId(characterSkillId, context.casterCharacterId())
                 .orElseThrow(() -> new BizException(ErrorCode.PARAM_INVALID,
                         "施放者没有这条技能记录（技能未装配）"));                        // 40000
-        CastInfo info = prepareCast(context.casterCharacterId(), row.getSkillId());
+        CastInfo info = prepareCast(context.casterCharacterId(), row.getSkillId(), casterCampaignCharacterId);
         List<SkillEffect> effects = requireStateEffects(info.skillId(), info.buffDurationRounds());  // 40938
         List<CharacterStateDtos.CharacterStateView> states =
                 createStates(context.targetCharacterId(), info, effects);
@@ -166,6 +173,16 @@ public class SkillCastService {
      */
     @Transactional
     public CastInfo prepareCast(String characterId, String skillId) {
+        return prepareCast(characterId, skillId, null);
+    }
+
+    /**
+     * 同上，外加**战役上下文**（D95 双轨）：给了 {@code campaignCharacterId} 时，
+     * 「读点数 / 扣点数」走 {@code CampaignSnapshotManager}（NPC 副本 / 玩家实际卡）；
+     * 不给（角色卡侧战斗外施放）走原 `T_CHARACTER` 路径。
+     */
+    @Transactional
+    public CastInfo prepareCast(String characterId, String skillId, String campaignCharacterId) {
         if (skillId == null || skillId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "skillId 必填");   // 40000
         }
@@ -197,15 +214,23 @@ public class SkillCastService {
         Integer pointAfter = null;
         if (pointType != null && costAmount > 0) {
             String column = pointColumn(pointType);                                  // 40000
-            Integer current = currentPoint(characterId, column);                     // 40400
+            boolean inCampaign = campaignCharacterId != null && !campaignCharacterId.isBlank();
+            Integer current = inCampaign
+                    ? campaignSnapshotManager.pointOf(campaignCharacterId, pointKindOf(column))
+                    : currentPoint(characterId, column);                             // 40400
             int currentValue = current == null ? 0 : current;
             if (currentValue < costAmount) {
                 throw new BizException(ErrorCode.POINT_NOT_ENOUGH);                  // 40937
             }
             pointBefore = currentValue;
             pointAfter = currentValue - costAmount;                                  // 扣到 0 为止，不为负
-            jdbc.update("update public.t_character set " + column + " = ?, updated_at = ?"
-                    + " where character_id = ?", pointAfter, LocalDateTime.now(), characterId);
+            if (inCampaign) {
+                campaignSnapshotManager.writePoint(campaignCharacterId, pointKindOf(column),
+                        pointAfter, LocalDateTime.now());
+            } else {
+                jdbc.update("update public.t_character set " + column + " = ?, updated_at = ?"
+                        + " where character_id = ?", pointAfter, LocalDateTime.now(), characterId);
+            }
         }
 
         return new CastInfo(skill.skillId(), skill.skillName(), pointType, costAmount,
@@ -321,6 +346,16 @@ public class SkillCastService {
             case POINT_MIND -> "mind_point";
             default -> throw new BizException(ErrorCode.PARAM_INVALID,
                     "技能定义的点数类型不是已知码值：" + pointType);
+        };
+    }
+
+    /** `T_CHARACTER` 的点数列名 → 双轨分流键（{@code CampaignSnapshotManager.POINT_*}）。 */
+    private static String pointKindOf(String column) {
+        return switch (column) {
+            case "profession_point" -> com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager.POINT_PROFESSION;
+            case "mind_point" -> com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager.POINT_MIND;
+            case "spirit_point" -> com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager.POINT_SPIRIT;
+            default -> throw new IllegalArgumentException("未知点数池列：" + column);
         };
     }
 

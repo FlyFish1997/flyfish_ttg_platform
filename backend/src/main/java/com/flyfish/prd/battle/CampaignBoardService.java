@@ -79,13 +79,21 @@ public class CampaignBoardService {
      */
     private final CharacterStaminaStore staminaStore;
 
+    /**
+     * （D95 双轨）生效卡面读口：本方法读出角色后，**数值段改从镜像读口取**——
+     * NPC（有副本）读副本行、玩家读实际卡。形状不变（数值来源变了而已，契约 §72.6）。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader;
+
     public CampaignBoardService(JdbcTemplate jdbc, BattleService battleService,
                                 CharacterStaminaStore staminaStore,
-                                CharacterAbilityService characterAbilityService) {
+                                CharacterAbilityService characterAbilityService,
+                                com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader) {
         this.jdbc = jdbc;
         this.battleService = battleService;
         this.staminaStore = staminaStore;
         this.characterAbilityService = characterAbilityService;
+        this.campaignSnapshotReader = campaignSnapshotReader;
     }
 
     /**
@@ -365,30 +373,65 @@ public class CampaignBoardService {
         List<CampaignBoardDtos.CharacterView> views = new ArrayList<>(rows.size());
         for (CharacterRow row : rows) {
             PositionRef position = mapId == null ? null : positionOf(row.characterId(), mapId);
-            CharacterStaminaStore.Stamina stamina = staminaStore.of(row.characterId());
+            // （D95 双轨）：体力与生效卡面数值都按「战役角色」读——NPC 读副本行、玩家读实际卡。
+            CharacterStaminaStore.Stamina stamina =
+                    staminaStore.ofByCampaignCharacter(row.campaignCharacterId());
+            com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader.EffectiveStats stats =
+                    campaignSnapshotReader.statsOf(row.campaignCharacterId());
+            boolean mirrored = stats != null
+                    && stats.source() == com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader.EffectiveStats.Source.SNAPSHOT;
             CharacterAbilityService.AbilityRows abilities =
                     characterAbilityService.abilityRowsOf(row.characterId());
             views.add(new CampaignBoardDtos.CharacterView(
-                    row.campaignCharacterId(), row.characterId(), row.characterName(),
+                    row.campaignCharacterId(), row.characterId(),
+                    // （D95 双轨）：NPC 的名字以镜像时刻为准（副本行不回实际卡刷新）
+                    mirrored ? stats.characterName() : row.characterName(),
                     row.characterKind(),
-                    // 立绘生效值：与 NpcCharacterView 同一个解析实现（契约 §1.3 的唯一实现）
-                    DefaultAssets.portraitUrl(row.raceName(), row.gender(), row.portraitUrl()),
-                    DefaultAssets.isDefaultPortrait(row.portraitUrl()),
+                    // 立绘生效值：与 NpcCharacterView 同一个解析实现（契约 §1.3 的唯一实现）；
+                    // （D95）镜像行的 portrait_url / race_id / gender 以镜像时刻为准
+                    mirrored
+                            ? com.flyfish.prd.asset.DefaultAssets.portraitUrl(
+                                    raceNameOfMirror(stats.mirror().getRaceId()), stats.mirror().getGender(),
+                                    stats.mirror().getPortraitUrl())
+                            : DefaultAssets.portraitUrl(row.raceName(), row.gender(), row.portraitUrl()),
+                    mirrored
+                            ? DefaultAssets.isDefaultPortrait(stats.mirror().getPortraitUrl())
+                            : DefaultAssets.isDefaultPortrait(row.portraitUrl()),
                     row.ownerUserId(), row.combatStatus(), row.status(),
                     row.turnOrder(),
                     position == null ? null : position.rowNo(),
                     position == null ? null : position.colNo(),
                     stamina.current(), stamina.cap(),
-                    row.ownerNickname(), row.level(), row.professionId(), row.professionName(),
-                    row.professionLevel(), row.exp(), row.professionExp(),
-                    row.healthPoint(), row.maxHealthPoint(),
-                    row.spiritPoint(), row.maxSpiritPoint(),
-                    row.professionPoint(), maxProfessionPointOf(row.level()), row.mindPoint(),
+                    row.ownerNickname(),
+                    // ---- （D95 双轨）数值段：NPC 全部从镜像行取 ----
+                    mirrored ? stats.level() : row.level(),
+                    mirrored ? stats.mirror().getProfessionId() : row.professionId(),
+                    row.professionName(),
+                    mirrored ? stats.professionLevel() : row.professionLevel(),
+                    mirrored ? stats.exp() : row.exp(),
+                    mirrored ? stats.professionExp() : row.professionExp(),
+                    mirrored ? stats.healthPoint() : row.healthPoint(),
+                    mirrored ? stats.maxHealthPoint() : row.maxHealthPoint(),
+                    mirrored ? stats.spiritPoint() : row.spiritPoint(),
+                    mirrored ? stats.maxSpiritPoint() : row.maxSpiritPoint(),
+                    mirrored ? stats.professionPoint() : row.professionPoint(),
+                    maxProfessionPointOf(mirrored ? stats.level() : row.level()),
+                    mirrored ? stats.mindPoint() : row.mindPoint(),
                     // 本批没有「心灵点上限」这个事实（无列、无公式）→ 恒 null，不用猜一个数
                     null,
                     abilities.talents(), abilities.skills()));
         }
         return views;
+    }
+
+    /** （D95）镜像行的种族名：立绘默认值要按「种族名 × 性别」挑图，镜像只存 race_id，回查一次名字。 */
+    private String raceNameOfMirror(String raceId) {
+        if (raceId == null) {
+            return null;
+        }
+        List<String> names = jdbc.queryForList(
+                "select race_name from public.t_race where race_id = ?", String.class, raceId);
+        return names.isEmpty() ? null : names.get(0);
     }
 
     /**
@@ -454,7 +497,9 @@ public class CampaignBoardService {
         List<CampaignBoardDtos.BoardParticipantView> views = new ArrayList<>(rows.size());
         for (ParticipantRow row : rows) {
             PositionRef position = mapId == null ? null : positionOf(row.characterId(), mapId);
-            CharacterStaminaStore.Stamina stamina = staminaStore.of(row.characterId());
+            // （D95 双轨）：参战者体力同样按「战役角色」读——NPC 读副本、玩家读实际卡。
+            CharacterStaminaStore.Stamina stamina =
+                    staminaStore.ofByCampaignCharacter(row.campaignCharacterId());
             views.add(new CampaignBoardDtos.BoardParticipantView(
                     row.participantId(), row.campaignCharacterId(), row.characterName(),
                     row.characterKind(),

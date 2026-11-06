@@ -707,6 +707,84 @@ create index if not exists idx_t_campaign_buff_02 on public.t_campaign_buff (cam
 
 create index if not exists idx_t_campaign_buff_03 on public.t_campaign_buff (target_type, target_id);
 
+-- ======== t-campaign-character-snapshot.json ========
+create table if not exists public.t_campaign_character_snapshot (
+    snapshot_id varchar(32) not null,
+    campaign_id varchar(32),
+    campaign_character_id varchar(32),
+    source_character_id varchar(32),
+    character_name varchar(200),
+    race_id varchar(32),
+    gender varchar(64),
+    level int,
+    exp int,
+    profession_id varchar(32),
+    profession_level int,
+    profession_exp int,
+    health int,
+    max_health int,
+    spirit int,
+    max_spirit int,
+    mind int,
+    profession_point int,
+    stamina int,
+    max_stamina int,
+    strength int,
+    constitution int,
+    spirit_attr int,
+    agility int,
+    charm int,
+    background varchar(2000),
+    portrait_url varchar(500),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_character_snapshot is '战役 NPC 卡镜像（拉卡进战役时从实际 NPC 卡复制一份数值；之后战斗只写副本、实际卡只写实际，两边互不影响，D95）';
+comment on column public.t_campaign_character_snapshot.snapshot_id is '快照行ID';
+comment on column public.t_campaign_character_snapshot.campaign_id is '所属战役（存战役的 campaign_id；镜像行按战役隔离）';
+comment on column public.t_campaign_character_snapshot.campaign_character_id is '战役角色（存战役角色卡的 campaign_character_id；本战役内唯一，一个战役角色最多一份镜像）';
+comment on column public.t_campaign_character_snapshot.source_character_id is '来源角色卡（存角色卡的 character_id；只作溯源，运行时读本表不回查实际卡）';
+comment on column public.t_campaign_character_snapshot.character_name is '镜像时的角色名（姓名）';
+comment on column public.t_campaign_character_snapshot.race_id is '镜像时的种族（存种族表的 race_id）';
+comment on column public.t_campaign_character_snapshot.gender is '镜像时的性别（取字典 GENDER）';
+comment on column public.t_campaign_character_snapshot.level is '镜像时的等级';
+comment on column public.t_campaign_character_snapshot.exp is '镜像时的现有经验值';
+comment on column public.t_campaign_character_snapshot.profession_id is '镜像时的职业（存职业表的 profession_id）';
+comment on column public.t_campaign_character_snapshot.profession_level is '镜像时的职业等级';
+comment on column public.t_campaign_character_snapshot.profession_exp is '镜像时的职业现有经验值';
+comment on column public.t_campaign_character_snapshot.health is '镜像时的当前生命值（上限见 max_health；副本侧战斗从这里扣）';
+comment on column public.t_campaign_character_snapshot.max_health is '镜像时的生命值上限';
+comment on column public.t_campaign_character_snapshot.spirit is '镜像时的当前精神值（与「精神属性 spirit_attr」是两回事；上限见 max_spirit）';
+comment on column public.t_campaign_character_snapshot.max_spirit is '镜像时的精神值上限';
+comment on column public.t_campaign_character_snapshot.mind is '镜像时的心灵点';
+comment on column public.t_campaign_character_snapshot.profession_point is '镜像时的职业点';
+comment on column public.t_campaign_character_snapshot.stamina is '镜像时的当前体力点（上限见 max_stamina）';
+comment on column public.t_campaign_character_snapshot.max_stamina is '镜像时的体力点上限';
+comment on column public.t_campaign_character_snapshot.strength is '镜像时的力量属性';
+comment on column public.t_campaign_character_snapshot.constitution is '镜像时的体质属性';
+comment on column public.t_campaign_character_snapshot.spirit_attr is '精神属性（副本；与当前精神值 spirit_point 是两回事）';
+comment on column public.t_campaign_character_snapshot.agility is '镜像时的敏捷属性';
+comment on column public.t_campaign_character_snapshot.charm is '镜像时的魅力属性';
+comment on column public.t_campaign_character_snapshot.background is '镜像时的角色介绍';
+comment on column public.t_campaign_character_snapshot.portrait_url is '镜像时的立绘图片地址';
+comment on column public.t_campaign_character_snapshot.status is '镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这份镜像，行保留不物理删除）';
+comment on column public.t_campaign_character_snapshot.created_at is '镜像时间';
+comment on column public.t_campaign_character_snapshot.updated_at is '最后修改时间';
+comment on column public.t_campaign_character_snapshot.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_character_snapshot.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_character_snapshot.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_character_snapshot add constraint if not exists pk_t_campaign_character_snapshot primary key (snapshot_id);
+
+create unique index if not exists uq_t_campaign_character_snapshot on public.t_campaign_character_snapshot (campaign_id, source_character_id);
+
+create unique index if not exists idx_t_campaign_character_snapshot_02 on public.t_campaign_character_snapshot (campaign_character_id);
+
 -- ======== t-campaign-character.json ========
 create table if not exists public.t_campaign_character (
     campaign_character_id varchar(32) not null,
@@ -741,6 +819,86 @@ create unique index if not exists uq_t_campaign_character on public.t_campaign_c
 
 create index if not exists idx_t_campaign_character_02 on public.t_campaign_character (character_id);
 
+-- ======== t-campaign-map-cell-snapshot.json ========
+create table if not exists public.t_campaign_map_cell_snapshot (
+    cell_snapshot_id varchar(32) not null,
+    map_snapshot_id varchar(32),
+    source_map_cell_id varchar(32),
+    row_no int,
+    col_no int,
+    cell_type varchar(64),
+    passable int,
+    move_cost int,
+    effect_desc varchar(2000),
+    is_entrance int,
+    map_building_id varchar(32),
+    ruin_flag int,
+    created_at timestamp,
+    updated_at timestamp
+);
+
+comment on table public.t_campaign_map_cell_snapshot is '战役地图格子镜像（拉卡建战役时逐格复制实际地图的地形；之后格子怎么改都不影响本战役，与实际格子彻底脱钩，D95）';
+comment on column public.t_campaign_map_cell_snapshot.cell_snapshot_id is '格子快照ID';
+comment on column public.t_campaign_map_cell_snapshot.map_snapshot_id is '所属地图快照（存地图快照的 map_snapshot_id）';
+comment on column public.t_campaign_map_cell_snapshot.source_map_cell_id is '来源格子（存地图格子的 map_cell_id；只作溯源，运行时读本表不回查实际格子）';
+comment on column public.t_campaign_map_cell_snapshot.row_no is '镜像时的行号（从 0 起）';
+comment on column public.t_campaign_map_cell_snapshot.col_no is '镜像时的列号（从 0 起）';
+comment on column public.t_campaign_map_cell_snapshot.cell_type is '镜像时的格子类型（取字典 MAP_CELL_TYPE）';
+comment on column public.t_campaign_map_cell_snapshot.passable is '镜像时是否可以到达：0 不可到达 / 1 可通行';
+comment on column public.t_campaign_map_cell_snapshot.move_cost is '镜像时进入这一格消耗的体力点（不可到达的格子该值无意义）';
+comment on column public.t_campaign_map_cell_snapshot.effect_desc is '镜像时这一格的属性对战斗的影响（规则相关，先用文本描述）';
+comment on column public.t_campaign_map_cell_snapshot.is_entrance is '镜像时是否出入口：0 不是 / 1 是（从落位物化格复制）';
+comment on column public.t_campaign_map_cell_snapshot.map_building_id is '来源落位（存落位的 map_building_id；为空 = 本格不是落位物化出来的建筑格）';
+comment on column public.t_campaign_map_cell_snapshot.ruin_flag is '镜像时是否废墟：0 不是 / 1 是（cell_type = RUINS 即 1；废墟格的通行性看 passable 列，F1）';
+comment on column public.t_campaign_map_cell_snapshot.created_at is '镜像时间';
+comment on column public.t_campaign_map_cell_snapshot.updated_at is '最后修改时间';
+
+alter table public.t_campaign_map_cell_snapshot add constraint if not exists pk_t_campaign_map_cell_snapshot primary key (cell_snapshot_id);
+
+create unique index if not exists uq_t_campaign_map_cell_snapshot on public.t_campaign_map_cell_snapshot (map_snapshot_id, source_map_cell_id);
+
+-- ======== t-campaign-map-snapshot.json ========
+create table if not exists public.t_campaign_map_snapshot (
+    map_snapshot_id varchar(32) not null,
+    campaign_id varchar(32),
+    source_map_id varchar(32),
+    chapter_id varchar(32),
+    map_name varchar(200),
+    row_count int,
+    col_count int,
+    map_type varchar(64),
+    effect_desc varchar(2000),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_map_snapshot is '战役地图镜像（战役实际用到的地图在拉卡建战役时逐张复制；之后地图怎么改都不影响本战役，格子镜像见 T_CAMPAIGN_MAP_CELL_SNAPSHOT，D95）';
+comment on column public.t_campaign_map_snapshot.map_snapshot_id is '地图快照ID';
+comment on column public.t_campaign_map_snapshot.campaign_id is '所属战役（存战役的 campaign_id；镜像行按战役隔离）';
+comment on column public.t_campaign_map_snapshot.source_map_id is '来源地图（存地图的 map_id；只作溯源，运行时读本表不回查实际地图）';
+comment on column public.t_campaign_map_snapshot.chapter_id is '所属章节（存来源章节的 chapter_id；沿用实际地图「一个章节一张地图」的口径）';
+comment on column public.t_campaign_map_snapshot.map_name is '镜像时的地图名';
+comment on column public.t_campaign_map_snapshot.row_count is '镜像时的行数 n';
+comment on column public.t_campaign_map_snapshot.col_count is '镜像时的列数 m';
+comment on column public.t_campaign_map_snapshot.map_type is '镜像时的地图类型（取字典 MAP_TYPE）';
+comment on column public.t_campaign_map_snapshot.effect_desc is '镜像时的地图属性对战斗的影响（规则相关，先用文本描述）';
+comment on column public.t_campaign_map_snapshot.status is '镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这张镜像地图，行保留不物理删除）';
+comment on column public.t_campaign_map_snapshot.created_at is '镜像时间';
+comment on column public.t_campaign_map_snapshot.updated_at is '最后修改时间';
+comment on column public.t_campaign_map_snapshot.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_map_snapshot.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_map_snapshot.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_map_snapshot add constraint if not exists pk_t_campaign_map_snapshot primary key (map_snapshot_id);
+
+create unique index if not exists uq_t_campaign_map_snapshot on public.t_campaign_map_snapshot (campaign_id, chapter_id);
+
+create index if not exists idx_t_campaign_map_snapshot_02 on public.t_campaign_map_snapshot (source_map_id);
+
 -- ======== t-campaign-member.json ========
 create table if not exists public.t_campaign_member (
     member_id varchar(32) not null,
@@ -770,6 +928,48 @@ alter table public.t_campaign_member add constraint if not exists pk_t_campaign_
 create index if not exists idx_t_campaign_member_01 on public.t_campaign_member (user_id);
 
 create unique index if not exists uq_t_campaign_member on public.t_campaign_member (campaign_id, user_id);
+
+-- ======== t-campaign-scenario-snapshot.json ========
+create table if not exists public.t_campaign_scenario_snapshot (
+    snapshot_id varchar(32) not null,
+    campaign_id varchar(32),
+    scenario_id varchar(32),
+    scenario_name varchar(200),
+    chapter_id varchar(32),
+    chapter_no int,
+    chapter_name varchar(200),
+    chapter_content varchar(20000),
+    current_chapter_no int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_scenario_snapshot is '战役剧本镜像（拉卡建战役时从实际剧本与章节整批复制；之后两边各自变化互不影响，D95）';
+comment on column public.t_campaign_scenario_snapshot.snapshot_id is '快照行ID';
+comment on column public.t_campaign_scenario_snapshot.campaign_id is '所属战役（存战役的 campaign_id；镜像行按战役隔离）';
+comment on column public.t_campaign_scenario_snapshot.scenario_id is '来源剧本（存剧本的 scenario_id；只作溯源，运行时读本表不回查实际剧本）';
+comment on column public.t_campaign_scenario_snapshot.scenario_name is '镜像时的剧本名';
+comment on column public.t_campaign_scenario_snapshot.chapter_id is '来源章节（存章节的 chapter_id；为空 = 本行是剧本级镜像行，只镜像剧本不镜像章节）';
+comment on column public.t_campaign_scenario_snapshot.chapter_no is '镜像时的章节序号（剧本级行为空）';
+comment on column public.t_campaign_scenario_snapshot.chapter_name is '镜像时的章节名（剧本级行为空）';
+comment on column public.t_campaign_scenario_snapshot.chapter_content is '镜像时的章节内容（剧本级行为空）';
+comment on column public.t_campaign_scenario_snapshot.current_chapter_no is '镜像时战役的最新进度章节序号（从战役的 current_chapter_no 复制，之后战役推进只改战役表，不回写镜像）';
+comment on column public.t_campaign_scenario_snapshot.status is '镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 该章节在本战役内不再可进入，行保留不物理删除）';
+comment on column public.t_campaign_scenario_snapshot.created_at is '镜像时间';
+comment on column public.t_campaign_scenario_snapshot.updated_at is '最后修改时间';
+comment on column public.t_campaign_scenario_snapshot.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_scenario_snapshot.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_scenario_snapshot.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_scenario_snapshot add constraint if not exists pk_t_campaign_scenario_snapshot primary key (snapshot_id);
+
+create unique index if not exists uq_t_campaign_scenario_snapshot on public.t_campaign_scenario_snapshot (campaign_id, chapter_id);
+
+create index if not exists idx_t_campaign_scenario_snapshot_02 on public.t_campaign_scenario_snapshot (scenario_id);
 
 -- ======== t-campaign.json ========
 create table if not exists public.t_campaign (

@@ -1,0 +1,104 @@
+package com.flyfish.prd.campaignsnapshot;
+
+import com.flyfish.prd.character.CharacterEntity;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 战役镜像的**唯一读口**（契约 §72 / 业务规则 §29 R3，D95）：按 {@code campaignCharacterId}
+ * 取「生效卡面」的数值——NPC → 副本行 {@code T_CAMPAIGN_CHARACTER_SNAPSHOT}；
+ * 玩家卡 → 实际卡 {@code T_CHARACTER}。
+ *
+ * 谁在用：{@code CampaignBoardService}（/board 出参）、{@code BattleService}（命中 / 伤害公式
+ * 的 stats 读取）、{@code CharacterStaminaStore}（体力读）。**读侧不许再有人直接读
+ * {@code T_CHARACTER} 的数值列拼战役出参**——那等于第二份双轨实现。
+ *
+ * 只读：本类没有任何写方法；写走 {@link CampaignSnapshotManager}。
+ */
+@Service
+public class CampaignSnapshotReader {
+
+    private final CampaignCharacterSnapshotRepository snapshotRepository;
+    private final CharacterSnapshotLookup characterLookup;
+
+    public CampaignSnapshotReader(CampaignCharacterSnapshotRepository snapshotRepository,
+                                  CharacterSnapshotLookup characterLookup) {
+        this.snapshotRepository = snapshotRepository;
+        this.characterLookup = characterLookup;
+    }
+
+    /**
+     * 一份「生效卡面数值」（形状与 {@code /board} 的 {@code CharacterView} 数值段对齐）。
+     *
+     * @param source   {@code SNAPSHOT}（NPC 副本）/ {@code ACTUAL}（玩家实际卡）
+     * @param mirror   NPC 时的镜像行；玩家恒 {@code null}
+     * @param actual   玩家时的实际卡实体；NPC 恒 {@code null}（副本不回查实际卡）
+     */
+    public record EffectiveStats(Source source, CampaignCharacterSnapshotEntity mirror,
+                                 CharacterEntity actual) {
+
+        public enum Source { SNAPSHOT, ACTUAL }
+
+        public Integer healthPoint() {
+            return source == Source.SNAPSHOT ? mirror.getHealth() : actual.getHealthPoint();
+        }
+
+        public Integer maxHealthPoint() {
+            return source == Source.SNAPSHOT ? mirror.getMaxHealth() : actual.getMaxHealthPoint();
+        }
+
+        public Integer spiritPoint() {
+            return source == Source.SNAPSHOT ? mirror.getSpirit() : actual.getSpiritPoint();
+        }
+
+        public Integer maxSpiritPoint() {
+            return source == Source.SNAPSHOT ? mirror.getMaxSpirit() : actual.getMaxSpiritPoint();
+        }
+
+        public Integer mindPoint() {
+            return source == Source.SNAPSHOT ? mirror.getMind() : actual.getMindPoint();
+        }
+
+        public Integer professionPoint() {
+            return source == Source.SNAPSHOT ? mirror.getProfessionPoint() : actual.getProfessionPoint();
+        }
+
+        public Integer exp() {
+            return source == Source.SNAPSHOT ? mirror.getExp() : actual.getExp();
+        }
+
+        public Integer professionExp() {
+            return source == Source.SNAPSHOT ? mirror.getProfessionExp() : actual.getProfessionExp();
+        }
+
+        public Integer level() {
+            return source == Source.SNAPSHOT ? mirror.getLevel() : actual.getLevel();
+        }
+
+        public Integer professionLevel() {
+            return source == Source.SNAPSHOT ? mirror.getProfessionLevel() : actual.getProfessionLevel();
+        }
+
+        public String characterName() {
+            return source == Source.SNAPSHOT ? mirror.getCharacterName() : actual.getCharacterName();
+        }
+    }
+
+    /**
+     * 取生效卡面数值；玩家卡（无副本行）回实际卡。找不到任何一侧 → {@code null}
+     * （读口**不抛 40956**：桌面 / 花名册的脏数据行按「读不出」降级处理，要不要报错由调用方定）。
+     */
+    @Transactional(readOnly = true)
+    public EffectiveStats statsOf(String campaignCharacterId) {
+        if (campaignCharacterId == null) {
+            return null;
+        }
+        CampaignCharacterSnapshotEntity mirror =
+                snapshotRepository.findByCampaignCharacterId(campaignCharacterId).orElse(null);
+        if (mirror != null && "ENABLED".equals(mirror.getStatus())) {
+            return new EffectiveStats(EffectiveStats.Source.SNAPSHOT, mirror, null);
+        }
+        CharacterEntity actual = characterLookup.findByCampaignCharacterId(campaignCharacterId).orElse(null);
+        return actual == null ? null : new EffectiveStats(EffectiveStats.Source.ACTUAL, null, actual);
+    }
+}

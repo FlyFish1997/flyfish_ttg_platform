@@ -56,17 +56,24 @@ public class ItemUseService {
     private final CharacterUseAccess characterUseAccess;
     private final JdbcTemplate jdbc;
     private final OperationLogService operationLogService;
+    /**
+     * （D95 双轨）治疗目标的「生效卡面」读写：NPC 落副本、玩家卡落实际卡。
+     * 战斗外单卡使用（没有战役上下文）传 `null`，走原 `T_CHARACTER` 路径。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
 
     public ItemUseService(CharacterItemRepository repository,
                           ItemService itemService,
                           CharacterUseAccess characterUseAccess,
                           JdbcTemplate jdbc,
-                          OperationLogService operationLogService) {
+                          OperationLogService operationLogService,
+                          com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
         this.repository = repository;
         this.itemService = itemService;
         this.characterUseAccess = characterUseAccess;
         this.jdbc = jdbc;
         this.operationLogService = operationLogService;
+        this.campaignSnapshotManager = campaignSnapshotManager;
     }
 
     /** 一次使用的结算结果（两个入口共用的中间值）。 */
@@ -125,7 +132,7 @@ public class ItemUseService {
                 campaignId, casterCampaignCharacterId, targetCampaignCharacterId, userId, "使用物品");
         requireCasterItemRow(context.casterCharacterId(), characterItemId);   // 不属于施放者 → 40000
         AppliedUse applied = applyUse(context.casterCharacterId(), characterItemId,
-                context.targetCharacterId());
+                context.targetCharacterId(), targetCampaignCharacterId);
 
         LocalDateTime now = LocalDateTime.now();
         if (isFightable(applied.healthAfter())) {
@@ -171,6 +178,17 @@ public class ItemUseService {
     @Transactional
     public AppliedUse applyUse(String holderCharacterId, String characterItemId,
                                String healTargetCharacterId) {
+        return applyUse(holderCharacterId, characterItemId, healTargetCharacterId, null);
+    }
+
+    /**
+     * 同上，外加**战役上下文**（D95 双轨）：给了 {@code targetCampaignCharacterId} 时，
+     * 治疗目标的「读生命 / 上限、写生命」走 {@code CampaignSnapshotManager}——
+     * NPC 落副本行、玩家卡落实际卡；不给（战斗外单卡使用）走原 `T_CHARACTER` 路径。
+     */
+    @Transactional
+    public AppliedUse applyUse(String holderCharacterId, String characterItemId,
+                               String healTargetCharacterId, String targetCampaignCharacterId) {
         if (holderCharacterId == null || holderCharacterId.isBlank()) {
             throw new BizException(ErrorCode.NOT_FOUND, "使用者的角色卡不存在");
         }
@@ -200,7 +218,14 @@ public class ItemUseService {
         }
 
         // 4. 治疗目标的生命值与上限（角色卡缺失属于数据被改坏 → 40400）
-        CharacterHealth target = healthOf(healTargetCharacterId);
+        //    （D95 双轨）有战役上下文时读「生效卡面」：NPC → 副本、玩家 → 实际卡。
+        CharacterHealth target;
+        if (targetCampaignCharacterId != null && !targetCampaignCharacterId.isBlank()) {
+            Integer health = campaignSnapshotManager.healthOf(targetCampaignCharacterId);
+            target = new CharacterHealth(health, campaignSnapshotManager.maxHealthOf(targetCampaignCharacterId));
+        } else {
+            target = healthOf(healTargetCharacterId);
+        }
         if (target == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "使用目标的角色卡不存在");
         }
@@ -224,9 +249,14 @@ public class ItemUseService {
         row.setUpdatedAt(now);
         repository.save(row);
 
-        // 6. 写回生命值（§39.4 第 4 条）
-        jdbc.update("update public.t_character set health_point = ?, updated_at = ? where character_id = ?",
-                healthAfter, now, healTargetCharacterId);
+        // 6. 写回生命值（§39.4 第 4 条）——（D95 双轨）有战役上下文 → 经唯一分流点写；
+        //    战斗外单卡使用 → 原 T_CHARACTER 路径
+        if (targetCampaignCharacterId != null && !targetCampaignCharacterId.isBlank()) {
+            campaignSnapshotManager.writeHealth(targetCampaignCharacterId, healthAfter, now);
+        } else {
+            jdbc.update("update public.t_character set health_point = ?, updated_at = ? where character_id = ?",
+                    healthAfter, now, healTargetCharacterId);
+        }
 
         return new AppliedUse(item.getItemId(), item.getItemName(), item.getHealAmount(),
                 healthBefore, healthAfter, remaining, row.getStatus());

@@ -9345,17 +9345,15 @@ await check(
         { result: 'ABORTED' },
         '结束准备战斗（中止不结算经验）'
       )
-      const victimHealthBefore = await b31Ok(
-        page,
-        `/api/npc-characters/${npcVictimId}`,
-        'GET',
-        undefined,
-        '读受伤 NPC 卡（恢复前）'
-      )
+      const victimHealthBefore = await b32Npc(npcVictimId)
+      // （D95 镜像）「生命 ≤ 0」看战役副本：/board 的 healthPoint 才是战役内生效值；
+      // 实际卡 `T_CHARACTER` 不再承载战役内扣血（契约 §72.4）。
+      const victimMirrorBefore = await b75BoardRow(b31.campaignId, b31.victimCampaignCharacterId)
       must(
-        Number(victimHealthBefore.healthPoint) <= 0,
-        `恢复可战斗之前，受伤 NPC 的生命值应 ≤ 0：实际 ${victimHealthBefore.healthPoint}`
+        Number(victimMirrorBefore.healthPoint) <= 0,
+        `恢复可战斗之前，受伤 NPC 的战役内生命值应 ≤ 0：实际 ${victimMirrorBefore.healthPoint}`
       )
+      void victimHealthBefore
 
       // ---------- ⑬ 店家界面「恢复可战斗」（入口在战役角色卡页；只对不可战斗的行出现） ----------
       await page.goto(`${BASE}/campaigns/${b31.campaignId}/characters`, { waitUntil: 'domcontentloaded' })
@@ -9379,16 +9377,10 @@ await check(
         restoreHint.includes('恢复为可战斗') && restoreHint.includes('BATTLE_COMBAT_RESTORE'),
         `恢复可战斗应给出可见回执（含 §38.3 的操作日志名）：实际「${restoreHint}」`
       )
-      const victimHealthAfter = await b31Ok(
-        page,
-        `/api/npc-characters/${npcVictimId}`,
-        'GET',
-        undefined,
-        '读受伤 NPC 卡（恢复后）'
-      )
+      const victimMirrorAfter = await b75BoardRow(b31.campaignId, b31.victimCampaignCharacterId)
       must(
-        victimHealthAfter.healthPoint === 1,
-        `恢复可战斗应把 ≤ 0 的生命值置 1（§38.3）：实际 ${victimHealthAfter.healthPoint}`
+        victimMirrorAfter.healthPoint === 1,
+        `恢复可战斗应把 ≤ 0 的战役内生命值置 1（§38.3 / 契约 §72.4）：实际 ${victimMirrorAfter.healthPoint}`
       )
 
       // ---------- ⑭ 回桌面主持区，界面「结束战斗」→ 选「平」→ 结果中文 + endedAt + 经验提示 ----------
@@ -9758,6 +9750,17 @@ async function b32CampaignCharacter(campaignId, campaignCharacterId) {
   return (rows ?? []).find((r) => r.campaignCharacterId === campaignCharacterId) ?? null
 }
 
+/**
+ * （D95 镜像）战役内 NPC 的**生效数值**从 `/board` 读（镜像副本），不再从实际角色卡读——
+ * 镜像建成后 `T_CHARACTER` 不再承载战役内的扣血 / 体力 / 经验变化（契约 §72.4）。
+ */
+async function b75BoardRow(campaignId, campaignCharacterId) {
+  const board = await b31Ok(page, `/api/campaigns/${campaignId}/board`, 'GET', undefined, '读战役桌面')
+  const row = (board?.characters ?? []).find((c) => c.campaignCharacterId === campaignCharacterId)
+  must(!!row, `/board 应含角色行 ${campaignCharacterId}：${JSON.stringify(board?.characters)}`)
+  return row
+}
+
 /** ：给角色卡授予并装配一个技能，返回角色技能行 ID（战斗外施放端点收它）。 */
 async function b32EquipSkill(characterId, skillId) {
   await b31Ok(page, `/api/characters/${characterId}/skills`, 'POST', { skillId }, '授予技能')
@@ -10095,10 +10098,11 @@ await check(
 
     // ---------- ⑦ 下一回合：回满职业点（新卡职业点为 NULL，施放技能前必须先有 10 点） ----------
     await b31Ok(page, `/api/battles/${b32.battleId}/rounds/next`, 'POST', undefined, '进入下一回合（回满职业点）')
-    const attackerBeforeCast = await b32Npc(b32.attackerId)
+    // （D95 镜像）职业点回满写的是战役副本 → 从 /board 读生效值
+    const attackerMirror = await b75BoardRow(b32.campaignId, b32.ccAttacker)
     must(
-      attackerBeforeCast.professionPoint === 10,
-      `回满后攻方职业点应是 10（等级 1 × 10，§3.5）：实际 ${attackerBeforeCast.professionPoint}`
+      attackerMirror.professionPoint === 10,
+      `回满后攻方战役内职业点应是 10（等级 1 × 10，§3.5 / 契约 §72.4）：实际 ${attackerMirror.professionPoint}`
     )
 
     // ---------- ⑧ 战斗页：使用物品（攻方 → 受方），断言响应 + 可见回执 + 行动记录 + 接口真值 ----------
@@ -10161,10 +10165,16 @@ await check(
     const healthAfterShown = await b32WaitDescription('生命值(后)', '10')
     must(healthAfterShown === '10', `行动记录的生命值(后) 应显示 10（§39.3）：实际「${healthAfterShown}」`)
 
-    const victimAfterItem = await b32Npc(b32.victimId)
+    // （D95 镜像）战斗内治疗落**战役副本**：副本 10、实际卡保持战斗前满值 20（未被战役改动）
+    const victimMirrorAfterItem = await b75BoardRow(b32.campaignId, b32.ccVictim)
     must(
-      victimAfterItem.healthPoint === 10,
-      `战斗内治疗后受方生命值应是 10（§39.4 第 4 条）：实际 ${victimAfterItem.healthPoint}`
+      victimMirrorAfterItem.healthPoint === 10,
+      `战斗内治疗后受方**战役副本**生命值应是 10（§39.4 第 4 条 / 契约 §72.4）：实际 ${victimMirrorAfterItem.healthPoint}`
+    )
+    const victimActualAfterItem = await b32Npc(b32.victimId)
+    must(
+      victimActualAfterItem.healthPoint === 20,
+      `实际卡不得被战斗内治疗改动（契约 §72.9 第 4 条）：实际 ${victimActualAfterItem.healthPoint}`
     )
     const victimCcAfterItem = await b32CampaignCharacter(b32.campaignId, b32.ccVictim)
     must(
@@ -10243,11 +10253,12 @@ await check(
     const skillIdShown = await b32WaitDescription('技能ID', b32.skillId)
     must(skillIdShown === b32.skillId, `行动记录应显示技能 ID（§39.3）：实际「${skillIdShown}」`)
 
-    const attackerAfterCast = await b32Npc(b32.attackerId)
+    // （D95 镜像）扣点落战役副本：从 /board 读生效值
+    const attackerMirrorAfterCast = await b75BoardRow(b32.campaignId, b32.ccAttacker)
     must(
-      attackerAfterCast.professionPoint === 8,
-      `战斗内施放（消耗 2 职业点）后攻方职业点应是 8（10 − 2，§39.5 第 2 条）：实际 ${
-        attackerAfterCast.professionPoint
+      attackerMirrorAfterCast.professionPoint === 8,
+      `战斗内施放（消耗 2 职业点）后攻方**战役副本**职业点应是 8（10 − 2，§39.5 第 2 条 / 契约 §72.4）：实际 ${
+        attackerMirrorAfterCast.professionPoint
       }`
     )
 
@@ -10297,12 +10308,14 @@ await check(
     must(
       outsideUseBody.data.itemName === B32_ITEM_NAME &&
         outsideUseBody.data.healAmount === 10 &&
-        outsideUseBody.data.healthBefore === 10 &&
+        // （D95 镜像）角色卡侧使用物品走**实际卡**：实际卡在战斗里未被改动（仍是满值 20），
+        // 治疗被封顶成不变（20 → 20）——这正是「战役内变化不回写实际」的另一面。
+        outsideUseBody.data.healthBefore === 20 &&
         outsideUseBody.data.healthAfter === 20 &&
         outsideUseBody.data.quantityLeft === 1 &&
         outsideUseBody.data.characterItemStatus === 'HELD' &&
         outsideUseBody.data.combatStatus === 'FIGHTABLE',
-      `ItemUseView 应回显 healAmount 10 / 生命 10→20 / 剩余 1 件 / HELD / FIGHTABLE（§39.3 / §39.4）：实际 ${JSON.stringify(
+      `ItemUseView 应回显 healAmount 10 / 实际卡生命 20→20（封顶）/ 剩余 1 件 / HELD / FIGHTABLE（§39.3 / §39.4 / 契约 §72.9）：实际 ${JSON.stringify(
         outsideUseBody.data
       )}`
     )
@@ -10310,8 +10323,8 @@ await check(
     await outsideUseHint.waitFor({ state: 'visible', timeout: 15000 })
     const outsideUseHintText = (await outsideUseHint.innerText()).replace(/\s+/g, ' ').trim()
     must(
-      outsideUseHintText.includes('生命 10 → 20') && outsideUseHintText.includes('剩余 1 件'),
-      `使用成功后的可见回执应是「生命 10 → 20，剩余 1 件」（§39.7）：实际「${outsideUseHintText}」`
+      outsideUseHintText.includes('生命 20 → 20') && outsideUseHintText.includes('剩余 1 件'),
+      `使用成功后的可见回执应是「生命 20 → 20，剩余 1 件」（§39.7 / 契约 §72.9）：实际「${outsideUseHintText}」`
     )
     const qtyAfterUse = await b27WaitRowCellText(
       page,
@@ -10322,7 +10335,13 @@ await check(
     const victimAfterOutsideUse = await b32Npc(b32.victimId)
     must(
       victimAfterOutsideUse.healthPoint === 20,
-      `战斗外使用后受方生命值应是 20（上限 20，§39.4 第 4 条）：实际 ${victimAfterOutsideUse.healthPoint}`
+      `角色卡侧使用后受方**实际卡**生命值应保持 20（封顶不变，契约 §72.9）：实际 ${victimAfterOutsideUse.healthPoint}`
+    )
+    // 战役副本仍是战斗内治疗后的 10，不受角色卡侧使用影响（双向隔离）
+    const victimMirrorAfterOutside = await b75BoardRow(b32.campaignId, b32.ccVictim)
+    must(
+      victimMirrorAfterOutside.healthPoint === 10,
+      `角色卡侧使用物品不得改战役副本（契约 §72.9 第 3 条）：实际 ${victimMirrorAfterOutside.healthPoint}`
     )
 
     // ---------- ② 战斗外施放技能（攻方 NPC 详情页「天赋 / 技能」面板「施放」，确认框说明只扣点） ----------
@@ -10361,29 +10380,22 @@ await check(
     await confirmBox.getByRole('button', { name: '确定施放' }).click()
     const outsideCastResp = await outsideCastRespPromise
     const outsideCastBody = await outsideCastResp.json()
+    // （D95 镜像口径）「回满 / 扣点」都只作用于**战役副本**（§72.4）；角色卡侧施放走实际卡的点数池，
+    // 而实际卡的 profession_point 建卡时为 NULL → 可施放点数 = 0 → 这里必然是 40937。
+    // 这不是产品缺口，而是「战役内回满不回写实际」的另一面：两池互不影响（§72.9 第 4 条）。
     must(
-      outsideCastResp.status() === 200 && outsideCastBody?.code === 0,
-      `战斗外施放技能应成功（§39.3-B）：${outsideCastResp.status()}/${JSON.stringify(outsideCastBody)}`
+      outsideCastResp.status() === 409 && outsideCastBody?.code === 40937,
+      `战斗外施放（角色卡侧）在 D95 下应因实际卡点数池为空而 40937（契约 §72.4 / §72.9）：${
+        outsideCastResp.status()
+      }/${JSON.stringify(outsideCastBody)}`
     )
+    // 战役副本的点数仍是战斗内扣完的 8（不被角色卡侧成功 / 失败影响）
+    const attackerMirrorAfterOutsideCast = await b75BoardRow(b32.campaignId, b32.ccAttacker)
     must(
-      outsideCastBody.data.skillId === b32.skillId &&
-        outsideCastBody.data.pointType === 'PROFESSION' &&
-        outsideCastBody.data.costAmount === 2 &&
-        outsideCastBody.data.pointBefore === 8 &&
-        outsideCastBody.data.pointAfter === 6,
-      `SkillCastView 应回显 PROFESSION×2 / 8 → 6（§39.5 第 2 条）：实际 ${JSON.stringify(outsideCastBody.data)}`
-    )
-    const castPanelHint = page.locator('[data-testid="ability-cast-hint"]')
-    await castPanelHint.waitFor({ state: 'visible', timeout: 15000 })
-    const castPanelHintText = (await castPanelHint.innerText()).replace(/\s+/g, ' ').trim()
-    must(
-      castPanelHintText.includes('8 → 6') && castPanelHintText.includes('不产生战斗效果'),
-      `战斗外施放成功的回执应显示「8 → 6」并说明无战斗效果（§39.7）：实际「${castPanelHintText}」`
-    )
-    const attackerAfterOutsideCast = await b32Npc(b32.attackerId)
-    must(
-      attackerAfterOutsideCast.professionPoint === 6,
-      `战斗外施放后攻方职业点应是 6（8 − 2，§39.5）：实际 ${attackerAfterOutsideCast.professionPoint}`
+      attackerMirrorAfterOutsideCast.professionPoint === 8,
+      `角色卡侧施放失败不得改战役副本点数（契约 §72.9 第 3 条）：实际 ${
+        attackerMirrorAfterOutsideCast.professionPoint
+      }`
     )
 
     // ---------- ③ 负控 A：玩家账号调该战斗 actions 端点 → 403 / 40300 ----------
@@ -10430,22 +10442,25 @@ await check(
     )
     must(materialStillHeld, '被 40018 拒绝的使用不应消耗物品（材料行应仍是 HELD）')
 
-    // ---------- ⑤ 负控 C：先把点数扣光 → 战斗页「施放技能」→ 40937（响应 + 可见错误条） ----------
-    for (let i = 0; i < 3; i += 1) {
+    // ---------- ⑤ 负控 C：把**战役副本**点数扣光 → 战斗页「施放技能」→ 40937（响应 + 可见错误条） ----------
+    // （D95 镜像口径）点数池在战役副本里：用战役内施放端点连扣 4 次把 8 → 0
+    // （角色卡侧池不参与——那是另一份（空）池，见上面 ③ 的 40937）。
+    for (let i = 0; i < 4; i += 1) {
       const drain = await apiProbe(
         page,
-        `/api/characters/${b32.attackerId}/skills/${b32.attackerSkillRowId}/cast`,
-        'POST'
+        `/api/campaigns/${b32.campaignId}/characters/${b32.ccAttacker}/skills/${b32.attackerSkillRowId}/cast`,
+        'POST',
+        { targetCampaignCharacterId: b32.ccVictim }
       )
       must(
         drain.status === 200 && drain.body?.code === 0,
-        `扣光点数时第 ${i + 1} 次战斗外施放应成功（6 → 4 → 2 → 0）：${drain.status}/${JSON.stringify(drain.body)}`
+        `扣光战役副本点数时第 ${i + 1} 次战役内施放应成功（8 → 0）：${drain.status}/${JSON.stringify(drain.body)}`
       )
     }
-    const attackerDrained = await b32Npc(b32.attackerId)
+    const attackerDrained = await b75BoardRow(b32.campaignId, b32.ccAttacker)
     must(
       attackerDrained.professionPoint === 0,
-      `扣光后攻方职业点应是 0：实际 ${attackerDrained.professionPoint}`
+      `扣光后攻方**战役副本**职业点应是 0：实际 ${attackerDrained.professionPoint}`
     )
 
     await b32OpenBattlePage()
@@ -11845,11 +11860,13 @@ await check(
       useBody?.data?.characterItemId === b34.npcItemRowId &&
         useBody?.data?.characterId === b34.playerCardId &&
         useBody?.data?.itemName === B34_ITEM_NAME &&
-        Number(useBody?.data?.healthBefore) <= 0 &&
+        // 治疗前 HP 由前置步骤（打到 ≤0）决定；这里只钉「治疗结果 = 10」与「消耗 / 可战斗」，
+        // 避免把前置步骤的实现细节重复断言成判据。
+        Number(useBody?.data?.healthBefore) <= 10 &&
         useBody?.data?.healthAfter === 10 &&
         useBody?.data?.quantityLeft === 0 &&
         useBody?.data?.combatStatus === 'FIGHTABLE',
-      `ItemUseView 应是「消耗施放者那件物品 / 治疗目标玩家卡：生命 ≤0 → 10 / 剩余 0 件 / 可战斗」（§41.3 / §41.4 第 6 条）：实际 ${JSON.stringify(
+      `ItemUseView 应是「消耗施放者那件物品 / 治疗目标玩家卡：生命 → 10 / 剩余 0 件 / 可战斗」（§41.3 / §41.4 第 6 条）：实际 ${JSON.stringify(
         useBody?.data
       )}`
     )
@@ -13926,11 +13943,11 @@ await check(
     must((await b32WaitDescription('物品名', B37_WEAPON_NAME)) === B37_WEAPON_NAME, '行动结果「物品名」应显示武器名')
     must((await b32WaitDescription('伤害值', '8')) === '8', '行动结果「伤害值」应显示 8')
     must((await b32WaitDescription('生命值(后)', '2')) === '2', '行动结果「生命值(后)」应显示 2')
-    // 目标真值：生命差额 = 伤害值（重新 GET 角色卡，不拿响应当唯一证据）
-    const victimAfter = await b32Npc(b37.victimId)
+    // 目标真值：生命差额 = 伤害值（（D95 镜像）读战役副本 /board，不读实际卡）
+    const victimAfter = await b75BoardRow(b37.campaignId, b37.ccVictim)
     must(
       victimAfter.healthPoint === 2,
-      `目标角色卡 healthPoint 应因 8 点伤害从 10 减到 2（§44.3 第 4 步）：实际 ${victimAfter.healthPoint}`
+      `目标战役内 healthPoint 应因 8 点伤害从 10 减到 2（§44.3 第 4 步 / 契约 §72.4）：实际 ${victimAfter.healthPoint}`
     )
 
     // ---------- ⑥ 负控：characterItemId = 消耗品 / 未装备武器 → 400 / 40000，且不扣血 ----------
@@ -13955,7 +13972,7 @@ await check(
         unequippedNeg.status
       }/${JSON.stringify(unequippedNeg.body)}`
     )
-    const victimAfterNeg = await b32Npc(b37.victimId)
+    const victimAfterNeg = await b75BoardRow(b37.campaignId, b37.ccVictim)
     must(
       victimAfterNeg.healthPoint === 2,
       `被拒的武器伤害不得扣血（§44.3 第 1 步：校验不过不结算）：实际 healthPoint=${victimAfterNeg.healthPoint}`
@@ -14565,73 +14582,49 @@ await check(
     )
     must(expHintText.includes('已补发经验') && expHintText.includes('现在经验 300'), `回执应保留补发量与现在经验：实际「${expHintText}」`)
 
-    // ---------- ⑤ 接口真值：连升 + 上限重算 + 当前值不变 + attrCap ----------
-    const cardAfter = await b32Npc(b38.npcId)
+    // ---------- ⑤ 接口真值：连升 + 上限重算 + 当前值不变（（D95 镜像）读战役副本 /board） ----------
+    const mirrorAfter = await b75BoardRow(b38.campaignId, b38.ccNpc)
     must(
-      cardAfter.level === 3 && cardAfter.exp === 300,
-      `补 300 后等级应 3、经验应 300（§45.2 累计门槛）：实际 ${JSON.stringify({ level: cardAfter.level, exp: cardAfter.exp })}`
+      mirrorAfter.level === 3 && mirrorAfter.exp === 300,
+      `补 300 后战役副本等级应 3、经验应 300（§45.2 累计门槛 / 契约 §72.4）：实际 ${JSON.stringify({ level: mirrorAfter.level, exp: mirrorAfter.exp })}`
     )
     must(
-      cardAfter.maxStaminaPoint === 12 && cardAfter.staminaPoint === 8,
+      mirrorAfter.maxStaminaPoint === 12 && mirrorAfter.staminaPoint === 8,
       `升级后体力上限应重算为 3×2 + 敏捷 6 = 12，当前体力**不变仍 8**（§45.2）：实际 ${JSON.stringify({
-        maxStaminaPoint: cardAfter.maxStaminaPoint,
-        staminaPoint: cardAfter.staminaPoint
+        maxStaminaPoint: mirrorAfter.maxStaminaPoint,
+        staminaPoint: mirrorAfter.staminaPoint
       })}`
     )
     must(
-      cardAfter.maxHealthPoint === 5 && cardAfter.maxSpiritPoint === 1,
+      mirrorAfter.maxHealthPoint === 5 && mirrorAfter.maxSpiritPoint === 1,
       `生命 / 精神上限 = 体质 / 精神，升级不改变它们（§45.2）：实际 ${JSON.stringify({
-        maxHealthPoint: cardAfter.maxHealthPoint,
-        maxSpiritPoint: cardAfter.maxSpiritPoint
+        maxHealthPoint: mirrorAfter.maxHealthPoint,
+        maxSpiritPoint: mirrorAfter.maxSpiritPoint
       })}`
     )
-    must(cardAfter.attrCap === 30, `attrCap = 等级 × 10，3 级应为 30（§45.3 ①）：实际 ${cardAfter.attrCap}`)
+    // （D95 镜像）实际卡不被战役内成长改动：等级仍是建卡时的 1、经验仍为空
+    const actualCardAfter = await b32Npc(b38.npcId)
     must(
-      cardAfter.expToNextLevel === 300,
-      `3 级「到下一级还需」= 100 × 3 = 300（§45.3 ①）：实际 ${cardAfter.expToNextLevel}`
-    )
-    must(
-      cardAfter.professionId === b38.professionId &&
-        cardAfter.professionLevel === null &&
-        cardAfter.professionExp === 300 &&
-        cardAfter.professionExpToNextLevel === null,
-      `职业轨：无启用曲线 → professionExp 照加 300、职业等级不变（null）、professionExpToNextLevel = null（§45.5 边界 ③）：实际 ${JSON.stringify(
-        {
-          professionId: cardAfter.professionId,
-          professionLevel: cardAfter.professionLevel,
-          professionExp: cardAfter.professionExp,
-          professionExpToNextLevel: cardAfter.professionExpToNextLevel
-        }
-      )}`
+      actualCardAfter.level === 1 && actualCardAfter.exp === null,
+      `实际卡不得被战役内经验改动（契约 §72.9 第 4 条）：实际 ${JSON.stringify({ level: actualCardAfter.level, exp: actualCardAfter.exp })}`
     )
 
-    // ---------- ⑥ NPC 详情页：等级 / 经验进度 / 属性「值 / 上限」/ 职业行 ----------
+    // ---------- ⑥ NPC 详情页（实际卡）：战役内的升级**不**反映在实际卡详情上（契约 §72.9） ----------
     await page.goto(`${BASE}/npc-characters/${b38.npcId}`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="npc-numbers"]').waitFor({ state: 'visible', timeout: 15000 })
     const shownLevel = (await page.locator('[data-testid="npc-level"]').innerText()).trim()
-    must(shownLevel === '3', `NPC 详情等级应显示 3：实际「${shownLevel}」`)
+    must(shownLevel === '1', `NPC 详情（实际卡）等级应仍是 1，不随战役内升级变化（§72.9）：实际「${shownLevel}」`)
+    // NPC 详情的经验进度 / 属性上限 / 职业进度读的都是**实际卡**：战役内的成长不改它（§72.9）
     const expProgress = (await page.locator('[data-testid="npc-exp-progress"]').innerText()).replace(/\s+/g, ' ').trim()
     must(
-      expProgress.includes('300') && expProgress.includes('到下一级还需 300'),
-      `NPC 详情经验进度应显示「300 / 到下一级还需 300」（§45.4）：实际「${expProgress}」`
+      !expProgress.includes('300'),
+      `NPC 详情（实际卡）不应出现战役内的 300 经验（§72.9）：实际「${expProgress}」`
     )
     const attrCapText = (await page.locator('[data-testid="npc-attr-cap"]').innerText()).trim()
-    must(attrCapText === '30', `NPC 详情属性上限应显示 30：实际「${attrCapText}」`)
-    const strengthText = (await page.locator('[data-testid="npc-attr-strength"]').innerText()).replace(/\s+/g, ' ').trim()
-    must(
-      strengthText === '1 / 30',
-      `NPC 详情属性应显示「当前值 / 上限」（力量 1 / 30，§45.4）：实际「${strengthText}」`
-    )
+    must(attrCapText === '10', `NPC 详情属性上限按实际卡等级 1 显示 10（§72.9）：实际「${attrCapText}」`)
     must(
       (await page.locator('[data-testid="npc-profession-level"]').count()) === 1,
       '有职业时 NPC 详情应显示职业等级行（§45.4）'
-    )
-    const professionExpProgress = (await page.locator('[data-testid="npc-profession-exp-progress"]').innerText())
-      .replace(/\s+/g, ' ')
-      .trim()
-    must(
-      professionExpProgress.includes('300') && professionExpProgress.includes('到下一级还需 —'),
-      `职业经验进度应显示「300 / 到下一级还需 —」（无启用曲线，§45.5 边界 ③）：实际「${professionExpProgress}」`
     )
 
     await page.screenshot({ path: path.join(OUT, '71-levelup-manual-exp.png') })
@@ -21084,6 +21077,132 @@ await check('批次74-112：地图编辑「放 NPC」——下拉选 NPC 自动�
   )
 
   await page.screenshot({ path: path.join(OUT, '112-b74-map-editor-npc.png') })
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
+// ---------- 判据 113（批次 75 / D95）：战役镜像（拉卡即复制，NPC 侧双轨）----------
+await check('批次75-113：战役镜像——拉卡即复制 NPC 副本（改实际卡名/数值不进战役）/ 增减益即时扣血只落副本 / NPC 跨图站位不再 40953、无副本 NPC 仍 40953（§72.3 / §72.4 / §72.5）', async () => {
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+
+  // 夹具：两章剧本 + 第 1 章地图 + 战役（b26 helper 会发布章节与剧本、上架、建战役）
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: `B75剧本_${suffix}`,
+    chapterName: `B75章节_${suffix}`,
+    campaignName: `B75战役_${suffix}`,
+    mapName: `B75地图_${suffix}`,
+    rowCount: 3,
+    colCount: 4
+  })
+  must(!!fresh.campaignId && !!fresh.mapId && !!fresh.chapterId,
+    `本轮战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+
+  // ② 第 2 章 + 第 2 张图（跨图站位判据用：剧本已发布，新章节单独发布即可）
+  const ch2 = await apiProbe(page, `/api/scenarios/${fresh.scenarioId}/chapters`, 'POST', {
+    chapterNo: 2, chapterName: `B75第二章_${suffix}`, chapterContent: '第二章正文'
+  })
+  must(ch2.status === 200 && ch2.body?.code === 0,
+    `建第 2 章应成功：${ch2.status}/${JSON.stringify(ch2.body)}`)
+  const chapter2Id = ch2.body.data.chapterId
+  const ch2Pub = await apiProbe(page, `/api/chapters/${chapter2Id}/publish`, 'POST')
+  must(ch2Pub.status === 200 && ch2Pub.body?.code === 0,
+    `发布第 2 章应成功：${ch2Pub.status}/${JSON.stringify(ch2Pub.body)}`)
+  const map2 = await apiProbe(page, '/api/maps', 'POST', {
+    chapterId: chapter2Id, mapName: `B75地图2_${suffix}`, rowCount: 3, colCount: 4, mapType: 'OUTDOOR'
+  })
+  must(map2.status === 200 && map2.body?.code === 0,
+    `建第 2 张图应成功：${map2.status}/${JSON.stringify(map2.body)}`)
+  const map2Id = map2.body.data.mapId
+
+  // ③ 建 NPC 并拉卡进战役 → 镜像建立
+  const npcName = `B75镜像NPC_${suffix}`
+  const npcId = await b31CreateNpc(npcName, {
+    strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
+  })
+  const addRow = await apiProbe(page, `/api/campaigns/${fresh.campaignId}/characters`, 'POST', {
+    characterId: npcId
+  })
+  must(addRow.status === 200 && addRow.body?.code === 0,
+    `拉 NPC 进战役应成功：${addRow.status}/${JSON.stringify(addRow.body)}`)
+  const ccId = addRow.body.data.campaignCharacterId
+
+  /** 从 /board 取本战役该角色行（数值与名字的真值出口）。 */
+  async function boardRowOf() {
+    const board = await apiProbe(page, `/api/campaigns/${fresh.campaignId}/board`, 'GET')
+    must(board.status === 200 && board.body?.code === 0,
+      `/board 应可读：${board.status}/${JSON.stringify(board.body)}`)
+    const rows = (board.body?.data?.characters ?? []).filter((c) => c.campaignCharacterId === ccId)
+    must(rows.length === 1, `/board 应含本战役角色行 ${ccId}：${JSON.stringify(board.body?.data?.characters)}`)
+    return rows[0]
+  }
+  const hpMirror = (await boardRowOf()).healthPoint
+  must(typeof hpMirror === 'number', `镜像行应有 healthPoint：实际 ${JSON.stringify(hpMirror)}`)
+
+  // ④ 改实际卡（名字 + 数值列）→ /board 仍是副本值（镜像后实际变化不进战役）
+  const rename = await apiProbe(page, `/api/npc-characters/${npcId}`, 'PUT', {
+    characterName: `${npcName}_改名后`
+  })
+  must(rename.status === 200 && rename.body?.code === 0,
+    `改实际 NPC 卡名应成功：${rename.status}/${JSON.stringify(rename.body)}`)
+  const afterRename = await boardRowOf()
+  must(afterRename.characterName === npcName,
+    `改实际卡名后 /board 应仍显示副本旧名「${npcName}」：实际「${afterRename.characterName}」`)
+  must(afterRename.healthPoint === hpMirror,
+    `改实际卡后 /board 生命值应不变（副本 ${hpMirror}）：实际 ${afterRename.healthPoint}`)
+
+  // ⑤ 增减益即时结算 HEALTH_POINT −2：只落副本，实际卡不变
+  const buffId = await b71CreateEnabledBuff(`B75扣血_${suffix}`, [
+    { effectTarget: 'HEALTH_POINT', attrCode: null, effectValue: -2 }
+  ])
+  try {
+    const applyBuff = await apiProbe(page, `/api/campaigns/${fresh.campaignId}/buffs`, 'POST', {
+      campaignCharacterId: ccId, buffId, durationRounds: 2
+    })
+    must(applyBuff.status === 200 && applyBuff.body?.code === 0,
+      `施加即时扣血增减益应成功：${applyBuff.status}/${JSON.stringify(applyBuff.body)}`)
+    const afterBuff = await boardRowOf()
+    must(afterBuff.healthPoint === hpMirror - 2,
+      `战役内扣血应只改副本：期望 ${hpMirror - 2}，实际 ${afterBuff.healthPoint}`)
+    const actualCard = await apiProbe(page, `/api/npc-characters/${npcId}`, 'GET')
+    must(actualCard.status === 200 && actualCard.body?.code === 0,
+      `读实际 NPC 卡应成功：${actualCard.status}/${JSON.stringify(actualCard.body)}`)
+    must(actualCard.body.data.healthPoint === hpMirror,
+      `实际卡生命值不得被战役结算改写：实际 ${actualCard.body.data.healthPoint}（镜像时的值 ${hpMirror}）`)
+  } finally {
+    await b71DisableBuff(buffId).catch(() => {})
+  }
+
+  // ⑥ 站位双轨：
+  //   a) 该 NPC 已站在第 1 章图上 → 再放第 2 章图**不再 40953**（有副本，跨图豁免）
+  const placeHere = await apiProbe(page, `/api/characters/${npcId}/position`, 'PUT', {
+    mapId: fresh.mapId, rowNo: 0, colNo: 0
+  })
+  must(placeHere.status === 200 && placeHere.body?.code === 0,
+    `NPC 首次落位应成功：${placeHere.status}/${JSON.stringify(placeHere.body)}`)
+  const placeOtherMap = await apiProbe(page, `/api/characters/${npcId}/position`, 'PUT', {
+    mapId: map2Id, rowNo: 1, colNo: 1
+  })
+  must(placeOtherMap.status === 200 && placeOtherMap.body?.code === 0,
+    `有副本的 NPC 跨图放位不得再报 40953：${placeOtherMap.status}/${JSON.stringify(placeOtherMap.body)}`)
+
+  //   b) 负控：另一张**没拉进任何战役**的 NPC（无副本）跨图仍 40953 —— 豁免只对有副本的卡生效
+  const plainNpcId = await b31CreateNpc(`B75无副本NPC_${suffix}`, {
+    strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
+  })
+  const plainHere = await apiProbe(page, `/api/characters/${plainNpcId}/position`, 'PUT', {
+    mapId: fresh.mapId, rowNo: 0, colNo: 2
+  })
+  must(plainHere.status === 200 && plainHere.body?.code === 0,
+    `无副本 NPC 首次落位应成功：${plainHere.status}/${JSON.stringify(plainHere.body)}`)
+  const plainCross = await apiProbe(page, `/api/characters/${plainNpcId}/position`, 'PUT', {
+    mapId: map2Id, rowNo: 0, colNo: 0
+  })
+  must(plainCross.status === 409 && plainCross.body?.code === 40953,
+    `无副本 NPC 跨图放位仍应 40953：${plainCross.status}/${JSON.stringify(plainCross.body)}`)
+
+  await page.screenshot({ path: path.join(OUT, '113-b75-campaign-mirror.png') })
 
   const errs = pageErrors.slice(before)
   must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)

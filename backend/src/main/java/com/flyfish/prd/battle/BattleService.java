@@ -280,6 +280,12 @@ public class BattleService {
      * 后续战斗行动一律 `40942`——依据业务规则 §18.1「前位角色未完成行动时，后位角色不能行动」。
      */
     private final com.flyfish.prd.ai.AiPendingGuard aiPendingGuard;
+    /**
+     * （契约 §72 / 业务规则 §29 R3，D95）：**数值双轨的唯一分流点**——HP 写、经验到账、
+     * 职业点回满都先过 {@code CampaignSnapshotManager.requireCard / assertWritePath}，
+     * NPC（有副本的）落副本表、玩家卡落实际卡。本类**不许**再按 character_kind 散着判。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
 
     public BattleService(BattleRepository battleRepository,
                          BattleParticipantRepository participantRepository,
@@ -294,7 +300,8 @@ public class BattleService {
                          EffectiveAttributeService effectiveAttributeService,
                          CharacterProgressService characterProgressService,
                          com.flyfish.prd.ai.AiPendingGuard aiPendingGuard,
-                         com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager) {
+                         com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager,
+                         com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -309,6 +316,7 @@ public class BattleService {
         this.characterProgressService = characterProgressService;
         this.aiPendingGuard = aiPendingGuard;
         this.mapCellBuffManager = mapCellBuffManager;
+        this.campaignSnapshotManager = campaignSnapshotManager;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -408,8 +416,9 @@ public class BattleService {
             throw new BizException(ErrorCode.BATTLE_PARTICIPANT_EXISTS);
         }
 
-        // 「进入战斗时回满」：体力读写走唯一实现 CharacterStaminaStore（Lead 裁定 Q2）
-        staminaStore.refill(campaignCharacter.characterId());
+        // 「进入战斗时回满」：体力读写走唯一实现 CharacterStaminaStore（Lead 裁定 Q2）；
+        // （D95 双轨）NPC 回满落副本、玩家落实际卡，分流在 StaminaStore / Manager 一处。
+        staminaStore.refillByCampaignCharacter(campaignCharacterId);
         return participantViews(battleId).stream()
                 .filter(view -> campaignCharacterId.equals(view.campaignCharacterId()))
                 .findFirst()
@@ -708,9 +717,9 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "目标不可达（没有可通行路径）");                           // 40000
         }
-        if (!staminaStore.deduct(actor.characterId(), staminaCost)) {
+        if (!staminaStore.deductByCampaignCharacter(actor.campaignCharacterId(), staminaCost)) {
             // 先判后写：体力**不会被扣成负数**（§16.6 的钉子 / 校验第 27 条）。
-            // 体力读写的唯一实现在 position/CharacterStaminaStore（Lead 裁定 Q2），本类不再写体力 SQL。
+            // （D95 双轨）NPC 扣副本、玩家卡扣实际卡——分流只有 CampaignSnapshotManager 一处实现。
             throw new BizException(ErrorCode.STAMINA_NOT_ENOUGH,
                     "体力点不足：本次移动共需 " + staminaCost + " 点");        // 40915
         }
@@ -908,10 +917,11 @@ public class BattleService {
                     + attackerCell.damage() - defenderCell.targetReduction();
 
             // ---- 第 4 步：扣血与不可战斗 ----
-            int healthBefore = defenderStats.healthPoint() == null ? 0 : defenderStats.healthPoint();
+            // （D95 双轨）：读 HP 与写 HP 都走唯一分流点——NPC 读副本、玩家读实际卡，写同理。
+            int healthBefore = campaignSnapshotManager.healthOf(target.campaignCharacterId());
             int healthAfter = healthBefore - damageValue;
-            jdbc.update("update public.t_character set health_point = ?, updated_at = ? where character_id = ?",
-                    healthAfter, now, target.characterId());
+            String hitCharacterId = campaignSnapshotManager.writeHealth(
+                    target.campaignCharacterId(), healthAfter, now);
             if (healthAfter <= 0) {
                 // 「不可战斗」按**战役**记：只动 T_CAMPAIGN_CHARACTER.combat_status，
                 // 不动 T_CHARACTER.status，也没有阵亡 / 退役码值（决策 34）
@@ -998,10 +1008,11 @@ public class BattleService {
                     - modifiers.targetDamageReduction()                    // 目标减伤（本批 0）
                     + attackerCell.damage() - defenderCell.targetReduction();
 
-            int healthBefore = defenderStats.healthPoint() == null ? 0 : defenderStats.healthPoint();
+            // （D95 双轨）：读 HP 与写 HP 都走唯一分流点（与技能伤害同一段口径）。
+            int healthBefore = campaignSnapshotManager.healthOf(target.campaignCharacterId());
             int healthAfter = healthBefore - damageValue;
-            jdbc.update("update public.t_character set health_point = ?, updated_at = ? where character_id = ?",
-                    healthAfter, now, target.characterId());
+            String hitCharacterId = campaignSnapshotManager.writeHealth(
+                    target.campaignCharacterId(), healthAfter, now);
             if (healthAfter <= 0) {
                 // 与技能伤害同口径：「不可战斗」按**战役**记（决策 34）
                 jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
@@ -1107,9 +1118,10 @@ public class BattleService {
             throw new BizException(ErrorCode.NOT_FOUND, "目标参战者的角色卡不存在");
         }
 
-        // 物品校验 / 消耗 / 治疗只有一份实现（ItemUseService.applyUse），这里只做战斗侧的派生与审计
+        // 物品校验 / 消耗 / 治疗只有一份实现（ItemUseService.applyUse），这里只做战斗侧的派生与审计；
+        // （D95 双轨）治疗目标的读写按战役角色分流（NPC → 副本、玩家 → 实际卡）。
         ItemUseService.AppliedUse applied = itemUseService.applyUse(
-                actor.characterId(), characterItemId, target.characterId());
+                actor.characterId(), characterItemId, target.characterId(), target.campaignCharacterId());
         // （契约 §54.7）起「距离」判在物品校验之后（契约 §59）把判据从
         // 「邻格（= 1）」改成「≤ 物品 use_range」——「物品根本不能用」比「目标超出距离」更该先说。
         // 此时物品已扣减，但抛出会回滚整笔事务（execute 是 @Transactional），所以不消耗。
@@ -1156,7 +1168,8 @@ public class BattleService {
         requireNotLeft(target);                                                              // 40935
         String skillId = requireText(request.skillId(), "skillId");                          // 40000
 
-        SkillCastService.CastInfo cast = skillCastService.prepareCast(actor.characterId(), skillId);
+        SkillCastService.CastInfo cast = skillCastService.prepareCast(
+                actor.characterId(), skillId, actor.campaignCharacterId());
         int remainingRounds = cast.buffDurationRounds() == null ? 0 : cast.buffDurationRounds();
         if (remainingRounds < MIN_BUFF_ROUNDS) {
             throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
@@ -1697,7 +1710,13 @@ public class BattleService {
         }
         // 旧位置：流水记录与「在不在目标建筑内」都要它（同一角色的 ON_MAP 行正常只有一条，
         // 历史数据可能多行——取最近更新的那条作旧位置，其余在下面一并删掉）。
-        List<TransferOriginRow> origins = onMapRowsOf(actor.characterId());
+        // （D95 双轨 / 业务规则 §29 R4）：NPC（有副本）的站位**按战役隔离**——
+        // 换章只动「本战役所用章节的图」上的行，别的战役的图上它的 ON_MAP 行原样保留
+        // （跨战役站位解耦，用户拍板口径）；玩家卡保持全局唯一（删所有其它图的行）。
+        boolean npcDualTrack = campaignSnapshotManager.hasSnapshot(actor.campaignCharacterId());
+        List<TransferOriginRow> origins = npcDualTrack
+                ? onMapRowsOfScenarioMaps(actor.characterId(), campaign.scenarioId())
+                : onMapRowsOf(actor.characterId());
         TransferOriginRow originOnTargetMap = origins.stream()
                 .filter(row -> targetMap.mapId().equals(row.mapId()))
                 .findFirst()
@@ -1725,10 +1744,22 @@ public class BattleService {
 
         // ---------- 执行（契约 ③.2 第 2~6 步） ----------
         LocalDateTime now = LocalDateTime.now();
-        // 2. 删除该角色在**所有其它地图**上的 ON_MAP 行（用户选①：删旧行，不写 LEFT、不留历史）
-        jdbc.update("delete from public.t_character_position"
-                        + " where character_id = ? and status = ? and map_id <> ?",
-                actor.characterId(), POSITION_ON_MAP, targetMap.mapId());
+        // 2. 删除该角色在**其它地图**上的 ON_MAP 行（用户选①：删旧行，不写 LEFT、不留历史）。
+        // （D95 双轨 / 业务规则 §29 R4）：NPC 只删「本战役所用剧本的章节图」上的行——
+        // 同一张 NPC 卡可以同时站在两个战役各自的图上（跨战役站位解耦）；
+        // 玩家卡保持全局唯一，删所有其它图的行。
+        if (npcDualTrack) {
+            jdbc.update("delete from public.t_character_position"
+                            + " where character_id = ? and status = ? and map_id <> ?"
+                            + "   and map_id in (select m.map_id from public.t_map m"
+                            + "     join public.t_chapter ch on ch.chapter_id = m.chapter_id"
+                            + "     where ch.scenario_id = ?)",
+                    actor.characterId(), POSITION_ON_MAP, targetMap.mapId(), campaign.scenarioId());
+        } else {
+            jdbc.update("delete from public.t_character_position"
+                            + " where character_id = ? and status = ? and map_id <> ?",
+                    actor.characterId(), POSITION_ON_MAP, targetMap.mapId());
+        }
         // 3. 在目标图 (rowNo, colNo) 写 ON_MAP 行（**不扣体力**：换章是主持人搬运，不是移动）
         upsertOnMapPosition(actor.characterId(), targetMap.mapId(), rowNo, colNo,
                 targetCell.buildingId(), insideTargetBuilding, now);
@@ -1779,6 +1810,28 @@ public class BattleService {
                         rs.getObject("row_no", Integer.class), rs.getObject("col_no", Integer.class),
                         rs.getString("map_building_id")),
                 characterId, POSITION_ON_MAP);
+    }
+
+    /**
+     * （D95 双轨）NPC 的换章旧位置快照：只取「该剧本章节图」上的 `ON_MAP` 行——
+     * 与 {@link #onMapRowsOf} 同序，范围被战役上下文收窄（跨战役的图不进来）。
+     */
+    private List<TransferOriginRow> onMapRowsOfScenarioMaps(String characterId, String scenarioId) {
+        if (scenarioId == null) {
+            return List.of();
+        }
+        return jdbc.query(
+                "select p.map_id, p.row_no, p.col_no, p.map_building_id"
+                        + " from public.t_character_position p"
+                        + " join public.t_map m on m.map_id = p.map_id"
+                        + " join public.t_chapter ch on ch.chapter_id = m.chapter_id"
+                        + " where p.character_id = ? and p.status = ? and ch.scenario_id = ?"
+                        + " order by p.updated_at desc, p.position_id",
+                (rs, rowNum) -> new TransferOriginRow(
+                        rs.getString("map_id"),
+                        rs.getObject("row_no", Integer.class), rs.getObject("col_no", Integer.class),
+                        rs.getString("map_building_id")),
+                characterId, POSITION_ON_MAP, scenarioId);
     }
 
     /**
@@ -2030,7 +2083,7 @@ public class BattleService {
         if (staminaCost < 0) {
             throw new BizException(ErrorCode.PARAM_INVALID, "目标不可达（没有可通行路径）");  // 40000
         }
-        if (!staminaStore.deduct(actor.characterId(), staminaCost)) {
+        if (!staminaStore.deductByCampaignCharacter(actor.campaignCharacterId(), staminaCost)) {
             throw new BizException(ErrorCode.STAMINA_NOT_ENOUGH,
                     "体力点不足：本次移动共需 " + staminaCost + " 点");        // 40915
         }
@@ -2153,10 +2206,11 @@ public class BattleService {
     /** 命中后的扣血与「不可战斗」（与战斗内两条公式共用同一段写库口径）。 */
     private void applyCampaignDamage(CampaignActionEntity action, CampaignCharacterRef target,
                                      CharacterStats defenderStats, int damageValue, LocalDateTime now) {
-        int healthBefore = defenderStats.healthPoint() == null ? 0 : defenderStats.healthPoint();
+        // （D95 双轨）：读 HP 与写 HP 都走唯一分流点——NPC 读副本、玩家读实际卡，写同理。
+        int healthBefore = campaignSnapshotManager.healthOf(target.campaignCharacterId());
         int healthAfter = healthBefore - damageValue;
-        jdbc.update("update public.t_character set health_point = ?, updated_at = ? where character_id = ?",
-                healthAfter, now, target.characterId());
+        String hitCharacterId = campaignSnapshotManager.writeHealth(
+                target.campaignCharacterId(), healthAfter, now);
         if (healthAfter <= 0) {
             jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
                             + " where campaign_character_id = ?",
@@ -2440,11 +2494,12 @@ public class BattleService {
             if (actor.characterId() == null) {
                 continue;
             }
-            staminaStore.refill(actor.characterId());
+            // （D95 双轨）：回满与职业点都走唯一分流点——NPC 落副本表、玩家落实际卡。
+            staminaStore.refillByCampaignCharacter(actor.campaignCharacterId());
             CharacterStats stats = statsOf(actor.characterId());
             if (stats != null) {
-                jdbc.update("update public.t_character set profession_point = ?, updated_at = ?"
-                        + " where character_id = ?", professionCap(stats), now, actor.characterId());
+                campaignSnapshotManager.writeProfessionPoint(
+                        actor.campaignCharacterId(), professionCap(stats), now);
             }
         }
         jdbc.update("update public.t_battle_buff set remaining_rounds ="
@@ -2671,7 +2726,7 @@ public class BattleService {
         battle.setResult(result);
         battle.setUpdatedAt(now);
         battleRepository.saveAndFlush(battle);
-        return settleExperience(battle, result, operatorId);
+        return settleExperience(battle, result, operatorId, now);
     }
 
     /**
@@ -2687,7 +2742,8 @@ public class BattleService {
      * - `ABORTED` 不结算；每人一行 `T_OPERATION_LOG`（`BATTLE_EXP_GRANT` / `target_type = CHARACTER`），
      *   `detail` 追加两轨升级前后等级（§45.2）。
      */
-    private List<BattleDtos.ExpAwardView> settleExperience(BattleEntity battle, String result, String operatorId) {
+    private List<BattleDtos.ExpAwardView> settleExperience(BattleEntity battle, String result,
+                                                           String operatorId, LocalDateTime now) {
         if (BattleResults.ABORTED.equals(result)) {
             return List.of();   // 中止不结算
         }
@@ -2711,9 +2767,41 @@ public class BattleService {
                     : Math.max(-MAX_LEVEL_DIFF, Math.min(MAX_LEVEL_DIFF, opponentAverage - ownLevel));
             int expAwarded = Math.max(0, base + levelDiff);
 
-            // 经验落库 + 两轨升级 + 上限重算：唯一实现点（§45.2）
-            CharacterProgressService.ProgressResult progress =
-                    characterProgressService.applyExperience(row.characterId(), expAwarded);
+            // （D95 双轨）经验到账分流：NPC → 副本表（CampaignSnapshotManager#applyExperience，
+            // 升级算法复用 CharacterProgressService 的正本逻辑落副本）；玩家卡 → 原路径
+            // （CharacterProgressService#applyExperience，§45.2 的唯一实现点不变）。
+            // 分流只有 assertWritePath/Reader 一处实现，这里只按返回值拼日志与回执。
+            int expAfter;
+            int levelAfter;
+            int levelsGained;
+            Integer professionLevelAfter = null;
+            Integer professionLevelsGained = null;
+            Integer levelBeforeForLog;
+            Integer professionLevelBeforeForLog;
+            com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager.SnapshotProgress snapshotProgress =
+                    campaignSnapshotManager.applyExperience(row.campaignCharacterId(), expAwarded, now);
+            if (snapshotProgress.expAfter() != null) {
+                // NPC：副本侧到账（expAfter 非 null 是「走了副本」的标记）
+                expAfter = snapshotProgress.expAfter();
+                levelAfter = snapshotProgress.levelAfter();
+                levelsGained = snapshotProgress.levelsGained();
+                professionLevelAfter = snapshotProgress.professionLevelAfter();
+                professionLevelsGained = snapshotProgress.professionLevelsGained();
+                levelBeforeForLog = snapshotProgress.levelBefore();
+                professionLevelBeforeForLog = snapshotProgress.professionLevelBefore();
+            } else {
+                // 玩家卡（含**没有镜像行的历史 NPC 行**，走实际卡兜底）：原路径（唯一实现点 §45.2），
+                // 回执与日志的「前后值」全部取自 ProgressResult——兜底路径形状必须与镜像前一致。
+                CharacterProgressService.ProgressResult progress =
+                        characterProgressService.applyExperience(row.characterId(), expAwarded);
+                expAfter = progress.expAfter();
+                levelAfter = progress.levelAfter();
+                levelsGained = progress.levelsGained();
+                professionLevelAfter = progress.professionLevelAfter();
+                professionLevelsGained = progress.professionLevelsGained();
+                levelBeforeForLog = progress.levelBefore();
+                professionLevelBeforeForLog = progress.professionLevelBefore();
+            }
 
             Map<String, Object> detail = new LinkedHashMap<>();
             detail.put("battleId", battle.getBattleId());
@@ -2722,20 +2810,21 @@ public class BattleService {
             detail.put("expAwarded", expAwarded);
             detail.put("opponentAverageLevel", opponentAverage == null ? 0 : opponentAverage);
             detail.put("levelDiff", levelDiff);
-            detail.put("expAfter", progress.expAfter());
-            // （契约 §45.2）：日志追加两轨升级前后等级（无职业时职业两项为 null）
-            detail.put("levelBefore", progress.levelBefore());
-            detail.put("levelAfter", progress.levelAfter());
-            detail.put("professionLevelBefore", progress.professionLevelBefore());
-            detail.put("professionLevelAfter", progress.professionLevelAfter());
+            detail.put("expAfter", expAfter);
+            // （契约 §45.2）：日志追加两轨升级前后等级（无职业时职业两项为 null；
+            // D95 起 NPC 副本侧职业轨同样落副本列，所以两类卡的回执形状一致）
+            detail.put("levelBefore", levelBeforeForLog);
+            detail.put("levelAfter", levelAfter);
+            detail.put("professionLevelBefore", professionLevelBeforeForLog);
+            detail.put("professionLevelAfter", professionLevelAfter);
             operationLogService.record(operatorId, OperationLogActions.BATTLE_EXP_GRANT,
                     OperationLogActions.TARGET_CHARACTER, row.characterId(), detail);
 
             awards.add(new BattleDtos.ExpAwardView(
                     row.campaignCharacterId(), row.characterId(), row.characterName(),
-                    expAwarded, progress.expAfter(),
-                    progress.levelAfter(), progress.levelsGained(),
-                    progress.professionLevelAfter(), progress.professionLevelsGained()));
+                    expAwarded, expAfter,
+                    levelAfter, levelsGained,
+                    professionLevelAfter, professionLevelsGained));
         }
         return awards;
     }
@@ -3702,3 +3791,4 @@ public class BattleService {
         throw new BizException(ErrorCode.PARAM_INVALID, "randomSeed 必须是整数");
     }
 }
+

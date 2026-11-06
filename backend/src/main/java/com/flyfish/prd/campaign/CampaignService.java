@@ -98,6 +98,14 @@ public class CampaignService {
      */
     private final com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager;
 
+    /**
+     * （契约 §72，D95 战役镜像）：**战役镜像的唯一写入口**。
+     *
+     * 依赖方向与 {@link #mapCellBuffManager} 同一条纪律：镜像管理器只依赖仓储，
+     * 不依赖本服务；本服务只在「建战役 / 推进章节」两个时机调它，没有回边。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
+
     public CampaignService(CampaignRepository campaignRepository,
                            CampaignMemberRepository memberRepository,
                            SessionRepository sessionRepository,
@@ -110,7 +118,8 @@ public class CampaignService {
                            ChapterRepository chapterRepository,
                            UserRepository userRepository,
                            AiPendingGuard aiPendingGuard,
-                           com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager) {
+                           com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager,
+                           com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
         this.campaignRepository = campaignRepository;
         this.memberRepository = memberRepository;
         this.sessionRepository = sessionRepository;
@@ -124,6 +133,7 @@ public class CampaignService {
         this.userRepository = userRepository;
         this.aiPendingGuard = aiPendingGuard;
         this.mapCellBuffManager = mapCellBuffManager;
+        this.campaignSnapshotManager = campaignSnapshotManager;
     }
 
     // ---------- 战役 ----------
@@ -164,10 +174,18 @@ public class CampaignService {
         campaign.setCreatedAt(now);
         campaign.setUpdatedAt(now);
         campaignRepository.save(campaign);
-
         // （契约 §70.8）：建战役即物化**第 1 章**的地图格增减益。
         // 之后只在章节开放时物化新章（raiseCurrentChapterTo / advanceCurrentChapter 各一次）。
         materializeChapterBuffs(campaign.getCampaignId(), 1);
+
+        // （契约 §72 / 业务规则 §29 R2，D95）：建战役即镜像剧本名 + 全部已发布章节行，
+        // 并物化第 1 章地图（含格子与生效落位物化格）。镜像幂等（唯一键命中即跳过）；
+        // 空转不报错——镜像不是业务动作，不影响建团成败。
+        // ⚠️ 镜像内部走 jdbc（同形制 MapCellBuffManager 的 jdbc 查询），**看不到 JPA 一级缓存**
+        // 里尚未 flush 的战役行——先 saveAndFlush，否则镜像侧查不到本战役而空转。
+        campaignRepository.saveAndFlush(campaign);
+        campaignSnapshotManager.snapshotScenarioIfNeeded(campaign.getCampaignId());
+        campaignSnapshotManager.materializeMapIfNeeded(campaign.getCampaignId(), 1);
 
         return toViews(List.of(campaign)).get(0);
     }
@@ -896,6 +914,9 @@ public class CampaignService {
     /** 单章物化的唯一调用形状（建战役第 1 章、抬升章节批量物化都经它）。 */
     private void materializeChapterBuffs(String campaignId, int chapterNo) {
         mapCellBuffManager.materializeChapter(campaignId, chapterNo);
+        // （契约 §72 / 业务规则 §29 R2，D95）：同一时机镜像该章地图（含格子与生效落位物化格）。
+        // 与增减益物化共用「第 1 章 / 新开放章各一次」的节奏；幂等由快照唯一键保证。
+        campaignSnapshotManager.materializeMapIfNeeded(campaignId, chapterNo);
     }
 
     private void assertPlayerLimit(Integer playerLimit) {

@@ -1,0 +1,28 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_MAP_SNAPSHOT",
+  "tableDesc": "战役地图镜像（战役实际用到的地图在拉卡建战役时逐张复制；之后地图怎么改都不影响本战役，格子镜像见 T_CAMPAIGN_MAP_CELL_SNAPSHOT，D95）",
+  "fields": [
+    { "name": "map_snapshot_id", "desc": "地图快照ID", "type": "字符型", "length": 32 },
+    { "name": "campaign_id", "desc": "所属战役（存战役的 campaign_id；镜像行按战役隔离）", "type": "字符型", "length": 32 },
+    { "name": "source_map_id", "desc": "来源地图（存地图的 map_id；只作溯源，运行时读本表不回查实际地图）", "type": "字符型", "length": 32 },
+    { "name": "chapter_id", "desc": "所属章节（存来源章节的 chapter_id；沿用实际地图「一个章节一张地图」的口径）", "type": "字符型", "length": 32 },
+    { "name": "map_name", "desc": "镜像时的地图名", "type": "字符型", "length": 200 },
+    { "name": "row_count", "desc": "镜像时的行数 n", "type": "整型" },
+    { "name": "col_count", "desc": "镜像时的列数 m", "type": "整型" },
+    { "name": "map_type", "desc": "镜像时的地图类型（取字典 MAP_TYPE）", "type": "字符型", "length": 64 },
+    { "name": "effect_desc", "desc": "镜像时的地图属性对战斗的影响（规则相关，先用文本描述）", "type": "字符型", "length": 2000 },
+    { "name": "status", "desc": "镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这张镜像地图，行保留不物理删除）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "镜像时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["map_snapshot_id"] },
+  "indexes": [
+    { "name": "uq_t_campaign_map_snapshot", "fields": ["campaign_id", "chapter_id"], "unique": true },
+    { "fields": ["source_map_id"] }
+  ]
+}

@@ -514,6 +514,34 @@
       "cardinality": "1:N",
       "via": "T_CAMPAIGN_BUFF.buff_id",
       "label": "被物化成实例"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_CAMPAIGN_SCENARIO_SNAPSHOT",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_SCENARIO_SNAPSHOT.campaign_id",
+      "label": "剧本镜像"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_CAMPAIGN_MAP_SNAPSHOT",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_MAP_SNAPSHOT.campaign_id",
+      "label": "地图镜像"
+    },
+    {
+      "parent": "T_CAMPAIGN_MAP_SNAPSHOT",
+      "child": "T_CAMPAIGN_MAP_CELL_SNAPSHOT",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_MAP_CELL_SNAPSHOT.map_snapshot_id",
+      "label": "由格子镜像构成"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_CAMPAIGN_CHARACTER_SNAPSHOT",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_CHARACTER_SNAPSHOT.campaign_id",
+      "label": "NPC 卡镜像"
     }
   ]
 }

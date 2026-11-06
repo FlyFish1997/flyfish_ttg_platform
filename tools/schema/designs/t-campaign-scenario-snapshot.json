@@ -1,0 +1,28 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_SCENARIO_SNAPSHOT",
+  "tableDesc": "战役剧本镜像（拉卡建战役时从实际剧本与章节整批复制；之后两边各自变化互不影响，D95）",
+  "fields": [
+    { "name": "snapshot_id", "desc": "快照行ID", "type": "字符型", "length": 32 },
+    { "name": "campaign_id", "desc": "所属战役（存战役的 campaign_id；镜像行按战役隔离）", "type": "字符型", "length": 32 },
+    { "name": "scenario_id", "desc": "来源剧本（存剧本的 scenario_id；只作溯源，运行时读本表不回查实际剧本）", "type": "字符型", "length": 32 },
+    { "name": "scenario_name", "desc": "镜像时的剧本名", "type": "字符型", "length": 200 },
+    { "name": "chapter_id", "desc": "来源章节（存章节的 chapter_id；为空 = 本行是剧本级镜像行，只镜像剧本不镜像章节）", "type": "字符型", "length": 32 },
+    { "name": "chapter_no", "desc": "镜像时的章节序号（剧本级行为空）", "type": "整型" },
+    { "name": "chapter_name", "desc": "镜像时的章节名（剧本级行为空）", "type": "字符型", "length": 200 },
+    { "name": "chapter_content", "desc": "镜像时的章节内容（剧本级行为空）", "type": "字符型", "length": 20000 },
+    { "name": "current_chapter_no", "desc": "镜像时战役的最新进度章节序号（从战役的 current_chapter_no 复制，之后战役推进只改战役表，不回写镜像）", "type": "整型" },
+    { "name": "status", "desc": "镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 该章节在本战役内不再可进入，行保留不物理删除）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "镜像时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["snapshot_id"] },
+  "indexes": [
+    { "name": "uq_t_campaign_scenario_snapshot", "fields": ["campaign_id", "chapter_id"], "unique": true },
+    { "fields": ["scenario_id"] }
+  ]
+}

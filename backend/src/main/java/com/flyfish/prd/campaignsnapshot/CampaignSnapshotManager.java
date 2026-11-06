@@ -1,0 +1,864 @@
+package com.flyfish.prd.campaignsnapshot;
+
+import com.flyfish.prd.character.CharacterEntity;
+import com.flyfish.prd.character.CharacterKinds;
+import com.flyfish.prd.common.BizException;
+import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.scenario.ContentStatuses;
+import com.flyfish.prd.user.UserService;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * **战役镜像的唯一写入口 + 数值双轨的唯一分流点**（契约 §72 / 业务规则 §29，D95）。
+ *
+ * ## assertWritePath（应用层校验第 86 条的唯一实现）
+ *
+ * 「NPC（有副本的）写副本、玩家卡写实际卡」这条分流**只在这里实现一次**：
+ * 所有数值写入路径（{@link #writeHealth} / {@link #applyExperience} /
+ * {@link #deductStamina} / {@link #refillStamina} / {@link #writeProfessionPoint}）
+ * 都先 {@link #requireCard} 拿到「卡是 NPC 副本还是玩家实际卡」的判定结果，再落到对应表——
+ * 调用方（{@code BattleService} 等）**不许自己再判 {@code character_kind}**，否则两份真源迟早分叉。
+ *
+ * ## 镜像后的不变量
+ *
+ * - 镜像一旦落成，实际卡与副本两侧各自变化互不影响：**没有**「从实际同步进副本」或
+ *   「从副本回写实际」的入口——谁想做就是 {@link ErrorCode#SNAPSHOT_IMMUTABLE}（40957）；
+ * - {@code snapshotCharacterIfNeeded} 只在**拉卡落库后**跑一次（幂等：唯一键命中即跳过），
+ *   之后再调**不再刷新**既有镜像（幂等跳过 ≠ 重新复制）；
+ * - {@link #applyExperience} 的升级重算上限逻辑**复用**
+ *   {@code CharacterProgressService#applyExperience} 的算法（累计经验两轨升级、
+ *   升级时 {@code max_health = 体质 / max_spirit = 精神属性 / max_stamina = 等级 × 2 + 敏捷}、
+ *   当前值一律不动），只是落点改成副本表——算法本体不抽公共类，注释与实现都注明引用原处
+ *   （{@code character/CharacterProgressService.java}）。
+ *
+ * ## 依赖方向
+ *
+ * 只依赖 {@code CharacterRepository}（读实际卡做镜像源）与本包仓储；**不注入**
+ * {@code CampaignService} / {@code BattleService}，避免回边（与 {@code MapCellBuffManager} 同一条纪律）。
+ */
+@Service
+public class CampaignSnapshotManager {
+
+    /** 镜像行初始状态（字典 ENABLE_STATUS）。 */
+    /** 副本行 / 章节 / 曲线行的「启用」状态码（字典 ENABLE_STATUS 的同一码值，字典不作为运行时依赖）。 */
+    private static final String SNAPSHOT_ENABLED = "ENABLED";
+
+    /** 职业经验曲线里算作启用的状态（与 {@code CharacterProgressService} 的 `STATUS_ENABLED` 同值）。 */
+    private static final String PROFESSION_CURVE_STATUS_ENABLED = "ENABLED";
+
+    /** 点数类型（{@link #pointOf} / {@link #writePoint} 的入参；对外不落库，只是分流键）。 */
+    public static final String POINT_PROFESSION = "PROFESSION";
+    public static final String POINT_SPIRIT = "SPIRIT";
+    public static final String POINT_MIND = "MIND";
+
+    /** 生效落位状态：完好（与 PositionService / BattleService 同一口径）。 */
+    private static final String PLACEMENT_INTACT = "INTACT";
+
+    /** 生效落位状态：已摧毁（撤下 REMOVED 不进镜像）。 */
+    private static final String PLACEMENT_DESTROYED = "DESTROYED";
+
+    private final CampaignCharacterSnapshotRepository snapshotRepository;
+    private final CharacterSnapshotLookup characterLookup;
+    private final JdbcTemplate jdbc;
+
+    public CampaignSnapshotManager(CampaignCharacterSnapshotRepository snapshotRepository,
+                                   CharacterSnapshotLookup characterLookup,
+                                   JdbcTemplate jdbc) {
+        this.snapshotRepository = snapshotRepository;
+        this.characterLookup = characterLookup;
+        this.jdbc = jdbc;
+    }
+
+    // ==================== 剧本 / 地图镜像（jdbc 复制，形制照 MapCellBuffManager.materializeChapter） ====================
+
+    /**
+     * **剧本镜像**（建战役时调用）：复制剧本名 + 全部已发布章节行到
+     * {@code T_CAMPAIGN_SCENARIO_SNAPSHOT}。
+     *
+     * 形制与 {@code MapCellBuffManager#materializeChapter} 一致：幂等（唯一键
+     * {@code (campaign_id, chapter_id)} 命中即跳过，剧本级行 {@code chapter_id = null} 用
+     * {@code count(*) = 0} 判）；空转不报错（剧本没章节只少镜像几行，不该让建团失败）。
+     *
+     * 每次调用先补剧本级行（{@code chapter_id IS NULL}），再补「有、但库里还没有」的章节行——
+     * 剧本后来新增章节时重跑本方法能补上缺失行，但**已镜像的行不刷新**（镜像语义不变）。
+     *
+     * @return 本次新建的镜像行数（幂等命中与空转都是 0），仅供测试与日志用
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public int snapshotScenarioIfNeeded(String campaignId) {
+        List<String> rows = jdbc.queryForList(
+                "select c.scenario_id from public.t_campaign c where c.campaign_id = ?",
+                String.class, campaignId);
+        if (rows.isEmpty() || rows.get(0) == null) {
+            return 0;   // 战役不存在 / 没挂剧本：空转（与 MapCellBuffManager 同一取法）
+        }
+        String scenarioId = rows.get(0);
+        LocalDateTime now = LocalDateTime.now();
+        int created = 0;
+
+        // ---- 剧本级行（chapter_id IS NULL；幂等判据「本战役还没有剧本级行」）----
+        Integer topLevel = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_scenario_snapshot"
+                        + " where campaign_id = ? and chapter_id is null",
+                Integer.class, campaignId);
+        if (topLevel != null && topLevel == 0) {
+            List<String> names = jdbc.queryForList(
+                    "select scenario_name from public.t_scenario where scenario_id = ?",
+                    String.class, scenarioId);
+            jdbc.update("insert into public.t_campaign_scenario_snapshot"
+                            + " (snapshot_id, campaign_id, scenario_id, scenario_name,"
+                            + " chapter_id, chapter_no, chapter_name, chapter_content,"
+                            + " current_chapter_no, status, created_at, updated_at)"
+                            + " values (?, ?, ?, ?, null, null, null, null,"
+                            + " (select current_chapter_no from public.t_campaign"
+                            + "   where campaign_id = ?), ?, ?, ?)",
+                    UserService.newId(), campaignId, scenarioId,
+                    names.isEmpty() ? null : names.get(0),
+                    campaignId, SNAPSHOT_ENABLED, now, now);
+            created++;
+        }
+
+        // ---- 章节行：只镜像**已发布**章节；已镜像过的跳过 ----
+        List<ChapterRow> chapters = jdbc.query(
+                "select chapter_id, chapter_no, chapter_name, chapter_content"
+                        + " from public.t_chapter where scenario_id = ? and status = ?"
+                        + " order by chapter_no",
+                (rs, rowNum) -> new ChapterRow(rs.getString("chapter_id"),
+                        rs.getObject("chapter_no", Integer.class), rs.getString("chapter_name"),
+                        rs.getString("chapter_content")),
+                scenarioId, ContentStatuses.CHAPTER_PUBLISHED);
+        for (ChapterRow chapter : chapters) {
+            Integer exists = jdbc.queryForObject(
+                    "select count(*) from public.t_campaign_scenario_snapshot"
+                            + " where campaign_id = ? and chapter_id = ?",
+                    Integer.class, campaignId, chapter.chapterId());
+            if (exists != null && exists > 0) {
+                continue;   // 幂等：命中即跳过（不刷新）
+            }
+            // ⚠️ 剧本名镜像时刻取（t_campaign 上没有该列）；占位符共 9 个
+            // （snapshot_id / campaign_id 走 select 常量：? 与 s.campaign_id）——
+            // current_chapter_no 是列值不是参数，参数序列别多绑。
+            jdbc.update("insert into public.t_campaign_scenario_snapshot"
+                            + " (snapshot_id, campaign_id, scenario_id, scenario_name,"
+                            + " chapter_id, chapter_no, chapter_name, chapter_content,"
+                            + " current_chapter_no, status, created_at, updated_at)"
+                            + " select ?, s.campaign_id, s.scenario_id, sc.scenario_name,"
+                            + " ?, ?, ?, ?, s.current_chapter_no, ?, ?, ?"
+                            + " from public.t_campaign s"
+                            + " join public.t_scenario sc on sc.scenario_id = s.scenario_id"
+                            + " where s.campaign_id = ?",
+                    UserService.newId(), chapter.chapterId(), chapter.chapterNo(),
+                    chapter.chapterName(), chapter.chapterContent(),
+                    SNAPSHOT_ENABLED, now, now, campaignId);
+            created++;
+        }
+        return created;
+    }
+
+    /**
+     * **地图镜像**（章节开放时调用）：复制该章地图 + 全部格子 + 生效落位物化格到
+     * {@code T_CAMPAIGN_MAP_SNAPSHOT} / {@code T_CAMPAIGN_MAP_CELL_SNAPSHOT}。
+     *
+     * 幂等：{@code uq_t_campaign_map_snapshot (campaign_id, chapter_id)} 命中即整章跳过
+     * （一战役一章一行快照，Lead 裁定）；格子行随后按
+     * {@code uq_t_campaign_map_cell_snapshot (map_snapshot_id, source_map_cell_id)} 逐格补缺。
+     *
+     * 物化格来源 = 该图**生效落位**（完好 ∪ 已摧毁，与 {@code PositionService} 的
+     * {@code INTACT/DESTROYED} 口径一致；撤下不进镜像）的 {@code T_MAP_BUILDING_CELL}：
+     * 有落位物化格的坐标以物化格为准（cellType / isEntrance / mapBuildingId 来自落位），
+     * 其余坐标镜像底色格 {@code T_MAP_CELL}。没有地图 / 没有格子都是空转（镜像不是业务动作）。
+     *
+     * @return 本次新建的**地图快照行**数（0 = 已镜像过或空转），仅供测试与日志用
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public int materializeMapIfNeeded(String campaignId, int chapterNo) {
+        // 战役 + 章节号的地图（uq_t_map_chapter 保证一章最多一张）
+        List<MapRow> maps = jdbc.query(
+                "select m.map_id, m.chapter_id, m.map_name, m.row_count, m.col_count,"
+                        + " m.map_type, m.effect_desc"
+                        + " from public.t_campaign c"
+                        + " join public.t_chapter ch on ch.scenario_id = c.scenario_id"
+                        + "     and ch.chapter_no = ?"
+                        + " join public.t_map m on m.chapter_id = ch.chapter_id"
+                        + " where c.campaign_id = ?",
+                (rs, rowNum) -> new MapRow(rs.getString("map_id"), rs.getString("chapter_id"),
+                        rs.getString("map_name"), rs.getObject("row_count", Integer.class),
+                        rs.getObject("col_count", Integer.class), rs.getString("map_type"),
+                        rs.getString("effect_desc")),
+                chapterNo, campaignId);
+        if (maps.isEmpty()) {
+            return 0;   // 该章没有地图：空转
+        }
+        MapRow map = maps.get(0);
+        LocalDateTime now = LocalDateTime.now();
+
+        Integer exists = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_map_snapshot"
+                        + " where campaign_id = ? and chapter_id = ?",
+                Integer.class, campaignId, map.chapterId());
+        if (exists != null && exists > 0) {
+            return 0;   // 幂等：整章已镜像过
+        }
+        String mapSnapshotId = UserService.newId();
+        jdbc.update("insert into public.t_campaign_map_snapshot"
+                        + " (map_snapshot_id, campaign_id, source_map_id, chapter_id, map_name,"
+                        + " row_count, col_count, map_type, effect_desc, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                mapSnapshotId, campaignId, map.mapId(), map.chapterId(), map.mapName(),
+                map.rowCount(), map.colCount(), map.mapType(), map.effectDesc(),
+                SNAPSHOT_ENABLED, now, now);
+
+        // ---- 生效落位的物化格（覆盖同坐标的底色格）----
+        java.util.Map<String, PlacementCell> placements = new java.util.HashMap<>();
+        jdbc.query(
+                "select b.map_building_id, bc.row_no, bc.col_no, bc.cell_type,"
+                        + " bc.is_entrance, bc.passable"
+                        + " from public.t_map_building b"
+                        + " join public.t_map_building_cell bc"
+                        + "   on bc.map_building_id = b.map_building_id"
+                        + " where b.map_id = ? and b.status in (?, ?)",
+                rs -> {
+                    placements.put(rs.getInt("row_no") + "," + rs.getInt("col_no"),
+                            new PlacementCell(rs.getString("map_building_id"), rs.getString("cell_type"),
+                                    rs.getObject("is_entrance", Integer.class),
+                                    rs.getObject("passable", Integer.class)));
+                },
+                map.mapId(), PLACEMENT_INTACT, PLACEMENT_DESTROYED);
+
+        // ---- 逐格镜像：物化格优先，底色格补位 ----
+        List<CellRow> cells = jdbc.query(
+                "select map_cell_id, row_no, col_no, cell_type, passable, move_cost, effect_desc"
+                        + " from public.t_map_cell where map_id = ? order by row_no, col_no",
+                (rs, rowNum) -> new CellRow(rs.getString("map_cell_id"),
+                        rs.getObject("row_no", Integer.class), rs.getObject("col_no", Integer.class),
+                        rs.getString("cell_type"), rs.getObject("passable", Integer.class),
+                        rs.getObject("move_cost", Integer.class), rs.getString("effect_desc")),
+                map.mapId());
+        java.util.Set<String> mirrored = new java.util.HashSet<>();
+        for (CellRow cell : cells) {
+            insertCellSnapshot(mapSnapshotId, cell.mapCellId(), cell.rowNo(), cell.colNo(),
+                    cell.cellType(), cell.passable(), cell.moveCost(), cell.effectDesc(),
+                    null, null, placements, now);
+            mirrored.add(cell.rowNo() + "," + cell.colNo());
+        }
+        // 落位物化格里超出底色格清单的坐标（数据不一致的历史库）也镜像，不丢格
+        for (java.util.Map.Entry<String, PlacementCell> entry : placements.entrySet()) {
+            if (!mirrored.contains(entry.getKey())) {
+                String[] xy = entry.getKey().split(",");
+                insertCellSnapshot(mapSnapshotId, null, Integer.parseInt(xy[0]), Integer.parseInt(xy[1]),
+                        entry.getValue().cellType(), entry.getValue().passable(), null, null,
+                        entry.getValue().mapBuildingId(), entry.getValue().isEntrance(), null, now);
+            }
+        }
+        return 1;
+    }
+
+    /**
+     * 插一行格子镜像。物化格覆盖时 {@code cellType / isEntrance / passable / mapBuildingId}
+     * 用落位物化格的值；废墟标记 {@code ruin_flag} 按列注释口径 = {@code cell_type = RUINS}。
+     */
+    private void insertCellSnapshot(String mapSnapshotId, String sourceMapCellId,
+                                    Integer rowNo, Integer colNo, String cellType,
+                                    Integer passable, Integer moveCost, String effectDesc,
+                                    String mapBuildingId, Integer isEntrance,
+                                    java.util.Map<String, PlacementCell> placements,
+                                    LocalDateTime now) {
+        String key = rowNo + "," + colNo;
+        PlacementCell placement = placements == null ? null : placements.get(key);
+        if (placement != null) {
+            cellType = placement.cellType();
+            passable = placement.passable();
+            mapBuildingId = placement.mapBuildingId();
+            isEntrance = placement.isEntrance();
+        }
+        jdbc.update("insert into public.t_campaign_map_cell_snapshot"
+                        + " (cell_snapshot_id, map_snapshot_id, source_map_cell_id, row_no, col_no,"
+                        + " cell_type, passable, move_cost, effect_desc, is_entrance,"
+                        + " map_building_id, ruin_flag, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                UserService.newId(), mapSnapshotId, sourceMapCellId, rowNo, colNo,
+                cellType, passable, moveCost, effectDesc, isEntrance,
+                mapBuildingId,
+                com.flyfish.prd.map.MapCellTypes.RUINS.equals(cellType) ? 1 : 0,
+                now, now);
+    }
+
+    /** 剧本章节镜像的取值行。 */
+    private record ChapterRow(String chapterId, Integer chapterNo, String chapterName,
+                              String chapterContent) {
+    }
+
+    /** 章节地图镜像的取值行。 */
+    private record MapRow(String mapId, String chapterId, String mapName, Integer rowCount,
+                          Integer colCount, String mapType, String effectDesc) {
+    }
+
+    /** 底色格镜像的取值行。 */
+    private record CellRow(String mapCellId, Integer rowNo, Integer colNo, String cellType,
+                           Integer passable, Integer moveCost, String effectDesc) {
+    }
+
+    /** 生效落位物化格的取值行（覆盖同坐标底色格用）。 */
+    private record PlacementCell(String mapBuildingId, String cellType, Integer isEntrance,
+                                 Integer passable) {
+    }
+
+    // ==================== 镜像（写入口） ====================
+
+    /**
+     * **拉卡即复制**（判序 ⑧ 落库之后调用）：{@code character_kind = NPC} 才复制身份 + 17 数值到
+     * 副本表；玩家卡跳过（返回 {@code false}，不是错误——玩家卡本来就没有副本）。
+     *
+     * 幂等：唯一键命中（同战役同卡已在，或同 {@code campaignCharacterId} 已有镜像）直接跳过，
+     * **不刷新**既有镜像的任何列——「镜像后实际变化不进战役」就是从这里开始成立的。
+     *
+     * @return 本次**新建**了镜像行才返回 {@code true}（幂等命中与玩家卡都是 {@code false}）
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public boolean snapshotCharacterIfNeeded(String campaignId, String campaignCharacterId,
+                                             String characterId) {
+        if (campaignId == null || campaignCharacterId == null || characterId == null) {
+            return false;   // 数据不完整不镜像：调用方（拉卡）在这三个 id 齐全后才落库
+        }
+        CharacterEntity source = characterLookup.findById(characterId).orElse(null);
+        if (source == null || !CharacterKinds.NPC.equals(source.getCharacterKind())) {
+            return false;   // 玩家卡 / 卡已被删：不镜像
+        }
+        if (snapshotRepository.findByCampaignCharacterId(campaignCharacterId).isPresent()
+                || snapshotRepository.existsByCampaignIdAndSourceCharacterId(campaignId, characterId)) {
+            return false;   // 幂等命中：已有镜像，绝不刷新（见类注释「不变量」）
+        }
+        CampaignCharacterSnapshotEntity row = CampaignCharacterSnapshotEntity.create(
+                UserService.newId(), campaignId, campaignCharacterId, characterId, LocalDateTime.now());
+        row.applySnapshotOf(source);
+        // （D95 镜像口径）「进战役」时资源按满值归一：实际卡的体力 / 生命若为空或 0（历史演示数据里
+        // 常被探索扣光），镜像行取「推导满值」——否则战役一开局就走不动，且与「战役是独立副本」的
+        // 语义不符。上限同样归一，兵力上限按 §4.2 公式（等级 × 2 + 敏捷；NULL 按 1 / 0 读）。
+        int level = row.getLevel() == null ? 1 : Math.max(1, row.getLevel());
+        int agility = row.getAgility() == null ? 0 : row.getAgility();
+        if (row.getMaxStamina() == null || row.getMaxStamina() <= 0) {
+            row.setMaxStamina(level * 2 + agility);
+        }
+        if (row.getStamina() == null || row.getStamina() <= 0) {
+            row.setStamina(row.getMaxStamina());
+        }
+        if (row.getMaxHealth() == null || row.getMaxHealth() <= 0) {
+            row.setMaxHealth(row.getConstitution());
+        }
+        if (row.getHealth() == null || row.getHealth() <= 0) {
+            row.setHealth(row.getMaxHealth());
+        }
+        if (row.getMaxSpirit() == null || row.getMaxSpirit() <= 0) {
+            row.setMaxSpirit(row.getSpiritAttr());
+        }
+        if (row.getSpirit() == null || row.getSpirit() <= 0) {
+            row.setSpirit(row.getMaxSpirit());
+        }
+        snapshotRepository.save(row);
+        return true;
+    }
+
+    // ==================== 生效卡面（双轨判定的唯一出口） ====================
+
+    /**
+     * 一份「生效卡面」：NPC → 副本行；玩家 → 实际卡。数值写入路径按 {@link #kind} 分流。
+     *
+     * @param kind           {@code SNAPSHOT}（NPC 副本）/ {@code ACTUAL}（玩家实际卡）
+     * @param snapshot       NPC 时的副本行（玩家恒 {@code null}）
+     * @param actual         玩家时的实际卡实体（NPC 恒 {@code null}）
+     * @param characterId    实际角色卡 id（两种都有，供日志与回执）
+     */
+    public record EffectiveCard(Kind kind, CampaignCharacterSnapshotEntity snapshot,
+                                CharacterEntity actual, String characterId) {
+
+        public enum Kind { SNAPSHOT, ACTUAL }
+
+        /** 生效等级（两边都可能为 NULL，按全项目「NULL 按 1 读」的口径归一）。 */
+        public int levelOrOne() {
+            Integer level = kind == Kind.SNAPSHOT ? snapshot.getLevel() : actual.getLevel();
+            return level == null ? 1 : Math.max(1, level);
+        }
+    }
+
+    /**
+     * （D95 双轨）增减益**即时结算**的五列写（NPC 落副本、玩家落实际卡；应用层校验第 86 条）。
+     *
+     * 调用方（{@code CampaignBuffService#settleInstantEffects}）已按效果求和并算好目标值，
+     * 本方法只负责「落到哪张表」：NPC 写副本 {@code health/spirit/stamina/mind/profession_point}
+     * （封顶沿用**镜像行**的上限列）；玩家卡写实际卡同名列（封顶沿用实际卡的上限列）。
+     *
+     * @param healthMax / spiritMax / staminaMax 调用方读到的上限值（封顶口径的原料）
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void writeInstantPoints(String campaignCharacterId, String characterId,
+                                   int health, Integer healthMax,
+                                   int spirit, Integer spiritMax,
+                                   int stamina, Integer staminaMax,
+                                   int mind, int profession, LocalDateTime now) {
+        EffectiveCard card = requireCardFor(campaignCharacterId, characterId);
+        if (card.kind() == EffectiveCard.Kind.SNAPSHOT) {
+            CampaignCharacterSnapshotEntity mirror = card.snapshot();
+            mirror.setHealth(clampPoint(health, mirror.getMaxHealth()));
+            mirror.setSpirit(clampPoint(spirit, mirror.getMaxSpirit()));
+            mirror.setStamina(clampPoint(stamina, mirror.getMaxStamina()));
+            mirror.setMind(Math.max(0, mind));
+            mirror.setProfessionPointInternal(Math.max(0, profession));
+            mirror.setUpdatedAt(now);
+            snapshotRepository.save(mirror);
+        } else {
+            // jdbc 五列 update（同 writeProfessionPoint 的注：不用 JPA merge 覆盖别的数值列）
+            jdbc.update("update public.t_character set health_point = ?, spirit_point = ?,"
+                            + " stamina_point = ?, mind_point = ?, profession_point = ?, updated_at = ?"
+                            + " where character_id = ?",
+                    clampPoint(health, healthMax), clampPoint(spirit, spiritMax),
+                    clampPoint(stamina, staminaMax), Math.max(0, mind), Math.max(0, profession),
+                    now, card.characterId());
+        }
+    }
+
+    /** 封顶（上限列可空：NULL = 不封顶，与 {@code CampaignBuffService#clamp} 同一口径）。 */
+    private static int clampPoint(int value, Integer cap) {
+        return cap == null ? Math.max(0, value) : Math.max(0, Math.min(value, cap));
+    }
+
+    /**
+     * （D95 双轨）带**实际卡兜底 id** 的生效卡面判定：副本行存在 → NPC；否则按
+     * {@code characterId} 直接读实际卡（调用方已经持有 id，不必再沿战役角色行反查）。
+     * 供「写库点已同时握有 campaignCharacterId 与 characterId」的调用方用（如增减益即时结算）。
+     */
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
+    public EffectiveCard requireCardFor(String campaignCharacterId, String characterId) {
+        CampaignCharacterSnapshotEntity snapshot =
+                snapshotRepository.findByCampaignCharacterId(campaignCharacterId).orElse(null);
+        if (snapshot != null && SNAPSHOT_ENABLED.equals(snapshot.getStatus())) {
+            return new EffectiveCard(EffectiveCard.Kind.SNAPSHOT, snapshot, null,
+                    snapshot.getSourceCharacterId());
+        }
+        CharacterEntity actual = characterId == null ? null
+                : characterLookup.findById(characterId).orElse(null);
+        if (actual == null) {
+            throw new BizException(ErrorCode.CAMPAIGN_SNAPSHOT_NOT_FOUND,
+                    "这份战役角色卡既没有 NPC 镜像，也找不到实际角色卡");
+        }
+        return new EffectiveCard(EffectiveCard.Kind.ACTUAL, null, actual, actual.getCharacterId());
+    }
+
+    /**
+     * 按 {@code campaignCharacterId} 取「生效卡面」——**数值双轨判定的唯一出口**。
+     *
+     * 先查副本行：有 → NPC，走副本；没有 → 查实际卡：是玩家卡 → 走实际卡；
+     * 实际卡不存在或也不是玩家卡（数据被外力改坏）→ {@link ErrorCode#CAMPAIGN_SNAPSHOT_NOT_FOUND}（40956）。
+     */
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
+    public EffectiveCard requireCard(String campaignCharacterId) {
+        CampaignCharacterSnapshotEntity snapshot =
+                snapshotRepository.findByCampaignCharacterId(campaignCharacterId).orElse(null);
+        if (snapshot != null && SNAPSHOT_ENABLED.equals(snapshot.getStatus())) {
+            return new EffectiveCard(EffectiveCard.Kind.SNAPSHOT, snapshot, null,
+                    snapshot.getSourceCharacterId());
+        }
+        // 没有副本（玩家卡路径）：沿战役角色行反查实际卡（查询实现见 CharacterSnapshotLookup）。
+        CharacterEntity actual = characterLookup
+                .findByCampaignCharacterId(campaignCharacterId).orElse(null);
+        if (actual == null) {
+            throw new BizException(ErrorCode.CAMPAIGN_SNAPSHOT_NOT_FOUND,
+                    "这份战役角色卡既没有 NPC 镜像，也找不到实际角色卡");
+        }
+        return new EffectiveCard(EffectiveCard.Kind.ACTUAL, null, actual, actual.getCharacterId());
+    }
+
+    // ==================== 数值写（全部走 requireCard 分流） ====================
+
+    /**
+     * 写生命值（NPC → 副本 {@code health}；玩家 → 实际卡 {@code health_point}）。
+     *
+     * @return 实际角色卡 id（调用方写行动流水 / 日志用）
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public String writeHealth(String campaignCharacterId, int healthAfter, LocalDateTime now) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        if (card.kind() == EffectiveCard.Kind.SNAPSHOT) {
+            card.snapshot().setHealth(healthAfter);
+            card.snapshot().setUpdatedAt(now);
+            snapshotRepository.save(card.snapshot());
+        } else {
+            // ⚠️ jdbc 单列 update（不用 JPA merge）：同事务里其它数值列可能刚被 jdbc 写过，
+            // merge 会用加载时刻的旧值覆盖它们（见 writeProfessionPoint 的注）。
+            jdbc.update("update public.t_character set health_point = ?, updated_at = ?"
+                            + " where character_id = ?",
+                    healthAfter, now, card.characterId());
+        }
+        return card.characterId();
+    }
+
+    /**
+     * 经验到账 + 两轨升级 + 升级重算上限（NPC 落副本表；玩家走原
+     * {@code CharacterProgressService#applyExperience} 唯一实现点）。
+     *
+     * **升级算法逐行照抄 {@code CharacterProgressService#applyExperience}**（契约 §45.2）：
+     * 角色轨累计门槛 {@code 50 × level × (level + 1)}、职业轨按 {@code T_PROFESSION_LEVEL_EXP}
+     * 启用行累计——本方法刻意**不调用**那个类（它绑定 JPA 实体 {@code T_CHARACTER}），
+     * 也不抽公共类（本批只此一处落副本表），改算法时两边要一起对
+     * （{@code character/CharacterProgressService.java} 第 66–159 行是正本）。
+     *
+     * （D95 职业轨）副本侧**两轨都落副本列**：职业轨写副本 {@code profession_exp / profession_level}，
+     * 与角色轨同一套算法与「NULL 按 1 读」口径；无职业时两个职业字段恒 {@code null}
+     * （与 {@code ProgressResult} 同形）。
+     *
+     * @return 两轨前后值与升级级数（日志 / 回执用）
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public SnapshotProgress applyExperience(String campaignCharacterId, int amount, LocalDateTime now) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        if (card.kind() == EffectiveCard.Kind.ACTUAL) {
+            // 玩家卡：原路径（唯一实现点），本方法不做任何复制
+            return SnapshotProgress.actual(card.characterId());
+        }
+        CampaignCharacterSnapshotEntity row = card.snapshot();
+        int expBefore = row.getExp() == null ? 0 : row.getExp();
+        int levelBefore = row.getLevel() == null ? 1 : Math.max(1, row.getLevel());
+
+        // 职业轨：无职业 → 两个字段一个都不动（契约 §45.2 第 2 条）
+        String professionId = row.getProfessionId() == null || row.getProfessionId().isBlank()
+                ? null : row.getProfessionId();
+        Integer professionLevelBefore = professionId == null
+                ? null : (row.getProfessionLevel() == null ? 1 : Math.max(1, row.getProfessionLevel()));
+
+        if (amount <= 0) {
+            // amount = 0 不产生升级、不写噪声（连 updated_at 都不碰）
+            return new SnapshotProgress(card.characterId(), expBefore, expBefore,
+                    levelBefore, levelBefore, 0, professionLevelBefore, professionLevelBefore, 0);
+        }
+
+        int expAfter = (int) Math.min(Integer.MAX_VALUE, (long) expBefore + amount);
+        int levelAfter = levelBefore;
+        // 角色轨累计门槛：Σ(N=1..level) 100N = 50 × level × (level + 1)（与正本同一公式）
+        long threshold = cumulativeRoleExpToNextLevel(levelAfter);
+        while (expAfter >= threshold) {
+            levelAfter++;
+            threshold = cumulativeRoleExpToNextLevel(levelAfter);
+        }
+        row.setExp(expAfter);
+        row.setLevel(levelAfter);
+
+        Integer professionLevelAfter = professionLevelBefore;
+        Integer professionLevelsGained = professionId == null ? null : 0;
+        if (professionId != null) {
+            int professionExpBefore = row.getProfessionExp() == null ? 0 : row.getProfessionExp();
+            int professionExpAfter = (int) Math.min(Integer.MAX_VALUE, (long) professionExpBefore + amount);
+            row.setProfessionExp(professionExpAfter);
+
+            List<CurveRow> curve = professionCurveOf(professionId);
+            int computed = professionLevelBefore;
+            if (!curve.isEmpty()) {
+                Integer cost = professionCostToNextLevel(curve, computed);
+                long professionThreshold = cost == null
+                        ? Long.MAX_VALUE : cumulativeProfessionExpToNextLevel(curve, computed);
+                while (cost != null && professionExpAfter >= professionThreshold) {
+                    computed++;
+                    cost = professionCostToNextLevel(curve, computed);
+                    if (cost != null) {
+                        professionThreshold += cost;
+                    }
+                }
+                if (computed > professionLevelBefore) {
+                    row.setProfessionLevel(computed);
+                    professionLevelAfter = computed;
+                    professionLevelsGained = computed - professionLevelBefore;
+                }
+            }
+        }
+
+        if (levelAfter > levelBefore) {
+            // 升级副作用只有一件：重算上限（修正项 0）；当前值一律不动（契约 §45.2 / §4.2）
+            row.setMaxHealth(row.getConstitution());
+            row.setMaxSpirit(row.getSpiritAttr());
+            int agility = row.getAgility() == null ? 0 : row.getAgility();
+            row.setMaxStamina(levelAfter * 2 + agility);
+        }
+        row.setUpdatedAt(now);
+        snapshotRepository.save(row);
+        return new SnapshotProgress(card.characterId(), expBefore, expAfter,
+                levelBefore, levelAfter, levelAfter - levelBefore,
+                professionLevelBefore, professionLevelAfter, professionLevelsGained);
+    }
+
+    /**
+     * 扣体力：NPC 扣副本 {@code stamina}、玩家扣实际卡。不足 → {@code false}（一行都不写）。
+     * 上限沿用**镜像时刻**的 {@code max_stamina} 列（副本不重算常驻三路——那是实际卡的天赋 / 装备，
+     * 镜像后与战役无关）。
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public boolean deductStamina(String campaignCharacterId, int cost, LocalDateTime now) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        Integer stored = card.kind() == EffectiveCard.Kind.SNAPSHOT
+                ? card.snapshot().getStamina() : card.actual().getStaminaPoint();
+        // 上限：列上有值就用列（镜像 / 历史行可能显式写过），否则按 §4.2 公式推导
+        // 等级 × 2 + 敏捷（NULL 按 1 / 0 读）——与 CharacterStaminaStore 的兜底同向。
+        Integer capColumn = card.kind() == EffectiveCard.Kind.SNAPSHOT
+                ? card.snapshot().getMaxStamina() : card.actual().getMaxStaminaPoint();
+        int cap = capColumn != null ? capColumn : derivedStaminaCap(card);
+        int current = stored == null ? cap : stored;
+        if (cost > current) {
+            return false;
+        }
+        int after = current - cost;
+        if (card.kind() == EffectiveCard.Kind.SNAPSHOT) {
+            card.snapshot().setStamina(after);
+            card.snapshot().setMaxStamina(cap);
+            card.snapshot().setUpdatedAt(now);
+            snapshotRepository.save(card.snapshot());
+        } else {
+            // jdbc 两列 update（同 writeProfessionPoint 的注：不用 JPA merge）
+            jdbc.update("update public.t_character set stamina_point = ?, max_stamina_point = ?,"
+                            + " updated_at = ? where character_id = ?",
+                    after, cap, now, card.characterId());
+        }
+        return true;
+    }
+
+    /** 体力上限推导：等级 × 2 + 敏捷（NULL 按 1 / 0 读；与 §4.2 同一公式）。 */
+    private static int derivedStaminaCap(EffectiveCard card) {
+        if (card.kind() == EffectiveCard.Kind.SNAPSHOT) {
+            int agility = card.snapshot().getAgility() == null ? 0 : card.snapshot().getAgility();
+            return card.levelOrOne() * 2 + agility;
+        }
+        int agility = card.actual().getAgility() == null ? 0 : card.actual().getAgility();
+        int level = card.actual().getLevel() == null ? 1 : Math.max(1, card.actual().getLevel());
+        return level * 2 + agility;
+    }
+
+    /** 回满体力：当前值 = 上限（NPC 落副本；玩家落实际卡）。 */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void refillStamina(String campaignCharacterId, LocalDateTime now) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        if (card.kind() == EffectiveCard.Kind.SNAPSHOT) {
+            Integer capColumn = card.snapshot().getMaxStamina();
+            int cap = capColumn != null ? capColumn : derivedStaminaCap(card);
+            card.snapshot().setStamina(cap);
+            card.snapshot().setMaxStamina(cap);
+            card.snapshot().setUpdatedAt(now);
+            snapshotRepository.save(card.snapshot());
+        } else {
+            Integer capColumn = card.actual().getMaxStaminaPoint();
+            int cap = capColumn != null ? capColumn : derivedStaminaCap(card);
+            // jdbc 两列 update（同 writeProfessionPoint 的注：不用 JPA merge）
+            jdbc.update("update public.t_character set stamina_point = ?, max_stamina_point = ?,"
+                            + " updated_at = ? where character_id = ?",
+                    cap, cap, now, card.characterId());
+        }
+    }
+
+    /**
+     * 写职业点（回合回满用）：NPC 落副本、玩家落实际卡。
+     *
+     * ⚠️ 玩家侧**刻意走 jdbc 单列 update** 而不是 {@code saveActual}（JPA merge）：
+     * 回合边界同事务里体力刚被 jdbc 写过，merge 托管实体会把体力字段**覆盖回加载时刻的旧值**
+     * （同一次回合推进里 refill 在前、职业点在后，覆盖正好发生）——单列 update 只动本列，
+     * 与 {@code CharacterStaminaStore}「数值列不在 JPA 实体上写」的既有纪律一致。
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void writeProfessionPoint(String campaignCharacterId, int value, LocalDateTime now) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        if (card.kind() == EffectiveCard.Kind.SNAPSHOT) {
+            card.snapshot().setProfessionPointInternal(value);
+            card.snapshot().setUpdatedAt(now);
+            snapshotRepository.save(card.snapshot());
+        } else {
+            jdbc.update("update public.t_character set profession_point = ?, updated_at = ?"
+                            + " where character_id = ?",
+                    value, now, card.characterId());
+        }
+    }
+
+    /**
+     * （D95 双轨）读**生命值上限**：NPC 读副本 `max_health`、玩家读实际卡 `max_health_point`。
+     * 物品治疗的「封顶」用它（与 {@link #healthOf} 同一分流点）。
+     */
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
+    public Integer maxHealthOf(String campaignCharacterId) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        return card.kind() == EffectiveCard.Kind.SNAPSHOT
+                ? card.snapshot().getMaxHealth() : card.actual().getMaxHealthPoint();
+    }
+
+    /**
+     * （D95 双轨）读一类**点数**（`PROFESSION` / `SPIRIT` / `MIND`）：NPC 读副本、玩家读实际卡。
+     *
+     * 只有这三类经本方法——它们是「战役内会被扣 / 回满」的资源；基础五项属性不在此列
+     * （属性在镜像时刻冻结，战役内没有改属性的入口）。
+     */
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
+    public Integer pointOf(String campaignCharacterId, String pointKind) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        if (card.kind() == EffectiveCard.Kind.SNAPSHOT) {
+            return switch (pointKind) {
+                case POINT_PROFESSION -> card.snapshot().getProfessionPoint();
+                case POINT_SPIRIT -> card.snapshot().getSpirit();
+                case POINT_MIND -> card.snapshot().getMind();
+                default -> throw new IllegalArgumentException("未知点数类型：" + pointKind);
+            };
+        }
+        return switch (pointKind) {
+            case POINT_PROFESSION -> card.actual().getProfessionPoint();
+            case POINT_SPIRIT -> card.actual().getSpiritPoint();
+            case POINT_MIND -> card.actual().getMindPoint();
+            default -> throw new IllegalArgumentException("未知点数类型：" + pointKind);
+        };
+    }
+
+    /**
+     * （D95 双轨）写一类**点数**（§39.5 施放扣点）：NPC 落副本、玩家落实际卡（jdbc 单列 update）。
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void writePoint(String campaignCharacterId, String pointKind, int value, LocalDateTime now) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        if (card.kind() == EffectiveCard.Kind.SNAPSHOT) {
+            CampaignCharacterSnapshotEntity mirror = card.snapshot();
+            switch (pointKind) {
+                case POINT_PROFESSION -> mirror.setProfessionPointInternal(value);
+                case POINT_SPIRIT -> mirror.setSpirit(value);
+                case POINT_MIND -> mirror.setMind(value);
+                default -> throw new IllegalArgumentException("未知点数类型：" + pointKind);
+            }
+            mirror.setUpdatedAt(now);
+            snapshotRepository.save(mirror);
+            return;
+        }
+        String column = switch (pointKind) {
+            case POINT_PROFESSION -> "profession_point";
+            case POINT_SPIRIT -> "spirit_point";
+            case POINT_MIND -> "mind_point";
+            default -> throw new IllegalArgumentException("未知点数类型：" + pointKind);
+        };
+        // 单列 update（同 writeProfessionPoint 的注：不用 JPA merge）
+        jdbc.update("update public.t_character set " + column + " = ?, updated_at = ?"
+                + " where character_id = ?", value, now, card.characterId());
+    }
+
+    /**
+     * （D95 双轨）这行战役角色**有没有启用的镜像行**——站位双轨的判据：
+     * 有 → NPC，站位 / 数值按战役隔离；没有 → 玩家卡，全局规则不变。
+     * 读侧 {@link CampaignSnapshotReader} 的同一份语义在写侧的轻量版（不抛 40956）。
+     */
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
+    public boolean hasSnapshot(String campaignCharacterId) {
+        if (campaignCharacterId == null) {
+            return false;
+        }
+        CampaignCharacterSnapshotEntity snapshot =
+                snapshotRepository.findByCampaignCharacterId(campaignCharacterId).orElse(null);
+        return snapshot != null && SNAPSHOT_ENABLED.equals(snapshot.getStatus());
+    }
+
+    /**
+     * （D95 双轨）按**实际角色卡 id** 判「这张卡在任一战役里有没有启用镜像」——
+     * 位置旧端点（{@code PUT /characters/{id}/position}）只有 characterId、没有战役上下文，
+     * 用它做「NPC 废除 40953」的分流判据。
+     */
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
+    public boolean hasSnapshotByCharacterId(String characterId) {
+        if (characterId == null) {
+            return false;
+        }
+        return snapshotRepository.existsBySourceCharacterIdAndStatus(characterId, SNAPSHOT_ENABLED);
+    }
+
+    /**
+     * （D95 双轨）战前读「当前生命值」：NPC 读副本、玩家读实际卡；NULL 按 0 读
+     * （与 {@code BattleService} 既有口径一致）。
+     */
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
+    public int healthOf(String campaignCharacterId) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        Integer health = card.kind() == EffectiveCard.Kind.SNAPSHOT
+                ? card.snapshot().getHealth() : card.actual().getHealthPoint();
+        return health == null ? 0 : health;
+    }
+
+    /**
+     * （D95 双轨）镜像后禁止的同步 / 回写操作统一从这里拒：
+     * 本批没有调用方（没有做「从实际刷新镜像」或「副本回写实际」的入口），
+     * 但码与校验先落在唯一实现点，后续谁想做这件事只能先撞这里。
+     */
+    public void assertSnapshotImmutable() {
+        throw new BizException(ErrorCode.SNAPSHOT_IMMUTABLE);
+    }
+
+    /** 角色轨累计门槛（与 {@code CharacterProgressService#cumulativeRoleExpToNextLevel} 同式）。 */
+    private static long cumulativeRoleExpToNextLevel(int level) {
+        try {
+            return Math.multiplyExact(Math.multiplyExact(50L, level), (long) level + 1);
+        } catch (ArithmeticException ex) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    /** 副本侧一次到账的结果（玩家卡走原路径时除 {@code characterId} 外全部为 {@code null}）。 */
+    public record SnapshotProgress(String characterId, Integer expBefore, Integer expAfter,
+                                   Integer levelBefore, Integer levelAfter, Integer levelsGained,
+                                   Integer professionLevelBefore, Integer professionLevelAfter,
+                                   Integer professionLevelsGained) {
+
+        static SnapshotProgress actual(String characterId) {
+            return new SnapshotProgress(characterId, null, null, null, null, null, null, null, null);
+        }
+    }
+
+    // ---------- 职业轨（副本侧）：与 CharacterProgressService 第 186–244 行同一套口径 ----------
+
+    /** 读某职业的启用曲线（按等级升序；等级为空的行过滤掉）。 */
+    private List<CurveRow> professionCurveOf(String professionId) {
+        return jdbc.query(
+                "select profession_level, required_exp from public.t_profession_level_exp"
+                        + " where profession_id = ? and status = ? and profession_level is not null"
+                        + " order by profession_level",
+                (rs, rowNum) -> new CurveRow(
+                        rs.getInt("profession_level"),
+                        rs.getObject("required_exp", Integer.class)),
+                professionId, PROFESSION_CURVE_STATUS_ENABLED);
+    }
+
+    /** 「升到 {@code level + 1} 级所需的累计经验」（职业轨）：逐行累加 1..level 的 `required_exp`。 */
+    private static long cumulativeProfessionExpToNextLevel(List<CurveRow> curve, int level) {
+        long total = 0;
+        for (int current = 1; current <= level; current++) {
+            Integer cost = professionCostToNextLevel(curve, current);
+            if (cost == null) {
+                return Long.MAX_VALUE;   // 曲线在某一级断了：等价于「无法再升」
+            }
+            total += cost;
+        }
+        return total;
+    }
+
+    /**
+     * 「从 {@code level} 升到下一级」所需经验（曲线表口径，契约 §45.5 ③）：
+     * 取 `profession_level ≤ level` 的最大行；没有（level 低于最小行）→ 最后一行；
+     * 值缺失 / 非正 → {@code null}（无法继续升级，防死循环）。
+     */
+    private static Integer professionCostToNextLevel(List<CurveRow> curve, int level) {
+        Integer cost = null;
+        for (CurveRow row : curve) {
+            if (row.level() <= level) {
+                cost = row.requiredExp();
+            } else {
+                break;
+            }
+        }
+        if (cost == null) {
+            cost = curve.get(curve.size() - 1).requiredExp();
+        }
+        return cost != null && cost > 0 ? cost : null;
+    }
+
+    /** 曲线表的一行（只取判定要用的两列）。 */
+    private record CurveRow(int level, Integer requiredExp) {
+    }
+}

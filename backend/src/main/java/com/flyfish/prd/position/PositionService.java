@@ -156,6 +156,11 @@ public class PositionService {
      * 所以与战斗行动同一口径，先过 {@code AiPendingGuard}。只调用，不改 ai 包。
      */
     private final AiPendingGuard aiPendingGuard;
+    /**
+     * （D95 双轨）：镜像语义出口——位置判定用它区分「NPC（有镜像）/ 玩家（无镜像）」。
+     * 只调用，不改镜像包；依赖方向 position → campaignsnapshot 单向，无回边。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
 
     public PositionService(PositionRepository repository,
                            CharacterService characterService,
@@ -171,7 +176,8 @@ public class PositionService {
                            CharacterStaminaStore staminaStore,
                            BuildingRepository buildingRepository,
                            ScenarioRepository scenarioRepository,
-                           AiPendingGuard aiPendingGuard) {
+                           AiPendingGuard aiPendingGuard,
+                           com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
         this.repository = repository;
         this.characterService = characterService;
         this.mapService = mapService;
@@ -187,6 +193,7 @@ public class PositionService {
         this.buildingRepository = buildingRepository;
         this.scenarioRepository = scenarioRepository;
         this.aiPendingGuard = aiPendingGuard;
+        this.campaignSnapshotManager = campaignSnapshotManager;
     }
 
     // ---------- 查位置 ----------
@@ -228,6 +235,8 @@ public class PositionService {
         MapEntity map = requireMap(mapId, userId);              // 40407
         // （契约 §47.2）：待审窗口内不得改变在团角色的现场状态。
         requireNoPendingAiDecisionsOf(List.of(map));
+        // （D95 双轨）：这张卡有没有 NPC 镜像（站位判定分流 + 体力双轨都看它）。
+        boolean npcDualTrack = campaignSnapshotManager.hasSnapshotByCharacterId(characterId);
 
         PositionEntity position = repository.findByCharacterIdAndMapId(characterId, mapId).orElse(null);
         // ---- （契约 §64.3 / ③.3 第 2 条）：全局站位唯一，旧端点只允许**同图移动** ----
@@ -235,8 +244,13 @@ public class PositionService {
         // （写 END_TURN），只能走主持人的 `POST /campaigns/{id}/actions/transfer-chapter`；
         // 这个端点不再提供"另放一张图"的能力（用户选①：换章删掉旧行，不保留历史）。
         // 「首次落位」不受限：本来就没有任何 ON_MAP 行时，放哪张图都可以、也不消耗回合。
+        //
+        // （D95 双轨 / 业务规则 §29 R4）：NPC（有战役镜像的卡）**废除 40953**——
+        // 它的站位按战役隔离，跨战役互不影响；本端点没有战役上下文，只能保留玩家卡（无镜像）
+        // 的全局判定。判定走 CampaignSnapshotManager#hasSnapshot（镜像语义的唯一出口）。
         boolean onMapHere = position != null && PositionStatuses.ON_MAP.equals(position.getStatus());
-        PositionEntity onMapOnOtherMap = repository.findByCharacterIdOrderByUpdatedAtDesc(characterId).stream()
+        PositionEntity onMapOnOtherMap = npcDualTrack ? null
+                : repository.findByCharacterIdOrderByUpdatedAtDesc(characterId).stream()
                 .filter(row -> PositionStatuses.ON_MAP.equals(row.getStatus()))
                 .filter(row -> !mapId.equals(row.getMapId()))
                 .findFirst()
