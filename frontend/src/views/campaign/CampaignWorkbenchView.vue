@@ -89,8 +89,8 @@ import { categoryLabelOf, effectsSummaryOf } from '../buff/buffShared'
  * 实现：面板行动者 `panelActor` = 有战斗 → 严格回合的当前行动者；无战斗 → 战役层当前行动者，
  * 为空时回落到「我能操作、且在用的第一张卡」（{@link campaignFallbackActor}）。六类动作
  * （移动 / 物品 / 技能 / 攻击 / 对话 / 结束回合）的可用性都按它判。
- * 无战斗的「移动」写口**仍是** `PUT /api/characters/{id}/position`（契约 §1.6：改战役层 `MOVE`
- * 要给 `MOVE` 加 `chapterNo`，属另一批，本批不动）。
+ * **批次 77 起**「移动」**统一**走战役层 `POST /api/campaigns/{id}/actions`（`actionType = MOVE`）；
+ * 有战斗只是把 `battleId` 当上下文带上。批次 65 局部 §1.6 的「无战斗走 `PUT position`」例外**已废止**。
  *
  * ## 玩家模式为什么仍然画全部棋子
  *
@@ -99,10 +99,11 @@ import { categoryLabelOf, effectsSummaryOf } from '../buff/buffShared'
  * 是公开可见的（§54.6 / §54.8）。所以：**画布画全部**，但「我的角色 / 行动者 / 物品 / 技能 /
  * 只读的对手」这些**操作面**只给自己的卡，管理区入口不出现。
  *
- * ## 移动的两条出口（§54.7）
+ * ## 移动的唯一出口（批次 77 / 契约 §58 + 批次 77 §4）
  *
- * - **战斗中**：`POST /api/battles/{id}/actions`（`MOVE`，`40948` / `40915` 由后端判）；
- * - **没有进行中的战斗时**：`PUT /api/characters/{id}/position`（`positionApi.place`，卡主才能动）。
+ * **桌面移动一律** `POST /api/campaigns/{id}/actions`（`actionType = MOVE`），战斗只是上下文；
+ * 请求体带**途经格** `pathCells`（不含起点、含终点），后端校验后以它为准。
+ * `PUT /api/characters/{id}/position` 只保留「站位 / 放位 / 离场 / 地图编辑放移 NPC」，不再承担桌面移动。
  *
  * 可达格由前端 BFS（`boardLogic.reachableCells`）算，**只是高亮**：后端不新增可达性复核
  * （§54.13 末条），所以点一个没高亮的格子也不会被前端硬拦——真判定仍在后端。
@@ -550,7 +551,8 @@ const panelActor = computed<CampaignBoardCharacterView | null>(() =>
  * 用 B 当移动者等于把 B 挪走。`setMode('move')` / `prepareMove` / `confirmPendingMove` /
  * 移动动画都必须用**同一个** `moverCharacter`。
  *
- * 契约 §1.6：无战斗的移动写口仍是 `PUT /characters/{id}/position`，**不改**战役层 `MOVE`。
+ * 批次 77 起：移动写口**统一**是战役层 `POST /campaigns/{id}/actions`（MOVE），
+ * 无战斗时也不再走 `PUT /characters/{id}/position`。
  */
 const moverCharacter = computed<CampaignBoardCharacterView | null>(() => {
   if (battle.value) {
@@ -675,9 +677,10 @@ const panelBlockedReason = computed(() => {
  *
  * ⚠️ 2026-11-01 用户纠错：原来这里写过「**探索站位模式**：桌面只读展示…」——
  * 那个词和「只读」都是本组件自己造的，没有用户口径依据；而且「只读」是错的
- * （点格子真的会走 `PUT /characters/{id}/position`）。
- * 现在只说**会发生什么**：行动顺序未排（`turn_order` 全空）时六类动作都在面板里，谁都能动；
- * 移动写口仍是「站位」的位置接口。
+ * （点格子真的会发出移动请求）。
+ * 现在只说**会发生什么**：行动顺序未排（`turn_order` 全空）时六类动作都在面板里，谁都能动。
+ * 批次 77 起移动写口**统一**是战役层 `POST /campaigns/{id}/actions`（MOVE），
+ * 不再是「站位」的位置接口（`PUT /characters/{id}/position` 只服务站位 / 放位 / 离场 / 地图编辑）。
  *
  * （契约 §2.3）：无战斗分支把「先手未结算」改成「行动顺序未排」——「先手」是战斗词，
  * 战役层没有战斗可结算时该说「行动顺序」；其余行为不变。
@@ -688,7 +691,7 @@ const exploreHint = computed(() => {
   }
   const round = boardRoundNo.value === null ? '—' : String(boardRoundNo.value)
   const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
-  const canMove = '点地面格子可移动你能操作的卡（写口仍是「站位」的位置接口），绿色是可达格。'
+  const canMove = '点地面格子可移动你能操作的卡（走战役层「移动」，途经格的增减益会触发），绿色是可达格。'
   if (!campaignActor.value && !anyTurnOrder) {
     return `第 ${round} 回合 · 行动顺序未排：这个战役没有进行中的战斗，任何一张你能操作的卡都可以行动；${canMove}`
   }
@@ -1789,7 +1792,7 @@ function clearHint(): void {
  *
  * - **六类动作统一先过 {@link actorOperable}**——`panelEnabled` 只决定按钮亮不亮，不再拿来放行：
  *   否则「`turn_order` 已结算、当前是别人的卡」时 `panelActor` 非空（按钮亮）但不可操作，
- *   移动会借这个口子真的发出位置写请求（位置写口没有回合校验）。
+ *   移动会借这个口子真的发出请求（批次 77 起统一走战役层 MOVE，后端仍有回合 / 权限闸门）。
  * - `move` 在可操作之上再要求行动者**在图上**（{@link moverPosition} 有行列），否则先让用户用
  *   「站位」放位；旧实现用 `actorOperable` 拦一切，于是「移动」按钮亮着、点下去却报「当前不能行动」。
  * - `item` / `skill` / `say` / `attack` 同样只要 `actorOperable`（不变）。
@@ -1854,12 +1857,17 @@ async function runAction(fn: () => Promise<void>): Promise<void> {
  * 发一次回合动作（契约 §58）：动作唯一入口在战役层，战斗只作为上下文
  * （有战斗时把 `battleId` 一并带上，由服务端校验它确实是本战役进行中的那一场）。
  * 请求体共用 `BattleActionRequest` 形状（`actorCampaignCharacterId` 等字段名不变）。
+ *
+ * 批次 77 / 契约 §2：`pathCells` = **途经格**（不含起点、含终点，顺序 = 行走顺序），仅 MOVE 使用；
+ * 后端校验后以它为准（允许比最短路径更长的合法绕行），缺省时后端按 8 邻最短路径算（AI / 旧调用方兼容）。
  */
 async function submitAction(body: {
   actionType: 'MOVE' | 'ITEM_USE' | 'SKILL_CAST' | 'WEAPON_DAMAGE' | 'SAY' | 'END_TURN'
   actorCampaignCharacterId: string
   toRowNo?: number
   toColNo?: number
+  /** 批次 77：MOVE 的途经格（不含起点、含终点）。 */
+  pathCells?: Array<{ rowNo: number; colNo: number }>
   targetCampaignCharacterId?: string
   skillId?: string
   characterItemId?: string
@@ -1882,12 +1890,13 @@ const actorCampaignCharacterId = computed(() => {
 
 /**
  * 移动模式点目标格（契约 §59.1 第 4 条）：**先算最短路径 → 画布高亮 → 面板内二次确认**；
- * 确认后才发请求（战斗内 `POST /campaigns/{id}/actions`，没有进行中的战斗时 `PUT /characters/{id}/position`）。
+ * 确认后才发请求——**批次 77 起一律** `POST /campaigns/{id}/actions`（MOVE），无战斗也走这里。
  *
  * 三条纪律：
  * 1. **体力门槛与可达格同一口径**：体力 ≤ 0 时不能移动（契约没有「免费移动」）；路径消耗 > 剩余体力
  *    时先提示，不发必然 `40915` 的请求；
  * 2. **路径由前端算**（契约 §59.3：后端不下发路径，只结算总消耗）；后端仍是唯一判定方；
+ *    批次 77 起前端把这条路径作为 `pathCells` 上送，后端校验后**以它为准**；
  * 3. **点一个没高亮的格子也照算路径**（可达格只是提示，§54.13 末条）——反过来点不到就说明真没路。
  */
 function prepareMove(rowNo: number, colNo: number): void {
@@ -1996,48 +2005,50 @@ function prepareMove(rowNo: number, colNo: number): void {
  *
  * 动画放在 `loadBoard()` **之前**：服务端一写成功、`/board` 就会把棋子画到终点；先刷新再动画会
  * 变成「先瞬移、再倒着走」。所以顺序固定为「请求 → 动画 → 刷新」，动画期间保留路径高亮。
+ *
+ * **批次 77 / 契约 §4**：桌面移动**统一**走战役层 `POST /campaigns/{id}/actions`（`actionType = MOVE`），
+ * 战斗只是上下文（`battleId` 由 {@link submitAction} 按当前战斗带上）。批次 65 局部 §1.6 的
+ * 「无战斗走 `PUT /characters/{id}/position`」分支**已删除**——位置端点只服务站位 / 放位 / 离场 /
+ * 地图编辑放移 NPC。
+ *
+ * 请求体把**途经格**作为 `pathCells` 上送（不含起点、含终点），后端校验后以它为准；
+ * 回执里的 `triggeredBuffs` 是本次移动途经格触发的增减益（格实例不消耗，可反复触发）。
  */
 async function confirmPendingMove(): Promise<void> {
   const pending = pendingMove.value
   if (!pending) {
     return
   }
-  const battleNow = battle.value
   // 契约 §1.3：移动者与动画棋子都用 `moverCharacter`（无战斗时 = 面板行动者且在图上的那张），
   // 不再回落 `exploreActor`——否则会挪走图上站着的**另一张**卡。
   const mover = moverCharacter.value
-  const tokenId = mover?.campaignCharacterId ?? ''
+  if (!mover) {
+    return
+  }
+  const tokenId = mover.campaignCharacterId
   const animPath = pathCells.value
   await runAction(async () => {
-    let hintText = ''
-    if (battleNow) {
-      const participant = currentParticipant.value
-      if (!participant) {
-        return
-      }
-      const action = await submitAction({
-        actionType: 'MOVE',
-        actorCampaignCharacterId: participant.campaignCharacterId,
-        toRowNo: pending.rowNo,
-        toColNo: pending.colNo,
-        hosting: hostingOnce.value || undefined
-      })
-      hintText =
-        `已移动到 (${action.toRowNo}, ${action.toColNo})` +
-        (action.staminaCost === null ? '' : `，消耗体力 ${action.staminaCost}`)
-    } else {
-      // **没有进行中的战斗**：`PUT /characters/{id}/position`（卡主写口；判定全在后端）
-      if (!mover) {
-        return
-      }
-      const placed = await positionApi.place(mover.characterId, {
-        mapId: mapId.value,
-        rowNo: pending.rowNo,
-        colNo: pending.colNo
-      })
-      hintText =
-        `已把「${mover.characterName ?? mover.characterId}」移动到 (${placed.rowNo}, ${placed.colNo})；` +
-        `体力 ${nz(placed.staminaPoint)} / ${nz(placed.maxStaminaPoint)}`
+    const action = await submitAction({
+      actionType: 'MOVE',
+      actorCampaignCharacterId: mover.campaignCharacterId,
+      toRowNo: pending.rowNo,
+      toColNo: pending.colNo,
+      // `pending.path` 是 findPath 的返回值（不含起点、最后一项 = 目标格），正好是 pathCells 的口径。
+      pathCells: pending.path.map((step) => ({ rowNo: step.rowNo, colNo: step.colNo })),
+      hosting: hostingOnce.value || undefined
+    })
+    const toRowNo = action.toRowNo ?? pending.rowNo
+    const toColNo = action.toColNo ?? pending.colNo
+    let hintText =
+      `已移动到 (${toRowNo}, ${toColNo})` +
+      (action.staminaCost === null ? '' : `，消耗体力 ${action.staminaCost}`)
+    // 契约 §4.2：途经格触发的增减益一并说清（没触发就不加这段）。
+    const triggered = action.triggeredBuffs ?? []
+    if (triggered.length > 0) {
+      const labels = triggered
+        .map((buff) => `${buff.buffName ?? buff.buffId}（剩 ${nz(buff.remainingRounds)} 回合）`)
+        .join('、')
+      hintText += `；途经格触发增减益：${labels}`
     }
     // 先播动画（3D / 2D 两套渲染器都暴露 playMovePath），播完再拉真值
     await playMoveAnimation(tokenId, animPath)
@@ -3274,7 +3285,8 @@ const actionLogEmptyText = computed(() => {
 
           <!--
             批次 55（用户第 4 条）：**二次确认条**。点目标格只算路径 + 高亮（不下发请求）；
-            确认后才发 MOVE / 位置写接口，然后播逐格移动动画、刷新真值。
+            确认后才发**战役层 MOVE**（批次 77 起统一入口，请求体带 pathCells），
+            然后播逐格移动动画、刷新真值。
           -->
           <div v-if="pendingMove" class="path-confirm" data-testid="board-path-confirm-bar">
             <el-text type="primary" class="path-confirm-text" data-testid="board-path-preview">

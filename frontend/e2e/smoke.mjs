@@ -21938,6 +21938,517 @@ await check('批次76-115：移动模式下画布可达格数 = blocked 版且 <
   must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
 })
 
+// =====================================================================================
+// 批次 77 / D97：移动管理器（前端侧：桌面移动统一走战役层 MOVE + pathCells + triggeredBuffs）
+//
+// 用户原话：角色移动时把途经的地图格按顺序传给「移动管理器」，管理器判断途经格上是否有增减益，
+// 有则把增减益挂到角色身上。契约拍板：所有角色触发、无豁免；桌面移动**统一**走
+// `POST /campaigns/{id}/actions`（MOVE，带 `pathCells`），批次 65 局部 §1.6 的
+// 「无战斗走 `PUT /characters/{id}/position`」例外**废止**。
+// =====================================================================================
+
+// ---------- 判据 116（批次 77 / D97）：移动途经格触发增减益（真实数据 + 真浏览器确认条）----------
+await check('批次77-116：桌面无战斗移动统一走战役层 MOVE（battleId=null）/ pathCells 以回执为准 staminaCost=1 / 途经格增减益挂到角色（剩 3 回合、HP -2、格实例不消耗）/ toast「触发增减益」（§2 / §4 / §5.2）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+  const buffName = `B77移动触发_${suffix}`
+  const npcName = `B77移动NPC_${suffix}`
+  let mapId = ''
+  let mapCellId = ''
+  let buffId = ''
+
+  try {
+    // ---------- ① 夹具：剧本 / 章节 / 发布 / 上架 + 4×4 图（campaignName: null = 只建到图）----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: `B77剧本_${suffix}`,
+      chapterName: `B77章节_${suffix}`,
+      campaignName: null,
+      mapName: `B77地图_${suffix}`,
+      rowCount: 4,
+      colCount: 4
+    })
+    must(
+      !!fresh.scenarioId && !!fresh.mapId,
+      `本轮剧本 / 章节 / 4×4 图应已建好：${JSON.stringify(fresh)}`
+    )
+    must(
+      fresh.campaignId === null,
+      `campaignName=null 时 helper 只建到图（本批要「先挂模板、再建战役」触发 materialize）：实际 ${JSON.stringify(fresh.campaignId)}`
+    )
+    mapId = fresh.mapId
+
+    // ---------- ② 增减益定义（生命值 -2、默认持续 3）→ 挂到 (0,1)（持续 3）----------
+    buffId = await b71CreateEnabledBuff(
+      buffName,
+      [{ effectTarget: 'HEALTH_POINT', attrCode: null, effectValue: -2 }],
+      3
+    )
+    const cellList = await apiProbe(page, `/api/maps/${mapId}/cells`, 'GET')
+    must(
+      cellList.status === 200 && cellList.body?.code === 0,
+      `读 4×4 图的地图格应成功：${cellList.status}/${JSON.stringify(cellList.body)}`
+    )
+    const cellRow = (cellList.body?.data ?? []).find((c) => c.rowNo === 0 && c.colNo === 1)
+    must(
+      !!cellRow?.mapCellId,
+      `4×4 图应含 (0,1) 这一格：实际 ${JSON.stringify(
+        (cellList.body?.data ?? []).filter((c) => c.rowNo === 0).map((c) => [c.rowNo, c.colNo])
+      )}`
+    )
+    mapCellId = cellRow.mapCellId
+    const attach = await apiProbe(page, `/api/maps/${mapId}/cells/${mapCellId}/buffs/${buffId}`, 'PUT', {
+      durationRounds: 3
+    })
+    must(
+      attach.status === 200 && attach.body?.code === 0,
+      `把格增减益挂到 (0,1) 应成功：${attach.status}/${JSON.stringify(attach.body)}`
+    )
+
+    // ---------- ③ 建战役（物化本章格实例）→ NPC 拉进战役、放 (0,0)（无战斗）----------
+    const created = await apiProbe(page, '/api/campaigns', 'POST', {
+      campaignName: `B77战役_${suffix}`,
+      scenarioId: fresh.scenarioId
+    })
+    must(
+      created.status === 200 && created.body?.code === 0,
+      `建战役应成功（触发本章 materialize）：${created.status}/${JSON.stringify(created.body)}`
+    )
+    const campaignId = created.body.data.campaignId
+    // 体质 4 → 生命上限 4（扣 2 后仍 > 0）；敏捷 2 → 体力上限 2×1+2 = 4（够走 1 格）
+    const npcId = await b31CreateNpc(npcName, {
+      strength: 2,
+      constitution: 4,
+      spirit: 2,
+      agility: 2,
+      charm: 0
+    })
+    const added = await apiProbe(page, `/api/campaigns/${campaignId}/characters`, 'POST', {
+      characterId: npcId
+    })
+    must(
+      added.status === 200 && added.body?.code === 0,
+      `把 NPC 拉进战役应成功：${added.status}/${JSON.stringify(added.body)}`
+    )
+    const ccId = added.body.data.campaignCharacterId
+    const placed = await apiProbe(page, `/api/characters/${npcId}/position`, 'PUT', {
+      mapId,
+      rowNo: 0,
+      colNo: 0
+    })
+    must(
+      placed.status === 200 && placed.body?.code === 0,
+      `把 NPC 放到 (0,0) 应成功：${placed.status}/${JSON.stringify(placed.body)}`
+    )
+
+    // ---------- ④ 移动前真值：无战斗 / 格实例已物化 / HP 与体力 ----------
+    const boardBefore = await b64Board(campaignId)
+    must(
+      boardBefore.battle === null,
+      `自建战役应没有进行中的战斗（桌面移动不再依赖战斗上下文）：实际 ${JSON.stringify(boardBefore.battle)}`
+    )
+    must(
+      Array.isArray(boardBefore.cellBuffs) && boardBefore.cellBuffs.length === 1,
+      `/board.cellBuffs 应恰 1 行（模板挂在 (0,1) 之后才建战役 → 物化）：实际 ${JSON.stringify(boardBefore.cellBuffs)}`
+    )
+    must(
+      boardBefore.cellBuffs[0].rowNo === 0 &&
+        boardBefore.cellBuffs[0].colNo === 1 &&
+        boardBefore.cellBuffs[0].remainingRounds === 3,
+      `物化出来的格实例应是 (0,1)、剩 3 回合：实际 ${JSON.stringify(boardBefore.cellBuffs[0])}`
+    )
+    const beforeRow = (boardBefore.characters ?? []).find((c) => c.campaignCharacterId === ccId)
+    must(!!beforeRow, `/board 应含刚拉进来的 NPC（${ccId}）：实际 ${JSON.stringify(boardBefore.characters)}`)
+    must(
+      beforeRow.rowNo === 0 && beforeRow.colNo === 0,
+      `移动前 NPC 应在 (0,0)：实际 ${JSON.stringify({ row: beforeRow.rowNo, col: beforeRow.colNo })}`
+    )
+    must(
+      typeof beforeRow.healthPoint === 'number' && beforeRow.healthPoint >= 3,
+      `NPC 生命值应 ≥ 3（本条要验「-2 之后仍是正数」，避免触发 0 血不可战斗）：实际 ${JSON.stringify(beforeRow.healthPoint)}`
+    )
+    must(
+      typeof beforeRow.staminaPoint === 'number' && beforeRow.staminaPoint >= 1,
+      `NPC 剩余体力应 ≥ 1：实际 ${JSON.stringify(beforeRow.staminaPoint)}`
+    )
+    const hpBefore = beforeRow.healthPoint
+    const staminaBefore = beforeRow.staminaPoint
+
+    // ---------- ⑤ 真浏览器：2D 移动模式 → 点 (0,1) → 确认条 → 确认（观察真实请求）----------
+    await page.goto(`${BASE}/campaigns/${campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const moveButton = page.locator('[data-testid="board-move-button"]')
+    await moveButton.waitFor({ state: 'visible', timeout: 20000 })
+    const panelBlockedText = ((await page.locator('[data-testid="board-panel-blocked"]').innerText().catch(() => '')) ??
+      '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    must(
+      await moveButton.isEnabled(),
+      `无战斗且面板行动者存在时「移动」按钮应可点：实际禁用；面板提示=${JSON.stringify(panelBlockedText)}`
+    )
+    await moveButton.click()
+    await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+    const geo = await b76Canvas2d(4, 4, 1)
+    await geo.canvas.click({ position: b76CellPoint(geo, 0, 1) })
+    await page.locator('[data-testid="board-path-confirm-bar"]').waitFor({ state: 'visible', timeout: 15000 })
+    const actionPath = `/api/campaigns/${campaignId}/actions`
+    const waitMove = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === actionPath,
+      { timeout: 25000 }
+    )
+    await page.locator('[data-testid="board-path-confirm"]').click()
+    const moveResp = await waitMove
+    const moveBody = await moveResp.json()
+    must(
+      moveResp.status() === 200 && moveBody?.code === 0,
+      `确认移动应成功（无战斗也走战役层 MOVE）：${moveResp.status()}/${JSON.stringify(moveBody)}`
+    )
+    const action = moveBody.data
+    must(action.actionType === 'MOVE', `回执 actionType 应为 MOVE：实际 ${JSON.stringify(action.actionType)}`)
+    must(
+      action.battleId === null,
+      `无战斗时 MOVE 回执 battleId 应为 null（统一走战役层，不依赖战斗上下文）：实际 ${JSON.stringify(action.battleId)}`
+    )
+    must(
+      action.toRowNo === 0 && action.toColNo === 1,
+      `回执终点应是 (0,1)：实际 ${JSON.stringify({ row: action.toRowNo, col: action.toColNo })}`
+    )
+    must(
+      action.staminaCost === 1,
+      `staminaCost 应是上送路径（含目标格）的 moveCost 之和 = 1：实际 ${JSON.stringify(action.staminaCost)}`
+    )
+    must(
+      Array.isArray(action.triggeredBuffs),
+      `MOVE 回执应带 triggeredBuffs（无触发时也是空数组，不是缺字段）：实际 ${JSON.stringify(action.triggeredBuffs)}`
+    )
+    must(
+      action.triggeredBuffs.length === 1,
+      `本次移动应只触发 (0,1) 那一条格增减益：实际 ${JSON.stringify(action.triggeredBuffs)}`
+    )
+    must(
+      action.triggeredBuffs[0].buffId === buffId &&
+        action.triggeredBuffs[0].buffName === buffName &&
+        action.triggeredBuffs[0].remainingRounds === 3,
+      `triggeredBuffs 应带回 buffId / buffName / 剩 3 回合（取自格实例）：实际 ${JSON.stringify(action.triggeredBuffs[0])}`
+    )
+
+    // ---------- ⑥ toast 与持久化真值（角色实例 / 行动记录 / HP / 格实例不消耗）----------
+    await b76WaitToast('触发增减益').catch(() => undefined)
+    const toasts = await b76Toasts()
+    must(
+      toasts.some((t) => t.includes('触发增减益') && t.includes(buffName)),
+      `成功提示应追加「途经格触发增减益：${buffName}（剩 3 回合）」：实际 toast=${JSON.stringify(toasts)}`
+    )
+
+    const charBuffs = await apiProbe(page, `/api/campaigns/${campaignId}/buffs?targetType=CHARACTER`, 'GET')
+    // ⚠️ `GET /campaigns/{id}/buffs` 的出参是 **CampaignBuffView（12 项）**，**没有 `campaignCharacterId`**：
+    // 角色实例的「角色」在 `targetId`（`targetType = CHARACTER` 时指向 campaignCharacterId），
+    // 所以要按 `targetType === 'CHARACTER' && targetId === ccId` 收窄（与既有冒烟第 111 条同一写法）。
+    const appliedBuffs = (charBuffs.body?.data ?? []).filter(
+      (b) => b.targetType === 'CHARACTER' && b.targetId === ccId
+    )
+    must(
+      appliedBuffs.length === 1,
+      `移动触发后该角色应恰有 1 条增减益实例：实际 ${JSON.stringify(appliedBuffs)}`
+    )
+    must(
+      appliedBuffs[0].buffId === buffId && appliedBuffs[0].remainingRounds === 3,
+      `角色实例应是该定义、剩 3 回合（取自格实例 remainingRounds）：实际 ${JSON.stringify(appliedBuffs[0])}`
+    )
+
+    const actionsResp = await apiProbe(page, actionPath, 'GET')
+    const moveRows = (actionsResp.body?.data ?? []).filter((a) => a.actionType === 'MOVE')
+    must(
+      moveRows.length === 1,
+      `战役层行动流水应恰有 1 条 MOVE：实际 ${JSON.stringify((actionsResp.body?.data ?? []).map((a) => a.actionType))}`
+    )
+    const lastMove = moveRows[0]
+    must(
+      lastMove.battleId === null,
+      `MOVE 行动记录 battleId 应为 null（证明既没走战斗、也没走位置写口）：实际 ${JSON.stringify(lastMove.battleId)}`
+    )
+    must(
+      lastMove.toRowNo === 0 && lastMove.toColNo === 1 && lastMove.staminaCost === 1,
+      `MOVE 行动记录应是到 (0,1)、消耗 1：实际 ${JSON.stringify(lastMove)}`
+    )
+
+    const boardAfter = await b64Board(campaignId)
+    const afterRow = (boardAfter.characters ?? []).find((c) => c.campaignCharacterId === ccId)
+    must(!!afterRow, `/board 移动后应仍含该 NPC：实际 ${JSON.stringify(boardAfter.characters)}`)
+    must(
+      afterRow.rowNo === 0 && afterRow.colNo === 1,
+      `移动后 NPC 应在 (0,1)：实际 ${JSON.stringify({ row: afterRow.rowNo, col: afterRow.colNo })}`
+    )
+    must(
+      afterRow.healthPoint === hpBefore - 2,
+      `即时结算 HEALTH_POINT -2 应落战役副本：期望 ${hpBefore - 2}、实际 ${JSON.stringify(afterRow.healthPoint)}`
+    )
+    must(
+      afterRow.staminaPoint === staminaBefore - 1,
+      `移动应扣 1 点体力（按 pathCells 之和）：期望 ${staminaBefore - 1}、实际 ${JSON.stringify(afterRow.staminaPoint)}`
+    )
+    must(
+      Array.isArray(boardAfter.cellBuffs) && boardAfter.cellBuffs.length === 1,
+      `格实例**不消耗**：移动后 /board.cellBuffs 仍应 1 行：实际 ${JSON.stringify(boardAfter.cellBuffs)}`
+    )
+    must(
+      boardAfter.cellBuffs[0].remainingRounds === 3,
+      `格实例剩余回合不应被消耗：实际 ${JSON.stringify(boardAfter.cellBuffs[0].remainingRounds)}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '116-b77-move-trigger-buff.png') })
+  } finally {
+    // 自清理：取消格模板 + 停用定义（战役无删除端点，实例行随战役留着——本条用独立剧本，不污染他条）
+    if (mapId && mapCellId && buffId) {
+      await apiProbe(page, `/api/maps/${mapId}/cells/${mapCellId}/buffs/${buffId}/remove`, 'POST').catch(() => {})
+    }
+    if (buffId) {
+      await b71DisableBuff(buffId).catch(() => {})
+    }
+  }
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
+// ---------- 判据 117（批次 77 / D97）：pathCells 负控（原子回滚）+ 路径权威（接口层）----------
+await check('批次77-117：pathCells 负控（首格不相邻 / 终点不符 / 重复格 → 400/40000，中途被别的角色占 → 409/40913）全部原子回滚；合法更长绕行 → 200 且 staminaCost = 路径各格 moveCost 之和（不是最短路径代价）（§3 / §5.2 第 ② 条）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+
+  // ---------- ① 自建世界：4×4 图 + 战役 + 行动者 NPC 放 (0,0)（无战斗）----------
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: `B77路径剧本_${suffix}`,
+    chapterName: `B77路径章节_${suffix}`,
+    campaignName: null,
+    mapName: `B77路径地图_${suffix}`,
+    rowCount: 4,
+    colCount: 4
+  })
+  must(!!fresh.scenarioId && !!fresh.mapId, `本轮 4×4 世界应已建好：${JSON.stringify(fresh)}`)
+  const mapId = fresh.mapId
+  const created = await apiProbe(page, '/api/campaigns', 'POST', {
+    campaignName: `B77路径战役_${suffix}`,
+    scenarioId: fresh.scenarioId
+  })
+  must(
+    created.status === 200 && created.body?.code === 0,
+    `建战役应成功：${created.status}/${JSON.stringify(created.body)}`
+  )
+  const campaignId = created.body.data.campaignId
+  // 体质 4 / 敏捷 2：生命上限 4、体力上限 4（本条的合法绕行要花 3 点，必须够）
+  const npcNumbers = { strength: 2, constitution: 4, spirit: 2, agility: 2, charm: 0 }
+  const moverName = `B77路径行动者_${suffix}`
+  const moverNpcId = await b31CreateNpc(moverName, npcNumbers)
+  const addMover = await apiProbe(page, `/api/campaigns/${campaignId}/characters`, 'POST', {
+    characterId: moverNpcId
+  })
+  must(
+    addMover.status === 200 && addMover.body?.code === 0,
+    `把行动者 NPC 拉进战役应成功：${addMover.status}/${JSON.stringify(addMover.body)}`
+  )
+  const moverCcId = addMover.body.data.campaignCharacterId
+  const placeMover = await apiProbe(page, `/api/characters/${moverNpcId}/position`, 'PUT', {
+    mapId,
+    rowNo: 0,
+    colNo: 0
+  })
+  must(
+    placeMover.status === 200 && placeMover.body?.code === 0,
+    `把行动者放到 (0,0) 应成功：${placeMover.status}/${JSON.stringify(placeMover.body)}`
+  )
+
+  const actionPath = `/api/campaigns/${campaignId}/actions`
+
+  /** 行动者状态快照：位置 / 体力 / 生命 / 行动记录条数 / 角色增减益条数（负控必须全不变）。 */
+  async function b77Snapshot(label) {
+    const board = await b64Board(campaignId)
+    const row = (board.characters ?? []).find((c) => c.campaignCharacterId === moverCcId)
+    must(!!row, `${label}：/board 应含行动者 ${moverCcId}：实际 ${JSON.stringify(board.characters)}`)
+    const actions = await apiProbe(page, actionPath, 'GET')
+    must(
+      actions.status === 200 && actions.body?.code === 0,
+      `${label}：读行动流水失败：${actions.status}/${JSON.stringify(actions.body)}`
+    )
+    const buffs = await apiProbe(page, `/api/campaigns/${campaignId}/buffs?targetType=CHARACTER`, 'GET')
+    must(
+      buffs.status === 200 && buffs.body?.code === 0,
+      `${label}：读角色增减益失败：${buffs.status}/${JSON.stringify(buffs.body)}`
+    )
+    return {
+      rowNo: row.rowNo,
+      colNo: row.colNo,
+      staminaPoint: row.staminaPoint,
+      healthPoint: row.healthPoint,
+      actionCount: (actions.body?.data ?? []).length,
+      // 同 116：`CampaignBuffView` 没有 campaignCharacterId——角色实例按 targetType/targetId 收窄。
+      charBuffCount: (buffs.body?.data ?? []).filter(
+        (b) => b.targetType === 'CHARACTER' && b.targetId === moverCcId
+      ).length
+    }
+  }
+
+  /** 发一次 MOVE（接口层；不带 battleId，走无战斗的战役层分支）。 */
+  async function b77Move(body) {
+    return apiProbe(page, actionPath, 'POST', {
+      actionType: 'MOVE',
+      actorCampaignCharacterId: moverCcId,
+      ...body
+    })
+  }
+
+  // ---------- ② 负控三连（非相邻 / 终点不符 / 重复格 → 400/40000），每条都断言状态全不变 ----------
+  const negatives = [
+    {
+      label: '首格与行动者当前位置不相邻',
+      body: { toRowNo: 1, toColNo: 2, pathCells: [{ rowNo: 1, colNo: 2 }] }
+    },
+    {
+      label: '最后一格与 toRowNo/toColNo 不符',
+      body: { toRowNo: 1, toColNo: 2, pathCells: [{ rowNo: 0, colNo: 1 }] }
+    },
+    {
+      label: '路径里重复同一格（禁止绕圈刷触发）',
+      body: {
+        toRowNo: 0,
+        toColNo: 1,
+        pathCells: [
+          { rowNo: 0, colNo: 1 },
+          { rowNo: 0, colNo: 2 },
+          { rowNo: 0, colNo: 1 }
+        ]
+      }
+    }
+  ]
+  for (const negative of negatives) {
+    const snapBefore = await b77Snapshot(`「${negative.label}」执行前`)
+    const resp = await b77Move(negative.body)
+    must(
+      resp.status === 400 && resp.body?.code === 40000,
+      `「${negative.label}」应 400/40000：实际 ${resp.status}/${JSON.stringify(resp.body)}`
+    )
+    const snapAfter = await b77Snapshot(`「${negative.label}」执行后`)
+    must(
+      JSON.stringify(snapAfter) === JSON.stringify(snapBefore),
+      `「${negative.label}」失败后位置 / 体力 / 生命 / 行动记录数 / 增减益数必须全不变：` +
+        `之前 ${JSON.stringify(snapBefore)}、之后 ${JSON.stringify(snapAfter)}`
+    )
+  }
+
+  // ---------- ③ 中途格被另一个角色占用 → 409/40913（先把第二张 NPC 放到 (1,1)）----------
+  const blockerName = `B77路径挡路者_${suffix}`
+  const blockerNpcId = await b31CreateNpc(blockerName, npcNumbers)
+  const addBlocker = await apiProbe(page, `/api/campaigns/${campaignId}/characters`, 'POST', {
+    characterId: blockerNpcId
+  })
+  must(
+    addBlocker.status === 200 && addBlocker.body?.code === 0,
+    `把挡路 NPC 拉进战役应成功：${addBlocker.status}/${JSON.stringify(addBlocker.body)}`
+  )
+  const placeBlocker = await apiProbe(page, `/api/characters/${blockerNpcId}/position`, 'PUT', {
+    mapId,
+    rowNo: 1,
+    colNo: 1
+  })
+  must(
+    placeBlocker.status === 200 && placeBlocker.body?.code === 0,
+    `把挡路 NPC 放到 (1,1) 应成功：${placeBlocker.status}/${JSON.stringify(placeBlocker.body)}`
+  )
+  // 终点 (2,1) 本身空着；被占的是**途经**的 (1,1)（要验的就是「途经格被占」而不是终点被占）
+  const occupiedSnapBefore = await b77Snapshot('「中途格被别的角色占用」执行前')
+  const occupiedResp = await b77Move({
+    toRowNo: 2,
+    toColNo: 1,
+    pathCells: [
+      { rowNo: 0, colNo: 1 },
+      { rowNo: 1, colNo: 1 },
+      { rowNo: 2, colNo: 1 }
+    ]
+  })
+  must(
+    occupiedResp.status === 409 && occupiedResp.body?.code === 40913,
+    `中途格被别的角色占用应 409/40913：实际 ${occupiedResp.status}/${JSON.stringify(occupiedResp.body)}`
+  )
+  const occupiedSnapAfter = await b77Snapshot('「中途格被别的角色占用」执行后')
+  must(
+    JSON.stringify(occupiedSnapAfter) === JSON.stringify(occupiedSnapBefore),
+    '中途格被占失败后位置 / 体力 / 生命 / 行动记录数 / 增减益数必须全不变：' +
+      `之前 ${JSON.stringify(occupiedSnapBefore)}、之后 ${JSON.stringify(occupiedSnapAfter)}`
+  )
+
+  // ---------- ④ 路径权威：合法更长绕行 (0,0) → (0,1) → (1,2) → (2,2)，消耗 3（最短是 2）----------
+  const detourSnapBefore = await b77Snapshot('「合法更长绕行」执行前')
+  const detourResp = await b77Move({
+    toRowNo: 2,
+    toColNo: 2,
+    pathCells: [
+      { rowNo: 0, colNo: 1 },
+      { rowNo: 1, colNo: 2 },
+      { rowNo: 2, colNo: 2 }
+    ]
+  })
+  must(
+    detourResp.status === 200 && detourResp.body?.code === 0,
+    `合法更长绕行应成功（路径权威：允许比最短路径更长、但逐条合法的绕行）：${detourResp.status}/${JSON.stringify(
+      detourResp.body
+    )}`
+  )
+  const detourAction = detourResp.body.data
+  must(detourAction.actionType === 'MOVE', `回执 actionType 应为 MOVE：实际 ${JSON.stringify(detourAction.actionType)}`)
+  must(
+    detourAction.toRowNo === 2 && detourAction.toColNo === 2,
+    `回执终点应为 (2,2)：实际 ${JSON.stringify({ row: detourAction.toRowNo, col: detourAction.toColNo })}`
+  )
+  must(
+    detourAction.staminaCost === 3,
+    'staminaCost 应是上送路径「进入每格 moveCost」之和 = 1+1+1 = 3；' +
+      `若回 2 说明后端重算了最短路径、没以 pathCells 为准：实际 ${JSON.stringify(detourAction.staminaCost)}`
+  )
+  must(
+    detourAction.triggeredBuffs === null ||
+      (Array.isArray(detourAction.triggeredBuffs) && detourAction.triggeredBuffs.length === 0),
+    `本世界没有挂格增减益，MOVE 的 triggeredBuffs 应是空数组：实际 ${JSON.stringify(detourAction.triggeredBuffs)}`
+  )
+  const detourSnapAfter = await b77Snapshot('「合法更长绕行」执行后')
+  must(
+    detourSnapAfter.rowNo === 2 && detourSnapAfter.colNo === 2,
+    `绕行后行动者应在 (2,2)：实际 ${JSON.stringify({ row: detourSnapAfter.rowNo, col: detourSnapAfter.colNo })}`
+  )
+  must(
+    detourSnapAfter.staminaPoint === detourSnapBefore.staminaPoint - 3,
+    '绕行应扣 3 点体力（路径和，不是最短路径的 2）：' +
+      `之前 ${JSON.stringify(detourSnapBefore.staminaPoint)}、之后 ${JSON.stringify(detourSnapAfter.staminaPoint)}`
+  )
+  must(
+    detourSnapAfter.actionCount === detourSnapBefore.actionCount + 1,
+    `成功移动应只新增 1 条行动记录：之前 ${detourSnapBefore.actionCount}、之后 ${detourSnapAfter.actionCount}`
+  )
+  must(
+    detourSnapAfter.charBuffCount === detourSnapBefore.charBuffCount,
+    `本世界没有格增减益，成功移动不应新增角色增减益：之前 ${detourSnapBefore.charBuffCount}、之后 ${detourSnapAfter.charBuffCount}`
+  )
+
+  // 行动流水里落的就是这条绕行（总消耗 3、battleId=null；三条负控都没有留下记录）
+  const actionsAfter = await apiProbe(page, actionPath, 'GET')
+  const moveRows = (actionsAfter.body?.data ?? []).filter((a) => a.actionType === 'MOVE')
+  must(
+    moveRows.length === 1,
+    `本世界应恰有 1 条 MOVE 记录（负控全部原子回滚、不留记录）：实际 ${JSON.stringify(moveRows)}`
+  )
+  must(
+    moveRows[0].toRowNo === 2 && moveRows[0].toColNo === 2 && moveRows[0].staminaCost === 3 &&
+      moveRows[0].battleId === null,
+    `MOVE 记录应是到 (2,2)、消耗 3、battleId=null：实际 ${JSON.stringify(moveRows[0])}`
+  )
+
+  await page.screenshot({ path: path.join(OUT, '117-b77-path-validation.png') })
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
 await aiStub.close()
 
 await browser.close()

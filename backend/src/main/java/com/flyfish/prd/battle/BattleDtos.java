@@ -1,5 +1,7 @@
 package com.flyfish.prd.battle;
 
+import com.flyfish.prd.movement.MovementDtos;
+
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -96,7 +98,16 @@ public final class BattleDtos {
              * 「该战役进行中的战斗」判定，**不信任请求体**——请求体给了就校验它确实是
              * 本战役进行中的那一场，否则 `40000`；不给则由服务端自动取本战役进行中的战斗。
              */
-            String battleId) {
+            String battleId,
+
+            /**
+             * **途经格**（批次 77 / D97 契约 §2；**仅 `MOVE` 使用**，其余行动忽略）。
+             *
+             * 前端按行走顺序上送，**不含起点、含目标格**；缺省 / `null` / `[]` → 后端按 8 邻最短路径算
+             * （AI / 旧调用方兼容）。传了就**以它为准**（经 §3 校验后，允许比最短路径更长的绕行），
+             * 体力也按这条路径累计——见 `MovementManager#resolveMove`。
+             */
+            List<MovementDtos.PathCell> pathCells) {
 
         /**
          * 7 参构造器（不含 `sayText`）：留给**战斗内非对话**的程序化调用方
@@ -106,13 +117,15 @@ public final class BattleDtos {
          * 从来不经战斗行动写 `say_text`；契约 §54 的战斗动作清单（MOVE / ATTACK / USE_ITEM）
          * 里也没有 SAY。所以「不给 sayText」在语义上就是 `null`，加一个重载比在 ai 包里
          * 塞一个恒 null 的实参更清楚，也不会让 ai 包多知道一个列。
+         *
+         * （批次 77）再补 `pathCells = null`：AI 不发路径，走后端最短路径。
          */
         public BattleActionRequest(String actionType, String actorCampaignCharacterId,
                                    Integer toRowNo, Integer toColNo,
                                    String targetCampaignCharacterId, String skillId,
                                    String characterItemId) {
             this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
-                    targetCampaignCharacterId, skillId, characterItemId, null, null, null);
+                    targetCampaignCharacterId, skillId, characterItemId, null, null, null, null);
         }
 
         /**
@@ -124,7 +137,7 @@ public final class BattleDtos {
                                    String targetCampaignCharacterId, String skillId,
                                    String characterItemId, String sayText) {
             this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
-                    targetCampaignCharacterId, skillId, characterItemId, sayText, null, null);
+                    targetCampaignCharacterId, skillId, characterItemId, sayText, null, null, null);
         }
     }
 
@@ -264,9 +277,24 @@ public final class BattleDtos {
             Integer healthBefore,
             Integer healthAfter,
             LocalDateTime createdAt,
-            String sayText) {
+            String sayText,
+            /**
+             * 本趟移动触发的格增减益（批次 77 / D97 契约 §2，**仅 `MOVE`**）。
+             *
+             * `MOVE` 返回数组（没触发 → **空数组**）；其它行动与历史读回（`GET .../actions`）
+             * 一律 `null`（「不适用本行动的字段是 `null`」这条纪律）。前端据此拼
+             * 「途经格触发增减益：A（剩 N 回合）」提示，不需要再单独请求 `/buffs`。
+             */
+            List<MovementDtos.TriggeredBuffView> triggeredBuffs) {
 
+        /** 非 MOVE 行动 / 历史读回的装配（`triggeredBuffs = null`）。 */
         public static BattleActionView of(CampaignActionEntity entity) {
+            return of(entity, null);
+        }
+
+        /** MOVE 与其它的**唯一装配点**（`triggeredBuffs` 由调用方给：MOVE 给数组、其余给 null）。 */
+        public static BattleActionView of(CampaignActionEntity entity,
+                                          List<MovementDtos.TriggeredBuffView> triggeredBuffs) {
             return new BattleActionView(
                     entity.getActionId(), entity.getCampaignId(), entity.getBattleId(),
                     entity.getRoundNo(), entity.getActionType(),
@@ -275,7 +303,7 @@ public final class BattleDtos {
                     entity.getStaminaCost(), entity.getSkillId(), entity.getItemId(),
                     entity.getHitValue(), entity.getHitRoll(), entity.getIsHit(),
                     entity.getDamageValue(), entity.getHealthBefore(), entity.getHealthAfter(),
-                    entity.getCreatedAt(), entity.getSayText());
+                    entity.getCreatedAt(), entity.getSayText(), triggeredBuffs);
         }
     }
 

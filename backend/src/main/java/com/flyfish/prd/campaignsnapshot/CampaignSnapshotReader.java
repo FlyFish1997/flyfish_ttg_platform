@@ -55,6 +55,20 @@ public class CampaignSnapshotReader {
             return source == Source.SNAPSHOT ? mirror.getMaxSpirit() : actual.getMaxSpiritPoint();
         }
 
+        /**
+         * 当前体力点（批次 77 补）：即时结算的「体力」一项也按生效卡面读——
+         * NPC 读副本 `stamina`、玩家卡读实际卡 `stamina_point`。结算写回时走
+         * {@code CampaignSnapshotManager#writeInstantPoints} 的同一分流，读写两表一致。
+         */
+        public Integer staminaPoint() {
+            return source == Source.SNAPSHOT ? mirror.getStamina() : actual.getStaminaPoint();
+        }
+
+        /** 体力上限（批次 77 补；NPC 读副本 `max_stamina`，玩家卡读实际卡 `max_stamina_point`）。 */
+        public Integer maxStaminaPoint() {
+            return source == Source.SNAPSHOT ? mirror.getMaxStamina() : actual.getMaxStaminaPoint();
+        }
+
         public Integer mindPoint() {
             return source == Source.SNAPSHOT ? mirror.getMind() : actual.getMindPoint();
         }

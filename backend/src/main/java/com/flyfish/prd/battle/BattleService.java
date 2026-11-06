@@ -20,7 +20,8 @@ import com.flyfish.prd.item.ItemStatuses;
 import com.flyfish.prd.item.ItemTypes;
 import com.flyfish.prd.item.ItemUseService;
 import com.flyfish.prd.map.MapCellTypes;
-import com.flyfish.prd.map.MapDefaults;
+import com.flyfish.prd.movement.MovementDtos;
+import com.flyfish.prd.movement.MovementManager;
 import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogService;
 import com.flyfish.prd.position.CharacterStaminaStore;
@@ -38,12 +39,10 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -220,8 +219,6 @@ public class BattleService {
     private static final String STATUS_ENABLED = "ENABLED";
     /** 字典 `POSITION_STATUS` 的「在图中」。 */
     private static final String POSITION_ON_MAP = "ON_MAP";
-    /** 字典 `SESSION_STATUS` 的「已结束」：只由已结束场次写进度章节（契约 §54.5 / §57.4）。 */
-    private static final String SESSION_FINISHED = "FINISHED";
     /** 字典 `MAP_BUILDING_STATUS` 的「生效落位」= 完好 ∪ 已摧毁。 */
     private static final List<String> ACTIVE_PLACEMENT_STATUSES = List.of("INTACT", "DESTROYED");
 
@@ -287,6 +284,14 @@ public class BattleService {
      */
     private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
 
+    /**
+     * **移动管理器**（批次 77 / D97 契约 §1 的唯一实现）：解析 / 校验移动路径 + 按途经格触发增减益。
+     *
+     * 本类只负责「权限 / 目标检查 / 扣体力 / 写位置与行动」；路径与格触发都在这里。
+     * 依赖方向单向：它只依赖 `JdbcTemplate` + `CampaignBuffService`，**不依赖本类**，所以注入不成环。
+     */
+    private final MovementManager movementManager;
+
     public BattleService(BattleRepository battleRepository,
                          BattleParticipantRepository participantRepository,
                          CampaignActionRepository actionRepository,
@@ -301,7 +306,8 @@ public class BattleService {
                          CharacterProgressService characterProgressService,
                          com.flyfish.prd.ai.AiPendingGuard aiPendingGuard,
                          com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager,
-                         com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
+                         com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
+                         MovementManager movementManager) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -317,6 +323,7 @@ public class BattleService {
         this.aiPendingGuard = aiPendingGuard;
         this.mapCellBuffManager = mapCellBuffManager;
         this.campaignSnapshotManager = campaignSnapshotManager;
+        this.movementManager = movementManager;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -670,11 +677,13 @@ public class BattleService {
     }
 
     /**
-     * 战斗中移动：越界 `40003` → 不可通行 `40009` → 同格占位 `40913` → 不可达 `40000` → 体力 `40915`。
+     * 战斗中移动：越界 `40003` → 不可通行 `40009` → 同格占位 `40913` →（路径校验，见下）→ 体力 `40915`。
      *
-     * （契约 §59）起体力按**最短路径**累计：从当前位置到目标格求最短路径，
-     * 按进入每一格的 `move_cost` 累加（Dijkstra，0 权也正确），扣的是**总消耗**而不是目标格一格。
-     * （契约 §60.1）：邻居集合由 4 邻扩到 **8 邻，允许斜走**。
+     * （契约 §59 / §60.1）体力按**路径**累计（8 邻、允许斜走、0 权正确）。
+     * （批次 77 / D97 契约 §1~§3）路径解析与校验由 {@link MovementManager#resolveMove} 负责：
+     * 前端上送 `pathCells` 就**以它为准**（校验后允许更长绕行，体力按该路径和），未传则后端算最短路径。
+     * 途经格的格增减益由同一份实现触发（`triggeredBuffs` 回执）；为让即时结算读到移动前的生效卡面，
+     * 触发排在**扣体力之前**（同一事务、失败整体回滚，最终状态与顺序无关，见方法内注释）。
      */
     private BattleDtos.BattleActionView move(BattleEntity battle, ParticipantRef actor,
                                              BattleDtos.BattleActionRequest request) {
@@ -711,12 +720,18 @@ public class BattleService {
 
         // 角色卡必须存在（否则 40400）
         requireStats(actor.characterId());
-        int staminaCost = shortestPathCost(battle.getMapId(), from.rowNo(), from.colNo(),
-                toRowNo, toColNo, actor.characterId());
-        if (staminaCost < 0) {
-            throw new BizException(ErrorCode.PARAM_INVALID,
-                    "目标不可达（没有可通行路径）");                           // 40000
-        }
+        // （批次 77）路径解析 / 校验：未传 pathCells → 后端 8 邻最短路径（与改造前同口径）；
+        // 传了 → 按契约 §3 判序校验后以它为准。不可达 / 非法路径在这里抛 40000 / 40913。
+        MovementDtos.MoveResolution resolution = movementManager.resolveMove(
+                battle.getMapId(), actor.characterId(), from.rowNo(), from.colNo(),
+                toRowNo, toColNo, request.pathCells());
+        int staminaCost = resolution.staminaCost();
+        // （批次 77 D97 P1 修复）**先触发格增减益、再扣体力**：即时结算必须读「移动前的生效卡面」——
+        // 体力扣减是 jdbc 写、而结算读走 JPA 实体（同一事务一级缓存），先扣再结算会读到**扣减前的旧实体**，
+        // 把刚扣的体力写回旧值（NPC 副本尤其明显）。顺序对最终状态没有影响（同一事务、原子回滚）：
+        // 体力不足仍然整体回滚、不落位置 / 行动 / 增减益。
+        List<MovementDtos.TriggeredBuffView> triggered = movementManager.triggerCellBuffs(
+                battle.getCampaignId(), actor.campaignCharacterId(), battle.getMapId(), resolution.path());
         if (!staminaStore.deductByCampaignCharacter(actor.campaignCharacterId(), staminaCost)) {
             // 先判后写：体力**不会被扣成负数**（§16.6 的钉子 / 校验第 27 条）。
             // （D95 双轨）NPC 扣副本、玩家卡扣实际卡——分流只有 CampaignSnapshotManager 一处实现。
@@ -736,114 +751,7 @@ public class BattleService {
         action.setToColNo(toColNo);
         action.setStaminaCost(staminaCost);
         actionRepository.save(action);
-        return BattleDtos.BattleActionView.of(action);
-    }
-
-    /**
-     * 从 `(fromRow,fromCol)` 到 `(toRow,toCol)` 的**8 邻最短路径体力总消耗**
-     * （契约 §59 建立口径契约 §60.1 把邻居集合由 4 邻扩到 8 邻，**允许斜走**）。
-     *
-     * 口径：
-     * - 进入每一格的消耗取 `T_MAP_CELL.move_cost`（**不可通行的格子不能进**，也不作为通路）；
-     * - **被别的角色占着的格子不能穿过**（与前端「可达格」同口径：同格占位是硬约束）；
-     *   起点自身不算被占（查询里排除了移动者本人），否则原地移动 / 起步都会被自己挡住；
-     * - **斜走消耗 = 进入目标格的 `move_cost`**，不额外加价（§21.1 第 3 条）；
-     * - **Dijkstra**（优先队列）而不是纯 BFS：`move_cost` 不等权，且 **0 权**（契约 §59 允许 0~99）
-     *   在 Dijkstra 下同样正确（BFS 会把 0 权当成 1 步，算出偏大的值）；
-     * - 目标不可达（没有通路 / 目标不在网格里）返回 **-1**，由调用方翻成 `40000`；
-     * - 起点 = 终点返回 **0**（原地移动不耗体力）。
-     *
-     * 路径不落库：`T_CAMPAIGN_ACTION` 只记起止格与总消耗（与旧口径一致），前端预览用的路径由它自己算。
-     */
-    private int shortestPathCost(String mapId, int fromRow, int fromCol, int toRow, int toCol,
-                                 String movingCharacterId) {
-        long startKey = coordKey(fromRow, fromCol);
-        long targetKey = coordKey(toRow, toCol);
-        if (startKey == targetKey) {
-            return 0;
-        }
-
-        Map<Long, CellRef> cells = new HashMap<>();
-        for (CellRef cell : jdbc.query(
-                "select map_cell_id, row_no, col_no, passable, move_cost from public.t_map_cell"
-                        + " where map_id = ?",
-                (rs, rowNum) -> new CellRef(
-                        rs.getString("map_cell_id"),
-                        rs.getInt("passable"),
-                        rs.getObject("move_cost", Integer.class) == null
-                                ? MapDefaults.MOVE_COST : rs.getInt("move_cost"),
-                        rs.getInt("row_no"), rs.getInt("col_no")),
-                mapId)) {
-            cells.put(coordKey(cell.rowNo(), cell.colNo()), cell);
-        }
-        if (!cells.containsKey(targetKey)) {
-            return -1;
-        }
-
-        Set<Long> occupied = new HashSet<>();
-        for (long[] coord : jdbc.query(
-                "select row_no, col_no from public.t_character_position"
-                        + " where map_id = ? and status = ? and character_id <> ?",
-                (rs, rowNum) -> new long[] {rs.getInt("row_no"), rs.getInt("col_no")},
-                mapId, POSITION_ON_MAP, movingCharacterId)) {
-            occupied.add(coordKey((int) coord[0], (int) coord[1]));
-        }
-
-        Map<Long, Integer> best = new HashMap<>();
-        PriorityQueue<PathStep> queue = new PriorityQueue<>(Comparator.comparingInt(PathStep::cost));
-        best.put(startKey, 0);
-        queue.add(new PathStep(0, fromRow, fromCol));
-        while (!queue.isEmpty()) {
-            PathStep current = queue.poll();
-            long currentKey = coordKey(current.rowNo(), current.colNo());
-            Integer known = best.get(currentKey);
-            if (known == null || current.cost() > known) {
-                continue;   // 已找到更便宜的走法
-            }
-            if (currentKey == targetKey) {
-                return current.cost();
-            }
-            for (int[] direction : NEIGHBOUR_DIRECTIONS) {
-                int nextRow = current.rowNo() + direction[0];
-                int nextCol = current.colNo() + direction[1];
-                long nextKey = coordKey(nextRow, nextCol);
-                CellRef next = cells.get(nextKey);
-                if (next == null || next.passable() != 1 || occupied.contains(nextKey)) {
-                    continue;
-                }
-                int stepCost = Math.max(0, next.moveCost());
-                int candidate = current.cost() + stepCost;
-                Integer previous = best.get(nextKey);
-                if (previous == null || candidate < previous) {
-                    best.put(nextKey, candidate);
-                    queue.add(new PathStep(candidate, nextRow, nextCol));
-                }
-            }
-        }
-        return -1;
-    }
-
-    /**
-     * **8 邻方向**（四正 + 四斜）——（契约 §60.1 / 业务规则 §21.1）起，移动寻路允许斜走。
-     *
-     * 斜走**不额外加价**：消耗仍按「进入目标格」的 `move_cost`（§21.1 第 3 条）；
-     * 本批也**不判「切角」**（两条正交边都不可通行时斜穿不额外限制）——契约没有这条口径，
-     * 加一条就是发明规则。
-     *
-     * ⚠️ 只用于**角色移动寻路**；建筑出入口的「四邻相邻」是地图规则
-     * （`BuildingService` 的 `NEIGHBOURS_4`），**不跟着改**（§60.3 本批不做）。
-     */
-    private static final int[][] NEIGHBOUR_DIRECTIONS = {
-            {-1, 0}, {1, 0}, {0, -1}, {0, 1},        // 四正：上下左右
-            {-1, -1}, {-1, 1}, {1, -1}, {1, 1}};    // 四斜：左上 / 右上 / 左下 / 右下
-
-    /** 坐标 → 一个可做 Map key 的 long（行在高 32 位、列在低 32 位；行列为非负）。 */
-    private static long coordKey(int rowNo, int colNo) {
-        return ((long) rowNo << 32) | (colNo & 0xffffffffL);
-    }
-
-    /** Dijkstra 队列里的一步：已累计消耗 + 所在格。 */
-    private record PathStep(int cost, int rowNo, int colNo) {
+        return BattleDtos.BattleActionView.of(action, triggered);
     }
 
     /**
@@ -1596,7 +1504,7 @@ public class BattleService {
         BattleDtos.BattleActionRequest withBattle = new BattleDtos.BattleActionRequest(
                 request.actionType(), request.actorCampaignCharacterId(), request.toRowNo(), request.toColNo(),
                 request.targetCampaignCharacterId(), request.skillId(), request.characterItemId(),
-                request.sayText(), request.hosting(), battleIdForRequest);
+                request.sayText(), request.hosting(), battleIdForRequest, request.pathCells());
         return executeCampaignAction(battle.getCampaignId(), viewerId, withBattle, ignorePendingDecisionId);
     }
 
@@ -1993,20 +1901,42 @@ public class BattleService {
     }
 
     /**
-     * 无战斗动作的上下文（契约 §57.4）：回合号取战役层、地图取**最新进度章节的地图**、
+     * 无战斗动作的上下文（契约 §57.4）：回合号取战役层、地图取**当前进度章节的地图**、
      * 掷骰种子取 `T_CAMPAIGN.random_seed`（战役层种子，§57.2）。
+     *
+     * ## 地图口径（批次 77 / D97 实现期修订，接口契约 §74）
+     *
+     * `T_CAMPAIGN.current_chapter_no`（空按 1 读）→ 同剧本 `T_CHAPTER.chapter_no` →
+     * `T_MAP.chapter_id`（`uq_t_map_chapter` 保证一章最多一张图）。与
+     * `CampaignBoardService` 的「章节 → 地图」取法**同一口径**（§64.2：进度章节的真源是
+     * `current_chapter_no`，不再是「最新已结束场次的 `progress_chapter_id`」）。
+     *
+     * ⚠️ 旧实现取「最新**已结束场次**的 `progress_chapter_id` 对应地图」：批次 64 把真源改成
+     * `current_chapter_no` 后两处不一致，于是**新建战役（还没有已结束场次）在桌面上无战斗 MOVE
+     * 直接 `40000`「战役还没有可用的地图」**——批次 77 冒烟第 116 条抓到的就是这个（统一走战役层
+     * MOVE 之后才暴露）。改成当前进度章节后，同一处也顺带修正了 ITEM_USE / SKILL / SAY 等战役层
+     * 动作的距离 / 格加成判定地图。
+     *
+     * 查不到章节 / 该章无图 → `null`，调用方保留原文案 `40000`（「这一章还没画图」是正常空态）。
+     *
+     * ## 另一个调用方（改图不影响它）
+     *
+     * `transferChapter` 也调本方法，但只消费 {@code roundNo} 写 `T_CAMPAIGN_ACTION` 行；
+     * 它自己的目标图来自「显式章节参数」，不读 {@code mapId}。
      */
     private CampaignActionContext campaignActionContext(String campaignId) {
         int roundNo = campaignRoundNo(campaignId);
         Integer seed = jdbc.queryForObject(
                 "select random_seed from public.t_campaign where campaign_id = ?", Integer.class, campaignId);
+        // 当前进度章节 → 该章地图：与 /board 同一口径（current_chapter_no 为空按 1 读，同 CampaignBoardService）
         String mapId = jdbc.query(
-                "select m.map_id from public.t_session s"
-                        + " join public.t_map m on m.chapter_id = s.progress_chapter_id"
-                        + " where s.campaign_id = ? and s.status = ? and s.progress_chapter_id is not null"
-                        + " order by s.session_no desc",
+                "select m.map_id from public.t_campaign c"
+                        + " join public.t_chapter ch on ch.scenario_id = c.scenario_id"
+                        + "   and ch.chapter_no = coalesce(c.current_chapter_no, 1)"
+                        + " join public.t_map m on m.chapter_id = ch.chapter_id"
+                        + " where c.campaign_id = ?",
                 rs -> rs.next() ? rs.getString("map_id") : null,
-                campaignId, SESSION_FINISHED);
+                campaignId);
         return new CampaignActionContext(campaignId, roundNo, mapId, seed);
     }
 
@@ -2037,10 +1967,11 @@ public class BattleService {
 
     /**
      * 无战斗移动：地图 = 最新进度章节地图；
-     * 越界 `40003` → 不可通行 `40009` → 同格 `40913` → 不可达 `40000` → 体力 `40915`。
+     * 越界 `40003` → 不可通行 `40009` → 同格 `40913` →（路径校验，见下）→ 体力 `40915`。
      *
-     * （契约 §59）：体力与战斗内同一套**最短路径累计**口径（共用 {@link #shortestPathCost}）。
-     * （契约 §60.1）：邻居 8 邻、允许斜走（战斗内 / 战役层同一份实现）。
+     * （契约 §59 / §60.1）体力与战斗内同一套**路径累计**口径，路径解析复用
+     * {@link MovementManager#resolveMove}（8 邻、允许斜走；未传 `pathCells` 时算最短路径）。
+     * （批次 77 / D97 契约 §1~§3）本批前端**统一走战役层 MOVE**，所以这里是主路径；战斗只是上下文。
      */
     private BattleDtos.BattleActionView campaignMove(CampaignActionContext context,
                                                     CampaignCharacterRef actor,
@@ -2078,11 +2009,15 @@ public class BattleService {
                     "(" + toRowNo + "," + toColNo + ") 已经有别的角色了");      // 40913
         }
         requireStats(actor.characterId());
-        int staminaCost = shortestPathCost(context.mapId(), from.rowNo(), from.colNo(),
-                toRowNo, toColNo, actor.characterId());
-        if (staminaCost < 0) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "目标不可达（没有可通行路径）");  // 40000
-        }
+        // （批次 77）路径解析 / 校验与战斗内共用同一份实现：以 D97 契约 §3 判序为准。
+        MovementDtos.MoveResolution resolution = movementManager.resolveMove(
+                context.mapId(), actor.characterId(), from.rowNo(), from.colNo(),
+                toRowNo, toColNo, request.pathCells());
+        int staminaCost = resolution.staminaCost();
+        // （批次 77 D97 P1 修复）先触发格增减益、再扣体力：理由与战斗内 `move()` 同一处注释
+        // （即时结算必须读移动前的生效卡面；同一事务、失败整体回滚，最终状态与顺序无关）。
+        List<MovementDtos.TriggeredBuffView> triggered = movementManager.triggerCellBuffs(
+                context.campaignId(), actor.campaignCharacterId(), context.mapId(), resolution.path());
         if (!staminaStore.deductByCampaignCharacter(actor.campaignCharacterId(), staminaCost)) {
             throw new BizException(ErrorCode.STAMINA_NOT_ENOUGH,
                     "体力点不足：本次移动共需 " + staminaCost + " 点");        // 40915
@@ -2099,7 +2034,7 @@ public class BattleService {
         action.setToColNo(toColNo);
         action.setStaminaCost(staminaCost);
         actionRepository.save(action);
-        return BattleDtos.BattleActionView.of(action);
+        return BattleDtos.BattleActionView.of(action, triggered);
     }
 
     /** 无战斗技能伤害（契约 §57.4：无进行中战斗时也允许；掷骰用战役种子，`battle_id` 落 `null`）。 */

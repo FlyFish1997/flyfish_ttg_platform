@@ -2100,6 +2100,23 @@ export interface BattleDetailView extends BattleView {
   participants: BattleParticipantView[]
 }
 
+/**
+ * 一次移动**途经格触发的增减益**（契约 **§2 / 批次 77 D97**；MOVE 回执 `triggeredBuffs[]` 的元素）。
+ *
+ * 口径（照抄契约 §1.2 / §5）：后端「移动管理器」按前端上送的路径逐格查本战役已物化的格实例，
+ * 同一次移动按增减益去重（多格 → 取最大剩余回合、按首次出现排序），再把实例挂到角色身上；
+ * **格实例不消耗**（可反复触发）。这里是「这次移动触发了哪些」的回执，供提示文案使用。
+ */
+export interface TriggeredBuffView {
+  buffId: string
+  /** 定义名（定义缺失的脏数据由后端跳过，正常不会为 `null`）。 */
+  buffName: string | null
+  /** 字典 `BUFF_CATEGORY`（`BUFF` / `DEBUFF`）。 */
+  buffCategory: string | null
+  /** 挂到角色后的剩余回合（取自该格实例的 `remainingRounds`）。 */
+  remainingRounds: number | null
+}
+
 /** 一次行动的结果（§16.2）：不适用本行动的字段都是 `null`——界面上显示为「—」，不要当 0。 */
 export interface BattleActionView {
   actionId: string
@@ -2137,6 +2154,12 @@ export interface BattleActionView {
    */
   sayText: string | null
   createdAt: string | null
+  /**
+   * **本次移动途经格触发的增减益**（契约 **§2 / 批次 77**）：只有 `MOVE` 有值——
+   * 没触发任何格增减益时是**空数组**，其它行动为 `null`（「不适用字段一律 null」同一纪律）。
+   * 老后端没有该字段 → `undefined`，消费方一律 `?? []`。
+   */
+  triggeredBuffs?: TriggeredBuffView[] | null
 }
 
 /**
@@ -2171,6 +2194,15 @@ export interface CampaignActionView {
   healthAfter: number | null
   sayText: string | null
   createdAt: string | null
+  /**
+   * **本次移动途经格触发的增减益**（契约 **§2 / 批次 77**）：只有 `MOVE` 有值
+   * （无触发 = 空数组），其它行动为 `null`。
+   *
+   * 为什么也在这份类型上：`POST /campaigns/{id}/actions` 的响应实体与
+   * {@link BattleActionView} 是同一形状（`endpoints.campaignApi.act` 按战役层视图标注），
+   * 所以 `triggeredBuffs` 在运行期就出现在这个字段上——桌面移动提示读的就是它。
+   */
+  triggeredBuffs?: TriggeredBuffView[] | null
 }
 
 // ---------- 战役级「结算行动顺序」（契约 §2.1 / `docs/接口契约.md` §65）----------

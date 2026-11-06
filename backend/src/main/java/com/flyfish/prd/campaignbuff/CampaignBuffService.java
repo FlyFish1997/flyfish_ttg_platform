@@ -48,12 +48,20 @@ import java.util.Optional;
  *
  * ## 依赖方向
  *
- * 只依赖 `buff` 包与 `campaign` 包的**仓储**，**不依赖 `CampaignService`**：那个服务要调用
- * {@link MapCellBuffManager} 做物化，本类若反过来注入它会成环。归属判定按
+ * 只依赖 `buff` / `campaign` 包的**仓储**与 `campaignsnapshot` 包的镜像读 / 写口
+ * （{@code CampaignSnapshotReader} / {@code CampaignSnapshotManager}），**不依赖 `CampaignService`**：
+ * 那个服务要调用 {@link MapCellBuffManager} 做物化，本类若反过来注入它会成环。归属判定按
  * `CampaignService#requireOwned` 的**同一判法**在这里就地写一次（`shop_id` 相等），
  * 理由与 `CampaignService#isActiveMember` 的包内可见同构：判法是两句比较，没有可漂移的细节。
  * 可见性（列表端点的"能看什么"）不在本类重复实现——由 `CampaignService#requireVisibleCampaign`
  * 在控制器侧先判，本类只接 `campaignId`。
+ *
+ * ## D95 双轨（数值读 / 写必须同一张表）
+ *
+ * 即时结算的**读**走 {@code CampaignSnapshotReader#statsOf}（NPC→副本、玩家→实际卡），
+ * **写**走 {@code CampaignSnapshotManager#writeInstantPoints}（同一分流规则）。
+ * 批次 77 修复前读侧直接读 {@code T_CHARACTER}，与 NPC 的写侧（副本表）不是同一张表，
+ * 会把副本体力 / 其它点数打回实际卡值——见 `MovementManagerFlowTest` 第 10~11 条回归。
  */
 @Service
 public class CampaignBuffService {
@@ -69,27 +77,38 @@ public class CampaignBuffService {
     private final CampaignRepository campaignRepository;
     private final CampaignCharacterRepository campaignCharacterRepository;
     private final BuffService buffService;
-    /** 即时结算要往 `T_CHARACTER` 的五个数值列写——那些列**刻意不在实体上**（无写入口），
-     *  与 `CharacterStaminaStore` / `BattleService` 同一个取法：按列读写，不建第二个实体。 */
+    /** 本类自己的读 SQL（派生名 / 格子标签 / UNFIGHTABLE 置位）；**数值列的读写不走这里**（见下两个字段）。 */
     private final JdbcTemplate jdbc;
     /**
-     * （D95 双轨）数值双轨的唯一分流点（应用层校验第 86 条）：即时结算按
+     * （D95 双轨）数值双轨的**唯一写分流点**（应用层校验第 86 条）：即时结算按
      * 「NPC 副本 / 玩家实际卡」落列。只调用，不改镜像包；campaignbuff → campaignsnapshot 单向。
      */
     private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
+    /**
+     * （D95 双轨）**生效卡面的唯一读口**：即时结算的「当前值」必须从这里读——NPC 读副本、
+     * 玩家卡读实际卡。
+     *
+     * ⚠️ 批次 77 修复（P1）：修复前这里直接读 {@code T_CHARACTER} 的实际卡，而写侧对 NPC 写副本，
+     * 读 / 写不是同一张表。后果有两个：① 副本体力被实际卡值覆盖（移动扣掉的体力"退回"）；
+     * ② 副本里**与本增减益无关的列**被一起打回实际卡值（可把战役内伤害洗掉、把 0 血"回血"）。
+     * 同一条读法也只有一份实现，不在这里另写 join。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader;
 
     public CampaignBuffService(CampaignBuffRepository campaignBuffRepository,
                                CampaignRepository campaignRepository,
                                CampaignCharacterRepository campaignCharacterRepository,
                                BuffService buffService,
                                JdbcTemplate jdbc,
-                               com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
+                               com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
+                               com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader) {
         this.campaignBuffRepository = campaignBuffRepository;
         this.campaignRepository = campaignRepository;
         this.campaignCharacterRepository = campaignCharacterRepository;
         this.buffService = buffService;
         this.jdbc = jdbc;
         this.campaignSnapshotManager = campaignSnapshotManager;
+        this.campaignSnapshotReader = campaignSnapshotReader;
     }
 
     // ---------- 读 ----------
@@ -155,16 +174,71 @@ public class CampaignBuffService {
         String buffId = request.buffId();
         BuffEntity buff = buffService.requireEnabled(buffId);                          // 40432 / 40000
         int remainingRounds = resolveDurationRounds(request.durationRounds(), buff);   // 40000
-        String characterId = target.getCharacterId();
 
+        // ---- 即时结算 + 实例行 upsert：与「移动触发」共用同一份实现（settleAndUpsert）----
+        return settleAndUpsert(campaignId, target.getCampaignCharacterId(), target.getCharacterId(),
+                buffId, remainingRounds);
+    }
+
+    /**
+     * **移动管理器触发的挂载入口**（批次 77 / D97 契约 §1 第 2 小条）。
+     *
+     * 与 {@link #apply} 的差别**只有"不做哪些检查"**：
+     *
+     * - 不判店家归属 / 战役状态 / 定义启停——移动触发不是店家手动施加，触发源是**已物化的格实例**
+     *   （定义停用了，已存在的实例仍要照原回合数走完，§70.4 第 6 条）；
+     * - 不校验 `durationRounds` 区间——持续回合取**格实例的 `remainingRounds`**（契约 §1 第 2 小条），
+     *   不是调用方自由填的值。
+     *
+     * 共同的部分**复用同一份实现** {@link #settleAndUpsert}：即时结算（每次触发都结算，§70.14 第 1 条）
+     * + §28 R4 的 upsert（同一角色同一增减益恒一行、刷新而不是新增）。
+     *
+     * 定义行缺失（脏数据）→ 返回 `null` 由调用方跳过（不 500）；战役角色卡在本战役里不存在 → 同样 `null`
+     * （移动者是刚校验过的行动者，走到这里还缺属于数据被改坏，但格触发不该把整次移动打成 500）。
+     *
+     * `remainingRounds` 为 `null` / ≤ 0（历史脏行）时按 **1** 读：与模板物化的空值兜底同一口径，
+     * 也避免挂上一条"一插就到期"的行。
+     *
+     * @return 刷新 / 新建后的实例视图；定义缺失或目标卡不存在时 `null`
+     */
+    @Transactional
+    public CampaignBuffDtos.CampaignBuffView applyFromMove(String campaignId, String campaignCharacterId,
+                                                           String buffId, Integer remainingRounds) {
+        if (campaignId == null || campaignCharacterId == null || buffId == null || buffId.isBlank()) {
+            return null;
+        }
+        if (buffService.findOrNull(buffId) == null) {
+            return null;   // 定义行缺失的脏数据：跳过该条，不 500（契约 §1 第 2 小条）
+        }
+        CampaignCharacterEntity target = campaignCharacterRepository
+                .findInCampaign(campaignId, campaignCharacterId)
+                .orElse(null);
+        if (target == null) {
+            return null;   // 不是本战役的角色卡：不挂（也是"不加检查"口径下的安全兜底）
+        }
+        int rounds = (remainingRounds == null || remainingRounds <= 0) ? 1 : remainingRounds;
+        return settleAndUpsert(campaignId, target.getCampaignCharacterId(), target.getCharacterId(),
+                buffId, rounds);
+    }
+
+    /**
+     * 施加的**共同落库段**（契约 §70.7 行为第 1–4 条）：即时结算 + §28 R4 upsert。
+     *
+     * 两个入口共用：{@link #apply}（店家手动施加，前面有一整套权限 / 判序）与
+     * {@link #applyFromMove}（移动触发，前面只有"定义存在"这一关）。抽出来是为了让
+     * 「即时结算每次都算」「同目标恒一行」这两条**只有一份实现**，不会因为多一个入口而漂移。
+     */
+    private CampaignBuffDtos.CampaignBuffView settleAndUpsert(String campaignId, String campaignCharacterId,
+                                                              String characterId, String buffId,
+                                                              int remainingRounds) {
         // ---- 1. 即时结算（每次都算；到期不回滚，业务规则 §28 R2）----
-        settleInstantEffects(characterId, target.getCampaignCharacterId(), buffId);
+        settleInstantEffects(characterId, campaignCharacterId, buffId);
 
         // ---- 2. 实例行 upsert（同一角色同一增减益恒一份，业务规则 §28 R4）----
         LocalDateTime now = LocalDateTime.now();
         Optional<CampaignBuffEntity> existing = campaignBuffRepository
                 .findByCampaignIdAndTargetTypeAndTargetIdAndBuffId(
-                        campaignId, CampaignBuffTypes.CHARACTER, target.getCampaignCharacterId(), buffId);
+                        campaignId, CampaignBuffTypes.CHARACTER, campaignCharacterId, buffId);
         CampaignBuffEntity row;
         if (existing.isPresent()) {
             row = existing.get();
@@ -172,7 +246,7 @@ public class CampaignBuffService {
             row.setUpdatedAt(now);
         } else {
             row = CampaignBuffEntity.create(UserService.newId(), campaignId,
-                    CampaignBuffTypes.CHARACTER, target.getCampaignCharacterId(), buffId,
+                    CampaignBuffTypes.CHARACTER, campaignCharacterId, buffId,
                     remainingRounds, now);
         }
         campaignBuffRepository.saveAndFlush(row);
@@ -213,8 +287,11 @@ public class CampaignBuffService {
     /**
      * **即时结算类效果写进角色卡**（契约 §70.7 行为第 1–2 条）。
      *
+     * - **读侧（D95 双轨）**：当前值与上限都从 {@link com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader}
+     *   的**生效卡面**读——NPC 读副本、玩家卡读实际卡（见 {@link #pointsOf}）。读与写必须是同一张表，
+     *   否则 NPC 的副本体力 / 其它列会被实际卡值覆盖（批次 77 修复的 P1）。
      * - 生命 / 精神 / 体力：**封顶到对应上限列**、不低于 0。上限列是 `max_health_point` /
-     *   `max_spirit_point` / `max_stamina_point`（`T_CHARACTER` 上真有这三列）；
+     *   `max_spirit_point` / `max_stamina_point`（生效卡面上真有这三列）；
      * - 心灵点 / 职业点：**没有上限列**，只保证不低于 0；
      * - **同一次施加的多条同类效果累加后一次落库**（业务规则 §28 R2 末条）：
      *   所以先按目标把效果求和，再逐目标写一次，不是逐条效果各写一次——
@@ -225,8 +302,8 @@ public class CampaignBuffService {
      * **属性类效果不在这里**：它们不落列，由 `BattleService` 并入有效属性（契约 §70.9）。
      */
     private void settleInstantEffects(String characterId, String campaignCharacterId, String buffId) {
-        // 当前值 + 三个上限列一次读回（上限可能为空：历史行 / 没跑过属性分配）
-        CharacterPoints points = requirePoints(characterId);
+        // 当前值 + 上限从**生效卡面**读回（读 / 写同一张表；上限可能为空：历史行 / 没跑过属性分配）
+        CharacterPoints points = pointsOf(campaignCharacterId);
 
         // 按目标累加（一次施加可以同时改多项，也可以同一目标出现多行——定义层已禁止，
         // 但这里用 merge 而非覆盖，免得将来定义层放宽时这里静默丢掉一条）
@@ -274,36 +351,37 @@ public class CampaignBuffService {
     }
 
     /**
-     * 读五个当前值 + 三个上限列。
+     * 从**生效卡面**读五个当前值 + 三个上限列（D95 双轨的唯一读口：
+     * {@link com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader#statsOf}）。
      *
-     * **`NULL` 按 0 读**：本仓的角色卡数值列在没做过属性分配时全是 `NULL`
-     * （`CharacterService#applyNumbers` 第 6 条），把它读成 0 与「血量真的是 0」分不开——
-     * 但这里要的是**可结算的数值**，`NULL` 参与加减会把整条链路变成空指针。
-     * 这与 `CharacterStaminaStore` 的「NULL = 未初始化 → 视为满值」是**两条不同口径**：
-     * 那边算的是「还能走几步」，这边算的是「被增减益改成了多少」，本批不为它引入第三套读法。
-     *
-     * 角色卡缺失 → `40400`：施加方刚刚在同一事务里取过战役角色卡，走到这里还缺属于数据被改坏。
+     * - NPC（有启用副本行）→ 读副本的 `health / spirit / stamina / mind / profession_point`
+     *   与 `max_health / max_spirit / max_stamina`；玩家卡（无副本）→ 读实际卡同名列。
+     *   **读与写因此是同一张表**：批次 77 修复前这里读实际卡、写副本，会让副本体力被实际卡值覆盖。
+     * - **`NULL` 按 0 读**：本仓的角色卡数值列在没做过属性分配时全是 `NULL`
+     *   （`CharacterService#applyNumbers` 第 6 条），把它读成 0 与「血量真的是 0」分不开——
+     *   但这里要的是**可结算的数值**，`NULL` 参与加减会把整条链路变成空指针。
+     *   这与 `CharacterStaminaStore` 的「NULL = 未初始化 → 视为满值」是**两条不同口径**：
+     *   那边算的是「还能走几步」，这边算的是「被增减益改成了多少」，本批不为它引入第三套读法。
+     *   上限列保持可空（「上限未知」与「上限是 0」必须分得开，见 {@link #clamp}）。
+     * - 生效卡面整份读不到（既没有镜像、也没有实际卡）→ `40400`：施加方刚在同一事务里取过战役角色卡，
+     *   走到这里还缺属于数据被改坏。
      */
-    private CharacterPoints requirePoints(String characterId) {
-        List<CharacterPoints> rows = jdbc.query(
-                "select coalesce(health_point, 0) as health_point,"
-                        + " coalesce(spirit_point, 0) as spirit_point,"
-                        + " coalesce(stamina_point, 0) as stamina_point,"
-                        + " coalesce(mind_point, 0) as mind_point,"
-                        + " coalesce(profession_point, 0) as profession_point,"
-                        + " max_health_point, max_spirit_point, max_stamina_point"
-                        + " from public.t_character where character_id = ?",
-                (rs, rowNum) -> new CharacterPoints(
-                        rs.getInt("health_point"), rs.getInt("spirit_point"), rs.getInt("stamina_point"),
-                        rs.getInt("mind_point"), rs.getInt("profession_point"),
-                        rs.getObject("max_health_point", Integer.class),
-                        rs.getObject("max_spirit_point", Integer.class),
-                        rs.getObject("max_stamina_point", Integer.class)),
-                characterId);
-        if (rows.isEmpty()) {
-            throw new BizException(ErrorCode.NOT_FOUND, "角色卡不存在：" + characterId);
+    private CharacterPoints pointsOf(String campaignCharacterId) {
+        com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader.EffectiveStats stats =
+                campaignSnapshotReader.statsOf(campaignCharacterId);
+        if (stats == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "角色卡不存在：" + campaignCharacterId);
         }
-        return rows.get(0);
+        return new CharacterPoints(
+                zeroIfNull(stats.healthPoint()), zeroIfNull(stats.spiritPoint()),
+                zeroIfNull(stats.staminaPoint()), zeroIfNull(stats.mindPoint()),
+                zeroIfNull(stats.professionPoint()),
+                stats.maxHealthPoint(), stats.maxSpiritPoint(), stats.maxStaminaPoint());
+    }
+
+    /** 「NULL 按 0 读」（见 {@link #pointsOf} 的注释；上限列不走这里）。 */
+    private static int zeroIfNull(Integer value) {
+        return value == null ? 0 : value;
     }
 
     /**
