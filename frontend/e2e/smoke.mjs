@@ -21208,6 +21208,736 @@ await check('批次75-113：战役镜像——拉卡即复制 NPC 副本（改�
   must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
 })
 
+// =====================================================================================
+// 批次 76 / D96：地图格详情补全（114）+ 移动被挡提示（115）
+//
+// 背景：右键格子看详情（D80）已有骨架，但「效果说明」恒为 `—`；移动被挡时只笼统说「没有可通行的路径」。
+// 本批只补**前端展示与提示**：`/board` 末尾追加稀疏顶层数组 `cellBuffs`（接口数不变），
+// 前端把「该格角色 / 该格增减益」显示出来，并在被别的角色挡住时点名是谁。
+// =====================================================================================
+
+/**
+ * 批次 76：2D 画布公布的等距投影参数（与 `CampaignBoardCanvas.vue` 的 `centerOf` 逐字同一条公式）。
+ *
+ * 先等画布读到目标行列 / 棋子数（board 数据到达），再读参数；读不到可用参数就直接报出实际值。
+ */
+async function b76Canvas2d(expectRows, expectCols, expectTokens) {
+  const canvas = page.locator('[data-testid="campaign-board-canvas"]')
+  await canvas.waitFor({ state: 'visible', timeout: 25000 })
+  await page
+    .waitForFunction(
+      ([rows, cols, tokens]) => {
+        const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+        return (
+          !!el &&
+          Number(el.dataset.rowCount) === rows &&
+          Number(el.dataset.colCount) === cols &&
+          Number(el.dataset.tokenCount) === tokens
+        )
+      },
+      [expectRows, expectCols, expectTokens],
+      { timeout: 25000 }
+    )
+    .catch(() => undefined)
+  const geo = await canvas.evaluate((el) => ({
+    rowCount: Number(el.dataset.rowCount),
+    colCount: Number(el.dataset.colCount),
+    halfW: Number(el.dataset.halfW),
+    halfH: Number(el.dataset.halfH),
+    originX: Number(el.dataset.originX),
+    originY: Number(el.dataset.originY),
+    scale: Number(el.dataset.scale),
+    reachableCount: Number(el.dataset.reachableCount),
+    tokenCount: Number(el.dataset.tokenCount)
+  }))
+  must(
+    geo.rowCount === expectRows && geo.colCount === expectCols,
+    `画布应读到 ${expectRows} 行 × ${expectCols} 列（/board 的 rowCount/colCount）：实际 ${geo.rowCount} × ${geo.colCount}`
+  )
+  must(
+    geo.tokenCount === expectTokens,
+    `画布上的棋字数应为 ${expectTokens}（/board 里位置非空的角色）：实际 ${geo.tokenCount}`
+  )
+  must(
+    Number.isFinite(geo.originX) &&
+      Number.isFinite(geo.originY) &&
+      Number.isFinite(geo.halfW) &&
+      geo.halfW > 0 &&
+      Number.isFinite(geo.halfH) &&
+      geo.halfH > 0 &&
+      Number.isFinite(geo.scale) &&
+      geo.scale > 0,
+    `2D 画布应公布等距投影参数（data-origin-x / origin-y / half-w / half-h / scale）：实际 ${JSON.stringify(geo)}`
+  )
+  return { canvas, ...geo }
+}
+
+/**
+ * 批次 76：格心 → 画布 CSS 坐标（`locator.click({ position })` 以画布盒子左上角为原点）。
+ *
+ * 逻辑坐标与组件 `centerOf` 相同：`x = originX + (col - row) * halfW`、
+ * `y = originY + (col + row) * halfH + halfH`；CSS 坐标 = 逻辑坐标 × `data-scale`。
+ *
+ * `offsetHalfH` 以 halfH 为单位：`0.9` = 点在**菱形下部**（避开棋子命中区，右键命中的才是格子）；
+ * `-(0.2 + 0.9 * 半径 / halfH)` = 点在**棋子中心**（`tokenAt` 的判定点）。
+ */
+function b76CellPoint(geo, rowNo, colNo, offsetHalfH = 0) {
+  return {
+    x: (geo.originX + (colNo - rowNo) * geo.halfW) * geo.scale,
+    y:
+      (geo.originY + (colNo + rowNo) * geo.halfH + geo.halfH + offsetHalfH * geo.halfH) * geo.scale
+  }
+}
+
+/** 棋子命中点（`CampaignBoardCanvas#tokenAt`：格心上移 `0.2*halfH + 0.9*半径`，半径 `max(4, round(halfW/2))`）。 */
+function b76TokenPoint(geo, rowNo, colNo) {
+  const radius = Math.max(4, Math.round(geo.halfW * 0.5))
+  const offsetHalfH = -(Math.round(geo.halfH * 0.2) + radius * 0.9) / geo.halfH
+  return b76CellPoint(geo, rowNo, colNo, offsetHalfH)
+}
+
+/** 等某个 toast 出现（ElMessage 3 秒后自动消失，必须在它消失前断言）。 */
+async function b76WaitToast(needle) {
+  await page.waitForFunction(
+    (want) => Array.from(document.querySelectorAll('.el-message')).some((el) => (el.textContent ?? '').includes(want)),
+    needle,
+    { timeout: 10000 }
+  )
+}
+
+/** 当前页面上的全部 toast 文本（空白折叠，便于 `includes` 断言）。 */
+async function b76Toasts() {
+  return (await page.locator('.el-message').allInnerTexts().catch(() => [])).map((t) =>
+    String(t).replace(/\s+/g, ' ').trim()
+  )
+}
+
+/**
+ * 批次 76 / 契约 §4.2 第 115 条：**在浏览器里**按 `boardLogic.ts` 同一口径算两套可达集，并找绕行格。
+ *
+ * 口径（与 `reachableCells` / `findPath` 逐字一致，别在这里另加规则）：
+ * - 邻居 = **8 邻**（四正 + 四斜）；进入一格的代价 = **目标格自己的 `moveCost`**（缺省 1）；
+ * - `passable !== 1` 不可进入；`blocked`（别的角色所在格）不可进入；
+ * - 可达 = 累计消耗 ≤ 剩余体力（原地不计入集合）；
+ * - 「只能绕行」的格 = blocked 版可达，且**不 blocked 版的最短路径会穿过某个被占格**——
+ *   说明角色确实把「本来最近的那条路」堵住了，只能绕。
+ */
+async function b76ReachablePlan(payload) {
+  return page.evaluate((p) => {
+    const { rowCount, colCount, cells, blockedKeys, start, stamina } = p
+    const keyOf = (r, c) => `${r}:${c}`
+    const byKey = new Map((cells ?? []).map((c) => [keyOf(c.rowNo, c.colNo), c]))
+    const passableOf = (cell) =>
+      cell && cell.passable !== null && cell.passable !== undefined ? cell.passable : 1
+    const moveCostOf = (cell) =>
+      Math.max(0, cell && cell.moveCost !== null && cell.moveCost !== undefined ? cell.moveCost : 1)
+    const neighbours = (r, c) => [
+      [r - 1, c],
+      [r + 1, c],
+      [r, c - 1],
+      [r, c + 1],
+      [r - 1, c - 1],
+      [r - 1, c + 1],
+      [r + 1, c - 1],
+      [r + 1, c + 1]
+    ]
+
+    // 与 `reachableCells` 同口径：8 邻 + 「进入格 moveCost」 + 可再入队松弛（0 权边也收敛到最小）
+    function reachableCost(blockedSet) {
+      const cost = new Map([[keyOf(start.rowNo, start.colNo), 0]])
+      const queue = [[start.rowNo, start.colNo]]
+      let head = 0
+      while (head < queue.length) {
+        const [r, c] = queue[head]
+        head += 1
+        const base = cost.get(keyOf(r, c)) ?? 0
+        for (const [nr, nc] of neighbours(r, c)) {
+          if (nr < 0 || nc < 0 || nr >= rowCount || nc >= colCount) continue
+          const key = keyOf(nr, nc)
+          if (blockedSet.has(key)) continue
+          const cell = byKey.get(key)
+          if (passableOf(cell) !== 1) continue
+          const next = base + moveCostOf(cell)
+          if (next > stamina) continue
+          const known = cost.get(key)
+          if (known !== undefined && known <= next) continue
+          cost.set(key, next)
+          queue.push([nr, nc])
+        }
+      }
+      cost.delete(keyOf(start.rowNo, start.colNo))
+      return cost
+    }
+
+    // 与 `findPath` 同口径：8 邻 Dijkstra（非负权），返回不含起点的最短路径与累计消耗
+    function shortestPath(blockedSet, targetRow, targetCol) {
+      const startKey = keyOf(start.rowNo, start.colNo)
+      const targetKey = keyOf(targetRow, targetCol)
+      const targetCell = byKey.get(targetKey)
+      if (blockedSet.has(targetKey) || passableOf(targetCell) !== 1) return null
+      const dist = new Map([[startKey, 0]])
+      const prev = new Map()
+      const visited = new Set()
+      for (;;) {
+        let currentKey = null
+        let currentCost = Infinity
+        for (const [key, cost] of dist) {
+          if (visited.has(key) || cost >= currentCost) continue
+          currentKey = key
+          currentCost = cost
+        }
+        if (currentKey === null) return null
+        if (currentKey === targetKey) break
+        visited.add(currentKey)
+        const [r, c] = currentKey.split(':').map(Number)
+        for (const [nr, nc] of neighbours(r, c)) {
+          if (nr < 0 || nc < 0 || nr >= rowCount || nc >= colCount) continue
+          const key = keyOf(nr, nc)
+          if (blockedSet.has(key)) continue
+          const cell = byKey.get(key)
+          if (passableOf(cell) !== 1) continue
+          const next = currentCost + moveCostOf(cell)
+          const known = dist.get(key)
+          if (known !== undefined && known <= next) continue
+          dist.set(key, next)
+          prev.set(key, currentKey)
+        }
+      }
+      const path = []
+      let cursor = targetKey
+      while (cursor !== startKey) {
+        const parent = prev.get(cursor)
+        if (parent === undefined) return null
+        const [r, c] = cursor.split(':').map(Number)
+        path.push({ rowNo: r, colNo: c })
+        cursor = parent
+      }
+      path.reverse()
+      return { path, cost: dist.get(targetKey) }
+    }
+
+    const blocked = new Set(blockedKeys ?? [])
+    const blockedReach = reachableCost(blocked)
+    const freeReach = reachableCost(new Set())
+    let detour = null
+    for (const [key, blockedCost] of blockedReach) {
+      const [rowNo, colNo] = key.split(':').map(Number)
+      const free = shortestPath(new Set(), rowNo, colNo)
+      if (!free) continue
+      const crossesCharacter = free.path.some((step) => blocked.has(keyOf(step.rowNo, step.colNo)))
+      if (!crossesCharacter) continue
+      const better =
+        detour === null ||
+        blockedCost < detour.blockedCost ||
+        (blockedCost === detour.blockedCost &&
+          (rowNo < detour.rowNo || (rowNo === detour.rowNo && colNo < detour.colNo)))
+      if (better) {
+        detour = {
+          rowNo,
+          colNo,
+          blockedCost,
+          freeCost: free.cost,
+          freePathLength: free.path.length
+        }
+      }
+    }
+    return { blockedCount: blockedReach.size, freeCount: freeReach.size, detour }
+  }, payload)
+}
+
+// ---------- 判据 114（批次 76 / D96）：地图格详情补全（真实数据）----------
+await check('批次76-114：/board.cellBuffs 恰 1 行（名称/类别/剩余 3 回合/生命值 -2）且 cells[0] 仍 5 键 / 右键格子抽屉 7 行含「该格角色 + 该格增减益」「效果说明」行已删（§73 / §2 / §4.2）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+  const buffName = `B76格增减益_${suffix}`
+  const npcName = `B76格子NPC_${suffix}`
+  let mapId = ''
+  let mapCellId = ''
+  let buffId = ''
+
+  try {
+    // ---------- ① 夹具：剧本 / 章节 / 发布 / 上架 + 3×3 图（campaignName: null = 只建到图）----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: `B76剧本_${suffix}`,
+      chapterName: `B76章节_${suffix}`,
+      campaignName: null,
+      mapName: `B76地图_${suffix}`,
+      rowCount: 3,
+      colCount: 3
+    })
+    must(
+      !!fresh.scenarioId && !!fresh.chapterId && !!fresh.mapId,
+      `本轮剧本 / 章节 / 地图应已建好：${JSON.stringify(fresh)}`
+    )
+    must(
+      fresh.campaignId === null,
+      `campaignName=null 时 helper 只建到图、不建战役（本批要「先挂模板再建战役」触发 materialize）：实际 campaignId=${JSON.stringify(fresh.campaignId)}`
+    )
+    mapId = fresh.mapId
+
+    // ---------- ② 增减益定义（生命值 -2，默认持续 3）→ 挂到 (1,1)（持续 3）----------
+    buffId = await b71CreateEnabledBuff(
+      buffName,
+      [{ effectTarget: 'HEALTH_POINT', attrCode: null, effectValue: -2 }],
+      3
+    )
+    const cellList = await apiProbe(page, `/api/maps/${mapId}/cells`, 'GET')
+    must(
+      cellList.status === 200 && cellList.body?.code === 0,
+      `读 3×3 图的地图格应成功：${cellList.status}/${JSON.stringify(cellList.body)}`
+    )
+    const cellRow = (cellList.body?.data ?? []).find((c) => c.rowNo === 1 && c.colNo === 1)
+    must(
+      !!cellRow?.mapCellId,
+      `3×3 图应含 (1,1) 这一格：实际 ${JSON.stringify((cellList.body?.data ?? []).map((c) => [c.rowNo, c.colNo]))}`
+    )
+    mapCellId = cellRow.mapCellId
+    const attach = await apiProbe(page, `/api/maps/${mapId}/cells/${mapCellId}/buffs/${buffId}`, 'PUT', {
+      durationRounds: 3
+    })
+    must(
+      attach.status === 200 && attach.body?.code === 0,
+      `把增减益挂到 (1,1) 应成功：${attach.status}/${JSON.stringify(attach.body)}`
+    )
+
+    // ---------- ③ 建战役 B（物化第 1 章）→ /board 真值 ----------
+    const created = await apiProbe(page, '/api/campaigns', 'POST', {
+      campaignName: `B76战役_${suffix}`,
+      scenarioId: fresh.scenarioId
+    })
+    must(
+      created.status === 200 && created.body?.code === 0,
+      `建战役应成功（触发本章 materialize）：${created.status}/${JSON.stringify(created.body)}`
+    )
+    const campaignId = created.body.data.campaignId
+    const boardResp = await apiProbe(page, `/api/campaigns/${campaignId}/board`, 'GET')
+    must(
+      boardResp.status === 200 && boardResp.body?.code === 0,
+      `/board 应可读：${boardResp.status}/${JSON.stringify(boardResp.body)}`
+    )
+    const boardView = boardResp.body.data
+    must(
+      Array.isArray(boardView.cellBuffs),
+      `/board 应带稀疏顶层数组 cellBuffs（没有实例行也必须是 []，不能是 null）：实际 ${JSON.stringify(boardView.cellBuffs)}`
+    )
+    must(
+      boardView.cellBuffs.length === 1,
+      `/board.cellBuffs 应恰 1 行（本轮只在 (1,1) 挂了一条模板）：实际 ${JSON.stringify(boardView.cellBuffs)}`
+    )
+    const cellBuff = boardView.cellBuffs[0]
+    must(
+      cellBuff.rowNo === 1 && cellBuff.colNo === 1,
+      `格增减益坐标应为 (1,1)：实际 ${JSON.stringify(cellBuff)}`
+    )
+    must(
+      cellBuff.buffId === buffId && cellBuff.buffName === buffName && cellBuff.buffCategory === 'DEBUFF',
+      `格增减益行应带回定义 id / 名称 / 类别：实际 ${JSON.stringify(cellBuff)}`
+    )
+    must(
+      cellBuff.remainingRounds === 3,
+      `格增减益剩余回合应为 3（物化自模板 durationRounds=3）：实际 ${JSON.stringify(cellBuff.remainingRounds)}`
+    )
+    must(
+      Array.isArray(cellBuff.effects) &&
+        cellBuff.effects.length === 1 &&
+        cellBuff.effects[0].effectTarget === 'HEALTH_POINT' &&
+        cellBuff.effects[0].effectValue === -2,
+      `格增减益效果应按定义展开为 HEALTH_POINT -2：实际 ${JSON.stringify(cellBuff.effects)}`
+    )
+    const firstCellKeys = Object.keys((boardView.cells ?? [])[0] ?? {})
+    must(
+      firstCellKeys.length === 5,
+      `cells[0] 的键数必须仍是 5（体积纪律：不把说明塞进 cells）：实际 ${JSON.stringify(firstCellKeys)}`
+    )
+
+    // ---------- ④ NPC 拉进战役并放到 (1,1)（抽屉「该格角色」的数据来源）----------
+    const npcId = await b31CreateNpc(npcName, {
+      strength: 2,
+      constitution: 2,
+      spirit: 2,
+      agility: 2,
+      charm: 2
+    })
+    const added = await apiProbe(page, `/api/campaigns/${campaignId}/characters`, 'POST', {
+      characterId: npcId
+    })
+    must(
+      added.status === 200 && added.body?.code === 0,
+      `把 NPC 拉进战役应成功：${added.status}/${JSON.stringify(added.body)}`
+    )
+    const placed = await apiProbe(page, `/api/characters/${npcId}/position`, 'PUT', {
+      mapId,
+      rowNo: 1,
+      colNo: 1
+    })
+    must(
+      placed.status === 200 && placed.body?.code === 0,
+      `把 NPC 放到 (1,1) 应成功（同格有格增减益不影响站位）：${placed.status}/${JSON.stringify(placed.body)}`
+    )
+
+    // ---------- ⑤ 真浏览器：右键 (1,1) 菱形下部（避开棋子命中区）→ 「查看详情（格子）」→ 抽屉 ----------
+    await page.goto(`${BASE}/campaigns/${campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const geo = await b76Canvas2d(3, 3, 1)
+    await geo.canvas.click({ position: b76CellPoint(geo, 1, 1, 0.9), button: 'right' })
+    const menuItem = page.locator('[data-testid="board-context-menu-item"]')
+    await menuItem.waitFor({ state: 'visible', timeout: 15000 })
+    const menuText = (await menuItem.innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      menuText.includes('格子'),
+      `右键 (1,1) 的菱形下部命中的应是「格子」（不是棋子，棋子命中区在格心上方）：实际菜单「${menuText}」`
+    )
+    await menuItem.click()
+    await page.locator('[data-testid="board-detail-drawer"]').waitFor({ state: 'visible', timeout: 15000 })
+
+    const charactersCell = page.locator('[data-testid="board-detail-cell-characters"]')
+    await charactersCell.waitFor({ state: 'visible', timeout: 15000 })
+    const charactersText = (await charactersCell.innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      charactersText.includes(npcName),
+      `「该格角色」应含放在 (1,1) 的 NPC 名「${npcName}」：实际「${charactersText}」`
+    )
+    must(
+      charactersText.includes('NPC'),
+      `「该格角色」应带字典 CHARACTER_KIND 的中文类别「NPC」：实际「${charactersText}」`
+    )
+
+    const buffsCell = page.locator('[data-testid="board-detail-cell-buffs"]')
+    await buffsCell.waitFor({ state: 'visible', timeout: 15000 })
+    // 字典是异步加载的：效果摘要里的「生命值」来自 `BUFF_EFFECT_TARGET` 的中文，
+    // 字典没到位时会先渲染成码值。等它变成中文再断言（不是放宽判据，只是别把加载竞态当缺陷）。
+    await page
+      .waitForFunction(
+        () => {
+          const el = document.querySelector('[data-testid="board-detail-cell-buffs"]')
+          return !!el && (el.textContent ?? '').includes('生命值')
+        },
+        undefined,
+        { timeout: 15000 }
+      )
+      .catch(() => undefined)
+    const buffsText = (await buffsCell.innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      buffsText.includes(buffName),
+      `「该格增减益」应含增减益名「${buffName}」：实际「${buffsText}」`
+    )
+    must(
+      buffsText.includes('生命值') && buffsText.includes('-2'),
+      `「该格增减益」的效果摘要应含「生命值 -2」（复用 buffShared.effectsSummaryOf 的口径）：实际「${buffsText}」`
+    )
+    must(
+      buffsText.includes('剩 3 回合'),
+      `「该格增减益」应带剩余回合「剩 3 回合」：实际「${buffsText}」`
+    )
+    must(
+      (await page.locator('[data-testid="board-detail-effect"]').count()) === 0,
+      '「效果说明」行已删：board-detail-effect 不应再存在于任何详情抽屉里'
+    )
+    const labels = (
+      await page.locator('[data-testid="board-detail-drawer"] .el-descriptions__label').allInnerTexts()
+    ).map((t) => String(t).replace(/\s+/g, ' ').trim())
+    const wantLabels = ['行列', '地形', '可否通行', '移动消耗', '该格角色', '该格增减益', '是否在建筑内']
+    must(
+      labels.length === 7 && wantLabels.every((want, i) => labels[i] === want),
+      `格子详情应固定 7 行且顺序为 ${JSON.stringify(wantLabels)}：实际 ${JSON.stringify(labels)}`
+    )
+    await page.screenshot({ path: path.join(OUT, '114-b76-cell-detail.png') })
+  } finally {
+    // 自清理：取消挂靠 + 停用定义（战役没有删除端点，实例行随战役留着——本条用独立剧本，不污染他条）
+    if (mapId && mapCellId && buffId) {
+      await apiProbe(page, `/api/maps/${mapId}/cells/${mapCellId}/buffs/${buffId}/remove`, 'POST').catch(() => {})
+    }
+    if (buffId) {
+      await b71DisableBuff(buffId).catch(() => {})
+    }
+  }
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
+// ---------- 判据 115（批次 76 / D96）：移动路径避让（占位角色真的从可达集里被剔除）----------
+// 自包含夹具（Lead 要求，2026-11-06）：**不用演示战役**——「迷雾灯塔·在途团」的战斗状态 / 当前行动者 /
+// 站位会被前面 113 条判据改过，把本条判据的成败挂在别人身上迟早假红。这里自建 4×4 图 + 战役 + 两张 NPC，
+// 且**没有进行中的战斗**（`turn_order` 全空 → 战役层 currentActorCampaignCharacterId 为 null），
+// 走契约 §1.2 的「面板行动者」回落路径（批次 65 已证明这种场景移动可用）：
+//   - mover = `/board.characters[]` 里第一张「我能操作 + 在用 + 已放位」的卡（页面 `campaignFallbackActor`）；
+//   - barrier = 另一张；mover 放 (0,0)、barrier 放 (0,1)（挡在 mover 右邻格，绕行格才存在）。
+await check('批次76-115：移动模式下画布可达格数 = blocked 版且 < 不 blocked 版 / 点别的角色所在格提示「不能作为移动目标」且无确认条 / 点只能绕行的格出现确认条、取消不发写请求（§3 / §4.2）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+
+  // ---------- ① 自建夹具：剧本 / 章节 / 发布 / 上架 / 战役 + 4×4 图（无战斗）----------
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: `B76移动剧本_${suffix}`,
+    chapterName: `B76移动章节_${suffix}`,
+    campaignName: `B76移动战役_${suffix}`,
+    mapName: `B76移动地图_${suffix}`,
+    rowCount: 4,
+    colCount: 4
+  })
+  must(!!fresh.campaignId && !!fresh.mapId, `本轮战役 / 4×4 图应已建好：${JSON.stringify(fresh)}`)
+  const campaignId = fresh.campaignId
+  const mapId = fresh.mapId
+
+  const moverName = `B76行动者_${suffix}`
+  const barrierName = `B76挡路者_${suffix}`
+  const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+  // ⚠️ 先建 mover 卡、先拉进战役：`/board.characters[]` 按 `cc.created_at` 升序，
+  // 页面 `exploreActor` 取这个顺序里的第一张 → mover 必须排在 barrier 前面。
+  const moverNpcId = await b31CreateNpc(moverName, npcNumbers)
+  const barrierNpcId = await b31CreateNpc(barrierName, npcNumbers)
+  const addMover = await apiProbe(page, `/api/campaigns/${campaignId}/characters`, 'POST', {
+    characterId: moverNpcId
+  })
+  must(
+    addMover.status === 200 && addMover.body?.code === 0,
+    `把行动者 NPC「${moverName}」拉进战役应成功：${addMover.status}/${JSON.stringify(addMover.body)}`
+  )
+  const addBarrier = await apiProbe(page, `/api/campaigns/${campaignId}/characters`, 'POST', {
+    characterId: barrierNpcId
+  })
+  must(
+    addBarrier.status === 200 && addBarrier.body?.code === 0,
+    `把挡路 NPC「${barrierName}」拉进战役应成功：${addBarrier.status}/${JSON.stringify(addBarrier.body)}`
+  )
+  const placeMover = await apiProbe(page, `/api/characters/${moverNpcId}/position`, 'PUT', {
+    mapId,
+    rowNo: 0,
+    colNo: 0
+  })
+  must(
+    placeMover.status === 200 && placeMover.body?.code === 0,
+    `把行动者放到 (0,0) 应成功：${placeMover.status}/${JSON.stringify(placeMover.body)}`
+  )
+  const placeBarrier = await apiProbe(page, `/api/characters/${barrierNpcId}/position`, 'PUT', {
+    mapId,
+    rowNo: 0,
+    colNo: 1
+  })
+  must(
+    placeBarrier.status === 200 && placeBarrier.body?.code === 0,
+    `把挡路者放到 (0,1) 应成功：${placeBarrier.status}/${JSON.stringify(placeBarrier.body)}`
+  )
+
+  // ---------- ② /board 真值：无战斗 + 行动者 / 挡路者 / 体力 ----------
+  const boardView = await b64Board(campaignId)
+  must(
+    boardView.battle === null,
+    `自建战役应**没有**进行中的战斗（本条走 §1.2 的「面板行动者」路径）：实际 ${JSON.stringify(boardView.battle)}`
+  )
+  const meResp = await apiProbe(page, '/api/users/me', 'GET')
+  const myUserId = meResp.body?.data?.userId ?? ''
+  must(!!myUserId, `读当前账号 userId 失败：${meResp.status}/${JSON.stringify(meResp.body)}`)
+  // 页面 `campaignFallbackActor → exploreActor` 的判据：我能操作（ownerUserId === 我）+ 在用 + 已放位，
+  // 按 `/board.characters[]` 顺序取第一张。
+  const positioned = (boardView.characters ?? []).filter(
+    (c) => c.ownerUserId === myUserId && c.status === 'ACTIVE' && c.rowNo !== null && c.colNo !== null
+  )
+  must(
+    positioned.length === 2,
+    `图上应恰有 2 张「我能操作 + 在用 + 已放位」的卡：实际 ${JSON.stringify(
+      (boardView.characters ?? []).map((c) => ({
+        name: c.characterName,
+        owner: c.ownerUserId,
+        status: c.status,
+        row: c.rowNo,
+        col: c.colNo
+      }))
+    )}`
+  )
+  const mover = positioned[0]
+  const barrier = positioned[1]
+  must(
+    mover.characterName === moverName && mover.rowNo === 0 && mover.colNo === 0,
+    `面板行动者应是**先放位**的「${moverName}」在 (0,0)（= /board.characters[] 顺序第一张，页面 exploreActor）：` +
+      `实际 ${JSON.stringify({ name: mover.characterName, row: mover.rowNo, col: mover.colNo })}`
+  )
+  must(
+    barrier.characterName === barrierName && barrier.rowNo === 0 && barrier.colNo === 1,
+    `挡路角色应是「${barrierName}」在 (0,1)：实际 ${JSON.stringify({
+      name: barrier.characterName,
+      row: barrier.rowNo,
+      col: barrier.colNo
+    })}`
+  )
+  // 体力口径与页面 `refreshStamina` 相同：board 的 characters[].staminaPoint 优先，没有才读位置接口
+  let stamina = typeof mover.staminaPoint === 'number' ? mover.staminaPoint : null
+  if (stamina === null) {
+    const posResp = await apiProbe(
+      page,
+      `/api/characters/${mover.characterId}/position?mapId=${encodeURIComponent(mapId)}`,
+      'GET'
+    )
+    stamina =
+      posResp.status === 200 &&
+      posResp.body?.code === 0 &&
+      typeof posResp.body.data?.staminaPoint === 'number'
+        ? posResp.body.data.staminaPoint
+        : null
+  }
+  must(
+    typeof stamina === 'number' && stamina > 0,
+    '面板行动者应读到剩余体力（可达格 BFS 的唯一输入）：' +
+      `board.characters[].staminaPoint=${JSON.stringify(mover.staminaPoint)}、兜底后=${JSON.stringify(stamina)}`
+  )
+
+  const tokens = [mover, barrier].map((c) => ({
+    campaignCharacterId: c.campaignCharacterId,
+    characterName: c.characterName,
+    rowNo: c.rowNo,
+    colNo: c.colNo
+  }))
+
+  // ---------- ③ 浏览器里按 boardLogic 同口径算两套可达集 ----------
+  const plan = await b76ReachablePlan({
+    rowCount: Number(boardView.rowCount),
+    colCount: Number(boardView.colCount),
+    cells: (boardView.cells ?? []).map((c) => ({
+      rowNo: c.rowNo,
+      colNo: c.colNo,
+      passable: c.passable,
+      moveCost: c.moveCost
+    })),
+    blockedKeys: tokens.map((t) => `${t.rowNo}:${t.colNo}`),
+    start: { rowNo: mover.rowNo, colNo: mover.colNo },
+    stamina
+  })
+  must(
+    plan.blockedCount > 0,
+    `面板行动者（${mover.characterName}，体力 ${stamina}）在 4×4 图上应有可达格：实际 ${plan.blockedCount}`
+  )
+  must(
+    plan.blockedCount < plan.freeCount,
+    '把挡路角色所在格当 blocked 后可达格数必须变小（占位角色真的被剔除）：' +
+      `blocked=${plan.blockedCount}、不 blocked=${plan.freeCount}`
+  )
+  must(
+    !!plan.detour,
+    '4×4 图上应存在「只能绕行到达」的格（不 blocked 的最短路径穿过挡路格）：' +
+      `blocked 可达 ${plan.blockedCount} 格 / 不 blocked ${plan.freeCount} 格`
+  )
+
+  // ---------- ④ 桌面（2D 画布）：无战斗 → 面板行动者存在即「移动」可用 ----------
+  await page.goto(`${BASE}/campaigns/${campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  const moveButton = page.locator('[data-testid="board-move-button"]')
+  await moveButton.waitFor({ state: 'visible', timeout: 20000 })
+  const panelActorText = ((await page.locator('[data-testid="board-panel-actor"]').innerText().catch(() => '')) ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  must(
+    panelActorText.includes(moverName),
+    `行动面板的行动者应是「${moverName}」（页面 exploreActor 选顺序第一张）：实际「${panelActorText}」`
+  )
+  const panelBlocked = ((await page.locator('[data-testid="board-panel-blocked"]').innerText().catch(() => '')) ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  must(
+    await moveButton.isEnabled(),
+    `无战斗且面板行动者存在时「移动」按钮必须可点（§1.2 / 批次 65）：实际禁用；面板提示=${JSON.stringify(panelBlocked)}`
+  )
+  await moveButton.click()
+  await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+
+  const tokenCount = tokens.length
+  await page
+    .waitForFunction(
+      (want) => {
+        const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+        return !!el && Number(el.dataset.reachableCount) === want
+      },
+      plan.blockedCount,
+      { timeout: 20000 }
+    )
+    .catch(() => undefined)
+  const geo = await b76Canvas2d(Number(boardView.rowCount), Number(boardView.colCount), tokenCount)
+  must(
+    geo.reachableCount === plan.blockedCount,
+    `画布 data-reachable-count 应等于「blocked 版可达格数」${plan.blockedCount}：实际 ${geo.reachableCount}` +
+      `（不 blocked 版是 ${plan.freeCount}；两者不等才证明挡路角色所在格从可达集里被剔除了）`
+  )
+
+  // 从此刻起盯写请求：被挡 / 取消这两条路径都**不得**下发任何移动写请求（契约 §3 第 5 条）。
+  // 无战斗时移动写口是 `PUT /api/characters/{id}/position`（不是 `/actions`），两条都盯。
+  const writeRequests = []
+  const trackWrite = (req) => {
+    try {
+      const u = new URL(req.url())
+      if (req.method() === 'POST' && u.pathname.endsWith('/actions')) {
+        writeRequests.push(`POST ${u.pathname}`)
+      } else if (req.method() === 'PUT' && /^\/api\/characters\/[^/]+\/position$/.test(u.pathname)) {
+        writeRequests.push(`PUT ${u.pathname}`)
+      }
+    } catch {
+      // 非 http(s) / 非法 URL：与写请求无关
+    }
+  }
+  page.on('request', trackWrite)
+
+  try {
+    // ---------- ⑤ 点「挡路角色所在格」→ 明确提示「不能作为移动目标」，且没有确认条 ----------
+    // 点在菱形中心下方 0.9*halfH（避开棋子命中区）：左键命中的是**格子**，走 prepareMove 的分支 ①。
+    await geo.canvas.click({ position: b76CellPoint(geo, barrier.rowNo, barrier.colNo, 0.9) })
+    await b76WaitToast('不能作为移动目标')
+    const warningToasts = await b76Toasts()
+    must(
+      warningToasts.some(
+        (t) => t.includes('不能作为移动目标') && t.includes(barrier.characterName ?? barrier.campaignCharacterId)
+      ),
+      `点挡路角色所在格应提示「有「名字」站着，不能作为移动目标」：实际 toast=${JSON.stringify(warningToasts)}`
+    )
+    must(
+      (await page.locator('[data-testid="board-path-confirm-bar"]').count()) === 0,
+      '被别的角色占住时不出现「确认移动」条（连路径都不该算出来）'
+    )
+
+    // ---------- ⑥ 点「只能绕行到达」的格 → 出现确认条（预览含「格」）→ 取消（不发写请求） ----------
+    await geo.canvas.click({ position: b76CellPoint(geo, plan.detour.rowNo, plan.detour.colNo) })
+    await page.locator('[data-testid="board-path-confirm-bar"]').waitFor({ state: 'visible', timeout: 15000 })
+    const previewText = (await page.locator('[data-testid="board-path-preview"]').innerText())
+      .replace(/\s+/g, ' ')
+      .trim()
+    must(
+      previewText.includes('格'),
+      `绕行格的确认条预览应含「N 格」（本次移动格数）：实际「${previewText}」（候选格 ${JSON.stringify(plan.detour)}）`
+    )
+    await page.locator('[data-testid="board-path-cancel"]').click()
+    await page
+      .waitForFunction(() => document.querySelectorAll('[data-testid="board-path-confirm-bar"]').length === 0, undefined, {
+        timeout: 10000
+      })
+      .catch(() => undefined)
+    must(
+      (await page.locator('[data-testid="board-path-confirm-bar"]').count()) === 0,
+      '点「取消」后确认条应消失（不发任何写请求）'
+    )
+    must(
+      writeRequests.length === 0,
+      `「被挡住 / 取消」两条路径都不该下发移动写请求：实际 ${JSON.stringify(writeRequests)}`
+    )
+
+    // ---------- ⑦ 移动模式下点「自己」的棋子：沿用「行动者已经站在 (r, c) 这一格」（§3 第 3 条）----------
+    await geo.canvas.click({ position: b76TokenPoint(geo, mover.rowNo, mover.colNo) })
+    const selfText = `行动者已经站在 (${mover.rowNo}, ${mover.colNo}) 这一格`
+    await b76WaitToast(selfText).catch(() => undefined)
+    const selfToasts = await b76Toasts()
+    must(
+      selfToasts.some((t) => t.includes(selfText)),
+      `移动模式下点自己的棋子应提示「${selfText}」：实际 toast=${JSON.stringify(selfToasts)}`
+    )
+  } finally {
+    page.off('request', trackWrite)
+  }
+
+  await page.screenshot({ path: path.join(OUT, '115-b76-move-blocked.png') })
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+})
+
 await aiStub.close()
 
 await browser.close()

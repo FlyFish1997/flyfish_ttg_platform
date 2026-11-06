@@ -889,6 +889,31 @@ export interface CampaignBoardCellView {
   moveCost: number | null
 }
 
+/**
+ * 桌面聚合里**一格挂了增减益实例**（契约 **§73** / 批次 76；`/board` 的稀疏顶层数组 `cellBuffs`）。
+ *
+ * 为什么是**顶层稀疏数组**、不塞进 {@link CampaignBoardCellView}：桌面画布 200×200 最多 4 万格，
+ * `cells[]` 只带「能不能走 / 走一格花几点」；逐格带说明文本会把响应打爆（体积纪律，§54.5 / §73.1）。
+ * 只有**挂了实例行**的格子才有元素，大多数战役这个数组是空的 `[]`（不是 `null`）。
+ *
+ * 只含 `target_type = MAP_CELL` 的战役实例行（`T_CAMPAIGN_BUFF`）；角色实例行走
+ * `GET /campaigns/{id}/buffs`，**不在这里**。
+ */
+export interface CampaignBoardCellBuffView {
+  /** 0 起（与桌面坐标口径一致）。 */
+  rowNo: number
+  colNo: number
+  buffId: string
+  /** 取不到定义名时为 `null`（前端回落 `buffId`）。 */
+  buffName: string | null
+  /** 字典 `BUFF_CATEGORY`：`BUFF` / `DEBUFF`。**只是展示分类**（§28 R3）。 */
+  buffCategory: string | null
+  /** 剩余回合（实例层字段，**不是**模板层的 `durationRounds`）；正常读到的都 ≥ 1。 */
+  remainingRounds: number | null
+  /** 读取时按定义展开的效果行（与 {@link CampaignBuffView.effects} 同一份口径）。 */
+  effects: BuffEffectView[]
+}
+
 /** 桌面聚合里的一栋**落位建筑**（`REMOVED` 不返回；`isEntrance === 1` 画出入口 ▲）。 */
 export interface CampaignBoardBuildingCellView {
   rowNo: number
@@ -1112,6 +1137,19 @@ export interface CampaignBoardView {
   chapterNo: number | null
   /** 本战役**可切换**的章节清单（按 `chapterNo` 升序；第 1 章 ~ 当前进度章节）。 */
   chapters: BoardChapterView[]
+
+  // ---------- （契约 §73：地图格详情 / 批次 76）----------
+
+  /**
+   * **本章地图上已物化的格增减益实例**（稀疏顶层数组；契约 **§73.1**）。
+   *
+   * - 排序：`rowNo` 升序 → `colNo` 升序 → `buffId` 升序（稳定、可断言）；
+   * - 无地图（`mapId = null`）或没有实例行 → 空数组，**绝不 `null`**；
+   * - 物化时机沿用 §70.8（建战役 / 开章时从 `T_MAP_CELL_BUFF` 模板复制，之后挂模板不回溯）。
+   *
+   * ⚠️ **可选**：后端字段落地前这里是 `undefined`，消费方一律 `?? []`，不要当必填来断言。
+   */
+  cellBuffs?: CampaignBoardCellBuffView[]
 }
 
 // ---------- 地图 ----------

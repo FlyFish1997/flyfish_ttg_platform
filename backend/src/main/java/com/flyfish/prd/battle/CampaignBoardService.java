@@ -1,6 +1,9 @@
 package com.flyfish.prd.battle;
 
 import com.flyfish.prd.asset.DefaultAssets;
+import com.flyfish.prd.campaignbuff.CampaignBuffDtos;
+import com.flyfish.prd.campaignbuff.CampaignBuffService;
+import com.flyfish.prd.campaignbuff.CampaignBuffTypes;
 import com.flyfish.prd.characterability.CharacterAbilityService;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
@@ -11,7 +14,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 战役桌面聚合读口（契约 §54.4 第二行 / §54.5）。
@@ -85,15 +91,26 @@ public class CampaignBoardService {
      */
     private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader;
 
+    /**
+     * （契约 §73 / 批次 76 §1.2）格增减益的唯一读实现：`/board` 的 `cellBuffs[]` 直接复用
+     * {@link CampaignBuffService#list}（§70.7 的唯一读实现），不在本类重写"读实例行 + 展开定义"。
+     *
+     * **不构成 bean 循环**：它只依赖增减益仓储 / 定义服务 / 镜像管理器，不依赖本类。
+     * 归属与可见性仍由本类的 `requireVisibleCampaign` 判完，这里只是裸读。
+     */
+    private final CampaignBuffService campaignBuffService;
+
     public CampaignBoardService(JdbcTemplate jdbc, BattleService battleService,
                                 CharacterStaminaStore staminaStore,
                                 CharacterAbilityService characterAbilityService,
-                                com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader) {
+                                com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader,
+                                CampaignBuffService campaignBuffService) {
         this.jdbc = jdbc;
         this.battleService = battleService;
         this.staminaStore = staminaStore;
         this.characterAbilityService = characterAbilityService;
         this.campaignSnapshotReader = campaignSnapshotReader;
+        this.campaignBuffService = campaignBuffService;
     }
 
     /**
@@ -131,6 +148,9 @@ public class CampaignBoardService {
         List<CampaignBoardDtos.BuildingView> buildings = map == null ? List.of() : buildingsOf(map.mapId());
         List<CampaignBoardDtos.CharacterView> characters =
                 charactersOf(campaignId, map == null ? null : map.mapId());
+        // 契约 §73：格增减益是**稀疏顶层数组**（不塞进 cells[]，守住桌面画布的体积纪律）
+        List<CampaignBoardDtos.CellBuffView> cellBuffs =
+                cellBuffsOf(campaignId, map == null ? null : map.mapId());
 
         return new CampaignBoardDtos.CampaignBoardView(
                 campaign.campaignId(), campaign.campaignName(), campaign.status(),
@@ -147,7 +167,8 @@ public class CampaignBoardService {
                 cells, buildings, characters,
                 battleOf(campaignId, map == null ? null : map.mapId()),
                 targetChapterNo,
-                chaptersOf(campaign.scenarioId(), currentChapterNo));
+                chaptersOf(campaign.scenarioId(), currentChapterNo),
+                cellBuffs);
     }
 
     // ---------- 权限 ----------
@@ -311,6 +332,59 @@ public class CampaignBoardService {
                         rs.getString("cell_type"), rs.getObject("is_entrance", Integer.class),
                         rs.getObject("passable", Integer.class)),
                 mapBuildingId);
+    }
+
+    // ---------- 格增减益（契约 §73 / 批次 76 §1） ----------
+
+    /**
+     * 本章地图上**已物化**的格增减益（`/board.cellBuffs[]`，契约 §73）。
+     *
+     * 三段：
+     * 1. `mapId == null`（这一章还没画图）→ **空数组**：没有图就没有"格子上挂着什么"这回事；
+     * 2. 一次查出本章 `map_cell_id → (row_no, col_no)` 索引（不逐条实例回查地图格）；
+     * 3. 实例行走 {@link CampaignBuffService#list}（§70.7 的唯一读实现，只取 `MAP_CELL` 类——
+     *    角色实例行由 `/campaigns/{id}/buffs` 出，这里不重复列）。
+     *
+     * **不属于本章地图的 `targetId` 直接跳过**：脏数据（别的图的格子、格子已被删）不该让整张桌面 500，
+     * 与 `CampaignBuffService#viewsOf` 对缺失派生数据「宁可显示成空」同一条口径。
+     *
+     * 排序 `rowNo → colNo → buffId`：稳定、可断言，也让前端按行扫过去就是显示顺序。
+     */
+    private List<CampaignBoardDtos.CellBuffView> cellBuffsOf(String campaignId, String mapId) {
+        if (mapId == null) {
+            return List.of();
+        }
+        Map<String, PositionRef> cellCoords = new HashMap<>();
+        jdbc.query("select map_cell_id, row_no, col_no from public.t_map_cell where map_id = ?",
+                rs -> {
+                    cellCoords.put(rs.getString("map_cell_id"),
+                            new PositionRef(rs.getObject("row_no", Integer.class),
+                                    rs.getObject("col_no", Integer.class)));
+                },
+                mapId);
+
+        List<CampaignBoardDtos.CellBuffView> views = new ArrayList<>();
+        for (CampaignBuffDtos.CampaignBuffView instance
+                : campaignBuffService.list(campaignId, CampaignBuffTypes.MAP_CELL)) {
+            PositionRef coords = instance.targetId() == null ? null : cellCoords.get(instance.targetId());
+            if (coords == null) {
+                continue;   // 脏行：目标格不在本章地图上（另一张图 / 已删格）→ 跳过，不 500
+            }
+            views.add(new CampaignBoardDtos.CellBuffView(
+                    coords.rowNo(), coords.colNo(),
+                    instance.buffId(), instance.buffName(), instance.buffCategory(),
+                    instance.remainingRounds(), instance.effects()));
+        }
+        // 显式类型参数：nullsLast 与 comparing 叠加时 javac 推不出 naturalOrder 的元素类型
+        // （与 CampaignBuffService#list 的排序写法同一理由）。
+        views.sort(Comparator
+                .comparing(CampaignBoardDtos.CellBuffView::rowNo,
+                        Comparator.nullsLast(Comparator.<Integer>naturalOrder()))
+                .thenComparing(CampaignBoardDtos.CellBuffView::colNo,
+                        Comparator.nullsLast(Comparator.<Integer>naturalOrder()))
+                .thenComparing(CampaignBoardDtos.CellBuffView::buffId,
+                        Comparator.nullsLast(Comparator.<String>naturalOrder())));
+        return views;
     }
 
     // ---------- 角色 ----------

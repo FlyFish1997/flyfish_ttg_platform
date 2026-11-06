@@ -44,6 +44,9 @@ import type {
 import PositionDialog from '../../components/position/PositionDialog.vue'
 import { cellKey, chebyshev, findPath, reachableCells } from './boardLogic'
 import type { PathStep } from './boardLogic'
+// 批次 76 / 契约 §2：「该格增减益」的效果摘要与类别中文复用增减益模块的同一份口径
+// （`effectTarget = ATTR` 显示属性名、否则显示目标名——各写一遍必然打脸）。
+import { categoryLabelOf, effectsSummaryOf } from '../buff/buffShared'
 
 /**
  * **战役桌面**（`docs/接口契约.md` §54.10；原方案文档 `docs/战役管理重做方案.md` 已删除）。
@@ -1893,6 +1896,22 @@ function prepareMove(rowNo: number, colNo: number): void {
     ElMessage.warning('行动者还没有位置记录，没法算移动路径：先把它放到图上（「站位」）。')
     return
   }
+  // （契约 §3 第 1 条，批次 76）：目标格站着**别的**角色 → 移动同格互斥（后端 `40913`），
+  // 前端先把话说清楚，连路径都不算，更不出现确认条。放在这里（第一个判断）：
+  // 无论体力够不够、地形通不通，「这一格有人」都是用户最该先知道的原因。
+  const moverCampaignCharacterId = moverCharacter.value?.campaignCharacterId ?? ''
+  const occupied = tokens.value.find(
+    (token) =>
+      token.rowNo === rowNo && token.colNo === colNo && token.campaignCharacterId !== moverCampaignCharacterId
+  )
+  if (occupied) {
+    pendingMove.value = null
+    ElMessage.warning(
+      `(${rowNo}, ${colNo}) 已经有「${occupied.characterName ?? occupied.campaignCharacterId}」站着，` +
+        '不能作为移动目标（同一格只能站一个角色）。'
+    )
+    return
+  }
   if (pos.rowNo === rowNo && pos.colNo === colNo) {
     ElMessage.info(`行动者已经站在 (${rowNo}, ${colNo}) 这一格`)
     return
@@ -1918,6 +1937,40 @@ function prepareMove(rowNo: number, colNo: number): void {
   })
   if (!found) {
     pendingMove.value = null
+    // （契约 §3 第 2 条，批次 76）：被别的角色挡住时**说清是谁挡的**。
+    // 判法是「换成空 blocked 集再算一次」：还能算出路径 → 失败只因角色占位（否则就是真没路 / 越界 /
+    // 地形不可通行，沿用原文案）。列出无阻挡最短路径上被占的格（最多 3 个，按路径顺序）。
+    const free = findPath({
+      rowCount: rowCount.value,
+      colCount: colCount.value,
+      cells: canvasCells.value,
+      startRow: pos.rowNo,
+      startCol: pos.colNo,
+      targetRow: rowNo,
+      targetCol: colNo,
+      blocked: new Set<string>()
+    })
+    if (free) {
+      const blockers: string[] = []
+      for (const step of free.path) {
+        if (!occupiedKeys.value.has(cellKey(step.rowNo, step.colNo))) {
+          continue
+        }
+        const token = tokens.value.find((t) => t.rowNo === step.rowNo && t.colNo === step.colNo)
+        const name = token?.characterName ?? token?.campaignCharacterId ?? '角色'
+        blockers.push(`「${name}」（第 ${step.rowNo} 行第 ${step.colNo} 列）`)
+        if (blockers.length >= 3) {
+          break
+        }
+      }
+      if (blockers.length > 0) {
+        ElMessage.warning(
+          `路径被其他角色挡住：走不过${blockers.join('、')}；` +
+            '这条路线绕不过去，可以先移开障碍角色或换个目标。'
+        )
+        return
+      }
+    }
     ElMessage.warning(
       `从 (${pos.rowNo}, ${pos.colNo}) 到 (${rowNo}, ${colNo}) 没有可通行的路径（不可通行 / 已被占 / 越界）。`
     )
@@ -2048,11 +2101,34 @@ function onBoardCellClick(rowNo: number, colNo: number): void {
   prepareMove(rowNo, colNo)
 }
 
-/** 点棋子：选目标模式的快捷入口（选中该角色）。 */
+/**
+ * 点棋子：选目标模式的快捷入口（选中该角色）。
+ *
+ * （契约 §3 第 3 条，批次 76）**移动模式下点棋子**也要给明确反馈：
+ * - 点自己 → 沿用「行动者已经站在 (r, c) 这一格」；
+ * - 点别的角色 → 那一格被占（同格互斥 `40913`），文案与 {@link prepareMove} 的目标格被占分支逐字一致。
+ * 不新增任何请求：移动仍然只走「点格子 → 预览 → 确认」那一条。
+ */
 function onTokenClick(campaignCharacterId: string): void {
   if (mode.value === 'item' || mode.value === 'skill' || mode.value === 'say' || mode.value === 'attack') {
     selectedTargetId.value = campaignCharacterId
+    return
   }
+  if (mode.value !== 'move') {
+    return
+  }
+  const token = tokens.value.find((t) => t.campaignCharacterId === campaignCharacterId)
+  if (!token) {
+    return
+  }
+  if (token.campaignCharacterId === (moverCharacter.value?.campaignCharacterId ?? '')) {
+    ElMessage.info(`行动者已经站在 (${token.rowNo}, ${token.colNo}) 这一格`)
+    return
+  }
+  ElMessage.warning(
+    `(${token.rowNo}, ${token.colNo}) 已经有「${token.characterName ?? token.campaignCharacterId}」站着，` +
+      '不能作为移动目标（同一格只能站一个角色）。'
+  )
 }
 
 // ---------- ：右键「查看详情」（待办 D80）----------
@@ -2191,6 +2267,55 @@ function characterDetailRows(campaignCharacterId: string): DetailRow[] {
   ]
 }
 
+/** 这一格站着的角色（画布棋子 `tokens` 就是 `/board` 的 characters 投影，位置非空才在里面）。 */
+function charactersAtCell(rowNo: number, colNo: number): BoardCanvasToken[] {
+  return tokens.value.filter((token) => token.rowNo === rowNo && token.colNo === colNo)
+}
+
+/**
+ * 「该格角色」（契约 §2 第 5 行）：`名称（NPC/玩家）`，多个用 `、`；无 → `无`。
+ *
+ * 类别中文用字典 `CHARACTER_KIND`；字典没加载时退回码值原文（与 `characterDetailRows` 同一写法）。
+ */
+function cellCharactersText(rowNo: number, colNo: number): string {
+  const rows = charactersAtCell(rowNo, colNo)
+  if (rows.length === 0) {
+    return '无'
+  }
+  return rows
+    .map((token) => {
+      const name = token.characterName ?? token.campaignCharacterId
+      const kind = dict.label('CHARACTER_KIND', token.characterKind) || token.characterKind || '—'
+      return `${name}（${kind}）`
+    })
+    .join('、')
+}
+
+/**
+ * 「该格增减益」（契约 §2 第 6 行）：每条 `名称（类别中文）：效果摘要`，
+ * `remainingRounds > 0` 时追加 ` · 剩 N 回合`；多条用 `；` 连接；无 → `无`。
+ *
+ * 数据来自 `/board` 的稀疏顶层数组 `cellBuffs`（契约 §73；老后端没有该字段 → `?? []` 当没有）。
+ * 效果摘要 / 类别中文复用 `buffShared` 的同一份实现，不在桌面里另写一套文案。
+ */
+function cellBuffsText(rowNo: number, colNo: number): string {
+  const rows = (board.value?.cellBuffs ?? []).filter(
+    (buff) => buff.rowNo === rowNo && buff.colNo === colNo
+  )
+  if (rows.length === 0) {
+    return '无'
+  }
+  return rows
+    .map((buff) => {
+      const name = buff.buffName ?? buff.buffId
+      const head = `${name}（${categoryLabelOf(buff.buffCategory)}）：${effectsSummaryOf(buff.effects, null)}`
+      return buff.remainingRounds !== null && buff.remainingRounds > 0
+        ? `${head} · 剩 ${buff.remainingRounds} 回合`
+        : head
+    })
+    .join('；')
+}
+
 function cellDetailRows(rowNo: number | null, colNo: number | null): DetailRow[] {
   if (rowNo === null || colNo === null) {
     return []
@@ -2198,6 +2323,8 @@ function cellDetailRows(rowNo: number | null, colNo: number | null): DetailRow[]
   const cell = canvasCells.value.find((c) => c.rowNo === rowNo && c.colNo === colNo) ?? null
   const building = buildingAt(rowNo, colNo)
   const passable = cell?.passable ?? 1
+  // 契约 §2：固定 7 行。「效果说明」行已删（恒为 `—`；真实的格效果 = 「该格增减益」），
+  // 原 `board-detail-effect` testid 一并移除。
   return [
     { key: 'position', label: '行列', value: `第 ${rowNo} 行 · 第 ${colNo} 列` },
     {
@@ -2211,8 +2338,8 @@ function cellDetailRows(rowNo: number | null, colNo: number | null): DetailRow[]
       label: '移动消耗',
       value: cell?.moveCost === null || cell?.moveCost === undefined ? '—' : String(cell.moveCost)
     },
-    // 桌面聚合刻意不带 `effectDesc`（§54.5 只给地形 / 可否通行 / 消耗）——不新增接口，先按无数据显示
-    { key: 'effect', label: '效果说明', value: '—' },
+    { key: 'cell-characters', label: '该格角色', value: cellCharactersText(rowNo, colNo) },
+    { key: 'cell-buffs', label: '该格增减益', value: cellBuffsText(rowNo, colNo) },
     {
       key: 'in-building',
       label: '是否在建筑内',
@@ -3544,8 +3671,7 @@ const actionLogEmptyText = computed(() => {
         </el-descriptions>
       </div>
       <el-text size="small" type="info" class="note">
-        只读详情：数据全部来自桌面聚合（`GET /campaigns/{id}/board`），本批**不新增接口**；
-        没有数据的字段显示「—」。
+        只读详情：数据来自桌面聚合（`GET /campaigns/{id}/board`）；格增减益来自桌面聚合的 `cellBuffs`。
       </el-text>
     </el-drawer>
   </div>

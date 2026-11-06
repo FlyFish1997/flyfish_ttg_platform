@@ -1,5 +1,6 @@
 package com.flyfish.prd.battle;
 
+import com.flyfish.prd.buff.BuffDtos;
 import com.flyfish.prd.characterability.CharacterAbilityDtos;
 
 import java.util.List;
@@ -70,7 +71,38 @@ public final class CampaignBoardDtos {
              * 「第 X 章以后不能切换」靠**清单里根本不出现** 来实现（§64.2 末段的两道门之一：
              * 另一道是传 X 之后的 `chapterNo` 直接 `40952`）。没有章节时是**空数组**，不是 `null`。
              */
-            List<BoardChapterView> chapters) {
+            List<BoardChapterView> chapters,
+            /**
+             * 本章地图上**已物化**的格增减益实例（契约 §73 / 批次 76 §1）。
+             *
+             * 刻意**不**塞进 {@link CellView}：桌面画布 200×200 最多 4 万格，逐格带说明文本会把响应打爆
+             * （§54.5 与 `frontend/src/api/types.ts` 记录的体积纪律）。这里只给**挂了实例行的格子**，
+             * 大多数战役是空数组；空数组 = 本章地图上没有已物化的格增减益，**不是 `null`**。
+             *
+             * 物化时机沿用 §70.8（建战役 / 开章时从 `T_MAP_CELL_BUFF` 复制）：战役建立后再挂模板
+             * **不会**回溯出现在这里——本字段只读已存在的实例行。
+             */
+            List<CellBuffView> cellBuffs) {
+    }
+
+    /**
+     * 一格的增减益（契约 §73 出参元素）。
+     *
+     * `rowNo` / `colNo` 来自本章地图的 `T_MAP_CELL`（实例行只存 `map_cell_id`，不存坐标）；
+     * 不属于本章地图的 `targetId` 在装配时被**跳过**（脏数据不该让整张桌面 500）。
+     *
+     * `effects` 直接复用 {@link BuffDtos.BuffEffectView}（与 `/campaigns/{id}/buffs` 同一形状）：
+     * 效果在读取时按定义展开（实例行不存效果数值，契约 §70.7 第 3 条），所以定义被改后未到期的实例
+     * 立刻跟着变。只列 `target_type = MAP_CELL` 的实例行；角色实例行由 `/campaigns/{id}/buffs` 出。
+     */
+    public record CellBuffView(
+            Integer rowNo,
+            Integer colNo,
+            String buffId,
+            String buffName,
+            String buffCategory,
+            Integer remainingRounds,
+            List<BuffDtos.BuffEffectView> effects) {
     }
 
     /**
