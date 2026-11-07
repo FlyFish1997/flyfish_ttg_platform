@@ -79,6 +79,16 @@ const props = withDefaults(
     /** 可达格（页面按体力 + `moveCost` 算好；这里只负责高亮，不算规则）。 */
     reachable?: Array<{ rowNo: number; colNo: number }>
     /**
+     * **作用范围**格（批次 82 / 契约 §79）：物品 / 技能释放时以释放点为中心、
+     * 切比雪夫距离 ≤ 作用距离的格（**橙色**）。这里只负责上色，不算规则。
+     */
+    effectCells?: Array<{ rowNo: number; colNo: number }>
+    /**
+     * `reachable` 那一层的图例文字（批次 82 / 契约 §79.2）：
+     * 移动模式 =「可达格」，物品 / 技能模式 =「可释放格」。
+     */
+    reachableLabel?: string
+    /**
      * **本次移动的路径**（契约 §59.1 第 4 条）：页面用 `findPath` 算好后传进来。
      * 第一项是起点、最后一项是目标；这里只负责高亮（不算规则、不发请求）。
      */
@@ -99,6 +109,8 @@ const props = withDefaults(
     buildings: () => [],
     tokens: () => [],
     reachable: () => [],
+    effectCells: () => [],
+    reachableLabel: '可达格',
     path: () => [],
     targetCharacterIds: () => [],
     busy: false,
@@ -231,6 +243,8 @@ function worldZ(rowNo: number): number {
 const COLOR_FLOOR = 0xe9edf2
 const COLOR_BLOCKED = 0xb9c2cf
 const COLOR_REACHABLE = 0x22c55e
+/** 作用范围（批次 82 / 契约 §79）：橙色，与「可释放格」的绿分开。 */
+const COLOR_EFFECT = 0xf97316
 /** 本次移动路径：与可达格用不同色，一眼能分清「能走」与「要走这条」。 */
 const COLOR_PATH = 0x2563eb
 const COLOR_BUILDING = 0xc7d2fe
@@ -335,6 +349,7 @@ function rebuildScene(): void {
     const dummy = new THREE_.Object3D()
     const color = new THREE_.Color()
     const reachableSet = new Set(props.reachable.map((c) => `${c.rowNo}:${c.colNo}`))
+    const effectSet = new Set((props.effectCells ?? []).map((c) => `${c.rowNo}:${c.colNo}`))
     const pathSet = new Set(props.path.map((c) => `${c.rowNo}:${c.colNo}`))
     const cellMap = new Map<string, BoardCanvasCell>()
     for (const cell of props.cells) {
@@ -349,10 +364,13 @@ function rebuildScene(): void {
         const key = `${rowNo}:${colNo}`
         const cell = cellMap.get(key)
         const passable = cell?.passable ?? 1
-        // 覆盖优先级（明确）：本次路径 > 可达格 > 不可通行 > 格类型色
+        // 覆盖优先级（明确）：本次路径 > 作用范围 > 可达格/可释放格 > 不可通行 > 格类型色
         if (pathSet.has(key)) {
           // 路径优先于可达格（同一格可能两色都命中；用户当前关心的是「要走这条」）
           color.setHex(COLOR_PATH)
+        } else if (effectSet.has(key)) {
+          // 批次 82 / 契约 §79：作用范围覆盖绿色那一层（橙色更醒目，且它才是「打到哪里」）
+          color.setHex(COLOR_EFFECT)
         } else if (reachableSet.has(key)) {
           color.setHex(COLOR_REACHABLE)
         } else if (passable !== 1) {
@@ -1208,7 +1226,15 @@ onBeforeUnmount(() => {
 
 // 数据变化 → 重建场景（图 / 角色 / 可达格 / 本次路径都可能变）
 watch(
-  () => [props.cells, props.buildings, props.tokens, props.reachable, props.path, props.targetCharacterIds],
+  () => [
+    props.cells,
+    props.buildings,
+    props.tokens,
+    props.reachable,
+    props.effectCells,
+    props.path,
+    props.targetCharacterIds
+  ],
   () => {
     rebuildScene()
   },
@@ -1268,6 +1294,7 @@ defineExpose({
       :data-chapter-no="chapterNo ?? ''"
       :data-token-count="tokens.length"
       :data-reachable-count="reachable.length"
+      :data-effect-count="(effectCells ?? []).length"
       :data-path-count="path.length"
       :data-animating="animating ? '1' : '0'"
       :data-portrait-count="portraitPlaneCount"
@@ -1287,7 +1314,10 @@ defineExpose({
       <span class="dot npc" /> NPC
       <span class="dot player" /> 玩家角色
       <span class="dot current" /> 当前行动者
-      <span class="dot reachable" /> 可达格
+      <span class="dot reachable" /> {{ reachableLabel }}
+      <span v-if="(effectCells ?? []).length > 0" class="legend-item" data-testid="campaign-board-legend-effect">
+        <span class="dot effect" /> 作用范围
+      </span>
       <span class="dot path" /> 本次路径
       <span class="hint">地面色按地形（字典）· 拖拽旋转 · 滚轮缩放 · 点格移动 · 右键看详情</span>
     </div>
@@ -1360,6 +1390,9 @@ defineExpose({
 }
 .dot.reachable {
   background: #22c55e;
+}
+.dot.effect {
+  background: #f97316;
 }
 .dot.path {
   background: #2563eb;

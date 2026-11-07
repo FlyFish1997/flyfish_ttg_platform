@@ -62,6 +62,16 @@ const props = withDefaults(
     /** 可达格（页面按体力 + `moveCost` 算好；**这里只负责高亮**，不算规则）。 */
     reachable?: Array<{ rowNo: number; colNo: number }>
     /**
+     * **作用范围**格（批次 82 / 契约 §79）：物品 / 技能释放时以释放点为中心、
+     * 切比雪夫距离 ≤ 作用距离的格（**橙色**高亮）。这里只负责画，不算规则。
+     */
+    effectCells?: Array<{ rowNo: number; colNo: number }>
+    /**
+     * `reachable` 那一层的图例文字（批次 82 / 契约 §79.2）：
+     * 移动模式 =「可达格」，物品 / 技能模式 =「可释放格」（同一绿色，语义随模式变）。
+     */
+    reachableLabel?: string
+    /**
      * **本次移动的路径**（契约 §59.1 第 4 条）：页面用 `findPath` 算好后传进来。
      * 第一项是起点、最后一项是目标；这里只负责高亮 + 动画（不算规则、不发请求）。
      */
@@ -82,6 +92,8 @@ const props = withDefaults(
     buildings: () => [],
     tokens: () => [],
     reachable: () => [],
+    effectCells: () => [],
+    reachableLabel: '可达格',
     path: () => [],
     targetCharacterIds: () => [],
     busy: false,
@@ -116,6 +128,9 @@ const GRID_COLOR = 'rgba(15, 23, 42, 0.16)'
 const BLOCKED_COLOR = 'rgba(30, 41, 59, 0.55)'
 const REACHABLE_FILL = 'rgba(34, 197, 94, 0.34)'
 const REACHABLE_STROKE = 'rgba(22, 163, 74, 0.95)'
+/** 作用范围（批次 82 / 契约 §79）：橙色——与「可释放格」的绿分开，一眼能分清「能放在哪」与「打到哪里」。 */
+const EFFECT_FILL = 'rgba(249, 115, 22, 0.36)'
+const EFFECT_STROKE = 'rgba(234, 88, 12, 0.95)'
 /** 本次移动路径：与可达格不同色——「能走」是绿、当前这条「要走」是蓝。 */
 const PATH_FILL = 'rgba(37, 99, 235, 0.42)'
 const PATH_STROKE = 'rgba(29, 78, 216, 0.98)'
@@ -193,6 +208,15 @@ const reachableKeys = computed(() => {
   return set
 })
 
+/** 作用范围格（批次 82 / 契约 §79）：橙色高亮的集合，画在绿色那一层之上。 */
+const effectKeys = computed(() => {
+  const set = new Set<string>()
+  for (const cell of props.effectCells ?? []) {
+    set.add(`${cell.rowNo}:${cell.colNo}`)
+  }
+  return set
+})
+
 /** 本次移动路径由页面算好传入（`props.path`，含起点）；绘制时逐格高亮 + 连成折线。 */
 
 const targetSet = computed(() => new Set(props.targetCharacterIds ?? []))
@@ -238,9 +262,11 @@ const ariaLabel = computed(() => {
   }
   const tokenCount = (props.tokens ?? []).length
   const reachCount = reachableKeys.value.size
+  const effectCount = effectKeys.value.size
   return (
     `2.5D 等距战役地图：${rows.value} 行 × ${cols.value} 列；` +
-    `${tokenCount} 枚角色棋子${reachCount > 0 ? `，${reachCount} 个可达格` : ''}；` +
+    `${tokenCount} 枚角色棋子${reachCount > 0 ? `，${reachCount} 个${props.reachableLabel}` : ''}` +
+    `${effectCount > 0 ? `，${effectCount} 个作用范围格` : ''}；` +
     '点格子选择目标格，点棋子选择角色'
   )
 })
@@ -385,9 +411,11 @@ function draw(): void {
   const buckets = new Map<string, Array<[number, number]>>()
   const blocked: Array<[number, number]> = []
   const reachable: Array<[number, number]> = []
+  const effectCells: Array<[number, number]> = []
   const costLabels: Array<[number, number, number]> = []
   const terrain = terrainByKey.value
   const reachSet = reachableKeys.value
+  const effectSet = effectKeys.value
   const colorCache = new Map<string, string>()
 
   for (let rowNo = 0; rowNo < rows.value; rowNo += 1) {
@@ -416,6 +444,9 @@ function draw(): void {
       }
       if (reachSet.has(`${rowNo}:${colNo}`)) {
         reachable.push([x, y])
+      }
+      if (effectSet.has(`${rowNo}:${colNo}`)) {
+        effectCells.push([x, y])
       }
       if (moveCost > 1 && halfW.value >= 12) {
         costLabels.push([x, y, moveCost])
@@ -473,6 +504,23 @@ function draw(): void {
     ctx.lineWidth = Math.max(1.5, Math.round(halfW.value / 7))
     ctx.beginPath()
     for (const [x, y] of reachable) {
+      diamondPath(ctx, x, y)
+    }
+    ctx.stroke()
+  }
+
+  // ---- 4c) 作用范围高亮（批次 82 / 契约 §79）：橙色，画在可释放格之上 ----
+  if (effectCells.length > 0) {
+    ctx.fillStyle = EFFECT_FILL
+    ctx.beginPath()
+    for (const [x, y] of effectCells) {
+      diamondPath(ctx, x, y)
+    }
+    ctx.fill()
+    ctx.strokeStyle = EFFECT_STROKE
+    ctx.lineWidth = Math.max(1.5, Math.round(halfW.value / 7))
+    ctx.beginPath()
+    for (const [x, y] of effectCells) {
       diamondPath(ctx, x, y)
     }
     ctx.stroke()
@@ -977,7 +1025,16 @@ function observeViewport(el: HTMLDivElement | null): void {
 }
 
 watch(
-  () => [props.cells, props.buildings, props.tokens, props.reachable, props.path, props.targetCharacterIds] as const,
+  () =>
+    [
+      props.cells,
+      props.buildings,
+      props.tokens,
+      props.reachable,
+      props.effectCells,
+      props.path,
+      props.targetCharacterIds
+    ] as const,
   () => {
     // 真值到位（`tokens` 换了引用）→ 清掉「已播完动画的终帧保留」，让棋子落到新位置
     if (moveAnimation?.done) {
@@ -1084,6 +1141,7 @@ defineExpose({
         :data-logical-height="logicalHeight"
         :data-token-count="(tokens ?? []).length"
         :data-reachable-count="reachableKeys.size"
+        :data-effect-count="effectKeys.size"
         :data-path-count="(path ?? []).length"
         :data-target-count="targetSet.size"
         :data-scale="Math.round(layoutScale * 1e6) / 1e6"
@@ -1101,7 +1159,10 @@ defineExpose({
     <div class="legend" data-testid="campaign-board-legend">
       <span class="legend-item"><i class="swatch swatch-ground" />地面（色取地形字典）</span>
       <span class="legend-item"><i class="swatch swatch-blocked" />✕ 不可通行</span>
-      <span class="legend-item"><i class="swatch swatch-reachable" />■ 可达格</span>
+      <span class="legend-item"><i class="swatch swatch-reachable" />■ {{ reachableLabel }}</span>
+      <span v-if="effectKeys.size > 0" class="legend-item" data-testid="campaign-board-legend-effect">
+        <i class="swatch swatch-effect" />■ 作用范围
+      </span>
       <span class="legend-item"><i class="swatch swatch-path" />■ 本次路径</span>
       <span class="legend-item"><i class="swatch swatch-npc" />● NPC</span>
       <span class="legend-item"><i class="swatch swatch-player" />■ 玩家角色</span>
@@ -1170,6 +1231,10 @@ defineExpose({
 .swatch-reachable {
   background: rgba(34, 197, 94, 0.45);
   border-color: #16a34a;
+}
+.swatch-effect {
+  background: rgba(249, 115, 22, 0.5);
+  border-color: #ea580c;
 }
 .swatch-path {
   background: rgba(37, 99, 235, 0.5);

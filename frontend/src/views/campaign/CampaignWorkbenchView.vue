@@ -1394,6 +1394,73 @@ const releaseDistance = computed<number | null>(() => {
   return chebyshev(panelActorPosition.value, releasePoint.value)
 })
 
+/**
+ * **释放的有效范围**（批次 82 / 契约 §79.1）：只有这些格能当释放点——
+ * 距**面板行动者**切比雪夫距离 ≤ 使用 / 释放距离的图上格（**绿色**高亮，图例「可释放格」）。
+ *
+ * - 未选物品 / 技能（`activeUseRange === null`）→ 空数组（没定义就没法算）；
+ * - `useRange = 0`（契约 §77.2）= 只可以作用于自身 → 只剩行动者自己那一格；
+ * - 行动者没有位置（`rowNo/colNo = null`）→ 空数组（后端「能判才判」，前端不瞎画）。
+ */
+const releaseRangeCells = computed<Array<{ rowNo: number; colNo: number }>>(() => {
+  if (!effectRangeMode.value) {
+    return []
+  }
+  const range = activeUseRange.value
+  if (range === null) {
+    return []
+  }
+  const actor = panelActorPosition.value
+  if (typeof actor.rowNo !== 'number' || typeof actor.colNo !== 'number') {
+    return []
+  }
+  const cells: Array<{ rowNo: number; colNo: number }> = []
+  for (const cell of canvasCells.value) {
+    if (Math.max(Math.abs(cell.rowNo - actor.rowNo), Math.abs(cell.colNo - actor.colNo)) <= range) {
+      cells.push({ rowNo: cell.rowNo, colNo: cell.colNo })
+    }
+  }
+  return cells
+})
+
+/**
+ * 「作用范围」预览中心（批次 82 / 契约 §79.1）：**已选释放点 → 该格；否则 → 已选目标角色所在格；
+ * 再否则 → 行动者所在格**。与后端「不传释放点时作用中心 = 目标角色位置」同一口径。
+ * 中心不可知 → `null`（画布不画橙色层）。
+ */
+const effectRangePreviewCenter = computed<{ rowNo: number; colNo: number } | null>(() => {
+  if (releasePoint.value) {
+    return releasePoint.value
+  }
+  const picked = selectedTargetId.value
+  if (picked) {
+    const target = targetCandidateList.value.find((char) => char.campaignCharacterId === picked)
+    if (target && typeof target.rowNo === 'number' && typeof target.colNo === 'number') {
+      return { rowNo: target.rowNo, colNo: target.colNo }
+    }
+  }
+  const actor = panelActorPosition.value
+  if (typeof actor.rowNo === 'number' && typeof actor.colNo === 'number') {
+    return { rowNo: actor.rowNo, colNo: actor.colNo }
+  }
+  return null
+})
+
+/** 「作用范围」预览中心的文案（面板说明用）。 */
+const effectRangeCenterLabel = computed(() => {
+  if (releasePoint.value) {
+    return `释放点 (${releasePoint.value.rowNo}, ${releasePoint.value.colNo})`
+  }
+  const picked = selectedTargetId.value
+  if (picked) {
+    const target = targetCandidateList.value.find((char) => char.campaignCharacterId === picked)
+    if (target && typeof target.rowNo === 'number' && typeof target.colNo === 'number') {
+      return '目标角色所在格'
+    }
+  }
+  return '行动者所在格'
+})
+
 /** 释放点超距（后端 `40949`）：只有**两方都有位置**且距离 > 释放距离时才算。 */
 const releaseOutOfRange = computed(() => {
   const range = activeUseRange.value
@@ -1457,9 +1524,9 @@ function effectTargetLabel(char: TargetCandidate): string {
   return char.campaignCharacterId === selfCampaignCharacterId.value ? `${name}（施放者）` : name
 }
 
-/** 作用范围格（画布高亮用）：以释放点为中心、切比雪夫 ≤ 作用距离的**图上已有的格**。 */
+/** 作用范围格（画布高亮用）：以**预览中心**为中心、切比雪夫 ≤ 作用距离的**图上已有的格**。 */
 const effectRangeCells = computed<Array<{ rowNo: number; colNo: number }>>(() => {
-  const point = releasePoint.value
+  const point = effectRangePreviewCenter.value
   const range = activeEffectRange.value
   if (!point || range === null) {
     return []
@@ -1474,19 +1541,28 @@ const effectRangeCells = computed<Array<{ rowNo: number; colNo: number }>>(() =>
 })
 
 /**
- * 画布「可达格」高亮的**实际入参**（3D / 2D 两套渲染器都吃 `reachable` 这一个能力，行为一致）：
+ * 画布「绿色那一层」高亮的**实际入参**（3D / 2D 两套渲染器都吃 `reachable` 这一个能力，行为一致）：
  * - 移动模式 → 既有可达格（一行不改）；
- * - 物品 / 技能模式且已选释放点 → 作用范围格（绿色高亮，面板文案会说明绿色 = 作用范围）。
+ * - 物品 / 技能模式 → **释放的有效范围**（距行动者 ≤ 使用 / 释放距离的格，图例写「可释放格」）；
+ * - 其它模式 → 空。
  */
 const boardHighlightCells = computed<Array<{ rowNo: number; colNo: number }>>(() => {
   if (mode.value === 'move') {
     return reachable.value.list
   }
   if (effectRangeMode.value) {
-    return effectRangeCells.value
+    return releaseRangeCells.value
   }
   return []
 })
+
+/** 画布「橙色那一层」高亮（批次 82 / 契约 §79.1）：物品 / 技能模式下的作用范围；移动 / 其它模式为空。 */
+const boardEffectCells = computed<Array<{ rowNo: number; colNo: number }>>(() =>
+  effectRangeMode.value ? effectRangeCells.value : []
+)
+
+/** 绿色那一层的图例文字：移动 =「可达格」，物品 / 技能 =「可释放格」。 */
+const boardReachableLabel = computed(() => (effectRangeMode.value ? '可释放格' : '可达格'))
 
 /** 释放点显示文案：`null` = 跟随目标角色（旧行为）。 */
 const releasePointLabel = computed(() =>
@@ -1505,20 +1581,35 @@ const releasePointHint = computed(() => {
   // `useRange === 0` 是**合法值**，不能写 `!useRange`（那会把 0 当「没填」）
   const selfOnly = useRange === 0
   if (range === null) {
-    return '先选中物品 / 技能：作用范围按它的「作用距离」算（0 = 只作用释放点那一格）。点画布任意格可另选释放点。'
+    return (
+      '先选中物品 / 技能：绿色 = 可释放格（释放点可选范围，按「使用 / 释放距离」算）；' +
+      '橙色 = 作用范围（按「作用距离」算）。点画布任意格可另选释放点。'
+    )
   }
+  // 批次 82 / 契约 §79.1：绿色层 = 可释放格；橙色层 = 作用范围（两者同时显示）
+  const releaseText = selfOnly
+    ? '绿色 = 可释放格（释放距离 0 格：只有行动者自己所在格）'
+    : releaseRangeCells.value.length === 0
+      ? '绿色 = 可释放格：行动者没有位置行，画不出范围（后端「能判才判」，不判距离）'
+      : `绿色 = 可释放格（距行动者 ≤ ${useRange} 格，共 ${releaseRangeCells.value.length} 格）`
   if (!releasePoint.value) {
     const selfOnlyNote = selfOnly
       ? '⚠️ 释放距离 0 格：释放点只能是自己所在格（不传释放点字段时跟随的目标也必须是施放者本人）。'
       : ''
-    return `释放点缺省跟随目标角色（不传释放点字段）；点画布任意格可另选释放点。作用距离 ${range} 格。${selfOnlyNote}`
+    return (
+      `${releaseText}；橙色 = 作用范围（以${effectRangeCenterLabel.value}为中心、作用距离 ${range} 格预览）；` +
+      `点画布任意格可另选释放点。${selfOnlyNote}`
+    )
   }
   const base = `以释放点 (${releasePoint.value.rowNo}, ${releasePoint.value.colNo}) 为中心、切比雪夫距离 ≤ ${range} 格`
   if (releaseOutOfRange.value) {
     const limitText = selfOnly ? '释放距离 0 格（只可以作用于自身）' : `释放距离 ${useRange} 格`
-    return `${base}；但释放点距行动者 ${releaseDistance.value} 格，超过${limitText}：换一格再提交（后端会 40949）。`
+    return (
+      `${base}（橙色）；${releaseText}；但释放点距行动者 ${releaseDistance.value} 格，` +
+      `超过${limitText}：换一格再提交（后端会 40949）。`
+    )
   }
-  return `${base}；范围内命中 ${effectTargets.value.length} 个角色（含施放者、不分敌我）。`
+  return `${base}（橙色）；${releaseText}；范围内命中 ${effectTargets.value.length} 个角色（含施放者、不分敌我）。`
 })
 
 /**
@@ -2198,10 +2289,11 @@ function setMode(next: PanelMode): void {
     void refreshStamina()
   }
   if (next === 'item' || next === 'skill') {
-    // 契约 §76.5：物品 / 技能模式点画布任意格 = 选释放点；点棋子仍能选目标
+    // 契约 §76.5 / §79.1：物品 / 技能模式点画布任意格 = 选释放点；点棋子仍能选目标
     panelHint.value =
-      '点画布任意格可另选「释放点」（缺省跟随目标角色）；选中释放点后绿色高亮 = 作用范围，' +
-      '面板会列出范围内的角色（含施放者、不分敌我）。点棋子仍能选目标。'
+      '绿色 = 可释放格（距行动者不超过使用 / 释放距离，只有这些格能当释放点）；' +
+      '橙色 = 作用范围（以释放点为中心，缺省跟随目标角色）；面板会列出范围内的角色（含施放者、不分敌我）。' +
+      '点画布任意格可另选释放点，点棋子仍能选目标。'
   }
   if (next === 'item' || next === 'attack') {
     void loadActorItems()
@@ -3535,6 +3627,8 @@ const actionLogEmptyText = computed(() => {
           :buildings="canvasBuildings"
           :tokens="tokens"
           :reachable="boardHighlightCells"
+          :effect-cells="boardEffectCells"
+          :reachable-label="boardReachableLabel"
           :path="pathCells"
           :target-character-ids="targetCharacterIds"
           :busy="acting"
@@ -3552,6 +3646,8 @@ const actionLogEmptyText = computed(() => {
           :buildings="canvasBuildings"
           :tokens="tokens"
           :reachable="boardHighlightCells"
+          :effect-cells="boardEffectCells"
+          :reachable-label="boardReachableLabel"
           :path="pathCells"
           :target-character-ids="targetCharacterIds"
           :busy="acting"

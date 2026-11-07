@@ -23139,7 +23139,8 @@ await check(
 // 断言层次：
 //   ①「跟随目标角色」：不传 `releaseRowNo` / `releaseColNo`（拦 POST 请求体），释放点回退到
 //      目标所在格 → 作用距离 1 命中两名角色 → 各写一条行动记录（共 2 条）；
-//   ② 点画布任意格 → 释放点 = 该格：坐标回显 + 清除按钮 + 作用范围高亮（2D 画布 data-reachable-count）
+//   ② 点画布任意格 → 释放点 = 该格：坐标回显 + 清除按钮 + **两层高亮**（批次 82 / 契约 §79：
+//      绿色 `data-reachable-count` = 可释放格、橙色 `data-effect-count` = 作用范围）
 //      + 「将被作用」两名角色（含施放者、不分敌我）；
 //   ③ 释放点距行动者 > useRange → 面板警告 + 确认按钮禁用（后端会 40949），清除后恢复；
 //   ④ 显式释放点提交：请求体带 `releaseRowNo = 0` / `releaseColNo = 1`（成对）→ 200 且新增 2 条记录
@@ -23317,12 +23318,24 @@ await check(
     const effectTargetsEl = page.locator('[data-testid="board-effect-targets"]').first()
     const canvas = page.locator('[data-testid="campaign-board-canvas"]')
 
-    // 画布 data-reachable-count 等值（物品 / 技能模式 = 作用范围格数，走后端无关、纯前端计算）
+    // 两层高亮等值（批次 82 / 契约 §79.1，纯前端计算）：
+    // - `data-reachable-count` = **可释放格**数（距行动者切比雪夫 ≤ useRange）；
+    // - `data-effect-count` = **作用范围**格数（以释放点 / 目标角色格为中心、切比雪夫 ≤ effectRange）。
     const waitReachableCount = async (want) => {
       await page.waitForFunction(
         (expected) => {
           const el = document.querySelector('[data-testid="campaign-board-canvas"]')
           return !!el && Number(el.dataset.reachableCount) === expected
+        },
+        want,
+        { timeout: 20000 }
+      )
+    }
+    const waitEffectCount = async (want) => {
+      await page.waitForFunction(
+        (expected) => {
+          const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+          return !!el && Number(el.dataset.effectCount) === expected
         },
         want,
         { timeout: 20000 }
@@ -23365,7 +23378,10 @@ await check(
       Number((await effectTargetsEl.getAttribute('data-count')) ?? '0') === 0,
       '还没选释放点时不应列出「将被作用」的角色（避免把目标角色误当成范围命中）'
     )
-    await waitReachableCount(0)
+    // 批次 82 / 契约 §79.1：还没点释放点 → 绿色 = 可释放格（行动者 (0,0)、useRange 2 在图内的 9 格）；
+    // 橙色 = 作用范围预览（中心 = 已选目标同伴 (0,1)、effectRange 1 → 6 格）。
+    await waitReachableCount(9)
+    await waitEffectCount(6)
 
     const firstReqWait = page.waitForRequest(
       (r) => r.method() === 'POST' && new URL(r.url()).pathname === actionPath
@@ -23426,7 +23442,9 @@ await check(
       await confirmButton.isDisabled(),
       '释放点距行动者 > useRange 时确认按钮必须禁用（不允许提交必然 40949 的请求）'
     )
-    await waitReachableCount(4) // 以 (3,3) 为中心、距离 ≤ 1 的图上格：4 个（4×4 图边角）
+    // 超距的释放点仍会显示两层：绿色 = 可释放格恒为 9（它只看行动者），橙色 = 以 (3,3) 为中心 ≤1 的图上格 4 个
+    await waitReachableCount(9)
+    await waitEffectCount(4)
 
     // 清除 → 回到「跟随目标角色」，警告消失、确认恢复
     await page.locator('[data-testid="board-release-clear"]').click()
@@ -23436,12 +23454,15 @@ await check(
       '清除释放点后「超距」警告应消失'
     )
     must(await confirmButton.isEnabled(), '清除释放点后确认按钮应恢复可点')
-    await waitReachableCount(0)
+    // 清除后橙色回到「以目标角色格为中心」：仍 6 格；绿色仍是可释放格的 9 格
+    await waitReachableCount(9)
+    await waitEffectCount(6)
 
-    // 有效释放点 (0,1)：以它为中心、距离 ≤ 1 → 6 格；范围内两名角色（施放者 (0,0) + 同伴 (0,1)）
+    // 有效释放点 (0,1)：绿色 = 可释放格仍 9；橙色以它为中心、距离 ≤ 1 → 6 格；范围内两名角色
     await geo.canvas.click({ position: b76CellPoint(geo, 0, 1, 0.9) })
     await b79WaitText(releasePointText, '释放点：(0, 1)', '点画布格应把该格设为释放点并显示坐标')
-    await waitReachableCount(6)
+    await waitReachableCount(9)
+    await waitEffectCount(6)
     await page.waitForFunction(
       () => {
         const el = document.querySelector('[data-testid="board-effect-targets"]')
@@ -23691,6 +23712,16 @@ await check(
       () => {
         const el = document.querySelector('[data-testid="campaign-board-3d"]')
         return !!el && Number(el.dataset.reachableCount) === 9
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+    // 批次 82 / 契约 §79.1：3D 同样同时给两层——绿色 = 可释放格 9（行动者 (0,0)、useRange 2）；
+    // 橙色 = 作用范围（释放点 (1,1)、effectRange 1 在图内的 9 格）。
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="campaign-board-3d"]')
+        return !!el && Number(el.dataset.effectCount) === 9
       },
       undefined,
       { timeout: 20000 }
@@ -24154,11 +24185,20 @@ await check(
       'useRange = 0 时释放点 = 自己所在格必须合法（超距警告应消失；业务规则 §34 R3）'
     )
     must(await confirmButton.isEnabled(), '释放点是自己所在格时确认按钮必须可点')
-    // effectRange = 0 → 作用范围 = 释放点那一格（图上 1 格）；范围内 1 人（行动者本人）
+    // 批次 82 / 契约 §79.1：绿色 = 可释放格（useRange 0 → 只有自己那一格，1 格）；
+    // 橙色 = 作用范围（effectRange 0 → 只有释放点那一格，1 格）；范围内 1 人（行动者本人）。
     await page.waitForFunction(
       () => {
         const el = document.querySelector('[data-testid="campaign-board-canvas"]')
         return !!el && Number(el.dataset.reachableCount) === 1
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+        return !!el && Number(el.dataset.effectCount) === 1
       },
       undefined,
       { timeout: 20000 }
@@ -24998,6 +25038,154 @@ await check(
         }
       }
     }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 判据 126（契约 §79.1 / §79.2，批次 82）：战役桌面选择技能释放时**同时显示两层范围**
+//
+// 自包含夹具：剧本 → 章节 → 战役 → 4×4 图（无战斗）→ 施放者 (0,0) / 同伴 (0,1)
+// → 一条 `useRange = 2` / `effectRange = 1` 的主动技能（授予 + 装配）。
+//
+// 断言层次：
+//   ① 进入「使用技能」并选好技能 / 目标（同伴）→ 绿色 `data-reachable-count` = 9（可释放格：距施放者 ≤ 2）；
+//      橙色 `data-effect-count` = 6（作用范围：以目标角色格 (0,1) 为中心、≤ 1）；
+//      图例出现「可释放格」「作用范围」，面板说明同时写「绿色 = 可释放格」「橙色 = 作用范围」；
+//   ② 点画布空格 (1,1) → 橙色以该格为中心重新算（9 格），绿色不变（9 格）；
+//   ③ 清除释放点 → 橙色回到「目标角色所在格」（6 格），绿色仍 9。
+// =====================================================================================
+await check(
+  '126（契约 §79.1 / §79.2，批次 82）：选择技能释放时同时显示释放有效范围与作用范围——绿色可释放格 / 橙色作用范围 / 图例与面板说明 / 点格重算 / 清除回退',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: `B82范围剧本_${suffix}`,
+      chapterName: `B82范围章节_${suffix}`,
+      campaignName: `B82范围战役_${suffix}`,
+      mapName: `B82范围地图_${suffix}`,
+      rowCount: 4,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `本轮战役 / 4×4 图应已建好：${JSON.stringify(fresh)}`)
+    const campaignId = fresh.campaignId
+    const mapId = fresh.mapId
+
+    const casterName = `B82施放者_${suffix}`
+    const allyName = `B82同伴_${suffix}`
+    const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+    const casterNpcId = await b31CreateNpc(casterName, npcNumbers)
+    const allyNpcId = await b31CreateNpc(allyName, npcNumbers)
+    await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
+    await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
+    await b31Ok(
+      page,
+      `/api/characters/${casterNpcId}/position`,
+      'PUT',
+      { mapId, rowNo: 0, colNo: 0 },
+      '施放者放到 (0,0)'
+    )
+    await b31Ok(
+      page,
+      `/api/characters/${allyNpcId}/position`,
+      'PUT',
+      { mapId, rowNo: 0, colNo: 1 },
+      '同伴放到 (0,1)'
+    )
+
+    // 主动技能：useRange = 2（可释放格 = 以 (0,0) 为中心 ≤ 2 的图上 9 格）、effectRange = 1。
+    const skill = await b81CreateSkill({
+      skillName: `B82范围技能_${suffix}`,
+      skillType: 'ACTIVE',
+      skillLevel: 1,
+      useRange: 2,
+      effectRange: 1
+    })
+    await b81GrantAndEquipSkill(casterNpcId, skill.skillId)
+    const skillDetail = await b79DefinitionOf(`/api/skills/${skill.skillId}`, '技能')
+    must(
+      skillDetail.useRange === 2 && skillDetail.effectRange === 1,
+      `夹具技能应 useRange = 2 / effectRange = 1：实际 ${JSON.stringify({
+        useRange: skillDetail.useRange,
+        effectRange: skillDetail.effectRange
+      })}`
+    )
+
+    const boardView = await b64Board(campaignId)
+    must(boardView.battle === null, `自建战役应没有进行中的战斗：实际 ${JSON.stringify(boardView.battle)}`)
+
+    await page.goto(`${BASE}/campaigns/${campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const skillButton = page.locator('[data-testid="board-skill-button"]')
+    await skillButton.waitFor({ state: 'visible', timeout: 20000 })
+    must(await skillButton.isEnabled(), '无战斗且面板行动者存在时「使用技能」按钮必须可点')
+    await skillButton.click()
+    await page.locator('[data-testid="board-skill-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+
+    const skillSelect = page.locator('[data-testid="board-skill-select"]')
+    const targetSelect = page.locator('[data-testid="board-skill-target"]')
+    const releasePointText = page.locator('[data-testid="board-release-point"]')
+    await pickSelectByText(page, skillSelect, `B82范围技能_${suffix}`)
+    // 等技能定义读回（作用距离 1）——面板说明里会出现「作用距离 1 格」
+    await page.waitForFunction(
+      () =>
+        Array.from(document.querySelectorAll('[data-testid="board-effect-range-hint"]')).some((el) =>
+          (el.textContent ?? '').includes('作用距离 1 格')
+        ),
+      undefined,
+      { timeout: 20000 }
+    )
+    await pickSelectByText(page, targetSelect, allyName)
+
+    // 两层范围等值 + 图例 + 面板说明（批次 82 / 契约 §79.1 / §79.2）
+    const waitCount = async (attr, want, label) => {
+      await page.waitForFunction(
+        ({ attrName, expected }) => {
+          const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+          return !!el && Number(el.dataset[attrName]) === expected
+        },
+        { attrName: attr, expected: want },
+        { timeout: 20000 }
+      )
+      must(true, label)
+    }
+    await waitCount('reachableCount', 9, '绿色可释放格应 9（距施放者 (0,0) ≤ 2）')
+    await waitCount('effectCount', 6, '橙色作用范围应 6（以目标角色 (0,1) 为中心 ≤ 1）')
+    const legendText = ((await page.locator('[data-testid="campaign-board-legend"]').innerText()) ?? '').replace(
+      /\s+/g,
+      ' '
+    )
+    must(
+      legendText.includes('可释放格') && legendText.includes('作用范围'),
+      `图例必须同时写「可释放格」与「作用范围」：实际「${legendText}」`
+    )
+    const hintText = (
+      (await page.locator('[data-testid="board-effect-range-hint"]').first().innerText()) ?? ''
+    ).replace(/\s+/g, ' ')
+    must(
+      hintText.includes('绿色 = 可释放格') && hintText.includes('橙色 = 作用范围'),
+      `面板说明必须分别写明绿色 / 橙色两层范围：实际「${hintText}」`
+    )
+
+    // 点画布空格 (1,1) → 橙色以该格为中心（≤ 1 的图上 9 格），绿色不变
+    const geo = await b76Canvas2d(Number(boardView.rowCount), Number(boardView.colCount), 2)
+    await geo.canvas.click({ position: b76CellPoint(geo, 1, 1, 0.9) })
+    await b79WaitText(releasePointText, '释放点：(1, 1)', '点画布空格应把该格设为释放点并显示坐标')
+    await waitCount('reachableCount', 9, '换释放点后绿色可释放格不变（仍 9）')
+    await waitCount('effectCount', 9, '橙色作用范围应以释放点 (1,1) 重算为 9 格')
+
+    // 清除 → 橙色回到「以目标角色格为中心」（6 格）
+    await page.locator('[data-testid="board-release-clear"]').click()
+    await b79WaitText(releasePointText, '释放点：跟随目标角色', '清除后应回到「跟随目标角色」')
+    await waitCount('reachableCount', 9, '清除后绿色仍 9')
+    await waitCount('effectCount', 6, '清除后橙色回到目标角色所在格为中心的 6 格')
+
+    await page.screenshot({ path: path.join(OUT, '126-b82-release-and-effect-range.png') })
 
     const errs = pageErrors.slice(before)
     must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
