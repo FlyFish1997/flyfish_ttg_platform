@@ -50,10 +50,17 @@ public class PlayerCharacterController {
         this.characterService = characterService;
     }
 
+    /** 玩家角色卡的建卡等级：固定 1（批次 83 / D104，契约 §80.1 / 业务规则 §36 R2）。 */
+    private static final int PLAYER_CARD_LEVEL = 1;
+
     /**
      * 新建玩家卡。**玩家与店家都能建自己的卡**——所以这里不挂角色注解，归属就是自己。
      * 数值 6 项打包给服务层：校验顺序与派生值都在 {@code CharacterService.applyNumbers}
      * 一处（与 NPC 建卡同一条规则，契约 §25.2 / §28.2）。
+     *
+     * **批次 83 / D104（契约 §80.1 / 业务规则 §36 R2）**：玩家卡**职业固定「无职业」、等级固定 1**——
+     * 请求里带的 `professionId` / `level` **一律忽略**（不报错，静默覆盖）；**五属性照旧**按请求写入。
+     * 服务层 `createPlayer` 保持通用（演示 / 验收种子数据走它直接种入，边界见契约 §80.1 末条）。
      */
     @PostMapping
     public ApiResponse<CharacterDtos.NpcCharacterView> create(
@@ -61,8 +68,8 @@ public class PlayerCharacterController {
         return ApiResponse.ok(characterService.viewOf(characterService.createPlayer(
                 CurrentUser.id(),
                 request.characterName(), request.gender(), request.raceId(),
-                request.professionId(), request.portraitUrl(), request.background(),
-                request.numbers())));
+                null, request.portraitUrl(), request.background(),
+                request.numbers().withLevel(PLAYER_CARD_LEVEL))));
     }
 
     /**

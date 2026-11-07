@@ -27,6 +27,9 @@ import { attrWithCap, expProgressText, hasProfession, numText, professionExpProg
  * 5. **种族 / 职业显示名称、改卡用启用项下拉**（§27.6）：上面只读区显示名称
  *    （拿不到名称回退 ID），下面的表单从手填 ID 改成下拉（选项显示名称、值用 ID）；
  *    定义列表加载失败时降级为手填，**不挡改卡**。
+ * 6. **「无职业」显示与选项**（批次 83 · §80.1 / §36 R1 / R4）：只读区 `professionId` 为空时显示「无职业」；
+ *    改卡职业下拉多一个值为空串的「无职业」选项（NPC **不受玩家卡锁职业的限制**，职业仍可改；
+ *    本页「清空字段不保存」的既有口径不变，§80.4 末条）。
  *
  * （契约 §43 / D61）：新增**复制授权**区。
  * - 「复制我的 NPC」= 卡主自复制：**不占授权、不消耗次数**；副本 = 全卡复制（数值 / 持有物品 / 天赋 / 技能），
@@ -219,7 +222,8 @@ function raceNameOf(raceId: string | null | undefined): string {
 
 function professionNameOf(professionId: string | null | undefined): string {
   if (!professionId) {
-    return '—'
+    // 批次 83（§80.1 / §36 R1）：无职业 = `profession_id` 为空 → 详情显示「无职业」
+    return '无职业'
   }
   const def = professionDefById.value.get(professionId)
   return def ? professionLabel(def) : professionId
@@ -775,6 +779,9 @@ onMounted(() => {
                 :label="professionLabel(p)"
                 :value="p.professionId"
               />
+              <!-- 批次 83（§80.1 / §36 R4）：显式「无职业」选项，值 = 空串（= 清空）。
+                   NPC 不受玩家卡锁职业的限制，职业仍可改；本页既有「清空字段不保存」的口径不变。 -->
+              <el-option label="无职业" value="" data-testid="npc-detail-profession-option-none" />
             </el-select>
             <el-input
               v-else

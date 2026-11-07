@@ -48,6 +48,9 @@ import type { NpcAttrKey } from './attrRules'
  *    匹配不到（或该种族没有种族值行、列为 NULL）一律按 **0** 算（§25.1 的读法）。
  * 4. **种族 / 职业显示名称**（§27.6）：下拉选项显示名称、值用 ID；列表列显示名称，
  *    拿不到名称（定义列表没读到 / 该定义已停用）就回退显示 ID。
+ * 5. **「无职业」= 显式下拉项**（批次 83 · §80.1 / §36 R4）：职业下拉多一个值为空串的
+ *    「无职业」选项（**NPC 不受限制**：职业仍可选可改、等级建卡可填）；
+ *    `professionId` 为空时列表显示「无职业」，不再是空白 / 「—」。
  *
  * （契约 §43 / D61）：新增「可复制的 NPC」入口——`GET /api/copyable-npc-characters` 只回
  * **别人授权给我且授权 `ACTIVE`** 的 NPC；行内「复制」= 调 `POST /api/npc-characters/{id}/copy`，
@@ -270,7 +273,8 @@ function raceNameOf(raceId: string | null | undefined): string {
 
 function professionNameOf(professionId: string | null | undefined): string {
   if (!professionId) {
-    return '—'
+    // 批次 83（§80.1 / §36 R1）：无职业 = `profession_id` 为空 → 列表显示「无职业」
+    return '无职业'
   }
   const def = professionDefById.value.get(professionId)
   return def ? professionLabel(def) : professionId
@@ -656,6 +660,9 @@ onMounted(() => {
               :label="professionLabel(p)"
               :value="p.professionId"
             />
+            <!-- 批次 83（§80.1 / §36 R4）：显式「无职业」选项，值 = 空串 → 请求里不传 professionId（落库 null）。
+                 NPC 不受玩家卡那套锁，职业仍可选可改；这里只是让「没有职业」能被明确选中。 -->
+            <el-option label="无职业" value="" data-testid="npc-profession-option-none" />
           </el-select>
           <el-input
             v-else

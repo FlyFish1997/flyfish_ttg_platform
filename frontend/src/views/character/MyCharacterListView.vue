@@ -27,7 +27,6 @@ import {
   assignedPoints,
   attrDeltaOf,
   checkNpcAttrs,
-  checkNpcLevel,
   filledAttrKeys,
   isAttrComplete,
   raceNumbersOf,
@@ -40,11 +39,12 @@ import { hasProfession, numText } from './progressDisplay'
  * 我的角色卡（`docs/接口契约.md` §14.2，`/api/characters`）。**玩家侧主页面**。
  *
  * 四条口径直接体现在实现里：
- * 1. **建卡可写数值（§28.2 / D35）**：等级 + 五项属性只在**建卡**时提交，
+ * 1. **建卡可写五项属性（§28.2 / D35）**：只有五项属性在**建卡**时提交，
  *    规则与店家建 NPC 卡**完全一致**（复用 `./attrRules`，不复制第二套）：五项同给同省、
  *    每项 ≥ 该种族族值、`Σ(属性 − 种族值)` 正好 10 点；剩余为 0 时输入框上限卡住，加不上去。
  *    解析与推导（生命 / 精神 / 体力上限）仍由服务端做（§25.3），表单里没有这些字段。
  *    **改卡接口仍不收数值**（§28.2 末段），所以编辑态不显示数值输入、也不提交它们；
+ *    （§80 批次 83）：**建卡不再提交等级**——玩家卡等级由服务端固定为 1（表单只读展示，见第 8 条）；
  * 2. **只改非空项**（与 NPC 共用同一套 `CharacterService`）：编辑**只提交真正改动过的字段**，
  *    "清空一个原有值"在后端没有口径（传空串会被当成值写进去），所以给明确提示而不是静默失败；
  * 3. **转让 = 这张卡不再属于我**：接收方必须是**玩家**账号（转给店家/管理员、转给自己都是 `40000`），
@@ -56,7 +56,8 @@ import { hasProfession, numText } from './progressDisplay'
  *    本页只在行上加「物品」入口，弹窗里挂同一个组件、**关闭即卸载**——再次打开重新拉取，避免展示陈旧行。
  * 5. **种族 / 职业是启用项下拉**（§27.6）：建卡表单不再手填 ID，选项显示名称、值用 ID；
  *    列表 / 详情显示名称，**拿不到名称回退 ID**。两个定义列表默认只返回启用项（§27.1）；
- *    加载失败时降级为手填 ID，**不挡建卡**。
+ *    加载失败时种族降级为手填 ID、**不挡建卡**；**职业自批次 83 起在本页只读**（见第 8 条），
+ *    职业定义列表只用于把 ID 显示成名称。
  * 6. **32 位 `user_id` 展示（§28.4 / D36）**：列表里角色名下方、转让选人下拉与已选摘要里
  *    显示响应里的 `userId`（灰色小字、点击复制）；**不拿登录名 / 昵称替代**。
  * 7. **成长展示（§45.3 / §45.4 / D65 / D66）**：详情抽屉里经验显示「当前 / 到下一级还需 X」、
@@ -64,6 +65,15 @@ import { hasProfession, numText } from './progressDisplay'
  *    派生字段只读展示——本批没有属性上限的写入拦截点（§45.5 边界 ①），页面不拿它做校验。
  *    现有的 `my-card-detail-*` 测试位仍只包**纯数值**（上限 / 下一级所需放在同一行的 span 外面），
  *    既有冒烟的「文本等于数字」断言因此一字不改地继续成立。
+ * 8. **玩家卡职业与等级固定（§80 / 业务规则 §36，批次 83，用户 2026-11-07 拍板）**：
+ *    - **建卡**：职业固定「无职业」、等级固定 1，**都不渲染可编辑控件**（只读展示）；
+ *      提交的 `CreatePlayerCharacterRequest` **不再带 `professionId` / `level`**
+ *      （服务端也会强制忽略它们；前端不带是因为「表单里没有的东西不要假装能填」）。
+ *    - **编辑**：职业同样**锁定**——显示该卡当前职业名（无职业则「无职业」）+ 一行「不可修改」提示，
+ *      patch 里**不再包含 `professionId`**；历史卡（本批之前带职业）显示其职业但同样锁住（§80.1「不回溯」）。
+ *      等级本来就没有编辑入口（改卡接口不收数值字段，§25.2 第 6 条；等级只由成长改，§36 R3）。
+ *    - **展示**：`profession_id` 为空时列表 / 详情显示「无职业」（不再显示「—」）。
+ *    - **NPC 卡不受限制**：职业可选可改、等级建卡可填（见 `NpcListView` / `NpcDetailView`）。
  *
  * ⚠️ 交接点：本页 import 的 `characterApi` / `playerApi` / `PlayerCharacterView` / `PlayerBriefView`
  * 由 Lead 串行加进 `src/api/endpoints.ts` + `types.ts`（该目录是冻结契约，我不动）。
@@ -82,20 +92,20 @@ const form = reactive<{
   characterName: string
   gender: string
   raceId: string
-  professionId: string
   portraitUrl: string
   background: string
-  /** 不填 = `null` / `undefined`（清空 `el-input-number` 给的是 `null`，初始值是 `undefined`）。 */
-  level: number | null | undefined
+  /**
+   * 五项属性是建卡唯一可提交的数值（§28.2 / D35）。
+   * **职业与等级不在表单里**（批次 83 / §80）：职业固定「无职业」且不可选、等级固定 1 且不可填，
+   * 所以既不渲染控件、也不进请求体。
+   */
   attrs: Record<NpcAttrKey, number | null | undefined>
 }>({
   characterName: '',
   gender: '',
   raceId: '',
-  professionId: '',
   portraitUrl: '',
   background: '',
-  level: undefined,
   attrs: emptyAttrs()
 })
 
@@ -265,12 +275,13 @@ function deltaLabel(key: NpcAttrKey): string {
   return delta === null ? '未填' : `分配 ${delta > 0 ? '+' : ''}${delta}`
 }
 
-/** 提交前要拦的问题：等级（§25.2 第 1 条）+ 属性（第 2/3/4/5 条），顺序与服务端一致。 */
-const precheckIssues = computed(() => {
-  const attrIssues = checkNpcAttrs(form.attrs, raceNumbers.value)
-  const levelIssue = checkNpcLevel(form.level)
-  return levelIssue ? [levelIssue, ...attrIssues] : attrIssues
-})
+/**
+ * 提交前要拦的问题：五项属性（§25.2 第 2/3/4/5 条的客户端镜像）。
+ *
+ * 等级自批次 83 起**不在本页提交**（固定 1、由服务端强制），所以这里不再跑等级校验
+ * （`checkNpcLevel` 仍留给 NPC 页——NPC 建卡等级可填）。
+ */
+const precheckIssues = computed(() => checkNpcAttrs(form.attrs, raceNumbers.value))
 
 /** 下拉选项文案：**显示名称，值用 ID**（§27.6）；名称取不到退成 ID。 */
 function raceLabel(r: RaceView): string {
@@ -292,16 +303,23 @@ function raceNameOf(raceId: string | null | undefined): string {
 
 function professionNameOf(professionId: string | null | undefined): string {
   if (!professionId) {
-    return '—'
+    // 批次 83（§80.1 / §36 R1）：无职业 = `profession_id` 为空 → 展示层写「无职业」，不再显示「—」
+    return '无职业'
   }
   const def = professionDefById.value.get(professionId)
   return def ? professionLabel(def) : professionId
 }
 
-/** 定义列表读不到时，在弹窗里说清「已降级为手填、不影响建卡」（§27.6）。 */
+/**
+ * 定义列表读不到时的提示（§27.6）：种族会降级为手填 ID；职业自批次 83 起在本页只读，
+ * 读不到只影响「名称显示」（拿不到名称回退 ID）。
+ */
 const defsErrorText = computed(() => {
   const parts = [raceDefsError.value, professionDefsError.value].filter(Boolean)
-  return parts.length > 0 ? `${parts.join('；')}（已降级为手填 ID，不影响建卡）` : ''
+  if (parts.length === 0) {
+    return ''
+  }
+  return `${parts.join('；')}（种族已降级为手填 ID、不影响建卡；职业只影响名称显示，名称拿不到时回退显示职业 ID）`
 })
 
 /** 数值字段一律可空：`null` 显示「—」，**不要当 0**（§25.4）。 */
@@ -342,7 +360,8 @@ const detailRows = computed<DetailRow[]>(() => {
     { label: '角色名', value: c.characterName },
     { label: '性别', value: dict.label('GENDER', c.gender) || '—' },
     { label: '种族', value: raceNameOf(c.raceId) },
-    { label: '职业', value: professionNameOf(c.professionId) },
+    // 批次 83（§80.1）：`professionId` 为空显示「无职业」（`professionNameOf` 统一处理）
+    { label: '职业', value: professionNameOf(c.professionId), testid: 'my-card-detail-profession' },
     // ---- 数值：建卡给了就填、没给仍是「—」（§28.2 修订 §25.4）----
     // ：这些 `testid` 仍只包**纯数值**，补充信息放 `suffix`（既有冒烟断言不变）
     { label: '等级', value: numText(c.level), testid: 'my-card-detail-level' },
@@ -459,10 +478,8 @@ function resetForm(): void {
   form.characterName = ''
   form.gender = ''
   form.raceId = ''
-  form.professionId = ''
   form.portraitUrl = ''
   form.background = ''
-  form.level = undefined
   form.attrs = emptyAttrs()
 }
 
@@ -498,7 +515,8 @@ function openEdit(row: PlayerCharacterView): void {
   form.characterName = row.characterName
   form.gender = row.gender ?? ''
   form.raceId = row.raceId ?? ''
-  form.professionId = row.professionId ?? ''
+  // 批次 83（§80.1 / §36 R3）：**职业不进表单、也不进 patch**——编辑弹窗只读展示该卡当前职业，
+  // 历史卡（本批之前带职业）同样只读（「不回溯」），换职业 / 清空由服务端 400/40000 兜底。
   // （§4.3）：回填**自定义**立绘（默认立绘 → 空串），见 customPortraitOf
   form.portraitUrl = customPortraitOf(row)
   form.background = row.background ?? ''
@@ -507,11 +525,13 @@ function openEdit(row: PlayerCharacterView): void {
   void formRef.value?.clearValidate()
 }
 
+/** 编辑弹窗里只读展示的职业名（§80.1）：`professionId` 为空 → 「无职业」。 */
+const editingProfessionName = computed(() => professionNameOf(editingOriginal.value?.professionId))
+
 interface CharacterPatch {
   characterName?: string
   gender?: string
   raceId?: string
-  professionId?: string
   portraitUrl?: string
   background?: string
 }
@@ -573,14 +593,8 @@ async function submit(): Promise<void> {
         patch.raceId = raceId
       }
     }
-    const professionId = form.professionId.trim()
-    if (professionId !== (original.professionId ?? '')) {
-      if (professionId === '') {
-        cleared.push('职业ID')
-      } else {
-        patch.professionId = professionId
-      }
-    }
+    // 批次 83（§80.1 / §36 R3）：**职业不可修改**——patch 里不放 `professionId`，
+    // 弹窗里也不渲染可编辑控件；服务端对「换职业 / 传空串清空」一律 400/40000 兜底。
     /**
      * 立绘（§4.1 / §4.2）：**不同于**其它字段——清空要发空串。
      *
@@ -618,20 +632,18 @@ async function submit(): Promise<void> {
       await characterApi.update(original.characterId, patch)
       ElMessage.success('已保存')
     } else {
-      // 新建：空串一律不传（后端把「不传」当"不引用"，空串是字段值，两者不是一回事）；
-      // 数值「没填的一律不传」：都不填 → 数值全 null（旧行为不变），只填等级 → 只传等级。
+      // 新建：空串一律不传（后端把「不传」当"不引用"，空串是字段值，两者不是一回事）。
+      // 批次 83（§80.1 / §36 R2）：**`professionId` / `level` 一律不传**——玩家卡建卡职业固定「无职业」、
+      // 等级固定 1，服务端也会忽略这两个字段；不带它们是让「表单里没有的东西不出现在请求里」。
+      // 五项属性仍照旧：全填才传（服务端才算上限，§25.2 第 2/6 条）。
       const payload: PlayerCharacterCreateRequest = {
         characterName: name,
         // （契约 §4.1）：种族 / 性别**必填**，不再有 `|| undefined` 兜底
         // （提交前的本地拦截已保证非空；默认立绘按两者选图）
         gender: form.gender.trim(),
         raceId: form.raceId.trim(),
-        professionId: form.professionId.trim() || undefined,
         portraitUrl: form.portraitUrl.trim() || undefined,
         background: form.background.trim() || undefined
-      }
-      if (typeof form.level === 'number') {
-        payload.level = form.level
       }
       if (attrsComplete.value) {
         for (const key of NPC_ATTR_KEYS) {
@@ -786,9 +798,10 @@ onMounted(() => {
       </template>
 
       <el-text size="small" type="info" class="hint">
-        建卡时可填<b>等级 + 五项属性</b>（属性 = 该种族值 + 自由分配的 {{ FREE_ATTR_POINTS }} 点，规则与店家建 NPC 卡完全一致）；
-        生命 / 精神 / 体力上限由<b>服务端按公式推导</b>，表单里没有这几项。一个数值都不填也能建卡
-        （数值字段全为空）；<b>编辑角色卡不提交数值</b>（改卡接口不收）。
+        玩家角色卡<b>职业固定「无职业」、等级固定 1</b>，两者都<b>不可修改</b>（等级只由游戏内经验成长改变）；
+        建卡时可填<b>五项属性</b>（属性 = 该种族值 + 自由分配的 {{ FREE_ATTR_POINTS }} 点，规则与店家建 NPC 卡完全一致）；
+        生命 / 精神 / 体力上限由<b>服务端按公式推导</b>，表单里没有这几项。五项属性都不填也能建卡；
+        <b>编辑角色卡不提交数值</b>（改卡接口不收），<b>职业同样锁定</b>。
       </el-text>
 
       <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
@@ -837,7 +850,10 @@ onMounted(() => {
           <template #default="{ row }">{{ raceNameOf(row.raceId) }}</template>
         </el-table-column>
         <el-table-column label="职业" min-width="110">
-          <template #default="{ row }">{{ professionNameOf(row.professionId) }}</template>
+          <!-- 批次 83（§80.1）：`professionId` 为空显示「无职业」（`professionNameOf` 统一处理） -->
+          <template #default="{ row }">
+            <span data-testid="my-card-row-profession">{{ professionNameOf(row.professionId) }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
@@ -900,11 +916,11 @@ onMounted(() => {
           </el-select>
         </el-form-item>
         <!--
-          种族 / 职业：**启用项下拉**（批次 20 · 契约 §27.6）。选项显示名称、值用 ID。
+          种族：**启用项下拉**（批次 20 · 契约 §27.6）。选项显示名称、值用 ID。
           列表默认只返回启用项（§27.1）；**加载失败时降级为手填 ID**——建卡不能被列表接口挡住。
-          编辑态同样用下拉：只提交改动过的字段，清空仍按「后端只改非空项」给提示。
           批次 63（契约 §4.1）：建卡时**种族必填**；编辑态不加必填（历史卡可能没有种族）。
           建卡态同时**去掉 `clearable`**：必填字段给了清空入口就是自相矛盾（清空后提交必被拦）。
+          （职业自批次 83 起在本页只读，见下面单独的表单项。）
         -->
         <el-form-item label="种族" :prop="editingId ? undefined : 'raceId'" :required="!editingId">
           <el-select
@@ -927,50 +943,43 @@ onMounted(() => {
             data-testid="my-card-race-id"
           />
         </el-form-item>
-        <el-form-item label="职业">
-          <el-select
-            v-if="!professionDefsError"
-            v-model="form.professionId"
-            clearable
-            filterable
-            :loading="defsLoading"
-            placeholder="选启用中的职业（选填，可清空）"
-            class="w240"
-            data-testid="my-card-profession-select"
-          >
-            <el-option
-              v-for="p in professionDefs"
-              :key="p.professionId"
-              :label="professionLabel(p)"
-              :value="p.professionId"
-            />
-          </el-select>
-          <el-input
-            v-else
-            v-model="form.professionId"
-            maxlength="32"
-            placeholder="职业列表没读到：可手填职业ID（选填；须真实存在，否则 40400）"
-            data-testid="my-card-profession-id"
-          />
+        <!--
+          批次 83（§80.1 / §36 R1–R3）：**玩家角色卡的职业不可修改**。
+          建卡：固定「无职业」，不渲染可选下拉、也不留「定义加载失败 → 手填 ID」分支；
+          编辑：只读展示该卡当前职业名（无职业 → 「无职业」），历史卡带职业也锁住（「不回溯」）。
+          这里刻意不用 `:disabled`（仓库纪律：条件字段用 `v-if`），也不给任何可编辑控件——
+          提交 payload / patch 里都不再包含 `professionId`，真正兜底的是服务端 400/40000。
+        -->
+        <el-form-item v-if="!editingId" label="职业">
+          <div class="inline">
+            <el-text data-testid="my-card-profession-select">无职业</el-text>
+            <el-text size="small" type="info" data-testid="my-card-profession-locked">
+              玩家角色卡的职业固定为「无职业」，不可修改
+            </el-text>
+          </div>
+        </el-form-item>
+        <el-form-item v-else label="职业">
+          <div class="inline">
+            <el-text data-testid="my-card-profession-select">{{ editingProfessionName }}</el-text>
+            <el-text size="small" type="info" data-testid="my-card-profession-locked">
+              不可修改（建卡即锁定；历史卡保留原职业，同样锁住）
+            </el-text>
+          </div>
         </el-form-item>
         <!--
           数值（批次 21 · D35 / §28.2）：**只在建卡时**可填，与店家建 NPC 卡同一套规则（复用 ./attrRules）。
+          批次 83（§80.1 / §36 R2）起，这个区块里**只剩五项属性**：等级由服务端固定 1、表单只读展示。
           改卡接口不收数值，所以编辑态整块隐藏——不是漏了，是加了就是错的。
           上限与资源点当前值由服务端推导（§25.3），表单里没有这些字段。
         -->
         <template v-if="!editingId">
           <el-divider content-position="left">数值（可选；不填就是空）</el-divider>
+          <!-- 批次 83（§80.1 / §36 R2）：玩家卡等级固定 1、不可修改——只读展示，不给 `el-input-number`。 -->
           <el-form-item label="等级">
             <div class="inline">
-              <el-input-number
-                v-model="form.level"
-                :precision="0"
-                :min="0"
-                placeholder="不填"
-                data-testid="my-card-level-input"
-              />
-              <el-text size="small" type="info">
-                不填 = 服务端存空（战斗按 1 读）；体力上限 = 等级×2 + 敏捷
+              <el-text data-testid="my-card-level-input">1</el-text>
+              <el-text size="small" type="info" data-testid="my-card-level-locked">
+                固定为 1，不可修改（等级只由游戏内经验成长改变）
               </el-text>
             </div>
           </el-form-item>
@@ -1054,7 +1063,8 @@ onMounted(() => {
         data-testid="my-card-precheck-error"
       />
       <el-text v-if="editingId" size="small" type="info">
-        编辑只提交改动过的字段（后端「只改非空项」）；改卡接口<b>不收数值</b>，所以编辑态不显示数值输入。
+        编辑只提交改动过的字段（后端「只改非空项」）；改卡接口<b>不收数值</b>，所以编辑态不显示数值输入；
+        <b>职业不可修改</b>（换职业 / 清空会被服务端拒绝）。
       </el-text>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>

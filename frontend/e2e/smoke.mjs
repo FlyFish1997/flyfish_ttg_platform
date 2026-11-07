@@ -3544,7 +3544,8 @@ await check('批次20：NPC 建卡种族/职业下拉出现演示定义、选中
 // （第 34–37 条）
 //
 // 四条判据都取「真实页面文本 / 接口返回」，不用 stub：
-//   34（D35）：玩家建卡填等级 + 五项属性 → 详情显示数值；剩余为 0 时输入框加不上去（前端拦住）；
+//   34（D35，批次 83 按 §80 校正）：玩家卡建卡**职业固定「无职业」、等级固定 1（都不可编辑）**，
+//             五项属性仍可提交 → 详情显示数值 / 等级 1；剩余为 0 时输入框加不上去（前端拦住）；
 //             直打 `POST /api/characters` 的非法数值 → `40000`（只给部分属性）/ `40010`（Σ≠10）；
 //   35（D38）：剧本详情页「挂载独立章节」→ 成功（序号 = 最大+1）；同序号再挂第二个 → `40901`
 //             就地提示「序号已被占用」，弹窗不关、章节不重排；
@@ -3574,7 +3575,7 @@ const B21_CAMPAIGN_NAME = `批次21冒烟战役-${RUN}`
 const HEX32 = /^[0-9a-f]{32}$/i
 
 // ---------- 第 34 条（D35）：玩家卡建卡带数值 ----------
-await check('批次21：玩家建卡填等级+五项属性成功、超点被前端拦住、接口非法数值 40000/40010（§28.2 / D35）', async () => {
+await check('批次21（批次83 校正）：玩家卡建卡职业固定「无职业」/等级固定 1 且不可编辑、五项属性仍可提交、超点被前端拦住、接口非法数值 40000/40010（§28.2 / D35 / §80.1）', async () => {
   const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const playerPage = await playerContext.newPage()
   const playerErrors = []
@@ -3639,7 +3640,40 @@ await check('批次21：玩家建卡填等级+五项属性成功、超点被前�
       await pickFirstOrNamedOption(playerPage, genderSelect, '男', B21_PLAYER_CARD_NAME)
     }
 
-    await typeInto(playerPage.locator('[data-testid="my-card-level-input"] input'), '3')
+    // ---------- ②-1 批次 83（§80.1 / §36 R1–R2）：职业固定「无职业」、等级固定 1，都不可编辑 ----------
+    const b21ProfessionDisplay = dialog.locator('[data-testid="my-card-profession-select"]')
+    must(
+      await b21ProfessionDisplay.isVisible().catch(() => false),
+      '建卡表单应有只读的职业展示位（批次 83 起玩家卡职业不可编辑）'
+    )
+    must(
+      (await b21ProfessionDisplay.innerText()).trim() === '无职业',
+      `建卡职业应固定显示「无职业」：实际「${(await b21ProfessionDisplay.innerText()).trim()}」`
+    )
+    must(
+      await dialog.locator('[data-testid="my-card-profession-locked"]').isVisible().catch(() => false),
+      '建卡职业旁应有「不可修改」提示（my-card-profession-locked）'
+    )
+    must(
+      (await b21ProfessionDisplay.locator('input').count()) === 0 &&
+        (await dialog.locator('[data-testid="my-card-profession-id"]').count()) === 0,
+      '建卡职业不得再渲染可编辑控件（下拉 / 手填输入框都不允许：§80.1 职业固定「无职业」）'
+    )
+    const b21LevelDisplay = dialog.locator('[data-testid="my-card-level-input"]')
+    must(
+      (await b21LevelDisplay.innerText()).trim() === '1',
+      `建卡等级应固定显示 1：实际「${(await b21LevelDisplay.innerText()).trim()}」`
+    )
+    must(
+      (await b21LevelDisplay.locator('input').count()) === 0 &&
+        (await b21LevelDisplay.locator('.el-input-number').count()) === 0,
+      '建卡等级不得再渲染 `el-input-number`（§80.1 / §36 R2：等级固定 1 且不可修改）'
+    )
+    must(
+      await dialog.locator('[data-testid="my-card-level-locked"]').isVisible().catch(() => false),
+      '建卡等级旁应有「不可修改」提示（my-card-level-locked）'
+    )
+
     for (const key of B21_ATTR_KEYS) {
       await typeInto(
         playerPage.locator(`[data-testid="my-card-attr-${key}"] input`),
@@ -3681,8 +3715,8 @@ await check('批次21：玩家建卡填等级+五项属性成功、超点被前�
     const detailLevel = playerPage.locator('[data-testid="my-card-detail-level"]')
     await detailLevel.waitFor({ state: 'visible', timeout: 15000 })
     must(
-      (await detailLevel.innerText()).trim() === '3',
-      `详情等级应为 3：实际「${(await detailLevel.innerText()).trim()}」`
+      (await detailLevel.innerText()).trim() === '1',
+      `详情等级应为 1（§80.1：建卡等级被服务端强制 1）：实际「${(await detailLevel.innerText()).trim()}」`
     )
     for (const key of B21_ATTR_KEYS) {
       const shown = (
@@ -3694,10 +3728,11 @@ await check('批次21：玩家建卡填等级+五项属性成功、超点被前�
       )
     }
     // 上限由服务端按 §25.3 推导：生命上限 = 体质、精神上限 = 精神、体力上限 = 等级×2 + 敏捷
+    // （批次 83：建卡等级被服务端强制 1，所以这里用 1 而不是表单里的值）
     const derivedExpect = {
       'my-card-detail-max-health': String(expectedAttrs.constitution),
       'my-card-detail-max-spirit': String(expectedAttrs.spirit),
-      'my-card-detail-max-stamina': String(3 * 2 + expectedAttrs.agility)
+      'my-card-detail-max-stamina': String(1 * 2 + expectedAttrs.agility)
     }
     for (const [testid, expected] of Object.entries(derivedExpect)) {
       const shown = (await playerPage.locator(`[data-testid="${testid}"]`).innerText()).trim()
@@ -3710,8 +3745,11 @@ await check('批次21：玩家建卡填等级+五项属性成功、超点被前�
     const createdCard = (mineProbe.body.data ?? []).find((c) => c.characterName === B21_PLAYER_CARD_NAME)
     must(!!createdCard, `刚创建的玩家卡应出现在 /api/characters/mine：${B21_PLAYER_CARD_NAME}`)
     must(
-      createdCard.level === 3,
-      `响应里的 level 应为 3：实际 ${JSON.stringify(createdCard.level)}`
+      createdCard.level === 1 && createdCard.professionId === null,
+      `响应里的 level 应为 1、professionId 应为 null（§80.2：建卡强制无职业 / 1 级）：实际 ${JSON.stringify({
+        level: createdCard.level,
+        professionId: createdCard.professionId
+      })}`
     )
     for (const key of B21_ATTR_KEYS) {
       must(
@@ -3722,7 +3760,7 @@ await check('批次21：玩家建卡填等级+五项属性成功、超点被前�
     must(
       createdCard.maxHealthPoint === expectedAttrs.constitution &&
         createdCard.maxSpiritPoint === expectedAttrs.spirit &&
-        createdCard.maxStaminaPoint === 3 * 2 + expectedAttrs.agility,
+        createdCard.maxStaminaPoint === 1 * 2 + expectedAttrs.agility,
       '响应里的三项上限应由服务端推导（§25.3）：实际 ' +
         JSON.stringify({
           maxHealthPoint: createdCard.maxHealthPoint,
@@ -25189,6 +25227,348 @@ await check(
 
     const errs = pageErrors.slice(before)
     must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 判据 127（契约 §80.1 / §80.2，批次 83；口径正本 `docs/业务规则契约.md` §36）：
+// 玩家角色卡的职业与等级固定；NPC 卡不受限制。
+//
+// 判据纪律与既有 126 条一致：真浏览器点击 + 接口真值双证据；失败信息带实测值；
+// **自包含夹具**（本轮新建的卡 / NPC 全带 `RUN`，重跑不依赖历史数据）：
+//   ① 建卡弹窗：职业只读显示「无职业」、等级只读显示「1」，两者都**没有可编辑控件**
+//      （下拉 / `el-input-number` / 降级手填输入框都不许出现）；
+//   ② 提交后 `GET /api/characters/{id}`：`professionId === null`、`level === 1`（服务端强制）；
+//   ③ 列表列与详情显示「无职业」；
+//   ④ 重开编辑弹窗：职业仍只读锁定；**改名保存成功**（证明 patch 里不再带 professionId，
+//      否则服务端会因「职业变化」回 400/40000）；
+//   ⑤ 直调 `PUT /api/characters/{id}`：换一个真实职业 → 400/40000；传空串清空 → 400/40000；
+//      两次被拒后卡仍是「无职业 / 1 级 / 改名保留」；
+//   ⑥ NPC 侧（店家账号）：职业下拉出现显式「无职业」选项；选「无职业」建卡 → `professionId null`；
+//      选真实职业 + 填等级 2 建卡 → 两者**原样落库**（§80.4 / §36 R4：NPC 行为逐字不变）。
+// =====================================================================================
+
+const B83_PLAYER_CARD = `批次83冒烟玩家卡-${RUN}`
+const B83_PLAYER_CARD_RENAMED = `${B83_PLAYER_CARD}-改名`
+const B83_NPC_FREE = `批次83无职业NPC-${RUN}`
+const B83_NPC_PROF = `批次83带职业NPC-${RUN}`
+
+await check(
+  '127（契约 §80.1 / §80.2，批次 83）：玩家卡建卡职业固定「无职业」/等级固定 1 且不可编辑 → 详情「无职业」→ 编辑锁职业（改名可保存）→ 直调 PUT 换职业 / 清空 400/40000；NPC 职业下拉含「无职业」、带职业 + 等级建卡原样落库（§80 / §36 R1–R4）',
+  async () => {
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    let playerCharacterId = ''
+    try {
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+
+      // ---------- ① 建卡弹窗：职业只读「无职业」、等级只读「1」，都没有可编辑控件 ----------
+      const racesLoaded = playerPage.waitForResponse(
+        (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/races',
+        { timeout: 15000 }
+      )
+      await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+      await racesLoaded
+      await playerPage.getByRole('button', { name: '新建角色卡' }).click()
+      const createDialog = playerPage.locator('.el-dialog').filter({ hasText: '新建角色卡' }).first()
+      await createDialog.waitFor({ state: 'visible', timeout: 15000 })
+
+      const professionDisplay = createDialog.locator('[data-testid="my-card-profession-select"]')
+      must(
+        await professionDisplay.isVisible().catch(() => false),
+        '建卡表单应有只读的职业展示位（§80.1：玩家卡建卡职业固定「无职业」）'
+      )
+      must(
+        (await professionDisplay.innerText()).trim() === '无职业',
+        `建卡职业应显示「无职业」：实际「${(await professionDisplay.innerText()).trim()}」`
+      )
+      must(
+        await createDialog.locator('[data-testid="my-card-profession-locked"]').isVisible().catch(() => false),
+        '建卡职业旁应有「不可修改」提示（my-card-profession-locked）'
+      )
+      must(
+        (await professionDisplay.locator('input').count()) === 0 &&
+          (await createDialog.locator('[data-testid="my-card-profession-id"]').count()) === 0,
+        '建卡职业不得渲染可编辑控件（下拉 / 降级手填输入框都不允许）'
+      )
+      const levelDisplay = createDialog.locator('[data-testid="my-card-level-input"]')
+      must(
+        (await levelDisplay.innerText()).trim() === '1',
+        `建卡等级应显示 1：实际「${(await levelDisplay.innerText()).trim()}」`
+      )
+      must(
+        (await levelDisplay.locator('input').count()) === 0 &&
+          (await levelDisplay.locator('.el-input-number').count()) === 0,
+        '建卡等级不得渲染 `el-input-number`（§80.1 / §36 R2：等级固定 1 且不可修改）'
+      )
+      must(
+        await createDialog.locator('[data-testid="my-card-level-locked"]').isVisible().catch(() => false),
+        '建卡等级旁应有「不可修改」提示（my-card-level-locked）'
+      )
+
+      // 种族 / 性别（§63.4 必填）+ 角色名 → 提交（职业 / 等级不在请求里）
+      await createDialog.getByPlaceholder('必填').fill(B83_PLAYER_CARD)
+      await fillPlayerCardRequiredPickers(playerPage, createDialog, B83_PLAYER_CARD)
+      await createDialog.locator('[data-testid="my-card-create-submit"]').click()
+      await createDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(playerPage, B83_PLAYER_CARD)
+
+      // ---------- ② 接口真值：professionId = null、level = 1（服务端强制，§80.2 / §36 R2）----------
+      const mineProbe = await apiProbe(playerPage, '/api/characters/mine', 'GET')
+      const createdCard = (mineProbe.body?.data ?? []).find((c) => c.characterName === B83_PLAYER_CARD)
+      must(!!createdCard, `刚创建的玩家卡应出现在 /api/characters/mine：${B83_PLAYER_CARD}`)
+      playerCharacterId = createdCard.characterId
+      must(
+        createdCard.professionId === null && createdCard.level === 1,
+        `玩家卡建卡必须落 professionId null / level 1（§80.2）：实际 ${JSON.stringify({
+          professionId: createdCard.professionId,
+          level: createdCard.level
+        })}`
+      )
+      const createdDetailProbe = await apiProbe(playerPage, `/api/characters/${playerCharacterId}`, 'GET')
+      must(
+        createdDetailProbe.status === 200 &&
+          createdDetailProbe.body?.data?.professionId === null &&
+          createdDetailProbe.body?.data?.level === 1,
+        `GET /api/characters/{id} 也应是 professionId null / level 1（§80.2）：实际 ${JSON.stringify({
+          status: createdDetailProbe.status,
+          professionId: createdDetailProbe.body?.data?.professionId,
+          level: createdDetailProbe.body?.data?.level
+        })}`
+      )
+
+      // ---------- ③ 列表列 / 详情：professionId 为空显示「无职业」（§80.1 / §36 R1）----------
+      const playerRow = playerPage.locator('.el-table__row').filter({ hasText: B83_PLAYER_CARD }).first()
+      must(
+        (await playerRow.locator('[data-testid="my-card-row-profession"]').innerText()).trim() === '无职业',
+        `列表职业列应显示「无职业」：实际「${(
+          await playerRow.locator('[data-testid="my-card-row-profession"]').innerText()
+        ).trim()}」`
+      )
+      await playerRow.locator('button', { hasText: '详情' }).first().click()
+      const detailProfession = playerPage.locator('[data-testid="my-card-detail-profession"]')
+      await detailProfession.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await detailProfession.innerText()).trim() === '无职业',
+        `详情职业应显示「无职业」：实际「${(await detailProfession.innerText()).trim()}」`
+      )
+      const detailLevel = playerPage.locator('[data-testid="my-card-detail-level"]')
+      must(
+        (await detailLevel.innerText()).trim() === '1',
+        `详情等级应显示 1：实际「${(await detailLevel.innerText()).trim()}」`
+      )
+      await playerPage.locator('.el-drawer__close-btn').first().click()
+      await detailLevel.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // ---------- ④ 编辑弹窗：职业仍锁定；改名保存成功 → 证明 patch 不再带 professionId ----------
+      await playerRow.locator('button', { hasText: '编辑' }).first().click()
+      const editDialog = playerPage.locator('.el-dialog').filter({ hasText: '编辑角色卡' }).first()
+      await editDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const editProfession = editDialog.locator('[data-testid="my-card-profession-select"]')
+      must(
+        await editProfession.isVisible().catch(() => false),
+        '编辑弹窗应有只读的职业展示位（§80.1：建卡后编辑仍锁职业）'
+      )
+      must(
+        (await editProfession.innerText()).trim() === '无职业',
+        `编辑弹窗职业应显示「无职业」：实际「${(await editProfession.innerText()).trim()}」`
+      )
+      must(
+        await editDialog.locator('[data-testid="my-card-profession-locked"]').isVisible().catch(() => false),
+        '编辑弹窗职业旁应有「不可修改」提示（my-card-profession-locked）'
+      )
+      must(
+        (await editProfession.locator('input').count()) === 0 &&
+          (await editDialog.locator('[data-testid="my-card-profession-id"]').count()) === 0,
+        '编辑弹窗职业不得渲染可编辑控件（下拉 / 手填输入框都不允许）'
+      )
+      const editNameInput = editDialog
+        .locator('.el-form-item')
+        .filter({ hasText: '角色名' })
+        .locator('input')
+        .first()
+      await typeInto(editNameInput, B83_PLAYER_CARD_RENAMED)
+      await editDialog.locator('[data-testid="my-card-create-submit"]').click()
+      await editDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(playerPage, B83_PLAYER_CARD_RENAMED)
+      const renamedProbe = await apiProbe(playerPage, `/api/characters/${playerCharacterId}`, 'GET')
+      must(
+        renamedProbe.body?.data?.characterName === B83_PLAYER_CARD_RENAMED &&
+          renamedProbe.body?.data?.professionId === null &&
+          renamedProbe.body?.data?.level === 1,
+        `编辑保存后应改名成功且职业 / 等级不变（§80.2：patch 不带 professionId）：实际 ${JSON.stringify({
+          characterName: renamedProbe.body?.data?.characterName,
+          professionId: renamedProbe.body?.data?.professionId,
+          level: renamedProbe.body?.data?.level
+        })}`
+      )
+
+      // 重开编辑弹窗：职业仍然只读锁定（不是一次性隐藏）
+      const renamedRow = playerPage.locator('.el-table__row').filter({ hasText: B83_PLAYER_CARD_RENAMED }).first()
+      await renamedRow.locator('button', { hasText: '编辑' }).first().click()
+      const editDialog2 = playerPage.locator('.el-dialog').filter({ hasText: '编辑角色卡' }).first()
+      await editDialog2.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await editDialog2.locator('[data-testid="my-card-profession-select"]').innerText()).trim() === '无职业',
+        '重开编辑弹窗职业仍应只读显示「无职业」（§80.1：建卡后编辑仍锁职业）'
+      )
+      must(
+        (await editDialog2.locator('[data-testid="my-card-profession-select"] input').count()) === 0,
+        '重开编辑弹窗职业仍不得渲染可编辑控件'
+      )
+      await editDialog2.getByRole('button', { name: '取消' }).click()
+      await editDialog2.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // ---------- ⑤ 直调 PUT：换职业 / 传空串清空 → 400/40000（§80.2 / §36 R3）----------
+      const professionsProbe = await apiProbe(playerPage, '/api/professions', 'GET')
+      const anotherProfession = (professionsProbe.body?.data ?? [])[0]
+      must(
+        !!anotherProfession?.professionId,
+        `PUT 负控需要一个真实职业定义（GET /api/professions）：实际 ${JSON.stringify(professionsProbe.body)}`
+      )
+      const changeProfession = await apiProbe(playerPage, `/api/characters/${playerCharacterId}`, 'PUT', {
+        professionId: anotherProfession.professionId
+      })
+      must(
+        changeProfession.status === 400 && changeProfession.body?.code === 40000,
+        `玩家卡换职业必须 400/40000（§80.2 / §36 R3）：实际 ${changeProfession.status}/${JSON.stringify(
+          changeProfession.body
+        )}`
+      )
+      const clearProfession = await apiProbe(playerPage, `/api/characters/${playerCharacterId}`, 'PUT', {
+        professionId: ''
+      })
+      must(
+        clearProfession.status === 400 && clearProfession.body?.code === 40000,
+        `玩家卡传空串清空职业也必须 400/40000（§80.2 / §36 R3）：实际 ${clearProfession.status}/${JSON.stringify(
+          clearProfession.body
+        )}`
+      )
+      const afterLockedPut = await apiProbe(playerPage, `/api/characters/${playerCharacterId}`, 'GET')
+      must(
+        afterLockedPut.body?.data?.professionId === null &&
+          afterLockedPut.body?.data?.level === 1 &&
+          afterLockedPut.body?.data?.characterName === B83_PLAYER_CARD_RENAMED,
+        `两次被拒的 PUT 不得改动角色卡（职业仍 null / 等级仍 1 / 改名保留）：实际 ${JSON.stringify({
+          professionId: afterLockedPut.body?.data?.professionId,
+          level: afterLockedPut.body?.data?.level,
+          characterName: afterLockedPut.body?.data?.characterName
+        })}`
+      )
+
+      // ---------- ⑥ NPC 侧：职业下拉含「无职业」；职业 + 等级建卡原样落库（§80.4 / §36 R4）----------
+      await ensureShopSession()
+      const npcRacesLoaded = page.waitForResponse(
+        (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/races',
+        { timeout: 15000 }
+      )
+      const npcProfessionsLoaded = page.waitForResponse(
+        (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/professions',
+        { timeout: 15000 }
+      )
+      await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+      await Promise.all([npcRacesLoaded, npcProfessionsLoaded])
+
+      const shopProfessions = await apiProbe(page, '/api/professions', 'GET')
+      const demoProfession = (shopProfessions.body?.data ?? []).find(
+        (p) => p.professionName === B20_DEMO_PROFESSION
+      )
+      must(
+        !!demoProfession?.professionId,
+        `演示职业「${B20_DEMO_PROFESSION}」应存在（§27.5）：实际 ${JSON.stringify(
+          (shopProfessions.body?.data ?? []).map((p) => p.professionName)
+        )}`
+      )
+
+      /** 走真界面建一张 NPC；断言职业下拉含显式「无职业」选项，再按文案选职业 / 不填等级。 */
+      const createNpcViaUi = async (npcName, professionText, level) => {
+        await page.getByRole('button', { name: '新建 NPC' }).click()
+        const npcDialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
+        await npcDialog.waitFor({ state: 'visible', timeout: 15000 })
+        await npcDialog.getByPlaceholder('角色名（必填）').fill(npcName)
+        await fillNpcRequiredPickers(page, npcDialog, npcName)
+
+        const professionSelect = npcDialog.locator('[data-testid="npc-profession-select"]')
+        await professionSelect.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+        must(
+          await professionSelect.isVisible().catch(() => false),
+          'NPC 建卡表单里没有职业下拉（定义列表加载失败降级了）：本判据要验「无职业」选项'
+        )
+        const optionTexts = await selectOptionTexts(page, professionSelect)
+        must(
+          optionTexts.includes('无职业'),
+          `NPC 建卡职业下拉应出现显式「无职业」选项（§80.1 / §36 R4）：实际 ${JSON.stringify(optionTexts)}`
+        )
+        await pickSelectByText(page, professionSelect, professionText)
+        if (level !== null) {
+          await typeInto(npcDialog.locator('[data-testid="npc-level-input"] input'), String(level))
+        }
+        await npcDialog.locator('[data-testid="npc-create-submit"]').click()
+        await npcDialog.waitFor({ state: 'hidden', timeout: 15000 })
+        await waitForRowText(page, npcName)
+
+        const npcListProbe = await apiProbe(page, '/api/npc-characters', 'GET')
+        const created = (npcListProbe.body?.data ?? []).find((c) => c.characterName === npcName)
+        must(!!created, `新建的 NPC「${npcName}」应出现在 GET /api/npc-characters：${JSON.stringify(npcListProbe.body)}`)
+        return created
+      }
+
+      // ⑥-1 选「无职业」（值 = 空串）建卡 → professionId null；列表 / 详情显示「无职业」
+      const npcFree = await createNpcViaUi(B83_NPC_FREE, '无职业', null)
+      must(
+        npcFree.professionId === null && npcFree.level === null,
+        `NPC 选「无职业」建卡应落 professionId null / level null（§80.4：NPC 行为不变）：实际 ${JSON.stringify({
+          professionId: npcFree.professionId,
+          level: npcFree.level
+        })}`
+      )
+      const npcFreeRow = page.locator('.el-table__row').filter({ hasText: B83_NPC_FREE }).first()
+      must(
+        (await npcFreeRow.innerText()).includes('无职业'),
+        `NPC 列表 professionId 为空应显示「无职业」（§80.1 / §36 R1）：实际行文本「${(
+          await npcFreeRow.innerText()
+        ).trim()}」`
+      )
+      await npcFreeRow.locator('button', { hasText: B83_NPC_FREE }).first().click()
+      await page.waitForURL(/\/npc-characters\/[^/]+$/, { timeout: 15000 })
+      const npcProfessionName = page.locator('[data-testid="npc-profession-name"]')
+      await npcProfessionName.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await npcProfessionName.innerText()).trim() === '无职业',
+        `NPC 详情 professionId 为空应显示「无职业」（§80.1 / §36 R1）：实际「${(
+          await npcProfessionName.innerText()
+        ).trim()}」`
+      )
+      await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+      await waitForRowText(page, B83_NPC_FREE)
+
+      // ⑥-2 选真实职业 + 填等级 2 → 两者原样落库（§80.4 / §36 R4：NPC 不受限制）
+      const npcWithProfession = await createNpcViaUi(B83_NPC_PROF, B20_DEMO_PROFESSION, 2)
+      must(
+        npcWithProfession.professionId === demoProfession.professionId && npcWithProfession.level === 2,
+        `NPC 建卡职业 + 等级应原样落库（§80.4 / §36 R4：NPC 不受限制）：期望 professionId=${
+          demoProfession.professionId
+        } / level=2，实际 ${JSON.stringify({
+          professionId: npcWithProfession.professionId,
+          level: npcWithProfession.level
+        })}`
+      )
+      const npcProfRow = page.locator('.el-table__row').filter({ hasText: B83_NPC_PROF }).first()
+      must(
+        (await npcProfRow.innerText()).includes(B20_DEMO_PROFESSION),
+        `NPC 列表应显示职业名称「${B20_DEMO_PROFESSION}」：实际行文本「${(await npcProfRow.innerText()).trim()}」`
+      )
+
+      await page.screenshot({ path: path.join(OUT, '127-b83-player-card-lock-and-npc-none.png') })
+    } finally {
+      await playerContext.close()
+    }
+    must(
+      playerErrors.length === 0,
+      `玩家卡职业 / 等级锁定这条链路不该有未捕获异常：${playerErrors.join(' | ')}`
+    )
   }
 )
 

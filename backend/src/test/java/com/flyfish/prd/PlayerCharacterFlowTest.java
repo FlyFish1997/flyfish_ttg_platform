@@ -69,8 +69,9 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
         assertThat(body.keySet()).as("身份类 + 数值类字段，一个不多一个不少")
                 .containsExactlyInAnyOrderElementsOf(CARD_FIELDS);
 
-        // 这个请求**没给数值** → 库里那 17 个数值列一个都不写（§25.2 第 6 条，向后兼容）
-        assertThat(numericColumnsWritten(body.get("characterId").toString())).isZero();
+        // 这个请求**没给数值**：五属性与其它数值列一个都不写，但等级由服务端固定为 1
+        // （批次 83 / D104，契约 §80.1 R2）——所以命中一条数值列（level）。
+        assertThat(numericColumnsWritten(body.get("characterId").toString())).isOne();
     }
 
     /** 请求体里塞 `userId` / `characterKind` 也没用——服务端不认这两项。 */
@@ -257,7 +258,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
 
     /**
      * **改卡接口仍不收数值**（§28.2 第 4 条 / §25.9）：请求体里塞 `level` / `exp` / `strength` /
-     * `healthPoint` 也不进库、不进值。这张卡建卡时没给数值，所以响应里那 17 项仍全 `null`；
+     * `healthPoint` 也不进库、不进值。这张卡建卡时没给数值——批次 83 / D104 起等级由服务端固定为 1
+     * （契约 §80.1 R2），其余 16 项仍全 `null`；
      * 「建卡带了数值、PUT 也改不动」的加强版见 {@link PlayerCharacterNumericFlowTest}。
      */
     @Test
@@ -273,9 +275,9 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
         Map<String, Object> body = data(resp);
         assertThat(body.get("characterName")).isEqualTo("改名了");
         assertThat(body.keySet()).as("字段集合不变").containsExactlyInAnyOrderElementsOf(CARD_FIELDS);
-        assertThat(body.get("level")).as("请求里的数值字段不被读取").isNull();
+        assertThat(body.get("level")).as("请求里的数值字段不被读取；等级保持建卡时的固定 1").isEqualTo(1);
         assertThat(body.get("strength")).isNull();
-        assertThat(numericColumnsWritten(cardId)).as("数值列也不该被写进库").isZero();
+        assertThat(numericColumnsWritten(cardId)).as("数值列只该有建卡固定写入的 level 一项").isOne();
     }
 
     @Test

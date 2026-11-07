@@ -283,16 +283,17 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(body.get("healthPoint")).isEqualTo(3);
     }
 
-    // ---------- B13：玩家卡**不给数值**时 17 字段仍全 null（§28.2 第 6 条，向后兼容） ----------
+    // ---------- B13：玩家卡建卡不给数值时：只写等级 1，其余 16 项仍 null（批次 83 / 契约 §80.1 R2） ----------
 
     /**
-     * 旧请求（不带数值）的兼容侧：玩家卡这 17 项仍全 `null`。
+     * 玩家卡建卡的「不给数值」侧（**批次 83 / D104 起口径变更**）：
+     * 服务端强制 `level = 1`、`profession_id = null`；其它 16 项仍全 `null`（既有的「没给就不写」对它们照旧）。
      *
-     * §28.2 起玩家卡建卡**也能带数值**（「给了就填」），所以这条不再是"玩家卡恒 null"，
-     * 而是"没给就不写"——带数值的正面用例见 {@link PlayerCharacterNumericFlowTest}。
+     * §28.2 起玩家卡建卡**也能带数值**（「给了就填」）；等级这一项已改为「恒 1、请求值忽略」，
+     * 带数值的正面用例见 {@link PlayerCharacterNumericFlowTest}。
      */
     @Test
-    void playerCharacterKeepsAllSeventeenNull() {
+    void playerCharacterWritesOnlyLevelOneWhenNumbersMissing() {
         String player = createUserAndLogin("it_num_b13_" + suffix, Roles.PLAYER);
 
         ResponseEntity<Map> resp = post("/api/characters",
@@ -300,12 +301,21 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
                         "gender", "M", "raceId", seedRace()), player);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(data(resp).get("characterKind")).isEqualTo("PLAYER");
-        assertAllNull(data(resp));
+        Map<String, Object> body = data(resp);
+        assertThat(body.get("characterKind")).isEqualTo("PLAYER");
+        assertThat(body.get("professionId")).as("玩家卡职业固定「无职业」= null").isNull();
+        assertThat(body.get("level")).as("玩家卡等级固定 1（契约 §80.1 R2）").isEqualTo(1);
+        for (String field : NUMERIC_FIELDS) {
+            if ("level".equals(field)) {
+                continue;
+            }
+            assertThat(body.get(field)).as("%s 未给数值时应为 null", field).isNull();
+        }
     }
 
     // ---------- 辅助 ----------
 
+    /** NPC 建卡不给数值时 17 项仍全 `null`（玩家卡那一侧已改为「等级固定 1」，故只服务 NPC 用例）。 */
     private void assertAllNull(Map<String, Object> body) {
         for (String field : NUMERIC_FIELDS) {
             assertThat(body.get(field)).as("%s 应为 null", field).isNull();

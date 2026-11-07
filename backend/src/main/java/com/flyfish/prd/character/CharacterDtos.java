@@ -121,6 +121,16 @@ public final class CharacterDtos {
             }
             return count;
         }
+
+        /**
+         * 换一个**等级**、其余数值不变（批次 83 / D104，契约 §80.1 / 业务规则 §36 R2）。
+         *
+         * 玩家卡建卡要把等级强制成 1、同时**保留请求里的五属性**——写在这里而不是让控制器
+         * 手搓 `new CharacterNumbers(...)`（6 个参数只差一个字母，顺序写错编译器不会报）。
+         */
+        public CharacterNumbers withLevel(Integer level) {
+            return new CharacterNumbers(level, strength, constitution, spirit, agility, charm);
+        }
     }
 
     /**

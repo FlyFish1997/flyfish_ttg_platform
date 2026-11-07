@@ -14,14 +14,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * 玩家卡建卡的数值字段（契约 §28.2 / §25.2 / §25.3 / §25.4，D35）。
  *
- * 口径与 NPC 建卡**完全一致**：字段名、校验顺序（`40000` / `40010`）、派生值公式都一样，
- * 因为两侧走的是**同一个** {@code CharacterService.applyNumbers}。所以这里不重复抄 NPC 的每条边界，
- * 只钉「玩家卡这条端点路径确实走到了那份共用校验」，并补两条反向用例：
+ * 口径与 NPC 建卡**基本一致**：字段名、属性校验顺序（`40000` / `40010`）、派生值公式都一样，
+ * 因为两侧走的是**同一个** {@code CharacterService.applyNumbers}。**但批次 83 / D104 起**，
+ * 玩家卡建卡的**等级固定为 1、职业固定为空**（契约 §80.1 R2 / 业务规则 §36 R2）：请求里的等级被忽略，
+ * 校验顺序里也不再有「等级为负」这一支（NPC 仍保留，见 Npc 侧测试）。
  *
- * ① 合法数值 → 五属性 + 派生上限/当前值**落库且回显**；
+ * ① 合法数值 → 五属性 + 派生上限/当前值**落库且回显**（等级恒 1）；
  * ② 属性低于种族值 → `40010`；③ Σ(属性−种族值) ≠ 10 → `40010`；
- * ④ 五项只给一部分 → `40000`；⑤ 等级为负 → `40000`；
- * ⑥ **不给数值** → 17 项全 `null`（向后兼容，反向用例）；
+ * ④ 五项只给一部分 → `40000`；⑤ 等级请求值（含负数）被忽略 → 恒 1；
+ * ⑥ **不给数值** → 除 `level = 1` 外其余 16 项全 `null`；
  * ⑦ **PUT 带数值仍不写**（反向用例）。
  *
  * 数据隔离沿用 {@link AbstractApiTest#suffix}：`T_RACE` 没有种子数据，本类自己插种族定义行；
@@ -60,8 +61,8 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(body.get("characterKind")).as("这个前缀恒 PLAYER").isEqualTo("PLAYER");
         assertThat(body).containsKeys(NUMERIC_FIELDS.toArray(String[]::new));
 
-        // 等级与五属性原样回显
-        assertThat(body.get("level")).isEqualTo(3);
+        // 等级被服务端固定为 1（批次 83 / D104，契约 §80.1 R2：请求里的 3 被忽略）
+        assertThat(body.get("level")).isEqualTo(1);
         assertThat(body.get("strength")).isEqualTo(2);
         assertThat(body.get("constitution")).isEqualTo(4);
         assertThat(body.get("spirit")).isEqualTo(2);
@@ -73,8 +74,8 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(body.get("healthPoint")).as("当前生命值 = 上限").isEqualTo(4);
         assertThat(body.get("maxSpiritPoint")).as("精神上限 = 精神").isEqualTo(2);
         assertThat(body.get("spiritPoint")).isEqualTo(2);
-        assertThat(body.get("maxStaminaPoint")).as("体力上限 = 等级×2 + 敏捷").isEqualTo(3 * 2 + 2);
-        assertThat(body.get("staminaPoint")).isEqualTo(3 * 2 + 2);
+        assertThat(body.get("maxStaminaPoint")).as("体力上限 = 等级×2 + 敏捷（等级恒 1）").isEqualTo(1 * 2 + 2);
+        assertThat(body.get("staminaPoint")).isEqualTo(1 * 2 + 2);
 
         // 本批不开放的五项保持 NULL（§4.5 第 5 条）
         assertThat(body.get("professionLevel")).isNull();
@@ -85,7 +86,7 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
 
         // **落库**检查：不是只在响应对象上填了值（§25.3 写的是 T_CHARACTER 的列）
         String cardId = body.get("characterId").toString();
-        assertThat(column(cardId, "level")).as("等级落库").isEqualTo(3);
+        assertThat(column(cardId, "level")).as("等级落库（固定 1）").isEqualTo(1);
         assertThat(column(cardId, "strength")).isEqualTo(2);
         assertThat(column(cardId, "constitution")).isEqualTo(4);
         assertThat(column(cardId, "spirit")).isEqualTo(2);
@@ -95,8 +96,8 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(column(cardId, "health_point")).as("当前值初始化为上限").isEqualTo(4);
         assertThat(column(cardId, "max_spirit_point")).isEqualTo(2);
         assertThat(column(cardId, "spirit_point")).isEqualTo(2);
-        assertThat(column(cardId, "max_stamina_point")).isEqualTo(3 * 2 + 2);
-        assertThat(column(cardId, "stamina_point")).isEqualTo(3 * 2 + 2);
+        assertThat(column(cardId, "max_stamina_point")).isEqualTo(1 * 2 + 2);
+        assertThat(column(cardId, "stamina_point")).isEqualTo(1 * 2 + 2);
     }
 
     // ---------- ②：低于种族值 ----------
@@ -167,22 +168,25 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
     }
 
     @Test
-    void negativeLevelIsRejected() {
+    void requestLevelIsIgnoredAndForcedToOne() {
         String player = createUserAndLogin("it_pn_lvneg_" + suffix, Roles.PLAYER);
 
+        // 批次 83 / D104（契约 §80.1 R2）：玩家卡建卡的等级由服务端固定为 1，请求值（含负数）被忽略、不报错。
         ResponseEntity<Map> resp = post("/api/characters",
-                Map.of("characterName", "负等级", "gender", "M", "raceId", seedRace(),
+                Map.of("characterName", "负等级请求", "gender", "M", "raceId", seedRace(),
                         "level", -1), player);
 
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
-        assertThat(countCards(userIdOf(player))).as("被拒的建卡请求不该留下卡").isZero();
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map<String, Object> body = data(resp);
+        assertThat(body.get("level")).as("等级恒 1（请求 -1 被忽略）").isEqualTo(1);
+        assertThat(column(body.get("characterId").toString(), "level")).isEqualTo(1);
+        assertThat(countCards(userIdOf(player))).as("请求被接受、卡已建出").isEqualTo(1);
     }
 
-    // ---------- ⑥：旧请求行为一字不变（反向用例） ----------
+    // ---------- ⑥：旧请求行为（等级固定 1，其余 16 项仍 null） ----------
 
     @Test
-    void oldRequestWithoutNumbersKeepsAllSeventeenNull() {
+    void oldRequestWithoutNumbersWritesOnlyLevelOne() {
         String player = createUserAndLogin("it_pn_old_" + suffix, Roles.PLAYER);
 
         ResponseEntity<Map> resp = post("/api/characters",
@@ -193,6 +197,10 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         Map<String, Object> body = data(resp);
         assertThat(body).containsKeys(NUMERIC_FIELDS.toArray(String[]::new));
         for (String field : NUMERIC_FIELDS) {
+            if ("level".equals(field)) {
+                assertThat(body.get(field)).as("等级由服务端固定 1（契约 §80.1 R2）").isEqualTo(1);
+                continue;
+            }
             assertThat(body.get(field)).as("%s 未给数值时应为 null", field).isNull();
         }
     }
@@ -225,13 +233,13 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
         assertThat(body.get("characterName")).isEqualTo("改名后");
-        assertThat(body.get("level")).as("改卡不动等级").isEqualTo(2);
+        assertThat(body.get("level")).as("改卡不动等级（建卡固定 1）").isEqualTo(1);
         assertThat(body.get("strength")).isEqualTo(2);
         assertThat(body.get("constitution")).isEqualTo(3);
         assertThat(body.get("maxHealthPoint")).as("派生上限也不被改").isEqualTo(3);
         assertThat(body.get("healthPoint")).isEqualTo(3);
         // 库里也没变（响应与库都钉住，防"只在视图上盖住"）
-        assertThat(column(cardId, "level")).isEqualTo(2);
+        assertThat(column(cardId, "level")).isEqualTo(1);
         assertThat(column(cardId, "strength")).isEqualTo(2);
         assertThat(column(cardId, "max_health_point")).isEqualTo(3);
         assertThat(column(cardId, "health_point")).isEqualTo(3);

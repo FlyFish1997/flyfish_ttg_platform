@@ -505,6 +505,14 @@ public class CharacterService {
         referenceValidator.requireRace(raceId);
         referenceValidator.requireProfession(professionId);
 
+        // 批次 83 / D104（契约 §80.1 / 业务规则 §36 R3）：**玩家角色卡的职业不可修改**。
+        // 判据 = 「请求给了 professionId（**含空串 = 清空**）且与当前值不同」；相同值 / 未传放行。
+        // 放在引用校验之后：换一个不存在的职业仍先报 40400（引用校验的既有判序不变）。
+        if (CharacterKinds.PLAYER.equals(kind) && professionId != null
+                && !professionId.equals(character.getProfessionId())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "玩家角色卡的职业不可修改");
+        }
+
         if (characterName != null && !characterName.isBlank()) {
             character.setCharacterName(characterName);
         }
