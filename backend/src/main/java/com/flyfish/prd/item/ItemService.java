@@ -108,14 +108,17 @@ import java.util.Set;
  * 技能与物品增加生命值**——本类只负责这一列的值合法，读它的闸门在
  * {@link com.flyfish.prd.item.ItemUseService#applyUse}（§75.4）。
  *
- * ##：两个距离字段（契约 §59 / 应用层校验第 70 条）
+ * ##：两个距离字段（契约 §59 / 应用层校验第 70 条；下界变更见契约 §77 / 业务规则 §34）
  *
  * 第 **6.10** 步加在复活效果之后：
  * - `attack_range`（武器攻击距离）：**仅 {@code item_type = WEAPON} 可填**；武器缺省 / 空 → **1**，
- *   非武器必须为空（填非空 → `40000`）。读侧只有 `WEAPON_DAMAGE` 的距离判定；
- * - `use_range`（物品使用距离）：任何类型都可填，缺省 / 空 → **1**。读侧只有 `ITEM_USE` 的距离判定。
- * 两者范围都是 **1~99**，越界 → `40000`。与 `hand_hold_mode` 同形：都归一成一个值而不是留 `null`
- * （「没填」等价于最小距离 1，前端不必把 null 当第二种含义）。
+ *   非武器必须为空（填非空 → `40000`）。读侧只有 `WEAPON_DAMAGE` 的距离判定；范围 **1~99**，
+ *   越界 → `40000`。**契约 §77 不放开它的下界**（武器攻击距离仍 1~99，空手 = 1）；
+ * - `use_range`（物品使用距离）：任何类型都可填，缺省 / 空 → **1**；范围 **0~99**，越界 → `40000`。
+ *   读侧只有 `ITEM_USE` 的距离判定。**0 = 只可以作用于自身**（契约 §77 / 业务规则 §34）：
+ *   释放点只能是使用者所在格（距离 0），距离 ≥ 1 的目标 / 释放点 → `40949`。
+ * 与 `hand_hold_mode` 同形：都归一成一个值而不是留 `null`（`use_range` 的「没填」等价于 1，
+ * 而 `0` 是**另一个合法值**，不能被当成"没填"再归一成 1）。
  *
  * ## 作用距离（契约 §76.2 / 业务规则 §33 R1）
  *
@@ -160,8 +163,15 @@ public class ItemService {
     /** 武器伤害上限（契约 §44.2 / 校验第 62 条：`weapon_damage` 0~999）。 */
     private static final int MAX_WEAPON_DAMAGE = 999;
 
-    /** 两个距离字段的范围（契约 §59：`attack_range` / `use_range` 1~99，空 = 1）。 */
-    private static final int MIN_RANGE = 1;
+    /**
+     * 两个距离字段的范围：`attack_range` **1~99**（契约 §59，不随 §77 放开），
+     * `use_range` **0~99**（契约 §77 / 业务规则 §34：0 = 只可以作用于自身）。空 / NULL 都 = 1。
+     *
+     * 两者**下界不同**，所以校验方法带下界参数（{@link #assertRange}）：
+     * 曾经共用 `MIN_RANGE = 1` 一组常量，那是批次 80（D101）之前的口径。
+     */
+    private static final int MIN_ATTACK_RANGE = 1;
+    private static final int MIN_USE_RANGE = 0;
     private static final int MAX_RANGE = 99;
     private static final int DEFAULT_RANGE = 1;
 
@@ -509,23 +519,23 @@ public class ItemService {
             throw new BizException(ErrorCode.PARAM_INVALID, "reviveEffect 只接受 0 或 1");
         }
 
-        // 6.10 （契约 §59 / 校验第 70 条）：
-        //   - attackRange 仅武器可填（武器缺省 / 空 → 1，非武器必须为空）；
-        //   - useRange 任何类型都可填（缺省 / 空 → 1）；
-        //   两者范围 1~99，越界 → 40000。
+        // 6.10 （契约 §59 / 校验第 70 条；下界变更见契约 §77 / 业务规则 §34）：
+        //   - attackRange 仅武器可填（武器缺省 / 空 → 1，非武器必须为空），范围 1~99；
+        //   - useRange 任何类型都可填（缺省 / 空 → 1），范围 0~99（0 = 只可以作用于自身）；
+        //   越界 → 40000。两者下界不同，所以各传自己的下界。
         Integer attackRange = request.attackRange();
         if (ItemTypes.WEAPON.equals(itemType)) {
             if (attackRange == null) {
                 attackRange = DEFAULT_RANGE;
             } else {
-                assertRange(attackRange, "attackRange");
+                assertRange(attackRange, "attackRange", MIN_ATTACK_RANGE);
             }
         } else if (attackRange != null) {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "只有武器能填 attackRange（当前 itemType=" + itemType + "）");
         }
         Integer useRange = request.useRange() == null ? DEFAULT_RANGE : request.useRange();
-        assertRange(useRange, "useRange");
+        assertRange(useRange, "useRange", MIN_USE_RANGE);
 
         // 6.10.5 （契约 §76.2 / 业务规则 §33 R1）：作用距离，任何类型都可填，
         //        缺省 / 空 → 0，范围 0~99（0 = 只作用释放点那一格）。
@@ -587,11 +597,15 @@ public class ItemService {
                 effectRange, request.iconUrl(), checked);
     }
 
-    /** 距离字段的 1~99 校验（契约 §59）：越界 → `40000`。 */
-    private static void assertRange(int value, String field) {
-        if (value < MIN_RANGE || value > MAX_RANGE) {
+    /**
+     * 距离字段的范围校验：`[min, 99]`，越界 → `40000`（契约 §59 / §77）。
+     *
+     * 下界由调用方给：`attack_range` = 1（契约 §59，§77 不放开），`use_range` = 0（契约 §77）。
+     */
+    private static void assertRange(int value, String field, int min) {
+        if (value < min || value > MAX_RANGE) {
             throw new BizException(ErrorCode.PARAM_INVALID,
-                    field + " 必须在 " + MIN_RANGE + " ~ " + MAX_RANGE + " 之间，当前 " + value);
+                    field + " 必须在 " + min + " ~ " + MAX_RANGE + " 之间，当前 " + value);
         }
     }
 

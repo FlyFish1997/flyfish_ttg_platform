@@ -458,7 +458,10 @@ class SkillFlowTest extends AbstractApiTest {
     // ==================== （契约 §59）：技能释放距离 ====================
 
     /**
-     * §59：`useRange` **可选、缺省 / 空 = 1**、1~99（越界 `40000`）；PUT 整体替换回 1。
+     * §59 /（批次 80 D101，契约 §77）：`useRange` **可选、缺省 / 空 = 1**、**0~99**
+     * （越界 `40000`）；PUT 整体替换回 1。
+     *
+     * `0` 是合法值（0 = 只可以作用于自身），所以越界只从 `100` / `-1` 起算。
      */
     @Test
     void batch55UseRangeIsValidatedAndStored() {
@@ -480,8 +483,14 @@ class SkillFlowTest extends AbstractApiTest {
         max.put("useRange", 99);
         assertThat(createSkill(admin, max).get("useRange")).isEqualTo(99);
 
-        // 越界 0 / 100 → 40000
-        for (int bad : new int[] {0, 100}) {
+        // 下界 0 合法（批次 80 / D101，契约 §77）：不再算越界
+        Map<String, Object> zero = skillBody("自身限定技能-" + suffix);
+        zero.put("useRange", 0);
+        assertThat(createSkill(admin, zero).get("useRange"))
+                .as("useRange = 0 是合法值（0 = 只可以作用于自身）").isEqualTo(0);
+
+        // 越界 100 / -1 → 40000
+        for (int bad : new int[] {100, -1}) {
             Map<String, Object> body = skillBody("越界距离技能-" + suffix);
             body.put("useRange", bad);
             assertParamInvalid(post("/api/skills", body, admin));

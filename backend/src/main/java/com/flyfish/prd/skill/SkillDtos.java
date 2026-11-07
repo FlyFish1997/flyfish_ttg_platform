@@ -26,8 +26,10 @@ import java.util.List;
  * 语义只有一条：**生命值归 0 的角色只可被拥有复活效果的技能与物品增加生命值**——
  * 本列不参与有效属性、不参与先手排序，也不改任何「能不能施放」的判定（§75.6 效力边界）。
  *
- * （契约 §59 / 校验第 70 条）加 `useRange`（技能释放距离）：**可选、缺省 / 空 = 1**、
- * 1~99（越界 `40000`）；PUT 不传即回到 1。
+ * （契约 §59 / 校验第 70 条；契约 §77 / 业务规则 §34）加 `useRange`（技能释放距离）：
+ * **可选、缺省 / 空 = 1**、**0~99**（越界 `40000`）；PUT 不传即回到 1。
+ * **`0 = 只可以作用于自身`**：释放点只能是施放者所在格（距离 0），距离 ≥ 1 → `40949`。
+ * `0` 是合法值，**不能**被当成"没填"再归一成 1。
  *
  * （契约 §76.2 / 业务规则 §33 R1）加 `effectRange`（作用距离）：**可选、缺省 / 空 = 0**、
  * 0~99（越界 `40000`）；PUT 不传即回到 0。语义是**作用范围的半径**——以释放点为中心的
@@ -87,7 +89,8 @@ public final class SkillDtos {
      * 契约 §39 加 `buffDurationRounds` 后 14 项，按列顺序落在 `costAmount` 与 `effects` 之间；
      * 契约 §52.5 加 `firstStrike`，按列顺序落在 `effects` 与 `status` 之间，共 15 项；
      * 契约 §59 加 `useRange`，按列顺序落在 `firstStrike` 与 `status` 之间，共 16 项，
-     * 视图口径：历史 `NULL` → **1**；加 `iconUrl` + `iconIsDefault` 两项，
+     * 视图口径：历史 `NULL` → **1**（契约 §77 起 **0 原样返回**：0 = 只可以作用于自身，
+     * 不能被当成"没填"再归一成 1）；加 `iconUrl` + `iconIsDefault` 两项，
      * 按列顺序落在 `useRange` 与 `status` 之间，共 18 项，接口形状见 `docs/接口契约.md` §66.3）。
      *
      * 接口契约 §68.2 加 `creatorId`，按列顺序**插在 `skillId` 之后**，共 **19 项**
@@ -146,7 +149,7 @@ public final class SkillDtos {
                     skill.getFirstStrike() == null ? 0 : skill.getFirstStrike(),
                     // 视图口径：NULL → 0（契约 §75.3「1 有 / 0 无」，历史行按 0 读）
                     skill.getReviveEffect() == null ? 0 : skill.getReviveEffect(),
-                    // 视图口径：NULL → 1（契约 §59「空 = 1」）
+                    // 视图口径：NULL → 1（契约 §59「空 = 1」；§77 起 0 是合法值，原样返回）
                     skill.getUseRange() == null ? 1 : skill.getUseRange(),
                     // 视图口径：NULL → 0（契约 §76.2「空 = 0」；历史行 = 只作用释放点那一格）
                     skill.getEffectRange() == null ? 0 : skill.getEffectRange(),

@@ -673,9 +673,11 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
     // ==================== （契约 §59）：两个距离字段 ====================
 
     /**
-     * §59：`attackRange` **仅武器可填**（空 = 1，1~99）、`useRange` 任何类型都可填（空 = 1，1~99）。
+     * §59 /（批次 80 D101，契约 §77）：`attackRange` **仅武器可填**（空 = 1，1~99）、
+     * `useRange` 任何类型都可填（空 = 1，**0~99**；0 = 只可以作用于自身）。
      *
      * 覆盖四件事：缺省归一化、显式值落库 / 回显、越界与非武器填写都是 `40000`、PUT 整体替换回 1。
+     * 两个距离的**下界不同**是本用例的重点：`attackRange = 0` 仍越界，`useRange = 0` 是合法值。
      */
     @Test
     void batch55AttackRangeAndUseRangeAreValidatedAndStored() {
@@ -716,12 +718,14 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         minimum.put("useRange", 1);
         assertThat(createItemView(admin, minimum).get("attackRange")).isEqualTo(1);
 
-        // 越界 / 非武器填 attackRange → 40000
+        // attackRange 越界 → 40000（下界仍是 1，契约 §77 **不**放开武器攻击距离）
         for (int bad : new int[] {0, 100, -1}) {
             Map<String, Object> outOfRange = weaponBody("越界距离武器-" + suffix);
             outOfRange.put("attackRange", bad);
             assertParamInvalid(post("/api/items", outOfRange, admin));
-
+        }
+        // useRange 越界 → 40000；**0 是合法值**（批次 80 / D101，契约 §77），不再进这个循环
+        for (int bad : new int[] {100, -1}) {
             Map<String, Object> badUse = weaponBody("越界使用距离-" + suffix);
             badUse.put("useRange", bad);
             assertParamInvalid(post("/api/items", badUse, admin));

@@ -40,7 +40,7 @@ import type { SaveSkillRequest, SkillView } from '../../api/types'
  * 3. **新建恒 `status = ENABLED`**；`PUT` **整体替换**（可空字段传 null = 清空、`effects` 不传 = 清空），
  *    **不收 `status`**（启停走独立端点、幂等）；**没有删除**。
  * 4. **等级上限取类型字典项的 `num_value`**（为空 = 不限）；**消耗点类型为空 ⇔ 数量为 0**（§36.4）；
- *    增益回合 0~99（0 = 不产生增益）；释放距离 1~99（**空 = 1**，后端口径）。
+ *    增益回合 0~99（0 = 不产生增益）；释放距离 **0~99**（**空 = 1**，后端口径；批次 80 起下界放开，见第 9 条）。
  * 5. **图标**（默认素材通用规则 §25 R3 / R4 / R5）：表单恒带 1:1 图标控件，**空串 = 用默认技能图标**
  *    （默认图地址绝不写进表单，否则保存一次就固化成自定义值）；列表显示服务端算出的生效值 + 「默认」角标。
  * 6. **定价在行内**（§68.9）：每行「定价」按钮打开价格弹窗（货币下拉只列 `is_currency = 1` 的启用物品 +
@@ -51,8 +51,15 @@ import type { SaveSkillRequest, SkillView } from '../../api/types'
  *    不影响技能施放与属性增益。
  * 8. **作用距离**（契约 **§76.2 / §76.5**，业务规则 **§33 R1**）：`effectRange` 取 **0~99** 的整数，
  *    缺省 0；语义 = 以**释放点**为中心的**切比雪夫距离地图格**，**0 = 只作用释放点那一格**。
- *    列表加「作用距离」列；表单恒显式提交（`PUT` 整体替换，缺省发 0）。原有 `useRange`
- *    （释放距离 1~99、空 = 1）语义与页面行为**不变**，两者不是一回事。
+ *    列表加「作用距离」列；表单恒显式提交（`PUT` 整体替换，缺省发 0）。
+ * 9. **释放距离放开到 0**（契约 **§77.2 / §77.5**，业务规则 **§34 R1**，批次 80 / 待办 D101）：
+ *    `useRange` 从 **1~99** 改为 **0~99**，空 / null 仍是 1（**0 是合法值，不是「空」**）。
+ *    `useRange = 0` 的语义 = **只可以作用于自身**：目标只能是施放者本人、释放点只能是施放者所在格
+ *    （距离 0 恒合法），任何距离 ≥ 1 的释放点 / 目标都被后端 `40949` 拦下。
+ *    它与上面的「作用距离」**互不否决**：`useRange = 0` + `effectRange > 0` 时目标仍只有自己，
+ *    但作用集合照样以自己所在格为中心扩散。
+ *    本页因此**不能**把 0 当 falsy（禁止 `if (!form.useRange)` / `form.useRange || 1`）——
+ *    `null` / `undefined` 才是「空」；`?? 1` 只在 null / undefined 生效，可以保留。
  *
  * 路由：`/skills`，`meta.shopOnly`（店家 / 管理员可进；玩家敲 URL 会被守卫挡回玩家首页）。
  */
@@ -107,7 +114,10 @@ const rowViews = computed(() =>
     costText: costLabelOf(s.costPointType, s.costAmount),
     /** 增益持续回合（§39.2）：0 / 空 = 不产生增益。 */
     buffRoundsText: s.buffDurationRounds && s.buffDurationRounds > 0 ? String(s.buffDurationRounds) : '—',
-    /** 释放距离（§59.1）：空 / null = 1（后端归一），显示「—」表示按默认 1 格。 */
+    /**
+     * 释放距离（§59.1 / §77.2，批次 80 起 0~99）：空 / null = 1（后端归一），显示「—」表示按默认 1 格；
+     * **0 是真实值不是「空」**（0 = 只可以作用于自身），必须显示 `0` 而不是「—」。
+     */
     useRangeText: s.useRange === null || s.useRange === undefined ? '—' : String(s.useRange),
     /**
      * 作用距离（§76.2 / §76.5）：0~99；读侧后端把 NULL 归一成 0，所以 **0 是真实值不是「空」**
@@ -161,14 +171,15 @@ interface SkillForm {
   /** 增益持续回合（§39.2 / §39.7）：0~99，0 = 不产生增益。 */
   buffDurationRounds: number | undefined
   /**
-   * **技能释放距离**（§59.1 / §59.2）：1~99 的整数；**空 = 1**（后端口径）。
+   * **技能释放距离**（§59.1 / §59.2，批次 80 起 §77.2）：**0~99** 的整数；**空 = 1**（后端口径）。
    * 表单用 `undefined` 表示「空」，提交时显式 `null`（`PUT` 整体替换，漏字段会退回 1）。
+   * **0 是合法值**（0 = 只可以作用于自身），只有 `undefined` / `null` 才算「没填」。
    */
   useRange: number | undefined
   /**
    * **作用距离**（契约 **§76.2 / §76.5**，业务规则 **§33 R1**）：`0~99` 的整数，缺省 0。
    * 语义 = 以释放点为中心的切比雪夫距离（格），**0 = 只作用释放点那一格**。
-   * 与 `useRange`（释放距离，1~99、空 = 1）不是一回事，两者互不影响。
+   * 与 `useRange`（释放距离，批次 80 起 0~99、空 = 1、0 = 只可以作用于自身）不是一回事，两者互不影响。
    */
   effectRange: number
   /**
@@ -262,7 +273,8 @@ function openEdit(row: SkillView): void {
   form.costAmount = row.costAmount ?? 0
   form.costDesc = row.costDesc ?? ''
   form.buffDurationRounds = row.buffDurationRounds ?? 0
-  // §59.1：空 / null = 1（后端归一），表单用 undefined 表示「空」
+  // §59.1 / §77.2：空 / null = 1（后端归一），表单用 undefined 表示「空」；
+  // `?? undefined` 只在 null / undefined 生效，**0 会原样回显**（0 = 只可以作用于自身）
   form.useRange = row.useRange ?? undefined
   // §76.2：读侧后端已把 NULL 归一成 0；这里再兜一层，避免旧后端缺字段时表单变 undefined
   form.effectRange = typeof row.effectRange === 'number' && Number.isFinite(row.effectRange) ? row.effectRange : 0
@@ -338,11 +350,12 @@ function validate(): string {
   if (!Number.isInteger(rounds) || rounds < 0 || rounds > 99) {
     return `增益持续回合必须是 0~99 的整数（0 = 不产生增益）：实际 ${JSON.stringify(rounds)}`
   }
-  // §59.1 / §59.2：释放距离**可空**（空 = 1），填了就必须是 1~99 的整数
+  // §59.1 / §59.2 / §77.2：释放距离**可空**（空 = 1），填了就必须是 **0~99** 的整数
+  // （批次 80 起下界 0 合法 = 只可以作用于自身；只有 undefined / null 才算「空」）
   const useRange = form.useRange
   if (useRange !== undefined && useRange !== null) {
-    if (!Number.isInteger(useRange) || useRange < 1 || useRange > 99) {
-      return `释放距离必须是 1~99 的整数（空 = 1；§59.1）：实际 ${JSON.stringify(useRange)}`
+    if (!Number.isInteger(useRange) || useRange < 0 || useRange > 99) {
+      return `释放距离必须是 0~99 的整数（空 = 1；0 = 只可以作用于自身；§59.1 / §77.2）：实际 ${JSON.stringify(useRange)}`
     }
   }
   // §76.2 / §76.5：作用距离是 0~99 的整数（0 = 只作用释放点那一格），与释放距离是两个字段
@@ -380,8 +393,9 @@ async function submit(): Promise<void> {
     costAmount: form.costPointType ? Number(form.costAmount ?? 0) : 0,
     // §39.2：增益持续回合 0~99（0 = 不产生增益）；PUT 整体替换必须带上
     buffDurationRounds: Number(form.buffDurationRounds ?? 0),
-    // §59.1 / §59.2：释放距离 1~99，空 = 1（后端归一）。PUT 整体替换，始终显式提交
-    useRange: form.useRange === undefined ? null : Number(form.useRange),
+    // §59.1 / §59.2 / §77.2：释放距离 **0~99**（批次 80 起下界放开；0 = 只可以作用于自身），空 = 1（后端归一）。
+    // PUT 整体替换、始终显式提交；只有 undefined / null 才发 null —— **0 必须原样发出**，不能被 `|| 1` 吞掉
+    useRange: form.useRange === undefined || form.useRange === null ? null : Number(form.useRange),
     // §76.2 / §76.5：作用距离 0~99（0 = 只作用释放点那一格）；PUT 整体替换，始终显式提交
     effectRange: Number(form.effectRange ?? 0),
     // 图标地址可选、空串与 null 同等 = 用默认图标（§25 R3 / R5）。
@@ -551,7 +565,7 @@ onMounted(() => {
             <span data-testid="skill-row-buff-rounds">{{ row.buffRoundsText }}</span>
           </template>
         </el-table-column>
-        <!-- §59.1：技能释放距离（1~99 格；空 = 1，显示「—」） -->
+        <!-- §59.1，批次 80 起 0~99（§77.2）：技能释放距离（空 = 1，显示「—」；0 = 只作用于自身，显示 0） -->
         <el-table-column label="释放距离" width="100">
           <template #default="{ row }">
             <span data-testid="skill-row-use-range">{{ row.useRangeText }}</span>
@@ -618,7 +632,7 @@ onMounted(() => {
         技能定义（`T_SKILL` + 效果写 `T_ATTR_VALUE`，owner_type = SKILL）：**只停用、不删除**；
         消耗点类型 `POINT_TYPE`（可空）与数量 0~999 必须一致（类型为空 ⇔ 数量为 0）；
         增益回合（§39.2）是**战斗内施放**生成的增益持续回合（0 = 不产生增益），战斗外施放只扣点、不产生战斗效果；
-        释放距离（§59.1）1~99 格、空 = 1，超距后端回 40949；
+        释放距离（§59.1，批次 80 起 §77.2 为 0~99 格、空 = 1；**0 = 只可以作用于自身**），超距后端回 40949；
         作用距离（§76.2）0~99 格（0 = 只作用释放点那一格），按以释放点为中心的切比雪夫距离命中范围内全部角色；
         图标（默认素材通用规则 §25 R1 / R4）不传就用默认技能图标，列表里显示的是服务端算出的**生效值**。
         「定价」（§68.6）= 给这个技能配「货币物品 + 单价」：定价权 = 定义写权；
@@ -741,11 +755,11 @@ onMounted(() => {
             战斗内施放后增益的持续回合（0 = 不产生增益；1~99 生效，回合开始递减）。战斗外施放不产生增益。
           </el-text>
         </el-form-item>
-        <!-- §59.1 / §59.2：技能释放距离（1~99 格；空 = 1） -->
+        <!-- §59.1 / §59.2，批次 80 放开下界（§77.2）：技能释放距离（0~99 格；空 = 1；0 = 只可以作用于自身） -->
         <el-form-item label="释放距离">
           <el-input-number
             v-model="form.useRange"
-            :min="1"
+            :min="0"
             :max="99"
             :step="1"
             :precision="0"
@@ -753,8 +767,9 @@ onMounted(() => {
             data-testid="skill-form-use-range"
           />
           <el-text size="small" type="info" class="tip" data-testid="skill-form-use-range-tip">
-            技能释放距离（1~99 格；**空 = 1**）。判定口径是「切比雪夫距离 ≤ 该值」（§59.1 / §60.1），
-            目标是自己时距离按 0 算、恒合法；超距后端回 40949（语义已改为「目标超出距离」）。
+            技能释放距离（0~99 格；**空 = 1**）。**0 = 只可以作用于自身**（目标只能是施放者本人、
+            释放点只能是施放者所在格）；与「作用距离」是两个字段（§77.2）。
+            超距后端回 40949（语义已改为「目标超出距离」）。
           </el-text>
         </el-form-item>
         <!-- §76.2 / §76.5：作用距离（0~99 格；0 = 只作用释放点那一格） -->

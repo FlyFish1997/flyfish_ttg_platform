@@ -112,12 +112,14 @@ public class SkillEntity {
     private Integer reviveEffect;
 
     /**
-     * 技能释放距离（契约 §59 / 应用层校验第 70 条）：空 = 1；1~99。
+     * 技能释放距离（契约 §59 / 应用层校验第 70 条；下界见契约 §77 / 业务规则 §34）：
+     * 空 = 1；**0~99**。
      *
      * 只服务 `SKILL_CAST` / `SKILL_DAMAGE` 行动的距离判定
      * （{@link com.flyfish.prd.battle.BattleService}）：目标与本行动者的**切比雪夫距离**
      * （契约 §60.1，邻格 = 8 邻）必须 ≤ 它；
-     * 对自身施放恒合法（距离 0）。数据库不拦范围，写入口在 {@link SkillService}。
+     * 对自身施放恒合法（距离 0）。**`0 = 只可以作用于自身`**：释放点只能是施放者所在格，
+     * 距离 ≥ 1 → `40949`。数据库不拦范围，写入口在 {@link SkillService}。
      */
     @Column(name = "USE_RANGE")
     private Integer useRange;

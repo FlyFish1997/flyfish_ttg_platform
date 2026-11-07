@@ -68,8 +68,10 @@ import java.util.Set;
  * 10.5 （契约 §75.3 / 业务规则 §32 R4）：`reviveEffect` **可选、缺省 0**，只收 0 / 1，
  *    非 0 / 1 → `40000`。语义只有一条：**生命值归 0 的角色只可被拥有复活效果的技能与物品
  *    增加生命值**——本列不参与有效属性、不参与先手排序，也不改任何「能不能施放」的判定（§75.6）；
- * 11. （契约 §59 / 应用层校验第 70 条）：`useRange` **可选、缺省 / 空 = 1**，范围 1~99，
- *    越界 → `40000`。只服务技能行动的距离判定（对自身施放恒合法）；
+ * 11. （契约 §59 / 应用层校验第 70 条；下界变更见契约 §77 / 业务规则 §34）：
+ *    `useRange` **可选、缺省 / 空 = 1**，范围 **0~99**，越界 → `40000`。
+ *    **`0 = 只可以作用于自身`**：释放点只能是施放者所在格（距离 0），
+ *    任何距离 ≥ 1 的目标 / 释放点 → `40949`。只服务技能行动的距离判定（对自身施放恒合法）；
  * 11.5 （契约 §76.2 / 业务规则 §33 R1）：`effectRange`（作用距离）**可选、缺省 / 空 = 0**，
  *    范围 **0~99**，越界 → `40000`。0 = 只作用释放点那一格（旧单目标行为）；
  *    **PUT 不传即回到 0**（整体替换，与 `useRange` 不传即回到 1 同源）。它只决定作用集合的大小，
@@ -103,8 +105,13 @@ public class SkillService {
     /** 增益持续回合上限（契约 §39.2：`buff_duration_rounds` 0~99）。 */
     private static final int MAX_BUFF_DURATION_ROUNDS = 99;
 
-    /** 技能释放距离（契约 §59：`use_range` 1~99，空 = 1）。 */
-    private static final int MIN_USE_RANGE = 1;
+    /**
+     * 技能释放距离（契约 §59 / §77：`use_range` **0~99**，空 = 1；0 = 只可以作用于自身）。
+     *
+     * 下界在批次 80（D101）从 1 放开到 **0**：起点仍然是「没填 = 1」，
+     * 但 `0` 是另一个**合法值**，不能被当成"没填"归一成 1。
+     */
+    private static final int MIN_USE_RANGE = 0;
     private static final int MAX_USE_RANGE = 99;
     private static final int DEFAULT_USE_RANGE = 1;
 
@@ -471,7 +478,8 @@ public class SkillService {
                             + " 之间，当前 " + buffDurationRounds);
         }
 
-        // 11. （契约 §59 / 校验第 70 条）：技能释放距离，缺省 / 空 → 1，范围 1~99
+        // 11. （契约 §59 / 校验第 70 条；契约 §77 / 业务规则 §34）：技能释放距离，
+        //     缺省 / 空 → 1，范围 0~99（0 = 只可以作用于自身）
         Integer useRange = request.useRange() == null ? DEFAULT_USE_RANGE : request.useRange();
         if (useRange < MIN_USE_RANGE || useRange > MAX_USE_RANGE) {
             throw new BizException(ErrorCode.PARAM_INVALID,

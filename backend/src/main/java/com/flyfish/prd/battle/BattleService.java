@@ -817,6 +817,8 @@ public class BattleService {
         requireEquippedSkill(actor.characterId(), skillId);                                          // 40400
         // （契约 §76.3 第 3~4 条）：释放点解析 + 释放距离。旧口径「目标必须在 use_range 内」是它的
         // 特例（释放点 = 目标所在格时距离与旧判据逐字一致）；显式释放点下改判释放点与行动者的距离。
+        // （契约 §77 / 业务规则 §34）`use_range = 0` 时该判据只剩「释放点 = 行动者所在格」：
+        // 目标 = 自己 → 距离 0 → 合法；目标是任何别的格 → 距离 ≥ 1 > 0 → 40949。
         int useRange = skillUseRange(skillId);
         int effectRange = skillEffectRange(skillId);
         ReleasePoint release = resolveReleasePoint(battle.getMapId(), "技能伤害", useRange,
@@ -1090,6 +1092,8 @@ public class BattleService {
                 itemUseService.prepareUse(actor.characterId(), characterItemId);       // 40416 / 40415 / 40018
         // （契约 §54.7 / §76.3 第 4 条）起「距离」判在物品校验之后：物品根本不能用比释放点太远更该先说。
         // 物品已扣，但抛出会回滚整笔事务（executeCampaignAction 是 @Transactional），所以不消耗。
+        // （契约 §77 / 业务规则 §34）`use_range = 0` → 只允许目标 = 使用者本人（距离 0），
+        // 邻格同伴 → 距离 1 > 0 → 40949。
         int useRange = itemUseRange(prepared.itemId());
         int effectRange = itemEffectRange(prepared.itemId());
         ReleasePoint release = resolveReleasePoint(battle.getMapId(), "使用物品", useRange,
@@ -1165,6 +1169,7 @@ public class BattleService {
         }
         List<SkillCastService.SkillEffect> effects = skillCastService.requireBattleEffects(skillId);  // 40938
         // （契约 §54.7 / §76.3 第 4 条）起「距离」判在技能可用性之后：释放点解析与作用集合见下。
+        // （契约 §77 / 业务规则 §34）`use_range = 0` → 目标只能是施放者本人（距离 0）。
         int useRange = skillUseRange(skillId);
         int effectRange = skillEffectRange(skillId);
         ReleasePoint release = resolveReleasePoint(battle.getMapId(), "施放技能", useRange,
@@ -1292,6 +1297,10 @@ public class BattleService {
     /**
      * **距离限制**校验（契约 §59）：目标的距离必须 ≤ `range`。
      *
+     * 现在**只剩 `WEAPON_DAMAGE` 用它**（`range` = 武器 `attack_range`，空手 = 1）；
+     * 物品 / 技能的目标选择自契约 §76.3 起走 {@link #resolveReleasePoint} →
+     * {@link #requireReleaseInRange}（按释放点与行动者的距离判，`use_range = 0` 见 §77）。
+     *
      * 三条口径：
      * 1. **目标 = 施放者本人 → 跳过**（对自身使用 / 施放恒合法，药品自用、增益自施都走这里）；
      * 2. **任一方没有位置行 → 不判**（沿用契约 §54 的「能判才判」：战斗里的角色不一定都放过位）；
@@ -1332,14 +1341,26 @@ public class BattleService {
         return Math.max(Math.abs(fromRow - toRow), Math.abs(fromCol - toCol));
     }
 
-    /** 物品的使用距离（契约 §59）：`T_ITEM.use_range`，空 = 1。 */
+    /**
+     * 物品的使用距离（契约 §59 / §77）：`T_ITEM.use_range`，空 / `NULL` = 1，**0~99**。
+     *
+     * `0` 是合法值 = **只可以作用于自身**（契约 §77 / 业务规则 §34）：
+     * 释放点只能是使用者所在格（距离 0），距离 ≥ 1 → `40949`。
+     * 这里**不需要**任何新分支：`0` 原样返回，交给 {@link #requireReleaseInRange}
+     * 的「`distance == 0` 先放行、其余 `distance > useRange`」两段判即可。
+     */
     private int itemUseRange(String itemId) {
         Integer range = jdbc.queryForObject(
                 "select use_range from public.t_item where item_id = ?", Integer.class, itemId);
         return range == null ? 1 : range;
     }
 
-    /** 技能的释放距离（契约 §59）：`T_SKILL.use_range`，空 = 1。 */
+    /**
+     * 技能的释放距离（契约 §59 / §77）：`T_SKILL.use_range`，空 / `NULL` = 1，**0~99**。
+     *
+     * `0` = **只可以作用于自身**（契约 §77 / 业务规则 §34），语义与
+     * {@link #itemUseRange} 逐字一致：使用距离 0 时只允许「释放点 = 行动者所在格」。
+     */
     private int skillUseRange(String skillId) {
         Integer range = jdbc.queryForObject(
                 "select use_range from public.t_skill where skill_id = ?", Integer.class, skillId);
@@ -1436,10 +1457,13 @@ public class BattleService {
     }
 
     /**
-     * **释放距离校验**（契约 §76.3 第 4 条，沿用批次 55 / 56 口径）：释放点与行动者的
-     * 切比雪夫距离 ≤ `use_range`（技能读 `T_SKILL.use_range`、物品读 `T_ITEM.use_range`，空 = 1）。
+     * **释放距离校验**（契约 §76.3 第 4 条，沿用批次 55 / 56 口径；`use_range = 0` 见契约 §77 /
+     * 业务规则 §34）：释放点与行动者的切比雪夫距离 ≤ `use_range`
+     * （技能读 `T_SKILL.use_range`、物品读 `T_ITEM.use_range`，空 = 1）。
      *
-     * - 释放点 = 行动者所在格（距离 0）**恒合法**；
+     * - 释放点 = 行动者所在格（距离 0）**恒合法**——这正是 `use_range = 0` 的全部合法情形
+     *   （契约 §77：0 = 只可以作用于自身）；距离 ≥ 1 且 `use_range = 0` → `40949`，
+     *   走下面第二段 `distance > useRange` 的同一行，**不需要新错误码、不需要新分支**；
      * - 行动者没有位置 → **不判**（「能判才判」）。
      */
     private void requireReleaseInRange(String actionLabel, int useRange, String mapId,
@@ -1454,6 +1478,8 @@ public class BattleService {
         int distance = chebyshev(actor.rowNo(), actor.colNo(), release.rowNo(), release.colNo());
         // 契约 §76.3 第 4 条逐字：「释放点 = 行动者所在格恒合法（距离 0）」——先放行再比上限，
         // 这样即使定义行的 use_range 是脏数据（负数）也不会把「对自己 / 在自己格」判失败。
+        // （契约 §77 / 业务规则 §34）`use_range = 0` 的**全部**合法情形就是这一行：
+        // 距离 0 放行、距离 ≥ 1 落到下面第二段比上限 → 40949。逻辑零改动，只换注释。
         if (distance == 0) {
             return;
         }
@@ -2400,6 +2426,7 @@ public class BattleService {
         }
         requireEquippedSkill(actor.characterId(), skillId);                                    // 40000
         // （契约 §76.3）：战役层与战斗内同一套释放点 / 距离 / 作用范围规则。
+        // （契约 §77 / 业务规则 §34）`use_range = 0` → 目标只能是施放者本人（距离 0）。
         int useRange = skillUseRange(skillId);
         int effectRange = skillEffectRange(skillId);
         ReleasePoint release = resolveReleasePoint(context.mapId(), "技能伤害", useRange,
@@ -2636,6 +2663,7 @@ public class BattleService {
                 context.campaignId(), actor.campaignCharacterId(), request.characterItemId(),
                 primaryTarget.campaignCharacterId(), viewerId);            // 40302 / 40411 / 40414 / 40416 / 40018
         // （契约 §76.3 第 3~4 条）：释放点解析 + 释放距离。物品已扣，抛出会回滚整笔事务。
+        // （契约 §77 / 业务规则 §34）`use_range = 0` → 目标只能是使用者本人（距离 0）。
         int useRange = itemUseRange(plan.prepared().itemId());
         int effectRange = itemEffectRange(plan.prepared().itemId());
         ReleasePoint release = resolveReleasePoint(context.mapId(), "使用物品", useRange,

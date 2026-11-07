@@ -982,7 +982,8 @@ function cancelPendingMove(): void {
 //
 // 口径（与后端逐字对齐，前端只是**先过滤**，最终闸门仍在后端）：
 // - 邻格 = 8 邻、距离 = **切比雪夫** `max(|行差|, |列差|)`（§60.1 第 1 条，取代曼哈顿）；
-// - 物品 / 技能目标：距离 ≤ 选中定义的 `useRange`，**含自己**（施放者本人恒合法，§59.1 第 2 条）；
+// - 物品 / 技能目标：距离 ≤ 选中定义的 `useRange`（§77.2 起 0~99，空 = 1），**含自己**
+//   （施放者本人恒合法，§59.1 第 2 条）；`useRange = 0` 时距离必须为 0 → **只剩施放者本人**；
 // - 对话目标：切比雪夫 ≤ 1（8 邻，含四斜；不再只列 4 邻）；
 // - 攻击目标：距离 ≤ 选中武器的 `attackRange`（空手 = 1）；
 // - **任一方没有位置行 → 不判**（后端「能判才判」），前端同样放行而不是列空。
@@ -1073,17 +1074,22 @@ const weaponOptions = computed(() => {
 // 而角色持有列表（`GET /characters/{id}/items`）与技能列表（`.../abilities`）**不带**这些字段。
 // 所以这里按需读定义（`GET /api/items/{id}` / `GET /api/skills/{id}`，登录即可读的只读端点）并缓存；
 // 读不到就按后端默认值 1 兜底（「空 = 1」），**绝不猜一个更大的距离**（那会列出必然 40949 的目标）。
+// 批次 80 / 契约 §77.2 起 `use_range` 放开到 **0~99**（空仍是 1）：`0` 是**合法值**
+// （= 只可以作用于自身），只有「读不到 / null」才兜成 1 —— 见 {@link clampUseRange}。
 
 /** 一件物品定义上的距离值（非武器 `attackRange` 也按 1 存，反正不会被读）。 */
 interface ItemRange {
+  /** 使用距离（§59.1 / §77.2：0~99，空 = 1；**0 = 只可以作用于自身**）。 */
   useRange: number
+  /** 攻击距离（§59.1：1~99，空 = 1；**不跟着放开到 0**）。 */
   attackRange: number
   /** 作用距离（契约 §76.2：0~99，空 = 0；0 = 只作用释放点那一格）。 */
   effectRange: number
 }
 
-/** 一个技能定义上的两个距离值（§59.1 释放距离 / §76.2 作用距离）。 */
+/** 一个技能定义上的两个距离值（§59.1 / §77.2 释放距离、§76.2 作用距离）。 */
 interface SkillRange {
+  /** 释放距离（0~99，空 = 1；**0 = 只可以作用于自身**）。 */
   useRange: number
   effectRange: number
 }
@@ -1093,8 +1099,13 @@ const itemRangesLoading = ref(false)
 const skillRanges = ref<Record<string, SkillRange>>({})
 const skillRangesLoading = ref(false)
 
-/** 距离归一：非数值 / 越界一律按 1（后端「空 = 1、1~99」）。 */
-function clampRange(value: number | null | undefined): number {
+/**
+ * **攻击距离**归一：非数值 / 越界一律按 1（后端「空 = 1、1~99」）。
+ *
+ * ⚠️ 与 {@link clampUseRange} 拆开是因为下界不同：`attack_range` **没有**跟着放开到 0
+ * （空手 = 1，武器也是 1~99），只有 `use_range` 在批次 80（契约 §77.2）放开到 0。
+ */
+function clampAttackRange(value: number | null | undefined): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return 1
   }
@@ -1102,8 +1113,21 @@ function clampRange(value: number | null | undefined): number {
 }
 
 /**
+ * **使用距离 / 释放距离**归一（契约 **§77.2**，批次 80 / 待办 D101）：下界 **0**。
+ *
+ * `0` 是**合法且有意义**的值（= 只可以作用于自身），不能像攻击距离那样把它顶到 1；
+ * 只有非数值 / 读不到才按 1 兜底（后端「空 = 1」）。
+ */
+function clampUseRange(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 1
+  }
+  return Math.min(99, Math.max(0, Math.floor(value)))
+}
+
+/**
  * 作用距离归一：非数值 / 越界一律按 0（后端「空 = 0、0~99」）。
- * 与 {@link clampRange} 分开是因为下界不同：`0` 对作用距离是**合法且有意义**的值（只作用释放点那一格）。
+ * 与上面两个分开是因为缺省不同：`0` 对作用距离是**合法且有意义**的值（只作用释放点那一格）。
  */
 function clampEffectRange(value: number | null | undefined): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -1112,7 +1136,7 @@ function clampEffectRange(value: number | null | undefined): number {
   return Math.min(99, Math.max(0, Math.floor(value)))
 }
 
-/** 补齐这些物品候选行的定义距离（已有的跳过；失败按默认 1 / 0，不阻断面板）。 */
+/** 补齐这些物品候选行的定义距离（已有的跳过；失败按默认 1 / 1 / 0，不阻断面板）。 */
 async function ensureItemRanges(rows: CharacterItemView[]): Promise<void> {
   const itemIds = Array.from(new Set(rows.map((row) => row.itemId).filter(Boolean)))
   const missing = itemIds.filter((itemId) => itemRanges.value[itemId] === undefined)
@@ -1125,8 +1149,10 @@ async function ensureItemRanges(rows: CharacterItemView[]): Promise<void> {
   results.forEach((result, index) => {
     const definition = result.status === 'fulfilled' ? result.value : null
     next[missing[index]] = {
-      useRange: clampRange(definition?.useRange),
-      attackRange: clampRange(definition?.attackRange),
+      // §77.2：使用距离下界 0（0 = 只可以作用于自身），不能用攻击距离那套 1 起步的归一
+      useRange: clampUseRange(definition?.useRange),
+      // §59.1：攻击距离不跟着放开，仍 1~99
+      attackRange: clampAttackRange(definition?.attackRange),
       // §76.2：作用距离空 / 读不到 = 0（不是 1——0 是「只作用释放点那一格」的合法缺省）
       effectRange: clampEffectRange(definition?.effectRange)
     }
@@ -1148,7 +1174,8 @@ async function ensureSkillRanges(rows: CharacterSkillView[]): Promise<void> {
   results.forEach((result, index) => {
     const definition = result.status === 'fulfilled' ? result.value : null
     next[missing[index]] = {
-      useRange: clampRange(definition?.useRange),
+      // §77.2：释放距离下界 0（0 = 只可以作用于自身）
+      useRange: clampUseRange(definition?.useRange),
       effectRange: clampEffectRange(definition?.effectRange)
     }
   })
@@ -1160,12 +1187,13 @@ async function ensureSkillRanges(rows: CharacterSkillView[]): Promise<void> {
 const selectedItem = computed(
   () => itemOptions.value.find((row) => row.characterItemId === selectedItemId.value) ?? null
 )
-/** 选中消耗品的**使用距离**（未选 → `null`；定义读不到按 1）。 */
+/** 选中消耗品的**使用距离**（未选 → `null`；定义读不到按 1；**0 原样透出** = 只可以作用于自身）。 */
 const itemUseRange = computed<number | null>(() => {
   const item = selectedItem.value
   if (!item) {
     return null
   }
+  // `?? 1` 只在 undefined / null 生效：clampUseRange 返回的 0 会原样透出，不会被这里顶回 1
   return itemRanges.value[item.itemId]?.useRange ?? 1
 })
 
@@ -1173,12 +1201,13 @@ const itemUseRange = computed<number | null>(() => {
 const selectedSkill = computed(
   () => skillOptions.value.find((row) => row.characterSkillId === selectedSkillId.value) ?? null
 )
-/** 选中技能的**释放距离**（未选 → `null`；定义读不到按 1）。 */
+/** 选中技能的**释放距离**（未选 → `null`；定义读不到按 1；**0 原样透出** = 只可以作用于自身）。 */
 const skillUseRange = computed<number | null>(() => {
   const skill = selectedSkill.value
   if (!skill) {
     return null
   }
+  // 同上：`?? 1` 只在 undefined / null 生效，0 必须原样透出
   return skillRanges.value[skill.skillId]?.useRange ?? 1
 })
 
@@ -1213,20 +1242,29 @@ const attackRange = computed<number>(() => {
   return itemRanges.value[weapon.itemId]?.attackRange ?? 1
 })
 
-/** 物品「使用」目标：距离 ≤ 选中消耗品 `useRange`，**含自己**（施放者本人恒合法）。 */
+/**
+ * 物品「使用」目标：距离 ≤ 选中消耗品 `useRange`，**含自己**（施放者本人恒合法）。
+ *
+ * `useRange = 0`（契约 **§77.2**，批次 80 / 待办 D101）= **只可以作用于自身**：
+ * `withinRange` 是「距离 ≤ range」，range = 0 时只有距离 0 的候选留下 —— 即**行动者本人**
+ * （`targetPool` 取自本战役全部角色卡，行动者自己就在里面；{@link distanceTo} 用的是行动者位置，
+ * 所以自己的距离恒为 0）。这里**不能**把 0 兜成 1，否则会列出必然 40949 的邻格目标。
+ */
 const itemTargetCandidates = computed<TargetCandidate[]>(() => {
   if (!selectedItem.value) {
     return [] // 还没选物品就没有「它的使用距离」，先给空列表（面板里有一行说明）
   }
+  // `?? 1` 只在 null / undefined 生效：定义读不到才按「空 = 1」，0 必须原样进过滤
   const range = itemUseRange.value ?? 1
   return targetPool.value.filter((char) => withinRange(char, range))
 })
 
-/** 技能「施放」目标：距离 ≤ 选中技能 `useRange`，**含自己**。 */
+/** 技能「施放」目标：距离 ≤ 选中技能 `useRange`，**含自己**（`useRange = 0` 时只剩施放者本人）。 */
 const skillTargetCandidates = computed<TargetCandidate[]>(() => {
   if (!selectedSkill.value) {
     return []
   }
+  // 同上：`?? 1` 只在 null / undefined 生效，0 原样进过滤
   const range = skillUseRange.value ?? 1
   return targetPool.value.filter((char) => withinRange(char, range))
 })
@@ -1332,7 +1370,10 @@ const activeEffectRange = computed<number | null>(() => {
   return null
 })
 
-/** 当前模式的**释放距离上限**（物品读 `T_ITEM.use_range`、技能读 `T_SKILL.use_range`，空 = 1）。 */
+/**
+ * 当前模式的**释放距离上限**（物品读 `T_ITEM.use_range`、技能读 `T_SKILL.use_range`，
+ * §77.2 起 0~99、空 = 1；未选定义 = `null`；**0 是合法值** = 只可以作用于自身）。
+ */
 const activeUseRange = computed<number | null>(() => {
   if (mode.value === 'item') {
     return itemUseRange.value
@@ -1450,41 +1491,122 @@ const releasePointLabel = computed(() =>
   releasePoint.value ? `(${releasePoint.value.rowNo}, ${releasePoint.value.colNo})` : '跟随目标角色'
 )
 
-/** 释放点 / 作用范围的面板说明（无定义 / 未选释放点 / 超距各有说法）。 */
+/**
+ * 释放点 / 作用范围的面板说明（无定义 / 未选释放点 / 超距各有说法）。
+ *
+ * `useRange = 0`（契约 **§77.2**，批次 80 / 待办 D101）= **只可以作用于自身**：释放点只能是
+ * 行动者自己所在格。文案必须把这个限制说出来——否则用户会以为「0 格 = 没填」。
+ */
 const releasePointHint = computed(() => {
   const range = activeEffectRange.value
+  const useRange = activeUseRange.value
+  // `useRange === 0` 是**合法值**，不能写 `!useRange`（那会把 0 当「没填」）
+  const selfOnly = useRange === 0
   if (range === null) {
     return '先选中物品 / 技能：作用范围按它的「作用距离」算（0 = 只作用释放点那一格）。点画布任意格可另选释放点。'
   }
   if (!releasePoint.value) {
-    return `释放点缺省跟随目标角色（不传释放点字段）；点画布任意格可另选释放点。作用距离 ${range} 格。`
+    const selfOnlyNote = selfOnly
+      ? '⚠️ 释放距离 0 格：释放点只能是自己所在格（不传释放点字段时跟随的目标也必须是施放者本人）。'
+      : ''
+    return `释放点缺省跟随目标角色（不传释放点字段）；点画布任意格可另选释放点。作用距离 ${range} 格。${selfOnlyNote}`
   }
   const base = `以释放点 (${releasePoint.value.rowNo}, ${releasePoint.value.colNo}) 为中心、切比雪夫距离 ≤ ${range} 格`
   if (releaseOutOfRange.value) {
-    return `${base}；但释放点距行动者 ${releaseDistance.value} 格，超过释放距离 ${activeUseRange.value} 格：换一格再提交（后端会 40949）。`
+    const limitText = selfOnly ? '释放距离 0 格（只可以作用于自身）' : `释放距离 ${useRange} 格`
+    return `${base}；但释放点距行动者 ${releaseDistance.value} 格，超过${limitText}：换一格再提交（后端会 40949）。`
   }
   return `${base}；范围内命中 ${effectTargets.value.length} 个角色（含施放者、不分敌我）。`
 })
 
-/** 物品面板的一行说明（无目标时说明原因，选不到目标不再是一脸空白）。 */
+/**
+ * 释放点超距提示条的标题（两个面板共用，按当前模式换词）。
+ *
+ * `useRange = 0`（契约 **§77.2**）= 只可以作用于自身：这里必须写成「释放距离 0 格：只能是施放者
+ * 所在格」，不能只写「超过释放距离 0 格」——后者读起来像「没填距离」。
+ */
+const releaseBlockedTitle = computed(() => {
+  const useRange = activeUseRange.value
+  const rangeWord = mode.value === 'skill' ? '释放距离' : '使用距离'
+  const selfWord = mode.value === 'skill' ? '施放者' : '使用者'
+  if (useRange === 0) {
+    return `释放点距行动者 ${releaseDistance.value} 格，但${rangeWord} 0 格（只可以作用于自身，释放点只能是${selfWord}所在格）：换回自己所在格再提交（后端会 40949）。`
+  }
+  return `释放点距行动者 ${releaseDistance.value} 格，超过${rangeWord} ${useRange} 格：换一格再提交（后端会 40949）。`
+})
+
+/**
+ * `useRange = 0` 文案的补充句：**行动者本人没有位置行**时 `distanceTo` 返回 `null`（判不了），
+ * {@link withinRange} 按后端「能判才判」放行 —— 这时候选不会只剩自己。
+ *
+ * 不说明白会让人以为「0 格没生效」；后端在同一情形下**也不判距离**，所以前端列出来并不算错。
+ */
+function rangeZeroCaveat(): string {
+  const pos = panelActorPosition.value
+  if (pos.rowNo === null || pos.colNo === null) {
+    return '⚠️ 行动者本人没有位置行：按后端「能判才判」不判距离，候选会退回全部角色。'
+  }
+  return ''
+}
+
+/**
+ * 物品面板的一行说明（无目标时说明原因，选不到目标不再是一脸空白）。
+ *
+ * `useRange = 0`（契约 **§77.2**，批次 80 / 待办 D101）= **只可以作用于自身**：文案必须直接说
+ * 「0 格 / 只能是自己」，不能沿用「距离 ≤ 0 格的角色」这种读起来像缺省值的说法。
+ */
 const itemTargetHint = computed(() => {
   if (!selectedItem.value) {
     return '先选一件消耗品：目标按它的「使用距离」过滤（自己恒可选）。'
   }
-  if (itemTargetCandidates.value.length === 0) {
-    return `当前没有在使用距离内的目标（使用距离 ${itemUseRange.value ?? 1} 格）。`
+  // `?? 1` 只在 null / undefined 生效，0 原样参与文案
+  const range = itemUseRange.value ?? 1
+  if (range === 0) {
+    // 运行时字符串里不要写 Markdown 的 `**`（会被原样显示成星号）
+    return `使用距离 0 格：目标只能是使用者本人（只可以作用于自身；距离 ≥ 1 的目标后端回 40949）。${rangeZeroCaveat()}作用集合仍按「作用距离」以自己所在格为中心扩散。`
   }
-  return `目标候选 = 切比雪夫距离 ≤ ${itemUseRange.value ?? 1} 格的角色（含自己）。`
+  if (itemTargetCandidates.value.length === 0) {
+    return `当前没有在使用距离内的目标（使用距离 ${range} 格）。`
+  }
+  return `目标候选 = 切比雪夫距离 ≤ ${range} 格的角色（含自己）。`
 })
 
+/** 技能面板的一行说明（同上；`useRange = 0` 时只剩施放者本人）。 */
 const skillTargetHint = computed(() => {
   if (!selectedSkill.value) {
     return '先选一个已装配技能：目标按它的「释放距离」过滤（自己恒可选）。'
   }
-  if (skillTargetCandidates.value.length === 0) {
-    return `当前没有在释放距离内的目标（释放距离 ${skillUseRange.value ?? 1} 格）。`
+  const range = skillUseRange.value ?? 1
+  if (range === 0) {
+    return `释放距离 0 格：目标只能是施放者本人（只可以作用于自身；距离 ≥ 1 的释放点 / 目标后端回 40949）。${rangeZeroCaveat()}作用集合仍按「作用距离」以自己所在格为中心扩散。`
   }
-  return `目标候选 = 切比雪夫距离 ≤ ${skillUseRange.value ?? 1} 格的角色（含自己）。`
+  if (skillTargetCandidates.value.length === 0) {
+    return `当前没有在释放距离内的目标（释放距离 ${range} 格）。`
+  }
+  return `目标候选 = 切比雪夫距离 ≤ ${range} 格的角色（含自己）。`
+})
+
+/** 物品目标下拉的 placeholder（`useRange = 0` 时要写「只能是使用者本人」，不能写「≤ 0 格」）。 */
+const itemTargetPlaceholder = computed(() => {
+  if (itemUseRange.value === null) {
+    return '选目标角色（先选消耗品）'
+  }
+  // `=== 0` 是合法值判定，不能写 `!itemUseRange`（那会把 0 当「没填」）
+  if (itemUseRange.value === 0) {
+    return '选目标角色（使用距离 0 格：只能是使用者本人）'
+  }
+  return `选目标角色（切比雪夫距离 ≤ ${itemUseRange.value} 格，可对自己）`
+})
+
+/** 技能目标下拉的 placeholder（同上）。 */
+const skillTargetPlaceholder = computed(() => {
+  if (skillUseRange.value === null) {
+    return '选目标角色（先选技能）'
+  }
+  if (skillUseRange.value === 0) {
+    return '选目标角色（释放距离 0 格：只能是施放者本人）'
+  }
+  return `选目标角色（切比雪夫距离 ≤ ${skillUseRange.value} 格，可对自己）`
 })
 
 const sayTargetHint = computed(() => {
@@ -1674,7 +1796,7 @@ function hintOf(code: number): string {
     case 40948:
       return '还没轮到这个角色行动（严格回合：按先手顺序轮流，每人每回合 1 次行动）'
     case 40949:
-      return '目标超出距离（物品使用距离 / 技能释放距离 / 武器攻击距离；切比雪夫距离口径，可对自己使用）'
+      return '目标超出距离（物品使用距离 / 技能释放距离 / 武器攻击距离；切比雪夫距离口径，可对自己使用）。释放距离 / 使用距离为 0 时只允许自己所在格（只可以作用于自身）'
     // （契约 §64.6）：旧的「站位」写口只允许**同图移动**，跨图换位必须走主持人「换章落位」
     case 40953:
       return '跨章节换位请用主持人的「换章落位」（会消耗该角色本回合）'
@@ -2356,6 +2478,9 @@ function activeRendererHandle(): MovePlayable | null {
  *
  * 释放点是一次性选择：不落库、不写回定义（§76.7）。点棋子仍然是选目标（{@link onTokenClick}），
  * 两者互不抢：格子的点击区域是菱形下半部，棋子命中区在格心上方（见两套渲染器的 `tokenAt`）。
+ *
+ * `useRange = 0`（契约 **§77.2**）= 只可以作用于自身 → 只有「行动者自己所在格」是合法释放点，
+ * toast 必须直说这一点（否则「超过释放距离 0 格」读起来像「没填距离」）。
  */
 function setReleasePoint(rowNo: number, colNo: number): void {
   releasePoint.value = { rowNo, colNo }
@@ -2364,14 +2489,22 @@ function setReleasePoint(rowNo: number, colNo: number): void {
     ElMessage.info(`已选释放点 (${rowNo}, ${colNo})：先选中物品 / 技能，再按它的「作用距离」圈出作用范围。`)
     return
   }
+  // `activeUseRange === 0` 是**合法值**，不能写 `!activeUseRange`（那会把 0 当「没填」）
+  const selfOnly = activeUseRange.value === 0
   if (releaseOutOfRange.value) {
+    // 措辞沿用既有的「超过释放距离 N 格」形状（冒烟第 121 / 123 条都按它判），
+    // 0 时补一句「只可以作用于自身」，否则读起来像「没填距离」。
+    const limitText = selfOnly
+      ? '释放距离 0 格（只可以作用于自身）'
+      : `释放距离 ${activeUseRange.value} 格`
     ElMessage.warning(
-      `释放点 (${rowNo}, ${colNo}) 距行动者 ${releaseDistance.value} 格，超过释放距离 ${activeUseRange.value} 格` +
-        `（后端会 40949）：换一格更近的释放点。`
+      `释放点 (${rowNo}, ${colNo}) 距行动者 ${releaseDistance.value} 格，超过${limitText}（后端会 40949）：` +
+        (selfOnly ? '释放距离 0 格时释放点只能是行动者自己所在格。' : '换一格更近的释放点。')
     )
     return
   }
-  ElMessage.success(`释放点已设为 (${rowNo}, ${colNo})；作用范围 = 切比雪夫距离 ≤ ${range} 格的格。`)
+  const selfOnlyNote = selfOnly ? '释放距离 0 格：释放点只能是自己所在格。' : ''
+  ElMessage.success(`释放点已设为 (${rowNo}, ${colNo})；作用范围 = 切比雪夫距离 ≤ ${range} 格的格。${selfOnlyNote}`)
 }
 
 /** 清除释放点 → 回到「跟随目标角色」（不传 `releaseRowNo` / `releaseColNo`，旧行为）。 */
@@ -2735,10 +2868,15 @@ async function doItemUse(): Promise<void> {
     ElMessage.warning('请选目标角色（自己，或物品使用距离内的角色）')
     return
   }
-  // 契约 §76.3 第 4 条：释放点距行动者 > useRange → 后端 40949；前端先拦，不发必然失败的请求
+  // 契约 §76.3 第 4 条 / §77.3：释放点距行动者 > useRange → 后端 40949；前端先拦，不发必然失败的请求。
+  // `activeUseRange === 0` 是合法值（只可以作用于自身）：文案必须直说，不能写成「超过使用距离 0 格」了事。
   if (releaseOutOfRange.value) {
+    const limitText =
+      activeUseRange.value === 0
+        ? '使用距离 0 格（只可以作用于自身，释放点只能是行动者自己所在格）'
+        : `使用距离 ${activeUseRange.value} 格`
     ElMessage.warning(
-      `释放点距行动者 ${releaseDistance.value} 格，超过使用距离 ${activeUseRange.value} 格（后端会 40949）：换一格释放点再提交。`
+      `释放点距行动者 ${releaseDistance.value} 格，超过${limitText}（后端会 40949）：换一格释放点再提交。`
     )
     return
   }
@@ -2774,10 +2912,14 @@ async function doSkillCast(): Promise<void> {
     ElMessage.warning('请选目标角色（自己，或技能释放距离内的角色）')
     return
   }
-  // 契约 §76.3 第 4 条：释放点距行动者 > useRange → 后端 40949；前端先拦
+  // 契约 §76.3 第 4 条 / §77.3：释放点距行动者 > useRange → 后端 40949；前端先拦（0 格同上）
   if (releaseOutOfRange.value) {
+    const limitText =
+      activeUseRange.value === 0
+        ? '释放距离 0 格（只可以作用于自身，释放点只能是施放者所在格）'
+        : `释放距离 ${activeUseRange.value} 格`
     ElMessage.warning(
-      `释放点距行动者 ${releaseDistance.value} 格，超过释放距离 ${activeUseRange.value} 格（后端会 40949）：换一格释放点再提交。`
+      `释放点距行动者 ${releaseDistance.value} 格，超过${limitText}（后端会 40949）：换一格释放点再提交。`
     )
     return
   }
@@ -3659,7 +3801,7 @@ const actionLogEmptyText = computed(() => {
           <el-select
             v-model="selectedTargetId"
             :loading="itemRangesLoading"
-            :placeholder="itemUseRange === null ? '选目标角色（先选消耗品）' : `选目标角色（切比雪夫距离 ≤ ${itemUseRange} 格，可对自己）`"
+            :placeholder="itemTargetPlaceholder"
             class="w-full"
             data-testid="board-item-target"
           >
@@ -3708,7 +3850,7 @@ const actionLogEmptyText = computed(() => {
             :closable="false"
             class="alert"
             data-testid="board-release-blocked"
-            :title="`释放点距行动者 ${releaseDistance} 格，超过使用距离 ${activeUseRange} 格：换一格再提交（后端会 40949）。`"
+            :title="releaseBlockedTitle"
           />
           <el-button
             type="primary"
@@ -3795,7 +3937,7 @@ const actionLogEmptyText = computed(() => {
           <el-select
             v-model="selectedTargetId"
             :loading="skillRangesLoading"
-            :placeholder="skillUseRange === null ? '选目标角色（先选技能）' : `选目标角色（切比雪夫距离 ≤ ${skillUseRange} 格，可对自己）`"
+            :placeholder="skillTargetPlaceholder"
             class="w-full"
             data-testid="board-skill-target"
           >
@@ -3844,7 +3986,7 @@ const actionLogEmptyText = computed(() => {
             :closable="false"
             class="alert"
             data-testid="board-release-blocked"
-            :title="`释放点距行动者 ${releaseDistance} 格，超过释放距离 ${activeUseRange} 格：换一格再提交（后端会 40949）。`"
+            :title="releaseBlockedTitle"
           />
           <el-button
             type="primary"

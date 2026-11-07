@@ -18,6 +18,8 @@ import { dict } from '../../stores/dict'
  * - **只读**：本抽屉不发任何写请求，装备 / 卸下 / 使用仍在既有入口（§26.3 / §39.3）；
  * - **不适用就是「—」**：部位只对防具、容量只对背包、治疗量只对消耗品、武器伤害 / 手持方式
  *   只对武器有意义（§26.2 / §39.2 / §44.2 / §49.2），其余显示「—」而不是 0；
+ * - ⚠️ **但 `useRange = 0` 不是「不适用」**（契约 **§77.2**，批次 80 / 待办 D101）：
+ *   使用距离 0~99、空 = 1，**0 = 只可以作用于自身**，所以这里必须显示 `0` 而不是「—」。
  * - 枚举中文一律走字典（`ITEM_TYPE` / `ARMOR_PART` / `HAND_HOLD_MODE` / `CHAR_ATTR` /
  *   `EQUIP_SLOT` / `HOLD_STATUS`），字典未加载时退回码值原文。
  *
@@ -42,7 +44,7 @@ const definition = ref<ItemView | null>(null)
 const loading = ref(false)
 const errorText = ref('')
 
-/** 无值一律「—」。 */
+/** 无值一律「—」。⚠️ 判空只认 `null` / `undefined` / `''`：**数字 `0` 是真实值**，显示 `0`。 */
 function nz(value: number | string | null | undefined): string {
   return value === null || value === undefined || value === '' ? '—' : String(value)
 }
@@ -201,6 +203,7 @@ watch(
         <el-descriptions-item label="攻击距离">
           <span data-testid="board-item-attack-range">{{ nz(definition?.attackRange) }}</span>
         </el-descriptions-item>
+        <!-- 使用距离（契约 §59.1 / §77.2）：0~99，空 = 1；**0 = 只可以作用于自身**，必须显示 0 而不是「—」 -->
         <el-descriptions-item label="使用距离">
           <span data-testid="board-item-use-range">{{ nz(definition?.useRange) }}</span>
         </el-descriptions-item>

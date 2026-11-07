@@ -80,7 +80,10 @@ public final class ItemDtos {
      *
      * （契约 §59 / 校验第 70 条）加 `attackRange` / `useRange` 两个距离字段：
      * `attackRange` **仅武器可填**（缺省 / 空 = 1，1~99；非武器填非空 → `40000`），
-     * `useRange` 任何类型都可填（缺省 / 空 = 1，1~99）。PUT 不传即回到 1（整体替换）。
+     * `useRange` 任何类型都可填（缺省 / 空 = 1，**0~99**）。PUT 不传即回到 1（整体替换）。
+     * （契约 §77 / 业务规则 §34）`useRange = 0` 合法：**0 = 只可以作用于自身**——
+     * 释放点只能是使用者所在格（距离 0），任何距离 ≥ 1 的目标 / 释放点 → `40949`；
+     * `attackRange` 的 1~99 下界**不变**（武器攻击距离不放开到 0）。
      *
      * （契约 §76.2 / 业务规则 §33 R1）加 `effectRange`（作用距离）：**可选、缺省 / 空 = 0**、
      * 0~99（越界 `40000`）；PUT 不传即回到 0。语义是**作用范围的半径**——以释放点为中心的
@@ -144,7 +147,8 @@ public final class ItemDtos {
      *
      * （契约 §59）加 `attackRange` / `useRange`（按列顺序落在 `firstStrike` 与 `status` 之间），
      * 共 **21 项**。视图口径：**武器恒返回 1~99**（历史 `NULL` 归一成 **1**），**非武器恒 `null`**
-     * （攻击距离不适用）；`useRange` 对任何类型都返回 1~99（历史 `NULL` 归一成 1）。
+     * （攻击距离不适用）；`useRange` 对任何类型都返回 **0~99**（历史 `NULL` 归一成 1；
+     * 契约 §77 起 0 是合法值 = 只可以作用于自身，**不能把 0 当 null 再归一成 1**）。
      *
      * （契约 §75.3）加 `reviveEffect`（按列顺序落在 `firstStrike` 与 `attackRange` 之间），共 **22 项**。
      * 它**统一返回归一化后的整数**：旧数据该列为 NULL 时响应是 `0`（= 不拥有复活效果），
@@ -207,7 +211,7 @@ public final class ItemDtos {
                     ItemTypes.WEAPON.equals(item.getItemType())
                             ? (item.getAttackRange() == null ? 1 : item.getAttackRange())
                             : null,
-                    // （契约 §59）：任何类型都返回归一化后的 1~99
+                    // （契约 §59 / §77）：任何类型都返回归一化后的 0~99（NULL → 1；0 原样返回）
                     item.getUseRange() == null ? 1 : item.getUseRange(),
                     // （契约 §76.2）：NULL → 0（历史行 = 只作用释放点那一格）
                     item.getEffectRange() == null ? 0 : item.getEffectRange(),

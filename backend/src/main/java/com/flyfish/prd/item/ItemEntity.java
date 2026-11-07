@@ -152,15 +152,18 @@ public class ItemEntity {
      * 只服务 `WEAPON_DAMAGE` 行动的距离判定（{@link com.flyfish.prd.battle.BattleService}）：
      * 目标与本行动者的**切比雪夫距离**（契约 §60.1，邻格 = 8 邻）必须 ≤ 它；
      * 空手（未装备武器）= 1。
+     * **契约 §77 只放开 `use_range` 的下界，本列仍是 1~99（不放开到 0）**。
      * 数据库不拦（条件跨两列），写入口在 {@link ItemService}。
      */
     @Column(name = "ATTACK_RANGE")
     private Integer attackRange;
 
     /**
-     * 物品使用距离（契约 §59 / 应用层校验第 70 条）：空 = 1；1~99，**任何物品类型都可填**。
+     * 物品使用距离（契约 §59 / 应用层校验第 70 条；下界见契约 §77 / 业务规则 §34）：
+     * 空 = 1；**0~99**，**任何物品类型都可填**。
      *
      * 只服务 `ITEM_USE` 行动的距离判定；对自身使用恒合法（距离 0）。
+     * **`0 = 只可以作用于自身`**：释放点只能是使用者所在格，距离 ≥ 1 → `40949`。
      * 数据库不拦，写入口在 {@link ItemService}。
      */
     @Column(name = "USE_RANGE")
