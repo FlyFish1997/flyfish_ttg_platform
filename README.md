@@ -11,7 +11,7 @@
 > （没有鬼魂 / 复活 / 归 0 立绘）；立绘是读侧纯函数；HP 唯一写口 `CampaignSnapshotManager.writeHealth`、治疗唯一实现
 > `ItemUseService.applyUse`；增减益 = `T_CAMPAIGN_BUFF` 角色级行且仓库没有按角色清空的方法；`currentActorCampaignCharacterId`
 > 跳过 UNFIGHTABLE、战斗内 `requireFightable` 拦全部动作（含 `END_TURN`）；技能侧没有加血路径。
-> 落地：① 素材 `portrait-ghost.png`（512×512 透明底，Turbo 8 步 / 种子 20261107 出图 + Pillow 预处理；白名单 18 → 19 张）；
+> 落地：① 素材 `portrait-ghost.png`（512×512 透明底，Turbo 8 步出图 + Pillow 预处理；白名单 18 → 19 张；2026-11-07 按用户「不够通用」反馈替换为**无面兜帽幽魂**版，种子 20261109）；
 > ② `T_SKILL.revive_effect` / `T_ITEM.revive_effect` 两列（**字段 878 → 880**，表仍 67、字典 196、接口 252、错误码 131 不变）；
 > ③ `/board` 的 `characters[]` 加 `ghost`，鬼魂态 `portraitUrl` 恒为鬼魂图、`portraitIsDefault = false`；
 > ④ 生命值归 0 同事务清空该角色全部角色级增减益（含把它打到 0 的那一条），`T_BATTLE_BUFF` 不清；
