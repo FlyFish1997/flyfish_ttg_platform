@@ -32,6 +32,9 @@ import java.util.Map;
  *    再要求 `buff_duration_rounds ≥ 1` 且有可施放效果行（否则 `40938`），
  *    用 {@link #requireBattleEffects} 拿到效果行、由 `BattleService` 生成 `T_BATTLE_BUFF` 并写行动记录；
  *    **战斗内不写 `T_CHARACTER_STATE`**（§41.4 第 5 条）。
+ * 4. **战役内多目标施放**（批次 79 / D99 契约 §76.4 第 3 条）：{@link #prepareCampaignCast}
+ *    （权限锚定 + 前置 + **点数只扣一次**）+ {@link #castInCampaignToMany}（**逐目标**生成角色状态 +
+ *    逐目标审计）。{@link #cast} / {@link #castInCampaign} 保持原签名与原行为。
  *
  * # 校验顺序（§39.5 第 1–2 条 + 契约 §40 的「被动不得施放」，顺序本身就是判据）
  *
@@ -162,6 +165,65 @@ public class SkillCastService {
         return new CharacterAbilityDtos.SkillCastView(
                 context.casterCharacterId(), characterSkillId, info.skillId(), info.skillName(),
                 info.pointType(), info.costAmount(), info.pointBefore(), info.pointAfter(), states);
+    }
+
+    /**
+     * **战役内多目标施放的前置结果**（批次 79 / D99 契约 §76.4 第 3 条）：
+     * 权限 / 前置校验 / **点数只扣一次** / 效果行都在这份 plan 里，逐目标生成状态由
+     * {@link #castInCampaignToMany} 做。
+     */
+    public record CampaignCastPlan(
+            String campaignId,
+            String casterCampaignCharacterId,
+            String casterCharacterId,
+            String characterSkillId,
+            CastInfo info,
+            List<SkillEffect> effects) {
+    }
+
+    /** 一次多目标施放里的一个作用对象（角色卡 + 战役角色卡）。 */
+    public record CastTarget(String targetCharacterId, String targetCampaignCharacterId) {
+    }
+
+    /**
+     * **战役内多目标施放的「权限 + 前置 + 扣点一次」**（契约 §76.4 第 3 条）：
+     *
+     * - 归属 / 权限判定见 {@link CharacterUseAccess#requireCampaignUse}
+     *   （`40000` / `40411` / `40414` / `40302`）；锚点取**作用集合排序第一条**的目标
+     *   （目标卡的卡主不设限，所以锚点不影响判定结果）；
+     * - 路径里的 `characterSkillId` 不属于施放者 → `40000`（§41.4 第 8 条）；
+     * - 前置 + 扣点只做**一次**（{@link #prepareCast}），`40938` 判据同单目标口径。
+     */
+    @Transactional
+    public CampaignCastPlan prepareCampaignCast(String campaignId,
+                                                String casterCampaignCharacterId,
+                                                String characterSkillId,
+                                                String anchorTargetCampaignCharacterId,
+                                                String userId) {
+        CharacterUseAccess.CampaignUseContext context = characterUseAccess.requireCampaignUse(
+                campaignId, casterCampaignCharacterId, anchorTargetCampaignCharacterId, userId, "施放技能");
+        CharacterSkillEntity row = characterSkillRepository
+                .findByCharacterSkillIdAndCharacterId(characterSkillId, context.casterCharacterId())
+                .orElseThrow(() -> new BizException(ErrorCode.PARAM_INVALID,
+                        "施放者没有这条技能记录（技能未装配）"));                        // 40000
+        CastInfo info = prepareCast(context.casterCharacterId(), row.getSkillId(), casterCampaignCharacterId);
+        List<SkillEffect> effects = requireStateEffects(info.skillId(), info.buffDurationRounds());  // 40938
+        return new CampaignCastPlan(campaignId, casterCampaignCharacterId,
+                context.casterCharacterId(), characterSkillId, info, effects);
+    }
+
+    /**
+     * **战役内多目标施放入口**（契约 §76.4 第 3 条）：对作用集合内每个目标按效果行生成一套
+     * `T_CHARACTER_STATE`（每条效果行一条）并**逐目标写施放审计日志**；点数已在
+     * {@link #prepareCampaignCast} 扣过，这里不再扣。
+     */
+    @Transactional
+    public void castInCampaignToMany(CampaignCastPlan plan, List<CastTarget> targets, String userId) {
+        for (CastTarget target : targets) {
+            createStates(target.targetCharacterId(), plan.info(), plan.effects());
+            recordCastLog(userId, target.targetCharacterId(), plan.info(), new CampaignCastRef(
+                    plan.campaignId(), plan.casterCampaignCharacterId(), target.targetCampaignCharacterId()));
+        }
     }
 
     /**

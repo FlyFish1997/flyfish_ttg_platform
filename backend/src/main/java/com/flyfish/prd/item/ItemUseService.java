@@ -12,7 +12,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -30,6 +32,12 @@ import java.util.Map;
  * 3. **战斗内**（`BattleService` 的行动分支 `ITEM_USE` 调 {@link #applyUse}）：
  *    目标可以是本战斗任一参战者（含不可战斗者）；「恢复可战斗」只动**本战斗所属战役**那一行，
  *    审计写 `T_BATTLE_ACTION`（不另写操作日志）。
+ *
+ * （批次 79 / D99 契约 §76.4 第 2 条）「作用距离」落地后，战斗内与战役层都可能是**多目标**：
+ * 结算拆成两步——{@link #prepareUse}（校验 + **消耗一次**）与 {@link #healTarget}（**逐目标**治疗，
+ * 含 §32 R4 闸门 / 封顶）；多目标入口是 {@link #applyUseToMany}（战斗内：已消耗的 {@link PreparedUse}
+ * + 目标列表）与 {@link #useInCampaignToMany}（战役层：{@link CampaignUsePlan} + 目标列表 + 逐目标审计）。
+ * {@link #applyUse} / {@link #useInCampaign} 保持原签名与原行为（既有调用方 / 测试不变）。
  *
  * ## 校验顺序（§39.4 第 1–2 条，先判后写）
  *
@@ -100,6 +108,37 @@ public class ItemUseService {
     }
 
     /**
+     * **「校验 + 消耗一次」的结果**（批次 79 / D99 契约 §76.4 第 2 条）：一次行动只消耗 1 件，
+     * 多目标治疗共用这一份前置结果（见 {@link #healTarget}）。
+     *
+     * `reviveItem` = 是否带「复活效果」（决定鬼魂态目标能不能被这件物品加血，业务规则 §32 R4）。
+     */
+    public record PreparedUse(
+            String itemId,
+            String itemName,
+            Integer healAmount,
+            Integer quantityLeft,
+            String characterItemStatus,
+            boolean reviveItem) {
+    }
+
+    /** 一次多目标结算里的一个治疗对象（角色卡 + 战役角色卡；战斗外单卡使用传 `null` 战役角色卡）。 */
+    public record UseTarget(String targetCharacterId, String targetCampaignCharacterId) {
+    }
+
+    /**
+     * **战役内多目标使用的前置结果**（权限 / 物品校验 / 消耗只做一次）：
+     * 权限锚点 = 作用集合排序第一条（目标卡的卡主不设限，业务规则 §17 第 3 条）。
+     */
+    public record CampaignUsePlan(
+            String campaignId,
+            String casterCampaignCharacterId,
+            String casterCharacterId,
+            String anchorTargetCharacterId,
+            PreparedUse prepared) {
+    }
+
+    /**
      * **战斗外**使用消耗品（卡主，或该角色未结束战役的店家；目标 = 该角色本人）。
      *
      * 权限判定见 {@link CharacterUseAccess}（`40406` / `40302`）；结算见 {@link #applyUse}；
@@ -140,25 +179,66 @@ public class ItemUseService {
                                               String characterItemId,
                                               String targetCampaignCharacterId,
                                               String userId) {
-        CharacterUseAccess.CampaignUseContext context = characterUseAccess.requireCampaignUse(
-                campaignId, casterCampaignCharacterId, targetCampaignCharacterId, userId, "使用物品");
-        requireCasterItemRow(context.casterCharacterId(), characterItemId);   // 不属于施放者 → 40000
-        AppliedUse applied = applyUse(context.casterCharacterId(), characterItemId,
-                context.targetCharacterId(), targetCampaignCharacterId);
-
-        LocalDateTime now = LocalDateTime.now();
-        if (isFightable(applied.healthAfter())) {
-            restoreFightableInCampaign(targetCampaignCharacterId, now);
-        }
+        // 契约 §41.3：权限 / 归属 / 目标校验，再「一次校验 + 消耗」。
+        CampaignUsePlan plan = prepareCampaignUse(campaignId, casterCampaignCharacterId,
+                characterItemId, targetCampaignCharacterId, userId);
+        String targetCharacterId = plan.anchorTargetCharacterId();
+        List<AppliedUse> outcomes = useInCampaignToMany(plan,
+                List.of(new UseTarget(targetCharacterId, targetCampaignCharacterId)), userId);
+        AppliedUse applied = outcomes.get(0);
         String combatStatus = isFightable(applied.healthAfter())
                 ? CombatStatuses.FIGHTABLE : CombatStatuses.UNFIGHTABLE;
-        recordUseLog(userId, context.targetCharacterId(), applied, new CampaignUseRef(
-                campaignId, casterCampaignCharacterId, targetCampaignCharacterId));
-
         return new ItemDtos.ItemUseView(
-                characterItemId, context.targetCharacterId(), applied.itemId(), applied.itemName(),
+                characterItemId, targetCharacterId, applied.itemId(), applied.itemName(),
                 applied.healAmount(), applied.healthBefore(), applied.healthAfter(),
                 combatStatus, applied.quantityLeft(), applied.characterItemStatus());
+    }
+
+    /**
+     * **战役内使用的「权限 + 校验 + 消耗一次」前置**（批次 79 / D99，契约 §76.4 第 2 条）。
+     *
+     * - 归属 / 权限判定见 {@link CharacterUseAccess#requireCampaignUse}
+     *   （`40000` / `40411` / `40414` / `40302`）；锚点取**作用集合排序第一条**的目标
+     *   （目标卡的卡主不设限，所以锚点不影响判定结果）；
+     * - 消耗行必须属于施放者（`40000`），物品校验 / 消耗一次见 {@link #prepareUse}；
+     * - 逐目标治疗由 {@link #useInCampaignToMany} 做。
+     */
+    @Transactional
+    public CampaignUsePlan prepareCampaignUse(String campaignId,
+                                              String casterCampaignCharacterId,
+                                              String characterItemId,
+                                              String anchorTargetCampaignCharacterId,
+                                              String userId) {
+        CharacterUseAccess.CampaignUseContext context = characterUseAccess.requireCampaignUse(
+                campaignId, casterCampaignCharacterId, anchorTargetCampaignCharacterId, userId, "使用物品");
+        requireCasterItemRow(context.casterCharacterId(), characterItemId);   // 不属于施放者 → 40000
+        PreparedUse prepared = prepareUse(context.casterCharacterId(), characterItemId);
+        return new CampaignUsePlan(campaignId, casterCampaignCharacterId,
+                context.casterCharacterId(), context.targetCharacterId(), prepared);
+    }
+
+    /**
+     * **战役内多目标使用入口**（契约 §76.4 第 2 条）：对作用集合内每个目标逐一按既有规则治疗
+     * （含 §32 R4 复活闸门 / 封顶），治疗后生命值 > 0 → 把**本战役**的目标角色行置 `FIGHTABLE`，
+     * 并逐目标写 `ITEM_USE` 操作日志；治疗量为 0 的目标**也照常记录**。
+     */
+    @Transactional
+    public List<AppliedUse> useInCampaignToMany(CampaignUsePlan plan, List<UseTarget> targets,
+                                                String userId) {
+        List<AppliedUse> outcomes = new ArrayList<>(targets.size());
+        LocalDateTime now = LocalDateTime.now();
+        for (UseTarget target : targets) {
+            AppliedUse applied = healTarget(plan.prepared(), target.targetCharacterId(),
+                    target.targetCampaignCharacterId());
+            if (isFightable(applied.healthAfter())) {
+                restoreFightableInCampaign(target.targetCampaignCharacterId(), now);
+            }
+            recordUseLog(userId, target.targetCharacterId(), applied, new CampaignUseRef(
+                    plan.campaignId(), plan.casterCampaignCharacterId(),
+                    target.targetCampaignCharacterId()));
+            outcomes.add(applied);
+        }
+        return outcomes;
     }
 
     /**
@@ -197,10 +277,25 @@ public class ItemUseService {
      * 同上，外加**战役上下文**（D95 双轨）：给了 {@code targetCampaignCharacterId} 时，
      * 治疗目标的「读生命 / 上限、写生命」走 {@code CampaignSnapshotManager}——
      * NPC 落副本行、玩家卡落实际卡；不给（战斗外单卡使用）走原 `T_CHARACTER` 路径。
+     *
+     * （批次 79 / D99 契约 §76.4 第 2 条）内部拆成「校验 + 消耗一次」+「逐目标治疗」两步，
+     * 本方法保持原签名与原行为（既有调用方 / 测试不变）。
      */
     @Transactional
     public AppliedUse applyUse(String holderCharacterId, String characterItemId,
                                String healTargetCharacterId, String targetCampaignCharacterId) {
+        return healTarget(prepareUse(holderCharacterId, characterItemId),
+                healTargetCharacterId, targetCampaignCharacterId);
+    }
+
+    /**
+     * **校验 + 消耗一次**（§39.4 第 1~3 条）：持有行属于持有者（`40416`）、物品定义可用
+     * （`40415` / `40018`）、持有状态与数量（`40416`）、消耗 1 件并按规则置 `REMOVED`。
+     *
+     * 一次行动只调一次（契约 §76.4 第 2 条：一次行动 = 一件物品）；治疗由 {@link #healTarget} 逐目标做。
+     */
+    @Transactional
+    public PreparedUse prepareUse(String holderCharacterId, String characterItemId) {
         if (holderCharacterId == null || holderCharacterId.isBlank()) {
             throw new BizException(ErrorCode.NOT_FOUND, "使用者的角色卡不存在");
         }
@@ -229,8 +324,34 @@ public class ItemUseService {
                     "这条物品记录不存在（已移除或数量不足）");                 // 40416
         }
 
-        // 4. 治疗目标的生命值与上限（角色卡缺失属于数据被改坏 → 40400）
-        //    （D95 双轨）有战役上下文时读「生效卡面」：NPC → 副本、玩家 → 实际卡。
+        // 4. 消耗 1 件（§39.4 第 3 条）：减到 0 / 不可堆叠 → REMOVED 且清空 equip_slot（校验 12）
+        LocalDateTime now = LocalDateTime.now();
+        boolean stackable = item.getStackable() != null && item.getStackable() == 1;
+        int remaining = stackable ? Math.max(0, quantityOf(row) - 1) : 0;
+        if (stackable) {
+            row.setQuantity(remaining);
+        }
+        if (remaining == 0) {
+            row.setStatus(HoldStatuses.REMOVED);
+            row.setEquipSlot(null);
+        }
+        row.setUpdatedAt(now);
+        repository.save(row);
+
+        boolean reviveItem = item.getReviveEffect() != null && item.getReviveEffect() == 1;
+        return new PreparedUse(item.getItemId(), item.getItemName(), item.getHealAmount(),
+                remaining, row.getStatus(), reviveItem);
+    }
+
+    /**
+     * **逐目标治疗**（§39.4 第 4 条；契约 §76.4 第 2 条）：读目标生命与上限 → 鬼魂态 / 复活效果闸门
+     * （§32 R4）→ 从 0 起算 + 封顶 → 写回生命值。**不做消耗**（消耗在 {@link #prepareUse} 已做一次）。
+     */
+    @Transactional
+    public AppliedUse healTarget(PreparedUse prepared, String healTargetCharacterId,
+                                 String targetCampaignCharacterId) {
+        // 治疗目标的生命值与上限（角色卡缺失属于数据被改坏 → 40400）
+        // （D95 双轨）有战役上下文时读「生效卡面」：NPC → 副本、玩家 → 实际卡。
         CharacterHealth target;
         if (targetCampaignCharacterId != null && !targetCampaignCharacterId.isBlank()) {
             Integer health = campaignSnapshotManager.healthOf(targetCampaignCharacterId);
@@ -245,43 +366,29 @@ public class ItemUseService {
         // 既有口径：当前生命 NULL 按 0 读（用于「从 0 起算」与回执）
         int healthBefore = targetHealth == null ? 0 : targetHealth;
 
-        // 4.1 **加血闸门**（契约 §75.4 第 4 条 / 业务规则 §32 R4）：
+        // **加血闸门**（契约 §75.4 第 4 条 / 业务规则 §32 R4）：
         //     目标处于**鬼魂态**（生效生命值 ≤ 0）时，只有 `revive_effect = 1` 的物品能给它加血。
         //     判据用**原值** `targetHealth`：NULL（未初始化）**不算**鬼魂态——与 `ghost` 的读侧派生
         //     同一口径（业务规则 §32 R1）。
         boolean ghost = targetHealth != null && targetHealth <= 0;
-        boolean reviveItem = item.getReviveEffect() != null && item.getReviveEffect() == 1;
         int healAmount;
         int healthAfter;
-        if (ghost && !reviveItem) {
+        if (ghost && !prepared.reviveItem()) {
             // 不复活：生命值**原样不变**（-3 还是 -3，不夹成 0）、回执 healAmount = 0；
-            // 物品**照常消耗**（下面第 5 步不变），战斗状态仍 UNFIGHTABLE（由 healthAfter ≤ 0 派生）。
+            // 物品**照常消耗**（消耗已在 prepareUse 做完），战斗状态仍 UNFIGHTABLE（由 healthAfter ≤ 0 派生）。
             healAmount = 0;
             healthAfter = healthBefore;
         } else {
-            healAmount = item.getHealAmount();
+            healAmount = prepared.healAmount();
             int healed = Math.max(0, healthBefore) + healAmount;
             // 上限 = T_CHARACTER.max_health_point；历史行上限为 NULL 时按「无上限」处理（不封顶也不出错）
             healthAfter = target.maxHealthPoint() == null
                     ? healed : Math.min(target.maxHealthPoint(), healed);
         }
 
-        // 5. 消耗 1 件（§39.4 第 3 条）：减到 0 / 不可堆叠 → REMOVED 且清空 equip_slot（校验 12）
+        // 写回生命值（§39.4 第 4 条）——（D95 双轨）有战役上下文 → 经唯一分流点写；
+        // 战斗外单卡使用 → 原 T_CHARACTER 路径
         LocalDateTime now = LocalDateTime.now();
-        boolean stackable = item.getStackable() != null && item.getStackable() == 1;
-        int remaining = stackable ? Math.max(0, quantityOf(row) - 1) : 0;
-        if (stackable) {
-            row.setQuantity(remaining);
-        }
-        if (remaining == 0) {
-            row.setStatus(HoldStatuses.REMOVED);
-            row.setEquipSlot(null);
-        }
-        row.setUpdatedAt(now);
-        repository.save(row);
-
-        // 6. 写回生命值（§39.4 第 4 条）——（D95 双轨）有战役上下文 → 经唯一分流点写；
-        //    战斗外单卡使用 → 原 T_CHARACTER 路径
         if (targetCampaignCharacterId != null && !targetCampaignCharacterId.isBlank()) {
             campaignSnapshotManager.writeHealth(targetCampaignCharacterId, healthAfter, now);
         } else {
@@ -289,8 +396,21 @@ public class ItemUseService {
                     healthAfter, now, healTargetCharacterId);
         }
 
-        return new AppliedUse(item.getItemId(), item.getItemName(), healAmount,
-                healthBefore, healthAfter, remaining, row.getStatus());
+        return new AppliedUse(prepared.itemId(), prepared.itemName(), healAmount,
+                healthBefore, healthAfter, prepared.quantityLeft(), prepared.characterItemStatus());
+    }
+
+    /**
+     * **战斗内多目标入口**（契约 §76.4 第 2 条）：一次校验 / 消耗后，对作用集合内每个目标逐一治疗。
+     * 返回与 `targets` **同序**的结算结果（战斗层据此逐目标写行动记录）。
+     */
+    @Transactional
+    public List<AppliedUse> applyUseToMany(PreparedUse prepared, List<UseTarget> targets) {
+        List<AppliedUse> outcomes = new ArrayList<>(targets.size());
+        for (UseTarget target : targets) {
+            outcomes.add(healTarget(prepared, target.targetCharacterId(), target.targetCampaignCharacterId()));
+        }
+        return outcomes;
     }
 
     /**

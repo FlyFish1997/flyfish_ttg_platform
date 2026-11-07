@@ -123,6 +123,19 @@ public class SkillEntity {
     private Integer useRange;
 
     /**
+     * 作用距离（契约 §76.1 / 业务规则 §33 R1）：**0~99**；`NULL`（历史行 / 未填）按 **0** 读。
+     *
+     * 语义：作用范围 = 与释放点**切比雪夫距离 `max(|行差|, |列差|)` ≤ 作用距离**的地图格
+     * （0 = 只作用释放点这一格，即旧单目标行为；1 = 3×3；2 = 5×5）。
+     * 距离算法与移动 / 攻击 / 使用物品 / 施放技能**同一口径**（§21.1，邻格 = 8 邻，斜向计入）。
+     *
+     * 只服务 `SKILL_DAMAGE` / `SKILL_CAST` 的作用集合解析（{@code BattleService}）；
+     * 不作「能不能施放」的判定——那是 {@link #useRange}。数据库不拦范围，写入口在 {@link SkillService}。
+     */
+    @Column(name = "EFFECT_RANGE")
+    private Integer effectRange;
+
+    /**
      * 技能图标地址：**只存用户填的值**，可空（默认素材通用规则 §25 R3）。
      *
      * 默认图标**不落库**：为空就表示"用默认技能图标"，生效值在**读侧**由
@@ -273,6 +286,14 @@ public class SkillEntity {
 
     public void setUseRange(Integer useRange) {
         this.useRange = useRange;
+    }
+
+    public Integer getEffectRange() {
+        return effectRange;
+    }
+
+    public void setEffectRange(Integer effectRange) {
+        this.effectRange = effectRange;
     }
 
     public String getIconUrl() {

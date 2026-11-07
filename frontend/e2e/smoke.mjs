@@ -22931,6 +22931,580 @@ await check(
   }
 )
 
+// =====================================================================================
+// 判据 120（契约 §76.2 / §76.5，业务规则 §33 R1）：技能 / 物品定义「作用距离」保存与回读
+//
+// 断言层次（定义页走 UI 真链路保存，API 只读真值，不造数）：
+//   ① 新建技能：表单「作用距离」缺省 0 → 保存 → 列表列 `skill-row-effect-range` = 0
+//      → `GET /api/skills/{id}` 的 `effectRange === 0`（读侧空 → 0）；
+//   ② 编辑技能改成 1 → 列表列 = 1、详情 `effectRange === 1`、重开编辑回显 1；
+//   ③ 物品同形：新建缺省 0 → 改成 1 落库（`item-effect-range` = 1）→ 改回 0（详情 `effectRange === 0`）；
+//   ④ 每次都读**详情**真值：PUT 是整体替换，前端漏带 `effectRange` 会立刻退回 0（本条会红）。
+// =====================================================================================
+
+const B79_SKILL_NAME = `B79作用距离技能-${RUN}`
+const B79_ITEM_NAME = `B79作用距离物品-${RUN}`
+
+/** 读 `el-input-number` 根节点里那个 input 的当前文本（表单回显断言用）。 */
+async function b79NumberText(rootLocator) {
+  return String((await rootLocator.locator('input').first().inputValue()) ?? '').trim()
+}
+
+/** 轮询 `el-input-number` 的 input 值（详情接口异步回填，不能只读一次）。 */
+async function b79WaitNumberText(rootLocator, expected, label, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let last = ''
+  while (Date.now() < deadline) {
+    last = await b79NumberText(rootLocator).catch(() => '')
+    if (last === expected) {
+      return
+    }
+    await page.waitForTimeout(100)
+  }
+  throw new Error(`${label}：等 ${timeout}ms 后实测「${last}」，期望「${expected}」`)
+}
+
+/** 轮询某个元素的内文（空白折叠）。 */
+async function b79WaitText(locator, expected, label, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let last = ''
+  while (Date.now() < deadline) {
+    last = String((await locator.innerText().catch(() => '')) ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (last === expected) {
+      return
+    }
+    await page.waitForTimeout(100)
+  }
+  throw new Error(`${label}：等 ${timeout}ms 后实测「${last}」，期望「${expected}」`)
+}
+
+/** 读一个定义详情（API 真值）；失败直接抛。 */
+async function b79DefinitionOf(path, label) {
+  const resp = await apiProbe(page, path, 'GET')
+  must(
+    resp.status === 200 && resp.body?.code === 0,
+    `读${label}详情失败：${resp.status}/${JSON.stringify(resp.body)}`
+  )
+  return resp.body.data
+}
+
+/** 页面上的物品行（名称带 RUN，全局唯一）。 */
+function b79ItemRow() {
+  return page.locator('[data-testid="item-table"] .el-table__row').filter({ hasText: B79_ITEM_NAME }).first()
+}
+
+await check(
+  '120（契约 §76.2 / §76.5，业务规则 §33 R1）：技能 / 物品定义「作用距离」保存与回读——新建缺省 0 / 改 1 落库 / 列表列 / 编辑回显',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 技能：新建时缺省 0 → 列表列 / 详情真值 ----------
+    await openSkillPage(page)
+    await page.locator('[data-testid="skill-create-button"]').click()
+    const skillDialog = page.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
+    await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await skillDialog.locator('[data-testid="skill-form-name"]').fill(B79_SKILL_NAME)
+    await pickSelectByText(page, skillDialog.locator('[data-testid="skill-form-type"]'), '主动')
+    const skillRangeCreate = skillDialog.locator('[data-testid="skill-form-effect-range"]')
+    await skillRangeCreate.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await b79NumberText(skillRangeCreate)) === '0',
+      `新建技能时「作用距离」缺省必须是 0（契约 §76.5：缺省 0）：实际「${await b79NumberText(skillRangeCreate)}」`
+    )
+    await skillDialog.locator('[data-testid="skill-submit"]').click()
+    await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(page, B79_SKILL_NAME)
+    await b79WaitText(
+      b29Row(page, 'skill-table', B79_SKILL_NAME).locator('[data-testid="skill-row-effect-range"]'),
+      '0',
+      '新建技能后列表「作用距离」应为 0'
+    )
+    const skillList = (await apiProbe(page, '/api/skills', 'GET')).body?.data ?? []
+    const skillView = skillList.find((s) => s.skillName === B79_SKILL_NAME)
+    must(
+      !!skillView?.skillId,
+      `GET /api/skills 应含新建技能「${B79_SKILL_NAME}」：实际 ${JSON.stringify(skillList.map((s) => s.skillName))}`
+    )
+    const skillDetail0 = await b79DefinitionOf(`/api/skills/${skillView.skillId}`, '技能')
+    must(
+      skillDetail0.effectRange === 0,
+      `技能详情 effectRange 应为 0（读侧 NULL → 0；契约 §76.2）：实际 ${JSON.stringify(skillDetail0.effectRange)}`
+    )
+
+    // ---------- ② 技能：编辑改成 1 → 列表 / 详情 / 编辑回显 ----------
+    await b29Row(page, 'skill-table', B79_SKILL_NAME).locator('[data-testid="skill-edit"]').click()
+    const skillEditDialog = page.locator('.el-dialog').filter({ hasText: '编辑技能' }).first()
+    await skillEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const skillRangeEdit = skillEditDialog.locator('[data-testid="skill-form-effect-range"]')
+    await b79WaitNumberText(skillRangeEdit, '0', '编辑技能应回显作用距离 0')
+    await typeInto(skillRangeEdit.locator('input').first(), '1')
+    await skillEditDialog.locator('[data-testid="skill-submit"]').click()
+    await skillEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(page, B79_SKILL_NAME)
+    await b79WaitText(
+      b29Row(page, 'skill-table', B79_SKILL_NAME).locator('[data-testid="skill-row-effect-range"]'),
+      '1',
+      '改成 1 后列表「作用距离」应为 1'
+    )
+    const skillDetail1 = await b79DefinitionOf(`/api/skills/${skillView.skillId}`, '技能')
+    must(
+      skillDetail1.effectRange === 1,
+      `技能详情 effectRange 应为 1：实际 ${JSON.stringify(skillDetail1.effectRange)}`
+    )
+    await b29Row(page, 'skill-table', B79_SKILL_NAME).locator('[data-testid="skill-edit"]').click()
+    const skillReopenDialog = page.locator('.el-dialog').filter({ hasText: '编辑技能' }).first()
+    await skillReopenDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await b79WaitNumberText(
+      skillReopenDialog.locator('[data-testid="skill-form-effect-range"]'),
+      '1',
+      '重开编辑技能应回显作用距离 1（回显不能只靠列表行）'
+    )
+    await skillReopenDialog.getByRole('button', { name: '取消' }).click()
+    await skillReopenDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+    // ---------- ③ 物品：新建缺省 0 → 改成 1 落库 → 再改回 0 ----------
+    await page.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="item-create-button"]').click()
+    const itemDialog = page.locator('.el-dialog').filter({ hasText: '新建物品' }).first()
+    await itemDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await itemDialog.locator('[data-testid="item-name-input"]').fill(B79_ITEM_NAME)
+    await pickSelectByText(page, itemDialog.locator('[data-testid="item-type-select"]'), '其他')
+    const itemRangeCreate = itemDialog.locator('[data-testid="item-effect-range-input"]')
+    await itemRangeCreate.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await b79NumberText(itemRangeCreate)) === '0',
+      `新建物品时「作用距离」缺省必须是 0（契约 §76.5）：实际「${await b79NumberText(itemRangeCreate)}」`
+    )
+    await typeInto(itemRangeCreate.locator('input').first(), '1')
+    await itemDialog.locator('[data-testid="item-submit"]').click()
+    await itemDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(page, B79_ITEM_NAME)
+    await b79WaitText(
+      b79ItemRow().locator('[data-testid="item-effect-range"]'),
+      '1',
+      '新建物品时填的作用距离 1 应落库并显示在列表列'
+    )
+    const itemList = (await apiProbe(page, '/api/items', 'GET')).body?.data ?? []
+    const itemView = itemList.find((it) => it.itemName === B79_ITEM_NAME)
+    must(
+      !!itemView?.itemId,
+      `GET /api/items 应含新建物品「${B79_ITEM_NAME}」：实际 ${JSON.stringify(itemList.map((it) => it.itemName))}`
+    )
+    const itemDetail1 = await b79DefinitionOf(`/api/items/${itemView.itemId}`, '物品')
+    must(
+      itemDetail1.effectRange === 1,
+      `物品详情 effectRange 应为 1：实际 ${JSON.stringify(itemDetail1.effectRange)}`
+    )
+
+    await b79ItemRow().locator('[data-testid="item-edit"]').click()
+    const itemEditDialog = page.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+    await itemEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const itemRangeEdit = itemEditDialog.locator('[data-testid="item-effect-range-input"]')
+    await b79WaitNumberText(itemRangeEdit, '1', '编辑物品应回显作用距离 1（详情接口是权威值）')
+    await typeInto(itemRangeEdit.locator('input').first(), '0')
+    await itemEditDialog.locator('[data-testid="item-submit"]').click()
+    await itemEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await waitForRowText(page, B79_ITEM_NAME)
+    await b79WaitText(
+      b79ItemRow().locator('[data-testid="item-effect-range"]'),
+      '0',
+      '改回 0 后列表「作用距离」应为 0（0 是真实值，不能显示成「—」）'
+    )
+    const itemDetail0 = await b79DefinitionOf(`/api/items/${itemView.itemId}`, '物品')
+    must(
+      itemDetail0.effectRange === 0,
+      `物品详情 effectRange 应改回 0（PUT 整体替换、前端始终显式带该字段）：实际 ${JSON.stringify(
+        itemDetail0.effectRange
+      )}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '120-b79-effect-range.png') })
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 判据 121（契约 §76.2 / §76.3 / §76.5，业务规则 §33 R2 / R3 / R4）：战役桌面释放点选格 +
+// 作用范围命中多目标
+//
+// 自包含夹具（不复用演示战役）：剧本 → 章节 → 战役 → 4×4 图（无战斗）→ 两张店家 NPC
+// （施放者 (0,0)、同伴 (0,1)）→ 一件 `effectRange = 1` / `useRange = 2` 的消耗品（数量 3）。
+//
+// 断言层次：
+//   ①「跟随目标角色」：不传 `releaseRowNo` / `releaseColNo`（拦 POST 请求体），释放点回退到
+//      目标所在格 → 作用距离 1 命中两名角色 → 各写一条行动记录（共 2 条）；
+//   ② 点画布任意格 → 释放点 = 该格：坐标回显 + 清除按钮 + 作用范围高亮（2D 画布 data-reachable-count）
+//      + 「将被作用」两名角色（含施放者、不分敌我）；
+//   ③ 释放点距行动者 > useRange → 面板警告 + 确认按钮禁用（后端会 40949），清除后恢复；
+//   ④ 显式释放点提交：请求体带 `releaseRowNo = 0` / `releaseColNo = 1`（成对）→ 200 且新增 2 条记录
+//      （每个作用对象一条，`action_type` / `item_id` 相同、`target_campaign_character_id` 各一条）。
+// =====================================================================================
+
+/** 给角色卡加指定数量的同一件物品，返回持有行 `characterItemId`（堆叠物品会合成一行）。 */
+async function b79AddItemToCharacter(characterId, itemId, quantity, label) {
+  await b31Ok(
+    page,
+    `/api/characters/${characterId}/items`,
+    'POST',
+    { itemId, quantity },
+    `${label} 加物品`
+  )
+  const items = await b31Ok(
+    page,
+    `/api/characters/${characterId}/items`,
+    'GET',
+    undefined,
+    `${label} 读物品列表`
+  )
+  const row = (items.items ?? []).find((r) => r.itemId === itemId && r.status === 'HELD')
+  must(
+    !!row?.characterItemId,
+    `${label} 的持有行里应能读到刚加的物品 ${itemId}：实际 ${JSON.stringify(items.items)}`
+  )
+  return row.characterItemId
+}
+
+/** 请求体解析（POST 一定带 body；拿不到就当空对象，让断言报出实际值）。 */
+function b79PostBody(req) {
+  try {
+    return req.postDataJSON() ?? {}
+  } catch {
+    try {
+      return JSON.parse(req.postData() ?? '{}')
+    } catch {
+      return {}
+    }
+  }
+}
+
+await check(
+  '121（契约 §76.2 / §76.3 / §76.5，业务规则 §33 R2 / R3 / R4）：桌面释放点选格 + 范围命中多目标——默认跟随目标不传释放点 / 点格选释放点 / 超距禁提交 / 两名角色各一条行动记录',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+
+    // ---------- ① 自包含夹具：剧本 / 章节 / 战役 + 4×4 图（无战斗） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: `B79范围剧本_${suffix}`,
+      chapterName: `B79范围章节_${suffix}`,
+      campaignName: `B79范围战役_${suffix}`,
+      mapName: `B79范围地图_${suffix}`,
+      rowCount: 4,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `本轮战役 / 4×4 图应已建好：${JSON.stringify(fresh)}`)
+    const campaignId = fresh.campaignId
+    const mapId = fresh.mapId
+
+    // 先建先放进战役的施放者排 `/board.characters[]` 第一位 → 无战斗时面板行动者回落到它。
+    const casterName = `B79施放者_${suffix}`
+    const allyName = `B79同伴_${suffix}`
+    const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+    const casterNpcId = await b31CreateNpc(casterName, npcNumbers)
+    const allyNpcId = await b31CreateNpc(allyName, npcNumbers)
+    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
+    const allyCc = await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
+    await b31Ok(
+      page,
+      `/api/characters/${casterNpcId}/position`,
+      'PUT',
+      { mapId, rowNo: 0, colNo: 0 },
+      '施放者放到 (0,0)'
+    )
+    await b31Ok(
+      page,
+      `/api/characters/${allyNpcId}/position`,
+      'PUT',
+      { mapId, rowNo: 0, colNo: 1 },
+      '同伴放到 (0,1)'
+    )
+
+    // 消耗品：effectRange = 1（3×3）、useRange = 2（释放点 1 格在释放距离内）；数量 3 够两次行动。
+    const rangeItemId = await b75CreateItem({
+      itemName: `B79范围药_${suffix}`,
+      itemType: 'CONSUMABLE',
+      volume: 1,
+      capacity: null,
+      healAmount: 5,
+      stackable: 1,
+      useRange: 2,
+      effectRange: 1
+    })
+    const itemDetail = await b79DefinitionOf(`/api/items/${rangeItemId}`, '物品')
+    must(
+      itemDetail.effectRange === 1 && itemDetail.useRange === 2,
+      `夹具物品定义应 effectRange = 1 / useRange = 2（否则本条测的不是作用范围）：实际 ${JSON.stringify({
+        effectRange: itemDetail.effectRange,
+        useRange: itemDetail.useRange
+      })}`
+    )
+    // 散放消耗品要容量：先给施放者一个背包并装备，再加物品（契约 §26.3 容量口径）。
+    const backpackId = await b75CreateItem({
+      itemName: `B79背包_${suffix}`,
+      itemType: 'BACKPACK',
+      volume: 0,
+      capacity: 10
+    })
+    const backpackRowId = await b79AddItemToCharacter(casterNpcId, backpackId, 1, '施放者')
+    await b31Ok(
+      page,
+      `/api/characters/${casterNpcId}/items/${backpackRowId}/equip`,
+      'POST',
+      { equipSlot: 'BACKPACK' },
+      '施放者装备背包'
+    )
+    await b79AddItemToCharacter(casterNpcId, rangeItemId, 3, '施放者')
+
+    // ---------- ② /board 真值：无战斗 + 两张卡的位置 + 面板行动者 = 施放者 ----------
+    const boardView = await b64Board(campaignId)
+    must(
+      boardView.battle === null,
+      `自建战役应**没有**进行中的战斗（本条走 §1.2 的「面板行动者」路径）：实际 ${JSON.stringify(boardView.battle)}`
+    )
+    const meResp = await apiProbe(page, '/api/users/me', 'GET')
+    const myUserId = meResp.body?.data?.userId ?? ''
+    must(!!myUserId, `读当前账号 userId 失败：${meResp.status}/${JSON.stringify(meResp.body)}`)
+    const positioned = (boardView.characters ?? []).filter(
+      (c) => c.ownerUserId === myUserId && c.status === 'ACTIVE' && c.rowNo !== null && c.colNo !== null
+    )
+    must(
+      positioned.length === 2,
+      `图上应恰有 2 张已放位的在用卡：实际 ${JSON.stringify(
+        (boardView.characters ?? []).map((c) => ({
+          name: c.characterName,
+          status: c.status,
+          row: c.rowNo,
+          col: c.colNo
+        }))
+      )}`
+    )
+    must(
+      positioned[0].characterName === casterName && positioned[0].rowNo === 0 && positioned[0].colNo === 0,
+      `面板行动者应是先放位的「${casterName}」在 (0,0)：实际 ${JSON.stringify({
+        name: positioned[0].characterName,
+        row: positioned[0].rowNo,
+        col: positioned[0].colNo
+      })}`
+    )
+    must(
+      positioned[1].characterName === allyName && positioned[1].rowNo === 0 && positioned[1].colNo === 1,
+      `同伴应是「${allyName}」在 (0,1)：实际 ${JSON.stringify({
+        name: positioned[1].characterName,
+        row: positioned[1].rowNo,
+        col: positioned[1].colNo
+      })}`
+    )
+
+    // ---------- ③ 桌面（2D 画布；点格子用既有等距投影参数算坐标） ----------
+    await page.goto(`${BASE}/campaigns/${campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const itemButton = page.locator('[data-testid="board-item-button"]')
+    await itemButton.waitFor({ state: 'visible', timeout: 20000 })
+    must(await itemButton.isEnabled(), '无战斗且面板行动者存在时「使用物品」按钮必须可点（§1.2 / 批次 65）')
+
+    const actionPath = `/api/campaigns/${campaignId}/actions`
+    const itemSelect = page.locator('[data-testid="board-item-select"]')
+    const targetSelect = page.locator('[data-testid="board-item-target"]')
+    const confirmButton = page.locator('[data-testid="board-item-confirm"]')
+    const releasePointText = page.locator('[data-testid="board-release-point"]')
+    const effectTargetsEl = page.locator('[data-testid="board-effect-targets"]').first()
+    const canvas = page.locator('[data-testid="campaign-board-canvas"]')
+
+    // 画布 data-reachable-count 等值（物品 / 技能模式 = 作用范围格数，走后端无关、纯前端计算）
+    const waitReachableCount = async (want) => {
+      await page.waitForFunction(
+        (expected) => {
+          const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+          return !!el && Number(el.dataset.reachableCount) === expected
+        },
+        want,
+        { timeout: 20000 }
+      )
+    }
+    // 等物品 / 技能定义读回（作用距离 1）：面板说明里的「作用距离 1 格」
+    const waitEffectRangeLoaded = async () => {
+      await page.waitForFunction(
+        () =>
+          Array.from(document.querySelectorAll('[data-testid="board-effect-range-hint"]')).some((el) =>
+            (el.textContent ?? '').includes('作用距离 1 格')
+          ),
+        undefined,
+        { timeout: 20000 }
+      )
+    }
+    // 进入「使用物品」并等持有物品 / 定义读回来（避免在空下拉上选）
+    const openItemMode = async (expectedQuantityLabel) => {
+      const itemsLoaded = page.waitForResponse(
+        (r) =>
+          r.request().method() === 'GET' &&
+          new URL(r.url()).pathname === `/api/characters/${casterNpcId}/items`,
+        { timeout: 20000 }
+      )
+      await itemButton.click()
+      await itemsLoaded
+      await page.locator('[data-testid="board-item-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+      await pickSelectByText(page, itemSelect, expectedQuantityLabel)
+      await waitEffectRangeLoaded()
+      await pickSelectByText(page, targetSelect, allyName)
+    }
+
+    // ---------- ④ 第一次行动：「跟随目标角色」不传释放点字段 ----------
+    await openItemMode(`B79范围药_${suffix} × 3`)
+    must(
+      ((await releasePointText.innerText()) ?? '').includes('跟随目标角色'),
+      `物品模式默认释放点应是「跟随目标角色」（不传 release 字段，完全兼容旧行为）：实际「${await releasePointText.innerText()}」`
+    )
+    must(
+      Number((await effectTargetsEl.getAttribute('data-count')) ?? '0') === 0,
+      '还没选释放点时不应列出「将被作用」的角色（避免把目标角色误当成范围命中）'
+    )
+    await waitReachableCount(0)
+
+    const firstReqWait = page.waitForRequest(
+      (r) => r.method() === 'POST' && new URL(r.url()).pathname === actionPath
+    )
+    const firstRespWait = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === actionPath
+    )
+    await confirmButton.click()
+    const firstBody = b79PostBody(await firstReqWait)
+    must(
+      !('releaseRowNo' in firstBody) && !('releaseColNo' in firstBody),
+      `「跟随目标角色」提交时**不应**带 releaseRowNo / releaseColNo（旧行为零改动）：实际 ${JSON.stringify(firstBody)}`
+    )
+    must(
+      firstBody.targetCampaignCharacterId === allyCc,
+      `第一次行动的 targetCampaignCharacterId 应是所选目标（同伴 ${allyCc}）：实际 ${JSON.stringify(firstBody)}`
+    )
+    const firstResp = await firstRespWait
+    const firstRespBody = await firstResp.json()
+    must(
+      firstResp.status() === 200 && firstRespBody?.code === 0 && firstRespBody?.data?.actionType === 'ITEM_USE',
+      `物品使用应 200 / code 0 / actionType = ITEM_USE：实际 ${firstResp.status()}/${JSON.stringify(firstRespBody)}`
+    )
+    await page.waitForTimeout(300)
+    const actionsAfterFirst = (await apiProbe(page, actionPath, 'GET')).body?.data ?? []
+    must(
+      actionsAfterFirst.length === 2,
+      `释放点回退到目标所在格后，作用距离 1 命中两名角色、应各写一条行动记录（共 2 条）：实际 ${JSON.stringify(
+        actionsAfterFirst.map((a) => ({
+          type: a.actionType,
+          target: a.targetCampaignCharacterId,
+          item: a.itemId
+        }))
+      )}`
+    )
+    must(
+      actionsAfterFirst.every((a) => a.actionType === 'ITEM_USE' && a.itemId === rangeItemId),
+      `两条记录都应是同一件物品的 ITEM_USE：实际 ${JSON.stringify(
+        actionsAfterFirst.map((a) => ({ type: a.actionType, item: a.itemId }))
+      )}`
+    )
+    const firstTargets = actionsAfterFirst.map((a) => a.targetCampaignCharacterId).sort()
+    must(
+      firstTargets.length === 2 && firstTargets.includes(casterCc) && firstTargets.includes(allyCc),
+      `范围命中应含施放者本人与同伴（不分敌我，§76.3 第 5 条）：实际 ${JSON.stringify(firstTargets)}`
+    )
+
+    // ---------- ⑤ 第二次行动：点画布任意格 = 释放点（含超距负控 / 清除 / 有效释放点） ----------
+    await openItemMode(`B79范围药_${suffix} × 2`)
+    const geo = await b76Canvas2d(Number(boardView.rowCount), Number(boardView.colCount), 2)
+
+    // 负控：释放点 (3,3) 距行动者 (0,0) 切比雪夫 3 > 使用距离 2 → 前端禁止提交（后端会 40949）
+    await geo.canvas.click({ position: b76CellPoint(geo, 3, 3, 0.9) })
+    await b76WaitToast('超过释放距离')
+    await b79WaitText(releasePointText, '释放点：(3, 3)', '点画布格应把该格设为释放点并显示坐标')
+    await page.locator('[data-testid="board-release-blocked"]').waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      await confirmButton.isDisabled(),
+      '释放点距行动者 > useRange 时确认按钮必须禁用（不允许提交必然 40949 的请求）'
+    )
+    await waitReachableCount(4) // 以 (3,3) 为中心、距离 ≤ 1 的图上格：4 个（4×4 图边角）
+
+    // 清除 → 回到「跟随目标角色」，警告消失、确认恢复
+    await page.locator('[data-testid="board-release-clear"]').click()
+    await b79WaitText(releasePointText, '释放点：跟随目标角色', '清除后应回到「跟随目标角色」')
+    must(
+      (await page.locator('[data-testid="board-release-blocked"]').count()) === 0,
+      '清除释放点后「超距」警告应消失'
+    )
+    must(await confirmButton.isEnabled(), '清除释放点后确认按钮应恢复可点')
+    await waitReachableCount(0)
+
+    // 有效释放点 (0,1)：以它为中心、距离 ≤ 1 → 6 格；范围内两名角色（施放者 (0,0) + 同伴 (0,1)）
+    await geo.canvas.click({ position: b76CellPoint(geo, 0, 1, 0.9) })
+    await b79WaitText(releasePointText, '释放点：(0, 1)', '点画布格应把该格设为释放点并显示坐标')
+    await waitReachableCount(6)
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="board-effect-targets"]')
+        return !!el && Number(el.getAttribute('data-count')) === 2
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+    const effectText = ((await effectTargetsEl.innerText()) ?? '').replace(/\s+/g, ' ')
+    must(
+      effectText.includes(casterName) && effectText.includes(allyName),
+      `「将被作用」应列出范围内的两名角色（含施放者、不分敌我）：实际「${effectText}」`
+    )
+    must(await confirmButton.isEnabled(), '释放点在释放距离内且范围有角色时确认按钮必须可点')
+
+    const secondReqWait = page.waitForRequest(
+      (r) => r.method() === 'POST' && new URL(r.url()).pathname === actionPath
+    )
+    const secondRespWait = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === actionPath
+    )
+    await confirmButton.click()
+    const secondBody = b79PostBody(await secondReqWait)
+    must(
+      secondBody.releaseRowNo === 0 && secondBody.releaseColNo === 1,
+      `选释放点后请求体应成对带 releaseRowNo = 0 / releaseColNo = 1：实际 ${JSON.stringify(secondBody)}`
+    )
+    const secondResp = await secondRespWait
+    const secondRespBody = await secondResp.json()
+    must(
+      secondResp.status() === 200 && secondRespBody?.code === 0,
+      `显式释放点的物品使用应成功：${secondResp.status()}/${JSON.stringify(secondRespBody)}`
+    )
+    await page.waitForTimeout(300)
+    const actionsAfterSecond = (await apiProbe(page, actionPath, 'GET')).body?.data ?? []
+    must(
+      actionsAfterSecond.length === 4,
+      `第二次行动应再新增 2 条行动记录（共 4 条）：实际 ${JSON.stringify(
+        actionsAfterSecond.map((a) => ({ target: a.targetCampaignCharacterId, item: a.itemId }))
+      )}`
+    )
+    const firstActionIds = new Set(actionsAfterFirst.map((a) => a.actionId))
+    const added = actionsAfterSecond.filter((a) => !firstActionIds.has(a.actionId))
+    must(added.length === 2, `第二次行动应新增 2 条记录：实际新增 ${added.length} 条`)
+    const addedTargets = added.map((a) => a.targetCampaignCharacterId).sort()
+    must(
+      addedTargets.length === 2 && addedTargets.includes(casterCc) && addedTargets.includes(allyCc),
+      `新增的两条记录应分别作用于两名范围内角色（每人一条）：实际 ${JSON.stringify(addedTargets)}`
+    )
+    must(
+      added.every((a) => a.actionType === 'ITEM_USE' && a.itemId === rangeItemId),
+      `新增记录都应是同一件物品的 ITEM_USE（一次行动只消耗一件）：实际 ${JSON.stringify(
+        added.map((a) => ({ type: a.actionType, item: a.itemId }))
+      )}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '121-b79-release-point.png') })
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

@@ -1021,6 +1021,16 @@ export const campaignApi = {
       skillId?: string
       characterItemId?: string
       sayText?: string
+      /**
+       * **释放点**（契约 **§76.2 / §76.3**）：成对、可空；只对 `ITEM_USE` / `SKILL_CAST` /
+       * `SKILL_DAMAGE` 生效（其它动作给了 → `40000`；只给一个 → `40000`）。
+       *
+       * 不传 = 回退「目标角色所在格」（目标也没位置时再回退行动者所在格）；
+       * 释放点与行动者的切比雪夫距离必须 ≤ 选中定义的 `useRange`，否则 `40949`。
+       * `0 = 只作用释放点那一格` 的语义见 `SkillView.effectRange`。
+       */
+      releaseRowNo?: number
+      releaseColNo?: number
       hosting?: boolean
     }
   ) => http.post<CampaignActionView>(`/api/campaigns/${campaignId}/actions`, body),

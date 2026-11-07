@@ -167,6 +167,17 @@ public class ItemEntity {
     private Integer useRange;
 
     /**
+     * 作用距离（契约 §76.1 / 业务规则 §33 R1）：**0~99**；`NULL`（历史行 / 未填）按 **0** 读。
+     * **任何物品类型都可填**（与 {@link #useRange} 同一条：它不是武器条件字段）。
+     *
+     * 语义：作用范围 = 与释放点**切比雪夫距离 `max(|行差|, |列差|)` ≤ 作用距离**的地图格
+     * （0 = 只作用释放点这一格，即旧单目标行为；1 = 3×3；2 = 5×5）。
+     * 只服务 `ITEM_USE` 的作用集合解析（{@code BattleService}）；数据库不拦，写入口在 {@link ItemService}。
+     */
+    @Column(name = "EFFECT_RANGE")
+    private Integer effectRange;
+
+    /**
      * 物品图标图片地址（默认素材通用规则 §25 R2 / R3）：**可空**，存的就是"用户填了什么"。
      *
      * 为空 / 空白 = 用默认物品图标；默认图**按 `item_type` 挑**（七个码值各一张，未知落通用兜底图），
@@ -336,6 +347,14 @@ public class ItemEntity {
 
     public void setUseRange(Integer useRange) {
         this.useRange = useRange;
+    }
+
+    public Integer getEffectRange() {
+        return effectRange;
+    }
+
+    public void setEffectRange(Integer effectRange) {
+        this.effectRange = effectRange;
     }
 
     public String getIconUrl() {

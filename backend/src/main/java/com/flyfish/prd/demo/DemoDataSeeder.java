@@ -229,20 +229,21 @@ public class DemoDataSeeder implements ApplicationRunner {
     private static final List<DemoItem> DEMO_ITEMS = List.of(
             // （契约 §59）：距离字段不传 → 服务层归一成 attackRange = 1 / useRange = 1
             // （契约 §75.3）：复活效果传 0（演示物品都不带复活效果；缺省也是 0）
+            // （契约 §76.2）：作用距离传 0（缺省也是 0 = 只作用释放点那一格，演示数据不扩散范围）
             new DemoItem("演示·铁剑", new ItemDtos.SaveItemRequest(
                     "演示·铁剑", ItemTypes.WEAPON, null, 2, null,
-                    "一把很普通的铁剑。", "力量 +1", 0, 0, null, 0, 0, 0, 0, null, null, null,
+                    "一把很普通的铁剑。", "力量 +1", 0, 0, null, 0, 0, 0, 0, null, null, 0, null,
                     List.of(new ItemDtos.ItemEffectInput("STRENGTH", 1)))),
             new DemoItem("演示·皮甲", new ItemDtos.SaveItemRequest(
                     "演示·皮甲", ItemTypes.ARMOR, "BODY", 2, null,
-                    "鞣制过的皮甲。", null, 0, 0, null, 0, 0, 0, 0, null, null, null, List.of())),
+                    "鞣制过的皮甲。", null, 0, 0, null, 0, 0, 0, 0, null, null, 0, null, List.of())),
             new DemoItem("演示·行囊", new ItemDtos.SaveItemRequest(
                     "演示·行囊", ItemTypes.BACKPACK, null, 1, 20,
-                    "能装下不少东西的旅行背包。", "背包容量 20", 0, 0, null, 0, 0, 0, 0, null, null, null,
+                    "能装下不少东西的旅行背包。", "背包容量 20", 0, 0, null, 0, 0, 0, 0, null, null, 0, null,
                     List.of())),
             new DemoItem("演示·治疗药水", new ItemDtos.SaveItemRequest(
                     "演示·治疗药水", ItemTypes.CONSUMABLE, null, 1, null,
-                    "喝下去会好受一点。", null, 10, 0, null, 1, 0, 0, 0, null, null, null, List.of())));
+                    "喝下去会好受一点。", null, 10, 0, null, 1, 0, 0, 0, null, null, 0, null, List.of())));
 
     /**
      * 三条演示种族（契约 §27.5：人类 / 精灵 / 矮人）。
@@ -467,7 +468,8 @@ public class DemoDataSeeder implements ApplicationRunner {
 
     /**
      * 武器请求：`weaponDamage` / `handHoldMode=ONE_HAND` / `attackRange` 只有武器能填；
-     * `stackable=0`、`isCurrency=0`、`firstStrike=0`、`reviveEffect=0`、`useRange=1` 是"不适用就填中性值"的口径。
+     * `stackable=0`、`isCurrency=0`、`firstStrike=0`、`reviveEffect=0`、`useRange=1`、
+     * `effectRange=0` 是"不适用就填中性值"的口径（作用距离 0 = 只作用释放点那一格）。
      * `iconUrl = null` → 用默认物品图标（按类型挑，§25 R3）。
      */
     private static ItemDtos.SaveItemRequest acceptanceWeapon(String itemName, int weaponDamage,
@@ -476,19 +478,19 @@ public class DemoDataSeeder implements ApplicationRunner {
                                                             String effectDesc) {
         return new ItemDtos.SaveItemRequest(itemName, ItemTypes.WEAPON, null, 2, null,
                 "验收数据：" + itemName, effectDesc, 0, weaponDamage, HandHoldModes.ONE_HAND, 0, 0, 0, 0,
-                attackRange, 1, null, effects);
+                attackRange, 1, 0, null, effects);
     }
 
     /** 防具请求：`armorPart` 必填且与槽位同名（HEAD / BODY / LEG，见 `ArmorParts`）。 */
     private static ItemDtos.SaveItemRequest acceptanceArmor(String itemName, String armorPart) {
         return new ItemDtos.SaveItemRequest(itemName, ItemTypes.ARMOR, armorPart, 2, null,
-                "验收数据：" + itemName, null, 0, 0, null, 0, 0, 0, 0, null, 1, null, List.of());
+                "验收数据：" + itemName, null, 0, 0, null, 0, 0, 0, 0, null, 1, 0, null, List.of());
     }
 
     /** 背包请求：只有背包能填 `capacity`，它是散放物品体积上限的真源。 */
     private static ItemDtos.SaveItemRequest acceptanceBackpack(String itemName, int capacity) {
         return new ItemDtos.SaveItemRequest(itemName, ItemTypes.BACKPACK, null, 1, capacity,
-                "验收数据：" + itemName, "背包容量 " + capacity, 0, 0, null, 0, 0, 0, 0, null, 1, null,
+                "验收数据：" + itemName, "背包容量 " + capacity, 0, 0, null, 0, 0, 0, 0, null, 1, 0, null,
                 List.of());
     }
 
@@ -529,25 +531,29 @@ public class DemoDataSeeder implements ApplicationRunner {
      * 这里六条**一律传 0**（= 不拥有复活效果）：验收技能的用途是演示「技能能建能改」，
      * 复活效果对「0 血角色只可被带复活效果的技能与物品加血」这条闸门才有意义（§75.4），
      * 那属于战役桌面的验收场景，不在定义层演示数据里制造。
+     *
+     * 契约 §76.2 起再加一个 `effectRange`（在 `useRange` 之后、`iconUrl` 之前），
+     * 这里六条**一律传 0**（= 只作用释放点那一格）：作用距离影响的是战斗 / 战役结算的作用集合，
+     * 不在定义层演示数据里制造多目标行为（那样会改变既有演示战斗的验收读数）。
      */
     private static final List<SkillDtos.SaveSkillRequest> ACCEPTANCE_SKILLS = List.of(
             new SkillDtos.SaveSkillRequest("验收·盾墙", "把盾立在身前。", "PASSIVE", 2,
-                    "体质 +1", "不消耗", null, 0, 0, 0, 0, 1, null,
+                    "体质 +1", "不消耗", null, 0, 0, 0, 0, 1, 0, null,
                     List.of(new SkillDtos.EffectInput("CONSTITUTION", 1))),
             new SkillDtos.SaveSkillRequest("验收·挑衅", "吼一声把仇恨拉过来。", "ACTIVE", 1,
-                    "魅力 +1", "1 点职业点", "PROFESSION", 1, 2, 0, 0, 1, null,
+                    "魅力 +1", "1 点职业点", "PROFESSION", 1, 2, 0, 0, 1, 0, null,
                     List.of(new SkillDtos.EffectInput("CHARM", 1))),
             new SkillDtos.SaveSkillRequest("验收·火花箭", "一支带火星的箭。", "ACTIVE", 2,
-                    "精神 +1", "2 点职业点", "PROFESSION", 2, 0, 0, 0, 3, null,
+                    "精神 +1", "2 点职业点", "PROFESSION", 2, 0, 0, 0, 3, 0, null,
                     List.of(new SkillDtos.EffectInput("SPIRIT", 1))),
             new SkillDtos.SaveSkillRequest("验收·霜缚", "冻住脚下的地面。", "ACTIVE", 1,
-                    "敏捷 -1", "2 点心灵点", "MIND", 2, 2, 0, 0, 2, null,
+                    "敏捷 -1", "2 点心灵点", "MIND", 2, 2, 0, 0, 2, 0, null,
                     List.of(new SkillDtos.EffectInput("AGILITY", -1))),
             new SkillDtos.SaveSkillRequest("验收·疾风步", "脚下生风。", "PASSIVE", 1,
-                    "敏捷 +2", "不消耗", null, 0, 0, 0, 0, 1, null,
+                    "敏捷 +2", "不消耗", null, 0, 0, 0, 0, 1, 0, null,
                     List.of(new SkillDtos.EffectInput("AGILITY", 2))),
             new SkillDtos.SaveSkillRequest("验收·背刺", "从背后捅一刀。", "ACTIVE", 3,
-                    "力量 +2", "2 点职业点", "PROFESSION", 2, 0, 0, 0, 1, null,
+                    "力量 +2", "2 点职业点", "PROFESSION", 2, 0, 0, 0, 1, 0, null,
                     List.of(new SkillDtos.EffectInput("STRENGTH", 2))));
 
     /** 每人一套天赋（NPC 2 / 玩家1 1 / 玩家2 2）与技能（2 / 3 / 1），三人两两不同。 */

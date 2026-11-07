@@ -237,6 +237,12 @@ const itemsOwnerCampaignCharacterId = ref('')
 let itemsSeq = 0
 const selectedSkillId = ref('')
 const selectedTargetId = ref('')
+/**
+ * 物品 / 技能模式的**释放点**（契约 **§76.5** / 业务规则 **§33 R2**）：
+ * - `null` = **跟随目标角色**（不传 `releaseRowNo` / `releaseColNo`，完全兼容旧行为）；
+ * - 点画布任意格 → 设为该格（一次性选择：不落库、不写回定义，契约 §76.7）。
+ */
+const releasePoint = ref<{ rowNo: number; colNo: number } | null>(null)
 const sayText = ref('')
 
 /** 站位弹窗（无战斗时的「站位」入口，复用 `PositionDialog`）。 */
@@ -1068,15 +1074,23 @@ const weaponOptions = computed(() => {
 // 所以这里按需读定义（`GET /api/items/{id}` / `GET /api/skills/{id}`，登录即可读的只读端点）并缓存；
 // 读不到就按后端默认值 1 兜底（「空 = 1」），**绝不猜一个更大的距离**（那会列出必然 40949 的目标）。
 
-/** 一件物品定义上的两个距离值（非武器 `attackRange` 也按 1 存，反正不会被读）。 */
+/** 一件物品定义上的距离值（非武器 `attackRange` 也按 1 存，反正不会被读）。 */
 interface ItemRange {
   useRange: number
   attackRange: number
+  /** 作用距离（契约 §76.2：0~99，空 = 0；0 = 只作用释放点那一格）。 */
+  effectRange: number
+}
+
+/** 一个技能定义上的两个距离值（§59.1 释放距离 / §76.2 作用距离）。 */
+interface SkillRange {
+  useRange: number
+  effectRange: number
 }
 
 const itemRanges = ref<Record<string, ItemRange>>({})
 const itemRangesLoading = ref(false)
-const skillRanges = ref<Record<string, number>>({})
+const skillRanges = ref<Record<string, SkillRange>>({})
 const skillRangesLoading = ref(false)
 
 /** 距离归一：非数值 / 越界一律按 1（后端「空 = 1、1~99」）。 */
@@ -1087,7 +1101,18 @@ function clampRange(value: number | null | undefined): number {
   return Math.min(99, Math.max(1, Math.floor(value)))
 }
 
-/** 补齐这些物品候选行的定义距离（已有的跳过；失败按默认 1，不阻断面板）。 */
+/**
+ * 作用距离归一：非数值 / 越界一律按 0（后端「空 = 0、0~99」）。
+ * 与 {@link clampRange} 分开是因为下界不同：`0` 对作用距离是**合法且有意义**的值（只作用释放点那一格）。
+ */
+function clampEffectRange(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 0
+  }
+  return Math.min(99, Math.max(0, Math.floor(value)))
+}
+
+/** 补齐这些物品候选行的定义距离（已有的跳过；失败按默认 1 / 0，不阻断面板）。 */
 async function ensureItemRanges(rows: CharacterItemView[]): Promise<void> {
   const itemIds = Array.from(new Set(rows.map((row) => row.itemId).filter(Boolean)))
   const missing = itemIds.filter((itemId) => itemRanges.value[itemId] === undefined)
@@ -1101,14 +1126,16 @@ async function ensureItemRanges(rows: CharacterItemView[]): Promise<void> {
     const definition = result.status === 'fulfilled' ? result.value : null
     next[missing[index]] = {
       useRange: clampRange(definition?.useRange),
-      attackRange: clampRange(definition?.attackRange)
+      attackRange: clampRange(definition?.attackRange),
+      // §76.2：作用距离空 / 读不到 = 0（不是 1——0 是「只作用释放点那一格」的合法缺省）
+      effectRange: clampEffectRange(definition?.effectRange)
     }
   })
   itemRanges.value = next
   itemRangesLoading.value = false
 }
 
-/** 补齐这些技能候选行的定义释放距离（同上）。 */
+/** 补齐这些技能候选行的定义距离（同上：释放距离 + 作用距离）。 */
 async function ensureSkillRanges(rows: CharacterSkillView[]): Promise<void> {
   const skillIds = Array.from(new Set(rows.map((row) => row.skillId).filter(Boolean)))
   const missing = skillIds.filter((skillId) => skillRanges.value[skillId] === undefined)
@@ -1117,9 +1144,13 @@ async function ensureSkillRanges(rows: CharacterSkillView[]): Promise<void> {
   }
   skillRangesLoading.value = true
   const results = await Promise.allSettled(missing.map((skillId) => skillApi.get(skillId)))
-  const next: Record<string, number> = { ...skillRanges.value }
+  const next: Record<string, SkillRange> = { ...skillRanges.value }
   results.forEach((result, index) => {
-    next[missing[index]] = clampRange(result.status === 'fulfilled' ? result.value?.useRange : null)
+    const definition = result.status === 'fulfilled' ? result.value : null
+    next[missing[index]] = {
+      useRange: clampRange(definition?.useRange),
+      effectRange: clampEffectRange(definition?.effectRange)
+    }
   })
   skillRanges.value = next
   skillRangesLoading.value = false
@@ -1148,7 +1179,25 @@ const skillUseRange = computed<number | null>(() => {
   if (!skill) {
     return null
   }
-  return skillRanges.value[skill.skillId] ?? 1
+  return skillRanges.value[skill.skillId]?.useRange ?? 1
+})
+
+/** 选中物品定义的**作用距离**（契约 §76.2；未选 → `null`；读不到按 0 = 只作用释放点那一格）。 */
+const itemEffectRange = computed<number | null>(() => {
+  const item = selectedItem.value
+  if (!item) {
+    return null
+  }
+  return itemRanges.value[item.itemId]?.effectRange ?? 0
+})
+
+/** 选中技能定义的**作用距离**（同上）。 */
+const skillEffectRange = computed<number | null>(() => {
+  const skill = selectedSkill.value
+  if (!skill) {
+    return null
+  }
+  return skillRanges.value[skill.skillId]?.effectRange ?? 0
 })
 
 /** 选中的武器（决定「攻击距离」）。 */
@@ -1258,6 +1307,163 @@ const targetCharacterIds = computed(() => {
     return [picked]
   }
   return targetCandidateList.value.map((char) => char.campaignCharacterId)
+})
+
+// ---------- 释放点 + 作用范围预览（契约 §76.5 / 业务规则 §33）----------
+//
+// 口径（照抄契约 §76.2 / §76.3，前端只是**预览**，真值以后端为准）：
+// - 作用范围 = 以**释放点**为中心、**切比雪夫距离 ≤ 选中定义的 `effectRange`** 的图上格；
+//   `effectRange = 0` 时只有释放点那一格（= 旧单目标行为）；
+// - 范围命中**全部角色（含施放者、不分敌我）**；主目标不在范围内就不被作用；
+// - 释放点与行动者的切比雪夫距离必须 ≤ `useRange`（物品 / 技能各自的释放距离），
+//   否则后端 `40949`——前端先拦，不允许提交必然失败的请求。
+
+/** 当前模式是否物品 / 技能（只有这两类前端入口受作用距离影响；技能伤害前端无入口，§76.5 末条）。 */
+const effectRangeMode = computed(() => mode.value === 'item' || mode.value === 'skill')
+
+/** 选中定义的**作用距离**（当前模式不是物品 / 技能时 → `null`）。 */
+const activeEffectRange = computed<number | null>(() => {
+  if (mode.value === 'item') {
+    return itemEffectRange.value
+  }
+  if (mode.value === 'skill') {
+    return skillEffectRange.value
+  }
+  return null
+})
+
+/** 当前模式的**释放距离上限**（物品读 `T_ITEM.use_range`、技能读 `T_SKILL.use_range`，空 = 1）。 */
+const activeUseRange = computed<number | null>(() => {
+  if (mode.value === 'item') {
+    return itemUseRange.value
+  }
+  if (mode.value === 'skill') {
+    return skillUseRange.value
+  }
+  return null
+})
+
+/** 释放点 → 面板行动者的切比雪夫距离；任一方没位置 → `null`（后端「能判才判」，不判距离）。 */
+const releaseDistance = computed<number | null>(() => {
+  if (!releasePoint.value) {
+    return null
+  }
+  return chebyshev(panelActorPosition.value, releasePoint.value)
+})
+
+/** 释放点超距（后端 `40949`）：只有**两方都有位置**且距离 > 释放距离时才算。 */
+const releaseOutOfRange = computed(() => {
+  const range = activeUseRange.value
+  const distance = releaseDistance.value
+  if (range === null || distance === null) {
+    return false
+  }
+  return distance > range
+})
+
+/** 作用范围内的角色（`TargetCandidate` 形状，名字直接用）：**含施放者、不分敌我**（§76.3 第 5 条）。 */
+const effectTargets = computed<TargetCandidate[]>(() => {
+  const point = releasePoint.value
+  const range = activeEffectRange.value
+  if (!point || range === null) {
+    return []
+  }
+  // 战斗内分支 = 本场未退出的参战者；战役层分支 = 本战役在用角色卡（与后端同一口径）。
+  const pool: TargetCandidate[] = battle.value
+    ? (battle.value.participants ?? [])
+        .filter((p) => p.participantStatus !== 'LEFT')
+        .map((p) => ({
+          campaignCharacterId: p.campaignCharacterId,
+          characterName: p.characterName,
+          rowNo: p.rowNo,
+          colNo: p.colNo
+        }))
+    : characters.value
+        .filter((char) => char.status === 'ACTIVE')
+        .map((char) => ({
+          campaignCharacterId: char.campaignCharacterId,
+          characterName: char.characterName,
+          rowNo: char.rowNo,
+          colNo: char.colNo
+        }))
+  return pool
+    .filter((char) => {
+      const distance = chebyshev(char, point)
+      return distance !== null && distance <= range
+    })
+    .sort((a, b) => {
+      // 与后端排序同口径：距释放点升序 → 行 → 列 → 战役角色卡 ID（§76.3 第 6 条）
+      const da = chebyshev(a, point) ?? 0
+      const db = chebyshev(b, point) ?? 0
+      if (da !== db) {
+        return da - db
+      }
+      if ((a.rowNo ?? 0) !== (b.rowNo ?? 0)) {
+        return (a.rowNo ?? 0) - (b.rowNo ?? 0)
+      }
+      if ((a.colNo ?? 0) !== (b.colNo ?? 0)) {
+        return (a.colNo ?? 0) - (b.colNo ?? 0)
+      }
+      return a.campaignCharacterId.localeCompare(b.campaignCharacterId)
+    })
+})
+
+/** 作用范围角色的一行显示名（施放者本人标出来，免得用户以为漏了自己）。 */
+function effectTargetLabel(char: TargetCandidate): string {
+  const name = char.characterName ?? char.campaignCharacterId
+  return char.campaignCharacterId === selfCampaignCharacterId.value ? `${name}（施放者）` : name
+}
+
+/** 作用范围格（画布高亮用）：以释放点为中心、切比雪夫 ≤ 作用距离的**图上已有的格**。 */
+const effectRangeCells = computed<Array<{ rowNo: number; colNo: number }>>(() => {
+  const point = releasePoint.value
+  const range = activeEffectRange.value
+  if (!point || range === null) {
+    return []
+  }
+  const cells: Array<{ rowNo: number; colNo: number }> = []
+  for (const cell of canvasCells.value) {
+    if (Math.max(Math.abs(cell.rowNo - point.rowNo), Math.abs(cell.colNo - point.colNo)) <= range) {
+      cells.push({ rowNo: cell.rowNo, colNo: cell.colNo })
+    }
+  }
+  return cells
+})
+
+/**
+ * 画布「可达格」高亮的**实际入参**（3D / 2D 两套渲染器都吃 `reachable` 这一个能力，行为一致）：
+ * - 移动模式 → 既有可达格（一行不改）；
+ * - 物品 / 技能模式且已选释放点 → 作用范围格（绿色高亮，面板文案会说明绿色 = 作用范围）。
+ */
+const boardHighlightCells = computed<Array<{ rowNo: number; colNo: number }>>(() => {
+  if (mode.value === 'move') {
+    return reachable.value.list
+  }
+  if (effectRangeMode.value) {
+    return effectRangeCells.value
+  }
+  return []
+})
+
+/** 释放点显示文案：`null` = 跟随目标角色（旧行为）。 */
+const releasePointLabel = computed(() =>
+  releasePoint.value ? `(${releasePoint.value.rowNo}, ${releasePoint.value.colNo})` : '跟随目标角色'
+)
+
+/** 释放点 / 作用范围的面板说明（无定义 / 未选释放点 / 超距各有说法）。 */
+const releasePointHint = computed(() => {
+  const range = activeEffectRange.value
+  if (range === null) {
+    return '先选中物品 / 技能：作用范围按它的「作用距离」算（0 = 只作用释放点那一格）。点画布任意格可另选释放点。'
+  }
+  if (!releasePoint.value) {
+    return `释放点缺省跟随目标角色（不传释放点字段）；点画布任意格可另选释放点。作用距离 ${range} 格。`
+  }
+  const base = `以释放点 (${releasePoint.value.rowNo}, ${releasePoint.value.colNo}) 为中心、切比雪夫距离 ≤ ${range} 格`
+  if (releaseOutOfRange.value) {
+    return `${base}；但释放点距行动者 ${releaseDistance.value} 格，超过释放距离 ${activeUseRange.value} 格：换一格再提交（后端会 40949）。`
+  }
+  return `${base}；范围内命中 ${effectTargets.value.length} 个角色（含施放者、不分敌我）。`
 })
 
 /** 物品面板的一行说明（无目标时说明原因，选不到目标不再是一脸空白）。 */
@@ -1809,6 +2015,8 @@ function resetPanel(): void {
   panelError.value = ''
   // ：换模式 / 行动结束都要把「移动路径预览」一起清掉，否则高亮会留在画布上
   pendingMove.value = null
+  // 契约 §76.5：释放点也是一次性选择（不落库）——行动结束 / 换模式都回到「跟随目标角色」
+  releasePoint.value = null
 }
 
 /** 拉一次新数据前先把上一轮的回执清掉（避免旧回执挂在新数据上）。 */
@@ -1853,6 +2061,8 @@ function setMode(next: PanelMode): void {
   selectedTargetId.value = ''
   // ：换模式 = 放弃当前路径预览（画布高亮必须跟着清）
   pendingMove.value = null
+  // 契约 §76.5：释放点是一次性选择，换模式即回到「跟随目标角色」
+  releasePoint.value = null
   if (mode.value === next) {
     mode.value = 'none'
     return
@@ -1862,6 +2072,12 @@ function setMode(next: PanelMode): void {
     panelHint.value =
       '绿色的格子是本回合能走到的地方（8 邻 / 允许斜走，按剩余体力与地形消耗算）；点一格先预览路径（蓝色），再在下方确认。'
     void refreshStamina()
+  }
+  if (next === 'item' || next === 'skill') {
+    // 契约 §76.5：物品 / 技能模式点画布任意格 = 选释放点；点棋子仍能选目标
+    panelHint.value =
+      '点画布任意格可另选「释放点」（缺省跟随目标角色）；选中释放点后绿色高亮 = 作用范围，' +
+      '面板会列出范围内的角色（含施放者、不分敌我）。点棋子仍能选目标。'
   }
   if (next === 'item' || next === 'attack') {
     void loadActorItems()
@@ -1893,6 +2109,12 @@ async function runAction(fn: () => Promise<void>): Promise<void> {
  * 批次 77 / 契约 §2：`pathCells` = **途经格**（不含起点、含终点，顺序 = 行走顺序），仅 MOVE 使用；
  * 后端校验后以它为准（允许比最短路径更长的合法绕行），缺省时后端按 8 邻最短路径算（AI / 旧调用方兼容）。
  */
+/** 释放点请求字段（契约 §76.2）：选了释放点才带、**必须成对**；「跟随目标角色」时一个都不带。 */
+function releasePayload(): { releaseRowNo?: number; releaseColNo?: number } {
+  const point = releasePoint.value
+  return point ? { releaseRowNo: point.rowNo, releaseColNo: point.colNo } : {}
+}
+
 async function submitAction(body: {
   actionType: 'MOVE' | 'ITEM_USE' | 'SKILL_CAST' | 'WEAPON_DAMAGE' | 'SAY' | 'END_TURN'
   actorCampaignCharacterId: string
@@ -1904,6 +2126,9 @@ async function submitAction(body: {
   skillId?: string
   characterItemId?: string
   sayText?: string
+  /** 契约 §76.2：释放点（成对、可空；只对 ITEM_USE / SKILL_CAST / SKILL_DAMAGE 生效）。 */
+  releaseRowNo?: number
+  releaseColNo?: number
   hosting?: boolean
 }): Promise<CampaignActionView> {
   // （§57.4）：动作一律发到**战役层**端点；战斗内动作由服务端按「本战役进行中的战斗」判定，
@@ -2126,7 +2351,36 @@ function activeRendererHandle(): MovePlayable | null {
   return raw as MovePlayable
 }
 
-/** 画布点格子：只有「移动模式」才处理；其它模式给一句指路提示。 */
+/**
+ * 画布点格子 → **设为释放点**（物品 / 技能模式；契约 §76.5）。
+ *
+ * 释放点是一次性选择：不落库、不写回定义（§76.7）。点棋子仍然是选目标（{@link onTokenClick}），
+ * 两者互不抢：格子的点击区域是菱形下半部，棋子命中区在格心上方（见两套渲染器的 `tokenAt`）。
+ */
+function setReleasePoint(rowNo: number, colNo: number): void {
+  releasePoint.value = { rowNo, colNo }
+  const range = activeEffectRange.value
+  if (range === null) {
+    ElMessage.info(`已选释放点 (${rowNo}, ${colNo})：先选中物品 / 技能，再按它的「作用距离」圈出作用范围。`)
+    return
+  }
+  if (releaseOutOfRange.value) {
+    ElMessage.warning(
+      `释放点 (${rowNo}, ${colNo}) 距行动者 ${releaseDistance.value} 格，超过释放距离 ${activeUseRange.value} 格` +
+        `（后端会 40949）：换一格更近的释放点。`
+    )
+    return
+  }
+  ElMessage.success(`释放点已设为 (${rowNo}, ${colNo})；作用范围 = 切比雪夫距离 ≤ ${range} 格的格。`)
+}
+
+/** 清除释放点 → 回到「跟随目标角色」（不传 `releaseRowNo` / `releaseColNo`，旧行为）。 */
+function clearReleasePoint(): void {
+  releasePoint.value = null
+  ElMessage.info('释放点已清除：回到「跟随目标角色」')
+}
+
+/** 画布点格子：移动模式 = 选目标格；物品 / 技能模式 = 选释放点；其它模式给一句指路提示。 */
 function onBoardCellClick(rowNo: number, colNo: number): void {
   // 契约 §75.4 第 2 条：鬼魂态连移动都不许（点格子不出预览、不发必然 40916 的请求）
   if (ghostActor.value) {
@@ -2137,16 +2391,21 @@ function onBoardCellClick(rowNo: number, colNo: number): void {
     ElMessage.warning(panelBlockedReason.value || '当前不能行动')
     return
   }
-  if (mode.value !== 'move') {
-    // 不是移动模式时点格子什么都不做会让人以为点空了 → 明确指路（选目标请点棋子）
-    ElMessage.info(
-      mode.value === 'none'
-        ? '先在右侧点「移动」再点目标格；选物品 / 技能 / 对话的目标请直接点棋子。'
-        : '现在是选目标模式：点棋子选目标，或在右侧面板的下拉里选。'
-    )
+  if (mode.value === 'move') {
+    prepareMove(rowNo, colNo)
     return
   }
-  prepareMove(rowNo, colNo)
+  // 契约 §76.5：物品 / 技能模式点任意格 = 把该格设为释放点（不再只弹「请点棋子选目标」）
+  if (mode.value === 'item' || mode.value === 'skill') {
+    setReleasePoint(rowNo, colNo)
+    return
+  }
+  // 不是移动 / 物品 / 技能模式时点格子什么都不做会让人以为点空了 → 明确指路（选目标请点棋子）
+  ElMessage.info(
+    mode.value === 'none'
+      ? '先在右侧点「移动」再点目标格；选物品 / 技能 / 对话的目标请直接点棋子。'
+      : '现在是选目标模式：点棋子选目标，或在右侧面板的下拉里选。'
+  )
 }
 
 /**
@@ -2476,6 +2735,13 @@ async function doItemUse(): Promise<void> {
     ElMessage.warning('请选目标角色（自己，或物品使用距离内的角色）')
     return
   }
+  // 契约 §76.3 第 4 条：释放点距行动者 > useRange → 后端 40949；前端先拦，不发必然失败的请求
+  if (releaseOutOfRange.value) {
+    ElMessage.warning(
+      `释放点距行动者 ${releaseDistance.value} 格，超过使用距离 ${activeUseRange.value} 格（后端会 40949）：换一格释放点再提交。`
+    )
+    return
+  }
   const item = itemOptions.value.find((row) => row.characterItemId === selectedItemId.value)
   await runAction(async () => {
     const result = await submitAction({
@@ -2483,6 +2749,8 @@ async function doItemUse(): Promise<void> {
       actorCampaignCharacterId: actorId,
       targetCampaignCharacterId: selectedTargetId.value,
       characterItemId: selectedItemId.value,
+      // 契约 §76.2 / §76.5：选了释放点才带（成对）；「跟随目标角色」一个字段都不带
+      ...releasePayload(),
       hosting: hostingOnce.value || undefined
     })
     panelHint.value =
@@ -2506,6 +2774,13 @@ async function doSkillCast(): Promise<void> {
     ElMessage.warning('请选目标角色（自己，或技能释放距离内的角色）')
     return
   }
+  // 契约 §76.3 第 4 条：释放点距行动者 > useRange → 后端 40949；前端先拦
+  if (releaseOutOfRange.value) {
+    ElMessage.warning(
+      `释放点距行动者 ${releaseDistance.value} 格，超过释放距离 ${activeUseRange.value} 格（后端会 40949）：换一格释放点再提交。`
+    )
+    return
+  }
   const skill = skillOptions.value.find((row) => row.characterSkillId === selectedSkillId.value)
   await runAction(async () => {
     await submitAction({
@@ -2513,6 +2788,8 @@ async function doSkillCast(): Promise<void> {
       actorCampaignCharacterId: actorId,
       targetCampaignCharacterId: selectedTargetId.value,
       skillId: skill?.skillId ?? '',
+      // 契约 §76.2 / §76.5：选了释放点才带（成对）；「跟随目标角色」一个字段都不带
+      ...releasePayload(),
       hosting: hostingOnce.value || undefined
     })
     panelHint.value = `已施放「${skill?.skillName ?? skill?.skillId ?? ''}」（增益型，不产伤害）`
@@ -3102,7 +3379,7 @@ const actionLogEmptyText = computed(() => {
           :cells="canvasCells"
           :buildings="canvasBuildings"
           :tokens="tokens"
-          :reachable="reachable.list"
+          :reachable="boardHighlightCells"
           :path="pathCells"
           :target-character-ids="targetCharacterIds"
           :busy="acting"
@@ -3119,7 +3396,7 @@ const actionLogEmptyText = computed(() => {
           :cells="canvasCells"
           :buildings="canvasBuildings"
           :tokens="tokens"
-          :reachable="reachable.list"
+          :reachable="boardHighlightCells"
           :path="pathCells"
           :target-character-ids="targetCharacterIds"
           :busy="acting"
@@ -3396,7 +3673,50 @@ const actionLogEmptyText = computed(() => {
           <el-text size="small" type="info" data-testid="board-item-target-hint">
             {{ itemTargetHint }}
           </el-text>
-          <el-button type="primary" :loading="acting" :disabled="!selectedItemId" data-testid="board-item-confirm" @click="doItemUse">
+          <!-- 契约 §76.5：释放点（缺省跟随目标角色；点画布任意格可另选） -->
+          <div class="release-row">
+            <el-text size="small" type="primary" data-testid="board-release-point">
+              释放点：{{ releasePointLabel }}
+            </el-text>
+            <el-button
+              v-if="releasePoint"
+              link
+              type="primary"
+              size="small"
+              data-testid="board-release-clear"
+              @click="clearReleasePoint"
+            >
+              清除（回到跟随目标）
+            </el-button>
+          </div>
+          <el-text size="small" type="info" data-testid="board-effect-range-hint">{{ releasePointHint }}</el-text>
+          <el-text
+            size="small"
+            type="info"
+            data-testid="board-effect-targets"
+            :data-count="effectTargets.length"
+          >
+            {{
+              effectTargets.length === 0
+                ? '作用范围内暂无角色'
+                : `将被作用（${effectTargets.length}）：${effectTargets.map(effectTargetLabel).join('、')}`
+            }}
+          </el-text>
+          <el-alert
+            v-if="releaseOutOfRange"
+            type="warning"
+            :closable="false"
+            class="alert"
+            data-testid="board-release-blocked"
+            :title="`释放点距行动者 ${releaseDistance} 格，超过使用距离 ${activeUseRange} 格：换一格再提交（后端会 40949）。`"
+          />
+          <el-button
+            type="primary"
+            :loading="acting"
+            :disabled="!selectedItemId || releaseOutOfRange"
+            data-testid="board-item-confirm"
+            @click="doItemUse"
+          >
             使用（算一次行动）
           </el-button>
           <el-text v-if="!itemsLoading && itemOptions.length === 0" size="small" type="info">
@@ -3489,7 +3809,50 @@ const actionLogEmptyText = computed(() => {
           <el-text size="small" type="info" data-testid="board-skill-target-hint">
             {{ skillTargetHint }}
           </el-text>
-          <el-button type="primary" :loading="acting" :disabled="!selectedSkillId" data-testid="board-skill-confirm" @click="doSkillCast">
+          <!-- 契约 §76.5：释放点（缺省跟随目标角色；点画布任意格可另选） -->
+          <div class="release-row">
+            <el-text size="small" type="primary" data-testid="board-release-point">
+              释放点：{{ releasePointLabel }}
+            </el-text>
+            <el-button
+              v-if="releasePoint"
+              link
+              type="primary"
+              size="small"
+              data-testid="board-release-clear"
+              @click="clearReleasePoint"
+            >
+              清除（回到跟随目标）
+            </el-button>
+          </div>
+          <el-text size="small" type="info" data-testid="board-effect-range-hint">{{ releasePointHint }}</el-text>
+          <el-text
+            size="small"
+            type="info"
+            data-testid="board-effect-targets"
+            :data-count="effectTargets.length"
+          >
+            {{
+              effectTargets.length === 0
+                ? '作用范围内暂无角色'
+                : `将被作用（${effectTargets.length}）：${effectTargets.map(effectTargetLabel).join('、')}`
+            }}
+          </el-text>
+          <el-alert
+            v-if="releaseOutOfRange"
+            type="warning"
+            :closable="false"
+            class="alert"
+            data-testid="board-release-blocked"
+            :title="`释放点距行动者 ${releaseDistance} 格，超过释放距离 ${activeUseRange} 格：换一格再提交（后端会 40949）。`"
+          />
+          <el-button
+            type="primary"
+            :loading="acting"
+            :disabled="!selectedSkillId || releaseOutOfRange"
+            data-testid="board-skill-confirm"
+            @click="doSkillCast"
+          >
             施放（算一次行动）
           </el-button>
           <el-text v-if="!skillsLoading && skillOptions.length === 0" size="small" type="info">
@@ -3926,6 +4289,14 @@ const actionLogEmptyText = computed(() => {
 }
 .w-full {
   width: 100%;
+}
+/* 物品 / 技能模式的「释放点」一行（契约 §76.5）：左坐标、右清除按钮 */
+.release-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .note {
   display: block;

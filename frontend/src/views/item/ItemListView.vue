@@ -46,6 +46,10 @@ import type { ItemUpsertRequest, ItemView } from '../../api/types'
  *    不按物品类型限制。语义：目标生命值 ≤ 0 时，**只有** `reviveEffect = 1` 的物品能给它增加生命值
  *    （普通治疗的 `healAmount` 不生效、物品照常消耗；契约 §75.4 第 4 条）；生命值 > 0 时不看这一列。
  *    列表里开着的行挂「复活」标签；`PUT` 整体替换，提交时始终显式带 0 / 1。
+ * 11. **作用距离（契约 §76.2 / §76.5，业务规则 §33 R1）**：`effectRange` 取 **0~99** 的整数，缺省 0；
+ *    不按物品类型限制。语义 = 以**释放点**为中心的**切比雪夫距离地图格**，**0 = 只作用释放点那一格**。
+ *    列表加「作用距离」列；`PUT` 整体替换，提交时始终显式带 `effectRange`（缺省 0）。
+ *    原有 `useRange`（使用距离 1~99、空 = 1）语义与页面行为**不变**，两者不是一回事。
  *
  * 路由：`/items`，`meta.shopOnly`（**店家 / 管理员可进**；玩家敲 URL 会被守卫挡回玩家首页，
  * 见 `router/index.ts`）。
@@ -179,6 +183,12 @@ const rowViews = computed(() =>
       it.attackRange === null || it.attackRange === undefined ? '—' : String(it.attackRange),
     /** 使用距离（§59.1）：空 / null = 1，列表显示「—」= 按默认 1。 */
     useRangeLabel: it.useRange === null || it.useRange === undefined ? '—' : String(it.useRange),
+    /**
+     * 作用距离（§76.2 / §76.5）：0~99；读侧后端把 NULL 归一成 0，所以 **0 是真实值不是「空」**
+     * （0 = 只作用释放点那一格），列表显示 `0` 而不是「—」，与列头「作用距离」语义一致。
+     */
+    effectRangeLabel:
+      typeof it.effectRange === 'number' && Number.isFinite(it.effectRange) ? String(it.effectRange) : '0',
     /** 复活效果（契约 §75.2）：0 = 无（缺省）/ 1 = 有；列表只给开着的行挂「复活」标签。 */
     reviveEffectOn: reviveEffectOf(it.reviveEffect) === 1,
     effectsLabel:
@@ -241,6 +251,12 @@ interface ItemForm {
   attackRange: number | undefined
   /** 物品使用距离（§59.1 / §59.2）：1~99；`undefined` = 空（后端按 1 读）。 */
   useRange: number | undefined
+  /**
+   * **作用距离**（契约 **§76.2 / §76.5**，业务规则 **§33 R1**）：`0~99` 的整数，缺省 0。
+   * 语义 = 以释放点为中心的切比雪夫距离（格），**0 = 只作用释放点那一格**。
+   * 与 `useRange`（使用距离，1~99、空 = 1）不是一回事，两者互不影响。
+   */
+  effectRange: number
   /** 必然先手（§52.2）：0 = 不声明（缺省）/ 1 = 声明；提交与回显都折成 0/1。 */
   firstStrike: number
   /** 复活效果（契约 §75.2 / §75.3）：0 = 无（缺省）/ 1 = 有；提交与回显都折成 0/1。 */
@@ -276,6 +292,8 @@ const form = reactive<ItemForm>({
   handHoldMode: 'ONE_HAND',
   attackRange: undefined,
   useRange: undefined,
+  // 作用距离缺省 0（契约 §76.5：0 = 只作用释放点那一格）
+  effectRange: 0,
   firstStrike: 0,
   reviveEffect: 0,
   stackable: 0,
@@ -306,6 +324,8 @@ function resetForm(): void {
   form.handHoldMode = 'ONE_HAND'
   form.attackRange = undefined
   form.useRange = undefined
+  // 作用距离缺省 0（契约 §76.5；PUT 整体替换，缺省就显式发 0）
+  form.effectRange = 0
   form.firstStrike = 0
   // 复活效果缺省关（契约 §75.3：缺省 0）
   form.reviveEffect = 0
@@ -349,6 +369,8 @@ async function openEdit(row: ItemView): Promise<void> {
   // （§59.1）：攻击距离仅武器有值；使用距离与类型无关（空 = 1 → 表单用 undefined）
   form.attackRange = row.itemType === 'WEAPON' ? row.attackRange ?? undefined : undefined
   form.useRange = row.useRange ?? undefined
+  // §76.2：读侧后端已把 NULL 归一成 0；这里再兜一层，避免旧后端缺字段时表单变 undefined
+  form.effectRange = typeof row.effectRange === 'number' && Number.isFinite(row.effectRange) ? row.effectRange : 0
   form.firstStrike = firstStrikeOf(row.firstStrike)
   // 复活效果（契约 §75.2）：后端读侧把 NULL 归一成 0，这里再折一次 0/1 回填
   form.reviveEffect = reviveEffectOf(row.reviveEffect)
@@ -376,6 +398,9 @@ async function openEdit(row: ItemView): Promise<void> {
     // 使用距离与类型无关，空 / null = 1 → 表单用 undefined 表示「空」
     form.attackRange = fresh.itemType === 'WEAPON' ? fresh.attackRange ?? undefined : undefined
     form.useRange = fresh.useRange ?? undefined
+    // §76.2：详情接口是权威值（读侧已把 NULL 归一成 0），同样兜一层类型
+    form.effectRange =
+      typeof fresh.effectRange === 'number' && Number.isFinite(fresh.effectRange) ? fresh.effectRange : 0
     // （§52.2）：必然先手与物品类型无关；后端按 0/1 返回，统一折成 0/1 回填
     form.firstStrike = firstStrikeOf(fresh.firstStrike)
     // 复活效果（契约 §75.2）：详情接口是权威值，同样折成 0/1（与列表行同一个归一函数）
@@ -525,6 +550,15 @@ function validateForm(): string {
       return '使用距离必须是 1~99 的整数（空 = 1；契约 §59.1）'
     }
   }
+  // （§76.2 / §76.5）：作用距离与物品类型无关；0~99 的整数（0 = 只作用释放点那一格）。
+  if (
+    typeof form.effectRange !== 'number' ||
+    !Number.isInteger(form.effectRange) ||
+    form.effectRange < 0 ||
+    form.effectRange > 99
+  ) {
+    return '作用距离必须是 0~99 的整数（0 = 只作用释放点那一格；契约 §76.2）'
+  }
   // 图标地址可选、≤ 500 字符（默认素材通用规则 §25 R5：超长后端回 40000，前端先按同一口径拦）
   if (form.iconUrl.length > 500) {
     return '物品图标地址最长 500 个字符'
@@ -582,6 +616,8 @@ async function submit(): Promise<void> {
       : null,
     useRange:
       form.useRange === undefined || form.useRange === null ? null : Number(form.useRange),
+    // （§76.2 / §76.5）：作用距离 0~99（0 = 只作用释放点那一格）；PUT 整体替换，始终显式提交
+    effectRange: Number(form.effectRange ?? 0),
     // 图标地址可选、空串与 null 同等 = 用默认物品图标（默认素材通用规则 §25 R3 / R5）。
     // 空串 = 「跟随物品类型」：默认图是**读侧**由服务端按 itemType 挑的，前端绝不写默认图地址。
     // `PUT` 是整体替换，所以**始终显式提交**（用户点「使用默认图」时发空串，不是省略字段）。
@@ -802,6 +838,12 @@ onMounted(() => {
             <span data-testid="item-use-range">{{ row.useRangeLabel }}</span>
           </template>
         </el-table-column>
+        <!-- §76.2 / §76.5：作用距离（0~99 格；0 = 只作用释放点那一格，显示 0） -->
+        <el-table-column label="作用距离" width="100">
+          <template #default="{ row }">
+            <span data-testid="item-effect-range">{{ row.effectRangeLabel }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="效果（属性 修正）" min-width="180">
           <template #default="{ row }">
             <span data-testid="item-effects">{{ row.effectsLabel }}</span>
@@ -866,6 +908,8 @@ onMounted(() => {
         「攻击距离」（批次 55 · §59.1）只有武器可填（1~99 格，空 = 1），非武器固定为空；
         「使用距离」（批次 55 · §59.1）与类型无关（1~99 格，空 = 1）。两处距离的判定口径都是
         「曼哈顿距离 ≤ 该值」，超距后端回 40949（语义已从「目标不在邻格」改为「目标超出距离」）。
+        「作用距离」（§76.2）与类型无关（0~99 格，0 = 只作用释放点那一格），按以释放点为中心的
+        切比雪夫距离命中范围内**全部角色**（含施放者、不分敌我）。
         「图标」（默认素材通用规则 §25 R3 / R4 / R5）不传就用**按物品类型**挑的默认物品图标；
         列表显示服务端算出的生效值 + 「默认」角标；切换类型只影响默认图的预览，不清已选的自定义图。
       </el-text>
@@ -1080,6 +1124,22 @@ onMounted(() => {
           <el-text size="small" type="info" class="tip" data-testid="item-use-range-tip">
             物品使用距离（1~99 格；**空 = 1**）。判定口径是「曼哈顿距离 ≤ 该值」（§59.1）；
             目标是自己时距离按 0 算、恒合法。
+          </el-text>
+        </el-form-item>
+
+        <!-- §76.2 / §76.5：作用距离（0~99 格；0 = 只作用释放点那一格） -->
+        <el-form-item label="作用距离">
+          <el-input-number
+            v-model="form.effectRange"
+            :min="0"
+            :max="99"
+            :step="1"
+            :precision="0"
+            data-testid="item-effect-range-input"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="item-effect-range-tip">
+            以释放点为中心的切比雪夫距离（格）；**0 = 只作用释放点那一格**（= 单目标），1 = 3×3、2 = 5×5。
+            与上面的「使用距离」是两个字段（§76.2 / §76.5）。
           </el-text>
         </el-form-item>
 

@@ -1512,7 +1512,9 @@ class SchemaInitTest {
                         // （契约 §59）：两个距离列（列顺序在 first_strike 之后、status 之前）
                         "武器攻击距离（格；仅武器填写，其余留空；空 = 1；1~99；空手攻击距离 = 1；契约 §59）",
                         "物品使用距离（格；空 = 1；1~99；对自身使用恒合法（距离 0）；契约 §59）",
-                        // 物品图标 `icon_url`（默认素材通用规则 §25 R2 / R3）：列顺序在 use_range 之后、status 之前
+                        // （契约 §76.2 / 业务规则 §33 R1）：作用距离列（列顺序在 use_range 之后、icon_url 之前）
+                        "作用距离（格；0~99；空 = 0；作用范围 = 以释放点为中心的切比雪夫距离 ≤ 作用距离的地图格；业务规则 §33）",
+                        // 物品图标 `icon_url`（默认素材通用规则 §25 R2 / R3）：列顺序在 effect_range 之后、status 之前
                         "物品图标图片地址（可空；为空表示用默认物品图标，读取时由服务端按物品类型补默认图地址）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
@@ -1554,7 +1556,9 @@ class SchemaInitTest {
                         "是否拥有复活效果：1 有 / 0 无（只有拥有复活效果的技能与物品能给生命值归 0 的角色增加生命值；业务规则 §32）",
                         // （契约 §59）：技能释放距离（列顺序在 first_strike 之后、status 之前）
                         "技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；契约 §59）",
-                        // 技能图标 `icon_url`（默认素材通用规则 §25 R3）：列顺序在 use_range 之后、status 之前
+                        // （契约 §76.2 / 业务规则 §33 R1）：作用距离列（列顺序在 use_range 之后、icon_url 之前）
+                        "作用距离（格；0~99；空 = 0；作用范围 = 以释放点为中心的切比雪夫距离 ≤ 作用距离的地图格；业务规则 §33）",
+                        // 技能图标 `icon_url`（默认素材通用规则 §25 R3）：列顺序在 effect_range 之后、status 之前
                         "技能图标图片地址（可空；为空表示用默认技能图标，读取时由服务端补默认图地址）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
@@ -3045,6 +3049,10 @@ class SchemaInitTest {
      * （契约 §75.2 / §75.3 / 业务规则 §32 R4）：`T_SKILL.revive_effect` / `T_ITEM.revive_effect`
      * 各 1 列 → 878 + 2 = **880**（表仍 **67**；字典 196 / 接口数不变——技能 / 物品定义端点**只加字段
      * 不加端点**）。
+     *
+     * （契约 §76.1 / §76.2 / 业务规则 §33 R1）：`T_SKILL.effect_range` / `T_ITEM.effect_range`
+     * 各 1 列 → 880 + 2 = **882**（表仍 **67**；字典 196 / 接口数不变——技能 / 物品定义端点**只加字段
+     * 不加端点**）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -3054,7 +3062,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(880);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(882);
     }
 
     /**
@@ -3154,6 +3162,36 @@ class SchemaInitTest {
                 String.class))
                 .as("物品 revive_effect 落在 first_strike 之后、attack_range 之前（契约 §75.2 的列序）")
                 .containsSubsequence("FIRST_STRIKE", "REVIVE_EFFECT", "ATTACK_RANGE");
+    }
+
+    /**
+     * （契约 §76.1 / §76.2 / 业务规则 §33 R1）：`T_SKILL` / `T_ITEM` 各加一列 `effect_range`
+     * （作用距离：**0~99**；整数、**可空**——历史行 `NULL` 按 0 读）。
+     *
+     * 这里只管**列的形态与列序**（DB 不设 `DEFAULT`、缺省 0 在应用层归一化，与 `first_strike` /
+     * `revive_effect` 同一条纪律）；中文说明的逐字核对归
+     * {@link #newTablesChineseCommentsLandedVerbatim()}（同一契约只有一个 owner）。
+     * 列序也是口径：两表都在 `use_range` 之后、`icon_url` 之前——位置错了以后，ALTER 出来的库
+     * 与新建出来的库列序不同，逐列注释比对会开始在不同机器上出现不同结果。
+     */
+    @Test
+    void batch79EffectRangeColumnsAreAddedOnSkillAndItem() {
+        // 整型 + 可空（NULL 按 0 读；设计源没有 not null / DEFAULT）
+        assertIntegerColumn("T_SKILL", "EFFECT_RANGE");
+        assertIntegerColumn("T_ITEM", "EFFECT_RANGE");
+
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_SKILL' order by ordinal_position",
+                String.class))
+                .as("技能 effect_range 落在 use_range 之后、icon_url 之前（契约 §76.1 的列序）")
+                .containsSubsequence("USE_RANGE", "EFFECT_RANGE", "ICON_URL");
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_ITEM' order by ordinal_position",
+                String.class))
+                .as("物品 effect_range 落在 use_range 之后、icon_url 之前（契约 §76.1 的列序）")
+                .containsSubsequence("USE_RANGE", "EFFECT_RANGE", "ICON_URL");
     }
 
     /**

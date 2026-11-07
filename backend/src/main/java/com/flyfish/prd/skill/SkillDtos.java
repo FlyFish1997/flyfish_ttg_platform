@@ -29,6 +29,11 @@ import java.util.List;
  * （契约 §59 / 校验第 70 条）加 `useRange`（技能释放距离）：**可选、缺省 / 空 = 1**、
  * 1~99（越界 `40000`）；PUT 不传即回到 1。
  *
+ * （契约 §76.2 / 业务规则 §33 R1）加 `effectRange`（作用距离）：**可选、缺省 / 空 = 0**、
+ * 0~99（越界 `40000`）；PUT 不传即回到 0。语义是**作用范围的半径**——以释放点为中心的
+ * 切比雪夫距离 ≤ 作用距离的地图格都被作用；0 = 只作用释放点那一格（与旧单目标行为一致）。
+ * 与 `useRange` 是两个独立的距离：`useRange` 管「能不能放到那里」，`effectRange` 管「放到那里后打多大」。
+ *
  * 技能图标 `iconUrl`：**可选、≤ 500、空白 = 用默认图标**。规则正本是
  * `docs/业务规则契约.md` **§25 默认素材的通用规则**（R1 上传或默认二选一 / R3 默认值不落库 /
  * R4 是否默认必须可区分 / R5 由界面保证不强制必填）——库里只存用户填的值，
@@ -70,6 +75,8 @@ public final class SkillDtos {
             /** 是否拥有复活效果（契约 §75.3）：**可选、缺省 0**、只收 0 / 1（否则 `40000`）。 */
             Integer reviveEffect,
             Integer useRange,
+            /** 作用距离（契约 §76.2）：**可选、缺省 / 空 = 0**、0~99（否则 `40000`）。0 = 只作用释放点那一格。 */
+            Integer effectRange,
             /** 技能图标地址，**可选**；不传 / `null` / 空串都等于「用默认技能图标」（§25 R3 / R5）。 */
             String iconUrl,
             List<EffectInput> effects) {
@@ -91,6 +98,9 @@ public final class SkillDtos {
      * （契约 §75.3）加 `reviveEffect`，按列顺序落在 `firstStrike` 与 `useRange` 之间，共 **20 项**。
      * 它**统一返回归一化后的整数**：旧数据该列为 NULL 时响应是 `0`（= 不拥有复活效果），
      * 前端不必区分 `null` 与 0（与 `firstStrike` 同一条视图口径）。
+     *
+     * （契约 §76.2 / 业务规则 §33 R1）加 `effectRange`，按列顺序落在 `useRange` 与 `iconUrl` 之间，
+     * 共 **21 项**。视图口径：历史 `NULL` → **0**（= 只作用释放点那一格，旧单目标行为不变）。
      *
      * `iconUrl` 是**生效值**（默认素材通用规则 §25 R4：**永不为 null**），`iconIsDefault` 说它是不是默认图。
      * 逐字保留"生效值"这个措辞：它不是 `T_SKILL.icon_url` 的直读——库里为 `null` / 空串时，
@@ -115,6 +125,8 @@ public final class SkillDtos {
             /** 是否拥有复活效果（契约 §75.3）：**1 有 / 0 无**；历史 `NULL` 归一成 `0`。 */
             Integer reviveEffect,
             Integer useRange,
+            /** 作用距离（契约 §76.2）：**0~99**；历史 `NULL` 归一成 `0`（= 只作用释放点那一格）。 */
+            Integer effectRange,
             /** 图标**生效值**：自定义图标，或者服务端补上的默认技能图标地址（永不为 `null`，§25 R4）。 */
             String iconUrl,
             /** `true` = 这个技能**没有**自定义图标，`iconUrl` 是默认图（§25 R4）。 */
@@ -136,6 +148,8 @@ public final class SkillDtos {
                     skill.getReviveEffect() == null ? 0 : skill.getReviveEffect(),
                     // 视图口径：NULL → 1（契约 §59「空 = 1」）
                     skill.getUseRange() == null ? 1 : skill.getUseRange(),
+                    // 视图口径：NULL → 0（契约 §76.2「空 = 0」；历史行 = 只作用释放点那一格）
+                    skill.getEffectRange() == null ? 0 : skill.getEffectRange(),
                     // 生效值 + 是否默认（§25 R3 / R4）。**解析只走 DefaultAssets**，不在这里重写
                     // "空白就补默认图"的判断——那正是 DefaultAssets 存在要消掉的东西。
                     DefaultAssets.skillIconUrl(skill.getIconUrl()),

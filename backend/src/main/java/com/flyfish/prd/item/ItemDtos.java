@@ -17,7 +17,7 @@ import java.util.List;
  *    会把顺序交给框架，报出的 message 也不再是契约里那几句（与 {@code CharacterDtos} 同一条理由）。
  *
  * 出参形状：
- * - 物品定义 = 契约 §26.2 的字段集 + 后续批次按列顺序追加的列（契约 §53 起 **19 项**），
+ * - 物品定义 = 契约 §26.2 的字段集 + 后续批次按列顺序追加的列（契约 §76 起 **25 项**），
  *   `effects` 来自 `T_ATTR_VALUE`（`owner_type = ITEM`）；
  * - 角色持有 = 「持有列表 + 汇总 `{ backpackCapacity,looseVolume }`」（§26.3 原文）。
  *   `looseVolume` 用 `Long`：没有背包时它只是展示值、没有上限可借，写死 `int` 会留一个
@@ -82,7 +82,12 @@ public final class ItemDtos {
      * `attackRange` **仅武器可填**（缺省 / 空 = 1，1~99；非武器填非空 → `40000`），
      * `useRange` 任何类型都可填（缺省 / 空 = 1，1~99）。PUT 不传即回到 1（整体替换）。
      *
-     * `iconUrl` 按列顺序落在 `useRange` 之后、`effects` 之前。它是**自由文本、没有任何联动校验**
+     * （契约 §76.2 / 业务规则 §33 R1）加 `effectRange`（作用距离）：**可选、缺省 / 空 = 0**、
+     * 0~99（越界 `40000`）；PUT 不传即回到 0。语义是**作用范围的半径**——以释放点为中心的
+     * 切比雪夫距离 ≤ 作用距离的地图格都被作用；0 = 只作用释放点那一格（与旧单目标行为一致）。
+     * 与 `useRange` 是两个独立的距离：`useRange` 管「能不能用在那里」，`effectRange` 管「用了之后作用多大」。
+     *
+     * `iconUrl` 按列顺序落在 `effectRange` 之后、`effects` 之前。它是**自由文本、没有任何联动校验**
      * （不强制必填、不校验 URL 形态，§25 R5：'必须上传或使用默认'由界面保证），
      * 只有长度 ≤ 500 一条；**PUT 不传它就等于「改回默认物品图标」**（§25 R1：用默认是可撤销的选择）。
      */
@@ -104,6 +109,8 @@ public final class ItemDtos {
             Integer reviveEffect,
             Integer attackRange,
             Integer useRange,
+            /** 作用距离（契约 §76.2）：**可选、缺省 / 空 = 0**、0~99（否则 `40000`）。0 = 只作用释放点那一格。 */
+            Integer effectRange,
             /** 物品图标地址，**可选**；不传 / `null` / 空串都等于「用默认物品图标」（§25 R3 / R5）。 */
             String iconUrl,
             List<ItemEffectInput> effects) {
@@ -143,7 +150,10 @@ public final class ItemDtos {
      * 它**统一返回归一化后的整数**：旧数据该列为 NULL 时响应是 `0`（= 不拥有复活效果），
      * 前端不必区分 `null` 与 0（与 `firstStrike` 同一条视图口径）。
      *
-     * 加 `iconUrl` + `iconIsDefault`（按列顺序落在 `useRange` 与 `status` 之间），共 **24 项**。
+     * （契约 §76.2 / 业务规则 §33 R1）加 `effectRange`（按列顺序落在 `useRange` 与 `iconUrl` 之间），
+     * 共 **23 项**。视图口径：**任何类型都返回 0~99**（历史 `NULL` 归一成 **0** = 只作用释放点那一格）。
+     *
+     * 加 `iconUrl` + `iconIsDefault`（按列顺序落在 `effectRange` 与 `status` 之间），共 **25 项**。
      * `iconUrl` 是**生效值**（默认素材通用规则 §25 R4：**永不为 null**）：自定义地址，或者按
      * `itemType` 挑出来的默认图地址；`iconIsDefault` 说它是不是默认图。
      */
@@ -167,6 +177,8 @@ public final class ItemDtos {
             Integer reviveEffect,
             Integer attackRange,
             Integer useRange,
+            /** 作用距离（契约 §76.2）：**0~99**（任何类型都有）；历史 `NULL` 归一成 `0`。 */
+            Integer effectRange,
             /** 图标**生效值**：自定义图标，或者按物品类型补上的默认图地址（永不为 `null`，§25 R4）。 */
             String iconUrl,
             /** `true` = 这件物品**没有**自定义图标，`iconUrl` 是按类型挑的默认图（§25 R4）。 */
@@ -197,6 +209,8 @@ public final class ItemDtos {
                             : null,
                     // （契约 §59）：任何类型都返回归一化后的 1~99
                     item.getUseRange() == null ? 1 : item.getUseRange(),
+                    // （契约 §76.2）：NULL → 0（历史行 = 只作用释放点那一格）
+                    item.getEffectRange() == null ? 0 : item.getEffectRange(),
                     // 生效值 + 是否默认（§25 R3 / R4）。**按类型选图与补默认值都在 DefaultAssets**，
                     // 不在这里重写映射：物品的默认图是七张，散开写迟早与其它调用方漂移。
                     DefaultAssets.itemIconUrl(item.getItemType(), item.getIconUrl()),

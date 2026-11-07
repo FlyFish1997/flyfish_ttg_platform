@@ -481,14 +481,21 @@ class BattleTurnFlowTest extends AbstractApiTest {
      * （契约 §60.1）把距离算法换成**切比雪夫**、邻格 = 8 邻：
      * 所以**对角相邻（距离 1）也放行**——旧曼哈顿口径会把它算成 2 而拒绝。
      * 邻格放行且物品真的被消耗。
+     *
+     * （批次 79 / D99，契约 §76.3 第 5 条）作用集合**含施放者**：同格那一步的释放点 = 目标所在格，
+     * 行动者本人也在 effect_range = 0 的范围内，会被**一起治疗**。所以双方都必须有合法生命值：
+     * 行动者若留着建卡时的 `NULL` 生命，会走「NULL 按 0 读 → 从 0 起算」并把 0 写回
+     * （D95 双轨读取口 `CampaignSnapshotManager#healthOf` 把 NULL 折成 0），下一步就先撞
+     * 鬼魂闸 `40916`，测到的就不是距离了。本用例意图**只是距离**，故行动者与目标都设 10/10。
      */
     @Test
     void itemUseRejectsTargetsThatAreNotAdjacent() {
         Board board = newDuelAt(null, 4912, 5, 5);
         World world = board.world();
         Duel duel = board.duel();
-        // 目标生命 10（不是 0）：本用例验的是**距离**；生命 0 会先撞「鬼魂态只可结束回合 /
-        // 非复活物品不加血」两道闸门（契约 §75.4），测到的就不是邻格了。
+        // 双方生命 10（不是 0）：生命 0 会先撞「鬼魂态只可结束回合 / 非复活物品不加血」两道闸门
+        // （契约 §75.4）；行动者同理——同格那一步它自己也在作用集合里（批次 79 / D99）。
+        setVitals(duel.actorCharacter(), 10, 10, 10, 0, 0);
         setVitals(duel.targetCharacter(), 10, 10, 10, 0, 0);
         String itemId = newItem("邻格药水", 10, 1);
         String rowId = addCharacterItem(duel.actorCharacter(), itemId, "HELD", 4);
@@ -502,11 +509,12 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(itemQuantityOf(rowId)).as("斜向相邻的使用真的消耗").isEqualTo(3);
         // 同格（距离 0）：≤ use_range(1) → 放行（§59「距离 0 = 对自己，恒合法」的泛化：
         // 判据是「≤ 上限」而不是「= 邻格」）。这一条与的「同格也拒绝」不同，是有意的语义变更。
+        // （批次 79 / D99）同格时行动者与目标都在 effect_range = 0 内 → 两个作用对象各一条记录。
         moveTargetTo(world, duel, 1, 1);
         Map<String, Object> sameCell = data(useItem(world.token(), duel.battleId(),
                 duel.actorCc(), duel.targetCc(), rowId));
         assertThat(sameCell.get("actionType")).isEqualTo("ITEM_USE");
-        assertThat(itemQuantityOf(rowId)).as("距离 0 的使用真的消耗").isEqualTo(2);
+        assertThat(itemQuantityOf(rowId)).as("距离 0 的使用真的消耗（一次行动只扣 1 件）").isEqualTo(2);
         // 正上方两格（距离 2）→ 40949
         moveTargetTo(world, duel, 3, 1);
         assertCode(useItem(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), rowId),

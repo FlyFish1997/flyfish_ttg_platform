@@ -37,7 +37,7 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
     /**
      * `ItemView` 的完整字段集（此前 **21 项**：19 + `attackRange` + `useRange`，契约 §53.2 / §59；
      * 再加 `iconUrl` + `iconIsDefault` 两项，共 **23 项**——默认素材通用规则 §25 R4；
-     * 契约 §75.3 再加 `reviveEffect`，共 **24 项**）。
+     * 契约 §75.3 再加 `reviveEffect`，共 **24 项**；契约 §76.2 再加 `effectRange`，共 **25 项**）。
      *
      * 写成哨兵而不是逐个断言字段存在：**少一个**（映射漏了）与**多一个**（顺手把别的列透出）
      * 都是契约漂移，而前端是按这份形状写的。
@@ -45,8 +45,8 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
     private static final Set<String> ITEM_VIEW_FIELDS = Set.of(
             "itemId", "creatorId", "itemName", "itemType", "armorPart", "volume", "capacity",
             "itemDesc", "effectDesc", "healAmount", "weaponDamage", "handHoldMode", "stackable",
-            "isCurrency", "firstStrike", "reviveEffect", "attackRange", "useRange", "iconUrl",
-            "iconIsDefault", "status", "effects", "createdAt", "updatedAt");
+            "isCurrency", "firstStrike", "reviveEffect", "attackRange", "useRange", "effectRange",
+            "iconUrl", "iconIsDefault", "status", "effects", "createdAt", "updatedAt");
 
     // ==================== B1：CRUD + 启停 ====================
 
@@ -63,7 +63,7 @@ class ItemDefinitionFlowTest extends AbstractApiTest {
         assertThat(item.get("itemType")).isEqualTo("WEAPON");
         assertThat(item.get("creatorId")).as("管理员建物品时创建者归属 = 管理员自身")
                 .isEqualTo(userIdOf(admin));
-        assertThat(item.keySet()).as("ItemView 共 24 项（契约 §26.2 + §59 + §75.3）")
+        assertThat(item.keySet()).as("ItemView 共 25 项（契约 §26.2 + §59 + §75.3 + §76.2）")
                 .containsExactlyInAnyOrderElementsOf(ITEM_VIEW_FIELDS);
         assertThat(item.get("stackable")).as("stackable 缺省 0").isEqualTo(0);
         assertThat(item.get("status")).as("新定义一律启用").isEqualTo("ENABLED");

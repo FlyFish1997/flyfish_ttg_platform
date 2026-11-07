@@ -107,7 +107,20 @@ public final class BattleDtos {
              * （AI / 旧调用方兼容）。传了就**以它为准**（经 §3 校验后，允许比最短路径更长的绕行），
              * 体力也按这条路径累计——见 `MovementManager#resolveMove`。
              */
-            List<MovementDtos.PathCell> pathCells) {
+            List<MovementDtos.PathCell> pathCells,
+
+            /**
+             * **释放点行号**（批次 79 / D99 契约 §76.2 / §76.3；**仅 `SKILL_DAMAGE` / `SKILL_CAST` /
+             * `ITEM_USE` 适用**，其余行动给值 → `40000`）。
+             *
+             * 与 {@link #releaseColNo} **成对**：只给一个 → `40000`；两个都不给 = 释放点按
+             * 「目标所在格 → 行动者所在格」回退（旧调用方零改动）。作用范围 = 以释放点为中心的
+             * 切比雪夫距离 ≤ 定义 `effect_range` 的地图格（业务规则 §33 R1 / R2）。
+             */
+            Integer releaseRowNo,
+
+            /** **释放点列号**（契约 §76.3；与 {@link #releaseRowNo} 成对，同上）。 */
+            Integer releaseColNo) {
 
         /**
          * 7 参构造器（不含 `sayText`）：留给**战斗内非对话**的程序化调用方
@@ -119,25 +132,28 @@ public final class BattleDtos {
          * 塞一个恒 null 的实参更清楚，也不会让 ai 包多知道一个列。
          *
          * （批次 77）再补 `pathCells = null`：AI 不发路径，走后端最短路径。
+         * （批次 79 / D99 契约 §76.2）再补 `releaseRowNo = null` / `releaseColNo = null`：
+         * AI 决策不指定释放点，按「目标所在格 → 行动者所在格」回退。
          */
         public BattleActionRequest(String actionType, String actorCampaignCharacterId,
                                    Integer toRowNo, Integer toColNo,
                                    String targetCampaignCharacterId, String skillId,
                                    String characterItemId) {
             this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
-                    targetCampaignCharacterId, skillId, characterItemId, null, null, null, null);
+                    targetCampaignCharacterId, skillId, characterItemId, null, null, null, null, null, null);
         }
 
         /**
          * 8 参构造器（不含 `hosting`）：留给（契约 §54）及以前的调用方（含 `sayText` 但不代打）。
          * 缺省 `hosting = null` → 服务层按 `false` 读，语义与（契约 §54）完全一致。
+         * （批次 79）`releaseRowNo` / `releaseColNo` 同样缺省 `null`（释放点跟随目标）。
          */
         public BattleActionRequest(String actionType, String actorCampaignCharacterId,
                                    Integer toRowNo, Integer toColNo,
                                    String targetCampaignCharacterId, String skillId,
                                    String characterItemId, String sayText) {
             this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
-                    targetCampaignCharacterId, skillId, characterItemId, sayText, null, null, null);
+                    targetCampaignCharacterId, skillId, characterItemId, sayText, null, null, null, null, null);
         }
     }
 

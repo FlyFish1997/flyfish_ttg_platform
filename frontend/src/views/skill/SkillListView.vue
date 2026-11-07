@@ -49,6 +49,10 @@ import type { SaveSkillRequest, SkillView } from '../../api/types'
  *    缺省 0（关）；列表里开着的行挂「复活」标签。语义是「生命值归 0 的角色只能被拥有复活效果的
  *    技能 / 物品加血」——技能当前没有加血路径，这一列在技能上只落库 / 可维护（契约 §75.6），
  *    不影响技能施放与属性增益。
+ * 8. **作用距离**（契约 **§76.2 / §76.5**，业务规则 **§33 R1**）：`effectRange` 取 **0~99** 的整数，
+ *    缺省 0；语义 = 以**释放点**为中心的**切比雪夫距离地图格**，**0 = 只作用释放点那一格**。
+ *    列表加「作用距离」列；表单恒显式提交（`PUT` 整体替换，缺省发 0）。原有 `useRange`
+ *    （释放距离 1~99、空 = 1）语义与页面行为**不变**，两者不是一回事。
  *
  * 路由：`/skills`，`meta.shopOnly`（店家 / 管理员可进；玩家敲 URL 会被守卫挡回玩家首页）。
  */
@@ -105,6 +109,12 @@ const rowViews = computed(() =>
     buffRoundsText: s.buffDurationRounds && s.buffDurationRounds > 0 ? String(s.buffDurationRounds) : '—',
     /** 释放距离（§59.1）：空 / null = 1（后端归一），显示「—」表示按默认 1 格。 */
     useRangeText: s.useRange === null || s.useRange === undefined ? '—' : String(s.useRange),
+    /**
+     * 作用距离（§76.2 / §76.5）：0~99；读侧后端把 NULL 归一成 0，所以 **0 是真实值不是「空」**
+     * （0 = 只作用释放点那一格），列表显示 `0` 而不是「—」，与列头「作用距离」语义一致。
+     */
+    effectRangeText:
+      typeof s.effectRange === 'number' && Number.isFinite(s.effectRange) ? String(s.effectRange) : '0',
     /** 复活效果（契约 §75.2）：0 = 无（缺省）/ 1 = 有；列表只给开着的行挂「复活」标签。 */
     reviveEffectOn: reviveEffectOf(s.reviveEffect) === 1,
     effectsText: effectsLabelOf(s.effects, s.effectDesc)
@@ -156,6 +166,12 @@ interface SkillForm {
    */
   useRange: number | undefined
   /**
+   * **作用距离**（契约 **§76.2 / §76.5**，业务规则 **§33 R1**）：`0~99` 的整数，缺省 0。
+   * 语义 = 以释放点为中心的切比雪夫距离（格），**0 = 只作用释放点那一格**。
+   * 与 `useRange`（释放距离，1~99、空 = 1）不是一回事，两者互不影响。
+   */
+  effectRange: number
+  /**
    * **技能图标**（默认素材通用规则 §25 R3 / R5）：**空串 = 用默认技能图标**
    * （与 `SkillView.iconUrl` 的生效值不是一回事）。
    *
@@ -185,6 +201,8 @@ const form = reactive<SkillForm>({
   costDesc: '',
   buffDurationRounds: 0,
   useRange: undefined,
+  // 作用距离缺省 0（契约 §76.5：0 = 只作用释放点那一格）
+  effectRange: 0,
   iconUrl: '',
   firstStrike: 0,
   reviveEffect: 0,
@@ -205,6 +223,8 @@ function resetForm(): void {
   form.costDesc = ''
   form.buffDurationRounds = 0
   form.useRange = undefined
+  // 作用距离缺省 0（契约 §76.5；PUT 整体替换，缺省就显式发 0）
+  form.effectRange = 0
   // 空串 = 用默认技能图标（默认图地址不进表单，见 `SkillForm.iconUrl` 的注释）
   form.iconUrl = ''
   form.firstStrike = 0
@@ -244,6 +264,8 @@ function openEdit(row: SkillView): void {
   form.buffDurationRounds = row.buffDurationRounds ?? 0
   // §59.1：空 / null = 1（后端归一），表单用 undefined 表示「空」
   form.useRange = row.useRange ?? undefined
+  // §76.2：读侧后端已把 NULL 归一成 0；这里再兜一层，避免旧后端缺字段时表单变 undefined
+  form.effectRange = typeof row.effectRange === 'number' && Number.isFinite(row.effectRange) ? row.effectRange : 0
   form.iconUrl = customIconOf(row)
   form.firstStrike = firstStrikeOf(row.firstStrike)
   // 复活效果（契约 §75.2）：后端读侧把 NULL 归一成 0，这里再折一次 0/1 回填
@@ -323,6 +345,15 @@ function validate(): string {
       return `释放距离必须是 1~99 的整数（空 = 1；§59.1）：实际 ${JSON.stringify(useRange)}`
     }
   }
+  // §76.2 / §76.5：作用距离是 0~99 的整数（0 = 只作用释放点那一格），与释放距离是两个字段
+  if (
+    typeof form.effectRange !== 'number' ||
+    !Number.isInteger(form.effectRange) ||
+    form.effectRange < 0 ||
+    form.effectRange > 99
+  ) {
+    return `作用距离必须是 0~99 的整数（0 = 只作用释放点那一格；§76.2）：实际 ${JSON.stringify(form.effectRange)}`
+  }
   // 图标地址可选、≤ 500 字符（§25 R5：超长后端回 40000，前端先按同一口径拦）
   if (form.iconUrl.length > 500) {
     return '技能图标地址最长 500 个字符'
@@ -351,6 +382,8 @@ async function submit(): Promise<void> {
     buffDurationRounds: Number(form.buffDurationRounds ?? 0),
     // §59.1 / §59.2：释放距离 1~99，空 = 1（后端归一）。PUT 整体替换，始终显式提交
     useRange: form.useRange === undefined ? null : Number(form.useRange),
+    // §76.2 / §76.5：作用距离 0~99（0 = 只作用释放点那一格）；PUT 整体替换，始终显式提交
+    effectRange: Number(form.effectRange ?? 0),
     // 图标地址可选、空串与 null 同等 = 用默认图标（§25 R3 / R5）。
     // `PUT` 是整体替换，所以**始终显式提交**（用户点「使用默认图」时发空串，不是省略字段）
     iconUrl: form.iconUrl.trim(),
@@ -524,6 +557,12 @@ onMounted(() => {
             <span data-testid="skill-row-use-range">{{ row.useRangeText }}</span>
           </template>
         </el-table-column>
+        <!-- §76.2 / §76.5：作用距离（0~99 格；0 = 只作用释放点那一格，显示 0） -->
+        <el-table-column label="作用距离" width="100">
+          <template #default="{ row }">
+            <span data-testid="skill-row-effect-range">{{ row.effectRangeText }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="效果" min-width="180">
           <template #default="{ row }">
             <span data-testid="skill-row-effect">{{ row.effectsText }}</span>
@@ -580,6 +619,7 @@ onMounted(() => {
         消耗点类型 `POINT_TYPE`（可空）与数量 0~999 必须一致（类型为空 ⇔ 数量为 0）；
         增益回合（§39.2）是**战斗内施放**生成的增益持续回合（0 = 不产生增益），战斗外施放只扣点、不产生战斗效果；
         释放距离（§59.1）1~99 格、空 = 1，超距后端回 40949；
+        作用距离（§76.2）0~99 格（0 = 只作用释放点那一格），按以释放点为中心的切比雪夫距离命中范围内全部角色；
         图标（默认素材通用规则 §25 R1 / R4）不传就用默认技能图标，列表里显示的是服务端算出的**生效值**。
         「定价」（§68.6）= 给这个技能配「货币物品 + 单价」：定价权 = 定义写权；
         下架只是 status = DISABLED，价格行不删除。商城里只出现**启用且有启用价格行**的技能（§68.7）。
@@ -715,6 +755,21 @@ onMounted(() => {
           <el-text size="small" type="info" class="tip" data-testid="skill-form-use-range-tip">
             技能释放距离（1~99 格；**空 = 1**）。判定口径是「切比雪夫距离 ≤ 该值」（§59.1 / §60.1），
             目标是自己时距离按 0 算、恒合法；超距后端回 40949（语义已改为「目标超出距离」）。
+          </el-text>
+        </el-form-item>
+        <!-- §76.2 / §76.5：作用距离（0~99 格；0 = 只作用释放点那一格） -->
+        <el-form-item label="作用距离">
+          <el-input-number
+            v-model="form.effectRange"
+            :min="0"
+            :max="99"
+            :step="1"
+            :precision="0"
+            data-testid="skill-form-effect-range"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="skill-form-effect-range-tip">
+            以释放点为中心的切比雪夫距离（格）；**0 = 只作用释放点那一格**（= 单目标），1 = 3×3、2 = 5×5。
+            与上面的「释放距离」是两个字段（§76.2 / §76.5）。
           </el-text>
         </el-form-item>
         <!-- §52.2：必然先手（0/1，缺省关）——已装配该技能时先手结算排进「必然先手」组 -->

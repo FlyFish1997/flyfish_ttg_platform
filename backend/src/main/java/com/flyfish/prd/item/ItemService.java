@@ -117,6 +117,14 @@ import java.util.Set;
  * 两者范围都是 **1~99**，越界 → `40000`。与 `hand_hold_mode` 同形：都归一成一个值而不是留 `null`
  * （「没填」等价于最小距离 1，前端不必把 null 当第二种含义）。
  *
+ * ## 作用距离（契约 §76.2 / 业务规则 §33 R1）
+ *
+ * 第 **6.10.5** 步加在两个距离字段之后、物品图标之前：`effect_range` **任何类型都可填**，
+ * **可选、缺省 / 空 → 0**，范围 **0~99**（越界 → `40000`）。0 = 只作用释放点那一格（旧单目标行为）。
+ * 语义是**作用范围的半径**：以释放点为中心的**切比雪夫距离**（邻格 = 8 邻，§21.1）
+ * ≤ 作用距离的地图格都被作用。它只决定作用集合的大小，不作「能不能用在那里」的判定——那是
+ * `use_range`。**PUT 不传即回到 0**（整体替换，与 `use_range` 不传即回到 1 同源）。
+ *
  * ## 物品图标（默认素材通用规则 §25 R5）
  *
  * 第 **6.11** 步加在两个距离字段之后：`icon_url` **可选、≤ 500**，超长 → `40000`。
@@ -156,6 +164,11 @@ public class ItemService {
     private static final int MIN_RANGE = 1;
     private static final int MAX_RANGE = 99;
     private static final int DEFAULT_RANGE = 1;
+
+    /** 作用距离范围（契约 §76.2 / 业务规则 §33 R1：`effect_range` 0~99，空 = 0）。 */
+    private static final int MIN_EFFECT_RANGE = 0;
+    private static final int MAX_EFFECT_RANGE = 99;
+    private static final int DEFAULT_EFFECT_RANGE = 0;
 
     /** 物品图标地址上限（默认素材通用规则 §25 R5：`iconUrl` ≤ 500，与列宽同源）。 */
     private static final int MAX_ICON_URL_LENGTH = 500;
@@ -514,6 +527,16 @@ public class ItemService {
         Integer useRange = request.useRange() == null ? DEFAULT_RANGE : request.useRange();
         assertRange(useRange, "useRange");
 
+        // 6.10.5 （契约 §76.2 / 业务规则 §33 R1）：作用距离，任何类型都可填，
+        //        缺省 / 空 → 0，范围 0~99（0 = 只作用释放点那一格）。
+        Integer effectRange = request.effectRange() == null
+                ? DEFAULT_EFFECT_RANGE : request.effectRange();
+        if (effectRange < MIN_EFFECT_RANGE || effectRange > MAX_EFFECT_RANGE) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "effectRange 必须在 " + MIN_EFFECT_RANGE + " ~ " + MAX_EFFECT_RANGE
+                            + " 之间，当前 " + effectRange);
+        }
+
         // 6.11 物品图标可选、≤ 500，超长 → 40000（默认素材通用规则 §25 R5）。
         //      原样落库（空白也原样留着，等读侧按类型解析成默认图，§25 R3）——
         //      `T_ITEM.icon_url` 存的就是"用户填了什么"，空串与 null 在读侧同义。
@@ -561,7 +584,7 @@ public class ItemService {
         return new ValidItem(itemName, itemType, armorPart, volume, capacity,
                 request.itemDesc(), request.effectDesc(), healAmount, weaponDamage, handHoldMode,
                 stackable, isCurrency, firstStrike, reviveEffect, attackRange, useRange,
-                request.iconUrl(), checked);
+                effectRange, request.iconUrl(), checked);
     }
 
     /** 距离字段的 1~99 校验（契约 §59）：越界 → `40000`。 */
@@ -590,6 +613,7 @@ public class ItemService {
         item.setReviveEffect(valid.reviveEffect());
         item.setAttackRange(valid.attackRange());
         item.setUseRange(valid.useRange());
+        item.setEffectRange(valid.effectRange());
         item.setIconUrl(valid.iconUrl());
     }
 
@@ -698,6 +722,7 @@ public class ItemService {
             int reviveEffect,
             Integer attackRange,
             Integer useRange,
+            Integer effectRange,
             String iconUrl,
             List<ItemDtos.ItemEffectInput> effects) {
     }

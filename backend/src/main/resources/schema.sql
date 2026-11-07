@@ -1457,6 +1457,7 @@ create table if not exists public.t_item (
     revive_effect int,
     attack_range int,
     use_range int,
+    effect_range int,
     icon_url varchar(500),
     status varchar(64),
     created_at timestamp,
@@ -1485,6 +1486,7 @@ comment on column public.t_item.first_strike is '必然先手：0 不声明 / 1 
 comment on column public.t_item.revive_effect is '是否拥有复活效果：1 有 / 0 无（只有拥有复活效果的技能与物品能给生命值归 0 的角色增加生命值；业务规则 §32）';
 comment on column public.t_item.attack_range is '武器攻击距离（格；仅武器填写，其余留空；空 = 1；1~99；空手攻击距离 = 1；契约 §59）';
 comment on column public.t_item.use_range is '物品使用距离（格；空 = 1；1~99；对自身使用恒合法（距离 0）；契约 §59）';
+comment on column public.t_item.effect_range is '作用距离（格；0~99；空 = 0；作用范围 = 以释放点为中心的切比雪夫距离 ≤ 作用距离的地图格；业务规则 §33）';
 comment on column public.t_item.icon_url is '物品图标图片地址（可空；为空表示用默认物品图标，读取时由服务端按物品类型补默认图地址）';
 comment on column public.t_item.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_item.created_at is '创建时间';
@@ -2169,6 +2171,7 @@ create table if not exists public.t_skill (
     first_strike int,
     revive_effect int,
     use_range int,
+    effect_range int,
     icon_url varchar(500),
     status varchar(64),
     created_at timestamp,
@@ -2193,6 +2196,7 @@ comment on column public.t_skill.buff_duration_rounds is '施放后增益的持�
 comment on column public.t_skill.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；契约 §52）';
 comment on column public.t_skill.revive_effect is '是否拥有复活效果：1 有 / 0 无（只有拥有复活效果的技能与物品能给生命值归 0 的角色增加生命值；业务规则 §32）';
 comment on column public.t_skill.use_range is '技能释放距离（格；空 = 1；1~99；对自身施放恒合法（距离 0）；契约 §59）';
+comment on column public.t_skill.effect_range is '作用距离（格；0~99；空 = 0；作用范围 = 以释放点为中心的切比雪夫距离 ≤ 作用距离的地图格；业务规则 §33）';
 comment on column public.t_skill.icon_url is '技能图标图片地址（可空；为空表示用默认技能图标，读取时由服务端补默认图地址）';
 comment on column public.t_skill.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_skill.created_at is '创建时间';

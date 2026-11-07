@@ -70,6 +70,10 @@ import java.util.Set;
  *    增加生命值**——本列不参与有效属性、不参与先手排序，也不改任何「能不能施放」的判定（§75.6）；
  * 11. （契约 §59 / 应用层校验第 70 条）：`useRange` **可选、缺省 / 空 = 1**，范围 1~99，
  *    越界 → `40000`。只服务技能行动的距离判定（对自身施放恒合法）；
+ * 11.5 （契约 §76.2 / 业务规则 §33 R1）：`effectRange`（作用距离）**可选、缺省 / 空 = 0**，
+ *    范围 **0~99**，越界 → `40000`。0 = 只作用释放点那一格（旧单目标行为）；
+ *    **PUT 不传即回到 0**（整体替换，与 `useRange` 不传即回到 1 同源）。它只决定作用集合的大小，
+ *    不作「能不能施放」的判定——那是 `useRange`；
  * 12. `iconUrl` **可选、≤ 500**，超长 → `40000`（默认素材通用规则 §25 R5）。
  *    **不做**"必填校验"：「必须上传图标或使用默认图标」由前端控件保证（§25 R5），
  *    后端把空白当成"用默认图标"——在这里强制非空会把默认图标这条兜底路直接堵死。
@@ -103,6 +107,11 @@ public class SkillService {
     private static final int MIN_USE_RANGE = 1;
     private static final int MAX_USE_RANGE = 99;
     private static final int DEFAULT_USE_RANGE = 1;
+
+    /** 技能作用距离（契约 §76.2 / 业务规则 §33 R1：`effect_range` 0~99，空 = 0）。 */
+    private static final int MIN_EFFECT_RANGE = 0;
+    private static final int MAX_EFFECT_RANGE = 99;
+    private static final int DEFAULT_EFFECT_RANGE = 0;
 
     /** 技能类型的字典编码：类型项 `num_value` 就是该类型允许的最高等级（§36.2）。 */
     private static final String DICT_TYPE_SKILL_TYPE = "SKILL_TYPE";
@@ -410,7 +419,7 @@ public class SkillService {
 
     // ---------- 校验 ----------
 
-    /** 校验并按契约顺序整理成值对象（**只判不改**）；顺序见类注释第 1–12 条与第 10.5 条。 */
+    /** 校验并按契约顺序整理成值对象（**只判不改**）；顺序见类注释第 1–12 条、第 10.5 条与第 11.5 条。 */
     private ValidSkill validate(SkillDtos.SaveSkillRequest request) {
         // 1. 名称
         String skillName = request.skillName();
@@ -470,6 +479,15 @@ public class SkillService {
                             + " 之间，当前 " + useRange);
         }
 
+        // 11.5 （契约 §76.2 / 业务规则 §33 R1）：作用距离，缺省 / 空 → 0，范围 0~99
+        Integer effectRange = request.effectRange() == null
+                ? DEFAULT_EFFECT_RANGE : request.effectRange();
+        if (effectRange < MIN_EFFECT_RANGE || effectRange > MAX_EFFECT_RANGE) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "effectRange 必须在 " + MIN_EFFECT_RANGE + " ~ " + MAX_EFFECT_RANGE
+                            + " 之间，当前 " + effectRange);
+        }
+
         // 12. 技能图标可选、≤ 500，超长 → 40000（默认素材通用规则 §25 R5）
         assertTextWithinLimit(request.iconUrl(), MAX_ICON_URL_LENGTH, "iconUrl");
 
@@ -481,6 +499,7 @@ public class SkillService {
                 // 10.5 （契约 §75.3 / 业务规则 §32 R4）：复活效果，缺省按 0 读，只收 0 / 1
                 validateReviveEffect(request.reviveEffect()),
                 useRange,
+                effectRange,
                 // 12. 图标地址原样落库（空白也原样留着，等读侧解析成默认图标，§25 R3）。
                 // 这里**不**把空白归一成 null：`T_SKILL.icon_url` 存的就是"用户填了什么"，
                 // 空串与 null 在读侧同义（DefaultAssets.skillIconUrl 的 hasText 一并覆盖），
@@ -599,6 +618,7 @@ public class SkillService {
         skill.setFirstStrike(valid.firstStrike());
         skill.setReviveEffect(valid.reviveEffect());
         skill.setUseRange(valid.useRange());
+        skill.setEffectRange(valid.effectRange());
         skill.setIconUrl(valid.iconUrl());
     }
 
@@ -720,6 +740,7 @@ public class SkillService {
             int firstStrike,
             int reviveEffect,
             Integer useRange,
+            Integer effectRange,
             String iconUrl,
             List<SkillDtos.EffectInput> effects) {
     }
