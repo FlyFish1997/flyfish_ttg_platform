@@ -23505,6 +23505,251 @@ await check(
   }
 )
 
+// =====================================================================================
+// 判据 122（契约 §76.5 / §76.7，业务规则 §33 R2）：**3D 桌面真点击**选释放点
+//
+// 背景：判据 121 用 `?renderer=2d` 走 2D 等距投影点格；默认桌面是 3D（WebGL + Raycaster），
+// 3D 没有线性格心公式。本条用 3D 画布公布的只读投影标尺 `data-cell-centers`（每格格心的
+// canvas CSS 坐标），发**真实鼠标事件**点指定空格，验证 3D 射线拾取 → `cellClick` → 释放点。
+//
+// 断言层次：
+//   ① 默认 URL（不带 ?renderer=2d）出 3D 画布，本机未回退 2D；
+//   ② `data-cell-centers` 公布 4×4 = 32 个数字（每格 x,y），与 `data-row/col-count` 一致；
+//   ③ `locator.click({ position })` 发真实指针事件点空格 (1,1) 的格心
+//      → 释放点文本 `(1, 1)`、作用范围高亮 9 格、范围内 2 名角色（含施放者）；
+//   ④ 提交 → 请求体带成对 `releaseRowNo = 1` / `releaseColNo = 1` → 200
+//      → 作用集合命中两名角色、各写一条行动记录。
+// =====================================================================================
+
+/** 等 3D 画布公布格心投影标尺（row-major 的 `[x0,y0,…]`；数字个数 = 行×列×2）。 */
+async function b79Wait3dCellCenters(canvasLocator, rowCount, colCount) {
+  await canvasLocator.waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForFunction(
+    ({ wantRows, wantCols, want }) => {
+      const el = document.querySelector('[data-testid="campaign-board-3d"]')
+      if (!el) {
+        return false
+      }
+      const parts = (el.getAttribute('data-cell-centers') ?? '').split(',').filter((v) => v !== '')
+      return (
+        Number(el.getAttribute('data-row-count')) === wantRows &&
+        Number(el.getAttribute('data-col-count')) === wantCols &&
+        parts.length === want &&
+        parts.every((v) => Number.isFinite(Number(v)))
+      )
+    },
+    { wantRows: rowCount, wantCols: colCount, want: rowCount * colCount * 2 },
+    { timeout: 25000 }
+  )
+  return ((await canvasLocator.getAttribute('data-cell-centers')) ?? '').split(',').map(Number)
+}
+
+/** 3D 格心的 canvas CSS 坐标（row-major，元素下标 = (row×列数 + col)×2）。 */
+function b79CellCenter(centers, colCount, rowNo, colNo) {
+  const i = (rowNo * colCount + colNo) * 2
+  return { x: centers[i], y: centers[i + 1] }
+}
+
+await check(
+  '122（契约 §76.5 / §76.7，业务规则 §33 R2）：3D 桌面真点击选释放点——默认 3D 画布 / 格心投影标尺 / 真实指针事件点空格 / 请求体带坐标 / 两名角色各一条记录',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+    const rowCount = 4
+    const colCount = 4
+
+    // ---------- ① 自包含夹具（与判据 121 同构，不复用演示战役） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: `B79-3D剧本_${suffix}`,
+      chapterName: `B79-3D章节_${suffix}`,
+      campaignName: `B79-3D战役_${suffix}`,
+      mapName: `B79-3D地图_${suffix}`,
+      rowCount,
+      colCount
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `本轮战役 / 4×4 图应已建好：${JSON.stringify(fresh)}`)
+    const campaignId = fresh.campaignId
+    const mapId = fresh.mapId
+    const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+    const casterName = `B79-3D施放者_${suffix}`
+    const allyName = `B79-3D同伴_${suffix}`
+    const casterNpcId = await b31CreateNpc(casterName, npcNumbers)
+    const allyNpcId = await b31CreateNpc(allyName, npcNumbers)
+    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
+    const allyCc = await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
+    await b31Ok(
+      page,
+      `/api/characters/${casterNpcId}/position`,
+      'PUT',
+      { mapId, rowNo: 0, colNo: 0 },
+      '施放者放到 (0,0)'
+    )
+    await b31Ok(
+      page,
+      `/api/characters/${allyNpcId}/position`,
+      'PUT',
+      { mapId, rowNo: 0, colNo: 1 },
+      '同伴放到 (0,1)'
+    )
+
+    const rangeItemId = await b75CreateItem({
+      itemName: `B79-3D范围药_${suffix}`,
+      itemType: 'CONSUMABLE',
+      volume: 1,
+      capacity: null,
+      healAmount: 5,
+      stackable: 1,
+      useRange: 2,
+      effectRange: 1
+    })
+    const itemDetail = await b79DefinitionOf(`/api/items/${rangeItemId}`, '物品')
+    must(
+      itemDetail.effectRange === 1 && itemDetail.useRange === 2,
+      `夹具物品应 effectRange = 1 / useRange = 2：实际 ${JSON.stringify({
+        effectRange: itemDetail.effectRange,
+        useRange: itemDetail.useRange
+      })}`
+    )
+    const backpackId = await b75CreateItem({
+      itemName: `B79-3D背包_${suffix}`,
+      itemType: 'BACKPACK',
+      volume: 0,
+      capacity: 10
+    })
+    const backpackRowId = await b79AddItemToCharacter(casterNpcId, backpackId, 1, '施放者')
+    await b31Ok(
+      page,
+      `/api/characters/${casterNpcId}/items/${backpackRowId}/equip`,
+      'POST',
+      { equipSlot: 'BACKPACK' },
+      '施放者装备背包'
+    )
+    await b79AddItemToCharacter(casterNpcId, rangeItemId, 3, '施放者')
+
+    // ---------- ② 默认 URL（不带 ?renderer=2d）→ 必须是 3D ----------
+    await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const threeCanvas = page.locator('[data-testid="campaign-board-3d"]')
+    await threeCanvas.waitFor({ state: 'visible', timeout: 25000 })
+    const fallbackShown = await page
+      .locator('[data-testid="board-3d-fallback"]')
+      .isVisible()
+      .catch(() => false)
+    must(
+      !fallbackShown && (await threeCanvas.isVisible()),
+      '默认桌面应走 3D 渲染器（本机 RTX 5060 + Edge 有 WebGL2）；若确为无 GPU 环境，本条判据需显式跳过'
+    )
+    const boardView = await b64Board(campaignId)
+    must(
+      Number(boardView.rowCount) === rowCount && Number(boardView.colCount) === colCount,
+      `3D 画布行列应与 /board 一致：接口 ${boardView.rowCount}×${boardView.colCount}，夹具 ${rowCount}×${colCount}`
+    )
+
+    // ---------- ③ 格心投影标尺 ----------
+    const centers = await b79Wait3dCellCenters(threeCanvas, rowCount, colCount)
+    must(centers.length === rowCount * colCount * 2, `3D 画布应公布 ${rowCount * colCount * 2} 个格心坐标：实际 ${centers.length}`)
+    const center11 = b79CellCenter(centers, colCount, 1, 1)
+    must(
+      Number.isFinite(center11.x) && center11.x > 0 && Number.isFinite(center11.y) && center11.y > 0,
+      `(1,1) 格心坐标应为画布内的正数：实际 ${JSON.stringify(center11)}`
+    )
+
+    // ---------- ④ 进入「使用物品」模式 ----------
+    const itemButton = page.locator('[data-testid="board-item-button"]')
+    await itemButton.waitFor({ state: 'visible', timeout: 20000 })
+    const itemSelect = page.locator('[data-testid="board-item-select"]')
+    const targetSelect = page.locator('[data-testid="board-item-target"]')
+    const confirmButton = page.locator('[data-testid="board-item-confirm"]')
+    const releasePointText = page.locator('[data-testid="board-release-point"]')
+    const itemsLoaded = page.waitForResponse(
+      (r) =>
+        r.request().method() === 'GET' &&
+        new URL(r.url()).pathname === `/api/characters/${casterNpcId}/items`,
+      { timeout: 20000 }
+    )
+    await itemButton.click()
+    await itemsLoaded
+    await page.locator('[data-testid="board-item-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(page, itemSelect, `B79-3D范围药_${suffix} × 3`)
+    await page.waitForFunction(
+      () =>
+        Array.from(document.querySelectorAll('[data-testid="board-effect-range-hint"]')).some((el) =>
+          (el.textContent ?? '').includes('作用距离 1 格')
+        ),
+      undefined,
+      { timeout: 20000 }
+    )
+    await pickSelectByText(page, targetSelect, allyName)
+    await b79WaitText(releasePointText, '释放点：跟随目标角色', '初始释放点应「跟随目标角色」')
+
+    // ---------- ⑤ 真实指针事件点空格 (1,1) 的格心 ----------
+    // 选空格而非 (0,1)：3D 的 `pickAt` 先试棋子，点棋子会走 `tokenClick` 而不是 `cellClick`。
+    await threeCanvas.click({ position: center11 })
+    await b79WaitText(releasePointText, '释放点：(1, 1)', '3D 画布真点击 (1,1) 格心应把该格设为释放点')
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="campaign-board-3d"]')
+        return !!el && Number(el.dataset.reachableCount) === 9
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="board-effect-targets"]')
+        return !!el && Number(el.getAttribute('data-count')) === 2
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+    const effectTargetsEl = page.locator('[data-testid="board-effect-targets"]').first()
+    const effectText = ((await effectTargetsEl.innerText()) ?? '').replace(/\s+/g, ' ')
+    must(
+      effectText.includes(casterName) && effectText.includes(allyName),
+      `「将被作用」应列出范围内的两名角色（含施放者、不分敌我）：实际「${effectText}」`
+    )
+    must(await confirmButton.isEnabled(), '3D 释放点在距离内且范围有角色时确认按钮必须可点')
+
+    // ---------- ⑥ 提交：请求体带成对坐标，作用集合命中两人 ----------
+    const actionPath = `/api/campaigns/${campaignId}/actions`
+    const reqWait = page.waitForRequest(
+      (r) => r.method() === 'POST' && new URL(r.url()).pathname === actionPath
+    )
+    const respWait = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === actionPath
+    )
+    await confirmButton.click()
+    const body = b79PostBody(await reqWait)
+    must(
+      body.releaseRowNo === 1 && body.releaseColNo === 1,
+      `3D 点格 (1,1) 后请求体应成对带 releaseRowNo = 1 / releaseColNo = 1：实际 ${JSON.stringify(body)}`
+    )
+    const resp = await respWait
+    const respBody = await resp.json()
+    must(
+      resp.status() === 200 && respBody?.code === 0,
+      `3D 显式释放点的物品使用应成功：${resp.status()}/${JSON.stringify(respBody)}`
+    )
+    await page.waitForTimeout(300)
+    const actions = (await apiProbe(page, actionPath, 'GET')).body?.data ?? []
+    must(actions.length === 2, `作用距离 1 应命中两名角色、各写一条记录（共 2 条）：实际 ${JSON.stringify(actions.map((a) => a.targetCampaignCharacterId))}`)
+    const targets = actions.map((a) => a.targetCampaignCharacterId).sort()
+    must(
+      targets.length === 2 && targets.includes(casterCc) && targets.includes(allyCc),
+      `两条记录应分别作用于施放者与同伴：实际 ${JSON.stringify(targets)}`
+    )
+    must(
+      actions.every((a) => a.actionType === 'ITEM_USE' && a.itemId === rangeItemId),
+      `两次作用都应是同一件物品的 ITEM_USE：实际 ${JSON.stringify(actions.map((a) => ({ type: a.actionType, item: a.itemId })))}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '122-b79-3d-release-point.png') })
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

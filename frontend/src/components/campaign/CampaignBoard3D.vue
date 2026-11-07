@@ -154,6 +154,14 @@ const tokenMeshes = new Map<string, import('three').Object3D>()
 const portraitPlanes = new Map<string, import('three').Mesh>()
 
 /**
+ * 每个格心在 canvas CSS 盒子里的坐标（row-major 的 `[x0,y0,x1,y1,…]`）。
+ *
+ * 只在格数 ≤ `MAX_PUBLISHED_CELL_CENTERS` 时算；模板把它序列化成 `data-cell-centers`。
+ * 这是**渲染几何的只读标尺**，不参与点击判定——点击仍走 `Raycaster` 的真实拾取路径。
+ */
+const cellCenters = ref<number[]>([])
+
+/**
  * 场景**构建代数**：每重建一次 +1，组件卸载时也 +1。
  *
  * 为什么用一个代数而不是一个 `disposed` 布尔：贴图是**异步**载入的，回调回来时场景可能已经
@@ -244,6 +252,18 @@ const COLOR_BG = 0xf4f6fa
 const CELL_BOX_WIDTH = 0.94
 const CELL_BOX_HEIGHT = 0.08
 const CELL_BOX_DEPTH = 0.94
+
+/**
+ * 公布格心屏幕坐标的**格数上限**（体积纪律，与 `/board.cells[]` 200×200 同源）。
+ *
+ * 3D 是透视投影，格心像素坐标不能用 2D 的「origin + halfW」线性公式算；
+ * 于是把「每个格心在 canvas CSS 盒子里的坐标」直接算出来公布在
+ * `data-cell-centers`（row-major 的 `[x0,y0,x1,y1,…]`）。这是**渲染几何的只读标尺**，
+ * 与 2D 画布公布 `data-origin-x / half-w / scale` 是同一用途（点格判据据此算点击位置）。
+ * 超过这个格数就不公布（大图本来也不需要脚本逐格点）；刷新只在 `renderFrame` 里发生，
+ * 相机一变 `needsRender` 就置真，标尺随之重建，不会读到过期投影。
+ */
+const MAX_PUBLISHED_CELL_CENTERS = 100
 
 /** 棋盘格明暗（±4%）：只作用在「格类型色」上，避免整片同色死板；高亮色保持可辨识的纯色。 */
 const CELL_SHADE_EVEN = 1.04
@@ -672,11 +692,53 @@ function disposeMaterial(material: import('three').Material): void {
 
 // ---------- 渲染循环（按需渲染） ----------
 
+/**
+ * 把「格心在 canvas CSS 盒子里落在哪个像素」算出来，公布到 `data-cell-centers`。
+ *
+ * 3D 是**透视投影**：2D 那套 `originX + (col-row)*halfW` 的线性公式在这里不成立，
+ * 所以投影标尺必须按 `Vector3.project(camera)` 逐格算（row-major 的 `[x0,y0,x1,y1,…]`）。
+ * 调用时机是 `renderer.render` **之后**——那时相机矩阵已更新，投影才有意义。
+ *
+ * 这是**只读标尺**：点击判定仍走 `Raycaster` 的真实拾取，本函数不参与任何业务规则。
+ * 格数超过 `MAX_PUBLISHED_CELL_CENTERS` 时公布空串（大图不逐格点，避免字符串无限膨胀）。
+ */
+function publishCellCenters(canvas: HTMLCanvasElement): void {
+  if (!THREE || !camera || !renderer || !scene) {
+    cellCenters.value = []
+    return
+  }
+  const total = props.rowCount * props.colCount
+  if (total <= 0 || total > MAX_PUBLISHED_CELL_CENTERS) {
+    cellCenters.value = []
+    return
+  }
+  const rect = canvas.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) {
+    return
+  }
+  const point = new THREE.Vector3()
+  const next: number[] = []
+  for (let rowNo = 0; rowNo < props.rowCount; rowNo++) {
+    for (let colNo = 0; colNo < props.colCount; colNo++) {
+      // 拾取平面在 y = 0.07，格心也投影这一层（与 cellPickers 同一高度）
+      point.set(worldX(colNo), 0.07, worldZ(rowNo)).project(camera)
+      next.push((point.x + 1) * 0.5 * rect.width, (1 - point.y) * 0.5 * rect.height)
+    }
+  }
+  cellCenters.value = next
+}
+
 function renderFrame(): void {
   if (!renderer || !scene || !camera) {
     return
   }
+  const canvas = canvasRef.value
+  if (!canvas) {
+    return
+  }
   renderer.render(scene, camera)
+  // 相机矩阵在 render 内更新完毕，此刻投影才是当前帧的真值
+  publishCellCenters(canvas)
 }
 
 function tick(): void {
@@ -1109,6 +1171,7 @@ async function init(): Promise<void> {
 function teardown(): void {
   // 卸载时把未完成的动画兑现掉（否则页面 `await playMovePath(...)` 会永远挂住）
   finishMoveAnimation()
+  cellCenters.value = []
   // ：作废所有在途的立绘贴图回调（回来时会自行 dispose 掉贴图）
   buildGeneration += 1
   if (rafId) {
@@ -1208,6 +1271,7 @@ defineExpose({
       :data-path-count="path.length"
       :data-animating="animating ? '1' : '0'"
       :data-portrait-count="portraitPlaneCount"
+      :data-cell-centers="cellCenters.join(',')"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"

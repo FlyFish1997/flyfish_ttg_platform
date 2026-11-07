@@ -61,6 +61,9 @@ declare module 'three' {
     x: number
     y: number
     z: number
+    set(x: number, y: number, z: number): this
+    /** 世界坐标 → NDC（相机矩阵须已更新；只在 `renderer.render` 之后调用）。 */
+    project(camera: PerspectiveCamera): this
   }
 
   export class Group extends Object3D {}
