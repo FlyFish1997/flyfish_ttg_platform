@@ -6,18 +6,24 @@ import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
 import AbilityEffectRows from '../../components/ability/AbilityEffectRows.vue'
+import AbilityBuffRows from '../../components/ability/AbilityBuffRows.vue'
 import AbilityPriceDialog from '../../components/ability/AbilityPriceDialog.vue'
 import {
   abilityErrText,
+  buffsSummaryOf,
+  buffRowsOfView,
   effectsLabelOf,
   effectsPayload,
   firstStrikeOf,
   levelCapOf,
   reviveEffectOf,
+  skillBuffsPayload,
   statusCodeLabel,
   statusTagOf,
   typeOptionLabel,
+  validateBuffRows,
   validateEffects,
+  type BuffFormRow,
   type EffectFormRow
 } from '../../components/ability/abilityShared'
 import type { SaveSkillRequest, SkillView } from '../../api/types'
@@ -60,6 +66,12 @@ import type { SaveSkillRequest, SkillView } from '../../api/types'
  *    但作用集合照样以自己所在格为中心扩散。
  *    本页因此**不能**把 0 当 falsy（禁止 `if (!form.useRange)` / `form.useRange || 1`）——
  *    `null` / `undefined` 才是「空」；`?? 1` 只在 null / undefined 生效，可以保留。
+ * 10. **增减益行**（契约 **§78.2**，业务规则契约 **§35 R1**，批次 81 / D102）：技能可挂零个及以上
+ *    「增减益行」（增减益定义 + 作用回合数 + 作用对象：自身 / 被施放对象）。`buffs` 读写都嵌在既有
+ *    `POST` / `PUT` 里（没有独立端点），`PUT` 是**整体替换**（空数组 = 清空全部行，所以每次显式提交）。
+ *    前端先拦：行数 ≤ 50、同一增减益 + 同一作用对象不能重复、**被动技能的行只允许自身**
+ *    （作用回合显示「无限」，提交 `-1`；不给输入框）。编辑回显以 `GET /api/skills/{id}` 的 `buffs`
+ *    为权威值（列表行可能不含子表）。
  *
  * 路由：`/skills`，`meta.shopOnly`（店家 / 管理员可进；玩家敲 URL 会被守卫挡回玩家首页）。
  */
@@ -127,7 +139,12 @@ const rowViews = computed(() =>
       typeof s.effectRange === 'number' && Number.isFinite(s.effectRange) ? String(s.effectRange) : '0',
     /** 复活效果（契约 §75.2）：0 = 无（缺省）/ 1 = 有；列表只给开着的行挂「复活」标签。 */
     reviveEffectOn: reviveEffectOf(s.reviveEffect) === 1,
-    effectsText: effectsLabelOf(s.effects, s.effectDesc)
+    effectsText: effectsLabelOf(s.effects, s.effectDesc),
+    /**
+     * 增减益行摘要（契约 §78.2 列表列）：`2 条：回血（无限）、中毒`；无行 = `—`。
+     * 无限回合（`-1`，被动技能自身行）在名称后标「无限」（业务规则 §35 R8）。
+     */
+    buffsText: buffsSummaryOf(s.buffs)
   }))
 )
 
@@ -195,6 +212,11 @@ interface SkillForm {
   /** 复活效果（契约 §75.2 / §75.3）：0 = 无（缺省）/ 1 = 有；提交与回显都折成 0/1。 */
   reviveEffect: number
   effects: EffectFormRow[]
+  /**
+   * **增减益行**（契约 **§78.2**，批次 81）：一行 = 增减益 + 作用回合数 + 作用对象。
+   * 独立于 `effects`（旧属性效果行）；`PUT` 整体替换，所以提交时**始终显式带 `buffs`**（空数组 = 清空）。
+   */
+  buffs: BuffFormRow[]
 }
 
 const dialogVisible = ref(false)
@@ -217,11 +239,15 @@ const form = reactive<SkillForm>({
   iconUrl: '',
   firstStrike: 0,
   reviveEffect: 0,
-  effects: []
+  effects: [],
+  // 增减益行：无行 = 空数组（契约 §78.2：读侧不返回 null；PUT 整体替换时显式提交空数组 = 清空）
+  buffs: []
 })
 
 const dialogTitle = computed(() => (editingId.value === '' ? '新建技能' : '编辑技能'))
 const levelCap = computed(() => levelCapOf(skillTypeItems.value, form.skillType))
+/** 技能类型 = 被动（契约 §78.2 校验第 7 条：增减益行只允许自身 + 无限回合；§40.4：被动不得施放）。 */
+const isPassive = computed(() => form.skillType === 'PASSIVE')
 
 function resetForm(): void {
   form.skillName = ''
@@ -242,6 +268,8 @@ function resetForm(): void {
   // 复活效果缺省关（契约 §75.3：缺省 0）
   form.reviveEffect = 0
   form.effects = []
+  // 增减益行缺省空（契约 §78.2：无行 = 空数组；PUT 整体替换，空数组 = 清空）
+  form.buffs = []
   formError.value = ''
 }
 
@@ -261,7 +289,14 @@ function openCreate(): void {
   dialogVisible.value = true
 }
 
-function openEdit(row: SkillView): void {
+/**
+ * 编辑：先按列表行回填（让弹窗立刻有内容），再**按 id 现查详情**覆盖成权威值。
+ *
+ * 为什么要查详情（照 `ItemListView.openEdit` 的既有做法）：列表行不保证带全子表——
+ * 本批新增的增减益行（契约 §78.2 `buffs`）只有 `GET /api/skills/{id}` 是权威真值，
+ * 拿列表行回填会把「有增减益行」显示成「没有」，用户保存一次就整体替换成空数组。
+ */
+async function openEdit(row: SkillView): Promise<void> {
   editingId.value = row.skillId
   resetForm()
   form.skillName = row.skillName
@@ -283,7 +318,32 @@ function openEdit(row: SkillView): void {
   // 复活效果（契约 §75.2）：后端读侧把 NULL 归一成 0，这里再折一次 0/1 回填
   form.reviveEffect = reviveEffectOf(row.reviveEffect)
   form.effects = (row.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
+  form.buffs = buffRowsOfView(row.buffs)
   dialogVisible.value = true
+  try {
+    const fresh = await skillApi.get(row.skillId)
+    form.skillName = fresh.skillName
+    form.skillDesc = fresh.skillDesc ?? ''
+    form.effectDesc = fresh.effectDesc ?? ''
+    form.skillType = fresh.skillType
+    form.skillLevel = fresh.skillLevel
+    form.costPointType = fresh.costPointType ?? ''
+    form.costAmount = fresh.costAmount ?? 0
+    form.costDesc = fresh.costDesc ?? ''
+    form.buffDurationRounds = fresh.buffDurationRounds ?? 0
+    form.useRange = fresh.useRange ?? undefined
+    form.effectRange =
+      typeof fresh.effectRange === 'number' && Number.isFinite(fresh.effectRange) ? fresh.effectRange : 0
+    form.firstStrike = firstStrikeOf(fresh.firstStrike)
+    form.reviveEffect = reviveEffectOf(fresh.reviveEffect)
+    form.iconUrl = customIconOf(fresh)
+    form.effects = (fresh.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
+    // 增减益行：详情接口是权威值（契约 §78.2：`buffs` 无行 = 空数组）
+    form.buffs = buffRowsOfView(fresh.buffs)
+  } catch (e) {
+    // 详情读失败不关弹窗：列表行已经回填，用户仍能按列表行编辑（真正保存时后端会再判一次）
+    formError.value = abilityErrText(e)
+  }
 }
 
 function onTypeChange(): void {
@@ -371,7 +431,13 @@ function validate(): string {
   if (form.iconUrl.length > 500) {
     return '技能图标地址最长 500 个字符'
   }
-  return validateEffects(form.effects)
+  const effectsError = validateEffects(form.effects)
+  if (effectsError !== '') {
+    return effectsError
+  }
+  // 增减益行（契约 §78.2 校验 1 / 2 / 5~8）：行数 ≤ 50、增减益必填且不重复、
+  // **被动技能的行只允许自身**（作用回合恒无限）、主动技能的行 1~99。
+  return validateBuffRows(form.buffs, { kind: 'skill', passive: isPassive.value })
 }
 
 async function submit(): Promise<void> {
@@ -405,7 +471,10 @@ async function submit(): Promise<void> {
     firstStrike: firstStrikeOf(form.firstStrike),
     // 契约 §75.3：复活效果只收 0 / 1；PUT 整体替换，始终显式提交
     reviveEffect: reviveEffectOf(form.reviveEffect),
-    effects: effectsPayload(form.effects)
+    effects: effectsPayload(form.effects),
+    // 契约 §78.2：增减益行嵌在保存接口里；PUT 是**整体替换**，所以**始终显式提交** `buffs`
+    // （空数组 = 清空全部行；被动技能的行 durationRounds 归一为 -1、targetType 恒 SELF）
+    buffs: skillBuffsPayload(form.buffs, isPassive.value)
   }
   saving.value = true
   try {
@@ -580,6 +649,12 @@ onMounted(() => {
         <el-table-column label="效果" min-width="180">
           <template #default="{ row }">
             <span data-testid="skill-row-effect">{{ row.effectsText }}</span>
+          </template>
+        </el-table-column>
+        <!-- 批次 81（§78.2）：增减益行摘要（条数 + 名称；无限回合的名称后标「无限」） -->
+        <el-table-column label="增减益" min-width="180">
+          <template #default="{ row }">
+            <span data-testid="skill-row-buffs">{{ row.buffsText }}</span>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="90">
@@ -836,6 +911,19 @@ onMounted(() => {
         </el-form-item>
         <el-form-item label="数值效果">
           <AbilityEffectRows :rows="form.effects" prefix="skill-effect" />
+        </el-form-item>
+        <!--
+          批次 81（契约 §78.2 / 业务规则 §35 R1）：增减益行——增减益 + 作用回合数 + 作用对象
+          （自身 / 被施放对象）。被动技能的行恒「无限回合」且只允许自身（组件内显示「无限」、
+          目标下拉只留自身；提交时归一为 -1 / SELF）。
+        -->
+        <el-form-item label="增减益">
+          <AbilityBuffRows
+            :rows="form.buffs"
+            prefix="skill-buff"
+            kind="skill"
+            :passive="isPassive"
+          />
         </el-form-item>
       </el-form>
 

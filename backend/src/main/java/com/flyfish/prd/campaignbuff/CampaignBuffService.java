@@ -84,6 +84,15 @@ public class CampaignBuffService {
     private static final int MIN_DURATION_ROUNDS = 1;
     private static final int MAX_DURATION_ROUNDS = 99;
 
+    /**
+     * **无限回合哨兵值**（契约 §78.1 / 业务规则 §35 R8）：`remaining_rounds = -1`
+     * = 永不递减、永不删除（被动技能作用于自身的增减益）。
+     *
+     * 管理器侧对外暴露的同值常量是 {@code CampaignBuffManager.PERMANENT_ROUNDS}；
+     * 值的**唯一真源在这里**（本类持有实例行的读写口径），管理器只是转引。
+     */
+    static final int PERMANENT_ROUNDS = -1;
+
     /** `T_CAMPAIGN_CHARACTER` 的「在用」（施加目标必须是它，契约 §70.7 判序第 3 条）。 */
     private static final String CAMPAIGN_CHARACTER_ACTIVE = CampaignCharacterStatuses.ACTIVE;
 
@@ -108,6 +117,12 @@ public class CampaignBuffService {
      * 同一条读法也只有一份实现，不在这里另写 join。
      */
     private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader;
+    /**
+     * **同一事务里多次即时结算的读一致性**（批次 81 实现期修复，见 {@link #refreshActualCard}）：
+     * ACTUAL 分支的数值列写走 JDBC，而读走 JPA 实体；不刷新就会读到结算前的旧值，
+     * 让「逐行结算」变成「只有最后一行生效」。只做 refresh 读，不在这里写任何数值列。
+     */
+    private final jakarta.persistence.EntityManager entityManager;
 
     public CampaignBuffService(CampaignBuffRepository campaignBuffRepository,
                                CampaignRepository campaignRepository,
@@ -115,7 +130,8 @@ public class CampaignBuffService {
                                BuffService buffService,
                                JdbcTemplate jdbc,
                                com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
-                               com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader) {
+                               com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader,
+                               jakarta.persistence.EntityManager entityManager) {
         this.campaignBuffRepository = campaignBuffRepository;
         this.campaignRepository = campaignRepository;
         this.campaignCharacterRepository = campaignCharacterRepository;
@@ -123,6 +139,7 @@ public class CampaignBuffService {
         this.jdbc = jdbc;
         this.campaignSnapshotManager = campaignSnapshotManager;
         this.campaignSnapshotReader = campaignSnapshotReader;
+        this.entityManager = entityManager;
     }
 
     // ---------- 读 ----------
@@ -235,6 +252,116 @@ public class CampaignBuffService {
                 buffId, rounds);
     }
 
+    // ---------- 增减益管理器专用入口（契约 §78.3；本类不重复实现即时结算 / upsert） ----------
+
+    /**
+     * **按技能 / 物品的增减益定义行挂载到角色**（契约 §78.3，{@link CampaignBuffManager} 的唯一落库口）。
+     *
+     * 与 {@link #apply} 的差别**只有"不做哪些检查"**：不判店家归属 / 战役状态 / 定义启停 /
+     * `durationRounds` 区间——调用方（管理器）已经按定义行算好了对象与回合数；
+     * 剩下的判据只有两条：「目标卡属于本战役」与「定义行存在」（脏数据 → 静默跳过，不 500）。
+     *
+     * 落库语义与 {@link #settleAndUpsert} **同一份**（§28 R4 upsert：同目标同增减益恒一行，
+     * 重复 = 刷新剩余回合，不新增、不叠层）：
+     *
+     * - `settleNow = true`（规则 4 / 10）：先做一次 §70.7 即时结算，再 upsert；
+     * - `settleNow = false`（规则 3 / 5 / 9 / 11 / 12）：**只挂不结算**；
+     * - **`-1` 不被有限值降级**（契约 §78.1 / 业务规则 §35 R8）：已有行是 `-1` 时，
+     *   这次有限回合只刷新 `updated_at`，剩余回合保持 `-1`（无限）；
+     * - 结算后生命 ≤ 0 → 同事务清空该角色的全部角色级实例行（§32 R2，与 `settleAndUpsert` 同序）。
+     *
+     * @param rounds 定义行给的作用回合数；`-1` = 无限（仅被动技能自身行），有限值归一到 1~99
+     */
+    @Transactional
+    public void applyCharacterFromDefinition(String campaignId, String campaignCharacterId,
+                                             String buffId, int rounds, boolean settleNow) {
+        if (campaignId == null || campaignId.isBlank()
+                || campaignCharacterId == null || campaignCharacterId.isBlank()
+                || buffId == null || buffId.isBlank()) {
+            return;   // 内部调用方都握着这三个 id；缺一律视为无事可做，不制造第二套错误码
+        }
+        CampaignCharacterEntity target = campaignCharacterRepository
+                .findInCampaign(campaignId, campaignCharacterId)
+                .orElse(null);
+        if (target == null || buffService.findOrNull(buffId) == null) {
+            return;   // 目标卡不属于本战役 / 定义行缺失（脏数据）：跳过该条，不 500
+        }
+        int effectiveRounds = normalizeDefinitionRounds(rounds);
+        boolean ghostAfterSettle = false;
+        if (settleNow) {
+            ghostAfterSettle = settleInstantEffects(target.getCharacterId(), campaignCharacterId, buffId);
+        }
+        upsertInstance(campaignId, CampaignBuffTypes.CHARACTER, campaignCharacterId,
+                buffId, effectiveRounds);
+        if (ghostAfterSettle) {
+            clearCharacterBuffs(campaignId, campaignCharacterId);
+        }
+    }
+
+    /**
+     * **按技能 / 物品的增减益定义行挂载到地图格**（契约 §78.3，规则 6 / 12 的格半边）。
+     *
+     * 写 `target_type = MAP_CELL` 的实例行（upsert），**不结算**：格实例的即时效果仍只在
+     * 角色移动进入时按 §31 R3 结算（批次 77 口径），管理器不在这里另开一条结算路径。
+     *
+     * @param rounds 定义行给的作用回合数；有限值归一到 1~99（格实例没有「无限」口径）
+     */
+    @Transactional
+    public void applyCellFromDefinition(String campaignId, String mapCellId, String buffId, int rounds) {
+        if (campaignId == null || campaignId.isBlank()
+                || mapCellId == null || mapCellId.isBlank()
+                || buffId == null || buffId.isBlank()) {
+            return;
+        }
+        if (buffService.findOrNull(buffId) == null) {
+            return;   // 定义行缺失（脏数据）：跳过该条，不 500
+        }
+        upsertInstance(campaignId, CampaignBuffTypes.MAP_CELL, mapCellId, buffId,
+                normalizeDefinitionRounds(rounds));
+    }
+
+    /**
+     * **结算某角色身上的全部角色级实例行**（契约 §78.3 / 业务规则 §35 R4：角色回合开始）。
+     *
+     * - 只取 `target_type = CHARACTER` 且 `target_id = campaignCharacterId` 的本战役行
+     *   （地图格实例**不参与**：它们只在移动进入时结算，§31 R3）；
+     * - 逐行调用既有 {@link #settleInstantEffects}（**唯一即时结算实现**），
+     *   排序按 `buffId` 升序（确定性，可重放）；
+     * - 任意一行结算后生命 ≤ 0 → 置 `UNFIGHTABLE`（`settleInstantEffects` 内做）并在同一事务
+     *   {@link #clearCharacterBuffs} 清空（§32 R2），后面的行已不存在，直接返回。
+     *
+     * 幂等性：没有行 / 只有 ATTR 类行时什么都不写（ATTR 不「结算」，只在有效属性里并入）。
+     */
+    @Transactional
+    public void settleAllCharacterBuffs(String campaignId, String campaignCharacterId) {
+        if (campaignId == null || campaignId.isBlank()
+                || campaignCharacterId == null || campaignCharacterId.isBlank()) {
+            return;
+        }
+        CampaignCharacterEntity target = campaignCharacterRepository
+                .findInCampaign(campaignId, campaignCharacterId)
+                .orElse(null);
+        if (target == null) {
+            return;
+        }
+        List<CampaignBuffEntity> rows = new ArrayList<>(campaignBuffRepository
+                .findByCampaignIdAndTargetTypeAndTargetIdIn(
+                        campaignId, CampaignBuffTypes.CHARACTER, List.of(campaignCharacterId)));
+        rows.sort(Comparator.comparing(CampaignBuffEntity::getBuffId,
+                Comparator.<String>nullsLast(Comparator.<String>naturalOrder())));
+        for (CampaignBuffEntity row : rows) {
+            if (row.getBuffId() == null || row.getBuffId().isBlank()) {
+                continue;
+            }
+            boolean ghost = settleInstantEffects(target.getCharacterId(), campaignCharacterId,
+                    row.getBuffId());
+            if (ghost) {
+                clearCharacterBuffs(campaignId, campaignCharacterId);
+                return;
+            }
+        }
+    }
+
     /**
      * 施加的**共同落库段**（契约 §70.7 行为第 1–4 条）：即时结算 + §28 R4 upsert。
      *
@@ -249,21 +376,8 @@ public class CampaignBuffService {
         boolean ghostAfterSettle = settleInstantEffects(characterId, campaignCharacterId, buffId);
 
         // ---- 2. 实例行 upsert（同一角色同一增减益恒一份，业务规则 §28 R4）----
-        LocalDateTime now = LocalDateTime.now();
-        Optional<CampaignBuffEntity> existing = campaignBuffRepository
-                .findByCampaignIdAndTargetTypeAndTargetIdAndBuffId(
-                        campaignId, CampaignBuffTypes.CHARACTER, campaignCharacterId, buffId);
-        CampaignBuffEntity row;
-        if (existing.isPresent()) {
-            row = existing.get();
-            row.setRemainingRounds(remainingRounds);     // 刷新，不新增行
-            row.setUpdatedAt(now);
-        } else {
-            row = CampaignBuffEntity.create(UserService.newId(), campaignId,
-                    CampaignBuffTypes.CHARACTER, campaignCharacterId, buffId,
-                    remainingRounds, now);
-        }
-        campaignBuffRepository.saveAndFlush(row);
+        CampaignBuffEntity row = upsertInstance(campaignId, CampaignBuffTypes.CHARACTER,
+                campaignCharacterId, buffId, remainingRounds);
 
         // ---- 3. 结算后已归 0 → 删掉该角色的**全部**角色级实例行（业务规则 §32 R2）----
         // 顺序是判据（契约 §75.4 第 1 条）：先结算、再挂载、**最后**按结算后的生命判定，
@@ -274,6 +388,56 @@ public class CampaignBuffService {
             clearCharacterBuffs(campaignId, campaignCharacterId);
         }
         return viewsOf(List.of(row)).get(0);
+    }
+
+    /**
+     * **实例行的唯一 upsert 实现**（§28 R4：同目标同增减益恒一份，重复 = 刷新剩余回合）。
+     *
+     * 四个入口共用：{@link #settleAndUpsert}（店家手动施加 / 移动触发）、
+     * {@link #applyCharacterFromDefinition}、{@link #applyCellFromDefinition}。
+     *
+     * **`-1` 不被有限值降级**（契约 §78.1 / 业务规则 §35 R8）：已有行是无限回合时，
+     * 这次有限回合只刷新 `updated_at`；反方向（有限 → `-1`）照常升级为无限。
+     */
+    private CampaignBuffEntity upsertInstance(String campaignId, String targetType, String targetId,
+                                              String buffId, int remainingRounds) {
+        LocalDateTime now = LocalDateTime.now();
+        Optional<CampaignBuffEntity> existing = campaignBuffRepository
+                .findByCampaignIdAndTargetTypeAndTargetIdAndBuffId(
+                        campaignId, targetType, targetId, buffId);
+        CampaignBuffEntity row;
+        if (existing.isPresent()) {
+            row = existing.get();
+            row.setRemainingRounds(preservePermanent(row.getRemainingRounds(), remainingRounds));
+            row.setUpdatedAt(now);
+        } else {
+            row = CampaignBuffEntity.create(UserService.newId(), campaignId, targetType, targetId,
+                    buffId, remainingRounds, now);
+        }
+        campaignBuffRepository.saveAndFlush(row);
+        return row;
+    }
+
+    /** 已有行是 `-1`（无限）时，有限值**不降级**（契约 §78.1 / 业务规则 §35 R8）。 */
+    static int preservePermanent(Integer existingRounds, int incomingRounds) {
+        if (existingRounds != null && existingRounds == PERMANENT_ROUNDS) {
+            return PERMANENT_ROUNDS;
+        }
+        return incomingRounds;
+    }
+
+    /**
+     * 定义行给的回合数归一：`-1` = 无限原样保留；其余夹到 1~99
+     * （定义层已校验，这里只对历史脏行 / 物品空值兜底）。
+     */
+    static int normalizeDefinitionRounds(int rounds) {
+        if (rounds == PERMANENT_ROUNDS) {
+            return PERMANENT_ROUNDS;
+        }
+        if (rounds < MIN_DURATION_ROUNDS) {
+            return MIN_DURATION_ROUNDS;
+        }
+        return Math.min(rounds, MAX_DURATION_ROUNDS);
     }
 
     /**
@@ -440,6 +604,9 @@ public class CampaignBuffService {
         if (stats == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "角色卡不存在：" + campaignCharacterId);
         }
+        // （批次 81 实现期修复）同一事务里连续结算多个实例行时，ACTUAL 分支必须重新读库，
+        // 否则读到的是上一条结算**之前**的一级缓存值，落库时把刚写的生命 / 精神等列覆盖回去。
+        refreshActualCard(stats);
         return new CharacterPoints(
                 zeroIfNull(stats.healthPoint()), zeroIfNull(stats.spiritPoint()),
                 zeroIfNull(stats.staminaPoint()), zeroIfNull(stats.mindPoint()),
@@ -449,6 +616,28 @@ public class CampaignBuffService {
                 // 生命值 NULL 不算鬼魂态——「未初始化」与「真的是 0」必须分得开；
                 // 上面五个「当前值」仍按 NULL = 0 读，那是**可结算数值**口径，两条不冲突。
                 stats.healthPoint() != null && stats.healthPoint() <= 0);
+    }
+
+    /**
+     * **ACTUAL 分支的读刷新**（批次 81 实现期修复；契约 §78.3「逐行结算」的读一致性）。
+     *
+     * 问题现场：角色回合开始要**逐行**结算该角色全部 `CHARACTER` 级实例行（例如两条每回合回血）。
+     * ACTUAL 分支的数值列写走 `CampaignSnapshotManager#writeInstantPoints` 的 JDBC 五列 update，
+     * 而读走 `CampaignSnapshotReader#statsOf` → `CharacterRepository#findById`（JPA 一级缓存）。
+     * 同一事务里的第二次结算会读回**第一条结算写库之前**的缓存值，于是把上一行刚写进去的
+     * 生命 / 精神等列覆盖回去——表现是「多条即时效果只有最后一条生效」。
+     *
+     * SNAPSHOT 分支（NPC 镜像）不需要：镜像走 JPA `save`，下一条结算的查询会触发自动 flush 读到新值。
+     * 这里只做 `refresh` 读，不写任何数值列；实体不在持久化上下文里时跳过（没有可刷新的缓存）。
+     *
+     * ⚠️ **本类要求角色卡数值列只经 JDBC 写**（唯一写口见上）：若把这些列改成 JPA `merge`，
+     * 脏检查的落库时机会与这里的 `refresh` 顺序冲突（refresh 可能先于 merge 把未 flush 的 JPA 改动
+     * 覆盖掉）——要动写入方式，必须同时重新论证本方法。 */
+    private void refreshActualCard(
+            com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader.EffectiveStats stats) {
+        if (stats.actual() != null && entityManager.contains(stats.actual())) {
+            entityManager.refresh(stats.actual());
+        }
     }
 
     /** 「NULL 按 0 读」（见 {@link #pointsOf} 的注释；上限列不走这里）。 */
@@ -614,6 +803,11 @@ public class CampaignBuffService {
      *
      * 定义值也过一遍 1..99：定义层已校验，但历史行可能没有这一列（`NULL`），
      * 拿 `NULL` 当持续回合会让实例行一插入就"到期"。
+     *
+     * **`-1` 不被拒绝**（契约 §78.1 / 业务规则 §35 R8）：定义行上的 `-1`（无限）
+     * 原样返回，落到实例行也保持 `-1`；调用方**请求**里仍只收 1~99
+     * （无限回合只有「被动技能自身行」这一条来源，不让店家手动造无限）。已存在 `-1`
+     * 实例行时的手动施加由 {@link #preservePermanent} 保底，不在本方法拒绝。
      */
     private int resolveDurationRounds(Integer requested, BuffEntity buff) {
         if (requested == null) {

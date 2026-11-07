@@ -71,6 +71,12 @@ import java.util.Map;
 @Service
 public class ItemUseService {
 
+    /**
+     * 字典 `ITEM_BUFF_TIMING` 的「使用」时点（契约 §78.6 / 业务规则 §35 R7）：
+     * 物品有该时点的增减益行时，治疗量 0 也允许使用（纯增减益物品）。
+     */
+    private static final String ITEM_BUFF_TIMING_USE = "USE";
+
     private final CharacterItemRepository repository;
     private final ItemService itemService;
     private final CharacterUseAccess characterUseAccess;
@@ -311,10 +317,13 @@ public class ItemUseService {
         }
         ItemEntity item = itemService.requireItem(row.getItemId());        // 40415
 
-        // 2. 物品条件（§39.4 第 1 条）：启用 + 消耗品 + heal_amount ≥ 1，否则 40018
+        // 2. 物品条件（§39.4 第 1 条）：启用 + 消耗品；
+        //    **（契约 §78.6 / 业务规则 §35 R7）**「治疗量 ≥ 1」放宽为「治疗量 ≥ 1 **或** 有
+        //    `timing_type = USE` 的增减益行」——纯增减益物品的治疗量可以是 0；消耗品类型要求不变。
         if (!ItemStatuses.ENABLED.equals(item.getStatus())
                 || !ItemTypes.CONSUMABLE.equals(item.getItemType())
-                || item.getHealAmount() == null || item.getHealAmount() < 1) {
+                || ((item.getHealAmount() == null || item.getHealAmount() < 1)
+                        && !hasUseBuffRows(item.getItemId()))) {
             throw new BizException(ErrorCode.ITEM_NOT_USABLE);            // 40018
         }
 
@@ -341,6 +350,26 @@ public class ItemUseService {
         boolean reviveItem = item.getReviveEffect() != null && item.getReviveEffect() == 1;
         return new PreparedUse(item.getItemId(), item.getItemName(), item.getHealAmount(),
                 remaining, row.getStatus(), reviveItem);
+    }
+
+    /**
+     * **本物品有没有「使用」时点的增减益行**（`T_ITEM_BUFF.timing_type = USE`；
+     * 契约 §78.6 / 业务规则 §35 R7）。
+     *
+     * 有 → 「治疗量 ≥ 1」这条闸门放行（纯增减益物品治疗量为 0 也能用；消耗品类型要求不变）。
+     * 没有 → 旧判据逐字不变（`40018`）。
+     *
+     * 只认 `USE` 时点：`HOLD` 行是「回合开始挂载」的来源，不能让一件只能持有生效的物品
+     * 因为挂着 `HOLD` 行就能被使用。
+     */
+    private boolean hasUseBuffRows(String itemId) {
+        if (itemId == null || itemId.isBlank()) {
+            return false;
+        }
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_item_buff where item_id = ? and timing_type = ?",
+                Integer.class, itemId, ITEM_BUFF_TIMING_USE);
+        return count != null && count > 0;
     }
 
     /**
@@ -371,6 +400,8 @@ public class ItemUseService {
         //     判据用**原值** `targetHealth`：NULL（未初始化）**不算**鬼魂态——与 `ghost` 的读侧派生
         //     同一口径（业务规则 §32 R1）。
         boolean ghost = targetHealth != null && targetHealth <= 0;
+        // （契约 §78.6）纯增减益物品的 `heal_amount` 可以是 0 / 空：空按 0 读，不让结算 NPE。
+        int baseHealAmount = prepared.healAmount() == null ? 0 : prepared.healAmount();
         int healAmount;
         int healthAfter;
         if (ghost && !prepared.reviveItem()) {
@@ -379,8 +410,8 @@ public class ItemUseService {
             healAmount = 0;
             healthAfter = healthBefore;
         } else {
-            healAmount = prepared.healAmount();
-            int healed = Math.max(0, healthBefore) + healAmount;
+            healAmount = baseHealAmount;
+            int healed = Math.max(0, healthBefore) + baseHealAmount;
             // 上限 = T_CHARACTER.max_health_point；历史行上限为 NULL 时按「无上限」处理（不封顶也不出错）
             healthAfter = target.maxHealthPoint() == null
                     ? healed : Math.min(target.maxHealthPoint(), healed);

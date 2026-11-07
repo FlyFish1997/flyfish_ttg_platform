@@ -608,6 +608,72 @@ export interface TalentView {
   updatedAt: string | null
 }
 
+// ---------- 技能 / 物品的「增减益行」（契约 §78.2，批次 81 / D102）----------
+//
+// 定义层子表（业务规则契约 §35 R1）：一个技能零个及以上行（一行 = 增减益 + 作用回合数 + 作用对象），
+// 一个物品再加「作用时点」。**增删改只嵌在既有保存接口里**（`POST` / `PUT /api/skills|items`），
+// 没有独立维护端点；`PUT` 是整体替换（不传 / `null` = 空数组 = 清空全部行）。
+
+/**
+ * **技能增减益行**（契约 §78.2 `SkillBuffView`，8 项；表 `T_SKILL_BUFF`）。
+ *
+ * 读侧按 `buffId` 升序（确定性，编辑回显与列表稳定）；`effects` 是按增减益定义展开的
+ * {@link BuffEffectView}（与 §70.3 同一形状）。
+ */
+export interface SkillBuffView {
+  buffId: string
+  /** 增减益定义名（定义一定存在，读侧正常不为 `null`）。 */
+  buffName: string | null
+  /** 字典 `BUFF_CATEGORY`：`BUFF` 增益 / `DEBUFF` 减益（**只是展示分类**，§28 R3）。 */
+  buffCategory: string | null
+  /** 类别的字典中文（服务端拼好）；字典没加载时退回码值原文。 */
+  buffCategoryLabel: string | null
+  /**
+   * **作用回合数**（契约 §78.1，**原样返回**）：
+   * `-1` = **无限回合**（只有「作用对象 = 自身且技能类型 = 被动」允许）；主动技能的行恒 `1~99`。
+   */
+  durationRounds: number
+  /** 字典 `SKILL_BUFF_TARGET`：`SELF` 自身 / `CAST_TARGET` 被施放对象。 */
+  targetType: string
+  /** `targetType` 的字典中文（服务端拼好）。 */
+  targetTypeLabel: string | null
+  effects: BuffEffectView[]
+}
+
+/**
+ * **物品增减益行**（契约 §78.2 `ItemBuffView`，10 项 = `SkillBuffView` 的 8 项 + 作用时点 2 项；
+ * 表 `T_ITEM_BUFF`）。物品**没有无限回合**（`durationRounds` 恒 `1~99`）。
+ */
+export interface ItemBuffView extends SkillBuffView {
+  /** 字典 `ITEM_BUFF_TIMING`：`HOLD` 持有 / `USE` 使用。 */
+  timingType: string
+  /** `timingType` 的字典中文（服务端拼好）。 */
+  timingTypeLabel: string | null
+}
+
+/**
+ * 技能增减益行的**保存项**（契约 §78.2 `SaveSkillBuffItem`）。
+ *
+ * `durationRounds` 可空（后端缺省取增减益定义的默认值，空按 1）；**被动技能**的行前端不给输入框、
+ * 后端把 `durationRounds` **归一为 `-1`**（§78.2 校验第 7 条，不报错）。
+ * `targetType` 可空，缺省 `SELF`。
+ */
+export interface SaveSkillBuffItem {
+  buffId: string
+  durationRounds?: number | null
+  targetType?: string | null
+}
+
+/**
+ * 物品增减益行的**保存项**（契约 §78.2 `SaveItemBuffItem`）。
+ *
+ * 物品 `targetType = USE_TARGET` 时后端把 `timingType` **归一为 `USE`**（§78.2 校验第 9 条）；
+ * `timingType` 可空、缺省 `HOLD`。`timingType = USE` 的行只允许出现在**消耗品**上（校验第 10 条）。
+ */
+export interface SaveItemBuffItem extends SaveSkillBuffItem {
+  timingType?: string | null
+}
+
 /**
  * 技能定义（契约 **§36.3** `SkillView`，-a）：比天赋多**消耗点数类型 / 数量**与消耗说明。
  *
@@ -615,6 +681,8 @@ export interface TalentView {
  * 且「`costPointType` 为空 ⇔ `costAmount` = 0」（否则 `40000`，§36.4）。
  *
  * （§39.2 / §39.3）加 `buffDurationRounds`：战斗内施放时生成的增益持续回合（0/空 = 不产生增益）。
+ *
+ * 批次 **81**（§78.2）：末尾追加 `buffs`（21 → 22 项）——技能挂的增减益行。
  */
 export interface SkillView {
   skillId: string
@@ -688,6 +756,13 @@ export interface SkillView {
   status: string
   createdAt: string | null
   updatedAt: string | null
+  /**
+   * **技能的增减益行**（契约 **§78.2**，批次 81）：无行 = **空数组**（不返回 `null`），按 `buffId` 升序。
+   *
+   * 与 {@link effects}（旧属性效果行，只存不算）是**两条独立链路**（§78.8）：本字段驱动战役内的
+   * 挂载 / 结算（业务规则契约 §35），旧链路逐字不变。
+   */
+  buffs: SkillBuffView[]
 }
 
 /**
@@ -764,6 +839,15 @@ export interface SaveSkillRequest {
    */
   reviveEffect?: number
   effects?: AbilityEffectsView[]
+  /**
+   * **技能的增减益行**（契约 **§78.2**，批次 81）：**可选**；缺省 / `null` = **空数组**
+   * （`PUT` 是整体替换，等于清空全部行）。
+   *
+   * 校验（判序即优先级，§78.2）：行数 ≤ 50、`buffId` 必填且不重复、增减益定义存在且启用、
+   * `targetType` 属于字典 `SKILL_BUFF_TARGET`、`durationRounds` 1~99（空 → 取定义默认）、
+   * **被动技能的行只允许 `SELF`**（`durationRounds` 后端归一为 `-1`）、主动技能不允许 `-1`。
+   */
+  buffs?: SaveSkillBuffItem[] | null
 }
 
 /**
@@ -1612,6 +1696,13 @@ export interface ItemView {
   effects: ItemEffectView[]
   createdAt: string | null
   updatedAt: string | null
+  /**
+   * **物品的增减益行**（契约 **§78.2**，批次 81）：无行 = **空数组**（不返回 `null`），按 `buffId` 升序。
+   *
+   * 物品没有「无限回合」（`durationRounds` 恒 1~99）；带作用时点（`timingType` = 持有 / 使用），
+   * 与 {@link effects}（旧属性效果行）是两条独立链路（§78.8）。
+   */
+  buffs: ItemBuffView[]
 }
 
 /**
@@ -1698,6 +1789,16 @@ export interface ItemUpsertRequest {
    * 请求体里始终显式带上它，避免后端 PUT 整体替换时漏字段被拒 `40000`。
    */
   isCurrency?: number
+  /**
+   * **物品的增减益行**（契约 **§78.2**，批次 81）：**可选**；缺省 / `null` = **空数组**
+   * （`PUT` 是整体替换，等于清空全部行）。
+   *
+   * 校验（判序即优先级，§78.2）：行数 ≤ 50、`buffId` 必填且不重复、增减益定义存在且启用、
+   * `targetType` 属于字典 `ITEM_BUFF_TARGET`、`timingType` 属于字典 `ITEM_BUFF_TIMING`、
+   * `durationRounds` 1~99（空 → 取定义默认）、`USE_TARGET` 的行 `timingType` 后端归一为 `USE`、
+   * **`timingType = USE` 的行只允许出现在消耗品上**。
+   */
+  buffs?: SaveItemBuffItem[] | null
 }
 
 /**

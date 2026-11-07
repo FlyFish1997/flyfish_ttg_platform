@@ -9,7 +9,7 @@
     { "name": "target_type", "desc": "挂靠目标类型：地图格 / 角色（取字典 CAMPAIGN_BUFF_TARGET）", "type": "字符型", "length": 64 },
     { "name": "target_id", "desc": "目标ID（按 target_type 指向 T_MAP_CELL.map_cell_id 或 T_CAMPAIGN_CHARACTER.campaign_character_id）", "type": "字符型", "length": 32 },
     { "name": "buff_id", "desc": "增减益定义（存增减益定义的 buff_id）", "type": "字符型", "length": 32 },
-    { "name": "remaining_rounds", "desc": "剩余回合（每个战役回合 −1；为 0 即删除本行；挂到角色时重复施加 = 刷新本列而不是新增行）", "type": "整型" },
+    { "name": "remaining_rounds", "desc": "剩余回合（每个战役回合 −1；为 0 即删除本行；-1 = 无限回合，永不递减、永不删除（被动技能作用于自身的增减益）；挂到角色时重复施加 = 刷新本列而不是新增行）", "type": "整型" },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
     { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },

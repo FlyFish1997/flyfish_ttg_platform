@@ -1,6 +1,14 @@
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
-import type { AbilityEffectsView, DictItemView, ItemView } from '../../api/types'
+import type {
+  AbilityEffectsView,
+  DictItemView,
+  ItemBuffView,
+  ItemView,
+  SaveItemBuffItem,
+  SaveSkillBuffItem,
+  SkillBuffView
+} from '../../api/types'
 
 /**
  * 技能 / 天赋模块的共用小工具（契约 **§36.3 / §36.4 / §52.2 / §68**）。
@@ -170,6 +178,210 @@ export function effectsLabelOf(effects: AbilityEffectsView[] | undefined, effect
   return effects
     .map((e) => `${dict.label('CHAR_ATTR', e.attrCode) || e.attrCode} ${e.numValue >= 0 ? '+' : ''}${e.numValue}`)
     .join('、')
+}
+
+// ---------- 增减益行（`T_SKILL_BUFF` / `T_ITEM_BUFF`，契约 §78.2，批次 81）----------
+//
+// 一个技能 / 物品有零个及以上「增减益行」（业务规则契约 §35 R1）：一行 = 增减益 + 作用回合数 +
+// 作用对象（物品再加作用时点）。保存**嵌在既有 POST / PUT** 里（没有独立端点）；`PUT` 整体替换。
+// 编辑器是 `AbilityBuffRows.vue`，两页共用；这里放**纯函数**（行构造 / 校验 / 请求体 / 列表文案）。
+
+/** 「作用对象」的自身体码值（字典 `SKILL_BUFF_TARGET` / `ITEM_BUFF_TARGET` 都叫 `SELF`）。 */
+export const BUFF_TARGET_SELF = 'SELF'
+/** 技能「作用对象 = 被施放对象」（字典 `SKILL_BUFF_TARGET`）。 */
+export const BUFF_TARGET_CAST = 'CAST_TARGET'
+/** 物品「作用对象 = 被使用对象」（字典 `ITEM_BUFF_TARGET`）。 */
+export const BUFF_TARGET_USE = 'USE_TARGET'
+/** 物品「作用时点 = 持有」（字典 `ITEM_BUFF_TIMING`）。 */
+export const BUFF_TIMING_HOLD = 'HOLD'
+/** 物品「作用时点 = 使用」（字典 `ITEM_BUFF_TIMING`）。 */
+export const BUFF_TIMING_USE = 'USE'
+/** **无限回合**哨兵值（契约 §78.1 / §78.2）：只有「作用对象 = 自身且技能 = 被动」允许。 */
+export const PERMANENT_ROUNDS = -1
+/** 每个技能 / 物品最多 50 条增减益行（§78.2 校验第 1 条）。 */
+export const MAX_BUFF_ROWS = 50
+
+/**
+ * 增减益行的**表单行**（两页共用）。
+ *
+ * `key` 是**稳定行 key**（不是 index）：删行 / 重排时 Vue 复用 DOM 不会把「第 2 行」的值串到
+ * 「第 3 行」上；`buffName` 在编辑回显时带出定义名——`buffApi.list()` 只回**启用**项，
+ * 已停用定义的旧行要靠它标注「已停用」（保留原值，不禁用下拉）。
+ */
+export interface BuffFormRow {
+  key: string
+  buffId: string
+  buffName: string
+  /** 作用回合数 1~99；`undefined` = 空（提交 `null`，后端取增减益定义的默认值）。 */
+  durationRounds: number | undefined
+  /** 字典 `SKILL_BUFF_TARGET` / `ITEM_BUFF_TARGET`（`SELF` / `CAST_TARGET` / `USE_TARGET`）。 */
+  targetType: string
+  /** 字典 `ITEM_BUFF_TIMING`（`HOLD` / `USE`）；技能行不用（`undefined`）。 */
+  timingType?: string
+}
+
+/** 行 key 的自增序号（只在浏览器里运行；同一表单内唯一即可，不跨页持久化）。 */
+let buffRowSeq = 0
+
+/** 新行 key：稳定、与 index 无关。 */
+function nextBuffRowKey(): string {
+  buffRowSeq += 1
+  return `buff-row-${buffRowSeq}`
+}
+
+/** 空行（「添加一条增减益」用）：作用对象缺省 `SELF`（§78.2），物品作用时点缺省 `HOLD`。 */
+export function blankBuffRow(kind: 'skill' | 'item'): BuffFormRow {
+  return {
+    key: nextBuffRowKey(),
+    buffId: '',
+    buffName: '',
+    durationRounds: undefined,
+    targetType: BUFF_TARGET_SELF,
+    timingType: kind === 'item' ? BUFF_TIMING_HOLD : undefined
+  }
+}
+
+/**
+ * 视图行 → 表单行（编辑回显）。
+ *
+ * `durationRounds = -1`（无限）在表单里不保留成数字：被动技能由编辑器显示「无限」（没有输入框），
+ * 提交时再归一为 `-1`；这样用户把技能类型从被动改成主动时，回合数不会带着 `-1` 提交（§78.2 校验第 8 条）。
+ */
+export function buffRowsOfView(rows: readonly (SkillBuffView | ItemBuffView)[] | null | undefined): BuffFormRow[] {
+  return (rows ?? []).map((row) => ({
+    key: nextBuffRowKey(),
+    buffId: row.buffId,
+    buffName: row.buffName ?? '',
+    durationRounds: row.durationRounds === PERMANENT_ROUNDS ? undefined : row.durationRounds,
+    targetType: row.targetType || BUFF_TARGET_SELF,
+    timingType: 'timingType' in row ? row.timingType || BUFF_TIMING_HOLD : undefined
+  }))
+}
+
+/** 增减益行校验的上下文（页面的当前类型；类型变化直接影响合法组合）。 */
+export interface BuffRowRule {
+  kind: 'skill' | 'item'
+  /** 技能类型 = `PASSIVE`：行只允许 `SELF`，作用回合恒「无限」。 */
+  passive?: boolean
+  /** 物品类型 = `CONSUMABLE`：只有消耗品能配「作用时点 = 使用」的行。 */
+  consumable?: boolean
+}
+
+/**
+ * 增减益行前端校验（**镜像**契约 §78.2 校验 1 / 2 / 5 / 6 / 7 / 8 / 10；后端仍独立校验）。
+ *
+ * 只拦「必然被后端拒」的组合，不做定义启停校验（那要每次请求后端，编辑已停用定义时反而要保留原值，
+ * 由保存时的 `40000` 兜住）。返回空串 = 通过。
+ */
+export function validateBuffRows(rows: readonly BuffFormRow[], rule: BuffRowRule): string {
+  if (rows.length > MAX_BUFF_ROWS) {
+    return `增减益行最多 ${MAX_BUFF_ROWS} 条（当前 ${rows.length} 条；契约 §78.2 校验第 1 条）`
+  }
+  const seen = new Set<string>()
+  for (const [index, row] of rows.entries()) {
+    const label = `第 ${index + 1} 条增减益行`
+    if (!row.buffId) {
+      return `${label}没选增减益（buffId 必填；契约 §78.2 校验第 2 条）`
+    }
+    const target = row.targetType || BUFF_TARGET_SELF
+    const timing = rule.kind === 'item' ? row.timingType || BUFF_TIMING_HOLD : ''
+    // 唯一键（两表各自）：技能 (buffId, targetType)；物品 (buffId, targetType, timingType)
+    const dedupeKey = [row.buffId, target, timing].join('|')
+    if (seen.has(dedupeKey)) {
+      return (
+        `${label}与前面的行重复：同一增减益 + 同一作用对象` +
+        `${rule.kind === 'item' ? ' + 同一作用时点' : ''}只能配一行（契约 §78.2 校验第 2 条）`
+      )
+    }
+    seen.add(dedupeKey)
+    if (rule.kind === 'skill') {
+      if (target !== BUFF_TARGET_SELF && target !== BUFF_TARGET_CAST) {
+        return `${label}的作用对象取值不合法：技能只能是 SELF / CAST_TARGET，实际 ${JSON.stringify(target)}`
+      }
+      if (rule.passive && target !== BUFF_TARGET_SELF) {
+        return `${label}的作用对象不是「自身」：被动技能的行只允许自身（契约 §78.2 校验第 7 条）`
+      }
+    } else {
+      if (target !== BUFF_TARGET_SELF && target !== BUFF_TARGET_USE) {
+        return `${label}的作用对象取值不合法：物品只能是 SELF / USE_TARGET，实际 ${JSON.stringify(target)}`
+      }
+      if (timing !== BUFF_TIMING_HOLD && timing !== BUFF_TIMING_USE) {
+        return `${label}的作用时点取值不合法：只能是 HOLD / USE，实际 ${JSON.stringify(timing)}`
+      }
+      if (!rule.consumable && timing === BUFF_TIMING_USE) {
+        return (
+          `${label}的作用时点是「使用」，但只有消耗品能配「使用」行` +
+          '（契约 §78.2 校验第 10 条；当前物品类型不是消耗品）'
+        )
+      }
+    }
+    // 作用回合数：主动技能 / 物品给了就必须 1~99；空（undefined）交给后端取定义默认值。
+    // 被动技能恒「无限」，不看输入（§78.2 校验第 7 / 8 条）。
+    if (!rule.passive && row.durationRounds !== undefined && row.durationRounds !== null) {
+      if (!Number.isInteger(row.durationRounds) || row.durationRounds < 1 || row.durationRounds > 99) {
+        return (
+          `${label}的作用回合数必须是 1~99 的整数（空 = 取增减益定义的默认值；` +
+          `契约 §78.2 校验第 6 条）：实际 ${JSON.stringify(row.durationRounds)}`
+        )
+      }
+    }
+  }
+  return ''
+}
+
+/**
+ * 技能增减益行 → 请求体（`SaveSkillBuffItem[]`）。
+ *
+ * **空数组也要显式带上**（`PUT` 整体替换，漏字段 = 后端按空数组处理、等于清空，必须让调用处一眼可见）。
+ * 被动技能：`targetType` 强制 `SELF`、`durationRounds` 发 `-1`（后端同一归一口径，§78.2 校验第 7 条）。
+ */
+export function skillBuffsPayload(rows: readonly BuffFormRow[], passive: boolean): SaveSkillBuffItem[] {
+  return rows.map((row) => ({
+    buffId: row.buffId,
+    durationRounds: passive
+      ? PERMANENT_ROUNDS
+      : row.durationRounds === undefined || row.durationRounds === null
+        ? null
+        : Number(row.durationRounds),
+    targetType: passive ? BUFF_TARGET_SELF : row.targetType || BUFF_TARGET_SELF
+  }))
+}
+
+/**
+ * 物品增减益行 → 请求体（`SaveItemBuffItem[]`）。
+ *
+ * `targetType = USE_TARGET`（被使用对象）时作用时点**只有「使用」**（契约 §78.2 校验第 9 条）：
+ * 前端直接发 `USE`（后端也会归一，写两遍是为了让请求体自解释）。
+ */
+export function itemBuffsPayload(rows: readonly BuffFormRow[]): SaveItemBuffItem[] {
+  return rows.map((row) => {
+    const targetType = row.targetType || BUFF_TARGET_SELF
+    return {
+      buffId: row.buffId,
+      durationRounds:
+        row.durationRounds === undefined || row.durationRounds === null ? null : Number(row.durationRounds),
+      targetType,
+      timingType: targetType === BUFF_TARGET_USE ? BUFF_TIMING_USE : row.timingType || BUFF_TIMING_HOLD
+    }
+  })
+}
+
+/**
+ * 列表列的增减益摘要：`2 条：回血（无限）、中毒`；无行 → `—`。
+ *
+ * 无限回合（`durationRounds = -1`）在名称后标「无限」——列表里一眼能认出「被动技能自身行」
+ * （业务规则契约 §35 R8：界面显示「无限」）。
+ */
+export function buffsSummaryOf(rows: readonly (SkillBuffView | ItemBuffView)[] | null | undefined): string {
+  const list = rows ?? []
+  if (list.length === 0) {
+    return '—'
+  }
+  const names = list.map((row) => {
+    const name = row.buffName || row.buffId
+    return row.durationRounds === PERMANENT_ROUNDS ? `${name}（无限）` : name
+  })
+  return `${list.length} 条：${names.join('、')}`
 }
 
 // ---------- 货币物品（定价 / 商城的计价候选）----------

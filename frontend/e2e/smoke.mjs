@@ -24273,6 +24273,737 @@ await check(
   }
 )
 
+// =====================================================================================
+// 判据 124（契约 §78.2 / §78.7，业务规则契约 §35 R1，批次 81 / D102）
+//
+// 断言层次（UI 真链路保存，API 只读真值）：
+//   ① 技能：新建时加 2 行增减益（一行「被施放对象 + 3 回合」、一行「自身 + 回合留空」）→
+//      列表列 `skill-row-buffs` 显示条数与名称 → `GET /api/skills/{id}` 的 `buffs` 按 buffId 升序、
+//      8 项字段齐全；留空的那行 `durationRounds` = 增减益定义的默认值（§78.2 校验第 6 条）；
+//   ② 编辑回显：重开编辑 → 两行按详情回填（增减益名 / 回合 3 / 作用对象「被施放对象」），
+//      删掉一行保存 → 详情只剩 1 行（`PUT` 是整体替换，§78.2）；
+//   ③ 被动技能：新建被动技能 + 1 行（缺省自身）→ 表单**不给回合输入框**、显示「无限」→
+//      详情 `durationRounds === -1`（后端归一，§78.2 校验第 7 条）、列表名称后标「（无限）」；
+//   ④ 物品：消耗品 + 1 行「被使用对象」→ 作用时点锁定「使用」（`is-disabled` + 文案）→
+//      详情 `targetType = USE_TARGET` / `timingType = USE` / 10 项字段齐全；
+//      编辑时把类型改成非消耗品再保存 → 前端先拦（错误条提「只有消耗品」，弹窗不关，§78.2 校验第 10 条）。
+// =====================================================================================
+
+const B81 = {
+  skillName: `B81增减益技能-${RUN}`,
+  passiveSkillName: `B81被动增减益技能-${RUN}`,
+  itemName: `B81增减益物品-${RUN}`,
+  buffA: `B81增益甲_${RUN}`,
+  buffB: `B81减益乙_${RUN}`
+}
+
+/** 建一条启用态增减益定义（复用 110 / 119 的夹具写法；最后一个参数是定义的默认持续回合）。 */
+async function b81CreateBuff(name, effects, durationRounds) {
+  return b71CreateEnabledBuff(name, effects, durationRounds)
+}
+
+/** 经 API 建一条技能定义（124 的被动技能与 125 的运行时夹具共用）。 */
+async function b81CreateSkill(spec) {
+  const resp = await apiProbe(page, '/api/skills', 'POST', {
+    skillDesc: '批次 81 冒烟夹具',
+    skillLevel: 1,
+    effectDesc: '批次 81 冒烟效果',
+    costDesc: null,
+    costPointType: null,
+    costAmount: 0,
+    buffDurationRounds: 0,
+    effects: [],
+    ...spec
+  })
+  must(
+    resp.status === 200 && resp.body?.code === 0 && !!resp.body?.data?.skillId,
+    `经 API 建技能「${spec.skillName}」应成功（buffs 嵌在 §78.2 既有保存接口里）：${resp.status}/${JSON.stringify(
+      resp.body
+    )}`
+  )
+  return resp.body.data
+}
+
+/** 给角色卡授予 + 装配一条技能（返回角色技能行 id；§78.5 规则 3 要求 `status = EQUIPPED`）。 */
+async function b81GrantAndEquipSkill(characterId, skillId) {
+  await b31Ok(page, `/api/characters/${characterId}/skills`, 'POST', { skillId }, `授予技能 ${skillId}`)
+  const abilities = await b31Ok(
+    page,
+    `/api/characters/${characterId}/abilities`,
+    'GET',
+    undefined,
+    `读能力面板 ${characterId}`
+  )
+  const row = (abilities.skills ?? []).find((s) => s.skillId === skillId)
+  must(!!row?.characterSkillId, `能力面板里应能读到刚授予的技能 ${skillId}：实际 ${JSON.stringify(abilities.skills)}`)
+  await b31Ok(
+    page,
+    `/api/characters/${characterId}/skills/${row.characterSkillId}/equip`,
+    'POST',
+    undefined,
+    `装配技能 ${skillId}`
+  )
+  return row.characterSkillId
+}
+
+/** 技能列表行（名称带 RUN，全局唯一）。 */
+function b81SkillRow(name) {
+  return b29Row(page, 'skill-table', name)
+}
+
+/** 物品列表行（同一条理由）。 */
+function b81ItemRow(name) {
+  return page.locator('[data-testid="item-table"] .el-table__row').filter({ hasText: name }).first()
+}
+
+/** 轮询「元素文案包含某段」：列表摘要 / 下拉选中值是拼接文案，不适用 `b79WaitText` 的精确匹配。 */
+async function b81WaitContains(locator, part, label, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let last = ''
+  while (Date.now() < deadline) {
+    last = String((await locator.innerText().catch(() => '')) ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (last.includes(part)) {
+      return
+    }
+    await page.waitForTimeout(100)
+  }
+  throw new Error(`${label}：等 ${timeout}ms 后实测「${last}」，期望包含「${part}」`)
+}
+
+/**
+ * 在增减益编辑器里加一行并填好：增减益（必填）/ 作用对象 / 作用回合数 / 作用时点。
+ *
+ * `prefix` = `skill-buff` / `item-buff`；`index` = 这一行在编辑器里的序号（从 0 起）。
+ * 「作用对象 = 被使用对象 → 作用时点锁定使用」是组件内联动：此时**不要**再去点 disabled 的时点下拉。
+ */
+async function b81AddBuffRow(dialog, prefix, spec, index) {
+  await dialog.locator(`[data-testid="${prefix}-add"]`).click()
+  await pickSelectByText(page, dialog.locator(`[data-testid="${prefix}-select"]`).nth(index), spec.buffLabel)
+  if (spec.targetLabel) {
+    await pickSelectByText(page, dialog.locator(`[data-testid="${prefix}-target"]`).nth(index), spec.targetLabel)
+  }
+  if (spec.duration !== undefined) {
+    const input = dialog.locator(`[data-testid="${prefix}-rounds"]`).nth(index).locator('input').first()
+    await typeInto(input, String(spec.duration))
+    await input.press('Tab')
+  }
+  if (prefix === 'item-buff' && spec.timingLabel) {
+    const timing = dialog.locator(`[data-testid="${prefix}-timing"]`).nth(index)
+    // 2.14.5 的 `is-disabled` 挂在 `.el-select__wrapper`（不是根 div）上；被使用对象时点是锁定的
+    const wrapperClass = (await timing.locator('.el-select__wrapper').first().getAttribute('class')) ?? ''
+    if (!wrapperClass.includes('is-disabled')) {
+      await pickSelectByText(page, timing, spec.timingLabel)
+    }
+  }
+}
+
+await check(
+  '124（契约 §78.2 / §78.7，业务规则契约 §35 R1）：技能 / 物品增减益行保存与回读——技能 2 行（被施放对象 + 自身）/ 回合留空取定义默认 / 编辑回显 + 删行（整体替换）/ 被动技能无限回合 / 物品使用行锁定时点 + 非消耗品前端拦截',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    let buffAId = ''
+    let buffBId = ''
+    try {
+      // ---------- ① 夹具：两条启用态增减益定义（增减益下拉只列启用项） ----------
+      buffAId = await b81CreateBuff(B81.buffA, [{ effectTarget: 'HEALTH_POINT', attrCode: null, effectValue: 5 }], 2)
+      buffBId = await b81CreateBuff(B81.buffB, [{ effectTarget: 'ATTR', attrCode: 'STRENGTH', effectValue: -1 }], 2)
+
+      // ---------- ② 技能：真界面新建两行增减益 ----------
+      await openSkillPage(page)
+      await page.locator('[data-testid="skill-create-button"]').click()
+      const skillDialog = page.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
+      await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await skillDialog.locator('[data-testid="skill-form-name"]').fill(B81.skillName)
+      await pickSelectByText(page, skillDialog.locator('[data-testid="skill-form-type"]'), '主动')
+      // 第一行：明确选「被施放对象」+ 3 回合
+      await b81AddBuffRow(skillDialog, 'skill-buff', { buffLabel: B81.buffA, targetLabel: '被施放对象', duration: 3 }, 0)
+      // 第二行：作用对象缺省「自身」、回合留空 → 由后端取增减益定义的默认值（§78.2 校验第 6 条）
+      await b81AddBuffRow(skillDialog, 'skill-buff', { buffLabel: B81.buffB }, 1)
+      must(
+        (await skillDialog.locator('[data-testid="skill-buff-row"]').count()) === 2,
+        '点了两次「添加一条增减益」后编辑器应有 2 行'
+      )
+      await skillDialog.locator('[data-testid="skill-submit"]').click()
+      await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(page, B81.skillName)
+
+      // 列表列：条数 + 名称摘要（读的是列表响应里的 buffs；契约 §78.2：SkillView 含 buffs）
+      await b81WaitContains(
+        b81SkillRow(B81.skillName).locator('[data-testid="skill-row-buffs"]'),
+        '2 条',
+        '技能列表「增减益」列应显示 2 条'
+      )
+      await b81WaitContains(
+        b81SkillRow(B81.skillName).locator('[data-testid="skill-row-buffs"]'),
+        B81.buffA,
+        '技能列表「增减益」列应列出增减益名'
+      )
+
+      // ---------- ③ 接口真值：语义 / 顺序 / 字段齐全 ----------
+      const skills = (await apiProbe(page, '/api/skills', 'GET')).body?.data ?? []
+      const skillView = skills.find((s) => s.skillName === B81.skillName)
+      must(!!skillView?.skillId, `GET /api/skills 应含新建技能：实际 ${JSON.stringify(skills.map((s) => s.skillName))}`)
+      const skillDetail = await b79DefinitionOf(`/api/skills/${skillView.skillId}`, '技能')
+      const skillBuffs = skillDetail.buffs ?? []
+      must(
+        Array.isArray(skillDetail.buffs) && skillBuffs.length === 2,
+        `技能详情应带 2 行增减益（契约 §78.2）：实际 ${JSON.stringify(skillDetail.buffs)}`
+      )
+      must(
+        JSON.stringify(skillBuffs.map((b) => b.buffId)) === JSON.stringify([...skillBuffs.map((b) => b.buffId)].sort()),
+        `增减益行应按 buffId 升序返回（§78.2 读侧排序）：实际 ${JSON.stringify(skillBuffs.map((b) => b.buffId))}`
+      )
+      const rowA = skillBuffs.find((b) => b.buffId === buffAId)
+      must(!!rowA, `技能详情应含增减益「${B81.buffA}」：实际 ${JSON.stringify(skillBuffs)}`)
+      for (const key of [
+        'buffId',
+        'buffName',
+        'buffCategory',
+        'buffCategoryLabel',
+        'durationRounds',
+        'targetType',
+        'targetTypeLabel',
+        'effects'
+      ]) {
+        must(key in rowA, `SkillBuffView 缺少字段「${key}」（契约 §78.2：8 项）`)
+      }
+      must(rowA.buffName === B81.buffA, `buffName 应为「${B81.buffA}」：实际 ${JSON.stringify(rowA.buffName)}`)
+      must(
+        rowA.buffCategory === 'DEBUFF',
+        `buffCategory 应回读定义类别 DEBUFF：实际 ${JSON.stringify(rowA.buffCategory)}`
+      )
+      must(rowA.durationRounds === 3, `显式填 3 回合应原样落库：实际 ${JSON.stringify(rowA.durationRounds)}`)
+      must(
+        rowA.targetType === 'CAST_TARGET',
+        `作用对象应落成 CAST_TARGET（被施放对象）：实际 ${JSON.stringify(rowA.targetType)}`
+      )
+      must(
+        Array.isArray(rowA.effects) && rowA.effects.length === 1,
+        `effects 应按定义展开（复用 §70.3 形状）：实际 ${JSON.stringify(rowA.effects)}`
+      )
+      const rowB = skillBuffs.find((b) => b.buffId === buffBId)
+      must(
+        rowB?.durationRounds === 2 && rowB?.targetType === 'SELF',
+        `回合留空应取增减益定义的默认回合 2、作用对象缺省 SELF（§78.2 校验第 6 条）：实际 ${JSON.stringify(rowB)}`
+      )
+
+      // ---------- ④ 编辑回显（详情是权威值）→ 删一行保存 = PUT 整体替换 ----------
+      await b81SkillRow(B81.skillName).locator('[data-testid="skill-edit"]').click()
+      const skillEditDialog = page.locator('.el-dialog').filter({ hasText: '编辑技能' }).first()
+      await skillEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await skillEditDialog.locator('[data-testid="skill-buff-row"]').nth(1).waitFor({ state: 'visible', timeout: 15000 })
+      const editRows = skillEditDialog.locator('[data-testid="skill-buff-row"]')
+      must((await editRows.count()) === 2, `重开编辑应回显 2 行增减益：实际 ${await editRows.count()}`)
+      const rowAByText = editRows.filter({ hasText: B81.buffA }).first()
+      const rowBByText = editRows.filter({ hasText: B81.buffB }).first()
+      must((await rowAByText.count()) === 1, `编辑弹窗里应能找到增减益「${B81.buffA}」那一行`)
+      must((await rowBByText.count()) === 1, `编辑弹窗里应能找到增减益「${B81.buffB}」那一行`)
+      await b79WaitNumberText(rowAByText.locator('[data-testid="skill-buff-rounds"]'), '3', '编辑回显：显式填过的回合应回显 3')
+      await b81WaitContains(
+        rowAByText.locator('[data-testid="skill-buff-target"]'),
+        '被施放对象',
+        '编辑回显：作用对象应回显「被施放对象」'
+      )
+      await rowBByText.locator('[data-testid="skill-buff-remove"]').click()
+      must((await editRows.count()) === 1, '删掉一行后编辑器应只剩 1 行')
+      await skillEditDialog.locator('[data-testid="skill-submit"]').click()
+      await skillEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      const skillDetailAfterPut = await b79DefinitionOf(`/api/skills/${skillView.skillId}`, '技能')
+      must(
+        (skillDetailAfterPut.buffs ?? []).length === 1 && skillDetailAfterPut.buffs[0].buffId === buffAId,
+        `删一行保存 = PUT 整体替换（只剩被施放对象那行）：实际 ${JSON.stringify(skillDetailAfterPut.buffs)}`
+      )
+
+      // ---------- ⑤ 被动技能：行恒无限回合（不给输入框） ----------
+      await page.locator('[data-testid="skill-create-button"]').click()
+      const passiveDialog = page.locator('.el-dialog').filter({ hasText: '新建技能' }).first()
+      await passiveDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await passiveDialog.locator('[data-testid="skill-form-name"]').fill(B81.passiveSkillName)
+      await pickSelectByText(page, passiveDialog.locator('[data-testid="skill-form-type"]'), '被动')
+      await b81AddBuffRow(passiveDialog, 'skill-buff', { buffLabel: B81.buffA }, 0)
+      must(
+        (await passiveDialog.locator('[data-testid="skill-buff-infinite"]').count()) === 1,
+        '被动技能的行必须显示「无限」标签（§78.2 校验第 7 条）'
+      )
+      must(
+        (await passiveDialog.locator('[data-testid="skill-buff-rounds"]').count()) === 0,
+        '被动技能的行不给作用回合输入框（无限回合，不可编辑）'
+      )
+      const passiveInfiniteText = (
+        (await passiveDialog.locator('[data-testid="skill-buff-infinite"]').first().innerText()) ?? ''
+      ).trim()
+      must(passiveInfiniteText === '无限', `「无限」标签文案应为「无限」：实际「${passiveInfiniteText}」`)
+      await passiveDialog.locator('[data-testid="skill-submit"]').click()
+      await passiveDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(page, B81.passiveSkillName)
+      const skillsAfterPassive = (await apiProbe(page, '/api/skills', 'GET')).body?.data ?? []
+      const passiveView = skillsAfterPassive.find((s) => s.skillName === B81.passiveSkillName)
+      must(
+        !!passiveView?.skillId,
+        `GET /api/skills 应含被动技能：实际 ${JSON.stringify(skillsAfterPassive.map((s) => s.skillName))}`
+      )
+      const passiveDetail = await b79DefinitionOf(`/api/skills/${passiveView.skillId}`, '被动技能')
+      const passiveRow = (passiveDetail.buffs ?? [])[0]
+      must(
+        passiveDetail.buffs?.length === 1 && passiveRow?.durationRounds === -1 && passiveRow?.targetType === 'SELF',
+        `被动技能自身行应归一为 durationRounds = -1 / targetType = SELF（§78.2 校验第 7 条）：实际 ${JSON.stringify(
+          passiveDetail.buffs
+        )}`
+      )
+      await b81WaitContains(
+        b81SkillRow(B81.passiveSkillName).locator('[data-testid="skill-row-buffs"]'),
+        '（无限）',
+        `被动技能列表的增减益摘要应在名称后标「（无限）」：实际「${await b81SkillRow(B81.passiveSkillName)
+          .locator('[data-testid="skill-row-buffs"]')
+          .innerText()}」`
+      )
+      // 重开编辑：无限标签仍在、仍无回合输入框
+      await b81SkillRow(B81.passiveSkillName).locator('[data-testid="skill-edit"]').click()
+      const passiveEditDialog = page.locator('.el-dialog').filter({ hasText: '编辑技能' }).first()
+      await passiveEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await passiveEditDialog
+        .locator('[data-testid="skill-buff-row"]')
+        .first()
+        .waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await passiveEditDialog.locator('[data-testid="skill-buff-infinite"]').count()) === 1,
+        '重开编辑被动技能时「无限」标签仍应显示'
+      )
+      must(
+        (await passiveEditDialog.locator('[data-testid="skill-buff-rounds"]').count()) === 0,
+        '重开编辑被动技能时仍不应出现作用回合输入框'
+      )
+      await passiveEditDialog.getByRole('button', { name: '取消' }).click()
+      await passiveEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // ---------- ⑥ 物品：消耗品 + 被使用对象行 → 作用时点锁定「使用」 ----------
+      await page.goto(`${BASE}/items`, { waitUntil: 'domcontentloaded' })
+      await page.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
+      await page.locator('[data-testid="item-create-button"]').click()
+      const itemDialog = page.locator('.el-dialog').filter({ hasText: '新建物品' }).first()
+      await itemDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await itemDialog.locator('[data-testid="item-name-input"]').fill(B81.itemName)
+      await pickSelectByText(page, itemDialog.locator('[data-testid="item-type-select"]'), '消耗品')
+      await typeInto(itemDialog.locator('[data-testid="item-volume-input"] input'), '1')
+      await b81AddBuffRow(itemDialog, 'item-buff', { buffLabel: B81.buffA, targetLabel: '被使用对象', duration: 4 }, 0)
+      const itemTimingCreate = itemDialog.locator('[data-testid="item-buff-timing"]').first()
+      await b81WaitContains(itemTimingCreate, '使用', '作用对象 = 被使用对象时作用时点必须显示「使用」')
+      must(
+        ((await itemTimingCreate.locator('.el-select__wrapper').first().getAttribute('class')) ?? '').includes(
+          'is-disabled'
+        ),
+        '作用对象 = 被使用对象时作用时点下拉必须锁定（§78.2 校验第 9 条：只有一个时点）'
+      )
+      await itemDialog.locator('[data-testid="item-submit"]').click()
+      await itemDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await waitForRowText(page, B81.itemName)
+      await b81WaitContains(
+        b81ItemRow(B81.itemName).locator('[data-testid="item-row-buffs"]'),
+        B81.buffA,
+        '物品列表「增减益」列应列出增减益名'
+      )
+
+      const items = (await apiProbe(page, '/api/items', 'GET')).body?.data ?? []
+      const itemView = items.find((it) => it.itemName === B81.itemName)
+      must(!!itemView?.itemId, `GET /api/items 应含新建物品：实际 ${JSON.stringify(items.map((it) => it.itemName))}`)
+      const itemDetail = await b79DefinitionOf(`/api/items/${itemView.itemId}`, '物品')
+      must(
+        Array.isArray(itemDetail.buffs) && itemDetail.buffs.length === 1,
+        `物品详情应带 1 行增减益：实际 ${JSON.stringify(itemDetail.buffs)}`
+      )
+      const itemBuffRow = itemDetail.buffs[0]
+      for (const key of [
+        'buffId',
+        'buffName',
+        'buffCategory',
+        'buffCategoryLabel',
+        'durationRounds',
+        'targetType',
+        'targetTypeLabel',
+        'effects',
+        'timingType',
+        'timingTypeLabel'
+      ]) {
+        must(key in itemBuffRow, `ItemBuffView 缺少字段「${key}」（契约 §78.2：10 项）`)
+      }
+      must(
+        itemBuffRow?.targetType === 'USE_TARGET' && itemBuffRow?.timingType === 'USE' && itemBuffRow?.durationRounds === 4,
+        `物品使用行应落成 USE_TARGET / USE / 4 回合（§78.2 校验第 9 条）：实际 ${JSON.stringify(itemBuffRow)}`
+      )
+
+      // 编辑回显：时点仍显示「使用」且锁定；再把类型改成非消耗品 → 保存被前端拦下（校验第 10 条）
+      await b81ItemRow(B81.itemName).locator('[data-testid="item-edit"]').click()
+      const itemEditDialog = page.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+      await itemEditDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const itemEditBuffRow = itemEditDialog.locator('[data-testid="item-buff-row"]').first()
+      await itemEditBuffRow.waitFor({ state: 'visible', timeout: 15000 })
+      await b81WaitContains(itemEditBuffRow.locator('[data-testid="item-buff-select"]'), B81.buffA, '编辑回显：增减益名应回显')
+      await b79WaitNumberText(itemEditBuffRow.locator('[data-testid="item-buff-rounds"]'), '4', '编辑回显：作用回合应回显 4')
+      await b81WaitContains(itemEditBuffRow.locator('[data-testid="item-buff-timing"]'), '使用', '编辑回显：作用时点应回显「使用」')
+      await pickSelectByText(page, itemEditDialog.locator('[data-testid="item-type-select"]'), '其他')
+      await itemEditDialog.locator('[data-testid="item-submit"]').click()
+      const itemFormError = itemEditDialog.locator('[data-testid="item-form-error"]')
+      await itemFormError.waitFor({ state: 'visible', timeout: 8000 })
+      const itemErrorText = ((await itemFormError.innerText()) ?? '').replace(/\s+/g, ' ')
+      must(
+        itemErrorText.includes('只有消耗品'),
+        `非消耗品配「使用」行必须被前端拦下且文案提「只有消耗品」（§78.2 校验第 10 条）：实际「${itemErrorText}」`
+      )
+      must(await itemEditDialog.isVisible(), '被前端拦下时编辑弹窗必须还在（说明保存请求没发出去）')
+      await itemEditDialog.getByRole('button', { name: '取消' }).click()
+      await itemEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // 删掉唯一一行保存 → 详情空数组（PUT 整体替换）
+      await b81ItemRow(B81.itemName).locator('[data-testid="item-edit"]').click()
+      const itemClearDialog = page.locator('.el-dialog').filter({ hasText: '编辑物品' }).first()
+      await itemClearDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await itemClearDialog.locator('[data-testid="item-buff-row"]').first().waitFor({ state: 'visible', timeout: 15000 })
+      await itemClearDialog.locator('[data-testid="item-buff-remove"]').first().click()
+      must(
+        (await itemClearDialog.locator('[data-testid="item-buff-row"]').count()) === 0,
+        '删掉唯一一行后增减益编辑器应为空'
+      )
+      await itemClearDialog.locator('[data-testid="item-submit"]').click()
+      await itemClearDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      const itemDetailCleared = await b79DefinitionOf(`/api/items/${itemView.itemId}`, '物品')
+      must(
+        Array.isArray(itemDetailCleared.buffs) && itemDetailCleared.buffs.length === 0,
+        `删空增减益行保存应显式提交空数组 = 清空（§78.2 PUT 整体替换）：实际 ${JSON.stringify(
+          itemDetailCleared.buffs
+        )}`
+      )
+
+      await page.screenshot({ path: path.join(OUT, '124-b81-skill-item-buff-rows.png') })
+    } finally {
+      // 自清理：停用本条的增减益定义（定义层没有删除端点；技能 / 物品同其它判据口径不删）
+      for (const id of [buffAId, buffBId]) {
+        if (id) {
+          await b71DisableBuff(id).catch(() => {})
+        }
+      }
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 判据 125（契约 §78.4 / §78.5 / §78.7，业务规则契约 §35 R3 / R4 / R6，批次 81 / D102）
+//
+// 自包含夹具（不复用演示战役）：剧本 / 章节 / 战役 / 4×4 图 → 两张店家 NPC（体质 5 → 生命上限 5；
+// 敏捷 2 vs 1 决定先手）→ 两张卡都授予并装配「被动技能（SELF 行 / 无限回合）」→ 施放者再装配
+// 「主动技能（CAST_TARGET 行 / 3 回合；无旧效果行、buffDurationRounds = 0 → 同时验 §78.6 的可放性放宽）」
+// → 放位 (0,0) / (0,2)。
+//
+// 断言层次（全部读接口真值，最后一条走真浏览器 DOM）：
+//   ① 战役开始（`POST /sessions/{id}/start` = PREPARING → ONGOING）→ 规则 3：被动技能自身行以
+//      `remainingRounds = -1` 挂到两张角色卡；**只挂不结算**（生命值仍是 5）；
+//   ② 结算先手（`POST /campaigns/{id}/initiative`）→ 敏捷高者第一位；规则 4：该角色回合开始结算身上
+//      全部增减益 → 生命 5 → 4（-1 即时效果），且 -1 行结算后仍是 -1；
+//   ③ 对地图格施放主动技能（显式 release (1,1)、effectRange = 1）→ 规则 6：释放点起 3×3 = 9 个地图格
+//      + 范围内全部在用角色（施放者 + 同伴）各挂 3 回合；**挂载不结算**（生命值不变）；
+//   ④ 推进战役回合（`POST /battles/{id}/rounds/next`，§58.6 = `advanceCampaignRound`）→ 有限回合行 3 → 2、
+//      `-1` 行不变（永不递减）；新回合第一位行动者（施放者）回合开始再结算一次（生命 4 → 3）；
+//   ⑤ 真浏览器：战役桌面「增减益」面板把角色行显示成「无限回合」（不是「—」/「-1」）。
+// =====================================================================================
+
+await check(
+  '125（契约 §78.4 / §78.5 / §78.7，业务规则契约 §35 R3 / R4 / R6）：战役内被动技能回合开始挂载 -1 增减益 / 角色回合开始结算即时效果 / 对地图格施放把增减益挂到格与范围内角色',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+    const passiveBuffName = `B81被动回合_${suffix}`
+    const castBuffName = `B81施放挂载_${suffix}`
+    let passiveBuffId = ''
+    let castBuffId = ''
+    try {
+      // ---------- ① 增减益定义：被动行用生命值 -1（可观察结算）；施放行用属性 -1（只挂不结算，不干扰生命值） ----------
+      passiveBuffId = await b81CreateBuff(
+        passiveBuffName,
+        [{ effectTarget: 'HEALTH_POINT', attrCode: null, effectValue: -1 }],
+        2
+      )
+      castBuffId = await b81CreateBuff(castBuffName, [{ effectTarget: 'ATTR', attrCode: 'STRENGTH', effectValue: -1 }], 3)
+
+      // ---------- ② 两张技能定义：被动（SELF 行 / 无限）+ 主动（CAST_TARGET 行 / 3 回合 / 纯增减益） ----------
+      const passiveSkill = await b81CreateSkill({
+        skillName: `B81被动技能_${suffix}`,
+        skillType: 'PASSIVE',
+        buffs: [{ buffId: passiveBuffId, targetType: 'SELF' }]
+      })
+      const activeSkill = await b81CreateSkill({
+        skillName: `B81主动技能_${suffix}`,
+        skillType: 'ACTIVE',
+        useRange: 3,
+        effectRange: 1,
+        buffs: [{ buffId: castBuffId, durationRounds: 3, targetType: 'CAST_TARGET' }]
+      })
+      // 定义侧预检：被动技能行归一为 -1；主动技能无旧效果行 / buffDurationRounds = 0（§78.6 放宽前提）
+      const passiveDef = await b79DefinitionOf(`/api/skills/${passiveSkill.skillId}`, '被动技能')
+      must(
+        (passiveDef.buffs ?? [])[0]?.durationRounds === -1,
+        `被动技能自身行应归一为 -1：实际 ${JSON.stringify(passiveDef.buffs)}`
+      )
+      const activeDef = await b79DefinitionOf(`/api/skills/${activeSkill.skillId}`, '主动技能')
+      must(
+        (activeDef.buffs ?? [])[0]?.targetType === 'CAST_TARGET' &&
+          (activeDef.effects ?? []).length === 0 &&
+          (activeDef.buffDurationRounds ?? 0) === 0,
+        `主动技能应只有增减益行（无旧效果行 / buffDurationRounds = 0，§78.6 放行前提）：实际 ${JSON.stringify({
+          effects: activeDef.effects,
+          buffDurationRounds: activeDef.buffDurationRounds,
+          buffs: activeDef.buffs
+        })}`
+      )
+
+      // ---------- ③ 摆盘：战役 / 4×4 图 / 两张 NPC ----------
+      const fresh = await b26CreateScenarioCampaignMap({
+        scenarioName: `B81挂载剧本_${suffix}`,
+        chapterName: `B81挂载章节_${suffix}`,
+        campaignName: `B81挂载战役_${suffix}`,
+        mapName: `B81挂载地图_${suffix}`,
+        rowCount: 4,
+        colCount: 4
+      })
+      must(!!fresh.campaignId && !!fresh.mapId, `本轮战役 / 4×4 图应已建好：${JSON.stringify(fresh)}`)
+      const campaignId = fresh.campaignId
+      const mapId = fresh.mapId
+      const casterName = `B81挂载施放者_${suffix}`
+      const allyName = `B81挂载同伴_${suffix}`
+      // 五项属性合计 10（建卡口径）；体质 5 → 生命上限 5（= 体质），留出两次结算的余量
+      const casterNpcId = await b31CreateNpc(casterName, {
+        strength: 1,
+        constitution: 5,
+        spirit: 1,
+        agility: 2,
+        charm: 1
+      })
+      const allyNpcId = await b31CreateNpc(allyName, {
+        strength: 1,
+        constitution: 5,
+        spirit: 1,
+        agility: 1,
+        charm: 2
+      })
+      // 规则 3 的前提：技能必须「已装配」（§78.5）；主动技能施放也要求已装配（§37.3）
+      await b81GrantAndEquipSkill(casterNpcId, passiveSkill.skillId)
+      await b81GrantAndEquipSkill(allyNpcId, passiveSkill.skillId)
+      await b81GrantAndEquipSkill(casterNpcId, activeSkill.skillId)
+      const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
+      const allyCc = await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
+      await b31Ok(page, `/api/characters/${casterNpcId}/position`, 'PUT', { mapId, rowNo: 0, colNo: 0 }, '施放者放到 (0,0)')
+      await b31Ok(page, `/api/characters/${allyNpcId}/position`, 'PUT', { mapId, rowNo: 0, colNo: 2 }, '同伴放到 (0,2)')
+
+      const boardBefore = await b64Board(campaignId)
+      const casterBefore = (boardBefore.characters ?? []).find((c) => c.campaignCharacterId === casterCc)
+      const allyBefore = (boardBefore.characters ?? []).find((c) => c.campaignCharacterId === allyCc)
+      must(
+        casterBefore?.healthPoint === 5 && allyBefore?.healthPoint === 5,
+        `夹具两张 NPC 的生命值应为 5（体质 5）：实际 ${JSON.stringify({
+          caster: casterBefore?.healthPoint,
+          ally: allyBefore?.healthPoint
+        })}`
+      )
+
+      // ---------- ④ 战役开始（PREPARING → ONGOING）：规则 3 挂载 -1，不结算 ----------
+      const session = await b31Ok(
+        page,
+        `/api/campaigns/${campaignId}/sessions`,
+        'POST',
+        { plannedStartAt: null, plannedEndAt: null },
+        '开一场'
+      )
+      must(!!session?.sessionId, `开一场应返回 sessionId：${JSON.stringify(session)}`)
+      await b31Ok(page, `/api/sessions/${session.sessionId}/start`, 'POST', undefined, '开始这场')
+      const campaignAfterStart = await b31Ok(page, `/api/campaigns/${campaignId}`, 'GET', undefined, '读战役')
+      must(
+        campaignAfterStart.status === 'ONGOING',
+        `开始场次后战役应为 ONGOING（§78.4 触发点 1 的前提）：实际 ${JSON.stringify(campaignAfterStart.status)}`
+      )
+
+      const charBuffPath = `/api/campaigns/${campaignId}/buffs?targetType=CHARACTER`
+      const buffsAfterStart = (await apiProbe(page, charBuffPath, 'GET')).body?.data ?? []
+      const passiveOnCaster = buffsAfterStart.filter((b) => b.targetId === casterCc && b.buffId === passiveBuffId)
+      const passiveOnAlly = buffsAfterStart.filter((b) => b.targetId === allyCc && b.buffId === passiveBuffId)
+      must(
+        passiveOnCaster.length === 1 && passiveOnCaster[0].remainingRounds === -1,
+        `规则 3：战役开始应把被动技能自身行以 remainingRounds = -1 挂到施放者：实际 ${JSON.stringify(passiveOnCaster)}`
+      )
+      must(
+        passiveOnAlly.length === 1 && passiveOnAlly[0].remainingRounds === -1,
+        `规则 3 覆盖全部在用角色（同伴也应有 -1 行）：实际 ${JSON.stringify(passiveOnAlly)}`
+      )
+      const boardAfterStart = await b64Board(campaignId)
+      must(
+        (boardAfterStart.characters ?? []).find((c) => c.campaignCharacterId === casterCc)?.healthPoint === 5,
+        '规则 3 **只挂不结算**（用户拍板第 1 条）：战役开始后生命值应仍是 5'
+      )
+
+      // ---------- ⑤ 结算先手 → 第一位行动者回合开始结算（规则 4） ----------
+      const initiative = await b31Ok(page, `/api/campaigns/${campaignId}/initiative`, 'POST', undefined, '结算行动顺序')
+      const firstActor = (initiative.order ?? [])[0]
+      must(
+        firstActor?.campaignCharacterId === casterCc,
+        `敏捷 2 > 1：先手应是施放者（${casterCc}）：实际 ${JSON.stringify(initiative.order)}`
+      )
+      must(
+        initiative.currentActorCampaignCharacterId === casterCc,
+        `结算后当前行动者应是施放者：实际 ${JSON.stringify(initiative.currentActorCampaignCharacterId)}`
+      )
+      const boardAfterInitiative = await b64Board(campaignId)
+      const casterAfterSettle = (boardAfterInitiative.characters ?? []).find((c) => c.campaignCharacterId === casterCc)
+      const allyAfterInitiative = (boardAfterInitiative.characters ?? []).find((c) => c.campaignCharacterId === allyCc)
+      must(
+        casterAfterSettle?.healthPoint === 4,
+        `规则 4：施放者回合开始应结算 -1 生命（5 → 4）：实际 ${JSON.stringify(casterAfterSettle?.healthPoint)}`
+      )
+      must(
+        allyAfterInitiative?.healthPoint === 5,
+        `规则 4 只结算「当前行动者」：同伴生命值应仍是 5：实际 ${JSON.stringify(allyAfterInitiative?.healthPoint)}`
+      )
+      const buffsAfterSettle = (await apiProbe(page, charBuffPath, 'GET')).body?.data ?? []
+      must(
+        buffsAfterSettle.filter((b) => b.targetId === casterCc && b.buffId === passiveBuffId)[0]?.remainingRounds === -1,
+        '无限回合行结算后仍是 -1（不递减、不删除；业务规则 §35 R8）'
+      )
+
+      // ---------- ⑥ 对地图格施放（显式释放点）→ 规则 6：格 + 范围内角色都挂，不结算 ----------
+      const castResp = await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'POST', {
+        actionType: 'SKILL_CAST',
+        actorCampaignCharacterId: casterCc,
+        skillId: activeSkill.skillId,
+        releaseRowNo: 1,
+        releaseColNo: 1
+      })
+      must(
+        castResp.status === 200 && castResp.body?.code === 0 && castResp.body?.data?.actionType === 'SKILL_CAST',
+        `纯增减益技能应可施放（§78.6：有增减益行即放行；对地图格施放需显式释放点）：${castResp.status}/${JSON.stringify(
+          castResp.body
+        )}`
+      )
+      const allBuffs = (await apiProbe(page, `/api/campaigns/${campaignId}/buffs`, 'GET')).body?.data ?? []
+      const cellRows = allBuffs.filter((b) => b.targetType === 'MAP_CELL' && b.buffId === castBuffId)
+      must(
+        cellRows.length === 9,
+        `effectRange = 1 → 以释放点 (1,1) 为中心切比雪夫 ≤ 1 = 3×3 = 9 个地图格各一行（规则 6）：实际 ${
+          cellRows.length
+        } — ${JSON.stringify(cellRows.map((b) => b.targetLabel))}`
+      )
+      must(
+        cellRows.some((b) => String(b.targetLabel ?? '').replace(/\s+/g, '') === '第2行第2列'),
+        `释放点那一格必须有实例行（targetLabel = 第 2 行第 2 列）：实际 ${JSON.stringify(
+          cellRows.map((b) => b.targetLabel)
+        )}`
+      )
+      must(
+        cellRows.every((b) => b.remainingRounds === 3),
+        `地图格行回合数 = 行值 3（格实例不结算、按移动进入时结算）：实际 ${JSON.stringify(
+          cellRows.map((b) => b.remainingRounds)
+        )}`
+      )
+      const castCharRows = allBuffs.filter((b) => b.targetType === 'CHARACTER' && b.buffId === castBuffId)
+      const castOnIds = castCharRows.map((b) => b.targetId)
+      must(
+        castOnIds.length === 2 && castOnIds.includes(casterCc) && castOnIds.includes(allyCc),
+        `范围内全部在用角色都应被挂载（施放者 (0,0) + 同伴 (0,2) 都在 3×3 内）：实际 ${JSON.stringify(
+          castCharRows.map((b) => b.targetLabel)
+        )}`
+      )
+      must(
+        castCharRows.every((b) => b.remainingRounds === 3),
+        `角色行回合数 = 行值 3：实际 ${JSON.stringify(castCharRows.map((b) => b.remainingRounds))}`
+      )
+      const boardAfterCast = await b64Board(campaignId)
+      must(
+        (boardAfterCast.characters ?? []).find((c) => c.campaignCharacterId === casterCc)?.healthPoint === 4 &&
+          (boardAfterCast.characters ?? []).find((c) => c.campaignCharacterId === allyCc)?.healthPoint === 5,
+        '规则 6 **只挂不结算**：施放后两张卡生命值不变（4 / 5）'
+      )
+      const actionsAfterCast = (await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'GET')).body?.data ?? []
+      must(
+        actionsAfterCast.some((a) => a.actionType === 'SKILL_CAST' && a.skillId === activeSkill.skillId),
+        `行动流水应有一条 SKILL_CAST：实际 ${JSON.stringify(actionsAfterCast.map((a) => a.actionType))}`
+      )
+
+      // ---------- ⑦ 推进战役回合（advanceCampaignRound）：有限行 3 → 2；-1 行不变；新回合首位再结算 ----------
+      const battle = await b31Ok(
+        page,
+        `/api/campaigns/${campaignId}/battles`,
+        'POST',
+        { mapId },
+        '建一场进行中战斗（回合推进入口）'
+      )
+      must(!!battle?.battleId, `建战斗应返回 battleId：${JSON.stringify(battle)}`)
+      const advance = await apiProbe(page, `/api/battles/${battle.battleId}/rounds/next`, 'POST')
+      must(
+        advance.status === 200 && advance.body?.code === 0,
+        `推进战役回合应成功（§58.6 / §78.4 触发点 2）：${advance.status}/${JSON.stringify(advance.body)}`
+      )
+      const buffsAfterRound = (await apiProbe(page, `/api/campaigns/${campaignId}/buffs`, 'GET')).body?.data ?? []
+      const passiveAfterRound = buffsAfterRound.filter((b) => b.buffId === passiveBuffId)
+      must(
+        passiveAfterRound.length === 2 && passiveAfterRound.every((b) => b.remainingRounds === -1),
+        `推进回合后 -1 行仍存在且仍为 -1（永不递减、永不删除；§35 R8）：实际 ${JSON.stringify(passiveAfterRound)}`
+      )
+      const castAfterRound = buffsAfterRound.filter((b) => b.buffId === castBuffId)
+      must(
+        castAfterRound.length === 11 && castAfterRound.every((b) => b.remainingRounds === 2),
+        `有限回合行 3 → 2（9 个格 + 2 个角色共 11 行）：实际 ${JSON.stringify(
+          castAfterRound.map((b) => ({ targetType: b.targetType, remainingRounds: b.remainingRounds }))
+        )}`
+      )
+      const boardAfterRound = await b64Board(campaignId)
+      const casterAfterRound = (boardAfterRound.characters ?? []).find((c) => c.campaignCharacterId === casterCc)
+      must(
+        casterAfterRound?.healthPoint === 3,
+        `新回合第一位行动者（施放者）回合开始应再结算一次 -1（4 → 3）：实际 ${JSON.stringify(
+          casterAfterRound?.healthPoint
+        )}`
+      )
+
+      // ---------- ⑧ 真浏览器：战役增减益面板把 -1 显示成「无限回合」 ----------
+      await page.goto(`${BASE}/campaigns/${campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+      await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+      await page.locator('[data-testid="campaign-buff-open"]').click()
+      await page.locator('[data-testid="campaign-buff-dialog"]').waitFor({ state: 'visible', timeout: 15000 })
+      const charRow = page.locator('[data-testid="campaign-buff-char-row"]').filter({ hasText: passiveBuffName }).first()
+      await charRow.waitFor({ state: 'visible', timeout: 15000 })
+      const charRowText = ((await charRow.innerText()) ?? '').replace(/\s+/g, ' ')
+      must(
+        charRowText.includes('无限回合'),
+        `-1 的行在面板里必须显示「无限回合」（契约 §78.1 / 业务规则 §35 R8）：实际「${charRowText}」`
+      )
+      // 只读**回合标签**：整行里还有效果值（如「生命值 -1」），对整行断言「不含 -1」会把效果数值的
+      // 减号误判成回合显示（首跑实测：整行文本 =「减益 … 生命值 -1 无限回合 移除」，产品行为正确）。
+      const charRoundsText = ((await charRow.locator('[data-testid="campaign-buff-char-rounds"]').innerText()) ?? '').trim()
+      must(
+        charRoundsText === '无限回合',
+        `回合标签必须显示「无限回合」（不能显示成「剩余 -1 回合」/「—」）：实际「${charRoundsText}」`
+      )
+      must(
+        !charRoundsText.includes('-1'),
+        `回合标签不应出现 -1（-1 是哨兵值，界面要显示「无限回合」）：实际「${charRoundsText}」`
+      )
+
+      await page.screenshot({ path: path.join(OUT, '125-b81-campaign-hang-settle.png') })
+    } finally {
+      for (const id of [passiveBuffId, castBuffId]) {
+        if (id) {
+          await b71DisableBuff(id).catch(() => {})
+        }
+      }
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `本条链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

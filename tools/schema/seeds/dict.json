@@ -1576,6 +1576,63 @@
           "colorValue": "#67C23A"
         }
       ]
+    },
+    {
+      "_typeName": "技能增减益作用对象",
+      "_typeName注意": "（批次 81 / D102，契约 §78 / 业务规则 §35）。T_SKILL_BUFF.target_type：SELF = 自身（施放时挂到施放者，被动技能则在战役回合开始时挂到拥有者）、CAST_TARGET = 被施放对象（对角色施放挂到目标一人；对地图格施放挂到该格与作用距离内所有角色与地图格）。",
+      "dictType": "SKILL_BUFF_TARGET",
+      "items": [
+        {
+          "itemCode": "SELF",
+          "itemLabel": "自身",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "CAST_TARGET",
+          "itemLabel": "被施放对象",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        }
+      ]
+    },
+    {
+      "_typeName": "物品增减益作用对象",
+      "_typeName注意": "（批次 81 / D102，契约 §78 / 业务规则 §35）。T_ITEM_BUFF.target_type：SELF = 自身（使用时挂到使用者，时点=持有时在战役回合开始时挂到持有者）、USE_TARGET = 被使用对象（对角色使用挂到目标一人；对地图格使用挂到该格与作用距离内所有角色与地图格；作用时点固定为使用）。",
+      "dictType": "ITEM_BUFF_TARGET",
+      "items": [
+        {
+          "itemCode": "SELF",
+          "itemLabel": "自身",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "USE_TARGET",
+          "itemLabel": "被使用对象",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        }
+      ]
+    },
+    {
+      "_typeName": "物品增减益作用时点",
+      "_typeName注意": "（批次 81 / D102，契约 §78 / 业务规则 §35）。T_ITEM_BUFF.timing_type：HOLD = 持有（战役回合开始时把增减益挂到角色身上，不结算）、USE = 使用（使用物品时挂载，作用于自身时立即结算一次）。作用对象为被使用对象时固定为 USE。",
+      "dictType": "ITEM_BUFF_TIMING",
+      "items": [
+        {
+          "itemCode": "HOLD",
+          "itemLabel": "持有",
+          "sortNo": 1,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "USE",
+          "itemLabel": "使用",
+          "sortNo": 2,
+          "colorValue": "#67C23A"
+        }
+      ]
     }
   ]
 }

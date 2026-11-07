@@ -692,7 +692,7 @@ comment on column public.t_campaign_buff.campaign_id is '所属战役（存战�
 comment on column public.t_campaign_buff.target_type is '挂靠目标类型：地图格 / 角色（取字典 CAMPAIGN_BUFF_TARGET）';
 comment on column public.t_campaign_buff.target_id is '目标ID（按 target_type 指向 T_MAP_CELL.map_cell_id 或 T_CAMPAIGN_CHARACTER.campaign_character_id）';
 comment on column public.t_campaign_buff.buff_id is '增减益定义（存增减益定义的 buff_id）';
-comment on column public.t_campaign_buff.remaining_rounds is '剩余回合（每个战役回合 −1；为 0 即删除本行；挂到角色时重复施加 = 刷新本列而不是新增行）';
+comment on column public.t_campaign_buff.remaining_rounds is '剩余回合（每个战役回合 −1；为 0 即删除本行；-1 = 无限回合，永不递减、永不删除（被动技能作用于自身的增减益）；挂到角色时重复施加 = 刷新本列而不是新增行）';
 comment on column public.t_campaign_buff.created_at is '创建时间';
 comment on column public.t_campaign_buff.updated_at is '最后修改时间';
 comment on column public.t_campaign_buff.reserve_1 is '备用字段1（用途待定）';
@@ -1404,6 +1404,40 @@ comment on column public.t_dict_item.updated_at is '更新时间';
 alter table public.t_dict_item add constraint if not exists pk_t_dict_item primary key (dict_id);
 
 create unique index if not exists uq_t_dict_item_type_code on public.t_dict_item (dict_type, item_code);
+
+-- ======== t-item-buff.json ========
+create table if not exists public.t_item_buff (
+    item_buff_id varchar(32) not null,
+    item_id varchar(32),
+    buff_id varchar(32),
+    duration_rounds int,
+    target_type varchar(64),
+    timing_type varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_item_buff is '物品增减益行（一个物品零个及以上行；一行 = 一个增减益 + 作用回合数 + 作用对象 + 作用时点；战役内使用 / 回合开始时由增减益管理器挂到角色或地图格上）';
+comment on column public.t_item_buff.item_buff_id is '物品增减益行ID';
+comment on column public.t_item_buff.item_id is '所属物品（存物品的 item_id；一个物品零个及以上增减益行）';
+comment on column public.t_item_buff.buff_id is '增减益定义（存增减益定义的 buff_id）';
+comment on column public.t_item_buff.duration_rounds is '作用回合数（正整数；空 / NULL 按 1 读；物品没有无限回合）';
+comment on column public.t_item_buff.target_type is '作用对象：自身 / 被使用对象（取字典 ITEM_BUFF_TARGET；自身挂到使用者，被使用对象挂到目标；业务规则 §35 R5 / R6）';
+comment on column public.t_item_buff.timing_type is '作用时点：持有 / 使用（取字典 ITEM_BUFF_TIMING；作用对象 = 被使用对象时固定为使用；持有 = 回合开始挂载，使用 = 使用物品时挂载）';
+comment on column public.t_item_buff.created_at is '创建时间';
+comment on column public.t_item_buff.updated_at is '最后修改时间';
+comment on column public.t_item_buff.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_item_buff.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_item_buff.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_item_buff add constraint if not exists pk_t_item_buff primary key (item_buff_id);
+
+create unique index if not exists uq_t_item_buff on public.t_item_buff (item_id, buff_id, target_type, timing_type);
+
+create index if not exists idx_t_item_buff_02 on public.t_item_buff (item_id);
 
 -- ======== t-item-price.json ========
 create table if not exists public.t_item_price (
@@ -2120,6 +2154,38 @@ comment on column public.t_shop_group.reserve_3 is '备用字段3（用途待定
 alter table public.t_shop_group add constraint if not exists pk_t_shop_group primary key (group_id);
 
 create unique index if not exists uq_t_shop_group_group_name on public.t_shop_group (group_name);
+
+-- ======== t-skill-buff.json ========
+create table if not exists public.t_skill_buff (
+    skill_buff_id varchar(32) not null,
+    skill_id varchar(32),
+    buff_id varchar(32),
+    duration_rounds int,
+    target_type varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_skill_buff is '技能增减益行（一个技能零个及以上行；一行 = 一个增减益 + 作用回合数 + 作用对象；战役内施放 / 回合开始时由增减益管理器挂到角色身上）';
+comment on column public.t_skill_buff.skill_buff_id is '技能增减益行ID';
+comment on column public.t_skill_buff.skill_id is '所属技能（存技能的 skill_id；一个技能零个及以上增减益行）';
+comment on column public.t_skill_buff.buff_id is '增减益定义（存增减益定义的 buff_id）';
+comment on column public.t_skill_buff.duration_rounds is '作用回合数（正整数；空 / NULL 按 1 读；-1 = 无限回合，只有「作用对象 = 自身且技能类型 = 被动」允许）';
+comment on column public.t_skill_buff.target_type is '作用对象：自身 / 被施放对象（取字典 SKILL_BUFF_TARGET；自身挂到施放者，被施放对象挂到目标；业务规则 §35 R5 / R6）';
+comment on column public.t_skill_buff.created_at is '创建时间';
+comment on column public.t_skill_buff.updated_at is '最后修改时间';
+comment on column public.t_skill_buff.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_skill_buff.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_skill_buff.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_skill_buff add constraint if not exists pk_t_skill_buff primary key (skill_buff_id);
+
+create unique index if not exists uq_t_skill_buff on public.t_skill_buff (skill_id, buff_id, target_type);
+
+create index if not exists idx_t_skill_buff_02 on public.t_skill_buff (skill_id);
 
 -- ======== t-skill-price.json ========
 create table if not exists public.t_skill_price (
@@ -3545,3 +3611,33 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_6ea8732b73d7927799353ad349d', 'CAMPAIGN_BUFF_TARGET', 'CHARACTER', '角色', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_BUFF_TARGET' and item_code = 'CHARACTER');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_BUFF_TARGET_SELF', 'SKILL_BUFF_TARGET', 'SELF', '自身', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_BUFF_TARGET' and item_code = 'SELF');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_df99a33043a776dac0c8c20a0bd', 'SKILL_BUFF_TARGET', 'CAST_TARGET', '被施放对象', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_BUFF_TARGET' and item_code = 'CAST_TARGET');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ITEM_BUFF_TARGET_SELF', 'ITEM_BUFF_TARGET', 'SELF', '自身', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_BUFF_TARGET' and item_code = 'SELF');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ITEM_BUFF_TARGET_USE_TARGET', 'ITEM_BUFF_TARGET', 'USE_TARGET', '被使用对象', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_BUFF_TARGET' and item_code = 'USE_TARGET');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ITEM_BUFF_TIMING_HOLD', 'ITEM_BUFF_TIMING', 'HOLD', '持有', null, 1, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_BUFF_TIMING' and item_code = 'HOLD');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_ITEM_BUFF_TIMING_USE', 'ITEM_BUFF_TIMING', 'USE', '使用', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_BUFF_TIMING' and item_code = 'USE');

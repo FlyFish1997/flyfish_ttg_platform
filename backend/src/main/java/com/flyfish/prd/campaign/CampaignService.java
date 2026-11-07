@@ -106,6 +106,15 @@ public class CampaignService {
      */
     private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
 
+    /**
+     * **增减益管理器**（批次 81 / D102，契约 §78.3 / §78.4 第 1 条）：战役 `PREPARING → ONGOING`
+     * 那一下对全部在用角色挂载一次「被动技能自身行 + 持有物品 HOLD 行」（只挂不结算）。
+     *
+     * 依赖方向与 {@link #mapCellBuffManager} 同一条纪律：它只依赖 `CampaignBuffService` +
+     * `JdbcTemplate`，**不依赖本服务**；本服务注入它，没有回边，不会成环。
+     */
+    private final com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager;
+
     public CampaignService(CampaignRepository campaignRepository,
                            CampaignMemberRepository memberRepository,
                            SessionRepository sessionRepository,
@@ -119,7 +128,8 @@ public class CampaignService {
                            UserRepository userRepository,
                            AiPendingGuard aiPendingGuard,
                            com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager,
-                           com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
+                           com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
+                           com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager) {
         this.campaignRepository = campaignRepository;
         this.memberRepository = memberRepository;
         this.sessionRepository = sessionRepository;
@@ -134,6 +144,7 @@ public class CampaignService {
         this.aiPendingGuard = aiPendingGuard;
         this.mapCellBuffManager = mapCellBuffManager;
         this.campaignSnapshotManager = campaignSnapshotManager;
+        this.campaignBuffManager = campaignBuffManager;
     }
 
     // ---------- 战役 ----------
@@ -658,6 +669,10 @@ public class CampaignService {
         if (CampaignStatuses.PREPARING.equals(campaign.getStatus())) {
             campaign.setStatus(CampaignStatuses.ONGOING);
             campaign.setUpdatedAt(LocalDateTime.now());
+            // （契约 §78.4 第 1 条 / 业务规则 §35 R3）：战役开始 = 第一个「回合开始」——
+            // 对全部在用角色挂载「被动技能自身行（无限 -1）」+「持有物品自身 HOLD 行」，
+            // **只挂不结算**（首回合的结算等各角色自己的行动回合开始）。
+            campaignBuffManager.onCampaignStarted(campaign.getCampaignId());
         }
         return toSessionViews(List.of(session)).get(0);
     }

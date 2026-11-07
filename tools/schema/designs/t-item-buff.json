@@ -1,0 +1,24 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_ITEM_BUFF",
+  "tableDesc": "物品增减益行（一个物品零个及以上行；一行 = 一个增减益 + 作用回合数 + 作用对象 + 作用时点；战役内使用 / 回合开始时由增减益管理器挂到角色或地图格上）",
+  "fields": [
+    { "name": "item_buff_id", "desc": "物品增减益行ID", "type": "字符型", "length": 32 },
+    { "name": "item_id", "desc": "所属物品（存物品的 item_id；一个物品零个及以上增减益行）", "type": "字符型", "length": 32 },
+    { "name": "buff_id", "desc": "增减益定义（存增减益定义的 buff_id）", "type": "字符型", "length": 32 },
+    { "name": "duration_rounds", "desc": "作用回合数（正整数；空 / NULL 按 1 读；物品没有无限回合）", "type": "整型" },
+    { "name": "target_type", "desc": "作用对象：自身 / 被使用对象（取字典 ITEM_BUFF_TARGET；自身挂到使用者，被使用对象挂到目标；业务规则 §35 R5 / R6）", "type": "字符型", "length": 64 },
+    { "name": "timing_type", "desc": "作用时点：持有 / 使用（取字典 ITEM_BUFF_TIMING；作用对象 = 被使用对象时固定为使用；持有 = 回合开始挂载，使用 = 使用物品时挂载）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["item_buff_id"] },
+  "indexes": [
+    { "name": "uq_t_item_buff", "fields": ["item_id", "buff_id", "target_type", "timing_type"], "unique": true },
+    { "fields": ["item_id"] }
+  ]
+}

@@ -47,6 +47,8 @@ import type { PathStep } from './boardLogic'
 // 批次 76 / 契约 §2：「该格增减益」的效果摘要与类别中文复用增减益模块的同一份口径
 // （`effectTarget = ATTR` 显示属性名、否则显示目标名——各写一遍必然打脸）。
 import { categoryLabelOf, effectsSummaryOf } from '../buff/buffShared'
+// 批次 81 / 契约 §78.1：「无限回合」哨兵值 -1（业务规则契约 §35 R8：界面显示「无限」）。
+import { PERMANENT_ROUNDS } from '../../components/ability/abilityShared'
 
 /**
  * **战役桌面**（`docs/接口契约.md` §54.10；原方案文档 `docs/战役管理重做方案.md` 已删除）。
@@ -2422,10 +2424,15 @@ async function confirmPendingMove(): Promise<void> {
       `已移动到 (${toRowNo}, ${toColNo})` +
       (action.staminaCost === null ? '' : `，消耗体力 ${action.staminaCost}`)
     // 契约 §4.2：途经格触发的增减益一并说清（没触发就不加这段）。
+    // 批次 81（§78.1 / 业务规则 §35 R8）：无限回合（-1）显示「无限回合」，不能显示成「剩 -1 回合」。
     const triggered = action.triggeredBuffs ?? []
     if (triggered.length > 0) {
       const labels = triggered
-        .map((buff) => `${buff.buffName ?? buff.buffId}（剩 ${nz(buff.remainingRounds)} 回合）`)
+        .map((buff) =>
+          buff.remainingRounds === PERMANENT_ROUNDS
+            ? `${buff.buffName ?? buff.buffId}（无限回合）`
+            : `${buff.buffName ?? buff.buffId}（剩 ${nz(buff.remainingRounds)} 回合）`
+        )
         .join('、')
       hintText += `；途经格触发增减益：${labels}`
     }
@@ -2735,6 +2742,9 @@ function cellCharactersText(rowNo: number, colNo: number): string {
  * 「该格增减益」（契约 §2 第 6 行）：每条 `名称（类别中文）：效果摘要`，
  * `remainingRounds > 0` 时追加 ` · 剩 N 回合`；多条用 `；` 连接；无 → `无`。
  *
+ * 无限回合（`-1`，业务规则契约 §35 R8 / 契约 §78.1）追加 ` · 无限回合`——
+ * 格实例按现口径不会出现 `-1`，但桌面是共用展示口，新口径的哨兵值不能被读成「没有回合」。
+ *
  * 数据来自 `/board` 的稀疏顶层数组 `cellBuffs`（契约 §73；老后端没有该字段 → `?? []` 当没有）。
  * 效果摘要 / 类别中文复用 `buffShared` 的同一份实现，不在桌面里另写一套文案。
  */
@@ -2749,6 +2759,9 @@ function cellBuffsText(rowNo: number, colNo: number): string {
     .map((buff) => {
       const name = buff.buffName ?? buff.buffId
       const head = `${name}（${categoryLabelOf(buff.buffCategory)}）：${effectsSummaryOf(buff.effects, null)}`
+      if (buff.remainingRounds === PERMANENT_ROUNDS) {
+        return `${head} · 无限回合`
+      }
       return buff.remainingRounds !== null && buff.remainingRounds > 0
         ? `${head} · 剩 ${buff.remainingRounds} 回合`
         : head

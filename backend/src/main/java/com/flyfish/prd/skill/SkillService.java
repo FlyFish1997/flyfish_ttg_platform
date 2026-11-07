@@ -1,5 +1,12 @@
 package com.flyfish.prd.skill;
 
+import com.flyfish.prd.buff.BuffDtos;
+import com.flyfish.prd.buff.BuffEffectEntity;
+import com.flyfish.prd.buff.BuffEffectRepository;
+import com.flyfish.prd.buff.BuffEntity;
+import com.flyfish.prd.buff.BuffRepository;
+import com.flyfish.prd.buff.BuffStatuses;
+import com.flyfish.prd.buff.BuffVisibility;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.dict.DictDtos;
@@ -21,6 +28,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -82,6 +90,24 @@ import java.util.Set;
  *    也**不做** URL 形态校验：它和三类封面的 `coverUrl` 是同一个自由文本字段，
  *    本模块新增的只有"默认图怎么解析"（§25 R3）。
  *
+ * ## 增减益行（批次 81，契约 §78.2 / 业务规则 §35 R1）
+ *
+ * `buffs` 是技能定义的**整体替换子表**（`T_SKILL_BUFF`）：每次保存先删旧行再按新列表插入，
+ * 同一事务；不传 / `null` = 清空全部行。判序严格照契约 §78.2 的判序表 1~10，逐档优先：
+ *
+ * 1. 行数 ≤ **50** → `40000`；
+ * 2. 行内 `buffId` 必填、同一 `(buffId, targetType)` 不能重复（唯一键 `uq_t_skill_buff`）→ `40000`；
+ * 3. 增减益定义不存在 → **`40432`**；
+ * 4. 增减益定义停用 → `40000`；
+ * 5. `targetType` 取字典 `SKILL_BUFF_TARGET` → `40000`（缺省 `SELF`）；
+ * 6. `durationRounds` 缺省取 `T_BUFF.duration_rounds`（再空按 1），主动技能 1~99 → `40000`；
+ * 7. **被动技能**（`skill_type = PASSIVE`）的行只允许 `SELF`（否则 `40000`），
+ *    `durationRounds` **归一为 `-1`（无限回合）且不报错**（前端不给输入框，契约 §78.2 第 7 条）；
+ * 8. **主动技能**的行 1~99，不允许 `-1` → `40000`。
+ *
+ * 读侧 `buffs` 按 **`buffId` 升序**（契约 §78.2），`buffName` / `buffCategory` / `effects` 按定义批量展开
+ * （一次取一批，不做 N+1）；标签取字典（`BUFF_CATEGORY` / `SKILL_BUFF_TARGET`），取不到回落成码值。
+ *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = SKILL`）
  *
  * 照 {@code ItemService#replaceEffects} 的做法用 {@link JdbcTemplate} **先删后插**，
@@ -126,20 +152,51 @@ public class SkillService {
     /** 消耗点数类型的字典编码：`costPointType` 非空时必须取它的启用码值（§36.2）。 */
     private static final String DICT_TYPE_POINT_TYPE = "POINT_TYPE";
 
+    /** 增减益行上限（契约 §78.2 判序第 1 条）。 */
+    private static final int MAX_BUFF_ROWS = 50;
+
+    /** 增减益行的作用回合数范围（契约 §78.2 判序第 6 / 8 条：主动技能 1~99）。 */
+    private static final int MIN_BUFF_ROUNDS = 1;
+    private static final int MAX_BUFF_ROUNDS = 99;
+
+    /** 增减益定义没填 `duration_rounds` 时的缺省（契约 §78.2 判序第 6 条「空按 1」）。 */
+    private static final int DEFAULT_BUFF_ROUNDS = 1;
+
+    /**
+     * 无限回合哨兵：被动技能作用于自身的行（契约 §78.1 / 业务规则 §35 R8）。
+     *
+     * 与运行时 `CampaignBuffManager.PERMANENT_ROUNDS` 是**同一个值、同一个语义**：
+     * 定义层把它写进 `T_SKILL_BUFF.duration_rounds`，挂载时原样成为实例行的 `remaining_rounds`。
+     */
+    private static final int PERMANENT_ROUNDS = -1;
+
+    /** 技能类型「被动」（字典 `SKILL_TYPE`）：被动技能的增减益行只允许作用对象 = 自身。 */
+    private static final String SKILL_TYPE_PASSIVE = "PASSIVE";
+
     private final SkillRepository skillRepository;
     private final DictService dictService;
     private final JdbcTemplate jdbc;
     private final UserService userService;
     private final UserRepository userRepository;
+    private final SkillBuffRepository skillBuffRepository;
+    private final BuffRepository buffRepository;
+    private final BuffEffectRepository buffEffectRepository;
+    private final BuffVisibility buffVisibility;
 
     public SkillService(SkillRepository skillRepository, DictService dictService,
                         JdbcTemplate jdbc, UserService userService,
-                        UserRepository userRepository) {
+                        UserRepository userRepository, SkillBuffRepository skillBuffRepository,
+                        BuffRepository buffRepository, BuffEffectRepository buffEffectRepository,
+                        BuffVisibility buffVisibility) {
         this.skillRepository = skillRepository;
         this.dictService = dictService;
         this.jdbc = jdbc;
         this.userService = userService;
         this.userRepository = userRepository;
+        this.skillBuffRepository = skillBuffRepository;
+        this.buffRepository = buffRepository;
+        this.buffEffectRepository = buffEffectRepository;
+        this.buffVisibility = buffVisibility;
     }
 
     // ---------- 读 ----------
@@ -158,11 +215,13 @@ public class SkillService {
                 .findByStatusOrderByCreatedAtDescSkillIdAsc(statusFilter).stream()
                 .filter(skill -> visible.covers(skill.getCreatorId()))
                 .toList();
-        Map<String, List<SkillDtos.EffectView>> effects = effectsOf(
-                skills.stream().map(SkillEntity::getSkillId).toList());
+        List<String> skillIds = skills.stream().map(SkillEntity::getSkillId).toList();
+        Map<String, List<SkillDtos.EffectView>> effects = effectsOf(skillIds);
+        Map<String, List<SkillDtos.SkillBuffView>> buffs = buffsOf(skillIds);
         return skills.stream()
                 .map(skill -> SkillDtos.SkillView.of(skill,
-                        effects.getOrDefault(skill.getSkillId(), List.of())))
+                        effects.getOrDefault(skill.getSkillId(), List.of()),
+                        buffs.getOrDefault(skill.getSkillId(), List.of())))
                 .toList();
     }
 
@@ -179,11 +238,13 @@ public class SkillService {
         String statusFilter = resolveListStatus(status, admin);
         List<SkillEntity> skills = skillRepository
                 .findByStatusOrderByCreatedAtDescSkillIdAsc(statusFilter);
-        Map<String, List<SkillDtos.EffectView>> effects = effectsOf(
-                skills.stream().map(SkillEntity::getSkillId).toList());
+        List<String> skillIds = skills.stream().map(SkillEntity::getSkillId).toList();
+        Map<String, List<SkillDtos.EffectView>> effects = effectsOf(skillIds);
+        Map<String, List<SkillDtos.SkillBuffView>> buffs = buffsOf(skillIds);
         return skills.stream()
                 .map(skill -> SkillDtos.SkillView.of(skill,
-                        effects.getOrDefault(skill.getSkillId(), List.of())))
+                        effects.getOrDefault(skill.getSkillId(), List.of()),
+                        buffs.getOrDefault(skill.getSkillId(), List.of())))
                 .toList();
     }
 
@@ -224,12 +285,14 @@ public class SkillService {
             return Map.of();
         }
         List<SkillEntity> skills = skillRepository.findAllById(skillIds);
-        Map<String, List<SkillDtos.EffectView>> effects = effectsOf(
-                skills.stream().map(SkillEntity::getSkillId).toList());
+        List<String> ids = skills.stream().map(SkillEntity::getSkillId).toList();
+        Map<String, List<SkillDtos.EffectView>> effects = effectsOf(ids);
+        Map<String, List<SkillDtos.SkillBuffView>> buffs = buffsOf(ids);
         Map<String, SkillDtos.SkillView> views = new HashMap<>();
         for (SkillEntity skill : skills) {
             views.put(skill.getSkillId(), SkillDtos.SkillView.of(skill,
-                    effects.getOrDefault(skill.getSkillId(), List.of())));
+                    effects.getOrDefault(skill.getSkillId(), List.of()),
+                    buffs.getOrDefault(skill.getSkillId(), List.of())));
         }
         return views;
     }
@@ -255,6 +318,7 @@ public class SkillService {
         skillRepository.save(skill);
 
         replaceEffects(skill.getSkillId(), valid.effects(), now);
+        replaceBuffs(skill.getSkillId(), valid.buffs(), now);
         return viewOf(skill);
     }
 
@@ -290,6 +354,7 @@ public class SkillService {
         skillRepository.save(skill);
 
         replaceEffects(skillId, valid.effects(), skill.getUpdatedAt());
+        replaceBuffs(skillId, valid.buffs(), skill.getUpdatedAt());
         return viewOf(skill);
     }
 
@@ -393,11 +458,14 @@ public class SkillService {
         return groupA != null && groupA.equals(groupB);
     }
 
-    /** 单条视图（带 effects）：详情 / 写接口回显 / 启停回显都走它，保证形状只有一处定义。 */
+    /** 单条视图（带 effects 与 buffs）：详情 / 写接口回显 / 启停回显都走它，保证形状只有一处定义。 */
     private SkillDtos.SkillView viewOf(SkillEntity skill) {
-        List<SkillDtos.EffectView> effects = effectsOf(List.of(skill.getSkillId()))
+        List<String> ids = List.of(skill.getSkillId());
+        List<SkillDtos.EffectView> effects = effectsOf(ids)
                 .getOrDefault(skill.getSkillId(), List.of());
-        return SkillDtos.SkillView.of(skill, effects);
+        List<SkillDtos.SkillBuffView> buffs = buffsOf(ids)
+                .getOrDefault(skill.getSkillId(), List.of());
+        return SkillDtos.SkillView.of(skill, effects, buffs);
     }
 
     // ---------- 给别的模块用的入口 ----------
@@ -499,6 +567,9 @@ public class SkillService {
         // 12. 技能图标可选、≤ 500，超长 → 40000（默认素材通用规则 §25 R5）
         assertTextWithinLimit(request.iconUrl(), MAX_ICON_URL_LENGTH, "iconUrl");
 
+        // 13. 增减益行（批次 81，契约 §78.2 判序表 1~10）
+        List<ValidSkillBuff> buffs = validateBuffRows(request.buffs(), skillType);
+
         return new ValidSkill(skillName, request.skillDesc(), skillType, skillLevel,
                 request.effectDesc(), request.costDesc(), cost.costPointType(),
                 cost.costAmount(), buffDurationRounds,
@@ -512,7 +583,7 @@ public class SkillService {
                 // 这里**不**把空白归一成 null：`T_SKILL.icon_url` 存的就是"用户填了什么"，
                 // 空串与 null 在读侧同义（DefaultAssets.skillIconUrl 的 hasText 一并覆盖），
                 // 多一次归一化只是让"库里到底是什么"多一种形态。
-                request.iconUrl(), effects);
+                request.iconUrl(), effects, buffs);
     }
 
     /**
@@ -601,6 +672,101 @@ public class SkillService {
         return checked;
     }
 
+    /**
+     * 增减益行的统一校验（批次 81，契约 §78.2 判序表 1~10；**判序即优先级**）。
+     *
+     * 分档而不是逐行判：同一档的规则对**所有行**都过一遍才进下一档，这样
+     * 「第 3 行定义停用、第 5 行定义不存在」报的是「不存在」（档 3 先于档 4），
+     * 与契约表里的先后一致；行内字段（buffId / 重复行）在档 2 就判掉。
+     */
+    private List<ValidSkillBuff> validateBuffRows(List<SkillDtos.SaveSkillBuffItem> rows,
+                                                  String skillType) {
+        // 1. 行数 ≤ 50（契约 §78.2 判序第 1 条）
+        if (rows != null && rows.size() > MAX_BUFF_ROWS) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "buffs 行数不能超过 " + MAX_BUFF_ROWS + "，当前 " + rows.size());
+        }
+        if (rows == null || rows.isEmpty()) {
+            // 不传 / null = 空数组 = 清空全部行（契约 §78.2：PUT 整体替换）
+            return List.of();
+        }
+
+        // 2. 行内 buffId 必填；targetType 缺省 SELF；同一 (buffId,targetType) 不能重复
+        //    （唯一键 uq_t_skill_buff 的服务层前置拦截，落库时撞约束会变成 500）
+        List<NormalizedSkillBuff> normalized = new ArrayList<>(rows.size());
+        Set<String> seen = new HashSet<>();
+        for (SkillDtos.SaveSkillBuffItem row : rows) {
+            if (row == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "buffs 里不能有 null 项");
+            }
+            String buffId = blankToNull(row.buffId());
+            if (buffId == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "buffs[].buffId 必填");
+            }
+            String targetType = blankToNull(row.targetType());
+            if (targetType == null) {
+                targetType = SkillBuffTargets.SELF;
+            }
+            if (!seen.add(buffId + "\u0000" + targetType)) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "buffs 里同一个增减益 + 作用对象不能出现两次："
+                                + buffId + " / " + targetType);
+            }
+            normalized.add(new NormalizedSkillBuff(buffId, row.durationRounds(), targetType));
+        }
+
+        // 3. 增减益定义存在 → 40432（批量取；逐行按输入顺序报第一个不存在的）
+        List<String> buffIds = normalized.stream().map(NormalizedSkillBuff::buffId).toList();
+        Map<String, BuffEntity> definitions = buffDefinitions(buffIds);
+        for (NormalizedSkillBuff row : normalized) {
+            if (!definitions.containsKey(row.buffId())) {
+                // 写入口只要求「定义存在」，不看调用者可见性（契约 §78.6：技能 / 物品是公共内容）
+                throw new BizException(ErrorCode.BUFF_NOT_FOUND, "增减益不存在：" + row.buffId());
+            }
+        }
+
+        // 4. 增减益定义启用 → 40000（停用的定义不能新挂到技能上，§70.4 第 6 条同一口径）
+        for (NormalizedSkillBuff row : normalized) {
+            if (!BuffStatuses.ENABLED.equals(definitions.get(row.buffId()).getStatus())) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "增减益未启用，不能挂到技能上：" + row.buffId());
+            }
+        }
+
+        // 5. targetType 取字典 SKILL_BUFF_TARGET 的启用码值 → 40000
+        for (NormalizedSkillBuff row : normalized) {
+            dictService.requireCode(SkillBuffTargets.DICT_TYPE, row.targetType(),
+                    "buffs[].targetType");
+        }
+
+        // 6~8. 作用回合数 + 技能类型联动
+        List<ValidSkillBuff> checked = new ArrayList<>(normalized.size());
+        for (NormalizedSkillBuff row : normalized) {
+            if (SKILL_TYPE_PASSIVE.equals(skillType)) {
+                // 7. 被动技能：只允许 SELF；回合数归一为 -1（无限），前端不给输入框，后端不报错
+                if (!SkillBuffTargets.SELF.equals(row.targetType())) {
+                    throw new BizException(ErrorCode.PARAM_INVALID,
+                            "被动技能的增减益行只允许作用对象 = SELF（当前 "
+                                    + row.targetType() + "）");
+                }
+                checked.add(new ValidSkillBuff(row.buffId(), PERMANENT_ROUNDS, row.targetType()));
+                continue;
+            }
+            // 6 / 8. 主动技能：缺省取增减益定义 duration_rounds（空按 1），必须 1~99（-1 不合法）
+            int rounds = row.durationRounds() == null
+                    ? defaultBuffRounds(definitions.get(row.buffId()))
+                    : row.durationRounds();
+            if (rounds < MIN_BUFF_ROUNDS || rounds > MAX_BUFF_ROUNDS) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "buffs[].durationRounds 必须在 " + MIN_BUFF_ROUNDS + " ~ "
+                                + MAX_BUFF_ROUNDS + " 之间（当前 " + rounds
+                                + "）；主动技能不允许无限回合");
+            }
+            checked.add(new ValidSkillBuff(row.buffId(), rounds, row.targetType()));
+        }
+        return checked;
+    }
+
     /** 查一个字典项（**只要启用项**）：不是该字典的启用码值 → `40000`。 */
     private DictDtos.DictItemView requireDictItem(String dictType, String code, String fieldLabel) {
         return dictService.listByType(dictType).stream()
@@ -677,6 +843,122 @@ public class SkillService {
         return byOwner;
     }
 
+    /**
+     * 整体替换一个技能的增减益行（写 `T_SKILL_BUFF`，契约 §78.2 / 业务规则 §35 R1）。
+     *
+     * 先删后插：批量 `delete` 是**立即执行**的 DML（`flushAutomatically` 先把事务里未落库的
+     * 改动刷出去），不会出现 Hibernate「先插后删」撞 `uq_t_skill_buff` 的顺序问题
+     * （与 {@link #replaceEffects} 的 JdbcTemplate 先删后插同一条理由）。
+     */
+    private void replaceBuffs(String skillId, List<ValidSkillBuff> buffs, LocalDateTime now) {
+        skillBuffRepository.deleteAllOfSkill(skillId);
+        List<SkillBuffEntity> rows = new ArrayList<>(buffs.size());
+        for (ValidSkillBuff buff : buffs) {
+            rows.add(SkillBuffEntity.create(UserService.newId(), skillId, buff.buffId(),
+                    buff.durationRounds(), buff.targetType(), now));
+        }
+        skillBuffRepository.saveAll(rows);
+    }
+
+    /**
+     * 一次读出若干技能的增减益行视图（契约 §78.2：按 **`buffId` 升序**）。
+     *
+     * 定义 / 效果行 / 字典标签各取一批（**不做 N+1**）：列表页可能几十个技能，逐行查定义就是
+     * 几十次往返。定义被外力删除（无外键，脏数据）时回显 `null` 名称与空效果，不把整张列表打成 500
+     * （与 `BuffDtos.BuffView` 对历史定义的处理方向一致）。
+     */
+    private Map<String, List<SkillDtos.SkillBuffView>> buffsOf(Collection<String> skillIds) {
+        if (skillIds.isEmpty()) {
+            return Map.of();
+        }
+        List<SkillBuffEntity> rows = skillBuffRepository
+                .findBySkillIdInOrderBySkillIdAscBuffIdAscTargetTypeAsc(skillIds);
+        if (rows.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, BuffEntity> definitions = buffDefinitions(rows.stream()
+                .map(SkillBuffEntity::getBuffId)
+                .filter(buffId -> buffId != null)
+                .toList());
+        Map<String, List<BuffDtos.BuffEffectView>> effects = effectsByBuff(definitions.keySet());
+        Map<String, String> categoryLabels = buffVisibility.categoryLabels();
+        Map<String, String> targetLabels = dictLabels(SkillBuffTargets.DICT_TYPE);
+
+        Map<String, List<SkillDtos.SkillBuffView>> bySkill = new HashMap<>();
+        for (SkillBuffEntity row : rows) {
+            BuffEntity definition = row.getBuffId() == null
+                    ? null : definitions.get(row.getBuffId());
+            String category = definition == null ? null : definition.getBuffCategory();
+            bySkill.computeIfAbsent(row.getSkillId(), key -> new ArrayList<>())
+                    .add(new SkillDtos.SkillBuffView(
+                            row.getBuffId(),
+                            definition == null ? null : definition.getBuffName(),
+                            category,
+                            labelOf(categoryLabels, category),
+                            row.getDurationRounds(),
+                            row.getTargetType(),
+                            labelOf(targetLabels, row.getTargetType()),
+                            row.getBuffId() == null
+                                    ? List.of()
+                                    : effects.getOrDefault(row.getBuffId(), List.of())));
+        }
+        return bySkill;
+    }
+
+    /** 一次取一批增减益定义（校验判序 3 / 4 与读侧共用；批量读，不做 N+1）。 */
+    private Map<String, BuffEntity> buffDefinitions(Collection<String> buffIds) {
+        Map<String, BuffEntity> definitions = new HashMap<>();
+        if (!buffIds.isEmpty()) {
+            buffRepository.findAllById(new LinkedHashSet<>(buffIds))
+                    .forEach(buff -> definitions.put(buff.getBuffId(), buff));
+        }
+        return definitions;
+    }
+
+    /** 一批增减益定义的效果行（按 `(effectTarget, attrCode)` 升序；调用方按 `buffId` 分组）。 */
+    private Map<String, List<BuffDtos.BuffEffectView>> effectsByBuff(Collection<String> buffIds) {
+        if (buffIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<BuffDtos.BuffEffectView>> byBuff = new HashMap<>();
+        for (BuffEffectEntity effect : buffEffectRepository
+                .findByBuffIdInOrderByBuffIdAscEffectTargetAscAttrCodeAsc(buffIds)) {
+            byBuff.computeIfAbsent(effect.getBuffId(), key -> new ArrayList<>())
+                    .add(new BuffDtos.BuffEffectView(effect.getEffectTarget(),
+                            effect.getAttrCode(), effect.getEffectValue()));
+        }
+        return byBuff;
+    }
+
+    /**
+     * 行的 `durationRounds` 缺省值：取增减益定义的 `T_BUFF.duration_rounds`
+     * （**空按 1 读**，契约 §78.2 判序第 6 条）。
+     */
+    private static int defaultBuffRounds(BuffEntity definition) {
+        Integer rounds = definition == null ? null : definition.getDurationRounds();
+        return rounds == null ? DEFAULT_BUFF_ROUNDS : rounds;
+    }
+
+    /** 字典码值 → 中文标签（只出启用项；一次取全类型，不逐行查）。 */
+    private Map<String, String> dictLabels(String dictType) {
+        Map<String, String> labels = new HashMap<>();
+        for (DictDtos.DictItemView item : dictService.listByType(dictType)) {
+            if (item.itemCode() != null) {
+                labels.put(item.itemCode(), item.itemLabel());
+            }
+        }
+        return labels;
+    }
+
+    /** 取标签；取不到回落成码值本身（历史定义不该因为字典改动而变成空白标签）。 */
+    private static String labelOf(Map<String, String> labels, String code) {
+        if (code == null) {
+            return null;
+        }
+        String label = labels.get(code);
+        return label == null ? code : label;
+    }
+
     // ---------- 小工具 ----------
 
     private static String blankToNull(String value) {
@@ -750,7 +1032,16 @@ public class SkillService {
             Integer useRange,
             Integer effectRange,
             String iconUrl,
-            List<SkillDtos.EffectInput> effects) {
+            List<SkillDtos.EffectInput> effects,
+            List<ValidSkillBuff> buffs) {
+    }
+
+    /** 校验通过的增减益行（`durationRounds` 已按技能类型归一：被动行恒 `-1`）。 */
+    private record ValidSkillBuff(String buffId, int durationRounds, String targetType) {
+    }
+
+    /** 增减益行校验的中间态：缺省值（targetType 等）已补齐、取值尚未校验。 */
+    private record NormalizedSkillBuff(String buffId, Integer durationRounds, String targetType) {
     }
 
     /** 归一化后的消耗两字段（`costPointType` 为 null 时 `costAmount` 恒 0）。 */

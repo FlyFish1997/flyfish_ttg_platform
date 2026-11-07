@@ -1,6 +1,7 @@
 package com.flyfish.prd.item;
 
 import com.flyfish.prd.asset.DefaultAssets;
+import com.flyfish.prd.buff.BuffDtos;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -30,6 +31,10 @@ import java.util.List;
  * 另用 `iconIsDefault` 说清楚"这个值是不是默认图"。
  * 与其它默认图**不同的一点**：物品的默认图**按 `item_type` 挑**（七个码值各一张，未知落通用兜底图），
  * 所以读侧解析除了自定义值还要带上类型（`DefaultAssets.itemIconUrl(itemType,customUrl)`）。
+ *
+ * （批次 81，契约 §78.2 / 业务规则 §35 R1）`SaveItemRequest` 末尾加可选 `buffs`（增减益行），
+ * `ItemView` 末尾加 `buffs`（**无行 = 空数组，不返回 `null`**）。「行」= 一个增减益 + 作用回合数 +
+ * 作用对象 + 作用时点；保存是**整体替换**子表（不传 = 清空全部行）。
  */
 public final class ItemDtos {
 
@@ -46,6 +51,19 @@ public final class ItemDtos {
      * 码值真源是字典，不是编译期常量。
      */
     public record ItemEffectInput(String attrCode, Integer numValue) {
+    }
+
+    /**
+     * `buffs` 的一项入参（契约 §78.2 的 `SaveItemBuffItem`）。
+     *
+     * - `buffId` 必填，且必须是**存在 + 启用**的增减益定义，否则 `40432` / `40000`；
+     * - `durationRounds` **可空**：空 = 取增减益定义的 `T_BUFF.duration_rounds`（再空按 1）；
+     *   取值 1~99，**物品没有无限回合**（`-1` → `40000`）；
+     * - `targetType` **可空，缺省 `SELF`**；`timingType` **可空，缺省 `HOLD`**；
+     *   取 `USE_TARGET` 时后端把 `timingType` **归一为 `USE`**（用户规则 8，不报错）。
+     */
+    public record SaveItemBuffItem(String buffId, Integer durationRounds, String targetType,
+                                   String timingType) {
     }
 
     /**
@@ -93,6 +111,12 @@ public final class ItemDtos {
      * `iconUrl` 按列顺序落在 `effectRange` 之后、`effects` 之前。它是**自由文本、没有任何联动校验**
      * （不强制必填、不校验 URL 形态，§25 R5：'必须上传或使用默认'由界面保证），
      * 只有长度 ≤ 500 一条；**PUT 不传它就等于「改回默认物品图标」**（§25 R1：用默认是可撤销的选择）。
+     *
+     * （批次 81，契约 §78.2）末尾追加 `buffs`：**可选、缺省 / `null` = 空数组**；
+     * PUT 是整体替换，不传 = **清空全部增减益行**。
+     *
+     * 保留旧的 19 参构造器：契约 §78 之前的既有调用方（`DemoDataSeeder` 的验收物品、
+     * 各测试夹具）不传 `buffs`，用兼容构造器补 `null` 即可，不必逐处改调用。
      */
     public record SaveItemRequest(
             String itemName,
@@ -116,11 +140,50 @@ public final class ItemDtos {
             Integer effectRange,
             /** 物品图标地址，**可选**；不传 / `null` / 空串都等于「用默认物品图标」（§25 R3 / R5）。 */
             String iconUrl,
-            List<ItemEffectInput> effects) {
+            List<ItemEffectInput> effects,
+            /** 增减益行（契约 §78.2）：**可选、缺省 / `null` = 空数组**；PUT 整体替换（不传 = 清空）。 */
+            List<SaveItemBuffItem> buffs) {
+
+        /** 兼容构造器：契约 §78 之前的调用方不传 `buffs`（= 没有增减益行）。 */
+        public SaveItemRequest(String itemName, String itemType, String armorPart,
+                               Integer volume, Integer capacity, String itemDesc,
+                               String effectDesc, Integer healAmount, Integer weaponDamage,
+                               String handHoldMode, Integer stackable, Integer isCurrency,
+                               Integer firstStrike, Integer reviveEffect, Integer attackRange,
+                               Integer useRange, Integer effectRange, String iconUrl,
+                               List<ItemEffectInput> effects) {
+            this(itemName, itemType, armorPart, volume, capacity, itemDesc, effectDesc,
+                    healAmount, weaponDamage, handHoldMode, stackable, isCurrency, firstStrike,
+                    reviveEffect, attackRange, useRange, effectRange, iconUrl, effects, null);
+        }
     }
 
     /** 出参里的一项数值修正（与入参同形）。 */
     public record ItemEffectView(String attrCode, Integer numValue) {
+    }
+
+    /**
+     * 物品增减益行视图（契约 §78.2 的 `ItemBuffView`，**10 项**）。
+     *
+     * 前 8 项与 {@code SkillDtos.SkillBuffView} 同名同义（`buffId` / `buffName` / `buffCategory` /
+     * `buffCategoryLabel` / `durationRounds` / `targetType` / `targetTypeLabel` / `effects`），
+     * 物品多两项：`timingType`（`HOLD` / `USE`）+ `timingTypeLabel`。
+     *
+     * `durationRounds` **原样返回**：物品没有无限回合，正常值是 1~99。
+     * 两个 label 都是**字典中文标签**，取不到时回落成码值本身（与 `BuffDtos.BuffView#of` 同一条做法）。
+     */
+    public record ItemBuffView(
+            String buffId,
+            String buffName,
+            String buffCategory,
+            String buffCategoryLabel,
+            Integer durationRounds,
+            String targetType,
+            String targetTypeLabel,
+            List<BuffDtos.BuffEffectView> effects,
+            /** 作用时点（契约 §78.2：`SkillBuffView` 的 8 项 **+** 这 2 项）。 */
+            String timingType,
+            String timingTypeLabel) {
     }
 
     /**
@@ -160,6 +223,9 @@ public final class ItemDtos {
      * 加 `iconUrl` + `iconIsDefault`（按列顺序落在 `effectRange` 与 `status` 之间），共 **25 项**。
      * `iconUrl` 是**生效值**（默认素材通用规则 §25 R4：**永不为 null**）：自定义地址，或者按
      * `itemType` 挑出来的默认图地址；`iconIsDefault` 说它是不是默认图。
+     *
+     * （批次 81，契约 §78.2）末尾追加 `buffs`，共 **26 项**：物品增减益行，按 `buffId` 升序；
+     * **无行 = 空数组，不返回 `null`**。
      */
     public record ItemView(
             String itemId,
@@ -190,9 +256,12 @@ public final class ItemDtos {
             String status,
             List<ItemEffectView> effects,
             LocalDateTime createdAt,
-            LocalDateTime updatedAt) {
+            LocalDateTime updatedAt,
+            /** 增减益行（契约 §78.2）：**无行 = 空数组**，不返回 `null`；按 `buffId` 升序。 */
+            List<ItemBuffView> buffs) {
 
-        static ItemView of(ItemEntity item, List<ItemEffectView> effects) {
+        static ItemView of(ItemEntity item, List<ItemEffectView> effects,
+                           List<ItemBuffView> buffs) {
             return new ItemView(
                     item.getItemId(), item.getCreatorId(),
                     item.getItemName(), item.getItemType(), item.getArmorPart(),
@@ -219,7 +288,8 @@ public final class ItemDtos {
                     // 不在这里重写映射：物品的默认图是七张，散开写迟早与其它调用方漂移。
                     DefaultAssets.itemIconUrl(item.getItemType(), item.getIconUrl()),
                     DefaultAssets.isDefaultItemIcon(item.getIconUrl()),
-                    item.getStatus(), effects, item.getCreatedAt(), item.getUpdatedAt());
+                    item.getStatus(), effects, item.getCreatedAt(), item.getUpdatedAt(),
+                    buffs == null ? List.of() : buffs);
         }
     }
 

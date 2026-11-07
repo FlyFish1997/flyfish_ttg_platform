@@ -1,7 +1,15 @@
 package com.flyfish.prd.item;
 
+import com.flyfish.prd.buff.BuffDtos;
+import com.flyfish.prd.buff.BuffEffectEntity;
+import com.flyfish.prd.buff.BuffEffectRepository;
+import com.flyfish.prd.buff.BuffEntity;
+import com.flyfish.prd.buff.BuffRepository;
+import com.flyfish.prd.buff.BuffStatuses;
+import com.flyfish.prd.buff.BuffVisibility;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.dict.DictDtos;
 import com.flyfish.prd.dict.DictService;
 import com.flyfish.prd.user.UserService;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,6 +24,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -136,6 +145,26 @@ import java.util.Set;
  * 默认图不是一张而是**按 `item_type` 挑的七张**（未知 / 空落通用兜底图），但选图与补值
  * 全在读侧（{@code DefaultAssets.itemIconUrl}，§25 R3）：本类只负责"用户填了什么就存什么"。
  *
+ * ## 增减益行（批次 81，契约 §78.2 / 业务规则 §35 R1）
+ *
+ * `buffs` 是物品定义的**整体替换子表**（`T_ITEM_BUFF`）：每次保存先删旧行再按新列表插入，
+ * 同一事务；不传 / `null` = 清空全部行。判序严格照契约 §78.2 的判序表 1~10：
+ *
+ * 1. 行数 ≤ **50** → `40000`；
+ * 2. 行内 `buffId` 必填、同一 `(buffId, targetType, timingType)` 不能重复 → `40000`；
+ * 3. 增减益定义不存在 → **`40432`**；
+ * 4. 增减益定义停用 → `40000`；
+ * 5. `targetType` / `timingType` 取对应字典的启用码值 → `40000`（缺省 `SELF` / `HOLD`）；
+ * 6. `durationRounds` 缺省取 `T_BUFF.duration_rounds`（再空按 1），1~99 → `40000`（物品没有无限回合）；
+ * 9. `targetType = USE_TARGET` → `timingType` **归一为 `USE`**（用户规则 8，不报错）；
+ * 10. `timingType = USE` 的行只允许出现在**消耗品**（`item_type = CONSUMABLE`）上 → `40000`。
+ *
+ * 第 9 条是**归一化**而不是报错，所以它必须在第 2 条判重之前做：唯一键把 `timing_type` 算进去了，
+ * 若先判重再归一，「同一增减益 + `USE_TARGET` + `HOLD` / `USE` 两行」会以约束违例掉成 500。
+ *
+ * 读侧 `buffs` 按 **`buffId` 升序**（契约 §78.2），`buffName` / `buffCategory` / `effects` 按定义批量展开
+ * （一次取一批，不做 N+1）；标签取字典，取不到回落成码值。
+ *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = ITEM`）
  *
  * 用 {@link JdbcTemplate} 而不是给属性表建 JPA 实体：这张表是**多态**子表
@@ -183,14 +212,34 @@ public class ItemService {
     /** 物品图标地址上限（默认素材通用规则 §25 R5：`iconUrl` ≤ 500，与列宽同源）。 */
     private static final int MAX_ICON_URL_LENGTH = 500;
 
+    /** 增减益行上限（契约 §78.2 判序第 1 条）。 */
+    private static final int MAX_BUFF_ROWS = 50;
+
+    /** 增减益行的作用回合数范围（契约 §78.2 判序第 6 条：1~99；**物品没有无限回合**）。 */
+    private static final int MIN_BUFF_ROUNDS = 1;
+    private static final int MAX_BUFF_ROUNDS = 99;
+
+    /** 增减益定义没填 `duration_rounds` 时的缺省（契约 §78.2 判序第 6 条「空按 1」）。 */
+    private static final int DEFAULT_BUFF_ROUNDS = 1;
+
     private final ItemRepository itemRepository;
     private final DictService dictService;
     private final JdbcTemplate jdbc;
+    private final ItemBuffRepository itemBuffRepository;
+    private final BuffRepository buffRepository;
+    private final BuffEffectRepository buffEffectRepository;
+    private final BuffVisibility buffVisibility;
 
-    public ItemService(ItemRepository itemRepository, DictService dictService, JdbcTemplate jdbc) {
+    public ItemService(ItemRepository itemRepository, DictService dictService, JdbcTemplate jdbc,
+                       ItemBuffRepository itemBuffRepository, BuffRepository buffRepository,
+                       BuffEffectRepository buffEffectRepository, BuffVisibility buffVisibility) {
         this.itemRepository = itemRepository;
         this.dictService = dictService;
         this.jdbc = jdbc;
+        this.itemBuffRepository = itemBuffRepository;
+        this.buffRepository = buffRepository;
+        this.buffEffectRepository = buffEffectRepository;
+        this.buffVisibility = buffVisibility;
     }
 
     // ---------- 读 ----------
@@ -217,18 +266,29 @@ public class ItemService {
 
         Map<String, List<ItemDtos.ItemEffectView>> effects =
                 effectsOf(items.stream().map(ItemEntity::getItemId).toList());
+        Map<String, List<ItemDtos.ItemBuffView>> buffs = buffsOf(
+                items.stream().map(ItemEntity::getItemId).toList());
         return items.stream()
                 .map(item -> ItemDtos.ItemView.of(item,
-                        effects.getOrDefault(item.getItemId(), List.of())))
+                        effects.getOrDefault(item.getItemId(), List.of()),
+                        buffs.getOrDefault(item.getItemId(), List.of())))
                 .toList();
     }
 
-    /** 详情（**任意状态**都可读，契约 §26.2）；不存在 → `40415`。响应带 `effects`。 */
+    /** 详情（**任意状态**都可读，契约 §26.2）；不存在 → `40415`。响应带 `effects` 与 `buffs`。 */
     @Transactional(readOnly = true)
     public ItemDtos.ItemView detail(String itemId) {
-        ItemEntity item = requireItem(itemId);
-        return ItemDtos.ItemView.of(item, effectsOf(List.of(itemId))
-                .getOrDefault(itemId, List.of()));
+        return viewOf(requireItem(itemId));
+    }
+
+    /** 单条视图（带 effects 与 buffs）：详情 / 写接口回显 / 启停回显都走它，形状只有一处定义。 */
+    private ItemDtos.ItemView viewOf(ItemEntity item) {
+        List<String> ids = List.of(item.getItemId());
+        List<ItemDtos.ItemEffectView> effects = effectsOf(ids)
+                .getOrDefault(item.getItemId(), List.of());
+        List<ItemDtos.ItemBuffView> buffs = buffsOf(ids)
+                .getOrDefault(item.getItemId(), List.of());
+        return ItemDtos.ItemView.of(item, effects, buffs);
     }
 
     // ---------- 写 ----------
@@ -252,6 +312,7 @@ public class ItemService {
         itemRepository.save(item);
 
         replaceEffects(item.getItemId(), valid.effects(), now);
+        replaceBuffs(item.getItemId(), valid.buffs(), now);
         return detail(item.getItemId());
     }
 
@@ -273,6 +334,7 @@ public class ItemService {
         itemRepository.save(item);
 
         replaceEffects(itemId, valid.effects(), item.getUpdatedAt());
+        replaceBuffs(itemId, valid.buffs(), item.getUpdatedAt());
         return detail(itemId);
     }
 
@@ -591,10 +653,117 @@ public class ItemService {
             checked.add(new ItemDtos.ItemEffectInput(attrCode, effect.numValue()));
         }
 
+        // 9. 增减益行（批次 81，契约 §78.2 判序表 1~10）
+        List<ValidItemBuff> buffs = validateBuffRows(request.buffs(), itemType);
+
         return new ValidItem(itemName, itemType, armorPart, volume, capacity,
                 request.itemDesc(), request.effectDesc(), healAmount, weaponDamage, handHoldMode,
                 stackable, isCurrency, firstStrike, reviveEffect, attackRange, useRange,
-                effectRange, request.iconUrl(), checked);
+                effectRange, request.iconUrl(), checked, buffs);
+    }
+
+    /**
+     * 增减益行的统一校验（批次 81，契约 §78.2 判序表 1~10；**判序即优先级**）。
+     *
+     * 分档而不是逐行判：同一档的规则对**所有行**都过一遍才进下一档，这样
+     * 「第 3 行定义停用、第 5 行定义不存在」报的是「不存在」（档 3 先于档 4）。
+     *
+     * 档 2 内先做**缺省 + 第 9 条归一**（`USE_TARGET` → `timingType = USE`）再判重：
+     * 唯一键把 `timing_type` 算进去了，不先归一的话「同一增减益 + `USE_TARGET` + HOLD / USE 两行」
+     * 会以约束违例掉成 500（见类注释）。
+     */
+    private List<ValidItemBuff> validateBuffRows(List<ItemDtos.SaveItemBuffItem> rows,
+                                                 String itemType) {
+        // 1. 行数 ≤ 50（契约 §78.2 判序第 1 条）
+        if (rows != null && rows.size() > MAX_BUFF_ROWS) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "buffs 行数不能超过 " + MAX_BUFF_ROWS + "，当前 " + rows.size());
+        }
+        if (rows == null || rows.isEmpty()) {
+            // 不传 / null = 空数组 = 清空全部行（契约 §78.2：PUT 整体替换）
+            return List.of();
+        }
+
+        // 2. 行内 buffId 必填；targetType 缺省 SELF、timingType 缺省 HOLD；
+        //    第 9 条归一见下；同一 (buffId,targetType,timingType) 不能重复
+        List<NormalizedItemBuff> normalized = new ArrayList<>(rows.size());
+        Set<String> seen = new HashSet<>();
+        for (ItemDtos.SaveItemBuffItem row : rows) {
+            if (row == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "buffs 里不能有 null 项");
+            }
+            String buffId = blankToNull(row.buffId());
+            if (buffId == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "buffs[].buffId 必填");
+            }
+            String targetType = blankToNull(row.targetType());
+            if (targetType == null) {
+                targetType = ItemBuffTargets.SELF;
+            }
+            String timingType = blankToNull(row.timingType());
+            if (timingType == null) {
+                timingType = ItemBuffTimings.HOLD;
+            }
+            // 9. 作用对象 = 被使用对象 → 作用时点固定为「使用」（用户规则 8；后端归一、不报错）
+            if (ItemBuffTargets.USE_TARGET.equals(targetType)) {
+                timingType = ItemBuffTimings.USE;
+            }
+            if (!seen.add(buffId + "\u0000" + targetType + "\u0000" + timingType)) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "buffs 里同一个增减益 + 作用对象 + 作用时点不能出现两次："
+                                + buffId + " / " + targetType + " / " + timingType);
+            }
+            normalized.add(new NormalizedItemBuff(buffId, row.durationRounds(),
+                    targetType, timingType));
+        }
+
+        // 3. 增减益定义存在 → 40432（批量取；逐行按输入顺序报第一个不存在的）
+        List<String> buffIds = normalized.stream().map(NormalizedItemBuff::buffId).toList();
+        Map<String, BuffEntity> definitions = buffDefinitions(buffIds);
+        for (NormalizedItemBuff row : normalized) {
+            if (!definitions.containsKey(row.buffId())) {
+                // 写入口只要求「定义存在」，不看调用者可见性（契约 §78.6：技能 / 物品是公共内容）
+                throw new BizException(ErrorCode.BUFF_NOT_FOUND, "增减益不存在：" + row.buffId());
+            }
+        }
+
+        // 4. 增减益定义启用 → 40000（停用的定义不能新挂到物品上，§70.4 第 6 条同一口径）
+        for (NormalizedItemBuff row : normalized) {
+            if (!BuffStatuses.ENABLED.equals(definitions.get(row.buffId()).getStatus())) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "增减益未启用，不能挂到物品上：" + row.buffId());
+            }
+        }
+
+        // 5. targetType / timingType 取对应字典的启用码值 → 40000
+        for (NormalizedItemBuff row : normalized) {
+            dictService.requireCode(ItemBuffTargets.DICT_TYPE, row.targetType(),
+                    "buffs[].targetType");
+            dictService.requireCode(ItemBuffTimings.DICT_TYPE, row.timingType(),
+                    "buffs[].timingType");
+        }
+
+        // 6 / 10. 作用回合数 1~99（缺省取定义，空按 1）+ 使用行只允许消耗品
+        List<ValidItemBuff> checked = new ArrayList<>(normalized.size());
+        for (NormalizedItemBuff row : normalized) {
+            int rounds = row.durationRounds() == null
+                    ? defaultBuffRounds(definitions.get(row.buffId()))
+                    : row.durationRounds();
+            if (rounds < MIN_BUFF_ROUNDS || rounds > MAX_BUFF_ROUNDS) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "buffs[].durationRounds 必须在 " + MIN_BUFF_ROUNDS + " ~ "
+                                + MAX_BUFF_ROUNDS + " 之间（当前 " + rounds
+                                + "）；物品没有无限回合");
+            }
+            if (ItemBuffTimings.USE.equals(row.timingType())
+                    && !ItemTypes.CONSUMABLE.equals(itemType)) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "只有消耗品能挂「使用时点 = 使用」的增减益行（当前 itemType="
+                                + itemType + "）");
+            }
+            checked.add(new ValidItemBuff(row.buffId(), rounds, row.targetType(), row.timingType()));
+        }
+        return checked;
     }
 
     /**
@@ -684,6 +853,124 @@ public class ItemService {
         return byItem;
     }
 
+    /**
+     * 整体替换一个物品的增减益行（写 `T_ITEM_BUFF`，契约 §78.2 / 业务规则 §35 R1）。
+     *
+     * 先删后插：批量 `delete` 是**立即执行**的 DML（`flushAutomatically` 先把事务里未落库的
+     * 改动刷出去），不会出现 Hibernate「先插后删」撞 `uq_t_item_buff` 的顺序问题
+     * （与 {@link #replaceEffects} 的先删后插同一条理由）。
+     */
+    private void replaceBuffs(String itemId, List<ValidItemBuff> buffs, LocalDateTime now) {
+        itemBuffRepository.deleteAllOfItem(itemId);
+        List<ItemBuffEntity> rows = new ArrayList<>(buffs.size());
+        for (ValidItemBuff buff : buffs) {
+            rows.add(ItemBuffEntity.create(UserService.newId(), itemId, buff.buffId(),
+                    buff.durationRounds(), buff.targetType(), buff.timingType(), now));
+        }
+        itemBuffRepository.saveAll(rows);
+    }
+
+    /**
+     * 一次读出若干物品的增减益行视图（契约 §78.2：按 **`buffId` 升序**）。
+     *
+     * 定义 / 效果行 / 字典标签各取一批（**不做 N+1**）。定义被外力删除（无外键，脏数据）时
+     * 回显 `null` 名称与空效果，不把整张列表打成 500。
+     */
+    private Map<String, List<ItemDtos.ItemBuffView>> buffsOf(Collection<String> itemIds) {
+        if (itemIds.isEmpty()) {
+            return Map.of();
+        }
+        List<ItemBuffEntity> rows = itemBuffRepository
+                .findByItemIdInOrderByItemIdAscBuffIdAscTargetTypeAscTimingTypeAsc(itemIds);
+        if (rows.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, BuffEntity> definitions = buffDefinitions(rows.stream()
+                .map(ItemBuffEntity::getBuffId)
+                .filter(buffId -> buffId != null)
+                .toList());
+        Map<String, List<BuffDtos.BuffEffectView>> effects = effectsByBuff(definitions.keySet());
+        Map<String, String> categoryLabels = buffVisibility.categoryLabels();
+        Map<String, String> targetLabels = dictLabels(ItemBuffTargets.DICT_TYPE);
+        Map<String, String> timingLabels = dictLabels(ItemBuffTimings.DICT_TYPE);
+
+        Map<String, List<ItemDtos.ItemBuffView>> byItem = new HashMap<>();
+        for (ItemBuffEntity row : rows) {
+            BuffEntity definition = row.getBuffId() == null
+                    ? null : definitions.get(row.getBuffId());
+            String category = definition == null ? null : definition.getBuffCategory();
+            byItem.computeIfAbsent(row.getItemId(), key -> new ArrayList<>())
+                    .add(new ItemDtos.ItemBuffView(
+                            row.getBuffId(),
+                            definition == null ? null : definition.getBuffName(),
+                            category,
+                            labelOf(categoryLabels, category),
+                            row.getDurationRounds(),
+                            row.getTargetType(),
+                            labelOf(targetLabels, row.getTargetType()),
+                            row.getBuffId() == null
+                                    ? List.of()
+                                    : effects.getOrDefault(row.getBuffId(), List.of()),
+                            row.getTimingType(),
+                            labelOf(timingLabels, row.getTimingType())));
+        }
+        return byItem;
+    }
+
+    /** 一次取一批增减益定义（校验判序 3 / 4 与读侧共用；批量读，不做 N+1）。 */
+    private Map<String, BuffEntity> buffDefinitions(Collection<String> buffIds) {
+        Map<String, BuffEntity> definitions = new HashMap<>();
+        if (!buffIds.isEmpty()) {
+            buffRepository.findAllById(new LinkedHashSet<>(buffIds))
+                    .forEach(buff -> definitions.put(buff.getBuffId(), buff));
+        }
+        return definitions;
+    }
+
+    /** 一批增减益定义的效果行（按 `(effectTarget, attrCode)` 升序；调用方按 `buffId` 分组）。 */
+    private Map<String, List<BuffDtos.BuffEffectView>> effectsByBuff(Collection<String> buffIds) {
+        if (buffIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<BuffDtos.BuffEffectView>> byBuff = new HashMap<>();
+        for (BuffEffectEntity effect : buffEffectRepository
+                .findByBuffIdInOrderByBuffIdAscEffectTargetAscAttrCodeAsc(buffIds)) {
+            byBuff.computeIfAbsent(effect.getBuffId(), key -> new ArrayList<>())
+                    .add(new BuffDtos.BuffEffectView(effect.getEffectTarget(),
+                            effect.getAttrCode(), effect.getEffectValue()));
+        }
+        return byBuff;
+    }
+
+    /**
+     * 行的 `durationRounds` 缺省值：取增减益定义的 `T_BUFF.duration_rounds`
+     * （**空按 1 读**，契约 §78.2 判序第 6 条）。
+     */
+    private static int defaultBuffRounds(BuffEntity definition) {
+        Integer rounds = definition == null ? null : definition.getDurationRounds();
+        return rounds == null ? DEFAULT_BUFF_ROUNDS : rounds;
+    }
+
+    /** 字典码值 → 中文标签（只出启用项；一次取全类型，不逐行查）。 */
+    private Map<String, String> dictLabels(String dictType) {
+        Map<String, String> labels = new HashMap<>();
+        for (DictDtos.DictItemView item : dictService.listByType(dictType)) {
+            if (item.itemCode() != null) {
+                labels.put(item.itemCode(), item.itemLabel());
+            }
+        }
+        return labels;
+    }
+
+    /** 取标签；取不到回落成码值本身（历史定义不该因为字典改动而变成空白标签）。 */
+    private static String labelOf(Map<String, String> labels, String code) {
+        if (code == null) {
+            return null;
+        }
+        String label = labels.get(code);
+        return label == null ? code : label;
+    }
+
     // ---------- 小工具 ----------
 
     private static String blankToNull(String value) {
@@ -738,7 +1025,18 @@ public class ItemService {
             Integer useRange,
             Integer effectRange,
             String iconUrl,
-            List<ItemDtos.ItemEffectInput> effects) {
+            List<ItemDtos.ItemEffectInput> effects,
+            List<ValidItemBuff> buffs) {
+    }
+
+    /** 校验通过的增减益行（缺省值已补齐、`USE_TARGET` 的时点已归一为 `USE`）。 */
+    private record ValidItemBuff(String buffId, int durationRounds, String targetType,
+                                 String timingType) {
+    }
+
+    /** 增减益行校验的中间态：缺省值与第 9 条归一已做、取值尚未校验。 */
+    private record NormalizedItemBuff(String buffId, Integer durationRounds, String targetType,
+                                      String timingType) {
     }
 
     /** 属性子表的一行（只取读响应要用的三列）。 */

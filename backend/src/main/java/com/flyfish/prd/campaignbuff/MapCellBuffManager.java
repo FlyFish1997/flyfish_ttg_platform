@@ -141,8 +141,10 @@ public class MapCellBuffManager {
      * - 调用时机由调用方保证：{@code BattleService#advanceCampaignRound} 里**先**调本方法、
      *   **再** `round_no + 1`——即用户口径「当前回合结束、下一回合开始前」（业务规则 §28 R6）。
      *   所以本类**不碰** `T_CAMPAIGN.round_no`，那一步不归它管；
-     * - 归零判定用 `<= 0` 而不是 `== 0`：剩余回合被外部改成负数时也要删掉，
-     *   否则那条行会永远留在表里递减（没有任何一条路径会再把它拉回正数）。
+     * - **`-1`（无限回合）跳过**（契约 §78.1 / 业务规则 §35 R8）：负值不递减、不删除，
+     *   被动技能作用于自身的增减益因此永不消失；
+     * - 归零判定只认 `= 0`（递减后为 0 → 删；历史行本来就是 0 → 也删）：`remaining_rounds`
+     *   被外部改成其它负数时同样不删（负值只可能是无限哨兵，没有第二条语义）。
      *
      * @return 被删除的行数（仅供测试与日志用）
      */
@@ -157,8 +159,15 @@ public class MapCellBuffManager {
         List<CampaignBuffEntity> alive = new ArrayList<>();
         for (CampaignBuffEntity row : rows) {
             int remaining = row.getRemainingRounds() == null ? 0 : row.getRemainingRounds();
+            if (remaining < 0) {
+                continue;   // -1（无限回合）：永不递减、永不删除（契约 §78.1）
+            }
+            if (remaining == 0) {
+                expired.add(row);   // 历史 0 行：本行已到期，物理删除
+                continue;
+            }
             int next = remaining - 1;
-            if (next <= 0) {
+            if (next == 0) {
                 expired.add(row);
             } else {
                 row.setRemainingRounds(next);

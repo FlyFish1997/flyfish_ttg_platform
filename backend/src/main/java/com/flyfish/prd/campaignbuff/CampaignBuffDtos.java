@@ -51,6 +51,8 @@ public final class CampaignBuffDtos {
      *   `CHARACTER` → 角色名，取不到时回落 `campaignCharacterId`。前端按它分组显示，不该自己再算。
      * - `effects` 按定义**读取时展开**（契约 §70.7 第 3 条）：实例行不存效果数值，
      *   所以定义改了效果，未到期的实例立刻跟着变——这是「只向前生效」纪律的落点。
+     * - `remainingRounds` = **`-1` 原样返回**（契约 §78.1 / 业务规则 §35 R8：无限回合，
+     *   永不递减、永不删除；前端据此显示「无限」，服务端不做归一）。
      * - 定义已被物理删掉（脏数据）时 `buffName` / `buffCategory` 为 `null`、`effects` 为空数组：
      *   宁可显示成空，也不让一个读端点因为历史脏数据整页 500。
      */

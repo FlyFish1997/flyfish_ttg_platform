@@ -6,6 +6,14 @@ import { ApiError } from '../../api/client'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
+import AbilityBuffRows from '../../components/ability/AbilityBuffRows.vue'
+import {
+  buffsSummaryOf,
+  buffRowsOfView,
+  itemBuffsPayload,
+  validateBuffRows,
+  type BuffFormRow
+} from '../../components/ability/abilityShared'
 import type { ItemUpsertRequest, ItemView } from '../../api/types'
 
 /**
@@ -56,6 +64,11 @@ import type { ItemUpsertRequest, ItemView } from '../../api/types'
  *    `useRange = 0` + `effectRange > 0` 时目标仍只有自己，但作用集合照样以自己所在格为中心扩散。
  *    本页因此**不能**把 0 当 falsy（禁止 `if (!form.useRange)` / `form.useRange || 1`）——
  *    `null` / `undefined` 才是「空」；`?? 1` 只在 null / undefined 生效，可以保留。
+ * 13. **增减益行**（契约 **§78.2**，业务规则契约 **§35 R1**，批次 81 / D102）：物品可挂零个及以上
+ *    「增减益行」（增减益 + 作用回合数 + 作用对象：自身 / 被使用对象 + 作用时点：持有 / 使用）。
+ *    **作用对象 = 被使用对象时作用时点固定为「使用」**（§78.2 校验第 9 条）；**「使用」行只允许出现在
+ *    消耗品上**（校验第 10 条，前端先拦）。`buffs` 读写嵌在既有 `POST` / `PUT` 里，`PUT` 是**整体替换**
+ *    （空数组 = 清空全部行，所以每次显式提交）；编辑回显以 `GET /api/items/{id}` 的 `buffs` 为权威值。
  *
  * 路由：`/items`，`meta.shopOnly`（**店家 / 管理员可进**；玩家敲 URL 会被守卫挡回玩家首页，
  * 见 `router/index.ts`）。
@@ -205,7 +218,12 @@ const rowViews = computed(() =>
         ? '—'
         : it.effects
             .map((e) => `${dict.label('CHAR_ATTR', e.attrCode) || e.attrCode} ${e.numValue > 0 ? '+' : ''}${e.numValue}`)
-            .join('、')
+            .join('、'),
+    /**
+     * 增减益行摘要（契约 §78.2 列表列）：`2 条：回血、中毒`；无行 = `—`。
+     * 无限回合（`-1`，只有被动技能自身行，物品没有）在名称后标「无限」。
+     */
+    buffsText: buffsSummaryOf(it.buffs)
   }))
 )
 
@@ -278,6 +296,12 @@ interface ItemForm {
   effectDesc: string
   effects: EffectForm[]
   /**
+   * **增减益行**（契约 **§78.2**，批次 81 / D102）：一行 = 增减益 + 作用回合数 + 作用对象
+   * （自身 / 被使用对象）+ 作用时点（持有 / 使用）。独立于 `effects`（旧属性效果行）。
+   * `PUT` 整体替换，所以提交时**始终显式带 `buffs`**（空数组 = 清空）。
+   */
+  buffs: BuffFormRow[]
+  /**
    * **物品图标**（默认素材通用规则 §25 R3 / R5）：**空串 = 用默认物品图标**
    * （与 `ItemView.iconUrl` 的生效值不是一回事）。
    *
@@ -312,6 +336,8 @@ const form = reactive<ItemForm>({
   itemDesc: '',
   effectDesc: '',
   effects: [],
+  // 增减益行：无行 = 空数组（契约 §78.2；PUT 整体替换时显式提交空数组 = 清空）
+  buffs: [],
   iconUrl: ''
 })
 
@@ -345,6 +371,8 @@ function resetForm(): void {
   form.itemDesc = ''
   form.effectDesc = ''
   form.effects = []
+  // 增减益行缺省空（契约 §78.2：无行 = 空数组；PUT 整体替换时显式提交空数组 = 清空）
+  form.buffs = []
   // 空串 = 用默认物品图标（默认图地址不进表单，见 `ItemForm.iconUrl` 的注释）
   form.iconUrl = ''
   formError.value = ''
@@ -389,6 +417,8 @@ async function openEdit(row: ItemView): Promise<void> {
   form.stackable = row.stackable
   form.itemDesc = row.itemDesc ?? ''
   form.effectDesc = row.effectDesc ?? ''
+  // 增减益行（契约 §78.2）：列表行可能不含子表，先按它回填、稍后用详情覆盖（详情才是权威值）
+  form.buffs = buffRowsOfView(row.buffs)
   // 图标（默认素材通用规则 §25 R4）：默认图必须还原成空串，否则保存一次就固化（见 `customItemIconOf`）
   form.iconUrl = customItemIconOf(row)
   dialogVisible.value = true
@@ -421,6 +451,9 @@ async function openEdit(row: ItemView): Promise<void> {
     form.itemDesc = fresh.itemDesc ?? ''
     form.effectDesc = fresh.effectDesc ?? ''
     form.effects = (fresh.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
+    // 增减益行（契约 §78.2）：详情接口是权威值（`buffs` 无行 = 空数组）——
+    // 拿列表行当证据会把「有增减益行」显示成「没有」，保存一次就整体替换成空数组
+    form.buffs = buffRowsOfView(fresh.buffs)
     // 图标回填同样走「默认 → 空串」（§25 R4；详情接口才是权威值，不拿列表行当证据）
     form.iconUrl = customItemIconOf(fresh)
     // 货币物品的合法值由类型推导（· 校验 47）：编辑时也锁成 0 / 1，避免展示出可改的幻象
@@ -592,7 +625,9 @@ function validateForm(): string {
       return `第 ${index + 1} 条效果的数值必须是整数`
     }
   }
-  return ''
+  // 增减益行（契约 §78.2 校验 1 / 2 / 5 / 6 / 9 / 10）：行数 ≤ 50、增减益必填且不重复、
+  // 作用对象 / 作用时点取字典值、回合 1~99、**非消耗品不能配「使用」行**（被使用对象行时点锁定使用）。
+  return validateBuffRows(form.buffs, { kind: 'item', consumable: isConsumable.value })
 }
 
 async function submit(): Promise<void> {
@@ -642,7 +677,10 @@ async function submit(): Promise<void> {
     itemDesc: form.itemDesc.trim() || null,
     effectDesc: form.effectDesc.trim() || null,
     stackable: form.stackable,
-    effects: form.effects.map((e) => ({ attrCode: e.attrCode, numValue: Number(e.numValue) }))
+    effects: form.effects.map((e) => ({ attrCode: e.attrCode, numValue: Number(e.numValue) })),
+    // 契约 §78.2：增减益行嵌在保存接口里；PUT 是**整体替换**，所以**始终显式提交** `buffs`
+    // （空数组 = 清空全部行；被使用对象行自动归一为「使用」时点，非消耗品不允许「使用」行）
+    buffs: itemBuffsPayload(form.buffs)
   }
 
   saving.value = true
@@ -860,6 +898,12 @@ onMounted(() => {
         <el-table-column label="效果（属性 修正）" min-width="180">
           <template #default="{ row }">
             <span data-testid="item-effects">{{ row.effectsLabel }}</span>
+          </template>
+        </el-table-column>
+        <!-- 批次 81（§78.2）：增减益行摘要（条数 + 名称；物品没有无限回合） -->
+        <el-table-column label="增减益" min-width="180">
+          <template #default="{ row }">
+            <span data-testid="item-row-buffs">{{ row.buffsText }}</span>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="90">
@@ -1181,6 +1225,20 @@ onMounted(() => {
             </div>
             <el-button data-testid="item-effect-add" @click="addEffect">添加一条效果</el-button>
           </div>
+        </el-form-item>
+
+        <!--
+          批次 81（契约 §78.2 / 业务规则 §35 R1）：增减益行——增减益 + 作用回合数 + 作用对象
+          （自身 / 被使用对象）+ 作用时点（持有 / 使用）。被使用对象 → 时点锁定「使用」；
+          非消耗品不能配「使用」行（校验第 10 条，提交前前端先拦）。
+        -->
+        <el-form-item label="增减益">
+          <AbilityBuffRows
+            :rows="form.buffs"
+            prefix="item-buff"
+            kind="item"
+            :consumable="isConsumable"
+          />
         </el-form-item>
       </el-form>
 

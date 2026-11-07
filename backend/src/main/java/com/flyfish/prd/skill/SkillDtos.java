@@ -1,6 +1,7 @@
 package com.flyfish.prd.skill;
 
 import com.flyfish.prd.asset.DefaultAssets;
+import com.flyfish.prd.buff.BuffDtos;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -42,6 +43,10 @@ import java.util.List;
  * `SkillView.iconUrl` 给的是**生效值**（永不为 null），另用 `iconIsDefault` 说清楚
  * "这个值是不是默认图"。前端靠这对字段决定「显示哪张图」与「按钮写'使用默认图标'还是'恢复默认'」。
  * 接口落点见 `docs/接口契约.md` §66。
+ *
+ * （批次 81，契约 §78.2 / 业务规则 §35 R1）`SaveSkillRequest` 末尾加可选 `buffs`（增减益行），
+ * `SkillView` 末尾加 `buffs`（**无行 = 空数组，不返回 `null`**）。「行」= 一个增减益 + 作用回合数 +
+ * 作用对象；保存是**整体替换**子表（不传 = 清空全部行）。
  */
 public final class SkillDtos {
 
@@ -57,11 +62,52 @@ public final class SkillDtos {
     }
 
     /**
+     * 技能增减益行视图（契约 §78.2 的 `SkillBuffView`，**8 项**）。
+     *
+     * `effects` 复用 {@link BuffDtos.BuffEffectView}（与战役增减益视图同一形状，契约 §70.3）：
+     * 增减益的效果行在读取时按定义展开，形状只有一处定义。
+     *
+     * `buffCategoryLabel` / `targetTypeLabel` 是**字典中文标签**而非库里的值；取不到
+     * （字典项目被停用 / 脏码值）时回落成码值本身——历史定义不该因为字典改动而变成空白标签
+     * （与 {@code BuffDtos.BuffView#of} 同一条做法）。
+     *
+     * `durationRounds` **原样返回**：`-1` = 无限回合（被动技能作用于自身的行），不做归一。
+     */
+    public record SkillBuffView(
+            String buffId,
+            String buffName,
+            String buffCategory,
+            String buffCategoryLabel,
+            Integer durationRounds,
+            String targetType,
+            String targetTypeLabel,
+            List<BuffDtos.BuffEffectView> effects) {
+    }
+
+    /**
+     * `buffs` 的一项入参（契约 §78.2 的 `SaveSkillBuffItem`）。
+     *
+     * - `buffId` 必填，且必须是**存在 + 启用**的增减益定义，否则 `40432` / `40000`；
+     * - `durationRounds` **可空**：空 = 取增减益定义的 `T_BUFF.duration_rounds`（再空按 1）；
+     *   被动技能的行不读它，后端**归一为 `-1`（无限回合）且不报错**（契约 §78.2 第 7 条）；
+     * - `targetType` **可空，缺省 `SELF`**；被动技能只允许 `SELF`，其它 → `40000`。
+     */
+    public record SaveSkillBuffItem(String buffId, Integer durationRounds, String targetType) {
+    }
+
+    /**
      * 建 / 改技能定义（**POST 与 PUT 同一套字段**，契约 §36.3）。
      *
      * `iconUrl` 按列顺序落在 `useRange` 之后、`effects` 之前——它不参与任何校验联动，
      * 所以位置只影响可读性；**但 PUT 是整体替换**，不传它就等于「改回默认图标」
      * （默认素材通用规则 §25 R1：用默认是可撤销的选择），这一点与 `useRange` 不传即回到 1 同源。
+     *
+     * （批次 81，契约 §78.2）末尾追加 `buffs`：**可选、缺省 / `null` = 空数组**；
+     * PUT 是整体替换，不传 = **清空全部增减益行**（不是「这一项不改」）。
+     *
+     * 保留旧的 15 参构造器：契约 §78 之前的既有调用方（`DemoDataSeeder` 的验收技能、
+     * 各测试夹具）不传 `buffs`，用兼容构造器补 `null` 即可，不必逐处改调用（record 加 component
+     * 会破坏既有构造调用，这里用重载把影响收在 DTO 内）。
      */
     public record SaveSkillRequest(
             String skillName,
@@ -81,7 +127,21 @@ public final class SkillDtos {
             Integer effectRange,
             /** 技能图标地址，**可选**；不传 / `null` / 空串都等于「用默认技能图标」（§25 R3 / R5）。 */
             String iconUrl,
-            List<EffectInput> effects) {
+            List<EffectInput> effects,
+            /** 增减益行（契约 §78.2）：**可选、缺省 / `null` = 空数组**；PUT 整体替换（不传 = 清空）。 */
+            List<SaveSkillBuffItem> buffs) {
+
+        /** 兼容构造器：契约 §78 之前的调用方不传 `buffs`（= 没有增减益行）。 */
+        public SaveSkillRequest(String skillName, String skillDesc, String skillType,
+                                Integer skillLevel, String effectDesc, String costDesc,
+                                String costPointType, Integer costAmount,
+                                Integer buffDurationRounds, Integer firstStrike,
+                                Integer reviveEffect, Integer useRange, Integer effectRange,
+                                String iconUrl, List<EffectInput> effects) {
+            this(skillName, skillDesc, skillType, skillLevel, effectDesc, costDesc,
+                    costPointType, costAmount, buffDurationRounds, firstStrike, reviveEffect,
+                    useRange, effectRange, iconUrl, effects, null);
+        }
     }
 
     /**
@@ -104,6 +164,9 @@ public final class SkillDtos {
      *
      * （契约 §76.2 / 业务规则 §33 R1）加 `effectRange`，按列顺序落在 `useRange` 与 `iconUrl` 之间，
      * 共 **21 项**。视图口径：历史 `NULL` → **0**（= 只作用释放点那一格，旧单目标行为不变）。
+     *
+     * （批次 81，契约 §78.2）末尾追加 `buffs`，共 **22 项**：技能增减益行，按 `buffId` 升序；
+     * **无行 = 空数组，不返回 `null`**（编辑回显与列表稳定）。
      *
      * `iconUrl` 是**生效值**（默认素材通用规则 §25 R4：**永不为 null**），`iconIsDefault` 说它是不是默认图。
      * 逐字保留"生效值"这个措辞：它不是 `T_SKILL.icon_url` 的直读——库里为 `null` / 空串时，
@@ -136,9 +199,12 @@ public final class SkillDtos {
             boolean iconIsDefault,
             String status,
             LocalDateTime createdAt,
-            LocalDateTime updatedAt) {
+            LocalDateTime updatedAt,
+            /** 增减益行（契约 §78.2）：**无行 = 空数组**，不返回 `null`；按 `buffId` 升序。 */
+            List<SkillBuffView> buffs) {
 
-        static SkillView of(SkillEntity skill, List<EffectView> effects) {
+        static SkillView of(SkillEntity skill, List<EffectView> effects,
+                            List<SkillBuffView> buffs) {
             return new SkillView(
                     skill.getSkillId(), skill.getCreatorId(),
                     skill.getSkillName(), skill.getSkillDesc(),
@@ -157,7 +223,8 @@ public final class SkillDtos {
                     // "空白就补默认图"的判断——那正是 DefaultAssets 存在要消掉的东西。
                     DefaultAssets.skillIconUrl(skill.getIconUrl()),
                     DefaultAssets.isDefaultSkillIcon(skill.getIconUrl()),
-                    skill.getStatus(), skill.getCreatedAt(), skill.getUpdatedAt());
+                    skill.getStatus(), skill.getCreatedAt(), skill.getUpdatedAt(),
+                    buffs == null ? List.of() : buffs);
         }
     }
 }

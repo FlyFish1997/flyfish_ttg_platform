@@ -478,6 +478,25 @@ class SchemaInitTest {
                         + "where dict_type = 'FORBIDDEN_TYPE' and num_value is null",
                 Integer.class)).as("禁用类型只是码值，num_value 必须为空").isEqualTo(3);
 
+        // （批次 81，契约 §78.1）：技能 / 物品增减益行的三组字典——作用对象与时点，都是纯码值
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item "
+                        + "where dict_type = 'SKILL_BUFF_TARGET' order by sort_no",
+                String.class)).containsExactly("自身", "被施放对象");
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item "
+                        + "where dict_type = 'ITEM_BUFF_TARGET' order by sort_no",
+                String.class)).containsExactly("自身", "被使用对象");
+        assertThat(jdbc.queryForList(
+                "select item_label from public.t_dict_item "
+                        + "where dict_type = 'ITEM_BUFF_TIMING' order by sort_no",
+                String.class)).containsExactly("持有", "使用");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_dict_item where dict_type in "
+                        + "('SKILL_BUFF_TARGET', 'ITEM_BUFF_TARGET', 'ITEM_BUFF_TIMING') "
+                        + "and num_value is null",
+                Integer.class)).as("增减益行的作用对象 / 时点只是码值，num_value 必须为空").isEqualTo(6);
+
         // （D44-a，契约 §36.2）：天赋 / 技能类型 + 消耗点数类型 + 自带能力类型（10 条新码值）。
         // 类型项的 num_value 就是该类型允许的最高等级（应用层校验第 51 条），所以这里连数值一起钉住；
         // POINT_TYPE / ABILITY_TYPE 只是码值，num_value 必须为空（别把"上限"语义串到它们身上）。
@@ -572,7 +591,10 @@ class SchemaInitTest {
                         // （D74，契约 §70.2）：增减益的三组字典类型——**加进白名单这一步不能漏**，
                         // 漏了的表现是「期望改了、实际数还是旧值」，因为下面这条 SQL 是 dict_type in (白名单)
                         // 而不是 select count(*) from t_dict_item（后者会把测试自己插的脏行也数进去）。
-                        + " 'FORBIDDEN_TYPE', 'BUFF_CATEGORY', 'BUFF_EFFECT_TARGET', 'CAMPAIGN_BUFF_TARGET')",
+                        // （批次 81，契约 §78.1）：技能 / 物品增减益行的三组字典（SKILL_BUFF_TARGET /
+                        // ITEM_BUFF_TARGET / ITEM_BUFF_TIMING，共 6 条码值）。
+                        + " 'FORBIDDEN_TYPE', 'BUFF_CATEGORY', 'BUFF_EFFECT_TARGET', 'CAMPAIGN_BUFF_TARGET',"
+                        + " 'SKILL_BUFF_TARGET', 'ITEM_BUFF_TARGET', 'ITEM_BUFF_TIMING')",
                 Integer.class);
         // ：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // ：新字典 OPERATION_ACTION +1 → 104
@@ -601,7 +623,10 @@ class SchemaInitTest {
     //          → 183 + 3 = 186（类型数 55 → 56）
     // （D74，契约 §70.2）：新字典 BUFF_CATEGORY 2（BUFF / DEBUFF）+ BUFF_EFFECT_TARGET 6
     //          + CAMPAIGN_BUFF_TARGET 2 → 186 + 10 = 196（类型数 56 → 59）
-    assertThat(n).isEqualTo(196);
+    // （批次 81，契约 §78.1）：新字典 SKILL_BUFF_TARGET 2（SELF / CAST_TARGET）+
+    //          ITEM_BUFF_TARGET 2（SELF / USE_TARGET）+ ITEM_BUFF_TIMING 2（HOLD / USE）
+    //          → 196 + 6 = 202（类型数 59 → 62）
+    assertThat(n).isEqualTo(202);
     }
 
     /**
@@ -1702,7 +1727,9 @@ class SchemaInitTest {
                         "挂靠目标类型：地图格 / 角色（取字典 CAMPAIGN_BUFF_TARGET）",
                         "目标ID（按 target_type 指向 T_MAP_CELL.map_cell_id 或 T_CAMPAIGN_CHARACTER.campaign_character_id）",
                         "增减益定义（存增减益定义的 buff_id）",
-                        "剩余回合（每个战役回合 −1；为 0 即删除本行；挂到角色时重复施加 = 刷新本列而不是新增行）",
+                        // （批次 81，契约 §78.1）：`remaining_rounds` 口径扩展为「-1 = 无限回合」，
+                        // 列类型不变、只改注释原文（设计源 t-campaign-buff.json 已同步）
+                        "剩余回合（每个战役回合 −1；为 0 即删除本行；-1 = 无限回合，永不递减、永不删除（被动技能作用于自身的增减益）；挂到角色时重复施加 = 刷新本列而不是新增行）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 // （D95，契约 §72.2）：战役镜像四张快照表（15 + 15 + 14 + 33 列）
@@ -1780,6 +1807,28 @@ class SchemaInitTest {
                         "镜像时的立绘图片地址",
                         "镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这份镜像，行保留不物理删除）",
                         "镜像时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                // （批次 81，契约 §78.1）：技能 / 物品增减益行（10 + 11 列）
+                new ExpectedTable("T_SKILL_BUFF",
+                        "技能增减益行（一个技能零个及以上行；一行 = 一个增减益 + 作用回合数 + 作用对象；战役内施放 / 回合开始时由增减益管理器挂到角色身上）",
+                        List.of(
+                        "技能增减益行ID",
+                        "所属技能（存技能的 skill_id；一个技能零个及以上增减益行）",
+                        "增减益定义（存增减益定义的 buff_id）",
+                        "作用回合数（正整数；空 / NULL 按 1 读；-1 = 无限回合，只有「作用对象 = 自身且技能类型 = 被动」允许）",
+                        "作用对象：自身 / 被施放对象（取字典 SKILL_BUFF_TARGET；自身挂到施放者，被施放对象挂到目标；业务规则 §35 R5 / R6）",
+                        "创建时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                new ExpectedTable("T_ITEM_BUFF",
+                        "物品增减益行（一个物品零个及以上行；一行 = 一个增减益 + 作用回合数 + 作用对象 + 作用时点；战役内使用 / 回合开始时由增减益管理器挂到角色或地图格上）",
+                        List.of(
+                        "物品增减益行ID",
+                        "所属物品（存物品的 item_id；一个物品零个及以上增减益行）",
+                        "增减益定义（存增减益定义的 buff_id）",
+                        "作用回合数（正整数；空 / NULL 按 1 读；物品没有无限回合）",
+                        "作用对象：自身 / 被使用对象（取字典 ITEM_BUFF_TARGET；自身挂到使用者，被使用对象挂到目标；业务规则 §35 R5 / R6）",
+                        "作用时点：持有 / 使用（取字典 ITEM_BUFF_TIMING；作用对象 = 被使用对象时固定为使用；持有 = 回合开始挂载，使用 = 使用物品时挂载）",
+                        "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
 
         for (ExpectedTable t : expected) {
@@ -2904,6 +2953,31 @@ class SchemaInitTest {
         assertThat(meta.get("IS_NULLABLE")).as("%s.%s 应可空", table, column).isEqualTo("YES");
     }
 
+    /**
+     * 新表（批次 81 起）的一列：列类型 / 列宽（字符型才有） / 可空性 / **DB 无默认值**。
+     *
+     * 「无默认值」单独钉住：定义子表的缺省全在**应用层**归一（`duration_rounds` 空按 1、
+     * 被动技能自身行归一 -1、`target_type` 缺省 SELF，契约 §78.2），DB 一旦冒出 DEFAULT，
+     * 历史行与写入口的语义就会分叉（与 `first_strike` / `revive_effect` / `effect_range`
+     * 「DB 不设 DEFAULT」是同一条纪律）。
+     */
+    private void assertNewTableColumn(String table, String column, String dataType,
+                                      Integer maxLength, String nullable) {
+        Map<String, Object> meta = jdbc.queryForMap(
+                "select data_type, character_maximum_length, is_nullable, column_default "
+                        + "from information_schema.columns where table_name = ? and column_name = ?",
+                table, column);
+        assertThat(meta.get("DATA_TYPE")).as("%s.%s 列类型", table, column).isEqualTo(dataType);
+        if (maxLength != null) {
+            assertThat(number(meta, "CHARACTER_MAXIMUM_LENGTH")).as("%s.%s 列宽", table, column)
+                    .isEqualTo(maxLength);
+        }
+        assertThat(meta.get("IS_NULLABLE")).as("%s.%s 可空性", table, column).isEqualTo(nullable);
+        assertThat(meta.get("COLUMN_DEFAULT"))
+                .as("%s.%s 不应有 DB 默认值（缺省在应用层归一，契约 §78.2）", table, column)
+                .isNull();
+    }
+
     // ---------------- ：T_CHARACTER_TALENT / T_CHARACTER_SKILL 加来源两列 ----------------
 
     /**
@@ -3055,16 +3129,21 @@ class SchemaInitTest {
      * （契约 §76.1 / §76.2 / 业务规则 §33 R1）：`T_SKILL.effect_range` / `T_ITEM.effect_range`
      * 各 1 列 → 880 + 2 = **882**（表仍 **67**；字典 196 / 接口数不变——技能 / 物品定义端点**只加字段
      * 不加端点**）。
+     *
+     * （批次 81，契约 §78.1）：新表 `T_SKILL_BUFF` **10 列** + `T_ITEM_BUFF` **11 列**
+     * → 882 + 21 = **903**（表 **67 → 69**；字典 196 → **202**（`SKILL_BUFF_TARGET` /
+     * `ITEM_BUFF_TARGET` / `ITEM_BUFF_TIMING` 三组共 6 条码值）；接口 252 不变——
+     * 技能 / 物品定义端点只加字段不加端点，`buffs` 嵌在既有保存 / 读取里）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(67);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(69);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(882);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(903);
     }
 
     /**
@@ -3194,6 +3273,113 @@ class SchemaInitTest {
                 String.class))
                 .as("物品 effect_range 落在 use_range 之后、icon_url 之前（契约 §76.1 的列序）")
                 .containsSubsequence("USE_RANGE", "EFFECT_RANGE", "ICON_URL");
+    }
+
+    /**
+     * （批次 81，契约 §78.1）：新表 `T_SKILL_BUFF` 的**列形态 / 列序 / 唯一键**。
+     *
+     * 只管表结构：中文说明的逐字核对归 {@link #newTablesChineseCommentsLandedVerbatim()}
+     * （同一契约只有一个 owner）；`duration_rounds` 的取值区间（主动 1~99 / 被动 -1）与
+     * 作用对象字典由 `SkillService` 校验，DB 既不设 `DEFAULT` 也不设 CHECK。
+     *
+     * 列序也是口径：设计源顺序错位后，ALTER 出来的库与新建出来的库列序不同，
+     * 逐列注释比对会在不同机器上出现不同结果（与 `revive_effect` / `effect_range` 同一条纪律）。
+     */
+    @Test
+    void batch81SkillBuffTableShapeIsFrozen() {
+        assertThat(tableExists("T_SKILL_BUFF")).isTrue();
+
+        // 主键 NOT NULL；其余全可空（定义行的取值由服务层判）；唯一键 / 普通索引见下
+        assertNewTableColumn("T_SKILL_BUFF", "SKILL_BUFF_ID", "CHARACTER VARYING", 32, "NO");
+        assertNewTableColumn("T_SKILL_BUFF", "SKILL_ID", "CHARACTER VARYING", 32, "YES");
+        assertNewTableColumn("T_SKILL_BUFF", "BUFF_ID", "CHARACTER VARYING", 32, "YES");
+        assertNewTableColumn("T_SKILL_BUFF", "DURATION_ROUNDS", "INTEGER", null, "YES");
+        assertNewTableColumn("T_SKILL_BUFF", "TARGET_TYPE", "CHARACTER VARYING", 64, "YES");
+        assertNewTableColumn("T_SKILL_BUFF", "CREATED_AT", "TIMESTAMP", null, "YES");
+        assertNewTableColumn("T_SKILL_BUFF", "UPDATED_AT", "TIMESTAMP", null, "YES");
+        for (String column : List.of("RESERVE_1", "RESERVE_2", "RESERVE_3")) {
+            assertNewTableColumn("T_SKILL_BUFF", column, "CHARACTER VARYING", 200, "YES");
+        }
+
+        // 列序 = 设计源顺序（t-skill-buff.json 的 fields 顺序）
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_SKILL_BUFF' order by ordinal_position",
+                String.class))
+                .as("列序必须与设计源 t-skill-buff.json 一致")
+                .containsExactly("SKILL_BUFF_ID", "SKILL_ID", "BUFF_ID", "DURATION_ROUNDS",
+                        "TARGET_TYPE", "CREATED_AT", "UPDATED_AT",
+                        "RESERVE_1", "RESERVE_2", "RESERVE_3");
+
+        // 唯一键 = (skill_id,buff_id,target_type)：保存整体替换后「同一技能同一增减益同一作用对象只一行」
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes "
+                        + "where table_name = 'T_SKILL_BUFF' and index_type_name = 'UNIQUE INDEX'",
+                String.class)).as("技能增减益行的唯一索引").contains("UQ_T_SKILL_BUFF");
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.index_columns "
+                        + "where table_name = 'T_SKILL_BUFF' and index_name = 'UQ_T_SKILL_BUFF' "
+                        + "order by ordinal_position",
+                String.class)).as("唯一键列序").containsExactly(
+                        "SKILL_ID", "BUFF_ID", "TARGET_TYPE");
+        // 普通索引落在 skill_id（按技能一次取全部增减益行）
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes "
+                        + "where table_name = 'T_SKILL_BUFF'",
+                String.class)).as("skill_id 普通索引").contains("IDX_T_SKILL_BUFF_02");
+    }
+
+    /**
+     * （批次 81，契约 §78.1）：新表 `T_ITEM_BUFF` 的**列形态 / 列序 / 唯一键**。
+     *
+     * 与 {@link #batch81SkillBuffTableShapeIsFrozen()} 同一套纪律；物品多一列 `timing_type`
+     * （字典 `ITEM_BUFF_TIMING`），唯一键因此是四列 `(item_id, buff_id, target_type, timing_type)`。
+     * 「作用对象 = 被使用对象 → 作用时点固定为使用」是**应用层归一**（契约 §78.2 第 9 条），
+     * DB 不设 CHECK、不设 DEFAULT。
+     */
+    @Test
+    void batch81ItemBuffTableShapeIsFrozen() {
+        assertThat(tableExists("T_ITEM_BUFF")).isTrue();
+
+        // 主键 NOT NULL；其余全可空（定义行的取值由服务层判）
+        assertNewTableColumn("T_ITEM_BUFF", "ITEM_BUFF_ID", "CHARACTER VARYING", 32, "NO");
+        assertNewTableColumn("T_ITEM_BUFF", "ITEM_ID", "CHARACTER VARYING", 32, "YES");
+        assertNewTableColumn("T_ITEM_BUFF", "BUFF_ID", "CHARACTER VARYING", 32, "YES");
+        assertNewTableColumn("T_ITEM_BUFF", "DURATION_ROUNDS", "INTEGER", null, "YES");
+        assertNewTableColumn("T_ITEM_BUFF", "TARGET_TYPE", "CHARACTER VARYING", 64, "YES");
+        assertNewTableColumn("T_ITEM_BUFF", "TIMING_TYPE", "CHARACTER VARYING", 64, "YES");
+        assertNewTableColumn("T_ITEM_BUFF", "CREATED_AT", "TIMESTAMP", null, "YES");
+        assertNewTableColumn("T_ITEM_BUFF", "UPDATED_AT", "TIMESTAMP", null, "YES");
+        for (String column : List.of("RESERVE_1", "RESERVE_2", "RESERVE_3")) {
+            assertNewTableColumn("T_ITEM_BUFF", column, "CHARACTER VARYING", 200, "YES");
+        }
+
+        // 列序 = 设计源顺序（t-item-buff.json 的 fields 顺序）
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.columns "
+                        + "where table_name = 'T_ITEM_BUFF' order by ordinal_position",
+                String.class))
+                .as("列序必须与设计源 t-item-buff.json 一致")
+                .containsExactly("ITEM_BUFF_ID", "ITEM_ID", "BUFF_ID", "DURATION_ROUNDS",
+                        "TARGET_TYPE", "TIMING_TYPE", "CREATED_AT", "UPDATED_AT",
+                        "RESERVE_1", "RESERVE_2", "RESERVE_3");
+
+        // 唯一键 = (item_id,buff_id,target_type,timing_type)
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes "
+                        + "where table_name = 'T_ITEM_BUFF' and index_type_name = 'UNIQUE INDEX'",
+                String.class)).as("物品增减益行的唯一索引").contains("UQ_T_ITEM_BUFF");
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.index_columns "
+                        + "where table_name = 'T_ITEM_BUFF' and index_name = 'UQ_T_ITEM_BUFF' "
+                        + "order by ordinal_position",
+                String.class)).as("唯一键列序").containsExactly(
+                        "ITEM_ID", "BUFF_ID", "TARGET_TYPE", "TIMING_TYPE");
+        // 普通索引落在 item_id（按物品一次取全部增减益行）
+        assertThat(jdbc.queryForList(
+                "select index_name from information_schema.indexes "
+                        + "where table_name = 'T_ITEM_BUFF'",
+                String.class)).as("item_id 普通索引").contains("IDX_T_ITEM_BUFF_02");
     }
 
     /**

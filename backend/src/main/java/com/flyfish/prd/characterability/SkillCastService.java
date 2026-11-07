@@ -304,30 +304,61 @@ public class SkillCastService {
      *
      * 只认 `T_ATTR_VALUE` 里 `owner_type = SKILL`、`owner_id = skill_id`、启用、且
      * `attr_code ∈ CHAR_ATTR` 的行（§39.5 第 4 条：按每条效果行生成一条 `T_BATTLE_BUFF`）。
+     *
+     * **（契约 §78.6 / 业务规则 §35 R7）**：技能有增减益行（`T_SKILL_BUFF`）时**放行**——
+     * 返回空列表 = 这个技能是「纯增减益技能」，`T_BATTLE_BUFF` 按实际效果行生成（没有就不生成）；
+     * 没有增减益行时旧口径逐字不变。
      */
     @Transactional(readOnly = true)
     public List<SkillEffect> requireBattleEffects(String skillId) {
         List<SkillEffect> effects = effectRows(skillId);
-        if (effects.isEmpty()) {
+        if (effects.isEmpty() && !hasBuffRows(skillId)) {
             throw new BizException(ErrorCode.SKILL_NOT_CASTABLE);   // 40938
         }
         return effects;
     }
 
     /**
+     * **本技能有没有增减益行**（`T_SKILL_BUFF`；契约 §78.6 / 业务规则 §35 R7）。
+     *
+     * 有行 → 施放闸门 `40938` 放行（旧属性效果行 / `buff_duration_rounds` 都可以为空，
+     * 否则做不出「纯增减益技能」）；没有行时旧判据逐字不变。
+     * 这里是「可放性」判据的**唯一实现**，{@link #requireStateEffects} /
+     * {@link #requireBattleEffects} 与 `BattleService` 的战斗内分支都调它。
+     */
+    @Transactional(readOnly = true)
+    public boolean hasBuffRows(String skillId) {
+        if (skillId == null || skillId.isBlank()) {
+            return false;
+        }
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_skill_buff where skill_id = ?",
+                Integer.class, skillId);
+        return count != null && count > 0;
+    }
+
+    /**
      * 生成角色状态的前置（§41.4 第 1 条）：`buff_duration_rounds ≥ 1` 且**有效果行**，
      * 否则 `40938`。与战斗内 {@link #requireBattleEffects} 是同一组判据，只是错误信息按「状态」措辞。
+     *
+     * **（契约 §78.6 / 业务规则 §35 R7）**：技能有增减益行时两关都放行——
+     * 返回空列表 = 不生成 `T_CHARACTER_STATE`（增减益由增减益管理器在战役内落地）；
+     * 没有增减益行时旧口径逐字不变。
      *
      * 点数此时**已经扣减**（`prepareCast` 先执行）；抛异常时整笔事务回滚，点数不会白扣。
      */
     @Transactional(readOnly = true)
     public List<SkillEffect> requireStateEffects(String skillId, Integer buffDurationRounds) {
+        boolean buffRows = hasBuffRows(skillId);
         if (buffDurationRounds == null || buffDurationRounds < 1) {
-            throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
-                    "技能定义没有配置增益持续回合（buff_duration_rounds ≤ 0），不能生成角色状态");   // 40938
+            if (!buffRows) {
+                throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
+                        "技能定义没有配置增益持续回合（buff_duration_rounds ≤ 0），不能生成角色状态");   // 40938
+            }
+            return List.of();   // 纯增减益技能：不生成角色状态（增减益由管理器挂载）
         }
         List<SkillEffect> effects = effectRows(skillId);
-        if (effects.isEmpty()) {
+        if (effects.isEmpty() && !buffRows) {
             throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
                     "技能没有可施放的效果行，不能生成角色状态");                                    // 40938
         }

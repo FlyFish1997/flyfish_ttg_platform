@@ -320,6 +320,15 @@ public class BattleService {
      */
     private final MovementManager movementManager;
 
+    /**
+     * **增减益管理器**（批次 81 / D102，契约 §78.3 的唯一实现）：技能 / 物品的增减益行在
+     * 「战役开始 / 战役回合开始 / 角色回合开始 / 施放 / 使用」五个时点的挂载与结算。
+     *
+     * 本类只在既有事务里的固定位置调它的五个入口（契约 §78.4 表格），不自己写增减益 SQL；
+     * 依赖方向单向：它只依赖 `CampaignBuffService` + `JdbcTemplate`，**不依赖本类**，注入不成环。
+     */
+    private final com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager;
+
     public BattleService(BattleRepository battleRepository,
                          BattleParticipantRepository participantRepository,
                          CampaignActionRepository actionRepository,
@@ -337,7 +346,8 @@ public class BattleService {
                          com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
                          com.flyfish.prd.campaignbuff.CampaignBuffService campaignBuffService,
                          com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader,
-                         MovementManager movementManager) {
+                         MovementManager movementManager,
+                         com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -356,6 +366,7 @@ public class BattleService {
         this.campaignBuffService = campaignBuffService;
         this.campaignSnapshotReader = campaignSnapshotReader;
         this.movementManager = movementManager;
+        this.campaignBuffManager = campaignBuffManager;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -534,6 +545,10 @@ public class BattleService {
             jdbc.update("update public.t_campaign_character set turn_order = ?, updated_at = ?"
                     + " where campaign_character_id = ?", i + 1, now, rows.get(i).campaignCharacterId());
         }
+        // （契约 §78.4 第 5 条 / 业务规则 §35 R4）：先手结算写 `turn_order` 之后 →
+        // 「当前行动者」的回合开始，结算它身上的全部 CHARACTER 级增减益。
+        campaignBuffManager.settleTurnStartBuffs(battle.getCampaignId(),
+                currentActorCampaignCharacterId(battle.getCampaignId()));
         // 顺序由 JPA 脏检查落库，而下面的视图装配走的是 JDBC 直读**同一个事务**——
         // 不先 flush，读回来的仍是旧值（`initiative_order` 会显示成 null）。
         participantRepository.flush();
@@ -621,6 +636,9 @@ public class BattleService {
             order.add(new BattleDtos.InitiativeEntry(
                     row.campaignCharacterId(), row.characterName(), i + 1));
         }
+        // （契约 §78.4 第 5 条 / 业务规则 §35 R4）：先手结算写 `turn_order` 之后 →
+        // 「当前行动者」的回合开始，结算它身上的全部 CHARACTER 级增减益。
+        campaignBuffManager.settleTurnStartBuffs(campaignId, currentActorCampaignCharacterId(campaignId));
         // 当前行动者在**写库之后**重算（同事务读得到刚写的 turn_order；不可战斗 / 已 END_TURN 的会被跳过）
         return new BattleDtos.CampaignInitiativeView(
                 campaignId, campaignRoundNo(campaignId),
@@ -1110,6 +1128,13 @@ public class BattleService {
         }
         List<ItemUseService.AppliedUse> outcomes = itemUseService.applyUseToMany(prepared, useTargets);
 
+        // （契约 §78.4 第 7 条 / 业务规则 §35 R5 / R6）：多目标治疗之后、写行动记录之前——
+        // 物品 SELF + USE 行挂使用者并立即结算一次；目标行挂主目标，或按显式释放点扩散。
+        campaignBuffManager.applyFromItemUse(battle.getCampaignId(),
+                actor.campaignCharacterId(), prepared.itemId(), primaryTarget.campaignCharacterId(),
+                request.releaseRowNo() != null && request.releaseColNo() != null,
+                request.releaseRowNo(), request.releaseColNo(), battle.getMapId(), effectRange);
+
         LocalDateTime now = LocalDateTime.now();
         BattleDtos.BattleActionView firstView = null;
         for (int index = 0; index < targets.size(); index++) {
@@ -1163,11 +1188,18 @@ public class BattleService {
         SkillCastService.CastInfo cast = skillCastService.prepareCast(
                 actor.characterId(), skillId, actor.campaignCharacterId());
         int remainingRounds = cast.buffDurationRounds() == null ? 0 : cast.buffDurationRounds();
+        // （契约 §78.6 / 业务规则 §35 R7）：有 `T_SKILL_BUFF` 行即放行——旧属性效果行 /
+        // `buff_duration_rounds` 都可以为空；没有增减益行时旧口径逐字不变（40938）。
+        List<SkillCastService.SkillEffect> effects;
         if (remainingRounds < MIN_BUFF_ROUNDS) {
-            throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
-                    "技能定义没有配置增益持续回合（buff_duration_rounds ≤ 0）");            // 40938
+            if (!skillCastService.hasBuffRows(skillId)) {
+                throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
+                        "技能定义没有配置增益持续回合（buff_duration_rounds ≤ 0）");            // 40938
+            }
+            effects = List.of();   // 纯增减益技能：不生成 T_BATTLE_BUFF（没有就不生成）
+        } else {
+            effects = skillCastService.requireBattleEffects(skillId);                        // 40938
         }
-        List<SkillCastService.SkillEffect> effects = skillCastService.requireBattleEffects(skillId);  // 40938
         // （契约 §54.7 / §76.3 第 4 条）起「距离」判在技能可用性之后：释放点解析与作用集合见下。
         // （契约 §77 / 业务规则 §34）`use_range = 0` → 目标只能是施放者本人（距离 0）。
         int useRange = skillUseRange(skillId);
@@ -1178,6 +1210,13 @@ public class BattleService {
         List<EffectTarget> targets = resolveEffectTargets(battle.getMapId(), false,
                 battle.getBattleId(), battle.getCampaignId(), release, effectRange,
                 effectTargetOfParticipant(primaryTarget));                                   // 40000（显式点空集合）
+
+        // （契约 §78.4 第 6 条 / 业务规则 §35 R5 / R6）：多目标结算之后、写行动记录之前——
+        // 自身行挂施放者并立即结算一次；目标行挂主目标，或按显式释放点扩散到格 + 范围内角色。
+        campaignBuffManager.applyFromSkillCast(battle.getCampaignId(),
+                actor.campaignCharacterId(), skillId, primaryTarget.campaignCharacterId(),
+                request.releaseRowNo() != null && request.releaseColNo() != null,
+                request.releaseRowNo(), request.releaseColNo(), battle.getMapId(), effectRange);
 
         LocalDateTime now = LocalDateTime.now();
         BattleDtos.BattleActionView firstView = null;
@@ -1268,6 +1307,12 @@ public class BattleService {
         LocalDateTime now = LocalDateTime.now();
         CampaignActionEntity action = newAction(battle, BattleActionTypes.END_TURN, actor, now);
         actionRepository.save(action);
+        // （契约 §78.4 第 4 条 / 业务规则 §35 R4）：结束回合之后 → **新的当前行动者**的回合开始，
+        // 结算它身上的全部 CHARACTER 级增减益。先 flush：当前行动者判据读的是 `T_CAMPAIGN_ACTION`
+        // 的 END_TURN 行（JDBC 直读），不落库会读到刚结束回合的自己。
+        actionRepository.flush();
+        campaignBuffManager.settleTurnStartBuffs(battle.getCampaignId(),
+                currentActorCampaignCharacterId(battle.getCampaignId()));
         return BattleDtos.BattleActionView.of(action);
     }
 
@@ -2595,8 +2640,11 @@ public class BattleService {
      *
      * 口径逐条（改任何一条都要回契约对一遍）：
      *
-     * 1. 只算 `target_type = CHARACTER` 且 `remaining_rounds > 0` 的实例行——
+     * 1. 只算 `target_type = CHARACTER` 且 `remaining_rounds <> 0` 的实例行——
      *    `MAP_CELL` 的增减益**本批不挂到角色身上**（契约 §70.12 第 1 条，用户明确划出范围）；
+     *    **负值（`-1` 无限回合）算存活**（契约 §78.1 / 业务规则 §35 R8：存活判据从
+     *    `remaining_rounds > 0` 改为 `remaining_rounds <> 0`，否则被动技能挂上的无限行
+     *    在有效属性里等于不存在）；
      * 2. 只算 `effect_target = ATTR` 的效果行：即时结算那五类在施加时已经写进角色卡，
      *    再在这里加一次就是重复结算（业务规则 §28 R2）；
      * 3. **不 join `T_BUFF.status`**：定义停用后，已在战役里的实例行**继续生效**
@@ -2616,7 +2664,7 @@ public class BattleService {
                         + " from public.t_campaign_buff b"
                         + " join public.t_buff_effect e on e.buff_id = b.buff_id"
                         + " where b.campaign_id = ? and b.target_type = ? and b.target_id = ?"
-                        + "   and b.remaining_rounds > 0 and e.effect_target = ?"
+                        + "   and b.remaining_rounds <> 0 and e.effect_target = ?"
                         + " group by e.attr_code",
                 (rs, rowNum) -> new AttrSum(rs.getString("attr_code"), rs.getInt("total")),
                 campaignId, CAMPAIGN_BUFF_TARGET_CHARACTER, campaignCharacterId, ATTR_EFFECT_TARGET);
@@ -2680,6 +2728,13 @@ public class BattleService {
         // 逐目标治疗 + 恢复可战斗 + 逐目标审计（§41.3 / §76.4 第 2 条）。
         List<ItemUseService.AppliedUse> outcomes =
                 itemUseService.useInCampaignToMany(plan, useTargets, viewerId);
+
+        // （契约 §78.4 第 7 条 / 业务规则 §35 R5 / R6）：多目标治疗之后、写行动记录之前——
+        // 物品 SELF + USE 行挂使用者并立即结算一次；目标行挂主目标，或按显式释放点扩散。
+        campaignBuffManager.applyFromItemUse(context.campaignId(), actor.campaignCharacterId(),
+                plan.prepared().itemId(), primaryTarget.campaignCharacterId(),
+                request.releaseRowNo() != null && request.releaseColNo() != null,
+                request.releaseRowNo(), request.releaseColNo(), context.mapId(), effectRange);
 
         LocalDateTime now = LocalDateTime.now();
         BattleDtos.BattleActionView firstView = null;
@@ -2747,6 +2802,13 @@ public class BattleService {
         // 逐目标生成角色状态 + 逐目标审计（契约 §41.4 / §76.4 第 3 条）。
         skillCastService.castInCampaignToMany(plan, castTargets, viewerId);
 
+        // （契约 §78.4 第 6 条 / 业务规则 §35 R5 / R6）：多目标结算之后、写行动记录之前——
+        // 自身行挂施放者并立即结算一次；目标行挂主目标，或按显式释放点扩散到格 + 范围内角色。
+        campaignBuffManager.applyFromSkillCast(context.campaignId(), actor.campaignCharacterId(),
+                skillId, primaryTarget.campaignCharacterId(),
+                request.releaseRowNo() != null && request.releaseColNo() != null,
+                request.releaseRowNo(), request.releaseColNo(), context.mapId(), effectRange);
+
         LocalDateTime now = LocalDateTime.now();
         BattleDtos.BattleActionView firstView = null;
         for (int index = 0; index < targets.size(); index++) {
@@ -2810,13 +2872,24 @@ public class BattleService {
         }
     }
 
-    /** 无战斗结束回合：只写一条 `END_TURN`，不消耗任何资源。 */
+    /**
+     * 无战斗结束回合：只写一条 `END_TURN`，不消耗任何资源。
+     *
+     * （契约 §78.4 第 4 条 / 业务规则 §35 R4）写 `END_TURN` 之后 → **新的当前行动者**的回合开始，
+     * 结算它身上的全部 CHARACTER 级增减益。换章（`transferChapter`）复用本方法写 END_TURN，
+     * 所以那里不必再插一次（同一事务、只结算一次）。
+     */
     private BattleDtos.BattleActionView campaignEndTurn(CampaignActionContext context,
                                                        CampaignCharacterRef actor) {
         LocalDateTime now = LocalDateTime.now();
         CampaignActionEntity action = newCampaignAction(
                 context, BattleActionTypes.END_TURN, actor.campaignCharacterId(), now);
         actionRepository.save(action);
+        // 先 flush：当前行动者判据读 `T_CAMPAIGN_ACTION` 的 END_TURN 行（JDBC 直读），
+        // 不落库会读到刚结束回合的自己。
+        actionRepository.flush();
+        campaignBuffManager.settleTurnStartBuffs(context.campaignId(),
+                currentActorCampaignCharacterId(context.campaignId()));
         return BattleDtos.BattleActionView.of(action);
     }
 
@@ -2886,6 +2959,16 @@ public class BattleService {
                         actor.campaignCharacterId(), professionCap(stats), now);
             }
         }
+
+        // （契约 §78.4 第 2~3 条 / 业务规则 §35 R3 + R4）：**新回合开始**——
+        // 先对全部在用角色挂载「被动技能自身行（无限 -1）」+「持有物品自身 HOLD 行」，
+        // **只挂不结算**；再结算本回合**第一位行动者**身上的全部 CHARACTER 级增减益。
+        // 位置是判据：必须在 `tickCampaignRound` 与 `round_no + 1` 之后（此时新回合的行动记录为 0，
+        // 当前行动者自然回到 `turn_order` 第一位；`turn_order` 未结算时为 null → 不结算任何人）。
+        campaignBuffManager.hangRoundStartBuffs(campaignId);
+        campaignBuffManager.settleTurnStartBuffs(campaignId,
+                currentActorCampaignCharacterId(campaignId));
+
         jdbc.update("update public.t_battle_buff set remaining_rounds ="
                         + " case when remaining_rounds > 0 then remaining_rounds - 1 else 0 end,"
                         + " updated_at = ? where battle_id in"

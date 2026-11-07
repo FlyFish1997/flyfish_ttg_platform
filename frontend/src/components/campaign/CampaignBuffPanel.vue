@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { buffApi, campaignBuffApi } from '../../api/endpoints'
 import type { BuffView, CampaignBuffView } from '../../api/types'
+import { PERMANENT_ROUNDS } from '../ability/abilityShared'
 import {
   buffErrText,
   categoryLabelOf,
@@ -26,6 +27,9 @@ import {
  * - **到期即物理删除**（§28 R6）：`remaining_rounds` 每战役回合 −1、归零即删行，所以面板里
  *   正常不会出现 0 回合的行；递减发生在 `advanceCampaignRound`（先 tick 再 `+1`），
  *   **没有前端可调的 tick 端点**——面板只能「刷新」看最新值。
+ * - **无限回合**（批次 81 / 契约 §78.1 / 业务规则契约 §35 R8）：`remainingRounds = -1` 的行
+ *   （被动技能作用于自身的增减益）**永不递减、永不删除**，界面显示「无限回合」而不是
+ *   `roundsTextOf` 的「—」（那个函数对非正数一律显示「—」，会把无限读成「不生效」）。
  * - 「施加」**只施加到角色**（`{campaignCharacterId, buffId, durationRounds?}`）：地图格的实例行由
  *   「章节开放时物化」产生，不从界面写（§70.1 第 10 条）。
  * - 即时结算类效果在**施加那一刻**就改角色卡当前值、到期不回滚；属性类只在实例存活期间生效（§28 R2）。
@@ -216,6 +220,18 @@ async function removeRow(row: CampaignBuffView): Promise<void> {
 function rowEffectText(row: CampaignBuffView): string {
   return effectsSummaryOf(row.effects, null)
 }
+
+/**
+ * 实例行剩余回合的展示（契约 **§78.1** / 业务规则契约 **§35 R8**）：
+ * `remainingRounds = -1` = **无限回合**（被动技能作用于自身）→ 直接显示「无限回合」；
+ * 有限回合 → 「剩余 N 回合」。为 0 的行已被物理删除（§28 R6），正常读不到。
+ *
+ * 注意不能用 `buffShared.roundsTextOf` 单打：它对「非正数」一律显示「—」，
+ * 把无限回合显示成「—」读起来像「不生效」（§78.1 新口径要求界面显示「无限」）。
+ */
+function roundsLabelOf(rounds: number | null | undefined): string {
+  return rounds === PERMANENT_ROUNDS ? '无限回合' : `剩余 ${roundsTextOf(rounds)} 回合`
+}
 </script>
 
 <template>
@@ -239,7 +255,7 @@ function rowEffectText(row: CampaignBuffView): string {
       type="info"
       :closable="false"
       class="alert"
-      title="实例按战役隔离（§28 R7）：每战役回合结束、下一回合开始前剩余回合 −1，归零即**删除该行**（§28 R6，全库唯一到期删行的表）。改成定义只影响未到期实例的效果展开，不会回填历史。"
+      title="实例按战役隔离（§28 R7）：每战役回合结束、下一回合开始前剩余回合 −1，归零即**删除该行**（§28 R6，全库唯一到期删行的表）。改成定义只影响未到期实例的效果展开，不会回填历史。批次 81 起：剩余回合 = -1 是**无限回合**（被动技能作用于自身的增减益），永不递减、永不删除，界面显示「无限回合」（契约 §78.1 / 业务规则 §35 R8）。"
     />
 
     <div class="panel-head">
@@ -267,7 +283,7 @@ function rowEffectText(row: CampaignBuffView): string {
           <span class="buff-name">{{ row.buffName ?? row.buffId }}</span>
           <span class="buff-effects">{{ rowEffectText(row) }}</span>
           <el-tag size="small" type="warning" effect="dark" data-testid="campaign-buff-cell-rounds">
-            剩余 {{ roundsTextOf(row.remainingRounds) }} 回合
+            {{ roundsLabelOf(row.remainingRounds) }}
           </el-tag>
           <el-button
             v-if="canApply"
@@ -303,7 +319,7 @@ function rowEffectText(row: CampaignBuffView): string {
           <span class="buff-name">{{ row.buffName ?? row.buffId }}</span>
           <span class="buff-effects">{{ rowEffectText(row) }}</span>
           <el-tag size="small" type="warning" effect="dark" data-testid="campaign-buff-char-rounds">
-            剩余 {{ roundsTextOf(row.remainingRounds) }} 回合
+            {{ roundsLabelOf(row.remainingRounds) }}
           </el-tag>
           <el-button
             v-if="canApply"
