@@ -54,6 +54,14 @@ import java.util.Map;
  * 接口层挡两次（章节清单里不出现 + 越界直接拒），防止前端被改坏后越权读未来章节的地图。
  * 章节 → 地图仍走 `T_MAP.chapter_id`（唯一索引 `uq_t_map_chapter`：一个章节最多一张图）；
  * 该章没有地图**不是错误**，五项地图字段全 `null`。
+ *
+ * # 默认地图跟着当前回合行动者（批次 85 / D107，契约 §82）
+ *
+ * 用户原话：「战役桌面展示哪张地图，取决于当前回合的行动者位于哪张地图。」所以**不传** `chapterNo`
+ * 时，地图不再固定是「当前进度章节」，而是走 {@link CampaignDefaultMap#resolve}：
+ * 行动者所在的 `ON_MAP` 图（本剧本、≤ 当前进度章）→ 否则回退当前进度章节图。
+ * 显式 `?chapterNo=` 的查看逻辑逐字保留（只管读，不影响动作判定地图）。
+ * 响应用末尾新增的 `mapSource` 告诉前端这一张图是怎么来的（`ACTOR` / `ACTOR_FALLBACK` / `CHAPTER`）。
  */
 @Service
 public class CampaignBoardService {
@@ -123,35 +131,62 @@ public class CampaignBoardService {
     }
 
     /**
-     * 战役桌面（§54.5 + 契约 §64 的章节切换）。
+     * 战役桌面（§54.5 + 契约 §64 的章节切换 + 批次 85 / D107 的「默认跟随行动者」）。
      *
-     * @param chapterNo 想看第几章；`null` = 默认展示**当前进度章节**（`current_chapter_no`）
+     * @param chapterNo 想看第几章；`null` = 默认展示**当前回合行动者所在地图**
+     *                  （解析不到回退当前进度章节 —— {@link CampaignDefaultMap}）
      */
     @Transactional(readOnly = true)
     public CampaignBoardDtos.CampaignBoardView board(String campaignId, String viewerId, Integer chapterNo) {
         CampaignRow campaign = requireVisibleCampaign(campaignId, viewerId);   // 40411 / 40302
 
         int currentChapterNo = campaign.currentChapterNo() == null ? 1 : campaign.currentChapterNo();
-        int targetChapterNo = chapterNo == null ? currentChapterNo : chapterNo;
-        // 契约 §64.2：1 ≤ chapterNo ≤ current_chapter_no，否则 40952（越界与"未来章节"同一个答案）
-        if (targetChapterNo < 1 || targetChapterNo > currentChapterNo) {
-            throw new BizException(ErrorCode.CHAPTER_NOT_SWITCHABLE,
-                    "第 " + targetChapterNo + " 章尚未推进到，本战役当前进度是第 " + currentChapterNo
-                            + " 章，只能查看第 1 ~ " + currentChapterNo + " 章");
-        }
         // 进度章节（`progressChapterId/Name` 两个字段）**永远由 current_chapter_no 决定**，
         // 与"正在看第几章"无关（契约 §64.2 / ②.4：按了「推进章节」桌面立刻跟着变，看旧章时进度不变）。
         ChapterRef progress = chapterOf(campaign.scenarioId(), currentChapterNo);
-        ChapterRef viewed = targetChapterNo == currentChapterNo
-                ? progress : chapterOf(campaign.scenarioId(), targetChapterNo);
-        if (viewed == null && chapterNo != null) {
-            // 显式点了某一章却没有这一章（剧本章节被删 / 重排）：同样是"不能查看"
-            throw new BizException(ErrorCode.CHAPTER_NOT_SWITCHABLE,
-                    "本剧本没有第 " + targetChapterNo + " 章");
+        // 当前回合行动者只取自一个实现（`BattleService#currentActorCampaignCharacterId`）：
+        // 响应字段要它、批次 85 的默认地图解析也要它，读一次共用，不重复问回合引擎。
+        String currentActorCampaignCharacterId =
+                battleService.currentActorCampaignCharacterId(campaignId);
+
+        MapRef map;
+        int displayedChapterNo;
+        String mapSource;
+        if (chapterNo == null) {
+            // （批次 85 / D107，契约 §82）默认地图 = **当前回合行动者所在地图**；解析不到回退当前进度章节图。
+            // 两个字段的语义（kickoff §2.3）：
+            // - `chapterNo` = **本次展示地图所在章节**（行动者还站在旧章图上时就是旧章号）；
+            // - `progressChapterId/Name` 仍是当前进度章节（上面的 `progress`，不跟着变）。
+            // 解析实现只有 `CampaignDefaultMap` 一份：无战斗的战役层动作也用同一份（`BattleService`），
+            // 否则会出现「桌面画 A 图、动作用 B 图判距离」的错位。
+            CampaignDefaultMap.Resolved resolved = CampaignDefaultMap.resolve(
+                    jdbc, campaignId, currentActorCampaignCharacterId);
+            map = resolved.mapId() == null ? null : mapOfChapter(resolved.chapterId());
+            displayedChapterNo = resolved.chapterNo() == null ? currentChapterNo : resolved.chapterNo();
+            mapSource = resolved.source();
+        } else {
+            // 显式 `?chapterNo=n`：批次 64 的查看逻辑**逐字不变**（只影响读，不改变动作判定地图）。
+            int targetChapterNo = chapterNo;
+            // 契约 §64.2：1 ≤ chapterNo ≤ current_chapter_no，否则 40952（越界与"未来章节"同一个答案）
+            if (targetChapterNo < 1 || targetChapterNo > currentChapterNo) {
+                throw new BizException(ErrorCode.CHAPTER_NOT_SWITCHABLE,
+                        "第 " + targetChapterNo + " 章尚未推进到，本战役当前进度是第 " + currentChapterNo
+                                + " 章，只能查看第 1 ~ " + currentChapterNo + " 章");
+            }
+            ChapterRef viewed = targetChapterNo == currentChapterNo
+                    ? progress : chapterOf(campaign.scenarioId(), targetChapterNo);
+            if (viewed == null) {
+                // 显式点了某一章却没有这一章（剧本章节被删 / 重排）：同样是"不能查看"
+                throw new BizException(ErrorCode.CHAPTER_NOT_SWITCHABLE,
+                        "本剧本没有第 " + targetChapterNo + " 章");
+            }
+            map = mapOfChapter(viewed.chapterId());
+            displayedChapterNo = targetChapterNo;
+            mapSource = CampaignDefaultMap.SOURCE_CHAPTER;
         }
         // 默认路径下章节行可能不存在（历史数据 / 剧本还没有章节）：按"没有进度章节"降级，
         // 不拿 40952 把整张桌面打死——桌面没图是正常空态，打不开不是。
-        MapRef map = viewed == null ? null : mapOfChapter(viewed.chapterId());
+        // （批次 85 起默认路径的降级由 `CampaignDefaultMap` 完成：地图分量全 null、chapterNo 仍是进度章。）
 
         List<CampaignBoardDtos.CellView> cells = map == null ? List.of() : cellsOf(map.mapId());
         List<CampaignBoardDtos.BuildingView> buildings = map == null ? List.of() : buildingsOf(map.mapId());
@@ -165,7 +200,7 @@ public class CampaignBoardService {
                 campaign.campaignId(), campaign.campaignName(), campaign.status(),
                 // （契约 §57.6）：回合号与当前行动者从**战役层**读（战斗内 `battle.roundNo` 保留做兼容）
                 campaign.roundNo(),
-                battleService.currentActorCampaignCharacterId(campaignId),
+                currentActorCampaignCharacterId,
                 progress == null ? null : progress.chapterId(),
                 progress == null ? null : progress.chapterName(),
                 map == null ? null : map.mapId(),
@@ -175,9 +210,11 @@ public class CampaignBoardService {
                 map == null ? null : map.mapType(),
                 cells, buildings, characters,
                 battleOf(campaignId, map == null ? null : map.mapId()),
-                targetChapterNo,
+                displayedChapterNo,
                 chaptersOf(campaign.scenarioId(), currentChapterNo),
-                cellBuffs);
+                cellBuffs,
+                // （批次 85 / D107）这一张图是怎么来的：ACTOR / ACTOR_FALLBACK / CHAPTER
+                mapSource);
     }
 
     // ---------- 权限 ----------

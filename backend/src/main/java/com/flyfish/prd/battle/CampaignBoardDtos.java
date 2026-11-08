@@ -59,7 +59,11 @@ public final class CampaignBoardDtos {
             BoardBattleView battle,
             // ---- （契约 §64.2 / ②.2）：章节切换 ----
             /**
-             * 正在看的是第几章（= 请求里的 `chapterNo`，或默认的 `currentChapterNo`）。
+             * **本次展示的地图所在章节号**（批次 85 / D107 起；不再是「请求里的 chapterNo 或默认进度章」）。
+             *
+             * - 显式 `?chapterNo=n` → `n`；
+             * - 跟随行动者（默认）→ 行动者所在地图那一章的章节号（**可能是旧章**，见 {@link #mapSource}）；
+             * - 回退 → 当前进度章节号。
              *
              * 消费方要靠它把「当前画的是哪一章」画到画布上（`data-chapter-no`），
              * 所以默认路径下也**必须给值**，不能只在传参时才有。
@@ -82,7 +86,18 @@ public final class CampaignBoardDtos {
              * 物化时机沿用 §70.8（建战役 / 开章时从 `T_MAP_CELL_BUFF` 复制）：战役建立后再挂模板
              * **不会**回溯出现在这里——本字段只读已存在的实例行。
              */
-            List<CellBuffView> cellBuffs) {
+            List<CellBuffView> cellBuffs,
+            /**
+             * （批次 85 / D107，契约 §82）**桌面地图的来源**——前端据此显示提示文案，也是判据的读点：
+             *
+             * - `ACTOR`：跟随**当前回合行动者**所在地图（行动者在旧章图上时 `chapterNo` 就是旧章号）；
+             * - `ACTOR_FALLBACK`：行动者为空 / 没有 `ON_MAP` 站位行 / 站位图不属于本剧本或超出进度章
+             *   → **回退当前进度章节地图**（与批次 64 起的默认一致，是正常空态而非错误）；
+             * - `CHAPTER`：显式 `?chapterNo=n` 的手动查看（只影响读，不影响动作判定地图）。
+             *
+             * **恒有值**（服务端永远填；`null` 只可能出现在尚未升级的旧客户端缓存里）。
+             */
+            String mapSource) {
     }
 
     /**

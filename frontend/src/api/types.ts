@@ -1245,15 +1245,32 @@ export interface BoardChapterView {
   hasMap: boolean
   /** 是否可切换：恒为 true（清单里只放 1..currentChapterNo）。 */
   switchable: boolean
-  /** 是否是**当前进度章节**（= 不传 `chapterNo` 时默认展示的那一个）。 */
+  /**
+   * 是否是**当前进度章节**（`T_CAMPAIGN.current_chapter_no`）。
+   *
+   * ⚠️ 批次 85（D107）起它**不再等于「默认展示的那一章」**：`/board` 不传 `chapterNo` 时
+   * 默认跟随**当前回合行动者**所在地图（可能还停在旧章），正是靠这个字段判断「行动者在旧章」。
+   */
   isCurrent: boolean
 }
 
 /**
+ * `/board` 的 `mapSource`（契约 §82 / 批次 85 D107）：这次展示的地图是**怎么选出来的**。
+ *
+ * - `ACTOR`：跟随当前回合行动者所在地图（默认；行动者可能还停在旧章）；
+ * - `ACTOR_FALLBACK`：行动者为空 / 没有位置行 / 位置指向的图不可用 → 回退**当前进度章节**地图；
+ * - `CHAPTER`：显式 `?chapterNo=n` 手动查看第 n 章（战役层动作判定**不受**它影响）。
+ */
+export type CampaignBoardMapSource = 'ACTOR' | 'ACTOR_FALLBACK' | 'CHAPTER'
+
+/**
  * 战役桌面聚合（`GET /api/campaigns/{campaignId}/board`，契约 **§54.5**）。
  *
- * 口径（照抄 §54.5，别在这里另解释）：
- * - 地图 = **最新进度章节**的地图；该章无图 → `mapId = null`（整块地图字段一起用不到）；
+ * 口径（照抄 §54.5 / §82，别在这里另解释）：
+ * - 地图 = **当前回合行动者所在地图**（批次 85 / D107 起；行动者为空 / 没位置 / 图不可用 →
+ *   回退**当前进度章节**地图；具体是哪种看 {@link CampaignBoardView.mapSource}）；
+ *   显式 `?chapterNo=n` 仍看第 n 章（`mapSource = CHAPTER`）；该章无图 → `mapId = null`
+ *   （整块地图字段一起用不到）；
  * - **派生字段由服务端拼好**，前端**不做多接口 join**（`characterName` / `currentActorParticipantId`
  *   这些都在这里，别再自己按 id 去查）；
  * - 角色、参战者的位置都是 `T_CHARACTER_POSITION` 的真值：没放位就是 `null`。
@@ -1265,7 +1282,7 @@ export interface CampaignBoardView {
   status: string
   progressChapterId: string | null
   progressChapterName: string | null
-  /** 最新进度章节的地图；**该章还没有图 → `null`**（界面给「这一节还没有地图」空态）。 */
+  /** 本次展示的地图（来源见 {@link CampaignBoardView.mapSource}）；**该章还没有图 → `null`**（界面给「这一节还没有地图」空态）。 */
   mapId: string | null
   mapName: string | null
   rowCount: number | null
@@ -1290,9 +1307,12 @@ export interface CampaignBoardView {
   // ---------- （契约 §64.2：桌面章节切换）----------
 
   /**
-   * **正在看的是第几章**：= 请求里的 `chapterNo`，没传时 = `currentChapterNo`（当前进度章节）。
+   * **本次展示的地图所在章节号**（批次 85 / D107 起语义收窄）：手动 `?chapterNo=n` → n；
+   * 跟随行动者 → 行动者地图的章节号（**可能早于**当前进度章节，旧章也跟随）；
+   * 回退 → 当前进度章节号。
    *
    * ⚠️ 这是**查看参数**，不落库：两个人可以同时看不同章的地图，互不影响（契约 §64.9）。
+   * 它与 `progressChapterId` / `progressChapterName`（**永远是当前进度章节**）不是一回事。
    */
   chapterNo: number | null
   /** 本战役**可切换**的章节清单（按 `chapterNo` 升序；第 1 章 ~ 当前进度章节）。 */
@@ -1310,6 +1330,18 @@ export interface CampaignBoardView {
    * ⚠️ **可选**：后端字段落地前这里是 `undefined`，消费方一律 `?? []`，不要当必填来断言。
    */
   cellBuffs?: CampaignBoardCellBuffView[]
+
+  // ---------- （契约 §82 / 批次 85 D107：地图跟随当前行动者）----------
+
+  /**
+   * **这次展示的地图是怎么选出来的**（契约 §82）：`ACTOR` / `ACTOR_FALLBACK` / `CHAPTER`，
+   * 见 {@link CampaignBoardMapSource}。界面按它给「地图跟随当前行动者 / 地图回退：当前进度章节 /
+   * 手动查看第 N 章」提示。
+   *
+   * ⚠️ **可选**：本字段与默认地图口径是同批后端改动，旧响应里是 `undefined`——
+   * 消费方只能降级为「按前端选择模式说明」，**不要猜**服务端来源。
+   */
+  mapSource?: CampaignBoardMapSource
 }
 
 // ---------- 地图 ----------

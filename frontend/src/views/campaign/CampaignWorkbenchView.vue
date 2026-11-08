@@ -59,7 +59,8 @@ import { PERMANENT_ROUNDS } from '../../components/ability/abilityShared'
  *
  * ## 数据来源只有一条链
  *
- * `GET /api/campaigns/{id}/board`（§54.5）**一次拿齐**：最新进度章节的地图 + 格子 + 落位 +
+ * `GET /api/campaigns/{id}/board`（§54.5）**一次拿齐**：当前回合行动者所在地图（批次 85 起默认；
+ * 找不到回退当前进度章节，来源看 `mapSource`）+ 格子 + 落位 +
  * 全部角色位置与状态 + 进行中战斗（含 `currentActorParticipantId`）。派生字段服务端拼好了，
  * 所以这里**不 join 任何别的列表接口**——否则「谁先行动」会有两个真源。
  *
@@ -141,22 +142,63 @@ const errorText = ref('')
 const board = ref<CampaignBoardView | null>(null)
 
 /**
- * **正在看的章节序号**（契约 §64.2）。
+ * **章节选择器的值**（契约 §64.2 / §82，批次 85 D107）。
  *
- * - `null` = 还没选过 → 第一次 `loadBoard` 不带 `chapterNo`，由后端给**当前进度章节**
- *   （= 默认展示最新进度章的地图）；拿到响应后再把 `chapterNo` 记下来。
- * - 之后每次刷新 / 切章都带上它，所以「刷新」不会把用户切过的章节丢掉、
- *   也不会把整页 reload（那会丢选择）。
+ * - `AUTO` = **跟随当前行动者**（默认）：`loadBoard` **不传** `chapterNo`，由后端按
+ *   「当前回合行动者所在地图（找不到回退当前进度章节）」解析；
+ * - 数字 = **手动查看第 N 章**：带 `chapterNo` 重新拉 `/board`，行为与批次 64 逐字一致。
  *
- * ⚠️ 这里只存「用户想看哪章」，**可切换范围不在这里算**：`chapters[]` 由后端给
- * （只有 1..当前进度章节），选未来的章后端回 `40952`。
+ * 为什么用字符串哨兵而不是把 `null` 塞给 `el-select`：Element Plus 把 `null` 当「空值」，
+ * 会显示 placeholder 而不是「跟随行动者」这个选项文案。`null` 语义收敛在
+ * {@link selectedChapterNo} 一处（= 不向服务端传参）。
  */
-const selectedChapterNo = ref<number | null>(null)
+const AUTO_CHAPTER = 'AUTO'
+const chapterSelection = ref<number | typeof AUTO_CHAPTER>(AUTO_CHAPTER)
 
-/** 正在看的是第几章（以**响应**为准，不用本地想当然的那个值）。 */
+/**
+ * **传给 `/board` 的 `chapterNo`**：`null` = 跟随（**不传**章节号）；数字 = 手动查看该章。
+ *
+ * ⚠️ 批次 85 起**不再把响应 `chapterNo` 写回**这里（旧实现会把「跟随」悄悄固化成「手动第 N 章」）：
+ * 响应的 `chapterNo` 是「本次展示的地图所在章节」，跟随模式下它随行动者变，是**结果**不是**选择**。
+ * 同理刷新 / 行动后重拉都保持当前模式：`AUTO` 就一直不带参，手动就一直带同一个章号。
+ */
+const selectedChapterNo = computed<number | null>(() =>
+  chapterSelection.value === AUTO_CHAPTER ? null : chapterSelection.value
+)
+
+/** 正在展示的地图属于第几章（以**响应**为准；跟随模式下 = 行动者所在地图的章节，可能早于进度章）。 */
 const boardChapterNo = computed<number | null>(() => board.value?.chapterNo ?? null)
 /** 可切换的章节清单（后端已按 `chapterNo` 升序且只含 1..当前进度章节，前端不再二次过滤）。 */
 const boardChapters = computed<BoardChapterView[]>(() => board.value?.chapters ?? [])
+
+/** **当前进度章节**序号（`chapters[]` 里 `isCurrent` 的那项；后端没给清单时 `null`）。 */
+const progressChapterNo = computed<number | null>(
+  () => boardChapters.value.find((ch) => ch.isCurrent)?.chapterNo ?? null
+)
+
+/**
+ * 地图来源提示（契约 §82 / 批次 85 §5.3）：**跟着 `mapSource` 说，不按前端选择猜**。
+ *
+ * - `ACTOR` =「地图跟随当前行动者」（行动者还停在旧章时带章节号——用户拍板「旧章也跟随」）；
+ * - `ACTOR_FALLBACK` =「地图回退：当前进度章节」（行动者为空 / 没位置 / 图不可用）；
+ * - `CHAPTER` =「手动查看第 N 章」；
+ * - 响应没有 `mapSource`（同批后端改动未落地）：只把**手动模式**说清楚，不替服务端编来源。
+ */
+const mapSourceLabel = computed<string>(() => {
+  const source = board.value?.mapSource ?? ''
+  const no = boardChapterNo.value
+  if (source === 'ACTOR') {
+    const isOldChapter = no !== null && progressChapterNo.value !== null && no !== progressChapterNo.value
+    return isOldChapter ? `地图跟随当前行动者（第 ${no} 章）` : '地图跟随当前行动者'
+  }
+  if (source === 'ACTOR_FALLBACK') {
+    return '地图回退：当前进度章节'
+  }
+  if (source === 'CHAPTER') {
+    return `手动查看第 ${no ?? '?'} 章`
+  }
+  return selectedChapterNo.value !== null && no !== null ? `手动查看第 ${no} 章` : ''
+})
 
 /** 行动流水（`GET /battles/{id}/actions`，§54.4；无战斗时为空）。 */
 const actions = ref<CampaignActionView[]>([])
@@ -1917,10 +1959,11 @@ let boardSeq = 0
 /**
  * 读桌面聚合（此后起可指定**看哪一章**）。
  *
- * 参数口径：**默认用 {@link selectedChapterNo}**（刷新 / 行动后重拉都走这条）；
- * `selectedChapterNo` 为 `null`（首次进页面）时不带 `chapterNo`，让后端给当前进度章节。
- * 响应回来后把**服务端认定的** `chapterNo` 写回 `selectedChapterNo`——这样「刷新」和
- * 「行动后重拉」都盯着同一章，不会因为本地记的值和真值不一致而跳章。
+ * 参数口径：**默认用 {@link selectedChapterNo}**（刷新 / 行动后重拉 / 换章都走这条）。
+ * - 跟随模式（{@link chapterSelection} = `AUTO`）→ `selectedChapterNo` 为 `null`，
+ *   **不传 `chapterNo`**：由后端按「当前回合行动者所在地图（找不到回退当前进度章节）」解析，
+ *   所以换行动者后重拉就自动换图；这里**绝不把响应 `chapterNo` 写回选择**（否则「跟随」会退化成手动）。
+ * - 手动模式 → 一直带用户选的章号，刷新不丢选择（契约 §64.4）。
  */
 async function loadBoard(): Promise<void> {
   const id = campaignId.value
@@ -1935,8 +1978,8 @@ async function loadBoard(): Promise<void> {
       return
     }
     board.value = data
-    // 以响应为准同步「正在看第几章」：要么是首次（本地还空），要么服务端把范围收窄了
-    selectedChapterNo.value = data.chapterNo ?? null
+    // 批次 85：**不**把 `data.chapterNo` 写回 `chapterSelection`——它是「本次展示的地图所在章节」，
+    // 跟随模式下随行动者变；写回会把默认项「跟随行动者」固化成手动第 N 章。
     errorText.value = ''
   } catch (e) {
     if (seq !== boardSeq) {
@@ -1964,7 +2007,7 @@ function chapterOptionLabel(chapter: BoardChapterView): string {
   return `第 ${chapter.chapterNo} 章 · ${chapter.chapterName}${chapter.hasMap ? '' : '（暂无地图）'}`
 }
 
-/** 切章：改选择 → 带新 `chapterNo` 重新拉 `/board`（画布 / 行动记录 / 体力一起重读）。 */
+/** 切章：改选择 → 重新拉 `/board`（画布 / 行动记录 / 体力一起重读；跟随 / 手动两种模式都走这条）。 */
 function onChapterChange(): void {
   // 换章 = 换地图：上一章的移动预览（路径 / 可达格 / 确认条）必须清掉，否则会被画到新图上
   resetPanel()
@@ -3227,7 +3270,7 @@ function transferErrText(e: unknown): string {
   return e instanceof Error ? e.message : '换章落位失败，请稍后再试'
 }
 
-/** 打开「换章落位」弹窗：角色固定为**面板行动者**、目标章默认当前在看的那章、坐标默认 0/0。 */
+/** 打开「换章落位」弹窗：角色固定为**面板行动者**、目标章默认**当前展示的那一章**（跟随模式下即行动者所在地图章节）、坐标默认 0/0。 */
 function openTransfer(): void {
   if (transferBlockedReason.value) {
     ElMessage.warning(transferBlockedReason.value)
@@ -3357,8 +3400,8 @@ watch(
     selectedWeaponItemId.value = ''
     weaponSelectionTouched.value = false
     itemsOwnerCampaignCharacterId.value = ''
-    // ：换战役 = 重新落到「最新进度章节」，别把上一场战役选过的章号带过来
-    selectedChapterNo.value = null
+    // ：换战役 = 回到默认的「跟随行动者」，别把上一场战役选过的章号带过来
+    chapterSelection.value = AUTO_CHAPTER
     void loadBoard()
     void loadMyCards()
   },
@@ -3401,6 +3444,8 @@ const actionLogEmptyText = computed(() => {
   <!--
     根节点也带 `data-chapter-no`（批次 64）：无图分支渲染的是空态卡片、没有画布，
     冒烟需要一个**恒在**的读点；有画布时画布卡片另有同一个属性（口径一致）。
+    批次 85（D107）起它 = **本次展示的地图所在章节**（跟随模式 = 行动者地图章节，可能早于进度章；
+    回退 = 当前进度章节），不是「用户下拉选的那一章」——选「跟随行动者」时它照样有值。
   -->
   <div
     class="workbench"
@@ -3424,19 +3469,21 @@ const actionLogEmptyText = computed(() => {
           </div>
           <div class="head-actions">
             <!--
-              批次 64（契约 §64.2）：章节切换器。
+              批次 64（契约 §64.2）：章节切换器；批次 85（契约 §82 / D107）加默认项「跟随行动者」。
               选项**只来自响应的 `chapters[]`**（后端已限定 1..当前进度章节），前端不再自己算范围。
-              切换 = 带新 `chapterNo` 重新拉 `/board`（3D / 2D / 无图三种渲染分支共用同一份数据）。
+              默认项 `AUTO` = 跟随行动者：`loadBoard` **不传** `chapterNo`，换行动者自动换图；
+              选具体章节 = 手动查看（与批次 64 行为逐字一致），3D / 2D / 无图三种渲染分支共用同一份数据。
             -->
             <div v-if="board && boardChapters.length > 0" class="chapter-picker">
               <el-text size="small" type="info">章节</el-text>
               <el-select
-                v-model="selectedChapterNo"
+                v-model="chapterSelection"
                 class="chapter-select"
                 placeholder="选择章节"
                 data-testid="board-chapter-select"
                 @change="onChapterChange"
               >
+                <el-option :key="AUTO_CHAPTER" label="跟随行动者" :value="AUTO_CHAPTER" />
                 <el-option
                   v-for="ch in boardChapters"
                   :key="ch.chapterNo"
@@ -3495,6 +3542,22 @@ const actionLogEmptyText = computed(() => {
         <el-tag v-if="campaignActor" size="small" type="warning" data-testid="board-current-actor">
           当前行动者：{{ campaignActor.characterName ?? campaignActor.campaignCharacterId }}
         </el-tag>
+        <!--
+          批次 85（契约 §82 / D107）：这张地图是**怎么选出来的**。
+          - 默认「跟随当前行动者」；行动者还停在旧章时文案里带章节号（用户拍板「旧章也跟随」）；
+          - 行动者为空 / 没有位置 → 「地图回退：当前进度章节」；
+          - 章节下拉手动选了具体章 → 「手动查看第 N 章」。
+          `data-map-source` 给冒烟直接读三值（不解析中文），`board-map-source` 读文案。
+        -->
+        <el-text
+          v-if="mapSourceLabel"
+          size="small"
+          type="info"
+          data-testid="board-map-source"
+          :data-map-source="board?.mapSource ?? ''"
+        >
+          {{ mapSourceLabel }}
+        </el-text>
       </div>
 
       <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" data-testid="board-error" />
@@ -3596,7 +3659,7 @@ const actionLogEmptyText = computed(() => {
     <!-- ---------------- 中间画布 + 右侧行动面板 ---------------- -->
     <div v-if="board && hasMap" class="board-grid">
       <!--
-        画布卡片带 `data-chapter-no`：批次 64 冒烟用它断言"切章真的切了"。
+        画布卡片带 `data-chapter-no`：批次 64 冒烟用它断言"切章真的切了"（批次 85 起 = 本次展示的地图所在章节）。
         3D / 2D 两个渲染器内部也各自在 `<canvas>` 上公布同一个属性（冒烟选哪个渲染器都能读）。
       -->
       <el-card class="canvas-card" data-testid="board-canvas-card" :data-chapter-no="boardChapterNo ?? ''">

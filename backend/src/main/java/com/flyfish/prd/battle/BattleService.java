@@ -1891,7 +1891,7 @@ public class BattleService {
         // （契约 §75.4 第 2 条）鬼魂闸在本分支同样成立（两个分支都要有，且只有这一份实现）
         requireGhostCanOnlyEndTurn(campaignId, actor.campaignCharacterId(), actionType);  // 40916
         requireCampaignCurrentActor(campaignId, actor.campaignCharacterId());   // 40948
-        CampaignActionContext context = campaignActionContext(campaignId);
+        CampaignActionContext context = campaignActionContext(campaignId, actor.campaignCharacterId());
         BattleDtos.BattleActionView view = switch (actionType) {
             case BattleActionTypes.MOVE -> campaignMove(context, actor, request);
             case BattleActionTypes.SKILL_DAMAGE -> campaignSkillDamage(context, actor, request);
@@ -2093,7 +2093,7 @@ public class BattleService {
                 targetCell.buildingId(), insideTargetBuilding, now);
 
         // 4. 写 TRANSFER_CHAPTER 流水（回合号取动作发生时的战役回合）
-        CampaignActionContext context = campaignActionContext(campaignId);
+        CampaignActionContext context = campaignActionContext(campaignId, actor.campaignCharacterId());
         CampaignActionEntity transfer = newCampaignAction(
                 context, BattleActionTypes.TRANSFER_CHAPTER, actor.campaignCharacterId(), now);
         transfer.setFromRowNo(origin == null ? null : origin.rowNo());
@@ -2321,42 +2321,43 @@ public class BattleService {
     }
 
     /**
-     * 无战斗动作的上下文（契约 §57.4）：回合号取战役层、地图取**当前进度章节的地图**、
+     * 无战斗动作的上下文（契约 §57.4）：回合号取战役层、地图取**当前回合行动者所在地图**、
      * 掷骰种子取 `T_CAMPAIGN.random_seed`（战役层种子，§57.2）。
      *
-     * ## 地图口径（批次 77 / D97 实现期修订，接口契约 §74）
+     * ## 地图口径（批次 85 / D107，契约 §82）
      *
-     * `T_CAMPAIGN.current_chapter_no`（空按 1 读）→ 同剧本 `T_CHAPTER.chapter_no` →
-     * `T_MAP.chapter_id`（`uq_t_map_chapter` 保证一章最多一张图）。与
-     * `CampaignBoardService` 的「章节 → 地图」取法**同一口径**（§64.2：进度章节的真源是
-     * `current_chapter_no`，不再是「最新已结束场次的 `progress_chapter_id`」）。
+     * 与 `CampaignBoardService#board`（不传 `chapterNo` 的默认地图）**同一口径、同一实现**：
+     * {@link CampaignDefaultMap#resolve}——行动者的 `ON_MAP` 图（本剧本、≤ 当前进度章；
+     * 历史多行按「优先当前进度章 → 章节号最大 → map_id」定序）→ 解析不到回退当前进度章节图。
+     * 用户拍板口径是「战役层动作的地图与桌面一致」（kickoff §1 第 5 条），所以这里**不另写一份 SQL**：
+     * 两份实现一旦漂移，就会出现「桌面画 A 图、动作用 B 图判距离」的错位。
      *
-     * ⚠️ 旧实现取「最新**已结束场次**的 `progress_chapter_id` 对应地图」：批次 64 把真源改成
-     * `current_chapter_no` 后两处不一致，于是**新建战役（还没有已结束场次）在桌面上无战斗 MOVE
-     * 直接 `40000`「战役还没有可用的地图」**——批次 77 冒烟第 116 条抓到的就是这个（统一走战役层
-     * MOVE 之后才暴露）。改成当前进度章节后，同一处也顺带修正了 ITEM_USE / SKILL / SAY 等战役层
-     * 动作的距离 / 格加成判定地图。
+     * ## 历史（保留，说明为什么必须先有「当前进度章节」这一层）
      *
-     * 查不到章节 / 该章无图 → `null`，调用方保留原文案 `40000`（「这一章还没画图」是正常空态）。
+     * 批次 77 / D97 之前取「最新**已结束场次**的 `progress_chapter_id` 对应地图」；批次 64 把真源改成
+     * `T_CAMPAIGN.current_chapter_no` 后两处不一致，于是**新建战役（还没有已结束场次）无战斗 MOVE
+     * 直接 `40000`「战役还没有可用的地图」**——批次 77 冒烟第 116 条抓到的就是这个。批次 77 改成
+     * 「当前进度章节地图」；批次 85 再把默认地图升级成「行动者所在地图（回退当前进度章节）」，
+     * 回退分支与批次 77 的逻辑等价。
+     *
+     * 行动者为空 / 没有可用站位图 → 回退当前进度章节；该章无图 → `mapId = null`，
+     * 调用方保留原文案 `40000`（「这一章还没画图」是正常空态）。
      *
      * ## 另一个调用方（改图不影响它）
      *
      * `transferChapter` 也调本方法，但只消费 {@code roundNo} 写 `T_CAMPAIGN_ACTION` 行；
      * 它自己的目标图来自「显式章节参数」，不读 {@code mapId}。
+     * （批次 85 起它也要求传行动者：签名与 board 同形，解析结果不被消费，行为不变。）
+     *
+     * @param actorCampaignCharacterId 当前回合行动者的战役角色卡 ID；`null` = 没有当前行动者（回退进度章节图）
      */
-    private CampaignActionContext campaignActionContext(String campaignId) {
+    private CampaignActionContext campaignActionContext(String campaignId, String actorCampaignCharacterId) {
         int roundNo = campaignRoundNo(campaignId);
         Integer seed = jdbc.queryForObject(
                 "select random_seed from public.t_campaign where campaign_id = ?", Integer.class, campaignId);
-        // 当前进度章节 → 该章地图：与 /board 同一口径（current_chapter_no 为空按 1 读，同 CampaignBoardService）
-        String mapId = jdbc.query(
-                "select m.map_id from public.t_campaign c"
-                        + " join public.t_chapter ch on ch.scenario_id = c.scenario_id"
-                        + "   and ch.chapter_no = coalesce(c.current_chapter_no, 1)"
-                        + " join public.t_map m on m.chapter_id = ch.chapter_id"
-                        + " where c.campaign_id = ?",
-                rs -> rs.next() ? rs.getString("map_id") : null,
-                campaignId);
+        // 默认地图：行动者所在地图 → 回退当前进度章节地图。唯一实现见 {@link CampaignDefaultMap}
+        // （与 CampaignBoardService#board 的默认分支同一份，不在这里再写 SQL）。
+        String mapId = CampaignDefaultMap.resolve(jdbc, campaignId, actorCampaignCharacterId).mapId();
         return new CampaignActionContext(campaignId, roundNo, mapId, seed);
     }
 
@@ -2386,7 +2387,7 @@ public class BattleService {
     }
 
     /**
-     * 无战斗移动：地图 = 最新进度章节地图；
+     * 无战斗移动：地图 = **当前行动者所在地图**（批次 85 / D107；解析不到回退当前进度章节图）；
      * 越界 `40003` → 不可通行 `40009` → 同格 `40913` →（路径校验，见下）→ 体力 `40915`。
      *
      * （契约 §59 / §60.1）体力与战斗内同一套**路径累计**口径，路径解析复用
@@ -4114,7 +4115,9 @@ public class BattleService {
                                     String combatStatus, Integer turnOrder) {
     }
 
-    /** 无战斗动作的上下文（契约 §57.4）：战役 + 回合 + 最新进度章节地图 + 战役种子。 */
+    /**
+     * 无战斗动作的上下文（契约 §57.4 / 批次 85 §82）：战役 + 回合 + **当前行动者所在地图**（回退进度章节）+ 战役种子。
+     */
     private record CampaignActionContext(String campaignId, int roundNo, String mapId, Integer seed) {
     }
 

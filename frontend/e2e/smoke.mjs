@@ -19252,8 +19252,10 @@ await check('批次63返工：演示库自带验收数据 —— 1 NPC + 2 玩�
 //   - 冒烟统一用 `.\start.ps1 -Smoke -Reset -WithFrontend`：每轮从第 1 章开始。若没 -Reset
 //     （上一轮已推到最后一章），第 95 条改为验「按钮禁用 + 给原因」并打提示，不会假红。
 //
-// 数据依据：`DemoDataSeeder` 的验收数据集（剧本 3 章 / 一章一张图 / 进度在第一章末尾），
-// 桌面默认展示 = 当前进度章节 → 首轮是第 1 章。
+// 数据依据：`DemoDataSeeder` 的验收数据集（剧本 3 章 / 一章一张图 / 进度在第一章末尾）。
+// 批次 85（D107 / 契约 §82）起默认展示 = **当前回合行动者所在地图**；`turn_order` 全空
+// （-Smoke -Reset 后的现场）时回退当前进度章节 → 首轮仍是第 1 章。章节下拉多出默认项
+// 「跟随行动者」，所以**选项数 = 可切换章数 + 1**、首项不再是「第 1 章」。
 // =====================================================================================
 
 /** 「验收·三章战役」的 campaignId（返工造的演示数据）。 */
@@ -19316,60 +19318,147 @@ function b64ChapterNoOfText(text) {
   return matched ? Number(matched[1]) : null
 }
 
-await check('批次64：桌面章节下拉只列 1..当前进度章节，切到第 1 章后画布 data-chapter-no = 1（§64.2）', async () => {
+/**
+ * 批次 85（D107 / 契约 §82）：**当前进度章节**的序号。
+ *
+ * ⚠️ 口径变更：`/board` 的 `chapterNo` 现在是「**本次展示的地图所在章节**」（跟随行动者时
+ * 可能就是旧章），**不再等于当前进度章**。进度章的真源仍是 `T_CAMPAIGN.current_chapter_no`，
+ * 响应里对应 `progressChapterId` → 在 `chapters[]`（恒为第 1~进度章）里反查出章节号。
+ *
+ * 后端没给 `progressChapterId` 的旧响应再退 `isCurrent`（契约 §64.2：`isCurrent` = 当前进度章节）。
+ * 读不到返回 `null`——调用方必须给明确失败信息，**不得拿 `chapterNo` 冒充进度章**。
+ */
+function b85ProgressChapterNo(board) {
+  const rows = board?.chapters ?? []
+  const byId = rows.find((c) => c.chapterId === board?.progressChapterId)
+  if (byId) {
+    return byId.chapterNo
+  }
+  const byCurrent = rows.find((c) => c.isCurrent === true)
+  return byCurrent ? byCurrent.chapterNo : null
+}
+
+/**
+ * 批次 85：等 `board-map-source` 的 **`data-map-source` 属性**变成期望值。
+ *
+ * 断言读属性、不解析中文（文案只做辅助证据）：三值 `ACTOR` / `ACTOR_FALLBACK` / `CHAPTER`
+ * 是后端契约 §82 的字段值，改文案不该让判据红。
+ */
+async function b85WaitMapSource(expected, label, timeout = 20000) {
+  // 用 `page.evaluate` 直接读 DOM（不用 locator.getAttribute：那里元素还没出现时
+  // Playwright 会先等默认 30s，超时信息反而比这里更差）
+  const read = () =>
+    page
+      .evaluate(() => document.querySelector('[data-testid="board-map-source"]')?.getAttribute('data-map-source') ?? null)
+      .catch(() => null)
+  const deadline = Date.now() + timeout
+  let last = null
+  while (Date.now() < deadline) {
+    last = await read()
+    if (last === expected) {
+      return last
+    }
+    await page.waitForTimeout(100)
+  }
+  throw new Error(
+    `${label}：board-map-source 的 data-map-source 应为 ${JSON.stringify(expected)}，等 ${timeout}ms 后实际 ${JSON.stringify(last)}`
+  )
+}
+
+/** 批次 85：读 `board-map-source` 的可见文案（空白归一；元素不存在返回空串）。 */
+async function b85MapSourceText() {
+  return ((await page.locator('[data-testid="board-map-source"]').innerText().catch(() => '')) ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+await check('批次64：桌面章节下拉 = 默认项「跟随行动者」+ 第 1~当前进度章节，手动切到第 1 章后画布 data-chapter-no = 1、mapSource=CHAPTER（§64.2 / 批次 85 §82）', async () => {
   await ensureShopSession()
   const before = pageErrors.length
   const campaignId = await b64AcceptanceCampaignId()
 
-  // ---------- ① 接口真值：chapterNo + chapters[]（清单由后端给，前端不许自己算范围）----------
+  // ---------- ① 接口真值：进度章 + chapters[]（清单由后端给，前端不许自己算范围）----------
+  //
+  // ⚠️ 批次 85（D107 / 契约 §82）口径变更：默认 `/board` 的 `chapterNo` 现在是「**本次展示的
+  // 地图所在章节**」（跟随当前行动者时可能是旧章），**不再等于当前进度章**。所以进度章改从
+  // `progressChapterId` 在 `chapters[]` 里反查（`b85ProgressChapterNo`），并断言默认路径**不是**
+  // 手动查看（`mapSource` ∈ `ACTOR` / `ACTOR_FALLBACK`）。
   const board = await b64Board(campaignId)
+  const progressNo = b85ProgressChapterNo(board)
   must(
-    typeof board.chapterNo === 'number' && board.chapterNo >= 1,
-    `桌面应带 chapterNo（= 当前进度章节序号）：实际 ${JSON.stringify(board.chapterNo)}`
+    typeof progressNo === 'number' && progressNo >= 1,
+    `默认桌面的进度章节应能由 progressChapterId 在 chapters[] 里反查出章节号：` +
+      `progressChapterId=${JSON.stringify(board.progressChapterId)} / chapters=${JSON.stringify(
+        (board.chapters ?? []).map((c) => ({ chapterNo: c.chapterNo, chapterId: c.chapterId, isCurrent: c.isCurrent }))
+      )}`
+  )
+  must(
+    board.mapSource === 'ACTOR' || board.mapSource === 'ACTOR_FALLBACK',
+    `默认 /board 的 mapSource 应是 ACTOR（跟随行动者）或 ACTOR_FALLBACK（回退进度章），不是手动 CHAPTER：实际 ${JSON.stringify(
+      board.mapSource
+    )}`
+  )
+  must(
+    typeof board.chapterNo === 'number' && board.chapterNo >= 1 && board.chapterNo <= progressNo,
+    `展示地图的章节号应落在第 1~${progressNo} 章（批次 85：展示章可能早于进度章）：实际 ${JSON.stringify(
+      board.chapterNo
+    )}`
   )
   const chapterRows = board.chapters ?? []
   must(chapterRows.length >= 1, `可切换章节清单至少 1 项：实际 ${chapterRows.length}`)
   must(
-    chapterRows.length === board.chapterNo,
-    `章节清单应恰好是第 1~${board.chapterNo} 章（选项数 = 当前进度章序号）：实际 ${JSON.stringify(
+    chapterRows.length === progressNo,
+    `章节清单应恰好是第 1~${progressNo} 章（= 当前进度章序号）：实际 ${JSON.stringify(
       chapterRows.map((c) => c.chapterNo)
     )}`
   )
   must(
-    chapterRows.every((c) => c.chapterNo <= board.chapterNo),
-    `清单里不得出现当前进度之后的章节（第 X 章以后不能切）：${JSON.stringify(
+    chapterRows.every((c, i) => c.chapterNo === i + 1),
+    `清单应按 chapterNo 升序从 1 开始、不得出现当前进度之后的章节：${JSON.stringify(
       chapterRows.map((c) => c.chapterNo)
     )}`
   )
 
-  // ---------- ② 界面：打开桌面 → 读下拉选项 ----------
+  // ---------- ② 界面：打开桌面 → 读下拉选项（批次 85 起首项是「跟随行动者」）----------
   await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
   await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
   const select = page.locator('[data-testid="board-chapter-select"]')
   await select.waitFor({ state: 'visible', timeout: 20000 })
   const optionTexts = await selectOptionTexts(page, select)
   must(
-    optionTexts.length === board.chapterNo,
-    `下拉选项数应 = 当前进度章序号 ${board.chapterNo}：实际 ${JSON.stringify(optionTexts)}`
+    optionTexts.length === chapterRows.length + 1,
+    `下拉选项数应 = 可切换章节数 ${chapterRows.length} + 默认项「跟随行动者」1 项：实际 ${JSON.stringify(
+      optionTexts
+    )}`
   )
   must(
-    optionTexts.every((t) => {
+    optionTexts[0]?.includes('跟随行动者'),
+    `第一个选项应是「跟随行动者」（批次 85 / D107 新增的默认项）：实际 ${JSON.stringify(optionTexts)}`
+  )
+  must(
+    optionTexts.slice(1).every((t) => {
       const n = b64ChapterNoOfText(t)
-      return n === null || n <= board.chapterNo
+      return n !== null && n >= 1 && n <= progressNo
     }),
-    `下拉不得出现第 ${board.chapterNo} 章之后的章节：${JSON.stringify(optionTexts)}`
+    `「跟随行动者」之后的选项应是第 1~${progressNo} 章（不得出现进度章之后）：${JSON.stringify(optionTexts)}`
   )
   must(
-    optionTexts[0]?.includes('第 1 章'),
-    `第一个选项应是第 1 章：实际 ${JSON.stringify(optionTexts)}`
+    optionTexts[1]?.includes('第 1 章'),
+    `第二个选项应是第 1 章：实际 ${JSON.stringify(optionTexts)}`
   )
 
-  // ---------- ③ 切到第 1 章 → 画布 data-chapter-no = 1 ----------
+  // ---------- ③ 切到第 1 章（手动模式）→ 画布 data-chapter-no = 1、来源 = CHAPTER ----------
   await pickSelectByText(page, select, '第 1 章')
   await b64WaitChapterNo(1)
   must(
     (await b64ChapterNoFromDom()) === '1',
     `切到第 1 章后画布 data-chapter-no 应为 1：实际 ${await b64ChapterNoFromDom()}`
+  )
+  // 批次 85：手动选章 = `mapSource = CHAPTER`（读属性，不解析中文）
+  await b85WaitMapSource('CHAPTER', '手动切到第 1 章后')
+  must(
+    (await b85MapSourceText()).includes('手动查看第 1 章'),
+    `手动切到第 1 章后来源文案应写「手动查看第 1 章」：实际「${await b85MapSourceText()}」`
   )
   // 第 1 章有图（验收数据一章一张）→ 不该落到「这一章还没有地图」空态
   must(
@@ -19419,6 +19508,12 @@ await check('批次64：桌面「刷新」带当前 chapterNo 重新拉 /board�
     (await b64ChapterNoFromDom()) === '1',
     `刷新后仍应停在第 1 章：实际 ${await b64ChapterNoFromDom()}`
   )
+  // 批次 85：手动模式刷新后仍是手动（来源 = CHAPTER），不因刷新退回「跟随行动者」
+  await b85WaitMapSource('CHAPTER', '手动第 1 章刷新后来源')
+  must(
+    (await b85MapSourceText()).includes('手动查看第 1 章'),
+    `手动第 1 章刷新后来源文案应仍写「手动查看第 1 章」：实际「${await b85MapSourceText()}」`
+  )
 
   // 画布内容不丢：棋子数仍 > 0（第 1 章地图上落着 3 张验收卡）
   await page.waitForFunction(
@@ -19446,23 +19541,26 @@ await check('批次64：主持人「推进章节」不结束场次把进度推�
 
   // ---------- ① 接口真值：当前进度章 + 本剧本章节列表（候选 = 当前进度之后的章）----------
   const board = await b64Board(campaignId)
-  const currentNo = board.chapterNo
+  // 批次 85：`/board.chapterNo` 是「展示地图所在章节」（可能是旧章）；进度章从 progressChapterId 反查。
+  const currentNo = b85ProgressChapterNo(board)
   must(
     typeof currentNo === 'number' && currentNo >= 1,
-    `桌面应带 chapterNo（= 当前进度章节序号）：实际 ${JSON.stringify(currentNo)}`
+    `桌面应能由 progressChapterId 反查出当前进度章节序号：实际 progressChapterId=${JSON.stringify(
+      board.progressChapterId
+    )} / chapters=${JSON.stringify((board.chapters ?? []).map((c) => c.chapterNo))}`
   )
   const scenarios = await apiProbe(page, '/api/scenarios/mine', 'GET')
   const scenario = (scenarios.body?.data ?? []).find((s) => s.scenarioName === '验收·三章剧本')
   must(!!scenario, `演示库应自带剧本「验收·三章剧本」`)
-  // 契约 ②.5（Lead 2026-11-01 追加）：`CampaignView.currentChapterNo` 必须与 `/board` 的 `chapterNo` 同源同值。
+  // 契约 ②.5（Lead 2026-11-01 追加）：`CampaignView.currentChapterNo` 必须与 `/board` 的进度章同源同值。
   // 管理页「推进章节」的候选就按它筛（字段缺失时前端有过渡兜底，但那是过渡，不该在正式判据里用到）。
   const mineResp = await apiProbe(page, '/api/campaigns/mine', 'GET')
   const accRow = (mineResp.body?.data ?? []).find((c) => c.campaignId === campaignId)
   must(!!accRow, `「验收·三章战役」应在 /campaigns/mine 里`)
   must(
     accRow.currentChapterNo === currentNo,
-    `CampaignView.currentChapterNo（契约 ②.5）应与 /board 的 chapterNo 一致：` +
-      `campaign=${JSON.stringify(accRow.currentChapterNo)} / board=${JSON.stringify(currentNo)}`
+    `CampaignView.currentChapterNo（契约 ②.5）应与 /board 的**进度章**（progressChapterId 反查）一致：` +
+      `campaign=${JSON.stringify(accRow.currentChapterNo)} / board 进度章=${JSON.stringify(currentNo)}`
   )
   const chapterResp = await apiProbe(page, `/api/scenarios/${scenario.scenarioId}/chapters`, 'GET')
   const allChapters = chapterResp.body?.data ?? []
@@ -19560,17 +19658,33 @@ await check('批次64：主持人「推进章节」不结束场次把进度推�
   )
   const afterOptionTexts = await selectOptionTexts(page, boardSelect)
   must(
-    afterOptionTexts.length === nextNo,
-    `推进后章节下拉应有 ${nextNo} 项（第 1~${nextNo} 章）：实际 ${JSON.stringify(afterOptionTexts)}`
+    afterOptionTexts.length === nextNo + 1,
+    `推进后章节下拉应有 ${nextNo + 1} 项（默认项「跟随行动者」+ 第 1~${nextNo} 章）：实际 ${JSON.stringify(
+      afterOptionTexts
+    )}`
+  )
+  must(
+    afterOptionTexts[0]?.includes('跟随行动者'),
+    `推进后第一项仍应是「跟随行动者」：实际 ${JSON.stringify(afterOptionTexts)}`
   )
   must(
     afterOptionTexts.some((t) => t.includes(`第 ${nextNo} 章`)),
     `推进后下拉应出现第 ${nextNo} 章：实际 ${JSON.stringify(afterOptionTexts)}`
   )
   const afterBoard = await b64Board(campaignId)
+  // 批次 85：`turn_order` 全空（-Reset 后的现场）→ 默认地图回退当前进度章节，`mapSource = ACTOR_FALLBACK`。
+  // 若这里读到 ACTOR（存在当前行动者）说明冒烟库不干净：请 -Smoke -Reset 重建。
   must(
-    afterBoard.chapterNo === nextNo,
-    `推进后默认展示的章节应是第 ${nextNo} 章：实际 ${afterBoard.chapterNo}`
+    afterBoard.mapSource === 'ACTOR_FALLBACK',
+    `推进后默认 /board 应回退当前进度章节（mapSource=ACTOR_FALLBACK）：实际 ${JSON.stringify(
+      afterBoard.mapSource
+    )}——「旧章也跟随」本身是正常口径，但本判据的前置是冒烟库 -Reset 后现场无当前行动者`
+  )
+  must(
+    afterBoard.chapterNo === nextNo && b85ProgressChapterNo(afterBoard) === nextNo,
+    `推进后默认展示的章节应是第 ${nextNo} 章（展示章 = 进度章）：实际 chapterNo=${JSON.stringify(
+      afterBoard.chapterNo
+    )} / 进度章=${JSON.stringify(b85ProgressChapterNo(afterBoard))}`
   )
 
   const errs = pageErrors.slice(before)
@@ -19631,10 +19745,13 @@ await check('批次65：无战斗、先手未结算时「移动」按钮可点 �
   const before = pageErrors.length
   const campaignId = await b64AcceptanceCampaignId()
   const progressBoard = await b64Board(campaignId)
-  const progressNo = progressBoard.chapterNo
+  // 批次 85：`chapterNo` = 展示地图所在章节；进度章从 progressChapterId 反查。
+  const progressNo = b85ProgressChapterNo(progressBoard)
   must(
     typeof progressNo === 'number' && progressNo >= 1,
-    `验收战役桌面应带 chapterNo（当前进度章）：实际 ${JSON.stringify(progressNo)}`
+    `验收战役桌面应能由 progressChapterId 反查出当前进度章：progressChapterId=${JSON.stringify(
+      progressBoard.progressChapterId
+    )} / chapters=${JSON.stringify((progressBoard.chapters ?? []).map((c) => c.chapterNo))}`
   )
 
   // ---------- ① 数据前置（就是这条判据要守的现场，不是"环境假设"）----------
@@ -19730,7 +19847,7 @@ await check('批次65：无战斗时「结束回合」「对话」（以及物�
   await ensureShopSession()
   const before = pageErrors.length
   const campaignId = await b64AcceptanceCampaignId()
-  const progressNo = (await b64Board(campaignId)).chapterNo
+  const progressNo = b85ProgressChapterNo(await b64Board(campaignId))
   const target = await b65ShopNpcChapter(campaignId, progressNo)
   must(!!target, '验收数据里应能找到已放位的店家 NPC（冒烟库不干净时请 -Smoke -Reset 重建）')
   await b65OpenBoardAtChapter(campaignId, target.chapterNo)
@@ -19785,7 +19902,8 @@ await check('批次65：无战斗面板说明陈述实际行为，无「探索�
   const before = pageErrors.length
   const campaignId = await b64AcceptanceCampaignId()
   const dataBoard = await b64Board(campaignId)
-  const progressNo = dataBoard.chapterNo
+  // 批次 85：`chapterNo` = 展示地图所在章节；进度章从 progressChapterId 反查。
+  const progressNo = b85ProgressChapterNo(dataBoard)
   const target = await b65ShopNpcChapter(campaignId, progressNo)
   must(!!target, '验收数据里应能找到已放位的店家 NPC（冒烟库不干净时请 -Smoke -Reset 重建）')
   await b65OpenBoardAtChapter(campaignId, target.chapterNo)
@@ -19839,7 +19957,8 @@ await check('批次65：无战斗、先手未结算时「换章落位」可点 �
   await ensureShopSession()
   const before = pageErrors.length
   const campaignId = await b64AcceptanceCampaignId()
-  const progressNo = (await b64Board(campaignId)).chapterNo
+  // 批次 85：`chapterNo` = 展示地图所在章节；进度章从 progressChapterId 反查。
+  const progressNo = b85ProgressChapterNo(await b64Board(campaignId))
   // 本条接在「推进章节」后面：进度章必须 ≥ 2（换到第 2 章才不越界）
   must(
     typeof progressNo === 'number' && progressNo >= 2,
@@ -26640,6 +26759,608 @@ await check(
 
     const freshErrors = pageErrors.slice(before)
     must(freshErrors.length === 0, `玩家侧这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 判据 130 / 131（批次 85 / D107；契约 §82；冻结稿 `.probe/BATCH85-KICKOFF.md` §7）
+//
+// **战役桌面展示哪张地图，取决于当前回合的行动者位于哪张地图**（用户原话）：
+// - 130 = **跟随行动者**：进度推进到第 2 章后，行动者 A 仍站在第 1 章图 → 桌面显示第 1 章图
+//   （`mapSource = ACTOR`、`chapterNo = 1`、`progressChapterName` 仍第 2 章）；结束回合轮到 B
+//   （站第 2 章图）→ 桌面切到第 2 章图。跟随模式下「刷新」请求**不带** `chapterNo`。
+// - 131 = **回退 + 手动章节**：`turn_order` 全空 → 回退当前进度章节图（`ACTOR_FALLBACK`）；
+//   行动者（C）没有站位行 → 仍回退；章节下拉选第 1 章 → `mapSource = CHAPTER` + 显示第 1 章图；
+//   选回「跟随行动者」→ 恢复跟随，结束回合让 A 行动 → 跟到 A 所在的第 1 章图（与进度章不同）。
+//
+// 自包含夹具（不复用演示战役）：剧本 2 章 → 每章 1 张**尺寸不同**的图（3×4 / 4×5）→
+// 店家 NPC（敏捷不同，用来确定行动顺序）→ 放卡 / 落位 → 开一场（PREPARING → ONGOING）→
+// 主持人推进章节到第 2 章 → 结算行动顺序（`POST /campaigns/{id}/initiative`）。
+//
+// 判据层次：① 直调 `/board` 的 `mapId` / `chapterNo` / `mapSource` / `progressChapterId`；
+// ② 真浏览器：`board-map-source` 的 `data-map-source` 属性（主）+ 中文文案（辅）+
+//   `data-chapter-no` + 画布卡片地图名；③ 跟随模式请求不带 `chapterNo`（`waitForResponse` 断言）；
+// ④ 结束回合走战役层 `POST /campaigns/{id}/actions` 的 `END_TURN`（与界面「结束回合」同一端点）。
+// =====================================================================================
+
+/**
+ * 批次 85：建「剧本 2 章 + 每章 1 张图」的自包含夹具（全走真实端点）。
+ *
+ * 两张图刻意用**不同的行列数**（3×4 / 4×5）：这样 `/board` 的 `rowCount/colCount` 也能区分
+ * 「现在画的是哪张图」，不只靠地图名与 id。
+ */
+async function b85CreateTwoChapterCampaign(opts) {
+  const scenario = await b31Ok(
+    page,
+    '/api/scenarios',
+    'POST',
+    { scenarioName: opts.scenarioName, scenarioSummary: '批次 85 冒烟自动创建：桌面地图跟随行动者（D107）' },
+    `建剧本「${opts.scenarioName}」`
+  )
+  const scenarioId = scenario.scenarioId
+  const chapters = []
+  for (const [no, chapterName] of [
+    [1, opts.chapter1Name],
+    [2, opts.chapter2Name]
+  ]) {
+    const created = await b31Ok(
+      page,
+      `/api/scenarios/${scenarioId}/chapters`,
+      'POST',
+      { chapterNo: no, chapterName, chapterContent: `批次 85 冒烟第 ${no} 章` },
+      `建第 ${no} 章「${chapterName}」`
+    )
+    await b31Ok(page, `/api/chapters/${created.chapterId}/publish`, 'POST', undefined, `发布第 ${no} 章`)
+    chapters.push(created)
+  }
+  // 发布前置：剧本的所有章节都必须是已发布（§34.2）
+  await b31Ok(page, `/api/scenarios/${scenarioId}/publish`, 'POST', undefined, '发布剧本（两章都已发布）')
+  const shelves = await apiProbe(page, '/api/bookshelves/mine', 'GET')
+  const bookshelf = (shelves.body?.data ?? [])[0]
+  must(!!bookshelf, `店家应至少有一个书架才能上架剧本：${JSON.stringify(shelves.body)}`)
+  await b31Ok(page, `/api/bookshelves/${bookshelf.bookshelfId}/scenarios`, 'POST', { scenarioId }, '上架剧本')
+  const campaign = await b31Ok(
+    page,
+    '/api/campaigns',
+    'POST',
+    { campaignName: opts.campaignName, scenarioId },
+    `建战役「${opts.campaignName}」`
+  )
+  const campaignId = campaign.campaignId
+  const map1 = await b31Ok(
+    page,
+    '/api/maps',
+    'POST',
+    {
+      chapterId: chapters[0].chapterId,
+      mapName: opts.map1Name,
+      rowCount: 3,
+      colCount: 4,
+      mapType: 'OUTDOOR'
+    },
+    `建第 1 章图「${opts.map1Name}」（3×4）`
+  )
+  const map2 = await b31Ok(
+    page,
+    '/api/maps',
+    'POST',
+    {
+      chapterId: chapters[1].chapterId,
+      mapName: opts.map2Name,
+      rowCount: 4,
+      colCount: 5,
+      mapType: 'OUTDOOR'
+    },
+    `建第 2 章图「${opts.map2Name}」（4×5）`
+  )
+  return {
+    scenarioId,
+    chapter1Id: chapters[0].chapterId,
+    chapter2Id: chapters[1].chapterId,
+    campaignId,
+    map1Id: map1.mapId,
+    map2Id: map2.mapId
+  }
+}
+
+/** 批次 85：开一场并开始（PREPARING → ONGOING）；结算行动顺序 / 推进章节都以 ONGOING 为前置。 */
+async function b85StartCampaign(campaignId) {
+  const session = await b31Ok(
+    page,
+    `/api/campaigns/${campaignId}/sessions`,
+    'POST',
+    { plannedStartAt: null, plannedEndAt: null },
+    '开一场'
+  )
+  must(!!session?.sessionId, `开一场应返回 sessionId：${JSON.stringify(session)}`)
+  await b31Ok(page, `/api/sessions/${session.sessionId}/start`, 'POST', undefined, '开始这场')
+  const view = await b31Ok(page, `/api/campaigns/${campaignId}`, 'GET', undefined, '读战役详情')
+  must(
+    view.status === 'ONGOING',
+    `开始场次后战役应为 ONGOING（结算行动顺序 / 推进章节的前置）：实际 ${JSON.stringify(view.status)}`
+  )
+  return session
+}
+
+/** 批次 85：主持人推进章节（`PUT /campaigns/{id}/current-chapter`；要求 ONGOING、只升不降）。 */
+async function b85AdvanceToChapter(campaignId, chapterNo) {
+  const view = await b31Ok(
+    page,
+    `/api/campaigns/${campaignId}/current-chapter`,
+    'PUT',
+    { chapterNo },
+    `推进到第 ${chapterNo} 章`
+  )
+  must(view.currentChapterNo === chapterNo, `推进章节回执应是第 ${chapterNo} 章：实际 ${JSON.stringify(view)}`)
+}
+
+/**
+ * 批次 85：做一次动作（点刷新 / 选章节），同时断言这次 `GET /board` 的 `chapterNo` 参数形态。
+ *
+ * `expectChapterNo === null` = **跟随模式：请求不得带 `chapterNo`**（这是「跟随」与「手动」在协议层的
+ * 唯一区别，只看本地状态证明不了）。`expectChapterNo = N` = 手动模式必须带 `?chapterNo=N`。
+ * 用 `waitForResponse` 盯这次请求，而不是等固定时间后读页面。
+ */
+async function b85ExpectBoardRequest(campaignId, expectChapterNo, label, action) {
+  const boardPath = `/api/campaigns/${campaignId}/board`
+  const waitBoard = page.waitForResponse(
+    (resp) => {
+      if (resp.request().method() !== 'GET') {
+        return false
+      }
+      const url = new URL(resp.url())
+      if (url.pathname !== boardPath) {
+        return false
+      }
+      const got = url.searchParams.get('chapterNo')
+      return expectChapterNo === null ? got === null : got === String(expectChapterNo)
+    },
+    { timeout: 20000 }
+  )
+  await action()
+  let resp
+  try {
+    resp = await waitBoard
+  } catch (e) {
+    throw new Error(
+      `${label}：没有收到期望的 GET ${boardPath}` +
+        (expectChapterNo === null ? '（跟随模式：不得带 chapterNo 参数）' : `?chapterNo=${expectChapterNo}`) +
+        ` ——${e instanceof Error ? e.message : String(e)}`
+    )
+  }
+  must(resp.status() === 200, `${label}：GET ${boardPath} 应 200：实际 HTTP ${resp.status()}`)
+  return resp
+}
+
+/** 批次 85：点桌面「刷新」（跟随模式 / 手动模式的参数要求见 {@link b85ExpectBoardRequest}）。 */
+async function b85RefreshAndExpectBoard(campaignId, expectChapterNo, label) {
+  return b85ExpectBoardRequest(campaignId, expectChapterNo, label, () =>
+    page.locator('[data-testid="board-refresh"]').click()
+  )
+}
+
+/**
+ * 批次 85：断言桌面「展示的地图」的四件套证据。
+ *
+ * - `board-map-source` 的 **`data-map-source` 属性**（三值，主证据）；
+ * - 来源文案（辅证据，按契约文案断言包含关系，不整句比对）；
+ * - `data-chapter-no`（根节点 / 画布都带，读法同 {@link b64ChapterNoFromDom}）；
+ * - 画布卡片里的**地图名**（证明画的不只是同一张图的属性，而是真的切了图）。
+ */
+async function b85AssertBoardShown(expect, label) {
+  await b85WaitMapSource(expect.mapSource, `${label}（来源属性）`)
+  const sourceText = await b85MapSourceText()
+  must(
+    sourceText.includes(expect.sourceText),
+    `${label}：board-map-source 文案应含「${expect.sourceText}」：实际「${sourceText}」`
+  )
+  let shownChapterNo = null
+  const deadline = Date.now() + 20000
+  while (Date.now() < deadline) {
+    shownChapterNo = await b64ChapterNoFromDom()
+    if (shownChapterNo === String(expect.chapterNo)) {
+      break
+    }
+    await page.waitForTimeout(100)
+  }
+  must(
+    shownChapterNo === String(expect.chapterNo),
+    `${label}：展示地图所在章节（data-chapter-no）应为 ${expect.chapterNo}：实际 ${JSON.stringify(shownChapterNo)}`
+  )
+  const canvasText = ((await page.locator('[data-testid="board-canvas-card"]').innerText().catch(() => '')) ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  must(
+    canvasText.includes(expect.mapName),
+    `${label}：画布卡片应展示地图「${expect.mapName}」：实际「${canvasText.slice(0, 160)}」`
+  )
+}
+
+const B85A_SCENARIO_NAME = `批次85跟随剧本-${RUN}`
+const B85A_CHAPTER1_NAME = `批次85跟随第一章-${RUN}`
+const B85A_CHAPTER2_NAME = `批次85跟随第二章-${RUN}`
+const B85A_CAMPAIGN_NAME = `批次85跟随战役-${RUN}`
+const B85A_MAP1_NAME = `批次85跟随地图一-${RUN}`
+const B85A_MAP2_NAME = `批次85跟随地图二-${RUN}`
+const B85A_NPC_A_NAME = `批次85跟随NPC-A-${RUN}`
+const B85A_NPC_B_NAME = `批次85跟随NPC-B-${RUN}`
+
+await check(
+  '130（批次 85，契约 §82）：进度推进到第 2 章后行动者 A 仍在第 1 章图 → 桌面默认显示第 1 章图（mapSource=ACTOR、chapterNo=1、progress 仍第 2 章；data-map-source + 画布地图名）→ 结束回合轮到 B → 桌面切到第 2 章图；跟随模式刷新请求不带 chapterNo（D107）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 夹具：剧本 2 章 + 两张不同尺寸的图 + 两张店家 NPC ----------
+    const fixture = await b85CreateTwoChapterCampaign({
+      scenarioName: B85A_SCENARIO_NAME,
+      chapter1Name: B85A_CHAPTER1_NAME,
+      chapter2Name: B85A_CHAPTER2_NAME,
+      campaignName: B85A_CAMPAIGN_NAME,
+      map1Name: B85A_MAP1_NAME,
+      map2Name: B85A_MAP2_NAME
+    })
+    must(
+      !!fixture.campaignId && !!fixture.map1Id && !!fixture.map2Id,
+      `判据 130 的战役 / 两张图应已建好：${JSON.stringify(fixture)}`
+    )
+    const { campaignId, map1Id, map2Id } = fixture
+
+    // A 敏捷 2 > B 敏捷 1 → 结算行动顺序后 A 先行动；两张卡分别站两张图（首次落位不受跨图限制）
+    const npcAId = await b31CreateNpc(B85A_NPC_A_NAME, {
+      strength: 1,
+      constitution: 1,
+      spirit: 1,
+      agility: 2,
+      charm: 5
+    })
+    const npcBId = await b31CreateNpc(B85A_NPC_B_NAME, {
+      strength: 1,
+      constitution: 1,
+      spirit: 1,
+      agility: 1,
+      charm: 6
+    })
+    const ccA = await b31PlaceCard(page, campaignId, npcAId, 'A')
+    const ccB = await b31PlaceCard(page, campaignId, npcBId, 'B')
+    await b31Ok(
+      page,
+      `/api/characters/${npcAId}/position`,
+      'PUT',
+      { mapId: map1Id, rowNo: 0, colNo: 0 },
+      'A 放到第 1 章图 (0,0)'
+    )
+    await b31Ok(
+      page,
+      `/api/characters/${npcBId}/position`,
+      'PUT',
+      { mapId: map2Id, rowNo: 0, colNo: 0 },
+      'B 放到第 2 章图 (0,0)'
+    )
+
+    // ---------- ② 开一场（ONGOING）→ 推进到第 2 章 → 结算行动顺序（A 先手）----------
+    await b85StartCampaign(campaignId)
+    await b85AdvanceToChapter(campaignId, 2)
+    const initiative = await b31Ok(page, `/api/campaigns/${campaignId}/initiative`, 'POST', undefined, '结算行动顺序')
+    const order = initiative.order ?? []
+    must(order.length === 2, `行动顺序应覆盖本战役两张在用卡（2 条）：实际 ${JSON.stringify(order)}`)
+    must(
+      order[0]?.campaignCharacterId === ccA &&
+        order[1]?.campaignCharacterId === ccB &&
+        initiative.currentActorCampaignCharacterId === ccA,
+      `敏捷 2 > 1 → 行动顺序应为 [A, B]、当前行动者 A：实际 order=${JSON.stringify(
+        order
+      )} / current=${JSON.stringify(initiative.currentActorCampaignCharacterId)}`
+    )
+
+    // ---------- ③ 接口真值：默认 /board 跟随 A 到第 1 章图（进度仍是第 2 章）----------
+    const boardA = await b64Board(campaignId)
+    must(
+      boardA.mapSource === 'ACTOR',
+      `A 站在本战役第 1 章图上（≤ 进度章）→ 默认 /board 的 mapSource 应为 ACTOR：实际 ${JSON.stringify(
+        boardA.mapSource
+      )}`
+    )
+    must(
+      boardA.mapId === map1Id && boardA.chapterNo === 1 && boardA.mapName === B85A_MAP1_NAME,
+      `默认 /board 应展示第 1 章图（mapId=${map1Id} / chapterNo=1 / mapName=${B85A_MAP1_NAME}）：实际 ${JSON.stringify(
+        { mapId: boardA.mapId, chapterNo: boardA.chapterNo, mapName: boardA.mapName }
+      )}`
+    )
+    must(
+      boardA.progressChapterName === B85A_CHAPTER2_NAME && b85ProgressChapterNo(boardA) === 2,
+      `进度章节字段必须仍是第 2 章（旧章跟随不改进度）：progressChapterName=${JSON.stringify(
+        boardA.progressChapterName
+      )} / 进度章号=${JSON.stringify(b85ProgressChapterNo(boardA))}`
+    )
+    must(
+      boardA.currentActorCampaignCharacterId === ccA,
+      `默认 /board 的当前行动者应是 A：实际 ${JSON.stringify(boardA.currentActorCampaignCharacterId)}`
+    )
+
+    // ---------- ④ 真浏览器：桌面显示第 1 章图 + 来源「跟随行动者（第 1 章）」----------
+    await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const select = page.locator('[data-testid="board-chapter-select"]')
+    await select.waitFor({ state: 'visible', timeout: 20000 })
+    await b85AssertBoardShown(
+      { mapSource: 'ACTOR', sourceText: '地图跟随当前行动者', chapterNo: 1, mapName: B85A_MAP1_NAME },
+      'A 行动时'
+    )
+    must(
+      (await b85MapSourceText()).includes('第 1 章'),
+      `行动者在旧章（第 1 章）时来源文案要带章节号：实际「${await b85MapSourceText()}」`
+    )
+    const optionTexts = await selectOptionTexts(page, select)
+    must(
+      optionTexts.length === 3 && optionTexts[0]?.includes('跟随行动者'),
+      `进度在第 2 章 → 下拉应是「跟随行动者」+ 第 1、2 章共 3 项、首项是跟随项：实际 ${JSON.stringify(optionTexts)}`
+    )
+    // 跟随模式：刷新请求不得带 chapterNo（协议层证明「跟随」没被固化成手动第 1 章）
+    await b85RefreshAndExpectBoard(campaignId, null, 'A 行动时跟随模式刷新')
+    await b85AssertBoardShown(
+      { mapSource: 'ACTOR', sourceText: '地图跟随当前行动者', chapterNo: 1, mapName: B85A_MAP1_NAME },
+      'A 行动时刷新后'
+    )
+
+    // ---------- ⑤ 结束回合（战役层 END_TURN）→ B 成为行动者 → 桌面切到第 2 章图 ----------
+    const endTurn = await b31Ok(
+      page,
+      `/api/campaigns/${campaignId}/actions`,
+      'POST',
+      { actionType: 'END_TURN', actorCampaignCharacterId: ccA },
+      'A 结束回合'
+    )
+    must(
+      endTurn.actionType === 'END_TURN',
+      `结束回合回执的 actionType 应是 END_TURN：实际 ${JSON.stringify(endTurn.actionType)}`
+    )
+    const boardB = await b64Board(campaignId)
+    must(
+      boardB.currentActorCampaignCharacterId === ccB,
+      `A 结束回合后当前行动者应轮到 B：实际 ${JSON.stringify(boardB.currentActorCampaignCharacterId)}`
+    )
+    must(
+      boardB.mapSource === 'ACTOR' && boardB.mapId === map2Id && boardB.chapterNo === 2,
+      `B 站在第 2 章图上 → 默认 /board 应切到第 2 章图（mapSource=ACTOR、chapterNo=2）：实际 ${JSON.stringify({
+        mapSource: boardB.mapSource,
+        mapId: boardB.mapId,
+        chapterNo: boardB.chapterNo,
+        mapName: boardB.mapName
+      })}`
+    )
+    await b85RefreshAndExpectBoard(campaignId, null, 'B 行动时跟随模式刷新')
+    await b85AssertBoardShown(
+      { mapSource: 'ACTOR', sourceText: '地图跟随当前行动者', chapterNo: 2, mapName: B85A_MAP2_NAME },
+      'B 行动时'
+    )
+    // 行动者与进度同章（第 2 章）时文案不带旧章号
+    must(
+      !(await b85MapSourceText()).includes('第 1 章'),
+      `B 在第 2 章图（= 进度章）时来源文案不应再写第 1 章：实际「${await b85MapSourceText()}」`
+    )
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `跟随行动者这条链路不该有未捕获异常：${errs.join(' | ')}`)
+    await page.screenshot({ path: path.join(OUT, '130-b85-follow-actor-map.png') })
+  }
+)
+
+const B85B_SCENARIO_NAME = `批次85回退剧本-${RUN}`
+const B85B_CHAPTER1_NAME = `批次85回退第一章-${RUN}`
+const B85B_CHAPTER2_NAME = `批次85回退第二章-${RUN}`
+const B85B_CAMPAIGN_NAME = `批次85回退战役-${RUN}`
+const B85B_MAP1_NAME = `批次85回退地图一-${RUN}`
+const B85B_MAP2_NAME = `批次85回退地图二-${RUN}`
+const B85B_NPC_A_NAME = `批次85回退NPC-A-${RUN}`
+const B85B_NPC_B_NAME = `批次85回退NPC-B-${RUN}`
+const B85B_NPC_C_NAME = `批次85回退NPC-C-${RUN}`
+
+await check(
+  '131（批次 85，契约 §82）：turn_order 全空 → 回退当前进度章节图（mapSource=ACTOR_FALLBACK）→ 行动者 C 没站位行仍回退 → 手动选第 1 章（mapSource=CHAPTER + 显示第 1 章图）→ 选回「跟随行动者」恢复跟随 → 结束回合让 A 行动后跟到 A 所在的第 1 章图（D107）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 夹具：剧本 2 章 + 两张不同尺寸的图 + 三张 NPC（C 只在战役里、不放位）----------
+    const fixture = await b85CreateTwoChapterCampaign({
+      scenarioName: B85B_SCENARIO_NAME,
+      chapter1Name: B85B_CHAPTER1_NAME,
+      chapter2Name: B85B_CHAPTER2_NAME,
+      campaignName: B85B_CAMPAIGN_NAME,
+      map1Name: B85B_MAP1_NAME,
+      map2Name: B85B_MAP2_NAME
+    })
+    must(
+      !!fixture.campaignId && !!fixture.map1Id && !!fixture.map2Id,
+      `判据 131 的战役 / 两张图应已建好：${JSON.stringify(fixture)}`
+    )
+    const { campaignId, map1Id, map2Id } = fixture
+
+    // 敏捷：C 4 > A 2 > B 1 → 结算后 C 先行动；C **故意不放位**，用来验「行动者没有位置行 → 回退」
+    const npcAId = await b31CreateNpc(B85B_NPC_A_NAME, {
+      strength: 1,
+      constitution: 1,
+      spirit: 1,
+      agility: 2,
+      charm: 5
+    })
+    const npcBId = await b31CreateNpc(B85B_NPC_B_NAME, {
+      strength: 1,
+      constitution: 1,
+      spirit: 1,
+      agility: 1,
+      charm: 6
+    })
+    const npcCId = await b31CreateNpc(B85B_NPC_C_NAME, {
+      strength: 2,
+      constitution: 2,
+      spirit: 2,
+      agility: 4,
+      charm: 0
+    })
+    const ccA = await b31PlaceCard(page, campaignId, npcAId, 'A')
+    const ccB = await b31PlaceCard(page, campaignId, npcBId, 'B')
+    const ccC = await b31PlaceCard(page, campaignId, npcCId, 'C')
+    await b31Ok(
+      page,
+      `/api/characters/${npcAId}/position`,
+      'PUT',
+      { mapId: map1Id, rowNo: 0, colNo: 0 },
+      'A 放到第 1 章图 (0,0)'
+    )
+    await b31Ok(
+      page,
+      `/api/characters/${npcBId}/position`,
+      'PUT',
+      { mapId: map2Id, rowNo: 0, colNo: 1 },
+      'B 放到第 2 章图 (0,1)'
+    )
+    // C 不调位置接口：战役角色卡存在、但没有任何 ON_MAP 行
+
+    // ---------- ② 开一场 → 推进到第 2 章（**不结算**行动顺序：turn_order 全空）----------
+    await b85StartCampaign(campaignId)
+    await b85AdvanceToChapter(campaignId, 2)
+
+    // 先验 `turn_order` 全空（本判据「先手未结算」现场的自证，不是环境假设）
+    const boardEmpty = await b64Board(campaignId)
+    must(
+      boardEmpty.currentActorCampaignCharacterId === null,
+      `turn_order 全空时当前行动者应为 null：实际 ${JSON.stringify(boardEmpty.currentActorCampaignCharacterId)}`
+    )
+    must(
+      (boardEmpty.characters ?? []).every((c) => c.turnOrder === null || c.turnOrder === undefined),
+      `turn_order 全空（还没结算行动顺序）：实际 ${JSON.stringify(
+        (boardEmpty.characters ?? []).map((c) => `${c.characterName}=${c.turnOrder}`)
+      )}`
+    )
+    // 回退 = 当前进度章节（第 2 章）的图
+    must(
+      boardEmpty.mapSource === 'ACTOR_FALLBACK' && boardEmpty.mapId === map2Id && boardEmpty.chapterNo === 2,
+      `没有当前行动者 → 默认 /board 应回退当前进度章节图（mapSource=ACTOR_FALLBACK、mapId=${map2Id}、chapterNo=2）：实际 ${JSON.stringify(
+        { mapSource: boardEmpty.mapSource, mapId: boardEmpty.mapId, chapterNo: boardEmpty.chapterNo }
+      )}`
+    )
+    must(
+      b85ProgressChapterNo(boardEmpty) === 2,
+      `进度章应是第 2 章：实际 ${JSON.stringify(b85ProgressChapterNo(boardEmpty))}`
+    )
+
+    // ---------- ③ 真浏览器：来源「地图回退：当前进度章节」+ 显示第 2 章图 ----------
+    await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const select = page.locator('[data-testid="board-chapter-select"]')
+    await select.waitFor({ state: 'visible', timeout: 20000 })
+    await b85AssertBoardShown(
+      { mapSource: 'ACTOR_FALLBACK', sourceText: '地图回退：当前进度章节', chapterNo: 2, mapName: B85B_MAP2_NAME },
+      'turn_order 全空时'
+    )
+
+    // ---------- ④ 结算行动顺序 → C 先手（敏捷 4）但**没有位置行** → 仍回退进度章图 ----------
+    const initiative = await b31Ok(page, `/api/campaigns/${campaignId}/initiative`, 'POST', undefined, '结算行动顺序')
+    const order = initiative.order ?? []
+    must(
+      order.length === 3 && order[0]?.campaignCharacterId === ccC,
+      `敏捷 C4 > A2 > B1 → 行动顺序首位应是 C（${ccC}）：实际 ${JSON.stringify(order)}`
+    )
+    must(
+      initiative.currentActorCampaignCharacterId === ccC,
+      `结算后当前行动者应是 C：实际 ${JSON.stringify(initiative.currentActorCampaignCharacterId)}`
+    )
+    const boardNoPosition = await b64Board(campaignId)
+    must(
+      boardNoPosition.currentActorCampaignCharacterId === ccC,
+      `当前行动者应是 C（他在战役里，但没有站位行）：实际 ${JSON.stringify(
+        boardNoPosition.currentActorCampaignCharacterId
+      )}`
+    )
+    must(
+      boardNoPosition.mapSource === 'ACTOR_FALLBACK' &&
+        boardNoPosition.mapId === map2Id &&
+        boardNoPosition.chapterNo === 2,
+      `行动者 C 没有 ON_MAP 位置行 → 默认 /board 应回退进度章图（ACTOR_FALLBACK、第 2 章图）：实际 ${JSON.stringify(
+        { mapSource: boardNoPosition.mapSource, mapId: boardNoPosition.mapId, chapterNo: boardNoPosition.chapterNo }
+      )}`
+    )
+
+    // ---------- ⑤ 手动选第 1 章：?chapterNo=1 → mapSource=CHAPTER + 显示第 1 章图 ----------
+    await b85ExpectBoardRequest(campaignId, 1, '手动选第 1 章', () =>
+      pickSelectByText(page, select, '第 1 章')
+    )
+    await b85AssertBoardShown(
+      { mapSource: 'CHAPTER', sourceText: '手动查看第 1 章', chapterNo: 1, mapName: B85B_MAP1_NAME },
+      '手动选第 1 章后'
+    )
+    const boardCh1 = await b64Board(campaignId, 1)
+    must(
+      boardCh1.mapSource === 'CHAPTER' && boardCh1.mapId === map1Id && boardCh1.chapterNo === 1,
+      `显式 ?chapterNo=1 → mapSource=CHAPTER、展示第 1 章图（mapId=${map1Id}、chapterNo=1）：实际 ${JSON.stringify(
+        { mapSource: boardCh1.mapSource, mapId: boardCh1.mapId, chapterNo: boardCh1.chapterNo }
+      )}`
+    )
+    must(
+      b85ProgressChapterNo(boardCh1) === 2,
+      `手动查看旧章不改进度章（progressChapterId 反查应仍是第 2 章）：实际 ${JSON.stringify(
+        b85ProgressChapterNo(boardCh1)
+      )}`
+    )
+
+    // ---------- ⑥ 选回「跟随行动者」：请求不带 chapterNo，恢复跟随（C 无位置 → 仍回退）----------
+    await b85ExpectBoardRequest(campaignId, null, '选回「跟随行动者」', () =>
+      pickSelectByText(page, select, '跟随行动者')
+    )
+    await b85AssertBoardShown(
+      { mapSource: 'ACTOR_FALLBACK', sourceText: '地图回退：当前进度章节', chapterNo: 2, mapName: B85B_MAP2_NAME },
+      '选回跟随行动者后'
+    )
+
+    // ---------- ⑦ 结束回合（C）→ A 成为行动者（站第 1 章图）→ 跟随到第 1 章图（与进度章不同）----------
+    const endTurn = await b31Ok(
+      page,
+      `/api/campaigns/${campaignId}/actions`,
+      'POST',
+      { actionType: 'END_TURN', actorCampaignCharacterId: ccC },
+      'C 结束回合'
+    )
+    must(
+      endTurn.actionType === 'END_TURN',
+      `结束回合回执的 actionType 应是 END_TURN：实际 ${JSON.stringify(endTurn.actionType)}`
+    )
+    const boardFollowA = await b64Board(campaignId)
+    must(
+      boardFollowA.currentActorCampaignCharacterId === ccA,
+      `C 结束回合后当前行动者应轮到 A（${ccA}）：实际 ${JSON.stringify(
+        boardFollowA.currentActorCampaignCharacterId
+      )}`
+    )
+    must(
+      boardFollowA.mapSource === 'ACTOR' &&
+        boardFollowA.mapId === map1Id &&
+        boardFollowA.chapterNo === 1,
+      `A 站第 1 章图（进度第 2 章）→ 默认 /board 应跟到第 1 章图（ACTOR、chapterNo=1）：实际 ${JSON.stringify({
+        mapSource: boardFollowA.mapSource,
+        mapId: boardFollowA.mapId,
+        chapterNo: boardFollowA.chapterNo,
+        mapName: boardFollowA.mapName
+      })}`
+    )
+    must(
+      b85ProgressChapterNo(boardFollowA) === 2,
+      `跟随旧章不改进度章：progress 应仍是第 2 章，实际 ${JSON.stringify(b85ProgressChapterNo(boardFollowA))}`
+    )
+    await b85RefreshAndExpectBoard(campaignId, null, '恢复跟随 / A 行动时刷新')
+    await b85AssertBoardShown(
+      { mapSource: 'ACTOR', sourceText: '地图跟随当前行动者', chapterNo: 1, mapName: B85B_MAP1_NAME },
+      '跟随 A 时'
+    )
+    must(
+      (await b85MapSourceText()).includes('第 1 章'),
+      `行动者在旧章（第 1 章）时来源文案要带章节号：实际「${await b85MapSourceText()}」`
+    )
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `回退 / 手动章节这条链路不该有未捕获异常：${errs.join(' | ')}`)
+    await page.screenshot({ path: path.join(OUT, '131-b85-fallback-manual-chapter.png') })
   }
 )
 
