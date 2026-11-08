@@ -38,6 +38,20 @@ public final class OperationLogActions {
     public static final String BATTLE_COMBAT_RESTORE = "BATTLE_COMBAT_RESTORE";
 
     /**
+     * 「角色升级」（批次 84，契约 §81.3 / 业务规则 §37 R1）：**手动升级端点**写一行。
+     *
+     * 与 {@link #BATTLE_EXP_GRANT} / {@link #CHAR_EXP_ADJUST} 分开：那两个是**经验到账**，
+     * 批次 84 起到账不再升级；等级的每一次变化只能由本动作解释（可连点 = 可多行）。
+     */
+    public static final String CHAR_LEVEL_UP = "CHAR_LEVEL_UP";
+
+    /**
+     * 「属性点加点」（批次 84，契约 §81.3 / 业务规则 §37 R2）：五项增量各一条日志，
+     * `detail` 带五项前后值与属性点前后值；**升级本身不发点**，发点由 {@link #CHAR_LEVEL_UP} 解释。
+     */
+    public static final String CHAR_ATTR_ALLOCATE = "CHAR_ATTR_ALLOCATE";
+
+    /**
      * 「物品使用（战斗外）」（D53，契约 §39.4 第 6 条）：**只在战斗外**写操作日志；
      * 战斗内的使用物品写 `T_BATTLE_ACTION`（不另写日志）。
      */

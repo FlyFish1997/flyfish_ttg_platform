@@ -4153,11 +4153,21 @@ const actionLogEmptyText = computed(() => {
             />
           </el-tab-pane>
           <el-tab-pane label="状态" name="state">
+            <!--
+              批次 84（契约 §81.6）：把 `/board` 的角色数组与 isPlayerMode 传给状态面板——
+              店家模式下顶部才有角色下拉（只影响本状态页），玩家模式固定自己的卡。
+              「升级 / 加点」成功后面板 emit `changed`，这里**复用页面已有的** `loadBoard` 重拉 `/board`
+              （不新造第二套刷新逻辑）。
+            -->
             <CampaignStatePanel
               :character-id="panelCharacter.id"
               :character-name="panelCharacter.name"
               :map-id="board?.mapId ?? null"
               :board-character="panelBoardCharacter"
+              :campaign-id="campaignId"
+              :characters="characters"
+              :is-player-mode="isPlayerMode"
+              @changed="loadBoard"
             />
           </el-tab-pane>
           <el-tab-pane label="装备" name="equip">

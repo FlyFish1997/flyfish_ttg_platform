@@ -312,11 +312,14 @@ public class CampaignCharacterService {
     /**
      * **手动补发经验**（店家 / 管理员，契约 §38.3 第 5 行；§45.6 收紧）：
      * `amount` 必须是 **> 0 的整数**（`≤ 0` → `40000`，不再允许扣经验）；目标必须是本战役角色卡
-     * → `40414`；经验累加 + 两轨自动升级 + 上限重算走
-     * {@link CharacterProgressService#applyExperience}（唯一实现点）。
+     * → `40414`；经验累加走 {@link CharacterProgressService#applyExperience}（唯一实现点）。
+     *
+     * **批次 84 起经验到账不再升级**（契约 §81.1）：`levelAfter` / `levelsGained` 恒为「不变」；
+     * 升级改由 {@code CharacterGrowthService#levelUp} 手动触发。
      *
      * 写 `CHAR_EXP_ADJUST` 日志（`amount` / `reason` / `expBefore` / `expAfter`，契约 §45 追加
-     * `levelBefore` / `levelAfter` / `professionLevelBefore` / `professionLevelAfter`）；
+     * `levelBefore` / `levelAfter` / `professionLevelBefore` / `professionLevelAfter`——批次 84 起
+     * 前后等级恒相同，字段保留给历史日志与回执形状）；
      * 返回 `ExpAdjustView`，其中 `expAwarded` **恒等于 `amount`**、`expNow = expBefore + amount`。
      */
     @Transactional
@@ -330,8 +333,8 @@ public class CampaignCharacterService {
         CharacterEntity character = characterRepository.findById(row.getCharacterId())
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "这一行的角色卡已经不存在了"));
 
-        // （D95 双轨）经验到账分流：NPC → 副本（CampaignSnapshotManager#applyExperience，
-        // 升级算法复用 CharacterProgressService 的正本逻辑落副本表）；玩家卡 → 原路径（§45.2 唯一实现点）。
+        // （D95 双轨）经验到账分流：NPC → 副本（CampaignSnapshotManager#applyExperience）；
+        // 玩家卡 → 原路径（§45.2 唯一实现点）。批次 84 起两侧都只累加经验、不再自动升级。
         int expAfter;
         int levelAfter;
         int levelsGained;

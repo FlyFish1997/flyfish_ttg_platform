@@ -1,6 +1,7 @@
 package com.flyfish.prd.campaignsnapshot;
 
 import com.flyfish.prd.character.CharacterEntity;
+import com.flyfish.prd.character.CharacterGrowthModels;
 import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
@@ -21,6 +22,7 @@ import java.util.List;
  *
  * 「NPC（有副本的）写副本、玩家卡写实际卡」这条分流**只在这里实现一次**：
  * 所有数值写入路径（{@link #writeHealth} / {@link #applyExperience} /
+ * {@link #levelUp} / {@link #allocateAttributes} /
  * {@link #deductStamina} / {@link #refillStamina} / {@link #writeProfessionPoint}）
  * 都先 {@link #requireCard} 拿到「卡是 NPC 副本还是玩家实际卡」的判定结果，再落到对应表——
  * 调用方（{@code BattleService} 等）**不许自己再判 {@code character_kind}**，否则两份真源迟早分叉。
@@ -31,11 +33,9 @@ import java.util.List;
  *   「从副本回写实际」的入口——谁想做就是 {@link ErrorCode#SNAPSHOT_IMMUTABLE}（40957）；
  * - {@code snapshotCharacterIfNeeded} 只在**拉卡落库后**跑一次（幂等：唯一键命中即跳过），
  *   之后再调**不再刷新**既有镜像（幂等跳过 ≠ 重新复制）；
- * - {@link #applyExperience} 的升级重算上限逻辑**复用**
- *   {@code CharacterProgressService#applyExperience} 的算法（累计经验两轨升级、
- *   升级时 {@code max_health = 体质 / max_spirit = 精神属性 / max_stamina = 等级 × 2 + 敏捷}、
- *   当前值一律不动），只是落点改成副本表——算法本体不抽公共类，注释与实现都注明引用原处
- *   （{@code character/CharacterProgressService.java}）。
+ * - 批次 84 起 {@link #applyExperience} **只累加经验**（不再自动升级、不重算上限）；
+ *   升级 / 加点由 {@link #levelUp} / {@link #allocateAttributes} 手动触发，规则与
+ *   {@code CharacterProgressService} 的实际卡实现逐条对应（实际卡侧是正本）。
  *
  * ## 依赖方向
  *
@@ -51,6 +51,12 @@ public class CampaignSnapshotManager {
 
     /** 职业经验曲线里算作启用的状态（与 {@code CharacterProgressService} 的 `STATUS_ENABLED` 同值）。 */
     private static final String PROFESSION_CURVE_STATUS_ENABLED = "ENABLED";
+
+    /** 角色轨每升 1 级发放的未分配属性点（批次 84，用户拍板：每级 5 点；与正本同值）。 */
+    private static final int ATTR_POINTS_PER_LEVEL = 5;
+
+    /** 属性上限 = 等级 × 10（业务规则 §4.2；批次 84 起加点入口也要按它拦截）。 */
+    private static final int ATTR_CAP_PER_LEVEL = 10;
 
     /** 点数类型（{@link #pointOf} / {@link #writePoint} 的入参；对外不落库，只是分流键）。 */
     public static final String POINT_PROFESSION = "PROFESSION";
@@ -498,20 +504,16 @@ public class CampaignSnapshotManager {
     }
 
     /**
-     * 经验到账 + 两轨升级 + 升级重算上限（NPC 落副本表；玩家走原
-     * {@code CharacterProgressService#applyExperience} 唯一实现点）。
+     * 经验到账：**只累加经验**（批次 84，契约 §81.1）、等级不变、不重算上限、不发放属性点
+     * （NPC 落副本表；玩家走原 {@code CharacterProgressService#applyExperience} 唯一实现点）。
      *
-     * **升级算法逐行照抄 {@code CharacterProgressService#applyExperience}**（契约 §45.2）：
-     * 角色轨累计门槛 {@code 50 × level × (level + 1)}、职业轨按 {@code T_PROFESSION_LEVEL_EXP}
-     * 启用行累计——本方法刻意**不调用**那个类（它绑定 JPA 实体 {@code T_CHARACTER}），
-     * 也不抽公共类（本批只此一处落副本表），改算法时两边要一起对
-     * （{@code character/CharacterProgressService.java} 第 66–159 行是正本）。
-     *
-     * （D95 职业轨）副本侧**两轨都落副本列**：职业轨写副本 {@code profession_exp / profession_level}，
-     * 与角色轨同一套算法与「NULL 按 1 读」口径；无职业时两个职业字段恒 {@code null}
+     * <p>批次 84 起「经验到账即自动升级」**废止**：本方法与实际卡侧的 `applyExperience` 一样，
+     * 只写 `exp` / `profession_exp`；升级改由 {@link #levelUp} 手动触发。
+     * 副本侧**两轨都落副本列**：职业轨写副本 {@code profession_exp / profession_level}，
+     * 与实际卡同一套「NULL 按 1 读」口径；无职业时两个职业字段恒 {@code null}
      * （与 {@code ProgressResult} 同形）。
      *
-     * @return 两轨前后值与升级级数（日志 / 回执用）
+     * @return 两轨前后值（等级前后恒相同、升级级数恒 0；日志 / 回执用）
      */
     @Transactional(propagation = Propagation.REQUIRED)
     public SnapshotProgress applyExperience(String campaignCharacterId, int amount, LocalDateTime now) {
@@ -525,69 +527,176 @@ public class CampaignSnapshotManager {
         int levelBefore = row.getLevel() == null ? 1 : Math.max(1, row.getLevel());
 
         // 职业轨：无职业 → 两个字段一个都不动（契约 §45.2 第 2 条）
-        String professionId = row.getProfessionId() == null || row.getProfessionId().isBlank()
-                ? null : row.getProfessionId();
+        String professionId = blankToNull(row.getProfessionId());
         Integer professionLevelBefore = professionId == null
                 ? null : (row.getProfessionLevel() == null ? 1 : Math.max(1, row.getProfessionLevel()));
 
         if (amount <= 0) {
-            // amount = 0 不产生升级、不写噪声（连 updated_at 都不碰）
+            // amount = 0 不写任何字段（连 updated_at 都不碰）
             return new SnapshotProgress(card.characterId(), expBefore, expBefore,
                     levelBefore, levelBefore, 0, professionLevelBefore, professionLevelBefore, 0);
         }
 
         int expAfter = (int) Math.min(Integer.MAX_VALUE, (long) expBefore + amount);
-        int levelAfter = levelBefore;
-        // 角色轨累计门槛：Σ(N=1..level) 100N = 50 × level × (level + 1)（与正本同一公式）
-        long threshold = cumulativeRoleExpToNextLevel(levelAfter);
-        while (expAfter >= threshold) {
-            levelAfter++;
-            threshold = cumulativeRoleExpToNextLevel(levelAfter);
-        }
         row.setExp(expAfter);
-        row.setLevel(levelAfter);
-
-        Integer professionLevelAfter = professionLevelBefore;
-        Integer professionLevelsGained = professionId == null ? null : 0;
         if (professionId != null) {
             int professionExpBefore = row.getProfessionExp() == null ? 0 : row.getProfessionExp();
-            int professionExpAfter = (int) Math.min(Integer.MAX_VALUE, (long) professionExpBefore + amount);
-            row.setProfessionExp(professionExpAfter);
-
-            List<CurveRow> curve = professionCurveOf(professionId);
-            int computed = professionLevelBefore;
-            if (!curve.isEmpty()) {
-                Integer cost = professionCostToNextLevel(curve, computed);
-                long professionThreshold = cost == null
-                        ? Long.MAX_VALUE : cumulativeProfessionExpToNextLevel(curve, computed);
-                while (cost != null && professionExpAfter >= professionThreshold) {
-                    computed++;
-                    cost = professionCostToNextLevel(curve, computed);
-                    if (cost != null) {
-                        professionThreshold += cost;
-                    }
-                }
-                if (computed > professionLevelBefore) {
-                    row.setProfessionLevel(computed);
-                    professionLevelAfter = computed;
-                    professionLevelsGained = computed - professionLevelBefore;
-                }
-            }
+            row.setProfessionExp(
+                    (int) Math.min(Integer.MAX_VALUE, (long) professionExpBefore + amount));
         }
-
-        if (levelAfter > levelBefore) {
-            // 升级副作用只有一件：重算上限（修正项 0）；当前值一律不动（契约 §45.2 / §4.2）
-            row.setMaxHealth(row.getConstitution());
-            row.setMaxSpirit(row.getSpiritAttr());
-            int agility = row.getAgility() == null ? 0 : row.getAgility();
-            row.setMaxStamina(levelAfter * 2 + agility);
-        }
+        // 批次 84：等级不动（NULL 也不写）、不重算上限、不发放属性点。
         row.setUpdatedAt(now);
         snapshotRepository.save(row);
         return new SnapshotProgress(card.characterId(), expBefore, expAfter,
-                levelBefore, levelAfter, levelAfter - levelBefore,
-                professionLevelBefore, professionLevelAfter, professionLevelsGained);
+                levelBefore, levelBefore, 0,
+                professionLevelBefore, professionLevelBefore, professionId == null ? null : 0);
     }
+
+    // ==================== 手动升级 / 属性点加点（副本侧，批次 84） ====================
+
+    /**
+     * 手动升级（**副本侧**，契约 §81.1）：只写 `T_CAMPAIGN_CHARACTER_SNAPSHOT`，实际 NPC 卡一字不动。
+     *
+     * <p>规则逐条镜像 {@code CharacterProgressService#levelUp}（实际卡侧是正本，本方法刻意不调用
+     * 那个类——它绑定 JPA 实体 `T_CHARACTER`；改规则时两边要一起对）：
+     * 每条**达门槛的轨各 +1 级**；角色轨升级发 5 点未分配属性点、重算三项上限（当前值不动）；
+     * 职业轨升级不发点；两轨都不可升 → `40958`，一个字段都不写。
+     *
+     * <p>调用方（{@code CharacterGrowthService}）已按 {@link #requireCard} 分流：本方法只接受
+     * **有启用副本的 NPC** 战役角色卡。
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public CharacterGrowthModels.Change levelUp(String campaignCharacterId, LocalDateTime now) {
+        CampaignCharacterSnapshotEntity row = requireSnapshotRow(campaignCharacterId);
+        CharacterGrowthModels.State before = stateOf(row);
+
+        String professionId = blankToNull(row.getProfessionId());
+        boolean roleAvailable = nonNull(row.getExp())
+                >= cumulativeRoleExpToNextLevel(before.level());
+        boolean professionAvailable = false;
+        if (professionId != null) {
+            List<CurveRow> curve = professionCurveOf(professionId);
+            if (!curve.isEmpty()) {
+                professionAvailable = nonNull(row.getProfessionExp())
+                        >= cumulativeProfessionExpToNextLevel(curve, before.professionLevel());
+            }
+        }
+        if (!roleAvailable && !professionAvailable) {
+            throw new BizException(ErrorCode.LEVEL_UP_NOT_AVAILABLE);
+        }
+
+        if (roleAvailable) {
+            int levelAfter = before.level() + 1;
+            row.setLevel(levelAfter);
+            row.setAttrPoint(nonNull(row.getAttrPoint()) + ATTR_POINTS_PER_LEVEL);
+            // 升级副作用只有这一件：重算上限（修正项 0）；当前值全部保持原样。
+            row.setMaxHealth(row.getConstitution());
+            row.setMaxSpirit(row.getSpiritAttr());
+            row.setMaxStamina(levelAfter * 2 + nonNull(row.getAgility()));
+        }
+        if (professionAvailable) {
+            row.setProfessionLevel(before.professionLevel() + 1);
+        }
+        row.setUpdatedAt(now);
+        snapshotRepository.save(row);
+        return new CharacterGrowthModels.Change(before, stateOf(row));
+    }
+
+    /**
+     * 属性点加点（**副本侧**，契约 §81.1）：规则逐条镜像
+     * {@code CharacterProgressService#allocateAttributes}（五项未初始化 → `40000`；加后超
+     * 「等级 × 10」→ `40000`（业务规则 §19.3）；点数不足 → `40959`；通过后属性 += 增量、
+     * 点数 -= 合计、重算三项上限且当前值不动）。只写副本行，实际 NPC 卡不动。
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public CharacterGrowthModels.Change allocateAttributes(String campaignCharacterId,
+                                                           CharacterGrowthModels.AttributeDeltas deltas,
+                                                           LocalDateTime now) {
+        if (deltas == null || deltas.isEmpty()) {
+            throw new IllegalArgumentException("属性增量必须至少一项（调用方必须先校验）");
+        }
+        CampaignCharacterSnapshotEntity row = requireSnapshotRow(campaignCharacterId);
+        requireAttributesInitialized(row.getStrength(), row.getConstitution(),
+                row.getSpiritAttr(), row.getAgility(), row.getCharm());
+
+        CharacterGrowthModels.State before = stateOf(row);
+        int attrCap = attrCapOf(before.level());
+        int strengthAfter = addDelta(row.getStrength(), deltas.strength(), "力量", attrCap);
+        int constitutionAfter = addDelta(row.getConstitution(), deltas.constitution(), "体质", attrCap);
+        int spiritAfter = addDelta(row.getSpiritAttr(), deltas.spirit(), "精神", attrCap);
+        int agilityAfter = addDelta(row.getAgility(), deltas.agility(), "敏捷", attrCap);
+        int charmAfter = addDelta(row.getCharm(), deltas.charm(), "魅力", attrCap);
+
+        long total = deltas.total();
+        if (total > before.attrPoint()) {
+            throw new BizException(ErrorCode.ATTRIBUTE_POINT_NOT_ENOUGH,
+                    "未分配属性点不足：本次合计 " + total + " 点，当前只有 " + before.attrPoint() + " 点");
+        }
+
+        row.setStrength(strengthAfter);
+        row.setConstitution(constitutionAfter);
+        row.setSpiritAttr(spiritAfter);
+        row.setAgility(agilityAfter);
+        row.setCharm(charmAfter);
+        row.setAttrPoint(before.attrPoint() - (int) total);
+        // 加点联动：重算三项上限，当前值一律不动（业务规则 §4.2 / §37 R3）。
+        row.setMaxHealth(constitutionAfter);
+        row.setMaxSpirit(spiritAfter);
+        row.setMaxStamina(before.level() * 2 + agilityAfter);
+        row.setUpdatedAt(now);
+        snapshotRepository.save(row);
+        return new CharacterGrowthModels.Change(before, stateOf(row));
+    }
+
+    /** 副本侧成长写方法的前提：这个战役角色卡必须是**有启用副本的 NPC**（已由调用方分流）。 */
+    private CampaignCharacterSnapshotEntity requireSnapshotRow(String campaignCharacterId) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        if (card.kind() != EffectiveCard.Kind.SNAPSHOT) {
+            throw new IllegalStateException(
+                    "副本侧成长方法只接受 NPC 镜像卡（调用方必须先按 requireCard 分流）");
+        }
+        return card.snapshot();
+    }
+
+    /** 副本行的成长字段快照（回执 / 日志前后值；`professionLevel` 无职业时为 null）。 */
+    private static CharacterGrowthModels.State stateOf(CampaignCharacterSnapshotEntity row) {
+        String professionId = blankToNull(row.getProfessionId());
+        return new CharacterGrowthModels.State(
+                row.getLevel() == null ? 1 : Math.max(1, row.getLevel()),
+                professionId == null ? null
+                        : (row.getProfessionLevel() == null ? 1 : Math.max(1, row.getProfessionLevel())),
+                row.getExp(),
+                row.getProfessionExp(),
+                nonNull(row.getAttrPoint()),
+                row.getStrength(), row.getConstitution(), row.getSpiritAttr(),
+                row.getAgility(), row.getCharm(),
+                row.getMaxHealth(), row.getMaxSpirit(), row.getMaxStamina());
+    }
+
+    /** 五项基础属性必须全部已初始化（与 {@code CharacterProgressService} 同一条口径）。 */
+    private static void requireAttributesInitialized(Integer strength, Integer constitution,
+                                                     Integer spirit, Integer agility, Integer charm) {
+        if (strength == null || constitution == null || spirit == null
+                || agility == null || charm == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "该角色卡没有数值，不能加点");
+        }
+    }
+
+    /**
+     * 加一项增量并做**上限**拦截（业务规则 §19.3：写基础属性超限一律 `40000`，不新增错误码）：
+     * `加后 > 等级 × 10` → `40000`，message 点名上限与当前值。
+     */
+    private static int addDelta(Integer current, Integer delta, String label, int attrCap) {
+        int base = current == null ? 0 : current;
+        int deltaValue = delta == null ? 0 : delta;
+        int after = base + deltaValue;
+        if (after > attrCap) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "属性超过上限（等级 × 10 = " + attrCap + "）：" + label + " " + after + " > " + attrCap);
+        }
+        return after;
+    }
+
 
     /**
      * 扣体力：NPC 扣副本 {@code stamina}、玩家扣实际卡。不足 → {@code false}（一行都不写）。
@@ -798,6 +907,21 @@ public class CampaignSnapshotManager {
         } catch (ArithmeticException ex) {
             return Long.MAX_VALUE;
         }
+    }
+
+    /** 属性上限 = 等级 × 10（NULL 按 1 读；与 {@code CharacterProgressService#attrCapOf} 同式）。 */
+    private static int attrCapOf(int level) {
+        int levelValue = Math.max(1, level);
+        return levelValue > Integer.MAX_VALUE / ATTR_CAP_PER_LEVEL
+                ? Integer.MAX_VALUE : levelValue * ATTR_CAP_PER_LEVEL;
+    }
+
+    private static int nonNull(Integer value) {
+        return value == null ? 0 : value;
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     /** 副本侧一次到账的结果（玩家卡走原路径时除 {@code characterId} 外全部为 {@code null}）。 */

@@ -92,6 +92,13 @@ public class CampaignBoardService {
     private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader;
 
     /**
+     * （批次 84，契约 §81.4）成长派生口径的唯一实现：`attrCap` / `expToNextLevel` /
+     * `professionExpToNextLevel` / 两轨「现在可升」都借 {@code CharacterProgressService}
+     * 的同一组方法算——门槛公式若在本类再写一份，桌面按钮与手动升级端点迟早对不上。
+     */
+    private final com.flyfish.prd.character.CharacterProgressService characterProgressService;
+
+    /**
      * （契约 §73 / 批次 76 §1.2）格增减益的唯一读实现：`/board` 的 `cellBuffs[]` 直接复用
      * {@link CampaignBuffService#list}（§70.7 的唯一读实现），不在本类重写"读实例行 + 展开定义"。
      *
@@ -104,13 +111,15 @@ public class CampaignBoardService {
                                 CharacterStaminaStore staminaStore,
                                 CharacterAbilityService characterAbilityService,
                                 com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader,
-                                CampaignBuffService campaignBuffService) {
+                                CampaignBuffService campaignBuffService,
+                                com.flyfish.prd.character.CharacterProgressService characterProgressService) {
         this.jdbc = jdbc;
         this.battleService = battleService;
         this.staminaStore = staminaStore;
         this.characterAbilityService = characterAbilityService;
         this.campaignSnapshotReader = campaignSnapshotReader;
         this.campaignBuffService = campaignBuffService;
+        this.characterProgressService = characterProgressService;
     }
 
     /**
@@ -480,6 +489,13 @@ public class CampaignBoardService {
             boolean portraitIsDefault = !ghost && (mirrored
                     ? DefaultAssets.isDefaultPortrait(stats.mirror().getPortraitUrl())
                     : DefaultAssets.isDefaultPortrait(row.portraitUrl()));
+            // （批次 84，契约 §81.4）成长字段统一用「战役生效值」：NPC 从副本行取、玩家卡从实际卡取，
+            // 与上面的数值段同一份 stats，不另写第三条读法。
+            Integer levelValue = mirrored ? stats.level() : row.level();
+            String professionIdValue = mirrored ? stats.mirror().getProfessionId() : row.professionId();
+            Integer professionLevelValue = mirrored ? stats.professionLevel() : row.professionLevel();
+            Integer expValue = mirrored ? stats.exp() : row.exp();
+            Integer professionExpValue = mirrored ? stats.professionExp() : row.professionExp();
             views.add(new CampaignBoardDtos.CharacterView(
                     row.campaignCharacterId(), row.characterId(),
                     // （D95 双轨）：NPC 的名字以镜像时刻为准（副本行不回实际卡刷新）
@@ -494,24 +510,38 @@ public class CampaignBoardService {
                     stamina.current(), stamina.cap(),
                     row.ownerNickname(),
                     // ---- （D95 双轨）数值段：NPC 全部从镜像行取 ----
-                    mirrored ? stats.level() : row.level(),
-                    mirrored ? stats.mirror().getProfessionId() : row.professionId(),
+                    levelValue,
+                    professionIdValue,
                     row.professionName(),
-                    mirrored ? stats.professionLevel() : row.professionLevel(),
-                    mirrored ? stats.exp() : row.exp(),
-                    mirrored ? stats.professionExp() : row.professionExp(),
+                    professionLevelValue,
+                    expValue,
+                    professionExpValue,
                     mirrored ? stats.healthPoint() : row.healthPoint(),
                     mirrored ? stats.maxHealthPoint() : row.maxHealthPoint(),
                     mirrored ? stats.spiritPoint() : row.spiritPoint(),
                     mirrored ? stats.maxSpiritPoint() : row.maxSpiritPoint(),
                     mirrored ? stats.professionPoint() : row.professionPoint(),
-                    maxProfessionPointOf(mirrored ? stats.level() : row.level()),
+                    maxProfessionPointOf(levelValue),
                     mirrored ? stats.mindPoint() : row.mindPoint(),
                     // 本批没有「心灵点上限」这个事实（无列、无公式）→ 恒 null，不用猜一个数
                     null,
                     abilities.talents(), abilities.skills(),
                     // （契约 §75.3）鬼魂态：生效生命值 ≤ 0（NULL 不算）；与 portraitUrl 同一次判定
-                    ghost));
+                    ghost,
+                    // ---- （批次 84，契约 §81.4）：成长字段（生效卡面；与数值段同一份 stats） ----
+                    stats == null ? null : stats.strength(),
+                    stats == null ? null : stats.constitution(),
+                    stats == null ? null : stats.spirit(),
+                    stats == null ? null : stats.agility(),
+                    stats == null ? null : stats.charm(),
+                    stats == null ? null : stats.attrPoint(),
+                    characterProgressService.attrCapOf(levelValue),
+                    characterProgressService.roleExpToNextLevel(levelValue),
+                    characterProgressService.professionExpToNextLevel(
+                            professionIdValue, professionLevelValue),
+                    characterProgressService.roleLevelUpAvailable(expValue, levelValue),
+                    characterProgressService.professionLevelUpAvailable(
+                            professionIdValue, professionLevelValue, professionExpValue)));
         }
         return views;
     }

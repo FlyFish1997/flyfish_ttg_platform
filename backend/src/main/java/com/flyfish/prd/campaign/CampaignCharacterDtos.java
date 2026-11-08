@@ -34,13 +34,14 @@ public final class CampaignCharacterDtos {
     }
 
     /**
-     * 经验补发结果（契约 §38.3；契约 §45 追加升级结果，§45.3）：
+     * 经验补发结果（契约 §38.3；契约 §45 追加升级结果，§45.3；**批次 84 起不再自动升级**）：
      * `expAwarded` = 本次补发量，**恒等于请求里的 `amount`**（§45.6 起没有 `max(0,…)` 夹取，
      * 也就不再有「实际生效增量」这层语义）；`expNow` = `expBefore + amount`。
      *
-     * 追加 4 项升级结果（`levelAfter` / `levelsGained` / `professionLevelAfter` /
-     * `professionLevelsGained`）：经验到账后**自动升级**（`CharacterProgressService` 唯一实现），
-     * 无职业时职业两项为 `null`。
+     * 4 项升级结果（`levelAfter` / `levelsGained` / `professionLevelAfter` /
+     * `professionLevelsGained`）**保留形状**：批次 84 起经验到账只累加，等级前后恒相同、
+     * `levelsGained` 恒 0；升级由 `CharacterGrowthService#levelUp` 手动触发并返回
+     * {@link CharacterGrowthView}。无职业时职业两项仍为 `null`。
      */
     public record ExpAdjustView(
             String campaignCharacterId,
@@ -52,6 +53,57 @@ public final class CampaignCharacterDtos {
             Integer levelsGained,
             Integer professionLevelAfter,
             Integer professionLevelsGained) {
+    }
+
+    /**
+     * 属性点加点请求（批次 84，契约 §81.3）：五项增量，**每项可空、给了必须 ≥ 1 的整数、至少给一项**。
+     *
+     * <p>五项声明成 {@link Object} 是**故意的**（与 {@link ExpAdjustRequest#amount()} 同一理由）：
+     * 负数 / 0 / 非整数（`1.5` / `"abc"`）必须在服务层落 `40000`，而不是在反序列化阶段被
+     * 兜底成 `50000`。未知字段由 Jackson 默认忽略（「未知字段不处理」）。
+     */
+    public record AttributeAllocationRequest(Object strength, Object constitution, Object spirit,
+                                             Object agility, Object charm) {
+    }
+
+    /**
+     * 升级 / 加点回执（批次 84，契约 §81.3，两个端点同一形状）。
+     *
+     * <p>等级三项（`level` = 当前生效等级、`levelBefore` / `levelAfter`）与职业三项
+     * （**无职业时三项 null**）都是**生效值**（NULL 按 1 读）；`exp` / `professionExp` 是当前累计值
+     * （升级 / 加点都不扣经验）。`attrCap` = `levelAfter × 10`；三项上限是**操作后**的值
+     * （升级 / 加点都只重算上限、当前值不动）。`attrsBefore` / `attrsAfter` 是五项基础属性的前后值。
+     */
+    public record CharacterGrowthView(
+            String campaignCharacterId,
+            String characterId,
+            String characterName,
+            Integer level,
+            Integer levelBefore,
+            Integer levelAfter,
+            Integer levelsGained,
+            Integer professionLevelBefore,
+            Integer professionLevelAfter,
+            Integer professionLevelsGained,
+            Integer exp,
+            Integer professionExp,
+            Integer attrPointBefore,
+            Integer attrPointAfter,
+            AttributeValues attrsBefore,
+            AttributeValues attrsAfter,
+            Integer attrCap,
+            Integer maxHealthPoint,
+            Integer maxSpiritPoint,
+            Integer maxStaminaPoint) {
+    }
+
+    /** 五项基础属性的一组值（回执里 `attrsBefore` / `attrsAfter` 的元素形状）。 */
+    public record AttributeValues(
+            Integer strength,
+            Integer constitution,
+            Integer spirit,
+            Integer agility,
+            Integer charm) {
     }
 
     /**

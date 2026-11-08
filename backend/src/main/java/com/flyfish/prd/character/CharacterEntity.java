@@ -92,6 +92,15 @@ public class CharacterEntity {
     @Column(name = "CHARM")
     private Integer charm;
 
+    /**
+     * 未分配属性点（批次 84，契约 §81 / 业务规则 §37）：角色等级每升 1 级 +5，加点时扣减；
+     * **NULL 按 0 读**（历史卡与「建卡没给数值」都落在这里）。
+     *
+     * <p>建卡接口不写这一列（它只由升级发放、由加点消耗）；镜像时从实际卡复制到副本行。
+     */
+    @Column(name = "ATTR_POINT")
+    private Integer attrPoint;
+
     /** 当前生命值。本批**一律初始化为上限**（§25.3）。 */
     @Column(name = "HEALTH_POINT")
     private Integer healthPoint;
@@ -327,6 +336,15 @@ public class CharacterEntity {
 
     public void setCharm(Integer charm) {
         this.charm = charm;
+    }
+
+    /** 未分配属性点；**NULL 按 0 读**（读法在服务层，列本身保持可空）。 */
+    public Integer getAttrPoint() {
+        return attrPoint;
+    }
+
+    public void setAttrPoint(Integer attrPoint) {
+        this.attrPoint = attrPoint;
     }
 
     public Integer getHealthPoint() {

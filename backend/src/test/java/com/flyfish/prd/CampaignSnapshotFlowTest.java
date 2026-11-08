@@ -129,9 +129,12 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
         assertThat(actualHealth).as("实际卡纹丝不动（镜像语义）").isEqualTo(50);
     }
 
-    /** NPC 经验到账落副本 `exp` / `level`，实际卡 exp 不动；升级重算上限也落副本列。 */
+    /**
+     * NPC 经验到账落副本 `exp`，**等级不变**（批次 84：经验到账不再自动升级）；
+     * 手动升级端点只改副本等级、上限重算落副本列，实际卡完全不动。
+     */
     @Test
-    void npcExperienceWritesSnapshotAndLevelsUpThere() {
+    void npcExperienceWritesSnapshotAndLevelsUpThereOnlyManually() {
         World world = newWorld("npcexp");
         String npc = newNpcCard(world.token(), "练级NPC");
         setNumeric(npc, 1, 0, 0, 0, 0, 0, 50, 20);
@@ -139,14 +142,25 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
                         + " exp = 95 where character_id = ?", npc);
         String ccid = ccidOf(addCardOk(world.token(), world.campaignId(), npc));
 
-        // 手动补发 10 点经验 → 累计 105 ≥ 100 → 升 2 级（升到 2 级门槛 = 100）
+        // 手动补发 10 点经验 → 累计 105，但**到账不再升级**（批次 84，契约 §81.1）
         Map<String, Object> adjusted = data(post(
                 "/api/campaigns/" + world.campaignId() + "/characters/" + ccid + "/exp",
-                Map.of("amount", 10, "reason", "镜像升级"), world.token()));
-        assertThat(adjusted.get("levelAfter")).isEqualTo(2);
+                Map.of("amount", 10, "reason", "镜像到账"), world.token()));
+        assertThat(adjusted.get("levelAfter")).as("经验到账不再自动升级").isEqualTo(1);
+        assertThat(adjusted.get("levelsGained")).isEqualTo(0);
         assertThat(jdbc.queryForObject(
                 "select exp from public.t_campaign_character_snapshot where campaign_character_id = ?",
                 Integer.class, ccid)).as("经验落副本").isEqualTo(105);
+        assertThat(jdbc.queryForObject(
+                "select level from public.t_campaign_character_snapshot where campaign_character_id = ?",
+                Integer.class, ccid)).as("副本等级不变").isEqualTo(1);
+
+        // 手动升级 → 副本 2 级（105 ≥ 升到 2 级的累计门槛 100）、上限重算落副本列
+        Map<String, Object> grown = data(post(
+                "/api/campaigns/" + world.campaignId() + "/characters/" + ccid + "/level-up",
+                null, world.token()));
+        assertThat(grown.get("levelAfter")).isEqualTo(2);
+        assertThat(grown.get("attrPointAfter")).isEqualTo(5);
         assertThat(jdbc.queryForObject(
                 "select level from public.t_campaign_character_snapshot where campaign_character_id = ?",
                 Integer.class, ccid)).isEqualTo(2);
@@ -156,13 +170,19 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject(
                 "select max_stamina from public.t_campaign_character_snapshot where campaign_character_id = ?",
                 Integer.class, ccid)).as("上限 = 等级 × 2 + 敏捷").isEqualTo(6);
+        assertThat(jdbc.queryForObject(
+                "select attr_point from public.t_campaign_character_snapshot where campaign_character_id = ?",
+                Integer.class, ccid)).as("属性点落副本").isEqualTo(5);
         // 实际卡完全不动（镜像语义）
         assertThat(jdbc.queryForObject(
                 "select exp from public.t_character where character_id = ?", Integer.class, npc))
                 .as("实际卡 exp 不变").isEqualTo(95);
         assertThat(jdbc.queryForObject(
                 "select level from public.t_character where character_id = ?", Integer.class, npc))
-                .isEqualTo(1);
+                .as("实际卡等级仍 1").isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select attr_point from public.t_character where character_id = ?", Integer.class, npc))
+                .as("实际卡没有属性点").isNull();
     }
 
     // ==================== 3. 玩家卡写实际 ====================

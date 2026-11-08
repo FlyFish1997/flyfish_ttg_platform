@@ -1020,6 +1020,18 @@
           "itemLabel": "AI 决策处置",
           "sortNo": 8,
           "colorValue": "#8E44AD"
+        },
+        {
+          "itemCode": "CHAR_LEVEL_UP",
+          "itemLabel": "角色升级",
+          "sortNo": 9,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "CHAR_ATTR_ALLOCATE",
+          "itemLabel": "属性点加点",
+          "sortNo": 10,
+          "colorValue": "#409EFF"
         }
       ]
     },

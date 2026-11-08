@@ -443,10 +443,11 @@ class SchemaInitTest {
         // （D42，契约 §38.2）：追加「战斗经验结算 / 角色经验调整 / 恢复可战斗」→ 5 个码值；
         // （D53，契约 §39.2）：追加「物品使用（战斗外）/ 技能施放（战斗外）」→ 7 个码值
         // （D28，契约 §46.9）：追加「AI 决策处置」→ 8 个码值
+        // （批次 84，契约 §81.2）：追加「角色升级 / 属性点加点」→ 10 个码值
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'OPERATION_ACTION' order by sort_no",
                 String.class)).containsExactly("整栋复原", "仓库容量调整", "战斗经验结算", "角色经验调整", "恢复可战斗",
-                "物品使用（战斗外）", "技能施放（战斗外）", "AI 决策处置");
+                "物品使用（战斗外）", "技能施放（战斗外）", "AI 决策处置", "角色升级", "属性点加点");
 
         // （D41，契约 §32.2）：交易三组字典——类型 3 / 状态 3 / 明细方向 2
         // 契约 §68.2（技能 / 天赋可上架商城）：TRADE_TYPE 追加「购买技能」「购买天赋」两条 → 3 + 2 = 5
@@ -626,7 +627,9 @@ class SchemaInitTest {
     // （批次 81，契约 §78.1）：新字典 SKILL_BUFF_TARGET 2（SELF / CAST_TARGET）+
     //          ITEM_BUFF_TARGET 2（SELF / USE_TARGET）+ ITEM_BUFF_TIMING 2（HOLD / USE）
     //          → 196 + 6 = 202（类型数 59 → 62）
-    assertThat(n).isEqualTo(202);
+    // （批次 84，契约 §81.2）：OPERATION_ACTION 追加 CHAR_LEVEL_UP / CHAR_ATTR_ALLOCATE 2 个码值
+    //          → 202 + 2 = 204（类型数仍 62）
+    assertThat(n).isEqualTo(204);
     }
 
     /**
@@ -1326,7 +1329,7 @@ class SchemaInitTest {
                 "LEVEL", "EXP", "PROFESSION_LEVEL", "PROFESSION_EXP",
                 "HEALTH_POINT", "MAX_HEALTH_POINT", "SPIRIT_POINT", "MAX_SPIRIT_POINT",
                 "MIND_POINT", "PROFESSION_POINT", "STAMINA_POINT", "MAX_STAMINA_POINT",
-                "STRENGTH", "CONSTITUTION", "SPIRIT", "AGILITY", "CHARM")) {
+                "STRENGTH", "CONSTITUTION", "SPIRIT", "AGILITY", "CHARM", "ATTR_POINT")) {
             assertThat(characterColumn(numeric).get("DATA_TYPE"))
                     .as("%s 应为整型", numeric).isEqualTo("INTEGER");
         }
@@ -1362,6 +1365,7 @@ class SchemaInitTest {
                 "精神属性（与「精神值 spirit_point」是两回事）",
                 "敏捷属性",
                 "魅力属性",
+                "未分配属性点（角色等级每升 1 级 +5；加点时扣减。空按 0 读）",
                 "角色介绍",
                 "立绘图片地址",
                 "AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，见待办 D28）",
@@ -1803,6 +1807,7 @@ class SchemaInitTest {
                         "精神属性（副本；与当前精神值 spirit_point 是两回事）",
                         "镜像时的敏捷属性",
                         "镜像时的魅力属性",
+                        "镜像 / 战役内升级获得的未分配属性点（空按 0 读）",
                         "镜像时的角色介绍",
                         "镜像时的立绘图片地址",
                         "镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这份镜像，行保留不物理删除）",
@@ -3134,6 +3139,11 @@ class SchemaInitTest {
      * → 882 + 21 = **903**（表 **67 → 69**；字典 196 → **202**（`SKILL_BUFF_TARGET` /
      * `ITEM_BUFF_TARGET` / `ITEM_BUFF_TIMING` 三组共 6 条码值）；接口 252 不变——
      * 技能 / 物品定义端点只加字段不加端点，`buffs` 嵌在既有保存 / 读取里）。
+     *
+     * （批次 84，契约 §81.2 / 业务规则 §37）：`T_CHARACTER.attr_point` +
+     * `T_CAMPAIGN_CHARACTER_SNAPSHOT.attr_point` 各 1 列 → 903 + 2 = **905**（表仍 **69**）；
+     * 字典 202 → **204**（`OPERATION_ACTION` 追加 `CHAR_LEVEL_UP` / `CHAR_ATTR_ALLOCATE`）；
+     * 接口 252 → **254**（手动升级 / 属性点加点两个端点，见 `CharacterGrowthFlowTest`）。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -3143,7 +3153,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(903);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(905);
     }
 
     /**

@@ -734,6 +734,7 @@ create table if not exists public.t_campaign_character_snapshot (
     spirit_attr int,
     agility int,
     charm int,
+    attr_point int,
     background varchar(2000),
     portrait_url varchar(500),
     status varchar(64),
@@ -770,6 +771,7 @@ comment on column public.t_campaign_character_snapshot.constitution is '镜像�
 comment on column public.t_campaign_character_snapshot.spirit_attr is '精神属性（副本；与当前精神值 spirit_point 是两回事）';
 comment on column public.t_campaign_character_snapshot.agility is '镜像时的敏捷属性';
 comment on column public.t_campaign_character_snapshot.charm is '镜像时的魅力属性';
+comment on column public.t_campaign_character_snapshot.attr_point is '镜像 / 战役内升级获得的未分配属性点（空按 0 读）';
 comment on column public.t_campaign_character_snapshot.background is '镜像时的角色介绍';
 comment on column public.t_campaign_character_snapshot.portrait_url is '镜像时的立绘图片地址';
 comment on column public.t_campaign_character_snapshot.status is '镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这份镜像，行保留不物理删除）';
@@ -1313,6 +1315,7 @@ create table if not exists public.t_character (
     spirit int,
     agility int,
     charm int,
+    attr_point int,
     background varchar(2000),
     portrait_url varchar(500),
     persona_id varchar(128),
@@ -1349,6 +1352,7 @@ comment on column public.t_character.constitution is '体质属性';
 comment on column public.t_character.spirit is '精神属性（与「精神值 spirit_point」是两回事）';
 comment on column public.t_character.agility is '敏捷属性';
 comment on column public.t_character.charm is '魅力属性';
+comment on column public.t_character.attr_point is '未分配属性点（角色等级每升 1 级 +5；加点时扣减。空按 0 读）';
 comment on column public.t_character.background is '角色介绍';
 comment on column public.t_character.portrait_url is '立绘图片地址';
 comment on column public.t_character.persona_id is 'AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，见待办 D28）';
@@ -3281,6 +3285,16 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_48906ed8b190be7124aff2764cb', 'OPERATION_ACTION', 'AI_DECISION_REVIEW', 'AI 决策处置', null, 8, 1, '#8E44AD', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'AI_DECISION_REVIEW');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_cdcbb0ec11f83928dd33547f3ca', 'OPERATION_ACTION', 'CHAR_LEVEL_UP', '角色升级', null, 9, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'CHAR_LEVEL_UP');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_e045887a86ff60cb3cc20ccf4bd', 'OPERATION_ACTION', 'CHAR_ATTR_ALLOCATE', '属性点加点', null, 10, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'CHAR_ATTR_ALLOCATE');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)

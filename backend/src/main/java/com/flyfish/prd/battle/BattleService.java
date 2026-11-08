@@ -105,12 +105,13 @@ import java.util.concurrent.ThreadLocalRandom;
  * # （D65，契约 §45）在这份实现上的增量
  *
  * - 经验结算不再直接写 `T_CHARACTER.exp`：每人算出的 `expAwarded` 交给
- *   {@link CharacterProgressService#applyExperience} 落库，并**顺带完成两轨自动升级 + 上限重算**
- *   （原来「不触发升级、经验只累加」的口径，本批由 §45.2 取代）；
+ *   {@link CharacterProgressService#applyExperience} 落库（**批次 84 起只累加经验**——自动升级已废止，
+ *   等级不变、`levelsGained` 恒 0；升级改由 `CharacterGrowthService#levelUp` 手动触发）；
  * - `ExpAwardView` 追加升级回执 4 项（`levelAfter` / `levelsGained` /
  *   `professionLevelAfter` / `professionLevelsGained`），`BATTLE_EXP_GRANT` 日志 `detail` 追加
- *   `levelBefore` / `levelAfter` / `professionLevelBefore` / `professionLevelAfter`；
- * - `expAwarded = 0`（等级差修正把经验压到 0）时升级服务**什么都不写**（§45.2），
+ *   `levelBefore` / `levelAfter` / `professionLevelBefore` / `professionLevelAfter`
+ *   （批次 84 起前后等级恒相同，字段保留给历史日志与回执形状）；
+ * - `expAwarded = 0`（等级差修正把经验压到 0）时升级服务**什么都不写**，
  *   战斗仍照常写日志（「发了 0 点」也是一条事实）。
  *
  * # （契约 §44）在这份实现上的增量
@@ -3197,17 +3198,17 @@ public class BattleService {
     }
 
     /**
-     * 经验结算（契约 §38.7；契约 §45 起 §45.2 的升级接在这里）：
+     * 经验结算（契约 §38.7；**批次 84 起经验到账不再自动升级**，升级走手动端点）：
      *
      * - 基数 = 10 × 胜负系数：胜 15 / 平 10 / 负 5；
      * - 等级差修正 = clamp(对手方在战参战者平均等级（向下取整） − 本人等级,−5,+5)；
      *   对手方无在战者 → 修正 0；
      * - 最终 = max(0,基数 + 修正)，交给 {@link CharacterProgressService#applyExperience}
-     *   **累加进 `T_CHARACTER.exp` 并完成两轨自动升级 + 升级后重算上限**（§45.2）；
+     *   **只累加进 `T_CHARACTER.exp`**（等级不变、`levelsGained` 恒 0；不再重算上限）；
      *   本类不再自己写 `exp`，也不自己判升级——规则只有一份实现；
      * - 结算对象 = 结算时**在战**的全部参战者（含已不可战斗者）；**已退出者不结算**；
      * - `ABORTED` 不结算；每人一行 `T_OPERATION_LOG`（`BATTLE_EXP_GRANT` / `target_type = CHARACTER`），
-     *   `detail` 追加两轨升级前后等级（§45.2）。
+     *   `detail` 保留两轨等级前后值（批次 84 起恒相同）。
      */
     private List<BattleDtos.ExpAwardView> settleExperience(BattleEntity battle, String result,
                                                            String operatorId, LocalDateTime now) {
@@ -3234,10 +3235,9 @@ public class BattleService {
                     : Math.max(-MAX_LEVEL_DIFF, Math.min(MAX_LEVEL_DIFF, opponentAverage - ownLevel));
             int expAwarded = Math.max(0, base + levelDiff);
 
-            // （D95 双轨）经验到账分流：NPC → 副本表（CampaignSnapshotManager#applyExperience，
-            // 升级算法复用 CharacterProgressService 的正本逻辑落副本）；玩家卡 → 原路径
-            // （CharacterProgressService#applyExperience，§45.2 的唯一实现点不变）。
-            // 分流只有 assertWritePath/Reader 一处实现，这里只按返回值拼日志与回执。
+            // （D95 双轨）经验到账分流：NPC → 副本表（CampaignSnapshotManager#applyExperience）；
+            // 玩家卡 → 原路径（CharacterProgressService#applyExperience，唯一实现点）。
+            // 批次 84 起两条路都只累加经验（不再自动升级），所以回执的 levelAfter 恒等于 levelBefore。
             int expAfter;
             int levelAfter;
             int levelsGained;

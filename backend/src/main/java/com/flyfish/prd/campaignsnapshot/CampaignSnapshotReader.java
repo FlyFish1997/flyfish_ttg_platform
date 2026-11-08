@@ -89,8 +89,45 @@ public class CampaignSnapshotReader {
             return source == Source.SNAPSHOT ? mirror.getLevel() : actual.getLevel();
         }
 
+        /** 生效等级（NULL 按 1 读）——批次 84 起 `/board` 的属性上限 / 升级判定都以它为基数。 */
+        public int levelOrOne() {
+            Integer level = level();
+            return level == null ? 1 : Math.max(1, level);
+        }
+
         public Integer professionLevel() {
             return source == Source.SNAPSHOT ? mirror.getProfessionLevel() : actual.getProfessionLevel();
+        }
+
+        // ----- （批次 84，契约 §81.4）：五项基础属性 + 未分配属性点，让 /board 的成长字段与数值段同源 -----
+
+        /**
+         * 五项**基础**属性（战役生效值：NPC 读副本、玩家卡读实际卡）。都是 `Integer`、可空：
+         * 「未初始化」与「填了 0」是两回事（与 `T_CHARACTER` 数值列的既有读法一致）。
+         */
+        public Integer strength() {
+            return source == Source.SNAPSHOT ? mirror.getStrength() : actual.getStrength();
+        }
+
+        public Integer constitution() {
+            return source == Source.SNAPSHOT ? mirror.getConstitution() : actual.getConstitution();
+        }
+
+        public Integer spirit() {
+            return source == Source.SNAPSHOT ? mirror.getSpiritAttr() : actual.getSpirit();
+        }
+
+        public Integer agility() {
+            return source == Source.SNAPSHOT ? mirror.getAgility() : actual.getAgility();
+        }
+
+        public Integer charm() {
+            return source == Source.SNAPSHOT ? mirror.getCharm() : actual.getCharm();
+        }
+
+        /** 未分配属性点（战役生效值；NULL 按 0 读在消费方，列本身可空）。 */
+        public Integer attrPoint() {
+            return source == Source.SNAPSHOT ? mirror.getAttrPoint() : actual.getAttrPoint();
         }
 
         public String characterName() {

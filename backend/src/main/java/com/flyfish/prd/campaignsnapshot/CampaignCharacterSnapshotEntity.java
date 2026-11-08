@@ -114,6 +114,13 @@ public class CampaignCharacterSnapshotEntity {
     @Column(name = "CHARM")
     private Integer charm;
 
+    /**
+     * 未分配属性点（批次 84，契约 §81 / 业务规则 §37）：镜像时从实际卡复制；之后战役内升级
+     * 只加在副本这一列、实际卡一字不动。**NULL 按 0 读**。
+     */
+    @Column(name = "ATTR_POINT")
+    private Integer attrPoint;
+
     @Column(name = "BACKGROUND", length = 2000)
     private String background;
 
@@ -250,6 +257,11 @@ public class CampaignCharacterSnapshotEntity {
         return charm;
     }
 
+    /** 未分配属性点（镜像时刻复制；之后由战役内升级加到副本）；NULL 按 0 读在服务层。 */
+    public Integer getAttrPoint() {
+        return attrPoint;
+    }
+
     public String getBackground() {
         return background;
     }
@@ -293,6 +305,8 @@ public class CampaignCharacterSnapshotEntity {
         this.spiritAttr = source.getSpirit();
         this.agility = source.getAgility();
         this.charm = source.getCharm();
+        // （批次 84，契约 §81.2）：属性点也随镜像复制——战役内升级只加到副本这一列。
+        this.attrPoint = source.getAttrPoint();
         this.background = source.getBackground();
         this.portraitUrl = source.getPortraitUrl();
         this.status = "ENABLED";
@@ -350,5 +364,32 @@ public class CampaignCharacterSnapshotEntity {
 
     void setProfessionPointInternal(Integer professionPoint) {
         this.professionPoint = professionPoint;
+    }
+
+    // ---------- （批次 84，契约 §81）升级 / 加点只写副本的这几列 ----------
+
+    /** 副本侧未分配属性点（升级 +5、加点扣减；只作用于本战役副本）。 */
+    void setAttrPoint(Integer attrPoint) {
+        this.attrPoint = attrPoint;
+    }
+
+    void setStrength(Integer strength) {
+        this.strength = strength;
+    }
+
+    void setConstitution(Integer constitution) {
+        this.constitution = constitution;
+    }
+
+    void setSpiritAttr(Integer spiritAttr) {
+        this.spiritAttr = spiritAttr;
+    }
+
+    void setAgility(Integer agility) {
+        this.agility = agility;
+    }
+
+    void setCharm(Integer charm) {
+        this.charm = charm;
     }
 }

@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 战役角色卡接口（§18.1 的 5 个 + §38.3 新增的 2 个，共 7 个）。
+ * 战役角色卡接口（§18.1 的 5 个 + §38.3 新增的 2 个 + 批次 84 的 2 个，共 9 个）。
  *
  * **权限刻意不挂 {@code Roles.SHOP_OR_ADMIN}**：加卡与启停两个写口子对**店家与玩家都开放**
  * ——玩家放自己的玩家卡、店家放自己的 NPC 卡，判定在
@@ -24,6 +24,9 @@ import java.util.List;
  *
  * 契约 §38 的两个新端点（**恢复可战斗 / 经验补发**）是**店家 / 管理员专属**：
  * 方法上挂 {@code Roles.SHOP_OR_ADMIN}（玩家调 → `40300`），归属判定在服务层（不是这个战役的店家 → `40302`）。
+ *
+ * 批次 84 的**手动升级 / 属性点加点**两个端点同样**不挂**角色注解（契约 §81.3）：
+ * 店家可操作本战役全部角色、玩家只能操作自己的卡，判定在 {@link CharacterGrowthService}。
  *
  * 三个读口子**只要求登录**：由 {@code SecurityConfig} 的
  * `anyRequest().authenticated()` 兜住（**不加 `permitAll`**），
@@ -39,9 +42,13 @@ import java.util.List;
 public class CampaignCharacterController {
 
     private final CampaignCharacterService campaignCharacterService;
+    /** 批次 84（契约 §81.3）：手动升级 / 属性点加点的权限 + 分流 + 日志实现。 */
+    private final CharacterGrowthService characterGrowthService;
 
-    public CampaignCharacterController(CampaignCharacterService campaignCharacterService) {
+    public CampaignCharacterController(CampaignCharacterService campaignCharacterService,
+                                       CharacterGrowthService characterGrowthService) {
         this.campaignCharacterService = campaignCharacterService;
+        this.characterGrowthService = characterGrowthService;
     }
 
     /** 把一张卡放进战役：body `{ characterId }`；**状态由服务端定**（R6，违反校验 19/14 只降级不报错）。 */
@@ -99,7 +106,7 @@ public class CampaignCharacterController {
     /**
      * **经验补发**（契约 §38.3；§45.6 收紧）：店家 / 管理员专属；
      * body `{amount,reason?}`；`amount` **必须是 > 0 的整数**（`≤ 0` → `40000`）；
-     * 经验累加后**自动两轨升级并重算上限**（§45.2），回执带升级结果；写 `CHAR_EXP_ADJUST` 日志。
+     * 经验累加（**批次 84 起不再自动升级**，升级走下面的手动端点）；写 `CHAR_EXP_ADJUST` 日志。
      */
     @PostMapping("/{campaignCharacterId}/exp")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
@@ -108,6 +115,35 @@ public class CampaignCharacterController {
             @PathVariable String campaignCharacterId,
             @RequestBody CampaignCharacterDtos.ExpAdjustRequest request) {
         return ApiResponse.ok(campaignCharacterService.adjustExp(
+                campaignId, campaignCharacterId, CurrentUser.id(), request));
+    }
+
+    /**
+     * **手动升级**（批次 84，契约 §81.3 / 业务规则 §37 R1）：空 body。
+     *
+     * **权限刻意不挂 {@code Roles.SHOP_OR_ADMIN}**：店家可操作本战役全部角色、玩家可操作自己的卡，
+     * 判定在 {@code CharacterGrowthService}（挂角色注解会把玩家的那条路直接堵死）。
+     * 两轨都不可升 → `40958`；写 `CHAR_LEVEL_UP` 日志。
+     */
+    @PostMapping("/{campaignCharacterId}/level-up")
+    public ApiResponse<CampaignCharacterDtos.CharacterGrowthView> levelUp(
+            @PathVariable String campaignId,
+            @PathVariable String campaignCharacterId) {
+        return ApiResponse.ok(characterGrowthService.levelUp(
+                campaignId, campaignCharacterId, CurrentUser.id()));
+    }
+
+    /**
+     * **属性点加点**（批次 84，契约 §81.3 / 业务规则 §37 R2）：body 五项增量
+     * （每项可空、给了 ≥ 1 的整数、至少一项）。权限同 {@link #levelUp}。
+     * 点数不足 → `40959`；加后超上限 / 增量非法 / 数值未初始化 → `40000`；写 `CHAR_ATTR_ALLOCATE` 日志。
+     */
+    @PostMapping("/{campaignCharacterId}/attributes")
+    public ApiResponse<CampaignCharacterDtos.CharacterGrowthView> allocateAttributes(
+            @PathVariable String campaignId,
+            @PathVariable String campaignCharacterId,
+            @RequestBody(required = false) CampaignCharacterDtos.AttributeAllocationRequest request) {
+        return ApiResponse.ok(characterGrowthService.allocateAttributes(
                 campaignId, campaignCharacterId, CurrentUser.id(), request));
     }
 }

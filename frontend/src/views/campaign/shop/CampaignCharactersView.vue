@@ -10,7 +10,6 @@ import { auth } from '../../../stores/auth'
 import PositionDialog from '../../../components/position/PositionDialog.vue'
 import CharacterAbilitiesPanel from '../../../components/character/CharacterAbilitiesPanel.vue'
 import CharacterItemsPanel from '../../character/CharacterItemsPanel.vue'
-import { levelUpLabel, professionLevelUpLabel } from '../../character/progressDisplay'
 
 /**
  * 战役角色卡（店家侧，契约 §18 + **§38.8 的两个店家入口**）。
@@ -27,7 +26,8 @@ import { levelUpLabel, professionLevelUpLabel } from '../../character/progressDi
  * - **恢复可战斗**（`POST .../restore-combat`，§38.3 第 4 个新端点）：只对「不可战斗」的行出现；
  * - **经验补发**（`POST .../exp`，§38.3 第 5 个新端点）：数量 + 原因。
  *   （§45.6）起数量**只能是正整数**（`≤ 0` → `40000`，不再有「扣经验」语义）；
- *   回执同时显示升级结果（`levelsGained` / `professionLevelsGained`，§45.3 ② / §45.4）。
+ *   （批次 84 / 契约 §81.1）起经验到账**只累加、不再自动升级**——经验达门槛后
+ *   到战役桌面「状态」页点「升级」（每升 1 级 +5 点未分配属性点）。
  *
  * （§41.6 / D56）再补两个**战斗外**入口（本页 = 已固定战役，所以直接传 `campaignId` +
  * 该行的 `campaignCharacterId` 进面板）：
@@ -325,9 +325,11 @@ function openExpDialog(row: CampaignCharacterView): void {
 
 /**
  * 经验补发（§38.3，§45.6 收紧）：`amount` 必须是**大于 0 的整数**（`≤ 0` → `40000`）。
- * 后端在**同一事务**里写经验 + 自动升级（两轨）+ 重算上限；响应 `ExpAdjustView` 带升级结果。
- * 回执 = 「补发量 + 现在经验 + 等级/职业等级的升级结果」（§45.4 要求显示升级结果），
- * 无职业时不显示职业行（`professionLevelAfter = null`）。
+ *
+ * **批次 84（契约 §81.1）起后端在同一事务里只写经验、不升级、不重算上限**；
+ * `ExpAdjustView` 的 `levelsGained` / `professionLevelsGained` 恒为 `0`。
+ * 所以回执 = 「补发量 + 现在经验 + 一句『经验达门槛后去战役桌面「状态」页手动升级』」，
+ * **不再显示升级结果**（那两轨的升级改由状态页的手动「升级」按钮触发）。
  */
 async function submitExpAdjust(): Promise<void> {
   const row = expRow.value
@@ -351,15 +353,13 @@ async function submitExpAdjust(): Promise<void> {
       amount,
       ...(reason ? { reason } : {})
     })
-    const upgradeParts = [
-      levelUpLabel(adjusted.levelAfter, adjusted.levelsGained),
-      professionLevelUpLabel(adjusted.professionLevelAfter, adjusted.professionLevelsGained)
-    ].filter((part) => part !== '')
+    // 批次 84（契约 §81.1）：经验到账只累加、不再自动升级 —— 不展示升级结果，
+    // 只提示「经验已到账，达门槛后可去战役桌面「状态」页手动升级」。
     expHint.value =
       `已补发经验：+${adjusted.expAwarded}` +
       `${reason ? `（原因：${reason}）` : ''}，` +
       `「${adjusted.characterName ?? row.characterName ?? row.characterId}」现在经验 ${adjusted.expNow}` +
-      (upgradeParts.length > 0 ? `；${upgradeParts.join('；')}` : '')
+      '；经验达门槛后可到战役桌面「状态」页手动升级（不再自动升级）'
     ElMessage.success(expHint.value)
     expVisible.value = false
   } catch (e) {
@@ -587,7 +587,7 @@ watch(
         （批次 26 · §33.4），只对自己名下的 NPC 卡出现。
         「恢复可战斗」（§38.3）= 店家手动把<b>不可战斗</b>的卡改回可战斗（生命 ≤ 0 时置 1）；
         「经验补发」（§38.3 / 批次 38 · §45.6）= 给本战役角色卡<b>只加经验</b>（数量必须大于 0）；
-        到账后<b>自动升级</b>（角色轨按等级×100、职业轨按曲线表，可连升），回执里显示升级结果。
+        到账后<b>只累加经验、不再自动升级</b>——经验达门槛后到战役桌面「状态」页手动升级（批次 84 / 契约 §81.1）。
       </el-text>
     </el-card>
 
@@ -622,7 +622,7 @@ watch(
       <el-alert
         type="info"
         :closable="false"
-        title="口径（§45.6）：amount 必须是「大于 0 的整数」（≤ 0 → 40000，不再有扣经验）；经验只累加。到账后自动升级（角色轨按等级×100、职业轨按曲线表，可连升），升级只重算上限、当前值不变。每次写一行 CHAR_EXP_ADJUST 操作日志。"
+        title="口径（§45.6 / 批次 84 §81.1）：amount 必须是「大于 0 的整数」（≤ 0 → 40000，不再有扣经验）；经验只累加，到账后不再自动升级。经验达门槛后，到战役桌面「状态」页手动点「升级」（每升 1 级 +5 点未分配属性点）。每次写一行 CHAR_EXP_ADJUST 操作日志。"
       />
       <template #footer>
         <el-button @click="expVisible = false">取消</el-button>

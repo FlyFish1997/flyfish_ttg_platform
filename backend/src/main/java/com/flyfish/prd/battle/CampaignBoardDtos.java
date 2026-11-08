@@ -261,7 +261,35 @@ public final class CampaignBoardDtos {
              * 作用范围只到这张卡：参战者块 {@link BoardParticipantView} **不带**这个标记
              * （它没有生命值字段，桌面 3D 也只消费 `characters[]`，契约 §75.6）。
              */
-            boolean ghost) {
+            boolean ghost,
+            // ---- （批次 84，契约 §81.4）：手动升级 / 属性点加点要在状态页画的东西 ----
+            /**
+             * 五项**基础**属性（战役生效值：NPC 读副本行、玩家卡读实际卡；与数值段同一份
+             * `CampaignSnapshotReader.EffectiveStats`）。`Integer` 可空：历史卡允许未初始化。
+             *
+             * 与「有效属性」的差别：这里是建卡时定下、加点入口唯一可写的基础值；
+             * 天赋 / 装备 / 状态叠加出的有效属性走 `GET .../effective-attrs`，不在本字段。
+             */
+            Integer strength,
+            Integer constitution,
+            Integer spirit,
+            Integer agility,
+            Integer charm,
+            /**
+             * 未分配属性点（战役生效值；**NULL 按 0 展示**——列可空是历史口径，
+             * 「还没发过点」与「填了 0」对桌面没有区别）。
+             */
+            Integer attrPoint,
+            /** 属性上限 = `等级(按 1 读) × 10`（业务规则 §4.2；**恒非空**）。 */
+            Integer attrCap,
+            /** 角色轨「从当前等级升下一级所需」= `100 × 等级(按 1 读)`（同 §45.3 语义）。 */
+            Integer expToNextLevel,
+            /** 职业轨「从当前职业等级升下一级所需」；无职业 / 曲线为空 → `null`（同 §45.3）。 */
+            Integer professionExpToNextLevel,
+            /** 角色轨**现在可升**（`exp ≥ 累计门槛`；经验 NULL 按 0 读、等级 NULL 按 1 读）。 */
+            boolean roleLevelUpAvailable,
+            /** 职业轨**现在可升**（有职业 + 曲线非空 + 累计门槛满足；无职业 / 曲线空 → false）。 */
+            boolean professionLevelUpAvailable) {
     }
 
     /**

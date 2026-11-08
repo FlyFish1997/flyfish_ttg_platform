@@ -29,6 +29,7 @@
     { "name": "spirit_attr", "desc": "精神属性（副本；与当前精神值 spirit_point 是两回事）", "type": "整型" },
     { "name": "agility", "desc": "镜像时的敏捷属性", "type": "整型" },
     { "name": "charm", "desc": "镜像时的魅力属性", "type": "整型" },
+    { "name": "attr_point", "desc": "镜像 / 战役内升级获得的未分配属性点（空按 0 读）", "type": "整型" },
     { "name": "background", "desc": "镜像时的角色介绍", "type": "字符型", "length": 2000 },
     { "name": "portrait_url", "desc": "镜像时的立绘图片地址", "type": "字符型", "length": 500 },
     { "name": "status", "desc": "镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这份镜像，行保留不物理删除）", "type": "字符型", "length": 64 },

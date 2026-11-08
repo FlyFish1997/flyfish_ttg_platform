@@ -14346,24 +14346,27 @@ await check(
 )
 
 // =====================================================================================
-// 契约 §45.3 / §45.4 / §45.6：第 71 / 72 条
+// 契约 §45.3 / §45.4 / §45.6 + 批次 84 契约 §81（经验到账不再升级、改为状态页手动升级）：第 71 / 72 条
 //
-// 71（手动补发 → 连升 + 上限重算）：管理员建种族（力量 1 / 体质 1 / 精神 0 / 敏捷 1 / 魅力 0）+
+// 71（手动升级）：管理员建种族（力量 1 / 体质 1 / 精神 0 / 敏捷 1 / 魅力 0）+
 //   建一个**无曲线临时职业** `SMOKE_PROF_NOCURVE_<RUN>` → 店家建 NPC（等级 1、该职业、力量 1 /
 //   体质 5 / 精神 1 / 敏捷 6 / 魅力 0，自由点正好 10）→ 在**战役角色卡页**手动补 **300** 经验 →
-//   断言角色轨连升 2 级、上限重算（当前值不变）、`attrCap = 30`；职业轨无启用曲线行 →
-//   **不升级但经验照加**；详情页 / 回执文案都断言。
+//   **不再自动升级**（等级仍 1 / `levelsGained = 0` / exp 300）→ 战役桌面「状态」页点「升级」两次：
+//   每次只 +1 级（验证「一次点击只升 1 级」）、未分配属性点每次 +5、上限重算（`attrCap` = 等级×10、
+//   体力上限 = 等级×2 + 敏捷）、**当前体力不变**；职业轨无启用曲线行 → **永远不可升、但经验照加**；
+//   详情页 / 回执文案都断言。
 //
 //   ⚠️ 为什么不用演示职业：（契约 §50.5）给演示职业（战士 / 法师 / 盗贼）各配了 6 级曲线，
 //   「演示职业无曲线」不再成立。§45.5 边界③（无曲线不升级）仍然要验，只能换一个**没有曲线行的自建职业**。
 //
-// 72（战斗结算触发升级 + 前端回执 + 负控）：NPC 先垫 90 经验（等级 1）→ 固定种子建战斗 → 结束战斗选
-//   「NPC 方胜」→ 结算 +15（等级差 0）→ exp 105 → **等级 1 → 2（+1 级）**；回执逐项断言 `levelsGained` / 文案。
-//   负控：**无职业**的玩家卡补 100 经验 → 只升角色轨、职业字段仍为 `null`（回执无职业行）→
-//   玩家「我的角色卡」详情显示等级 / 经验进度 / 属性「值 / 上限」；补 0 / 负数 → `400` / `40000`。
+// 72（战斗结算经验 + 手动升级 + 负控）：NPC 先垫 90 经验（等级 1）→ 固定种子建战斗 → 结束战斗选
+//   「NPC 方胜」→ 结算 +15（等级差 0）→ exp 105 但**等级仍 1（不再自动升级、levelsGained 0）**；
+//   回执逐项断言 `levelsGained` / 文案；**无职业**玩家卡补 100 → exp 105、等级仍 1 →
+//   店家在战役桌面「状态」页选玩家卡手动「升级」→ 等级 2（玩家卡写**实际卡**，§81.5）→
+//   玩家「我的角色卡」详情显示等级 2 / 经验进度 / 属性「值 / 上限」；补 0 / 负数 → `400` / `40000`。
 //
 // 造数纪律：前置走既有端点（管理员 / 建卡 / 建战斗），**被判的界面行为走真浏览器点击**
-// （经验补发弹窗、结束战斗选结果、NPC 详情与「我的角色卡」详情）。
+// （经验补发弹窗、结束战斗选结果、状态页选角色 / 升级、NPC 详情与「我的角色卡」详情）。
 // =====================================================================================
 
 const B38_RACE_NAME = `批次38冒烟种族-${RUN}`
@@ -14390,10 +14393,14 @@ const B38_SEED = 380038
  * 两条判据共用的「已知数值」：种族值（力量 1 / 体质 1 / 精神 0 / 敏捷 1 / 魅力 0）
  * + 自由 10 点分配（力量 1 / 体质 5 / 精神 1 / 敏捷 6 / 魅力 0）→ Σ(属性 − 种族值) = 10，合法。
  *
- * 由这些已知值推导的手算预期：
+ * 由这些已知值推导的手算预期（批次 84 起：经验只累加、升级改为**手动**）：
  * - 建卡（等级 1）：生命上限 = 体质 5、精神上限 = 精神 1、体力上限 = 1×2 + 敏捷 6 = **8**（当前值同为 8）；
- * - 补 300 经验 → 升到等级 **3**（累计门槛 100 + 200 = 300），`expToNextLevel = 100×3 = 300`、`attrCap = 3×10 = 30`；
- * - 升到 3 级后体力上限 = 3×2 + 6 = **12**，当前体力**不变仍 8**（§45.2 升级副作用）。
+ * - 补 300 经验 → **等级仍 1**、`levelsGained = 0`、exp 300（经验不再触发自动升级）；
+ *   `attrCap` 仍 10、`roleLevelUpAvailable = true`（等级 1 → 2 的门槛 = 100）；
+ * - 状态页每点一次「升级」：等级 +1、未分配属性点 +5、`attrCap` = 等级×10、
+ *   体力上限 = 等级×2 + 6，**当前体力仍 8**；
+ * - 点两次 → 等级 3 / 属性点 10 / `attrCap` 30 / 体力上限 3×2 + 6 = **12**
+ *   （exp 300 在等级 2 时恰好够升 3 → 验证「一次点击只升 1 级」、可连点）。
  */
 const B38_RACE_ATTRS = { strength: 1, constitution: 1, spirit: 0, agility: 1, charm: 0 }
 const B38_NPC_NUMBERS = { strength: 1, constitution: 5, spirit: 1, agility: 6, charm: 0 }
@@ -14514,9 +14521,9 @@ async function b38SubmitExpDialog(dialog, amount, reason) {
   return body.data
 }
 
-// ---------- 第 71 条（§45.2 / §45.3 / §45.4 / §45.5 边界③ / §45.6 手动补发 → 连升 + 上限重算） ----------
+// ---------- 第 71 条（§45.5 边界③ / §45.6 补发经验 + 批次 84 §81.1 §81.2 手动升级 / 上限重算） ----------
 await check(
-  '批次38：手动补发 300 经验 → 角色轨连升（level 3 / exp 300 / levelsGained 2 / attrCap 30）+ 上限重算（体力上限 3×2+敏捷=12、当前体力不变 8）+ 职业轨（无曲线临时职业）不升级但 professionExp=300 + NPC 详情与回执文案（§45.2 / §45.3 / §45.4 / §45.5 边界③ / §45.6 / D65 / D66）',
+  '批次38：手动补发 300 经验 → 不再自动升级（level 1 / exp 300 / levelsGained 0）+ 状态页手动点「升级」两次（每次只 +1 级：level 3 / attrPoint 10 / attrCap 30 / 体力上限 3×2+敏捷=12、当前体力不变 8）+ 职业轨（无曲线临时职业）永远不可升但 professionExp=300 + NPC 详情与回执文案（§45.5 边界③ / §45.6 / 批次84 §81.1 / §81.2 / D65 / D66）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -14604,42 +14611,61 @@ await check(
         expNow: adjusted.expNow
       })}`
     )
+    // 批次 84（§81.1）：经验到账**只累加、不再自动升级** → 等级仍 1、levelsGained 恒 0
     must(
-      adjusted.levelAfter === 3 && adjusted.levelsGained === 2,
-      `300 经验应连升 2 级到等级 3（门槛 100 + 200 = 300，§45.2 连升）：实际 ${JSON.stringify({
+      adjusted.levelAfter === 1 && adjusted.levelsGained === 0,
+      `批次 84 起经验到账不再自动升级（§81.1）：补 300 后等级应仍 1 / levelsGained 0，实际 ${JSON.stringify({
         levelAfter: adjusted.levelAfter,
         levelsGained: adjusted.levelsGained
       })}`
     )
     must(
       (adjusted.professionLevelsGained ?? 0) === 0,
-      `职业轨在曲线表无启用行时不得升级（§45.5 边界 ③）：实际 professionLevelsGained=${JSON.stringify(
+      `职业轨在曲线表无启用行时不得升级（§45.5 边界 ③ / §81.2）：实际 professionLevelsGained=${JSON.stringify(
         adjusted.professionLevelsGained
       )} / professionLevelAfter=${JSON.stringify(adjusted.professionLevelAfter)}`
     )
     const expHintText = await b35WaitText(
       page,
       page.locator('[data-testid="cc-exp-hint"]'),
-      '等级 1 → 3（+2 级）',
-      '经验补发回执（应显示升级结果）'
+      '不再自动升级',
+      '经验补发回执（应提示手动升级）'
     )
     must(
-      expHintText.includes('等级 1 → 3（+2 级）'),
-      `经验补发回执应显示「等级 1 → 3（+2 级）」（§45.4）：实际「${expHintText}」`
+      expHintText.includes('手动升级') && expHintText.includes('不再自动升级'),
+      `批次 84 起经验补发回执应提示「达门槛后到战役桌面状态页手动升级、不再自动升级」（§81.1）：实际「${expHintText}」`
     )
-    must(expHintText.includes('已补发经验') && expHintText.includes('现在经验 300'), `回执应保留补发量与现在经验：实际「${expHintText}」`)
+    must(
+      expHintText.includes('已补发经验') && expHintText.includes('现在经验 300'),
+      `回执应保留补发量与现在经验：实际「${expHintText}」`
+    )
+    must(
+      !expHintText.includes('等级 1 → 3'),
+      `经验补发回执不得再出现自动升级结果（§81.1）：实际「${expHintText}」`
+    )
 
-    // ---------- ⑤ 接口真值：连升 + 上限重算 + 当前值不变（（D95 镜像）读战役副本 /board） ----------
+    // ---------- ⑤ 接口真值：补经验不升级（roleLevelUpAvailable / 上限仍按等级 1）——（D95 镜像）读战役副本 /board ----------
     const mirrorAfter = await b75BoardRow(b38.campaignId, b38.ccNpc)
     must(
-      mirrorAfter.level === 3 && mirrorAfter.exp === 300,
-      `补 300 后战役副本等级应 3、经验应 300（§45.2 累计门槛 / 契约 §72.4）：实际 ${JSON.stringify({ level: mirrorAfter.level, exp: mirrorAfter.exp })}`
+      mirrorAfter.level === 1 && mirrorAfter.exp === 300,
+      `补 300 后战役副本等级应**仍 1**（不再自动升级）、经验应 300（§81.1 / 契约 §72.4）：实际 ${JSON.stringify({ level: mirrorAfter.level, exp: mirrorAfter.exp })}`
     )
     must(
-      mirrorAfter.maxStaminaPoint === 12 && mirrorAfter.staminaPoint === 8,
-      `升级后体力上限应重算为 3×2 + 敏捷 6 = 12，当前体力**不变仍 8**（§45.2）：实际 ${JSON.stringify({
+      mirrorAfter.maxStaminaPoint === 8 && mirrorAfter.staminaPoint === 8,
+      `未升级时体力上限仍 1×2 + 敏捷 6 = 8、当前体力 8（§81.1：升级才重算上限）：实际 ${JSON.stringify({
         maxStaminaPoint: mirrorAfter.maxStaminaPoint,
         staminaPoint: mirrorAfter.staminaPoint
+      })}`
+    )
+    must(
+      mirrorAfter.attrPoint === null || mirrorAfter.attrPoint === undefined || mirrorAfter.attrPoint === 0,
+      `未升级时未分配属性点应是 0（attr_point 空按 0 读，§81.3）：实际 ${JSON.stringify(mirrorAfter.attrPoint)}`
+    )
+    must(
+      mirrorAfter.attrCap === 10 && mirrorAfter.roleLevelUpAvailable === true,
+      `等级 1、exp 300 ≥ 门槛 100 → attrCap 10 且 roleLevelUpAvailable true（§81.2 / §81.5）：实际 ${JSON.stringify({
+        attrCap: mirrorAfter.attrCap,
+        roleLevelUpAvailable: mirrorAfter.roleLevelUpAvailable
       })}`
     )
     must(
@@ -14655,6 +14681,119 @@ await check(
       actualCardAfter.level === 1 && actualCardAfter.exp === null,
       `实际卡不得被战役内经验改动（契约 §72.9 第 4 条）：实际 ${JSON.stringify({ level: actualCardAfter.level, exp: actualCardAfter.exp })}`
     )
+
+    // ---------- ⑤b 战役桌面「状态」页：手动点「升级」（批次 84 / 契约 §81） ----------
+    // 经验到账不再升级（上面的回执已断言），升级唯一入口 = 店家状态页的「升级」按钮。
+    await b84OpenStatePanel(page, '/campaigns', b38.campaignId)
+    await b84WaitStateText(page, 'board-state-level', '1', '状态页应显示等级 1（300 经验到账但未自动升级）')
+    await b84WaitStateText(page, 'board-growth-attr-cap', '10', '未升级时属性上限应 10（等级 1 × 10）')
+    await b84WaitStateText(page, 'board-growth-attr-point', '0', '未升级时未分配属性点应 0')
+    await b84WaitStateText(page, 'board-growth-attr-STRENGTH', '1 / 10', '未升级时力量应「1 / 10」（基础属性当前值 / 上限）')
+    await b84WaitButtonState(page, 'board-level-up', false, 'exp 300 ≥ 等级 1 → 2 的门槛 100 → 状态页「升级」应可点（§81.2）')
+
+    // 第一次点「升级」：只升 1 级（300 经验足够连升也不能一次跳 2 级）
+    const firstLevelUp = await b84ClickGrowth(page, 'board-level-up', /\/characters\/[^/]+\/level-up$/, '状态页第一次点升级')
+    must(
+      firstLevelUp.levelBefore === 1 && firstLevelUp.levelAfter === 2 && firstLevelUp.levelsGained === 1,
+      `一次点击只升 1 级（即使经验够连升）：应 1 → 2 / levelsGained 1，实际 ${JSON.stringify({
+        levelBefore: firstLevelUp.levelBefore,
+        levelAfter: firstLevelUp.levelAfter,
+        levelsGained: firstLevelUp.levelsGained
+      })}`
+    )
+    must(
+      firstLevelUp.attrPointBefore === 0 && firstLevelUp.attrPointAfter === 5,
+      `角色轨每升 1 级发 5 点未分配属性点（§81.2）：应 0 → 5，实际 ${JSON.stringify({
+        attrPointBefore: firstLevelUp.attrPointBefore,
+        attrPointAfter: firstLevelUp.attrPointAfter
+      })}`
+    )
+    must(
+      firstLevelUp.attrCap === 20 && firstLevelUp.maxStaminaPoint === 10,
+      `等级 2 后 attrCap = 2×10 = 20、体力上限 = 2×2 + 敏捷 6 = 10、exp 不扣（仍是 300）：实际 ${JSON.stringify({
+        attrCap: firstLevelUp.attrCap,
+        maxStaminaPoint: firstLevelUp.maxStaminaPoint,
+        exp: firstLevelUp.exp
+      })}`
+    )
+    must(
+      firstLevelUp.maxHealthPoint === 5 && firstLevelUp.maxSpiritPoint === 1,
+      `升级不涨属性：生命上限仍 = 体质 5、精神上限仍 = 精神 1（§81.2）：实际 ${JSON.stringify({
+        maxHealthPoint: firstLevelUp.maxHealthPoint,
+        maxSpiritPoint: firstLevelUp.maxSpiritPoint
+      })}`
+    )
+    // 界面同步（父层重拉 /board 后数字才变，等文本而不是固定 sleep）
+    await b84WaitStateText(page, 'board-state-level', '2', '升级后状态页等级应同步为 2')
+    await b84WaitStateText(page, 'board-growth-attr-point', '5', '升级后未分配属性点应同步为 5')
+    await b84WaitStateText(page, 'board-growth-attr-cap', '20', '升级后属性上限应同步为 20')
+    await b84WaitStateText(page, 'board-growth-attr-STRENGTH', '1 / 20', '升级后力量仍 1 / 上限 20')
+    await b84WaitStateText(page, 'board-growth-attr-AGILITY', '6 / 20', '升级后敏捷仍 6 / 上限 20')
+    // 当前体力不变：状态页角色详情里的体力 = 「当前 / 上限」= 8 / 10
+    const staminaAfterFirst = (await page.locator('[data-testid="board-state-stamina"]').innerText()).trim()
+    must(
+      staminaAfterFirst === '8 / 10',
+      `升级只重算上限、当前体力不变：体力应「8 / 10」（1 级时是 8 / 8，§81.2）：实际「${staminaAfterFirst}」`
+    )
+    // exp 300 在等级 2 时恰好够升 3 → 「升级」仍可点（可连点）
+    await b84WaitButtonState(page, 'board-level-up', false, 'exp 300 ≥ 等级 2 → 3 的累计门槛 300 → 「升级」按钮应仍可点（§81.2 可连点）')
+
+    // 第二次点「升级」：等级 3；之后 exp 300 < 等级 3 → 4 的门槛 600 → 按钮置灰
+    const secondLevelUp = await b84ClickGrowth(page, 'board-level-up', /\/characters\/[^/]+\/level-up$/, '状态页第二次点升级')
+    must(
+      secondLevelUp.levelBefore === 2 && secondLevelUp.levelAfter === 3 && secondLevelUp.levelsGained === 1,
+      `第二次点击再 +1 级：应 2 → 3 / levelsGained 1，实际 ${JSON.stringify({
+        levelBefore: secondLevelUp.levelBefore,
+        levelAfter: secondLevelUp.levelAfter,
+        levelsGained: secondLevelUp.levelsGained
+      })}`
+    )
+    must(
+      secondLevelUp.attrPointBefore === 5 && secondLevelUp.attrPointAfter === 10,
+      `第二次升级再发 5 点：未分配属性点应 5 → 10，实际 ${JSON.stringify({
+        attrPointBefore: secondLevelUp.attrPointBefore,
+        attrPointAfter: secondLevelUp.attrPointAfter
+      })}`
+    )
+    must(
+      secondLevelUp.attrCap === 30 && secondLevelUp.maxStaminaPoint === 12 && secondLevelUp.exp === 300,
+      `等级 3：attrCap = 3×10 = 30、体力上限 = 3×2 + 6 = 12、exp 仍 300（升级不扣经验）：实际 ${JSON.stringify({
+        attrCap: secondLevelUp.attrCap,
+        maxStaminaPoint: secondLevelUp.maxStaminaPoint,
+        exp: secondLevelUp.exp
+      })}`
+    )
+    await b84WaitStateText(page, 'board-state-level', '3', '两次升级后状态页等级应同步为 3')
+    await b84WaitStateText(page, 'board-growth-attr-point', '10', '两次升级后未分配属性点应同步为 10')
+    await b84WaitStateText(page, 'board-growth-attr-cap', '30', '两次升级后属性上限应同步为 30')
+    await b84WaitStateText(page, 'board-state-stamina', '8 / 12', '两次升级后体力仍「8 / 12」（当前值不变）')
+    await b84WaitButtonState(page, 'board-level-up', true, 'exp 300 < 等级 3 → 4 的累计门槛 600 → 「升级」按钮应置灰（§81.2）')
+    // /board 回读：等级 / 经验（不扣）/ 属性点 / attrCap / 体力上限与当前值 / 职业轨不可升
+    const afterClicks = await b75BoardRow(b38.campaignId, b38.ccNpc)
+    must(
+      afterClicks.level === 3 && afterClicks.exp === 300 && afterClicks.attrPoint === 10 && afterClicks.attrCap === 30,
+      `手动升级两次后 /board 应是 等级 3 / exp 300（不扣经验）/ attrPoint 10 / attrCap 30（§81.2 / §81.5）：实际 ${JSON.stringify({
+        level: afterClicks.level,
+        exp: afterClicks.exp,
+        attrPoint: afterClicks.attrPoint,
+        attrCap: afterClicks.attrCap
+      })}`
+    )
+    must(
+      afterClicks.maxStaminaPoint === 12 && afterClicks.staminaPoint === 8,
+      `升级只重算上限、当前值不动：体力上限 3×2 + 6 = 12、当前体力仍 8（§81.2）：实际 ${JSON.stringify({
+        maxStaminaPoint: afterClicks.maxStaminaPoint,
+        staminaPoint: afterClicks.staminaPoint
+      })}`
+    )
+    must(
+      afterClicks.professionLevel === null && afterClicks.professionLevelUpAvailable === false,
+      `无启用曲线行：职业轨永远不可升（§81.2 / §45.5 边界③），职业等级仍 null：实际 ${JSON.stringify({
+        professionLevel: afterClicks.professionLevel,
+        professionLevelUpAvailable: afterClicks.professionLevelUpAvailable
+      })}`
+    )
+    await page.screenshot({ path: path.join(OUT, '71-levelup-manual-state-panel.png') })
 
     // ---------- ⑥ NPC 详情页（实际卡）：战役内的升级**不**反映在实际卡详情上（契约 §72.9） ----------
     await page.goto(`${BASE}/npc-characters/${b38.npcId}`, { waitUntil: 'domcontentloaded' })
@@ -14682,7 +14821,7 @@ await check(
 
 // ---------- 第 72 条（§45.3 / §45.4 / §45.6 战斗结算升级回执 + 无职业负控 + 0/负数拒绝） ----------
 await check(
-  '批次38：固定种子战斗结算触发升级回执（NPC 胜 +15：exp 90→105、等级 1→2、levelsGained 1，回执文案）→ 无职业玩家卡补 100（只升角色轨、职业字段 null、玩家页显示等级/进度/上限且无职业行）→ 补 0 / 负数 400/40000（§45.2 / §45.3 / §45.4 / §45.6）',
+  '批次38：固定种子战斗结算经验（NPC 胜 +15：exp 90→105、等级仍 1 / levelsGained 0，回执「等级 1（未升级）」）→ 无职业玩家卡补 100（exp 5→105、等级仍 1、职业字段 null）→ 店家在状态页选玩家卡手动「升级」（等级 1→2 / 属性点 +5 / 体力上限 2×2+敏捷=10）→ 玩家页显示等级/进度/上限且无职业行 → 补 0 / 负数 400/40000（§45.3 / §45.4 / §45.6 / 批次84 §81.1 / §81.2 / §81.5）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -14797,14 +14936,15 @@ await check(
     const awards = finishBody.data.expAwards ?? []
     must(awards.length === 2, `结算应给两名在战参战者各一条经验明细（§38.7）：实际 ${JSON.stringify(awards)}`)
     const npcAward = awards.find((a) => a.campaignCharacterId === b38.ccNpc2)
-    // 等级差修正：双方结算前等级都是 1 → 修正 0；NPC 胜方基数 15 → 90 + 15 = 105 → 等级 2（门槛 100）
+    // 等级差修正：双方结算前等级都是 1 → 修正 0；NPC 胜方基数 15 → 90 + 15 = 105。
+    // 批次 84（§81.1）：经验到账只累加、不再自动升级 → 105 ≥ 100 也不升级，levelAfter 仍 1、levelsGained 0。
     must(
       npcAward &&
         npcAward.expAwarded === 15 &&
         npcAward.expNow === 105 &&
-        npcAward.levelAfter === 2 &&
-        npcAward.levelsGained === 1,
-      `NPC 结算应是 +15 / 现在 105 / 等级 1 → 2（levelsGained 1，§45.2 / §45.3 ②）：实际 ${JSON.stringify(npcAward)}`
+        npcAward.levelAfter === 1 &&
+        npcAward.levelsGained === 0,
+      `NPC 结算应是 +15 / 现在 105 / 等级仍 1（levelsGained 0，批次84 §81.1 不再自动升级）：实际 ${JSON.stringify(npcAward)}`
     )
     must(
       npcAward.professionLevelAfter === null && npcAward.professionLevelsGained === null,
@@ -14827,16 +14967,21 @@ await check(
     const expHintText = await b35WaitText(
       page,
       page.locator('[data-testid="board-host-exp-hint"]'),
-      '等级 1 → 2（+1 级）',
-      '结束战斗回执（应显示升级结果）'
+      '已结算经验 2 人，共 20 点',
+      '结束战斗回执（应显示经验结算结果）'
     )
     must(
       expHintText.includes('已结算经验 2 人，共 20 点'),
       `结束战斗回执应保留「已结算经验 2 人，共 20 点」（15 + 5，§38.7）：实际「${expHintText}」`
     )
+    // 批次 84（§81.1）：结算只加经验、不再自动升级 → 回执对两轨都写「未升级」，不得出现「→」升级文案
     must(
-      expHintText.includes('等级 1 → 2（+1 级）'),
-      `结束战斗回执应显示升级文案「等级 1 → 2（+1 级）」（§45.4）：实际「${expHintText}」`
+      expHintText.includes('等级 1（未升级）'),
+      `结束战斗回执对未升级的角色应写「等级 1（未升级）」（批次84 §81.1 / §45.4 levelUpLabel）：实际「${expHintText}」`
+    )
+    must(
+      !/等级 \d+ → \d+/.test(expHintText),
+      `批次 84 起战斗结算不再自动升级，回执不得出现「等级 A → B」升级文案（§81.1）：实际「${expHintText}」`
     )
 
     // ---------- ⑤ 无职业玩家卡补 100 经验（界面）：只升角色轨，职业字段仍为 null ----------
@@ -14846,9 +14991,9 @@ await check(
     must(
       playerAdjusted.expAwarded === 100 &&
         playerAdjusted.expNow === 105 &&
-        playerAdjusted.levelAfter === 2 &&
-        playerAdjusted.levelsGained === 1,
-      `无职业玩家卡补 100 后应是 5 + 100 = 105 → 等级 2（levelsGained 1）：实际 ${JSON.stringify({
+        playerAdjusted.levelAfter === 1 &&
+        playerAdjusted.levelsGained === 0,
+      `无职业玩家卡补 100 后应是 5 + 100 = 105，等级仍 1（批次84 §81.1 不再自动升级）：实际 ${JSON.stringify({
         expAwarded: playerAdjusted.expAwarded,
         expNow: playerAdjusted.expNow,
         levelAfter: playerAdjusted.levelAfter,
@@ -14865,12 +15010,14 @@ await check(
     const playerExpHint = await b35WaitText(
       page,
       page.locator('[data-testid="cc-exp-hint"]'),
-      '等级 1 → 2（+1 级）',
+      '不再自动升级',
       '无职业卡补发回执'
     )
     must(
-      playerExpHint.includes('等级 1 → 2（+1 级）') && !playerExpHint.includes('职业等级'),
-      `无职业卡回执应只显示角色轨升级、不出现职业行（§45.4）：实际「${playerExpHint}」`
+      playerExpHint.includes('现在经验 105') &&
+        playerExpHint.includes('手动升级') &&
+        !playerExpHint.includes('职业等级'),
+      `无职业卡回执应保留现在经验、提示手动升级、不出现职业行（批次84 §81.1 / §45.4）：实际「${playerExpHint}」`
     )
 
     // ---------- ⑥ 负控：补 0 / 补负数 → 400 / 40000（§45.6 只加不减） ----------
@@ -14885,6 +15032,58 @@ await check(
       negativeProbe.status === 400 && negativeProbe.body?.code === 40000,
       `补负数应 400/40000（§45.6 修订「可为负」旧口径）：${negativeProbe.status}/${JSON.stringify(negativeProbe.body)}`
     )
+
+    // ---------- ⑥b 店家在战役桌面「状态」页给**玩家卡**手动升级（批次 84 / 契约 §81.1 / §81.4 / §81.5） ----------
+    // 玩家卡写**实际卡**（不是副本）：升级后 ⑦ 的「我的角色卡」详情应看到 2 级。
+    await b84OpenStatePanel(page, '/campaigns', b38.campaign2Id)
+    const shopRoleSelect = page.locator('[data-testid="board-state-role-select"]')
+    await shopRoleSelect.waitFor({ state: 'visible', timeout: 15000 })
+    const shopRoleOptions = await selectOptionTexts(page, shopRoleSelect)
+    must(
+      shopRoleOptions.includes(B38_PLAYER_CARD) && shopRoleOptions.includes(B38_NPC2_NAME),
+      `店家状态页角色下拉应含本战役全部在用角色（NPC + 玩家卡，§81.4）：实际 ${JSON.stringify(shopRoleOptions)}`
+    )
+    await pickSelectByText(page, shopRoleSelect, B38_PLAYER_CARD)
+    await b84WaitStateText(page, 'board-state-level', '1', '玩家卡升级前等级应 1（补 100 经验未自动升级）')
+    await b84WaitStateText(page, 'board-growth-attr-point', '0', '玩家卡升级前未分配属性点应 0')
+    await b84WaitStateText(page, 'board-growth-attr-STRENGTH', '1 / 10', '玩家卡升级前力量应 1 / 上限 10')
+    await b84WaitButtonState(page, 'board-level-up', false, '玩家卡 exp 105 ≥ 门槛 100 → 店家在状态页可点「升级」（§81.4：店家可操作本战役全部角色）')
+    const playerCardLevelUp = await b84ClickGrowth(
+      page,
+      'board-level-up',
+      /\/characters\/[^/]+\/level-up$/,
+      '店家给玩家卡点升级'
+    )
+    must(
+      playerCardLevelUp.levelBefore === 1 &&
+        playerCardLevelUp.levelAfter === 2 &&
+        playerCardLevelUp.levelsGained === 1 &&
+        playerCardLevelUp.attrPointBefore === 0 &&
+        playerCardLevelUp.attrPointAfter === 5,
+      `店家给玩家卡升级：等级 1 → 2、属性点 0 → 5（§81.1 / §81.2）：实际 ${JSON.stringify({
+        levelBefore: playerCardLevelUp.levelBefore,
+        levelAfter: playerCardLevelUp.levelAfter,
+        levelsGained: playerCardLevelUp.levelsGained,
+        attrPointBefore: playerCardLevelUp.attrPointBefore,
+        attrPointAfter: playerCardLevelUp.attrPointAfter
+      })}`
+    )
+    must(
+      playerCardLevelUp.attrCap === 20 &&
+        playerCardLevelUp.maxStaminaPoint === 10 &&
+        playerCardLevelUp.maxHealthPoint === 5 &&
+        playerCardLevelUp.maxSpiritPoint === 1,
+      `等级 2 后 attrCap 20、体力上限 2×2 + 敏捷 6 = 10、生命 / 精神上限不变（§81.2）：实际 ${JSON.stringify({
+        attrCap: playerCardLevelUp.attrCap,
+        maxStaminaPoint: playerCardLevelUp.maxStaminaPoint,
+        maxHealthPoint: playerCardLevelUp.maxHealthPoint,
+        maxSpiritPoint: playerCardLevelUp.maxSpiritPoint
+      })}`
+    )
+    await b84WaitStateText(page, 'board-state-level', '2', '玩家卡升级后状态页等级应同步为 2')
+    await b84WaitStateText(page, 'board-growth-attr-point', '5', '玩家卡升级后未分配属性点应同步为 5')
+    await b84WaitStateText(page, 'board-growth-attr-cap', '20', '玩家卡升级后属性上限应同步为 20')
+    await page.screenshot({ path: path.join(OUT, '72b-b84-shop-levelup-player-card.png') })
 
     // ---------- ⑦ 玩家「我的角色卡」详情：等级 / 经验进度 / 属性「值 / 上限」；无职业不显示职业行 ----------
     // ⚠️ `/my-characters` 是**玩家页**：主 `page` 是 demo_shop 店家会话，拿它打开只会被路由守卫送回店家首页，
@@ -25569,6 +25768,878 @@ await check(
       playerErrors.length === 0,
       `玩家卡职业 / 等级锁定这条链路不该有未捕获异常：${playerErrors.join(' | ')}`
     )
+  }
+)
+
+// =====================================================================================
+// 批次 84 冒烟共用辅助（契约 §81 / 冻结稿 `.probe/BATCH84-KICKOFF.md` §4 §5 §7 §8）
+//
+// 这一组辅助同时被**批次 38 改写后的第 71 / 72 条**与下面的判据 128 / 129 复用：
+// 它们的「被判行为」都是同一件事——**进战役桌面「状态」页 → 选角色 → 手动升级 / 加点**。
+// =====================================================================================
+
+/**
+ * 批次 84：进战役桌面 → 点「状态」页签 → 等状态面板。
+ *
+ * `basePath` 店家 `/campaigns`、玩家 `/my-campaigns`（两条路由共用同一个 workbench 组件）。
+ * 面板里的数字来自父层 `/board` 的异步加载，**调用方仍需等具体文本**（见 {@link b84WaitStateText}）。
+ */
+async function b84OpenStatePanel(target, basePath, campaignId) {
+  await target.goto(`${BASE}${basePath}/${campaignId}`, { waitUntil: 'domcontentloaded' })
+  await target.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
+  // 下方四页签（行动 / 背包 / 状态 / 装备）在 `/board` 加载完后才渲染 → 先等页签出现再点。
+  const stateTab = target.getByRole('tab', { name: '状态' })
+  await stateTab.waitFor({ state: 'visible', timeout: 20000 })
+  await stateTab.click()
+  await target.locator('[data-testid="board-state-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+}
+
+/** 批次 84：等状态页某个 testid 的文本（trim 后）== 期望值；返回最后读到的文本。 */
+async function b84WaitStateText(target, testId, expected, label) {
+  return b35WaitText(
+    target,
+    target.locator(`[data-testid="${testId}"]`),
+    (t) => t.trim() === String(expected),
+    label
+  )
+}
+
+/**
+ * 批次 84：点状态页的「升级」/「确定加点」，捕获对应 POST 响应并返回 `CharacterGrowthView`。
+ *
+ * `pathPattern` 只匹配两个新端点的路径；成功判定 = HTTP 200 + 业务码 0。
+ */
+async function b84ClickGrowth(target, testId, pathPattern, label) {
+  const respPromise = target.waitForResponse(
+    (r) => r.request().method() === 'POST' && pathPattern.test(new URL(r.url()).pathname)
+  )
+  await target.locator(`[data-testid="${testId}"]`).click()
+  const resp = await respPromise
+  const body = await resp.json()
+  must(resp.status() === 200 && body?.code === 0, `${label}接口应成功：${resp.status()}/${JSON.stringify(body)}`)
+  return body.data
+}
+
+/**
+ * 批次 84：在「升级与属性点」块给某一项属性填增量（`el-input-number` 根节点下的原生 input）。
+ *
+ * 填完等「确定加点」**真的可点**再往下走：增量 > 0 才会 enable，这一步同时证明 v-model 已生效
+ * （不是「填了但没进 model」的假绿）。
+ */
+async function b84FillAttrDelta(target, code, value) {
+  const input = target.locator(`[data-testid="board-growth-input-${code}"] input`)
+  await input.waitFor({ state: 'visible', timeout: 15000 })
+  await input.fill(String(value))
+  await target.waitForFunction(
+    () => {
+      const btn = document.querySelector('[data-testid="board-attr-submit"]')
+      return !!btn && !btn.disabled
+    },
+    null,
+    { timeout: 15000 }
+  )
+}
+
+/**
+ * 批次 84：等状态页某个按钮达到期望的可点 / 禁用状态（`loading` 期间 Element Plus 也会给原生
+ * `disabled`，所以不能点完立刻读，必须等它稳定）。
+ *
+ * `wantDisabled = true` 等禁用、`false` 等可点；超时把最后一次实测状态打进失败信息。
+ */
+async function b84WaitButtonState(target, testId, wantDisabled, label, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let last = null
+  while (Date.now() < deadline) {
+    last = await target.evaluate((id) => {
+      const btn = document.querySelector(`[data-testid="${id}"]`)
+      return btn ? { found: true, disabled: btn.disabled === true } : { found: false, disabled: null }
+    }, testId)
+    if (last.found && last.disabled === wantDisabled) {
+      return
+    }
+    await target.waitForTimeout(120)
+  }
+  must(false, `${label}（超时）：按钮 ${testId} 期望${wantDisabled ? '禁用' : '可点'}，实际 ${JSON.stringify(last)}`)
+}
+
+/** 批次 84：读 `/board` 里某张战役角色行（战役生效值：NPC 读副本、玩家卡读实际卡，§81.5）。 */
+async function b84BoardRow(target, campaignId, campaignCharacterId) {
+  const board = await b31Ok(target, `/api/campaigns/${campaignId}/board`, 'GET', undefined, '读战役桌面')
+  const row = (board?.characters ?? []).find((c) => c.campaignCharacterId === campaignCharacterId)
+  must(
+    !!row,
+    `/board 应含角色行 ${campaignCharacterId}：实际 ${JSON.stringify((board?.characters ?? []).map((c) => c.campaignCharacterId))}`
+  )
+  return row
+}
+
+/** 批次 84：建一张带种族 / 等级 / 数值的 NPC 并启用，返回 `characterId`（店家会话）。 */
+async function b84CreateNpc(name, raceId, numbers) {
+  const created = await b31Ok(
+    page,
+    '/api/npc-characters',
+    'POST',
+    // （契约 §63.4）`raceId` / `gender` 必填；调用方给的 `raceId` 在后，覆盖默认值
+    { characterName: name, ...(await cardRequiredFields(page)), raceId, level: 1, ...numbers },
+    `建 NPC「${name}」`
+  )
+  await b31Ok(page, `/api/npc-characters/${created.characterId}/enable`, 'POST', undefined, `启用 NPC「${name}」`)
+  return created.characterId
+}
+
+/** 批次 84：API 层补发经验（返回 `ExpAdjustView`；只造前置，判据本身走界面点击）。 */
+async function b84AdjustExp(pageRef, campaignId, campaignCharacterId, amount, reason) {
+  return b31Ok(
+    pageRef,
+    `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/exp`,
+    'POST',
+    { amount, ...(reason ? { reason } : {}) },
+    `补发经验 ${amount}`
+  )
+}
+
+// =====================================================================================
+// 判据 128（批次 84；契约 §81 / 冻结稿 §4 §5 §7 §8）：
+// **店家在战役桌面「状态」页手动升级 + 属性点加点**（自包含夹具，不依赖演示库具体数值）。
+//
+// 造数：管理员建种族（力量 1 / 体质 1 / 精神 0 / 敏捷 1 / 魅力 0）→ 店家建两张 NPC：
+//   A = 力量 1 / 体质 5 / 精神 1 / 敏捷 6 / 魅力 0，B = 力量 3 / 体质 4 / 精神 1 / 敏捷 5 / 魅力 0
+//   （Σ(属性 − 种族值) 都是 10，合法）→ 建剧本 / 战役 / 地图 → 两张卡都放进战役 → 给 A 补 100 经验。
+//
+// 手算期望（两张卡都从等级 1 起）：
+// - A：生命上限 = 体质 5、精神上限 = 精神 1、体力上限 = 1×2 + 敏捷 6 = 8（当前同为 8）、attrCap 10；
+// - 补 100 经验：等级仍 1（不再自动升级）、levelsGained 0、exp 100、roleLevelUpAvailable true（门槛 100）；
+//   → 状态页选 B（力量 3 / 10）再选回 A（力量 1 / 10），证明下拉真的切换了绑定的卡；
+// - 点「升级」：等级 2、未分配属性点 0 → 5、attrCap 20、体力上限 2×2 + 6 = 10、**当前体力仍 8**；
+// - 力量 +2：力量 1 → 3、未分配属性点 5 → 3、attrCap 仍 20、体力上限仍 10（力量不参与三项上限）。
+// 负控（直调两个新端点）：B 经验不足 → 409/40958；A 点数不足（+4 > 剩 3 点）→ 409/40959；
+//   A 超上限（3 + 18 = 21 > attrCap 20）→ 400/40000；两次被拒都整笔回滚。
+//
+// 判据纪律：造数走既有端点，**被判的界面行为走真浏览器点击**（状态页选角色 / 升级 / 确定加点）；
+// 界面数值与直调 `/board` 双证据；失败信息带实测值；期望值全部由上面已知数值推导，不用随机数。
+// =====================================================================================
+
+const B84_RACE_NAME = `批次84冒烟种族-${RUN}`
+const B84_NPC_A_NAME = `批次84升级NPC-A-${RUN}`
+const B84_NPC_B_NAME = `批次84升级NPC-B-${RUN}`
+const B84_SCENARIO_NAME = `批次84冒烟剧本-${RUN}`
+const B84_CHAPTER_NAME = `批次84冒烟章节-${RUN}`
+const B84_CAMPAIGN_NAME = `批次84冒烟战役-${RUN}`
+const B84_MAP_NAME = `批次84冒烟地图-${RUN}`
+
+/** 种族值（力量 1 / 体质 1 / 精神 0 / 敏捷 1 / 魅力 0）——与批次 38 同一组已知值。 */
+const B84_RACE_ATTRS = { strength: 1, constitution: 1, spirit: 0, agility: 1, charm: 0 }
+/** A：自由 10 点（1 / 5 / 1 / 6 / 0）；等级 1 时体力上限 = 1×2 + 6 = 8。 */
+const B84_NPC_A_NUMBERS = { strength: 1, constitution: 5, spirit: 1, agility: 6, charm: 0 }
+/** B：自由 10 点（3 / 4 / 1 / 5 / 0）；等级 1 时体力上限 = 1×2 + 5 = 7，力量 3 → 用来区分「选中了哪张卡」。 */
+const B84_NPC_B_NUMBERS = { strength: 3, constitution: 4, spirit: 1, agility: 5, charm: 0 }
+
+/** 判据 128 的本轮对象。 */
+const b84a = {
+  raceId: '',
+  campaignId: '',
+  mapId: '',
+  npcAId: '',
+  ccA: '',
+  npcBId: '',
+  ccB: ''
+}
+
+await check(
+  '128（批次 84，契约 §81）：店家在战役桌面「状态」页选角色 → 手动升级（等级 1→2 / 未分配属性点 0→5 / 属性上限 10→20 / 体力上限 8→10 / 当前体力不变）→ 力量 +2 加点（1→3 / 点数 5→3）→ `/board` 字段回读；负控经验不足 40958 / 点数不足 40959 / 超上限 400-40000（§81.1–§81.6）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：种族（五项族值已知） ----------
+    const adminSession = await b35NewSession('管理员-批次84')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      b84a.raceId = await b32CreateRace(adminSession.page, B84_RACE_NAME, B84_RACE_ATTRS)
+    } finally {
+      await adminSession.context.close()
+    }
+    must(adminSession.errors.length === 0, `管理员建种族链路不该有未捕获异常：${adminSession.errors.join(' | ')}`)
+    must(!!b84a.raceId, '判据 128 前置（种族）应已建好')
+
+    // ---------- ② 本轮剧本 / 章节 / 战役 / 地图 ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B84_SCENARIO_NAME,
+      chapterName: B84_CHAPTER_NAME,
+      campaignName: B84_CAMPAIGN_NAME,
+      mapName: B84_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `判据 128 的战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    b84a.campaignId = fresh.campaignId
+    b84a.mapId = fresh.mapId
+
+    // ---------- ③ 两张 NPC（数值不同 → 验证状态页「选角色」真的换卡）并放卡 ----------
+    b84a.npcAId = await b84CreateNpc(B84_NPC_A_NAME, b84a.raceId, B84_NPC_A_NUMBERS)
+    b84a.npcBId = await b84CreateNpc(B84_NPC_B_NAME, b84a.raceId, B84_NPC_B_NUMBERS)
+    const cardA = await b32Npc(b84a.npcAId)
+    must(
+      cardA.level === 1 &&
+        cardA.exp === null &&
+        cardA.maxHealthPoint === 5 &&
+        cardA.maxSpiritPoint === 1 &&
+        cardA.maxStaminaPoint === 8 &&
+        cardA.attrCap === 10,
+      `A 建卡初始值应为 等级 1 / 生命上限 5 / 精神上限 1 / 体力上限 8 / attrCap 10：实际 ${JSON.stringify({
+        level: cardA.level,
+        exp: cardA.exp,
+        maxHealthPoint: cardA.maxHealthPoint,
+        maxSpiritPoint: cardA.maxSpiritPoint,
+        maxStaminaPoint: cardA.maxStaminaPoint,
+        attrCap: cardA.attrCap
+      })}`
+    )
+    const cardB = await b32Npc(b84a.npcBId)
+    must(
+      cardB.level === 1 && cardB.maxHealthPoint === 4 && cardB.maxStaminaPoint === 7 && cardB.attrCap === 10,
+      `B 建卡初始值应为 等级 1 / 生命上限 4（体质 4）/ 体力上限 7（敏捷 5）/ attrCap 10：实际 ${JSON.stringify({
+        level: cardB.level,
+        maxHealthPoint: cardB.maxHealthPoint,
+        maxStaminaPoint: cardB.maxStaminaPoint,
+        attrCap: cardB.attrCap
+      })}`
+    )
+    b84a.ccA = await b31PlaceCard(page, b84a.campaignId, b84a.npcAId, '升级 NPC-A')
+    b84a.ccB = await b31PlaceCard(page, b84a.campaignId, b84a.npcBId, '升级 NPC-B')
+
+    // ---------- ④ 给 A 补 100 经验：只累加、不自动升级（§81.1） ----------
+    const expAdjust = await b84AdjustExp(page, b84a.campaignId, b84a.ccA, 100, '批次84冒烟补100')
+    must(
+      expAdjust.expAwarded === 100 && expAdjust.expNow === 100,
+      `补 100 经验后回执应是 +100 / 现在 100：实际 ${JSON.stringify({
+        expAwarded: expAdjust.expAwarded,
+        expNow: expAdjust.expNow
+      })}`
+    )
+    must(
+      expAdjust.levelAfter === 1 && expAdjust.levelsGained === 0,
+      `批次 84 起经验到账不再自动升级（§81.1）：补 100 后等级应仍 1 / levelsGained 0，实际 ${JSON.stringify({
+        levelAfter: expAdjust.levelAfter,
+        levelsGained: expAdjust.levelsGained
+      })}`
+    )
+    const boardBefore = await b84BoardRow(page, b84a.campaignId, b84a.ccA)
+    must(
+      boardBefore.level === 1 &&
+        boardBefore.exp === 100 &&
+        boardBefore.attrCap === 10 &&
+        boardBefore.roleLevelUpAvailable === true &&
+        (boardBefore.attrPoint ?? 0) === 0,
+      `补经验后 /board 应是 等级 1 / exp 100 / attrCap 10 / 未分配属性点 0 / roleLevelUpAvailable true（§81.2 / §81.5）：实际 ${JSON.stringify({
+        level: boardBefore.level,
+        exp: boardBefore.exp,
+        attrCap: boardBefore.attrCap,
+        attrPoint: boardBefore.attrPoint,
+        roleLevelUpAvailable: boardBefore.roleLevelUpAvailable
+      })}`
+    )
+
+    // ---------- ⑤ 战役桌面「状态」页：选角色 → 升级 → 加点 ----------
+    await b84OpenStatePanel(page, '/campaigns', b84a.campaignId)
+    const roleSelect = page.locator('[data-testid="board-state-role-select"]')
+    await roleSelect.waitFor({ state: 'visible', timeout: 15000 })
+    const roleOptions = await selectOptionTexts(page, roleSelect)
+    must(
+      roleOptions.includes(B84_NPC_A_NAME) && roleOptions.includes(B84_NPC_B_NAME),
+      `店家状态页角色下拉应含本战役全部在用角色（§81.6）：实际 ${JSON.stringify(roleOptions)}`
+    )
+    // 先选 B：力量 3 / 上限 10（与 A 的 1 / 10 不同）→ 证明下拉真的切换了状态页绑定的卡
+    await pickSelectByText(page, roleSelect, B84_NPC_B_NAME)
+    await b84WaitStateText(page, 'board-growth-attr-STRENGTH', '3 / 10', '选 B 后力量应显示「3 / 10」')
+    await b84WaitStateText(page, 'board-state-level', '1', '选 B 后等级应 1')
+    // 再选 A，并断言 A 的初始读数
+    await pickSelectByText(page, roleSelect, B84_NPC_A_NAME)
+    await b84WaitStateText(page, 'board-growth-attr-STRENGTH', '1 / 10', '选 A 后力量应显示「1 / 10」')
+    await b84WaitStateText(page, 'board-growth-attr-cap', '10', 'A 的属性上限应 10（等级 1 × 10）')
+    await b84WaitStateText(page, 'board-growth-attr-point', '0', 'A 的未分配属性点应 0')
+    await b84WaitStateText(page, 'board-state-level', '1', 'A 的等级应 1（100 经验到账未自动升级）')
+    await b84WaitButtonState(page, 'board-level-up', false, 'A 的 exp 100 ≥ 门槛 100 → 「升级」应可点（§81.2）')
+    await b84WaitButtonState(page, 'board-attr-submit', true, '还没填任何增量时「确定加点」应禁用（§81.6）')
+
+    // 升级：一次点击只升 1 级
+    const levelUp = await b84ClickGrowth(page, 'board-level-up', /\/characters\/[^/]+\/level-up$/, '状态页点升级')
+    must(
+      levelUp.levelBefore === 1 && levelUp.levelAfter === 2 && levelUp.levelsGained === 1,
+      `一次点击只升 1 级：应 1 → 2 / levelsGained 1，实际 ${JSON.stringify({
+        levelBefore: levelUp.levelBefore,
+        levelAfter: levelUp.levelAfter,
+        levelsGained: levelUp.levelsGained
+      })}`
+    )
+    must(
+      levelUp.attrPointBefore === 0 && levelUp.attrPointAfter === 5,
+      `角色轨每升 1 级发 5 点：未分配属性点应 0 → 5，实际 ${JSON.stringify({
+        attrPointBefore: levelUp.attrPointBefore,
+        attrPointAfter: levelUp.attrPointAfter
+      })}`
+    )
+    must(
+      levelUp.attrCap === 20 && levelUp.maxStaminaPoint === 10 && levelUp.maxHealthPoint === 5 && levelUp.maxSpiritPoint === 1,
+      `等级 2 后 attrCap = 2×10 = 20、体力上限 = 2×2 + 敏捷 6 = 10、生命 / 精神上限不变（§81.2）：实际 ${JSON.stringify({
+        attrCap: levelUp.attrCap,
+        maxStaminaPoint: levelUp.maxStaminaPoint,
+        maxHealthPoint: levelUp.maxHealthPoint,
+        maxSpiritPoint: levelUp.maxSpiritPoint
+      })}`
+    )
+    must(
+      levelUp.attrsBefore.strength === 1 && levelUp.attrsAfter.strength === 1,
+      `升级不涨属性：力量应保持 1（§81.2）：实际 ${JSON.stringify({
+        before: levelUp.attrsBefore,
+        after: levelUp.attrsAfter
+      })}`
+    )
+    // 界面同步（等父层重拉 /board 后文本变化，不用固定 sleep）
+    await b84WaitStateText(page, 'board-state-level', '2', '升级后状态页等级应同步为 2')
+    await b84WaitStateText(page, 'board-growth-attr-point', '5', '升级后未分配属性点应同步为 5')
+    await b84WaitStateText(page, 'board-growth-attr-cap', '20', '升级后属性上限应同步为 20')
+    await b84WaitStateText(page, 'board-growth-attr-STRENGTH', '1 / 20', '升级后力量仍「1 / 20」')
+    await b84WaitStateText(page, 'board-growth-attr-AGILITY', '6 / 20', '升级后敏捷仍「6 / 20」')
+    // 当前体力不变：状态页角色详情里的体力 = 「当前 / 上限」
+    const staminaAfterLevelUp = (await page.locator('[data-testid="board-state-stamina"]').innerText()).trim()
+    must(
+      staminaAfterLevelUp === '8 / 10',
+      `升级只重算上限、当前体力不变：体力应「8 / 10」（§81.2）：实际「${staminaAfterLevelUp}」`
+    )
+    // /board 双证据（任务指定的四个字段：strength / attrPoint / attrCap / roleLevelUpAvailable）
+    const boardAfterLevelUp = await b84BoardRow(page, b84a.campaignId, b84a.ccA)
+    must(
+      boardAfterLevelUp.level === 2 &&
+        boardAfterLevelUp.exp === 100 &&
+        boardAfterLevelUp.strength === 1 &&
+        boardAfterLevelUp.attrPoint === 5 &&
+        boardAfterLevelUp.attrCap === 20 &&
+        boardAfterLevelUp.roleLevelUpAvailable === false,
+      `/board 应回读 等级 2 / exp 100 / strength 1 / attrPoint 5 / attrCap 20 / roleLevelUpAvailable false（§81.2 / §81.5）：实际 ${JSON.stringify({
+        level: boardAfterLevelUp.level,
+        exp: boardAfterLevelUp.exp,
+        strength: boardAfterLevelUp.strength,
+        attrPoint: boardAfterLevelUp.attrPoint,
+        attrCap: boardAfterLevelUp.attrCap,
+        roleLevelUpAvailable: boardAfterLevelUp.roleLevelUpAvailable
+      })}`
+    )
+    must(
+      boardAfterLevelUp.maxStaminaPoint === 10 && boardAfterLevelUp.staminaPoint === 8,
+      `升级后体力上限应 10、当前体力仍 8（§81.2）：实际 ${JSON.stringify({
+        maxStaminaPoint: boardAfterLevelUp.maxStaminaPoint,
+        staminaPoint: boardAfterLevelUp.staminaPoint
+      })}`
+    )
+    // exp 100 < 等级 2 → 3 的累计门槛 300 → 「升级」置灰
+    await b84WaitButtonState(page, 'board-level-up', true, 'exp 100 < 等级 2 → 3 的门槛 300 → 「升级」按钮应置灰（§81.2）')
+
+    // 加点：力量 +2（未分配点 5 → 3；attrCap 20 内）
+    await b84FillAttrDelta(page, 'STRENGTH', 2)
+    const attrSubmit = await b84ClickGrowth(page, 'board-attr-submit', /\/characters\/[^/]+\/attributes$/, '状态页确定加点')
+    must(
+      attrSubmit.attrsBefore.strength === 1 && attrSubmit.attrsAfter.strength === 3,
+      `加点后力量应 1 → 3：实际 ${JSON.stringify({ before: attrSubmit.attrsBefore, after: attrSubmit.attrsAfter })}`
+    )
+    must(
+      attrSubmit.attrPointBefore === 5 && attrSubmit.attrPointAfter === 3,
+      `加点后未分配属性点应 5 → 3：实际 ${JSON.stringify({
+        attrPointBefore: attrSubmit.attrPointBefore,
+        attrPointAfter: attrSubmit.attrPointAfter
+      })}`
+    )
+    must(
+      attrSubmit.attrCap === 20 && attrSubmit.maxStaminaPoint === 10 && attrSubmit.maxHealthPoint === 5 && attrSubmit.maxSpiritPoint === 1,
+      `加点只重算三项上限、力量不参与它们：attrCap 20 / 体力上限 10 / 生命上限 5 / 精神上限 1（§81.3）：实际 ${JSON.stringify({
+        attrCap: attrSubmit.attrCap,
+        maxStaminaPoint: attrSubmit.maxStaminaPoint,
+        maxHealthPoint: attrSubmit.maxHealthPoint,
+        maxSpiritPoint: attrSubmit.maxSpiritPoint
+      })}`
+    )
+    await b84WaitStateText(page, 'board-growth-attr-STRENGTH', '3 / 20', '加点后力量应显示「3 / 20」')
+    await b84WaitStateText(page, 'board-growth-attr-point', '3', '加点后未分配属性点应显示 3')
+    await b84WaitStateText(page, 'board-growth-attr-cap', '20', '加点后属性上限仍 20')
+    // /board 回读（四项任务要求字段）
+    const boardAfterAttrs = await b84BoardRow(page, b84a.campaignId, b84a.ccA)
+    must(
+      boardAfterAttrs.strength === 3 &&
+        boardAfterAttrs.attrPoint === 3 &&
+        boardAfterAttrs.attrCap === 20 &&
+        boardAfterAttrs.roleLevelUpAvailable === false,
+      `/board 应回读 strength 3 / attrPoint 3 / attrCap 20 / roleLevelUpAvailable false（§81.5）：实际 ${JSON.stringify({
+        strength: boardAfterAttrs.strength,
+        attrPoint: boardAfterAttrs.attrPoint,
+        attrCap: boardAfterAttrs.attrCap,
+        roleLevelUpAvailable: boardAfterAttrs.roleLevelUpAvailable
+      })}`
+    )
+    must(
+      boardAfterAttrs.maxStaminaPoint === 10 && boardAfterAttrs.staminaPoint === 8,
+      `加点后体力上限仍 10、当前体力仍 8（当前值不动，§81.3）：实际 ${JSON.stringify({
+        maxStaminaPoint: boardAfterAttrs.maxStaminaPoint,
+        staminaPoint: boardAfterAttrs.staminaPoint
+      })}`
+    )
+    await page.screenshot({ path: path.join(OUT, '128-b84-shop-levelup-and-attrs.png') })
+
+    // ---------- ⑥ 负控：直调两个新端点（权限不涉及，店家对自己战役的卡） ----------
+    // 6-1 B 没有任何经验：点升级 → 409 / 40958，且一个字段都不写
+    const lackExp = await apiProbe(
+      page,
+      `/api/campaigns/${b84a.campaignId}/characters/${b84a.ccB}/level-up`,
+      'POST'
+    )
+    must(
+      lackExp.status === 409 && lackExp.body?.code === 40958,
+      `经验不足的升级应 409/40958（§81.1）：实际 ${lackExp.status}/${JSON.stringify(lackExp.body)}`
+    )
+    const boardB = await b84BoardRow(page, b84a.campaignId, b84a.ccB)
+    must(
+      boardB.level === 1 && (boardB.attrPoint ?? 0) === 0 && (boardB.exp === null || boardB.exp === 0),
+      `经验不足被拒后 B 不得改动（等级仍 1 / 属性点 0 / exp 仍空）：实际 ${JSON.stringify({
+        level: boardB.level,
+        attrPoint: boardB.attrPoint,
+        exp: boardB.exp
+      })}`
+    )
+    // 6-2 A 的点数不足：+4 > 剩余 3 → 409 / 40959（4 ≤ 上限剩余 17，先过「超上限」校验）
+    const lackPoint = await apiProbe(
+      page,
+      `/api/campaigns/${b84a.campaignId}/characters/${b84a.ccA}/attributes`,
+      'POST',
+      { strength: 4 }
+    )
+    must(
+      lackPoint.status === 409 && lackPoint.body?.code === 40959,
+      `属性点不足应 409/40959（§81.3 第 4 条）：实际 ${lackPoint.status}/${JSON.stringify(lackPoint.body)}`
+    )
+    // 6-3 A 的超上限：力量 3 + 18 = 21 > attrCap 20 → 400 / 40000
+    // （§81.3 校验顺序：超上限在第 4 条「点数不足」之前 → 即便 18 > 剩余 3 点也应是 40000）
+    const overCap = await apiProbe(
+      page,
+      `/api/campaigns/${b84a.campaignId}/characters/${b84a.ccA}/attributes`,
+      'POST',
+      { strength: 18 }
+    )
+    must(
+      overCap.status === 400 && overCap.body?.code === 40000,
+      `超上限加点应 400/40000（§81.3 第 3 条，沿用 §19.3）：实际 ${overCap.status}/${JSON.stringify(overCap.body)}`
+    )
+    // 两次被拒都整笔回滚：五项与点数不变
+    const boardAfterNeg = await b84BoardRow(page, b84a.campaignId, b84a.ccA)
+    must(
+      boardAfterNeg.strength === 3 && boardAfterNeg.attrPoint === 3,
+      `被拒的加点不得改动角色（力量仍 3 / 属性点仍 3，整笔回滚 §81.3）：实际 ${JSON.stringify({
+        strength: boardAfterNeg.strength,
+        attrPoint: boardAfterNeg.attrPoint
+      })}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '128-b84-negative-controls.png') })
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `店家手动升级 / 加点这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 判据 129（批次 84；契约 §81 / 冻结稿 §4 §7 §8）：**玩家侧**
+//
+// 玩家在 `/my-campaigns/:id` 战役桌面的「状态」页给自己的卡手动升级 / 加点（界面点击），
+// 并断言写的是**实际卡**（§81.5 玩家卡真源）；再直调两个新端点验证权限：
+// 自己的卡 → 200；店家 NPC（别人的卡）→ 拒绝。
+//
+// **权限口径（Lead 2026-11-08 裁定，以冻结稿 `.probe/BATCH84-KICKOFF.md` §4.1 的判序为准）**：
+// 普通玩家既非本战役店家、又非该卡卡主 → **`40411`**；`40302` 只给「是店家 / 管理员、
+// 但不是本战役店家」。本批任务描述里「玩家调别人的卡 → 40302」是笔误——**不要按它改后端**：
+// 后端 `CharacterGrowthService#requireGrowthAccess` 与 `CharacterGrowthFlowTest` 都已按 40411 落地，
+// 本判据的失败信息也全部按 40411 写，避免下一个人再问。
+//
+// 手算期望（玩家卡：种族值 1 / 1 / 0 / 1 / 0，数值 1 / 5 / 1 / 6 / 0）：
+// - 等级 1：生命上限 5、精神上限 1、体力上限 1×2 + 6 = 8、attrCap 10；补 100 经验后等级仍 1（§81.1）；
+// - 状态页（玩家模式**无角色下拉**，固定自己的卡；店家 NPC 力量 3 / 10 用来区分绑定对象）：
+//   点「升级」→ 等级 2 / 属性点 5 / attrCap 20 / 体力上限 10 / 当前体力 8；
+// - 力量 +2 → 力量 3 / 属性点 3 / attrCap 20；
+// - 再补 200 经验（累计 300）→ 玩家直调自己的卡 level-up 200 → 等级 3 / 属性点 8 / attrCap 30 / 体力上限 12；
+// - 玩家直调自己的卡 attributes（力量 +1）→ 200 → 力量 4 / 属性点 7；
+// - 玩家调店家 NPC 的 level-up / attributes → `40411`（见上面的权限判序）。
+// =====================================================================================
+
+const B84B_RACE_NAME = `批次84玩家侧种族-${RUN}`
+const B84B_NPC_NAME = `批次84店家侧NPC-${RUN}`
+const B84B_PLAYER_CARD = `批次84玩家侧卡-${RUN}`
+const B84B_SCENARIO_NAME = `批次84玩家侧剧本-${RUN}`
+const B84B_CHAPTER_NAME = `批次84玩家侧章节-${RUN}`
+const B84B_CAMPAIGN_NAME = `批次84玩家侧战役-${RUN}`
+const B84B_MAP_NAME = `批次84玩家侧地图-${RUN}`
+
+/** 与 128 同一组已知数值（种族值 / 玩家卡自由 10 点）。 */
+const B84B_RACE_ATTRS = { strength: 1, constitution: 1, spirit: 0, agility: 1, charm: 0 }
+const B84B_PLAYER_CARD_NUMBERS = { strength: 1, constitution: 5, spirit: 1, agility: 6, charm: 0 }
+/** 店家 NPC 用另一组数值（力量 3 / 敏捷 5）→ 状态页若错绑到它，力量会显示「3 / 10」而不是「1 / 10」。 */
+const B84B_NPC_NUMBERS = { strength: 3, constitution: 4, spirit: 1, agility: 5, charm: 0 }
+
+/** 判据 129 的本轮对象。 */
+const b84b = {
+  raceId: '',
+  campaignId: '',
+  mapId: '',
+  npcId: '',
+  ccNpc: '',
+  playerCardId: '',
+  ccPlayer: '',
+  playerUserId: ''
+}
+
+await check(
+  '129（批次 84，契约 §81）：玩家在 my-campaigns/:id 状态页给自己的卡手动升级 / 加点（界面 + /board + 实际卡真值）→ 玩家直调自己的卡 200、调店家 NPC 两端点 40411（冻结稿 §4.1 判序）；玩家模式无角色下拉（§81.1 / §81.2 / §81.4 / §81.5）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：种族 ----------
+    const adminSession = await b35NewSession('管理员-批次84玩家侧')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      b84b.raceId = await b32CreateRace(adminSession.page, B84B_RACE_NAME, B84B_RACE_ATTRS)
+    } finally {
+      await adminSession.context.close()
+    }
+    must(adminSession.errors.length === 0, `管理员建种族链路不该有未捕获异常：${adminSession.errors.join(' | ')}`)
+    must(!!b84b.raceId, '判据 129 前置（种族）应已建好')
+
+    // ---------- ② 店家：剧本 / 战役 / 地图 + 一张 NPC 并放卡 ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B84B_SCENARIO_NAME,
+      chapterName: B84B_CHAPTER_NAME,
+      campaignName: B84B_CAMPAIGN_NAME,
+      mapName: B84B_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `判据 129 的战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    b84b.campaignId = fresh.campaignId
+    b84b.mapId = fresh.mapId
+    b84b.npcId = await b84CreateNpc(B84B_NPC_NAME, b84b.raceId, B84B_NPC_NUMBERS)
+    b84b.ccNpc = await b31PlaceCard(page, b84b.campaignId, b84b.npcId, '店家 NPC')
+
+    // ---------- ③ 玩家：建自己的卡 → 启用 → 店家拉进战役 → 玩家把自己的卡放进战役 ----------
+    const playerSession = await b35NewSession('玩家-批次84')
+    try {
+      await loginOn(playerSession.page, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const me = await b31Ok(playerSession.page, '/api/users/me', 'GET', undefined, '读玩家账号')
+      b84b.playerUserId = me.userId
+      const card = await b31Ok(
+        playerSession.page,
+        '/api/characters',
+        'POST',
+        {
+          characterName: B84B_PLAYER_CARD,
+          gender: 'M',
+          raceId: b84b.raceId,
+          level: 1,
+          ...B84B_PLAYER_CARD_NUMBERS
+        },
+        `玩家建卡「${B84B_PLAYER_CARD}」`
+      )
+      b84b.playerCardId = card.characterId
+      must(
+        card.professionId === null &&
+          card.professionLevel === null &&
+          card.professionExp === null &&
+          card.level === 1 &&
+          card.exp === null &&
+          card.attrCap === 10 &&
+          card.expToNextLevel === 100 &&
+          card.maxStaminaPoint === 8,
+        `玩家卡初始值应为 等级 1 / 职业字段 null / attrCap 10 / 到下一级还需 100 / 体力上限 8：实际 ${JSON.stringify({
+          professionId: card.professionId,
+          professionLevel: card.professionLevel,
+          professionExp: card.professionExp,
+          level: card.level,
+          exp: card.exp,
+          attrCap: card.attrCap,
+          expToNextLevel: card.expToNextLevel,
+          maxStaminaPoint: card.maxStaminaPoint
+        })}`
+      )
+      await b31Ok(playerSession.page, `/api/characters/${b84b.playerCardId}/enable`, 'POST', undefined, '玩家启用自己的卡')
+      await b31Ok(
+        page,
+        `/api/campaigns/${b84b.campaignId}/members`,
+        'POST',
+        { userId: b84b.playerUserId },
+        '把玩家拉进战役'
+      )
+      b84b.ccPlayer = await b31PlaceCard(playerSession.page, b84b.campaignId, b84b.playerCardId, '玩家把自己的卡')
+
+      // 店家补 100 经验（写实际卡；只累加、不自动升级）
+      const expAdjust = await b84AdjustExp(page, b84b.campaignId, b84b.ccPlayer, 100, '批次84玩家卡补100')
+      must(
+        expAdjust.expAwarded === 100 && expAdjust.expNow === 100,
+        `玩家卡补 100 经验后回执应是 +100 / 现在 100：实际 ${JSON.stringify({
+          expAwarded: expAdjust.expAwarded,
+          expNow: expAdjust.expNow
+        })}`
+      )
+      must(
+        expAdjust.levelAfter === 1 && expAdjust.levelsGained === 0,
+        `批次 84 起经验到账不再自动升级（§81.1）：玩家卡补 100 后等级应仍 1 / levelsGained 0，实际 ${JSON.stringify({
+          levelAfter: expAdjust.levelAfter,
+          levelsGained: expAdjust.levelsGained
+        })}`
+      )
+
+      // ---------- ④ 玩家在自己的战役桌面「状态」页：无下拉 → 升级 → 加点 ----------
+      await b84OpenStatePanel(playerSession.page, '/my-campaigns', b84b.campaignId)
+      must(
+        (await playerSession.page.locator('[data-testid="board-state-role-select"]').count()) === 0,
+        '玩家模式状态页**不得**有角色下拉（§81.6：固定自己的卡）'
+      )
+      // 力量「1 / 10」= 绑定的是玩家自己的卡；店家 NPC 是「3 / 10」（若绑错会在这里红）
+      await b84WaitStateText(
+        playerSession.page,
+        'board-growth-attr-STRENGTH',
+        '1 / 10',
+        '玩家状态页应绑定自己的卡（力量 1 / 上限 10，不是店家 NPC 的 3 / 10）'
+      )
+      await b84WaitStateText(playerSession.page, 'board-state-level', '1', '玩家卡升级前等级应 1')
+      await b84WaitStateText(playerSession.page, 'board-growth-attr-point', '0', '玩家卡升级前未分配属性点应 0')
+      await b84WaitStateText(playerSession.page, 'board-growth-attr-cap', '10', '玩家卡升级前属性上限应 10')
+      await b84WaitButtonState(
+        playerSession.page,
+        'board-level-up',
+        false,
+        '玩家卡 exp 100 ≥ 门槛 100 → 「升级」应可点（§81.2）'
+      )
+
+      const levelUp = await b84ClickGrowth(
+        playerSession.page,
+        'board-level-up',
+        /\/characters\/[^/]+\/level-up$/,
+        '玩家状态页点升级'
+      )
+      must(
+        levelUp.levelBefore === 1 && levelUp.levelAfter === 2 && levelUp.levelsGained === 1,
+        `玩家点一次「升级」应 1 → 2（levelsGained 1）：实际 ${JSON.stringify({
+          levelBefore: levelUp.levelBefore,
+          levelAfter: levelUp.levelAfter,
+          levelsGained: levelUp.levelsGained
+        })}`
+      )
+      must(
+        levelUp.attrPointBefore === 0 && levelUp.attrPointAfter === 5 && levelUp.attrCap === 20,
+        `玩家卡升级后：属性点 0 → 5、attrCap 20：实际 ${JSON.stringify({
+          attrPointBefore: levelUp.attrPointBefore,
+          attrPointAfter: levelUp.attrPointAfter,
+          attrCap: levelUp.attrCap
+        })}`
+      )
+      must(
+        levelUp.maxStaminaPoint === 10 &&
+          levelUp.maxHealthPoint === 5 &&
+          levelUp.maxSpiritPoint === 1 &&
+          levelUp.exp === 100,
+        `玩家卡升级后：体力上限 2×2 + 敏捷 6 = 10、生命上限 5、精神上限 1、exp 仍 100（不扣经验，§81.2）：实际 ${JSON.stringify({
+          maxStaminaPoint: levelUp.maxStaminaPoint,
+          maxHealthPoint: levelUp.maxHealthPoint,
+          maxSpiritPoint: levelUp.maxSpiritPoint,
+          exp: levelUp.exp
+        })}`
+      )
+      await b84WaitStateText(playerSession.page, 'board-state-level', '2', '玩家卡升级后状态页等级应同步为 2')
+      await b84WaitStateText(playerSession.page, 'board-growth-attr-point', '5', '玩家卡升级后未分配属性点应同步为 5')
+      await b84WaitStateText(playerSession.page, 'board-growth-attr-cap', '20', '玩家卡升级后属性上限应同步为 20')
+
+      // 加点：力量 +2
+      await b84FillAttrDelta(playerSession.page, 'STRENGTH', 2)
+      const attrSubmit = await b84ClickGrowth(
+        playerSession.page,
+        'board-attr-submit',
+        /\/characters\/[^/]+\/attributes$/,
+        '玩家状态页确定加点'
+      )
+      must(
+        attrSubmit.attrsBefore.strength === 1 && attrSubmit.attrsAfter.strength === 3,
+        `玩家加点后力量应 1 → 3：实际 ${JSON.stringify({ before: attrSubmit.attrsBefore, after: attrSubmit.attrsAfter })}`
+      )
+      must(
+        attrSubmit.attrPointBefore === 5 && attrSubmit.attrPointAfter === 3,
+        `玩家加点后未分配属性点应 5 → 3：实际 ${JSON.stringify({
+          attrPointBefore: attrSubmit.attrPointBefore,
+          attrPointAfter: attrSubmit.attrPointAfter
+        })}`
+      )
+      await b84WaitStateText(playerSession.page, 'board-growth-attr-STRENGTH', '3 / 20', '玩家加点后力量应「3 / 20」')
+      await b84WaitStateText(playerSession.page, 'board-growth-attr-point', '3', '玩家加点后未分配属性点应显示 3')
+
+      // /board 双证据（玩家卡是实际卡真源，§81.5）
+      const boardAfter = await b84BoardRow(playerSession.page, b84b.campaignId, b84b.ccPlayer)
+      must(
+        boardAfter.level === 2 &&
+          boardAfter.strength === 3 &&
+          boardAfter.attrPoint === 3 &&
+          boardAfter.attrCap === 20 &&
+          boardAfter.roleLevelUpAvailable === false,
+        `玩家 /board 应回读 等级 2 / strength 3 / attrPoint 3 / attrCap 20 / roleLevelUpAvailable false：实际 ${JSON.stringify({
+          level: boardAfter.level,
+          strength: boardAfter.strength,
+          attrPoint: boardAfter.attrPoint,
+          attrCap: boardAfter.attrCap,
+          roleLevelUpAvailable: boardAfter.roleLevelUpAvailable
+        })}`
+      )
+      // 实际卡真值：玩家卡写 T_CHARACTER（`GET /api/characters/{id}` 是两类卡共用的视图）
+      const actualCard = await b31Ok(
+        playerSession.page,
+        `/api/characters/${b84b.playerCardId}`,
+        'GET',
+        undefined,
+        '读玩家卡实际卡'
+      )
+      must(
+        actualCard.level === 2 && actualCard.strength === 3 && actualCard.attrCap === 20,
+        `玩家卡升级 / 加点必须落到**实际卡**（§81.5）：应 level 2 / strength 3 / attrCap 20，实际 ${JSON.stringify({
+          level: actualCard.level,
+          strength: actualCard.strength,
+          attrCap: actualCard.attrCap
+        })}`
+      )
+
+      // ---------- ⑤ 玩家直调自己的卡：两个端点都 200 ----------
+      // 先把经验补到 300（等级 2 → 3 的累计门槛 = 300），仍不自动升级
+      const moreExp = await b84AdjustExp(page, b84b.campaignId, b84b.ccPlayer, 200, '批次84玩家卡再补200')
+      must(
+        moreExp.expNow === 300 && moreExp.levelAfter === 2 && moreExp.levelsGained === 0,
+        `再补 200 后应是 exp 300 / 等级仍 2 / levelsGained 0（§81.1）：实际 ${JSON.stringify({
+          expNow: moreExp.expNow,
+          levelAfter: moreExp.levelAfter,
+          levelsGained: moreExp.levelsGained
+        })}`
+      )
+      const selfLevelUp = await apiProbe(
+        playerSession.page,
+        `/api/campaigns/${b84b.campaignId}/characters/${b84b.ccPlayer}/level-up`,
+        'POST'
+      )
+      must(
+        selfLevelUp.status === 200 && selfLevelUp.body?.code === 0,
+        `玩家直调**自己的卡**升级应 200/0（§81.4）：实际 ${selfLevelUp.status}/${JSON.stringify(selfLevelUp.body)}`
+      )
+      const selfLevelUpData = selfLevelUp.body.data
+      must(
+        selfLevelUpData.levelBefore === 2 &&
+          selfLevelUpData.levelAfter === 3 &&
+          selfLevelUpData.levelsGained === 1 &&
+          selfLevelUpData.attrPointBefore === 3 &&
+          selfLevelUpData.attrPointAfter === 8 &&
+          selfLevelUpData.attrCap === 30 &&
+          selfLevelUpData.maxStaminaPoint === 12,
+        `玩家直调自己的卡升级：应 2 → 3 / 属性点 3 → 8 / attrCap 30 / 体力上限 3×2 + 6 = 12：实际 ${JSON.stringify({
+          levelBefore: selfLevelUpData.levelBefore,
+          levelAfter: selfLevelUpData.levelAfter,
+          levelsGained: selfLevelUpData.levelsGained,
+          attrPointBefore: selfLevelUpData.attrPointBefore,
+          attrPointAfter: selfLevelUpData.attrPointAfter,
+          attrCap: selfLevelUpData.attrCap,
+          maxStaminaPoint: selfLevelUpData.maxStaminaPoint
+        })}`
+      )
+      const selfAttrs = await apiProbe(
+        playerSession.page,
+        `/api/campaigns/${b84b.campaignId}/characters/${b84b.ccPlayer}/attributes`,
+        'POST',
+        { strength: 1 }
+      )
+      must(
+        selfAttrs.status === 200 && selfAttrs.body?.code === 0,
+        `玩家直调**自己的卡**加点应 200/0（§81.4）：实际 ${selfAttrs.status}/${JSON.stringify(selfAttrs.body)}`
+      )
+      const selfAttrsData = selfAttrs.body.data
+      must(
+        selfAttrsData.attrsBefore.strength === 3 &&
+          selfAttrsData.attrsAfter.strength === 4 &&
+          selfAttrsData.attrPointBefore === 8 &&
+          selfAttrsData.attrPointAfter === 7,
+        `玩家直调自己的卡加点：应 力量 3 → 4 / 属性点 8 → 7：实际 ${JSON.stringify({
+          before: selfAttrsData.attrsBefore,
+          after: selfAttrsData.attrsAfter,
+          attrPointBefore: selfAttrsData.attrPointBefore,
+          attrPointAfter: selfAttrsData.attrPointAfter
+        })}`
+      )
+
+      // ---------- ⑥ 玩家调**别人**的卡（店家 NPC）：两个新端点都拒绝 ----------
+      // 权限口径（Lead 2026-11-08 裁定，以冻结稿 §4.1 判序为准）：普通玩家既非本战役店家、
+      // 又非该卡卡主 → `40411`；`40302` 只给「是店家 / 管理员但不是本战役店家」。
+      // 本批任务描述里「玩家调别人的卡 → 40302」是笔误，**不要按它改后端**（后端实现与
+      // `CharacterGrowthFlowTest` 都是 40411）。
+      const otherLevelUp = await apiProbe(
+        playerSession.page,
+        `/api/campaigns/${b84b.campaignId}/characters/${b84b.ccNpc}/level-up`,
+        'POST'
+      )
+      must(
+        otherLevelUp.status === 404 && otherLevelUp.body?.code === 40411,
+        `玩家调店家 NPC 的升级应 404/40411（冻结稿 §4.1 判序 + Lead 2026-11-08 裁定：普通玩家既非本战役店家也非该卡卡主 → 40411；40302 只给「是店家/管理员但不是本战役店家」，任务描述里的 40302 是笔误）：实际 ${otherLevelUp.status}/${JSON.stringify(otherLevelUp.body)}`
+      )
+      const otherAttrs = await apiProbe(
+        playerSession.page,
+        `/api/campaigns/${b84b.campaignId}/characters/${b84b.ccNpc}/attributes`,
+        'POST',
+        { strength: 1 }
+      )
+      must(
+        otherAttrs.status === 404 && otherAttrs.body?.code === 40411,
+        `玩家调店家 NPC 的加点应 404/40411（冻结稿 §4.1 判序 + Lead 2026-11-08 裁定：普通玩家既非本战役店家也非该卡卡主；40302 只给「是店家/管理员但不是本战役店家」，任务描述里的 40302 是笔误）：实际 ${otherAttrs.status}/${JSON.stringify(otherAttrs.body)}`
+      )
+      // 被拒后 NPC 一点没动
+      const npcRow = await b84BoardRow(playerSession.page, b84b.campaignId, b84b.ccNpc)
+      must(
+        npcRow.level === 1 && (npcRow.attrPoint ?? 0) === 0 && npcRow.strength === 3,
+        `玩家被拒的两次调用不得改动店家 NPC（等级仍 1 / 属性点 0 / 力量 3）：实际 ${JSON.stringify({
+          level: npcRow.level,
+          attrPoint: npcRow.attrPoint,
+          strength: npcRow.strength
+        })}`
+      )
+
+      // ---------- ⑦ 玩家卡最终真值（实际卡 + /board） ----------
+      const finalBoard = await b84BoardRow(playerSession.page, b84b.campaignId, b84b.ccPlayer)
+      must(
+        finalBoard.level === 3 && finalBoard.strength === 4 && finalBoard.attrPoint === 7 && finalBoard.attrCap === 30,
+        `玩家卡最终 /board：应 等级 3 / 力量 4 / 属性点 7 / attrCap 30：实际 ${JSON.stringify({
+          level: finalBoard.level,
+          strength: finalBoard.strength,
+          attrPoint: finalBoard.attrPoint,
+          attrCap: finalBoard.attrCap
+        })}`
+      )
+      const finalCard = await b31Ok(
+        playerSession.page,
+        `/api/characters/${b84b.playerCardId}`,
+        'GET',
+        undefined,
+        '读玩家卡最终实际卡'
+      )
+      must(
+        finalCard.level === 3 && finalCard.strength === 4 && finalCard.attrCap === 30,
+        `玩家卡最终实际卡：应 level 3 / strength 4 / attrCap 30：实际 ${JSON.stringify({
+          level: finalCard.level,
+          strength: finalCard.strength,
+          attrCap: finalCard.attrCap
+        })}`
+      )
+
+      await playerSession.page.screenshot({ path: path.join(OUT, '129-b84-player-levelup-and-attrs.png') })
+      must(playerSession.errors.length === 0, `玩家侧手动升级 / 加点链路不该有未捕获异常：${playerSession.errors.join(' | ')}`)
+    } finally {
+      await playerSession.context.close()
+    }
+
+    const freshErrors = pageErrors.slice(before)
+    must(freshErrors.length === 0, `玩家侧这条链路不该有未捕获异常：${freshErrors.join(' | ')}`)
   }
 )
 

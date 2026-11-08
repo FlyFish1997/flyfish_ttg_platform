@@ -11,6 +11,7 @@ import type {
   AiNarrativeView,
   AiOverrideRequest,
   AiPersonaView,
+  AttributeDeltas,
   BattleBuffApplyRequest,
   BattleBuffView,
   BattleDetailView,
@@ -39,6 +40,7 @@ import type {
   ChapterSummary,
   ChapterView,
   CharacterAbilitiesView,
+  CharacterGrowthView,
   CharacterItemsView,
   CharacterShareView,
   CopyableBuildingView,
@@ -1383,7 +1385,10 @@ export const campaignCharacterApi = {
    * **经验补发**（契约 **§38.3** 第 5 个新端点；该战役店家 / 管理员）。
    *
    * §45.6 起 `amount` **必须是 > 0 的整数**（`≤ 0` → `40000`，**不再支持负数**）；
-   * `expNow = expBefore + amount`；到账后**自动升级**（两轨；回执带 `levelAfter/levelsGained` 等）。
+   * `expNow = expBefore + amount`。
+   * **批次 84（契约 §81.1）起只累加经验、不再自动升级**：经验达门槛后由玩家 / 店家
+   * 到战役桌面「状态」页手动点「升级」（本对象的 `levelUp`）；回执里的
+   * `levelsGained` / `professionLevelsGained` 恒 `0`。
    * 写操作日志（`CHAR_EXP_ADJUST`，`detail` 含 amount / reason / expBefore / expAfter 与升级字段）。
    * 目标必须是本战役角色卡（否则 `40414`）。返回 {@link ExpAdjustView}。
    */
@@ -1395,6 +1400,45 @@ export const campaignCharacterApi = {
     http.post<ExpAdjustView>(
       `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/exp`,
       body
+    ),
+
+  // ---------- （契约 §81 / 批次 84）：手动升级 + 属性点加点 ----------
+  //
+  // 权限（服务层判定，控制器不挂 SHOP_OR_ADMIN）：本战役店家 / 管理员可操作本战役**全部**角色卡；
+  // 玩家可操作**自己的卡**（该角色卡 user_id = 自己）；其余 40302 / 40411。
+  // 写入真源与其它写操作同一处：玩家卡写实际卡、NPC 写本战役镜像副本（实际 NPC 卡一字不动）。
+
+  /**
+   * **手动升级**（契约 **§81.1** / 批次 84）：点一次 = **每条轨（角色 / 职业）各自 +1 级**
+   * （各自满足门槛才升，两轨独立、互不否决）；**经验不扣减**；角色轨升级 → 未分配属性点 +5。
+   *
+   * - 门槛：角色轨 `exp ≥ 50 × L × (L + 1)`（L = 生效等级，`NULL` 按 1）；
+   *   职业轨 `profession_exp ≥ 累计曲线门槛`（无职业 / 曲线空 → 该轨永远不可升）；
+   * - 两轨都不可升 → `40958`（经验不足，没有可升级的等级）；
+   * - 每级发 **5** 点，加点受「等级 × 10」上限约束（见 {@link allocateAttrs}）。
+   *
+   * 返回 {@link CharacterGrowthView}（两轨前后等级 + 属性点 + 三项上限）。
+   */
+  levelUp: (campaignId: string, campaignCharacterId: string) =>
+    http.post<CharacterGrowthView>(
+      `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/level-up`
+    ),
+
+  /**
+   * **属性点加点**（契约 **§81.2** / 批次 84）：五项增量（每项 **≥ 1**、至少一项；
+   * 全空 / 0 / 负数 / 非整数 → `40000`，五项未初始化 → `40000`）。
+   *
+   * 校验顺序：增量合法（含五项**必须都已初始化**）→ 加后任一项 `> attrCap`（等级 × 10）
+   * → **`40000`**（message 点名「属性超过上限（等级 × 10）」，没有独立上限错误码）
+   * → 增量合计 `> attrPoint` → `40959`。通过后按 §4.2 重算三项上限（**当前值不变**）。
+   * **只增不减**：不提供减点 / 洗点 / 重置。
+   *
+   * 返回 {@link CharacterGrowthView}（五项前后值 + 属性点前后值 + 三项上限）。
+   */
+  allocateAttrs: (campaignId: string, campaignCharacterId: string, deltas: AttributeDeltas) =>
+    http.post<CharacterGrowthView>(
+      `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/attributes`,
+      deltas
     ),
 
   // ---------- （§41.3）：战役内「给本战役任意在用卡施放 / 使用」 ----------

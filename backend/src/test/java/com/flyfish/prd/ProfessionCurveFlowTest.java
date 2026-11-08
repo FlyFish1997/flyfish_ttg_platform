@@ -496,12 +496,13 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
     // ==================== 最重要的一条：端点写入的曲线真的驱动升级 ====================
 
     /**
-     * 证明**维护端点写进 `T_PROFESSION_LEVEL_EXP` 的数据被 {@code CharacterProgressService} 读到**：
+     * 证明**维护端点写进 `T_PROFESSION_LEVEL_EXP` 的数据被 {@code CharacterProgressService} 读到**
+     * （批次 84 起升级改为手动：经验到账只累加，点「升级」才升）：
      *
      * 1. 通过 5 个端点里的「新增」配好 1 级 100 / 2 级 200 → 给带这个职业的 NPC 补 300 经验
-     *    → 职业等级 1 → 3（累计门槛 100 + 200 = 300）；
+     *    → 职业等级仍不变（到账不升级）；**点两次手动升级** → 职业等级 1 → 3（累计门槛 100 + 200 = 300）；
      * 2. 把两行都通过「停用」端点停掉 → 曲线为空 → 另一张同职业的卡补 300 经验：
-     *    职业经验照常累加，但**职业等级一个字段都不写**（§50.1 第 4 条「停用一行 = 该级门槛消失」）。
+     *    职业经验照常累加，手动升级时**职业等级一个字段都不写**（§50.1 第 4 条「停用一行 = 该级门槛消失」）。
      *
      * 夹具里只有「把卡放进战役」这一步是直接落库（没有面向它的造数入口），与
      * {@link LevelUpFlowTest} 完全一致；被断言的东西全打在真实接口与库上。
@@ -516,27 +517,33 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
         String level2Row = createCurveRowId(admin, professionId, 2, 200);
         World world = newCampaign(shop);
 
-        // ---------- ① 曲线配好后：升级真的发生 ----------
+        // ---------- ① 曲线配好后：经验到账不升级，点两次手动升级才升到 3 级 ----------
         String upgradedCard = createNpc(shop, "曲线升级卡-" + suffix, professionId);
-        Map<String, Object> upgraded = data(adjustExp(world,
-                campaignCharacter(world.campaignId(), upgradedCard), 300));
-        assertThat(upgraded.get("professionLevelAfter"))
-                .as("端点写入的曲线（100 + 200）被 CharacterProgressService 读到 → 职业 1 → 3 级")
-                .isEqualTo(3);
-        assertThat(upgraded.get("professionLevelsGained")).isEqualTo(2);
-        assertThat(professionLevelOfCharacter(upgradedCard)).isEqualTo(3);
+        String upgradedCc = campaignCharacter(world.campaignId(), upgradedCard);
+        Map<String, Object> awarded = data(adjustExp(world, upgradedCc, 300));
+        assertThat(awarded.get("professionLevelAfter")).as("批次 84：经验到账不再自动升级")
+                .isNull();
+        assertThat(awarded.get("professionLevelsGained")).isEqualTo(0);
+        assertThat(professionLevelOfCharacter(upgradedCard)).as("职业等级一个字段都不写").isNull();
+
+        data(levelUp(world, upgradedCc));   // 1 → 2（角色轨同时 1 → 2）
+        Map<String, Object> second = data(levelUp(world, upgradedCc));   // 2 → 3（累计 300）
+        assertThat(second.get("professionLevelsGained")).as("第二次点击职业轨 2 → 3").isEqualTo(1);
+        assertThat(professionLevelOfCharacter(upgradedCard))
+                .as("端点写入的曲线（100 + 200）被读到 → 两次点击后职业 3 级").isEqualTo(3);
         assertThat(professionExpOfCharacter(upgradedCard)).isEqualTo(300);
 
-        // ---------- ② 停用两行后：曲线为空，职业轨不再升级 ----------
+        // ---------- ② 停用两行后：曲线为空，手动升级不再升职业轨 ----------
         assertDisabledOk(admin, professionId, level1Row);
         assertDisabledOk(admin, professionId, level2Row);
 
         String flatCard = createNpc(shop, "停用曲线卡-" + suffix, professionId);
-        Map<String, Object> flat = data(adjustExp(world,
-                campaignCharacter(world.campaignId(), flatCard), 300));
-        assertThat(flat.get("professionLevelAfter"))
-                .as("停用行不参与升级：曲线为空 → 职业轨不升（§50.1 第 4 条）").isNull();
-        assertThat(flat.get("professionLevelsGained")).isEqualTo(0);
+        String flatCc = campaignCharacter(world.campaignId(), flatCard);
+        data(adjustExp(world, flatCc, 300));
+        Map<String, Object> flat = data(levelUp(world, flatCc));
+        assertThat(flat.get("professionLevelsGained"))
+                .as("停用行不参与升级：曲线为空 → 职业轨不升（§50.1 第 4 条）").isEqualTo(0);
+        assertThat(flat.get("professionLevelBefore")).as("有职业但等级 NULL 按 1 读").isEqualTo(1);
         assertThat(professionLevelOfCharacter(flatCard)).as("职业等级一个字段都不写").isNull();
         assertThat(professionExpOfCharacter(flatCard)).as("职业经验照常累加").isEqualTo(300);
         assertThat(data(get("/api/npc-characters/" + flatCard, shop)).get("professionExpToNextLevel"))
@@ -688,10 +695,18 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
         return id;
     }
 
-    /** 走真实的「补发经验」端点（§45.6），它是 {@code CharacterProgressService} 的两个到账入口之一。 */
+    /** 走真实的「补发经验」端点（§45.6），它是 {@code CharacterProgressService} 的到账入口之一。 */
     private ResponseEntity<Map> adjustExp(World world, String campaignCharacterId, int amount) {
         return post("/api/campaigns/" + world.campaignId() + "/characters/" + campaignCharacterId + "/exp",
                 body("amount", amount, "reason", "曲线升级验证"), world.shop());
+    }
+
+    /** 走真实的「手动升级」端点（批次 84，契约 §81.3）——批次 84 起这是唯一的等级变化入口。 */
+    private ResponseEntity<Map> levelUp(World world, String campaignCharacterId) {
+        ResponseEntity<Map> resp = post("/api/campaigns/" + world.campaignId()
+                + "/characters/" + campaignCharacterId + "/level-up", null, world.shop());
+        assertThat(resp.getStatusCode()).as("手动升级应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return resp;
     }
 
     private Integer professionLevelOfCharacter(String characterId) {

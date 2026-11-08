@@ -16,37 +16,41 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * （D65 / D66，契约 §45）自动升级 + 上限重算 + 视图派生字段的端到端测试。
+ * （D65 / D66 → 批次 84 改口径，契约 §81 / 业务规则 §37）**经验到账只累加** + 视图派生字段 + 手动升级入口的端到端测试。
  *
- * # 每个用例保护哪一条契约
+ * # 批次 84 的改口径
  *
- * | 用例 | 契约 |
+ * 旧口径「经验到账即自动升级、可连升多级」（业务规则 §4.1 2026-10-24 条）**已废止**：
+ * {@code CharacterProgressService#applyExperience} / {@code CampaignSnapshotManager#applyExperience}
+ * 现在**只累加 `exp` / `profession_exp`**——等级不变、`levelsGained` / `professionLevelsGained` 恒 0、
+ * 不重算上限、不发放属性点。升级改由 {@code CharacterGrowthFlowTest} 覆盖的手动升级端点触发。
+ *
+ * # 每个用例保护哪一条
+ *
+ * | 用例 | 口径 |
  * |---|---|
- * | 角色轨单级边界 / 连升 | §45.2 第 1、4、5 条：阈值 `100×N`、**累计门槛**（升到 L 级 = `Σ100N`）、可连升、**判定用累计经验不扣经验** |
- * | 角色等级无上限 | §45.2「等级不设上限」/ §45.5 ⑤（补 1e6 经验） |
- * | 职业轨同值 / 表外沿用最后一行 / 曲线为空 / 只有停用行 | §45.2 第 2–5 条、§45.5 ③ |
- * | 无职业 | §45.2 第 2 条：`profession_exp` / `profession_level` 保持原样 |
- * | 两轨独立 | 角色轨照升、职业轨按自己的门槛不动 |
- * | 升级只重算上限、当前值不变 | §45.2 副作用段 + §4.2：`max_*` 重算、当前值与属性一律不动 |
- * | 补发校验 / 回执 / 日志 | §45.3 ② / §45.6：`amount ≤ 0` → `40000`、`expAwarded = amount`、`expNow = expBefore + amount`、4 个升级字段、日志 `detail` 追加两轨前后等级 |
- * | 战斗结算触发升级 | §45.2「两个到账入口都触发」：`BATTLE_EXP_GRANT` 回执带升级字段 |
- * | 战斗 0 经验不升级 | §45.2「`amount = 0` 不产生升级」：等级差修正把经验压到 0 时不写任何东西 |
- * | 视图 3 个派生字段 | §45.3 ①：`attrCap = level×10`、`expToNextLevel = 100×level`、`professionExpToNextLevel`（无职业 / 空曲线 / 表外 / 缺行） |
+ * | 经验到账不升级（角色轨 / 职业轨 / 两轨同值） | §81.1：只累加、等级不变、回执恒 0 |
+ * | 大额经验 / 表外曲线 / 空曲线 / 停用曲线 | §81.1：到账入口不再判定升级，旧曲线边界只影响手动升级 |
+ * | 到账不重算上限、不动当前值与属性 | §81.1 + §4.2 |
+ * | 补发校验 / 回执 / 日志 | §45.3 ② / §45.6 / §81.1：`amount ≤ 0` → 40000、前后等级恒相同 |
+ * | 战斗结算只累加 | §81.1：`BATTLE_EXP_GRANT` 回执等级不变 |
+ * | 视图 3 个派生字段 | §45.3 ①：`attrCap = level×10`、`expToNextLevel = 100×level`、`professionExpToNextLevel` |
+ * | 手动升级是唯一的等级变化入口 | §81.1：补 100 经验后点升级才到 2 级（两轨各 +1） |
  *
  * # 夹具纪律
  *
  * 建卡走真实接口（能带等级 + 五属性 + 职业）；战役角色卡与职业曲线**直接落库**——前者没有面向
- * 「造一张已在战役里的卡」的测试入口，后者的维护端点不在本批范围。被断言的东西一律打在真实接口 / 库上。
- * 所有属性取 `3 / 2 / 2 / 2 / 1`（合计 = 自由分配 10 点，无种族值），所以创建时
- * `max_health_point = 2`、`max_spirit_point = 2`、`max_stamina_point = 1×2 + 2 = 4`。
+ * 「造一张已在战役里的卡」的测试入口，后者的维护端点不在本类关心范围内（另见
+ * {@code ProfessionCurveFlowTest}）。所有属性取 `3 / 2 / 2 / 2 / 1`（合计 = 自由分配 10 点，无种族值），
+ * 所以创建时 `max_health_point = 2`、`max_spirit_point = 2`、`max_stamina_point = 1×2 + 2 = 4`。
  */
 class LevelUpFlowTest extends AbstractApiTest {
 
-    // ==================== 角色轨（契约 §45.2 第 1 / 4 / 5 条） ====================
+    // ==================== 角色轨：经验只累加（§81.1） ====================
 
-    /** 单级边界：99 经验停在 1 级；再补 1 点、累计到 100（= 100×1）升 2 级。 */
+    /** 99 → 再补 1 → 累计 100：两次数值都只是累加，**等级恒 1、升级级数恒 0**。 */
     @Test
-    void roleTrackUpgradesAtExactCumulativeThreshold() {
+    void roleExpAccumulatesWithoutLevelUp() {
         World world = newWorld();
         String characterId = createNpcWithNumbers(world.token(), "边界卡");
         String cc = campaignCharacter(world.campaignId(), characterId);
@@ -54,41 +58,20 @@ class LevelUpFlowTest extends AbstractApiTest {
         Map<String, Object> first = data(adjust(world, cc, 99));
         assertThat(first.get("expAwarded")).as("§45.6：恒等于 amount").isEqualTo(99);
         assertThat(first.get("expNow")).isEqualTo(99);
-        assertThat(first.get("levelAfter")).as("99 < 升到 2 级的门槛 100").isEqualTo(1);
+        assertThat(first.get("levelAfter")).as("经验到账不再升级（批次 84）").isEqualTo(1);
         assertThat(first.get("levelsGained")).isEqualTo(0);
 
         Map<String, Object> second = data(adjust(world, cc, 1));
         assertThat(second.get("expNow")).as("经验只累加、不扣减").isEqualTo(100);
-        assertThat(second.get("levelAfter")).as("100 ≥ 100×1 → 升到 2 级").isEqualTo(2);
-        assertThat(second.get("levelsGained")).isEqualTo(1);
+        assertThat(second.get("levelAfter")).as("100 经验也不再自动升级").isEqualTo(1);
+        assertThat(second.get("levelsGained")).isEqualTo(0);
         assertThat(expOf(characterId)).isEqualTo(100);
-        assertThat(levelOf(characterId)).isEqualTo(2);
+        assertThat(levelOf(characterId)).as("等级一个字段都不写").isEqualTo(1);
     }
 
-    /** 连升：补 300 → 升到 3 级（门槛 100 + 200）；补 299 → 只到 2 级（300 差 1 点）。 */
+    /** 大额经验（1,000,000）：只累加，不再一次连升多级。 */
     @Test
-    void roleTrackChainsMultipleLevels() {
-        World world = newWorld();
-        String chainCard = createNpcWithNumbers(world.token(), "连升卡");
-        Map<String, Object> chain = data(adjust(world, campaignCharacter(world.campaignId(), chainCard), 300));
-        assertThat(chain.get("levelAfter")).isEqualTo(3);
-        assertThat(chain.get("levelsGained")).as("1 → 3 共 2 级").isEqualTo(2);
-        assertThat(chain.get("expNow")).isEqualTo(300);
-
-        String nearCard = createNpcWithNumbers(world.token(), "差一点卡");
-        Map<String, Object> near = data(adjust(world, campaignCharacter(world.campaignId(), nearCard), 299));
-        assertThat(near.get("levelAfter")).as("299 < 300（升到 3 级的总门槛）").isEqualTo(2);
-        assertThat(near.get("levelsGained")).isEqualTo(1);
-    }
-
-    /**
-     * 角色等级**不设上限**：一次补 1,000,000 经验。
-     *
-     * 升到 L 级的累计门槛 = `50 × (L−1) × L`：L=141 → 987,000 ≤ 1,000,000；
-     * L=142 → 1,001,100 > 1,000,000 → 应停在 **141 级**（`levelsGained = 140`）。
-     */
-    @Test
-    void roleTrackHasNoLevelCap() {
+    void roleExpAccumulatesLargeAmountWithoutLevelUp() {
         World world = newWorld();
         String characterId = createNpcWithNumbers(world.token(), "无限升级卡");
 
@@ -96,16 +79,16 @@ class LevelUpFlowTest extends AbstractApiTest {
                 1_000_000));
 
         assertThat(result.get("expNow")).isEqualTo(1_000_000);
-        assertThat(result.get("levelAfter")).isEqualTo(141);
-        assertThat(result.get("levelsGained")).isEqualTo(140);
-        assertThat(levelOf(characterId)).isEqualTo(141);
+        assertThat(result.get("levelAfter")).as("旧口径的 141 级不再产生").isEqualTo(1);
+        assertThat(result.get("levelsGained")).isEqualTo(0);
+        assertThat(levelOf(characterId)).isEqualTo(1);
     }
 
-    // ==================== 职业轨（契约 §45.2 第 2–5 条 / §45.5 ③） ====================
+    // ==================== 职业轨：经验也只累加（§81.1） ====================
 
-    /** 职业轨与角色轨**同值**加经验，并按曲线连升：曲线 {1:100, 2:200}，补 300 → 两轨都到 3 级。 */
+    /** 曲线 {1:100, 2:200}：两轨经验同值累加；职业等级仍 NULL、回执恒 0。 */
     @Test
-    void professionTrackUsesCurveAndSameAmount() {
+    void professionExpAccumulatesWithoutLevelUp() {
         World world = newWorld();
         String professionId = newProfession("成长职业");
         curveRow(professionId, 1, 100, "ENABLED");
@@ -114,16 +97,16 @@ class LevelUpFlowTest extends AbstractApiTest {
 
         Map<String, Object> result = data(adjust(world, campaignCharacter(world.campaignId(), characterId), 300));
 
-        assertThat(result.get("levelAfter")).isEqualTo(3);
-        assertThat(result.get("professionLevelAfter")).as("曲线累计 100 + 200 = 300").isEqualTo(3);
-        assertThat(result.get("professionLevelsGained")).isEqualTo(2);
+        assertThat(result.get("levelAfter")).as("角色轨不再自动升级").isEqualTo(1);
+        assertThat(result.get("professionLevelAfter")).as("职业轨不再自动升级（等级原为 NULL，一个字段都不写）").isNull();
+        assertThat(result.get("professionLevelsGained")).isEqualTo(0);
         assertThat(professionExpOf(characterId)).as("职业经验与角色经验同值").isEqualTo(300);
-        assertThat(professionLevelOf(characterId)).isEqualTo(3);
+        assertThat(professionLevelOf(characterId)).as("职业等级一个字段都不写").isNull();
     }
 
-    /** 曲线表外：按**最后一行**的 `required_exp` 继续升，不要求管理员补行。 */
+    /** 曲线表外（短曲线）：也不自动升级；经验照常累加。 */
     @Test
-    void professionTrackBeyondCurveReusesLastRow() {
+    void professionCurveBeyondTableDoesNotLevelUpAutomatically() {
         World world = newWorld();
         String professionId = newProfession("短曲线职业");
         curveRow(professionId, 1, 100, "ENABLED");
@@ -132,23 +115,23 @@ class LevelUpFlowTest extends AbstractApiTest {
 
         Map<String, Object> result = data(adjust(world, campaignCharacter(world.campaignId(), characterId), 350));
 
-        // 职业轨门槛 100 / 200 / 300 / 400（第 3 级之后沿用最后一行 100）→ 350 停在 4 级
-        assertThat(result.get("professionLevelAfter")).isEqualTo(4);
-        assertThat(result.get("professionLevelsGained")).isEqualTo(3);
+        assertThat(result.get("professionLevelAfter")).as("等级原为 NULL、到账不写").isNull();
+        assertThat(result.get("professionLevelsGained")).isEqualTo(0);
         assertThat(professionExpOf(characterId)).isEqualTo(350);
+        assertThat(professionLevelOf(characterId)).isNull();
     }
 
-    /** 曲线表**没有任何启用行** → 职业轨不升（不报错），职业经验照常累加。 */
+    /** 曲线表**没有任何启用行**：职业轨不升（不报错），经验照常累加；视图派生字段为 null。 */
     @Test
-    void professionTrackWithNoCurveAccumulatesButDoesNotLevel() {
+    void professionWithNoCurveAccumulatesButDoesNotLevel() {
         World world = newWorld();
         String professionId = newProfession("无曲线职业");
         String characterId = createNpcWithNumbers(world.token(), "无曲线卡", professionId);
 
         Map<String, Object> result = data(adjust(world, campaignCharacter(world.campaignId(), characterId), 300));
 
-        assertThat(result.get("levelAfter")).as("角色轨照常升级").isEqualTo(3);
-        assertThat(result.get("professionLevelAfter")).as("曲线为空 → 职业等级不变（原为 NULL）").isNull();
+        assertThat(result.get("levelAfter")).isEqualTo(1);
+        assertThat(result.get("professionLevelAfter")).as("等级原为 NULL、到账不写").isNull();
         assertThat(result.get("professionLevelsGained")).isEqualTo(0);
         assertThat(professionExpOf(characterId)).as("经验照常累加").isEqualTo(300);
         assertThat(professionLevelOf(characterId)).as("等级一个字段都不写").isNull();
@@ -156,9 +139,9 @@ class LevelUpFlowTest extends AbstractApiTest {
                 .as("曲线表空 → 到下一级所需为 null").isNull();
     }
 
-    /** 曲线只读**启用行**：停用行不参与判定（这里只有停用行，等价于曲线为空）。 */
+    /** 曲线只读**启用行**：只有停用行时等价于曲线为空（职业等级保持 NULL）。 */
     @Test
-    void professionTrackIgnoresDisabledCurveRows() {
+    void disabledCurveRowsDoNotCauseLevelUp() {
         World world = newWorld();
         String professionId = newProfession("停用曲线职业");
         curveRow(professionId, 1, 100, "DISABLED");
@@ -166,12 +149,12 @@ class LevelUpFlowTest extends AbstractApiTest {
 
         Map<String, Object> result = data(adjust(world, campaignCharacter(world.campaignId(), characterId), 300));
 
-        assertThat(result.get("professionLevelAfter")).isNull();
+        assertThat(result.get("professionLevelAfter")).as("等级原为 NULL、到账不写").isNull();
         assertThat(result.get("professionLevelsGained")).isEqualTo(0);
         assertThat(professionLevelOf(characterId)).isNull();
     }
 
-    /** 无职业：职业经验 / 职业等级保持原样，角色轨照常升级；回执里职业两项为 `null`。 */
+    /** 无职业：职业字段保持原样（NULL），角色轨经验照常累加。 */
     @Test
     void noProfessionLeavesProfessionFieldsNull() {
         World world = newWorld();
@@ -179,16 +162,16 @@ class LevelUpFlowTest extends AbstractApiTest {
 
         Map<String, Object> result = data(adjust(world, campaignCharacter(world.campaignId(), characterId), 300));
 
-        assertThat(result.get("levelAfter")).isEqualTo(3);
+        assertThat(result.get("levelAfter")).isEqualTo(1);
         assertThat(result.get("professionLevelAfter")).isNull();
         assertThat(result.get("professionLevelsGained")).isNull();
         assertThat(professionExpOf(characterId)).as("无职业不拿职业经验").isNull();
         assertThat(professionLevelOf(characterId)).isNull();
     }
 
-    /** 两轨独立：职业曲线门槛高时，角色轨连升而职业轨不动（等级保持 NULL、经验照加）。 */
+    /** 两轨独立：无论职业曲线门槛高低，到账入口都只累加同一数值、两轨等级都不动。 */
     @Test
-    void twoTracksAdvanceIndependently() {
+    void twoTracksAccumulateIndependentlyWithoutLeveling() {
         World world = newWorld();
         String professionId = newProfession("高门槛职业");
         curveRow(professionId, 1, 500, "ENABLED");
@@ -196,45 +179,20 @@ class LevelUpFlowTest extends AbstractApiTest {
 
         Map<String, Object> result = data(adjust(world, campaignCharacter(world.campaignId(), characterId), 300));
 
-        assertThat(result.get("levelAfter")).as("角色轨升到 3 级").isEqualTo(3);
-        assertThat(result.get("professionLevelAfter")).as("职业轨门槛 500 未到").isNull();
-        assertThat(result.get("professionLevelsGained")).isEqualTo(0);
+        assertThat(result.get("levelAfter")).isEqualTo(1);
+        assertThat(result.get("professionLevelAfter")).as("等级原为 NULL、到账不写").isNull();
         assertThat(professionExpOf(characterId)).isEqualTo(300);
+        assertThat(levelOf(characterId)).isEqualTo(1);
     }
 
-    /** 缺行：曲线 {1,3}、当前职业等级 2（表内缺 2）→ 按「≤当前等级的最大行」= 第 1 行 100 判定。 */
-    @Test
-    void professionTrackGapUsesLowerRow() {
-        World world = newWorld();
-        String professionId = newProfession("缺行职业");
-        curveRow(professionId, 1, 100, "ENABLED");
-        curveRow(professionId, 3, 300, "ENABLED");
-        String characterId = createNpcWithNumbers(world.token(), "缺行卡", professionId);
-        // 与「等级 2」一致的累计经验 = 第 1 行 100（经验是累计值，夹具不能造出 level/exp 互相矛盾的状态）
-        jdbc.update("update public.t_character set profession_level = 2, profession_exp = 100"
-                + " where character_id = ?", characterId);
-
-        Map<String, Object> result = data(adjust(world, campaignCharacter(world.campaignId(), characterId), 100));
-
-        // 升到 3 级的累计门槛 = 成本(1) 100 + 成本(2) 100（缺行取第 1 行）= 200；100 + 100 正好够
-        assertThat(result.get("professionLevelAfter")).as("门槛取「≤当前等级的最大行」100 → 升到 3 级")
-                .isEqualTo(3);
-        assertThat(result.get("professionLevelsGained")).isEqualTo(1);
-        assertThat(professionLevelOf(characterId)).isEqualTo(3);
-        assertThat(professionExpOf(characterId)).isEqualTo(200);
-    }
-
-    // ==================== 升级副作用：只重算上限（契约 §45.2 / §4.2） ====================
+    // ==================== 到账副作用：什么都不动（§81.1 / §4.2） ====================
 
     /**
-     * 升级后：三个上限按公式重算、**当前值与属性一律不变**。
-     *
-     * 创建时（等级 1、体质 2、精神 2、敏捷 2）：生命 2/2、精神 2/2、体力 4/4；
-     * 补 300 → 等级 3 后：`max_health = 2`、`max_spirit = 2`、`max_stamina = 3×2 + 2 = 8`，
-     * 当前生命 / 精神 / 体力仍是 2 / 2 / 4，五项属性仍是 3 / 2 / 2 / 2 / 1。
+     * 经验到账**不重算上限、不动当前值、不涨属性、不发属性点**：
+     * 补 300 后等级仍 1，三个上限仍是创建时的 2 / 2 / 4，当前值仍是 2 / 2 / 4，五项属性不变。
      */
     @Test
-    void levelUpRecomputesCapsButKeepsCurrentValuesAndAttributes() {
+    void experienceAwardDoesNotRecomputeCapsOrAttributes() {
         World world = newWorld();
         String characterId = createNpcWithNumbers(world.token(), "上限卡");
         assertThat(maxStaminaOf(characterId)).as("创建口径：1×2 + 2").isEqualTo(4);
@@ -242,23 +200,26 @@ class LevelUpFlowTest extends AbstractApiTest {
 
         data(adjust(world, campaignCharacter(world.campaignId(), characterId), 300));
 
-        assertThat(levelOf(characterId)).isEqualTo(3);
-        assertThat(maxHealthOf(characterId)).as("max_health_point = 体质").isEqualTo(2);
-        assertThat(maxSpiritOf(characterId)).as("max_spirit_point = 精神").isEqualTo(2);
-        assertThat(maxStaminaOf(characterId)).as("max_stamina_point = 3×2 + 敏捷 2").isEqualTo(8);
+        assertThat(levelOf(characterId)).isEqualTo(1);
+        assertThat(maxHealthOf(characterId)).as("到账不重算上限").isEqualTo(2);
+        assertThat(maxSpiritOf(characterId)).isEqualTo(2);
+        assertThat(maxStaminaOf(characterId)).isEqualTo(4);
 
         assertThat(healthOf(characterId)).as("当前值一律不变").isEqualTo(2);
         assertThat(spiritPointOf(characterId)).isEqualTo(2);
-        assertThat(staminaOf(characterId)).as("不回满、不补发").isEqualTo(4);
+        assertThat(staminaOf(characterId)).isEqualTo(4);
 
-        assertThat(strengthOf(characterId)).as("升级不涨属性").isEqualTo(3);
+        assertThat(strengthOf(characterId)).as("到账不涨属性").isEqualTo(3);
         assertThat(constitutionOf(characterId)).isEqualTo(2);
         assertThat(spiritOf(characterId)).isEqualTo(2);
         assertThat(agilityOf(characterId)).isEqualTo(2);
         assertThat(charmOf(characterId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select attr_point from public.t_character where character_id = ?",
+                Integer.class, characterId)).as("到账不发属性点").isNull();
     }
 
-    /** 没升级就**不碰上限**：补 50 停在 1 级，体力上限仍是 4（不是按「未升级」重算出一个别的值）。 */
+    /** 没升级就**不碰上限**：补 50 停在 1 级，体力上限仍是 4。 */
     @Test
     void noLevelUpLeavesCapsUntouched() {
         World world = newWorld();
@@ -271,7 +232,7 @@ class LevelUpFlowTest extends AbstractApiTest {
         assertThat(staminaOf(characterId)).isEqualTo(4);
     }
 
-    // ==================== 手动补发：校验 / 回执 / 日志（§45.3 / §45.6） ====================
+    // ==================== 手动补发：校验 / 回执 / 日志（§45.3 / §45.6 / §81.1） ====================
 
     /** `amount` 必须是 **> 0 的整数**：缺失 / 0 / 负数 / 非整数 → `40000`，且经验一个字不改。 */
     @Test
@@ -294,9 +255,9 @@ class LevelUpFlowTest extends AbstractApiTest {
         assertThat(levelOf(characterId)).as("被拒的补发不改等级").isEqualTo(1);
     }
 
-    /** 回执 4 个升级字段 + 操作日志 `detail` 追加两轨前后等级（§45.3 ② / §45.2 事务与日志）。 */
+    /** 回执等级四项恒「不变」+ 操作日志 `detail` 前后等级相同（§81.1）。 */
     @Test
-    void adjustResponseAndLogExposeLevelUpFields() {
+    void adjustResponseAndLogExposeUnchangedLevelFields() {
         World world = newWorld();
         String professionId = newProfession("日志职业");
         curveRow(professionId, 1, 100, "ENABLED");
@@ -305,31 +266,31 @@ class LevelUpFlowTest extends AbstractApiTest {
         String cc = campaignCharacter(world.campaignId(), characterId);
 
         Map<String, Object> result = data(post("/api/campaigns/" + world.campaignId()
-                + "/characters/" + cc + "/exp", body("amount", 300, "reason", "升级验证"), world.token()));
+                + "/characters/" + cc + "/exp", body("amount", 300, "reason", "到账验证"), world.token()));
 
         assertThat(result.get("expAwarded")).isEqualTo(300);
         assertThat(result.get("expNow")).isEqualTo(300);
-        assertThat(result.get("levelAfter")).isEqualTo(3);
-        assertThat(result.get("levelsGained")).isEqualTo(2);
-        assertThat(result.get("professionLevelAfter")).isEqualTo(3);
-        assertThat(result.get("professionLevelsGained")).isEqualTo(2);
+        assertThat(result.get("levelAfter")).as("到账不升级").isEqualTo(1);
+        assertThat(result.get("levelsGained")).isEqualTo(0);
+        assertThat(result.get("professionLevelAfter")).as("职业轨也不升级（等级原为 NULL）").isNull();
+        assertThat(result.get("professionLevelsGained")).isEqualTo(0);
 
         assertThat(lastLogDetail("CHAR_EXP_ADJUST", cc))
                 .contains("\"amount\":300")
-                .contains("\"reason\":\"升级验证\"")
+                .contains("\"reason\":\"到账验证\"")
                 .contains("\"expBefore\":0")
                 .contains("\"expAfter\":300")
                 .contains("\"levelBefore\":1")
-                .contains("\"levelAfter\":3")
+                .contains("\"levelAfter\":1")
                 .contains("\"professionLevelBefore\":1")
-                .contains("\"professionLevelAfter\":3");
+                .contains("\"professionLevelAfter\":null");
     }
 
-    // ==================== 战斗结算入口（§45.2：两个到账入口都触发） ====================
+    // ==================== 战斗结算入口（§81.1：也只累加） ====================
 
-    /** 战斗结算触发升级：NPC 经验 95 + 胜利 15 = 110 → 升到 2 级，回执带升级字段。 */
+    /** 战斗结算只累加经验：NPC 经验 95 + 胜利 15 = 110 → 等级仍 1，回执等级不变。 */
     @Test
-    void battleSettlementTriggersLevelUp() {
+    void battleSettlementAccumulatesExperienceWithoutLevelUp() {
         World world = newWorld();
         String npcCharacter = createNpcWithNumbers(world.token(), "战斗升级 NPC");
         String otherNpcCharacter = createNpcWithNumbers(world.token(), "战斗陪练 NPC");
@@ -346,29 +307,28 @@ class LevelUpFlowTest extends AbstractApiTest {
         Map<String, Object> award = awardOf(finished, npcCc);
         assertThat(award.get("expAwarded")).isEqualTo(15);
         assertThat(award.get("expNow")).as("95 + 15").isEqualTo(110);
-        assertThat(award.get("levelAfter")).as("110 ≥ 100 → 升到 2 级").isEqualTo(2);
-        assertThat(award.get("levelsGained")).isEqualTo(1);
+        assertThat(award.get("levelAfter")).as("到账不再升级").isEqualTo(1);
+        assertThat(award.get("levelsGained")).isEqualTo(0);
         assertThat(award.get("professionLevelAfter")).isNull();
-        assertThat(levelOf(npcCharacter)).isEqualTo(2);
+        assertThat(levelOf(npcCharacter)).as("等级一个字段都不写").isEqualTo(1);
         assertThat(expOf(npcCharacter)).isEqualTo(110);
-        // 战斗结算日志同样追加两轨升级前后等级（§45.2「事务与日志」）
+        // 战斗结算日志同样保留两轨前后等级（批次 84 起恒相同）
         assertThat(lastLogDetail("BATTLE_EXP_GRANT", npcCharacter))
                 .contains("\"expAfter\":110")
                 .contains("\"levelBefore\":1")
-                .contains("\"levelAfter\":2");
-        // 陪练同样结算（0 经验 + 15），但没到门槛
+                .contains("\"levelAfter\":1");
+        // 陪练同样结算（0 经验 + 15），等级也不变
         assertThat(awardOf(finished, otherCc).get("levelsGained")).isEqualTo(0);
     }
 
     /**
-     * 战斗结算的 `expAwarded = 0`：等级差修正把经验压到 0 时**不产生升级、不写任何字段**
-     * （契约 §45.2「`amount = 0` 不产生升级，也不写「升 0 级」噪声」）。
+     * 战斗结算的 `expAwarded = 0`：等级差修正把经验压到 0 时**什么都不写**（契约 §81.1 /
+     * 旧 §45.2 的「amount = 0 不写噪声」继续有效）。
      *
-     * 构造：NPC 6 级、经验 600（刚好是升 7 级的累计门槛）；对手玩家 1 级；结果 `PLAYER_WIN`
-     * → NPC 负 5 + clamp(1 − 6, ±5) = **0**。若不跳过 0，600 经验会把 NPC 升到 7 级。
+     * 构造：NPC 6 级、经验 600；对手玩家 1 级；结果 `PLAYER_WIN` → NPC 负 5 + clamp(1 − 6, ±5) = **0**。
      */
     @Test
-    void battleZeroAwardDoesNotProduceLevelUp() {
+    void battleZeroAwardDoesNotWriteAnything() {
         World world = newWorld();
         String npcCharacter = createNpcWithNumbers(world.token(), "零经验 NPC");
         jdbc.update("update public.t_character set level = 6, exp = 600 where character_id = ?", npcCharacter);
@@ -389,7 +349,7 @@ class LevelUpFlowTest extends AbstractApiTest {
         Map<String, Object> npcAward = awardOf(finished, npcCc);
         assertThat(npcAward.get("expAwarded")).as("负 5 + clamp(1 − 6, ±5) = 0").isEqualTo(0);
         assertThat(npcAward.get("expNow")).as("经验一个字段都不写").isEqualTo(600);
-        assertThat(npcAward.get("levelAfter")).as("0 经验不触发升级").isEqualTo(6);
+        assertThat(npcAward.get("levelAfter")).as("等级不变").isEqualTo(6);
         assertThat(npcAward.get("levelsGained")).isEqualTo(0);
         assertThat(levelOf(npcCharacter)).isEqualTo(6);
         assertThat(expOf(npcCharacter)).isEqualTo(600);
@@ -399,7 +359,7 @@ class LevelUpFlowTest extends AbstractApiTest {
 
     // ==================== 视图派生字段（契约 §45.3 ①） ====================
 
-    /** 已知等级：`attrCap = level×10`、`expToNextLevel = 100×level`；升级后两个值立刻跟着变。 */
+    /** 视图派生字段只看等级列：补经验不改变它们；改等级列后两个值立刻跟着变。 */
     @Test
     void viewExposesAttrCapAndRoleExpToNextLevel() {
         World world = newWorld();
@@ -413,10 +373,16 @@ class LevelUpFlowTest extends AbstractApiTest {
 
         data(adjust(world, campaignCharacter(world.campaignId(), characterId), 150));
 
-        Map<String, Object> after = viewOf(world.token(), characterId);
-        assertThat(after.get("level")).isEqualTo(2);
-        assertThat(after.get("attrCap")).as("2 × 10").isEqualTo(20);
-        assertThat(after.get("expToNextLevel")).as("2 × 100").isEqualTo(200);
+        Map<String, Object> afterAward = viewOf(world.token(), characterId);
+        assertThat(afterAward.get("level")).as("到账不升级，派生字段也不变").isEqualTo(1);
+        assertThat(afterAward.get("attrCap")).isEqualTo(10);
+        assertThat(afterAward.get("expToNextLevel")).isEqualTo(100);
+
+        // 视图派生字段直接由等级列计算（等级现在只由手动升级端点改；这里直接改列验证公式）
+        setLevel(characterId, 2);
+        Map<String, Object> afterLevel = viewOf(world.token(), characterId);
+        assertThat(afterLevel.get("attrCap")).as("2 × 10").isEqualTo(20);
+        assertThat(afterLevel.get("expToNextLevel")).as("2 × 100").isEqualTo(200);
     }
 
     /** 等级未初始化（建卡没给数值）：两个由等级算的派生字段都是 `null`，不瞎猜成 1 级。 */
@@ -461,6 +427,47 @@ class LevelUpFlowTest extends AbstractApiTest {
         setProfessionLevel(characterId, 7);
         assertThat(viewOf(world.token(), characterId).get("professionExpToNextLevel"))
                 .as("超出表内最大行 → 沿用最后一行").isEqualTo(300);
+    }
+
+    // ==================== 手动升级是唯一的等级变化入口（§81.1） ====================
+
+    /** 补 100 经验等级不动；点一次手动升级才 +1 级（两轨都达门槛时各 +1）。 */
+    @Test
+    void manualLevelUpIsTheOnlyWayToChangeLevel() {
+        World world = newWorld();
+        String professionId = newProfession("手动升级职业");
+        curveRow(professionId, 1, 100, "ENABLED");
+        String characterId = createNpcWithNumbers(world.token(), "手动升级卡", professionId);
+        String cc = campaignCharacter(world.campaignId(), characterId);
+
+        data(adjust(world, cc, 100));
+        assertThat(levelOf(characterId)).as("到账不升级").isEqualTo(1);
+        assertThat(professionLevelOf(characterId)).isNull();
+
+        data(levelUp(world, cc));
+
+        assertThat(levelOf(characterId)).isEqualTo(2);
+        assertThat(expOf(characterId)).as("升级不扣经验").isEqualTo(100);
+        assertThat(maxStaminaOf(characterId)).as("2×2 + 敏捷 2").isEqualTo(6);
+    }
+
+    /** 职业轨升级走手动端点：曲线门槛满足时点一次 → `profession_level + 1`（且不发放属性点）。 */
+    @Test
+    void manualLevelUpDrivesProfessionTrackFromCurve() {
+        World world = newWorld();
+        String professionId = newProfession("手动职业轨");
+        curveRow(professionId, 1, 100, "ENABLED");
+        String characterId = createNpcWithNumbers(world.token(), "手动职业卡", professionId);
+        String cc = campaignCharacter(world.campaignId(), characterId);
+        data(adjust(world, cc, 150));
+
+        data(levelUp(world, cc));
+
+        assertThat(levelOf(characterId)).as("角色轨也达门槛（150 ≥ 100）").isEqualTo(2);
+        assertThat(professionLevelOf(characterId)).as("职业轨 1 → 2").isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+                "select attr_point from public.t_character where character_id = ?",
+                Integer.class, characterId)).as("只有角色轨发 5 点").isEqualTo(5);
     }
 
     // ==================== 夹具 ====================
@@ -508,7 +515,7 @@ class LevelUpFlowTest extends AbstractApiTest {
         return data(post("/api/npc-characters", request, token)).get("characterId").toString();
     }
 
-    /** 职业定义走真实接口（管理员专属）；曲线表没有维护端点，直接落库（夹具）。 */
+    /** 职业定义走真实接口（管理员专属）；曲线表没有维护端点之外的造数入口，直接落库（夹具）。 */
     private String newProfession(String name) {
         String admin = createUserAndLogin("it_b38_admin_" + suffix, Roles.ADMIN);
         return data(post("/api/professions", body("professionName", name + "_" + suffix), admin))
@@ -545,6 +552,13 @@ class LevelUpFlowTest extends AbstractApiTest {
         return resp;
     }
 
+    private ResponseEntity<Map> levelUp(World world, String campaignCharacterId) {
+        ResponseEntity<Map> resp = post("/api/campaigns/" + world.campaignId()
+                + "/characters/" + campaignCharacterId + "/level-up", null, world.token());
+        assertThat(resp.getStatusCode()).as("手动升级应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return resp;
+    }
+
     private String startBattle(World world, int seed) {
         ResponseEntity<Map> resp = post("/api/campaigns/" + world.campaignId() + "/battles",
                 body("mapId", world.mapId(), "randomSeed", seed), world.token());
@@ -574,6 +588,10 @@ class LevelUpFlowTest extends AbstractApiTest {
     private void setProfessionLevel(String characterId, int professionLevel) {
         jdbc.update("update public.t_character set profession_level = ? where character_id = ?",
                 professionLevel, characterId);
+    }
+
+    private void setLevel(String characterId, int level) {
+        jdbc.update("update public.t_character set level = ? where character_id = ?", level, characterId);
     }
 
     private Integer levelOf(String characterId) {

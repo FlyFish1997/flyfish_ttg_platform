@@ -10,37 +10,46 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 角色成长（D65，契约 §45.2）：**经验到账 → 两轨升级 → 只重算上限**的**唯一实现点**。
+ * 角色成长（批次 84 起：**经验只累积、升级由人点**；契约 §81 / 业务规则 §37）。
  *
- * 为什么必须只有一处：两个到账入口（战斗结算 {@code BattleService#settleExperience} 与手动补发
- * {@code CampaignCharacterService#adjustExp}）如果各写一份升级逻辑，迟早会出现「战斗里能连升、手动补发
- * 只升一级」这种两份真源。本类只做规则，不判权限、不写操作日志——那是调用方的事。
+ * <p>本类是**实际卡侧**（`T_CHARACTER`）成长规则的唯一实现；NPC 的战役副本侧由
+ * {@code campaignsnapshot/CampaignSnapshotManager} 逐行镜像同一套口径（落副本表，实际卡一字不动）。
+ * 两个「经验到账」入口（战斗结算 {@code BattleService#settleExperience} 与手动补发
+ * {@code CampaignCharacterService#adjustExp}）仍然只调 {@link #applyExperience}，本类只做规则，
+ * 不判权限、不写操作日志——那是调用方的事。
  *
- * # 两轨规则（契约 §45.2 第 1–5 条）
+ * # 经验到账：只累加（批次 84 改口径）
  *
- * - **角色轨**：从 N 升 N+1 需 {@code 100 × N}；判定用**累计经验**（升到 L 级的总门槛 =
- *   {@code Σ(N=1..L-1) 100N}），**不扣经验**、可连升；等级不设上限。
- * - **职业轨**：{@code profession_id} 为空 → 不加职业经验、不升；非空 → 本次 {@code amount}
- *   **与角色轨同值**加进 {@code profession_exp}。曲线来自 {@code T_PROFESSION_LEVEL_EXP}
- *   （`profession_id` + `profession_level`，**只读启用行**）：第 N 行是「N → N+1 所需」，
- *   累计判定、可连升；**等级超出表内最大行 → 沿用最大行的 `required_exp` 继续**；
- *   **没有任何启用行 → 职业轨不升**（经验照常累加，不报错）。
- * - **升级副作用（只有一件）**：按业务规则契约 §4.2 重算三个上限——
- *   `max_health_point = 体质`、`max_spirit_point = 精神`、
- *   `max_stamina_point = 等级 × 2 + 敏捷`（修正项仍 0）；**当前值一律不动**、
- *   不涨属性、不同步自带清单、不回满（§45.5 效力边界 ②）。
+ * {@link #applyExperience} 只写 `exp` / `profession_exp`：`level` / `profession_level` **不变**、
+ * `levelsGained` / `professionLevelsGained` 回执恒 `0`、**不再重算上限**、不发放属性点。
+ * 到账入口与「两轨同值累加 / 无职业不拿职业经验 / amount = 0 无事发生」的旧口径保持不变。
+ * 旧口径「经验到账即自动升级、可连升多级」（业务规则 §4.1 2026-10-24 条）**已废止**。
+ *
+ * # 手动升级（{@link #levelUp}）
+ *
+ * - **角色轨**：从 L 升 L+1 需**累计经验** {@code 50 × L × (L + 1)}（= `Σ(N=1..L) 100N`，与旧算法同一公式）；
+ *   `exp ≥ 累计门槛` → 可升，点一次 **+1 级**。
+ * - **职业轨**：`profession_id` 非空、该职业有启用曲线行、`profession_exp ≥ 累计门槛` → 可升，点一次 +1 级；
+ *   **无职业 / 曲线为空 → 该轨永远不可升**（不是错误）。
+ * - **一次点击 = 每条轨各自 +1（各自达标时）**：两轨独立、互不否决；**经验不扣减**。
+ * - **属性点发放**：**角色轨每升 1 级 → 未分配属性点 +5**；职业轨升级不发点。
+ * - **升级副作用**：角色轨升级时按业务规则 §4.2 重算三项上限
+ *   （`max_health_point = 体质`、`max_spirit_point = 精神`、`max_stamina_point = 等级 × 2 + 敏捷`），
+ *   **当前值一律不动**、不涨属性、不同步自带天赋 / 技能、不回满资源点。
+ * - 两轨都不可升 → {@link ErrorCode#LEVEL_UP_NOT_AVAILABLE}（40958），**一个字段都不写**。
+ *
+ * # 属性点加点（{@link #allocateAttributes}）
+ *
+ * 五项增量（每项可空 = 0，给了必须 ≥ 1、至少一项；由 {@code CharacterGrowthService} 解析校验）：
+ * 1. 五项基础属性必须全部已初始化，否则 {@code 40000}；
+ * 2. 加后任一项 `> 等级 × 10`（等级 NULL 按 1）→ {@code 40000}（业务规则 §19.3：超限一律 40000、不新增错误码）；
+ * 3. 增量合计 `> attr_point` → {@link ErrorCode#ATTRIBUTE_POINT_NOT_ENOUGH}（40959）。
+ * 通过后：五项 += 增量、`attr_point -= 合计`、重算三项上限（当前值不变）。**只增不减**。
  *
  * # 历史空值怎么读（全项目一条读法）
  *
  * `level` / `profession_level` 为 `NULL` 时按 **1** 起算（与 `BattleService.DEFAULT_LEVEL`、
- * `CharacterStaminaStore`、「等级未填按 1 读」同一口径）。职业轨的 NULL 只在**真的升了**之后才落库，
- * 所以「曲线表为空 → 职业轨不升」不会被写成「职业等级莫名变成 1」。
- *
- * # `amount = 0` 是合法的「无事发生」
- *
- * 战斗结算的等级差修正可能把经验压到 0（契约 §38.7 的 `max(0,基数 + 修正)`）。这时**只返回原值、
- * 一个字段都不写**：契约 §45.2 明确「`amount = 0` 不产生升级，也不写「升 0 级」噪声」。
- * 手动补发入口已经要求 `amount > 0`（§45.6），所以 0 只可能来自战斗。
+ * `CharacterStaminaStore`、「等级未填按 1 读」同一口径）；`attr_point` 为 `NULL` 按 **0** 读。
  */
 @Service
 public class CharacterProgressService {
@@ -50,6 +59,12 @@ public class CharacterProgressService {
 
     /** 角色轨阈值系数：从 N 升 N+1 需 `100 × N`（契约 §45.2 第 1 条）。 */
     private static final int ROLE_LEVEL_EXP_STEP = 100;
+
+    /** 属性上限 = 等级 × 10（业务规则 §4.2；只约束基础五项属性）。 */
+    private static final int ATTR_CAP_PER_LEVEL = 10;
+
+    /** 角色轨每升 1 级发放的未分配属性点（批次 84，用户拍板：每级 5 点）。 */
+    private static final int ATTR_POINTS_PER_LEVEL = 5;
 
     /** 字典 {@code ENABLE_STATUS} 的「启用」：曲线只认启用行。 */
     private static final String STATUS_ENABLED = "ENABLED";
@@ -62,8 +77,11 @@ public class CharacterProgressService {
         this.jdbc = jdbc;
     }
 
+    // ==================== 经验到账（只累加，不再升级） ====================
+
     /**
-     * 经验到账：累加经验、两轨连升、升级时重算上限（**同一事务**，事务边界由调用方决定）。
+     * 经验到账：**只累加经验**、两轨等级不变、不重算上限（批次 84，契约 §81.1；同一事务，
+     * 事务边界由调用方决定）。
      *
      * @param characterId 角色卡 id（不存在 → `40400`，属数据被改坏）
      * @param amount      本次经验增量；`0` = 无事发生，**负数不是合法输入**（调用方必须先校验）
@@ -85,102 +103,251 @@ public class CharacterProgressService {
         Integer professionLevelBefore = professionId == null ? null : levelOf(character.getProfessionLevel());
 
         if (amount == 0) {
-            // 契约 §45.2：amount = 0 不产生升级、不写噪声——连 updated_at 都不碰
+            // 契约 §81.1：amount = 0 不写任何字段（连 updated_at 都不碰）
             return new ProgressResult(expBefore, expBefore, levelBefore, levelBefore, 0,
                     professionLevelBefore,
                     professionId == null ? null : character.getProfessionLevel(),
                     professionId == null ? null : Integer.valueOf(0));
         }
 
-        // ---- 角色轨：累计经验 ≥ 累计门槛就升级，可连升（不设上限、不扣经验）----
         int expAfter = (int) Math.min(Integer.MAX_VALUE, (long) expBefore + amount);
-        int levelAfter = levelBefore;
-        // 门槛是**累计值**（不是「本级再要多少」）：exp 是累计经验，所以直接和「升到下一级所需累计经验」比。
-        long roleThreshold = cumulativeRoleExpToNextLevel(levelAfter);
-        while (expAfter >= roleThreshold) {
-            levelAfter++;
-            roleThreshold = cumulativeRoleExpToNextLevel(levelAfter);
-        }
         character.setExp(expAfter);
-        character.setLevel(levelAfter);
-
-        // ---- 职业轨：无职业 → 职业经验 / 职业等级一个字段都不动（契约 §45.2 第 2 条）----
-        Integer professionLevelAfter;
-        Integer professionLevelsGained;
-        if (professionId == null) {
-            professionLevelAfter = null;
-            professionLevelsGained = null;
-        } else {
+        // 职业轨：无职业 → profession_exp 一个字段都不动；有职业 → 与角色经验同值累加。
+        if (professionId != null) {
             int professionExpBefore = nonNull(character.getProfessionExp());
-            int professionExpAfter = (int) Math.min(Integer.MAX_VALUE, (long) professionExpBefore + amount);
-            character.setProfessionExp(professionExpAfter);
-
-            List<CurveRow> curve = curveOf(professionId);
-            int computed = professionLevelBefore;   // NULL 已按 1 读
-            if (!curve.isEmpty()) {
-                // 门槛同样是**累计值**：升到 L+1 级所需的经验 = Σ(1..L) 的逐级 required_exp
-                Integer cost = costToNextLevel(curve, computed);
-                long professionThreshold = cost == null
-                        ? Long.MAX_VALUE : cumulativeProfessionExpToNextLevel(curve, computed);
-                while (cost != null && professionExpAfter >= professionThreshold) {
-                    computed++;
-                    cost = costToNextLevel(curve, computed);
-                    if (cost != null) {
-                        professionThreshold += cost;
-                    }
-                }
-                if (computed > professionLevelBefore) {
-                    character.setProfessionLevel(computed);
-                }
-            }
-            if (computed > professionLevelBefore) {
-                professionLevelAfter = computed;
-                professionLevelsGained = computed - professionLevelBefore;
-            } else {
-                // 曲线为空 / 没升：等级保持原样（历史 NULL 不会被写成 1）
-                professionLevelAfter = character.getProfessionLevel();
-                professionLevelsGained = 0;
-            }
+            character.setProfessionExp(
+                    (int) Math.min(Integer.MAX_VALUE, (long) professionExpBefore + amount));
         }
-
-        int levelsGained = levelAfter - levelBefore;
-        if (levelsGained > 0) {
-            // 升级副作用只有这一件：重算上限（修正项 0）；当前值全部保持原样（契约 §45.2 / §4.2）
-            character.setMaxHealthPoint(character.getConstitution());
-            character.setMaxSpiritPoint(character.getSpirit());
-            int agility = character.getAgility() == null ? 0 : character.getAgility();
-            character.setMaxStaminaPoint(levelAfter * 2 + agility);
-        }
+        // 批次 84：等级不动（NULL 也不写）、不重算上限、不发放属性点。
         character.setUpdatedAt(LocalDateTime.now());
         characterRepository.save(character);
 
-        return new ProgressResult(expBefore, expAfter, levelBefore, levelAfter, levelsGained,
-                professionLevelBefore, professionLevelAfter, professionLevelsGained);
+        return new ProgressResult(expBefore, expAfter, levelBefore, levelBefore, 0,
+                professionLevelBefore,
+                professionId == null ? null : character.getProfessionLevel(),
+                professionId == null ? null : Integer.valueOf(0));
+    }
+
+    // ==================== 手动升级（实际卡侧） ====================
+
+    /**
+     * 手动升级（实际卡侧，契约 §81.1）：每条**达门槛的轨各 +1 级**；角色轨升级发 5 点未分配属性点；
+     * 两轨都不可升 → `40958`，一个字段都不写。
+     *
+     * <p>调用方（{@code CharacterGrowthService}）已经完成权限判定与「玩家卡 / NPC 副本」分流；
+     * 本方法只做规则与落库。
+     */
+    @Transactional
+    public CharacterGrowthModels.Change levelUp(String characterId) {
+        CharacterEntity character = requireCharacter(characterId);
+        CharacterGrowthModels.State before = stateOf(character);
+
+        boolean roleAvailable = roleLevelUpAvailable(character.getExp(), character.getLevel());
+        String professionId = blankToNull(character.getProfessionId());
+        Integer professionLevel = professionId == null ? null : levelOf(character.getProfessionLevel());
+        boolean professionAvailable = professionId != null
+                && professionLevelUpAvailable(professionId, professionLevel, character.getProfessionExp());
+        if (!roleAvailable && !professionAvailable) {
+            throw new BizException(ErrorCode.LEVEL_UP_NOT_AVAILABLE);
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        if (roleAvailable) {
+            int levelAfter = before.level() + 1;
+            character.setLevel(levelAfter);
+            character.setAttrPoint(nonNull(character.getAttrPoint()) + ATTR_POINTS_PER_LEVEL);
+            // 升级副作用只有这一件：重算上限（修正项 0）；当前值全部保持原样。
+            character.setMaxHealthPoint(character.getConstitution());
+            character.setMaxSpiritPoint(character.getSpirit());
+            character.setMaxStaminaPoint(levelAfter * 2 + nonNull(character.getAgility()));
+        }
+        if (professionAvailable) {
+            character.setProfessionLevel(professionLevel + 1);
+        }
+        character.setUpdatedAt(now);
+        characterRepository.save(character);
+        return new CharacterGrowthModels.Change(before, stateOf(character));
+    }
+
+    // ==================== 属性点加点（实际卡侧） ====================
+
+    /**
+     * 属性点加点（实际卡侧，契约 §81.1 / §2.3 校验顺序）：五项属性未初始化 → `40000`；
+     * 加后超「等级 × 10」→ `40000`；点数不足 → `40959`。通过后属性 += 增量、点数 -= 合计、
+     * 重算三项上限（当前值不变）。
+     *
+     * @param deltas 五项增量（调用方已校验：每项可空，非空 ≥ 1 的整数、至少一项）
+     */
+    @Transactional
+    public CharacterGrowthModels.Change allocateAttributes(String characterId,
+                                                           CharacterGrowthModels.AttributeDeltas deltas) {
+        if (deltas == null || deltas.isEmpty()) {
+            throw new IllegalArgumentException("属性增量必须至少一项（调用方必须先校验）");
+        }
+        CharacterEntity character = requireCharacter(characterId);
+        requireAttributesInitialized(character.getStrength(), character.getConstitution(),
+                character.getSpirit(), character.getAgility(), character.getCharm());
+
+        CharacterGrowthModels.State before = stateOf(character);
+        int attrCap = attrCapOf(character.getLevel());
+        int strengthAfter = addDelta(character.getStrength(), deltas.strength(), "力量", attrCap);
+        int constitutionAfter = addDelta(character.getConstitution(), deltas.constitution(), "体质", attrCap);
+        int spiritAfter = addDelta(character.getSpirit(), deltas.spirit(), "精神", attrCap);
+        int agilityAfter = addDelta(character.getAgility(), deltas.agility(), "敏捷", attrCap);
+        int charmAfter = addDelta(character.getCharm(), deltas.charm(), "魅力", attrCap);
+
+        long total = deltas.total();
+        if (total > before.attrPoint()) {
+            throw new BizException(ErrorCode.ATTRIBUTE_POINT_NOT_ENOUGH,
+                    "未分配属性点不足：本次合计 " + total + " 点，当前只有 " + before.attrPoint() + " 点");
+        }
+
+        character.setStrength(strengthAfter);
+        character.setConstitution(constitutionAfter);
+        character.setSpirit(spiritAfter);
+        character.setAgility(agilityAfter);
+        character.setCharm(charmAfter);
+        character.setAttrPoint(before.attrPoint() - (int) total);
+        // 加点联动：重算三项上限，当前值一律不动（业务规则 §4.2 / §37 R3）。
+        character.setMaxHealthPoint(constitutionAfter);
+        character.setMaxSpiritPoint(spiritAfter);
+        character.setMaxStaminaPoint(before.level() * 2 + agilityAfter);
+        character.setUpdatedAt(LocalDateTime.now());
+        characterRepository.save(character);
+        return new CharacterGrowthModels.Change(before, stateOf(character));
+    }
+
+    // ==================== 视图 / 判定用的派生口径（唯一实现） ====================
+
+    /**
+     * 角色轨「从当前等级升下一级所需」= `100 × 等级(按 1 读)`（契约 §45.3 / §81.4；
+     * 与 {@code NpcCharacterView} 的 `expToNextLevel` 同式，本批 `/board` 也用它）。
+     */
+    public int roleExpToNextLevel(Integer level) {
+        int levelValue = levelOf(level);
+        if (levelValue > Integer.MAX_VALUE / ROLE_LEVEL_EXP_STEP) {
+            return Integer.MAX_VALUE;
+        }
+        return levelValue * ROLE_LEVEL_EXP_STEP;
+    }
+
+    /** 属性上限 = `等级(按 1 读) × 10`（业务规则 §4.2；五项基础属性共用）。 */
+    public int attrCapOf(Integer level) {
+        int levelValue = levelOf(level);
+        if (levelValue > Integer.MAX_VALUE / ATTR_CAP_PER_LEVEL) {
+            return Integer.MAX_VALUE;
+        }
+        return levelValue * ATTR_CAP_PER_LEVEL;
+    }
+
+    /** 角色轨**现在可升**：`exp ≥ 累计门槛`（`exp` 为 NULL 按 0 读；等级 NULL 按 1 读）。 */
+    public boolean roleLevelUpAvailable(Integer exp, Integer level) {
+        return nonNull(exp) >= cumulativeRoleExpToNextLevel(levelOf(level));
     }
 
     /**
-     * 职业轨「从当前职业等级升下一级所需」（视图派生字段，契约 §45.3 / §45.5 ③）：
-     *
-     * - `profession_id` 为空 → `null`；
-     * - 该职业**没有任何启用行** → `null`；
-     * - 其余：取「`profession_level ≤ 当前等级`的最大行」的 `required_exp`；当前等级低于最小行
-     *   （含 NULL 按 1 读后仍缺行）时按**最后一行**，等级高于最大行时同样是最后一行
-     *   （「表外沿用最大行」）。
+     * 职业轨「从当前职业等级升下一级所需」（视图派生字段，契约 §45.3 / §81.4）：
+     * 无职业 / 该职业**没有任何启用行** → `null`；其余取「`profession_level ≤ 当前等级`的最大行」，
+     * 当前等级低于最小行或高于最大行时都按**最后一行**（「表外沿用最大行」）。
      */
+    public Integer professionExpToNextLevel(String professionId, Integer professionLevel) {
+        String id = blankToNull(professionId);
+        if (id == null) {
+            return null;
+        }
+        List<CurveRow> curve = curveOf(id);
+        if (curve.isEmpty()) {
+            return null;
+        }
+        return costToNextLevel(curve, levelOf(professionLevel));
+    }
+
+    /** 兼容既有调用方：读一张实际卡的职业曲线派生字段。 */
     @Transactional(readOnly = true)
     public Integer professionExpToNextLevel(CharacterEntity character) {
         if (character == null) {
             return null;
         }
-        String professionId = blankToNull(character.getProfessionId());
-        if (professionId == null) {
-            return null;
+        return professionExpToNextLevel(character.getProfessionId(), character.getProfessionLevel());
+    }
+
+    /**
+     * 职业轨**现在可升**：有职业 + 曲线非空 + `profession_exp ≥ 累计门槛`。
+     * 曲线为空 / 无职业 → `false`（不是错误，只是不可点）。
+     */
+    public boolean professionLevelUpAvailable(String professionId, Integer professionLevel,
+                                             Integer professionExp) {
+        String id = blankToNull(professionId);
+        if (id == null) {
+            return false;
         }
-        List<CurveRow> curve = curveOf(professionId);
+        List<CurveRow> curve = curveOf(id);
         if (curve.isEmpty()) {
-            return null;
+            return false;
         }
-        return costToNextLevel(curve, levelOf(character.getProfessionLevel()));
+        int level = levelOf(professionLevel);
+        if (costToNextLevel(curve, level) == null) {
+            return false;   // 曲线在某一级断了：永远升不上去
+        }
+        return nonNull(professionExp) >= cumulativeProfessionExpToNextLevel(curve, level);
+    }
+
+    // ==================== 内部：状态 / 校验 / 升级公式 ====================
+
+    private CharacterEntity requireCharacter(String characterId) {
+        if (characterId == null || characterId.isBlank()) {
+            throw new BizException(ErrorCode.NOT_FOUND, "角色卡不存在");
+        }
+        return characterRepository.findById(characterId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "角色卡不存在"));
+    }
+
+    /**
+     * 一张实际卡的成长字段快照（回执 / 日志的前后值都从这里取）。
+     * `professionLevel` 无职业时为 `null`（回执「无职业三项 null」靠它区分）。
+     */
+    private static CharacterGrowthModels.State stateOf(CharacterEntity character) {
+        String professionId = blankToNull(character.getProfessionId());
+        return new CharacterGrowthModels.State(
+                levelOf(character.getLevel()),
+                professionId == null ? null : levelOf(character.getProfessionLevel()),
+                character.getExp(),
+                character.getProfessionExp(),
+                nonNull(character.getAttrPoint()),
+                character.getStrength(), character.getConstitution(), character.getSpirit(),
+                character.getAgility(), character.getCharm(),
+                character.getMaxHealthPoint(), character.getMaxSpiritPoint(),
+                character.getMaxStaminaPoint());
+    }
+
+    /**
+     * 五项基础属性必须全部已初始化（批次 84，契约 §81.1）：建卡没给数值的卡不能加点 →
+     * `40000`（「未初始化」与「填了 0」是两回事）。
+     */
+    private static void requireAttributesInitialized(Integer strength, Integer constitution,
+                                                     Integer spirit, Integer agility, Integer charm) {
+        if (strength == null || constitution == null || spirit == null
+                || agility == null || charm == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "该角色卡没有数值，不能加点");
+        }
+    }
+
+    /**
+     * 加一项增量并做**上限**拦截（业务规则 §19.3：写基础属性超限一律 `40000`，不新增错误码）：
+     * `加后 > 等级 × 10` → `40000`，message 点名上限与当前值。
+     *
+     * <p>Q-05 的「初始值不受上限约束」仍然有效：某属性本来就高于上限时，任何加点都会超限 →
+     * 拒绝（不加），而不是把既有值拉回来。
+     */
+    private static int addDelta(Integer current, Integer delta, String label, int attrCap) {
+        int base = current == null ? 0 : current;
+        int deltaValue = delta == null ? 0 : delta;
+        int after = base + deltaValue;
+        if (after > attrCap) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "属性超过上限（等级 × 10 = " + attrCap + "）：" + label + " " + after + " > " + attrCap);
+        }
+        return after;
     }
 
     /** 读某职业的启用曲线（按等级升序；等级为空的行没有意义，直接过滤掉）。 */
@@ -256,8 +423,8 @@ public class CharacterProgressService {
     }
 
     /**
-     * 一次到账的完整结果（两轨的前后值与升级级数）。调用方据此拼回执视图与操作日志；
-     * 无职业时 `professionLevelBefore` / `professionLevelAfter` / `professionLevelsGained` 为 `null`。
+     * 一次到账的完整结果（两轨的前后值与升级级数）。批次 84 起等级不再变化，
+     * `levelsGained` / `professionLevelsGained` 恒 `0`；无职业时职业三项为 `null`。
      */
     public record ProgressResult(
             int expBefore,

@@ -1147,6 +1147,35 @@ export interface CampaignBoardCharacterView {
   /** 心灵点上限。 */
   maxMindPoint?: number | null
 
+  // ---------- （契约 §81 / 批次 84：`/board` 的 CharacterView 再扩 11 个成长字段）----------
+  //
+  // 全部是**战役生效值**（NPC 读战役镜像副本、玩家卡读实际卡），与上面的数值段同一份
+  // `CampaignSnapshotReader.EffectiveStats`。同样**全部可选**：后端字段落地前是 `undefined`，
+  // 界面按「无值显示 —」处理，不要把可选字段当必填来断言。
+
+  /** 五项**基础**属性 · 力量（`T_CHARACTER.strength` / 副本同名列）。 */
+  strength?: number | null
+  /** 五项**基础**属性 · 体质。 */
+  constitution?: number | null
+  /** 五项**基础**属性 · 精神。 */
+  spirit?: number | null
+  /** 五项**基础**属性 · 敏捷。 */
+  agility?: number | null
+  /** 五项**基础**属性 · 魅力。 */
+  charm?: number | null
+  /** **未分配属性点**（`attr_point` 列；`NULL` 按 0 读，界面按 0 展示）。 */
+  attrPoint?: number | null
+  /** **属性上限** = `等级(按 1 读) × 10`（五项共用；恒非空）。 */
+  attrCap?: number | null
+  /** 角色轨「从当前等级升下一级所需」= `100 × 等级(按 1 读)`（§45.3 同语义）。 */
+  expToNextLevel?: number | null
+  /** 职业轨「从当前职业等级升下一级所需」；无职业 / 曲线空 → `null`（§45.3 同语义）。 */
+  professionExpToNextLevel?: number | null
+  /** 角色轨**现在可升**（`exp ≥ 累计门槛`；`true` 才允许点「升级」）。 */
+  roleLevelUpAvailable?: boolean
+  /** 职业轨**现在可升**（有职业 + 曲线非空 + 累计门槛满足）。 */
+  professionLevelUpAvailable?: boolean
+
   // ---------- （契约 §61.1 第 1 条：`/board` 的 CharacterView 再扩两个数组）----------
   //
   // 形状与 `GET /api/characters/{id}/abilities` 的 `talents[]` / `skills[]` **完全一致**
@@ -2229,7 +2258,12 @@ export interface BattleBuffApplyRequest {
   firstStrike?: number
 }
 
-/** 一条经验结算结果（契约 §38.3 `ExpAwardView`；加升级结果，§45.3）。 */
+/**
+ * 一条经验结算结果（契约 §38.3 `ExpAwardView`）。
+ *
+ * （批次 84 / 契约 §81.1）起经验到账**不再自动升级**：`levelsGained` / `professionLevelsGained`
+ * 恒为 `0`，等级不变；升级改由战役桌面「状态」页的手动「升级」按钮触发（见 {@link CharacterGrowthView}）。
+ */
 export interface ExpAwardView {
   campaignCharacterId: string
   characterId: string
@@ -2238,13 +2272,13 @@ export interface ExpAwardView {
   expAwarded: number
   /** 结算后的角色经验（`T_CHARACTER.exp`）。 */
   expNow: number
-  /** 本次到账后的角色等级。 */
+  /** 结算后的角色等级（批次 84 起不再自动升级，所以 = 结算前的等级）。 */
   levelAfter: number
-  /** 本次升了几级（0 = 没升）。 */
+  /** 本次自动升级了几级（批次 84 起恒 `0`）。 */
   levelsGained: number
-  /** 本次到账后的职业等级；**无职业 → `null`**。 */
+  /** 结算后的职业等级；**无职业 → `null`**。 */
   professionLevelAfter: number | null
-  /** 职业轨升了几级；**无职业 → `null`**。 */
+  /** 职业轨自动升了几级（批次 84 起恒 `0`）/ **无职业 → `null`**。 */
   professionLevelsGained: number | null
 }
 
@@ -2259,7 +2293,11 @@ export interface BattleFinishView extends BattleView {
   expAwards: ExpAwardView[]
 }
 
-/** 手动经验补发（只加）的响应（契约 §38.3 `ExpAdjustView`；加升级结果，§45.3 / §45.6）。 */
+/**
+ * 手动经验补发（只加）的响应（契约 §38.3 `ExpAdjustView`）。
+ *
+ * （批次 84 / 契约 §81.1）起只累加经验、不升级：`levelsGained` / `professionLevelsGained` 恒 `0`。
+ */
 export interface ExpAdjustView {
   campaignCharacterId: string
   characterId: string
@@ -2268,14 +2306,77 @@ export interface ExpAdjustView {
   expAwarded: number
   /** 补发后的角色经验（`expBefore + amount`，此后起不再夹取）。 */
   expNow: number
-  /** 本次到账后的角色等级。 */
+  /** 本次到账后的角色等级（批次 84 起经验到账**不再自动升级**，所以恒等于 `levelBefore`）。 */
   levelAfter: number
-  /** 本次升了几级（0 = 没升）。 */
+  /** 本次自动升级了几级（批次 84 起恒 `0`；升级只能去战役桌面「状态」页手动点）。 */
   levelsGained: number
   /** 本次到账后的职业等级；**无职业 → `null`**。 */
   professionLevelAfter: number | null
-  /** 职业轨升了几级；**无职业 → `null`**。 */
+  /** 职业轨自动升了几级（批次 84 起恒 `0` / 无职业 `null`）。 */
   professionLevelsGained: number | null
+}
+
+// ---------- （契约 §81 / 批次 84：手动升级 + 属性点加点）----------
+
+/**
+ * 五项基础属性的**增量**（加点请求体；契约 §81.2 / 批次 84 冻结稿 §4.2）。
+ *
+ * 每一项可空；**给了就必须是 ≥ 1 的整数**；**至少给一项**（全空 / 0 / 负数 / 非整数 → `40000`）。
+ * 五项基础属性必须**全部已初始化**（都不为 `NULL`），否则同样 `40000`（「该角色卡没有数值，不能加点」）。
+ */
+export interface AttributeDeltas {
+  strength?: number
+  constitution?: number
+  spirit?: number
+  agility?: number
+  charm?: number
+}
+
+/** 五项基础属性的**快照**（`CharacterGrowthView.attrsBefore` / `attrsAfter`；可空按 `null`）。 */
+export interface BaseAttrsView {
+  strength: number | null
+  constitution: number | null
+  spirit: number | null
+  agility: number | null
+  charm: number | null
+}
+
+/**
+ * 手动升级 / 属性点加点的回执（契约 **§81.3 / §81.4**；两个端点**同一形状**）。
+ *
+ * 两个端点都是「一次性写一笔」，回执把**前后值**都带回来：界面据此报
+ * 「等级 A → B（+N 级）」与「未分配属性点 X → Y」，**不需要**在收到回执后再猜一次。
+ * 无职业时职业轨三项为 `null`（不要当 0）。
+ */
+export interface CharacterGrowthView {
+  campaignCharacterId: string
+  characterId: string
+  characterName: string | null
+  /** 升级后的角色等级（= {@link levelAfter}，兼容字段）。 */
+  level: number | null
+  levelBefore: number | null
+  levelAfter: number | null
+  /** 角色轨本次升了几级（手动升级一次最多 1 级；状态页显示据此写「+N 级」）。 */
+  levelsGained: number
+  /** 职业轨三项：**无职业 → 三项都是 `null`**（所以职业轨升级文案也要据此整行不显示）。 */
+  professionLevelBefore: number | null
+  professionLevelAfter: number | null
+  professionLevelsGained: number | null
+  /** 升级后的经验（升级**不扣减**经验；只加不减）。 */
+  exp: number | null
+  professionExp: number | null
+  /** 未分配属性点前后值（`NULL` 按 0 读）。 */
+  attrPointBefore: number | null
+  attrPointAfter: number | null
+  /** 五项基础属性前后快照（加点回执里两者不同；升级回执里通常相同）。 */
+  attrsBefore: BaseAttrsView
+  attrsAfter: BaseAttrsView
+  /** 属性上限 = `等级(按 1 读) × 10`（五项共用）。 */
+  attrCap: number | null
+  /** 升级 / 加点后按 §4.2 重算的三项上限（**当前值不变**，这里只有上限）。 */
+  maxHealthPoint: number | null
+  maxSpiritPoint: number | null
+  maxStaminaPoint: number | null
 }
 
 /** 战斗详情 = 战斗（10 个字段摊平）+ 参战者。 */
