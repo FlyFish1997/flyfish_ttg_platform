@@ -27730,6 +27730,285 @@ await check(
   }
 )
 
+// =====================================================================================
+// 判据 134（批次 87 / D109；契约 §84 / §25.9；冻结稿 `.probe/BATCH87-KICKOFF.md` §2 §5）
+//
+// **管理员能改种族五项基础值**：`基础数据维护 → 种族` 页签的新建 / 编辑弹窗加五项输入
+// （力量 / 体质 / 精神 / 敏捷 / 魅力），列表加「基础值」列（`力/体/精/敏/魅` 紧凑文本；全空 = 「未配置」）。
+// 保存 = 先种族本体（新建 POST / 编辑 PUT `/api/races`）→ 再 `PUT /api/race-attrs/{raceId}`
+// （**整体替换**：弹窗五项原样上送，留空 = NULL）。
+// **本批后端零改动**：接口 / 表 / 字典 / 错误码 / 校验一行不改（沿用 §25.5 整体替换语义）。
+//
+// 自包含夹具：管理员登录后新建唯一名字种族（`批次87种族-<RUN>`），五项 2 / 1 / 0 / 2 / 1；
+// 列表「基础值」列 + `GET /api/race-attrs` 双证据；再编辑：力量 3、**魅力清空** → 列表
+// `3/1/0/2/未配置`（或空位显示空）+ `GET` 回读 strength=3 / charm=null（不是 0）。
+// 负控（接口级）：负数 400/40000；玩家令牌 403/40300。
+// =====================================================================================
+
+/** 批次 87：在种族弹窗里给五项基础值赋值（`null` = 清空输入 → 前端按「未配置」上送 NULL）。 */
+async function b87FillRaceAttrs(dialog, attrs) {
+  for (const code of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+    const input = dialog.locator(`[data-testid="race-form-${code}"] input`).first()
+    await input.waitFor({ state: 'visible', timeout: 15000 })
+    if (attrs[code] === null) {
+      await input.click()
+      await input.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
+      await input.press('Backspace')
+    } else {
+      await input.fill(String(attrs[code]))
+    }
+    // 失焦提交 el-input-number 的 change（回显 / 上送都以轮询断言，不靠固定 sleep）
+    await input.press('Tab')
+  }
+}
+
+/** 批次 87：轮询 `el-input-number` 内部 input 的当前值（编辑回显 / 清空都要等异步回填）。 */
+async function b87WaitInputValue(target, input, expected, label, timeout = 15000) {
+  let last = null
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    last = await input.inputValue().catch(() => null)
+    if (last === String(expected)) {
+      return last
+    }
+    await target.waitForTimeout(120)
+  }
+  throw new Error(
+    `${label}：等 ${timeout}ms 后实际 ${JSON.stringify(last)}，期望 ${JSON.stringify(String(expected))}`
+  )
+}
+
+/** 批次 87：等某个单元格文本满足 `predicate`（入参已去掉所有空白）；失败信息带最后一次实测。 */
+async function b87WaitCellText(target, cell, predicate, label, timeout = 15000) {
+  let last = ''
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    last = ((await cell.innerText().catch(() => '')) ?? '').replace(/\s+/g, '').trim()
+    if (predicate(last)) {
+      return last
+    }
+    await target.waitForTimeout(120)
+  }
+  throw new Error(`${label}：等 ${timeout}ms 后实际「${last}」`)
+}
+
+/** 批次 87：把「基础值」单元格文本解析成数字串（`2/1/0/2/1`；空位 / 「未配置」不出现在数字串里）。 */
+function b87AttrDigits(text) {
+  return (String(text ?? '').match(/\d+/g) ?? []).join('/')
+}
+
+const B87_RACE_NAME = `批次87种族-${RUN}`
+const B87_RACE_DESC = `批次87冒烟：种族基础值管理员界面-${RUN}`
+
+await check(
+  '134（批次 87，契约 §84 / §25.9，D109）：管理员「基础数据维护→种族」新建种族并填五项基础值 2/1/0/2/1 → 列表「基础值」列 + `GET /api/race-attrs` 逐值一致；编辑弹窗回显五项 → 改力量 3 / 魅力清空 → 列表「3/1/0/2/未配置」+ `GET` strength=3 / charm=null；负控负数 400-40000、玩家令牌 403-40300',
+  async () => {
+    const adminSession = await b35NewSession('管理员-批次87')
+    const adminPage = adminSession.page
+    const playerSession = await b35NewSession('玩家-批次87')
+    try {
+      await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+
+      // ---------- ① 管理员菜单「基础数据维护」→ 种族页签 ----------
+      const menuItem = adminPage.locator('.el-menu-item').filter({ hasText: '基础数据维护' }).first()
+      await menuItem.waitFor({ state: 'visible', timeout: 20000 })
+      await menuItem.click()
+      await adminPage.waitForURL(/\/admin\/base-data$/, { timeout: 15000 })
+      await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
+      await adminPage.locator('[data-testid="base-data-tab-race"]').click()
+      await adminPage.locator('[data-testid="race-table"]').waitFor({ state: 'visible', timeout: 15000 })
+
+      // ---------- ② 新建种族：五项 力量 2 / 体质 1 / 精神 0 / 敏捷 2 / 魅力 1 ----------
+      await adminPage.locator('[data-testid="race-create-button"]').click()
+      const createDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建种族' }).first()
+      await createDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await createDialog.locator('[data-testid="race-form-name"]').fill(B87_RACE_NAME)
+      await createDialog.locator('[data-testid="race-form-desc"]').fill(B87_RACE_DESC)
+      await b87FillRaceAttrs(createDialog, {
+        strength: 2,
+        constitution: 1,
+        spirit: 0,
+        agility: 2,
+        charm: 1
+      })
+      await createDialog.locator('[data-testid="race-submit"]').click()
+      await createDialog.waitFor({ state: 'hidden', timeout: 20000 }).catch(async () => {
+        const err = (await createDialog.locator('[data-testid="race-form-error"]').innerText().catch(() => '')) ?? ''
+        throw new Error(`新建种族没提交成功（期望弹窗关闭）：表单提示=${JSON.stringify(err)}`)
+      })
+      await waitForRowText(adminPage, B87_RACE_NAME)
+      let raceRow = adminPage
+        .locator('[data-testid="race-table"] .el-table__row')
+        .filter({ hasText: B87_RACE_NAME })
+        .first()
+      const createdCellText = await b87WaitCellText(
+        adminPage,
+        raceRow.locator('[data-testid="base-data-race-attrs"]'),
+        (t) => b87AttrDigits(t) === '2/1/0/2/1',
+        '新建种族后列表「基础值」列应显示 2/1/0/2/1'
+      )
+      must(
+        b87AttrDigits(createdCellText) === '2/1/0/2/1',
+        `新建种族后列表「基础值」列应是 2/1/0/2/1：实际「${createdCellText}」`
+      )
+
+      // 接口回读（raceId 从 `GET /api/race-attrs` 取，不依赖演示库数值）
+      const attrsAfterCreate = await b31Ok(adminPage, '/api/race-attrs', 'GET', undefined, '读种族基础值')
+      const createdAttr = (attrsAfterCreate ?? []).find((r) => r.raceName === B87_RACE_NAME)
+      must(
+        !!createdAttr,
+        `GET /api/race-attrs 应含新建种族「${B87_RACE_NAME}」：实际 ${JSON.stringify(
+          (attrsAfterCreate ?? []).map((r) => r.raceName)
+        )}`
+      )
+      const raceId = createdAttr.raceId
+      must(
+        createdAttr.strength === 2 &&
+          createdAttr.constitution === 1 &&
+          createdAttr.spirit === 0 &&
+          createdAttr.agility === 2 &&
+          createdAttr.charm === 1,
+        `GET /api/race-attrs 回读五项应逐值 力量 2 / 体质 1 / 精神 0 / 敏捷 2 / 魅力 1：实际 ${JSON.stringify({
+          strength: createdAttr.strength,
+          constitution: createdAttr.constitution,
+          spirit: createdAttr.spirit,
+          agility: createdAttr.agility,
+          charm: createdAttr.charm
+        })}`
+      )
+
+      // ---------- ③ 编辑弹窗：五项回显 → 力量 3 / 魅力清空 → 保存 ----------
+      await raceRow.locator('[data-testid="race-edit"]').click()
+      const editDialog = adminPage.locator('.el-dialog').filter({ hasText: '编辑种族' }).first()
+      await editDialog.waitFor({ state: 'visible', timeout: 15000 })
+      for (const [code, value] of [
+        ['strength', 2],
+        ['constitution', 1],
+        ['spirit', 0],
+        ['agility', 2],
+        ['charm', 1]
+      ]) {
+        await b87WaitInputValue(
+          adminPage,
+          editDialog.locator(`[data-testid="race-form-${code}"] input`).first(),
+          value,
+          `编辑弹窗「${code}」回显五项中的 ${value}`
+        )
+      }
+      await b87FillRaceAttrs(editDialog, {
+        strength: 3,
+        constitution: 1,
+        spirit: 0,
+        agility: 2,
+        charm: null
+      })
+      // 魅力清空后输入框应为空（前端据此上送 NULL）
+      await b87WaitInputValue(
+        adminPage,
+        editDialog.locator('[data-testid="race-form-charm"] input').first(),
+        '',
+        '编辑弹窗「魅力」清空后输入框应为空'
+      )
+      await editDialog.locator('[data-testid="race-submit"]').click()
+      await editDialog.waitFor({ state: 'hidden', timeout: 20000 }).catch(async () => {
+        const err = (await editDialog.locator('[data-testid="race-form-error"]').innerText().catch(() => '')) ?? ''
+        throw new Error(`编辑种族没保存成功（期望弹窗关闭）：表单提示=${JSON.stringify(err)}`)
+      })
+      raceRow = adminPage
+        .locator('[data-testid="race-table"] .el-table__row')
+        .filter({ hasText: B87_RACE_NAME })
+        .first()
+      const editedCellText = await b87WaitCellText(
+        adminPage,
+        raceRow.locator('[data-testid="base-data-race-attrs"]'),
+        (t) =>
+          b87AttrDigits(t) === '3/1/0/2' && (t.includes('未配置') || /\/$/.test(t) || /[-—]$/.test(t)),
+        '编辑保存后列表「基础值」列应显示 3/1/0/2/未配置（或空位显示空）'
+      )
+      must(
+        b87AttrDigits(editedCellText) === '3/1/0/2',
+        `编辑保存后列表「基础值」列的四项数值应是 3/1/0/2：实际「${editedCellText}」`
+      )
+      must(
+        editedCellText.includes('未配置') || /\/$/.test(editedCellText) || /[-—]$/.test(editedCellText),
+        `编辑保存后列表「基础值」列应把清空的魅力显示为「未配置」或空位：实际「${editedCellText}」`
+      )
+
+      // 接口回读：整体替换语义 → 力量 3、魅力 NULL（**不是 0**）
+      const attrsAfterEdit = await b31Ok(adminPage, '/api/race-attrs', 'GET', undefined, '再读种族基础值')
+      const editedAttr = (attrsAfterEdit ?? []).find((r) => r.raceId === raceId)
+      must(!!editedAttr, `GET /api/race-attrs 应仍含该种族（raceId=${raceId}）`)
+      must(
+        editedAttr.strength === 3 &&
+          editedAttr.constitution === 1 &&
+          editedAttr.spirit === 0 &&
+          editedAttr.agility === 2 &&
+          editedAttr.charm === null,
+        `编辑后 GET /api/race-attrs 回读应 力量 3 / 体质 1 / 精神 0 / 敏捷 2 / 魅力 null（留空 = 未配置，不是 0）：实际 ${JSON.stringify({
+          strength: editedAttr.strength,
+          constitution: editedAttr.constitution,
+          spirit: editedAttr.spirit,
+          agility: editedAttr.agility,
+          charm: editedAttr.charm
+        })}`
+      )
+
+      // ---------- ④ 负控（接口级）：负数 400/40000；玩家令牌 403/40300 ----------
+      const negative = await apiProbe(adminPage, `/api/race-attrs/${raceId}`, 'PUT', {
+        strength: -1,
+        constitution: 1,
+        spirit: 0,
+        agility: 2,
+        charm: null
+      })
+      must(
+        negative.status === 400 && negative.body?.code === 40000,
+        `管理员直调 PUT /api/race-attrs/{id} 带负数应 400/40000（§25.5 整体替换的既有校验）：实际 ${negative.status}/${JSON.stringify(
+          negative.body
+        )}`
+      )
+      // 被拒后不得写库（负数在写之前就被拦）
+      const attrsAfterNegative = await b31Ok(adminPage, '/api/race-attrs', 'GET', undefined, '负控后读基础值')
+      const negativeAttr = (attrsAfterNegative ?? []).find((r) => r.raceId === raceId)
+      must(
+        negativeAttr.strength === 3 && negativeAttr.charm === null,
+        `负数被拒后不得改动五项：应仍 力量 3 / 魅力 null：实际 ${JSON.stringify({
+          strength: negativeAttr?.strength,
+          charm: negativeAttr?.charm
+        })}`
+      )
+
+      await loginOn(playerSession.page, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const playerPut = await apiProbe(playerSession.page, `/api/race-attrs/${raceId}`, 'PUT', {
+        strength: 1,
+        constitution: 1,
+        spirit: 0,
+        agility: 2,
+        charm: null
+      })
+      must(
+        playerPut.status === 403 && playerPut.body?.code === 40300,
+        `玩家令牌调 PUT /api/race-attrs/{id} 应 403/40300（管理员专属，§25.5）：实际 ${playerPut.status}/${JSON.stringify(
+          playerPut.body
+        )}`
+      )
+
+      must(
+        adminSession.errors.length === 0,
+        `管理员「基础数据维护→种族」链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
+      )
+      must(
+        playerSession.errors.length === 0,
+        `玩家令牌负控链路不该有未捕获异常：${playerSession.errors.join(' | ')}`
+      )
+      await adminPage.screenshot({ path: path.join(OUT, '134-b87-race-attrs.png') })
+    } finally {
+      await playerSession.context.close()
+      await adminSession.context.close()
+    }
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

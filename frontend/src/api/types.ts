@@ -497,6 +497,23 @@ export interface RaceAttrView {
   charm: number | null
 }
 
+/**
+ * `PUT /api/race-attrs/{raceId}` 的请求体（管理员维护；**批次 87 / D109 起有界面消费方**）。
+ *
+ * **整体替换**（契约 §25.5 / 后端 `RaceAttrDtos.ReplaceRaceAttrRequest`）：五项**原样上送**，
+ * 缺省 / `null` 一律写入 `NULL` = **未配置**——读口（建卡校验）再按 0 读（§25.1）。
+ *
+ * 取值：整数 **≥ 0**；负数 / 非整数 → `40000`。界面按冻结稿把五项全部显式上送（空 = `null`），
+ * 不靠「缺省」表达清空。
+ */
+export interface ReplaceRaceAttrsRequest {
+  strength?: number | null
+  constitution?: number | null
+  spirit?: number | null
+  agility?: number | null
+  charm?: number | null
+}
+
 // ---------- 种族 / 职业定义（契约 §27）----------
 
 /**

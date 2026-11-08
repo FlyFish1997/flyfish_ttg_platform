@@ -7,6 +7,7 @@ import {
   professionApi,
   professionCurveApi,
   raceApi,
+  raceAttrApi,
   skillApi,
   talentApi
 } from '../../api/endpoints'
@@ -19,7 +20,9 @@ import type {
   DictItemView,
   ProfessionCurveView,
   ProfessionView,
+  RaceAttrView,
   RaceView,
+  ReplaceRaceAttrsRequest,
   SkillView,
   TalentView
 } from '../../api/types'
@@ -37,6 +40,9 @@ import type {
  *    `GET /api/races`（启用）∪ `GET /api/races?status=DISABLED`（管理员）按 `raceId` 合并去重；
  *    此后起每行多「自带能力」弹窗（`GET/PUT .../abilities`，整体替换清单，§36.3），
  *    职业表单 / 列表多 `skillSlotLimit`（0~99，0 = 不能装配技能，空按 3 读）；
+ *    **批次 87（契约 §84 / D109）**：种族新建 / 编辑弹窗加**五项基础值**（力量 / 体质 / 精神 / 敏捷 / 魅力），
+ *    保存时在种族写完之后调 `PUT /api/race-attrs/{raceId}`（管理员、整体替换；留空 = 未配置 = `NULL`），
+ *    列表多「基础值」列（`2/1/0/2/1`，全部未配置显示「未配置」）。
  * 3. **职业曲线**：新增（§50）——`/api/professions/{professionId}/level-exp` 的 5 个端点，
  *    职业下拉（取**启用**职业）→ 表格（等级 / 所需经验 / 状态 / 操作）→「新增行」弹窗 + 行内
  *    「编辑」（只改所需经验）/「停用」/「启用」。**没有删除**（删除一律用停用表达，§50.1 口径 3）。
@@ -87,7 +93,7 @@ function hintOf(code: number): string {
       return (
         '参数不合法：请对照契约 §35.3 / §50.3 检查字段——码值 ^[A-Z][A-Z0-9_]{0,63}$、名称必填 ≤ 200、' +
         '排序 0..9999、颜色 #RRGGBB、技能装配上限 0~99、格类型体力 0~99、' +
-        '职业曲线的等级 1..999 与所需经验 1..999999'
+        '职业曲线的等级 1..999 与所需经验 1..999999、种族基础值 ≥ 0 的整数（留空 = 未配置）'
       )
     case 40300:
       return '需要管理员账号（基础数据只有管理员能维护）'
@@ -370,16 +376,55 @@ const raceLoading = ref(false)
 const raceError = ref('')
 const raceActingId = ref('')
 
+// ---- 批次 87（契约 §84 / D109）：种族五项基础值（`GET/PUT /api/race-attrs`）----
+
+/**
+ * 五项基础值的**唯一顺序**（冻结稿 §2；与 `T_RACE_ATTR` 五列同名，也是弹窗 testid 的后缀）：
+ * 力量 / 体质 / 精神 / 敏捷 / 魅力。
+ */
+type RaceAttrKey = 'strength' | 'constitution' | 'spirit' | 'agility' | 'charm'
+
+const RACE_ATTR_FIELDS: Array<{ key: RaceAttrKey; label: string }> = [
+  { key: 'strength', label: '力量' },
+  { key: 'constitution', label: '体质' },
+  { key: 'spirit', label: '精神' },
+  { key: 'agility', label: '敏捷' },
+  { key: 'charm', label: '魅力' }
+]
+
+/** `GET /api/race-attrs` 按 `raceId` 建的映射（列表「基础值」列与编辑弹窗回显的唯一来源）。 */
+const raceAttrsById = ref<Map<string, RaceAttrView>>(new Map())
+/** 基础值列表读失败：**不阻断**种族列表，只提示一次、该列显示「未配置」（冻结稿 §3 第 1 条）。 */
+const raceAttrsError = ref('')
+
+/** 五项值（`null` / `undefined` 都算未配置）→ 紧凑文本 `力/体/精/敏/魅`；全部未配置 → 「未配置」。 */
+function raceAttrTextOf(attr: RaceAttrView | undefined): string {
+  if (!attr) {
+    return '未配置'
+  }
+  const values = RACE_ATTR_FIELDS.map((row) => attr[row.key])
+  if (values.every((v) => v === null || v === undefined)) {
+    return '未配置'
+  }
+  return values.map((v) => (v === null || v === undefined ? '未配置' : String(v))).join('/')
+}
+
 const raceRowViews = computed(() =>
   races.value.map((r) => ({
     ...r,
     statusLabel: statusCodeLabel(r.status),
     statusTag: statusTagOf(r.status),
-    isEnabled: r.status === 'ENABLED'
+    isEnabled: r.status === 'ENABLED',
+    attrText: raceAttrTextOf(raceAttrsById.value.get(r.raceId))
   }))
 )
 
-/** 启用 ∪ 停用，按 `raceId` 去重合并（§35.4：管理员能看到停用项）。 */
+/**
+ * 启用 ∪ 停用，按 `raceId` 去重合并（§35.4：管理员能看到停用项）。
+ *
+ * 基础值（批次 87）与种族列表**并行**读；它失败时只置 {@link raceAttrsError}，
+ * 种族列表照常可用（「基础值」列显示「未配置」），不把整页打成错误。
+ */
 async function loadRaces(): Promise<void> {
   if (!isAdmin.value) {
     races.value = []
@@ -387,17 +432,33 @@ async function loadRaces(): Promise<void> {
   }
   raceLoading.value = true
   raceError.value = ''
+  raceAttrsError.value = ''
   try {
-    const [enabled, disabled] = await Promise.all([raceApi.list(), raceApi.listDisabled()])
+    const [enabled, disabled, attrList] = await Promise.all([
+      raceApi.list(),
+      raceApi.listDisabled(),
+      raceAttrApi.list().catch((e: unknown) => {
+        raceAttrsError.value = errText(e)
+        return [] as RaceAttrView[]
+      })
+    ])
     const merged = new Map<string, RaceView>()
     for (const r of [...(enabled ?? []), ...(disabled ?? [])]) {
       if (r?.raceId && !merged.has(r.raceId)) {
         merged.set(r.raceId, r)
       }
     }
+    const attrMap = new Map<string, RaceAttrView>()
+    for (const a of attrList ?? []) {
+      if (a?.raceId) {
+        attrMap.set(a.raceId, a)
+      }
+    }
     races.value = Array.from(merged.values())
+    raceAttrsById.value = attrMap
   } catch (e) {
     races.value = []
+    raceAttrsById.value = new Map()
     raceError.value = errText(e)
   } finally {
     raceLoading.value = false
@@ -407,20 +468,42 @@ async function loadRaces(): Promise<void> {
 interface RaceForm {
   raceName: string
   raceDesc: string
+  /** 五项基础值（批次 87）：`null` / `undefined` = 留空 = 未配置（保存时写 `NULL`）。 */
+  strength: number | null | undefined
+  constitution: number | null | undefined
+  spirit: number | null | undefined
+  agility: number | null | undefined
+  charm: number | null | undefined
 }
 
 const raceDialogVisible = ref(false)
 const raceEditingId = ref('')
 const raceSaving = ref(false)
 const raceFormError = ref('')
-const raceForm = reactive<RaceForm>({ raceName: '', raceDesc: '' })
+const raceForm = reactive<RaceForm>({
+  raceName: '',
+  raceDesc: '',
+  strength: null,
+  constitution: null,
+  spirit: null,
+  agility: null,
+  charm: null
+})
 
 const raceDialogTitle = computed(() => (raceEditingId.value === '' ? '新建种族' : '编辑种族'))
+
+/** 清空 / 回填五项（新建清空；编辑用 `GET /api/race-attrs` 的映射回显，无行 / 列空 → 空输入）。 */
+function fillRaceAttrs(attr: RaceAttrView | undefined): void {
+  for (const row of RACE_ATTR_FIELDS) {
+    raceForm[row.key] = attr?.[row.key] ?? null
+  }
+}
 
 function openRaceCreate(): void {
   raceEditingId.value = ''
   raceForm.raceName = ''
   raceForm.raceDesc = ''
+  fillRaceAttrs(undefined)
   raceFormError.value = ''
   raceDialogVisible.value = true
 }
@@ -429,8 +512,45 @@ function openRaceEdit(row: RaceView): void {
   raceEditingId.value = row.raceId
   raceForm.raceName = row.raceName
   raceForm.raceDesc = row.raceDesc ?? ''
+  fillRaceAttrs(raceAttrsById.value.get(row.raceId))
   raceFormError.value = ''
   raceDialogVisible.value = true
+}
+
+/** 五项基础值校验：**有值必须 ≥ 0 的整数**；留空放行（= 未配置）。后端 `40000` 兜底。 */
+function validateRaceAttrs(): string {
+  for (const row of RACE_ATTR_FIELDS) {
+    const value = raceForm[row.key]
+    if (value === null || value === undefined) {
+      continue
+    }
+    if (!Number.isInteger(value)) {
+      return `${row.label}基础值必须是整数（留空 = 未配置；小数不允许）`
+    }
+    if (value < 0) {
+      return `${row.label}基础值不能为负数（留空 = 未配置）`
+    }
+  }
+  return ''
+}
+
+/** 五项是否**任一有值**（新建时全空就不建 `T_RACE_ATTR` 行 = 未配置）。 */
+function hasRaceAttrsValue(): boolean {
+  return RACE_ATTR_FIELDS.some((row) => {
+    const value = raceForm[row.key]
+    return value !== null && value !== undefined
+  })
+}
+
+/** 整体替换的请求体：五项**全部显式上送**（空 = `null`），不靠「缺省」表达清空（冻结稿 §2）。 */
+function raceAttrsBody(): ReplaceRaceAttrsRequest {
+  return {
+    strength: raceForm.strength ?? null,
+    constitution: raceForm.constitution ?? null,
+    spirit: raceForm.spirit ?? null,
+    agility: raceForm.agility ?? null,
+    charm: raceForm.charm ?? null
+  }
 }
 
 function validateRaceForm(): string {
@@ -444,7 +564,7 @@ function validateRaceForm(): string {
   if (raceForm.raceDesc.length > 2000) {
     return '种族说明最长 2000 个字符'
   }
-  return ''
+  return validateRaceAttrs()
 }
 
 async function submitRace(): Promise<void> {
@@ -459,19 +579,45 @@ async function submitRace(): Promise<void> {
     return
   }
   const body = { raceName: raceForm.raceName.trim(), raceDesc: raceForm.raceDesc.trim() || null }
+  const creating = raceEditingId.value === ''
+  let raceId = raceEditingId.value
   raceSaving.value = true
   try {
-    if (raceEditingId.value === '') {
-      const created = await raceApi.create(body)
-      ElMessage.success(`种族「${created.raceName}」已创建（默认启用）`)
-    } else {
-      const updated = await raceApi.update(raceEditingId.value, body)
-      ElMessage.success(`种族「${updated.raceName}」已保存`)
+    // 第一段：名称 / 说明（既有逻辑）：新建 → POST，编辑 → PUT。
+    try {
+      if (creating) {
+        const created = await raceApi.create(body)
+        raceId = created.raceId
+        // ⚠️ 立刻转入「编辑态」：第二段失败后用户重试时走 PUT，不会把同一个种族再 POST 一遍
+        //   （否则一失败就建出同名重复种族）。此时弹窗标题变成「编辑种族」是有意的。
+        raceEditingId.value = created.raceId
+      } else {
+        await raceApi.update(raceId, body)
+      }
+    } catch (e) {
+      raceFormError.value = errText(e)
+      return
     }
+
+    // 第二段：五项基础值（整体替换）。**新建且五项全空** → 不建行（= 未配置）；
+    // 编辑无论空不空都要 PUT——把某一项清空也要落 NULL，这就是「整体替换」的语义。
+    if (!creating || hasRaceAttrsValue()) {
+      try {
+        await raceAttrApi.replace(raceId, raceAttrsBody())
+      } catch (e) {
+        raceFormError.value =
+          `名称 / 说明已保存，基础值保存失败：${errText(e)}。` +
+          '弹窗保留，改好后点「保存」只重试基础值（不会重复创建种族）。'
+        await loadRaces()
+        return
+      }
+    }
+
+    ElMessage.success(
+      creating ? `种族「${body.raceName}」已创建（默认启用）` : `种族「${body.raceName}」已保存`
+    )
     raceDialogVisible.value = false
     await loadRaces()
-  } catch (e) {
-    raceFormError.value = errText(e)
   } finally {
     raceSaving.value = false
   }
@@ -1338,6 +1484,15 @@ watch(activeTab, (tab) => {
           </div>
 
           <el-alert v-if="raceError" :title="raceError" type="error" :closable="false" class="alert" data-testid="race-list-error" />
+          <!-- 批次 87（D109）：基础值列表读失败**不阻断**种族列表，只提示一次；该列显示「未配置」 -->
+          <el-alert
+            v-if="raceAttrsError"
+            :title="`种族基础值读取失败（种族列表仍可用，基础值列显示「未配置」）：${raceAttrsError}`"
+            type="warning"
+            :closable="false"
+            class="alert"
+            data-testid="race-attrs-error"
+          />
 
           <el-table v-loading="raceLoading" :data="raceRowViews" border data-testid="race-table">
             <el-table-column label="名称" min-width="200">
@@ -1348,6 +1503,12 @@ watch(activeTab, (tab) => {
             <el-table-column label="说明" min-width="320">
               <template #default="{ row }">
                 <span data-testid="race-row-desc">{{ row.raceDesc || '—' }}</span>
+              </template>
+            </el-table-column>
+            <!-- 批次 87（D109）：五项基础值紧凑文本（力/体/精/敏/魅）；全部未配置显示「未配置」 -->
+            <el-table-column label="基础值" min-width="150">
+              <template #default="{ row }">
+                <span data-testid="base-data-race-attrs">{{ row.attrText }}</span>
               </template>
             </el-table-column>
             <el-table-column label="状态" width="90">
@@ -1398,7 +1559,9 @@ watch(activeTab, (tab) => {
 
           <el-text size="small" type="info" class="note">
             种族维护复用批次 20 已冻结的端点（PUT 只改名称 / 说明，不含状态）；停用后建卡下拉立刻看不到它，
-            历史卡不受影响。种族**值**五项不在本页（`PUT /api/race-attrs/{raceId}` 仍是接口形态）。
+            历史卡不受影响。**批次 87（D109）起基础值五项也在本页维护**：弹窗里填、保存走
+            `PUT /api/race-attrs/{raceId}`（管理员、**整体替换**）；留空 = 未配置（写 NULL，建卡校验按 0 读）；
+            改基础值**不回溯**已建卡（建卡时属性已落库）。
           </el-text>
         </el-tab-pane>
 
@@ -1765,6 +1928,28 @@ watch(activeTab, (tab) => {
             data-testid="race-form-desc"
           />
         </el-form-item>
+
+        <!--
+          批次 87（契约 §84 / D109）：五项**种族基础值**（`T_RACE_ATTR` 五列，顺序固定）。
+          留空 = 未配置（写 NULL，建卡校验按 0 读）；负数不允许；保存为整体替换。
+        -->
+        <el-divider content-position="left">种族基础值（五项，可留空）</el-divider>
+        <el-text size="small" type="info" class="note" data-testid="race-form-attrs-hint">
+          留空 = 未配置（建卡校验按 0 读）；负数不允许；保存为整体替换。
+        </el-text>
+        <div class="race-attrs">
+          <el-form-item v-for="row in RACE_ATTR_FIELDS" :key="row.key" :label="row.label">
+            <el-input-number
+              v-model="raceForm[row.key]"
+              :min="0"
+              :step="1"
+              :precision="0"
+              placeholder="留空 = 未配置"
+              class="race-attr-input"
+              :data-testid="`race-form-${row.key}`"
+            />
+          </el-form-item>
+        </div>
       </el-form>
 
       <el-alert v-if="raceFormError" :title="raceFormError" type="error" :closable="false" class="alert" data-testid="race-form-error" />
@@ -2005,6 +2190,15 @@ watch(activeTab, (tab) => {
 }
 /* 「自带能力」弹窗里的两个多选下拉（种族 / 职业共用一张弹窗） */
 .ability-select {
+  width: 100%;
+}
+/* 批次 87（D109）：种族弹窗里五项基础值的两列布局 */
+.race-attrs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}
+.race-attr-input {
   width: 100%;
 }
 </style>

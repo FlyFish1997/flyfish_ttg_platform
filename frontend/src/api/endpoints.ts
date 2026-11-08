@@ -80,6 +80,7 @@ import type {
   ProfessionView,
   RaceAbilitiesView,
   RaceAttrView,
+  ReplaceRaceAttrsRequest,
   RaceUpsertRequest,
   RaceView,
   SaveBuffRequest,
@@ -612,16 +613,26 @@ export const npcApi = {
 }
 
 /**
- * 种族数值（契约 **§25.5**，接口数 84 → 86 的那两个里前端只用 `GET`）。
+ * 种族数值（契约 **§25.5**，接口数 84 → 86）。
  *
- * **干什么用**：店家建 NPC 时要显示「种族值 / 已分配 X 点 / 剩余 Y 点」，缺了它算不出来。
+ * **干什么用**：店家建 NPC 时要显示「种族值 / 已分配 X 点 / 剩余 Y 点」，缺了它算不出来；
+ * **批次 87 / D109 起管理员还能在「基础数据维护 → 种族」页签直接改五项**
+ * （此前契约 §25.9 写「种族数值界面不做」，本批已翻状态，界面消费方在本文件落地）。
  *
- * `PUT /api/race-attrs/{raceId}`（管理员维护）**本批不做界面**（§25.9），所以这里没有对应方法——
- * 接口契约里有、前端没有消费方，就**不存在于这个文件**，避免半成品入口。
+ * ⚠️ 写那侧的**整体替换**语义见后端 `RaceAttrDtos.ReplaceRaceAttrRequest`：
+ * 五项原样上送、缺省 / `null` 写 `NULL` = 未配置（读口按 0 读），负数 → `40000`。
  */
 export const raceAttrApi = {
   /** **登录即可**（店家建卡要用）。无行或 NULL 的项返回 `null`，调用方按 0 读。 */
-  list: () => http.get<RaceAttrView[]>('/api/race-attrs')
+  list: () => http.get<RaceAttrView[]>('/api/race-attrs'),
+
+  /**
+   * **整体替换**该种族的五项（**仅管理员**；非管理员 `40300`、负数 `40000`、种族不存在 `40400`）。
+   *
+   * 清空某项 = 显式上送 `null`（不要靠「字段缺省」表达清空，避免前后端对缺省读法出现两个真源）。
+   */
+  replace: (raceId: string, body: ReplaceRaceAttrsRequest) =>
+    http.put<RaceAttrView>(`/api/race-attrs/${raceId}`, body)
 }
 
 /**
