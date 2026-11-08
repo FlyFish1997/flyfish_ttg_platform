@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { characterApi, playerApi, professionApi, raceApi, raceAttrApi, assetDefaults } from '../../api/endpoints'
@@ -26,6 +26,7 @@ import {
   RACE_ATTR_ZERO,
   assignedPoints,
   attrDeltaOf,
+  attrMaxOf,
   checkNpcAttrs,
   filledAttrKeys,
   isAttrComplete,
@@ -259,15 +260,24 @@ const filledCount = computed(() => filledAttrKeys(form.attrs).length)
 const attrsComplete = computed(() => isAttrComplete(form.attrs))
 
 /**
- * 单个属性输入框的**输入上限**：`当前值 + 剩余点数`（未填时 = `种族值 + 剩余点数`）。
- * 剩余为 0 时上限 = 当前值 → **加不上去**（契约 §28.6 第 34 条「超过可分配点数时不能增加」）。
- * 这只是输入层的便利；真正的拦截仍在 `checkNpcAttrs` + 服务端。
+ * 种族切换**夹取**（批次 88 / D110）：已填项低于新种族值时抬到种族值；**未填不动**。
+ *
+ * 为什么需要这一步：`el-input-number` 的 `:min` 只在用户下一次点「−」/ 输入时夹取，
+ * **已经填进去的旧值不会**因为 `min` 变大而被改写——切到种族值更高的种族后，
+ * 旧值就会显示成「分配 −N」。这里主动抬到新种族值（分配 0）。
+ * 只在当前表单内夹取：不写库、不改已建卡（冻结稿 §7）。
  */
-function attrMax(key: NpcAttrKey): number {
-  const current = form.attrs[key]
-  const base = typeof current === 'number' ? current : raceNumbers.value[key]
-  return base + Math.max(remaining.value, 0)
-}
+watch(raceNumbers, (now) => {
+  for (const key of NPC_ATTR_KEYS) {
+    const current = form.attrs[key]
+    if (typeof current !== 'number' || !Number.isFinite(current)) {
+      continue
+    }
+    if (current < now[key]) {
+      form.attrs[key] = now[key]
+    }
+  }
+})
 
 /** 单个属性的净增量文案（与 NPC 建卡同一写法）。 */
 function deltaLabel(key: NpcAttrKey): string {
@@ -997,8 +1007,8 @@ onMounted(() => {
                 <el-input-number
                   v-model="form.attrs[key]"
                   :precision="0"
-                  :min="0"
-                  :max="attrMax(key)"
+                  :min="raceNumbers[key]"
+                  :max="attrMaxOf(key, form.attrs, raceNumbers)"
                   placeholder="不填"
                   class="attr-input"
                   :data-testid="`my-card-attr-${key}`"

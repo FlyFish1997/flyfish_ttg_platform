@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -24,6 +24,7 @@ import {
   RACE_ATTR_ZERO,
   assignedPoints,
   attrDeltaOf,
+  attrMaxOf,
   checkNpcAttrs,
   checkNpcLevel,
   filledAttrKeys,
@@ -328,6 +329,26 @@ const precheckIssues = computed(() => {
   const attrIssues = checkNpcAttrs(form.attrs, raceNumbers.value)
   const levelIssue = checkNpcLevel(form.level)
   return levelIssue ? [levelIssue, ...attrIssues] : attrIssues
+})
+
+/**
+ * 种族切换**夹取**（批次 88 / D110）：已填项低于新种族值时抬到种族值；**未填不动**。
+ *
+ * 为什么需要这一步：`el-input-number` 的 `:min` 只在用户下一次点「−」/ 输入时夹取，
+ * **已经填进去的旧值不会**因为 `min` 变大而被改写——切到种族值更高的种族后，
+ * 旧值就会显示成「分配 −N」。这里主动抬到新种族值（分配 0）。
+ * 只在当前表单内夹取：不写库、不改已建卡（冻结稿 §7）。
+ */
+watch(raceNumbers, (now) => {
+  for (const key of NPC_ATTR_KEYS) {
+    const current = form.attrs[key]
+    if (typeof current !== 'number' || !Number.isFinite(current)) {
+      continue
+    }
+    if (current < now[key]) {
+      form.attrs[key] = now[key]
+    }
+  }
 })
 
 function openCreate(): void {
@@ -696,6 +717,8 @@ onMounted(() => {
               <el-input-number
                 v-model="form.attrs[key]"
                 :precision="0"
+                :min="raceNumbers[key]"
+                :max="attrMaxOf(key, form.attrs, raceNumbers)"
                 placeholder="不填"
                 class="attr-input"
                 :data-testid="`npc-attr-${key}`"

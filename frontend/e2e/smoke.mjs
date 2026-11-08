@@ -1989,24 +1989,30 @@ await check('批次16：服务端吊销令牌后，同一文档里打一次受�
 })
 
 // ---- 判据 30：批次 17 角色数值字段（建卡表单 + 详情 + 服务端兜底）----
-await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值建卡后详情显示等级与三类上限（§25）', async () => {
+await check('批次17：NPC 建卡数值——只填部分项被前端拦（且不发请求）、批次 88 新口径「输入上限把合计顶不过 10」、合法数值建卡后详情显示等级与三类上限（§25）', async () => {
   await ensureShopSession()
   const numericNpcName = `批次17冒烟NPC-${RUN}`
 
-  // ① 界面上先填一组**非法**分配（合计 11 点），提交必须被前端拦下（§25.2 第 5 条的镜像）
+  // ① 界面上先填**部分**项（只填三项）→ 提交必须被前端拦下（§25.2 第 2 条的镜像：五项必须同时提供）
+  //
+  // ⚠️ 批次 88（D110）口径变更：NPC 建卡表单补了 `:max="attrMaxOf(...)"`（= 当前值 + 剩余点数），
+  // **UI 已经无法把合计顶过 10**——旧的「五项填 2、再把魅力改成 3 → 合计 11」夹具前提因此失效
+  // （魅力会被告警夹回 2、表单合法、弹窗关闭、`npc-precheck-error` 不可见）。
+  // 现在改用「只填部分项」制造非法态（前端 `checkNpcAttrs` 第 2 条：五项必须同时提供），
+  // 另加一步钉住新口径「输入框无法把合计顶过 10」。
   await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: '新建 NPC' }).click()
   const numDialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
   await numDialog.waitFor({ state: 'visible', timeout: 15000 })
   await numDialog.getByPlaceholder('角色名（必填）').fill(numericNpcName)
-  // （契约 §63.4）：种族 / 性别已必填，先选好再看数值校验——否则红的是「缺必填」而不是「合计≠10」
+  // （契约 §63.4）：种族 / 性别已必填，先选好再看数值校验——否则红的是「缺必填」而不是「属性校验」
   await fillNpcRequiredPickers(page, numDialog, numericNpcName)
   const numInput = (testId) => numDialog.locator(`[data-testid="${testId}"] input`)
   await typeInto(numInput('npc-level-input'), '3')
-  for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+  // 五项只填三项，敏捷 / 魅力**留空** → 前端应报「五项属性必须同时提供」（40000 镜像）
+  for (const key of ['strength', 'constitution', 'spirit']) {
     await typeInto(numInput(`npc-attr-${key}`), '2')
   }
-  await typeInto(numInput('npc-attr-charm'), '3') // 合计 11 点
 
   // 拦截必须发生在「请求发出之前」——`npc-precheck-error` 是 computed 常驻红字，
   // 单看「红字可见」证明不了没发请求（独立验证者 I3 指出：去掉 submit 拦截后红字照样在、30/30 照样绿）。
@@ -2022,17 +2028,67 @@ await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值�
   await precheck.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
   must(
     await precheck.isVisible(),
-    '属性自由分配合计 11 点（≠10）必须被前端在提交前拦下（§25.2 第 5 条）——现在看不到拦截提示'
+    '五项属性只填三项（敏捷 / 魅力留空）必须被前端在提交前拦下（§25.2 第 2 条：五项必须同时提供）——现在看不到拦截提示'
   )
   const precheckText = (await precheck.innerText()).trim()
   must(
-    /40010|10 点|剩余/.test(precheckText),
-    `拦截文案必须说清「合计 10 点 / 40010」：实际「${precheckText}」`
+    /40010|40000|10 点|剩余|五项/.test(precheckText),
+    `拦截文案必须说清「五项 / 合计 10 点 / 40010」：实际「${precheckText}」`
   )
   must(await numDialog.isVisible(), '被拦下时建卡弹窗必须还在（不能把非法请求发出去）')
   must(
     numericCreatePosts === postsBeforeInvalid,
     `非法分配被拦下时**不得发出建卡请求**：点击前 ${postsBeforeInvalid} 次、点击后 ${numericCreatePosts} 次`
+  )
+
+  // ①-1（保留原意图「合计 ≠ 10 被前端拦」）：补齐到五项**都填**、但合计只有 8 点（≠10）→
+  // 再提交仍必须被拦下，文案走 40010 的「必须正好 10 点」那一条，且依旧**不发请求**。
+  await typeInto(numInput('npc-attr-agility'), '1')
+  await typeInto(numInput('npc-attr-charm'), '1')
+  await b35WaitText(
+    page,
+    numDialog.locator('[data-testid="npc-precheck-error"]'),
+    (t) => /40010/.test(t) && /已分配\s*8\s*点/.test(t),
+    '五项合计 8 点（≠10）时前端拦截文案应走 40010「自由分配点必须正好 10 点」'
+  )
+  await numDialog.locator('[data-testid="npc-create-submit"]').click()
+  must(
+    numericCreatePosts === postsBeforeInvalid,
+    `合计≠10 被拦下时同样**不得发出建卡请求**：点击前 ${postsBeforeInvalid} 次、点击后 ${numericCreatePosts} 次`
+  )
+
+  // ①-2（批次 88 新口径）：补齐到五项各 2（合计 10）后，再想把魅力顶到 3 **不会被接受**——
+  // 输入框的 `max`（当前值 + 剩余 = 2 + 0）会把它夹回 2，合计始终 ≤ 10。
+  for (const key of ['agility', 'charm']) {
+    await typeInto(numInput(`npc-attr-${key}`), '2')
+  }
+  await b35WaitText(
+    page,
+    numDialog.locator('[data-testid="npc-points-summary"]'),
+    (t) => /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
+    '五项各 2（合计 10）后点数汇总应是「已分配 10 点 · 剩余 0 点」'
+  )
+  await typeInto(numInput('npc-attr-charm'), '3')
+  await numInput('npc-attr-charm').press('Tab')
+  let charmAfterOverflowAttempt = ''
+  for (let i = 0; i < 50; i += 1) {
+    charmAfterOverflowAttempt = await numInput('npc-attr-charm').inputValue()
+    if (charmAfterOverflowAttempt === '2') {
+      break
+    }
+    await page.waitForTimeout(100)
+  }
+  must(
+    charmAfterOverflowAttempt === '2',
+    `批次 88 新口径：剩余 0 时把魅力改成 3 应被输入框的 max 夹回 2（UI 无法把合计顶过 10）：实际 ${JSON.stringify(
+      charmAfterOverflowAttempt
+    )}`
+  )
+  await b35WaitText(
+    page,
+    numDialog.locator('[data-testid="npc-points-summary"]'),
+    (t) => /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
+    '魅力被夹回 2 后点数汇总应仍是「已分配 10 点 · 剩余 0 点」'
   )
 
   // ② 服务端兜底：直接打接口提交同样的非法分配，必须 400 + 40010（不靠前端拦）
@@ -2058,8 +2114,7 @@ await check('批次17：NPC 建卡数值——合计≠10 被拦、合法数值�
     `直打接口那次必须被计数到（自证计数器没静默失效）：期望 +1，实际 ${postsBeforeInvalid} → ${numericCreatePosts}`
   )
 
-  // ③ 改回合法分配（合计 10 点）并提交
-  await typeInto(numInput('npc-attr-charm'), '2')
+  // ③ 当前就是合法分配（五项各 2 = 合计 10 点；上面把魅力顶 3 已被夹回 2）→ 直接提交
   await numDialog.locator('[data-testid="npc-create-submit"]').click()
   await numDialog.waitFor({ state: 'hidden', timeout: 15000 })
   must(
@@ -28006,6 +28061,378 @@ await check(
       await playerSession.context.close()
       await adminSession.context.close()
     }
+  }
+)
+
+// =====================================================================================
+// 判据 135（批次 88 / D110；契约 §85 / §25.2 / §28.6；冻结稿 `.probe/BATCH88-KICKOFF.md` §2 §5）
+//
+// **分配属性点只能在种族值之上分配**（用户截图 bug：玩家「新建角色卡」弹窗五项能降到 0 →
+// 「种族 5 · 分配 -5」「已分配 -10 点 · 剩余 20 点」）：
+// - 五项属性输入的 `min` = **该种族的种族值**（玩家卡 / NPC 两个建卡表单都要改）；
+// - NPC 建卡同时补 `max`（= 已填值 + 剩余，或种族值 + 剩余）——与「剩余为 0 时加不上去」同口径；
+// - 种族切换时把「已填且低于新种族值」的项抬到种族值（本判据不直接覆盖，覆盖的是输入下界 / 上限）；
+// - 后端零改动：`40010`（低于种族值 / 合计 ≠ 10）继续兜底。
+//
+// 自包含夹具：管理员建一个**五项种族值都 > 0** 的种族（`批次88种族-<RUN>`：
+// 力量 5 / 体质 3 / 精神 2 / 敏捷 2 / 魅力 1）。⚠️ 为什么必须自建而不是用演示种族「人类」：
+// `DemoDataSeeder` 刻意不写 `T_RACE_ATTR`（种族值全空 = 建卡按 0 读），用 0 值种族时
+// 「输入下界 = 0」和「输入下界 = 种族值」行为完全一样，判据就抓不到这个回归。
+// 期望值仍以 `GET /api/race-attrs` **实读**为准（不写死），并把「实读五项都 > 0」作为夹具前置断言。
+// =====================================================================================
+
+const B88_RACE_NAME = `批次88种族-${RUN}`
+const B88_RACE_ATTRS = { strength: 5, constitution: 3, spirit: 2, agility: 2, charm: 1 }
+const B88_PLAYER_CARD_NAME = `批次88属性下界玩家卡-${RUN}`
+const B88_NPC_NAME = `批次88属性下界NPC-${RUN}`
+/** 五项分配（玩家卡测试用）：力量已通过「+」+1，其余 3+2+2+2 = 合计正好 10。 */
+const B88_ATTR_DELTAS = { strength: 1, constitution: 3, spirit: 2, agility: 2, charm: 2 }
+
+await check(
+  '135（批次 88，契约 §85 / §25.2 / §28.6，D110）：玩家 / NPC 建卡五项输入的「−」不得落到种族值以下（空值点「−」= 种族值、再点不更低、「+」= 种族值+1）、NPC 补 max 后超过剩余点数被夹住；五项合计 10 可创建且接口回读 = 种族值+分配；负控低于种族值 400/40010',
+  async () => {
+    const before = pageErrors.length
+
+    // ---------- ① 夹具：管理员建一个五项种族值都 > 0 的种族 ----------
+    const adminSession = await b35NewSession('管理员-批次88')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      const raceId = await b32CreateRace(adminSession.page, B88_RACE_NAME, B88_RACE_ATTRS)
+      must(!!raceId, '判据 135 前置（>0 种族值的种族）应已建好')
+      must(
+        adminSession.errors.length === 0,
+        `管理员建种族链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
+      )
+    } finally {
+      await adminSession.context.close()
+    }
+
+    const playerSession = await b35NewSession('玩家-批次88')
+    try {
+      const playerPage = playerSession.page
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+
+      // ---------- ② 种族值按接口实读（不写死）；五项 > 0 是判据能区分回归的前提 ----------
+      const attrsProbe = await apiProbe(playerPage, '/api/race-attrs', 'GET')
+      must(
+        attrsProbe.status === 200 && attrsProbe.body?.code === 0,
+        `读种族值应成功（登录即可，§25.5）：${attrsProbe.status}/${JSON.stringify(attrsProbe.body)}`
+      )
+      const raceRow = (attrsProbe.body?.data ?? []).find((r) => r.raceName === B88_RACE_NAME)
+      must(
+        !!raceRow,
+        `GET /api/race-attrs 应含夹具种族「${B88_RACE_NAME}」：实际 ${JSON.stringify(
+          (attrsProbe.body?.data ?? []).map((r) => r.raceName)
+        )}`
+      )
+      // 读口口径：行 / 列为空按 0 读（§25.1）；这里五项都应是我们刚写入的值。
+      const race = {
+        strength: raceRow.strength ?? 0,
+        constitution: raceRow.constitution ?? 0,
+        spirit: raceRow.spirit ?? 0,
+        agility: raceRow.agility ?? 0,
+        charm: raceRow.charm ?? 0
+      }
+      const raceId = raceRow.raceId
+      for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+        must(
+          race[key] === B88_RACE_ATTRS[key],
+          `夹具种族实读 ${key} 应 = 写入值 ${B88_RACE_ATTRS[key]}：实际 ${JSON.stringify(race[key])}`
+        )
+        must(
+          race[key] > 0,
+          `夹具种族的五项种族值必须都 > 0（0 值时「输入下界 = 0」与「下界 = 种族值」无法区分，判据失效）：${key}=${JSON.stringify(
+            race[key]
+          )}`
+        )
+      }
+
+      // ---------- ③ 玩家卡「新建角色卡」：空值点「力量 −」→ 落到种族值（不是 0） ----------
+      const racesLoaded = playerPage
+        .waitForResponse(
+          (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/races',
+          { timeout: 15000 }
+        )
+        .catch(() => null)
+      await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+      await racesLoaded
+      await playerPage.getByRole('button', { name: '新建角色卡' }).click()
+      const dialog = playerPage.locator('.el-dialog').filter({ hasText: '新建角色卡' }).first()
+      await dialog.waitFor({ state: 'visible', timeout: 15000 })
+      await dialog.getByPlaceholder('必填').fill(B88_PLAYER_CARD_NAME)
+
+      const raceSelect = dialog.locator('[data-testid="my-card-race-select"]')
+      await raceSelect.waitFor({ state: 'visible', timeout: 15000 })
+      const raceOptions = await b27ReadSelectOptions(
+        playerPage,
+        raceSelect,
+        (texts) => texts.includes(B88_RACE_NAME),
+        15000
+      )
+      must(
+        raceOptions.includes(B88_RACE_NAME),
+        `玩家建卡种族下拉应含夹具种族「${B88_RACE_NAME}」：实际 ${JSON.stringify(raceOptions.slice(-20))}`
+      )
+      await pickFirstOrNamedOption(playerPage, raceSelect, B88_RACE_NAME, '玩家建卡选种族')
+      const genderSelect = dialog.locator('[data-testid="my-card-gender-select"]')
+      if (await genderSelect.isVisible().catch(() => false)) {
+        await pickFirstOrNamedOption(playerPage, genderSelect, '男', '玩家建卡选性别')
+      }
+      // 选种族后属性区应把该种族的种族值显示出来（UI 证据：种族 5 · 未填）
+      await b35WaitText(
+        playerPage,
+        dialog,
+        (t) => t.includes(`种族 ${race.strength}`),
+        '玩家建卡选种族后属性区应显示该种族的种族值'
+      )
+
+      const strengthRoot = dialog.locator('[data-testid="my-card-attr-strength"]')
+      const strengthInput = strengthRoot.locator('input')
+      must(
+        (await strengthInput.inputValue()) === '',
+        `点「−」前五项应都是未填状态：力量输入框实际「${await strengthInput.inputValue()}」`
+      )
+      const pointsSummary = dialog.locator('[data-testid="my-card-points-summary"]')
+      await strengthRoot.locator('.el-input-number__decrease').click()
+      await b87WaitInputValue(
+        playerPage,
+        strengthInput,
+        race.strength,
+        `玩家建卡：空值点「−」后力量应落到种族值 ${race.strength}（不是 0）`
+      )
+      await b35WaitText(
+        playerPage,
+        pointsSummary,
+        (t) => /已分配\s*0\s*点/.test(t) && /剩余\s*10\s*点/.test(t),
+        '玩家建卡点「−」后汇总应是「已分配 0 点 · 剩余 10 点」'
+      )
+
+      // 再点「−」不更低
+      await strengthRoot.locator('.el-input-number__decrease').click()
+      await playerPage.waitForTimeout(150)
+      const afterSecondMinus = await strengthInput.inputValue()
+      must(
+        afterSecondMinus === String(race.strength),
+        `玩家建卡再点「−」不得低于种族值 ${race.strength}：实际 ${JSON.stringify(afterSecondMinus)}`
+      )
+
+      // 点「+」→ 种族值 + 1、已分配 1 / 剩余 9
+      await strengthRoot.locator('.el-input-number__increase').click()
+      await b87WaitInputValue(
+        playerPage,
+        strengthInput,
+        race.strength + 1,
+        '玩家建卡：点「+」后力量应 = 种族值 + 1'
+      )
+      await b35WaitText(
+        playerPage,
+        pointsSummary,
+        (t) => /已分配\s*1\s*点/.test(t) && /剩余\s*9\s*点/.test(t),
+        '玩家建卡点「+」后汇总应是「已分配 1 点 · 剩余 9 点」'
+      )
+
+      // ---------- ④ 五项填满（合计 10）→ 创建成功 → 接口回读 = 种族值 + 分配 ----------
+      for (const key of ['constitution', 'spirit', 'agility', 'charm']) {
+        const input = dialog.locator(`[data-testid="my-card-attr-${key}"] input`)
+        await input.fill(String(race[key] + B88_ATTR_DELTAS[key]))
+        await input.press('Tab')
+      }
+      const expectedAttrs = {
+        strength: race.strength + B88_ATTR_DELTAS.strength,
+        constitution: race.constitution + B88_ATTR_DELTAS.constitution,
+        spirit: race.spirit + B88_ATTR_DELTAS.spirit,
+        agility: race.agility + B88_ATTR_DELTAS.agility,
+        charm: race.charm + B88_ATTR_DELTAS.charm
+      }
+      for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+        await b87WaitInputValue(
+          playerPage,
+          dialog.locator(`[data-testid="my-card-attr-${key}"] input`),
+          expectedAttrs[key],
+          `玩家建卡五项 ${key} 应显示 ${expectedAttrs[key]}（种族值 ${race[key]} + 分配 ${B88_ATTR_DELTAS[key]}）`
+        )
+      }
+      await b35WaitText(
+        playerPage,
+        pointsSummary,
+        (t) => /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
+        '玩家建卡五项合计 10 点后汇总应是「已分配 10 点 · 剩余 0 点」'
+      )
+      const playerDialogText = await dialog.innerText()
+      must(
+        !/分配\s*-\d/.test(playerDialogText),
+        `玩家建卡表单内不得出现负分配文案（「分配 -N」是本次回归的现象）：实际片段 ${JSON.stringify(
+          /.{0,20}分配\s*-\d.{0,10}/.exec(playerDialogText)?.[0] ?? '（未命中）'
+        )}`
+      )
+
+      await dialog.locator('[data-testid="my-card-create-submit"]').click()
+      await dialog.waitFor({ state: 'hidden', timeout: 20000 }).catch(async () => {
+        const err = (await playerPage.locator('[data-testid="my-card-precheck-error"]').innerText().catch(() => '')) ?? ''
+        throw new Error(`玩家建卡没提交成功（期望弹窗关闭）：前端预检提示=${JSON.stringify(err)}`)
+      })
+      await waitForRowText(playerPage, B88_PLAYER_CARD_NAME)
+      const mineProbe = await apiProbe(playerPage, '/api/characters/mine', 'GET')
+      const createdCard = (mineProbe.body?.data ?? []).find((c) => c.characterName === B88_PLAYER_CARD_NAME)
+      must(!!createdCard, `刚创建的玩家卡应出现在 /api/characters/mine：${B88_PLAYER_CARD_NAME}`)
+      const createdView = await b31Ok(
+        playerPage,
+        `/api/characters/${createdCard.characterId}`,
+        'GET',
+        undefined,
+        '读新建玩家卡详情'
+      )
+      for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+        must(
+          createdView[key] === expectedAttrs[key],
+          `接口回读 ${key} 应 = 种族值 ${race[key]} + 分配 ${B88_ATTR_DELTAS[key]} = ${expectedAttrs[key]}：实际 ${JSON.stringify(
+            createdView[key]
+          )}`
+        )
+      }
+      must(
+        createdView.level === 1,
+        `玩家卡等级固定 1（§80.1）：实际 ${JSON.stringify(createdView.level)}`
+      )
+
+      // ---------- ⑤ 负控（接口级）：低于种族值 → 400/40010 且不落库 ----------
+      const belowRaceName = `${B88_PLAYER_CARD_NAME}-低于种族值`
+      const belowRace = await apiProbe(playerPage, '/api/characters', 'POST', {
+        characterName: belowRaceName,
+        gender: 'M',
+        raceId,
+        strength: race.strength - 1,
+        constitution: race.constitution,
+        spirit: race.spirit,
+        agility: race.agility,
+        charm: race.charm
+      })
+      must(
+        belowRace.status === 400 && belowRace.body?.code === 40010,
+        `玩家直调 POST /api/characters 带 strength = 种族值(${race.strength}) − 1 应 400/40010（服务端兜底仍有效，§25.2）：实际 ${belowRace.status}/${JSON.stringify(
+          belowRace.body
+        )}`
+      )
+      const mineAfterBelow = await apiProbe(playerPage, '/api/characters/mine', 'GET')
+      must(
+        !(mineAfterBelow.body?.data ?? []).some((c) => c.characterName === belowRaceName),
+        `低于种族值的建卡被拒后不得落库：${belowRaceName}`
+      )
+
+      // ---------- ⑥ NPC「新建 NPC」：同样有输入下界；超过剩余点数被 max 夹住 ----------
+      await ensureShopSession()
+      const npcRacesLoaded = page
+        .waitForResponse(
+          (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/races',
+          { timeout: 15000 }
+        )
+        .catch(() => null)
+      await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+      await npcRacesLoaded
+      await page.getByRole('button', { name: '新建 NPC' }).click()
+      const npcDialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
+      await npcDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await npcDialog.getByPlaceholder('角色名（必填）').fill(B88_NPC_NAME)
+
+      const npcRaceSelect = npcDialog.locator('[data-testid="npc-race-select"]')
+      const npcRaceOptions = await b27ReadSelectOptions(
+        page,
+        npcRaceSelect,
+        (texts) => texts.includes(B88_RACE_NAME),
+        15000
+      )
+      must(
+        npcRaceOptions.includes(B88_RACE_NAME),
+        `NPC 建卡种族下拉应含夹具种族「${B88_RACE_NAME}」：实际 ${JSON.stringify(npcRaceOptions.slice(-20))}`
+      )
+      await pickFirstOrNamedOption(page, npcRaceSelect, B88_RACE_NAME, 'NPC 建卡选种族')
+      const npcGender = npcDialog.locator('[data-testid="npc-gender-select"]')
+      if (await npcGender.isVisible().catch(() => false)) {
+        await pickFirstOrNamedOption(page, npcGender, '男', 'NPC 建卡选性别')
+      }
+      await b35WaitText(
+        page,
+        npcDialog,
+        (t) => t.includes(`种族 ${race.strength}`),
+        'NPC 建卡选种族后属性区应显示该种族的种族值'
+      )
+
+      const npcStrengthRoot = npcDialog.locator('[data-testid="npc-attr-strength"]')
+      const npcStrengthInput = npcStrengthRoot.locator('input')
+      const npcSummary = npcDialog.locator('[data-testid="npc-points-summary"]')
+      await npcStrengthRoot.locator('.el-input-number__decrease').click()
+      await b87WaitInputValue(
+        page,
+        npcStrengthInput,
+        race.strength,
+        `NPC 建卡：空值点「−」后力量应落到种族值 ${race.strength}（不出现 0 / 负数）`
+      )
+      await b35WaitText(
+        page,
+        npcSummary,
+        (t) => /已分配\s*0\s*点/.test(t) && /剩余\s*10\s*点/.test(t),
+        'NPC 建卡点「−」后汇总应是「已分配 0 点 · 剩余 10 点」'
+      )
+      // 再点「−」不更低
+      await npcStrengthRoot.locator('.el-input-number__decrease').click()
+      await page.waitForTimeout(150)
+      must(
+        (await npcStrengthInput.inputValue()) === String(race.strength),
+        `NPC 建卡再点「−」不得低于种族值 ${race.strength}：实际 ${JSON.stringify(
+          await npcStrengthInput.inputValue()
+        )}`
+      )
+      // 「+」→ 种族值 + 1
+      await npcStrengthRoot.locator('.el-input-number__increase').click()
+      await b87WaitInputValue(page, npcStrengthInput, race.strength + 1, 'NPC 建卡：点「+」后力量应 = 种族值 + 1')
+      // 把剩余 9 点全给体质（值 = 种族值 + 9，正好是当前 max）
+      const npcConInput = npcDialog.locator('[data-testid="npc-attr-constitution"] input')
+      await npcConInput.fill(String(race.constitution + 9))
+      await npcConInput.press('Tab')
+      await b35WaitText(
+        page,
+        npcSummary,
+        (t) => /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
+        'NPC 建卡五项合计 10 点后汇总应是「已分配 10 点 · 剩余 0 点」'
+      )
+      // 剩余 0 时再点「+」：被 max 夹住（不会变成 11 点 / 剩余 -1）
+      await npcStrengthRoot.locator('.el-input-number__increase').click()
+      await page.waitForTimeout(150)
+      const npcAfterOverAttempt = await npcStrengthInput.inputValue()
+      must(
+        npcAfterOverAttempt === String(race.strength + 1),
+        `NPC 建卡剩余 0 时再点「+」应被 max 夹住（力量仍 ${race.strength + 1}）：实际 ${JSON.stringify(
+          npcAfterOverAttempt
+        )}`
+      )
+      await b35WaitText(
+        page,
+        npcSummary,
+        (t) => /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
+        'NPC 建卡超点被夹住后汇总仍应是「已分配 10 点 · 剩余 0 点」'
+      )
+      const npcDialogText = await npcDialog.innerText()
+      must(
+        !/分配\s*-\d/.test(npcDialogText) && !/剩余\s*-\d/.test(npcDialogText),
+        `NPC 建卡表单内不得出现负分配 / 负剩余：实际片段 ${JSON.stringify(
+          /.{0,20}(分配|剩余)\s*-\d.{0,10}/.exec(npcDialogText)?.[0] ?? '（未命中）'
+        )}`
+      )
+      // 本判据只验输入约束，不创建这张 NPC：关掉弹窗
+      await npcDialog.locator('.el-dialog__headerbtn').click()
+      await npcDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      must(
+        playerSession.errors.length === 0,
+        `玩家侧建卡链路不该有未捕获异常：${playerSession.errors.join(' | ')}`
+      )
+    } finally {
+      await playerSession.context.close()
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `NPC 建卡链路不该有未捕获异常：${errs.join(' | ')}`)
+    await page.screenshot({ path: path.join(OUT, '135-b88-attr-lower-bound.png') })
   }
 )
 

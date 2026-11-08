@@ -10,6 +10,11 @@ import type { RaceAttrView } from '../../api/types'
  * **服务端仍是唯一权威**：这里只提前拦，报文用与后端一致的错误码（`40000` / `40010`），
  * 让用户看到的提示与真打到服务端时一致，不出现「前端说合法、后端拒了」。
  *
+ * （批次 88 / D110）**输入框的上下界**也由本模块给：下界 = 该种族值（每项 ≥ 种族值），
+ * 上界 = {@link attrMaxOf}（当前值 + 剩余点数）；**玩家卡建卡与 NPC 建卡共用同一份**，
+ * 不在两个页面里各写一套。`el-input-number` 的 `:min` / `:max` 只夹「用户下一次操作」，
+ * 所以两处表单另有一份「切种族后把已填旧值抬到新种族值」的 watch（本模块不涉及 UI 状态）。
+ *
  * 刻意不判的事：
  * - **上限与资源点当前值**由服务端按公式推导（§25.3），客户端既不算也不提交；
  * - 五项属性**都不填**是合法的（§25.2 第 6 条，旧请求兼容），所以「空」不是错；
@@ -77,7 +82,13 @@ export function isAttrComplete(input: NpcAttrInput): boolean {
   return filledAttrKeys(input).length === NPC_ATTR_KEYS.length
 }
 
-/** 已分配点数 = `Σ(属性 − 种族值)`；没填的项按 0 计。**可能为负**（低于种族值时），照实显示。 */
+/**
+ * 已分配点数 = `Σ(属性 − 种族值)`；没填的项按 0 计。
+ *
+ * **本函数如实计算**（低到种族值以下时会出现负数）——它是判据函数、**不做夹取**；
+ * 正常路径不会为负：表单输入框已用 `min = 种族值` 拦住（批次 88 / D110），
+ * 切种族时也会把已填的旧值抬到新种族值（见两处建卡表单的夹取 watch）。
+ */
 export function assignedPoints(input: NpcAttrInput, race: RaceAttrNumbers): number {
   let sum = 0
   for (const key of NPC_ATTR_KEYS) {
@@ -98,6 +109,25 @@ export function remainingPoints(input: NpcAttrInput, race: RaceAttrNumbers): num
 export function attrDeltaOf(key: NpcAttrKey, input: NpcAttrInput, race: RaceAttrNumbers): number | null {
   const value = input[key]
   return isFilled(value) ? value - race[key] : null
+}
+
+/**
+ * 单个属性输入框的**输入上限**：`当前值 + 剩余点数`（未填时 = `种族值 + 剩余点数`）。
+ *
+ * 剩余为 0 时上限 = 当前值 → **加不上去**（契约 §28.6 第 34 条「超过可分配点数时不能增加」）；
+ * 剩余为负（历史脏值 / 理论不可达）按 0 处理，避免上限反而小于当前值把输入框卡死。
+ *
+ * 这只是输入层的便利（`el-input-number` 的 `:max`）；真正的拦截仍在 {@link checkNpcAttrs} + 服务端。
+ * **玩家卡建卡与 NPC 建卡共用这一份**（批次 88 / D110 提取，避免两份实现各自长歪）。
+ */
+export function attrMaxOf(key: NpcAttrKey, input: NpcAttrInput, race: RaceAttrNumbers): number {
+  const current = input[key]
+  const base = isFilled(current) ? current : race[key]
+  const cap = base + Math.max(remainingPoints(input, race), 0)
+  // 防御：输入框的 `min` 恒为种族值，而 Element Plus 在 `max < min` 时会往控制台抛错。
+  // 正常路径不会出现（`max = 当前值 + 剩余 ≥ 当前值 ≥ 种族值`），但「切种族夹取」生效前的
+  // 瞬间 / 历史脏值仍可能算出 `< 种族值` 的上限，这里直接抬到种族值，保证 `max ≥ min`。
+  return Math.max(cap, race[key])
 }
 
 /** 后端错误码的子集：**只有这两条会落在数值校验上**（§25.6）。 */
