@@ -1329,6 +1329,7 @@ class SchemaInitTest {
                 "LEVEL", "EXP", "PROFESSION_LEVEL", "PROFESSION_EXP",
                 "HEALTH_POINT", "MAX_HEALTH_POINT", "SPIRIT_POINT", "MAX_SPIRIT_POINT",
                 "MIND_POINT", "PROFESSION_POINT", "STAMINA_POINT", "MAX_STAMINA_POINT",
+                "ACTION_POINT",
                 "STRENGTH", "CONSTITUTION", "SPIRIT", "AGILITY", "CHARM", "ATTR_POINT")) {
             assertThat(characterColumn(numeric).get("DATA_TYPE"))
                     .as("%s 应为整型", numeric).isEqualTo("INTEGER");
@@ -1360,6 +1361,7 @@ class SchemaInitTest {
                 "职业点",
                 "当前体力点（上限见 max_stamina_point）",
                 "体力点上限",
+                "当前行动点（上限 = 等级÷10 + 职业等级÷10 + 1，推导值不建列；每战役回合推进时回满；空按上限读）",
                 "力量属性",
                 "体质属性",
                 "精神属性（与「精神值 spirit_point」是两回事）",
@@ -1802,6 +1804,7 @@ class SchemaInitTest {
                         "镜像时的职业点",
                         "镜像时的当前体力点（上限见 max_stamina）",
                         "镜像时的体力点上限",
+                        "镜像 / 战役内当前行动点（上限同公式，推导不建列；每战役回合推进时回满；空按上限读）",
                         "镜像时的力量属性",
                         "镜像时的体质属性",
                         "精神属性（副本；与当前精神值 spirit_point 是两回事）",
@@ -3144,6 +3147,11 @@ class SchemaInitTest {
      * `T_CAMPAIGN_CHARACTER_SNAPSHOT.attr_point` 各 1 列 → 903 + 2 = **905**（表仍 **69**）；
      * 字典 202 → **204**（`OPERATION_ACTION` 追加 `CHAR_LEVEL_UP` / `CHAR_ATTR_ALLOCATE`）；
      * 接口 252 → **254**（手动升级 / 属性点加点两个端点，见 `CharacterGrowthFlowTest`）。
+     *
+     * （批次 86，契约 §83.2 / 业务规则 §39）：`T_CHARACTER.action_point` +
+     * `T_CAMPAIGN_CHARACTER_SNAPSHOT.action_point` 各 1 列 → 905 + 2 = **907**（表仍 **69**）；
+     * 字典 204 不变、错误码 133 不变（本批**不建 40961**）、接口 254 不变——
+     * 行动点只加字段与展示字段，**不实现消耗、不拦截动作、不加端点**。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
@@ -3153,7 +3161,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(905);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(907);
     }
 
     /**

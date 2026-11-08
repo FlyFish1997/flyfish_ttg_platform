@@ -24,6 +24,7 @@
     { "name": "profession_point", "desc": "镜像时的职业点", "type": "整型" },
     { "name": "stamina", "desc": "镜像时的当前体力点（上限见 max_stamina）", "type": "整型" },
     { "name": "max_stamina", "desc": "镜像时的体力点上限", "type": "整型" },
+    { "name": "action_point", "desc": "镜像 / 战役内当前行动点（上限同公式，推导不建列；每战役回合推进时回满；空按上限读）", "type": "整型" },
     { "name": "strength", "desc": "镜像时的力量属性", "type": "整型" },
     { "name": "constitution", "desc": "镜像时的体质属性", "type": "整型" },
     { "name": "spirit_attr", "desc": "精神属性（副本；与当前精神值 spirit_point 是两回事）", "type": "整型" },

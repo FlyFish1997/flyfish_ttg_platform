@@ -173,6 +173,9 @@ public class CampaignCharacterService {
         // 镜像失败随事务回滚——镜像不成功不能算「拉卡成功」。
         campaignSnapshotManager.snapshotCharacterIfNeeded(
                 campaignId, row.getCampaignCharacterId(), character.getCharacterId());
+        // （批次 86，契约 §83.2）：拉卡即把行动点初始化为上限——NPC 落刚建好的副本行，
+        // 玩家卡落实际卡（写入真源与镜像同一分流点，调用方不自己判 character_kind）。
+        campaignSnapshotManager.refillActionPoint(row.getCampaignCharacterId(), now);
         return toView(row);
     }
 
@@ -246,7 +249,11 @@ public class CampaignCharacterService {
             }
         }
         row.setStatus(CampaignCharacterStatuses.ACTIVE);
-        row.setUpdatedAt(LocalDateTime.now());
+        LocalDateTime now = LocalDateTime.now();
+        row.setUpdatedAt(now);
+        // （批次 86，契约 §83.2）：启用与「入战役初始化」一致——行动点回满到生效卡面的上限
+        // （NPC 写副本行、玩家卡写实际卡；等级 / 职业等级取生效卡面）。
+        campaignSnapshotManager.refillActionPoint(campaignCharacterId, now);
         return toView(row);
     }
 

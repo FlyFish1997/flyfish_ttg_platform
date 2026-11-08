@@ -358,6 +358,25 @@ export interface NpcCharacterView {
   expToNextLevel: number | null
   /** 职业轨「从当前职业等级升下一级所需」；**无职业 → `null`**；曲线表无启用行 / 表外 → 见契约 §45.5。 */
   professionExpToNextLevel: number | null
+  // ---- （批次 86 / D108）行动点 2 项（契约 §83）。**只展示**：本批不消耗、不拦截任何动作 ----
+  /**
+   * **当前行动点**。
+   *
+   * 列值 `NULL` 时后端**已回填上限**（「还没发过点 / 历史卡」一律按满值读，**不是 0**）；
+   * 前端仍建议按 `actionPoint ?? actionPointCap` 兜底（老后端字段未落地时不至于显示 `null`）。
+   * 每战役回合推进时全体在用角色回满；本批没有任何动作扣点。
+   */
+  actionPoint: number | null
+  /**
+   * **行动点上限**（派生值、不落库）= `floor(等级 / 10) + floor(职业等级 / 10) + 1`。
+   *
+   * 等级 `NULL` 按 **1** 读；职业等级 `NULL` / 无职业（`professionId` 空）职业项按 **0**；
+   * 整数除法向下取整，结果恒 ≥ 1。例：等级 15 + 职业等级 5 → `1 + 0 + 1 = 2`。
+   *
+   * ⚠️ 与 `attrCap`（等级 × 10）不是一个东西：行动点上限是**每回合回满的少量点数**，
+   * 不参与战斗命中 / 伤害 / 先手公式。
+   */
+  actionPointCap: number | null
 }
 
 /**
@@ -1175,6 +1194,20 @@ export interface CampaignBoardCharacterView {
   roleLevelUpAvailable?: boolean
   /** 职业轨**现在可升**（有职业 + 曲线非空 + 累计门槛满足）。 */
   professionLevelUpAvailable?: boolean
+
+  // ---------- （批次 86 / D108：`/board` 的 CharacterView 追加行动点 2 项）----------
+  //
+  // 与上面两段同口径：**全部可选**（后端字段落地前是 `undefined`），界面按「无值显示 —」处理。
+  // 读的是**战役生效卡面**（NPC 读副本行 / 玩家卡读实际卡），与数值段同一份 EffectiveStats；
+  // **只展示**：本批不消耗、不拦截动作。
+
+  /** **当前行动点**（生效卡面）；列值 `NULL` 时后端已回填上限（历史卡按满值读，**不是 0**）。 */
+  actionPoint?: number | null
+  /**
+   * **行动点上限**（生效卡面等级 / 职业等级推导；等级 `NULL` 按 1、职业等级 `NULL` / 无职业职业项按 0）：
+   * `floor(等级 / 10) + floor(职业等级 / 10) + 1`。每战役回合推进时回满。
+   */
+  actionPointCap?: number | null
 
   // ---------- （契约 §61.1 第 1 条：`/board` 的 CharacterView 再扩两个数组）----------
   //

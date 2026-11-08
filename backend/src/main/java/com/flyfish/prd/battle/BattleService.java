@@ -2960,6 +2960,12 @@ public class BattleService {
                 campaignSnapshotManager.writeProfessionPoint(
                         actor.campaignCharacterId(), professionCap(stats), now);
             }
+            // （批次 86，契约 §83.2）：行动点与体力 / 职业点**同一时点**回满——上限取**生效卡面**
+            // （NPC 副本行 / 玩家卡实际卡）的等级 / 职业等级，与 `/board` 同一个公式实现。
+            // 生效卡面读不出（数据被外力改坏）时跳过，不让一次回合推进因一行脏数据 500。
+            if (campaignSnapshotReader.statsOf(actor.campaignCharacterId()) != null) {
+                campaignSnapshotManager.refillActionPoint(actor.campaignCharacterId(), now);
+            }
         }
 
         // （契约 §78.4 第 2~3 条 / 业务规则 §35 R3 + R4）：**新回合开始**——

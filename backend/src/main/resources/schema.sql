@@ -729,6 +729,7 @@ create table if not exists public.t_campaign_character_snapshot (
     profession_point int,
     stamina int,
     max_stamina int,
+    action_point int,
     strength int,
     constitution int,
     spirit_attr int,
@@ -766,6 +767,7 @@ comment on column public.t_campaign_character_snapshot.mind is '镜像时的心�
 comment on column public.t_campaign_character_snapshot.profession_point is '镜像时的职业点';
 comment on column public.t_campaign_character_snapshot.stamina is '镜像时的当前体力点（上限见 max_stamina）';
 comment on column public.t_campaign_character_snapshot.max_stamina is '镜像时的体力点上限';
+comment on column public.t_campaign_character_snapshot.action_point is '镜像 / 战役内当前行动点（上限同公式，推导不建列；每战役回合推进时回满；空按上限读）';
 comment on column public.t_campaign_character_snapshot.strength is '镜像时的力量属性';
 comment on column public.t_campaign_character_snapshot.constitution is '镜像时的体质属性';
 comment on column public.t_campaign_character_snapshot.spirit_attr is '精神属性（副本；与当前精神值 spirit_point 是两回事）';
@@ -1310,6 +1312,7 @@ create table if not exists public.t_character (
     profession_point int,
     stamina_point int,
     max_stamina_point int,
+    action_point int,
     strength int,
     constitution int,
     spirit int,
@@ -1347,6 +1350,7 @@ comment on column public.t_character.mind_point is '心灵点';
 comment on column public.t_character.profession_point is '职业点';
 comment on column public.t_character.stamina_point is '当前体力点（上限见 max_stamina_point）';
 comment on column public.t_character.max_stamina_point is '体力点上限';
+comment on column public.t_character.action_point is '当前行动点（上限 = 等级÷10 + 职业等级÷10 + 1，推导值不建列；每战役回合推进时回满；空按上限读）';
 comment on column public.t_character.strength is '力量属性';
 comment on column public.t_character.constitution is '体质属性';
 comment on column public.t_character.spirit is '精神属性（与「精神值 spirit_point」是两回事）';

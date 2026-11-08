@@ -245,6 +245,10 @@ public final class CharacterDtos {
      * 派生 3 项（契约 §45，**只读、不落库**）追加在末尾：`attrCap` / `expToNextLevel` /
      * `professionExpToNextLevel`。前两项由等级直接算；第三项要读职业曲线表，所以装配时必须走
      * {@code CharacterService#viewOf}（**不要在控制器里直接调 {@link #of}**）。
+     *
+     * <p>（批次 86，契约 §83.3）末尾再追加**行动点 2 项**：`actionPoint`（当前；NULL 列按上限读）
+     * 与 `actionPointCap`（上限，推导值不落库）。上限的唯一公式实现在
+     * {@code CharacterProgressService#actionPointCapOf}，由 `viewOf` 算好传进来。
      */
     public record NpcCharacterView(
             String characterId,
@@ -287,7 +291,17 @@ public final class CharacterDtos {
             Integer professionPoint,
             Integer attrCap,
             Integer expToNextLevel,
-            Integer professionExpToNextLevel) {
+            Integer professionExpToNextLevel,
+            /**
+             * 当前行动点（批次 86，契约 §83.3 / 业务规则 §39）：**NULL 列按上限读**（历史卡 /
+             * 未初始化 = 满值，不是 0），所以这一项**恒非空**。
+             */
+            Integer actionPoint,
+            /**
+             * 行动点上限（**推导值、不落库**，恒非空）：
+             * `floor(等级 / 10) + floor(职业等级 / 10) + 1`（等级 NULL 按 1、职业等级 NULL / 无职业按 0）。
+             */
+            Integer actionPointCap) {
 
         /**
          * 装配视图（契约 §45.3；体力两项契约 §60.1 第 2 条；立绘两项 §4.2）。
@@ -308,10 +322,14 @@ public final class CharacterDtos {
          */
         public static NpcCharacterView of(CharacterEntity entity, String raceName,
                                           Integer professionExpToNextLevel,
-                                          Integer staminaPoint, Integer maxStaminaPoint) {
+                                          Integer staminaPoint, Integer maxStaminaPoint,
+                                          Integer actionPointCap) {
             Integer level = entity.getLevel();
             // 立绘：列里存的是用户填的值，生效值在这里换算（契约 §4.3「只在读侧解析」）
             String customPortraitUrl = entity.getPortraitUrl();
+            // （批次 86，契约 §83.3）：NULL 列按上限读——「还没发过点 / 历史卡」一律当满值，不是 0。
+            Integer actionPoint = entity.getActionPoint() != null
+                    ? entity.getActionPoint() : actionPointCap;
             return new NpcCharacterView(
                     entity.getCharacterId(), entity.getUserId(), entity.getCharacterKind(),
                     entity.getCharacterName(), entity.getGender(), entity.getRaceId(),
@@ -330,7 +348,9 @@ public final class CharacterDtos {
                     // 五项属性共用同一上限 = 等级 × 10；角色轨到下一级 = 100 × 等级
                     level == null ? null : level * 10,
                     level == null ? null : level * 100,
-                    professionExpToNextLevel);
+                    professionExpToNextLevel,
+                    // （批次 86，契约 §83.3）：当前 / 上限（上限由调用方按唯一公式算好传入）
+                    actionPoint, actionPointCap);
         }
     }
 }

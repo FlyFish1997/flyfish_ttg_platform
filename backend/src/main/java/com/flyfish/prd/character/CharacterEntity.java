@@ -133,6 +133,16 @@ public class CharacterEntity {
     @Column(name = "MAX_STAMINA_POINT")
     private Integer maxStaminaPoint;
 
+    /**
+     * 当前行动点（批次 86，契约 §83 / 业务规则 §39）：**只存当前值**，
+     * 上限 = `floor(等级 / 10) + floor(职业等级 / 10) + 1` 是推导值、不建列；
+     * 每战役回合推进时回满；**NULL 按上限读**（历史卡 / 未初始化 = 满值，不是 0）。
+     *
+     * <p>本批**不消耗**行动点、不拦截任何动作（用户拍板「先把字段加上去，怎么消耗之后会再定」）。
+     */
+    @Column(name = "ACTION_POINT")
+    private Integer actionPoint;
+
     @Column(name = "BACKGROUND", length = 2000)
     private String background;
 
@@ -409,5 +419,14 @@ public class CharacterEntity {
 
     public void setMaxStaminaPoint(Integer maxStaminaPoint) {
         this.maxStaminaPoint = maxStaminaPoint;
+    }
+
+    /** 当前行动点；**NULL 按上限读**（读法在服务层，列本身保持可空）。 */
+    public Integer getActionPoint() {
+        return actionPoint;
+    }
+
+    public void setActionPoint(Integer actionPoint) {
+        this.actionPoint = actionPoint;
     }
 }

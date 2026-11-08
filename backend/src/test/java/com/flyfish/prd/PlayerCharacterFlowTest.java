@@ -34,6 +34,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
      * （契约 §28.2 / D35）起玩家卡建卡**也能带数值**，
      * 所以数值项不再恒为 `null`——但字段本身**始终在响应形状里**，精确集合的断言仍然有意义：
      * 它守的是「不多出一个来路不明的字段」。给不给数值由 {@link PlayerCharacterNumericFlowTest} 覆盖。
+     *
+     * （批次 86，契约 §83.3）末尾再加**行动点 2 项**（`actionPoint` / `actionPointCap`）。
      */
     private static final Set<String> CARD_FIELDS = Set.of(
             "characterId", "userId", "characterKind", "characterName", "gender", "raceId",
@@ -43,7 +45,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
             "strength", "constitution", "spirit", "agility", "charm",
             "healthPoint", "maxHealthPoint", "spiritPoint", "maxSpiritPoint",
             "staminaPoint", "maxStaminaPoint", "mindPoint", "professionPoint",
-            "attrCap", "expToNextLevel", "professionExpToNextLevel");
+            "attrCap", "expToNextLevel", "professionExpToNextLevel",
+            "actionPoint", "actionPointCap");
 
     // ---------- 建卡 ----------
 

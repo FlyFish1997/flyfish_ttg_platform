@@ -27364,6 +27364,372 @@ await check(
   }
 )
 
+// =====================================================================================
+// 判据 132 / 133（批次 86 / D108；契约 §83；冻结稿 `.probe/BATCH86-KICKOFF.md` §5 §7）
+//
+// **角色「当前行动点 / 行动点上限」**：
+// - 上限是**推导值**（不建列）= `floor(等级 / 10) + floor(职业等级 / 10) + 1`
+//   （等级 NULL 按 1 读；职业等级 NULL / 无职业 → 职业项 0）；
+// - 两列只存**当前值**，`NULL 当前值按上限读`（历史卡当满值，不是 0）；
+// - **每战役回合推进时全体在用角色回满**（与体力 / 职业点同一时点）；建卡 / 拉卡 / 入战役初始化为上限；
+// - 本批**不消耗行动点、不拦截任何动作、不加错误码**——判据里**不断言任何扣点 / 拒绝行为**
+//   （用户明确「怎么消耗之后会再定」；「行动点不足 40961」留给消耗批）。
+//
+// 132 = 展示：NPC 详情页 / 战役桌面「状态」页 / 玩家「我的角色卡」详情 都显示「当前 / 上限」，
+//       `/board` 两字段一致（NPC 等级 9 → 1 / 1；玩家卡等级固定 1 → 1 / 1）；
+// 133 = 上限随等级涨 + 回合推进回满：等级 9 cap 1 → 补 4500 经验手动升到 10 级 cap 2、**当前值不变**
+//       → 结束回合（单角色战役自动推进回合）→ 回合推进时回满 2 / 2。
+//
+// 自包含夹具：本轮自建剧本 / 章节 / 战役 / 地图 + 新 NPC（等级 9、无职业）+ 新玩家卡（等级固定 1）。
+// 期望值全部由公式手算：等级 9 → floor(9/10)=0 + 0 + 1 = 1；等级 10 → 1 + 0 + 1 = 2；等级 1 → 1。
+// =====================================================================================
+
+/** 批次 86：建一张指定等级的店家 NPC（无职业 → 职业等级项按 0）并启用，返回 `characterId`。 */
+async function b86CreateNpc(name, level, numbers) {
+  const created = await b31Ok(
+    page,
+    '/api/npc-characters',
+    'POST',
+    { characterName: name, ...(await cardRequiredFields(page)), level, ...numbers },
+    `建 NPC「${name}」（等级 ${level}）`
+  )
+  await b31Ok(page, `/api/npc-characters/${created.characterId}/enable`, 'POST', undefined, `启用 NPC「${name}」`)
+  return created.characterId
+}
+
+/**
+ * 批次 86：等某个 testid 的文本里出现「当前 / 上限」这对数（容错前后缀，例如「行动点 1 / 1（每回合回满）」）。
+ *
+ * 用**数对**匹配而不是整句相等：`1 / 1` 与 `1 / 10`、`11 / 2` 必须能区分
+ * （`(?:^|\D)…(?!\d)` 卡边界），但不强求文案里除了这对数什么都没有——
+ * 判据要断的是「当前值 / 上限值」，不是排版。
+ */
+async function b86WaitPairText(target, testId, current, cap, label, timeout = 15000) {
+  const pattern = new RegExp(`(?:^|\\D)${current}\\s*/\\s*${cap}(?!\\d)`)
+  let text = ''
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    text = ((await target.locator(`[data-testid="${testId}"]`).innerText().catch(() => '')) ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (pattern.test(text)) {
+      return text
+    }
+    await target.waitForTimeout(120)
+  }
+  throw new Error(`${label}：${testId} 应出现「${current} / ${cap}」，等 ${timeout}ms 后实际「${text}」`)
+}
+
+const B86A_NPC_NAME = `批次86行动点NPC-${RUN}`
+const B86A_PLAYER_CARD_NAME = `批次86行动点玩家卡-${RUN}`
+const B86A_SCENARIO_NAME = `批次86行动点剧本-${RUN}`
+const B86A_CHAPTER_NAME = `批次86行动点章节-${RUN}`
+const B86A_CAMPAIGN_NAME = `批次86行动点战役-${RUN}`
+const B86A_MAP_NAME = `批次86行动点地图-${RUN}`
+
+/** 五项各 2（自由分配 10 点；演示种族族值全 0）——行动点只看等级，数值只为建卡合法。 */
+const B86_ATTRIBUTES = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+/** 展示用例的 NPC 等级：9 → floor(9/10) + 职业项 0 + 1 = 1。 */
+const B86_NPC_LEVEL = 9
+
+await check(
+  '132（批次 86，契约 §83）：行动点展示——等级 9 NPC 详情页「1 / 1」、战役桌面「状态」页「1 / 1」、玩家卡（等级固定 1）「我的角色卡」详情「1 / 1」，`/board` 两字段（actionPoint / actionPointCap）一致；上限 = 等级÷10 + 职业等级÷10 + 1（无职业职业项 0、NULL 当前值按上限读）（D108）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 夹具：本轮剧本 / 章节 / 战役 / 地图 + 等级 9 的店家 NPC（无职业） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B86A_SCENARIO_NAME,
+      chapterName: B86A_CHAPTER_NAME,
+      campaignName: B86A_CAMPAIGN_NAME,
+      mapName: B86A_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(
+      !!fresh.campaignId && !!fresh.mapId,
+      `判据 132 的战役 / 地图应已建好：${JSON.stringify(fresh)}`
+    )
+    const campaignId = fresh.campaignId
+    const npcId = await b86CreateNpc(B86A_NPC_NAME, B86_NPC_LEVEL, B86_ATTRIBUTES)
+    const ccNpc = await b31PlaceCard(page, campaignId, npcId, '行动点 NPC')
+
+    // ---------- ② 接口真值：NPC 视图两字段（等级 9 → cap 1；当前值 NULL 按 cap 读）----------
+    const npcView = await b32Npc(npcId)
+    must(
+      npcView.level === B86_NPC_LEVEL && npcView.actionPoint === 1 && npcView.actionPointCap === 1,
+      `等级 9 / 无职业的 NPC：actionPointCap 应为 floor(9/10) + 0 + 1 = 1，且 actionPoint 应按上限读为 1：实际 ${JSON.stringify(
+        { level: npcView.level, actionPoint: npcView.actionPoint, actionPointCap: npcView.actionPointCap }
+      )}`
+    )
+
+    // ---------- ③ NPC 详情页（实际卡）：行动点「1 / 1」----------
+    await page.goto(`${BASE}/npc-characters/${npcId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="npc-numbers"]').waitFor({ state: 'visible', timeout: 25000 })
+    await b84WaitStateText(page, 'npc-level', '9', 'NPC 详情页等级应显示 9')
+    await b86WaitPairText(page, 'npc-detail-action-point', 1, 1, 'NPC 详情页行动点（等级 9）')
+
+    // ---------- ④ 战役桌面「状态」页：行动点「1 / 1」+ /board 回读 ----------
+    await b84OpenStatePanel(page, '/campaigns', campaignId)
+    await b84WaitStateText(page, 'board-state-level', '9', '状态页等级应显示 9')
+    await b86WaitPairText(page, 'board-state-action-point', 1, 1, '状态页行动点（等级 9）')
+    const boardNpc = await b84BoardRow(page, campaignId, ccNpc)
+    must(
+      boardNpc.level === 9 && boardNpc.actionPoint === 1 && boardNpc.actionPointCap === 1,
+      `/board 的 NPC 行应回读 等级 9 / actionPoint 1 / actionPointCap 1：实际 ${JSON.stringify({
+        level: boardNpc.level,
+        actionPoint: boardNpc.actionPoint,
+        actionPointCap: boardNpc.actionPointCap
+      })}`
+    )
+
+    // ---------- ⑤ 玩家卡：等级固定 1 → 行动点 1 / 1（建卡初始化）----------
+    const playerSession = await b35NewSession('玩家-批次86行动点')
+    try {
+      const playerPage = playerSession.page
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const me = await b31Ok(playerPage, '/api/users/me', 'GET', undefined, '读玩家账号')
+      const playerCard = await b31Ok(
+        playerPage,
+        '/api/characters',
+        'POST',
+        {
+          characterName: B86A_PLAYER_CARD_NAME,
+          gender: 'M',
+          raceId: (await cardRequiredFields(playerPage)).raceId,
+          ...B86_ATTRIBUTES
+        },
+        `玩家建卡「${B86A_PLAYER_CARD_NAME}」`
+      )
+      const playerCardId = playerCard.characterId
+      await b31Ok(playerPage, `/api/characters/${playerCardId}/enable`, 'POST', undefined, '启用玩家卡')
+      const playerCardView = await b31Ok(
+        playerPage,
+        `/api/characters/${playerCardId}`,
+        'GET',
+        undefined,
+        '读玩家卡详情'
+      )
+      must(
+        playerCardView.level === 1 && playerCardView.actionPoint === 1 && playerCardView.actionPointCap === 1,
+        `玩家卡等级固定 1 → actionPointCap = floor(1/10) + 0 + 1 = 1，且 actionPoint 按上限读为 1：实际 ${JSON.stringify(
+          {
+            level: playerCardView.level,
+            actionPoint: playerCardView.actionPoint,
+            actionPointCap: playerCardView.actionPointCap
+          }
+        )}`
+      )
+
+      // 玩家「我的角色卡」详情：行动点「1 / 1」（my-card-detail-action-point）
+      await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+      const playerRow = playerPage
+        .locator('.el-table__row')
+        .filter({ hasText: B86A_PLAYER_CARD_NAME })
+        .first()
+      await playerRow.waitFor({ state: 'visible', timeout: 20000 })
+      await playerRow.locator('button', { hasText: '详情' }).first().click()
+      await b84WaitStateText(playerPage, 'my-card-detail-level', '1', '我的角色卡详情等级应显示 1')
+      await b86WaitPairText(playerPage, 'my-card-detail-action-point', 1, 1, '我的角色卡详情行动点（等级 1）')
+      await playerPage.locator('.el-drawer__close-btn').first().click()
+      await playerPage.locator('[data-testid="my-card-detail-action-point"]').waitFor({ state: 'hidden', timeout: 15000 })
+
+      // 店家拉人 → 玩家把自己的卡放进战役 → 状态页选玩家卡也读 1 / 1
+      await b31Ok(
+        page,
+        `/api/campaigns/${campaignId}/members`,
+        'POST',
+        { userId: me.userId },
+        '把玩家拉进战役'
+      )
+      const ccPlayer = await b31PlaceCard(playerPage, campaignId, playerCardId, '玩家卡')
+      await b84OpenStatePanel(page, '/campaigns', campaignId)
+      const roleSelect = page.locator('[data-testid="board-state-role-select"]')
+      await roleSelect.waitFor({ state: 'visible', timeout: 20000 })
+      const roleOptions = await selectOptionTexts(page, roleSelect)
+      must(
+        roleOptions.some((t) => t.includes(B86A_PLAYER_CARD_NAME)),
+        `状态页角色下拉应含刚放进来的玩家卡「${B86A_PLAYER_CARD_NAME}」：实际 ${JSON.stringify(roleOptions)}`
+      )
+      await pickSelectByText(page, roleSelect, B86A_PLAYER_CARD_NAME)
+      await b86WaitPairText(page, 'board-state-action-point', 1, 1, '状态页选玩家卡后的行动点')
+      const boardPlayer = await b84BoardRow(page, campaignId, ccPlayer)
+      must(
+        boardPlayer.level === 1 && boardPlayer.actionPoint === 1 && boardPlayer.actionPointCap === 1,
+        `/board 的玩家卡行应回读 等级 1 / actionPoint 1 / actionPointCap 1：实际 ${JSON.stringify({
+          level: boardPlayer.level,
+          actionPoint: boardPlayer.actionPoint,
+          actionPointCap: boardPlayer.actionPointCap
+        })}`
+      )
+
+      must(
+        playerSession.errors.length === 0,
+        `玩家侧「我的角色卡」行动点展示不该有未捕获异常：${playerSession.errors.join(' | ')}`
+      )
+    } finally {
+      await playerSession.context.close()
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `行动点展示这条链路不该有未捕获异常：${errs.join(' | ')}`)
+    await page.screenshot({ path: path.join(OUT, '132-b86-action-point-display.png') })
+  }
+)
+
+const B86B_NPC_NAME = `批次86行动点升级NPC-${RUN}`
+const B86B_SCENARIO_NAME = `批次86行动点升级剧本-${RUN}`
+const B86B_CHAPTER_NAME = `批次86行动点升级章节-${RUN}`
+const B86B_CAMPAIGN_NAME = `批次86行动点升级战役-${RUN}`
+const B86B_MAP_NAME = `批次86行动点升级地图-${RUN}`
+
+await check(
+  '133（批次 86，契约 §83）：等级 9 的行动点上限 1 → 补 4500 经验（不自动升级）→ 状态页手动升级到 10 级（cap 1→2、当前行动点仍 1）→ `/board` actionPoint=1 / actionPointCap=2 → 结束回合自动推进战役回合 → 回满「2 / 2」+ `/board` 一致（D108）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 夹具：本轮剧本 / 章节 / 战役 / 地图 + 等级 9 的 NPC（单角色战役） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B86B_SCENARIO_NAME,
+      chapterName: B86B_CHAPTER_NAME,
+      campaignName: B86B_CAMPAIGN_NAME,
+      mapName: B86B_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(
+      !!fresh.campaignId && !!fresh.mapId,
+      `判据 133 的战役 / 地图应已建好：${JSON.stringify(fresh)}`
+    )
+    const campaignId = fresh.campaignId
+    const npcId = await b86CreateNpc(B86B_NPC_NAME, B86_NPC_LEVEL, B86_ATTRIBUTES)
+    const ccNpc = await b31PlaceCard(page, campaignId, npcId, '行动点升级 NPC')
+
+    // 建卡 / 入战役初始化：等级 9 → cap 1，当前值 = cap
+    const npcView = await b32Npc(npcId)
+    must(
+      npcView.level === B86_NPC_LEVEL && npcView.actionPoint === 1 && npcView.actionPointCap === 1,
+      `建卡 / 入战役后 NPC 应是 等级 9 / actionPoint 1 / actionPointCap 1：实际 ${JSON.stringify({
+        level: npcView.level,
+        actionPoint: npcView.actionPoint,
+        actionPointCap: npcView.actionPointCap
+      })}`
+    )
+
+    // 开一场（PREPARING → ONGOING）：结算行动顺序后「单角色结束回合」才会自动推进战役回合
+    await b85StartCampaign(campaignId)
+
+    // ---------- ② 补 4500 经验：等级 9 → 10 的累计门槛 = 50×9×10 = 4500；经验到账不自动升级 ----------
+    const expAdjust = await b84AdjustExp(page, campaignId, ccNpc, 4500, '批次86行动点补4500')
+    must(
+      expAdjust.expAwarded === 4500 &&
+        expAdjust.expNow === 4500 &&
+        expAdjust.levelAfter === 9 &&
+        expAdjust.levelsGained === 0,
+      `补 4500 经验后应是 exp 4500 / 等级仍 9 / levelsGained 0（批次 84 起不自动升级）：实际 ${JSON.stringify({
+        expAwarded: expAdjust.expAwarded,
+        expNow: expAdjust.expNow,
+        levelAfter: expAdjust.levelAfter,
+        levelsGained: expAdjust.levelsGained
+      })}`
+    )
+
+    // ---------- ③ 状态页：等级 9、行动点 1 / 1，升级按钮可点 ----------
+    await b84OpenStatePanel(page, '/campaigns', campaignId)
+    await b84WaitStateText(page, 'board-state-level', '9', '补经验后状态页等级应仍是 9')
+    await b86WaitPairText(page, 'board-state-action-point', 1, 1, '升级前状态页行动点（等级 9）')
+    await b84WaitButtonState(
+      page,
+      'board-level-up',
+      false,
+      'exp 4500 ≥ 等级 9 → 10 的累计门槛 4500 → 「升级」应可点'
+    )
+
+    // ---------- ④ 手动升级到 10 级：cap 涨到 2、当前行动点不变（1）----------
+    const levelUp = await b84ClickGrowth(
+      page,
+      'board-level-up',
+      /\/characters\/[^/]+\/level-up$/,
+      '状态页点升级（9 → 10）'
+    )
+    must(
+      levelUp.levelBefore === 9 && levelUp.levelAfter === 10 && levelUp.levelsGained === 1,
+      `一次点击升 1 级：应 9 → 10 / levelsGained 1：实际 ${JSON.stringify({
+        levelBefore: levelUp.levelBefore,
+        levelAfter: levelUp.levelAfter,
+        levelsGained: levelUp.levelsGained
+      })}`
+    )
+    await b84WaitStateText(page, 'board-state-level', '10', '升级后状态页等级应同步为 10')
+    // 上限只看等级（无职业 → 职业项 0）：floor(10/10) + 0 + 1 = 2；当前值仍是 1（升级不重置当前值）
+    await b86WaitPairText(page, 'board-state-action-point', 1, 2, '升级到 10 级后状态页行动点（当前 1 / 上限 2）')
+    const boardAfterLevelUp = await b84BoardRow(page, campaignId, ccNpc)
+    must(
+      boardAfterLevelUp.level === 10 &&
+        boardAfterLevelUp.actionPoint === 1 &&
+        boardAfterLevelUp.actionPointCap === 2,
+      `/board 升级后应回读 等级 10 / actionPoint 1（当前值不变）/ actionPointCap 2：实际 ${JSON.stringify({
+        level: boardAfterLevelUp.level,
+        actionPoint: boardAfterLevelUp.actionPoint,
+        actionPointCap: boardAfterLevelUp.actionPointCap
+      })}`
+    )
+
+    // ---------- ⑤ 结算行动顺序（单角色 → 它就是当前行动者）→ 结束回合 → 自动推进战役回合 ----------
+    const initiative = await b31Ok(
+      page,
+      `/api/campaigns/${campaignId}/initiative`,
+      'POST',
+      undefined,
+      '结算行动顺序'
+    )
+    must(
+      initiative.currentActorCampaignCharacterId === ccNpc,
+      `单角色战役结算后当前行动者应是这张 NPC：实际 ${JSON.stringify(
+        initiative.currentActorCampaignCharacterId
+      )}`
+    )
+    const endTurn = await b31Ok(
+      page,
+      `/api/campaigns/${campaignId}/actions`,
+      'POST',
+      { actionType: 'END_TURN', actorCampaignCharacterId: ccNpc },
+      '结束回合'
+    )
+    must(
+      endTurn.actionType === 'END_TURN',
+      `结束回合回执的 actionType 应是 END_TURN：实际 ${JSON.stringify(endTurn.actionType)}`
+    )
+    // 单角色全员结束 → 自动推进战役回合；回满写在同一时点（§83 / §86.2 第 4 条）
+    const boardAfterRound = await b64Board(campaignId)
+    must(
+      boardAfterRound.roundNo === 2,
+      `单角色 END_TURN 后应自动推进到第 2 战役回合（回满发生在回合推进时）：实际 roundNo=${JSON.stringify(
+        boardAfterRound.roundNo
+      )}`
+    )
+    const boardAfterRefill = await b84BoardRow(page, campaignId, ccNpc)
+    must(
+      boardAfterRefill.actionPoint === 2 && boardAfterRefill.actionPointCap === 2,
+      `回合推进后应回满：actionPoint 2 / actionPointCap 2：实际 ${JSON.stringify({
+        actionPoint: boardAfterRefill.actionPoint,
+        actionPointCap: boardAfterRefill.actionPointCap
+      })}`
+    )
+
+    // ---------- ⑥ 界面：状态页刷新 → 行动点「2 / 2」（回满可见） ----------
+    await page.locator('[data-testid="board-state-refresh"]').click()
+    await b86WaitPairText(page, 'board-state-action-point', 2, 2, '回合推进后状态页行动点（回满 2 / 2）')
+    await b84WaitStateText(page, 'board-state-level', '10', '回合推进后状态页等级仍应是 10')
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `行动点上限 / 回满这条链路不该有未捕获异常：${errs.join(' | ')}`)
+    await page.screenshot({ path: path.join(OUT, '133-b86-action-point-refill.png') })
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

@@ -18,7 +18,7 @@ import { levelUpLabel, professionLevelUpLabel } from '../../views/character/prog
  *
  * 数据源有四处，**刻意分开**：
  * 1. **角色详情**（契约 **§60.1 第 3 条 / §21.3**）：等级 / 职业 / 职业等级 / 经验 /
- *    生命值 / 精神值 / 职业点 / 心灵点 / 体力 —— 全部取 `/board` 的角色聚合（`boardCharacter`），
+ *    生命值 / 精神值 / 职业点 / 心灵点 / 体力 / **行动点**（批次 86 · D108）—— 全部取 `/board` 的角色聚合（`boardCharacter`），
  *    **不新增接口**、也不额外读角色卡详情；无值一律显示「—」。
  * 2. **天赋 / 技能列表**（契约 **§61.1**）：同样来自 `boardCharacter.talents` /
  *    `boardCharacter.skills`（与 `GET /api/characters/{id}/abilities` **同源同形状**，
@@ -407,6 +407,13 @@ const detailRows = computed(() => {
     },
     { key: 'mind-point', label: '心灵点', value: pair(char?.mindPoint, char?.maxMindPoint) },
     { key: 'stamina', label: '体力', value: pair(stamina.value.current, stamina.value.max) },
+    // 批次 86（D108）：行动点**只展示**，本批不消耗、不拦截任何动作；
+    // 当前值列 `NULL` 时按上限读（后端已兜底，这里再 `??` 一次，兼容字段未落地的老后端）。
+    {
+      key: 'action-point',
+      label: '行动点',
+      value: pair(char?.actionPoint ?? char?.actionPointCap, char?.actionPointCap)
+    },
     { key: 'owner', label: '卡主', value: char?.ownerNickname ?? '—' }
   ]
 })

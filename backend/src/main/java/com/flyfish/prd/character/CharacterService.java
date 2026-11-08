@@ -125,11 +125,16 @@ public class CharacterService {
      */
     public CharacterDtos.NpcCharacterView viewOf(CharacterEntity character) {
         CharacterStaminaStore.Stamina stamina = derivedStaminaOrNull(character);
+        // （批次 86，契约 §83.3）：行动点上限是推导值（唯一公式在 progressService），
+        // 只算不查库；当前值若是 NULL，「视图按上限读」的兜底在 DTO 的 of 里做。
+        int actionPointCap = progressService.actionPointCapOf(
+                character.getLevel(), character.getProfessionId(), character.getProfessionLevel());
         return CharacterDtos.NpcCharacterView.of(
                 character, raceNameOf(character),
                 progressService.professionExpToNextLevel(character),
                 stamina == null ? null : stamina.current(),
-                stamina == null ? null : stamina.cap());
+                stamina == null ? null : stamina.cap(),
+                actionPointCap);
     }
 
     /**
@@ -277,6 +282,10 @@ public class CharacterService {
      * `max_health_point = 体质`、`max_spirit_point = 精神`、
      * `max_stamina_point = (level ?? 1) × 2 + 敏捷`，三个当前值**一律初始化为对应上限**。
      * 等级未填按 **1** 读，与 {@code BattleService.DEFAULT_LEVEL} 同一读法。
+     *
+     * <p>（批次 86，契约 §83.2）写数值这一支还追加一项：`action_point = 行动点上限`
+     * （`floor(等级/10) + floor(职业等级/10) + 1`；等级取本次写入值 / NULL 按 1，职业等级建卡恒空 → 0）。
+     * 「只给等级、不给属性」那一支（第 7 条）**不写**行动点——列留空按上限读，与其余推导列同一口径。
      */
     private void applyNumbers(CharacterEntity character,
                               CharacterDtos.CharacterNumbers numbers,
@@ -354,6 +363,10 @@ public class CharacterService {
         int maxStaminaPoint = levelForFormula * 2 + agility;
         character.setMaxStaminaPoint(maxStaminaPoint);
         character.setStaminaPoint(maxStaminaPoint);
+
+        // （批次 86，契约 §83.2）：行动点在建卡写数值这一支初始化为上限。
+        // 等级取本次写入值（NULL 按 1 读）；职业等级建卡恒空 → 职业项按 0。
+        character.setActionPoint(progressService.actionPointCapOf(levelForFormula, null));
     }
 
     // ---------- 取卡：读与写两个入口，错误码不同 ----------

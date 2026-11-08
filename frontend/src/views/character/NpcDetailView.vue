@@ -696,7 +696,15 @@ onMounted(() => {
           <el-descriptions-item label="体力点（当前 / 上限）">
             <span data-testid="npc-stamina">{{ pair(detail?.staminaPoint, detail?.maxStaminaPoint) }}</span>
           </el-descriptions-item>
+          <!-- 批次 86（D108）：行动点只展示，本批不消耗、不拦截动作；当前值 NULL 按上限读（历史卡不视为 0） -->
+          <el-descriptions-item label="行动点（当前 / 上限）">
+            <span data-testid="npc-detail-action-point">{{ pair(detail?.actionPoint ?? detail?.actionPointCap, detail?.actionPointCap) }}</span>
+          </el-descriptions-item>
         </el-descriptions>
+        <!-- 批次 86（D108）行动点口径注释：上限是等级 / 职业等级的推导值，不落库；每战役回合推进时回满 -->
+        <el-text size="small" type="info" class="action-point-note" data-testid="npc-detail-action-point-note">
+          行动点口径：上限 = 等级÷10 + 职业等级÷10 + 1（向下取整；无职业职业项为 0）；每回合回满。
+        </el-text>
 
         <!--
           有效属性（批次 33 · §40.3 / §40.6 / D54）：基础五项 + 天赋（生效行）+ 已装配被动技能 + 已装备物品，
@@ -1038,6 +1046,11 @@ onMounted(() => {
   margin-bottom: 12px;
 }
 .meta {
+  margin-bottom: 16px;
+}
+/* 批次 86（D108）：行动点口径注释；紧跟在资源点描述列表之后 */
+.action-point-note {
+  display: block;
   margin-bottom: 16px;
 }
 /* 立绘大图：128px 正方形，跟棋盘上的 1:1 立绘同比例 */

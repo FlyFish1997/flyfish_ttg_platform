@@ -376,6 +376,13 @@ const detailRows = computed<DetailRow[]>(() => {
     { label: '生命上限', value: numText(c.maxHealthPoint), testid: 'my-card-detail-max-health' },
     { label: '精神上限', value: numText(c.maxSpiritPoint), testid: 'my-card-detail-max-spirit' },
     { label: '体力上限', value: numText(c.maxStaminaPoint), testid: 'my-card-detail-max-stamina' },
+    // 批次 86（D108）：行动点**只展示**，本批不消耗、不拦截动作；当前值 NULL 按上限读（历史卡不视为 0）。
+    // 「当前 / 上限」**整串**放进 testid（这是新 testid、没有既有断言要保护，冒烟可直接比对整串）。
+    {
+      label: '行动点',
+      value: `${numText(c.actionPoint ?? c.actionPointCap)} / ${numText(c.actionPointCap)}`,
+      testid: 'my-card-detail-action-point'
+    },
     { label: '立绘', value: c.portraitIsDefault ? '默认立绘' : (c.portraitUrl ?? '—') },
     { label: '角色介绍', value: c.background ?? '—' },
     { label: '创建时间', value: fmt(c.createdAt) },
@@ -1110,6 +1117,10 @@ onMounted(() => {
             <span v-if="d.suffix">{{ d.suffix }}</span>
           </el-descriptions-item>
         </el-descriptions>
+        <!-- 批次 86（D108）行动点口径注释：上限是等级 / 职业等级的推导值，不落库；每战役回合推进时回满 -->
+        <el-text size="small" type="info" class="hint" data-testid="my-card-detail-action-point-note">
+          行动点口径：上限 = 等级÷10 + 职业等级÷10 + 1（向下取整；无职业职业项为 0）；每回合回满。
+        </el-text>
         <!--
           有效属性（批次 33 · §40.3 / §40.6 / D54）：基础五项 + 天赋（生效行）+ 已装配被动技能 + 已装备物品；
           下面「属性来源」逐条 来源名 · 属性 +N。`v-if="detail"` 保证换卡时按新 characterId 重拉。

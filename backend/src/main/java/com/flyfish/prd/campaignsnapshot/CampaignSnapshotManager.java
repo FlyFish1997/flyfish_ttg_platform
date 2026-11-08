@@ -3,6 +3,7 @@ package com.flyfish.prd.campaignsnapshot;
 import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterGrowthModels;
 import com.flyfish.prd.character.CharacterKinds;
+import com.flyfish.prd.character.CharacterProgressService;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.scenario.ContentStatuses;
@@ -23,7 +24,8 @@ import java.util.List;
  * 「NPC（有副本的）写副本、玩家卡写实际卡」这条分流**只在这里实现一次**：
  * 所有数值写入路径（{@link #writeHealth} / {@link #applyExperience} /
  * {@link #levelUp} / {@link #allocateAttributes} /
- * {@link #deductStamina} / {@link #refillStamina} / {@link #writeProfessionPoint}）
+ * {@link #deductStamina} / {@link #refillStamina} / {@link #writeProfessionPoint} /
+ * {@link #writeActionPoint} / {@link #refillActionPoint}）
  * 都先 {@link #requireCard} 拿到「卡是 NPC 副本还是玩家实际卡」的判定结果，再落到对应表——
  * 调用方（{@code BattleService} 等）**不许自己再判 {@code character_kind}**，否则两份真源迟早分叉。
  *
@@ -72,13 +74,21 @@ public class CampaignSnapshotManager {
     private final CampaignCharacterSnapshotRepository snapshotRepository;
     private final CharacterSnapshotLookup characterLookup;
     private final JdbcTemplate jdbc;
+    /**
+     * **行动点上限的唯一公式实现**（批次 86，契约 §83.2）：本类只调用，不复制公式。
+     * 依赖方向 campaignsnapshot → character 单向（它只依赖 CharacterRepository + JdbcTemplate，
+     * 不注入本包），不会成环。
+     */
+    private final CharacterProgressService characterProgressService;
 
     public CampaignSnapshotManager(CampaignCharacterSnapshotRepository snapshotRepository,
                                    CharacterSnapshotLookup characterLookup,
-                                   JdbcTemplate jdbc) {
+                                   JdbcTemplate jdbc,
+                                   CharacterProgressService characterProgressService) {
         this.snapshotRepository = snapshotRepository;
         this.characterLookup = characterLookup;
         this.jdbc = jdbc;
+        this.characterProgressService = characterProgressService;
     }
 
     // ==================== 剧本 / 地图镜像（jdbc 复制，形制照 MapCellBuffManager.materializeChapter） ====================
@@ -366,6 +376,10 @@ public class CampaignSnapshotManager {
         if (row.getSpirit() == null || row.getSpirit() <= 0) {
             row.setSpirit(row.getMaxSpirit());
         }
+        // （批次 86，契约 §83.2）：行动点同「进战役按满值归一」——**一律**写成镜像时刻的行动点上限
+        // （等级 / 职业等级取镜像行本身；无职业职业项按 0）。上限是推导值不建列。
+        row.setActionPoint(characterProgressService.actionPointCapOf(
+                row.getLevel(), row.getProfessionId(), row.getProfessionLevel()));
         snapshotRepository.save(row);
         return true;
     }
@@ -501,6 +515,61 @@ public class CampaignSnapshotManager {
                     healthAfter, now, card.characterId());
         }
         return card.characterId();
+    }
+
+    /**
+     * （批次 86，契约 §83.2 / 业务规则 §39）写**当前行动点**——本列的唯一写口：
+     * NPC 落副本 {@code action_point}、玩家卡落实际卡 {@code action_point}
+     * （玩家侧走 jdbc 单列 update，理由同 {@link #writeProfessionPoint}：同事务里其它数值列
+     * 可能刚被 jdbc 写过，JPA merge 会用加载时刻的旧值覆盖它们）。
+     *
+     * <p>本批的调用点只有「初始化」与「每战役回合回满」——**没有任何扣减入口**，
+     * 也不拦截任何动作（用户拍板「先把字段加上去，怎么消耗之后会再定」）。
+     *
+     * @param value 目标当前值（调用方一般传 {@link #refillActionPoint} 算出的上限）
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void writeActionPoint(String campaignCharacterId, int value, LocalDateTime now) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        writeActionPoint(card, value, now);
+    }
+
+    /**
+     * 回满行动点：当前值 = **生效卡面**的行动点上限
+     * （`floor(生效等级 / 10) + floor(生效职业等级 / 10) + 1`；NPC 取副本行、玩家卡取实际卡，
+     * 无职业职业项按 0）。契约 §83.2 第 3 条：与体力 / 职业点**同一时点**回满。
+     *
+     * <p>本方法把「上限怎么算」与「落到哪张表」都收在镜像包里：调用方（拉卡 / 启用 /
+     * 每战役回合推进）只调它一次，不自己算公式、不自己判 {@code character_kind}。
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void refillActionPoint(String campaignCharacterId, LocalDateTime now) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        writeActionPoint(card, actionPointCapOf(card), now);
+    }
+
+    /** 已持有生效卡面时的写实现（同一次调用已经 {@code requireCard} 过，不重复查询）。 */
+    private void writeActionPoint(EffectiveCard card, int value, LocalDateTime now) {
+        int safeValue = Math.max(0, value);
+        if (card.kind() == EffectiveCard.Kind.SNAPSHOT) {
+            card.snapshot().setActionPoint(safeValue);
+            card.snapshot().setUpdatedAt(now);
+            snapshotRepository.save(card.snapshot());
+        } else {
+            // 单列 update（同 writeProfessionPoint 的注：不用 JPA merge）
+            jdbc.update("update public.t_character set action_point = ?, updated_at = ?"
+                            + " where character_id = ?",
+                    safeValue, now, card.characterId());
+        }
+    }
+
+    /** 生效卡面的行动点上限（公式唯一实现在 {@code CharacterProgressService#actionPointCapOf}）。 */
+    private int actionPointCapOf(EffectiveCard card) {
+        return card.kind() == EffectiveCard.Kind.SNAPSHOT
+                ? characterProgressService.actionPointCapOf(card.snapshot().getLevel(),
+                        card.snapshot().getProfessionId(), card.snapshot().getProfessionLevel())
+                : characterProgressService.actionPointCapOf(card.actual().getLevel(),
+                        card.actual().getProfessionId(), card.actual().getProfessionLevel());
     }
 
     /**

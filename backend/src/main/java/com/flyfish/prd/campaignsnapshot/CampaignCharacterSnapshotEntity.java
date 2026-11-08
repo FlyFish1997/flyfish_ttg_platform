@@ -98,6 +98,14 @@ public class CampaignCharacterSnapshotEntity {
     @Column(name = "MAX_STAMINA")
     private Integer maxStamina;
 
+    /**
+     * 镜像 / 战役内**当前行动点**（批次 86，契约 §83 / 业务规则 §39）：镜像时从实际卡复制，
+     * 之后由「每战役回合推进回满」写副本这一列；上限 = `floor(等级 / 10) + floor(职业等级 / 10) + 1`
+     * 是推导值、不建列；**NULL 按上限读**。
+     */
+    @Column(name = "ACTION_POINT")
+    private Integer actionPoint;
+
     @Column(name = "STRENGTH")
     private Integer strength;
 
@@ -237,6 +245,11 @@ public class CampaignCharacterSnapshotEntity {
         return maxStamina;
     }
 
+    /** 当前行动点（镜像 / 战役内；NULL 按上限读在服务层）。 */
+    public Integer getActionPoint() {
+        return actionPoint;
+    }
+
     public Integer getStrength() {
         return strength;
     }
@@ -300,6 +313,8 @@ public class CampaignCharacterSnapshotEntity {
         this.professionPoint = source.getProfessionPoint();
         this.stamina = source.getStaminaPoint();
         this.maxStamina = source.getMaxStaminaPoint();
+        // （批次 86，契约 §83.2）：行动点同样随镜像复制（拉卡时若为空，归一化步骤会按上限补满）。
+        this.actionPoint = source.getActionPoint();
         this.strength = source.getStrength();
         this.constitution = source.getConstitution();
         this.spiritAttr = source.getSpirit();
@@ -330,6 +345,11 @@ public class CampaignCharacterSnapshotEntity {
 
     void setMaxStamina(Integer maxStamina) {
         this.maxStamina = maxStamina;
+    }
+
+    /** 副本侧当前行动点（镜像归一化 / 每回合回满写这一列；只作用于本战役副本）。 */
+    void setActionPoint(Integer actionPoint) {
+        this.actionPoint = actionPoint;
     }
 
     void setMaxSpirit(Integer maxSpirit) {

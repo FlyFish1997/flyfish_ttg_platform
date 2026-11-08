@@ -130,6 +130,23 @@ public class CampaignSnapshotReader {
             return source == Source.SNAPSHOT ? mirror.getAttrPoint() : actual.getAttrPoint();
         }
 
+        /**
+         * 当前行动点（批次 86，契约 §83.2；**NULL = 未初始化 → 消费方按上限读**）：
+         * NPC 读副本 `action_point`、玩家卡读实际卡 `action_point`。
+         *
+         * <p>上限不在这里：它是推导值，唯一实现在
+         * {@code CharacterProgressService#actionPointCapOf}，由消费方用下面的
+         * {@link #level()} / {@link #professionId()} / {@link #professionLevel()} 算。
+         */
+        public Integer actionPoint() {
+            return source == Source.SNAPSHOT ? mirror.getActionPoint() : actual.getActionPoint();
+        }
+
+        /** 职业 ID（批次 86 补：判断「无职业 → 行动点职业项按 0」要用它；未选职业 → `null`）。 */
+        public String professionId() {
+            return source == Source.SNAPSHOT ? mirror.getProfessionId() : actual.getProfessionId();
+        }
+
         public String characterName() {
             return source == Source.SNAPSHOT ? mirror.getCharacterName() : actual.getCharacterName();
         }

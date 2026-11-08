@@ -46,6 +46,14 @@ import java.util.List;
  * 3. 增量合计 `> attr_point` → {@link ErrorCode#ATTRIBUTE_POINT_NOT_ENOUGH}（40959）。
  * 通过后：五项 += 增量、`attr_point -= 合计`、重算三项上限（当前值不变）。**只增不减**。
  *
+ * # 行动点上限（批次 86，契约 §83 / 业务规则 §39）
+ *
+ * 当前行动点只存「当前值」两列（实际卡 / 战役副本），**上限是推导值**：
+ * `floor(等级 / 10) + floor(职业等级 / 10) + 1`（等级 NULL 按 1，职业等级 NULL / 无职业按 0）。
+ * 唯一实现在 {@link #actionPointCapOf(Integer, Integer)}，实际卡视图 / `/board` /
+ * 建卡初始化 / 拉卡镜像 / 启用 / 每战役回合回满共用。**本批不实现消耗、不拦截任何动作、
+ * 不加错误码**（用户拍板「先把字段加上去，怎么消耗之后会再定」）。
+ *
  * # 历史空值怎么读（全项目一条读法）
  *
  * `level` / `profession_level` 为 `NULL` 时按 **1** 起算（与 `BattleService.DEFAULT_LEVEL`、
@@ -238,6 +246,33 @@ public class CharacterProgressService {
             return Integer.MAX_VALUE;
         }
         return levelValue * ATTR_CAP_PER_LEVEL;
+    }
+
+    /**
+     * **行动点上限（唯一公式实现）**（批次 86，契约 §83.2 / 业务规则 §39）：
+     * `floor(等级 / 10) + floor(职业等级 / 10) + 1`。
+     *
+     * <p>读法与全项目一致：`level` 为 `NULL` 按 **1**、`professionLevel` 为 `NULL` 按 **0**
+     * （无职业时调用方传 `null`，见下面那个重载）；整数除法即向下取整，结果**恒 ≥ 1**。
+     * 等级不设上限，但结果收敛到 {@link Integer#MAX_VALUE}（公式本身不会溢出：两项都还是 int，
+     * 商之和 + 1 仍 < 2^31；这里用 long 只是把「收敛」写成显式行为）。
+     *
+     * <p>三个消费点共用它：实际卡视图（{@code NpcCharacterView}）、`/board`（生效卡面）、
+     * 每战役回合推进 / 拉卡 / 启用的回满写入。**任何地方都不许再写第二份行动点上限公式。**
+     */
+    public int actionPointCapOf(Integer level, Integer professionLevel) {
+        long levelValue = levelOf(level);
+        long professionValue = professionLevel == null ? 0L : Math.max(0L, professionLevel);
+        long cap = levelValue / 10L + professionValue / 10L + 1L;
+        return (int) Math.min(Integer.MAX_VALUE, cap);
+    }
+
+    /**
+     * 同上，外加「**无职业 → 职业项按 0**」（契约 §83.2 第 2 条）：`professionId` 为空 / 空白时
+     * 无论库里 `profession_level` 有没有历史脏值，职业项都不计入。
+     */
+    public int actionPointCapOf(Integer level, String professionId, Integer professionLevel) {
+        return actionPointCapOf(level, blankToNull(professionId) == null ? null : professionLevel);
     }
 
     /** 角色轨**现在可升**：`exp ≥ 累计门槛`（`exp` 为 NULL 按 0 读；等级 NULL 按 1 读）。 */

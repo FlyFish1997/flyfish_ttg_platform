@@ -533,6 +533,12 @@ public class CampaignBoardService {
             Integer professionLevelValue = mirrored ? stats.professionLevel() : row.professionLevel();
             Integer expValue = mirrored ? stats.exp() : row.exp();
             Integer professionExpValue = mirrored ? stats.professionExp() : row.professionExp();
+            // （批次 86，契约 §83.3）：行动点上限按**生效卡面**的等级 / 职业等级推导
+            // （唯一公式在 CharacterProgressService）；当前值 NULL 按上限读（历史卡 = 满值，不是 0）。
+            Integer actionPointCapValue = characterProgressService.actionPointCapOf(
+                    levelValue, professionIdValue, professionLevelValue);
+            Integer actionPointValue = stats != null && stats.actionPoint() != null
+                    ? stats.actionPoint() : actionPointCapValue;
             views.add(new CampaignBoardDtos.CharacterView(
                     row.campaignCharacterId(), row.characterId(),
                     // （D95 双轨）：NPC 的名字以镜像时刻为准（副本行不回实际卡刷新）
@@ -578,7 +584,9 @@ public class CampaignBoardService {
                             professionIdValue, professionLevelValue),
                     characterProgressService.roleLevelUpAvailable(expValue, levelValue),
                     characterProgressService.professionLevelUpAvailable(
-                            professionIdValue, professionLevelValue, professionExpValue)));
+                            professionIdValue, professionLevelValue, professionExpValue),
+                    // （批次 86，契约 §83.3）：当前行动点（NULL 已兜底为上限）/ 行动点上限
+                    actionPointValue, actionPointCapValue));
         }
         return views;
     }

@@ -304,7 +304,19 @@ public final class CampaignBoardDtos {
             /** 角色轨**现在可升**（`exp ≥ 累计门槛`；经验 NULL 按 0 读、等级 NULL 按 1 读）。 */
             boolean roleLevelUpAvailable,
             /** 职业轨**现在可升**（有职业 + 曲线非空 + 累计门槛满足；无职业 / 曲线空 → false）。 */
-            boolean professionLevelUpAvailable) {
+            boolean professionLevelUpAvailable,
+            // ---- （批次 86，契约 §83.3 / 业务规则 §39）：行动点两项 ----
+            /**
+             * 当前行动点（**生效卡面**：NPC 读副本行、玩家卡读实际卡）。
+             * **NULL 列按上限读**（历史卡 / 未初始化 = 满值，不是 0），所以这一项**恒非空**。
+             */
+            Integer actionPoint,
+            /**
+             * 行动点上限（推导值、恒非空）：`floor(生效等级 / 10) + floor(生效职业等级 / 10) + 1`
+             * （等级 NULL 按 1、职业等级 NULL / 无职业按 0）。唯一公式实现在
+             * {@code CharacterProgressService#actionPointCapOf}。
+             */
+            Integer actionPointCap) {
     }
 
     /**
