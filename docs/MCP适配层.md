@@ -245,13 +245,14 @@ node tools/smoke/mcp-handshake.mjs
 
 | # | 事项 |
 |---|---|
-| 1 | **真实 MCP 客户端**（Claude Desktop / IDE agent）接进来没验过——只验到了协议层握手与工具调用 |
+| ~~1~~ | ~~真实 MCP 客户端接进来没验过~~ → **2026-11-09 已验证**：用 **MCP 官方 SDK 客户端**（`@modelcontextprotocol/sdk` 1.32.2，`StreamableHTTPClientTransport`，与 Claude Desktop / IDE agent 同一套实现）连真实后端，**14/14 通过**：`tools/list` 拿到 20 个工具、标注正确，`tools/call` 完成 `list_races` → `create_scenario` → `create_scenario_chapter` → `list_my_scenarios` 全链路。**仍未验**：具体的 Claude Desktop / Cursor 等**产品客户端**内的 UI 层行为（配置界面能否保存自定义 header、AI 会不会主动调工具）。接入步骤见第 14 节 |
 | 2 | 换 `type=ASYNC` 或 WebFlux 后，`CurrentUser` 是否还拿得到（第 5.1 节的作用域） |
 | 3 | **改 / 删 / 启停类写工具是否开放**（新建已开放，2026-11-09；其余仍不开放，见第 6 节） |
 | 4 | MCP 端点的加固：内网限制、审计日志、限流（第 4.3 节） |
 | 5 | 工具返回的是**字符串化的 JSON**。对 AI 来说够用，但没有输出 schema（`generateOutputSchema` 没开） |
 | 6 | **MCP 的错误结果不带业务码**（只有文案，见第 13 节）。第三方 AI 客户端只能按文案分支，不能按码分派 |
 | 7 | `create_*` 的入参是嵌套的 `{"input":{…}}`（见第 11 节），与 `list_*` 的扁平形状并存 |
+| 8 | **令牌 12 小时后过期，客户端配置是静态的**（见第 14.4 节）——必须手工换令牌，否则会突然 401 |
 
 ## 9. 相关文件
 
@@ -298,13 +299,31 @@ node tools/smoke/mcp-handshake.mjs
 // ✅ 对
 {"name": "create_scenario", "arguments": {"input": {"scenarioName": "灯塔之夜"}}}
 
-// ❌ 错：不会被 schema 拒，而是在工具内部拿到 null 入参 → NPE → 一条看不懂的 isError=true
+// ❌ 错：被 schema 校验当场拦下（见下），不会执行到工具内部
 {"name": "create_scenario", "arguments": {"scenarioName": "灯塔之夜"}}
 ```
 
-**为什么**：`tools/list` 回的 `inputSchema` 是 `{"properties":{"input":{…}},"required":["input"]}`；
-反编译 `AbstractMcpToolMethodCallback#buildMethodArguments` 可见它对每个方法参数取 `Parameter.getName()`
-当键去 `arguments` 里查。`McpCreateTools.createScenario(McpToolInputs.CreateScenarioInput input)`
+**【实测·2026-11-09 用真实 MCP 客户端复核】** 写扁平时客户端报的是**入参校验失败**，不是工具内 NPE：
+
+```
+Tool (create_scenario) input validation failed: Validation failed:
+  JSON schema validation errors: [: 未找到所需属性"input"]
+```
+
+反过来，把 `input` 的值写成字符串而不是对象，报：
+
+```
+JSON schema validation errors: [/input: 已找到 string，必须是 object]
+```
+
+> 这两条都是**客户端侧**（MCP 客户端按 `inputSchema` 先校验）拦的，报文干净、指向明确。
+> 早期版本的本节曾写「不会被 schema 拒、会变成工具内 NPE」——**那句是错的**，已按实测订正。
+> 真正会导致工具内 NPE 的是另一件事：`input` 传了对象但漏必填字段（如漏 `scenarioName`），
+> 此时 schema 校验能过（漏的是内层必填），才是工具侧的问题。
+
+**为什么是 `input`**：`tools/list` 回的 `inputSchema` 是 `{"properties":{"input":{…}},"required":["input"]}`；
+反编译 `AbstractMcpToolMethodCallback#buildMethodArguments` 可见它对每个方法参数取
+`Parameter.getName()` 当键去 `arguments` 里查。`McpCreateTools.createScenario(McpToolInputs.CreateScenarioInput input)`
 的编译期参数名就是 `input`（`javac -parameters` 已开，Maven 编译日志里有 `[debug parameters release 26]`）。
 
 **`list_*` 不同**：它们的方法参数是**扁平标量**（`String status`），所以 arguments 直接写成
@@ -349,4 +368,146 @@ node tools/smoke/mcp-handshake.mjs
 
 > ⚠️ 对第三方 AI 客户端的影响：它从 MCP 只能按**文案**分支，不能按错误码分支。
 > 若将来要按码分派，得在 MCP 层把错误包成带码的结构化结果——那是另一批的事（见第 8 节）。
+
+## 14. 怎么让真实 MCP 客户端接入（2026-11-09 实测）
+
+本节是**操作步骤**，不是原理。原理见第 2 / 4 / 5 节。
+
+### 14.1 前置：把后端起起来
+
+端点固定 `POST http://localhost:8080/mcp`，**协议 `STREAMABLE`（HTTP，不是 SSE）**。
+
+```powershell
+# 仓库根
+.\start.ps1 -Demo
+```
+
+启动日志里应看到 **`Registered tools: 20`**（`McpServerAutoConfiguration` 打的）。看不到这行就是没生效。
+
+### 14.2 取令牌（**必须手工做，没有 OAuth**）
+
+本系统用的是自己签发的 JWT，**不是** MCP 规范里的 OAuth 授权流程。所以客户端配置里要**直接写死一个令牌**。
+
+```powershell
+# 用 node 取（本机 PS 5.1 不要用 Invoke-RestMethod，会弹安全提醒框）
+node -e "fetch('http://localhost:8080/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({loginName:'demo_shop',password:'Demo12345'})}).then(r=>r.json()).then(j=>console.log(j.data.token))"
+```
+
+输出那串 236 字符左右的就是令牌。**它代表 demo_shop（店家）**——所有 MCP 工具都按这个身份判权限。
+
+### 14.3 客户端配置（三种常见形态）
+
+**A. 通用 JSON 配置**（Claude Desktop / Cursor / Cline / Windsurf 等大多接受这一种）
+
+```jsonc
+{
+  "mcpServers": {
+    "flyfish-prd": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer <把令牌粘这里>"
+      }
+    }
+  }
+}
+```
+
+Claude Desktop 的配置文件路径（Windows）：
+`%APPDATA%\Claude\claude_desktop_config.json`。改完**必须完全退出 Claude Desktop 再启动**（托盘也要退），
+它不是热加载的。
+
+**B. 用官方 Inspector 的 Web UI 手点**（最适合先确认通不通）
+
+```powershell
+npx -y @modelcontextprotocol/inspector
+```
+
+浏览器打开它给的地址 → Transport 选 **`Streamable HTTP`** → URL 填 `http://localhost:8080/mcp` →
+在 **Headers** 里加一行 `Authorization: Bearer <令牌>` → Connect → 点 `List Tools` 应看到 20 个。
+
+**C. 命令行一次跑完（脚本化 / CI 用，本节就是用它验的）**
+
+```powershell
+$tok = '<令牌>'
+npx -y @modelcontextprotocol/inspector --cli --transport http `
+  --server-url http://localhost:8080/mcp `
+  --header "Authorization: Bearer $tok" `
+  --method tools/list
+```
+
+### 14.4 ⚠️ 令牌 12 小时过期，这是接入的头号坑
+
+`app.jwt.ttl-minutes: 720`（`application.yml` 第 83 行）。客户端配置是**静态**的，
+令牌一过期，**所有工具调用立刻变 401**，客户端通常只报一句含糊的连接失败。
+
+三种处理方式，按场景选：
+
+| 做法 | 适用 |
+|---|---|
+| 过期了重新取令牌、改配置文件、重启客户端 | 临时调试（最简单） |
+| 调大 `app.jwt.ttl-minutes` 后再启动 | 长期自用（注意：令牌越长越不该外泄） |
+| 将来做 OAuth / 动态令牌端点 | 对外开放前的正经解法——**本批未做** |
+
+### 14.5 调用形状：`list_*` 扁平，`create_*` 嵌套
+
+这是**最容易配错**的地方（第 11 节有完整说明）：
+
+```jsonc
+// 只读：参数是扁平的
+{"name": "list_races", "arguments": {}}
+{"name": "list_items", "arguments": {"status": "DISABLED"}}
+
+// 新建：必须包一层 input
+{"name": "create_scenario", "arguments": {"input": {"scenarioName": "灯塔之夜"}}}
+```
+
+写错了**客户端会当场报 schema 校验失败**，不会静默：
+`未找到所需属性"input"` 或 `/input: 已找到 string，必须是 object`。
+看到这两句就是参数形状问题，不是服务端坏了。
+
+### 14.6 第一次接入的推荐顺序
+
+1. `list_races` —— 无参、只读，最简单。通了说明令牌与传输都对。
+2. `list_my_scenarios` —— 确认身份映射正确（看到的是 demo_shop 自己的剧本）。
+3. `create_scenario` —— 传 `{"input":{"scenarioName":"测试"}}`，确认写能力。
+4. `list_my_scenarios` —— 读回上一步建的剧本，确认写入真的落库。
+
+四步都过再让 AI 接手。**AI 客户端不会自己按这个顺序试**，它可能一上来就调错形状。
+
+### 14.7 怎么自查「通到哪一步了」
+
+| 现象 | 原因 | 对应节 |
+|---|---|---|
+| 客户端连不上 / 401 | 没带令牌，或令牌已过期 | 14.2 / 14.4 |
+| 连上了但工具列表是空 | 协议类型选错（选成 SSE） | 14.1（必须 `STREAMABLE` / HTTP） |
+| `未找到所需属性"input"` | `create_*` 参数写成扁平 | 14.5 |
+| `/input: 已找到 string，必须是 object` | `input` 的值当成了字符串 | 14.5 |
+| 工具调用报 `40300` | 用的是玩家令牌（工具只对店家/管理员开放） | 第 4.2 / 6 节 |
+| 报「只能修改自己创建的内容」 | 往别人的内容里建子项（`40302`） | 第 13 节 |
+| 中文返回乱码 | 你自己写的客户端按 ISO-8859-1 解码了 | 第 12.1 节 |
+
+### 14.8 本节结论的证据
+
+**【实测 2026-11-09】** 用 `@modelcontextprotocol/sdk` **1.32.2** 的 `Client` +
+`StreamableHTTPClientTransport`（与 Claude Desktop 同一套实现）连真实后端：
+
+```
+已连接（真实 MCP SDK 客户端 + Streamable HTTP）
+  ok    工具总数 = 20
+  ok    12 个 list_*            ok  8 个 create_*
+  ok    12 个 list_* 都 readOnlyHint=true
+  ok    8 个 create_* 都 readOnlyHint=false 且 destructiveHint=false
+  ok    list_races 调用成功      ok  list_races 返回真实种族数据（含 raceId）
+  ok    create_scenario 调用成功（嵌套 input 形状正确）
+  ok    返回体含 scenarioId      ok  返回的剧本名就是提交的名字
+  ok    新建剧本状态 = DRAFT
+  ok    create_scenario_chapter 用上一步的 scenarioId 成功
+  ok    章节返回 chapterNo = 1
+  ok    list_my_scenarios 读得到刚用 MCP 建的剧本
+结果：14 通过 / 0 失败
+```
+
+**边界**：验的是 **SDK 客户端**（协议层完整），不是 Claude Desktop 的 **UI 层**（配置界面能否保存 header、
+模型是否愿意调工具）。后者与 MCP 服务端无关，取决于具体产品。
 
