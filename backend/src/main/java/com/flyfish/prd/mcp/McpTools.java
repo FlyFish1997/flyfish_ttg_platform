@@ -1,13 +1,26 @@
 package com.flyfish.prd.mcp;
 
+import com.flyfish.prd.building.BuildingDtos;
+import com.flyfish.prd.building.BuildingService;
+import com.flyfish.prd.character.CharacterDtos;
+import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.dict.DictService;
+import com.flyfish.prd.item.ItemService;
+import com.flyfish.prd.map.MapDtos;
+import com.flyfish.prd.map.MapService;
+import com.flyfish.prd.profession.ProfessionService;
+import com.flyfish.prd.race.RaceService;
 import com.flyfish.prd.scenario.ChapterService;
 import com.flyfish.prd.scenario.ScenarioDtos;
 import com.flyfish.prd.scenario.ScenarioService;
 import com.flyfish.prd.security.CurrentUser;
+import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.shelf.BookshelfService;
 import com.flyfish.prd.shelf.ShelfDtos;
+import com.flyfish.prd.skill.SkillService;
+import com.flyfish.prd.talent.TalentService;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import org.springframework.stereotype.Component;
@@ -56,15 +69,42 @@ public class McpTools {
     private final ScenarioService scenarioService;
     private final ChapterService chapterService;
     private final BookshelfService bookshelfService;
+    private final MapService mapService;
+    private final BuildingService buildingService;
+    private final CharacterService characterService;
+    private final ItemService itemService;
+    private final SkillService skillService;
+    private final TalentService talentService;
+    private final RaceService raceService;
+    private final ProfessionService professionService;
+    private final DictService dictService;
     private final ObjectMapper objectMapper;
 
     public McpTools(ScenarioService scenarioService,
                     ChapterService chapterService,
                     BookshelfService bookshelfService,
+                    MapService mapService,
+                    BuildingService buildingService,
+                    CharacterService characterService,
+                    ItemService itemService,
+                    SkillService skillService,
+                    TalentService talentService,
+                    RaceService raceService,
+                    ProfessionService professionService,
+                    DictService dictService,
                     ObjectMapper objectMapper) {
         this.scenarioService = scenarioService;
         this.chapterService = chapterService;
         this.bookshelfService = bookshelfService;
+        this.mapService = mapService;
+        this.buildingService = buildingService;
+        this.characterService = characterService;
+        this.itemService = itemService;
+        this.skillService = skillService;
+        this.talentService = talentService;
+        this.raceService = raceService;
+        this.professionService = professionService;
+        this.dictService = dictService;
         this.objectMapper = objectMapper;
     }
 
@@ -105,6 +145,141 @@ public class McpTools {
         assertShopRole();
         List<ShelfDtos.ShelvableScenarioView> views = bookshelfService.listShelvable(CurrentUser.id());
         return toJson(views);
+    }
+
+    // ---------- 发现类：建内容所需的 id 从哪来 ----------
+
+    /*
+     * 这一组解决的是「AI 客户端想建东西，但不知道 `chapterId` / `raceId` / `professionId` 是什么」。
+     * 没有它们，`mcp` 就只能建那些字段自足的实体；有了它们，调用方可以先用只读工具把 id 捞出来。
+     *
+     * 每个都只是既有 Service 读口的包装——**可见性（谁看得到谁的）一律由 Service 决定**，
+     * 这里不重写。所以「我名下」的三个（地图 / 建筑 / NPC 卡）直接以 `CurrentUser.id()` 作过滤条件，
+     * 而定义类（物品 / 技能 / 天赋 / 种族 / 职业 / 字典）把调用者身份交给 Service 去算可见范围。
+     */
+
+    @McpTool(name = "list_my_maps",
+            description = "列出**我名下章节**的地图元信息（不含格子）：mapId / chapterId / 尺寸 / 状态。"
+                    + "不需要参数。仅店家/管理员可用（与 REST 同一套权限）。",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
+                    idempotentHint = true, openWorldHint = false))
+    public String listMyMaps() {
+        assertShopRole();
+        List<MapDtos.MapView> views = mapService.listMine(CurrentUser.id()).stream()
+                .map(MapDtos.MapView::of)
+                .toList();
+        return toJson(views);
+    }
+
+    @McpTool(name = "list_my_buildings",
+            description = "列出**我创建的、未删除**的建筑元信息（不含形状）：buildingId / 名称 / 状态。"
+                    + "不需要参数。仅店家/管理员可用（与 REST 同一套权限）。",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
+                    idempotentHint = true, openWorldHint = false))
+    public String listMyBuildings() {
+        assertShopRole();
+        List<BuildingDtos.BuildingView> views = buildingService.listMine(CurrentUser.id()).stream()
+                .map(BuildingDtos.BuildingView::of)
+                .toList();
+        return toJson(views);
+    }
+
+    @McpTool(name = "list_my_npc_characters",
+            description = "列出**我名下的 NPC 卡**（只含 NPC 类，玩家角色不在内）：characterId / 名称 / 等级等。"
+                    + "不需要参数。仅店家/管理员可用（与 REST 同一套权限）。",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
+                    idempotentHint = true, openWorldHint = false))
+    public String listMyNpcCharacters() {
+        assertShopRole();
+        List<CharacterDtos.NpcCharacterView> views = characterService.listMine(CurrentUser.id()).stream()
+                .map(characterService::viewOf)
+                .toList();
+        return toJson(views);
+    }
+
+    @McpTool(name = "list_items",
+            description = "列出物品定义（含 effects / buffs），用于拿到 itemId。默认只出启用项；"
+                    + "status 传 DISABLED 是店家/管理员能力（玩家传会被拒，不是静默忽略）。"
+                    + "仅店家/管理员可用（与 REST 同一套权限）。",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
+                    idempotentHint = true, openWorldHint = false))
+    public String listItems(
+            @McpToolParam(description = "物品类型码（取字典 ITEM_TYPE）；不传则不过滤",
+                    required = false) String itemType,
+            @McpToolParam(description = "状态：ENABLED / DISABLED；不传默认只出启用项",
+                    required = false) String status) {
+        assertShopRole();
+        return toJson(itemService.list(itemType, status, CurrentUser.isShop()));
+    }
+
+    @McpTool(name = "list_skills",
+            description = "列出技能定义（含 effects / buffs），用于拿到 skillId。可见范围按组过滤，由服务端判定；"
+                    + "status 传 DISABLED 是店家/管理员能力。仅店家/管理员可用（与 REST 同一套权限）。",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
+                    idempotentHint = true, openWorldHint = false))
+    public String listSkills(
+            @McpToolParam(description = "状态：ENABLED / DISABLED；不传默认只出启用项",
+                    required = false) String status) {
+        assertShopRole();
+        return toJson(skillService.list(status, CurrentUser.id(), isAdmin()));
+    }
+
+    @McpTool(name = "list_talents",
+            description = "列出天赋定义（含 effects），用于拿到 talentId。可见范围按组过滤，由服务端判定；"
+                    + "status 传 DISABLED 是店家/管理员能力。仅店家/管理员可用（与 REST 同一套权限）。",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
+                    idempotentHint = true, openWorldHint = false))
+    public String listTalents(
+            @McpToolParam(description = "状态：ENABLED / DISABLED；不传默认只出启用项",
+                    required = false) String status) {
+        assertShopRole();
+        return toJson(talentService.list(status, CurrentUser.id(), isAdmin()));
+    }
+
+    @McpTool(name = "list_races",
+            description = "列出种族定义，用于拿到 raceId（建 NPC 卡时要用）。默认只出启用项；"
+                    + "status 传 DISABLED 仅管理员可用。仅店家/管理员可用（与 REST 同一套权限）。",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
+                    idempotentHint = true, openWorldHint = false))
+    public String listRaces(
+            @McpToolParam(description = "状态：ENABLED / DISABLED；不传默认只出启用项",
+                    required = false) String status) {
+        assertShopRole();
+        return toJson(raceService.list(status, isAdmin()));
+    }
+
+    @McpTool(name = "list_professions",
+            description = "列出职业定义，用于拿到 professionId（建 NPC 卡时要用）。默认只出启用项；"
+                    + "status 传 DISABLED 仅管理员可用。仅店家/管理员可用（与 REST 同一套权限）。",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
+                    idempotentHint = true, openWorldHint = false))
+    public String listProfessions(
+            @McpToolParam(description = "状态：ENABLED / DISABLED；不传默认只出启用项",
+                    required = false) String status) {
+        assertShopRole();
+        return toJson(professionService.list(status, isAdmin()));
+    }
+
+    @McpTool(name = "list_dicts",
+            description = "列出字典码值。不传 dictType 时返回**全部字典类型分组**；传了就返回该类型的码值数组"
+                    + "（类型不存在返回空数组，不是错误）。用于查 ITEM_TYPE / USER_TYPE 等取值。"
+                    + "仅店家/管理员可用（与 REST 同一套权限）。",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
+                    idempotentHint = true, openWorldHint = false))
+    public String listDicts(
+            @McpToolParam(description = "字典类型码（如 ITEM_TYPE）；不传则返回全部类型分组",
+                    required = false) String dictType) {
+        assertShopRole();
+        String type = dictType == null || dictType.isBlank() ? null : dictType.trim();
+        if (type == null) {
+            return toJson(dictService.listGrouped());
+        }
+        return toJson(dictService.listByType(type));
+    }
+
+    /** 是否管理员：照抄 {@code ItemController#isAdmin}——只有它决定「管理员放行」这一支。 */
+    private static boolean isAdmin() {
+        return Roles.ADMIN.equals(CurrentUser.type());
     }
 
     /**
