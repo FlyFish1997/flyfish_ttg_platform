@@ -109,6 +109,23 @@ app:
     # 它必须满足密码强度策略（9~13 位、字母+数字、无特殊字符），否则启动直接失败。
     default-password: Admin12345
 
+  # OAuth 2.1 授权服务器（批次 90 / D112，契约 §87）。
+  # 给第三方 MCP 客户端用的「浏览器授权 → 拿令牌 → 自动续期」，
+  # 与既有登录令牌（`app.jwt`，HS256、12 小时）**互不干扰**：OAuth 只管 MCP 客户端。
+  oauth:
+    # 授权服务器标识（RFC 8414 的 issuer，也是 OAuth 令牌的 iss）。
+    # ⚠️ 客户端会把「发现到的地址」与这个值比对，写错的表现是「令牌签得出来但没人认」。
+    # 所以 OAuthProperties 在启动时校验它是绝对 http(s) 地址，不是相对路径。
+    issuer: ${APP_OAUTH_ISSUER:http://localhost:8080}
+    # MCP 资源标识：签发的 access token **必须**把它放进 `aud`（MCP 规范 MUST #6），
+    # `/mcp` 侧据此拒绝「不是签给这个资源」的令牌。
+    # ⚠️ 不能等于 issuer：两者相同等于 audience 校验失效（启动时会直接失败）。
+    resource-identifier: ${APP_OAUTH_RESOURCE:http://localhost:8080/mcp}
+    # access token 有效期（分钟）。短期 access + 长期 refresh 是用户 2026-11-09 拍板的口径。
+    access-token-minutes: ${APP_OAUTH_ACCESS_TOKEN_MINUTES:15}
+    # refresh token 有效期（天）。滑动续期：不轮换，同一枚在有效期内可反复换新 access。
+    refresh-token-days: ${APP_OAUTH_REFRESH_TOKEN_DAYS:30}
+
   # AI 托管决策通道（批次 39 / D28，契约 §46.2）。
   # 口径「共享密钥、配置项控制」：地址与密钥**不进库**，所以没有管理界面。
   # 默认关闭：关闭时发起决策一律 `40941`。

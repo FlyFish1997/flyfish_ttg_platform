@@ -1,0 +1,13 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "oauth2_authorization_consent",
+  "tableDesc": "OAuth 已授予的权限范围（Spring Authorization Server 官方表结构，逐列同构：某客户端对某主体已同意的 authorities。本表只存「同意过哪些 scope」，授权的有效性与解除看 T_OAUTH_AUTHORIZATION）",
+  "fields": [
+    { "name": "registered_client_id", "desc": "已注册客户端的内部ID（对应 T_OAUTH_CLIENT.client_pk）", "type": "字符型", "length": 100 },
+    { "name": "principal_name", "desc": "授权主体（本项目落 user_id）", "type": "字符型", "length": 200 },
+    { "name": "authorities", "desc": "已同意的权限（逗号分隔的 scope 集合，如 SCOPE_mcp）", "type": "字符型", "length": 1000 }
+  ],
+  "pk": { "fields": ["registered_client_id", "principal_name"] },
+  "_结构说明": "本表结构由 Spring Authorization Server 官方的 oauth2-authorization-consent-schema.sql 定义，**本项目不参与设计**。主键是复合主键 (registered_client_id, principal_name)，与官方一致；表名同样保留官方形式（理由同 oauth2_authorization，见该设计源的 _结构说明）。"
+}

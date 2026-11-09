@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.convert.converter.Converter;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -52,10 +53,16 @@ public class SecurityConfig {
 
     private final ObjectMapper objectMapper;
     private final UserRepository userRepository;
+    private final com.flyfish.prd.oauth.OAuthProperties oauthProperties;
+    private final com.flyfish.prd.oauth.OAuthAuthorizationService oauthAuthorizationService;
 
-    public SecurityConfig(ObjectMapper objectMapper, UserRepository userRepository) {
+    public SecurityConfig(ObjectMapper objectMapper, UserRepository userRepository,
+                          com.flyfish.prd.oauth.OAuthProperties oauthProperties,
+                          com.flyfish.prd.oauth.OAuthAuthorizationService oauthAuthorizationService) {
         this.objectMapper = objectMapper;
         this.userRepository = userRepository;
+        this.oauthProperties = oauthProperties;
+        this.oauthAuthorizationService = oauthAuthorizationService;
     }
 
     @Bean
@@ -84,6 +91,29 @@ public class SecurityConfig {
                         .requestMatchers("/api/health", "/api/auth/register", "/api/auth/login",
                                 "/api/shop-groups",
                                 "/api/assets/defaults/**", "/api/assets/uploads/**").permitAll()
+                        // ⚠️ 批次 90（D112，契约 §87）：**新增 4 条**匿名面，且只增这 4 条——
+                        // 6 条变 **10 条**。MCP 规范 2025-06-18 Authorization 章的要求逼出来的：
+                        // 1. `/.well-known/oauth-protected-resource`（RFC 9728，MUST #1）：
+                        //    客户端被 401 打回来之后**在没有令牌的情况下**读它，才知道该去哪个
+                        //    授权服务器要令牌。它要是需要令牌，整条引导链就永远起不来。
+                        // 2. `/.well-known/oauth-authorization-server`（RFC 8414，MUST #4）：
+                        //    同上，授权服务器元数据是引导链的第二站。
+                        // 3. `/oauth2/**`：授权服务器自己的端点。`/oauth2/authorize` 是**浏览器
+                        //    导航**（不受 Bearer 保护，由会话 + PKCE + state 保护）；`/oauth2/token`
+                        //    与 `/oauth2/register` 是**客户端认证**（public client 无密钥，
+                        //    靠 PKCE 与 redirect_uri 精确匹配）；`/oauth2/jwks` 是公开公钥。
+                        //    把它们挡在令牌后面会造成「要先有令牌才能拿令牌」的死锁。
+                        // 4. `/oauth2/consent`：同意页。用户在这一页之前当然还没同意，
+                        //    也就谈不上持有 OAuth 令牌；它是登录会话的一部分。
+                        //
+                        // ⚠️ 这 4 条**不影响** `/api/**` 与 `/mcp` 的任何一条（它们仍 authenticated）。
+                        // ⚠️ 这 4 条里**没有** `/login`：formLogin 的登录页只在授权服务器那条
+                        //    链（`OAuthServerConfig`，order=1）里生效，本链不需要也不该放行它。
+                        .requestMatchers(
+                                com.flyfish.prd.oauth.OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH,
+                                "/.well-known/oauth-authorization-server",
+                                "/oauth2/**",
+                                com.flyfish.prd.oauth.OAuthConsentController.CONSENT_PATH).permitAll()
                         // ⚠️ 2026-10-13 契约 §17：这里原有 `.requestMatchers("/h2-console/**").permitAll()`——
                         // **已删除**。它放行的是一个**从来不存在**的路径：Spring Boot 4 的 H2 控制台
                         // 自动配置在独立模块 `spring-boot-h2console` 里，本项目从未声明该依赖，
@@ -102,10 +132,10 @@ public class SecurityConfig {
                         .requestMatchers("/mcp", "/mcp/**").authenticated()
                         .anyRequest().authenticated())
                 .exceptionHandling(ex -> ex
-                        .authenticationEntryPoint((req, res, e) -> writeError(res, ErrorCode.UNAUTHORIZED))
+                        .authenticationEntryPoint((req, res, e) -> writeUnauthorized(res))
                         .accessDeniedHandler((req, res, e) -> writeError(res, ErrorCode.FORBIDDEN)))
                 .oauth2ResourceServer(oauth2 -> oauth2
-                        .authenticationEntryPoint((req, res, e) -> writeError(res, ErrorCode.UNAUTHORIZED))
+                        .authenticationEntryPoint((req, res, e) -> writeUnauthorized(res))
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(toAuthorities())));
                         // ⚠️ 2026-10-13 契约 §17：这里原有
                         // `.headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()))`——**已删除**。
@@ -136,6 +166,46 @@ public class SecurityConfig {
      */
     private Converter<Jwt, AbstractAuthenticationToken> toAuthorities() {
         return jwt -> {
+            // ---------- audience 校验（批次 90 / D112，MCP 规范 MUST #6）----------
+            //
+            // 语义：OAuth access token 的 `aud` 必须是「本 MCP 资源标识」，
+            // 否则这枚令牌是签给**别的**资源的，不能拿来打我们。
+            //
+            // ⚠️ **判定规则刻意为「有 aud 才校验」**，不要改成「必须有 aud」：
+            // `/api/auth/login` 发的既有登录令牌**没有 aud**，而它必须继续可用
+            // （前端、既有 12 条 McpFlowTest 全靠它）。要求所有令牌都带 aud
+            // 会把现有前端整片踢下线——这是本批最容易改错的一处。
+            List<String> audience = jwt.getAudience();
+            boolean isOAuthToken = audience != null && !audience.isEmpty();
+            if (isOAuthToken && !audience.contains(oauthProperties.getResourceIdentifier())) {
+                throw new BadCredentialsException(
+                        "令牌的受众不是本资源（aud=" + audience + "，期望含 "
+                                + oauthProperties.getResourceIdentifier() + "）");
+            }
+
+            // ---------- 吊销即时生效（批次 90 / D112，契约 §87.5 的 R2）----------
+            //
+            // 【为什么必须查库，不能只信签名】
+            // JWT 签名只能证明「这枚令牌确实是我们签出去的」，它**证明不了**「这枚令牌现在
+            // 还有效」。用户点「解除授权」后，那枚 access token 里的 exp 还在（最长 15 分钟），
+            // 签名也照样合法——不查库的话，解除授权要等它自然过期才生效，
+            // 而那 15 分钟里被解除的客户端仍然能读写用户数据。
+            //
+            // 【只对 OAuth 令牌查】
+            // 既有 HS256 登录令牌不在 T_OAUTH_TOKEN 里（它靠 `ver` 比对吊销，见上面那段），
+            // 对它查库会一律 false，把现有前端与 12 条 McpFlowTest 全部打红。
+            //
+            // 【代价】每个 OAuth 令牌请求多一次按唯一索引（token_hash）的查询，
+            // 与既有 tokenVersion 那次主键查询同级。不接 markAuthorizationUsed，
+            // 所以**不会**多一次写——`last_used_at` 因此可能滞后（已知边界，见契约 §87）。
+            if (isOAuthToken) {
+                String tokenDigest = com.flyfish.prd.oauth.OAuthTokenDigests
+                        .sha256Hex(jwt.getTokenValue());
+                if (!oauthAuthorizationService.isAccessTokenUsable(tokenDigest)) {
+                    throw new BadCredentialsException("令牌已被解除授权或已失效");
+                }
+            }
+
             UserEntity user = userRepository.findById(jwt.getSubject())
                     .orElseThrow(() -> new BadCredentialsException("令牌对应的账号不存在"));
             if (!UserStatuses.ACTIVE.equals(user.getStatus())) {
@@ -151,6 +221,37 @@ public class SecurityConfig {
                     : List.of(new SimpleGrantedAuthority("ROLE_" + userType));
             return new JwtAuthenticationToken(jwt, authorities, jwt.getSubject());
         };
+    }
+
+    /**
+     * 401 出口：统一包装 **+ {@code WWW-Authenticate} 头**（批次 90 / D112，MCP 规范 MUST #3）。
+     *
+     * ## 为什么必须带这个头
+     *
+     * MCP 2025-06-18 Authorization 章的 MUST：401 响应**必须**用 {@code WWW-Authenticate}
+     * 指出受保护资源元数据的地址。客户端靠它完成整条引导：
+     * 无令牌请求 → 401 + 头 → 读 {@code resource_metadata} 指向的 RFC 9728 元数据 →
+     * 找到 {@code authorization_servers} → 走 OAuth 授权 → 拿令牌重试。
+     *
+     * 没有这个头，客户端只知道「401」，不知道该去哪授权——线上表现是
+     * 「MCP 客户端报无法认证，但没有更多信息」，排查成本极高。
+     *
+     * ## 头里的地址来自配置，不是来自请求
+     *
+     * 用 {@code app.oauth.issuer} 拼（见 {@code OAuthProperties#protectedResourceMetadataUrl}），
+     * 不用请求的 Host：反代 / 多域名下 Host 不可信，而元数据地址必须与客户端「发现」
+     * 用的地址一致。代价是多注入一个 {@code OAuthProperties}，换来的是行为可预测。
+     *
+     * ## ⚠️ 只对 401 加，403 不加
+     *
+     * 403 是「你已认证但没有权限」，再让客户端去授权只会误导它重新走一遍流程
+     * （它已经有令牌了，重走一遍拿到的还是同一个没有权限的身份）。
+     * 所以 {@code writeError(res, ErrorCode.FORBIDDEN)} 那条路**没有**这个头。
+     */
+    private void writeUnauthorized(HttpServletResponse response) throws IOException {
+        response.setHeader(HttpHeaders.WWW_AUTHENTICATE,
+                "Bearer resource_metadata=\"" + oauthProperties.protectedResourceMetadataUrl() + "\"");
+        writeError(response, ErrorCode.UNAUTHORIZED);
     }
 
     private void writeError(HttpServletResponse response, ErrorCode code) throws IOException {

@@ -1645,6 +1645,132 @@
           "colorValue": "#67C23A"
         }
       ]
+    },
+    {
+      "_typeName": "OAuth 客户端状态",
+      "_typeName注意": "（批次 90 / D112，契约 §87）。T_OAUTH_CLIENT.status：ENABLED = 启用（可发起授权、可换令牌）、DISABLED = 禁用（不能再授权，且名下全部未过期令牌立即失效——这就是「解除某个客户端的全部授权」的落点）。",
+      "dictType": "OAUTH_CLIENT_STATUS",
+      "items": [
+        {
+          "itemCode": "ENABLED",
+          "itemLabel": "启用",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "DISABLED",
+          "itemLabel": "禁用",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
+      ]
+    },
+    {
+      "_typeName": "OAuth 客户端登记来源",
+      "_typeName注意": "（批次 90 / D112，契约 §87）。T_OAUTH_CLIENT.registered_by：DYNAMIC = 第三方自己调 /oauth2/register 动态注册得到、MANUAL = 管理员在管理页手工建。解除授权的动作对两者一样，这个字段只用于排查「这个客户端是怎么进来的」。",
+      "dictType": "OAUTH_CLIENT_SOURCE",
+      "items": [
+        {
+          "itemCode": "DYNAMIC",
+          "itemLabel": "动态注册",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "MANUAL",
+          "itemLabel": "管理员手工登记",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        }
+      ]
+    },
+    {
+      "_typeName": "OAuth 授权状态",
+      "_typeName注意": "（批次 90 / D112，契约 §87）。T_OAUTH_AUTHORIZATION.status：ACTIVE = 生效中、REVOKED = 已解除（用户自己解除、管理员强制解除、或客户端被禁用时级联置为这个值）。解除后该授权下全部令牌失效且不能再刷新。",
+      "dictType": "OAUTH_AUTHORIZATION_STATUS",
+      "items": [
+        {
+          "itemCode": "ACTIVE",
+          "itemLabel": "生效中",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "REVOKED",
+          "itemLabel": "已解除",
+          "sortNo": 2,
+          "colorValue": "#F56C6C"
+        }
+      ]
+    },
+    {
+      "_typeName": "OAuth 令牌类型",
+      "_typeName注意": "（批次 90 / D112，契约 §87）。T_OAUTH_TOKEN.token_type：ACCESS = 访问令牌（默认 15 分钟）、REFRESH = 刷新令牌（默认 30 天）。刷新令牌只能用于换新令牌，不能调用工具。",
+      "dictType": "OAUTH_TOKEN_TYPE",
+      "items": [
+        {
+          "itemCode": "ACCESS",
+          "itemLabel": "访问令牌",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "REFRESH",
+          "itemLabel": "刷新令牌",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        }
+      ]
+    },
+    {
+      "_typeName": "OAuth 令牌状态",
+      "_typeName注意": "（批次 90 / D112，契约 §87）。T_OAUTH_TOKEN.status：ACTIVE = 有效、REVOKED = 已失效（到期、解除授权、客户端禁用、刷新轮换四种原因统一置这个值；具体原因看 revoked_at 与所属授权/客户端的状态）。",
+      "dictType": "OAUTH_TOKEN_STATUS",
+      "items": [
+        {
+          "itemCode": "ACTIVE",
+          "itemLabel": "有效",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "REVOKED",
+          "itemLabel": "已失效",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        }
+      ]
+    },
+    {
+      "_typeName": "OAuth 同意与解除动作",
+      "_typeName注意": "（批次 90 / D112，契约 §87）。T_OAUTH_CONSENT_LOG.action_type，只增不改不删：GRANT = 用户在同意页点了同意、USER_REVOKE = 用户自己在「我的授权」页解除、ADMIN_REVOKE = 管理员强制解除、CLIENT_DISABLED = 管理员禁用客户端时级联解除该客户端名下全部授权。",
+      "dictType": "OAUTH_CONSENT_ACTION",
+      "items": [
+        {
+          "itemCode": "GRANT",
+          "itemLabel": "同意授权",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "USER_REVOKE",
+          "itemLabel": "用户解除授权",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "ADMIN_REVOKE",
+          "itemLabel": "管理员强制解除",
+          "sortNo": 3,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "CLIENT_DISABLED",
+          "itemLabel": "客户端被禁用",
+          "sortNo": 4,
+          "colorValue": "#909399"
+        }
+      ]
     }
   ]
 }

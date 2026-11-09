@@ -1,0 +1,28 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_OAUTH_TOKEN",
+  "tableDesc": "OAuth 令牌登记（每一枚签发的 access / refresh 令牌一行。**存的是令牌的哈希摘要，不是令牌原文**——库被读走也无法拿去冒用。解除授权时按 authorization_pk 级联置 DISABLED）",
+  "fields": [
+    { "name": "token_pk", "desc": "令牌主键（程序生成）", "type": "字符型", "length": 32 },
+    { "name": "token_hash", "desc": "令牌的 SHA-256 摘要（十六进制，64 字符）。**绝不存令牌原文**：校验时把来者令牌算一遍摘要再按本列查。用哈希而不是明文，是因为令牌就是密码——库泄露不该等于账号被接管", "type": "字符型", "length": 64 },
+    { "name": "token_type", "desc": "令牌类型：访问令牌 / 刷新令牌（取字典 OAUTH_TOKEN_TYPE）", "type": "字符型", "length": 64 },
+    { "name": "authorization_pk", "desc": "所属授权（存 T_OAUTH_AUTHORIZATION.authorization_pk）。解除授权时按这一列级联吊销：一条授权下的所有令牌一起失效", "type": "字符型", "length": 32 },
+    { "name": "user_id", "desc": "令牌代表的用户（冗余存一份，校验时免一次连表；必须与所属授权的 user_id 一致）", "type": "字符型", "length": 32 },
+    { "name": "client_pk", "desc": "令牌所属客户端（冗余存一份，客户端被禁用时按这一列批量吊销）", "type": "字符型", "length": 32 },
+    { "name": "scopes", "desc": "令牌的权限范围（空格分隔），签发时从授权复制——令牌不应获得超过其授权范围的权限", "type": "字符型", "length": 200 },
+    { "name": "status", "desc": "状态：有效 / 已失效（取字典 OAUTH_TOKEN_STATUS）。失效原因（到期 / 解除授权 / 客户端禁用 / 刷新轮换）不在这里区分，统一置「已失效」并删不删行都不影响判定", "type": "字符型", "length": 64 },
+    { "name": "expires_at", "desc": "到期时间。访问令牌默认 15 分钟、刷新令牌默认 30 天（见 app.oauth.* 配置）。到期判定以本列为准，不依赖 JWT 里的 exp", "type": "时间戳" },
+    { "name": "issued_at", "desc": "签发时间", "type": "时间戳" },
+    { "name": "revoked_at", "desc": "失效时间（被吊销 / 轮换 / 解除授权的时刻）；自然到期为 NULL", "type": "时间戳" },
+    { "name": "created_at", "desc": "记录创建时间", "type": "时间戳" }
+  ],
+  "pk": { "fields": ["token_pk"] },
+  "indexes": [
+    { "name": "uq_t_oauth_token_hash", "fields": ["token_hash"], "unique": true },
+    { "name": "idx_t_oauth_token_auth", "fields": ["authorization_pk"] },
+    { "name": "idx_t_oauth_token_user_id", "fields": ["user_id"] },
+    { "name": "idx_t_oauth_token_client_pk", "fields": ["client_pk"] },
+    { "name": "idx_t_oauth_token_status", "fields": ["status"] }
+  ]
+}

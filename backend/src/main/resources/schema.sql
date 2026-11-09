@@ -5,6 +5,94 @@
 -- 目标库：H2（文件模式） | 生成器：ctdutil 2.2.0
 -- 已改写为幂等形态（if not exists），可被 Spring Boot 在每次启动时安全重复执行。
 
+-- ======== oauth2-authorization-consent.json ========
+create table if not exists public.oauth2_authorization_consent (
+    registered_client_id varchar(100) not null,
+    principal_name varchar(200) not null,
+    authorities varchar(1000)
+);
+
+comment on table public.oauth2_authorization_consent is 'OAuth 已授予的权限范围（Spring Authorization Server 官方表结构，逐列同构：某客户端对某主体已同意的 authorities。本表只存「同意过哪些 scope」，授权的有效性与解除看 T_OAUTH_AUTHORIZATION）';
+comment on column public.oauth2_authorization_consent.registered_client_id is '已注册客户端的内部ID（对应 T_OAUTH_CLIENT.client_pk）';
+comment on column public.oauth2_authorization_consent.principal_name is '授权主体（本项目落 user_id）';
+comment on column public.oauth2_authorization_consent.authorities is '已同意的权限（逗号分隔的 scope 集合，如 SCOPE_mcp）';
+
+alter table public.oauth2_authorization_consent add constraint if not exists pk_oauth2_authorization_consent primary key (registered_client_id, principal_name);
+
+-- ======== oauth2-authorization.json ========
+create table if not exists public.oauth2_authorization (
+    id varchar(100) not null,
+    registered_client_id varchar(100),
+    principal_name varchar(200),
+    authorization_grant_type varchar(100),
+    authorized_scopes varchar(1000),
+    attributes varchar(4000),
+    state varchar(500),
+    authorization_code_value varchar(4000),
+    authorization_code_issued_at timestamp,
+    authorization_code_expires_at timestamp,
+    authorization_code_metadata varchar(4000),
+    access_token_value varchar(4000),
+    access_token_issued_at timestamp,
+    access_token_expires_at timestamp,
+    access_token_metadata varchar(4000),
+    access_token_type varchar(100),
+    access_token_scopes varchar(1000),
+    oidc_id_token_value varchar(4000),
+    oidc_id_token_issued_at timestamp,
+    oidc_id_token_expires_at timestamp,
+    oidc_id_token_metadata varchar(4000),
+    refresh_token_value varchar(4000),
+    refresh_token_issued_at timestamp,
+    refresh_token_expires_at timestamp,
+    refresh_token_metadata varchar(4000),
+    user_code_value varchar(4000),
+    user_code_issued_at timestamp,
+    user_code_expires_at timestamp,
+    user_code_metadata varchar(4000),
+    device_code_value varchar(4000),
+    device_code_issued_at timestamp,
+    device_code_expires_at timestamp,
+    device_code_metadata varchar(4000)
+);
+
+comment on table public.oauth2_authorization is 'OAuth 授权协议状态（Spring Authorization Server 官方表结构，逐列同构。存待决授权、授权码、access / refresh 令牌原文与 PKCE 的 code_challenge 等协议状态。**本项目的判定源不在这里**：吊销与「当前是否有效」看 T_OAUTH_AUTHORIZATION / T_OAUTH_TOKEN，本表随 SAS 自身生命周期走）';
+comment on column public.oauth2_authorization.id is '授权记录ID（SAS 生成）';
+comment on column public.oauth2_authorization.registered_client_id is '已注册客户端的内部ID（对应 T_OAUTH_CLIENT.client_pk）';
+comment on column public.oauth2_authorization.principal_name is '授权主体（SAS 的 principal 名，本项目落 user_id）';
+comment on column public.oauth2_authorization.authorization_grant_type is '授权类型（authorization_code / refresh_token 等）';
+comment on column public.oauth2_authorization.authorized_scopes is '已同意的权限范围（空格分隔）';
+comment on column public.oauth2_authorization.attributes is '协议附加状态（JSON 文本）。**PKCE 的 code_challenge / code_challenge_method 与待决授权就存在这里**——这是本表存在的主要理由，官方实现按它做 PKCE 校验';
+comment on column public.oauth2_authorization.state is 'OAuth state 参数（同意页往返用）';
+comment on column public.oauth2_authorization.authorization_code_value is '授权码值';
+comment on column public.oauth2_authorization.authorization_code_issued_at is '授权码签发时间';
+comment on column public.oauth2_authorization.authorization_code_expires_at is '授权码到期时间';
+comment on column public.oauth2_authorization.authorization_code_metadata is '授权码元数据（JSON 文本）';
+comment on column public.oauth2_authorization.access_token_value is '访问令牌值（JWT 全文）';
+comment on column public.oauth2_authorization.access_token_issued_at is '访问令牌签发时间';
+comment on column public.oauth2_authorization.access_token_expires_at is '访问令牌到期时间';
+comment on column public.oauth2_authorization.access_token_metadata is '访问令牌元数据（JSON 文本）';
+comment on column public.oauth2_authorization.access_token_type is '访问令牌类型（Bearer）';
+comment on column public.oauth2_authorization.access_token_scopes is '访问令牌的权限范围（空格分隔）';
+comment on column public.oauth2_authorization.oidc_id_token_value is 'OIDC ID 令牌值（本系统不用 OIDC，保留官方列）';
+comment on column public.oauth2_authorization.oidc_id_token_issued_at is 'OIDC ID 令牌签发时间';
+comment on column public.oauth2_authorization.oidc_id_token_expires_at is 'OIDC ID 令牌到期时间';
+comment on column public.oauth2_authorization.oidc_id_token_metadata is 'OIDC ID 令牌元数据（JSON 文本）';
+comment on column public.oauth2_authorization.refresh_token_value is '刷新令牌值';
+comment on column public.oauth2_authorization.refresh_token_issued_at is '刷新令牌签发时间';
+comment on column public.oauth2_authorization.refresh_token_expires_at is '刷新令牌到期时间';
+comment on column public.oauth2_authorization.refresh_token_metadata is '刷新令牌元数据（JSON 文本）';
+comment on column public.oauth2_authorization.user_code_value is '设备码模式的用户码（本系统不用，保留官方列）';
+comment on column public.oauth2_authorization.user_code_issued_at is '用户码签发时间';
+comment on column public.oauth2_authorization.user_code_expires_at is '用户码到期时间';
+comment on column public.oauth2_authorization.user_code_metadata is '用户码元数据（JSON 文本）';
+comment on column public.oauth2_authorization.device_code_value is '设备码（本系统不用，保留官方列）';
+comment on column public.oauth2_authorization.device_code_issued_at is '设备码签发时间';
+comment on column public.oauth2_authorization.device_code_expires_at is '设备码到期时间';
+comment on column public.oauth2_authorization.device_code_metadata is '设备码元数据（JSON 文本）';
+
+alter table public.oauth2_authorization add constraint if not exists pk_oauth2_authorization primary key (id);
+
 -- ======== t-ability-grant.json ========
 create table if not exists public.t_ability_grant (
     grant_id varchar(32) not null,
@@ -1720,6 +1808,156 @@ comment on column public.t_map.reserve_3 is '备用字段3（用途待定）';
 alter table public.t_map add constraint if not exists pk_t_map primary key (map_id);
 
 create unique index if not exists uq_t_map_chapter on public.t_map (chapter_id);
+
+-- ======== t-oauth-authorization.json ========
+create table if not exists public.t_oauth_authorization (
+    authorization_pk varchar(32) not null,
+    client_pk varchar(32),
+    user_id varchar(32),
+    scopes varchar(200),
+    status varchar(64),
+    granted_at timestamp,
+    revoked_at timestamp,
+    last_used_at timestamp,
+    created_at timestamp,
+    updated_at timestamp
+);
+
+comment on table public.t_oauth_authorization is 'OAuth 授权记录（一条 = 某用户同意某客户端访问的一次授权。解除授权 = 置 REVOKED 并级联吊销其令牌，不物理删除——保留谁在何时授予/解除的审计轨迹）';
+comment on column public.t_oauth_authorization.authorization_pk is '授权主键（程序生成）';
+comment on column public.t_oauth_authorization.client_pk is '客户端（存 T_OAUTH_CLIENT.client_pk，不是 client_id——内部主键不暴露给第三方）';
+comment on column public.t_oauth_authorization.user_id is '授权人（存 T_USER.user_id）：这条授权代表「他同意了这个客户端以他的身份做事」';
+comment on column public.t_oauth_authorization.scopes is '用户实际同意的权限范围（空格分隔）。可能与客户端申请的不完全一致——同意页上用户可勾选，这个字段存的是**最终同意**的那一份';
+comment on column public.t_oauth_authorization.status is '状态：生效中 / 已解除（取字典 OAUTH_AUTHORIZATION_STATUS）。解除后该授权下的全部令牌立即失效，且不能再刷新';
+comment on column public.t_oauth_authorization.granted_at is '授权时间（用户点「同意」的时刻）';
+comment on column public.t_oauth_authorization.revoked_at is '解除时间（用户或管理员点「解除授权」的时刻）；未解除为 NULL';
+comment on column public.t_oauth_authorization.last_used_at is '最后使用时间（该授权下的令牌最近一次成功调用工具的时刻）。用于「我的授权」页显示「最近使用」，也用于识别长期不用的授权';
+comment on column public.t_oauth_authorization.created_at is '记录创建时间';
+comment on column public.t_oauth_authorization.updated_at is '最后修改时间';
+
+alter table public.t_oauth_authorization add constraint if not exists pk_t_oauth_authorization primary key (authorization_pk);
+
+create index if not exists idx_t_oauth_auth_user_client on public.t_oauth_authorization (user_id, client_pk);
+
+create index if not exists idx_t_oauth_auth_user_id on public.t_oauth_authorization (user_id);
+
+create index if not exists idx_t_oauth_auth_client_pk on public.t_oauth_authorization (client_pk);
+
+create index if not exists idx_t_oauth_auth_status on public.t_oauth_authorization (status);
+
+-- ======== t-oauth-client.json ========
+create table if not exists public.t_oauth_client (
+    client_pk varchar(32) not null,
+    client_id varchar(128),
+    client_name varchar(200),
+    client_secret_hash varchar(100),
+    redirect_uris varchar(2000),
+    grant_types varchar(200),
+    scopes varchar(200),
+    status varchar(64),
+    registered_by varchar(64),
+    created_at timestamp,
+    updated_at timestamp
+);
+
+comment on table public.t_oauth_client is 'OAuth 客户端（第三方 MCP 客户端注册到本系统的登记表；动态注册与手工登记都落这里。解除授权 = 置 DISABLED 并吊销其全部令牌，不物理删除）';
+comment on column public.t_oauth_client.client_pk is '客户端主键（程序生成的内部 ID，与 OAuth 的 client_id 分开：本系统不把内部主键直接暴露给第三方）';
+comment on column public.t_oauth_client.client_id is 'OAuth 客户端标识（第三方可见；动态注册时由服务端生成，全局唯一）';
+comment on column public.t_oauth_client.client_name is '客户端显示名（用户在「我的授权」页看到的名字，来自注册请求的 client_name；为空时显示 client_id）';
+comment on column public.t_oauth_client.client_secret_hash is '客户端密钥的加密串。**公开客户端（PKCE）为 NULL**——MCP 客户端按 OAuth 2.1 用 PKCE，本来就不该有密钥；只有「管理员手工登记的机密客户端」才有值。绝不存明文';
+comment on column public.t_oauth_client.redirect_uris is '登记过的回调地址清单（JSON 数组文本，如 ["http://127.0.0.1:33333/callback"]）。授权时**必须精确匹配**其中之一，否则拒绝——这是防重定向攻击的唯一落点';
+comment on column public.t_oauth_client.grant_types is '允许的授权类型（JSON 数组文本，如 ["authorization_code","refresh_token"]）；本系统只支持这两种';
+comment on column public.t_oauth_client.scopes is '该客户端可申请的权限范围（空格分隔，如 "mcp"）；本系统目前只有 mcp 一个范围';
+comment on column public.t_oauth_client.status is '状态：启用 / 禁用（取字典 OAUTH_CLIENT_STATUS）。禁用后：不能再发起授权、不能再换令牌，且该客户端名下全部未过期令牌立即失效（解除授权的落点）';
+comment on column public.t_oauth_client.registered_by is '登记来源：动态注册 / 管理员手工（取字典 OAUTH_CLIENT_SOURCE）。动态注册=第三方自己调 /oauth2/register 得到；管理员手工=在管理页建。两者在解除授权时动作一样，只是排查来源时用得上';
+comment on column public.t_oauth_client.created_at is '注册时间';
+comment on column public.t_oauth_client.updated_at is '最后修改时间';
+
+alter table public.t_oauth_client add constraint if not exists pk_t_oauth_client primary key (client_pk);
+
+create unique index if not exists uq_t_oauth_client_client_id on public.t_oauth_client (client_id);
+
+create index if not exists idx_t_oauth_client_status on public.t_oauth_client (status);
+
+-- ======== t-oauth-consent-log.json ========
+create table if not exists public.t_oauth_consent_log (
+    consent_log_pk varchar(32) not null,
+    action_type varchar(64),
+    authorization_pk varchar(32),
+    client_pk varchar(32),
+    client_name varchar(200),
+    operator_id varchar(32),
+    operator_role varchar(64),
+    revoked_token_count int,
+    client_ip varchar(64),
+    user_agent varchar(500),
+    created_at timestamp
+);
+
+comment on table public.t_oauth_consent_log is 'OAuth 同意与解除留痕（谁在何时对哪个客户端点了「同意」或「解除授权」，含来源 IP 与管理员代操作。**只增不改不删**——解除授权是安全事件，必须能回答「什么时候、谁、从哪个地址」）';
+comment on column public.t_oauth_consent_log.consent_log_pk is '留痕主键（程序生成）';
+comment on column public.t_oauth_consent_log.action_type is '动作：同意授权 / 用户解除 / 管理员强制解除 / 客户端被管理员禁用（取字典 OAUTH_CONSENT_ACTION）';
+comment on column public.t_oauth_consent_log.authorization_pk is '关联的授权（存 T_OAUTH_AUTHORIZATION.authorization_pk；同意时就是新建的那一条）';
+comment on column public.t_oauth_consent_log.client_pk is '关联的客户端（冗余存一份：即使授权行被清理，也能按客户端追溯它被解除过几次）';
+comment on column public.t_oauth_consent_log.client_name is '动作发生时的客户端显示名（快照）。客户端后来改名不该让历史留痕对不上当时看到的名字';
+comment on column public.t_oauth_consent_log.operator_id is '操作人（存 T_USER.user_id）：用户自己解除时是本人；管理员强制解除时是管理员';
+comment on column public.t_oauth_consent_log.operator_role is '操作人当时的角色（用户本人 / 管理员，取字典 USER_TYPE 的子集）。与 operator_id 冗余存，是为了回答「这次是本人还是管理员动的」';
+comment on column public.t_oauth_consent_log.revoked_token_count is '本次动作连带吊销的令牌数（同意时为 0）。让审计能看出一次「解除授权」实际打掉了多少枚在用的令牌';
+comment on column public.t_oauth_consent_log.client_ip is '来源 IP（取自请求；反代场景下取 X-Forwarded-For 首个地址）。安全事件留痕没有来源地址等于少一半信息';
+comment on column public.t_oauth_consent_log.user_agent is '来源 User-Agent（浏览器或客户端自报串，超长截断）。用于区分「同一个人的浏览器」与「某个第三方客户端」';
+comment on column public.t_oauth_consent_log.created_at is '动作时间';
+
+alter table public.t_oauth_consent_log add constraint if not exists pk_t_oauth_consent_log primary key (consent_log_pk);
+
+create index if not exists idx_t_oauth_consent_auth on public.t_oauth_consent_log (authorization_pk);
+
+create index if not exists idx_t_oauth_consent_client_pk on public.t_oauth_consent_log (client_pk);
+
+create index if not exists idx_t_oauth_consent_operator on public.t_oauth_consent_log (operator_id);
+
+create index if not exists idx_t_oauth_consent_created_at on public.t_oauth_consent_log (created_at);
+
+-- ======== t-oauth-token.json ========
+create table if not exists public.t_oauth_token (
+    token_pk varchar(32) not null,
+    token_hash varchar(64),
+    token_type varchar(64),
+    authorization_pk varchar(32),
+    user_id varchar(32),
+    client_pk varchar(32),
+    scopes varchar(200),
+    status varchar(64),
+    expires_at timestamp,
+    issued_at timestamp,
+    revoked_at timestamp,
+    created_at timestamp
+);
+
+comment on table public.t_oauth_token is 'OAuth 令牌登记（每一枚签发的 access / refresh 令牌一行。**存的是令牌的哈希摘要，不是令牌原文**——库被读走也无法拿去冒用。解除授权时按 authorization_pk 级联置 DISABLED）';
+comment on column public.t_oauth_token.token_pk is '令牌主键（程序生成）';
+comment on column public.t_oauth_token.token_hash is '令牌的 SHA-256 摘要（十六进制，64 字符）。**绝不存令牌原文**：校验时把来者令牌算一遍摘要再按本列查。用哈希而不是明文，是因为令牌就是密码——库泄露不该等于账号被接管';
+comment on column public.t_oauth_token.token_type is '令牌类型：访问令牌 / 刷新令牌（取字典 OAUTH_TOKEN_TYPE）';
+comment on column public.t_oauth_token.authorization_pk is '所属授权（存 T_OAUTH_AUTHORIZATION.authorization_pk）。解除授权时按这一列级联吊销：一条授权下的所有令牌一起失效';
+comment on column public.t_oauth_token.user_id is '令牌代表的用户（冗余存一份，校验时免一次连表；必须与所属授权的 user_id 一致）';
+comment on column public.t_oauth_token.client_pk is '令牌所属客户端（冗余存一份，客户端被禁用时按这一列批量吊销）';
+comment on column public.t_oauth_token.scopes is '令牌的权限范围（空格分隔），签发时从授权复制——令牌不应获得超过其授权范围的权限';
+comment on column public.t_oauth_token.status is '状态：有效 / 已失效（取字典 OAUTH_TOKEN_STATUS）。失效原因（到期 / 解除授权 / 客户端禁用 / 刷新轮换）不在这里区分，统一置「已失效」并删不删行都不影响判定';
+comment on column public.t_oauth_token.expires_at is '到期时间。访问令牌默认 15 分钟、刷新令牌默认 30 天（见 app.oauth.* 配置）。到期判定以本列为准，不依赖 JWT 里的 exp';
+comment on column public.t_oauth_token.issued_at is '签发时间';
+comment on column public.t_oauth_token.revoked_at is '失效时间（被吊销 / 轮换 / 解除授权的时刻）；自然到期为 NULL';
+comment on column public.t_oauth_token.created_at is '记录创建时间';
+
+alter table public.t_oauth_token add constraint if not exists pk_t_oauth_token primary key (token_pk);
+
+create unique index if not exists uq_t_oauth_token_hash on public.t_oauth_token (token_hash);
+
+create index if not exists idx_t_oauth_token_auth on public.t_oauth_token (authorization_pk);
+
+create index if not exists idx_t_oauth_token_user_id on public.t_oauth_token (user_id);
+
+create index if not exists idx_t_oauth_token_client_pk on public.t_oauth_token (client_pk);
+
+create index if not exists idx_t_oauth_token_status on public.t_oauth_token (status);
 
 -- ======== t-operation-log.json ========
 create table if not exists public.t_operation_log (
@@ -3659,3 +3897,73 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_ITEM_BUFF_TIMING_USE', 'ITEM_BUFF_TIMING', 'USE', '使用', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'ITEM_BUFF_TIMING' and item_code = 'USE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_OAUTH_CLIENT_STATUS_ENABLED', 'OAUTH_CLIENT_STATUS', 'ENABLED', '启用', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_CLIENT_STATUS' and item_code = 'ENABLED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_a237001b38781471b26b6ce56cd', 'OAUTH_CLIENT_STATUS', 'DISABLED', '禁用', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_CLIENT_STATUS' and item_code = 'DISABLED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_OAUTH_CLIENT_SOURCE_DYNAMIC', 'OAUTH_CLIENT_SOURCE', 'DYNAMIC', '动态注册', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_CLIENT_SOURCE' and item_code = 'DYNAMIC');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_OAUTH_CLIENT_SOURCE_MANUAL', 'OAUTH_CLIENT_SOURCE', 'MANUAL', '管理员手工登记', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_CLIENT_SOURCE' and item_code = 'MANUAL');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_a320054d4029af701807e5d6cba', 'OAUTH_AUTHORIZATION_STATUS', 'ACTIVE', '生效中', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_AUTHORIZATION_STATUS' and item_code = 'ACTIVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_7e967ab361d45e39f4031206349', 'OAUTH_AUTHORIZATION_STATUS', 'REVOKED', '已解除', null, 2, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_AUTHORIZATION_STATUS' and item_code = 'REVOKED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_OAUTH_TOKEN_TYPE_ACCESS', 'OAUTH_TOKEN_TYPE', 'ACCESS', '访问令牌', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_TOKEN_TYPE' and item_code = 'ACCESS');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_OAUTH_TOKEN_TYPE_REFRESH', 'OAUTH_TOKEN_TYPE', 'REFRESH', '刷新令牌', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_TOKEN_TYPE' and item_code = 'REFRESH');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_OAUTH_TOKEN_STATUS_ACTIVE', 'OAUTH_TOKEN_STATUS', 'ACTIVE', '有效', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_TOKEN_STATUS' and item_code = 'ACTIVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_OAUTH_TOKEN_STATUS_REVOKED', 'OAUTH_TOKEN_STATUS', 'REVOKED', '已失效', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_TOKEN_STATUS' and item_code = 'REVOKED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_OAUTH_CONSENT_ACTION_GRANT', 'OAUTH_CONSENT_ACTION', 'GRANT', '同意授权', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_CONSENT_ACTION' and item_code = 'GRANT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_212939cbad2ea13af84919ba128', 'OAUTH_CONSENT_ACTION', 'USER_REVOKE', '用户解除授权', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_CONSENT_ACTION' and item_code = 'USER_REVOKE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_70f15aeea9c7f5b68f1911e9697', 'OAUTH_CONSENT_ACTION', 'ADMIN_REVOKE', '管理员强制解除', null, 3, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_CONSENT_ACTION' and item_code = 'ADMIN_REVOKE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_c4658a0d830be34630f013eda57', 'OAUTH_CONSENT_ACTION', 'CLIENT_DISABLED', '客户端被禁用', null, 4, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_CONSENT_ACTION' and item_code = 'CLIENT_DISABLED');

@@ -1,0 +1,24 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_OAUTH_CLIENT",
+  "tableDesc": "OAuth 客户端（第三方 MCP 客户端注册到本系统的登记表；动态注册与手工登记都落这里。解除授权 = 置 DISABLED 并吊销其全部令牌，不物理删除）",
+  "fields": [
+    { "name": "client_pk", "desc": "客户端主键（程序生成的内部 ID，与 OAuth 的 client_id 分开：本系统不把内部主键直接暴露给第三方）", "type": "字符型", "length": 32 },
+    { "name": "client_id", "desc": "OAuth 客户端标识（第三方可见；动态注册时由服务端生成，全局唯一）", "type": "字符型", "length": 128 },
+    { "name": "client_name", "desc": "客户端显示名（用户在「我的授权」页看到的名字，来自注册请求的 client_name；为空时显示 client_id）", "type": "字符型", "length": 200 },
+    { "name": "client_secret_hash", "desc": "客户端密钥的加密串。**公开客户端（PKCE）为 NULL**——MCP 客户端按 OAuth 2.1 用 PKCE，本来就不该有密钥；只有「管理员手工登记的机密客户端」才有值。绝不存明文", "type": "字符型", "length": 100 },
+    { "name": "redirect_uris", "desc": "登记过的回调地址清单（JSON 数组文本，如 [\"http://127.0.0.1:33333/callback\"]）。授权时**必须精确匹配**其中之一，否则拒绝——这是防重定向攻击的唯一落点", "type": "字符型", "length": 2000 },
+    { "name": "grant_types", "desc": "允许的授权类型（JSON 数组文本，如 [\"authorization_code\",\"refresh_token\"]）；本系统只支持这两种", "type": "字符型", "length": 200 },
+    { "name": "scopes", "desc": "该客户端可申请的权限范围（空格分隔，如 \"mcp\"）；本系统目前只有 mcp 一个范围", "type": "字符型", "length": 200 },
+    { "name": "status", "desc": "状态：启用 / 禁用（取字典 OAUTH_CLIENT_STATUS）。禁用后：不能再发起授权、不能再换令牌，且该客户端名下全部未过期令牌立即失效（解除授权的落点）", "type": "字符型", "length": 64 },
+    { "name": "registered_by", "desc": "登记来源：动态注册 / 管理员手工（取字典 OAUTH_CLIENT_SOURCE）。动态注册=第三方自己调 /oauth2/register 得到；管理员手工=在管理页建。两者在解除授权时动作一样，只是排查来源时用得上", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "注册时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" }
+  ],
+  "pk": { "fields": ["client_pk"] },
+  "indexes": [
+    { "name": "uq_t_oauth_client_client_id", "fields": ["client_id"], "unique": true },
+    { "name": "idx_t_oauth_client_status", "fields": ["status"] }
+  ]
+}

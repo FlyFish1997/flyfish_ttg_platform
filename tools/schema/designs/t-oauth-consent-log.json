@@ -1,0 +1,26 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_OAUTH_CONSENT_LOG",
+  "tableDesc": "OAuth 同意与解除留痕（谁在何时对哪个客户端点了「同意」或「解除授权」，含来源 IP 与管理员代操作。**只增不改不删**——解除授权是安全事件，必须能回答「什么时候、谁、从哪个地址」）",
+  "fields": [
+    { "name": "consent_log_pk", "desc": "留痕主键（程序生成）", "type": "字符型", "length": 32 },
+    { "name": "action_type", "desc": "动作：同意授权 / 用户解除 / 管理员强制解除 / 客户端被管理员禁用（取字典 OAUTH_CONSENT_ACTION）", "type": "字符型", "length": 64 },
+    { "name": "authorization_pk", "desc": "关联的授权（存 T_OAUTH_AUTHORIZATION.authorization_pk；同意时就是新建的那一条）", "type": "字符型", "length": 32 },
+    { "name": "client_pk", "desc": "关联的客户端（冗余存一份：即使授权行被清理，也能按客户端追溯它被解除过几次）", "type": "字符型", "length": 32 },
+    { "name": "client_name", "desc": "动作发生时的客户端显示名（快照）。客户端后来改名不该让历史留痕对不上当时看到的名字", "type": "字符型", "length": 200 },
+    { "name": "operator_id", "desc": "操作人（存 T_USER.user_id）：用户自己解除时是本人；管理员强制解除时是管理员", "type": "字符型", "length": 32 },
+    { "name": "operator_role", "desc": "操作人当时的角色（用户本人 / 管理员，取字典 USER_TYPE 的子集）。与 operator_id 冗余存，是为了回答「这次是本人还是管理员动的」", "type": "字符型", "length": 64 },
+    { "name": "revoked_token_count", "desc": "本次动作连带吊销的令牌数（同意时为 0）。让审计能看出一次「解除授权」实际打掉了多少枚在用的令牌", "type": "整型" },
+    { "name": "client_ip", "desc": "来源 IP（取自请求；反代场景下取 X-Forwarded-For 首个地址）。安全事件留痕没有来源地址等于少一半信息", "type": "字符型", "length": 64 },
+    { "name": "user_agent", "desc": "来源 User-Agent（浏览器或客户端自报串，超长截断）。用于区分「同一个人的浏览器」与「某个第三方客户端」", "type": "字符型", "length": 500 },
+    { "name": "created_at", "desc": "动作时间", "type": "时间戳" }
+  ],
+  "pk": { "fields": ["consent_log_pk"] },
+  "indexes": [
+    { "name": "idx_t_oauth_consent_auth", "fields": ["authorization_pk"] },
+    { "name": "idx_t_oauth_consent_client_pk", "fields": ["client_pk"] },
+    { "name": "idx_t_oauth_consent_operator", "fields": ["operator_id"] },
+    { "name": "idx_t_oauth_consent_created_at", "fields": ["created_at"] }
+  ]
+}

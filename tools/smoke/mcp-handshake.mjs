@@ -6,8 +6,8 @@
  *   node tools/smoke/mcp-handshake.mjs
  *   BASE=http://localhost:9090 node tools/smoke/mcp-handshake.mjs
  *
- * 退出码 0 表示全过。它盯三件事：**匿名必须进不来**、带令牌时工具能列能调，
- * 以及**新建类写工具真的能建出东西、且能被读口读回来**。
+ * 退出码 0 表示全过。它盯四件事：**匿名必须进不来、且 401 要带 `WWW-Authenticate`**、
+ * 带令牌时工具能列能调，以及**新建类写工具真的能建出东西、且能被读口读回来**。
  *
  * ## 入参形状：`create_*` 的参数包在 `input` 里
  *
@@ -78,7 +78,7 @@ async function rpc(method, params, id, overrideToken) {
   } else {
     try { json = JSON.parse(text); } catch { /* 非 JSON */ }
   }
-  return { status: res.status, sessionId: sid, contentType, json, text };
+  return { status: res.status, sessionId: sid, contentType, json, text, headers: res.headers };
 }
 
 /** 工具返回的是**字符串化的 JSON**，取出来解析。解析不出来就给 null（由断言报错）。 */
@@ -96,6 +96,12 @@ const anon = await rpc('initialize', {
 }, 0, null);
 check('匿名 initialize 被拒 = 401（MCP starter 自己不鉴权，靠 SecurityConfig 兜）',
   anon.status === 401, `HTTP ${anon.status}`);
+// MCP 2025-06-18 MUST #3：401 必须用 WWW-Authenticate 指出受保护资源元数据的地址。
+// 客户端的整条引导链（401 → 读元数据 → 找授权服务器 → 授权）就靠这个头起步；
+// 缺了它客户端只会报「无法认证」，排查成本极高。
+check('匿名 401 带 WWW-Authenticate 且指向受保护资源元数据（MCP MUST #3）',
+  (anon.headers.get('www-authenticate') || '').includes('resource_metadata='),
+  `WWW-Authenticate=${anon.headers.get('www-authenticate')}`);
 sessionId = null;   // 被拒时不该留下会话
 
 if (anon.status !== 401) {

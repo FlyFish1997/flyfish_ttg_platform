@@ -595,7 +595,14 @@ class SchemaInitTest {
                         // （批次 81，契约 §78.1）：技能 / 物品增减益行的三组字典（SKILL_BUFF_TARGET /
                         // ITEM_BUFF_TARGET / ITEM_BUFF_TIMING，共 6 条码值）。
                         + " 'FORBIDDEN_TYPE', 'BUFF_CATEGORY', 'BUFF_EFFECT_TARGET', 'CAMPAIGN_BUFF_TARGET',"
-                        + " 'SKILL_BUFF_TARGET', 'ITEM_BUFF_TARGET', 'ITEM_BUFF_TIMING')",
+                        + " 'SKILL_BUFF_TARGET', 'ITEM_BUFF_TARGET', 'ITEM_BUFF_TIMING',"
+                        // （批次 90，契约 §87 / D112）：MCP OAuth 2.1 的 6 组字典
+                        // （OAUTH_CLIENT_STATUS / OAUTH_CLIENT_SOURCE / OAUTH_AUTHORIZATION_STATUS /
+                        //   OAUTH_TOKEN_TYPE / OAUTH_TOKEN_STATUS / OAUTH_CONSENT_ACTION，共 14 条码值）。
+                        // ⚠️ 加进白名单这一步不能漏：下面的 SQL 是 `dict_type in (…)` 而不是全表计数，
+                        // 漏了的表现是「期望改了、实际数还是 204」。
+                        + " 'OAUTH_CLIENT_STATUS', 'OAUTH_CLIENT_SOURCE', 'OAUTH_AUTHORIZATION_STATUS',"
+                        + " 'OAUTH_TOKEN_TYPE', 'OAUTH_TOKEN_STATUS', 'OAUTH_CONSENT_ACTION')",
                 Integer.class);
         // ：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // ：新字典 OPERATION_ACTION +1 → 104
@@ -629,7 +636,13 @@ class SchemaInitTest {
     //          → 196 + 6 = 202（类型数 59 → 62）
     // （批次 84，契约 §81.2）：OPERATION_ACTION 追加 CHAR_LEVEL_UP / CHAR_ATTR_ALLOCATE 2 个码值
     //          → 202 + 2 = 204（类型数仍 62）
-    assertThat(n).isEqualTo(204);
+    // （批次 90，契约 §87 / D112，MCP OAuth 2.1）：新增 6 组字典共 14 个码值
+    //          OAUTH_CLIENT_STATUS 2（ENABLED / DISABLED）+ OAUTH_CLIENT_SOURCE 2（DYNAMIC / MANUAL）
+    //          + OAUTH_AUTHORIZATION_STATUS 2（ACTIVE / REVOKED）+ OAUTH_TOKEN_TYPE 2（ACCESS / REFRESH）
+    //          + OAUTH_TOKEN_STATUS 2（ACTIVE / REVOKED）+ OAUTH_CONSENT_ACTION 4
+    //          （GRANT / USER_REVOKE / ADMIN_REVOKE / CLIENT_DISABLED）
+    //          → 204 + 14 = 218（类型数 62 → 68）
+    assertThat(n).isEqualTo(218);
     }
 
     /**
@@ -3152,16 +3165,32 @@ class SchemaInitTest {
      * `T_CAMPAIGN_CHARACTER_SNAPSHOT.action_point` 各 1 列 → 905 + 2 = **907**（表仍 **69**）；
      * 字典 204 不变、错误码 133 不变（本批**不建 40961**）、接口 254 不变——
      * 行动点只加字段与展示字段，**不实现消耗、不拦截动作、不加端点**。
+     *
+     * （批次 90，契约 §87 / D112，MCP OAuth 2.1）：表 69 → **75**、字段 907 → **987**。
+     * 明细：
+     * - **+4 张自定台账表**（`T_OAUTH_CLIENT` 11 列 / `T_OAUTH_AUTHORIZATION` 10 列 /
+     *   `T_OAUTH_TOKEN` 12 列 / `T_OAUTH_CONSENT_LOG` 11 列 = 44 列）；
+     * - **+2 张 Spring Authorization Server 官方表**（`oauth2_authorization` 33 列 /
+     *   `oauth2_authorization_consent` 3 列 = 36 列）。
+     * - 44 + 36 = 80；907 + 80 = **987**，表 69 + 6 = **75**。
+     * 字典 204 → **218**（+14：`OAUTH_CLIENT_STATUS` 2 / `OAUTH_CLIENT_SOURCE` 2 /
+     * `OAUTH_AUTHORIZATION_STATUS` 2 / `OAUTH_TOKEN_TYPE` 2 / `OAUTH_TOKEN_STATUS` 2 /
+     * `OAUTH_CONSENT_ACTION` 4）。
+     *
+     * ⚠️ 那 2 张官方表的列名是小写加下划线（`oauth2_authorization` 等）而**不是**项目惯例的
+     * `T_*` 大写：`JdbcOAuth2AuthorizationService` 的表名硬编码在 SQL 常量里、列类型靠
+     * `DatabaseMetaData.getColumns` 按名查，改不了（实测无 `setTableName`）。结构仍逐列同构，
+     * 只把 `blob` 换成 `varchar(4000)` 适配 ctdutil。详见 `docs/接口契约.md` §87。
      */
     @Test
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(69);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(75);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(907);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(987);
     }
 
     /**
