@@ -14,7 +14,7 @@
  * 12 个 `list_*` 是扁平参数（`{"scenarioId":"..."}`），因为工具方法收的是散参数。
  * 8 个 `create_*` 收的是**一个** `McpToolInputs.XxxInput` record，`arguments` 因此是
  * `{"input": {...}}`——工具自己 `tools/list` 回的 `inputSchema.required` 就是 `["input"]`。
- * 写成扁平形状不会被 schema 拒，而是拿到一个 null 入参后在工具内部炸掉。
+ * 写成扁平形状会被客户端侧 schema 校验当场拒（`未找到所需属性"input"`），不会执行到工具内部。
  */
 const base = process.env.BASE ?? 'http://localhost:8080';
 const endpoint = base + '/mcp';
