@@ -27,6 +27,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * MCP 适配层：把业务动作暴露给 AI 客户端。
@@ -106,6 +107,36 @@ public class McpTools {
         this.professionService = professionService;
         this.dictService = dictService;
         this.objectMapper = objectMapper;
+    }
+
+    // ---------- 身份自检 ----------
+
+    /**
+     * 「我是谁」：告诉客户端这枚令牌属于哪个账号。
+     *
+     * ## 为什么需要它
+     *
+     * OAuth 授权流程里，身份由**浏览器里登录的账号**决定，客户端自己看不见
+     * （MCP 协议没有「选择店家」这一步）。没有这个工具时，客户端只能从
+     * `list_my_*` 返回的内容反推身份，容易把「当前授权账号」报错。
+     *
+     * 建议客户端**连接后先调一次**，把 `nickname` / `userType` 显示给用户确认，
+     * 尤其在同一台机器上轮流给多个店家授权时（令牌会互相覆盖）。
+     *
+     * 只回三个字段，不回登录名与令牌：登录名属于账号凭据，MCP 侧没有理由外带。
+     */
+    @McpTool(name = "whoami",
+            description = "返回当前令牌所属账号：userId / nickname / userType。不需要参数。"
+                    + "建议客户端连接后先调一次，确认这张令牌代表哪个账号（授权身份由浏览器登录的账号决定）。"
+                    + "仅店家/管理员可用（玩家令牌会返回 40300）。",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
+                    idempotentHint = true, openWorldHint = false))
+    public String whoami() {
+        assertShopRole();
+        return toJson(Map.of(
+                "userId", CurrentUser.id(),
+                "nickname", CurrentUser.nickname(),
+                "userType", CurrentUser.type()));
     }
 
     @McpTool(name = "list_my_scenarios",

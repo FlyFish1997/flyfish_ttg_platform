@@ -78,6 +78,8 @@ public class OAuthConsentController {
                        border: 1px solid #e5e7eb; border-radius: 8px; margin-bottom: 10px; }
               .scope span { line-height: 1.6; }
               .warn { color: #b45309; line-height: 1.65; }
+              p.who { background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px;
+                      padding: 10px 12px; color: #92400e; line-height: 1.6; font-size: 14px; }
               .actions { display: flex; gap: 12px; margin-top: 24px; }
               button { flex: 1; padding: 11px 16px; font-size: 15px; border-radius: 8px;
                        cursor: pointer; border: 1px solid transparent; }
@@ -121,12 +123,46 @@ public class OAuthConsentController {
 
         String displayName = (clientName == null || clientName.isBlank()) ? clientId : clientName;
 
+        /*
+         * 当前登录账号（"以谁的账号在授权"）。
+         *
+         * 身份由**浏览器会话**决定，客户端看不见是哪个账号——同意页必须显式告诉用户，
+         * 否则浏览器里正好登着另一个店家时，会静默授成那个店家（授权成功、不报错，但内容是别人的）。
+         * 显示登录名而不是昵称：登录名是用户能确认的账号标识，且本链的 UserDetails 里只有它。
+         */
+        String account = authentication == null ? "" : nullToEmpty(authentication.getName());
+        String roleLabel = roleLabel(authentication);
+
         // 角色闸门（批次 92 / D114）：玩家没有 MCP 授权这回事，别给「同意」按钮
         if (!isShopOrAdmin(authentication)) {
-            return html(renderRefused(clientId, displayName, state));
+            return html(renderRefused(clientId, displayName, state, account, roleLabel));
         }
 
-        return html(render(clientId, displayName, flatScopes, state));
+        return html(render(clientId, displayName, flatScopes, state, account, roleLabel));
+    }
+
+    /**
+     * 会话账号的角色中文名——同意页要回答「现在是以哪个账号、什么角色在授权」。
+     *
+     * 只认本系统三个角色码值；认不出就给「未知角色」而不是空白（空白会让人以为页坏了）。
+     */
+    private static String roleLabel(Authentication authentication) {
+        if (authentication == null) {
+            return "未登录";
+        }
+        for (GrantedAuthority authority : authentication.getAuthorities()) {
+            String name = authority.getAuthority();
+            if (("ROLE_" + Roles.SHOP).equals(name)) {
+                return "店家";
+            }
+            if (("ROLE_" + Roles.ADMIN).equals(name)) {
+                return "管理员";
+            }
+            if (("ROLE_" + Roles.PLAYER).equals(name)) {
+                return "玩家";
+            }
+        }
+        return "未知角色";
     }
 
     /**
@@ -184,10 +220,13 @@ public class OAuthConsentController {
      * 同意请求时，会按 {@code access_denied} 处理并回到客户端的 redirect_uri。
      * 这比另开一个端点简单，也不引入第二条拒绝路径。
      */
-    private static String render(String clientId, String displayName, List<String> scopes, String state) {
+    private static String render(String clientId, String displayName, List<String> scopes, String state,
+                                 String account, String roleLabel) {
         String safeClientId = HtmlUtils.htmlEscape(nullToEmpty(clientId));
         String safeDisplayName = HtmlUtils.htmlEscape(nullToEmpty(displayName));
         String safeState = HtmlUtils.htmlEscape(nullToEmpty(state));
+        String safeAccount = HtmlUtils.htmlEscape(nullToEmpty(account));
+        String safeRoleLabel = HtmlUtils.htmlEscape(nullToEmpty(roleLabel));
 
         StringBuilder scopeRows = new StringBuilder();
         for (String scope : scopes) {
@@ -218,6 +257,8 @@ public class OAuthConsentController {
                 <body>
                   <div class="card">
                     <h1>授权确认</h1>
+                    <p class="who">当前登录账号：<b>%s</b>（%s）。同意后，该应用将以这个账号的身份操作本系统的内容。
+                      如果这不是你要授权的账号，请先在浏览器里退出登录，再用正确的账号打开本授权链接。</p>
                     <p class="lead">应用 <span class="app">%s</span> 请求以你的身份访问本系统，申请以下权限：</p>
                     <form method="post" action="/oauth2/authorize">
                       <input type="hidden" name="client_id" value="%s">
@@ -235,7 +276,8 @@ public class OAuthConsentController {
                   </div>
                 </body>
                 </html>
-                """.formatted(STYLE, safeDisplayName, safeClientId, safeState, scopeRows.toString());
+                """.formatted(STYLE, safeAccount, safeRoleLabel, safeDisplayName, safeClientId, safeState,
+                scopeRows.toString());
     }
 
     /**
@@ -247,10 +289,13 @@ public class OAuthConsentController {
      * ⚠️ **绝不能**在这里渲染「同意授权」按钮：玩家拿到的令牌在 `/mcp` 上过不了
      * `assertShopRole()`，同意只会让用户以为系统坏了。
      */
-    private static String renderRefused(String clientId, String displayName, String state) {
+    private static String renderRefused(String clientId, String displayName, String state,
+                                        String account, String roleLabel) {
         String safeClientId = HtmlUtils.htmlEscape(nullToEmpty(clientId));
         String safeDisplayName = HtmlUtils.htmlEscape(nullToEmpty(displayName));
         String safeState = HtmlUtils.htmlEscape(nullToEmpty(state));
+        String safeAccount = HtmlUtils.htmlEscape(nullToEmpty(account));
+        String safeRoleLabel = HtmlUtils.htmlEscape(nullToEmpty(roleLabel));
 
         return """
                 <!DOCTYPE html>
@@ -266,9 +311,10 @@ public class OAuthConsentController {
                 <body>
                   <div class="card">
                     <h1>无法授权</h1>
+                    <p class="who">当前登录账号：<b>%s</b>（%s）</p>
                     <p class="lead">应用 <span class="app">%s</span> 想以你的身份访问本系统，
                       但 <b>MCP 授权只对店家账号开放</b>。</p>
-                    <p class="warn">你当前登录的是玩家账号。玩家没有 MCP 权限，同意之后也无法调用任何工具，
+                    <p class="warn">玩家账号没有 MCP 权限，同意之后也无法调用任何工具，
                       所以这里不提供「同意」。</p>
                     <form method="post" action="/oauth2/authorize">
                       <input type="hidden" name="client_id" value="%s">
@@ -283,7 +329,7 @@ public class OAuthConsentController {
                   </div>
                 </body>
                 </html>
-                """.formatted(STYLE, safeDisplayName, safeClientId, safeState);
+                """.formatted(STYLE, safeAccount, safeRoleLabel, safeDisplayName, safeClientId, safeState);
     }
 
     /**

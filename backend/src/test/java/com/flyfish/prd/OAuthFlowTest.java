@@ -477,6 +477,35 @@ class OAuthFlowTest extends AbstractApiTest {
     }
 
     /**
+     * 同意页必须**显示当前登录账号**。
+     *
+     * 身份由浏览器会话决定，客户端看不见是哪个账号；不显示的话，
+     * 浏览器里正好登着另一个店家时会**静默授成那个店家**（授权成功、不报错，但操作的是别人的内容）。
+     */
+    @Test
+    void consentPageShowsCurrentAccount() {
+        String loginName = "it_oauth_consent_shop_" + suffix;
+        createUserAndLogin(loginName, Roles.SHOP);
+        String clientId = registerClient("账号显示-" + suffix);
+        Browser browser = new Browser(restClient(), port);
+        browser.login(loginName);
+        String verifier = "verifier-" + suffix + "-0123456789abcdef";
+
+        ResponseEntity<String> authorize = browser.get(authorizePath(clientId, "mcp", s256(verifier),
+                "state-account-" + suffix, REDIRECT_URI));
+        assertThat(authorize.getStatusCode()).isEqualTo(HttpStatus.FOUND);
+        URI consentUri = URI.create(authorize.getHeaders().getFirst(HttpHeaders.LOCATION));
+        assertThat(consentUri.getPath()).as("应当先到同意页").isEqualTo(OAuthConsentController.CONSENT_PATH);
+
+        ResponseEntity<String> consent = browser.get(consentUri.getRawPath() + "?" + consentUri.getRawQuery());
+        assertThat(consent.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String html = consent.getBody() == null ? "" : consent.getBody();
+        assertThat(html).as("必须显示「当前登录账号」并给出登录名").contains("当前登录账号").contains(loginName);
+        assertThat(html).as("账号旁要标出角色（店家）").contains("（店家）");
+        assertThat(html).as("店家仍应看到「同意授权」按钮").contains("同意授权");
+    }
+
+    /**
      * 玩家被引到同意页时**看不到「同意授权」按钮**，只有「返回客户端」。
      *
      * 正对照由 {@link #authorizationCodeFlowWithPkceIssuesTokenWithCorrectAudience} 提供：
@@ -505,6 +534,9 @@ class OAuthFlowTest extends AbstractApiTest {
                 .isEqualTo(HttpStatus.OK);
         String html = consent.getBody() == null ? "" : consent.getBody();
         assertThat(html).as("必须说清「MCP 授权只对店家账号开放」").contains("MCP 授权只对店家账号开放");
+        assertThat(html).as("拒绝页也要显示当前登录账号（玩家登录名）").contains("当前登录账号")
+                .contains(playerLoginName);
+        assertThat(html).as("角色要标成玩家").contains("（玩家）");
         assertThat(html).as("不能给玩家「同意授权」按钮——拿到令牌也调不出任何工具")
                 .doesNotContain("同意授权");
         assertThat(html).as("要留一条回客户端的路（SAS 按 access_denied 回跳）").contains("返回客户端");

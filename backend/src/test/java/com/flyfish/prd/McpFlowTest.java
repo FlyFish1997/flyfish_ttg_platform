@@ -50,8 +50,9 @@ class McpFlowTest extends AbstractApiTest {
     private static final String MCP_ENDPOINT = "/mcp";
     private static final String PROTOCOL_VERSION = "2025-06-18";
 
-    /** 只读工具名（12 个：3 既有 + 9 发现类）。 */
+    /** 只读工具名（13 个：`whoami` 身份自检 + 3 既有 + 9 发现类）。 */
     private static final List<String> READ_TOOLS = List.of(
+            "whoami",
             "list_my_scenarios",
             "list_scenario_chapters",
             "list_shelvable_scenarios",
@@ -95,7 +96,7 @@ class McpFlowTest extends AbstractApiTest {
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
-    /** 握手 + 工具清单：本轮工具从 3 个变成 20 个（12 只读 + 8 新建），逐个按名字核对。 */
+    /** 握手 + 工具清单：20 个工具（13 只读 + 8 新建），逐个按名字核对。 */
     @Test
     void authenticatedClientCanInitializeAndListTools() {
         String token = createShopAndLogin("it_mcp_" + suffix);
@@ -105,13 +106,39 @@ class McpFlowTest extends AbstractApiTest {
 
         Map<String, Map<String, Object>> tools = toolsByName(rpc(token, sessionId, 2, "tools/list", "{}"));
 
-        assertThat(tools).as("工具总数 = 12 个 list_* + 8 个 create_* = 20").hasSize(20);
+        assertThat(tools).as("工具总数 = 13 个只读（含 whoami）+ 8 个 create_* = 21").hasSize(21);
         assertThat(tools.keySet())
-                .as("12 个只读工具都要在")
+                .as("13 个只读工具都要在")
                 .containsAll(READ_TOOLS);
         assertThat(tools.keySet())
                 .as("8 个新建工具都要在")
                 .containsAll(CREATE_TOOLS);
+    }
+
+    /**
+     * `whoami` 回答「这张令牌是谁的」——客户端靠它确认当前授权账号。
+     *
+     * 为什么必须有：OAuth 授权时身份由**浏览器里登录的账号**决定，客户端自己看不见；
+     * 没有这个工具，客户端只能从 `list_my_*` 返回的内容反推，容易把「当前授权账号」报错。
+     * 三个字段都要与令牌/库对得上，而不是「返回了个对象就算通」。
+     */
+    @Test
+    void whoamiReportsTheTokenOwner() {
+        String loginName = "it_mcp_who_" + suffix;
+        String token = createShopAndLogin(loginName);
+        String session = initialize(token);
+
+        String result = callTool(token, session, "whoami", "{}");
+        assertThat(result).as("whoami 不该报错").doesNotContain("\"isError\":true");
+
+        Map<String, Object> view = asMap(toolText(result));
+        assertThat(view.get("userId"))
+                .as("userId 必须是 T_USER.user_id（不是登录名）")
+                .isEqualTo(jdbc.queryForObject(
+                        "select user_id from public.t_user where login_name = ?", String.class, loginName));
+        assertThat(view.get("nickname"))
+                .as("nickname 来自令牌 claim（夹具里昵称 = 登录名）").isEqualTo(loginName);
+        assertThat(view.get("userType")).as("userType 来自令牌 claim").isEqualTo(Roles.SHOP);
     }
 
     /**
@@ -195,7 +222,7 @@ class McpFlowTest extends AbstractApiTest {
      *
      * 断言 `isError=true` **且**文案里带 `40300`——要的是**可读的错误**，不是空列表：
      * 空列表会让调用方（或 AI）以为"查过了、确实没数据"，把权限问题伪装成数据问题。
-     * 12 个工具**逐个**覆盖，不抽样。
+     * 13 个只读工具**逐个**覆盖，不抽样（含 whoami）。
      */
     @Test
     void playerTokenIsRejectedByEveryReadTool() {
@@ -232,7 +259,7 @@ class McpFlowTest extends AbstractApiTest {
     }
 
     /**
-     * **正对照**：同一个招呼下，店家令牌调这 12 个读工具都正常返回。
+     * **正对照**：同一个招呼下，店家令牌调这 13 个只读工具都正常返回。
      *
      * 没有这一条，"玩家被拒"可能只是因为工具本身就坏了（那样两条都会绿／都会红），
      * 分不清是权限生效还是功能没通。
@@ -398,13 +425,14 @@ class McpFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 12 个只读工具及其参数——权限用例对 12 个都要覆盖，所以抽出来共用。
+     * 13 个只读工具及其参数——权限用例对 13 个都要覆盖，所以抽出来共用。
      *
      * 参数给的是**能正常返回**的形状（店家正控要用同一份）：无参的传 `{}`，
      * 需要 id 的传真实 id，其余可选过滤项不传（不传 = 不过滤，是最窄的请求）。
      */
     private List<String[]> readToolCalls(String scenarioId) {
         return List.of(
+                new String[]{"whoami", "{}"},
                 new String[]{"list_my_scenarios", "{}"},
                 new String[]{"list_scenario_chapters", "{\"scenarioId\":\"" + scenarioId + "\"}"},
                 new String[]{"list_shelvable_scenarios", "{}"},

@@ -46,9 +46,23 @@ MCP SDK 用 Jackson 3（`mcp-json-jackson3`），与 Boot 4 自带的一致。
 
 ## 3. 暴露了哪些工具
 
-**20 个，分三组**：3 个既有只读 → 9 个发现类只读（让客户端先拿到建内容要用的 id）→ 8 个新建写入。
+**21 个，分四组**：1 个身份自检（whoami）→ 3 个既有只读 → 9 个发现类只读（让客户端先拿到建内容要用的 id）→ 8 个新建写入。
 
-### 3.1 既有只读（3 个）
+### 3.1 身份自检（1 个）
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `whoami` | 无 | 返回当前令牌所属账号：`userId` / `nickname` / `userType`。建议客户端连接后先调一次 |
+
+**为什么需要它**：OAuth 授权时身份由**浏览器里登录的账号**决定（协议里没有「选择店家」这一步），
+客户端自己看不见是哪个账号。没有这个工具，客户端只能从 `list_my_*` 返回的内容反推身份，容易把
+「当前授权账号」报错——尤其在**同一台机器给多个店家轮流授权**时（客户端按 server URL 存凭据，
+后授权会覆盖前授权）。
+
+只回三个字段：登录名与令牌原文不出 MCP（登录名属于账号凭据，MCP 侧没有理由外带）。
+玩家令牌调它同样得到 `40300`（与其他工具同一道闸门）。
+
+### 3.2 既有只读（3 个）
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
@@ -56,7 +70,7 @@ MCP SDK 用 Jackson 3（`mcp-json-jackson3`），与 Boot 4 自带的一致。
 | `list_scenario_chapters` | `scenarioId` | 某剧本下的章节（**不含正文**） |
 | `list_shelvable_scenarios` | 无 | 我能上架的剧本 = 自己创作的 ∪ 别人分享给我的 |
 
-### 3.2 发现类只读（9 个）
+### 3.3 发现类只读（9 个）
 
 `create_*` 依赖的 id 都要从这里拿：建章节要 `scenarioId`、建地图要 `chapterId`、建 NPC 要 `raceId`。
 
@@ -75,7 +89,7 @@ MCP SDK 用 Jackson 3（`mcp-json-jackson3`），与 Boot 4 自带的一致。
 可见性 / `canManage` / 管理员判定全部按**调用者身份**算，与对应 REST 端点同源
 （`CurrentUser.isShop()`、`Roles.ADMIN.equals(CurrentUser.type())`），这里不另立判据。
 
-### 3.3 新建类写入（8 个）
+### 3.4 新建类写入（8 个）
 
 **只新建**：每个工具造一条新记录，没有一个是改既有记录。参数一律不含
 `creatorId` / `userId` / `ownerId` / `status` / `characterKind`——这些由服务端定。
@@ -195,19 +209,20 @@ cd backend
 mvn -B -ntp -s ../.sandbox/settings.xml test -Dtest=McpFlowTest
 ```
 
-`McpFlowTest` 共 **12 条**：
+`McpFlowTest` 共 **13 条**：
 
 | 用例 | 盯什么 |
 |---|---|
 | `anonymousCannotReachMcpEndpoint` | **匿名必须 401**（安全边界） |
 | `forgedTokenIsRejected` | 伪造令牌也不行 |
 | `authenticatedClientCanInitializeAndListTools` | 握手 + 工具清单 `hasSize(20)` + 逐个点名 12 个 `list_*` 与 8 个 `create_*` |
-| `listToolsAreMarkedReadOnly` | 12 个 `list_*` 的 `readOnlyHint=true` |
+| `listToolsAreMarkedReadOnly` | 13 个只读工具（含 `whoami`）的 `readOnlyHint=true` |
 | `createToolsAreMarkedNotDestructive` | 8 个 `create_*` 都是 `readOnlyHint=false` + `destructiveHint=false` + `idempotentHint=false` |
+| `whoamiReportsTheTokenOwner` | `whoami` 三个字段与库/令牌对得上（`userId` = `T_USER.user_id`、`nickname`、`userType`） |
 | `toolResultsObeyTheSameVisibilityRules` | 别人的草稿剧本，通过 MCP 也看不到 |
 | `playerTokenIsRejectedByEveryReadTool` | 玩家令牌调**每一个** `list_*` → `isError=true` + `40300` |
 | `playerTokenIsRejectedByEveryCreateTool` | 玩家令牌调**每一个** `create_*` → `isError=true` + `40300` |
-| `shopTokenStillUsesEveryReadTool` | **正对照**：店家令牌下 12 个 `list_*` 都正常返回 |
+| `shopTokenStillUsesEveryReadTool` | **正对照**：店家令牌下 13 个只读工具都正常返回 |
 | `createScenarioViaMcpLandsInDatabase` | MCP 建剧本 + 章节 → 用 **REST** 读回核对名字 / `DRAFT` / `chapterNo=1` / `scenarioId` |
 | `createToolsObeyTheSameBusinessRules` | 非法 `itemType` 调 `create_item` → MCP 侧被拒且**零落库**；REST 侧同入参 `code=40000` 且文案一致 |
 | `createToolsRespectOwnership` | 店家 B 往店家 A 的剧本里建章节 → MCP 被拒、零落库；REST 侧是 `40302`（不是 `40300`） |
@@ -220,8 +235,8 @@ node tools/smoke/mcp-handshake.mjs
 ```
 
 它手写 Streamable-HTTP 的 JSON-RPC，不引任何 MCP 客户端 SDK，退出码 0 表示全过。
-**17 项断言**：20 个工具都在且逐个点名 + 12 个 `list_*` 只读标注 + 8 个 `create_*` 非破坏性标注 +
-真建一个剧本 / 章节并用 `list_my_scenarios` 读回。
+**18 项断言**：21 个工具都在且逐个点名 + 13 个只读工具（含 `whoami`）的只读标注 + 8 个 `create_*` 非破坏性标注 +
+`whoami` 返回当前账号 + 真建一个剧本 / 章节并用 `list_my_scenarios` 读回。
 
 **注意两种响应形状**（详见第 12 节）：`initialize` 回 `application/json`，
 而 `tools/list` 与 `tools/call` 回 **`text/event-stream`**；那条流的**首行是 `id:<uuid>`**、
@@ -244,11 +259,11 @@ node tools/smoke/mcp-handshake.mjs
 
 | 路径 | 说明 |
 |---|---|
-| `backend/src/main/java/com/flyfish/prd/mcp/McpTools.java` | 12 个只读工具（3 既有 + 9 发现）+ `assertShopRole()` |
+| `backend/src/main/java/com/flyfish/prd/mcp/McpTools.java` | 13 个只读工具（`whoami` + 3 既有 + 9 发现）+ `assertShopRole()` |
 | `backend/src/main/java/com/flyfish/prd/mcp/McpCreateTools.java` | 8 个新建类写工具（`create_*`） |
 | `backend/src/main/java/com/flyfish/prd/mcp/McpToolInputs.java` | 新建工具的专用入参 record（逐组件标 `required`，见第 10 节） |
-| `backend/src/test/java/com/flyfish/prd/McpFlowTest.java` | 端到端测试（12 条） |
-| `tools/smoke/mcp-handshake.mjs` | 不依赖 SDK 的冒烟脚本（17 项） |
+| `backend/src/test/java/com/flyfish/prd/McpFlowTest.java` | 端到端测试（13 条） |
+| `tools/smoke/mcp-handshake.mjs` | 不依赖 SDK 的冒烟脚本（18 项） |
 | `backend/src/main/java/com/flyfish/prd/security/SecurityConfig.java` | `/mcp` 的鉴权规则、双算法验签、`aud` 校验、吊销查库 |
 | `backend/src/main/resources/application.yml` | `spring.ai.mcp.server.*`、`app.jwt.ttl-minutes`、`app.oauth.*` |
 
@@ -430,6 +445,7 @@ npx -y @modelcontextprotocol/inspector --cli --transport http `
 
 ### 14.6 第一次接入的验收顺序
 
+0. `whoami` —— 先确认「这枚令牌是谁的」（`nickname` / `userType`）；账号不对就先解除授权、换账号重来；
 1. `list_races` —— 无参、只读，通了说明令牌与传输都对；
 2. `list_my_scenarios` —— 确认身份映射正确（看到的是自己的剧本）；
 3. `create_scenario` —— 传 `{"input":{"scenarioName":"测试"}}`，确认写能力；
@@ -442,6 +458,7 @@ npx -y @modelcontextprotocol/inspector --cli --transport http `
 | 现象 | 原因 | 对应节 |
 |---|---|---|
 | 客户端连不上 / 401 | 没带令牌，或令牌已过期 | 14.2 / 14.4 |
+| 看到的内容是别人的 / 建的东西不在自己名下 | 授权账号不对（浏览器里登的是另一个账号）→ 调 `whoami` 确认，解除授权后用正确账号重新授权 | 3.1 / 14.2 / 15.2 |
 | 连上了但工具列表是空 | 传输类型选错（选成 SSE） | 14.1 |
 | `未找到所需属性"input"` | `create_*` 参数写成扁平 | 11 / 14.5 |
 | `/input: 已找到 string，必须是 object` | `input` 的值当成了字符串 | 11 / 14.5 |
@@ -524,6 +541,7 @@ Inspector 之类）都能接。**宿主只负责转发工具调用**，它是否
 - 建 NPC → raceId 来自 list_races；professionId（可选）来自 list_professions
 - 枚举码值 → list_dicts（ITEM_TYPE / SKILL_TYPE / TALENT_TYPE / MAP_TYPE / MAP_CELL_TYPE / GENDER / CHAR_ATTR 等）
 任何 ID 都必须来自工具返回；查不到就停下来问用户，不要造。
+需要确认「我是谁」时调 whoami（userId / nickname / userType）；建议连接后先调一次，把账号报给用户确认。
 
 【三、能做什么 / 不能做什么】
 能新建：剧本、章节、地图、建筑、NPC 角色卡、物品、技能、天赋。
@@ -565,8 +583,9 @@ create_talent：talentName、talentType、talentLevel
 
 ### 16.3 第一次接入的验收顺序
 
-宿主里先让模型按这个顺序做，四步都过再交给它自由发挥：
+宿主里先让模型按这个顺序做，都过再交给它自由发挥：
 
+0. `whoami` → 返回的 `nickname` 就是你打算用的那个店家账号；不对就先换账号重新授权；
 1. `list_races`（无参、只读）→ 能返回种族列表 = 令牌与传输都对；
 2. `list_my_scenarios` → 看到的是你自己的剧本 = 身份映射正确；
 3. `create_scenario`，参数 `{"input":{"scenarioName":"MCP 测试"}}` → 返回 `scenarioId` = 写能力通；
@@ -575,7 +594,7 @@ create_talent：talentName、talentType、talentLevel
 ### 16.4 精简版（宿主上下文很小、塞不下 16.1 时用）
 
 ```text
-用 MCP 操作 flyfish_prd 内容库（仅店家账号）。
+用 MCP 操作 flyfish_prd 内容库（仅店家账号）。连接后先调 whoami 确认当前账号。
 create_* 参数必须包一层 input，例如 {"input":{"scenarioName":"..."}}；list_* 参数是扁平的。
 建东西前先用 list_* 拿真实 ID（章节要 scenarioId、地图要 chapterId、NPC 要 raceId），不要编 ID。
 只能新建（剧本/章节/地图/建筑/NPC/物品/技能/天赋），不能改 / 删 / 发布 / 上架 / 分享。
@@ -592,4 +611,5 @@ create_* 参数必须包一层 input，例如 {"input":{"scenarioName":"..."}}�
 | 客户端连上了但工具列表为空 | 16.2 Transport 选错 | 14.1 |
 | 调用突然全 401 | 16.2 令牌 12 小时过期 | 14.4 |
 | AI 编了一个查不到的 ID | 二 | 14.6（AI 不会自己按顺序试） |
+| 内容是别人的 / 建的东西不在自己名下 | 二（whoami 那句） | 3.1 / 14.2（授权账号不对） |
 | 中文结果乱码 | （客户端实现问题） | 12.1（响应头无 `charset`） |

@@ -20,8 +20,9 @@ const base = process.env.BASE ?? 'http://localhost:8080';
 const endpoint = base + '/mcp';
 const PROTOCOL_VERSION = '2025-06-18';
 
-/** 12 个只读工具（3 既有 + 9 发现类）。 */
+/** 13 个只读工具（whoami 身份自检 + 3 既有 + 9 发现类）。 */
 const READ_TOOLS = [
+  'whoami',
   'list_my_scenarios', 'list_scenario_chapters', 'list_shelvable_scenarios',
   'list_my_maps', 'list_my_buildings', 'list_my_npc_characters',
   'list_items', 'list_skills', 'list_talents', 'list_races', 'list_professions', 'list_dicts',
@@ -140,11 +141,11 @@ const toolList = tools.json?.result?.tools ?? [];
 const names = toolList.map((t) => t.name);
 const byName = new Map(toolList.map((t) => [t.name, t]));
 
-check(`20 个工具都在（12 只读 + 8 新建）`,
-  toolList.length === 20 && [...READ_TOOLS, ...CREATE_TOOLS].every((n) => names.includes(n)),
+check(`21 个工具都在（13 只读含 whoami + 8 新建）`,
+  toolList.length === 21 && [...READ_TOOLS, ...CREATE_TOOLS].every((n) => names.includes(n)),
   `count=${toolList.length} names=${JSON.stringify(names)}`);
 
-check('12 个 list_* 都标成只读（readOnlyHint=true，否则 AI 客户端会以为有破坏性）',
+check('13 个只读工具（含 whoami）都标成只读（readOnlyHint=true，否则 AI 客户端会以为有破坏性）',
   READ_TOOLS.every((n) => byName.get(n)?.annotations?.readOnlyHint === true),
   JSON.stringify(READ_TOOLS.map((n) => [n, byName.get(n)?.annotations])));
 
@@ -170,6 +171,13 @@ const shelvable = await rpc('tools/call', { name: 'list_shelvable_scenarios', ar
 const shelfText = shelvable.json?.result?.content?.[0]?.text ?? '';
 check('list_shelvable_scenarios 返回带来源标记（OWN / SHARED）',
   shelfText.includes('"source"'), shelfText.slice(0, 200));
+
+const whoami = await rpc('tools/call', { name: 'whoami', arguments: {} }, 41);
+const whoamiText = whoami.json?.result?.content?.[0]?.text ?? '';
+check('whoami 返回当前授权账号（userId / nickname / userType）',
+  whoami.json?.result?.isError === false
+    && whoamiText.includes('"userId"') && whoamiText.includes('"nickname"') && whoamiText.includes('"userType"'),
+  whoamiText.slice(0, 200));
 
 // ---- 6. 真建一个剧本（名字带时间戳，避免撞库 / 避免和上一轮混） ----
 const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 17);

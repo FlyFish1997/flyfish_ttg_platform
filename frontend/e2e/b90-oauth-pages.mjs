@@ -338,6 +338,38 @@ await check('玩家打开同意页看不到「同意授权」，只看到「只�
   must(html.includes('返回客户端'), '玩家同意页没有回客户端的路')
 })
 
+await check('玩家同意页同时标出「当前登录账号（玩家）」', async () => {
+  const session = await formLoginSession(PLAYER_USER, PASSWORD)
+  const cp = await fetch(
+    API + '/oauth2/consent?client_id=' + encodeURIComponent(clientId) + '&scope=mcp&state=b93player',
+    { headers: { Cookie: `JSESSIONID=${session}` } })
+  const html = await cp.text()
+  must(html.includes('当前登录账号'), '玩家拒绝页没有显示当前登录账号')
+  must(html.includes(PLAYER_USER), `玩家拒绝页没显示登录名：${html.slice(0, 200)}`)
+  must(html.includes('（玩家）'), '玩家拒绝页没标角色')
+})
+
+// 同意页（批次 93）：**身份由浏览器会话决定**，页面必须告诉用户"现在是以哪个账号在授权"。
+// 用真浏览器打开它，而不是只 fetch 一下 HTML——用户看到的就是这个页面。
+await check('同意页（真浏览器）显示「当前登录账号」与角色', async () => {
+  const shopSession = await formLoginSession(SHOP_USER, PASSWORD)
+  await context.addCookies([{ name: 'JSESSIONID', value: shopSession, url: API }])
+  const consentPage = await context.newPage()
+  try {
+    await consentPage.goto(
+      API + '/oauth2/consent?client_id=' + encodeURIComponent(clientId) + '&scope=mcp&state=b93account')
+    await consentPage.waitForLoadState('domcontentloaded')
+    const body = await consentPage.locator('body').innerText()
+    must(body.includes('当前登录账号'), `同意页没有「当前登录账号」：${body.slice(0, 200)}`)
+    must(body.includes(SHOP_USER), `同意页没显示登录名 ${SHOP_USER}：${body.slice(0, 200)}`)
+    must(body.includes('（店家）'), `同意页没标出角色（店家）：${body.slice(0, 200)}`)
+    must(body.includes('同意授权'), '店家同意页没有「同意授权」按钮')
+  } finally {
+    await consentPage.close()
+    await context.clearCookies()
+  }
+})
+
 await check('全程无未捕获异常', async () => {
   must(consoleErrors.length === 0, `控制台 error：${consoleErrors.slice(0, 5).join(' | ')}`)
 })

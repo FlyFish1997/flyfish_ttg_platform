@@ -35,6 +35,15 @@ public final class CurrentUser {
         return Roles.SHOP.equals(type) || Roles.ADMIN.equals(type);
     }
 
+    /**
+     * 令牌里的昵称（`nickname` claim）。没有就回**空串**——不返回 null，
+     * 免得调用方把它拼进 JSON / 页面时出现字符串 "null"。
+     */
+    public static String nickname() {
+        String nickname = token().getToken().getClaimAsString(JwtService.CLAIM_NICKNAME);
+        return nickname == null ? "" : nickname;
+    }
+
     private static JwtAuthenticationToken token() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth instanceof JwtAuthenticationToken jwtAuth && jwtAuth.isAuthenticated()) {
