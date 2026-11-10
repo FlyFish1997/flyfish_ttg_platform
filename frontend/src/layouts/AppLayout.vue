@@ -82,7 +82,12 @@ const MENUS: MenuItem[] = [
   // 基础数据维护（契约 §35.4）：管理员专属；字典码值 / 种族 / 职业 / 职业曲线 / 格类型体力
   // **五个页签**（§50 、§59 各加一个页签；天赋 / 技能已提级成 `/skills`、`/talents`，§68.9）。
   // 路径是 `/admin/base-data`，与「账号管理 / 店家分组」同在管理员区块（高亮按最长前缀匹配）。
-  { index: '/admin/base-data', label: '基础数据维护', audience: 'admin' }
+  { index: '/admin/base-data', label: '基础数据维护', audience: 'admin' },
+  // OAuth 客户端管控（契约 §87 / D112 后端 + D113 本页）：管理员专属。
+  // **为什么必须在菜单里**：本页 4 个端点全是 hasRole('ADMIN')，而「界面做完了但用户到不了」
+  // 正是批次 90 栽过的坑（D113 的由来）——只留 URL 可访问等于同样的错再犯一次。
+  // 管理员能禁用第三方客户端（级联解除该客户端全部用户的授权），店家 / 玩家不该有这个能力。
+  { index: '/admin/oauth-clients', label: 'OAuth 客户端', audience: 'admin' }
 ]
 
 const route = useRoute()
@@ -179,6 +184,16 @@ const showProfile = ref(false)
 function onPasswordChanged(): void {
   void router.push('/login')
 }
+
+/**
+ * 「我的授权」入口（契约 §87 / D112 后端 + D113 本页）：**跳路由**，不做弹窗——
+ * 它是一张列表页（生效中 + 已解除的行、每行一个「解除授权」），弹窗装不下表格也放不下二次确认。
+ *
+ * 用 `router.push` 而不是 `window.location`：同页布局（侧栏 / 顶栏）保留，回退可用浏览器后退。
+ */
+function goMyAuthorizations(): void {
+  void router.push('/my-authorizations')
+}
 </script>
 
 <template>
@@ -203,9 +218,27 @@ function onPasswordChanged(): void {
           <!-- 枚举中文一律走字典（约定 6）；USER_TYPE = PLAYER 玩家 / SHOP 店家 / ADMIN 管理员 -->
           <el-tag v-if="auth.state.user" size="small" type="info">{{ userTypeLabel }}</el-tag>
         </span>
-        <!-- 「修改密码」与「个人资料」都只改自己这个账号；「退出登录」是离开，排最后 -->
+        <!--
+          「修改密码」「我的授权」「个人资料」都只改 / 只看自己这个账号；「退出登录」是离开，排最后。
+          （「我的授权」是用户 2026-11-10 拍板放进这一组的：解除授权同样是「我这个账号」的事，
+          排在「修改密码」之后、个人资料之前。）
+        -->
         <el-button v-if="auth.isLoggedIn.value" link type="primary" @click="showChangePassword = true">
           修改密码
+        </el-button>
+        <!--
+          我的授权（契约 §87 / D112 后端 + D113 本页）：**跳路由、不是弹窗**——
+          它是一张列表页（含已解除的行、每行有「解除授权」动作），塞进弹窗会装不下表格。
+          路由 `/my-authorizations` 不标角色 meta（登录即可：三种角色都可能授过权）。
+        -->
+        <el-button
+          v-if="auth.isLoggedIn.value"
+          link
+          type="primary"
+          data-testid="header-my-authorizations"
+          @click="goMyAuthorizations"
+        >
+          我的授权
         </el-button>
         <!-- 个人资料（契约 §48.3，批次 41 · D68）：位置就在「修改密码」与「退出登录」之间 -->
         <el-button v-if="auth.isLoggedIn.value" link type="primary" @click="showProfile = true">

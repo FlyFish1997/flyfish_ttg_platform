@@ -377,6 +377,37 @@ const routes: RouteRecordRaw[] = [
         name: 'admin-base-data',
         component: () => import('../views/admin/BaseDataView.vue'),
         meta: { adminOnly: true }
+      },
+
+      /**
+       * **我的授权**（契约 **§87** / D112 后端 + D113 本页）：用户自助查看「我同意过哪些第三方客户端」
+       * 并解除授权。
+       *
+       * **不标任何角色 meta**：`/api/oauth/my-authorizations/**` 是「登录即可」（要的恰恰是
+       * 「操作我自己的授权」，后端身份取令牌、路径里没有 userId）。玩家 / 店家 / 管理员
+       * 三种角色都可能授权过 MCP 客户端，所以不给 `shopOnly` / `playerOnly` / `adminOnly`。
+       *
+       * 入口在个人菜单（`AppLayout` 的 `el-header`，「修改密码」与「个人资料」之间）——
+       * 与「修改密码」并列是用户 2026-11-10 拍板的：两个都是「我这个账号」的事。
+       */
+      {
+        path: 'my-authorizations',
+        name: 'my-authorizations',
+        component: () => import('../views/auth/MyAuthorizationsView.vue')
+      },
+
+      /**
+       * 管理员 · OAuth 客户端管控（契约 **§87** / D112 后端 + D113 本页）。
+       *
+       * `adminOnly` 不是 `shopOnly`：后端 4 个端点一律 `hasRole('ADMIN')`（`OAuthAdminController`
+       * 类注释写了为什么不用 `SHOP_OR_ADMIN`——店家能禁用第三方客户端是不该有的能力）。
+       * 所以店家 / 玩家敲 URL 会被守卫挡回自己首页，菜单项也只给 `audience: 'admin'`。
+       */
+      {
+        path: 'admin/oauth-clients',
+        name: 'admin-oauth-clients',
+        component: () => import('../views/admin/OAuthClientsView.vue'),
+        meta: { adminOnly: true }
       }
     ]
   },

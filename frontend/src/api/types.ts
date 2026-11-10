@@ -3175,3 +3175,117 @@ export interface SaveCampaignBuffRequest {
   /** 可选、缺省取定义值；给值必须 1..99（§70.7 施加判序第 5 条）。 */
   durationRounds?: number
 }
+
+// ---------- OAuth 授权与解除授权（契约 §87，批次 90 后端 / 本批补界面）----------
+//
+// 形状**逐字对齐**后端 `backend/src/main/java/com/flyfish/prd/oauth/OAuthDtos.java` 的 record：
+// 那个文件就是出参的唯一真源，改后端出参就要改这里（否则页面读不到字段、静默显示空白）。
+//
+// 两个与别处不同的读法，都写在这里免得各页自己解释：
+// 1. **时间字段是 `LocalDateTime` 直出**（Jackson 序列化成 `2026-11-09T23:47:31`，**没有时区后缀**）；
+// 2. **7 个端点都没有请求体**（解除 / 启停都是路径参数驱动的动作），所以本段只有出参、没有 `*Request`。
+
+/**
+ * 「我的授权」一行（`OAuthDtos.MyAuthorizationView`，9 个字段）。
+ *
+ * 列表**同时含生效中与已解除的行**（已解除的行按钮置灰）——所以 `status` 必须能区分两种，
+ * 而 `revokedAt` 让用户看得出「那一行是什么时候解除的」（后端 DTO 注释明文要求能显示）。
+ */
+export interface MyAuthorizationView {
+  /** 本系统的授权主键（`T_OAUTH_AUTHORIZATION.authorization_pk`）——**解除单条时路径里就是这个 id**，不是 `clientId`。 */
+  authorizationId: string
+  /** 第三方可见的 OAuth 客户端标识（客户端行缺失时为 `null`）。 */
+  clientId: string | null
+  /** 客户端显示名（`client_name` 为空时后端已退回 `client_id`）。 */
+  clientName: string | null
+  /** 用户**实际同意**的权限范围（库内空格分隔值已拆成数组；无 scope 是空数组，不是 `null`）。 */
+  scopes: string[]
+  /** 字典 `OAUTH_AUTHORIZATION_STATUS`：`ACTIVE` 生效中 / `REVOKED` 已解除。 */
+  status: string
+  grantedAt: string | null
+  /** 最近一次用该授权下的令牌调用工具的时间；**从未用过是 `null`**（不是空串）。 */
+  lastUsedAt: string | null
+  /** 解除时间；未解除是 `null`。 */
+  revokedAt: string | null
+  /**
+   * 此刻**仍然可用**的 access 令牌数——判据与 `/mcp` 侧鉴权完全相同（令牌 ACTIVE 且未过期、
+   * 所属授权 ACTIVE、所属客户端 ENABLED），所以它回答的是「解除这一条会打掉几枚还能用的令牌」。
+   */
+  activeTokenCount: number
+}
+
+/** 解除单条的结果（`OAuthDtos.RevokeResult`）。已解除再解除是**幂等**的：`status` 仍 `REVOKED`、`revokedTokenCount` 为 0。 */
+export interface RevokeResult {
+  authorizationId: string
+  /** 处理后的状态（恒为 `REVOKED`）。 */
+  status: string
+  /**
+   * 本次**连带吊销**的**令牌数**（不是授权数）。幂等路径为 0。
+   *
+   * ⚠️ 与下面 {@link RevokeAllResult.revokedAuthorizationCount} 不是一个口径，别混用（一个是令牌、一个是授权条数）。
+   */
+  revokedTokenCount: number
+}
+
+/** 「全部解除」的结果（`OAuthDtos.RevokeAllResult`）：只解除**生效中**的授权，已解除的行不受影响。 */
+export interface RevokeAllResult {
+  /** 本次解除的授权**条数**。 */
+  revokedAuthorizationCount: number
+  /** 这些授权下连带吊销的令牌**总数**。 */
+  revokedTokenCount: number
+}
+
+/**
+ * 管理端「全部客户端」一行（`OAuthDtos.AdminClientView`，9 个字段）。
+ *
+ * ⚠️ `activeTokenCount` **只按令牌行状态统计**（不像「我的授权」页那样按 `expires_at` 实时过滤）：
+ * 自然到期的令牌没有后台任务改状态，所以这个数用于观察「禁用有没有打掉令牌」，不是精确的「此刻可用」。
+ */
+export interface AdminClientView {
+  /** 客户端标识（第三方可见的那一串，不是内部主键）——启停端点路径里用的就是它。 */
+  clientId: string
+  /** 显示名（`client_name` 为空时后端已退回 `client_id`）。 */
+  clientName: string | null
+  /** 字典 `OAUTH_CLIENT_SOURCE`：`DYNAMIC` 动态注册 / `MANUAL` 管理员手工登记。 */
+  registeredBy: string | null
+  /** 字典 `OAUTH_CLIENT_STATUS`：`ENABLED` 启用 / `DISABLED` 禁用。 */
+  status: string
+  /** 该客户端**全部**授权行数（含已解除，即「一共被授权过几次」）。 */
+  authorizationCount: number
+  /** 其中仍 `ACTIVE` 的条数。 */
+  activeAuthorizationCount: number
+  /** 名下 `status = ACTIVE` 的令牌数（口径见本接口头注释）。 */
+  activeTokenCount: number
+  /** 客户端登记时间。 */
+  createdAt: string | null
+  /** 最后一次修改时间（启停会改它）。 */
+  updatedAt: string | null
+}
+
+/**
+ * 管理端「同意 / 解除留痕」一行（`OAuthDtos.ConsentLogView`，10 个字段）。
+ *
+ * `clientName` 与 `operatorRole` 是**动作发生时的快照**（后端原样出库内值，不随后来的改名 / 改角色变化）——
+ * 审计要回答的是「当时看到的是谁」，所以页面也不拿当前客户端名去覆盖它。
+ */
+export interface ConsentLogView {
+  /** 字典 `OAUTH_CONSENT_ACTION`：`GRANT` / `USER_REVOKE` / `ADMIN_REVOKE` / `CLIENT_DISABLED`。 */
+  actionType: string
+  /** 关联授权；**客户端级兜底留痕（`CLIENT_DISABLED`）为 `null`**。 */
+  authorizationId: string | null
+  /** 客户端标识（由 `client_pk` 反查）；客户端行不会删除，正常有值。 */
+  clientId: string | null
+  /** 动作发生时的客户端名快照。 */
+  clientName: string | null
+  /** 操作人 `T_USER.user_id`（用户自己解除 = 本人；管理员 = 管理员）。 */
+  operatorId: string | null
+  /** 操作人当时的角色快照（字典 `USER_TYPE` 的码值：`PLAYER` / `SHOP` / `ADMIN`）。 */
+  operatorRole: string | null
+  /** 本次连带吊销的令牌数（`GRANT` 为 0）。 */
+  revokedTokenCount: number
+  /** 来源 IP（反代取 `X-Forwarded-For` 首个地址）；取不到请求上下文时后端留空 → `null`。 */
+  clientIp: string | null
+  /** 来源 User-Agent（超 500 已截断）；同上可能为 `null`。 */
+  userAgent: string | null
+  createdAt: string | null
+}

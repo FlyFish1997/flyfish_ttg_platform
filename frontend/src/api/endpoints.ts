@@ -3,6 +3,7 @@ import type {
   AbilityGrantView,
   AbilityPriceView,
   AbilityShopItemView,
+  AdminClientView,
   AdminUserView,
   AiConfigSaveRequest,
   AiConfigView,
@@ -44,6 +45,7 @@ import type {
   CharacterItemsView,
   CharacterShareView,
   CopyableBuildingView,
+  ConsentLogView,
   CopyableNpcView,
   CreateProfessionCurveRequest,
   DictGroupView,
@@ -66,6 +68,7 @@ import type {
   MapCharacterView,
   MapView,
   MyAttendanceView,
+  MyAuthorizationView,
   NpcCharacterCreateRequest,
   NpcCharacterView,
   PlayerBriefView,
@@ -83,6 +86,8 @@ import type {
   ReplaceRaceAttrsRequest,
   RaceUpsertRequest,
   RaceView,
+  RevokeAllResult,
+  RevokeResult,
   SaveBuffRequest,
   SaveCampaignBuffRequest,
   SaveForbiddenRequest,
@@ -2174,4 +2179,88 @@ export const campaignBuffApi = {
   /** 移除一条实例行（物理删除；不存在幂等成功）。 */
   remove: (campaignId: string, campaignBuffId: string) =>
     http.post<unknown>(`/api/campaigns/${campaignId}/buffs/${campaignBuffId}/remove`)
+}
+
+// ---------- OAuth 授权与解除授权（契约 §87；后端 `OAuthMyController` / `OAuthAdminController`）----------
+//
+// 口径（照抄契约 §87.4 / §87.5，别在页面里另解释）：
+// - 用户自助 3 个端点**只操作「我自己」的授权**：身份一律取后端令牌（`CurrentUser.id()`），
+//   路径 / 请求体里**没有 userId**——所以「越权解除别人的授权」在形式上不存在；
+//   单条解除再叠一层归属校验（不是我的 → `40302`，**不是 404**：不提供「这个 id 存不存在」的探测通道）；
+// - 管理员 4 个端点一律 `hasRole('ADMIN')`（店家 / 玩家 → `40300`）；
+// - **解除 = 同事务三件事**：授权行置 `REVOKED` + 该授权下未过期令牌全部置 `REVOKED` + 写一条留痕；
+// - **7 个端点都没有请求体**，所以这里全是无 body 的 `post`（`http.post` 缺省发 `{}`，后端容器忽略）。
+
+/**
+ * 用户自助的授权管理（`/api/oauth/**`，**登录即可**，不额外要角色）。
+ *
+ * 「我的授权」页（`views/auth/MyAuthorizationsView.vue`）是唯一消费方。
+ */
+export const oauthMyApi = {
+  /** 我授过权的客户端列表——**含已解除的行**（页面让已解除的行置灰），按授权时间倒序，后端不分页。 */
+  myAuthorizations: () => http.get<MyAuthorizationView[]>('/api/oauth/my-authorizations'),
+
+  /**
+   * 解除**单条**授权。路径里是 {@link MyAuthorizationView.authorizationId}（授权主键），
+   * **不是 `clientId`**——两个字段名字都像「客户端」但含义完全不同，混用会得到 `40302`。
+   *
+   * 幂等：已解除的再解除仍 200（`revokedTokenCount = 0`，且**不再写第二条留痕**），
+   * 所以双击 / 并发点不会在审计里留下两次解除事件。
+   */
+  revoke: (authorizationId: string) =>
+    http.post<RevokeResult>(
+      `/api/oauth/my-authorizations/${encodeURIComponent(authorizationId)}/revoke`
+    ),
+
+  /** 解除我的**全部生效中**授权；已解除的行不受影响（R5：旧的 REVOKED 行保留、不覆盖、不物理删）。 */
+  revokeAll: () => http.post<RevokeAllResult>('/api/oauth/my-authorizations/revoke-all')
+}
+
+/**
+ * 管理员的 OAuth 客户端管控（`/api/admin/oauth/**`，**仅 `ADMIN`**；店家 / 玩家 → `40300`）。
+ *
+ * 「OAuth 客户端」页（`views/admin/OAuthClientsView.vue`）是唯一消费方。
+ */
+export const oauthAdminApi = {
+  /** 全部客户端（含禁用）+ 每个的授权数 / 活跃授权数 / 活跃令牌数；建得最晚的在前。 */
+  clients: () => http.get<AdminClientView[]>('/api/admin/oauth/clients'),
+
+  /**
+   * 禁用客户端（R4 的落点）：**级联解除该客户端名下全部用户的授权 + 吊销全部令牌**。
+   *
+   * 幂等：已禁用时再调不会重复留痕。禁用后连「刷新令牌换新令牌」都会被拒
+   * （SAS 直接查不到这个客户端），所以界面文案必须说清「该客户端的用户需要重新授权」。
+   */
+  disableClient: (clientId: string) =>
+    http.post<AdminClientView>(`/api/admin/oauth/clients/${encodeURIComponent(clientId)}/disable`),
+
+  /** 恢复启用。**不恢复已解除的授权**（用户在禁用期间被级联解除的必须重新走授权流程，kickoff §4.4）。 */
+  enableClient: (clientId: string) =>
+    http.post<AdminClientView>(`/api/admin/oauth/clients/${encodeURIComponent(clientId)}/enable`),
+
+  /**
+   * 同意 / 解除留痕查询，一律**按时间倒序**。
+   *
+   * 三个筛选项都可省略、可任意组合（后端按 `clientId` / `operatorId` / `actionType` 判）：
+   * - `clientId`：OAuth 客户端标识（**第三方可见的那一串，不是内部主键**）——注意**没有「按客户端名」这个参数**，
+   *   所以「按名字搜」只能由页面在前端做（见 `OAuthClientsView` 的注释）；
+   * - `operatorId`：操作人的 `T_USER.user_id`；
+   * - `actionType`：`GRANT` / `USER_REVOKE` / `ADMIN_REVOKE` / `CLIENT_DISABLED`。
+   *
+   * `http.get` 不收 params，所以这里手工拼 query（与 `adminApi.listUsers` 同一写法，不引第三方库）。
+   */
+  consentLogs: (query: { clientId?: string; operatorId?: string; actionType?: string } = {}) => {
+    const qs = new URLSearchParams()
+    if (query.clientId) {
+      qs.set('clientId', query.clientId)
+    }
+    if (query.operatorId) {
+      qs.set('operatorId', query.operatorId)
+    }
+    if (query.actionType) {
+      qs.set('actionType', query.actionType)
+    }
+    const suffix = qs.toString()
+    return http.get<ConsentLogView[]>(`/api/admin/oauth/consent-logs${suffix ? `?${suffix}` : ''}`)
+  }
 }
