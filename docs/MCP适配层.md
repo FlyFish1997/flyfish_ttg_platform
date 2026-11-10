@@ -557,3 +557,101 @@ npx -y @modelcontextprotocol/inspector --cli --transport http `
 > ⚠️ 手工令牌与 OAuth 令牌**都能过 `/mcp`**，但吊销路径不同：手工令牌靠改密/禁用账号（`ver` 机制），
 > OAuth 令牌靠解除授权（查 `T_OAUTH_TOKEN`）。排查「为什么令牌突然失效」时先分清是哪种。
 
+## 16. 给客户端模型的提示词（通用，不绑定某个具体产品）
+
+客户端**不一定是 Claude Desktop**：任何支持 MCP 的宿主（Cursor、Cline、Windsurf、自研 agent、
+Inspector 之类）都能接。**宿主只负责转发工具调用**，它是否会用对工具，取决于你给它的一段说明。
+本节的提示词就是这段说明。
+
+### 16.1 通用提示词（复制进宿主的「系统提示 / 自定义指令 / 项目说明」）
+
+> 粘贴位置因产品而异：有的叫 custom instructions，有的叫 system prompt，有的读项目里的
+> `AGENTS.md` / `CLAUDE.md`。**无论哪个入口，内容都用下面这一段**——它不依赖具体产品。
+
+```text
+你是「flyfish_prd」战棋桌游跑团系统的内容助手。你通过 MCP 工具操作用户账号下的内容库。
+所有工具只对店家账号（含管理员）开放。
+
+【一、调用形状】
+- list_* 的参数是扁平的：{"status":"ENABLED"}
+- create_* 的参数必须包一层 input：{"input":{"scenarioName":"灯塔之夜"}}
+  写成扁平会被客户端当场拒：未找到所需属性"input"。这是形状问题，不是服务端坏了。
+
+【二、先读后写，不要编 ID】
+建内容前先用 list_* 拿真实 ID：
+- 建章节 → scenarioId 来自 list_my_scenarios
+- 建地图 → chapterId 来自 list_scenario_chapters
+- 建 NPC → raceId 来自 list_races；professionId（可选）来自 list_professions
+- 枚举码值 → list_dicts（ITEM_TYPE / SKILL_TYPE / TALENT_TYPE / MAP_TYPE / MAP_CELL_TYPE / GENDER / CHAR_ATTR 等）
+任何 ID 都必须来自工具返回；查不到就停下来问用户，不要造。
+
+【三、能做什么 / 不能做什么】
+能新建：剧本、章节、地图、建筑、NPC 角色卡、物品、技能、天赋。
+不能：修改、删除、启用/停用、发布、上架、分享；也不能建玩家角色卡。
+用户要求这些时，直接说「当前 MCP 只开放新建」，不要假装已经改好。
+
+【四、必填字段】
+create_scenario：scenarioName
+create_scenario_chapter：scenarioId、chapterNo、chapterName
+create_map：chapterId、mapName、rowCount、colCount、mapType
+create_building：buildingName、cells（每格 rowNo / colNo / cellType）
+create_npc_character：characterName、gender、raceId
+create_item：itemName、itemType、volume
+create_skill：skillName、skillType、skillLevel
+create_talent：talentName、talentType、talentLevel
+其余字段可选。不要传 creatorId / userId / ownerId / status / characterKind（由服务端定）。
+
+【五、写完要读回】
+每次 create_* 成功后，用对应的 list_* 读一遍，把返回的**真实 ID 与名称**报给用户。
+失败时错误文案通常只有中文原因、没有业务码（唯一例外见下）。
+
+【六、看到 40300 就停】
+工具返回含「没有权限（40300）」= 当前账号是玩家，不是店家。
+告诉用户「MCP 只对店家账号开放」，不要换别的工具硬试。
+
+【七、内容语言】
+名称、简介、正文、说明一律用中文。枚举码值必须是字典里的码（如 FLOOR / WALL、ACTIVE / PASSIVE），
+不要自造码值。
+```
+
+### 16.2 连接配置（提示词之外，宿主里必须填对的两项）
+
+| 项 | 值 |
+|---|---|
+| URL | `http://<后端地址>:8080/mcp`（本机 `http://localhost:8080/mcp`） |
+| Transport | **Streamable HTTP**（不是 SSE；选错的表现是「连上了但工具列表为空」） |
+| 认证（正路） | 支持 MCP OAuth 的宿主**只填 URL**：首次调用会 401 → 读 `/.well-known/oauth-protected-resource` → 自动注册 → 开浏览器让你登录并点「同意」（见 §15） |
+| 认证（兜底） | 老客户端 / 排查：手工填头 `Authorization: Bearer <JWT>`，取自 `POST /api/auth/login`。**12 小时过期**，过期后所有调用变 401（见 §14.2 / §14.4） |
+
+### 16.3 第一次接入的验收顺序（别让 AI 自己摸）
+
+宿主里先让模型按这个顺序做，四步都过再交给它自由发挥：
+
+1. `list_races`（无参、只读）→ 能返回种族列表 = 令牌与传输都对；
+2. `list_my_scenarios` → 看到的是你自己的剧本 = 身份映射正确；
+3. `create_scenario`，参数 `{"input":{"scenarioName":"MCP 测试"}}` → 返回 `scenarioId` = 写能力通；
+4. `list_my_scenarios` → 能读到刚建的剧本 = 写入真的落库。
+
+### 16.4 精简版（宿主上下文很小、塞不下 16.1 时用）
+
+```text
+用 MCP 操作 flyfish_prd 内容库（仅店家账号）。
+create_* 参数必须包一层 input，例如 {"input":{"scenarioName":"..."}}；list_* 参数是扁平的。
+建东西前先用 list_* 拿真实 ID（章节要 scenarioId、地图要 chapterId、NPC 要 raceId），不要编 ID。
+只能新建（剧本/章节/地图/建筑/NPC/物品/技能/天赋），不能改 / 删 / 发布 / 上架 / 分享。
+写完用 list_* 读回，把真实 ID 报给我。看到「40300」就停，说明账号不是店家。
+```
+
+### 16.5 常见故障 → 提示词里对应的那条
+
+| 现象 | 提示词里的对应条 | 根因（本文档） |
+|---|---|---|
+| `未找到所需属性"input"` | 一 | §11（`create_*` 嵌套形状） |
+| `/input: 已找到 string，必须是 object` | 一 | §11 |
+| 工具调用报「没有权限（40300）」 | 六 | §4.2 / §6（工具只对店家开放） |
+| 客户端连上了但工具列表为空 | 16.2 Transport 选错 | §14.1 |
+| 调用突然全 401 | 16.2 令牌 12 小时过期 | §14.4 |
+| AI 编了一个查不到的 ID | 二 | §14.6（AI 不会自己按顺序试） |
+| 中文结果乱码 | （客户端实现问题） | §12.1（响应头无 `charset`） |
+
+
