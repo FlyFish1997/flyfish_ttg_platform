@@ -1,6 +1,7 @@
 package com.flyfish.prd;
 
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.oauth.OAuthConsentController;
 import com.flyfish.prd.oauth.OAuthDiscoveryController;
 import com.flyfish.prd.oauth.OAuthStatuses;
 import com.flyfish.prd.oauth.OAuthTokenDigests;
@@ -427,6 +428,88 @@ class OAuthFlowTest extends AbstractApiTest {
                         + "被 api 链包装成 401；状态码不理想但不影响「拒绝」这个判据）")
                 .isTrue();
         assertThat(evil.getBody()).as("响应里不能出现授权码").doesNotContain("code=");
+    }
+
+    // ======================================================================
+    // 8. 角色闸门：玩家没有「授权」这件事（批次 92 / D114）
+    // ======================================================================
+
+    /**
+     * 玩家调「我的授权」的 3 个端点必须一律 `40300`。
+     *
+     * 为什么要单独一条用例：批次 90/91 时这三个端点是「登录即可」，玩家顶栏还挂着
+     * 「我的授权」入口；而 MCP 的**每个**工具第一行都是 `assertShopRole()`——
+     * 玩家授权完拿到一枚调不出任何工具的令牌，看起来就像系统坏了。
+     * 用户 2026-11-10 用玩家账号截图发现了这个口子（D114）。
+     *
+     * 正对照同时给：同一个端店家必须 200，否则「玩家 403」可能只是端点整体坏了。
+     */
+    @Test
+    void playerIsForbiddenOnMyAuthorizationEndpoints() {
+        String playerLoginName = "it_oauth_role_player_" + suffix;
+        String playerToken = createUserAndLogin(playerLoginName, Roles.PLAYER);
+        String shopLoginName = "it_oauth_role_shop_" + suffix;
+        String shopToken = createUserAndLogin(shopLoginName, Roles.SHOP);
+
+        // 正对照：店家能读列表（端点本身是通的）
+        ResponseEntity<Map> shopList = get("/api/oauth/my-authorizations", shopToken);
+        assertThat(shopList.getStatusCode()).as("店家必须能读自己的授权列表：%s", shopList.getBody())
+                .isEqualTo(HttpStatus.OK);
+
+        // 负面：玩家三个端点全部 403 + 40300
+        ResponseEntity<Map> playerList = get("/api/oauth/my-authorizations", playerToken);
+        assertThat(playerList.getStatusCode())
+                .as("玩家读「我的授权」必须 403（D114：玩家没有 MCP 授权这回事）")
+                .isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(playerList.getBody())
+                .as("错误码必须是 40300（角色不对），不是 40302 / 404").containsEntry("code",
+                        ErrorCode.FORBIDDEN.code());
+
+        ResponseEntity<Map> playerRevoke = post(
+                "/api/oauth/my-authorizations/" + UUID.randomUUID() + "/revoke", Map.of(), playerToken);
+        assertThat(playerRevoke.getStatusCode())
+                .as("玩家解除授权必须 403：即使 id 是假的，也应当先被角色闸门挡下").isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(playerRevoke.getBody()).containsEntry("code", ErrorCode.FORBIDDEN.code());
+
+        ResponseEntity<Map> playerRevokeAll = post("/api/oauth/my-authorizations/revoke-all", Map.of(), playerToken);
+        assertThat(playerRevokeAll.getStatusCode()).as("玩家「全部解除」必须 403").isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(playerRevokeAll.getBody()).containsEntry("code", ErrorCode.FORBIDDEN.code());
+    }
+
+    /**
+     * 玩家被引到同意页时**看不到「同意授权」按钮**，只有「返回客户端」。
+     *
+     * 正对照由 {@link #authorizationCodeFlowWithPkceIssuesTokenWithCorrectAudience} 提供：
+     * 同一条链路店家能拿到 code，说明「玩家看到拒绝页」不是同意页整体坏了。
+     */
+    @Test
+    void consentPageRefusesPlayerAccounts() {
+        String playerLoginName = "it_oauth_consent_player_" + suffix;
+        createUserAndLogin(playerLoginName, Roles.PLAYER);
+        String clientId = registerClient("玩家同意页-" + suffix);
+        Browser browser = new Browser(restClient(), port);
+        browser.login(playerLoginName);
+        String verifier = "verifier-" + suffix + "-0123456789abcdef";
+
+        ResponseEntity<String> authorize = browser.get(authorizePath(clientId, "mcp", s256(verifier),
+                "state-player-" + suffix, REDIRECT_URI));
+        assertThat(authorize.getStatusCode()).isEqualTo(HttpStatus.FOUND);
+        String location = authorize.getHeaders().getFirst(HttpHeaders.LOCATION);
+        assertThat(location).as("第一次授权必须先到同意页：%s", location)
+                .contains(OAuthConsentController.CONSENT_PATH);
+
+        URI consentUri = URI.create(location);
+        ResponseEntity<String> consent = browser.get(consentUri.getRawPath() + "?" + consentUri.getRawQuery());
+        assertThat(consent.getStatusCode())
+                .as("玩家打开同意页必须正常渲染（不能白屏 / 500）：%s", consent.getBody())
+                .isEqualTo(HttpStatus.OK);
+        String html = consent.getBody() == null ? "" : consent.getBody();
+        assertThat(html).as("必须说清「MCP 授权只对店家账号开放」").contains("MCP 授权只对店家账号开放");
+        assertThat(html).as("不能给玩家「同意授权」按钮——拿到令牌也调不出任何工具")
+                .doesNotContain("同意授权");
+        assertThat(html).as("要留一条回客户端的路（SAS 按 access_denied 回跳）").contains("返回客户端");
+        assertThat(html).as("拒绝页也要带 state（客户端要原样校验）")
+                .contains("name=\"state\"");
     }
 
     // ======================================================================

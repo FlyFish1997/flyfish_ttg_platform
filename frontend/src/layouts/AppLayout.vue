@@ -229,10 +229,14 @@ function goMyAuthorizations(): void {
         <!--
           我的授权（契约 §87 / D112 后端 + D113 本页）：**跳路由、不是弹窗**——
           它是一张列表页（含已解除的行、每行有「解除授权」动作），塞进弹窗会装不下表格。
-          路由 `/my-authorizations` 不标角色 meta（登录即可：三种角色都可能授过权）。
+
+          ⚠️ **只给店家（含管理员）看**（批次 92 / D114 修正）：MCP 的每个工具第一行都是
+          `assertShopRole()`，玩家拿到的令牌调不出任何工具——给玩家一个「我的授权」入口，
+          他授权完会以为系统坏了（用户 2026-11-10 实机截图发现玩家顶栏有它）。
+          路由 `/my-authorizations` 同步标 `shopOnly`，玩家敲 URL 会被挡回玩家首页。
         -->
         <el-button
-          v-if="auth.isLoggedIn.value"
+          v-if="auth.isLoggedIn.value && auth.isShop.value"
           link
           type="primary"
           data-testid="header-my-authorizations"

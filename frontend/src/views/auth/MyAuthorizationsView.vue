@@ -21,15 +21,22 @@ import type { MyAuthorizationView } from '../../api/types'
  *    效果是「该客户端**正在用的**令牌立刻失效」，不等自然过期（R2）——二次确认文案必须说清这一点；
  * 3. **解除单条用 `authorizationId`**（授权主键），**不是 `clientId`**：后者是第三方可见的客户端标识，
  *    同一个客户端被重新授权后会有**多条**授权（R5），拿 `clientId` 去解除既解不干净也会 `40302`；
- * 4. **身份只由令牌决定**：端点是 `/api/oauth/my-authorizations/**`（登录即可，无 userId 参数），
+ * 4. **身份只由令牌决定**：端点是 `/api/oauth/my-authorizations/**`（无 userId 参数），
  *    所以「解除别人的授权」在形式上不存在；真出错也只有 `40302`（不提供「这个 id 存不存在」的探测通道）。
  *
  * 分页：**本批不做**。`listMyAuthorizations` 一次返回该用户的全部授权行、后端不分页；
  * 一个用户对多个客户端的授权量级是「个位数到几十条」，加一页 50 条的分页反而会让人以为
  * 「还有没解除的授权藏在第二页」。将来后端加分页时，这里同步加 `el-pagination`（与留痕页同理由）。
  *
+ * ## 谁能进来：**只有店家（含管理员）**
+ *
+ * 批次 92 / D114 修正：MCP 的每个工具第一行都是 `assertShopRole()`（`McpTools` / `McpCreateTools`），
+ * 玩家拿到的令牌调不出任何工具 → **玩家没有「授权」这件事**。所以三处同一口径，缺一不算：
+ * 后端 `OAuthMyController` 类级 `@PreAuthorize(SHOP_OR_ADMIN)`、路由 `meta.shopOnly`、
+ * `AppLayout` 顶栏入口 `v-if="... && auth.isShop"`。
+ *
  * 入口：个人菜单「我的授权」（`AppLayout` 的 `el-header`，在「修改密码」与「个人资料」之间），
- * 路由 `/my-authorizations`（**不标** `shopOnly` / `playerOnly` / `adminOnly`：登录即可，三种角色都有授权可管）。
+ * 路由 `/my-authorizations`（`shopOnly`：玩家敲 URL 被守卫挡回玩家首页）。
  */
 
 /**

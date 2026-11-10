@@ -5,6 +5,8 @@
  *   真实 OAuth 授权（动态注册 → PKCE → 同意页点同意 → 换令牌）
  *   → 我的授权页看得到 → 点解除 → 置灰 → 同枚令牌立刻 401
  *   → 管理员页看得到客户端 / 留痕 / 禁用二次确认
+ *   → **玩家没有「授权」这件事**（批次 92 / D114：顶栏无入口、敲 URL 被挡、接口 40300、
+ *     同意页没有「同意授权」按钮）
  *
  * 用法（先起 smoke 栈：.\start.ps1 -Smoke -Reset -WithFrontend）：
  *   $env:E2E_BASE="http://127.0.0.1:5174"; node frontend/e2e/b90-oauth-pages.mjs
@@ -16,6 +18,7 @@ import { createHash } from 'node:crypto'
 const BASE = process.env.E2E_BASE ?? 'http://127.0.0.1:5174'
 const API = process.env.E2E_API ?? 'http://127.0.0.1:9091'
 const SHOP_USER = process.env.E2E_USER ?? 'demo_shop'
+const PLAYER_USER = process.env.E2E_PLAYER ?? 'demo_player'
 const PASSWORD = process.env.E2E_PASSWORD ?? 'Demo12345'
 const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? 'Admin12345'
 /** 与 src/api/token.ts 的 TOKEN_KEY 必须同值（e2e 不 import src/）。 */
@@ -57,6 +60,28 @@ async function apiJson(path, options = {}) {
   let body = null
   try { body = JSON.parse(text) } catch { /* 非 JSON */ }
   return { status: res.status, body, text }
+}
+
+/**
+ * formLogin 建一个浏览器会话，返回 JSESSIONID。
+ *
+ * 两步都不能省（与下面店家那段同一套）：先 GET /login 取 `_csrf`（属性顺序是
+ * name → type → value，正则不能写死顺序），再 POST /login 提交表单。
+ */
+async function formLoginSession(loginName, password) {
+  const page1 = await fetch(API + '/login', { redirect: 'manual' })
+  const html = await page1.text()
+  const csrf = (html.match(/name="_csrf"[^>]*value="([^"]+)"/) || [])[1]
+  const c1 = ((page1.headers.get('set-cookie') || '').match(/JSESSIONID=([^;]+)/) || [])[1]
+  must(csrf && c1, `取不到 _csrf 或会话（${loginName}）`)
+  const form2 = await fetch(API + '/login', {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: `JSESSIONID=${c1}` },
+    body: new URLSearchParams({ username: loginName, password, _csrf: csrf }).toString(),
+  })
+  must(form2.status === 302, `formLogin 失败（${loginName}）：${form2.status}`)
+  return ((form2.headers.get('set-cookie') || '').match(/JSESSIONID=([^;]+)/) || [])[1] || c1
 }
 
 // ---------- 造一条真实 OAuth 授权（含同意页） ----------
@@ -176,6 +201,9 @@ await check('/my-authorizations 页面渲染且无未捕获异常', async () => 
 })
 
 await check('「我的授权」展示了刚造的授权', async () => {
+  // 表格壳先出现、行是异步拉回来的：必须**等行**，否则会在「壳已渲染、数据未到」的窗口里数到 0 行
+  // （批次 92 复跑时踩过：本机偶发，判据本身没错，是等待条件不够）
+  await page.locator('[data-testid="my-auth-row-name"]').first().waitFor({ state: 'visible', timeout: 10000 })
   const rowCount = await page.locator('[data-testid="my-auth-row-name"]').count()
   must(rowCount >= 1, `已造出授权但列表是空的（行数 ${rowCount}）`)
   const text = await page.locator('[data-testid="my-auth-table"]').innerText()
@@ -257,6 +285,58 @@ if (adminLogin.status === 200) {
 } else {
   console.log('（跳过管理员页：admin 登录失败，可能密码不同）')
 }
+
+// ---------- 玩家：没有「授权」这件事（批次 92 / D114，用户截图发现的口子） ----------
+//
+// 口径：MCP 的每个工具第一行都是 assertShopRole()，玩家拿到的令牌调不出任何工具，
+// 所以玩家既不该看到入口、也不该能进页面、接口也该 40300、同意页不该有「同意」。
+const playerLogin = await apiJson('/api/auth/login', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ loginName: PLAYER_USER, password: PASSWORD }),
+})
+must(playerLogin.status === 200, `玩家账号登录失败：${playerLogin.status}（demo_player 被删了？）`)
+const playerToken = playerLogin.body.data.token
+
+await check('玩家顶栏没有「我的授权」，但「修改密码」「个人资料」还在', async () => {
+  await page.evaluate(([k, t]) => localStorage.setItem(k, t), [TOKEN_KEY, playerToken])
+  await page.goto(BASE + '/')
+  await page.waitForLoadState('networkidle')
+  await page.waitForTimeout(800)
+  must((await page.locator('[data-testid="header-my-authorizations"]').count()) === 0,
+    '玩家顶栏仍有「我的授权」入口（D114 回归）')
+  // 别人没被连坐：只藏这一项，不是把整个个人菜单藏掉
+  must((await page.locator('button:has-text("修改密码")').count()) >= 1, '玩家顶栏少了「修改密码」')
+  must((await page.locator('button:has-text("个人资料")').count()) >= 1, '玩家顶栏少了「个人资料」')
+})
+
+await check('玩家敲 /my-authorizations 被挡回玩家首页', async () => {
+  await page.goto(BASE + '/my-authorizations')
+  await page.waitForLoadState('networkidle')
+  await page.waitForTimeout(800)
+  must(!page.url().includes('/my-authorizations'), `玩家仍能停在 ${page.url()}`)
+  must(page.url().includes('/my-characters'), `没回到玩家首页（/my-characters）：${page.url()}`)
+})
+
+await check('玩家调「我的授权」接口 → 403 + 40300', async () => {
+  const r = await apiJson('/api/oauth/my-authorizations', {
+    headers: { Authorization: 'Bearer ' + playerToken },
+  })
+  must(r.status === 403, `玩家读授权列表 HTTP ${r.status}`)
+  must(r.body && r.body.code === 40300, `错误码不是 40300：${JSON.stringify(r.body)}`)
+})
+
+await check('玩家打开同意页看不到「同意授权」，只看到「只对店家开放」', async () => {
+  const session = await formLoginSession(PLAYER_USER, PASSWORD)
+  const cp = await fetch(
+    API + '/oauth2/consent?client_id=' + encodeURIComponent(clientId) + '&scope=mcp&state=b92player',
+    { headers: { Cookie: `JSESSIONID=${session}` } })
+  must(cp.status === 200, `同意页 HTTP ${cp.status}`)
+  const html = await cp.text()
+  must(html.includes('MCP 授权只对店家账号开放'), '玩家同意页没有「只对店家开放」的说明')
+  must(!html.includes('同意授权'), '玩家同意页仍渲染了「同意授权」按钮（D114 回归）')
+  must(html.includes('返回客户端'), '玩家同意页没有回客户端的路')
+})
 
 await check('全程无未捕获异常', async () => {
   must(consoleErrors.length === 0, `控制台 error：${consoleErrors.slice(0, 5).join(' | ')}`)

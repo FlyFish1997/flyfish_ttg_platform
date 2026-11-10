@@ -1,8 +1,11 @@
 package com.flyfish.prd.oauth;
 
+import com.flyfish.prd.security.Roles;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -21,6 +24,17 @@ import java.util.List;
  * 当前申请的 scope。此时 SAS 的授权端点会 302 到
  * {@code /oauth2/consent?client_id=...&scope=...&state=...}（见
  * {@code OAuthServerConfig#authorizationEndpoint} 的 {@code consentPage}）。
+ *
+ * ## 角色闸门（批次 92 / D114 补）
+ *
+ * **MCP 只给店家（含管理员）用**：`McpTools` / `McpCreateTools` 每个工具第一行都是
+ * `assertShopRole()`，玩家拿到的令牌调不出任何工具。所以本页面对玩家**不出「同意」按钮**，
+ * 只说明「MCP 授权只对店家账号开放」并给一个「返回客户端」——否则玩家点完同意拿到一枚
+ * 什么都干不了的令牌，只会以为系统坏了。
+ *
+ * 这层闸门是**界面层**，不是安全边界：玩家即便手工 POST 出一枚令牌，`/mcp` 的
+ * `assertShopRole()` 仍会 403（真正的闸门在工具层）。同理 `/api/oauth/my-*`
+ * 由 `OAuthMyController` 的 `@PreAuthorize(SHOP_OR_ADMIN)` 挡。
  *
  * ## 为什么是**后端返回 HTML**，而不是 Vue 页面
  *
@@ -47,6 +61,34 @@ public class OAuthConsentController {
     public static final String CONSENT_PATH = "/oauth2/consent";
 
     /**
+     * 同意页 / 拒绝页共用的样式：两页是同一个系统出的，不能长得像两个系统。
+     *
+     * ⚠️ 这个串会被塞进 `String.formatted` 的模板里，**不能出现 `%`**（会被当成格式占位符），
+     * 所以宽度一律用 `px` / `max-width: 520px`，不要写百分比。
+     */
+    private static final String STYLE = """
+              body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+                     background: #f5f6f8; margin: 0; padding: 40px 16px; color: #1f2329; }
+              .card { max-width: 520px; margin: 0 auto; background: #fff; border-radius: 12px;
+                      padding: 28px 28px 24px; box-shadow: 0 2px 12px rgba(0,0,0,.06); }
+              h1 { font-size: 20px; margin: 0 0 8px; }
+              .app { font-weight: 600; color: #2563eb; }
+              p.lead { color: #4b5563; line-height: 1.65; margin: 0 0 20px; }
+              .scope { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px;
+                       border: 1px solid #e5e7eb; border-radius: 8px; margin-bottom: 10px; }
+              .scope span { line-height: 1.6; }
+              .warn { color: #b45309; line-height: 1.65; }
+              .actions { display: flex; gap: 12px; margin-top: 24px; }
+              button { flex: 1; padding: 11px 16px; font-size: 15px; border-radius: 8px;
+                       cursor: pointer; border: 1px solid transparent; }
+              button.approve { background: #2563eb; color: #fff; }
+              button.approve:hover { background: #1d4ed8; }
+              button.deny { background: #fff; color: #4b5563; border-color: #d1d5db; }
+              button.deny:hover { background: #f3f4f6; }
+              footer { margin-top: 20px; color: #6b7280; font-size: 13px; line-height: 1.6; }
+            """;
+
+    /**
      * 渲染同意表单。
      *
      * 三个参数由 SAS 在 redirect 时带上：
@@ -68,6 +110,7 @@ public class OAuthConsentController {
             @RequestParam(name = "scope", required = false) List<String> scopes,
             @RequestParam(name = "state", required = false) String state,
             @RequestParam(name = "client_name", required = false) String clientName,
+            Authentication authentication,
             HttpServletRequest request) {
 
         // scope 可能是「一个参数里塞了空格分隔的多个」或「多个同名参数」，两种都要认
@@ -77,16 +120,49 @@ public class OAuthConsentController {
                 .toList();
 
         String displayName = (clientName == null || clientName.isBlank()) ? clientId : clientName;
-        String html = render(clientId, displayName, flatScopes, state);
+
+        // 角色闸门（批次 92 / D114）：玩家没有 MCP 授权这回事，别给「同意」按钮
+        if (!isShopOrAdmin(authentication)) {
+            return html(renderRefused(clientId, displayName, state));
+        }
+
+        return html(render(clientId, displayName, flatScopes, state));
+    }
+
+    /**
+     * 同意页 / 拒绝页的统一响应头。
+     *
+     * 页含 state（一次性秘密）与 client_id，**不能被缓存**，也不能进 BFCache / 历史记录缓存。
+     *
+     * ⚠️ 不要加 `X-Frame-Options: DENY`——不影响功能，但会让「客户端在 iframe 里打开授权页」
+     * 这一合法用法失效。本页没有可被点击劫持的敏感操作（同意是一次显式确认，且 state 一次性）。
+     */
+    private static ResponseEntity<String> html(String body) {
         return ResponseEntity.ok()
                 .contentType(new MediaType(MediaType.TEXT_HTML, StandardCharsets.UTF_8))
-                // 同意页含 state（一次性秘密）与 client_id，不能被缓存或进历史记录缓存
                 .header("Cache-Control", "no-store")
                 .header("Pragma", "no-cache")
-                // ⚠️ 不要在这里加 X-Frame-Options: DENY——不影响功能，但会让
-                // 「客户端在 iframe 里打开授权页」这一合法用法失效。
-                // 本页没有可被点击劫持的敏感操作（同意是一次显式确认，且 state 一次性）。
-                .body(html);
+                .body(body);
+    }
+
+    /**
+     * 当前登录者是不是店家（含管理员）。判定口径与 `@PreAuthorize(Roles.SHOP_OR_ADMIN)` 一致：
+     * 会话里 formLogin 给的是 `ROLE_<USER_TYPE>`（见 `SecurityConfig`），所以只看 authorities，
+     * **不要**再另造一套「用户类型」判定（两套口径迟早会不一致）。
+     *
+     * 匿名 / 未登录一律算「不是店家」——本链上到这里的请求都已认证，这里只是兜底。
+     */
+    private static boolean isShopOrAdmin(Authentication authentication) {
+        if (authentication == null || !authentication.isAuthenticated()) {
+            return false;
+        }
+        for (GrantedAuthority authority : authentication.getAuthorities()) {
+            String name = authority.getAuthority();
+            if (("ROLE_" + Roles.SHOP).equals(name) || ("ROLE_" + Roles.ADMIN).equals(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -136,25 +212,7 @@ public class OAuthConsentController {
                   <meta name="viewport" content="width=device-width, initial-scale=1">
                   <title>授权确认</title>
                   <style>
-                    body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
-                           background: #f5f6f8; margin: 0; padding: 40px 16px; color: #1f2329; }
-                    .card { max-width: 520px; margin: 0 auto; background: #fff; border-radius: 12px;
-                            padding: 28px 28px 24px; box-shadow: 0 2px 12px rgba(0,0,0,.06); }
-                    h1 { font-size: 20px; margin: 0 0 8px; }
-                    .app { font-weight: 600; color: #2563eb; }
-                    p.lead { color: #4b5563; line-height: 1.65; margin: 0 0 20px; }
-                    .scope { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px;
-                             border: 1px solid #e5e7eb; border-radius: 8px; margin-bottom: 10px; }
-                    .scope span { line-height: 1.6; }
-                    .warn { color: #b45309; }
-                    .actions { display: flex; gap: 12px; margin-top: 24px; }
-                    button { flex: 1; padding: 11px 16px; font-size: 15px; border-radius: 8px;
-                             cursor: pointer; border: 1px solid transparent; }
-                    button.approve { background: #2563eb; color: #fff; }
-                    button.approve:hover { background: #1d4ed8; }
-                    button.deny { background: #fff; color: #4b5563; border-color: #d1d5db; }
-                    button.deny:hover { background: #f3f4f6; }
-                    footer { margin-top: 20px; color: #6b7280; font-size: 13px; line-height: 1.6; }
+                %s
                   </style>
                 </head>
                 <body>
@@ -177,7 +235,55 @@ public class OAuthConsentController {
                   </div>
                 </body>
                 </html>
-                """.formatted(safeDisplayName, safeClientId, safeState, scopeRows.toString());
+                """.formatted(STYLE, safeDisplayName, safeClientId, safeState, scopeRows.toString());
+    }
+
+    /**
+     * 玩家看到的「不能授权」页（批次 92 / D114）。
+     *
+     * 只给一个「返回客户端」按钮：表单**不带任何 scope**，SAS 会按 `access_denied`
+     * 回跳客户端——与同意页的「拒绝」同一路径，不新开第二条拒绝路径。
+     *
+     * ⚠️ **绝不能**在这里渲染「同意授权」按钮：玩家拿到的令牌在 `/mcp` 上过不了
+     * `assertShopRole()`，同意只会让用户以为系统坏了。
+     */
+    private static String renderRefused(String clientId, String displayName, String state) {
+        String safeClientId = HtmlUtils.htmlEscape(nullToEmpty(clientId));
+        String safeDisplayName = HtmlUtils.htmlEscape(nullToEmpty(displayName));
+        String safeState = HtmlUtils.htmlEscape(nullToEmpty(state));
+
+        return """
+                <!DOCTYPE html>
+                <html lang="zh-CN">
+                <head>
+                  <meta charset="utf-8">
+                  <meta name="viewport" content="width=device-width, initial-scale=1">
+                  <title>无法授权</title>
+                  <style>
+                %s
+                  </style>
+                </head>
+                <body>
+                  <div class="card">
+                    <h1>无法授权</h1>
+                    <p class="lead">应用 <span class="app">%s</span> 想以你的身份访问本系统，
+                      但 <b>MCP 授权只对店家账号开放</b>。</p>
+                    <p class="warn">你当前登录的是玩家账号。玩家没有 MCP 权限，同意之后也无法调用任何工具，
+                      所以这里不提供「同意」。</p>
+                    <form method="post" action="/oauth2/authorize">
+                      <input type="hidden" name="client_id" value="%s">
+                      <input type="hidden" name="state" value="%s">
+                      <div class="actions">
+                        <button class="deny" type="submit">返回客户端</button>
+                      </div>
+                    </form>
+                    <footer>
+                      如果你是店家：请先用店家账号（或管理员）登录，再打开同一个授权链接。
+                    </footer>
+                  </div>
+                </body>
+                </html>
+                """.formatted(STYLE, safeDisplayName, safeClientId, safeState);
     }
 
     /**

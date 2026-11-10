@@ -380,12 +380,15 @@ const routes: RouteRecordRaw[] = [
       },
 
       /**
-       * **我的授权**（契约 **§87** / D112 后端 + D113 本页）：用户自助查看「我同意过哪些第三方客户端」
-       * 并解除授权。
+       * **我的授权**（契约 **§87** / D112 后端 + D113 本页 + D114 收紧角色）：店家（含管理员）
+       * 自助查看「我同意过哪些第三方客户端」并解除授权。
        *
-       * **不标任何角色 meta**：`/api/oauth/my-authorizations/**` 是「登录即可」（要的恰恰是
-       * 「操作我自己的授权」，后端身份取令牌、路径里没有 userId）。玩家 / 店家 / 管理员
-       * 三种角色都可能授权过 MCP 客户端，所以不给 `shopOnly` / `playerOnly` / `adminOnly`。
+       * **`shopOnly`**（批次 92 / D114 修正，原来不标角色 meta）：
+       * MCP 的每个工具第一行都是 `assertShopRole()`（`McpTools` / `McpCreateTools`），
+       * 玩家拿到的令牌调不出任何工具 → 玩家没有「授权」这件事。后端
+       * `/api/oauth/my-authorizations/**` 也同步收紧为 `SHOP_OR_ADMIN`（玩家 → `40300`）。
+       * 三处必须同一口径：后端 `@PreAuthorize`、本路由 `shopOnly`、`AppLayout` 的入口 `v-if`。
+       * （前端守卫不是安全边界，只是省一次必然 40300 的请求——真正的闸门在后端。）
        *
        * 入口在个人菜单（`AppLayout` 的 `el-header`，「修改密码」与「个人资料」之间）——
        * 与「修改密码」并列是用户 2026-11-10 拍板的：两个都是「我这个账号」的事。
@@ -393,7 +396,8 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'my-authorizations',
         name: 'my-authorizations',
-        component: () => import('../views/auth/MyAuthorizationsView.vue')
+        component: () => import('../views/auth/MyAuthorizationsView.vue'),
+        meta: { shopOnly: true }
       },
 
       /**
