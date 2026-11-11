@@ -111,6 +111,11 @@ public class SecurityConfig {
                         //    链（`OAuthServerConfig`，order=1）里生效，本链不需要也不该放行它。
                         .requestMatchers(
                                 com.flyfish.prd.oauth.OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH,
+                                // RFC 9728 §3.1 的规范地址带资源路径后缀（本系统 `.../mcp`）。
+                                // 正常会先被授权服务器链（order=1）接管并作答；这里再放行一次是**兜底**，
+                                // 避免哪天链的匹配写漏后，客户端读元数据掉到 api 链拿 401。
+                                // 外部缺陷报告 D2（2026-11-11）就是「后缀形式落到 api 链 → 内容残缺」。
+                                com.flyfish.prd.oauth.OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH + "/**",
                                 "/.well-known/oauth-authorization-server",
                                 "/oauth2/**",
                                 com.flyfish.prd.oauth.OAuthConsentController.CONSENT_PATH).permitAll()

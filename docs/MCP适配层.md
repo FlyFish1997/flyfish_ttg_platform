@@ -476,10 +476,11 @@ npx -y @modelcontextprotocol/inspector --cli --transport http `
 符合 MCP 2025-06-18 Authorization 章的客户端自己完成整条链：
 
 1. 无令牌请求 `/mcp` → **401**，响应头带
-   `WWW-Authenticate: Bearer resource_metadata="http://localhost:8080/.well-known/oauth-protected-resource"`
-2. 读该元数据 → 拿到 `authorization_servers`
-3. 读 `/.well-known/oauth-authorization-server`（RFC 8414）→ 拿到各端点地址
-4. `POST /oauth2/register` 动态注册，拿到 `client_id`（RFC 7591，无需人工建客户端）
+   `WWW-Authenticate: Bearer resource_metadata="http://localhost:8080/.well-known/oauth-protected-resource/mcp"`
+   （带资源路径的是 RFC 9728 §3.1 的**规范地址**；根形式 `…/oauth-protected-resource` 同样可读，两份内容逐字段一致）
+2. 读该元数据 → 拿到 `authorization_servers` 与 `scopes_supported`
+3. 读 `/.well-known/oauth-authorization-server`（RFC 8414）→ 拿到各端点地址与 `token_endpoint_auth_methods_supported`（**含 `none`**，MCP 注册成公钥客户端）
+4. `POST /oauth2/register` 动态注册，拿到 `client_id`（RFC 7591，无需人工建客户端）；**可以带 `scope`**（官方 SDK 会带），服务端落库时归一化为 `mcp`
 5. 打开浏览器 → `/oauth2/authorize`（**强制 PKCE**）→ 用户在同意页点「同意」
 6. 换到 access token（**15 分钟**）+ refresh token（**30 天**）
 7. 之后自动用 refresh 续期；解除授权后立刻失效

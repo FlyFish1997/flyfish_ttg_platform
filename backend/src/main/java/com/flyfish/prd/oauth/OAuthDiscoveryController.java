@@ -48,14 +48,23 @@ public class OAuthDiscoveryController {
     /**
      * 受保护资源元数据地址（RFC 9728）。
      *
-     * 这个常量被三处引用，**必须只有一份**：
-     * 1. 本类自己的 {@code @GetMapping}；
-     * 2. {@code SecurityConfig} 的匿名面名单；
-     * 3. {@code OAuthProperties#protectedResourceMetadataUrl()} 拼出的
-     *    401 响应头 {@code WWW-Authenticate: Bearer resource_metadata="<这个地址>"}。
+     * 这个常量被多处引用，**必须只有一份**：
+     * 1. 本类自己的 {@code @GetMapping}（精确路径，兜底）；
+     * 2. {@code SecurityConfig} 的匿名面名单（精确路径 + 后缀形式）；
+     * 3. {@code OAuthServerConfig} 授权服务器链的 securityMatcher（精确路径 + 后缀形式）；
+     * 4. {@code OAuthProperties#protectedResourceMetadataUrl()} 拼出的
+     *    401 响应头 {@code WWW-Authenticate: Bearer resource_metadata="<这个地址 + 资源路径>"}。
      *
-     * 三处写法不一致的话，客户端会「按头里的地址去读元数据，读回来 404」——
+     * 四组写法不一致的话，客户端会「按头里的地址去读元数据，读回来 404 / 读到残缺文档」——
      * 那是 MCP 客户端最难自查的一类失败（它只会报「认证配置无效」）。
+     *
+     * ## 两个地址都要能读（2026-11-11 修正，外部缺陷报告 D2）
+     *
+     * RFC 9728 §3.1 的**规范地址**是「well-known 插在 host 与资源路径之间」：
+     * {@code /.well-known/oauth-protected-resource/mcp}（本系统 resource = {@code <issuer>/mcp}）。
+     * 官方 MCP SDK 的发现顺序是「先路径感知，404 才回退根形式」，所以**规范地址必须返回完整文档**。
+     * 现在两份都由授权服务器链上的 `OAuth2ProtectedResourceMetadataFilter` 作答（同一份 customizer），
+     * 内容逐字段一致。
      */
     public static final String PROTECTED_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource";
 
@@ -83,7 +92,7 @@ public class OAuthDiscoveryController {
      * 加 {@code Cache-Control: public, max-age=3600}：这些值只在配置变更时才会变，
      * 客户端每次启动都来问一次没必要；而它们**不含任何秘密**，缓存没有风险。
      */
-    @GetMapping(PROTECTED_RESOURCE_METADATA_PATH)
+    @GetMapping({PROTECTED_RESOURCE_METADATA_PATH, PROTECTED_RESOURCE_METADATA_PATH + "/**"})
     public ResponseEntity<Map<String, Object>> protectedResourceMetadata() {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("resource", properties.getResourceIdentifier());

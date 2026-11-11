@@ -279,32 +279,33 @@ public class OAuthPersistenceConfig {
          * 判定靠 {@link OAuthDynamicRegistrationContext}（过滤器打的线程标记），
          * 它在 `save` 的入参里根本看不出来。
          *
-         * ## 动态注册的客户端为什么要补默认 scope = `mcp`（批次 90 收尾，缺陷 ④）
+         * ## 动态注册的客户端为什么 scope 一律是 `mcp`（批次 90 缺陷 ④ 的修正版）
          *
-         * ### 1. 不补就是死路
+         * ### 1. 不给 scope 就是死路
          *
-         * Spring Authorization Server 7.1.2 的
-         * `OAuth2ClientRegistrationAuthenticationValidator` **硬性禁止**动态注册请求带 `scope`：
-         * 实测带 `"scope":"mcp"` 的注册请求回 `400 {"error":"invalid_scope"}`，
-         * 校验器源码里的文案是 `"scope must not be set during Dynamic Client Registration"`。
-         * 于是动态注册出来的 `RegisteredClient` 天生**没有任何 scope**，而本系统授权端点
-         * 在「客户端没有该 scope」时会以 `invalid_scope` 拒掉 `scope=mcp` 的授权请求；
+         * 本系统授权端点在「客户端没有该 scope」时会以 `invalid_scope` 拒掉 `scope=mcp` 的授权请求；
          * 即使授权请求不带 scope，同意页的可勾选项是空集 —— 提交空集等于用户拒绝，
          * 换码得到 `access_denied`。两条路都拿不到令牌：**MCP 的主路径（第三方自己注册 →
          * 浏览器授权 → 换令牌）直接无效**。这不是「可选增强」，是流程成立的必要条件。
          *
-         * ### 2. 为什么默认给 `mcp` 是安全的
+         * ### 2. 为什么由服务端**一律覆盖**成 `mcp`（而不是「为空才补」）
+         *
+         * 批次 94（外部缺陷报告 D1）起，DCR 允许请求带 `scope`：SAS 的「必须为空」校验器已被
+         * 替换（见 `OAuthServerConfig` 的 DCR 段），否则官方 MCP SDK（DCR 时必带 scope）注册不进来。
+         * 但**客户端自报的 scope 不可信**：它可能写 `bogus`，也可能写别的服务的 scope。
+         * 本系统只有一个 scope，所以落库时一律覆盖为 `mcp`，不采信请求值——
+         * 否则会出现「注册 201 成功，但授权端点 invalid_scope」，比注册失败更难查。
          *
          * 本系统**只有 `mcp` 一个 scope**（契约 §87；`OAuthScopes` 只有这一个常量，字典里也没有
          * 其它 scope）。它表达的就是「调用 MCP 工具」这件事本身，与动态注册客户端的用途完全一致，
          * 不存在「给了它不该有的权限」——权限的实际判据是**调用者角色**（`McpTools#assertShopRole`），
-         * 不是 scope。并且补的是「可申请范围」而不是「已授予」：
+         * 不是 scope。并且给的是「可申请范围」而不是「已授予」：
          * **用户仍然必须在同意页明确点同意**（`requireAuthorizationConsent(true)`），
          * 仍然会写 `GRANT` 留痕；这不是静默授权。
          *
-         * ### 3. 边界：只补 DYNAMIC，不替管理员做决定
+         * ### 3. 边界：只覆盖 DYNAMIC，不替管理员做决定
          *
-         * 仅当 `registered_by = DYNAMIC` **且** 注册结果里的 scope 为空时才补。
+         * 只对 `registered_by = DYNAMIC` 的客户端覆盖。
          * 管理员手工登记（`MANUAL`）时 scope 必须由管理员自己填：手工登记是「我知道我要什么」，
          * 替他填一个默认值会让「这个客户端能申请什么」变成代码猜的，而不是人定的。
          */
@@ -326,8 +327,12 @@ public class OAuthPersistenceConfig {
             entity.setRedirectUris(toJsonArray(new ArrayList<>(registeredClient.getRedirectUris())));
             entity.setGrantTypes(grantTypesToJson(registeredClient));
             String scopes = String.join(" ", registeredClient.getScopes());
-            if (scopes.isBlank() && OAuthStatuses.SOURCE_DYNAMIC.equals(entity.getRegisteredBy())) {
-                // 理由见方法注释「动态注册的客户端为什么要补默认 scope」。
+            if (OAuthStatuses.SOURCE_DYNAMIC.equals(entity.getRegisteredBy())) {
+                // 动态注册的客户端**一律只给 mcp**：本系统唯一 scope（OAuthScopes 只有这一个常量）。
+                // 不采信客户端自报的 scope：SAS 的 scope 校验器已被替换掉（见 OAuthServerConfig 的
+                // DCR 段，外部缺陷报告 D1），客户端传 `bogus` 也会进 RegisteredClient；原样落库会让
+                // 授权端点以 invalid_scope 拒绝，等于「注册成功但永远授权不了」。
+                // 理由详见方法注释「动态注册的客户端为什么 scope 一律是 mcp」。
                 scopes = OAuthScopes.MCP;
             }
             entity.setScopes(scopes.isBlank() ? null : scopes);

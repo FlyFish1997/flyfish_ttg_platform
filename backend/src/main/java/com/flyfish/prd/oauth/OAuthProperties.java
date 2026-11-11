@@ -104,11 +104,38 @@ public class OAuthProperties {
     /**
      * 受保护资源的元数据地址（RFC 9728）——401 响应的 {@code WWW-Authenticate} 头要指向它。
      *
-     * 用 **issuer** 拼而不是拿请求的 Host 拼：反代 / 多域名场景下请求 Host 不可信，
+     * ## 地址形状 = RFC 9728 §3.1 的**规范地址**（2026-11-11 修正，外部缺陷报告 D2）
+     *
+     * 规范要求把 well-known 段**插在 host 与资源路径之间**：本系统 {@code resource} 是
+     * {@code <issuer>/mcp}，所以规范地址是
+     * {@code <issuer>/.well-known/oauth-protected-resource/mcp}——
+     * 而不是「根形式」的 {@code <issuer>/.well-known/oauth-protected-resource}。
+     *
+     * 官方 MCP SDK 的发现顺序是「先路径感知（按 issuer 的 path 拼），404 才回退根形式」；
+     * 若挑战头指根形式而后缀形式内容残缺，走路径感知的客户端会读到一份不完整的 PRM 且不回退。
+     * 所以这里拼规范地址，同时保证**后缀形式真的可读**（{@code OAuthServerConfig} 的授权服务器链
+     * 已把 {@code /.../**} 纳入匹配，并用同一份 customizer 作答）。
+     *
+     * 用 **issuer** 拼 host 而不是拿请求的 Host 拼：反代 / 多域名场景下请求 Host 不可信，
      * 而元数据的地址必须与客户端「发现」时用的地址一致。所以它是配置项的函数，不是请求的函数。
      */
     public String protectedResourceMetadataUrl() {
-        return trimTrailingSlash(issuer) + "/.well-known/oauth-protected-resource";
+        return trimTrailingSlash(issuer) + OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH
+                + resourcePath();
+    }
+
+    /** {@code resource-identifier} 的路径部分（{@code http://host/mcp} → {@code /mcp}；origin → 空串）。 */
+    private String resourcePath() {
+        try {
+            String path = java.net.URI.create(resourceIdentifier.trim()).getRawPath();
+            if (path == null || "/".equals(path) || path.isBlank()) {
+                return "";
+            }
+            return trimTrailingSlash(path);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalStateException(
+                    "app.oauth.resource-identifier 不是可解析的绝对 URL（当前 " + resourceIdentifier + "）", ex);
+        }
     }
 
     public String getIssuer() {

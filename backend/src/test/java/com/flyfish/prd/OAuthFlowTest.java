@@ -102,7 +102,7 @@ class OAuthFlowTest extends AbstractApiTest {
      *   `aud` 一致，客户端才会把令牌带来；用请求 Host 拼在反代 / 多域名下会直接对不上；
      * - `authorization_servers` 非空（MCP MUST #2）；
      * - `scopes_supported` 含 `mcp`：客户端据此决定授权请求带哪个 scope
-     *   （AS 元数据里 SAS 不输出这个字段，所以只能由 PRM 提供）。
+     *   （PRM 与 AS 元数据现在都输出它：AS 侧由 `OAuthServerConfig` 的 metadata customizer 补）。
      */
     @Test
     void protectedResourceMetadataIsPublicAndPointsToAuthorizationServer() {
@@ -133,6 +133,41 @@ class OAuthFlowTest extends AbstractApiTest {
                 .contains("header");
     }
 
+    /**
+     * RFC 9728 §3.1 的**规范地址**（带资源路径后缀）必须与根形式返回**逐字段一致**的完整文档。
+     *
+     * 这是外部缺陷报告 D2（2026-11-11）的回归用例：后缀形式一度落到 api 链、由
+     * `OAuth2ProtectedResourceMetadataFilter` 的默认值作答——`resource` 由请求拼、
+     * 没有 `authorization_servers`、没有 `scopes_supported`、`tls_client_certificate_bound_access_tokens`
+     * 还是 `true`。官方 MCP SDK 的发现顺序是「先路径感知、404 才回退」，所以那份残缺文档会被直接采用。
+     */
+    @Test
+    void protectedResourceMetadataSuffixPathIsComplete() {
+        String resourcePath = URI.create(resourceIdentifier).getRawPath();
+        ResponseEntity<String> suffix = getPlain(
+                OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH + resourcePath);
+        ResponseEntity<String> root = getPlain(OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH);
+
+        assertThat(suffix.getStatusCode())
+                .as("规范地址必须匿名可读（%s）", OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH
+                        + resourcePath)
+                .isEqualTo(HttpStatus.OK);
+
+        Map<String, Object> suffixDoc = json(suffix.getBody());
+        assertThat(suffixDoc.get("resource")).isEqualTo(resourceIdentifier);
+        assertThat(stringList(suffixDoc.get("authorization_servers")))
+                .as("MCP 2025-06-18 MUST #2：authorization_servers 至少一个").isNotEmpty().contains(issuer);
+        assertThat(stringList(suffixDoc.get("scopes_supported")))
+                .as("客户端据此决定授权请求带哪个 scope").contains("mcp");
+        assertThat(stringList(suffixDoc.get("bearer_methods_supported"))).contains("header");
+        assertThat(suffixDoc.get("tls_client_certificate_bound_access_tokens"))
+                .as("本系统不支持 mTLS 绑定令牌，必须是 false（默认值是 true，会误导客户端）")
+                .isEqualTo(Boolean.FALSE);
+
+        assertThat(suffixDoc).as("两份文档必须逐字段一致（同一份 customizer 作答）")
+                .isEqualTo(json(root.getBody()));
+    }
+
     // ======================================================================
     // 2. RFC 8414 授权服务器元数据（MCP MUST #4）
     // ======================================================================
@@ -160,13 +195,38 @@ class OAuthFlowTest extends AbstractApiTest {
                 .contains("S256");
     }
 
+    /**
+     * 外部缺陷报告 D3 / D4（2026-11-11）：元数据必须**广告公钥客户端**与 `scopes_supported`。
+     *
+     * 服务端一直实际接受 `token_endpoint_auth_method: "none"`（PKCE、无 secret），但元数据里
+     * `token_endpoint_auth_methods_supported` 没有 `none`；按 RFC 8414 从元数据挑方法的客户端
+     * 会挑 `client_secret_post`，于是 MCP 客户端被注册成**机密客户端**——本不需要的 secret
+     * 要落到客户端磁盘上。`scopes_supported` 是 RFC 8414 的可选字段，顺手补上。
+     */
+    @Test
+    void authorizationServerMetadataAdvertisesPublicClientAndScopes() {
+        Map<String, Object> metadata = json(getPlain("/.well-known/oauth-authorization-server").getBody());
+
+        assertThat(stringList(metadata.get("token_endpoint_auth_methods_supported")))
+                .as("MCP 要的是公钥客户端（PKCE、无 client_secret），必须广告 none")
+                .contains("none");
+        assertThat(stringList(metadata.get("scopes_supported")))
+                .as("AS 元数据也要给出 scope，客户端可能只读这一份").contains("mcp");
+    }
+
     // ======================================================================
     // 3. 匿名打 /mcp：401 + WWW-Authenticate（MCP MUST #3）
     // ======================================================================
 
     /**
      * 没有这个头，客户端只知道「401」，不知道该去哪授权——线上表现是「无法认证但没更多信息」。
-     * 头里的地址必须是 **配置拼出来的**（`app.oauth.issuer` + 固定路径），不能是请求 Host。
+     *
+     * 头里的地址必须是 **配置拼出来的**（`app.oauth.issuer` + RFC 9728 §3.1 的**规范路径**，
+     * 即 well-known 插在 host 与资源路径之间：本系统 resource 是 `<issuer>/mcp`，
+     * 所以规范地址带 `/mcp` 后缀），不能是请求 Host。
+     *
+     * 而且**指向即有效**：断言里要真的 GET 这个地址，证明它不是一条指向残缺文档的字符串
+     * （外部缺陷报告 D2 的反例：后缀形式 200 但缺 `authorization_servers`）。
      */
     @Test
     void anonymousMcpRequestReturns401WithWwwAuthenticate() {
@@ -175,12 +235,23 @@ class OAuthFlowTest extends AbstractApiTest {
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(resp.getBody().get("code")).as("仍走统一响应包装").isEqualTo(ErrorCode.UNAUTHORIZED.code());
 
+        String resourcePath = URI.create(resourceIdentifier).getRawPath();
         String expected = "Bearer resource_metadata=\"" + trimTrailingSlash(issuer)
-                + OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH + "\"";
-        assertThat(resp.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE))
-                .as("MCP 2025-06-18 MUST #3：401 必须带 WWW-Authenticate 指向 PRM 地址，"
-                        + "且该地址要与实际可读的 PRM 路径逐字一致")
+                + OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH + resourcePath + "\"";
+        String header = resp.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE);
+        assertThat(header)
+                .as("MCP 2025-06-18 MUST #3：401 必须带 WWW-Authenticate，且指向 RFC 9728 §3.1 规范地址")
                 .isEqualTo(expected);
+
+        // 指向即有效：真的去读一次，必须拿到完整文档（不是 404、不是缺 authorization_servers 的残缺版）。
+        // ⚠️ 只取**路径**在本测试服务上读：头里的 host 来自 `app.oauth.issuer`（配置的权威地址，
+        // 生产上是那个域名），而测试服务跑在随机端口上——按绝对地址去连会连到 8080。
+        String metadataUrl = resourceMetadataUrlOf(header);
+        ResponseEntity<String> metadata = getPlain(URI.create(metadataUrl).getRawPath());
+        assertThat(metadata.getStatusCode())
+                .as("挑战头里的地址必须可读（指向 404 是客户端最难自查的失败）").isEqualTo(HttpStatus.OK);
+        assertThat(stringList(json(metadata.getBody()).get("authorization_servers")))
+                .as("读到的 PRM 必须含 authorization_servers（MCP MUST #2）").isNotEmpty();
     }
 
     // ======================================================================
@@ -191,9 +262,9 @@ class OAuthFlowTest extends AbstractApiTest {
      * 注册必须**匿名可达**（MCP 客户端没有浏览器会话），并且落库来源要记成 DYNAMIC
      * （排查「这个客户端是怎么进来的」唯一依据）。
      *
-     * 另外钉住一条本批收尾才修出来的口径：SAS 7.1.2 **禁止**动态注册请求带 `scope`
-     * （实测 400 `invalid_scope`），所以服务端必须给 DYNAMIC 客户端补默认 scope `mcp`；
-     * 不补的话注册出来的客户端永远无法完成授权（同意页没有可申请 scope）。见缺陷 ④。
+     * 另外钉住一条口径：DYNAMIC 客户端的 scope **由服务端一律覆盖成 `mcp`**
+     * （本系统唯一 scope）。不覆盖的话，客户端自报的 scope 会原样落库，授权端点随后以
+     * `invalid_scope` 拒绝，等于「注册成功但永远授权不了」——比注册失败更难查。
      */
     @Test
     void dynamicClientRegistrationWorks() {
@@ -209,12 +280,63 @@ class OAuthFlowTest extends AbstractApiTest {
                 .isEqualTo(OAuthStatuses.CLIENT_ENABLED);
         assertThat(jdbc.queryForObject(
                 "select scopes from public.t_oauth_client where client_id = ?", String.class, clientId))
-                .as("SAS 禁止注册请求带 scope，服务端必须给 DYNAMIC 客户端补默认 scope（缺陷 ④）")
+                .as("DYNAMIC 客户端的 scope 一律由服务端覆盖成 mcp（不采信请求值）")
                 .isEqualTo("mcp");
         assertThat(jdbc.queryForObject(
                 "select redirect_uris from public.t_oauth_client where client_id = ?", String.class, clientId))
                 .as("登记过的回调地址要落库（授权时精确匹配的唯一依据）")
                 .contains(REDIRECT_URI);
+    }
+
+    /**
+     * 外部缺陷报告 D1（P1，2026-11-11）：**带 `scope` 的动态注册必须成功**。
+     *
+     * RFC 7591 §2 把 `scope` 定为标准客户端元数据字段；MCP 官方 SDK 在 DCR 时**一定**会带它
+     * （取自 PRM 的 `scopes_supported`）。SAS 7.1.2 默认校验器会以 `invalid_scope` 拒绝整条请求，
+     * 于是「任何按规范实现的客户端」都注册不进来——修复方式见 `OAuthServerConfig` 的 DCR 段。
+     *
+     * 判据用**官方 SDK 形态的请求体**（含 `response_types`、`token_endpoint_auth_method: "none"`）。
+     */
+    @Test
+    void dynamicRegistrationAcceptsScopeFromMcpClients() {
+        String clientName = "SDK 形态客户端-" + suffix;
+        ResponseEntity<String> resp = postRegistration(sdkStyleRegistrationBody(clientName, "mcp"));
+
+        assertThat(resp.getStatusCode())
+                .as("带 scope 的 DCR 必须成功（D1）：%s", resp.getBody())
+                .isEqualTo(HttpStatus.CREATED);
+        Map<String, Object> body = json(resp.getBody());
+        String clientId = String.valueOf(body.get("client_id"));
+        assertThat(clientId).isNotBlank().isNotEqualTo("null");
+        assertThat(body.get("token_endpoint_auth_method"))
+                .as("请求了 none 就必须注册成公钥客户端（否则客户端要落盘一个多余的 secret）")
+                .isEqualTo("none");
+        assertThat(body.get("scope")).as("响应里的 scope 是服务端归一化后的值").isEqualTo("mcp");
+        assertThat(jdbc.queryForObject(
+                "select scopes from public.t_oauth_client where client_id = ?", String.class, clientId))
+                .isEqualTo("mcp");
+        assertThat(jdbc.queryForObject(
+                "select registered_by from public.t_oauth_client where client_id = ?", String.class, clientId))
+                .as("带 scope 的 DCR 也是动态注册，来源不能记错").isEqualTo(OAuthStatuses.SOURCE_DYNAMIC);
+    }
+
+    /**
+     * 客户端自报一个**不认识的 scope**时：注册仍成功，但落库值必须是 `mcp`。
+     *
+     * 为什么不直接 400：拒绝会让「客户端多带一个本系统没有的 scope」变成整条注册失败，
+     * 而服务端只有一个 scope，归一化是更宽容也更安全的选择；原样落库才是真正的坑
+     * （授权端点会以 `invalid_scope` 拒绝，用户看到的是「注册成功但授权永远失败」）。
+     */
+    @Test
+    void dynamicRegistrationNormalizesClientReportedScope() {
+        ResponseEntity<String> resp = postRegistration(sdkStyleRegistrationBody("越权 scope 客户端-" + suffix, "bogus"));
+
+        assertThat(resp.getStatusCode()).as("不认识的 scope 不该让整条注册失败：%s", resp.getBody())
+                .isEqualTo(HttpStatus.CREATED);
+        String clientId = String.valueOf(json(resp.getBody()).get("client_id"));
+        assertThat(jdbc.queryForObject(
+                "select scopes from public.t_oauth_client where client_id = ?", String.class, clientId))
+                .as("客户端自报 bogus，落库必须是 mcp（本系统唯一 scope）").isEqualTo("mcp");
     }
 
     // ======================================================================
@@ -700,6 +822,40 @@ class OAuthFlowTest extends AbstractApiTest {
                 .isEqualTo("none");
         assertThat(stringList(body.get("grant_types"))).contains("authorization_code", "refresh_token");
         return clientId;
+    }
+
+    /** 原样发一条动态注册请求（不预设结论：D1/D2 的负向与正向判据都要能看状态码）。 */
+    private ResponseEntity<String> postRegistration(String json) {
+        return plain.method(HttpMethod.POST)
+                .uri(URI.create("http://localhost:" + port + "/oauth2/register"))
+                .contentType(new MediaType(MediaType.APPLICATION_JSON, StandardCharsets.UTF_8))
+                .accept(MediaType.APPLICATION_JSON)
+                .body(json)
+                .retrieve()
+                .onStatus(status -> true, (request, response) -> {
+                })
+                .toEntity(String.class);
+    }
+
+    /**
+     * 官方 MCP SDK（`@modelcontextprotocol/sdk` 的 `registerClient`）形态的注册体：
+     * 带 `scope`、`grant_types`、`response_types`、`token_endpoint_auth_method: "none"`。
+     */
+    private String sdkStyleRegistrationBody(String clientName, String scope) {
+        return "{\"client_name\":\"" + clientName + "\","
+                + "\"redirect_uris\":[\"" + REDIRECT_URI + "\"],"
+                + "\"grant_types\":[\"authorization_code\",\"refresh_token\"],"
+                + "\"response_types\":[\"code\"],"
+                + "\"token_endpoint_auth_method\":\"none\","
+                + "\"scope\":\"" + scope + "\"}";
+    }
+
+    /** 从 `WWW-Authenticate` 头里取 `resource_metadata="…"` 的地址。 */
+    private static String resourceMetadataUrlOf(String wwwAuthenticate) {
+        Matcher matcher = Pattern.compile("resource_metadata=\"([^\"]+)\"")
+                .matcher(wwwAuthenticate == null ? "" : wwwAuthenticate);
+        assertThat(matcher.find()).as("WWW-Authenticate 里必须有 resource_metadata=\"…\"").isTrue();
+        return matcher.group(1);
     }
 
     /** 授权端点 URL（PKCE challenge 为空时**不带** `code_challenge`，用于反向用例）。 */

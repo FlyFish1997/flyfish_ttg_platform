@@ -31,6 +31,8 @@ import org.springframework.security.oauth2.core.OAuth2Token;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.server.authorization.OAuth2TokenType;
 import org.springframework.security.oauth2.server.authorization.authentication.OAuth2ClientAuthenticationToken;
+import org.springframework.security.oauth2.server.authorization.authentication.OAuth2ClientRegistrationAuthenticationProvider;
+import org.springframework.security.oauth2.server.authorization.authentication.OAuth2ClientRegistrationAuthenticationValidator;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.settings.AuthorizationServerSettings;
@@ -129,8 +131,44 @@ public class OAuthServerConfig {
         // MCP 规范 SHOULD #5。注册的处理链路最终调 RegisteredClientRepository#save，
         // 而那个实现就是 OAuthPersistenceConfig 里「写 T_OAUTH_CLIENT」的那一个——
         // 所以落库来源自然是我们的台账（registered_by 由它按请求路径判定，见那边的注释）。
-        authorizationServer.clientRegistrationEndpoint(endpoint ->
-                endpoint.openRegistrationAllowed(true));
+        //
+        // ⚠️ **必须替换掉 SAS 默认的 scope 校验器**（2026-11-11 外部缺陷报告 D1）：
+        // SAS 7.1.2 的 `OAuth2ClientRegistrationAuthenticationValidator` 默认把
+        // 「redirect_uri」「jwks_uri」「**scope 必须为空**」三段串起来，带 `scope` 的注册请求
+        // 直接 400 `invalid_scope`。而 RFC 7591 §2 把 `scope` 定为标准客户端元数据字段，
+        // MCP 官方 SDK（`@modelcontextprotocol/sdk`）在 DCR 时**一定会带** `scope`（取自 PRM 的
+        // `scopes_supported`），所以不放开这一条，所有按规范实现的客户端都注册不进来。
+        // 这里只保留前两段校验（重定向 URI 与 jwks_uri 的形态仍是安全边界），去掉 scope 那一段。
+        // 客户端自报的 scope 不会被采信：落库时 DYNAMIC 一律覆盖成 `mcp`（见
+        // `OAuthPersistenceConfig#save`），避免「请求垃圾 scope → 落库 → 授权端点拒绝」。
+        authorizationServer.clientRegistrationEndpoint(endpoint -> endpoint
+                .openRegistrationAllowed(true)
+                .authenticationProviders(providers -> providers.replaceAll(provider -> {
+                    if (provider instanceof OAuth2ClientRegistrationAuthenticationProvider registrationProvider) {
+                        registrationProvider.setAuthenticationValidator(
+                                OAuth2ClientRegistrationAuthenticationValidator.DEFAULT_REDIRECT_URI_VALIDATOR
+                                        .andThen(OAuth2ClientRegistrationAuthenticationValidator
+                                                .DEFAULT_JWK_SET_URI_VALIDATOR));
+                    }
+                    return provider;
+                })));
+
+        // ---------- 授权服务器元数据（RFC 8414）的补字段 ----------
+        //
+        // 外部缺陷报告 D3 / D4（2026-11-11）：
+        // 1. `token_endpoint_auth_methods_supported` 里没有 `none`，但服务端**实际接受**
+        //    公钥客户端（PKCE、无 secret）。按 RFC 8414 从元数据挑注册方式的客户端会挑
+        //    `client_secret_post`，于是 MCP 客户端被注册成**机密客户端**（多一份 secret 落盘风险）。
+        //    MCP 要的是公钥客户端，所以 `none` 必须广告出来。
+        // 2. `scopes_supported` 缺：RFC 8414 里可选，但补上省得客户端只读 AS 元数据时无从判断。
+        // 用户 customizer 在 SAS 默认 customizer **之后**执行（框架源码里是
+        // `defaultCustomizer.andThen(userCustomizer)`），所以这里能覆盖默认值。
+        authorizationServer.authorizationServerMetadataEndpoint(metadata -> metadata
+                .authorizationServerMetadataCustomizer(builder -> {
+                    builder.claim("token_endpoint_auth_methods_supported",
+                            List.of("none", "client_secret_basic", "client_secret_post"));
+                    builder.claim("scopes_supported", List.of(OAuthScopes.MCP));
+                }));
 
         // ---------- 令牌生成器：JWT 签名（RS256）+ 登记回调 ----------
         //
@@ -169,6 +207,14 @@ public class OAuthServerConfig {
                         pathMatcher("/.well-known/oauth-authorization-server"),
                         pathMatcher("/.well-known/oauth-authorization-server/**"),
                         pathMatcher(OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH),
+                        // RFC 9728 §3.1 的**规范地址**是「well-known 插在 host 与资源路径之间」，
+                        // 本系统 resource = `<issuer>/mcp`，所以规范地址是 `.../oauth-protected-resource/mcp`。
+                        // 这条后缀必须由**本链**接管：否则会落到 api 链，由那边的
+                        // `OAuth2ProtectedResourceMetadataFilter` 用 Spring 默认值作答
+                        // （无 authorization_servers / 无 scopes_supported / tls 绑定 true），
+                        // 官方 MCP SDK 的「先路径感知、404 才回退根形式」会命中这份残缺文档且**不回退**
+                        // （外部缺陷报告 D2，2026-11-11）。
+                        pathMatcher(OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH + "/**"),
                         pathMatcher("/login"),
                         pathMatcher(OAuthConsentController.CONSENT_PATH))))
                 .with(authorizationServer, Customizer.withDefaults())
@@ -195,9 +241,11 @@ public class OAuthServerConfig {
                                     builder.tlsClientCertificateBoundAccessTokens(false);
                                 })))
                 .authorizeHttpRequests(auth -> auth
-                        // 发现端点必须匿名：客户端在**没有令牌**时就要读它（这正是它的用途）
+                        // 发现端点必须匿名：客户端在**没有令牌**时就要读它（这正是它的用途）。
+                        // 后缀形式（`.../oauth-protected-resource/mcp`，RFC 9728 §3.1 规范地址）同样匿名。
                         .requestMatchers(
                                 OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH,
+                                OAuthDiscoveryController.PROTECTED_RESOURCE_METADATA_PATH + "/**",
                                 "/.well-known/oauth-authorization-server").permitAll()
                         // ⚠️ 批次 90 收尾修正（R-②）：**动态客户端注册必须匿名可达**（RFC 7591）。
                         // Spring Security 7 把 SAS 的端点过滤器挂在 `AuthorizationFilter` **之后**
