@@ -36,8 +36,8 @@ import java.util.List;
  * 那里是玩家自己的卡、**不收紧**。所以"NPC 这条线"整体是店家专属的。
  *
  * 卡主（`user_id`）与类别（`character_kind`）由服务端填，请求体里没有这两项；
- * **数值 17 项进响应但不进改卡请求**（契约 §25.4 / §25.9）：
- * 建卡时可以带等级 + 五属性，改卡接口一个字都不收。
+ * **数值 17 项进响应**：建卡可以带等级 + 五属性；**批次 95（契约 §88.1）起改卡也收数值**——
+ * 等级 / 职业等级 / 五项属性共 7 个可选字段（仍「只改非空项」），校验与派生重算在服务层。
  * **响应一律经 {@link CharacterService#viewOf} 装配**——（契约 §45）起多了 3 个派生字段
  * （`attrCap` / `expToNextLevel` / `professionExpToNextLevel`，契约 §45.3），
  * 其中职业轨那项要读职业曲线表，不能在这里自己拼。
@@ -87,6 +87,13 @@ public class NpcCharacterController {
                 characterService.requireVisibleTo(characterId, CurrentUser.id())));
     }
 
+    /**
+     * 改卡（批次 95，契约 §88.1）：身份类 6 项 + 可选数值 7 项（等级 / 职业等级 / 五项属性）。
+     *
+     * <p>7 项数值与身份类字段一样是「只改非空项」；数值的校验顺序 / 额度 / 派生重算全在
+     * {@link CharacterService#update(String, String, String, String, String, String, String, String,
+     * CharacterDtos.CharacterNumericPatch)} 一处（控制器不判规则）。玩家卡端点仍不收数值。
+     */
     @PutMapping("/npc-characters/{characterId}")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<CharacterDtos.NpcCharacterView> update(
@@ -95,7 +102,8 @@ public class NpcCharacterController {
         return ApiResponse.ok(characterService.viewOf(characterService.update(
                 characterId, CurrentUser.id(),
                 request.characterName(), request.gender(), request.raceId(),
-                request.professionId(), request.portraitUrl(), request.background())));
+                request.professionId(), request.portraitUrl(), request.background(),
+                request.numericPatch())));
     }
 
     @PostMapping("/npc-characters/{characterId}/enable")

@@ -139,6 +139,7 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
         World world = newWorld();
         world = advanceTo(world, 2);
         String character = newNpcCard(world.token(), "已行动角色");
+        seedActionableVitals(character);
         String cc = campaignCharacter(world, character, 1);
         campaignCharacter(world, newNpcCard(world.token(), "占位角色"), 2);
         insertOnMapRow(character, world.mapId(1), 0, 0);
@@ -446,6 +447,16 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
                         + " values (?, ?, ?, ?, ?, 'ON_MAP', ?, ?)",
                 newId("p"), characterId, mapId, rowNo, colNo,
                 LocalDateTime.now(), LocalDateTime.now());
+    }
+
+    /**
+     * 给**要发 SAY** 的卡补生命（批次 95 / 契约 §88.2）：空值按 0 → 空生命即鬼魂态，
+     * 战役层 `SAY` 会先撞 `40916`，造不出「本回合已行动」的前置。
+     */
+    private void seedActionableVitals(String characterId) {
+        jdbc.update("update public.t_character set level = 1, health_point = 10, max_health_point = 10,"
+                        + " stamina_point = 10, max_stamina_point = 10, updated_at = ? where character_id = ?",
+                LocalDateTime.now(), characterId);
     }
 
     /**

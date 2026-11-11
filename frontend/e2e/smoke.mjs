@@ -786,6 +786,12 @@ async function fillPlayerCardRequiredPickers(target, dialog, label) {
  * （契约 §63.4）：建卡时**种族与性别已是必填**（缺失 / 空白 → `400/40000`），
  * 所以这里必须先选这两项，否则点「创建」会被表单拦下、弹窗不关（判据会红在"没建出来"）。
  * 选什么不重要——本判据要证明的是"界面能建出 NPC 并启用"，不是"种族选对了"。
+ *
+ * （批次 95 / 契约 §88.2）**必须补一份基础数值**：本批起角色数值空值按 0，
+ * 没填数值的卡一进战役就是「生命 0 → 鬼魂态」且体力 0（除结束回合外不能行动），
+ * 而本辅助建的卡后续要用于**放位 / 战斗移动**。这里填「等级 1 + 五项各 2」（合计 = 建卡额度 10）；
+ * `fillNpcRequiredPickers` 选的是演示种族（`DemoDataSeeder` 不写 `T_RACE_ATTR` → 种族值按 0），
+ * 所以五项各 2 就是「种族值 0 + 分配 2」，合法。
  */
 async function createAndEnableNpc(npcName) {
   await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
@@ -794,6 +800,10 @@ async function createAndEnableNpc(npcName) {
   await npcDialog.waitFor({ state: 'visible', timeout: 15000 })
   await npcDialog.getByPlaceholder('角色名（必填）').fill(npcName)
   await fillNpcRequiredPickers(page, npcDialog, npcName)
+  await typeInto(npcDialog.locator('[data-testid="npc-level-input"] input'), '1')
+  for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+    await typeInto(npcDialog.locator(`[data-testid="npc-attr-${key}"] input`), '2')
+  }
   await npcDialog.getByRole('button', { name: '创建' }).click()
   const npcRow = page.locator('.el-table__row').filter({ hasText: npcName }).first()
   await npcRow.waitFor({ state: 'visible', timeout: 15000 })
@@ -6347,8 +6357,9 @@ await check(
       `新角色在这张图上应显示「未放位」：实际「${(await dialog.locator('[data-testid="position-coord"]').innerText()).trim()}」`
     )
 
-    // 放位前没有位置行，面板体力显示「—」；放位（进入格子）后服务端把「未初始化 = 满值」落库并扣 1，
-    // 所以断言的是「当前 = 上限 − 1」，而不是拿放位前的「—」去比。
+    // 放位前没有位置行：批次 95 / §88.2 起体力空值按 0（不再按「未初始化 = 满值」读）。
+    // 本辅助建的 NPC 已带基础数值（见 createAndEnableNpc），上限 = 等级×2 + 敏捷 > 0；
+    // 放位（进入格子）后服务端扣 1 点，所以断言的是「当前 = 上限 − 1」。
     await b26ClickCell(page, 0, 0)
     await b26WaitCoord(page, '(0, 0)')
     await b26WaitStatusText(page, '在图上')
@@ -6576,7 +6587,14 @@ await check(
       await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
       const madeCard = await apiProbe(playerPage, '/api/characters', 'POST', {
         characterName: B26_P_CARD_NAME,
-        ...(await cardRequiredFields(playerPage))
+        ...(await cardRequiredFields(playerPage)),
+        // （批次 95 / §88.2）：数值空按 0 → 未填数值的卡体力 0，本条的「站位（进入格子）」会 40915。
+        // 补一份合法数值：等级由服务端固定 1，五项各 2（种族值 0 + 分配 2，合计 10）。
+        strength: 2,
+        constitution: 2,
+        spirit: 2,
+        agility: 2,
+        charm: 2
       })
       must(
         madeCard.status === 200 && madeCard.body?.code === 0,
@@ -6629,7 +6647,8 @@ await check(
       )
 
       // ---------- ③ 放位 (0,0) → 移动 (0,2)（全默认可通行）----------
-      // 放位前没有位置行、体力显示「—」；放位后「未初始化 = 满值」落库并扣 1 → 当前 = 上限 − 1。
+      // 玩家卡已在建卡时带基础数值（见上面：批次 95 / §88.2 起数值空按 0 → 不填就体力 0 走不动）。
+      // 放位（进入格子）后服务端扣 1 点 → 当前 = 上限 − 1。
       await b26ClickCell(playerPage, 0, 0)
       await b26WaitCoord(playerPage, '(0, 0)')
       await b26WaitStatusText(playerPage, '在图上')
@@ -9035,8 +9054,16 @@ await check(
     b31.mapId = fresh.mapId
 
     // ---------- ③ 四张 NPC 卡（数值都是合法分配：无种族时种族值按 0、Σ(属性) = 10 点） ----------
-    // 主 NPC：无等级 / 无属性（exp 从 0 起算，平局结算 +10；等级 NULL 按 1 读）
-    const npcMainId = await b31CreateNpc(B31_NPC_MAIN, null)
+    // 主 NPC：等级 1 + 五项各 2（批次 95 / §88.2：数值空按 0 → 未填数值的卡进战役即鬼魂态、
+    // 体力 0，第 ⑧ 步的「移动」会失败；这里补一份合法数值，exp 仍从 0 起算）。
+    const npcMainId = await b31CreateNpc(B31_NPC_MAIN, {
+      level: 1,
+      strength: 2,
+      constitution: 2,
+      spirit: 2,
+      agility: 2,
+      charm: 2
+    })
     // 攻方：敏捷 1 + 力量 8 + 魅力 0 → 命中值 = 10 + 1 + 8 = 19；伤害 = 8 + 0 − 1 − 0 = 7
     const npcAttackerId = await b31CreateNpc(B31_NPC_ATTACKER, {
       strength: 8,
@@ -10121,7 +10148,10 @@ await check(
     b32.mapId = fresh.mapId
 
     // ---------- ③ 两张 NPC：攻方力量 60（种族 50 + 分配 10）、受方体质 20（种族 10 + 分配 10） ----------
+    // ⚠️ 等级必须显式给 1（批次 95 / §88.2：等级空按 0）——⑦ 的职业点上限 = 等级 × 10，
+    // 等级 0 时上限是 0（回满后断言「应是 10」会红）。
     b32.attackerId = await b32CreateNpc(B32_NPC_ATTACKER, b32.raceAttackerId, {
+      level: 1,
       strength: 60,
       constitution: 10,
       spirit: 0,
@@ -10129,6 +10159,7 @@ await check(
       charm: 0
     })
     b32.victimId = await b32CreateNpc(B32_NPC_VICTIM, b32.raceVictimId, {
+      level: 1,
       strength: 0,
       constitution: 20,
       spirit: 0,
@@ -14621,7 +14652,8 @@ await check(
     const cardBefore = await b32Npc(b38.npcId)
     must(
       cardBefore.level === 1 &&
-        cardBefore.exp === null &&
+        // 批次 95 / §88.2：角色数值列的 NULL 读出按 0（建卡没给经验 → exp 显示 / 返回 0，不再是 null）
+        cardBefore.exp === 0 &&
         cardBefore.maxHealthPoint === 5 &&
         cardBefore.healthPoint === 5 &&
         cardBefore.maxSpiritPoint === 1 &&
@@ -14643,10 +14675,11 @@ await check(
     )
     must(
       cardBefore.professionId === b38.professionId &&
-        cardBefore.professionLevel === null &&
-        cardBefore.professionExp === null &&
-        cardBefore.professionExpToNextLevel === null,
-      `无曲线临时职业（本次新建、未录任何曲线行）：职业等级 / 职业经验 / 职业下一级所需初始都应是 null：实际 ${JSON.stringify({
+        // 批次 95 / §88.2：职业数值列 NULL 读出按 0（曲线缺失 → professionExpToNextLevel = 0）
+        cardBefore.professionLevel === 0 &&
+        cardBefore.professionExp === 0 &&
+        cardBefore.professionExpToNextLevel === 0,
+      `无曲线临时职业（本次新建、未录任何曲线行）：职业等级 / 职业经验 / 职业下一级所需按 §88.2 都读 0：实际 ${JSON.stringify({
         professionId: cardBefore.professionId,
         professionLevel: cardBefore.professionLevel,
         professionExp: cardBefore.professionExp,
@@ -14730,11 +14763,11 @@ await check(
         maxSpiritPoint: mirrorAfter.maxSpiritPoint
       })}`
     )
-    // （D95 镜像）实际卡不被战役内成长改动：等级仍是建卡时的 1、经验仍为空
+    // （D95 镜像）实际卡不被战役内成长改动：等级仍是建卡时的 1、经验仍为 0（批次 95 / §88.2：NULL 读出按 0）
     const actualCardAfter = await b32Npc(b38.npcId)
     must(
-      actualCardAfter.level === 1 && actualCardAfter.exp === null,
-      `实际卡不得被战役内经验改动（契约 §72.9 第 4 条）：实际 ${JSON.stringify({ level: actualCardAfter.level, exp: actualCardAfter.exp })}`
+      actualCardAfter.level === 1 && actualCardAfter.exp === 0,
+      `实际卡不得被战役内经验改动（契约 §72.9 第 4 条）；经验按 §88.2 读 0：实际 ${JSON.stringify({ level: actualCardAfter.level, exp: actualCardAfter.exp })}`
     )
 
     // ---------- ⑤b 战役桌面「状态」页：手动点「升级」（批次 84 / 契约 §81） ----------
@@ -14842,8 +14875,8 @@ await check(
       })}`
     )
     must(
-      afterClicks.professionLevel === null && afterClicks.professionLevelUpAvailable === false,
-      `无启用曲线行：职业轨永远不可升（§81.2 / §45.5 边界③），职业等级仍 null：实际 ${JSON.stringify({
+      afterClicks.professionLevel === 0 && afterClicks.professionLevelUpAvailable === false,
+      `无启用曲线行：职业轨永远不可升（§81.2 / §45.5 边界③），职业等级按 §88.2 读 0：实际 ${JSON.stringify({
         professionLevel: afterClicks.professionLevel,
         professionLevelUpAvailable: afterClicks.professionLevelUpAvailable
       })}`
@@ -14926,14 +14959,15 @@ await check(
       b38.playerCardId = card.characterId
       must(
         card.professionId === null &&
-          card.professionLevel === null &&
-          card.professionExp === null &&
+          // 批次 95 / §88.2：无职业卡的角色数值列 NULL 读出按 0
+          card.professionLevel === 0 &&
+          card.professionExp === 0 &&
           card.level === 1 &&
-          card.exp === null &&
+          card.exp === 0 &&
           card.attrCap === 10 &&
           card.expToNextLevel === 100 &&
           card.maxStaminaPoint === 8,
-        `无职业玩家卡初始值应为 等级 1 / 职业字段 null / attrCap 10 / 到下一级还需 100 / 体力上限 8：实际 ${JSON.stringify({
+        `无职业玩家卡初始值应为 等级 1 / professionId null / 职业数值按 0 读 / attrCap 10 / 到下一级还需 100 / 体力上限 8：实际 ${JSON.stringify({
           professionId: card.professionId,
           professionLevel: card.professionLevel,
           professionExp: card.professionExp,
@@ -22658,8 +22692,9 @@ await check('批次77-117：pathCells 负控（首格不相邻 / 终点不符 / 
     `建战役应成功：${created.status}/${JSON.stringify(created.body)}`
   )
   const campaignId = created.body.data.campaignId
-  // 体质 4 / 敏捷 2：生命上限 4、体力上限 4（本条的合法绕行要花 3 点，必须够）
-  const npcNumbers = { strength: 2, constitution: 4, spirit: 2, agility: 2, charm: 0 }
+  // 等级 1 / 体质 4 / 敏捷 2：生命上限 4、体力上限 = 1×2 + 2 = 4
+  // （本条的合法绕行要花 3 点，必须够；批次 95 / §88.2 起等级空按 0 → 体力上限只有 2 就不够了）
+  const npcNumbers = { level: 1, strength: 2, constitution: 4, spirit: 2, agility: 2, charm: 0 }
   const moverName = `B77路径行动者_${suffix}`
   const moverNpcId = await b31CreateNpc(moverName, npcNumbers)
   const addMover = await apiProbe(page, `/api/campaigns/${campaignId}/characters`, 'POST', {
@@ -25888,11 +25923,12 @@ await check(
         return created
       }
 
-      // ⑥-1 选「无职业」（值 = 空串）建卡 → professionId null；列表 / 详情显示「无职业」
+      // ⑥-1 选「无职业」（值 = 空串）建卡 → professionId null；等级没填 → 读口径按 0（批次 95 / §88.2）
+      // 列表 / 详情显示「无职业」
       const npcFree = await createNpcViaUi(B83_NPC_FREE, '无职业', null)
       must(
-        npcFree.professionId === null && npcFree.level === null,
-        `NPC 选「无职业」建卡应落 professionId null / level null（§80.4：NPC 行为不变）：实际 ${JSON.stringify({
+        npcFree.professionId === null && npcFree.level === 0,
+        `NPC 选「无职业」建卡应落 professionId null / 等级读出按 0（§80.4 写入不变 + §88.2 空值按 0）：实际 ${JSON.stringify({
           professionId: npcFree.professionId,
           level: npcFree.level
         })}`
@@ -26155,7 +26191,8 @@ await check(
     const cardA = await b32Npc(b84a.npcAId)
     must(
       cardA.level === 1 &&
-        cardA.exp === null &&
+        // 批次 95 / §88.2：建卡没给经验 → 读出按 0
+        cardA.exp === 0 &&
         cardA.maxHealthPoint === 5 &&
         cardA.maxSpiritPoint === 1 &&
         cardA.maxStaminaPoint === 8 &&
@@ -26520,14 +26557,15 @@ await check(
       b84b.playerCardId = card.characterId
       must(
         card.professionId === null &&
-          card.professionLevel === null &&
-          card.professionExp === null &&
+          // 批次 95 / §88.2：无职业卡的角色数值列 NULL 读出按 0
+          card.professionLevel === 0 &&
+          card.professionExp === 0 &&
           card.level === 1 &&
-          card.exp === null &&
+          card.exp === 0 &&
           card.attrCap === 10 &&
           card.expToNextLevel === 100 &&
           card.maxStaminaPoint === 8,
-        `玩家卡初始值应为 等级 1 / 职业字段 null / attrCap 10 / 到下一级还需 100 / 体力上限 8：实际 ${JSON.stringify({
+        `玩家卡初始值应为 等级 1 / professionId null / 职业数值按 0 读 / attrCap 10 / 到下一级还需 100 / 体力上限 8：实际 ${JSON.stringify({
           professionId: card.professionId,
           professionLevel: card.professionLevel,
           professionExp: card.professionExp,
@@ -28433,6 +28471,387 @@ await check(
     const errs = pageErrors.slice(before)
     must(errs.length === 0, `NPC 建卡链路不该有未捕获异常：${errs.join(' | ')}`)
     await page.screenshot({ path: path.join(OUT, '135-b88-attr-lower-bound.png') })
+  }
+)
+
+// =====================================================================================
+// 判据 136（批次 95 / D117；契约 §88.1 / §88.2 / §88.3；业务规则契约 §40）
+//
+// 用户原话：「NPC角色卡详情中应能修改等级和六维属性。图上展示为—的地方应该展示为0，
+// 在实际逻辑中也应该按0处理」。
+//
+// 本判据在**真浏览器**里走完一次编辑闭环，并用接口真值 + 负控双证据：
+// 1. 店家登录 → 打开自建 NPC 详情（夹具种族五项种族值都 > 0）→ 「编辑数值」区可见；
+// 2. 初始（建卡没填数值）：只读区一律显示 0（不再是「—」）；无职业 → 职业等级输入 0 且禁用；
+//    额度 10 / 已分配 0 / 剩余 10；
+// 3. 等级改 5、五项属性改成合法分配（合计 30 = 额度 10 + 5×4）→ 总额度 / 已分配 / 剩余实时一致；
+// 4. 保存 → **只提交改动过的数值字段**（等级 + 五项；无职业不提交职业等级）→ 详情 / 接口回读
+//    数值与派生上限一致（生命 = 体质、精神 = 精神、体力 = 等级×2 + 敏捷、attrCap = 等级×10）；
+// 5. 前端负控（镜像服务端）：等级降到已有属性之上（§88.1 第 8 条）→ 红字 + 禁用保存；
+//    超额度（第 7 条）→ 剩余负红字 + 禁用保存；
+// 6. 服务端兜底负控：低于种族值 400/40010；超等级×10 / 超额度 / 等级为负 / 无职业给职业等级 /
+//    属性只给一部分 400/40000；被拒后不落库。
+// =====================================================================================
+
+const B95_RACE_NAME = `批次95种族-${RUN}`
+/** 夹具种族五项都 > 0：这样「低于种族值」的负控才能与「低于 0」区分开。 */
+const B95_RACE_ATTRS = { strength: 5, constitution: 3, spirit: 2, agility: 2, charm: 1 }
+const B95_NPC_NAME = `批次95数值编辑NPC-${RUN}`
+/** 编辑目标：等级 5 → 总额度 = 10 + 5 × (5−1) = 30、属性上限 = 50。 */
+const B95_LEVEL = 5
+/** 五项分配（合计 30 = 额度）：属性值 = 种族值 + 分配。 */
+const B95_ATTR_DELTAS = { strength: 10, constitution: 8, spirit: 6, agility: 4, charm: 2 }
+
+await check(
+  '136（批次 95，契约 §88.1 / §88.2 / §88.3，D117）：店家在 NPC 详情改等级 5 + 五项合法分配 → 保存只提交改动字段 → 详情 / 接口回读数值与派生上限（生命=体质、精神=精神、体力=等级×2+敏捷、attrCap=等级×10）一致；负控低于种族值 400/40010、超等级×10 / 超额度 / 等级为负 / 无职业给职业等级 400/40000；空值一律按 0 展示',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 夹具：管理员建一个五项种族值都 > 0 的种族 ----------
+    let raceId = ''
+    const adminSession = await b35NewSession('管理员-批次95')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      raceId = await b32CreateRace(adminSession.page, B95_RACE_NAME, B95_RACE_ATTRS)
+      must(!!raceId, '判据 136 前置（>0 种族值的种族）应已建好')
+      must(
+        adminSession.errors.length === 0,
+        `管理员建种族链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
+      )
+    } finally {
+      await adminSession.context.close()
+    }
+
+    // ---------- ② 种族值按接口实读（不写死），五项 > 0 是负控能区分回归的前提 ----------
+    const attrsProbe = await apiProbe(page, '/api/race-attrs', 'GET')
+    must(
+      attrsProbe.status === 200 && attrsProbe.body?.code === 0,
+      `读种族值应成功（登录即可，§25.5）：${attrsProbe.status}/${JSON.stringify(attrsProbe.body)}`
+    )
+    const raceRow = (attrsProbe.body?.data ?? []).find((r) => r.raceName === B95_RACE_NAME)
+    must(
+      !!raceRow,
+      `GET /api/race-attrs 应含夹具种族「${B95_RACE_NAME}」：实际 ${JSON.stringify(
+        (attrsProbe.body?.data ?? []).map((r) => r.raceName)
+      )}`
+    )
+    const race = {
+      strength: raceRow.strength ?? 0,
+      constitution: raceRow.constitution ?? 0,
+      spirit: raceRow.spirit ?? 0,
+      agility: raceRow.agility ?? 0,
+      charm: raceRow.charm ?? 0
+    }
+    for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+      must(
+        race[key] === B95_RACE_ATTRS[key] && race[key] > 0,
+        `夹具种族实读 ${key} 应 = ${B95_RACE_ATTRS[key]} 且 > 0：实际 ${JSON.stringify(race[key])}`
+      )
+    }
+
+    // ---------- ③ 建一张**不填数值**的 NPC（空值按 0 的展示证据）并打开详情 ----------
+    const npcId = await b32CreateNpc(B95_NPC_NAME, raceId, {})
+    must(!!npcId, `判据 136 的 NPC「${B95_NPC_NAME}」应已建好`)
+    const createdView = await b32Npc(npcId)
+    must(
+      createdView.level === 0 &&
+        createdView.professionId === null &&
+        createdView.professionLevel === 0 &&
+        createdView.exp === 0 &&
+        createdView.strength === 0 &&
+        createdView.healthPoint === 0 &&
+        createdView.maxStaminaPoint === 0,
+      `建卡不填数值后接口读出应一律按 0（§88.2；professionId 仍 null）：实际 ${JSON.stringify({
+        level: createdView.level,
+        professionId: createdView.professionId,
+        professionLevel: createdView.professionLevel,
+        exp: createdView.exp,
+        strength: createdView.strength,
+        healthPoint: createdView.healthPoint,
+        maxStaminaPoint: createdView.maxStaminaPoint
+      })}`
+    )
+
+    await page.goto(`${BASE}/npc-characters/${npcId}`, { waitUntil: 'domcontentloaded' })
+    const numbersEdit = page.locator('[data-testid="npc-numbers-edit"]')
+    await numbersEdit.waitFor({ state: 'visible', timeout: 20000 })
+    // 只读区空值按 0：等级 / 生命 / 力量「当前 / 上限」都不再是「—」
+    await b84WaitStateText(page, 'npc-level', '0', '只读区等级空值应显示 0（§88.2）')
+    await b84WaitStateText(page, 'npc-health', '0 / 0', '只读区生命（当前 / 上限）空值应显示 0 / 0（§88.2）')
+    await b84WaitStateText(page, 'npc-attr-strength', '0 / 0', '只读区力量（当前 / 上限）空值应显示 0 / 0（§88.2）')
+    const expProgressText = (await page.locator('[data-testid="npc-exp-progress"]').innerText()).replace(/\s+/g, ' ').trim()
+    must(
+      expProgressText === '0 / 到下一级还需 0',
+      `只读区经验进度空值应显示「0 / 到下一级还需 0」（§88.2）：实际「${expProgressText}」`
+    )
+
+    // ---------- ④ 编辑数值区初始态：无职业 → 职业等级 0 且禁用；额度 10 ----------
+    const levelInput = page.locator('[data-testid="npc-detail-level-input"] input')
+    const profLevelInput = page.locator('[data-testid="npc-detail-profession-level-input"] input')
+    await b87WaitInputValue(page, levelInput, 0, '等级输入框初始值（空按 0 读）')
+    await b87WaitInputValue(page, profLevelInput, 0, '无职业时职业等级输入框显示 0')
+    must(await profLevelInput.isDisabled(), '无职业时职业等级输入框必须禁用、不可编辑（§88.3 第 1 条）')
+    // 种族值读回来后编辑区应从合法下界（种族值）出发，并显示已匹配种族
+    await b35WaitText(
+      page,
+      page.locator('[data-testid="npc-race-attr-note"]'),
+      (t) => t.includes('已匹配种族') && t.includes(B95_RACE_NAME),
+      '编辑数值区应显示「已匹配种族」（种族值按 raceId 精确匹配，§88.3 第 4 条）'
+    )
+    await b84WaitStateText(page, 'npc-numbers-quota', '10', '等级 0 → 总额度 = 10 + 5×max(0,−1) = 10')
+    await b84WaitStateText(page, 'npc-numbers-assigned', '0', '初始已分配 = 0')
+    await b84WaitStateText(page, 'npc-numbers-remaining', '10', '初始剩余 = 10')
+    await b84WaitButtonState(page, 'npc-numbers-save', true, '没有数值改动时「保存数值」应禁用')
+    // 身份类与数值是两个独立保存入口（用户要求「分开」，别让人以为要重存名字）
+    must(
+      (await page.getByRole('button', { name: '保存身份类字段' }).count()) === 1 &&
+        (await page.getByRole('button', { name: '保存数值' }).count()) === 1,
+      '「保存身份类字段」与「保存数值」必须是两个独立按钮（§88.3 第 6 条）'
+    )
+
+    /** 把某个 `el-input-number` 的 input 填成指定值，并等 v-model 回填。 */
+    const setNumber = async (input, value, label) => {
+      await input.fill(String(value))
+      await input.press('Tab')
+      await b87WaitInputValue(page, input, value, label)
+    }
+
+    // ---------- ⑤ 改等级 5 + 五项合法分配（合计 30 = 额度） ----------
+    await setNumber(levelInput, B95_LEVEL, '等级输入框改成 5')
+    await b84WaitStateText(page, 'npc-numbers-quota', '30', '等级 5 → 总额度 = 10 + 5×4 = 30')
+    await b84WaitStateText(page, 'npc-numbers-remaining', '30', '只改等级时已分配仍 0 → 剩余 30')
+
+    const expectedAttrs = {}
+    for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+      expectedAttrs[key] = race[key] + B95_ATTR_DELTAS[key]
+      await setNumber(
+        page.locator(`[data-testid="npc-detail-attr-${key}"] input`),
+        expectedAttrs[key],
+        `五项属性 ${key} 改成 ${expectedAttrs[key]}（种族值 ${race[key]} + 分配 ${B95_ATTR_DELTAS[key]}）`
+      )
+    }
+    await b84WaitStateText(page, 'npc-numbers-assigned', '30', '五项合法分配合计应 = 30')
+    await b84WaitStateText(page, 'npc-numbers-remaining', '0', '合计 30 后剩余应为 0')
+    await b84WaitButtonState(page, 'npc-numbers-save', false, '合法数值改动后「保存数值」应可点')
+
+    // ---------- ⑥ 保存：只提交改动过的数值字段（无职业不提交 professionLevel）----------
+    const saveRespPromise = page.waitForResponse(
+      (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/npc-characters/${npcId}`
+    )
+    await page.locator('[data-testid="npc-numbers-save"]').click()
+    const saveResp = await saveRespPromise
+    const saveBody = await saveResp.json()
+    must(
+      saveResp.status() === 200 && saveBody?.code === 0,
+      `保存 NPC 数值应成功（PUT /api/npc-characters/{id}）：${saveResp.status()}/${JSON.stringify(saveBody)}`
+    )
+    const savePayload = saveResp.request().postDataJSON()
+    const payloadKeys = Object.keys(savePayload ?? {}).sort()
+    must(
+      JSON.stringify(payloadKeys) ===
+        JSON.stringify(['agility', 'charm', 'constitution', 'level', 'spirit', 'strength']),
+      `保存只应提交改动过的数值字段（等级 + 五项；无职业不提交 professionLevel，也不带身份类字段）：实际 ${JSON.stringify(
+        savePayload
+      )}`
+    )
+    must(
+      savePayload.level === B95_LEVEL &&
+        savePayload.strength === expectedAttrs.strength &&
+        savePayload.constitution === expectedAttrs.constitution &&
+        savePayload.spirit === expectedAttrs.spirit &&
+        savePayload.agility === expectedAttrs.agility &&
+        savePayload.charm === expectedAttrs.charm,
+      `保存请求体数值应 = 编辑区当前值：实际 ${JSON.stringify(savePayload)}`
+    )
+
+    // 保存后详情重读：只读区 / 派生上限全部按新属性重算
+    await b84WaitStateText(page, 'npc-level', String(B95_LEVEL), '保存后只读区等级应同步为 5')
+    await b84WaitStateText(page, 'npc-attr-cap', String(B95_LEVEL * 10), '保存后属性上限应 = 等级×10 = 50')
+    await b84WaitStateText(
+      page,
+      'npc-health',
+      `${expectedAttrs.constitution} / ${expectedAttrs.constitution}`,
+      '保存后生命（当前 / 上限）应 = 体质并回满'
+    )
+    await b84WaitStateText(
+      page,
+      'npc-spirit',
+      `${expectedAttrs.spirit} / ${expectedAttrs.spirit}`,
+      '保存后精神点（当前 / 上限）应 = 精神并回满'
+    )
+    await b84WaitStateText(
+      page,
+      'npc-stamina',
+      `${B95_LEVEL * 2 + expectedAttrs.agility} / ${B95_LEVEL * 2 + expectedAttrs.agility}`,
+      '保存后体力（当前 / 上限）应 = 等级×2 + 敏捷并回满'
+    )
+    await b84WaitButtonState(page, 'npc-numbers-save', true, '保存成功后没有改动 → 「保存数值」应重新禁用')
+
+    // ---------- ⑦ 接口真值：数值与派生上限一致（页面不得自己算一份）----------
+    // ⚠️ `NpcCharacterView` **没有 `attrPoint` 字段**（它不在这 18 个数值字段里）：未分配属性点
+    // 由后端 `NpcNumericEditFlowTest` 覆盖，这里不断言视图里不存在的字段。
+    const detailView = await b32Npc(npcId)
+    must(
+      detailView.level === B95_LEVEL &&
+        detailView.professionLevel === 0 &&
+        detailView.professionExp === 0 &&
+        detailView.professionExpToNextLevel === 0 &&
+        detailView.attrCap === B95_LEVEL * 10 &&
+        detailView.expToNextLevel === B95_LEVEL * 100,
+      `接口回读等级 / 职业等级 / 职业经验 / attrCap / 到下一级所需应一致：实际 ${JSON.stringify({
+        level: detailView.level,
+        professionLevel: detailView.professionLevel,
+        professionExp: detailView.professionExp,
+        professionExpToNextLevel: detailView.professionExpToNextLevel,
+        attrCap: detailView.attrCap,
+        expToNextLevel: detailView.expToNextLevel
+      })}`
+    )
+    for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+      must(
+        detailView[key] === expectedAttrs[key],
+        `接口回读 ${key} 应 = ${expectedAttrs[key]}（种族值 ${race[key]} + 分配 ${B95_ATTR_DELTAS[key]}）：实际 ${JSON.stringify(
+          detailView[key]
+        )}`
+      )
+    }
+    must(
+      detailView.maxHealthPoint === expectedAttrs.constitution &&
+        detailView.healthPoint === expectedAttrs.constitution &&
+        detailView.maxSpiritPoint === expectedAttrs.spirit &&
+        detailView.spiritPoint === expectedAttrs.spirit &&
+        detailView.maxStaminaPoint === B95_LEVEL * 2 + expectedAttrs.agility &&
+        detailView.staminaPoint === B95_LEVEL * 2 + expectedAttrs.agility,
+      `接口三项上限与当前值应重算并回满（命=体质 / 精神=精神 / 体力=等级×2+敏捷）：实际 ${JSON.stringify({
+        maxHealthPoint: detailView.maxHealthPoint,
+        healthPoint: detailView.healthPoint,
+        maxSpiritPoint: detailView.maxSpiritPoint,
+        spiritPoint: detailView.spiritPoint,
+        maxStaminaPoint: detailView.maxStaminaPoint,
+        staminaPoint: detailView.staminaPoint
+      })}`
+    )
+
+    // ---------- ⑧ 前端负控 1：等级降到已有属性之上（§88.1 第 8 条）→ 红字 + 禁用保存 ----------
+    await setNumber(levelInput, 1, '负控：等级输入框改成 1')
+    const overAttrError = page.locator('[data-testid="npc-numbers-error"]')
+    await b35WaitText(
+      page,
+      overAttrError,
+      (t) => t.includes('等级不能降到已有属性之上') && t.includes('40000'),
+      '前端应镜像「等级不能降到已有属性之上」（§88.1 第 8 条，40000）'
+    )
+    await b84WaitButtonState(page, 'npc-numbers-save', true, '等级降到已有属性之上时「保存数值」应禁用')
+
+    // 恢复等级 5：错误消失、额度回到 30；并把五项属性重新钉回期望值
+    // （等级降到 1 时输入框的 max 变成 10，这里显式重填一次，避免依赖组件是否夹取旧值）
+    await setNumber(levelInput, B95_LEVEL, '恢复等级 5')
+    await overAttrError.waitFor({ state: 'hidden', timeout: 15000 })
+    await b84WaitStateText(page, 'npc-numbers-quota', '30', '恢复等级 5 后总额度应回到 30')
+    for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+      await setNumber(
+        page.locator(`[data-testid="npc-detail-attr-${key}"] input`),
+        expectedAttrs[key],
+        `恢复五项属性 ${key} 为 ${expectedAttrs[key]}`
+      )
+    }
+    await b84WaitStateText(page, 'npc-numbers-assigned', '30', '恢复后已分配应回到 30')
+
+    // ---------- ⑨ 前端负控 2：超额度（§88.1 第 7 条）→ 剩余负红字 + 禁用保存 ----------
+    await setNumber(
+      page.locator('[data-testid="npc-detail-attr-strength"] input'),
+      race.strength + 20,
+      '负控：力量改成种族值 + 20（分配合计 40 > 额度 30）'
+    )
+    await b35WaitText(
+      page,
+      page.locator('[data-testid="npc-numbers-remaining"]'),
+      (t) => t.trim() === '-10',
+      '超额度时剩余应显示负数（30 − 40 = −10，红字）'
+    )
+    await b35WaitText(
+      page,
+      page.locator('[data-testid="npc-numbers-error"]'),
+      (t) => t.includes('超过总额度') && t.includes('40000'),
+      '前端应镜像「已分配超过总额度」（§88.1 第 7 条，40000）'
+    )
+    must(
+      await page.locator('[data-testid="npc-numbers-over"]').isVisible(),
+      '剩余为负时应显示红字提示（§88.3 第 2 条）'
+    )
+    await b84WaitButtonState(page, 'npc-numbers-save', true, '剩余为负时「保存数值」应禁用')
+
+    // 恢复合法力量值：错误消失、剩余回到 0
+    await setNumber(
+      page.locator('[data-testid="npc-detail-attr-strength"] input'),
+      expectedAttrs.strength,
+      '恢复力量为合法值'
+    )
+    await page.locator('[data-testid="npc-numbers-error"]').waitFor({ state: 'hidden', timeout: 15000 })
+    await b84WaitStateText(page, 'npc-numbers-remaining', '0', '恢复合法值后剩余应回到 0')
+
+    // ---------- ⑩ 服务端兜底负控（直打接口；被拒后不落库）----------
+    const putPath = `/api/npc-characters/${npcId}`
+    const reject = async (body, wantCode, label) => {
+      const probe = await apiProbe(page, putPath, 'PUT', body)
+      must(
+        probe.status === 400 && probe.body?.code === wantCode,
+        `${label}：期望 400/${wantCode}，实际 ${probe.status}/${JSON.stringify(probe.body)}`
+      )
+    }
+    const legalAttrs = {
+      strength: expectedAttrs.strength,
+      constitution: expectedAttrs.constitution,
+      spirit: expectedAttrs.spirit,
+      agility: expectedAttrs.agility,
+      charm: expectedAttrs.charm
+    }
+    // 低于种族值 → 40010（五项同给，只有力量 4 < 种族值 5）
+    await reject(
+      { ...legalAttrs, strength: race.strength - 1 },
+      40010,
+      `低于种族值（力量 ${race.strength - 1} < 种族值 ${race.strength}）应 400/40010`
+    )
+    // 超等级×10 → 40000（等级 5 上限 50，力量 51）
+    await reject(
+      { ...legalAttrs, strength: B95_LEVEL * 10 + 1 },
+      40000,
+      `超等级×10（力量 ${B95_LEVEL * 10 + 1} > ${B95_LEVEL * 10}）应 400/40000`
+    )
+    // 超额度 → 40000（等级 5 额度 30；力量 21 → 分配 36 > 30，且 21 ≤ 上限 50）
+    await reject(
+      { ...legalAttrs, strength: race.strength + 16 },
+      40000,
+      `超额度（分配 36 > 额度 30，力量 ${race.strength + 16} ≤ 上限 50）应 400/40000`
+    )
+    // 等级为负 → 40000（§88.1 校验 1）
+    await reject({ level: -1 }, 40000, '等级为负应 400/40000')
+    // 无职业却提交职业等级 → 40000（§88.1 校验 3）
+    await reject({ professionLevel: 1 }, 40000, '无职业提交职业等级应 400/40000')
+    // 五项属性只给一部分 → 40000（§88.1 校验 4）
+    await reject({ strength: expectedAttrs.strength }, 40000, '五项属性只给一部分应 400/40000')
+
+    // 被拒后不得落库：仍是第 ⑥ 步保存的数值
+    const afterRejects = await b32Npc(npcId)
+    must(
+      afterRejects.level === B95_LEVEL &&
+        afterRejects.strength === expectedAttrs.strength &&
+        afterRejects.constitution === expectedAttrs.constitution &&
+        afterRejects.attrCap === B95_LEVEL * 10 &&
+        afterRejects.maxStaminaPoint === B95_LEVEL * 2 + expectedAttrs.agility,
+      `非法数值被拒后必须整笔不写（§88.1：任一不过即拒、整笔不写）：实际 ${JSON.stringify({
+        level: afterRejects.level,
+        strength: afterRejects.strength,
+        constitution: afterRejects.constitution,
+        attrCap: afterRejects.attrCap,
+        maxStaminaPoint: afterRejects.maxStaminaPoint
+      })}`
+    )
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `NPC 数值编辑链路不该有未捕获异常：${errs.join(' | ')}`)
+    await page.screenshot({ path: path.join(OUT, '136-b95-npc-numbers-edit.png') })
   }
 )
 

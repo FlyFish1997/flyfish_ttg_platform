@@ -585,21 +585,29 @@ class PositionFlowTest extends AbstractApiTest {
     }
 
     /**
-     * **未初始化 = 满值**（Lead 裁定 Q2 / kickoff 修订 3）：库里 `stamina_point` 为 NULL 时
-     * 不是"体力是 0"，而是按公式取满值——**上限 = 等级 × 2 + 敏捷修正**（`level` NULL→1、
-     * `agility` NULL→0），所以一个什么数值都没写的角色满值 = **2**。
+     * **批次 95 / 契约 §88.2 新口径**：体力 `stamina_point` 为 NULL 时按 **0** 读
+     * （原「未初始化 = 满值」口径已废止，本批不再区分「未初始化」与「显式 0」）。
      *
-     * 一条用例钉三件事：① 第一次移动**能**发生（不是 `40915`）；② 扣减时**当前值与上限两列一起落库**
-     * （角色因此被初始化）；③ 扣到 0 之后再走一步才 `40915`，且**不会被扣成负数**。
+     * 一条用例钉三件事：① 出厂状态（数值列全 NULL）的角色**走不动**（`40915`），且**一列都不写**；
+     * ② 显式给 2 点体力后，扣减时**当前值与上限两列一起落库**（上限 = 等级 × 2 + 敏捷 = 1×2+0 = 2）；
+     * ③ 扣到 0 之后再走一步才 `40915`，且**不会被扣成负数**。
      */
     @Test
-    void uninitializedStaminaIsFullAndBothColumnsAreWritten() {
+    void uninitializedStaminaReadsAsZeroAndBothColumnsAreWritten() {
         Fixture f = newFixture();
         clearStamina(f.characterId);   // 数值列全清空 = 出厂状态
 
+        ResponseEntity<Map> rejected = move(f.token, f.characterId, f.mapId, 0, 0);
+        assertThat(rejected.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(rejected.getBody().get("code")).isEqualTo(ErrorCode.STAMINA_NOT_ENOUGH.code());
+        assertThat(staminaInDb(f.characterId)).as("空值按 0 → 走不动，且一行不写").isNull();
+        assertThat(maxStaminaInDb(f.characterId)).isNull();
+        assertThat(countPositions(f.characterId, f.mapId)).as("拒绝不留痕").isZero();
+
+        seedStamina(f.characterId, 2, 1, 0);   // 当前 2、等级 1、敏捷 0 → 上限 = 2
         Map<String, Object> first = moveOk(f.token, f.characterId, f.mapId, 0, 0);
 
-        assertThat(first.get("staminaPoint")).as("满值 = 1×2+0 = 2，扣 1").isEqualTo(1);
+        assertThat(first.get("staminaPoint")).as("2 − 1 = 1").isEqualTo(1);
         assertThat(first.get("maxStaminaPoint")).as("上限也在这一次扣减里落库了").isEqualTo(2);
         assertThat(staminaInDb(f.characterId)).isEqualTo(1);
         assertThat(maxStaminaInDb(f.characterId)).as("两列一起写").isEqualTo(2);

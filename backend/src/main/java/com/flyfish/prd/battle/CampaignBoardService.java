@@ -507,11 +507,11 @@ public class CampaignBoardService {
                     && stats.source() == com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader.EffectiveStats.Source.SNAPSHOT;
             CharacterAbilityService.AbilityRows abilities =
                     characterAbilityService.abilityRowsOf(row.characterId());
-            // （契约 §75.3 / 业务规则 §32 R1）鬼魂态 = **生效生命值 ≤ 0**：
+            // （契约 §75.3 / 业务规则 §32 R1；批次 95 / 契约 §88.2 第 4 条改口径）：鬼魂态 =
+            // **生效生命值 ≤ 0（空按 0）**——「未初始化」与「真的是 0」不再区分（原「NULL 不算鬼魂态」已废止）。
             // NPC 读副本行、玩家卡读实际卡（与数值段同一份 stats，不另写第三条读法）。
-            // `healthPoint` 为 null（数值列没初始化）**不算鬼魂态**——「未初始化」与「真的是 0」必须分得开。
             Integer effectiveHealth = mirrored ? stats.healthPoint() : row.healthPoint();
-            boolean ghost = effectiveHealth != null && effectiveHealth <= 0;
+            boolean ghost = zero(effectiveHealth) <= 0;
             // 立绘生效值：与 NpcCharacterView 同一个解析实现（契约 §1.3 的唯一实现）；
             // （D95）镜像行的 portrait_url / race_id / gender 以镜像时刻为准。
             // 鬼魂态例外（契约 §75.3）：换成那张通用鬼魂图，且 `portraitIsDefault = false`
@@ -528,13 +528,15 @@ public class CampaignBoardService {
                     : DefaultAssets.isDefaultPortrait(row.portraitUrl()));
             // （批次 84，契约 §81.4）成长字段统一用「战役生效值」：NPC 从副本行取、玩家卡从实际卡取，
             // 与上面的数值段同一份 stats，不另写第三条读法。
-            Integer levelValue = mirrored ? stats.level() : row.level();
+            // （批次 95 / 契约 §88.2 第 2 条）：数值段与成长字段**空值一律按 0**（maxMindPoint 除外，
+            // 它是「没有这个事实」而不是空值）。等级空按 0 也让派生上限 / 升级判定跟着按 0 算。
+            Integer levelValue = zero(mirrored ? stats.level() : row.level());
             String professionIdValue = mirrored ? stats.mirror().getProfessionId() : row.professionId();
-            Integer professionLevelValue = mirrored ? stats.professionLevel() : row.professionLevel();
-            Integer expValue = mirrored ? stats.exp() : row.exp();
-            Integer professionExpValue = mirrored ? stats.professionExp() : row.professionExp();
+            Integer professionLevelValue = zero(mirrored ? stats.professionLevel() : row.professionLevel());
+            Integer expValue = zero(mirrored ? stats.exp() : row.exp());
+            Integer professionExpValue = zero(mirrored ? stats.professionExp() : row.professionExp());
             // （批次 86，契约 §83.3）：行动点上限按**生效卡面**的等级 / 职业等级推导
-            // （唯一公式在 CharacterProgressService）；当前值 NULL 按上限读（历史卡 = 满值，不是 0）。
+            // （唯一公式在 CharacterProgressService）；当前值 NULL 按上限读（唯一例外，见 §88.2 第 1 条）。
             Integer actionPointCapValue = characterProgressService.actionPointCapOf(
                     levelValue, professionIdValue, professionLevelValue);
             Integer actionPointValue = stats != null && stats.actionPoint() != null
@@ -552,40 +554,42 @@ public class CampaignBoardService {
                     position == null ? null : position.colNo(),
                     stamina.current(), stamina.cap(),
                     row.ownerNickname(),
-                    // ---- （D95 双轨）数值段：NPC 全部从镜像行取 ----
+                    // ---- （D95 双轨）数值段：NPC 全部从镜像行取；空值按 0（§88.2 第 2 条） ----
                     levelValue,
                     professionIdValue,
                     row.professionName(),
                     professionLevelValue,
                     expValue,
                     professionExpValue,
-                    mirrored ? stats.healthPoint() : row.healthPoint(),
-                    mirrored ? stats.maxHealthPoint() : row.maxHealthPoint(),
-                    mirrored ? stats.spiritPoint() : row.spiritPoint(),
-                    mirrored ? stats.maxSpiritPoint() : row.maxSpiritPoint(),
-                    mirrored ? stats.professionPoint() : row.professionPoint(),
+                    zero(mirrored ? stats.healthPoint() : row.healthPoint()),
+                    zero(mirrored ? stats.maxHealthPoint() : row.maxHealthPoint()),
+                    zero(mirrored ? stats.spiritPoint() : row.spiritPoint()),
+                    zero(mirrored ? stats.maxSpiritPoint() : row.maxSpiritPoint()),
+                    zero(mirrored ? stats.professionPoint() : row.professionPoint()),
                     maxProfessionPointOf(levelValue),
-                    mirrored ? stats.mindPoint() : row.mindPoint(),
+                    zero(mirrored ? stats.mindPoint() : row.mindPoint()),
                     // 本批没有「心灵点上限」这个事实（无列、无公式）→ 恒 null，不用猜一个数
+                    // （它**不是**空值，所以不适用 §88.2 的「空值按 0」）
                     null,
                     abilities.talents(), abilities.skills(),
-                    // （契约 §75.3）鬼魂态：生效生命值 ≤ 0（NULL 不算）；与 portraitUrl 同一次判定
+                    // （契约 §75.3 / §88.2 第 4 条）鬼魂态：生效生命值 ≤ 0（空按 0）；与 portraitUrl 同一次判定
                     ghost,
                     // ---- （批次 84，契约 §81.4）：成长字段（生效卡面；与数值段同一份 stats） ----
-                    stats == null ? null : stats.strength(),
-                    stats == null ? null : stats.constitution(),
-                    stats == null ? null : stats.spirit(),
-                    stats == null ? null : stats.agility(),
-                    stats == null ? null : stats.charm(),
-                    stats == null ? null : stats.attrPoint(),
+                    zero(stats == null ? null : stats.strength()),
+                    zero(stats == null ? null : stats.constitution()),
+                    zero(stats == null ? null : stats.spirit()),
+                    zero(stats == null ? null : stats.agility()),
+                    zero(stats == null ? null : stats.charm()),
+                    zero(stats == null ? null : stats.attrPoint()),
                     characterProgressService.attrCapOf(levelValue),
                     characterProgressService.roleExpToNextLevel(levelValue),
-                    characterProgressService.professionExpToNextLevel(
-                            professionIdValue, professionLevelValue),
+                    // 无职业 / 曲线缺失 → 空 → 按 0（§88.2 第 2 条；角色卡视图 §88.2 第 1 条同口径）
+                    zero(characterProgressService.professionExpToNextLevel(
+                            professionIdValue, professionLevelValue)),
                     characterProgressService.roleLevelUpAvailable(expValue, levelValue),
                     characterProgressService.professionLevelUpAvailable(
                             professionIdValue, professionLevelValue, professionExpValue),
-                    // （批次 86，契约 §83.3）：当前行动点（NULL 已兜底为上限）/ 行动点上限
+                    // （批次 86，契约 §83.3）：当前行动点（NULL 已兜底为上限；这是 §88.2 的唯一例外）
                     actionPointValue, actionPointCapValue));
         }
         return views;
@@ -602,15 +606,20 @@ public class CampaignBoardService {
     }
 
     /**
-     * 职业点上限（推导值）：`等级 × 10`，`level = NULL` 按 **1** 读。
+     * 职业点上限（推导值）：`等级 × 10`，`level = NULL` 按 **0** 读（批次 95 / 契约 §88.2）。
      *
      * 与 `BattleService#professionCap` 同一公式（那边还带天赋 / 物品修正，本批恒 0）；
      * 之所以在这里重算一遍而不是借战斗类：那是私有实现，且职业点上限的公式本身就是
      * 「等级 × 10 + 修正」这一条，没有两份会被改岔的过滤条件。
      */
     private static Integer maxProfessionPointOf(Integer level) {
-        int levelValue = level == null ? 1 : level;
+        int levelValue = zero(level);
         return Math.max(0, levelValue * 10);
+    }
+
+    /** 角色数值列「读出空值按 0」（批次 95 / 契约 §88.2 第 2 条）；唯一例外是 actionPoint。 */
+    private static Integer zero(Integer value) {
+        return value == null ? 0 : value;
     }
 
     // ---------- 战斗 ----------

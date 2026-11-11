@@ -215,41 +215,42 @@ public final class CampaignBoardDtos {
             Integer rowNo,
             Integer colNo,
             /**
-             * 当前体力点（经 {@code CharacterStaminaStore} 读；卡不存在为 `null`）。
+             * 当前体力点（经 {@code CharacterStaminaStore} 读；空值按 0，批次 95 / 契约 §88.2）。
              *
              * 契约 §60 起与 `maxStaminaPoint` 一起是**推导口径**：上限 = 等级 × 2 + 有效敏捷
-             * （契约 §60.1 第 2 条），当前值仍取库存值。
+             * （契约 §60.1 第 2 条，等级 / 敏捷空按 0），当前值取库存值（空按 0）。
              */
             Integer staminaPoint,
-            /** 体力上限（推导值：`等级 × 2 + 有效敏捷`；`max_stamina_point` 只作落点列）。 */
+            /** 体力上限（推导值：`等级 × 2 + 有效敏捷`；`max_stamina_point` 只作落点列；等级 / 敏捷空按 0）。 */
             Integer maxStaminaPoint,
             /** 卡主昵称（`T_USER.nickname`；卡主账号不存在 / 历史行 → `null`）。 */
             String ownerNickname,
-            /** 等级（`T_CHARACTER.level`；未填 → `null`）。 */
+            // ---- （批次 95 / 契约 §88.2 第 2 条）：数值段与成长字段一律「空值按 0」 ----
+            /** 等级（`T_CHARACTER.level`；**空 → 0**，批次 95 起不分「未初始化」与「显式 0」）。 */
             Integer level,
             /** 职业 ID（未选职业 → `null`）。 */
             String professionId,
             /** 职业名（`T_PROFESSION.profession_name`；无职业 / 职业行缺失 → `null`）。 */
             String professionName,
-            /** 职业等级（未填 → `null`）。 */
+            /** 职业等级（空 → 0）。 */
             Integer professionLevel,
-            /** 角色经验（未填 → `null`）。 */
+            /** 角色经验（空 → 0）。 */
             Integer exp,
-            /** 职业经验（未填 → `null`）。 */
+            /** 职业经验（空 → 0）。 */
             Integer professionExp,
-            /** 当前生命值。 */
+            /** 当前生命值（空 → 0）。 */
             Integer healthPoint,
-            /** 生命值上限。 */
+            /** 生命值上限（空 → 0）。 */
             Integer maxHealthPoint,
-            /** 当前精神值。 */
+            /** 当前精神值（空 → 0）。 */
             Integer spiritPoint,
-            /** 精神值上限。 */
+            /** 精神值上限（空 → 0）。 */
             Integer maxSpiritPoint,
-            /** 职业点。 */
+            /** 职业点（空 → 0）。 */
             Integer professionPoint,
-            /** 职业点上限（推导值：`等级 × 10`，等级未填按 1；与战斗侧 `professionCap` 同一公式）。 */
+            /** 职业点上限（推导值：`等级 × 10`，等级空按 0；与战斗侧 `professionCap` 同一公式）。 */
             Integer maxProfessionPoint,
-            /** 心灵点（店家手动发放，无上限公式）。 */
+            /** 心灵点（空 → 0）。 */
             Integer mindPoint,
             /** 心灵点上限：**本批没有这个事实**（表里没有 `max_mind_point`、规则里没有公式）→ 恒 `null`。 */
             Integer maxMindPoint,
@@ -264,12 +265,13 @@ public final class CampaignBoardDtos {
              */
             List<CharacterAbilityDtos.CharacterSkillView> skills,
             /**
-             * 是否**鬼魂态**（契约 §75.3 / 业务规则 §32 R1）：**生效生命值 ≤ 0**。
+             * 是否**鬼魂态**（契约 §75.3 / 业务规则 §32 R1；批次 95 / 契约 §88.2 第 4 条改口径）：
+             * **生效生命值 ≤ 0（空按 0）**。
              *
              * - `true` 时 `portraitUrl` 恒为鬼魂立绘、`portraitIsDefault = false`
              *   （正在展示的不是「默认立绘」，而是状态派生的一张图）；
-             * - `healthPoint` 为 `null` **不算鬼魂态**：「未初始化」与「生命值真的是 0」必须分得开
-             *   （与 `T_CHARACTER` 数值列全可空的既有读法一致）；
+             * - `healthPoint` 空按 0 → **也在鬼魂态**：「未初始化」与「生命值真的是 0」不再区分
+             *   （D100「NULL 不算鬼魂态」旧口径已废止）；
              * - **派生、不落库**：生命值一变（伤害 / 治疗 / 复活）下一次 `/board` 立刻跟着变，
              *   不新增「是否鬼魂」列，也不写任何状态码。
              *
@@ -280,7 +282,7 @@ public final class CampaignBoardDtos {
             // ---- （批次 84，契约 §81.4）：手动升级 / 属性点加点要在状态页画的东西 ----
             /**
              * 五项**基础**属性（战役生效值：NPC 读副本行、玩家卡读实际卡；与数值段同一份
-             * `CampaignSnapshotReader.EffectiveStats`）。`Integer` 可空：历史卡允许未初始化。
+             * `CampaignSnapshotReader.EffectiveStats`）。**空值按 0**（批次 95 / 契约 §88.2）。
              *
              * 与「有效属性」的差别：这里是建卡时定下、加点入口唯一可写的基础值；
              * 天赋 / 装备 / 状态叠加出的有效属性走 `GET .../effective-attrs`，不在本字段。
@@ -291,17 +293,17 @@ public final class CampaignBoardDtos {
             Integer agility,
             Integer charm,
             /**
-             * 未分配属性点（战役生效值；**NULL 按 0 展示**——列可空是历史口径，
-             * 「还没发过点」与「填了 0」对桌面没有区别）。
+             * 未分配属性点（战役生效值；**空值按 0**——批次 95 / 契约 §88.2，
+             * 「还没发过点」与「显式 0」对桌面没有区别）。
              */
             Integer attrPoint,
-            /** 属性上限 = `等级(按 1 读) × 10`（业务规则 §4.2；**恒非空**）。 */
+            /** 属性上限 = `等级(空按 0) × 10`（业务规则 §4.2；**恒非空**）。 */
             Integer attrCap,
-            /** 角色轨「从当前等级升下一级所需」= `100 × 等级(按 1 读)`（同 §45.3 语义）。 */
+            /** 角色轨「从当前等级升下一级所需」= `100 × 等级(空按 0)`（同 §45.3 语义）。 */
             Integer expToNextLevel,
-            /** 职业轨「从当前职业等级升下一级所需」；无职业 / 曲线为空 → `null`（同 §45.3）。 */
+            /** 职业轨「从当前职业等级升下一级所需」；无职业 / 曲线为空 → **0**（§88.2 第 2 条）。 */
             Integer professionExpToNextLevel,
-            /** 角色轨**现在可升**（`exp ≥ 累计门槛`；经验 NULL 按 0 读、等级 NULL 按 1 读）。 */
+            /** 角色轨**现在可升**（`exp ≥ 累计门槛`；经验空按 0、等级空按 0）。 */
             boolean roleLevelUpAvailable,
             /** 职业轨**现在可升**（有职业 + 曲线非空 + 累计门槛满足；无职业 / 曲线空 → false）。 */
             boolean professionLevelUpAvailable,
@@ -313,7 +315,7 @@ public final class CampaignBoardDtos {
             Integer actionPoint,
             /**
              * 行动点上限（推导值、恒非空）：`floor(生效等级 / 10) + floor(生效职业等级 / 10) + 1`
-             * （等级 NULL 按 1、职业等级 NULL / 无职业按 0）。唯一公式实现在
+             * （等级空按 0、职业等级空 / 无职业按 0）。唯一公式实现在
              * {@code CharacterProgressService#actionPointCapOf}。
              */
             Integer actionPointCap) {
@@ -356,11 +358,11 @@ public final class CampaignBoardDtos {
             Integer rowNo,
             Integer colNo,
             /**
-             * 当前体力点。桌面算**可达格**要它——店家读玩家卡走不了
+             * 当前体力点（经 {@code CharacterStaminaStore} 读，空值按 0）。桌面算**可达格**要它——店家读玩家卡走不了
              * `GET /characters/{id}/position`（那是卡主专属），所以由本聚合口带出（Lead 2026-10-29 批准）。
              */
             Integer staminaPoint,
-            /** 体力上限，同上。 */
+            /** 体力上限（同上；等级 / 敏捷空按 0）。 */
             Integer maxStaminaPoint) {
     }
 }

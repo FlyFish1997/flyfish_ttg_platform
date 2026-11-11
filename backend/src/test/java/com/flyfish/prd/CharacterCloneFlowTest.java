@@ -119,19 +119,20 @@ class CharacterCloneFlowTest extends AbstractApiTest {
         // 副本自己能打开；空卡没有子行可抄
         assertThat(getNpc(owner.token(), copy.get("characterId").toString())).isNotEmpty();
         assertThat(count("select count(*) from public.t_character_item where character_id = ?",
-                copy.get("characterId"))).isZero();
+                copy.get("characterId"))).isEqualTo(0);
         assertThat(count("select count(*) from public.t_character_talent where character_id = ?",
-                copy.get("characterId"))).isZero();
+                copy.get("characterId"))).isEqualTo(0);
         assertThat(count("select count(*) from public.t_character_skill where character_id = ?",
-                copy.get("characterId"))).isZero();
+                copy.get("characterId"))).isEqualTo(0);
     }
 
     /**
      * **空值保持空（白盒）**：用 JdbcTemplate 先把 4 个数值列改成非空（证明复制会照抄），
      * 再把 `exp` / `profession_exp` / `profession_level` / `mind_point`（一个资源列）置 `NULL`；
-     * 复制后断言副本**同列仍为 `NULL`**（接口层 + H2 双查），其余非空数值列逐项照抄。
+     * 复制后断言副本**同列仍为 `NULL`**（H2 查），其余非空数值列逐项照抄。
      *
-     * 能区分：复制时把 `null` 写成 0 / 默认值；只抄"看起来有值"的列。
+     * <p>视图侧（批次 95 / 契约 §88.2）源卡与副本的空值都读成 0，所以"副本 0 ≠ 源卡空"这个判据
+     * 只能落在库里——上面对视图的断言是「两边同一条读法」，下面的 H2 断言才是「复制没把 NULL 写 0」。
      */
     @Test
     void copyPreservesNullNumbersWhiteBox() {
@@ -156,8 +157,9 @@ class CharacterCloneFlowTest extends AbstractApiTest {
         Map<String, Object> secondCopy = data(copy(owner.token(), cardId));
 
         for (String field : nullableFields) {
-            assertThat(source.get(field)).as("源卡 %s 已是 NULL", field).isNull();
-            assertThat(secondCopy.get(field)).as("副本 %s 应保持 NULL（不能写成 0 / 默认值）", field).isNull();
+            // 视图侧按 §88.2 读成 0（源卡与副本同一条读法）
+            assertThat(source.get(field)).as("源卡 %s 列 NULL → 视图按 0 读", field).isEqualTo(0);
+            assertThat(secondCopy.get(field)).as("副本 %s 视图同样按 0 读", field).isEqualTo(0);
         }
         for (String field : NUMERIC_FIELDS) {
             if (!nullableFields.contains(field)) {
@@ -208,7 +210,7 @@ class CharacterCloneFlowTest extends AbstractApiTest {
                 + " where character_id = ? and status = 'REMOVED'", sourceId)).isEqualTo(1);
         assertThat(count("select count(*) from public.t_character_item"
                 + " where character_id = ? and status = 'REMOVED'", copyId))
-                .as("REMOVED 行不复制").isZero();
+                .as("REMOVED 行不复制").isEqualTo(0);
         assertThat(projections("select character_item_id from public.t_character_item"
                         + " where character_id = ? order by character_item_id", copyId))
                 .as("子行 id 必须全新")
@@ -289,16 +291,16 @@ class CharacterCloneFlowTest extends AbstractApiTest {
         assertThat(count("select count(*) from public.t_campaign_character where character_id = ?", sourceId))
                 .as("源卡的战役角色行仍在").isEqualTo(1);
         assertThat(count("select count(*) from public.t_campaign_character where character_id = ?", copyId))
-                .as("不复制战役角色行").isZero();
+                .as("不复制战役角色行").isEqualTo(0);
         assertThat(count("select count(*) from public.t_character_state where character_id = ?", sourceId))
                 .as("源卡的状态行仍在").isEqualTo(1);
         assertThat(count("select count(*) from public.t_character_state where character_id = ?", copyId))
-                .as("不复制角色状态").isZero();
+                .as("不复制角色状态").isEqualTo(0);
         assertThat(count("select count(*) from public.t_operation_log"))
                 .as("复制不写操作日志（§43.1 不做清单）").isEqualTo(logsBefore);
         assertThat(count("select count(*) from information_schema.columns"
                         + " where table_name = 'T_CHARACTER' and column_name = 'SOURCE_CHARACTER_ID'"))
-                .as("不记来源：T_CHARACTER 没有 source_character_id 列").isZero();
+                .as("不记来源：T_CHARACTER 没有 source_character_id 列").isEqualTo(0);
     }
 
     /**
@@ -869,7 +871,7 @@ class CharacterCloneFlowTest extends AbstractApiTest {
                 .as("转让成功路径顺手把旧授权行置 REVOKED（数据卫生）").isEqualTo("REVOKED");
         assertThat(count("select count(*) from public.t_character_share"
                         + " where character_id = ? and status <> 'REVOKED'", cardId))
-                .as("H2 里该 NPC 不应再有任何非 REVOKED 的授权行").isZero();
+                .as("H2 里该 NPC 不应再有任何非 REVOKED 的授权行").isEqualTo(0);
         assertThat(data(copy(newOwner.token(), cardId)).get("userId"))
                 .as("新卡主可以自复制").isEqualTo(newOwner.userId());
     }

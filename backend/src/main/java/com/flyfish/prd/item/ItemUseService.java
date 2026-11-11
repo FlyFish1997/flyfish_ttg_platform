@@ -58,15 +58,17 @@ import java.util.Map;
  *
  * ## 加血闸门：鬼魂态只认「复活效果」（契约 §75.4 第 4 条 / 业务规则 §32 R4）
  *
- * 目标**生效生命值 ≤ 0**（鬼魂态）时，只有 `T_ITEM.revive_effect = 1` 的物品能给它**增加**生命值：
+ * 目标**生效生命值 ≤ 0（空按 0，批次 95 / 契约 §88.2 第 4 条）**（鬼魂态）时，只有
+ * `T_ITEM.revive_effect = 1` 的物品能给它**增加**生命值：
  *
  * - `revive_effect` 不是 1 → **不加血**：`healthAfter` 原样保留、回执 `healAmount = 0`，
  *   物品**照常消耗**，战斗状态仍 `UNFIGHTABLE`（三条入口共用本类，所以三条一起生效）；
  * - `revive_effect = 1` → 按原治疗逻辑处理（从 0 起算、封顶到上限）；生命 > 0 后由各入口的
  *   `restoreFightable*` 恢复可战斗（不在这里，本类只管治疗数值）。
  *
- * 目标生命值 > 0 时**完全不看**这一列（普通治疗照旧）。生命值 `NULL` **不算鬼魂态**：
- * 「未初始化」与「真的是 0」必须分得开（业务规则 §32 R1），所以判据用的是读回的 `Integer` 原值。
+ * 目标生命值 > 0 时**完全不看**这一列（普通治疗照旧）。生命值空值**按 0 → 也在鬼魂态**
+ * （批次 95 / 契约 §88.2 第 4 条：D100「NULL 不算鬼魂态」旧口径废止；
+ * 当前值空按 0 的既有读法保留，见 {@link #healTarget}）。
  */
 @Service
 public class ItemUseService {
@@ -392,14 +394,13 @@ public class ItemUseService {
             throw new BizException(ErrorCode.NOT_FOUND, "使用目标的角色卡不存在");
         }
         Integer targetHealth = target.healthPoint();
-        // 既有口径：当前生命 NULL 按 0 读（用于「从 0 起算」与回执）
+        // 当前生命空按 0 读（批次 95 / 契约 §88.2：数值空值一律按 0），用于「从 0 起算」与回执
         int healthBefore = targetHealth == null ? 0 : targetHealth;
 
-        // **加血闸门**（契约 §75.4 第 4 条 / 业务规则 §32 R4）：
-        //     目标处于**鬼魂态**（生效生命值 ≤ 0）时，只有 `revive_effect = 1` 的物品能给它加血。
-        //     判据用**原值** `targetHealth`：NULL（未初始化）**不算**鬼魂态——与 `ghost` 的读侧派生
-        //     同一口径（业务规则 §32 R1）。
-        boolean ghost = targetHealth != null && targetHealth <= 0;
+        // **加血闸门**（契约 §75.4 第 4 条 / 业务规则 §32 R4；批次 95 / 契约 §88.2 第 4 条改口径）：
+        //     目标处于**鬼魂态**（生效生命值 ≤ 0，空按 0）时，只有 `revive_effect = 1` 的物品能给它加血。
+        //     「NULL 不算鬼魂态」（D100）旧口径已废止：空生命与 0 生命是同一件事，都进鬼魂态。
+        boolean ghost = healthBefore <= 0;
         // （契约 §78.6）纯增减益物品的 `heal_amount` 可以是 0 / 空：空按 0 读，不让结算 NPE。
         int baseHealAmount = prepared.healAmount() == null ? 0 : prepared.healAmount();
         int healAmount;

@@ -635,8 +635,12 @@ class AiFlowTest extends AbstractApiTest {
     private String npcRow(String shopId) {
         String id = UserService.newId();
         LocalDateTime now = LocalDateTime.now();
+        // （批次 95 / 契约 §88.2）本批起数值空值按 0 → 空生命即鬼魂态（除结束回合外不能行动）；
+        // AI 决策的「通过 / 代打」会真的执行 SAY，所以夹具必须给生命值。
         jdbc.update("insert into t_character (character_id, user_id, character_kind, character_name, "
-                        + "persona_id, status, created_at, updated_at) values (?, ?, 'NPC', ?, ?, 'ACTIVE', ?, ?)",
+                        + "persona_id, status, level, health_point, max_health_point,"
+                        + " stamina_point, max_stamina_point, created_at, updated_at)"
+                        + " values (?, ?, 'NPC', ?, ?, 'ACTIVE', 1, 100, 100, 10, 10, ?, ?)",
                 id, shopId, "守门人 " + suffix, "persona-" + suffix, now, now);
         return id;
     }
@@ -645,7 +649,9 @@ class AiFlowTest extends AbstractApiTest {
         String id = UserService.newId();
         LocalDateTime now = LocalDateTime.now();
         jdbc.update("insert into t_character (character_id, user_id, character_kind, character_name, "
-                        + "status, created_at, updated_at) values (?, ?, 'PLAYER', ?, 'ACTIVE', ?, ?)",
+                        + "status, level, health_point, max_health_point, stamina_point, max_stamina_point,"
+                        + " created_at, updated_at)"
+                        + " values (?, ?, 'PLAYER', ?, 'ACTIVE', 1, 100, 100, 10, 10, ?, ?)",
                 id, shopId, "玩家卡 " + suffix, now, now);
         return id;
     }

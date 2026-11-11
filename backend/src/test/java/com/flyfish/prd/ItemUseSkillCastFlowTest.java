@@ -1173,6 +1173,10 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
     private Duel newDuel(World world, int seed) {
         String actorCharacter = newNpcCard(world.token(), "批次32甲");
         String targetCharacter = newNpcCard(world.token(), "批次32乙");
+        // （批次 95 / 契约 §88.2）本批起数值空值按 0 → 空生命即鬼魂态（除结束回合外不能行动）。
+        // 给「不关心生命」的用例一份可行动基线；关心生命的用例随后用 setVitals 覆盖。
+        setVitals(actorCharacter, 0, 10, 10, 0, 0);
+        setVitals(targetCharacter, 0, 10, 10, 0, 0);
         String actorCc = campaignCharacter(world.campaignId(), actorCharacter, CombatStatuses.FIGHTABLE);
         String targetCc = campaignCharacter(world.campaignId(), targetCharacter, CombatStatuses.FIGHTABLE);
         String battleId = startBattle(world, seed);

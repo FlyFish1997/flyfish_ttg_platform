@@ -799,7 +799,12 @@ class MapFlowTest extends AbstractApiTest {
                 Map.of("characterName", name + "_" + suffix,
                         "gender", "M", "raceId", fixtureRaceId()), token);
         assertThat(resp.getStatusCode()).as("建 NPC 应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
-        return data(resp).get("characterId").toString();
+        String characterId = data(resp).get("characterId").toString();
+        // （批次 95 / 契约 §88.2）数值空值按 0 → 体力 0，`PUT /position` 移动会撞 `40915`。
+        // 本类的位置用例都要真的走进格，所以夹具补一份够付进格的体力（等级 × 2 + 敏捷 = 10）。
+        jdbc.update("update public.t_character set level = 5, agility = 0,"
+                        + " stamina_point = 10, max_stamina_point = 10 where character_id = ?", characterId);
+        return characterId;
     }
 
     private ResponseEntity<Map> move(String token, String characterId, String mapId, int rowNo, int colNo) {

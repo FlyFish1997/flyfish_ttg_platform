@@ -162,6 +162,10 @@ class Batch56RulesFlowTest extends AbstractApiTest {
         World world = newWorldWith(5, 6);
         String actorCard = newNpcCard(world.token(), "说书人甲");
         String targetCard = newNpcCard(world.token(), "说书人乙");
+        // （批次 95 / 契约 §88.2）本批起数值空值按 0 → 空生命即鬼魂态（除结束回合外不能行动）：
+        // SAY 也是战役层动作，夹具必须给生命值，否则会先撞 40916 而不是距离判据。
+        setVitals(actorCard, 100, 10, 100, 100, 0);
+        setVitals(targetCard, 100, 10, 100, 100, 0);
         String actorCc = campaignCharacter(world.campaignId(), actorCard);
         String targetCc = campaignCharacter(world.campaignId(), targetCard);
         place(actorCard, world.mapId(), 1, 1);

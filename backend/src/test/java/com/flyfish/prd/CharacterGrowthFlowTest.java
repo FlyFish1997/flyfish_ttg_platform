@@ -178,13 +178,14 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         assertThat(onlyProfession.get("levelBefore")).isEqualTo(1);
         assertThat(onlyProfession.get("levelAfter")).as("角色轨门槛 100 未到").isEqualTo(1);
         assertThat(onlyProfession.get("levelsGained")).isEqualTo(0);
-        assertThat(onlyProfession.get("professionLevelBefore")).isEqualTo(1);
-        assertThat(onlyProfession.get("professionLevelAfter")).isEqualTo(2);
+        // 批次 95 / §88.2：职业等级 NULL 按 0 读，所以第一次职业轨升级是 0 → 1
+        assertThat(onlyProfession.get("professionLevelBefore")).isEqualTo(0);
+        assertThat(onlyProfession.get("professionLevelAfter")).isEqualTo(1);
         assertThat(onlyProfession.get("professionLevelsGained")).isEqualTo(1);
         assertThat(onlyProfession.get("attrPointBefore")).isEqualTo(0);
         assertThat(onlyProfession.get("attrPointAfter")).as("职业轨升级不发点").isEqualTo(0);
         assertThat(snapshotColumn(cc, "attr_point")).isNull();
-        assertThat(snapshotColumn(cc, "profession_level")).isEqualTo(2);
+        assertThat(snapshotColumn(cc, "profession_level")).isEqualTo(1);
         assertThat(snapshotColumn(cc, "level")).isEqualTo(1);
 
         // 两轨都达标：经验 100 → 一次点击各 +1
@@ -193,7 +194,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         awardExp(world, cc2, 100);
         Map<String, Object> both = data(levelUp(world.token(), world.campaignId(), cc2));
         assertThat(both.get("levelAfter")).isEqualTo(2);
-        assertThat(both.get("professionLevelAfter")).isEqualTo(2);
+        assertThat(both.get("professionLevelAfter")).as("职业等级 0 → 1").isEqualTo(1);
         assertThat(both.get("attrPointAfter")).as("只有角色轨发点").isEqualTo(5);
     }
 
@@ -283,7 +284,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         assertThat(characterColumn(actor.characterId(), "max_stamina_point")).as("2×2 + 3").isEqualTo(7);
         assertThat(characterColumn(actor.characterId(), "stamina_point")).as("当前体力不变").isEqualTo(4);
         assertThat(rowCount("t_campaign_character_snapshot", "campaign_character_id",
-                actor.campaignCharacterId())).as("玩家卡没有副本行").isZero();
+                actor.campaignCharacterId())).as("玩家卡没有副本行").isEqualTo(0);
     }
 
     /** 加点正常路径：三项上限按新属性重算、当前值一律不动、属性点按合计扣减。 */
@@ -459,7 +460,8 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
 
     /**
      * `/board` 的成长字段全部取**战役生效值**：NPC 读副本（改实际卡不变）、玩家卡读实际卡；
-     * `attrCap` / `expToNextLevel` 恒非空、`attrPoint` 可空、`roleLevelUpAvailable` 随经验变化。
+     * `attrCap` / `expToNextLevel` / `attrPoint` / `professionExpToNextLevel` 按批次 95 / §88.2 读出按 0
+     * （`maxMindPoint` 仍为 `null`——那是「没有这个上限」的事实）；`roleLevelUpAvailable` 随经验变化。
      */
     @Test
     void boardExposesGrowthFieldsFromEffectiveCard() {
@@ -474,10 +476,10 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         assertThat(npcBefore.get("spirit")).isEqualTo(2);
         assertThat(npcBefore.get("agility")).isEqualTo(2);
         assertThat(npcBefore.get("charm")).isEqualTo(1);
-        assertThat(npcBefore.get("attrPoint")).as("还没发过点（NULL，前端按 0 展示）").isNull();
+        assertThat(npcBefore.get("attrPoint")).as("还没发过点 → 0（§88.2）").isEqualTo(0);
         assertThat(npcBefore.get("attrCap")).as("等级 1 × 10").isEqualTo(10);
         assertThat(npcBefore.get("expToNextLevel")).as("100 × 等级 1").isEqualTo(100);
-        assertThat(npcBefore.get("professionExpToNextLevel")).as("无职业 → null").isNull();
+        assertThat(npcBefore.get("professionExpToNextLevel")).as("无职业 → 0（§88.2）").isEqualTo(0);
         assertThat(npcBefore.get("roleLevelUpAvailable")).as("经验不足 → 不可升").isEqualTo(false);
         assertThat(npcBefore.get("professionLevelUpAvailable")).as("无职业 → 不可升").isEqualTo(false);
 

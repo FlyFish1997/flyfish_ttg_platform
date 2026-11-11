@@ -134,8 +134,60 @@ public final class CharacterDtos {
     }
 
     /**
-     * 改身份类字段。**只改非空项**（口径见契约 §5.1）：没传的字段保持原样，
+     * **改卡时的数值输入**（批次 95，契约 §88.1 / 业务规则 §40 R1）。
+     *
+     * <p>7 项全可空，「`null`」= 这次不改：与身份类字段同一个「只改非空项」语义
+     * （§88.1：传 `null` 与没传同义）。五项属性**同给同省**——只给一部分由服务层判 `40000`。
+     *
+     * <p>为什么单独一个值对象、而不是往 {@code update} 上再加 7 个 `Integer` 参数：
+     * 与 {@link CharacterNumbers} 同一条理由（五项属性里"体质 / 精神"只差一个字，
+     * 摊成参数只能靠顺序），并且让**玩家卡入口**在类型上就不可能带数值——
+     * 玩家卡的请求 record 里没有这 7 项，它走的是不带本值对象的重载。
+     */
+    public record CharacterNumericPatch(
+            Integer level,
+            Integer professionLevel,
+            Integer strength,
+            Integer constitution,
+            Integer spirit,
+            Integer agility,
+            Integer charm) {
+
+        /** 本次是否带了任何数值；`false` = 纯身份类字段修改（走旧路径，行为一字不变）。 */
+        public boolean hasAny() {
+            return level != null || professionLevel != null || attributeCount() > 0;
+        }
+
+        /** 五项属性给了几项——契约 §88.1 第 4 条要判「只给一部分」。 */
+        public int attributeCount() {
+            int count = 0;
+            if (strength != null) {
+                count++;
+            }
+            if (constitution != null) {
+                count++;
+            }
+            if (spirit != null) {
+                count++;
+            }
+            if (agility != null) {
+                count++;
+            }
+            if (charm != null) {
+                count++;
+            }
+            return count;
+        }
+    }
+
+    /**
+     * 改 NPC 卡。**只改非空项**（口径见契约 §5.1）：没传的字段保持原样，
      * 所以这个 record 里没有 `@NotBlank`——名字为空表示"不改名字"，不是"把名字清空"。
+     *
+     * <p>（批次 95，契约 §88.1 / 业务规则 §40 R1）在身份类 6 项之后新增**7 个可选数值字段**：
+     * `level` / `professionLevel` / 五项属性。与建卡请求同一条纪律——**不挂 Bean Validation**：
+     * 「哪一条先判」是契约 §88.1 的**顺序**要求（1→8），交给 `@Min` 会把顺序交给框架。
+     * 玩家卡的改卡请求 {@link UpdatePlayerCharacterRequest} **仍然一个字都不收**（§88.1 效力边界）。
      */
     public record UpdateNpcCharacterRequest(
             @jakarta.validation.constraints.Size(max = 200) String characterName,
@@ -148,7 +200,30 @@ public final class CharacterDtos {
 
             @jakarta.validation.constraints.Size(max = 500) String portraitUrl,
 
-            @jakarta.validation.constraints.Size(max = 2000) String background) {
+            @jakarta.validation.constraints.Size(max = 2000) String background,
+
+            /** 等级（契约 §88.1）：可选、不得为负；未传 = 不改。 */
+            Integer level,
+
+            /** 职业等级（契约 §88.1）：可选、不得为负；**无职业时不得提交**。 */
+            Integer professionLevel,
+
+            /** 五项属性（契约 §88.1）：**同给同省**，含义是「最终值（含种族值）」。 */
+            Integer strength,
+
+            Integer constitution,
+
+            Integer spirit,
+
+            Integer agility,
+
+            Integer charm) {
+
+        /** 把请求里的数值 7 项打包给服务层（服务层只认值对象，不认 DTO）。 */
+        public CharacterNumericPatch numericPatch() {
+            return new CharacterNumericPatch(level, professionLevel,
+                    strength, constitution, spirit, agility, charm);
+        }
     }
 
     /** 转让（Q-45）：`toUserId` 是接收方的用户ID，**必须是店家账号**，转让即刻生效。 */
@@ -239,6 +314,10 @@ public final class CharacterDtos {
      * 于是同一个「角色卡」在两个端点上的形状悄悄分叉。共用之后，「两类卡建卡都是给了就填、
      * 没给仍 `null`」（§25.4 / §28.2）就是**同一条代码路径**的自然结果，而不是两份代码的约定。
      *
+     * <p>（批次 95，契约 §88.2 第 1 条）**数值读出 NULL 一律按 0**：上面那句「没给仍 `null`」
+     * 说的是**列**（写入路径不变，仍在库），视图一侧 18 个数值字段与 3 个派生字段一律给 0；
+     * 唯一例外是 `actionPoint`（NULL 按上限读，见下）。
+     *
      * 数值 17 项的顺序与契约 §25.4 一致：等级 / 职业等级 / 经验 / 职业经验 / 五属性 /
      * 生命（当前 + 上限）/ 精神（当前 + 上限）/ 体力（当前 + 上限）/ 心灵点 / 职业点。
      *
@@ -299,22 +378,26 @@ public final class CharacterDtos {
             Integer actionPoint,
             /**
              * 行动点上限（**推导值、不落库**，恒非空）：
-             * `floor(等级 / 10) + floor(职业等级 / 10) + 1`（等级 NULL 按 1、职业等级 NULL / 无职业按 0）。
+             * `floor(等级 / 10) + floor(职业等级 / 10) + 1`（等级 NULL 按 0、职业等级 NULL / 无职业按 0；
+             * 批次 95 / 契约 §88.2 第 3 条把等级空值读法由 1 改为 0）。
              */
             Integer actionPointCap) {
 
         /**
-         * 装配视图（契约 §45.3；体力两项契约 §60.1 第 2 条；立绘两项 §4.2）。
+         * 装配视图（契约 §45.3；体力两项契约 §60.1 第 2 条；立绘两项 §4.2；
+         * **数值空值按 0 见批次 95 / 契约 §88.2 第 1 条**）。
          *
          * 两个由等级直接算的派生字段在这里算；`professionExpToNextLevel`、两项**推导体力**、
          * 以及**立绘解析要用的种族名**都由调用方（{@code CharacterService#viewOf}）算好传进来——
          * DTO 不碰数据库，保持它是纯形状。
          *
-         * `level` 为 `NULL`（建卡没给数值）时：`attrCap` / `expToNextLevel` 都是 `null`
-         * （契约 §45.3 两张表都写明「`level` 为 `null` → `null`」）。
+         * **空值按 0**（§88.2 第 1 条）：数值列与三项派生读出 `null` 一律按 **0**，
+         * 「未初始化」与「显式 0」不再区分。唯一例外是 `actionPoint`：它是「满值」语义
+         * （NULL 按上限读），本批不动（§88.2 第 1 条的唯一例外）。
          *
-         * 体力两项：上限 = `等级 × 2 + 有效敏捷`，是读侧推导值（`max_stamina_point` 只是落点列）。
-         * 「没给就不写」的旧口径仍然成立——调用方在建卡没写数值时传 `null` 进来（§25.2 第 7 条）。
+         * 体力两项：上限 = `等级 × 2 + 有效敏捷`，是读侧推导值（`max_stamina_point` 只是落点列），
+         * 由 `CharacterStaminaStore` 算好传入；当前值由调用方按 §88.2 的口径给
+         * （列 NULL → 0，否则取库存值）。
          *
          * `raceName` 是**种族名**（`T_RACE.race_name`），不是 `raceId`：默认立绘按名字挑图
          * （`人类` / `精灵` / `矮人`），而 `raceId` 是随机 32 位、拼出来永远命中不了任何一张图。
@@ -324,7 +407,8 @@ public final class CharacterDtos {
                                           Integer professionExpToNextLevel,
                                           Integer staminaPoint, Integer maxStaminaPoint,
                                           Integer actionPointCap) {
-            Integer level = entity.getLevel();
+            // （批次 95，契约 §88.2）：等级 NULL 按 0；派生两项随之为 0（不再返回 null）
+            int levelValue = entity.getLevel() == null ? 0 : Math.max(0, entity.getLevel());
             // 立绘：列里存的是用户填的值，生效值在这里换算（契约 §4.3「只在读侧解析」）
             String customPortraitUrl = entity.getPortraitUrl();
             // （批次 86，契约 §83.3）：NULL 列按上限读——「还没发过点 / 历史卡」一律当满值，不是 0。
@@ -338,19 +422,35 @@ public final class CharacterDtos {
                     DefaultAssets.isDefaultPortrait(customPortraitUrl),
                     entity.getBackground(),
                     entity.getStatus(), entity.getCreatedAt(), entity.getUpdatedAt(),
-                    level, entity.getProfessionLevel(), entity.getExp(),
-                    entity.getProfessionExp(), entity.getStrength(), entity.getConstitution(),
-                    entity.getSpirit(), entity.getAgility(), entity.getCharm(),
-                    entity.getHealthPoint(), entity.getMaxHealthPoint(),
-                    entity.getSpiritPoint(), entity.getMaxSpiritPoint(),
-                    staminaPoint, maxStaminaPoint,
-                    entity.getMindPoint(), entity.getProfessionPoint(),
-                    // 五项属性共用同一上限 = 等级 × 10；角色轨到下一级 = 100 × 等级
-                    level == null ? null : level * 10,
-                    level == null ? null : level * 100,
-                    professionExpToNextLevel,
+                    // 数值 17 项（§88.2 第 1 条）：读出 NULL 一律按 0
+                    levelValue, nonNull(entity.getProfessionLevel()),
+                    nonNull(entity.getExp()), nonNull(entity.getProfessionExp()),
+                    nonNull(entity.getStrength()), nonNull(entity.getConstitution()),
+                    nonNull(entity.getSpirit()), nonNull(entity.getAgility()), nonNull(entity.getCharm()),
+                    nonNull(entity.getHealthPoint()), nonNull(entity.getMaxHealthPoint()),
+                    nonNull(entity.getSpiritPoint()), nonNull(entity.getMaxSpiritPoint()),
+                    nonNull(staminaPoint), nonNull(maxStaminaPoint),
+                    nonNull(entity.getMindPoint()), nonNull(entity.getProfessionPoint()),
+                    // 五项属性共用同一上限 = 等级 × 10；角色轨到下一级 = 100 × 等级（等级已按 0 读）
+                    attrCapOf(levelValue), expToNextLevelOf(levelValue),
+                    nonNull(professionExpToNextLevel),
                     // （批次 86，契约 §83.3）：当前 / 上限（上限由调用方按唯一公式算好传入）
                     actionPoint, actionPointCap);
+        }
+
+        /** 属性上限 = `等级 × 10`（等级按 0 读；极大等级收敛到 `Integer.MAX_VALUE`）。 */
+        private static int attrCapOf(int level) {
+            return level > Integer.MAX_VALUE / 10 ? Integer.MAX_VALUE : level * 10;
+        }
+
+        /** 角色轨「到下一级所需」= `100 × 等级`（等级按 0 读；极大等级收敛到 `Integer.MAX_VALUE`）。 */
+        private static int expToNextLevelOf(int level) {
+            return level > Integer.MAX_VALUE / 100 ? Integer.MAX_VALUE : level * 100;
+        }
+
+        /** 数值空值按 0（契约 §88.2 第 1 条）。 */
+        private static int nonNull(Integer value) {
+            return value == null ? 0 : value;
         }
     }
 }

@@ -18,7 +18,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * # 本批口径（用户原话「先把字段加上去，怎么消耗之后会再定」）
  *
  * - 只加「当前值」两列（实际卡 + 战役副本）；**上限是推导值不建列**：
- *   `floor(等级 / 10) + floor(职业等级 / 10) + 1`（等级 NULL 按 1、职业等级 NULL / 无职业按 0）。
+ *   `floor(等级 / 10) + floor(职业等级 / 10) + 1`（等级 NULL 按 0、职业等级 NULL / 无职业按 0；
+ *   批次 95 / §88.2 把等级空值读法由 1 改为 0）。
  * - **NULL 当前值按上限读**（历史卡 / 未初始化 = 满值，不是 0）。
  * - 初始化 / 回满：建卡（写数值那一支）、拉卡镜像、拉卡（add）与启用（activate）、
  *   **每战役回合推进**（全体 ACTIVE，生效卡面等级 / 职业等级）。
@@ -61,7 +62,7 @@ class ActionPointFlowTest extends AbstractApiTest {
      * 两级判据：
      * 1. 等级 25、无职业、五项属性齐全 → 列写 3、视图当前 = 上限 = 3；
      * 2. 建卡**不给数值**（五项属性全空）→ `applyNumbers` 提前返回，列**不写**（NULL），
-     *    视图按上限读：等级 NULL 按 1 → 当前 = 上限 = 1（「空按上限读」不是 0）。
+     *    视图按上限读：等级 NULL 按 0（批次 95 / §88.2）→ 当前 = 上限 = 1（「空按上限读」不是 0）。
      */
     @Test
     void npcCreationInitializesActionPointToCap() {
@@ -76,7 +77,7 @@ class ActionPointFlowTest extends AbstractApiTest {
         String bare = newNpcWithoutNumbers(shop, "无数值NPC");
         Map<String, Object> bareView = data(get("/api/npc-characters/" + bare, shop));
         assertThat(characterColumn(bare, "action_point")).as("建卡没给数值 → 列留空").isNull();
-        assertThat(bareView.get("actionPoint")).as("NULL 按上限读（等级 NULL 按 1 → 1）").isEqualTo(1);
+        assertThat(bareView.get("actionPoint")).as("NULL 按上限读（等级 NULL 按 0 → 1）").isEqualTo(1);
         assertThat(bareView.get("actionPointCap")).isEqualTo(1);
     }
 

@@ -332,9 +332,12 @@ const defsErrorText = computed(() => {
   return `${parts.join('；')}（种族已降级为手填 ID、不影响建卡；职业只影响名称显示，名称拿不到时回退显示职业 ID）`
 })
 
-/** 数值字段一律可空：`null` 显示「—」，**不要当 0**（§25.4）。 */
+/**
+ * 数值字段的空值一律显示 **`0`**（批次 95 / 契约 §88.2 / 业务规则 §40 R4：后端读口已把角色数值列的
+ * NULL 按 0 返回，前端格式化函数再兜一层 0）。非数值字段（时间 / 职业名）仍显示「—」。
+ */
 function num(value: number | null | undefined): string {
-  return value === null || value === undefined ? '—' : String(value)
+  return value === null || value === undefined ? '0' : String(value)
 }
 
 interface DetailRow {
@@ -372,7 +375,7 @@ const detailRows = computed<DetailRow[]>(() => {
     { label: '种族', value: raceNameOf(c.raceId) },
     // 批次 83（§80.1）：`professionId` 为空显示「无职业」（`professionNameOf` 统一处理）
     { label: '职业', value: professionNameOf(c.professionId), testid: 'my-card-detail-profession' },
-    // ---- 数值：建卡给了就填、没给仍是「—」（§28.2 修订 §25.4）----
+    // ---- 数值：空值一律显示 0（批次 95 / §88.2；建卡没填数值的卡也显示 0，不再是「—」）----
     // ：这些 `testid` 仍只包**纯数值**，补充信息放 `suffix`（既有冒烟断言不变）
     { label: '等级', value: numText(c.level), testid: 'my-card-detail-level' },
     { label: '经验', value: numText(c.exp), testid: 'my-card-detail-exp', suffix: ` / 到下一级还需 ${numText(c.expToNextLevel)}` },
@@ -856,7 +859,7 @@ onMounted(() => {
         </el-table-column>
         <el-table-column label="经验" width="90">
           <template #default="{ row }">
-            <!-- 批次 31 · §38.8：战斗结束自动结算的经验写 T_CHARACTER.exp，玩家要能在这页看到（null 显示「—」） -->
+            <!-- 批次 31 · §38.8：战斗结束自动结算的经验写 T_CHARACTER.exp，玩家要能在这页看到（空值按 0 显示，§88.2） -->
             <span data-testid="my-card-exp">{{ num(row.exp) }}</span>
           </template>
         </el-table-column>

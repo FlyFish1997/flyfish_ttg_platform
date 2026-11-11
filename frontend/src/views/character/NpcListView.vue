@@ -502,9 +502,12 @@ function fmt(t: string | null): string {
   return t ? t.replace('T', ' ').slice(0, 19) : '—'
 }
 
-/** 数值字段一律可空：**`null` 显示「—」，不要当 0**（§25.4）。 */
-function num(value: number | null): string {
-  return value === null ? '—' : String(value)
+/**
+ * 数值字段的空值一律显示 **`0`**（批次 95 / 契约 §88.2 / 业务规则 §40 R4：后端读口已把角色数值列的
+ * NULL 按 0 返回）。非数值字段（时间 / 性别码值）仍显示「—」。
+ */
+function num(value: number | null | undefined): string {
+  return value === null || value === undefined ? '0' : String(value)
 }
 
 /** 字典色值 → 标签内联样式；字典没给颜色就返回空对象，用 Element Plus 默认样式。 */

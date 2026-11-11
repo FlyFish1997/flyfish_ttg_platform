@@ -19,7 +19,8 @@ import { levelUpLabel, professionLevelUpLabel } from '../../views/character/prog
  * 数据源有四处，**刻意分开**：
  * 1. **角色详情**（契约 **§60.1 第 3 条 / §21.3**）：等级 / 职业 / 职业等级 / 经验 /
  *    生命值 / 精神值 / 职业点 / 心灵点 / 体力 / **行动点**（批次 86 · D108）—— 全部取 `/board` 的角色聚合（`boardCharacter`），
- *    **不新增接口**、也不额外读角色卡详情；无值一律显示「—」。
+ *    **不新增接口**、也不额外读角色卡详情；**角色数值空值一律按 0 显示**（批次 95 / §88.2 第 2 条），
+ *    非数值字段（职业名 / 卡主 / 枚举）仍按「—」；`maxMindPoint` 的 null 是「没有上限」的事实，保持「—」。
  * 2. **天赋 / 技能列表**（契约 **§61.1**）：同样来自 `boardCharacter.talents` /
  *    `boardCharacter.skills`（与 `GET /api/characters/{id}/abilities` **同源同形状**，
  *    含失效天赋 / 已拆下技能），点击开只读详情抽屉；装配 / 拆下 / 启停仍走角色卡页（§61.3）。
@@ -44,7 +45,8 @@ const props = defineProps<{
   /**
    * **`/board` 里这张卡的角色聚合**（契约 §60.1 第 3 条；§61 再加天赋 / 技能）。
    *
-   * 详情区与天赋 / 技能列表的唯一数据源；`null` / 缺字段都按「—」/ 空列表显示（后端字段落地前也安全）。
+   * 详情区与天赋 / 技能列表的唯一数据源；角色数值缺字段按 0 显示（§88.2），非数值字段按「—」、
+   * 列表缺字段按空列表显示（后端字段落地前也安全）。
    * 体力优先取这里的 `staminaPoint` / `maxStaminaPoint`（已是推导上限，§60.1 第 2 条）。
    */
   boardCharacter?: CampaignBoardCharacterView | null
@@ -141,7 +143,7 @@ const GROWTH_ATTRS: Array<{ code: string; key: AttrKey; label: string }> = [
   { code: 'CHARM', key: 'charm', label: '魅力' }
 ]
 
-/** 五项基础属性「当前值」（来自 `/board` 的战役生效值；缺字段按「—」显示）。 */
+/** 五项基础属性「当前值」（来自 `/board` 的战役生效值；空值按 0 显示，§88.2）。 */
 const growthAttrRows = computed(() =>
   GROWTH_ATTRS.map((row) => ({ ...row, current: activeBoardCharacter.value?.[row.key] ?? null }))
 )
@@ -149,7 +151,7 @@ const growthAttrRows = computed(() =>
 /** 未分配属性点（`attr_point` 列，`NULL` 按 **0** 展示）。 */
 const growthAttrPoint = computed(() => activeBoardCharacter.value?.attrPoint ?? 0)
 
-/** 属性上限 = `等级(按 1 读) × 10`（五项共用；缺字段显示「—」）。 */
+/** 属性上限 = `等级 × 10`（五项共用；等级空按 0、缺字段按 0 展示，§88.2 第 2 条）。 */
 const growthAttrCap = computed(() => activeBoardCharacter.value?.attrCap ?? null)
 
 /** 两轨**任一**可升 → 「升级」按钮可点（契约 §81.6）。 */
@@ -368,12 +370,21 @@ const attrRows = computed(() => {
   ]
 })
 
-/** 无值一律「—」（契约 §60 「无值显示 —」）。 */
+/**
+ * 角色数值字段的空值一律 **`0`**（批次 95 / 契约 §88.2 第 2 条 / 业务规则 §40 R4：`/board` 的
+ * `CharacterView` 数值段与成长字段同样 0 代替 null；前端格式化再兜一层 0）。
+ * 非数值字段（职业名 / 卡主 / 时间 / 枚举中文）仍显示「—」，见 {@link detailRows} 里的 `?? '—'`。
+ */
 function nz(value: number | null | undefined): string {
+  return value === null || value === undefined ? '0' : String(value)
+}
+
+/** 「没有上限」这类**事实性 null** 仍显示「—」（契约 §88.2 第 2 条：`maxMindPoint` 保持 null）。 */
+function dash(value: number | null | undefined): string {
   return value === null || value === undefined ? '—' : String(value)
 }
 
-/** 「当前 / 上限」；两边各自独立判空（只有上限有值时也照样显示）。 */
+/** 「当前 / 上限」；两边各自独立判空（角色数值空值按 0）。 */
 function pair(current: number | null | undefined, max: number | null | undefined): string {
   return `${nz(current)} / ${nz(max)}`
 }
@@ -405,7 +416,8 @@ const detailRows = computed(() => {
       label: '职业点',
       value: pair(char?.professionPoint, char?.maxProfessionPoint)
     },
-    { key: 'mind-point', label: '心灵点', value: pair(char?.mindPoint, char?.maxMindPoint) },
+    // 心灵点上限是**事实性 null**（「没有心灵点上限这个事实」，契约 §88.2 第 2 条）：当前值按 0，上限仍「—」
+    { key: 'mind-point', label: '心灵点', value: `${nz(char?.mindPoint)} / ${dash(char?.maxMindPoint)}` },
     { key: 'stamina', label: '体力', value: pair(stamina.value.current, stamina.value.max) },
     // 批次 86（D108）：行动点**只展示**，本批不消耗、不拦截任何动作；
     // 当前值列 `NULL` 时按上限读（后端已兜底，这里再 `??` 一次，兼容字段未落地的老后端）。

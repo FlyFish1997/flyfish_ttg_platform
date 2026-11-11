@@ -1100,7 +1100,7 @@ public class AiDecisionService {
      * `MOVE.allowedCells`（契约 §47.4 逐条）：行动者**可见格**（§47.5，含遮挡）中同时满足
      * `passable = 1`、无其它角色占位、该格 `move_cost ≤ 当前体力`、且≠当前格。
      *
-     * 当前体力读**唯一实现** `CharacterStaminaStore.of(...).current()`（`NULL = 未初始化 → 满值`），
+     * 当前体力读**唯一实现** `CharacterStaminaStore.of(...).current()`（数值空值按 0，批次 95 / §88.2），
      * 不在这里自己写体力 SQL。`allowedCells = []` 只会在「无可走格」时发生（§47.3 末句）。
      */
     private List<Map<String, Object>> allowedMoveCells(String characterId, String mapId) {
@@ -1147,22 +1147,31 @@ public class AiDecisionService {
                 .toList();
     }
 
+    /**
+     * 传给外部 AI 的「自身属性」镜像。**数值空值一律按 0**（批次 95 / 契约 §88.2 第 7 条：
+     * 给外部模型的读法要与仓内一致，不让它看到 `null` 再自己猜一个数）。
+     */
     private Map<String, Object> selfAttributes(CharacterEntity character) {
         Map<String, Object> values = new LinkedHashMap<>();
-        values.put("strength", character.getStrength());
-        values.put("constitution", character.getConstitution());
-        values.put("spirit", character.getSpirit());
-        values.put("agility", character.getAgility());
-        values.put("charm", character.getCharm());
-        values.put("healthPoint", character.getHealthPoint());
-        values.put("maxHealthPoint", character.getMaxHealthPoint());
-        values.put("spiritPoint", character.getSpiritPoint());
-        values.put("maxSpiritPoint", character.getMaxSpiritPoint());
-        values.put("staminaPoint", character.getStaminaPoint());
-        values.put("maxStaminaPoint", character.getMaxStaminaPoint());
-        values.put("mindPoint", character.getMindPoint());
-        values.put("professionPoint", character.getProfessionPoint());
+        values.put("strength", zero(character.getStrength()));
+        values.put("constitution", zero(character.getConstitution()));
+        values.put("spirit", zero(character.getSpirit()));
+        values.put("agility", zero(character.getAgility()));
+        values.put("charm", zero(character.getCharm()));
+        values.put("healthPoint", zero(character.getHealthPoint()));
+        values.put("maxHealthPoint", zero(character.getMaxHealthPoint()));
+        values.put("spiritPoint", zero(character.getSpiritPoint()));
+        values.put("maxSpiritPoint", zero(character.getMaxSpiritPoint()));
+        values.put("staminaPoint", zero(character.getStaminaPoint()));
+        values.put("maxStaminaPoint", zero(character.getMaxStaminaPoint()));
+        values.put("mindPoint", zero(character.getMindPoint()));
+        values.put("professionPoint", zero(character.getProfessionPoint()));
         return values;
+    }
+
+    /** 角色数值列「读出空值按 0」（批次 95 / 契约 §88.2）。 */
+    private static int zero(Integer value) {
+        return value == null ? 0 : value;
     }
 
     private Map<String, Object> paramsMap(AiDecisionEntity decision) {

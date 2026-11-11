@@ -32,7 +32,7 @@ import java.util.List;
  * # 口径（契约 §60.1 第 2 条，业务规则 §21.2；取代 kickoff §3.5 / Q2 的旧公式）
  *
  * - **上限（cap）= 等级 × 2 + 有效敏捷**；
- *   - 「等级」= `T_CHARACTER.level`，`NULL` 视为 **1**；
+ *   - 「等级」= `T_CHARACTER.level`，`NULL` 按 **0**（批次 95 / 契约 §88.2：数值空值一律按 0，原按 1）；
  *   - 「有效敏捷」= **基础敏捷**（`T_CHARACTER.agility`，`NULL` 视为 **0**）
  *     ＋ 天赋 `EFFECTIVE` 行 ＋ 已装配的**被动**技能 ＋ 已装备物品（`HELD` 且槽位非空）的
  *     敏捷修正——**不含角色临时状态、不含本场战斗增益**（§21.2 第 2 条：临时来源不计入上限）；
@@ -43,23 +43,24 @@ import java.util.List;
  * - **上限是推导值**：实际卡每次都按公式算，`max_stamina_point` 只是它的落点列（契约 §60.1 第 2 条
  *   「`max_stamina_point` 只作落点列」）；因此**改了天赋 / 技能 / 装备，下一次读取立即体现**，
  *   没有缓存。上限提高**不补满**当前值（`stamina_point` 一个字节都不动）。
- * - **NULL = 未初始化 → 视为满值**：`stamina_point` 为 NULL 时，当前值 = cap。
- *   这不是"体力是 0"——角色卡的数值列本批没有任何写入口，把 NULL 读成 0 会让所有角色一步都走不动；
- *   （D95）副本侧同读法：{@code stamina} 为 NULL → 当前值 = {@code max_stamina}。
+ * - **NULL = 空值 → 按 0**（批次 95 / 契约 §88.2：原「未初始化 = 满值」口径废止，空值与显式 0 不再区分）：
+ *   `stamina_point` 为 NULL 时当前值读出 **0**，不是 cap。所以没填数值的卡进战役后体力是 0、
+ *   走不动——这与「生命空按 0 → 鬼魂态」是同一条口径，修复入口是 NPC 数值编辑 / 验收种子补数值。
+ *   （D95）副本侧同读法：{@code stamina} 为 NULL → 当前值 0。
  * - **扣减**：`cost > 当前值` → **返回 `false` 且一行都不写**（调用方据此给 `40915`）；
  *   够 → 扣减并**把当前值与上限两列一起落库**（未初始化过的角色因此被初始化）；
  * - **永远不为负**：先判后写，非负是判定的结果而不是"夹"出来的；
  * - **回满**（进入战斗 / 每回合）走 {@link #refillByCampaignCharacter} / {@link #refill}：
  *   当前值 = 上限 = cap。探索移动**不回满**——本类只提供入口，何时调用由调用方决定。
  *
- * 角色不存在时 {@link #of} 返回 `(cap,cap)`（等价于一个"未初始化"的空壳）；可读性由调用方
+ * 角色不存在时 {@link #of} 返回 `(0, cap)`（当前值空按 0 的空壳）；可读性由调用方
  * 先判（位置模块里角色存在性是 `40406` / `40302` 那一关的事）。
  */
 @Component
 public class CharacterStaminaStore {
 
-    /** `level` 为 NULL 时的等级口径（kickoff 修订 3）。 */
-    private static final int DEFAULT_LEVEL = 1;
+    /** `level` 为 NULL 时的等级口径（批次 95 / 契约 §88.2：空值按 0；原按 1）。 */
+    private static final int DEFAULT_LEVEL = 0;
 
     /** `agility` 为 NULL 时的敏捷口径（kickoff 修订 3）。 */
     private static final int DEFAULT_AGILITY = 0;
@@ -91,8 +92,8 @@ public class CharacterStaminaStore {
     /**
      * 归一化后的体力。
      *
-     * @param current 「现在还能用多少」——库里为 NULL 时已经是 cap（未初始化 = 满值）
-     * @param cap     上限 = 等级 × 2 + 有效敏捷（等级 NULL 按 1、基础敏捷 NULL 按 0）
+     * @param current 「现在还能用多少」——库里为 NULL 时读出 **0**（批次 95 / 契约 §88.2：空按 0）
+     * @param cap     上限 = 等级 × 2 + 有效敏捷（等级 / 基础敏捷空按 0）
      */
     public record Stamina(int current, int cap) {
     }
@@ -105,14 +106,14 @@ public class CharacterStaminaStore {
                     Integer stored = (Integer) rs.getObject("stamina_point");
                     int cap = capOf((Integer) rs.getObject("level"), (Integer) rs.getObject("agility"),
                             residentAgilityOf(characterId));
-                    return new Stamina(stored == null ? cap : stored, cap);
+                    return new Stamina(stored == null ? 0 : stored, cap);
                 },
                 characterId);
         if (!rows.isEmpty()) {
             return rows.get(0);
         }
         int cap = capOf(null, null, effectiveAttributeService.residentSumsWithoutState(characterId));
-        return new Stamina(cap, cap);
+        return new Stamina(0, cap);
     }
 
     /**
@@ -125,13 +126,14 @@ public class CharacterStaminaStore {
         com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader.EffectiveStats stats =
                 snapshotReader.statsOf(campaignCharacterId);
         if (stats == null) {
-            return of(null);   // 数据被外力改坏：没有镜像也没有实际卡，按"未初始化"空壳处理
+            return of(null);   // 数据被外力改坏：没有镜像也没有实际卡，按"当前 0、上限 0"的空壳处理
         }
         if (stats.source() == com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader.EffectiveStats.Source.SNAPSHOT) {
             Integer cap = stats.mirror().getMaxStamina();
             int capValue = cap == null ? 0 : cap;
             Integer stored = stats.mirror().getStamina();
-            return new Stamina(stored == null ? capValue : stored, capValue);
+            // 当前体力空按 0（批次 95 / 契约 §88.2：不再「未初始化 = 满值」）。
+            return new Stamina(stored == null ? 0 : stored, capValue);
         }
         return of(stats.actual().getCharacterId());
     }
@@ -139,7 +141,7 @@ public class CharacterStaminaStore {
     /**
      * 计算**推导上限**（契约 §60.1 第 2 条）：`等级 × 2 + 基础敏捷 + 常驻三路敏捷`。
      *
-     * `level` NULL → 1、基础 `agility` NULL → 0（kickoff 修订 3 的读法不变）；
+     * `level` / 基础 `agility` 空按 **0**（批次 95 / 契约 §88.2：数值空值一律按 0，原等级按 1）；
      * 「常驻三路敏捷」= 天赋 `EFFECTIVE` + 已装配被动技能 + 已装备物品（不含角色状态 / 战斗增益）。
      * 私有实现细节：调用方只经 {@link #of} 读推导值，不直接调这里。
      */

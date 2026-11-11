@@ -624,7 +624,8 @@ public class PositionService {
     /**
      * 体力够不够。三条口径逐字来自 §16.4 与验收边界：
      *
-     * - **未初始化**（库里 `stamina_point` 为 NULL）→ 视为满值（见 {@link CharacterStaminaStore}）；
+     * - **空值按 0**（库里 `stamina_point` 为 NULL → 0；批次 95 / 契约 §88.2 起不再「未初始化 = 满值」，
+     *   见 {@link CharacterStaminaStore}）；
      * - **恰好等于消耗** → 允许，扣完是 0；
      * - **差 1** → **40915**，且**一行都不写**（所以体力不会被扣成负数）。
      *

@@ -303,13 +303,13 @@ export interface SaveForbiddenRequest {
 /**
  * NPC 角色卡（契约 §5 + **§25.4** 的 17 个数值字段）。
  *
- * 数值字段的读法（此后起；不是我发明的，是 §25.2 第 6/7 条与 §25.4 末段冻结的）：
- * - **建卡不给数值** → 17 个字段全 `null`（旧请求行为不变）；
- * - **只给等级** → 只有 `level` 有值，上限与当前值仍 `null`（上限由属性推导，缺属性不猜）；
- * - **玩家卡**（§28.2 / D35 修订）建卡**也可以给数值**：给了就填、没给仍 `null`
- *   （共用一套视图，不做两份）。
- *
- * 所以界面上 `null` 一律显示「—」，**不要当 0**。
+ * 数值字段的读法：
+ * - **（批次 95 / §88.2 起）读出 NULL 一律按 0**：等级 / 职业等级 / 经验 / 职业经验 / 五项属性 /
+ *   生命 / 精神 / 体力 / 心灵点 / 职业点 的当前值与上限，后端都以 `0` 返回；派生 `attrCap` /
+ *   `expToNextLevel` / `professionExpToNextLevel` 同样空按 0。所以前端展示一律显示 0，
+ *   不再把 `null` 当「没读到」显示「—」。
+ * - 唯一例外：`actionPoint` 维持「NULL 按上限读」（它是「满值」语义，不是空值展示）。
+ * - 类型仍保留 `number | null`：兼容字段未落地 / 老后端，前端格式化函数同时兜底 0。
  */
 export interface NpcCharacterView {
   // ---- 身份类 12 字段 ----
@@ -333,8 +333,10 @@ export interface NpcCharacterView {
   status: string
   createdAt: string | null
   updatedAt: string | null
-  // ---- 数值类 17 字段（§25.4，全部可空）----
+  // ---- 数值类 17 字段（§25.4，全部可空；批次 95 / §88.2 起读出 NULL 一律按 0）----
+  /** 等级；空按 0 读（§88.2 第 3 条，原「战斗按 1 读」已废止）。 */
   level: number | null
+  /** 职业等级；空按 0 读。 */
   professionLevel: number | null
   exp: number | null
   professionExp: number | null
@@ -352,11 +354,11 @@ export interface NpcCharacterView {
   mindPoint: number | null
   professionPoint: number | null
   // ---- 派生字段 3 项（契约 §45.3，只读、不落库）----
-  /** 属性上限 = `level × 10`（五项共用）；`level` 为 `null` → `null`。**只展示，本批不做写入校验**。 */
+  /** 属性上限 = `level × 10`（五项共用；等级空按 0 → 0）。展示按 0；**批次 95 起服务端也用它拦写入**。 */
   attrCap: number | null
-  /** 角色轨「从当前等级升下一级所需」= `100 × level`；`level` 为 `null` → `null`。 */
+  /** 角色轨「从当前等级升下一级所需」= `100 × level`（等级空按 0 → 0）。 */
   expToNextLevel: number | null
-  /** 职业轨「从当前职业等级升下一级所需」；**无职业 → `null`**；曲线表无启用行 / 表外 → 见契约 §45.5。 */
+  /** 职业轨「从当前职业等级升下一级所需」；**无职业 / 曲线缺失 → 0**（§88.2 第 1 条）。 */
   professionExpToNextLevel: number | null
   // ---- （批次 86 / D108）行动点 2 项（契约 §83）。**只展示**：本批不消耗、不拦截任何动作 ----
   /**
@@ -370,8 +372,9 @@ export interface NpcCharacterView {
   /**
    * **行动点上限**（派生值、不落库）= `floor(等级 / 10) + floor(职业等级 / 10) + 1`。
    *
-   * 等级 `NULL` 按 **1** 读；职业等级 `NULL` / 无职业（`professionId` 空）职业项按 **0**；
-   * 整数除法向下取整，结果恒 ≥ 1。例：等级 15 + 职业等级 5 → `1 + 0 + 1 = 2`。
+   * 等级 `NULL` 按 **0** 读（批次 95 / §88.2 第 3 条修订，原按 1）；职业等级 `NULL` / 无职业
+   * （`professionId` 空）职业项按 **0**；整数除法向下取整，结果恒 ≥ 1。
+   * 例：等级 15 + 职业等级 5 → `1 + 0 + 1 = 2`。
    *
    * ⚠️ 与 `attrCap`（等级 × 10）不是一个东西：行动点上限是**每回合回满的少量点数**，
    * 不参与战斗命中 / 伤害 / 先手公式。
@@ -403,8 +406,8 @@ export interface CopyableNpcView {
 /**
  * NPC 建卡请求体（契约 §5 的身份字段 + **§25.2 的数值字段**）。
  *
- * 数值字段**只在建卡时能填**：`PUT /api/npc-characters/{id}` 不收它们（§25.9），
- * 所以这张类型只给 `npcApi.create` 用，改卡请求另写。
+ * 数值字段**建卡时可选**；改卡（`PUT /api/npc-characters/{id}`）自批次 95 / §88.1 起也收
+ * **7 个可选数值字段**（见 {@link UpdateNpcCharacterRequest}），所以这张类型只给 `npcApi.create` 用。
  *
  * 服务端校验顺序（§25.2）：等级为负 → `40000`；五项属性只给一部分 → `40000`；
  * 任一项为负 → `40000`；任一项低于种族值 → `40010`；`Σ(属性 − 种族值) ≠ 10` → `40010`。
@@ -429,7 +432,7 @@ export interface NpcCharacterCreateRequest {
   professionId?: string
   portraitUrl?: string
   background?: string
-  /** 等级；不填 → 后端存 `null`（战斗按 1 读）。**不得为负**。 */
+  /** 等级；不填 → 后端存 `null`（读出按 0 读，§88.2）。**不得为负**。 */
   level?: number
   /** 五项属性**同给同省**：给了就必须五项都给，且每项 ≥ 该种族族值（缺行 / NULL 按 0）。 */
   strength?: number
@@ -439,13 +442,64 @@ export interface NpcCharacterCreateRequest {
   charm?: number
 }
 
+/**
+ * 改 NPC 角色卡请求体（契约 **§88.1**，批次 95 / D117）。
+ *
+ * 在既有 6 个身份类字段之后新增 **7 个可选数值字段**：等级 / 职业等级 / 五项属性。
+ * 仍是「**只改非空项**」：没传的字段保持原样；传 `null` 与没传同义。
+ *
+ * 服务端校验（任一不过即拒、整笔不写；错误码复用既有）：
+ * 1. `level < 0` → `400/40000`；
+ * 2. `professionLevel < 0` → `400/40000`；
+ * 3. 传了 `professionLevel` 但该卡无职业（`professionId` 为空）→ `400/40000`；
+ * 4. 五项属性**只给一部分** → `400/40000`；
+ * 5. 任一项 `< 该种族值`（缺行 / NULL 按 0）→ `400/40010`；
+ * 6. 任一项 `> 等级 × 10`（等级空按 0）→ `400/40000`；
+ * 7. `Σ(属性 − 种族值) > 10 + 5 × max(0, 等级 − 1)` → `400/40000`（额度不足）；
+ * 8. 只改等级 / 职业等级、不传属性时，若卡已有属性且任一项 > 新等级 × 10 → `400/40000`。
+ *
+ * 判断里的「等级」= 本次传了用本次值，否则用库里的当前值；两者都空按 0。
+ * 属性五项同时传时服务端按 §25.3 公式重算三项上限并**回满**当前值。
+ */
+export interface UpdateNpcCharacterRequest {
+  // ---- 身份类 6 项（只改非空项；清空仍无口径）----
+  characterName?: string
+  gender?: string
+  raceId?: string
+  professionId?: string
+  portraitUrl?: string
+  background?: string
+  // ---- 数值类 7 项（批次 95 / §88.1；只改非空项）----
+  /** 等级：整数、**不得为负**；空按 0 读（§88.2）。 */
+  level?: number
+  /** 职业等级：整数、**不得为负**；**无职业时不得提交**（`400/40000`）。 */
+  professionLevel?: number
+  /** 力量（属性最终值，含种族值）；五项**同给同省**。 */
+  strength?: number
+  /** 体质（生命上限来源）。 */
+  constitution?: number
+  /** 精神（精神上限来源）。 */
+  spirit?: number
+  /** 敏捷（体力上限 = 等级×2 + 敏捷）。 */
+  agility?: number
+  /** 魅力。 */
+  charm?: number
+}
+
+/** 改 NPC 卡的**数值子集**（便于页面只传这 7 项时复用类型）。 */
+export type UpdateNpcNumbersPatch = Pick<
+  UpdateNpcCharacterRequest,
+  'level' | 'professionLevel' | 'strength' | 'constitution' | 'spirit' | 'agility' | 'charm'
+>
+
 // ---------- 玩家角色卡 / 开团 ----------
 
 /**
  * 玩家角色卡：**与 `NpcCharacterView` 完全同构**（同一张 `T_CHARACTER`，靠 `characterKind` 区分）。
  *
  * 起数值字段进了共享视图；**（§28.2 / D35）修订**：玩家卡建卡**也会写数值**——
- * 请求给了数值就填，没给仍 `null`（改卡接口仍不收数值，§28.2 末段）。
+ * 请求给了数值就填；没给 → 列仍是 `null`，但**读出按 0**（批次 95 / §88.2）。
+ * 改卡接口仍不收数值（§28.2 末段）；本批**不给玩家卡加数值编辑入口**（§88.1 效力边界）。
  */
 export type PlayerCharacterView = NpcCharacterView
 

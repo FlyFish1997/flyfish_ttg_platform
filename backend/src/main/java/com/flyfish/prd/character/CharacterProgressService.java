@@ -42,28 +42,33 @@ import java.util.List;
  *
  * 五项增量（每项可空 = 0，给了必须 ≥ 1、至少一项；由 {@code CharacterGrowthService} 解析校验）：
  * 1. 五项基础属性必须全部已初始化，否则 {@code 40000}；
- * 2. 加后任一项 `> 等级 × 10`（等级 NULL 按 1）→ {@code 40000}（业务规则 §19.3：超限一律 40000、不新增错误码）；
+ * 2. 加后任一项 `> 等级 × 10`（等级 NULL 按 0）→ {@code 40000}（业务规则 §19.3：超限一律 40000、不新增错误码）；
  * 3. 增量合计 `> attr_point` → {@link ErrorCode#ATTRIBUTE_POINT_NOT_ENOUGH}（40959）。
  * 通过后：五项 += 增量、`attr_point -= 合计`、重算三项上限（当前值不变）。**只增不减**。
  *
  * # 行动点上限（批次 86，契约 §83 / 业务规则 §39）
  *
  * 当前行动点只存「当前值」两列（实际卡 / 战役副本），**上限是推导值**：
- * `floor(等级 / 10) + floor(职业等级 / 10) + 1`（等级 NULL 按 1，职业等级 NULL / 无职业按 0）。
+ * `floor(等级 / 10) + floor(职业等级 / 10) + 1`（等级 NULL 按 **0**、职业等级 NULL / 无职业按 0）。
  * 唯一实现在 {@link #actionPointCapOf(Integer, Integer)}，实际卡视图 / `/board` /
  * 建卡初始化 / 拉卡镜像 / 启用 / 每战役回合回满共用。**本批不实现消耗、不拦截任何动作、
  * 不加错误码**（用户拍板「先把字段加上去，怎么消耗之后会再定」）。
  *
  * # 历史空值怎么读（全项目一条读法）
  *
- * `level` / `profession_level` 为 `NULL` 时按 **1** 起算（与 `BattleService.DEFAULT_LEVEL`、
- * `CharacterStaminaStore`、「等级未填按 1 读」同一口径）；`attr_point` 为 `NULL` 按 **0** 读。
+ * `level` / `profession_level` 为 `NULL` 时按 **0** 起算（批次 95 / 契约 §88.2 第 3 条，
+ * 原按 1）；`attr_point` 为 `NULL` 按 **0** 读。判定里的负等级同样按 0 兜底。
  */
 @Service
 public class CharacterProgressService {
 
-    /** 角色轨：等级未填时按 1 读（全项目一条读法）。 */
-    private static final int DEFAULT_LEVEL = 1;
+    /**
+     * 角色轨：等级未填时按 **0** 读（批次 95 / 契约 §88.2 第 3 条，原按 1）。
+     *
+     * <p>于是 `attrCapOf(null) = 0`、`roleExpToNextLevel(null) = 0`、
+     * `actionPointCapOf(null, …) = 1`（0 / 10 + 0 + 1）；职业等级同一条读法。
+     */
+    private static final int DEFAULT_LEVEL = 0;
 
     /** 角色轨阈值系数：从 N 升 N+1 需 `100 × N`（契约 §45.2 第 1 条）。 */
     private static final int ROLE_LEVEL_EXP_STEP = 100;
@@ -228,7 +233,7 @@ public class CharacterProgressService {
     // ==================== 视图 / 判定用的派生口径（唯一实现） ====================
 
     /**
-     * 角色轨「从当前等级升下一级所需」= `100 × 等级(按 1 读)`（契约 §45.3 / §81.4；
+     * 角色轨「从当前等级升下一级所需」= `100 × 等级(按 0 读)`（契约 §45.3 / §81.4；
      * 与 {@code NpcCharacterView} 的 `expToNextLevel` 同式，本批 `/board` 也用它）。
      */
     public int roleExpToNextLevel(Integer level) {
@@ -239,7 +244,7 @@ public class CharacterProgressService {
         return levelValue * ROLE_LEVEL_EXP_STEP;
     }
 
-    /** 属性上限 = `等级(按 1 读) × 10`（业务规则 §4.2；五项基础属性共用）。 */
+    /** 属性上限 = `等级(按 0 读) × 10`（业务规则 §4.2；五项基础属性共用）。 */
     public int attrCapOf(Integer level) {
         int levelValue = levelOf(level);
         if (levelValue > Integer.MAX_VALUE / ATTR_CAP_PER_LEVEL) {
@@ -252,10 +257,10 @@ public class CharacterProgressService {
      * **行动点上限（唯一公式实现）**（批次 86，契约 §83.2 / 业务规则 §39）：
      * `floor(等级 / 10) + floor(职业等级 / 10) + 1`。
      *
-     * <p>读法与全项目一致：`level` 为 `NULL` 按 **1**、`professionLevel` 为 `NULL` 按 **0**
-     * （无职业时调用方传 `null`，见下面那个重载）；整数除法即向下取整，结果**恒 ≥ 1**。
-     * 等级不设上限，但结果收敛到 {@link Integer#MAX_VALUE}（公式本身不会溢出：两项都还是 int，
-     * 商之和 + 1 仍 < 2^31；这里用 long 只是把「收敛」写成显式行为）。
+     * <p>读法与全项目一致：`level` 为 `NULL` 按 **0**（批次 95 / 契约 §88.2 第 3 条，原按 1）、
+     * `professionLevel` 为 `NULL` 按 **0**（无职业时调用方传 `null`，见下面那个重载）；
+     * 整数除法即向下取整，结果**恒 ≥ 1**。等级不设上限，但结果收敛到 {@link Integer#MAX_VALUE}
+     * （公式本身不会溢出：两项都还是 int，商之和 + 1 仍 < 2^31；这里用 long 只是把「收敛」写成显式行为）。
      *
      * <p>三个消费点共用它：实际卡视图（{@code NpcCharacterView}）、`/board`（生效卡面）、
      * 每战役回合推进 / 拉卡 / 启用的回满写入。**任何地方都不许再写第二份行动点上限公式。**
@@ -275,7 +280,15 @@ public class CharacterProgressService {
         return actionPointCapOf(level, blankToNull(professionId) == null ? null : professionLevel);
     }
 
-    /** 角色轨**现在可升**：`exp ≥ 累计门槛`（`exp` 为 NULL 按 0 读；等级 NULL 按 1 读）。 */
+    /**
+     * 角色轨**现在可升**：`exp ≥ 累计门槛`（`exp` 为 NULL 按 0 读；等级 NULL 按 0 读）。
+     *
+     * <p>⚠️ 已知边界（批次 95 / §88.2 第 3 条的字面结果，**有意保留、未加 `level > 0` 兜底**）：
+     * 等级按 0 读时累计门槛 `50 × 0 × 1 = 0`，所以「未填等级」的卡在 `exp ≥ 0` 时判定为**可升**
+     * （0 → 1 级只是补上「未初始化」这一级，且 1 级本身不需要经验）。若日后决定关闭这个入口，
+     * 必须**同时**改本方法与副本侧 `CampaignSnapshotManager#levelUp` 的内联门槛，否则实际卡 /
+     * 战役副本会分叉；`/board` 的派生布尔调用本方法，会自动跟随。
+     */
     public boolean roleLevelUpAvailable(Integer exp, Integer level) {
         return nonNull(exp) >= cumulativeRoleExpToNextLevel(levelOf(level));
     }
@@ -309,6 +322,11 @@ public class CharacterProgressService {
     /**
      * 职业轨**现在可升**：有职业 + 曲线非空 + `profession_exp ≥ 累计门槛`。
      * 曲线为空 / 无职业 → `false`（不是错误，只是不可点）。
+     *
+     * <p>⚠️ 已知边界（同 {@link #roleLevelUpAvailable}）：职业等级按 0 读时累计门槛为 0，
+     * 所以「有职业但职业等级未初始化」的卡（建卡常态）在 `profession_exp ≥ 0` 时判定为可升，
+     * 第一次点击是 0 → 1。这是 §88.2 第 3 条的字面口径；若日后要关闭，同样必须与实际卡 /
+     * 副本侧两处实现同步改，不能只改这里。
      */
     public boolean professionLevelUpAvailable(String professionId, Integer professionLevel,
                                              Integer professionExp) {

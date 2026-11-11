@@ -66,8 +66,8 @@ import java.util.concurrent.ThreadLocalRandom;
  *    **不动 `T_CHARACTER.status`**、**不新增阵亡 / 退役码值**（决策 34）；
  * 5. **体力不会被扣成负数**：不足直接 `40915`，先判后写（校验第 27 条）。
  *    **体力读写只有一份实现**——`position/CharacterStaminaStore`（Lead 裁定 Q2）：
- *    `NULL = 未初始化 → 视为满值`（上限 = 等级 × 2 + 敏捷，`level` NULL 视为 1、`agility` NULL 视为 0），
- *    扣减时把当前值与上限一起落库，所以本类**一行体力 SQL 都没有**；
+ *    `NULL` 读出按 **0**（批次 95 / 契约 §88.2：数值空值一律按 0；上限 = 等级 × 2 + 敏捷，
+ *    `level` / `agility` NULL 都按 0），扣减时把当前值与上限一起落库，所以本类**一行体力 SQL 都没有**；
  * 6. **跨界引用拦在查询条件里**：参战者查询一律带 `battle_id` 条件、角色卡查询一律判
  *    「属于本战役且在用」，所以"拿别场战斗的参战者 / 别场战役的卡"根本查不出来 → `40413` / `40400`。
  *
@@ -162,7 +162,8 @@ import java.util.concurrent.ThreadLocalRandom;
  *
  * # （契约 §75 / 业务规则 §32）在这份实现上的增量：生命值 ≤ 0 的鬼魂态
  *
- * - **鬼魂闸**（§75.4 第 2 条）：行动者**生效生命值 ≤ 0** 时，战役层动作端点只接受 `END_TURN`，
+ * - **鬼魂闸**（§75.4 第 2 条 / 契约 §88.2 第 4 条）：行动者**生效生命值 ≤ 0（空按 0）**时，
+ *   战役层动作端点只接受 `END_TURN`，
  *   其余 6 种 → `40916`（{@link #requireGhostCanOnlyEndTurn}，两个分支共用一份实现）；
  *   战斗内既有的 `requireFightable`（`40916`）**对 `END_TURN` 放行**——否则倒下的角色
  *   永远结束不掉自己的回合。判定用生命值（`CampaignSnapshotReader` 唯一读口）而不是
@@ -180,10 +181,10 @@ public class BattleService {
     private static final int BASE_HIT_VALUE = 10;
 
     /**
-     * `level` 为 NULL 时的等级口径 = **1**（Lead 裁定：全队只留一条读法）。
+     * `level` 为 NULL 时的等级口径 = **0**（批次 95 / 契约 §88.2：等级读空按 0，原按 1）。
      * 体力那半由 {@code CharacterStaminaStore} 按同一口径算，本类只用于职业点上限与经验等级差。
      */
-    private static final int DEFAULT_LEVEL = 1;
+    private static final int DEFAULT_LEVEL = 0;
 
     /** 格子加成：`T_ATTR_VALUE.attr_code`（字典 `MAP_ATTR`）。 */
     private static final String ATTR_HIT = "HIT";
@@ -265,7 +266,7 @@ public class BattleService {
     private final com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager;
     /**
      * **体力的唯一实现**（Lead 裁定 Q2）：本类不写任何体力 SQL，只调它的
-     * `of` / `deduct` / `refill`；口诀是「NULL = 未初始化 → 视为满值」。
+     * `of` / `deduct` / `refill`；口径是「数值空值一律按 0」（批次 95 / 契约 §88.2）。
      */
     private final CharacterStaminaStore staminaStore;
     /** 字典码值校验（`attrCode` / `sourceType` 必须是启用项 → 否则 `40000`）。 */
@@ -3560,8 +3561,10 @@ public class BattleService {
      *   但生命值仍是 0——按状态判就会漏掉这条；
      * - 反过来 `UNFIGHTABLE` 也可能来自其他数据修正，按生命值判才是本规则要的那件事。
      *
-     * 生命值为 `NULL`（数值列未初始化）**不算鬼魂态**（业务规则 §32 R1：与「真的是 0」必须分得开），
-     * 所以这里要求 `health != null` 才拦。
+     * **生效生命值 ≤ 0（空按 0）即鬼魂态**（批次 95 / 契约 §88.2 第 4 条：原「NULL 不算鬼魂态」
+     * 的旧口径已废止）——所以 `null` 与 `0` 在这里是同一件事：都拦。
+     * 读口 {@code CampaignSnapshotReader} 已把空值按 0 返回，这里的 `== null` 只是防
+     * 「生效卡面整份读不到」的脏数据（也按 0 / 鬼魂处理）。
      *
      * 两个分支（战斗内 / 战役层）共用这一份实现：调用它在 {@link #executeCampaignAction}
      * 的战斗内分支（`requireFightable` 之前）与战役层分支（`requireCampaignCurrentActor` 之前）。
@@ -3576,7 +3579,7 @@ public class BattleService {
         com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader.EffectiveStats stats =
                 campaignSnapshotReader.statsOf(campaignCharacterId);
         Integer health = stats == null ? null : stats.healthPoint();
-        if (health != null && health <= 0) {
+        if (health == null || health <= 0) {
             throw new BizException(ErrorCode.CHARACTER_NOT_FIGHTABLE,
                     "角色生命值已归零，本回合只能结束回合");                          // 40916
         }
@@ -3803,6 +3806,9 @@ public class BattleService {
      *
      * **体力不在这里**：它的读写在 {@code position/CharacterStaminaStore}（唯一实现，Lead 裁定 Q2），
      * 所以这个 record 既不读 `stamina_point` 也不读 `max_stamina_point`——同一个人体力从哪来只有一处。
+     *
+     * **数值空值一律按 0**（批次 95 / 契约 §88.2）：等级与五项属性在读出时就归一成 0，
+     * 消费方不必再判 `null`（「未初始化」与「显式 0」不再区分）。
      */
     private CharacterStats statsOf(String characterId) {
         if (characterId == null) {
@@ -3812,7 +3818,7 @@ public class BattleService {
                 "select level, strength, constitution, spirit, agility, charm, health_point"
                         + " from public.t_character where character_id = ?",
                 rs -> rs.next() ? new CharacterStats(
-                        rs.getObject("level", Integer.class), nz(rs, "strength"), nz(rs, "constitution"),
+                        nz(rs, "level"), nz(rs, "strength"), nz(rs, "constitution"),
                         nz(rs, "spirit"), nz(rs, "agility"), nz(rs, "charm"),
                         rs.getObject("health_point", Integer.class)) : null,
                 characterId);
@@ -3993,9 +3999,8 @@ public class BattleService {
     /**
      * 职业点上限 = `等级 × 10 + 天赋修正(0) + 物品修正(0)`（§3.5）；下限 0。
      *
-     * **`level` 为 NULL 一律视为 1**（Lead 裁定：全队只留一条读法，与体力一致）。
-     * 所以这里读的是**可空**的 {@code CharacterStats.level}——"等级没初始化（NULL）"与
-     * "等级真的是 0"是两回事，折成同一个 int 就再也分不开了。
+     * **`level` 为 NULL 一律按 0**（批次 95 / 契约 §88.2：等级空按 0，原按 1）——与
+     * {@code CharacterStaminaStore} 同一读法；`statsOf` 已把空值归一成 0，这里的兜底只为防脏数据。
      */
     private int professionCap(CharacterStats stats) {
         int level = stats.level() == null ? DEFAULT_LEVEL : stats.level();
@@ -4175,8 +4180,8 @@ public class BattleService {
     }
 
     /**
-     * 角色的公式输入。`level` **可空**：NULL = 没初始化（按 {@link #DEFAULT_LEVEL} 读成 1），
-     * 0 = 真的是 0 级——两者不能折成同一个 int。
+     * 角色的公式输入。数值空值**读出时已归一成 0**（批次 95 / 契约 §88.2：空值一律按 0，
+     * 「未初始化」与「显式 0」不再区分），所以 `level` 不会因为没初始化而变出别的等级。
      */
     private record CharacterStats(Integer level, int strength, int constitution, int spirit, int agility, int charm,
                                   Integer healthPoint) {

@@ -110,6 +110,7 @@ import type {
   TradeItemSpec,
   TradeRequestView,
   TradeView,
+  UpdateNpcCharacterRequest,
   UpdateProfessionCurveRequest,
   UpdateProfileRequest,
   UpsertCellsResponse,
@@ -578,17 +579,14 @@ export const npcApi = {
   listMine: () => http.get<NpcCharacterView[]>('/api/npc-characters'),
   get: (characterId: string) => http.get<NpcCharacterView>(`/api/npc-characters/${characterId}`),
 
-  update: (
-    characterId: string,
-    body: {
-      characterName?: string
-      gender?: string
-      raceId?: string
-      professionId?: string
-      portraitUrl?: string
-      background?: string
-    }
-  ) => http.put<NpcCharacterView>(`/api/npc-characters/${characterId}`, body),
+  /**
+   * 改卡（契约 §5.1 + **§88.1** 批次 95）：身份类字段与 **7 个可选数值字段**都走这一个端点。
+   *
+   * **只改非空项**：没传的字段保持原样。数值编辑（等级 / 职业等级 / 五项属性）的校验与
+   * 派生重算（三项上限重算并回满）全在服务端；页面只做同口径预检。
+   */
+  update: (characterId: string, body: UpdateNpcCharacterRequest) =>
+    http.put<NpcCharacterView>(`/api/npc-characters/${characterId}`, body),
 
   enable: (characterId: string) => http.post<NpcCharacterView>(`/api/npc-characters/${characterId}/enable`),
   disable: (characterId: string) => http.post<NpcCharacterView>(`/api/npc-characters/${characterId}/disable`),

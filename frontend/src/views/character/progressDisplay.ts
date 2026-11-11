@@ -8,14 +8,22 @@ import type { NpcCharacterView } from '../../api/types'
  * 四处各抄一遍「等级 N → M（+K 级）」迟早会有一处改漏；这里只有一份实现，页面只负责摆放。
  *
  * 三条必须照契约的文字口径：
- * 1. `null` 一律显示「—」，**不要当 0**（§25.4 / §45.3 的派生字段都可空）；
- * 2. 属性上限 = `level × 10`，是**五项共用**一个值（§45.3 ①）；
- * 3. 无职业时**不显示职业行**，职业轨字段为 `null`（§45.3 ② / §45.4）。
+ * 1. **空值一律显示 `0`**（批次 95 / §88.2 / 业务规则 §40 R4：角色数值列读出 NULL 一律按 0，
+ *    展示与逻辑同一口径）；「未初始化」与「显式 0」不再区分。
+ *    唯一例外是**「没有上限」这种事实**（如 `maxMindPoint`）不属于空值，仍按调用方给的方式显示「—」。
+ * 2. 属性上限 = `level × 10`，是**五项共用**一个值（§45.3 ①；等级空按 0 → 上限 0）；
+ * 3. 无职业时**不显示职业行**（调用方先用 `hasProfession` 判），职业轨字段的「无职业」语义由
+ *    结构区分（`professionId` 为空），不靠 `null` 显示成「—」。
  */
 
-/** 可空数值的统一显示：`null` / `undefined` → 「—」（不要当 0）。 */
+/**
+ * 可空数值的统一显示：`null` / `undefined` → `'0'`（批次 95 / §88.2 第 1 条）。
+ *
+ * 为什么不再显示「—」：后端读口已把角色数值列的 NULL 按 0 返回，前端再兜一层 0，
+ * 让「建卡没填数值」的卡在 NPC 详情 / 我的角色卡 / 回执里都显示 `0`，而不是让人误以为「没读到」。
+ */
 export function numText(value: number | null | undefined): string {
-  return value === null || value === undefined ? '—' : String(value)
+  return value === null || value === undefined ? '0' : String(value)
 }
 
 /** 是否显示职业轨：只有 `professionId` 非空才显示（契约 §45.4「无职业不显示职业行」）。 */
@@ -25,7 +33,7 @@ export function hasProfession(character: Pick<NpcCharacterView, 'professionId'> 
 
 /**
  * 角色轨经验进度：「当前经验 / 到下一级还需 X」（X = `expToNextLevel` = `100 × level`）。
- * 等级为 `null` 时后端给 `null` → 显示「—」，不猜。
+ * 等级为 `null`（按 0 读）时后端给 0 → 显示「0 / 到下一级还需 0」。
  */
 export function expProgressText(character: NpcCharacterView | null | undefined): string {
   return `${numText(character?.exp)} / 到下一级还需 ${numText(character?.expToNextLevel)}`
@@ -33,7 +41,7 @@ export function expProgressText(character: NpcCharacterView | null | undefined):
 
 /**
  * 职业轨经验进度：无职业 → 空串（调用方据此不渲染职业行）；
- * 有职业但曲线表空 / 表外 → 后端给 `null` → 显示「—」（契约 §45.5 边界 ③）。
+ * 有职业但曲线表空 / 表外 → 后端按 §88.2 给 0（不再给 `null`）→ 显示 0。
  */
 export function professionExpProgressText(character: NpcCharacterView | null | undefined): string {
   if (!hasProfession(character)) {
@@ -42,7 +50,7 @@ export function professionExpProgressText(character: NpcCharacterView | null | u
   return `${numText(character?.professionExp)} / 到下一级还需 ${numText(character?.professionExpToNextLevel)}`
 }
 
-/** 属性「当前值 / 上限」：上限是 `attrCap`（五项共用）；`attrCap` 为 `null` 时右侧也显示「—」。 */
+/** 属性「当前值 / 上限」：上限是 `attrCap`（五项共用）；空值按 §88.2 显示 0。 */
 export function attrWithCap(value: number | null | undefined, attrCap: number | null | undefined): string {
   return `${numText(value)} / ${numText(attrCap)}`
 }

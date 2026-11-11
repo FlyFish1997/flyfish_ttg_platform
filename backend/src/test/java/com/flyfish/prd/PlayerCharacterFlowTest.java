@@ -260,9 +260,9 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
     }
 
     /**
-     * **改卡接口仍不收数值**（§28.2 第 4 条 / §25.9）：请求体里塞 `level` / `exp` / `strength` /
+     * **改卡接口仍不收数值**（§28.2 第 4 条 / §88.1 效力边界）：请求体里塞 `level` / `exp` / `strength` /
      * `healthPoint` 也不进库、不进值。这张卡建卡时没给数值——批次 83 / D104 起等级由服务端固定为 1
-     * （契约 §80.1 R2），其余 16 项仍全 `null`；
+     * （契约 §80.1 R2），其余列仍全 `null`、**视图按 §88.2 读成 0**；
      * 「建卡带了数值、PUT 也改不动」的加强版见 {@link PlayerCharacterNumericFlowTest}。
      */
     @Test
@@ -279,7 +279,7 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
         assertThat(body.get("characterName")).isEqualTo("改名了");
         assertThat(body.keySet()).as("字段集合不变").containsExactlyInAnyOrderElementsOf(CARD_FIELDS);
         assertThat(body.get("level")).as("请求里的数值字段不被读取；等级保持建卡时的固定 1").isEqualTo(1);
-        assertThat(body.get("strength")).isNull();
+        assertThat(body.get("strength")).as("列仍 NULL → 视图按 §88.2 读成 0").isEqualTo(0);
         assertThat(numericColumnsWritten(cardId)).as("数值列只该有建卡固定写入的 level 一项").isOne();
     }
 
@@ -456,7 +456,7 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
                 "userId", userIdOf(victim)), token);
 
         assertThat(data(resp).get("userId")).isEqualTo(userIdOf(token));
-        assertThat(countCards(userIdOf(victim), "PLAYER")).as("受害者名下不该多出卡").isZero();
+        assertThat(countCards(userIdOf(victim), "PLAYER")).as("受害者名下不该多出卡").isEqualTo(0);
     }
 
     // ---------- 辅助 ----------

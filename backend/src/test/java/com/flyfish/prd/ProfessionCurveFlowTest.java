@@ -526,11 +526,11 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
         assertThat(awarded.get("professionLevelsGained")).isEqualTo(0);
         assertThat(professionLevelOfCharacter(upgradedCard)).as("职业等级一个字段都不写").isNull();
 
-        data(levelUp(world, upgradedCc));   // 1 → 2（角色轨同时 1 → 2）
-        Map<String, Object> second = data(levelUp(world, upgradedCc));   // 2 → 3（累计 300）
-        assertThat(second.get("professionLevelsGained")).as("第二次点击职业轨 2 → 3").isEqualTo(1);
+        data(levelUp(world, upgradedCc));   // 1 → 2（角色轨同时 1 → 2；职业等级 0 → 1）
+        Map<String, Object> second = data(levelUp(world, upgradedCc));   // 角色 2 → 3（累计 300）
+        assertThat(second.get("professionLevelsGained")).as("第二次点击职业轨 1 → 2").isEqualTo(1);
         assertThat(professionLevelOfCharacter(upgradedCard))
-                .as("端点写入的曲线（100 + 200）被读到 → 两次点击后职业 3 级").isEqualTo(3);
+                .as("职业等级 NULL 按 0 读（§88.2）→ 两次点击后职业 2 级").isEqualTo(2);
         assertThat(professionExpOfCharacter(upgradedCard)).isEqualTo(300);
 
         // ---------- ② 停用两行后：曲线为空，手动升级不再升职业轨 ----------
@@ -543,11 +543,12 @@ class ProfessionCurveFlowTest extends AbstractApiTest {
         Map<String, Object> flat = data(levelUp(world, flatCc));
         assertThat(flat.get("professionLevelsGained"))
                 .as("停用行不参与升级：曲线为空 → 职业轨不升（§50.1 第 4 条）").isEqualTo(0);
-        assertThat(flat.get("professionLevelBefore")).as("有职业但等级 NULL 按 1 读").isEqualTo(1);
+        assertThat(flat.get("professionLevelBefore"))
+                .as("有职业但职业等级 NULL → 按 0 读（批次 95 / §88.2 第 3 条，原按 1）").isEqualTo(0);
         assertThat(professionLevelOfCharacter(flatCard)).as("职业等级一个字段都不写").isNull();
         assertThat(professionExpOfCharacter(flatCard)).as("职业经验照常累加").isEqualTo(300);
         assertThat(data(get("/api/npc-characters/" + flatCard, shop)).get("professionExpToNextLevel"))
-                .as("曲线为空 → 到下一级所需为 null").isNull();
+                .as("曲线为空 → 到下一级所需按 0 读（§88.2：无职业 / 曲线缺失 → 0）").isEqualTo(0);
     }
 
     // ==================== 辅助：HTTP ====================

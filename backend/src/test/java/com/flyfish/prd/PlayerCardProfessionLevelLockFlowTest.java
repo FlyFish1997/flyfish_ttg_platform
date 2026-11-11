@@ -82,7 +82,7 @@ class PlayerCardProfessionLevelLockFlowTest extends AbstractApiTest {
         assertThat(body.get("maxStaminaPoint")).as("体力上限 = 等级×2 + 敏捷 = 1×2 + 2").isEqualTo(4);
         assertThat(body.get("attrCap")).as("等级 1 → 属性上限 10").isEqualTo(10);
         assertThat(body.get("expToNextLevel")).as("等级 1 → 到下一级需 100").isEqualTo(100);
-        assertThat(body.get("professionExpToNextLevel")).as("无职业 → null").isNull();
+        assertThat(body.get("professionExpToNextLevel")).as("无职业 → 0（§88.2）").isEqualTo(0);
     }
 
     @Test
@@ -98,7 +98,7 @@ class PlayerCardProfessionLevelLockFlowTest extends AbstractApiTest {
         Map<String, Object> body = data(resp);
         assertThat(body.get("level")).isEqualTo(1);
         assertThat(body.get("professionId")).isNull();
-        assertThat(body.get("strength")).as("五属性仍不写").isNull();
+        assertThat(body.get("strength")).as("五属性列仍不写；视图按 §88.2 读成 0").isEqualTo(0);
         assertThat(body.get("attrCap")).as("等级直接算派生，不因属性为空而 null").isEqualTo(10);
         assertThat(body.get("expToNextLevel")).isEqualTo(100);
     }

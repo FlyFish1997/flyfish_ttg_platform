@@ -13,17 +13,18 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * NPC 建卡的数值字段（契约 §25.2 / §25.3 / §25.4）。
+ * NPC 建卡的数值字段（契约 §25.2 / §25.3 / §25.4；视图空值按 0 见批次 95 / §88.2）。
  *
  * 判据编号对应 `.probe/BATCH17-KICKOFF.md` §6：
- * B1（写数值 + 派生上限）、B2（旧请求全 null）、B3（只给一部分 → 40000）、
+ * B1（写数值 + 派生上限）、B2（旧请求：列不写、视图 17 项按 0）、B3（只给一部分 → 40000）、
  * B4（属性为负 → 40000）、B5（合计 ≠ 10 → 40010）、B6（低于种族值 → 40010）、
- * B7（只给等级）、
- * B13（玩家卡**不给数值**时 17 字段仍全 null——§28.2 起玩家卡也能带数值，
+ * B7（只给等级：列不写、视图派生按 0）、
+ * B13（玩家卡**不给数值**时只写等级 1、其余视图按 0——§28.2 起玩家卡也能带数值，
  * 这条守的是「旧请求行为一字不变」的那一侧；玩家卡带数值见 {@link PlayerCharacterNumericFlowTest}）。
  *
  * 「无种族行按 0 读」由 B1 覆盖：那个用例的种族**只存在于 `T_RACE`、没有 `T_RACE_ATTR` 行**，
  * 所以五项种族值全是 0，属性合计正好 10。PUT 之后建卡生效见 {@link RaceAttrFlowTest#raceValuesTakeEffectOnNpcCreation}。
+ * 改卡端点的数值编辑（校验 1..8 / 派生重算 / attr_point）见 {@link NpcNumericEditFlowTest}。
  */
 class NpcCharacterNumericFlowTest extends AbstractApiTest {
 
@@ -72,17 +73,25 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(body.get("maxStaminaPoint")).as("体力上限 = 等级×2 + 敏捷").isEqualTo(3 * 2 + 2);
         assertThat(body.get("staminaPoint")).isEqualTo(3 * 2 + 2);
 
-        // 本批不开放的五项保持 NULL（§4.5 第 5 条）
-        assertThat(body.get("professionLevel")).isNull();
-        assertThat(body.get("exp")).isNull();
-        assertThat(body.get("professionExp")).isNull();
-        assertThat(body.get("mindPoint")).isNull();
-        assertThat(body.get("professionPoint")).isNull();
+        // 本批不开放的五项读出 NULL 按 0（批次 95 / 契约 §88.2 第 1 条；列仍保持 NULL）
+        assertThat(body.get("professionLevel")).isEqualTo(0);
+        assertThat(body.get("exp")).isEqualTo(0);
+        assertThat(body.get("professionExp")).isEqualTo(0);
+        assertThat(body.get("mindPoint")).isEqualTo(0);
+        assertThat(body.get("professionPoint")).isEqualTo(0);
+        // 派生 3 项同样按 0 读（等级 3 → attrCap 30 / 到下一级 300）
+        assertThat(body.get("attrCap")).as("等级 3 × 10").isEqualTo(30);
+        assertThat(body.get("expToNextLevel")).as("100 × 等级 3").isEqualTo(300);
+        assertThat(body.get("professionExpToNextLevel")).as("无职业 → 0").isEqualTo(0);
     }
 
-    /** §25.3：等级未填时按 **1** 读（与战斗同一条读法），而不是按 0。 */
+    /**
+     * 等级未填：**建卡派生公式与读侧同一读法，都按 0**（批次 95 / 契约 §88.2 第 3 条；
+     * Lead 2026-11-11 裁定建卡也按 0，避免「落点列当前值 > 读侧推导上限」）——所以
+     * 落点列与视图都是 `0×2 + 敏捷 4 = 4`。
+     */
     @Test
-    void missingLevelIsReadAsOneInStaminaFormula() {
+    void missingLevelIsReadAsZeroInCreateFormulaToo() {
         String shop = createShopAndLogin("it_num_lv0_" + suffix);
 
         ResponseEntity<Map> resp = post("/api/npc-characters", Map.of(
@@ -92,15 +101,23 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
-        assertThat(body.get("level")).as("未填 → NULL，不写 1").isNull();
-        assertThat(body.get("maxStaminaPoint")).as("等级按 1 读：1×2 + 敏捷 4").isEqualTo(6);
-        assertThat(body.get("staminaPoint")).isEqualTo(6);
+        assertThat(body.get("level")).as("未填 → 列 NULL，视图按 0 读（不写 1）").isEqualTo(0);
+        assertThat(body.get("maxStaminaPoint")).as("建卡/读侧等级均按 0：0×2 + 敏捷 4").isEqualTo(4);
+        assertThat(body.get("staminaPoint")).as("落点列与上限一致").isEqualTo(4);
+        assertThat(body.get("attrCap")).as("等级 0 → 属性上限 0").isEqualTo(0);
+        assertThat(body.get("expToNextLevel")).isEqualTo(0);
+        // 落点列本身：等级 NULL、体力两列按 0×2+4 写入（不再是 1×2+4 = 6）
+        String cardId = body.get("characterId").toString();
+        assertThat(column(cardId, "level")).isNull();
+        assertThat(column(cardId, "max_stamina_point")).isEqualTo(4);
+        assertThat(column(cardId, "stamina_point")).isEqualTo(4);
+        assertThat(column(cardId, "action_point")).isEqualTo(1);
     }
 
-    // ---------- B2：旧请求行为一字不变 ----------
+    // ---------- B2：旧请求行为（数值列仍不写，视图按 0 读） ----------
 
     @Test
-    void oldRequestWithoutNumbersKeepsAllSeventeenNull() {
+    void oldRequestWithoutNumbersReadsAllNumbersAsZero() {
         String shop = createShopAndLogin("it_num_b2_" + suffix);
 
         // 此前 raceId / gender 必填，但数值六项仍然可以一个都不给
@@ -111,7 +128,15 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
         assertThat(body).containsKeys(NUMERIC_FIELDS.toArray(String[]::new));
-        assertAllNull(body);
+        // §88.2：视图 18 个数值字段读出 NULL 一律按 0（这一支等级 / 体力上限也全 0）
+        assertAllZero(body);
+        assertThat(body.get("attrCap")).isEqualTo(0);
+        assertThat(body.get("expToNextLevel")).isEqualTo(0);
+        assertThat(body.get("professionExpToNextLevel")).isEqualTo(0);
+        // 但**列**仍是 NULL（「没给就不写」，§88.2 第 7 条）：抽两个代表列钉住
+        String cardId = body.get("characterId").toString();
+        assertThat(column(cardId, "level")).as("列仍 NULL").isNull();
+        assertThat(column(cardId, "stamina_point")).as("列仍 NULL").isNull();
     }
 
     // ---------- B3 / B4 / B5：参数校验 ----------
@@ -212,21 +237,32 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
         assertThat(body.get("level")).isEqualTo(7);
-        // 上限与当前值不写（缺属性不猜，§25.2 第 7 条）
-        assertThat(body.get("maxHealthPoint")).isNull();
-        assertThat(body.get("healthPoint")).isNull();
-        assertThat(body.get("maxSpiritPoint")).isNull();
-        assertThat(body.get("spiritPoint")).isNull();
-        assertThat(body.get("maxStaminaPoint")).isNull();
-        assertThat(body.get("staminaPoint")).isNull();
+        // 上限与当前值**列**不写（缺属性不猜，§25.2 第 7 条）——落点列仍 NULL
+        String cardId = body.get("characterId").toString();
+        assertThat(column(cardId, "max_health_point")).isNull();
+        assertThat(column(cardId, "health_point")).isNull();
+        assertThat(column(cardId, "max_spirit_point")).isNull();
+        assertThat(column(cardId, "spirit_point")).isNull();
+        assertThat(column(cardId, "max_stamina_point")).isNull();
+        assertThat(column(cardId, "stamina_point")).isNull();
+        // 视图按 §88.2 的读法：生命 / 精神空列 → 0；体力上限是推导值（等级 7×2 + 敏捷 0）
+        assertThat(body.get("healthPoint")).isEqualTo(0);
+        assertThat(body.get("maxHealthPoint")).isEqualTo(0);
+        assertThat(body.get("spiritPoint")).isEqualTo(0);
+        assertThat(body.get("maxSpiritPoint")).isEqualTo(0);
+        assertThat(body.get("staminaPoint")).as("当前体力列空 → 0").isEqualTo(0);
+        assertThat(body.get("maxStaminaPoint")).as("推导上限：7×2 + 0").isEqualTo(14);
+        assertThat(body.get("attrCap")).as("等级 7 × 10").isEqualTo(70);
+        assertThat(body.get("expToNextLevel")).as("100 × 等级 7").isEqualTo(700);
     }
 
     // ---------- 客户端不得提交派生值（§25.2 末段）----------
 
     /**
-     * 上限与当前值由服务端推导（§25.3），请求里塞 `max_*` / `healthPoint` 也**不会被读取**。
+     * 上限与当前值由服务端推导（§25.3 / §88.1），请求里塞 `max_*` / `healthPoint` 也**不会被读取**。
      *
-     * 这条与「未知字段被静默忽略」不是一回事：它钉的是"即使字段名对上了，也没有这条读路径"。
+     * <p>批次 95 起改卡接口收数值（等级 / 职业等级 / 五项属性），但**仍不收**上限与资源当前值——
+     * 这条钉的是"即使字段名对上了，也没有这条读路径"。
      */
     @Test
     void clientSubmittedLimitsAndCurrentValuesAreIgnored() {
@@ -256,9 +292,12 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(body.get("staminaPoint")).isEqualTo(7);
     }
 
-    /** 改卡接口**不收**数值字段（§25.9）：请求里塞了也改不动库里的值。 */
+    /**
+     * 改卡里的数值编辑（批次 95 / 契约 §88.1）：合法数值**会**写入，但客户端提交的上限 / 当前值
+     * 仍被忽略（由属性重算）。"不改数值的旧请求行为"由 {@link CharacterFlowTest} 覆盖。
+     */
     @Test
-    void updateEndpointDoesNotAcceptNumericFields() {
+    void updateNumericEditRecomputesLimitsAndIgnoresClientSubmittedOnes() {
         String shop = createShopAndLogin("it_num_upd_" + suffix);
         ResponseEntity<Map> created = post("/api/npc-characters", Map.of(
                 "characterName", "改名前的数值卡",
@@ -268,26 +307,36 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
         String cardId = data(created).get("characterId").toString();
 
-        ResponseEntity<Map> resp = put("/api/npc-characters/" + cardId, Map.of(
+        Map<String, Object> patch = new HashMap<>(Map.of(
                 "characterName", "改名后",
-                "level", 99, "strength", 99, "constitution", 99,
-                "maxHealthPoint", 999, "healthPoint", 1), shop);
+                "level", 3,
+                "strength", 3, "constitution", 4, "spirit", 3, "agility", 4, "charm", 1,
+                "maxHealthPoint", 999, "healthPoint", 1));
+        patch.put("maxStaminaPoint", 999);
+        ResponseEntity<Map> resp = put("/api/npc-characters/" + cardId, patch, shop);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
         assertThat(body.get("characterName")).isEqualTo("改名后");
-        assertThat(body.get("level")).as("改卡不动等级").isEqualTo(2);
-        assertThat(body.get("strength")).isEqualTo(2);
-        assertThat(body.get("constitution")).isEqualTo(3);
-        assertThat(body.get("maxHealthPoint")).isEqualTo(3);
-        assertThat(body.get("healthPoint")).isEqualTo(3);
+        assertThat(body.get("level")).as("数值编辑生效").isEqualTo(3);
+        assertThat(body.get("strength")).isEqualTo(3);
+        assertThat(body.get("constitution")).isEqualTo(4);
+        // 上限按新属性重算并回满；请求里的 999 / 1 不被读取
+        assertThat(body.get("maxHealthPoint")).as("体质 4，不是请求里的 999").isEqualTo(4);
+        assertThat(body.get("healthPoint")).as("回满 = 4，不是请求里的 1").isEqualTo(4);
+        assertThat(body.get("maxStaminaPoint")).as("3×2 + 敏捷 4 = 10，不是 999").isEqualTo(10);
+        assertThat(body.get("staminaPoint")).isEqualTo(10);
+        assertThat(body.get("attrCap")).as("等级 3 × 10").isEqualTo(30);
     }
 
-    // ---------- B13：玩家卡建卡不给数值时：只写等级 1，其余 16 项仍 null（批次 83 / 契约 §80.1 R2） ----------
+    // ---------- B13：玩家卡建卡不给数值时：只写等级 1，其余 16 项视图按 0（批次 83 / 契约 §80.1 R2 + §88.2） ----------
 
     /**
      * 玩家卡建卡的「不给数值」侧（**批次 83 / D104 起口径变更**）：
-     * 服务端强制 `level = 1`、`profession_id = null`；其它 16 项仍全 `null`（既有的「没给就不写」对它们照旧）。
+     * 服务端强制 `level = 1`、`profession_id = null`；其它 16 项**列**仍全 `null`（「没给就不写」照旧），
+     * **视图读出按 0**（批次 95 / 契约 §88.2 第 1 条）。
+     *
+     * <p>唯一不是 0 的是体力上限：它是读侧推导值（等级 1×2 + 敏捷 0 = 2），不是空值字段。
      *
      * §28.2 起玩家卡建卡**也能带数值**（「给了就填」）；等级这一项已改为「恒 1、请求值忽略」，
      * 带数值的正面用例见 {@link PlayerCharacterNumericFlowTest}。
@@ -309,17 +358,28 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
             if ("level".equals(field)) {
                 continue;
             }
-            assertThat(body.get(field)).as("%s 未给数值时应为 null", field).isNull();
+            if ("maxStaminaPoint".equals(field)) {
+                assertThat(body.get(field)).as("推导上限：等级 1×2 + 敏捷 0").isEqualTo(2);
+                continue;
+            }
+            assertThat(body.get(field)).as("%s 未给数值时视图按 0 读", field).isEqualTo(0);
         }
     }
 
     // ---------- 辅助 ----------
 
-    /** NPC 建卡不给数值时 17 项仍全 `null`（玩家卡那一侧已改为「等级固定 1」，故只服务 NPC 用例）。 */
-    private void assertAllNull(Map<String, Object> body) {
+    /** 视图 17 个数值项读出全 0（§88.2 第 1 条）。 */
+    private void assertAllZero(Map<String, Object> body) {
         for (String field : NUMERIC_FIELDS) {
-            assertThat(body.get(field)).as("%s 应为 null", field).isNull();
+            assertThat(body.get(field)).as("%s 应按 0 读", field).isEqualTo(0);
         }
+    }
+
+    /** 读 `T_CHARACTER` 的一个数值列（绕开视图，验证「没给就不写」与落点列真值）。 */
+    private Integer column(String characterId, String columnName) {
+        return jdbc.queryForObject(
+                "select " + columnName + " from public.t_character where character_id = ?",
+                Integer.class, characterId);
     }
 
     private String seedRace() {

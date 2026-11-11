@@ -247,6 +247,7 @@ class Batch64ChapterSwitchFlowTest extends AbstractApiTest {
         // 要看到第 2 章的桌面，进度必须先推到第 2 章（`?chapterNo` 不能超过 current_chapter_no）。
         advanceTo(world, 2);
         String character = newNpcCard(world.token(), "换图角色");
+        seedMoveStamina(character);
         campaignCharacter(world, character, 1);
         insertOnMapRow(character, world.mapId(1), 0, 0);
         insertOnMapRow(character, world.mapId(2), 1, 1);
@@ -283,6 +284,7 @@ class Batch64ChapterSwitchFlowTest extends AbstractApiTest {
     void firstPlacementDoesNotConsumeTheTurn() {
         World world = newWorld();
         String character = newNpcCard(world.token(), "首次落位角色");
+        seedMoveStamina(character);
         campaignCharacter(world, character, 1);
         startBattlelessCampaign(world);   // 让"回合"真的存在，END_TURN 才会被观察到
 
@@ -552,6 +554,17 @@ class Batch64ChapterSwitchFlowTest extends AbstractApiTest {
                         + " values (?, ?, ?, ?, ?, 'ON_MAP', ?, ?)",
                 newId("p"), characterId, mapId, rowNo, colNo,
                 LocalDateTime.now(), LocalDateTime.now());
+    }
+
+    /**
+     * 给**要移动**的卡补合法数值（批次 95 / 契约 §88.2）：等级 / 敏捷决定体力上限，
+     * 不补的话数值空值按 0 → 体力 0，`PUT /position` 移动会先撞 `40915`。
+     * （位置移动不经过鬼魂闸，但会扣体力，所以只需要体力够付这一次进格。）
+     */
+    private void seedMoveStamina(String characterId) {
+        jdbc.update("update public.t_character set level = 5, agility = 0,"
+                        + " stamina_point = 10, max_stamina_point = 10, updated_at = ? where character_id = ?",
+                LocalDateTime.now(), characterId);
     }
 
     @SuppressWarnings("unchecked")

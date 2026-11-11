@@ -507,6 +507,10 @@ class BattleWeaponDamageFlowTest extends AbstractApiTest {
     private Duel newDuel(World world, int seed) {
         String actorCharacter = newNpcCard(world.token(), "持械者");
         String targetCharacter = newNpcCard(world.token(), "挨打者");
+        // （批次 95 / 契约 §88.2）本批起数值空值按 0 → 空生命即鬼魂态（除结束回合外不能行动）、
+        // 空体力走不动。给「不关心公式」的用例一份可行动基线；关心公式的用例随后用 setCharacter 覆盖。
+        setCharacter(actorCharacter, 1, 0, 0, 0, 0, 0, 100, 10, 0);
+        setCharacter(targetCharacter, 1, 0, 0, 0, 0, 0, 100, 10, 0);
         String actorCc = campaignCharacter(world.campaignId(), actorCharacter, "ACTIVE");
         String targetCc = campaignCharacter(world.campaignId(), targetCharacter, "ACTIVE");
         String battleId = startBattle(world.token(), world.campaignId(), world.mapId(), seed);

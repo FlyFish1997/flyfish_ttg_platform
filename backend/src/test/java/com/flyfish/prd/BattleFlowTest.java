@@ -663,59 +663,68 @@ class BattleFlowTest extends AbstractApiTest {
     }
 
     /**
-     * **Q2 统一口径**：体力 `NULL` = **未初始化 → 视为满值**（上限 = 等级×2 + 敏捷修正；
-     * `level` NULL 视为 1、`agility` NULL 视为 0），扣减时**当前值与上限一并落库**。
+     * **批次 95 / 契约 §88.2 新口径**：体力 `stamina_point` 为 NULL 时按 **0** 读
+     * （原「NULL = 未初始化 → 视为满值」口径已废止）。
      *
-     * 旧读法（`NULL → 0`）下这条必红：未初始化的角色会被 `40915` 拒掉、连正常移动都走不动。
+     * 所以未初始化体力的角色**走不动**（`40915`，且被拒时一列都不写）；显式给了 2 点体力后，
+     * 扣减才把**当前值与上限一并落库**（上限仍按 §4.2 公式：等级×2 + 敏捷）。
      */
     @Test
-    void nullStaminaIsTreatedAsFullAndDeductWritesCurrentWithCap() {
+    void nullStaminaReadsAsZeroAndDeductWritesCurrentWithCap() {
         World world = newWorld();
         Duel duel = newDuel(world, 20);
-        // 等级 3、敏捷 4 → 上限 = 3×2 + 4 = 10；体力两列都是 NULL（未初始化）
+        // 等级 3、敏捷 4 → 上限 = 3×2 + 4 = 10；体力两列都是 NULL → 当前值读 0
         setCharacter(duel.actorCharacter(), 3, 0, 0, 0, 4, 0, 10, 0, 0);
         jdbc.update("update public.t_character set stamina_point = null, max_stamina_point = null"
                 + " where character_id = ?", duel.actorCharacter());
         place(duel.actorCharacter(), world.mapId(), 0, 0);
         setCell(world.mapId(), 0, 1, 1, 3);
 
+        assertCode(move(world, duel, duel.actorCc(), 0, 1), HttpStatus.CONFLICT, ErrorCode.STAMINA_NOT_ENOUGH);
+        assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
+                Integer.class, duel.actorCharacter())).as("被拒时不落库（仍是 NULL）").isNull();
+
+        // 显式给 2 点体力：够走 2 点消耗的一格，扣减把当前值与上限一起落库
+        setCell(world.mapId(), 0, 1, 1, 2);
+        jdbc.update("update public.t_character set stamina_point = 2 where character_id = ?",
+                duel.actorCharacter());
         Map<String, Object> action = data(move(world, duel, duel.actorCc(), 0, 1));
 
-        assertThat(action.get("staminaCost")).isEqualTo(3);
+        assertThat(action.get("staminaCost")).isEqualTo(2);
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
-                Integer.class, duel.actorCharacter())).as("NULL 视为满值 10，扣 3 得 7").isEqualTo(7);
+                Integer.class, duel.actorCharacter())).as("显式 2 点 − 消耗 2 = 0").isEqualTo(0);
         assertThat(jdbc.queryForObject("select max_stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.actorCharacter())).as("扣减时上限一并落库").isEqualTo(10);
     }
 
     /**
-     * （契约 §59）：体力按**最短路径**累计——先判体力上限（这里上限 2），
-     * 然后放行恰好等于上限的路径；之后体力为 0，再走一格 → `40915` 且不得为负。
+     * （契约 §59 / 批次 95 §88.2）：体力按**最短路径**累计；`level` / `agility` 为 NULL 时
+     * 上限按 **0** 读（原按 1 / 0 → 2 点，本批废止）。
      *
-     * 旧实现（只扣目标格）下这条用例的「恰好吃满」是造得出来的；新口径下要把中间格的
-     * `move_cost` 一起算进去，所以这里把 (0,1) 的消耗改成 2（= 上限），路径总消耗恰好 2。
+     * 所以上限 = 0×2 + 0 = 0：消耗 3 的一格 → `40915` 且一列都不写（仍是 NULL）；
+     * 消耗 0 的一格 → 放行，并把当前值 / 上限都落成 0；之后没有体力，再走 → `40915` 且不得为负。
      */
     @Test
-    void nullLevelAndAgilityFallBackToTwoPointsAndOverdrawIsRejected() {
+    void nullLevelAndAgilityFallBackToZeroAndOverdrawIsRejected() {
         World world = newWorld();
         Duel duel = newDuel(world, 21);
         jdbc.update("update public.t_character set level = null, agility = null,"
                 + " stamina_point = null, max_stamina_point = null where character_id = ?", duel.actorCharacter());
         place(duel.actorCharacter(), world.mapId(), 0, 0);
 
-        // 上限 2 < 3 → 40915，且被拒时一列都不写（仍是 NULL）
+        // 上限 0 < 3 → 40915，且被拒时一列都不写（仍是 NULL）
         setCell(world.mapId(), 0, 1, 1, 3);
         assertCode(move(world, duel, duel.actorCc(), 0, 1), HttpStatus.CONFLICT, ErrorCode.STAMINA_NOT_ENOUGH);
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.actorCharacter())).as("被拒时不落库").isNull();
 
-        // 单格消耗恰好 2 = 上限 2 → 允许，落 0 / 2（路径总消耗 = 进入 (0,1) 的 2）
-        setCell(world.mapId(), 0, 1, 1, 2);
+        // 单格消耗恰好 0 = 上限 0 → 允许，落 0 / 0（路径总消耗 = 进入 (0,1) 的 0）
+        setCell(world.mapId(), 0, 1, 1, 0);
         assertThat(move(world, duel, duel.actorCc(), 0, 1).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.actorCharacter())).isEqualTo(0);
         assertThat(jdbc.queryForObject("select max_stamina_point from public.t_character where character_id = ?",
-                Integer.class, duel.actorCharacter())).isEqualTo(2);
+                Integer.class, duel.actorCharacter())).isEqualTo(0);
 
         // 已经没有体力了：再走一格 → 40915，且**不得为负**
         setCell(world.mapId(), 0, 2, 1, 1);
@@ -923,13 +932,13 @@ class BattleFlowTest extends AbstractApiTest {
     }
 
     /**
-     * **`level` 为 NULL 一律视为 1**（Lead 裁定：全队只留一条读法）——
-     * 于是职业点上限 = `1 × 10 = 10`，体力上限 = `1 × 2 + 敏捷 4 = 6`。
+     * **`level` 为 NULL 一律按 0**（批次 95 / 契约 §88.2：原「NULL 按 1 读」已废止）——
+     * 于是职业点上限 = `0 × 10 = 0`，体力上限 = `0 × 2 + 敏捷 4 = 4`。
      *
-     * 与「等级真的是 0」必须可区分：所以库里写的是 **NULL**，不是 0。
+     * 本批不再区分「等级未初始化（NULL）」与「等级真的是 0」。
      */
     @Test
-    void nullLevelMeansOneForProfessionPointCap() {
+    void nullLevelMeansZeroForProfessionPointCap() {
         World world = newWorld();
         Duel duel = newDuel(world, 23);
         jdbc.update("update public.t_character set level = null, agility = 4, stamina_point = 1,"
@@ -938,9 +947,9 @@ class BattleFlowTest extends AbstractApiTest {
         data(post("/api/battles/" + duel.battleId() + "/rounds/next", null, world.token()));
 
         assertThat(jdbc.queryForObject("select profession_point from public.t_character where character_id = ?",
-                Integer.class, duel.actorCharacter())).as("level NULL 视为 1 → 上限 1×10").isEqualTo(10);
+                Integer.class, duel.actorCharacter())).as("level 空按 0 → 上限 0×10").isEqualTo(0);
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
-                Integer.class, duel.actorCharacter())).as("体力上限 = 1×2 + 敏捷 4 = 6").isEqualTo(6);
+                Integer.class, duel.actorCharacter())).as("体力上限 = 0×2 + 敏捷 4 = 4").isEqualTo(4);
     }
 
     // ==================== 权限 ====================
@@ -1055,6 +1064,8 @@ class BattleFlowTest extends AbstractApiTest {
 
         setCharacter(actorCharacter, 1, 5, 0, 0, 5, 5, 10, 10, 0);
         setCharacter(targetCharacter, 1, 0, 0, 0, 0, 0, 1000, 10, 0);
+        // （批次 95 / §88.2）空生命 = 鬼魂态：中途加入者要有数值才能在下回合真的行动
+        setCharacter(lateCharacter, 1, 0, 0, 0, 0, 0, 10, 10, 0);
         String skillId = newSkill("中途加入测试技能");
         equip(actorCharacter, skillId);   // 同一技能装配到多张卡不冲突：上面 equip 逐卡写行
         assertThat(attack(world.token(), battleId, actorCc, targetCc, skillId).getStatusCode())
@@ -1082,6 +1093,9 @@ class BattleFlowTest extends AbstractApiTest {
         String lateCharacter = newNpcCard(world.token(), "后入者");
         String firstCc = campaignCharacter(world.campaignId(), firstCharacter, "ACTIVE");
         String lateCc = campaignCharacter(world.campaignId(), lateCharacter, "ACTIVE");
+        // （批次 95 / §88.2）空生命 = 鬼魂态：后入者要有数值才能在下一回合真的行动
+        setCharacter(firstCharacter, 1, 0, 0, 0, 0, 0, 10, 10, 0);
+        setCharacter(lateCharacter, 1, 0, 0, 0, 0, 0, 10, 10, 0);
         String battleId = startBattle(world.token(), world.campaignId(), world.mapId(), 112);
         addParticipant(world.token(), battleId, firstCc);
         data(nextRound(world.token(), battleId));
@@ -2251,6 +2265,10 @@ class BattleFlowTest extends AbstractApiTest {
     private Duel newDuel(World world, int seed) {
         String actorCharacter = newNpcCard(world.token(), "战斗者甲");
         String targetCharacter = newNpcCard(world.token(), "战斗者乙");
+        // （批次 95 / 契约 §88.2）本批起角色数值空值一律按 0 → 空生命即鬼魂态（除结束回合外不能行动），
+        // 空体力也走不动。给「不关心公式」的用例一份可行动基线；关心公式的用例随后用 setCharacter 覆盖。
+        setCharacter(actorCharacter, 1, 0, 0, 0, 0, 0, 10, 10, 0);
+        setCharacter(targetCharacter, 1, 0, 0, 0, 0, 0, 10, 10, 0);
         String actorCc = campaignCharacter(world.campaignId(), actorCharacter, "ACTIVE");
         String targetCc = campaignCharacter(world.campaignId(), targetCharacter, "ACTIVE");
         String battleId = startBattle(world.token(), world.campaignId(), world.mapId(), seed);

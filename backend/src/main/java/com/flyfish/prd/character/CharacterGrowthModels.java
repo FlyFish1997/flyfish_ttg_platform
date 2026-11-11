@@ -46,8 +46,9 @@ public final class CharacterGrowthModels {
     /**
      * 一张**生效卡面**的成长相关字段（玩家卡 = 实际卡；NPC = 战役副本行）。
      *
-     * <p>`level` 恒为**生效值**（NULL 按 1 读，全项目一条读法）；`professionLevel` 在**无职业时是
-     * `null`**、有职业时同样是 NULL 按 1 读——回执「无职业三项 null」靠这个区分，不能把无职业写成 1。
+     * <p>`level` 恒为**生效值**（NULL 按 **0** 读——批次 95 / 契约 §88.2 第 3 条，原按 1）；
+     * `professionLevel` 在**无职业时是 `null`**、有职业时 NULL 同样按 0 读——回执「无职业三项 null」
+     * 靠这个区分，不能把无职业写成 0。
      *
      * <p>`exp` / `professionExp` / 五项属性 / 三项上限保留 `Integer`（可空）：历史行这几列允许
      * `null`，「未初始化」与「填了 0」是两回事；`attrPoint` 是**生效值**（NULL 按 0 读），因为

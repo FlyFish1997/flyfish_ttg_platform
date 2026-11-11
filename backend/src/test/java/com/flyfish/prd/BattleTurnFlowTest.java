@@ -745,6 +745,8 @@ class BattleTurnFlowTest extends AbstractApiTest {
         String player = createUserAndLogin("it_b49_writeplayer_" + suffix, Roles.PLAYER);
         joinCampaign(world, player);
         String playerCard = newPlayerCard(player, "玩家的卡");
+        // （批次 95 / 契约 §88.2）空值按 0 → 空生命即鬼魂态：下面要用这张卡真发 SAY，必须给合法数值。
+        setCharacter(playerCard, 1, 0, 0, 0, 0, 0, 100, 10, 0);
         String playerCc = campaignCharacter(world.campaignId(), playerCard);
         String battleId = startBattle(world.token(), world.campaignId(), world.mapId());
         addParticipant(world.token(), battleId, playerCc);
@@ -1010,6 +1012,10 @@ class BattleTurnFlowTest extends AbstractApiTest {
     private Duel newDuelIn(World world, int seed) {
         String actorCharacter = newNpcCard(world.token(), "战斗者甲");
         String targetCharacter = newNpcCard(world.token(), "战斗者乙");
+        // （批次 95 / 契约 §88.2）本批起数值空值按 0 → 空生命即鬼魂态（除结束回合外不能行动）、
+        // 空体力走不动。给「不关心公式」的用例一份可行动基线；关心数值的用例随后覆盖。
+        setCharacter(actorCharacter, 1, 0, 0, 0, 0, 0, 100, 10, 0);
+        setCharacter(targetCharacter, 1, 0, 0, 0, 0, 0, 100, 10, 0);
         String actorCc = campaignCharacter(world.campaignId(), actorCharacter);
         String targetCc = campaignCharacter(world.campaignId(), targetCharacter);
         String battleId = startBattle(world.token(), world.campaignId(), world.mapId());

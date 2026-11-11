@@ -46,11 +46,13 @@ import java.util.List;
  * - **第 20 条**：**复制一律没有落点**——NPC 复制要授权表 + Q-46 未定，玩家卡**明确不可复制**；
  *   所以本类与两个控制器里**没有任何复制方法**（不是忘了，是校验第 20 条的另一半）。
  *
- * ⚠️ **数值列的写入面只有两处**（契约 §25；契约 §28D35 扩到玩家卡）：`create` 与
- * `createPlayer` **都**经 {@link #applyNumbers} 写等级 + 五项属性 + 由服务端推导的三种上限与当前值；
+ * ⚠️ **数值列的写入面只有三处**（契约 §25；契约 §28D35 扩到玩家卡；批次 95 新增 NPC 编辑）：
+ * `create` 与 `createPlayer` **都**经 {@link #applyNumbers} 写等级 + 五项属性 + 由服务端推导的三种上限与当前值；
+ * （批次 95，契约 §88.1）**NPC 改卡**经 {@link #applyNumericEdit} 写等级 / 职业等级 / 五项属性与派生上限；
  * （契约 §45）起**经验到账**走 {@link CharacterProgressService#applyExperience}（写 `exp` /
  * `profession_exp` / 两轨等级 / 升级后的上限）。不给数值的旧请求一个字符也不写（§25.2 第 6 条）；
- * 改卡接口（`update` / `updateOfKind`）**签名里没有数值字段**，不是"忘了判"。
+ * **玩家卡改卡接口**（`updateOfKind` 不带 patch 的重载）**签名里没有数值字段**，不是"忘了判"
+ * （§88.1 效力边界：玩家卡不收数值）。
  */
 @Service
 public class CharacterService {
@@ -59,10 +61,14 @@ public class CharacterService {
     private static final int FREE_ATTRIBUTE_POINTS = 10;
 
     /**
-     * 等级未填时按 **1** 读——与 {@code BattleService.DEFAULT_LEVEL} / {@code CharacterStaminaStore}
-     * 同一读法（契约 §25.3「全队一条读法」）。
+     * **建卡派生公式**里等级未填时按 **0** 读（批次 95 / 契约 §88.2 第 3 条；Lead 2026-11-11 裁定）。
+     *
+     * <p>与读侧**同一条读法**：建卡写 `max_stamina_point` 时也用 0，否则会出现「落点列当前值 >
+     * 读侧推导上限」的自相矛盾（例如等级空、敏捷 4 时按 1 写 6，而读侧上限只有 4）。
+     * 于是建卡给属性但没给等级：`max_stamina_point = stamina_point = 0×2 + 敏捷`。
+     * 「没给就不写」（数值列仍可为 NULL）不变（§88.2 第 7 条）。
      */
-    private static final int DEFAULT_LEVEL = 1;
+    private static final int DEFAULT_LEVEL = 0;
 
     private final CharacterRepository repository;
     private final UserService userService;
@@ -119,22 +125,34 @@ public class CharacterService {
      * 两个由等级直接算的派生字段在 DTO 里算；`professionExpToNextLevel` 要读职业曲线表，
      * 所以借成长服务的同一个读口——这样"视图字段怎么算"也只有一个真源。
      *
-     * **体力两项**（契约 §60.1 第 2 条）：上限按公式推导（含天赋 / 被动技能 / 装备敏捷，
-     * 不含临时状态），当前值仍取库存值。**但"没给就不写"的口径不变**（§25.2 第 7 条）：
-     * 建卡时没写数值（两列都是 `NULL`）的卡，视图里这两项仍是 `NULL`，不会被推导成 2。
+     * **数值空值按 0**（批次 95，契约 §88.2 第 1 条）：数值列读出 NULL 一律按 0
+     * （DTO 里做），唯一例外是 `actionPoint`（NULL 按上限读）。这里负责两项：
+     * <ul>
+     *   <li>`professionExpToNextLevel`：无职业 / 曲线缺失 → **0**（不再返回 null）；</li>
+     *   <li>体力当前值：**列 NULL → 0**，否则取库存值；上限仍由 {@link CharacterStaminaStore}
+     *       按公式推导（`等级 × 2 + 有效敏捷`，grade NULL 按 0 由该类的 read 口径保证，属后端 B）。</li>
+     * </ul>
+     *
+     * 建卡写入路径不变（§88.2 第 7 条：「没给就不写」，列仍可为 NULL）——本批只改读与 NPC 编辑入口。
      */
     public CharacterDtos.NpcCharacterView viewOf(CharacterEntity character) {
-        CharacterStaminaStore.Stamina stamina = derivedStaminaOrNull(character);
+        CharacterStaminaStore.Stamina stamina = staminaOf(character);
         // （批次 86，契约 §83.3）：行动点上限是推导值（唯一公式在 progressService），
         // 只算不查库；当前值若是 NULL，「视图按上限读」的兜底在 DTO 的 of 里做。
         int actionPointCap = progressService.actionPointCapOf(
                 character.getLevel(), character.getProfessionId(), character.getProfessionLevel());
         return CharacterDtos.NpcCharacterView.of(
                 character, raceNameOf(character),
-                progressService.professionExpToNextLevel(character),
-                stamina == null ? null : stamina.current(),
-                stamina == null ? null : stamina.cap(),
+                nonNull(progressService.professionExpToNextLevel(character)),
+                // §88.2：当前体力的列 NULL 按 0；有值取库存值（不再「NULL = 满值」）
+                character.getStaminaPoint() == null ? 0 : stamina.current(),
+                stamina.cap(),
                 actionPointCap);
+    }
+
+    /** 数值空值按 0（契约 §88.2 第 1 条/第 3 条）。 */
+    private static int nonNull(Integer value) {
+        return value == null ? 0 : value;
     }
 
     /**
@@ -154,7 +172,7 @@ public class CharacterService {
      * </ul>
      *
      * ⚠️ 已知的成本：列表接口是「每张卡一次按主键查询」。这与本类既有的
-     * {@code derivedStaminaOrNull} / {@code professionExpToNextLevel}（同样逐卡读库）
+     * {@link #staminaOf} / {@code professionExpToNextLevel}（同样逐卡读库）
      * 是同一种既有做法，不为本批单独引入批量读口；要批量化应统一在角色模块里做，属后续批次。
      */
     private String raceNameOf(CharacterEntity character) {
@@ -168,18 +186,13 @@ public class CharacterService {
     }
 
     /**
-     * 视图用的体力推导值；**两列都为 `NULL` → 返回 `null`**（未初始化的卡，视图照旧给 `null`）。
+     * 视图用的体力推导值（契约 §60.1 第 2 条 + 批次 95 / §88.2）。
      *
-     * 这样两个口径同时成立：`max_stamina_point` 列非真源（有值时按公式推导），
-     * 而「建卡没给数值 → 视图 17 项全 `null`」（契约 §25.2 第 7 条 / §28.2 第 6 条）不被推翻。
+     * 上限是推导值：`max_stamina_point` 只是落点列，读侧仍按 `等级 × 2 + 有效敏捷` 算。
+     * 「建卡没给数值」不再让视图给 `null`（§88.2 第 1 条：空值按 0）——
+     * 当前值的 NULL 按 0 由 {@link #viewOf} 处理，上限直接取这里推导出来的 cap。
      */
-    private CharacterStaminaStore.Stamina derivedStaminaOrNull(CharacterEntity character) {
-        if (character == null || character.getCharacterId() == null) {
-            return null;
-        }
-        if (character.getStaminaPoint() == null && character.getMaxStaminaPoint() == null) {
-            return null;
-        }
+    private CharacterStaminaStore.Stamina staminaOf(CharacterEntity character) {
         return staminaStore.of(character.getCharacterId());
     }
 
@@ -278,13 +291,13 @@ public class CharacterService {
      * 6. 五项都不给 → 数值列**全部保持 NULL**（提前返回，旧请求一字不变）；
      * 7. 只给 `level` → 只写 `level`，上限与当前值不写（缺属性不猜）。
      *
-     * 派生值（§25.3）：
+     * 派生值（§25.3；等级空按 0 见批次 95 / §88.2）：
      * `max_health_point = 体质`、`max_spirit_point = 精神`、
-     * `max_stamina_point = (level ?? 1) × 2 + 敏捷`，三个当前值**一律初始化为对应上限**。
-     * 等级未填按 **1** 读，与 {@code BattleService.DEFAULT_LEVEL} 同一读法。
+     * `max_stamina_point = (level ?? 0) × 2 + 敏捷`，三个当前值**一律初始化为对应上限**。
+     * 等级未填按 **0** 读（与读侧同一条读法）。
      *
      * <p>（批次 86，契约 §83.2）写数值这一支还追加一项：`action_point = 行动点上限`
-     * （`floor(等级/10) + floor(职业等级/10) + 1`；等级取本次写入值 / NULL 按 1，职业等级建卡恒空 → 0）。
+     * （`floor(等级/10) + floor(职业等级/10) + 1`；等级取本次写入值 / NULL 按 0，职业等级建卡恒空 → 0）。
      * 「只给等级、不给属性」那一支（第 7 条）**不写**行动点——列留空按上限读，与其余推导列同一口径。
      */
     private void applyNumbers(CharacterEntity character,
@@ -365,7 +378,7 @@ public class CharacterService {
         character.setStaminaPoint(maxStaminaPoint);
 
         // （批次 86，契约 §83.2）：行动点在建卡写数值这一支初始化为上限。
-        // 等级取本次写入值（NULL 按 1 读）；职业等级建卡恒空 → 职业项按 0。
+        // 等级取本次写入值（NULL 按 0 读，批次 95 / §88.2）；职业等级建卡恒空 → 职业项按 0。
         character.setActionPoint(progressService.actionPointCapOf(levelForFormula, null));
     }
 
@@ -487,7 +500,7 @@ public class CharacterService {
 
     // ---------- 改卡 ----------
 
-    /** 改 NPC 卡（§5.1）。签名冻结，理由同 {@link #create}。 */
+    /** 改 NPC 卡的身份类字段（§5.1）。签名冻结，理由同 {@link #create}；数值走另一个重载。 */
     @Transactional
     public CharacterEntity update(String characterId,
                                  String userId,
@@ -497,11 +510,31 @@ public class CharacterService {
                                  String professionId,
                                  String portraitUrl,
                                  String background) {
-        return updateOfKind(CharacterKinds.NPC, characterId, userId,
-                characterName, gender, raceId, professionId, portraitUrl, background);
+        return update(characterId, userId, characterName, gender, raceId, professionId,
+                portraitUrl, background, null);
     }
 
-    /** 改身份类字段的**唯一实现**：**只改非空项**（契约 §5.1），两类卡共用。 */
+    /**
+     * 改 NPC 卡（批次 95，契约 §88.1）：身份类 6 项 + **可选数值 7 项**。
+     *
+     * <p>`numeric` 为 `null` / 全空时与旧行为**一字不变**（只改身份类非空项）；
+     * 带了数值时先按 §88.1 的顺序校验 1→8（任一不过 → **整笔不写**），再落库。
+     */
+    @Transactional
+    public CharacterEntity update(String characterId,
+                                 String userId,
+                                 String characterName,
+                                 String gender,
+                                 String raceId,
+                                 String professionId,
+                                 String portraitUrl,
+                                 String background,
+                                 CharacterDtos.CharacterNumericPatch numeric) {
+        return updateOfKind(CharacterKinds.NPC, characterId, userId,
+                characterName, gender, raceId, professionId, portraitUrl, background, numeric);
+    }
+
+    /** 改身份类字段的**唯一实现**：**只改非空项**（契约 §5.1），两类卡共用；数值走带 patch 的重载。 */
     @Transactional
     public CharacterEntity updateOfKind(String kind,
                                         String characterId,
@@ -512,6 +545,28 @@ public class CharacterService {
                                         String professionId,
                                         String portraitUrl,
                                         String background) {
+        return updateOfKind(kind, characterId, userId, characterName, gender, raceId,
+                professionId, portraitUrl, background, null);
+    }
+
+    /**
+     * 改卡的**唯一实现**（批次 95 起多了数值 patch）：契约 §5.1 的「只改非空项」、§88.1 的数值编辑。
+     *
+     * <p>顺序（顺序本身是判据）：卡主与类别（`40302` / `40406`）→ 引用校验（`40400`）→
+     * 玩家卡职业锁（`40000`）→ **数值校验 1..8（§88.1）** → 写身份类字段 → 写数值。
+     * 数值校验放在所有写入之前，因此任一失败都是「整笔不写」（事务内一个字段都没改）。
+     */
+    @Transactional
+    public CharacterEntity updateOfKind(String kind,
+                                        String characterId,
+                                        String userId,
+                                        String characterName,
+                                        String gender,
+                                        String raceId,
+                                        String professionId,
+                                        String portraitUrl,
+                                        String background,
+                                        CharacterDtos.CharacterNumericPatch numeric) {
         CharacterEntity character = requireOwnedBy(characterId, userId, kind);
 
         // 「改」也是写引用：新的 raceId / professionId 同样要真实存在（校验第 8 条）
@@ -526,6 +581,11 @@ public class CharacterService {
             throw new BizException(ErrorCode.PARAM_INVALID, "玩家角色卡的职业不可修改");
         }
 
+        // 批次 95（契约 §88.1）：数值校验 1..8 全部通过前一个字段都不写
+        if (numeric != null && numeric.hasAny()) {
+            applyNumericEdit(character, numeric, raceId, professionId);
+        }
+
         if (characterName != null && !characterName.isBlank()) {
             character.setCharacterName(characterName);
         }
@@ -537,6 +597,10 @@ public class CharacterService {
         }
         if (professionId != null) {
             character.setProfessionId(professionId);
+            // 契约 §88.1 写库：professionId 被改成空（无职业）时 profession_level 一并置 NULL
+            if (isBlank(professionId)) {
+                character.setProfessionLevel(null);
+            }
         }
         if (portraitUrl != null) {
             character.setPortraitUrl(portraitUrl);
@@ -546,6 +610,191 @@ public class CharacterService {
         }
         character.setUpdatedAt(LocalDateTime.now());
         return character;
+    }
+
+    // ---------- 改卡：数值编辑（批次 95，契约 §88.1 / 业务规则 §40 R2 / R3）----------
+
+    /** 建卡初始属性点额度（业务规则 §4.5 第 2 条；编辑入口的额度基数，§40 R2）。 */
+    private static final int ATTRIBUTE_POINTS_BASE = 10;
+
+    /** 角色轨每升 1 级另发的属性点（批次 84 / 业务规则 §37 R2；编辑入口按等级推算，§40 R2）。 */
+    private static final int ATTRIBUTE_POINTS_PER_LEVEL = 5;
+
+    /**
+     * NPC 改卡的数值编辑（契约 §88.1）：先按**顺序 1..8** 校验，全过后再写库；任一不过 → 整笔不写。
+     *
+     * <p>判定里的「等级」= 本次请求传了就用本次值，否则用库里的当前值；两者都空按 **0**
+     * （§88.1 末段 / §88.2 第 3 条；库里历史负值按 0 读，与空值同一兜底）。
+     *
+     * <p>校验顺序（错误码复用既有，不新增）：
+     * <ol>
+     *   <li>`level < 0` → `40000`；</li>
+     *   <li>`professionLevel < 0` → `40000`；</li>
+     *   <li>给了 `professionLevel` 但（本次请求后的）该卡无职业 → `40000`；</li>
+     *   <li>五项属性只给一部分 → `40000`（同建卡 §25.2 第 2 条）；</li>
+     *   <li>任一项属性 < 该种族种族值（缺行 / NULL 按 0）→ `40010`；</li>
+     *   <li>任一项属性 > 等级 × 10（等级空按 0）→ `40000`（§19.3 的「写基础属性必过上限」）；</li>
+     *   <li>`Σ(属性 − 种族值) > 10 + 5 × max(0, 等级 − 1)` → `40000`（额度不足）；</li>
+     *   <li>不传属性、只改等级 / 职业等级时，卡已有属性任一项 > 新等级 × 10 → `40000`。</li>
+     * </ol>
+     *
+     * <p>写库（§88.1）：
+     * <ul>
+     *   <li>传了 `level` / `professionLevel` → 写对应列；</li>
+     *   <li>**属性五项同时传**时：写五项、`attr_point = 额度 − Σ(属性 − 种族值)`、
+     *       按 §25.3 重算三项上限并**把当前值回满**、`action_point = 行动点上限`
+     *       （唯一公式 {@link CharacterProgressService#actionPointCapOf}）；</li>
+     *   <li>**只改等级 / 职业等级**时：只写等级列，三项上限的落点列、资源当前值、`attr_point`、
+     *       `action_point` 都**不动**（派生展示在读侧按新等级算）。</li>
+     * </ul>
+     */
+    private void applyNumericEdit(CharacterEntity character,
+                                  CharacterDtos.CharacterNumericPatch numbers,
+                                  String requestRaceId,
+                                  String requestProfessionId) {
+        Integer requestLevel = numbers.level();
+        Integer requestProfessionLevel = numbers.professionLevel();
+
+        // 第 1 / 2 条：负值一律 40000
+        if (requestLevel != null && requestLevel < 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "等级不得为负");
+        }
+        if (requestProfessionLevel != null && requestProfessionLevel < 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "职业等级不得为负");
+        }
+
+        // 「该卡（本次请求后）有没有职业」：本次传了 professionId 就用本次，否则用库里的；空 / 空白 = 无职业
+        String effectiveProfessionId = requestProfessionId != null
+                ? requestProfessionId : character.getProfessionId();
+        boolean hasProfession = !isBlank(effectiveProfessionId);
+        // 第 3 条：无职业不能有职业等级
+        if (requestProfessionLevel != null && !hasProfession) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "无职业的角色卡不能提交职业等级");
+        }
+
+        int attributeCount = numbers.attributeCount();
+        // 第 4 条：五项属性同给同省（0 项 = 都不改，合法）
+        if (attributeCount > 0 && attributeCount < 5) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "五项属性必须同时提供");
+        }
+
+        // 判定用的等级：本次传了就用本次，否则用库里的；两者都空 / 历史负值都按 0
+        Integer resolvedLevel = requestLevel != null ? requestLevel : character.getLevel();
+        int levelForCheck = resolvedLevel == null ? 0 : Math.max(0, resolvedLevel);
+        int attrCap = clampToInt(10L * levelForCheck);
+
+        int strength = 0;
+        int constitution = 0;
+        int spirit = 0;
+        int agility = 0;
+        int charm = 0;
+        long allocated = 0;
+        RaceAttrs race = RaceAttrs.ZERO;
+        if (attributeCount == 5) {
+            strength = numbers.strength();
+            constitution = numbers.constitution();
+            spirit = numbers.spirit();
+            agility = numbers.agility();
+            charm = numbers.charm();
+
+            // 第 5 条：不得低于种族值（没有种族行 / 列为 NULL → 按 0，见 RaceAttrService#raceValues）
+            race = raceAttrService.raceValues(
+                    requestRaceId != null ? requestRaceId : character.getRaceId());
+            if (strength < race.strength()
+                    || constitution < race.constitution()
+                    || spirit < race.spirit()
+                    || agility < race.agility()
+                    || charm < race.charm()) {
+                throw new BizException(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID,
+                        "属性不得低于种族值（" + race.strength() + " / " + race.constitution()
+                                + " / " + race.spirit() + " / " + race.agility() + " / " + race.charm() + "）");
+            }
+
+            // 第 6 条：任一项 > 等级 × 10
+            requireWithinAttributeCap("力量", strength, attrCap);
+            requireWithinAttributeCap("体质", constitution, attrCap);
+            requireWithinAttributeCap("精神", spirit, attrCap);
+            requireWithinAttributeCap("敏捷", agility, attrCap);
+            requireWithinAttributeCap("魅力", charm, attrCap);
+
+            // 第 7 条：Σ(属性 − 种族值) 不得超过额度 = 10 + 5 × max(0, 等级 − 1)
+            allocated = (long) (strength - race.strength())
+                    + (constitution - race.constitution())
+                    + (spirit - race.spirit())
+                    + (agility - race.agility())
+                    + (charm - race.charm());
+            long quota = quotaOf(levelForCheck);
+            if (allocated > quota) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "属性点额度不足：已分配 " + allocated + " 点，等级 " + levelForCheck
+                                + " 的额度只有 " + quota + " 点（10 + 5 × max(0, 等级 − 1)）");
+            }
+        } else if (requestLevel != null || requestProfessionLevel != null) {
+            // 第 8 条：只改等级 / 职业等级、不传属性时，已有属性不得超新等级上限（等级不能降到属性之上）
+            requireExistingAttributesWithinCap(character, attrCap);
+        }
+
+        // ---------- 校验全过：落库 ----------
+        if (requestLevel != null) {
+            character.setLevel(requestLevel);
+        }
+        if (requestProfessionLevel != null) {
+            character.setProfessionLevel(requestProfessionLevel);
+        }
+        if (attributeCount == 5) {
+            character.setStrength(strength);
+            character.setConstitution(constitution);
+            character.setSpirit(spirit);
+            character.setAgility(agility);
+            character.setCharm(charm);
+            // attr_point = 额度 − 已分配（≥ 0 由校验 7 保证）
+            character.setAttrPoint(clampToInt(quotaOf(levelForCheck) - allocated));
+
+            // §25.3 / §88.1：三项上限按新属性重算，当前值**回满**（等级按 0 读）
+            character.setMaxHealthPoint(constitution);
+            character.setHealthPoint(constitution);
+            character.setMaxSpiritPoint(spirit);
+            character.setSpiritPoint(spirit);
+            int maxStaminaPoint = clampToInt(2L * levelForCheck + agility);
+            character.setMaxStaminaPoint(maxStaminaPoint);
+            character.setStaminaPoint(maxStaminaPoint);
+
+            // action_point = 行动点上限（唯一公式；职业项按「本次请求后的职业」计入）
+            character.setActionPoint(progressService.actionPointCapOf(
+                    levelForCheck, effectiveProfessionId,
+                    requestProfessionLevel != null ? requestProfessionLevel : character.getProfessionLevel()));
+        }
+    }
+
+    /** 属性点额度 = `10 + 5 × max(0, 等级 − 1)`（业务规则 §40 R2，编辑入口唯一实现）。 */
+    private static long quotaOf(int level) {
+        return ATTRIBUTE_POINTS_BASE + (long) ATTRIBUTE_POINTS_PER_LEVEL * Math.max(0, level - 1);
+    }
+
+    /** 第 6 条的单一项判据（点名字段与上限，便于前端/测试分辨是哪一项超了）。 */
+    private static void requireWithinAttributeCap(String label, int value, int attrCap) {
+        if (value > attrCap) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "属性超过上限（等级 × 10 = " + attrCap + "）：" + label + " " + value + " > " + attrCap);
+        }
+    }
+
+    /** 第 8 条：卡已有属性读出 NULL 按 0，任一项 > 新等级上限 → `40000`。 */
+    private static void requireExistingAttributesWithinCap(CharacterEntity character, int attrCap) {
+        requireWithinAttributeCap("力量", nonNull(character.getStrength()), attrCap);
+        requireWithinAttributeCap("体质", nonNull(character.getConstitution()), attrCap);
+        requireWithinAttributeCap("精神", nonNull(character.getSpirit()), attrCap);
+        requireWithinAttributeCap("敏捷", nonNull(character.getAgility()), attrCap);
+        requireWithinAttributeCap("魅力", nonNull(character.getCharm()), attrCap);
+    }
+
+    /** long → int 收敛（极端等级 / 属性组合下不静默溢出成负数）。 */
+    private static int clampToInt(long value) {
+        return (int) Math.min(Integer.MAX_VALUE, value);
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     /** 启停 NPC 卡（§5.1）。签名冻结，理由同 {@link #create}。 */

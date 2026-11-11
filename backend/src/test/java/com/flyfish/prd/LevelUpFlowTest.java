@@ -136,7 +136,7 @@ class LevelUpFlowTest extends AbstractApiTest {
         assertThat(professionExpOf(characterId)).as("经验照常累加").isEqualTo(300);
         assertThat(professionLevelOf(characterId)).as("等级一个字段都不写").isNull();
         assertThat(viewOf(world.token(), characterId).get("professionExpToNextLevel"))
-                .as("曲线表空 → 到下一级所需为 null").isNull();
+                .as("曲线表空 → 到下一级所需按 0 读（§88.2：无职业 / 曲线缺失 → 0）").isEqualTo(0);
     }
 
     /** 曲线只读**启用行**：只有停用行时等价于曲线为空（职业等级保持 NULL）。 */
@@ -251,7 +251,7 @@ class LevelUpFlowTest extends AbstractApiTest {
         assertCode(adjustRaw(world, cc, "abc"), HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
         assertCode(adjustRaw(world, cc, 1.5), HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
-        assertThat(expOf(characterId)).as("被拒的补发不改经验").isZero();
+        assertThat(expOf(characterId)).as("被拒的补发不改经验").isEqualTo(0);
         assertThat(levelOf(characterId)).as("被拒的补发不改等级").isEqualTo(1);
     }
 
@@ -282,7 +282,8 @@ class LevelUpFlowTest extends AbstractApiTest {
                 .contains("\"expAfter\":300")
                 .contains("\"levelBefore\":1")
                 .contains("\"levelAfter\":1")
-                .contains("\"professionLevelBefore\":1")
+                // 职业等级 NULL 按 0 读（批次 95 / §88.2 第 3 条，原按 1）
+                .contains("\"professionLevelBefore\":0")
                 .contains("\"professionLevelAfter\":null");
     }
 
@@ -369,7 +370,7 @@ class LevelUpFlowTest extends AbstractApiTest {
         assertThat(before.get("level")).isEqualTo(1);
         assertThat(before.get("attrCap")).isEqualTo(10);
         assertThat(before.get("expToNextLevel")).isEqualTo(100);
-        assertThat(before.get("professionExpToNextLevel")).as("无职业 → null").isNull();
+        assertThat(before.get("professionExpToNextLevel")).as("无职业 → 0（§88.2）").isEqualTo(0);
 
         data(adjust(world, campaignCharacter(world.campaignId(), characterId), 150));
 
@@ -385,9 +386,12 @@ class LevelUpFlowTest extends AbstractApiTest {
         assertThat(afterLevel.get("expToNextLevel")).as("2 × 100").isEqualTo(200);
     }
 
-    /** 等级未初始化（建卡没给数值）：两个由等级算的派生字段都是 `null`，不瞎猜成 1 级。 */
+    /**
+     * 等级未初始化（建卡没给数值）：视图里的等级与三个派生字段都按 **0** 读
+     * （批次 95 / 契约 §88.2：空值按 0，不再返回 `null`、也不瞎猜成 1 级）。
+     */
     @Test
-    void viewDerivedLevelFieldsAreNullWhenLevelIsNull() {
+    void viewDerivedLevelFieldsAreZeroWhenLevelIsNull() {
         World world = newWorld();
         String characterId = data(post("/api/npc-characters",
                 body("characterName", "无数值卡_" + suffix,
@@ -395,16 +399,16 @@ class LevelUpFlowTest extends AbstractApiTest {
                 .get("characterId").toString();
 
         Map<String, Object> view = viewOf(world.token(), characterId);
-        assertThat(view.get("level")).isNull();
-        assertThat(view.get("attrCap")).isNull();
-        assertThat(view.get("expToNextLevel")).isNull();
-        assertThat(view.get("professionExpToNextLevel")).isNull();
+        assertThat(view.get("level")).isEqualTo(0);
+        assertThat(view.get("attrCap")).as("等级 0 × 10").isEqualTo(0);
+        assertThat(view.get("expToNextLevel")).as("100 × 等级 0").isEqualTo(0);
+        assertThat(view.get("professionExpToNextLevel")).isEqualTo(0);
     }
 
     /**
      * 职业轨「到下一级所需」的取行规则（§45.3 ① / §45.5 ③）：
-     * 曲线 {1:100, 3:300}——1 级取 100；**2 级缺行取「≤2 的最大行」= 100**；
-     * 3 级取 300；**表外（7 级）取最后一行 = 300**。
+     * 曲线 {1:100, 3:300}——**职业等级 NULL 按 0 读（批次 95 / §88.2 第 3 条）→ 低于最小行 → 沿用最后一行 300**；
+     * 2 级取「≤2 的最大行」= 100；3 级取 300；表外（7 级）仍取最后一行 = 300。
      */
     @Test
     void viewProfessionExpToNextLevelFollowsCurveIncludingGapsAndBeyondTable() {
@@ -415,7 +419,7 @@ class LevelUpFlowTest extends AbstractApiTest {
         String characterId = createNpcWithNumbers(world.token(), "视图曲线卡", professionId);
 
         assertThat(viewOf(world.token(), characterId).get("professionExpToNextLevel"))
-                .as("职业等级 NULL 按 1 读 → 第 1 行 100").isEqualTo(100);
+                .as("职业等级 NULL 按 0 读 → 低于最小行，沿用最后一行 300").isEqualTo(300);
 
         setProfessionLevel(characterId, 2);
         assertThat(viewOf(world.token(), characterId).get("professionExpToNextLevel"))
@@ -464,7 +468,8 @@ class LevelUpFlowTest extends AbstractApiTest {
         data(levelUp(world, cc));
 
         assertThat(levelOf(characterId)).as("角色轨也达门槛（150 ≥ 100）").isEqualTo(2);
-        assertThat(professionLevelOf(characterId)).as("职业轨 1 → 2").isEqualTo(2);
+        assertThat(professionLevelOf(characterId))
+                .as("职业等级 NULL 按 0 读（批次 95 / §88.2）→ 第一次升级 0 → 1").isEqualTo(1);
         assertThat(jdbc.queryForObject(
                 "select attr_point from public.t_character where character_id = ?",
                 Integer.class, characterId)).as("只有角色轨发 5 点").isEqualTo(5);

@@ -353,10 +353,10 @@ public class CampaignSnapshotManager {
         CampaignCharacterSnapshotEntity row = CampaignCharacterSnapshotEntity.create(
                 UserService.newId(), campaignId, campaignCharacterId, characterId, LocalDateTime.now());
         row.applySnapshotOf(source);
-        // （D95 镜像口径）「进战役」时资源按满值归一：实际卡的体力 / 生命若为空或 0（历史演示数据里
-        // 常被探索扣光），镜像行取「推导满值」——否则战役一开局就走不动，且与「战役是独立副本」的
-        // 语义不符。上限同样归一，兵力上限按 §4.2 公式（等级 × 2 + 敏捷；NULL 按 1 / 0 读）。
-        int level = row.getLevel() == null ? 1 : Math.max(1, row.getLevel());
+        // （批次 95 / 契约 §88.2 第 5 条）镜像归一的「空即 0」：等级 / 敏捷空按 0 参与推导；
+        // 三项上限按属性值取（属性也空 → 0）；当前值仍取上限（显式 0 血 / 0 体力的
+        // 「进战役回满」既有行为保留）。
+        int level = row.getLevel() == null ? 0 : Math.max(0, row.getLevel());
         int agility = row.getAgility() == null ? 0 : row.getAgility();
         if (row.getMaxStamina() == null || row.getMaxStamina() <= 0) {
             row.setMaxStamina(level * 2 + agility);
@@ -365,13 +365,13 @@ public class CampaignSnapshotManager {
             row.setStamina(row.getMaxStamina());
         }
         if (row.getMaxHealth() == null || row.getMaxHealth() <= 0) {
-            row.setMaxHealth(row.getConstitution());
+            row.setMaxHealth(nonNull(row.getConstitution()));
         }
         if (row.getHealth() == null || row.getHealth() <= 0) {
             row.setHealth(row.getMaxHealth());
         }
         if (row.getMaxSpirit() == null || row.getMaxSpirit() <= 0) {
-            row.setMaxSpirit(row.getSpiritAttr());
+            row.setMaxSpirit(nonNull(row.getSpiritAttr()));
         }
         if (row.getSpirit() == null || row.getSpirit() <= 0) {
             row.setSpirit(row.getMaxSpirit());
@@ -399,10 +399,10 @@ public class CampaignSnapshotManager {
 
         public enum Kind { SNAPSHOT, ACTUAL }
 
-        /** 生效等级（两边都可能为 NULL，按全项目「NULL 按 1 读」的口径归一）。 */
-        public int levelOrOne() {
+        /** 生效等级（两边都可能为 NULL，**空按 0** 归一；批次 95 / 契约 §88.2）。 */
+        public int levelOrZero() {
             Integer level = kind == Kind.SNAPSHOT ? snapshot.getLevel() : actual.getLevel();
-            return level == null ? 1 : Math.max(1, level);
+            return level == null ? 0 : Math.max(0, level);
         }
     }
 
@@ -579,8 +579,8 @@ public class CampaignSnapshotManager {
      * <p>批次 84 起「经验到账即自动升级」**废止**：本方法与实际卡侧的 `applyExperience` 一样，
      * 只写 `exp` / `profession_exp`；升级改由 {@link #levelUp} 手动触发。
      * 副本侧**两轨都落副本列**：职业轨写副本 {@code profession_exp / profession_level}，
-     * 与实际卡同一套「NULL 按 1 读」口径；无职业时两个职业字段恒 {@code null}
-     * （与 {@code ProgressResult} 同形）。
+     * 与实际卡同一套「空值按 0」口径（批次 95 / 契约 §88.2；原按 1）；无职业时两个职业字段恒
+     * {@code null}（与 {@code ProgressResult} 同形）。
      *
      * @return 两轨前后值（等级前后恒相同、升级级数恒 0；日志 / 回执用）
      */
@@ -593,12 +593,13 @@ public class CampaignSnapshotManager {
         }
         CampaignCharacterSnapshotEntity row = card.snapshot();
         int expBefore = row.getExp() == null ? 0 : row.getExp();
-        int levelBefore = row.getLevel() == null ? 1 : Math.max(1, row.getLevel());
+        // （批次 95 / 契约 §88.2）等级空按 0（原按 1）。
+        int levelBefore = row.getLevel() == null ? 0 : Math.max(0, row.getLevel());
 
         // 职业轨：无职业 → 两个字段一个都不动（契约 §45.2 第 2 条）
         String professionId = blankToNull(row.getProfessionId());
         Integer professionLevelBefore = professionId == null
-                ? null : (row.getProfessionLevel() == null ? 1 : Math.max(1, row.getProfessionLevel()));
+                ? null : (row.getProfessionLevel() == null ? 0 : Math.max(0, row.getProfessionLevel()));
 
         if (amount <= 0) {
             // amount = 0 不写任何字段（连 updated_at 都不碰）
@@ -727,13 +728,13 @@ public class CampaignSnapshotManager {
         return card.snapshot();
     }
 
-    /** 副本行的成长字段快照（回执 / 日志前后值；`professionLevel` 无职业时为 null）。 */
+    /** 副本行的成长字段快照（回执 / 日志前后值；`professionLevel` 无职业时为 null；等级空按 0）。 */
     private static CharacterGrowthModels.State stateOf(CampaignCharacterSnapshotEntity row) {
         String professionId = blankToNull(row.getProfessionId());
         return new CharacterGrowthModels.State(
-                row.getLevel() == null ? 1 : Math.max(1, row.getLevel()),
+                row.getLevel() == null ? 0 : Math.max(0, row.getLevel()),
                 professionId == null ? null
-                        : (row.getProfessionLevel() == null ? 1 : Math.max(1, row.getProfessionLevel())),
+                        : (row.getProfessionLevel() == null ? 0 : Math.max(0, row.getProfessionLevel())),
                 row.getExp(),
                 row.getProfessionExp(),
                 nonNull(row.getAttrPoint()),
@@ -778,11 +779,12 @@ public class CampaignSnapshotManager {
         Integer stored = card.kind() == EffectiveCard.Kind.SNAPSHOT
                 ? card.snapshot().getStamina() : card.actual().getStaminaPoint();
         // 上限：列上有值就用列（镜像 / 历史行可能显式写过），否则按 §4.2 公式推导
-        // 等级 × 2 + 敏捷（NULL 按 1 / 0 读）——与 CharacterStaminaStore 的兜底同向。
+        // 等级 × 2 + 敏捷（空按 0）——与 CharacterStaminaStore 的兜底同向。
         Integer capColumn = card.kind() == EffectiveCard.Kind.SNAPSHOT
                 ? card.snapshot().getMaxStamina() : card.actual().getMaxStaminaPoint();
         int cap = capColumn != null ? capColumn : derivedStaminaCap(card);
-        int current = stored == null ? cap : stored;
+        // 当前值空按 0（批次 95 / 契约 §88.2：不再「未初始化 = 满值」）。
+        int current = stored == null ? 0 : stored;
         if (cost > current) {
             return false;
         }
@@ -801,14 +803,14 @@ public class CampaignSnapshotManager {
         return true;
     }
 
-    /** 体力上限推导：等级 × 2 + 敏捷（NULL 按 1 / 0 读；与 §4.2 同一公式）。 */
+    /** 体力上限推导：等级 × 2 + 敏捷（空按 0；与 §4.2 同一公式，批次 95 / 契约 §88.2）。 */
     private static int derivedStaminaCap(EffectiveCard card) {
         if (card.kind() == EffectiveCard.Kind.SNAPSHOT) {
             int agility = card.snapshot().getAgility() == null ? 0 : card.snapshot().getAgility();
-            return card.levelOrOne() * 2 + agility;
+            return card.levelOrZero() * 2 + agility;
         }
         int agility = card.actual().getAgility() == null ? 0 : card.actual().getAgility();
-        int level = card.actual().getLevel() == null ? 1 : Math.max(1, card.actual().getLevel());
+        int level = card.actual().getLevel() == null ? 0 : Math.max(0, card.actual().getLevel());
         return level * 2 + agility;
     }
 
@@ -978,9 +980,9 @@ public class CampaignSnapshotManager {
         }
     }
 
-    /** 属性上限 = 等级 × 10（NULL 按 1 读；与 {@code CharacterProgressService#attrCapOf} 同式）。 */
+    /** 属性上限 = 等级 × 10（等级空按 0；与 {@code CharacterProgressService#attrCapOf} 同式，批次 95 / §88.2）。 */
     private static int attrCapOf(int level) {
-        int levelValue = Math.max(1, level);
+        int levelValue = Math.max(0, level);
         return levelValue > Integer.MAX_VALUE / ATTR_CAP_PER_LEVEL
                 ? Integer.MAX_VALUE : levelValue * ATTR_CAP_PER_LEVEL;
     }

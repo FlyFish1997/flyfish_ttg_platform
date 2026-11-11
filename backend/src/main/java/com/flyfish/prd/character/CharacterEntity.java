@@ -19,8 +19,9 @@ import java.time.LocalDateTime;
  * ——前三个从（契约 §45）起由经验到账流程
  * {@link CharacterProgressService#applyExperience} 写，后两个仍属 Q-76 续项。
  *
- * 改卡接口（`PUT /api/npc-characters/{id}` 与 `PUT /api/characters/{id}`）**都不收**数值字段，
- * 所以映射出这些列不等于它们能被改（§25.9 效力边界 / §28.2 第 4 条）。
+ * 改卡接口：玩家卡（`PUT /api/characters/{id}`）**不收**数值字段；NPC 卡
+ * （`PUT /api/npc-characters/{id}`）**批次 95（契约 §88.1）起收**等级 / 职业等级 / 五项属性
+ * （仍「只改非空项」，校验与派生重算在 {@link CharacterService}）。映射出这些列不等于别处能改。
  */
 @Entity
 @Table(name = "T_CHARACTER")
@@ -51,12 +52,13 @@ public class CharacterEntity {
     private String professionId;
 
     // -----：数值列（契约 §25；列早已存在，本批只是打开写入与校验）-----
-    // （契约 §28.2）起写入面扩到玩家卡建卡，但仍是 CharacterService 里同一个 applyNumbers。
+    // （契约 §28.2）起写入面扩到玩家卡建卡，但仍是 CharacterService 里同一个 applyNumbers；
+    // 批次 95（契约 §88.1）起 NPC 改卡也能写这些列（CharacterService#applyNumericEdit）。
     //
-    // 全部用 Integer（可空）而不是 int：不填就是「没初始化」，与填了 0 是两回事
-    // （战斗那边把 NULL 的 level 按 1 读，见 BattleService.DEFAULT_LEVEL）。
+    // 全部用 Integer（可空）而不是 int：**列**上「没初始化」与「填了 0」仍是两回事
+    // （写入路径不变，§88.2 第 7 条）；但**读出时 NULL 一律按 0**（§88.2，原按 1 的读法已废止）。
 
-    /** 等级。不填存 NULL；战斗按 1 读。**本批不给等级加上限**（契约没写）。 */
+    /** 等级。不填存 NULL；**读侧按 0 读**（批次 95 / 契约 §88.2 第 3 条，原按 1）。**本批不给等级加上限**。 */
     @Column(name = "LEVEL")
     private Integer level;
 
@@ -129,7 +131,7 @@ public class CharacterEntity {
     @Column(name = "STAMINA_POINT")
     private Integer staminaPoint;
 
-    /** 体力点上限 = `(level ?? 1) × 2 + 敏捷值`（§25.3）。 */
+    /** 体力点上限 = `(level ?? 0) × 2 + 敏捷值`（§25.3；等级空按 0 见批次 95 / §88.2）。 */
     @Column(name = "MAX_STAMINA_POINT")
     private Integer maxStaminaPoint;
 

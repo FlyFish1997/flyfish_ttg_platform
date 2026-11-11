@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ① 合法数值 → 五属性 + 派生上限/当前值**落库且回显**（等级恒 1）；
  * ② 属性低于种族值 → `40010`；③ Σ(属性−种族值) ≠ 10 → `40010`；
  * ④ 五项只给一部分 → `40000`；⑤ 等级请求值（含负数）被忽略 → 恒 1；
- * ⑥ **不给数值** → 除 `level = 1` 外其余 16 项全 `null`；
+ * ⑥ **不给数值** → 列上除 `level = 1` 外仍 `null`，视图按 §88.2 读成 0（体力上限是推导值，例外）；
  * ⑦ **PUT 带数值仍不写**（反向用例）。
  *
  * 数据隔离沿用 {@link AbstractApiTest#suffix}：`T_RACE` 没有种子数据，本类自己插种族定义行；
@@ -77,12 +77,14 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(body.get("maxStaminaPoint")).as("体力上限 = 等级×2 + 敏捷（等级恒 1）").isEqualTo(1 * 2 + 2);
         assertThat(body.get("staminaPoint")).isEqualTo(1 * 2 + 2);
 
-        // 本批不开放的五项保持 NULL（§4.5 第 5 条）
-        assertThat(body.get("professionLevel")).isNull();
-        assertThat(body.get("exp")).isNull();
-        assertThat(body.get("professionExp")).isNull();
-        assertThat(body.get("mindPoint")).isNull();
-        assertThat(body.get("professionPoint")).isNull();
+        // 本批不开放的五项读出 NULL 按 0（批次 95 / 契约 §88.2 第 1 条；列仍保持 NULL）
+        assertThat(body.get("professionLevel")).isEqualTo(0);
+        assertThat(body.get("exp")).isEqualTo(0);
+        assertThat(body.get("professionExp")).isEqualTo(0);
+        assertThat(body.get("mindPoint")).isEqualTo(0);
+        assertThat(body.get("professionPoint")).isEqualTo(0);
+        // 无职业 → 职业曲线派生按 0（§88.2 第 1 条：无职业 / 曲线缺失 → 0）
+        assertThat(body.get("professionExpToNextLevel")).isEqualTo(0);
 
         // **落库**检查：不是只在响应对象上填了值（§25.3 写的是 T_CHARACTER 的列）
         String cardId = body.get("characterId").toString();
@@ -148,7 +150,7 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(less.getBody().get("code")).isEqualTo(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID.code());
 
         // 两次都被拒 → 没有偷偷建出卡（拒绝发生在落库之前）
-        assertThat(countCards(userIdOf(player))).as("被拒的建卡请求不该留下卡").isZero();
+        assertThat(countCards(userIdOf(player))).as("被拒的建卡请求不该留下卡").isEqualTo(0);
     }
 
     // ---------- ④ / ⑤：参数校验 40000 ----------
@@ -164,7 +166,7 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
-        assertThat(countCards(userIdOf(player))).as("被拒的建卡请求不该留下卡").isZero();
+        assertThat(countCards(userIdOf(player))).as("被拒的建卡请求不该留下卡").isEqualTo(0);
     }
 
     @Test
@@ -183,10 +185,15 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(countCards(userIdOf(player))).as("请求被接受、卡已建出").isEqualTo(1);
     }
 
-    // ---------- ⑥：旧请求行为（等级固定 1，其余 16 项仍 null） ----------
+    // ---------- ⑥：旧请求行为（等级固定 1；其余列仍 null，视图读出按 0） ----------
 
+    /**
+     * 玩家卡建卡不给数值：**列**上只有 `level = 1`（批次 83 / D104），其余 16 项仍 `null`；
+     * **视图**按批次 95 / 契约 §88.2 第 1 条把空值读成 0——唯一不是 0 的是体力上限
+     * （读侧推导值：等级 1×2 + 敏捷 0 = 2）。
+     */
     @Test
-    void oldRequestWithoutNumbersWritesOnlyLevelOne() {
+    void oldRequestWithoutNumbersReadsAllNumbersAsZero() {
         String player = createUserAndLogin("it_pn_old_" + suffix, Roles.PLAYER);
 
         ResponseEntity<Map> resp = post("/api/characters",
@@ -201,8 +208,16 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
                 assertThat(body.get(field)).as("等级由服务端固定 1（契约 §80.1 R2）").isEqualTo(1);
                 continue;
             }
-            assertThat(body.get(field)).as("%s 未给数值时应为 null", field).isNull();
+            if ("maxStaminaPoint".equals(field)) {
+                assertThat(body.get(field)).as("推导上限：等级 1×2 + 敏捷 0").isEqualTo(2);
+                continue;
+            }
+            assertThat(body.get(field)).as("%s 未给数值时视图按 0 读", field).isEqualTo(0);
         }
+        // 列仍 NULL（「没给就不写」，§88.2 第 7 条）
+        String cardId = body.get("characterId").toString();
+        assertThat(column(cardId, "strength")).isNull();
+        assertThat(column(cardId, "stamina_point")).isNull();
     }
 
     // ---------- ⑦：PUT 带数值仍不写（反向用例） ----------

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { npcApi, professionApi, raceApi, aiApi, assetDefaults } from '../../api/endpoints'
+import { npcApi, professionApi, raceAttrApi, raceApi, aiApi, assetDefaults } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
@@ -11,18 +11,36 @@ import CharacterEffectiveAttrs from '../../components/character/CharacterEffecti
 import PositionDialog from '../../components/position/PositionDialog.vue'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
-import type { CharacterShareView, NpcCharacterView, ProfessionView, RaceView } from '../../api/types'
+import type {
+  CharacterShareView,
+  NpcCharacterView,
+  ProfessionView,
+  RaceAttrView,
+  RaceView,
+  UpdateNpcNumbersPatch
+} from '../../api/types'
 import { attrWithCap, expProgressText, hasProfession, numText, professionExpProgressText } from './progressDisplay'
+import {
+  NPC_ATTR_KEYS,
+  NPC_ATTR_LABELS,
+  RACE_ATTR_ZERO,
+  raceNumbersOf,
+  type NpcAttrKey,
+  type RaceAttrNumbers
+} from './attrRules'
 
 /**
- * NPC 角色卡详情（契约 §5 + **§25.4** 的数值展示）：改身份类字段 / 启用停用 / 转让。
+ * NPC 角色卡详情（契约 §5 + **§25.4** 的数值展示 + **§88** 批次 95 的数值编辑）：改身份类字段 /
+ * 改数值 / 启用停用 / 转让。
  *
- * 四条口径直接体现在实现里：
+ * 口径直接体现在实现里：
  * 1. **只改非空项**：`PUT` 里没传的字段保持原样，所以这里**只提交真正改动过的字段**；
- *    清空一个原来有值的字段在后端没有口径（传空串会被当成值写进去），所以本页给出明确提示而不是静默失败。
- * 2. **数值只读**：等级 / 五项属性 / 三类资源点及上限**都只在建卡时写**（§25.9：改卡接口不收数值字段），
- *    所以本页把它们**显示出来但不给输入框**——放了输入框就是骗人。
- * 3. **`null` 显示「—」不是 0**：建卡没填数值、或这是玩家卡时后端给 `null`（§25.4），别当 0 看。
+ *    清空一个原来有值的身份类字段在后端没有口径（传空串会被当成值写进去），所以本页给出明确提示。
+ * 2. **数值可编辑**（批次 95 / 契约 §88.1 / §88.3 / 业务规则 §40）：等级 / 职业等级 / 五项属性
+ *    在「编辑数值」区改，保存走同一个 `PUT`；保存后服务端按新属性重算三项上限并回满当前值。
+ *    属性点额度 = `10 + 5 × max(0, 等级 − 1)`，属性上限 = `等级 × 10`，每项 ≥ 种族值。
+ * 3. **空值一律按 0**（契约 §88.2）：数值展示与逻辑都把 `null` 当 0 显示（`num()` / `pair()`），
+ *    不再显示「—」；唯一例外是行动点的「NULL 按上限读」满值语义。
  * 4. **转让后就不是我的卡了**：读接口对非卡主返回 40406，所以转让成功后回列表页。
  * 5. **种族 / 职业显示名称、改卡用启用项下拉**（§27.6）：上面只读区显示名称
  *    （拿不到名称回退 ID），下面的表单从手填 ID 改成下拉（选项显示名称、值用 ID）；
@@ -30,6 +48,7 @@ import { attrWithCap, expProgressText, hasProfession, numText, professionExpProg
  * 6. **「无职业」显示与选项**（批次 83 · §80.1 / §36 R1 / R4）：只读区 `professionId` 为空时显示「无职业」；
  *    改卡职业下拉多一个值为空串的「无职业」选项（NPC **不受玩家卡锁职业的限制**，职业仍可改；
  *    本页「清空字段不保存」的既有口径不变，§80.4 末条）。
+ *    数值编辑区里无职业时职业等级显示 0 且不可编辑（§88.3 第 1 条）。
  *
  * （契约 §43 / D61）：新增**复制授权**区。
  * - 「复制我的 NPC」= 卡主自复制：**不占授权、不消耗次数**；副本 = 全卡复制（数值 / 持有物品 / 天赋 / 技能），
@@ -40,8 +59,7 @@ import { attrWithCap, expProgressText, hasProfession, numText, professionExpProg
  *
  * （契约 §45.3 / §45.4 / D65 / D66）：数值区补**成长展示**——
  * 经验改成「当前 / 到下一级还需 X」（用只读派生字段 `expToNextLevel`），五项属性显示「当前值 / 上限 `attrCap`」；
- * **无职业不渲染职业行**（`professionId` 为空时后端职业轨字段也是 `null`）。派生字段**只展示**：
- * 本批没有属性上限的写入拦截点（§45.5 边界 ①），所以页面不拿它做任何校验。
+ * **无职业不渲染职业行**（`professionId` 为空时后端职业轨字段无意义）。
  */
 const props = defineProps<{ characterId: string }>()
 
@@ -254,6 +272,362 @@ function fill(c: NpcCharacterView): void {
   form.background = c.background ?? ''
 }
 
+// =====================================================================================
+// 数值编辑（批次 95 / 契约 §88.1 / §88.3 / 业务规则 §40）
+//
+// - 可改：等级（≥0）+ 职业等级（有职业时可改、≥0；无职业显示 0 且不可编辑）+ 五项属性；
+// - 额度 = 10 + 5 × max(0, 等级 − 1)；已分配 = Σ(属性 − 种族值)；剩余 = 额度 − 已分配（负 → 红字禁用保存）；
+// - 前端先镜像服务端校验（错误码同后端 40000 / 40010），服务端仍是唯一权威；
+// - 只提交**改动过的**数值字段：等级 / 职业等级各自按是否改动；五项属性「同给同省」——
+//   只要有一项变了就整组五项一起提交（只提交一部分必被服务端 40000 拒）。
+// =====================================================================================
+
+/** 数值编辑表单：`null` / `undefined` = 用户清空了输入框（等级空按 0 读，§88.2）。 */
+const numberForm = reactive<{
+  level: number | null | undefined
+  professionLevel: number | null | undefined
+  attrs: Record<NpcAttrKey, number | null | undefined>
+}>({
+  level: 0,
+  professionLevel: 0,
+  attrs: { strength: 0, constitution: 0, spirit: 0, agility: 0, charm: 0 }
+})
+
+/** 回填时的基线（「改动过」的比较对象）；数值一律按 0 读（§88.2）。 */
+interface NpcNumbersSnapshot {
+  level: number
+  professionLevel: number
+  attrs: Record<NpcAttrKey, number>
+}
+
+const numbersOriginal = ref<NpcNumbersSnapshot>({
+  level: 0,
+  professionLevel: 0,
+  attrs: { strength: 0, constitution: 0, spirit: 0, agility: 0, charm: 0 }
+})
+const numbersSaving = ref(false)
+/** 服务端返回的错误（含错误码）/ 前端预检的详细说明，单独一块，不把整页打成错误。 */
+const numbersError = ref('')
+
+// ---- 种族值（契约 §88.3 第 4 条）：`GET /api/race-attrs`，按卡的 raceId 精确匹配；读不到降级 0 ----
+const raceAttrs = ref<RaceAttrView[]>([])
+const raceAttrsLoading = ref(false)
+const raceAttrsError = ref('')
+
+const raceAttrById = computed(() => {
+  const m = new Map<string, RaceAttrView>()
+  for (const row of raceAttrs.value) {
+    m.set(row.raceId, row)
+  }
+  return m
+})
+
+/** 按 `raceId` **精确匹配**（不做模糊匹配）；匹配不到 → `null`。 */
+const matchedRaceAttr = computed<RaceAttrView | null>(() => {
+  const id = detail.value?.raceId
+  return id ? (raceAttrById.value.get(id) ?? null) : null
+})
+
+/** 五项种族值：行 / 列为空一律按 0（§25.1 / §88.3 第 4 条）。 */
+const raceNumbers = computed<RaceAttrNumbers>(() => {
+  const matched = matchedRaceAttr.value
+  return matched ? raceNumbersOf(matched) : RACE_ATTR_ZERO
+})
+
+/** 种族值说明：把「为什么是 0」讲明白，避免用户以为读到了真值（读不到也不挡编辑）。 */
+const raceAttrNote = computed(() => {
+  if (raceAttrsLoading.value) {
+    return '正在读取种族值……'
+  }
+  if (raceAttrsError.value) {
+    return '种族值没读到：五项按 0 计算（不挡编辑，提交仍以服务端为准）。'
+  }
+  const id = detail.value?.raceId
+  if (!id) {
+    return '这张卡没有种族：五项种族值按 0 计算。'
+  }
+  const matched = matchedRaceAttr.value
+  if (!matched) {
+    return `种族「${id}」不在种族值表里：五项按 0 计算。`
+  }
+  const configured = NPC_ATTR_KEYS.some((key) => typeof matched[key] === 'number')
+  const tail = configured ? '' : '；该种族还没配种族值，五项按 0 计算'
+  return `已匹配种族「${matched.raceName ?? matched.raceId}」（按 raceId 精确匹配）${tail}。`
+})
+
+/** 表单里的「等级」生效值（空按 0，§88.2）。 */
+const effectiveLevel = computed(() => Math.max(0, numberForm.level ?? 0))
+
+/** 属性上限（表单动态值）= 等级 × 10；等级空按 0。 */
+const attrCapForForm = computed(() => effectiveLevel.value * 10)
+
+/** 属性点总额度 = 10 + 5 × max(0, 等级 − 1)（§88.1 校验 7 / §40 R2）。 */
+const quota = computed(() => 10 + 5 * Math.max(0, effectiveLevel.value - 1))
+
+/** 已分配 = Σ(属性 − 种族值)（表单当前值；§88.3 第 2 条）。 */
+const assigned = computed(() => {
+  let sum = 0
+  for (const key of NPC_ATTR_KEYS) {
+    sum += (numberForm.attrs[key] ?? 0) - raceNumbers.value[key]
+  }
+  return sum
+})
+
+/** 剩余 = 额度 − 已分配；负数红字并禁用保存（§88.3 第 2 条）。 */
+const remaining = computed(() => quota.value - assigned.value)
+
+/**
+ * 回填数值表单。
+ *
+ * 属性输入的下界是种族值（§88.3 第 1 条），而空值按 0 读（§88.2）——对「建卡没填数值」的卡，
+ * 直接把 0 放进 `min = 种族值` 的输入框会是一个非法初值，还会让「已分配」显示成负数。
+ * 所以这里把**低于种族值的空值**抬到种族值作为编辑基线（显示与提交都从合法值出发），
+ * 并把它同时写进 {@link numbersOriginal}——「没改过」的判断以用户看到的值算，不会被误判成改动。
+ */
+function fillNumbers(c: NpcCharacterView): void {
+  const race = raceNumbers.value
+  const attrs = {} as Record<NpcAttrKey, number>
+  for (const key of NPC_ATTR_KEYS) {
+    const raw = c[key] ?? 0
+    attrs[key] = Math.max(raw, race[key])
+    numberForm.attrs[key] = attrs[key]
+  }
+  const level = c.level ?? 0
+  const professionLevel = c.professionLevel ?? 0
+  numberForm.level = level
+  numberForm.professionLevel = professionLevel
+  numbersOriginal.value = { level, professionLevel, attrs }
+  numbersError.value = ''
+}
+
+/**
+ * 本次要提交的数值字段（**只含改动过的**）。
+ *
+ * 五项属性：只要有一项与基线不同 → 整组五项都提交（服务端要求「同给同省」，只给一部分 40000）。
+ */
+const numbersPatch = computed<UpdateNpcNumbersPatch>(() => {
+  const patch: UpdateNpcNumbersPatch = {}
+  const orig = numbersOriginal.value
+  if ((numberForm.level ?? 0) !== orig.level) {
+    patch.level = numberForm.level ?? 0
+  }
+  if (professionVisible.value && (numberForm.professionLevel ?? 0) !== orig.professionLevel) {
+    patch.professionLevel = numberForm.professionLevel ?? 0
+  }
+  let attrsChanged = false
+  for (const key of NPC_ATTR_KEYS) {
+    if ((numberForm.attrs[key] ?? 0) !== orig.attrs[key]) {
+      attrsChanged = true
+      break
+    }
+  }
+  if (attrsChanged) {
+    for (const key of NPC_ATTR_KEYS) {
+      patch[key] = numberForm.attrs[key] ?? 0
+    }
+  }
+  return patch
+})
+
+/** 数值是否有改动（保存按钮「没有改动时禁用」用）。 */
+const numbersDirty = computed(() => Object.keys(numbersPatch.value).length > 0)
+
+interface NumberIssue {
+  /** 与后端一致的业务码：`40000` = 请求本身不合法；`40010` = 属性低于种族值。 */
+  code: 40000 | 40010
+  text: string
+}
+
+/**
+ * 前端镜像校验（契约 §88.1 第 2/4/5/6/7 条，另加第 1/8 条与「无职业不能有职业等级」）。
+ *
+ * 顺序与服务端保持一致：等级 / 职业等级 → 同给同省 → 低于种族值（40010）→ 超等级×10 → 超额度；
+ * 只改等级 / 职业等级而不提交属性时，另走第 8 条「等级不能降到已有属性之上」。
+ * 返回第一条 / 全部问题都列出来（页面只展示第一条，与建卡表单的做法一致）。
+ */
+const numberIssues = computed<NumberIssue[]>(() => {
+  const issues: NumberIssue[] = []
+  const patch = numbersPatch.value
+
+  // 1. 等级不得为负（非整数也在这里兜底；输入框已 precision=0）
+  if (patch.level !== undefined) {
+    if (!Number.isInteger(patch.level)) {
+      issues.push({ code: 40000, text: `等级必须是整数（当前 ${patch.level}）→ 后端返回 40000` })
+    } else if (patch.level < 0) {
+      issues.push({ code: 40000, text: `等级不能为负（当前 ${patch.level}）→ 后端返回 40000（等级不得为负）` })
+    }
+  }
+
+  // 2 / 3. 职业等级不得为负；无职业不得提交职业等级
+  if (patch.professionLevel !== undefined) {
+    if (!Number.isInteger(patch.professionLevel)) {
+      issues.push({ code: 40000, text: `职业等级必须是整数（当前 ${patch.professionLevel}）→ 后端返回 40000` })
+    } else if (patch.professionLevel < 0) {
+      issues.push({ code: 40000, text: `职业等级不能为负（当前 ${patch.professionLevel}）→ 后端返回 40000` })
+    } else if (!professionVisible.value) {
+      issues.push({ code: 40000, text: '这张卡没有职业：不能提交职业等级 → 后端返回 40000（无职业不能有职业等级）' })
+    }
+  }
+
+  const submittedAttrKeys = NPC_ATTR_KEYS.filter((key) => patch[key] !== undefined)
+
+  if (submittedAttrKeys.length > 0) {
+    // 4. 五项属性同给同省（本页构造保证；兜底）
+    if (submittedAttrKeys.length !== NPC_ATTR_KEYS.length) {
+      issues.push({ code: 40000, text: '五项属性必须同时提供（同给同省）→ 后端返回 40000' })
+      return issues
+    }
+
+    const levelForCheck = patch.level ?? numbersOriginal.value.level
+    const capForCheck = Math.max(0, levelForCheck) * 10
+    const quotaForCheck = 10 + 5 * Math.max(0, levelForCheck - 1)
+
+    // 5. 任一项低于种族值 → 40010
+    for (const key of NPC_ATTR_KEYS) {
+      const value = patch[key] as number
+      if (value < raceNumbers.value[key]) {
+        issues.push({
+          code: 40010,
+          text:
+            `${NPC_ATTR_LABELS[key]} ${value} 低于该种族的种族值 ${raceNumbers.value[key]}` +
+            '（属性 = 种族值 + 分配点，分配点不能为负）→ 后端返回 40010（属性不得低于种族值）'
+        })
+      }
+    }
+
+    // 6. 任一项高于等级 × 10 → 40000
+    for (const key of NPC_ATTR_KEYS) {
+      const value = patch[key] as number
+      if (value > capForCheck) {
+        issues.push({
+          code: 40000,
+          text: `${NPC_ATTR_LABELS[key]} ${value} 超过等级 ${levelForCheck} 的属性上限 ${capForCheck}（等级×10）→ 后端返回 40000`
+        })
+      }
+    }
+
+    // 7. 已分配 > 额度 → 40000
+    let submittedAssigned = 0
+    for (const key of NPC_ATTR_KEYS) {
+      submittedAssigned += (patch[key] as number) - raceNumbers.value[key]
+    }
+    if (submittedAssigned > quotaForCheck) {
+      issues.push({
+        code: 40000,
+        text:
+          `已分配 ${submittedAssigned} 点超过总额度 ${quotaForCheck} 点（10 + 5 × max(0, 等级−1)）` +
+          `，超出 ${submittedAssigned - quotaForCheck} 点 → 后端返回 40000（额度不足）`
+      })
+    }
+  } else if (patch.level !== undefined || patch.professionLevel !== undefined) {
+    // 8. 只改等级 / 职业等级、不提交属性：已有属性不得高于新等级 × 10
+    const levelForCheck = patch.level ?? numbersOriginal.value.level
+    const capForCheck = Math.max(0, levelForCheck) * 10
+    for (const key of NPC_ATTR_KEYS) {
+      const stored = detail.value?.[key]
+      if (typeof stored === 'number' && stored > capForCheck) {
+        issues.push({
+          code: 40000,
+          text:
+            `等级不能降到已有属性之上：${NPC_ATTR_LABELS[key]} ${stored} > 新等级 ${levelForCheck} 的上限 ${capForCheck}` +
+            '（只改等级不提交属性时服务端按本条拒绝）→ 后端返回 40000'
+        })
+      }
+    }
+  }
+
+  return issues
+})
+
+/** 数值保存按钮：有未解决问题 / 剩余为负 / 没有改动时禁用（§88.3 第 2 条「剩余为负禁用保存」）。 */
+const numbersSaveDisabled = computed(
+  () => numbersSaving.value || numberIssues.value.length > 0 || remaining.value < 0 || !numbersDirty.value
+)
+
+/** 数值错误码的「该怎么办」补充（后端 message 已是人话，这里只补这一码的含义）。 */
+function numberHintOf(code: number): string {
+  switch (code) {
+    case 40000:
+      return '数值不合法：等级 / 职业等级不得为负；五项属性必须同给同省；每项不得超等级×10；已分配不得超额度；无职业不能提交职业等级'
+    case 40010:
+      return '属性不得低于该种族的种族值'
+    default:
+      return ''
+  }
+}
+
+function numberErrText(e: unknown): string {
+  if (e instanceof ApiError) {
+    const hint = numberHintOf(e.code)
+    return `${e.message}（错误码 ${e.code}）${hint ? '，' + hint : ''}`
+  }
+  return e instanceof Error ? e.message : '保存数值失败，请稍后再试'
+}
+
+/**
+ * 保存数值（`PUT /api/npc-characters/{id}`）：只提交改动过的 7 个数值字段中真正改了的那几项。
+ *
+ * 成功后按任务口径**重新 `load()` 详情 + 重新拉有效属性**（基础属性变了，有效属性随之变）；
+ * 服务端已按新属性重算三项上限并回满当前值，所以重读后的只读区就是权威值。
+ */
+async function saveNumbers(): Promise<void> {
+  if (!numbersDirty.value) {
+    if (numbersError.value === '') {
+      ElMessage.info('没有需要保存的数值改动')
+    }
+    return
+  }
+  if (numberIssues.value.length > 0) {
+    numbersError.value = numberIssues.value[0].text
+    ElMessage.warning(numberIssues.value[0].text)
+    return
+  }
+  if (remaining.value < 0) {
+    numbersError.value = `剩余属性点 ${remaining.value} 为负：已分配超过额度，无法保存`
+    ElMessage.warning(numbersError.value)
+    return
+  }
+
+  numbersSaving.value = true
+  numbersError.value = ''
+  try {
+    await npcApi.update(props.characterId, numbersPatch.value)
+    await load()
+    reloadEffectiveAttrs()
+    ElMessage.success('数值已保存：三项上限已按新属性重算，当前值已回满')
+  } catch (e) {
+    numbersError.value = numberErrText(e)
+    ElMessage.error(numbersError.value)
+  } finally {
+    numbersSaving.value = false
+  }
+}
+
+/**
+ * 种族值读回来（或种族切换）后：**当前没有未保存改动**时按新种族值重建编辑基线，
+ * 让「空值按 0 读」的属性从合法下界（种族值）出发；用户已经开始改数值时不动他的输入。
+ */
+watch(raceNumbers, () => {
+  const current = detail.value
+  if (current && !numbersDirty.value) {
+    fillNumbers(current)
+  }
+})
+
+/** 拉种族值表（§88.3 第 4 条；登录即可）。失败只提示并降级「种族值按 0」，**不挡编辑**。 */
+async function loadRaceAttrs(): Promise<void> {
+  raceAttrsLoading.value = true
+  raceAttrsError.value = ''
+  try {
+    raceAttrs.value = (await raceAttrApi.list()) ?? []
+  } catch (e) {
+    raceAttrs.value = []
+    raceAttrsError.value = e instanceof ApiError ? e.message : '读取种族值失败'
+  } finally {
+    raceAttrsLoading.value = false
+  }
+}
+
 async function load(): Promise<void> {
   loading.value = true
   errorText.value = ''
@@ -261,6 +635,8 @@ async function load(): Promise<void> {
     const c = await npcApi.get(props.characterId)
     detail.value = c
     fill(c)
+    // 数值编辑表单（批次 95 / §88.3）：用详情响应回填基线
+    fillNumbers(c)
     // 复制授权列表（只有卡主能看；非卡主会在服务端 40406 之前就看不到这张卡）
     await loadShares()
     // 人格绑定：读不到只影响这一块，不把整页打成错误
@@ -547,19 +923,20 @@ function fmt(t: string | null): string {
   return t ? t.replace('T', ' ').slice(0, 19) : '—'
 }
 
-/** 数值字段一律可空：**`null` 显示「—」，不要当 0**（§25.4）。 */
+/**
+ * 数值字段的空值一律显示 **`0`**（批次 95 / 契约 §88.2 第 1 条 / 业务规则 §40 R4）。
+ *
+ * 时间 / 名称这类**非数值**字段仍显示「—」（见 {@link fmt} / `raceNameOf`）——两者不要混。
+ */
 function num(value: number | null | undefined): string {
-  return value === null || value === undefined ? '—' : String(value)
+  return value === null || value === undefined ? '0' : String(value)
 }
 
 /**
  * 「当前 / 上限」成对显示（三类资源点都是这个形状，§25.3：当前值建卡时初始化为上限）。
- * 两边都没值 → 一个「—」；只有一边有值 → 缺的那边也显示「—」，免得误读成 0。
+ * 两边各自按 0 兜底（§88.2：NULL 按 0 读，展示与逻辑同一口径）。
  */
 function pair(current: number | null | undefined, max: number | null | undefined): string {
-  if ((current === null || current === undefined) && (max === null || max === undefined)) {
-    return '—'
-  }
   return `${num(current)} / ${num(max)}`
 }
 
@@ -572,6 +949,8 @@ function dictTagStyle(dictType: string, code: string | null | undefined): Record
 onMounted(() => {
   void load()
   void loadDefinitions()
+  // 种族值供数值编辑区算「已分配 / 剩余」；读不到降级 0 并提示，不挡编辑（§88.3 第 4 条）
+  void loadRaceAttrs()
 })
 </script>
 
@@ -646,8 +1025,9 @@ onMounted(() => {
         </el-descriptions>
 
         <!--
-          数值区（§25.4 的 17 个字段）。**只读**：本批数值只在建卡时写入（§25.9），
-          所以这里一个输入框都没有——不是"忘了加"，是加了就是错的。
+          数值展示区（§25.4 的 17 个字段 + §45 的派生字段）：**当前生效值（只读）**。
+          批次 95 / §88.2 起空值一律按 0 显示（等级 / 属性 / 资源点 / 派生上限都不再显示「—」）；
+          可编辑入口在下方「编辑数值」区（等级 / 职业等级 / 五项属性），与这里显示的是同一份卡面。
         -->
         <el-descriptions :column="4" border class="meta" data-testid="npc-numbers">
           <el-descriptions-item label="等级">
@@ -707,6 +1087,141 @@ onMounted(() => {
         </el-text>
 
         <!--
+          数值编辑（批次 95 · 契约 §88.1 / §88.3 / 业务规则 §40）：
+          - 等级（≥0）/ 职业等级（有职业时可改、无职业显示 0 且禁用）/ 五项属性（min = 种族值，max = 等级×10）；
+          - 「总额度 / 已分配 / 剩余」实时显示；剩余为负红字并禁用保存；
+          - 与「保存身份类字段」**分开**一个按钮，只提交改动过的数值字段；
+            属性一项变了就五项一起提交（服务端要求「同给同省」）；
+          - 保存后服务端按新属性重算三项上限并回满当前值，本页重读详情与有效属性。
+        -->
+        <div class="numbers-edit" data-testid="npc-numbers-edit">
+          <el-divider content-position="left">编辑数值</el-divider>
+          <el-alert
+            type="info"
+            :closable="false"
+            class="alert"
+            data-testid="npc-numbers-rule"
+            title="可改等级 / 职业等级 / 五项属性。属性点总额度 = 10 + 5 × max(0, 等级 − 1)；每项属性 ≥ 种族值、≤ 等级 × 10；保存后服务端按新属性重算生命 / 精神 / 体力上限，并把当前值回满。"
+          />
+          <el-alert
+            v-if="raceAttrsError"
+            type="warning"
+            :closable="false"
+            class="alert"
+            data-testid="npc-race-attr-error"
+            :title="`${raceAttrsError}（已降级：五项种族值按 0 计算，不挡编辑；提交仍以服务端为准）`"
+          />
+          <el-alert
+            v-if="numberIssues.length > 0"
+            type="error"
+            :closable="false"
+            class="alert"
+            data-testid="npc-numbers-error"
+            :title="numberIssues[0].text"
+          />
+          <el-alert
+            v-else-if="numbersError"
+            type="error"
+            :closable="false"
+            class="alert"
+            data-testid="npc-numbers-error"
+            :title="numbersError"
+          />
+          <el-form label-width="96px" class="form">
+            <el-form-item label="等级">
+              <div class="inline">
+                <el-input-number
+                  v-model="numberForm.level"
+                  :precision="0"
+                  :min="0"
+                  data-testid="npc-detail-level-input"
+                />
+                <el-text size="small" type="info">等级空按 0 读；属性上限 = 等级 × 10</el-text>
+              </div>
+            </el-form-item>
+            <el-form-item label="职业等级">
+              <div class="inline">
+                <el-input-number
+                  v-model="numberForm.professionLevel"
+                  :precision="0"
+                  :min="0"
+                  :disabled="!professionVisible"
+                  data-testid="npc-detail-profession-level-input"
+                />
+                <el-text size="small" type="info" data-testid="npc-detail-profession-level-note">
+                  {{
+                    professionVisible
+                      ? '职业等级只影响职业经验进度与行动点上限；无职业时不可编辑'
+                      : '无职业：职业等级按 0 显示且不可编辑（§88.3 第 1 条）'
+                  }}
+                </el-text>
+              </div>
+            </el-form-item>
+            <el-form-item label="五项属性">
+              <div class="attrs">
+                <div v-for="key in NPC_ATTR_KEYS" :key="key" class="attr">
+                  <span class="attr-label">{{ NPC_ATTR_LABELS[key] }}</span>
+                  <!--
+                    min = 该种族值、max = 等级×10（契约 §88.3 第 1 条）。
+                    `Math.max(attrCapForForm, raceNumbers[key])` 只是**防御**：等级 0 时上限（0）会小于
+                    种族值（>0），Element Plus 在 `max < min` 时会报错；真正的「≤ 等级×10」仍由
+                    numberIssues 第 6 条与服务端拦（这里不改变判据）。
+                  -->
+                  <el-input-number
+                    v-model="numberForm.attrs[key]"
+                    :precision="0"
+                    :min="raceNumbers[key]"
+                    :max="Math.max(attrCapForForm, raceNumbers[key])"
+                    class="attr-input"
+                    :data-testid="`npc-detail-attr-${key}`"
+                  />
+                  <el-text size="small" type="info" class="attr-meta">
+                    种族 {{ raceNumbers[key] }} · 上限 {{ attrCapForForm }}
+                  </el-text>
+                </div>
+                <el-text size="small" type="info" class="race-note" data-testid="npc-race-attr-note">
+                  {{ raceAttrNote }}
+                </el-text>
+                <div class="points-summary" data-testid="npc-numbers-points">
+                  <el-text size="small" type="info">
+                    总额度 <b data-testid="npc-numbers-quota">{{ quota }}</b> · 已分配
+                    <b data-testid="npc-numbers-assigned">{{ assigned }}</b> · 剩余
+                    <b :class="remaining < 0 ? 'points-over' : ''" data-testid="npc-numbers-remaining">
+                      {{ remaining }}
+                    </b>
+                  </el-text>
+                  <el-text
+                    v-if="remaining < 0"
+                    size="small"
+                    type="danger"
+                    data-testid="npc-numbers-over"
+                  >
+                    剩余为负：已分配超过额度，无法保存
+                  </el-text>
+                </div>
+                <el-text size="small" type="info">
+                  五项要么都不改，要么全改（同给同省）；每项 ≥ 种族值，且 Σ(属性 − 种族值) ≤ 总额度。
+                </el-text>
+              </div>
+            </el-form-item>
+            <el-form-item>
+              <el-button
+                type="primary"
+                :loading="numbersSaving"
+                :disabled="numbersSaveDisabled"
+                data-testid="npc-numbers-save"
+                @click="saveNumbers"
+              >
+                保存数值
+              </el-button>
+              <el-text size="small" type="info" class="tip">
+                只提交改动过的数值字段（属性一项变了就五项一起提交）
+              </el-text>
+            </el-form-item>
+          </el-form>
+        </div>
+
+        <!--
           有效属性（批次 33 · §40.3 / §40.6 / D54）：基础五项 + 天赋（生效行）+ 已装配被动技能 + 已装备物品，
           由 `GET /api/characters/{id}/effective-attrs` 算；下面「属性来源」逐条列 来源名 · 属性 +N。
           授予 / 禁用天赋、装配 / 拆下技能、装备 / 卸下物品后面板会发 `changed` → 这里重新拉取。
@@ -719,7 +1234,8 @@ onMounted(() => {
           type="info"
           :closable="false"
           class="alert"
-          title="数值只在建卡时写入（上限与资源点当前值由服务端按属性推导）；改卡表单不收数值字段，所以上面这些值本页不可编辑。显示「—」= 后端返回 null（建卡没填数值，或这是玩家卡）。「属性上限（等级×10）」是批次 38 的只读派生展示（D66），本批没有任何写入校验用它。"
+          data-testid="npc-numbers-readonly-note"
+          title="上面这几块是当前生效数值（只读）：空值一律按 0 显示（§88.2）；生命 / 精神 / 体力上限与当前值由服务端按属性推导。等级 / 职业等级 / 五项属性请在上方「编辑数值」区修改，保存后服务端按新属性重算上限并回满当前值。"
         />
         <el-alert
           v-if="defsErrorText"
@@ -1115,5 +1631,47 @@ onMounted(() => {
 }
 .tip {
   margin-left: 12px;
+}
+/* 批次 95（契约 §88.3）：数值编辑区 —— 与「我的角色卡」建卡表单同一套排布，少一处各写一份 */
+.inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.numbers-edit {
+  margin-bottom: 16px;
+}
+.attrs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.attr {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.attr-label {
+  width: 40px;
+  color: var(--el-text-color-regular);
+}
+.attr-input {
+  width: 160px;
+}
+.attr-meta {
+  white-space: nowrap;
+}
+.race-note {
+  display: block;
+}
+.points-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.points-over {
+  color: var(--el-color-danger);
+  font-weight: 600;
 }
 </style>

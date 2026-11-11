@@ -589,12 +589,10 @@ public class CampaignBuffService {
      * - NPC（有启用副本行）→ 读副本的 `health / spirit / stamina / mind / profession_point`
      *   与 `max_health / max_spirit / max_stamina`；玩家卡（无副本）→ 读实际卡同名列。
      *   **读与写因此是同一张表**：批次 77 修复前这里读实际卡、写副本，会让副本体力被实际卡值覆盖。
-     * - **`NULL` 按 0 读**：本仓的角色卡数值列在没做过属性分配时全是 `NULL`
-     *   （`CharacterService#applyNumbers` 第 6 条），把它读成 0 与「血量真的是 0」分不开——
-     *   但这里要的是**可结算的数值**，`NULL` 参与加减会把整条链路变成空指针。
-     *   这与 `CharacterStaminaStore` 的「NULL = 未初始化 → 视为满值」是**两条不同口径**：
-     *   那边算的是「还能走几步」，这边算的是「被增减益改成了多少」，本批不为它引入第三套读法。
-     *   上限列保持可空（「上限未知」与「上限是 0」必须分得开，见 {@link #clamp}）。
+     * - **`NULL` 按 0 读**（批次 95 / 契约 §88.2：数值空值一律按 0，「未初始化」与「显式 0」不再区分；
+     *   原「`NULL` 参与加减会 NPE」的旧说明保留在实现里）：五个当前值与三个上限列读出空值都是 0。
+     *   上限也按 0 参与封顶——没填数值的卡（生命 / 上限都空）在即时结算里就是 0 血，与
+     *   「空生命 → 鬼魂态」同一口径，不再是「上限未知 → 不封顶」。
      * - 生效卡面整份读不到（既没有镜像、也没有实际卡）→ `40400`：施加方刚在同一事务里取过战役角色卡，
      *   走到这里还缺属于数据被改坏。
      */
@@ -611,11 +609,11 @@ public class CampaignBuffService {
                 zeroIfNull(stats.healthPoint()), zeroIfNull(stats.spiritPoint()),
                 zeroIfNull(stats.staminaPoint()), zeroIfNull(stats.mindPoint()),
                 zeroIfNull(stats.professionPoint()),
-                stats.maxHealthPoint(), stats.maxSpiritPoint(), stats.maxStaminaPoint(),
-                // 鬼魂态（契约 §75.3 / 业务规则 §32 R1）：**已知生命值 ≤ 0**。
-                // 生命值 NULL 不算鬼魂态——「未初始化」与「真的是 0」必须分得开；
-                // 上面五个「当前值」仍按 NULL = 0 读，那是**可结算数值**口径，两条不冲突。
-                stats.healthPoint() != null && stats.healthPoint() <= 0);
+                zeroIfNull(stats.maxHealthPoint()), zeroIfNull(stats.maxSpiritPoint()),
+                zeroIfNull(stats.maxStaminaPoint()),
+                // 鬼魂态（契约 §75.3 / 业务规则 §32 R1；批次 95 / 契约 §88.2 第 4 条改口径）：
+                // **生效生命值 ≤ 0（空按 0）即鬼魂态**——生命值空与 0 不再区分（D100「NULL 不算鬼魂态」已废止）。
+                zeroIfNull(stats.healthPoint()) <= 0);
     }
 
     /**
@@ -640,14 +638,14 @@ public class CampaignBuffService {
         }
     }
 
-    /** 「NULL 按 0 读」（见 {@link #pointsOf} 的注释；上限列不走这里）。 */
+    /** 「空值按 0 读」（见 {@link #pointsOf} 的注释：当前值与上限列同一口径，批次 95 / §88.2）。 */
     private static int zeroIfNull(Integer value) {
         return value == null ? 0 : value;
     }
 
     /**
-     * 封顶到上限列：`cap` 为空（历史上限没算过）**不封顶**——把「上限未知」当成 0 会让
-     * 一次治疗把当前值夹成 0，那是把缺少的数据变成一个破坏性后果。
+     * 封顶到上限列。上限由 {@link #pointsOf} 按「空值按 0」归一后传入（批次 95 / 契约 §88.2），
+     * 所以正常路径上 `cap` 不会为 `null`；`null` 分支只作为「上限列缺失」的脏数据兜底（不封顶）。
      */
     private static int clamp(int value, Integer cap) {
         if (value < 0) {
@@ -824,12 +822,11 @@ public class CampaignBuffService {
     /**
      * 角色卡上参与即时结算的五个当前值 + 三个上限列 + **鬼魂态**。
      *
-     * 上限列**可空**（`Integer`）：「上限未知」与「上限是 0」是两回事，
-     * 折成 int 之后 {@link #clamp} 就再也分不开了。
+     * 全部按「空值按 0」归一（批次 95 / 契约 §88.2）：上限列也是 `Integer` 但读出空值时是 0，
+     * 「未初始化」与「显式 0」不再区分。
      *
-     * `ghost`（契约 §75.3 / 业务规则 §32 R1）= 生效卡面的生命值**已知且 ≤ 0**：
-     * 它用 {@code Integer} 原值判，不能拿折成 0 的 `healthPoint` 判——
-     * 否则「生命值 NULL（未初始化）」会被误当成鬼魂态。
+     * `ghost`（契约 §75.3 / 业务规则 §32 R1；批次 95 / §88.2 第 4 条改口径）= 生效生命值 **≤ 0（空按 0）**：
+     * 生命值空与 0 不再区分（D100「NULL 不算鬼魂态」已废止）。
      */
     private record CharacterPoints(int healthPoint, int spiritPoint, int staminaPoint,
                                    int mindPoint, int professionPoint,

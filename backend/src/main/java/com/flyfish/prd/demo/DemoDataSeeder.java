@@ -280,11 +280,21 @@ public class DemoDataSeeder implements ApplicationRunner {
     private static final int DEMO_CURVE_EXP_STEP = 100;
 
     /**
-     * 演示角色卡不写数值：六项全 `null` = 「这次没给」，服务层一个数值列都不动
-     * （契约 §25.2 第 6 条）。刻意不用 0 占位——0 会被当成「给了属性」去走分配点校验。
+     * 演示战役两张卡的数值（批次 95 / 契约 §88.4 / 业务规则 §40 R4）。
+     *
+     * 本批起**角色数值空值一律按 0**：空值卡一进战役就是「生命 0 → 鬼魂态」（除结束回合外不能行动）。
+     * 演示卡必须补数值，否则演示开局两张卡都动不了；修复入口（NPC 详情编辑）对老库也有效，
+     * 但「已存在的卡不重建」——补数值只对**新建**的演示卡生效（幂等，§88.2 第 7 条不做存量迁移）。
+     *
+     * 演示种族**不写 `T_RACE_ATTR`**（种族值按 0 读，见 {@link #seedDefinitions()}），所以
+     * 建卡「五项之和 = 10」的校验等价于「自由分配 10 点」（契约 §25.2 第 5 条）：
+     * NPC 等级 3、五项 3/3/2/1/1；玩家卡等级 1、同样的分布。
      */
-    private static final CharacterDtos.CharacterNumbers NO_NUMBERS =
-            new CharacterDtos.CharacterNumbers(null, null, null, null, null, null);
+    private static final CharacterDtos.CharacterNumbers DEMO_NPC_CARD_NUMBERS =
+            new CharacterDtos.CharacterNumbers(3, 3, 3, 2, 1, 1);
+
+    private static final CharacterDtos.CharacterNumbers DEMO_PLAYER_CARD_NUMBERS =
+            new CharacterDtos.CharacterNumbers(1, 3, 3, 2, 1, 1);
 
     // ==================== 验收数据集（2026-11-01 用户手测口径） ====================
     //
@@ -911,9 +921,10 @@ public class DemoDataSeeder implements ApplicationRunner {
 
             MapEntity map = ensureDemoMap(shopId, firstChapter.getChapterId());
             CharacterEntity npc = ensureDemoCharacter(shopId, CharacterKinds.NPC, DEMO_NPC_CARD_NAME,
-                    raceId, npcProfessionId, "守塔人，话不多，认得每一种雾。");
+                    raceId, npcProfessionId, "守塔人，话不多，认得每一种雾。", DEMO_NPC_CARD_NUMBERS);
             CharacterEntity playerCard = ensureDemoCharacter(player.getUserId(), CharacterKinds.PLAYER,
-                    DEMO_PLAYER_CARD_NAME, raceId, playerProfessionId, "被委托来查灯塔的年轻调查员。");
+                    DEMO_PLAYER_CARD_NAME, raceId, playerProfessionId, "被委托来查灯塔的年轻调查员。",
+                    DEMO_PLAYER_CARD_NUMBERS);
 
             // NPC 由店家放进战役；玩家卡必须由**玩家自己**放入（店家放不了玩家的卡，§18.3 R3）
             String npcRowId = addCampaignCharacter(campaignId, shopId, npc.getCharacterId());
@@ -1033,10 +1044,12 @@ public class DemoDataSeeder implements ApplicationRunner {
      * 取或建一张演示角色卡（按名字幂等），并确保它是**启用**状态
      * （`DRAFT` 的卡放不进战役，§18.3 R4）。
      *
-     * 数值一律不写（{@link #NO_NUMBERS}）：演示卡不需要参与属性分配点校验。
+     * 数值走 {@code numbers}（批次 95 / 契约 §88.4）：本批起空值按 0，演示卡不给数值就会
+     * 一进战役即鬼魂态（生命 0）。幂等：已存在的演示卡**不重建、不补数值**。
      */
     private CharacterEntity ensureDemoCharacter(String ownerId, String kind, String characterName,
-                                                String raceId, String professionId, String background) {
+                                                String raceId, String professionId, String background,
+                                                CharacterDtos.CharacterNumbers numbers) {
         CharacterEntity existing = demoCardOf(ownerId, kind, characterName);
         if (existing != null) {
             ensureCharacterActive(existing, ownerId);
@@ -1044,9 +1057,9 @@ public class DemoDataSeeder implements ApplicationRunner {
         }
         CharacterEntity created = CharacterKinds.NPC.equals(kind)
                 ? characterService.create(ownerId, characterName, null, raceId, professionId,
-                        null, background, NO_NUMBERS)
+                        null, background, numbers)
                 : characterService.createPlayer(ownerId, characterName, null, raceId, professionId,
-                        null, background, NO_NUMBERS);
+                        null, background, numbers);
         ensureCharacterActive(created, ownerId);
         return created;
     }
