@@ -103,19 +103,27 @@ public class CharacterEntity {
     @Column(name = "ATTR_POINT")
     private Integer attrPoint;
 
-    /** 当前生命值。本批**一律初始化为上限**（§25.3）。 */
+    /** 当前生命值。建卡 / 编辑数值保存时初始化为上限（§25.3 / §88.1）；其余入口不补满、不夹取（§89.2）。 */
     @Column(name = "HEALTH_POINT")
     private Integer healthPoint;
 
-    /** 生命值上限 = 体质值。 */
+    /**
+     * 生命值上限（批次 96，契约 §89 / 业务规则 §41 的**公式落点列**）：
+     * `体质 × 10 + 等级 + floor(职业等级 / 2) + 种族体质族值 + 体质常驻三路修正`。
+     * 唯一实现在 {@code CharacterCapService}；读侧继续读本列。
+     */
     @Column(name = "MAX_HEALTH_POINT")
     private Integer maxHealthPoint;
 
-    /** 当前精神值。本批一律初始化为上限。 */
+    /** 当前精神值。建卡 / 编辑数值保存时初始化为上限（§25.3 / §88.1）；其余入口不补满、不夹取（§89.2）。 */
     @Column(name = "SPIRIT_POINT")
     private Integer spiritPoint;
 
-    /** 精神值上限 = 精神属性值。 */
+    /**
+     * 精神值上限（批次 96，契约 §89 / 业务规则 §41 的**公式落点列**）：
+     * `精神 × 10 + 等级 + floor(职业等级 / 2) + 种族精神族值 + 精神常驻三路修正`。
+     * 唯一实现在 {@code CharacterCapService}；读侧继续读本列。
+     */
     @Column(name = "MAX_SPIRIT_POINT")
     private Integer maxSpiritPoint;
 

@@ -69,11 +69,11 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(body.get("agility")).isEqualTo(2);
         assertThat(body.get("charm")).isEqualTo(0);
 
-        // §25.3：三种上限由属性推导，当前值 = 上限
-        assertThat(body.get("maxHealthPoint")).as("生命上限 = 体质").isEqualTo(4);
-        assertThat(body.get("healthPoint")).as("当前生命值 = 上限").isEqualTo(4);
-        assertThat(body.get("maxSpiritPoint")).as("精神上限 = 精神").isEqualTo(2);
-        assertThat(body.get("spiritPoint")).isEqualTo(2);
+        // 批次 96 契约 §89：生命 / 精神上限按新公式推导（等级恒 1），当前值 = 上限
+        assertThat(body.get("maxHealthPoint")).as("生命上限 = 体质 4×10 + 等级 1").isEqualTo(41);
+        assertThat(body.get("healthPoint")).as("当前生命值 = 上限").isEqualTo(41);
+        assertThat(body.get("maxSpiritPoint")).as("精神上限 = 精神 2×10 + 等级 1").isEqualTo(21);
+        assertThat(body.get("spiritPoint")).isEqualTo(21);
         assertThat(body.get("maxStaminaPoint")).as("体力上限 = 等级×2 + 敏捷（等级恒 1）").isEqualTo(1 * 2 + 2);
         assertThat(body.get("staminaPoint")).isEqualTo(1 * 2 + 2);
 
@@ -94,10 +94,10 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(column(cardId, "spirit")).isEqualTo(2);
         assertThat(column(cardId, "agility")).isEqualTo(2);
         assertThat(column(cardId, "charm")).isEqualTo(0);
-        assertThat(column(cardId, "max_health_point")).isEqualTo(4);
-        assertThat(column(cardId, "health_point")).as("当前值初始化为上限").isEqualTo(4);
-        assertThat(column(cardId, "max_spirit_point")).isEqualTo(2);
-        assertThat(column(cardId, "spirit_point")).isEqualTo(2);
+        assertThat(column(cardId, "max_health_point")).as("4×10 + 等级 1").isEqualTo(41);
+        assertThat(column(cardId, "health_point")).as("当前值初始化为上限").isEqualTo(41);
+        assertThat(column(cardId, "max_spirit_point")).as("2×10 + 等级 1").isEqualTo(21);
+        assertThat(column(cardId, "spirit_point")).isEqualTo(21);
         assertThat(column(cardId, "max_stamina_point")).isEqualTo(1 * 2 + 2);
         assertThat(column(cardId, "stamina_point")).isEqualTo(1 * 2 + 2);
     }
@@ -251,13 +251,13 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(body.get("level")).as("改卡不动等级（建卡固定 1）").isEqualTo(1);
         assertThat(body.get("strength")).isEqualTo(2);
         assertThat(body.get("constitution")).isEqualTo(3);
-        assertThat(body.get("maxHealthPoint")).as("派生上限也不被改").isEqualTo(3);
-        assertThat(body.get("healthPoint")).isEqualTo(3);
+        assertThat(body.get("maxHealthPoint")).as("派生上限也不被改（3×10 + 1）").isEqualTo(31);
+        assertThat(body.get("healthPoint")).isEqualTo(31);
         // 库里也没变（响应与库都钉住，防"只在视图上盖住"）
         assertThat(column(cardId, "level")).isEqualTo(1);
         assertThat(column(cardId, "strength")).isEqualTo(2);
-        assertThat(column(cardId, "max_health_point")).isEqualTo(3);
-        assertThat(column(cardId, "health_point")).isEqualTo(3);
+        assertThat(column(cardId, "max_health_point")).isEqualTo(31);
+        assertThat(column(cardId, "health_point")).isEqualTo(31);
     }
 
     // ---------- 辅助 ----------

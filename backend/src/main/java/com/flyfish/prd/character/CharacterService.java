@@ -100,6 +100,15 @@ public class CharacterService {
      * 依赖方向 character → race 与既有的 {@link RaceAttrService} 同向，没有环。
      */
     private final RaceRepository raceRepository;
+    /**
+     * **生命 / 精神上限公式的唯一实现**（批次 96，契约 §89 / 业务规则 §41）。
+     *
+     * <p>本类是三个写入面的所有者：建卡写数值（{@link #applyNumbers}）、NPC 编辑数值
+     * （{@link #applyNumericEdit}）、以及视图里的心灵点上限（{@link #viewOf}）。
+     * 公式不在这里重写——重算一律调 {@link CharacterCapService#recomputeFor(CharacterEntity)}
+     * 或 {@link CharacterCapService#mindCapOf(Integer)}，否则就是第二份公式。
+     */
+    private final CharacterCapService capService;
 
     public CharacterService(CharacterRepository repository,
                             UserService userService,
@@ -108,7 +117,8 @@ public class CharacterService {
                             CharacterShareRepository shareRepository,
                             CharacterProgressService progressService,
                             CharacterStaminaStore staminaStore,
-                            RaceRepository raceRepository) {
+                            RaceRepository raceRepository,
+                            CharacterCapService capService) {
         this.repository = repository;
         this.userService = userService;
         this.referenceValidator = referenceValidator;
@@ -117,6 +127,7 @@ public class CharacterService {
         this.progressService = progressService;
         this.staminaStore = staminaStore;
         this.raceRepository = raceRepository;
+        this.capService = capService;
     }
 
     /**
@@ -147,7 +158,9 @@ public class CharacterService {
                 // §88.2：当前体力的列 NULL 按 0；有值取库存值（不再「NULL = 满值」）
                 character.getStaminaPoint() == null ? 0 : stamina.current(),
                 stamina.cap(),
-                actionPointCap);
+                actionPointCap,
+                // 批次 96（契约 §89.3）：心灵点上限 = max(0, 等级) % 10，恒非空 0..9
+                capService.mindCapOf(character.getLevel()));
     }
 
     /** 数值空值按 0（契约 §88.2 第 1 条/第 3 条）。 */
@@ -291,9 +304,11 @@ public class CharacterService {
      * 6. 五项都不给 → 数值列**全部保持 NULL**（提前返回，旧请求一字不变）；
      * 7. 只给 `level` → 只写 `level`，上限与当前值不写（缺属性不猜）。
      *
-     * 派生值（§25.3；等级空按 0 见批次 95 / §88.2）：
-     * `max_health_point = 体质`、`max_spirit_point = 精神`、
-     * `max_stamina_point = (level ?? 0) × 2 + 敏捷`，三个当前值**一律初始化为对应上限**。
+     * 派生值（§25.3；等级空按 0 见批次 95 / §88.2；批次 96 / §89 起生命与精神上限改用**新公式**）：
+     * `max_health_point` / `max_spirit_point` 按 {@link CharacterCapService} 的公式重算
+     * （体质 × 10 + 等级 + 职业等级项 + 种族族值 + 常驻三路修正）、
+     * `max_stamina_point = (level ?? 0) × 2 + 敏捷`；三个当前值**一律初始化为对应上限**
+     * （新卡还没有天赋 / 技能 / 物品，所以常驻三路修正为 0）。
      * 等级未填按 **0** 读（与读侧同一条读法）。
      *
      * <p>（批次 86，契约 §83.2）写数值这一支还追加一项：`action_point = 行动点上限`
@@ -363,14 +378,12 @@ public class CharacterService {
         character.setAgility(agility);
         character.setCharm(charm);
 
-        // §25.3：上限由属性推导（种族 / 职业 / 天赋 / 物品修正本批取 0），当前值 = 上限
-        int maxHealthPoint = constitution;
-        character.setMaxHealthPoint(maxHealthPoint);
-        character.setHealthPoint(maxHealthPoint);
-
-        int maxSpiritPoint = spirit;
-        character.setMaxSpiritPoint(maxSpiritPoint);
-        character.setSpiritPoint(maxSpiritPoint);
+        // 批次 96（契约 §89.1 / 业务规则 §41 R1）：生命 / 精神两列上限走唯一公式重算。
+        // 新卡还没有天赋 / 技能 / 物品，所以「常驻三路修正」为 0（修正来源是角色卡自己的子表）；
+        // 种族族值由 RaceAttrService 按 raceId 读。当前值仍初始化为对应上限（§25.3）。
+        CharacterCapService.Caps caps = capService.recomputeFor(character);
+        character.setHealthPoint(caps.maxHealthPoint());
+        character.setSpiritPoint(caps.maxSpiritPoint());
 
         int levelForFormula = level == null ? DEFAULT_LEVEL : level;
         int maxStaminaPoint = levelForFormula * 2 + agility;
@@ -608,6 +621,18 @@ public class CharacterService {
         if (background != null) {
             character.setBackground(background);
         }
+        // 批次 96（契约 §89.2 第 2 行）：NPC 数值编辑也是上限公式的重算入口。
+        // 放在身份类字段（raceId / professionId / professionLevel）**写完之后**：公式里的
+        // 「种族族值」与「职业等级项」必须是本次请求后的最终值（同一请求改种族 / 职业也要算对）。
+        if (numeric != null && numeric.hasAny()) {
+            CharacterCapService.Caps caps = capService.recomputeFor(character);
+            // §88.1：五项属性同时保存时当前值回满（生命 / 精神当前值 = 新上限）；
+            // 只改等级 / 职业等级时当前值一个字节都不动（§89.2：上限变化不补满、不夹取）。
+            if (numeric.attributeCount() == 5) {
+                character.setHealthPoint(caps.maxHealthPoint());
+                character.setSpiritPoint(caps.maxSpiritPoint());
+            }
+        }
         character.setUpdatedAt(LocalDateTime.now());
         return character;
     }
@@ -638,15 +663,22 @@ public class CharacterService {
      *   <li>不传属性、只改等级 / 职业等级时，卡已有属性任一项 > 新等级 × 10 → `40000`。</li>
      * </ol>
      *
-     * <p>写库（§88.1）：
+     * <p>写库（§88.1；生命 / 精神上限的重算见批次 96 / §89.2）：
      * <ul>
      *   <li>传了 `level` / `professionLevel` → 写对应列；</li>
      *   <li>**属性五项同时传**时：写五项、`attr_point = 额度 − Σ(属性 − 种族值)`、
-     *       按 §25.3 重算三项上限并**把当前值回满**、`action_point = 行动点上限`
-     *       （唯一公式 {@link CharacterProgressService#actionPointCapOf}）；</li>
-     *   <li>**只改等级 / 职业等级**时：只写等级列，三项上限的落点列、资源当前值、`attr_point`、
-     *       `action_point` 都**不动**（派生展示在读侧按新等级算）。</li>
+     *       生命 / 精神两列上限由 {@link CharacterCapService} 重算并**把当前值回满**、
+     *       `max_stamina_point = stamina_point = 等级 × 2 + 敏捷`、
+     *       `action_point = 行动点上限`（唯一公式 {@link CharacterProgressService#actionPointCapOf}）；</li>
+     *   <li>**只改等级 / 职业等级**时：写等级列；生命 / 精神两列上限**照 §89.2 重算**
+     *       （等级与职业等级都是公式输入），但资源当前值、`attr_point`、`action_point` 都**不动**
+     *       （上限变化不补满 / 不夹取）。</li>
      * </ul>
+     *
+     * <p>⚠️ 生命 / 精神上限的重算**不在本方法里**：本方法只写公式输入；调用方
+     * {@link #updateOfKind} 在身份类字段（种族 / 职业）也写完之后，用
+     * {@link CharacterCapService#recomputeFor(CharacterEntity)} 统一重算——否则同一请求里
+     * 「改种族 + 改属性」会用旧种族族值算上限。
      */
     private void applyNumericEdit(CharacterEntity character,
                                   CharacterDtos.CharacterNumericPatch numbers,
@@ -750,11 +782,9 @@ public class CharacterService {
             // attr_point = 额度 − 已分配（≥ 0 由校验 7 保证）
             character.setAttrPoint(clampToInt(quotaOf(levelForCheck) - allocated));
 
-            // §25.3 / §88.1：三项上限按新属性重算，当前值**回满**（等级按 0 读）
-            character.setMaxHealthPoint(constitution);
-            character.setHealthPoint(constitution);
-            character.setMaxSpiritPoint(spirit);
-            character.setSpiritPoint(spirit);
+            // 批次 96（契约 §89.2）：生命 / 精神两列上限**不在这里写**——唯一公式实现在
+            // CharacterCapService，由调用方 {@link #updateOfKind} 在身份类字段写完后统一重算
+            // （见那里；当前值的「回满」也在重算之后按新上限做）。
             int maxStaminaPoint = clampToInt(2L * levelForCheck + agility);
             character.setMaxStaminaPoint(maxStaminaPoint);
             character.setStaminaPoint(maxStaminaPoint);

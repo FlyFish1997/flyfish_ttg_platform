@@ -309,6 +309,9 @@ export interface SaveForbiddenRequest {
  *   `expToNextLevel` / `professionExpToNextLevel` 同样空按 0。所以前端展示一律显示 0，
  *   不再把 `null` 当「没读到」显示「—」。
  * - 唯一例外：`actionPoint` 维持「NULL 按上限读」（它是「满值」语义，不是空值展示）。
+ * - **批次 96 / 契约 §89**：生命 / 精神上限改按公式重算后**写入列**（读侧继续读列），值会变大；
+ *   新字段 `maxMindPoint`（心灵点上限 = `max(0, 等级) % 10`）是**推导值、不落库**，读侧恒给 0..9（不返回 null）。
+ *   前端一律展示接口返回值，**不在前端算上限公式**（唯一实现在后端 `CharacterCapService`）。
  * - 类型仍保留 `number | null`：兼容字段未落地 / 老后端，前端格式化函数同时兜底 0。
  */
 export interface NpcCharacterView {
@@ -380,6 +383,15 @@ export interface NpcCharacterView {
    * 不参与战斗命中 / 伤害 / 先手公式。
    */
   actionPointCap: number | null
+  /**
+   * **心灵点上限**（批次 96 / 契约 §89.3 / 业务规则 §41 R3）：`max(0, 等级) % 10`（0..9，恒非空）。
+   *
+   * 推导值、**不建列**：NPC / 玩家卡共用，无职业无关（职业等级不参与）。
+   * **0 就是 0**（不表示「没有上限」）；等级空按 0 → 上限 0。
+   * 心灵点当前值增加时按本上限封顶、扣减不低于 0；本批**不发放点数、不回满**。
+   * 前端只展示「当前 / 上限」，不自己算公式（唯一实现在后端 `CharacterCapService#mindCapOf`）。
+   */
+  maxMindPoint: number | null
 }
 
 /**
@@ -459,7 +471,8 @@ export interface NpcCharacterCreateRequest {
  * 8. 只改等级 / 职业等级、不传属性时，若卡已有属性且任一项 > 新等级 × 10 → `400/40000`。
  *
  * 判断里的「等级」= 本次传了用本次值，否则用库里的当前值；两者都空按 0。
- * 属性五项同时传时服务端按 §25.3 公式重算三项上限并**回满**当前值。
+ * 属性五项同时传时服务端按 §25.3 公式重算三项上限并**回满**当前值；批次 96 / §89 起生命 / 精神上限
+ * 按新公式落列（体质×10 + 等级 + floor(职业等级/2) + 种族族值 + 常驻修正），数值会变大但仍由服务端算。
  */
 export interface UpdateNpcCharacterRequest {
   // ---- 身份类 6 项（只改非空项；清空仍无口径）----
@@ -476,9 +489,9 @@ export interface UpdateNpcCharacterRequest {
   professionLevel?: number
   /** 力量（属性最终值，含种族值）；五项**同给同省**。 */
   strength?: number
-  /** 体质（生命上限来源）。 */
+  /** 体质（生命周期输入项；生命上限 = 体质×10 + 等级 + floor(职业等级/2) + 种族体质族值 + 常驻修正，§89）。 */
   constitution?: number
-  /** 精神（精神上限来源）。 */
+  /** 精神（生命周期输入项；精神上限与生命上限同式，种族族值取精神，§89）。 */
   spirit?: number
   /** 敏捷（体力上限 = 等级×2 + 敏捷）。 */
   agility?: number
@@ -522,7 +535,7 @@ export interface PlayerCharacterCreateRequest {
   professionId?: string
   portraitUrl?: string
   background?: string
-  /** 等级；不填 → 后端存 `null`（战斗按 1 读）。**不得为负**。 */
+  /** 等级；不填 → 后端存 `null`（读出按 0 读，§88.2 第 3 条）。**不得为负**。 */
   level?: number
   /** 五项属性**同给同省**：给了就必须五项都给，且每项 ≥ 该种族族值（缺行 / NULL 按 0）。 */
   strength?: number
@@ -1234,7 +1247,12 @@ export interface CampaignBoardCharacterView {
   maxProfessionPoint?: number | null
   /** 心灵点（当前）。 */
   mindPoint?: number | null
-  /** 心灵点上限。 */
+  /**
+   * 心灵点上限（批次 96 / 契约 §89.3 / 业务规则 §41 R3）：`max(0, 等级) % 10`（0..9）。
+   *
+   * 由「恒 `null`」改为**公式值**（推导值、不落库）；等级取**战役生效卡面**（NPC 读副本 / 玩家读实际卡）。
+   * 0 就是 0（不表示无上限）；老后端字段未落地（`undefined`）时状态页降级为只显示当前值（不再显示「—」）。
+   */
   maxMindPoint?: number | null
 
   // ---------- （契约 §81 / 批次 84：`/board` 的 CharacterView 再扩 11 个成长字段）----------
@@ -1255,9 +1273,9 @@ export interface CampaignBoardCharacterView {
   charm?: number | null
   /** **未分配属性点**（`attr_point` 列；`NULL` 按 0 读，界面按 0 展示）。 */
   attrPoint?: number | null
-  /** **属性上限** = `等级(按 1 读) × 10`（五项共用；恒非空）。 */
+  /** **属性上限** = `等级(空按 0 读) × 10`（五项共用；恒非空）。 */
   attrCap?: number | null
-  /** 角色轨「从当前等级升下一级所需」= `100 × 等级(按 1 读)`（§45.3 同语义）。 */
+  /** 角色轨「从当前等级升下一级所需」= `100 × 等级(空按 0 读)`（§45.3 同语义）。 */
   expToNextLevel?: number | null
   /** 职业轨「从当前职业等级升下一级所需」；无职业 / 曲线空 → `null`（§45.3 同语义）。 */
   professionExpToNextLevel?: number | null
@@ -2507,7 +2525,7 @@ export interface CharacterGrowthView {
   /** 五项基础属性前后快照（加点回执里两者不同；升级回执里通常相同）。 */
   attrsBefore: BaseAttrsView
   attrsAfter: BaseAttrsView
-  /** 属性上限 = `等级(按 1 读) × 10`（五项共用）。 */
+  /** 属性上限 = `等级(空按 0 读) × 10`（五项共用）。 */
   attrCap: number | null
   /** 升级 / 加点后按 §4.2 重算的三项上限（**当前值不变**，这里只有上限）。 */
   maxHealthPoint: number | null

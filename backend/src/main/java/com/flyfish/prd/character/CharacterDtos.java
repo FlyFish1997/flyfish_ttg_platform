@@ -328,6 +328,9 @@ public final class CharacterDtos {
      * <p>（批次 86，契约 §83.3）末尾再追加**行动点 2 项**：`actionPoint`（当前；NULL 列按上限读）
      * 与 `actionPointCap`（上限，推导值不落库）。上限的唯一公式实现在
      * {@code CharacterProgressService#actionPointCapOf}，由 `viewOf` 算好传进来。
+     *
+     * <p>（批次 96，契约 §89.3）再追加**心灵点上限 1 项**：`maxMindPoint`（推导值不建列，恒非空 `0..9`）。
+     * 唯一公式实现在 {@code CharacterCapService#mindCapOf}，同样由 `viewOf` 算好传进来。
      */
     public record NpcCharacterView(
             String characterId,
@@ -381,7 +384,15 @@ public final class CharacterDtos {
              * `floor(等级 / 10) + floor(职业等级 / 10) + 1`（等级 NULL 按 0、职业等级 NULL / 无职业按 0；
              * 批次 95 / 契约 §88.2 第 3 条把等级空值读法由 1 改为 0）。
              */
-            Integer actionPointCap) {
+            Integer actionPointCap,
+            /**
+             * 心灵点上限（批次 96，契约 §89 / 业务规则 §41 R3）：**推导值、不建列**，恒非空 `0..9`：
+             * `max(0, 等级) % 10`（等级 NULL / 负按 0 → 上限 0；**0 就是 0**，不表示「无上限」）。
+             *
+             * <p>唯一公式实现在 {@code CharacterCapService#mindCapOf}，由
+             * {@code CharacterService#viewOf} 算好传进来（DTO 不碰数据库，保持纯形状）。
+             */
+            Integer maxMindPoint) {
 
         /**
          * 装配视图（契约 §45.3；体力两项契约 §60.1 第 2 条；立绘两项 §4.2；
@@ -406,7 +417,7 @@ public final class CharacterDtos {
         public static NpcCharacterView of(CharacterEntity entity, String raceName,
                                           Integer professionExpToNextLevel,
                                           Integer staminaPoint, Integer maxStaminaPoint,
-                                          Integer actionPointCap) {
+                                          Integer actionPointCap, Integer maxMindPoint) {
             // （批次 95，契约 §88.2）：等级 NULL 按 0；派生两项随之为 0（不再返回 null）
             int levelValue = entity.getLevel() == null ? 0 : Math.max(0, entity.getLevel());
             // 立绘：列里存的是用户填的值，生效值在这里换算（契约 §4.3「只在读侧解析」）
@@ -435,7 +446,9 @@ public final class CharacterDtos {
                     attrCapOf(levelValue), expToNextLevelOf(levelValue),
                     nonNull(professionExpToNextLevel),
                     // （批次 86，契约 §83.3）：当前 / 上限（上限由调用方按唯一公式算好传入）
-                    actionPoint, actionPointCap);
+                    actionPoint, actionPointCap,
+                    // （批次 96，契约 §89.3）：心灵点上限（推导值，由 CharacterCapService#mindCapOf 算好传入）
+                    maxMindPoint);
         }
 
         /** 属性上限 = `等级 × 10`（等级按 0 读；极大等级收敛到 `Integer.MAX_VALUE`）。 */

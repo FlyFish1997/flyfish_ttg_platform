@@ -2133,8 +2133,8 @@ await check('批次17：NPC 建卡数值——只填部分项被前端拦（且�
   )
   page.off('request', countCreatePost)
 
-  // ④ 进详情页核对数值：等级 3；生命 = 体质 2；精神 = 精神属性 2；体力 = 3×2 + 敏捷 2 = 8；
-  //    三类当前值都初始化为上限（§25.3）
+  // ④ 进详情页核对数值：等级 3；生命上限 = 体质 2×10 + 等级 3 + 种族族值 0 = 23；精神上限同式 = 23；
+  //    体力 = 3×2 + 敏捷 2 = 8；三类当前值都初始化为上限（§89 公式 / §25.3）
   await waitForRowText(page, numericNpcName)
   const numericRow = page.locator('.el-table__row').filter({ hasText: numericNpcName }).first()
   await numericRow.locator('button', { hasText: numericNpcName }).first().click()
@@ -2145,8 +2145,8 @@ await check('批次17：NPC 建卡数值——只填部分项被前端拦（且�
   const shownHealth = (await page.locator('[data-testid="npc-health"]').innerText()).trim()
   const shownSpirit = (await page.locator('[data-testid="npc-spirit"]').innerText()).trim()
   const shownStamina = (await page.locator('[data-testid="npc-stamina"]').innerText()).trim()
-  must(shownHealth === '2 / 2', `生命（当前 / 上限）应为 2 / 2（= 体质值）：实际「${shownHealth}」`)
-  must(shownSpirit === '2 / 2', `精神点（当前 / 上限）应为 2 / 2（= 精神属性）：实际「${shownSpirit}」`)
+  must(shownHealth === '23 / 23', `生命（当前 / 上限）应为 23 / 23（§89：体质 2×10 + 等级 3）：实际「${shownHealth}」`)
+  must(shownSpirit === '23 / 23', `精神点（当前 / 上限）应为 23 / 23（§89：精神 2×10 + 等级 3）：实际「${shownSpirit}」`)
   must(shownStamina === '8 / 8', `体力（当前 / 上限）应为 8 / 8（= 等级×2 + 敏捷）：实际「${shownStamina}」`)
 
   // ⑤ 接口数值与页面一致（页面不得自己算出一份）
@@ -2156,13 +2156,13 @@ await check('批次17：NPC 建卡数值——只填部分项被前端拦（且�
   must(
     numericDetail.status === 200 &&
       serverCard.level === 3 &&
-      serverCard.maxHealthPoint === 2 &&
-      serverCard.healthPoint === 2 &&
-      serverCard.maxSpiritPoint === 2 &&
-      serverCard.spiritPoint === 2 &&
+      serverCard.maxHealthPoint === 23 &&
+      serverCard.healthPoint === 23 &&
+      serverCard.maxSpiritPoint === 23 &&
+      serverCard.spiritPoint === 23 &&
       serverCard.maxStaminaPoint === 8 &&
       serverCard.staminaPoint === 8,
-    `接口数值与页面应一致（等级 3 / 生命 2 / 精神 2 / 体力 8）：实际 ${JSON.stringify({
+    `接口数值与页面应一致（等级 3 / 生命 23 / 精神 23 / 体力 8；§89 公式）：实际 ${JSON.stringify({
       status: numericDetail.status,
       level: serverCard.level,
       maxHealthPoint: serverCard.maxHealthPoint,
@@ -3792,16 +3792,17 @@ await check('批次21（批次83 校正）：玩家卡建卡职业固定「无�
         `详情「${B21_ATTR_LABELS[key]}」应为 ${expectedAttrs[key]}：实际「${shown}」`
       )
     }
-    // 上限由服务端按 §25.3 推导：生命上限 = 体质、精神上限 = 精神、体力上限 = 等级×2 + 敏捷
-    // （批次 83：建卡等级被服务端强制 1，所以这里用 1 而不是表单里的值）
+    // 上限由服务端按 §89 公式推导（批次 96 / 契约 §89）：生命 / 精神上限 = 属性×10 + 等级 + floor(职业等级/2)
+    // + 种族族值；玩家卡固定等级 1、无职业（职业项 0）；体力上限 = 等级×2 + 敏捷
+    // —— 期望值全部从上面读到的种族值与分配点手算，不抄常量。
     const derivedExpect = {
-      'my-card-detail-max-health': String(expectedAttrs.constitution),
-      'my-card-detail-max-spirit': String(expectedAttrs.spirit),
+      'my-card-detail-max-health': String(expectedAttrs.constitution * 10 + 1 + raceValueOf('constitution')),
+      'my-card-detail-max-spirit': String(expectedAttrs.spirit * 10 + 1 + raceValueOf('spirit')),
       'my-card-detail-max-stamina': String(1 * 2 + expectedAttrs.agility)
     }
     for (const [testid, expected] of Object.entries(derivedExpect)) {
       const shown = (await playerPage.locator(`[data-testid="${testid}"]`).innerText()).trim()
-      must(shown === expected, `详情 ${testid} 应为 ${expected}（§25.3 推导）：实际「${shown}」`)
+      must(shown === expected, `详情 ${testid} 应为 ${expected}（§89 推导）：实际「${shown}」`)
     }
 
     // ---------- ⑥ 接口回读：数值真的写进了响应（不是界面自己算的）----------
@@ -3823,10 +3824,10 @@ await check('批次21（批次83 校正）：玩家卡建卡职业固定「无�
       )
     }
     must(
-      createdCard.maxHealthPoint === expectedAttrs.constitution &&
-        createdCard.maxSpiritPoint === expectedAttrs.spirit &&
+      createdCard.maxHealthPoint === expectedAttrs.constitution * 10 + 1 + raceValueOf('constitution') &&
+        createdCard.maxSpiritPoint === expectedAttrs.spirit * 10 + 1 + raceValueOf('spirit') &&
         createdCard.maxStaminaPoint === 1 * 2 + expectedAttrs.agility,
-      '响应里的三项上限应由服务端推导（§25.3）：实际 ' +
+      '响应里的三项上限应由服务端按 §89 公式推导：实际 ' +
         JSON.stringify({
           maxHealthPoint: createdCard.maxHealthPoint,
           maxSpiritPoint: createdCard.maxSpiritPoint,
@@ -9072,7 +9073,8 @@ await check(
       agility: 1,
       charm: 0
     })
-    // 受伤者：体质 1 → 生命上限 = 1（§25.3：生命上限 = 体质）；力量 9 只是把 10 点分配完
+    // 受伤者：体质 1 / 等级空（按 0）/ 无种族族值 → 生命上限 = 1×10 + 0 + 0 = 10（批次 96 / 契约 §89）；
+    // 力量 9 只是把 10 点分配完
     const npcVictimId = await b31CreateNpc(B31_NPC_VICTIM, {
       strength: 9,
       constitution: 1,
@@ -9744,10 +9746,11 @@ await check(
 // 判据纪律与既有 58 条一致：真浏览器点击 + 接口真值双证据；失败信息带实测值；
 // 名字都带 `RUN`，重跑不撞名。
 //
-// ⚠️ §39.7 的「HP 0 → 10 / 10 → 20」要求**生命上限 ≥ 20**，而建卡规则是「生命上限 = 体质」且
-// 自由分配点固定 10 点（契约 §25.2 / §25.3）——所以这里**管理员自建两个种族**（前置数据构造，
-// 不改任何校验口径）：攻方种族力量族值 50（建卡后力量 60 → 伤害 = 60 + 0 − 受方体质 20 − 0 = 40），
-// 受方种族体质族值 10（建卡后体质 20 → 生命上限 20）。两个种族名都带 `RUN`，不污染演示种族。
+// ⚠️ §39.7 的「HP 0 → 10」要求**生命上限 ≥ 10**；批次 96 / 契约 §89 起生命上限按公式落列
+// （体质×10 + 等级 + floor(职业等级/2) + 种族族值 + 常驻修正），所以这里**管理员自建两个种族**
+// （前置数据构造，不改任何校验口径）：攻方种族力量族值 50（建卡后力量 60 → 伤害 = 60 + 0 − 受方体质 20 − 0 = 40），
+// 受方种族体质族值 10（建卡后等级 1 / 体质 20 → 生命上限 = 20×10 + 1 + 0 + 10 = 211）。
+// 两个种族名都带 `RUN`，不污染演示种族。
 // =====================================================================================
 
 const B32_SCENARIO_NAME = `批次32冒烟剧本-${RUN}`
@@ -10167,9 +10170,11 @@ await check(
       charm: 0
     })
     const victimCard = await b32Npc(b32.victimId)
+    // 批次 96 / 契约 §89：受方 等级 1 / 体质 20 / 无职业 / 种族体质族值 10
+    // → 生命上限 = 20×10 + 1 + floor(0/2) + 10 + 0 = 211（建卡当前值 = 上限 211）
     must(
-      victimCard.maxHealthPoint === 20 && victimCard.healthPoint === 20,
-      `受方 NPC 的生命上限 / 当前生命应为 20（§39.7 的 0→10→20 需要上限 ≥ 20）：实际 ${JSON.stringify({
+      victimCard.maxHealthPoint === 211 && victimCard.healthPoint === 211,
+      `受方 NPC 的生命上限 / 当前生命应为 211（§89 公式；§39.7 的 0→10 需要上限 ≥ 10）：实际 ${JSON.stringify({
         maxHealthPoint: victimCard.maxHealthPoint,
         healthPoint: victimCard.healthPoint
       })}`
@@ -10200,9 +10205,11 @@ await check(
     await b31Ok(page, `/api/battles/${b32.battleId}/participants`, 'POST', { campaignCharacterId: b32.ccAttacker }, '加攻方参战')
     await b31Ok(page, `/api/battles/${b32.battleId}/participants`, 'POST', { campaignCharacterId: b32.ccVictim }, '加受方参战')
 
-    // ---------- ⑥ 先把受方打到 HP ≤ 0（技能伤害；重试上限 5 次，命中值 = 10+60 = 70，几乎必中） ----------
+    // ---------- ⑥ 先把受方打到 HP ≤ 0（技能伤害；重试上限 12 次，命中值 = 10+60 = 70，几乎必中） ----------
+    // 批次 96 / §89：生命上限从 20 变 211，需要 4 次命中（211→141→71→1→−69）才归 0，
+    // 所以重试次数从 5 提到 12（判据仍是「必须打到 ≤ 0」，没有放宽）。
     let strike = null
-    for (let attempt = 0; attempt < 5; attempt += 1) {
+    for (let attempt = 0; attempt < 12; attempt += 1) {
       strike = await b31Ok(
         page,
         `/api/battles/${b32.battleId}/actions`,
@@ -10298,7 +10305,7 @@ await check(
     const healthAfterShown = await b32WaitDescription('生命值(后)', '10')
     must(healthAfterShown === '10', `行动记录的生命值(后) 应显示 10（§39.3）：实际「${healthAfterShown}」`)
 
-    // （D95 镜像）战斗内治疗落**战役副本**：副本 10、实际卡保持战斗前满值 20（未被战役改动）
+    // （D95 镜像）战斗内治疗落**战役副本**：副本 10、实际卡保持战斗前满值 211（未被战役改动）
     const victimMirrorAfterItem = await b75BoardRow(b32.campaignId, b32.ccVictim)
     must(
       victimMirrorAfterItem.healthPoint === 10,
@@ -10306,7 +10313,7 @@ await check(
     )
     const victimActualAfterItem = await b32Npc(b32.victimId)
     must(
-      victimActualAfterItem.healthPoint === 20,
+      victimActualAfterItem.healthPoint === 211,
       `实际卡不得被战斗内治疗改动（契约 §72.9 第 4 条）：实际 ${victimActualAfterItem.healthPoint}`
     )
     const victimCcAfterItem = await b32CampaignCharacter(b32.campaignId, b32.ccVictim)
@@ -10441,14 +10448,14 @@ await check(
     must(
       outsideUseBody.data.itemName === B32_ITEM_NAME &&
         outsideUseBody.data.healAmount === 10 &&
-        // （D95 镜像）角色卡侧使用物品走**实际卡**：实际卡在战斗里未被改动（仍是满值 20），
-        // 治疗被封顶成不变（20 → 20）——这正是「战役内变化不回写实际」的另一面。
-        outsideUseBody.data.healthBefore === 20 &&
-        outsideUseBody.data.healthAfter === 20 &&
+        // （D95 镜像）角色卡侧使用物品走**实际卡**：实际卡在战斗里未被改动（仍是满值 211，§89 新上限），
+        // 治疗被封顶成不变（211 → 211）——这正是「战役内变化不回写实际」的另一面。
+        outsideUseBody.data.healthBefore === 211 &&
+        outsideUseBody.data.healthAfter === 211 &&
         outsideUseBody.data.quantityLeft === 1 &&
         outsideUseBody.data.characterItemStatus === 'HELD' &&
         outsideUseBody.data.combatStatus === 'FIGHTABLE',
-      `ItemUseView 应回显 healAmount 10 / 实际卡生命 20→20（封顶）/ 剩余 1 件 / HELD / FIGHTABLE（§39.3 / §39.4 / 契约 §72.9）：实际 ${JSON.stringify(
+      `ItemUseView 应回显 healAmount 10 / 实际卡生命 211→211（封顶）/ 剩余 1 件 / HELD / FIGHTABLE（§39.3 / §39.4 / 契约 §72.9 / §89）：实际 ${JSON.stringify(
         outsideUseBody.data
       )}`
     )
@@ -10456,8 +10463,8 @@ await check(
     await outsideUseHint.waitFor({ state: 'visible', timeout: 15000 })
     const outsideUseHintText = (await outsideUseHint.innerText()).replace(/\s+/g, ' ').trim()
     must(
-      outsideUseHintText.includes('生命 20 → 20') && outsideUseHintText.includes('剩余 1 件'),
-      `使用成功后的可见回执应是「生命 20 → 20，剩余 1 件」（§39.7 / 契约 §72.9）：实际「${outsideUseHintText}」`
+      outsideUseHintText.includes('生命 211 → 211') && outsideUseHintText.includes('剩余 1 件'),
+      `使用成功后的可见回执应是「生命 211 → 211，剩余 1 件」（§39.7 / 契约 §72.9 / §89）：实际「${outsideUseHintText}」`
     )
     const qtyAfterUse = await b27WaitRowCellText(
       page,
@@ -10467,8 +10474,8 @@ await check(
     must(qtyAfterUse === '1', `使用后面板上的数量应变成 1（数量 −1）：实际「${qtyAfterUse}」`)
     const victimAfterOutsideUse = await b32Npc(b32.victimId)
     must(
-      victimAfterOutsideUse.healthPoint === 20,
-      `角色卡侧使用后受方**实际卡**生命值应保持 20（封顶不变，契约 §72.9）：实际 ${victimAfterOutsideUse.healthPoint}`
+      victimAfterOutsideUse.healthPoint === 211,
+      `角色卡侧使用后受方**实际卡**生命值应保持 211（封顶不变，契约 §72.9 / §89）：实际 ${victimAfterOutsideUse.healthPoint}`
     )
     // 战役副本仍是战斗内治疗后的 10，不受角色卡侧使用影响（双向隔离）
     const victimMirrorAfterOutside = await b75BoardRow(b32.campaignId, b32.ccVictim)
@@ -11144,7 +11151,7 @@ await check(
     await ensureShopSession()
     const before = pageErrors.length
 
-    // ---------- ① 管理员：建「力量 +3 / 增益 1 回合」主动技能 + 受方种族（体质族值 10 → 生命上限 20） ----------
+    // ---------- ① 管理员：建「力量 +3 / 增益 1 回合」主动技能 + 受方种族（体质族值 10 → 受方生命上限 210，§89） ----------
     const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const adminPage = await adminContext.newPage()
     const adminErrors = []
@@ -11192,7 +11199,7 @@ await check(
       agility: 0,
       charm: 1
     })
-    // 受方：种族体质 10 + 分配 10 = 体质 20 → 生命上限 20（三次攻击打不死，血量不是本条判据）
+    // 受方：种族体质 10 + 分配 10 = 体质 20、等级空按 0 → 生命上限 = 20×10 + 0 + 10 = 210（§89；三次攻击打不死，血量不是本条判据）
     const targetId = await b32CreateNpc(B33_BATTLE_NPC_TARGET, b33.battleRaceId, {
       strength: 0,
       constitution: 20,
@@ -11935,19 +11942,27 @@ await check(
     const before = pageErrors.length
 
     // ---------- ① 前置：先把玩家卡打到生命 ≤ 0，才看得到「治疗让 HP 上升」（满血治疗会被封顶成不变） ----------
-    // SKILL_DAMAGE 的伤害 = 攻方力量 + 精神 − 目标体质 − 魅力 = 60 + 0 − 10 − 0 = 50 > 玩家卡生命 10
-    const strike = await b31Ok(
-      page,
-      `/api/battles/${b34.battleId}/actions`,
-      'POST',
-      {
-        actionType: 'SKILL_DAMAGE',
-        actorCampaignCharacterId: b34.ccNpc,
-        targetCampaignCharacterId: b34.ccPlayer,
-        skillId: b34.skillId
-      },
-      '把玩家卡打到生命 ≤ 0'
-    )
+    // 玩家卡：种族体质 5 + 分配 10 = 体质 10、等级 1（玩家卡固定 1）→ 生命上限 = 10×10 + 1 + 5 = 106（§89）。
+    // SKILL_DAMAGE 的伤害 = 攻方力量 + 精神 − 目标体质 − 魅力 = 60 + 0 − 10 − 0 = 50，需要 3 次命中
+    // （106 → 56 → 6 → −44）才归 0，所以这里轮询打（判据仍是「必须打到 ≤ 0」，没有放宽）。
+    let strike = null
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      strike = await b31Ok(
+        page,
+        `/api/battles/${b34.battleId}/actions`,
+        'POST',
+        {
+          actionType: 'SKILL_DAMAGE',
+          actorCampaignCharacterId: b34.ccNpc,
+          targetCampaignCharacterId: b34.ccPlayer,
+          skillId: b34.skillId
+        },
+        '把玩家卡打到生命 ≤ 0'
+      )
+      if (strike?.isHit === 1 && Number(strike?.healthAfter) <= 0) {
+        break
+      }
+    }
     must(
       strike?.isHit === 1 && Number(strike?.healthAfter) <= 0,
       `玩家卡应被打到生命 ≤ 0（治疗前 HP 必须低于上限）：实际 ${JSON.stringify(strike)}`
@@ -11993,13 +12008,13 @@ await check(
       useBody?.data?.characterItemId === b34.npcItemRowId &&
         useBody?.data?.characterId === b34.playerCardId &&
         useBody?.data?.itemName === B34_ITEM_NAME &&
-        // 治疗前 HP 由前置步骤（打到 ≤0）决定；这里只钉「治疗结果 = 10」与「消耗 / 可战斗」，
-        // 避免把前置步骤的实现细节重复断言成判据。
+        // 治疗前 HP 由前置步骤（打到 ≤0）决定；批次 96（§89）起生命上限 = 体质×10+… 远大于 10，
+        // 所以治疗结果 = 治疗前 + 10（不能钉死为 10），封顶由服务端按新上限处理。
         Number(useBody?.data?.healthBefore) <= 10 &&
-        useBody?.data?.healthAfter === 10 &&
+        Number(useBody?.data?.healthAfter) === Number(useBody?.data?.healthBefore) + 10 &&
         useBody?.data?.quantityLeft === 0 &&
         useBody?.data?.combatStatus === 'FIGHTABLE',
-      `ItemUseView 应是「消耗施放者那件物品 / 治疗目标玩家卡：生命 → 10 / 剩余 0 件 / 可战斗」（§41.3 / §41.4 第 6 条）：实际 ${JSON.stringify(
+      `ItemUseView 应是「消耗施放者那件物品 / 治疗目标玩家卡：生命 +10 / 剩余 0 件 / 可战斗」（§41.3 / §41.4 第 6 条）：实际 ${JSON.stringify(
         useBody?.data
       )}`
     )
@@ -12007,7 +12022,9 @@ await check(
     await useHint.waitFor({ state: 'visible', timeout: 15000 })
     const useHintText = (await useHint.innerText()).replace(/\s+/g, ' ').trim()
     must(
-      useHintText.includes('→ 10') && useHintText.includes('剩余 0 件') && useHintText.includes(B34_PLAYER_CARD),
+      useHintText.includes(`→ ${Number(useBody?.data?.healthAfter)}`) &&
+        useHintText.includes('剩余 0 件') &&
+        useHintText.includes(B34_PLAYER_CARD),
       `使用成功的可见回执应显示治疗结果、剩余件数与目标卡名：实际「${useHintText}」`
     )
 
@@ -12041,8 +12058,8 @@ await check(
         '玩家读自己的卡（拿生命值）'
       )
       must(
-        playerCard?.healthPoint === 10,
-        `战役内治疗后玩家卡生命值应是 10（治疗量 10、上限 10）：实际 ${playerCard?.healthPoint}`
+        Number(playerCard?.healthPoint) === Number(useBody?.data?.healthAfter),
+        `战役内治疗后玩家卡生命值应与使用回执一致（回执 healthAfter = ${useBody?.data?.healthAfter}）：实际 ${playerCard?.healthPoint}`
       )
       must(playerErrors.length === 0, `玩家读卡链路不该有未捕获异常：${playerErrors.join(' | ')}`)
     } finally {
@@ -13848,7 +13865,7 @@ async function b37OpenBattlePage(campaignId, battleId) {
 
 // ---------- 第 69 条（§44.3 / §44.4 / §44.6 武器伤害主路径 + 负控） ----------
 await check(
-  '批次37：界面建武器(weapon_damage=7)+装备右手 → 固定种子战斗页发 WEAPON_DAMAGE → 命中值 21 / 伤害值 8 与 §44.3 手算逐值相等、目标生命 10→2、行动记录 itemId=武器；负控：消耗品/未装备武器 400/40000（§44.3 / §44.4 / §44.6 / D64）',
+  '批次37：界面建武器(weapon_damage=7)+装备右手 → 固定种子战斗页发 WEAPON_DAMAGE → 命中值 21 / 伤害值 8 与 §44.3 手算逐值相等、目标生命 100→92（§89 新上限）、行动记录 itemId=武器；负控：消耗品/未装备武器 400/40000（§44.3 / §44.4 / §44.6 / D64 / §89）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -13919,7 +13936,8 @@ await check(
       agility: 0,
       charm: 0
     })
-    // 受方：无种族，自由 10 点全给体质 → 体质 10 → 生命上限 = 体质 = 10（§25.3）；挨一击 8 剩 2，不触发自动判定。
+    // 受方：无种族，自由 10 点全给体质 → 体质 10、等级空（按 0）→ 生命上限 = 10×10 + 0 = 100
+    //（批次 96 / 契约 §89）；挨一击 8 剩 92，不触发自动判定。
     b37.victimId = await b31CreateNpc(B37_VICTIM_NAME, {
       strength: 0,
       constitution: 10,
@@ -13929,8 +13947,8 @@ await check(
     })
     const victimCardBefore = await b32Npc(b37.victimId)
     must(
-      victimCardBefore.healthPoint === 10 && victimCardBefore.maxHealthPoint === 10,
-      `受方生命上限 / 当前生命应为 10（§25.3：生命上限 = 体质）：实际 ${JSON.stringify({
+      victimCardBefore.healthPoint === 100 && victimCardBefore.maxHealthPoint === 100,
+      `受方生命上限 / 当前生命应为 100（§89 公式：体质 10 × 10 + 等级 0 + 种族族值 0）：实际 ${JSON.stringify({
         healthPoint: victimCardBefore.healthPoint,
         maxHealthPoint: victimCardBefore.maxHealthPoint
       })}`
@@ -14049,8 +14067,8 @@ await check(
       `伤害值按 §44.3 公式手算应为 8（武器 7 + 力量 11 − 目标体质 10）：实际 ${action.damageValue}`
     )
     must(
-      action.healthBefore === 10 && action.healthAfter === 2,
-      `目标生命应是 10 → 2（差额 = 伤害值，§44.3 第 4 步）：实际 ${JSON.stringify({
+      action.healthBefore === 100 && action.healthAfter === 92,
+      `目标生命应是 100 → 92（差额 = 伤害值，§44.3 第 4 步；上限按 §89 公式）：实际 ${JSON.stringify({
         healthBefore: action.healthBefore,
         healthAfter: action.healthAfter
       })}`
@@ -14067,20 +14085,20 @@ await check(
       '武器伤害的可见回执'
     )
     must(
-      weaponHint.includes('命中') && weaponHint.includes('8') && weaponHint.includes('10') && weaponHint.includes('2'),
-      `武器伤害可见回执应含命中 / 伤害 8 / 目标生命 10→2（§44.6）：实际「${weaponHint}」`
+      weaponHint.includes('命中') && weaponHint.includes('8') && weaponHint.includes('100') && weaponHint.includes('92'),
+      `武器伤害可见回执应含命中 / 伤害 8 / 目标生命 100→92（§44.6 / §89）：实际「${weaponHint}」`
     )
     // 行动结果面板（BattleActionView 原样展示）
     must((await b32WaitDescription('行动类型', '武器伤害')) === '武器伤害', '行动结果「行动类型」应显示字典中文「武器伤害」')
     must((await b32WaitDescription('物品ID', b37.weaponDefId)) === b37.weaponDefId, '行动结果「物品ID」应是武器定义 ID')
     must((await b32WaitDescription('物品名', B37_WEAPON_NAME)) === B37_WEAPON_NAME, '行动结果「物品名」应显示武器名')
     must((await b32WaitDescription('伤害值', '8')) === '8', '行动结果「伤害值」应显示 8')
-    must((await b32WaitDescription('生命值(后)', '2')) === '2', '行动结果「生命值(后)」应显示 2')
+    must((await b32WaitDescription('生命值(后)', '92')) === '92', '行动结果「生命值(后)」应显示 92')
     // 目标真值：生命差额 = 伤害值（（D95 镜像）读战役副本 /board，不读实际卡）
     const victimAfter = await b75BoardRow(b37.campaignId, b37.ccVictim)
     must(
-      victimAfter.healthPoint === 2,
-      `目标战役内 healthPoint 应因 8 点伤害从 10 减到 2（§44.3 第 4 步 / 契约 §72.4）：实际 ${victimAfter.healthPoint}`
+      victimAfter.healthPoint === 92,
+      `目标战役内 healthPoint 应因 8 点伤害从 100 减到 92（§44.3 第 4 步 / 契约 §72.4 / §89）：实际 ${victimAfter.healthPoint}`
     )
 
     // ---------- ⑥ 负控：characterItemId = 消耗品 / 未装备武器 → 400 / 40000，且不扣血 ----------
@@ -14107,7 +14125,7 @@ await check(
     )
     const victimAfterNeg = await b75BoardRow(b37.campaignId, b37.ccVictim)
     must(
-      victimAfterNeg.healthPoint === 2,
+      victimAfterNeg.healthPoint === 92,
       `被拒的武器伤害不得扣血（§44.3 第 1 步：校验不过不结算）：实际 healthPoint=${victimAfterNeg.healthPoint}`
     )
 
@@ -14119,7 +14137,7 @@ await check(
 
 // ---------- 第 70 条（§44.1 决策 3 / §44.3 第 6 步 空手与自动判定扩展） ----------
 await check(
-  '批次37：空手 WEAPON_DAMAGE 成功且伤害 =「武器修正 0」手算值(10) → 目标生命 1→≤0 → 本战役 UNFIGHTABLE + 自动判定触发(战斗 FINISHED / result=PLAYER_WIN)（§44.1 / §44.3 第 6 步 / §38.6 / §44.6）',
+  '批次37：空手 WEAPON_DAMAGE 成功且伤害 =「武器修正 0」手算值(10) → 目标生命 10→≤0 → 本战役 UNFIGHTABLE + 自动判定触发(战斗 FINISHED / result=PLAYER_WIN)（§44.1 / §44.3 第 6 步 / §38.6 / §44.6 / §89）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -14168,9 +14186,10 @@ await check(
       charm: 9
     })
     const npcBefore = await b32Npc(b37Bare.npcId)
+    // 空手目标：等级空（按 0）/ 体质 1 / 无种族族值 → 生命上限 = 1×10 + 0 = 10（批次 96 / §89）
     must(
-      npcBefore.healthPoint === 1 && npcBefore.maxHealthPoint === 1,
-      `空手目标的生命上限 / 当前生命应为 1（§25.3：生命上限 = 体质 = 1）：实际 ${JSON.stringify({
+      npcBefore.healthPoint === 10 && npcBefore.maxHealthPoint === 10,
+      `空手目标的生命上限 / 当前生命应为 10（§89 公式：体质 1 × 10 + 等级 0 + 种族族值 0）：实际 ${JSON.stringify({
         healthPoint: npcBefore.healthPoint,
         maxHealthPoint: npcBefore.maxHealthPoint
       })}`
@@ -14381,8 +14400,8 @@ await check(
       `空手伤害按 §44.3 公式手算应为 10（武器修正 0 + 力量 11 − 目标体质 1）：实际 ${action.damageValue}`
     )
     must(
-      action.healthBefore === 1 && action.healthAfter <= 0 && action.healthAfter === 1 - action.damageValue,
-      `目标生命应被打到 ≤ 0（1 − 伤害 10）：实际 ${JSON.stringify({
+      action.healthBefore === 10 && action.healthAfter <= 0 && action.healthAfter === 10 - action.damageValue,
+      `目标生命应被打到 ≤ 0（10 − 伤害 10；上限按 §89 公式）：实际 ${JSON.stringify({
         healthBefore: action.healthBefore,
         healthAfter: action.healthAfter
       })}`
@@ -14479,13 +14498,14 @@ const B38_SEED = 380038
  * 两条判据共用的「已知数值」：种族值（力量 1 / 体质 1 / 精神 0 / 敏捷 1 / 魅力 0）
  * + 自由 10 点分配（力量 1 / 体质 5 / 精神 1 / 敏捷 6 / 魅力 0）→ Σ(属性 − 种族值) = 10，合法。
  *
- * 由这些已知值推导的手算预期（批次 84 起：经验只累加、升级改为**手动**）：
- * - 建卡（等级 1）：生命上限 = 体质 5、精神上限 = 精神 1、体力上限 = 1×2 + 敏捷 6 = **8**（当前值同为 8）；
+ * 由这些已知值推导的手算预期（批次 84 起：经验只累加、升级改为**手动**；批次 96 / §89 起上限按公式落列）：
+ * - 建卡（等级 1）：生命上限 = 5×10 + 1 + floor(0/2) + 种族体质 1 = **52**、精神上限 = 1×10 + 1 + 0 + 种族精神 0 = **11**、
+ *   体力上限 = 1×2 + 敏捷 6 = **8**（当前值同为 8）；
  * - 补 300 经验 → **等级仍 1**、`levelsGained = 0`、exp 300（经验不再触发自动升级）；
  *   `attrCap` 仍 10、`roleLevelUpAvailable = true`（等级 1 → 2 的门槛 = 100）；
  * - 状态页每点一次「升级」：等级 +1、未分配属性点 +5、`attrCap` = 等级×10、
- *   体力上限 = 等级×2 + 6，**当前体力仍 8**；
- * - 点两次 → 等级 3 / 属性点 10 / `attrCap` 30 / 体力上限 3×2 + 6 = **12**
+ *   体力上限 = 等级×2 + 6，**当前体力仍 8**；生命 / 精神上限随等级 +1（等级 2 → 53 / 12），**当前值不补满**；
+ * - 点两次 → 等级 3 / 属性点 10 / `attrCap` 30 / 体力上限 3×2 + 6 = **12** / 生命 54 / 精神 13
  *   （exp 300 在等级 2 时恰好够升 3 → 验证「一次点击只升 1 级」、可连点）。
  */
 const B38_RACE_ATTRS = { strength: 1, constitution: 1, spirit: 0, agility: 1, charm: 0 }
@@ -14654,14 +14674,14 @@ await check(
       cardBefore.level === 1 &&
         // 批次 95 / §88.2：角色数值列的 NULL 读出按 0（建卡没给经验 → exp 显示 / 返回 0，不再是 null）
         cardBefore.exp === 0 &&
-        cardBefore.maxHealthPoint === 5 &&
-        cardBefore.healthPoint === 5 &&
-        cardBefore.maxSpiritPoint === 1 &&
+        cardBefore.maxHealthPoint === 52 &&
+        cardBefore.healthPoint === 52 &&
+        cardBefore.maxSpiritPoint === 11 &&
         cardBefore.maxStaminaPoint === 8 &&
         cardBefore.staminaPoint === 8 &&
         cardBefore.attrCap === 10 &&
         cardBefore.expToNextLevel === 100,
-      `NPC 初始值应为 等级 1 / 生命上限 5 / 精神上限 1 / 体力 8（当前 8）/ attrCap 10 / 到下一级还需 100：实际 ${JSON.stringify({
+      `NPC 初始值应为 等级 1 / 生命上限 52 / 精神上限 11 / 体力 8（当前 8）/ attrCap 10 / 到下一级还需 100（§89 公式）：实际 ${JSON.stringify({
         level: cardBefore.level,
         exp: cardBefore.exp,
         maxHealthPoint: cardBefore.maxHealthPoint,
@@ -14757,8 +14777,8 @@ await check(
       })}`
     )
     must(
-      mirrorAfter.maxHealthPoint === 5 && mirrorAfter.maxSpiritPoint === 1,
-      `生命 / 精神上限 = 体质 / 精神，升级不改变它们（§45.2）：实际 ${JSON.stringify({
+      mirrorAfter.maxHealthPoint === 52 && mirrorAfter.maxSpiritPoint === 11,
+      `生命 / 精神上限 = 建卡时的 52 / 11（§89 公式；未升级不重算）：实际 ${JSON.stringify({
         maxHealthPoint: mirrorAfter.maxHealthPoint,
         maxSpiritPoint: mirrorAfter.maxSpiritPoint
       })}`
@@ -14805,8 +14825,8 @@ await check(
       })}`
     )
     must(
-      firstLevelUp.maxHealthPoint === 5 && firstLevelUp.maxSpiritPoint === 1,
-      `升级不涨属性：生命上限仍 = 体质 5、精神上限仍 = 精神 1（§81.2）：实际 ${JSON.stringify({
+      firstLevelUp.maxHealthPoint === 53 && firstLevelUp.maxSpiritPoint === 12,
+      `升级重算上限：生命上限 52 → 53、精神上限 11 → 12（§89 公式含等级项；当前值不补满）（§81.2）：实际 ${JSON.stringify({
         maxHealthPoint: firstLevelUp.maxHealthPoint,
         maxSpiritPoint: firstLevelUp.maxSpiritPoint
       })}`
@@ -15160,9 +15180,9 @@ await check(
     must(
       playerCardLevelUp.attrCap === 20 &&
         playerCardLevelUp.maxStaminaPoint === 10 &&
-        playerCardLevelUp.maxHealthPoint === 5 &&
-        playerCardLevelUp.maxSpiritPoint === 1,
-      `等级 2 后 attrCap 20、体力上限 2×2 + 敏捷 6 = 10、生命 / 精神上限不变（§81.2）：实际 ${JSON.stringify({
+        playerCardLevelUp.maxHealthPoint === 53 &&
+        playerCardLevelUp.maxSpiritPoint === 12,
+      `等级 2 后 attrCap 20、体力上限 2×2 + 敏捷 6 = 10、生命 / 精神上限按 §89 公式重算为 53 / 12：实际 ${JSON.stringify({
         attrCap: playerCardLevelUp.attrCap,
         maxStaminaPoint: playerCardLevelUp.maxStaminaPoint,
         maxHealthPoint: playerCardLevelUp.maxHealthPoint,
@@ -23125,7 +23145,7 @@ await check(
       b75.campaignId = campaignId
       b75.mapId = mapId
 
-      // ---------- ② 两张店家 NPC（体质 2 → 生命上限 2，§25.3）+ 相邻放位（0,0）/（0,1） ----------
+      // ---------- ② 两张店家 NPC（体质 2 / 等级空按 0 → 生命上限 = 2×10 + 0 = 20，§89）+ 相邻放位（0,0）/（0,1） ----------
       // 先建先放的鬼魂排 `/board.characters` 第一位——无战斗且未排行动顺序时，面板行动者回落到它。
       b75.ghostId = await b31CreateNpc(ghostName, {
         strength: 2,
@@ -23158,7 +23178,7 @@ await check(
         '治疗 NPC 放到 (0,1)'
       )
 
-      // ---------- ③ 生命值 -999 的即时结算增减益：施加后生效生命从 2 封顶到 0（契约 §70.7 同口径） ----------
+      // ---------- ③ 生命值 -999 的即时结算增减益：施加后生效生命从 20 封顶到 0（契约 §70.7 同口径） ----------
       buffId = await b71CreateEnabledBuff(
         buffName,
         [{ effectTarget: 'HEALTH_POINT', attrCode: null, effectValue: -999 }],
@@ -25180,20 +25200,21 @@ await check(
 // =====================================================================================
 // 判据 125（契约 §78.4 / §78.5 / §78.7，业务规则契约 §35 R3 / R4 / R6，批次 81 / D102）
 //
-// 自包含夹具（不复用演示战役）：剧本 / 章节 / 战役 / 4×4 图 → 两张店家 NPC（体质 5 → 生命上限 5；
-// 敏捷 2 vs 1 决定先手）→ 两张卡都授予并装配「被动技能（SELF 行 / 无限回合）」→ 施放者再装配
+// 自包含夹具（不复用演示战役）：剧本 / 章节 / 战役 / 4×4 图 → 两张店家 NPC（体质 5 / 等级空按 0 →
+// 生命上限 = 5×10 + 0 + 种族族值 0 = 50，批次 96 / §89；敏捷 2 vs 1 决定先手）→ 两张卡都授予并装配
+// 「被动技能（SELF 行 / 无限回合）」→ 施放者再装配
 // 「主动技能（CAST_TARGET 行 / 3 回合；无旧效果行、buffDurationRounds = 0 → 同时验 §78.6 的可放性放宽）」
 // → 放位 (0,0) / (0,2)。
 //
 // 断言层次（全部读接口真值，最后一条走真浏览器 DOM）：
 //   ① 战役开始（`POST /sessions/{id}/start` = PREPARING → ONGOING）→ 规则 3：被动技能自身行以
-//      `remainingRounds = -1` 挂到两张角色卡；**只挂不结算**（生命值仍是 5）；
+//      `remainingRounds = -1` 挂到两张角色卡；**只挂不结算**（生命值仍是 50）；
 //   ② 结算先手（`POST /campaigns/{id}/initiative`）→ 敏捷高者第一位；规则 4：该角色回合开始结算身上
-//      全部增减益 → 生命 5 → 4（-1 即时效果），且 -1 行结算后仍是 -1；
+//      全部增减益 → 生命 50 → 49（-1 即时效果），且 -1 行结算后仍是 -1；
 //   ③ 对地图格施放主动技能（显式 release (1,1)、effectRange = 1）→ 规则 6：释放点起 3×3 = 9 个地图格
 //      + 范围内全部在用角色（施放者 + 同伴）各挂 3 回合；**挂载不结算**（生命值不变）；
 //   ④ 推进战役回合（`POST /battles/{id}/rounds/next`，§58.6 = `advanceCampaignRound`）→ 有限回合行 3 → 2、
-//      `-1` 行不变（永不递减）；新回合第一位行动者（施放者）回合开始再结算一次（生命 4 → 3）；
+//      `-1` 行不变（永不递减）；新回合第一位行动者（施放者）回合开始再结算一次（生命 49 → 48）；
 //   ⑤ 真浏览器：战役桌面「增减益」面板把角色行显示成「无限回合」（不是「—」/「-1」）。
 // =====================================================================================
 
@@ -25261,7 +25282,7 @@ await check(
       const mapId = fresh.mapId
       const casterName = `B81挂载施放者_${suffix}`
       const allyName = `B81挂载同伴_${suffix}`
-      // 五项属性合计 10（建卡口径）；体质 5 → 生命上限 5（= 体质），留出两次结算的余量
+      // 五项属性合计 10（建卡口径）；体质 5、等级空按 0 → 生命上限 50（§89），留出两次结算的余量
       const casterNpcId = await b31CreateNpc(casterName, {
         strength: 1,
         constitution: 5,
@@ -25289,8 +25310,8 @@ await check(
       const casterBefore = (boardBefore.characters ?? []).find((c) => c.campaignCharacterId === casterCc)
       const allyBefore = (boardBefore.characters ?? []).find((c) => c.campaignCharacterId === allyCc)
       must(
-        casterBefore?.healthPoint === 5 && allyBefore?.healthPoint === 5,
-        `夹具两张 NPC 的生命值应为 5（体质 5）：实际 ${JSON.stringify({
+        casterBefore?.healthPoint === 50 && allyBefore?.healthPoint === 50,
+        `夹具两张 NPC 的生命值应为 50（体质 5 × 10 + 等级 0 + 种族族值 0，§89）：实际 ${JSON.stringify({
           caster: casterBefore?.healthPoint,
           ally: allyBefore?.healthPoint
         })}`
@@ -25326,8 +25347,8 @@ await check(
       )
       const boardAfterStart = await b64Board(campaignId)
       must(
-        (boardAfterStart.characters ?? []).find((c) => c.campaignCharacterId === casterCc)?.healthPoint === 5,
-        '规则 3 **只挂不结算**（用户拍板第 1 条）：战役开始后生命值应仍是 5'
+        (boardAfterStart.characters ?? []).find((c) => c.campaignCharacterId === casterCc)?.healthPoint === 50,
+        '规则 3 **只挂不结算**（用户拍板第 1 条）：战役开始后生命值应仍是 50'
       )
 
       // ---------- ⑤ 结算先手 → 第一位行动者回合开始结算（规则 4） ----------
@@ -25345,12 +25366,12 @@ await check(
       const casterAfterSettle = (boardAfterInitiative.characters ?? []).find((c) => c.campaignCharacterId === casterCc)
       const allyAfterInitiative = (boardAfterInitiative.characters ?? []).find((c) => c.campaignCharacterId === allyCc)
       must(
-        casterAfterSettle?.healthPoint === 4,
-        `规则 4：施放者回合开始应结算 -1 生命（5 → 4）：实际 ${JSON.stringify(casterAfterSettle?.healthPoint)}`
+        casterAfterSettle?.healthPoint === 49,
+        `规则 4：施放者回合开始应结算 -1 生命（50 → 49）：实际 ${JSON.stringify(casterAfterSettle?.healthPoint)}`
       )
       must(
-        allyAfterInitiative?.healthPoint === 5,
-        `规则 4 只结算「当前行动者」：同伴生命值应仍是 5：实际 ${JSON.stringify(allyAfterInitiative?.healthPoint)}`
+        allyAfterInitiative?.healthPoint === 50,
+        `规则 4 只结算「当前行动者」：同伴生命值应仍是 50：实际 ${JSON.stringify(allyAfterInitiative?.healthPoint)}`
       )
       const buffsAfterSettle = (await apiProbe(page, charBuffPath, 'GET')).body?.data ?? []
       must(
@@ -25406,9 +25427,9 @@ await check(
       )
       const boardAfterCast = await b64Board(campaignId)
       must(
-        (boardAfterCast.characters ?? []).find((c) => c.campaignCharacterId === casterCc)?.healthPoint === 4 &&
-          (boardAfterCast.characters ?? []).find((c) => c.campaignCharacterId === allyCc)?.healthPoint === 5,
-        '规则 6 **只挂不结算**：施放后两张卡生命值不变（4 / 5）'
+        (boardAfterCast.characters ?? []).find((c) => c.campaignCharacterId === casterCc)?.healthPoint === 49 &&
+          (boardAfterCast.characters ?? []).find((c) => c.campaignCharacterId === allyCc)?.healthPoint === 50,
+        '规则 6 **只挂不结算**：施放后两张卡生命值不变（49 / 50）'
       )
       const actionsAfterCast = (await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'GET')).body?.data ?? []
       must(
@@ -25446,8 +25467,8 @@ await check(
       const boardAfterRound = await b64Board(campaignId)
       const casterAfterRound = (boardAfterRound.characters ?? []).find((c) => c.campaignCharacterId === casterCc)
       must(
-        casterAfterRound?.healthPoint === 3,
-        `新回合第一位行动者（施放者）回合开始应再结算一次 -1（4 → 3）：实际 ${JSON.stringify(
+        casterAfterRound?.healthPoint === 48,
+        `新回合第一位行动者（施放者）回合开始应再结算一次 -1（49 → 48）：实际 ${JSON.stringify(
           casterAfterRound?.healthPoint
         )}`
       )
@@ -26116,8 +26137,9 @@ async function b84AdjustExp(pageRef, campaignId, campaignCharacterId, amount, re
 //   A = 力量 1 / 体质 5 / 精神 1 / 敏捷 6 / 魅力 0，B = 力量 3 / 体质 4 / 精神 1 / 敏捷 5 / 魅力 0
 //   （Σ(属性 − 种族值) 都是 10，合法）→ 建剧本 / 战役 / 地图 → 两张卡都放进战役 → 给 A 补 100 经验。
 //
-// 手算期望（两张卡都从等级 1 起）：
-// - A：生命上限 = 体质 5、精神上限 = 精神 1、体力上限 = 1×2 + 敏捷 6 = 8（当前同为 8）、attrCap 10；
+// 手算期望（两张卡都从等级 1 起；批次 96 / §89 起生命 / 精神上限按公式落列）：
+// - A：生命上限 = 5×10 + 1 + 0 + 种族体质 1 = 52、精神上限 = 1×10 + 1 + 0 = 11、
+//   体力上限 = 1×2 + 敏捷 6 = 8（当前同为 8）、attrCap 10；
 // - 补 100 经验：等级仍 1（不再自动升级）、levelsGained 0、exp 100、roleLevelUpAvailable true（门槛 100）；
 //   → 状态页选 B（力量 3 / 10）再选回 A（力量 1 / 10），证明下拉真的切换了绑定的卡；
 // - 点「升级」：等级 2、未分配属性点 0 → 5、attrCap 20、体力上限 2×2 + 6 = 10、**当前体力仍 8**；
@@ -26193,11 +26215,11 @@ await check(
       cardA.level === 1 &&
         // 批次 95 / §88.2：建卡没给经验 → 读出按 0
         cardA.exp === 0 &&
-        cardA.maxHealthPoint === 5 &&
-        cardA.maxSpiritPoint === 1 &&
+        cardA.maxHealthPoint === 52 &&
+        cardA.maxSpiritPoint === 11 &&
         cardA.maxStaminaPoint === 8 &&
         cardA.attrCap === 10,
-      `A 建卡初始值应为 等级 1 / 生命上限 5 / 精神上限 1 / 体力上限 8 / attrCap 10：实际 ${JSON.stringify({
+      `A 建卡初始值应为 等级 1 / 生命上限 52 / 精神上限 11 / 体力上限 8 / attrCap 10（§89）：实际 ${JSON.stringify({
         level: cardA.level,
         exp: cardA.exp,
         maxHealthPoint: cardA.maxHealthPoint,
@@ -26207,9 +26229,10 @@ await check(
       })}`
     )
     const cardB = await b32Npc(b84a.npcBId)
+    // B：体质 4 / 等级 1 / 种族体质 1 → 生命上限 = 40 + 1 + 0 + 1 = 42（§89）
     must(
-      cardB.level === 1 && cardB.maxHealthPoint === 4 && cardB.maxStaminaPoint === 7 && cardB.attrCap === 10,
-      `B 建卡初始值应为 等级 1 / 生命上限 4（体质 4）/ 体力上限 7（敏捷 5）/ attrCap 10：实际 ${JSON.stringify({
+      cardB.level === 1 && cardB.maxHealthPoint === 42 && cardB.maxStaminaPoint === 7 && cardB.attrCap === 10,
+      `B 建卡初始值应为 等级 1 / 生命上限 42（体质 4，§89）/ 体力上限 7（敏捷 5）/ attrCap 10：实际 ${JSON.stringify({
         level: cardB.level,
         maxHealthPoint: cardB.maxHealthPoint,
         maxStaminaPoint: cardB.maxStaminaPoint,
@@ -26291,8 +26314,8 @@ await check(
       })}`
     )
     must(
-      levelUp.attrCap === 20 && levelUp.maxStaminaPoint === 10 && levelUp.maxHealthPoint === 5 && levelUp.maxSpiritPoint === 1,
-      `等级 2 后 attrCap = 2×10 = 20、体力上限 = 2×2 + 敏捷 6 = 10、生命 / 精神上限不变（§81.2）：实际 ${JSON.stringify({
+      levelUp.attrCap === 20 && levelUp.maxStaminaPoint === 10 && levelUp.maxHealthPoint === 53 && levelUp.maxSpiritPoint === 12,
+      `等级 2 后 attrCap = 2×10 = 20、体力上限 = 2×2 + 敏捷 6 = 10、生命 / 精神上限按 §89 公式重算为 53 / 12：实际 ${JSON.stringify({
         attrCap: levelUp.attrCap,
         maxStaminaPoint: levelUp.maxStaminaPoint,
         maxHealthPoint: levelUp.maxHealthPoint,
@@ -26361,8 +26384,8 @@ await check(
       })}`
     )
     must(
-      attrSubmit.attrCap === 20 && attrSubmit.maxStaminaPoint === 10 && attrSubmit.maxHealthPoint === 5 && attrSubmit.maxSpiritPoint === 1,
-      `加点只重算三项上限、力量不参与它们：attrCap 20 / 体力上限 10 / 生命上限 5 / 精神上限 1（§81.3）：实际 ${JSON.stringify({
+      attrSubmit.attrCap === 20 && attrSubmit.maxStaminaPoint === 10 && attrSubmit.maxHealthPoint === 53 && attrSubmit.maxSpiritPoint === 12,
+      `加点只重算三项上限、力量不参与它们：attrCap 20 / 体力上限 10 / 生命上限 53 / 精神上限 12（§81.3 / §89）：实际 ${JSON.stringify({
         attrCap: attrSubmit.attrCap,
         maxStaminaPoint: attrSubmit.maxStaminaPoint,
         maxHealthPoint: attrSubmit.maxHealthPoint,
@@ -26467,8 +26490,9 @@ await check(
 // 后端 `CharacterGrowthService#requireGrowthAccess` 与 `CharacterGrowthFlowTest` 都已按 40411 落地，
 // 本判据的失败信息也全部按 40411 写，避免下一个人再问。
 //
-// 手算期望（玩家卡：种族值 1 / 1 / 0 / 1 / 0，数值 1 / 5 / 1 / 6 / 0）：
-// - 等级 1：生命上限 5、精神上限 1、体力上限 1×2 + 6 = 8、attrCap 10；补 100 经验后等级仍 1（§81.1）；
+// 手算期望（玩家卡：种族值 1 / 1 / 0 / 1 / 0，数值 1 / 5 / 1 / 6 / 0；等级 1）：
+// - 等级 1：生命上限 = 5×10 + 1 + 种族体质 1 = 52、精神上限 = 1×10 + 1 = 11、体力上限 1×2 + 6 = 8、attrCap 10；
+//   补 100 经验后等级仍 1（§81.1）；
 // - 状态页（玩家模式**无角色下拉**，固定自己的卡；店家 NPC 力量 3 / 10 用来区分绑定对象）：
 //   点「升级」→ 等级 2 / 属性点 5 / attrCap 20 / 体力上限 10 / 当前体力 8；
 // - 力量 +2 → 力量 3 / 属性点 3 / attrCap 20；
@@ -26650,10 +26674,10 @@ await check(
       )
       must(
         levelUp.maxStaminaPoint === 10 &&
-          levelUp.maxHealthPoint === 5 &&
-          levelUp.maxSpiritPoint === 1 &&
+          levelUp.maxHealthPoint === 53 &&
+          levelUp.maxSpiritPoint === 12 &&
           levelUp.exp === 100,
-        `玩家卡升级后：体力上限 2×2 + 敏捷 6 = 10、生命上限 5、精神上限 1、exp 仍 100（不扣经验，§81.2）：实际 ${JSON.stringify({
+        `玩家卡升级后：体力上限 2×2 + 敏捷 6 = 10、生命 / 精神上限按 §89 重算 53 / 12、exp 仍 100（不扣经验，§81.2）：实际 ${JSON.stringify({
           maxStaminaPoint: levelUp.maxStaminaPoint,
           maxHealthPoint: levelUp.maxHealthPoint,
           maxSpiritPoint: levelUp.maxSpiritPoint,
@@ -28486,7 +28510,8 @@ await check(
 //    额度 10 / 已分配 0 / 剩余 10；
 // 3. 等级改 5、五项属性改成合法分配（合计 30 = 额度 10 + 5×4）→ 总额度 / 已分配 / 剩余实时一致；
 // 4. 保存 → **只提交改动过的数值字段**（等级 + 五项；无职业不提交职业等级）→ 详情 / 接口回读
-//    数值与派生上限一致（生命 = 体质、精神 = 精神、体力 = 等级×2 + 敏捷、attrCap = 等级×10）；
+//    数值与派生上限一致（批次 96 / §89：生命上限 = 体质×10 + 等级 + 种族体质族值、
+//    精神上限 = 精神×10 + 等级 + 种族精神族值、体力 = 等级×2 + 敏捷、attrCap = 等级×10）；
 // 5. 前端负控（镜像服务端）：等级降到已有属性之上（§88.1 第 8 条）→ 红字 + 禁用保存；
 //    超额度（第 7 条）→ 剩余负红字 + 禁用保存；
 // 6. 服务端兜底负控：低于种族值 400/40010；超等级×10 / 超额度 / 等级为负 / 无职业给职业等级 /
@@ -28503,7 +28528,7 @@ const B95_LEVEL = 5
 const B95_ATTR_DELTAS = { strength: 10, constitution: 8, spirit: 6, agility: 4, charm: 2 }
 
 await check(
-  '136（批次 95，契约 §88.1 / §88.2 / §88.3，D117）：店家在 NPC 详情改等级 5 + 五项合法分配 → 保存只提交改动字段 → 详情 / 接口回读数值与派生上限（生命=体质、精神=精神、体力=等级×2+敏捷、attrCap=等级×10）一致；负控低于种族值 400/40010、超等级×10 / 超额度 / 等级为负 / 无职业给职业等级 400/40000；空值一律按 0 展示',
+  '136（批次 95，契约 §88.1 / §88.2 / §88.3 / §89，D117 / D119）：店家在 NPC 详情改等级 5 + 五项合法分配 → 保存只提交改动字段 → 详情 / 接口回读数值与派生上限（生命 = 体质×10+等级+种族体质族值、精神同理、体力=等级×2+敏捷、attrCap=等级×10）一致；负控低于种族值 400/40010、超等级×10 / 超额度 / 等级为负 / 无职业给职业等级 400/40000；空值一律按 0 展示',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -28635,6 +28660,12 @@ await check(
     await b84WaitStateText(page, 'npc-numbers-remaining', '0', '合计 30 后剩余应为 0')
     await b84WaitButtonState(page, 'npc-numbers-save', false, '合法数值改动后「保存数值」应可点')
 
+    // 批次 96 / §89：保存后服务端按公式重算两项上限并回满（无职业 → 职业等级项 0）
+    //   生命上限 = 体质×10 + 等级 + floor(职业等级/2) + 种族体质族值 + 常驻修正（本夹具无天赋/技能/装备 → 0）
+    //   精神上限同式（种族族值取精神）
+    const capHealth = expectedAttrs.constitution * 10 + B95_LEVEL + 0 + race.constitution
+    const capSpirit = expectedAttrs.spirit * 10 + B95_LEVEL + 0 + race.spirit
+
     // ---------- ⑥ 保存：只提交改动过的数值字段（无职业不提交 professionLevel）----------
     const saveRespPromise = page.waitForResponse(
       (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/npc-characters/${npcId}`
@@ -28671,14 +28702,14 @@ await check(
     await b84WaitStateText(
       page,
       'npc-health',
-      `${expectedAttrs.constitution} / ${expectedAttrs.constitution}`,
-      '保存后生命（当前 / 上限）应 = 体质并回满'
+      `${capHealth} / ${capHealth}`,
+      '保存后生命（当前 / 上限）应按 §89 公式重算并回满'
     )
     await b84WaitStateText(
       page,
       'npc-spirit',
-      `${expectedAttrs.spirit} / ${expectedAttrs.spirit}`,
-      '保存后精神点（当前 / 上限）应 = 精神并回满'
+      `${capSpirit} / ${capSpirit}`,
+      '保存后精神点（当前 / 上限）应按 §89 公式重算并回满'
     )
     await b84WaitStateText(
       page,
@@ -28717,13 +28748,13 @@ await check(
       )
     }
     must(
-      detailView.maxHealthPoint === expectedAttrs.constitution &&
-        detailView.healthPoint === expectedAttrs.constitution &&
-        detailView.maxSpiritPoint === expectedAttrs.spirit &&
-        detailView.spiritPoint === expectedAttrs.spirit &&
+      detailView.maxHealthPoint === capHealth &&
+        detailView.healthPoint === capHealth &&
+        detailView.maxSpiritPoint === capSpirit &&
+        detailView.spiritPoint === capSpirit &&
         detailView.maxStaminaPoint === B95_LEVEL * 2 + expectedAttrs.agility &&
         detailView.staminaPoint === B95_LEVEL * 2 + expectedAttrs.agility,
-      `接口三项上限与当前值应重算并回满（命=体质 / 精神=精神 / 体力=等级×2+敏捷）：实际 ${JSON.stringify({
+      `接口三项上限与当前值应按 §89 公式重算并回满（生命 ${capHealth} / 精神 ${capSpirit} / 体力=等级×2+敏捷）：实际 ${JSON.stringify({
         maxHealthPoint: detailView.maxHealthPoint,
         healthPoint: detailView.healthPoint,
         maxSpiritPoint: detailView.maxSpiritPoint,
@@ -28852,6 +28883,279 @@ await check(
     const errs = pageErrors.slice(before)
     must(errs.length === 0, `NPC 数值编辑链路不该有未捕获异常：${errs.join(' | ')}`)
     await page.screenshot({ path: path.join(OUT, '136-b95-npc-numbers-edit.png') })
+  }
+)
+
+// =====================================================================================
+// 判据 137（批次 96 / D119；契约 §89.3 / §89.4；业务规则契约 §41 R1 / R3）
+//
+// **生命 / 精神 / 心灵点上限公式**的真浏览器判据。公式（唯一实现在后端 `CharacterCapService`）：
+//   职业等级项 = floor(max(0, 职业等级) / 2)                    // 整数除法向下取整
+//   生命上限   = 体质×10 + 等级 + 职业等级项 + 种族体质族值 + 常驻三路修正
+//   精神上限   = 精神×10 + 等级 + 职业等级项 + 种族精神族值 + 常驻三路修正
+//   心灵点上限 = max(0, 等级) % 10
+//
+// 夹具（全部已知值，期望不写死种族数据——种族族值从 `GET /api/race-attrs` 实读后手算）：
+// - 管理员建一个五项族值都 > 0 的种族（力量 7 / 体质 4 / 精神 3 / 敏捷 2 / 魅力 1）；
+// - 店家建 NPC：等级 **17**、五项 9/7/5/4/2（分配点正好 10 = 建卡额度）、职业 = 演示职业；
+//   本夹具**不带**天赋 / 被动技能 / 装备 → 常驻三路修正 = 0（常驻修正本身由后端公式测试覆盖）。
+// - 用批次 95 的 `PUT /api/npc-characters/{id}` 把职业等级改成 **5（奇数 → floor(5/2) = 2）**：
+//   证明是**向下取整**（ceil 会多 1）；再改成等级 **20**：心灵点上限 17 % 10 = 7 → 20 % 10 = 0（0 就是 0）。
+//
+// 双证据：`GET /api/npc-characters/{id}` 真值 + 真浏览器 NPC 详情页读数（`npc-health` / `npc-spirit` /
+// `npc-mind-point`）+ 战役桌面「状态」页 `board-state-mind-point` 与 `/board.maxMindPoint`。
+// 同时钉住 §89.2：**只改等级 / 职业等级时上限重算但当前值不补满**（当前值仍是建卡时的回满值）。
+// =====================================================================================
+
+const B96_RACE_NAME = `批次96上限种族-${RUN}`
+/** 夹具种族五项族值（都 > 0：公式里的「种族族值」项才验得出来）。 */
+const B96_RACE_ATTRS = { strength: 7, constitution: 4, spirit: 3, agility: 2, charm: 1 }
+const B96_NPC_NAME = `批次96上限NPC-${RUN}`
+const B96_SCENARIO_NAME = `批次96上限剧本-${RUN}`
+const B96_CHAPTER_NAME = `批次96上限章节-${RUN}`
+const B96_CAMPAIGN_NAME = `批次96上限战役-${RUN}`
+const B96_MAP_NAME = `批次96上限地图-${RUN}`
+/** 建卡等级（17 → 心灵点上限 7）。 */
+const B96_LEVEL = 17
+/** 职业等级取**奇数** 5：floor(5 / 2) = 2（ceil 会得 3 → 手算值会差 1）。 */
+const B96_PROF_LEVEL = 5
+/** 五项属性 = 种族值 + 分配（2/3/2/2/1 = 10，满足建卡「自由分配正好 10 点」）。 */
+const B96_ATTRS = { strength: 9, constitution: 7, spirit: 5, agility: 4, charm: 2 }
+
+await check(
+  '137（批次 96，契约 §89.3 / §89.4，D119）：生命上限 = 体质×10+等级+floor(职业等级/2)+种族体质族值、精神上限同式、心灵点上限 = 等级%10——建卡（等级 17）与改职业等级 5（向下取整）/ 等级 20（余数 0）后，接口真值 + NPC 详情页「当前 / 上限」+ /board 与状态页心灵点上限逐一相等；只改等级不补满当前值',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：建一个五项族值都 > 0 的种族 ----------
+    let raceId = ''
+    const adminSession = await b35NewSession('管理员-批次96')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      raceId = await b32CreateRace(adminSession.page, B96_RACE_NAME, B96_RACE_ATTRS)
+      must(!!raceId, '判据 137 前置（带种族族值的种族）应已建好')
+      must(
+        adminSession.errors.length === 0,
+        `管理员建种族链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
+      )
+    } finally {
+      await adminSession.context.close()
+    }
+
+    // ---------- ② 种族族值 / 职业都从接口实读（期望值由实读值手算，不抄 seeder 数据） ----------
+    const attrsProbe = await apiProbe(page, '/api/race-attrs', 'GET')
+    must(
+      attrsProbe.status === 200 && attrsProbe.body?.code === 0,
+      `读种族值应成功（§25.5）：${attrsProbe.status}/${JSON.stringify(attrsProbe.body)}`
+    )
+    const raceRow = (attrsProbe.body?.data ?? []).find((r) => r.raceName === B96_RACE_NAME)
+    must(
+      !!raceRow,
+      `GET /api/race-attrs 应含夹具种族「${B96_RACE_NAME}」：实际 ${JSON.stringify(
+        (attrsProbe.body?.data ?? []).map((r) => r.raceName)
+      )}`
+    )
+    const race = {
+      strength: raceRow.strength ?? 0,
+      constitution: raceRow.constitution ?? 0,
+      spirit: raceRow.spirit ?? 0,
+      agility: raceRow.agility ?? 0,
+      charm: raceRow.charm ?? 0
+    }
+    for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+      must(
+        race[key] === B96_RACE_ATTRS[key] && race[key] > 0,
+        `夹具种族实读 ${key} 应 = ${B96_RACE_ATTRS[key]} 且 > 0：实际 ${JSON.stringify(race[key])}`
+      )
+    }
+    const professionsProbe = await apiProbe(page, '/api/professions', 'GET')
+    must(
+      professionsProbe.status === 200 && professionsProbe.body?.code === 0,
+      `读职业列表应成功（§27.1：登录即可）：${professionsProbe.status}/${JSON.stringify(professionsProbe.body)}`
+    )
+    const profession = (professionsProbe.body?.data ?? []).find((p) => p?.professionId)
+    must(
+      !!profession?.professionId,
+      `职业列表应至少有一个启用职业（公式里的「职业等级项」要用）：实际 ${JSON.stringify(
+        (professionsProbe.body?.data ?? []).map((p) => p.professionName)
+      )}`
+    )
+
+    // ---------- ③ 建 NPC（等级 17 + 五项 + 种族 + 职业）→ 建卡时职业等级空按 0 ----------
+    const npcId = await b32CreateNpc(B96_NPC_NAME, raceId, {
+      professionId: profession.professionId,
+      level: B96_LEVEL,
+      ...B96_ATTRS
+    })
+    must(!!npcId, `判据 137 的 NPC「${B96_NPC_NAME}」应已建好`)
+
+    // 建卡时职业等级 = 0 → 职业等级项 0；建卡写数值会把当前值回满到上限（§25.3 / §88.1）
+    const capHealth0 = B96_ATTRS.constitution * 10 + B96_LEVEL + 0 + race.constitution
+    const capSpirit0 = B96_ATTRS.spirit * 10 + B96_LEVEL + 0 + race.spirit
+    const mindCap0 = B96_LEVEL % 10
+    const view0 = await b32Npc(npcId)
+    must(
+      view0.level === B96_LEVEL &&
+        view0.professionLevel === 0 &&
+        view0.maxHealthPoint === capHealth0 &&
+        view0.healthPoint === capHealth0 &&
+        view0.maxSpiritPoint === capSpirit0 &&
+        view0.spiritPoint === capSpirit0 &&
+        view0.mindPoint === 0 &&
+        view0.maxMindPoint === mindCap0,
+      `建卡（等级 17 / 职业等级 0）后应回读 生命上限 ${capHealth0}（体质 7×10 + 等级 17 + 种族体质 ${race.constitution}）、` +
+        `精神上限 ${capSpirit0}（精神 5×10 + 等级 17 + 种族精神 ${race.spirit}）、心灵点上限 ${mindCap0}（17 % 10）：实际 ${JSON.stringify({
+          level: view0.level,
+          professionLevel: view0.professionLevel,
+          maxHealthPoint: view0.maxHealthPoint,
+          healthPoint: view0.healthPoint,
+          maxSpiritPoint: view0.maxSpiritPoint,
+          spiritPoint: view0.spiritPoint,
+          mindPoint: view0.mindPoint,
+          maxMindPoint: view0.maxMindPoint
+        })}`
+    )
+
+    // ---------- ④ 进战役：/board 与状态页的 maxMindPoint 由 null 改公式值（§89.3） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B96_SCENARIO_NAME,
+      chapterName: B96_CHAPTER_NAME,
+      campaignName: B96_CAMPAIGN_NAME,
+      mapName: B96_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `判据 137 的战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    const ccNpc = await b31PlaceCard(page, fresh.campaignId, npcId, '上限 NPC')
+    const boardRow0 = await b84BoardRow(page, fresh.campaignId, ccNpc)
+    must(
+      boardRow0.level === B96_LEVEL &&
+        boardRow0.maxHealthPoint === capHealth0 &&
+        boardRow0.maxSpiritPoint === capSpirit0 &&
+        boardRow0.mindPoint === 0 &&
+        boardRow0.maxMindPoint === mindCap0,
+      `/board 应回读 等级 17 / 生命上限 ${capHealth0} / 精神上限 ${capSpirit0} / 心灵点 0 / 上限 ${mindCap0}（§89.3：maxMindPoint 不再是 null）：实际 ${JSON.stringify({
+        level: boardRow0.level,
+        maxHealthPoint: boardRow0.maxHealthPoint,
+        maxSpiritPoint: boardRow0.maxSpiritPoint,
+        mindPoint: boardRow0.mindPoint,
+        maxMindPoint: boardRow0.maxMindPoint
+      })}`
+    )
+    await b84OpenStatePanel(page, '/campaigns', fresh.campaignId)
+    await b84WaitStateText(page, 'board-state-level', String(B96_LEVEL), '状态页等级应显示 17')
+    await b84WaitStateText(
+      page,
+      'board-state-mind-point',
+      `0 / ${mindCap0}`,
+      `状态页「心灵点」应显示「当前 / 上限」= 0 / ${mindCap0}（§89.3，不再是「0 / —」）`
+    )
+
+    // ---------- ⑤ 改职业等级 5（奇数）：上限 +floor(5/2)=2，当前值不补满（§89.2） ----------
+    await b31Ok(
+      page,
+      `/api/npc-characters/${npcId}`,
+      'PUT',
+      { professionLevel: B96_PROF_LEVEL },
+      '把 NPC 职业等级改成 5（奇数）'
+    )
+    const professionHalf = Math.floor(B96_PROF_LEVEL / 2)
+    const capHealth1 = B96_ATTRS.constitution * 10 + B96_LEVEL + professionHalf + race.constitution
+    const capSpirit1 = B96_ATTRS.spirit * 10 + B96_LEVEL + professionHalf + race.spirit
+    const view1 = await b32Npc(npcId)
+    must(
+      view1.professionLevel === B96_PROF_LEVEL &&
+        view1.maxHealthPoint === capHealth1 &&
+        view1.maxSpiritPoint === capSpirit1 &&
+        view1.maxMindPoint === mindCap0 &&
+        // §89.2：只改职业等级 → 上限重算但当前值一个字节都不动（仍是建卡时回满的 91 / 70）
+        view1.healthPoint === capHealth0 &&
+        view1.spiritPoint === capSpirit0,
+      `职业等级 5（奇数）后：生命上限 = 7×10 + 17 + floor(5/2)=2 + 种族 ${race.constitution} = ${capHealth1}、` +
+        `精神上限 = 5×10 + 17 + 2 + ${race.spirit} = ${capSpirit1}（若用 ceil 会是 +3 → 多 1）；` +
+        `当前值不补满（仍是 ${capHealth0} / ${capSpirit0}，§89.2）：实际 ${JSON.stringify({
+          professionLevel: view1.professionLevel,
+          maxHealthPoint: view1.maxHealthPoint,
+          maxSpiritPoint: view1.maxSpiritPoint,
+          healthPoint: view1.healthPoint,
+          spiritPoint: view1.spiritPoint,
+          maxMindPoint: view1.maxMindPoint
+        })}`
+    )
+
+    // 真浏览器 NPC 详情页：生命 / 精神 / 心灵点都显示「当前 / 上限」
+    await page.goto(`${BASE}/npc-characters/${npcId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="npc-numbers"]').waitFor({ state: 'visible', timeout: 20000 })
+    await b84WaitStateText(page, 'npc-level', String(B96_LEVEL), '详情页等级应显示 17')
+    await b84WaitStateText(page, 'npc-profession-level', String(B96_PROF_LEVEL), '详情页职业等级应显示 5')
+    await b84WaitStateText(
+      page,
+      'npc-health',
+      `${capHealth0} / ${capHealth1}`,
+      `详情页生命（当前 / 上限）应 = ${capHealth0} / ${capHealth1}（新上限按 §89 公式、当前值不补满）`
+    )
+    await b84WaitStateText(
+      page,
+      'npc-spirit',
+      `${capSpirit0} / ${capSpirit1}`,
+      `详情页精神点（当前 / 上限）应 = ${capSpirit0} / ${capSpirit1}（新上限按 §89 公式、当前值不补满）`
+    )
+    await b84WaitStateText(
+      page,
+      'npc-mind-point',
+      `0 / ${mindCap0}`,
+      `详情页心灵点应显示「当前 / 上限」= 0 / ${mindCap0}（§89.3；不再是单个当前值）`
+    )
+
+    // ---------- ⑥ 改等级 20：心灵点上限 17%10 = 7 → 20%10 = 0（0 就是 0，不显示「—」） ----------
+    await b31Ok(page, `/api/npc-characters/${npcId}`, 'PUT', { level: 20 }, '把 NPC 等级改成 20')
+    const capHealth2 = B96_ATTRS.constitution * 10 + 20 + professionHalf + race.constitution
+    const capSpirit2 = B96_ATTRS.spirit * 10 + 20 + professionHalf + race.spirit
+    const view2 = await b32Npc(npcId)
+    must(
+      view2.level === 20 &&
+        view2.maxHealthPoint === capHealth2 &&
+        view2.maxSpiritPoint === capSpirit2 &&
+        view2.maxMindPoint === 0 &&
+        view2.healthPoint === capHealth0 &&
+        view2.spiritPoint === capSpirit0,
+      `等级 20 后：生命上限 ${capHealth2} / 精神上限 ${capSpirit2}（等级项 +3）/ 心灵点上限 = 20 % 10 = 0；` +
+        `当前值仍不补满（${capHealth0} / ${capSpirit0}）：实际 ${JSON.stringify({
+          level: view2.level,
+          maxHealthPoint: view2.maxHealthPoint,
+          maxSpiritPoint: view2.maxSpiritPoint,
+          maxMindPoint: view2.maxMindPoint,
+          healthPoint: view2.healthPoint,
+          spiritPoint: view2.spiritPoint
+        })}`
+    )
+    await page.goto(`${BASE}/npc-characters/${npcId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="npc-numbers"]').waitFor({ state: 'visible', timeout: 20000 })
+    await b84WaitStateText(page, 'npc-level', '20', '详情页等级应显示 20')
+    await b84WaitStateText(
+      page,
+      'npc-health',
+      `${capHealth0} / ${capHealth2}`,
+      `详情页生命（当前 / 上限）应 = ${capHealth0} / ${capHealth2}（§89 公式含等级项）`
+    )
+    await b84WaitStateText(
+      page,
+      'npc-spirit',
+      `${capSpirit0} / ${capSpirit2}`,
+      `详情页精神点（当前 / 上限）应 = ${capSpirit0} / ${capSpirit2}（§89 公式含等级项）`
+    )
+    // 20 % 10 = 0：上限是 0、界面必须显示「0 / 0」，不能显示「—」（§89.3「0 就是 0」）
+    await b84WaitStateText(
+      page,
+      'npc-mind-point',
+      '0 / 0',
+      '等级 20 → 心灵点上限 0：详情页应显示「0 / 0」（0 就是 0，不是「没有上限」的「—」）'
+    )
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `上限公式这条链路不该有未捕获异常：${errs.join(' | ')}`)
+    await page.screenshot({ path: path.join(OUT, '137-b96-cap-formula.png') })
   }
 )
 

@@ -78,7 +78,7 @@ class PlayerCardProfessionLevelLockFlowTest extends AbstractApiTest {
         assertThat(body.get("level")).as("等级恒 1，属性照写").isEqualTo(1);
         assertThat(body.get("strength")).isEqualTo(2);
         assertThat(body.get("constitution")).isEqualTo(4);
-        assertThat(body.get("maxHealthPoint")).as("生命上限 = 体质").isEqualTo(4);
+        assertThat(body.get("maxHealthPoint")).as("生命上限 = 体质 4×10 + 等级 1（批次 96 / §89）").isEqualTo(41);
         assertThat(body.get("maxStaminaPoint")).as("体力上限 = 等级×2 + 敏捷 = 1×2 + 2").isEqualTo(4);
         assertThat(body.get("attrCap")).as("等级 1 → 属性上限 10").isEqualTo(10);
         assertThat(body.get("expToNextLevel")).as("等级 1 → 到下一级需 100").isEqualTo(100);

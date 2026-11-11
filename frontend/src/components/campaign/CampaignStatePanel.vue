@@ -11,7 +11,7 @@ import type {
   EffectiveAttrsView
 } from '../../api/types'
 import { dict } from '../../stores/dict'
-import { levelUpLabel, professionLevelUpLabel } from '../../views/character/progressDisplay'
+import { levelUpLabel, mindPointText, professionLevelUpLabel } from '../../views/character/progressDisplay'
 
 /**
  * 当前行动者的**状态**面板（契约 §56.3 第 4 块；加角色详情；加天赋 / 技能）。
@@ -19,8 +19,8 @@ import { levelUpLabel, professionLevelUpLabel } from '../../views/character/prog
  * 数据源有四处，**刻意分开**：
  * 1. **角色详情**（契约 **§60.1 第 3 条 / §21.3**）：等级 / 职业 / 职业等级 / 经验 /
  *    生命值 / 精神值 / 职业点 / 心灵点 / 体力 / **行动点**（批次 86 · D108）—— 全部取 `/board` 的角色聚合（`boardCharacter`），
- *    **不新增接口**、也不额外读角色卡详情；**角色数值空值一律按 0 显示**（批次 95 / §88.2 第 2 条），
- *    非数值字段（职业名 / 卡主 / 枚举）仍按「—」；`maxMindPoint` 的 null 是「没有上限」的事实，保持「—」。
+ *    **不新增接口**、也不额外读角色卡详情；**角色数值空值一律按 0 显示**（批次 95 / §88.2 第 2 条，
+ *    含批次 96 / §89.3 起改公式值的 `maxMindPoint`），非数值字段（职业名 / 卡主 / 枚举）仍按「—」。
  * 2. **天赋 / 技能列表**（契约 **§61.1**）：同样来自 `boardCharacter.talents` /
  *    `boardCharacter.skills`（与 `GET /api/characters/{id}/abilities` **同源同形状**，
  *    含失效天赋 / 已拆下技能），点击开只读详情抽屉；装配 / 拆下 / 启停仍走角色卡页（§61.3）。
@@ -374,14 +374,12 @@ const attrRows = computed(() => {
  * 角色数值字段的空值一律 **`0`**（批次 95 / 契约 §88.2 第 2 条 / 业务规则 §40 R4：`/board` 的
  * `CharacterView` 数值段与成长字段同样 0 代替 null；前端格式化再兜一层 0）。
  * 非数值字段（职业名 / 卡主 / 时间 / 枚举中文）仍显示「—」，见 {@link detailRows} 里的 `?? '—'`。
+ *
+ * 批次 96 / 契约 §89.3 起 `maxMindPoint` 不再是事实性 null（改公式值 0..9），
+ * 所以本页**没有**「事实性 null 显示 —」的数值特例了；数值一律 0 兜底。
  */
 function nz(value: number | null | undefined): string {
   return value === null || value === undefined ? '0' : String(value)
-}
-
-/** 「没有上限」这类**事实性 null** 仍显示「—」（契约 §88.2 第 2 条：`maxMindPoint` 保持 null）。 */
-function dash(value: number | null | undefined): string {
-  return value === null || value === undefined ? '—' : String(value)
 }
 
 /** 「当前 / 上限」；两边各自独立判空（角色数值空值按 0）。 */
@@ -416,8 +414,9 @@ const detailRows = computed(() => {
       label: '职业点',
       value: pair(char?.professionPoint, char?.maxProfessionPoint)
     },
-    // 心灵点上限是**事实性 null**（「没有心灵点上限这个事实」，契约 §88.2 第 2 条）：当前值按 0，上限仍「—」
-    { key: 'mind-point', label: '心灵点', value: `${nz(char?.mindPoint)} / ${dash(char?.maxMindPoint)}` },
+    // 批次 96（契约 §89.3 / 业务规则 §41 R3）：心灵点上限 = `max(0, 等级) % 10`（推导值、恒非空 0..9），
+    // 不再是「没有上限」的事实性 null；显示「当前 / 上限」，老后端字段缺失时降级为只显示当前值。
+    { key: 'mind-point', label: '心灵点', value: mindPointText(char?.mindPoint, char?.maxMindPoint) },
     { key: 'stamina', label: '体力', value: pair(stamina.value.current, stamina.value.max) },
     // 批次 86（D108）：行动点**只展示**，本批不消耗、不拦截任何动作；
     // 当前值列 `NULL` 时按上限读（后端已兜底，这里再 `??` 一次，兼容字段未落地的老后端）。

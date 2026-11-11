@@ -42,7 +42,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 建卡走真实接口（能带等级 + 五属性 + 职业）；战役角色卡与职业曲线**直接落库**——前者没有面向
  * 「造一张已在战役里的卡」的测试入口，后者的维护端点不在本类关心范围内（另见
  * {@code ProfessionCurveFlowTest}）。所有属性取 `3 / 2 / 2 / 2 / 1`（合计 = 自由分配 10 点，无种族值），
- * 所以创建时 `max_health_point = 2`、`max_spirit_point = 2`、`max_stamina_point = 1×2 + 2 = 4`。
+ * 所以创建时 `max_health_point = 21`（体质 2×10 + 等级 1）、`max_spirit_point = 21`、
+ * `max_stamina_point = 1×2 + 2 = 4`（批次 96 契约 §89 起生命 / 精神上限改用新公式）。
  */
 class LevelUpFlowTest extends AbstractApiTest {
 
@@ -189,7 +190,8 @@ class LevelUpFlowTest extends AbstractApiTest {
 
     /**
      * 经验到账**不重算上限、不动当前值、不涨属性、不发属性点**：
-     * 补 300 后等级仍 1，三个上限仍是创建时的 2 / 2 / 4，当前值仍是 2 / 2 / 4，五项属性不变。
+     * 补 300 后等级仍 1，上限仍是创建时的 21 / 21 / 4，当前值仍是 21 / 21 / 4，五项属性不变
+     * （批次 96 契约 §89：生命 / 精神上限 = 体质 / 精神 ×10 + 等级）。
      */
     @Test
     void experienceAwardDoesNotRecomputeCapsOrAttributes() {
@@ -201,12 +203,12 @@ class LevelUpFlowTest extends AbstractApiTest {
         data(adjust(world, campaignCharacter(world.campaignId(), characterId), 300));
 
         assertThat(levelOf(characterId)).isEqualTo(1);
-        assertThat(maxHealthOf(characterId)).as("到账不重算上限").isEqualTo(2);
-        assertThat(maxSpiritOf(characterId)).isEqualTo(2);
+        assertThat(maxHealthOf(characterId)).as("到账不重算上限（建卡 2×10 + 1 = 21）").isEqualTo(21);
+        assertThat(maxSpiritOf(characterId)).isEqualTo(21);
         assertThat(maxStaminaOf(characterId)).isEqualTo(4);
 
-        assertThat(healthOf(characterId)).as("当前值一律不变").isEqualTo(2);
-        assertThat(spiritPointOf(characterId)).isEqualTo(2);
+        assertThat(healthOf(characterId)).as("当前值一律不变").isEqualTo(21);
+        assertThat(spiritPointOf(characterId)).isEqualTo(21);
         assertThat(staminaOf(characterId)).isEqualTo(4);
 
         assertThat(strengthOf(characterId)).as("到账不涨属性").isEqualTo(3);

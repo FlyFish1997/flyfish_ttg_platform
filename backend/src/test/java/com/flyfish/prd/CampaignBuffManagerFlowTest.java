@@ -1042,10 +1042,17 @@ class CampaignBuffManagerFlowTest extends AbstractApiTest {
         String card = newNpcCard(world.token(), "副本多行受术");
         setHealth(card, 10, 100);
         setSpirit(card, 10, 100);
+        // （批次 96，契约 §89.2）副本上限不再沿用实际卡的 max 列，而是按公式重算：
+        // 体质 10 / 精神 10、等级 / 职业等级空按 0 → 生命上限 10×10 = 100、精神上限 10×10 = 100。
+        jdbc.update("update public.t_character set constitution = 10, spirit = 10 where character_id = ?",
+                card);
         enableNpc(world.token(), card);
         String cc = addCardToCampaign(world, card);
         assertThat(snapshotInt(cc, "health")).as("副本初值来自实际卡").isEqualTo(10);
-        assertThat(snapshotInt(cc, "max_health")).as("上限也镜像过来").isEqualTo(100);
+        assertThat(snapshotInt(cc, "max_health"))
+                .as("上限按 §89 公式重算（体质 10 → 100，不是照抄实际卡的 max 列）").isEqualTo(100);
+        assertThat(snapshotInt(cc, "max_spirit"))
+                .as("精神上限按 §89 公式重算（精神 10 → 100）").isEqualTo(100);
 
         String buffPlusTwo = createBuff(world.token(), "副本回血甲", "BUFF", 3,
                 List.of(effect("HEALTH_POINT", null, 2)));
@@ -1065,6 +1072,30 @@ class CampaignBuffManagerFlowTest extends AbstractApiTest {
         assertThat(snapshotInt(cc, "health"))
                 .as("两条 SELF 即时效果累计 +5（不是最后一条覆盖）").isEqualTo(15);
         assertThat(columnOf(card, "health_point")).as("NPC 副本数值不写实际卡").isEqualTo(10);
+    }
+
+    /**
+     * （批次 96，契约 §89.3 / 业务规则 §41 R3）**NPC 副本（SNAPSHOT 分支）的心灵点上限**：
+     * 上限 = **副本行等级** `% 10`（不是实际卡的等级，也不是「无上限」），增加时封顶；
+     * 副本侧结算不写实际卡。
+     */
+    @Test
+    void npcSnapshotMindPointIncreaseIsCappedByMirrorLevel() {
+        World world = newWorld("副本心灵上限", 3, 3);
+        String card = newNpcCard(world.token(), "副本心灵受术");
+        jdbc.update("update public.t_character set level = 12, mind_point = 1,"
+                + " constitution = 3, spirit = 2 where character_id = ?", card);
+        enableNpc(world.token(), card);
+        String cc = addCardToCampaign(world, card);
+        assertThat(snapshotInt(cc, "mind")).as("副本心灵点初值来自实际卡").isEqualTo(1);
+
+        String buff = createBuff(world.token(), "副本心灵增", "BUFF", 1,
+                List.of(effect("MIND_POINT", null, 5)));
+        applyOk(world.token(), world.campaignId(), cc, buff, Map.of());
+
+        assertThat(snapshotInt(cc, "mind"))
+                .as("副本等级 12 → 心灵点上限 2；min(2, 1 + 5) = 2").isEqualTo(2);
+        assertThat(columnOf(card, "mind_point")).as("副本结算不写实际卡").isEqualTo(1);
     }
 
     // ==================== 夹具：世界 ====================

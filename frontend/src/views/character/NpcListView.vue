@@ -708,7 +708,7 @@ onMounted(() => {
               data-testid="npc-level-input"
             />
             <el-text size="small" type="info">
-              不填 = 服务端存空（战斗按 1 读）；体力上限 = 等级×2 + 敏捷
+              不填 = 服务端存空（空值按 0 读）；生命 / 精神上限由服务端按公式重算（含种族族值），体力上限 = 等级×2 + 敏捷
             </el-text>
           </div>
         </el-form-item>

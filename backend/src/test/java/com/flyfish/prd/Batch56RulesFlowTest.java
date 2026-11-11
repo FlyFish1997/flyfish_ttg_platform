@@ -384,7 +384,7 @@ class Batch56RulesFlowTest extends AbstractApiTest {
         assertThat(view.get("professionPoint")).isEqualTo(6);
         assertThat(view.get("maxProfessionPoint")).as("职业点上限 = 等级 × 10 = 30").isEqualTo(30);
         assertThat(view.get("mindPoint")).isEqualTo(2);
-        assertThat(view.get("maxMindPoint")).as("本批没有心灵点上限这个事实 → null").isNull();
+        assertThat(view.get("maxMindPoint")).as("心灵点上限 = 等级 % 10 = 3（批次 96，契约 §89.3）").isEqualTo(3);
         assertThat(view.get("maxStaminaPoint")).as("体力上限 = 3×2 + 敏捷 2 = 8").isEqualTo(8);
         assertThat(view.get("staminaPoint")).isEqualTo(8);
     }

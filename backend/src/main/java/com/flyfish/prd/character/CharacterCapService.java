@@ -1,0 +1,114 @@
+package com.flyfish.prd.character;
+
+import com.flyfish.prd.race.RaceAttrService;
+import com.flyfish.prd.race.RaceAttrs;
+import org.springframework.stereotype.Service;
+
+/**
+ * 角色**生命 / 精神 / 心灵点上限**的公式唯一实现（批次 96，契约 §89 / 业务规则 §41）。
+ *
+ * <h2>公式（2026-11-12 用户拍板）</h2>
+ *
+ * <pre>
+ * 职业等级项 = floor(max(0, 职业等级) / 2)          // 整数除法向下取整
+ * 生命上限   = 体质 × 10 + 等级 + 职业等级项
+ *              + 种族体质族值 + 体质常驻三路修正
+ * 精神上限   = 精神 × 10 + 等级 + 职业等级项
+ *              + 种族精神族值 + 精神常驻三路修正
+ * 心灵点上限 = max(0, 等级) % 10                    // 取余 0..9；等级空 / 负按 0
+ * </pre>
+ *
+ * <ul>
+ *   <li>等级 / 职业等级 NULL 按 **0**（批次 95 / 契约 §88.2）；「向下取整」只作用于 `职业等级 / 2`。</li>
+ *   <li>体质 / 精神是**基础值**；「天赋修正 + 技能修正 + 物品修正」是**对应属性的常驻三路修正**，
+ *       加在 ×10 之后、**不加倍**（求和实现在 {@link CharacterCapModifierSource}）。</li>
+ *   <li>「种族基础值」= 该种族的对应属性族值（{@code T_RACE_ATTR}；缺行 / NULL 按 0）。</li>
+ * </ul>
+ *
+ * <h2>落点</h2>
+ *
+ * 生命 / 精神上限**重算后写入 `max_health_point` / `max_spirit_point` 列**（用户 2026-11-12 拍板），
+ * 所以所有改变公式输入的入口都必须调 {@link #recomputeFor(CharacterEntity)}（或镜像侧对应写法）：
+ * 建卡 / NPC 编辑数值 / 升级 / 加点 / 授予或禁用天赋 / 装配或拆下技能 / 装备 / 卸下 / 移除物品 /
+ * 拉卡镜像 / 战役内升级、加点 / 复制卡。**任何地方不得再写第二份公式。**
+ *
+ * <p>上限变化**不补满、不夹取当前值**（沿用业务规则 §21.2）。
+ */
+@Service
+public class CharacterCapService {
+
+    private final RaceAttrService raceAttrService;
+    private final CharacterCapModifierSource modifierSource;
+
+    public CharacterCapService(RaceAttrService raceAttrService,
+                               CharacterCapModifierSource modifierSource) {
+        this.raceAttrService = raceAttrService;
+        this.modifierSource = modifierSource;
+    }
+
+    /** 两个上限（都是 int，重算后不再为 NULL）。 */
+    public record Caps(int maxHealthPoint, int maxSpiritPoint) {
+    }
+
+    /**
+     * 按公式算两个上限。
+     *
+     * @param constitution           体质基础值（NULL 按 0）
+     * @param spirit                 精神基础值（NULL 按 0）
+     * @param level                  等级（NULL / 负按 0）
+     * @param professionLevel        职业等级（NULL / 负按 0；`/2` 向下取整）
+     * @param raceId                 种族 id（决定种族族值；NULL / 缺行按 0）
+     * @param modifierCharacterId    取常驻三路修正用的**实际角色卡** id；空 = 零修正
+     */
+    public Caps capsOf(Integer constitution, Integer spirit,
+                       Integer level, Integer professionLevel,
+                       String raceId, String modifierCharacterId) {
+        int levelValue = levelValue(level);
+        int professionHalf = levelValue(professionLevel) / 2;
+        RaceAttrs race = raceAttrService.raceValues(raceId);
+        CharacterCapModifierSource.Modifiers mods = modifiersOf(modifierCharacterId);
+        int constitutionValue = nonNull(constitution);
+        int spiritValue = nonNull(spirit);
+        int maxHealth = constitutionValue * 10 + levelValue + professionHalf
+                + race.constitution() + mods.constitution();
+        int maxSpirit = spiritValue * 10 + levelValue + professionHalf
+                + race.spirit() + mods.spirit();
+        return new Caps(maxHealth, maxSpirit);
+    }
+
+    /**
+     * 重算一张**实际卡**的两个上限并写回列（调用方负责持久化 / 事务）。
+     *
+     * <p>常驻三路修正按这张卡自己的 `character_id` 取（天赋 / 被动技能 / 装备）。
+     */
+    public Caps recomputeFor(CharacterEntity card) {
+        Caps caps = capsOf(
+                card.getConstitution(), card.getSpirit(),
+                card.getLevel(), card.getProfessionLevel(),
+                card.getRaceId(), card.getCharacterId());
+        card.setMaxHealthPoint(caps.maxHealthPoint());
+        card.setMaxSpiritPoint(caps.maxSpiritPoint());
+        return caps;
+    }
+
+    /** 心灵点上限 = `max(0, 等级) % 10`（等级空按 0）。 */
+    public int mindCapOf(Integer level) {
+        return levelValue(level) % 10;
+    }
+
+    private CharacterCapModifierSource.Modifiers modifiersOf(String characterId) {
+        if (characterId == null || characterId.isBlank()) {
+            return CharacterCapModifierSource.Modifiers.ZERO;
+        }
+        CharacterCapModifierSource.Modifiers mods = modifierSource.residentModifiersOf(characterId);
+        return mods == null ? CharacterCapModifierSource.Modifiers.ZERO : mods;
+    }
+
+    private static int levelValue(Integer value) {
+        return value == null ? 0 : Math.max(0, value);
+    }
+
+    private static int nonNull(Integer value) {
+        return value == null ? 0 : value;
+    }
+}

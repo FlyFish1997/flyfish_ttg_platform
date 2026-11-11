@@ -33,8 +33,8 @@ import java.util.List;
  *   **无职业 / 曲线为空 → 该轨永远不可升**（不是错误）。
  * - **一次点击 = 每条轨各自 +1（各自达标时）**：两轨独立、互不否决；**经验不扣减**。
  * - **属性点发放**：**角色轨每升 1 级 → 未分配属性点 +5**；职业轨升级不发点。
- * - **升级副作用**：角色轨升级时按业务规则 §4.2 重算三项上限
- *   （`max_health_point = 体质`、`max_spirit_point = 精神`、`max_stamina_point = 等级 × 2 + 敏捷`），
+ * - **升级副作用**：升级时按业务规则 §4.2 / 契约 §89 重算上限
+ *   （生命 / 精神两列按 `CharacterCapService` 的唯一公式重算、`max_stamina_point = 等级 × 2 + 敏捷`），
  *   **当前值一律不动**、不涨属性、不同步自带天赋 / 技能、不回满资源点。
  * - 两轨都不可升 → {@link ErrorCode#LEVEL_UP_NOT_AVAILABLE}（40958），**一个字段都不写**。
  *
@@ -44,7 +44,8 @@ import java.util.List;
  * 1. 五项基础属性必须全部已初始化，否则 {@code 40000}；
  * 2. 加后任一项 `> 等级 × 10`（等级 NULL 按 0）→ {@code 40000}（业务规则 §19.3：超限一律 40000、不新增错误码）；
  * 3. 增量合计 `> attr_point` → {@link ErrorCode#ATTRIBUTE_POINT_NOT_ENOUGH}（40959）。
- * 通过后：五项 += 增量、`attr_point -= 合计`、重算三项上限（当前值不变）。**只增不减**。
+ * 通过后：五项 += 增量、`attr_point -= 合计`、重算生命 / 精神两列上限
+ * （`CharacterCapService` 唯一公式；当前值不变）。**只增不减**。
  *
  * # 行动点上限（批次 86，契约 §83 / 业务规则 §39）
  *
@@ -84,10 +85,17 @@ public class CharacterProgressService {
 
     private final CharacterRepository characterRepository;
     private final JdbcTemplate jdbc;
+    /**
+     * 生命 / 精神上限公式的唯一实现（批次 96，契约 §89.2 第 3 行）：升级与加点都是公式输入变化，
+     * 必须重算两列。公式不在这里重写。
+     */
+    private final CharacterCapService capService;
 
-    public CharacterProgressService(CharacterRepository characterRepository, JdbcTemplate jdbc) {
+    public CharacterProgressService(CharacterRepository characterRepository, JdbcTemplate jdbc,
+                                    CharacterCapService capService) {
         this.characterRepository = characterRepository;
         this.jdbc = jdbc;
+        this.capService = capService;
     }
 
     // ==================== 经验到账（只累加，不再升级） ====================
@@ -169,13 +177,15 @@ public class CharacterProgressService {
             int levelAfter = before.level() + 1;
             character.setLevel(levelAfter);
             character.setAttrPoint(nonNull(character.getAttrPoint()) + ATTR_POINTS_PER_LEVEL);
-            // 升级副作用只有这一件：重算上限（修正项 0）；当前值全部保持原样。
-            character.setMaxHealthPoint(character.getConstitution());
-            character.setMaxSpiritPoint(character.getSpirit());
             character.setMaxStaminaPoint(levelAfter * 2 + nonNull(character.getAgility()));
         }
         if (professionAvailable) {
             character.setProfessionLevel(professionLevel + 1);
+        }
+        // 批次 96（契约 §89.2 第 3 行）：等级 / 职业等级都是上限公式的输入 → 重算两列。
+        // 当前值一律不动（§89.2：上限变化不补满、不夹取）。
+        if (roleAvailable || professionAvailable) {
+            capService.recomputeFor(character);
         }
         character.setUpdatedAt(now);
         characterRepository.save(character);
@@ -221,9 +231,9 @@ public class CharacterProgressService {
         character.setAgility(agilityAfter);
         character.setCharm(charmAfter);
         character.setAttrPoint(before.attrPoint() - (int) total);
-        // 加点联动：重算三项上限，当前值一律不动（业务规则 §4.2 / §37 R3）。
-        character.setMaxHealthPoint(constitutionAfter);
-        character.setMaxSpiritPoint(spiritAfter);
+        // 批次 96（契约 §89.2 第 3 行）：属性是上限公式的输入 → 重算生命 / 精神两列上限。
+        // 当前值一律不动（业务规则 §4.2 / §37 R3；§89.2：上限变化不补满、不夹取）。
+        capService.recomputeFor(character);
         character.setMaxStaminaPoint(before.level() * 2 + agilityAfter);
         character.setUpdatedAt(LocalDateTime.now());
         characterRepository.save(character);

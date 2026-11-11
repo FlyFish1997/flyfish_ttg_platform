@@ -1,5 +1,6 @@
 package com.flyfish.prd.item;
 
+import com.flyfish.prd.character.CharacterCapService;
 import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.common.BizException;
@@ -105,19 +106,26 @@ public class CharacterItemService {
     private final DictService dictService;
     private final UserService userService;
     private final WarehouseService warehouseService;
+    /**
+     * 生命 / 精神上限公式的唯一实现（批次 96，契约 §89.2 第 5 行）：
+     * 装备 / 卸下 / 移除物品会改变「常驻三路修正（物品这一路）」→ 必须重算两列。
+     */
+    private final CharacterCapService capService;
 
     public CharacterItemService(CharacterItemRepository repository,
                                 CharacterService characterService,
                                 ItemService itemService,
                                 DictService dictService,
                                 UserService userService,
-                                WarehouseService warehouseService) {
+                                WarehouseService warehouseService,
+                                CharacterCapService capService) {
         this.repository = repository;
         this.characterService = characterService;
         this.itemService = itemService;
         this.dictService = dictService;
         this.userService = userService;
         this.warehouseService = warehouseService;
+        this.capService = capService;
     }
 
     // ---------- 读 ----------
@@ -259,7 +267,7 @@ public class CharacterItemService {
                                             String userId,
                                             String characterItemId,
                                             ItemDtos.EquipItemRequest request) {
-        characterService.requireOwnedByAnyKind(characterId, userId);
+        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         CharacterItemEntity row = requireRow(characterId, characterItemId);
         // 行必须是「持有中」：已移除的记录不能再操作（状态冲突，不是"不存在"）
         requireHeld(row);
@@ -306,6 +314,9 @@ public class CharacterItemService {
         } catch (DataIntegrityViolationException ex) {
             throw new BizException(ErrorCode.EQUIP_SLOT_OCCUPIED);
         }
+        // 批次 96（契约 §89.2 第 5 行）：装备会改变常驻三路修正里的「物品」这一路 → 重算上限
+        // （当前值不补满 / 不夹取；上面已 saveAndFlush，修正求和读得到新槽位）
+        recomputeCaps(character);
         return ItemDtos.CharacterItemView.of(row, item);
     }
 
@@ -327,34 +338,39 @@ public class CharacterItemService {
 
         ItemEntity item = itemService.requireItem(row.getItemId());
 
-        // 本来就没装备 → 幂等成功（「回到散放」已经是事实）
+        // 本来就没装备 → 幂等成功（「回到散放」已经是事实；常驻修正没变，不必重算上限）
         if (row.getEquipSlot() == null) {
             return ItemDtos.CharacterItemView.of(row, item);
         }
-        // 卸下已装备的背包前：还有散放物品 → 40016（它们会失去容量真源）。
-        // §31.5 的「散放豁免」只豁免「需要另有一件背包来容纳它」，不豁免这条守卫（2026-10-19 Lead 裁定）。
+        ItemDtos.CharacterItemView view;
         if (ItemTypes.BACKPACK.equals(item.getItemType())) {
+            // 卸下已装备的背包前：还有散放物品 → 40016（它们会失去容量真源）。
+            // §31.5 的「散放豁免」只豁免「需要另有一件背包来容纳它」，不豁免这条守卫（2026-10-19 Lead 裁定）。
             assertNoLooseItems(characterId, "卸下");
-            return moveToSlot(row, item, null);
+            view = moveToSlot(row, item, null);
+        } else {
+            // 非背包物品：清槽后按散放规则复核（§31.5 第 2–3 步）
+            List<CharacterItemEntity> rows = heldRows(characterId);
+            Map<String, ItemEntity> items = itemService.itemsById(
+                    rows.stream().map(CharacterItemEntity::getItemId).toList());
+            ItemEntity equippedBackpack = equippedBackpack(rows, items);
+            if (equippedBackpack == null) {
+                view = rejectOrReturnToWarehouse(character, row, item,
+                        ErrorCode.NO_BACKPACK_FOR_LOOSE_ITEM, null);
+            } else {
+                long after = looseVolume(rows, items) + (long) itemVolume(item) * quantityOf(row);
+                int capacity = equippedBackpack.getCapacity() == null ? 0 : equippedBackpack.getCapacity();
+                view = after > capacity
+                        ? rejectOrReturnToWarehouse(character, row, item,
+                                ErrorCode.BACKPACK_CAPACITY_EXCEEDED,
+                                "背包容量 " + capacity + "，卸下之后散放体积 " + after)
+                        : moveToSlot(row, item, null);
+            }
         }
-
-        // 非背包物品：清槽后按散放规则复核（§31.5 第 2–3 步）
-        List<CharacterItemEntity> rows = heldRows(characterId);
-        Map<String, ItemEntity> items = itemService.itemsById(
-                rows.stream().map(CharacterItemEntity::getItemId).toList());
-        ItemEntity equippedBackpack = equippedBackpack(rows, items);
-        if (equippedBackpack == null) {
-            return rejectOrReturnToWarehouse(character, row, item,
-                    ErrorCode.NO_BACKPACK_FOR_LOOSE_ITEM, null);
-        }
-        long after = looseVolume(rows, items) + (long) itemVolume(item) * quantityOf(row);
-        int capacity = equippedBackpack.getCapacity() == null ? 0 : equippedBackpack.getCapacity();
-        if (after > capacity) {
-            return rejectOrReturnToWarehouse(character, row, item,
-                    ErrorCode.BACKPACK_CAPACITY_EXCEEDED,
-                    "背包容量 " + capacity + "，卸下之后散放体积 " + after);
-        }
-        return moveToSlot(row, item, null);
+        // 批次 96（契约 §89.2 第 5 行）：卸下（含玩家卡改道回仓库）会减少物品这一路常驻修正
+        // → 重算上限（当前值不补满 / 不夹取）
+        recomputeCaps(character);
+        return view;
     }
 
     /**
@@ -385,15 +401,21 @@ public class CharacterItemService {
         }
 
         // 契约 §31：玩家卡「移除 = 回仓库」；NPC 卡保持原「丢弃」
+        ItemDtos.CharacterItemView view;
         if (isPlayerCard(character)) {
-            return returnToWarehouse(character, row, item);
+            view = returnToWarehouse(character, row, item);
+        } else {
+            // 校验第 12 条：状态与槽位一起改。唯一索引不带 status，留槽 = 永久占死
+            row.setStatus(HoldStatuses.REMOVED);
+            row.setEquipSlot(null);
+            row.setUpdatedAt(LocalDateTime.now());
+            repository.save(row);
+            view = ItemDtos.CharacterItemView.of(row, item);
         }
-        // 校验第 12 条：状态与槽位一起改。唯一索引不带 status，留槽 = 永久占死
-        row.setStatus(HoldStatuses.REMOVED);
-        row.setEquipSlot(null);
-        row.setUpdatedAt(LocalDateTime.now());
-        repository.save(row);
-        return ItemDtos.CharacterItemView.of(row, item);
+        // 批次 96（契约 §89.2 第 5 行）：移除已装备物品会减少物品这一路常驻修正 → 重算上限
+        // （移除散放物品不改变修正，重算是一次无害的重读；当前值不补满 / 不夹取）
+        recomputeCaps(character);
+        return view;
     }
 
     // ---------- （契约 §31）：仓库落点分岔 ----------
@@ -594,6 +616,18 @@ public class CharacterItemService {
                 .filter(row -> EquipSlots.LEFT_HAND.equals(row.getEquipSlot())
                         || EquipSlots.RIGHT_HAND.equals(row.getEquipSlot()))
                 .toList();
+    }
+
+    /**
+     * 重算生命 / 精神两列上限（批次 96，契约 §89.2 第 5 行）。
+     *
+     * <p>为什么先 {@code flush()}：常驻三路修正的求和（{@code EffectiveAttributeService}）用
+     * {@code JdbcTemplate} 直接读表，**看不到** JPA 持久化上下文里尚未 flush 的装备槽 / 状态变更；
+     * 不先落库就会按旧修正值算上限。
+     */
+    private void recomputeCaps(CharacterEntity character) {
+        repository.flush();
+        capService.recomputeFor(character);
     }
 
     private static boolean isStackable(ItemEntity item) {

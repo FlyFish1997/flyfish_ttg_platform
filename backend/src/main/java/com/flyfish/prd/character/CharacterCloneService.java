@@ -41,6 +41,10 @@ import java.util.Optional;
  * 的**全部行**（status 与 source_type / source_id 原样）。**不复制**战役角色行 / 角色状态 / 操作日志，
  * **不记来源**。被授权者复制成功后该授权行置 `USED` + `used_at`（一次一复制，§43.4 第 5 条）。
  *
+ * <p>（批次 96，契约 §89.2 第 8 行）：`max_health_point` / `max_spirit_point` 是**公式落点列**，
+ * 复制品**不沿用源卡的上限列**——子行抄完后按副本自己的数值重算（见 {@link #copy}）。
+ * 当前值 `health_point` / `spirit_point` 仍照抄、不夹取不补满。
+ *
  * <h2>为什么子表用 {@link JdbcTemplate} 而不是各自的仓储</h2>
  *
  * 物品 / 天赋 / 技能三张表的实体构造器与工厂方法都是**包内可见**（它们的模块各自负责创建），
@@ -63,6 +67,11 @@ public class CharacterCloneService {
     private final CharacterTalentRepository talentRepository;
     private final CharacterSkillRepository skillRepository;
     private final JdbcTemplate jdbc;
+    /**
+     * 生命 / 精神上限公式的唯一实现（批次 96，契约 §89.2 第 8 行）：复制品不能沿用源卡的上限列，
+     * 抄完子行后按副本自己的数值重算。
+     */
+    private final CharacterCapService capService;
 
     public CharacterCloneService(CharacterRepository characterRepository,
                                  CharacterShareRepository shareRepository,
@@ -70,7 +79,8 @@ public class CharacterCloneService {
                                  CharacterItemRepository itemRepository,
                                  CharacterTalentRepository talentRepository,
                                  CharacterSkillRepository skillRepository,
-                                 JdbcTemplate jdbc) {
+                                 JdbcTemplate jdbc,
+                                 CharacterCapService capService) {
         this.characterRepository = characterRepository;
         this.shareRepository = shareRepository;
         this.userRepository = userRepository;
@@ -78,6 +88,7 @@ public class CharacterCloneService {
         this.talentRepository = talentRepository;
         this.skillRepository = skillRepository;
         this.jdbc = jdbc;
+        this.capService = capService;
     }
 
     // ---------- 读取：可复制列表 / 授权列表 ----------
@@ -207,10 +218,17 @@ public class CharacterCloneService {
         LocalDateTime now = LocalDateTime.now();
         CharacterEntity copy = copyCard(source, userId, now);
         // 先落父行再抄子行：没有外键，但测试与排障时读库的顺序更直观
-        characterRepository.saveAndFlush(copy);
+        // （save 对「主键自己赋值」的实体走 merge，返回的才是托管实例——后续改动必须写在它上面）
+        copy = characterRepository.saveAndFlush(copy);
         copyHeldItems(source.getCharacterId(), copy.getCharacterId(), now);
         copyAllTalents(source.getCharacterId(), copy.getCharacterId(), now);
         copyAllSkills(source.getCharacterId(), copy.getCharacterId(), now);
+
+        // 批次 96（契约 §89.2 第 8 行）：**复制品不能沿用源卡的上限列**。
+        // 子行（天赋 / 技能 / 物品）已按副本 id 抄完，此时按副本自己的等级 / 职业等级 / 属性 /
+        // 种族与常驻三路修正重算两列（当前值 health/spirit 仍照抄、不夹取、不补满）。
+        capService.recomputeFor(copy);
+        copy = characterRepository.saveAndFlush(copy);
 
         // 一次一复制：只有「被授权者」这条路径消耗授权；卡主自复制不动任何授权行
         authorization.ifPresent(share -> {
@@ -234,7 +252,12 @@ public class CharacterCloneService {
         throw new BizException(ErrorCode.CHARACTER_NOT_FOUND);
     }
 
-    /** 新卡：身份 + 17 个数值列照抄；卡主 / 类别 / 状态按 §43.4 第 4 条改写。 */
+    /**
+     * 新卡：身份 + 17 个数值列照抄；卡主 / 类别 / 状态按 §43.4 第 4 条改写。
+     *
+     * <p>（批次 96）这里也照抄了源卡的 `max_health_point` / `max_spirit_point`，但那两列随后会在
+     * {@link #copy} 里被公式重算覆盖——照抄是为了「空值保持空」的其余列语义一致，不是最终值。
+     */
     private CharacterEntity copyCard(CharacterEntity source, String userId, LocalDateTime now) {
         CharacterEntity copy = new CharacterEntity();
         copy.setCharacterId(UserService.newId());

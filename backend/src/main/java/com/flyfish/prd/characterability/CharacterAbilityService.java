@@ -7,6 +7,7 @@ import com.flyfish.prd.ability.ProfessionAbilityEntity;
 import com.flyfish.prd.ability.ProfessionAbilityRepository;
 import com.flyfish.prd.ability.RaceAbilityEntity;
 import com.flyfish.prd.ability.RaceAbilityRepository;
+import com.flyfish.prd.character.CharacterCapService;
 import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.character.CharacterService;
@@ -76,6 +77,11 @@ public class CharacterAbilityService {
     private final ProfessionAbilityRepository professionAbilityRepository;
     private final ProfessionRepository professionRepository;
     private final AbilityGroupGate groupGate;
+    /**
+     * 生命 / 精神上限公式的唯一实现（批次 96，契约 §89.2 第 4 行）：
+     * 授予 / 禁用天赋、装配 / 拆下被动技能都会改变「常驻三路修正」→ 必须重算两列。
+     */
+    private final CharacterCapService capService;
 
     public CharacterAbilityService(CharacterService characterService,
                                    CharacterTalentRepository characterTalentRepository,
@@ -85,7 +91,8 @@ public class CharacterAbilityService {
                                    RaceAbilityRepository raceAbilityRepository,
                                    ProfessionAbilityRepository professionAbilityRepository,
                                    ProfessionRepository professionRepository,
-                                   AbilityGroupGate groupGate) {
+                                   AbilityGroupGate groupGate,
+                                   CharacterCapService capService) {
         this.characterService = characterService;
         this.characterTalentRepository = characterTalentRepository;
         this.characterSkillRepository = characterSkillRepository;
@@ -95,6 +102,7 @@ public class CharacterAbilityService {
         this.professionAbilityRepository = professionAbilityRepository;
         this.professionRepository = professionRepository;
         this.groupGate = groupGate;
+        this.capService = capService;
     }
 
     // ---------- 读 ----------
@@ -194,6 +202,8 @@ public class CharacterAbilityService {
                 UserService.newId(), now, characterId, talentId,
                 AbilitySources.MANUAL, null, TalentHoldStatuses.EFFECTIVE);
         characterTalentRepository.save(row);
+        // 批次 96（契约 §89.2 第 4 行）：EFFECTIVE 天赋会改变常驻三路修正 → 重算上限
+        recomputeCaps(character);
         return CharacterAbilityDtos.CharacterTalentView.of(row, definition);
     }
 
@@ -213,13 +223,15 @@ public class CharacterAbilityService {
 
     private CharacterAbilityDtos.CharacterTalentView setTalentStatus(
             String characterId, String userId, String characterTalentId, String status) {
-        characterService.requireOwnedByAnyKind(characterId, userId);
+        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         CharacterTalentEntity row = requireTalentRow(characterId, characterTalentId);
         // 幂等：已是目标状态就不动（也不刷新 updatedAt，重复调用没有副作用）
         if (!status.equals(row.getStatus())) {
             row.setStatus(status);
             row.setUpdatedAt(LocalDateTime.now());
             characterTalentRepository.save(row);
+            // 批次 96（契约 §89.2 第 4 行）：EFFECTIVE ↔ INVALID 改变常驻三路修正 → 重算上限
+            recomputeCaps(character);
         }
         return CharacterAbilityDtos.CharacterTalentView.of(row, definitionOfTalent(row.getTalentId()));
     }
@@ -298,6 +310,8 @@ public class CharacterAbilityService {
         row.setStatus(SkillHoldStatuses.EQUIPPED);
         row.setUpdatedAt(LocalDateTime.now());
         characterSkillRepository.save(row);
+        // 批次 96（契约 §89.2 第 4 行）：装配的技能可能改变常驻三路修正（被动才计入）→ 重算上限
+        recomputeCaps(character);
         return CharacterAbilityDtos.CharacterSkillView.of(row, definition);
     }
 
@@ -305,13 +319,15 @@ public class CharacterAbilityService {
     @Transactional
     public CharacterAbilityDtos.CharacterSkillView unequipSkill(
             String characterId, String userId, String characterSkillId) {
-        characterService.requireOwnedByAnyKind(characterId, userId);
+        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         CharacterSkillEntity row = requireSkillRow(characterId, characterSkillId);
         // 幂等：已拆下就原样返回（也不刷新 updatedAt）
         if (!SkillHoldStatuses.UNEQUIPPED.equals(row.getStatus())) {
             row.setStatus(SkillHoldStatuses.UNEQUIPPED);
             row.setUpdatedAt(LocalDateTime.now());
             characterSkillRepository.save(row);
+            // 批次 96（契约 §89.2 第 4 行）：拆下被动技能会减少常驻三路修正 → 重算上限
+            recomputeCaps(character);
         }
         return CharacterAbilityDtos.CharacterSkillView.of(row, definitionOfSkill(row.getSkillId()));
     }
@@ -371,8 +387,24 @@ public class CharacterAbilityService {
             }
         }
 
+        // 批次 96（契约 §89.2 第 4 行）：刷新同步会新建 / 失效行（常驻三路修正随之变化）→ 重算上限
+        recomputeCaps(character);
+
         // 重新读一遍（新建行已落库；失效行是托管态、脏检查会随查询 flush），返回与 GET 同一形状
         return buildView(character);
+    }
+
+    /**
+     * 重算生命 / 精神两列上限（批次 96，契约 §89.2 第 4 行）。
+     *
+     * <p>为什么先 {@code flush()}：常驻三路修正的求和（{@code EffectiveAttributeService}）
+     * 用 {@link org.springframework.jdbc.core.JdbcTemplate} 直接读表，**看不到** JPA 持久化上下文里
+     * 尚未 flush 的新增 / 改状态行；不先落库就会按旧修正值算上限。
+     */
+    private void recomputeCaps(CharacterEntity character) {
+        characterTalentRepository.flush();
+        characterSkillRepository.flush();
+        capService.recomputeFor(character);
     }
 
     private void saveTalentRow(String characterId, String talentId, SourceRef source,

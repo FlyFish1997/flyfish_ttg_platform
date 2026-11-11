@@ -34,7 +34,7 @@ import {
   remainingPoints
 } from './attrRules'
 import type { NpcAttrKey } from './attrRules'
-import { hasProfession, numText } from './progressDisplay'
+import { hasProfession, mindPointText, numText } from './progressDisplay'
 
 /**
  * 我的角色卡（`docs/接口契约.md` §14.2，`/api/characters`）。**玩家侧主页面**。
@@ -389,6 +389,14 @@ const detailRows = computed<DetailRow[]>(() => {
     { label: '生命上限', value: numText(c.maxHealthPoint), testid: 'my-card-detail-max-health' },
     { label: '精神上限', value: numText(c.maxSpiritPoint), testid: 'my-card-detail-max-spirit' },
     { label: '体力上限', value: numText(c.maxStaminaPoint), testid: 'my-card-detail-max-stamina' },
+    // 批次 96（契约 §89.3 / 业务规则 §41 R3）：心灵点上限 = `max(0, 等级) % 10`（推导值、恒非空 0..9）。
+    // 「当前 / 上限」整串放进 testid（新 testid、没有既有断言要保护，冒烟可直接比对整串）；
+    // 老后端字段缺失时降级成只显示当前值（`mindPointText` 处理）。
+    {
+      label: '心灵点',
+      value: mindPointText(c.mindPoint, c.maxMindPoint),
+      testid: 'my-card-detail-mind-point'
+    },
     // 批次 86（D108）：行动点**只展示**，本批不消耗、不拦截动作；当前值 NULL 按上限读（历史卡不视为 0）。
     // 「当前 / 上限」**整串**放进 testid（这是新 testid、没有既有断言要保护，冒烟可直接比对整串）。
     {

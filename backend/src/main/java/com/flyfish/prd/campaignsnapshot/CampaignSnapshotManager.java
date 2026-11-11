@@ -1,5 +1,6 @@
 package com.flyfish.prd.campaignsnapshot;
 
+import com.flyfish.prd.character.CharacterCapService;
 import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterGrowthModels;
 import com.flyfish.prd.character.CharacterKinds;
@@ -43,6 +44,9 @@ import java.util.List;
  *
  * 只依赖 {@code CharacterRepository}（读实际卡做镜像源）与本包仓储；**不注入**
  * {@code CampaignService} / {@code BattleService}，避免回边（与 {@code MapCellBuffManager} 同一条纪律）。
+ * （批次 96 起另注入 `character` 包的两个**上限公式唯一实现**：{@code CharacterProgressService}
+ * （行动点上限）与 {@code CharacterCapService}（生命 / 精神 / 心灵点上限）——方向仍是
+ * campaignsnapshot → character **单向**，不会成环。）
  */
 @Service
 public class CampaignSnapshotManager {
@@ -81,14 +85,23 @@ public class CampaignSnapshotManager {
      */
     private final CharacterProgressService characterProgressService;
 
+    /**
+     * **生命 / 精神上限的唯一公式实现**（批次 96，契约 §89 / 业务规则 §41）：本类只调用，不复制公式。
+     * 依赖方向 campaignsnapshot → character 单向（它只依赖 {@code RaceAttrService} +
+     * {@code CharacterCapModifierSource}，不注入本包），不会成环。
+     */
+    private final CharacterCapService characterCapService;
+
     public CampaignSnapshotManager(CampaignCharacterSnapshotRepository snapshotRepository,
                                    CharacterSnapshotLookup characterLookup,
                                    JdbcTemplate jdbc,
-                                   CharacterProgressService characterProgressService) {
+                                   CharacterProgressService characterProgressService,
+                                   CharacterCapService characterCapService) {
         this.snapshotRepository = snapshotRepository;
         this.characterLookup = characterLookup;
         this.jdbc = jdbc;
         this.characterProgressService = characterProgressService;
+        this.characterCapService = characterCapService;
     }
 
     // ==================== 剧本 / 地图镜像（jdbc 复制，形制照 MapCellBuffManager.materializeChapter） ====================
@@ -353,9 +366,14 @@ public class CampaignSnapshotManager {
         CampaignCharacterSnapshotEntity row = CampaignCharacterSnapshotEntity.create(
                 UserService.newId(), campaignId, campaignCharacterId, characterId, LocalDateTime.now());
         row.applySnapshotOf(source);
-        // （批次 95 / 契约 §88.2 第 5 条）镜像归一的「空即 0」：等级 / 敏捷空按 0 参与推导；
-        // 三项上限按属性值取（属性也空 → 0）；当前值仍取上限（显式 0 血 / 0 体力的
-        // 「进战役回满」既有行为保留）。
+        // （批次 96，契约 §89.2 第 6 条 / 业务规则 §41 R2）：拉卡镜像**必须按上限公式重算**副本的
+        // 生命 / 精神上限两列——不再沿用实际卡的 max 列，也不再用「空 / ≤0 才取体质 / 精神」的旧归一。
+        // 输入取副本行的体质 / 精神 / 等级 / 职业等级 / raceId（空按 0）；常驻三路修正（天赋 EFFECTIVE /
+        // 已装配被动技能 / 已装备物品）不镜像，按 D95「常驻三路仍读实际表」用**实际卡 characterId** 取。
+        recomputeSnapshotCaps(row);
+        // （批次 95 / 契约 §88.2 第 5 条）其余镜像归一：等级 / 敏捷空按 0 参与体力推导；
+        // 当前值仍按既有规则归一——空 / ≤0 → 满值（显式 0 血 / 0 体力的「进战役回满」既有行为保留）；
+        // 上限变化**不夹取**当前值（§89.2：上限提高不补满、上限降低不回夹，只在这里做「空 / ≤0」归一）。
         int level = row.getLevel() == null ? 0 : Math.max(0, row.getLevel());
         int agility = row.getAgility() == null ? 0 : row.getAgility();
         if (row.getMaxStamina() == null || row.getMaxStamina() <= 0) {
@@ -364,14 +382,8 @@ public class CampaignSnapshotManager {
         if (row.getStamina() == null || row.getStamina() <= 0) {
             row.setStamina(row.getMaxStamina());
         }
-        if (row.getMaxHealth() == null || row.getMaxHealth() <= 0) {
-            row.setMaxHealth(nonNull(row.getConstitution()));
-        }
         if (row.getHealth() == null || row.getHealth() <= 0) {
             row.setHealth(row.getMaxHealth());
-        }
-        if (row.getMaxSpirit() == null || row.getMaxSpirit() <= 0) {
-            row.setMaxSpirit(nonNull(row.getSpiritAttr()));
         }
         if (row.getSpirit() == null || row.getSpirit() <= 0) {
             row.setSpirit(row.getMaxSpirit());
@@ -411,7 +423,9 @@ public class CampaignSnapshotManager {
      *
      * 调用方（{@code CampaignBuffService#settleInstantEffects}）已按效果求和并算好目标值，
      * 本方法只负责「落到哪张表」：NPC 写副本 {@code health/spirit/stamina/mind/profession_point}
-     * （封顶沿用**镜像行**的上限列）；玩家卡写实际卡同名列（封顶沿用实际卡的上限列）。
+     * （生命 / 精神 / 体力封顶沿用**镜像行**的上限列）；玩家卡写实际卡同名列（封顶沿用实际卡的上限列）。
+     * **心灵点没有上限列**：它的上限是推导值（`等级 % 10`），本方法按**生效卡面等级**在写入时封顶
+     * （批次 96，契约 §89.3 / 业务规则 §41 R3，见 {@link #clampMindPoint}）。
      *
      * @param healthMax / spiritMax / staminaMax 调用方读到的上限值（封顶口径的原料）
      */
@@ -427,7 +441,8 @@ public class CampaignSnapshotManager {
             mirror.setHealth(clampPoint(health, mirror.getMaxHealth()));
             mirror.setSpirit(clampPoint(spirit, mirror.getMaxSpirit()));
             mirror.setStamina(clampPoint(stamina, mirror.getMaxStamina()));
-            mirror.setMind(Math.max(0, mind));
+            // （批次 96，契约 §89.3 / 业务规则 §41 R3）心灵点增加时封顶上限、扣减不低于 0。
+            mirror.setMind(clampMindPoint(mind, mirror.getMind(), card));
             mirror.setProfessionPointInternal(Math.max(0, profession));
             mirror.setUpdatedAt(now);
             snapshotRepository.save(mirror);
@@ -437,14 +452,43 @@ public class CampaignSnapshotManager {
                             + " stamina_point = ?, mind_point = ?, profession_point = ?, updated_at = ?"
                             + " where character_id = ?",
                     clampPoint(health, healthMax), clampPoint(spirit, spiritMax),
-                    clampPoint(stamina, staminaMax), Math.max(0, mind), Math.max(0, profession),
-                    now, card.characterId());
+                    clampPoint(stamina, staminaMax),
+                    clampMindPoint(mind, card.actual().getMindPoint(), card),
+                    Math.max(0, profession), now, card.characterId());
         }
     }
 
     /** 封顶（上限列可空：NULL = 不封顶，与 {@code CampaignBuffService#clamp} 同一口径）。 */
     private static int clampPoint(int value, Integer cap) {
         return cap == null ? Math.max(0, value) : Math.max(0, Math.min(value, cap));
+    }
+
+    /** 生效卡面等级（空 / 负按 0）——心灵点上限按它算（契约 §89 / 业务规则 §41 R3）。 */
+    private static int levelOf(EffectiveCard card) {
+        Integer level = card.kind() == EffectiveCard.Kind.SNAPSHOT
+                ? card.snapshot().getLevel() : card.actual().getLevel();
+        return level == null ? 0 : Math.max(0, level);
+    }
+
+    /**
+     * 心灵点写入封顶（批次 96，契约 §89.3 / 业务规则 §41 R3）：
+     * **增加时**封顶 `min(上限, max(0, 新值))`（上限 = {@link CharacterCapService#mindCapOf} 按生效
+     * 卡面等级算的值；**0 就是 0**，不是「无上限」）；**扣减 / 不变时只保证不低于 0**。
+     *
+     * <p>「上限降低不回溯夹取既有当前值」：既有值若已高于（降低后的）上限，增加写入时以**既有值**
+     * 为顶（`max(上限, 既有值)`），不会因为一次「增加」反而把当前值往回夹；当前值 ≤ 上限时
+     * 这条退化成契约的 `min(上限, 新值)`。读侧一律原样返回（本方法不参与读）。
+     *
+     * @param oldValue 生效卡面上的既有当前值（NULL 按 0），用于区分「增加」与「扣减」
+     */
+    private int clampMindPoint(int value, Integer oldValue, EffectiveCard card) {
+        int safe = Math.max(0, value);
+        int old = oldValue == null ? 0 : Math.max(0, oldValue);
+        if (safe <= old) {
+            return safe;   // 扣减 / 不变：只保证不低于 0
+        }
+        int ceiling = Math.max(old, characterCapService.mindCapOf(levelOf(card)));
+        return Math.min(safe, ceiling);
     }
 
     /**
@@ -629,7 +673,8 @@ public class CampaignSnapshotManager {
      *
      * <p>规则逐条镜像 {@code CharacterProgressService#levelUp}（实际卡侧是正本，本方法刻意不调用
      * 那个类——它绑定 JPA 实体 `T_CHARACTER`；改规则时两边要一起对）：
-     * 每条**达门槛的轨各 +1 级**；角色轨升级发 5 点未分配属性点、重算三项上限（当前值不动）；
+     * 每条**达门槛的轨各 +1 级**；角色轨升级发 5 点未分配属性点、重算三项上限（当前值不动；
+     * 生命 / 精神按 §89 公式重算——批次 96，不写第二份公式）；
      * 职业轨升级不发点；两轨都不可升 → `40958`，一个字段都不写。
      *
      * <p>调用方（{@code CharacterGrowthService}）已按 {@link #requireCard} 分流：本方法只接受
@@ -659,14 +704,14 @@ public class CampaignSnapshotManager {
             int levelAfter = before.level() + 1;
             row.setLevel(levelAfter);
             row.setAttrPoint(nonNull(row.getAttrPoint()) + ATTR_POINTS_PER_LEVEL);
-            // 升级副作用只有这一件：重算上限（修正项 0）；当前值全部保持原样。
-            row.setMaxHealth(row.getConstitution());
-            row.setMaxSpirit(row.getSpiritAttr());
             row.setMaxStamina(levelAfter * 2 + nonNull(row.getAgility()));
         }
         if (professionAvailable) {
             row.setProfessionLevel(before.professionLevel() + 1);
         }
+        // （批次 96，契约 §89.2 第 7 条）：升级是上限公式的重算入口——两条上限列按**新**等级 /
+        // 职业等级重算（公式唯一实现在 CharacterCapService）；当前值全部保持原样（不补满、不夹取）。
+        recomputeSnapshotCaps(row);
         row.setUpdatedAt(now);
         snapshotRepository.save(row);
         return new CharacterGrowthModels.Change(before, stateOf(row));
@@ -676,7 +721,7 @@ public class CampaignSnapshotManager {
      * 属性点加点（**副本侧**，契约 §81.1）：规则逐条镜像
      * {@code CharacterProgressService#allocateAttributes}（五项未初始化 → `40000`；加后超
      * 「等级 × 10」→ `40000`（业务规则 §19.3）；点数不足 → `40959`；通过后属性 += 增量、
-     * 点数 -= 合计、重算三项上限且当前值不动）。只写副本行，实际 NPC 卡不动。
+     * 点数 -= 合计、重算三项上限且当前值不动；生命 / 精神按 §89 公式，批次 96）。只写副本行，实际 NPC 卡不动。
      */
     @Transactional(propagation = Propagation.REQUIRED)
     public CharacterGrowthModels.Change allocateAttributes(String campaignCharacterId,
@@ -710,9 +755,10 @@ public class CampaignSnapshotManager {
         row.setCharm(charmAfter);
         row.setAttrPoint(before.attrPoint() - (int) total);
         // 加点联动：重算三项上限，当前值一律不动（业务规则 §4.2 / §37 R3）。
-        row.setMaxHealth(constitutionAfter);
-        row.setMaxSpirit(spiritAfter);
+        // （批次 96，契约 §89.2 第 7 条）：生命 / 精神两条按 §89 公式用**新属性值**重算
+        // （公式唯一实现在 CharacterCapService）；体力仍是等级 × 2 + 敏捷。
         row.setMaxStamina(before.level() * 2 + agilityAfter);
+        recomputeSnapshotCaps(row);
         row.setUpdatedAt(now);
         snapshotRepository.save(row);
         return new CharacterGrowthModels.Change(before, stateOf(row));
@@ -741,6 +787,25 @@ public class CampaignSnapshotManager {
                 row.getStrength(), row.getConstitution(), row.getSpiritAttr(),
                 row.getAgility(), row.getCharm(),
                 row.getMaxHealth(), row.getMaxSpirit(), row.getMaxStamina());
+    }
+
+    /**
+     * **按 §89 公式重算副本的生命 / 精神上限两列**（契约 §89.2 第 6 / 7 条）。
+     *
+     * <p>输入取**副本行**（体质 / 精神 / 等级 / 职业等级 / raceId；空按 0），常驻三路修正用
+     * **来源实际卡** `sourceCharacterId` 取（D95：天赋 EFFECTIVE / 已装配被动技能 / 已装备物品
+     * 不镜像，仍读实际表）。公式唯一实现是 {@link CharacterCapService}，这里不写第二份。
+     *
+     * <p>只写两列上限；当前值由调用方按各自口径处理（拉卡镜像的「空 / ≤0 → 满值」归一或
+     * 升级 / 加点的「当前值不动」）。
+     */
+    private void recomputeSnapshotCaps(CampaignCharacterSnapshotEntity row) {
+        CharacterCapService.Caps caps = characterCapService.capsOf(
+                row.getConstitution(), row.getSpiritAttr(),
+                row.getLevel(), row.getProfessionLevel(),
+                row.getRaceId(), row.getSourceCharacterId());
+        row.setMaxHealth(caps.maxHealthPoint());
+        row.setMaxSpirit(caps.maxSpiritPoint());
     }
 
     /** 五项基础属性必须全部已初始化（与 {@code CharacterProgressService} 同一条口径）。 */
@@ -895,6 +960,10 @@ public class CampaignSnapshotManager {
 
     /**
      * （D95 双轨）写一类**点数**（§39.5 施放扣点）：NPC 落副本、玩家落实际卡（jdbc 单列 update）。
+     *
+     * <p>（批次 96，契约 §89.3）心灵点这一列同样走「增加封顶上限、扣减不低于 0」的唯一写法
+     * （{@link #clampMindPoint}）；施放扣点走的是扣减分支，只保证不低于 0，不会因既有值
+     * 高于（已降低的）上限而被回夹。
      */
     @Transactional(propagation = Propagation.REQUIRED)
     public void writePoint(String campaignCharacterId, String pointKind, int value, LocalDateTime now) {
@@ -904,7 +973,7 @@ public class CampaignSnapshotManager {
             switch (pointKind) {
                 case POINT_PROFESSION -> mirror.setProfessionPointInternal(value);
                 case POINT_SPIRIT -> mirror.setSpirit(value);
-                case POINT_MIND -> mirror.setMind(value);
+                case POINT_MIND -> mirror.setMind(clampMindPoint(value, mirror.getMind(), card));
                 default -> throw new IllegalArgumentException("未知点数类型：" + pointKind);
             }
             mirror.setUpdatedAt(now);
@@ -917,9 +986,12 @@ public class CampaignSnapshotManager {
             case POINT_MIND -> "mind_point";
             default -> throw new IllegalArgumentException("未知点数类型：" + pointKind);
         };
+        // 心灵点：与副本路径同一封顶口径（增加封顶 / 扣减只保底 0）
+        int stored = POINT_MIND.equals(pointKind)
+                ? clampMindPoint(value, card.actual().getMindPoint(), card) : value;
         // 单列 update（同 writeProfessionPoint 的注：不用 JPA merge）
         jdbc.update("update public.t_character set " + column + " = ?, updated_at = ?"
-                + " where character_id = ?", value, now, card.characterId());
+                + " where character_id = ?", stored, now, card.characterId());
     }
 
     /**

@@ -65,11 +65,12 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(body.get("agility")).isEqualTo(2);
         assertThat(body.get("charm")).isEqualTo(0);
 
-        // §25.3：三种上限由属性推导，当前值 = 上限
-        assertThat(body.get("maxHealthPoint")).as("生命上限 = 体质").isEqualTo(4);
-        assertThat(body.get("healthPoint")).as("当前生命值 = 上限").isEqualTo(4);
-        assertThat(body.get("maxSpiritPoint")).as("精神上限 = 精神").isEqualTo(2);
-        assertThat(body.get("spiritPoint")).isEqualTo(2);
+        // §25.3 / 批次 96 契约 §89：生命 / 精神上限按新公式推导，当前值 = 上限。
+        // 夹具种族没有 T_RACE_ATTR 行 → 种族族值 0；新卡无天赋 / 技能 / 物品 → 常驻修正 0。
+        assertThat(body.get("maxHealthPoint")).as("生命上限 = 体质 4×10 + 等级 3").isEqualTo(43);
+        assertThat(body.get("healthPoint")).as("当前生命值 = 上限").isEqualTo(43);
+        assertThat(body.get("maxSpiritPoint")).as("精神上限 = 精神 2×10 + 等级 3").isEqualTo(23);
+        assertThat(body.get("spiritPoint")).isEqualTo(23);
         assertThat(body.get("maxStaminaPoint")).as("体力上限 = 等级×2 + 敏捷").isEqualTo(3 * 2 + 2);
         assertThat(body.get("staminaPoint")).isEqualTo(3 * 2 + 2);
 
@@ -284,10 +285,11 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
-        assertThat(body.get("maxHealthPoint")).as("按体质 3 推导，不是请求里的 999").isEqualTo(3);
-        assertThat(body.get("healthPoint")).isEqualTo(3);
-        assertThat(body.get("maxSpiritPoint")).isEqualTo(2);
-        assertThat(body.get("spiritPoint")).isEqualTo(2);
+        // 等级 2、体质 3、精神 2：生命上限 = 3×10 + 2 = 32、精神上限 = 2×10 + 2 = 22（批次 96 契约 §89）
+        assertThat(body.get("maxHealthPoint")).as("按生命公式推导（体质 3×10 + 等级 2），不是请求里的 999").isEqualTo(32);
+        assertThat(body.get("healthPoint")).isEqualTo(32);
+        assertThat(body.get("maxSpiritPoint")).as("精神 2×10 + 等级 2").isEqualTo(22);
+        assertThat(body.get("spiritPoint")).isEqualTo(22);
         assertThat(body.get("maxStaminaPoint")).as("2×2 + 敏捷 3 = 7").isEqualTo(7);
         assertThat(body.get("staminaPoint")).isEqualTo(7);
     }
@@ -321,9 +323,12 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(body.get("level")).as("数值编辑生效").isEqualTo(3);
         assertThat(body.get("strength")).isEqualTo(3);
         assertThat(body.get("constitution")).isEqualTo(4);
-        // 上限按新属性重算并回满；请求里的 999 / 1 不被读取
-        assertThat(body.get("maxHealthPoint")).as("体质 4，不是请求里的 999").isEqualTo(4);
-        assertThat(body.get("healthPoint")).as("回满 = 4，不是请求里的 1").isEqualTo(4);
+        // 上限按新公式重算并回满（批次 96 契约 §89）；请求里的 999 / 1 不被读取。
+        // 等级 3、体质 4 → 生命上限 4×10 + 3 = 43；精神 3 → 3×10 + 3 = 33。
+        assertThat(body.get("maxHealthPoint")).as("体质 4×10 + 等级 3，不是请求里的 999").isEqualTo(43);
+        assertThat(body.get("healthPoint")).as("回满 = 43，不是请求里的 1").isEqualTo(43);
+        assertThat(body.get("maxSpiritPoint")).as("精神 3×10 + 等级 3").isEqualTo(33);
+        assertThat(body.get("spiritPoint")).isEqualTo(33);
         assertThat(body.get("maxStaminaPoint")).as("3×2 + 敏捷 4 = 10，不是 999").isEqualTo(10);
         assertThat(body.get("staminaPoint")).isEqualTo(10);
         assertThat(body.get("attrCap")).as("等级 3 × 10").isEqualTo(30);

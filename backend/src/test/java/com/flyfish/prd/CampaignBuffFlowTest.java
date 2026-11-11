@@ -64,7 +64,8 @@ class CampaignBuffFlowTest extends AbstractApiTest {
      * 一条增减益带四条效果，一次施加同时改四项——正好验「同一次施加的多条同类效果累加后一次落库」：
      * - 生命 `+999` 但当前 5 / 上限 20 → **封顶到 20**（不是 1004）；
      * - 精神 `-999` 但当前 3 → **夹到 0**（不是 -996）；
-     * - 心灵点 `+4`：**无上限列**，只有下限；
+     * - 心灵点 `+4`：上限是推导值 `等级 % 10`（批次 96，契约 §89.3）——夹具等级 5 → 上限 5，
+     *   当前 1 + 4 = 5 正好封顶；
      * - 职业点 `-999` → 夹到 0；体力点根本没被这条改到 → 保持原值。
      */
     @Test
@@ -72,8 +73,8 @@ class CampaignBuffFlowTest extends AbstractApiTest {
         World world = newWorld("即时结算");
         String card = newNpcCard(world.token(), "受术者甲");
         String cc = campaignCharacterIn(world.campaignId(), card);
-        // 生命 5 / 上限 20；精神 3 / 上限 12；体力 30 / 上限 30；心灵 1；职业 7
-        jdbc.update("update public.t_character set max_health_point = 20, health_point = 5,"
+        // 等级 5（心灵点上限 = 5）；生命 5 / 上限 20；精神 3 / 上限 12；体力 30 / 上限 30；心灵 1；职业 7
+        jdbc.update("update public.t_character set level = 5, max_health_point = 20, health_point = 5,"
                         + " max_spirit_point = 12, spirit_point = 3, max_stamina_point = 30,"
                         + " stamina_point = 30, mind_point = 1, profession_point = 7, updated_at = ?"
                         + " where character_id = ?", LocalDateTime.now(), card);
@@ -98,9 +99,45 @@ class CampaignBuffFlowTest extends AbstractApiTest {
 
         Map<String, Integer> points = pointsOf(card);
         assertThat(points.get("HEALTH_POINT")).as("生命封顶到上限 20").isEqualTo(20);        assertThat(points.get("SPIRIT_POINT")).as("精神夹到 0").isEqualTo(0);
-        assertThat(points.get("MIND_POINT")).as("心灵点 1 + 4 = 5（无上限列）").isEqualTo(5);
+        assertThat(points.get("MIND_POINT")).as("心灵点 1 + 4 = 5（封顶到等级 % 10 = 5）").isEqualTo(5);
         assertThat(points.get("PROFESSION_POINT")).as("职业点夹到 0").isEqualTo(0);
         assertThat(points.get("STAMINA_POINT")).as("没被这条改到的项保持不变").isEqualTo(30);
+    }
+
+    /**
+     * （批次 96，契约 §89.3 / 业务规则 §41 R3）**心灵点上限 = 等级 % 10**（推导值、不建列）：
+     *
+     * - 增加时封顶 `min(上限, max(0, 新值))`：等级 5 → 上限 5，当前 3 + 5 → **5**（不是 8）；
+     * - 扣减不低于 0：5 − 9 → **0**（不是 −4）；
+     * - **0 就是 0**（不表示无上限）：等级 10 → 上限 0，增加也按契约公式 `min(0, 新值)` 压到 0。
+     */
+    @Test
+    void instantMindPointEffectIsCappedByLevelRemainderAndFlooredAtZero() {
+        World world = newWorld("心灵上限");
+        String card = newNpcCard(world.token(), "心灵受术");
+        String cc = campaignCharacterIn(world.campaignId(), card);
+        jdbc.update("update public.t_character set level = 5, mind_point = 3, updated_at = ?"
+                + " where character_id = ?", LocalDateTime.now(), card);
+
+        String plus = createBuff(world.token(), "心灵五增", "BUFF", 1,
+                List.of(effect("MIND_POINT", null, 5)));
+        applyOk(world.token(), world.campaignId(), cc, plus, null);
+        assertThat(pointsOf(card).get("MIND_POINT"))
+                .as("等级 5 → 上限 5；min(5, 3 + 5) = 5，不能刷成 8").isEqualTo(5);
+
+        String minus = createBuff(world.token(), "心灵九减", "DEBUFF", 1,
+                List.of(effect("MIND_POINT", null, -9)));
+        applyOk(world.token(), world.campaignId(), cc, minus, null);
+        assertThat(pointsOf(card).get("MIND_POINT")).as("扣减不低于 0（5 − 9 → 0）").isZero();
+
+        // 等级 10 → 上限 0：0 就是 0，增加同样只能落在 0（不是「无上限」）
+        jdbc.update("update public.t_character set level = 10, mind_point = 0, updated_at = ?"
+                + " where character_id = ?", LocalDateTime.now(), card);
+        String plusOne = createBuff(world.token(), "心灵一增", "BUFF", 1,
+                List.of(effect("MIND_POINT", null, 1)));
+        applyOk(world.token(), world.campaignId(), cc, plusOne, null);
+        assertThat(pointsOf(card).get("MIND_POINT"))
+                .as("等级 10 → 上限 0（0 就是 0）：增加也压到 0").isZero();
     }
 
     /**

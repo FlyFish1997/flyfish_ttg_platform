@@ -157,7 +157,9 @@ class RaceAttrFlowTest extends AbstractApiTest {
                 "raceId", raceId, "gender", "M",
                 "strength", 5, "constitution", 10, "spirit", 0, "agility", 0, "charm", 0), shop);
         assertThat(ok.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(data(ok).get("maxHealthPoint")).as("体质 10 → 生命上限 10").isEqualTo(10);
+        // 等级未给（按 0）、体质 10、种族体质族值未配（按 0）→ 生命上限 = 10×10 + 0 = 100
+        // （批次 96 契约 §89：生命上限 = 体质 × 10 + 等级 + 职业等级项 + 种族族值 + 常驻修正）
+        assertThat(data(ok).get("maxHealthPoint")).as("体质 10 → 生命上限 100").isEqualTo(100);
     }
 
     /** `PUT` 是**整体替换**：第二次少给的项必须变 NULL，不是「保持旧值」。 */

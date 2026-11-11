@@ -36,6 +36,7 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
      * 它守的是「不多出一个来路不明的字段」。给不给数值由 {@link PlayerCharacterNumericFlowTest} 覆盖。
      *
      * （批次 86，契约 §83.3）末尾再加**行动点 2 项**（`actionPoint` / `actionPointCap`）。
+     * （批次 96，契约 §89.3）末尾再追加**心灵点上限 1 项**（`maxMindPoint`，推导值恒非空 `0..9`）。
      */
     private static final Set<String> CARD_FIELDS = Set.of(
             "characterId", "userId", "characterKind", "characterName", "gender", "raceId",
@@ -46,7 +47,7 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
             "healthPoint", "maxHealthPoint", "spiritPoint", "maxSpiritPoint",
             "staminaPoint", "maxStaminaPoint", "mindPoint", "professionPoint",
             "attrCap", "expToNextLevel", "professionExpToNextLevel",
-            "actionPoint", "actionPointCap");
+            "actionPoint", "actionPointCap", "maxMindPoint");
 
     // ---------- 建卡 ----------
 

@@ -1,6 +1,7 @@
 package com.flyfish.prd;
 
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.security.Roles;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -164,9 +165,21 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject(
                 "select level from public.t_campaign_character_snapshot where campaign_character_id = ?",
                 Integer.class, ccid)).isEqualTo(2);
+        // （批次 96，契约 §89.2 第 7 条）：升级重算两列上限——输入 = 副本行（体质 30 / 精神 5 /
+        // 等级 2 / 无职业 → 职业等级项 0 / 种族族值 0 / 常驻三路 0）：
+        // 生命 = 30×10 + 2 = 302；精神 = 5×10 + 2 = 52。上限重算**不夹取 / 不补满**当前值。
         assertThat(jdbc.queryForObject(
                 "select max_health from public.t_campaign_character_snapshot where campaign_character_id = ?",
-                Integer.class, ccid)).as("升级重算上限落副本（= 体质 30）").isEqualTo(30);
+                Integer.class, ccid)).as("升级重算生命上限落副本（30×10 + 2 = 302）").isEqualTo(302);
+        assertThat(jdbc.queryForObject(
+                "select max_spirit from public.t_campaign_character_snapshot where campaign_character_id = ?",
+                Integer.class, ccid)).as("升级重算精神上限落副本（5×10 + 2 = 52）").isEqualTo(52);
+        assertThat(jdbc.queryForObject(
+                "select health from public.t_campaign_character_snapshot where campaign_character_id = ?",
+                Integer.class, ccid)).as("当前生命值不动（镜像时刻 50）").isEqualTo(50);
+        assertThat(jdbc.queryForObject(
+                "select spirit from public.t_campaign_character_snapshot where campaign_character_id = ?",
+                Integer.class, ccid)).as("当前精神值不动（镜像时刻 = 精神上限 51）").isEqualTo(51);
         assertThat(jdbc.queryForObject(
                 "select max_stamina from public.t_campaign_character_snapshot where campaign_character_id = ?",
                 Integer.class, ccid)).as("上限 = 等级 × 2 + 敏捷").isEqualTo(6);
@@ -185,8 +198,134 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
                 .as("实际卡没有属性点").isNull();
     }
 
-    // ==================== 3. 玩家卡写实际 ====================
+    /**
+     * （批次 96，契约 §89.2 第 6 条 / 业务规则 §41 R2）**拉卡镜像按公式重算两个上限**：
+     * 输入取副本行（体质 / 精神 / 等级 / 职业等级 / raceId），种族族值取 `T_RACE_ATTR` 的对应属性
+     * （缺行 / NULL 按 0），常驻三路按**实际卡**取（本例无天赋 / 技能 / 物品 → 0）。
+     *
+     * <p>同时守住「当前值仍按批次 95 归一」：实际卡当前生命 / 精神为空 → 镜像取**新上限**（不是 0）。
+     * 夹具直接落 `T_RACE_ATTR` 行（本用例的 raceId 由 `fixtureRaceId()` 按方法隔离）。
+     */
+    @Test
+    void snapshotRecomputesCapsByFormulaIncludingRaceAttrs() {
+        World world = newWorld("cap");
+        String raceId = fixtureRaceId();
+        LocalDateTime now = LocalDateTime.now();
+        // 种族体质族值 4、精神族值 2（其余列空）
+        jdbc.update("insert into public.t_race_attr"
+                        + " (race_id, constitution, spirit, created_at, updated_at) values (?, 4, 2, ?, ?)",
+                raceId, now, now);
 
+        String npc = newNpcCard(world.token(), "上限公式NPC");
+        // 副本行的公式输入：体质 7 / 精神 1 / 等级 3 / 职业等级 5（当前生命 / 精神留空）
+        jdbc.update("update public.t_character set constitution = 7, spirit = 1, level = 3,"
+                + " profession_level = 5 where character_id = ?", npc);
+        String ccid = ccidOf(addCardOk(world.token(), world.campaignId(), npc));
+
+        // 生命 = 7×10 + 3 + floor(5 / 2) + 4 = 79
+        // 精神 = 1×10 + 3 + floor(5 / 2) + 2 = 17
+        assertThat(snapshotInt(ccid, "max_health"))
+                .as("生命上限 = 体质×10 + 等级 + 职业等级/2 + 种族族值").isEqualTo(79);
+        assertThat(snapshotInt(ccid, "max_spirit"))
+                .as("精神上限 = 精神×10 + 等级 + 职业等级/2 + 种族族值").isEqualTo(17);
+        assertThat(snapshotInt(ccid, "health")).as("当前生命空 → 取新上限（批次 95 归一）").isEqualTo(79);
+        assertThat(snapshotInt(ccid, "spirit")).as("当前精神空 → 取新上限").isEqualTo(17);
+    }
+
+    /**
+     * （批次 96，契约 §89.2 第 6 条 / D95）镜像重算的**公式输入取副本行**，但「常驻三路修正」
+     * （天赋 `EFFECTIVE` + 已装配被动技能 + 已装备物品）**不镜像、按实际卡取**：
+     * 给实际卡授予一条 +5 体质的天赋后拉卡 → 副本上限必须含这 +5（不是只按副本行属性算）。
+     */
+    @Test
+    void snapshotCapsIncludeActualCardsResidentModifiersOnly() {
+        World world = newWorld("resident");
+        String admin = createUserAndLogin("it_snap_adm_" + suffix, Roles.ADMIN);
+        List<Map<String, Object>> effects =
+                List.of(Map.of("attrCode", "CONSTITUTION", "numValue", 5));
+        String talentId = data(post("/api/talents", Map.of(
+                "talentName", "镜像常驻天赋_" + suffix, "talentType", "GENERAL",
+                "talentLevel", 1, "effects", effects), admin)).get("talentId").toString();
+
+        String npc = newNpcCard(world.token(), "常驻修正NPC");
+        jdbc.update("update public.t_character set constitution = 3, spirit = 1, level = 1"
+                + " where character_id = ?", npc);
+        ResponseEntity<Map> granted = post("/api/characters/" + npc + "/talents",
+                Map.of("talentId", talentId), world.token());
+        assertThat(granted.getStatusCode()).as("授予天赋应当成功：%s", granted.getBody())
+                .isEqualTo(HttpStatus.OK);
+        String ccid = ccidOf(addCardOk(world.token(), world.campaignId(), npc));
+
+        // 生命 = 体质 3×10 + 等级 1 + 天赋常驻 +5 = 36；精神 = 1×10 + 等级 1 + 0 = 11
+        assertThat(snapshotInt(ccid, "max_health"))
+                .as("副本上限含实际卡的常驻三路修正（天赋 EFFECTIVE +5 体质）").isEqualTo(36);
+        assertThat(snapshotInt(ccid, "max_spirit"))
+                .as("精神没有常驻修正：1×10 + 1 = 11").isEqualTo(11);
+    }
+
+    /**
+     * （批次 96，契约 §89.2 第 7 条）**战役内属性点加点**也是上限公式的重算入口：
+     * 体质 +2、精神 +1（等级 1、无职业、种族族值 0、常驻三路 0）
+     * → 生命上限 = 2×10 + 1 = 21；精神上限 = 1×10 + 1 = 11。
+     *
+     * <p>上限变化**不夹取 / 不补满当前值**：加点前当前生命 7、精神 3，加点后仍是 7 / 3。
+     */
+    @Test
+    void campaignAttributeAllocationRecomputesSnapshotCapsAndKeepsCurrentValues() {
+        World world = newWorld("alloc");
+        String npc = newNpcCard(world.token(), "加点NPC");
+        jdbc.update("update public.t_character set level = 1, strength = 1, constitution = 0, spirit = 0,"
+                        + " agility = 1, charm = 1, attr_point = 5, health_point = 7, spirit_point = 3"
+                        + " where character_id = ?", npc);
+        String ccid = ccidOf(addCardOk(world.token(), world.campaignId(), npc));
+
+        // 镜像时刻：生命上限 = 0×10 + 1 = 1、精神上限 = 0×10 + 1 = 1；
+        // 当前值 7 / 3 高于上限但**原样保留**（「空 / ≤0 才取满值」的归一不夹取既有值）。
+        assertThat(snapshotInt(ccid, "max_health")).isEqualTo(1);
+        assertThat(snapshotInt(ccid, "health")).as("当前值 7 原样镜像（不夹取）").isEqualTo(7);
+
+        Map<String, Object> grown = data(post(
+                "/api/campaigns/" + world.campaignId() + "/characters/" + ccid + "/attributes",
+                Map.of("constitution", 2, "spirit", 1), world.token()));
+        assertThat(grown.get("maxHealthPoint")).as("加点后生命上限 = 2×10 + 1 = 21").isEqualTo(21);
+        assertThat(grown.get("maxSpiritPoint")).as("加点后精神上限 = 1×10 + 1 = 11").isEqualTo(11);
+        assertThat(snapshotInt(ccid, "max_health")).isEqualTo(21);
+        assertThat(snapshotInt(ccid, "max_spirit")).isEqualTo(11);
+        assertThat(snapshotInt(ccid, "health")).as("当前生命值不变（不补满、不夹取）").isEqualTo(7);
+        assertThat(snapshotInt(ccid, "spirit")).as("当前精神值不变").isEqualTo(3);
+        assertThat(snapshotInt(ccid, "attr_point")).as("5 − 3 = 2").isEqualTo(2);
+    }
+
+    /**
+     * （批次 96，契约 §89.3 / 业务规则 §41 R3）`/board.maxMindPoint` = **生效卡面等级 % 10**：
+     * NPC 读副本等级、玩家卡读实际卡；等级空按 0；**0 就是 0**（契约：不再是 null）。
+     *
+     * <p>同时守住「上限是推导值」：升级后下一次 `/board` 立刻跟着变（不建列、不写库）。
+     */
+    @Test
+    void boardMaxMindPointFollowsEffectiveCardLevel() {
+        World world = newWorld("mind");
+        // NPC：副本等级 13 → 13 % 10 = 3；升到 14 → 4
+        String npc = newNpcCard(world.token(), "心灵NPC");
+        jdbc.update("update public.t_character set level = 13, exp = 1000000 where character_id = ?", npc);
+        String npcCc = ccidOf(addCardOk(world.token(), world.campaignId(), npc));
+        assertThat(boardCharacterOf(world, npcCc).get("maxMindPoint"))
+                .as("NPC：副本等级 13 → 3").isEqualTo(3);
+        data(post("/api/campaigns/" + world.campaignId() + "/characters/" + npcCc + "/level-up",
+                null, world.token()));
+        assertThat(boardCharacterOf(world, npcCc).get("maxMindPoint"))
+                .as("升级到 14 → 14 % 10 = 4（推导值，下一次 /board 立刻变）").isEqualTo(4);
+
+        // 玩家卡：没有副本，等级读实际卡（27 → 7）
+        String playerCard = newPlayerCard(world.playerToken(), "心灵玩家");
+        addMemberOk(world.token(), world.campaignId(), world.playerToken());
+        jdbc.update("update public.t_character set level = 27 where character_id = ?", playerCard);
+        String playerCc = ccidOf(addCardOk(world.playerToken(), world.campaignId(), playerCard));
+        assertThat(boardCharacterOf(world, playerCc).get("maxMindPoint"))
+                .as("玩家卡：实际卡等级 27 → 7").isEqualTo(7);
+    }
+
+    // ==================== 3. 玩家卡写实际 ====================
     /** 玩家卡被扣血 → 实际卡 `health_point` 变；玩家卡没有副本行可写。 */
     @Test
     void playerDamageWritesActualCard() {
@@ -552,6 +691,25 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
 
     private String ccidOf(Map<String, Object> view) {
         return view.get("campaignCharacterId").toString();
+    }
+
+    /** 副本行的一列（NULL 按 0 读；战役内数值读 / 写都该是这张表）。 */
+    private Integer snapshotInt(String campaignCharacterId, String column) {
+        return jdbc.queryForObject("select coalesce(" + column + ", 0)"
+                        + " from public.t_campaign_character_snapshot where campaign_character_id = ?",
+                Integer.class, campaignCharacterId);
+    }
+
+    /** `/board` 里指定战役角色那一行。 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> boardCharacterOf(World world, String campaignCharacterId) {
+        Map<String, Object> board = data(get(
+                "/api/campaigns/" + world.campaignId() + "/board", world.token()));
+        List<Map<String, Object>> characters = (List<Map<String, Object>>) board.get("characters");
+        return characters.stream()
+                .filter(row -> campaignCharacterId.equals(row.get("campaignCharacterId")))
+                .findFirst().orElseThrow(() -> new AssertionError(
+                        "桌面角色里没有 " + campaignCharacterId));
     }
 
     private String userIdOf(String token) {

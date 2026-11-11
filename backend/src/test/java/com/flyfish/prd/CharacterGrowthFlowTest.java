@@ -100,8 +100,9 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         assertThat(result.get("attrPointBefore")).isEqualTo(0);
         assertThat(result.get("attrPointAfter")).isEqualTo(ATTR_POINTS_PER_LEVEL);
         assertThat(result.get("attrCap")).as("等级 2 → 上限 20").isEqualTo(20);
-        assertThat(result.get("maxHealthPoint")).as("max_health = 体质").isEqualTo(2);
-        assertThat(result.get("maxSpiritPoint")).as("max_spirit = 精神").isEqualTo(2);
+        // 批次 96 契约 §89：升级按新公式重算两列上限（等级项 +1）；当前值仍不动
+        assertThat(result.get("maxHealthPoint")).as("max_health = 体质 2×10 + 等级 2").isEqualTo(22);
+        assertThat(result.get("maxSpiritPoint")).as("max_spirit = 精神 2×10 + 等级 2").isEqualTo(22);
         assertThat(result.get("maxStaminaPoint")).as("max_stamina = 2×2 + 敏捷 2").isEqualTo(6);
         @SuppressWarnings("unchecked")
         Map<String, Object> attrsAfter = (Map<String, Object>) result.get("attrsAfter");
@@ -112,7 +113,8 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         assertThat(characterColumn(actor.characterId(), "attr_point")).isEqualTo(5);
         assertThat(characterColumn(actor.characterId(), "max_stamina_point")).isEqualTo(6);
         assertThat(characterColumn(actor.characterId(), "stamina_point")).as("当前值一律不动").isEqualTo(4);
-        assertThat(characterColumn(actor.characterId(), "health_point")).isEqualTo(2);
+        assertThat(characterColumn(actor.characterId(), "health_point")).as("当前生命不变（仍是建卡时的 21）").isEqualTo(21);
+        assertThat(characterColumn(actor.characterId(), "max_health_point")).as("上限按新公式重算").isEqualTo(22);
     }
 
     /** 可连点：第二次点击从 2 升 3（累计门槛 300）、属性点 5 → 10、经验仍是 300；第三次 → `40958`。 */
@@ -260,8 +262,8 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         assertThat(snapshotColumn(cc, "strength")).as("力量 3 + 2").isEqualTo(5);
         assertThat(snapshotColumn(cc, "constitution")).as("体质 2 + 1").isEqualTo(3);
         assertThat(snapshotColumn(cc, "attr_point")).as("5 − 3").isEqualTo(2);
-        assertThat(snapshotColumn(cc, "max_health")).as("max_health = 新体质").isEqualTo(3);
-        assertThat(snapshotColumn(cc, "health")).as("当前生命不变").isEqualTo(2);
+        assertThat(snapshotColumn(cc, "max_health")).as("生命上限 = 新体质 3×10 + 等级 2").isEqualTo(32);
+        assertThat(snapshotColumn(cc, "health")).as("当前生命不变（镜像时的 21）").isEqualTo(21);
         assertThat(characterColumn(npc, "strength")).as("实际卡力量不变").isEqualTo(3);
         assertThat(characterColumn(npc, "constitution")).isEqualTo(2);
         assertThat(characterColumn(npc, "attr_point")).isNull();
@@ -301,11 +303,11 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
 
         assertThat(result.get("attrPointBefore")).isEqualTo(5);
         assertThat(result.get("attrPointAfter")).isEqualTo(0);
-        assertThat(result.get("maxHealthPoint")).as("max_health = 体质 2 + 3").isEqualTo(5);
-        assertThat(result.get("maxSpiritPoint")).as("max_spirit = 精神 2 + 1").isEqualTo(3);
+        assertThat(result.get("maxHealthPoint")).as("max_health = 体质 (2+3)×10 + 等级 2").isEqualTo(52);
+        assertThat(result.get("maxSpiritPoint")).as("max_spirit = 精神 (2+1)×10 + 等级 2").isEqualTo(32);
         assertThat(result.get("maxStaminaPoint")).as("2×2 + 敏捷 3").isEqualTo(7);
-        assertThat(characterColumn(actor.characterId(), "health_point")).as("当前生命不变").isEqualTo(2);
-        assertThat(characterColumn(actor.characterId(), "spirit_point")).isEqualTo(2);
+        assertThat(characterColumn(actor.characterId(), "health_point")).as("当前生命不变").isEqualTo(21);
+        assertThat(characterColumn(actor.characterId(), "spirit_point")).isEqualTo(21);
         assertThat(characterColumn(actor.characterId(), "stamina_point")).isEqualTo(4);
     }
 
@@ -323,7 +325,8 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
 
         assertThat(characterColumn(actor.characterId(), "strength")).isEqualTo(3);
         assertThat(characterColumn(actor.characterId(), "attr_point")).as("点数没被扣成负数").isNull();
-        assertThat(characterColumn(actor.characterId(), "max_health_point")).isEqualTo(2);
+        assertThat(characterColumn(actor.characterId(), "max_health_point"))
+                .as("建卡 2×10 + 等级 1（加点被拒 → 不重算）").isEqualTo(21);
     }
 
     /**
@@ -461,7 +464,8 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
     /**
      * `/board` 的成长字段全部取**战役生效值**：NPC 读副本（改实际卡不变）、玩家卡读实际卡；
      * `attrCap` / `expToNextLevel` / `attrPoint` / `professionExpToNextLevel` 按批次 95 / §88.2 读出按 0
-     * （`maxMindPoint` 仍为 `null`——那是「没有这个上限」的事实）；`roleLevelUpAvailable` 随经验变化。
+     * （`maxMindPoint` 批次 96 / §89.3 起改为公式值 `等级 % 10`，归桌面侧测试覆盖）；
+     * `roleLevelUpAvailable` 随经验变化。
      */
     @Test
     void boardExposesGrowthFieldsFromEffectiveCard() {

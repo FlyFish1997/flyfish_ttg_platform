@@ -19,7 +19,7 @@ import type {
   RaceView,
   UpdateNpcNumbersPatch
 } from '../../api/types'
-import { attrWithCap, expProgressText, hasProfession, numText, professionExpProgressText } from './progressDisplay'
+import { attrWithCap, expProgressText, hasProfession, mindPointText, numText, professionExpProgressText } from './progressDisplay'
 import {
   NPC_ATTR_KEYS,
   NPC_ATTR_LABELS,
@@ -39,8 +39,11 @@ import {
  * 2. **数值可编辑**（批次 95 / 契约 §88.1 / §88.3 / 业务规则 §40）：等级 / 职业等级 / 五项属性
  *    在「编辑数值」区改，保存走同一个 `PUT`；保存后服务端按新属性重算三项上限并回满当前值。
  *    属性点额度 = `10 + 5 × max(0, 等级 − 1)`，属性上限 = `等级 × 10`，每项 ≥ 种族值。
+ *    **批次 96 / 契约 §89 / 业务规则 §41**：生命 / 精神上限改为按公式落列（体质/精神 ×10 + 等级 +
+ *    floor(职业等级/2) + 种族族值 + 常驻修正），值会变大；本页**只展示接口返回值、不在前端算公式**。
  * 3. **空值一律按 0**（契约 §88.2）：数值展示与逻辑都把 `null` 当 0 显示（`num()` / `pair()`），
  *    不再显示「—」；唯一例外是行动点的「NULL 按上限读」满值语义。
+ *    心灵点显示「当前 / 上限」，上限取接口 `maxMindPoint`（= `max(0, 等级) % 10`，§89.3）。
  * 4. **转让后就不是我的卡了**：读接口对非卡主返回 40406，所以转让成功后回列表页。
  * 5. **种族 / 职业显示名称、改卡用启用项下拉**（§27.6）：上面只读区显示名称
  *    （拿不到名称回退 ID），下面的表单从手填 ID 改成下拉（选项显示名称、值用 ID）；
@@ -1062,7 +1065,13 @@ onMounted(() => {
           <el-descriptions-item label="属性上限（等级×10）">
             <span data-testid="npc-attr-cap">{{ numText(detail?.attrCap) }}</span>
           </el-descriptions-item>
-          <el-descriptions-item label="心灵点">{{ num(detail?.mindPoint) }}</el-descriptions-item>
+          <!--
+            批次 96（契约 §89.3 / 业务规则 §41 R3）：心灵点上限 = `max(0, 等级) % 10`（推导值、恒非空 0..9），
+            显示「当前 / 上限」；上限取接口 `maxMindPoint`，前端不算公式。
+          -->
+          <el-descriptions-item label="心灵点（当前 / 上限）">
+            <span data-testid="npc-mind-point">{{ mindPointText(detail?.mindPoint, detail?.maxMindPoint) }}</span>
+          </el-descriptions-item>
           <el-descriptions-item label="职业点">{{ num(detail?.professionPoint) }}</el-descriptions-item>
         </el-descriptions>
 
@@ -1151,7 +1160,7 @@ onMounted(() => {
                 <el-text size="small" type="info" data-testid="npc-detail-profession-level-note">
                   {{
                     professionVisible
-                      ? '职业等级只影响职业经验进度与行动点上限；无职业时不可编辑'
+                      ? '职业等级影响职业经验进度、行动点上限，以及生命 / 精神上限的职业等级项（floor(职业等级/2)）；无职业时不可编辑'
                       : '无职业：职业等级按 0 显示且不可编辑（§88.3 第 1 条）'
                   }}
                 </el-text>

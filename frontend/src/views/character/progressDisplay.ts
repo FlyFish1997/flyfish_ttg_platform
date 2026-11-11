@@ -10,7 +10,8 @@ import type { NpcCharacterView } from '../../api/types'
  * 三条必须照契约的文字口径：
  * 1. **空值一律显示 `0`**（批次 95 / §88.2 / 业务规则 §40 R4：角色数值列读出 NULL 一律按 0，
  *    展示与逻辑同一口径）；「未初始化」与「显式 0」不再区分。
- *    唯一例外是**「没有上限」这种事实**（如 `maxMindPoint`）不属于空值，仍按调用方给的方式显示「—」。
+ *    批次 96 / 契约 §89 起，心灵点上限 `maxMindPoint` 也不再是「没有上限」的事实性 null，
+ *    而是公式值 `max(0, 等级) % 10`（0..9）——同样按 0 兜底显示，不再显示「—」。
  * 2. 属性上限 = `level × 10`，是**五项共用**一个值（§45.3 ①；等级空按 0 → 上限 0）；
  * 3. 无职业时**不显示职业行**（调用方先用 `hasProfession` 判），职业轨字段的「无职业」语义由
  *    结构区分（`professionId` 为空），不靠 `null` 显示成「—」。
@@ -53,6 +54,23 @@ export function professionExpProgressText(character: NpcCharacterView | null | u
 /** 属性「当前值 / 上限」：上限是 `attrCap`（五项共用）；空值按 §88.2 显示 0。 */
 export function attrWithCap(value: number | null | undefined, attrCap: number | null | undefined): string {
   return `${numText(value)} / ${numText(attrCap)}`
+}
+
+/**
+ * 心灵点「当前 / 上限」（批次 96 / 契约 §89.3 / 业务规则 §41 R3）。
+ *
+ * 上限 `maxMindPoint` = `max(0, 等级) % 10`（推导值，新后端恒给 0..9；**0 就是 0**）。
+ * 老后端 / 字段未落地（`null` / `undefined`）时**降级成旧的「只显示当前值」**——
+ * 既不再显示「—」，也不凭空造一个 `0 / 0` 的上限出来。
+ */
+export function mindPointText(
+  current: number | null | undefined,
+  max: number | null | undefined
+): string {
+  if (max === null || max === undefined) {
+    return numText(current)
+  }
+  return `${numText(current)} / ${numText(max)}`
 }
 
 /**

@@ -23,10 +23,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  *       4 五项只给一部分 → `40000`；5 任一项 < 种族值 → `40010`；
  *       6 任一项 > 等级 × 10 → `40000`；7 Σ(属性 − 种族值) > 额度 → `40000`；
  *       8 只改等级时已有属性超新上限 → `40000`。</li>
- *   <li>**成功路径**：写五项属性、`attr_point = 额度 − 已分配`、三项上限按新属性重算并**回满**、
- *       `action_point = 行动点上限`（§88.1 写库段）。</li>
- *   <li>**只改等级 / 职业等级**：只写等级列；上限落点列 / 资源当前值 / `attr_point` / `action_point`
- *       都不动（§88.1 写库段第 3 条）。</li>
+ *   <li>**成功路径**：写五项属性、`attr_point = 额度 − 已分配`、生命 / 精神两列上限按新公式
+ *       （批次 96 / §89）重算并**回满**、`action_point = 行动点上限`（§88.1 写库段）。</li>
+ *   <li>**只改等级 / 职业等级**：写等级列；生命 / 精神两列上限**照 §89.2 重算**
+ *       （等级与职业等级都是公式输入），但资源当前值 / `attr_point` / `action_point` 都不动。</li>
  *   <li>**无职业**：不许给职业等级；`professionId` 清空时 `profession_level` 一并置 NULL。</li>
  *   <li>**玩家卡仍不收数值**（§88.1 效力边界）。</li>
  *   <li>**整笔不写**：同一请求里数值非法时，身份类字段也不落库（校验在写入之前）。</li>
@@ -61,11 +61,12 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
         assertThat(body.get("agility")).isEqualTo(5);
         assertThat(body.get("charm")).isEqualTo(0);
 
-        // 三项上限按 §25.3 重算、当前值回满
-        assertThat(body.get("maxHealthPoint")).as("生命上限 = 体质").isEqualTo(5);
-        assertThat(body.get("healthPoint")).as("生命回满（不是前置的 1）").isEqualTo(5);
-        assertThat(body.get("maxSpiritPoint")).as("精神上限 = 精神").isEqualTo(5);
-        assertThat(body.get("spiritPoint")).isEqualTo(5);
+        // 三项上限按新公式重算（批次 96 契约 §89）、生命 / 精神当前值回满、体力上限不变
+        // 等级 5、体质 5 → 生命上限 5×10 + 5 = 55；精神 5 → 精神上限 55
+        assertThat(body.get("maxHealthPoint")).as("生命上限 = 体质 5×10 + 等级 5").isEqualTo(55);
+        assertThat(body.get("healthPoint")).as("生命回满（不是前置的 1）").isEqualTo(55);
+        assertThat(body.get("maxSpiritPoint")).as("精神上限 = 精神 5×10 + 等级 5").isEqualTo(55);
+        assertThat(body.get("spiritPoint")).isEqualTo(55);
         assertThat(body.get("maxStaminaPoint")).as("体力上限 = 等级×2 + 敏捷 = 5×2 + 5").isEqualTo(15);
         assertThat(body.get("staminaPoint")).as("体力回满（不是前置的 1）").isEqualTo(15);
 
@@ -81,10 +82,10 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
         assertThat(column(cardId, "spirit")).isEqualTo(5);
         assertThat(column(cardId, "agility")).isEqualTo(5);
         assertThat(column(cardId, "attr_point")).as("额度 30 − 已分配 20").isEqualTo(10);
-        assertThat(column(cardId, "max_health_point")).isEqualTo(5);
-        assertThat(column(cardId, "health_point")).isEqualTo(5);
-        assertThat(column(cardId, "max_spirit_point")).isEqualTo(5);
-        assertThat(column(cardId, "spirit_point")).isEqualTo(5);
+        assertThat(column(cardId, "max_health_point")).isEqualTo(55);
+        assertThat(column(cardId, "health_point")).isEqualTo(55);
+        assertThat(column(cardId, "max_spirit_point")).isEqualTo(55);
+        assertThat(column(cardId, "spirit_point")).isEqualTo(55);
         assertThat(column(cardId, "max_stamina_point")).isEqualTo(15);
         assertThat(column(cardId, "stamina_point")).isEqualTo(15);
         assertThat(column(cardId, "action_point")).isEqualTo(1);
@@ -123,7 +124,7 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
                 "strength", 0, "constitution", 0, "spirit", 0, "agility", 0, "charm", 0));
 
         assertThat(column(cardId, "attr_point")).as("等级 5 额度 30 − 已分配 0").isEqualTo(30);
-        assertThat(column(cardId, "max_health_point")).as("体质 0 → 上限 0").isEqualTo(0);
+        assertThat(column(cardId, "max_health_point")).as("体质 0 → 生命上限 = 0×10 + 等级 5").isEqualTo(5);
     }
 
     // ==================== 校验 1 / 2：负值 ====================
@@ -255,24 +256,29 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
         assertThat(column(cardId, "level")).as("被拒后等级不写").isEqualTo(5);
     }
 
-    // ==================== 只改等级：不动落点列 / 当前值 / attr_point / action_point ====================
+    // ==================== 只改等级：上限重算、但不动当前值 / attr_point / action_point ====================
 
+    /**
+     * 只改等级（不传属性）：**生命 / 精神两列上限照 §89.2 重算**（等级是公式输入），
+     * 但资源当前值、`attr_point`、`action_point` 一个都不动（上限变化不补满、不夹取）。
+     */
     @Test
-    void levelOnlyEditDoesNotTouchCapsPointsOrActionPoint() {
+    void levelOnlyEditRecomputesCapsButKeepsCurrentValues() {
         String shop = createShopAndLogin("it_b95_lvonly_" + suffix);
         String cardId = createNpc(shop, "只改等级卡", body(
                 "level", 3, "strength", 2, "constitution", 4, "spirit", 2, "agility", 2, "charm", 0));
 
-        // 建卡写下的落点值：生命 4 / 4、精神 2 / 2、体力（3×2+2）= 8 / 8、行动点 1；attr_point 未写（NULL）
+        // 建卡写下的落点值：生命 4×10 + 3 = 43、精神 2×10 + 3 = 23（当前值 = 上限）、
+        // 体力（3×2+2）= 8 / 8、行动点 1；attr_point 未写（NULL）
         Map<String, Object> body = editOk(shop, cardId, body("level", 5));
 
         assertThat(body.get("level")).isEqualTo(5);
-        // 只写等级列：落点列与资源当前值一个都不变
-        assertThat(column(cardId, "max_health_point")).isEqualTo(4);
-        assertThat(column(cardId, "health_point")).isEqualTo(4);
-        assertThat(column(cardId, "max_spirit_point")).isEqualTo(2);
-        assertThat(column(cardId, "spirit_point")).isEqualTo(2);
-        assertThat(column(cardId, "max_stamina_point")).isEqualTo(8);
+        // 等级 3 → 5：两列上限 +2（等级项），当前值仍是建卡时的 43 / 23
+        assertThat(column(cardId, "max_health_point")).as("等级 5 → 4×10 + 5").isEqualTo(45);
+        assertThat(column(cardId, "health_point")).as("当前值不补满 / 不夹取").isEqualTo(43);
+        assertThat(column(cardId, "max_spirit_point")).as("等级 5 → 2×10 + 5").isEqualTo(25);
+        assertThat(column(cardId, "spirit_point")).as("当前值不补满 / 不夹取").isEqualTo(23);
+        assertThat(column(cardId, "max_stamina_point")).as("体力上限落点列不动（读侧推导）").isEqualTo(8);
         assertThat(column(cardId, "stamina_point")).isEqualTo(8);
         assertThat(column(cardId, "action_point")).as("只改等级不动行动点当前值").isEqualTo(1);
         assertThat(column(cardId, "attr_point")).as("只改等级不动 attr_point").isNull();
@@ -280,6 +286,8 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
         // 读侧按新等级算派生：attrCap 50、体力上限 5×2 + 敏捷 2 = 12（落点列仍是 8）
         assertThat(body.get("attrCap")).isEqualTo(50);
         assertThat(body.get("maxStaminaPoint")).as("读侧推导：5×2 + 2").isEqualTo(12);
+        assertThat(body.get("maxHealthPoint")).as("视图读落点列（已重算）").isEqualTo(45);
+        assertThat(body.get("healthPoint")).as("视图读列（当前值没动）").isEqualTo(43);
     }
 
     /** 不传等级、只传属性：等级与职业不变，派生按**库里的等级**算。 */
@@ -299,9 +307,12 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
         assertThat(column(cardId, "max_stamina_point")).as("4×2 + 敏捷 5").isEqualTo(13);
     }
 
-    /** 只改职业等级：写职业等级列、上限落点列与行动点当前值都不动；视图上限按新职业等级推导。 */
+    /**
+     * 只改职业等级：写职业等级列、**生命 / 精神上限按 §89.2 重算**（职业等级项也是公式输入）、
+     * 当前值与行动点当前值不动；视图上限按新职业等级推导。
+     */
     @Test
-    void professionLevelOnlyEditWritesColumnWithoutTouchingCaps() {
+    void professionLevelOnlyEditRecomputesCapsButKeepsCurrentValues() {
         String admin = createUserAndLogin("it_b95_profadm_" + suffix, Roles.ADMIN);
         String shop = createShopAndLogin("it_b95_prof_" + suffix);
         String professionId = createProfession(admin, "职业等级卡职业");
@@ -315,7 +326,11 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
         assertThat(body.get("professionLevel")).isEqualTo(10);
         assertThat(column(cardId, "profession_level")).isEqualTo(10);
         assertThat(column(cardId, "level")).as("等级不动").isEqualTo(3);
-        assertThat(column(cardId, "max_health_point")).as("上限落点列不动").isEqualTo(4);
+        // 职业等级项 = floor(10 / 2) = 5：生命 4×10 + 3 + 5 = 48、精神 2×10 + 3 + 5 = 28
+        assertThat(column(cardId, "max_health_point")).as("上限按职业等级项重算").isEqualTo(48);
+        assertThat(column(cardId, "health_point")).as("当前值不补满").isEqualTo(43);
+        assertThat(column(cardId, "max_spirit_point")).isEqualTo(28);
+        assertThat(column(cardId, "spirit_point")).isEqualTo(23);
         assertThat(column(cardId, "action_point")).as("只改职业等级不动行动点当前值").isEqualTo(1);
         // 视图行动点上限按新职业等级推导：floor(3/10) + floor(10/10) + 1 = 2
         assertThat(body.get("actionPointCap")).isEqualTo(2);

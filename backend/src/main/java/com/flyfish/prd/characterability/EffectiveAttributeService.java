@@ -1,5 +1,6 @@
 package com.flyfish.prd.characterability;
 
+import com.flyfish.prd.character.CharacterCapModifierSource;
 import com.flyfish.prd.character.CharacterUseAccess;
 import com.flyfish.prd.item.AttrOwnerTypes;
 import com.flyfish.prd.item.HoldStatuses;
@@ -55,7 +56,7 @@ import java.util.List;
  * 于是「战斗有效属性 = 角色卡有效属性 + 临时增益」只有一个来源口径（§40.4 第 6 条）。
  */
 @Service
-public class EffectiveAttributeService {
+public class EffectiveAttributeService implements CharacterCapModifierSource {
 
     /** 五项属性码（字典 `CHAR_ATTR`，与 `T_CHARACTER` 五列同名同义）。顺序即视图字段顺序。 */
     static final List<String> CHAR_ATTR_CODES = List.of(
@@ -205,6 +206,23 @@ public class EffectiveAttributeService {
         rows.addAll(passiveSkillModifiers(characterId));
         rows.addAll(itemModifiers(characterId));
         return sums(rows);
+    }
+
+    /**
+     * 上限公式（契约 §89 / 业务规则 §41）要的「对应属性常驻修正」。
+     *
+     * <p>只取 {@link #residentSumsWithoutState} 的体质 / 精神两项——求和与过滤条件仍是那一份唯一实现，
+     * 本方法只做形状转换（{@link CharacterCapModifierSource} 是 `character` 包侧的反向接口，
+     * 避免 `character` ↔ `characterability` 互相依赖）。
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public CharacterCapModifierSource.Modifiers residentModifiersOf(String characterId) {
+        EffectiveAttrsDtos.AttrValues values = residentSumsWithoutState(characterId);
+        if (values == null) {
+            return CharacterCapModifierSource.Modifiers.ZERO;
+        }
+        return new CharacterCapModifierSource.Modifiers(values.constitution(), values.spirit());
     }
 
     // ---------- 天赋：EFFECTIVE 行 + 定义 ENABLED + 属性行 ENABLED ----------
