@@ -287,14 +287,15 @@ public class DemoDataSeeder implements ApplicationRunner {
      * 但「已存在的卡不重建」——补数值只对**新建**的演示卡生效（幂等，§88.2 第 7 条不做存量迁移）。
      *
      * 演示种族**不写 `T_RACE_ATTR`**（种族值按 0 读，见 {@link #seedDefinitions()}），所以
-     * 建卡「五项之和 = 10」的校验等价于「自由分配 10 点」（契约 §25.2 第 5 条）：
-     * NPC 等级 3、五项 3/3/2/1/1；玩家卡等级 1、同样的分布。
+     * 建卡「Σ(属性 − 种族值) 不超过额度」等价于「自由分配点不超额」（批次 97 / 契约 §90.1 第 7 条）：
+     * NPC 等级 3（额度 20）、五项 3/3/2/1/1（合计 10）；玩家卡等级 1（额度 10）、同样的分布。
+     * 两个合计都在额度内 → 无需重做种子（契约 §90.6 末条）。职业等级不填（`null`）。
      */
     private static final CharacterDtos.CharacterNumbers DEMO_NPC_CARD_NUMBERS =
-            new CharacterDtos.CharacterNumbers(3, 3, 3, 2, 1, 1);
+            new CharacterDtos.CharacterNumbers(3, null, 3, 3, 2, 1, 1);
 
     private static final CharacterDtos.CharacterNumbers DEMO_PLAYER_CARD_NUMBERS =
-            new CharacterDtos.CharacterNumbers(1, 3, 3, 2, 1, 1);
+            new CharacterDtos.CharacterNumbers(1, null, 3, 3, 2, 1, 1);
 
     // ==================== 验收数据集（2026-11-01 用户手测口径） ====================
     //
@@ -392,19 +393,19 @@ public class DemoDataSeeder implements ApplicationRunner {
     private static final AcceptanceCard ACCEPTANCE_NPC_CARD = new AcceptanceCard(
             ACCEPTANCE_NPC_CARD_NAME, CharacterKinds.NPC, ACCEPTANCE_NPC_RACE_NAME,
             ACCEPTANCE_NPC_PROFESSION_NAME, "M",
-            new CharacterDtos.CharacterNumbers(ACCEPTANCE_CARD_LEVEL, 4, 2, 1, 2, 1),
+            new CharacterDtos.CharacterNumbers(ACCEPTANCE_CARD_LEVEL, null, 4, 2, 1, 2, 1),
             "守夜人：认得每一种钟声，也认得每一种雾。");
 
     private static final AcceptanceCard ACCEPTANCE_PLAYER1_CARD = new AcceptanceCard(
             ACCEPTANCE_PLAYER1_CARD_NAME, CharacterKinds.PLAYER, ACCEPTANCE_PLAYER1_RACE_NAME,
             ACCEPTANCE_PLAYER1_PROFESSION_NAME, "M",
-            new CharacterDtos.CharacterNumbers(ACCEPTANCE_CARD_LEVEL, 1, 2, 4, 2, 1),
+            new CharacterDtos.CharacterNumbers(ACCEPTANCE_CARD_LEVEL, null, 1, 2, 4, 2, 1),
             "抄书人：把见过的每一页都背了下来。");
 
     private static final AcceptanceCard ACCEPTANCE_PLAYER2_CARD = new AcceptanceCard(
             ACCEPTANCE_PLAYER2_CARD_NAME, CharacterKinds.PLAYER, ACCEPTANCE_PLAYER2_RACE_NAME,
             ACCEPTANCE_PLAYER2_PROFESSION_NAME, "F",
-            new CharacterDtos.CharacterNumbers(ACCEPTANCE_CARD_LEVEL, 2, 3, 1, 4, 0),
+            new CharacterDtos.CharacterNumbers(ACCEPTANCE_CARD_LEVEL, null, 2, 3, 1, 4, 0),
             "撬锁匠：手比嘴快，开锁比说话利索。");
 
     /** 一件验收物品定义：名字（幂等键）+ 建它的请求 + 装到哪个槽。 */
@@ -1630,8 +1631,9 @@ public class DemoDataSeeder implements ApplicationRunner {
      * 取或建一张验收角色卡（幂等键 = 卡主 + 类别 + 名字），并**启用**它
      * （`DRAFT` 的卡放不进战役，§18.3 R4）。
      *
-     * 数值走 {@link CharacterDtos.CharacterNumbers}：等级 5 + 五项属性；五项之和必须 = 10
-     * （演示种族值全空，所以「五项之和 = 10」与契约 §25.2 第 5 条的分配点校验等价）。
+     * 数值走 {@link CharacterDtos.CharacterNumbers}：等级 5 + 五项属性（职业等级不填 = `null`）；
+     * 五项之和 = 10，**在批次 97 起的额度内**（额度 = `10 + 5 × max(0, 等级 − 1)`，等级 5 → 30），
+     * 所以无需重做种子（契约 §90.6 末条）。演示种族值全空，因此「五项之和」就是「自由分配点」。
      */
     private CharacterEntity ensureAcceptanceCharacter(String ownerId, AcceptanceCard card,
                                                       String raceId, String professionId) {

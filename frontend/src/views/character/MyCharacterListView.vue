@@ -20,7 +20,8 @@ import type {
   RaceView
 } from '../../api/types'
 import {
-  FREE_ATTR_POINTS,
+  QUOTA_BASE,
+  QUOTA_PER_LEVEL,
   NPC_ATTR_KEYS,
   NPC_ATTR_LABELS,
   RACE_ATTR_ZERO,
@@ -30,6 +31,7 @@ import {
   checkNpcAttrs,
   filledAttrKeys,
   isAttrComplete,
+  quotaOf,
   raceNumbersOf,
   remainingPoints
 } from './attrRules'
@@ -42,7 +44,11 @@ import { hasProfession, mindPointText, numText } from './progressDisplay'
  * 四条口径直接体现在实现里：
  * 1. **建卡可写五项属性（§28.2 / D35）**：只有五项属性在**建卡**时提交，
  *    规则与店家建 NPC 卡**完全一致**（复用 `./attrRules`，不复制第二套）：五项同给同省、
- *    每项 ≥ 该种族族值、`Σ(属性 − 种族值)` 正好 10 点；剩余为 0 时输入框上限卡住，加不上去。
+ *    每项 ≥ 该种族族值、`Σ(属性 − 种族值)` **恰好等于额度**（批次 97 / §90.3 第 2/4 条 /
+ *    业务规则 §42 R1–R2：额度 = `10 + 5 × max(0, 等级 − 1)`；本页等级固定 1 → 恒 10；
+ *    **前端严格、后端宽松**）；剩余为 0 时输入框上限卡住，加不上去。
+ *    **切种族整块重置**（§90.3 第 3 条 / §42 R3）：见 {@link applyRaceValuesToAttrs}
+ *    —— **无条件**写成本次的种族值（没配值的种族值按 0 读，就填 0）。
  *    解析与推导（生命 / 精神 / 体力上限）仍由服务端做（§25.3），表单里没有这些字段。
  *    **改卡接口仍不收数值**（§28.2 末段），所以编辑态不显示数值输入、也不提交它们；
  *    （§80 批次 83）：**建卡不再提交等级**——玩家卡等级由服务端固定为 1（表单只读展示，见第 8 条）；
@@ -255,28 +261,61 @@ const raceNumbers = computed(() => {
 })
 
 const assigned = computed(() => assignedPoints(form.attrs, raceNumbers.value))
-const remaining = computed(() => remainingPoints(form.attrs, raceNumbers.value))
+
+/**
+ * 玩家卡的**等级恒为 1**（批次 83 / §80.1：建卡不能填、服务端固定），
+ * 所以本页的属性点额度**恒等于** {@link quotaOf}(1) = {@link QUOTA_BASE}（10）。
+ *
+ * 仍走 `attrRules#quotaOf` 而不是写死 10：额度公式只有一份实现（§42 R1），
+ * 将来玩家卡放开等级时这里不用改公式、只用把 `PLAYER_CARD_LEVEL` 换成表单值。
+ */
+const PLAYER_CARD_LEVEL = 1
+
+/** 总额度 = 10 + 5 × max(0, 等级 − 1)；本页等级固定 1 → 恒 10（§90.3 第 2 条）。 */
+const quota = computed(() => quotaOf(PLAYER_CARD_LEVEL))
+
+const remaining = computed(() => remainingPoints(form.attrs, raceNumbers.value, PLAYER_CARD_LEVEL))
 const filledCount = computed(() => filledAttrKeys(form.attrs).length)
 const attrsComplete = computed(() => isAttrComplete(form.attrs))
 
 /**
- * 种族切换**夹取**（批次 88 / D110）：已填项低于新种族值时抬到种族值；**未填不动**。
+ * **切种族整块重置**（批次 97 / 契约 §90.3 第 3 条 / 业务规则 §42 R3）：
+ * 种族一变，五项属性**无条件整块写成本次的 `raceNumbers`**（已分配归 0、剩余 = 额度），
+ * 不再只是「把已填旧值抬到新种族值」——从 A 切到 B 时 B 的每一项都会被改写。
  *
- * 为什么需要这一步：`el-input-number` 的 `:min` 只在用户下一次点「−」/ 输入时夹取，
- * **已经填进去的旧值不会**因为 `min` 变大而被改写——切到种族值更高的种族后，
- * 旧值就会显示成「分配 −N」。这里主动抬到新种族值（分配 0）。
- * 只在当前表单内夹取：不写库、不改已建卡（冻结稿 §7）。
+ * **没配种族值的种族 → 五项填 0，这是用户明确要的行为（「一律填入」），不是 bug**：
+ * 没配 / 全 NULL 的种族值按 §25.1 本来就读作 0，写 0 与「填入该种族的种族值」是同一件事；
+ * 用户必须**看得见填入生效**，否则会再次反馈「切了种族还是没填」。
+ * 填 0 之后仍能直接建卡，靠的是 `attrRules.checkNpcAttrs` 第 5 条里「一点没分配（`Σ = 0`）合法」
+ * 那个例外（§90.3 第 4 条）。`PUT /api/race-attrs/{raceId}` 是整体替换，所以「有行但五项全 0」
+ * 的种族确实存在（冒烟夹具里就有）——同样照写 0、同样由 `Σ = 0` 例外兜住，
+ * **不需要**在这里加任何「有没有配值」的判据（那会变成第二套口径）。
+ *
+ * 与 `NpcListView.vue` 的同名函数**同值同行为：两页口径必须一致**（共用 `./attrRules` 的判据，
+ * UI 状态各做一份）。**首次选种族也会触发**（`raceNumbers` 从全 0 变成真值）——选了种族就该
+ * 当场看到该种族的起点（哪怕起点是 0）。
+ *
+ * **唯一的提前返回**：`raceId` 还没选 / 种族值表没读到时（`matchedRace` 为 `null`）**不写**。
+ * 这不是「配没配种族值」的判据（那个已去掉），而是「**一个种族都还没匹配到**」：此时无从谈起该种族的
+ * 种族值，且种族值表加载失败会降级成手填 ID——若这时写 0，就会把「一个数值都不填」悄悄变成
+ * 「提交五个 0」，手填的种族若带种族值会被后端按「低于种族值」拒（40010）。
+ *
+ * 这也是**用户诉求的字面边界**：用户原话是「**切换**种族时，种族值应该直接填入五维属性」——
+ * 连一个种族都还没选的时候谈不上「切换」，不在那条诉求的范围内。
+ *
+ * ⚠️ 只在**建卡表单**里做；编辑态不显示属性输入（改卡接口不收数值，§28.2 末段），不受影响。
  */
-watch(raceNumbers, (now) => {
-  for (const key of NPC_ATTR_KEYS) {
-    const current = form.attrs[key]
-    if (typeof current !== 'number' || !Number.isFinite(current)) {
-      continue
-    }
-    if (current < now[key]) {
-      form.attrs[key] = now[key]
-    }
+function applyRaceValuesToAttrs(now: Record<NpcAttrKey, number>): void {
+  if (!matchedRace.value) {
+    return
   }
+  for (const key of NPC_ATTR_KEYS) {
+    form.attrs[key] = now[key]
+  }
+}
+
+watch(raceNumbers, (now) => {
+  applyRaceValuesToAttrs(now)
 })
 
 /** 单个属性的净增量文案（与 NPC 建卡同一写法）。 */
@@ -286,12 +325,15 @@ function deltaLabel(key: NpcAttrKey): string {
 }
 
 /**
- * 提交前要拦的问题：五项属性（§25.2 第 2/3/4/5 条的客户端镜像）。
+ * 提交前要拦的问题：五项属性（§25.2 第 2/3/4/5 条的客户端镜像，批次 97 / §90 起
+ * 第 5 条改成「**未分配**（`Σ = 0`）与**正好用完额度**都合法，只有 `0 < Σ ≠ 额度` 拦」——
+ * **前端严格口径**，业务规则 §42 R2 / 契约 §90.3 第 4 条）。
  *
  * 等级自批次 83 起**不在本页提交**（固定 1、由服务端强制），所以这里不再跑等级校验
- * （`checkNpcLevel` 仍留给 NPC 页——NPC 建卡等级可填）。
+ * （`checkNpcLevel` 仍留给 NPC 页——NPC 建卡等级可填）；额度按 `PLAYER_CARD_LEVEL`（= 1）算，
+ * 即恒为 10，与批次 97 之前的行为数字一致。
  */
-const precheckIssues = computed(() => checkNpcAttrs(form.attrs, raceNumbers.value))
+const precheckIssues = computed(() => checkNpcAttrs(form.attrs, raceNumbers.value, PLAYER_CARD_LEVEL))
 
 /** 下拉选项文案：**显示名称，值用 ID**（§27.6）；名称取不到退成 ID。 */
 function raceLabel(r: RaceView): string {
@@ -827,7 +869,8 @@ onMounted(() => {
 
       <el-text size="small" type="info" class="hint">
         玩家角色卡<b>职业固定「无职业」、等级固定 1</b>，两者都<b>不可修改</b>（等级只由游戏内经验成长改变）；
-        建卡时可填<b>五项属性</b>（属性 = 该种族值 + 自由分配的 {{ FREE_ATTR_POINTS }} 点，规则与店家建 NPC 卡完全一致）；
+        建卡时可填<b>五项属性</b>（属性 = 该种族值 + 自由分配的点数，额度 = {{ QUOTA_BASE }} + {{ QUOTA_PER_LEVEL }} × max(0, 等级 − 1)；
+        玩家卡等级固定 1 → 额度恒 {{ quota }} 点，规则与店家建 NPC 卡完全一致，切换种族会把五项整块重置为新种族的种族值）；
         生命 / 精神 / 体力上限由<b>服务端按公式推导</b>，表单里没有这几项。五项属性都不填也能建卡；
         <b>编辑角色卡不提交数值</b>（改卡接口不收），<b>职业同样锁定</b>。
       </el-text>
@@ -1019,7 +1062,7 @@ onMounted(() => {
                   v-model="form.attrs[key]"
                   :precision="0"
                   :min="raceNumbers[key]"
-                  :max="attrMaxOf(key, form.attrs, raceNumbers)"
+                  :max="attrMaxOf(key, form.attrs, raceNumbers, PLAYER_CARD_LEVEL)"
                   placeholder="不填"
                   class="attr-input"
                   :data-testid="`my-card-attr-${key}`"
@@ -1030,12 +1073,15 @@ onMounted(() => {
               </div>
               <el-text size="small" type="info" data-testid="my-card-points-summary">
                 种族值 <b>{{ raceNumbers.strength + raceNumbers.constitution + raceNumbers.spirit + raceNumbers.agility + raceNumbers.charm }}</b>
-                · 已分配 <b>{{ assigned }}</b> 点 · 剩余 <b>{{ remaining }}</b> 点（固定 {{ FREE_ATTR_POINTS }} 点）
+                · 总额度 <b>{{ quota }}</b> · 已分配 <b>{{ assigned }}</b> 点 · 剩余 <b>{{ remaining }}</b> 点
                 <template v-if="filledCount > 0 && !attrsComplete">· 已填 {{ filledCount }}/5 项</template>
               </el-text>
               <el-text size="small" type="info">
-                五项要么都不填（数值全空），要么全填；全填时每项 ≥ 种族值，且 Σ(属性 − 种族值) = {{ FREE_ATTR_POINTS }}。
-                剩余为 0 时输入框上限会卡住，加不上去。
+                五项要么都不填（数值全空），要么全填；全填时每项 ≥ 种族值，且<b>要么一点没分配</b>
+                （五项恰好等于种族值），<b>要么 Σ(属性 − 种族值) 正好用完额度</b>
+                （{{ QUOTA_BASE }} + {{ QUOTA_PER_LEVEL }} × max(0, 等级 − 1)；玩家卡等级固定 1 → 恒 {{ quota }} 点）——
+                填了却没用满额度会被拦。
+                切换种族会把五项<b>整块重置</b>为新种族的种族值（已分配归 0）。剩余为 0 时输入框上限会卡住，加不上去。
               </el-text>
             </div>
           </el-form-item>

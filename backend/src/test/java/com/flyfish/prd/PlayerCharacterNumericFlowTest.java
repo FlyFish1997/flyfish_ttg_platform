@@ -20,7 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 校验顺序里也不再有「等级为负」这一支（NPC 仍保留，见 Npc 侧测试）。
  *
  * ① 合法数值 → 五属性 + 派生上限/当前值**落库且回显**（等级恒 1）；
- * ② 属性低于种族值 → `40010`；③ Σ(属性−种族值) ≠ 10 → `40010`；
+ * ② 属性低于种族值 → `40010`；③ Σ(属性−种族值) **超过额度** → `40010`、不足 → 收
+ * （批次 97 改口径，额度 = `10 + 5 × max(0, 等级 − 1)`，玩家卡等级恒 1 → 额度恒 10）；
  * ④ 五项只给一部分 → `40000`；⑤ 等级请求值（含负数）被忽略 → 恒 1；
  * ⑥ **不给数值** → 列上除 `level = 1` 外仍 `null`，视图按 §88.2 读成 0（体力上限是推导值，例外）；
  * ⑦ **PUT 带数值仍不写**（反向用例）。
@@ -121,36 +122,47 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(resp.getBody().get("code"))
                 .isEqualTo(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID.code());
-        // 文案必须点到「种族值」：否则与「合计 ≠ 10」同码，这条判据就分不清两支
+        // 文案必须点到「种族值」：否则「超额」也返回同一个码，这条判据就分不清两支
         assertThat(String.valueOf(resp.getBody().get("message"))).contains("种族值");
     }
 
-    // ---------- ③：合计必须正好 10 点 ----------
+    // ---------- ③：超额被拒、不足被收（批次 97 改口径，§90.1 第 7 条 / §42 R2） ----------
 
+    /**
+     * **批次 97 改造**：额度 = `10 + 5 × max(0, 等级 − 1)`、后端**只拦超过**。
+     *
+     * <p>玩家卡的等级由服务端固定为 1（§80.1 R2），所以额度恒 `10 + 5 × 0 = 10`：
+     * 合计 **11** → `400/40010`；合计 **9** → **收下**（旧口径「必须正好 10」会拒）。
+     * 与 NPC 侧同一判据镜像（{@link NpcCharacterNumericFlowTest}），因为两侧走同一个
+     * `CharacterService#applyNumbers`；额度随等级放大只发生在 NPC 建卡（玩家卡等级恒 1）。
+     */
     @Test
-    void allocationMustBeExactlyTenPoints() {
+    void allocationOverQuotaIsRejectedButUnderQuotaIsAccepted() {
         String player = createUserAndLogin("it_pn_b5_" + suffix, Roles.PLAYER);
         // 种族无 T_RACE_ATTR 行 → 五项种族值按 0 读，所以属性合计就是分配合计
         String raceId = seedRace();
 
-        // 多 1 点（11）
+        // 多 1 点（11 > 额度 10）→ 拒
         ResponseEntity<Map> more = post("/api/characters", Map.of(
                 "characterName", "多给一点",
                 "raceId", raceId, "gender", "M",
                 "strength", 3, "constitution", 3, "spirit", 3, "agility", 2, "charm", 0), player);
         assertThat(more.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(more.getBody().get("code")).isEqualTo(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID.code());
+        assertThat(String.valueOf(more.getBody().get("message"))).contains("超出额度");
 
-        // 少 1 点（9）——同一个错误码的另一侧
+        // 少 1 点（9 ≤ 额度 10）→ **收下**（§42 R2 后端宽松侧；旧口径会拒）
         ResponseEntity<Map> less = post("/api/characters", Map.of(
                 "characterName", "少给一点",
                 "raceId", raceId, "gender", "M",
                 "strength", 2, "constitution", 2, "spirit", 2, "agility", 2, "charm", 1), player);
-        assertThat(less.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(less.getBody().get("code")).isEqualTo(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID.code());
+        assertThat(less.getStatusCode()).as("少于额度不该被拒（§90.1 第 7 条）：%s", less.getBody())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(data(less).get("strength")).isEqualTo(2);
+        assertThat(data(less).get("level")).as("等级仍被服务端固定为 1").isEqualTo(1);
 
-        // 两次都被拒 → 没有偷偷建出卡（拒绝发生在落库之前）
-        assertThat(countCards(userIdOf(player))).as("被拒的建卡请求不该留下卡").isEqualTo(0);
+        // 被拒的那一次没有偷偷建出卡（拒绝发生在落库之前）
+        assertThat(countCards(userIdOf(player))).as("只有「少给」那一次建成了卡").isEqualTo(1);
     }
 
     // ---------- ④ / ⑤：参数校验 40000 ----------

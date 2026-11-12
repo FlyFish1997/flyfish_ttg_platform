@@ -125,9 +125,10 @@ public final class McpToolInputs {
     /**
      * `create_npc_character` 的入参：**只建 NPC 卡**（玩家卡不开放，见 `docs/MCP适配层.md` §6）。
      *
-     * 六项数值全可空：全空时行为与引入数值输入之前**一字不变**（契约 §25.2 第 6 条）——
-     * 所以这里也全是 `Integer` + `required = false`，缺省就是「不写数值」。
-     * 「五项属性给了几项算不算合法」由 `CharacterService#applyNumbers` 判，不在这里预判。
+     * 七项数值全可空：全空时行为与引入数值输入之前**一字不变**（契约 §25.2 第 6 条；`professionLevel`
+     * 是批次 97 / §90.4 新增的可选字段）——所以这里也全是 `Integer` + `required = false`，
+     * 缺省就是「不写数值」。「五项属性给了几项算不算合法」「职业等级能不能填」
+     * 由 `CharacterService#applyNumbers` 判，不在这里预判（顺序是契约 §90.1 的判据）。
      */
     public record CreateNpcCharacterInput(
             @McpToolParam(description = "角色名称（必填）", required = true) String characterName,
@@ -137,7 +138,10 @@ public final class McpToolInputs {
             String professionId,
             @McpToolParam(description = "立绘地址（可选）；不传 = 用默认立绘", required = false) String portraitUrl,
             @McpToolParam(description = "背景故事（可选）", required = false) String background,
-            @McpToolParam(description = "等级（可选）", required = false) Integer level,
+            @McpToolParam(description = "等级（可选，必须 ≥ 0；不传 = 不写）", required = false) Integer level,
+            @McpToolParam(description = "职业等级（可选，整数 ≥ 0；不传 = 不写；"
+                    + "**无职业（不传 professionId）时不得传**，否则 400/40000）", required = false)
+            Integer professionLevel,
             @McpToolParam(description = "力量（可选）", required = false) Integer strength,
             @McpToolParam(description = "体质（可选）", required = false) Integer constitution,
             @McpToolParam(description = "精神（可选）", required = false) Integer spirit,

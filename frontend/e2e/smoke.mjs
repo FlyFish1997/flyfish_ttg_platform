@@ -669,6 +669,37 @@ async function fillNpcRequiredPickers(pageRef, dialog, label) {
   if (await genderSelect.isVisible().catch(() => false)) {
     await pickFirstOrNamedOption(pageRef, genderSelect, '男', label)
   }
+  await b97WaitAttrsAutoFilled(pageRef, dialog, 'npc-attr-')
+}
+
+/**
+ * **批次 97 的同步点**（契约 §90.3 第 3 条 / 业务规则 §42 R3）：选好种族之后，五项属性会被
+ * **整块填成该种族的种族值**（没配值 → 填 0，不再是空白）。
+ *
+ * 为什么这个辅助只是在"等状态落定"而不是判据：`watch(raceNumbers)` 是异步 flush 的，
+ * 而调用方紧接着就要往输入框里填数；若自动填值晚于那几次输入落地，会把刚填的数**覆盖回去**，
+ * 表现为「填了数却被清成 0」这种与口径无关的假红。这里等五项都变成**非空白**就返回，
+ * 超时也不抛（降级成手填 ID、或页面没有属性区时本来就不会自动填）。
+ */
+async function b97WaitAttrsAutoFilled(target, dialog, testIdPrefix, timeout = 3000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    let allFilled = true
+    for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+      const value = await dialog
+        .locator(`[data-testid="${testIdPrefix}${key}"] input`)
+        .inputValue()
+        .catch(() => '')
+      if (value === '') {
+        allFilled = false
+        break
+      }
+    }
+    if (allFilled) {
+      return
+    }
+    await target.waitForTimeout(80)
+  }
 }
 
 /**
@@ -777,6 +808,7 @@ async function fillPlayerCardRequiredPickers(target, dialog, label) {
   if (await genderSelect.isVisible().catch(() => false)) {
     await pickFirstOrNamedOption(target, genderSelect, '男', label)
   }
+  await b97WaitAttrsAutoFilled(target, dialog, 'my-card-attr-')
 }
 
 /**
@@ -1999,17 +2031,18 @@ await check('批次16：服务端吊销令牌后，同一文档里打一次受�
 })
 
 // ---- 判据 30：批次 17 角色数值字段（建卡表单 + 详情 + 服务端兜底）----
-await check('批次17：NPC 建卡数值——只填部分项被前端拦（且不发请求）、批次 88 新口径「输入上限把合计顶不过 10」、合法数值建卡后详情显示等级与三类上限（§25）', async () => {
+await check('批次17（批次 97 校正口径）：NPC 建卡数值——额度随等级（等级 1 → 总额度 10、等级 3 → 总额度 20）、「填了但没填满额度」被前端拦下且不发请求、输入上限把合计顶不过额度、合法分配建卡后详情显示等级与三类上限（§25 / §90.3 / §42）', async () => {
   await ensureShopSession()
   const numericNpcName = `批次17冒烟NPC-${RUN}`
 
-  // ① 界面上先填**部分**项（只填三项）→ 提交必须被前端拦下（§25.2 第 2 条的镜像：五项必须同时提供）
+  // ① 界面上制造**真实非法态**「填了但没填满额度」（`0 < Σ ≠ 额度`）→ 提交必须被前端拦下、且不发请求
   //
-  // ⚠️ 批次 88（D110）口径变更：NPC 建卡表单补了 `:max="attrMaxOf(...)"`（= 当前值 + 剩余点数），
-  // **UI 已经无法把合计顶过 10**——旧的「五项填 2、再把魅力改成 3 → 合计 11」夹具前提因此失效
-  // （魅力会被告警夹回 2、表单合法、弹窗关闭、`npc-precheck-error` 不可见）。
-  // 现在改用「只填部分项」制造非法态（前端 `checkNpcAttrs` 第 2 条：五项必须同时提供），
-  // 另加一步钉住新口径「输入框无法把合计顶过 10」。
+  // ⚠️ 批次 97 口径变更（契约 §90.3 第 3/4 条、业务规则 §42 R2/R3），本条旧夹具因此失效两处：
+  // 1. **「五项只填三项」已经做不出来**：选种族会把五项**整块填成该种族的种族值**（R3），
+  //    `fillNpcRequiredPickers` 选的演示种族种族值全 0 → 选完就是「五个 0」，五项是「填了」而不是「留空」；
+  // 2. **`Σ = 0` 现在是合法状态**（五项恰好 = 种族值，可以直接建卡），不能当非法态用。
+  // 前端严格口径唯一拦的就是「填了但没填满额度」，本条就用它造非法态；旧口径「合计 11 > 10」
+  // 在等级 3 下也已合法（等级 3 额度 20），所以先把等级压到 1（额度 10）。
   await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: '新建 NPC' }).click()
   const numDialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
@@ -2018,8 +2051,29 @@ await check('批次17：NPC 建卡数值——只填部分项被前端拦（且�
   // （契约 §63.4）：种族 / 性别已必填，先选好再看数值校验——否则红的是「缺必填」而不是「属性校验」
   await fillNpcRequiredPickers(page, numDialog, numericNpcName)
   const numInput = (testId) => numDialog.locator(`[data-testid="${testId}"] input`)
-  await typeInto(numInput('npc-level-input'), '3')
-  // 五项只填三项，敏捷 / 魅力**留空** → 前端应报「五项属性必须同时提供」（40000 镜像）
+  const numSummary = numDialog.locator('[data-testid="npc-points-summary"]')
+  // 属性区在种族值表加载完成前盖着 `v-loading` 遮罩，会挡住输入框的点击
+  // （与 `b47CreateNpcViaUi` 同一条纪律：先等遮罩消失，别把「loading 未结束」当成「输入框填不进去」）。
+  await numDialog.locator('.el-loading-mask').waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {})
+  // **批次 97 的同步点**：选完种族后五项会被**整块填成该种族的种族值**（§90.3 第 3 条）。
+  // 先等这个状态落定再往下填数：否则「自动填值」可能晚于下面几次输入，把刚填的数覆盖回去。
+  await b97WaitAttrsAutoFilled(page, numDialog, 'npc-attr-')
+  // `fillNpcRequiredPickers` 选的是**种族值全 0** 的演示种族 → 五项应显示 0（不再是空白）。
+  // 只在种族下拉真的渲染出来时才断言这条（列表接口失败会降级成手填 ID，那时本来就不自动填）。
+  if (await numDialog.locator('[data-testid="npc-race-select"]').isVisible().catch(() => false)) {
+    for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+      await b87WaitInputValue(page, numInput(`npc-attr-${key}`), 0, `选完种族后 ${key} 应被自动填成种族值 0`)
+    }
+  }
+  // 等级 1 → 额度 = 10 + 5 × max(0, 1 − 1) = 10（业务规则 §42 R1）
+  await typeInto(numInput('npc-level-input'), '1')
+  await b35WaitText(
+    page,
+    numSummary,
+    (t) => /总额度\s*10/.test(t) && /已分配\s*0\s*点/.test(t) && /剩余\s*10\s*点/.test(t),
+    '等级 1 时点数汇总应是「总额度 10 · 已分配 0 点 · 剩余 10 点」'
+  )
+  // 五项前三项各 +2（后两项仍是选种族时填入的 0）→ Σ = 6 ≠ 额度 10 → 前端拦。
   for (const key of ['strength', 'constitution', 'spirit']) {
     await typeInto(numInput(`npc-attr-${key}`), '2')
   }
@@ -2038,12 +2092,12 @@ await check('批次17：NPC 建卡数值——只填部分项被前端拦（且�
   await precheck.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
   must(
     await precheck.isVisible(),
-    '五项属性只填三项（敏捷 / 魅力留空）必须被前端在提交前拦下（§25.2 第 2 条：五项必须同时提供）——现在看不到拦截提示'
+    '五项合计 6 点（填了但没填满额度 10）必须被前端在提交前拦下（§90.3 第 4 条 / §42 R2）——现在看不到拦截提示'
   )
   const precheckText = (await precheck.innerText()).trim()
   must(
-    /40010|40000|10 点|剩余|五项/.test(precheckText),
-    `拦截文案必须说清「五项 / 合计 10 点 / 40010」：实际「${precheckText}」`
+    /40010/.test(precheckText) && /已分配\s*6\s*点/.test(precheckText),
+    `拦截文案应说清「已分配 6 点」并带 40010（§90.2 文案已改成「超出额度」）：实际「${precheckText}」`
   )
   must(await numDialog.isVisible(), '被拦下时建卡弹窗必须还在（不能把非法请求发出去）')
   must(
@@ -2051,32 +2105,32 @@ await check('批次17：NPC 建卡数值——只填部分项被前端拦（且�
     `非法分配被拦下时**不得发出建卡请求**：点击前 ${postsBeforeInvalid} 次、点击后 ${numericCreatePosts} 次`
   )
 
-  // ①-1（保留原意图「合计 ≠ 10 被前端拦」）：补齐到五项**都填**、但合计只有 8 点（≠10）→
-  // 再提交仍必须被拦下，文案走 40010 的「必须正好 10 点」那一条，且依旧**不发请求**。
+  // ①-1（保留原意图「合计 ≠ 额度被前端拦」）：把后两项各补 1 → 五项都填、合计只有 **8 点**（≠ 额度 10）→
+  // 再提交仍必须被拦下，文案走 40010 的「已分配 8 点」那一条，且依旧**不发请求**。
   await typeInto(numInput('npc-attr-agility'), '1')
   await typeInto(numInput('npc-attr-charm'), '1')
   await b35WaitText(
     page,
     numDialog.locator('[data-testid="npc-precheck-error"]'),
     (t) => /40010/.test(t) && /已分配\s*8\s*点/.test(t),
-    '五项合计 8 点（≠10）时前端拦截文案应走 40010「自由分配点必须正好 10 点」'
+    '五项合计 8 点（≠ 额度 10）时前端拦截文案应走 40010「已分配 8 点」'
   )
   await numDialog.locator('[data-testid="npc-create-submit"]').click()
   must(
     numericCreatePosts === postsBeforeInvalid,
-    `合计≠10 被拦下时同样**不得发出建卡请求**：点击前 ${postsBeforeInvalid} 次、点击后 ${numericCreatePosts} 次`
+    `合计≠额度被拦下时同样**不得发出建卡请求**：点击前 ${postsBeforeInvalid} 次、点击后 ${numericCreatePosts} 次`
   )
 
-  // ①-2（批次 88 新口径）：补齐到五项各 2（合计 10）后，再想把魅力顶到 3 **不会被接受**——
-  // 输入框的 `max`（当前值 + 剩余 = 2 + 0）会把它夹回 2，合计始终 ≤ 10。
+  // ①-2（批次 88 新口径，批次 97 沿用）：补齐到五项各 2（合计 10 = 等级 1 的额度）后，
+  // 再想把魅力顶到 3 **不会被接受**——输入框的 `max`（当前值 + 剩余 = 2 + 0）会把它夹回 2，合计始终 ≤ 额度。
   for (const key of ['agility', 'charm']) {
     await typeInto(numInput(`npc-attr-${key}`), '2')
   }
   await b35WaitText(
     page,
-    numDialog.locator('[data-testid="npc-points-summary"]'),
-    (t) => /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
-    '五项各 2（合计 10）后点数汇总应是「已分配 10 点 · 剩余 0 点」'
+    numSummary,
+    (t) => /总额度\s*10/.test(t) && /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
+    '五项各 2（合计 10）后点数汇总应是「总额度 10 · 已分配 10 点 · 剩余 0 点」'
   )
   await typeInto(numInput('npc-attr-charm'), '3')
   await numInput('npc-attr-charm').press('Tab')
@@ -2096,18 +2150,22 @@ await check('批次17：NPC 建卡数值——只填部分项被前端拦（且�
   )
   await b35WaitText(
     page,
-    numDialog.locator('[data-testid="npc-points-summary"]'),
-    (t) => /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
-    '魅力被夹回 2 后点数汇总应仍是「已分配 10 点 · 剩余 0 点」'
+    numSummary,
+    (t) => /总额度\s*10/.test(t) && /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
+    '魅力被夹回 2 后点数汇总应仍是「总额度 10 · 已分配 10 点 · 剩余 0 点」'
   )
 
-  // ② 服务端兜底：直接打接口提交同样的非法分配，必须 400 + 40010（不靠前端拦）
+  // ② 服务端兜底：直接打接口提交**超过额度**的分配，必须 400 + 40010（不靠前端拦）
+  //
+  // ⚠️ 批次 97 口径变更（契约 §90.1 第 7 条 / §42 R2）：后端只拦 `Σ > 额度`，
+  // 额度 = 10 + 5 × max(0, 等级 − 1)。旧夹具「等级 3 合计 11」现在**合法**（额度 20），
+  // 所以改成**等级 1（额度 10）合计 11** —— 这才是新口径下真正会被服务端拒的那种。
   // （契约 §63.4）：种族 / 性别已必填，所以这里补上合法值——
-  // 本条要证明的是「服务端自己拦下合计 11 点（40010）」，不是「缺字段（40000）」。
+  // 本条要证明的是「服务端自己拦下合计 11 > 额度 10（40010）」，不是「缺字段（40000）」。
   const serverReject = await apiProbe(page, '/api/npc-characters', 'POST', {
     characterName: `${numericNpcName}-非法`,
     ...(await cardRequiredFields(page)),
-    level: 3,
+    level: 1,
     strength: 2,
     constitution: 2,
     spirit: 2,
@@ -2116,7 +2174,9 @@ await check('批次17：NPC 建卡数值——只填部分项被前端拦（且�
   })
   must(
     serverReject.status === 400 && serverReject.body?.code === 40010,
-    `服务端必须自己拦下合计 11 点：期望 400/40010，实际 ${serverReject.status}/${serverReject.body?.code}`
+    `服务端必须自己拦下「等级 1 合计 11 点 > 额度 10」：期望 400/40010，实际 ${serverReject.status}/${
+      serverReject.body?.code
+    }/${JSON.stringify(serverReject.body?.message ?? serverReject.body?.msg)}`
   )
   // ②的请求确实发出去了 → 计数器自证「它真的在数」（否则 ① 的「0 次」可能是监听没生效）
   must(
@@ -2124,7 +2184,26 @@ await check('批次17：NPC 建卡数值——只填部分项被前端拦（且�
     `直打接口那次必须被计数到（自证计数器没静默失效）：期望 +1，实际 ${postsBeforeInvalid} → ${numericCreatePosts}`
   )
 
-  // ③ 当前就是合法分配（五项各 2 = 合计 10 点；上面把魅力顶 3 已被夹回 2）→ 直接提交
+  // ③ 改成合法分配并提交：等级改 3（额度 = 10 + 5 × (3−1) = 20）→ 五项各 4（Σ = 20 = 额度）→ 提交
+  //
+  // 批次 97 起「合法」不再是「Σ = 10」而是「Σ = 该等级的额度」（§42 R1/R2），所以这里把等级与五项
+  // 一起抬到等级 3 的额度 20：顺带钉住「等级一变、总额度/剩余同步变」这条本批口径。
+  await typeInto(numInput('npc-level-input'), '3')
+  await b35WaitText(
+    page,
+    numSummary,
+    (t) => /总额度\s*20/.test(t) && /已分配\s*10\s*点/.test(t) && /剩余\s*10\s*点/.test(t),
+    '等级改成 3 后点数汇总应是「总额度 20 · 已分配 10 点 · 剩余 10 点」'
+  )
+  for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+    await typeInto(numInput(`npc-attr-${key}`), '4')
+  }
+  await b35WaitText(
+    page,
+    numSummary,
+    (t) => /总额度\s*20/.test(t) && /已分配\s*20\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
+    '五项各 4（合计 20 = 等级 3 的额度）后点数汇总应是「总额度 20 · 已分配 20 点 · 剩余 0 点」'
+  )
   await numDialog.locator('[data-testid="npc-create-submit"]').click()
   await numDialog.waitFor({ state: 'hidden', timeout: 15000 })
   must(
@@ -2133,8 +2212,8 @@ await check('批次17：NPC 建卡数值——只填部分项被前端拦（且�
   )
   page.off('request', countCreatePost)
 
-  // ④ 进详情页核对数值：等级 3；生命上限 = 体质 2×10 + 等级 3 + 种族族值 0 = 23；精神上限同式 = 23；
-  //    体力 = 3×2 + 敏捷 2 = 8；三类当前值都初始化为上限（§89 公式 / §25.3）
+  // ④ 进详情页核对数值：等级 3；生命上限 = 体质 4×10 + 等级 3 + 种族族值 0 = 43；精神上限同式 = 43；
+  //    体力 = 3×2 + 敏捷 4 = 10；三类当前值都初始化为上限（§89 公式 / §25.3）
   await waitForRowText(page, numericNpcName)
   const numericRow = page.locator('.el-table__row').filter({ hasText: numericNpcName }).first()
   await numericRow.locator('button', { hasText: numericNpcName }).first().click()
@@ -2145,9 +2224,9 @@ await check('批次17：NPC 建卡数值——只填部分项被前端拦（且�
   const shownHealth = (await page.locator('[data-testid="npc-health"]').innerText()).trim()
   const shownSpirit = (await page.locator('[data-testid="npc-spirit"]').innerText()).trim()
   const shownStamina = (await page.locator('[data-testid="npc-stamina"]').innerText()).trim()
-  must(shownHealth === '23 / 23', `生命（当前 / 上限）应为 23 / 23（§89：体质 2×10 + 等级 3）：实际「${shownHealth}」`)
-  must(shownSpirit === '23 / 23', `精神点（当前 / 上限）应为 23 / 23（§89：精神 2×10 + 等级 3）：实际「${shownSpirit}」`)
-  must(shownStamina === '8 / 8', `体力（当前 / 上限）应为 8 / 8（= 等级×2 + 敏捷）：实际「${shownStamina}」`)
+  must(shownHealth === '43 / 43', `生命（当前 / 上限）应为 43 / 43（§89：体质 4×10 + 等级 3）：实际「${shownHealth}」`)
+  must(shownSpirit === '43 / 43', `精神点（当前 / 上限）应为 43 / 43（§89：精神 4×10 + 等级 3）：实际「${shownSpirit}」`)
+  must(shownStamina === '10 / 10', `体力（当前 / 上限）应为 10 / 10（= 等级×2 + 敏捷 4）：实际「${shownStamina}」`)
 
   // ⑤ 接口数值与页面一致（页面不得自己算出一份）
   const numericId = new URL(page.url()).pathname.split('/')[2]
@@ -2156,13 +2235,13 @@ await check('批次17：NPC 建卡数值——只填部分项被前端拦（且�
   must(
     numericDetail.status === 200 &&
       serverCard.level === 3 &&
-      serverCard.maxHealthPoint === 23 &&
-      serverCard.healthPoint === 23 &&
-      serverCard.maxSpiritPoint === 23 &&
-      serverCard.spiritPoint === 23 &&
-      serverCard.maxStaminaPoint === 8 &&
-      serverCard.staminaPoint === 8,
-    `接口数值与页面应一致（等级 3 / 生命 23 / 精神 23 / 体力 8；§89 公式）：实际 ${JSON.stringify({
+      serverCard.maxHealthPoint === 43 &&
+      serverCard.healthPoint === 43 &&
+      serverCard.maxSpiritPoint === 43 &&
+      serverCard.spiritPoint === 43 &&
+      serverCard.maxStaminaPoint === 10 &&
+      serverCard.staminaPoint === 10,
+    `接口数值与页面应一致（等级 3 / 生命 43 / 精神 43 / 体力 10；§89 公式）：实际 ${JSON.stringify({
       status: numericDetail.status,
       level: serverCard.level,
       maxHealthPoint: serverCard.maxHealthPoint,
@@ -3698,6 +3777,9 @@ await check('批次21（批次83 校正）：玩家卡建卡职业固定「无�
       '玩家建卡表单里没有种族下拉（降级成手填 ID 了）：先确认 GET /api/races 在前端可用'
     )
     await pickSelectByText(playerPage, raceSelect, B20_DEMO_RACE)
+    // **批次 97 的同步点**（§90.3 第 3 条）：选完种族五项会被整块填成该种族的种族值（演示种族 → 全 0）。
+    // 先等自动填值落定，再往下逐项填数——否则自动填值可能把刚填的数覆盖回去（与本条口径无关的假红）。
+    await b97WaitAttrsAutoFilled(playerPage, dialog, 'my-card-attr-')
 
     // （契约 §63.4）：性别也是必填了（玩家卡与 NPC 卡同规则），不选会被表单拦下
     const genderSelect = dialog.locator('[data-testid="my-card-gender-select"]')
@@ -17231,6 +17313,9 @@ async function b47CreateNpcViaUi(name, numbers) {
   // 种族值 / 定义是异步拉的（`v-loading` 会在属性区盖一层遮罩，遮罩在时会挡住输入框的点击）：
   // 先等遮罩消失，再填数值，避免把「loading 未结束」当成「输入框填不进去」。
   await dialog.locator('.el-loading-mask').waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {})
+  // **批次 97**（§90.3 第 3 条）：选完种族五项会被整块填成种族值（演示种族 → 全 0）。
+  // 等自动填值落定再填数，否则它会把下面刚填的数覆盖回去。
+  await b97WaitAttrsAutoFilled(page, dialog, 'npc-attr-')
   await typeInto(dialog.locator('[data-testid="npc-level-input"] input'), '1')
   for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
     await typeInto(dialog.locator(`[data-testid="npc-attr-${key}"] input`), String(numbers[key]))
@@ -28128,13 +28213,18 @@ await check(
 
 // =====================================================================================
 // 判据 135（批次 88 / D110；契约 §85 / §25.2 / §28.6；冻结稿 `.probe/BATCH88-KICKOFF.md` §2 §5）
+// **批次 97 改造**（契约 §90.3 第 3 条 / 业务规则 §42 R3）：本条的「未填」前提整体失效——
+// 现在**选完种族五项就整块填成该种族的种族值**（不再留空）。所以：
+// - 「选种族后五项仍空」→ 改成「五项逐项 = 实读的种族值」；
+// - 「空值点「−」落到种族值」→ 改成「已在种族值上点「−」不得更低」（等价的输入下界断言，保留不删）；
+// - 「五项合计 10 可创建」「接口回读 = 种族值 + 分配」两段**原样保留**（额度 10 不变，数字一字未改）。
 //
 // **分配属性点只能在种族值之上分配**（用户截图 bug：玩家「新建角色卡」弹窗五项能降到 0 →
 // 「种族 5 · 分配 -5」「已分配 -10 点 · 剩余 20 点」）：
 // - 五项属性输入的 `min` = **该种族的种族值**（玩家卡 / NPC 两个建卡表单都要改）；
 // - NPC 建卡同时补 `max`（= 已填值 + 剩余，或种族值 + 剩余）——与「剩余为 0 时加不上去」同口径；
-// - 种族切换时把「已填且低于新种族值」的项抬到种族值（本判据不直接覆盖，覆盖的是输入下界 / 上限）；
-// - 后端零改动：`40010`（低于种族值 / 合计 ≠ 10）继续兜底。
+// - 种族切换时五项**整块重置**为新种族值（批次 97 起；这条由判据 138 正面覆盖，本条只钉输入下界 / 上限）；
+// - 后端零改动：`40010`（低于种族值 / 超额度）继续兜底。
 //
 // 自包含夹具：管理员建一个**五项种族值都 > 0** 的种族（`批次88种族-<RUN>`：
 // 力量 5 / 体质 3 / 精神 2 / 敏捷 2 / 魅力 1）。⚠️ 为什么必须自建而不是用演示种族「人类」：
@@ -28151,7 +28241,7 @@ const B88_NPC_NAME = `批次88属性下界NPC-${RUN}`
 const B88_ATTR_DELTAS = { strength: 1, constitution: 3, spirit: 2, agility: 2, charm: 2 }
 
 await check(
-  '135（批次 88，契约 §85 / §25.2 / §28.6，D110）：玩家 / NPC 建卡五项输入的「−」不得落到种族值以下（空值点「−」= 种族值、再点不更低、「+」= 种族值+1）、NPC 补 max 后超过剩余点数被夹住；五项合计 10 可创建且接口回读 = 种族值+分配；负控低于种族值 400/40010',
+  '135（批次 88 + 批次 97 改造，契约 §85 / §90.3 / §25.2 / §28.6，D110 / D120）：玩家 / NPC 建卡五项输入的「−」不得落到种族值以下（选种族即整块填成种族值、点「−」不更低、「+」= 种族值+1）、NPC 补 max 后超过剩余点数被夹住；五项合计 10 可创建且接口回读 = 种族值+分配；负控低于种族值 400/40010',
   async () => {
     const before = pageErrors.length
 
@@ -28248,25 +28338,39 @@ await check(
         '玩家建卡选种族后属性区应显示该种族的种族值'
       )
 
+      // ---------- ③（批次 97 校正 / 契约 §90.3 第 3 条 / §42 R3）----------
+      // 旧断言是「选种族后五项仍是**未填**」，新口径下**选种族即把五项整块填成该种族的种族值**，
+      // 所以这里反过来钉住新行为：五项输入框的值必须**逐项等于**实读的种族值（不是空白、也不是 0）。
+      // 属性区在种族值表加载完成前有 `v-loading` 遮罩（会挡住点击但读值仍可行）——先等它消失再断言。
+      await dialog.locator('.el-loading-mask').waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {})
+      for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+        await b87WaitInputValue(
+          playerPage,
+          dialog.locator(`[data-testid="my-card-attr-${key}"] input`),
+          race[key],
+          `玩家建卡选完种族后 ${key} 输入框应自动填成种族值 ${race[key]}（批次 97：切种族 = 整块重置）`
+        )
+      }
       const strengthRoot = dialog.locator('[data-testid="my-card-attr-strength"]')
       const strengthInput = strengthRoot.locator('input')
-      must(
-        (await strengthInput.inputValue()) === '',
-        `点「−」前五项应都是未填状态：力量输入框实际「${await strengthInput.inputValue()}」`
-      )
       const pointsSummary = dialog.locator('[data-testid="my-card-points-summary"]')
-      await strengthRoot.locator('.el-input-number__decrease').click()
-      await b87WaitInputValue(
-        playerPage,
-        strengthInput,
-        race.strength,
-        `玩家建卡：空值点「−」后力量应落到种族值 ${race.strength}（不是 0）`
-      )
+      // 已分配仍是 0（五项恰好等于种族值 = 「一点没分配」，§42 R2 的合法态）
       await b35WaitText(
         playerPage,
         pointsSummary,
         (t) => /已分配\s*0\s*点/.test(t) && /剩余\s*10\s*点/.test(t),
-        '玩家建卡点「−」后汇总应是「已分配 0 点 · 剩余 10 点」'
+        '玩家建卡选完种族（五项 = 种族值）后汇总应是「已分配 0 点 · 剩余 10 点」'
+      )
+      // 已经落在种族值上时点「−」：不得更低（Element Plus 的 min 会把 decrease 按钮判为 disabled，
+      // 断言的是「值不变」，这正是旧口径「空值点 − 落到种族值」在新口径下的等价保留断言）。
+      await strengthRoot.locator('.el-input-number__decrease').click()
+      await playerPage.waitForTimeout(150)
+      const afterFirstMinus = await strengthInput.inputValue()
+      must(
+        afterFirstMinus === String(race.strength),
+        `玩家建卡五项已 = 种族值时点「−」不得更低（应仍是 ${race.strength}）：实际 ${JSON.stringify(
+          afterFirstMinus
+        )}`
       )
 
       // 再点「−」不更低
@@ -28422,18 +28526,33 @@ await check(
       const npcStrengthRoot = npcDialog.locator('[data-testid="npc-attr-strength"]')
       const npcStrengthInput = npcStrengthRoot.locator('input')
       const npcSummary = npcDialog.locator('[data-testid="npc-points-summary"]')
+      // ---------- ⑥-1（批次 97 校正 / §90.3 第 3 条 / §42 R3）----------
+      // 旧断言是「NPC 建卡选种族后五项仍空、点「−」才落到种族值」。新口径下**选种族即整块填满五项**，
+      // 所以先把新行为钉住（五项逐项 = 实读种族值），再保留「点「−」不更低」这条核心输入约束。
+      // 属性区在种族值表加载完成前有 `v-loading` 遮罩（会挡住 decrease 按钮的点击）——先等它消失。
+      await npcDialog.locator('.el-loading-mask').waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {})
+      for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+        await b87WaitInputValue(
+          page,
+          npcDialog.locator(`[data-testid="npc-attr-${key}"] input`),
+          race[key],
+          `NPC 建卡选完种族后 ${key} 输入框应自动填成种族值 ${race[key]}（批次 97：切种族 = 整块重置）`
+        )
+      }
+      // 已经落在种族值上时点「−」：值不变（min 让 decrease 变成 disabled），不出现 0 / 负数
       await npcStrengthRoot.locator('.el-input-number__decrease').click()
-      await b87WaitInputValue(
-        page,
-        npcStrengthInput,
-        race.strength,
-        `NPC 建卡：空值点「−」后力量应落到种族值 ${race.strength}（不出现 0 / 负数）`
+      await page.waitForTimeout(150)
+      must(
+        (await npcStrengthInput.inputValue()) === String(race.strength),
+        `NPC 建卡五项已 = 种族值时点「−」不得更低（应仍是 ${race.strength}）：实际 ${JSON.stringify(
+          await npcStrengthInput.inputValue()
+        )}`
       )
       await b35WaitText(
         page,
         npcSummary,
-        (t) => /已分配\s*0\s*点/.test(t) && /剩余\s*10\s*点/.test(t),
-        'NPC 建卡点「−」后汇总应是「已分配 0 点 · 剩余 10 点」'
+        (t) => /总额度\s*10/.test(t) && /已分配\s*0\s*点/.test(t) && /剩余\s*10\s*点/.test(t),
+        'NPC 建卡选种族（五项 = 种族值）后汇总应是「总额度 10 · 已分配 0 点 · 剩余 10 点」'
       )
       // 再点「−」不更低
       await npcStrengthRoot.locator('.el-input-number__decrease').click()
@@ -28454,8 +28573,8 @@ await check(
       await b35WaitText(
         page,
         npcSummary,
-        (t) => /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
-        'NPC 建卡五项合计 10 点后汇总应是「已分配 10 点 · 剩余 0 点」'
+        (t) => /总额度\s*10/.test(t) && /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
+        'NPC 建卡五项合计 10 点后汇总应是「总额度 10 · 已分配 10 点 · 剩余 0 点」'
       )
       // 剩余 0 时再点「+」：被 max 夹住（不会变成 11 点 / 剩余 -1）
       await npcStrengthRoot.locator('.el-input-number__increase').click()
@@ -28470,8 +28589,8 @@ await check(
       await b35WaitText(
         page,
         npcSummary,
-        (t) => /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
-        'NPC 建卡超点被夹住后汇总仍应是「已分配 10 点 · 剩余 0 点」'
+        (t) => /总额度\s*10/.test(t) && /已分配\s*10\s*点/.test(t) && /剩余\s*0\s*点/.test(t),
+        'NPC 建卡超点被夹住后汇总仍应是「总额度 10 · 已分配 10 点 · 剩余 0 点」'
       )
       const npcDialogText = await npcDialog.innerText()
       must(
@@ -29156,6 +29275,475 @@ await check(
     const errs = pageErrors.slice(before)
     must(errs.length === 0, `上限公式这条链路不该有未捕获异常：${errs.join(' | ')}`)
     await page.screenshot({ path: path.join(OUT, '137-b96-cap-formula.png') })
+  }
+)
+
+// =====================================================================================
+// 判据 138（批次 97 / D120；契约 §90.3 / §90.5；业务规则契约 §42 R1–R4）
+//
+// 用户 2026-11-12 四点原话：
+//   1.「切换种族时，种族值应该直接填入五维属性中，且作为最小值。」
+//   2.「等级不能是负数，等级变化时剩余可分配属性点也应该同步变化。」
+//   3.「这里需要能调整职业等级。」
+//   4.「MCP的能力记得同步更新」（MCP 侧由后端 `CreateNumericQuotaFlowTest` 覆盖，本判据只验界面）。
+//
+// **自包含夹具**：管理员自建两个种族 A / B（五项种族值都 > 0 且**互不相同**）。
+// 为什么 B 必须有一项**比 A 小**（力量 6→2、精神 4→1）：这才是「整块重置」区别于「只往高里抬」的判据——
+// 若实现退化成「只抬到种族值」，从 A 切到 B 时力量会停在 6（> B 的 2）而不会被改写，本条立刻红。
+//
+// ⚠️ 口径要点（契约 §90.3 第 3 条）：切种族是**无条件整块重置**，没配种族值的种族 → 五项填 0；
+// 「一律填入」没有例外。唯一不写的一档是「raceId 还没选 / 种族值表没读到」（此时无从谈起"该种族的种族值"），
+// 所以本条的每一项「五项 = 种族值」断言都**先选好种族**再做。
+//
+// ⚠️ 另一条口径（§90.3 第 4 条）：**`Σ = 0` 合法**——五项恰好等于种族值（一点没分配）可以直接建卡。
+// 本条第 ⑤ 步就故意走这条路（不分配、直接创建），顺带钉住这个例外，而不是把它当非法态。
+// =====================================================================================
+
+const B97_RACE_A_NAME = `批次97种族A-${RUN}`
+const B97_RACE_B_NAME = `批次97种族B-${RUN}`
+/** A：力量 6 / 体质 5 / 精神 4 / 敏捷 3 / 魅力 2。 */
+const B97_RACE_A_ATTRS = { strength: 6, constitution: 5, spirit: 4, agility: 3, charm: 2 }
+/**
+ * B：力量 2 / 体质 7 / 精神 1 / 敏捷 5 / 魅力 4。
+ * 力量与精神**比 A 小**（整块重置的判据），体质 / 敏捷 / 魅力比 A 大（顺带验「该抬的也要抬」）。
+ */
+const B97_RACE_B_ATTRS = { strength: 2, constitution: 7, spirit: 1, agility: 5, charm: 4 }
+const B97_NPC_NAME = `批次97数值口径NPC-${RUN}`
+/** 职业等级夹具：2 → 生命 / 精神上限里含 `floor(2/2) = 1`（契约 §89 / §90.1）。 */
+const B97_PROFESSION_LEVEL = 2
+/** 五个属性键（与 `attrRules.NPC_ATTR_KEYS` 同序）。 */
+const B97_ATTR_KEYS = ['strength', 'constitution', 'spirit', 'agility', 'charm']
+
+await check(
+  '138（批次 97，契约 §90.3 / §90.5 / 业务规则 §42 R1–R4，D120）：等级夹负到 0（不出现负数等级）、额度随等级（等级 1 → 总额度 10、等级 3 → 总额度 20 且剩余同步 20）、两个自建种族切换时五项**整块重置**为新种族值（含较小项被改写）、职业等级（无职业 disabled 且显示 0、有职业填 2 → 建卡回读 professionLevel 2 且生命 / 精神上限含 floor(2/2)=1）、空分配 Σ=0 可建卡；负控：无职业给职业等级 / 等级为负 / 职业等级为负 → 400/40000',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 夹具：管理员自建两个五项都 > 0 的种族（A / B 逐项不同） ----------
+    const adminSession = await b35NewSession('管理员-批次97')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      const raceAId = await b32CreateRace(adminSession.page, B97_RACE_A_NAME, B97_RACE_A_ATTRS)
+      const raceBId = await b32CreateRace(adminSession.page, B97_RACE_B_NAME, B97_RACE_B_ATTRS)
+      must(!!raceAId && !!raceBId, '判据 138 前置（两个自建种族）应已建好')
+      must(
+        adminSession.errors.length === 0,
+        `管理员建种族链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
+      )
+    } finally {
+      await adminSession.context.close()
+    }
+
+    // ---------- ② 种族值 / 职业按**接口实读**（不把填进去的数字抄进断言） ----------
+    const attrsProbe = await apiProbe(page, '/api/race-attrs', 'GET')
+    must(
+      attrsProbe.status === 200 && attrsProbe.body?.code === 0,
+      `读种族值应成功（登录即可，§25.5）：${attrsProbe.status}/${JSON.stringify(attrsProbe.body)}`
+    )
+    /** 按种族名取五项（行 / NULL 按 0 读，§25.1），并断言「五项 = 写入值且都 > 0」。 */
+    const readRace = (raceName, written) => {
+      const row = (attrsProbe.body?.data ?? []).find((r) => r.raceName === raceName)
+      must(
+        !!row,
+        `GET /api/race-attrs 应含夹具种族「${raceName}」：实际 ${JSON.stringify(
+          (attrsProbe.body?.data ?? []).map((r) => r.raceName)
+        )}`
+      )
+      const numbers = {}
+      for (const key of B97_ATTR_KEYS) {
+        const value = typeof row[key] === 'number' && Number.isFinite(row[key]) ? row[key] : 0
+        must(
+          value === written[key],
+          `夹具种族「${raceName}」实读 ${key} 应 = 写入值 ${written[key]}：实际 ${JSON.stringify(value)}`
+        )
+        must(
+          value > 0,
+          `夹具种族的五项种族值必须都 > 0（0 值时「空白」与「填 0」无法区分，判据失效）：「${raceName}」${key}=${JSON.stringify(
+            value
+          )}`
+        )
+        numbers[key] = value
+      }
+      return { raceId: row.raceId, numbers }
+    }
+    const raceA = readRace(B97_RACE_A_NAME, B97_RACE_A_ATTRS)
+    const raceB = readRace(B97_RACE_B_NAME, B97_RACE_B_ATTRS)
+    must(
+      raceA.raceId !== raceB.raceId,
+      '两个夹具种族必须是不同的 raceId（否则"切种族"这一步根本没有发生）'
+    )
+    // 判据前提：B 至少有两项**比 A 小**（「整块重置」与「只抬不降」的唯一区分点）
+    const decreasedKeys = B97_ATTR_KEYS.filter((key) => raceB.numbers[key] < raceA.numbers[key])
+    must(
+      decreasedKeys.length > 0,
+      `夹具必须让种族 B 至少一项**小于** A（否则"整块重置"与"只抬到种族值"行为一致，判据抓不到回归）：` +
+        `A=${JSON.stringify(raceA.numbers)} B=${JSON.stringify(raceB.numbers)}`
+    )
+
+    // 职业夹具：读一个启用中的职业（下拉显示名称、值是 ID，§27.6）
+    const professionsProbe = await apiProbe(page, '/api/professions', 'GET')
+    must(
+      professionsProbe.status === 200 && professionsProbe.body?.code === 0,
+      `读职业列表应成功（§27.1）：${professionsProbe.status}/${JSON.stringify(professionsProbe.body)}`
+    )
+    const profession = (professionsProbe.body?.data ?? [])[0]
+    must(
+      !!profession?.professionId,
+      `职业列表应至少有一个启用职业（职业等级夹具要用）：实际 ${JSON.stringify(professionsProbe.body?.data)}`
+    )
+    const professionLabel = profession.professionName?.trim() || profession.professionId
+
+    // ---------- ③ 打开「新建 NPC」：等级下限 0 / 职业等级无职业时 disabled ----------
+    // 种族值表 / 种族定义 / 职业定义都是页面挂载后**异步拉**的，先等三者都回来再开弹窗
+    // （否则拿到空下拉是时序问题）。
+    //
+    // ⚠️ **职业定义这条必须等**（首跑就红在这里）：`pickFirstOrNamedOption` 在目标文案不在选项里时
+    // 按设计**回落到 `texts[0]`**，而职业下拉的末位是「无职业」（值 = 空串）。若 `/api/professions`
+    // 还没回来，下拉里只有「无职业」一条 → 会静默选中它 → `form.professionId` 仍为空 →
+    // 职业等级输入框保持 disabled，随后「选了职业后应可编辑」这条断言就红在一个**没有发生过选中**的屏幕上。
+    // 这是夹具时序缺陷，不是产品缺陷；修法是「等选项就绪 + 缺了就直接失败」，不是放宽断言。
+    const racesLoaded = page.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/races',
+      { timeout: 15000 }
+    )
+    const raceAttrsLoaded = page.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/race-attrs',
+      { timeout: 15000 }
+    )
+    const professionsLoaded = page.waitForResponse(
+      (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/professions',
+      { timeout: 15000 }
+    )
+    await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+    await Promise.all([racesLoaded, raceAttrsLoaded, professionsLoaded])
+    await page.getByRole('button', { name: '新建 NPC' }).click()
+    const numDialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
+    await numDialog.waitFor({ state: 'visible', timeout: 15000 })
+    await numDialog.getByPlaceholder('角色名（必填）').fill(B97_NPC_NAME)
+
+    const numInput = (testId) => numDialog.locator(`[data-testid="${testId}"] input`)
+    const numSummary = numDialog.locator('[data-testid="npc-points-summary"]')
+    // 属性区在种族值表加载完成前盖着一层 `v-loading` 遮罩，会挡住输入框的点击
+    // （沿用 `b47CreateNpcViaUi` 的同一条纪律：先等遮罩消失，别把「loading 未结束」当成「输入框填不进去」）。
+    await numDialog.locator('.el-loading-mask').waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {})
+
+    // ③-1 等级填 -3 → Element Plus 的 `:min="0"` 会把它夹回 0（提交里永远不出现负数等级）
+    //
+    // 用 `fill` 而不是逐键 `typeInto`：`<input type="number">` 在中间态（只有 "-"）会把 DOM 值
+    // 规整成空串，逐键输入在那一瞬间会派发 `null`，让断言落在时序上而不是口径上。
+    await numInput('npc-level-input').fill('-3')
+    await numInput('npc-level-input').press('Tab')
+    await b87WaitInputValue(
+      page,
+      numInput('npc-level-input'),
+      '0',
+      '等级输入 -3 必须被夹回 0（契约 §90.3 第 1 条 / 业务规则 §42 R4：等级不得为负，下限 0）'
+    )
+    // 夹回 0 之后额度仍按「等级空 / 0 → 10」算（§42 R1：10 + 5 × max(0, 0 − 1)）
+    await b35WaitText(
+      page,
+      numSummary,
+      (t) => /总额度\s*10/.test(t) && /已分配\s*0\s*点/.test(t) && /剩余\s*10\s*点/.test(t),
+      '等级被夹回 0 后点数汇总应是「总额度 10 · 已分配 0 点 · 剩余 10 点」'
+    )
+
+    // ③-2 职业等级：无职业时 disabled 且显示 0（§90.3 第 5 条）
+    const profLevelInput = numInput('npc-profession-level-input')
+    await profLevelInput.waitFor({ state: 'visible', timeout: 15000 })
+    /**
+     * 「是否可编辑」改读**真实 DOM `disabled` 属性**，不用 Playwright 的 `isDisabled()`。
+     *
+     * 为什么：Element Plus 的 `el-input-number` 只在 `onMounted` 往内层 `<input>` 写一次 `aria-disabled`，
+     * 之后 `disabled` prop 翻转时**不刷新** `aria-disabled`；Playwright 的 `isDisabled()` 会读 `aria-disabled`，
+     * 于是「无职业 → 有职业」之后它**恒为 true**，`fill` / `click` 也会被 actionability（aria-disabled）挡住。
+     * 首跑就红在这里，但实测真实 `disabled` 属性已正确从 true 翻成 false —— **产品功能正常，是判据选错了信号**。
+     * 所以这里读 `el.disabled` + 属性存在性，编辑动作改走「聚焦 + 键盘输入」（真人可用路径）。
+     */
+    const profLevelDomDisabled = () =>
+      profLevelInput.evaluate((el) => el.disabled === true || el.hasAttribute('disabled'))
+    must(
+      await profLevelDomDisabled(),
+      '无职业时「职业等级」输入框必须 disabled（§90.3 第 5 条：先选职业才能填）——现在它是可编辑的'
+    )
+    must(
+      (await profLevelInput.inputValue()) === '0',
+      `无职业时「职业等级」应显示 0：实际「${await profLevelInput.inputValue()}」`
+    )
+    const profLevelNote = (await numDialog.locator('[data-testid="npc-profession-level-note"]').innerText()).trim()
+    must(
+      profLevelNote.includes('先选职业'),
+      `无职业时职业等级旁的说明应提示「先选职业」：实际「${profLevelNote}」`
+    )
+
+    // ---------- ④ 先选种族 A（**必须**先选好种族，再验"五项 = 种族值"） ----------
+    const raceSelect = numDialog.locator('[data-testid="npc-race-select"]')
+    await raceSelect.waitFor({ state: 'visible', timeout: 15000 })
+    const npcRaceOptions = await b27ReadSelectOptions(
+      page,
+      raceSelect,
+      (texts) => texts.includes(B97_RACE_A_NAME) && texts.includes(B97_RACE_B_NAME),
+      15000
+    )
+    must(
+      npcRaceOptions.includes(B97_RACE_A_NAME) && npcRaceOptions.includes(B97_RACE_B_NAME),
+      `NPC 建卡种族下拉应含两个夹具种族：实际 ${JSON.stringify(npcRaceOptions.slice(-20))}`
+    )
+    await pickFirstOrNamedOption(page, raceSelect, B97_RACE_A_NAME, 'NPC 建卡选种族 A')
+    // ④-1 选种族 = **整块填入**五项（不是留空）——用户第 1 点诉求的直接判据
+    for (const key of B97_ATTR_KEYS) {
+      await b87WaitInputValue(
+        page,
+        numInput(`npc-attr-${key}`),
+        raceA.numbers[key],
+        `选完种族 A 后 ${key} 输入框应自动填成种族值 ${raceA.numbers[key]}（§90.3 第 3 条：整块重置）`
+      )
+    }
+    await b35WaitText(
+      page,
+      numSummary,
+      (t) => /已分配\s*0\s*点/.test(t) && /剩余\s*10\s*点/.test(t),
+      '选完种族 A（五项 = 种族值，一点没分配）后汇总应是「已分配 0 点 · 剩余 10 点」'
+    )
+
+    // ④-2 等级 1 → 总额度 10；等级 3 → 总额度 20、剩余同步 20，且五项**仍是**种族值（未被改动）
+    await typeInto(numInput('npc-level-input'), '1')
+    await b35WaitText(
+      page,
+      numSummary,
+      (t) => /总额度\s*10/.test(t) && /已分配\s*0\s*点/.test(t) && /剩余\s*10\s*点/.test(t),
+      '等级 1 → 总额度 10（10 + 5 × max(0, 1 − 1)）；已分配 0、剩余 10'
+    )
+    await typeInto(numInput('npc-level-input'), '3')
+    await b35WaitText(
+      page,
+      numSummary,
+      (t) => /总额度\s*20/.test(t) && /已分配\s*0\s*点/.test(t) && /剩余\s*20\s*点/.test(t),
+      '等级 3 → 总额度 20（10 + 5 × max(0, 3 − 1)），剩余必须**同步**变成 20（用户第 2 点诉求）'
+    )
+    for (const key of B97_ATTR_KEYS) {
+      must(
+        (await numInput(`npc-attr-${key}`).inputValue()) === String(raceA.numbers[key]),
+        `只改等级不得动五项属性：${key} 应仍是种族值 ${raceA.numbers[key]}，实际 ${JSON.stringify(
+          await numInput(`npc-attr-${key}`).inputValue()
+        )}`
+      )
+    }
+
+    // ④-3 切到种族 B → 五项**整块重置**为 B 的种族值（含比 A **小**的力量 / 精神）
+    await pickFirstOrNamedOption(page, raceSelect, B97_RACE_B_NAME, 'NPC 建卡切到种族 B')
+    for (const key of B97_ATTR_KEYS) {
+      await b87WaitInputValue(
+        page,
+        numInput(`npc-attr-${key}`),
+        raceB.numbers[key],
+        `从种族 A 切到 B 后 ${key} 必须被改写成 B 的种族值 ${raceB.numbers[key]}` +
+          `（A 是 ${raceA.numbers[key]}${decreasedKeys.includes(key) ? '，B 更小 → 只抬不降的实现会卡在这里' : ''}）`
+      )
+    }
+    await b35WaitText(
+      page,
+      numSummary,
+      (t) => /总额度\s*20/.test(t) && /已分配\s*0\s*点/.test(t) && /剩余\s*20\s*点/.test(t),
+      '切种族后已分配应归 0、剩余回到额度 20（§90.3 第 3 条：整块重置 → 已分配归 0）'
+    )
+
+    // ---------- ⑤ 职业等级：选职业后启用 → 填 2 → 直接建卡（Σ = 0 合法路径） ----------
+    const professionSelect = numDialog.locator('[data-testid="npc-profession-select"]')
+    await professionSelect.waitFor({ state: 'visible', timeout: 15000 })
+    // 先**自己**确认下拉里真的有这个职业，再交给 `pickFirstOrNamedOption` 按文本全等点它。
+    // 为什么要多这一步：那个辅助在目标文案缺失时会**回落到 `texts[0]`**（这是它给"随便选一个"场景的便利），
+    // 而职业下拉的末位是「无职业」（值 = 空串）——静默回落会让"选职业"这一步**根本没有发生**，
+    // 后面「职业等级变可编辑」就会红在一张什么都没选中的屏幕上（首跑就是这么红的）。
+    // 这里先断言选项存在，缺了就带着实际选项清单失败，不再让辅助兜底。
+    const professionOptions = await b27ReadSelectOptions(
+      page,
+      professionSelect,
+      (texts) => texts.includes(professionLabel),
+      15000
+    )
+    must(
+      professionOptions.includes(professionLabel),
+      `NPC 建卡职业下拉应含夹具职业「${professionLabel}」（缺陷前置：缺了就没法验「有职业才能填职业等级」）：` +
+        `实际 ${JSON.stringify(professionOptions.slice(-20))}`
+    )
+    await pickFirstOrNamedOption(page, professionSelect, professionLabel, 'NPC 建卡选职业')
+    // 选中之后自证「确实选上了」：下拉上应显示职业名，且**不是**「无职业」
+    // （否则 disabled 不翻转的失败信息会指向错误方向）。
+    const professionShown = (await professionSelect.innerText()).trim()
+    must(
+      professionShown.includes(professionLabel) && professionShown !== '无职业',
+      `「选职业」这一步必须真的选上「${professionLabel}」（下拉回显）：实际「${professionShown}」`
+    )
+    // 有职业后输入框启用（等**真实 DOM `disabled`** 翻转，别拿"属性变了"当同步完成，也别读 aria-disabled）
+    let profLevelEnabled = false
+    for (let i = 0; i < 100; i += 1) {
+      profLevelEnabled = !(await profLevelDomDisabled())
+      if (profLevelEnabled) {
+        break
+      }
+      await page.waitForTimeout(100)
+    }
+    must(
+      profLevelEnabled,
+      `选了职业「${professionLabel}」之后「职业等级」输入框必须变成可编辑（§90.3 第 5 条：有职业才能填）——` +
+        `下拉回显「${professionShown}」，说明职业已选中但输入框没启用`
+    )
+    // 编辑动作走「聚焦 + 键盘输入」：`fill` / `click` 会被 aria-disabled 的 actionability 挡住（见上面 ③-2 的说明）。
+    await profLevelInput.evaluate((el) => el.focus())
+    await page.keyboard.press('Control+a')
+    await page.keyboard.type(String(B97_PROFESSION_LEVEL))
+    await page.keyboard.press('Tab')
+    await b87WaitInputValue(page, profLevelInput, String(B97_PROFESSION_LEVEL), '职业等级应填成 2')
+
+    // 性别必填（契约 §63.4）：数值都就绪后补上，再提交
+    const numGender = numDialog.locator('[data-testid="npc-gender-select"]')
+    if (await numGender.isVisible().catch(() => false)) {
+      await pickFirstOrNamedOption(page, numGender, '男', 'NPC 建卡选性别')
+    }
+    // 五项此刻正好等于种族 B 的种族值 → 已分配 0 → 「一点没分配」是**合法**态（§90.3 第 4 条例外），
+    // 所以这里客户端预检不应报错、可以直接创建。
+    const precheckBeforeCreate = numDialog.locator('[data-testid="npc-precheck-error"]')
+    must(
+      !(await precheckBeforeCreate.isVisible().catch(() => false)),
+      '选完种族 B（五项 = 种族值、已分配 0）是合法状态，不该出现拦截红字（§90.3 第 4 条：Σ = 0 合法）——' +
+        `实际「${(await precheckBeforeCreate.innerText().catch(() => '')).trim()}」`
+    )
+    let createPosts = 0
+    const countCreatePost = (request) => {
+      if (request.method() === 'POST' && request.url().includes('/api/npc-characters')) createPosts += 1
+    }
+    page.on('request', countCreatePost)
+    const postsBeforeCreate = createPosts
+    await numDialog.locator('[data-testid="npc-create-submit"]').click()
+    await numDialog.waitFor({ state: 'hidden', timeout: 20000 }).catch(async () => {
+      const errText = (await precheckBeforeCreate.innerText().catch(() => '')) ?? ''
+      const flash = (await page.locator('.el-message').allInnerTexts()).join(' | ')
+      throw new Error(
+        `Σ = 0 的合法建卡没提交成功（期望弹窗关闭）：表单提示=${JSON.stringify(errText)}；页面提示=${JSON.stringify(flash)}`
+      )
+    })
+    page.off('request', countCreatePost)
+    must(
+      createPosts === postsBeforeCreate + 1,
+      `合法建卡必须真的发出一次建卡请求：期望 +1，实际 ${postsBeforeCreate} → ${createPosts}`
+    )
+
+    // ---------- ⑥ 接口回读：等级 3 / 职业等级 2 / 五项 = 种族 B 值 / 上限含 floor(2/2) = 1 ----------
+    await waitForRowText(page, B97_NPC_NAME)
+    const listProbe = await apiProbe(page, '/api/npc-characters', 'GET')
+    const created = (listProbe.body?.data ?? []).find((c) => c.characterName === B97_NPC_NAME)
+    must(!!created, `刚创建的 NPC 应出现在 GET /api/npc-characters：${B97_NPC_NAME}`)
+    const detailView = await b31Ok(
+      page,
+      `/api/npc-characters/${created.characterId}`,
+      'GET',
+      undefined,
+      '读新建 NPC 详情'
+    )
+    for (const key of B97_ATTR_KEYS) {
+      must(
+        detailView[key] === raceB.numbers[key],
+        `接口回读 ${key} 应 = 种族 B 的种族值 ${raceB.numbers[key]}（Σ = 0 路径不分配）：实际 ${JSON.stringify(
+          detailView[key]
+        )}`
+      )
+    }
+    must(
+      detailView.level === 3,
+      `接口回读等级应为 3（提交的就是 3）：实际 ${JSON.stringify(detailView.level)}`
+    )
+    must(
+      detailView.professionLevel === B97_PROFESSION_LEVEL,
+      `接口回读 professionLevel 应为 ${B97_PROFESSION_LEVEL}（§90.1：有职业才写这一列）：实际 ${JSON.stringify(
+        detailView.professionLevel
+      )}`
+    )
+    must(
+      detailView.professionId === profession.professionId,
+      `接口回读 professionId 应 = 下拉选中的职业 ID：期望 ${profession.professionId}，实际 ${JSON.stringify(
+        detailView.professionId
+      )}`
+    )
+    // §89 上限公式（职业等级项 = floor(职业等级 / 2) = floor(2/2) = 1）：
+    //   生命上限 = 体质×10 + 等级 + 1 + 种族体质族值；精神上限同式（种族精神族值）
+    const profHalf = Math.floor(B97_PROFESSION_LEVEL / 2)
+    const expectHealth = raceB.numbers.constitution * 10 + 3 + profHalf + raceB.numbers.constitution
+    const expectSpirit = raceB.numbers.spirit * 10 + 3 + profHalf + raceB.numbers.spirit
+    const expectStamina = 3 * 2 + raceB.numbers.agility
+    must(
+      profHalf === 1,
+      `夹具前提：职业等级 ${B97_PROFESSION_LEVEL} 的 floor(职业等级/2) 必须是 1（才是「含该职业项」的证据），实际 ${profHalf}`
+    )
+    must(
+      detailView.maxHealthPoint === expectHealth &&
+        detailView.healthPoint === expectHealth &&
+        detailView.maxSpiritPoint === expectSpirit &&
+        detailView.spiritPoint === expectSpirit &&
+        detailView.maxStaminaPoint === expectStamina &&
+        detailView.staminaPoint === expectStamina,
+      `生命 / 精神上限必须含职业等级项 floor(${B97_PROFESSION_LEVEL}/2) = ${profHalf}（契约 §89 / §90.1）：` +
+        `期望生命 ${expectHealth}（${raceB.numbers.constitution}×10 + 等级 3 + ${profHalf} + 种族体质 ${raceB.numbers.constitution}）、` +
+        `精神 ${expectSpirit}、体力 ${expectStamina}（等级×2 + 敏捷 ${raceB.numbers.agility}）；实际 ${JSON.stringify({
+          maxHealthPoint: detailView.maxHealthPoint,
+          healthPoint: detailView.healthPoint,
+          maxSpiritPoint: detailView.maxSpiritPoint,
+          spiritPoint: detailView.spiritPoint,
+          maxStaminaPoint: detailView.maxStaminaPoint,
+          staminaPoint: detailView.staminaPoint
+        })}`
+    )
+
+    // ---------- ⑦ 服务端负控（不靠前端拦）：无职业给职业等级 / 等级为负 / 职业等级为负 ----------
+    const required = await cardRequiredFields(page)
+    const noProfessionButLevel = await apiProbe(page, '/api/npc-characters', 'POST', {
+      characterName: `${B97_NPC_NAME}-无职业带等级`,
+      ...required,
+      level: 1,
+      professionLevel: 2
+    })
+    must(
+      noProfessionButLevel.status === 400 && noProfessionButLevel.body?.code === 40000,
+      `无职业却提交 professionLevel 必须 400/40000（§90.1 第 3 条）——且 0 也算非空、这里用的是 2：实际 ${
+        noProfessionButLevel.status
+      }/${noProfessionButLevel.body?.code}/${JSON.stringify(noProfessionButLevel.body?.message)}`
+    )
+    const negativeLevel = await apiProbe(page, '/api/npc-characters', 'POST', {
+      characterName: `${B97_NPC_NAME}-负等级`,
+      ...required,
+      level: -3
+    })
+    must(
+      negativeLevel.status === 400 && negativeLevel.body?.code === 40000,
+      `等级为负必须 400/40000（§90.1 第 1 条，服务端兜底）：实际 ${negativeLevel.status}/${
+        negativeLevel.body?.code
+      }/${JSON.stringify(negativeLevel.body?.message)}`
+    )
+    const negativeProfessionLevel = await apiProbe(page, '/api/npc-characters', 'POST', {
+      characterName: `${B97_NPC_NAME}-负职业等级`,
+      ...required,
+      level: 1,
+      professionId: profession.professionId,
+      professionLevel: -1
+    })
+    must(
+      negativeProfessionLevel.status === 400 && negativeProfessionLevel.body?.code === 40000,
+      `职业等级为负必须 400/40000（§90.1 第 2 条）——判据顺序在「无职业」之前：实际 ${
+        negativeProfessionLevel.status
+      }/${negativeProfessionLevel.body?.code}/${JSON.stringify(negativeProfessionLevel.body?.message)}`
+    )
+    // 被拒后不落库（三笔都得查一遍，避免"报错了但其实写进去了"）
+    const listAfterNegative = await apiProbe(page, '/api/npc-characters', 'GET')
+    const rejectedNames = [`${B97_NPC_NAME}-无职业带等级`, `${B97_NPC_NAME}-负等级`, `${B97_NPC_NAME}-负职业等级`]
+    const leaked = (listAfterNegative.body?.data ?? []).filter((c) => rejectedNames.includes(c.characterName))
+    must(
+      leaked.length === 0,
+      `被服务端拒掉的三笔建卡都不得落库：实际出现 ${JSON.stringify(leaked.map((c) => c.characterName))}`
+    )
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `等级 / 额度 / 切种族 / 职业等级这条链路不该有未捕获异常：${errs.join(' | ')}`)
+    await page.screenshot({ path: path.join(OUT, '138-b97-create-numeric-caliber.png') })
   }
 )
 

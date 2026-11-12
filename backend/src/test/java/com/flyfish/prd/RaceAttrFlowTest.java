@@ -147,7 +147,7 @@ class RaceAttrFlowTest extends AbstractApiTest {
                 "strength", 4, "constitution", 11, "spirit", 0, "agility", 0, "charm", 0), shop);
         assertThat(below.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(below.getBody().get("code")).isEqualTo(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID.code());
-        // 文案必须点到「种族值」：否则「合计 ≠ 10」也返回同一个码，这条判据就分不清两支
+        // 文案必须点到「种族值」：否则「超额」也返回同一个码，这条判据就分不清两支
         assertThat(String.valueOf(below.getBody().get("message"))).contains("种族值");
 
         // 恰好「种族值 + 10 点」→ 成功：力量 5 正好等于种族值（分配 0），体质 10 分到 10 点；

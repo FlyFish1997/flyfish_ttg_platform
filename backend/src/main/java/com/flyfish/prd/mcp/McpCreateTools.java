@@ -171,15 +171,19 @@ public class McpCreateTools {
 
     @McpTool(name = "create_npc_character",
             description = "新建一张 **NPC 角色卡**（玩家卡不开放）。返回角色视图。"
-                    + "六项数值全可不填：不填就是「不写数值」，与手动建卡口径一致。"
+                    + "数值七项全可不填：不填就是「不写数值」，与手动建卡口径一致。"
+                    + "等级不得为负（≥ 0）；五项属性五项同给同省，"
+                    + "合计不得超过额度 10 + 5 × max(0, 等级 − 1)；"
+                    + "无职业（不传 professionId）不能给职业等级 professionLevel。"
                     + "新卡从草稿态起步，启用要走界面 / REST。仅店家/管理员可用（与 REST 同一套权限）。",
             annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false,
                     idempotentHint = false, openWorldHint = false))
     public String createNpcCharacter(McpToolInputs.CreateNpcCharacterInput input) {
         assertShopRole();
-        // 六项全空 = 旧请求（服务层 applyNumbers 是空操作），所以这里不补任何默认值
+        // 数值全空 = 旧请求（服务层 applyNumbers 是空操作），所以这里不补任何默认值。
+        // 批次 97 / 契约 §90.4 第 1 条：职业等级原样透传，"无职业不能给职业等级"由服务层判 40000。
         CharacterDtos.CharacterNumbers numbers = new CharacterDtos.CharacterNumbers(
-                input.level(), input.strength(), input.constitution(),
+                input.level(), input.professionLevel(), input.strength(), input.constitution(),
                 input.spirit(), input.agility(), input.charm());
         CharacterDtos.NpcCharacterView view = characterService.viewOf(
                 characterService.create(CurrentUser.id(), input.characterName(), input.gender(),

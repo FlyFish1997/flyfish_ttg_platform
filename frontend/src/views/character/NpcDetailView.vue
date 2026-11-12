@@ -24,6 +24,7 @@ import {
   NPC_ATTR_KEYS,
   NPC_ATTR_LABELS,
   RACE_ATTR_ZERO,
+  quotaOf,
   raceNumbersOf,
   type NpcAttrKey,
   type RaceAttrNumbers
@@ -364,8 +365,13 @@ const effectiveLevel = computed(() => Math.max(0, numberForm.level ?? 0))
 /** 属性上限（表单动态值）= 等级 × 10；等级空按 0。 */
 const attrCapForForm = computed(() => effectiveLevel.value * 10)
 
-/** 属性点总额度 = 10 + 5 × max(0, 等级 − 1)（§88.1 校验 7 / §40 R2）。 */
-const quota = computed(() => 10 + 5 * Math.max(0, effectiveLevel.value - 1))
+/**
+ * 属性点总额度 = `10 + 5 × max(0, 等级 − 1)`（§88.1 校验 7 / 业务规则 §40 R2）。
+ *
+ * 批次 97 起公式的唯一实现对在 `attrRules#quotaOf`（与后端 `CharacterService#quotaOf` 同式），
+ * 本页只调用、不再自己算一遍——**数值与行为一字不变**（编辑入口额度仍随等级走）。
+ */
+const quota = computed(() => quotaOf(effectiveLevel.value))
 
 /** 已分配 = Σ(属性 − 种族值)（表单当前值；§88.3 第 2 条）。 */
 const assigned = computed(() => {
@@ -483,7 +489,8 @@ const numberIssues = computed<NumberIssue[]>(() => {
 
     const levelForCheck = patch.level ?? numbersOriginal.value.level
     const capForCheck = Math.max(0, levelForCheck) * 10
-    const quotaForCheck = 10 + 5 * Math.max(0, levelForCheck - 1)
+    // 额度公式走 attrRules#quotaOf（唯一实现，§42 R1）；本页「只拦超过额度」的后端口径不变。
+    const quotaForCheck = quotaOf(levelForCheck)
 
     // 5. 任一项低于种族值 → 40010
     for (const key of NPC_ATTR_KEYS) {

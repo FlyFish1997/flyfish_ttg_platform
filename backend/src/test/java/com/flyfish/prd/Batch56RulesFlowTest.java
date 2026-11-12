@@ -530,14 +530,16 @@ class Batch56RulesFlowTest extends AbstractApiTest {
     /**
      * 建一张带数值的 NPC 卡（等级 + 五项属性；体力两列由服务端按旧公式落点）。
      *
-     * 五项属性受「自由分配固定 10 点」约束（业务规则 §4.5 第 2 条）：这里固定
-     * 力量 / 体质 / 精神各 1，魅力补足到 10，**敏捷由参数给**——方便按等级×2+敏捷推上限。
+     * 五项属性受**额度**约束（批次 97 / 契约 §90.1 第 7 条：额度 = `10 + 5 × max(0, 等级 − 1)`，
+     * 后端只拦超过）：这里固定力量 / 体质 / 精神各 1，魅力补足到 **10**，
+     * **敏捷由参数给**——方便按等级×2+敏捷推上限。合计恒 10，在额度内
+     * （等级 1 恰为 10、等级 2/3 额度更大，故不必按等级改夹具）。
      */
     private String newNpcCardWithNumbers(String token, String name, int level, int agility) {
         int charisma = 10 - 3 - agility;
         ResponseEntity<Map> resp = post("/api/npc-characters", body(
                 "characterName", name + "_" + suffix,
-                // 夹具种族没有 T_RACE_ATTR 行 → 五项种族值按 0 读，下面的分配合计正好 10 点
+                // 夹具种族没有 T_RACE_ATTR 行 → 五项种族值按 0 读，下面的分配合计正好 10 点（额度之内）
                 "gender", "M", "raceId", fixtureRaceId(),
                 "level", level,
                 "strength", 1, "constitution", 1, "spirit", 1, "agility", agility, "charm", charisma), token);

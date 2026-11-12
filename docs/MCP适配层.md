@@ -100,7 +100,7 @@ MCP SDK 用 Jackson 3（`mcp-json-jackson3`），与 Boot 4 自带的一致。
 | `create_scenario_chapter` | `scenarioId`、`chapterNo`、`chapterName` / `chapterContent` | 在某剧本下新建章节 |
 | `create_map` | `chapterId`、`mapName`、`rowCount`、`colCount`、`mapType` / `effectDesc` | 给某章节新建地图（含格子） |
 | `create_building` | `buildingName`、`cells`（每格 `rowNo`/`colNo`/`cellType` 必填）/ `buildingDesc`、`destructible`、逐格 `passable`/`moveCost`/`effectDesc`/`isEntrance` | 新建建筑形状 |
-| `create_npc_character` | `characterName`、`gender`、`raceId` / `professionId`、`portraitUrl`、`background`、`level` 与五项属性 | **只建 NPC 卡**（玩家卡不开放） |
+| `create_npc_character` | `characterName`、`gender`、`raceId` / `professionId`、`portraitUrl`、`background`、`level`、`professionLevel` 与五项属性 | **只建 NPC 卡**（玩家卡不开放）。批次 97 / 契约 §90.4：`level` 须 ≥ 0；五项属性合计**不得超过**额度 `10 + 5 × max(0, 等级 − 1)`（超出 → `400/40010`）；**无职业（不传 `professionId`）不得传 `professionLevel`**（`400/40000`） |
 | `create_item` | `itemName`、`itemType`、`volume` / 其余 17 项（`armorPart`、`capacity`、`weaponDamage`、`effects`、`buffs` …） | 新建物品定义 |
 | `create_skill` | `skillName`、`skillType`、`skillLevel` / 其余 13 项（`costPointType`、`useRange`、`effects`、`buffs` …） | 新建技能定义 |
 | `create_talent` | `talentName`、`talentType`、`talentLevel` / 其余 5 项（`effectDesc`、`firstStrike`、`iconUrl`、`effects`） | 新建天赋定义 |
@@ -559,6 +559,12 @@ create_item：itemName、itemType、volume
 create_skill：skillName、skillType、skillLevel
 create_talent：talentName、talentType、talentLevel
 其余字段可选。不要传 creatorId / userId / ownerId / status / characterKind（由服务端定）。
+
+【四之二、create_npc_character 的数值口径】（批次 97 / 契约 §90.4）
+level 必须 ≥ 0（为负 → 40000）。
+五项属性要传就五项一起传；合计不得超过额度 10 + 5 × max(0, 等级 − 1)（等级不传按 0 → 额度 10），
+超出 → 400/40010。少于额度是允许的（后端宽松，界面才会要求刚好用完）。
+professionLevel 只有传了 professionId 时才能传（无职业给职业等级 → 400/40000）。
 
 【五、写完要读回】
 每次 create_* 成功后，用对应的 list_* 读一遍，把返回的**真实 ID 与名称**报给用户。

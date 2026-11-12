@@ -30,12 +30,13 @@ public final class CharacterDtos {
     /**
      * 建 NPC 卡（契约 §5 + §25.2）。
      *
-     * 身份类 6 项之外，（契约 §25）新增**可选**数值输入：等级 + 五项属性。
+     * 身份类 6 项之外，（契约 §25）新增**可选**数值输入：等级 + 五项属性；
+     * （批次 97 / 契约 §90.1）再新增可选的**职业等级** `professionLevel`。
      * 注意这里**没有** `max_*`、也没有三种资源点的当前值——契约 §25.2 明说
      * 「客户端不得提交上限与当前值」，它们由服务端按 §25.3 推导。
      *
-     * 六项都不挂 Bean Validation：等级为负 / 属性只给一部分 / 属性为负都报 `40000`，
-     * 而「哪一条先判」是契约 §25.2 的**顺序**要求（1→2→3→4→5），
+     * 七项都不挂 Bean Validation：等级为负 / 职业等级为负 / 无职业给职业等级 / 属性只给一部分 /
+     * 属性为负都报 `40000`，而「哪一条先判」是契约 §25.2 + §90.1 的**顺序**要求（1→9），
      * 交给 `@Min` 会把顺序交给框架，报出的 message 也不再是契约里那几句。
      */
     public record CreateNpcCharacterRequest(
@@ -69,6 +70,15 @@ public final class CharacterDtos {
 
             Integer level,
 
+            /**
+             * 职业等级（批次 97，契约 §90.1）：可选、**不得为负**；**本次请求的 `professionId`
+             * 为空 / 空白时不得提交**（无职业不能有职业等级）。
+             *
+             * <p>为什么不挂 Bean Validation：与等级 / 属性同一条纪律——「哪一条先判」是
+             * 契约 §90.1 校验顺序（1→9）的判据，交给 `@Min` 会把顺序与文案交给框架。
+             */
+            Integer professionLevel,
+
             Integer strength,
 
             Integer constitution,
@@ -79,22 +89,35 @@ public final class CharacterDtos {
 
             Integer charm) {
 
-        /** 把请求里的数值 6 项打包给服务层（服务层只认这个值对象，不认 DTO）。 */
+        /** 把请求里的数值 7 项打包给服务层（服务层只认这个值对象，不认 DTO）。 */
         public CharacterNumbers numbers() {
-            return new CharacterNumbers(level, strength, constitution, spirit, agility, charm);
+            return new CharacterNumbers(level, professionLevel,
+                    strength, constitution, spirit, agility, charm);
         }
     }
 
     /**
-     * 建卡时的数值输入（契约 §25.2 / §28.2）。**六项全可空**，`null` 表示"这次没给"；
-     * 六项全空就是旧请求，服务层一个字符都不写（所以不需要额外常量）。
+     * 建卡时的数值输入（契约 §25.2 / §28.2；批次 97 / §90.1 起增加 `professionLevel`）。
+     * **七项全可空**，`null` 表示"这次没给"；七项全空就是旧请求，服务层一个字符都不写
+     * （所以不需要额外常量）。
      *
-     * 放在这里而不是散成 6 个方法参数：`CharacterService.create` / `createPlayer` 的签名已经很长，
-     * 再摊开 6 个 Integer 之后「哪一项是体质、哪一项是精神」就只能靠顺序，
+     * 放在这里而不是散成 7 个方法参数：`CharacterService.create` / `createPlayer` 的签名已经很长，
+     * 再摊开 7 个 Integer 之后「哪一项是体质、哪一项是精神」就只能靠顺序，
      * 而这两项在字段名上只差一个字母。
+     *
+     * <p>**玩家卡**（`POST /api/characters`）的请求 record 里没有 `professionLevel`
+     * （职业固定「无职业」、等级固定 1，契约 §80.1），所以玩家卡这条路传 `null`——
+     * 「无职业不能有职业等级」的判据因此在玩家卡上恒不触发。
      */
     public record CharacterNumbers(
             Integer level,
+            /**
+             * 职业等级（批次 97，契约 §90.1）：`null` = 这次没给。
+             *
+             * <p>组件位置在 `level` 之后，是为了让「等级 → 职业等级」这一对语义相邻：
+             * 两者都是「阶」而不是「值」，且都影响属性点额度 / 上限公式。
+             */
+            Integer professionLevel,
             Integer strength,
             Integer constitution,
             Integer spirit,
@@ -126,10 +149,13 @@ public final class CharacterDtos {
          * 换一个**等级**、其余数值不变（批次 83 / D104，契约 §80.1 / 业务规则 §36 R2）。
          *
          * 玩家卡建卡要把等级强制成 1、同时**保留请求里的五属性**——写在这里而不是让控制器
-         * 手搓 `new CharacterNumbers(...)`（6 个参数只差一个字母，顺序写错编译器不会报）。
+         * 手搓 `new CharacterNumbers(...)`（7 个参数只差一个字母，顺序写错编译器不会报）。
+         *
+         * <p>职业等级**原样带过**（玩家卡这条路上它恒为 `null`：请求 record 里没有这一项）。
          */
         public CharacterNumbers withLevel(Integer level) {
-            return new CharacterNumbers(level, strength, constitution, spirit, agility, charm);
+            return new CharacterNumbers(level, professionLevel,
+                    strength, constitution, spirit, agility, charm);
         }
     }
 
@@ -242,6 +268,9 @@ public final class CharacterDtos {
      * 数值 6 项（等级 + 五属性）与 NPC 那套**字段名、约束、校验顺序完全一致**（契约 §25.2 / §28.2），
      * 所以同样不挂 Bean Validation：顺序（1→2→3→4→5）是契约判据、错误 message 也是契约里的句子，
      * 交给框架就把顺序与文案交给了框架。`max_*` 与资源点当前值仍然没有——服务端推导（§25.3）。
+     *
+     * <p>（批次 97 / 契约 §90.1 末段）**刻意没有** `professionLevel`：玩家卡职业固定「无职业」、
+     * 等级固定 1，服务端走 `numbers().withLevel(1)` 时职业等级传 `null`。
      */
     public record CreatePlayerCharacterRequest(
             @jakarta.validation.constraints.NotBlank
@@ -277,9 +306,16 @@ public final class CharacterDtos {
 
             Integer charm) {
 
-        /** 把请求里的数值 6 项打包给服务层（服务层只认这个值对象，不认 DTO）。 */
+        /**
+         * 把请求里的数值 6 项打包给服务层（服务层只认这个值对象，不认 DTO）。
+         *
+         * <p>**职业等级传 `null`**：玩家卡请求里没有这个字段（职业固定「无职业」，契约 §90.1 末段 /
+         * §80.1 R2），所以 `CharacterNumbers#professionLevel` 恒为空，
+         * 「无职业不能给职业等级」的判据在玩家卡这条路线上恒不触发。
+         */
         public CharacterNumbers numbers() {
-            return new CharacterNumbers(level, strength, constitution, spirit, agility, charm);
+            return new CharacterNumbers(level, null,
+                    strength, constitution, spirit, agility, charm);
         }
     }
 

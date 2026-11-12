@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * 判据编号对应 `.probe/BATCH17-KICKOFF.md` §6：
  * B1（写数值 + 派生上限）、B2（旧请求：列不写、视图 17 项按 0）、B3（只给一部分 → 40000）、
- * B4（属性为负 → 40000）、B5（合计 ≠ 10 → 40010）、B6（低于种族值 → 40010）、
+ * B4（属性为负 → 40000）、B5（**超额** → 40010、不足 → 收；批次 97 改口径）、B6（低于种族值 → 40010）、
  * B7（只给等级：列不写、视图派生按 0）、
  * B13（玩家卡**不给数值**时只写等级 1、其余视图按 0——§28.2 起玩家卡也能带数值，
  * 这条守的是「旧请求行为一字不变」的那一侧；玩家卡带数值见 {@link PlayerCharacterNumericFlowTest}）。
@@ -181,25 +181,48 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
     }
 
+    /**
+     * B5（**批次 97 按契约 §90.1 第 7 条改造**）：属性分配**超额被拒、不足被收**。
+     *
+     * <p>旧口径是「`Σ(属性 − 种族值) ≠ 10` → `40010`」，所以**少 1 点也拒**；批次 97 起额度 =
+     * `10 + 5 × max(0, 等级 − 1)`（等级空按 0 → 额度 10），后端**只拦超过**
+     * （业务规则 §42 R2「前端严格 / 后端宽松」）。于是：
+     * <ul>
+     *   <li>等级空、合计 **11** → 超额度 → `400/40010`（这一侧行为不变）；</li>
+     *   <li>等级空、合计 **9** → 在额度内 → **200 收下**（这一侧是本批的口径变更）。</li>
+     * </ul>
+     *
+     * <p>为什么保留这两条而不是删掉旧用例：它们仍然钉着同一件事的两半——额度上界的位置，
+     * 以及「低于额度不再被拒」这条向后兼容承诺（演示种子 / 三张验收卡靠它不被拒，契约 §90.6 末条）。
+     * 额度随等级放大的那一侧（等级 3 → 额度 20）见 {@code CreateNumericQuotaFlowTest}。
+     */
     @Test
-    void allocationMustBeExactlyTenPoints() {
+    void allocationOverQuotaIsRejectedButUnderQuotaIsAccepted() {
         String shop = createShopAndLogin("it_num_b5_" + suffix);
 
-        // 多 1 点（11）
+        // 等级未给 → 额度 10；多 1 点（11）→ 超额度，拒
         ResponseEntity<Map> more = post("/api/npc-characters", Map.of(
                 "characterName", "多给一点",
                 "gender", "M", "raceId", seedRace(),
                 "strength", 3, "constitution", 3, "spirit", 3, "agility", 2, "charm", 0), shop);
         assertThat(more.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(more.getBody().get("code")).isEqualTo(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID.code());
+        // §90.2 新文案：同一码，语义从「必须合计 10」变成「超出额度」
+        assertThat(String.valueOf(more.getBody().get("message"))).contains("超出额度");
 
-        // 少 1 点（9）——同一个错误码的另一侧
+        // 少 1 点（9）→ 在额度内，**收下**（§42 R2 后端宽松侧；旧口径会拒）
         ResponseEntity<Map> less = post("/api/npc-characters", Map.of(
                 "characterName", "少给一点",
                 "gender", "M", "raceId", seedRace(),
                 "strength", 2, "constitution", 2, "spirit", 2, "agility", 2, "charm", 1), shop);
-        assertThat(less.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(less.getBody().get("code")).isEqualTo(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID.code());
+        assertThat(less.getStatusCode()).as("少于额度不该被拒（§90.1 第 7 条 / §42 R2）：%s",
+                less.getBody()).isEqualTo(HttpStatus.OK);
+        Map<String, Object> body = data(less);
+        assertThat(body.get("strength")).isEqualTo(2);
+        assertThat(body.get("charm")).isEqualTo(1);
+        // §90.6：建卡不写 attr_point —— 未用完的额度不结转
+        assertThat(column(body.get("characterId").toString(), "attr_point"))
+                .as("建卡不写 attr_point").isNull();
     }
 
     // ---------- B6：低于种族值 ----------
@@ -221,7 +244,7 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(resp.getBody().get("code"))
                 .isEqualTo(ErrorCode.ATTRIBUTE_ALLOCATION_INVALID.code());
-        // 文案必须点到「种族值」：否则「合计 ≠ 10」也返回同一个码，这条判据就分不清两支
+        // 文案必须点到「种族值」：否则「超额」也返回同一个码，这条判据就分不清两支
         assertThat(String.valueOf(resp.getBody().get("message"))).contains("种族值");
     }
 
