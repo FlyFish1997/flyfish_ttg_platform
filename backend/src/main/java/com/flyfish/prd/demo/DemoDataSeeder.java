@@ -10,6 +10,7 @@ import com.flyfish.prd.campaign.CampaignDtos;
 import com.flyfish.prd.campaign.CampaignService;
 import com.flyfish.prd.campaign.CampaignStatuses;
 import com.flyfish.prd.campaign.MemberStatuses;
+import com.flyfish.prd.character.CharacterCampaignLockService;
 import com.flyfish.prd.character.CharacterDtos;
 import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterKinds;
@@ -625,6 +626,13 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final CharacterAbilityService characterAbilityService;
     private final WarehouseTransferService warehouseTransferService;
 
+    /**
+     * 战役锁（D122 第二部分 / 契约 §91.9）。种子数据往**验收玩家卡**上取货时，那些卡在验收战役里
+     * ACTIVE——但种子路径不是用户操作、没有登录态。这里查出它们真实的战役 id 当作战役上下文，
+     * 仍然走 {@code CharacterCampaignLockService} 的同一条规则（不开旁路）。
+     */
+    private final CharacterCampaignLockService campaignLockService;
+
     public DemoDataSeeder(UserRepository userRepository,
                           UserService userService,
                           ScenarioService scenarioService,
@@ -647,7 +655,8 @@ public class DemoDataSeeder implements ApplicationRunner {
                           SkillService skillService,
                           CharacterItemService characterItemService,
                           CharacterAbilityService characterAbilityService,
-                          WarehouseTransferService warehouseTransferService) {
+                          WarehouseTransferService warehouseTransferService,
+                          CharacterCampaignLockService campaignLockService) {
         this.userRepository = userRepository;
         this.userService = userService;
         this.scenarioService = scenarioService;
@@ -671,6 +680,7 @@ public class DemoDataSeeder implements ApplicationRunner {
         this.characterItemService = characterItemService;
         this.characterAbilityService = characterAbilityService;
         this.warehouseTransferService = warehouseTransferService;
+        this.campaignLockService = campaignLockService;
     }
 
     @Override
@@ -1830,7 +1840,9 @@ public class DemoDataSeeder implements ApplicationRunner {
             return null;
         }
         warehouseTransferService.toCharacter(playerUserId, warehouseItemId,
-                new ItemDtos.TakeOutToCharacterRequest(characterId, 1));
+                new ItemDtos.TakeOutToCharacterRequest(characterId, 1),
+                // 种子路径不是用户操作：卡在验收战役里 ACTIVE 时，把那个战役当上下文（规则不变）
+                campaignLockService.activeCampaignIdOf(characterId));
         return heldAcceptanceItemRow(characterId, playerUserId, itemId);
     }
 

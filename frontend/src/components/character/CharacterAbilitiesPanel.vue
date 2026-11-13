@@ -59,6 +59,10 @@ const props = defineProps<{
   /**
    * （§41.6）：从**战役角色卡页**进入时固定该战役（不传 = 自动发现该角色所在的未结束战役）。
    * 固定时施放目标候选只取这个战役的在用角色卡。
+   *
+   * <p>批次 99 第二部分（D122 / 契约 §91.9）起它还是**战役上下文**：玩家卡在战役中时，本面板的
+   * 每次写（授予 / 启停 / 装配 / 拆下 / 刷新同步）都要带上它，服务端才放行；战役外的管理界面不传
+   * → `40960`（那里的按钮本来就禁用）。
    */
   campaignId?: string
   /** 固定战役时，**施放者**在本战役的角色卡行 ID（战役内端点要用它）。 */
@@ -116,6 +120,8 @@ function hintOf(code: number): string {
       return '技能装配数量已达职业上限（先「拆下」一些技能再装配；上限取卡当前职业的 skill_slot_limit）'
     case 40934:
       return '该角色已经拥有这个天赋 / 技能（**失效 / 已拆下的行也算拥有**，去对应行「启用」或「装配」，不要重复授予）'
+    case 40960:
+      return '这张卡在战役中：技能 / 天赋只能在**战役桌面**里调整（战役页签「技能 / 天赋」）'
     default:
       return ''
   }
@@ -239,7 +245,7 @@ async function refresh(): Promise<void> {
   acting.value = true
   errorText.value = ''
   try {
-    data.value = await characterAbilityApi.refresh(props.characterId)
+    data.value = await characterAbilityApi.refresh(props.characterId, props.campaignId)
     ElMessage.success('已按种族 / 职业自带清单同步（手动授予的行不会被改动，也不会自动装配）')
     // 同步可能改变天赋生效行 / 技能装配行 → 让调用方重拉有效属性（§40.6）
     emit('changed')
@@ -262,7 +268,7 @@ async function grantTalent(): Promise<void> {
   }
   acting.value = true
   try {
-    await characterAbilityApi.grantTalent(props.characterId, talentGrantId.value)
+    await characterAbilityApi.grantTalent(props.characterId, talentGrantId.value, props.campaignId)
     ElMessage.success('已授予天赋（来源：手动授予，默认生效）')
     talentGrantId.value = ''
     await load()
@@ -283,7 +289,7 @@ async function grantSkill(): Promise<void> {
   }
   acting.value = true
   try {
-    await characterAbilityApi.grantSkill(props.characterId, skillGrantId.value)
+    await characterAbilityApi.grantSkill(props.characterId, skillGrantId.value, props.campaignId)
     ElMessage.success('已授予技能（来源：手动授予，默认「已拆下」，需要再点「装配」）')
     skillGrantId.value = ''
     await load()
@@ -302,10 +308,10 @@ async function toggleTalent(row: CharacterTalentView, enable: boolean): Promise<
   acting.value = true
   try {
     if (enable) {
-      await characterAbilityApi.talentEnable(props.characterId, row.characterTalentId)
+      await characterAbilityApi.talentEnable(props.characterId, row.characterTalentId, props.campaignId)
       ElMessage.success(`已启用天赋「${row.talentName ?? row.talentId}」`)
     } else {
-      await characterAbilityApi.talentDisable(props.characterId, row.characterTalentId)
+      await characterAbilityApi.talentDisable(props.characterId, row.characterTalentId, props.campaignId)
       ElMessage.success(`已禁用天赋「${row.talentName ?? row.talentId}」（失效行仍算拥有，不能再重复授予）`)
     }
     await load()
@@ -332,7 +338,7 @@ async function equipSkill(row: CharacterSkillView): Promise<void> {
   }
   acting.value = true
   try {
-    await characterAbilityApi.equip(props.characterId, row.characterSkillId)
+    await characterAbilityApi.equip(props.characterId, row.characterSkillId, props.campaignId)
     ElMessage.success(`已装配技能「${row.skillName ?? row.skillId}」`)
     await load()
     emit('changed')
@@ -348,7 +354,7 @@ async function unequipSkill(row: CharacterSkillView): Promise<void> {
   errorText.value = ''
   acting.value = true
   try {
-    await characterAbilityApi.unequip(props.characterId, row.characterSkillId)
+    await characterAbilityApi.unequip(props.characterId, row.characterSkillId, props.campaignId)
     ElMessage.success(`已拆下技能「${row.skillName ?? row.skillId}」`)
     await load()
     emit('changed')

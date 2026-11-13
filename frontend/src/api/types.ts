@@ -400,6 +400,15 @@ export interface NpcCharacterView {
    * 前端只展示「当前 / 上限」，不自己算公式（详情页曾只给当前值，看不出还能发多少）。
    */
   maxProfessionPoint: number | null
+  /**
+   * **这张玩家卡是否被战役锁住**（批次 99 第二部分 / D122 / 契约 §91.9）：
+   * `true` = 该卡在**未结束战役**（`PREPARING` / `ONGOING`）里有一行 `ACTIVE`。
+   *
+   * 前端据此禁用「我的角色卡」的 **编辑（立绘）/ 物品 / 天赋·技能** 入口并显示「战役中」标记；
+   * 服务端仍会独立拒绝（`40960`），本字段只用于「点不出必然失败的操作」。
+   * **NPC 卡恒 `false`**（店家 / 管理员不受限）。
+   */
+  campaignLocked?: boolean
 }
 
 /**

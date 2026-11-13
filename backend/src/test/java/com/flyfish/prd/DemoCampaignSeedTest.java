@@ -4,6 +4,7 @@ import com.flyfish.prd.battle.BattleService;
 import com.flyfish.prd.campaign.CampaignCharacterService;
 import com.flyfish.prd.campaign.CampaignDtos;
 import com.flyfish.prd.campaign.CampaignService;
+import com.flyfish.prd.character.CharacterCampaignLockService;
 import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.characterability.CharacterAbilityService;
 import com.flyfish.prd.demo.DemoDataSeeder;
@@ -465,7 +466,7 @@ class DemoCampaignSeedTest extends AbstractApiTest {
                 shopGroupService, warehouseService, campaignService, mapService, characterService,
                 campaignCharacterService, battleService, positionService, staminaStore,
                 talentService, skillService, characterItemService, characterAbilityService,
-                warehouseTransferService);
+                warehouseTransferService, new CharacterCampaignLockService(jdbc));
     }
 
     /**

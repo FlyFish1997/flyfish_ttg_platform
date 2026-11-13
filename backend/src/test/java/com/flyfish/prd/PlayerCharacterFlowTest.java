@@ -38,6 +38,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
      * （批次 86，契约 §83.3）末尾再加**行动点 2 项**（`actionPoint` / `actionPointCap`）。
      * （批次 96，契约 §89.3）末尾再追加**心灵点上限 1 项**（`maxMindPoint`，推导值恒非空 `0..9`）。
      * （批次 98）末尾再追加**职业点上限 1 项**（`maxProfessionPoint`，推导值恒非空、下限 0）。
+     * （批次 99 第二部分 / D122，契约 §91.9）末尾再追加**战役锁 1 项**（`campaignLocked`：
+     * 卡在未结束战役里 ACTIVE → true；NPC 卡恒 false）。
      */
     private static final Set<String> CARD_FIELDS = Set.of(
             "characterId", "userId", "characterKind", "characterName", "gender", "raceId",
@@ -48,7 +50,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
             "healthPoint", "maxHealthPoint", "spiritPoint", "maxSpiritPoint",
             "staminaPoint", "maxStaminaPoint", "mindPoint", "professionPoint",
             "attrCap", "expToNextLevel", "professionExpToNextLevel",
-            "actionPoint", "actionPointCap", "maxMindPoint", "maxProfessionPoint");
+            "actionPoint", "actionPointCap", "maxMindPoint", "maxProfessionPoint",
+            "campaignLocked");
 
     // ---------- 建卡 ----------
 

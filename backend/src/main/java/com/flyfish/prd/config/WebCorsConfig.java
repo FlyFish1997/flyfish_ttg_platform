@@ -3,6 +3,7 @@ package com.flyfish.prd.config;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
@@ -25,11 +26,26 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class WebCorsConfig implements WebMvcConfigurer {
 
     private final String[] allowedOrigins;
+    private final CharacterCampaignLockInterceptor characterCampaignLockInterceptor;
 
     public WebCorsConfig(
             @Value("${app.cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173}")
-            String[] allowedOrigins) {
+            String[] allowedOrigins,
+            CharacterCampaignLockInterceptor characterCampaignLockInterceptor) {
         this.allowedOrigins = allowedOrigins;
+        this.characterCampaignLockInterceptor = characterCampaignLockInterceptor;
+    }
+
+    /**
+     * 战役中的角色卡：卡级写端点（物品 / 装备 / 技能 / 天赋）只认带 `campaignId` 上下文的调用
+     * （2026-11-14，契约 §91.9）。只拦玩家本人，店家 / 管理员不受限（见拦截器注释）。
+     */
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        // 卡级路径全挂上（含读）；拦截器内部再按「POST + 管理写路径」筛，避免路径模式漏一个端点：
+        // 漏了 `/api/characters/{id}/items`（无尾段）就会让「加物品」绕过锁定。
+        registry.addInterceptor(characterCampaignLockInterceptor)
+                .addPathPatterns("/api/characters/*/**");
     }
 
     @Override

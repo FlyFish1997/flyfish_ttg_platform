@@ -2,6 +2,8 @@ package com.flyfish.prd.warehouse;
 
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.character.CharacterCampaignLockService;
+import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.item.CharacterItemService;
 import com.flyfish.prd.item.ItemDtos;
 import org.springframework.stereotype.Service;
@@ -22,9 +24,9 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * ## 判序
  *
- * 1. `characterId` 必填（`40000`）；
- * 2. 仓库行属本人且 HELD、`1 ≤ quantity ≤ 行数量` → 交给 `takeOut`（`40420` / `40000`）；
- * 3. 角色卡属于本人（`40406` / `40302`）、物品启用等 → 交给 `addFromWarehouse`。
+ * 0. `characterId` 必填（`40000`）→ 卡属于本人（`40406` / `40302`）→ **战役锁**（`40960`，D122）；
+ * 1. 仓库行属本人且 HELD、`1 ≤ quantity ≤ 行数量` → 交给 `takeOut`（`40420` / `40000`）；
+ * 2. 角色卡属于本人（已在上一步判过）、物品启用等 → 交给 `addFromWarehouse`。
  *
  * 这样排的理由：仓库行归属是**调用者自己的东西**，先判它不涉及探测别人的数据；
  * 角色卡归属在扣减之后判也安全——整笔回滚，不会留下「扣了仓库没加卡」。
@@ -37,28 +39,44 @@ public class WarehouseTransferService {
 
     private final WarehouseService warehouseService;
     private final CharacterItemService characterItemService;
+    private final CharacterService characterService;
+    private final CharacterCampaignLockService campaignLockService;
 
     public WarehouseTransferService(WarehouseService warehouseService,
-                                    CharacterItemService characterItemService) {
+                                    CharacterItemService characterItemService,
+                                    CharacterService characterService,
+                                    CharacterCampaignLockService campaignLockService) {
         this.warehouseService = warehouseService;
         this.characterItemService = characterItemService;
+        this.characterService = characterService;
+        this.campaignLockService = campaignLockService;
     }
 
     /**
      * 取货到卡：`POST /api/warehouse/items/{warehouseItemId}/to-character`（仅玩家本人）。
      *
-     * 返回与 `GET /api/characters/{id}/items` 同形状的 {@link ItemDtos.CharacterItemsView}
+     * <p>批次 99 第二部分（D122 / 契约 §91.9）：这也是**往卡上加物品**，所以同样受战役锁约束——
+     * 卡在未结束战役里 ACTIVE 时，只有带匹配的 `campaignId`（战役桌面里取货）才放行，否则 `40960`。
+     * 判序放在**扣仓库之前**：被拒时仓库一行都没动，事务里不必依赖回滚。
+     *
+     * <p>返回与 `GET /api/characters/{id}/items` 同形状的 {@link ItemDtos.CharacterItemsView}
      * （契约 §31.4 明文）。
      */
     @Transactional
     public ItemDtos.CharacterItemsView toCharacter(String playerUserId,
                                                   String warehouseItemId,
-                                                  ItemDtos.TakeOutToCharacterRequest request) {
+                                                  ItemDtos.TakeOutToCharacterRequest request,
+                                                  String campaignId) {
         String characterId = request == null ? null : request.characterId();
         if (characterId == null || characterId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "characterId 必填");
         }
         int quantity = request.quantity() == null ? DEFAULT_QUANTITY : request.quantity();
+
+        // 0. 先判卡归属再判锁：否则「这张卡在战役里」这个 40960 会对别人的卡也生效，等于泄露
+        //    一张不可见卡的战役状态（既有读口对不可见卡的答复是 40406，不泄露存在性）。
+        characterService.requireOwnedByAnyKind(characterId, playerUserId);
+        campaignLockService.assertAdjustable(characterId, campaignId);
 
         // 1. 扣源：校验仓库行属本人且 HELD、数量在 1..行数量；归零 → REMOVED
         WarehouseDtos.TakenItem taken =

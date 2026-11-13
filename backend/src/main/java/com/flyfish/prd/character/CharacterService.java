@@ -113,6 +113,13 @@ public class CharacterService {
      */
     private final CharacterCapService capService;
 
+    /**
+     * **战役中的角色卡锁定**（D122 第二部分 / 契约 §91.9）：本类两处用它——
+     * 视图字段 `campaignLocked` 的读（{@link #viewOf}）与改卡接口里**立绘变化**的闸门
+     * （{@link #updateOfKind}）。判定口径只有它一份，别在这里重写 SQL。
+     */
+    private final CharacterCampaignLockService campaignLockService;
+
     public CharacterService(CharacterRepository repository,
                             UserService userService,
                             ReferenceValidator referenceValidator,
@@ -121,7 +128,8 @@ public class CharacterService {
                             CharacterProgressService progressService,
                             CharacterStaminaStore staminaStore,
                             RaceRepository raceRepository,
-                            CharacterCapService capService) {
+                            CharacterCapService capService,
+                            CharacterCampaignLockService campaignLockService) {
         this.repository = repository;
         this.userService = userService;
         this.referenceValidator = referenceValidator;
@@ -131,6 +139,7 @@ public class CharacterService {
         this.staminaStore = staminaStore;
         this.raceRepository = raceRepository;
         this.capService = capService;
+        this.campaignLockService = campaignLockService;
     }
 
     /**
@@ -165,7 +174,11 @@ public class CharacterService {
                 // 批次 96（契约 §89.3）：心灵点上限 = max(0, 等级) % 10，恒非空 0..9
                 capService.mindCapOf(character.getLevel()),
                 // 批次 98（业务规则 §4.2 / Q-09）：职业点上限 = 等级 × 10（天赋 / 物品修正当前恒 0）
-                capService.professionCapOf(character.getLevel()));
+                capService.professionCapOf(character.getLevel()),
+                // 批次 99 第二部分（D122 / 契约 §91.9）：玩家卡在未结束战役里 ACTIVE → 战役外不得调整。
+                // 只有玩家卡会有这个值；NPC 卡恒 false（店家不受限，视图也就不用 false 之外的东西）。
+                CharacterKinds.PLAYER.equals(character.getCharacterKind())
+                        && campaignLockService.isLocked(character.getCharacterId()));
     }
 
     /** 数值空值按 0（契约 §88.2 第 1 条/第 3 条）。 */
@@ -636,6 +649,15 @@ public class CharacterService {
             throw new BizException(ErrorCode.PARAM_INVALID, "玩家角色卡的职业不可修改");
         }
 
+        // 批次 99 第二部分（D122 / 契约 §91.9）：**立绘**在战役外不得改。
+        // 拦截器拦不到请求体，所以判定在这里；判据 = 「请求给了 portraitUrl 且与库里存的自定义值不同」
+        // （空串 = 清空自定义、回到默认立绘，同样是一次"改动"）。其余身份类字段（名字 / 性别 /
+        // 种族 / 背景）不在用户本批点名的范围内，保持可改。
+        if (CharacterKinds.PLAYER.equals(kind) && portraitUrl != null
+                && !normalizePortrait(portraitUrl).equals(normalizePortrait(character.getPortraitUrl()))) {
+            campaignLockService.assertAdjustable(characterId, null);
+        }
+
         // 批次 95（契约 §88.1）：数值校验 1..8 全部通过前一个字段都不写
         if (numeric != null && numeric.hasAny()) {
             applyNumericEdit(character, numeric, raceId, professionId);
@@ -867,6 +889,15 @@ public class CharacterService {
 
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    /**
+     * 立绘的「同一值」判据（D122 / 契约 §91.9）：列里存的是**自定义**立绘，`null` 与空串都表示
+     * 「没有自定义立绘」（契约 §4.3：默认立绘只在读侧解析）。比较前统一成空串，避免
+     * `null → ""` 这种同义请求被当成改动、误触 40960。
+     */
+    private static String normalizePortrait(String value) {
+        return value == null ? "" : value.trim();
     }
 
     /** 启停 NPC 卡（§5.1）。签名冻结，理由同 {@link #create}。 */

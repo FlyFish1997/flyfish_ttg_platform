@@ -154,6 +154,19 @@ function reloadEffectiveAttrs(): void {
 const itemsVisible = ref(false)
 const itemsRow = ref<PlayerCharacterView | null>(null)
 
+/**
+ * **战役锁**（批次 99 第二部分 / D122 / 契约 §91.9）：这张卡在**未结束战役**里 `ACTIVE` 时，
+ * 战役外的管理界面不得改物品 / 装备 / 技能 / 天赋 / 立绘。读数来自视图字段 `campaignLocked`
+ * （服务端判、前端不自己推），按钮禁用只是「点不出必然失败的操作」，最终拒绝在服务端（`40960`）。
+ */
+function campaignLocked(row: PlayerCharacterView): boolean {
+  return row.campaignLocked === true
+}
+
+/** 锁定提示（按钮 title 与行内标签共用一条文案，避免两种说法）。 */
+const CAMPAIGN_LOCK_HINT =
+  '这张卡在战役中：物品 / 装备 / 技能 / 天赋 / 立绘只能在战役桌面里调整（战役页面里对应页签）'
+
 // ---- 天赋 / 技能（§37.6 / D44-b：与 NPC 详情页共用 CharacterAbilitiesPanel）----
 const abilitiesVisible = ref(false)
 const abilitiesRow = ref<PlayerCharacterView | null>(null)
@@ -165,6 +178,9 @@ const abilitiesRow = ref<PlayerCharacterView | null>(null)
  * 本页不预取、不缓存——关闭时 `v-if` 把面板卸载，下次点开是**新挂载**，天然重新加载。
  */
 function openAbilities(row: PlayerCharacterView): void {
+  if (campaignLocked(row)) {
+    return // 按钮已禁用；这里兜底防止将来有人把 disabled 去掉
+  }
   abilitiesRow.value = row
   abilitiesVisible.value = true
 }
@@ -583,6 +599,9 @@ const customPortrait = computed({
 })
 
 function openEdit(row: PlayerCharacterView): void {
+  if (campaignLocked(row)) {
+    return // 按钮已禁用；兜底：立绘在战役中不得从战役外修改（服务端 40960）
+  }
   editingId.value = row.characterId
   editingOriginal.value = row
   form.characterName = row.characterName
@@ -760,6 +779,9 @@ async function openDetail(row: PlayerCharacterView): Promise<void> {
  * 关闭时 `v-if` 把面板卸载，下次点开是**新挂载**，天然重新加载（不会展示上一次的陈旧行）。
  */
 function openItems(row: PlayerCharacterView): void {
+  if (campaignLocked(row)) {
+    return // 按钮已禁用；兜底：战役中的卡只在战役桌面改物品（服务端也会 40960）
+  }
   itemsRow.value = row
   itemsVisible.value = true
 }
@@ -934,6 +956,18 @@ onMounted(() => {
             <el-tag size="small" :style="dictTagStyle('CHARACTER_STATUS', row.status)">
               {{ dict.label('CHARACTER_STATUS', row.status) }}
             </el-tag>
+            <!-- 批次 99 第二部分（D122 / §91.9）：战役中的卡在战役外只能看，不能调整 -->
+            <el-tag
+              v-if="campaignLocked(row)"
+              size="small"
+              type="warning"
+              effect="plain"
+              class="lock-tag"
+              data-testid="my-card-campaign-locked"
+              :title="CAMPAIGN_LOCK_HINT"
+            >
+              战役中
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="创建时间" width="180">
@@ -945,10 +979,40 @@ onMounted(() => {
         <el-table-column label="操作" width="500" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="primary" data-testid="my-card-items-button" @click="openItems(row)">物品</el-button>
+            <!--
+              批次 99 第二部分（D122 / 契约 §91.9）：战役中的卡在战役外**禁用**这三处写入口
+              （编辑 = 立绘；物品 = 物品 / 装备；天赋·技能 = 技能 / 天赋），
+              服务端另有 40960 兜底。禁用的按钮挂 title 说明去哪改。
+            -->
+            <el-button
+              link
+              type="primary"
+              :disabled="campaignLocked(row)"
+              :title="campaignLocked(row) ? CAMPAIGN_LOCK_HINT : ''"
+              data-testid="my-card-edit-button"
+              @click="openEdit(row)"
+            >
+              编辑
+            </el-button>
+            <el-button
+              link
+              type="primary"
+              :disabled="campaignLocked(row)"
+              :title="campaignLocked(row) ? CAMPAIGN_LOCK_HINT : ''"
+              data-testid="my-card-items-button"
+              @click="openItems(row)"
+            >
+              物品
+            </el-button>
             <!-- 批次 30（§37.6 / D44-b）：角色卡天赋 / 技能（授予 / 装配 / 启停 / 刷新同步） -->
-            <el-button link type="primary" data-testid="my-card-abilities" @click="openAbilities(row)">
+            <el-button
+              link
+              type="primary"
+              :disabled="campaignLocked(row)"
+              :title="campaignLocked(row) ? CAMPAIGN_LOCK_HINT : ''"
+              data-testid="my-card-abilities"
+              @click="openAbilities(row)"
+            >
               天赋 / 技能
             </el-button>
             <el-button v-if="row.status === 'ACTIVE'" link :loading="acting" @click="setStatus(row, 'disable')">
@@ -1399,5 +1463,9 @@ onMounted(() => {
   border: 1px solid var(--el-border-color-light);
   border-radius: 6px;
   background: var(--el-fill-color-light);
+}
+/* 战役中（D122 / §91.9）：与状态标签并排，不换行 */
+.lock-tag {
+  margin-left: 4px;
 }
 </style>

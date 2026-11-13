@@ -442,7 +442,16 @@ public final class CharacterDtos {
              * {@code CharacterService#viewOf} 算好传进来——DTO 不碰数据库，保持纯形状。
              * （2026-11-13 用户要求角色卡详情显示「职业点 当前 / 上限」，本项就是上限来源。）
              */
-            Integer maxProfessionPoint) {
+            Integer maxProfessionPoint,
+            /**
+             * **这张玩家卡是否被战役锁住**（D122 第二部分 / 契约 §91.9，2026-11-14）：
+             * `true` = 该卡在**未结束战役**（`PREPARING` / `ONGOING`）里有一行 ACTIVE。
+             *
+             * <p>前端据此禁用「我的角色卡」的 **编辑（立绘）/ 物品 / 天赋·技能** 入口，并显示「战役中」
+             * 标记；真正拒绝的是服务端（`40960`），字段只用于「点不出必然失败的操作」。
+             * **NPC 卡恒 `false`**（店家 / 管理员不受限，本批也不给 NPC 卡加这个锁）。
+             */
+            boolean campaignLocked) {
 
         /**
          * 装配视图（契约 §45.3；体力两项契约 §60.1 第 2 条；立绘两项 §4.2；
@@ -468,7 +477,7 @@ public final class CharacterDtos {
                                           Integer professionExpToNextLevel,
                                           Integer staminaPoint, Integer maxStaminaPoint,
                                           Integer actionPointCap, Integer maxMindPoint,
-                                          Integer maxProfessionPoint) {
+                                          Integer maxProfessionPoint, boolean campaignLocked) {
             // （批次 95，契约 §88.2）：等级 NULL 按 0；派生两项随之为 0（不再返回 null）
             int levelValue = entity.getLevel() == null ? 0 : Math.max(0, entity.getLevel());
             // 立绘：列里存的是用户填的值，生效值在这里换算（契约 §4.3「只在读侧解析」）
@@ -501,7 +510,9 @@ public final class CharacterDtos {
                     // （批次 96，契约 §89.3）：心灵点上限（推导值，由 CharacterCapService#mindCapOf 算好传入）
                     maxMindPoint,
                     // （批次 98）：职业点上限（推导值，由 CharacterCapService#professionCapOf 算好传入）
-                    maxProfessionPoint);
+                    maxProfessionPoint,
+                    // （批次 99 第二部分）：战役锁（判定在 CharacterCampaignLockService，由 viewOf 传入）
+                    campaignLocked);
         }
 
         /** 属性上限 = `等级 × 10`（等级按 0 读；极大等级收敛到 `Integer.MAX_VALUE`）。 */

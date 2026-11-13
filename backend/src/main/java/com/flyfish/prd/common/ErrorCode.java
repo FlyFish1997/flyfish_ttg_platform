@@ -622,6 +622,16 @@ public enum ErrorCode {
     ATTRIBUTE_POINT_NOT_ENOUGH(40959, HttpStatus.CONFLICT, "未分配属性点不足"),
 
     /**
+     * （批次 99 第二部分，契约 §91.9）：**角色卡在战役中，战役外不得调整**。
+     *
+     * 玩家卡在未结束战役（`PREPARING` / `ONGOING`）里有 `ACTIVE` 行时，卡级的物品 / 装备 / 技能 / 天赋
+     * 写端点只接受**带战役上下文**（查询参数 `campaignId`）的调用；不带 = 战役外的管理界面 → 本码。
+     * 前端据此提示「请在战役内调整」；店家 / 管理员不受限。
+     */
+    CHARACTER_IN_CAMPAIGN_LOCKED(40960, HttpStatus.CONFLICT,
+            "角色卡已在战役中：物品 / 装备 / 技能 / 天赋 / 立绘请在战役内调整"),
+
+    /**
      * （契约 §46.6 / D28）：**AI 中心不可用**（连接失败 / 地址未配置）。
      */
     AI_CENTER_UNAVAILABLE(50200, HttpStatus.BAD_GATEWAY, "AI 中心不可用（连接失败）"),

@@ -1635,6 +1635,21 @@ export const itemApi = {
  * 写接口（加 / 装备 / 卸下 / 移除）的响应体是更新后的那一行，但页面一律**重读列表**而不是猜回包
  * （汇总两个数要跟着变），所以这里返回 `unknown`。
  */
+/**
+ * 卡级写接口的**战役上下文**（批次 99 第二部分 / D122 / 契约 §91.9）。
+ *
+ * 玩家卡在未结束战役里 `ACTIVE` 时，战役外的管理界面不得改物品 / 装备 / 技能 / 天赋；
+ * 战役桌面里的同一个面板要带上 `?campaignId=`，服务端才放行（不带 → `40960`）。
+ * 参数是**查询参数**，不改变请求体形状（后端拦截器只读它）。
+ */
+function withCampaign(path: string, campaignId?: string): string {
+  if (!campaignId) {
+    return path
+  }
+  const sep = path.includes('?') ? '&' : '?'
+  return `${path}${sep}campaignId=${encodeURIComponent(campaignId)}`
+}
+
 export const characterItemApi = {
   /** 持有列表 + 汇总（汇总由后端算：`backpackCapacity` / `looseVolume`）。 */
   list: (characterId: string) => http.get<CharacterItemsView>(`/api/characters/${characterId}/items`),
@@ -1646,20 +1661,27 @@ export const characterItemApi = {
    * NPC 卡行为不变。玩家卡面板因此**没有**这个入口，改走
    * {@link warehouseApi.toCharacter}（`/api/warehouse/items/{id}/to-character`）。
    */
-  add: (characterId: string, body: { itemId: string; quantity: number }) =>
-    http.post<unknown>(`/api/characters/${characterId}/items`, body),
+  add: (characterId: string, body: { itemId: string; quantity: number }, campaignId?: string) =>
+    http.post<unknown>(withCampaign(`/api/characters/${characterId}/items`, campaignId), body),
 
   /** 装备到六槽之一：槽位与物品类型 / 部位必须匹配（`40011` / `40923` / `40015`）。 */
-  equip: (characterId: string, characterItemId: string, equipSlot: string) =>
-    http.post<unknown>(`/api/characters/${characterId}/items/${characterItemId}/equip`, { equipSlot }),
+  equip: (characterId: string, characterItemId: string, equipSlot: string, campaignId?: string) =>
+    http.post<unknown>(
+      withCampaign(`/api/characters/${characterId}/items/${characterItemId}/equip`, campaignId),
+      { equipSlot }
+    ),
 
   /** 卸下 → 回到散放。**卸背包时若还有散放物品 → `40016`**。 */
-  unequip: (characterId: string, characterItemId: string) =>
-    http.post<unknown>(`/api/characters/${characterId}/items/${characterItemId}/unequip`),
+  unequip: (characterId: string, characterItemId: string, campaignId?: string) =>
+    http.post<unknown>(
+      withCampaign(`/api/characters/${characterId}/items/${characterItemId}/unequip`, campaignId)
+    ),
 
   /** 移除（丢弃）→ `status = REMOVED` **且同时清空槽位**；移除背包时还有散放物品 → `40016`。 */
-  remove: (characterId: string, characterItemId: string) =>
-    http.post<unknown>(`/api/characters/${characterId}/items/${characterItemId}/remove`),
+  remove: (characterId: string, characterItemId: string, campaignId?: string) =>
+    http.post<unknown>(
+      withCampaign(`/api/characters/${characterId}/items/${characterItemId}/remove`, campaignId)
+    ),
 
   /**
    * **战斗外使用消耗品**（契约 **§39.3-B / §39.4**）：目标 = **该角色本人**。
@@ -1697,38 +1719,48 @@ export const characterAbilityApi = {
     http.get<CharacterAbilitiesView>(`/api/characters/${characterId}/abilities`),
 
   /** 授予天赋（手动）：定义必须启用（否则 `40000`）；已有同一天赋行（任意状态）→ `40934`。 */
-  grantTalent: (characterId: string, talentId: string) =>
-    http.post<unknown>(`/api/characters/${characterId}/talents`, { talentId }),
+  grantTalent: (characterId: string, talentId: string, campaignId?: string) =>
+    http.post<unknown>(withCampaign(`/api/characters/${characterId}/talents`, campaignId), { talentId }),
 
   /** 天赋禁用（`EFFECTIVE → INVALID`，**幂等**）；行不存在 / 不属于该卡 → `40424`。 */
-  talentDisable: (characterId: string, characterTalentId: string) =>
-    http.post<unknown>(`/api/characters/${characterId}/talents/${characterTalentId}/disable`),
+  talentDisable: (characterId: string, characterTalentId: string, campaignId?: string) =>
+    http.post<unknown>(
+      withCampaign(`/api/characters/${characterId}/talents/${characterTalentId}/disable`, campaignId)
+    ),
 
   /** 天赋启用（`INVALID → EFFECTIVE`，**幂等**）；同上 `40424`。 */
-  talentEnable: (characterId: string, characterTalentId: string) =>
-    http.post<unknown>(`/api/characters/${characterId}/talents/${characterTalentId}/enable`),
+  talentEnable: (characterId: string, characterTalentId: string, campaignId?: string) =>
+    http.post<unknown>(
+      withCampaign(`/api/characters/${characterId}/talents/${characterTalentId}/enable`, campaignId)
+    ),
 
   /** 授予技能（手动）：定义必须启用；已有同一技能行 → `40934`；新行 `UNEQUIPPED`。 */
-  grantSkill: (characterId: string, skillId: string) =>
-    http.post<unknown>(`/api/characters/${characterId}/skills`, { skillId }),
+  grantSkill: (characterId: string, skillId: string, campaignId?: string) =>
+    http.post<unknown>(withCampaign(`/api/characters/${characterId}/skills`, campaignId), { skillId }),
 
   /**
    * 装配技能：定义必须启用（`40000`）；已装配幂等 200；
    * **装配数上限 = 卡职业 `skill_slot_limit`（空 / 无职业 → 3），超上限 → `40933`**。
    */
-  equip: (characterId: string, characterSkillId: string) =>
-    http.post<unknown>(`/api/characters/${characterId}/skills/${characterSkillId}/equip`),
+  equip: (characterId: string, characterSkillId: string, campaignId?: string) =>
+    http.post<unknown>(
+      withCampaign(`/api/characters/${characterId}/skills/${characterSkillId}/equip`, campaignId)
+    ),
 
   /** 拆下技能（`EQUIPPED → UNEQUIPPED`，**幂等**）；行不存在 → `40424`。 */
-  unequip: (characterId: string, characterSkillId: string) =>
-    http.post<unknown>(`/api/characters/${characterId}/skills/${characterSkillId}/unequip`),
+  unequip: (characterId: string, characterSkillId: string, campaignId?: string) =>
+    http.post<unknown>(
+      withCampaign(`/api/characters/${characterId}/skills/${characterSkillId}/unequip`, campaignId)
+    ),
 
   /**
    * **刷新同步**（§37.4 规则 1–4）：按卡当前种族 / 职业的**启用**自带清单补行、把不在目标集合的
    * RACE / PROFESSION 来源行置失效（天赋）/ 拆下（技能）；`MANUAL` 行不动。返回与 {@link get} 同一形状。
    */
-  refresh: (characterId: string) =>
-    http.post<CharacterAbilitiesView>(`/api/characters/${characterId}/abilities/refresh`),
+  refresh: (characterId: string, campaignId?: string) =>
+    http.post<CharacterAbilitiesView>(
+      withCampaign(`/api/characters/${characterId}/abilities/refresh`, campaignId)
+    ),
 
   /**
    * **战斗外施放技能**（契约 **§39.3-B / §39.5**；
@@ -1787,8 +1819,11 @@ export const warehouseApi = {
    * 仓库行不属于本人 / 不是持有中 → `40420`；角色卡校验 `40406` / `40302`；数量越界 `40000`；
    * 散放体积 / 背包前置 `40013` / `40014`（§31.4）。响应 = 更新后的 `CharacterItemsView`。
    */
-  toCharacter: (warehouseItemId: string, body: { characterId: string; quantity: number }) =>
-    http.post<CharacterItemsView>(`/api/warehouse/items/${warehouseItemId}/to-character`, body)
+  toCharacter: (warehouseItemId: string, body: { characterId: string; quantity: number }, campaignId?: string) =>
+    http.post<CharacterItemsView>(
+      withCampaign(`/api/warehouse/items/${warehouseItemId}/to-character`, campaignId),
+      body
+    )
 }
 
 /**

@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -43,14 +44,19 @@ public class WarehouseTransferController {
     /**
      * 取货到卡 `{characterId, quantity}`：从本人仓库的一行取出若干件加到本人角色卡上。
      *
-     * 响应 = `CharacterItemsView`（与 `GET /api/characters/{id}/items` 同形状）。
+     * <p>查询参数 `campaignId`（可选，D122 第二部分 / 契约 §91.9）：**战役上下文**。
+     * 角色卡在未结束战役里 ACTIVE 时，只有带匹配的 `campaignId` 才放行（战役桌面里取货）；
+     * 不带 = 战役外的管理界面 → `40960`。
+     *
+     * <p>响应 = `CharacterItemsView`（与 `GET /api/characters/{id}/items` 同形状）。
      */
     @PreAuthorize("hasRole('PLAYER')")
     @PostMapping("/items/{warehouseItemId}/to-character")
     public ApiResponse<ItemDtos.CharacterItemsView> toCharacter(
             @PathVariable String warehouseItemId,
+            @RequestParam(required = false) String campaignId,
             @RequestBody ItemDtos.TakeOutToCharacterRequest request) {
         return ApiResponse.ok(transferService.toCharacter(
-                CurrentUser.id(), warehouseItemId, request));
+                CurrentUser.id(), warehouseItemId, request, campaignId));
     }
 }

@@ -29053,6 +29053,201 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 99 第二部分（D122 / 契约 §91.9）：**战役中的角色卡，战役外不得调整**
+//
+// 用户原话（逐字）：「玩家角色卡处于战役中时，不允许在战役外的管理界面进行物品、装备、技能、天赋、
+// 属性、立绘的调整。」
+//
+// 本条判据（同一张卡、同一批接口，只差 `campaignId` 上下文）：
+//   ① 战役外「我的角色卡」：行上「战役中」标签 + 编辑 / 物品 / 天赋·技能三个写入口禁用；
+//   ② 绕过界面直调：管理写（刷新同步）与改立绘都 `409` / `40960`；
+//   ③ 战役桌面「管理物品 / 装备」：从仓库取货到卡**成功**（写接口带上了 campaignId）；
+//   ④ 战役桌面「技能 / 天赋」页签：刷新同步**成功**（同一张卡，战役内放行）。
+// 为什么用**全新玩家 + 全新卡**：演示账号的卡在上一轮可能已停用 / 仓库已堆满，判据要么假红要么
+// 依赖历史数据；新玩家每轮仓库都是空的，取货判据才确定。
+// =====================================================================================
+
+const B99_LOGIN = `b99lock${RUN}`
+const B99_PLAYER_NICK = `批次99锁定玩家-${RUN}`
+const B99_CARD_NAME = `批次99锁定卡-${RUN}`
+const B99_BACKPACK_NAME = `批次99锁定背包-${RUN}`
+
+await check(
+  '139（批次 99 第二部分 / D122 / 契约 §91.9）：战役中玩家卡在「我的角色卡」被锁（战役中标签 + 编辑 / 物品 / 天赋·技能禁用；直调管理写与改立绘 409 / 40960），战役桌面「管理物品 / 装备」能带 campaignId 从仓库取货到卡、「技能 / 天赋」页签能刷新同步（战役外拒绝、战役内放行）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const playerSession = await b35NewSession('批次99-锁定玩家')
+    const playerPage = playerSession.page
+    try {
+      // ---------- ① 全新玩家 + 全新卡，放进本轮战役（第 4 条建的 e2eCampaignId，ONGOING） ----------
+      must(!!e2eCampaignId, '本条依赖第 4 条建好的本轮战役（e2eCampaignId 为空）')
+      const reg = await b24RegisterPlayer(playerPage, B99_LOGIN, B99_PLAYER_NICK)
+      await loginOn(playerPage, B99_LOGIN, B24_PLAYER_PASSWORD)
+
+      const joined = await apiProbe(page, `/api/campaigns/${e2eCampaignId}/members`, 'POST', {
+        userId: reg.userId
+      })
+      must(
+        joined.status === 200 && joined.body?.code === 0,
+        `店家把新玩家拉进战役失败：${joined.status}/${JSON.stringify(joined.body)}`
+      )
+
+      const made = await apiProbe(playerPage, '/api/characters', 'POST', {
+        characterName: B99_CARD_NAME,
+        ...(await cardRequiredFields(playerPage))
+      })
+      must(made.status === 200 && made.body?.code === 0, `建玩家卡失败：${JSON.stringify(made.body)}`)
+      const b99CardId = made.body.data.characterId
+      const enabled = await apiProbe(playerPage, `/api/characters/${b99CardId}/enable`, 'POST')
+      must(enabled.body?.code === 0, `启用玩家卡失败：${JSON.stringify(enabled.body)}`)
+      const added = await apiProbe(playerPage, `/api/campaigns/${e2eCampaignId}/characters`, 'POST', {
+        characterId: b99CardId
+      })
+      must(
+        added.status === 200 && added.body?.code === 0,
+        `玩家卡放进战役失败（本条前提：卡要在未结束战役里 ACTIVE）：${added.status}/${JSON.stringify(added.body)}`
+      )
+
+      // ---------- ② 店家发一个背包到该玩家仓库（取货判据的物品来源） ----------
+      const itemsProbe = await apiProbe(page, '/api/items?itemType=BACKPACK', 'GET')
+      must(
+        itemsProbe.status === 200 && itemsProbe.body?.code === 0,
+        `读背包定义失败：${itemsProbe.status}/${JSON.stringify(itemsProbe.body)}`
+      )
+      let b99Backpack = (itemsProbe.body?.data ?? [])[0]
+      if (!b99Backpack) {
+        const created = await apiProbe(page, '/api/items', 'POST', {
+          itemName: B99_BACKPACK_NAME,
+          itemType: 'BACKPACK',
+          volume: 1,
+          capacity: 20
+        })
+        must(created.body?.code === 0, `建背包定义失败：${JSON.stringify(created.body)}`)
+        b99Backpack = created.body.data
+      }
+      const granted = await apiProbe(page, `/api/warehouse/${reg.userId}/items`, 'POST', {
+        itemId: b99Backpack.itemId,
+        quantity: 1
+      })
+      must(
+        granted.status === 200 && granted.body?.code === 0,
+        `店家发背包到玩家仓库失败：${granted.status}/${JSON.stringify(granted.body)}`
+      )
+
+      // ---------- ③ 战役外「我的角色卡」：标签 + 三个写入口禁用 ----------
+      await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+      await playerPage.waitForSelector('.el-table__row', { timeout: 15000 })
+      const cardRow = playerPage.locator('.el-table__row').filter({ hasText: B99_CARD_NAME }).first()
+      await cardRow.waitFor({ state: 'visible', timeout: 15000 })
+      await cardRow
+        .locator('[data-testid="my-card-campaign-locked"]')
+        .first()
+        .waitFor({ state: 'visible', timeout: 15000 })
+      for (const [testid, label] of [
+        ['my-card-edit-button', '编辑'],
+        ['my-card-items-button', '物品'],
+        ['my-card-abilities', '天赋 / 技能']
+      ]) {
+        const btn = cardRow.locator(`[data-testid="${testid}"]`).first()
+        must(
+          await btn.isDisabled(),
+          `战役中的卡在战役外「${label}」必须禁用（否则点开就是必然 40960 的死路）`
+        )
+      }
+
+      // ---------- ④ 绕过界面直调：管理写 / 改立绘都 409 + 40960 ----------
+      const refreshDenied = await apiProbe(
+        playerPage,
+        `/api/characters/${b99CardId}/abilities/refresh`,
+        'POST'
+      )
+      must(
+        refreshDenied.status === 409 && refreshDenied.body?.code === 40960,
+        `战役外直调刷新同步必须被拒 409/40960：实际 ${refreshDenied.status}/${JSON.stringify(refreshDenied.body)}`
+      )
+      const portraitDenied = await apiProbe(playerPage, `/api/characters/${b99CardId}`, 'PUT', {
+        portraitUrl: `/assets/portraits/b99-${RUN}.png`
+      })
+      must(
+        portraitDenied.status === 409 && portraitDenied.body?.code === 40960,
+        `战役外改立绘必须被拒 409/40960：实际 ${portraitDenied.status}/${JSON.stringify(portraitDenied.body)}`
+      )
+      // 名字不是用户点名的锁定项：同一张卡改名字照常放行（证明锁只落在「调整」这几类上）
+      const renameOk = await apiProbe(playerPage, `/api/characters/${b99CardId}`, 'PUT', {
+        characterName: `${B99_CARD_NAME}-战役中改名`
+      })
+      must(
+        renameOk.status === 200 && renameOk.body?.code === 0,
+        `战役中改名字应放行（锁定项只有立绘 / 物品 / 装备 / 技能 / 天赋 / 属性）：${renameOk.status}/${JSON.stringify(
+          renameOk.body
+        )}`
+      )
+
+      // ---------- ⑤ 战役桌面「管理物品 / 装备」→ 从仓库取货（带 campaignId 才成功） ----------
+      await playerPage.goto(`${BASE}/my-campaigns/${e2eCampaignId}`, { waitUntil: 'domcontentloaded' })
+      await playerPage.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
+      await playerPage.getByRole('tab', { name: '背包' }).click()
+      const manageBtn = playerPage.locator('[data-testid="board-manage-items"]')
+      await manageBtn.waitFor({ state: 'visible', timeout: 15000 })
+      await manageBtn.click()
+      const manageDialog = playerPage.locator('[data-testid="board-manage-items-dialog"]')
+      await manageDialog.waitFor({ state: 'visible', timeout: 15000 })
+      const itemsPanel = manageDialog.locator('[data-testid="npc-items-panel"]')
+      await itemsPanel.waitFor({ state: 'visible', timeout: 15000 })
+
+      await manageDialog.locator('[data-testid="player-items-from-warehouse"]').click()
+      const takeDialog = playerPage.locator('[data-testid="warehouse-take-dialog"]')
+      await takeDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await takeDialog.locator('[data-testid="warehouse-take-item-select"]').click()
+      await pickDropdownItemByText(playerPage, b99Backpack.itemName)
+      await takeDialog.locator('[data-testid="warehouse-take-submit"]').click()
+      await playerPage
+        .locator('.el-message--success')
+        .filter({ hasText: '已从仓库取出' })
+        .first()
+        .waitFor({ state: 'visible', timeout: 15000 })
+      await takeDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      // 成功标志：面板里出现这件物品（不带 campaignId 会在弹窗里报 40960、物品不落卡）
+      await itemsPanel
+        .locator('.npc-items-row')
+        .filter({ hasText: b99Backpack.itemName })
+        .first()
+        .waitFor({ state: 'visible', timeout: 15000 })
+
+      // 关掉管理弹窗（它会挡住页签）
+      await manageDialog.locator('.el-dialog__headerbtn').first().click()
+      await manageDialog.waitFor({ state: 'hidden', timeout: 15000 })
+
+      // ---------- ⑥ 战役桌面「技能 / 天赋」页签：刷新同步（战役内同一接口放行） ----------
+      await playerPage.getByRole('tab', { name: '技能 / 天赋' }).click()
+      const abilityPanel = playerPage.locator('[data-testid="ability-panel"]')
+      await abilityPanel.waitFor({ state: 'visible', timeout: 15000 })
+      await abilityPanel.locator('[data-testid="ability-refresh"]').click()
+      await playerPage
+        .locator('.el-message--success')
+        .filter({ hasText: '已按种族' })
+        .first()
+        .waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await abilityPanel.locator('[data-testid="ability-error"]').count()) === 0,
+        '战役内刷新同步不该报错：出现错误提示说明 campaignId 上下文没带上（或后端仍按战役外处理）'
+      )
+
+      await playerPage.screenshot({ path: path.join(OUT, '139-b99-campaign-lock.png') })
+      must(
+        playerSession.errors.length === 0,
+        `批次 99 锁定链路不该有未捕获异常：${playerSession.errors.join(' | ')}`
+      )
+    } finally {
+      await playerSession.context.close()
+    }
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `批次 99 锁定链路（店家侧）不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

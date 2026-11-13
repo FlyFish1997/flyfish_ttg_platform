@@ -51,6 +51,10 @@ const props = defineProps<{
   /**
    * （§41.6 / D56）：从**战役角色卡页**进入时固定该战役（不传 = 自动发现该角色所在的未结束战役）。
    * 固定时「使用」的目标候选只取这个战役的在用角色卡。
+   *
+   * <p>批次 99 第二部分（D122 / 契约 §91.9）起它还有第二个用途：**战役上下文**——
+   * 玩家卡在战役中时，本面板的每次写（装备 / 卸下 / 移除 / 从仓库取出 / 加物品）都要带上它，
+   * 服务端才放行；战役外的管理界面（「我的角色卡」）不传 → `40960`，且那里的按钮本来就禁用。
    */
   campaignId?: string
   /** 固定战役时，**消耗物品的施放者卡**在本战役的角色卡行 ID（战役内端点要用它）。 */
@@ -112,6 +116,8 @@ function hintOf(code: number): string {
       return '目标不是这个战役的**在用（ACTIVE）**角色卡：跨战役目标会被拒，先确认目标在本战役里且状态为「在用」'
     case 40923:
       return '该装备槽已经有一件物品（一个槽最多一件，先卸下再换）'
+    case 40960:
+      return '这张卡在战役中：物品 / 装备只能在**战役桌面**里调整（战役页签里的「物品 / 装备」入口）'
     default:
       return ''
   }
@@ -251,7 +257,7 @@ async function addItem(): Promise<void> {
   }
   acting.value = true
   try {
-    await characterItemApi.add(props.characterId, { itemId: addForm.itemId, quantity })
+    await characterItemApi.add(props.characterId, { itemId: addForm.itemId, quantity }, props.campaignId)
     ElMessage.success('已加物品（新加的行是散放状态）')
     addForm.itemId = ''
     addForm.quantity = 1
@@ -337,7 +343,7 @@ async function submitEquip(): Promise<void> {
   }
   equipping.value = true
   try {
-    await characterItemApi.equip(props.characterId, target.characterItemId, equipSlot.value)
+    await characterItemApi.equip(props.characterId, target.characterItemId, equipSlot.value, props.campaignId)
     ElMessage.success('已装备')
     equipVisible.value = false
     await load()
@@ -356,7 +362,7 @@ async function unequip(row: CharacterItemView): Promise<void> {
   errorText.value = ''
   acting.value = true
   try {
-    await characterItemApi.unequip(props.characterId, row.characterItemId)
+    await characterItemApi.unequip(props.characterId, row.characterItemId, props.campaignId)
     ElMessage.success(
       isPlayerCard.value
         ? '已卸下（回到背包散放；背包放不下时后端会自动改道回仓库）'
@@ -389,7 +395,7 @@ async function removeItem(row: CharacterItemView): Promise<void> {
   }
   acting.value = true
   try {
-    await characterItemApi.remove(props.characterId, row.characterItemId)
+    await characterItemApi.remove(props.characterId, row.characterItemId, props.campaignId)
     ElMessage.success(
       isPlayerCard.value ? '已移除（物品已回仓库，槽位已清空）' : '已移除（槽位已清空）'
     )
@@ -597,6 +603,7 @@ async function refresh(): Promise<void> {
       v-model="takeVisible"
       :character-id="props.characterId"
       :character-name="props.characterName"
+      :campaign-id="props.campaignId"
       @taken="onTaken"
     />
   </el-card>

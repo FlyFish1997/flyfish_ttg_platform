@@ -30,6 +30,12 @@ const props = defineProps<{
   characterId?: string
   /** 固定卡的名字，只用于标题 / 摘要展示。 */
   characterName?: string
+  /**
+   * 战役上下文（批次 99 第二部分 / D122 / 契约 §91.9）：卡在未结束战役里 `ACTIVE` 时，
+   * 只有带上匹配的 `campaignId` 才放行（从战役桌面的「物品 / 装备」进入）；
+   * 从「我的仓库」页取货（战役外）不传 → 目标卡被锁时后端回 `40960`。
+   */
+  campaignId?: string
 }>()
 
 const emit = defineEmits<{
@@ -66,6 +72,8 @@ function hintOf(code: number): string {
       return '物品不存在（可能已被停用）'
     case 40420:
       return '仓库物品记录不存在，或不属于你（刷新后重试）'
+    case 40960:
+      return '目标角色卡在战役中：物品只能在**战役桌面**里取到卡上（战役页签「物品 / 装备」），或等战役结束'
     default:
       return ''
   }
@@ -193,10 +201,14 @@ async function submit(): Promise<void> {
   }
   submitting.value = true
   try {
-    const view = await warehouseApi.toCharacter(item.warehouseItemId, {
-      characterId: effectiveCharacterId.value,
-      quantity
-    })
+    const view = await warehouseApi.toCharacter(
+      item.warehouseItemId,
+      {
+        characterId: effectiveCharacterId.value,
+        quantity
+      },
+      props.campaignId
+    )
     ElMessage.success(`已从仓库取出「${item.itemName ?? '物品'}」×${quantity} 到「${effectiveCharacterName.value || '角色卡'}」`)
     visible.value = false
     emit('taken', view)

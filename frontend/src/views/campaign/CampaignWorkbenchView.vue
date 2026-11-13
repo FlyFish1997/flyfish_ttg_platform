@@ -33,6 +33,11 @@ import CampaignBagPanel from '../../components/campaign/CampaignBagPanel.vue'
 import CampaignStatePanel from '../../components/campaign/CampaignStatePanel.vue'
 import CampaignEquipPanel from '../../components/campaign/CampaignEquipPanel.vue'
 import CampaignBuffPanel from '../../components/campaign/CampaignBuffPanel.vue'
+// 批次 99 第二部分（D122 / 契约 §91.9）：战役桌面里的两个管理入口——
+// 「物品 / 装备」用与「我的角色卡」同一个面板（写接口带 campaignId 上下文），
+// 「技能 / 天赋」用同一个天赋/技能面板（同样带上下文）。
+import CharacterItemsPanel from '../character/CharacterItemsPanel.vue'
+import CharacterAbilitiesPanel from '../../components/character/CharacterAbilitiesPanel.vue'
 // 3D 渲染层（three.js 在组件内动态 import，不进主包）；2D 版本保留作回退。
 const CampaignBoard3D = defineAsyncComponent(() => import('../../components/campaign/CampaignBoard3D.vue'))
 import type {
@@ -228,8 +233,29 @@ const use3d = ref(route.query.renderer !== '2d')
 const board3dRef = ref<unknown>(null)
 /** 2D 渲染器句柄（：移动动画也要在两套渲染器上都能播）。 */
 const board2dRef = ref<unknown>(null)
-/** 下方四面板的页签（§56.3：行动 / 背包 / 状态 / 装备）。 */
-const panelTab = ref<'action' | 'bag' | 'state' | 'equip' | 'battle'>('action')
+/** 下方四面板的页签（§56.3：行动 / 背包 / 状态 / 装备；批次 99 第二部分给玩家加「技能 / 天赋」）。 */
+const panelTab = ref<'action' | 'bag' | 'state' | 'equip' | 'abilities' | 'battle'>('action')
+
+/**
+ * **战役内的「物品 / 装备」管理入口**（批次 99 第二部分 / D122 / 契约 §91.9）。
+ *
+ * 战役桌面原来只读展示背包 / 装备；玩家卡在战役中时，战役外的管理界面被禁用，
+ * 所以管理必须在这里做：弹窗里挂与「我的角色卡」同一个 {@link CharacterItemsPanel}，
+ * 只是每次写都带 `campaignId` 上下文（服务端据此放行）。
+ */
+const manageItemsVisible = ref(false)
+
+/**
+ * 背包 / 装备两块只读面板的**重挂载键**：管理弹窗里改完物品（装备 / 卸下 / 移除 / 从仓库取出）后
+ * `+1`，让两块面板重新挂载并重读——它们没有暴露 reload，这是最小改动（§91.9）。
+ */
+const panelReloadKey = ref(0)
+
+/** 管理弹窗里改了物品：重读两块只读面板 + 重拉 `/board`（有效属性 / 状态可能跟着变）。 */
+function onManagedItemsChanged(): void {
+  panelReloadKey.value += 1
+  void loadBoard()
+}
 
 /**
  * 3D 组件报告 WebGL 不可用 → 自动切回 2D（不打断用户操作，只降级；§56.2）。
@@ -4230,7 +4256,26 @@ const actionLogEmptyText = computed(() => {
           </el-tab-pane>
 
           <el-tab-pane label="背包" name="bag">
+            <!--
+              批次 99 第二部分（D122 / 契约 §91.9）：玩家卡在战役中时，战役外的管理界面被禁用，
+              物品 / 装备的调整只能在这里做——一个入口进管理弹窗（与「我的角色卡」同一个面板）。
+            -->
+            <div v-if="isPlayerMode" class="manage-bar" data-testid="board-manage-bar-items">
+              <el-button
+                type="primary"
+                size="small"
+                :disabled="!panelCharacter.id"
+                data-testid="board-manage-items"
+                @click="manageItemsVisible = true"
+              >
+                管理物品 / 装备
+              </el-button>
+              <el-text size="small" type="info">
+                战役中只能在战役里调整：加物品（从仓库取出）/ 装备 / 卸下 / 移除
+              </el-text>
+            </div>
             <CampaignBagPanel
+              :key="panelReloadKey"
               :character-id="panelCharacter.id"
               :character-name="panelCharacter.name"
             />
@@ -4254,9 +4299,43 @@ const actionLogEmptyText = computed(() => {
             />
           </el-tab-pane>
           <el-tab-pane label="装备" name="equip">
+            <div v-if="isPlayerMode" class="manage-bar" data-testid="board-manage-bar-equip">
+              <el-button
+                type="primary"
+                size="small"
+                :disabled="!panelCharacter.id"
+                data-testid="board-manage-equip"
+                @click="manageItemsVisible = true"
+              >
+                管理物品 / 装备
+              </el-button>
+              <el-text size="small" type="info">
+                与「背包」页签同一个管理弹窗：装备 / 卸下 / 移除都在那里
+              </el-text>
+            </div>
             <CampaignEquipPanel
+              :key="panelReloadKey"
               :character-id="panelCharacter.id"
               :character-name="panelCharacter.name"
+            />
+          </el-tab-pane>
+          <!--
+            批次 99 第二部分（D122 / 契约 §91.9）：「技能 / 天赋」管理入口（玩家模式）。
+            与「我的角色卡」共用同一个面板；写接口带 `campaignId` 上下文，服务端才放行。
+          -->
+          <el-tab-pane v-if="isPlayerMode" label="技能 / 天赋" name="abilities">
+            <el-empty
+              v-if="!panelCharacter.id"
+              description="我在本战役里没有在用的角色卡"
+              data-testid="board-abilities-empty"
+            />
+            <CharacterAbilitiesPanel
+              v-else
+              :character-id="panelCharacter.id"
+              :character-name="panelCharacter.name ?? undefined"
+              character-kind="PLAYER"
+              :campaign-id="campaignId"
+              @changed="loadBoard"
             />
           </el-tab-pane>
         </el-tabs>
@@ -4451,6 +4530,28 @@ const actionLogEmptyText = computed(() => {
         只读详情：数据来自桌面聚合（`GET /campaigns/{id}/board`）；格增减益来自桌面聚合的 `cellBuffs`。
       </el-text>
     </el-drawer>
+
+    <!--
+      战役内的「物品 / 装备」管理弹窗（批次 99 第二部分 / D122 / 契约 §91.9）。
+      与「我的角色卡」同一个面板；区别只有 `campaign-id`——写接口带上下文，服务端才放行。
+      关闭即卸载（`destroy-on-close` + `v-if`），再次打开重新拉取，避免展示陈旧行。
+    -->
+    <el-dialog
+      v-model="manageItemsVisible"
+      :title="`物品 / 装备：${panelCharacter.name ?? ''}`"
+      width="960px"
+      destroy-on-close
+      data-testid="board-manage-items-dialog"
+    >
+      <CharacterItemsPanel
+        v-if="manageItemsVisible && panelCharacter.id"
+        :character-id="panelCharacter.id"
+        :character-name="panelCharacter.name ?? undefined"
+        character-kind="PLAYER"
+        :campaign-id="campaignId"
+        @changed="onManagedItemsChanged"
+      />
+    </el-dialog>
   </div>
 </template>
 
@@ -4615,6 +4716,14 @@ const actionLogEmptyText = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+/* 战役内的「物品 / 装备」管理入口（D122 / §91.9）：按钮 + 一句说明，撑满一行 */
+.manage-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
 }
 .alert {
   margin-bottom: 10px;
