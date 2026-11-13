@@ -3,6 +3,9 @@
 > **这份文档是对外协议正本**：AI 中心（外挂独立服务）照本协议实现，项目侧按本协议调用。
 > 工程落点（表、项目侧接口、错误码）见 [接口契约.md](./接口契约.md) **§46**；业务口径见 [业务规则契约.md](./业务规则契约.md) **§18**。
 > **协议单方冻结**（2026-10-22 用户拍板）：协议以项目为准；对方现有实现与本协议不符时，由对方改。
+>
+> **2026-11-12 补注**（不改协议语义，版本仍 `1.0`）：§4 补快照根 `personaId` 与 `selfAttributes` 的实际字段；
+> §7 补「建连超时」与「读超时」的项目侧区分。均为对**既有实现**的说明；新增字段按 §8 属可选，旧实现忽略即可。
 
 ## 1. 定位
 
@@ -43,9 +46,10 @@
 | `actor` | `{characterId, characterName, row, col}` 行动者与其坐标（没有位置时 `row` / `col` 为 `null`） |
 | `visibleCells` | 该 NPC 能看见的格子：`[{row, col, terrainCode, passable}]`；**缺省视野 6 格 + 遮挡** |
 | `audibleEvents` | 该 NPC 听见的事件：`[{type, text, fromCharacterId}]`（`type` 取 `SAY` / `NARRATE` / `SOUND`） |
-| `selfAttributes` | 自身数值与资源：五项属性、当前 / 上限生命与精神、体力、心灵点、职业点 |
+| `selfAttributes` | 自身数值与资源（13 个字段）：五项属性 `strength` / `constitution` / `spirit` / `agility` / `charm`；`healthPoint` / `maxHealthPoint` / `spiritPoint` / `maxSpiritPoint` / `staminaPoint` / `maxStaminaPoint`；`mindPoint`；`professionPoint`。**数值空值一律按 0**（项目侧读法，2026-11-11 起） |
 | `knownTargets` | 可见的其它角色：`[{characterId, characterName, row, col, kind, combatStatus}]` |
 | `scene` | `{mapId, mapName, locationDesc, timeDesc}`；不存在的项给 `null` |
+| `personaId` | 该 NPC 绑定的人格 ID（与请求 `npc.personaId` 同值；旧实现可忽略，见 §8） |
 
 **禁止外发**：其它角色的隐藏数值、主持人备注、未揭示的地图 / 建筑内部、其它 NPC 的私密记忆、玩家 OOC 信息。
 
@@ -88,6 +92,8 @@
 | 回执合法但内容不可执行 | 走人审：主持人打回（带反馈）后 `attemptNo + 1`，**最多 3 次**，第 4 次必须代打 |
 
 **双方都不设 token / 金额预算**（2026-10-18 用户口径）：本协议没有 `budget` 字段，AI 中心也不得依赖项目传预算。
+
+**超时的两种含义**（项目侧错误码，2026-10-27 补注）：TCP **建连**超时 → `50200`（连接失败，典型是端口不通 / 主机不可达）；**`50201` 只表示请求已发出后的读超时**。两者对 AI 中心的影响相同（本次调用失败），实现方只需保证 **5 秒内**返回。
 
 ## 8. 兼容规则
 
