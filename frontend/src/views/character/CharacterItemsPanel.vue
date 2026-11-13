@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { campaignCharacterApi, characterItemApi, itemApi } from '../../api/endpoints'
+import { characterItemApi, itemApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import TakeToCharacterDialog from '../../components/warehouse/TakeToCharacterDialog.vue'
-import { loadCampaignCastTargets } from '../../components/character/campaignCastTargets'
-import type { CampaignCastTargetOption } from '../../components/character/campaignCastTargets'
 import type { CharacterItemView, CharacterItemsView, ItemView } from '../../api/types'
 
 /**
@@ -78,21 +76,6 @@ const acting = ref(false)
 const data = ref<CharacterItemsView | null>(null)
 /** 面板级错误（加载失败 / 加物品 / 卸下 / 移除失败都在这里显示；装备失败显示在装备弹窗里）。 */
 const errorText = ref('')
-/**
- * 上一次**战斗外使用消耗品**的可见回执（契约 §39.4 / §39.7）：
- * 「生命 A → B，剩余 X 件」。放在面板里而不是只弹 message——冒烟要用**可见文本**判据。
- */
-const useHint = ref('')
-
-/**
- * 战斗外「使用」的**目标候选**（§41.6 / D56）：默认 `''` = **自己**（character-scoped 端点）。
- * 其它值 = 战役内目标（`campaignId|casterCcId|targetCcId`）：物品从本卡扣、治疗作用于目标卡。
- */
-const useTargets = ref<CampaignCastTargetOption[]>([])
-const useTargetValue = ref('')
-const useTargetHint = ref('')
-const useTargetsLoading = ref(false)
-
 // ---------- 错误文案 ----------
 
 function hintOf(code: number): string {
@@ -218,89 +201,6 @@ const rows = computed(() => data.value?.items ?? [])
  * 玩家卡也要读（否则玩家卡上的消耗品出不了「使用」按钮），所以不再按卡类别跳过。
  */
 const enabledItems = ref<ItemView[]>([])
-
-/** 物品定义映射：持有行按 `itemId` 查治疗量 / 名称。 */
-const itemDefMap = computed(() => {
-  const map = new Map<string, ItemView>()
-  for (const item of enabledItems.value) {
-    map.set(item.itemId, item)
-  }
-  return map
-})
-
-function healOf(row: CharacterItemView): number {
-  return itemDefMap.value.get(row.itemId)?.healAmount ?? 0
-}
-
-/**
- * 这一行能不能显示「使用」：持有中 + 消耗品 + 定义治疗量 > 0（契约 §39.4 第 1、2 条）。
- *
- * 定义**已停用**的物品不会出现在 `GET /api/items` 的默认列表里 → `healOf = 0` → 不给按钮
- * （即使点了后端也会 `40018`）；这是界面口径，不是最终防线。
- */
-function canUse(row: CharacterItemView): boolean {
-  return isHeld(row) && row.itemType === 'CONSUMABLE' && healOf(row) > 0 && (row.quantity ?? 0) >= 1
-}
-
-/**
- * 战斗外使用消耗品（行为：自用，§39.1；§41.3/§41.6：可指名本战役任意在用卡）。
- *
- * 成功后把后端回执原样摆出来「生命 A → B，剩余 X 件」（`ItemUseView` 的
- * `healthBefore` / `healthAfter` / `quantityLeft`），指名目标时再补一句目标名。
- * **消耗始终从本卡扣**；既有冒烟第 60 条钉的「生命 10 → 20」「剩余 1 件」子串保留。
- */
-async function useItem(row: CharacterItemView): Promise<void> {
-  errorText.value = ''
-  useHint.value = ''
-  const target = useTargets.value.find((option) => option.value === useTargetValue.value) ?? null
-  acting.value = true
-  try {
-    const used = target
-      ? await campaignCharacterApi.useItem(
-          target.campaignId,
-          target.casterCampaignCharacterId,
-          row.characterItemId,
-          { targetCampaignCharacterId: target.targetCampaignCharacterId }
-        )
-      : await characterItemApi.use(props.characterId, row.characterItemId)
-    useHint.value =
-      `已使用「${used.itemName ?? row.itemName ?? used.itemId}」：` +
-      `生命 ${used.healthBefore} → ${used.healthAfter}，剩余 ${used.quantityLeft} 件` +
-      (target ? `（目标：${target.label}）` : '')
-    ElMessage.success(useHint.value)
-    await load()
-    emit('changed')
-  } catch (e) {
-    // 40018 物品不可用（非消耗品 / 治疗量 0 / 定义停用）/ 40416 持有行不可用 / 40406 卡不可见 /
-    // 40302 非卡主且非本战役店家 / 40411 战役不可见 / 40414 目标不在本战役在用
-    errorText.value = errText(e)
-  } finally {
-    acting.value = false
-  }
-}
-
-/** 战斗外「使用」的目标候选（§41.6）：读不到就退化成「只能选自己」，不影响使用。 */
-async function loadUseTargets(): Promise<void> {
-  useTargetsLoading.value = true
-  try {
-    const loaded = await loadCampaignCastTargets({
-      characterId: props.characterId,
-      campaignId: props.campaignId,
-      campaignCharacterId: props.campaignCharacterId,
-      campaignName: props.campaignName
-    })
-    useTargets.value = loaded.options
-    useTargetHint.value = loaded.hint
-  } catch {
-    useTargets.value = []
-    useTargetHint.value = '目标候选读取失败：本次只能以自己为目标（不影响使用与消耗）'
-  } finally {
-    useTargetsLoading.value = false
-    if (useTargetValue.value && !useTargets.value.some((o) => o.value === useTargetValue.value)) {
-      useTargetValue.value = ''
-    }
-  }
-}
 
 // ---------- 读 ----------
 
@@ -507,14 +407,12 @@ onMounted(() => {
   void dict.load()
   void load()
   void loadEnabledItems()
-  void loadUseTargets()
 })
 
 /** 刷新按钮：物品定义可能刚被管理员改过（停用 / 新建），选择器与目标候选也要跟着重读。 */
 async function refresh(): Promise<void> {
   await load()
   await loadEnabledItems()
-  await loadUseTargets()
 }
 </script>
 
@@ -542,41 +440,7 @@ async function refresh(): Promise<void> {
       data-testid="npc-items-error"
     />
 
-    <!-- 批次 32（§39.4 / §39.7）：战斗外使用消耗品的可见回执「生命 A → B，剩余 X 件」 -->
-    <el-alert
-      v-if="useHint"
-      :title="useHint"
-      type="success"
-      :closable="false"
-      class="alert"
-      data-testid="npc-items-use-hint"
-    />
-
-    <!--
-      批次 34（§41.6 / D56）：战斗外「使用」的**目标选择**。默认「自己」；候选 = 该角色所在未结束战役的
-      在用角色卡（从战役角色卡页进入时固定该战役）。选战役内目标 → 走战役内端点（物品从本卡扣、
-      治疗作用于目标卡）；不选 = 自己（character-scoped 端点，行为同批次 32）。
-    -->
-    <div class="use-target-row" data-testid="npc-items-use-target-row">
-      <span class="use-target-label">战斗外使用目标</span>
-      <el-select
-        v-model="useTargetValue"
-        filterable
-        clearable
-        :loading="useTargetsLoading"
-        placeholder="默认：自己（本卡）"
-        class="use-target-select"
-        data-testid="npc-items-use-target"
-      >
-        <el-option label="自己（本卡）" value="" />
-        <el-option v-for="o in useTargets" :key="o.value" :label="o.label" :value="o.value" />
-      </el-select>
-      <el-text size="small" type="info" class="use-target-hint" data-testid="npc-items-use-target-hint">
-        {{ useTargetHint }}
-      </el-text>
-    </div>
-
-    <!-- 加物品（**NPC 卡**）：玩家卡批次 24 起没有这个入口，改「从仓库取出」（§31.5） -->
+            <!-- 加物品（**NPC 卡**）：玩家卡批次 24 起没有这个入口，改「从仓库取出」（§31.5） -->
     <div v-if="!isPlayerCard" class="add-row">
       <el-select
         v-model="addForm.itemId"
@@ -655,18 +519,7 @@ async function refresh(): Promise<void> {
       <el-table-column label="操作" width="270" fixed="right">
         <template #default="{ row }">
           <template v-if="isHeld(row)">
-            <!-- 批次 32（§39.4）：消耗品行加「使用」（战斗外、自用；治疗量 > 0 才出按钮） -->
-            <el-button
-              v-if="canUse(row)"
-              link
-              type="success"
-              :loading="acting"
-              data-testid="npc-items-use"
-              @click="useItem(row)"
-            >
-              使用
-            </el-button>
-            <el-button v-if="row.equipSlot === null" link type="primary" data-testid="npc-items-equip" @click="openEquip(row)">
+                        <el-button v-if="row.equipSlot === null" link type="primary" data-testid="npc-items-equip" @click="openEquip(row)">
               装备
             </el-button>
             <el-button v-else link type="warning" data-testid="npc-items-unequip" @click="unequip(row)">卸下</el-button>

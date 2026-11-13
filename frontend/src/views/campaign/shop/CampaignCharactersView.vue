@@ -7,8 +7,6 @@ import { campaignApi, campaignCharacterApi, npcApi } from '../../../api/endpoint
 import type { CampaignCharacterView, CampaignView, NpcCharacterView } from '../../../api/types'
 import { dict } from '../../../stores/dict'
 import { auth } from '../../../stores/auth'
-import CharacterAbilitiesPanel from '../../../components/character/CharacterAbilitiesPanel.vue'
-import CharacterItemsPanel from '../../character/CharacterItemsPanel.vue'
 
 /**
  * 战役角色卡（店家侧，契约 §18 + **§38.8 的两个店家入口**）。
@@ -65,30 +63,6 @@ const expReason = ref('')
 const expSubmitting = ref(false)
 /** 最近一次经验补发的回执（`expNow` 来自 `ExpAdjustView`——列表视图本身不带经验字段）。 */
 const expHint = ref('')
-
-// ---------- （§41.6 / D56）：战斗外施放 / 使用（固定本战役 + 施放者行 ID） ----------
-//
-// 本页本来就在某个战役下，所以直接把它作为**固定战役**传给两个面板：目标候选只取本战役在用卡，
-// 战役内端点需要的 `campaignCharacterId`（施放者在本战役的行）就是表格这一行。
-const abilitiesVisible = ref(false)
-const abilitiesRow = ref<CampaignCharacterView | null>(null)
-const itemsVisible = ref(false)
-const itemsRow = ref<CampaignCharacterView | null>(null)
-
-function openAbilities(row: CampaignCharacterView): void {
-  abilitiesRow.value = row
-  abilitiesVisible.value = true
-}
-
-function openItems(row: CampaignCharacterView): void {
-  itemsRow.value = row
-  itemsVisible.value = true
-}
-
-/** 物品面板要显式传卡类别（NPC / PLAYER）：`T_CHARACTER.character_kind` 由后端派生，不猜。 */
-function characterKindOf(row: CampaignCharacterView | null): 'PLAYER' | 'NPC' {
-  return row?.characterKind === 'PLAYER' ? 'PLAYER' : 'NPC'
-}
 
 /** 已启用的、我名下的 NPC 卡（草稿卡加不进战役：R4 → `40902`）。 */
 const selectableNpcs = computed(() => myNpcs.value.filter((n) => n.status === 'ACTIVE'))
@@ -160,12 +134,6 @@ const rowViews = computed(() =>
     combatStyle: r.combatStatus ? tagStyle('CAMPAIGN_COMBAT_STATUS', r.combatStatus) : {},
     statusCode: r.status,
     canToggle: canToggle(r),
-    /**
-     * （§41.6）：战斗外施放 / 使用入口。**只对「我名下 + 在用」的卡出现**——
-     * 面板的读接口（能力 / 物品清单）按**卡主**判（非卡主 `40302`），别的卡连面板都读不出来；
-     * 但**目标**可以是本战役任意在用卡（目标卡主不设限，§41.3 权限细则）。
-     */
-    canCampaignUse: r.status === 'ACTIVE' && r.ownerUserId !== null && r.ownerUserId === myUserId.value,
     /**
      * 「恢复可战斗」（§38.3）只对**不可战斗**的行出现：可战斗时后端是幂等 200，
      * 摆一个点了也不改变状态的按钮等于骗人。
@@ -489,30 +457,7 @@ watch(
             >
               {{ row.statusCode === 'ACTIVE' ? '停用' : '启用' }}
             </el-button>
-            <!--
-              批次 34（§41.6 / D56）：战斗外施放 / 使用。**只对「我名下 + 在用」的卡出现**——
-              面板的读接口按卡主判，别人的卡连清单都读不出来；指名的**目标**在面板里再选
-              （候选 = 本战役在用卡，目标卡主不设限）。
-            -->
-            <el-button
-              v-if="row.canCampaignUse"
-              link
-              type="success"
-              data-testid="cc-abilities"
-              @click="openAbilities(row)"
-            >
-              战斗外施放
-            </el-button>
-            <el-button
-              v-if="row.canCampaignUse"
-              link
-              type="success"
-              data-testid="cc-items"
-              @click="openItems(row)"
-            >
-              战斗外使用
-            </el-button>
-            <!--
+                        <!--
               批次 31 · §38.3：恢复可战斗（店家手动）。**只对「不可战斗」的行出现**——
               可战斗时后端是幂等 200，摆一个点了也不改变状态的按钮等于骗人。
             -->
@@ -615,48 +560,7 @@ watch(
       </template>
     </el-dialog>
 
-    <!--
-      批次 34（§41.6 / D56）：战斗外施放。本页已固定战役 → 传 campaignId / campaignCharacterId，
-      目标候选只取本战役在用角色卡（面板里选，默认自己）。
-    -->
-    <el-dialog
-      v-model="abilitiesVisible"
-      :title="`战斗外施放：${abilitiesRow?.characterName ?? abilitiesRow?.characterId ?? ''}`"
-      width="1080px"
-      top="6vh"
-      destroy-on-close
-      data-testid="cc-abilities-dialog"
-    >
-      <CharacterAbilitiesPanel
-        v-if="abilitiesVisible"
-        :character-id="abilitiesRow?.characterId ?? ''"
-        :character-name="abilitiesRow?.characterName ?? ''"
-        :campaign-id="campaignId"
-        :campaign-character-id="abilitiesRow?.campaignCharacterId ?? ''"
-        :campaign-name="campaign?.campaignName ?? ''"
-      />
-    </el-dialog>
-
-    <!-- 批次 34（§41.6 / D56）：战斗外使用（物品仍从本卡扣，治疗目标在面板里选）。 -->
-    <el-dialog
-      v-model="itemsVisible"
-      :title="`战斗外使用：${itemsRow?.characterName ?? itemsRow?.characterId ?? ''}`"
-      width="1100px"
-      top="6vh"
-      destroy-on-close
-      data-testid="cc-items-dialog"
-    >
-      <CharacterItemsPanel
-        v-if="itemsVisible"
-        :character-id="itemsRow?.characterId ?? ''"
-        :character-kind="characterKindOf(itemsRow)"
-        :character-name="itemsRow?.characterName ?? ''"
-        :campaign-id="campaignId"
-        :campaign-character-id="itemsRow?.campaignCharacterId ?? ''"
-        :campaign-name="campaign?.campaignName ?? ''"
-      />
-    </el-dialog>
-  </div>
+      </div>
 </template>
 
 <style scoped>
