@@ -849,6 +849,20 @@ async function createAndEnableNpc(npcName) {
 }
 
 /**
+ * 打开 NPC 详情页的「持有物品」弹窗（2026-11-14 用户口径：物品面板从页面最下面的内嵌列表
+ * 改成右上角按钮 + 弹窗）。弹窗内仍是同一个 `CharacterItemsPanel`，`npc-items-*` 测试位不变。
+ */
+async function openNpcItemsDialog(target = page) {
+  const button = target.locator('[data-testid="npc-detail-items"]')
+  await button.waitFor({ state: 'visible', timeout: 15000 })
+  await button.click()
+  const dialog = target.locator('[data-testid="npc-items-dialog"]')
+  await dialog.waitFor({ state: 'visible', timeout: 15000 })
+  await dialog.locator('[data-testid="npc-items-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  return dialog
+}
+
+/**
  * 在战役角色卡页把一张卡放进来（下拉里按卡名选；卡名带时间戳，本轮唯一）。
  *
  * **断言按 `characterId` 做——不按卡名、也不按列表长度**（2026-10-15 返工点）：
@@ -2807,7 +2821,12 @@ await check('批次18+48：管理员建物品 → 店家可进物品页 / 可新
   // ---------- ⑤ 店家建 NPC 卡（带物品面板）----------
   const npcName = `批次18冒烟NPC-${RUN}`
   const npcCharacterId = await createAndEnableNpc(npcName)
-  await page.locator('[data-testid="npc-items-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  // 2026-11-14：物品面板改成右上角「持有物品」按钮打开的弹窗 —— 先断言页面上不再内嵌这块列表
+  must(
+    (await page.locator('[data-testid="npc-items-panel"]').count()) === 0,
+    'NPC 详情页不该再有内嵌的持有物品列表（已改成右上角「持有物品」弹窗，2026-11-14 用户口径）'
+  )
+  await openNpcItemsDialog(page)
   await page.waitForSelector('[data-testid="npc-items-summary"]', { timeout: 15000 })
   const npcItemsPath = `/api/characters/${npcCharacterId}/items`
   const readNpcItems = async () => charItemsOf((await apiProbe(page, npcItemsPath, 'GET')).body)
@@ -2843,7 +2862,9 @@ await check('批次18+48：管理员建物品 → 店家可进物品页 / 可新
   }
   const openEquipDialog = async (rowLocator) => {
     await rowLocator.locator('[data-testid="npc-items-equip"]').click()
-    const dialog = page.locator('.el-dialog').filter({ hasText: '装备「' }).first()
+    // 2026-11-14：物品面板改到「持有物品」弹窗里，装备弹窗是**第二层**弹窗；
+    // 按标题文字 `.el-dialog` 定位会同时命中外层（祖先也含该文字），所以按 testid 取内层。
+    const dialog = page.locator('[data-testid="npc-items-equip-dialog"]')
     await dialog.waitFor({ state: 'visible', timeout: 15000 })
     return dialog
   }
@@ -10595,10 +10616,10 @@ await check(
     await ensureShopSession()
     const before = pageErrors.length
 
-    // ---------- ① 战斗外使用物品（受方 NPC 详情页物品面板「使用」，目标 = 本人） ----------
+    // ---------- ① 战斗外使用物品（受方 NPC 详情页「持有物品」弹窗里「使用」，目标 = 本人） ----------
     await page.goto(`${BASE}/npc-characters/${b32.victimId}`, { waitUntil: 'domcontentloaded' })
+    await openNpcItemsDialog(page)
     const itemsPanel = page.locator('[data-testid="npc-items-panel"]')
-    await itemsPanel.waitFor({ state: 'visible', timeout: 15000 })
     const consumableRow = itemsPanel
       .locator('.npc-items-row')
       .filter({ hasText: B32_ITEM_NAME })
@@ -29343,12 +29364,12 @@ await check(
       String(mindCap0),
       `详情页心灵点上限应 = ${mindCap0}（§89.3；只显示上限）`
     )
-    // 职业点按新口径给「当前 / 上限」：上限 = 等级 × 10（业务规则 §4.2 / Q-09）
+    // 2026-11-14 用户口径：职业点也只展示上限 = 等级 × 10（业务规则 §4.2 / Q-09）
     await b84WaitStateText(
       page,
       'npc-profession-point',
-      `0 / ${B96_LEVEL * 10}`,
-      `详情页职业点应显示「当前 / 上限」= 0 / ${B96_LEVEL * 10}（等级 17 × 10）`
+      String(B96_LEVEL * 10),
+      `详情页职业点上限应 = ${B96_LEVEL * 10}（等级 17 × 10；只显示上限）`
     )
 
     // ---------- ⑥ 改等级 20：心灵点上限 17%10 = 7 → 20%10 = 0（0 就是 0，不显示「—」） ----------
@@ -29395,11 +29416,11 @@ await check(
       '0',
       '等级 20 → 心灵点上限 0：详情页应显示「0」（0 就是 0，不是「没有上限」的「—」）'
     )
-    // 职业点上限随等级：20 × 10 = 200
+    // 职业点上限随等级：20 × 10 = 200（只显示上限）
     await b84WaitStateText(
       page,
       'npc-profession-point',
-      `0 / ${20 * 10}`,
+      '200',
       '等级 20 → 职业点上限 200（业务规则 §4.2：等级 × 10）'
     )
 

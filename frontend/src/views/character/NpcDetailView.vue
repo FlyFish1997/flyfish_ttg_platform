@@ -43,7 +43,7 @@ import {
  *    属性点额度 = `10 + 5 × max(0, 等级 − 1)`，属性上限 = `等级 × 10`，每项 ≥ 种族值。
  *    **批次 96 / 契约 §89 / 业务规则 §41**：生命 / 精神上限改为按公式落列（体质/精神 ×10 + 等级 +
  *    floor(职业等级/2) + 种族族值 + 常驻修正），值会变大；本页**只展示接口返回值、不在前端算公式**。
- * 3. **空值一律按 0**（契约 §88.2）：数值展示与逻辑都把 `null` 当 0 显示（`num()` / `pair()`），
+ * 3. **空值一律按 0**（契约 §88.2）：数值展示与逻辑都把 `null` 当 0 显示（`num()`），
  *    不再显示「—」；唯一例外是行动点的「NULL 按上限读」满值语义。
  *
  * （批次 98，2026-11-13 用户口径）：只读区的展示形状改了三条——
@@ -51,8 +51,10 @@ import {
  *    `GET /api/characters/{id}/effective-attrs`（经 `CharacterEffectiveAttrs` 的 `@loaded` 回传，本页不另发请求）；
  *    同时**删掉**了与它重复的「基础 / 加成 / 有效」三列表格，「属性来源」明细保留。
  * ② **生命 / 精神 / 体力 / 行动 / 心灵点只显示上限**（当前值不在详情页出现）。
- * ③ **职业点补上限**：显示「当前 / 上限」，上限 = `等级 × 10`（业务规则 §4.2 / Q-09，
+ * ③ **职业点也只显示上限**（2026-11-14 用户后续口径；上限 = `等级 × 10`，业务规则 §4.2 / Q-09，
  *    天赋 / 物品修正当前恒 0；后端 `maxProfessionPoint`，前端不算公式）。
+ * ④ **持有物品从页面最下面的内嵌列表改成右上角「持有物品」按钮 + 弹窗**（2026-11-14 用户口径；
+ *    弹窗内仍是同一个 `CharacterItemsPanel`，testid 不变）。
  * 4. **转让后就不是我的卡了**：读接口对非卡主返回 40406，所以转让成功后回列表页。
  * 5. **种族 / 职业显示名称、改卡用启用项下拉**（§27.6）：上面只读区显示名称
  *    （拿不到名称回退 ID），下面的表单从手填 ID 改成下拉（选项显示名称、值用 ID）；
@@ -145,6 +147,12 @@ function errText(e: unknown): string {
  * 关闭即卸载（`v-if`）→ 再次打开重新拉取，不展示陈旧行。
  */
 const abilitiesVisible = ref(false)
+
+/**
+ * 持有物品弹窗（2026-11-14 用户口径）：原来 `CharacterItemsPanel` 内嵌在页面最下面，
+ * 现在改成右上角「持有物品」按钮打开的弹窗。关闭即卸载（`v-if`）→ 再次打开重新拉取。
+ */
+const itemsVisible = ref(false)
 
 /**
  * 有效属性区（§40.3 / §40.6）：基础五项 + 天赋（生效行）+ 已装配被动技能 + 已装备物品。
@@ -960,14 +968,6 @@ function num(value: number | null | undefined): string {
   return value === null || value === undefined ? '0' : String(value)
 }
 
-/**
- * 「当前 / 上限」成对显示（三类资源点都是这个形状，§25.3：当前值建卡时初始化为上限）。
- * 两边各自按 0 兜底（§88.2：NULL 按 0 读，展示与逻辑同一口径）。
- */
-function pair(current: number | null | undefined, max: number | null | undefined): string {
-  return `${num(current)} / ${num(max)}`
-}
-
 /** 字典色值 → 标签内联样式；字典没给颜色就用 Element Plus 默认样式。 */
 function dictTagStyle(dictType: string, code: string | null | undefined): Record<string, string> {
   const color = dict.color(dictType, code)
@@ -991,6 +991,10 @@ onMounted(() => {
           <div>
             <el-button @click="router.push('/npc-characters')">返回列表</el-button>
             <el-button :loading="loading" @click="refreshAll">刷新</el-button>
+            <!-- 2026-11-14 用户口径：持有物品从页面最下面的内嵌列表改成右上角按钮（弹窗内仍是同一个面板） -->
+            <el-button type="primary" data-testid="npc-detail-items" @click="itemsVisible = true">
+              持有物品
+            </el-button>
             <!-- 批次 30（§37.6 / D44-b）：角色卡天赋 / 技能（授予 / 装配 / 启停 / 刷新同步种族职业自带） -->
             <el-button type="primary" data-testid="npc-detail-abilities" @click="abilitiesVisible = true">
               天赋 / 技能
@@ -1100,9 +1104,9 @@ onMounted(() => {
           <el-descriptions-item label="心灵点上限">
             <span data-testid="npc-mind-point">{{ numText(detail?.maxMindPoint) }}</span>
           </el-descriptions-item>
-          <!-- 批次 98（2026-11-13 用户要求）：职业点补「当前 / 上限」——之前只有当前值，看不出还能发多少 -->
-          <el-descriptions-item label="职业点（当前 / 上限）">
-            <span data-testid="npc-profession-point">{{ pair(detail?.professionPoint, detail?.maxProfessionPoint) }}</span>
+          <!-- 2026-11-14 用户口径：职业点也只展示上限（与生命 / 精神 / 体力 / 行动 / 心灵点一致） -->
+          <el-descriptions-item label="职业点上限">
+            <span data-testid="npc-profession-point">{{ numText(detail?.maxProfessionPoint) }}</span>
           </el-descriptions-item>
         </el-descriptions>
 
@@ -1554,17 +1558,26 @@ onMounted(() => {
     </el-card>
 
     <!--
-      物品与装备面板（批次 18 · 契约 §26.3 / §26.5）：**卡主 = 店家**才用得上，
-      所以只挂在 NPC 详情页。`character-kind="NPC"`（批次 24 · §31.5）：NPC 卡保留「加物品」入口、
-      卸下回背包、移除 = 丢弃——玩家卡那一套（只能从仓库取出 / 回仓库）不适用于这里。
+      物品与装备面板（批次 18 · 契约 §26.3 / §26.5）：**卡主 = 店家**才用得上，只挂在 NPC 详情页。
+      2026-11-14 用户口径：从「页面最下面的内嵌列表」改成右上角按钮 + 弹窗；面板本身（含 testid）不变。
+      `character-kind="NPC"`（批次 24 · §31.5）：NPC 卡保留「加物品」入口、卸下回背包、移除 = 丢弃。
     -->
-    <CharacterItemsPanel
-      v-if="detail"
-      :character-id="characterId"
-      character-kind="NPC"
-      :character-name="detail.characterName ?? ''"
-      @changed="reloadEffectiveAttrs"
-    />
+    <el-dialog
+      v-model="itemsVisible"
+      :title="`持有物品：${detail?.characterName ?? ''}`"
+      width="1080px"
+      top="6vh"
+      destroy-on-close
+      data-testid="npc-items-dialog"
+    >
+      <CharacterItemsPanel
+        v-if="itemsVisible && detail"
+        :character-id="characterId"
+        character-kind="NPC"
+        :character-name="detail.characterName ?? ''"
+        @changed="reloadEffectiveAttrs"
+      />
+    </el-dialog>
 
     <!--
       天赋 / 技能面板（批次 30 · §37.3 / §37.6）：与玩家侧「我的角色卡」共用 CharacterAbilitiesPanel。

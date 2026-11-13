@@ -702,7 +702,14 @@ async function refresh(): Promise<void> {
     </el-text>
 
     <!-- 装备弹窗：槽位下拉**只列匹配的槽**（不匹配的选项压根不出现） -->
-    <el-dialog v-model="equipVisible" :title="`装备「${equipTarget?.itemName ?? ''}」`" width="480px">
+    <!-- data-testid：这个弹窗现在**嵌在 NPC 详情的「持有物品」弹窗里**（2026-11-14 起），
+         按标题文字定位会同时命中外层弹窗（祖先元素也含这段文字），所以给内层一个确定的选择器。 -->
+    <el-dialog
+      v-model="equipVisible"
+      :title="`装备「${equipTarget?.itemName ?? ''}」`"
+      width="480px"
+      data-testid="npc-items-equip-dialog"
+    >
       <el-form label-width="90px">
         <el-form-item label="装备槽" required>
           <el-select v-model="equipSlot" placeholder="选择装备槽" data-testid="npc-items-slot-select">
