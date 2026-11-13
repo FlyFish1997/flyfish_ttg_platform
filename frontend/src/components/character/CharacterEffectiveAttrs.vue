@@ -29,7 +29,21 @@ import type { EffectiveAttrModifierView, EffectiveAttrsView } from '../../api/ty
 
 const props = defineProps<{
   characterId: string
+  /**
+   * `true` = **不渲染「基础 / 加成 / 有效」三列表格**，只保留「属性来源」明细。
+   *
+   * 为什么需要：2026-11-13 用户拍板——角色详情的五维格直接显示有效值（`4（3+1）`），
+   * 那张表就与五维格完全重复；来源明细仍要留着（看是哪条天赋 / 技能 / 物品 / 状态加的）。
+   */
+  hideTable?: boolean
 }>()
+
+/**
+ * 每次读到（或读不到）有效属性都通知调用方：页面用它给五维格算 `4（3+1）`。
+ *
+ * 不在页面另外再拉一遍同一端点——同一个数字两个请求，早晚有一个先返回、显示不一致。
+ */
+const emit = defineEmits<{ loaded: [EffectiveAttrsView | null] }>()
 
 /** 五项属性的字段名（`T_CHARACTER` 列名 = `EffectiveAttrsView.base` 的键）与字典码值。 */
 const ATTRS = [
@@ -101,14 +115,17 @@ const modifiers = computed<EffectiveAttrModifierView[]>(() => data.value?.modifi
 async function load(): Promise<void> {
   if (!props.characterId) {
     data.value = null
+    emit('loaded', null)
     return
   }
   loading.value = true
   errorText.value = ''
   try {
     data.value = await characterApi.effectiveAttrs(props.characterId)
+    emit('loaded', data.value)
   } catch (e) {
     data.value = null
+    emit('loaded', null)
     errorText.value =
       e instanceof ApiError
         ? `${e.message}（错误码 ${e.code}）`
@@ -144,7 +161,8 @@ defineExpose({ reload })
 <template>
   <div class="effective" data-testid="effective-attrs">
     <div class="head">
-      <span class="title">有效属性（基础 + 加成）</span>
+      <!-- 五维格已直接显示有效值（`4（3+1）`），表格删掉后这一块只剩来源明细 -->
+      <span class="title">{{ hideTable ? '属性来源' : '有效属性（基础 + 加成）' }}</span>
       <el-button size="small" :loading="loading" data-testid="effective-attrs-refresh" @click="reload">
         刷新
       </el-button>
@@ -159,7 +177,14 @@ defineExpose({ reload })
     />
 
     <template v-else>
-      <el-table v-loading="loading" :data="attrRows" border size="small" data-testid="effective-attr-table">
+      <el-table
+        v-if="!hideTable"
+        v-loading="loading"
+        :data="attrRows"
+        border
+        size="small"
+        data-testid="effective-attr-table"
+      >
         <el-table-column label="属性" width="90">
           <template #default="{ row }">{{ row.label }}</template>
         </el-table-column>
@@ -180,7 +205,7 @@ defineExpose({ reload })
         </el-table-column>
       </el-table>
 
-      <div class="sub-title">属性来源</div>
+      <div v-if="!hideTable" class="sub-title">属性来源</div>
       <el-table
         v-if="modifiers.length > 0"
         :data="modifiers"

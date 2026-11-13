@@ -4,7 +4,7 @@
   "dictTypes": [
     {
       "_typeName": "用户类型",
-      "_typeName注意": "字典表本身没有存「类型中文名」的列（当初定的是单表方案），这一行只是给维护者看的说明，不进数据库。",
+      "_typeName注意": "字典表本身没有存「类型中文名」的列（当初定的是单表方案），这个字段不进数据库；它会被 generate.mjs 渲染成 frontend/src/constants/dictTypes.generated.ts（维护页「字典类型」下拉显示的中文名），所以每个分组都必须写。",
       "dictType": "USER_TYPE",
       "items": [
         {

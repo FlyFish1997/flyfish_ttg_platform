@@ -1833,11 +1833,11 @@ const characterRows = computed(() =>
         : String(participant.initiativeOrder),
       isCurrent: !!currentParticipant.value && currentParticipant.value.campaignCharacterId === char.campaignCharacterId,
       /**
-       * 「站位」只对**我名下的卡**开放：`PUT /characters/{id}/position` 要求卡主
-       * （`PositionService.requireCardOwned` → 非卡主 `40302`），店家操作玩家的卡也会被拒。
-       * 所以这里不按 `shopMode` 放宽——那是服务端的硬边界，不是界面选择。
+       * 「站位」只对**我名下的玩家卡**开放（2026-11-13，契约 §91.6）：
+       * `PUT /characters/{id}/position` 本来就要求卡主（非卡主 `40302`）；而 **NPC 的放位**统一改到
+       * 「地图编辑 → 放 NPC」，所以这里也按卡类别收口——店家在桌面再也看不到 NPC 行的「站位」。
        */
-      canPlace: mine(char)
+      canPlace: mine(char) && char.characterKind === 'PLAYER'
     }
   })
 )
@@ -3217,11 +3217,20 @@ function openPosition(char: CampaignBoardCharacterView): void {
   positionVisible.value = true
 }
 
-/** 没有进行中的战斗时默认打开我的第一张卡站位（没有自己的卡就不给开）。 */
+/**
+ * 战役层面可放位的卡 = **我名下、且是玩家卡**（2026-11-13，契约 §91.6）。
+ *
+ * NPC 的放位统一走「地图编辑 → 放 NPC」；这里只留玩家卡，按钮与行内入口都按它收口。
+ */
+const myPlayerCard = computed(
+  () => characters.value.find((c) => mine(c) && c.characterKind === 'PLAYER') ?? null
+)
+
+/** 无战斗时的「站位」入口：只给玩家卡（没有自己的玩家卡就不给开）。 */
 function openMyPosition(): void {
-  const char = board.value?.characters.find((c) => mine(c)) ?? null
+  const char = myPlayerCard.value
   if (!char) {
-    ElMessage.warning('你没有可站位的角色卡（只有卡主能放位 / 移动）。')
+    ElMessage.warning('战役层面只给玩家卡放位：NPC 的放位在「地图编辑 → 放 NPC」。')
     return
   }
   openPosition(char)
@@ -3725,9 +3734,20 @@ const actionLogEmptyText = computed(() => {
         </el-text>
 
         <div v-if="!battle" class="explore-bar">
-          <el-button type="primary" data-testid="board-open-position" @click="openMyPosition">站位</el-button>
-          <el-text size="small" type="info">
+          <!-- 2026-11-13（契约 §91.6）：战役层面只给**玩家卡**放位；NPC 的放位统一在「地图编辑 → 放 NPC」 -->
+          <el-button
+            v-if="myPlayerCard"
+            type="primary"
+            data-testid="board-open-position"
+            @click="openMyPosition"
+          >
+            站位
+          </el-button>
+          <el-text v-if="myPlayerCard" size="small" type="info">
             没有进行中的战斗：点地面格子可移动你名下的角色；点「站位」打开定位面板放位 / 移动。
+          </el-text>
+          <el-text v-else size="small" type="info">
+            没有进行中的战斗：点地面格子可移动你名下的角色。NPC 的放位在「地图编辑 → 放 NPC」。
           </el-text>
         </div>
       </el-card>

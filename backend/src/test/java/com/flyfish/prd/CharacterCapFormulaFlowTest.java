@@ -298,8 +298,32 @@ class CharacterCapFormulaFlowTest extends AbstractApiTest {
         assertCaps(shop, cardId, 39, 39, "等级 19：2×10 + 19");
     }
 
-    // ==================== 九、落点：升级 / 加点（实际卡） ====================
+    // ==================== 八点五、职业点上限 = 等级 × 10 ====================
 
+    /**
+     * 职业点上限 = `等级 × 10 + 天赋修正 + 物品修正`（业务规则 **§4.2 / Q-09**），
+     * 两项修正当前恒 **0**，所以就是 `等级 × 10`；下限 0，等级 NULL / 负按 0（契约 §88.2）。
+     *
+     * <p>为什么钉在角色详情视图上：2026-11-13 用户要求详情页显示「职业点 当前 / 上限」——
+     * 之前只有当前值，看不出「这一级最多能有多少」。回满的落点仍由战斗 / 战役回合测试覆盖。
+     */
+    @Test
+    void professionCapIsLevelTimesTen() {
+        String shop = createShopAndLogin("it_b98_prof_" + suffix);
+        String cardId = createNpc(shop, "职业点卡", body(
+                "level", 3, "strength", 2, "constitution", 2, "spirit", 2, "agility", 2, "charm", 2));
+        assertThat(getNpc(shop, cardId).get("maxProfessionPoint")).as("等级 3 → 30").isEqualTo(30);
+
+        editOk(shop, cardId, body("level", 19));
+        assertThat(getNpc(shop, cardId).get("maxProfessionPoint")).as("等级 19 → 190").isEqualTo(190);
+
+        // 等级 NULL 按 0：另建一张没给等级的卡（列仍 NULL）
+        String noLevel = createNpc(shop, "没给等级卡", body(
+                "strength", 2, "constitution", 5, "spirit", 3, "agility", 0, "charm", 0));
+        assertThat(getNpc(shop, noLevel).get("maxProfessionPoint")).as("等级空按 0 → 0").isEqualTo(0);
+    }
+
+    // ==================== 九、落点：升级 / 加点（实际卡） ====================
     /**
      * 实际卡的两个成长落点：`CharacterProgressService#levelUp` / `#allocateAttributes`。
      *

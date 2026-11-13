@@ -8,18 +8,19 @@ import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
 import CharacterAbilitiesPanel from '../../components/character/CharacterAbilitiesPanel.vue'
 import CharacterEffectiveAttrs from '../../components/character/CharacterEffectiveAttrs.vue'
-import PositionDialog from '../../components/position/PositionDialog.vue'
+import { effectiveAttrText } from '../../components/character/effectiveAttrText'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
 import type {
   CharacterShareView,
+  EffectiveAttrsView,
   NpcCharacterView,
   ProfessionView,
   RaceAttrView,
   RaceView,
   UpdateNpcNumbersPatch
 } from '../../api/types'
-import { attrWithCap, expProgressText, hasProfession, mindPointText, numText, professionExpProgressText } from './progressDisplay'
+import { expProgressText, hasProfession, numText, professionExpProgressText } from './progressDisplay'
 import {
   NPC_ATTR_KEYS,
   NPC_ATTR_LABELS,
@@ -44,7 +45,14 @@ import {
  *    floor(职业等级/2) + 种族族值 + 常驻修正），值会变大；本页**只展示接口返回值、不在前端算公式**。
  * 3. **空值一律按 0**（契约 §88.2）：数值展示与逻辑都把 `null` 当 0 显示（`num()` / `pair()`），
  *    不再显示「—」；唯一例外是行动点的「NULL 按上限读」满值语义。
- *    心灵点显示「当前 / 上限」，上限取接口 `maxMindPoint`（= `max(0, 等级) % 10`，§89.3）。
+ *
+ * （批次 98，2026-11-13 用户口径）：只读区的展示形状改了三条——
+ * ① **五项属性直接显示有效值**，格式「有效（基础+加成）」= `4（3+1）`，数据取
+ *    `GET /api/characters/{id}/effective-attrs`（经 `CharacterEffectiveAttrs` 的 `@loaded` 回传，本页不另发请求）；
+ *    同时**删掉**了与它重复的「基础 / 加成 / 有效」三列表格，「属性来源」明细保留。
+ * ② **生命 / 精神 / 体力 / 行动 / 心灵点只显示上限**（当前值不在详情页出现）。
+ * ③ **职业点补上限**：显示「当前 / 上限」，上限 = `等级 × 10`（业务规则 §4.2 / Q-09，
+ *    天赋 / 物品修正当前恒 0；后端 `maxProfessionPoint`，前端不算公式）。
  * 4. **转让后就不是我的卡了**：读接口对非卡主返回 40406，所以转让成功后回列表页。
  * 5. **种族 / 职业显示名称、改卡用启用项下拉**（§27.6）：上面只读区显示名称
  *    （拿不到名称回退 ID），下面的表单从手填 ID 改成下拉（选项显示名称、值用 ID）；
@@ -62,7 +70,8 @@ import {
  * - 玩家角色卡不可复制 → `40000`；无有效授权 → `40307`；授权记录不属于本卡 → `40427`。
  *
  * （契约 §45.3 / §45.4 / D65 / D66）：数值区补**成长展示**——
- * 经验改成「当前 / 到下一级还需 X」（用只读派生字段 `expToNextLevel`），五项属性显示「当前值 / 上限 `attrCap`」；
+ * 经验改成「当前 / 到下一级还需 X」（用只读派生字段 `expToNextLevel`），五项属性当时显示「当前值 / 上限 `attrCap`」
+ * （批次 98 起改为有效值 `4（3+1）`，上限只在「属性上限（等级×10）」格出现，见上）；
  * **无职业不渲染职业行**（`professionId` 为空时后端职业轨字段无意义）。
  */
 const props = defineProps<{ characterId: string }>()
@@ -130,9 +139,6 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : '操作失败，请稍后再试'
 }
 
-/** 站位面板（§33.4 / D16）：店家给自己的 NPC 卡放位 / 移动 / 离场。 */
-const positionVisible = ref(false)
-
 /**
  * 天赋 / 技能面板（§37.6 / D44-b）：卡主 = 店家（NPC 卡），弹窗里挂
  * `CharacterAbilitiesPanel`（与玩家侧「我的角色卡」共用同一个组件）。
@@ -147,6 +153,18 @@ const abilitiesVisible = ref(false)
  * {@link reloadEffectiveAttrs} 重新拉取（面板只发 `changed`，不自己算有效属性——两处算就是两个真源）。
  */
 const effectiveAttrsRef = ref<InstanceType<typeof CharacterEffectiveAttrs> | null>(null)
+
+/**
+ * 有效属性数据（批次 98，2026-11-13 用户口径）：五维格直接显示「有效值（基础+加成）」，
+ * 例如 `4（3+1）`。数据由下方 {@link CharacterEffectiveAttrs} 拉取后经 `@loaded` 回传，
+ * 本页**不再自己请求同一端点**（两个请求早晚不一致），也不自己求和（两处算就是两个真源）。
+ */
+const effectiveView = ref<EffectiveAttrsView | null>(null)
+
+/** 五维格文案：`4（3+1）`（没拉到有效属性时退化成「基础（基础+0）」）。 */
+function attrText(key: 'strength' | 'constitution' | 'spirit' | 'agility' | 'charm'): string {
+  return effectiveAttrText(effectiveView.value, key, detail.value?.[key])
+}
 
 function reloadEffectiveAttrs(): void {
   void effectiveAttrsRef.value?.reload()
@@ -977,8 +995,6 @@ onMounted(() => {
             <el-button type="primary" data-testid="npc-detail-abilities" @click="abilitiesVisible = true">
               天赋 / 技能
             </el-button>
-            <!-- 批次 26（§33.4 / D16）：站位 = 放位 / 移动 / 离场（只读画布 + 点格选位） -->
-            <el-button type="primary" data-testid="npc-detail-position" @click="positionVisible = true">站位</el-button>
           </div>
         </div>
       </template>
@@ -1053,50 +1069,63 @@ onMounted(() => {
           <el-descriptions-item v-if="professionVisible" label="职业经验（当前 / 到下一级还需）">
             <span data-testid="npc-profession-exp-progress">{{ professionExpProgressText(detail) }}</span>
           </el-descriptions-item>
-          <!-- 批次 38（§45.3 ① / D66）：五项属性显示「当前值 / 上限 attrCap」（上限 = 等级 × 10，五项共用） -->
-          <el-descriptions-item label="力量（当前 / 上限）">
-            <span data-testid="npc-attr-strength">{{ attrWithCap(detail?.strength, detail?.attrCap) }}</span>
+          <!--
+            批次 98（2026-11-13 用户口径）：五项属性**直接显示有效值**，格式「有效（基础+加成）」= `4（3+1）`；
+            数值取 `GET /api/characters/{id}/effective-attrs`（基础 + 天赋 / 被动技能 / 物品 / 状态），
+            不再显示「当前 / 上限」——上限统一由下面那格「属性上限（等级×10）」给出。
+            删掉的「基础 / 加成 / 有效」三列表格与这里重复，只保留「属性来源」明细。
+          -->
+          <el-descriptions-item label="力量（有效）">
+            <span data-testid="npc-attr-strength">{{ attrText('strength') }}</span>
           </el-descriptions-item>
-          <el-descriptions-item label="体质（当前 / 上限）">
-            <span data-testid="npc-attr-constitution">{{ attrWithCap(detail?.constitution, detail?.attrCap) }}</span>
+          <el-descriptions-item label="体质（有效）">
+            <span data-testid="npc-attr-constitution">{{ attrText('constitution') }}</span>
           </el-descriptions-item>
-          <el-descriptions-item label="精神（当前 / 上限）">
-            <span data-testid="npc-attr-spirit">{{ attrWithCap(detail?.spirit, detail?.attrCap) }}</span>
+          <el-descriptions-item label="精神（有效）">
+            <span data-testid="npc-attr-spirit">{{ attrText('spirit') }}</span>
           </el-descriptions-item>
-          <el-descriptions-item label="敏捷（当前 / 上限）">
-            <span data-testid="npc-attr-agility">{{ attrWithCap(detail?.agility, detail?.attrCap) }}</span>
+          <el-descriptions-item label="敏捷（有效）">
+            <span data-testid="npc-attr-agility">{{ attrText('agility') }}</span>
           </el-descriptions-item>
-          <el-descriptions-item label="魅力（当前 / 上限）">
-            <span data-testid="npc-attr-charm">{{ attrWithCap(detail?.charm, detail?.attrCap) }}</span>
+          <el-descriptions-item label="魅力（有效）">
+            <span data-testid="npc-attr-charm">{{ attrText('charm') }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="属性上限（等级×10）">
             <span data-testid="npc-attr-cap">{{ numText(detail?.attrCap) }}</span>
           </el-descriptions-item>
           <!--
-            批次 96（契约 §89.3 / 业务规则 §41 R3）：心灵点上限 = `max(0, 等级) % 10`（推导值、恒非空 0..9），
-            显示「当前 / 上限」；上限取接口 `maxMindPoint`，前端不算公式。
+            批次 96（契约 §89.3 / 业务规则 §41 R3）：心灵点上限 = `max(0, 等级) % 10`（推导值、恒非空 0..9）。
+            批次 98：按用户口径只显示**上限**（当前值不在详情页展示），上限取接口 `maxMindPoint`，前端不算公式。
           -->
-          <el-descriptions-item label="心灵点（当前 / 上限）">
-            <span data-testid="npc-mind-point">{{ mindPointText(detail?.mindPoint, detail?.maxMindPoint) }}</span>
+          <el-descriptions-item label="心灵点上限">
+            <span data-testid="npc-mind-point">{{ numText(detail?.maxMindPoint) }}</span>
           </el-descriptions-item>
-          <el-descriptions-item label="职业点">{{ num(detail?.professionPoint) }}</el-descriptions-item>
+          <!-- 批次 98（2026-11-13 用户要求）：职业点补「当前 / 上限」——之前只有当前值，看不出还能发多少 -->
+          <el-descriptions-item label="职业点（当前 / 上限）">
+            <span data-testid="npc-profession-point">{{ pair(detail?.professionPoint, detail?.maxProfessionPoint) }}</span>
+          </el-descriptions-item>
         </el-descriptions>
 
         <el-descriptions :column="3" border class="meta" data-testid="npc-resource-points">
-          <el-descriptions-item label="生命（当前 / 上限）">
-            <span data-testid="npc-health">{{ pair(detail?.healthPoint, detail?.maxHealthPoint) }}</span>
+          <!-- 批次 98：三类资源点 + 行动点按用户口径只显示**上限**（当前值不在详情页展示） -->
+          <el-descriptions-item label="生命上限">
+            <span data-testid="npc-health">{{ numText(detail?.maxHealthPoint) }}</span>
           </el-descriptions-item>
-          <el-descriptions-item label="精神点（当前 / 上限）">
-            <span data-testid="npc-spirit">{{ pair(detail?.spiritPoint, detail?.maxSpiritPoint) }}</span>
+          <el-descriptions-item label="精神上限">
+            <span data-testid="npc-spirit">{{ numText(detail?.maxSpiritPoint) }}</span>
           </el-descriptions-item>
-          <el-descriptions-item label="体力点（当前 / 上限）">
-            <span data-testid="npc-stamina">{{ pair(detail?.staminaPoint, detail?.maxStaminaPoint) }}</span>
+          <el-descriptions-item label="体力上限">
+            <span data-testid="npc-stamina">{{ numText(detail?.maxStaminaPoint) }}</span>
           </el-descriptions-item>
-          <!-- 批次 86（D108）：行动点只展示，本批不消耗、不拦截动作；当前值 NULL 按上限读（历史卡不视为 0） -->
-          <el-descriptions-item label="行动点（当前 / 上限）">
-            <span data-testid="npc-detail-action-point">{{ pair(detail?.actionPoint ?? detail?.actionPointCap, detail?.actionPointCap) }}</span>
+          <!-- 批次 86（D108）：行动点只展示，本批不消耗、不拦截动作；批次 98 起只显示上限 -->
+          <el-descriptions-item label="行动点上限">
+            <span data-testid="npc-detail-action-point">{{ numText(detail?.actionPointCap) }}</span>
           </el-descriptions-item>
         </el-descriptions>
+        <!-- 批次 98（2026-11-13 用户口径）：五维显示有效值、资源点只显示上限，这里给一句话说明读法 -->
+        <el-text size="small" type="info" class="action-point-note" data-testid="npc-attr-effective-note">
+          五项属性显示有效值：4（3+1） = 有效（基础 + 加成）；加成来源见下方「属性来源」，上限见「属性上限（等级×10）」。
+        </el-text>
         <!-- 批次 86（D108）行动点口径注释：上限是等级 / 职业等级的推导值，不落库；每战役回合推进时回满 -->
         <el-text size="small" type="info" class="action-point-note" data-testid="npc-detail-action-point-note">
           行动点口径：上限 = 等级÷10 + 职业等级÷10 + 1（向下取整；无职业职业项为 0）；每回合回满。
@@ -1243,7 +1272,12 @@ onMounted(() => {
           授予 / 禁用天赋、装配 / 拆下技能、装备 / 卸下物品后面板会发 `changed` → 这里重新拉取。
         -->
         <div class="effective-block" data-testid="npc-effective-attrs">
-          <CharacterEffectiveAttrs ref="effectiveAttrsRef" :character-id="characterId" />
+          <CharacterEffectiveAttrs
+            ref="effectiveAttrsRef"
+            :character-id="characterId"
+            hide-table
+            @loaded="effectiveView = $event"
+          />
         </div>
 
         <el-alert
@@ -1553,13 +1587,6 @@ onMounted(() => {
         @changed="reloadEffectiveAttrs"
       />
     </el-dialog>
-
-    <!-- 站位面板（批次 26 · §33.4 / D16）：放位 / 移动 / 离场；画布只读、点格选位 -->
-    <PositionDialog
-      v-model="positionVisible"
-      :character-id="characterId"
-      :character-name="detail?.characterName ?? ''"
-    />
   </div>
 </template>
 

@@ -9,6 +9,10 @@
  * 产出 = 表结构（ctdutil 生成）+ 人工约束（manual/constraints.sql）+ 字典种子（seeds/*.json），
  * 三者拼成一个 schema.sql 交给 Spring Boot 执行。运行时不感知这个拆分。
  *
+ * 另有一个副产物：`frontend/src/constants/dictTypes.generated.ts`（字典类型的中文名）。
+ * 字典表没有「类型中文名」列（单表方案），中文名只写在种子的 `_typeName` 里；
+ * 前端「字典类型」下拉要显示中文名，所以这里把它渲染成前端常量，避免再手抄一份。
+ *
  * 设计要点（每一条都是实测逼出来的，别随手改）：
  *
  * 1. 不捕获子进程 stdout。本机沙箱禁止带管道的 stdio，因此改用 ctdutil 的
@@ -43,6 +47,7 @@ const TARGET = join(ROOT, 'backend', 'src', 'main', 'resources', 'schema.sql')
 const CATALOG = join(ROOT, 'docs', '表设计总览.md')
 const CATALOG_BEGIN = '<!-- BEGIN AUTO: 表与字段清单 -->'
 const CATALOG_END = '<!-- END AUTO: 表与字段清单 -->'
+const DICT_TYPE_LABELS = join(ROOT, 'frontend', 'src', 'constants', 'dictTypes.generated.ts')
 const CHECK_ONLY = process.argv.includes('--check')
 
 const problems = []
@@ -154,7 +159,12 @@ function renderSeeds() {
         items.push(item)
         count += 1
       }
-      if (items.length > 0) groups.push({ dictType, typeName: group._typeName, items })
+      if (items.length > 0) {
+        if (!group._typeName) {
+          problems.push(`${file}: 字典分组 ${dictType} 缺少 _typeName（前端「字典类型」下拉要显示中文名）`)
+        }
+        groups.push({ dictType, typeName: group._typeName, items })
+      }
     }
   }
 
@@ -168,6 +178,41 @@ function renderSeeds() {
       + '-- 所以改了种子值，已有库不会自动更新 —— 要先手工删掉那一行，或删库重建。\n\n'
       + lines.join('\n\n'),
   }
+}
+
+/** JS 单引号字符串字面量（换行渲染成空格，保证一行一个键值对）。 */
+function jsStr(value) {
+  return String(value ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r?\n/g, ' ')
+}
+
+/**
+ * 字典类型的中文名 → 前端常量文件（`frontend/src/constants/dictTypes.generated.ts`）。
+ *
+ * 为什么需要它：字典是**单表**方案（`t_dict_item`），表里没有「类型中文名」列；
+ * 中文名只存在于种子的 `_typeName`（维护者说明，不进数据库）。前端要显示中文名，
+ * 就只能在这里生成——手抄一份进 `.vue`，加字典类型时必然漏。
+ *
+ * 缺 `_typeName` 的分组在 `renderSeeds` 里已经记成问题（退出码 1）：宁可生成失败，
+ * 也不要界面上出现裸代码。
+ */
+function renderDictTypeLabels(seedGroups) {
+  const lines = [
+    '// 本文件由 tools/schema/generate.mjs 生成 —— 请勿手工编辑。',
+    '// 来源：tools/schema/seeds/dict.json 的 dictTypes[]._typeName（字典表没有「类型中文名」列）。',
+    '// 用途：前端「字典类型」下拉显示中文名。改中文名请改种子，再重跑 node tools/schema/generate.mjs；',
+    '//       --check 会拦住忘记重跑的人。',
+    '',
+    '/** 字典类型代码 → 中文名。未收录的代码由调用方回退显示代码本身。 */',
+    'export const DICT_TYPE_LABELS: Record<string, string> = {',
+  ]
+  for (const group of seedGroups) {
+    lines.push(`  ${group.dictType}: '${jsStr(group.typeName)}',`)
+  }
+  lines.push('}', '')
+  return lines.join('\n')
 }
 
 /** 把设计源里的中文类型名渲染成文档用的写法。 */
@@ -460,6 +505,8 @@ if (version && version !== lock.expectedVersion) {
 }
 
 const seeds = renderSeeds()
+// 字典类型中文名的前端常量（与 seeds 同源）：--check 一并比对，忘了重跑就会红。
+const dictTypeLabels = renderDictTypeLabels(seeds ? seeds.groups : [])
 
 // 关系声明必须在这里加载——也就是必须在下面那个「问题检查」**之前**。
 // 曾经把它放在检查之后，结果 loadRelations 报的问题永远不会被输出，
@@ -527,20 +574,34 @@ if (CHECK_ONLY) {
     console.error('        请在项目根目录执行：node tools/schema/generate.mjs')
     process.exit(1)
   }
+  if (!existsSync(DICT_TYPE_LABELS)) {
+    fail(`--check：${DICT_TYPE_LABELS} 不存在，请先运行 generate.mjs`)
+  }
+  if (readFileSync(DICT_TYPE_LABELS, 'utf8') !== dictTypeLabels) {
+    console.error('[schema] 漂移：frontend/src/constants/dictTypes.generated.ts 与 seeds/ 的 _typeName 不一致。')
+    console.error('        请在项目根目录执行：node tools/schema/generate.mjs')
+    process.exit(1)
+  }
   rmSync(TMP_DIR, { recursive: true, force: true })
   console.log(
     `[schema] check 通过：schema.sql 与 ${designs.length} 份设计源、${seedCount} 条字典种子一致（ctdutil ${version}）`,
   )
   console.log('[schema] check 通过：docs/表设计总览.md 的自动段已同步')
+  console.log(`[schema] check 通过：${DICT_TYPE_LABELS} 与字典种子的 _typeName 一致`)
   process.exit(0)
 }
 
 mkdirSync(dirname(TARGET), { recursive: true })
 writeFileSync(TARGET, content, 'utf8')
 if (catalogCurrent !== catalogContent) writeFileSync(CATALOG, catalogContent, 'utf8')
+mkdirSync(dirname(DICT_TYPE_LABELS), { recursive: true })
+if (!existsSync(DICT_TYPE_LABELS) || readFileSync(DICT_TYPE_LABELS, 'utf8') !== dictTypeLabels) {
+  writeFileSync(DICT_TYPE_LABELS, dictTypeLabels, 'utf8')
+}
 rmSync(TMP_DIR, { recursive: true, force: true })
 console.log(`[schema] 已生成 ${TARGET}`)
 console.log(
   `         设计源 ${designs.length} 份 | 字典种子 ${seedCount} 条 | ctdutil ${version} | ${content.split('\n').length} 行`,
 )
 console.log(`[schema] 已同步 ${CATALOG} 的自动段`)
+console.log(`[schema] 已同步 ${DICT_TYPE_LABELS}（${seeds ? seeds.groups.length : 0} 个字典类型的中文名）`)

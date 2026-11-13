@@ -7,7 +7,6 @@ import { campaignApi, campaignCharacterApi, npcApi } from '../../../api/endpoint
 import type { CampaignCharacterView, CampaignView, NpcCharacterView } from '../../../api/types'
 import { dict } from '../../../stores/dict'
 import { auth } from '../../../stores/auth'
-import PositionDialog from '../../../components/position/PositionDialog.vue'
 import CharacterAbilitiesPanel from '../../../components/character/CharacterAbilitiesPanel.vue'
 import CharacterItemsPanel from '../../character/CharacterItemsPanel.vue'
 
@@ -55,11 +54,6 @@ const addCharacterId = ref('')
 const lastAdded = ref<CampaignCharacterView | null>(null)
 const addedHint = ref('')
 
-/** 站位面板（§33.4 / D16）：只给自己的 NPC 卡放位；玩家卡由玩家自己的页面处理。 */
-const positionVisible = ref(false)
-const positionCharacterId = ref('')
-const positionCharacterName = ref('')
-
 // ---------- §38.8：恢复可战斗 / 经验补发（店家 / 管理员入口） ----------
 /** 最近一次「恢复可战斗」的结果提示（持久显示，不靠一闪而过的 message）。 */
 const restoreHint = ref('')
@@ -94,12 +88,6 @@ function openItems(row: CampaignCharacterView): void {
 /** 物品面板要显式传卡类别（NPC / PLAYER）：`T_CHARACTER.character_kind` 由后端派生，不猜。 */
 function characterKindOf(row: CampaignCharacterView | null): 'PLAYER' | 'NPC' {
   return row?.characterKind === 'PLAYER' ? 'PLAYER' : 'NPC'
-}
-
-function openPosition(row: CampaignCharacterView): void {
-  positionCharacterId.value = row.characterId
-  positionCharacterName.value = row.characterName ?? ''
-  positionVisible.value = true
 }
 
 /** 已启用的、我名下的 NPC 卡（草稿卡加不进战役：R4 → `40902`）。 */
@@ -491,16 +479,6 @@ watch(
         </el-table-column>
         <el-table-column label="操作" width="520" fixed="right">
           <template #default="{ row }">
-            <!-- 批次 26（§33.4 / D16）：给自己的 NPC 卡放位（玩家卡不在这页放位） -->
-            <el-button
-              v-if="row.canToggle"
-              link
-              type="primary"
-              data-testid="cc-position"
-              @click="openPosition(row)"
-            >
-              站位
-            </el-button>
             <el-button
               v-if="row.canToggle"
               link
@@ -583,8 +561,8 @@ watch(
 
       <el-text size="small" type="info" class="note">
         启停只有<b>卡主</b>能做（契约 §18.3 R9）：所以玩家的卡在这页<b>没有</b>启停按钮——点了也会被后端拒
-        <b>40302</b>。玩家的卡由玩家在「我的战役」里自己放、自己启停。「站位」= 放位 / 移动 / 离场
-        （批次 26 · §33.4），只对自己名下的 NPC 卡出现。
+        <b>40302</b>。玩家的卡由玩家在「我的战役」里自己放、自己启停。
+        <b>NPC 的放位不在这页做</b>：改到<b>地图编辑「放 NPC」</b>（2026-11-13 起，契约 §91.6）。
         「恢复可战斗」（§38.3）= 店家手动把<b>不可战斗</b>的卡改回可战斗（生命 ≤ 0 时置 1）；
         「经验补发」（§38.3 / 批次 38 · §45.6）= 给本战役角色卡<b>只加经验</b>（数量必须大于 0）；
         到账后<b>只累加经验、不再自动升级</b>——经验达门槛后到战役桌面「状态」页手动升级（批次 84 / 契约 §81.1）。
@@ -678,12 +656,6 @@ watch(
         :campaign-name="campaign?.campaignName ?? ''"
       />
     </el-dialog>
-
-    <PositionDialog
-      v-model="positionVisible"
-      :character-id="positionCharacterId"
-      :character-name="positionCharacterName"
-    />
   </div>
 </template>
 

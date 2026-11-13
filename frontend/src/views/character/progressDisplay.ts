@@ -51,11 +51,6 @@ export function professionExpProgressText(character: NpcCharacterView | null | u
   return `${numText(character?.professionExp)} / 到下一级还需 ${numText(character?.professionExpToNextLevel)}`
 }
 
-/** 属性「当前值 / 上限」：上限是 `attrCap`（五项共用）；空值按 §88.2 显示 0。 */
-export function attrWithCap(value: number | null | undefined, attrCap: number | null | undefined): string {
-  return `${numText(value)} / ${numText(attrCap)}`
-}
-
 /**
  * 心灵点「当前 / 上限」（批次 96 / 契约 §89.3 / 业务规则 §41 R3）。
  *

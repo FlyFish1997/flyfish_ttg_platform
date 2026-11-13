@@ -19,6 +19,14 @@ tools/schema/designs/*.json   ──ctdutil──▶   backend/src/main/resource
 
 改动设计源却忘了重跑，`--check` 会**同时**报 `schema.sql` 与这份文档的漂移。
 
+### 第三个生成物：字典类型的中文名 → 前端常量
+
+`frontend/src/constants/dictTypes.generated.ts` 也是生成物（同样由 `generate.mjs` 写、`--check` 比对）。
+字典是单表方案（`t_dict_item`），**表里没有「类型中文名」列**——中文名只写在种子
+`seeds/dict.json` 的 `dictTypes[]._typeName` 里。管理页「字典类型」下拉要显示中文名，所以这里把它
+渲染成前端常量，而不是在 `.vue` 里手抄一份（加字典类型时必然会漏）。**每个有码值的分组都必须写
+`_typeName`**，缺了生成器直接失败（退出码 1），不会让界面上出现裸代码。
+
 ### ER 图的关系与基数：`relations.json`
 
 ER 图里「谁指向谁、一个对多个」写在 **[`relations.json`](relations.json)**（人工维护）。

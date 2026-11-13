@@ -392,6 +392,14 @@ export interface NpcCharacterView {
    * 前端只展示「当前 / 上限」，不自己算公式（唯一实现在后端 `CharacterCapService#mindCapOf`）。
    */
   maxMindPoint: number | null
+  /**
+   * **职业点上限**（批次 98 / 业务规则 §4.2 / Q-09）：`等级 × 10 + 天赋修正 + 物品修正`
+   * （两项修正当前恒 0），下限 0、等级空按 0，恒非空。
+   *
+   * 推导值、**不建列**；唯一实现在后端 `CharacterCapService#professionCapOf`。
+   * 前端只展示「当前 / 上限」，不自己算公式（详情页曾只给当前值，看不出还能发多少）。
+   */
+  maxProfessionPoint: number | null
 }
 
 /**

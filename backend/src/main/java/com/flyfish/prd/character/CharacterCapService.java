@@ -96,6 +96,22 @@ public class CharacterCapService {
         return levelValue(level) % 10;
     }
 
+    /**
+     * 职业点上限 = `等级 × 10 + 天赋修正 + 物品修正`（业务规则 **§4.2 / Q-09**）；下限 0。
+     *
+     * <p>天赋 / 物品修正当前恒为 **0**（§3.5 口径，{@code BattleModifiers.ZERO}），所以本轮式子就是
+     * `等级 × 10`——与战斗侧 {@code BattleService#professionCap}、战役桌面侧
+     * {@code CampaignBoardService#maxProfessionPointOf} 同一个式子。等级 NULL / 负按 **0**
+     * （批次 95 / 契约 §88.2）。
+     *
+     * <p>角色卡详情要显示「职业点 当前 / 上限」（2026-11-13 用户要求），所以这项推导值从这里出，
+     * 不在 DTO 或前端另算一份。
+     */
+    public int professionCapOf(Integer level) {
+        long cap = (long) levelValue(level) * 10;
+        return cap > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) cap;
+    }
+
     private CharacterCapModifierSource.Modifiers modifiersOf(String characterId) {
         if (characterId == null || characterId.isBlank()) {
             return CharacterCapModifierSource.Modifiers.ZERO;

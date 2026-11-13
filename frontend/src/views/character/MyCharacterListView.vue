@@ -8,10 +8,11 @@ import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
 import CharacterAbilitiesPanel from '../../components/character/CharacterAbilitiesPanel.vue'
 import CharacterEffectiveAttrs from '../../components/character/CharacterEffectiveAttrs.vue'
-import PositionDialog from '../../components/position/PositionDialog.vue'
+import { effectiveAttrText } from '../../components/character/effectiveAttrText'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
 import type {
+  EffectiveAttrsView,
   PlayerBriefView,
   PlayerCharacterCreateRequest,
   PlayerCharacterView,
@@ -36,7 +37,7 @@ import {
   remainingPoints
 } from './attrRules'
 import type { NpcAttrKey } from './attrRules'
-import { hasProfession, mindPointText, numText } from './progressDisplay'
+import { hasProfession, numText } from './progressDisplay'
 
 /**
  * 我的角色卡（`docs/接口契约.md` §14.2，`/api/characters`）。**玩家侧主页面**。
@@ -134,6 +135,17 @@ const detailLoading = ref(false)
  */
 const effectiveAttrsRef = ref<InstanceType<typeof CharacterEffectiveAttrs> | null>(null)
 
+/**
+ * 有效属性数据（批次 98，2026-11-13 用户口径）：详情抽屉的五维直接显示「有效（基础+加成）」= `4（3+1）`，
+ * 数据由下方 `CharacterEffectiveAttrs` 拉取后经 `@loaded` 回传——本页不另发请求、也不自己求和。
+ */
+const effectiveView = ref<EffectiveAttrsView | null>(null)
+
+/** 五维格文案：`4（3+1）`（没拉到有效属性时退化成「基础（基础+0）」）。 */
+function attrText(key: 'strength' | 'constitution' | 'spirit' | 'agility' | 'charm'): string {
+  return effectiveAttrText(effectiveView.value, key, detail.value?.[key])
+}
+
 function reloadEffectiveAttrs(): void {
   void effectiveAttrsRef.value?.reload()
 }
@@ -155,15 +167,6 @@ const abilitiesRow = ref<PlayerCharacterView | null>(null)
 function openAbilities(row: PlayerCharacterView): void {
   abilitiesRow.value = row
   abilitiesVisible.value = true
-}
-
-// ---- 站位（§33.4 / D16）：玩家给自己的卡放位 / 移动 / 离场 ----
-const positionVisible = ref(false)
-const positionRow = ref<PlayerCharacterView | null>(null)
-
-function openPosition(row: PlayerCharacterView): void {
-  positionRow.value = row
-  positionVisible.value = true
 }
 
 // ---- 转让 ----
@@ -422,28 +425,28 @@ const detailRows = computed<DetailRow[]>(() => {
     { label: '等级', value: numText(c.level), testid: 'my-card-detail-level' },
     { label: '经验', value: numText(c.exp), testid: 'my-card-detail-exp', suffix: ` / 到下一级还需 ${numText(c.expToNextLevel)}` },
     ...professionRows,
-    { label: '力量', value: numText(c.strength), testid: 'my-card-detail-strength', suffix: ` / 上限 ${numText(c.attrCap)}` },
-    { label: '体质', value: numText(c.constitution), testid: 'my-card-detail-constitution', suffix: ` / 上限 ${numText(c.attrCap)}` },
-    { label: '精神', value: numText(c.spirit), testid: 'my-card-detail-spirit', suffix: ` / 上限 ${numText(c.attrCap)}` },
-    { label: '敏捷', value: numText(c.agility), testid: 'my-card-detail-agility', suffix: ` / 上限 ${numText(c.attrCap)}` },
-    { label: '魅力', value: numText(c.charm), testid: 'my-card-detail-charm', suffix: ` / 上限 ${numText(c.attrCap)}` },
+    // 批次 98（2026-11-13 用户口径）：五维显示**有效值**「4（3+1）」= 有效（基础+加成）；
+    // 上限不再跟在后面重复，统一由下一格「属性上限」给出（数据来自 effective-attrs，本页不求和）。
+    { label: '力量（有效）', value: attrText('strength'), testid: 'my-card-detail-strength' },
+    { label: '体质（有效）', value: attrText('constitution'), testid: 'my-card-detail-constitution' },
+    { label: '精神（有效）', value: attrText('spirit'), testid: 'my-card-detail-spirit' },
+    { label: '敏捷（有效）', value: attrText('agility'), testid: 'my-card-detail-agility' },
+    { label: '魅力（有效）', value: attrText('charm'), testid: 'my-card-detail-charm' },
     { label: '属性上限', value: numText(c.attrCap), testid: 'my-card-detail-attr-cap' },
     { label: '生命上限', value: numText(c.maxHealthPoint), testid: 'my-card-detail-max-health' },
     { label: '精神上限', value: numText(c.maxSpiritPoint), testid: 'my-card-detail-max-spirit' },
     { label: '体力上限', value: numText(c.maxStaminaPoint), testid: 'my-card-detail-max-stamina' },
     // 批次 96（契约 §89.3 / 业务规则 §41 R3）：心灵点上限 = `max(0, 等级) % 10`（推导值、恒非空 0..9）。
-    // 「当前 / 上限」整串放进 testid（新 testid、没有既有断言要保护，冒烟可直接比对整串）；
-    // 老后端字段缺失时降级成只显示当前值（`mindPointText` 处理）。
+    // 批次 98（2026-11-13 用户口径）：**只显示上限**（当前值不在详情里出现），上限取接口 `maxMindPoint`。
     {
-      label: '心灵点',
-      value: mindPointText(c.mindPoint, c.maxMindPoint),
+      label: '心灵点上限',
+      value: numText(c.maxMindPoint),
       testid: 'my-card-detail-mind-point'
     },
-    // 批次 86（D108）：行动点**只展示**，本批不消耗、不拦截动作；当前值 NULL 按上限读（历史卡不视为 0）。
-    // 「当前 / 上限」**整串**放进 testid（这是新 testid、没有既有断言要保护，冒烟可直接比对整串）。
+    // 批次 86（D108）：行动点**只展示**，本批不消耗、不拦截动作；批次 98 起只显示上限。
     {
-      label: '行动点',
-      value: `${numText(c.actionPoint ?? c.actionPointCap)} / ${numText(c.actionPointCap)}`,
+      label: '行动点上限',
+      value: numText(c.actionPointCap),
       testid: 'my-card-detail-action-point'
     },
     { label: '立绘', value: c.portraitIsDefault ? '默认立绘' : (c.portraitUrl ?? '—') },
@@ -948,8 +951,6 @@ onMounted(() => {
             <el-button link type="primary" data-testid="my-card-abilities" @click="openAbilities(row)">
               天赋 / 技能
             </el-button>
-            <!-- 批次 26（§33.4 / D16）：站位 = 放位 / 移动 / 离场（玩家只能给在自己的卡上放位） -->
-            <el-button link type="primary" data-testid="my-card-position" @click="openPosition(row)">站位</el-button>
             <el-button v-if="row.status === 'ACTIVE'" link :loading="acting" @click="setStatus(row, 'disable')">
               停用
             </el-button>
@@ -1193,7 +1194,13 @@ onMounted(() => {
           下面「属性来源」逐条 来源名 · 属性 +N。`v-if="detail"` 保证换卡时按新 characterId 重拉。
         -->
         <div class="effective-block" data-testid="my-card-effective-attrs">
-          <CharacterEffectiveAttrs v-if="detail" ref="effectiveAttrsRef" :character-id="detail.characterId" />
+          <CharacterEffectiveAttrs
+            v-if="detail"
+            ref="effectiveAttrsRef"
+            :character-id="detail.characterId"
+            hide-table
+            @loaded="effectiveView = $event"
+          />
         </div>
       </template>
       <el-empty v-else description="没有读到角色卡" />
@@ -1290,13 +1297,6 @@ onMounted(() => {
         />
       </div>
     </el-dialog>
-
-    <!-- 站位面板（批次 26 · §33.4 / D16）：玩家自己的卡放位 / 移动 / 离场 -->
-    <PositionDialog
-      v-model="positionVisible"
-      :character-id="positionRow?.characterId ?? ''"
-      :character-name="positionRow?.characterName ?? ''"
-    />
   </div>
 </template>
 

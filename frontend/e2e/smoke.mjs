@@ -2224,9 +2224,9 @@ await check('批次17（批次 97 校正口径）：NPC 建卡数值——额度
   const shownHealth = (await page.locator('[data-testid="npc-health"]').innerText()).trim()
   const shownSpirit = (await page.locator('[data-testid="npc-spirit"]').innerText()).trim()
   const shownStamina = (await page.locator('[data-testid="npc-stamina"]').innerText()).trim()
-  must(shownHealth === '43 / 43', `生命（当前 / 上限）应为 43 / 43（§89：体质 4×10 + 等级 3）：实际「${shownHealth}」`)
-  must(shownSpirit === '43 / 43', `精神点（当前 / 上限）应为 43 / 43（§89：精神 4×10 + 等级 3）：实际「${shownSpirit}」`)
-  must(shownStamina === '10 / 10', `体力（当前 / 上限）应为 10 / 10（= 等级×2 + 敏捷 4）：实际「${shownStamina}」`)
+  must(shownHealth === '43', `生命上限应为 43（§89：体质 4×10 + 等级 3；2026-11-13 起只显示上限）：实际「${shownHealth}」`)
+  must(shownSpirit === '43', `精神上限应为 43（§89：精神 4×10 + 等级 3；只显示上限）：实际「${shownSpirit}」`)
+  must(shownStamina === '10', `体力上限应为 10（= 等级×2 + 敏捷 4；只显示上限）：实际「${shownStamina}」`)
 
   // ⑤ 接口数值与页面一致（页面不得自己算出一份）
   const numericId = new URL(page.url()).pathname.split('/')[2]
@@ -3869,9 +3869,12 @@ await check('批次21（批次83 校正）：玩家卡建卡职业固定「无�
       const shown = (
         await playerPage.locator(`[data-testid="my-card-detail-${key}"]`).innerText()
       ).trim()
+      // 批次 98（2026-11-13 用户口径）：五维改为「有效（基础+加成）」= `4（4+0）`；
+      // 这张卡没有任何常驻加成（天赋 / 被动技能 / 物品 / 状态），所以括号里是「基础+0」。
+      const wantAttr = `${expectedAttrs[key]}（${expectedAttrs[key]}+0）`
       must(
-        shown === String(expectedAttrs[key]),
-        `详情「${B21_ATTR_LABELS[key]}」应为 ${expectedAttrs[key]}：实际「${shown}」`
+        shown === wantAttr,
+        `详情「${B21_ATTR_LABELS[key]}」应为 ${wantAttr}：实际「${shown}」`
       )
     }
     // 上限由服务端按 §89 公式推导（批次 96 / 契约 §89）：生命 / 精神上限 = 属性×10 + 等级 + floor(职业等级/2)
@@ -6232,23 +6235,6 @@ async function b26CreateScenarioCampaignMap(opts) {
   return { scenarioId, chapterId, campaignId, mapId: mv.body.data.mapId }
 }
 
-/** 打开某个角色的「站位」弹窗并选中指定地图（等 `position-current-map` 文案变成它再往下走）。 */
-async function b26OpenPositionOnMap(target, openButtonLocator, mapName) {
-  await openButtonLocator.click()
-  const dialog = target.locator('[data-testid="position-dialog"]')
-  await dialog.waitFor({ state: 'visible', timeout: 15000 })
-  const mapSelect = dialog.locator('[data-testid="position-map-select"]')
-  await mapSelect.waitFor({ state: 'visible', timeout: 15000 })
-  await pickSelectByText(target, mapSelect, mapName)
-  // 选图后是**异步重载**：等「当前地图」文案真的变成目标图，再等画布渲染（避免读到上一张图的画面）
-  await target.waitForFunction(
-    (name) => document.querySelector('[data-testid="position-current-map"]')?.textContent?.trim() === name,
-    mapName,
-    { timeout: 15000 }
-  )
-  await dialog.locator('[data-testid="position-canvas"]').waitFor({ state: 'visible', timeout: 15000 })
-  return dialog
-}
 
 /**
  * 等弹窗里画布格子数 = 行 × 列（/ D63：画布是 canvas，**不再数 button**）。
@@ -6407,9 +6393,33 @@ async function b26StaminaOf(target) {
   return m ? { current: Number(m[1]), cap: Number(m[2]), text } : { current: NaN, cap: NaN, text }
 }
 
-// ---------- 第 47 条：店家给 NPC 站位 → 战斗 MOVE → 离场（D16 原始缺口） ----------
+/**
+ * 地图编辑「放 NPC」的两种原子操作（2026-11-13 起，NPC 的放位**只**走这里；契约 §91.6）。
+ *
+ * 选中 NPC 后编辑器自动切「放 NPC」工具；点画布格心 = `PUT /api/characters/{id}/position`，
+ * 放位与移动是同一个端点（与已删的「站位」面板同一写口）。
+ */
+async function b26SelectNpcOnMapEditor(mapId, npcName) {
+  await page.goto(`${BASE}/maps/${mapId}`, { waitUntil: 'domcontentloaded' })
+  const select = page.locator('[data-testid="map-npc-select"]')
+  await select.waitFor({ state: 'visible', timeout: 20000 })
+  await pickSelectByText(page, select, npcName)
+  await page.locator('[data-testid="map-editor-canvas"]').waitFor({ state: 'visible', timeout: 15000 })
+}
+
+/** 点地图编辑画布某格格心：格宽/格高自动适配，按 CSS 实际尺寸反算（不写死像素）。 */
+async function b26ClickEditorCell(rowNo, colNo) {
+  const canvas = page.locator('[data-testid="map-editor-canvas"]')
+  const geom = await canvas.evaluate((el) => ({ w: el.clientWidth, h: el.clientHeight }))
+  // 本判据的图固定 3 行 × 4 列（与 b26CreateScenarioCampaignMap 的入参一致）
+  await canvas.click({
+    position: { x: ((colNo + 0.5) / 4) * geom.w, y: ((rowNo + 0.5) / 3) * geom.h }
+  })
+}
+
+// ---------- 第 47 条：店家在地图编辑放 NPC → 战斗 MOVE → 离场（D16 原始缺口） ----------
 await check(
-  '批次26：店家在 NPC 详情用「站位」放位 → 移到相邻格（体力减少）→ 战斗页对同一角色发「移动」成功（D16 缺口打通）→ 离场（§33.2/§33.4/§33.5）',
+  '批次26：店家在地图编辑「放 NPC」放位 → 移到相邻格（体力减少）→ 战斗页对同一角色发「移动」成功（D16 缺口打通）→ 离场；NPC 的四个旧「站位」入口都已去掉（§33.2/§33.4/§33.5 / §91.6）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -6429,82 +6439,65 @@ await check(
     const characterId = await createAndEnableNpc(B26_NPC_NAME)
     await placeCampaignCharacter(fresh.campaignId, characterId, B26_NPC_NAME)
 
-    // ---------- ③ NPC 详情 → 「站位」→ 选自己的图 → 点格放位 ----------
+    // ---------- ③ 负控（2026-11-13 用户口径）：NPC 的「站位」入口四个页面都不该再有 ----------
+    // NPC 的放位只在地图编辑「放 NPC」；列表 / 详情 / 战役角色卡页 / 战役桌面都不再提供（契约 §91.6）。
+    await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+    const npcRow = page.locator('.el-table__row').filter({ hasText: B26_NPC_NAME }).first()
+    await npcRow.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await npcRow.locator('[data-testid="npc-row-position"]').count()) === 0,
+      'NPC 列表行内不该再有「站位」按钮（NPC 放位只在地图编辑「放 NPC」，契约 §91.6）'
+    )
     await page.goto(`${BASE}/npc-characters/${characterId}`, { waitUntil: 'domcontentloaded' })
-    const positionButton = page.locator('[data-testid="npc-detail-position"]')
-    await positionButton.waitFor({ state: 'visible', timeout: 15000 })
-    const dialog = await b26OpenPositionOnMap(page, positionButton, B26_MAP_NAME)
-    await b26WaitCellCount(page, 12)
+    await page.locator('[data-testid="npc-detail-abilities"]').waitFor({ state: 'visible', timeout: 15000 })
     must(
-      ((await dialog.locator('[data-testid="position-coord"]').innerText()) ?? '').trim() === '未放位',
-      `新角色在这张图上应显示「未放位」：实际「${(await dialog.locator('[data-testid="position-coord"]').innerText()).trim()}」`
+      (await page.locator('[data-testid="npc-detail-position"]').count()) === 0,
+      'NPC 详情右上角不该再有「站位」按钮（契约 §91.6）'
+    )
+    await page.goto(`${BASE}/campaigns/${fresh.campaignId}/characters`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="cc-add-select"]').waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await page.locator('[data-testid="cc-position"]').count()) === 0,
+      '战役角色卡页不该再有「站位」按钮（NPC 放位只在地图编辑，契约 §91.6）'
     )
 
-    // 放位前没有位置行：批次 95 / §88.2 起体力空值按 0（不再按「未初始化 = 满值」读）。
-    // 本辅助建的 NPC 已带基础数值（见 createAndEnableNpc），上限 = 等级×2 + 敏捷 > 0；
-    // 放位（进入格子）后服务端扣 1 点，所以断言的是「当前 = 上限 − 1」。
-    await b26ClickCell(page, 0, 0)
-    await b26WaitCoord(page, '(0, 0)')
-    await b26WaitStatusText(page, '在图上')
-    const staminaAfterPlace = await b26StaminaOf(page)
-    must(
-      Number.isFinite(staminaAfterPlace.current) && Number.isFinite(staminaAfterPlace.cap),
-      `放位后应显示体力「当前 / 上限」：实际「${staminaAfterPlace.text}」`
+    // ---------- ④ 地图编辑：选中该 NPC → 点 (0,0) 放位 → 再点 (0,1) 移动（同一个 PUT 端点）----------
+    await b26SelectNpcOnMapEditor(fresh.mapId, B26_NPC_NAME)
+    const placeWait = page.waitForResponse(
+      (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/characters/${characterId}/position`
     )
+    await b26ClickEditorCell(0, 0)
+    const placed = await placeWait
+    const placedBody = await placed.json()
     must(
-      staminaAfterPlace.current === staminaAfterPlace.cap - 1,
-      `放位（进入格子）应从满值扣 1 点体力：实际「${staminaAfterPlace.text}」（未初始化 = 满值，进入格子消耗 1）`
+      placed.status() === 200 && placedBody?.code === 0 && placedBody?.data?.status === 'ON_MAP',
+      `地图编辑点 (0,0) 放位应成功：${placed.status()}/${JSON.stringify(placedBody)}`
     )
-
-    // ---------- ③.5 D63 回归：canvas 渲染（DOM 与图大小无关）+ 像素可区分 ----------
-    // 背景（D48）：旧实现一格一个 <button>，200×200 图约 4 万 DOM 节点（探针实测 40,008 节点）。
-    // 这里断言的是「渲染方式已换 canvas」的三条硬指标，规模本身由验证者探针验 200×200。
-    const d63Stats = await b26CanvasDomStats(page)
+    // 放位（进入格子）扣 1 点体力：本辅助建卡等级 1、敏捷 2 → 上限 = 1×2 + 2 = 4。
+    const cardAfterPlace = await b32Npc(characterId)
     must(
-      d63Stats.canvasFound && d63Stats.has2d,
-      'D63：站位画布必须是 <canvas> 且能取到 2D context（冒烟要用 getImageData 做像素断言）'
+      Number.isFinite(cardAfterPlace.maxStaminaPoint) &&
+        cardAfterPlace.staminaPoint === cardAfterPlace.maxStaminaPoint - 1,
+      `放位（进入格子）应从满值扣 1 点体力：实际 ${JSON.stringify({
+        stamina: cardAfterPlace.staminaPoint,
+        cap: cardAfterPlace.maxStaminaPoint
+      })}`
     )
-    must(
-      d63Stats.buttonsInCanvas === 0,
-      `D63：画布内不得再有逐格 <button>（DOM 必须与图大小无关）：实际 ${d63Stats.buttonsInCanvas} 个`
+    const moveWait = page.waitForResponse(
+      (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/characters/${characterId}/position`
     )
+    await b26ClickEditorCell(0, 1)
+    const moved = await moveWait
+    const movedBody = await moved.json()
     must(
-      d63Stats.wrapElements > 0 && d63Stats.wrapElements <= 15,
-      `D63：画布根 wrap 内元素节点应 ≤ 15（canvas + 图例，固定数量）：实际 ${d63Stats.wrapElements} 个`
+      moved.status() === 200 && movedBody?.code === 0 &&
+        movedBody?.data?.rowNo === 0 && movedBody?.data?.colNo === 1,
+      `地图编辑再点 (0,1) 应移动成功：${moved.status()}/${JSON.stringify(movedBody)}`
     )
+    const cardAfterMove = await b32Npc(characterId)
     must(
-      d63Stats.width > 0 &&
-        d63Stats.height > 0 &&
-        d63Stats.width <= 4096 &&
-        d63Stats.height <= 4096,
-      `D63：canvas 每边像素必须 ≤ 4096（大图按 data-scale 缩小）：实际 ${d63Stats.width}×${d63Stats.height}`
-    )
-    // 当前站位 (0,0) 中心 = 红色实心 ◆；普通格 (1,1) 中心 = 地形底色（字典 FLOOR 色）。
-    // 两者像素必须明显不同——证明「标记画在 canvas 里」而不是只靠 DOM 覆盖层。
-    const currentPixel = await b26CanvasPixel(page, 0, 0)
-    const plainPixel = await b26CanvasPixel(page, 1, 1)
-    must(
-      currentPixel !== null && plainPixel !== null && currentPixel.a === 255 && plainPixel.a === 255,
-      `D63：应能从画布取到不透明像素：当前=${JSON.stringify(currentPixel)} 普通=${JSON.stringify(plainPixel)}`
-    )
-    const pixelDelta =
-      Math.abs(currentPixel.r - plainPixel.r) +
-      Math.abs(currentPixel.g - plainPixel.g) +
-      Math.abs(currentPixel.b - plainPixel.b)
-    must(
-      pixelDelta > 30,
-      `D63：当前站位格中心像素应与普通格可区分（红色 ◆ vs 地形底色）：当前=${JSON.stringify(
-        currentPixel
-      )} 普通=${JSON.stringify(plainPixel)} 差值=${pixelDelta}`
-    )
-
-    // ---------- ④ 移到相邻可通行格 (0,1)：坐标变化 + 体力再减 1 ----------
-    await b26ClickCell(page, 0, 1)
-    await b26WaitCoord(page, '(0, 1)')
-    const staminaAfterMove = await b26StaminaOf(page)
-    must(
-      staminaAfterMove.current === staminaAfterPlace.current - 1,
-      `移动到相邻格应再扣 1 点体力：放位后「${staminaAfterPlace.text}」、移动后「${staminaAfterMove.text}」`
+      cardAfterMove.staminaPoint === cardAfterPlace.staminaPoint - 1,
+      `移动到相邻格应再扣 1 点体力：放位后 ${cardAfterPlace.staminaPoint}、移动后 ${cardAfterMove.staminaPoint}`
     )
     // 接口层真值：位置行 = ON_MAP / (0,1)
     const positionProbe = await apiProbe(page, `/api/characters/${characterId}/position?mapId=${fresh.mapId}`, 'GET')
@@ -6522,8 +6515,6 @@ await check(
         col: positionProbe.body.data.colNo
       })}`
     )
-    await dialog.locator('[data-testid="position-close"]').click()
-    await dialog.waitFor({ state: 'hidden', timeout: 15000 })
 
     // ---------- ⑤ 桌面主持区：建战斗 → 加该 NPC → 发一次「移动」（D16 原缺口：以前没有位置记录会失败）----------
     await b52OpenHostPanel(fresh.campaignId)
@@ -6586,25 +6577,22 @@ await check(
     must(resultText.includes('移动'), `行动结果里应显示行动类型「移动」，实际：${resultText}`)
     must(resultText.includes('行动ID'), '行动结果里应有行动ID')
 
-    // ---------- ⑥ 离场：回 NPC 详情 → 站位 → 同一张图 → 「离场」 → 状态变已离场 ----------
-    await page.goto(`${BASE}/npc-characters/${characterId}`, { waitUntil: 'domcontentloaded' })
-    await positionButton.waitFor({ state: 'visible', timeout: 15000 })
-    const leaveDialog = await b26OpenPositionOnMap(page, positionButton, B26_MAP_NAME)
-    await b26WaitCellCount(page, 12)
-    // 战斗「移动」会**把位置写回 T_CHARACTER_POSITION**（BattleService 的 `update ... set row_no/col_no`），
-    // 所以战斗里移到 (1,1) 之后，面板上读到的当前坐标应是 (1,1)——不是放位阶段留下的 (0,1)。
-    await b26WaitCoord(page, '(1, 1)')
-    await leaveDialog.locator('[data-testid="position-leave"]').click()
-    await page.locator('.el-message-box').getByRole('button', { name: '确认离场' }).click()
-    await b26WaitStatusText(page, '已离场')
+    // ---------- ⑥ 离场：回地图编辑 → 重新选中该 NPC → 「离场」 → 状态变 OFF_MAP ----------
+    // （战斗「移动」会把位置写回 T_CHARACTER_POSITION，所以离场前它应在战斗里最后那格上。）
+    await b26SelectNpcOnMapEditor(fresh.mapId, B26_NPC_NAME)
+    await page.locator('[data-testid="map-npc-leave"]').click()
+    const leaveBox = page.locator('.el-message-box').filter({ hasText: '离场' })
+    await leaveBox.waitFor({ state: 'visible', timeout: 15000 })
+    await leaveBox.locator('.el-button--primary').click()
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="map-npc-onmap"]')?.textContent?.includes('未在图上'),
+      undefined,
+      { timeout: 15000 }
+    )
     const afterLeave = await apiProbe(page, `/api/characters/${characterId}/position?mapId=${fresh.mapId}`, 'GET')
     must(
       afterLeave.body?.code === 0 && afterLeave.body?.data?.status === 'OFF_MAP',
       `离场后接口里位置状态应是 OFF_MAP：实际 ${JSON.stringify(afterLeave.body?.data)}`
-    )
-    must(
-      await leaveDialog.locator('[data-testid="position-leave"]').isDisabled(),
-      '已经离场后「离场」按钮应为禁用（没有可离的位置）'
     )
 
     await page.screenshot({ path: path.join(OUT, '47-position-npc.png') })
@@ -6613,9 +6601,9 @@ await check(
   }
 )
 
-// ---------- 第 48 条：玩家给自己的卡站位（地图下拉只含在团战役的图） ----------
+// ---------- 第 48 条：玩家在战役层面站位（地图下拉只含在团战役的图） ----------
 await check(
-  '批次26：玩家在「我的角色卡」用「站位」放位 / 移动 / 离场；地图下拉只含自己在团战役的图（§33.2/§33.4/§33.5）',
+  '批次26：玩家在战役桌面用「站位」放位 / 移动 / 离场；地图下拉只含自己在团战役的图；「我的角色卡」页不再有站位（§33.2/§33.4/§33.5 / §91.6）',
   async () => {
     await ensureShopSession()
     const shopErrorsBefore = pageErrors.length
@@ -6661,7 +6649,7 @@ await check(
       `把演示玩家拉进战役失败：${addMember.status}/${JSON.stringify(addMember.body)}`
     )
 
-    // ---------- ② 玩家侧：登录 → 新建自己的卡 → 我的角色卡 → 「站位」 ----------
+    // ---------- ② 玩家侧：登录 → 新建自己的卡 → 启用 → 放进战役 → 战役桌面「站位」 ----------
     const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const playerPage = await playerContext.newPage()
     const playerErrors = []
@@ -6684,14 +6672,30 @@ await check(
         `玩家建卡失败：${madeCard.status}/${JSON.stringify(madeCard.body)}`
       )
       const playerCharacterId = madeCard.body.data.characterId
+      // 建出来是 DRAFT：卡主先启用，再放进战役——战役桌面的「站位」只列**本战役的在用卡**。
+      const enabled = await apiProbe(playerPage, `/api/characters/${playerCharacterId}/enable`, 'POST')
+      must(enabled.body?.code === 0, `启用玩家卡失败：${JSON.stringify(enabled.body)}`)
+      const myCardsDialog = await openMyCardsDialog(playerPage, B26_P_CAMPAIGN_NAME)
+      await addCardInDialog(playerPage, myCardsDialog, B26_P_CARD_NAME)
+      await myCardsDialog.locator('.el-dialog__headerbtn').first().click()
+      await myCardsDialog.waitFor({ state: 'hidden', timeout: 15000 })
 
+      // 负控（2026-11-13 用户口径）：「我的角色卡」页不再有「站位」——玩家只在**战役层面**放位（契约 §91.6）。
       await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
       const cardRow = playerPage.locator('.el-table__row').filter({ hasText: B26_P_CARD_NAME }).first()
       await cardRow.waitFor({ state: 'visible', timeout: 15000 })
-      const positionButton = cardRow.locator('[data-testid="my-card-position"]')
-      await positionButton.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await cardRow.locator('[data-testid="my-card-position"]').count()) === 0,
+        '「我的角色卡」行内不该再有「站位」按钮（玩家只在战役层面放位，契约 §91.6）'
+      )
 
-      await positionButton.click()
+      // 战役桌面「站位」= 玩家侧唯一入口（'my-campaigns/:id' 与店家的 '/campaigns/:id' 是同一个组件）
+      await playerPage.goto(`${BASE}/my-campaigns/${inCampaign.campaignId}`, {
+        waitUntil: 'domcontentloaded'
+      })
+      const openPositionBtn = playerPage.locator('[data-testid="board-open-position"]')
+      await openPositionBtn.waitFor({ state: 'visible', timeout: 20000 })
+      await openPositionBtn.click()
       const dialog = playerPage.locator('[data-testid="position-dialog"]')
       await dialog.waitFor({ state: 'visible', timeout: 15000 })
       const mapSelect = dialog.locator('[data-testid="position-map-select"]')
@@ -6720,6 +6724,38 @@ await check(
       )
       await dialog.locator('[data-testid="position-canvas"]').waitFor({ state: 'visible', timeout: 15000 })
       await b26WaitCellCount(playerPage, 12)
+
+      // ---------- ②.5 D63 回归：定位面板的 canvas 渲染（DOM 与图大小无关）+ 像素可区分 ----------
+      // 2026-11-13 起 PositionDialog 只剩玩家在战役层面这一个入口，所以 D63 的三条硬指标挪到这里验。
+      const d63Stats = await b26CanvasDomStats(playerPage)
+      must(
+        d63Stats.canvasFound && d63Stats.has2d,
+        'D63：站位画布必须是 <canvas> 且能取到 2D context（冒烟要用 getImageData 做像素断言）'
+      )
+      must(
+        d63Stats.buttonsInCanvas === 0,
+        `D63：画布内不得再有逐格 <button>（DOM 必须与图大小无关）：实际 ${d63Stats.buttonsInCanvas} 个`
+      )
+      must(
+        d63Stats.wrapElements > 0 && d63Stats.wrapElements <= 15,
+        `D63：画布根 wrap 内元素节点应 ≤ 15（canvas + 图例，固定数量）：实际 ${d63Stats.wrapElements} 个`
+      )
+      must(
+        d63Stats.width > 0 &&
+          d63Stats.height > 0 &&
+          d63Stats.width <= 4096 &&
+          d63Stats.height <= 4096,
+        `D63：canvas 每边像素必须 ≤ 4096（大图按 data-scale 缩小）：实际 ${d63Stats.width}×${d63Stats.height}`
+      )
+      // 放位之前：所有格都是地形底色（画布像素可读即可）。放位后再验 ◆ 与地形底色可区分。
+      const beforePlacePixel = await b26CanvasPixel(playerPage, 0, 0)
+      const plainPixel = await b26CanvasPixel(playerPage, 1, 1)
+      must(
+        beforePlacePixel !== null && plainPixel !== null &&
+          beforePlacePixel.a === 255 && plainPixel.a === 255,
+        `D63：应能从画布取到不透明像素：当前=${JSON.stringify(beforePlacePixel)} 普通=${JSON.stringify(plainPixel)}`
+      )
+
       must(
         ((await dialog.locator('[data-testid="position-map-source"]').innerText()) ?? '').includes(
           B26_P_CAMPAIGN_NAME
@@ -6735,6 +6771,18 @@ await check(
       await b26ClickCell(playerPage, 0, 0)
       await b26WaitCoord(playerPage, '(0, 0)')
       await b26WaitStatusText(playerPage, '在图上')
+      // 放位后：当前格 (0,0) 中心 = 红色实心 ◆；普通格 (1,1) = 地形底色 —— 像素必须可区分。
+      const currentPixel = await b26CanvasPixel(playerPage, 0, 0)
+      const pixelDelta =
+        Math.abs(currentPixel.r - plainPixel.r) +
+        Math.abs(currentPixel.g - plainPixel.g) +
+        Math.abs(currentPixel.b - plainPixel.b)
+      must(
+        pixelDelta > 30,
+        `D63：当前站位格中心像素应与普通格可区分（红色 ◆ vs 地形底色）：当前=${JSON.stringify(
+          currentPixel
+        )} 普通=${JSON.stringify(plainPixel)} 差值=${pixelDelta}`
+      )
       const staminaAfterPlace = await b26StaminaOf(playerPage)
       must(
         Number.isFinite(staminaAfterPlace.current) && Number.isFinite(staminaAfterPlace.cap),
@@ -7291,6 +7339,8 @@ await check('批次27：撤回分享后接收方书架条目自动下架——�
 // =====================================================================================
 
 const B28_DICT_TYPE = 'ITEM_TYPE'
+/** 字典类型 `ITEM_TYPE` 的中文名（2026-11-13：下拉显示中文名，不再是裸代码）。 */
+const B28_DICT_TYPE_LABEL = '物品类型'
 const B28_DICT_CODE = `SMOKE_ITEM_TYPE_${RUN}`
 const B28_DICT_LABEL = `冒烟物品类型-${RUN}`
 const B28_DICT_LABEL_EDITED = `冒烟物品类型改-${RUN}`
@@ -7301,13 +7351,14 @@ const B28_DICT_COLOR_EDITED_RGB = 'rgb(101, 67, 33)'
 const B28_RACE_NAME = `冒烟种族-${RUN}`
 const B28_PROFESSION_NAME = `冒烟职业-${RUN}`
 
-/** 进「基础数据维护」页 → 切到字典页签 → 选中 ITEM_TYPE 并等表格真的有行。 */
+/** 进「基础数据维护」页 → 切到字典页签 → 选中「物品类型」并等表格真的有行。 */
 async function b28OpenDictTab(target) {
   await target.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
   await target.locator('[data-testid="base-data-tab-dict"]').click()
   const typeSelect = target.locator('[data-testid="dict-type-select"]')
   await typeSelect.waitFor({ state: 'visible', timeout: 15000 })
-  await pickSelectByText(target, typeSelect, B28_DICT_TYPE)
+  // 按**中文名**选：下拉里显示中文名（2026-11-13），选得中说明中文名真的渲染出来了
+  await pickSelectByText(target, typeSelect, B28_DICT_TYPE_LABEL)
   await target.locator('[data-testid="dict-table"]').waitFor({ state: 'visible', timeout: 15000 })
   // 表格数据是异步拉的：先等**至少一行**渲染出来，不拿空表当结论
   await target.waitForFunction(
@@ -7316,6 +7367,53 @@ async function b28OpenDictTab(target) {
     { timeout: 15000 }
   )
   return typeSelect
+}
+
+/**
+ * 字典类型下拉：**显示中文名** + **全部选项都有中文名** + **支持中文模糊查询**（2026-11-13）。
+ *
+ * 为什么这三条都要验：中文名不在数据库里（字典是单表方案，没有「类型中文名」列），
+ * 它是 `seeds/dict.json` 的 `_typeName` 经 `generate.mjs` 生成的前端常量。
+ * 只看「下拉里有一项中文」证明不了全量都配了名，也证明不了过滤真的生效。
+ */
+async function b28AssertDictTypeSelect(target, select) {
+  // ① 选中项显示的是中文名，不是裸代码
+  const shown = (await select.innerText()).trim()
+  must(
+    shown.includes(B28_DICT_TYPE_LABEL) && !shown.includes(B28_DICT_TYPE),
+    `字典类型下拉应显示中文名「${B28_DICT_TYPE_LABEL}」而不是代码「${B28_DICT_TYPE}」：实际「${shown}」`
+  )
+
+  // ② 每一项都要有中文名（新增字典类型却忘写 _typeName 时，这里会点名是哪几项）
+  const allTexts = await selectOptionTexts(target, select)
+  const bare = allTexts.filter((t) => !/[\u4e00-\u9fa5]/.test(t))
+  must(bare.length === 0, `字典类型下拉里有没中文名的项：${JSON.stringify(bare)}`)
+
+  // ③ 中文模糊查询：输入「决策」后只剩含「决策」的类型（等条件成立，不靠固定 sleep）
+  const ownDropdown = await openSelectOwnDropdown(target, select)
+  const filterInput = select.locator('input')
+  await filterInput.fill('决策')
+  await target.waitForFunction(
+    (total) => {
+      const items = Array.from(document.querySelectorAll('.el-select-dropdown__item')).filter(
+        (el) => el.getBoundingClientRect().height > 0
+      )
+      return (
+        items.length > 0 &&
+        items.length < total &&
+        items.every((el) => (el.textContent ?? '').includes('决策'))
+      )
+    },
+    allTexts.length,
+    { timeout: 8000 }
+  )
+  const filtered = (await ownDropdown.getByRole('option').allInnerTexts()).map((t) => t.trim())
+  must(filtered.length > 0, '输入「决策」后字典类型下拉不该是空的')
+
+  // 收尾：清掉搜索词再关下拉，后续步骤仍从完整的类型列表里选
+  await filterInput.fill('')
+  await select.press('Escape')
+  await waitForNoVisibleDropdown(target)
 }
 
 /** 字典页签里按 code 定位那一行（code 带 RUN，全局唯一；行内文字含 code）。 */
@@ -7365,12 +7463,9 @@ await check(
       await adminPage.waitForURL(/\/admin\/base-data$/, { timeout: 15000 })
       await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
 
-      // ---------- ② 字典页签：类型下拉来自 GET /api/admin/dicts 的 groups；选 ITEM_TYPE 后表里有行 ----------
+      // ---------- ② 字典页签：类型下拉显示**中文名**（可中文模糊查询）；选「物品类型」后表里有行 ----------
       const dictTypeSelect = await b28OpenDictTab(adminPage)
-      must(
-        (await dictTypeSelect.innerText()).includes(B28_DICT_TYPE),
-        `字典类型下拉选中后应显示「${B28_DICT_TYPE}」：实际「${(await dictTypeSelect.innerText()).trim()}」`
-      )
+      await b28AssertDictTypeSelect(adminPage, dictTypeSelect)
 
       // ---------- ③ 新建码值（类型由当前选中类型带入；§35.2 新建恒 status = 1）----------
       await adminPage.locator('[data-testid="dict-create-button"]').click()
@@ -7378,8 +7473,8 @@ await check(
       await createDialog.waitFor({ state: 'visible', timeout: 15000 })
       const createTypeValue = await createDialog.locator('[data-testid="dict-form-type"]').inputValue()
       must(
-        createTypeValue === B28_DICT_TYPE,
-        `新建弹窗的类型应由当前选中类型带入：期望「${B28_DICT_TYPE}」，实际「${createTypeValue}」`
+        createTypeValue.includes(B28_DICT_TYPE_LABEL) && createTypeValue.includes(B28_DICT_TYPE),
+        `新建弹窗的类型应由当前选中类型带入，且显示中文名 + 代码：期望含「${B28_DICT_TYPE_LABEL}」与「${B28_DICT_TYPE}」，实际「${createTypeValue}」`
       )
       await createDialog.locator('[data-testid="dict-form-code"]').fill(B28_DICT_CODE)
       await createDialog.locator('[data-testid="dict-form-label"]').fill(B28_DICT_LABEL)
@@ -10827,12 +10922,30 @@ async function b33CreateSkill(adminPage, name, typeCode, effects, opts = {}) {
   return resp.body.data.skillId
 }
 
-/** ：读「有效属性」区里某个 `data-testid` 的可见文案（等它变成期望值）。 */
-async function b33WaitEffectiveText(pageRef, testId, expected, timeout = 15000) {
-  const locator = pageRef
-    .locator(`[data-testid="effective-attrs"] [data-testid="${testId}"]`)
-    .first()
-  return b27WaitRowCellText(pageRef, locator, expected, timeout)
+/**
+ * 读角色详情的五维格（2026-11-13 用户口径：五维**直接显示有效值**，格式 `4（3+1）` = 有效（基础+加成））。
+ *
+ * 为什么不再读「基础 / 加成 / 有效」三列表格：那张表已被用户要求删掉，详情页的五维格就是
+ * 有效值的唯一读数点。这里等「有效值 = 期望」这个条件成立（不固定 sleep），返回解析后的三个数，
+ * 让判据能同时钉住「有效值」与「括号里的拆解」。
+ */
+async function b98WaitAttrCell(pageRef, testId, expectedEffective, timeout = 15000) {
+  await pageRef.waitForFunction(
+    ({ id, want }) => {
+      const el = document.querySelector(`[data-testid="${id}"]`)
+      const text = (el?.textContent ?? '').trim()
+      const m = text.match(/^(\d+)（(\d+)([+-]\d+)）$/)
+      return !!m && Number(m[1]) === want
+    },
+    { id: testId, want: expectedEffective },
+    { timeout }
+  )
+  const text = (await pageRef.locator(`[data-testid="${testId}"]`).first().innerText()).trim()
+  const m = text.match(/^(\d+)（(\d+)([+-]\d+)）$/)
+  if (!m) {
+    throw new Error(`五维格 ${testId} 的文案应是「有效（基础+加成）」如「4（3+1）」：实际「${text}」`)
+  }
+  return { effective: Number(m[1]), base: Number(m[2]), bonus: Number(m[3]), text }
 }
 
 /** ：「属性来源」明细里按来源名定位那一行。 */
@@ -10916,15 +11029,12 @@ await check(
     await page.goto(`${BASE}/npc-characters/${b33.npcId}`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="npc-race-name"]').waitFor({ state: 'visible', timeout: 15000 })
     await page.locator('[data-testid="effective-attrs"]').waitFor({ state: 'visible', timeout: 15000 })
-    const initialEffective = await b33WaitEffectiveText(page, 'effective-attr-strength', '4')
+    // 批次 98（2026-11-13）起五维格就是有效值的唯一读数点：`4（3+1）` = 有效（基础+加成）
+    const initialAttr = await b98WaitAttrCell(page, 'npc-attr-strength', 4)
     must(
-      initialEffective === '4',
-      `没有任何加成的卡「有效力量」应等于基础 4（§40.4 第 1 条）：实际「${initialEffective}」`
+      initialAttr.base === 4 && initialAttr.bonus === 0,
+      `没有任何加成的卡「有效力量」应是 4（4+0）（§40.4 第 1 条）：实际「${initialAttr.text}」`
     )
-    const initialBase = (
-      (await page.locator('[data-testid="effective-attr-base-strength"]').first().innerText()) ?? ''
-    ).trim()
-    must(initialBase === '4', `基础力量应显示 4：实际「${initialBase}」`)
     const emptyHint = page.locator('[data-testid="effective-modifier-empty"]')
     await emptyHint.waitFor({ state: 'visible', timeout: 15000 })
     must(
@@ -10974,15 +11084,11 @@ await check(
     await abilitiesDialog.locator('.el-dialog__headerbtn').first().click()
     await abilitiesDialog.waitFor({ state: 'hidden', timeout: 15000 })
 
-    const afterTalentEffective = await b33WaitEffectiveText(page, 'effective-attr-strength', '6')
+    const afterTalentAttr = await b98WaitAttrCell(page, 'npc-attr-strength', 6)
     must(
-      afterTalentEffective === '6',
-      `授予「力量 +2」后有效力量应是 基础 4 + 2 = 6（§40.4 第 2 条）：实际「${afterTalentEffective}」`
+      afterTalentAttr.base === 4 && afterTalentAttr.bonus === 2,
+      `授予「力量 +2」后有效力量应是 6，且括号内拆解为 4+2（§40.4 第 2 条）：实际「${afterTalentAttr.text}」`
     )
-    const afterTalentBonus = (
-      (await page.locator('[data-testid="effective-attr-bonus-strength"]').first().innerText()) ?? ''
-    ).trim()
-    must(afterTalentBonus === '+2', `「力量」行的加成应显示「+2」：实际「${afterTalentBonus}」`)
 
     const talentModifierRow = b33ModifierRow(B33_TALENT_STRENGTH)
     await talentModifierRow.waitFor({ state: 'visible', timeout: 15000 })
@@ -11098,10 +11204,10 @@ await check(
     await passiveDialog.waitFor({ state: 'hidden', timeout: 15000 })
     // 手动「刷新」路径也要能更新（§40.6：装配 / 拆下后刷新即更新）
     await page.locator('[data-testid="effective-attrs-refresh"]').click()
-    const afterPassiveEffective = await b33WaitEffectiveText(page, 'effective-attr-agility', '3')
+    const afterPassiveAttr = await b98WaitAttrCell(page, 'npc-attr-agility', 3)
     must(
-      afterPassiveEffective === '3',
-      `装配被动「敏捷 +1」后有效敏捷应是 基础 2 + 1 = 3（§40.4 第 3 条）：实际「${afterPassiveEffective}」`
+      afterPassiveAttr.base === 2 && afterPassiveAttr.bonus === 1,
+      `装配被动「敏捷 +1」后有效敏捷应是 3，拆解为 2+1（§40.4 第 3 条）：实际「${afterPassiveAttr.text}」`
     )
     const passiveModifierRow = b33ModifierRow(B33_SKILL_PASSIVE)
     await passiveModifierRow.waitFor({ state: 'visible', timeout: 15000 })
@@ -11150,10 +11256,10 @@ await check(
     await activeDialog.locator('.el-dialog__headerbtn').first().click()
     await activeDialog.waitFor({ state: 'hidden', timeout: 15000 })
 
-    const afterActiveEffective = await b33WaitEffectiveText(page, 'effective-attr-spirit', '2')
+    const afterActiveAttr = await b98WaitAttrCell(page, 'npc-attr-spirit', 2)
     must(
-      afterActiveEffective === '2',
-      `主动技能装配后有效精神必须**不变**（基础 2；主动技能不并入常驻有效属性，§40.4 第 3/7 条）：实际「${afterActiveEffective}」`
+      afterActiveAttr.base === 2 && afterActiveAttr.bonus === 0,
+      `主动技能装配后有效精神必须**不变**（2（2+0）；主动技能不并入常驻有效属性，§40.4 第 3/7 条）：实际「${afterActiveAttr.text}」`
     )
     const afterActiveView = await b31Ok(
       page,
@@ -11187,10 +11293,10 @@ await check(
     await disableDialog.locator('.el-dialog__headerbtn').first().click()
     await disableDialog.waitFor({ state: 'hidden', timeout: 15000 })
 
-    const backToBase = await b33WaitEffectiveText(page, 'effective-attr-strength', '4')
+    const backToBaseAttr = await b98WaitAttrCell(page, 'npc-attr-strength', 4)
     must(
-      backToBase === '4',
-      `禁用天赋后有效力量应回到基础 4（§40.4 第 8 条：失效行下一次查询立即不再计入）：实际「${backToBase}」`
+      backToBaseAttr.base === 4 && backToBaseAttr.bonus === 0,
+      `禁用天赋后有效力量应回到基础 4（4+0）（§40.4 第 8 条：失效行下一次查询立即不再计入）：实际「${backToBaseAttr.text}」`
     )
     must(
       (await b33ModifierRow(B33_TALENT_STRENGTH).count()) === 0,
@@ -11212,10 +11318,10 @@ await check(
       )}`
     )
     // 被动技能仍装配 → 敏捷加成还在（证明「禁用天赋」没有误伤技能来源）
-    const agilityStillBuffed = await b33WaitEffectiveText(page, 'effective-attr-agility', '3')
+    const agilityStillBuffed = await b98WaitAttrCell(page, 'npc-attr-agility', 3)
     must(
-      agilityStillBuffed === '3',
-      `禁用天赋不应影响已装配被动技能的加成（有效敏捷仍应是 3）：实际「${agilityStillBuffed}」`
+      agilityStillBuffed.base === 2 && agilityStillBuffed.bonus === 1,
+      `禁用天赋不应影响已装配被动技能的加成（有效敏捷仍应是 3（2+1））：实际「${agilityStillBuffed.text}」`
     )
 
     await page.screenshot({ path: path.join(OUT, '61-effective-attrs-npc.png') })
@@ -11889,10 +11995,10 @@ await check(
       const detailDrawer = playerPage.locator('.el-drawer').first()
       await detailDrawer.waitFor({ state: 'visible', timeout: 15000 })
       await detailDrawer.locator('[data-testid="my-card-effective-attrs"]').waitFor({ state: 'visible', timeout: 15000 })
-      const strengthAfterCast = await b33WaitEffectiveText(playerPage, 'effective-attr-strength', '58')
+      const strengthAfterCast = await b98WaitAttrCell(playerPage, 'my-card-detail-strength', 58)
       must(
-        strengthAfterCast === '58',
-        `战外施放后玩家卡有效力量应是 基础 55 + 3 = 58（§41.4 第 2 条）：实际「${strengthAfterCast}」`
+        strengthAfterCast.base === 55 && strengthAfterCast.bonus === 3,
+        `战外施放后玩家卡有效力量应是 58，拆解为 55+3（§41.4 第 2 条）：实际「${strengthAfterCast.text}」`
       )
       const stateRow = detailDrawer
         .locator('[data-testid="effective-modifier-table"] .el-table__row')
@@ -11951,8 +12057,8 @@ await check(
         `第一次 rounds/next 后角色状态剩余回合应从 2 → 1（§41.4 第 3 条）：实际「${roundsAfter1}」`
       )
       must(
-        (await b33WaitEffectiveText(playerPage, 'effective-attr-strength', '58')) === '58',
-        '剩余 1 回合时状态仍生效：玩家卡有效力量应仍是 58'
+        (await b98WaitAttrCell(playerPage, 'my-card-detail-strength', 58)).bonus === 3,
+        '剩余 1 回合时状态仍生效：玩家卡有效力量应仍是 58（55+3）'
       )
 
       // ---------- ⑨ 再 round/next → 状态到期；明细消失、有效力量回基础 55 ----------
@@ -11966,10 +12072,10 @@ await check(
         `第二次「下一回合」应成功（§41.4 第 3 条）`
       )
       await playerPage.locator('[data-testid="effective-attrs-refresh"]').click()
-      const strengthAfterExpire = await b33WaitEffectiveText(playerPage, 'effective-attr-strength', '55')
+      const strengthAfterExpire = await b98WaitAttrCell(playerPage, 'my-card-detail-strength', 55)
       must(
-        strengthAfterExpire === '55',
-        `角色状态到期后有效力量应回到基础 55（§41.4 第 2 条「0 回合 / EXPIRED 不计」）：实际「${strengthAfterExpire}」`
+        strengthAfterExpire.base === 55 && strengthAfterExpire.bonus === 0,
+        `角色状态到期后有效力量应回到基础 55（55+0）（§41.4 第 2 条「0 回合 / EXPIRED 不计」）：实际「${strengthAfterExpire.text}」`
       )
       const emptySource = playerPage.locator('[data-testid="effective-modifier-empty"]')
       await emptySource.waitFor({ state: 'visible', timeout: 15000 })
@@ -15304,9 +15410,20 @@ await check(
       )
       const drawerAttrCap = (await drawer.locator('[data-testid="my-card-detail-attr-cap"]').innerText()).trim()
       must(drawerAttrCap === '20', `「我的角色卡」详情属性上限应显示 20（2×10，§45.3 ①）：实际「${drawerAttrCap}」`)
-      const drawerStrength = (await drawer.locator('[data-testid="my-card-detail-strength"]').innerText()).trim()
-      must(drawerStrength === '1', `「我的角色卡」详情力量值应显示 1：实际「${drawerStrength}」`)
-      must(drawerText.includes('/ 上限 20'), `属性行应显示「值 / 上限 20」（§45.4）：实际「${drawerText}」`)
+      // 批次 98（2026-11-13 用户口径）：五维显示有效值「1（1+0）」，上限只在「属性上限」行出现
+      const drawerStrength = await b98WaitAttrCell(playerPageSession.page, 'my-card-detail-strength', 1)
+      must(
+        drawerStrength.base === 1 && drawerStrength.bonus === 0,
+        `「我的角色卡」详情力量应显示有效值 1（1+0）：实际「${drawerStrength.text}」`
+      )
+      must(
+        drawerText.includes('力量（有效）'),
+        `五维标签应标明「（有效）」（2026-11-13 用户口径：直接展示有效值）：实际「${drawerText}」`
+      )
+      must(
+        !drawerText.includes('/ 上限'),
+        `五维不再显示「值 / 上限」后缀（上限由「属性上限」行单独给出）：实际「${drawerText}」`
+      )
       const drawerMaxStamina = (await drawer.locator('[data-testid="my-card-detail-max-stamina"]').innerText()).trim()
       must(
         drawerMaxStamina === '10',
@@ -27666,11 +27783,11 @@ await check(
       )}`
     )
 
-    // ---------- ③ NPC 详情页（实际卡）：行动点「1 / 1」----------
+    // ---------- ③ NPC 详情页（实际卡）：行动点按新口径**只显示上限**「1」（2026-11-13 用户口径）----------
     await page.goto(`${BASE}/npc-characters/${npcId}`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="npc-numbers"]').waitFor({ state: 'visible', timeout: 25000 })
     await b84WaitStateText(page, 'npc-level', '9', 'NPC 详情页等级应显示 9')
-    await b86WaitPairText(page, 'npc-detail-action-point', 1, 1, 'NPC 详情页行动点（等级 9）')
+    await b84WaitStateText(page, 'npc-detail-action-point', '1', 'NPC 详情页行动点上限（等级 9）应显示 1')
 
     // ---------- ④ 战役桌面「状态」页：行动点「1 / 1」+ /board 回读 ----------
     await b84OpenStatePanel(page, '/campaigns', campaignId)
@@ -27724,7 +27841,7 @@ await check(
         )}`
       )
 
-      // 玩家「我的角色卡」详情：行动点「1 / 1」（my-card-detail-action-point）
+      // 玩家「我的角色卡」详情：行动点按新口径**只显示上限**「1」（my-card-detail-action-point）
       await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
       const playerRow = playerPage
         .locator('.el-table__row')
@@ -27733,7 +27850,7 @@ await check(
       await playerRow.waitFor({ state: 'visible', timeout: 20000 })
       await playerRow.locator('button', { hasText: '详情' }).first().click()
       await b84WaitStateText(playerPage, 'my-card-detail-level', '1', '我的角色卡详情等级应显示 1')
-      await b86WaitPairText(playerPage, 'my-card-detail-action-point', 1, 1, '我的角色卡详情行动点（等级 1）')
+      await b84WaitStateText(playerPage, 'my-card-detail-action-point', '1', '我的角色卡详情行动点上限（等级 1）应显示 1')
       await playerPage.locator('.el-drawer__close-btn').first().click()
       await playerPage.locator('[data-testid="my-card-detail-action-point"]').waitFor({ state: 'hidden', timeout: 15000 })
 
@@ -28722,8 +28839,8 @@ await check(
     await numbersEdit.waitFor({ state: 'visible', timeout: 20000 })
     // 只读区空值按 0：等级 / 生命 / 力量「当前 / 上限」都不再是「—」
     await b84WaitStateText(page, 'npc-level', '0', '只读区等级空值应显示 0（§88.2）')
-    await b84WaitStateText(page, 'npc-health', '0 / 0', '只读区生命（当前 / 上限）空值应显示 0 / 0（§88.2）')
-    await b84WaitStateText(page, 'npc-attr-strength', '0 / 0', '只读区力量（当前 / 上限）空值应显示 0 / 0（§88.2）')
+    await b84WaitStateText(page, 'npc-health', '0', '只读区生命上限空值应显示 0（§88.2；只显示上限）')
+    await b84WaitStateText(page, 'npc-attr-strength', '0（0+0）', '只读区力量空值应显示 0（0+0）（有效值 = 基础 0 + 加成 0）')
     const expProgressText = (await page.locator('[data-testid="npc-exp-progress"]').innerText()).replace(/\s+/g, ' ').trim()
     must(
       expProgressText === '0 / 到下一级还需 0',
@@ -28821,20 +28938,20 @@ await check(
     await b84WaitStateText(
       page,
       'npc-health',
-      `${capHealth} / ${capHealth}`,
-      '保存后生命（当前 / 上限）应按 §89 公式重算并回满'
+      String(capHealth),
+      '保存后生命上限应按 §89 公式重算（2026-11-13 起只显示上限）'
     )
     await b84WaitStateText(
       page,
       'npc-spirit',
-      `${capSpirit} / ${capSpirit}`,
-      '保存后精神点（当前 / 上限）应按 §89 公式重算并回满'
+      String(capSpirit),
+      '保存后精神上限应按 §89 公式重算（只显示上限）'
     )
     await b84WaitStateText(
       page,
       'npc-stamina',
-      `${B95_LEVEL * 2 + expectedAttrs.agility} / ${B95_LEVEL * 2 + expectedAttrs.agility}`,
-      '保存后体力（当前 / 上限）应 = 等级×2 + 敏捷并回满'
+      String(B95_LEVEL * 2 + expectedAttrs.agility),
+      '保存后体力上限应 = 等级×2 + 敏捷（只显示上限）'
     )
     await b84WaitButtonState(page, 'npc-numbers-save', true, '保存成功后没有改动 → 「保存数值」应重新禁用')
 
@@ -29203,7 +29320,7 @@ await check(
         })}`
     )
 
-    // 真浏览器 NPC 详情页：生命 / 精神 / 心灵点都显示「当前 / 上限」
+    // 真浏览器 NPC 详情页：生命 / 精神 / 心灵点按新口径**只显示上限**（当前值仍由接口断言兜住）
     await page.goto(`${BASE}/npc-characters/${npcId}`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="npc-numbers"]').waitFor({ state: 'visible', timeout: 20000 })
     await b84WaitStateText(page, 'npc-level', String(B96_LEVEL), '详情页等级应显示 17')
@@ -29211,20 +29328,27 @@ await check(
     await b84WaitStateText(
       page,
       'npc-health',
-      `${capHealth0} / ${capHealth1}`,
-      `详情页生命（当前 / 上限）应 = ${capHealth0} / ${capHealth1}（新上限按 §89 公式、当前值不补满）`
+      String(capHealth1),
+      `详情页生命上限应 = ${capHealth1}（§89 公式；当前值 ${capHealth0} 不再显示）`
     )
     await b84WaitStateText(
       page,
       'npc-spirit',
-      `${capSpirit0} / ${capSpirit1}`,
-      `详情页精神点（当前 / 上限）应 = ${capSpirit0} / ${capSpirit1}（新上限按 §89 公式、当前值不补满）`
+      String(capSpirit1),
+      `详情页精神上限应 = ${capSpirit1}（§89 公式；当前值 ${capSpirit0} 不再显示）`
     )
     await b84WaitStateText(
       page,
       'npc-mind-point',
-      `0 / ${mindCap0}`,
-      `详情页心灵点应显示「当前 / 上限」= 0 / ${mindCap0}（§89.3；不再是单个当前值）`
+      String(mindCap0),
+      `详情页心灵点上限应 = ${mindCap0}（§89.3；只显示上限）`
+    )
+    // 职业点按新口径给「当前 / 上限」：上限 = 等级 × 10（业务规则 §4.2 / Q-09）
+    await b84WaitStateText(
+      page,
+      'npc-profession-point',
+      `0 / ${B96_LEVEL * 10}`,
+      `详情页职业点应显示「当前 / 上限」= 0 / ${B96_LEVEL * 10}（等级 17 × 10）`
     )
 
     // ---------- ⑥ 改等级 20：心灵点上限 17%10 = 7 → 20%10 = 0（0 就是 0，不显示「—」） ----------
@@ -29255,21 +29379,28 @@ await check(
     await b84WaitStateText(
       page,
       'npc-health',
-      `${capHealth0} / ${capHealth2}`,
-      `详情页生命（当前 / 上限）应 = ${capHealth0} / ${capHealth2}（§89 公式含等级项）`
+      String(capHealth2),
+      `详情页生命上限应 = ${capHealth2}（§89 公式含等级项；当前值 ${capHealth0} 不再显示）`
     )
     await b84WaitStateText(
       page,
       'npc-spirit',
-      `${capSpirit0} / ${capSpirit2}`,
-      `详情页精神点（当前 / 上限）应 = ${capSpirit0} / ${capSpirit2}（§89 公式含等级项）`
+      String(capSpirit2),
+      `详情页精神上限应 = ${capSpirit2}（§89 公式含等级项；当前值 ${capSpirit0} 不再显示）`
     )
-    // 20 % 10 = 0：上限是 0、界面必须显示「0 / 0」，不能显示「—」（§89.3「0 就是 0」）
+    // 20 % 10 = 0：上限是 0、界面必须显示「0」，不能显示「—」（§89.3「0 就是 0」）
     await b84WaitStateText(
       page,
       'npc-mind-point',
-      '0 / 0',
-      '等级 20 → 心灵点上限 0：详情页应显示「0 / 0」（0 就是 0，不是「没有上限」的「—」）'
+      '0',
+      '等级 20 → 心灵点上限 0：详情页应显示「0」（0 就是 0，不是「没有上限」的「—」）'
+    )
+    // 职业点上限随等级：20 × 10 = 200
+    await b84WaitStateText(
+      page,
+      'npc-profession-point',
+      `0 / ${20 * 10}`,
+      '等级 20 → 职业点上限 200（业务规则 §4.2：等级 × 10）'
     )
 
     const errs = pageErrors.slice(before)

@@ -12,6 +12,7 @@ import {
   talentApi
 } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
+import { DICT_TYPE_LABELS } from '../../constants/dictTypes.generated'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
 import type {
@@ -64,6 +65,11 @@ import type {
  *
  * 枚举中文一律走字典（约定 6）：状态列用 `ENABLE_STATUS` 的文案，自带能力弹窗里的类型用
  * `TALENT_TYPE` / `SKILL_TYPE`。
+ *
+ * **字典类型下拉显示中文名 + 支持中文模糊查询**（2026-11-13）：`dictType` 是代码
+ * （`AI_DECISION_STATUS` 这种）没人看得懂。中文名不在数据库里（字典是单表方案，没有
+ * 「类型中文名」列），来自种子 `dictTypes[]._typeName`，由 `node tools/schema/generate.mjs`
+ * 渲染成 `constants/dictTypes.generated.ts`；`--check` 会拦住「加了字典类型没重跑」的漂移。
  *
  * 错误码按后端 `code` 分支提示（§35.3 / §27.4 / §50.4）：`40932` 码值重复（停用项也占名）/
  * `40421` 字典项不存在 / `40422` / `40423` 天赋 / 技能不存在 / `40417` / `40418` 种族 / 职业不存在 /
@@ -172,6 +178,37 @@ const dictLoading = ref(false)
 const dictError = ref('')
 /** 正在启用 / 停用的那一行（防连点）。 */
 const dictActingId = ref('')
+
+/**
+ * 字典类型的中文名（2026-11-13）：`dictType` 是代码（`AI_DECISION_STATUS` 这种），
+ * 下拉里只显示代码没人看得懂。中文名来自种子 `dictTypes[]._typeName`，由
+ * `node tools/schema/generate.mjs` 渲染成 `dictTypes.generated.ts`（字典表没有这一列）。
+ * 种子没配中文名的类型回退显示代码本身——不造假名字。
+ */
+function dictTypeLabel(code: string): string {
+  return DICT_TYPE_LABELS[code] ?? code
+}
+
+/** 类型下拉的搜索词：中文名与代码都能搜（默认过滤只按 label，搜不到代码）。 */
+const dictTypeQuery = ref('')
+
+const dictTypeOptions = computed(() => {
+  const q = dictTypeQuery.value.trim().toLowerCase()
+  if (!q) return groups.value
+  return groups.value.filter(
+    (g) =>
+      dictTypeLabel(g.dictType).toLowerCase().includes(q) || g.dictType.toLowerCase().includes(q)
+  )
+})
+
+function filterDictType(query: string): void {
+  dictTypeQuery.value = query
+}
+
+/** 下拉收起时清掉搜索词：否则下次打开只剩上次过滤的那几个类型。 */
+function onDictTypeVisibleChange(visible: boolean): void {
+  if (!visible) dictTypeQuery.value = ''
+}
 
 const dictRows = computed<DictItemView[]>(
   () => groups.value.find((g) => g.dictType === dictType.value)?.items ?? []
@@ -1371,10 +1408,21 @@ watch(activeTab, (tab) => {
             <el-select
               v-model="dictType"
               class="type-select"
-              placeholder="选择字典类型"
+              placeholder="选择字典类型（可输入中文或代码搜索）"
+              filterable
+              :filter-method="filterDictType"
               data-testid="dict-type-select"
+              @visible-change="onDictTypeVisibleChange"
             >
-              <el-option v-for="g in groups" :key="g.dictType" :label="g.dictType" :value="g.dictType" />
+              <el-option
+                v-for="g in dictTypeOptions"
+                :key="g.dictType"
+                :label="dictTypeLabel(g.dictType)"
+                :value="g.dictType"
+              >
+                <span data-testid="dict-type-option-label">{{ dictTypeLabel(g.dictType) }}</span>
+                <span class="dict-type-option-code">{{ g.dictType }}</span>
+              </el-option>
             </el-select>
             <el-button :loading="dictLoading" @click="loadDicts">刷新</el-button>
             <el-button
@@ -1855,7 +1903,7 @@ watch(activeTab, (tab) => {
     <el-dialog v-model="dictDialogVisible" :title="dictDialogTitle" width="560px" destroy-on-close>
       <el-form label-width="96px">
         <el-form-item label="字典类型">
-          <el-input :model-value="dictType" disabled data-testid="dict-form-type" />
+          <el-input :model-value="`${dictTypeLabel(dictType)}（${dictType}）`" disabled data-testid="dict-form-type" />
         </el-form-item>
         <el-form-item label="代码" required>
           <el-input
@@ -2161,6 +2209,12 @@ watch(activeTab, (tab) => {
 }
 .type-select {
   width: 220px;
+}
+/* 字典类型下拉：中文名后面跟一个灰色代码（代码只给维护者认领，不抢中文名） */
+.dict-type-option-code {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-placeholder);
 }
 .alert {
   margin-bottom: 12px;

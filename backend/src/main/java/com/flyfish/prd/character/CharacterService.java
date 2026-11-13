@@ -163,7 +163,9 @@ public class CharacterService {
                 stamina.cap(),
                 actionPointCap,
                 // 批次 96（契约 §89.3）：心灵点上限 = max(0, 等级) % 10，恒非空 0..9
-                capService.mindCapOf(character.getLevel()));
+                capService.mindCapOf(character.getLevel()),
+                // 批次 98（业务规则 §4.2 / Q-09）：职业点上限 = 等级 × 10（天赋 / 物品修正当前恒 0）
+                capService.professionCapOf(character.getLevel()));
     }
 
     /** 数值空值按 0（契约 §88.2 第 1 条/第 3 条）。 */

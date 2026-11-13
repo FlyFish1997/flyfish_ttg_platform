@@ -419,7 +419,7 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
                 "strength", "constitution", "spirit", "agility", "charm",
                 "healthPoint", "maxHealthPoint", "spiritPoint", "maxSpiritPoint",
                 "staminaPoint", "maxStaminaPoint", "attrCap", "expToNextLevel",
-                "professionExpToNextLevel", "actionPoint", "actionPointCap"}) {
+                "professionExpToNextLevel", "actionPoint", "actionPointCap", "maxProfessionPoint"}) {
             assertThat(after.get(field)).as("身份类改动不影响 %s", field)
                     .isEqualTo(before.get(field));
         }
