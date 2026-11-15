@@ -60,9 +60,17 @@ import {
  *    （拿不到名称回退 ID），下面的表单从手填 ID 改成下拉（选项显示名称、值用 ID）；
  *    定义列表加载失败时降级为手填，**不挡改卡**。
  * 6. **「无职业」显示与选项**（批次 83 · §80.1 / §36 R1 / R4）：只读区 `professionId` 为空时显示「无职业」；
- *    改卡职业下拉多一个值为空串的「无职业」选项（NPC **不受玩家卡锁职业的限制**，职业仍可改；
- *    本页「清空字段不保存」的既有口径不变，§80.4 末条）。
+ *    改卡职业下拉多一个值为空串的「无职业」选项（NPC **不受玩家卡锁职业的限制**，职业仍可改）。
  *    数值编辑区里无职业时职业等级显示 0 且不可编辑（§88.3 第 1 条）。
+ *
+ * （批次 100，2026-11-15 用户口径）：**职业与职业等级收进同一个编辑区，一次保存**——
+ * ① 职业下拉从「身份类字段」区移到「编辑数值」区，与职业等级相邻（同一个 `PUT` 提交，
+ *    `professionId` + `professionLevel` 一次写完；服务端 `applyNumericEdit` 已按**本次请求**的职业判）；
+ * ② 「无职业」现在**真的保存**（空串 = 清空职业，后端把 `profession_level` 一并置 NULL），
+ *    不再走身份类字段「清空不保存」的老口径；
+ * ③ 职业等级是否可编辑按**表单里当前选的职业**判（不是库里已保存的），所以「改成有职业」当场就能填等级；
+ * ④ 六个上限（心灵点 / 职业点 / 生命 / 精神 / 体力 / 行动点）合并成**同一个区块**，每个标签带「?」
+ *    悬浮说明计算规则（公式文案与后端唯一实现逐项对应，前端不参与计算）。
  *
  * （契约 §43 / D61）：新增**复制授权**区。
  * - 「复制我的 NPC」= 卡主自复制：**不占授权、不消耗次数**；副本 = 全卡复制（数值 / 持有物品 / 天赋 / 技能），
@@ -85,7 +93,7 @@ const loading = ref(false)
 const saving = ref(false)
 const acting = ref(false)
 const errorText = ref('')
-/** （§45.4）：无职业时**不显示职业行**（职业等级 / 职业经验都隐藏）。 */
+/** （§45.4）：只读区「职业等级 / 职业经验」两行按**已保存的**职业决定是否渲染。 */
 const professionVisible = computed(() => hasProfession(detail.value))
 const toUserId = ref('')
 
@@ -178,6 +186,94 @@ function reloadEffectiveAttrs(): void {
   void effectiveAttrsRef.value?.reload()
 }
 
+/**
+ * 六个上限的展示项（批次 100，2026-11-15 用户要求 2 / 3）。
+ *
+ * 顺序按用户口径：心灵点 / 职业点 / 生命 / 精神 / 体力 / 行动点——三列布局正好两行。
+ * 每项的 `ruleLines` 是**标签右侧「?」悬浮时显示的计算规则**：文案逐条对应后端唯一实现，
+ * 前端只负责说明、不参与计算（`value` 直接取接口字段）。
+ *
+ * 公式出处（改公式必须同步改这里，否则悬浮说明会与实现分叉）：
+ * - 心灵点：`CharacterCapService#mindCapOf`（契约 §89.3 / 业务规则 §41 R3）；
+ * - 职业点：`CharacterCapService#professionCapOf`（业务规则 §4.2 / Q-09）；
+ * - 生命 / 精神：`CharacterCapService#capsOf`（契约 §89.1 / 业务规则 §41 R1）；
+ * - 体力：`CharacterStaminaStore#capOf`（契约 §60.1 第 2 条 / 业务规则 §21.2）；
+ * - 行动点：`CharacterProgressService#actionPointCapOf`（契约 §83.2 / 业务规则 §39）。
+ */
+const capRules = computed<
+  {
+    key: string
+    label: string
+    testid: string
+    value: number | null | undefined
+    ruleLines: string[]
+  }[]
+>(() => [
+  {
+    key: 'mind',
+    label: '心灵点上限',
+    testid: 'npc-mind-point',
+    value: detail.value?.maxMindPoint,
+    ruleLines: [
+      '心灵点上限 = max(0, 等级) % 10（等级取余，结果 0..9）',
+      '等级为空或负按 0 读。例：等级 17 → 7；等级 20 → 0（0 就是 0，不是「无上限」）。'
+    ]
+  },
+  {
+    key: 'profession',
+    label: '职业点上限',
+    testid: 'npc-profession-point',
+    value: detail.value?.maxProfessionPoint,
+    ruleLines: [
+      '职业点上限 = 等级 × 10 + 天赋修正 + 物品修正（两项修正当前恒 0，即等级 × 10），下限 0',
+      '等级为空或负按 0 读。每回合回满，也允许店家手动发放。'
+    ]
+  },
+  {
+    key: 'health',
+    label: '生命上限',
+    testid: 'npc-health',
+    value: detail.value?.maxHealthPoint,
+    ruleLines: [
+      '生命上限 = 体质 × 10 + 等级 + floor(职业等级 / 2) + 种族体质族值 + 体质常驻修正',
+      '「常驻修正」= 天赋 + 已装配被动技能 + 已装备物品（不含临时状态）',
+      '等级 / 职业等级为空按 0；无职业时职业等级项按 0；向下取整只作用于「职业等级 / 2」'
+    ]
+  },
+  {
+    key: 'spirit',
+    label: '精神上限',
+    testid: 'npc-spirit',
+    value: detail.value?.maxSpiritPoint,
+    ruleLines: [
+      '精神上限 = 精神 × 10 + 等级 + floor(职业等级 / 2) + 种族精神族值 + 精神常驻修正',
+      '「常驻修正」= 天赋 + 已装配被动技能 + 已装备物品（不含临时状态）',
+      '等级 / 职业等级为空按 0；无职业时职业等级项按 0'
+    ]
+  },
+  {
+    key: 'stamina',
+    label: '体力上限',
+    testid: 'npc-stamina',
+    value: detail.value?.maxStaminaPoint,
+    ruleLines: [
+      '体力上限 = 等级 × 2 + 敏捷 + 敏捷常驻修正',
+      '「敏捷常驻修正」= 天赋 + 已装配被动技能 + 已装备物品的敏捷加成（不含临时状态与战斗增益）；等级 / 敏捷为空按 0',
+      '探索移动按格扣体力、不回满；进入战斗与每回合回满'
+    ]
+  },
+  {
+    key: 'action',
+    label: '行动点上限',
+    testid: 'npc-detail-action-point',
+    value: detail.value?.actionPointCap,
+    ruleLines: [
+      '行动点上限 = floor(等级 / 10) + floor(职业等级 / 10) + 1（向下取整，结果恒 ≥ 1）',
+      '等级 / 职业等级为空按 0；无职业时职业等级项按 0。每战役回合推进时回满。'
+    ]
+  }
+])
+
 /** 页面「刷新」：角色卡本体与有效属性一起重读。 */
 async function refreshAll(): Promise<void> {
   await load()
@@ -188,6 +284,12 @@ const form = reactive({
   characterName: '',
   gender: '',
   raceId: '',
+  /**
+   * 职业（批次 100 起**在「编辑数值」区**，与职业等级同一个保存按钮）。
+   *
+   * 空串 = 「无职业」，而且这一项**真的会保存**（空串 = 清空职业；与身份类字段
+   * 「清空不保存」的老口径不同，用户 2026-11-15 明确要求职业可调整）。
+   */
   professionId: '',
   /**
    * **自定义**立绘 URL（契约 §4.2 / §4.3），空串 = 用默认立绘。
@@ -200,6 +302,17 @@ const form = reactive({
   portraitUrl: '',
   background: ''
 })
+
+/**
+ * （批次 100）**表单里当前选的**职业是否非空：决定「职业等级」能不能填。
+ *
+ * 为什么不用 {@link professionVisible}（它看的是**库里已保存**的职业）：那会让
+ * 「从无职业改成有职业」时等级框仍是禁用的，用户必须先存一次职业、再存一次等级——
+ * 两步都不报错，但看起来像「改了职业还是填不进去」。职业与职业等级本来同一次 `PUT` 提交，
+ * 而服务端就按**本次请求**的职业判（`CharacterService#applyNumericEdit` 的
+ * `effectiveProfessionId`），所以这里按表单值判，与口径一致。
+ */
+const formHasProfession = computed(() => form.professionId.trim() !== '')
 
 /**
  * 从视图取**自定义**立绘：`portraitIsDefault = true` → 空串（用户没填）；
@@ -287,10 +400,18 @@ interface NpcPatch {
   characterName?: string
   gender?: string
   raceId?: string
-  professionId?: string
   portraitUrl?: string
   background?: string
 }
+
+/**
+ * 「编辑数值」区的提交体（批次 100）：7 个数值字段 + **职业**。
+ *
+ * 职业与数值共用同一个 `PUT /api/npc-characters/{id}`：服务端先按 §88.1 校验数值 1..8
+ * （「无职业不能给职业等级」用的是**本次请求的**职业），全部通过才写库——所以
+ * 「改成有职业 + 同时填职业等级」在一个请求里就能成立。
+ */
+type NpcEditPatch = UpdateNpcNumbersPatch & { professionId?: string }
 
 function fill(c: NpcCharacterView): void {
   form.characterName = c.characterName
@@ -303,13 +424,17 @@ function fill(c: NpcCharacterView): void {
 }
 
 // =====================================================================================
-// 数值编辑（批次 95 / 契约 §88.1 / §88.3 / 业务规则 §40）
+// 数值编辑（批次 95 / 契约 §88.1 / §88.3 / 业务规则 §40；批次 100 起并入职业）
 //
-// - 可改：等级（≥0）+ 职业等级（有职业时可改、≥0；无职业显示 0 且不可编辑）+ 五项属性；
+// - 可改：等级（≥0）+ 职业（含「无职业」）+ 职业等级（表单里选了职业才可改、≥0）
+//   + 五项属性；
 // - 额度 = 10 + 5 × max(0, 等级 − 1)；已分配 = Σ(属性 − 种族值)；剩余 = 额度 − 已分配（负 → 红字禁用保存）；
 // - 前端先镜像服务端校验（错误码同后端 40000 / 40010），服务端仍是唯一权威；
-// - 只提交**改动过的**数值字段：等级 / 职业等级各自按是否改动；五项属性「同给同省」——
+// - 只提交**改动过的**字段：等级 / 职业 / 职业等级各自按是否改动；五项属性「同给同省」——
 //   只要有一项变了就整组五项一起提交（只提交一部分必被服务端 40000 拒）。
+//
+// （批次 100 口径要点）职业是否可填等级按**表单当前选的职业**判（{@link formHasProfession}），
+// 不是库里已保存的那个——否则「从无职业改成有职业」当场没法填等级，必须存两次。
 // =====================================================================================
 
 /** 数值编辑表单：`null` / `undefined` = 用户清空了输入框（等级空按 0 读，§88.2）。 */
@@ -327,12 +452,15 @@ const numberForm = reactive<{
 interface NpcNumbersSnapshot {
   level: number
   professionLevel: number
+  /** 基线里的职业（空串 = 无职业）：用来判「职业改过没有」。 */
+  professionId: string
   attrs: Record<NpcAttrKey, number>
 }
 
 const numbersOriginal = ref<NpcNumbersSnapshot>({
   level: 0,
   professionLevel: 0,
+  professionId: '',
   attrs: { strength: 0, constitution: 0, spirit: 0, agility: 0, charm: 0 }
 })
 const numbersSaving = ref(false)
@@ -418,6 +546,8 @@ const remaining = computed(() => quota.value - assigned.value)
  * 直接把 0 放进 `min = 种族值` 的输入框会是一个非法初值，还会让「已分配」显示成负数。
  * 所以这里把**低于种族值的空值**抬到种族值作为编辑基线（显示与提交都从合法值出发），
  * 并把它同时写进 {@link numbersOriginal}——「没改过」的判断以用户看到的值算，不会被误判成改动。
+ *
+ * 批次 100：职业也进同一个表单（`form.professionId`），基线里记一份，用于判「职业改过没有」。
  */
 function fillNumbers(c: NpcCharacterView): void {
   const race = raceNumbers.value
@@ -429,24 +559,35 @@ function fillNumbers(c: NpcCharacterView): void {
   }
   const level = c.level ?? 0
   const professionLevel = c.professionLevel ?? 0
+  const professionId = c.professionId ?? ''
   numberForm.level = level
   numberForm.professionLevel = professionLevel
-  numbersOriginal.value = { level, professionLevel, attrs }
+  form.professionId = professionId
+  numbersOriginal.value = { level, professionLevel, professionId, attrs }
   numbersError.value = ''
 }
 
 /**
- * 本次要提交的数值字段（**只含改动过的**）。
+ * 本次要提交的字段（**只含改动过的**）：数值 7 项 + 批次 100 起并入的**职业**。
  *
  * 五项属性：只要有一项与基线不同 → 整组五项都提交（服务端要求「同给同省」，只给一部分 40000）。
+ *
+ * 职业 / 职业等级两条规则：
+ * - **职业**：与基线不同就提交（`''` = 清空成「无职业」，后端把 `profession_level` 一并置 NULL）；
+ * - **职业等级**：只有**表单里选了职业**时才提交；无职业时一个字节都不提交，否则服务端按
+ *   §88.1 第 3 条回 `40000`（「无职业不能提交职业等级」）。
  */
-const numbersPatch = computed<UpdateNpcNumbersPatch>(() => {
-  const patch: UpdateNpcNumbersPatch = {}
+const numbersPatch = computed<NpcEditPatch>(() => {
+  const patch: NpcEditPatch = {}
   const orig = numbersOriginal.value
   if ((numberForm.level ?? 0) !== orig.level) {
     patch.level = numberForm.level ?? 0
   }
-  if (professionVisible.value && (numberForm.professionLevel ?? 0) !== orig.professionLevel) {
+  const professionId = form.professionId.trim()
+  if (professionId !== orig.professionId) {
+    patch.professionId = professionId
+  }
+  if (formHasProfession.value && (numberForm.professionLevel ?? 0) !== orig.professionLevel) {
     patch.professionLevel = numberForm.professionLevel ?? 0
   }
   let attrsChanged = false
@@ -499,7 +640,8 @@ const numberIssues = computed<NumberIssue[]>(() => {
       issues.push({ code: 40000, text: `职业等级必须是整数（当前 ${patch.professionLevel}）→ 后端返回 40000` })
     } else if (patch.professionLevel < 0) {
       issues.push({ code: 40000, text: `职业等级不能为负（当前 ${patch.professionLevel}）→ 后端返回 40000` })
-    } else if (!professionVisible.value) {
+    } else if (!formHasProfession.value) {
+      // 判据用**表单里选的**职业（批次 100）：服务端也按本次请求的职业判，两边同口径
       issues.push({ code: 40000, text: '这张卡没有职业：不能提交职业等级 → 后端返回 40000（无职业不能有职业等级）' })
     }
   }
@@ -862,14 +1004,12 @@ async function save(): Promise<void> {
       patch.raceId = raceId
     }
   }
-  const professionId = form.professionId.trim()
-  if (professionId !== (c.professionId ?? '')) {
-    if (professionId === '') {
-      cleared.push('职业ID')
-    } else {
-      patch.professionId = professionId
-    }
-  }
+  /**
+   * 职业（批次 100 起移到「编辑数值」区，`professionId` 也由 {@link numbersPatch} 提交）。
+   *
+   * 这里**不再**处理职业：它的清空（「无职业」）是有口径的（后端把 `profession_level`
+   * 一并置 NULL），与「清空字段不保存」的身份类字段不是一类，所以不能混在这个 patch 里。
+   */
   /**
    * 立绘（契约 §4.1 / §4.2）：这里**不同于**其它字段。
    *
@@ -1057,9 +1197,20 @@ onMounted(() => {
         <!--
           数值展示区（§25.4 的 17 个字段 + §45 的派生字段）：**当前生效值（只读）**。
           批次 95 / §88.2 起空值一律按 0 显示（等级 / 属性 / 资源点 / 派生上限都不再显示「—」）；
-          可编辑入口在下方「编辑数值」区（等级 / 职业等级 / 五项属性），与这里显示的是同一份卡面。
+          可编辑入口在下方「编辑数值」区（等级 / 职业 / 职业等级 / 五项属性），与这里显示的是同一份卡面。
+
+          ⚠️ `:key` 不是装饰（批次 100 实测）：`ElDescriptions` 在 `getRows()` 里对 `slots.default()`
+          做 `flattedChildren` 分组，**同一实例内**「两个 `v-if` 子项从无到有」不会重排表格——
+          现象是「改成有职业并保存后，只读区职业名变了、但『职业等级』两行不出现，刷新页面才出现」。
+          让 key 跟着 `professionVisible` 走，就是在这两种行数之间**换一个新实例**，DOM 必对新。
         -->
-        <el-descriptions :column="4" border class="meta" data-testid="npc-numbers">
+        <el-descriptions
+          :key="professionVisible ? 'numbers-with-profession' : 'numbers-without-profession'"
+          :column="4"
+          border
+          class="meta"
+          data-testid="npc-numbers"
+        >
           <el-descriptions-item label="等级">
             <span data-testid="npc-level">{{ num(detail?.level) }}</span>
           </el-descriptions-item>
@@ -1097,49 +1248,60 @@ onMounted(() => {
           <el-descriptions-item label="属性上限（等级×10）">
             <span data-testid="npc-attr-cap">{{ numText(detail?.attrCap) }}</span>
           </el-descriptions-item>
-          <!--
-            批次 96（契约 §89.3 / 业务规则 §41 R3）：心灵点上限 = `max(0, 等级) % 10`（推导值、恒非空 0..9）。
-            批次 98：按用户口径只显示**上限**（当前值不在详情页展示），上限取接口 `maxMindPoint`，前端不算公式。
-          -->
-          <el-descriptions-item label="心灵点上限">
-            <span data-testid="npc-mind-point">{{ numText(detail?.maxMindPoint) }}</span>
-          </el-descriptions-item>
-          <!-- 2026-11-14 用户口径：职业点也只展示上限（与生命 / 精神 / 体力 / 行动 / 心灵点一致） -->
-          <el-descriptions-item label="职业点上限">
-            <span data-testid="npc-profession-point">{{ numText(detail?.maxProfessionPoint) }}</span>
-          </el-descriptions-item>
         </el-descriptions>
 
-        <el-descriptions :column="3" border class="meta" data-testid="npc-resource-points">
-          <!-- 批次 98：三类资源点 + 行动点按用户口径只显示**上限**（当前值不在详情页展示） -->
-          <el-descriptions-item label="生命上限">
-            <span data-testid="npc-health">{{ numText(detail?.maxHealthPoint) }}</span>
-          </el-descriptions-item>
-          <el-descriptions-item label="精神上限">
-            <span data-testid="npc-spirit">{{ numText(detail?.maxSpiritPoint) }}</span>
-          </el-descriptions-item>
-          <el-descriptions-item label="体力上限">
-            <span data-testid="npc-stamina">{{ numText(detail?.maxStaminaPoint) }}</span>
-          </el-descriptions-item>
-          <!-- 批次 86（D108）：行动点只展示，本批不消耗、不拦截动作；批次 98 起只显示上限 -->
-          <el-descriptions-item label="行动点上限">
-            <span data-testid="npc-detail-action-point">{{ numText(detail?.actionPointCap) }}</span>
+        <!--
+          六个上限（批次 100，2026-11-15 用户口径）：心灵点 / 职业点 / 生命 / 精神 / 体力 / 行动点
+          **合并成同一个区块**展示（原来分散在 `npc-numbers` 与 `npc-resource-points` 两块里）；
+          每个标签带「?」，悬浮显示**计算规则**（文案见脚本里的 {@link capRules}，
+          逐项对应后端唯一实现，本页只展示接口值、不参与计算）。
+
+          值仍然**只显示上限**（批次 98 口径不变；当前值不在详情页出现）。
+          testid 全部沿用：`npc-mind-point` / `npc-profession-point` / `npc-health` / `npc-spirit` /
+          `npc-stamina` / `npc-detail-action-point`，冒烟判据按同一批 testid 读。
+        -->
+        <el-descriptions :column="3" border class="meta cap-block" data-testid="npc-resource-points">
+          <el-descriptions-item
+            v-for="cap in capRules"
+            :key="cap.key"
+            :label-class-name="'cap-label'"
+          >
+            <template #label>
+              <span class="cap-label-text">{{ cap.label }}</span>
+              <el-tooltip placement="top" :show-after="120" effect="dark" popper-class="cap-rule-tip">
+                <!-- 规则文案按 `\n` 拆行：悬浮框里一行一句，比一大段更容易读 -->
+                <template #content>
+                  <div class="cap-rule-body">
+                    <div v-for="(line, i) in cap.ruleLines" :key="i" class="cap-rule-line">{{ line }}</div>
+                  </div>
+                </template>
+                <span
+                  class="cap-help"
+                  :data-testid="`npc-cap-help-${cap.key}`"
+                  :aria-label="`${cap.label}计算规则`"
+                  tabindex="0"
+                >?</span>
+              </el-tooltip>
+            </template>
+            <span :data-testid="cap.testid">{{ numText(cap.value) }}</span>
           </el-descriptions-item>
         </el-descriptions>
-        <!-- 批次 98（2026-11-13 用户口径）：五维显示有效值、资源点只显示上限，这里给一句话说明读法 -->
+        <!-- 批次 98（2026-11-13 用户口径）：五维显示有效值，这里给一句话说明读法 -->
         <el-text size="small" type="info" class="action-point-note" data-testid="npc-attr-effective-note">
           五项属性显示有效值：4（3+1） = 有效（基础 + 加成）；加成来源见下方「属性来源」，上限见「属性上限（等级×10）」。
         </el-text>
-        <!-- 批次 86（D108）行动点口径注释：上限是等级 / 职业等级的推导值，不落库；每战役回合推进时回满 -->
-        <el-text size="small" type="info" class="action-point-note" data-testid="npc-detail-action-point-note">
-          行动点口径：上限 = 等级÷10 + 职业等级÷10 + 1（向下取整；无职业职业项为 0）；每回合回满。
+        <!-- 上限口径：上面六个上限的算法都在标签的「?」里，这里只说明「值从哪来」与「何时重算」 -->
+        <el-text size="small" type="info" class="action-point-note" data-testid="npc-cap-note">
+          六个上限都是服务端按规则推导的值（本页只展示，不在前端另算）；改等级 / 职业等级 / 五项属性并保存后，
+          服务端按新数值重算并回写。
         </el-text>
 
         <!--
-          数值编辑（批次 95 · 契约 §88.1 / §88.3 / 业务规则 §40）：
-          - 等级（≥0）/ 职业等级（有职业时可改、无职业显示 0 且禁用）/ 五项属性（min = 种族值，max = 等级×10）；
+          数值编辑（批次 95 · 契约 §88.1 / §88.3 / 业务规则 §40；**批次 100 起并入职业**）：
+          - 等级（≥0）/ 职业（含「无职业」= 清空）/ 职业等级（**表单里选了职业**才可改、≥0）/
+            五项属性（min = 种族值，max = 等级×10）；
           - 「总额度 / 已分配 / 剩余」实时显示；剩余为负红字并禁用保存；
-          - 与「保存身份类字段」**分开**一个按钮，只提交改动过的数值字段；
+          - 与「保存身份类字段」**分开**一个按钮，只提交改动过的字段；职业与等级同一个请求提交；
             属性一项变了就五项一起提交（服务端要求「同给同省」）；
           - 保存后服务端按新属性重算三项上限并回满当前值，本页重读详情与有效属性。
         -->
@@ -1150,7 +1312,7 @@ onMounted(() => {
             :closable="false"
             class="alert"
             data-testid="npc-numbers-rule"
-            title="可改等级 / 职业等级 / 五项属性。属性点总额度 = 10 + 5 × max(0, 等级 − 1)；每项属性 ≥ 种族值、≤ 等级 × 10；保存后服务端按新属性重算生命 / 精神 / 体力上限，并把当前值回满。"
+            title="可改职业 / 等级 / 职业等级 / 五项属性。职业选「无职业」= 清空职业（职业等级一并清空）；属性点总额度 = 10 + 5 × max(0, 等级 − 1)；每项属性 ≥ 种族值、≤ 等级 × 10；保存后服务端按新属性重算生命 / 精神 / 体力上限，并把当前值回满。"
           />
           <el-alert
             v-if="raceAttrsError"
@@ -1177,6 +1339,44 @@ onMounted(() => {
             :title="numbersError"
           />
           <el-form label-width="96px" class="form">
+            <!--
+              职业（批次 100，2026-11-15 用户要求 1）：原来在下面「身份类字段」区，现在与职业等级相邻，
+              两者**同一次保存**（同一个 `PUT`）。选「无职业」= 空串 = 清空职业，后端把职业等级一并置 NULL。
+              NPC 不受玩家卡锁职业的限制（§80.1 / §36 R4），所以这一项对 NPC 始终可改。
+            -->
+            <el-form-item label="职业">
+              <div class="inline">
+                <el-select
+                  v-if="!professionDefsError"
+                  v-model="form.professionId"
+                  clearable
+                  filterable
+                  :loading="defsLoading"
+                  placeholder="选启用中的职业（可清空）"
+                  class="w240"
+                  data-testid="npc-detail-profession-select"
+                >
+                  <el-option
+                    v-for="p in professionDefs"
+                    :key="p.professionId"
+                    :label="professionLabel(p)"
+                    :value="p.professionId"
+                  />
+                  <!-- 显式「无职业」选项，值 = 空串（= 清空）。与其它字段不同，这里清空**会保存**。 -->
+                  <el-option label="无职业" value="" data-testid="npc-detail-profession-option-none" />
+                </el-select>
+                <el-input
+                  v-else
+                  v-model="form.professionId"
+                  maxlength="32"
+                  placeholder="职业列表没读到：可手填职业ID（须真实存在，否则 40400）"
+                  data-testid="npc-detail-profession-id"
+                />
+                <el-text size="small" type="info" data-testid="npc-detail-profession-note">
+                  选「无职业」= 清空职业（保存后职业等级一并清空）；改职业与改等级同一次保存
+                </el-text>
+              </div>
+            </el-form-item>
             <el-form-item label="等级">
               <div class="inline">
                 <el-input-number
@@ -1194,14 +1394,14 @@ onMounted(() => {
                   v-model="numberForm.professionLevel"
                   :precision="0"
                   :min="0"
-                  :disabled="!professionVisible"
+                  :disabled="!formHasProfession"
                   data-testid="npc-detail-profession-level-input"
                 />
                 <el-text size="small" type="info" data-testid="npc-detail-profession-level-note">
                   {{
-                    professionVisible
-                      ? '职业等级影响职业经验进度、行动点上限，以及生命 / 精神上限的职业等级项（floor(职业等级/2)）；无职业时不可编辑'
-                      : '无职业：职业等级按 0 显示且不可编辑（§88.3 第 1 条）'
+                    formHasProfession
+                      ? '职业等级影响职业经验进度、行动点上限，以及生命 / 精神上限的职业等级项（floor(职业等级/2)）'
+                      : '先选职业才能填职业等级（无职业时按 0 显示且不可编辑，§88.3 第 1 条）'
                   }}
                 </el-text>
               </div>
@@ -1261,10 +1461,10 @@ onMounted(() => {
                 data-testid="npc-numbers-save"
                 @click="saveNumbers"
               >
-                保存数值
+                保存职业与数值
               </el-button>
               <el-text size="small" type="info" class="tip">
-                只提交改动过的数值字段（属性一项变了就五项一起提交）
+                只提交改动过的字段（职业与等级同一个请求；属性一项变了就五项一起提交）
               </el-text>
             </el-form-item>
           </el-form>
@@ -1315,9 +1515,12 @@ onMounted(() => {
             </el-select>
           </el-form-item>
           <!--
-            种族 / 职业：**启用项下拉**（批次 20 · §27.6：选项显示名称、值用 ID）。
+            种族：**启用项下拉**（批次 20 · §27.6：选项显示名称、值用 ID）。
             改卡「只提交改动过的字段」的口径不变：清空仍不给保存（后端没有"清空"口径）。
             定义列表加载失败时降级为手填 ID，不挡改卡。
+
+            （批次 100）**职业**已移到上面「编辑数值」区（与职业等级同一个保存按钮），
+            不再出现在这个身份类字段表单里。
           -->
           <el-form-item label="种族">
             <el-select
@@ -1338,35 +1541,6 @@ onMounted(() => {
               maxlength="32"
               placeholder="种族列表没读到：可手填种族ID（须真实存在，否则 40400）"
               data-testid="npc-detail-race-id"
-            />
-          </el-form-item>
-          <el-form-item label="职业">
-            <el-select
-              v-if="!professionDefsError"
-              v-model="form.professionId"
-              clearable
-              filterable
-              :loading="defsLoading"
-              placeholder="选启用中的职业（可清空）"
-              class="w240"
-              data-testid="npc-detail-profession-select"
-            >
-              <el-option
-                v-for="p in professionDefs"
-                :key="p.professionId"
-                :label="professionLabel(p)"
-                :value="p.professionId"
-              />
-              <!-- 批次 83（§80.1 / §36 R4）：显式「无职业」选项，值 = 空串（= 清空）。
-                   NPC 不受玩家卡锁职业的限制，职业仍可改；本页既有「清空字段不保存」的口径不变。 -->
-              <el-option label="无职业" value="" data-testid="npc-detail-profession-option-none" />
-            </el-select>
-            <el-input
-              v-else
-              v-model="form.professionId"
-              maxlength="32"
-              placeholder="职业列表没读到：可手填职业ID（须真实存在，否则 40400）"
-              data-testid="npc-detail-profession-id"
             />
           </el-form-item>
           <!--
@@ -1625,6 +1799,44 @@ onMounted(() => {
   display: block;
   margin-bottom: 16px;
 }
+/*
+ * 批次 100（2026-11-15 用户要求 2 / 3）：六个上限合并成一个区块。
+ * - `.cap-block` 是整块；标签格用一个浅底色，让「标签 + ?」这一列与数值列一眼分开；
+ * - `.cap-help` 是「?」图标：圆形、低对比、悬浮变主色，`cursor: help` 给出「可悬浮」的提示；
+ *   用 `<span>` 不用图标库（项目没装 `@element-plus/icons-vue`，见 frontend/package.json）。
+ */
+.cap-block :deep(.el-descriptions__cell) {
+  vertical-align: middle;
+}
+.cap-block :deep(.cap-label) {
+  white-space: nowrap;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-regular);
+}
+.cap-label-text {
+  margin-right: 4px;
+}
+.cap-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--el-text-color-placeholder);
+  border-radius: 50%;
+  color: var(--el-text-color-placeholder);
+  font-size: 10px;
+  line-height: 1;
+  cursor: help;
+  user-select: none;
+  transition: color 0.15s, border-color 0.15s;
+}
+.cap-help:hover,
+.cap-help:focus {
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary);
+  outline: none;
+}
 /* 立绘大图：128px 正方形，跟棋盘上的 1:1 立绘同比例 */
 .portrait-head {
   display: flex;
@@ -1729,5 +1941,19 @@ onMounted(() => {
 .points-over {
   color: var(--el-color-danger);
   font-weight: 600;
+}
+</style>
+
+<!--
+  悬浮提示的内容是 teleport 到 body 里的，`<style scoped>` 选不到它，所以这一块**不加 scoped**。
+  类名带 `cap-rule-` 前缀，不会和页面其它样式撞。
+-->
+<style>
+.cap-rule-tip {
+  max-width: 460px;
+  line-height: 1.6;
+}
+.cap-rule-line + .cap-rule-line {
+  margin-top: 4px;
 }
 </style>

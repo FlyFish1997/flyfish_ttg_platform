@@ -339,6 +339,13 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
 
     // ==================== 无职业：清空 professionId 时职业等级置 NULL ====================
 
+    /**
+     * 清空职业（请求传空串）→ `profession_id` **落 NULL**、`profession_level` 一并置 NULL，
+     * 且生命 / 精神上限按「无职业」重算（职业等级项归 0）。
+     *
+     * <p>批次 100（2026-11-15）：「落 NULL 而不是空串」与「改职业也是上限公式输入」这两条
+     * 是本批新钉的口径——前端「无职业」选项现在真的会保存，所以这两条必须由测试守住。
+     */
     @Test
     void clearingProfessionAlsoClearsProfessionLevel() {
         String admin = createUserAndLogin("it_b95_clradm_" + suffix, Roles.ADMIN);
@@ -348,14 +355,79 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
                 "professionId", professionId,
                 "level", 3, "strength", 2, "constitution", 4, "spirit", 2, "agility", 2, "charm", 0));
 
-        editOk(shop, cardId, body("professionLevel", 2));
-        assertThat(column(cardId, "profession_level")).isEqualTo(2);
+        // 职业等级 4 → 职业等级项 floor(4/2) = 2：生命 4×10 + 3 + 2 = 45、精神 2×10 + 3 + 2 = 25
+        editOk(shop, cardId, body("professionLevel", 4));
+        assertThat(column(cardId, "profession_level")).isEqualTo(4);
+        assertThat(column(cardId, "max_health_point")).as("含职业等级项 2").isEqualTo(45);
+        assertThat(column(cardId, "max_spirit_point")).as("含职业等级项 2").isEqualTo(25);
 
-        // 清空 professionId（空串 = 无职业）→ profession_level 一并置 NULL（§88.1 写库段）
+        // 清空 professionId（空串 = 无职业）→ profession_id 落 NULL、profession_level 一并置 NULL
         editOk(shop, cardId, body("professionId", ""));
 
-        assertThat(textColumn(cardId, "profession_id")).isBlank();
+        assertThat(textColumn(cardId, "profession_id")).as("无职业落 NULL，不落空串").isNull();
         assertThat(column(cardId, "profession_level")).as("无职业 → 职业等级置 NULL").isNull();
+        // 上限按「无职业」重算（职业等级项归 0）：45 − 2 = 43、25 − 2 = 23
+        assertThat(column(cardId, "max_health_point")).as("清空职业后上限去掉职业等级项").isEqualTo(43);
+        assertThat(column(cardId, "max_spirit_point")).as("清空职业后上限去掉职业等级项").isEqualTo(23);
+        assertThat(column(cardId, "health_point")).as("当前值不补满 / 不夹取").isEqualTo(43);
+    }
+
+    /**
+     * 只改职业（不传数值）：换到另一个职业后生命 / 精神上限**仍按公式重算**（种族族值不变、
+     * 职业等级项按现有职业等级），当前值不动。
+     *
+     * <p>为什么这条要单独钉：改职业不是数值编辑，但它是上限公式的输入变化。若重算只挂在
+     * 「numeric 非空」上，界面会表现为「换了职业上限纹丝不动」。
+     */
+    @Test
+    void professionChangeAloneRecomputesCaps() {
+        String admin = createUserAndLogin("it_b100_pradm_" + suffix, Roles.ADMIN);
+        String shop = createShopAndLogin("it_b100_prof_" + suffix);
+        String professionA = createProfession(admin, "换职业A");
+        String professionB = createProfession(admin, "换职业B");
+        String cardId = createNpc(shop, "换职业卡", body(
+                "professionId", professionA,
+                "level", 3, "strength", 2, "constitution", 4, "spirit", 2, "agility", 2, "charm", 0));
+
+        // 职业等级 6 → 职业等级项 floor(6/2) = 3：生命 43 + 3 = 46、精神 23 + 3 = 26
+        editOk(shop, cardId, body("professionLevel", 6));
+        assertThat(column(cardId, "max_health_point")).isEqualTo(46);
+
+        // 只换职业：职业等级不动（仍是 6）→ 上限仍是 46 / 26；关键是**真的走了一遍重算**，
+        // 而不是把旧值留在库里（下面把上限列改成脏值来证明重算确实发生）。
+        jdbc.update("update public.t_character set max_health_point = 999, max_spirit_point = 888"
+                + " where character_id = ?", cardId);
+        editOk(shop, cardId, body("professionId", professionB));
+
+        assertThat(textColumn(cardId, "profession_id")).isEqualTo(professionB);
+        assertThat(column(cardId, "profession_level")).as("换职业不动职业等级").isEqualTo(6);
+        assertThat(column(cardId, "max_health_point")).as("换职业触发重算（覆盖脏值 999）").isEqualTo(46);
+        assertThat(column(cardId, "max_spirit_point")).as("换职业触发重算（覆盖脏值 888）").isEqualTo(26);
+    }
+
+    /**
+     * 同一请求里「改成有职业 + 填职业等级」一次成立（批次 100 前端口径：职业与等级同一个保存按钮）。
+     *
+     * <p>判据顺序的关键点：服务端按**本次请求**的 `professionId` 判「无职业不能给职业等级」，
+     * 所以从无职业 → 有职业 + 等级必须在同一个请求里通过，不能要求先存职业再存等级。
+     */
+    @Test
+    void setProfessionAndLevelInOneRequestFromNoProfession() {
+        String admin = createUserAndLogin("it_b100_oneadm_" + suffix, Roles.ADMIN);
+        String shop = createShopAndLogin("it_b100_one_" + suffix);
+        String professionId = createProfession(admin, "一次设职业");
+        String cardId = createNpc(shop, "一次设职业卡", body(
+                "level", 3, "strength", 2, "constitution", 4, "spirit", 2, "agility", 2, "charm", 0));
+        assertThat(textColumn(cardId, "profession_id")).isNull();
+
+        Map<String, Object> body = editOk(shop, cardId, body(
+                "professionId", professionId, "professionLevel", 2));
+
+        assertThat(body.get("professionId")).isEqualTo(professionId);
+        assertThat(body.get("professionLevel")).isEqualTo(2);
+        // 职业等级项 floor(2/2) = 1：生命 43 + 1 = 44、精神 23 + 1 = 24
+        assertThat(column(cardId, "max_health_point")).as("同一请求的等级项参与重算").isEqualTo(44);
+        assertThat(column(cardId, "max_spirit_point")).isEqualTo(24);
     }
 
     // ==================== 玩家卡仍不收数值（§88.1 效力边界） ====================

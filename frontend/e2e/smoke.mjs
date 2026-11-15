@@ -28038,12 +28038,13 @@ await check(
     await b84WaitStateText(page, 'npc-numbers-quota', '10', '等级 0 → 总额度 = 10 + 5×max(0,−1) = 10')
     await b84WaitStateText(page, 'npc-numbers-assigned', '0', '初始已分配 = 0')
     await b84WaitStateText(page, 'npc-numbers-remaining', '10', '初始剩余 = 10')
-    await b84WaitButtonState(page, 'npc-numbers-save', true, '没有数值改动时「保存数值」应禁用')
-    // 身份类与数值是两个独立保存入口（用户要求「分开」，别让人以为要重存名字）
+    await b84WaitButtonState(page, 'npc-numbers-save', true, '没有数值改动时「保存职业与数值」应禁用')
+    // 身份类与（职业 + 数值）是两个独立保存入口（用户要求「分开」，别让人以为要重存名字）
+    // 批次 100：数值按钮改名「保存职业与数值」（职业并进了这一区），身份类按钮不变。
     must(
       (await page.getByRole('button', { name: '保存身份类字段' }).count()) === 1 &&
-        (await page.getByRole('button', { name: '保存数值' }).count()) === 1,
-      '「保存身份类字段」与「保存数值」必须是两个独立按钮（§88.3 第 6 条）'
+        (await page.getByRole('button', { name: '保存职业与数值' }).count()) === 1,
+      '「保存身份类字段」与「保存职业与数值」必须是两个独立按钮（§88.3 第 6 条）'
     )
 
     /** 把某个 `el-input-number` 的 input 填成指定值，并等 v-model 回填。 */
@@ -29245,6 +29246,291 @@ await check(
     }
     const errs = pageErrors.slice(before)
     must(errs.length === 0, `批次 99 锁定链路（店家侧）不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 判据 140（批次 100 / 契约 §92 / 业务规则 §44）
+//
+// 用户 2026-11-15 原话（三条）：
+//   ①「NPC角色卡详情中要能调整职业，职业非【无职业】时，职业等级也要能调整。」
+//   ②「心灵点上限、职业点上限、生命上限、精神上限、体力上限、行动点上限，放在同一个区块内展示，
+//      同时兼顾美观性。」
+//   ③「心灵点上限、职业点上限、生命上限、精神上限、体力上限、行动点上限旁边加一个疑问图标，
+//      在悬浮时能够展示上限的计算规则」
+//
+// 判据（真浏览器 + 接口真值双证据）：
+//   ①「无职业」选项**真的保存**：选后保存 → 接口 `professionId = null`、`professionLevel` 归 0，
+//      只读区职业显示「无职业」、职业等级行消失；
+//   ② 从「无职业」直接选一个有职业**并填职业等级**，一次保存即成（不必存两次）：
+//      → 接口 `professionId` / `professionLevel` 都对上，生命 / 精神上限含 floor(等级/2)；
+//   ③ 六个上限在**同一个区块**（`npc-resource-points`）里，六个标签都在同一个容器内；
+//   ④ 每个上限标签旁边有「?」，悬浮后出现浮层，浮层文案含该上限的公式关键词。
+// =====================================================================================
+
+const B100_RACE_NAME = `批次100种族-${RUN}`
+const B100_NPC_NAME = `批次100职业编辑NPC-${RUN}`
+const B100_PROF_NAME = `批次100职业-${RUN}`
+/** 等级 6 → 属性上限 60、职业等级 5 → 职业等级项 floor(5/2) = 2。 */
+const B100_LEVEL = 6
+const B100_PROF_LEVEL = 5
+/** 六个上限：testid + 标签文案 + 「?」悬浮文案里必须出现的关键词（与公式一一对应）。 */
+const B100_CAPS = [
+  { testid: 'npc-mind-point', label: '心灵点上限', ruleKeyword: '% 10' },
+  { testid: 'npc-profession-point', label: '职业点上限', ruleKeyword: '等级 × 10' },
+  { testid: 'npc-health', label: '生命上限', ruleKeyword: '体质 × 10' },
+  { testid: 'npc-spirit', label: '精神上限', ruleKeyword: '精神 × 10' },
+  { testid: 'npc-stamina', label: '体力上限', ruleKeyword: '等级 × 2' },
+  { testid: 'npc-detail-action-point', label: '行动点上限', ruleKeyword: 'floor(等级 / 10)' }
+]
+
+await check(
+  '140（批次 100，契约 §92 / 业务规则 §44）：NPC 详情职业可调（「无职业」真的保存为空、有职业时职业等级可填、职业 + 等级一次保存成立）+ 六个上限合并到同一区块 + 每个上限标签的「?」悬浮显示计算规则',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 夹具：管理员建一个种族 + 一个有职业等级曲线的职业 ----------
+    let raceId = ''
+    let professionId = ''
+    const adminSession = await b35NewSession('管理员-批次100')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      raceId = await b32CreateRace(adminSession.page, B100_RACE_NAME, {
+        strength: 2,
+        constitution: 3,
+        spirit: 2,
+        agility: 2,
+        charm: 1
+      })
+      must(!!raceId, '判据 140 前置（夹具种族）应已建好')
+      professionId = await b38CreateNoCurveProfession(adminSession.page, B100_PROF_NAME)
+      must(!!professionId, '判据 140 前置（夹具职业）应已建好')
+      must(
+        adminSession.errors.length === 0,
+        `管理员建种族 / 职业链路不该有未捕获异常：${adminSession.errors.join(' | ')}`
+      )
+    } finally {
+      await adminSession.context.close()
+    }
+
+    // ---------- ② 建一张**无职业**的 NPC（等级 6、五项 = 种族值 + 分配） ----------
+    const cardId = await b32CreateNpc(B100_NPC_NAME, raceId, {
+      level: B100_LEVEL,
+      strength: 3,
+      constitution: 4,
+      spirit: 3,
+      agility: 3,
+      charm: 2
+    })
+    const before0 = await b32Npc(cardId)
+    must(
+      before0.professionId === null && before0.professionLevel === 0,
+      `前置：新卡应无职业（professionId null / professionLevel 0）：实际 ${JSON.stringify({
+        professionId: before0.professionId,
+        professionLevel: before0.professionLevel
+      })}`
+    )
+
+    await page.goto(`${BASE}/npc-characters/${cardId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="npc-numbers"]').waitFor({ state: 'visible', timeout: 20000 })
+    await page.locator('[data-testid="npc-numbers-edit"]').waitFor({ state: 'visible', timeout: 20000 })
+
+    // ---------- ③ 职业编辑入口在「编辑数值」区里，与职业等级相邻 ----------
+    const editBlock = page.locator('[data-testid="npc-numbers-edit"]')
+    const professionSelect = editBlock.locator('[data-testid="npc-detail-profession-select"]')
+    await professionSelect.waitFor({ state: 'visible', timeout: 15000 })
+    const profLevelInput = editBlock.locator('[data-testid="npc-detail-profession-level-input"] input')
+    await profLevelInput.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await page.locator('[data-testid="npc-detail-profession-select"]').count()) === 1,
+      '「职业」下拉必须只有一处（原先在身份类字段区的那一份要移走，不能两处并存）'
+    )
+    must(
+      await profLevelInput.isDisabled(),
+      '无职业时「职业等级」必须禁用（§88.3 第 1 条：先选职业才能填）'
+    )
+    const profNote = (await editBlock.locator('[data-testid="npc-detail-profession-level-note"]').innerText()).trim()
+    must(
+      profNote.includes('先选职业'),
+      `无职业时职业等级旁的说明应提示「先选职业」：实际「${profNote}」`
+    )
+
+    // ---------- ④ 选职业 + 填职业等级 → **一次保存**（不必先存职业再存等级） ----------
+    await pickFirstOrNamedOption(page, professionSelect, B100_PROF_NAME, 'NPC 详情选职业')
+    // 有职业后输入框启用（等真实 DOM disabled 翻转；Element Plus 的 aria-disabled 不刷新，见 b97 注释）
+    let profLevelEnabled = false
+    for (let i = 0; i < 100; i += 1) {
+      profLevelEnabled = !(await profLevelInput.evaluate((el) => el.disabled === true || el.hasAttribute('disabled')))
+      if (profLevelEnabled) break
+      await page.waitForTimeout(100)
+    }
+    must(
+      profLevelEnabled,
+      '选了职业之后「职业等级」输入框必须变成可编辑（否则用户得先存一次职业、再存一次等级）'
+    )
+    await profLevelInput.evaluate((el) => el.focus())
+    await page.keyboard.press('Control+a')
+    await page.keyboard.type(String(B100_PROF_LEVEL))
+    await page.keyboard.press('Tab')
+    await b87WaitInputValue(page, profLevelInput, String(B100_PROF_LEVEL), `职业等级应填成 ${B100_PROF_LEVEL}`)
+
+    const savePromise = page.waitForResponse(
+      (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/npc-characters/${cardId}`
+    )
+    await page.locator('[data-testid="npc-numbers-save"]').click()
+    const saveResp = await savePromise
+    const saveBody = await saveResp.json()
+    must(
+      saveResp.status() === 200 && saveBody?.code === 0,
+      `「职业 + 职业等级」一次保存应成功：${saveResp.status()}/${JSON.stringify(saveBody)}`
+    )
+    const savePayload = saveResp.request().postDataJSON() ?? {}
+    must(
+      savePayload.professionId === professionId && savePayload.professionLevel === B100_PROF_LEVEL,
+      `保存请求体应同时带 professionId 与 professionLevel（同一个 PUT）：实际 ${JSON.stringify(savePayload)}`
+    )
+
+    // 接口真值：职业与职业等级都落库；生命 / 精神上限含 floor(5/2) = 2
+    const after1 = await b32Npc(cardId)
+    must(
+      after1.professionId === professionId && after1.professionLevel === B100_PROF_LEVEL,
+      `接口回读应 职业 = 夹具职业 / 职业等级 = ${B100_PROF_LEVEL}：实际 ${JSON.stringify({
+        professionId: after1.professionId,
+        professionLevel: after1.professionLevel
+      })}`
+    )
+    const profHalf = Math.floor(B100_PROF_LEVEL / 2)
+    const capHealth1 = after1.constitution * 10 + B100_LEVEL + profHalf + 3
+    const capSpirit1 = after1.spirit * 10 + B100_LEVEL + profHalf + 2
+    must(
+      after1.maxHealthPoint === capHealth1 && after1.maxSpiritPoint === capSpirit1,
+      `生命 / 精神上限必须含职业等级项 floor(${B100_PROF_LEVEL}/2) = ${profHalf}：` +
+        `期望 ${capHealth1} / ${capSpirit1}，实际 ${after1.maxHealthPoint} / ${after1.maxSpiritPoint}`
+    )
+    // 只读区同步：职业显示名称、职业等级行重新出现（无职业时不渲染）
+    await b84WaitStateText(page, 'npc-profession-level', String(B100_PROF_LEVEL), '只读区职业等级应显示 5')
+    await b84WaitStateText(page, 'npc-health', String(capHealth1), '只读区生命上限应含职业等级项')
+    await b84WaitStateText(page, 'npc-spirit', String(capSpirit1), '只读区精神上限应含职业等级项')
+
+    // ---------- ⑤「无职业」真的保存：职业清空、职业等级归 0、上限去掉职业等级项 ----------
+    await pickFirstOrNamedOption(page, professionSelect, '无职业', 'NPC 详情把职业改成「无职业」')
+    const clearPromise = page.waitForResponse(
+      (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/npc-characters/${cardId}`
+    )
+    await page.locator('[data-testid="npc-numbers-save"]').click()
+    const clearResp = await clearPromise
+    const clearBody = await clearResp.json()
+    must(
+      clearResp.status() === 200 && clearBody?.code === 0,
+      `「无职业」保存应成功（这是本条的核心：清空职业不再被「清空不保存」挡下）：` +
+        `${clearResp.status()}/${JSON.stringify(clearBody)}`
+    )
+    const clearPayload = clearResp.request().postDataJSON() ?? {}
+    must(
+      clearPayload.professionId === '',
+      `清空职业时请求体应带 professionId = 空串（= 无职业）：实际 ${JSON.stringify(clearPayload)}`
+    )
+    const afterClear = await b32Npc(cardId)
+    must(
+      afterClear.professionId === null && afterClear.professionLevel === 0,
+      `接口回读应为无职业（professionId null / professionLevel 0）：实际 ${JSON.stringify({
+        professionId: afterClear.professionId,
+        professionLevel: afterClear.professionLevel
+      })}`
+    )
+    must(
+      afterClear.maxHealthPoint === capHealth1 - profHalf && afterClear.maxSpiritPoint === capSpirit1 - profHalf,
+      `清空职业后上限必须去掉职业等级项 ${profHalf}：期望 ${capHealth1 - profHalf} / ${capSpirit1 - profHalf}，` +
+        `实际 ${afterClear.maxHealthPoint} / ${afterClear.maxSpiritPoint}`
+    )
+    await b84WaitStateText(
+      page,
+      'npc-health',
+      String(capHealth1 - profHalf),
+      '清空职业后只读区生命上限应去掉职业等级项'
+    )
+    must(
+      (await page.locator('[data-testid="npc-profession-level"]').count()) === 0,
+      '无职业时只读区**不得**再渲染「职业等级」行（§45.4）'
+    )
+    const profNameAfterClear = (await page.locator('[data-testid="npc-profession-name"]').innerText()).trim()
+    must(
+      profNameAfterClear === '无职业',
+      `清空职业后只读区职业应显示「无职业」：实际「${profNameAfterClear}」`
+    )
+
+    // ---------- ⑥ 六个上限在同一个区块里 ----------
+    const capBlock = page.locator('[data-testid="npc-resource-points"]')
+    await capBlock.waitFor({ state: 'visible', timeout: 15000 })
+    for (const cap of B100_CAPS) {
+      must(
+        (await capBlock.locator(`[data-testid="${cap.testid}"]`).count()) === 1,
+        `「${cap.label}」必须在同一个上限区块（npc-resource-points）里，且只出现一次：` +
+          `实际区块内 count = ${await capBlock.locator(`[data-testid="${cap.testid}"]`).count()}`
+      )
+      const labelText = (await capBlock.locator('.cap-label-text').filter({ hasText: cap.label }).first().count()) === 1
+      must(labelText, `上限区块里应有一格标签写着「${cap.label}」`)
+    }
+    must(
+      (await page.locator('[data-testid="npc-resource-points"]').count()) === 1,
+      '六个上限必须只占**一个**区块（原先把 4 个放在另一块里，不符合用户口径）'
+    )
+
+    // ---------- ⑦ 每个上限标签旁有「?」，悬浮显示计算规则 ----------
+    /** testid → 「?」图标的 key（图标 testid 用短 key，不与数值 testid 混淆）。 */
+    const B100_HELP_KEYS = {
+      'npc-mind-point': 'mind',
+      'npc-profession-point': 'profession',
+      'npc-health': 'health',
+      'npc-spirit': 'spirit',
+      'npc-stamina': 'stamina',
+      'npc-detail-action-point': 'action'
+    }
+    must(
+      (await page.locator('.cap-help').count()) === 6,
+      `六个上限标签旁应各有一个「?」图标（共 6 个）；少一个就说明某项漏了规则说明：` +
+        `实际 ${await page.locator('.cap-help').count()} 个`
+    )
+    for (const cap of B100_CAPS) {
+      const icon = page.locator(`[data-testid="npc-cap-help-${B100_HELP_KEYS[cap.testid]}"]`)
+      must(
+        (await icon.count()) === 1,
+        `「${cap.label}」旁应有「?」图标（testid = npc-cap-help-${B100_HELP_KEYS[cap.testid]}）`
+      )
+      // 上一个 tooltip 的浮层**留在 DOM 里**（Element Plus 只是隐藏，不移除），所以每次都要
+      // 「先移开鼠标 → 等它不可见」，再 hover 下一个；读文案时也只认**可见**的那个。
+      await page.mouse.move(0, 0)
+      await page
+        .locator('.cap-rule-tip:visible')
+        .first()
+        .waitFor({ state: 'hidden', timeout: 8000 })
+        .catch(() => {})
+      await icon.hover()
+      // 等的是「可见且文案对上这一格」的浮层：只等可见会拿到上一格残留的文案（首跑就是这么红的）。
+      let tipText = ''
+      for (let i = 0; i < 100; i += 1) {
+        const visible = page.locator('.cap-rule-tip:visible').first()
+        const count = await page.locator('.cap-rule-tip:visible').count()
+        if (count > 0) {
+          tipText = ((await visible.innerText().catch(() => '')) ?? '').replace(/\s+/g, ' ').trim()
+          if (tipText.includes(cap.label)) break
+        }
+        await page.waitForTimeout(100)
+      }
+      must(
+        tipText.includes(cap.ruleKeyword),
+        `「${cap.label}」的悬浮说明必须含公式关键词「${cap.ruleKeyword}」：实际「${tipText}」`
+      )
+      must(
+        tipText.includes(cap.label),
+        `「${cap.label}」的悬浮说明应以该上限开头（便于确认说明对上了格子）：实际「${tipText}」`
+      )
+    }
+
+    await page.screenshot({ path: path.join(OUT, '140-b100-npc-profession-and-caps.png') })
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `职业编辑 / 上限区块链路不该有未捕获异常：${errs.join(' | ')}`)
   }
 )
 

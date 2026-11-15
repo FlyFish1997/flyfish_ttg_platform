@@ -673,7 +673,10 @@ public class CharacterService {
             character.setRaceId(raceId);
         }
         if (professionId != null) {
-            character.setProfessionId(professionId);
+            // 批次 100（2026-11-15）：清空职业时**落 NULL**，不落空串——「无职业」的表示
+            // 全项目只有一种（`profession_id` 为空 / NULL，§80.1 / §36 R1）；
+            // 落空串会让 `is null` 类判据与 `is blank` 类判据分叉。
+            character.setProfessionId(isBlank(professionId) ? null : professionId);
             // 契约 §88.1 写库：professionId 被改成空（无职业）时 profession_level 一并置 NULL
             if (isBlank(professionId)) {
                 character.setProfessionLevel(null);
@@ -688,11 +691,16 @@ public class CharacterService {
         // 批次 96（契约 §89.2 第 2 行）：NPC 数值编辑也是上限公式的重算入口。
         // 放在身份类字段（raceId / professionId / professionLevel）**写完之后**：公式里的
         // 「种族族值」与「职业等级项」必须是本次请求后的最终值（同一请求改种族 / 职业也要算对）。
-        if (numeric != null && numeric.hasAny()) {
+        //
+        // 批次 100（2026-11-15）：**改种族 / 改职业同样是公式输入的变化**，所以它们也触发重算——
+        // 否则「清空职业」这类请求会让上限继续带着旧职业等级项（界面上改了职业、上限却不动）。
+        boolean capsRecompute = (numeric != null && numeric.hasAny())
+                || raceId != null || professionId != null;
+        if (capsRecompute) {
             CharacterCapService.Caps caps = capService.recomputeFor(character);
             // §88.1：五项属性同时保存时当前值回满（生命 / 精神当前值 = 新上限）；
-            // 只改等级 / 职业等级时当前值一个字节都不动（§89.2：上限变化不补满、不夹取）。
-            if (numeric.attributeCount() == 5) {
+            // 只改等级 / 职业等级 / 种族 / 职业时当前值一个字节都不动（§89.2：上限变化不补满、不夹取）。
+            if (numeric != null && numeric.attributeCount() == 5) {
                 character.setHealthPoint(caps.maxHealthPoint());
                 character.setSpiritPoint(caps.maxSpiritPoint());
             }
