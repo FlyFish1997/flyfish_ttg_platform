@@ -200,11 +200,17 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
 
     /**
      * （批次 96，契约 §89.2 第 6 条 / 业务规则 §41 R2）**拉卡镜像按公式重算两个上限**：
-     * 输入取副本行（体质 / 精神 / 等级 / 职业等级 / raceId），种族族值取 `T_RACE_ATTR` 的对应属性
+     * 输入取副本行（体质 / 精神 / 等级 / 职业 / 职业等级 / raceId），种族族值取 `T_RACE_ATTR` 的对应属性
      * （缺行 / NULL 按 0），常驻三路按**实际卡**取（本例无天赋 / 技能 / 物品 → 0）。
      *
      * <p>同时守住「当前值仍按批次 95 归一」：实际卡当前生命 / 精神为空 → 镜像取**新上限**（不是 0）。
      * 夹具直接落 `T_RACE_ATTR` 行（本用例的 raceId 由 `fixtureRaceId()` 按方法隔离）。
+     *
+     * <p>⚠️ 夹具修正（批次 100，契约 §92.2 第 3 条）：本用例原本只把 `profession_level = 5` 直接写库、
+     * **不给 `profession_id`**，于是造出的是一行「无职业 + 有职业等级」的脏数据。批次 100 起
+     * 职业等级项按 `profession_id` 判（无职业按 0），这类脏行的期望值必须改。**产品行为没变错**：
+     * 「无职业不该有职业等级项」正是 §80.1 / §36 R1 的口径，而本用例要验的是**职业等级项参与公式**，
+     * 所以夹具要造一个**合法**的有职业状态（走真实职业定义 + 同时写两列），而不是继续靠脏行。
      */
     @Test
     void snapshotRecomputesCapsByFormulaIncludingRaceAttrs() {
@@ -216,10 +222,15 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
                         + " (race_id, constitution, spirit, created_at, updated_at) values (?, 4, 2, ?, ?)",
                 raceId, now, now);
 
+        // 合法职业：走真实端点建一条职业定义，再让副本行同时带 profession_id + profession_level
+        String admin = createUserAndLogin("it_bsnap_profadm_" + suffix, com.flyfish.prd.security.Roles.ADMIN);
+        String professionId = data(post("/api/professions",
+                Map.of("professionName", "镜像上限职业_" + suffix), admin)).get("professionId").toString();
+
         String npc = newNpcCard(world.token(), "上限公式NPC");
-        // 副本行的公式输入：体质 7 / 精神 1 / 等级 3 / 职业等级 5（当前生命 / 精神留空）
+        // 副本行的公式输入：体质 7 / 精神 1 / 等级 3 / 职业 + 职业等级 5（当前生命 / 精神留空）
         jdbc.update("update public.t_character set constitution = 7, spirit = 1, level = 3,"
-                + " profession_level = 5 where character_id = ?", npc);
+                + " profession_id = ?, profession_level = 5 where character_id = ?", professionId, npc);
         String ccid = ccidOf(addCardOk(world.token(), world.campaignId(), npc));
 
         // 生命 = 7×10 + 3 + floor(5 / 2) + 4 = 79

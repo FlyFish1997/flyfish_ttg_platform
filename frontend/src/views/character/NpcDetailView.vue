@@ -743,15 +743,19 @@ function numberErrText(e: unknown): string {
 }
 
 /**
- * 保存数值（`PUT /api/npc-characters/{id}`）：只提交改动过的 7 个数值字段中真正改了的那几项。
+ * 保存职业 / 数值（`PUT /api/npc-characters/{id}`）：只提交改动过的字段（数值 7 项 + 职业）。
  *
  * 成功后按任务口径**重新 `load()` 详情 + 重新拉有效属性**（基础属性变了，有效属性随之变）；
- * 服务端已按新属性重算三项上限并回满当前值，所以重读后的只读区就是权威值。
+ * 服务端已按新数值重算上限，所以重读后的只读区就是权威值。
+ *
+ * ⚠️ 「当前值回满」**只发生在五项属性同时提交时**（§88.1 / §89.2）：只改等级、职业、职业等级时
+ * 服务端**只重算上限、不补满当前值**。所以成功提示必须分两句——批次 100 的独立验证把这里
+ * 报成 P3-1：原来的无条件「当前值已回满」在「只改职业」这条新主路径上必然是假话。
  */
 async function saveNumbers(): Promise<void> {
   if (!numbersDirty.value) {
     if (numbersError.value === '') {
-      ElMessage.info('没有需要保存的数值改动')
+      ElMessage.info('没有需要保存的改动')
     }
     return
   }
@@ -766,13 +770,20 @@ async function saveNumbers(): Promise<void> {
     return
   }
 
+  // 本次是否提交了五项属性：只有这一条路径会回满当前值（§88.1 写库段）
+  const refillsCurrentValues = NPC_ATTR_KEYS.every((key) => numbersPatch.value[key] !== undefined)
+
   numbersSaving.value = true
   numbersError.value = ''
   try {
     await npcApi.update(props.characterId, numbersPatch.value)
     await load()
     reloadEffectiveAttrs()
-    ElMessage.success('数值已保存：三项上限已按新属性重算，当前值已回满')
+    ElMessage.success(
+      refillsCurrentValues
+        ? '已保存：上限已按新数值重算，当前值已回满'
+        : '已保存：上限已按新数值重算；当前值不动（只有五项属性一起提交才会回满）'
+    )
   } catch (e) {
     numbersError.value = numberErrText(e)
     ElMessage.error(numbersError.value)
@@ -1343,6 +1354,13 @@ onMounted(() => {
               职业（批次 100，2026-11-15 用户要求 1）：原来在下面「身份类字段」区，现在与职业等级相邻，
               两者**同一次保存**（同一个 `PUT`）。选「无职业」= 空串 = 清空职业，后端把职业等级一并置 NULL。
               NPC 不受玩家卡锁职业的限制（§80.1 / §36 R4），所以这一项对 NPC 始终可改。
+
+              ⚠️ `:value-on-clear="''"` 不是可选项（批次 100 修 P2）：Element Plus 2.14.5 的
+              `clearable` 默认把值写成 `undefined`（`use-empty-values` 的 `DEFAULT_VALUE_ON_CLEAR`），
+              而全页把「空 = 清空职业」一律读成**空串**（`form.professionId.trim()`）。不给这个 prop，
+              点下拉的「×」会在**渲染期**把 `form.professionId` 变成 `undefined` → `.trim()` 抛错 →
+              整块「编辑数值」区冻结（改不动、保存按钮恒禁用），直到刷新页面。
+              显式给空串，`undefined` 这个第三种状态就根本不出现。
             -->
             <el-form-item label="职业">
               <div class="inline">
@@ -1351,6 +1369,7 @@ onMounted(() => {
                   v-model="form.professionId"
                   clearable
                   filterable
+                  :value-on-clear="''"
                   :loading="defsLoading"
                   placeholder="选启用中的职业（可清空）"
                   class="w240"
@@ -1504,8 +1523,22 @@ onMounted(() => {
           <el-form-item label="角色名" required>
             <el-input v-model="form.characterName" maxlength="200" show-word-limit data-testid="npc-detail-name" />
           </el-form-item>
+          <!--
+            性别 / 种族：**启用项下拉**（批次 20 · §27.6：选项显示名称、值用 ID）。
+            改卡「只提交改动过的字段」的口径不变：清空仍不给保存（后端没有"清空"口径）。
+            定义列表加载失败时降级为手填 ID，不挡改卡。
+
+            （批次 100）**职业**已移到上面「编辑数值」区（与职业等级同一个保存按钮），
+            不再出现在这个身份类字段表单里。
+
+            ⚠️ `:value-on-clear="''"`（批次 100 修 P2 的同类隐患）：Element Plus 的 `clearable` 默认把
+            值写成 `undefined`，而这里所有读法都是 `form.xxx.trim()`（把「空串 = 清空」当唯一空态）。
+            不显式给空串时，点「×」后按「保存身份类字段」会抛 `Cannot read properties of undefined
+            (reading 'trim')`，保存直接失败。职业那一格是渲染期就读 `.trim()`（会冻结整块区域），
+            这两格只在点击时读（表现为保存失败），但根因同一个，一起修掉。
+          -->
           <el-form-item label="性别">
-            <el-select v-model="form.gender" clearable placeholder="取字典 GENDER" class="w240">
+            <el-select v-model="form.gender" clearable :value-on-clear="''" placeholder="取字典 GENDER" class="w240">
               <el-option
                 v-for="item in genderItems"
                 :key="item.itemCode"
@@ -1514,20 +1547,13 @@ onMounted(() => {
               />
             </el-select>
           </el-form-item>
-          <!--
-            种族：**启用项下拉**（批次 20 · §27.6：选项显示名称、值用 ID）。
-            改卡「只提交改动过的字段」的口径不变：清空仍不给保存（后端没有"清空"口径）。
-            定义列表加载失败时降级为手填 ID，不挡改卡。
-
-            （批次 100）**职业**已移到上面「编辑数值」区（与职业等级同一个保存按钮），
-            不再出现在这个身份类字段表单里。
-          -->
           <el-form-item label="种族">
             <el-select
               v-if="!raceDefsError"
               v-model="form.raceId"
               clearable
               filterable
+              :value-on-clear="''"
               :loading="defsLoading"
               placeholder="选启用中的种族（可清空）"
               class="w240"

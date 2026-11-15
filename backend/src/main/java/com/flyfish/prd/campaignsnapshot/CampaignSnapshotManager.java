@@ -792,9 +792,12 @@ public class CampaignSnapshotManager {
     /**
      * **按 §89 公式重算副本的生命 / 精神上限两列**（契约 §89.2 第 6 / 7 条）。
      *
-     * <p>输入取**副本行**（体质 / 精神 / 等级 / 职业等级 / raceId；空按 0），常驻三路修正用
+     * <p>输入取**副本行**（体质 / 精神 / 等级 / 职业 / 职业等级 / raceId；空按 0），常驻三路修正用
      * **来源实际卡** `sourceCharacterId` 取（D95：天赋 EFFECTIVE / 已装配被动技能 / 已装备物品
      * 不镜像，仍读实际表）。公式唯一实现是 {@link CharacterCapService}，这里不写第二份。
+     *
+     * <p>（批次 100）多传一项 `professionId`：无职业时职业等级项按 0，与行动点上限同一判据
+     * （独立验证 P3-2）。副本表本身有 `profession_id` 列，读它即可。
      *
      * <p>只写两列上限；当前值由调用方按各自口径处理（拉卡镜像的「空 / ≤0 → 满值」归一或
      * 升级 / 加点的「当前值不动」）。
@@ -802,7 +805,7 @@ public class CampaignSnapshotManager {
     private void recomputeSnapshotCaps(CampaignCharacterSnapshotEntity row) {
         CharacterCapService.Caps caps = characterCapService.capsOf(
                 row.getConstitution(), row.getSpiritAttr(),
-                row.getLevel(), row.getProfessionLevel(),
+                row.getLevel(), row.getProfessionId(), row.getProfessionLevel(),
                 row.getRaceId(), row.getSourceCharacterId());
         row.setMaxHealth(caps.maxHealthPoint());
         row.setMaxSpirit(caps.maxSpiritPoint());

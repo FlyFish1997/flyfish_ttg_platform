@@ -29534,6 +29534,171 @@ await check(
   }
 )
 
+// =====================================================================================
+// 判据 141（批次 100 修 P2-1；契约 §92.1 第 8 条）
+//
+// **独立验证报的本批缺陷**：点职业下拉的「×」（`clearable`）会让整块「编辑数值」区冻结，
+// 直到刷新页面。根因 = Element Plus 2.14.5 的 `clearable` 默认把值写成 `undefined`
+// （`use-empty-values` 的 `DEFAULT_VALUE_ON_CLEAR`），而 `formHasProfession` / `numbersPatch`
+// 在**渲染期**就读 `form.professionId.trim()` → 抛 `Cannot read properties of undefined`。
+// 修法 = 三处下拉显式 `:value-on-clear="''"`（职业 / 种族 / 性别）。
+//
+// 本条钉住「点 × 之后界面还活着」：不抛未捕获异常、等级输入框仍可改、保存按钮按改动可用。
+// 为什么必须单列一条：第 140 条走的是「选『无职业』选项」这条路，**从不点 ×**，所以抓不到它。
+// =====================================================================================
+
+const B100X_RACE_NAME = `批次100清空种族-${RUN}`
+const B100X_NPC_NAME = `批次100清空按钮NPC-${RUN}`
+const B100X_PROF_NAME = `批次100清空按钮职业-${RUN}`
+
+await check(
+  '141（批次 100 修 P2-1，契约 §92.1 第 8 条）：职业 / 种族 / 性别三个 `clearable` 下拉点「×」清空后，界面不得抛未捕获异常、不得冻结——等级输入框仍可编辑、保存按钮按改动状态可用（`:value-on-clear="\'\'"` 的回归哨兵）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 夹具：种族 + 职业，建一张**带职业**的 NPC ----------
+    let raceId = ''
+    let professionId = ''
+    const adminSession = await b35NewSession('管理员-批次100清空')
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      raceId = await b32CreateRace(adminSession.page, B100X_RACE_NAME, {
+        strength: 2,
+        constitution: 3,
+        spirit: 2,
+        agility: 2,
+        charm: 1
+      })
+      professionId = await b38CreateNoCurveProfession(adminSession.page, B100X_PROF_NAME)
+      must(!!raceId && !!professionId, '判据 141 前置（夹具种族 / 职业）应已建好')
+    } finally {
+      await adminSession.context.close()
+    }
+
+    const created = await b31Ok(
+      page,
+      '/api/npc-characters',
+      'POST',
+      {
+        characterName: B100X_NPC_NAME,
+        ...(await cardRequiredFields(page)),
+        raceId,
+        professionId,
+        professionLevel: 4,
+        level: 6,
+        strength: 3,
+        constitution: 4,
+        spirit: 3,
+        agility: 3,
+        charm: 2
+      },
+      `建「${B100X_NPC_NAME}」`
+    )
+    const cardId = created.characterId
+
+    await page.goto(`${BASE}/npc-characters/${cardId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="npc-numbers-edit"]').waitFor({ state: 'visible', timeout: 20000 })
+    await page.waitForTimeout(1200)
+
+    const editBlock = page.locator('[data-testid="npc-numbers-edit"]')
+    const professionSelect = editBlock.locator('[data-testid="npc-detail-profession-select"]')
+    const levelInput = editBlock.locator('[data-testid="npc-detail-level-input"] input')
+    await professionSelect.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await levelInput.inputValue()) === '6',
+      `前置：等级输入框应回填 6：实际「${await levelInput.inputValue()}」`
+    )
+
+    // ---------- ② 点职业下拉的「×」 ----------
+    await professionSelect.hover()
+    await page.waitForTimeout(200)
+    const clearIcon = professionSelect.locator('.el-select__clear').first()
+    await clearIcon.waitFor({ state: 'visible', timeout: 10000 })
+    await clearIcon.click({ force: true })
+    await page.waitForTimeout(600)
+
+    // 关键判据 1：清空动作不得产生未捕获异常（缺陷时的原文是
+    // `Cannot read properties of undefined (reading 'trim')`）
+    const afterClearErrs = pageErrors.slice(before)
+    must(
+      afterClearErrs.length === 0,
+      `点职业下拉的「×」不得抛未捕获异常（批次 100 P2-1：trim of undefined 会冻结整块编辑区）：${afterClearErrs.join(
+        ' | '
+      )}`
+    )
+
+    // 关键判据 2：清空后「职业等级」按无职业禁用（这是正常反应，不是冻结的证据）
+    const profLevelInput = editBlock.locator('[data-testid="npc-detail-profession-level-input"] input')
+    must(
+      await profLevelInput.evaluate((el) => el.disabled === true || el.hasAttribute('disabled')),
+      '清空职业后「职业等级」应禁用（无职业不能填等级，§88.3 第 1 条）'
+    )
+
+    // 关键判据 3：编辑区**还活着** —— 改等级必须真的改得动（冻结时输入会被弹回原值）
+    await levelInput.evaluate((el) => el.focus())
+    await page.keyboard.press('Control+a')
+    await page.keyboard.type('3')
+    await page.keyboard.press('Tab')
+    await b87WaitInputValue(page, levelInput, '3', '点「×」之后等级输入框必须仍可编辑（冻结时会弹回 6）')
+
+    // 关键判据 4：保存按钮随改动变为可用（冻结时恒为禁用）
+    await b84WaitButtonState(page, 'npc-numbers-save', false, '点「×」并改等级后「保存职业与数值」应可用')
+
+    // 关键判据 5：真的存得下去 → 职业被清空、等级变更生效
+    const savePromise = page.waitForResponse(
+      (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/npc-characters/${cardId}`
+    )
+    await page.locator('[data-testid="npc-numbers-save"]').click()
+    const saveResp = await savePromise
+    const saveBody = await saveResp.json()
+    must(
+      saveResp.status() === 200 && saveBody?.code === 0,
+      `点「×」清空职业后保存应成功：${saveResp.status()}/${JSON.stringify(saveBody)}`
+    )
+    const payload = saveResp.request().postDataJSON() ?? {}
+    must(
+      payload.professionId === '' && payload.level === 3,
+      `请求体应带 professionId = 空串（= 清空）与 level = 3：实际 ${JSON.stringify(payload)}`
+    )
+    const afterView = await b32Npc(cardId)
+    must(
+      afterView.professionId === null && afterView.professionLevel === 0 && afterView.level === 3,
+      `接口回读应为 无职业 + 等级 3：实际 ${JSON.stringify({
+        professionId: afterView.professionId,
+        professionLevel: afterView.professionLevel,
+        level: afterView.level
+      })}`
+    )
+
+    // ---------- ③ 种族 / 性别两格同样不得因「×」抛异常 ----------
+    // 这两格的读法只在**点击保存时**才 `.trim()`（表现为保存失败而不是整块冻结），
+    // 但根因相同，所以一并钉住：点完 × 再点「保存身份类字段」，不得出现未捕获异常。
+    const identityForm = page.locator('form.el-form').last()
+    const raceSelect = page.locator('[data-testid="npc-detail-race-select"]')
+    const errsBeforeRaceClear = pageErrors.length
+    await raceSelect.hover()
+    await page.waitForTimeout(200)
+    const raceClearIcon = raceSelect.locator('.el-select__clear').first()
+    if ((await raceClearIcon.count()) > 0) {
+      await raceClearIcon.click({ force: true })
+      await page.waitForTimeout(500)
+    }
+    const identitySave = identityForm.getByRole('button', { name: '保存身份类字段' })
+    await identitySave.click()
+    await page.waitForTimeout(1500)
+    must(
+      pageErrors.length === errsBeforeRaceClear,
+      `种族下拉点「×」后按「保存身份类字段」不得抛未捕获异常（与职业同源：clearable 的 undefined）：` +
+        `${pageErrors.slice(errsBeforeRaceClear).join(' | ')}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '141-b100x-clear-buttons.png') })
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `清空按钮链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

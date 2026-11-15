@@ -56,15 +56,16 @@ public class CharacterCapService {
      * @param constitution           体质基础值（NULL 按 0）
      * @param spirit                 精神基础值（NULL 按 0）
      * @param level                  等级（NULL / 负按 0）
+     * @param professionId           **职业**（批次 100）：空 / 空白 = 无职业 → 职业等级项按 0
      * @param professionLevel        职业等级（NULL / 负按 0；`/2` 向下取整）
      * @param raceId                 种族 id（决定种族族值；NULL / 缺行按 0）
      * @param modifierCharacterId    取常驻三路修正用的**实际角色卡** id；空 = 零修正
      */
     public Caps capsOf(Integer constitution, Integer spirit,
-                       Integer level, Integer professionLevel,
+                       Integer level, String professionId, Integer professionLevel,
                        String raceId, String modifierCharacterId) {
         int levelValue = levelValue(level);
-        int professionHalf = levelValue(professionLevel) / 2;
+        int professionHalf = professionHalfOf(professionId, professionLevel);
         RaceAttrs race = raceAttrService.raceValues(raceId);
         CharacterCapModifierSource.Modifiers mods = modifiersOf(modifierCharacterId);
         int constitutionValue = nonNull(constitution);
@@ -77,6 +78,26 @@ public class CharacterCapService {
     }
 
     /**
+     * 职业等级项 = `floor(max(0, 职业等级) / 2)`，**无职业时按 0**（批次 100）。
+     *
+     * <p>为什么必须看 `professionId`：批次 100 的独立验证报告 P3-2 指出，本类原来只读
+     * `professionLevel`，而行动点上限（{@code CharacterProgressService#actionPointCapOf}）
+     * 看的是 `professionId`——同一个「无职业但列里还留着历史职业等级」的卡，六个上限里会同时
+     * 存在两套口径（生命 / 精神带职业项，行动点不带）。「无职业」在全项目只有一个表示
+     * （`profession_id` 为空，契约 §80.1 / 业务规则 §36 R1），所以职业等级项也只认这一个判据。
+     *
+     * <p>正常路径下 `profession_id` 为空时 `profession_level` 也会被写 NULL
+     * （{@code CharacterService#updateOfKind}），所以这一条只在历史脏数据上可见；
+     * 但它让「界面文案」与「实现」重新对齐（文案一直写的就是「无职业时职业等级项按 0」）。
+     */
+    private static int professionHalfOf(String professionId, Integer professionLevel) {
+        if (professionId == null || professionId.isBlank()) {
+            return 0;
+        }
+        return levelValue(professionLevel) / 2;
+    }
+
+    /**
      * 重算一张**实际卡**的两个上限并写回列（调用方负责持久化 / 事务）。
      *
      * <p>常驻三路修正按这张卡自己的 `character_id` 取（天赋 / 被动技能 / 装备）。
@@ -84,7 +105,7 @@ public class CharacterCapService {
     public Caps recomputeFor(CharacterEntity card) {
         Caps caps = capsOf(
                 card.getConstitution(), card.getSpirit(),
-                card.getLevel(), card.getProfessionLevel(),
+                card.getLevel(), card.getProfessionId(), card.getProfessionLevel(),
                 card.getRaceId(), card.getCharacterId());
         card.setMaxHealthPoint(caps.maxHealthPoint());
         card.setMaxSpiritPoint(caps.maxSpiritPoint());

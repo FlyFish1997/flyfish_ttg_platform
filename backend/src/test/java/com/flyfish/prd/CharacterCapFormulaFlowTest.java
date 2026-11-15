@@ -47,6 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | `mindCapIsLevelModTen` | 心灵点上限 = 等级 % 10（9 / 10 / 19 → 9 / 0 / 9，恒非空） |
  * | `levelUpAndAllocationRecomputeCaps` | 升级 / 加点两个落点（实际卡侧） |
  * | `npcNumericEditRecomputesCaps` | NPC 编辑数值落点（同一请求改种族 + 属性用**新**族值） |
+ * | `noProfessionIgnoresLeftoverProfessionLevel` | **无职业时职业等级项按 0**，与行动点上限同一判据（批次 100 修独立验证 P3-2） |
  * | `cloneRecomputesInsteadOfIndicatingSourceCapColumns` | 复制卡不沿用源卡上限列 |
  * | `cloneRecomputesFromCopiedResidentModifiers` | 复制卡的常驻修正按副本自己的子行重算 |
  * | `capsChangeNeverRefillsOrClampsCurrentValues` | 上限变化不补满 / 不夹取当前值 |
@@ -363,6 +364,38 @@ class CharacterCapFormulaFlowTest extends AbstractApiTest {
 
     // ==================== 十、落点：NPC 编辑数值（同一请求改种族 + 属性） ====================
 
+    /**
+     * **无职业时职业等级项按 0**（批次 100 修独立验证 P3-2）：列表里留着历史 `profession_level`
+     * 但 `profession_id` 为空时，生命 / 精神上限**不得**再带职业等级项——与行动点上限同一判据
+     * （`CharacterProgressService#actionPointCapOf` 早就看 `professionId`）。
+     *
+     * <p>为什么用 SQL 造这个状态：正常路径下清空职业会把 `profession_level` 一并写 NULL
+     * （`CharacterService#updateOfKind`），API 造不出「空职业 + 有职业等级」——它只出现在历史脏数据上。
+     * 这一条钉的是「补齐后六个上限同口径」，不是常规可达路径。
+     */
+    @Test
+    void noProfessionIgnoresLeftoverProfessionLevel() {
+        String admin = createUserAndLogin("it_b100_noprofadm_" + suffix, Roles.ADMIN);
+        String shop = createShopAndLogin("it_b100_noprof_" + suffix);
+        String professionId = createProfession(admin, "无职业脏数据职业");
+        // 等级 4 / 体质 5 / 精神 3 → 生命 50 + 4 = 54、精神 30 + 4 = 34（无族值、无修正）
+        String cardId = createNpc(shop, "无职业脏数据卡", body(
+                "professionId", professionId,
+                "level", 4,
+                "strength", 2, "constitution", 5, "spirit", 3, "agility", 3, "charm", 2));
+
+        // 造脏行：职业置空但保留职业等级 10（floor(10/2) = 5 若被计入就会多 5 点）
+        jdbc.update("update public.t_character set profession_id = null, profession_level = 10"
+                + " where character_id = ?", cardId);
+
+        // 任一重算入口（改种族会触发重算）→ 两列上限必须只按「无职业」算
+        editOk(shop, cardId, body("level", 4));
+        assertCaps(shop, cardId, 54, 34, "无职业：职业等级项不参与（脏 profession_level 被忽略）");
+
+        // 对照：把职业装回去，同一个脏 profession_level 立刻按 floor(10/2)=5 计入
+        editOk(shop, cardId, body("professionId", professionId));
+        assertCaps(shop, cardId, 59, 39, "有职业：同一个 profession_level 10 计入 floor(10/2)=5");
+    }
     /**
      * NPC 编辑数值是重算落点；同一请求里**改种族 + 改属性**时，公式必须用**新的**种族族值
      * （否则上限会按旧族值算出来，差一个族值）。

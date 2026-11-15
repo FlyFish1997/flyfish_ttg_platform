@@ -28,6 +28,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 6. 玩家卡编辑职业同值 + 改名 → 200 且职业保持（历史卡带职业也锁）；
  * 7. 建卡时带一个不存在的职业 → 不报 40400（职业被整体忽略）；
  * 8. NPC 建卡带职业 + 等级 → 原样落库；NPC 改职业 → 200（NPC 不受限制）。
+ *
+ * <p>（批次 100 追加第 9 条）**玩家卡改种族也会重算生命 / 精神上限**——本批把重算条件扩到
+ * `raceId` 变化，这一支落在两类卡共用的 `CharacterService#updateOfKind` 上。独立验证 P3-3 指出的
+ * 是「这条没被声明」，而不是「算错了」：旧行为会让玩家卡换种族后上限留在旧值（错）。
+ * 本用例把它**钉成契约**（`docs/接口契约.md` §92.2 已写明两类卡共用），防止有人为「只动 NPC」
+ * 去把 `raceId` 分支限定成 NPC 而把正确行为改回去。
  */
 class PlayerCardProfessionLevelLockFlowTest extends AbstractApiTest {
 
@@ -167,9 +173,55 @@ class PlayerCardProfessionLevelLockFlowTest extends AbstractApiTest {
         assertThat(body.get("professionId")).as("职业保持不变（历史卡不回溯）").isEqualTo(professionA);
     }
 
-    // ---------- ③：NPC 不受限制 ----------
+    // ---------- ④（批次 100 追加）：玩家卡改种族也重算上限 ----------
 
+    /**
+     * 玩家卡改种族 → 生命 / 精神上限按**新种族族值**重算，当前值不补满（§89.2）。
+     *
+     * <p>批次 100 把上限重算条件扩到 `raceId` 变化，这一支落在两类卡共用的
+     * `CharacterService#updateOfKind` 上，所以玩家卡也生效。独立验证 P3-3 指出这属于
+     * 「未声明的行为变更」；口径已在 `docs/接口契约.md` §92.2 写明，本用例把它钉住——
+     * 别为了「只动 NPC」把正确行为改回去。
+     *
+     * <p>夹具：种族 A 族值 0、种族 B 体质族值 5 / 精神族值 4；玩家卡固定 1 级、
+     * 建卡时五属性照收（体质 2 / 精神 1），所以上限从 2×10 + 1 = 21 / 1×10 + 1 = 11
+     * 变成 21 + 5 = 26 / 11 + 4 = 15。
+     */
     @Test
+    void playerCardRaceChangeRecomputesCaps() {
+        String admin = createUserAndLogin("it_b100_pcraceadm_" + suffix, Roles.ADMIN);
+        String player = createUserAndLogin("it_b100_pcrace_" + suffix, Roles.PLAYER);
+        String raceA = createRace(admin, "玩家卡种族A");
+        String raceB = createRace(admin, "玩家卡种族B");
+        ResponseEntity<Map> attrs = put("/api/race-attrs/" + raceB,
+                Map.of("constitution", 5, "spirit", 4), admin);
+        assertThat(attrs.getStatusCode()).as("写种族族值应当成功：%s", attrs.getBody()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<Map> created = post("/api/characters", Map.of(
+                "characterName", "换种族玩家卡_" + suffix,
+                "gender", "M",
+                "raceId", raceA,
+                "strength", 2, "constitution", 2, "spirit", 1, "agility", 4, "charm", 1), player);
+        assertThat(created.getStatusCode()).as("建玩家卡应当成功：%s", created.getBody()).isEqualTo(HttpStatus.OK);
+        String cardId = data(created).get("characterId").toString();
+        assertThat(columnOf(cardId, "max_health_point")).as("种族 A 族值 0：2×10 + 等级 1").isEqualTo(21);
+        assertThat(columnOf(cardId, "max_spirit_point")).as("种族 A 族值 0：1×10 + 等级 1").isEqualTo(11);
+
+        // 前置：把当前值打低，证明「重算只改上限、不补满」
+        jdbc.update("update public.t_character set health_point = 7, spirit_point = 3 where character_id = ?",
+                cardId);
+
+        ResponseEntity<Map> resp = put("/api/characters/" + cardId, Map.of("raceId", raceB), player);
+        assertThat(resp.getStatusCode()).as("玩家卡改种族应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+
+        assertThat(columnOf(cardId, "max_health_point")).as("含新种族体质族值 5：21 + 5").isEqualTo(26);
+        assertThat(columnOf(cardId, "max_spirit_point")).as("含新种族精神族值 4：11 + 4").isEqualTo(15);
+        assertThat(columnOf(cardId, "health_point")).as("当前值不补满（§89.2）").isEqualTo(7);
+        assertThat(columnOf(cardId, "spirit_point")).isEqualTo(3);
+        assertThat(columnOf(cardId, "level")).as("等级仍固定 1（§80.1）").isEqualTo(1);
+    }
+
+    // ---------- ③：NPC 不受限制 ----------    @Test
     void npcCreateAndUpdateStillAcceptProfessionAndLevel() {
         String admin = createUserAndLogin("it_b83_adm4_" + suffix, Roles.ADMIN);
         String shop = createShopAndLogin("it_b83_shop_" + suffix);
@@ -200,8 +252,7 @@ class PlayerCardProfessionLevelLockFlowTest extends AbstractApiTest {
 
     // ---------- 辅助 ----------
 
-    /** 走玩家建卡端点，返回卡片 ID（等级恒 1、职业恒空）。 */
-    private String createPlayerCard(String token, String name) {
+    /** 走玩家建卡端点，返回卡片 ID（等级恒 1、职业恒空）。 */    private String createPlayerCard(String token, String name) {
         ResponseEntity<Map> resp = post("/api/characters", Map.of(
                 "characterName", name + "_" + suffix,
                 "gender", "M",
@@ -225,6 +276,14 @@ class PlayerCardProfessionLevelLockFlowTest extends AbstractApiTest {
                 Map.of("professionName", name + "_" + suffix), admin);
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         return data(resp).get("professionId").toString();
+    }
+
+    /** 管理员建一条种族定义（走真实端点），返回 `raceId`。 */
+    private String createRace(String admin, String name) {
+        ResponseEntity<Map> resp = post("/api/races",
+                Map.of("raceName", name + "_" + suffix), admin);
+        assertThat(resp.getStatusCode()).as("建种族应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("raceId").toString();
     }
 
     /** 直接读 `T_CHARACTER` 的一列（绕开响应视图）。 */
