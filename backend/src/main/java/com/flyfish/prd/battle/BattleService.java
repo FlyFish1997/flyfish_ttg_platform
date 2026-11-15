@@ -422,8 +422,12 @@ public class BattleService {
      * 加参战者：`campaignCharacterId` 必须是**本战役**里**在用**的角色卡
      * ——不存在 / 不属于这个战役 / 不是「在用」都是 `40400`；重复加 → `40918`（校验第 38 条）。
      *
-     * 顺带**回满体力点**：「进入战斗时回满」（§16.2 第 6 步）的唯一落点就是这里
-     * ——参战者加入的那一刻就是他"进入战斗"。
+     * ⚠️ **不再回满体力**（2026-11-16 用户重申「回合在战役层、不区分战斗与非战斗」后删除）。
+     * 旧实现曾在「加入战斗」这一刻 `refillByCampaignCharacter`，等价于「进入战斗时回满」——
+     * 那是批次 8 的旧口径（§16.2 第 6 步），已被 §18.1 推翻：回合与资源回满都只挂在**战役回合推进**
+     * （{@link #advanceCampaignRound}）一个时点上。留着它会让「打一场仗」凭空多一次回满，
+     * 即把「有没有开战」重新变成资源规则的前提。删掉后 `staminaStore.refill*` 在业务代码里
+     * **只剩回合推进一处调用**。
      *
      * **中途加入规则（契约 §38.3）**：
      * - 战斗**尚未产生任何行动记录且 `round_no = 1`** → `join_round = 0`（初始名单，第 1 回合即可行动）；
@@ -468,9 +472,8 @@ public class BattleService {
             throw new BizException(ErrorCode.BATTLE_PARTICIPANT_EXISTS);
         }
 
-        // 「进入战斗时回满」：体力读写走唯一实现 CharacterStaminaStore（Lead 裁定 Q2）；
-        // （D95 双轨）NPC 回满落副本、玩家落实际卡，分流在 StaminaStore / Manager 一处。
-        staminaStore.refillByCampaignCharacter(campaignCharacterId);
+        // 参数顺序说明：这里**不回满体力**（2026-11-16 删除「进入战斗时回满」）。
+        // 回满只在战役回合推进（advanceCampaignRound）一个时点发生——回合在战役层、不区分战斗与非战斗。
         return participantViews(battleId).stream()
                 .filter(view -> campaignCharacterId.equals(view.campaignCharacterId()))
                 .findFirst()
@@ -1720,8 +1723,9 @@ public class BattleService {
      * **心灵点不回满**（§3.5：店家手动发放、不回满）。
      *
      * 契约 §38 起**同事务**对本场**全部**增益 `remaining_rounds − 1`（下限 0，行保留不删，§38.4 第 3 条）。
-     * （D56，契约 §41.4 第 3 条）起**再同事务**对本场参战名单里**全部角色卡**（含已退出者）
-     * 的 `ACTIVE` 角色状态 `remaining_rounds − 1`，减到 0 → `EXPIRED`（行保留）；战斗外不递减。
+     * （D56，契约 §41.4 第 3 条）起**再同事务**对参战名单里**全部角色卡**（含已退出者）
+     * 的 `ACTIVE` 角色状态 `remaining_rounds − 1`，减到 0 → `EXPIRED`（行保留）；**只在战役回合推进时递减**
+     * （2026-11-16 改写：原文写「战斗外不递减」，仍把玩法分区了）。
      */
     @Transactional
     public BattleDtos.BattleView nextRound(String battleId, String viewerId) {
@@ -2295,7 +2299,7 @@ public class BattleService {
      *
      * 为什么允许显式指定：一个战役里**可以同时有多场进行中的战斗**（旧数据 / 测试夹具都这样），
      * 只认「最新那场」会把动作写进错的战斗上下文（命中 / 伤害 / 种子都会跟着错）。
-     * 为什么已结束的不报错：回合在战役层（§57），战斗只是动作的上下文——打完仗照样能探索。
+     * 为什么已结束的不报错：回合在战役层（§57），战斗只是动作的上下文——打完仗照样能移动 / 用物品 / 施放技能。
      */
     private String resolveActionBattleId(String campaignId, String requestedBattleId,
                                          String actorCampaignCharacterId) {

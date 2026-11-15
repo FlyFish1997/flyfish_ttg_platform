@@ -1177,6 +1177,11 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         // 给「不关心生命」的用例一份可行动基线；关心生命的用例随后用 setVitals 覆盖。
         setVitals(actorCharacter, 0, 10, 10, 0, 0);
         setVitals(targetCharacter, 0, 10, 10, 0, 0);
+        // ⚠️ 体力也必须显式给出（2026-11-16）：旧夹具靠「**加入战斗时回满体力**」把体力补成满值，
+        // 而那个时点已随「回合不区分战斗 / 非战斗」废止（业务规则 §18.1 第 7 条）——
+        // 回满只发生在**战役回合推进**。不补的话体力按 §88.2 读 0，任何 MOVE 都会 `40915`。
+        // 这里直接给足当前值（等级 1 / 敏捷 0 → 上限 2，取 5 保证够走多步）。
+        jdbc.update("update public.t_character set stamina_point = 5 where character_id = ?", actorCharacter);
         String actorCc = campaignCharacter(world.campaignId(), actorCharacter, CombatStatuses.FIGHTABLE);
         String targetCc = campaignCharacter(world.campaignId(), targetCharacter, CombatStatuses.FIGHTABLE);
         String battleId = startBattle(world, seed);

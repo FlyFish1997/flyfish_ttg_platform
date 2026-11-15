@@ -29492,6 +29492,14 @@ await check(
       `六个上限标签旁应各有一个「?」图标（共 6 个）；少一个就说明某项漏了规则说明：` +
         `实际 ${await page.locator('.cap-help').count()} 个`
     )
+    /**
+     * 六条悬浮文案合起来的全文（批次 100 追加的术语纪律用，契约 §92.9 / 业务规则 §18.1 第 7 条）。
+     *
+     * 为什么必须钉：体力那一条曾经写着「探索移动按格扣体力、不回满；进入战斗与每回合回满」——
+     * 用户 2026-11-16 看到的就是这句。回合在战役层、不区分战斗与非战斗，所以
+     * 「探索 / 进入战斗 / 非战斗 / 战斗外」这些**分区词**不得再出现在上限说明里。
+     */
+    let allCapTips = ''
     for (const cap of B100_CAPS) {
       const icon = page.locator(`[data-testid="npc-cap-help-${B100_HELP_KEYS[cap.testid]}"]`)
       must(
@@ -29526,7 +29534,20 @@ await check(
         tipText.includes(cap.label),
         `「${cap.label}」的悬浮说明应以该上限开头（便于确认说明对上了格子）：实际「${tipText}」`
       )
+      allCapTips += ` ${cap.label}: ${tipText}`
     }
+    // 术语纪律（契约 §92.9）：回合在战役层、不区分战斗与非战斗 —— 上限说明里不得再出现分区词。
+    for (const banned of ['探索', '进入战斗', '非战斗', '战斗外', '战斗内']) {
+      must(
+        !allCapTips.includes(banned),
+        `六个上限的悬浮说明里不得出现「${banned}」这类把玩法分区的词（回合在战役层、不区分战斗与非战斗，` +
+          `契约 §92.9 / 业务规则 §18.1 第 7 条）：实际全文「${allCapTips.trim()}」`
+      )
+    }
+    must(
+      allCapTips.includes('每战役回合推进'),
+      `体力 / 职业点的回满时点必须写成「每战役回合推进」（唯一时点）：实际全文「${allCapTips.trim()}」`
+    )
 
     await page.screenshot({ path: path.join(OUT, '140-b100-npc-profession-and-caps.png') })
     const errs = pageErrors.slice(before)

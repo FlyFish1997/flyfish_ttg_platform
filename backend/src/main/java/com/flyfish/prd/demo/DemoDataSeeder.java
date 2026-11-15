@@ -605,9 +605,10 @@ public class DemoDataSeeder implements ApplicationRunner {
     /**
      * 体力仓（契约 §54 补落位用）。**只**用于补位之后把那一点回满，不参与其它种子流程。
      *
-     * 为什么必须注入它：`place` 是探索移动，进格按 §16.4 扣 `move_cost` 点体力。全新库由
-     * 「加参战者时回满」补回，但**升级路径**（老演示库、战役与战斗已存在、补位在 `run()` 末尾单独跑）
-     * 没有那次回满，两张卡会各少 1 点，而演示桌面正是按体力算可达格——少 1 点会让演示算错。
+     * 为什么必须注入它：`place` 是一次移动，进格按 §16.4 扣 `move_cost` 点体力。补位在 `run()` 末尾
+     * 单独跑（老演示库里战役与战斗已存在），之后**没有任何回满点会再来**——2026-11-16 起
+     * 「加入战斗时回满」已废止（契约 §92.9 / 业务规则 §18.1 第 7 条），回满只剩「战役回合推进」一个时点。
+     * 不回满的话两张卡会各少 1 点，而演示桌面正是按体力算可达格——少 1 点会让演示算错。
      * 体力读写只有 {@link CharacterStaminaStore} 一份实现（kickoff §9 修订 3），这里绝不自写 SQL。
      */
     private final CharacterStaminaStore staminaStore;
@@ -726,7 +727,7 @@ public class DemoDataSeeder implements ApplicationRunner {
             // 7) （契约 §54）：两张演示卡在演示地图上的落位。
             //    **刻意排在战役之后、且不挂在第 6 步的「战役已存在就整块跳过」里面**——
             //    契约 §53 建的演示库战役早就有了，挂在里面就永远补不出位置（与物品 creator_id 同一条坑）。
-            //    全新演示库里第 6 步内部已经放过一次（那时排在战斗之前，好让「加参战者回满」接上），
+            //    全新演示库里第 6 步内部已经放过一次（那次由它自己 `staminaStore.refill` 补回扣掉的体力），
             //    这里再调一次是**幂等空转**：已有 `ON_MAP` 行的卡直接跳过。
             seedDemoPositions(shop, player);
         }
@@ -943,8 +944,9 @@ public class DemoDataSeeder implements ApplicationRunner {
                     playerCard.getCharacterId());
 
             seedDemoSessions(campaignId, shopId, firstChapter.getChapterId(), player.getUserId());
-            // 落位刻意排在战斗**之前**：探路进格会扣 1 点体力（`place` 的契约 §16 第 ③ 关），
-            // 排在后面的话「加参战者时回满」已经跑过，演示开局就是残体力；排在这里由它补回来。
+            // 落位刻意排在战斗**之前**：移动进格会扣 1 点体力（`place` 的契约 §16 第 ③ 关），
+            // 排在这里由 `seedDemoPositions` 自己 `staminaStore.refill` 补回来（2026-11-16 起
+            // 「加入战斗时回满」已废止，再也没有第二个回满点会替它补）。
             seedDemoPositions(shop, player);
             seedDemoBattle(campaignId, shopId, map.getMapId(), npcRowId, playerRowId);
 
@@ -1191,12 +1193,15 @@ public class DemoDataSeeder implements ApplicationRunner {
      *    {@link #seedDemoCampaign} 的兜底同一条纪律。兜底是**整段**的（见 {@link #seedDemoPositions}）：
      *    读地图 / 读卡 / 读位置哪一步抛都不往外冒。
      *
-     * ✅ **体力的那 1 点已处理**：`place` 是探索移动，进格按 §16.4 扣 `move_cost` 点体力，
-     * 而升级路径（老演示库、战役与战斗已存在、本步骤在 `run()` 末尾单独补跑）没有
-     * 「加参战者时回满」那一步。所以补位成功后对这两张卡各 `staminaStore.refill` 一次
+     * ✅ **体力的那 1 点已处理**：`place` 是一次移动，进格按 §16.4 扣 `move_cost` 点体力，
+     * 之后不会有任何回满点来补它（「加入战斗时回满」已于 2026-11-16 废止，契约 §92.9）。
+     * 所以补位成功后对这两张卡各 `staminaStore.refill` 一次
      * ——**只对真的放上去的卡回满**（{@link #placeDemoCard} 返回 `true`），
      * 已有位置 / 放位失败都不回满：没有位移就没有消耗，回满反而会洗掉用户手动扣掉的体力。
-     * 全新库这条路径仍排在 {@link #seedDemoBattle} 之前，回满与「加参战者时回满」重合、无副作用。
+     *
+     * 为什么种子器可以直接 `refill`：业务规则 §18.1 第 7 条的判据只约束**业务代码**
+     * （`staminaStore.refill*` 只许出现在 `advanceCampaignRound` 一处），**种子器 / 测试夹具除外**——
+     * 它们是「造数据」，不是在跑玩法。这里就是演示数据的一次性初始化。
      *
      * **不建图、不建卡**：图与卡由 {@link #ensureDemoMap} / {@link #ensureDemoCharacter} 负责，
      * 这一步只补「位置」这一件事（缺图 / 缺卡 → warn 跳过，不顺手补别的）。

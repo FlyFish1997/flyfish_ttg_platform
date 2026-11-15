@@ -576,14 +576,20 @@ class BattleFlowTest extends AbstractApiTest {
     }
 
     /**
-     * §16.2 第 6 步的**另一半**：「进入战斗时回满」落在**加参战者**那一刻——
-     * 一个探索时被扣过体力的角色，加入战斗后体力回到上限（探索移动不回满，这是区别所在）。
+     * **加参战者不回满体力**（2026-11-16 用户重申「回合在战役层、不区分战斗与非战斗」后反转）。
+     *
+     * <p>旧用例叫 `addingParticipantRefillsStaminaToCap`，钉的是批次 8 的「进入战斗时回满」
+     * （§16.2 第 6 步）——那条已被 §18.1 推翻：回合与资源回满都只挂在**战役回合推进**一个时点上。
+     * 保留旧行为等于「打一场仗凭空多一次回满」，把「有没有开战」重新变成资源规则的前提。
+     *
+     * <p>本用例用**同一个夹具**（被扣到只剩 2 点的角色）钉住相反的事实：
+     * 加进战斗之后体力**仍是 2**；只有推动战役回合才回到上限（下半段验这一条）。
      */
     @Test
-    void addingParticipantRefillsStaminaToCap() {
+    void addingParticipantDoesNotRefillStamina() {
         World world = newWorld();
-        String card = newNpcCard(world.token(), "探索时跑过图的角色");
-        // 等级 3、敏捷 4 → 上限 10；探索扣到只剩 2
+        String card = newNpcCard(world.token(), "扣过体力的角色");
+        // 等级 3、敏捷 4 → 上限 10；先扣到只剩 2
         setCharacter(card, 3, 0, 0, 0, 4, 0, 10, 2, 0);
         String cc = campaignCharacter(world.campaignId(), card, "ACTIVE");
         String battleId = startBattle(world.token(), world.campaignId(), world.mapId(), 22);
@@ -591,9 +597,10 @@ class BattleFlowTest extends AbstractApiTest {
         addParticipant(world.token(), battleId, cc);
 
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
-                Integer.class, card)).as("进入战斗时回满").isEqualTo(10);
-        assertThat(jdbc.queryForObject("select max_stamina_point from public.t_character where character_id = ?",
-                Integer.class, card)).isEqualTo(10);
+                Integer.class, card)).as("加参战者不得回满（回满只发生在战役回合推进）").isEqualTo(2);
+        // 上限是读侧推导值（等级 3 × 2 + 敏捷 4 = 10），与「是否参战」无关
+        assertThat(data(get("/api/npc-characters/" + card, world.token())).get("maxStaminaPoint"))
+                .as("体力上限仍按公式推导 = 10（不因加入战斗而变化）").isEqualTo(10);
     }
 
     // ==================== 战斗移动 ====================

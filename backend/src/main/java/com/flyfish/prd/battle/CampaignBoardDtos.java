@@ -33,7 +33,7 @@ public final class CampaignBoardDtos {
      * 整张桌面。
      *
      * `battle` 为 `null` = 该战役**没有进行中的战斗**（契约 §54.5 末段逐字：无进行中战斗为 `null`）。
-     * 此时 `rowNo` / `colNo` 仍照常给（探索站位），前端按「无战斗」画法显示。
+     * 此时 `rowNo` / `colNo` 仍照常给（**没有进行中战斗时也照常给站位**），前端按「无战斗」画法显示。
      */
     public record CampaignBoardView(
             // ---- 战役 ----

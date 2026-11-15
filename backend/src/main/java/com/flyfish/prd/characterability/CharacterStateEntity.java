@@ -14,9 +14,10 @@ import java.time.LocalDateTime;
  *
  * - 挂在**角色卡**上（`character_id`），因此**跨战役生效**——不复用 `T_ATTR_VALUE`、
  *   也不扩展 `T_BATTLE_BUFF`（业务规则 §17 第 1 条）；
- * - 有**剩余回合**：角色参与的**每一场战斗**进入新回合时 −1（`BattleService#nextRound` 同一事务），
- *   到 0 → {@link CharacterStates#EXPIRED}；**行保留**，不物理删除；
- * - **战斗外不递减**（探索不按回合算，§17 第 2 条），所以战斗外生成的状态可以长期生效。
+ * - 有**剩余回合**：**每推进一个战役回合** −1（`BattleService#advanceCampaignRound` 同一事务；
+ *   批次 65 起回合只在战役层，**不区分战斗与非战斗**），到 0 → {@link CharacterStates#EXPIRED}；
+ *   **行保留**，不物理删除；
+ * - **战役回合不推进就不递减**（§17 第 2 条），所以两次战役回合之间生成的状态可以长期生效。
  *
  * `source_type` 复用字典 {@code BATTLE_BUFF_SOURCE}（`SKILL` / `ITEM`）；本期只由「战斗外施放主动技能」
  * 生成（治疗物品不产生状态，§41.4 第 6 条）。

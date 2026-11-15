@@ -50,8 +50,10 @@ import java.util.List;
  * - **扣减**：`cost > 当前值` → **返回 `false` 且一行都不写**（调用方据此给 `40915`）；
  *   够 → 扣减并**把当前值与上限两列一起落库**（未初始化过的角色因此被初始化）；
  * - **永远不为负**：先判后写，非负是判定的结果而不是"夹"出来的；
- * - **回满**（进入战斗 / 每回合）走 {@link #refillByCampaignCharacter} / {@link #refill}：
- *   当前值 = 上限 = cap。探索移动**不回满**——本类只提供入口，何时调用由调用方决定。
+ * - **回满**走 {@link #refillByCampaignCharacter} / {@link #refill}：
+ *   当前值 = 上限 = cap。**调用方只有一个时点：战役回合推进**
+ *   （{@code BattleService#advanceCampaignRound}；回合是战役层的统一机制、不区分战斗与非战斗）。
+ *   移动**不回满**——本类只提供入口，何时调用由调用方决定。
  *
  * 角色不存在时 {@link #of} 返回 `(0, cap)`（当前值空按 0 的空壳）；可读性由调用方
  * 先判（位置模块里角色存在性是 `40406` / `40302` 那一关的事）。
@@ -202,7 +204,9 @@ public class CharacterStaminaStore {
     /**
      * 回满体力：`stamina_point = max_stamina_point = cap`（实际卡路径）。
      *
-     * 供战斗侧调用（加参战者「进入战斗时回满」与 `rounds/next`「每回合回满」）。
+     * 调用点：战役回合推进（`BattleService#advanceCampaignRound`，而 `rounds/next` 现在也只是
+     * 推进**战役回合**的入口——契约 §58 起回合引擎只剩战役层一份）。**没有「进入战斗时回满」这个时点**
+     * （该口径随「回合不区分战斗 / 非战斗」一并废止）。
      * 职业点等其他资源不在这里——那不是体力。
      *
      * @return 受影响行数（1 = 落库）
