@@ -308,6 +308,14 @@ public final class ItemDtos {
      *
      * 为什么把物品字段摊进来而不只给 `itemId`：前端物品面板要显示名称 / 类型 / 体积，
      * 一次请求就够了；物品定义本身另有 `GET /api/items/{itemId}`。
+     *
+     * （批次 101，契约 §93.2）末尾追加 `iconUrl` / `iconIsDefault` 两项：装备区要**显示图标**，
+     * 而图标是「生效值」（默认素材通用规则 §25 R3 / R4）——由服务端按 `itemType` 补默认图，
+     * 前端不自己按类型拼文件名。加这两项之后，画六个装备槽**不必逐行再查**
+     * `GET /api/items/{itemId}`（那会是 N+1 次请求，且拿到的仍是同一份生效值）。
+     *
+     * 定义物理缺失（`item == null`）时 `iconUrl` 仍**不为 null**：落到通用兜底物品图
+     * （`DefaultAssets.itemIconUrl(null, null)`），与 §25 R4「生效值永不为 null」同一条口径。
      */
     public record CharacterItemView(
             String characterItemId,
@@ -323,19 +331,27 @@ public final class ItemDtos {
             Integer quantity,
             String status,
             LocalDateTime createdAt,
-            LocalDateTime updatedAt) {
+            LocalDateTime updatedAt,
+            String iconUrl,
+            Boolean iconIsDefault) {
 
         static CharacterItemView of(CharacterItemEntity row, ItemEntity item) {
+            // 图标：生效值 + 是否默认图（§25 R3 / R4）。按类型选图与补默认值的唯一实现是 DefaultAssets，
+            // 这里不重写映射——物品默认图有七张，散开写迟早与其它调用方漂移。
+            String itemType = item == null ? null : item.getItemType();
+            String customIcon = item == null ? null : item.getIconUrl();
             return new CharacterItemView(
                     row.getCharacterItemId(), row.getCharacterId(), row.getItemId(),
                     item == null ? null : item.getItemName(),
-                    item == null ? null : item.getItemType(),
+                    itemType,
                     item == null ? null : item.getArmorPart(),
                     item == null ? null : item.getVolume(),
                     item == null ? null : item.getCapacity(),
                     item == null ? null : item.getStackable(),
                     row.getEquipSlot(), row.getQuantity(), row.getStatus(),
-                    row.getCreatedAt(), row.getUpdatedAt());
+                    row.getCreatedAt(), row.getUpdatedAt(),
+                    DefaultAssets.itemIconUrl(itemType, customIcon),
+                    DefaultAssets.isDefaultItemIcon(customIcon));
         }
     }
 

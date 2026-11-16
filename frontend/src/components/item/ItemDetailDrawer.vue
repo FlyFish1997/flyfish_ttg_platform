@@ -8,10 +8,15 @@ import { dict } from '../../stores/dict'
 /**
  * **物品只读详情抽屉**（/ 用户需求：背包与装备页的物品都能点开看详情）。
  *
+ * （批次 101 / 契约 §93.3）从 `components/campaign/` 移到 `components/item/`：
+ * 它不再只是战役桌面的东西——**NPC / 玩家角色卡详情的装备区也用它**。
+ * 组件本身对 `characterItem` 的语义没变（「持有行」可以来自卡面板，也可以来自桌面），
+ * `board-item-*` 这批 testid **保持不变**（既有验证记录按它们取证）。
+ *
  * 数据 = 两端拼起来：
  * 1. **物品定义**：`GET /api/items/{itemId}`（登录即可读；含 `attackRange` / `useRange` /
  *    `weaponDamage` / `healAmount` / `handHoldMode` / `effects` 等完整字段）；
- * 2. **持有行**：调用方传进来的 `CharacterItemView`（数量 / 装备槽 / 持有状态）——
+ * 2. **持有行**：调用方传进来的 `CharacterItemView`（数量 / 装备槽 / 持有状态 + 批次 101 起带 `iconUrl`）——
  *    这些是「这个人身上的这件」的信息，定义里没有。
  *
  * 口径：
@@ -22,8 +27,10 @@ import { dict } from '../../stores/dict'
  *   使用距离 0~99、空 = 1，**0 = 只可以作用于自身**，所以这里必须显示 `0` 而不是「—」。
  * - 枚举中文一律走字典（`ITEM_TYPE` / `ARMOR_PART` / `HAND_HOLD_MODE` / `CHAR_ATTR` /
  *   `EQUIP_SLOT` / `HOLD_STATUS`），字典未加载时退回码值原文。
+ * - 图标（批次 101）：定义读到了用 `ItemView.iconUrl`，读不到时退回**持有行**的 `iconUrl`
+ *   （批次 101 起后端在持有行上直接给生效值），所以图标区永不为空。
  *
- * 两个面板（背包 / 装备）共用本组件，避免同一套字段在两个地方各写一遍（两个真源）。
+ * 两个面板（背包 / 装备）与角色卡详情的装备区共用本组件，避免同一套字段在三处各写一遍（三个真源）。
  */
 const props = defineProps<{
   /** 抽屉开关（`v-model`）。 */
@@ -81,6 +88,19 @@ function firstStrikeLabel(value: number | boolean | null | undefined): string {
 /** 名称：定义优先，读不到时退回持有行里的名字。 */
 const itemName = computed(
   () => definition.value?.itemName ?? props.characterItem?.itemName ?? '—'
+)
+
+/**
+ * 图标（批次 101 / 契约 §93.3）：定义读到了用 `ItemView.iconUrl`，读不到时退回持有行的 `iconUrl`
+ * （后端在持有行上给的就是同一份生效值，见 §93.2）；两者都没有才为空（此时不渲染 `<img>`）。
+ */
+const iconUrl = computed<string>(
+  () => definition.value?.iconUrl ?? props.characterItem?.iconUrl ?? ''
+)
+
+/** 图标是不是默认图：与 {@link iconUrl} 同一优先级（定义优先，回退持有行）。 */
+const iconIsDefault = computed<boolean>(
+  () => definition.value?.iconIsDefault ?? props.characterItem?.iconIsDefault ?? false
 )
 
 /** 类型：字典 `ITEM_TYPE`（定义读不到时用持有行里的类型兜底）。 */
@@ -173,6 +193,29 @@ watch(
       <el-alert v-if="errorText" :title="errorText" type="warning" :closable="false" class="alert" />
 
       <el-descriptions :column="1" border size="small">
+        <!-- 图标（批次 101 / 契约 §93.3）：定义与持有行都是服务端给的**生效值**，这里只画 -->
+        <el-descriptions-item label="图标">
+          <div class="detail-icon-cell">
+            <img
+              v-if="iconUrl"
+              :src="iconUrl"
+              :alt="itemName"
+              loading="lazy"
+              class="detail-icon"
+              data-testid="board-item-icon"
+            />
+            <span v-else data-testid="board-item-icon-empty">—</span>
+            <el-tag
+              v-if="iconUrl && iconIsDefault"
+              size="small"
+              type="info"
+              effect="plain"
+              data-testid="board-item-icon-default-badge"
+            >
+              默认
+            </el-tag>
+          </div>
+        </el-descriptions-item>
         <el-descriptions-item label="名称">
           <span data-testid="board-item-name">{{ itemName }}</span>
         </el-descriptions-item>
@@ -241,7 +284,7 @@ watch(
       </el-descriptions>
 
       <el-text size="small" type="info" class="note">
-        只读详情：物品定义来自 `GET /api/items/{itemId}`，数量 / 槽位 / 持有状态来自角色持有列表；
+        只读详情：物品定义来自 `GET /api/items/{itemId}`，数量 / 槽位 / 持有状态 / 图标来自角色持有列表；
         装备 / 卸下 / 使用仍在既有入口。
       </el-text>
     </div>
@@ -259,6 +302,19 @@ watch(
 }
 .effect-row {
   font-size: 13px;
+}
+.detail-icon-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.detail-icon {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
 }
 .note {
   display: block;

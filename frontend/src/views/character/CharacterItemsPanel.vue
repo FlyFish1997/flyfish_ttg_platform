@@ -5,6 +5,7 @@ import { characterItemApi, itemApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import TakeToCharacterDialog from '../../components/warehouse/TakeToCharacterDialog.vue'
+import { allowedSlotCodes as sharedAllowedSlotCodes, equipSlotLabel } from '../../components/item/equipSlots'
 import type { CharacterItemView, CharacterItemsView, ItemView } from '../../api/types'
 
 /**
@@ -146,7 +147,8 @@ function armorPartLabel(row: CharacterItemView): string {
 }
 
 function slotLabel(row: CharacterItemView): string {
-  return row.equipSlot ? dict.label('EQUIP_SLOT', row.equipSlot) || row.equipSlot : '散放'
+  // 槽位中文名的唯一实现（批次 101 / §93.4）：字典优先、兜底文案、空 = 散放
+  return equipSlotLabel(row.equipSlot)
 }
 
 function holdStatusLabel(row: CharacterItemView): string {
@@ -166,31 +168,11 @@ function isHeld(row: CharacterItemView): boolean {
  *
  * 空数组 = **没有可选的槽**，但「装备」按钮仍然渲染（模板条件 = `isHeld(row) && equipSlot === null`）：
  * 点下去由 {@link openEquip} 前端拦下并提示（可堆叠 `40015` / 类型部位不匹配 `40011`），不发请求。
+ *
+ * （批次 101 / §93.4）规则本体已提到 `components/item/equipSlots.ts`——装备区（NPC 详情 /
+ * 战役桌面）与这里用的是同一份实现，不再各抄一遍（批次 54 就因第二份副本的码值错误出过缺陷）。
  */
-function allowedSlotCodes(row: CharacterItemView): string[] {
-  if (row.stackable === 1) {
-    return [] // 可堆叠物品不得上槽（40015）
-  }
-  switch (row.itemType) {
-    case 'WEAPON':
-      return ['LEFT_HAND', 'RIGHT_HAND']
-    case 'ARMOR':
-      switch (row.armorPart) {
-        case 'HEAD':
-          return ['HEAD']
-        case 'BODY':
-          return ['BODY']
-        case 'LEG':
-          return ['LEG']
-        default:
-          return []
-      }
-    case 'BACKPACK':
-      return ['BACKPACK']
-    default:
-      return [] // 消耗品 / 材料 / 其他：不可上槽
-  }
-}
+const allowedSlotCodes = sharedAllowedSlotCodes
 
 /** 汇总两数：后端给 `null` 时按 0 显示（`0` = 还没有可用的背包容量 / 还没放东西）。 */
 const backpackCapacity = computed(() => data.value?.backpackCapacity ?? 0)

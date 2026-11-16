@@ -8,6 +8,7 @@ import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
 import CharacterAbilitiesPanel from '../../components/character/CharacterAbilitiesPanel.vue'
 import CharacterEffectiveAttrs from '../../components/character/CharacterEffectiveAttrs.vue'
+import EquippedSlotsPanel from '../../components/item/EquippedSlotsPanel.vue'
 import { effectiveAttrText } from '../../components/character/effectiveAttrText'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
@@ -163,6 +164,28 @@ const abilitiesVisible = ref(false)
 const itemsVisible = ref(false)
 
 /**
+ * 已装备六槽（批次 101 / 契约 §93.3，2026-11-16 用户口径：「这个页面需要有位置展示角色已装备上的
+ * 【装备】，要显示图标，要能查看装备的详情」）。
+ *
+ * 三个要求分别落在：① **有位置** = 页面上固定一块六槽区（空槽也占位，不是「没装备就整块消失」）；
+ * ② **显示图标** = 图标取**服务端生效值**（持有行 `iconUrl`，§93.2），前端不拼文件名；
+ * ③ **能看详情** = 点槽位里的物品打开只读详情抽屉（`ItemDetailDrawer`，与战役桌面同一个组件）。
+ *
+ * 数据与物品弹窗**同一个端点**（`GET /api/characters/{id}/items`），本页不新增接口、不算汇总。
+ * 只读：装备 / 卸下仍在「持有物品」弹窗里操作；那边成功后本区跟着重读（见 `onItemsChanged`）。
+ */
+const equippedRef = ref<InstanceType<typeof EquippedSlotsPanel> | null>(null)
+
+/**
+ * 物品面板里发生写动作后：重拉有效属性（§40.6），并**同步重读六槽**——
+ * 否则在弹窗里装上 / 卸下一件，关掉弹窗后页面上那块「已装备」还是旧内容（看起来像没生效）。
+ */
+function onItemsChanged(): void {
+  reloadEffectiveAttrs()
+  void equippedRef.value?.reload()
+}
+
+/**
  * 有效属性区（§40.3 / §40.6）：基础五项 + 天赋（生效行）+ 已装配被动技能 + 已装备物品。
  *
  * 授予 / 禁用天赋、装配 / 拆下技能、装备 / 卸下物品都会改变它，所以两个面板成功后都调
@@ -274,10 +297,11 @@ const capRules = computed<
   }
 ])
 
-/** 页面「刷新」：角色卡本体与有效属性一起重读。 */
+/** 页面「刷新」：角色卡本体、有效属性与已装备六槽一起重读（三块同源，不能各刷各的）。 */
 async function refreshAll(): Promise<void> {
   await load()
   reloadEffectiveAttrs()
+  void equippedRef.value?.reload()
 }
 
 const form = reactive({
@@ -1301,7 +1325,32 @@ onMounted(() => {
         <el-text size="small" type="info" class="action-point-note" data-testid="npc-attr-effective-note">
           五项属性显示有效值：4（3+1） = 有效（基础 + 加成）；加成来源见下方「属性来源」，上限见「属性上限（等级×10）」。
         </el-text>
-        <!-- 上限口径：上面六个上限的算法都在标签的「?」里，这里只说明「值从哪来」与「何时重算」 -->
+        <!--
+          已装备六槽（批次 101 / 契约 §93.3；2026-11-16 用户口径）。
+          位置：放在只读数值区之后、「编辑数值」区之前——装备决定有效属性与上面那些上限（§40.4 / §89.2），
+          读的人先看「穿的是什么」，再看「数值怎么来的」。
+          **空槽也占位**（显示「空」）：用户要的是「有位置展示已装备」，整块消失会被读成「这块还没做」。
+          槽位里的物品可点开只读详情（同一个 `ItemDetailDrawer`，与战役桌面共用）。
+          装备 / 卸下仍走右上角「持有物品」弹窗（那边写成功后本区跟着重读，见 onItemsChanged）。
+        -->
+        <div class="equipped-block" data-testid="npc-equipped-block">
+          <EquippedSlotsPanel
+            ref="equippedRef"
+            :character-id="characterId"
+            :character-name="detail?.characterName ?? ''"
+            panel-testid="npc-equipped-panel"
+            slot-testid-prefix="npc-equipped-slot-"
+            item-testid="npc-equipped-item"
+            refresh-testid="npc-equipped-refresh"
+          />
+          <el-text size="small" type="info" class="action-point-note" data-testid="npc-equipped-note">
+            图标为物品的生效图标（没有自定义图标时由服务端按物品类型给默认图）；点物品名可看只读详情。
+            装备 / 卸下请用右上角「持有物品」——本区只展示，不在页面上直接改（避免出现第二套写入口）。
+          </el-text>
+        </div>
+
+        <!--
+          上限口径：上面六个上限的算法都在标签的「?」里，这里只说明「值从哪来」与「何时重算」 -->
         <el-text size="small" type="info" class="action-point-note" data-testid="npc-cap-note">
           六个上限都是服务端按规则推导的值（本页只展示，不在前端另算）；改等级 / 职业等级 / 五项属性并保存后，
           服务端按新数值重算并回写。
@@ -1775,7 +1824,7 @@ onMounted(() => {
         :character-id="characterId"
         character-kind="NPC"
         :character-name="detail.characterName ?? ''"
-        @changed="reloadEffectiveAttrs"
+        @changed="onItemsChanged"
       />
     </el-dialog>
 
@@ -1878,6 +1927,10 @@ onMounted(() => {
   background: var(--el-fill-color-light);
 }
 .effective-block {
+  margin-bottom: 16px;
+}
+/* 批次 101（契约 §93.3）：已装备六槽区；与「编辑数值」区之间靠 divider 分隔 */
+.equipped-block {
   margin-bottom: 16px;
 }
 .form {

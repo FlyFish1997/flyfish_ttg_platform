@@ -4,7 +4,7 @@ import { ApiError } from '../../api/client'
 import { characterItemApi } from '../../api/endpoints'
 import type { CharacterItemView } from '../../api/types'
 import { dict } from '../../stores/dict'
-import CampaignItemDetailDrawer from './CampaignItemDetailDrawer.vue'
+import CampaignItemDetailDrawer from '../item/ItemDetailDrawer.vue'
 
 /**
  * 当前行动者的**背包**面板（契约 §56.3 第 3 块；只列散放物品 + 可点详情）。

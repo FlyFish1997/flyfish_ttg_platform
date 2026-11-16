@@ -2036,6 +2036,22 @@ export interface CharacterItemView {
   status: string
   createdAt: string | null
   updatedAt: string | null
+  /**
+   * **物品图标（生效值）**（批次 101 / 契约 §93.2；默认素材通用规则 §25 R3）。
+   *
+   * 与 {@link ItemView.iconUrl} 同一条口径：没自定义图标时由服务端按 `itemType` 补默认物品图，
+   * 所以它**永不为 `null`**——装备区的六个槽直接用它画图，不必逐行再查
+   * `GET /api/items/{itemId}`（N+1 次请求）。
+   *
+   * ⚠️ 不要拿它做「有没有自定义图标」的判断，那是 {@link iconIsDefault} 的活。
+   */
+  iconUrl?: string | null
+  /**
+   * 图标是不是默认图（默认素材通用规则 §25 R4）：`true` = 没自定义图标、显示的是该**物品类型**的默认图。
+   *
+   * 装备区据此给一个「默认」小标（与物品定义页的图标列同一个做法），不再自己推断。
+   */
+  iconIsDefault?: boolean | null
 }
 
 /**

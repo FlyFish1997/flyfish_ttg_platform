@@ -29720,6 +29720,200 @@ await check(
   }
 )
 
+// ---------- 第 142 条（批次 101 / 契约 §93）：NPC 详情「已装备」六槽 + 图标 + 只读详情 ----------
+const B101_ITEM_PREFIX = `批次101装备-${RUN}`
+const B101_WEAPON_NAME = `${B101_ITEM_PREFIX}武器`
+const B101_ARMOR_NAME = `${B101_ITEM_PREFIX}头盔`
+const B101_BACKPACK_NAME = `${B101_ITEM_PREFIX}背包`
+const B101_NPC_NAME = `批次101装备NPC-${RUN}`
+
+await check(
+  '142（批次 101 / 契约 §93.2 / §93.3）：NPC 角色卡详情有「已装备」六槽区 —— 空槽显示「空」、有物品的槽画出**服务端生效图标**（没自定义图标 = 该类型的默认图）、点物品打开只读详情（名称 / 图标 / 装备槽）；在「持有物品」里卸下后六槽跟着重读',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员建三件物品（都不自定义图标，用来断言「按类型落默认图」） ----------
+    const adminSession = await b35NewSession('管理员-批次101装备')
+    let weaponId = ''
+    let armorId = ''
+    let backpackId = ''
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      weaponId = await b32CreateItem(adminSession.page, {
+        itemName: B101_WEAPON_NAME,
+        itemType: 'WEAPON',
+        volume: 1
+      })
+      armorId = await b32CreateItem(adminSession.page, {
+        itemName: B101_ARMOR_NAME,
+        itemType: 'ARMOR',
+        armorPart: 'HEAD',
+        volume: 1
+      })
+      backpackId = await b32CreateItem(adminSession.page, {
+        itemName: B101_BACKPACK_NAME,
+        itemType: 'BACKPACK',
+        volume: 1,
+        capacity: 20
+      })
+      must(!!weaponId && !!armorId && !!backpackId, '判据 142 前置：三件物品定义应已建好')
+    } finally {
+      await adminSession.context.close()
+    }
+
+    // ---------- ② 店家建 NPC 卡并穿上三件（背包 → 武器 → 头盔） ----------
+    const cardId = await b31CreateNpc(B101_NPC_NAME, {
+      level: 1,
+      strength: 2,
+      constitution: 2,
+      spirit: 2,
+      agility: 2,
+      charm: 2
+    })
+    await b32EquipBackpack(cardId, backpackId)
+    const weaponRow = await b32AddItem(cardId, weaponId, 1)
+    await b31Ok(
+      page,
+      `/api/characters/${cardId}/items/${weaponRow.characterItemId}/equip`,
+      'POST',
+      { equipSlot: 'RIGHT_HAND' },
+      '装备武器到右手'
+    )
+    const armorRow = await b32AddItem(cardId, armorId, 1)
+    await b31Ok(
+      page,
+      `/api/characters/${cardId}/items/${armorRow.characterItemId}/equip`,
+      'POST',
+      { equipSlot: 'HEAD' },
+      '装备头盔到头部'
+    )
+
+    // ---------- ③ 接口侧先钉住「持有行带图标生效值」（§93.2）：前端不按类型拼文件名 ----------
+    const view = await b31Ok(page, `/api/characters/${cardId}/items`, 'GET', undefined, '读角色持有物品')
+    const weaponRowView = (view.items ?? []).find((r) => r.characterItemId === weaponRow.characterItemId) ?? {}
+    must(
+      weaponRowView.iconUrl === '/api/assets/defaults/item-weapon-icon.png',
+      `持有行的 iconUrl 应是武器类型的默认图（§93.2）：实际 ${JSON.stringify(weaponRowView.iconUrl)}`
+    )
+    must(
+      weaponRowView.iconIsDefault === true,
+      `没自定义图标时 iconIsDefault 应为 true：实际 ${JSON.stringify(weaponRowView.iconIsDefault)}`
+    )
+    const armorRowView = (view.items ?? []).find((r) => r.characterItemId === armorRow.characterItemId) ?? {}
+    must(
+      armorRowView.iconUrl === '/api/assets/defaults/item-armor-icon.png',
+      `防具行应是防具类型的默认图（按类型挑图，不是通用兜底图）：实际 ${JSON.stringify(armorRowView.iconUrl)}`
+    )
+
+    // ---------- ④ 打开详情页：六槽区在、空槽显示「空」、三个槽有物品 ----------
+    await page.goto(`${BASE}/npc-characters/${cardId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="npc-equipped-panel"]').waitFor({ state: 'visible', timeout: 20000 })
+
+    const equippedSlot = (slot) => page.locator(`[data-testid="npc-equipped-slot-${slot}"]`)
+    const rightHand = equippedSlot('right_hand')
+    await rightHand.locator('[data-testid="npc-equipped-item"]').waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await rightHand.locator('[data-testid="npc-equipped-item"]').innerText()).includes(B101_WEAPON_NAME),
+      `右手槽应显示「${B101_WEAPON_NAME}」：实际 ${await rightHand.innerText()}`
+    )
+    must(
+      (await equippedSlot('head').locator('[data-testid="npc-equipped-item"]').innerText()).includes(B101_ARMOR_NAME),
+      `头部槽应显示「${B101_ARMOR_NAME}」`
+    )
+    must(
+      (await equippedSlot('backpack').locator('[data-testid="npc-equipped-item"]').innerText()).includes(
+        B101_BACKPACK_NAME
+      ),
+      `背包槽应显示「${B101_BACKPACK_NAME}」`
+    )
+
+    // 图标：`src` 必须是**服务端给的那个生效值**（与上面接口断言同一个 URL，不另算一套）
+    const weaponIconSrc = await rightHand.locator('[data-testid="equip-slot-icon"]').getAttribute('src')
+    must(
+      weaponIconSrc === '/api/assets/defaults/item-weapon-icon.png',
+      `右手槽图标 src 应等于服务端生效值 /api/assets/defaults/item-weapon-icon.png：实际 ${JSON.stringify(weaponIconSrc)}`
+    )
+    // 空槽也占位（否则「没装备」与「这块还没做」看起来一样）
+    for (const emptySlot of ['left_hand', 'body', 'leg']) {
+      const cell = equippedSlot(emptySlot)
+      must((await cell.count()) === 1, `空槽 ${emptySlot} 也应渲染出来（用户要求「有位置展示已装备」）`)
+      must(
+        (await cell.innerText()).includes('空'),
+        `没装备的槽 ${emptySlot} 应显示「空」：实际 ${await cell.innerText()}`
+      )
+    }
+    must(
+      (await page.locator('[data-testid="npc-equipped-panel-summary"]').innerText()).includes('已装备 3 / 6'),
+      `面板副标题应显示「已装备 3 / 6」：实际 ${await page
+        .locator('[data-testid="npc-equipped-panel-summary"]')
+        .innerText()}`
+    )
+
+    // ---------- ⑤ 点槽位里的物品 → 只读详情抽屉（名称 / 图标 / 装备槽都对） ----------
+    await rightHand.locator('[data-testid="npc-equipped-item"]').click()
+    const drawer = page.locator('[data-testid="board-item-drawer"]')
+    await drawer.waitFor({ state: 'visible', timeout: 15000 })
+    await drawer.locator('[data-testid="board-item-name"]').waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await drawer.locator('[data-testid="board-item-name"]').innerText()).trim() === B101_WEAPON_NAME,
+      `详情抽屉的名称应是「${B101_WEAPON_NAME}」：实际 ${await drawer
+        .locator('[data-testid="board-item-name"]')
+        .innerText()}`
+    )
+    const drawerIconSrc = await drawer.locator('[data-testid="board-item-icon"]').getAttribute('src')
+    must(
+      drawerIconSrc === '/api/assets/defaults/item-weapon-icon.png',
+      `详情抽屉的图标应也是同一份生效值：实际 ${JSON.stringify(drawerIconSrc)}`
+    )
+    must(
+      (await drawer.locator('[data-testid="board-item-slot"]').innerText()).trim() === '右手武器',
+      `详情抽屉的装备槽应显示「右手武器」：实际 ${await drawer
+        .locator('[data-testid="board-item-slot"]')
+        .innerText()}`
+    )
+    await page.screenshot({ path: path.join(OUT, '142-npc-equipped.png') })
+    // 关抽屉（否则遮罩会挡后面的点击）
+    await drawer.locator('.el-drawer__close-btn').click()
+    await drawer.waitFor({ state: 'hidden', timeout: 15000 })
+
+    // ---------- ⑥ 在「持有物品」里卸下头盔 → 六槽跟着重读（不需要整页刷新） ----------
+    const itemsDialog = await openNpcItemsDialog(page)
+    const headRow = itemsDialog
+      .locator('.npc-items-row')
+      .filter({ hasText: B101_ARMOR_NAME })
+      .first()
+    await headRow.waitFor({ state: 'visible', timeout: 15000 })
+    await headRow.locator('[data-testid="npc-items-unequip"]').click()
+    await headRow
+      .locator('[data-testid="npc-items-equip"]')
+      .waitFor({ state: 'visible', timeout: 15000 })
+      .catch(async () => {
+        const err = await itemsDialog
+          .locator('[data-testid="npc-items-error"]')
+          .innerText()
+          .catch(() => '（没有错误条）')
+        throw new Error(`在持有物品里卸下头盔失败；面板错误：${err}`)
+      })
+    // 关掉弹窗后看六槽：头部应回到「空」，副标题变 2 / 6
+    await itemsDialog.locator('.el-dialog__close').click()
+    await itemsDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await equippedSlot('head')
+      .locator('[data-testid="equip-slot-empty"]')
+      .waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await page.locator('[data-testid="npc-equipped-panel-summary"]').innerText()).includes('已装备 2 / 6'),
+      `卸下头盔后副标题应变成「已装备 2 / 6」（六槽要跟着重读）：实际 ${await page
+        .locator('[data-testid="npc-equipped-panel-summary"]')
+        .innerText()}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '142-npc-equipped-after-unequip.png') })
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `已装备六槽链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

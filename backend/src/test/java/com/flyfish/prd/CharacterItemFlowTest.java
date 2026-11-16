@@ -182,6 +182,60 @@ class CharacterItemFlowTest extends AbstractApiTest {
                 .isEqualTo("RIGHT_HAND");
     }
 
+    // ==================== B12：持有行带图标生效值（批次 101 / 契约 §93.2）====================
+
+    /**
+     * 持有行必须带 `iconUrl` / `iconIsDefault` 两项（批次 101 / 契约 §93.2）。
+     *
+     * 为什么钉在持有行上而不是「前端逐行再查 `GET /api/items/{itemId}`」：装备区要画六个槽的图标，
+     * 逐行再查就是 N+1 次请求；而且那两次拿到的必须是**同一个**生效值，否则会在两个页面上
+     * 看到两张不同的图（一份来自定义、一份来自本地映射）。这里断言三件事：
+     *
+     * 1. 字段存在且 `iconUrl` **永不为 null**（默认素材通用规则 §25 R4）；
+     * 2. **没自定义图标**时：`iconUrl` = 该**物品类型**的默认图、`iconIsDefault = true`
+     *    （武器 / 背包各自一张，不是全都落通用兜底图）；
+     * 3. **有自定义图标**时：`iconUrl` = 自定义值、`iconIsDefault = false`（自定义优先于类型，§25 R3）。
+     */
+    @Test
+    void heldRowsCarryEffectiveIconUrlAndDefaultFlag() {
+        String admin = adminToken();
+        String shop = createShopAndLogin("it_ci_b12_" + suffix);
+        String cardId = createNpc(shop, "图标角色-" + suffix);
+
+        String backpack = createItem(admin, backpackBody("B12 背包-" + suffix, 1, 10));
+        Map<String, Object> backpackBody = weaponBody("B12 剑-" + suffix, 1);
+        String weapon = createItem(admin, backpackBody);
+
+        // ① 没自定义图标：按类型落默认图，并标记「用的是默认图」
+        equipOk(shop, cardId, characterItemIdOf(addItemOk(shop, cardId, backpack, 1)), "BACKPACK");
+        String weaponRow = characterItemIdOf(addItemOk(shop, cardId, weapon, 1));
+        equipOk(shop, cardId, weaponRow, "RIGHT_HAND");
+
+        Map<String, Object> view = itemsView(shop, cardId);
+        Map<String, Object> weaponRowView = rowByItemId(view, weapon);
+        assertThat(weaponRowView.get("iconUrl"))
+                .as("武器没自定义图标时 = 武器类型的默认图标")
+                .isEqualTo("/api/assets/defaults/item-weapon-icon.png");
+        assertThat(weaponRowView.get("iconIsDefault")).as("用的是默认图").isEqualTo(true);
+        assertThat(rowByItemId(view, backpack).get("iconUrl"))
+                .as("背包没自定义图标时 = 背包类型的默认图标（按类型挑图，不是通用兜底图）")
+                .isEqualTo("/api/assets/defaults/item-backpack-icon.png");
+
+        // ② 有自定义图标：自定义优先，且不再标记为默认图
+        String customIcon = "https://example.test/icons/custom-sword-" + suffix + ".png";
+        Map<String, Object> patched = new HashMap<>(weaponBody("B12 剑-" + suffix, 1));
+        patched.put("iconUrl", customIcon);
+        assertThat(put("/api/items/" + weapon, patched, admin).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        Map<String, Object> afterPatch = rowByItemId(itemsView(shop, cardId), weapon);
+        assertThat(afterPatch.get("iconUrl")).as("自定义图标优先于类型默认图").isEqualTo(customIcon);
+        assertThat(afterPatch.get("iconIsDefault")).as("自定义图标不再算默认图").isEqualTo(false);
+
+        // ③ 装备槽与图标在同一行上：装备区靠 `equipSlot` 决定画哪个槽、靠 `iconUrl` 画图
+        assertThat(afterPatch.get("equipSlot")).as("这一行仍在右手槽（图标字段不改变槽位）")
+                .isEqualTo("RIGHT_HAND");
+    }
+
     // ==================== B7：可堆叠合并 ====================
 
     @Test
