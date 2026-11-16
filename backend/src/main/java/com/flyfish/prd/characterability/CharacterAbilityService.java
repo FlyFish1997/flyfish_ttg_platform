@@ -45,25 +45,36 @@ import java.util.stream.Collectors;
  * ## 三种来源（契约 §37 的新维度）
  *
  * 行上的 `source_type` / `source_id`（字典 {@code ABILITY_SOURCE}）把「谁给的」记下来：
- * 种族自带、职业自带、手动授予。**只有前两种会被刷新同步自动失效**，`MANUAL` 行永不被自动改动
- * （§37.4 第 4 条）——否则商家手动授予的天赋会在一次刷新后凭空失效。
+ * 种族自带、职业自带、手动授予。**只有前两种会被刷新同步自动处理**，`MANUAL` 行永不被自动改动
+ * （§37.4 第 4 条）——否则商家手动授予的天赋会在一次刷新后凭空消失。
  *
- * ## 刷新同步（§37.4，`refresh`）
+ * ## 授予即装配（契约 §94，2026-11-17 用户拍板）
+ *
+ * 用户原话：「不区分授予与装配的区别，授予即装配，拆下即解除授予。」因此本类只有两个写动作：
+ *
+ * 1. **授予**（{@code grantTalent} / {@code grantSkill}）：天赋落 `EFFECTIVE`、技能落 `EQUIPPED`；
+ *    技能**在授予这一刻**就判职业槽位上限（超了 `40933`），不再有「先授予、再装配」两步。
+ * 2. **解除授予**（{@code revokeTalent} / {@code revokeSkill}）：行置 `INVALID` / `UNEQUIPPED`，
+ *    即「这张卡不再拥有它」；行本身保留（唯一索引 `(character_id, 能力 id)` 不带状态），
+ *    **再次授予同一能力时复用这一行**（把状态翻回已授予），不再报 `40934`。
+ *
+ * `40934` 现在只在「**当前已授予**」时触发，语义从「曾授予过」收窄成「正拥有着」。
+ *
+ * ## 刷新同步（§37.4 + 契约 §94.3，`refresh`）
  *
  * 1. 目标集合 = 卡种族 `ENABLED` 自带 ∪ 卡职业 `ENABLED` 自带，**且定义 `ENABLED`**；
- * 2. 目标能力卡上没有行 → 新建（天赋 `EFFECTIVE`、技能 `UNEQUIPPED`，记来源 id）；
- *    卡上已有行（任何来源）→ **不动**（不恢复手动禁用、不自动装配）；
- * 3. 卡上 `RACE` / `PROFESSION` 行不在目标集合 → 天赋置 `INVALID`、技能置 `UNEQUIPPED`，
+ * 2. 目标能力卡上**没有行** → 新建并**直接授予**（天赋 `EFFECTIVE`；技能 `EQUIPPED`，
+ *    但**槽位不足时跳过**并记进 `skippedSkills` 点名返回——不自作主张挤掉已有技能）；
+ * 3. 卡上 `RACE` / `PROFESSION` 行不在目标集合 → 解除授予（天赋 `INVALID`、技能 `UNEQUIPPED`），
  *    **行与来源字段保留**（不删行）；
- * 4. `MANUAL` 行不动；连续刷新幂等（唯一索引 `uq_t_character_talent` / `uq_t_character_skill` 兜底）。
+ * 4. `MANUAL` 行不动；连续刷新幂等（唯一索引兜底）。
  *
- * 「已有行不动」这条按字面实现：来源恢复后不会自动复活已失效的行——复活要卡主显式 `enable` /
- * `equip`（§37.7 效力边界②：不提供收回，也没有「自动恢复」）。
+ * 「已有行不动」这条按字面实现：来源恢复后不会自动复活已解除的行——复活要卡主显式**授予**。
  *
  * ## 装配上限（应用层校验第 52 条）
  *
- * 每次装配现读卡**当前职业**的 `skill_slot_limit`（库内空 / 无职业 → 3；0 = 不能装配）。
- * 这个数不缓存在卡上：职业配置改了下一次装配立刻按新上限判，不用回写任何历史行。
+ * 每次授予 / 刷新现读卡**当前职业**的 `skill_slot_limit`（库内空 / 无职业 → 3；0 = 一个都不能授）。
+ * 这个数不缓存在卡上：职业配置改了下一次授予立刻按新上限判，不用回写任何历史行。
  */
 @Service
 public class CharacterAbilityService {
@@ -174,10 +185,11 @@ public class CharacterAbilityService {
      * {@code AbilityGrantService}（待授予凭据，已付费）。**不要**直接把它挂到控制器上。
      *
      * 校验顺序：`talentId` 缺失 → `40000`；定义不存在 → `40422`；定义非启用 → `40000`；
-     * **组闸 → `40308`**（接口契约 §68.5 / 业务规则 §26 R3：店家建的天赋只能授予同组玩家的卡）；
-     * 这张卡已有同一天赋行（**任意状态**）→ `40934`。新行 `source_type = MANUAL`、`EFFECTIVE`。
+     * **组闸 → `40308`**（接口契约 §68.5 / 业务规则 §26 R3：店家建的能力只能授予同组玩家的卡）；
+     * 这张卡**当前已授予**同一天赋（状态 `EFFECTIVE`）→ `40934`（契约 §94.2 第 2 条）。
      *
-     * 组闸排在「已拥有」之前：越权不该因为"正好已经拥有"而变成另一个错误码。
+     * <p>已解除（`INVALID`）的历史行**复用**：把它翻回 `EFFECTIVE`，不插第二行（唯一索引挡住，
+     * 也保留原来的来源字段与创建时间）。新行 `source_type = MANUAL`、`EFFECTIVE`。
      */
     @Transactional
     public CharacterAbilityDtos.CharacterTalentView grantTalent(
@@ -192,12 +204,21 @@ public class CharacterAbilityService {
         TalentDtos.TalentView definition = requireEnabledTalentDefinition(talentId);
         // 接口契约 §68.5 / 业务规则 §26 R3：判定基准是**卡主的组**（这里卡主 = 调用者本人）
         groupGate.assertGrantable(definition.creatorId(), character.getUserId());
-        if (characterTalentRepository.existsByCharacterIdAndTalentId(characterId, talentId)) {
-            // 含已失效的行：唯一索引 (character_id, talent_id) 不带状态，重新授予也是「已拥有」（§37.5）
-            throw new BizException(ErrorCode.ABILITY_ALREADY_GRANTED);
-        }
 
         LocalDateTime now = LocalDateTime.now();
+        CharacterTalentEntity existing = characterTalentRepository
+                .findByCharacterIdAndTalentId(characterId, talentId).orElse(null);
+        if (existing != null) {
+            if (TalentHoldStatuses.EFFECTIVE.equals(existing.getStatus())) {
+                throw new BizException(ErrorCode.ABILITY_ALREADY_GRANTED);
+            }
+            // 已解除的旧行：重新授予 = 翻回已授予（不插第二行，保留来源与创建时间）
+            existing.setStatus(TalentHoldStatuses.EFFECTIVE);
+            existing.setUpdatedAt(now);
+            characterTalentRepository.save(existing);
+            recomputeCaps(character);
+            return CharacterAbilityDtos.CharacterTalentView.of(existing, definition);
+        }
         CharacterTalentEntity row = CharacterTalentEntity.create(
                 UserService.newId(), now, characterId, talentId,
                 AbilitySources.MANUAL, null, TalentHoldStatuses.EFFECTIVE);
@@ -207,30 +228,22 @@ public class CharacterAbilityService {
         return CharacterAbilityDtos.CharacterTalentView.of(row, definition);
     }
 
-    /** 禁用天赋（卡主，幂等）：行 → `INVALID`；行不存在 / 不属于该卡 → `40424`。 */
+    /**
+     * **解除授予天赋**（卡主，契约 §94.2 第 2 条）：行 → `INVALID`，幂等；行不存在 / 不属于该卡 → `40424`。
+     *
+     * <p>用户口径「拆下即解除授予」：解除之后这张卡不再拥有该天赋，可以重新授予（不会 `40934`）。
+     */
     @Transactional
-    public CharacterAbilityDtos.CharacterTalentView disableTalent(
+    public CharacterAbilityDtos.CharacterTalentView revokeTalent(
             String characterId, String userId, String characterTalentId) {
-        return setTalentStatus(characterId, userId, characterTalentId, TalentHoldStatuses.INVALID);
-    }
-
-    /** 启用天赋（卡主，幂等）：行 → `EFFECTIVE`；同上 `40424`。 */
-    @Transactional
-    public CharacterAbilityDtos.CharacterTalentView enableTalent(
-            String characterId, String userId, String characterTalentId) {
-        return setTalentStatus(characterId, userId, characterTalentId, TalentHoldStatuses.EFFECTIVE);
-    }
-
-    private CharacterAbilityDtos.CharacterTalentView setTalentStatus(
-            String characterId, String userId, String characterTalentId, String status) {
         CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         CharacterTalentEntity row = requireTalentRow(characterId, characterTalentId);
-        // 幂等：已是目标状态就不动（也不刷新 updatedAt，重复调用没有副作用）
-        if (!status.equals(row.getStatus())) {
-            row.setStatus(status);
+        // 幂等：已解除就原样返回（也不刷新 updatedAt，重复调用没有副作用）
+        if (!TalentHoldStatuses.INVALID.equals(row.getStatus())) {
+            row.setStatus(TalentHoldStatuses.INVALID);
             row.setUpdatedAt(LocalDateTime.now());
             characterTalentRepository.save(row);
-            // 批次 96（契约 §89.2 第 4 行）：EFFECTIVE ↔ INVALID 改变常驻三路修正 → 重算上限
+            // 批次 96（契约 §89.2 第 4 行）：解除授予改变常驻三路修正 → 重算上限
             recomputeCaps(character);
         }
         return CharacterAbilityDtos.CharacterTalentView.of(row, definitionOfTalent(row.getTalentId()));
@@ -252,9 +265,14 @@ public class CharacterAbilityService {
     }
 
     /**
-     * 授予技能（**受信内部入口**）：规则同授予天赋（含 **组闸 → `40308`**，接口契约 §68.5），
-     * 新行 `source_type = MANUAL`、`UNEQUIPPED`。调用方只有 `grantSkillByCardOwner` 与
-     * `AbilityGrantService`（待授予凭据），**不要**直接挂到控制器上。
+     * 授予技能（**受信内部入口**，契约 §94.2 第 1 条）：规则同授予天赋（含 **组闸 → `40308`**），
+     * 但**授予即装配**——新行直接 `EQUIPPED`，并**在授予这一刻**判职业槽位上限（超了 `40933`）。
+     *
+     * <p>判序：`skillId` 缺失 `40000` → 定义不存在 / 未启用（`40423` / `40000`）→
+     * **组闸 `40308`** → 当前已授予 `40934` → **槽位上限 `40933`** → 落库。
+     *
+     * <p>已解除（`UNEQUIPPED`）的历史行**复用**：翻回 `EQUIPPED`，也判上限（契约 §94.2 第 3 条）。
+     * 调用方只有 `grantSkillByCardOwner` 与 `AbilityGrantService`（待授予凭据），**不要**直接挂到控制器上。
      */
     @Transactional
     public CharacterAbilityDtos.CharacterSkillView grantSkill(
@@ -269,64 +287,48 @@ public class CharacterAbilityService {
         SkillDtos.SkillView definition = requireEnabledSkillDefinition(skillId, "授予");
         // 接口契约 §68.5 / 业务规则 §26 R3：判定基准是**卡主的组**
         groupGate.assertGrantable(definition.creatorId(), character.getUserId());
-        if (characterSkillRepository.existsByCharacterIdAndSkillId(characterId, skillId)) {
-            throw new BizException(ErrorCode.ABILITY_ALREADY_GRANTED);
-        }
 
         LocalDateTime now = LocalDateTime.now();
+        CharacterSkillEntity existing = characterSkillRepository
+                .findByCharacterIdAndSkillId(characterId, skillId).orElse(null);
+        if (existing != null && SkillHoldStatuses.EQUIPPED.equals(existing.getStatus())) {
+            throw new BizException(ErrorCode.ABILITY_ALREADY_GRANTED);
+        }
+        // 授予即装配：新行与「重新授予的旧行」都要先过槽位上限，再落库
+        assertSkillSlotAvailable(character);
+        if (existing != null) {
+            existing.setStatus(SkillHoldStatuses.EQUIPPED);
+            existing.setUpdatedAt(now);
+            characterSkillRepository.save(existing);
+            recomputeCaps(character);
+            return CharacterAbilityDtos.CharacterSkillView.of(existing, definition);
+        }
         CharacterSkillEntity row = CharacterSkillEntity.create(
                 UserService.newId(), now, characterId, skillId,
-                AbilitySources.MANUAL, null, SkillHoldStatuses.UNEQUIPPED);
+                AbilitySources.MANUAL, null, SkillHoldStatuses.EQUIPPED);
         characterSkillRepository.save(row);
-        return CharacterAbilityDtos.CharacterSkillView.of(row, definition);
-    }
-
-    /**
-     * 装配技能（卡主，§37.3 + 应用层校验第 52 条）。
-     *
-     * 顺序：行不存在 / 不属于该卡 → `40424`；定义非启用 → `40000`；
-     * **已装配幂等 200**（先判幂等再判上限：上限后来被调低也不该把「本来就装着」判成 40933）；
-     * 装配后 `EQUIPPED` 行数会超过职业上限 → `40933`（此时不落库）。
-     */
-    @Transactional
-    public CharacterAbilityDtos.CharacterSkillView equipSkill(
-            String characterId, String userId, String characterSkillId) {
-        CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
-        CharacterSkillEntity row = requireSkillRow(characterId, characterSkillId);
-        SkillDtos.SkillView definition = requireEnabledSkillDefinition(row.getSkillId(), "装配");
-
-        if (SkillHoldStatuses.EQUIPPED.equals(row.getStatus())) {
-            return CharacterAbilityDtos.CharacterSkillView.of(row, definition);   // 幂等
-        }
-
-        int limit = skillSlotLimit(character);
-        long equipped = characterSkillRepository
-                .countByCharacterIdAndStatus(characterId, SkillHoldStatuses.EQUIPPED);
-        if (equipped >= limit) {
-            throw new BizException(ErrorCode.SKILL_SLOT_LIMIT_REACHED,
-                    "已装配 " + equipped + " 个技能，职业上限 " + limit);
-        }
-
-        row.setStatus(SkillHoldStatuses.EQUIPPED);
-        row.setUpdatedAt(LocalDateTime.now());
-        characterSkillRepository.save(row);
-        // 批次 96（契约 §89.2 第 4 行）：装配的技能可能改变常驻三路修正（被动才计入）→ 重算上限
+        // 批次 96（契约 §89.2 第 4 行）：已授予的被动技能会改变常驻三路修正 → 重算上限
         recomputeCaps(character);
         return CharacterAbilityDtos.CharacterSkillView.of(row, definition);
     }
 
-    /** 拆下技能（卡主，幂等）：行 → `UNEQUIPPED`；行不存在 / 不属于该卡 → `40424`。 */
+    /**
+     * **解除授予技能**（卡主，契约 §94.2 第 1 条）：行 → `UNEQUIPPED`（腾出槽位），幂等；
+     * 行不存在 / 不属于该卡 → `40424`。
+     *
+     * <p>用户口径「拆下即解除授予」：解除之后这张卡不再拥有该技能，可以重新授予（不会 `40934`）。
+     */
     @Transactional
-    public CharacterAbilityDtos.CharacterSkillView unequipSkill(
+    public CharacterAbilityDtos.CharacterSkillView revokeSkill(
             String characterId, String userId, String characterSkillId) {
         CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         CharacterSkillEntity row = requireSkillRow(characterId, characterSkillId);
-        // 幂等：已拆下就原样返回（也不刷新 updatedAt）
+        // 幂等：已解除就原样返回（也不刷新 updatedAt）
         if (!SkillHoldStatuses.UNEQUIPPED.equals(row.getStatus())) {
             row.setStatus(SkillHoldStatuses.UNEQUIPPED);
             row.setUpdatedAt(LocalDateTime.now());
             characterSkillRepository.save(row);
-            // 批次 96（契约 §89.2 第 4 行）：拆下被动技能会减少常驻三路修正 → 重算上限
+            // 批次 96（契约 §89.2 第 4 行）：解除授予被动技能会减少常驻三路修正 → 重算上限
             recomputeCaps(character);
         }
         return CharacterAbilityDtos.CharacterSkillView.of(row, definitionOfSkill(row.getSkillId()));
@@ -335,9 +337,13 @@ public class CharacterAbilityService {
     // ---------- 刷新同步 ----------
 
     /**
-     * 按种族 / 职业自带清单同步（卡主，§37.4）。规则见类注释；返回与 GET 同一形状。
+     * 按种族 / 职业自带清单同步（卡主，§37.4 + 契约 §94.3）。规则见类注释；返回与 GET 同一形状。
      *
-     * 为什么「先查后插」而不是直接 upsert：目标集合里有、卡上没有的行才插；已有行（任何来源）一律不动。
+     * <p>与旧口径的两处差别（用户 2026-11-17 拍板）：
+     * 1. **自带技能直接授予并占槽**（`EQUIPPED`），不再落成「已拆下」等人手动装配；
+     * 2. 剩余槽位不够时**不授予**，把这些技能记进 `skippedSkills` 由界面点名——不自作主张挤掉已有技能。
+     *
+     * <p>为什么「先查后插」而不是直接 upsert：目标集合里有、卡上没有的行才插；已有行（任何来源）一律不动。
      * 唯一索引是并发下的最后一道保险（本方法在单事务里执行）。
      */
     @Transactional
@@ -367,16 +373,32 @@ public class CharacterAbilityService {
             }
         }
 
-        // ---------- 技能 ----------
+        // ---------- 技能（授予即装配；剩余槽位不足的跳过并点名）----------
         List<CharacterSkillEntity> skillRows = characterSkillRepository
                 .findByCharacterIdOrderByCreatedAtAscCharacterSkillIdAsc(characterId);
         Set<String> grantedSkillIds = skillRows.stream()
                 .map(CharacterSkillEntity::getSkillId)
                 .collect(Collectors.toSet());
+        // 已解除的行不占槽；名额从「当前已授予数」起算，上限取卡当前职业
+        int limit = skillSlotLimit(character);
+        long[] remaining = {Math.max(0, limit - skillRows.stream()
+                .filter(row -> SkillHoldStatuses.EQUIPPED.equals(row.getStatus()))
+                .count())};
+        Map<String, SkillDtos.SkillView> skillDefinitions = skillService.viewsByIds(
+                skillTargets.keySet().stream().toList());
+        List<CharacterAbilityDtos.SkippedSkillView> skipped = new ArrayList<>();
         for (Map.Entry<String, SourceRef> target : skillTargets.entrySet()) {
-            if (!grantedSkillIds.contains(target.getKey())) {
-                saveSkillRow(characterId, target.getKey(), target.getValue(), now);
+            if (grantedSkillIds.contains(target.getKey())) {
+                continue;   // 已有行（任何来源、任何状态）不动
             }
+            if (remaining[0] <= 0) {
+                SkillDtos.SkillView definition = skillDefinitions.get(target.getKey());
+                skipped.add(new CharacterAbilityDtos.SkippedSkillView(
+                        target.getKey(), definition == null ? null : definition.skillName()));
+                continue;
+            }
+            saveSkillRow(characterId, target.getKey(), target.getValue(), now);
+            remaining[0]--;
         }
         for (CharacterSkillEntity row : skillRows) {
             if (isAutoSource(row.getSourceType())
@@ -387,11 +409,14 @@ public class CharacterAbilityService {
             }
         }
 
-        // 批次 96（契约 §89.2 第 4 行）：刷新同步会新建 / 失效行（常驻三路修正随之变化）→ 重算上限
+        // 批次 96（契约 §89.2 第 4 行）：刷新同步会新建 / 解除行（常驻三路修正随之变化）→ 重算上限
         recomputeCaps(character);
 
-        // 重新读一遍（新建行已落库；失效行是托管态、脏检查会随查询 flush），返回与 GET 同一形状
-        return buildView(character);
+        // 重新读一遍（新建行已落库；解除行是托管态、脏检查会随查询 flush），返回与 GET 同一形状
+        CharacterAbilityDtos.CharacterAbilitiesView view = buildView(character);
+        return new CharacterAbilityDtos.CharacterAbilitiesView(
+                view.characterId(), view.skillSlotLimit(), view.equippedSkillCount(),
+                view.talents(), view.skills(), List.copyOf(skipped));
     }
 
     /**
@@ -418,7 +443,7 @@ public class CharacterAbilityService {
                               LocalDateTime now) {
         characterSkillRepository.save(CharacterSkillEntity.create(
                 UserService.newId(), now, characterId, skillId,
-                source.sourceType(), source.sourceId(), SkillHoldStatuses.UNEQUIPPED));
+                source.sourceType(), source.sourceId(), SkillHoldStatuses.EQUIPPED));
     }
 
     // ---------- 视图拼装 ----------
@@ -435,7 +460,24 @@ public class CharacterAbilityService {
 
         return new CharacterAbilityDtos.CharacterAbilitiesView(
                 characterId, skillSlotLimit(character), (int) equippedSkillCount,
-                rows.talents(), rows.skills());
+                rows.talents(), rows.skills(), List.of());
+    }
+
+    /**
+     * 授予技能前的槽位闸（应用层校验第 52 条 / 契约 §94.2 第 1 条）：
+     * 已授予行数（`EQUIPPED`）达到职业上限 → `40933`，且**不落库**。
+     *
+     * <p>为什么把「解锁」留在 `SKILL_SLOT_LIMIT_REACHED` 而不是新造错误码：语义完全一致
+     * （「技能装配数量已达职业上限」），只是判定的时机从「装配」提前到「授予」。
+     */
+    private void assertSkillSlotAvailable(CharacterEntity character) {
+        int limit = skillSlotLimit(character);
+        long granted = characterSkillRepository
+                .countByCharacterIdAndStatus(character.getCharacterId(), SkillHoldStatuses.EQUIPPED);
+        if (granted >= limit) {
+            throw new BizException(ErrorCode.SKILL_SLOT_LIMIT_REACHED,
+                    "已授予 " + granted + " 个技能，职业上限 " + limit);
+        }
     }
 
     /**

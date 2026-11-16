@@ -8728,14 +8728,14 @@ await check('默认素材 §25：物品定义页新建物品时默认图标随�
 })
 
 // =====================================================================================
-// （契约 §37 · D44-b）：角色卡天赋 / 技能面板 + 刷新同步（第 55–56 条）
+// （契约 §94 · 取代 §37.3 的「授予 + 装配」两步）：角色卡天赋 / 技能面板 + 刷新同步（第 55–56 条）
 //
-// 覆盖范围（§37.6）：
+// 覆盖范围（§94.2 / §94.3）：
 //   55（店家 NPC 侧）：管理员经 API 给演示种族设自带能力（PUT /api/races/{id}/abilities）并把演示职业
-//      skillSlotLimit 设 1 → 店家打开 NPC 面板「刷新」→ 自带天赋 / 技能出现；手动授予另一条天赋 →
-//      出现；装配技能 → 已装配；再装配第二条 → 40933（界面按钮禁用 + 提示，服务端直调 409/40933）；
-//      拆下 → 已拆下；禁用天赋 → 失效。
-//   56（玩家侧）：「我的角色卡」面板授予技能 → 装配 → 拆下；负控：店家调该玩家卡的 abilities 端点 → 403/40302。
+//      skillSlotLimit 设 1 → 店家打开 NPC 面板「刷新」→ 自带天赋 / 技能**直接授予**（技能占槽 1 / 1）；
+//      手动授予天赋 → 出现；槽满时「授予技能」按钮禁用 + 直调 409/40933；**解除授予**腾出槽位后
+//      可再授予；列表图标 = 服务端生效值、点名称打开详情抽屉；解除授予天赋 → 行消失。
+//   56（玩家侧）：「我的角色卡」面板不提供授予控件（改引导去商城）；负控：店家调该玩家卡的 abilities 端点 → 403/40302。
 //
 // 判据纪律（与既有 54 条一致）：先等可见 / 状态真的变了再断言；失败信息带实测值；
 // 「刷新才出现」这条用直调 GET 的空清单做前置证据，避免把"没刷新也有"误判成同步成功。
@@ -8794,9 +8794,9 @@ function b30Row(panel, tableTestId, name) {
   return panel.locator(`[data-testid="${tableTestId}"] .el-table__row`).filter({ hasText: name }).first()
 }
 
-// ---------- 第 55 条（§37.6）：店家 NPC 侧 —— 自带同步 / 手动授予 / 装配上限 40933 / 拆下 / 禁用 ----------
+// ---------- 第 55 条（§94）：店家 NPC 侧 —— 刷新自带（直接授予）/ 槽位上限 40933 / 解除授予 / 图标与详情 ----------
 await check(
-  '批次30：店家 NPC 面板「刷新」同步种族自带 → 手动授予天赋 → 装配技能 → 第二条超上限 40933 → 拆下 → 禁用天赋失效（§37.3 / §37.4 / §37.6 / D44-b）',
+  '批次30 + 102：店家 NPC 面板「刷新」→ 自带天赋技能直接授予占槽 → 槽满时授予按钮禁用 + 直调 40933 → 解除授予腾槽再授予 → 图标生效值 + 点开详情（§94.2 / §94.3）',
   async () => {
     const before = pageErrors.length
     const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
@@ -8895,42 +8895,39 @@ await check(
       )
       must(
         slotBefore === '0 / 1',
-        `面板顶部应显示「装配数 / 上限」= 0 / 1（职业 skillSlotLimit=1）：实际「${slotBefore}」`
+        `面板顶部应显示「技能槽」= 0 / 1（职业 skillSlotLimit=1）：实际「${slotBefore}」`
       )
 
       await panel.locator('[data-testid="ability-refresh"]').click()
       await waitForRowText(panel, B30_TALENT_SELF)
       await waitForRowText(panel, B30_SKILL_SELF)
 
-      // 自带天赋：类型 / 等级 / 状态 / 来源
+      // 自带天赋：类型 / 等级 / 来源（契约 §94 起列表不再有「状态」列：行存在 = 已授予）
       const selfTalentRow = b30Row(panel, 'talent-table', B30_TALENT_SELF)
       const selfTalentType = (await selfTalentRow.locator('[data-testid="talent-row-type"]').innerText()).trim()
       const selfTalentLevel = (await selfTalentRow.locator('[data-testid="talent-row-level"]').innerText()).trim()
-      const selfTalentStatus = await b27WaitRowCellText(
-        page,
-        selfTalentRow.locator('[data-testid="talent-row-status"]'),
-        '生效'
-      )
       const selfTalentSource = (await selfTalentRow.locator('[data-testid="talent-row-source"]').innerText()).trim()
       must(selfTalentType === '通用', `自带天赋类型应显示字典中文「通用」：实际「${selfTalentType}」`)
       must(selfTalentLevel === '1', `自带天赋等级应显示 1：实际「${selfTalentLevel}」`)
-      must(selfTalentStatus === '生效', `刷新后自带天赋状态应是「生效」：实际「${selfTalentStatus}」`)
       must(selfTalentSource === '种族自带', `自带天赋来源应是「种族自带」（字典 ABILITY_SOURCE）：实际「${selfTalentSource}」`)
 
       const selfSkillRow = b30Row(panel, 'skill-table', B30_SKILL_SELF)
-      const selfSkillStatus = await b27WaitRowCellText(
-        page,
-        selfSkillRow.locator('[data-testid="skill-row-status"]'),
-        '已拆下'
-      )
       const selfSkillSource = (await selfSkillRow.locator('[data-testid="skill-row-source"]').innerText()).trim()
       const selfSkillCost = (await selfSkillRow.locator('[data-testid="skill-row-cost"]').innerText()).trim()
-      must(selfSkillStatus === '已拆下', `同步进来的自带技能状态应是「已拆下」（§37.4 不自动装配）：实际「${selfSkillStatus}」`)
       must(selfSkillSource === '种族自带', `自带技能来源应是「种族自带」：实际「${selfSkillSource}」`)
       must(selfSkillCost === '不消耗', `无消耗点技能消耗列应显示「不消耗」：实际「${selfSkillCost}」`)
+      // 契约 §94.3：自带技能**直接授予并占槽**（职业上限被临时调成 1 → 刷新后就是 1 / 1）
+      const slotAfterRefresh = await b27WaitRowCellText(
+        page,
+        panel.locator('[data-testid="skill-slot-text"]'),
+        '1 / 1'
+      )
+      must(
+        slotAfterRefresh === '1 / 1',
+        `自带技能应「授予即占槽」（§94.3）：顶部计数应为 1 / 1，实际「${slotAfterRefresh}」`
+      )
 
-      // ---------- ④ 手动授予第二条天赋 / 技能 ----------
-      // 授予下拉的候选是面板挂载后异步拉的：先等到目标定义出现在选项里，再选（否则会读到空下拉）
+      // ---------- ④ 手动授予天赋 / 技能：天赋立刻生效；技能因槽位已满被拦 ----------
       await b27ReadSelectOptions(
         page,
         panel.locator('[data-testid="talent-grant-select"]'),
@@ -8946,6 +8943,40 @@ await check(
         `手动授予的天赋来源应是「手动授予」：实际「${manualTalentSource}」`
       )
 
+      // 契约 §94.2：技能槽已满（1 / 1）→ 授予按钮禁用 + 提示 40933；直调服务端 409/40933
+      must(
+        await panel.locator('[data-testid="skill-grant-button"]').isDisabled(),
+        '到达职业上限（1 / 1）后，「授予技能」按钮应被禁用（§94.2）'
+      )
+      const fullHint = (await panel.locator('[data-testid="ability-slot-full-hint"]').innerText()).trim()
+      must(
+        fullHint.includes('40933'),
+        `技能槽已满时应提示「再授予会被服务端拒绝 40933」：实际提示「${fullHint}」`
+      )
+      const manualSkillDef = await apiProbe(page, '/api/skills', 'GET')
+      const manualSkillId = (manualSkillDef.body?.data ?? []).find((s) => s.skillName === B30_SKILL_MANUAL)?.skillId
+      must(!!manualSkillId, `应能在技能定义列表里找到「${B30_SKILL_MANUAL}」`)
+      const overLimitProbe = await apiProbe(page, `/api/characters/${npcId}/skills`, 'POST', {
+        skillId: manualSkillId
+      })
+      must(
+        overLimitProbe.status === 409 && overLimitProbe.body?.code === 40933,
+        `超过职业技能槽再授予应 409/40933（§94.2）：实际 ${overLimitProbe.status}/${JSON.stringify(
+          overLimitProbe.body
+        )}`
+      )
+
+      // ---------- ⑤ 解除授予自带技能 → 行消失、槽位回到 0 / 1；再授予手动技能 → 1 / 1 ----------
+      const selfRowBeforeRevoke = b30Row(panel, 'skill-table', B30_SKILL_SELF)
+      await selfRowBeforeRevoke.locator('[data-testid="skill-revoke"]').click()
+      await b27WaitRowCellText(page, panel.locator('[data-testid="skill-slot-text"]'), '0 / 1')
+      const slotAfterRevoke = (await panel.locator('[data-testid="skill-slot-text"]').innerText()).trim()
+      must(slotAfterRevoke === '0 / 1', `解除授予后顶部计数应回到 0 / 1：实际「${slotAfterRevoke}」`)
+      must(
+        (await panel.locator('[data-testid="skill-table"] .el-table__row').filter({ hasText: B30_SKILL_SELF }).count()) === 0,
+        '解除授予后自带技能不应再出现在列表里（§94：行存在 = 已授予）'
+      )
+
       await b27ReadSelectOptions(
         page,
         panel.locator('[data-testid="skill-grant-select"]'),
@@ -8955,74 +8986,45 @@ await check(
       await panel.locator('[data-testid="skill-grant-button"]').click()
       await waitForRowText(panel, B30_SKILL_MANUAL)
       const manualSkillRow = b30Row(panel, 'skill-table', B30_SKILL_MANUAL)
-      const manualSkillStatus = await b27WaitRowCellText(
-        page,
-        manualSkillRow.locator('[data-testid="skill-row-status"]'),
-        '已拆下'
-      )
-      must(manualSkillStatus === '已拆下', `手动授予的技能默认应是「已拆下」：实际「${manualSkillStatus}」`)
+      must(await manualSkillRow.isVisible(), '解除授予腾出槽位后应能授予第二条技能')
+      await b27WaitRowCellText(page, panel.locator('[data-testid="skill-slot-text"]'), '1 / 1')
 
-      // ---------- ⑤ 装配第一条 → 1/1；再装配第二条：按钮禁用 + 提示 40933，直调服务端 409/40933 ----------
-      await selfSkillRow.locator('[data-testid="skill-equip"]').click()
-      const equippedStatus = await b27WaitRowCellText(
-        page,
-        selfSkillRow.locator('[data-testid="skill-row-status"]'),
-        '已装配'
-      )
-      must(equippedStatus === '已装配', `装配后自带技能状态应是「已装配」：实际「${equippedStatus}」`)
-      const slotAfterEquip = (await panel.locator('[data-testid="skill-slot-text"]').innerText()).trim()
-      must(slotAfterEquip === '1 / 1', `装配后顶部计数应是 1 / 1：实际「${slotAfterEquip}」`)
-
-      must(
-        await manualSkillRow.locator('[data-testid="skill-equip"]').isDisabled(),
-        '到达职业上限（1 / 1）后，第二条技能的「装配」按钮应被禁用（§37.6）'
-      )
-      const fullHint = (await panel.locator('[data-testid="ability-slot-full-hint"]').innerText()).trim()
-      must(
-        fullHint.includes('40933'),
-        `装配数已达上限时应提示「再装配会被服务端拒绝 40933」：实际提示「${fullHint}」`
-      )
-
+      // ---------- ⑥ 图标 + 点开详情（用户 2026-11-17 第 2 条要求）----------
       const abilitiesView = await apiProbe(page, `/api/characters/${npcId}/abilities`, 'GET')
       const manualSkill = (abilitiesView.body?.data?.skills ?? []).find((s) => s.skillName === B30_SKILL_MANUAL)
       must(
-        !!manualSkill?.characterSkillId,
-        `GET /api/characters/{id}/abilities 应能读到手动授予的技能行：实际 ${JSON.stringify(
-          (abilitiesView.body?.data?.skills ?? []).map((s) => s.skillName)
+        !!manualSkill?.iconUrl,
+        `能力行视图应带图标生效值 iconUrl（§94.2）：实际 ${JSON.stringify(
+          (abilitiesView.body?.data?.skills ?? []).map((s) => [s.skillName, s.iconUrl])
         )}`
       )
-      const overLimitProbe = await apiProbe(
-        page,
-        `/api/characters/${npcId}/skills/${manualSkill.characterSkillId}/equip`,
-        'POST'
-      )
+      const rowIconSrc = await manualSkillRow.locator('[data-testid="skill-row-icon"] img').getAttribute('src')
       must(
-        overLimitProbe.status === 409 && overLimitProbe.body?.code === 40933,
-        `超过职业装配上限再装配应 409/40933（§37.5）：实际 ${overLimitProbe.status}/${JSON.stringify(
-          overLimitProbe.body
-        )}`
+        rowIconSrc === manualSkill.iconUrl,
+        `列表图标应取服务端生效值（§25 R4）：期望「${manualSkill.iconUrl}」实际「${rowIconSrc}」`
       )
-
-      // ---------- ⑥ 拆下 → 已拆下；禁用天赋 → 失效 ----------
-      await selfSkillRow.locator('[data-testid="skill-unequip"]').click()
-      const unequippedStatus = await b27WaitRowCellText(
-        page,
-        selfSkillRow.locator('[data-testid="skill-row-status"]'),
-        '已拆下'
-      )
-      must(unequippedStatus === '已拆下', `拆下后技能状态应是「已拆下」：实际「${unequippedStatus}」`)
-      const slotAfterUnequip = (await panel.locator('[data-testid="skill-slot-text"]').innerText()).trim()
-      must(slotAfterUnequip === '0 / 1', `拆下后顶部计数应回到 0 / 1：实际「${slotAfterUnequip}」`)
-
-      await manualTalentRow.locator('[data-testid="talent-disable"]').click()
-      const disabledTalentStatus = await b27WaitRowCellText(
-        page,
-        manualTalentRow.locator('[data-testid="talent-row-status"]'),
-        '失效'
-      )
+      await manualSkillRow.locator('[data-testid="skill-row-name"]').click()
+      const detailDrawer = page.locator('[data-testid="ability-detail-drawer"]')
+      await detailDrawer.waitFor({ state: 'visible', timeout: 15000 })
+      const detailName = (await detailDrawer.locator('[data-testid="ability-detail-name"]').innerText()).trim()
+      must(detailName === B30_SKILL_MANUAL, `详情抽屉应显示技能名「${B30_SKILL_MANUAL}」：实际「${detailName}」`)
+      const detailIconSrc = await detailDrawer.locator('[data-testid="ability-detail-icon"] img').getAttribute('src')
       must(
-        disabledTalentStatus === '失效',
-        `禁用后天赋状态应是「失效」（字典 TALENT_HOLD_STATUS）：实际「${disabledTalentStatus}」`
+        detailIconSrc === manualSkill.iconUrl,
+        `详情抽屉图标应与列表一致（服务端生效值）：期望「${manualSkill.iconUrl}」实际「${detailIconSrc}」`
+      )
+      const detailType = (await detailDrawer.locator('[data-testid="ability-detail-type"]').innerText()).trim()
+      must(detailType.length > 0 && detailType !== '—', '详情抽屉应显示技能类型中文')
+      await page.keyboard.press('Escape')
+      await detailDrawer.waitFor({ state: 'hidden', timeout: 15000 }).catch(() => {})
+
+      // ---------- ⑦ 解除授予天赋 → 行消失 ----------
+      const manualTalentRowAgain = b30Row(panel, 'talent-table', B30_TALENT_MANUAL)
+      await manualTalentRowAgain.locator('[data-testid="talent-revoke"]').click()
+      await page.waitForTimeout(500)
+      must(
+        (await panel.locator('[data-testid="talent-table"] .el-table__row').filter({ hasText: B30_TALENT_MANUAL }).count()) === 0,
+        '解除授予后手动天赋不应再出现在列表里（§94.2）'
       )
 
       await page.screenshot({ path: path.join(OUT, '55-character-abilities-npc.png') })
@@ -9599,7 +9601,7 @@ await check(
         { campaignCharacterId: b31.victimCampaignCharacterId },
         '准备战斗加受伤者'
       )
-      // 技能施放的前置：给攻方授予 + 装配该技能（既有角色卡能力端点）
+      // 技能施放的前置：给攻方授予该技能（契约 §94：授予即装配，不再有单独的 equip）
       await b31Ok(
         page,
         `/api/characters/${npcAttackerId}/skills`,
@@ -9616,13 +9618,6 @@ await check(
       )
       const attackerSkillRow = (attackerAbilities.skills ?? []).find((s) => s.skillId === b31.skillId)
       must(!!attackerSkillRow?.characterSkillId, `攻方的能力清单里应能读到刚授予的技能：${JSON.stringify(attackerAbilities.skills)}`)
-      await b31Ok(
-        page,
-        `/api/characters/${npcAttackerId}/skills/${attackerSkillRow.characterSkillId}/equip`,
-        'POST',
-        undefined,
-        '装配攻方的技能'
-      )
       // 命中值 = 10 + 敏捷 1 + 力量 8 = 19 → 1d20 只有 20 会未命中；重试上限 5 次（全未命中概率 1e-7）
       let strike = null
       for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -10082,19 +10077,12 @@ async function b75BoardRow(campaignId, campaignCharacterId) {
   return row
 }
 
-/** ：给角色卡授予并装配一个技能，返回角色技能行 ID（战斗外施放端点收它）。 */
+/** ：给角色卡授予一个技能（契约 §94：授予即装配），返回角色技能行 ID（战斗外施放端点收它）。 */
 async function b32EquipSkill(characterId, skillId) {
   await b31Ok(page, `/api/characters/${characterId}/skills`, 'POST', { skillId }, '授予技能')
   const abilities = await b31Ok(page, `/api/characters/${characterId}/abilities`, 'GET', undefined, '读能力清单')
   const row = (abilities?.skills ?? []).find((s) => s.skillId === skillId)
   must(!!row?.characterSkillId, `能力清单里应能看到刚授予的技能：${JSON.stringify(abilities?.skills)}`)
-  await b31Ok(
-    page,
-    `/api/characters/${characterId}/skills/${row.characterSkillId}/equip`,
-    'POST',
-    undefined,
-    '装配技能'
-  )
   return row.characterSkillId
 }
 
@@ -10780,7 +10768,7 @@ async function b33SkillDamage(label) {
 
 // ---------- 第 61 条（§40.6 店家 NPC 侧：有效属性展示 + 被动不施放 + 主动不并入 + 禁用回退） ----------
 await check(
-  '批次33：天赋「力量+2」授予 → 详情有效力量=基础+2 且来源明细含该天赋 → 被动技能「敏捷+1」装配 → 有效敏捷+1（无施放按钮、直调 40938）→ 主动技能「精神+3」装配 → 有效精神不变 → 禁用天赋 → 有效力量回基础（§40.3 / §40.4 / §40.6 / D54）',
+  '批次33 + 102：天赋「力量+2」授予 → 详情有效力量=基础+2 且来源明细含该天赋 → 被动技能「敏捷+1」授予即生效 → 有效敏捷+1（无施放按钮、直调 40938）→ 主动技能「精神+3」授予 → 有效精神不变 → 解除授予天赋 → 有效力量回基础（§40.3 / §40.4 / §40.6 / §94）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -10869,12 +10857,7 @@ await check(
     await panel.locator('[data-testid="talent-grant-button"]').click()
     await waitForRowText(panel, B33_TALENT_STRENGTH)
     const talentRow = b30Row(panel, 'talent-table', B33_TALENT_STRENGTH)
-    const talentStatus = await b27WaitRowCellText(
-      page,
-      talentRow.locator('[data-testid="talent-row-status"]'),
-      '生效'
-    )
-    must(talentStatus === '生效', `授予后天赋状态应是「生效」（TALENT_HOLD_STATUS）：实际「${talentStatus}」`)
+    must(await talentRow.isVisible(), '授予后天赋应立刻出现在列表里（§94.2：行存在 = 已授予）')
     await abilitiesDialog.locator('.el-dialog__headerbtn').first().click()
     await abilitiesDialog.waitFor({ state: 'hidden', timeout: 15000 })
 
@@ -10923,7 +10906,7 @@ await check(
       )}`
     )
 
-    // ---------- ⑤ 被动技能「敏捷 +1」：授予 → 装配 → 有效敏捷 +1；行内「被动 · 装配即生效」且无施放按钮 ----------
+    // ---------- ⑤ 被动技能「敏捷 +1」：授予（= 装配）→ 有效敏捷 +1；行内「被动 · 授予即生效」且无施放按钮 ----------
     await page.locator('[data-testid="npc-detail-abilities"]').click()
     const passiveDialog = page.locator('.el-dialog').filter({ hasText: '天赋 / 技能' }).first()
     await passiveDialog.waitFor({ state: 'visible', timeout: 15000 })
@@ -10938,30 +10921,14 @@ await check(
     await passivePanel.locator('[data-testid="skill-grant-button"]').click()
     await waitForRowText(passivePanel, B33_SKILL_PASSIVE)
     const passiveRow = b30Row(passivePanel, 'skill-table', B33_SKILL_PASSIVE)
-    const passiveGrantedStatus = await b27WaitRowCellText(
-      page,
-      passiveRow.locator('[data-testid="skill-row-status"]'),
-      '已拆下'
-    )
-    must(
-      passiveGrantedStatus === '已拆下',
-      `被动技能授予后默认应是「已拆下」：实际「${passiveGrantedStatus}」`
-    )
-    await passiveRow.locator('[data-testid="skill-equip"]').click()
-    const passiveEquippedStatus = await b27WaitRowCellText(
-      page,
-      passiveRow.locator('[data-testid="skill-row-status"]'),
-      '已装配'
-    )
-    must(passiveEquippedStatus === '已装配', `装配后被动技能状态应是「已装配」：实际「${passiveEquippedStatus}」`)
 
-    // 行内标签「被动 · 装配即生效」；**不渲染「施放」按钮**（§40.6）
+    // 行内标签「被动 · 授予即生效」；**不渲染「施放」按钮**（§40.6 / 契约 §94）
     const passiveNote = passiveRow.locator('[data-testid="skill-passive-note"]')
     await passiveNote.waitFor({ state: 'visible', timeout: 15000 })
     const passiveNoteText = ((await passiveNote.innerText()) ?? '').trim()
     must(
-      passiveNoteText === '被动 · 装配即生效',
-      `被动技能行应显示「被动 · 装配即生效」（§40.6）：实际「${passiveNoteText}」`
+      passiveNoteText === '被动 · 授予即生效',
+      `被动技能行应显示「被动 · 授予即生效」（§94.2）：实际「${passiveNoteText}」`
     )
     must(
       (await passiveRow.locator('[data-testid="skill-cast"]').count()) === 0,
@@ -11019,7 +10986,7 @@ await check(
       `「属性来源」应显示该被动技能「技能 / 敏捷 +1」：实际「${passiveModifierType} / ${passiveModifierAttr} ${passiveModifierValue}」`
     )
 
-    // ---------- ⑥ 主动技能「精神 +3」：授予 → 装配 → 有效精神**不变**；主动行仍保留「施放」 ----------
+    // ---------- ⑥ 主动技能「精神 +3」：授予（= 装配）→ 有效精神**不变** ----------
     await page.locator('[data-testid="npc-detail-abilities"]').click()
     const activeDialog = page.locator('.el-dialog').filter({ hasText: '天赋 / 技能' }).first()
     await activeDialog.waitFor({ state: 'visible', timeout: 15000 })
@@ -11034,14 +11001,7 @@ await check(
     await activePanel.locator('[data-testid="skill-grant-button"]').click()
     await waitForRowText(activePanel, B33_SKILL_ACTIVE)
     const activeRow = b30Row(activePanel, 'skill-table', B33_SKILL_ACTIVE)
-    await b27WaitRowCellText(page, activeRow.locator('[data-testid="skill-row-status"]'), '已拆下')
-    await activeRow.locator('[data-testid="skill-equip"]').click()
-    const activeEquippedStatus = await b27WaitRowCellText(
-      page,
-      activeRow.locator('[data-testid="skill-row-status"]'),
-      '已装配'
-    )
-    must(activeEquippedStatus === '已装配', `主动技能装配后状态应是「已装配」：实际「${activeEquippedStatus}」`)
+    must(await activeRow.isVisible(), '主动技能授予后应立刻出现在列表里（授予即装配，§94.2）')
     // 2026-11-14：非战斗「施放」入口已关（契约 §91.8），主动技能行不再有「施放」按钮；
     // 施放能力统一走战役桌面「使用技能」（战役动作 SKILL_CAST）。
     must(
@@ -11070,7 +11030,7 @@ await check(
       )}`
     )
 
-    // ---------- ⑦ 禁用天赋 → 有效力量回到基础（失效行下一次查询立即不再计入） ----------
+    // ---------- ⑦ 解除授予天赋 → 有效力量回到基础（行消失，下一次查询立即不再计入） ----------
     await page.locator('[data-testid="npc-detail-abilities"]').click()
     const disableDialog = page.locator('.el-dialog').filter({ hasText: '天赋 / 技能' }).first()
     await disableDialog.waitFor({ state: 'visible', timeout: 15000 })
@@ -11078,24 +11038,24 @@ await check(
     await disablePanel.waitFor({ state: 'visible', timeout: 15000 })
     const talentRowAgain = b30Row(disablePanel, 'talent-table', B33_TALENT_STRENGTH)
     await talentRowAgain.waitFor({ state: 'visible', timeout: 15000 })
-    await talentRowAgain.locator('[data-testid="talent-disable"]').click()
-    const disabledStatus = await b27WaitRowCellText(
-      page,
-      talentRowAgain.locator('[data-testid="talent-row-status"]'),
-      '失效'
+    await talentRowAgain.locator('[data-testid="talent-revoke"]').click()
+    await page.waitForTimeout(500)
+    must(
+      (await disablePanel.locator('[data-testid="talent-table"] .el-table__row')
+        .filter({ hasText: B33_TALENT_STRENGTH }).count()) === 0,
+      '解除授予后该天赋不应再出现在列表里（§94.2：行存在 = 已授予）'
     )
-    must(disabledStatus === '失效', `禁用后天赋状态应是「失效」：实际「${disabledStatus}」`)
     await disableDialog.locator('.el-dialog__headerbtn').first().click()
     await disableDialog.waitFor({ state: 'hidden', timeout: 15000 })
 
     const backToBaseAttr = await b98WaitAttrCell(page, 'npc-attr-strength', 4)
     must(
       backToBaseAttr.base === 4 && backToBaseAttr.bonus === 0,
-      `禁用天赋后有效力量应回到基础 4（4+0）（§40.4 第 8 条：失效行下一次查询立即不再计入）：实际「${backToBaseAttr.text}」`
+      `解除授予天赋后有效力量应回到基础 4（4+0）（§40.4 第 8 条：解除授予后下一次查询立即不再计入）：实际「${backToBaseAttr.text}」`
     )
     must(
       (await b33ModifierRow(B33_TALENT_STRENGTH).count()) === 0,
-      '禁用天赋后「属性来源」里不应再有这个天赋的行（失效行不再计入）'
+      '解除授予后「属性来源」里不应再有这个天赋的行（不再计入）'
     )
     const backView = await b31Ok(
       page,
@@ -24207,7 +24167,7 @@ async function b81CreateSkill(spec) {
   return resp.body.data
 }
 
-/** 给角色卡授予 + 装配一条技能（返回角色技能行 id；§78.5 规则 3 要求 `status = EQUIPPED`）。 */
+/** 给角色卡授予一条技能（契约 §94：授予即装配，返回行 `EQUIPPED`；§78.5 规则 3 正是这个状态）。 */
 async function b81GrantAndEquipSkill(characterId, skillId) {
   await b31Ok(page, `/api/characters/${characterId}/skills`, 'POST', { skillId }, `授予技能 ${skillId}`)
   const abilities = await b31Ok(
@@ -24219,12 +24179,9 @@ async function b81GrantAndEquipSkill(characterId, skillId) {
   )
   const row = (abilities.skills ?? []).find((s) => s.skillId === skillId)
   must(!!row?.characterSkillId, `能力面板里应能读到刚授予的技能 ${skillId}：实际 ${JSON.stringify(abilities.skills)}`)
-  await b31Ok(
-    page,
-    `/api/characters/${characterId}/skills/${row.characterSkillId}/equip`,
-    'POST',
-    undefined,
-    `装配技能 ${skillId}`
+  must(
+    row.status === 'EQUIPPED',
+    `授予即装配：行状态应是 EQUIPPED（§94.2）：实际 ${row.status}`
   )
   return row.characterSkillId
 }

@@ -23,6 +23,6 @@ public interface CharacterTalentRepository extends JpaRepository<CharacterTalent
     Optional<CharacterTalentEntity> findByCharacterTalentIdAndCharacterId(
             String characterTalentId, String characterId);
 
-    /** 这张卡是否已有这个天赋（**任意状态**都算已拥有，§37.5）。 */
-    boolean existsByCharacterIdAndTalentId(String characterId, String talentId);
+    /** 按「卡 + 天赋定义」取一行（重新授予时复用已解除的历史行，契约 §94.2 第 2 条）。 */
+    Optional<CharacterTalentEntity> findByCharacterIdAndTalentId(String characterId, String talentId);
 }

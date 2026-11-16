@@ -591,11 +591,15 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertCode(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), notGranted),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
-        // 已授予但未装配 → 40000
-        String unequipped = createdSkill(admin, "未装配技能", null, null, 2,
+        // 已解除授予（契约 §94：不区分授予与装配，解除授予后行不再是 EQUIPPED）→ 40000
+        String revoked = createdSkill(admin, "已解除技能", null, null, 2,
                 List.of(effect("STRENGTH", 1))).get("skillId").toString();
-        grantSkill(world.token(), duel.actorCharacter(), unequipped);
-        assertCode(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), unequipped),
+        String revokedRow = grantSkill(world.token(), duel.actorCharacter(), revoked);
+        ResponseEntity<Map> revokedResp = post("/api/characters/" + duel.actorCharacter()
+                + "/skills/" + revokedRow + "/revoke", null, world.token());
+        assertThat(revokedResp.getStatusCode()).as("解除授予应当成功：%s", revokedResp.getBody())
+                .isEqualTo(HttpStatus.OK);
+        assertCode(castSkillAction(world, duel, duel.actorCc(), duel.targetCc(), revoked),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
         // 持续回合 0 → 40938
@@ -977,11 +981,15 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertCode(castSkillExternal(world.token(), characterId, disabledRow),
                 HttpStatus.NOT_FOUND, ErrorCode.SKILL_NOT_FOUND);
 
-        // 已授予未装配 → 40000
-        String unequipped = createdSkill(admin, "战斗外未装配", null, null, 0, List.of())
+        // 已解除授予（契约 §94：拆下即解除授予）→ 40000
+        String revoked = createdSkill(admin, "战斗外已解除", null, null, 0, List.of())
                 .get("skillId").toString();
-        String unequippedRow = grantSkill(world.token(), characterId, unequipped);
-        assertCode(castSkillExternal(world.token(), characterId, unequippedRow),
+        String revokedRow = grantSkill(world.token(), characterId, revoked);
+        ResponseEntity<Map> revokedResp = post("/api/characters/" + characterId
+                + "/skills/" + revokedRow + "/revoke", null, world.token());
+        assertThat(revokedResp.getStatusCode()).as("解除授予应当成功：%s", revokedResp.getBody())
+                .isEqualTo(HttpStatus.OK);
+        assertCode(castSkillExternal(world.token(), characterId, revokedRow),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
         // 点数不足 → 40937，且点数不变、不写日志
@@ -1306,12 +1314,9 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         return data(resp).get("characterSkillId").toString();
     }
 
+    /** 授予技能（契约 §94 起**授予即装配**：一次调用就落到 `EQUIPPED`）。 */
     private String grantAndEquip(String token, String characterId, String skillId) {
-        String rowId = grantSkill(token, characterId, skillId);
-        ResponseEntity<Map> resp = post("/api/characters/" + characterId + "/skills/" + rowId + "/equip",
-                null, token);
-        assertThat(resp.getStatusCode()).as("装配技能应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
-        return rowId;
+        return grantSkill(token, characterId, skillId);
     }
 
     /**

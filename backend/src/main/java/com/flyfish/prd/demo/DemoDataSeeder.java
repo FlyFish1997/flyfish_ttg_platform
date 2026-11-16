@@ -18,6 +18,8 @@ import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.character.CharacterStatuses;
 import com.flyfish.prd.characterability.CharacterAbilityDtos;
 import com.flyfish.prd.characterability.CharacterAbilityService;
+import com.flyfish.prd.characterability.SkillHoldStatuses;
+import com.flyfish.prd.characterability.TalentHoldStatuses;
 import com.flyfish.prd.item.CharacterItemService;
 import com.flyfish.prd.item.EquipSlots;
 import com.flyfish.prd.item.HandHoldModes;
@@ -617,7 +619,7 @@ public class DemoDataSeeder implements ApplicationRunner {
      * 验收数据集（2026-11-01）要用的五个服务，全部**只用公开接口**造数据：
      * - {@link TalentService} / {@link SkillService}：五条天赋 / 六条技能定义（全局库，无归属列）；
      * - {@link CharacterItemService}：NPC 卡直接加物品 / 逐件装备（玩家卡必须走仓库，见下）；
-     * - {@link CharacterAbilityService}：授予天赋 / 技能并**装配**技能（不装配就一直是 `UNEQUIPPED`）；
+     * - {@link CharacterAbilityService}：授予天赋 / 技能（契约 §94 起**授予即装配**，一次调用就生效）；
      * - {@link WarehouseTransferService}：玩家卡的物品只能「店家发到仓库 → 玩家取货到卡」这条路
      *   （`CharacterItemService#add` 对玩家卡直接 `40000`）。
      */
@@ -1862,54 +1864,65 @@ public class DemoDataSeeder implements ApplicationRunner {
     }
 
     /**
-     * 给一张卡授予天赋 / 技能并**装配**技能。
+     * 给一张卡授予天赋 / 技能（契约 §94 起**授予即装配**，技能不再需要额外的 equipSkill 调用）。
      *
-     * 为什么必须 `equipSkill`：`grantSkill` 落的状态是 `UNEQUIPPED`，不装配界面上就看不出
-     * 「装备了技能」——用户验收的时候正是看这个。
-     *
-     * 幂等：已有的天赋行不再授予（`grantTalent` 重复授予会 40934）；技能行存在就直接装配
-     * （`equipSkill` 对已装配的行幂等）。
+     * <p>幂等：已授予的天赋 / 技能跳过（重复授予会 `40934`；已解除的历史行会被重新激活，
+     * 种子不会重复调用它们）。**每条能力单独 try**：某条超槽位（`40933`）或定义缺失时只跳过它，
+     * 不连累同卡的其它能力——旧写法一个异常就会让整张卡剩下的能力全部不种。
      */
     private void seedAcceptanceCardAbilities(CharacterEntity card, String ownerId,
                                              List<String> talentNames, List<String> skillNames) {
+        CharacterAbilityDtos.CharacterAbilitiesView view;
         try {
-            CharacterAbilityDtos.CharacterAbilitiesView view =
-                    characterAbilityService.abilities(card.getCharacterId(), ownerId);
-            Set<String> grantedTalentIds = new HashSet<>();
-            for (CharacterAbilityDtos.CharacterTalentView row : view.talents()) {
-                grantedTalentIds.add(row.talentId());
-            }
-            Map<String, String> skillRowIds = new LinkedHashMap<>();
-            for (CharacterAbilityDtos.CharacterSkillView row : view.skills()) {
-                skillRowIds.putIfAbsent(row.skillId(), row.characterSkillId());
-            }
-            for (String talentName : talentNames) {
-                String talentId = talentIdByName(talentName);
-                if (talentId == null) {
-                    log.warn("验收天赋「{}」跳过：定义不存在", talentName);
-                    continue;
-                }
-                if (grantedTalentIds.contains(talentId)) {
-                    continue;
-                }
-                characterAbilityService.grantTalent(card.getCharacterId(), ownerId,
-                        new CharacterAbilityDtos.GrantTalentRequest(talentId));
-            }
-            for (String skillName : skillNames) {
-                String skillId = skillIdByName(skillName);
-                if (skillId == null) {
-                    log.warn("验收技能「{}」跳过：定义不存在", skillName);
-                    continue;
-                }
-                String rowId = skillRowIds.get(skillId);
-                if (rowId == null) {
-                    rowId = characterAbilityService.grantSkill(card.getCharacterId(), ownerId,
-                            new CharacterAbilityDtos.GrantSkillRequest(skillId)).characterSkillId();
-                }
-                characterAbilityService.equipSkill(card.getCharacterId(), ownerId, rowId);
-            }
+            view = characterAbilityService.abilities(card.getCharacterId(), ownerId);
         } catch (RuntimeException ex) {
             log.warn("验收卡「{}」的天赋 / 技能跳过：{}", card.getCharacterName(), ex.getMessage());
+            return;
+        }
+        Set<String> grantedTalentIds = new HashSet<>();
+        for (CharacterAbilityDtos.CharacterTalentView row : view.talents()) {
+            if (TalentHoldStatuses.EFFECTIVE.equals(row.status())) {
+                grantedTalentIds.add(row.talentId());
+            }
+        }
+        Set<String> grantedSkillIds = new HashSet<>();
+        for (CharacterAbilityDtos.CharacterSkillView row : view.skills()) {
+            if (SkillHoldStatuses.EQUIPPED.equals(row.status())) {
+                grantedSkillIds.add(row.skillId());
+            }
+        }
+        for (String talentName : talentNames) {
+            String talentId = talentIdByName(talentName);
+            if (talentId == null) {
+                log.warn("验收天赋「{}」跳过：定义不存在", talentName);
+                continue;
+            }
+            if (grantedTalentIds.contains(talentId)) {
+                continue;
+            }
+            try {
+                characterAbilityService.grantTalent(card.getCharacterId(), ownerId,
+                        new CharacterAbilityDtos.GrantTalentRequest(talentId));
+            } catch (RuntimeException ex) {
+                log.warn("验收天赋「{}」跳过：{}", talentName, ex.getMessage());
+            }
+        }
+        for (String skillName : skillNames) {
+            String skillId = skillIdByName(skillName);
+            if (skillId == null) {
+                log.warn("验收技能「{}」跳过：定义不存在", skillName);
+                continue;
+            }
+            if (grantedSkillIds.contains(skillId)) {
+                continue;
+            }
+            try {
+                // 契约 §94.2：授予即装配，不再调 equipSkill
+                characterAbilityService.grantSkill(card.getCharacterId(), ownerId,
+                        new CharacterAbilityDtos.GrantSkillRequest(skillId));
+            } catch (RuntimeException ex) {
+                log.warn("验收技能「{}」跳过：{}", skillName, ex.getMessage());
+            }
         }
     }
 

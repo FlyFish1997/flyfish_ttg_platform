@@ -2076,12 +2076,14 @@ export interface CharacterItemsView {
 // ---------- 角色卡天赋 / 技能（契约 §37.3，-b）----------
 
 /**
- * 角色卡上的一条**天赋**（`CharacterTalentView`，契约 §37.3）。
+ * 角色卡上的一条**天赋**（`CharacterTalentView`，契约 §37.3，§94.2 加图标 / 描述）。
  *
- * - `status` 取字典 **`TALENT_HOLD_STATUS`**：`EFFECTIVE` 生效 / `INVALID` 失效（天赋不可拆装）；
+ * - `status` 取字典 **`TALENT_HOLD_STATUS`**：`EFFECTIVE` 已授予（生效）/ `INVALID` 已解除授予；
  * - `sourceType` 取字典 **`ABILITY_SOURCE`**：`RACE` 种族自带 / `PROFESSION` 职业自带 / `MANUAL` 手动授予；
  *   `sourceId` 在 RACE 时是 `raceId`、PROFESSION 时是 `professionId`、MANUAL 为 `null`；
- * - `effects` 与定义同形（`T_ATTR_VALUE`，本批只存不算）。
+ * - `effects` 与定义同形（`T_ATTR_VALUE`，本批只存不算）；
+ * - `iconUrl` 是**生效值**（契约 §25 R4：没自定义就是默认天赋图标，**永不为 `null`**），
+ *   `iconIsDefault` 说它是不是默认图——前端不按类型拼文件名（那是第二份映射）。
  */
 export interface CharacterTalentView {
   characterTalentId: string
@@ -2097,13 +2099,20 @@ export interface CharacterTalentView {
   status: string
   createdAt: string | null
   updatedAt: string | null
+  /** 图标**生效值**（§25 R4；定义缺失时是默认天赋图标）。 */
+  iconUrl: string
+  /** `true` = 没有自定义图标。 */
+  iconIsDefault: boolean
+  /** 天赋描述（详情抽屉用；定义缺失时 `null`）。 */
+  description?: string | null
 }
 
 /**
- * 角色卡上的一条**技能**（`CharacterSkillView`，契约 §37.3）。
+ * 角色卡上的一条**技能**（`CharacterSkillView`，契约 §37.3，§94.2 加图标 / 描述 / 距离）。
  *
- * - `status` 取字典 **`SKILL_HOLD_STATUS`**：`EQUIPPED` 已装配 / `UNEQUIPPED` 已拆下（技能可拆装）；
- * - 消耗两字段与技能定义同口径（`costPointType` 为空 = 不消耗点数，`costAmount` 0）。
+ * - `status` 取字典 **`SKILL_HOLD_STATUS`**：`EQUIPPED` 已授予（装配即授予）/ `UNEQUIPPED` 已解除授予；
+ * - 消耗两字段与技能定义同口径（`costPointType` 为空 = 不消耗点数，`costAmount` 0）；
+ * - `iconUrl` 是**生效值**（没自定义就是默认技能图标，永不为 `null`）。
  */
 export interface CharacterSkillView {
   characterSkillId: string
@@ -2126,13 +2135,29 @@ export interface CharacterSkillView {
   status: string
   createdAt: string | null
   updatedAt: string | null
+  /** 图标**生效值**（§25 R4；定义缺失时是默认技能图标）。 */
+  iconUrl: string
+  /** `true` = 没有自定义图标。 */
+  iconIsDefault: boolean
+  /** 技能描述（详情抽屉用；定义缺失时 `null`）。 */
+  description?: string | null
+  /** 释放距离（`0` = 只作用于自身；定义缺失时 `null`）。 */
+  useRange?: number | null
+  /** 作用距离（`0` = 只作用释放点那一格）。 */
+  effectRange?: number | null
+  /** 必然先手 `0/1`。 */
+  firstStrike?: number | null
 }
 
 /**
- * 角色卡天赋 / 技能面板的一次读（契约 §37.3 `GET /api/characters/{characterId}/abilities`）。
+ * 角色卡天赋 / 技能面板的一次读（契约 §37.3 / §94.3）。
  *
  * `skillSlotLimit` 取**卡当前职业**的 `skill_slot_limit`（库内空 / 无职业 → **3**）；
- * `equippedSkillCount` 由后端算（`EQUIPPED` 行数）；装配时超上限 → `40933`。
+ * `equippedSkillCount` 由后端算（已授予的技能行数，契约 §94 起 = 占槽行数）；
+ * 授予时超上限 → `40933`。
+ *
+ * `skippedSkills`：**只有刷新同步（refresh）会填**，GET 恒空数组——自带技能因剩余槽位不足
+ * 没有授予的那些，界面据此点名提示（契约 §94.3 第 4 条）。
  */
 export interface CharacterAbilitiesView {
   characterId: string
@@ -2140,6 +2165,13 @@ export interface CharacterAbilitiesView {
   equippedSkillCount: number
   talents: CharacterTalentView[]
   skills: CharacterSkillView[]
+  skippedSkills?: SkippedSkillView[]
+}
+
+/** 刷新同步时因槽位不足没有授予的自带技能（契约 §94.3）。 */
+export interface SkippedSkillView {
+  skillId: string
+  skillName: string | null
 }
 
 // ---------- 仓库（契约 §31.4）----------

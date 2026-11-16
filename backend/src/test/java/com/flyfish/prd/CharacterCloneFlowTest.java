@@ -1172,16 +1172,12 @@ class CharacterCloneFlowTest extends AbstractApiTest {
         return data(resp).get("characterSkillId").toString();
     }
 
+    /** 解除授予天赋（契约 §94：拆下即解除授予）。 */
     private void disableTalent(String token, String cardId, String rowId) {
         ResponseEntity<Map> resp = post(
-                "/api/characters/" + cardId + "/talents/" + rowId + "/disable", null, token);
-        assertThat(resp.getStatusCode()).as("禁用天赋应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
-    }
-
-    private void equipSkill(String token, String cardId, String rowId) {
-        ResponseEntity<Map> resp = post(
-                "/api/characters/" + cardId + "/skills/" + rowId + "/equip", null, token);
-        assertThat(resp.getStatusCode()).as("装配技能应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+                "/api/characters/" + cardId + "/talents/" + rowId + "/revoke", null, token);
+        assertThat(resp.getStatusCode()).as("解除授予天赋应当成功：%s", resp.getBody())
+                .isEqualTo(HttpStatus.OK);
     }
 
     /** 物品齐全的一套内容：装备中的背包 / 武器 + 散放可堆叠 3 个 + 一条已移除的武器。 */
@@ -1207,7 +1203,6 @@ class CharacterCloneFlowTest extends AbstractApiTest {
         String skillB = createSkill(adminToken, "克隆技能乙");
         String skillRowA = grantSkill(ownerToken, cardId, skillA);
         String skillRowB = grantSkill(ownerToken, cardId, skillB);
-        equipSkill(ownerToken, cardId, skillRowA);
         return new AbilityContent(talentRowA, talentRowB, skillRowA, skillRowB);
     }
 

@@ -50,16 +50,14 @@ class CampaignCharacterLockFlowTest extends AbstractApiTest {
         assertLocked(post("/api/characters/" + world.characterId() + "/items/it_x_" + suffix + "/remove",
                 null, world.playerToken()));
 
-        // 技能 / 天赋（5 条）
+        // 技能 / 天赋（4 条；契约 §94 起「装配 / 拆下」合并成「授予 / 解除授予」）
         assertLocked(post("/api/characters/" + world.characterId() + "/skills",
                 Map.of("skillId", "sk_x_" + suffix), world.playerToken()));
-        assertLocked(post("/api/characters/" + world.characterId() + "/skills/cs_x_" + suffix + "/equip",
-                null, world.playerToken()));
-        assertLocked(post("/api/characters/" + world.characterId() + "/skills/cs_x_" + suffix + "/unequip",
+        assertLocked(post("/api/characters/" + world.characterId() + "/skills/cs_x_" + suffix + "/revoke",
                 null, world.playerToken()));
         assertLocked(post("/api/characters/" + world.characterId() + "/talents",
                 Map.of("talentId", "ta_x_" + suffix), world.playerToken()));
-        assertLocked(post("/api/characters/" + world.characterId() + "/talents/ct_x_" + suffix + "/disable",
+        assertLocked(post("/api/characters/" + world.characterId() + "/talents/ct_x_" + suffix + "/revoke",
                 null, world.playerToken()));
 
         // 刷新同步也会改天赋 / 技能行

@@ -1698,64 +1698,60 @@ export const characterItemApi = {
 }
 
 /**
- * 角色卡**天赋 / 技能**（契约 **§37.3**，-b）。8 个端点：
- * 查看 / 授予天赋 / 天赋禁用 / 天赋启用 / 授予技能 / 装配 / 拆下 / 刷新同步。
+ * 角色卡**天赋 / 技能**（契约 **§37.3**，-b；**契约 §94** 起「授予即装配」）。6 个写读端点：
+ * 查看 / 授予天赋 / 解除授予天赋 / 授予技能 / 解除授予技能 / 刷新同步。
  *
- * 三条口径（照抄 §37.3 / §37.4，别在面板里另算）：
+ * 三条口径（照抄 §94，别在面板里另算）：
  * 1. **权限全部「卡主」**（NPC 卡主 = 店家、玩家卡主 = 玩家；同一套 `/api/characters/{id}/...`）：
  *    非卡主 → `40302`；卡不存在 / 类别不符 → `40406`；
- * 2. **不提供收回 / 删除行**：天赋只能「禁用 / 启用」（`EFFECTIVE ↔ INVALID`），技能只能「拆下 / 装配」
- *    （`UNEQUIPPED ↔ EQUIPPED`）；**重新授予同一能力仍 `40934`**（失效 / 拆下的行也算"已拥有"）；
- * 3. **刷新同步只自动加 RACE / PROFESSION 来源**（§37.4）：卡上没有行就补（天赋 `EFFECTIVE`、
- *    技能 `UNEQUIPPED`），来源不在目标集合就把来源行置失效 / 拆下（不删行）；`MANUAL` 行永不被自动改动，
- *    **不恢复手动禁用、不自动装配**。
+ * 2. **授予即装配**（§94.2）：天赋授予即 `EFFECTIVE`、技能授予即 `EQUIPPED` 并**当场判职业槽位上限**
+ *    （超了 `40933`）；「解除授予」= 行置 `INVALID` / `UNEQUIPPED` 并腾出槽位，**之后可重新授予**
+ *    （旧行被重新激活，不再 `40934`）。`40934` 只在**当前已授予**时触发；
+ * 3. **刷新同步只自动加 RACE / PROFESSION 来源**（§37.4 / §94.3）：卡上没有行就补并**直接授予**
+ *    （技能占槽，剩余槽位不足的跳过并在 `skippedSkills` 点名），来源不在目标集合就解除授予（不删行）；
+ *    `MANUAL` 行永不被自动改动。
  *
  * 写接口响应形状契约未冻结 → 返回 `unknown`；面板一律**重读** {@link get}（{@link refresh} 除外：
- * §37.3 明确它返回与 GET 同一形状）。
+ * 它返回与 GET 同一形状，另带 `skippedSkills`）。
  */
 export const characterAbilityApi = {
-  /** 面板读：`{characterId, skillSlotLimit, equippedSkillCount, talents, skills}`（行按 `createdAt` 升序）。 */
+  /**
+   * 面板读：`{characterId, skillSlotLimit, equippedSkillCount, talents, skills, skippedSkills}`（行按 `createdAt` 升序；
+   * `skippedSkills` 只有 refresh 会填，这里恒空数组）。
+   */
   get: (characterId: string) =>
     http.get<CharacterAbilitiesView>(`/api/characters/${characterId}/abilities`),
 
-  /** 授予天赋（手动）：定义必须启用（否则 `40000`）；已有同一天赋行（任意状态）→ `40934`。 */
+  /**
+   * 授予天赋：定义必须启用（否则 `40000`）；**当前已授予** → `40934`；
+   * 已解除的旧行会被**重新激活**（不报错）。
+   */
   grantTalent: (characterId: string, talentId: string, campaignId?: string) =>
     http.post<unknown>(withCampaign(`/api/characters/${characterId}/talents`, campaignId), { talentId }),
 
-  /** 天赋禁用（`EFFECTIVE → INVALID`，**幂等**）；行不存在 / 不属于该卡 → `40424`。 */
-  talentDisable: (characterId: string, characterTalentId: string, campaignId?: string) =>
+  /** **解除授予**天赋（`EFFECTIVE → INVALID`，**幂等**）；行不存在 / 不属于该卡 → `40424`。 */
+  revokeTalent: (characterId: string, characterTalentId: string, campaignId?: string) =>
     http.post<unknown>(
-      withCampaign(`/api/characters/${characterId}/talents/${characterTalentId}/disable`, campaignId)
+      withCampaign(`/api/characters/${characterId}/talents/${characterTalentId}/revoke`, campaignId)
     ),
 
-  /** 天赋启用（`INVALID → EFFECTIVE`，**幂等**）；同上 `40424`。 */
-  talentEnable: (characterId: string, characterTalentId: string, campaignId?: string) =>
-    http.post<unknown>(
-      withCampaign(`/api/characters/${characterId}/talents/${characterTalentId}/enable`, campaignId)
-    ),
-
-  /** 授予技能（手动）：定义必须启用；已有同一技能行 → `40934`；新行 `UNEQUIPPED`。 */
+  /**
+   * 授予技能：**授予即装配**（§94.2）。定义必须启用；当前已授予 → `40934`；
+   * **槽位上限 = 卡职业 `skill_slot_limit`（空 / 无职业 → 3），超上限 → `40933`**。
+   */
   grantSkill: (characterId: string, skillId: string, campaignId?: string) =>
     http.post<unknown>(withCampaign(`/api/characters/${characterId}/skills`, campaignId), { skillId }),
 
-  /**
-   * 装配技能：定义必须启用（`40000`）；已装配幂等 200；
-   * **装配数上限 = 卡职业 `skill_slot_limit`（空 / 无职业 → 3），超上限 → `40933`**。
-   */
-  equip: (characterId: string, characterSkillId: string, campaignId?: string) =>
+  /** **解除授予**技能（`EQUIPPED → UNEQUIPPED`，**幂等**，腾出槽位）；行不存在 → `40424`。 */
+  revokeSkill: (characterId: string, characterSkillId: string, campaignId?: string) =>
     http.post<unknown>(
-      withCampaign(`/api/characters/${characterId}/skills/${characterSkillId}/equip`, campaignId)
-    ),
-
-  /** 拆下技能（`EQUIPPED → UNEQUIPPED`，**幂等**）；行不存在 → `40424`。 */
-  unequip: (characterId: string, characterSkillId: string, campaignId?: string) =>
-    http.post<unknown>(
-      withCampaign(`/api/characters/${characterId}/skills/${characterSkillId}/unequip`, campaignId)
+      withCampaign(`/api/characters/${characterId}/skills/${characterSkillId}/revoke`, campaignId)
     ),
 
   /**
-   * **刷新同步**（§37.4 规则 1–4）：按卡当前种族 / 职业的**启用**自带清单补行、把不在目标集合的
-   * RACE / PROFESSION 来源行置失效（天赋）/ 拆下（技能）；`MANUAL` 行不动。返回与 {@link get} 同一形状。
+   * **刷新同步**（§37.4 规则 1–4 + §94.3）：按卡当前种族 / 职业的**启用**自带清单补行并**直接授予**
+   * （技能占槽，剩余槽位不足的不授予、记进 `skippedSkills`）；来源不在目标集合的行解除授予；
+   * `MANUAL` 行不动。返回与 {@link get} 同一形状。
    */
   refresh: (characterId: string, campaignId?: string) =>
     http.post<CharacterAbilitiesView>(

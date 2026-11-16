@@ -37,20 +37,29 @@ public final class CharacterAbilityDtos {
 
     /**
      * 角色卡能力面板视图（GET / refresh 同一形状）：
-     * `{characterId, skillSlotLimit, equippedSkillCount, talents, skills}`。
+     * `{characterId, skillSlotLimit, equippedSkillCount, talents, skills, skippedSkills}`。
      *
      * `skillSlotLimit` = 卡**当前职业**的 `skill_slot_limit`（库内空 / 无职业 → 3）；
-     * `equippedSkillCount` = 当前 `EQUIPPED` 的技能行数。两个一起给，前端才能直接显示「2 / 3」。
+     * `equippedSkillCount` = 当前**已授予**的技能行数（契约 §94：授予即装配，行在 = 已授予）。
+     * 两个一起给，前端才能直接显示「2 / 3」。
+     *
+     * `skippedSkills`：**只有 refresh 会填**（GET 恒空数组）。刷新同步时自带技能超过剩余槽位、
+     * 因而不授予的那些，点名返回给界面提示（契约 §94.3 第 4 条）。
      */
     public record CharacterAbilitiesView(
             String characterId,
             Integer skillSlotLimit,
             Integer equippedSkillCount,
             List<CharacterTalentView> talents,
-            List<CharacterSkillView> skills) {
+            List<CharacterSkillView> skills,
+            List<SkippedSkillView> skippedSkills) {
     }
 
-    /** 角色天赋行视图：契约 §37.3 的 12 项。 */
+    /** 刷新同步时因**槽位不足**没有授予的自带技能（契约 §94.3）：`{skillId, skillName}`。 */
+    public record SkippedSkillView(String skillId, String skillName) {
+    }
+
+    /** 角色天赋行视图：契约 §37.3 的 12 项 + 图标两项 + 描述（契约 §94.2）。 */
     public record CharacterTalentView(
             String characterTalentId,
             String talentId,
@@ -63,7 +72,13 @@ public final class CharacterAbilityDtos {
             String sourceId,
             String status,
             LocalDateTime createdAt,
-            LocalDateTime updatedAt) {
+            LocalDateTime updatedAt,
+            /** 图标**生效值**（默认素材通用规则 §25 R4：没自定义就是默认天赋图标，永不为 `null`）。 */
+            String iconUrl,
+            /** `true` = 这个天赋没有自定义图标，`iconUrl` 是默认图（§25 R4）。 */
+            boolean iconIsDefault,
+            /** 天赋描述（详情抽屉用；定义物理缺失时为 `null`）。 */
+            String description) {
 
         static CharacterTalentView of(CharacterTalentEntity row, TalentDtos.TalentView definition) {
             return new CharacterTalentView(
@@ -74,13 +89,20 @@ public final class CharacterAbilityDtos {
                     definition == null ? null : definition.effectDesc(),
                     definition == null ? List.of() : definition.effects(),
                     row.getSourceType(), row.getSourceId(), row.getStatus(),
-                    row.getCreatedAt(), row.getUpdatedAt());
+                    row.getCreatedAt(), row.getUpdatedAt(),
+                    // 生效值 + 是否默认（§25 R3 / R4）。解析只走 DefaultAssets，不在这里重写「空白补默认图」
+                    definition == null
+                            ? com.flyfish.prd.asset.DefaultAssets.defaultTalentIconUrl()
+                            : definition.iconUrl(),
+                    definition == null || definition.iconIsDefault(),
+                    definition == null ? null : definition.talentDesc());
         }
     }
 
     /**
      * 角色技能行视图：契约 §37.3 的 14 项 + 的 `buffDurationRounds`（15 项，
-     * 按定义字段顺序落在 `costAmount` 与 `effects` 之间）。
+     * 按定义字段顺序落在 `costAmount` 与 `effects` 之间）
+     * + 界面展示用的定义字段（契约 §94.2：图标两项 + 描述 + 释放距离 / 作用距离 / 必然先手）。
      */
     public record CharacterSkillView(
             String characterSkillId,
@@ -97,7 +119,19 @@ public final class CharacterAbilityDtos {
             String sourceId,
             String status,
             LocalDateTime createdAt,
-            LocalDateTime updatedAt) {
+            LocalDateTime updatedAt,
+            /** 图标**生效值**（默认素材通用规则 §25 R4：没自定义就是默认技能图标，永不为 `null`）。 */
+            String iconUrl,
+            /** `true` = 这个技能没有自定义图标，`iconUrl` 是默认图（§25 R4）。 */
+            boolean iconIsDefault,
+            /** 技能描述（详情抽屉用；定义物理缺失时为 `null`）。 */
+            String description,
+            /** 释放距离（契约 §59 / §77：0 = 只作用于自身；契约 §94.2 加进视图）。 */
+            Integer useRange,
+            /** 作用距离（契约 §76.2：0 = 只作用释放点那一格）。 */
+            Integer effectRange,
+            /** 必然先手（契约 §52.5：0/1）。 */
+            Integer firstStrike) {
 
         static CharacterSkillView of(CharacterSkillEntity row, SkillDtos.SkillView definition) {
             return new CharacterSkillView(
@@ -111,7 +145,15 @@ public final class CharacterAbilityDtos {
                     definition == null ? null : definition.buffDurationRounds(),
                     definition == null ? List.of() : definition.effects(),
                     row.getSourceType(), row.getSourceId(), row.getStatus(),
-                    row.getCreatedAt(), row.getUpdatedAt());
+                    row.getCreatedAt(), row.getUpdatedAt(),
+                    definition == null
+                            ? com.flyfish.prd.asset.DefaultAssets.defaultSkillIconUrl()
+                            : definition.iconUrl(),
+                    definition == null || definition.iconIsDefault(),
+                    definition == null ? null : definition.skillDesc(),
+                    definition == null ? null : definition.useRange(),
+                    definition == null ? null : definition.effectRange(),
+                    definition == null ? null : definition.firstStrike());
         }
     }
 

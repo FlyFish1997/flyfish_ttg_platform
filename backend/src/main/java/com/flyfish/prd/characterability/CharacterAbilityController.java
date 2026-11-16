@@ -11,18 +11,23 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 角色卡能力接口（契约 §37.3 契约 §40 加 1 个只读端点共 9 个）。前缀 **`/api/characters/{characterId}`**：
+ * 角色卡能力接口（契约 §94 起共 **6 个写读端点 + 1 个只读端点**）。前缀 **`/api/characters/{characterId}`**：
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
  * | GET | `/abilities` | 卡主 |
  * | POST | `/talents` | 卡主（授予天赋） |
- * | POST | `/talents/{characterTalentId}/disable` `/enable` | 卡主 |
- * | POST | `/skills` | 卡主（授予技能） |
- * | POST | `/skills/{characterSkillId}/equip` `/unequip` | 卡主 |
+ * | POST | `/talents/{characterTalentId}/revoke` | 卡主（**解除授予**） |
+ * | POST | `/skills` | 卡主（授予技能 = 装配，判槽位上限） |
+ * | POST | `/skills/{characterSkillId}/revoke` | 卡主（**解除授予**） |
  * | POST | `/skills/{characterSkillId}/cast` | **卡主**，或该角色进行中战役的店家 / 管理员（契约 §39，§39.3） |
  * | GET | `/effective-attrs` | **卡主**，或该角色未结束战役的店家 / 管理员（契约 §40，§40.3） |
  * | POST | `/abilities/refresh` | 卡主（按种族 / 职业自带同步） |
+ *
+ * <p><b>契约 §94 的改动</b>（用户 2026-11-17：「不区分授予与装配的区别，授予即装配，拆下即解除授予」）：
+ * 旧的 `talents/{id}/disable|enable` 与 `skills/{id}/equip|unequip` 四个端点**下线**，换成两个
+ * `revoke`；授予端点自己就把状态落到「生效 / 已装配」并判槽位上限。语义只有两条：
+ * **授予 = 装上**、**解除授予 = 卸下并腾出槽位**。
  *
  * **这些端点一个 `@PreAuthorize` 都没有**：与 {@code CharacterItemController} 同一做法——权限轴
  * 只有归属一条，由服务层走 {@code CharacterService.requireOwnedByAnyKind} 判（卡不存在 / 不可见 →
@@ -81,8 +86,8 @@ public class CharacterAbilityController {
     /**
      * 授予天赋 `{talentId}`（**店家内部渠道**，业务规则 §26 R8）。
      *
-     * 定义须启用；已拥有（含失效）→ `40934`；**玩家卡直接调用 → `40309`**
-     * （玩家卡的能力必须先在「技能天赋商城」购买、再从「我的待授予」授予）。
+     * 定义须启用；**当前已授予** → `40934`（已解除的旧行会被重新激活，不报错）；
+     * **玩家卡直接调用 → `40309`**（玩家卡的能力必须先在「技能天赋商城」购买、再从「我的待授予」授予）。
      */
     @PostMapping("/{characterId}/talents")
     public ApiResponse<CharacterAbilityDtos.CharacterTalentView> grantTalent(
@@ -92,28 +97,20 @@ public class CharacterAbilityController {
                 characterId, CurrentUser.id(), isAdmin(), request));
     }
 
-    /** 禁用天赋（幂等）：行 → 失效；行不存在 / 不属于该卡 → `40424`。 */
-    @PostMapping("/{characterId}/talents/{characterTalentId}/disable")
-    public ApiResponse<CharacterAbilityDtos.CharacterTalentView> disableTalent(
+    /** **解除授予**天赋（幂等，契约 §94.2 第 2 条）：行 → 失效；行不存在 / 不属于该卡 → `40424`。 */
+    @PostMapping("/{characterId}/talents/{characterTalentId}/revoke")
+    public ApiResponse<CharacterAbilityDtos.CharacterTalentView> revokeTalent(
             @PathVariable String characterId,
             @PathVariable String characterTalentId) {
-        return ApiResponse.ok(characterAbilityService.disableTalent(
-                characterId, CurrentUser.id(), characterTalentId));
-    }
-
-    /** 启用天赋（幂等）。 */
-    @PostMapping("/{characterId}/talents/{characterTalentId}/enable")
-    public ApiResponse<CharacterAbilityDtos.CharacterTalentView> enableTalent(
-            @PathVariable String characterId,
-            @PathVariable String characterTalentId) {
-        return ApiResponse.ok(characterAbilityService.enableTalent(
+        return ApiResponse.ok(characterAbilityService.revokeTalent(
                 characterId, CurrentUser.id(), characterTalentId));
     }
 
     /**
      * 授予技能 `{skillId}`（**店家内部渠道**，业务规则 §26 R8）。
      *
-     * 定义须启用；已拥有（含已拆下）→ `40934`；**玩家卡直接调用 → `40309`**；新行未装配。
+     * **授予即装配**（契约 §94.2 第 1 条）：新行直接「已装配」，并在授予时判职业槽位上限；
+     * 超上限 → `40933`。当前已授予 → `40934`（已解除的旧行会被重新激活）。
      */
     @PostMapping("/{characterId}/skills")
     public ApiResponse<CharacterAbilityDtos.CharacterSkillView> grantSkill(
@@ -123,21 +120,12 @@ public class CharacterAbilityController {
                 characterId, CurrentUser.id(), isAdmin(), request));
     }
 
-    /** 装配技能（幂等）：定义须启用；超职业 `skill_slot_limit` → `40933`。 */
-    @PostMapping("/{characterId}/skills/{characterSkillId}/equip")
-    public ApiResponse<CharacterAbilityDtos.CharacterSkillView> equipSkill(
+    /** **解除授予**技能（幂等，契约 §94.2 第 1 条）：腾出槽位；行不存在 / 不属于该卡 → `40424`。 */
+    @PostMapping("/{characterId}/skills/{characterSkillId}/revoke")
+    public ApiResponse<CharacterAbilityDtos.CharacterSkillView> revokeSkill(
             @PathVariable String characterId,
             @PathVariable String characterSkillId) {
-        return ApiResponse.ok(characterAbilityService.equipSkill(
-                characterId, CurrentUser.id(), characterSkillId));
-    }
-
-    /** 拆下技能（幂等）。 */
-    @PostMapping("/{characterId}/skills/{characterSkillId}/unequip")
-    public ApiResponse<CharacterAbilityDtos.CharacterSkillView> unequipSkill(
-            @PathVariable String characterId,
-            @PathVariable String characterSkillId) {
-        return ApiResponse.ok(characterAbilityService.unequipSkill(
+        return ApiResponse.ok(characterAbilityService.revokeSkill(
                 characterId, CurrentUser.id(), characterSkillId));
     }
 

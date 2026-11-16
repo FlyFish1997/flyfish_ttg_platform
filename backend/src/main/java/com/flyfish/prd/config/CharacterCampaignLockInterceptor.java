@@ -21,9 +21,9 @@ import java.util.regex.Pattern;
  *   <li>`POST /api/characters/{id}/items`（加物品）；</li>
  *   <li>`POST /api/characters/{id}/items/{ci}/equip|unequip|remove`；</li>
  *   <li>`POST /api/characters/{id}/skills`（授予）；</li>
- *   <li>`POST /api/characters/{id}/skills/{cs}/equip|unequip`；</li>
+ *   <li>`POST /api/characters/{id}/skills/{cs}/revoke`（解除授予，契约 §94 起替代 equip / unequip）；</li>
  *   <li>`POST /api/characters/{id}/talents`（授予）；</li>
- *   <li>`POST /api/characters/{id}/talents/{ct}/enable|disable`；</li>
+ *   <li>`POST /api/characters/{id}/talents/{ct}/revoke`（解除授予，契约 §94 起替代 enable / disable）；</li>
  *   <li>`POST /api/characters/{id}/abilities/refresh`（刷新同步也是改天赋 / 技能行）。</li>
  * </ul>
  *
@@ -40,11 +40,12 @@ public class CharacterCampaignLockInterceptor implements HandlerInterceptor {
     /**
      * `/api/characters/{characterId}/{items|skills|talents}[/{rowId}[/{action}]]`。
      *
-     * <p>`action` 只认管理动作：`equip|unequip|remove|enable|disable`。同一层级的
+     * <p>`action` 只认管理动作：`equip|unequip|remove|enable|disable|revoke`。同一层级的
      * `use` / `cast` 因此不会命中（它们是「使用」而非「调整」）。
      */
     private static final Pattern LOCKED_CARD_WRITE = Pattern.compile(
-            "^/api/characters/([^/]+)/(items|skills|talents)(?:/[^/]+)?(?:/(equip|unequip|remove|enable|disable))?$");
+            "^/api/characters/([^/]+)/(items|skills|talents)(?:/[^/]+)?"
+                    + "(?:/(equip|unequip|remove|enable|disable|revoke))?$");
 
     /** `/api/characters/{characterId}/abilities/refresh`（刷新同步会改行）。 */
     private static final Pattern LOCKED_ABILITY_REFRESH = Pattern.compile(

@@ -100,11 +100,10 @@ class CharacterCapFormulaFlowTest extends AbstractApiTest {
         grantTalent(shop, cardId, talentId);
         assertCaps(shop, cardId, 49, 37, "天赋 +1 体质");
 
-        // 常驻三路（已装配被动技能 +2 体质）
+        // 常驻三路（已授予的被动技能 +2 体质；契约 §94 起授予即装配）
         String passiveId = createSkill(admin, "公式被动", "PASSIVE", List.of(
                 effect("CONSTITUTION", 2)));
-        String passiveRow = grantSkill(shop, cardId, passiveId);
-        equipSkill(shop, cardId, passiveRow);
+        grantSkill(shop, cardId, passiveId);
         assertCaps(shop, cardId, 51, 37, "被动技能 +2 体质");
 
         // 常驻三路（已装备物品 +3 体质 —— 先装背包才能散放武器）
@@ -199,12 +198,12 @@ class CharacterCapFormulaFlowTest extends AbstractApiTest {
         assertCaps(shop, cardId, 26, 21, "EFFECTIVE 天赋：体质 +4、精神 −1");
 
         disableTalent(shop, cardId, talentRow);
-        assertCaps(shop, cardId, 22, 22, "禁用后立即不计入（下一次重算即生效）");
+        assertCaps(shop, cardId, 22, 22, "解除授予后立即不计入（下一次重算即生效）");
     }
 
     // ==================== 五、常驻三路：被动技能 ====================
 
-    /** 被动技能**只有装配才计入**：授予（未装配）不动上限、装配后计入、拆下后还原。 */
+    /** 被动技能**授予即计入**（契约 §94：授予即装配）：授予后计入、解除授予后还原。 */
     @Test
     void passiveSkillOnlyCountsWhileEquipped() {
         String admin = createUserAndLogin("it_b96_skladm_" + suffix, Roles.ADMIN);
@@ -214,13 +213,10 @@ class CharacterCapFormulaFlowTest extends AbstractApiTest {
         String passiveId = createSkill(admin, "上限被动", "PASSIVE",
                 List.of(effect("CONSTITUTION", 5)));
         String passiveRow = grantSkill(shop, cardId, passiveId);
-        assertCaps(shop, cardId, 22, 22, "已授予但未装配 → 不计入");
+        assertCaps(shop, cardId, 27, 22, "授予即装配 → 体质 +5");
 
-        equipSkill(shop, cardId, passiveRow);
-        assertCaps(shop, cardId, 27, 22, "装配被动技能 → 体质 +5");
-
-        unequipSkill(shop, cardId, passiveRow);
-        assertCaps(shop, cardId, 22, 22, "拆下 → 立即不计入");
+        revokeSkill(shop, cardId, passiveRow);
+        assertCaps(shop, cardId, 22, 22, "解除授予 → 立即不计入");
     }
 
     // ==================== 六、常驻三路：物品 ====================
@@ -600,8 +596,8 @@ class CharacterCapFormulaFlowTest extends AbstractApiTest {
 
     private void disableTalent(String shopToken, String cardId, String characterTalentId) {
         ResponseEntity<Map> resp = post(
-                "/api/characters/" + cardId + "/talents/" + characterTalentId + "/disable", null, shopToken);
-        assertThat(resp.getStatusCode()).as("禁用天赋应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+                "/api/characters/" + cardId + "/talents/" + characterTalentId + "/revoke", null, shopToken);
+        assertThat(resp.getStatusCode()).as("解除授予天赋应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
     }
 
     private String createSkill(String adminToken, String name, String skillType,
@@ -620,16 +616,12 @@ class CharacterCapFormulaFlowTest extends AbstractApiTest {
         return data(resp).get("characterSkillId").toString();
     }
 
-    private void equipSkill(String shopToken, String cardId, String characterSkillId) {
+    /** 解除授予技能（契约 §94：拆下即解除授予）。 */
+    private void revokeSkill(String shopToken, String cardId, String characterSkillId) {
         ResponseEntity<Map> resp = post(
-                "/api/characters/" + cardId + "/skills/" + characterSkillId + "/equip", null, shopToken);
-        assertThat(resp.getStatusCode()).as("装配技能应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
-    }
-
-    private void unequipSkill(String shopToken, String cardId, String characterSkillId) {
-        ResponseEntity<Map> resp = post(
-                "/api/characters/" + cardId + "/skills/" + characterSkillId + "/unequip", null, shopToken);
-        assertThat(resp.getStatusCode()).as("拆下技能应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+                "/api/characters/" + cardId + "/skills/" + characterSkillId + "/revoke", null, shopToken);
+        assertThat(resp.getStatusCode()).as("解除授予技能应当成功：%s", resp.getBody())
+                .isEqualTo(HttpStatus.OK);
     }
 
     private String createItem(String adminToken, String name,

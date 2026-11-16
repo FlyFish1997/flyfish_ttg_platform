@@ -531,11 +531,13 @@ class CharacterStateFlowTest extends AbstractApiTest {
         assertCode(campaignCast(world.token(), world.campaignId(), casterCc,
                 "cs_missing_" + suffix, targetCc), HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
-        // 已授予未装配 → 40000
-        String unequipped = createSkill(admin, "未装配技能", "ACTIVE", null, null, 1,
+        // 已解除授予（契约 §94：拆下即解除授予，行不再是 EQUIPPED）→ 40000
+        String revokedSkill = createSkill(admin, "已解除技能", "ACTIVE", null, null, 1,
                 List.of(effect("STRENGTH", 1))).get("skillId").toString();
-        String unequippedRow = grantSkill(world.token(), caster, unequipped);
-        assertCode(campaignCast(world.token(), world.campaignId(), casterCc, unequippedRow, targetCc),
+        String revokedRow = grantSkill(world.token(), caster, revokedSkill);
+        ok(post("/api/characters/" + caster + "/skills/" + revokedRow + "/revoke", null,
+                world.token()), "解除授予技能");
+        assertCode(campaignCast(world.token(), world.campaignId(), casterCc, revokedRow, targetCc),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
         // 定义停用 → 40423
@@ -1027,11 +1029,9 @@ class CharacterStateFlowTest extends AbstractApiTest {
                 "授予技能应当成功").get("characterSkillId").toString();
     }
 
+    /** 授予技能（契约 §94 起**授予即装配**：一次调用就落到 `EQUIPPED`）。 */
     private String grantAndEquip(String token, String characterId, String skillId) {
-        String rowId = grantSkill(token, characterId, skillId);
-        ok(post("/api/characters/" + characterId + "/skills/" + rowId + "/equip", null, token),
-                "装配技能应当成功");
-        return rowId;
+        return grantSkill(token, characterId, skillId);
     }
 
     /** 直接落库装配（绕过职业装配上限）：只用于「校验矩阵」里一次要装很多个技能的夹具，返回行 id。 */

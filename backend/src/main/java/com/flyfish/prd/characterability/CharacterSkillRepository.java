@@ -20,8 +20,11 @@ public interface CharacterSkillRepository extends JpaRepository<CharacterSkillEn
     Optional<CharacterSkillEntity> findByCharacterSkillIdAndCharacterId(
             String characterSkillId, String characterId);
 
-    /** 这张卡是否已有这个技能（**任意状态**都算已拥有，含已拆下，§37.5）。 */
-    boolean existsByCharacterIdAndSkillId(String characterId, String skillId);
+    /** 按「卡 + 技能定义」取一行（重新授予时复用已解除的历史行，契约 §94.2 第 3 条）。 */
+    Optional<CharacterSkillEntity> findByCharacterIdAndSkillId(String characterId, String skillId);
+
+    /** 这张卡是否**已授予**这个技能（`EQUIPPED`；已解除的行不算，契约 §94.2 第 3 条）。 */
+    boolean existsByCharacterIdAndSkillIdAndStatus(String characterId, String skillId, String status);
 
     /** 该卡当前已装配的技能行数（装配上限判定用，校验第 52 条）。 */
     long countByCharacterIdAndStatus(String characterId, String status);

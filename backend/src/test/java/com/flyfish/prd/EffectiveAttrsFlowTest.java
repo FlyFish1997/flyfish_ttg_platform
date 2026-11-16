@@ -126,16 +126,16 @@ class EffectiveAttrsFlowTest extends AbstractApiTest {
         assertThat(attrMap(ok(get(attrsPath(characterId), world.token()), "生效中"), "effective"))
                 .as("生效中：力量 1 + 5 = 6").containsEntry("strength", 6);
 
-        // 行 → INVALID：下一次查询立即不计入
-        ok(post("/api/characters/" + characterId + "/talents/" + characterTalentId + "/disable", null,
-                world.token()), "禁用天赋行");
-        Map<String, Object> disabled = ok(get(attrsPath(characterId), world.token()), "失效行不计入");
+        // 解除授予 → 下一次查询立即不计入（契约 §94：解除授予 = 不再拥有）
+        ok(post("/api/characters/" + characterId + "/talents/" + characterTalentId + "/revoke", null,
+                world.token()), "解除授予天赋");
+        Map<String, Object> disabled = ok(get(attrsPath(characterId), world.token()), "已解除行不计入");
         assertThat(listOf(disabled, "modifiers")).isEmpty();
         assertThat(attrMap(disabled, "effective")).containsEntry("strength", 1);
 
-        // 行恢复 EFFECTIVE，但定义停用 → 仍不计入
-        ok(post("/api/characters/" + characterId + "/talents/" + characterTalentId + "/enable", null,
-                world.token()), "启用天赋行");
+        // 重新授予（已解除的行被重新激活），但定义停用 → 仍不计入
+        ok(post("/api/characters/" + characterId + "/talents", body("talentId", talentId),
+                world.token()), "重新授予天赋");
         ok(post("/api/talents/" + talentId + "/disable", null, admin), "停用天赋定义");
         assertThat(attrMap(ok(get(attrsPath(characterId), world.token()), "停用定义不计入"), "effective"))
                 .as("定义停用 → 只有基础值").containsEntry("strength", 1);
@@ -149,8 +149,8 @@ class EffectiveAttrsFlowTest extends AbstractApiTest {
     // ==================== 被动技能 ====================
 
     /**
-     * 技能这一路：`EQUIPPED` + 定义 `ENABLED` + `skill_type = PASSIVE` 才并入；
-     * **主动技能装配后不并入**（其效果走施放增益）、定义停用 / 拆下后不计入（§40.4 第 3、8 条）。
+     * 技能这一路：`EQUIPPED`（**授予即装配**，契约 §94）+ 定义 `ENABLED` + `skill_type = PASSIVE` 才并入；
+     * **主动技能授予后不并入**（其效果走施放增益）、定义停用 / 解除授予后不计入（§40.4 第 3、8 条）。
      */
     @Test
     void passiveSkillJoinsOnlyWhenEquippedAndPassiveAndEnabled() {
@@ -162,39 +162,33 @@ class EffectiveAttrsFlowTest extends AbstractApiTest {
         String passiveName = "被动敏捷_" + suffix;
         String passiveId = createSkill(admin, passiveName, "PASSIVE",
                 List.of(effect("AGILITY", 3))).get("skillId").toString();
-        String passiveRowId = grantSkill(world.token(), characterId, passiveId);
+        grantSkill(world.token(), characterId, passiveId);
 
-        // 已授予但未装配 → 不计入
-        assertThat(listOf(ok(get(attrsPath(characterId), world.token()), "未装配"), "modifiers")).isEmpty();
-
-        // 装配 → 计入
-        ok(post("/api/characters/" + characterId + "/skills/" + passiveRowId + "/equip", null,
-                world.token()), "装配被动技能");
-        Map<String, Object> equipped = ok(get(attrsPath(characterId), world.token()), "装配被动技能");
+        // 授予即装配：被动技能立刻并入
+        Map<String, Object> equipped = ok(get(attrsPath(characterId), world.token()), "授予即生效");
         assertThat(modifierValues(listOf(equipped, "modifiers")))
                 .containsOnly(Map.entry("AGILITY", 3));
         assertThat(listOf(equipped, "modifiers").get(0).get("sourceType")).isEqualTo("SKILL");
         assertThat(listOf(equipped, "modifiers").get(0).get("sourceName")).isEqualTo(passiveName);
         assertThat(attrMap(equipped, "effective")).containsEntry("agility", 4);
 
-        // 主动技能：授予 + 装配后**不并入**（反证：否则这里会多出 SPIRIT 9）
+        // 主动技能：授予后**不并入**（反证：否则这里会多出 SPIRIT 9）
         String activeId = createSkill(admin, "主动精神_" + suffix, "ACTIVE",
                 List.of(effect("SPIRIT", 9))).get("skillId").toString();
-        String activeRowId = grantSkill(world.token(), characterId, activeId);
-        ok(post("/api/characters/" + characterId + "/skills/" + activeRowId + "/equip", null,
-                world.token()), "装配主动技能");
+        grantSkill(world.token(), characterId, activeId);
         Map<String, Object> withActive = ok(get(attrsPath(characterId), world.token()), "主动技能不并入");
-        assertThat(listOf(withActive, "modifiers")).as("主动技能装配不产生常驻明细").hasSize(1);
+        assertThat(listOf(withActive, "modifiers")).as("主动技能授予不产生常驻明细").hasSize(1);
         assertThat(attrMap(withActive, "effective")).as("精神仍然是基础 0").containsEntry("spirit", 0);
 
-        // 拆下被动技能 → 立即不计入
-        ok(post("/api/characters/" + characterId + "/skills/" + passiveRowId + "/unequip", null,
-                world.token()), "拆下被动技能");
-        assertThat(listOf(ok(get(attrsPath(characterId), world.token()), "拆下后"), "modifiers")).isEmpty();
+        // 解除授予被动技能 → 立即不计入
+        String passiveRowId = rowIdOfSkill(world.token(), characterId, passiveId);
+        ok(post("/api/characters/" + characterId + "/skills/" + passiveRowId + "/revoke", null,
+                world.token()), "解除授予被动技能");
+        assertThat(listOf(ok(get(attrsPath(characterId), world.token()), "解除授予后"), "modifiers")).isEmpty();
 
-        // 重新装配 + 定义停用 → 不计入
-        ok(post("/api/characters/" + characterId + "/skills/" + passiveRowId + "/equip", null,
-                world.token()), "重新装配");
+        // 重新授予（旧行被重新激活）+ 定义停用 → 不计入
+        ok(post("/api/characters/" + characterId + "/skills", body("skillId", passiveId),
+                world.token()), "重新授予");
         ok(post("/api/skills/" + passiveId + "/disable", null, admin), "停用技能定义");
         assertThat(listOf(ok(get(attrsPath(characterId), world.token()), "停用技能定义后"), "modifiers"))
                 .isEmpty();
@@ -262,8 +256,6 @@ class EffectiveAttrsFlowTest extends AbstractApiTest {
         String passiveId = createSkill(admin, "叠加被动_" + suffix, "PASSIVE",
                 List.of(effect("STRENGTH", 999))).get("skillId").toString();
         String passiveRowId = grantSkill(world.token(), characterId, passiveId);
-        ok(post("/api/characters/" + characterId + "/skills/" + passiveRowId + "/equip", null,
-                world.token()), "装配叠加被动");
         String itemId = createItem(admin, "叠加武器_" + suffix,
                 List.of(effect("STRENGTH", 999))).get("itemId").toString();
         String itemRowId = addCharacterItem(world.token(), characterId, itemId);
@@ -320,8 +312,6 @@ class EffectiveAttrsFlowTest extends AbstractApiTest {
         String passiveId = createSkill(admin, "排序被动_" + suffix, "PASSIVE",
                 List.of(effect("AGILITY", 1))).get("skillId").toString();
         String passiveRowId = grantSkill(world.token(), characterId, passiveId);
-        ok(post("/api/characters/" + characterId + "/skills/" + passiveRowId + "/equip", null,
-                world.token()), "装配排序被动");
         String firstItemId = createItem(admin, "排序物品甲_" + suffix,
                 List.of(effect("CHARM", 1))).get("itemId").toString();
         String secondItemId = createItem(admin, "排序物品乙_" + suffix,
@@ -623,11 +613,22 @@ class EffectiveAttrsFlowTest extends AbstractApiTest {
                 "授予技能应当成功").get("characterSkillId").toString();
     }
 
-    /** 授予并装配（的状态来源：被动技能 / 主动技能都需要「已装配」才能进各自路径）。 */
+    /** 授予技能（契约 §94 起**授予即装配**，不再有单独的装配步骤）。 */
     private void equipSkill(String token, String characterId, String skillId) {
-        String rowId = grantSkill(token, characterId, skillId);
-        ok(post("/api/characters/" + characterId + "/skills/" + rowId + "/equip", null, token),
-                "装配技能应当成功");
+        grantSkill(token, characterId, skillId);
+    }
+
+    /** 从能力面板里按定义 id 找已授予的技能行 id（解除授予要用行 id）。 */
+    private String rowIdOfSkill(String token, String characterId, String skillId) {
+        Map<String, Object> view = ok(get("/api/characters/" + characterId + "/abilities", token),
+                "读能力面板");
+        for (Object raw : (List<?>) view.get("skills")) {
+            Map<String, Object> row = (Map<String, Object>) raw;
+            if (skillId.equals(row.get("skillId"))) {
+                return row.get("characterSkillId").toString();
+            }
+        }
+        throw new AssertionError("找不到已授予的技能行：" + skillId);
     }
 
     /** 角色状态行（直接落库造前置状态：本批只由「战斗外施放」生成，端点路径由 CharacterStateFlowTest 覆盖）。 */

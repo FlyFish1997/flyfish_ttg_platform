@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { characterAbilityApi, skillApi, talentApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
+import AbilityDetailDrawer from '../ability/AbilityDetailDrawer.vue'
 import type {
   CharacterAbilitiesView,
   CharacterSkillView,
@@ -13,35 +14,31 @@ import type {
 } from '../../api/types'
 
 /**
- * 角色卡的**天赋 / 技能面板**（`docs/接口契约.md` **§37.3 / §37.6**，-b）。
+ * 角色卡的**天赋 / 技能面板**（`docs/接口契约.md` **§94**，取代 §37.3 的「授予 + 装配」两步）。
  *
  * 同一个组件挂两处（与 `CharacterItemsPanel` 同一套复用口径）：
  * - **NPC 详情页**（卡主 = 店家，弹窗）；
  * - **「我的角色卡」行内「天赋 / 技能」弹窗**（卡主 = 玩家）。
- * 9 个端点（此后起多 1 个「战斗外施放技能」）**全部按卡主判**（非卡主 `40302` / 不可见 `40406`），
- * 组件不按登录角色猜权限。
+ * 端点全部按卡主判（非卡主 `40302` / 不可见 `40406`），组件不按登录角色猜权限。
  *
- * 四条口径照抄契约，别在面板里另算：
- * 1. **没有「收回 / 删除」**（§37.1）：天赋只能「禁用 / 启用」（`EFFECTIVE ↔ INVALID`）——
- *    失效行**仍算已拥有**，重复授予同一 `talentId` 仍 `40934`；技能只能「拆下 / 装配」。
- * 2. **装配数上限 = 卡当前职业的 `skill_slot_limit`**（库内空 / 无职业 → 3，§37.3）：
- *    `equippedSkillCount` 与上限都由后端给，面板只显示；**到达上限时装配按钮禁用并提示**
- *    （再装配服务端会回 `40933`）。
- * 3. **刷新 = 手动同步种族 / 职业自带**（§37.4）：只补 `RACE` / `PROFESSION` 来源行、
- *    把不在目标集合的来源行置失效 / 拆下；**`MANUAL` 行永不被自动改动，也不恢复手动禁用、不自动装配**。
- * 4. **枚举中文一律走字典**（约定 6）：天赋 / 技能类型 `TALENT_TYPE` / `SKILL_TYPE`、
- *    持有状态 `TALENT_HOLD_STATUS` / `SKILL_HOLD_STATUS`、来源 `ABILITY_SOURCE`、消耗点 `POINT_TYPE`。
- * 5. **被动技能不得施放**（§40.4 第 7 条 / §40.6）：`skillType = PASSIVE` 的行显示
- *    「被动 · 装配即生效」并**不渲染「施放」按钮**（直调施放接口回 `40938`）；主动技能行保留「施放」。
- * 6. **战斗外施放可指名目标**（§41.6 / D56）：默认「自己」；候选 = 该角色所在**未结束战役**的
- *    在用角色卡（从战役角色卡页进入时由调用方传 `campaignId` + `campaignCharacterId` **固定该战役**）。
- *    指名目标走**战役内端点**（`POST /api/campaigns/{cid}/characters/{casterCcId}/skills/{csId}/cast`），
- *    消耗从**施放者卡**扣、角色状态生成到**目标卡**；自用仍是 character-scoped 端点（行为同/33）。
- *    候选人由 {@link loadCampaignCastTargets} 用既有只读端点发现（不新增接口）。
+ * 用户 2026-11-17 的两条要求（契约 §94 / 业务规则 §46）：
  *
- * 错误码（§37.5 / §41.5）按 `code` 分支给「这一码该怎么办」：`40422` / `40423` 定义不存在、
- * `40424` 角色能力行不存在、`40933` 装配超上限、`40934` 重复授予、`40000` 参数 / 定义未启用、
- * `40302` 非卡主、`40406` 卡不可见、`40411` 战役不可见、`40414` 目标不在本战役在用、`40938` 不可施放。
+ * 1. **不区分授予与装配的区别，授予即装配，拆下即解除授予**：面板只有两个动作——
+ *    「授予天赋 / 授予技能」（立即生效并占技能槽）与每一行的「解除授予」（腾出槽位、可重新授予）。
+ *    技能列表里**不再有**「装配 / 拆下」按钮，也没有「已拆下」这个待办状态；
+ * 2. **展示图标 + 点开看详情**：列表首列是图标（服务端生效值 `iconUrl`，§25 R4），
+ *    点名称或图标打开只读详情抽屉（{@link AbilityDetailDrawer}）。
+ *
+ * 其它口径照抄契约，别在面板里另算：
+ * - **槽位上限 = 卡当前职业的 `skill_slot_limit`**（库内空 / 无职业 → 3；0 = 一个都不能授）：
+ *   `equippedSkillCount` 与上限都由后端给，面板只显示；到上限时授予按钮禁用并提示（服务端 `40933`）。
+ * - **刷新 = 按种族 / 职业自带清单同步**：自带天赋 / 技能**直接授予并占槽**；槽位不足的自带技能
+ *   **不授予**，由 `skippedSkills` 点名（契约 §94.3）。`MANUAL` 行永不被自动改动。
+ * - **枚举中文一律走字典**（约定 6）。
+ *
+ * 错误码按 `code` 分支给「这一码该怎么办」：`40422` / `40423` 定义不存在、`40424` 角色能力行不存在、
+ * `40933` 槽位已满、`40934` 当前已授予、`40000` 参数 / 定义未启用、`40302` 非卡主、`40406` 卡不可见、
+ * `40938` 不可施放。
  */
 
 const props = defineProps<{
@@ -58,10 +55,9 @@ const props = defineProps<{
   characterKind?: string
   /**
    * （§41.6）：从**战役角色卡页**进入时固定该战役（不传 = 自动发现该角色所在的未结束战役）。
-   * 固定时施放目标候选只取这个战役的在用角色卡。
    *
    * <p>批次 99 第二部分（D122 / 契约 §91.9）起它还是**战役上下文**：玩家卡在战役中时，本面板的
-   * 每次写（授予 / 启停 / 装配 / 拆下 / 刷新同步）都要带上它，服务端才放行；战役外的管理界面不传
+   * 每次写（授予 / 解除授予 / 刷新同步）都要带上它，服务端才放行；战役外的管理界面不传
    * → `40960`（那里的按钮本来就禁用）。
    */
   campaignId?: string
@@ -72,19 +68,16 @@ const props = defineProps<{
 }>()
 
 /**
- * 行状态变化通知（§40.6）：授予 / 禁用天赋、装配 / 拆下（被动）技能、刷新同步
- * 都可能改变**有效属性**（天赋生效行 + 已装配被动技能并进卡属性）。面板不自己算有效属性，
- * 只把「变了」告诉调用方，由调用方重拉 `GET /api/characters/{id}/effective-attrs`。
+ * 行状态变化通知（§40.6）：授予 / 解除授予、刷新同步都可能改变**有效属性**
+ * （已授予天赋 + 已授予被动技能并进卡属性）。面板不自己算有效属性，只把「变了」告诉调用方，
+ * 由调用方重拉 `GET /api/characters/{id}/effective-attrs`。
  */
 const emit = defineEmits<{ changed: [] }>()
-
-
-type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
 
 const loading = ref(false)
 const acting = ref(false)
 const data = ref<CharacterAbilitiesView | null>(null)
-/** 面板级错误（加载 / 刷新 / 授予 / 启停 / 装配失败都在这里显示；后端 message 原样展示 + 错误码提示）。 */
+/** 面板级错误（加载 / 刷新 / 授予 / 解除授予失败都在这里显示；后端 message 原样展示 + 错误码提示）。 */
 const errorText = ref('')
 /** 授予下拉的候选：只列**启用**定义（`GET /api/talents` / `/api/skills` 默认口径）。 */
 const talentOptions = ref<TalentView[]>([])
@@ -97,7 +90,7 @@ const skillGrantId = ref('')
 function hintOf(code: number): string {
   switch (code) {
     case 40000:
-      return '参数不合法：天赋 / 技能必须存在且为**启用**状态；装配时定义也必须启用；战斗外施放时技能还必须**已装配**（EQUIPPED）'
+      return '参数不合法：天赋 / 技能必须存在且为启用状态'
     case 40302:
       return '只有这张卡的卡主能管理它的天赋 / 技能（店家只能管自己的 NPC 卡，玩家只能管自己的卡）'
     case 40406:
@@ -108,20 +101,16 @@ function hintOf(code: number): string {
       return '技能不存在，或技能定义已停用（可能刚被管理员处理过）'
     case 40424:
       return '角色能力行不存在，或不属于这张卡，刷新后再试'
+    case 40933:
+      return '技能槽已满：先「解除授予」一个技能，再授予新的'
+    case 40934:
+      return '这张卡当前已授予该天赋 / 技能；要重新来时先「解除授予」'
     case 40937:
       return '点数不足，不能施放这个技能：先看「消耗」列的消耗点类型与数量（点数不足时先恢复点数）'
     case 40938:
-      return '技能不可施放：被动技能**装配即生效、不得施放**；或技能定义没有「增益持续回合 ≥ 1 / 可施放效果行」'
-    case 40411:
-      return '战役不存在，或你不是它的店家 / 成员（战斗外指名目标只在你能看见的战役里可用）'
-    case 40414:
-      return '目标不是这个战役的**在用（ACTIVE）**角色卡：跨战役目标会被拒，先确认目标在本战役里且状态为「在用」'
-    case 40933:
-      return '技能装配数量已达职业上限（先「拆下」一些技能再装配；上限取卡当前职业的 skill_slot_limit）'
-    case 40934:
-      return '该角色已经拥有这个天赋 / 技能（**失效 / 已拆下的行也算拥有**，去对应行「启用」或「装配」，不要重复授予）'
+      return '技能不可施放：被动技能授予即生效、不得施放；或技能定义没有「增益持续回合 ≥ 1 / 可施放效果行」'
     case 40960:
-      return '这张卡在战役中：技能 / 天赋只能在**战役桌面**里调整（战役页签「技能 / 天赋」）'
+      return '这张卡在战役中：技能 / 天赋只能在战役桌面里调整（战役页签「技能 / 天赋」）'
     default:
       return ''
   }
@@ -149,32 +138,23 @@ function skillTypeLabel(row: CharacterSkillView): string {
   return row.skillType ? dict.label('SKILL_TYPE', row.skillType) || row.skillType : '—'
 }
 
-function talentStatusLabel(row: CharacterTalentView): string {
-  return row.status ? dict.label('TALENT_HOLD_STATUS', row.status) || row.status : '—'
+/** 状态：契约 §94 起只有「已授予 / 已解除」两态（字典值仍是 EFFECTIVE / EQUIPPED 与 INVALID / UNEQUIPPED）。 */
+function talentGranted(row: CharacterTalentView): boolean {
+  return row.status === 'EFFECTIVE'
 }
 
-function talentStatusTag(row: CharacterTalentView): TagType {
-  return row.status === 'EFFECTIVE' ? 'success' : 'info'
-}
-
-function skillStatusLabel(row: CharacterSkillView): string {
-  return row.status ? dict.label('SKILL_HOLD_STATUS', row.status) || row.status : '—'
-}
-
-function skillStatusTag(row: CharacterSkillView): TagType {
-  return row.status === 'EQUIPPED' ? 'success' : 'info'
+function skillGranted(row: CharacterSkillView): boolean {
+  return row.status === 'EQUIPPED'
 }
 
 /**
- * **被动技能**（契约 §40.4 第 7 条 / ）：`skillType = PASSIVE` 的技能
- * **装配即生效**（效果并入角色卡有效属性），**不得施放**——施放接口回 `40938`。
- *
- * 判定只按字典 `SKILL_TYPE` 的码值，不按技能名 / 效果行内容猜（§40.7 效力边界 ⑥）。
+ * **被动技能**（契约 §40.4 第 7 条）：`skillType = PASSIVE` 的技能**授予即生效**
+ * （效果并入角色卡有效属性），**不得施放**——施放接口回 `40938`。
+ * 判定只按字典 `SKILL_TYPE` 的码值，不按技能名 / 效果行内容猜。
  */
 function isPassive(row: CharacterSkillView): boolean {
   return row.skillType === 'PASSIVE'
 }
-
 
 /** 来源：`RACE` 种族自带 / `PROFESSION` 职业自带 / `MANUAL` 手动授予（字典 ABILITY_SOURCE）。 */
 function sourceLabel(row: CharacterTalentView | CharacterSkillView): string {
@@ -189,10 +169,7 @@ function costLabelOf(row: CharacterSkillView): string {
   return `${dict.label('POINT_TYPE', row.costPointType) || row.costPointType} ${numText(row.costAmount)}`
 }
 
-/**
- * 增益持续回合（契约 §39.2 / §39.3）：`0` / `null` = 不产生增益。
- * 战斗外施放不生成增益，这个值只在**战斗内**施放（战斗页）时生效；面板里照样展示，免得看不出技能用途。
- */
+/** 增益持续回合（契约 §39.2 / §39.3）：`0` / `null` = 不产生增益。 */
 function roundsLabelOf(row: CharacterSkillView): string {
   const rounds = row.buffDurationRounds
   return rounds && rounds > 0 ? `${rounds} 回合` : '不产生增益'
@@ -200,17 +177,41 @@ function roundsLabelOf(row: CharacterSkillView): string {
 
 // ---------- 读 ----------
 
-const talents = computed(() => data.value?.talents ?? [])
-const skills = computed(() => data.value?.skills ?? [])
+/** 只显示**已授予**的行：已解除的历史行还留在库里（唯一索引 + 来源字段），但界面上不该再列出。 */
+const talents = computed(() => (data.value?.talents ?? []).filter(talentGranted))
+const skills = computed(() => (data.value?.skills ?? []).filter(skillGranted))
 const slotLimit = computed(() => data.value?.skillSlotLimit ?? 3)
-const equippedCount = computed(() => data.value?.equippedSkillCount ?? 0)
-/** 到达装配上限：装配按钮禁用 + 提示（再装配服务端回 `40933`）。 */
-const slotFull = computed(() => equippedCount.value >= slotLimit.value)
+const grantedCount = computed(() => data.value?.equippedSkillCount ?? 0)
+/** 槽位已满：授予技能按钮禁用 + 提示（再授予服务端回 `40933`）。 */
+const slotFull = computed(() => grantedCount.value >= slotLimit.value)
 /**
  * 能否在本面板**直接授予**（业务规则 §26 R8）：只有 NPC 卡可以。
  * 玩家卡不渲染授予控件——渲染出来只会 40309（`ABILITY_NOT_OBTAINED`）。
  */
 const canDirectGrant = computed(() => (props.characterKind ?? 'NPC') !== 'PLAYER')
+
+// ---------- 详情抽屉 ----------
+
+const detailVisible = ref(false)
+const detailKind = ref<'talent' | 'skill'>('talent')
+const detailTalent = ref<CharacterTalentView | null>(null)
+const detailSkill = ref<CharacterSkillView | null>(null)
+
+function openTalent(row: CharacterTalentView): void {
+  detailKind.value = 'talent'
+  detailTalent.value = row
+  detailSkill.value = null
+  detailVisible.value = true
+}
+
+function openSkill(row: CharacterSkillView): void {
+  detailKind.value = 'skill'
+  detailTalent.value = null
+  detailSkill.value = row
+  detailVisible.value = true
+}
+
+// ---------- 读 ----------
 
 async function load(): Promise<void> {
   loading.value = true
@@ -227,7 +228,7 @@ async function load(): Promise<void> {
 
 /**
  * 授予下拉的候选：拿不到就**退化成空下拉**，不让面板整体失败（面板自己的错误已由 `load()` 报）。
- * 这只是候选列表；真正能不能授予由服务端按「定义启用」判（`40000` / `40934`）。
+ * 这只是候选列表；真正能不能授予由服务端按「定义启用 / 已授予 / 槽位」判。
  */
 async function loadOptions(): Promise<void> {
   try {
@@ -240,16 +241,25 @@ async function loadOptions(): Promise<void> {
   }
 }
 
-/** 刷新 = 手动同步种族 / 职业自带（§37.4）；返回与 GET 同一形状，直接用回包渲染。 */
+/** 刷新 = 按种族 / 职业自带清单同步（§37.4 / §94.3）；返回与 GET 同一形状，直接用回包渲染。 */
 async function refresh(): Promise<void> {
   acting.value = true
   errorText.value = ''
   try {
-    data.value = await characterAbilityApi.refresh(props.characterId, props.campaignId)
-    ElMessage.success('已按种族 / 职业自带清单同步（手动授予的行不会被改动，也不会自动装配）')
-    // 同步可能改变天赋生效行 / 技能装配行 → 让调用方重拉有效属性（§40.6）
+    const view = await characterAbilityApi.refresh(props.characterId, props.campaignId)
+    data.value = view
+    const skipped = view.skippedSkills ?? []
+    if (skipped.length > 0) {
+      // 槽位不足的自带技能不授予，点名提示（契约 §94.3 第 4 条）
+      ElMessage.warning(
+        `自带技能已同步；技能槽不足，以下技能**没有授予**：` +
+          skipped.map((row) => row.skillName || row.skillId).join('、') +
+          '（先「解除授予」别的技能再刷新）'
+      )
+    } else {
+      ElMessage.success('已按种族 / 职业自带清单同步（自带天赋 / 技能已直接授予，占技能槽）')
+    }
     emit('changed')
-    // 定义可能刚被管理员改过：候选也重读一次
     await loadOptions()
   } catch (e) {
     errorText.value = errText(e)
@@ -258,7 +268,7 @@ async function refresh(): Promise<void> {
   }
 }
 
-// ---------- 授予 ----------
+// ---------- 授予 / 解除授予 ----------
 
 async function grantTalent(): Promise<void> {
   errorText.value = ''
@@ -269,12 +279,12 @@ async function grantTalent(): Promise<void> {
   acting.value = true
   try {
     await characterAbilityApi.grantTalent(props.characterId, talentGrantId.value, props.campaignId)
-    ElMessage.success('已授予天赋（来源：手动授予，默认生效）')
+    ElMessage.success('已授予天赋（立即生效）')
     talentGrantId.value = ''
     await load()
     emit('changed')
   } catch (e) {
-    // 40934 重复授予（失效行也算拥有）/ 40000 定义未启用 / 40302 非卡主
+    // 40934 当前已授予 / 40000 定义未启用 / 40302 非卡主
     errorText.value = errText(e)
   } finally {
     acting.value = false
@@ -287,33 +297,32 @@ async function grantSkill(): Promise<void> {
     errorText.value = '请先选择要授予的技能（下拉只列启用项）'
     return
   }
+  if (slotFull.value) {
+    // 前端拦截一次（模板里按钮此时是禁用的，这里兜底）：服务端同样会回 40933
+    errorText.value = `技能槽已满（${grantedCount.value} / ${slotLimit.value}）：先「解除授予」一个技能，再授予新的`
+    return
+  }
   acting.value = true
   try {
     await characterAbilityApi.grantSkill(props.characterId, skillGrantId.value, props.campaignId)
-    ElMessage.success('已授予技能（来源：手动授予，默认「已拆下」，需要再点「装配」）')
+    ElMessage.success('已授予技能（授予即装配，已占用一个技能槽）')
     skillGrantId.value = ''
     await load()
     emit('changed')
   } catch (e) {
+    // 40933 槽位已满 / 40934 当前已授予 / 40000 定义未启用 / 40302 非卡主
     errorText.value = errText(e)
   } finally {
     acting.value = false
   }
 }
 
-// ---------- 天赋启停（不删行；失效行仍算拥有）----------
-
-async function toggleTalent(row: CharacterTalentView, enable: boolean): Promise<void> {
+async function revokeTalent(row: CharacterTalentView): Promise<void> {
   errorText.value = ''
   acting.value = true
   try {
-    if (enable) {
-      await characterAbilityApi.talentEnable(props.characterId, row.characterTalentId, props.campaignId)
-      ElMessage.success(`已启用天赋「${row.talentName ?? row.talentId}」`)
-    } else {
-      await characterAbilityApi.talentDisable(props.characterId, row.characterTalentId, props.campaignId)
-      ElMessage.success(`已禁用天赋「${row.talentName ?? row.talentId}」（失效行仍算拥有，不能再重复授予）`)
-    }
+    await characterAbilityApi.revokeTalent(props.characterId, row.characterTalentId, props.campaignId)
+    ElMessage.success(`已解除授予天赋「${row.talentName ?? row.talentId}」`)
     await load()
     emit('changed')
   } catch (e) {
@@ -324,38 +333,12 @@ async function toggleTalent(row: CharacterTalentView, enable: boolean): Promise<
   }
 }
 
-// ---------- 技能装配 / 拆下 ----------
-
-async function equipSkill(row: CharacterSkillView): Promise<void> {
-  errorText.value = ''
-  if (row.status === 'EQUIPPED') {
-    return
-  }
-  if (slotFull.value) {
-    // 前端拦截一次（模板里按钮此时是禁用的，这里兜底）：服务端同样会回 40933
-    errorText.value = `技能装配数量已达职业上限（${equippedCount.value} / ${slotLimit.value}）：再装配会被服务端拒绝（40933），先「拆下」一些技能`
-    return
-  }
-  acting.value = true
-  try {
-    await characterAbilityApi.equip(props.characterId, row.characterSkillId, props.campaignId)
-    ElMessage.success(`已装配技能「${row.skillName ?? row.skillId}」`)
-    await load()
-    emit('changed')
-  } catch (e) {
-    // 40933 超上限 / 40000 定义未启用 / 40424 行不存在
-    errorText.value = errText(e)
-  } finally {
-    acting.value = false
-  }
-}
-
-async function unequipSkill(row: CharacterSkillView): Promise<void> {
+async function revokeSkill(row: CharacterSkillView): Promise<void> {
   errorText.value = ''
   acting.value = true
   try {
-    await characterAbilityApi.unequip(props.characterId, row.characterSkillId, props.campaignId)
-    ElMessage.success(`已拆下技能「${row.skillName ?? row.skillId}」`)
+    await characterAbilityApi.revokeSkill(props.characterId, row.characterSkillId, props.campaignId)
+    ElMessage.success(`已解除授予技能「${row.skillName ?? row.skillId}」（腾出一个技能槽）`)
     await load()
     emit('changed')
   } catch (e) {
@@ -381,7 +364,7 @@ onMounted(() => {
         </span>
         <div class="head-right">
           <span class="summary">
-            技能装配 <b data-testid="skill-slot-text">{{ equippedCount }} / {{ slotLimit }}</b>
+            技能槽 <b data-testid="skill-slot-text">{{ grantedCount }} / {{ slotLimit }}</b>
           </span>
           <el-button :loading="loading || acting" data-testid="ability-refresh" @click="refresh">刷新</el-button>
         </div>
@@ -397,18 +380,19 @@ onMounted(() => {
       data-testid="ability-error"
     />
 
-        <el-alert
+    <el-alert
       v-if="slotFull && skills.length > 0"
       type="warning"
       :closable="false"
       class="alert"
       data-testid="ability-slot-full-hint"
-      :title="`技能装配数已达职业上限（${equippedCount} / ${slotLimit}）：装配按钮已禁用，再装配会被服务端拒绝 40933；先「拆下」腾出名额。`"
+      :title="`技能槽已满（${grantedCount} / ${slotLimit}）：授予按钮已禁用，再授予会被服务端拒绝 40933；先「解除授予」腾出名额。`"
     />
 
     <el-text size="small" type="info" class="hint">
-      「刷新」= 手动同步**种族 / 职业自带**：只补 `RACE` / `PROFESSION` 来源的行、把来源已不在的行置失效 / 拆下；
-      **手动授予的行不会被自动改动，也不会自动装配**（契约 §37.4）。
+      授予即装配：授予后立刻生效并占用技能槽；「解除授予」腾出槽位、之后可重新授予。
+      「刷新」= 按种族 / 职业自带清单同步：自带天赋 / 技能直接授予并占槽，槽位不足的不会授予（会点名提示）；
+      手动授予的行不会被自动改动。
     </el-text>
 
     <!-- ================= 天赋 ================= -->
@@ -419,7 +403,7 @@ onMounted(() => {
           v-model="talentGrantId"
           filterable
           clearable
-          placeholder="选择要手动授予的天赋（只列启用项）"
+          placeholder="选择要授予的天赋（只列启用项）"
           class="grant-select"
           data-testid="talent-grant-select"
         >
@@ -440,9 +424,22 @@ onMounted(() => {
     </div>
 
     <el-table v-loading="loading" :data="talents" border data-testid="talent-table">
+      <el-table-column label="图标" width="72" align="center">
+        <template #default="{ row }">
+          <el-image
+            :src="row.iconUrl"
+            fit="cover"
+            class="row-icon"
+            data-testid="talent-row-icon"
+            @click="openTalent(row)"
+          />
+        </template>
+      </el-table-column>
       <el-table-column label="名称" min-width="180">
         <template #default="{ row }">
-          <span data-testid="talent-row-name">{{ row.talentName || row.talentId }}</span>
+          <el-button link type="primary" data-testid="talent-row-name" @click="openTalent(row)">
+            {{ row.talentName || row.talentId }}
+          </el-button>
         </template>
       </el-table-column>
       <el-table-column label="类型" width="110">
@@ -455,39 +452,21 @@ onMounted(() => {
           <span data-testid="talent-row-level">{{ numText(row.talentLevel) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="状态" width="100">
-        <template #default="{ row }">
-          <el-tag size="small" :type="talentStatusTag(row)" data-testid="talent-row-status">
-            {{ talentStatusLabel(row) }}
-          </el-tag>
-        </template>
-      </el-table-column>
       <el-table-column label="来源" width="120">
         <template #default="{ row }">
           <span data-testid="talent-row-source">{{ sourceLabel(row) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="120" fixed="right">
+      <el-table-column label="操作" width="130" fixed="right">
         <template #default="{ row }">
           <el-button
-            v-if="row.status === 'EFFECTIVE'"
             link
             type="danger"
             :loading="acting"
-            data-testid="talent-disable"
-            @click="toggleTalent(row, false)"
+            data-testid="talent-revoke"
+            @click="revokeTalent(row)"
           >
-            禁用
-          </el-button>
-          <el-button
-            v-else
-            link
-            type="success"
-            :loading="acting"
-            data-testid="talent-enable"
-            @click="toggleTalent(row, true)"
-          >
-            启用
+            解除授予
           </el-button>
         </template>
       </el-table-column>
@@ -505,7 +484,7 @@ onMounted(() => {
           v-model="skillGrantId"
           filterable
           clearable
-          placeholder="选择要手动授予的技能（只列启用项）"
+          placeholder="选择要授予的技能（只列启用项）"
           class="grant-select"
           data-testid="skill-grant-select"
         >
@@ -516,21 +495,52 @@ onMounted(() => {
             :value="s.skillId"
           />
         </el-select>
-        <el-button type="primary" :loading="acting" data-testid="skill-grant-button" @click="grantSkill">
+        <el-button
+          type="primary"
+          :loading="acting"
+          :disabled="slotFull"
+          :title="slotFull ? `技能槽已满（${grantedCount} / ${slotLimit}）：再授予会被服务端拒绝 40933` : ''"
+          data-testid="skill-grant-button"
+          @click="grantSkill"
+        >
           授予技能
         </el-button>
       </div>
     </div>
 
-        <el-table v-loading="loading" :data="skills" border data-testid="skill-table">
+    <el-table v-loading="loading" :data="skills" border data-testid="skill-table">
+      <el-table-column label="图标" width="72" align="center">
+        <template #default="{ row }">
+          <el-image
+            :src="row.iconUrl"
+            fit="cover"
+            class="row-icon"
+            data-testid="skill-row-icon"
+            @click="openSkill(row)"
+          />
+        </template>
+      </el-table-column>
       <el-table-column label="名称" min-width="160">
         <template #default="{ row }">
-          <span data-testid="skill-row-name">{{ row.skillName || row.skillId }}</span>
+          <el-button link type="primary" data-testid="skill-row-name" @click="openSkill(row)">
+            {{ row.skillName || row.skillId }}
+          </el-button>
         </template>
       </el-table-column>
       <el-table-column label="类型" width="100">
         <template #default="{ row }">
-          <span data-testid="skill-row-type">{{ skillTypeLabel(row) }}</span>
+          <div class="status-cell">
+            <span data-testid="skill-row-type">{{ skillTypeLabel(row) }}</span>
+            <el-text
+              v-if="isPassive(row)"
+              size="small"
+              type="info"
+              class="passive-note"
+              data-testid="skill-passive-note"
+            >
+              被动 · 授予即生效
+            </el-text>
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="等级" width="75">
@@ -543,32 +553,9 @@ onMounted(() => {
           <span data-testid="skill-row-cost">{{ costLabelOf(row) }}</span>
         </template>
       </el-table-column>
-      <!-- 批次 32（§39.2 / §39.3）：技能定义上的增益持续回合（0 / 空 = 不产生增益） -->
       <el-table-column label="增益回合" width="100">
         <template #default="{ row }">
           <span data-testid="skill-row-rounds">{{ roundsLabelOf(row) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="状态" width="150">
-        <template #default="{ row }">
-          <div class="status-cell">
-            <el-tag size="small" :type="skillStatusTag(row)" data-testid="skill-row-status">
-              {{ skillStatusLabel(row) }}
-            </el-tag>
-            <!--
-              批次 33（§40.4 第 7 条 / §40.6）：被动技能**装配即生效**（效果并入角色卡有效属性），
-              且**不得施放**（施放接口回 40938），所以这一行只给状态文案、不给「施放」按钮。
-            -->
-            <el-text
-              v-if="isPassive(row)"
-              size="small"
-              type="info"
-              class="passive-note"
-              data-testid="skill-passive-note"
-            >
-              被动 · 装配即生效
-            </el-text>
-          </div>
         </template>
       </el-table-column>
       <el-table-column label="来源" width="110">
@@ -576,30 +563,16 @@ onMounted(() => {
           <span data-testid="skill-row-source">{{ sourceLabel(row) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="200" fixed="right">
+      <el-table-column label="操作" width="130" fixed="right">
         <template #default="{ row }">
-          <template v-if="row.status === 'EQUIPPED'">
-                        <el-button
-              link
-              type="warning"
-              :loading="acting"
-              data-testid="skill-unequip"
-              @click="unequipSkill(row)"
-            >
-              拆下
-            </el-button>
-          </template>
           <el-button
-            v-else
             link
-            type="primary"
+            type="danger"
             :loading="acting"
-            :disabled="slotFull"
-            :title="slotFull ? `装配数已达职业上限（${equippedCount} / ${slotLimit}）：再装配会被服务端拒绝 40933` : ''"
-            data-testid="skill-equip"
-            @click="equipSkill(row)"
+            data-testid="skill-revoke"
+            @click="revokeSkill(row)"
           >
-            装配
+            解除授予
           </el-button>
         </template>
       </el-table-column>
@@ -610,14 +583,21 @@ onMounted(() => {
     </el-table>
 
     <el-text size="small" type="info" class="note">
-      不提供「收回 / 删除」：天赋「禁用 / 启用」、技能「拆下 / 装配」；同一能力**重复授予会被拒 40934**
-      （失效 / 已拆下的行也算已拥有）。装配数上限 = 卡当前职业的 `skill_slot_limit`（空 / 无职业按 3）。
-      已装配的**主动**技能可**战斗外施放**：自用走 `POST /api/characters/{id}/skills/{characterSkillId}/cast`，
-      指名目标走 `POST /api/campaigns/{cid}/characters/{casterCcId}/skills/{characterSkillId}/cast`；
-      **消耗（点数）始终从施放者卡扣**，成功后会为**目标**生成**跨战斗的角色状态**（按技能效果行，
-      持续回合取技能定义；只在战役回合推进时递减（有没有战斗一个样），到期消失）；战斗内施放请到战斗页。点数不足 40937。
-      **被动**技能「装配即生效」（效果并入角色卡有效属性），**不提供施放**（直调施放接口回 40938）。
+      授予即装配，拆下即解除授予：没有「收回 / 删除」这种第三态——「解除授予」之后这张卡不再拥有它，
+      可以重新授予（同一能力的旧行会被重新激活，不会撞唯一索引）。技能槽上限 = 卡当前职业的
+      skill_slot_limit（空 / 无职业按 3；0 = 一个都不能授）。已授予的主动技能可战斗外施放：
+      自用走 POST /api/characters/{id}/skills/{characterSkillId}/cast，
+      指名目标走 POST /api/campaigns/{cid}/characters/{casterCcId}/skills/{characterSkillId}/cast；
+      消耗（点数）始终从施放者卡扣。被动技能「授予即生效」（效果并入角色卡有效属性），
+      不提供施放（直调施放接口回 40938）。
     </el-text>
+
+    <AbilityDetailDrawer
+      v-model="detailVisible"
+      :kind="detailKind"
+      :talent="detailTalent"
+      :skill="detailSkill"
+    />
   </el-card>
 </template>
 
@@ -682,23 +662,12 @@ onMounted(() => {
 .grant-select {
   width: 320px;
 }
-.cast-target-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 8px;
-}
-.cast-target-label {
-  font-size: 13px;
-  color: var(--el-text-color-regular);
-}
-.cast-target-select {
-  width: 320px;
-}
-.cast-target-hint {
-  flex: 1;
-  min-width: 240px;
+.row-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  cursor: pointer;
+  background: var(--el-fill-color-light);
 }
 .note {
   display: block;
