@@ -464,7 +464,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
     /**
      * `/board` 的成长字段全部取**战役生效值**：NPC 读副本（改实际卡不变）、玩家卡读实际卡；
      * `attrCap` / `expToNextLevel` / `attrPoint` / `professionExpToNextLevel` 按批次 95 / §88.2 读出按 0
-     * （`maxMindPoint` 批次 96 / §89.3 起改为公式值 `等级 % 10`，归桌面侧测试覆盖）；
+     * （`maxMindPoint` 批次 96 / §89.3 起改为公式值；批次 105 起 = floor(等级 / 10)，归桌面侧测试覆盖）；
      * `roleLevelUpAvailable` 随经验变化。
      */
     @Test

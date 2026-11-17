@@ -253,7 +253,7 @@ public final class CampaignBoardDtos {
             /** 心灵点（空 → 0）。 */
             Integer mindPoint,
             /**
-             * 心灵点上限（批次 96，契约 §89.3 / 业务规则 §41 R3）：`max(0, 生效等级) % 10`，
+             * 心灵点上限（批次 96，契约 §89.3 / 业务规则 §41 R3；批次 105 起改公式）：`floor(max(0, 生效等级) / 10)`，
              * 等级空按 0，**0 就是 0**（不表示无上限）。推导值、不建列，**恒非空**；
              * 唯一公式实现在 {@code CharacterCapService#mindCapOf}（NPC 用副本等级、玩家卡用实际卡）。
              */

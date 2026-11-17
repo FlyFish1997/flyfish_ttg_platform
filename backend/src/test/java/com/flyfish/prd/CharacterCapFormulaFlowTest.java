@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 职业等级项 = floor(max(0, 职业等级) / 2)
  * 生命上限   = 体质 × 10 + 等级 + 职业等级项 + 种族体质族值 + 体质常驻三路修正
  * 精神上限   = 精神 × 10 + 等级 + 职业等级项 + 种族精神族值 + 精神常驻三路修正
- * 心灵点上限 = max(0, 等级) % 10
+ * 心灵点上限 = floor(max(0, 等级) / 10)
  * </pre>
  *
  * - 「常驻三路修正」= 天赋 `EFFECTIVE` + 已装配被动技能 + 已装备物品，**加在 ×10 之后、不加倍**；
@@ -44,7 +44,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | `passiveSkillOnlyCountsWhileEquipped` | 被动技能只有装配才计入；装配 / 拆下 → 重算 |
  * | `equippedItemOnlyCountsWhileEquipped` | 物品只有装备才计入；装备 / 卸下 / 移除 → 重算 |
  * | `nullLevelAndProfessionLevelCountAsZero` | 等级空按 0（公式与心灵点上限同一读法） |
- * | `mindCapIsLevelModTen` | 心灵点上限 = 等级 % 10（9 / 10 / 19 → 9 / 0 / 9，恒非空） |
+ * | `mindCapIsLevelDividedByTenFloored` | 心灵点上限 = floor(等级 / 10)（9 / 10 / 19 / 20 → 0 / 1 / 1 / 2，恒非空） |
  * | `levelUpAndAllocationRecomputeCaps` | 升级 / 加点两个落点（实际卡侧） |
  * | `npcNumericEditRecomputesCaps` | NPC 编辑数值落点（同一请求改种族 + 属性用**新**族值） |
  * | `noProfessionIgnoresLeftoverProfessionLevel` | **无职业时职业等级项按 0**，与行动点上限同一判据（批次 100 修独立验证 P3-2） |
@@ -251,7 +251,7 @@ class CharacterCapFormulaFlowTest extends AbstractApiTest {
      * 等级为 NULL：建卡派生里的等级项按 **0**（与读侧 / 心灵点上限同一条读法）。
      *
      * <p>建卡给属性但没给等级：生命 = 5×10 + 0 = 50、精神 = 3×10 + 0 = 30；
-     * 心灵点上限 = `0 % 10` = **0**（等级空按 0，§89.1）。
+     * 心灵点上限 = `0 / 10` = **0**（等级空按 0，§89.1）。
      */
     @Test
     void nullLevelAndProfessionLevelCountAsZero() {
@@ -265,34 +265,39 @@ class CharacterCapFormulaFlowTest extends AbstractApiTest {
         assertCaps(shop, cardId, 50, 30, "等级空按 0；职业等级空项 0");
 
         Map<String, Object> view = getNpc(shop, cardId);
-        assertThat(view.get("maxMindPoint")).as("心灵点上限 = 0 % 10 = 0（0 就是 0）").isEqualTo(0);
+        assertThat(view.get("maxMindPoint")).as("心灵点上限 = 0 / 10 = 0（0 就是 0）").isEqualTo(0);
     }
 
-    // ==================== 八、心灵点上限 = 等级 % 10 ====================
+    // ==================== 八、心灵点上限 = floor(等级 / 10) ====================
 
     /**
-     * 心灵点上限 = `max(0, 等级) % 10`，恒非空 `0..9`：
-     * 等级 9 → 9、10 → **0**（0 就是 0，不表示无上限）、19 → 9。
+     * 心灵点上限 = `floor(max(0, 等级) / 10)`，恒非空 ≥ 0：
+     * 等级 9 → **0**（0 就是 0，不表示无上限）、10 → 1、19 → 1、20 → 2。
      *
-     * <p>同一批请求里上限列（等级项）也要跟着变，所以顺便钉住「三个上限同一个等级读法」。
+     * <p>批次 105（用户 2026-11-18）：由「等级 % 10」改成「按十取整」。
+     * 同一批请求里上限列（等级项）也要跟着变，所以顺便钉住「三个上限同一个等级读法」。
      */
     @Test
-    void mindCapIsLevelModTen() {
+    void mindCapIsLevelDividedByTenFloored() {
         String shop = createShopAndLogin("it_b96_mind_" + suffix);
 
         String cardId = createNpc(shop, "心灵点卡", body(
                 "level", 9,
                 "strength", 2, "constitution", 2, "spirit", 2, "agility", 2, "charm", 2));
-        assertThat(getNpc(shop, cardId).get("maxMindPoint")).as("等级 9 → 9").isEqualTo(9);
+        assertThat(getNpc(shop, cardId).get("maxMindPoint")).as("等级 9 → 9 / 10 = 0").isEqualTo(0);
         assertCaps(shop, cardId, 29, 29, "等级 9：2×10 + 9");
 
         editOk(shop, cardId, body("level", 10));
-        assertThat(getNpc(shop, cardId).get("maxMindPoint")).as("10 % 10 = 0").isEqualTo(0);
+        assertThat(getNpc(shop, cardId).get("maxMindPoint")).as("10 / 10 = 1").isEqualTo(1);
         assertCaps(shop, cardId, 30, 30, "等级 10：2×10 + 10");
 
         editOk(shop, cardId, body("level", 19));
-        assertThat(getNpc(shop, cardId).get("maxMindPoint")).as("19 % 10 = 9").isEqualTo(9);
+        assertThat(getNpc(shop, cardId).get("maxMindPoint")).as("19 / 10 = 1（向下取整）").isEqualTo(1);
         assertCaps(shop, cardId, 39, 39, "等级 19：2×10 + 19");
+
+        editOk(shop, cardId, body("level", 20));
+        assertThat(getNpc(shop, cardId).get("maxMindPoint")).as("20 / 10 = 2").isEqualTo(2);
+        assertCaps(shop, cardId, 40, 40, "等级 20：2×10 + 20");
     }
 
     // ==================== 八点五、职业点上限 = 等级 × 10 ====================

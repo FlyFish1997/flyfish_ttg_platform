@@ -424,7 +424,7 @@ public class CampaignSnapshotManager {
      * 调用方（{@code CampaignBuffService#settleInstantEffects}）已按效果求和并算好目标值，
      * 本方法只负责「落到哪张表」：NPC 写副本 {@code health/spirit/stamina/mind/profession_point}
      * （生命 / 精神 / 体力封顶沿用**镜像行**的上限列）；玩家卡写实际卡同名列（封顶沿用实际卡的上限列）。
-     * **心灵点没有上限列**：它的上限是推导值（`等级 % 10`），本方法按**生效卡面等级**在写入时封顶
+     * **心灵点没有上限列**：它的上限是推导值（批次 105 起 `floor(等级 / 10)`），本方法按**生效卡面等级**在写入时封顶
      * （批次 96，契约 §89.3 / 业务规则 §41 R3，见 {@link #clampMindPoint}）。
      *
      * @param healthMax / spiritMax / staminaMax 调用方读到的上限值（封顶口径的原料）

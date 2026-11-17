@@ -1075,8 +1075,8 @@ class CampaignBuffManagerFlowTest extends AbstractApiTest {
     }
 
     /**
-     * （批次 96，契约 §89.3 / 业务规则 §41 R3）**NPC 副本（SNAPSHOT 分支）的心灵点上限**：
-     * 上限 = **副本行等级** `% 10`（不是实际卡的等级，也不是「无上限」），增加时封顶；
+     * （批次 96，契约 §89.3 / 业务规则 §41 R3；批次 105 起公式改为按十取整）**NPC 副本（SNAPSHOT 分支）的心灵点上限**：
+     * 上限 = **floor(副本行等级 / 10)**（不是实际卡的等级，也不是「无上限」），增加时封顶；
      * 副本侧结算不写实际卡。
      */
     @Test
@@ -1094,7 +1094,7 @@ class CampaignBuffManagerFlowTest extends AbstractApiTest {
         applyOk(world.token(), world.campaignId(), cc, buff, Map.of());
 
         assertThat(snapshotInt(cc, "mind"))
-                .as("副本等级 12 → 心灵点上限 2；min(2, 1 + 5) = 2").isEqualTo(2);
+                .as("副本等级 12 → 心灵点上限 1；min(1, 1 + 5) = 1").isEqualTo(1);
         assertThat(columnOf(card, "mind_point")).as("副本结算不写实际卡").isEqualTo(1);
     }
 

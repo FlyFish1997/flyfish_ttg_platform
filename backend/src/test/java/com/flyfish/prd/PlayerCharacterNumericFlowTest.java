@@ -253,13 +253,15 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         String cardId = data(created).get("characterId").toString();
 
         ResponseEntity<Map> resp = put("/api/characters/" + cardId, Map.of(
-                "characterName", "改名后",
+                "background", "改介绍后",
                 "level", 99, "strength", 99, "constitution", 99,
                 "healthPoint", 1, "maxHealthPoint", 999), player);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
-        assertThat(body.get("characterName")).isEqualTo("改名后");
+        assertThat(body.get("background")).isEqualTo("改介绍后");
+        assertThat(body.get("characterName")).as("角色名不可改（批次 105），本用例只验证数值被拒收")
+                .isEqualTo("有数值的玩家卡");
         assertThat(body.get("level")).as("改卡不动等级（建卡固定 1）").isEqualTo(1);
         assertThat(body.get("strength")).isEqualTo(2);
         assertThat(body.get("constitution")).isEqualTo(3);

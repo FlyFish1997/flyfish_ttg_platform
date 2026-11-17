@@ -163,32 +163,27 @@ class PlayerCardProfessionLevelLockFlowTest extends AbstractApiTest {
                 professionA, cardId);
 
         Map<String, Object> patch = new LinkedHashMap<>();
-        patch.put("characterName", "改名后");
+        patch.put("background", "同职业放行的介绍");
         patch.put("professionId", professionA);   // 与当前值相同 → 放行（职业被锁，但不算修改）
         ResponseEntity<Map> resp = put("/api/characters/" + cardId, patch, player);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
-        assertThat(body.get("characterName")).isEqualTo("改名后");
+        assertThat(body.get("background")).isEqualTo("同职业放行的介绍");
         assertThat(body.get("professionId")).as("职业保持不变（历史卡不回溯）").isEqualTo(professionA);
     }
 
     // ---------- ④（批次 100 追加）：玩家卡改种族也重算上限 ----------
 
     /**
-     * 玩家卡改种族 → 生命 / 精神上限按**新种族族值**重算，当前值不补满（§89.2）。
+     * 批次 105（用户 2026-11-18）：**玩家卡的种族不可修改**——本用例替换批次 100 的
+     * 「玩家卡改种族重算上限」：那条路径在玩家卡上已经不可能发生。
      *
-     * <p>批次 100 把上限重算条件扩到 `raceId` 变化，这一支落在两类卡共用的
-     * `CharacterService#updateOfKind` 上，所以玩家卡也生效。独立验证 P3-3 指出这属于
-     * 「未声明的行为变更」；口径已在 `docs/接口契约.md` §92.2 写明，本用例把它钉住——
-     * 别为了「只动 NPC」把正确行为改回去。
-     *
-     * <p>夹具：种族 A 族值 0、种族 B 体质族值 5 / 精神族值 4；玩家卡固定 1 级、
-     * 建卡时五属性照收（体质 2 / 精神 1），所以上限从 2×10 + 1 = 21 / 1×10 + 1 = 11
-     * 变成 21 + 5 = 26 / 11 + 4 = 15。
+     * <p>NPC 的「改种族重算上限」仍由 {@link CharacterCapFormulaFlowTest} 与数值编辑用例覆盖。
+     * 这里只钉住：玩家卡改种族 → 400 / 40000（message 点名），种族与上限都不变。
      */
     @Test
-    void playerCardRaceChangeRecomputesCaps() {
+    void playerCardRaceChangeIsRejected() {
         String admin = createUserAndLogin("it_b100_pcraceadm_" + suffix, Roles.ADMIN);
         String player = createUserAndLogin("it_b100_pcrace_" + suffix, Roles.PLAYER);
         String raceA = createRace(admin, "玩家卡种族A");
@@ -207,18 +202,15 @@ class PlayerCardProfessionLevelLockFlowTest extends AbstractApiTest {
         assertThat(columnOf(cardId, "max_health_point")).as("种族 A 族值 0：2×10 + 等级 1").isEqualTo(21);
         assertThat(columnOf(cardId, "max_spirit_point")).as("种族 A 族值 0：1×10 + 等级 1").isEqualTo(11);
 
-        // 前置：把当前值打低，证明「重算只改上限、不补满」
-        jdbc.update("update public.t_character set health_point = 7, spirit_point = 3 where character_id = ?",
-                cardId);
-
         ResponseEntity<Map> resp = put("/api/characters/" + cardId, Map.of("raceId", raceB), player);
-        assertThat(resp.getStatusCode()).as("玩家卡改种族应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat(resp.getStatusCode()).as("玩家卡改种族必须被拒：%s", resp.getBody())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+        assertThat(String.valueOf(resp.getBody().get("message"))).contains("种族不可修改");
 
-        assertThat(columnOf(cardId, "max_health_point")).as("含新种族体质族值 5：21 + 5").isEqualTo(26);
-        assertThat(columnOf(cardId, "max_spirit_point")).as("含新种族精神族值 4：11 + 4").isEqualTo(15);
-        assertThat(columnOf(cardId, "health_point")).as("当前值不补满（§89.2）").isEqualTo(7);
-        assertThat(columnOf(cardId, "spirit_point")).isEqualTo(3);
-        assertThat(columnOf(cardId, "level")).as("等级仍固定 1（§80.1）").isEqualTo(1);
+        assertThat(columnOf(cardId, "race_id")).as("种族没被偷偷改掉").isEqualTo(raceA);
+        assertThat(columnOf(cardId, "max_health_point")).as("上限也不变").isEqualTo(21);
+        assertThat(columnOf(cardId, "max_spirit_point")).isEqualTo(11);
     }
 
     // ---------- ③：NPC 不受限制 ----------    @Test

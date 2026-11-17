@@ -171,7 +171,7 @@ public class CharacterService {
                 character.getStaminaPoint() == null ? 0 : stamina.current(),
                 stamina.cap(),
                 actionPointCap,
-                // 批次 96（契约 §89.3）：心灵点上限 = max(0, 等级) % 10，恒非空 0..9
+                // 批次 96 / 批次 105（契约 §89.3 / §97.2）：心灵点上限 = floor(max(0, 等级) / 10)，恒非空 ≥ 0
                 capService.mindCapOf(character.getLevel()),
                 // 批次 98（业务规则 §4.2 / Q-09）：职业点上限 = 等级 × 10（天赋 / 物品修正当前恒 0）
                 capService.professionCapOf(character.getLevel()),
@@ -621,7 +621,8 @@ public class CharacterService {
      * 改卡的**唯一实现**（批次 95 起多了数值 patch）：契约 §5.1 的「只改非空项」、§88.1 的数值编辑。
      *
      * <p>顺序（顺序本身是判据）：卡主与类别（`40302` / `40406`）→ 引用校验（`40400`）→
-     * 玩家卡职业锁（`40000`）→ **数值校验 1..8（§88.1）** → 写身份类字段 → 写数值。
+     * 玩家卡职业锁（`40000`，§80.2）→ **玩家卡身份锁（角色名 / 性别 / 种族 → `40000`，批次 105 / §97.1）**
+     * → **数值校验 1..8（§88.1）** → 战役锁（立绘 / 角色介绍 → `40960`，§91.9 / §97.1）→ 写身份类字段 → 写数值。
      * 数值校验放在所有写入之前，因此任一失败都是「整笔不写」（事务内一个字段都没改）。
      */
     @Transactional
@@ -649,12 +650,32 @@ public class CharacterService {
             throw new BizException(ErrorCode.PARAM_INVALID, "玩家角色卡的职业不可修改");
         }
 
+        // 批次 105（用户 2026-11-18）：**玩家角色卡的角色名 / 性别 / 种族不可修改**。
+        // 判据与职业锁同一写法：请求给了且与当前值不同才拒（相同值 / 未传放行，幂等补丁不受影响）。
+        // 放在引用校验之后：换一个不存在的种族仍先报 40400（既有判序不变）。
+        if (CharacterKinds.PLAYER.equals(kind)) {
+            if (characterName != null && !characterName.isBlank()
+                    && !characterName.equals(character.getCharacterName())) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "玩家角色卡的角色名不可修改");
+            }
+            if (gender != null && !gender.equals(character.getGender())) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "玩家角色卡的性别不可修改");
+            }
+            if (raceId != null && !raceId.equals(character.getRaceId())) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "玩家角色卡的种族不可修改");
+            }
+        }
+
         // 批次 99 第二部分（D122 / 契约 §91.9）：**立绘**在战役外不得改。
         // 拦截器拦不到请求体，所以判定在这里；判据 = 「请求给了 portraitUrl 且与库里存的自定义值不同」
-        // （空串 = 清空自定义、回到默认立绘，同样是一次"改动"）。其余身份类字段（名字 / 性别 /
-        // 种族 / 背景）不在用户本批点名的范围内，保持可改。
+        // （空串 = 清空自定义、回到默认立绘，同样是一次"改动"）。
+        // 批次 105：**角色介绍**也进同一条锁（用户 2026-11-18：战役中角色介绍不可编辑），判据同「真变化才拦」。
         if (CharacterKinds.PLAYER.equals(kind) && portraitUrl != null
                 && !normalizePortrait(portraitUrl).equals(normalizePortrait(character.getPortraitUrl()))) {
+            campaignLockService.assertAdjustable(characterId, null);
+        }
+        if (CharacterKinds.PLAYER.equals(kind) && background != null
+                && !background.equals(normalizeBackground(character.getBackground()))) {
             campaignLockService.assertAdjustable(characterId, null);
         }
 
@@ -906,6 +927,14 @@ public class CharacterService {
      */
     private static String normalizePortrait(String value) {
         return value == null ? "" : value.trim();
+    }
+
+    /**
+     * 角色介绍的「同一值」判据（批次 105）：背景列允许空串与 null 两种「没有内容」的写法，
+     * 比较前统一成空串——避免把 null → 空串 这种同义请求当成改动、误触战役锁的 40960。
+     */
+    private static String normalizeBackground(String value) {
+        return value == null ? "" : value;
     }
 
     /** 启停 NPC 卡（§5.1）。签名冻结，理由同 {@link #create}。 */

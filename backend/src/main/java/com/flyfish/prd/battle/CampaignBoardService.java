@@ -107,7 +107,7 @@ public class CampaignBoardService {
     private final com.flyfish.prd.character.CharacterProgressService characterProgressService;
 
     /**
-     * （批次 96，契约 §89.3 / 业务规则 §41 R3）**心灵点上限的唯一公式实现**：
+     * （批次 96，契约 §89.3 / 业务规则 §41 R3；批次 105 起公式改为按十取整）**心灵点上限的唯一公式实现**：
      * `/board` 的 `maxMindPoint` = `mindCapOf(生效卡面等级)`（等级空按 0；0 就是 0）。
      * 本类只调用，不复制公式（与 {@link com.flyfish.prd.character.CharacterCapService} 同一条纪律）。
      */
@@ -538,7 +538,7 @@ public class CampaignBoardService {
             // （批次 84，契约 §81.4）成长字段统一用「战役生效值」：NPC 从副本行取、玩家卡从实际卡取，
             // 与上面的数值段同一份 stats，不另写第三条读法。
             // （批次 95 / 契约 §88.2 第 2 条）：数值段与成长字段**空值一律按 0**。
-            // （批次 96 / 契约 §89.3）：`maxMindPoint` 不再是 null——它是**推导值**（等级 % 10），
+            // （批次 96 / 契约 §89.3；批次 105 起公式改为按十取整）：`maxMindPoint` 不再是 null——它是**推导值**（floor(等级 / 10)），
             // 上限公式唯一实现在 {@code CharacterCapService#mindCapOf}，用下面的生效卡面等级算。
             // 等级空按 0 也让派生上限 / 升级判定跟着按 0 算。
             Integer levelValue = zero(mirrored ? stats.level() : row.level());
@@ -579,7 +579,7 @@ public class CampaignBoardService {
                     zero(mirrored ? stats.professionPoint() : row.professionPoint()),
                     maxProfessionPointOf(levelValue),
                     zero(mirrored ? stats.mindPoint() : row.mindPoint()),
-                    // （批次 96，契约 §89.3 / 业务规则 §41 R3）心灵点上限 = `max(0, 生效等级) % 10`
+                    // （批次 96，契约 §89.3 / 业务规则 §41 R3；批次 105 起）心灵点上限 = `floor(max(0, 生效等级) / 10)`
                     // （等级空按 0；**0 就是 0**，不表示无上限）。推导值、不建列；唯一公式实现在
                     // CharacterCapService#mindCapOf，本类只调用。
                     characterCapService.mindCapOf(levelValue),

@@ -19,7 +19,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <ol>
  *   <li>卡在未结束战役里 ACTIVE → 战役外的管理写全部 `40960`（HTTP 409）；</li>
  *   <li>同一个写带**匹配的** `campaignId` → 放行（战役内的入口）；带**别人的 / 别的战役的** id → 仍 `40960`；</li>
- *   <li>立绘：改立绘 `40960`，改名字 / 性别 / 背景照常；空串与 `null` 视为同一值（不算改动）；</li>
+ *   <li>立绘与角色介绍：战役外改 → `40960`；同值（空串与 `null`）视为没改动、放行；</li>
+ *   <li>批次 105：玩家卡的角色名 / 性别 / 种族**永久不可改** → `400/40000`（与战役无关）；</li>
  *   <li>战役结束（`COMPLETED`）→ 解锁；视图字段 `campaignLocked` 同步翻转；</li>
  *   <li>店家 / 管理员不受限（维护战役里的 NPC 卡），NPC 卡视图的 `campaignLocked` 恒 `false`。</li>
  * </ol>
@@ -152,11 +153,25 @@ class CampaignCharacterLockFlowTest extends AbstractApiTest {
         assertThat(put("/api/characters/" + card, Map.of("portraitUrl", customPortrait), world.playerToken())
                 .getStatusCode()).as("立绘没有真变化时不该被拦").isEqualTo(HttpStatus.OK);
 
-        // 名字 / 性别 / 背景不是用户点名的锁定项 → 照常可改
+        // 批次 105：**角色介绍**也进战役锁——战役外改背景 → 40960；同值放行
+        jdbc.update("update public.t_character set background = ? where character_id = ?",
+                "战役中的介绍", card);
+        assertThat(put("/api/characters/" + card,
+                Map.of("background", "战役中的介绍"), world.playerToken()).getStatusCode())
+                .as("角色介绍没有真变化时不该被拦").isEqualTo(HttpStatus.OK);
+        assertLocked(put("/api/characters/" + card,
+                Map.of("background", "战役中改背景"), world.playerToken()));
+
+        // 批次 105：角色名 / 性别 / 种族**永久不可改**（与战役锁无关）→ 400 / 40000
         ResponseEntity<Map> renamed = put("/api/characters/" + card,
-                Map.of("characterName", "战役中改名-" + suffix, "background", "战役中改背景"), world.playerToken());
-        assertThat(renamed.getStatusCode()).as("改名字 / 背景应放行：%s", renamed.getBody())
-                .isEqualTo(HttpStatus.OK);
+                Map.of("characterName", "战役中改名-" + suffix), world.playerToken());
+        assertThat(renamed.getStatusCode()).as("玩家卡角色名不可修改：%s", renamed.getBody())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(renamed.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+        assertThat(String.valueOf(renamed.getBody().get("message"))).contains("角色名不可修改");
+        assertThat(jdbc.queryForObject(
+                "select character_name from public.t_character where character_id = ?",
+                String.class, card)).as("名字没被偷偷改掉").isEqualTo("有立绘的卡_" + suffix);
     }
 
     // ==================== 4. 战役结束 → 解锁；视图字段翻转 ====================

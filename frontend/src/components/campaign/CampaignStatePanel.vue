@@ -375,7 +375,7 @@ const attrRows = computed(() => {
  * `CharacterView` 数值段与成长字段同样 0 代替 null；前端格式化再兜一层 0）。
  * 非数值字段（职业名 / 卡主 / 时间 / 枚举中文）仍显示「—」，见 {@link detailRows} 里的 `?? '—'`。
  *
- * 批次 96 / 契约 §89.3 起 `maxMindPoint` 不再是事实性 null（改公式值 0..9），
+ * 批次 96 / 契约 §89.3 起 `maxMindPoint` 不再是事实性 null（批次 105 起公式 = floor(等级 / 10)，仍恒非空），
  * 所以本页**没有**「事实性 null 显示 —」的数值特例了；数值一律 0 兜底。
  */
 function nz(value: number | null | undefined): string {
@@ -414,7 +414,7 @@ const detailRows = computed(() => {
       label: '职业点',
       value: pair(char?.professionPoint, char?.maxProfessionPoint)
     },
-    // 批次 96（契约 §89.3 / 业务规则 §41 R3）：心灵点上限 = `max(0, 等级) % 10`（推导值、恒非空 0..9），
+    // 批次 96（契约 §89.3 / 业务规则 §41 R3；批次 105 起公式 = floor(max(0, 等级) / 10)，推导值、恒非空），
     // 不再是「没有上限」的事实性 null；显示「当前 / 上限」，老后端字段缺失时降级为只显示当前值。
     { key: 'mind-point', label: '心灵点', value: mindPointText(char?.mindPoint, char?.maxMindPoint) },
     { key: 'stamina', label: '体力', value: pair(stamina.value.current, stamina.value.max) },

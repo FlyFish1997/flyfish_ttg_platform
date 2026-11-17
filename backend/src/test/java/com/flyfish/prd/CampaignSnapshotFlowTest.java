@@ -308,7 +308,7 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
     }
 
     /**
-     * （批次 96，契约 §89.3 / 业务规则 §41 R3）`/board.maxMindPoint` = **生效卡面等级 % 10**：
+     * （批次 96，契约 §89.3 / 业务规则 §41 R3；批次 105 起公式改为按十取整）`/board.maxMindPoint` = **floor(生效卡面等级 / 10)**：
      * NPC 读副本等级、玩家卡读实际卡；等级空按 0；**0 就是 0**（契约：不再是 null）。
      *
      * <p>同时守住「上限是推导值」：升级后下一次 `/board` 立刻跟着变（不建列、不写库）。
@@ -316,24 +316,24 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
     @Test
     void boardMaxMindPointFollowsEffectiveCardLevel() {
         World world = newWorld("mind");
-        // NPC：副本等级 13 → 13 % 10 = 3；升到 14 → 4
+        // NPC：副本等级 13 → 13 / 10 = 1；升到 14 → 1
         String npc = newNpcCard(world.token(), "心灵NPC");
         jdbc.update("update public.t_character set level = 13, exp = 1000000 where character_id = ?", npc);
         String npcCc = ccidOf(addCardOk(world.token(), world.campaignId(), npc));
         assertThat(boardCharacterOf(world, npcCc).get("maxMindPoint"))
-                .as("NPC：副本等级 13 → 3").isEqualTo(3);
+                .as("NPC：副本等级 13 → 13 / 10 = 1").isEqualTo(1);
         data(post("/api/campaigns/" + world.campaignId() + "/characters/" + npcCc + "/level-up",
                 null, world.token()));
         assertThat(boardCharacterOf(world, npcCc).get("maxMindPoint"))
-                .as("升级到 14 → 14 % 10 = 4（推导值，下一次 /board 立刻变）").isEqualTo(4);
+                .as("升级到 14 → 14 / 10 = 1（推导值，下一次 /board 立刻变）").isEqualTo(1);
 
-        // 玩家卡：没有副本，等级读实际卡（27 → 7）
+        // 玩家卡：没有副本，等级读实际卡（27 / 10 = 2）
         String playerCard = newPlayerCard(world.playerToken(), "心灵玩家");
         addMemberOk(world.token(), world.campaignId(), world.playerToken());
         jdbc.update("update public.t_character set level = 27 where character_id = ?", playerCard);
         String playerCc = ccidOf(addCardOk(world.playerToken(), world.campaignId(), playerCard));
         assertThat(boardCharacterOf(world, playerCc).get("maxMindPoint"))
-                .as("玩家卡：实际卡等级 27 → 7").isEqualTo(7);
+                .as("玩家卡：实际卡等级 27 → 27 / 10 = 2").isEqualTo(2);
     }
 
     // ==================== 3. 玩家卡写实际 ====================

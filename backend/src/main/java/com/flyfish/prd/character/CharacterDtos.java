@@ -365,7 +365,7 @@ public final class CharacterDtos {
      * 与 `actionPointCap`（上限，推导值不落库）。上限的唯一公式实现在
      * {@code CharacterProgressService#actionPointCapOf}，由 `viewOf` 算好传进来。
      *
-     * <p>（批次 96，契约 §89.3）再追加**心灵点上限 1 项**：`maxMindPoint`（推导值不建列，恒非空 `0..9`）。
+     * <p>（批次 96，契约 §89.3；批次 105 起改公式）再追加**心灵点上限 1 项**：`maxMindPoint`（推导值不建列，恒非空 ≥ 0）。
      * 唯一公式实现在 {@code CharacterCapService#mindCapOf}，同样由 `viewOf` 算好传进来。
      *
      * <p>（批次 98）末尾再追加**职业点上限 1 项**：`maxProfessionPoint`（推导值不建列，恒非空、下限 0）。
@@ -426,8 +426,8 @@ public final class CharacterDtos {
              */
             Integer actionPointCap,
             /**
-             * 心灵点上限（批次 96，契约 §89 / 业务规则 §41 R3）：**推导值、不建列**，恒非空 `0..9`：
-             * `max(0, 等级) % 10`（等级 NULL / 负按 0 → 上限 0；**0 就是 0**，不表示「无上限」）。
+             * 心灵点上限（批次 96，契约 §89 / 业务规则 §41 R3；批次 105 起改公式）：**推导值、不建列**，恒非空 ≥ 0：
+             * `floor(max(0, 等级) / 10)`（等级 NULL / 负按 0 → 上限 0；**0 就是 0**，不表示「无上限」）。
              *
              * <p>唯一公式实现在 {@code CharacterCapService#mindCapOf}，由
              * {@code CharacterService#viewOf} 算好传进来（DTO 不碰数据库，保持纯形状）。

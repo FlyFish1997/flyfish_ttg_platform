@@ -12,11 +12,12 @@ import java.util.List;
  * **战役中的角色卡：战役外不得调整**（2026-11-14，D122 第二部分 / 契约 §91.9）。
  *
  * <p>用户口径（逐字）：「玩家角色卡处于战役中时，不允许在战役外的管理界面进行物品、装备、技能、天赋、
- * 属性、立绘的调整。」本类是这条口径的**唯一判定实现**，三个写入口都调它：
+ * 属性、立绘的调整。」（批次 105 追加：战役中「角色介绍」也不可编辑。）
+ * 本类是这条口径的**唯一判定实现**，三个写入口都调它：
  * <ul>
  *   <li>卡级写端点的拦截器（{@code config.CharacterCampaignLockInterceptor}）：物品 / 装备 / 技能 /
  *       天赋的写；</li>
- *   <li>{@link CharacterService#updateOfKind}：改卡接口里的**立绘**变化；</li>
+ *   <li>{@link CharacterService#updateOfKind}：改卡接口里的**立绘 / 角色介绍**变化（批次 105 起角色介绍同锁）；</li>
  *   <li>{@link com.flyfish.prd.warehouse.WarehouseTransferService#toCharacter}：仓库「取货到卡」。</li>
  * </ul>
  *

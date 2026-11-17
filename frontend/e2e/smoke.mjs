@@ -25037,7 +25037,7 @@ const B83_NPC_FREE = `批次83无职业NPC-${RUN}`
 const B83_NPC_PROF = `批次83带职业NPC-${RUN}`
 
 await check(
-  '127（契约 §80.1 / §80.2，批次 83）：玩家卡建卡职业固定「无职业」/等级固定 1 且不可编辑 → 详情「无职业」→ 编辑锁职业（改名可保存）→ 直调 PUT 换职业 / 清空 400/40000；NPC 职业下拉含「无职业」、带职业 + 等级建卡原样落库（§80 / §36 R1–R4）',
+  '127（契约 §80.1 / §80.2 / §97.1，批次 83 / 105）：玩家卡建卡职业固定「无职业」/等级固定 1 → 详情「无职业」且角色名 / 性别 / 种族只读（无输入控件）→ 直调 PUT 换职业 / 清空职业 / 改角色名 / 改性别 / 改种族全部 400/40000；角色介绍可改并保存；NPC 职业下拉含「无职业」、带职业 + 等级建卡原样落库（§80 / §36 R1–R4）',
   async () => {
     const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const playerPage = await playerContext.newPage()
@@ -25143,59 +25143,92 @@ await check(
         (await detailLevel.innerText()).trim() === '1',
         `详情等级应显示 1：实际「${(await detailLevel.innerText()).trim()}」`
       )
+      // 批次 105（契约 §97.1）：角色名 / 性别 / 种族只读展示，不再有输入控件
+      must(
+        (await playerPage.locator('[data-testid="my-card-detail-name"]').innerText()).trim() === B83_PLAYER_CARD,
+        `详情页应以只读文本显示角色名「${B83_PLAYER_CARD}」`
+      )
+      must(
+        await playerPage.locator('[data-testid="my-card-identity-locked"]').isVisible().catch(() => false),
+        '详情页应有「角色名 / 性别 / 种族不可修改」提示（my-card-identity-locked）'
+      )
+      for (const oldTestid of [
+        'my-card-detail-name-input',
+        'my-card-detail-gender-select',
+        'my-card-detail-race-select',
+        'my-card-profession-select',
+        'my-card-level-input'
+      ]) {
+        must(
+          (await playerPage.locator(`[data-testid="${oldTestid}"]`).count()) === 0,
+          `批次 105：详情页不该再有 ${oldTestid}（角色名 / 性别 / 种族 / 职业 / 等级都只读）`
+        )
+      }
+      must(
+        await playerPage.locator('[data-testid="my-card-detail-background-input"]').isVisible().catch(() => false),
+        '角色介绍仍应是可编辑输入（非战役中）'
+      )
       await b104BackToPlayerList(playerPage)
 
-      // ---------- ④ 详情页身份表单：职业仍锁定；改名保存成功 → 证明 patch 不再带 professionId ----------
-      // 批次 104：编辑入口从列表弹窗改为详情页「编辑角色信息」（与 NPC 详情同款）
-      const editDialog = await b104OpenPlayerCardDetail(playerPage, B83_PLAYER_CARD)
-      const editProfession = editDialog.locator('[data-testid="my-card-profession-select"]')
+      // ---------- ④ 身份字段负控 + 角色介绍可改（批次 105 / 契约 §97.1）----------
+      const beforeIdentity = (await apiProbe(playerPage, `/api/characters/${playerCharacterId}`, 'GET')).body?.data ?? {}
+      const b83Races = await apiProbe(playerPage, '/api/races', 'GET')
+      const anotherRace = (b83Races.body?.data ?? []).find((r) => r.raceId && r.raceId !== beforeIdentity.raceId)
+      const immutableIdentity = [
+        ['characterName', B83_PLAYER_CARD + '-改名', '角色名不可修改'],
+        ['gender', beforeIdentity.gender === 'M' ? 'F' : 'M', '性别不可修改'],
+        ...(anotherRace ? [['raceId', anotherRace.raceId, '种族不可修改']] : [])
+      ]
+      for (const [field, value, messagePart] of immutableIdentity) {
+        const denied = await apiProbe(playerPage, `/api/characters/${playerCharacterId}`, 'PUT', { [field]: value })
+        must(
+          denied.status === 400 && denied.body?.code === 40000,
+          `玩家卡改 ${field} 必须 400/40000（批次 105 / §97.1）：实际 ${denied.status}/${JSON.stringify(denied.body)}`
+        )
+        must(
+          String(denied.body?.message ?? '').includes(messagePart),
+          `40000 的 message 应点名「${messagePart}」：实际「${denied.body?.message}」`
+        )
+      }
+      const identityAfter = (await apiProbe(playerPage, `/api/characters/${playerCharacterId}`, 'GET')).body?.data ?? {}
       must(
-        await editProfession.isVisible().catch(() => false),
-        '编辑弹窗应有只读的职业展示位（§80.1：建卡后编辑仍锁职业）'
-      )
-      must(
-        (await editProfession.innerText()).trim() === '无职业',
-        `编辑弹窗职业应显示「无职业」：实际「${(await editProfession.innerText()).trim()}」`
-      )
-      must(
-        await editDialog.locator('[data-testid="my-card-profession-locked"]').isVisible().catch(() => false),
-        '编辑弹窗职业旁应有「不可修改」提示（my-card-profession-locked）'
-      )
-      must(
-        (await editProfession.locator('input').count()) === 0 &&
-          (await editDialog.locator('[data-testid="my-card-profession-id"]').count()) === 0,
-        '编辑弹窗职业不得渲染可编辑控件（下拉 / 手填输入框都不允许）'
-      )
-      const editNameInput = editDialog
-        .locator('.el-form-item')
-        .filter({ hasText: '角色名' })
-        .locator('input')
-        .first()
-      await typeInto(editNameInput, B83_PLAYER_CARD_RENAMED)
-      await editDialog.locator('[data-testid="my-card-detail-save"]').click()
-      await b104BackToPlayerList(playerPage)
-      await waitForRowText(playerPage, B83_PLAYER_CARD_RENAMED)
-      const renamedProbe = await apiProbe(playerPage, `/api/characters/${playerCharacterId}`, 'GET')
-      must(
-        renamedProbe.body?.data?.characterName === B83_PLAYER_CARD_RENAMED &&
-          renamedProbe.body?.data?.professionId === null &&
-          renamedProbe.body?.data?.level === 1,
-        `编辑保存后应改名成功且职业 / 等级不变（§80.2：patch 不带 professionId）：实际 ${JSON.stringify({
-          characterName: renamedProbe.body?.data?.characterName,
-          professionId: renamedProbe.body?.data?.professionId,
-          level: renamedProbe.body?.data?.level
+        identityAfter.characterName === B83_PLAYER_CARD &&
+          identityAfter.gender === beforeIdentity.gender &&
+          identityAfter.raceId === beforeIdentity.raceId,
+        `三次被拒的 PUT 不得改动身份字段：实际 ${JSON.stringify({
+          characterName: identityAfter.characterName,
+          gender: identityAfter.gender,
+          raceId: identityAfter.raceId
         })}`
       )
 
-      // 重新进入详情页：职业仍只读锁定（不是一次性隐藏）
-      const editDialog2 = await b104OpenPlayerCardDetail(playerPage, B83_PLAYER_CARD_RENAMED)
-      must(
-        (await editDialog2.locator('[data-testid="my-card-profession-select"]').innerText()).trim() === '无职业',
-        '重开编辑弹窗职业仍应只读显示「无职业」（§80.1：建卡后编辑仍锁职业）'
+      // 可编辑项：角色介绍。UI 改 → 保存 → 接口回读
+      const b83Detail = await b104OpenPlayerCardDetail(playerPage, B83_PLAYER_CARD)
+      const b83Background = '批次105详情改介绍'
+      const b83Saved = playerPage.waitForResponse(
+        (res) =>
+          res.request().method() === 'PUT' &&
+          new URL(res.url()).pathname === `/api/characters/${playerCharacterId}`,
+        { timeout: 15000 }
       )
+      await typeInto(
+        b83Detail.locator('[data-testid="my-card-detail-background-input"]'),
+        b83Background
+      )
+      await b83Detail.locator('[data-testid="my-card-detail-save"]').click()
+      await b83Saved
+      const bgProbe = await apiProbe(playerPage, `/api/characters/${playerCharacterId}`, 'GET')
       must(
-        (await editDialog2.locator('[data-testid="my-card-profession-select"] input').count()) === 0,
-        '重开编辑弹窗职业仍不得渲染可编辑控件'
+        bgProbe.body?.data?.background === b83Background &&
+          bgProbe.body?.data?.characterName === B83_PLAYER_CARD &&
+          bgProbe.body?.data?.professionId === null &&
+          bgProbe.body?.data?.level === 1,
+        `保存角色介绍后应只改背景（角色名 / 职业 / 等级不变）：实际 ${JSON.stringify({
+          background: bgProbe.body?.data?.background,
+          characterName: bgProbe.body?.data?.characterName,
+          professionId: bgProbe.body?.data?.professionId,
+          level: bgProbe.body?.data?.level
+        })}`
       )
       await b104BackToPlayerList(playerPage)
 
@@ -25228,8 +25261,8 @@ await check(
       must(
         afterLockedPut.body?.data?.professionId === null &&
           afterLockedPut.body?.data?.level === 1 &&
-          afterLockedPut.body?.data?.characterName === B83_PLAYER_CARD_RENAMED,
-        `两次被拒的 PUT 不得改动角色卡（职业仍 null / 等级仍 1 / 改名保留）：实际 ${JSON.stringify({
+          afterLockedPut.body?.data?.characterName === B83_PLAYER_CARD,
+        `两次被拒的 PUT 不得改动角色卡（职业仍 null / 等级仍 1 / 角色名保持原值）：实际 ${JSON.stringify({
           professionId: afterLockedPut.body?.data?.professionId,
           level: afterLockedPut.body?.data?.level,
           characterName: afterLockedPut.body?.data?.characterName
@@ -28272,14 +28305,15 @@ await check(
 //   职业等级项 = floor(max(0, 职业等级) / 2)                    // 整数除法向下取整
 //   生命上限   = 体质×10 + 等级 + 职业等级项 + 种族体质族值 + 常驻三路修正
 //   精神上限   = 精神×10 + 等级 + 职业等级项 + 种族精神族值 + 常驻三路修正
-//   心灵点上限 = max(0, 等级) % 10
+//   心灵点上限 = floor(max(0, 等级) / 10)                    // 批次 105 起：按十取整
 //
 // 夹具（全部已知值，期望不写死种族数据——种族族值从 `GET /api/race-attrs` 实读后手算）：
 // - 管理员建一个五项族值都 > 0 的种族（力量 7 / 体质 4 / 精神 3 / 敏捷 2 / 魅力 1）；
 // - 店家建 NPC：等级 **17**、五项 9/7/5/4/2（分配点正好 10 = 建卡额度）、职业 = 演示职业；
 //   本夹具**不带**天赋 / 被动技能 / 装备 → 常驻三路修正 = 0（常驻修正本身由后端公式测试覆盖）。
 // - 用批次 95 的 `PUT /api/npc-characters/{id}` 把职业等级改成 **5（奇数 → floor(5/2) = 2）**：
-//   证明是**向下取整**（ceil 会多 1）；再改成等级 **20**：心灵点上限 17 % 10 = 7 → 20 % 10 = 0（0 就是 0）。
+//   证明是**向下取整**（ceil 会多 1）；再改成等级 **20**：心灵点上限 17 / 10 = 1 → 20 / 10 = 2
+//   （若仍是「等级 % 10」会得 7 / 0，两者都对不上）。
 //
 // 双证据：`GET /api/npc-characters/{id}` 真值 + 真浏览器 NPC 详情页读数（`npc-health` / `npc-spirit` /
 // `npc-mind-point`）+ 战役桌面「状态」页 `board-state-mind-point` 与 `/board.maxMindPoint`。
@@ -28294,7 +28328,7 @@ const B96_SCENARIO_NAME = `批次96上限剧本-${RUN}`
 const B96_CHAPTER_NAME = `批次96上限章节-${RUN}`
 const B96_CAMPAIGN_NAME = `批次96上限战役-${RUN}`
 const B96_MAP_NAME = `批次96上限地图-${RUN}`
-/** 建卡等级（17 → 心灵点上限 7）。 */
+/** 建卡等级（17 → 心灵点上限 floor(17 / 10) = 1）。 */
 const B96_LEVEL = 17
 /** 职业等级取**奇数** 5：floor(5 / 2) = 2（ceil 会得 3 → 手算值会差 1）。 */
 const B96_PROF_LEVEL = 5
@@ -28302,7 +28336,7 @@ const B96_PROF_LEVEL = 5
 const B96_ATTRS = { strength: 9, constitution: 7, spirit: 5, agility: 4, charm: 2 }
 
 await check(
-  '137（批次 96，契约 §89.3 / §89.4，D119）：生命上限 = 体质×10+等级+floor(职业等级/2)+种族体质族值、精神上限同式、心灵点上限 = 等级%10——建卡（等级 17）与改职业等级 5（向下取整）/ 等级 20（余数 0）后，接口真值 + NPC 详情页「当前 / 上限」+ /board 与状态页心灵点上限逐一相等；只改等级不补满当前值',
+  '137（批次 96 / 批次 105，契约 §89.3 / §97.3，D119 / D130）：生命上限 = 体质×10+等级+floor(职业等级/2)+种族体质族值、精神上限同式、心灵点上限 = floor(等级/10)——建卡（等级 17）与改职业等级 5（向下取整）/ 等级 20（按十取整 = 2）后，接口真值 + NPC 详情页「当前 / 上限」+ /board 与状态页心灵点上限逐一相等；只改等级不补满当前值',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -28372,7 +28406,7 @@ await check(
     // 建卡时职业等级 = 0 → 职业等级项 0；建卡写数值会把当前值回满到上限（§25.3 / §88.1）
     const capHealth0 = B96_ATTRS.constitution * 10 + B96_LEVEL + 0 + race.constitution
     const capSpirit0 = B96_ATTRS.spirit * 10 + B96_LEVEL + 0 + race.spirit
-    const mindCap0 = B96_LEVEL % 10
+    const mindCap0 = Math.floor(B96_LEVEL / 10)
     const view0 = await b32Npc(npcId)
     must(
       view0.level === B96_LEVEL &&
@@ -28384,7 +28418,7 @@ await check(
         view0.mindPoint === 0 &&
         view0.maxMindPoint === mindCap0,
       `建卡（等级 17 / 职业等级 0）后应回读 生命上限 ${capHealth0}（体质 7×10 + 等级 17 + 种族体质 ${race.constitution}）、` +
-        `精神上限 ${capSpirit0}（精神 5×10 + 等级 17 + 种族精神 ${race.spirit}）、心灵点上限 ${mindCap0}（17 % 10）：实际 ${JSON.stringify({
+        `精神上限 ${capSpirit0}（精神 5×10 + 等级 17 + 种族精神 ${race.spirit}）、心灵点上限 ${mindCap0}（floor(17 / 10)）：实际 ${JSON.stringify({
           level: view0.level,
           professionLevel: view0.professionLevel,
           maxHealthPoint: view0.maxHealthPoint,
@@ -28494,7 +28528,7 @@ await check(
       `详情页职业点上限应 = ${B96_LEVEL * 10}（等级 17 × 10；只显示上限）`
     )
 
-    // ---------- ⑥ 改等级 20：心灵点上限 17%10 = 7 → 20%10 = 0（0 就是 0，不显示「—」） ----------
+    // ---------- ⑥ 改等级 20：心灵点上限 17/10 = 1 → 20/10 = 2（按十取整；若还是取余会是 7 / 0） ----------
     await b31Ok(page, `/api/npc-characters/${npcId}`, 'PUT', { level: 20 }, '把 NPC 等级改成 20')
     const capHealth2 = B96_ATTRS.constitution * 10 + 20 + professionHalf + race.constitution
     const capSpirit2 = B96_ATTRS.spirit * 10 + 20 + professionHalf + race.spirit
@@ -28503,10 +28537,10 @@ await check(
       view2.level === 20 &&
         view2.maxHealthPoint === capHealth2 &&
         view2.maxSpiritPoint === capSpirit2 &&
-        view2.maxMindPoint === 0 &&
+        view2.maxMindPoint === 2 &&
         view2.healthPoint === capHealth0 &&
         view2.spiritPoint === capSpirit0,
-      `等级 20 后：生命上限 ${capHealth2} / 精神上限 ${capSpirit2}（等级项 +3）/ 心灵点上限 = 20 % 10 = 0；` +
+      `等级 20 后：生命上限 ${capHealth2} / 精神上限 ${capSpirit2}（等级项 +3）/ 心灵点上限 = floor(20 / 10) = 2；` +
         `当前值仍不补满（${capHealth0} / ${capSpirit0}）：实际 ${JSON.stringify({
           level: view2.level,
           maxHealthPoint: view2.maxHealthPoint,
@@ -28531,12 +28565,12 @@ await check(
       String(capSpirit2),
       `详情页精神上限应 = ${capSpirit2}（§89 公式含等级项；当前值 ${capSpirit0} 不再显示）`
     )
-    // 20 % 10 = 0：上限是 0、界面必须显示「0」，不能显示「—」（§89.3「0 就是 0」）
+    // 20 / 10 = 2：详情页必须显示「2」（按十取整，不是取余的 0）
     await b84WaitStateText(
       page,
       'npc-mind-point',
-      '0',
-      '等级 20 → 心灵点上限 0：详情页应显示「0」（0 就是 0，不是「没有上限」的「—」）'
+      '2',
+      '等级 20 → 心灵点上限 2：详情页应显示「2」（floor(20 / 10)，不是取余的 0）'
     )
     // 职业点上限随等级：20 × 10 = 200（只显示上限）
     await b84WaitStateText(
@@ -29140,6 +29174,19 @@ await check(
           .getAttribute('data-disabled')) === '1',
         '战役中的卡在战役外立绘上传必须禁用（D122：立绘属于锁定项）'
       )
+      // 批次 105：角色介绍也进战役锁——输入框禁用、提示可见、保存按钮禁用
+      must(
+        await b99Detail.locator('[data-testid="my-card-detail-background-input"]').isDisabled(),
+        '战役中的卡在战役外「角色介绍」输入必须禁用（批次 105 / 契约 §97.1）'
+      )
+      must(
+        await b99Detail.locator('[data-testid="my-card-background-locked"]').isVisible().catch(() => false),
+        '详情页应提示「战役中：角色介绍不能在战役外修改」（my-card-background-locked）'
+      )
+      must(
+        await b99Detail.locator('[data-testid="my-card-detail-save"]').isDisabled(),
+        '战役中只剩立绘 / 角色介绍可编辑且都被锁，保存按钮必须禁用'
+      )
 
       // ---------- ④ 绕过界面直调：管理写 / 改立绘都 409 + 40960 ----------
       const refreshDenied = await apiProbe(
@@ -29158,15 +29205,27 @@ await check(
         portraitDenied.status === 409 && portraitDenied.body?.code === 40960,
         `战役外改立绘必须被拒 409/40960：实际 ${portraitDenied.status}/${JSON.stringify(portraitDenied.body)}`
       )
-      // 名字不是用户点名的锁定项：同一张卡改名字照常放行（证明锁只落在「调整」这几类上）
-      const renameOk = await apiProbe(playerPage, `/api/characters/${b99CardId}`, 'PUT', {
+      // 批次 105：角色介绍进战役锁 → 战役外改背景 409/40960
+      const backgroundDenied = await apiProbe(playerPage, `/api/characters/${b99CardId}`, 'PUT', {
+        background: `${B99_CARD_NAME}-战役中改介绍`
+      })
+      must(
+        backgroundDenied.status === 409 && backgroundDenied.body?.code === 40960,
+        `战役外改角色介绍必须被拒 409/40960（批次 105）：实际 ${backgroundDenied.status}/${JSON.stringify(
+          backgroundDenied.body
+        )}`
+      )
+      // 批次 105：角色名 / 性别 / 种族**永久不可改** → 400/40000（与战役锁无关）
+      const nameDenied = await apiProbe(playerPage, `/api/characters/${b99CardId}`, 'PUT', {
         characterName: `${B99_CARD_NAME}-战役中改名`
       })
       must(
-        renameOk.status === 200 && renameOk.body?.code === 0,
-        `战役中改名字应放行（锁定项只有立绘 / 物品 / 装备 / 技能 / 天赋 / 属性）：${renameOk.status}/${JSON.stringify(
-          renameOk.body
-        )}`
+        nameDenied.status === 400 && nameDenied.body?.code === 40000,
+        `玩家卡角色名不可修改（批次 105 / §97.1）：实际 ${nameDenied.status}/${JSON.stringify(nameDenied.body)}`
+      )
+      must(
+        String(nameDenied.body?.message ?? '').includes('角色名不可修改'),
+        `40000 的 message 应点名「角色名不可修改」：实际「${nameDenied.body?.message}」`
       )
 
       // ---------- ⑤ 战役桌面「管理物品 / 装备」→ 从仓库取货（带 campaignId 才成功） ----------
@@ -29259,7 +29318,7 @@ const B100_LEVEL = 6
 const B100_PROF_LEVEL = 5
 /** 六个上限：testid + 标签文案 + 「?」悬浮文案里必须出现的关键词（与公式一一对应）。 */
 const B100_CAPS = [
-  { testid: 'npc-mind-point', label: '心灵点上限', ruleKeyword: '% 10' },
+  { testid: 'npc-mind-point', label: '心灵点上限', ruleKeyword: '/ 10' },
   { testid: 'npc-profession-point', label: '职业点上限', ruleKeyword: '等级 × 10' },
   { testid: 'npc-health', label: '生命上限', ruleKeyword: '体质 × 10' },
   { testid: 'npc-spirit', label: '精神上限', ruleKeyword: '精神 × 10' },
@@ -30184,7 +30243,9 @@ await check(
         'my-card-resource-points',
         'my-card-equipped-block',
         'my-card-effective-attrs',
-        'my-card-detail-name-input',
+        'my-card-detail-name',
+        'my-card-identity-locked',
+        'my-card-detail-background-input',
         'my-card-detail-save',
         'my-card-detail-items',
         'my-card-detail-abilities',
@@ -30196,9 +30257,11 @@ await check(
         )
       }
       for (const label of [
+        '角色名',
         '归属方(userId)',
         '类别',
         '状态',
+        '性别',
         '种族',
         '职业',
         '经验（当前 / 到下一级还需）',
@@ -30246,19 +30309,150 @@ await check(
       for (const forbidden of ['编辑数值', 'AI 人格绑定', '复制授权', '复制我的 NPC', '可复制的 NPC']) {
         must(!detailText.includes(forbidden), `玩家角色卡详情不得出现 NPC 独有的「${forbidden}」`)
       }
+      // 批次 105（契约 §97.1）：角色名 / 性别 / 种族创建后不可改 → 详情页只读，不复存在输入控件
+      for (const removedTestid of [
+        'my-card-detail-name-input',
+        'my-card-detail-gender-select',
+        'my-card-detail-race-select',
+        'my-card-profession-select',
+        'my-card-level-input'
+      ]) {
+        must(
+          (await detail.locator(`[data-testid="${removedTestid}"]`).count()) === 0,
+          `玩家详情不得再渲染 ${removedTestid}（批次 105：角色名 / 性别 / 种族 / 职业 / 等级全部只读）`
+        )
+      }
       must(
-        (await detail.locator('[data-testid="my-card-profession-select"] input').count()) === 0,
-        '玩家详情不得渲染职业可编辑控件（职业固定「无职业」，§80.1 / §36 R2）'
+        (await detail.locator('[data-testid="my-card-detail-name"]').innerText()).trim() === B104_CARD_NAME,
+        `详情页应以只读文本显示角色名「${B104_CARD_NAME}」`
       )
       must(
-        (await detail.locator('[data-testid="my-card-level-input"] input').count()) === 0,
-        '玩家详情不得渲染等级可编辑控件（等级固定 1，§80.1 / §36 R2）'
+        await detail.locator('[data-testid="my-card-detail-background-input"]').isEnabled(),
+        '非战役中：角色介绍仍可编辑（批次 105）'
       )
 
       await b104Page.screenshot({ path: path.join(OUT, '144-player-card-detail.png') })
       must(b104Errors.length === 0, `玩家角色卡详情这条链路不该有未捕获异常：${b104Errors.join(' | ')}`)
     } finally {
       await b104Context.close()
+    }
+  }
+)
+
+// =====================================================================================
+// 契约 §97.1 / 业务规则 §49（批次 105，用户 2026-11-18）：玩家卡角色名 / 性别 / 种族不可编辑
+// =====================================================================================
+const B105_CARD_NAME = `批次105冒烟玩家卡-${RUN}`
+
+await check(
+  '145（批次 105 / 契约 §97.1 / 业务规则 §49）：玩家卡身份字段（角色名 / 性别 / 种族）创建后不可编辑——详情页只读、无输入控件；直调 PUT 三项各 400/40000 且 message 点名；角色介绍仍可改并落库',
+  async () => {
+    const b105Context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const b105Page = await b105Context.newPage()
+    const b105Errors = []
+    b105Page.on('pageerror', (e) => b105Errors.push(e.message))
+    try {
+      await loginOn(b105Page, PLAYER_USER, PLAYER_USER_PASSWORD)
+
+      // ---------- ① 接口造卡（带初始角色介绍）----------
+      const made = await apiProbe(b105Page, '/api/characters', 'POST', {
+        characterName: B105_CARD_NAME,
+        ...(await cardRequiredFields(b105Page)),
+        background: '批次105初始介绍'
+      })
+      must(
+        made.status === 200 && made.body?.code === 0,
+        `建玩家卡失败：${made.status}/${JSON.stringify(made.body)}`
+      )
+      const cardId = made.body.data.characterId
+      const before = made.body.data
+
+      // ---------- ② 详情页：身份只读（无输入控件），角色介绍可编辑 ----------
+      const detail = await b104OpenPlayerCardDetail(b105Page, B105_CARD_NAME)
+      must(
+        (await detail.locator('[data-testid="my-card-detail-name"]').innerText()).trim() === B105_CARD_NAME,
+        `详情页角色名应以只读文本显示「${B105_CARD_NAME}」`
+      )
+      must(
+        await detail.locator('[data-testid="my-card-identity-locked"]').isVisible().catch(() => false),
+        '详情页应有「角色名 / 性别 / 种族不可修改」提示（my-card-identity-locked）'
+      )
+      for (const removedTestid of [
+        'my-card-detail-name-input',
+        'my-card-detail-gender-select',
+        'my-card-detail-race-select',
+        'my-card-profession-select',
+        'my-card-level-input'
+      ]) {
+        must(
+          (await detail.locator(`[data-testid="${removedTestid}"]`).count()) === 0,
+          `玩家详情不得渲染 ${removedTestid}（批次 105：角色名 / 性别 / 种族 / 职业 / 等级只读）`
+        )
+      }
+      const bgInput = detail.locator('[data-testid="my-card-detail-background-input"]')
+      must(await bgInput.isEnabled(), '非战役中：角色介绍必须可编辑')
+
+      // ---------- ③ 角色介绍可改并落库（UI → 接口回读）----------
+      const changedBackground = '批次105改后的介绍'
+      const saved = b105Page.waitForResponse(
+        (res) =>
+          res.request().method() === 'PUT' && new URL(res.url()).pathname === `/api/characters/${cardId}`,
+        { timeout: 15000 }
+      )
+      await typeInto(bgInput, changedBackground)
+      await detail.locator('[data-testid="my-card-detail-save"]').click()
+      await saved
+      const afterSave = (await apiProbe(b105Page, `/api/characters/${cardId}`, 'GET')).body?.data ?? {}
+      must(
+        afterSave.background === changedBackground &&
+          afterSave.characterName === B105_CARD_NAME &&
+          afterSave.professionId === null &&
+          afterSave.level === 1,
+        `保存角色介绍后应只改背景（身份 / 职业 / 等级不变）：实际 ${JSON.stringify({
+          background: afterSave.background,
+          characterName: afterSave.characterName,
+          professionId: afterSave.professionId,
+          level: afterSave.level
+        })}`
+      )
+
+      // ---------- ④ 直调 PUT：角色名 / 性别 / 种族各 400/40000，且 message 点名 ----------
+      const races = await apiProbe(b105Page, '/api/races', 'GET')
+      const anotherRace = (races.body?.data ?? []).find((r) => r.raceId && r.raceId !== before.raceId)
+      const denials = [
+        ['characterName', B105_CARD_NAME + '-改名', '角色名不可修改'],
+        ['gender', before.gender === 'M' ? 'F' : 'M', '性别不可修改'],
+        ...(anotherRace ? [['raceId', anotherRace.raceId, '种族不可修改']] : [])
+      ]
+      for (const [field, value, messagePart] of denials) {
+        const denied = await apiProbe(b105Page, `/api/characters/${cardId}`, 'PUT', { [field]: value })
+        must(
+          denied.status === 400 && denied.body?.code === 40000,
+          `玩家卡改 ${field} 必须 400/40000（批次 105 / §97.1）：实际 ${denied.status}/${JSON.stringify(denied.body)}`
+        )
+        must(
+          String(denied.body?.message ?? '').includes(messagePart),
+          `40000 的 message 应点名「${messagePart}」：实际「${denied.body?.message}」`
+        )
+      }
+      const afterDenials = (await apiProbe(b105Page, `/api/characters/${cardId}`, 'GET')).body?.data ?? {}
+      must(
+        afterDenials.characterName === B105_CARD_NAME &&
+          afterDenials.gender === before.gender &&
+          afterDenials.raceId === before.raceId &&
+          afterDenials.background === changedBackground,
+        `被拒的 PUT 不得改动任何字段：实际 ${JSON.stringify({
+          characterName: afterDenials.characterName,
+          gender: afterDenials.gender,
+          raceId: afterDenials.raceId,
+          background: afterDenials.background
+        })}`
+      )
+
+      await b105Page.screenshot({ path: path.join(OUT, '145-player-identity-locked.png') })
+      must(b105Errors.length === 0, `玩家卡身份只读这条链路不该有未捕获异常：${b105Errors.join(' | ')}`)
+    } finally {
+      await b105Context.close()
     }
   }
 )

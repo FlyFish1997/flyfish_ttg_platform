@@ -241,27 +241,69 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
 
     // ---------- 编辑 / 启停 ----------
 
+    /**
+     * 批次 105（用户 2026-11-18）：**玩家卡的角色名 / 性别 / 种族不可修改**——
+     * 角色卡详情页只保留「立绘 / 角色介绍」两个可编辑项。
+     *
+     * <p>判据：改这三项 → 400 / 40000 且 message 点名；传**相同值**放行（幂等补丁）；
+     * 立绘与角色介绍照常可改。NPC 不受影响（见 CharacterFlowTest 的改名用例）。
+     */
     @Test
-    void ownerCanUpdateOnlyProvidedIdentityFields() {
+    void ownerCanOnlyUpdatePortraitAndBackground() {
         String token = newPlayer("upd");
-        String raceId = seedRace();
+        String raceA = seedRace();
+        // 第二种族必须**真实存在且与 raceA 不同**：seedRace() 是共享夹具（两次调用同值），
+        // 这里用管理员现建一个，否则「改种族」会被当成「同值补丁」放行（本用例就测不出锁）。
+        String raceAdmin = createUserAndLogin("it_pc_raceadm_" + suffix, Roles.ADMIN);
+        String raceB = data(post("/api/races", Map.of("raceName", "玩家卡第二种族_" + suffix), raceAdmin))
+                .get("raceId").toString();
         ResponseEntity<Map> created = post("/api/characters", Map.of(
-                "characterName", "原名", "gender", "F", "raceId", raceId,
+                "characterName", "原名", "gender", "F", "raceId", raceA,
                 "portraitUrl", "https://example.com/old.png", "background", "老介绍"), token);
         String cardId = data(created).get("characterId").toString();
 
-        ResponseEntity<Map> resp = put("/api/characters/" + cardId,
-                Map.of("characterName", "改名了"), token);
+        // 可改：角色介绍
+        ResponseEntity<Map> bg = put("/api/characters/" + cardId,
+                Map.of("background", "新介绍"), token);
+        assertThat(bg.getStatusCode()).as("改角色介绍应放行：%s", bg.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat(data(bg).get("background")).isEqualTo("新介绍");
+        assertThat(data(bg).get("characterName")).isEqualTo("原名");
+        assertThat(data(bg).get("gender")).isEqualTo("F");
+        assertThat(data(bg).get("raceId")).isEqualTo(raceA);
 
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        Map<String, Object> body = data(resp);
-        assertThat(body.get("characterName")).isEqualTo("改名了");
+        // 可改：立绘
+        ResponseEntity<Map> portrait = put("/api/characters/" + cardId,
+                Map.of("portraitUrl", "https://example.com/new.png"), token);
+        assertThat(portrait.getStatusCode()).as("改立绘应放行").isEqualTo(HttpStatus.OK);
+        assertThat(data(portrait).get("portraitUrl")).isEqualTo("https://example.com/new.png");
+
+        // 不可改：角色名 / 性别 / 种族 → 400 / 40000，message 点名
+        assertImmutable(cardId, token, Map.of("characterName", "改名了"), "角色名不可修改");
+        assertImmutable(cardId, token, Map.of("gender", "M"), "性别不可修改");
+        assertImmutable(cardId, token, Map.of("raceId", raceB), "种族不可修改");
+
+        // 传相同值 = 没有改动 → 放行（不能把幂等补丁当修改拒掉）
+        ResponseEntity<Map> same = put("/api/characters/" + cardId, Map.of(
+                "characterName", "原名", "gender", "F", "raceId", raceA,
+                "background", "新介绍", "portraitUrl", "https://example.com/new.png"), token);
+        assertThat(same.getStatusCode()).as("三项同值应放行：%s", same.getBody()).isEqualTo(HttpStatus.OK);
+
+        Map<String, Object> body = data(same);
+        assertThat(body.get("characterName")).isEqualTo("原名");
         assertThat(body.get("gender")).isEqualTo("F");
-        assertThat(body.get("raceId")).isEqualTo(raceId);
-        assertThat(body.get("portraitUrl")).isEqualTo("https://example.com/old.png");
-        assertThat(body.get("background")).isEqualTo("老介绍");
+        assertThat(body.get("raceId")).isEqualTo(raceA);
+        assertThat(body.get("background")).isEqualTo("新介绍");
         assertThat(body.get("userId")).isEqualTo(userIdOf(token));
         assertThat(body.get("characterKind")).isEqualTo("PLAYER");
+    }
+
+    /** 玩家卡三项身份字段的负控断言（400 / 40000 + message 点名）。 */
+    private void assertImmutable(String cardId, String token, Map<String, Object> patch, String messagePart) {
+        ResponseEntity<Map> resp = put("/api/characters/" + cardId, patch, token);
+        assertThat(resp.getStatusCode()).as("玩家卡身份字段不可修改：%s", resp.getBody())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+        assertThat(String.valueOf(resp.getBody().get("message"))).contains(messagePart);
     }
 
     /**
@@ -276,12 +318,14 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
         String cardId = createCard(token, "数值拒收");
 
         ResponseEntity<Map> resp = put("/api/characters/" + cardId, Map.of(
-                "characterName", "改名了",
+                "background", "改了介绍",
                 "level", 99, "exp", 12345, "strength", 18, "healthPoint", 30), token);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
-        assertThat(body.get("characterName")).isEqualTo("改名了");
+        assertThat(body.get("background")).isEqualTo("改了介绍");
+        assertThat(body.get("characterName")).as("角色名不可改（本用例只验证数值被拒收）")
+                .isEqualTo("数值拒收_" + suffix);
         assertThat(body.keySet()).as("字段集合不变").containsExactlyInAnyOrderElementsOf(CARD_FIELDS);
         assertThat(body.get("level")).as("请求里的数值字段不被读取；等级保持建卡时的固定 1").isEqualTo(1);
         assertThat(body.get("strength")).as("列仍 NULL → 视图按 §88.2 读成 0").isEqualTo(0);
@@ -323,9 +367,9 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject("select user_id from public.t_character where character_id = ?",
                 String.class, cardId)).as("卡主必须真的换人").isEqualTo(toUserId);
 
-        // 新卡主能看能改
+        // 新卡主能看能改（批次 105 起角色名不可改，用角色介绍验证写权限）
         assertThat(get("/api/characters/" + cardId, to).getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(put("/api/characters/" + cardId, Map.of("characterName", "新主人改名"), to)
+        assertThat(put("/api/characters/" + cardId, Map.of("background", "新主人的介绍"), to)
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
 
         // 原卡主立刻失权：读 40406、写 40302

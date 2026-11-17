@@ -15,7 +15,7 @@ import org.springframework.stereotype.Service;
  *              + 种族体质族值 + 体质常驻三路修正
  * 精神上限   = 精神 × 10 + 等级 + 职业等级项
  *              + 种族精神族值 + 精神常驻三路修正
- * 心灵点上限 = max(0, 等级) % 10                    // 取余 0..9；等级空 / 负按 0
+ * 心灵点上限 = floor(max(0, 等级) / 10)             // 按十取整；等级空 / 负按 0（批次 105 起）
  * </pre>
  *
  * <ul>
@@ -112,9 +112,14 @@ public class CharacterCapService {
         return caps;
     }
 
-    /** 心灵点上限 = `max(0, 等级) % 10`（等级空按 0）。 */
+    /**
+     * 心灵点上限 = `floor(max(0, 等级) / 10)`（等级空按 0；整数除法即向下取整）。
+     *
+     * <p>批次 105（用户 2026-11-18）：由原来的 `max(0, 等级) % 10` 改成按十取整。
+     * 例：等级 17 → 1、等级 20 → 2、等级 9 → 0（0 就是 0，不表示无上限）。
+     */
     public int mindCapOf(Integer level) {
-        return levelValue(level) % 10;
+        return levelValue(level) / 10;
     }
 
     /**

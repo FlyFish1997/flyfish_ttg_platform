@@ -238,8 +238,8 @@ const capRules = computed<
     testid: 'npc-mind-point',
     value: detail.value?.maxMindPoint,
     ruleLines: [
-      '心灵点上限 = max(0, 等级) % 10（等级取余，结果 0..9）',
-      '等级为空或负按 0 读。例：等级 17 → 7；等级 20 → 0（0 就是 0，不是「无上限」）。'
+      '心灵点上限 = floor(max(0, 等级) / 10)（按十取整；等级空 / 负按 0）',
+      '例：等级 9 → 0；等级 17 → 1；等级 20 → 2。0 就是 0，不是「无上限」。'
     ]
   },
   {

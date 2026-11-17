@@ -39,8 +39,10 @@ import { expProgressText, hasProfession, numText } from './progressDisplay'
  *    - **复制授权 / 复制我的 NPC / 可复制的 NPC**：玩家角色卡不可复制（§43.5 返回 40000）。
  *    - **职业下拉 / 职业等级输入**：职业与等级均不可改，只做只读展示 + 「不可修改」提示。
  * 3. **战役锁**（批次 99 第二部分 / D122 / 契约 §91.9）：卡在未结束战役里 ACTIVE 时，
- *    战役外不得改**立绘 / 物品 / 装备 / 技能 / 天赋**。本页据此禁用「持有物品」「天赋 / 技能」
- *    与立绘上传，并给出「战役中」提示；改名 / 性别 / 种族 / 角色介绍仍可保存（服务端只拦那几类）。
+ *    战役外不得改**立绘 / 物品 / 装备 / 技能 / 天赋**；批次 105 起**角色介绍**也进同一条锁。
+ *    本页据此禁用「持有物品」「天赋 / 技能」、立绘上传与角色介绍输入，并给出「战役中」提示。
+ * 4. **身份不可编辑**（批次 105 / 契约 §97，用户 2026-11-18）：玩家卡的**角色名 / 性别 / 种族**
+ *    创建后不可修改，本页只读展示；可编辑项只剩**立绘 / 角色介绍**（后者战役中禁用）。
  *
  * 测试位（data-testid）说明：本页**沿用**旧详情抽屉的 my-card-detail-* 与
  * player-items-* / player-abilities-* 命名，冒烟判据只改「从哪里打开」，不改读数语义。
@@ -150,8 +152,8 @@ const capRules = computed<
     testid: 'my-card-detail-mind-point',
     value: detail.value?.maxMindPoint,
     ruleLines: [
-      '心灵点上限 = max(0, 等级) % 10（等级取余，结果 0..9）',
-      '等级为空或负按 0 读。例：等级 17 → 7；等级 20 → 0（0 就是 0，不是「无上限」）。'
+      '心灵点上限 = floor(max(0, 等级) / 10)（按十取整；等级空 / 负按 0）',
+      '例：等级 9 → 0；等级 17 → 1；等级 20 → 2。0 就是 0，不是「无上限」。'
     ]
   },
   {
@@ -236,8 +238,6 @@ const professionDefById = computed(() => {
   return m
 })
 
-const genderItems = computed(() => dict.items('GENDER'))
-
 function raceLabel(r: RaceView): string {
   return r.raceName?.trim() || r.raceId
 }
@@ -264,17 +264,14 @@ function professionNameOf(professionId: string | null | undefined): string {
   return def ? professionLabel(def) : professionId
 }
 
-/** 定义列表读不到时的提示：不影响读详情；种族改卡会降级为手填 ID。 */
+/** 定义列表读不到时的提示：不影响读详情，只影响种族 / 职业的**名称显示**（拿不到名称回退 ID）。 */
 const defsErrorText = computed(() => {
   const parts = [raceDefsError.value, professionDefsError.value].filter(Boolean)
-  return parts.length > 0 ? parts.join('；') + '（种族改卡已降级为手填 ID；职业只影响名称显示）' : ''
+  return parts.length > 0 ? parts.join('；') + '（只影响种族 / 职业的名称显示，名称拿不到时回退显示 ID）' : ''
 })
 
-// ---- 身份类字段编辑（与旧「编辑角色卡」弹窗同一口径：只提交真正改动过的字段）----
+// ---- 可编辑项（批次 105 / 契约 §97：只剩立绘与角色介绍；其余身份字段只读）----
 const form = reactive({
-  characterName: '',
-  gender: '',
-  raceId: '',
   /**
    * **自定义**立绘 URL（§4.2 / §4.3）：空串 = 用默认立绘。
    * 回填用 customPortraitOf——不能把生效值塞回表单，否则保存一次就把默认图固化成自定义值。
@@ -299,19 +296,13 @@ const customPortrait = computed({
   }
 })
 
-/** 用详情回填表单。 */
+/** 用详情回填表单（批次 105：只有立绘 / 角色介绍两个可编辑项）。 */
 function fill(c: PlayerCharacterView): void {
-  form.characterName = c.characterName
-  form.gender = c.gender ?? ''
-  form.raceId = c.raceId ?? ''
   form.portraitUrl = customPortraitOf(c)
   form.background = c.background ?? ''
 }
 
 const isActive = computed(() => detail.value?.status === 'ACTIVE')
-
-/** 只读展示职业 / 等级锁定提示时用的当前职业名（历史卡可能带职业）。 */
-const professionDisplay = computed(() => professionNameOf(detail.value?.professionId))
 
 async function load(): Promise<void> {
   loading.value = true
@@ -358,49 +349,27 @@ async function refreshAll(): Promise<void> {
 }
 
 /**
- * 保存身份类字段（与 NPC 详情同一个「只改非空项」口径）：
- * - 只提交**真正改动过**的字段；清空性别 / 种族 / 角色介绍在后端没有口径，给出明确提示而不是静默失败；
+ * 保存角色信息（批次 105 / 契约 §97：可编辑项只剩**立绘 / 角色介绍**）：
+ * - 角色名 / 性别 / 种族创建后不可修改（服务端 400/40000），职业 / 等级同样固定（§80.2）；
  * - **立绘不同**：清空要发空串（后端定义 = 回到默认立绘，§4.2 / §4.3），所以这一项清空真的会保存；
- * - 职业 / 等级不进 patch（§80.2 / §36 R3：服务端也会拒）。
+ * - 角色介绍清空仍无保存口径 → 明确提示，不静默失败；
+ * - 战役中：立绘与角色介绍都在锁定清单里，按钮已禁用，这里再兜底拦一次（服务端 40960）。
  */
 async function save(): Promise<void> {
   const original = detail.value
   if (!original) {
     return
   }
-  const name = form.characterName.trim()
-  if (!name) {
-    ElMessage.warning('角色名必填')
+  if (campaignLocked.value) {
+    ElMessage.warning(CAMPAIGN_LOCK_HINT)
     return
   }
   const patch: {
-    characterName?: string
-    gender?: string
-    raceId?: string
     portraitUrl?: string
     background?: string
   } = {}
   const cleared: string[] = []
 
-  if (name !== original.characterName) {
-    patch.characterName = name
-  }
-  const gender = form.gender.trim()
-  if (gender !== (original.gender ?? '')) {
-    if (gender === '') {
-      cleared.push('性别')
-    } else {
-      patch.gender = gender
-    }
-  }
-  const raceId = form.raceId.trim()
-  if (raceId !== (original.raceId ?? '')) {
-    if (raceId === '') {
-      cleared.push('种族ID')
-    } else {
-      patch.raceId = raceId
-    }
-  }
   const portraitUrl = form.portraitUrl.trim()
   if (portraitUrl !== customPortraitOf(original)) {
     patch.portraitUrl = portraitUrl
@@ -611,6 +580,9 @@ onMounted(() => {
 
         <!-- 身份类只读区（与 NPC 详情同款两列描述列表） -->
         <el-descriptions :column="2" border class="meta">
+          <el-descriptions-item label="角色名">
+            <span data-testid="my-card-detail-name">{{ detail.characterName }}</span>
+          </el-descriptions-item>
           <el-descriptions-item label="角色卡ID">{{ detail.characterId }}</el-descriptions-item>
           <el-descriptions-item label="归属方(userId)">
             <CopyableIdText :value="detail.userId" testid="my-card-detail-user-id" name="用户ID" />
@@ -621,6 +593,7 @@ onMounted(() => {
               {{ dict.label('CHARACTER_STATUS', detail.status) }}
             </el-tag>
           </el-descriptions-item>
+          <el-descriptions-item label="性别">{{ dict.label('GENDER', detail.gender) || '—' }}</el-descriptions-item>
           <el-descriptions-item label="种族">
             <span data-testid="my-card-detail-race">{{ raceNameOf(detail.raceId) }}</span>
           </el-descriptions-item>
@@ -744,70 +717,12 @@ onMounted(() => {
           :title="defsErrorText"
         />
 
+        <!-- 批次 105（契约 §97）：角色名 / 性别 / 种族创建后不可编辑；这里只有立绘与角色介绍可改 -->
+        <el-text size="small" type="info" class="action-point-note" data-testid="my-card-identity-locked">
+          角色名 / 性别 / 种族在创建后<b>不可修改</b>；职业固定「无职业」、等级只由游戏内经验成长改变。
+          下方只可编辑<b>立绘</b>与<b>角色介绍</b>（战役中两者都禁用）。
+        </el-text>
         <el-form label-width="96px" class="form">
-          <el-form-item label="角色名" required>
-            <el-input
-              v-model="form.characterName"
-              maxlength="200"
-              show-word-limit
-              data-testid="my-card-detail-name-input"
-            />
-          </el-form-item>
-          <!-- 性别 / 种族：启用项下拉（§27.6）；clearable 显式给空串，避免 Element Plus 把值写成 undefined -->
-          <el-form-item label="性别">
-            <el-select
-              v-model="form.gender"
-              clearable
-              :value-on-clear="''"
-              placeholder="取字典 GENDER"
-              class="w240"
-              data-testid="my-card-detail-gender-select"
-            >
-              <el-option v-for="item in genderItems" :key="item.itemCode" :label="item.itemLabel" :value="item.itemCode" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="种族">
-            <el-select
-              v-if="!raceDefsError"
-              v-model="form.raceId"
-              clearable
-              filterable
-              :value-on-clear="''"
-              :loading="defsLoading"
-              placeholder="选启用中的种族（可清空）"
-              class="w240"
-              data-testid="my-card-detail-race-select"
-            >
-              <el-option v-for="r in raceDefs" :key="r.raceId" :label="raceLabel(r)" :value="r.raceId" />
-            </el-select>
-            <el-input
-              v-else
-              v-model="form.raceId"
-              maxlength="32"
-              placeholder="种族列表没读到：可手填种族ID"
-              data-testid="my-card-detail-race-id"
-            />
-          </el-form-item>
-          <!--
-            职业 / 等级：**玩家卡固定不可改**（§80.1 / §36 R2 / R3）。这里只读展示 + 提示；
-            不渲染职业下拉 / 等级输入（NPC 详情的「编辑数值」区是 NPC 独有的，玩家卡不搬）。
-          -->
-          <el-form-item label="职业">
-            <div class="inline">
-              <el-text data-testid="my-card-profession-select">{{ professionDisplay }}</el-text>
-              <el-text size="small" type="info" data-testid="my-card-profession-locked">
-                玩家角色卡的职业固定为「无职业」，不可修改
-              </el-text>
-            </div>
-          </el-form-item>
-          <el-form-item label="等级">
-            <div class="inline">
-              <el-text data-testid="my-card-level-input">{{ numText(detail.level) }}</el-text>
-              <el-text size="small" type="info" data-testid="my-card-level-locked">
-                等级只由游戏内经验成长改变，本页不可修改
-              </el-text>
-            </div>
-          </el-form-item>
           <el-form-item label="立绘">
             <ImageUploadField
               v-model:custom-value="customPortrait"
@@ -822,14 +737,31 @@ onMounted(() => {
             </el-text>
           </el-form-item>
           <el-form-item label="角色介绍">
-            <el-input v-model="form.background" type="textarea" :rows="4" maxlength="2000" show-word-limit />
+            <el-input
+              v-model="form.background"
+              type="textarea"
+              :rows="4"
+              maxlength="2000"
+              show-word-limit
+              :disabled="campaignLocked"
+              data-testid="my-card-detail-background-input"
+            />
+            <el-text v-if="campaignLocked" size="small" type="warning" class="tip" data-testid="my-card-background-locked">
+              战役中：角色介绍不能在战役外修改（{{ CAMPAIGN_LOCK_HINT }}）
+            </el-text>
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" :loading="saving" data-testid="my-card-detail-save" @click="save">
+            <el-button
+              type="primary"
+              :loading="saving"
+              :disabled="campaignLocked"
+              data-testid="my-card-detail-save"
+              @click="save"
+            >
               保存角色信息
             </el-button>
             <el-text size="small" type="info" class="tip">
-              只提交改动过的字段（后端「只改非空项」）；职业 / 等级不会被提交
+              只提交改动过的立绘 / 角色介绍（后端「只改非空项」）
             </el-text>
           </el-form-item>
         </el-form>
