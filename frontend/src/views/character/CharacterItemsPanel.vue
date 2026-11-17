@@ -32,8 +32,12 @@ import type { CharacterItemView, CharacterItemsView, ItemView } from '../../api/
  *    （模板条件 = `isHeld(row) && row.equipSlot === null`，与 `stackable` 无关），
  *    点下去由 `openEquip` 前端拦下并提示 `40015`，服务端也兜底。
  *    槽位下拉过滤掉不匹配的项 = 让用户点不出必然 `40011` 的操作；后端的 `40011` 仍是最终防线。
- * 4. **同槽重复 `40923`、超容量 `40014`、背包里还有散放物品时卸下 / 移除背包 `40016`**：
- *    这些后端会拒，本页按**后端错误码 + 文案**原样展示（见 `errText`），不自己编一套。
+ * 4. **同槽重复 `40923`、超容量 `40014`**：这些后端会拒，本页按**后端错误码 + 文案**原样展示
+ *    （见 `errText`），不自己编一套。
+ * 4.5 **卸下 / 移除已装备背包且背包里有散放物品**（契约 §95.3，批次 103）：支持，但**必须人工确认**——
+ *    本页先弹确认框（写明散放物品会全部退回仓库 / 被移除），确认后带 `confirm=true` 重发；
+ *    缺确认时后端回 `40012`，本页也会再弹一次确认框（服务端才是最终防线）。
+ *    换装背包（§95.2）**不需要**确认：旧背包只是变成散放，物品一件不少。
  * 5. **战斗外「使用」可指名目标**（§41.6 / D56）：默认自己；候选 = 该角色所在**未结束战役**的
  *    在用角色卡（从战役角色卡页进入时由调用方传 `campaignId` + `campaignCharacterId` **固定该战役**）。
  *    指名目标走**战役内端点**（`POST /api/campaigns/{cid}/characters/{casterCcId}/items/{ciId}/use`）：
@@ -95,8 +99,10 @@ function hintOf(code: number): string {
       return '散放物品体积之和超过背包容量（按 体积 × 数量 计算）'
     case 40015:
       return '可堆叠物品不能装上装备槽，只能放背包'
-    case 40016:
-      return '背包里还有散放物品，不能卸下 / 移除这个背包（那些物品会失去容量来源）'
+    case 40012:
+      return '卸下 / 移除这个背包会把背包里的散放物品一并搬走（玩家卡退回仓库、店家卡移除），必须先在确认框里确认'
+    case 40019:
+      return '换装只能换成容量大于等于当前背包的背包：先腾空当前背包再换小的'
     case 40017:
       return '仓库剩余容量不足（玩家卡卸下 / 移除要回仓库时），物品没动、整笔回滚——先让店家调大仓库容量或取走些物品'
     case 40018:
@@ -313,6 +319,35 @@ function openEquip(row: CharacterItemView): void {
   equipVisible.value = true
 }
 
+/**
+ * 换装提示（契约 §95.2 / 批次 103）：装的是背包、且当前已经装备了另一件背包 → 这是**换装**。
+ *
+ * 为什么只在弹窗里提示、不再弹确认框：换装不丢东西（旧背包变成散放），失败时后端整笔拒绝，
+ * 属于可逆操作；而「卸下背包」会把散放物品搬走，那一步才需要人工确认（§95.3）。
+ */
+const swapNotice = computed(() => {
+  const target = equipTarget.value
+  const current = equippedBackpackRow.value
+  if (!target || !current || target.itemType !== 'BACKPACK') {
+    return ''
+  }
+  if (current.characterItemId === target.characterItemId) {
+    return ''
+  }
+  const newCap = target.capacity ?? 0
+  const oldCap = current.capacity ?? 0
+  if (newCap < oldCap) {
+    return (
+      `当前背包「${current.itemName ?? '（未命名）'}」容量 ${oldCap}，要换的只有 ${newCap}：` +
+      '换装只能换成容量大于等于当前的背包，提交后会被后端拒绝（40019）。'
+    )
+  }
+  return (
+    `当前背包「${current.itemName ?? '（未命名）'}」容量 ${oldCap}，换装成 ${newCap}；` +
+    `提交后旧背包会变成卡上的散放物品（占 ${newCap} 容量里的一部分，超出会被拒 40014）。`
+  )
+})
+
 async function submitEquip(): Promise<void> {
   const target = equipTarget.value
   if (!target) {
@@ -326,12 +361,18 @@ async function submitEquip(): Promise<void> {
   equipping.value = true
   try {
     await characterItemApi.equip(props.characterId, target.characterItemId, equipSlot.value, props.campaignId)
-    ElMessage.success('已装备')
+    ElMessage.success(
+      equipSlot.value === 'BACKPACK' && equippedBackpackRow.value &&
+        equippedBackpackRow.value.characterItemId !== target.characterItemId
+        ? '已换装背包（原背包已回到散放）'
+        : '已装备'
+    )
     equipVisible.value = false
     await load()
     emit('changed')
   } catch (e) {
-    // 40923 同槽已有物品 / 40011 不匹配 / 40015 可堆叠上槽 —— 弹窗不关，把后端文案显示出来
+    // 40923 同槽已有物品 / 40011 不匹配 / 40015 可堆叠上槽 / 40019 换装容量变小 / 40014 旧包放不下
+    // —— 弹窗不关，把后端文案显示出来
     equipError.value = errText(e)
   } finally {
     equipping.value = false
@@ -340,11 +381,57 @@ async function submitEquip(): Promise<void> {
 
 // ---------- 卸下 / 移除（落点：NPC = 背包 / 丢弃；玩家 = 背包或回仓库，§31.5）----------
 
+/** 背包里的散放物品（面板当前已知的那份数据；用来决定要不要弹确认框、文案写几件）。 */
+const looseRows = computed(() => rows.value.filter((row) => row.status === 'HELD' && row.equipSlot === null))
+
+/** 当前已装备的背包那一行（`null` = 没装备背包）。 */
+const equippedBackpackRow = computed(
+  () => rows.value.find((row) => row.status === 'HELD' && row.equipSlot === 'BACKPACK') ?? null
+)
+
+/** 这一行是不是「已装备的背包」——只有它会触发 §95.3 的确认。 */
+function isEquippedBackpack(row: CharacterItemView): boolean {
+  return row.itemType === 'BACKPACK' && row.equipSlot === 'BACKPACK'
+}
+
+/**
+ * 卸下 / 移除已装备背包前的人工确认（契约 §95.3 / 批次 103）。
+ *
+ * 返回 `true` = 用户确认、可以带 `confirm=true` 发请求；`false` = 用户取消或不适用。
+ * **不适用**（背包里没有散放物品）时直接返回 `true`——没有连带动作就不该多一次点击。
+ */
+async function confirmDetachBackpack(row: CharacterItemView, action: '卸下' | '移除'): Promise<boolean> {
+  if (!isEquippedBackpack(row) || looseRows.value.length === 0) {
+    return true
+  }
+  const names = looseRows.value
+    .map((r) => `${r.itemName ?? '（未命名）'}${(r.quantity ?? 1) > 1 ? ` ×${r.quantity}` : ''}`)
+    .join('、')
+  const consequence = isPlayerCard.value
+    ? '这些物品会**全部退回你的仓库**（仓库容量不足时后端会拒绝并整笔回滚，40017），背包随之卸下。'
+    : '这些物品会**全部被移除**（店家卡没有仓库，移除 = 改状态为「已移除」），背包随之卸下。'
+  try {
+    await ElMessageBox.confirm(
+      `「${row.itemName ?? '这个背包'}」里还有 ${looseRows.value.length} 件散放物品：${names}。\n\n` +
+        `${action}这个背包后，${consequence}\n\n` +
+        '这一步不可撤销，确认继续吗？',
+      `${action}背包并清空背包内容`,
+      { type: 'warning', confirmButtonText: `确认${action}`, cancelButtonText: '取消' }
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function unequip(row: CharacterItemView): Promise<void> {
   errorText.value = ''
+  if (!(await confirmDetachBackpack(row, '卸下'))) {
+    return
+  }
   acting.value = true
   try {
-    await characterItemApi.unequip(props.characterId, row.characterItemId, props.campaignId)
+    await characterItemApi.unequip(props.characterId, row.characterItemId, props.campaignId, true)
     ElMessage.success(
       isPlayerCard.value
         ? '已卸下（回到背包散放；背包放不下时后端会自动改道回仓库）'
@@ -353,7 +440,7 @@ async function unequip(row: CharacterItemView): Promise<void> {
     await load()
     emit('changed')
   } catch (e) {
-    // 40016：卸下的是背包、且该角色还有散放物品；玩家卡还可能 40017（背包放不下、仓库也放不下）
+    // 40012 缺确认（服务端兜底）/ 40017 仓库不足（玩家卡回仓失败，整笔回滚）
     errorText.value = errText(e)
   } finally {
     acting.value = false
@@ -375,16 +462,20 @@ async function removeItem(row: CharacterItemView): Promise<void> {
   } catch {
     return // 用户取消
   }
+  // 已装备背包 + 背包里有散放物品 → 还要再确认一次（§95.3 的连带动作）
+  if (!(await confirmDetachBackpack(row, '移除'))) {
+    return
+  }
   acting.value = true
   try {
-    await characterItemApi.remove(props.characterId, row.characterItemId, props.campaignId)
+    await characterItemApi.remove(props.characterId, row.characterItemId, props.campaignId, true)
     ElMessage.success(
       isPlayerCard.value ? '已移除（物品已回仓库，槽位已清空）' : '已移除（槽位已清空）'
     )
     await load()
     emit('changed')
   } catch (e) {
-    // 40016：移除的是背包、且该角色还有散放物品；玩家卡还可能 40017（仓库剩余容量不足）
+    // 40012 缺确认（服务端兜底）/ 40017 仓库剩余容量不足（整笔回滚）
     errorText.value = errText(e)
   } finally {
     acting.value = false
@@ -536,10 +627,13 @@ async function refresh(): Promise<void> {
       治疗后生命 > 0 会把进行中战役的「不可战斗」置回「可战斗」（武器 / 防具 / 材料等使用会被拒 40018）。
       <template v-if="isPlayerCard">
         卸下 = 回背包散放（放不下时自动回仓库）；移除 = **回仓库**并同时清空装备槽（不是丢弃）。
+        已装备的背包装了散放物品时也能卸下 / 移除，但**必须先确认**——那些物品会全部退回仓库。
       </template>
       <template v-else>
         移除 = 改状态为「已移除」并同时清空装备槽（不物理删除）。
+        已装备的背包装了散放物品时也能卸下 / 移除，但**必须先确认**——那些物品会全部被移除。
       </template>
+      背包可以换装：已装备背包时再装另一件背包，**新背包容量必须 ≥ 当前**，旧背包变散放。
     </el-text>
 
     <!-- 装备弹窗：槽位下拉**只列匹配的槽**（不匹配的选项压根不出现） -->
@@ -559,8 +653,19 @@ async function refresh(): Promise<void> {
         </el-form-item>
         <el-text size="small" type="info">
           下拉里只有与该物品类型 / 部位匹配的槽；同一个槽已经有物品时后端会回 40923。
+          背包槽例外：已装备背包时可以直接装另一件背包（换装），旧背包会变成散放。
         </el-text>
       </el-form>
+
+      <el-alert
+        v-if="swapNotice"
+        :title="swapNotice"
+        :type="(equipTarget?.capacity ?? 0) < (equippedBackpackRow?.capacity ?? 0) ? 'warning' : 'info'"
+        :closable="false"
+        class="alert"
+        show-icon
+        data-testid="npc-items-swap-notice"
+      />
 
       <el-alert
         v-if="equipError"

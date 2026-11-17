@@ -40,13 +40,16 @@ import java.util.Map;
  *   （「玩家卡物品只能从仓库取出」，校验第 44 条）；NPC 卡行为不变。玩家卡加物品的唯一通道是
  *   仓库取货（{@link #addFromWarehouse}，由 {@code WarehouseTransferService} 在同一事务里调）；
  * - **卸下**：清槽后按散放规则复核（§31.5）——
- *   背包 → **散放豁免**（它自己就是容量真源，不需要另有一件背包容纳它），但仍按契约 §26 的
- *   `40016` 守卫：卡上还有散放物品时不能卸下它。非背包物品 → 必须有已装备背包（`40013`）、
+ *   背包 → **散放豁免**（它自己就是容量真源，不需要另有一件背包容纳它）；卡上还有散放物品时
+ *   按契约 §95.3 处置：**必须人工确认**（`confirm=true`，否则 `40012`），确认后散放物品
+ *   **全部搬走**（玩家卡 → 仓库；NPC 卡 → 移除）。非背包物品 → 必须有已装备背包（`40013`）、
  *   散放体积（含本件）≤ 容量（`40014`）；**玩家卡**在这两种拒绝情形下不报错、自动改道
  *   `warehouseService.receive(...)` 回仓库（卡上行 `REMOVED` + 清槽，仓库不足 `40017` 整笔回滚）；
  *   **NPC 卡**保持报错。
  * - **移除**：玩家卡 → 回仓库（可堆叠合并，不足 `40017` 整笔回滚）；NPC 卡 → 原「丢弃」语义。
- *   背包的 `40016` 守卫两类卡都保留（§31.5 的「原语义」）。
+ *   已装备背包的散放物品处置与卸下同一条（§95.3：确认 + 搬走）。
+ * - **换装背包**（§95.2）：已装备背包时可以**直接装另一件背包**，要求新背包 `capacity` ≥ 当前
+ *   （否则 `40019`）；旧背包回到散放，并按新容量复核散放体积（超 → `40014`）。
  *
  * ## 加物品的校验顺序（§26.3，顺序本身是判据）
  *
@@ -91,8 +94,9 @@ import java.util.Map;
  * - 卸下 = `equip_slot` 清空，回到散放（契约 §31 起清槽后要按散放规则复核，见上）；
  * - 移除 = `status = REMOVED` **且同时清空 `equip_slot`**——唯一索引 `uq_t_character_item_slot`
  *   不带 status，不清槽会把那个槽永久占死；
- * - 卸下 / 移除的是**已装备的背包**、且角色还有散放物品 → `40016`（那些物品失去容量真源）；
- *   移除**散放**的背包不受这条限制（它本来就不提供容量）。
+ * - 卸下 / 移除的是**已装备的背包**、且角色还有散放物品 → 按 §95.3 处置：**必须人工确认**
+ *   （`confirm=true`，否则 `40012`），确认后散放物品**全部搬走**（玩家卡回仓库 / NPC 卡移除）；
+ *   移除**散放**的背包不受限制（它本来就不提供容量）。批次 103 起 `40016` 已废止。
  */
 @Service
 public class CharacterItemService {
@@ -298,12 +302,28 @@ public class CharacterItemService {
             assertHandHoldAllows(characterId, item);
         }
 
-        // 该槽已有物品（40923）：先把业务码给出，唯一约束是并发下的最终防线
-        repository.findFirstByCharacterIdAndEquipSlotOrderByCreatedAtAsc(characterId, equipSlot)
+        // 该槽已有物品（40923）：先把业务码给出，唯一约束是并发下的最终防线。
+        // 背包槽例外（契约 §95.2 / 应用层校验第 91 条，2026-11-17 用户拍板）：
+        // **已装备背包时允许换装容积 ≥ 当前的背包**，旧背包变为散放；容积变小 → 40019。
+        CharacterItemEntity occupant = repository
+                .findFirstByCharacterIdAndEquipSlotOrderByCreatedAtAsc(characterId, equipSlot)
                 .filter(other -> !other.getCharacterItemId().equals(row.getCharacterItemId()))
-                .ifPresent(other -> {
-                    throw new BizException(ErrorCode.EQUIP_SLOT_OCCUPIED);
-                });
+                .orElse(null);
+        CharacterItemEntity replacedBackpack = null;
+        if (occupant != null) {
+            replacedBackpack = requireBackpackSwap(item, equipSlot, occupant);
+        }
+        // 换装后旧背包变散放：先按「新背包容量」复核散放体积，超了整笔拒绝（40014）
+        if (replacedBackpack != null) {
+            assertLooseVolumeFitsAfterSwap(characterId, item, row, replacedBackpack);
+        }
+
+        if (replacedBackpack != null) {
+            // 唯一索引不带 status、也不容两个 BACKPACK：先让旧行腾槽并落库，再给新行占槽
+            replacedBackpack.setEquipSlot(null);
+            replacedBackpack.setUpdatedAt(LocalDateTime.now());
+            repository.saveAndFlush(replacedBackpack);
+        }
 
         row.setEquipSlot(equipSlot);
         row.setUpdatedAt(LocalDateTime.now());
@@ -323,7 +343,9 @@ public class CharacterItemService {
     /**
      * 卸下（POST，卡主）：`equip_slot` 清空，回到散放；契约 §31 起清槽后**再按散放规则复核**（§31.5）。
      *
-     * 1. 背包 → **散放豁免**（它自己就是容量真源），但 `40016` 守卫保留：卡上还有散放物品时不能卸下它；
+     * 1. 背包 → **散放豁免**（它自己就是容量真源）；卡上还有散放物品时按契约 §95.3 处置：
+     *    **必须人工确认**（`confirm=true`，否则 `40012`），确认后那些散放物品一并搬走
+     *    （玩家卡 → 仓库，不足 `40017` 整笔回滚；NPC 卡 → 移除）；
      * 2. 其它物品 → 必须有已装备背包（`40013`）、散放体积（含本件）≤ 容量（`40014`）；
      * 3. 第 2 步的两种拒绝情形下：**玩家卡自动改道回仓库**（行 `REMOVED` + 清槽，仓库不足 `40017`
      *    整笔回滚）；**NPC 卡保持报错**。
@@ -331,7 +353,8 @@ public class CharacterItemService {
     @Transactional
     public ItemDtos.CharacterItemView unequip(String characterId,
                                               String userId,
-                                              String characterItemId) {
+                                              String characterItemId,
+                                              boolean confirm) {
         CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         CharacterItemEntity row = requireRow(characterId, characterItemId);
         requireHeld(row);
@@ -344,9 +367,8 @@ public class CharacterItemService {
         }
         ItemDtos.CharacterItemView view;
         if (ItemTypes.BACKPACK.equals(item.getItemType())) {
-            // 卸下已装备的背包前：还有散放物品 → 40016（它们会失去容量真源）。
-            // §31.5 的「散放豁免」只豁免「需要另有一件背包来容纳它」，不豁免这条守卫（2026-10-19 Lead 裁定）。
-            assertNoLooseItems(characterId, "卸下");
+            // 卸下已装备的背包：卡上还有散放物品时，它们会失去容量真源 → 必须确认后搬走（§95.3）。
+            clearLooseItemsBeforeDetachingBackpack(character, confirm, "卸下");
             view = moveToSlot(row, item, null);
         } else {
             // 非背包物品：清槽后按散放规则复核（§31.5 第 2–3 步）
@@ -379,12 +401,14 @@ public class CharacterItemService {
      * - **玩家卡**：物品进仓库（原「丢弃」改为「回仓库」，§31.5；可堆叠合并；不足 `40017` 整笔回滚）；
      * - **NPC 卡**：保持原「丢弃」语义——`status = REMOVED` **且同时清空 `equip_slot`**。
      *
-     * 背包的 `40016` 守卫两类卡都保留（移除已装备背包时卡上还有散放物品 → 拒绝）。
+     * 移除的是**已装备的背包**、且卡上还有散放物品时，按契约 §95.3 处置：**必须人工确认**
+     * （`confirm=true`，否则 `40012`），确认后那些散放物品一并搬走（玩家卡 → 仓库 / NPC 卡 → 移除）。
      */
     @Transactional
     public ItemDtos.CharacterItemView remove(String characterId,
                                              String userId,
-                                             String characterItemId) {
+                                             String characterItemId,
+                                             boolean confirm) {
         CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         CharacterItemEntity row = requireRow(characterId, characterItemId);
 
@@ -394,10 +418,10 @@ public class CharacterItemService {
         if (HoldStatuses.REMOVED.equals(row.getStatus())) {
             return ItemDtos.CharacterItemView.of(row, item);
         }
-        // 移除**已装备的**背包前：还有散放物品 → 40016。
+        // 移除**已装备的**背包：卡上还有散放物品时按 §95.3 处置（确认 + 搬走）。
         // 移除散放的背包不受限：它本来就不提供容量（那些散放物品靠的是另一件背包）。
         if (ItemTypes.BACKPACK.equals(item.getItemType()) && row.getEquipSlot() != null) {
-            assertNoLooseItems(characterId, "移除");
+            clearLooseItemsBeforeDetachingBackpack(character, confirm, "移除");
         }
 
         // 契约 §31：玩家卡「移除 = 回仓库」；NPC 卡保持原「丢弃」
@@ -539,16 +563,120 @@ public class CharacterItemService {
     }
 
     /**
-     * 卸下 / 移除背包前的守卫（`40016`）：角色还有散放物品时拒绝。
+     * 卸下 / 移除**已装备背包**时，卡上散放物品的处置（契约 §95.3 / 应用层校验第 90 条）。
      *
-     * 为什么这条必须存在：散放物品的体积合法性**只能**靠「某件已装备背包的 capacity」判定，
-     * 背包一撤，那些行就成了没有真源的悬空数据。§31.5 的「散放豁免」只针对
-     * 「这件物品自己需要背包容纳」那一件事，不豁免这条守卫（2026-10-19 Lead 裁定）。
+     * 口径（2026-11-17 用户拍板）：已装备背包且背包内有散放物品时，**支持卸下**，但
+     * **必须人工确认**；确认后散放物品**全部搬走**——玩家卡**返回仓库**，NPC 卡**移除**（店家没有仓库）。
+     *
+     * 判序（顺序本身是判据）：
+     * 1. 卡上没有散放物品 → 什么都不做（保持既有「卸下背包」语义，不要求确认）；
+     * 2. 有散放物品但没带 `confirm=true` → `40012`，**一行都不动**；
+     * 3. 玩家卡 → 逐行 `warehouseService.receive`（先扣源后改行；仓库不足 `40017` 时整笔回滚，
+     *    背包槽位与散放行保持原样）；NPC 卡 → 逐行 `REMOVED` + 清槽（原「丢弃」语义）。
+     *
+     * 为什么「先搬散放、后清背包槽」：容量的真源是那件背包，只要它还在槽上，
+     * 中间态的散放数据就是有意义的；反过来先清槽会让搬运失败时的卡上数据悬空。
      */
-    private void assertNoLooseItems(String characterId, String action) {
-        if (repository.existsByCharacterIdAndStatusAndEquipSlotIsNull(characterId, HoldStatuses.HELD)) {
-            throw new BizException(ErrorCode.BACKPACK_NOT_EMPTY,
-                    "背包里还有散放物品，不能" + action + "这个背包");
+    private void clearLooseItemsBeforeDetachingBackpack(CharacterEntity character,
+                                                        boolean confirm,
+                                                        String action) {
+        String characterId = character.getCharacterId();
+        List<CharacterItemEntity> looseRows = heldRows(characterId).stream()
+                .filter(row -> row.getEquipSlot() == null)
+                .toList();
+        if (looseRows.isEmpty()) {
+            return;
+        }
+        if (!confirm) {
+            throw new BizException(ErrorCode.CONFIRM_REQUIRED,
+                    "背包里还有 " + looseRows.size() + " 件散放物品，" + action + "背包会把它们"
+                            + (isPlayerCard(character) ? "全部退回仓库" : "全部移除")
+                            + "，必须经人工确认（confirm=true）后才能" + action);
+        }
+
+        boolean playerCard = isPlayerCard(character);
+        LocalDateTime now = LocalDateTime.now();
+        for (CharacterItemEntity loose : looseRows) {
+            if (playerCard) {
+                // 回仓库：先入仓、后改卡行——receive 抛 40017 时这一行与整笔事务都没动
+                warehouseService.receive(character.getUserId(), loose.getItemId(), quantityOf(loose));
+            }
+            loose.setStatus(HoldStatuses.REMOVED);
+            loose.setEquipSlot(null);
+            loose.setUpdatedAt(now);
+            repository.save(loose);
+        }
+    }
+
+    /**
+     * 背包槽「已有物品」时的判定（契约 §95.2 / 应用层校验第 91 条；2026-11-17 用户拍板）。
+     *
+     * - 目标槽不是背包槽（或来者不是背包）→ 照旧 `40923`（一个槽最多一件，既有规则）；
+     * - 两个都是背包 → **允许换装**，但要求「新背包 `capacity` ≥ 当前已装备背包 `capacity`」，
+     *   否则 `40019`。等容积允许（用户原话「容积大于等于当前背包」）；
+     * - 返回**被替换下来的旧背包行**（调用方负责清它的槽，让它回到散放）。
+     *
+     * 为什么判定放在 `equip` 里而不是新开端点：换装是「同一件事的另一个结果」——
+     * 新背包占背包槽、旧背包回散放，只需要一次写事务；另开端点就等于第二套校验。
+     */
+    private CharacterItemEntity requireBackpackSwap(ItemEntity item,
+                                                    String equipSlot,
+                                                    CharacterItemEntity occupant) {
+        // 占槽行的物品定义可能已被物理删掉（脏数据）：那时按「槽被占」处理，不回 40415
+        // ——否则同一件事在删定义前后返回不同业务码，前端两个提示都没法写。
+        ItemEntity occupantItem = itemService.itemsById(List.of(occupant.getItemId()))
+                .get(occupant.getItemId());
+        boolean bothBackpacks = EquipSlots.BACKPACK.equals(equipSlot)
+                && ItemTypes.BACKPACK.equals(item.getItemType())
+                && occupantItem != null
+                && ItemTypes.BACKPACK.equals(occupantItem.getItemType());
+        if (!bothBackpacks) {
+            throw new BizException(ErrorCode.EQUIP_SLOT_OCCUPIED);
+        }
+        int newCapacity = item.getCapacity() == null ? 0 : item.getCapacity();
+        int currentCapacity = occupantItem.getCapacity() == null ? 0 : occupantItem.getCapacity();
+        if (newCapacity < currentCapacity) {
+            throw new BizException(ErrorCode.BACKPACK_SWAP_SHRINK_FORBIDDEN,
+                    "当前背包容量 " + currentCapacity + "，要换的背包只有 " + newCapacity
+                            + "：换装只能换成容量大于等于当前的背包");
+        }
+        return occupant;
+    }
+
+    /**
+     * 换装之后按**新背包容量**复核「旧背包变散放」的体积（契约 §95.2；超了 → `40014`）。
+     *
+     * 算的是「换完之后」的散放集合：现有的散放行（不含要装上去的那件）+ 旧背包 + 新行（若它原本散放且不是同一件）。
+     * 新行一定是要装到背包槽上的，所以它**不进**散放集合；旧背包**要进**。
+     */
+    /**
+     * 换装之后按**新背包容量**复核「旧背包变散放」的体积（契约 §95.2；超了 → `40014`）。
+     *
+     * 算的是「换完之后」的散放集合，所以要做两步调整：
+     * - **减掉要装上去的那一行**：它现在还是散放（在等装槽），换完就上槽、不再占散放体积；
+     * - **加上被换下来的旧背包**：它换完就变成散放，体积要占新背包的容量。
+     *
+     * 不做这两步就会出现「明明装得下却报 40014」或反过来放过超容量——两者都是错判。
+     */
+    private void assertLooseVolumeFitsAfterSwap(String characterId,
+                                                ItemEntity newBackpack,
+                                                CharacterItemEntity newRow,
+                                                CharacterItemEntity replacedBackpack) {
+        List<CharacterItemEntity> rows = heldRows(characterId);
+        Map<String, ItemEntity> items = itemService.itemsById(
+                rows.stream().map(CharacterItemEntity::getItemId).toList());
+        long after = looseVolume(rows, items);
+        // 新装在等的是散放行 → 减掉它自己
+        if (newRow.getEquipSlot() == null) {
+            after -= (long) itemVolume(newBackpack) * quantityOf(newRow);
+        }
+        // 旧背包换完变散放 → 加上它
+        ItemEntity replacedItem = items.get(replacedBackpack.getItemId());
+        after += (long) itemVolume(replacedItem) * quantityOf(replacedBackpack);
+        int capacity = newBackpack.getCapacity() == null ? 0 : newBackpack.getCapacity();
+        if (after > capacity) {
+            throw new BizException(ErrorCode.BACKPACK_CAPACITY_EXCEEDED,
+                    "换装后旧背包变成散放，散放体积 " + after + " 超过新背包容量 " + capacity);
         }
     }
 

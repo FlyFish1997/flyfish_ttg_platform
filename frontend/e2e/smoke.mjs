@@ -15831,7 +15831,8 @@ await check(
       try {
         if (npcId) {
           // 顺序要紧：先删非背包行（散放 / 已装备的武器），最后删背包——
-          // 「移除已装备的背包时卡上还有散放物品」会按既有规则 40016。
+          // 批次 103（契约 §95.3）起「移除已装备背包且卡上还有散放物品」需要 confirm=true（否则 40012）；
+          // 先把散放行清空，最后移除背包就不需要确认，清理脚本不必带这个参数。
           for (const rowId of [...handRowIds].reverse()) {
             const removed = await apiProbe(page, `/api/characters/${npcId}/items/${rowId}/remove`, 'POST')
             must(
@@ -29868,6 +29869,226 @@ await check(
     await page.screenshot({ path: path.join(OUT, '142-npc-equipped-after-unequip.png') })
     const errs = pageErrors.slice(before)
     must(errs.length === 0, `已装备六槽链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
+// ---------- 第 143 条（批次 103 / 契约 §95）：卸下背包需人工确认（散放物品一并搬走）+ 换装背包 ----------
+const B103_PREFIX = `批次103背包-${RUN}`
+const B103_SMALL_BACKPACK = `${B103_PREFIX}小包`
+const B103_BIG_BACKPACK = `${B103_PREFIX}大包`
+const B103_NPC_NAME = `批次103背包NPC-${RUN}`
+
+await check(
+  '143（批次 103 / 契约 §95.3 / §95.2）：背包里有散放物品时卸下背包要人工确认（取消则什么都不变），确认后散放物品一并搬走；换装只能换成容量 ≥ 当前的背包，旧背包变成散放',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员建两个背包（小 10 / 大 20，体积都是 1）+ 一把武器 ----------
+    const adminSession = await b35NewSession('管理员-批次103换包')
+    let smallId = ''
+    let bigId = ''
+    let weaponId = ''
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      smallId = await b32CreateItem(adminSession.page, {
+        itemName: B103_SMALL_BACKPACK,
+        itemType: 'BACKPACK',
+        volume: 1,
+        capacity: 10
+      })
+      bigId = await b32CreateItem(adminSession.page, {
+        itemName: B103_BIG_BACKPACK,
+        itemType: 'BACKPACK',
+        volume: 1,
+        capacity: 20
+      })
+      weaponId = await b32CreateItem(adminSession.page, {
+        itemName: `${B103_PREFIX}武器`,
+        itemType: 'WEAPON',
+        volume: 2
+      })
+      must(!!smallId && !!bigId && !!weaponId, '判据 143 前置：两个背包 + 一把武器应已建好')
+    } finally {
+      await adminSession.context.close()
+    }
+
+    // ---------- ② 店家建 NPC 卡 → 装小包 → 塞一把散放武器 ----------
+    const cardId = await b31CreateNpc(B103_NPC_NAME, {
+      level: 1,
+      strength: 2,
+      constitution: 2,
+      spirit: 2,
+      agility: 2,
+      charm: 2
+    })
+    await b32EquipBackpack(cardId, smallId)
+    await b32AddItem(cardId, weaponId, 1)
+    const itemsPath = `/api/characters/${cardId}/items`
+    const readCard = async () => charItemsOf((await apiProbe(page, itemsPath, 'GET')).body)
+    const rowsNow = await readCard()
+    must(
+      rowsNow.rows.some((r) => r.itemId === smallId && r.equipSlot === 'BACKPACK'),
+      `前置：小包应已装备：${JSON.stringify(rowsNow.rows)}`
+    )
+    must(
+      rowsNow.rows.some((r) => r.itemId === weaponId && r.equipSlot === null),
+      `前置：武器应散放：${JSON.stringify(rowsNow.rows)}`
+    )
+
+    // ---------- ③ 接口侧先钉住「缺 confirm → 40012」，证明服务端是最终防线 ----------
+    const smallRow = rowsNow.rows.find((r) => r.itemId === smallId)
+    must(!!smallRow?.characterItemId, '前置：要拿到小包那行的 characterItemId')
+    const noConfirm = await apiProbe(
+      page,
+      `${itemsPath}/${smallRow.characterItemId}/unequip`,
+      'POST',
+      { confirm: false }
+    )
+    must(
+      noConfirm.status === 400 && noConfirm.body?.code === 40012,
+      `缺人工确认时卸下背包必须被拒 400/40012：实际 ${noConfirm.status}/${JSON.stringify(noConfirm.body)}`
+    )
+
+    // ---------- ④ 界面：点「卸下」→ 先弹确认框；**点取消** → 什么都不变 ----------
+    await page.goto(`${BASE}/npc-characters/${cardId}`, { waitUntil: 'domcontentloaded' })
+    const itemsDialog = await openNpcItemsDialog(page)
+    const backpackRow = itemsDialog.locator('.npc-items-row').filter({ hasText: B103_SMALL_BACKPACK }).first()
+    await backpackRow.locator('[data-testid="npc-items-unequip"]').click()
+
+    const confirmBox = page.locator('.el-message-box').filter({ hasText: '清空背包内容' })
+    await confirmBox.waitFor({ state: 'visible', timeout: 15000 })
+    const confirmText = (await confirmBox.innerText()).trim()
+    must(
+      /还?有?\s*1\s*件散放物品/.test(confirmText) || confirmText.includes(`${B103_PREFIX}武器`),
+      `确认框必须点名散放物品（用户要求「需人工确认」）：实际「${confirmText}」`
+    )
+    must(
+      confirmText.includes('移除'),
+      `NPC 卡的确认框要说明散放物品会被**移除**（店家没有仓库）：实际「${confirmText}」`
+    )
+    await confirmBox.getByRole('button', { name: '取消' }).click()
+    await confirmBox.waitFor({ state: 'hidden', timeout: 15000 })
+
+    const afterCancel = await readCard()
+    must(
+      afterCancel.rows.some((r) => r.itemId === smallId && r.equipSlot === 'BACKPACK'),
+      `取消确认后背包必须仍装备（不能偷偷卸下）：${JSON.stringify(afterCancel.rows)}`
+    )
+    must(
+      afterCancel.rows.some((r) => r.itemId === weaponId && r.equipSlot === null),
+      `取消确认后散放武器必须仍在卡上：${JSON.stringify(afterCancel.rows)}`
+    )
+
+    // ---------- ⑤ 再点一次「卸下」→ 这次确认 → 背包卸下、散放武器被搬走 ----------
+    await backpackRow.locator('[data-testid="npc-items-unequip"]').click()
+    await confirmBox.waitFor({ state: 'visible', timeout: 15000 })
+    await confirmBox.getByRole('button', { name: '确认卸下' }).click()
+    await confirmBox.waitFor({ state: 'hidden', timeout: 15000 })
+    // 等**武器那一行**从持有列表消失（背包本身不会消失：它只是回到散放）。
+    // 不能按「行文本含背包二字」判——本轮物品名本身就带「背包」两字，那样等的条件永不成立
+    //（这条判据首跑就是因此红了一次，属**判据夹具缺陷**，不是产品缺陷）。
+    const weaponRowName = `${B103_PREFIX}武器`
+    await page.waitForFunction(
+      (name) =>
+        !Array.from(document.querySelectorAll('.npc-items-row')).some((r) =>
+          (r.textContent ?? '').includes(name)
+        ),
+      weaponRowName,
+      { timeout: 15000 }
+    )
+    const afterConfirm = await readCard()
+    must(
+      !afterConfirm.rows.some((r) => r.equipSlot === 'BACKPACK'),
+      `确认卸下后背包槽应空出：${JSON.stringify(afterConfirm.rows)}`
+    )
+    must(
+      afterConfirm.rows.some((r) => r.itemId === smallId && r.equipSlot === null),
+      `背包本身应回到散放（不是被删掉）：${JSON.stringify(afterConfirm.rows)}`
+    )
+    must(
+      !afterConfirm.rows.some((r) => r.itemId === weaponId),
+      `确认后散放武器必须被搬走（NPC 卡 = 移除，不再出现在持有列表）：${JSON.stringify(afterConfirm.rows)}`
+    )
+    must(
+      afterConfirm.backpackCapacity === null,
+      `没有已装备背包时容量应为 null：实际 ${JSON.stringify(afterConfirm.backpackCapacity)}`
+    )
+    await page.screenshot({ path: path.join(OUT, '143-detach-backpack.png') })
+
+    // ---------- ⑥ 换装：再装小包 → 换大包（容量 ≥ 当前 → 允许，旧包变散放） ----------
+    const smallAgain = await b31Ok(
+      page,
+      `${itemsPath}/${(await readCard()).rows.find((r) => r.itemId === smallId).characterItemId}/equip`,
+      'POST',
+      { equipSlot: 'BACKPACK' },
+      '把小包重新装到背包槽'
+    )
+    must(smallAgain.equipSlot === 'BACKPACK', `重新装小包应成功：${JSON.stringify(smallAgain)}`)
+    const bigRow = await b32AddItem(cardId, bigId, 1)
+    const swapView = await b31Ok(
+      page,
+      `${itemsPath}/${bigRow.characterItemId}/equip`,
+      'POST',
+      { equipSlot: 'BACKPACK' },
+      '换装成大包'
+    )
+    must(swapView.equipSlot === 'BACKPACK', `换装后大包应占背包槽：${JSON.stringify(swapView)}`)
+    const afterSwap = await readCard()
+    must(
+      afterSwap.backpackCapacity === 20,
+      `换装后容量真源必须切到大包（20）：实际 ${JSON.stringify(afterSwap.backpackCapacity)}`
+    )
+    const smallAfterSwap = afterSwap.rows.find((r) => r.itemId === smallId)
+    must(
+      !!smallAfterSwap && smallAfterSwap.equipSlot === null && smallAfterSwap.status === 'HELD',
+      `换装后旧小包必须回到散放且仍持有：${JSON.stringify(afterSwap.rows)}`
+    )
+    must(
+      afterSwap.rows.filter((r) => r.equipSlot === 'BACKPACK').length === 1,
+      `背包槽只能有一件：${JSON.stringify(afterSwap.rows)}`
+    )
+
+    // ---------- ⑦ 换装：大 → 小（容量变小）→ 40019，且整笔不动 ----------
+    const shrink = await apiProbe(
+      page,
+      `${itemsPath}/${smallAfterSwap.characterItemId}/equip`,
+      'POST',
+      { equipSlot: 'BACKPACK' }
+    )
+    must(
+      shrink.status === 400 && shrink.body?.code === 40019,
+      `换成容量更小的背包必须被拒 400/40019：实际 ${shrink.status}/${JSON.stringify(shrink.body)}`
+    )
+    const afterShrink = await readCard()
+    must(
+      afterShrink.backpackCapacity === 20 &&
+        afterShrink.rows.find((r) => r.itemId === bigId)?.equipSlot === 'BACKPACK',
+      `被拒后大包必须仍装备（整笔不动）：${JSON.stringify(afterShrink.rows)}`
+    )
+
+    // ---------- ⑧ 界面上换装的提示条（不弹确认框：换装不丢东西）----------
+    await itemsDialog.locator('.el-dialog__close').click()
+    await itemsDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await page.goto(`${BASE}/npc-characters/${cardId}`, { waitUntil: 'domcontentloaded' })
+    const dialog2 = await openNpcItemsDialog(page)
+    const smallRow2 = dialog2.locator('.npc-items-row').filter({ hasText: B103_SMALL_BACKPACK }).first()
+    await smallRow2.locator('[data-testid="npc-items-equip"]').click()
+    const equipDialog = page.locator('[data-testid="npc-items-equip-dialog"]')
+    await equipDialog.waitFor({ state: 'visible', timeout: 15000 })
+    const swapNotice = equipDialog.locator('[data-testid="npc-items-swap-notice"]')
+    await swapNotice.waitFor({ state: 'visible', timeout: 15000 })
+    const noticeText = (await swapNotice.innerText()).trim()
+    must(
+      noticeText.includes('40019') || noticeText.includes('容量大于等于'),
+      `容量变小的换装提示要说清会被拒：实际「${noticeText}」`
+    )
+    await equipDialog.getByRole('button', { name: '取消' }).click()
+    await equipDialog.waitFor({ state: 'hidden', timeout: 15000 })
+    await page.screenshot({ path: path.join(OUT, '143-swap-notice.png') })
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `卸包确认 / 换装这条链路不该有未捕获异常：${errs.join(' | ')}`)
   }
 )
 

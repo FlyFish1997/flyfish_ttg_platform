@@ -25,7 +25,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | B7 可堆叠合并单行、数量累加；不可堆叠 `quantity ≠ 1` | {@link #stackableItemsMergeIntoOneRow()} |
  * | B8 体积超容量（按 `volume × quantity`） | {@link #volumeOverCapacityIsRejected()} |
  * | B9 移除 → `REMOVED` 且 `equip_slot` 清空 | {@link #removeClearsEquipSlotAndFreesItForOthers()} |
- * | B10 背包非空时卸下 / 移除背包 → `40016` | {@link #backpackCannotBeUnequippedOrRemovedWhileLooseItemsExist()} |
+ * | B10 背包非空时卸下 / 移除背包：需确认（`40012`），确认后散放物品一并搬走 | {@link #backpackWithLooseItemsRequiresConfirmationThenClearsThem()} |
+ * | B10-2 换装背包：容量 ≥ 当前才允许，旧背包变散放 | {@link #swappingBackpackRequiresGreaterOrEqualCapacity()}|
  * | B11 非卡主 `40302`；不可见 `40406`；记录不属于该角色 `40416` | {@link #ownershipIsCheckedOnEveryItemEndpoint()} |
  * | （补充）玩家卡与 NPC 卡共用同一套规则；玩家卡加物品被拒、物品只能从仓库取 | {@link #playerCardItemsComeFromWarehouseAndShareTheSameRules()} |
  *
@@ -352,10 +353,19 @@ class CharacterItemFlowTest extends AbstractApiTest {
                 .get("status")).isEqualTo("REMOVED");
     }
 
-    // ==================== B10：背包非空不能卸 / 移 ====================
+    // ==================== B10：背包非空时的卸下 / 移除（契约 §95.3）====================
 
+    /**
+     * B10（契约 §95.3，批次 103）：已装备背包且背包里有散放物品时，**支持卸下 / 移除**，
+     * 但**必须人工确认**；确认后散放物品**全部搬走**（NPC 卡 = 移除，店家没有仓库）。
+     *
+     * 三条判据各钉一件事：
+     * 1. 不带 `confirm` → `40012`，且**一行都不动**（背包仍占槽、散放物品仍 HELD）——这否定「静默搬走」；
+     * 2. 带 `confirm=true` 卸下 → 背包回散放、散放物品全变 REMOVED（GET 列表里都消失）；
+     * 3. 同理对「移除」：确认后背包与散放物品都是 REMOVED，且没有槽位残留。
+     */
     @Test
-    void backpackCannotBeUnequippedOrRemovedWhileLooseItemsExist() {
+    void backpackWithLooseItemsRequiresConfirmationThenClearsThem() {
         String admin = adminToken();
         String shop = createShopAndLogin("it_ci_b10_" + suffix);
         String cardId = createNpc(shop, "背包非空角色-" + suffix);
@@ -367,29 +377,152 @@ class CharacterItemFlowTest extends AbstractApiTest {
         String sword = createItem(admin, weaponBody("B10 剑-" + suffix, 2));
         String swordRow = characterItemIdOf(addItemOk(shop, cardId, sword, 1));
 
-        // 背包里还有散放物品 → 卸下 / 移除这条背包都拒（40016）
+        // 1) 不带确认 → 40012（判据：缺确认时服务端必须拒绝，不能静默搬走别人的东西）
         assertError(post("/api/characters/" + cardId + "/items/" + backpackRow + "/unequip", null, shop),
-                HttpStatus.BAD_REQUEST, ErrorCode.BACKPACK_NOT_EMPTY.code());
+                HttpStatus.BAD_REQUEST, ErrorCode.CONFIRM_REQUIRED.code());
         assertError(post("/api/characters/" + cardId + "/items/" + backpackRow + "/remove", null, shop),
-                HttpStatus.BAD_REQUEST, ErrorCode.BACKPACK_NOT_EMPTY.code());
+                HttpStatus.BAD_REQUEST, ErrorCode.CONFIRM_REQUIRED.code());
+        // 显式 confirm=false 与「不传」同义（前端老请求体 / 脚本误写都不能绕过）
+        assertError(post("/api/characters/" + cardId + "/items/" + backpackRow + "/unequip",
+                        Map.of("confirm", false), shop),
+                HttpStatus.BAD_REQUEST, ErrorCode.CONFIRM_REQUIRED.code());
 
-        // 拒绝之后状态没变：背包仍装备、剑仍散放
+        // 拒绝之后状态一字未动：背包仍装备、剑仍散放
         Map<String, Object> view = itemsView(shop, cardId);
         assertThat(rowByItemId(view, backpack).get("equipSlot")).isEqualTo("BACKPACK");
         assertThat(rowByItemId(view, sword).get("equipSlot")).isNull();
+        assertThat(rowByItemId(view, sword).get("status")).isEqualTo("HELD");
 
-        // 清单里还有散放物品时，**移除一件散放的背包**是允许的（它本来就不提供容量）
-        String spareBackpack = createItem(admin, backpackBody("B10 副包-" + suffix, 1, 5));
-        String spareRow = characterItemIdOf(addItemOk(shop, cardId, spareBackpack, 1));
-        assertThat(data(post("/api/characters/" + cardId + "/items/" + spareRow + "/remove", null, shop))
-                .get("status")).isEqualTo("REMOVED");
+        // 2) 带确认卸下 → 背包回散放，散放物品被移除（NPC 卡：店家没有仓库）
+        assertThat(unequipOk(shop, cardId, backpackRow, true).get("equipSlot")).isNull();
+        Map<String, Object> afterUnequip = itemsView(shop, cardId);
+        assertThat(rowByItemId(afterUnequip, backpack).get("equipSlot")).isNull();
+        assertThat(rowsOf(afterUnequip))
+                .as("确认卸下背包后，散放物品必须被搬走（NPC 卡 = 移除，不再出现在持有列表里）")
+                .extracting(row -> row.get("characterItemId"))
+                .doesNotContain(swordRow);
 
-        // 把散放物品清掉之后：卸下背包 → 允许；再移除（此时它已散放）→ 允许
-        assertThat(data(post("/api/characters/" + cardId + "/items/" + swordRow + "/remove", null, shop))
-                .get("status")).isEqualTo("REMOVED");
-        assertThat(unequipOk(shop, cardId, backpackRow).get("equipSlot")).isNull();
-        assertThat(data(post("/api/characters/" + cardId + "/items/" + backpackRow + "/remove", null, shop))
-                .get("status")).isEqualTo("REMOVED");
+        // 3) 背包类物品本身散放时不受这条限制；但它现在是散放的，移除它不需要确认
+        assertThat(data(post("/api/characters/" + cardId + "/items/" + backpackRow + "/remove",
+                        Map.of("confirm", true), shop)).get("status")).isEqualTo("REMOVED");
+
+        // 4) 重新装一个背包 + 散放武器，这次走「移除背包」：确认后两者都 REMOVED、槽位无残留
+        String backpack2 = createItem(admin, backpackBody("B10 背包二-" + suffix, 1, 10));
+        String backpack2Row = characterItemIdOf(addItemOk(shop, cardId, backpack2, 1));
+        equipOk(shop, cardId, backpack2Row, "BACKPACK");
+        String sword2 = createItem(admin, weaponBody("B10 剑二-" + suffix, 1));
+        String sword2Row = characterItemIdOf(addItemOk(shop, cardId, sword2, 1));
+        assertError(post("/api/characters/" + cardId + "/items/" + backpack2Row + "/remove", null, shop),
+                HttpStatus.BAD_REQUEST, ErrorCode.CONFIRM_REQUIRED.code());
+        assertThat(data(post("/api/characters/" + cardId + "/items/" + backpack2Row + "/remove",
+                        Map.of("confirm", true), shop)).get("status")).isEqualTo("REMOVED");
+
+        Map<String, Object> afterRemove = itemsView(shop, cardId);
+        assertThat(afterRemove.get("items")).as("确认移除背包后卡上不该还有持有中的行").isNotNull();
+        assertThat(rowsOf(afterRemove))
+                .extracting(row -> row.get("characterItemId"))
+                .as("背包与散放武器都必须离开持有列表（都已移除；背包槽位不得残留占位）")
+                .doesNotContain(backpack2Row, sword2Row);
+        assertThat(afterRemove.get("backpackCapacity")).as("没有已装备背包 → 容量为 null").isNull();
+    }
+
+    // ==================== B10-2：换装背包（契约 §95.2）====================
+
+    /**
+     * 换装（契约 §95.2，批次 103）：已装备背包时可以**直接装另一件背包**，
+     * 要求新背包 `capacity` ≥ 当前（否则 `40019`）；旧背包回到散放，容量真源切到新背包。
+     *
+     * 三条判据：① 小 → 大允许、旧背包变散放、`backpackCapacity` 跟着变；
+     * ② 大 → 小被拒 `40019` 且整笔不动；③ 等容量允许（用户原话「大于等于」）。
+     * 另外钉一条边界：换装后旧背包变散放，散放体积超新容量 → `40014` 整笔拒绝。
+     */
+    @Test
+    void swappingBackpackRequiresGreaterOrEqualCapacity() {
+        String admin = adminToken();
+        String shop = createShopAndLogin("it_ci_swap_" + suffix);
+        String cardId = createNpc(shop, "换包角色-" + suffix);
+
+        String small = createItem(admin, backpackBody("B10-2 小包-" + suffix, 1, 10));
+        String smallRow = characterItemIdOf(addItemOk(shop, cardId, small, 1));
+        equipOk(shop, cardId, smallRow, "BACKPACK");
+        assertThat(itemsView(shop, cardId).get("backpackCapacity")).isEqualTo(10);
+
+        // ① 小 → 大：允许，旧背包变散放，容量切到新背包
+        String big = createItem(admin, backpackBody("B10-2 大包-" + suffix, 1, 30));
+        String bigRow = characterItemIdOf(addItemOk(shop, cardId, big, 1));
+        assertThat(equipOk(shop, cardId, bigRow, "BACKPACK").get("equipSlot")).isEqualTo("BACKPACK");
+        Map<String, Object> afterSwap = itemsView(shop, cardId);
+        assertThat(afterSwap.get("backpackCapacity")).as("容量真源必须切到新背包").isEqualTo(30);
+        assertThat(rowByItemId(afterSwap, small).get("equipSlot")).isNull();
+        assertThat(rowByItemId(afterSwap, small).get("status")).isEqualTo("HELD");
+        // 旧背包体积 1 变成散放 → looseVolume = 1（Long 与 long 比较必须显式取值，不能拿 Integer 比）
+        assertThat(((Number) afterSwap.get("looseVolume")).longValue())
+                .as("旧背包的体积要算进散放").isEqualTo(1L);
+
+        // ② 大 → 小：40019，且整笔不动（大包仍装备、小包仍散放）
+        String tiny = createItem(admin, backpackBody("B10-2 迷你包-" + suffix, 1, 5));
+        String tinyRow = characterItemIdOf(addItemOk(shop, cardId, tiny, 1));
+        assertError(equip(shop, cardId, tinyRow, "BACKPACK"),
+                HttpStatus.BAD_REQUEST, ErrorCode.BACKPACK_SWAP_SHRINK_FORBIDDEN.code());
+        Map<String, Object> afterReject = itemsView(shop, cardId);
+        assertThat(rowByItemId(afterReject, big).get("equipSlot")).as("被拒后大包仍在背包槽").isEqualTo("BACKPACK");
+        assertThat(rowByItemId(afterReject, tiny).get("equipSlot")).isNull();
+        assertThat(afterReject.get("backpackCapacity")).isEqualTo(30);
+
+        // ③ 等容量：允许（用户原话「容积大于等于当前背包」）
+        String same = createItem(admin, backpackBody("B10-2 同容量包-" + suffix, 1, 30));
+        String sameRow = characterItemIdOf(addItemOk(shop, cardId, same, 1));
+        assertThat(equipOk(shop, cardId, sameRow, "BACKPACK").get("equipSlot")).isEqualTo("BACKPACK");
+        Map<String, Object> afterSame = itemsView(shop, cardId);
+        assertThat(rowByItemId(afterSame, big).get("equipSlot")).as("同容量换装后旧包回散放").isNull();
+        assertThat(afterSame.get("backpackCapacity")).isEqualTo(30);
+
+        // ④ 边界：换装会让**旧背包变成散放**，若因此超过新背包容量 → 40014 整笔拒绝。
+        //    场景（另起一张卡，避免前面几次换装叠出来的散放量干扰）：
+        //    当前背包 容量 10 / 体积 5（很占地方）+ 散放 6 → 换一个 容量 10 / 体积 1 的包，
+        //    换完散放 = 6 + 5 = 11 > 10 → 40014（容量相等允许，但放不下旧背包）。
+        String bulkyCard = createNpc(shop, "换包边界角色-" + suffix);
+        String bulky = createItem(admin, backpackBody("B10-2 重型包-" + suffix, 5, 10));
+        String bulkyRow = characterItemIdOf(addItemOk(shop, bulkyCard, bulky, 1));
+        equipOk(shop, bulkyCard, bulkyRow, "BACKPACK");
+        String filler = createItem(admin, weaponBody("B10-2 填充剑-" + suffix, 6));
+        addItemOk(shop, bulkyCard, filler, 1);
+
+        String light = createItem(admin, backpackBody("B10-2 轻便包-" + suffix, 1, 10));
+        String lightRow = characterItemIdOf(addItemOk(shop, bulkyCard, light, 1));
+        assertError(equip(shop, bulkyCard, lightRow, "BACKPACK"),
+                HttpStatus.BAD_REQUEST, ErrorCode.BACKPACK_CAPACITY_EXCEEDED.code());
+        Map<String, Object> afterOverflow = itemsView(shop, bulkyCard);
+        assertThat(rowByItemId(afterOverflow, bulky).get("equipSlot"))
+                .as("40014 整笔拒绝后重型包仍在背包槽").isEqualTo("BACKPACK");
+        assertThat(rowByItemId(afterOverflow, light).get("equipSlot")).isNull();
+        assertThat(((Number) afterOverflow.get("looseVolume")).longValue())
+                .as("散放体积不变（填充剑 6 + 轻便包 1 = 7）").isEqualTo(7L);
+
+        // ⑤ 反向边界（这一条专盯「换装体积复核的算法」）：**要装上去的那一件自己现在也是散放的**，
+        //    它换完就上槽、不再占散放体积，所以必须先减掉它自己，再算旧背包挤进来。
+        //    场景：背包 容量 2 / 体积 1；散放 = 待装包（体积 1）+ 填充（体积 1）= 2。
+        //    正确算法：2 − 1（待装包上槽）＋ 1（旧背包变散放）= 2 ≤ 2 → **允许**。
+        //    漏掉「减掉待装包」的算法会算成 2 + 1 = 3 > 2 → 误拒 40014。
+        String tightCard = createNpc(shop, "换包紧容量角色-" + suffix);
+        String tightOld = createItem(admin, backpackBody("B10-2 紧容量旧包-" + suffix, 1, 2));
+        String tightOldRow = characterItemIdOf(addItemOk(shop, tightCard, tightOld, 1));
+        equipOk(shop, tightCard, tightOldRow, "BACKPACK");
+        String tightNew = createItem(admin, backpackBody("B10-2 紧容量新包-" + suffix, 1, 2));
+        String tightNewRow = characterItemIdOf(addItemOk(shop, tightCard, tightNew, 1));
+        String tightFiller = createItem(admin, weaponBody("B10-2 紧容量填充-" + suffix, 1));
+        addItemOk(shop, tightCard, tightFiller, 1);
+        assertThat(((Number) itemsView(shop, tightCard).get("looseVolume")).longValue())
+                .as("前置：待装包 1 + 填充 1 = 2").isEqualTo(2L);
+
+        assertThat(equipOk(shop, tightCard, tightNewRow, "BACKPACK").get("equipSlot"))
+                .as("换装后恰好等于容量（2）→ 必须允许：这一条盯住「先减掉待装包自己」的算法")
+                .isEqualTo("BACKPACK");
+        Map<String, Object> afterTight = itemsView(shop, tightCard);
+        assertThat(afterTight.get("backpackCapacity")).isEqualTo(2);
+        assertThat(((Number) afterTight.get("looseVolume")).longValue())
+                .as("换完只剩旧背包 1 + 填充 1 = 2").isEqualTo(2L);
+        assertThat(rowByItemId(afterTight, tightOld).get("equipSlot")).isNull();
     }
 
     // ==================== B11：权限与归属 ====================
@@ -603,9 +736,15 @@ class CharacterItemFlowTest extends AbstractApiTest {
     }
 
     private Map<String, Object> unequipOk(String token, String cardId, String rowId) {
+        return unequipOk(token, cardId, rowId, false);
+    }
+
+    /** `confirm = true` 走过人工确认（契约 §95.3：背包非空时卸下 / 移除必须带它）。 */
+    private Map<String, Object> unequipOk(String token, String cardId, String rowId, boolean confirm) {
         ResponseEntity<Map> resp = post(
-                "/api/characters/" + cardId + "/items/" + rowId + "/unequip", null, token);
-        assertThat(resp.getStatusCode()).as("卸下应当成功").isEqualTo(HttpStatus.OK);
+                "/api/characters/" + cardId + "/items/" + rowId + "/unequip",
+                Map.of("confirm", confirm), token);
+        assertThat(resp.getStatusCode()).as("卸下应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         return data(resp);
     }
 

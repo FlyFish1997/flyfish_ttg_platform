@@ -1664,23 +1664,40 @@ export const characterItemApi = {
   add: (characterId: string, body: { itemId: string; quantity: number }, campaignId?: string) =>
     http.post<unknown>(withCampaign(`/api/characters/${characterId}/items`, campaignId), body),
 
-  /** 装备到六槽之一：槽位与物品类型 / 部位必须匹配（`40011` / `40923` / `40015`）。 */
+  /**
+   * 装备到六槽之一：槽位与物品类型 / 部位必须匹配（`40011` / `40923` / `40015`）。
+   *
+   * **背包槽例外**（契约 §95.2）：已装备背包时可以直接装另一件背包 = **换装**，
+   * 要求新背包容量 ≥ 当前（否则 `40019`）；旧背包回到散放。
+   */
   equip: (characterId: string, characterItemId: string, equipSlot: string, campaignId?: string) =>
     http.post<unknown>(
       withCampaign(`/api/characters/${characterId}/items/${characterItemId}/equip`, campaignId),
       { equipSlot }
     ),
 
-  /** 卸下 → 回到散放。**卸背包时若还有散放物品 → `40016`**。 */
-  unequip: (characterId: string, characterItemId: string, campaignId?: string) =>
+  /**
+   * 卸下 → 回到散放。
+   *
+   * **卸下已装备背包且卡上有散放物品时会被拒 `40012`**（契约 §95.3）：那些物品失去容量真源，
+   * 动作会把它们一并搬走（玩家卡回仓库 / NPC 卡移除），必须**人工确认**后再带上
+   * `confirm = true` 重发。没有散放物品时不需要确认。
+   */
+  unequip: (characterId: string, characterItemId: string, campaignId?: string, confirm?: boolean) =>
     http.post<unknown>(
-      withCampaign(`/api/characters/${characterId}/items/${characterItemId}/unequip`, campaignId)
+      withCampaign(`/api/characters/${characterId}/items/${characterItemId}/unequip`, campaignId),
+      { confirm: confirm === true }
     ),
 
-  /** 移除（丢弃）→ `status = REMOVED` **且同时清空槽位**；移除背包时还有散放物品 → `40016`。 */
-  remove: (characterId: string, characterItemId: string, campaignId?: string) =>
+  /**
+   * 移除（丢弃 / 回仓库）→ `status = REMOVED` **且同时清空槽位**。
+   *
+   * 确认口径与 {@link unequip} 相同：移除已装备背包且卡上有散放物品 → 缺 `confirm` 得 `40012`。
+   */
+  remove: (characterId: string, characterItemId: string, campaignId?: string, confirm?: boolean) =>
     http.post<unknown>(
-      withCampaign(`/api/characters/${characterId}/items/${characterItemId}/remove`, campaignId)
+      withCampaign(`/api/characters/${characterId}/items/${characterItemId}/remove`, campaignId),
+      { confirm: confirm === true }
     ),
 
   /**

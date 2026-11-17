@@ -73,22 +73,39 @@ public class CharacterItemController {
                 characterId, CurrentUser.id(), characterItemId, request));
     }
 
-    /** 卸下：`equip_slot` 清空，回到散放。 */
+    /**
+     * 卸下：`equip_slot` 清空，回到散放。
+     *
+     * <p>卸下的若是**已装备背包**、且卡上还有散放物品，这个动作会把那些物品一并搬走
+     * （玩家卡回仓库 / NPC 卡移除），所以必须**人工确认**：请求体 `{ "confirm": true }`，
+     * 缺省 / `false` → `40012`（契约 §95.3）。没有散放物品时不需要确认，行为与以前一致。
+     */
     @PostMapping("/{characterId}/items/{characterItemId}/unequip")
     public ApiResponse<ItemDtos.CharacterItemView> unequip(
             @PathVariable String characterId,
-            @PathVariable String characterItemId) {
+            @PathVariable String characterItemId,
+            @RequestBody(required = false) ItemDtos.ConfirmRequest request) {
         return ApiResponse.ok(characterItemService.unequip(
-                characterId, CurrentUser.id(), characterItemId));
+                characterId, CurrentUser.id(), characterItemId, confirmOf(request)));
     }
 
-    /** 移除（丢弃）：`status = REMOVED` 且同时清空 `equip_slot`（校验第 12 条）。 */
+    /**
+     * 移除（丢弃 / 回仓库）：`status = REMOVED` 且同时清空 `equip_slot`（校验第 12 条）。
+     *
+     * <p>确认口径与 {@link #unequip} 完全相同（契约 §95.3）：移除已装备背包且卡上有散放物品 → 需 `confirm`。
+     */
     @PostMapping("/{characterId}/items/{characterItemId}/remove")
     public ApiResponse<ItemDtos.CharacterItemView> remove(
             @PathVariable String characterId,
-            @PathVariable String characterItemId) {
+            @PathVariable String characterItemId,
+            @RequestBody(required = false) ItemDtos.ConfirmRequest request) {
         return ApiResponse.ok(characterItemService.remove(
-                characterId, CurrentUser.id(), characterItemId));
+                characterId, CurrentUser.id(), characterItemId, confirmOf(request)));
+    }
+
+    /** `confirm` 缺省按 `false` 读（两个端点都没有历史请求体，老调用方不会因此改变行为）。 */
+    private static boolean confirmOf(ItemDtos.ConfirmRequest request) {
+        return request != null && Boolean.TRUE.equals(request.confirm());
     }
 
     /**

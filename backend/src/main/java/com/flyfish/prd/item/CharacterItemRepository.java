@@ -37,8 +37,9 @@ public interface CharacterItemRepository extends JpaRepository<CharacterItemEnti
     /**
      * 角色是否还有**散放物品**（`equip_slot` 为空且持有中）。
      *
-     * 卸下 / 移除背包前的唯一判据（{@code 40016}）：那些散放物品的容量真源就是这件背包，
-     * 背包一撤，它们的合法性无从判定。
+     * 用途：展示 / 诊断口径（「背包里有东西」这件事本身）。**不再是写动作的守卫**——
+     * 批次 103（契约 §95.3）起，卸下 / 移除已装备背包改为「人工确认后把散放物品一并搬走」，
+     * 原来那条 `40016` 拒绝已废止。判定实现在 {@code CharacterItemService}。
      */
     boolean existsByCharacterIdAndStatusAndEquipSlotIsNull(String characterId, String status);
 }
