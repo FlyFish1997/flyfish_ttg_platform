@@ -3146,19 +3146,38 @@ async function b24ShopGrant(pageRef, userId, itemId, quantity = 1) {
   return resp.body.data
 }
 
-/** 打开「我的角色卡」里某张卡的物品弹窗（沿用 `player-items-*` 锚点）。 */
-async function b24OpenPlayerItems(playerPage, cardName) {
+/**
+ * 打开某张玩家卡的**详情页**（批次 104 / 契约 §96）：列表角色名 = 链接，详情不再是抽屉。
+ * 返回详情页根节点 locator；调用方直接用 my-card-detail-* 读数。
+ */
+async function b104OpenPlayerCardDetail(playerPage, cardName) {
   await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
   await playerPage.waitForSelector('.el-table__row', { timeout: 15000 })
   const cardRow = playerPage.locator('.el-table__row').filter({ hasText: cardName }).first()
   await cardRow.waitFor({ state: 'visible', timeout: 15000 })
-  await cardRow.locator('[data-testid="my-card-items-button"]').click()
+  await cardRow.locator('[data-testid="my-card-name-link"]').click()
+  const detailPage = playerPage.locator('[data-testid="my-card-detail-page"]')
+  await detailPage.waitFor({ state: 'visible', timeout: 15000 })
+  await detailPage.locator('[data-testid="my-card-detail-level"]').waitFor({ state: 'visible', timeout: 15000 })
+  return detailPage
+}
+
+/** 详情页「返回列表」（批次 104：玩家角色卡详情的唯一回退入口）。 */
+async function b104BackToPlayerList(playerPage) {
+  await playerPage.getByRole('button', { name: '返回列表', exact: true }).click()
+  await playerPage.waitForSelector('.el-table__row', { timeout: 15000 })
+}
+
+/** 打开「我的角色卡」某张卡的物品弹窗（走进详情页右上角「持有物品」，沿用 player-items-* 锚点）。 */
+async function b24OpenPlayerItems(playerPage, cardName) {
+  const detailPage = await b104OpenPlayerCardDetail(playerPage, cardName)
+  await detailPage.locator('[data-testid="my-card-detail-items"]').click()
   const itemsDialog = playerPage.locator('[data-testid="player-items-dialog"]')
   await itemsDialog.waitFor({ state: 'visible', timeout: 15000 })
   const panel = playerPage.locator('[data-testid="player-items-panel"]')
   await panel.waitFor({ state: 'visible', timeout: 15000 })
   await panel.locator('[data-testid="npc-items-summary"]').waitFor({ state: 'visible', timeout: 15000 })
-  return { cardRow, itemsDialog, panel }
+  return { itemsDialog, panel }
 }
 
 /** 物品面板里点「装备」并按槽位文案选槽（槽位下拉绑到自己的下拉，批次 20 P1 的写法）。 */
@@ -3878,8 +3897,8 @@ await check('批次21（批次83 校正）：玩家卡建卡职业固定「无�
     await dialog.locator('[data-testid="my-card-create-submit"]').click()
     await dialog.waitFor({ state: 'hidden', timeout: 15000 })
     await waitForRowText(playerPage, B21_PLAYER_CARD_NAME)
-    const cardRow = playerPage.locator('.el-table__row').filter({ hasText: B21_PLAYER_CARD_NAME }).first()
-    await cardRow.locator('button', { hasText: '详情' }).first().click()
+    // 批次 104：详情改为独立页面——列表点角色名进入（不再有「详情」抽屉）
+    await b104OpenPlayerCardDetail(playerPage, B21_PLAYER_CARD_NAME)
     const detailLevel = playerPage.locator('[data-testid="my-card-detail-level"]')
     await detailLevel.waitFor({ state: 'visible', timeout: 15000 })
     must(
@@ -9078,10 +9097,9 @@ await check(
       // ---------- ② 「我的角色卡」行内入口 → 面板：**没有**授予控件，只有商城引导 ----------
       // 业务规则 §26 R8：玩家卡的能力必须先在商城购买，再从「我的待授予」授予。
       // 面板上不渲染授予控件（渲染出来就是必然 40309 的死按钮）。
-      await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
-      const playerCardRow = playerPage.locator('.el-table__row').filter({ hasText: B30_PLAYER_CARD }).first()
-      await playerCardRow.waitFor({ state: 'visible', timeout: 15000 })
-      await playerCardRow.locator('[data-testid="my-card-abilities"]').click()
+      // 批次 104：天赋 / 技能入口收进详情页右上角（列表行不再有行内按钮）
+      const b30DetailPage = await b104OpenPlayerCardDetail(playerPage, B30_PLAYER_CARD)
+      await b30DetailPage.locator('[data-testid="my-card-detail-abilities"]').click()
       const playerAbilitiesDialog = playerPage.locator('.el-dialog').filter({ hasText: '天赋 / 技能' }).first()
       await playerAbilitiesDialog.waitFor({ state: 'visible', timeout: 15000 })
       const playerPanel = playerAbilitiesDialog.locator('[data-testid="ability-panel"]')
@@ -9899,18 +9917,19 @@ await check(
         expCell === String(b31.playerCardExp),
         `「我的角色卡」的经验列应显示 ${b31.playerCardExp}（§38.7 平局结算 +10）：实际「${expCell}」`
       )
-      // 详情抽屉里也要能看到同一条经验（列表与详情两个读口子）
-      await cardRow.locator('button', { hasText: '详情' }).first().click()
-      const detailDrawer = playerPage.locator('.el-drawer').filter({ hasText: '角色卡详情' }).first()
-      await detailDrawer.waitFor({ state: 'visible', timeout: 15000 })
-      const detailExp = await b27WaitRowCellText(
-        playerPage,
-        detailDrawer.locator('[data-testid="my-card-detail-exp"]'),
-        String(b31.playerCardExp)
+      // 详情页里也要能看到同一条经验（列表与详情两个读口子；批次 104 起详情是独立页面）
+      const b31DetailPage = await b104OpenPlayerCardDetail(playerPage, B31_PLAYER_CARD)
+      const b31ExpCell = b31DetailPage.locator('[data-testid="my-card-detail-exp"]')
+      await b31ExpCell.waitFor({ state: 'visible', timeout: 15000 })
+      await playerPage.waitForFunction(
+        (want) => (document.querySelector('[data-testid="my-card-detail-exp"]')?.textContent ?? '').trim().startsWith(want + ' '),
+        String(b31.playerCardExp),
+        { timeout: 15000 }
       )
+      const detailExp = (await b31ExpCell.innerText()).trim()
       must(
-        detailExp === String(b31.playerCardExp),
-        `角色卡详情里的经验也应显示 ${b31.playerCardExp}：实际「${detailExp}」`
+        detailExp.startsWith(String(b31.playerCardExp) + ' '),
+        `角色卡详情里的经验应按「当前 / 到下一级还需」显示（当前 ${b31.playerCardExp}）：实际「${detailExp}」`
       )
 
       await playerPage.screenshot({ path: path.join(OUT, '58-player-battle-negative.png') })
@@ -14529,15 +14548,15 @@ await check(
       )
       await playerPageSession.page.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
       await cardsLoaded
-      const playerCardRow = playerPageSession.page.locator('.el-table__row').filter({ hasText: B38_PLAYER_CARD }).first()
-      await playerCardRow.waitFor({ state: 'visible', timeout: 15000 })
-      await playerCardRow.locator('button', { hasText: '详情' }).first().click()
-      const drawer = playerPageSession.page.locator('.el-drawer').filter({ hasText: '角色卡详情' }).first()
-      await drawer.waitFor({ state: 'visible', timeout: 15000 })
+      // 批次 104：详情改为独立页面（列表点角色名进入），读数 testid 不变
+      const drawer = await b104OpenPlayerCardDetail(playerPageSession.page, B38_PLAYER_CARD)
       const drawerLevel = (await drawer.locator('[data-testid="my-card-detail-level"]').innerText()).trim()
       must(drawerLevel === '2', `「我的角色卡」详情等级应显示 2：实际「${drawerLevel}」`)
-      const drawerExp = (await drawer.locator('[data-testid="my-card-detail-exp"]').innerText()).trim()
-      must(drawerExp === '105', `「我的角色卡」详情经验应显示 105（负数 / 0 被拒后未变化）：实际「${drawerExp}」`)
+      const drawerExpText = (await drawer.locator('[data-testid="my-card-detail-exp"]').innerText()).trim()
+      must(
+        drawerExpText.startsWith('105 '),
+        `「我的角色卡」详情经验应显示「105 / 到下一级还需 …」（负数 / 0 被拒后未变化）：实际「${drawerExpText}」`
+      )
       const drawerText = (await drawer.innerText()).replace(/\s+/g, ' ')
       must(
         drawerText.includes('到下一级还需 200'),
@@ -25111,7 +25130,8 @@ await check(
           await playerRow.locator('[data-testid="my-card-row-profession"]').innerText()
         ).trim()}」`
       )
-      await playerRow.locator('button', { hasText: '详情' }).first().click()
+      // 批次 104：详情是独立页面（列表点角色名进入）
+      await b104OpenPlayerCardDetail(playerPage, B83_PLAYER_CARD)
       const detailProfession = playerPage.locator('[data-testid="my-card-detail-profession"]')
       await detailProfession.waitFor({ state: 'visible', timeout: 15000 })
       must(
@@ -25123,13 +25143,11 @@ await check(
         (await detailLevel.innerText()).trim() === '1',
         `详情等级应显示 1：实际「${(await detailLevel.innerText()).trim()}」`
       )
-      await playerPage.locator('.el-drawer__close-btn').first().click()
-      await detailLevel.waitFor({ state: 'hidden', timeout: 15000 })
+      await b104BackToPlayerList(playerPage)
 
-      // ---------- ④ 编辑弹窗：职业仍锁定；改名保存成功 → 证明 patch 不再带 professionId ----------
-      await playerRow.locator('button', { hasText: '编辑' }).first().click()
-      const editDialog = playerPage.locator('.el-dialog').filter({ hasText: '编辑角色卡' }).first()
-      await editDialog.waitFor({ state: 'visible', timeout: 15000 })
+      // ---------- ④ 详情页身份表单：职业仍锁定；改名保存成功 → 证明 patch 不再带 professionId ----------
+      // 批次 104：编辑入口从列表弹窗改为详情页「编辑角色信息」（与 NPC 详情同款）
+      const editDialog = await b104OpenPlayerCardDetail(playerPage, B83_PLAYER_CARD)
       const editProfession = editDialog.locator('[data-testid="my-card-profession-select"]')
       must(
         await editProfession.isVisible().catch(() => false),
@@ -25154,8 +25172,8 @@ await check(
         .locator('input')
         .first()
       await typeInto(editNameInput, B83_PLAYER_CARD_RENAMED)
-      await editDialog.locator('[data-testid="my-card-create-submit"]').click()
-      await editDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      await editDialog.locator('[data-testid="my-card-detail-save"]').click()
+      await b104BackToPlayerList(playerPage)
       await waitForRowText(playerPage, B83_PLAYER_CARD_RENAMED)
       const renamedProbe = await apiProbe(playerPage, `/api/characters/${playerCharacterId}`, 'GET')
       must(
@@ -25169,11 +25187,8 @@ await check(
         })}`
       )
 
-      // 重开编辑弹窗：职业仍然只读锁定（不是一次性隐藏）
-      const renamedRow = playerPage.locator('.el-table__row').filter({ hasText: B83_PLAYER_CARD_RENAMED }).first()
-      await renamedRow.locator('button', { hasText: '编辑' }).first().click()
-      const editDialog2 = playerPage.locator('.el-dialog').filter({ hasText: '编辑角色卡' }).first()
-      await editDialog2.waitFor({ state: 'visible', timeout: 15000 })
+      // 重新进入详情页：职业仍只读锁定（不是一次性隐藏）
+      const editDialog2 = await b104OpenPlayerCardDetail(playerPage, B83_PLAYER_CARD_RENAMED)
       must(
         (await editDialog2.locator('[data-testid="my-card-profession-select"]').innerText()).trim() === '无职业',
         '重开编辑弹窗职业仍应只读显示「无职业」（§80.1：建卡后编辑仍锁职业）'
@@ -25182,8 +25197,7 @@ await check(
         (await editDialog2.locator('[data-testid="my-card-profession-select"] input').count()) === 0,
         '重开编辑弹窗职业仍不得渲染可编辑控件'
       )
-      await editDialog2.getByRole('button', { name: '取消' }).click()
-      await editDialog2.waitFor({ state: 'hidden', timeout: 15000 })
+      await b104BackToPlayerList(playerPage)
 
       // ---------- ⑤ 直调 PUT：换职业 / 传空串清空 → 400/40000（§80.2 / §36 R3）----------
       const professionsProbe = await apiProbe(playerPage, '/api/professions', 'GET')
@@ -26975,17 +26989,12 @@ await check(
       )
 
       // 玩家「我的角色卡」详情：行动点按新口径**只显示上限**「1」（my-card-detail-action-point）
-      await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
-      const playerRow = playerPage
-        .locator('.el-table__row')
-        .filter({ hasText: B86A_PLAYER_CARD_NAME })
-        .first()
-      await playerRow.waitFor({ state: 'visible', timeout: 20000 })
-      await playerRow.locator('button', { hasText: '详情' }).first().click()
+      // 批次 104：详情改为独立页面（列表点角色名进入）
+      await b104OpenPlayerCardDetail(playerPage, B86A_PLAYER_CARD_NAME)
       await b84WaitStateText(playerPage, 'my-card-detail-level', '1', '我的角色卡详情等级应显示 1')
       await b84WaitStateText(playerPage, 'my-card-detail-action-point', '1', '我的角色卡详情行动点上限（等级 1）应显示 1')
-      await playerPage.locator('.el-drawer__close-btn').first().click()
-      await playerPage.locator('[data-testid="my-card-detail-action-point"]').waitFor({ state: 'hidden', timeout: 15000 })
+      await b104BackToPlayerList(playerPage)
+      await playerPage.locator('[data-testid="my-card-detail-page"]').waitFor({ state: 'hidden', timeout: 15000 })
 
       // 店家拉人 → 玩家把自己的卡放进战役 → 状态页选玩家卡也读 1 / 1
       await b31Ok(
@@ -29095,7 +29104,7 @@ await check(
         `店家发背包到玩家仓库失败：${granted.status}/${JSON.stringify(granted.body)}`
       )
 
-      // ---------- ③ 战役外「我的角色卡」：标签 + 三个写入口禁用 ----------
+      // ---------- ③ 战役外「我的角色卡」：列表显示「战役中」标签；详情页三个写入口禁用 ----------
       await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
       await playerPage.waitForSelector('.el-table__row', { timeout: 15000 })
       const cardRow = playerPage.locator('.el-table__row').filter({ hasText: B99_CARD_NAME }).first()
@@ -29104,17 +29113,33 @@ await check(
         .locator('[data-testid="my-card-campaign-locked"]')
         .first()
         .waitFor({ state: 'visible', timeout: 15000 })
+      // 批次 104：写入口（物品 / 天赋·技能 / 立绘）全在详情页——列表行只保留「编辑 / 启停」链接
+      must(
+        (await cardRow.locator('[data-testid="my-card-items-button"]').count()) === 0 &&
+          (await cardRow.locator('[data-testid="my-card-abilities"]').count()) === 0,
+        '批次 104：列表行不该再有物品 / 天赋技能按钮（已收进详情页）'
+      )
+      const b99Detail = await b104OpenPlayerCardDetail(playerPage, B99_CARD_NAME)
+      await b99Detail
+        .locator('[data-testid="my-card-detail-campaign-locked"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
       for (const [testid, label] of [
-        ['my-card-edit-button', '编辑'],
-        ['my-card-items-button', '物品'],
-        ['my-card-abilities', '天赋 / 技能']
+        ['my-card-detail-items', '持有物品'],
+        ['my-card-detail-abilities', '天赋 / 技能']
       ]) {
-        const btn = cardRow.locator(`[data-testid="${testid}"]`).first()
+        const btn = b99Detail.locator(`[data-testid="${testid}"]`).first()
         must(
           await btn.isDisabled(),
           `战役中的卡在战役外「${label}」必须禁用（否则点开就是必然 40960 的死路）`
         )
       }
+      // 立绘上传也必须禁用（data-disabled="1" 是 ImageUploadField 的只读标记）
+      must(
+        (await b99Detail
+          .locator('[data-scope="my-card-detail-portrait-upload"]')
+          .getAttribute('data-disabled')) === '1',
+        '战役中的卡在战役外立绘上传必须禁用（D122：立绘属于锁定项）'
+      )
 
       // ---------- ④ 绕过界面直调：管理写 / 改立绘都 409 + 40960 ----------
       const refreshDenied = await apiProbe(
@@ -30089,6 +30114,152 @@ await check(
 
     const errs = pageErrors.slice(before)
     must(errs.length === 0, `卸包确认 / 换装这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 契约 §96 / 业务规则 §48（批次 104，用户 2026-11-17 口径）：玩家角色卡列表 / 详情采用 NPC 同款版式
+// =====================================================================================
+const B104_CARD_NAME = `批次104冒烟玩家卡-${RUN}`
+
+await check(
+  '144（批次 104 / 契约 §96 / 业务规则 §48）：玩家角色卡列表与详情改成 NPC 同款版式——角色名进独立详情页、行内只剩「编辑 / 启停」；详情页有立绘 / 描述列表 / 五维有效值 / 六项上限（带 ? 规则）/ 已装备六槽 / 有效属性 / 编辑角色信息 / 启停 / 转让，且不出现 NPC 独有的编辑数值区 / AI 人格绑定 / 复制授权',
+  async () => {
+    const b104Context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const b104Page = await b104Context.newPage()
+    const b104Errors = []
+    b104Page.on('pageerror', (e) => b104Errors.push(e.message))
+    try {
+      await loginOn(b104Page, PLAYER_USER, PLAYER_USER_PASSWORD)
+
+      // ---------- ① 接口造一张玩家卡（种族 / 性别必填，§4.1）----------
+      const made = await apiProbe(b104Page, '/api/characters', 'POST', {
+        characterName: B104_CARD_NAME,
+        ...(await cardRequiredFields(b104Page))
+      })
+      must(
+        made.status === 200 && made.body?.code === 0,
+        `建玩家卡失败：${made.status}/${JSON.stringify(made.body)}`
+      )
+      const cardId = made.body.data.characterId
+
+      // ---------- ② 列表：NPC 同款入口（角色名 = 链接；操作列只有「编辑 / 启停」）----------
+      await b104Page.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
+      const row = b104Page.locator('.el-table__row').filter({ hasText: B104_CARD_NAME }).first()
+      await row.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await row.locator('[data-testid="my-card-name-link"]').count()) === 1,
+        '批次 104：列表角色名必须是进详情页的链接（my-card-name-link）'
+      )
+      const editLinkText = (await row.locator('[data-testid="my-card-edit-link"]').innerText()).trim()
+      must(
+        editLinkText === '编辑 / 启停',
+        `列表操作列应只有「编辑 / 启停」（与 NPC 列表同款）：实际「${editLinkText}」`
+      )
+      for (const oldTestid of ['my-card-items-button', 'my-card-abilities']) {
+        must(
+          (await row.locator(`[data-testid="${oldTestid}"]`).count()) === 0,
+          `批次 104：列表行不该再有 ${oldTestid}（入口已收进详情页）`
+        )
+      }
+      must(
+        (await row.locator('button', { hasText: '转让' }).count()) === 0,
+        '批次 104：列表行不该再有「转让」按钮（已收进详情页）'
+      )
+
+      // ---------- ③ 点角色名 → 独立详情页 ----------
+      await b104OpenPlayerCardDetail(b104Page, B104_CARD_NAME)
+      const landed = new URL(b104Page.url())
+      must(
+        landed.pathname === `/my-characters/${cardId}`,
+        `角色名应进入 /my-characters/{id}：实际 ${landed.pathname}`
+      )
+      const detail = b104Page.locator('[data-testid="my-card-detail-page"]')
+      const detailText = (await detail.innerText()).replace(/\s+/g, ' ')
+
+      // ③-1 与 NPC 详情同款的身份 / 数值 / 上限 / 动作入口
+      for (const testid of [
+        'my-card-detail-portrait',
+        'my-card-numbers',
+        'my-card-resource-points',
+        'my-card-equipped-block',
+        'my-card-effective-attrs',
+        'my-card-detail-name-input',
+        'my-card-detail-save',
+        'my-card-detail-items',
+        'my-card-detail-abilities',
+        'my-card-detail-transfer'
+      ]) {
+        must(
+          await detail.locator(`[data-testid="${testid}"]`).first().isVisible().catch(() => false),
+          `详情页应有 NPC 同款区块 ${testid}（批次 104 / 契约 §96）`
+        )
+      }
+      for (const label of [
+        '归属方(userId)',
+        '类别',
+        '状态',
+        '种族',
+        '职业',
+        '经验（当前 / 到下一级还需）',
+        '力量（有效）',
+        '属性上限（等级×10）'
+      ]) {
+        must(detailText.includes(label), `详情页描述列表应含「${label}」：实际「${detailText.slice(0, 400)}」`)
+      }
+
+      // ③-2 六个上限 + 每个标签的「?」悬浮规则（与 NPC 详情同款）
+      for (const testid of [
+        'my-card-detail-mind-point',
+        'my-card-detail-profession-point',
+        'my-card-detail-max-health',
+        'my-card-detail-max-spirit',
+        'my-card-detail-max-stamina',
+        'my-card-detail-action-point'
+      ]) {
+        must(
+          await detail.locator(`[data-testid="${testid}"]`).isVisible().catch(() => false),
+          `六个上限区应含 ${testid}（契约 §96：与 NPC 详情同一套上限展示）`
+        )
+      }
+      must(
+        (await detail.locator('[data-testid^="my-card-cap-help-"]').count()) === 6,
+        '六个上限每个标签都应带「?」悬浮说明（与 NPC 详情同款）'
+      )
+      await detail.locator('[data-testid="my-card-cap-help-mind"]').hover()
+      const tip = b104Page.locator('.cap-rule-tip')
+      await tip.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await tip.innerText()).includes('心灵点上限'),
+        `「?」悬浮应给出计算规则（与 NPC 详情同一份文案）：实际「${(await tip.innerText()).trim()}」`
+      )
+
+      // ③-3 已装备六槽：空槽也占位（6 个槽位），全部显示「空」
+      const slots = detail.locator('[data-testid^="my-card-equipped-slot-"]')
+      must((await slots.count()) === 6, `已装备区应有 6 个槽位（空槽也占位）：实际 ${await slots.count()}`)
+      must(
+        (await detail.locator('[data-testid="equip-slot-empty"]').count()) === 6,
+        '新建卡的六槽应全部显示「空」（没装备时整块不消失）'
+      )
+
+      // ---------- ④ NPC 独有项不得出现在玩家详情（用户 2026-11-17 明确要求）----------
+      for (const forbidden of ['编辑数值', 'AI 人格绑定', '复制授权', '复制我的 NPC', '可复制的 NPC']) {
+        must(!detailText.includes(forbidden), `玩家角色卡详情不得出现 NPC 独有的「${forbidden}」`)
+      }
+      must(
+        (await detail.locator('[data-testid="my-card-profession-select"] input').count()) === 0,
+        '玩家详情不得渲染职业可编辑控件（职业固定「无职业」，§80.1 / §36 R2）'
+      )
+      must(
+        (await detail.locator('[data-testid="my-card-level-input"] input').count()) === 0,
+        '玩家详情不得渲染等级可编辑控件（等级固定 1，§80.1 / §36 R2）'
+      )
+
+      await b104Page.screenshot({ path: path.join(OUT, '144-player-card-detail.png') })
+      must(b104Errors.length === 0, `玩家角色卡详情这条链路不该有未捕获异常：${b104Errors.join(' | ')}`)
+    } finally {
+      await b104Context.close()
+    }
   }
 )
 

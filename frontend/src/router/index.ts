@@ -229,6 +229,17 @@ const routes: RouteRecordRaw[] = [
         name: 'my-characters',
         component: () => import('../views/character/MyCharacterListView.vue')
       },
+      /**
+       * 玩家角色卡详情（批次 104 / 契约 §96）：与 NPC 详情同款版式（立绘 / 描述列表 / 六上限 /
+       * 已装备 / 有效属性 / 编辑角色信息 / 启停 / 转让）。列表点角色名或操作列进入。
+       * 静态段 my-characters 必须排在它前面，否则不被参数段吞掉的风险与 campaigns 同理。
+       */
+      {
+        path: 'my-characters/:characterId',
+        name: 'my-character-detail',
+        component: () => import('../views/character/MyCharacterDetailView.vue'),
+        props: true
+      },
       {
         path: 'my-campaigns',
         name: 'my-campaigns',
