@@ -3239,6 +3239,38 @@ export interface AbilityGrantView {
   grantedCards?: { characterId: string; characterName: string | null }[]
 }
 
+// ---------- 批次 108：店家 / 管理员把技能、天赋发放给玩家（契约 §100.2）----------
+//
+// 发放 = 给玩家**发一张 PENDING 凭据**（落「我已拥有」），**不直接装到角色卡**（§100.1 q1 = A）；
+// 玩家随后自己「我已拥有 → 授予到卡」（§98.2）。重复发放已有凭据的玩家 → **跳过**并在回执列出（q4 = A）。
+
+/**
+ * 发放请求体（契约 **§100.2** GrantToPlayersRequest）。
+ *
+ * playerIds = 目标玩家的 user_id 列表：后端**去重后 1~200 个**（空数组 / 非数组 / 超过 200 → 40000）；
+ * granted / skipped 都按**请求里 playerIds 的顺序**输出（去重后保留首次出现的位置）。
+ */
+export interface GrantToPlayersRequest {
+  playerIds: string[]
+}
+
+/**
+ * 发放回执（契约 **§100.2** GrantToPlayersView）。
+ *
+ * - grantedCount / skippedCount 是给人看的总数（与两个列表长度一致，回执文案直接用它）；
+ * - granted = 本次真的发了凭据的玩家（grantId 可用 GET /api/ability-grants 回读核对）；
+ * - skipped = 没发的玩家，reason 本批只有 ALREADY_OWNED（该玩家已有这个能力的凭据，任意状态）；
+ * - playerName 取昵称、空则登录名（后端摊平，前端不自己拼）。
+ */
+export interface GrantToPlayersView {
+  abilityType: 'SKILL' | 'TALENT'
+  abilityId: string
+  grantedCount: number
+  skippedCount: number
+  granted: { grantId: string; playerId: string; playerName: string }[]
+  skipped: { playerId: string; playerName: string; reason: string }[]
+}
+
 /**
  * 购买技能 / 天赋的响应（契约 **§68.7** `BuyAbilityResponse`）。
  *

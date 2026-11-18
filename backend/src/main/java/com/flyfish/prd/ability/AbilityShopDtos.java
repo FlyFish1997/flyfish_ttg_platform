@@ -42,6 +42,16 @@ public final class AbilityShopDtos {
     public record GrantAbilityRequest(String characterId) {
     }
 
+    /**
+     * 店家 / 管理员发放给玩家 `{playerIds}`（接口契约 §100.2 的 `GrantToPlayersRequest`）。
+     *
+     * **去重后 1~200 个**：空数组 / 非数组 / 超过 200 → `40000`。这里不挂 Bean Validation，
+     * 理由同类注释：判序（可见 → 启用 → 形状 → 目标 → 组 → 组闸 → 重复跳过）在服务层，
+     * 交给框架校验会把顺序从契约手里拿走。
+     */
+    public record GrantToPlayersRequest(List<String> playerIds) {
+    }
+
     // ---------- 响应 ----------
 
     /**
@@ -131,5 +141,38 @@ public final class AbilityShopDtos {
             String tradeId,
             LocalDateTime createdAt,
             List<GrantedCardView> grantedCards) {
+    }
+
+    /**
+     * 发放成功的一名玩家：`{grantId, playerId, playerName}`（接口契约 §100.2 的 `GrantedPlayerView`）。
+     *
+     * `grantId` 是这次新落的 `PENDING` 凭据 id；`playerName` 取**昵称，空则登录名**（§100.2）。
+     */
+    public record GrantedPlayerView(String grantId, String playerId, String playerName) {
+    }
+
+    /**
+     * 被跳过的一名玩家：`{playerId, playerName, reason}`（接口契约 §100.2 的 `SkippedPlayerView`）。
+     *
+     * 本批 `reason` 只有 `ALREADY_OWNED`（该玩家已有这件能力的凭据，`PENDING` / `GRANTED` 任意状态）——
+     * 业务规则 §52 R4：重复发放是**跳过**，不是失败，其余玩家照发。
+     */
+    public record SkippedPlayerView(String playerId, String playerName, String reason) {
+    }
+
+    /**
+     * 发放回执（接口契约 §100.2 的 `GrantToPlayersView`）：
+     * `{abilityType, abilityId, grantedCount, skippedCount, granted[], skipped[]}`。
+     *
+     * `granted` / `skipped` 都按**请求里 `playerIds` 的顺序**输出（去重后保留首次出现的位置）。
+     * `grantedCount` / `skippedCount` 是两项数组的长度，单独给出是为了前端不必自己数数组。
+     */
+    public record GrantToPlayersView(
+            String abilityType,
+            String abilityId,
+            int grantedCount,
+            int skippedCount,
+            List<GrantedPlayerView> granted,
+            List<SkippedPlayerView> skipped) {
     }
 }

@@ -7,6 +7,7 @@ import { dict } from '../../stores/dict'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
 import AbilityEffectRows from '../../components/ability/AbilityEffectRows.vue'
 import AbilityPriceDialog from '../../components/ability/AbilityPriceDialog.vue'
+import AbilityGrantToPlayersDialog from '../../components/ability/AbilityGrantToPlayersDialog.vue'
 import {
   abilityErrText,
   effectsLabelOf,
@@ -323,6 +324,20 @@ function openPrice(row: TalentView): void {
   priceVisible.value = true
 }
 
+// ---------- 授予给玩家（契约 §100.5，批次 108：店家 / 管理员把定义发给玩家）----------
+
+const grantVisible = ref(false)
+const grantTarget = ref<TalentView | null>(null)
+
+/**
+ * 打开「授予给玩家」弹窗（行内按钮在**所有可见行**都显示，停用行禁用；见模板注释与 §100.5）。
+ * 弹窗自己读玩家名单（`GET /api/shop/players`，§53.4）并调 `talentApi.grant`，本页不重复实现。
+ */
+function openGrant(row: TalentView): void {
+  grantTarget.value = row
+  grantVisible.value = true
+}
+
 onMounted(() => {
   void dict.load()
   void load()
@@ -415,6 +430,21 @@ onMounted(() => {
               §68.3 / §68.9：写权限按创建者归属收窄。能改的行给按钮；
               别人的 / 历史天赋（`creatorId = null`）只给「无权维护」提示——点不出必然 40302 的按钮。
             -->
+            <!--
+              契约 §100.5（批次 108）：**所有可见行都显示「授予」**（可发范围 = §68.4 的可见范围，
+              q3 = A），**停用行按钮禁用**（§100.3 判序 ②：定义必须启用才能发）。
+              「授予」与「维护」是两条权力线——发放不按 creatorId 收窄，所以它在 manageable 分支之外，
+              非可维护行也照常显示在「无权维护」提示左边。
+            -->
+            <el-button
+              link
+              type="success"
+              :disabled="!row.isEnabled"
+              data-testid="talent-grant"
+              @click="openGrant(row)"
+            >
+              授予
+            </el-button>
             <template v-if="row.manageable">
               <el-button link type="primary" data-testid="talent-edit" @click="openEdit(row)">编辑</el-button>
               <el-button link type="warning" data-testid="talent-price" @click="openPrice(row)">定价</el-button>
@@ -453,6 +483,8 @@ onMounted(() => {
         等级上限来自类型字典项 `num_value`（为空 = 不限）；效果本批只存不算（§36.6，D42 再改公式）。
         「定价」（§68.6）= 给这个天赋配「货币物品 + 单价」：定价权 = 定义写权，店家只能给自己建的天赋定价；
         下架只是 status = DISABLED，价格行不删除。商城里只出现**启用且有启用价格行**的天赋（§68.7）。
+        「授予」（§100.5）= 把本行天赋发给玩家，落点是玩家的「我已拥有」凭据（PENDING，玩家自己再授予到卡）；
+        可发范围 = 本页可见范围（§68.4），停用行不能发。
       </el-text>
     </el-card>
 
@@ -576,6 +608,14 @@ onMounted(() => {
       ability-kind="talent"
       :ability-id="priceTarget?.talentId ?? ''"
       :ability-name="priceTarget?.talentName ?? ''"
+    />
+
+    <!-- 授予给玩家（契约 §100.5，批次 108）：技能页与天赋页共用同一个弹窗组件 -->
+    <AbilityGrantToPlayersDialog
+      v-model="grantVisible"
+      ability-kind="talent"
+      :ability-id="grantTarget?.talentId ?? ''"
+      :ability-name="grantTarget?.talentName ?? ''"
     />
   </div>
 </template>

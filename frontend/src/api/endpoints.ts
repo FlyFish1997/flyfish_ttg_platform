@@ -58,6 +58,8 @@ import type {
   ForbiddenEntryView,
   ForbiddenType,
   ForbiddenView,
+  GrantToPlayersRequest,
+  GrantToPlayersView,
   ItemUpsertRequest,
   ItemUseView,
   ItemView,
@@ -757,7 +759,19 @@ export const talentApi = {
   enable: (talentId: string) => http.post<TalentView>(`/api/talents/${talentId}/enable`),
 
   /** 停用（**幂等**；归属判定同 {@link update}）。停用只挡「新授予 / 新写入」，历史行不重写（§36.6）。 */
-  disable: (talentId: string) => http.post<TalentView>(`/api/talents/${talentId}/disable`)
+  disable: (talentId: string) => http.post<TalentView>(`/api/talents/${talentId}/disable`),
+
+  /**
+   * **把天赋发放给玩家**（契约 **§100.2**，批次 108）：SHOP_OR_ADMIN（玩家 → 40300）。
+   *
+   * 落点 = 玩家的「我已拥有」清单（每人一张 status = PENDING、trade_id 空的**凭据**），
+   * **不直接装到角色卡**（§100.1 q1 = A）；玩家随后用 {@link abilityGrantApi.grant} 自己授予到卡（§98.2）。
+   * playerIds 去重后 1~200（否则 40000）；**店家只能发给同组玩家**（40308），管理员不限；
+   * 目标玩家已有该能力的凭据（PENDING / GRANTED 任意状态）→ **跳过**（reason = ALREADY_OWNED），
+   * 其余照发，回执见 {@link GrantToPlayersView}。发放**不扣货币、不写交易、不写操作日志**（§100.8）。
+   */
+  grant: (talentId: string, playerIds: string[]) =>
+    http.post<GrantToPlayersView>(`/api/talents/${talentId}/grant`, { playerIds } satisfies GrantToPlayersRequest)
 }
 
 /**
@@ -785,7 +799,18 @@ export const skillApi = {
 
   enable: (skillId: string) => http.post<SkillView>(`/api/skills/${skillId}/enable`),
 
-  disable: (skillId: string) => http.post<SkillView>(`/api/skills/${skillId}/disable`)
+  disable: (skillId: string) => http.post<SkillView>(`/api/skills/${skillId}/disable`),
+
+  /**
+   * **把技能发放给玩家**（契约 **§100.2**，批次 108）：与 {@link talentApi.grant} 逐项同形，
+   * 只换路径前缀（/api/skills/{skillId}/grant）。
+   *
+   * SHOP_OR_ADMIN（玩家 → 40300）；落点 = 玩家的「我已拥有」清单（一张 PENDING 凭据），
+   * **不直接装到角色卡**（§100.1 q1 = A）；店家只能发给同组玩家（40308），管理员不限；
+   * 已有该能力凭据的玩家跳过（ALREADY_OWNED），其余照发；不扣货币 / 不写交易 / 不写操作日志（§100.8）。
+   */
+  grant: (skillId: string, playerIds: string[]) =>
+    http.post<GrantToPlayersView>(`/api/skills/${skillId}/grant`, { playerIds } satisfies GrantToPlayersRequest)
 }
 
 // ---------- 技能 / 天赋定价（契约 §68.6）----------

@@ -31173,6 +31173,136 @@ await check(
   }
 )
 
+// =====================================================================================
+// 契约 §100.5（批次 108，用户 2026-11-19 提出）：店家在技能定义页把技能「授予」给本组玩家
+//
+// 造数：店家（demo_shop）经既有端点建一个启用技能（名字带 RUN 唯一）→ /skills 页该行点「授予」→
+//   弹窗勾 demo_player → 提交 → 回执「已发放 1 人」。
+// 判据：玩家 GET /api/ability-grants 出现该技能且 status = PENDING（发放 = 凭据、不是上卡，§100.1 q1 = A）
+//   → 店家重复授予同一玩家 → 回执「跳过 1 人」（§100.1 q4 = A：跳过不报错）→ 玩家直调
+//   POST /api/skills/{id}/grant → 403/40300（§100.2 角色闸）。
+// 判据纪律：玩家名单与「我已拥有」真值走接口（与页面同源令牌），界面只断言用户看到的两段回执文案。
+// 清理：技能定义没有删除端点（§36.1），与既有判据一样留在冒烟库；干净库由 -Smoke -Reset 重建。
+// =====================================================================================
+const B108_SKILL_NAME = '批次108冒烟技能-' + RUN
+
+/** 批次 108：按技能名取技能定义页那一行（名字带 RUN，全局唯一）。 */
+function b108SkillRow(pageRef, skillName) {
+  return pageRef
+    .locator('[data-testid="skill-table"] .el-table__row')
+    .filter({ hasText: skillName })
+    .first()
+}
+
+await check(
+  '148（批次 108 / 契约 §100.2 / §100.5）：店家在技能定义页点行内「授予」→ 弹窗列出本组玩家 → 勾 demo_player 提交回执「已发放 1 人」→ 玩家「我已拥有」出现该技能（status = PENDING）→ 店家重复发放回执「跳过 1 人」→ 玩家直调 POST /api/skills/{id}/grant 403/40300',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 店家建技能（§68.3：creator_id 由服务端按令牌填，名字带 RUN 唯一） ----------
+    const skillId = await b30CreateSkill(page, B108_SKILL_NAME)
+    must(!!skillId, '判据 148 前置（技能定义）应已建好')
+
+    // ---------- ② /skills 页：该行「授予」可见可点（§100.5：所有可见行都显示、停用行才禁用） ----------
+    await openSkillPage(page)
+    const row = b108SkillRow(page, B108_SKILL_NAME)
+    await row.waitFor({ state: 'visible', timeout: 15000 })
+    const grantButton = row.locator('[data-testid="skill-grant"]')
+    must((await grantButton.count()) === 1, '可见行应有「授予」按钮（§100.5）：' + B108_SKILL_NAME)
+    must(!(await grantButton.isDisabled()), '启用定义的「授予」按钮应可点（§100.3 判序 ②）')
+    await grantButton.click()
+
+    // ---------- ③ 弹窗 + 玩家名单（GET /api/shop/players，店家 → 同组玩家，§53.4） ----------
+    const dialog = page.locator('[data-testid="ability-grant-players-dialog"]')
+    await dialog.waitFor({ state: 'visible', timeout: 15000 })
+    await dialog.locator('[data-testid="ability-grant-players-search"]').waitFor({ state: 'visible', timeout: 15000 })
+    // 以店家令牌取 demo_player 的 userId（b69 辅助 = apiProbe GET /api/shop/players，与页面同源）
+    const demoPlayerUserId = await b69DemoPlayerUserId()
+    const playerCheckbox = dialog.locator('[data-testid="ability-grant-player-' + demoPlayerUserId + '"]')
+    await playerCheckbox.waitFor({ state: 'visible', timeout: 15000 })
+    await playerCheckbox.click()
+    await dialog.locator('[data-testid="ability-grant-players-submit"]').click()
+
+    // ---------- ④ 首次发放回执：「已发放 1 人」（§100.5 回执文案） ----------
+    const resultBox = dialog.locator('[data-testid="ability-grant-players-result"]')
+    await resultBox.waitFor({ state: 'visible', timeout: 15000 })
+    const firstReceipt = await b35WaitText(
+      page,
+      resultBox,
+      (t) => t.includes('已发放 1 人'),
+      '首次授予回执应显示「已发放 1 人」'
+    )
+    must(!firstReceipt.includes('跳过 1 人'), '首次发放对 demo_player 不该跳过：实际「' + firstReceipt + '」')
+    await page.screenshot({ path: path.join(OUT, '148-grant-to-player.png') })
+
+    // ---------- ⑤ 玩家侧真值：GET /api/ability-grants 出现该技能、status = PENDING ----------
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+      const grants = await apiProbe(playerPage, '/api/ability-grants', 'GET')
+      must(
+        grants.status === 200 && grants.body && grants.body.code === 0,
+        '玩家读「我已拥有」失败：' + grants.status + '/' + JSON.stringify(grants.body)
+      )
+      const rows = grants.body.data || []
+      const got = rows.find((g) => g.abilityId === skillId)
+      must(!!got, '玩家「我已拥有」应出现店家刚发放的技能：实际 ' + JSON.stringify(rows.map((g) => g.abilityType + ':' + g.abilityId)))
+      must(
+        got.abilityType === 'SKILL' && got.status === 'PENDING',
+        '新发放的凭据应是 SKILL + PENDING（§100.1 q1 = A：发凭据、不直接上卡）：实际 ' + JSON.stringify({ abilityType: got.abilityType, status: got.status })
+      )
+      must(got.abilityName === B108_SKILL_NAME, '凭据回显的能力名应是刚发放的技能：实际 ' + JSON.stringify(got.abilityName))
+
+      // 界面上「我已拥有」确实能看到它（§100.6 用户操作路径第 3 步的前半）
+      await b107OpenShopPage(playerPage)
+      await b107GrantRow(playerPage, B108_SKILL_NAME).waitFor({ state: 'visible', timeout: 15000 })
+
+      // ---------- ⑥ 玩家不能发起发放：直调 POST /api/skills/{id}/grant → 403/40300（§100.2） ----------
+      const forbidden = await apiProbe(playerPage, '/api/skills/' + skillId + '/grant', 'POST', {
+        playerIds: [demoPlayerUserId]
+      })
+      must(
+        forbidden.status === 403 && forbidden.body && forbidden.body.code === 40300,
+        '玩家直调发放接口必须 403/40300（§100.2 SHOP_OR_ADMIN）：实际 ' + forbidden.status + '/' + JSON.stringify(forbidden.body)
+      )
+      must(playerErrors.length === 0, '玩家侧链路不该有未捕获异常：' + playerErrors.join(' | '))
+    } finally {
+      await playerContext.close()
+    }
+
+    // ---------- ⑦ 店家重复发放同一玩家 → 回执「跳过 1 人」（§100.1 q4 = A） ----------
+    await ensureShopSession()
+    await openSkillPage(page)
+    const rowAgain = b108SkillRow(page, B108_SKILL_NAME)
+    await rowAgain.waitFor({ state: 'visible', timeout: 15000 })
+    await rowAgain.locator('[data-testid="skill-grant"]').click()
+    const dialogAgain = page.locator('[data-testid="ability-grant-players-dialog"]')
+    await dialogAgain.waitFor({ state: 'visible', timeout: 15000 })
+    const checkboxAgain = dialogAgain.locator('[data-testid="ability-grant-player-' + demoPlayerUserId + '"]')
+    await checkboxAgain.waitFor({ state: 'visible', timeout: 15000 })
+    await checkboxAgain.click()
+    await dialogAgain.locator('[data-testid="ability-grant-players-submit"]').click()
+    const againResult = dialogAgain.locator('[data-testid="ability-grant-players-result"]')
+    await againResult.waitFor({ state: 'visible', timeout: 15000 })
+    await b35WaitText(
+      page,
+      againResult,
+      (t) => t.includes('已发放 0 人') && t.includes('跳过 1 人'),
+      '重复发放回执应是「已发放 0 人 / 跳过 1 人（已拥有）」'
+    )
+    await page.screenshot({ path: path.join(OUT, '148-grant-skipped.png') })
+    await dialogAgain.getByRole('button', { name: '关闭', exact: true }).click()
+    await dialogAgain.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {})
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '判据 148 的店家侧链路不该有未捕获异常：' + errs.join(' | '))
+  }
+)
+
 await aiStub.close()
 
 await browser.close()
