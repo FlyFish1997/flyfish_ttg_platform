@@ -216,9 +216,9 @@ class CreateNumericQuotaFlowTest extends AbstractApiTest {
                 .isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
         assertThat(body.get("strength")).isEqualTo(2);
-        // §90.6：建卡「剩余额度」不落库 —— attr_point 仍只由加点 / 编辑入口写
+        // 批次 107（§99 / 业务规则 §51）：建卡**结转**剩余额度 —— 等级 5 额度 30 − 已分配 10 = 20
         assertThat(column(body.get("characterId").toString(), "attr_point"))
-                .as("建卡不写 attr_point（剩余额度不结转）").isNull();
+                .as("建卡写 attr_point = 额度 30 − 已分配 10 = 20（批次 107）").isEqualTo(20);
     }
 
     /**

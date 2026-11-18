@@ -233,7 +233,7 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
                 "strength", 3, "constitution", 3, "spirit", 3, "agility", 3, "charm", 0),
                 ErrorCode.PARAM_INVALID);
         assertThat(String.valueOf(rejected.get("message"))).contains("额度");
-        assertThat(column(cardId, "attr_point")).as("被拒后不写属性点").isNull();
+        assertThat(column(cardId, "attr_point")).as("被拒后不写属性点（保留建卡结转的 0，批次 107）").isEqualTo(0);
     }
 
     // ==================== 校验 8：等级不能降到已有属性之上 ====================
@@ -269,7 +269,7 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
                 "level", 3, "strength", 2, "constitution", 4, "spirit", 2, "agility", 2, "charm", 0));
 
         // 建卡写下的落点值：生命 4×10 + 3 = 43、精神 2×10 + 3 = 23（当前值 = 上限）、
-        // 体力（3×2+2）= 8 / 8、行动点 1；attr_point 未写（NULL）
+        // 体力（3×2+2）= 8 / 8、行动点 1；attr_point = 建卡结转 20 − 已分配 10 = 10（批次 107）
         Map<String, Object> body = editOk(shop, cardId, body("level", 5));
 
         assertThat(body.get("level")).isEqualTo(5);
@@ -281,7 +281,7 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
         assertThat(column(cardId, "max_stamina_point")).as("体力上限落点列不动（读侧推导）").isEqualTo(8);
         assertThat(column(cardId, "stamina_point")).isEqualTo(8);
         assertThat(column(cardId, "action_point")).as("只改等级不动行动点当前值").isEqualTo(1);
-        assertThat(column(cardId, "attr_point")).as("只改等级不动 attr_point").isNull();
+        assertThat(column(cardId, "attr_point")).as("只改等级不动 attr_point（建卡结转的 10 原样，批次 107）").isEqualTo(10);
 
         // 读侧按新等级算派生：attrCap 50、体力上限 5×2 + 敏捷 2 = 12（落点列仍是 8）
         assertThat(body.get("attrCap")).isEqualTo(50);
@@ -497,7 +497,7 @@ class NpcNumericEditFlowTest extends AbstractApiTest {
             assertThat(after.get(field)).as("身份类改动不影响 %s", field)
                     .isEqualTo(before.get(field));
         }
-        assertThat(column(cardId, "attr_point")).isNull();
+        assertThat(column(cardId, "attr_point")).as("身份类改动不动建卡结转的 10 点（批次 107）").isEqualTo(10);
     }
 
     // ==================== 辅助 ====================

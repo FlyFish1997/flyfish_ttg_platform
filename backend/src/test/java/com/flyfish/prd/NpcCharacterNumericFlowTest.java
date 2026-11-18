@@ -220,9 +220,9 @@ class NpcCharacterNumericFlowTest extends AbstractApiTest {
         Map<String, Object> body = data(less);
         assertThat(body.get("strength")).isEqualTo(2);
         assertThat(body.get("charm")).isEqualTo(1);
-        // §90.6：建卡不写 attr_point —— 未用完的额度不结转
+        // 批次 107（§99 / §51）：建卡结转剩余额度 —— 等级空按 0 → 额度 10，已分配 9 → attr_point = 1
         assertThat(column(body.get("characterId").toString(), "attr_point"))
-                .as("建卡不写 attr_point").isNull();
+                .as("建卡写 attr_point = 额度 10 − 已分配 9 = 1（批次 107）").isEqualTo(1);
     }
 
     // ---------- B6：低于种族值 ----------

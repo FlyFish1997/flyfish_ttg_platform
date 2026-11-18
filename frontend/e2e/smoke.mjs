@@ -14109,7 +14109,7 @@ await check(
     )
     must(
       mirrorAfter.attrPoint === null || mirrorAfter.attrPoint === undefined || mirrorAfter.attrPoint === 0,
-      `未升级时未分配属性点应是 0（attr_point 空按 0 读，§81.3）：实际 ${JSON.stringify(mirrorAfter.attrPoint)}`
+      `未升级时未分配属性点应是 0（批次 107 §99：建卡结转 attr_point = 额度 10 − 已分配 10 = 0，镜像副本从实际卡复制）：实际 ${JSON.stringify(mirrorAfter.attrPoint)}`
     )
     must(
       mirrorAfter.attrCap === 10 && mirrorAfter.roleLevelUpAvailable === true,
@@ -30607,7 +30607,7 @@ await check(
       await detail
         .locator('[data-testid="my-card-progress-block"]')
         .waitFor({ state: 'visible', timeout: 15000 })
-      await b106WaitText(playerPage, 'my-card-attr-point', '0', '新建卡的未分配属性点应 0（§98.1-a：attr_point 未发放 → 读 0）')
+      await b106WaitText(playerPage, 'my-card-attr-point', '0', '新建卡的未分配属性点应 0（批次 107 §99：建卡结转 10 − 已分配 10 = 0）')
       await b106WaitText(playerPage, 'my-card-attr-cap', '10', '等级 1 的属性上限应是 10（等级 × 10）')
       await b106WaitText(playerPage, 'my-card-attr-value-STRENGTH', '2 / 10', '力量应显示「当前 / 上限」= 2 / 10')
       await b84WaitButtonState(
@@ -30630,7 +30630,7 @@ await check(
           (initial.attrPoint || 0) === 0 &&
           initial.roleLevelUpAvailable === false &&
           initial.campaignLocked === false,
-        '新建卡的接口真值应是 等级 1 / exp 0 / attrPoint 0 / roleLevelUpAvailable false / campaignLocked false（§98.1-a）：实际 ' +
+        '新建卡的接口真值应是 等级 1 / exp 0 / attrPoint 0 / roleLevelUpAvailable false / campaignLocked false（§98.1-a；批次 107 §99：attr_point 由建卡结转写入 10 − 10 = 0）：实际 ' +
           JSON.stringify({
             level: initial.level,
             exp: initial.exp,

@@ -602,7 +602,7 @@ onMounted(() => {
           </div>
         </el-form-item>
         <!-- 数值（批次 21 · D35 / §28.2 / 批次 83 / §80.1）：建卡只能填五项属性；等级固定 1 只读 -->
-        <el-divider content-position="left">数值（可选；不填就是空）</el-divider>
+        <el-divider content-position="left">数值（可选；不填就是空、不发出属性点）</el-divider>
         <el-form-item label="等级">
           <div class="inline">
             <el-text data-testid="my-card-level-input">1</el-text>
@@ -638,6 +638,8 @@ onMounted(() => {
               （五项恰好等于种族值），<b>要么 Σ(属性 − 种族值) 正好用完额度</b>
               （{{ QUOTA_BASE }} + {{ QUOTA_PER_LEVEL }} × max(0, 等级 − 1)；玩家卡等级固定 1 → 恒 {{ quota }} 点）。
               切换种族会把五项<b>整块重置</b>为新种族的种族值（已分配归 0）。剩余为 0 时输入框上限会卡住，加不上去。
+              <b>没分配完的额度建卡后会结转成「未分配属性点」</b>（= 额度 − 已分配），可在详情页继续加点；
+              五项都不填则不发出属性点、也不能加点。
             </el-text>
           </div>
         </el-form-item>

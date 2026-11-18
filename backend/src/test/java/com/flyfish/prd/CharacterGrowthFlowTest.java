@@ -71,7 +71,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
 
         assertThat(characterColumn(actor.characterId(), "exp")).isEqualTo(300);
         assertThat(characterColumn(actor.characterId(), "level")).isEqualTo(1);
-        assertThat(characterColumn(actor.characterId(), "attr_point")).as("到账不发属性点").isNull();
+        assertThat(characterColumn(actor.characterId(), "attr_point")).as("到账不发属性点（建卡结转 10 − 已分配 10 = 0，批次 107）").isEqualTo(0);
         assertThat(characterColumn(actor.characterId(), "max_stamina_point")).as("到账不重算上限").isEqualTo(4);
     }
 
@@ -154,7 +154,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
 
         assertThat(characterColumn(actor.characterId(), "level")).isEqualTo(1);
         assertThat(characterColumn(actor.characterId(), "exp")).as("null 也没被写成 0").isNull();
-        assertThat(characterColumn(actor.characterId(), "attr_point")).isNull();
+        assertThat(characterColumn(actor.characterId(), "attr_point")).as("建卡结转 10 − 已分配 10 = 0（批次 107）").isEqualTo(0);
         assertThat(characterColumn(actor.characterId(), "max_stamina_point")).isEqualTo(4);
         assertThat(characterColumn(actor.characterId(), "stamina_point")).isEqualTo(4);
     }
@@ -186,7 +186,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         assertThat(onlyProfession.get("professionLevelsGained")).isEqualTo(1);
         assertThat(onlyProfession.get("attrPointBefore")).isEqualTo(0);
         assertThat(onlyProfession.get("attrPointAfter")).as("职业轨升级不发点").isEqualTo(0);
-        assertThat(snapshotColumn(cc, "attr_point")).isNull();
+        assertThat(snapshotColumn(cc, "attr_point")).as("镜像复制建卡结转值 0（批次 107）").isEqualTo(0);
         assertThat(snapshotColumn(cc, "profession_level")).isEqualTo(1);
         assertThat(snapshotColumn(cc, "level")).isEqualTo(1);
 
@@ -243,7 +243,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         assertThat(snapshotColumn(cc, "attr_point")).as("属性点落副本").isEqualTo(5);
         assertThat(snapshotColumn(cc, "max_stamina")).as("副本上限重算 = 2×2 + 2").isEqualTo(6);
         assertThat(characterColumn(npc, "level")).as("实际卡等级仍 1").isEqualTo(1);
-        assertThat(characterColumn(npc, "attr_point")).as("实际卡没有属性点").isNull();
+        assertThat(characterColumn(npc, "attr_point")).as("实际卡只有建卡结转的 0 点（批次 107）").isEqualTo(0);
         assertThat(characterColumn(npc, "exp")).isNull();
     }
 
@@ -266,7 +266,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         assertThat(snapshotColumn(cc, "health")).as("当前生命不变（镜像时的 21）").isEqualTo(21);
         assertThat(characterColumn(npc, "strength")).as("实际卡力量不变").isEqualTo(3);
         assertThat(characterColumn(npc, "constitution")).isEqualTo(2);
-        assertThat(characterColumn(npc, "attr_point")).isNull();
+        assertThat(characterColumn(npc, "attr_point")).as("实际卡仍只有建卡结转的 0 点（批次 107）").isEqualTo(0);
     }
 
     /** 玩家卡加点：写实际卡；玩家卡没有副本行（镜像语义）。 */
@@ -324,7 +324,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
                 HttpStatus.CONFLICT, ErrorCode.ATTRIBUTE_POINT_NOT_ENOUGH);
 
         assertThat(characterColumn(actor.characterId(), "strength")).isEqualTo(3);
-        assertThat(characterColumn(actor.characterId(), "attr_point")).as("点数没被扣成负数").isNull();
+        assertThat(characterColumn(actor.characterId(), "attr_point")).as("点数没被扣成负数（建卡结转值 0 原样）").isEqualTo(0);
         assertThat(characterColumn(actor.characterId(), "max_health_point"))
                 .as("建卡 2×10 + 等级 1（加点被拒 → 不重算）").isEqualTo(21);
     }
@@ -348,7 +348,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         assertThat(String.valueOf(resp.getBody().get("message")))
                 .as("message 点名「属性超过上限（等级 × 10）」").contains("属性超过上限（等级 × 10");
         assertThat(characterColumn(actor.characterId(), "strength")).as("一个字段都不写").isEqualTo(9);
-        assertThat(characterColumn(actor.characterId(), "attr_point")).isNull();
+        assertThat(characterColumn(actor.characterId(), "attr_point")).as("建卡结转 10 − 已分配 10 = 0（批次 107）").isEqualTo(0);
     }
 
     /** 增量非法（空 body / 全空 / 0 / 负 / 非整数 / 超整型）→ `40000`，一个字段都不写。 */

@@ -103,6 +103,42 @@ class PlayerCharacterNumericFlowTest extends AbstractApiTest {
         assertThat(column(cardId, "stamina_point")).isEqualTo(1 * 2 + 2);
     }
 
+    /**
+     * **批次 107（契约 §99 / 业务规则 §51）：建卡结转未分配属性点。**
+     *
+     * <p>这是用户 2026-11-18 截图反馈的那条路径：玩家卡建卡等级恒 1 → 额度 10；五项恰好等于种族值
+     * （本夹具种族没有 T_RACE_ATTR 行 → 种族值全 0，所以五项给 0/0/0/0/0）→ 已分配 0 →
+     * attr_point = 10。旧口径下列留 NULL、详情页显示 0，用户反馈「建卡时等级 1 的角色卡应有 10 点」。
+     */
+    @Test
+    void creationCarriesOverRemainingQuotaIntoAttrPoint() {
+        String player = createUserAndLogin("it_pn_carry_" + suffix, Roles.PLAYER);
+        String raceId = seedRace();
+
+        ResponseEntity<Map> resp = post("/api/characters", Map.of(
+                "characterName", "建卡结转玩家卡",
+                "gender", "M",
+                "raceId", raceId,
+                "strength", 0,
+                "constitution", 0,
+                "spirit", 0,
+                "agility", 0,
+                "charm", 0), player);
+
+        assertThat(resp.getStatusCode()).as("五项都给（Σ = 0 是合法例外）：%s", resp.getBody())
+                .isEqualTo(HttpStatus.OK);
+        Map<String, Object> body = data(resp);
+        String cardId = body.get("characterId").toString();
+
+        // 落库：额度 10 − 已分配 0 = 10（既不是 NULL、也不是 0）
+        assertThat(column(cardId, "attr_point")).as("建卡结转 额度 10 − 已分配 0 = 10（批次 107）")
+                .isEqualTo(10);
+        // 视图同口径（NpcCharacterView.attrPoint；NULL 按 0 读）
+        assertThat(body.get("attrPoint")).as("视图回显未分配属性点 10").isEqualTo(10);
+        // 其它派生不变：属性上限 = 等级 1 × 10
+        assertThat(body.get("attrCap")).as("属性上限仍 = 等级 1 × 10").isEqualTo(10);
+    }
+
     // ---------- ②：低于种族值 ----------
 
     @Test

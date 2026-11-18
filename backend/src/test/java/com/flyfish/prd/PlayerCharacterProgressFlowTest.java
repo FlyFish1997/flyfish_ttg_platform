@@ -97,7 +97,7 @@ class PlayerCharacterProgressFlowTest extends AbstractApiTest {
 
         assertThat(characterColumn(actor.characterId(), "level")).isEqualTo(1);
         assertThat(characterColumn(actor.characterId(), "exp")).as("null 也没被写成 0").isNull();
-        assertThat(characterColumn(actor.characterId(), "attr_point")).isNull();
+        assertThat(characterColumn(actor.characterId(), "attr_point")).as("建卡结转 10 − 已分配 10 = 0（批次 107）").isEqualTo(0);
         assertThat(characterColumn(actor.characterId(), "max_stamina_point")).isEqualTo(4);
     }
 
@@ -143,7 +143,7 @@ class PlayerCharacterProgressFlowTest extends AbstractApiTest {
                 HttpStatus.CONFLICT, ErrorCode.ATTRIBUTE_POINT_NOT_ENOUGH);
 
         assertThat(characterColumn(actor.characterId(), "strength")).isEqualTo(3);
-        assertThat(characterColumn(actor.characterId(), "attr_point")).as("点数没被扣成负数").isNull();
+        assertThat(characterColumn(actor.characterId(), "attr_point")).as("点数没被扣成负数（建卡结转值 0 原样）").isEqualTo(0);
         assertThat(characterColumn(actor.characterId(), "max_health_point")).as("被拒 → 不重算").isEqualTo(21);
     }
 
@@ -163,7 +163,7 @@ class PlayerCharacterProgressFlowTest extends AbstractApiTest {
         assertThat(String.valueOf(resp.getBody().get("message")))
                 .as("message 点名「属性超过上限（等级 × 10」").contains("属性超过上限（等级 × 10");
         assertThat(characterColumn(actor.characterId(), "strength")).as("一个字段都不写").isEqualTo(9);
-        assertThat(characterColumn(actor.characterId(), "attr_point")).isNull();
+        assertThat(characterColumn(actor.characterId(), "attr_point")).as("建卡结转 10 − 已分配 10 = 0（批次 107）").isEqualTo(0);
     }
 
     /** 增量非法（空 body / 全空 / 0 / 负 / 非整数 / 超整型）→ `40000`，一个字段都不写。 */
@@ -232,7 +232,7 @@ class PlayerCharacterProgressFlowTest extends AbstractApiTest {
                 HttpStatus.CONFLICT, ErrorCode.CHARACTER_IN_CAMPAIGN_LOCKED);
 
         assertThat(characterColumn(actor.characterId(), "level")).as("升级被拒 → 等级没变").isEqualTo(1);
-        assertThat(characterColumn(actor.characterId(), "attr_point")).as("一个字段都不写").isNull();
+        assertThat(characterColumn(actor.characterId(), "attr_point")).as("一个字段都不写（建卡结转值 0 原样，批次 107）").isEqualTo(0);
         assertThat(characterColumn(actor.characterId(), "strength")).as("加点被拒 → 属性没变").isEqualTo(3);
         assertThat(characterColumn(actor.characterId(), "exp")).as("经验也没被动过").isEqualTo(100);
     }

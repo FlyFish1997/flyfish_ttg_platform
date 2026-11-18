@@ -340,6 +340,11 @@ public class CharacterService {
      * （新卡还没有天赋 / 技能 / 物品，所以常驻三路修正为 0）。
      * 等级未填按 **0** 读（与读侧同一条读法）。
      *
+     * <p>（批次 107，契约 §99 / 业务规则 §51）**五项属性同时给**时另写
+     * `attr_point = 额度 − Σ(属性 − 种族值)`：建卡没分配掉的额度**结转**成未分配属性点
+     * （1 级玩家卡 = 10 点），与 NPC 编辑入口（§40 R2）同一不变式；五项都不给时仍不写
+     * （列可 NULL、按 0 读）。
+     *
      * <p>（批次 86，契约 §83.2）写数值这一支还追加一项：`action_point = 行动点上限`
      * （`floor(等级/10) + floor(职业等级/10) + 1`；等级取本次写入值 / NULL 按 0，
      * 职业等级取本次写入值 / NULL 按 0，**无职业时职业项按 0**）。
@@ -434,6 +439,11 @@ public class CharacterService {
         character.setSpirit(spirit);
         character.setAgility(agility);
         character.setCharm(charm);
+        // 批次 107（契约 §99 / 业务规则 §51）：**建卡也把剩余额度结转进未分配属性点**——
+        // attr_point = 额度 − Σ(属性 − 种族值)，与 NPC 编辑入口（§40 R2 / applyNumericEdit）
+        // 同一条不变式。玩家卡建卡等级恒 1 → 额度 10，五项等于种族值（Σ = 0）时即 10 点。
+        // 只有「五项属性全给」这一支才写；没给数值的卡仍留 NULL（§25.2 第 6 条「不猜」不变）。
+        character.setAttrPoint(clampToInt(quotaOf(levelForFormula) - allocated));
 
         // 批次 96（契约 §89.1 / 业务规则 §41 R1）：生命 / 精神两列上限走唯一公式重算。
         // 新卡还没有天赋 / 技能 / 物品，所以「常驻三路修正」为 0（修正来源是角色卡自己的子表）；

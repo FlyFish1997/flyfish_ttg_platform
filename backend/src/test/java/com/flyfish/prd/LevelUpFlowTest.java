@@ -218,7 +218,7 @@ class LevelUpFlowTest extends AbstractApiTest {
         assertThat(charmOf(characterId)).isEqualTo(1);
         assertThat(jdbc.queryForObject(
                 "select attr_point from public.t_character where character_id = ?",
-                Integer.class, characterId)).as("到账不发属性点").isNull();
+                Integer.class, characterId)).as("到账不发属性点（建卡结转 10 − 已分配 10 = 0，批次 107）").isEqualTo(0);
     }
 
     /** 没升级就**不碰上限**：补 50 停在 1 级，体力上限仍是 4。 */
