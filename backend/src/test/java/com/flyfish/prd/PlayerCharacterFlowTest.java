@@ -40,6 +40,8 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
      * （批次 98）末尾再追加**职业点上限 1 项**（`maxProfessionPoint`，推导值恒非空、下限 0）。
      * （批次 99 第二部分 / D122，契约 §91.9）末尾再追加**战役锁 1 项**（`campaignLocked`：
      * 卡在未结束战役里 ACTIVE → true；NPC 卡恒 false）。
+     * （批次 106 / 契约 §98.1-a）末尾追加 **2 项**（`attrPoint` 未分配属性点、NULL 按 0；
+     * `roleLevelUpAvailable` 角色轨现在能否升级，复用 `CharacterProgressService#roleLevelUpAvailable`）。
      */
     private static final Set<String> CARD_FIELDS = Set.of(
             "characterId", "userId", "characterKind", "characterName", "gender", "raceId",
@@ -51,7 +53,7 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
             "staminaPoint", "maxStaminaPoint", "mindPoint", "professionPoint",
             "attrCap", "expToNextLevel", "professionExpToNextLevel",
             "actionPoint", "actionPointCap", "maxMindPoint", "maxProfessionPoint",
-            "campaignLocked");
+            "campaignLocked", "attrPoint", "roleLevelUpAvailable");
 
     // ---------- 建卡 ----------
 

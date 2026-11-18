@@ -10,16 +10,30 @@ import CharacterAbilitiesPanel from '../../components/character/CharacterAbiliti
 import CharacterEffectiveAttrs from '../../components/character/CharacterEffectiveAttrs.vue'
 import EquippedSlotsPanel from '../../components/item/EquippedSlotsPanel.vue'
 import { effectiveAttrText } from '../../components/character/effectiveAttrText'
+import CharacterGrowthBlock from '../../components/character/CharacterGrowthBlock.vue'
+import {
+  GROWTH_ATTRS,
+  growthErrText,
+  type GrowthAttrKey,
+  type GrowthAttrValues
+} from '../../components/character/growthShared'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
 import type {
+  CharacterProgressView,
   EffectiveAttrsView,
   PlayerBriefView,
   PlayerCharacterView,
   ProfessionView,
   RaceView
 } from '../../api/types'
-import { expProgressText, hasProfession, numText } from './progressDisplay'
+import {
+  expProgressText,
+  hasProfession,
+  levelUpLabel,
+  numText,
+  professionLevelUpLabel
+} from './progressDisplay'
 
 /**
  * 玩家角色卡**详情页**（批次 104 / 契约 §96 / 业务规则 §48）。
@@ -32,9 +46,12 @@ import { expProgressText, hasProfession, numText } from './progressDisplay'
  *    两列身份描述列表、数值描述列表（五维显示有效值 4（3+1））、六个上限区块（每个标签带「?」
  *    悬浮给出计算规则）、已装备六槽、有效属性与来源、身份类字段编辑表单、启停 / 转让。
  * 2. **契约 §96 明确不搬的 NPC 独有项**：
- *    - **编辑数值区**（等级 / 职业 / 职业等级 / 五项属性）：PUT /api/characters/{id} 不收数值
- *      （§28.2 末段），玩家卡等级固定 1、职业固定「无职业」（§80.1 / §36 R2 / R3）。
- *      玩家卡的升级 / 加点入口在战役桌面（§81 / §84），不在角色卡页。
+ *    - **编辑数值区**（等级 / 职业 / 职业等级 / 五项属性的**直接改写**）：PUT /api/characters/{id}
+ *      不收数值（§28.2 末段），玩家卡职业固定「无职业」（§80.1 / §36 R2 / R3）。
+ *      **批次 106 / 契约 §98.1 起例外**：等级与五项属性可以通过**成长动作**改
+ *      （「升级」与「属性点加点」，两处都在下方「升级与属性点」区块里，
+ *      与战役桌面状态页**同一份实现**）——但那不是「随便填一个数」，仍要过经验门槛 / 属性点与上限校验。
+ *      战役中这两个动作禁用（§91.9 战役锁，服务端 40960）。
  *    - **AI 人格绑定**：人格只对 NPC 卡有意义（§46.4 第 13 行）。
  *    - **复制授权 / 复制我的 NPC / 可复制的 NPC**：玩家角色卡不可复制（§43.5 返回 40000）。
  *    - **职业下拉 / 职业等级输入**：职业与等级均不可改，只做只读展示 + 「不可修改」提示。
@@ -67,6 +84,145 @@ const professionVisible = computed(() => hasProfession(detail.value))
 const campaignLocked = computed(() => detail.value?.campaignLocked === true)
 const CAMPAIGN_LOCK_HINT =
   '这张卡在战役中：物品 / 装备 / 技能 / 天赋 / 立绘只能在战役桌面里调整（战役页面里对应页签）'
+
+// 战役锁的文案**不在这里另写一份**：成长区块与 40960 错误统一用
+// `growthShared#growthLockedText`（「这张卡在战役中：升级与加点禁用，请到战役桌面「状态」页调整」）。
+// 页内另一句 {@link CAMPAIGN_LOCK_HINT} 讲的是**物品 / 装备 / 技能 / 天赋 / 立绘**，是另一组动作，
+// 刻意不合并——但「升级 / 加点」这一组只能有一种说法。
+
+// ---- （契约 §98.1 / 批次 106）：战役外升级与属性点 ----
+//
+// 规则与 UI 全部来自 components/character/growthShared.ts + CharacterGrowthBlock.vue
+// （与战役桌面状态页**同一份实现**，§98.3 明令禁止两份规则）；本页只负责
+// 「调 /api/characters/{id}/level-up|attributes、成功后**就地**刷新本页数值」。
+
+/** 区块组件引用（加点成功后清空输入）。 */
+const growthRef = ref<InstanceType<typeof CharacterGrowthBlock> | null>(null)
+
+/** 五项基础属性当前值（`GET /api/characters/{id}` 的数值段；空按 0 展示，§88.2）。 */
+const growthAttrs = computed<GrowthAttrValues | null>(() => {
+  const d = detail.value
+  if (!d) {
+    return null
+  }
+  return {
+    strength: d?.strength,
+    constitution: d?.constitution,
+    spirit: d?.spirit,
+    agility: d?.agility,
+    charm: d?.charm
+  }
+})
+
+/** 未分配属性点（§98.1-a 字段；老后端没有时按 0）。 */
+const growthAttrPoint = computed(() => detail.value?.attrPoint ?? 0)
+
+/** 属性上限 = 等级 × 10（后端派生字段 `attrCap`，五项共用）。 */
+const growthAttrCap = computed(() => detail.value?.attrCap ?? null)
+
+/**
+ * 「升级」按钮是否可点（契约 §98.1-a）。
+ *
+ * 三态刻意区分：`roleLevelUpAvailable === true` 可点；=== false 置灰（经验不足）；
+ * **`undefined`（老后端 / 字段未落地）不禁用**——由后端 `40958` 兜底：宁可多一次失败请求，
+ * 也不要让新后端上按钮永远点不动。
+ */
+const growthLevelUpEnabled = computed(() => detail.value?.roleLevelUpAvailable !== false)
+
+const growthActing = ref(false)
+const growthError = ref('')
+
+/**
+ * 用**回执**就地刷新本页数值（§98.3「成功后用回执就地刷新本页数值，不要整页 reload」）。
+ *
+ * 只覆盖回执里确实带回来的成长字段（等级 / 经验 / 五项属性 / 属性点 / 属性上限 / 三项上限），
+ * 身份字段、立绘、启停状态一概不动——那些与本次操作无关，重新拼反而可能覆盖掉别人刚改的值。
+ * 之后**再补**有效属性与六槽的重读：加点会改变有效属性以及生命 / 精神 / 体力上限。
+ */
+function applyProgressResult(result: CharacterProgressView): void {
+  const d = detail.value
+  if (!d) {
+    return
+  }
+  d.level = result.levelAfter ?? d.level
+  d.exp = result.exp ?? d.exp
+  d.attrPoint = result.attrPointAfter ?? d.attrPoint
+  d.attrCap = result.attrCap ?? d.attrCap
+  d.strength = result.attrsAfter?.strength ?? d.strength
+  d.constitution = result.attrsAfter?.constitution ?? d.constitution
+  d.spirit = result.attrsAfter?.spirit ?? d.spirit
+  d.agility = result.attrsAfter?.agility ?? d.agility
+  d.charm = result.attrsAfter?.charm ?? d.charm
+  d.maxHealthPoint = result.maxHealthPoint ?? d.maxHealthPoint
+  d.maxSpiritPoint = result.maxSpiritPoint ?? d.maxSpiritPoint
+  d.maxStaminaPoint = result.maxStaminaPoint ?? d.maxStaminaPoint
+}
+
+/**
+ * 成长相关的**派生数据**重读：有效属性（§40.3）+ 已装备六槽（§93.3）。
+ *
+ * 这两个组件各自独立取数，回执给不到它们（有效属性还含天赋 / 被动技能 / 装备修正），
+ * 所以写动作之后必须让它们自己重读一次，否则同一页会出现「属性变了、属性来源没变」。
+ * 都是只读请求，失败不影响已刷新的数值（各自内部已兜错）。
+ */
+async function refreshDerived(): Promise<void> {
+  reloadEffectiveAttrs()
+  void equippedRef.value?.reload()
+}
+
+/** 「升级」：调 §98.1 第 1 个端点；成功后提示两轨结果并就地刷新。 */
+async function doLevelUp(): Promise<void> {
+  const current = detail.value
+  if (!current || campaignLocked.value || growthActing.value) {
+    return
+  }
+  growthActing.value = true
+  growthError.value = ''
+  try {
+    const result = await characterApi.levelUp(current.characterId)
+    const parts: string[] = []
+    if ((result.levelsGained ?? 0) > 0) {
+      parts.push(levelUpLabel(result.levelAfter, result.levelsGained))
+    }
+    if ((result.professionLevelsGained ?? 0) > 0) {
+      parts.push(professionLevelUpLabel(result.professionLevelAfter, result.professionLevelsGained))
+    }
+    ElMessage.success(parts.length > 0 ? '升级成功：' + parts.join('；') : '升级成功')
+    applyProgressResult(result)
+    await refreshDerived()
+  } catch (e) {
+    growthError.value = growthErrText(e)
+  } finally {
+    growthActing.value = false
+  }
+}
+
+/** 「确定加点」：调 §98.1 第 2 个端点；成功后提示加了什么、剩多少点，并就地刷新。 */
+async function doAllocateAttrs(deltas: Partial<Record<GrowthAttrKey, number>>): Promise<void> {
+  const current = detail.value
+  if (!current || campaignLocked.value || growthActing.value || Object.keys(deltas).length === 0) {
+    return
+  }
+  growthActing.value = true
+  growthError.value = ''
+  try {
+    const result = await characterApi.allocateAttrs(current.characterId, deltas)
+    const parts = GROWTH_ATTRS.filter((attr) => (deltas[attr.key] ?? 0) > 0).map(
+      (attr) => attr.label + ' +' + deltas[attr.key]
+    )
+    ElMessage.success(
+      '加点成功：' + parts.join('、') + '（未分配属性点 ' + (result.attrPointBefore ?? 0) + ' → ' +
+        (result.attrPointAfter ?? 0) + '）'
+    )
+    applyProgressResult(result)
+    growthRef.value?.resetInputs()
+    await refreshDerived()
+  } catch (e) {
+    growthError.value = growthErrText(e)
+  } finally {
+    growthActing.value = false
+  }
+}
 
 /** 后端 message 已是人话，这里只补「这一码该怎么办」。 */
 function hintOf(code: number): string {
@@ -675,6 +831,27 @@ onMounted(() => {
           五项属性显示有效值：4（3+1） = 有效（基础 + 加成）；加成来源见下方「属性来源」，上限见「属性上限（等级×10）」。
         </el-text>
 
+        <!--
+          批次 106（契约 §98.1 / §98.3）：**升级与属性点**区块。
+          - 战役外也能点「升级」（用户当轮拍板 q1 = B）；两个动作与战役桌面**同一份实现**；
+          - UI 与规则来自 components/character/CharacterGrowthBlock.vue（与状态页共用，禁止两份规则）；
+          - 战役中（campaignLocked）：两个动作禁用 + 提示去战役桌面「状态」页（服务端 40960 兜底）；
+          - 成功后用回执**就地**刷新本页数值（不整页 reload），再让有效属性 / 六槽各自重读。
+        -->
+        <CharacterGrowthBlock
+          ref="growthRef"
+          mode="player"
+          :attrs="growthAttrs"
+          :attr-point="growthAttrPoint"
+          :attr-cap="growthAttrCap"
+          :level-up-enabled="growthLevelUpEnabled"
+          :locked="campaignLocked"
+          :busy="growthActing"
+          :error="growthError"
+          @level-up="doLevelUp"
+          @allocate="doAllocateAttrs"
+        />
+
         <!-- 已装备六槽（批次 101 / 契约 §93.3；批次 104 起玩家详情同样展示） -->
         <div class="equipped-block" data-testid="my-card-equipped-block">
           <EquippedSlotsPanel
@@ -704,7 +881,8 @@ onMounted(() => {
 
         <el-text size="small" type="info" class="action-point-note" data-testid="my-card-numbers-readonly-note">
           上面是当前生效数值（只读）：空值一律按 0 显示；生命 / 精神 / 体力 / 心灵点 / 职业点 / 行动点上限都由服务端按规则推导，
-          本页只展示、不在前端另算。玩家卡的等级 / 职业固定（§80.1），数值升级 / 加点入口在战役桌面。
+          本页只展示、不在前端另算。玩家卡的**职业固定「无职业」**（§80.1）；**升级与加点**在下方
+          「升级与属性点」区块（契约 §98.1：不在战役中可直接做，战役中请去战役桌面「状态」页）。
         </el-text>
 
         <el-divider content-position="left">编辑角色信息</el-divider>

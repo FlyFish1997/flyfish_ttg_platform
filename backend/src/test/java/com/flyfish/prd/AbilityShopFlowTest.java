@@ -27,7 +27,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 购买：扣货币、`T_TRADE` 类型对、待授予行 `PENDING` | {@link #buyDeductsCurrencyAndCreatesPendingGrant()} |
  * | 货币不足 `40927` / 未定价 `40000` | {@link #buyRejectsInsufficientCurrencyAndUnpriced()} |
  * | 授予到自己的卡：行 `GRANTED` 且卡上出现该能力 | {@link #grantPutsAbilityOnOwnCard()} |
- * | 重复授予 `40954` / 授到别人的卡 `40302` | {@link #grantRejectsReuseAndForeignCard()} |
+ * | 同一凭据授予第二张卡成功 / 同一张卡重复 `40934` / 授到别人的卡 `40302` | {@link #grantReusesCredentialAndRejectsForeignCard()} |
+ * | 清单的 `grantedCards` 只列本人名下、现在仍拥有的卡（按 `characterId` 升序） | {@link #grantedCardsFollowsLiveAbilityRows()} |
  * | 跨组授予 `40308` | {@link #grantRejectsCrossGroupTarget()} |
  *
  * 数据用 {@link AbstractApiTest#suffix} 隔离（所有子类共用一个库）：断言只针对本用例现造的 id，
@@ -323,7 +324,10 @@ class AbilityShopFlowTest extends AbstractApiTest {
         assertThat(mineRow.get("tradeId")).isEqualTo(tradeId);
         assertThat(mineRow.keySet()).containsExactlyInAnyOrder(
                 "grantId", "abilityType", "abilityId", "abilityName", "iconUrl", "abilityLevel",
-                "typeCode", "status", "grantedCharacterId", "grantedAt", "tradeId", "createdAt");
+                "typeCode", "status", "grantedCharacterId", "grantedAt", "tradeId", "createdAt",
+                "grantedCards");
+        // §98.2 第 13 项：还没授予过任何卡 → 空数组（不是 null，前端不必判空）
+        assertThat(grantedCardIdsOf(mineRow)).as("PENDING 凭据的 grantedCards 应为空数组").isEmpty();
     }
 
     // ==================== ⑥ 购买的两条拒绝 ====================
@@ -406,11 +410,23 @@ class AbilityShopFlowTest extends AbstractApiTest {
                 .noneMatch(r -> grantId.equals(r.get("grantId")));
     }
 
-    // ==================== ⑧ 重复授予 / 别人的卡 ====================
+    // ==================== ⑧ 一份凭据授予多张卡 / 同一张卡重复 / 别人的卡 ====================
 
-    /** 重复授予同一条 → `40954`；授到**别人**的卡 → `40302`；都不产生第二次角色能力行。 */
+    /**
+     * 一份凭据**可反复授予自己名下不同的卡**（契约 §98.2，批次 106 的核心动作）：
+     *
+     * 1. 授到**别人**的卡 → `40302`（卡的归属先于组闸与「已拥有」判），且凭据仍是 `PENDING`；
+     * 2. 授予卡 A → `GRANTED`，`grantedCards` = [A]，卡 A 上有一行角色能力；
+     * 3. **同一张卡 A 再授予 → `40934`**（不再是旧的 `40954`），且不改凭据的最近一次的卡；
+     * 4. **换成卡 B 再授予 → 成功**，`grantedCharacterId` 翻到 B（记最近一次），
+     *    `grantedCards` 含 A、B 两张（按 `characterId` 升序）；
+     * 5. 别人的凭据 / 不存在的凭据 → `40430`。
+     *
+     * 第 3 步与第 4 步是本用例的关键对照：若实现还留着「行已 `GRANTED` 就拒绝」，
+     * 第 4 步会得到 `40954`；若实现没判「这张卡已拥有」，第 3 步会多出一行或被静默吞掉。
+     */
     @Test
-    void grantRejectsReuseAndForeignCard() {
+    void grantReusesCredentialAndRejectsForeignCard() {
         String admin = adminToken();
         String group = createShopGroup(admin, "授予组B-" + suffix);
         UserRef shop = createShop("it_ash_g2_s_" + suffix, group);
@@ -422,43 +438,138 @@ class AbilityShopFlowTest extends AbstractApiTest {
         grantCurrency(admin, player.userId(), gold, 50);
 
         String grantId = buySkill(player, skill, gold);
-        String myCard = createPlayerCard(player.token(), "接收卡1-" + suffix);
+        String cardA = createPlayerCard(player.token(), "接收卡1-" + suffix);
+        String cardB = createPlayerCard(player.token(), "接收卡2-" + suffix);
         String othersCard = createPlayerCard(other.token(), "别人的卡-" + suffix);
 
-        // 授到别人的卡 → 40302（卡的归属先于组闸判）
+        // 1) 授到别人的卡 → 40302（卡的归属先于组闸判）
         assertError(post("/api/ability-grants/" + grantId + "/grant",
                 Map.of("characterId", othersCard), player.token()),
                 HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER.code());
         assertThat(jdbcRow("t_ability_grant", "grant_id", grantId).get("STATUS"))
                 .as("失败不得改状态").isEqualTo("PENDING");
 
-        // 正常授予一次
-        assertThat(post("/api/ability-grants/" + grantId + "/grant",
-                Map.of("characterId", myCard), player.token()).getStatusCode())
-                .isEqualTo(HttpStatus.OK);
+        // 2) 授予卡 A
+        Map<String, Object> first = data(post("/api/ability-grants/" + grantId + "/grant",
+                Map.of("characterId", cardA), player.token()));
+        assertThat(first.get("status")).isEqualTo("GRANTED");
+        assertThat(first.get("grantedCharacterId")).isEqualTo(cardA);
+        assertThat(grantedCardIdsOf(first)).as("grantedCards 只应有刚才那张卡")
+                .containsExactly(cardA);
+        assertThat(skillRowCount(cardA)).isEqualTo(1);
 
-        // 重复授予同一条 → 40954
+        // 3) 同一张卡 A 再授予 → 40934（不是 40954），且不改凭据的最近一次落点
         assertError(post("/api/ability-grants/" + grantId + "/grant",
-                Map.of("characterId", myCard), player.token()),
-                HttpStatus.CONFLICT, ErrorCode.ABILITY_GRANT_ALREADY_USED.code());
-        assertThat(skillRowCount(myCard)).as("只能有一行角色能力").isEqualTo(1);
+                Map.of("characterId", cardA), player.token()),
+                HttpStatus.CONFLICT, ErrorCode.ABILITY_ALREADY_GRANTED.code());
+        Map<String, Object> afterDuplicate = jdbcRow("t_ability_grant", "grant_id", grantId);
+        assertThat(afterDuplicate.get("STATUS")).isEqualTo("GRANTED");
+        assertThat(afterDuplicate.get("GRANTED_CHARACTER_ID"))
+                .as("40934 不得把最近一次落点改掉").isEqualTo(cardA);
+        assertThat(skillRowCount(cardA)).as("同一张卡只能有一行角色能力").isEqualTo(1);
 
-        // 别人的凭据 → 40430（不存在与不是本人的同一个答案）
+        // 4) 换成卡 B 再授予 → 成功（这一条就是「一份凭据可授予多张卡」）
+        Map<String, Object> second = data(post("/api/ability-grants/" + grantId + "/grant",
+                Map.of("characterId", cardB), player.token()));
+        assertThat(second.get("status")).isEqualTo("GRANTED");
+        assertThat(second.get("grantedCharacterId"))
+                .as("grantedCharacterId 记最近一次").isEqualTo(cardB);
+        assertThat(grantedCardIdsOf(second)).as("两张卡都要在 grantedCards 里（按 characterId 升序）")
+                .containsExactlyInAnyOrder(cardA, cardB).isSorted();
+        assertThat(skillRowCount(cardB)).isEqualTo(1);
+        assertThat(jdbcRow("t_ability_grant", "grant_id", grantId).get("GRANTED_CHARACTER_ID"))
+                .isEqualTo(cardB);
+
+        // 卡 A 上的能力没被后来的授予动掉
+        assertThat(skillsOf(data(get("/api/characters/" + cardA + "/abilities", player.token())))
+                .stream().map(s -> s.get("skillId").toString()))
+                .containsExactly(skill);
+        // 而且清单里的同一条凭据也带两张卡
+        Map<String, Object> listRow = dataList(get("/api/ability-grants", player.token())).stream()
+                .filter(row -> grantId.equals(row.get("grantId"))).findFirst().orElseThrow();
+        assertThat(grantedCardIdsOf(listRow)).containsExactlyInAnyOrder(cardA, cardB).isSorted();
+
+        // 5) 别人的凭据 → 40430（不存在与不是本人的同一个答案）
         assertError(post("/api/ability-grants/" + grantId + "/grant",
                 Map.of("characterId", othersCard), other.token()),
                 HttpStatus.NOT_FOUND, ErrorCode.ABILITY_GRANT_NOT_FOUND.code());
         assertError(post("/api/ability-grants/it_ash_no_grant_" + suffix + "/grant",
-                Map.of("characterId", myCard), player.token()),
+                Map.of("characterId", cardA), player.token()),
                 HttpStatus.NOT_FOUND, ErrorCode.ABILITY_GRANT_NOT_FOUND.code());
     }
 
-    // ==================== ⑨ 跨组授予 ====================
+    // ==================== ⑨ grantedCards 的「现在仍拥有」口径 ====================
+
+    /**
+     * `grantedCards` 只列**该卡现在仍拥有**这条能力行的卡（契约 §98.2 + §94.2）：
+     *
+     * - 授予到 A、B 两张卡 → 两项；
+     * - 在 B 上**解除授予**（技能行 → `UNEQUIPPED`）→ 只剩 A（B 不再算「已授予到」）；
+     * - 再授予回 B → 又能成功（不会 `40934`，因为 B 已经不再拥有它），两项回来；
+     * - 另造一条从没授予过的凭据 → `grantedCards` 是空数组而不是 `null`，也不串到别人身上。
+     *
+     * 判的是「视图的口径来自角色能力行，而不是凭据行的状态」——只把凭据置 `GRANTED` 而不看行，
+     * 第 2 步之后仍会显示两张卡；只看凭据最近一次落点，第 1 步就只能显示一张卡。
+     */
+    @Test
+    void grantedCardsFollowsLiveAbilityRows() {
+        String admin = adminToken();
+        String group = createShopGroup(admin, "授予组C-" + suffix);
+        UserRef shop = createShop("it_ash_g3_s_" + suffix, group);
+        UserRef player = createPlayer("it_ash_g3_p_" + suffix, group);
+        String gold = createItem(admin, currencyBody("卡片口径货币-" + suffix));
+        String skill = createSkill(shop.token(), "卡片口径技能-" + suffix);
+        String otherSkill = createSkill(shop.token(), "未授予技能-" + suffix);
+        putSkillPriceOk(shop, skill, gold, 20);
+        putSkillPriceOk(shop, otherSkill, gold, 20);
+        grantCurrency(admin, player.userId(), gold, 100);
+
+        String grantId = buySkill(player, skill, gold);
+        String untouchedGrantId = buySkill(player, otherSkill, gold);
+        String cardA = createPlayerCard(player.token(), "口径卡A-" + suffix);
+        String cardB = createPlayerCard(player.token(), "口径卡B-" + suffix);
+
+        // 没授予过的那条：空数组
+        Map<String, Object> untouched = dataList(get("/api/ability-grants", player.token())).stream()
+                .filter(row -> untouchedGrantId.equals(row.get("grantId"))).findFirst().orElseThrow();
+        assertThat(untouched.get("grantedCards")).as("没授予过 → 空数组（不是 null）")
+                .isInstanceOf(List.class);
+        assertThat(grantedCardIdsOf(untouched)).isEmpty();
+
+        // 授予到 A、B 两张卡
+        data(post("/api/ability-grants/" + grantId + "/grant",
+                Map.of("characterId", cardA), player.token()));
+        data(post("/api/ability-grants/" + grantId + "/grant",
+                Map.of("characterId", cardB), player.token()));
+        assertThat(grantedCardIdsOf(grantRow(grantId, player))).containsExactlyInAnyOrder(cardA, cardB);
+
+        // 在 B 上解除授予 → B 不再「现在仍有」，grantedCards 只剩 A
+        String skillRowIdOnB = skillsOf(data(get("/api/characters/" + cardB + "/abilities",
+                player.token()))).stream()
+                .filter(row -> skill.equals(row.get("skillId").toString()))
+                .map(row -> row.get("characterSkillId").toString())
+                .findFirst().orElseThrow();
+        assertThat(post("/api/characters/" + cardB + "/skills/" + skillRowIdOnB + "/revoke",
+                null, player.token()).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(grantedCardIdsOf(grantRow(grantId, player)))
+                .as("解除授予之后这张卡不再算「已授予到」（§98.2 与 §94.2 一致）")
+                .containsExactly(cardA);
+
+        // 再授予回 B → 成功（B 已经不拥有它），两项回来
+        assertThat(post("/api/ability-grants/" + grantId + "/grant",
+                Map.of("characterId", cardB), player.token()).getStatusCode())
+                .as("已解除的卡可以重新授予").isEqualTo(HttpStatus.OK);
+        assertThat(grantedCardIdsOf(grantRow(grantId, player)))
+                .containsExactlyInAnyOrder(cardA, cardB).isSorted();
+    }
+
+    // ==================== ⑩ 跨组授予 ====================
 
     /**
      * 跨组授予 → `40308`：**定义创建者在 A 组、卡主在 B 组**。
      *
      * 判据怎么构造的（这是本用例唯一需要解释的地方）：凭据只能在**卡主本人**的卡上授予
-     * （「别人的卡」先被 `40302` 挡住，见 {@link #grantRejectsReuseAndForeignCard}），
+     * （「别人的卡」先被 `40302` 挡住，见 {@link #grantReusesCredentialAndRejectsForeignCard}），
      * 所以「跨组」不能靠换卡来构造——只能让**卡主的组**与**定义创建者的组**不相等。
      * 做法是：正常路径买下 A 组店家建的定义（A 组玩家 + A 组的卡），然后由管理员把该玩家
      * **改组到 B 组**（走真实改组接口，不是改库）。卡主仍是他、卡仍是他的，
@@ -662,6 +773,22 @@ class AbilityShopFlowTest extends AbstractApiTest {
 
     private static List<String> idsOf(List<Map<String, Object>> rows) {
         return rows.stream().map(row -> row.get("abilityId").toString()).toList();
+    }
+
+    /** `grantedCards`（§98.2 第 13 项）里的卡 id，保持视图给的顺序（契约要求按 `characterId` 升序）。 */
+    @SuppressWarnings("unchecked")
+    private static List<String> grantedCardIdsOf(Map<String, Object> grantView) {
+        Object cards = grantView.get("grantedCards");
+        assertThat(cards).as("凭据视图应带 grantedCards 数组：%s", grantView).isInstanceOf(List.class);
+        return ((List<Map<String, Object>>) cards).stream()
+                .map(card -> card.get("characterId").toString())
+                .toList();
+    }
+
+    /** 从清单接口重新读某条凭据的视图（清单与授予回执必须同一份口径）。 */
+    private Map<String, Object> grantRow(String grantId, UserRef player) {
+        return dataList(get("/api/ability-grants", player.token())).stream()
+                .filter(row -> grantId.equals(row.get("grantId"))).findFirst().orElseThrow();
     }
 
     private void assertError(ResponseEntity<Map> resp, HttpStatus status, int code) {

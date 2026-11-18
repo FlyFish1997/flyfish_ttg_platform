@@ -43,6 +43,7 @@ import type {
   CharacterAbilitiesView,
   CharacterGrowthView,
   CharacterItemsView,
+  CharacterProgressView,
   CharacterShareView,
   CopyableBuildingView,
   ConsentLogView,
@@ -842,24 +843,29 @@ export const abilityShopApi = {
   /** 本组可买的技能与天赋 + 各货币最低价（只含启用定义 / 启用价格行；无价不出现）。 */
   prices: () => http.get<AbilityShopItemView[]>('/api/ability-shop/prices'),
 
-  /** 购买（本批数量恒 1）：返回 `{ tradeId, grantId, ... }`，凭据落「我的待授予」。 */
+  /** 购买（本批数量恒 1）：返回 `{ tradeId, grantId, ... }`，凭据落「我已拥有」。 */
   buy: (body: { abilityType: string; abilityId: string; currencyItemId: string }) =>
     http.post<BuyAbilityResponse>('/api/ability-shop/buy', body)
 }
 
 /**
- * 「我的待授予」清单（玩家侧，契约 **§68.7**）：`hasRole('PLAYER')`。
+ * 「我已拥有」清单（玩家侧，契约 **§68.7**；批次 106 / **§98.2** 起由「我的待授予」改名）：`hasRole('PLAYER')`。
  *
- * - `list` 缺省返回全部，`?status=PENDING|GRANTED` 可筛；`created_at` 倒序；
- * - `grant` 把一条 `PENDING` 行授予到自己名下的一张卡：行不属于本人 → `40430`；
- *   行已用掉 → `40954`；目标卡不是自己名下的 → `40406` / `40302`；定义已停用 → `40000`；
- *   **组闸**（用卡主的组）→ `40308`；已拥有 → `40934`。
+ * - `list` 缺省返回全部，`?status=PENDING|GRANTED` 可筛（旧调用不破，语义按新口径）；`created_at` 倒序；
+ * - **新语义**：`PENDING` = 还没授予过任何卡；`GRANTED` = **已至少授予过一张卡**，但**仍可继续授予别的卡**；
+ * - `grant` 把一条凭据授予到自己名下的一张卡（**可反复调**，每次换一张卡）：
+ *   行不属于本人 → `40430`；目标卡不是自己名下的 → `40406` / `40302`；定义已停用 → `40000`；
+ *   **组闸**（用卡主的组）→ `40308`；**这张卡已拥有该能力** → `40934`。
+ *   `40954` 自批次 106 起**不再抛出**（枚举保留、仅为历史兼容）。
  */
 export const abilityGrantApi = {
   list: (status?: string) =>
     http.get<AbilityGrantView[]>(`/api/ability-grants${status ? `?status=${status}` : ''}`),
 
-  /** 授予到卡（`characterId` 必须是自己的卡）；成功后该行置 `GRANTED`。 */
+  /**
+   * 授予到卡（`characterId` 必须是自己的卡）：成功后本行置 `GRANTED` 并记**最近一次**的
+   * `grantedCharacterId` / `grantedAt`；**同一行可以继续授予其它卡**（§98.2）。
+   */
   grant: (grantId: string, characterId: string) =>
     http.post<AbilityGrantView>(`/api/ability-grants/${grantId}/grant`, { characterId })
 }
@@ -913,7 +919,39 @@ export const characterApi = {
 
   /** **只能转给另一个玩家账号**：转给店家 / 管理员 / 自己都会被后端拒 `40000`。 */
   transfer: (characterId: string, toUserId: string) =>
-    http.post<PlayerCharacterView>(`/api/characters/${characterId}/transfer`, { toUserId })
+    http.post<PlayerCharacterView>(`/api/characters/${characterId}/transfer`, { toUserId }),
+
+  // ---------- （契约 §98.1 / 批次 106）：**战役外**手动升级 + 属性点加点 ----------
+  //
+  // 与战役桌面的两个端点（{@link campaignCharacterApi.levelUp} / .allocateAttrs，§81）
+  // **规则完全同一份实现**（后端都调 `CharacterProgressService`），差别只有三处：
+  // 路径不带 `campaignId`、作用在**实际角色卡**上、操作日志 `target_type = CHARACTER`。
+  //
+  // 判序（顺序本身是判据，前端只做「点不出必然失败的操作」这一层）：
+  // 卡不存在 / 不是 PLAYER → `40406` → 不是卡主 → `40302` →
+  // 卡在未结束战役里 ACTIVE → `40960`（此时前端已按 `campaignLocked` 禁用按钮）→ 执行。
+
+  /**
+   * **战役外手动升级**（契约 **§98.1**；与 §81.1 同一套规则）：
+   * 点一次 = 每条轨（角色 / 职业）各自 +1 级（各自满足门槛才升，两轨独立、互不否决）；
+   * 经验**不扣减**；角色轨升级 → 未分配属性点 +5。
+   *
+   * 两轨都不可升 → `40958`；卡在战役中 → `40960`。
+   * 返回 {@link CharacterProgressView}（两轨前后等级 + 属性点 + 三项上限）。
+   */
+  levelUp: (characterId: string) =>
+    http.post<CharacterProgressView>(`/api/characters/${characterId}/level-up`),
+
+  /**
+   * **战役外属性点加点**（契约 **§98.1**；body 与 §81.2 **逐字同形**）：
+   * 五项增量，每项 **≥ 1 的整数**、至少给一项（全空 / 0 / 负数 / 非整数 → `40000`，
+   * 五项未初始化 → `40000`）；加后任一项超上限（等级 × 10）→ `40000`（文案点名上限）；
+   * 合计超过未分配属性点 → `40959`。**只增不减**。
+   *
+   * 返回 {@link CharacterProgressView}（五项前后值 + 属性点前后值 + 三项上限）。
+   */
+  allocateAttrs: (characterId: string, deltas: AttributeDeltas) =>
+    http.post<CharacterProgressView>(`/api/characters/${characterId}/attributes`, deltas)
 }
 
 /**

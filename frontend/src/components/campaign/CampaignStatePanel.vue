@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ApiError } from '../../api/client'
 import { campaignCharacterApi, characterApi, positionApi } from '../../api/endpoints'
 import type {
-  AttributeDeltas,
   CampaignBoardCharacterView,
   CharacterSkillView,
   CharacterTalentView,
@@ -12,6 +11,13 @@ import type {
 } from '../../api/types'
 import { dict } from '../../stores/dict'
 import { levelUpLabel, mindPointText, professionLevelUpLabel } from '../../views/character/progressDisplay'
+import CharacterGrowthBlock from '../character/CharacterGrowthBlock.vue'
+import {
+  GROWTH_ATTRS,
+  growthErrText,
+  type GrowthAttrKey,
+  type GrowthAttrValues
+} from '../character/growthShared'
 
 /**
  * 当前行动者的**状态**面板（契约 §56.3 第 4 块；加角色详情；加天赋 / 技能）。
@@ -129,24 +135,35 @@ const activeCharacterId = computed(
   () => activeBoardCharacter.value?.characterId ?? props.characterId ?? null
 )
 
-// ---------- （契约 §81 / 批次 84）：升级与属性点 ----------
+// ---------- （契约 §81 / 批次 84；§98.3 抽公共实现）：升级与属性点 ----------
+//
+// ⚠️ **规则不在这里**：五项顺序 / 单项 max / 增量合计 / 错误码文案 / 按钮禁用，全部由
+// `components/character/growthShared.ts` 与 `components/character/CharacterGrowthBlock.vue`
+// 提供——本页只负责「调哪个端点、成功后怎么刷新、提示什么」。
+// 同一份 UI 也用在「我的角色卡」详情页（契约 §98.1），两处**禁止**各写一份规则。
 
-/** 五项基础属性的键（与 `AttributeDeltas` 同名字段）。 */
-type AttrKey = 'strength' | 'constitution' | 'spirit' | 'agility' | 'charm'
+/** 「升级与属性点」区块的组件引用（成功后清空输入用）。 */
+const growthRef = ref<InstanceType<typeof CharacterGrowthBlock> | null>(null)
 
-/** 固定显示顺序 = 契约 §3.5（力量 / 体质 / 精神 / 敏捷 / 魅力）；`code` 用于 testid。 */
-const GROWTH_ATTRS: Array<{ code: string; key: AttrKey; label: string }> = [
-  { code: 'STRENGTH', key: 'strength', label: '力量' },
-  { code: 'CONSTITUTION', key: 'constitution', label: '体质' },
-  { code: 'SPIRIT', key: 'spirit', label: '精神' },
-  { code: 'AGILITY', key: 'agility', label: '敏捷' },
-  { code: 'CHARM', key: 'charm', label: '魅力' }
-]
-
-/** 五项基础属性「当前值」（来自 `/board` 的战役生效值；空值按 0 显示，§88.2）。 */
-const growthAttrRows = computed(() =>
-  GROWTH_ATTRS.map((row) => ({ ...row, current: activeBoardCharacter.value?.[row.key] ?? null }))
-)
+/**
+ * 五项基础属性「当前值」（来自 `/board` 的战役生效值；空值按 0 显示，§88.2）。
+ *
+ * 没有在用卡时给 **`null`**（不是全 `undefined` 的对象）：区块据此区分「这张卡五项没初始化」
+ * 与「本页还没有可操作的卡」，否则两种空态会显示成同一句提示。
+ */
+const growthAttrs = computed<GrowthAttrValues | null>(() => {
+  const c = activeBoardCharacter.value
+  if (!c) {
+    return null
+  }
+  return {
+    strength: c?.strength,
+    constitution: c?.constitution,
+    spirit: c?.spirit,
+    agility: c?.agility,
+    charm: c?.charm
+  }
+})
 
 /** 未分配属性点（`attr_point` 列，`NULL` 按 **0** 展示）。 */
 const growthAttrPoint = computed(() => activeBoardCharacter.value?.attrPoint ?? 0)
@@ -161,101 +178,8 @@ const canLevelUp = computed(
     !!activeBoardCharacter.value?.professionLevelUpAvailable
 )
 
-/** 五项基础属性是否都已初始化（未初始化不能加点：后端 `40000`）。 */
-const attrsReady = computed(() => {
-  const c = activeBoardCharacter.value
-  if (!c) {
-    return false
-  }
-  return GROWTH_ATTRS.every((row) => {
-    const value = c[row.key]
-    return value !== null && value !== undefined
-  })
-})
-
-/** 五项加点输入（默认 0；`el-input-number` 清空时是 `undefined`）。 */
-const attrInputs = reactive<Record<AttrKey, number | undefined>>({
-  strength: 0,
-  constitution: 0,
-  spirit: 0,
-  agility: 0,
-  charm: 0
-})
-
-/** 清空五项输入（切角色 / 加点成功后调用，避免把 A 的输入用到 B 上）。 */
-function resetAttrInputs(): void {
-  attrInputs.strength = 0
-  attrInputs.constitution = 0
-  attrInputs.spirit = 0
-  attrInputs.agility = 0
-  attrInputs.charm = 0
-}
-
-/** 本次要提交的增量：只收 **≥ 1 的整数**，全空 = `{}`（后端 `40000`，所以按钮先禁用）。 */
-const attrDeltas = computed<AttributeDeltas>(() => {
-  const deltas: AttributeDeltas = {}
-  for (const row of GROWTH_ATTRS) {
-    const value = attrInputs[row.key]
-    if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
-      deltas[row.key] = value
-    }
-  }
-  return deltas
-})
-
-/** 增量合计（至少 1 项、且不超过未分配点时才该点「确定加点」）。 */
-const attrDeltaTotal = computed(() =>
-  GROWTH_ATTRS.reduce((sum, row) => sum + (attrDeltas.value[row.key] ?? 0), 0)
-)
-
-/**
- * 单项可加的最大值 = `min(未分配点, 上限 − 当前值)`（契约 §81.6 冻结的输入口径）。
- *
- * 正常路径不该触发上限 / 点数错误——后端仍会兜底校验（上限 → `40000`、点数 → `40959`）。
- */
-function maxAttrDelta(key: AttrKey): number {
-  const c = activeBoardCharacter.value
-  if (!c) {
-    return 0
-  }
-  const current = c[key] ?? 0
-  const capLeft =
-    c.attrCap === null || c.attrCap === undefined
-      ? Number.MAX_SAFE_INTEGER
-      : Math.max(0, c.attrCap - current)
-  return Math.max(0, Math.min(c.attrPoint ?? 0, capLeft))
-}
-
-/** 「确定加点」是否可点：没有可写目标 / 未初始化 / 没有增量时禁用。 */
-const canSubmitAttrs = computed(
-  () =>
-    !!props.campaignId &&
-    !!activeBoardCharacter.value &&
-    attrsReady.value &&
-    attrDeltaTotal.value > 0
-)
-
 const growthActing = ref(false)
 const growthError = ref('')
-
-/**
- * 升级 / 加点的错误文案（契约 §81）：
- * - `40958`（经验不足不能升）/ `40959`（属性点不足）**按码给中文**；
- * - `40000`（增量非法 / 数值未初始化 / **加后超过上限**）**直接用后端 message**——
- *   上限没有独立错误码，文案由后端点名「属性超过上限（等级 × 10）」，前端不写死。
- */
-function growthErrText(e: unknown): string {
-  if (e instanceof ApiError) {
-    if (e.code === 40958) {
-      return '经验不足，没有可升级的等级（40958）'
-    }
-    if (e.code === 40959) {
-      return '未分配属性点不足，请减少加点数量（40959）'
-    }
-    return e.message
-  }
-  return '操作失败，请稍后重试'
-}
 
 /** 「升级」：调 §81.1；成功后提示两轨结果并让父层重拉 `/board`。 */
 async function doLevelUp(): Promise<void> {
@@ -286,10 +210,9 @@ async function doLevelUp(): Promise<void> {
 }
 
 /** 「确定加点」：调 §81.2；成功后提示加了什么、剩多少点，并让父层重拉 `/board`。 */
-async function doAllocateAttrs(): Promise<void> {
+async function doAllocateAttrs(deltas: Partial<Record<GrowthAttrKey, number>>): Promise<void> {
   const campaignId = props.campaignId
   const row = activeBoardCharacter.value
-  const deltas = attrDeltas.value
   if (!campaignId || !row || growthActing.value || Object.keys(deltas).length === 0) {
     return
   }
@@ -304,7 +227,7 @@ async function doAllocateAttrs(): Promise<void> {
       `加点成功：${parts.join('、')}（未分配属性点 ${result.attrPointBefore ?? 0} → ` +
         `${result.attrPointAfter ?? 0}）`
     )
-    resetAttrInputs()
+    growthRef.value?.resetInputs()
     emit('changed')
     await load()
   } catch (e) {
@@ -318,7 +241,7 @@ async function doAllocateAttrs(): Promise<void> {
 watch(
   () => activeCharacterId.value,
   () => {
-    resetAttrInputs()
+    growthRef.value?.resetInputs()
     growthError.value = ''
   }
 )
@@ -655,86 +578,26 @@ defineExpose({ reload: load })
     </div>
 
     <!--
-      批次 84（契约 §81 / 冻结稿 §6）：**升级与属性点** 块。
+      批次 84（契约 §81 / 冻结稿 §6）；批次 106（§98.3）抽成两页共用的
+      `components/character/CharacterGrowthBlock.vue`——**规则只有一份**：
       - 升级 = 手动：经验只累加，达门槛后按钮才可点（两轨任一可升）；点一次每条满足门槛的轨 +1 级；
       - 每升 1 级发 5 点未分配属性点；加点受「等级 × 10」上限约束（`el-input-number` 的 max 已卡好）；
       - 只增不减（不做洗点 / 减点 / 重置）。
+      本页只负责「调哪个端点 + 成功后怎么刷新」；testid 仍是冒烟脚本依赖的 board-growth-* 一组。
     -->
-    <div class="growth-block" data-testid="board-growth">
-      <div class="group-title">升级与属性点</div>
-      <el-descriptions :column="2" border size="small" class="growth-summary">
-        <el-descriptions-item label="未分配属性点">
-          <span data-testid="board-growth-attr-point">{{ growthAttrPoint }}</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="属性上限（等级 × 10）">
-          <span data-testid="board-growth-attr-cap">{{ nz(growthAttrCap) }}</span>
-        </el-descriptions-item>
-      </el-descriptions>
-
-      <div class="growth-attr-grid">
-        <div v-for="row in growthAttrRows" :key="row.code" class="growth-attr-cell">
-          <div class="attr-label">{{ row.label }}</div>
-          <div class="attr-value" :data-testid="`board-growth-attr-${row.code}`">
-            {{ pair(row.current, growthAttrCap) }}
-          </div>
-          <el-input-number
-            v-model="attrInputs[row.key]"
-            :min="0"
-            :max="maxAttrDelta(row.key)"
-            :precision="0"
-            :step="1"
-            :disabled="!attrsReady || !activeBoardCharacter"
-            size="small"
-            controls-position="right"
-            :data-testid="`board-growth-input-${row.code}`"
-          />
-        </div>
-      </div>
-
-      <div class="growth-actions">
-        <el-button
-          type="primary"
-          :loading="growthActing"
-          :disabled="!canLevelUp"
-          data-testid="board-level-up"
-          @click="doLevelUp"
-        >
-          升级
-        </el-button>
-        <el-button
-          type="primary"
-          plain
-          :loading="growthActing"
-          :disabled="!canSubmitAttrs"
-          data-testid="board-attr-submit"
-          @click="doAllocateAttrs"
-        >
-          确定加点
-        </el-button>
-      </div>
-
-      <el-alert
-        v-if="growthError"
-        :title="growthError"
-        type="warning"
-        :closable="false"
-        class="alert"
-        data-testid="board-growth-error"
-      />
-      <el-text
-        v-if="activeBoardCharacter && !attrsReady"
-        size="small"
-        type="info"
-        class="growth-note"
-        data-testid="board-growth-note"
-      >
-        该角色卡五项基础属性未初始化，不能加点。
-      </el-text>
-      <el-text v-else size="small" type="info" class="growth-note" data-testid="board-growth-note">
-        每升 1 级 +5 点未分配属性点；加点受「等级 × 10」上限约束；只增不减。
-        经验达门槛后可手动升级（不再自动升级）。
-      </el-text>
-    </div>
+    <CharacterGrowthBlock
+      ref="growthRef"
+      mode="campaign"
+      :attrs="growthAttrs"
+      :attr-point="growthAttrPoint"
+      :attr-cap="growthAttrCap"
+      :level-up-enabled="canLevelUp"
+      :editable="!!campaignId && !!activeBoardCharacter"
+      :busy="growthActing"
+      :error="growthError"
+      @level-up="doLevelUp"
+      @allocate="doAllocateAttrs"
+    />
 
     <!--
       批次 57（契约 §61.1 第 2 条）：状态页的**天赋 / 技能只读列表**。
@@ -946,34 +809,7 @@ defineExpose({ reload: load })
 .picker-select {
   width: 220px;
 }
-/* ：升级与属性点块（五项基础属性「当前 / 上限」+ 加点输入） */
-.growth-block {
-  margin-bottom: 10px;
-}
-.growth-summary {
-  margin-top: 4px;
-}
-.growth-attr-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 8px;
-  margin-top: 8px;
-}
-.growth-attr-cell {
-  padding: 6px 8px;
-  background: #f8fafc;
-  border-radius: 6px;
-}
-.growth-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-}
-.growth-note {
-  display: block;
-  margin-top: 8px;
-}
+/* ：升级与属性点块的样式已随组件搬到 components/character/CharacterGrowthBlock.vue（scoped） */
 /* ：天赋 / 技能只读列表（横向排布，窄屏自然折行） */
 .ability-block {
   margin-bottom: 10px;

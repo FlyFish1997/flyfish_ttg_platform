@@ -14,7 +14,8 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 玩家角色卡接口（契约 §14.2）。6 个端点，前缀 **`/api/characters`**：
+ * 玩家角色卡接口（契约 §14.2）。**8 个端点**（批次 106 / §98.1 起多了升级与加点两个），
+ * 前缀 **`/api/characters`**：
  *
  * | 方法 | 路径 | 说明 |
  * |---|---|---|
@@ -24,6 +25,12 @@ import java.util.List;
  * | PUT | `/api/characters/{characterId}` | 编辑（**只身份类字段**） |
  * | POST | `/api/characters/{characterId}/enable` `/disable` | 启用 / 停用 |
  * | POST | `/api/characters/{characterId}/transfer` | 转让给**另一个玩家账号** |
+ * | POST | `/api/characters/{characterId}/level-up` | 战役外手动升级（§98.1，批次 106） |
+ * | POST | `/api/characters/{characterId}/attributes` | 战役外属性点加点（§98.1，批次 106） |
+ *
+ * 最后两行是**批次 106 新增**（契约 §98.1）：规则与战役桌面**完全同一套实现**
+ * （`CharacterProgressService#levelUp` / `#allocateAttributes`），
+ * 差别只在「谁调、判不判战役锁」——判序与日志在 {@link PlayerCharacterProgressService}。
  *
  * ## 为什么与 `/api/npc-characters` 分成两个前缀
  *
@@ -45,9 +52,13 @@ import java.util.List;
 public class PlayerCharacterController {
 
     private final CharacterService characterService;
+    /** 批次 106（契约 §98.1）：战役外升级 / 加点的判序 + 规则复用 + 操作日志实现。 */
+    private final PlayerCharacterProgressService playerCharacterProgressService;
 
-    public PlayerCharacterController(CharacterService characterService) {
+    public PlayerCharacterController(CharacterService characterService,
+                                     PlayerCharacterProgressService playerCharacterProgressService) {
         this.characterService = characterService;
+        this.playerCharacterProgressService = playerCharacterProgressService;
     }
 
     /** 玩家角色卡的建卡等级：固定 1（批次 83 / D104，契约 §80.1 / 业务规则 §36 R2）。 */
@@ -123,5 +134,39 @@ public class PlayerCharacterController {
             @Valid @RequestBody CharacterDtos.TransferPlayerCharacterRequest request) {
         return ApiResponse.ok(characterService.viewOf(characterService.transferToPlayer(
                 characterId, CurrentUser.id(), request.toUserId())));
+    }
+
+    /**
+     * **战役外手动升级**（批次 106，契约 §98.1 / §81.1）：空 body。
+     *
+     * <p>判序（顺序本身是判据）：卡不存在 / 类别不是 {@code PLAYER} → `40406`；
+     * 不是卡主 → `40302`；该卡在**未结束战役**里有 `ACTIVE` 行 → `40960`；
+     * 通过后规则**完全复用** {@code CharacterProgressService#levelUp}（与战役桌面同一条实现）。
+     * 两轨都不可升 → `40958`，一个字段都不写。
+     *
+     * <p>写 `CHAR_LEVEL_UP` 操作日志（`target_type = CHARACTER`、`target_id = characterId`）。
+     * 权限**刻意不挂** {@code Roles.SHOP_OR_ADMIN}：这是玩家操作自己的卡，
+     * 归属判定在 {@link PlayerCharacterProgressService}（挂角色注解会把玩家这条路直接堵死）。
+     */
+    @PostMapping("/{characterId}/level-up")
+    public ApiResponse<CharacterProgressDtos.CharacterProgressView> levelUp(
+            @PathVariable String characterId) {
+        return ApiResponse.ok(playerCharacterProgressService.levelUp(characterId, CurrentUser.id()));
+    }
+
+    /**
+     * **战役外属性点加点**（批次 106，契约 §98.1 / §81.2）：body 五项增量
+     * （每项可空、给了 ≥ 1 的整数、至少一项）。判序与 {@link #levelUp} 同一套；
+     * 点数不足 → `40959`；加后超上限 / 增量非法 / 数值未初始化 → `40000`。
+     *
+     * <p>写 `CHAR_ATTR_ALLOCATE` 操作日志（`target_type = CHARACTER`、`target_id = characterId`）。
+     * 增量解析与战役内**同一份**实现（{@code CharacterAttributeDeltaParser}），不重写第二份。
+     */
+    @PostMapping("/{characterId}/attributes")
+    public ApiResponse<CharacterProgressDtos.CharacterProgressView> allocateAttributes(
+            @PathVariable String characterId,
+            @RequestBody(required = false) CharacterProgressDtos.AttributeAllocationRequest request) {
+        return ApiResponse.ok(playerCharacterProgressService.allocateAttributes(
+                characterId, CurrentUser.id(), request));
     }
 }

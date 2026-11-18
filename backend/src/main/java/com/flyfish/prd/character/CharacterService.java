@@ -178,7 +178,10 @@ public class CharacterService {
                 // 批次 99 第二部分（D122 / 契约 §91.9）：玩家卡在未结束战役里 ACTIVE → 战役外不得调整。
                 // 只有玩家卡会有这个值；NPC 卡恒 false（店家不受限，视图也就不用 false 之外的东西）。
                 CharacterKinds.PLAYER.equals(character.getCharacterKind())
-                        && campaignLockService.isLocked(character.getCharacterId()));
+                        && campaignLockService.isLocked(character.getCharacterId()),
+                // 批次 106（契约 §98.1-a）：角色轨现在能否升级。唯一实现在 progressService
+                // （与 /board 的派生布尔同一个方法，不写第二份门槛公式）。
+                progressService.roleLevelUpAvailable(character.getExp(), character.getLevel()));
     }
 
     /** 数值空值按 0（契约 §88.2 第 1 条/第 3 条）。 */

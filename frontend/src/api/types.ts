@@ -410,6 +410,23 @@ export interface NpcCharacterView {
    * **NPC 卡恒 `false`**（店家 / 管理员不受限）。
    */
   campaignLocked?: boolean
+  /**
+   * **未分配属性点**（批次 106 / 契约 **§98.1-a** 追加第 1 项；`attr_point` 列，`NULL` 按 0，
+   * 与 §88.2 同一口径）。
+   *
+   * 用处唯一：「我的角色卡」详情页的「升级与属性点」区块要显示它，否则只能等点完升级 /
+   * 加点拿到回执才知道有多少点（§98.3 要求区块里直接显示）。
+   * 老后端字段未落地时是 `undefined`，界面按 0 兜底。
+   */
+  attrPoint?: number | null
+  /**
+   * **角色轨现在可升**（批次 106 / 契约 **§98.1-a** 追加第 2 项）：`exp ≥ 累计门槛`
+   * （唯一实现 `CharacterProgressService#roleLevelUpAvailable`，与 `/board` 同一口径）。
+   *
+   * 详情页据此把「升级」按钮置灰；`undefined`（老后端）时**不禁用**、由后端 `40958` 兜底。
+   * 职业轨不参与：玩家卡固定「无职业」（§80.1 / §36 R2），所以详情页不比职业轨的标记。
+   */
+  roleLevelUpAvailable?: boolean
 }
 
 /**
@@ -2612,6 +2629,48 @@ export interface CharacterGrowthView {
   maxStaminaPoint: number | null
 }
 
+/**
+ * **玩家卡战役外**升级 / 加点的回执（契约 **§98.1**，批次 106；接口数 252 → 254）。
+ *
+ * 字段与 {@link CharacterGrowthView}（§81.3，战役内那两个端点）**逐项同形**，只把首项
+ * `campaignCharacterId` 换成 `characterId`——因为这两个端点作用在**实际角色卡**上，
+ * 不在战役上下文里（没有 `campaignId` 参数，操作日志的 `target_type` 也是 `CHARACTER`）。
+ *
+ * 两处为什么分成两个 interface 而不是一个泛型：回执首项的名字就是「这张卡是哪种身份」的
+ * 唯一判据，界面据此决定「刷新本页数值」还是「让父层重拉 `/board`」；合成一个带可选字段的
+ * 形状会让两边都要写「哪个字段可能没有」，反而更容易读错。
+ */
+export interface CharacterProgressView {
+  /** 实际角色卡 id（对应 {@link CharacterGrowthView.campaignCharacterId} 的位置）。 */
+  characterId: string
+  characterName: string | null
+  /** 升级后的角色等级（= {@link levelAfter}，兼容字段）。 */
+  level: number | null
+  levelBefore: number | null
+  levelAfter: number | null
+  /** 角色轨本次升了几级（手动升级一次最多 1 级）。 */
+  levelsGained: number
+  /** 职业轨三项：**无职业 → 三项都是 `null`**（所以职业轨文案也要据此整行不显示）。 */
+  professionLevelBefore: number | null
+  professionLevelAfter: number | null
+  professionLevelsGained: number | null
+  /** 升级后的经验（升级**不扣减**经验；只加不减）。 */
+  exp: number | null
+  professionExp: number | null
+  /** 未分配属性点前后值（`NULL` 按 0 读）。 */
+  attrPointBefore: number | null
+  attrPointAfter: number | null
+  /** 五项基础属性前后快照（加点回执里两者不同；升级回执里通常相同）。 */
+  attrsBefore: BaseAttrsView
+  attrsAfter: BaseAttrsView
+  /** 属性上限 = `等级(空按 0 读) × 10`（五项共用）。 */
+  attrCap: number | null
+  /** 升级 / 加点后按 §4.2 重算的三项上限（**当前值不变**，这里只有上限）。 */
+  maxHealthPoint: number | null
+  maxSpiritPoint: number | null
+  maxStaminaPoint: number | null
+}
+
 /** 战斗详情 = 战斗（10 个字段摊平）+ 参战者。 */
 export interface BattleDetailView extends BattleView {
   participants: BattleParticipantView[]
@@ -3144,7 +3203,7 @@ export interface AbilityShopItemView {
 }
 
 /**
- * 一条「我的待授予」记录（契约 **§68.7** `AbilityGrantView`）。
+ * 一条「我已拥有」记录（契约 **§68.7** `AbilityGrantView`；批次 106 / §98.2 起由「我的待授予」改名）。
  *
  * 购买产生 `PENDING` 行；玩家点「授予到卡」后置 `GRANTED` 并落 `grantedCharacterId` / `grantedAt`。
  * 定义被物理删除时名字 / 图标 / 等级 / 类型出 `null`（**不是错误**，只是回显不了）。
@@ -3157,12 +3216,27 @@ export interface AbilityGrantView {
   iconUrl: string | null
   abilityLevel: number | null
   typeCode: string | null
-  /** 字典 `ABILITY_GRANT_STATUS`：`PENDING` 待授予 / `GRANTED` 已授予。 */
+  /**
+   * 字典 `ABILITY_GRANT_STATUS`（**批次 106 / 契约 §98.2 起语义变了**，码值不变）：
+   * - `PENDING` = **还没授予过任何卡**；
+   * - `GRANTED` = **已至少授予过一张卡**，但**仍可继续授予别的卡**（不再是一次性凭据）。
+   */
   status: 'PENDING' | 'GRANTED'
+  /** **最近一次**授予的卡（`NULL` = 还没授予过）。 */
   grantedCharacterId: string | null
+  /** **最近一次**授予的时间。 */
   grantedAt: string | null
   tradeId: string | null
   createdAt: string
+  /**
+   * 这份凭据**已经授予到**的卡（契约 **§98.2** / 批次 106 追加的第 13 项）。
+   *
+   * 口径：只列**本人名下**、且该卡**现在仍有**这条能力行（技能看 `EQUIPPED`、天赋看 `EFFECTIVE`）；
+   * 按 `characterId` 升序。解除授予后那张卡就不在这里了——可以重新授予（§94.2 第 2 条）。
+   * 新后端**恒非 `null`、空为 `[]`**；这里写成可选只为兼容「字段未落地的老后端」，
+   * 界面统一按空数组处理（`g.grantedCards ?? []`）。
+   */
+  grantedCards?: { characterId: string; characterName: string | null }[]
 }
 
 /**

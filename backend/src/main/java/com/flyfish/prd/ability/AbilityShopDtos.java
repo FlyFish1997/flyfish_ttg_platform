@@ -4,7 +4,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 技能天赋商城与待授予清单的传输对象（接口契约 §68.7）。
+ * 技能天赋商城与清单（「我已拥有」）的传输对象（接口契约 §68.7 / §98.2）。
  *
  * 与项目其它模块一致的纪律：
  *
@@ -12,14 +12,15 @@ import java.util.List;
  *    要求（定义可见且启用 → 定价 → 货币 → 余额），交给框架会把判序从契约手里拿走
  *    （与 `ItemDtos` / `TradeDtos` 同一条理由）。
  * 2. **出参形状按契约原文**：{@link ShopItemView} 的 8 项与 §68.7 的 `AbilityShopItemView` 逐字一致；
- *    {@link GrantView} 的 12 项与 `AbilityGrantView` 逐字一致。定义字段（名称 / 图标 / 等级 / 类型）
+ *    {@link GrantView} 的 12 项与 `AbilityGrantView` 逐字一致，第 13 项 `grantedCards`
+ *    是批次 106（§98.2）追加的。定义字段（名称 / 图标 / 等级 / 类型）
  *    摊平进视图，前端一次请求就能渲染，不必逐行再查定义详情。
  * 3. **`iconUrl` 是生效值、`iconIsDefault` 说它是不是默认图**（默认素材通用规则 §25 R4）：
  *    两者都取自定义视图，商城不重新解析「空白就补默认图」——那正是 `DefaultAssets` 存在要消掉的东西。
  *
  * 定义**物理缺失**时（脏数据 / 定义被直接删库），行视图的 `abilityName` / `iconUrl` /
  * `abilityLevel` / `typeCode` 出 `null` 而不是抛 500（§68.7 明文）：那是一条历史凭据，
- * 不该让整张「我的待授予」表打不开。
+ * 不该让整张「我已拥有」表打不开。
  */
 public final class AbilityShopDtos {
 
@@ -91,12 +92,30 @@ public final class AbilityShopDtos {
     }
 
     /**
-     * 待授予清单的一项（`AbilityGrantView`，12 项）：`{grantId, abilityType, abilityId, abilityName,
-     * iconUrl, abilityLevel, typeCode, status, grantedCharacterId, grantedAt, tradeId, createdAt}`。
+     * 一份凭据「已经授予到」的一张卡：`{characterId, characterName}`（§98.2）。
      *
-     * `grantedCharacterId` / `grantedAt` 为空 = 尚未授予（`PENDING`）；`tradeId` 为空 = 不是买来的。
-     * `iconIsDefault` **不在**这个视图里（§68.7 原文没有它）：待授予清单只需要显示一张图，
-     * 不提供"恢复默认"这类操作，所以不需要区分是不是默认图。
+     * 只列**本人名下、且该卡现在仍拥有这条能力**的卡（技能看 `EQUIPPED`、天赋看 `EFFECTIVE`）：
+     * 解除授予之后这张卡就不算「已授予到」，可以重新授予（§94.2 与 §98.2 同一条口径）。
+     */
+    public record GrantedCardView(String characterId, String characterName) {
+    }
+
+    /**
+     * 我已拥有清单的一项（`AbilityGrantView`，**13 项**）：`{grantId, abilityType, abilityId,
+     * abilityName, iconUrl, abilityLevel, typeCode, status, grantedCharacterId, grantedAt, tradeId,
+     * createdAt, grantedCards}`。
+     *
+     * 前 12 项与 §68.7 原文逐字一致；第 13 项 `grantedCards` 是批次 106（§98.2）**追加**的：
+     * 一份凭据可授予多张卡之后，界面要能显示「已授予 N 张卡」，光有最近一次的
+     * `grantedCharacterId` 不够。
+     *
+     * 语义按 §98.2 的新口径读：
+     * - `status = PENDING` = 还没授予过任何卡；`GRANTED` = **已至少授予过一张卡，仍可继续授予**；
+     * - `grantedCharacterId` / `grantedAt` 记**最近一次**授予的卡与时间，不是「唯一一次」；
+     * - `grantedCards` 按 `characterId` 升序，没有则空数组 `[]`（**不返回 null**：前端不必再判空）。
+     *
+     * `tradeId` 为空 = 不是买来的。`iconIsDefault` **不在**这个视图里（§68.7 原文没有它）：
+     * 清单只需要显示一张图，不提供"恢复默认"这类操作，所以不需要区分是不是默认图。
      */
     public record GrantView(
             String grantId,
@@ -110,6 +129,7 @@ public final class AbilityShopDtos {
             String grantedCharacterId,
             LocalDateTime grantedAt,
             String tradeId,
-            LocalDateTime createdAt) {
+            LocalDateTime createdAt,
+            List<GrantedCardView> grantedCards) {
     }
 }

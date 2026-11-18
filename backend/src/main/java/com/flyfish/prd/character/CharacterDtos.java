@@ -451,7 +451,25 @@ public final class CharacterDtos {
              * 标记；真正拒绝的是服务端（`40960`），字段只用于「点不出必然失败的操作」。
              * **NPC 卡恒 `false`**（店家 / 管理员不受限，本批也不给 NPC 卡加这个锁）。
              */
-            boolean campaignLocked) {
+            boolean campaignLocked,
+            /**
+             * **未分配属性点**（批次 106，契约 §98.1-a）：`T_CHARACTER.attr_point` 的读侧值，
+             * **NULL 按 0**（与 §88.2 第 1 条同一读法：积在列里、视图给 0）。
+             *
+             * <p>为什么加它：玩家卡详情页要显示「未分配属性点 N」并据此决定「确定加点」能不能点，
+             * 否则每张卡都要再问一次其它接口。它是**列值的直读**，不是推导值——
+             * 发放规则（每升 1 级 +5）的唯一实现在 {@code CharacterProgressService}。
+             */
+            Integer attrPoint,
+            /**
+             * **角色轨现在能否升级**（批次 106，契约 §98.1-a）：`exp ≥ 累计门槛` → `true`。
+             * **恒非 null**（不可升是 `false`，不是 null）。
+             *
+             * <p>唯一实现在 {@code CharacterProgressService#roleLevelUpAvailable(exp, level)}——
+             * 与战役桌面 `/board` 的 `roleLevelUpAvailable` **同一个方法**（禁止第二份门槛公式）。
+             * 前端据它决定详情页「升级」按钮是否可点；真正拒绝的仍是服务端（`40958`）。
+             */
+            Boolean roleLevelUpAvailable) {
 
         /**
          * 装配视图（契约 §45.3；体力两项契约 §60.1 第 2 条；立绘两项 §4.2；
@@ -477,7 +495,8 @@ public final class CharacterDtos {
                                           Integer professionExpToNextLevel,
                                           Integer staminaPoint, Integer maxStaminaPoint,
                                           Integer actionPointCap, Integer maxMindPoint,
-                                          Integer maxProfessionPoint, boolean campaignLocked) {
+                                          Integer maxProfessionPoint, boolean campaignLocked,
+                                          boolean roleLevelUpAvailable) {
             // （批次 95，契约 §88.2）：等级 NULL 按 0；派生两项随之为 0（不再返回 null）
             int levelValue = entity.getLevel() == null ? 0 : Math.max(0, entity.getLevel());
             // 立绘：列里存的是用户填的值，生效值在这里换算（契约 §4.3「只在读侧解析」）
@@ -512,7 +531,11 @@ public final class CharacterDtos {
                     // （批次 98）：职业点上限（推导值，由 CharacterCapService#professionCapOf 算好传入）
                     maxProfessionPoint,
                     // （批次 99 第二部分）：战役锁（判定在 CharacterCampaignLockService，由 viewOf 传入）
-                    campaignLocked);
+                    campaignLocked,
+                    // （批次 106，契约 §98.1-a）：未分配属性点（列直读、NULL 按 0）与角色轨可升布尔
+                    //（可升判定唯一实现在 CharacterProgressService#roleLevelUpAvailable，由 viewOf 算好传入）
+                    nonNull(entity.getAttrPoint()),
+                    roleLevelUpAvailable);
         }
 
         /** 属性上限 = `等级 × 10`（等级按 0 读；极大等级收敛到 `Integer.MAX_VALUE`）。 */

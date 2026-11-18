@@ -13,14 +13,20 @@ import type { AbilityGrantView, AbilityShopItemView, PlayerCharacterView } from 
  * 1. **上方：本组可买的技能 / 天赋**（`GET /api/ability-shop/prices`）——
  *    只含启用定义（且在调用者可见范围内，§68.4 同口径）+ 启用价格行 + 本组状态正常店家；
  *    同一 `(定义, 货币)` 取**最低单价**；**无价不出现**。所以「未定价」的表现是**它不在列表里**；
- * 2. **下方：我的待授予**（`GET /api/ability-grants`）+「授予到卡」弹窗——
- *    买来的先入清单（`PENDING`），再由**玩家自己**授予自己名下的一张卡（§68.1 口径 4）。
+ * 2. **下方：我已拥有**（`GET /api/ability-grants`）+「授予到卡」弹窗——
+ *    买到的凭据先落这里，再由**玩家自己**授予自己名下的卡（§68.1 口径 4）。
  *
  * 口径（照抄契约，别在页面里另解释）：
- * - **购买不判组闸**（§68.5）：买来的只是「待授予」凭据；越权在**授予**时按卡主组拒绝（`40308`）；
+ * - **购买不判组闸**（§68.5）：买到的只是凭据；越权在**授予**时按卡主组拒绝（`40308`）；
  * - 购买扣的是**本人仓库**里的货币（`40927` = 不够），数量恒 1（§68.11 不做批量 / 购物车）；
- * - 授予判序：行属于本人（`40430`）→ 行 `PENDING`（`40954`）→ 目标卡是自己名下（`40406` / `40302`）
- *   → 定义仍启用（`40000`）→ 组闸（`40308`）→ 已拥有（`40934`）；
+ * - **批次 106 / §98.2 起凭据不再是「一次性」**：一份凭据可以反复授予**自己名下任意多张卡**，
+ *   同一张卡不能重复（`40934`）。所以「授予到卡」按钮**始终可点**，不再有「已用掉」这个终态：
+ *   `PENDING` = 还没授予过任何卡，`GRANTED` = 已至少授予过一张（仍可继续授予别的卡），
+ *   `grantedCharacterId` / `grantedAt` 记**最近一次**；
+ * - 授予判序（§98.2）：行属于本人（`40430`）→ 目标卡是自己名下（`40406` / `40302`）
+ *   → 定义仍启用（`40000`）→ 组闸（`40308`）→ **这张卡已拥有该能力**（`40934`）→ 落行；
+ * - 弹窗里**已经拥有该能力的卡置灰并标「已拥有」**（依据是每行的 `grantedCards`，
+ *   不是前端自己猜）——这样一次授予不会点出一个必然 `40934` 的请求；
  * - 角色卡**只能选自己名下的**（`characterApi.listMine`），不做「替别人授予」。
  *
  * 路由：`/ability-shop`，`meta.playerOnly`（店家 / 管理员敲 URL 会被守卫挡回自己首页）。
@@ -47,7 +53,7 @@ function typeLabelOf(row: { abilityType: 'SKILL' | 'TALENT'; typeCode: string | 
   return dict.label(dictType, row.typeCode) || row.typeCode
 }
 
-/** 待授予状态 → 中文。字典 `ABILITY_GRANT_STATUS`（`PENDING` 待授予 / `GRANTED` 已授予）。 */
+/** 凭据状态 → 中文。字典 `ABILITY_GRANT_STATUS`（码值不变，§98.2 只改语义：见下）。 */
 function grantStatusLabel(code: string | null | undefined): string {
   if (!code) {
     return '—'
@@ -55,7 +61,11 @@ function grantStatusLabel(code: string | null | undefined): string {
   return dict.label('ABILITY_GRANT_STATUS', code) || code
 }
 
-/** 待授予状态的标签色：待授予 = 警告（还得去做一步），已授予 = 成功。 */
+/**
+ * 凭据状态的标签色（§98.2 新语义下**不是终态标记**）：
+ * - `PENDING` = 还没授予过任何卡 → 警告色（还得去做一步）；
+ * - `GRANTED` = 已至少授予过一张卡 → 成功色（但**仍可继续授予别的卡**，见「授予到卡」始终可点）。
+ */
 function grantStatusTag(code: string | null | undefined): 'success' | 'warning' | 'info' {
   if (code === 'GRANTED') {
     return 'success'
@@ -150,7 +160,7 @@ async function submitBuy(): Promise<void> {
       currencyItemId: buyCurrencyId.value
     })
     ElMessage.success(
-      `已购买「${target.abilityName ?? target.abilityId}」，扣 ${resp.paidAmount}（已进「我的待授予」，下一步授予到卡）`
+      `已购买「${target.abilityName ?? target.abilityId}」，扣 ${resp.paidAmount}（已进「我已拥有」，下一步授予到卡）`
     )
     buyVisible.value = false
     // 购买改变了「待授予」清单；商城价不变，但一起重读保持与服务端同源
@@ -163,7 +173,7 @@ async function submitBuy(): Promise<void> {
   }
 }
 
-// ---------- 我的待授予（下半页）----------
+// ---------- 我已拥有（下半页；§98.2 起由「我的待授予」改名）----------
 
 const grants = ref<AbilityGrantView[]>([])
 const grantsLoading = ref(false)
@@ -185,16 +195,23 @@ async function loadGrants(): Promise<void> {
 }
 
 const grantRowViews = computed(() =>
-  grants.value.map((g) => ({
-    ...g,
-    abilityTypeLabel: abilityTypeLabel(g.abilityType),
-    typeLabel: typeLabelOf(g),
-    statusLabel: grantStatusLabel(g.status),
-    statusTag: grantStatusTag(g.status),
-    isPending: g.status === 'PENDING',
-    grantedAtLabel: fmtTime(g.grantedAt),
-    createdAtLabel: fmtTime(g.createdAt)
-  }))
+  grants.value.map((g) => {
+    // §98.2：这条凭据已经授予到的卡（只列本人名下、且该卡现在仍有这条能力行的）。
+    const cards = g.grantedCards ?? []
+    return {
+      ...g,
+      abilityTypeLabel: abilityTypeLabel(g.abilityType),
+      typeLabel: typeLabelOf(g),
+      statusLabel: grantStatusLabel(g.status),
+      statusTag: grantStatusTag(g.status),
+      /** 已授予到几张卡 + 卡名（行内展示 / tooltip）。 */
+      grantedCount: cards.length,
+      grantedCardNames: cards.map((c) => c.characterName ?? c.characterId),
+      grantedCardsText: cards.length === 0 ? '还没授予到任何卡' : cards.map((c) => c.characterName ?? c.characterId).join('、'),
+      grantedAtLabel: fmtTime(g.grantedAt),
+      createdAtLabel: fmtTime(g.createdAt)
+    }
+  })
 )
 
 // ---------- 授予到卡 ----------
@@ -208,10 +225,43 @@ const grantForm = reactive<{ characterId: string }>({ characterId: '' })
 const granting = ref(false)
 const grantError = ref('')
 
-/** 卡片下拉文案：名字 + 等级（同名卡靠等级区分）。 */
+/**
+ * 这条凭据**已经授予到**的卡 id（§98.2 `grantedCards`）。
+ *
+ * 用途只有一处：弹窗里把这些卡置灰 + 标「已拥有」，让用户点不出一个必然 `40934` 的请求。
+ * 判据**只信后端**（同源是「该卡现在仍有这条能力行」），前端不自己查卡上的能力列表——
+ * 那会变成第二个真源，解除授予之后就会与清单打架。
+ */
+const alreadyOwnedIds = computed(() => new Set((grantTarget.value?.grantedCards ?? []).map((c) => c.characterId)))
+
+/** 这张卡是否已经拥有该能力（已拥有 → 下拉项置灰、不可选）。 */
+function cardOwned(c: PlayerCharacterView): boolean {
+  return alreadyOwnedIds.value.has(c.characterId)
+}
+
+/** 卡片下拉文案：名字 + 等级（同名卡靠等级区分）+ 已拥有标记。 */
 function cardLabel(c: PlayerCharacterView): string {
   const level = c.level === null || c.level === undefined ? '' : ` · 等级 ${c.level}`
-  return `${c.characterName || c.characterId}${level}`
+  const owned = cardOwned(c) ? ' · 已拥有' : ''
+  return `${c.characterName || c.characterId}${level}${owned}`
+}
+
+/**
+ * 选中一张卡：已拥有的卡直接拦下（后端也会 `40934`，这里只是不让点出一个必然失败的请求）。
+ */
+function onGrantCardPicked(characterId: string): void {
+  const picked = cards.value.find((c) => c.characterId === characterId)
+  if (picked && cardOwned(picked)) {
+    grantForm.characterId = ''
+    grantError.value = `「${picked.characterName || picked.characterId}」已经拥有这个技能 / 天赋了，换一张卡（40934）`
+    return
+  }
+  grantError.value = ''
+}
+
+/** 可选的第一张卡：跳过已拥有的（全部已拥有时留空，按钮禁用）。 */
+function firstSelectableCardId(): string {
+  return cards.value.find((c) => !cardOwned(c))?.characterId ?? ''
 }
 
 async function openGrant(row: AbilityGrantView): Promise<void> {
@@ -223,7 +273,7 @@ async function openGrant(row: AbilityGrantView): Promise<void> {
   cardsError.value = ''
   try {
     cards.value = (await characterApi.listMine()) ?? []
-    grantForm.characterId = cards.value[0]?.characterId ?? ''
+    grantForm.characterId = firstSelectableCardId()
   } catch (e) {
     cards.value = []
     cardsError.value = abilityErrText(e)
@@ -231,6 +281,9 @@ async function openGrant(row: AbilityGrantView): Promise<void> {
     cardsLoading.value = false
   }
 }
+
+/** 本人卡里是否还有「没拥有该能力」的卡可授予（没有就明确提示，而不是让人对着灰项发愣）。 */
+const hasSelectableCard = computed(() => cards.value.some((c) => !cardOwned(c)))
 
 const grantTargetName = computed(() => {
   const t = grantTarget.value
@@ -248,20 +301,29 @@ async function submitGrant(): Promise<void> {
     return
   }
   if (!grantForm.characterId) {
-    grantError.value = '请选择要授予到的角色卡（只能选自己名下的卡）'
+    grantError.value = hasSelectableCard.value
+      ? '请选择要授予到的角色卡（只能选自己名下的卡）'
+      : '你名下没有可以再授予的卡了：每张卡都已经拥有这个技能 / 天赋（40934）'
+    return
+  }
+  const picked = cards.value.find((c) => c.characterId === grantForm.characterId)
+  if (picked && cardOwned(picked)) {
+    grantError.value = `「${picked.characterName || picked.characterId}」已经拥有这个技能 / 天赋了，换一张卡（40934）`
     return
   }
   granting.value = true
   try {
     const updated = await abilityGrantApi.grant(target.grantId, grantForm.characterId)
     ElMessage.success(
-      `已把「${updated.abilityName ?? target.abilityId}」授予到卡${updated.grantedAt ? `（${fmtTime(updated.grantedAt)}）` : ''}`
+      `已把「${updated.abilityName ?? target.abilityId}」授予到「${picked?.characterName ?? grantForm.characterId}」` +
+        `（这份凭据还可以继续授予其它卡）`
     )
     grantVisible.value = false
-    // 授予改了「待授予」清单的状态；商城不变，一起重读保持与服务端同源
+    // 授予改了「我已拥有」清单的状态与 grantedCards；商城不变，一起重读保持与服务端同源
     await Promise.all([loadGrants(), loadShop()])
   } catch (e) {
-    // 40430 行不属于本人 / 40954 已用掉 / 40406 40302 卡不是自己的 / 40000 定义停用 / 40308 组闸 / 40934 已拥有
+    // §98.2 判序：40430 行不属于本人 / 40406 40302 卡不是自己的 / 40000 定义停用 /
+    // 40308 组闸 / 40934 这张卡已拥有（40954 自批次 106 起不再抛出）
     grantError.value = abilityErrText(e)
   } finally {
     granting.value = false
@@ -298,7 +360,7 @@ onMounted(() => {
 
       <el-text size="small" type="info" class="note">
         只列**本组可买**（本组店家已定价）的技能与天赋；价格是**本组最低价**，同一项可能有多条货币价。
-        购买扣的是**我的仓库**里的货币，买到的东西先入**「我的待授予」**，下一步再授予到卡。
+        购买扣的是**我的仓库**里的货币，买到的先入下面**「我已拥有」**，下一步再授予到卡（一份凭据可授予多张卡）。
         未定价的技能 / 天赋不会出现在这里（无价不出现）。
       </el-text>
 
@@ -413,11 +475,11 @@ onMounted(() => {
       </div>
     </el-card>
 
-    <!-- ================= 下半页：我的待授予 ================= -->
+    <!-- ================= 下半页：我已拥有（§98.2 改名；原名「我的待授予」） ================= -->
     <el-card class="block">
       <template #header>
         <div class="card-header">
-          <span class="title" data-testid="ability-grant-title">我的待授予</span>
+          <span class="title" data-testid="ability-grant-title">我已拥有</span>
           <div class="actions">
             <el-select
               v-model="grantFilter"
@@ -425,9 +487,10 @@ onMounted(() => {
               data-testid="ability-grant-filter"
               @change="loadGrants"
             >
+              <!-- §98.2 新语义：PENDING = 还没授予过任何卡；GRANTED = 已至少授予过一张（仍可继续授予） -->
               <el-option label="全部" value="" />
-              <el-option label="待授予" value="PENDING" />
-              <el-option label="已授予" value="GRANTED" />
+              <el-option label="还没授予过" value="PENDING" />
+              <el-option label="已授予过" value="GRANTED" />
             </el-select>
             <el-button :loading="grantsLoading" data-testid="ability-grant-refresh" @click="loadGrants">刷新</el-button>
           </div>
@@ -444,8 +507,9 @@ onMounted(() => {
       />
 
       <el-text size="small" type="info" class="note">
-        买到的技能 / 天赋先躺在这里（待授予），点「授予到卡」选一张**自己名下**的卡才算真正装上。
-        只能授予给**同组**的卡（定义来自别的组的店家时后端回 40308）；一条记录只能授予一次（用完回 40954）。
+        买到的技能 / 天赋先躺在这里，点「授予到卡」选一张**自己名下**的卡才算真正装上。
+        一份凭据可以**反复授予给自己名下任意多张卡**（同一张卡不能重复，后端回 40934）；
+        只能授予给**同组**的卡（定义来自别的组的店家时后端回 40308）。
       </el-text>
 
       <el-table v-loading="grantsLoading" :data="grantRowViews" border data-testid="ability-grant-table">
@@ -468,12 +532,24 @@ onMounted(() => {
         </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
+            <!-- §98.2：不是终态标记——GRANTED 之后仍可继续授予别的卡 -->
             <el-tag size="small" :type="row.statusTag" data-testid="ability-grant-row-status">
               {{ row.statusLabel }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="授予时间" width="180">
+        <el-table-column label="已授予卡" min-width="160">
+          <template #default="{ row }">
+            <el-tooltip
+              placement="top"
+              :content="row.grantedCardsText"
+              :disabled="row.grantedCount === 0"
+            >
+              <span data-testid="ability-grant-row-cards">已授予 {{ row.grantedCount }} 张卡</span>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近授予时间" width="180">
           <template #default="{ row }">
             <span data-testid="ability-grant-row-granted-at">{{ row.grantedAtLabel }}</span>
           </template>
@@ -485,8 +561,8 @@ onMounted(() => {
         </el-table-column>
         <el-table-column label="操作" width="130" fixed="right">
           <template #default="{ row }">
+            <!-- §98.2：**始终可点**（凭据可反复授予多张卡，不再有「已用掉」） -->
             <el-button
-              v-if="row.isPending"
               link
               type="primary"
               :data-testid="`ability-grant-to-card-${row.grantId}`"
@@ -494,7 +570,6 @@ onMounted(() => {
             >
               授予到卡
             </el-button>
-            <el-text v-else size="small" type="info" data-testid="ability-grant-used">已用掉</el-text>
           </template>
         </el-table-column>
 
@@ -587,23 +662,41 @@ onMounted(() => {
             placeholder="选择自己的角色卡"
             class="w-full"
             data-testid="ability-grant-card-select"
+            @change="onGrantCardPicked"
           >
+            <!-- §98.2：已拥有该能力的卡置灰 + 标「已拥有」，点不出必然 40934 的请求 -->
             <el-option
               v-for="c in cards"
               :key="c.characterId"
               :label="cardLabel(c)"
               :value="c.characterId"
-            />
+              :disabled="cardOwned(c)"
+            >
+              <span class="card-option">{{ cardLabel(c) }}</span>
+              <el-tag v-if="cardOwned(c)" size="small" type="info" effect="plain" class="card-option-tag">
+                已拥有
+              </el-tag>
+            </el-option>
           </el-select>
           <el-text v-if="!cardsLoading && cards.length === 0" size="small" type="warning" class="tip">
             还没有自己的角色卡：先去「我的角色卡」建一张
+          </el-text>
+          <el-text
+            v-else-if="!cardsLoading && !hasSelectableCard"
+            size="small"
+            type="warning"
+            class="tip"
+            data-testid="ability-grant-all-owned"
+          >
+            名下每张卡都已经拥有这个技能 / 天赋了（40934），换一张卡或换一项
           </el-text>
         </el-form-item>
       </el-form>
 
       <el-text size="small" type="info" class="note">
-        只能授予给**自己名下**的卡；定义来自**别的组**的店家时后端按卡主的组拒绝（40308）；
-        这张卡已经拥有该技能 / 天赋时后端回 40934。授予成功后这条记录就**用掉了**（不可重复使用、不可转让）。
+        只能授予给**自己名下**的卡；定义来自**别的组**的店家时后端按卡主的组拒绝（40308）。
+        授予出去的是**一份凭据可反复使用**的能力：这次授予到卡 A 之后，同一行还能再授予卡 B；
+        同一张卡已经拥有该技能 / 天赋时后端回 40934（上面已置灰的卡就是这类）。
       </el-text>
 
       <el-alert
@@ -620,7 +713,7 @@ onMounted(() => {
         <el-button
           type="primary"
           :loading="granting"
-          :disabled="cardsLoading || !grantForm.characterId"
+          :disabled="cardsLoading || !grantForm.characterId || !hasSelectableCard"
           data-testid="ability-grant-submit"
           @click="submitGrant"
         >
@@ -670,6 +763,17 @@ onMounted(() => {
 }
 .w-full {
   width: 100%;
+}
+.card-option {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-option-tag {
+  margin-left: 8px;
+  flex: none;
 }
 
 /* ---------- 商城卡片区（§68.9 允许卡片感，但只用既有 token）---------- */

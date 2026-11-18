@@ -30457,6 +30457,722 @@ await check(
   }
 )
 
+// =====================================================================================
+// 契约 §98.1 / §98.1-a（批次 106，用户 2026-11-18 拍板 q1 = B）：
+// **玩家卡详情页「升级与属性点」**——战役外升级 / 加点 + 战役锁（判据 146）
+//
+// 造数（全部走既有端点，不新增夹具）：管理员建五项族值全 0 的种族 → 玩家建一张五项各 2 的玩家卡
+//   （合计 = 等级 1 的额度 10）并启用 → 详情页初始读数（未分配点 0；exp 0 < 门槛 100 → 升级禁用）
+//   → 玩家把卡放进本轮战役（在用）→ 店家在战役内补 100 经验 → 玩家把该行**停用**（卡不再被战役锁）
+//   → 刷新详情页后「升级」「确定加点」逐个真点。
+// 负控：合计超过剩余点数 40959、单项 999 加后超上限 40000（§19.3：超上限一律 40000、不新增错误码）、
+//   重新拉进未结束战役 ACTIVE 后两个端点各 40960 且详情页两个按钮禁用 + my-card-progress-locked 可见。
+// 判据纪律：造数走接口，**被判的界面行为**（区块可见 / 两个按钮状态 / 升级 / 加点 / 锁提示）走真浏览器点击。
+// =====================================================================================
+const B106_CARD_NAME = '批次106玩家卡-' + RUN
+const B106_RACE_NAME = '批次106冒烟种族-' + RUN
+const B106_SCENARIO_NAME = '批次106冒烟剧本-' + RUN
+const B106_CHAPTER_NAME = '批次106冒烟章节-' + RUN
+const B106_CAMPAIGN_NAME = '批次106冒烟战役-' + RUN
+const B106_MAP_NAME = '批次106冒烟地图-' + RUN
+
+/** 批次 106：等详情页某个 testid 的文本（trim 后）== 期望值（与 b84WaitStateText 同形）。 */
+async function b106WaitText(target, testId, expected, label) {
+  return b35WaitText(
+    target,
+    target.locator('[data-testid="' + testId + '"]'),
+    (t) => t.trim() === String(expected),
+    label
+  )
+}
+
+/**
+ * 批次 106：给详情页「升级与属性点」区块的某一项填增量
+ * （'my-card-attr-<key>' 挂在 el-input-number 根节点上，真正可填的是它内部的 input）。
+ *
+ * 填完等「确定加点」**真的可点**再往下走：增量 > 0 才会 enable，这一步同时证明 v-model 已生效
+ * （不是「填了但没进 model」的假绿）——与 b84FillAttrDelta 同一条纪律。
+ */
+async function b106FillAttrDelta(pageRef, key, value, submitTestId = 'my-card-attr-submit') {
+  const input = pageRef.locator('[data-testid="my-card-attr-' + key + '"] input')
+  await input.waitFor({ state: 'visible', timeout: 15000 })
+  await input.fill(String(value))
+  await pageRef.waitForFunction(
+    (id) => {
+      const btn = document.querySelector('[data-testid="' + id + '"]')
+      return !!btn && !btn.disabled
+    },
+    submitTestId,
+    { timeout: 15000 }
+  )
+}
+
+/** 契约 §98.2 第 13 项：grantedCards 的 characterId 列表（顺序即后端给的自然序）。 */
+function b106GrantedCardIds(grant) {
+  return (grant && grant.grantedCards ? grant.grantedCards : []).map((card) => card.characterId)
+}
+
+/** 批次 106：按 grantId 读一条凭据（判据只认这一个真源，每次现读，不缓存）。 */
+async function b106GrantOf(pageRef, grantId, label) {
+  const probe = await apiProbe(pageRef, '/api/ability-grants', 'GET')
+  must(
+    probe.status === 200 && probe.body && probe.body.code === 0,
+    label + '：读「我已拥有」清单失败：' + probe.status + '/' + JSON.stringify(probe.body)
+  )
+  const rows = probe.body.data || []
+  const row = rows.find((g) => g.grantId === grantId)
+  must(
+    !!row,
+    label + '：清单里应含凭据 ' + grantId + '：实际 ' + JSON.stringify(rows.map((g) => g.grantId))
+  )
+  return row
+}
+
+await check(
+  '146（批次 106 / 契约 §98.1 / §98.1-a）：玩家卡详情页「升级与属性点」区块可见、未分配属性点 0、经验不足时「升级」禁用 → 战役内补经验并停用解锁 → 刷新后可点「升级」（等级 1→2 / 点数 0→5）→ 力量 +1（点数 5→4 / 力量 2→3），界面与接口双证据；负控点数不足 40959 / 超上限 40000；重新拉进未结束战役 ACTIVE 后两个端点各 40960 且两个按钮禁用 + my-card-progress-locked 可见',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 管理员：一个五项族值全 0 的种族（建卡额度 = 10 + 5 × max(0, 等级 − 1) = 10） ----------
+    const adminSession = await b35NewSession('管理员-批次106')
+    let raceId = ''
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      raceId = await b32CreateRace(adminSession.page, B106_RACE_NAME, {
+        strength: 0,
+        constitution: 0,
+        spirit: 0,
+        agility: 0,
+        charm: 0
+      })
+    } finally {
+      await adminSession.context.close()
+    }
+    must(
+      adminSession.errors.length === 0,
+      '管理员建种族链路不该有未捕获异常：' + adminSession.errors.join(' | ')
+    )
+    must(!!raceId, '判据 146 前置（种族）应已建好')
+
+    // ---------- ② 本轮剧本 / 章节 / 战役（战役由店家开：补经验只有店家能做） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B106_SCENARIO_NAME,
+      chapterName: B106_CHAPTER_NAME,
+      campaignName: B106_CAMPAIGN_NAME,
+      mapName: B106_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId, '判据 146 的战役应已建好：' + JSON.stringify(fresh))
+
+    // ---------- ③ 把演示玩家拉进战役（玩家才有资格往这个战役里放自己的卡：校验 18） ----------
+    const playerUserId = await b69DemoPlayerUserId()
+    await b31Ok(
+      page,
+      '/api/campaigns/' + fresh.campaignId + '/members',
+      'POST',
+      { userId: playerUserId },
+      '把演示玩家拉进批次106战役'
+    )
+
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    let cardId = ''
+    try {
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+
+      // ---------- ④ 玩家建卡（五项各 2 = 等级 1 的额度 10）并启用 ----------
+      const made = await apiProbe(playerPage, '/api/characters', 'POST', {
+        characterName: B106_CARD_NAME,
+        raceId,
+        gender: 'M',
+        strength: 2,
+        constitution: 2,
+        spirit: 2,
+        agility: 2,
+        charm: 2
+      })
+      must(
+        made.status === 200 && made.body && made.body.code === 0,
+        '建玩家卡失败：' + made.status + '/' + JSON.stringify(made.body)
+      )
+      cardId = made.body.data.characterId
+      await b31Ok(playerPage, '/api/characters/' + cardId + '/enable', 'POST', undefined, '启用玩家卡')
+
+      // ---------- ⑤ 详情页初始读数：区块可见、未分配点 0、经验不足 → 「升级」禁用 ----------
+      const detail = await b104OpenPlayerCardDetail(playerPage, B106_CARD_NAME)
+      await detail
+        .locator('[data-testid="my-card-progress-block"]')
+        .waitFor({ state: 'visible', timeout: 15000 })
+      await b106WaitText(playerPage, 'my-card-attr-point', '0', '新建卡的未分配属性点应 0（§98.1-a：attr_point 未发放 → 读 0）')
+      await b106WaitText(playerPage, 'my-card-attr-cap', '10', '等级 1 的属性上限应是 10（等级 × 10）')
+      await b106WaitText(playerPage, 'my-card-attr-value-STRENGTH', '2 / 10', '力量应显示「当前 / 上限」= 2 / 10')
+      await b84WaitButtonState(
+        playerPage,
+        'my-card-level-up',
+        true,
+        'exp 0 < 门槛 100 → roleLevelUpAvailable false → 「升级」应禁用（§98.1-a）'
+      )
+      await b84WaitButtonState(playerPage, 'my-card-attr-submit', true, '还没填增量时「确定加点」应禁用')
+      // 未锁定时区块底部给的是「每升 1 级 +5 点 / 上限 / 只增不减」的常规说明（locked 时换成 my-card-progress-locked）
+      const noteText = (await detail.locator('[data-testid="my-card-progress-note"]').innerText()).trim()
+      must(
+        noteText.includes('每升 1 级 +5 点') && noteText.includes('只增不减'),
+        '未锁定时应显示加点规则说明（my-card-progress-note）：实际「' + noteText + '」'
+      )
+      const initial = (await apiProbe(playerPage, '/api/characters/' + cardId, 'GET')).body.data || {}
+      must(
+        initial.level === 1 &&
+          (initial.exp || 0) === 0 &&
+          (initial.attrPoint || 0) === 0 &&
+          initial.roleLevelUpAvailable === false &&
+          initial.campaignLocked === false,
+        '新建卡的接口真值应是 等级 1 / exp 0 / attrPoint 0 / roleLevelUpAvailable false / campaignLocked false（§98.1-a）：实际 ' +
+          JSON.stringify({
+            level: initial.level,
+            exp: initial.exp,
+            attrPoint: initial.attrPoint,
+            roleLevelUpAvailable: initial.roleLevelUpAvailable,
+            campaignLocked: initial.campaignLocked
+          })
+      )
+      await playerPage.screenshot({ path: path.join(OUT, '146-player-progress-initial.png') })
+
+      // ---------- ⑥ 真实接口路径把经验弄够再解锁：
+      //     玩家把卡放进战役（在用）→ 店家在战役内补 100 经验 → 玩家把该行停用（战役不再锁这张卡） ----------
+      const ccId = await b31PlaceCard(playerPage, fresh.campaignId, cardId, '升级前的玩家卡')
+      const mineRows = await apiProbe(
+        playerPage,
+        '/api/campaigns/' + fresh.campaignId + '/characters/mine',
+        'GET'
+      )
+      const mineRow = (mineRows.body.data || []).find((r) => r.campaignCharacterId === ccId)
+      must(
+        mineRow && mineRow.status === 'ACTIVE',
+        '刚放进战役的玩家卡应在用（R6）：实际 ' + JSON.stringify(mineRow)
+      )
+      const inCampaign = (await apiProbe(playerPage, '/api/characters/' + cardId, 'GET')).body.data || {}
+      must(
+        inCampaign.campaignLocked === true,
+        '在未结束战役里 ACTIVE 的卡，视图 campaignLocked 应为 true（§91.9）：实际 ' + JSON.stringify(inCampaign.campaignLocked)
+      )
+      const expAdjust = await b84AdjustExp(page, fresh.campaignId, ccId, 100, '批次106冒烟补100')
+      must(
+        expAdjust.expAwarded === 100 && expAdjust.expNow === 100,
+        '补 100 经验后回执应是 +100 / 现在 100：实际 ' +
+          JSON.stringify({ expAwarded: expAdjust.expAwarded, expNow: expAdjust.expNow })
+      )
+      await b31Ok(
+        playerPage,
+        '/api/campaigns/' + fresh.campaignId + '/characters/' + ccId + '/deactivate',
+        'POST',
+        undefined,
+        '停用战役里的这张玩家卡'
+      )
+      const unlocked = (await apiProbe(playerPage, '/api/characters/' + cardId, 'GET')).body.data || {}
+      must(
+        unlocked.exp === 100 && unlocked.roleLevelUpAvailable === true && unlocked.campaignLocked === false,
+        '停用该行后卡应解锁且经验到位：exp 100 / roleLevelUpAvailable true / campaignLocked false（§98.1 判序 3）：实际 ' +
+          JSON.stringify({
+            exp: unlocked.exp,
+            roleLevelUpAvailable: unlocked.roleLevelUpAvailable,
+            campaignLocked: unlocked.campaignLocked
+          })
+      )
+
+      // ---------- ⑦ 刷新详情页 → 「升级」可点 → 等级 1→2、未分配点 0→5 ----------
+      await b104OpenPlayerCardDetail(playerPage, B106_CARD_NAME)
+      await b84WaitButtonState(
+        playerPage,
+        'my-card-level-up',
+        false,
+        'exp 100 ≥ 门槛 100 → 刷新详情页后「升级」应可点（§98.1-a）'
+      )
+      const levelUp = await b84ClickGrowth(
+        playerPage,
+        'my-card-level-up',
+        // 只认详情页那个端点 /api/characters/{id}/level-up（不误命中战役内 {ccid}/level-up）
+        /^\/api\/characters\/[^/]+\/level-up$/,
+        '详情页点升级'
+      )
+      must(
+        levelUp.levelBefore === 1 && levelUp.levelAfter === 2 && levelUp.levelsGained === 1,
+        '一次点击只升 1 级：应 1 → 2 / levelsGained 1，实际 ' +
+          JSON.stringify({
+            levelBefore: levelUp.levelBefore,
+            levelAfter: levelUp.levelAfter,
+            levelsGained: levelUp.levelsGained
+          })
+      )
+      must(
+        levelUp.attrPointBefore === 0 && levelUp.attrPointAfter === 5,
+        '角色轨每升 1 级发 5 点：未分配属性点应 0 → 5，实际 ' +
+          JSON.stringify({ attrPointBefore: levelUp.attrPointBefore, attrPointAfter: levelUp.attrPointAfter })
+      )
+      must(
+        levelUp.attrCap === 20 && levelUp.attrsAfter.strength === 2,
+        '升级只重算上限、不涨属性：attrCap 应 20 / 力量仍 2，实际 ' +
+          JSON.stringify({ attrCap: levelUp.attrCap, strengthAfter: levelUp.attrsAfter.strength })
+      )
+      await b106WaitText(playerPage, 'my-card-detail-level', '2', '升级后详情页等级应就地同步为 2')
+      await b106WaitText(playerPage, 'my-card-attr-point', '5', '升级后未分配属性点应同步为 5')
+      await b106WaitText(playerPage, 'my-card-attr-cap', '20', '等级 2 的属性上限应同步为 20')
+      await b106WaitText(playerPage, 'my-card-attr-value-STRENGTH', '2 / 20', '升级后力量仍「2 / 20」')
+      const afterLevelUp = (await apiProbe(playerPage, '/api/characters/' + cardId, 'GET')).body.data || {}
+      must(
+        afterLevelUp.level === 2 &&
+          afterLevelUp.attrPoint === 5 &&
+          afterLevelUp.attrCap === 20 &&
+          afterLevelUp.roleLevelUpAvailable === false,
+        '接口回读应与回执一致：等级 2 / attrPoint 5 / attrCap 20 / roleLevelUpAvailable false（exp 100 < 等级 2→3 门槛 300）：实际 ' +
+          JSON.stringify({
+            level: afterLevelUp.level,
+            attrPoint: afterLevelUp.attrPoint,
+            attrCap: afterLevelUp.attrCap,
+            roleLevelUpAvailable: afterLevelUp.roleLevelUpAvailable
+          })
+      )
+
+      // ---------- ⑧ 五项里填一项 1 → 「确定加点」→ 点数 5→4、力量 2→3 ----------
+      await b106FillAttrDelta(playerPage, 'strength', 1)
+      const allocate = await b84ClickGrowth(
+        playerPage,
+        'my-card-attr-submit',
+        /^\/api\/characters\/[^/]+\/attributes$/,
+        '详情页确定加点'
+      )
+      must(
+        allocate.attrPointBefore === 5 && allocate.attrPointAfter === 4,
+        '加点后未分配属性点应 5 → 4，实际 ' +
+          JSON.stringify({ before: allocate.attrPointBefore, after: allocate.attrPointAfter })
+      )
+      must(
+        allocate.attrsBefore.strength === 2 && allocate.attrsAfter.strength === 3,
+        '加点后力量应 2 → 3，实际 ' +
+          JSON.stringify({ before: allocate.attrsBefore.strength, after: allocate.attrsAfter.strength })
+      )
+      must(allocate.attrCap === 20, '加点不改变属性上限（仍 20）：实际 ' + JSON.stringify(allocate.attrCap))
+      await b106WaitText(playerPage, 'my-card-attr-point', '4', '加点后详情页未分配属性点应同步为 4')
+      await b106WaitText(playerPage, 'my-card-attr-value-STRENGTH', '3 / 20', '加点后力量应同步为「3 / 20」')
+      const afterAllocate = (await apiProbe(playerPage, '/api/characters/' + cardId, 'GET')).body.data || {}
+      must(
+        afterAllocate.attrPoint === 4 && afterAllocate.strength === 3,
+        '接口回读应是 attrPoint 4 / strength 3：实际 ' +
+          JSON.stringify({ attrPoint: afterAllocate.attrPoint, strength: afterAllocate.strength })
+      )
+      await playerPage.screenshot({ path: path.join(OUT, '146-player-progress.png') })
+
+      // ---------- ⑨ 负控：点数不足 40959 / 加后超上限 40000（业务规则 §19.3：超上限一律 40000） ----------
+      //   判序：后端先逐项判「加后 > 等级 × 10」（addDelta）、再判合计点数不足（CharacterProgressService#allocateAttributes），
+      //   所以「超过剩余点数」必须写成每项都没超上限的组合：力量 +3 / 体质 +3 合计 6 > 剩 4 点。
+      const notEnough = await apiProbe(playerPage, '/api/characters/' + cardId + '/attributes', 'POST', {
+        strength: 3,
+        constitution: 3
+      })
+      must(
+        notEnough.status === 409 && notEnough.body && notEnough.body.code === 40959,
+        '合计超过剩余点数必须 409/40959：实际 ' + notEnough.status + '/' + JSON.stringify(notEnough.body)
+      )
+      const overCap = await apiProbe(playerPage, '/api/characters/' + cardId + '/attributes', 'POST', {
+        strength: 999
+      })
+      must(
+        overCap.status === 400 && overCap.body && overCap.body.code === 40000,
+        '加后超过「等级 × 10」必须 400/40000（§19.3）：实际 ' + overCap.status + '/' + JSON.stringify(overCap.body)
+      )
+      const afterDenials = (await apiProbe(playerPage, '/api/characters/' + cardId, 'GET')).body.data || {}
+      must(
+        afterDenials.attrPoint === 4 && afterDenials.strength === 3 && afterDenials.constitution === 2,
+        '两次被拒都必须整笔回滚（attrPoint 仍 4 / 力量仍 3 / 体质仍 2）：实际 ' +
+          JSON.stringify({
+            attrPoint: afterDenials.attrPoint,
+            strength: afterDenials.strength,
+            constitution: afterDenials.constitution
+          })
+      )
+
+      // ---------- ⑩ 战役锁：再把这行启用回 ACTIVE → 两个端点各 409/40960、详情页两个按钮禁用 ----------
+      await b31Ok(
+        playerPage,
+        '/api/campaigns/' + fresh.campaignId + '/characters/' + ccId + '/activate',
+        'POST',
+        undefined,
+        '把这张卡重新启用到战役里'
+      )
+      const lockedLevelUp = await apiProbe(playerPage, '/api/characters/' + cardId + '/level-up', 'POST', undefined)
+      must(
+        lockedLevelUp.status === 409 && lockedLevelUp.body && lockedLevelUp.body.code === 40960,
+        '卡在未结束战役里 ACTIVE 时，战役外升级必须 409/40960（§98.1 判序 3）：实际 ' +
+          lockedLevelUp.status + '/' + JSON.stringify(lockedLevelUp.body)
+      )
+      const lockedAllocate = await apiProbe(playerPage, '/api/characters/' + cardId + '/attributes', 'POST', {
+        strength: 1
+      })
+      must(
+        lockedAllocate.status === 409 && lockedAllocate.body && lockedAllocate.body.code === 40960,
+        '卡在未结束战役里 ACTIVE 时，战役外加点必须 409/40960（§98.1 判序 3）：实际 ' +
+          lockedAllocate.status + '/' + JSON.stringify(lockedAllocate.body)
+      )
+      const lockedDetail = await b104OpenPlayerCardDetail(playerPage, B106_CARD_NAME)
+      const lockedNote = lockedDetail.locator('[data-testid="my-card-progress-locked"]')
+      await lockedNote.waitFor({ state: 'visible', timeout: 15000 })
+      const lockedText = (await lockedNote.innerText()).trim()
+      must(lockedText.includes('战役中'), '战役锁提示应说明「战役中」：实际「' + lockedText + '」')
+      await b84WaitButtonState(playerPage, 'my-card-level-up', true, '战役中「升级」应禁用（§98.1 判序 3）')
+      await b84WaitButtonState(playerPage, 'my-card-attr-submit', true, '战役中「确定加点」应禁用（§98.1 判序 3）')
+      await playerPage.screenshot({ path: path.join(OUT, '146-player-progress-locked.png') })
+
+      must(
+        playerErrors.length === 0,
+        '详情页升级 / 加点这条链路不该有未捕获异常：' + playerErrors.join(' | ')
+      )
+    } finally {
+      await playerContext.close()
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '判据 146 的店家侧链路不该有未捕获异常：' + errs.join(' | '))
+  }
+)
+
+// =====================================================================================
+// 契约 §98.2（批次 106，用户 2026-11-18 拍板 q3 = A）：**一份凭据可授予多张卡**（判据 147）
+//
+// 造数（全走既有端点）：店家建技能定义 + 货币物品 + 给它定价 → 玩家买下（拿到 grantId）→
+//   玩家名下建两张玩家卡 A / B（同一轮，名字带 RUN 唯一）。
+// 判据：授予到 A → 200（grantedCards 含 A、「已授予 1 张卡」）→ **同一凭据再授予到 B → 200**
+//   （本批核心；旧实现会给 40954）、grantedCards = [A, B]（按 characterId 升序）、「已授予 2 张卡」
+//   → 同一张卡 A 再授予 → 40934 → 在 B 上解除授予（§94.2 的 revoke）→ grantedCards 只剩 A。
+// 负控：行不属于本人 / 不存在 → 40430；授予到别人名下的卡 → 40302（判序在定义与组闸之前）。
+// 判据纪律：造数与授予动作走接口（本批的核心就是"同一凭据能否二次授予"，接口真值最直接），
+//   界面只断言**用户看到的那一行文案**（「已授予 N 张卡」）与接口读数一致。
+// =====================================================================================
+const B107_SKILL_NAME = '批次107冒烟技能-' + RUN
+const B107_CURRENCY_NAME = '批次107冒烟货币-' + RUN
+const B107_CARD_A = '批次107玩家卡A-' + RUN
+const B107_CARD_B = '批次107玩家卡B-' + RUN
+const B107_RACE_NAME = '批次107冒烟种族-' + RUN
+
+/** 批次 107：按技能名取「我已拥有」里那一行（名字带 RUN，全局唯一）。 */
+function b107GrantRow(pageRef, skillName) {
+  return pageRef
+    .locator('[data-testid="ability-grant-table"] .el-table__row')
+    .filter({ hasText: skillName })
+    .first()
+}
+
+/** 批次 107：打开「技能天赋商城」并等「我已拥有」表格出现。 */
+async function b107OpenShopPage(pageRef) {
+  await pageRef.goto(BASE + '/ability-shop', { waitUntil: 'domcontentloaded' })
+  await pageRef.locator('[data-testid="ability-shop-title"]').waitFor({ state: 'visible', timeout: 20000 })
+  await pageRef.locator('[data-testid="ability-grant-table"]').waitFor({ state: 'visible', timeout: 20000 })
+}
+
+/** 批次 107：等「我已拥有」某行的「已授予 N 张卡」文案到期望值（表格异步刷新，不读一次就断言）。 */
+async function b107WaitGrantedCardsText(pageRef, skillName, expected, label) {
+  return b35WaitText(
+    pageRef,
+    b107GrantRow(pageRef, skillName).locator('[data-testid="ability-grant-row-cards"]'),
+    (t) => t.trim() === expected,
+    label
+  )
+}
+
+await check(
+  '147（批次 106 / 契约 §98.2）：店家建技能 + 定价 → 玩家买下 → 授予到卡 A（200 / grantedCards 含 A / 界面「已授予 1 张卡」）→ **同一凭据再授予到卡 B 仍 200**（旧实现 40954）、grantedCards = [A, B] 按 characterId 升序、界面「已授予 2 张卡」→ 同一张卡 A 再授予 409/40934 → 在 B 上解除授予后 grantedCards 只剩 A；负控 404/40430 与 403/40302',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 店家：技能定义 + 货币物品 + 定价（§68.9 / §68.6 的既有端点） ----------
+    const skillId = await b30CreateSkill(page, B107_SKILL_NAME)
+    must(!!skillId, '判据 147 前置（技能定义）应已建好')
+    const currency = await b25CreateItem(page, {
+      itemName: B107_CURRENCY_NAME,
+      itemType: 'CURRENCY',
+      isCurrency: 1,
+      armorPart: null,
+      volume: 0,
+      capacity: null,
+      itemDesc: null,
+      effectDesc: null,
+      stackable: 1,
+      effects: []
+    })
+    must(!!currency.itemId, '判据 147 前置（货币物品）应已建好')
+    const priced = await apiProbe(page, '/api/skills/' + skillId + '/prices/' + currency.itemId, 'PUT', {
+      price: 1
+    })
+    must(
+      priced.status === 200 && priced.body && priced.body.code === 0,
+      '给批次107技能定价应成功：' + priced.status + '/' + JSON.stringify(priced.body)
+    )
+    const priceProbe = await apiProbe(page, '/api/skills/' + skillId + '/prices', 'GET')
+    must(
+      priceProbe.status === 200 && (priceProbe.body.data || []).some((r) => r.price === 1),
+      '定价后价格行应落库且为启用：' + priceProbe.status + '/' + JSON.stringify(priceProbe.body)
+    )
+
+    // ---------- ② 管理员：一个五项族值全 0 的种族（两张玩家卡按「等级 1 额度 10」建数值） ----------
+    const adminSession = await b35NewSession('管理员-批次107')
+    let raceId = ''
+    try {
+      await loginOn(adminSession.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
+      raceId = await b32CreateRace(adminSession.page, B107_RACE_NAME, {
+        strength: 0,
+        constitution: 0,
+        spirit: 0,
+        agility: 0,
+        charm: 0
+      })
+    } finally {
+      await adminSession.context.close()
+    }
+    must(adminSession.errors.length === 0, '管理员建种族链路不该有未捕获异常：' + adminSession.errors.join(' | '))
+
+    // ---------- ③ 给演示玩家的仓库发本批货币（购买扣的是本人仓库，§68.7） ----------
+    const playerUserId = await b69DemoPlayerUserId()
+    await b24ShopGrant(page, playerUserId, currency.itemId, 5)
+
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+
+      // ---------- ④ 玩家名下造两张玩家卡 A / B（等级 1、五项各 2 = 额度 10） ----------
+      const cardIds = {}
+      for (const [key, cardName] of [
+        ['A', B107_CARD_A],
+        ['B', B107_CARD_B]
+      ]) {
+        const made = await apiProbe(playerPage, '/api/characters', 'POST', {
+          characterName: cardName,
+          raceId,
+          gender: 'M',
+          strength: 2,
+          constitution: 2,
+          spirit: 2,
+          agility: 2,
+          charm: 2
+        })
+        must(
+          made.status === 200 && made.body && made.body.code === 0,
+          '建玩家卡 ' + cardName + ' 失败：' + made.status + '/' + JSON.stringify(made.body)
+        )
+        cardIds[key] = made.body.data.characterId
+        await b31Ok(
+          playerPage,
+          '/api/characters/' + cardIds[key] + '/enable',
+          'POST',
+          undefined,
+          '启用玩家卡 ' + cardName
+        )
+      }
+      must(
+        !!cardIds.A && !!cardIds.B && cardIds.A !== cardIds.B,
+        '两张玩家卡应是两个不同的 characterId：' + JSON.stringify(cardIds)
+      )
+
+      // ---------- ⑤ 玩家购买 → 拿到 grantId（购买不判组闸，§68.5） ----------
+      const bought = await apiProbe(playerPage, '/api/ability-shop/buy', 'POST', {
+        abilityType: 'SKILL',
+        abilityId: skillId,
+        currencyItemId: currency.itemId
+      })
+      must(
+        bought.status === 200 && bought.body && bought.body.code === 0,
+        '玩家购买技能失败：' + bought.status + '/' + JSON.stringify(bought.body)
+      )
+      const grantId = bought.body.data.grantId
+      must(!!grantId, '购买回执应带 grantId：' + JSON.stringify(bought.body.data))
+      const freshGrant = await b106GrantOf(playerPage, grantId, '购买后')
+      must(
+        freshGrant.status === 'PENDING' && b106GrantedCardIds(freshGrant).length === 0,
+        '新买的凭据应是 PENDING 且 grantedCards 为空（§98.2）：实际 ' +
+          JSON.stringify({ status: freshGrant.status, grantedCards: freshGrant.grantedCards })
+      )
+
+      // ---------- ⑥ 授予到卡 A → 200；grantedCards 含 A；界面「已授予 1 张卡」 ----------
+      const grantA = await apiProbe(playerPage, '/api/ability-grants/' + grantId + '/grant', 'POST', {
+        characterId: cardIds.A
+      })
+      must(
+        grantA.status === 200 && grantA.body && grantA.body.code === 0,
+        '授予到卡 A 应 200：' + grantA.status + '/' + JSON.stringify(grantA.body)
+      )
+      must(
+        JSON.stringify(b106GrantedCardIds(grantA.body.data)) === JSON.stringify([cardIds.A]),
+        '授予到 A 后 grantedCards 应恰为 [A]：实际 ' + JSON.stringify(grantA.body.data.grantedCards)
+      )
+      await b107OpenShopPage(playerPage)
+      await b107WaitGrantedCardsText(
+        playerPage,
+        B107_SKILL_NAME,
+        '已授予 1 张卡',
+        '授予到 A 后「我已拥有」行内应显示「已授予 1 张卡」（§98.2）'
+      )
+      const rowAfterA = b107GrantRow(playerPage, B107_SKILL_NAME)
+      // 字典 ABILITY_GRANT_STATUS 的 GRANTED 文案是「已授予」（schema 种子），不是「已用掉」（§98.2 删掉了那个终态）。
+      // 读的是**这一行自己的**状态格：全局 testid 会命中别的行。
+      await b35WaitText(
+        playerPage,
+        rowAfterA.locator('[data-testid="ability-grant-row-status"]'),
+        (t) => t.trim() === '已授予',
+        '授予到 A 后凭据状态应是「已授予」（GRANTED，仍可继续授予别的卡）'
+      )
+      must(
+        (await rowAfterA.locator('[data-testid="ability-grant-to-card-' + grantId + '"]').count()) === 1,
+        '「授予到卡」按钮应**始终可点**（§98.2：不再有「已用掉」终态）：实际找不到 ability-grant-to-card-' +
+          grantId
+      )
+      await playerPage.screenshot({ path: path.join(OUT, '147-grant-one-card.png') })
+
+      // ---------- ⑦ 本批核心：**同一凭据再授予到卡 B → 仍 200**（旧实现会 40954） ----------
+      const grantB = await apiProbe(playerPage, '/api/ability-grants/' + grantId + '/grant', 'POST', {
+        characterId: cardIds.B
+      })
+      must(
+        grantB.status === 200 && grantB.body && grantB.body.code === 0,
+        '同一凭据授予到第二张卡 B 必须 200（§98.2：旧实现 40954 已不再抛出）：实际 ' +
+          grantB.status + '/' + JSON.stringify(grantB.body)
+      )
+      const expectedOrder = [cardIds.A, cardIds.B].slice().sort()
+      must(
+        JSON.stringify(b106GrantedCardIds(grantB.body.data)) === JSON.stringify(expectedOrder),
+        '授予到 B 后 grantedCards 应含 A 与 B 且按 characterId 升序：实际 ' +
+          JSON.stringify(grantB.body.data.grantedCards) + '，期望顺序 ' + JSON.stringify(expectedOrder)
+      )
+      const afterB = await b106GrantOf(playerPage, grantId, '授予到 B 后')
+      must(
+        JSON.stringify(b106GrantedCardIds(afterB)) === JSON.stringify(expectedOrder),
+        'GET /api/ability-grants 回读的 grantedCards 也应含 A 与 B（按 characterId 升序）：实际 ' +
+          JSON.stringify(afterB.grantedCards)
+      )
+      must(
+        afterB.grantedCharacterId === cardIds.B,
+        'grantedCharacterId 记的是**最近一次**授予的落点（§98.2）：应 B，实际 ' + JSON.stringify(afterB.grantedCharacterId)
+      )
+      await b107OpenShopPage(playerPage)
+      await b107WaitGrantedCardsText(
+        playerPage,
+        B107_SKILL_NAME,
+        '已授予 2 张卡',
+        '授予到 A 与 B 后界面应显示「已授予 2 张卡」（§98.2）'
+      )
+      await playerPage.screenshot({ path: path.join(OUT, '147-grant-two-cards.png') })
+
+      // 两张卡上都真的落了这条技能（授予即装配，§94.2）
+      for (const [key, characterId] of [
+        ['A', cardIds.A],
+        ['B', cardIds.B]
+      ]) {
+        const abilities = await apiProbe(playerPage, '/api/characters/' + characterId + '/abilities', 'GET')
+        const hit = (abilities.body.data.skills || []).find((s) => s.skillId === skillId)
+        must(
+          !!hit && hit.status === 'EQUIPPED',
+          '卡 ' + key + ' 上应出现该技能且状态 EQUIPPED（授予即装配）：实际 ' + JSON.stringify(abilities.body.data.skills)
+        )
+      }
+
+      // ---------- ⑧ 同一张卡 A 再授予 → 409/40934 ----------
+      const againA = await apiProbe(playerPage, '/api/ability-grants/' + grantId + '/grant', 'POST', {
+        characterId: cardIds.A
+      })
+      must(
+        againA.status === 409 && againA.body && againA.body.code === 40934,
+        '同一张卡重复授予必须 409/40934（§98.2 判序 5）：实际 ' + againA.status + '/' + JSON.stringify(againA.body)
+      )
+
+      // ---------- ⑨ 在卡 B 上解除授予 → grantedCards 只剩 A ----------
+      const abilitiesB = await apiProbe(playerPage, '/api/characters/' + cardIds.B + '/abilities', 'GET')
+      const skillRowB = (abilitiesB.body.data.skills || []).find((s) => s.skillId === skillId)
+      must(
+        !!skillRowB && !!skillRowB.characterSkillId,
+        '卡 B 上应有该技能行（取 characterSkillId 用于解除授予）：实际 ' + JSON.stringify(abilitiesB.body.data.skills)
+      )
+      const revoked = await apiProbe(
+        playerPage,
+        '/api/characters/' + cardIds.B + '/skills/' + skillRowB.characterSkillId + '/revoke',
+        'POST',
+        undefined
+      )
+      must(
+        revoked.status === 200 && revoked.body && revoked.body.code === 0,
+        '在卡 B 上解除授予应 200（§94.2）：' + revoked.status + '/' + JSON.stringify(revoked.body)
+      )
+      const afterRevoke = await b106GrantOf(playerPage, grantId, '解除授予后')
+      must(
+        JSON.stringify(b106GrantedCardIds(afterRevoke)) === JSON.stringify([cardIds.A]),
+        '解除授予后 grantedCards 应只剩 A（§98.2：「现在仍有」才计入）：实际 ' +
+          JSON.stringify(afterRevoke.grantedCards)
+      )
+      await b107OpenShopPage(playerPage)
+      await b107WaitGrantedCardsText(
+        playerPage,
+        B107_SKILL_NAME,
+        '已授予 1 张卡',
+        '解除 B 的授予后界面应回到「已授予 1 张卡」'
+      )
+
+      // ---------- ⑩ 负控：不存在的凭据 → 404/40430；别人的卡 → 403/40302 ----------
+      const ghostGrant = await apiProbe(playerPage, '/api/ability-grants/b106-not-exist-' + RUN + '/grant', 'POST', {
+        characterId: cardIds.A
+      })
+      must(
+        ghostGrant.status === 404 && ghostGrant.body && ghostGrant.body.code === 40430,
+        '不存在的 grantId 必须 404/40430（§98.2 判序 1：不提供探测通道）：实际 ' +
+          ghostGrant.status + '/' + JSON.stringify(ghostGrant.body)
+      )
+      // 店家的卡（别人名下）：判序 2 先于定义 / 组闸 → 40302，而不是任何业务冲突
+      // 用本轮自建的「五项族值全 0」种族：演示种族的族值不一定 ≤ 2，直接抄 cardRequiredFields 会撞 40010
+      // （主 page 期间只做过接口调用，仍要保证店家会话有效——与文件里其它店家写动作同一条做法）
+      await ensureShopSession()
+      const shopCard = await apiProbe(page, '/api/characters', 'POST', {
+        characterName: '批次107店家自己的卡-' + RUN,
+        raceId,
+        gender: 'M',
+        strength: 2,
+        constitution: 2,
+        spirit: 2,
+        agility: 2,
+        charm: 2
+      })
+      must(
+        shopCard.status === 200 && shopCard.body && shopCard.body.code === 0,
+        '店家建自己的玩家卡失败（负控用）：' + shopCard.status + '/' + JSON.stringify(shopCard.body)
+      )
+      const notMine = await apiProbe(playerPage, '/api/ability-grants/' + grantId + '/grant', 'POST', {
+        characterId: shopCard.body.data.characterId
+      })
+      must(
+        notMine.status === 403 && notMine.body && notMine.body.code === 40302,
+        '授予到别人名下的卡必须 403/40302（§98.2 判序 2）：实际 ' + notMine.status + '/' + JSON.stringify(notMine.body)
+      )
+      const finalGrant = await b106GrantOf(playerPage, grantId, '负控之后')
+      must(
+        JSON.stringify(b106GrantedCardIds(finalGrant)) === JSON.stringify([cardIds.A]),
+        '两次负控都不得改动 grantedCards（仍只剩 A）：实际 ' + JSON.stringify(finalGrant.grantedCards)
+      )
+
+      must(
+        playerErrors.length === 0,
+        '「我已拥有」授予多张卡这条链路不该有未捕获异常：' + playerErrors.join(' | ')
+      )
+      await playerPage.screenshot({ path: path.join(OUT, '147-grant-revoke-then-one-card.png') })
+    } finally {
+      await playerContext.close()
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '判据 147 的店家侧链路不该有未捕获异常：' + errs.join(' | '))
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

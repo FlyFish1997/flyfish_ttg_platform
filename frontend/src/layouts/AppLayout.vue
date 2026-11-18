@@ -72,7 +72,8 @@ const MENUS: MenuItem[] = [
   // 店家 / 管理员没有仓库、也不参与买卖，所以这两项都是 `player`。
   { index: '/shop', label: '商店', audience: 'player' },
   { index: '/trades', label: '交易', audience: 'player' },
-  // 技能天赋商城（契约 §68.7 / §68.9）：玩家用货币买技能 / 天赋 → 进「我的待授予」→ 自己授予到卡。
+  // 技能天赋商城（契约 §68.7 / §68.9）：玩家用货币买技能 / 天赋 → 进「我已拥有」→ 自己授予到卡
+// （批次 106 / §98.2 起由「我的待授予」改名：一份凭据可以授予多张卡）。
   // 端点全是 `hasRole('PLAYER')`，所以 `player`（店家 / 管理员没有仓库，也不参与买卖）。
   { index: '/ability-shop', label: '技能天赋商城', audience: 'player' },
   // —— 管理员额外 ——（路径保持 `/admin/shops`，同一路由另有别名 `/admin/users`，见 router）

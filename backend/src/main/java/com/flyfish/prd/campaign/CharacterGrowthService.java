@@ -1,6 +1,7 @@
 package com.flyfish.prd.campaign;
 
 import com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager;
+import com.flyfish.prd.character.CharacterAttributeDeltaParser;
 import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterGrowthModels;
 import com.flyfish.prd.character.CharacterProgressService;
@@ -211,7 +212,11 @@ public class CharacterGrowthService {
      * 把请求体解析成五项增量：**每项可空**（没给 = 0）；给了必须是 **≥ 1 的整数**；
      * **至少给一项**，否则 `40000`。未知字段 Jackson 默认忽略（「未知字段不处理」）。
      *
-     * 声明成 {@code Object} 的理由与 {@code ExpAdjustRequest#amount} 一致：
+     * <p><b>解析不是本类的实现</b>：批次 106（契约 §98.1）起玩家卡战役外加点也走同一套增量语义，
+     * 唯一实现搬到 {@link CharacterAttributeDeltaParser}，本类只保留「空 body 也报 40000」这一层
+     * （那两个端点共用同一个解析器，避免两处各判一份、错误码逐渐分叉）。
+     *
+     * <p>声明成 {@code Object} 的理由与 {@code ExpAdjustRequest#amount} 一致：
      * 非法类型必须落 `40000`，而不是反序列化阶段兜底成 `50000`。
      */
     private CharacterGrowthModels.AttributeDeltas parseDeltas(
@@ -219,45 +224,9 @@ public class CharacterGrowthService {
         if (request == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "至少要给一项属性增量");
         }
-        CharacterGrowthModels.AttributeDeltas deltas = new CharacterGrowthModels.AttributeDeltas(
-                requireDelta(request.strength(), "strength"),
-                requireDelta(request.constitution(), "constitution"),
-                requireDelta(request.spirit(), "spirit"),
-                requireDelta(request.agility(), "agility"),
-                requireDelta(request.charm(), "charm"));
-        if (deltas.isEmpty()) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "至少要给一项属性增量");
-        }
-        return deltas;
-    }
-
-    /**
-     * 单项增量：**缺省（`null`）原样返回 `null`**（= 没给，不是 0——「至少一项」的判据依赖这个区分）；
-     * 给了必须是 **≥ 1 的整数**，否则 `40000`。
-     */
-    private Integer requireDelta(Object raw, String field) {
-        if (raw == null) {
-            return null;
-        }
-        int value;
-        if (raw instanceof Integer number) {
-            value = number;
-        } else if (raw instanceof Long number) {
-            if (number < Integer.MIN_VALUE || number > Integer.MAX_VALUE) {
-                throw new BizException(ErrorCode.PARAM_INVALID, field + " 超出整型范围");
-            }
-            value = number.intValue();
-        } else if (raw instanceof Short number) {
-            value = number.intValue();
-        } else if (raw instanceof Byte number) {
-            value = number.intValue();
-        } else {
-            throw new BizException(ErrorCode.PARAM_INVALID, field + " 必须是 ≥ 1 的整数");
-        }
-        if (value < 1) {
-            throw new BizException(ErrorCode.PARAM_INVALID, field + " 必须是 ≥ 1 的整数");
-        }
-        return value;
+        return CharacterAttributeDeltaParser.parse(
+                request.strength(), request.constitution(), request.spirit(),
+                request.agility(), request.charm());
     }
 
     // ==================== 回执装配（两个端点同一形状） ====================
