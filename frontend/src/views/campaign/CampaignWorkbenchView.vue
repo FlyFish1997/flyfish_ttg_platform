@@ -90,11 +90,12 @@ import { PERMANENT_ROUNDS } from '../../components/ability/abilityShared'
  * ## 无战斗时的面板行动者（/ 业务规则契约 §18.1、接口契约 §57.7 第 3 条）
  *
  * 回合是**战役层**的统一概念，**不区分「战斗回合」与「非战斗回合」**；战斗只是回合内的一种行为场景。
- * 所以「没有进行中的战斗」不等于「面板不可用」：`turn_order` 全空（先手未结算）时
- * `board.currentActorCampaignCharacterId` 为空，契约口径是**谁都能动**，不是谁都不能动。
+ * **批次 112（契约 §103.6，用户 2026-11-19）起**：`turn_order` 全空（行动顺序未排）时**谁都不能动**——
+ * 必须先由主持人「结算行动顺序」；结算后只有**当前行动者**能行动（「非角色回合时角色不可行动」）。
+ * 旧口径「未结算 = 谁都能动」已废止（原待办 D85 的兜底一并删除）。
  *
- * 实现：面板行动者 `panelActor` = 有战斗 → 严格回合的当前行动者；无战斗 → 战役层当前行动者，
- * 为空时回落到「我能操作、且在用的第一张卡」（{@link campaignFallbackActor}）。六类动作
+ * 实现：面板行动者 `panelActor` = 有战斗 → 严格回合的当前行动者；无战斗 → 战役层当前行动者
+ * （没有就是 null，**不再回落到任何一个「我的卡」**）。六类动作
  * （移动 / 物品 / 技能 / 攻击 / 对话 / 结束回合）的可用性都按它判。
  * **批次 77 起**「移动」**统一**走战役层 `POST /api/campaigns/{id}/actions`（`actionType = MOVE`）；
  * 有战斗只是把 `battleId` 当上下文带上。批次 65 局部 §1.6 的「无战斗走 `PUT position`」例外**已废止**。
@@ -567,14 +568,13 @@ const currentPosition = computed<{ rowNo: number | null; colNo: number | null }>
 }))
 
 /**
- * **没有进行中的战斗时**「可以动的那个角色」：我名下、在用、且在图上已放位的第一张卡。
+ * **没有进行中的战斗时**「可以动的那个角色」（🔒 只给**主持人模式**保留的兜底）。
  *
- * 此后起它的**唯一用途是当 {@link campaignFallbackActor} 的首选**（面板行动者回落时优先挑
- * 「已经在图上、能直接移动」的那张）；移动本身一律按 `moverCharacter`（= 面板行动者）算，
- * 不再回落到这里——否则会出现「面板行动者是 A、实际挪走 B」。
+ * 后备角色：我名下、在用、且在图上已放位的第一张卡；没有则在用卡里第一张能操作的。
  *
- * 为什么限定「已放位」：`PUT .../position` 从"没位置"到"有位置"是**放位**（也合法），
- * 但**移动高亮**需要起点；没有起点就算不出可达格。第一张卡放上去之后就自然有起点了。
+ * ⚠️ **批次 112（契约 §103.6，用户 2026-11-19）**：玩家模式下**不再有这条兜底**——
+ * 「非角色回合时角色不可行动」，未结算行动顺序时玩家面板一律禁用（{@link campaignFallbackActor} 直接返回 null）。
+ * 主持人模式保留：主持人在未结算时仍要能推动剧情 / 代管 NPC。
  */
 const exploreActor = computed<CampaignBoardCharacterView | null>(() => {
   const candidates = characters.value.filter(
@@ -583,18 +583,10 @@ const exploreActor = computed<CampaignBoardCharacterView | null>(() => {
   return candidates[0] ?? null
 })
 
-/**
- * **面板行动者的回落**（契约 §1.1，业务规则契约 §18.1）。
- *
- * 只在「没有进行中的战斗」且战役层没有当前行动者（`turn_order` 全空 = **先手未结算**）时生效：
- * 那种状态不是「谁都不能动」，而是「谁都能动」——所以面板回落到**一张我能操作的卡**：
- * 1. 优先 {@link exploreActor}（在图上、能移动的那张，这样「移动」也有起点）；
- * 2. 否则 `characters` 里第一张「我能操作（{@link canOperateChar} 同判据）、在用（ACTIVE）」的卡。
- *
- * ⚠️ 有战斗时**不回落**：战斗内的严格回合 / 代打 / 先手未结算既有逻辑原样保留。
- * `turn_order` 已结算、但当前行动者不是我的卡时 `campaignActor` 非空 → 也不回落。
- */
 const campaignFallbackActor = computed<CampaignBoardCharacterView | null>(() => {
+  if (!shopMode.value) {
+    return null   // 批次 112：玩家模式下未结算 = 谁都不能动，必须先由主持人结算行动顺序
+  }
   if (battle.value || campaignActor.value) {
     return null
   }
@@ -605,10 +597,13 @@ const campaignFallbackActor = computed<CampaignBoardCharacterView | null>(() => 
 })
 
 /**
- * **面板 / 动作的行动者**（契约 §1.1）：面板的所有读点统一看它。
+ * **面板 / 动作的行动者**（契约 §1.1，批次 112 收严）：面板的所有读点统一看它。
  *
  * - 有战斗 → 严格回合的当前行动者 {@link currentCharacter}（既有逻辑一行不动）；
- * - 无战斗 → 战役层当前行动者 {@link campaignActor}，没有就回落到 {@link campaignFallbackActor}。
+ * - 无战斗 → 战役层当前行动者 {@link campaignActor}；**玩家模式下没有就是 null**
+ *   （行动顺序未排 / 本回合已全部行动）；主持人模式仍可回落到 {@link campaignFallbackActor}。
+ *
+ * 用户口径「非角色回合时角色不可行动」——玩家先等主持人结算行动顺序，再按当前行动者放行。
  */
 const panelActor = computed<CampaignBoardCharacterView | null>(() =>
   battle.value ? currentCharacter.value : (campaignActor.value ?? campaignFallbackActor.value)
@@ -642,9 +637,8 @@ const ghostActor = computed(() => {
  * 移动的**行动者**（契约 §1.3）：有战斗 = 严格回合的当前行动者；
  * 没有进行中的战斗 = **面板行动者** {@link panelActor}（且它得在图上，否则为 `null`）。
  *
- * ⚠️ 不能再回落到 `exploreActor`：`panelActor` 是我的卡 A（不在图上）、图上站着我的另一张 B 时，
- * 用 B 当移动者等于把 B 挪走。`setMode('move')` / `prepareMove` / `confirmPendingMove` /
- * 移动动画都必须用**同一个** `moverCharacter`。
+ * ⚠️ 不回落：`panelActor` 是谁就只移动它；其它卡（哪怕也在图上）都不参与。
+ * `setMode('move')` / `prepareMove` / `confirmPendingMove` / 移动动画都必须用**同一个** `moverCharacter`。
  *
  * 批次 77 起：移动写口**统一**是战役层 `POST /campaigns/{id}/actions`（MOVE），
  * 无战斗时也不再走 `PUT /characters/{id}/position`。
@@ -730,7 +724,11 @@ const panelBlockedReason = computed(() => {
     // 而提示条还写着「任何一张你能操作的卡都可以行动」。
     const actor = panelActor.value
     if (!actor) {
-      return '你在这个战役里没有在用、可操作的卡'
+      const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
+      if (!anyTurnOrder) {
+        return '行动顺序还没有结算：请主持人先点「结算行动顺序」；结算后只有当前行动者能行动。'
+      }
+      return '本回合所有角色都已行动（或当前没有可行动的卡）。'
     }
     if (!canOperateChar(actor)) {
       const who = actor.characterName ?? actor.campaignCharacterId
@@ -786,14 +784,21 @@ const exploreHint = computed(() => {
   }
   const round = boardRoundNo.value === null ? '—' : String(boardRoundNo.value)
   const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
-  const canMove = '点地面格子可移动你能操作的卡（走战役层「移动」，途经格的增减益会触发），绿色是可达格。'
+  const canMove = '轮到自己的角色时，点地面格子可移动它（走战役层「移动」，途经格的增减益会触发），绿色是可达格。'
   if (!campaignActor.value && !anyTurnOrder) {
-    return `第 ${round} 回合 · 行动顺序未排：这个战役没有进行中的战斗，任何一张你能操作的卡都可以行动；${canMove}`
+    if (shopMode.value) {
+      return `第 ${round} 回合 · 行动顺序未排：这个战役没有进行中的战斗，任何一张你能操作的卡都可以行动；点「结算行动顺序」可排出全场顺序。${canMove}`
+    }
+    return `第 ${round} 回合 · 行动顺序未排：请主持人先点「结算行动顺序」；结算后只有当前行动者能行动（非角色回合时不可行动）。`
   }
   if (!campaignActor.value) {
-    return `第 ${round} 回合 · 本回合已全部行动：这个战役没有进行中的战斗，${canMove}`
+    if (shopMode.value) {
+      return `第 ${round} 回合 · 本回合已全部行动：这个战役没有进行中的战斗，${canMove}`
+    }
+    return `第 ${round} 回合 · 本回合已全部行动：等下一回合开始后再行动。${canMove}`
   }
-  return `第 ${round} 回合 · 这个战役没有进行中的战斗：任何一张你能操作的卡都可以行动；${canMove}`
+  const who = campaignActor.value.characterName ?? campaignActor.value.campaignCharacterId
+  return `第 ${round} 回合 · 轮到：${who}（只有当前行动者能行动）。${canMove}`
 })
 
 /**
@@ -2323,7 +2328,7 @@ function setMode(next: PanelMode): void {
         ElMessage.warning(
           battle.value
             ? '这个行动者在这张图上没有位置记录：不能移动（战斗内位置以参战者块为准）。'
-            : '这张卡还没放到图上：先点「站位」放位，再移动'
+            : '这张卡还没放到图上：等主持人安排站位（换章落位）后再移动'
         )
         return
       }
@@ -2677,7 +2682,7 @@ function onBoardCellClick(rowNo: number, colNo: number): void {
     ElMessage.warning(GHOST_ONLY_END_TURN_HINT)
     return
   }
-  if (!panelEnabled.value) {
+  if (!actorOperable.value) {
     ElMessage.warning(panelBlockedReason.value || '当前不能行动')
     return
   }
@@ -3838,7 +3843,7 @@ const actionLogEmptyText = computed(() => {
         <div class="panel-actions">
           <el-button
             :type="mode === 'move' ? 'primary' : 'default'"
-            :disabled="!panelEnabled || ghostActor"
+            :disabled="!actorOperable"
             data-testid="board-move-button"
             @click="setMode('move')"
           >

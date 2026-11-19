@@ -6741,6 +6741,24 @@ await check(
       )
       const boardText = (await playerPage.locator('[data-testid="campaign-workbench"]').innerText()) ?? ''
       must(!boardText.includes('点「站位」'), '战役桌面文案不应再提示「点「站位」」')
+
+      // 批次 112（契约 §104 / 业务规则 §56）：未结算行动顺序时，**玩家面板整块禁用**
+      // 「按行动规则，非角色回合时角色不可行动」——未排时没有任何角色处于回合，必须先由主持人结算。
+      const panelBlocked = playerPage.locator('[data-testid="board-panel-blocked"]')
+      await panelBlocked.waitFor({ state: 'visible', timeout: 15000 })
+      const blockedText = (await panelBlocked.innerText()).trim()
+      must(
+        blockedText.includes('行动顺序还没有结算'),
+        '未结算时玩家面板应提示「行动顺序还没有结算：请主持人先点「结算行动顺序」」：实际「' + blockedText + '」'
+      )
+      must(
+        await playerPage.locator('[data-testid="board-move-button"]').isDisabled(),
+        '未结算时玩家「移动」按钮必须禁用（非角色回合不可行动）'
+      )
+      must(
+        await playerPage.locator('[data-testid="board-end-turn"]').isDisabled(),
+        '未结算时玩家「结束回合」按钮必须禁用（非角色回合不可行动）'
+      )
       await playerPage.screenshot({ path: path.join(OUT, '48-no-position-entry.png') })
       must(
         playerErrors.length === 0,
