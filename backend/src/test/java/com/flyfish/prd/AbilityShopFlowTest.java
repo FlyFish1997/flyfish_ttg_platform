@@ -616,6 +616,90 @@ class AbilityShopFlowTest extends AbstractApiTest {
                 .doesNotContain(skill);
     }
 
+    // ==================== ⑪ 战役中的卡：商城「授予到卡」被锁 ====================
+
+    /**
+     * 玩家卡在**未结束战役**里 `ACTIVE` 时，「授予到卡」属于「战役外调整技能 / 天赋」——
+     * 这是业务规则 §43 R2 的锁项（契约 §91.9 / §101）：→ `409 / 40960`。
+     *
+     * <p>本端点**没有**战役上下文参数（商城页就是战役外的管理界面），所以按「不带上下文」判锁。
+     * 判据要同时证明三件事，缺一件就说明拒绝的理由可能不是战役锁：
+     * <ol>
+     *   <li>被拒时凭据仍是 `PENDING`、卡上**没有**角色能力行（不是只回了个错误码）；</li>
+     *   <li>战役结束后**同一个请求**放行（证明唯一的拦路条件就是战役锁）；</li>
+     *   <li>放行后与正常授予同一形态：凭据 `GRANTED`、卡上出现该技能行。</li>
+     * </ol>
+     * 对照用例：不在战役中的卡授予成功见 {@link #grantPutsAbilityOnOwnCard()}。
+     */
+    @Test
+    void grantToCampaignLockedCardIsRejected() {
+        String admin = adminToken();
+        String group = createShopGroup(admin, "战役锁组-" + suffix);
+        UserRef shop = createShop("it_ash_lock_s_" + suffix, group);
+        UserRef player = createPlayer("it_ash_lock_p_" + suffix, group);
+        String gold = createItem(admin, currencyBody("战役锁货币-" + suffix));
+        String skill = createSkill(shop.token(), "战役锁技能-" + suffix);
+        putSkillPriceOk(shop, skill, gold, 20);
+        grantCurrency(admin, player.userId(), gold, 50);
+
+        String grantId = buySkill(player, skill, gold);
+        String cardId = createPlayerCard(player.token(), "战役锁卡-" + suffix);
+        assertThat(post("/api/characters/" + cardId + "/enable", null, player.token()).getStatusCode())
+                .as("玩家卡要启用后才能拉进战役").isEqualTo(HttpStatus.OK);
+
+        // 店家开团 → 拉玩家进战役 → 玩家卡进团（ACTIVE）
+        String campaignId = newCampaign(shop.token(), "战役锁");
+        assertThat(post("/api/campaigns/" + campaignId + "/members",
+                Map.of("userId", player.userId()), shop.token()).getStatusCode())
+                .as("拉玩家进战役应当成功").isEqualTo(HttpStatus.OK);
+        assertThat(post("/api/campaigns/" + campaignId + "/characters",
+                Map.of("characterId", cardId), player.token()).getStatusCode())
+                .as("玩家卡进团应当成功").isEqualTo(HttpStatus.OK);
+        assertThat(data(get("/api/characters/" + cardId, player.token())).get("campaignLocked"))
+                .as("在未结束战役里 ACTIVE → campaignLocked = true").isEqualTo(true);
+
+        // ① 战役中（且不带上下文）→ 409 / 40960；凭据与角色能力行都不动
+        ResponseEntity<Map> locked = post("/api/ability-grants/" + grantId + "/grant",
+                Map.of("characterId", cardId), player.token());
+        assertThat(locked.getStatusCode()).as("战役中授予到卡应被锁：%s", locked.getBody())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(locked.getBody().get("code")).as("业务码（body=%s）", locked.getBody())
+                .isEqualTo(ErrorCode.CHARACTER_IN_CAMPAIGN_LOCKED.code());
+        assertThat(jdbcRow("t_ability_grant", "grant_id", grantId).get("STATUS"))
+                .as("被拒时凭据仍是 PENDING").isEqualTo("PENDING");
+        assertThat(skillRowCount(cardId)).as("被拒时不得落角色能力行").isZero();
+
+        // ② 战役结束 → 同一个请求放行（唯一拦路条件就是战役锁）
+        assertThat(post("/api/campaigns/" + campaignId + "/finish", null, shop.token()).getStatusCode())
+                .as("结束战役应当成功").isEqualTo(HttpStatus.OK);
+        assertThat(data(get("/api/characters/" + cardId, player.token())).get("campaignLocked"))
+                .as("战役结束后 campaignLocked = false").isEqualTo(false);
+        Map<String, Object> granted = data(post("/api/ability-grants/" + grantId + "/grant",
+                Map.of("characterId", cardId), player.token()));
+        assertThat(granted.get("status")).isEqualTo("GRANTED");
+        assertThat(skillRowCount(cardId)).isEqualTo(1);
+    }
+
+    // ==================== 辅助：战役（战役锁用例用） ====================
+
+    /** 店家开一个「已上架剧本 + 未结束战役」，返回 `campaignId`（与 §43 / §91.9 的用例同一套造法）。 */
+    private String newCampaign(String shopToken, String label) {
+        String scenarioId = data(post("/api/scenarios",
+                Map.of("scenarioName", "战役锁剧本" + label + "_" + suffix, "scenarioSummary", "自动化测试创建"),
+                shopToken)).get("scenarioId").toString();
+        String chapterId = data(post("/api/scenarios/" + scenarioId + "/chapters",
+                Map.of("chapterNo", 1, "chapterName", "第一章", "chapterContent", "正文"), shopToken))
+                .get("chapterId").toString();
+        post("/api/chapters/" + chapterId + "/publish", null, shopToken);
+        post("/api/scenarios/" + scenarioId + "/publish", null, shopToken);
+        String bookshelfId = data(post("/api/bookshelves",
+                Map.of("bookshelfName", "战役锁书架_" + suffix), shopToken)).get("bookshelfId").toString();
+        post("/api/bookshelves/" + bookshelfId + "/scenarios", Map.of("scenarioId", scenarioId), shopToken);
+        return data(post("/api/campaigns",
+                Map.of("campaignName", "战役锁团" + label + "_" + suffix, "scenarioId", scenarioId),
+                shopToken)).get("campaignId").toString();
+    }
+
     // ==================== 辅助：造身份 ====================
 
     private String adminToken() {

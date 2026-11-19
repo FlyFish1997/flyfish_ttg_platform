@@ -23,8 +23,13 @@ import type { AbilityGrantView, AbilityShopItemView, PlayerCharacterView } from 
  *   同一张卡不能重复（`40934`）。所以「授予到卡」按钮**始终可点**，不再有「已用掉」这个终态：
  *   `PENDING` = 还没授予过任何卡，`GRANTED` = 已至少授予过一张（仍可继续授予别的卡），
  *   `grantedCharacterId` / `grantedAt` 记**最近一次**；
- * - 授予判序（§98.2）：行属于本人（`40430`）→ 目标卡是自己名下（`40406` / `40302`）
- *   → 定义仍启用（`40000`）→ 组闸（`40308`）→ **这张卡已拥有该能力**（`40934`）→ 落行；
+ * - **批次 109 起「状态」列与状态筛选已删**：`GRANTED` 不是终态，而「已授予 N 张卡」列已经表达同一件事，
+ *   状态列不再有信息量；接口 `?status=` 保留（旧调用不破），界面不再使用；
+ * - **战役中的卡不能授予**（业务规则 §43 R2 / 契约 §91.9 + §101）：卡在未结束战役里 `ACTIVE` 时，
+ *   战役外不得调整技能 / 天赋——弹窗里这类卡置灰 + 标「战役中」，服务端 `40960` 兜底；
+ * - 授予判序（§98.2；批次 109 插入战役锁）：行属于本人（`40430`）→ 目标卡是自己名下
+ *   （`40406` / `40302`）→ **战役锁（`40960`）**→ 定义仍启用（`40000`）→ 组闸（`40308`）
+ *   → **这张卡已拥有该能力**（`40934`）→ 落行；
  * - 弹窗里**已经拥有该能力的卡置灰并标「已拥有」**（依据是每行的 `grantedCards`，
  *   不是前端自己猜）——这样一次授予不会点出一个必然 `40934` 的请求；
  * - 角色卡**只能选自己名下的**（`characterApi.listMine`），不做「替别人授予」。
@@ -53,28 +58,9 @@ function typeLabelOf(row: { abilityType: 'SKILL' | 'TALENT'; typeCode: string | 
   return dict.label(dictType, row.typeCode) || row.typeCode
 }
 
-/** 凭据状态 → 中文。字典 `ABILITY_GRANT_STATUS`（码值不变，§98.2 只改语义：见下）。 */
-function grantStatusLabel(code: string | null | undefined): string {
-  if (!code) {
-    return '—'
-  }
-  return dict.label('ABILITY_GRANT_STATUS', code) || code
-}
-
-/**
- * 凭据状态的标签色（§98.2 新语义下**不是终态标记**）：
- * - `PENDING` = 还没授予过任何卡 → 警告色（还得去做一步）；
- * - `GRANTED` = 已至少授予过一张卡 → 成功色（但**仍可继续授予别的卡**，见「授予到卡」始终可点）。
- */
-function grantStatusTag(code: string | null | undefined): 'success' | 'warning' | 'info' {
-  if (code === 'GRANTED') {
-    return 'success'
-  }
-  if (code === 'PENDING') {
-    return 'warning'
-  }
-  return 'info'
-}
+// 「状态」列与状态筛选已在批次 109 删除：§98.2 起 `GRANTED` 不是终态（一份凭据可继续授予别的卡），
+// 「已授予 N 张卡」列已经完整表达同一件事。`GET /api/ability-grants?status=` 仍保留（旧调用不破），
+// 只是界面不再显示、也不再拿它筛选（一个看不见的属性做筛选只会让人以为行丢了）。
 
 // ---------- 商城（上半页）----------
 
@@ -178,14 +164,13 @@ async function submitBuy(): Promise<void> {
 const grants = ref<AbilityGrantView[]>([])
 const grantsLoading = ref(false)
 const grantsError = ref('')
-/** 筛选：缺省 `''` = 全部（后端 `?status=` 缺省返回全部，§68.7）。 */
-const grantFilter = ref<'' | 'PENDING' | 'GRANTED'>('')
 
 async function loadGrants(): Promise<void> {
   grantsLoading.value = true
   grantsError.value = ''
   try {
-    grants.value = (await abilityGrantApi.list(grantFilter.value || undefined)) ?? []
+    // 批次 109：状态筛选已删（`?status=` 仍可用，界面不再传）
+    grants.value = (await abilityGrantApi.list()) ?? []
   } catch (e) {
     grants.value = []
     grantsError.value = abilityErrText(e)
@@ -202,8 +187,6 @@ const grantRowViews = computed(() =>
       ...g,
       abilityTypeLabel: abilityTypeLabel(g.abilityType),
       typeLabel: typeLabelOf(g),
-      statusLabel: grantStatusLabel(g.status),
-      statusTag: grantStatusTag(g.status),
       /** 已授予到几张卡 + 卡名（行内展示 / tooltip）。 */
       grantedCount: cards.length,
       grantedCardNames: cards.map((c) => c.characterName ?? c.characterId),
@@ -239,11 +222,28 @@ function cardOwned(c: PlayerCharacterView): boolean {
   return alreadyOwnedIds.value.has(c.characterId)
 }
 
-/** 卡片下拉文案：名字 + 等级（同名卡靠等级区分）+ 已拥有标记。 */
+/**
+ * 这张卡是否**被战役锁住**（批次 109 / 业务规则 §43 R2 / 契约 §91.9 + §101）：
+ * `campaignLocked = true` = 它在未结束战役里 `ACTIVE`——战役外不得调整它的技能 / 天赋，
+ * 所以「授予到卡」也不能点（服务端同样回 `40960`）。
+ *
+ * 判定只信服务端给的视图字段（唯一实现 `CharacterCampaignLockService`），前端不自己查战役表。
+ */
+function cardLocked(c: PlayerCharacterView): boolean {
+  return c.campaignLocked === true
+}
+
+/** 这张卡能否授予：既没拥有该能力（否则 40934）、也不在战役中（否则 40960）。 */
+function cardSelectable(c: PlayerCharacterView): boolean {
+  return !cardOwned(c) && !cardLocked(c)
+}
+
+/** 卡片下拉文案：名字 + 等级（同名卡靠等级区分）+ 已拥有 / 战役中标记。 */
 function cardLabel(c: PlayerCharacterView): string {
   const level = c.level === null || c.level === undefined ? '' : ` · 等级 ${c.level}`
   const owned = cardOwned(c) ? ' · 已拥有' : ''
-  return `${c.characterName || c.characterId}${level}${owned}`
+  const locked = cardLocked(c) ? ' · 战役中' : ''
+  return `${c.characterName || c.characterId}${level}${owned}${locked}`
 }
 
 /**
@@ -251,6 +251,11 @@ function cardLabel(c: PlayerCharacterView): string {
  */
 function onGrantCardPicked(characterId: string): void {
   const picked = cards.value.find((c) => c.characterId === characterId)
+  if (picked && cardLocked(picked)) {
+    grantForm.characterId = ''
+    grantError.value = `「${picked.characterName || picked.characterId}」在战役中：战役结束前不能调整它的技能 / 天赋（40960）`
+    return
+  }
   if (picked && cardOwned(picked)) {
     grantForm.characterId = ''
     grantError.value = `「${picked.characterName || picked.characterId}」已经拥有这个技能 / 天赋了，换一张卡（40934）`
@@ -259,9 +264,9 @@ function onGrantCardPicked(characterId: string): void {
   grantError.value = ''
 }
 
-/** 可选的第一张卡：跳过已拥有的（全部已拥有时留空，按钮禁用）。 */
+/** 可选的第一张卡：跳过已拥有与战役中的（一张都没有时留空，按钮禁用）。 */
 function firstSelectableCardId(): string {
-  return cards.value.find((c) => !cardOwned(c))?.characterId ?? ''
+  return cards.value.find(cardSelectable)?.characterId ?? ''
 }
 
 async function openGrant(row: AbilityGrantView): Promise<void> {
@@ -282,8 +287,10 @@ async function openGrant(row: AbilityGrantView): Promise<void> {
   }
 }
 
-/** 本人卡里是否还有「没拥有该能力」的卡可授予（没有就明确提示，而不是让人对着灰项发愣）。 */
-const hasSelectableCard = computed(() => cards.value.some((c) => !cardOwned(c)))
+/** 本人卡里是否还有可授予的卡（没拥有该能力、也不在战役中）——没有就明确提示，别让人对着灰项发愣。 */
+const hasSelectableCard = computed(() => cards.value.some(cardSelectable))
+/** 名下战役中的卡数：提示语要把「战役中（40960）」与「已拥有（40934）」分开说。 */
+const lockedCardCount = computed(() => cards.value.filter(cardLocked).length)
 
 const grantTargetName = computed(() => {
   const t = grantTarget.value
@@ -303,10 +310,17 @@ async function submitGrant(): Promise<void> {
   if (!grantForm.characterId) {
     grantError.value = hasSelectableCard.value
       ? '请选择要授予到的角色卡（只能选自己名下的卡）'
-      : '你名下没有可以再授予的卡了：每张卡都已经拥有这个技能 / 天赋（40934）'
+      : lockedCardCount.value > 0
+        ? '名下可授予的卡都在战役中：战役结束前不能授予技能 / 天赋（战役中不允许调整，40960）'
+        : '你名下没有可以再授予的卡了：每张卡都已经拥有这个技能 / 天赋（40934）'
     return
   }
   const picked = cards.value.find((c) => c.characterId === grantForm.characterId)
+  if (picked && cardLocked(picked)) {
+    grantForm.characterId = ''
+    grantError.value = `「${picked.characterName || picked.characterId}」在战役中：战役结束前不能调整它的技能 / 天赋（40960）`
+    return
+  }
   if (picked && cardOwned(picked)) {
     grantError.value = `「${picked.characterName || picked.characterId}」已经拥有这个技能 / 天赋了，换一张卡（40934）`
     return
@@ -481,17 +495,6 @@ onMounted(() => {
         <div class="card-header">
           <span class="title" data-testid="ability-grant-title">我已拥有</span>
           <div class="actions">
-            <el-select
-              v-model="grantFilter"
-              class="status-select"
-              data-testid="ability-grant-filter"
-              @change="loadGrants"
-            >
-              <!-- §98.2 新语义：PENDING = 还没授予过任何卡；GRANTED = 已至少授予过一张（仍可继续授予） -->
-              <el-option label="全部" value="" />
-              <el-option label="还没授予过" value="PENDING" />
-              <el-option label="已授予过" value="GRANTED" />
-            </el-select>
             <el-button :loading="grantsLoading" data-testid="ability-grant-refresh" @click="loadGrants">刷新</el-button>
           </div>
         </div>
@@ -509,7 +512,8 @@ onMounted(() => {
       <el-text size="small" type="info" class="note">
         买到的技能 / 天赋先躺在这里，点「授予到卡」选一张**自己名下**的卡才算真正装上。
         一份凭据可以**反复授予给自己名下任意多张卡**（同一张卡不能重复，后端回 40934）；
-        只能授予给**同组**的卡（定义来自别的组的店家时后端回 40308）。
+        只能授予给**同组**的卡（定义来自别的组的店家时后端回 40308）；
+        **处于战役中的卡不能授予**（战役结束前不允许调整天赋、技能，后端回 40960）。
       </el-text>
 
       <el-table v-loading="grantsLoading" :data="grantRowViews" border data-testid="ability-grant-table">
@@ -528,14 +532,6 @@ onMounted(() => {
         <el-table-column label="等级" width="80">
           <template #default="{ row }">
             <span data-testid="ability-grant-row-level">{{ numText(row.abilityLevel) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="110">
-          <template #default="{ row }">
-            <!-- §98.2：不是终态标记——GRANTED 之后仍可继续授予别的卡 -->
-            <el-tag size="small" :type="row.statusTag" data-testid="ability-grant-row-status">
-              {{ row.statusLabel }}
-            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="已授予卡" min-width="160">
@@ -664,22 +660,43 @@ onMounted(() => {
             data-testid="ability-grant-card-select"
             @change="onGrantCardPicked"
           >
-            <!-- §98.2：已拥有该能力的卡置灰 + 标「已拥有」，点不出必然 40934 的请求 -->
+            <!-- §98.2：已拥有该能力的卡置灰 + 标「已拥有」，点不出必然 40934 的请求；
+                 批次 109 / §43 R2：战役中的卡也置灰 + 标「战役中」，点不出必然 40960 的请求 -->
             <el-option
               v-for="c in cards"
               :key="c.characterId"
               :label="cardLabel(c)"
               :value="c.characterId"
-              :disabled="cardOwned(c)"
+              :disabled="!cardSelectable(c)"
             >
               <span class="card-option">{{ cardLabel(c) }}</span>
               <el-tag v-if="cardOwned(c)" size="small" type="info" effect="plain" class="card-option-tag">
                 已拥有
               </el-tag>
+              <el-tag
+                v-else-if="cardLocked(c)"
+                size="small"
+                type="warning"
+                effect="plain"
+                class="card-option-tag"
+                data-testid="ability-grant-card-locked"
+              >
+                战役中
+              </el-tag>
             </el-option>
           </el-select>
           <el-text v-if="!cardsLoading && cards.length === 0" size="small" type="warning" class="tip">
             还没有自己的角色卡：先去「我的角色卡」建一张
+          </el-text>
+          <!-- 批次 109：没有任何可授予的卡时，先说清「为什么」——战役中（40960）与已拥有（40934）分开说 -->
+          <el-text
+            v-else-if="!cardsLoading && !hasSelectableCard && lockedCardCount > 0"
+            size="small"
+            type="warning"
+            class="tip"
+            data-testid="ability-grant-all-locked"
+          >
+            名下可授予的卡都在战役中：战役结束前不能给它们授予技能 / 天赋（战役中不允许调整，后端回 40960）
           </el-text>
           <el-text
             v-else-if="!cardsLoading && !hasSelectableCard"
@@ -696,7 +713,8 @@ onMounted(() => {
       <el-text size="small" type="info" class="note">
         只能授予给**自己名下**的卡；定义来自**别的组**的店家时后端按卡主的组拒绝（40308）。
         授予出去的是**一份凭据可反复使用**的能力：这次授予到卡 A 之后，同一行还能再授予卡 B；
-        同一张卡已经拥有该技能 / 天赋时后端回 40934（上面已置灰的卡就是这类）。
+        同一张卡已经拥有该技能 / 天赋时后端回 40934（上面已置灰的卡就是这类）；
+        处于**战役中**的卡不能授予（40960）：战役结束前不允许调整天赋、技能，等战役结束再来。
       </el-text>
 
       <el-alert
@@ -757,9 +775,6 @@ onMounted(() => {
 }
 .tip {
   margin-left: 10px;
-}
-.status-select {
-  width: 140px;
 }
 .w-full {
   width: 100%;

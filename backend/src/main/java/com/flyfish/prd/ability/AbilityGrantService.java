@@ -1,5 +1,6 @@
 package com.flyfish.prd.ability;
 
+import com.flyfish.prd.character.CharacterCampaignLockService;
 import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.characterability.CharacterAbilityDtos;
@@ -59,9 +60,12 @@ import java.util.TreeMap;
  *
  * ① 行存在且属于自己（`40430`，不暴露别人的凭据存不存在）
  * → ② 目标卡是自己名下（`40406` / `40302`，复用 {@code CharacterService#requireOwnedByAnyKind}）
- * → ③ 定义仍启用（`40000`）→ ④ **组闸 `40308`**（判定用**卡主的组**）
- * → ⑤ 这张卡已拥有该能力（`40934`）→ ⑥ 复用它把行落到卡上
- * → ⑦ 本行置 `GRANTED` 并记**最近一次** `granted_character_id` / `granted_at`。
+ * → ③ **战役锁**（`40960`，批次 109 / 业务规则 §43 R2 / 契约 §91.9 / §101）：这张卡在未结束战役里
+ *    `ACTIVE` 时，战役外不得调整技能 / 天赋；本端点没有战役上下文（商城页就是战役外的管理界面），
+ *    所以直接判。判序与 §98.2 的升级 / 加点一致：卡归属之后、内容判定之前。
+ * → ④ 定义仍启用（`40000`）→ ⑤ **组闸 `40308`**（判定用**卡主的组**）
+ * → ⑥ 这张卡已拥有该能力（`40934`）→ ⑦ 复用它把行落到卡上
+ * → ⑧ 本行置 `GRANTED` 并记**最近一次** `granted_character_id` / `granted_at`。
  *
  * 第 ⑥ 步**复用** {@code CharacterAbilityService#grantTalent} / `#grantSkill`，不自己写角色能力行：
  * 那张表的来源列（`MANUAL`）、初始状态（**契约 §94 起：授予即装配**——天赋 `EFFECTIVE`、
@@ -116,6 +120,8 @@ public class AbilityGrantService {
     private final AbilityVisibility visibility;
     /** `grantedCards` 的批量读（只读两条 join），理由见 {@link #GRANTED_SKILL_SQL}。 */
     private final JdbcTemplate jdbc;
+    /** 战役锁唯一判定实现（批次 109：授予到卡也是「战役外不得调整」的锁项之一，§43 R2 / §91.9）。 */
+    private final CharacterCampaignLockService campaignLockService;
     /**
      * 授予成功后 `grantedCards` 要能看见**本事务刚落的角色能力行**：那几行在 JPA 持久化上下文里，
      * 而 `grantedCards` 的批量读走 {@link JdbcTemplate} 直接读表，看不到未 flush 的行
@@ -132,7 +138,8 @@ public class AbilityGrantService {
                                UserService userService,
                                AbilityVisibility visibility,
                                JdbcTemplate jdbc,
-                               EntityManager entityManager) {
+                               EntityManager entityManager,
+                               CharacterCampaignLockService campaignLockService) {
         this.grantRepository = grantRepository;
         this.characterService = characterService;
         this.characterAbilityService = characterAbilityService;
@@ -143,6 +150,7 @@ public class AbilityGrantService {
         this.visibility = visibility;
         this.jdbc = jdbc;
         this.entityManager = entityManager;
+        this.campaignLockService = campaignLockService;
     }
 
     // ---------- 我已拥有（§68.7 第三行，标题按 §98.2 改为「我已拥有」） ----------
@@ -197,13 +205,18 @@ public class AbilityGrantService {
         }
         CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, playerUserId);
 
-        // ③ 定义仍启用（40422 / 40423 / 40000）——停用的定义不能再授予
+        // ③ 战役锁（批次 109 / 业务规则 §43 R2 / 契约 §91.9 + §101）：玩家本人的卡在未结束战役里 ACTIVE 时，
+        //    战役外不得调整技能 / 天赋。本端点没有战役上下文（商城页是战役外的管理界面），按「不带上下文」判；
+        //    店家 / 管理员仍走同一实现的豁免（本端点只有 PLAYER 角色，豁免不会在这里命中，但口径不另写一份）。
+        campaignLockService.assertAdjustable(characterId, null);
+
+        // ④ 定义仍启用（40422 / 40423 / 40000）——停用的定义不能再授予
         DefinitionBrief definition = requireEnabledDefinition(row.getAbilityType(), row.getAbilityId());
 
-        // ④ 组闸：判定基准是**卡主的组**（§68.5），不是操作者的组
+        // ⑤ 组闸：判定基准是**卡主的组**（§68.5），不是操作者的组
         groupGate.assertGrantable(definition.creatorId(), character.getUserId());
 
-        // ⑤ + ⑥ 这张卡已拥有 → 40934 / 落角色能力行（复用角色能力模块，不自己写那张表）。
+        // ⑥ + ⑦ 这张卡已拥有 → 40934 / 落角色能力行（复用角色能力模块，不自己写那张表）。
         // **同一张卡**由角色能力行的状态判定（技能 EQUIPPED / 天赋 EFFECTIVE），与凭据状态无关——
         // 所以同一份凭据可以继续授予**别的**卡。
         LocalDateTime now = LocalDateTime.now();
@@ -215,7 +228,7 @@ public class AbilityGrantService {
                     new CharacterAbilityDtos.GrantTalentRequest(row.getAbilityId()));
         }
 
-        // ⑦ 凭据置 GRANTED + 记**最近一次**是哪张卡、什么时候（§98.2：不是「唯一一次」）
+        // ⑧ 凭据置 GRANTED + 记**最近一次**是哪张卡、什么时候（§98.2：不是「唯一一次」）
         row.setStatus(STATUS_GRANTED);
         row.setGrantedCharacterId(characterId);
         row.setGrantedAt(now);

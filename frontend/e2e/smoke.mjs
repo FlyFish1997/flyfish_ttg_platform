@@ -19933,8 +19933,14 @@ await check(
 
       // ⑤ 授予到自己的卡
       const cardsProbe = await apiProbe(playerPage, '/api/characters/mine', 'GET')
-      const myCard = (cardsProbe.body?.data ?? [])[0]
-      must(!!myCard?.characterId, `demo_player 名下有玩家卡（授予目标）：实际 ${JSON.stringify(cardsProbe.body)}`)
+      // 批次 109 / 契约 §101：在未结束战役里 ACTIVE 的卡（campaignLocked = true）**不能再授予**（40960），
+      // 弹窗里它也已被置灰——所以本判据要挑一张**不在战役里**的卡做目标，否则点不中、默认选到别的卡，
+      // 断言会红成「授予没落到 myCard」而不是真的功能错（判据 149 单独证明置灰 + 40960 那一半）。
+      const myCard = (cardsProbe.body?.data ?? []).find((c) => c.campaignLocked !== true)
+      must(
+        !!myCard?.characterId,
+        `demo_player 名下应有不在战役中的玩家卡（授予目标）：实际 ${JSON.stringify(cardsProbe.body)}`
+      )
       await playerPage
         .locator(`[data-testid="ability-grant-to-card-${grant.grantId}"]`)
         .click()
@@ -31017,13 +31023,22 @@ await check(
         '授予到 A 后「我已拥有」行内应显示「已授予 1 张卡」（§98.2）'
       )
       const rowAfterA = b107GrantRow(playerPage, B107_SKILL_NAME)
-      // 字典 ABILITY_GRANT_STATUS 的 GRANTED 文案是「已授予」（schema 种子），不是「已用掉」（§98.2 删掉了那个终态）。
-      // 读的是**这一行自己的**状态格：全局 testid 会命中别的行。
-      await b35WaitText(
-        playerPage,
-        rowAfterA.locator('[data-testid="ability-grant-row-status"]'),
-        (t) => t.trim() === '已授予',
-        '授予到 A 后凭据状态应是「已授予」（GRANTED，仍可继续授予别的卡）'
+      // 批次 109（§98.2 状态语义收口）：**「状态」列与状态筛选已删**——GRANTED 不是终态，
+      // 「已授予 N 张卡」列已经表达同一件事。这里断的是「删干净了」：不只是不显示，DOM 里也不再渲染。
+      must(
+        (await rowAfterA.locator('[data-testid="ability-grant-row-status"]').count()) === 0,
+        '「我已拥有」表不应再有「状态」列（批次 109 删除）'
+      )
+      must(
+        (await playerPage.locator('[data-testid="ability-grant-filter"]').count()) === 0,
+        '「我已拥有」不应再有状态筛选下拉（批次 109 随状态列一起删除）'
+      )
+      const grantHeaders = (await playerPage
+        .locator('[data-testid="ability-grant-table"] th')
+        .allInnerTexts()).map((t) => t.trim())
+      must(
+        !grantHeaders.includes('状态'),
+        '「我已拥有」表头不应有「状态」：实际 ' + JSON.stringify(grantHeaders)
       )
       must(
         (await rowAfterA.locator('[data-testid="ability-grant-to-card-' + grantId + '"]').count()) === 1,
@@ -31300,6 +31315,208 @@ await check(
 
     const errs = pageErrors.slice(before)
     must(errs.length === 0, '判据 148 的店家侧链路不该有未捕获异常：' + errs.join(' | '))
+  }
+)
+
+// =====================================================================================
+// 业务规则 §43 R2 / 契约 §91.9 + §101（批次 109，用户 2026-11-19 截图提出）：
+// 角色卡处于战役中时，战役外不得调整技能 / 天赋 ——「我已拥有 → 授予到卡」也是锁项
+//
+// 造数：店家建技能 + 货币 + 定价；新注册一名玩家（演示店家组，与 demo_shop 同组）拉进本轮战役；
+//   玩家建卡并放进战役（ACTIVE）→ 玩家买下技能（拿到 grantId，购买本身不锁：买的是凭据）。
+// 判据：界面弹窗里这张卡置灰 + 标「战役中」+「可授予的卡都在战役中」提示；直调 POST /grant → 409/40960，
+//   凭据仍 PENDING、卡上没有角色能力行 → 结束战役 → campaignLocked 翻 false → 界面选卡「确认授予」成功
+//   （「人能用」那一行），grantedCards 含该卡、卡上技能 EQUIPPED。
+// =====================================================================================
+const B109_SKILL_NAME = '批次109冒烟技能-' + RUN
+const B109_CURRENCY_NAME = '批次109冒烟货币-' + RUN
+const B109_SCENARIO_NAME = '批次109冒烟剧本-' + RUN
+const B109_CHAPTER_NAME = '批次109冒烟章节-' + RUN
+const B109_CAMPAIGN_NAME = '批次109冒烟战役-' + RUN
+const B109_MAP_NAME = '批次109冒烟地图-' + RUN
+const B109_CARD_NAME = '批次109战役中玩家卡-' + RUN
+const B109_PLAYER_LOGIN = 'it_b109_p_' + RUN
+
+await check(
+  '149（批次 109 / 业务规则 §43 R2 / 契约 §91.9 + §101）：卡在未结束战役里 ACTIVE 时，「我已拥有 → 授予到卡」被锁 —— 弹窗里该卡置灰 + 标「战役中」+「可授予的卡都在战役中」提示；直调 POST /api/ability-grants/{id}/grant → 409/40960、凭据仍 PENDING、卡上无该技能；结束战役后 campaignLocked=false → 界面选卡授予成功、grantedCards 含该卡、技能 EQUIPPED',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 店家：技能定义 + 货币物品 + 定价（§68.9 / §68.6 既有端点） ----------
+    const skillId = await b30CreateSkill(page, B109_SKILL_NAME)
+    must(!!skillId, '判据 149 前置（技能定义）应已建好')
+    const currency = await b25CreateItem(page, {
+      itemName: B109_CURRENCY_NAME,
+      itemType: 'CURRENCY',
+      isCurrency: 1,
+      armorPart: null,
+      volume: 0,
+      capacity: null,
+      itemDesc: null,
+      effectDesc: null,
+      stackable: 1,
+      effects: []
+    })
+    must(!!currency.itemId, '判据 149 前置（货币物品）应已建好')
+    const priced = await apiProbe(page, '/api/skills/' + skillId + '/prices/' + currency.itemId, 'PUT', {
+      price: 1
+    })
+    must(
+      priced.status === 200 && priced.body && priced.body.code === 0,
+      '给批次109技能定价应成功：' + priced.status + '/' + JSON.stringify(priced.body)
+    )
+
+    // ---------- ② 本轮剧本 / 章节 / 战役 / 地图（店家开团） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B109_SCENARIO_NAME,
+      chapterName: B109_CHAPTER_NAME,
+      campaignName: B109_CAMPAIGN_NAME,
+      mapName: B109_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId, '判据 149 的战役应已建好：' + JSON.stringify(fresh))
+
+    // ---------- ③ 新注册一名玩家（演示店家组：与 demo_shop 同组，组闸可过）并拉进战役 ----------
+    const registrant = await b24RegisterPlayer(page, B109_PLAYER_LOGIN, '批次109玩家')
+    must(!!registrant.userId, '注册批次109玩家失败：' + JSON.stringify(registrant))
+    await b31Ok(
+      page,
+      '/api/campaigns/' + fresh.campaignId + '/members',
+      'POST',
+      { userId: registrant.userId },
+      '把批次109玩家拉进战役'
+    )
+    await b24ShopGrant(page, registrant.userId, currency.itemId, 5)
+
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    let cardId = ''
+    try {
+      await loginOn(playerPage, B109_PLAYER_LOGIN, B24_PLAYER_PASSWORD)
+
+      // ---------- ④ 新玩家建卡（名下只此一张）并放进战役 → campaignLocked = true ----------
+      const made = await apiProbe(playerPage, '/api/characters', 'POST', {
+        characterName: B109_CARD_NAME,
+        ...(await cardRequiredFields(playerPage))
+      })
+      must(
+        made.status === 200 && made.body && made.body.code === 0,
+        '建批次109玩家卡失败：' + made.status + '/' + JSON.stringify(made.body)
+      )
+      cardId = made.body.data.characterId
+      await b31Ok(playerPage, '/api/characters/' + cardId + '/enable', 'POST', undefined, '启用批次109玩家卡')
+      await b31PlaceCard(playerPage, fresh.campaignId, cardId, '批次109战役锁玩家卡')
+      const lockedView = (await apiProbe(playerPage, '/api/characters/' + cardId, 'GET')).body.data || {}
+      must(
+        lockedView.campaignLocked === true,
+        '在未结束战役里 ACTIVE 的卡 campaignLocked 应为 true（§91.9）：实际 ' + JSON.stringify(lockedView.campaignLocked)
+      )
+
+      // ---------- ⑤ 玩家买下技能（购买不判战役锁：买的是凭据，不是给卡装能力） ----------
+      const bought = await apiProbe(playerPage, '/api/ability-shop/buy', 'POST', {
+        abilityType: 'SKILL',
+        abilityId: skillId,
+        currencyItemId: currency.itemId
+      })
+      must(
+        bought.status === 200 && bought.body && bought.body.code === 0,
+        '玩家购买技能失败：' + bought.status + '/' + JSON.stringify(bought.body)
+      )
+      const grantId = bought.body.data.grantId
+      must(!!grantId, '购买回执应带 grantId：' + JSON.stringify(bought.body.data))
+
+      // ---------- ⑥ 界面：弹窗里这张卡置灰 + 标「战役中」+ 唯一提示说明原因 ----------
+      await b107OpenShopPage(playerPage)
+      const grantRow = b107GrantRow(playerPage, B109_SKILL_NAME)
+      await grantRow.waitFor({ state: 'visible', timeout: 20000 })
+      await grantRow.locator('[data-testid="ability-grant-to-card-' + grantId + '"]').click()
+      const dialog = playerPage.locator('[data-testid="ability-grant-dialog"]')
+      await dialog.waitFor({ state: 'visible', timeout: 15000 })
+      const allLockedHint = dialog.locator('[data-testid="ability-grant-all-locked"]')
+      await allLockedHint.waitFor({ state: 'visible', timeout: 15000 })
+      const hintText = (await allLockedHint.innerText()).trim()
+      must(hintText.includes('战役中'), '提示应说明「战役中」：实际「' + hintText + '」')
+      const select = dialog.locator('[data-testid="ability-grant-card-select"]')
+      const ownDropdown = await openSelectOwnDropdown(playerPage, select)
+      const lockedOption = ownDropdown.getByRole('option', { name: B109_CARD_NAME }).first()
+      await lockedOption.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        await lockedOption.evaluate((el) => el.classList.contains('is-disabled')),
+        '战役中的卡在弹窗里应置灰（is-disabled）：实际 class=' + (await lockedOption.getAttribute('class'))
+      )
+      const lockedOptionText = (await lockedOption.innerText()).trim()
+      must(lockedOptionText.includes('战役中'), '置灰的卡应标「战役中」：实际「' + lockedOptionText + '」')
+      await select.press('Escape')
+      await playerPage.screenshot({ path: path.join(OUT, '149-grant-locked-card.png') })
+      await dialog.getByRole('button', { name: '取消', exact: true }).click()
+      await dialog.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {})
+
+      // ---------- ⑦ 直调接口 → 409/40960；凭据仍 PENDING、卡上没有角色能力行 ----------
+      const lockedGrant = await apiProbe(playerPage, '/api/ability-grants/' + grantId + '/grant', 'POST', {
+        characterId: cardId
+      })
+      must(
+        lockedGrant.status === 409 && lockedGrant.body && lockedGrant.body.code === 40960,
+        '战役中授予到卡必须 409/40960（§43 R2：战役外不得调整技能 / 天赋）：实际 ' +
+          lockedGrant.status + '/' + JSON.stringify(lockedGrant.body)
+      )
+      const afterLocked = await b106GrantOf(playerPage, grantId, '战役中被拒后')
+      must(
+        afterLocked.status === 'PENDING' && b106GrantedCardIds(afterLocked).length === 0,
+        '被拒时凭据应仍是 PENDING 且 grantedCards 为空：实际 ' +
+          JSON.stringify({ status: afterLocked.status, grantedCards: afterLocked.grantedCards })
+      )
+      const abilitiesLocked = await apiProbe(playerPage, '/api/characters/' + cardId + '/abilities', 'GET')
+      must(
+        !(abilitiesLocked.body.data.skills || []).some((s) => s.skillId === skillId),
+        '被拒时卡上不得出现该技能行（不是只回了个错误码）：实际 ' + JSON.stringify(abilitiesLocked.body.data.skills)
+      )
+
+      // ---------- ⑧ 结束战役 → 解锁 → 界面授予成功（「人能用」那一行） ----------
+      await ensureShopSession()
+      await b31Ok(page, '/api/campaigns/' + fresh.campaignId + '/finish', 'POST', undefined, '结束批次109战役')
+      const unlockedView = (await apiProbe(playerPage, '/api/characters/' + cardId, 'GET')).body.data || {}
+      must(
+        unlockedView.campaignLocked === false,
+        '战役结束后 campaignLocked 应翻 false（§43 R1：终态战役不锁）：实际 ' + JSON.stringify(unlockedView.campaignLocked)
+      )
+      await b107OpenShopPage(playerPage)
+      await b107GrantRow(playerPage, B109_SKILL_NAME)
+        .locator('[data-testid="ability-grant-to-card-' + grantId + '"]')
+        .click()
+      const dialog2 = playerPage.locator('[data-testid="ability-grant-dialog"]')
+      await dialog2.waitFor({ state: 'visible', timeout: 15000 })
+      await pickSelectByText(playerPage, dialog2.locator('[data-testid="ability-grant-card-select"]'), B109_CARD_NAME)
+      await dialog2.locator('[data-testid="ability-grant-submit"]').click()
+      await dialog2.waitFor({ state: 'hidden', timeout: 20000 })
+      const granted = await b106GrantOf(playerPage, grantId, '战役结束后')
+      must(
+        granted.status === 'GRANTED' && b106GrantedCardIds(granted).includes(cardId),
+        '战役结束后界面授予应成功且 grantedCards 含该卡：实际 ' +
+          JSON.stringify({ status: granted.status, grantedCards: granted.grantedCards })
+      )
+      const abilitiesAfter = await apiProbe(playerPage, '/api/characters/' + cardId + '/abilities', 'GET')
+      const hit = (abilitiesAfter.body.data.skills || []).find((s) => s.skillId === skillId)
+      must(
+        !!hit && hit.status === 'EQUIPPED',
+        '授予后卡上应出现该技能且 EQUIPPED（授予即装配）：实际 ' + JSON.stringify(abilitiesAfter.body.data.skills)
+      )
+      await playerPage.screenshot({ path: path.join(OUT, '149-grant-after-campaign.png') })
+
+      must(
+        playerErrors.length === 0,
+        '战役锁授予 / 解锁授予这条链路不该有未捕获异常：' + playerErrors.join(' | ')
+      )
+    } finally {
+      await playerContext.close()
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '判据 149 的店家侧链路不该有未捕获异常：' + errs.join(' | '))
   }
 )
 
