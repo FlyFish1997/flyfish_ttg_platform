@@ -46,7 +46,6 @@ import type {
   BoardCanvasToken,
   BoardContextTarget
 } from '../../components/campaign/boardTypes'
-import PositionDialog from '../../components/position/PositionDialog.vue'
 import { cellKey, chebyshev, findPath, reachableCells } from './boardLogic'
 import type { PathStep } from './boardLogic'
 // 批次 76 / 契约 §2：「该格增减益」的效果摘要与类别中文复用增减益模块的同一份口径
@@ -315,10 +314,6 @@ const selectedTargetId = ref('')
 const releasePoint = ref<{ rowNo: number; colNo: number } | null>(null)
 const sayText = ref('')
 
-/** 站位弹窗（无战斗时的「站位」入口，复用 `PositionDialog`）。 */
-const positionVisible = ref(false)
-const positionTarget = ref<CampaignBoardCharacterView | null>(null)
-
 /**
  * **增减益弹窗**（契约 §70.7 / §70.10）。
  *
@@ -339,7 +334,7 @@ const buffPanelVisible = ref(false)
 const transferVisible = ref(false)
 /** 目标章节（默认 = 当前正在看的那章；契约不禁止换到同一章，所以不做排除）。 */
 const transferChapterNo = ref<number | null>(null)
-/** 行列按**现有「站位」面板的坐标口径**：0 起，第 0 行 / 第 0 列是左上角（见 `PositionDialog` 的 `40003` 文案）。 */
+/** 行列按位置接口的坐标口径：0 起，第 0 行 / 第 0 列是左上角（见 `40003` 文案）。 */
 const transferRowNo = ref(0)
 const transferColNo = ref(0)
 const transferActing = ref(false)
@@ -1857,13 +1852,7 @@ const characterRows = computed(() =>
       initiativeLabel: participant?.initiativeOrder === null || participant?.initiativeOrder === undefined
         ? '—'
         : String(participant.initiativeOrder),
-      isCurrent: !!currentParticipant.value && currentParticipant.value.campaignCharacterId === char.campaignCharacterId,
-      /**
-       * 「站位」只对**我名下的玩家卡**开放（2026-11-13，契约 §91.6）：
-       * `PUT /characters/{id}/position` 本来就要求卡主（非卡主 `40302`）；而 **NPC 的放位**统一改到
-       * 「地图编辑 → 放 NPC」，所以这里也按卡类别收口——店家在桌面再也看不到 NPC 行的「站位」。
-       */
-      canPlace: mine(char) && char.characterKind === 'PLAYER'
+      isCurrent: !!currentParticipant.value && currentParticipant.value.campaignCharacterId === char.campaignCharacterId
     }
   })
 )
@@ -3237,31 +3226,6 @@ async function doEndTurn(): Promise<void> {
   })
 }
 
-/** 无战斗时的「站位」入口：复用 `PositionDialog`（写接口与判定都不变）。 */
-function openPosition(char: CampaignBoardCharacterView): void {
-  positionTarget.value = char
-  positionVisible.value = true
-}
-
-/**
- * 战役层面可放位的卡 = **我名下、且是玩家卡**（2026-11-13，契约 §91.6）。
- *
- * NPC 的放位统一走「地图编辑 → 放 NPC」；这里只留玩家卡，按钮与行内入口都按它收口。
- */
-const myPlayerCard = computed(
-  () => characters.value.find((c) => mine(c) && c.characterKind === 'PLAYER') ?? null
-)
-
-/** 无战斗时的「站位」入口：只给玩家卡（没有自己的玩家卡就不给开）。 */
-function openMyPosition(): void {
-  const char = myPlayerCard.value
-  if (!char) {
-    ElMessage.warning('战役层面只给玩家卡放位：NPC 的放位在「地图编辑 → 放 NPC」。')
-    return
-  }
-  openPosition(char)
-}
-
 /**
  * 换章落位错误码 → 可读中文（契约 §64.6）。
  *
@@ -3760,20 +3724,9 @@ const actionLogEmptyText = computed(() => {
         </el-text>
 
         <div v-if="!battle" class="explore-bar">
-          <!-- 2026-11-13（契约 §91.6）：战役层面只给**玩家卡**放位；NPC 的放位统一在「地图编辑 → 放 NPC」 -->
-          <el-button
-            v-if="myPlayerCard"
-            type="primary"
-            data-testid="board-open-position"
-            @click="openMyPosition"
-          >
-            站位
-          </el-button>
-          <el-text v-if="myPlayerCard" size="small" type="info">
-            没有进行中的战斗：点地面格子可移动你名下的角色；点「站位」打开定位面板放位 / 移动。
-          </el-text>
-          <el-text v-else size="small" type="info">
-            没有进行中的战斗：点地面格子可移动你名下的角色。NPC 的放位在「地图编辑 → 放 NPC」。
+          <!-- 批次 111（契约 §103 / 业务规则 §55）：玩家不再有「站位」入口——放位由主持人安排 -->
+          <el-text size="small" type="info">
+            没有进行中的战斗：点地面格子可移动你名下的角色。站位由主持人安排；NPC 的放位在「地图编辑 → 放 NPC」。
           </el-text>
         </div>
       </el-card>
@@ -4378,20 +4331,6 @@ const actionLogEmptyText = computed(() => {
             <el-table-column label="先手" width="70">
               <template #default="{ row }">{{ row.initiativeLabel }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="90" fixed="right">
-              <template #default="{ row }">
-                <el-button
-                  v-if="!battle && row.canPlace"
-                  link
-                  type="primary"
-                  data-testid="board-roster-position"
-                  @click="openPosition(row)"
-                >
-                  站位
-                </el-button>
-                <el-text v-else size="small" type="info">—</el-text>
-              </template>
-            </el-table-column>
             <template #empty>
               <el-empty description="这个战役还没有角色卡（店家在「战役角色卡」里放卡）" />
             </template>
@@ -4401,13 +4340,6 @@ const actionLogEmptyText = computed(() => {
       </el-card>
     </div>
 
-
-    <!-- 站位弹窗（批次 26 组件原样复用） -->
-    <PositionDialog
-      v-model="positionVisible"
-      :character-id="positionTarget?.characterId ?? ''"
-      :character-name="positionTarget?.characterName ?? ''"
-    />
 
     <!--
       批次 71（契约 §70.7 / §70.10）：战役增减益弹窗。
@@ -4425,7 +4357,7 @@ const actionLogEmptyText = computed(() => {
     <!--
       批次 64（契约 §64.4）：「换章落位」弹窗。
       角色固定为**当前行动者**（只读展示，不做选择——用户口径就是"该角色的回合才能换"）；
-      坐标口径与「站位」面板完全一致：**0 起**的 `rowNo` / `colNo`（见 `PositionDialog` 的 `40003` 文案），
+      坐标口径与位置接口一致：**0 起**的 `rowNo` / `colNo`（见 `40003` 文案），
       这里不另造一套 1 起坐标，否则同一张图会出现两套编号。
     -->
     <el-dialog
