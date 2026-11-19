@@ -205,6 +205,13 @@ const canDirectGrant = computed(() => (props.characterKind ?? 'NPC') !== 'PLAYER
  */
 const revokeLocked = computed(() => (props.characterKind ?? 'NPC') === 'PLAYER' && !!props.campaignId)
 
+/** 技能槽已满提示的文案：战役中「解除授予」不可用，不能再叫人「先解除腾名额」。 */
+const slotFullTitle = computed(() =>
+  revokeLocked.value
+    ? `技能槽已满（${grantedCount.value} / ${slotLimit.value}）：战役中不能解除授予，等战役结束后再调整（业务规则 §43 R2）。`
+    : `技能槽已满（${grantedCount.value} / ${slotLimit.value}）：授予按钮已禁用，再授予会被服务端拒绝 40933；先「解除授予」腾出名额。`
+)
+
 // ---------- 详情抽屉 ----------
 
 const detailVisible = ref(false)
@@ -411,7 +418,7 @@ onMounted(() => {
       :closable="false"
       class="alert"
       data-testid="ability-slot-full-hint"
-      :title="`技能槽已满（${grantedCount} / ${slotLimit}）：授予按钮已禁用，再授予会被服务端拒绝 40933；先「解除授予」腾出名额。`"
+      :title="slotFullTitle"
     />
 
     <el-alert
@@ -491,14 +498,13 @@ onMounted(() => {
           <span data-testid="talent-row-source">{{ sourceLabel(row) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="130" fixed="right">
+      <!-- 批次 110 补充：战役中玩家卡不能解除授予 → 操作列整列不渲染（只有「刷新」仍可用） -->
+      <el-table-column v-if="!revokeLocked" label="操作" width="130" fixed="right">
         <template #default="{ row }">
           <el-button
             link
             type="danger"
             :loading="acting"
-            :disabled="revokeLocked"
-            :title="revokeLocked ? '战役中不允许解除天赋 / 技能' : ''"
             data-testid="talent-revoke"
             @click="revokeTalent(row)"
           >
@@ -599,14 +605,13 @@ onMounted(() => {
           <span data-testid="skill-row-source">{{ sourceLabel(row) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="130" fixed="right">
+      <!-- 批次 110 补充：战役中玩家卡不能解除授予 → 操作列整列不渲染 -->
+      <el-table-column v-if="!revokeLocked" label="操作" width="130" fixed="right">
         <template #default="{ row }">
           <el-button
             link
             type="danger"
             :loading="acting"
-            :disabled="revokeLocked"
-            :title="revokeLocked ? '战役中不允许解除天赋 / 技能' : ''"
             data-testid="skill-revoke"
             @click="revokeSkill(row)"
           >

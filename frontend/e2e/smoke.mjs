@@ -31540,7 +31540,7 @@ const B110_CARD_NAME = '批次110战役中玩家卡-' + RUN
 const B110_PLAYER_LOGIN = 'it_b110_p_' + RUN
 
 await check(
-  '150（批次 110 / 业务规则 §43 R2 + §54 / 契约 §102）：玩家卡在未结束战役里 ACTIVE 时不允许解除天赋 / 技能 —— 战役桌面「技能 / 天赋」页签提示条可见 + 「解除授予」禁用；直调 revoke（带匹配 campaignId 与不带）都 409/40960、技能行仍 EQUIPPED；店家结束战役后同一请求放行（200）且技能行不再是 EQUIPPED',
+  '150（批次 110 / 业务规则 §43 R2 + §54 / 契约 §102）：玩家卡在未结束战役里 ACTIVE 时不允许解除天赋 / 技能 —— 战役桌面「技能 / 天赋」页签提示条可见、「操作」列整列不渲染（无「解除授予」按钮）；直调 revoke（带匹配 campaignId 与不带）都 409/40960、技能行仍 EQUIPPED；店家结束战役后同一请求放行（200）且技能行不再是 EQUIPPED',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -31656,9 +31656,25 @@ await check(
         (await revokeHint.innerText()).includes('战役中'),
         '提示条应说明「战役中不允许解除」：实际「' + (await revokeHint.innerText()) + '」'
       )
-      const skillRevoke = abilityPanel.locator('[data-testid="skill-revoke"]').first()
-      await skillRevoke.waitFor({ state: 'visible', timeout: 15000 })
-      must(await skillRevoke.isDisabled(), '战役中「解除授予」按钮必须禁用（否则点出必然 40960 的请求）')
+      // 批次 110 补充（用户截图）：战役中不能解除 → 「操作」列整列不渲染，不是只把按钮禁用
+      must(
+        (await abilityPanel.locator('[data-testid="skill-revoke"]').count()) === 0,
+        '战役中「技能」表不应再渲染「解除授予」按钮（操作列已整列删除）'
+      )
+      must(
+        (await abilityPanel.locator('[data-testid="talent-revoke"]').count()) === 0,
+        '战役中「天赋」表不应再渲染「解除授予」按钮（操作列已整列删除）'
+      )
+      const skillHeaders = (await abilityPanel.locator('[data-testid="skill-table"] th').allInnerTexts()).map((t) => t.trim())
+      must(
+        !skillHeaders.includes('操作'),
+        '战役中「技能」表不应再有「操作」列：实际 ' + JSON.stringify(skillHeaders)
+      )
+      const talentHeaders = (await abilityPanel.locator('[data-testid="talent-table"] th').allInnerTexts()).map((t) => t.trim())
+      must(
+        !talentHeaders.includes('操作'),
+        '战役中「天赋」表不应再有「操作」列：实际 ' + JSON.stringify(talentHeaders)
+      )
       await playerPage.screenshot({ path: path.join(OUT, '150-revoke-locked.png') })
 
       // ---------- ⑥ 直调 revoke：带匹配 campaignId 与不带，都 409/40960；行仍 EQUIPPED ----------
