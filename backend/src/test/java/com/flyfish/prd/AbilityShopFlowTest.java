@@ -680,6 +680,75 @@ class AbilityShopFlowTest extends AbstractApiTest {
         assertThat(skillRowCount(cardId)).isEqualTo(1);
     }
 
+    // ==================== ⑫ 战役中的卡：解除授予被锁 ====================
+
+    /**
+     * 玩家卡在**未结束战役**里 `ACTIVE` 时，**解除授予**也不放行（批次 110 / 业务规则 §43 R2 + §54 /
+     * 契约 §102）：即使带上**匹配的** `campaignId`（战役桌面「技能 / 天赋」页签本来就是战役内上下文）
+     * → 仍 `409 / 40960`，且角色能力行不动。
+     *
+     * <p>战役结束后同一个请求（不带上下文）放行——证明拒绝的唯一原因就是战役锁。
+     * 这条补的是 §43 R2 的「拆下」一侧：批次 99 的拦截器把「带匹配 campaignId」一律放行，
+     * 于是玩家能在战役里把天赋 / 技能解除掉（用户 2026-11-19 截图指出）。
+     */
+    @Test
+    void revokeIsRejectedForCampaignLockedCard() {
+        String admin = adminToken();
+        String group = createShopGroup(admin, "解除锁组-" + suffix);
+        UserRef shop = createShop("it_ash_rev_s_" + suffix, group);
+        UserRef player = createPlayer("it_ash_rev_p_" + suffix, group);
+        String gold = createItem(admin, currencyBody("解除锁货币-" + suffix));
+        String skill = createSkill(shop.token(), "解除锁技能-" + suffix);
+        putSkillPriceOk(shop, skill, gold, 20);
+        grantCurrency(admin, player.userId(), gold, 50);
+
+        String grantId = buySkill(player, skill, gold);
+        String cardId = createPlayerCard(player.token(), "解除锁卡-" + suffix);
+        assertThat(post("/api/characters/" + cardId + "/enable", null, player.token()).getStatusCode())
+                .as("玩家卡要启用后才能拉进战役").isEqualTo(HttpStatus.OK);
+        // 战役外先正常授予到卡（合法），拿到技能行 id
+        data(post("/api/ability-grants/" + grantId + "/grant",
+                Map.of("characterId", cardId), player.token()));
+        String skillRowId = skillsOf(data(get("/api/characters/" + cardId + "/abilities",
+                player.token()))).stream()
+                .filter(row -> skill.equals(row.get("skillId").toString()))
+                .map(row -> row.get("characterSkillId").toString())
+                .findFirst().orElseThrow(() -> new AssertionError("授予后卡上应有该技能行"));
+
+        // 店家开团 → 拉玩家 → 卡进团（ACTIVE）
+        String campaignId = newCampaign(shop.token(), "解除锁");
+        assertThat(post("/api/campaigns/" + campaignId + "/members",
+                Map.of("userId", player.userId()), shop.token()).getStatusCode())
+                .as("拉玩家进战役应当成功").isEqualTo(HttpStatus.OK);
+        assertThat(post("/api/campaigns/" + campaignId + "/characters",
+                Map.of("characterId", cardId), player.token()).getStatusCode())
+                .as("玩家卡进团应当成功").isEqualTo(HttpStatus.OK);
+        assertThat(data(get("/api/characters/" + cardId, player.token())).get("campaignLocked"))
+                .as("在未结束战役里 ACTIVE → campaignLocked = true").isEqualTo(true);
+
+        // ① 战役内（带匹配 campaignId）解除授予 → 仍 409 / 40960，行不动
+        assertError(post("/api/characters/" + cardId + "/skills/" + skillRowId
+                        + "/revoke?campaignId=" + campaignId, null, player.token()),
+                HttpStatus.CONFLICT, ErrorCode.CHARACTER_IN_CAMPAIGN_LOCKED.code());
+        assertThat(skillsOf(data(get("/api/characters/" + cardId + "/abilities", player.token())))
+                .stream().anyMatch(row -> skill.equals(row.get("skillId")) && "EQUIPPED".equals(row.get("status"))))
+                .as("被拒时技能行必须仍是 EQUIPPED（不是只回了个错误码）").isTrue();
+        // 不带上下文同样 40960
+        assertError(post("/api/characters/" + cardId + "/skills/" + skillRowId + "/revoke",
+                null, player.token()),
+                HttpStatus.CONFLICT, ErrorCode.CHARACTER_IN_CAMPAIGN_LOCKED.code());
+
+        // ② 战役结束 → 同一请求放行
+        assertThat(post("/api/campaigns/" + campaignId + "/finish", null, shop.token()).getStatusCode())
+                .as("结束战役应当成功").isEqualTo(HttpStatus.OK);
+        assertThat(post("/api/characters/" + cardId + "/skills/" + skillRowId + "/revoke",
+                null, player.token()).getStatusCode())
+                .as("战役结束后解除授予应放行").isEqualTo(HttpStatus.OK);
+        assertThat(skillsOf(data(get("/api/characters/" + cardId + "/abilities", player.token())))
+                .stream().noneMatch(row -> skill.equals(row.get("skillId")) && "EQUIPPED".equals(row.get("status"))))
+                .as("放行后技能行不再是 EQUIPPED").isTrue();
+    }
+
     // ==================== 辅助：战役（战役锁用例用） ====================
 
     /** 店家开一个「已上架剧本 + 未结束战役」，返回 `campaignId`（与 §43 / §91.9 的用例同一套造法）。 */

@@ -34,6 +34,9 @@ import type {
  *   `equippedSkillCount` 与上限都由后端给，面板只显示；到上限时授予按钮禁用并提示（服务端 `40933`）。
  * - **刷新 = 按种族 / 职业自带清单同步**：自带天赋 / 技能**直接授予并占槽**；槽位不足的自带技能
  *   **不授予**，由 `skippedSkills` 点名（契约 §94.3）。`MANUAL` 行永不被自动改动。
+ * - **战役中的玩家卡不允许解除天赋 / 技能**（批次 110 / 契约 §102 / 业务规则 §43 R2 + §54）：
+ *   战役桌面「技能 / 天赋」页签带 `campaignId` 进入时，玩家卡的「解除授予」按钮禁用并给出提示；
+ *   服务端同样拒绝（即使带匹配的 `campaignId` → `40960`），本面板只做「点不出必然失败的操作」。
  * - **枚举中文一律走字典**（约定 6）。
  *
  * 错误码按 `code` 分支给「这一码该怎么办」：`40422` / `40423` 定义不存在、`40424` 角色能力行不存在、
@@ -191,6 +194,17 @@ const slotFull = computed(() => grantedCount.value >= slotLimit.value)
  */
 const canDirectGrant = computed(() => (props.characterKind ?? 'NPC') !== 'PLAYER')
 
+/**
+ * **战役中的玩家卡：不允许解除天赋 / 技能**（批次 110 / 契约 §102 / 业务规则 §43 R2 + §54）。
+ *
+ * 判据只用两个入参：`characterKind === 'PLAYER'`（玩家卡，店家 / NPC 卡不受本规则约束）且
+ * `campaignId` 有值（本面板挂在战役桌面「技能 / 天赋」页签 = 战役内上下文）。
+ * 战役外的入口（「我的角色卡」详情弹窗）不传 `campaignId`，所以那里照常可以解除。
+ *
+ * 不自己查战役表：服务端仍是唯一判据（`CharacterCampaignLockService#assertAdjustableIgnoringCampaign`）。
+ */
+const revokeLocked = computed(() => (props.characterKind ?? 'NPC') === 'PLAYER' && !!props.campaignId)
+
 // ---------- 详情抽屉 ----------
 
 const detailVisible = ref(false)
@@ -320,6 +334,11 @@ async function grantSkill(): Promise<void> {
 
 async function revokeTalent(row: CharacterTalentView): Promise<void> {
   errorText.value = ''
+  if (revokeLocked.value) {
+    // 前端兜底（按钮此时已禁用）：服务端同样回 40960
+    errorText.value = '战役中不允许解除天赋 / 技能：等战役结束后再到「我的角色卡」详情里操作'
+    return
+  }
   acting.value = true
   try {
     await characterAbilityApi.revokeTalent(props.characterId, row.characterTalentId, props.campaignId)
@@ -336,6 +355,11 @@ async function revokeTalent(row: CharacterTalentView): Promise<void> {
 
 async function revokeSkill(row: CharacterSkillView): Promise<void> {
   errorText.value = ''
+  if (revokeLocked.value) {
+    // 前端兜底（按钮此时已禁用）：服务端同样回 40960
+    errorText.value = '战役中不允许解除天赋 / 技能：等战役结束后再到「我的角色卡」详情里操作'
+    return
+  }
   acting.value = true
   try {
     await characterAbilityApi.revokeSkill(props.characterId, row.characterSkillId, props.campaignId)
@@ -388,6 +412,15 @@ onMounted(() => {
       class="alert"
       data-testid="ability-slot-full-hint"
       :title="`技能槽已满（${grantedCount} / ${slotLimit}）：授予按钮已禁用，再授予会被服务端拒绝 40933；先「解除授予」腾出名额。`"
+    />
+
+    <el-alert
+      v-if="revokeLocked"
+      type="warning"
+      :closable="false"
+      class="alert"
+      data-testid="ability-campaign-revoke-locked"
+      title="战役中不允许解除天赋 / 技能：等战役结束后，到「我的角色卡」详情里操作（业务规则 §43 R2 / §54）。"
     />
 
     <el-text size="small" type="info" class="hint">
@@ -464,6 +497,8 @@ onMounted(() => {
             link
             type="danger"
             :loading="acting"
+            :disabled="revokeLocked"
+            :title="revokeLocked ? '战役中不允许解除天赋 / 技能' : ''"
             data-testid="talent-revoke"
             @click="revokeTalent(row)"
           >
@@ -570,6 +605,8 @@ onMounted(() => {
             link
             type="danger"
             :loading="acting"
+            :disabled="revokeLocked"
+            :title="revokeLocked ? '战役中不允许解除天赋 / 技能' : ''"
             data-testid="skill-revoke"
             @click="revokeSkill(row)"
           >

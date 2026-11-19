@@ -27,6 +27,10 @@ import java.util.regex.Pattern;
  *   <li>`POST /api/characters/{id}/abilities/refresh`（刷新同步也是改天赋 / 技能行）。</li>
  * </ul>
  *
+ * <p><b>批次 110 追加</b>：`.../skills/{cs}/revoke`、`.../talents/{ct}/revoke`（**解除授予**）走**更严的**判定——
+ * 玩家卡在战役中时**即使带匹配的 campaignId 也拒绝**（用户口径：战役中不允许解除天赋、技能；
+ * 契约 §102 / 业务规则 §54）。
+ *
  * <p><b>刻意不锁</b>：`/items/{ci}/use` 与 `/skills/{cs}/cast`——它们是**使用**（消耗 / 施放），
  * 不是「调整」；战役内的正确路径本来就是战役动作 `ITEM_USE` / `SKILL_CAST`（D122 第一部分）。
  * 把头两个也锁住会把「战役外使用」的语义偷偷改掉，超出本批范围。
@@ -51,6 +55,14 @@ public class CharacterCampaignLockInterceptor implements HandlerInterceptor {
     private static final Pattern LOCKED_ABILITY_REFRESH = Pattern.compile(
             "^/api/characters/([^/]+)/abilities/refresh$");
 
+    /**
+     * **解除授予**（批次 110 / 契约 §102 / 业务规则 §54）：玩家卡在战役中时，即使带匹配的 `campaignId`
+     * 也不放行——所以单独一条更严的路径，走
+     * {@link CharacterCampaignLockService#assertAdjustableIgnoringCampaign(String)}。
+     */
+    private static final Pattern STRICT_REVOKE = Pattern.compile(
+            "^/api/characters/([^/]+)/(skills|talents)/[^/]+/revoke$");
+
     private final CharacterCampaignLockService lockService;
 
     public CharacterCampaignLockInterceptor(CharacterCampaignLockService lockService) {
@@ -63,6 +75,12 @@ public class CharacterCampaignLockInterceptor implements HandlerInterceptor {
             return true;
         }
         String uri = request.getRequestURI();
+        // 解除授予：战役内也不放行（不认 campaignId）——必须先于通用匹配判
+        Matcher strictRevoke = STRICT_REVOKE.matcher(uri);
+        if (strictRevoke.matches()) {
+            lockService.assertAdjustableIgnoringCampaign(strictRevoke.group(1));
+            return true;
+        }
         String characterId = matchedCharacterId(uri);
         if (characterId == null) {
             return true;

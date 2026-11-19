@@ -126,4 +126,22 @@ public class CharacterCampaignLockService {
         }
         throw new BizException(ErrorCode.CHARACTER_IN_CAMPAIGN_LOCKED);
     }
+
+    /**
+     * **战役内也不放行**的闸门：只给「解除授予」用（批次 110 / 契约 §102 / 业务规则 §54）。
+     *
+     * <p>用户口径（2026-11-19）：「玩家角色卡在战役中时，不允许解除天赋、技能。」
+     * 所以这里**不看 campaignId**：带不带战役上下文、带的是不是本战役，一律按 {@link #isLocked} 判；
+     * 店家 / 管理员仍不受限（维护 NPC 卡）。与 {@link #assertAdjustable(String, String)} 的差别只有一条——
+     * 后者把「战役内入口」当放行，本方法不认它。
+     */
+    public void assertAdjustableIgnoringCampaign(String characterId) {
+        if (!isLocked(characterId)) {
+            return;
+        }
+        if (CurrentUser.isShop()) {
+            return;   // 店家 / 管理员不受限（维护 NPC 卡）
+        }
+        throw new BizException(ErrorCode.CHARACTER_IN_CAMPAIGN_LOCKED);
+    }
 }

@@ -31520,6 +31520,203 @@ await check(
   }
 )
 
+// =====================================================================================
+// 业务规则 §43 R2 + §54 / 契约 §102（批次 110，用户 2026-11-19 截图提出）：
+// 玩家角色卡在战役中时，不允许解除天赋 / 技能（战役桌面「技能 / 天赋」页签也不放行）
+//
+// 造数：店家建技能 + 货币 + 定价、开本轮战役；新注册玩家（演示店家组）拉进战役；
+//   玩家建卡并启用 → **战役外**买下技能并授予到卡（合法）→ 拿到 characterSkillId → 把卡放进战役（ACTIVE）。
+// 判据：① 界面战役桌面「技能 / 天赋」页签：`"ability-campaign-revoke-locked"` 提示可见、
+//   技能行「解除授予」按钮禁用；② 直调 revoke（**带匹配 campaignId** 与不带）都 409/40960，技能行仍 EQUIPPED；
+//   ③ 店家结束战役 → 同一请求放行（200）、技能行不再是 EQUIPPED。
+// =====================================================================================
+const B110_SKILL_NAME = '批次110冒烟技能-' + RUN
+const B110_CURRENCY_NAME = '批次110冒烟货币-' + RUN
+const B110_SCENARIO_NAME = '批次110冒烟剧本-' + RUN
+const B110_CHAPTER_NAME = '批次110冒烟章节-' + RUN
+const B110_CAMPAIGN_NAME = '批次110冒烟战役-' + RUN
+const B110_MAP_NAME = '批次110冒烟地图-' + RUN
+const B110_CARD_NAME = '批次110战役中玩家卡-' + RUN
+const B110_PLAYER_LOGIN = 'it_b110_p_' + RUN
+
+await check(
+  '150（批次 110 / 业务规则 §43 R2 + §54 / 契约 §102）：玩家卡在未结束战役里 ACTIVE 时不允许解除天赋 / 技能 —— 战役桌面「技能 / 天赋」页签提示条可见 + 「解除授予」禁用；直调 revoke（带匹配 campaignId 与不带）都 409/40960、技能行仍 EQUIPPED；店家结束战役后同一请求放行（200）且技能行不再是 EQUIPPED',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 店家：技能定义 + 货币物品 + 定价；本轮剧本 / 战役 ----------
+    const skillId = await b30CreateSkill(page, B110_SKILL_NAME)
+    must(!!skillId, '判据 150 前置（技能定义）应已建好')
+    const currency = await b25CreateItem(page, {
+      itemName: B110_CURRENCY_NAME,
+      itemType: 'CURRENCY',
+      isCurrency: 1,
+      armorPart: null,
+      volume: 0,
+      capacity: null,
+      itemDesc: null,
+      effectDesc: null,
+      stackable: 1,
+      effects: []
+    })
+    must(!!currency.itemId, '判据 150 前置（货币物品）应已建好')
+    const priced = await apiProbe(page, '/api/skills/' + skillId + '/prices/' + currency.itemId, 'PUT', {
+      price: 1
+    })
+    must(
+      priced.status === 200 && priced.body && priced.body.code === 0,
+      '给批次110技能定价应成功：' + priced.status + '/' + JSON.stringify(priced.body)
+    )
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: B110_SCENARIO_NAME,
+      chapterName: B110_CHAPTER_NAME,
+      campaignName: B110_CAMPAIGN_NAME,
+      mapName: B110_MAP_NAME,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.campaignId, '判据 150 的战役应已建好：' + JSON.stringify(fresh))
+
+    // ---------- ② 新注册玩家（演示店家组）拉进战役 + 发货币 ----------
+    const registrant = await b24RegisterPlayer(page, B110_PLAYER_LOGIN, '批次110玩家')
+    must(!!registrant.userId, '注册批次110玩家失败：' + JSON.stringify(registrant))
+    await b31Ok(
+      page,
+      '/api/campaigns/' + fresh.campaignId + '/members',
+      'POST',
+      { userId: registrant.userId },
+      '把批次110玩家拉进战役'
+    )
+    await b24ShopGrant(page, registrant.userId, currency.itemId, 5)
+
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await loginOn(playerPage, B110_PLAYER_LOGIN, B24_PLAYER_PASSWORD)
+
+      // ---------- ③ 建卡并启用；**战役外**买下技能并授予到卡（合法） ----------
+      const made = await apiProbe(playerPage, '/api/characters', 'POST', {
+        characterName: B110_CARD_NAME,
+        ...(await cardRequiredFields(playerPage))
+      })
+      must(
+        made.status === 200 && made.body && made.body.code === 0,
+        '建批次110玩家卡失败：' + made.status + '/' + JSON.stringify(made.body)
+      )
+      const cardId = made.body.data.characterId
+      await b31Ok(playerPage, '/api/characters/' + cardId + '/enable', 'POST', undefined, '启用批次110玩家卡')
+      const bought = await apiProbe(playerPage, '/api/ability-shop/buy', 'POST', {
+        abilityType: 'SKILL',
+        abilityId: skillId,
+        currencyItemId: currency.itemId
+      })
+      must(
+        bought.status === 200 && bought.body && bought.body.code === 0,
+        '玩家购买技能失败：' + bought.status + '/' + JSON.stringify(bought.body)
+      )
+      const granted = await apiProbe(
+        playerPage,
+        '/api/ability-grants/' + bought.body.data.grantId + '/grant',
+        'POST',
+        { characterId: cardId }
+      )
+      must(
+        granted.status === 200 && granted.body && granted.body.code === 0,
+        '战役外授予到卡应成功：' + granted.status + '/' + JSON.stringify(granted.body)
+      )
+      const abilitiesBefore = await apiProbe(playerPage, '/api/characters/' + cardId + '/abilities', 'GET')
+      const skillRow = (abilitiesBefore.body.data.skills || []).find((s) => s.skillId === skillId)
+      must(
+        !!skillRow && !!skillRow.characterSkillId && skillRow.status === 'EQUIPPED',
+        '授予后卡上应有 EQUIPPED 技能行（取 characterSkillId）：实际 ' +
+          JSON.stringify(abilitiesBefore.body.data.skills)
+      )
+      const skillRowId = skillRow.characterSkillId
+
+      // ---------- ④ 把卡放进战役（ACTIVE）→ campaignLocked = true ----------
+      await b31PlaceCard(playerPage, fresh.campaignId, cardId, '批次110战役锁玩家卡')
+      const lockedView = (await apiProbe(playerPage, '/api/characters/' + cardId, 'GET')).body.data || {}
+      must(
+        lockedView.campaignLocked === true,
+        '在未结束战役里 ACTIVE 的卡 campaignLocked 应为 true：实际 ' + JSON.stringify(lockedView.campaignLocked)
+      )
+
+      // ---------- ⑤ 界面：战役桌面「技能 / 天赋」页签 → 提示条 + 「解除授予」禁用 ----------
+      await playerPage.goto(BASE + '/my-campaigns/' + fresh.campaignId, { waitUntil: 'domcontentloaded' })
+      await playerPage.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
+      await playerPage.getByRole('tab', { name: '技能 / 天赋' }).click()
+      const abilityPanel = playerPage.locator('[data-testid="ability-panel"]')
+      await abilityPanel.waitFor({ state: 'visible', timeout: 15000 })
+      const revokeHint = abilityPanel.locator('[data-testid="ability-campaign-revoke-locked"]')
+      await revokeHint.waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await revokeHint.innerText()).includes('战役中'),
+        '提示条应说明「战役中不允许解除」：实际「' + (await revokeHint.innerText()) + '」'
+      )
+      const skillRevoke = abilityPanel.locator('[data-testid="skill-revoke"]').first()
+      await skillRevoke.waitFor({ state: 'visible', timeout: 15000 })
+      must(await skillRevoke.isDisabled(), '战役中「解除授予」按钮必须禁用（否则点出必然 40960 的请求）')
+      await playerPage.screenshot({ path: path.join(OUT, '150-revoke-locked.png') })
+
+      // ---------- ⑥ 直调 revoke：带匹配 campaignId 与不带，都 409/40960；行仍 EQUIPPED ----------
+      for (const suffix of ['?campaignId=' + fresh.campaignId, '']) {
+        const denied = await apiProbe(
+          playerPage,
+          '/api/characters/' + cardId + '/skills/' + skillRowId + '/revoke' + suffix,
+          'POST'
+        )
+        must(
+          denied.status === 409 && denied.body && denied.body.code === 40960,
+          '战役中解除授予必须 409/40960（' + (suffix || '不带上下文') + '）：实际 ' +
+            denied.status + '/' + JSON.stringify(denied.body)
+        )
+      }
+      const abilitiesLocked = await apiProbe(playerPage, '/api/characters/' + cardId + '/abilities', 'GET')
+      must(
+        (abilitiesLocked.body.data.skills || []).some((s) => s.skillId === skillId && s.status === 'EQUIPPED'),
+        '被拒时技能行必须仍是 EQUIPPED（不是只回了个错误码）：实际 ' +
+          JSON.stringify(abilitiesLocked.body.data.skills)
+      )
+
+      // ---------- ⑦ 店家结束战役 → 同一请求放行（200）→ 技能行不再是 EQUIPPED ----------
+      await ensureShopSession()
+      await b31Ok(page, '/api/campaigns/' + fresh.campaignId + '/finish', 'POST', undefined, '结束批次110战役')
+      const unlocked = (await apiProbe(playerPage, '/api/characters/' + cardId, 'GET')).body.data || {}
+      must(
+        unlocked.campaignLocked === false,
+        '战役结束后 campaignLocked 应翻 false：实际 ' + JSON.stringify(unlocked.campaignLocked)
+      )
+      const allowed = await apiProbe(
+        playerPage,
+        '/api/characters/' + cardId + '/skills/' + skillRowId + '/revoke',
+        'POST'
+      )
+      must(
+        allowed.status === 200 && allowed.body && allowed.body.code === 0,
+        '战役结束后解除授予应放行：' + allowed.status + '/' + JSON.stringify(allowed.body)
+      )
+      const abilitiesAfter = await apiProbe(playerPage, '/api/characters/' + cardId + '/abilities', 'GET')
+      must(
+        !(abilitiesAfter.body.data.skills || []).some((s) => s.skillId === skillId && s.status === 'EQUIPPED'),
+        '放行后技能行不应再是 EQUIPPED：实际 ' + JSON.stringify(abilitiesAfter.body.data.skills)
+      )
+
+      must(
+        playerErrors.length === 0,
+        '战役中解除授予这条链路不该有未捕获异常：' + playerErrors.join(' | ')
+      )
+    } finally {
+      await playerContext.close()
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '判据 150 的店家侧链路不该有未捕获异常：' + errs.join(' | '))
+  }
+)
+
 await aiStub.close()
 
 await browser.close()
