@@ -33,9 +33,15 @@ export default defineConfig({
      * 所以这里把「不属于应用源码」的目录排除掉：e2e（冒烟临时文件）、dist（构建产物）、
      * node_modules（依赖）。`server.watch` 在 Vite 8 里是 `WatchOptions`（chokidar 选项），
      * `ignored` 接受 glob 数组。
+     *
+     * **2026-11-20 又实测一次同族事故**：Agent 的原子写入工具会在**目标文件旁边**建临时目录
+     * （形如 `src/views/skill/.SkillListView.vue.<pid>.<uuid>.tmpdir/SkillListView.vue.tmp`），
+     * chokidar 去 watch 这个刚创建又删除的临时目录 → `EBUSY` → dev 进程退出（5173 消失）。
+     * 所以再排除两类「原子写入临时物」：以点开头的 `*.tmpdir` 目录与 `*.tmp` 文件。
+     * 这类目录不属于应用源码，不排除会**反复**打挂 dev server。
      */
     watch: {
-      ignored: ['**/e2e/**', '**/dist/**', '**/node_modules/**']
+      ignored: ['**/e2e/**', '**/dist/**', '**/node_modules/**', '**/.*.tmpdir/**', '**/.*.tmp']
     },
     proxy: {
       '/api': {
