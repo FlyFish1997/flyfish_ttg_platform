@@ -49,6 +49,7 @@ export const DICT_TYPE_LABELS: Record<string, string> = {
   TALENT_TYPE: '天赋类型',
   SKILL_TYPE: '技能类型',
   POINT_TYPE: '点数类型',
+  SKILL_COST_TYPE: '技能消耗类型',
   ABILITY_TYPE: '能力类型',
   ABILITY_SOURCE: '能力来源',
   BATTLE_RESULT: '战斗结果',

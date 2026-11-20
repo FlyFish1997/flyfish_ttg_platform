@@ -11,7 +11,18 @@ public final class CampaignUseDtos {
     private CampaignUseDtos() {
     }
 
-    /** 指名目标（战役角色卡 id）。缺省 / 空白 → `40000`（由服务层判，顺序在战役可见性之前）。 */
-    public record CampaignUseRequest(String targetCampaignCharacterId) {
+    /**
+     * 指名目标（战役角色卡 id）。缺省 / 空白 → `40000`（由服务层判，顺序在战役可见性之前）。
+     *
+     * `costItems` 只在施放技能且技能有「物品」消耗、候选多于一件时给（契约 §39.6）；
+     * 使用物品端点忽略它。
+     */
+    public record CampaignUseRequest(String targetCampaignCharacterId,
+                                     java.util.List<com.flyfish.prd.characterability.CharacterAbilityDtos.CostItemChoice> costItems) {
+
+        /** 兼容构造器：只给目标（使用物品、以及没有物品消耗的技能施放）。 */
+        public CampaignUseRequest(String targetCampaignCharacterId) {
+            this(targetCampaignCharacterId, null);
+        }
     }
 }

@@ -533,8 +533,9 @@ public class DemoDataSeeder implements ApplicationRunner {
     /**
      * 六条验收技能定义。
      *
-     * ⚠️ 两个字典字段别写错：`skillType` 取 `SKILL_TYPE`（`ACTIVE` / `PASSIVE`），
-     * `costPointType` 取 `POINT_TYPE`（`PROFESSION` / `MIND`）——写成 `SPIRIT` / `STAMINA` 会 `40000`。
+     * ⚠️ 字典字段别写错：`skillType` 取 `SKILL_TYPE`（`ACTIVE` / `PASSIVE`），
+     * 消耗行的 `costType` 取 `SKILL_COST_TYPE`（`HEALTH` / `SPIRIT` / `PROFESSION` / `MIND` / `ITEM`）——
+     * 写成 `STAMINA` 会 `40000`。
      * 技能类型项的 `num_value` 是等级上限（ACTIVE 5 / PASSIVE 3）。
      *
      * 契约 §66 起 `SaveSkillRequest` 多一个 `iconUrl`（在 `useRange` 之后、`effects` 之前）。
@@ -552,22 +553,30 @@ public class DemoDataSeeder implements ApplicationRunner {
      */
     private static final List<SkillDtos.SaveSkillRequest> ACCEPTANCE_SKILLS = List.of(
             new SkillDtos.SaveSkillRequest("验收·盾墙", "把盾立在身前。", "PASSIVE", 2,
-                    "体质 +1", "不消耗", null, 0, 0, 0, 0, 1, 0, null,
+                    "体质 +1", "不消耗", List.of(), 0, 0, 0, 1, 0, null,
                     List.of(new SkillDtos.EffectInput("CONSTITUTION", 1))),
             new SkillDtos.SaveSkillRequest("验收·挑衅", "吼一声把仇恨拉过来。", "ACTIVE", 1,
-                    "魅力 +1", "1 点职业点", "PROFESSION", 1, 2, 0, 0, 1, 0, null,
+                    "魅力 +1", "1 点职业点",
+                    List.of(new SkillDtos.SaveSkillCostItem("PROFESSION", 1, null, null)),
+                    2, 0, 0, 1, 0, null,
                     List.of(new SkillDtos.EffectInput("CHARM", 1))),
             new SkillDtos.SaveSkillRequest("验收·火花箭", "一支带火星的箭。", "ACTIVE", 2,
-                    "精神 +1", "2 点职业点", "PROFESSION", 2, 0, 0, 0, 3, 0, null,
+                    "精神 +1", "2 点职业点",
+                    List.of(new SkillDtos.SaveSkillCostItem("PROFESSION", 2, null, null)),
+                    0, 0, 0, 3, 0, null,
                     List.of(new SkillDtos.EffectInput("SPIRIT", 1))),
             new SkillDtos.SaveSkillRequest("验收·霜缚", "冻住脚下的地面。", "ACTIVE", 1,
-                    "敏捷 -1", "2 点心灵点", "MIND", 2, 2, 0, 0, 2, 0, null,
+                    "敏捷 -1", "2 点心灵点",
+                    List.of(new SkillDtos.SaveSkillCostItem("MIND", 2, null, null)),
+                    2, 0, 0, 2, 0, null,
                     List.of(new SkillDtos.EffectInput("AGILITY", -1))),
             new SkillDtos.SaveSkillRequest("验收·疾风步", "脚下生风。", "PASSIVE", 1,
-                    "敏捷 +2", "不消耗", null, 0, 0, 0, 0, 1, 0, null,
+                    "敏捷 +2", "不消耗", List.of(), 0, 0, 0, 1, 0, null,
                     List.of(new SkillDtos.EffectInput("AGILITY", 2))),
             new SkillDtos.SaveSkillRequest("验收·背刺", "从背后捅一刀。", "ACTIVE", 3,
-                    "力量 +2", "2 点职业点", "PROFESSION", 2, 0, 0, 0, 1, 0, null,
+                    "力量 +2", "2 点职业点",
+                    List.of(new SkillDtos.SaveSkillCostItem("PROFESSION", 2, null, null)),
+                    0, 0, 0, 1, 0, null,
                     List.of(new SkillDtos.EffectInput("STRENGTH", 2))));
 
     /** 每人一套天赋（NPC 2 / 玩家1 1 / 玩家2 2）与技能（2 / 3 / 1），三人两两不同。 */

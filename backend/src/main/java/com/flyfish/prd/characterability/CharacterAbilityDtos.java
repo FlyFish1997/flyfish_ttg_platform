@@ -36,6 +36,33 @@ public final class CharacterAbilityDtos {
     }
 
     /**
+     * 施放请求里的一条「物品消耗选哪件」（契约 §39.6）：`skillCostId` = 技能消耗行 id
+     * （来自 `SkillView.costs[].skillCostId`），`characterItemId` = 要扣的持有行 id。
+     *
+     * 只在技能有「物品」消耗且候选**多于一件**时必须给；只有一件时候选自动选中。
+     */
+    public record CostItemChoice(String skillCostId, String characterItemId) {
+    }
+
+    /** 施放请求体（三个施放入口共用；`costItems` 可空 = 物品消耗都只有一件候选）。 */
+    public record SkillCastRequest(List<CostItemChoice> costItems) {
+    }
+
+    /**
+     * 一条消耗的结算结果（契约 §39.6 / `SkillCastView.costs`）：
+     * `before` / `after` 是本次扣减前后的当前值（物品则是件数）；物品消耗另带物品与持有行 id。
+     */
+    public record SkillCostResult(
+            String costType,
+            Integer amount,
+            Integer before,
+            Integer after,
+            String itemId,
+            String itemName,
+            String characterItemId) {
+    }
+
+    /**
      * 角色卡能力面板视图（GET / refresh 同一形状）：
      * `{characterId, skillSlotLimit, equippedSkillCount, talents, skills, skippedSkills}`。
      *
@@ -111,8 +138,8 @@ public final class CharacterAbilityDtos {
             String skillType,
             Integer skillLevel,
             String effectDesc,
-            String costPointType,
-            Integer costAmount,
+            /** 消耗明细（契约 §39.6）：无行 = 空数组，按 `sortNo` 升序。 */
+            List<SkillDtos.SkillCostView> costs,
             Integer buffDurationRounds,
             List<SkillDtos.EffectView> effects,
             String sourceType,
@@ -140,8 +167,7 @@ public final class CharacterAbilityDtos {
                     definition == null ? null : definition.skillType(),
                     definition == null ? null : definition.skillLevel(),
                     definition == null ? null : definition.effectDesc(),
-                    definition == null ? null : definition.costPointType(),
-                    definition == null ? null : definition.costAmount(),
+                    definition == null ? List.of() : definition.costs(),
                     definition == null ? null : definition.buffDurationRounds(),
                     definition == null ? List.of() : definition.effects(),
                     row.getSourceType(), row.getSourceId(), row.getStatus(),
@@ -172,10 +198,8 @@ public final class CharacterAbilityDtos {
             String characterSkillId,
             String skillId,
             String skillName,
-            String pointType,
-            Integer costAmount,
-            Integer pointBefore,
-            Integer pointAfter,
+            /** 本次实际扣减的消耗（契约 §39.6）：没消耗 = 空数组，不是 `null`。 */
+            List<SkillCostResult> costs,
             List<CharacterStateDtos.CharacterStateView> states) {
     }
 }

@@ -7777,8 +7777,8 @@ function b29Row(target, tableTestId, name) {
 /**
  * ：「先填后启用」字段的时序护栏——**轮询到元素真的是 enabled 再操作**。
  *
- * 为什么不直接 `waitFor({ state: 'visible' })`：`skill-form-cost-amount` 在「未选消耗点类型」时
- * disabled，选了类型后才开放填写（契约 §36.4）。可见 ≠ 可填；这里等 `isEnabled()` 为 true，
+ * 为什么不直接 `waitFor({ state: 'visible' })`：表单里有「上了类型才开放填写」的条件字段（例如物品的
+ * 「治疗量」；旧的技能消耗数量也是这一类），可见 ≠ 可填；这里等 `isEnabled()` 为 true，
  * 超时抛出的信息带**最后实测值**，而不是让 Playwright 30s 后抛一句 "element is not enabled"。
  */
 async function b29WaitEnabled(target, locator, label, timeout = 15000) {
@@ -7903,12 +7903,16 @@ await check(
       )
       await pickSelectByText(adminPage, skillTypeSelect, B29_SKILL_TYPE_LABEL)
       await typeInto(skillDialog.locator('[data-testid="skill-form-level"] input'), '1')
-      // 消耗两个字段有先后依赖（契约 §36.4）：**先选消耗点类型，再填数量**——数量输入在类型为空时 disabled。
-      await pickSelectByText(adminPage, skillDialog.locator('[data-testid="skill-form-cost-type"]'), B29_POINT_TYPE_LABEL)
-      const costAmountInput = skillDialog.locator('[data-testid="skill-form-cost-amount"] input')
-      await costAmountInput.waitFor({ state: 'visible', timeout: 15000 })
-      await b29WaitEnabled(adminPage, costAmountInput, '消耗数量输入（选了「职业点」后应变为可填，契约 §36.4）')
-      await typeInto(costAmountInput, '2')
+      // 消耗明细（契约 §39.6）：先点「添加消耗」加一行，再在这行选类型「职业点」、填数量 2。
+      await skillDialog.locator('[data-testid="skill-cost-add"]').click()
+      const skillCostRow = skillDialog.locator('[data-testid="skill-cost-row"]').first()
+      await skillCostRow.waitFor({ state: 'visible', timeout: 15000 })
+      await pickSelectByText(
+        adminPage,
+        skillCostRow.locator('[data-testid="skill-cost-type"]'),
+        B29_POINT_TYPE_LABEL
+      )
+      await typeInto(skillCostRow.locator('[data-testid="skill-cost-amount"] input'), '2')
       await skillDialog.locator('[data-testid="skill-submit"]').click()
       await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
       await waitForRowText(adminPage, B29_SKILL_NAME)
@@ -7921,7 +7925,7 @@ await check(
       must(skillLevelCell === '1', `技能列表等级列应显示 1：实际「${skillLevelCell}」`)
       must(
         skillCostCell.includes(B29_POINT_TYPE_LABEL) && skillCostCell.includes('2'),
-        `技能列表消耗列应回显「职业点 2」（字典 POINT_TYPE）：实际「${skillCostCell}」`
+        `技能列表消耗列应回显「职业点 2」（字典 SKILL_COST_TYPE）：实际「${skillCostCell}」`
       )
 
       const skillListProbe = await apiProbe(adminPage, '/api/skills', 'GET')
@@ -7935,13 +7939,11 @@ await check(
       must(
         skillProbe.skillType === 'ACTIVE' &&
           skillProbe.skillLevel === 1 &&
-          skillProbe.costPointType === 'PROFESSION' &&
-          skillProbe.costAmount === 2,
-        `技能落库应是 type=ACTIVE / level=1 / cost=PROFESSION×2：实际 ${JSON.stringify({
+          (skillProbe.costs ?? []).some((cost) => cost.costType === 'PROFESSION' && cost.costAmount === 2),
+        `技能落库应是 type=ACTIVE / level=1 / costs 含 PROFESSION×2：实际 ${JSON.stringify({
           skillType: skillProbe.skillType,
           skillLevel: skillProbe.skillLevel,
-          costPointType: skillProbe.costPointType,
-          costAmount: skillProbe.costAmount
+          costs: skillProbe.costs
         })}`
       )
 
@@ -8690,7 +8692,7 @@ async function b30CreateTalent(adminPage, name, typeCode = 'GENERAL', level = 1)
   return resp.body.data.talentId
 }
 
-/** ：管理员经 API 建一条**启用**技能定义（无消耗点），返回 skillId。 */
+/** ：管理员经 API 建一条**启用**技能定义（无消耗），返回 skillId。 */
 async function b30CreateSkill(adminPage, name, typeCode = 'ACTIVE', level = 1) {
   const resp = await apiProbe(adminPage, '/api/skills', 'POST', {
     skillName: name,
@@ -8699,8 +8701,6 @@ async function b30CreateSkill(adminPage, name, typeCode = 'ACTIVE', level = 1) {
     skillLevel: level,
     effectDesc: null,
     costDesc: null,
-    costPointType: null,
-    costAmount: 0,
     effects: []
   })
   must(
@@ -10088,11 +10088,12 @@ async function b32CreateSkillViaUi(adminPage, skillName, buffRounds, costAmount)
   await dialog.locator('[data-testid="skill-form-name"]').fill(skillName)
   await pickSelectByText(adminPage, dialog.locator('[data-testid="skill-form-type"]'), '主动')
   await typeInto(dialog.locator('[data-testid="skill-form-level"] input'), '1')
-  // 消耗点类型与数量有先后依赖（§36.4）：先选类型，数量输入才可填
-  await pickSelectByText(adminPage, dialog.locator('[data-testid="skill-form-cost-type"]'), '职业点')
-  const costInput = dialog.locator('[data-testid="skill-form-cost-amount"] input')
-  await b29WaitEnabled(adminPage, costInput, '消耗数量输入（选了「职业点」后应可填）')
-  await typeInto(costInput, String(costAmount))
+  // 消耗明细（契约 §39.6）：加一行，选类型「职业点」+ 数量
+  await dialog.locator('[data-testid="skill-cost-add"]').click()
+  const costRow = dialog.locator('[data-testid="skill-cost-row"]').first()
+  await costRow.waitFor({ state: 'visible', timeout: 15000 })
+  await pickSelectByText(adminPage, costRow.locator('[data-testid="skill-cost-type"]'), '职业点')
+  await typeInto(costRow.locator('[data-testid="skill-cost-amount"] input'), String(costAmount))
   // （§39.2）：增益持续回合 0~99
   await typeInto(dialog.locator('[data-testid="skill-form-buff-rounds"] input'), String(buffRounds))
   // 可施放效果行：力量 +1
@@ -10104,6 +10105,12 @@ async function b32CreateSkillViaUi(adminPage, skillName, buffRounds, costAmount)
   await waitForRowText(adminPage, skillName)
 
   const row = b29Row(adminPage, 'skill-table', skillName)
+  // 新增判据（契约 §39.6）：保存后列表「消耗」列应出现「职业点 2」
+  const b32CostCell = ((await row.locator('[data-testid="skill-row-cost"]').innerText()) ?? '').trim()
+  must(
+    b32CostCell.includes('职业点') && b32CostCell.includes(String(costAmount)),
+    `技能列表消耗列应回显「职业点 ${costAmount}」：实际「${b32CostCell}」`
+  )
   const roundsCell = ((await row.locator('[data-testid="skill-row-buff-rounds"]').innerText()) ?? '').trim()
   must(
     roundsCell === String(buffRounds),
@@ -10127,11 +10134,10 @@ async function b32CreateSkillViaUi(adminPage, skillName, buffRounds, costAmount)
   must(
     !!def?.skillId &&
       def.skillType === 'ACTIVE' &&
-      def.costPointType === 'PROFESSION' &&
-      def.costAmount === costAmount &&
+      (def.costs ?? []).some((cost) => cost.costType === 'PROFESSION' && cost.costAmount === costAmount) &&
       def.buffDurationRounds === buffRounds &&
       (def.effects ?? []).some((e) => e.attrCode === 'STRENGTH' && e.numValue === 1),
-    `技能落库应是 ACTIVE / PROFESSION×${costAmount} / buffDurationRounds=${buffRounds} / 效果 STRENGTH+1：实际 ${JSON.stringify(
+    `技能落库应是 ACTIVE / costs 含 PROFESSION×${costAmount} / buffDurationRounds=${buffRounds} / 效果 STRENGTH+1：实际 ${JSON.stringify(
       def
     )}`
   )
@@ -10603,7 +10609,7 @@ async function b33CreateTalent(adminPage, name, effects) {
 
 /** ：管理员经 API 建一条技能定义（可带类型 / 效果行 / 增益回合），返回 skillId。 */
 async function b33CreateSkill(adminPage, name, typeCode, effects, opts = {}) {
-  const { buffRounds = 0, costPointType = null, costAmount = 0 } = opts
+  const { buffRounds = 0, costs = null } = opts
   const resp = await apiProbe(adminPage, '/api/skills', 'POST', {
     skillName: name,
     skillDesc: '批次33冒烟前置数据',
@@ -10611,8 +10617,7 @@ async function b33CreateSkill(adminPage, name, typeCode, effects, opts = {}) {
     skillLevel: 1,
     effectDesc: '批次33冒烟效果',
     costDesc: null,
-    costPointType,
-    costAmount,
+    costs,
     buffDurationRounds: buffRounds,
     effects
   })
@@ -23535,8 +23540,7 @@ await check(
       skillLevel: 1,
       effectDesc: null,
       costDesc: null,
-      costPointType: null,
-      costAmount: 0,
+      costs: [],
       effects: [],
       effectRange: 0
     }
@@ -23975,8 +23979,6 @@ async function b81CreateSkill(spec) {
     skillLevel: 1,
     effectDesc: '批次 81 冒烟效果',
     costDesc: null,
-    costPointType: null,
-    costAmount: 0,
     buffDurationRounds: 0,
     effects: [],
     ...spec

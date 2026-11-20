@@ -55,6 +55,8 @@ public class SkillCastService {
     /** 字典 {@code POINT_TYPE} 的两个码值（§39.5 第 2 条）：只有它们对应可扣的点数池。 */
     private static final String POINT_PROFESSION = "PROFESSION";
     private static final String POINT_MIND = "MIND";
+    /** 精神值也是可扣的当前值池（契约 §39.6；战役内走镜像双轨）。 */
+    private static final String POINT_SPIRIT = "SPIRIT";
 
     /**
      * 字典 {@code SKILL_TYPE} 的「被动」（§40.4 第 7 条）：
@@ -91,14 +93,11 @@ public class SkillCastService {
         this.campaignSnapshotManager = campaignSnapshotManager;
     }
 
-    /** 一次施放的「前置 + 扣点」结果（战斗内外共用的中间值）。 */
+    /** 一次施放的「前置 + 扣减」结果（战斗内外共用的中间值；契约 §39.6）。 */
     public record CastInfo(
             String skillId,
             String skillName,
-            String pointType,
-            Integer costAmount,
-            Integer pointBefore,
-            Integer pointAfter,
+            List<CharacterAbilityDtos.SkillCostResult> costs,
             Integer buffDurationRounds) {
     }
 
@@ -118,19 +117,20 @@ public class SkillCastService {
      */
     @Transactional
     public CharacterAbilityDtos.SkillCastView cast(String characterId, String characterSkillId,
+                                                   List<CharacterAbilityDtos.CostItemChoice> costItems,
                                                    String userId) {
         characterUseAccess.requireUsable(characterId, userId, "施放技能");   // 40406 / 40302
         CharacterSkillEntity row = characterSkillRepository
                 .findByCharacterSkillIdAndCharacterId(characterSkillId, characterId)
                 .orElseThrow(() -> new BizException(ErrorCode.CHARACTER_ABILITY_NOT_FOUND));   // 40424
-        CastInfo info = prepareCast(characterId, row.getSkillId());           // 40423 / 40000 / 40937
+        CastInfo info = prepareCast(characterId, row.getSkillId(), null, costItems);   // 40423 / 40000 / 40937
         List<SkillEffect> effects = requireStateEffects(info.skillId(), info.buffDurationRounds());  // 40938
         List<CharacterStateDtos.CharacterStateView> states = createStates(characterId, info, effects);
 
         recordCastLog(userId, characterId, info, null);
         return new CharacterAbilityDtos.SkillCastView(
                 characterId, characterSkillId, info.skillId(), info.skillName(),
-                info.pointType(), info.costAmount(), info.pointBefore(), info.pointAfter(), states);
+                info.costs(), states);
     }
 
     /**
@@ -148,6 +148,7 @@ public class SkillCastService {
                                                              String casterCampaignCharacterId,
                                                              String characterSkillId,
                                                              String targetCampaignCharacterId,
+                                                             List<CharacterAbilityDtos.CostItemChoice> costItems,
                                                              String userId) {
         CharacterUseAccess.CampaignUseContext context = characterUseAccess.requireCampaignUse(
                 campaignId, casterCampaignCharacterId, targetCampaignCharacterId, userId, "施放技能");
@@ -155,7 +156,8 @@ public class SkillCastService {
                 .findByCharacterSkillIdAndCharacterId(characterSkillId, context.casterCharacterId())
                 .orElseThrow(() -> new BizException(ErrorCode.PARAM_INVALID,
                         "施放者没有这条技能记录（技能未装配）"));                        // 40000
-        CastInfo info = prepareCast(context.casterCharacterId(), row.getSkillId(), casterCampaignCharacterId);
+        CastInfo info = prepareCast(context.casterCharacterId(), row.getSkillId(),
+                casterCampaignCharacterId, costItems);
         List<SkillEffect> effects = requireStateEffects(info.skillId(), info.buffDurationRounds());  // 40938
         List<CharacterStateDtos.CharacterStateView> states =
                 createStates(context.targetCharacterId(), info, effects);
@@ -164,7 +166,7 @@ public class SkillCastService {
                 campaignId, casterCampaignCharacterId, targetCampaignCharacterId));
         return new CharacterAbilityDtos.SkillCastView(
                 context.casterCharacterId(), characterSkillId, info.skillId(), info.skillName(),
-                info.pointType(), info.costAmount(), info.pointBefore(), info.pointAfter(), states);
+                info.costs(), states);
     }
 
     /**
@@ -199,6 +201,7 @@ public class SkillCastService {
                                                 String casterCampaignCharacterId,
                                                 String characterSkillId,
                                                 String anchorTargetCampaignCharacterId,
+                                                List<CharacterAbilityDtos.CostItemChoice> costItems,
                                                 String userId) {
         CharacterUseAccess.CampaignUseContext context = characterUseAccess.requireCampaignUse(
                 campaignId, casterCampaignCharacterId, anchorTargetCampaignCharacterId, userId, "施放技能");
@@ -206,7 +209,8 @@ public class SkillCastService {
                 .findByCharacterSkillIdAndCharacterId(characterSkillId, context.casterCharacterId())
                 .orElseThrow(() -> new BizException(ErrorCode.PARAM_INVALID,
                         "施放者没有这条技能记录（技能未装配）"));                        // 40000
-        CastInfo info = prepareCast(context.casterCharacterId(), row.getSkillId(), casterCampaignCharacterId);
+        CastInfo info = prepareCast(context.casterCharacterId(), row.getSkillId(),
+                casterCampaignCharacterId, costItems);
         List<SkillEffect> effects = requireStateEffects(info.skillId(), info.buffDurationRounds());  // 40938
         return new CampaignCastPlan(campaignId, casterCampaignCharacterId,
                 context.casterCharacterId(), characterSkillId, info, effects);
@@ -235,7 +239,7 @@ public class SkillCastService {
      */
     @Transactional
     public CastInfo prepareCast(String characterId, String skillId) {
-        return prepareCast(characterId, skillId, null);
+        return prepareCast(characterId, skillId, null, null);
     }
 
     /**
@@ -244,7 +248,8 @@ public class SkillCastService {
      * 不给（角色卡侧战斗外施放）走原 `T_CHARACTER` 路径。
      */
     @Transactional
-    public CastInfo prepareCast(String characterId, String skillId, String campaignCharacterId) {
+    public CastInfo prepareCast(String characterId, String skillId, String campaignCharacterId,
+                                List<CharacterAbilityDtos.CostItemChoice> itemChoices) {
         if (skillId == null || skillId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "skillId 必填");   // 40000
         }
@@ -269,34 +274,10 @@ public class SkillCastService {
             throw new BizException(ErrorCode.PARAM_INVALID, "技能未装配，不能施放");     // 40000
         }
 
-        // 扣点（§39.5 第 2 条）：类型为空或数量 0 → 不扣
-        String pointType = blankToNull(skill.costPointType());
-        int costAmount = skill.costAmount() == null ? 0 : skill.costAmount();
-        Integer pointBefore = null;
-        Integer pointAfter = null;
-        if (pointType != null && costAmount > 0) {
-            String column = pointColumn(pointType);                                  // 40000
-            boolean inCampaign = campaignCharacterId != null && !campaignCharacterId.isBlank();
-            Integer current = inCampaign
-                    ? campaignSnapshotManager.pointOf(campaignCharacterId, pointKindOf(column))
-                    : currentPoint(characterId, column);                             // 40400
-            int currentValue = current == null ? 0 : current;
-            if (currentValue < costAmount) {
-                throw new BizException(ErrorCode.POINT_NOT_ENOUGH);                  // 40937
-            }
-            pointBefore = currentValue;
-            pointAfter = currentValue - costAmount;                                  // 扣到 0 为止，不为负
-            if (inCampaign) {
-                campaignSnapshotManager.writePoint(campaignCharacterId, pointKindOf(column),
-                        pointAfter, LocalDateTime.now());
-            } else {
-                jdbc.update("update public.t_character set " + column + " = ?, updated_at = ?"
-                        + " where character_id = ?", pointAfter, LocalDateTime.now(), characterId);
-            }
-        }
-
-        return new CastInfo(skill.skillId(), skill.skillName(), pointType, costAmount,
-                pointBefore, pointAfter, skill.buffDurationRounds());
+        // 扣减（契约 §39.6）：没有消耗行 = 不消耗；逐条按类型扣（资源 / 生命 / 精神 / 物品）
+        List<CharacterAbilityDtos.SkillCostResult> costs =
+                deductCosts(characterId, skill.skillId(), campaignCharacterId, itemChoices);
+        return new CastInfo(skill.skillId(), skill.skillName(), costs, skill.buffDurationRounds());
     }
 
     /**
@@ -405,10 +386,19 @@ public class SkillCastService {
             detail.put("targetCampaignCharacterId", campaignRef.targetCampaignCharacterId());
         }
         detail.put("skillId", info.skillId());
-        detail.put("pointType", info.pointType());
-        detail.put("costAmount", info.costAmount());
-        detail.put("pointBefore", info.pointBefore());
-        detail.put("pointAfter", info.pointAfter());
+        List<Map<String, Object>> costDetails = new ArrayList<>();
+        for (CharacterAbilityDtos.SkillCostResult cost : info.costs()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("costType", cost.costType());
+            item.put("amount", cost.amount());
+            item.put("before", cost.before());
+            item.put("after", cost.after());
+            item.put("itemId", cost.itemId());
+            item.put("itemName", cost.itemName());
+            item.put("characterItemId", cost.characterItemId());
+            costDetails.add(item);
+        }
+        detail.put("costs", costDetails);
         operationLogService.record(operatorId, OperationLogActions.SKILL_CAST,
                 OperationLogActions.TARGET_CHARACTER, targetCharacterId, detail);
     }
@@ -422,23 +412,23 @@ public class SkillCastService {
 
     private SkillRow skillRow(String skillId) {
         return jdbc.query(
-                "select skill_id, skill_name, skill_type, status, cost_point_type, cost_amount,"
-                        + " buff_duration_rounds from public.t_skill where skill_id = ?",
+                "select skill_id, skill_name, skill_type, status, buff_duration_rounds"
+                        + " from public.t_skill where skill_id = ?",
                 rs -> rs.next() ? new SkillRow(
                         rs.getString("skill_id"), rs.getString("skill_name"),
                         rs.getString("skill_type"), rs.getString("status"),
-                        rs.getString("cost_point_type"), rs.getObject("cost_amount", Integer.class),
                         rs.getObject("buff_duration_rounds", Integer.class)) : null,
                 skillId);
     }
 
-    /** 点数类型码值 → `T_CHARACTER` 的列名（只认字典 {@code POINT_TYPE} 的两个码值）。 */
-    private String pointColumn(String pointType) {
-        return switch (pointType) {
+    /** 消耗类型码值 → `T_CHARACTER` 的点数列名（只认职业点 / 心灵点 / 精神值三种有当前值的池）。 */
+    private String pointColumn(String costType) {
+        return switch (costType) {
             case POINT_PROFESSION -> "profession_point";
             case POINT_MIND -> "mind_point";
+            case POINT_SPIRIT -> "spirit_point";
             default -> throw new BizException(ErrorCode.PARAM_INVALID,
-                    "技能定义的点数类型不是已知码值：" + pointType);
+                    "技能消耗类型不是已知码值：" + costType);
         };
     }
 
@@ -462,6 +452,220 @@ public class SkillCastService {
             throw new BizException(ErrorCode.NOT_FOUND, "施放者的角色卡不存在");
         }
         return values.get(0);
+    }
+
+    /** 读当前生命值（角色卡不存在 → `40400`）。 */
+    private int currentHealth(String characterId) {
+        List<Integer> values = jdbc.query(
+                "select health_point from public.t_character where character_id = ?",
+                (rs, rowNum) -> rs.getObject(1, Integer.class),
+                characterId);
+        if (values.isEmpty()) {
+            throw new BizException(ErrorCode.NOT_FOUND, "施放者的角色卡不存在");
+        }
+        return values.get(0) == null ? 0 : values.get(0);
+    }
+
+    /**
+     * 逐条扣减技能消耗（契约 §39.6）：行序 = `sort_no`；**先扣哪条都按同一规则**。
+     *
+     * - 资源（职业点 / 心灵点 / 精神值）：不足 → `40937`，扣后可以到 0；
+     * - 生命值：**必须扣后 ≥ 1**（不足 → `40937`），不允许用技能消耗把自己扣死；
+     * - 物品：按 `itemId` / `itemType` 找持有行（`HELD`、未装备、数量够），
+     *   **多件可选时必须由请求指定**（`40963`），只有一件时自动选中。
+     */
+    private List<CharacterAbilityDtos.SkillCostResult> deductCosts(
+            String characterId, String skillId, String campaignCharacterId,
+            List<CharacterAbilityDtos.CostItemChoice> itemChoices) {
+        boolean inCampaign = campaignCharacterId != null && !campaignCharacterId.isBlank();
+        List<CostRow> rows = costRows(skillId);
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> picked = new LinkedHashMap<>();
+        if (itemChoices != null) {
+            for (CharacterAbilityDtos.CostItemChoice choice : itemChoices) {
+                if (choice == null || blankToNull(choice.skillCostId()) == null
+                        || blankToNull(choice.characterItemId()) == null) {
+                    continue;
+                }
+                picked.put(choice.skillCostId().trim(), choice.characterItemId().trim());
+            }
+        }
+        LocalDateTime now = LocalDateTime.now();
+        List<CharacterAbilityDtos.SkillCostResult> results = new ArrayList<>(rows.size());
+        for (CostRow row : rows) {
+            int amount = row.costAmount() == null ? 0 : row.costAmount();
+            if (amount <= 0) {
+                continue;   // 脏数据：0 数量不扣也不报（保存侧已拦 1~999）
+            }
+            switch (row.costType()) {
+                case "PROFESSION", "MIND", "SPIRIT" -> {
+                    String column = pointColumn(row.costType());                     // 40000
+                    Integer current = inCampaign
+                            ? campaignSnapshotManager.pointOf(campaignCharacterId, pointKindOf(column))
+                            : currentPoint(characterId, column);
+                    int before = current == null ? 0 : current;
+                    if (before < amount) {
+                        throw new BizException(ErrorCode.POINT_NOT_ENOUGH,
+                                costLabel(row.costType()) + "不足：需要 " + amount + "，当前 " + before);
+                    }
+                    int after = before - amount;
+                    writePoint(characterId, campaignCharacterId, column, after, now);
+                    results.add(new CharacterAbilityDtos.SkillCostResult(
+                            row.costType(), amount, before, after, null, null, null));
+                }
+                case "HEALTH" -> {
+                    int before = inCampaign
+                            ? campaignSnapshotManager.healthOf(campaignCharacterId)
+                            : currentHealth(characterId);
+                    if (before <= amount) {
+                        throw new BizException(ErrorCode.POINT_NOT_ENOUGH,
+                                "生命值不足：需要 " + amount + "，当前 " + before
+                                        + "（施放后生命值必须 ≥ 1）");
+                    }
+                    int after = before - amount;
+                    if (inCampaign) {
+                        campaignSnapshotManager.writeHealth(campaignCharacterId, after, now);
+                    } else {
+                        jdbc.update("update public.t_character set health_point = ?, updated_at = ?"
+                                + " where character_id = ?", after, now, characterId);
+                    }
+                    results.add(new CharacterAbilityDtos.SkillCostResult(
+                            row.costType(), amount, before, after, null, null, null));
+                }
+                case "ITEM" -> {
+                    ItemCandidate candidate = resolveItem(characterId, row, picked.get(row.skillCostId()));
+                    int before = candidate.quantity();
+                    consumeItem(candidate, amount, now);
+                    results.add(new CharacterAbilityDtos.SkillCostResult(
+                            row.costType(), amount, before, before - amount,
+                            candidate.itemId(), candidate.itemName(), candidate.characterItemId()));
+                }
+                default -> throw new BizException(ErrorCode.PARAM_INVALID,
+                        "技能消耗类型不是已知码值：" + row.costType());
+            }
+        }
+        return results;
+    }
+
+    /** 写一个资源池（战役内走镜像双轨；角色卡侧直接写 `T_CHARACTER`）。 */
+    private void writePoint(String characterId, String campaignCharacterId, String column,
+                            int value, LocalDateTime now) {
+        if (campaignCharacterId != null && !campaignCharacterId.isBlank()) {
+            campaignSnapshotManager.writePoint(campaignCharacterId, pointKindOf(column), value, now);
+        } else {
+            jdbc.update("update public.t_character set " + column + " = ?, updated_at = ?"
+                    + " where character_id = ?", value, now, characterId);
+        }
+    }
+
+    /** 一个技能的消耗行（按 `sort_no` 升序；没有行 = 不消耗）。 */
+    private List<CostRow> costRows(String skillId) {
+        return jdbc.query(
+                "select skill_cost_id, cost_type, cost_amount, item_id, item_type"
+                        + " from public.t_skill_cost where skill_id = ?"
+                        + " order by sort_no, skill_cost_id",
+                (rs, rowNum) -> new CostRow(rs.getString("skill_cost_id"),
+                        rs.getString("cost_type"), rs.getObject("cost_amount", Integer.class),
+                        rs.getString("item_id"), rs.getString("item_type")),
+                skillId);
+    }
+
+    /**
+     * 决定这一条物品消耗扣哪一件（契约 §39.6）：
+     *
+     * 1. 请求指定了 `costId → characterItemId`：必须是候选之一，否则 `40000`；
+     * 2. 没指定且只有一件候选：自动选它；
+     * 3. 没指定且有多件候选：`40963`（行动者自行决定，由界面弹选择器后带上指定重试）。
+     */
+    private ItemCandidate resolveItem(String characterId, CostRow row, String pickedItemId) {
+        int amount = row.costAmount() == null ? 0 : row.costAmount();
+        List<ItemCandidate> candidates = itemCandidates(characterId, row, amount);
+        if (candidates.isEmpty()) {
+            String need = row.itemId() != null
+                    ? itemNameOf(row.itemId())
+                    : "「" + row.itemType() + "」类型的物品";
+            throw new BizException(ErrorCode.POINT_NOT_ENOUGH,
+                    "物品不足：技能需要 " + amount + " 件 " + need);
+        }
+        if (pickedItemId != null) {
+            for (ItemCandidate candidate : candidates) {
+                if (pickedItemId.equals(candidate.characterItemId())) {
+                    return candidate;
+                }
+            }
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "所选的消耗物品不可用（不属于该角色 / 数量不足 / 已装备）：" + pickedItemId);
+        }
+        if (candidates.size() == 1) {
+            return candidates.get(0);
+        }
+        StringBuilder names = new StringBuilder();
+        for (ItemCandidate candidate : candidates) {
+            if (names.length() > 0) {
+                names.append(" / ");
+            }
+            names.append(candidate.itemName());
+        }
+        throw new BizException(ErrorCode.SKILL_COST_ITEM_REQUIRED,
+                "这个技能有多件可消耗的物品，请指定消耗哪一件（costId = "
+                        + row.skillCostId() + "）：" + names);
+    }
+
+    /** 物品消耗的候选持有行：`HELD`、未装备、数量够、匹配 `itemId` 或 `itemType`。 */
+    private List<ItemCandidate> itemCandidates(String characterId, CostRow row, int amount) {
+        boolean byItem = row.itemId() != null;
+        String filter = byItem ? "ci.item_id = ?" : "i.item_type = ?";
+        String key = byItem ? row.itemId() : row.itemType();
+        return jdbc.query(
+                "select ci.character_item_id, ci.item_id, ci.quantity, i.item_name, i.item_type"
+                        + " from public.t_character_item ci"
+                        + " join public.t_item i on i.item_id = ci.item_id"
+                        + " where ci.character_id = ? and ci.status = ? and ci.equip_slot is null"
+                        + " and coalesce(ci.quantity, 1) >= ? and " + filter
+                        + " order by i.item_name, ci.character_item_id",
+                (rs, rowNum) -> {
+                    Integer quantity = rs.getObject("quantity", Integer.class);
+                    return new ItemCandidate(rs.getString("character_item_id"),
+                            rs.getString("item_id"), rs.getString("item_name"),
+                            rs.getString("item_type"), quantity == null ? 1 : quantity);
+                },
+                characterId, com.flyfish.prd.item.HoldStatuses.HELD, amount, key);
+    }
+
+    /** 扣物品：够扣就减数量，扣光则 `REMOVED` 且清空装备槽（与物品使用的移除口径一致）。 */
+    private void consumeItem(ItemCandidate candidate, int amount, LocalDateTime now) {
+        int left = candidate.quantity() - amount;
+        if (left <= 0) {
+            jdbc.update("update public.t_character_item set quantity = 0, status = ?,"
+                            + " equip_slot = null, updated_at = ? where character_item_id = ?",
+                    com.flyfish.prd.item.HoldStatuses.REMOVED, now, candidate.characterItemId());
+        } else {
+            jdbc.update("update public.t_character_item set quantity = ?, updated_at = ?"
+                            + " where character_item_id = ?",
+                    left, now, candidate.characterItemId());
+        }
+    }
+
+    /** 物品名（给「物品不足」的提示用；物品被外力删除时回落成 id）。 */
+    private String itemNameOf(String itemId) {
+        List<String> names = jdbc.query(
+                "select item_name from public.t_item where item_id = ?",
+                (rs, rowNum) -> rs.getString(1), itemId);
+        return names.isEmpty() || names.get(0) == null ? itemId : names.get(0);
+    }
+
+    /** 消耗类型的中文名（只用于提示文案）。 */
+    private static String costLabel(String costType) {
+        return switch (costType) {
+            case "HEALTH" -> "生命值";
+            case "SPIRIT" -> "精神值";
+            case POINT_PROFESSION -> "职业点";
+            case POINT_MIND -> "心灵点";
+            case "ITEM" -> "物品";
+            default -> costType;
+        };
     }
 
     /** 可施放效果行：SQL 里就把 owner / 启用 / CHAR_ATTR 白名单判掉，顺序按 `attr_code` 确定。 */
@@ -490,8 +694,18 @@ public class SkillCastService {
         return value == null || value.isBlank() ? null : value;
     }
 
-    /** 技能定义里施放要用的七列（契约 §40 加 `skill_type`：被动技能不得施放）。 */
+    /** 技能定义里施放要用的五列（消耗改读 `T_SKILL_COST`，不在本行）。 */
     private record SkillRow(String skillId, String skillName, String skillType, String status,
-                            String costPointType, Integer costAmount, Integer buffDurationRounds) {
+                            Integer buffDurationRounds) {
+    }
+
+    /** 一条消耗行（`T_SKILL_COST`）。 */
+    private record CostRow(String skillCostId, String costType, Integer costAmount,
+                           String itemId, String itemType) {
+    }
+
+    /** 一件可消耗的持有行（物品消耗的候选）。 */
+    private record ItemCandidate(String characterItemId, String itemId, String itemName,
+                                 String itemType, Integer quantity) {
     }
 }

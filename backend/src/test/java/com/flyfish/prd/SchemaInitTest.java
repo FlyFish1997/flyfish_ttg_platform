@@ -692,6 +692,14 @@ class SchemaInitTest {
         return n != null && n == 1;
     }
 
+    private boolean columnExists(String table, String column) {
+        Integer n = jdbc.queryForObject(
+                "select count(*) from information_schema.columns "
+                        + "where table_name = ? and column_name = ?",
+                Integer.class, table, column);
+        return n != null && n == 1;
+    }
+
     private List<String> columnRemarks(String table) {
         return jdbc.queryForList(
                 "select remarks from information_schema.columns "
@@ -1589,10 +1597,8 @@ class SchemaInitTest {
                         "技能类型码值（取字典 SKILL_TYPE；该类型项的 num_value 就是此类型允许的最高等级）",
                         "技能等级（1 起；上限取类型字典项的 num_value，为空表示不限）",
                         "效果说明（规则相关，先用文本描述）",
-                        "消耗说明（规则相关，先用文本描述）",
-                        "施放消耗的点数类型（取字典 POINT_TYPE：职业点 / 心灵点；为空 = 不消耗点数）",
-                        "每次施放消耗的点数（0~999；cost_point_type 为空时必须为 0）",
-                        // （D53，契约 §39.2）：增益持续回合列（列顺序在 cost_amount 之后）
+                        "消耗说明（自由文本备注；数值消耗见 T_SKILL_COST，不参与自动扣除）",
+                        // （D53，契约 §39.2）：增益持续回合列（列顺序在 cost_desc 之后）
                         "施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）",
                         // （契约 §52.2）：必然先手列（列顺序在 buff_duration_rounds 之后、status 之前）
                         "必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；契约 §52）",
@@ -1609,6 +1615,18 @@ class SchemaInitTest {
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                // （契约 §39.6 / 业务规则 §12.2）：技能消耗明细（一个技能多条：生命值 / 精神值 / 职业点 / 心灵点 / 物品）
+                new ExpectedTable("T_SKILL_COST",
+                        "技能消耗明细（一个技能可以挂多条消耗：生命值 / 精神值 / 职业点 / 心灵点 / 物品；施放时逐条扣减；契约 §39.6）",
+                        List.of(
+                        "技能消耗行ID",
+                        "技能ID（指向 T_SKILL.skill_id）",
+                        "消耗类型（取字典 SKILL_COST_TYPE：生命值 / 精神值 / 职业点 / 心灵点 / 物品）",
+                        "每次施放消耗的数量（1~999；物品类型时是件数）",
+                        "按具体物品消耗时填的物品ID（指向 T_ITEM.item_id；cost_type = ITEM 且按具体物品时必填，其余为空）",
+                        "按物品类型消耗时填的类型（取字典 ITEM_TYPE；cost_type = ITEM 且按类型时必填，其余为空；与 item_id 二选一）",
+                        "排序号（保存时按提交顺序重排 0 起；列表与详情按它升序展示）",
+                        "创建时间", "最后修改时间")),
                 new ExpectedTable("T_CHARACTER_ITEM", "角色持有的物品（装备在哪个位置，或散放在背包里）", List.of(
                         "记录ID", "角色（存角色卡的 character_id）", "物品（存物品表的 item_id）",
                         "装备位置：背包 / 左手武器 / 右手武器 / 头部防具 / 上身防具 / 下身防具；"
@@ -2938,8 +2956,17 @@ class SchemaInitTest {
 
         assertIntegerColumn("T_SKILL", "SKILL_LEVEL");
         assertVarcharColumn("T_SKILL", "SKILL_TYPE", 64);
-        assertVarcharColumn("T_SKILL", "COST_POINT_TYPE", 64);
-        assertIntegerColumn("T_SKILL", "COST_AMOUNT");
+        // （契约 §39.6）：消耗从 T_SKILL 的两列搬进 T_SKILL_COST——旧两列**必须不存在**
+        assertThat(tableExists("T_SKILL_COST")).isTrue();
+        assertThat(columnExists("T_SKILL", "COST_POINT_TYPE")).isFalse();
+        assertThat(columnExists("T_SKILL", "COST_AMOUNT")).isFalse();
+        assertNewTableColumn("T_SKILL_COST", "SKILL_COST_ID", "CHARACTER VARYING", 32, "NO");
+        assertNewTableColumn("T_SKILL_COST", "SKILL_ID", "CHARACTER VARYING", 32, "YES");
+        assertNewTableColumn("T_SKILL_COST", "COST_TYPE", "CHARACTER VARYING", 64, "YES");
+        assertNewTableColumn("T_SKILL_COST", "COST_AMOUNT", "INTEGER", null, "YES");
+        assertNewTableColumn("T_SKILL_COST", "ITEM_ID", "CHARACTER VARYING", 32, "YES");
+        assertNewTableColumn("T_SKILL_COST", "ITEM_TYPE", "CHARACTER VARYING", 64, "YES");
+        assertNewTableColumn("T_SKILL_COST", "SORT_NO", "INTEGER", null, "YES");
 
         // 的装配校验第 52 条读它；为空按 3 读，所以必须可空
         assertIntegerColumn("T_PROFESSION", "SKILL_SLOT_LIMIT");
@@ -3186,11 +3213,11 @@ class SchemaInitTest {
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(75);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(76);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(987);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(994);
     }
 
     /**

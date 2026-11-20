@@ -778,8 +778,8 @@ export const talentApi = {
  * 技能定义（契约 **§36.3**，-a），与 {@link talentApi} 一一对应；权限与错误码同形
  * （`40423` 技能不存在 / 不可见 / `40302` / `40000`）。
  *
- * 多四个消耗字段：`costPointType`（字典 `POINT_TYPE`，`null` = 不消耗点数）/ `costAmount`（0~999，
- * 「类型为空 ⇔ 数量为 0」）/ `costDesc`（≤ 500）。本批**不做技能施放 / 扣点**（§36.1 不做）。
+ * 消耗改为**多条明细** `costs`（契约 §39.6：类型取字典 `SKILL_COST_TYPE`、数量 1~999、`ITEM` 行
+ * 再指定具体物品 / 物品类型二选一）；无消耗 = 空数组。另有 `costDesc`（≤ 500）。
  * 契约 **§52.5**：`SaveSkillRequest` / `SkillView` 多可选 `firstStrike`（0/1，缺省 0）。
  * 契约 **§68.2**：`SkillView` 多 `creatorId`（列序在 `skillId` 之后）；请求体**不变**。
  */
@@ -1102,6 +1102,12 @@ export const campaignApi = {
       targetCampaignCharacterId?: string
       skillId?: string
       characterItemId?: string
+      /**
+       * **物品消耗选哪件**（契约 **§39.6**）：只对 `actionType = SKILL_CAST` 生效；一条技能消耗行
+       * （`SkillCostView.skillCostId`）→ 行动者持有行 id。候选只有一件时服务端自动扣，
+       * 多件且没给该行的选择 → `40961`。其它动作给了 → `40000`。
+       */
+      costItems?: { skillCostId: string; characterItemId: string }[]
       sayText?: string
       /**
        * **释放点**（契约 **§76.2 / §76.3**）：成对、可空；只对 `ITEM_USE` / `SKILL_CAST` /
@@ -1531,7 +1537,7 @@ export const campaignCharacterApi = {
    * **战役内施放技能**（契约 **§41.3**）：按技能效果给**目标卡**生成角色状态。
    *
    * - body `targetCampaignCharacterId`（**必填**）；施放者与目标都必须是本战役在用角色卡（否则 `40414`）；
-   * - 技能须由**施放者**已装配（`40000`）、按施放者卡扣点（`40937`）；
+   * - 技能须由**施放者**已装配（`40000`）、消耗从施放者卡扣（`40937` 资源 / 物品不足、`40961` 多件物品未指定）；
    *   被动技能 / 无增益回合 / 无效果行 → `40938`；技能定义不存在 / 停用 → `40423`；
    * - 返回 {@link SkillCastView}（含本次生成的角色状态 `states`）。
    *
@@ -1542,7 +1548,11 @@ export const campaignCharacterApi = {
     campaignId: string,
     casterCampaignCharacterId: string,
     characterSkillId: string,
-    body: { targetCampaignCharacterId: string }
+    body: {
+      targetCampaignCharacterId: string
+      /** 物品消耗选哪件（契约 §39.6）：只在技能有 ITEM 消耗且候选多于一件时给。 */
+      costItems?: { skillCostId: string; characterItemId: string }[]
+    }
   ) =>
     http.post<SkillCastView>(
       `/api/campaigns/${campaignId}/characters/${casterCampaignCharacterId}/skills/${characterSkillId}/cast`,
@@ -1840,19 +1850,27 @@ export const characterAbilityApi = {
 
   /**
    * **战斗外施放技能**（契约 **§39.3-B / §39.5**；
-   * §41.3 **行为变更**：扣点后为目标角色生成**跨战斗的角色状态**）。
+   * §41.3 **行为变更**：扣消耗后为目标角色生成**跨战斗的角色状态**）。
    *
    * character-scoped 版本：目标恒为**该角色本人**，扣该角色的点数，生成的角色状态挂在它身上。
    * 要求技能定义 `buffDurationRounds ≥ 1` 且有可施放效果行，否则 `40938`（被动技能也 `40938`）。
    *
    * 权限同 {@link characterItemApi.use}（卡主 / 进行中战役的店家 / 管理员，否则 `40302`）；
    * 技能定义必须存在且启用（`40423`）、角色已拥有且 `EQUIPPED`（否则 `40000`）；
-   * 点数不足 → `40937`；扣到 0 为止，不为负。返回 {@link SkillCastView}（含本次生成的 `states`）。
+   * 资源不足 / 物品不够 → `40937`（message 写明哪种）；物品多件候选未指定 → `40961`。
+   * 返回 {@link SkillCastView}（含本次**实际扣减**的 `costs` 与生成的 `states`）。
    *
    * 要给**本战役的其它卡**施放：用 {@link campaignCharacterApi.castSkill}（新增）。
    */
-  skillCast: (characterId: string, characterSkillId: string) =>
-    http.post<SkillCastView>(`/api/characters/${characterId}/skills/${characterSkillId}/cast`)
+  skillCast: (
+    characterId: string,
+    characterSkillId: string,
+    /** 物品消耗选哪件（契约 §39.6）：只在技能有 ITEM 消耗且候选多于一件时给；body 可空。 */
+    costItems: { skillCostId: string; characterItemId: string }[] = []
+  ) =>
+    http.post<SkillCastView>(`/api/characters/${characterId}/skills/${characterSkillId}/cast`, {
+      costItems: costItems.length > 0 ? costItems : null
+    })
 }
 
 /**

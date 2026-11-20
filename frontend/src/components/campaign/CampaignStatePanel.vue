@@ -10,6 +10,7 @@ import type {
   EffectiveAttrsView
 } from '../../api/types'
 import { dict } from '../../stores/dict'
+import { skillCostText } from '../ability/abilityShared'
 import { levelUpLabel, mindPointText, professionLevelUpLabel } from '../../views/character/progressDisplay'
 import CharacterGrowthBlock from '../character/CharacterGrowthBlock.vue'
 import {
@@ -413,14 +414,11 @@ function sourceLabel(row: CharacterTalentView | CharacterSkillView): string {
 }
 
 /**
- * 技能消耗点文案（与 `CharacterAbilitiesPanel` 同一口径）：
- * 不消耗点数时显式写「不消耗」，否则「职业点 2」（类型走字典 `POINT_TYPE`）。
+ * 技能消耗文案（与 `CharacterAbilitiesPanel` 同一口径，契约 §39.6）：
+ * 多条明细用「、」连接；无消耗 = 「不消耗」。
  */
 function costLabelOf(row: CharacterSkillView): string {
-  if (!row.costPointType) {
-    return '不消耗'
-  }
-  return `${dictLabel('POINT_TYPE', row.costPointType)} ${nz(row.costAmount)}`
+  return skillCostText(row.costs)
 }
 
 /** 增益持续回合（`0` / `null` = 不产生增益）。 */
@@ -758,7 +756,7 @@ defineExpose({ reload: load })
               <span v-if="!detailSkill.effects || detailSkill.effects.length === 0">—</span>
             </div>
           </el-descriptions-item>
-          <el-descriptions-item label="消耗点数">
+          <el-descriptions-item label="消耗">
             <span data-testid="board-ability-cost">{{ costLabelOf(detailSkill) }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="增益回合">

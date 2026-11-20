@@ -1089,7 +1089,7 @@ onMounted(() => {
         <el-form-item label="治疗量">
           <!--
             `:key` 不是装饰：`el-input-number` 只在 onMounted 写 `aria-disabled`，字段从 disabled
-            变 enabled 后 ARIA 可能停在 true（与批次 29 的 `skill-form-cost-amount` 同一个坑）。
+            变 enabled 后 ARIA 可能停在 true（与技能页历史上按类型启用数量的字段同一个坑）。
             按「是否消耗品」重挂载，让真人输入与 Playwright 的 enabled 判定都拿到正确语义。
           -->
           <el-input-number

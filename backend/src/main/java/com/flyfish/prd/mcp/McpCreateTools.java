@@ -223,7 +223,7 @@ public class McpCreateTools {
         assertShopRole();
         SkillDtos.SaveSkillRequest request = new SkillDtos.SaveSkillRequest(
                 input.skillName(), input.skillDesc(), input.skillType(), input.skillLevel(),
-                input.effectDesc(), input.costDesc(), input.costPointType(), input.costAmount(),
+                input.effectDesc(), input.costDesc(), skillCosts(input.costs()),
                 input.buffDurationRounds(), input.firstStrike(), input.reviveEffect(),
                 input.useRange(), input.effectRange(), input.iconUrl(),
                 skillEffects(input.effects()), skillBuffs(input.buffs()));
@@ -252,6 +252,14 @@ public class McpCreateTools {
      * 所以各写一个转换。**`null` 原样传 `null`**：Service 用 `null` 与空数组区分语义
      * （物品的 `effects` 不传 = 这件物品没有固有修正），这里不拿空列表顶替。
      */
+    /** 技能消耗行：MCP 形状 → 业务 DTO（`null` 原样传，`null` = 不传 = 清空）。 */
+    private static List<SkillDtos.SaveSkillCostItem> skillCosts(List<McpToolInputs.SkillCostInput> costs) {
+        return costs == null ? null : costs.stream()
+                .map(cost -> new SkillDtos.SaveSkillCostItem(cost.costType(), cost.costAmount(),
+                        cost.itemId(), cost.itemType()))
+                .toList();
+    }
+
     private static List<ItemDtos.ItemEffectInput> itemEffects(List<McpToolInputs.EffectInput> effects) {
         return effects == null ? null : effects.stream()
                 .map(effect -> new ItemDtos.ItemEffectInput(effect.attrCode(), effect.numValue()))

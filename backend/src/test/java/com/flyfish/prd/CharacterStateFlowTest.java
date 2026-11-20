@@ -372,8 +372,11 @@ class CharacterStateFlowTest extends AbstractApiTest {
         assertThat(view.get("characterId")).as("§41.3：视图 characterId = 施放者").isEqualTo(caster);
         assertThat(view.get("characterSkillId")).isEqualTo(skillRowId);
         assertThat(view.get("skillId")).isEqualTo(skillId);
-        assertThat(view.get("pointBefore")).isEqualTo(10);
-        assertThat(view.get("pointAfter")).as("点数从施放者卡扣").isEqualTo(8);
+        List<Map<String, Object>> castCosts = listOf(view, "costs");
+        assertThat(castCosts).hasSize(1);
+        assertThat(castCosts.get(0).get("costType")).isEqualTo("PROFESSION");
+        assertThat(castCosts.get(0).get("before")).isEqualTo(10);
+        assertThat(castCosts.get(0).get("after")).as("点数从施放者卡扣").isEqualTo(8);
         List<Map<String, Object>> states = listOf(view, "states");
         assertThat(states).hasSize(1);
         assertThat(states.get(0).get("characterId")).as("§41.3：states 归属 = 目标").isEqualTo(target);
@@ -397,8 +400,9 @@ class CharacterStateFlowTest extends AbstractApiTest {
                 .contains("\"casterCampaignCharacterId\":\"" + casterCc + "\"")
                 .contains("\"targetCampaignCharacterId\":\"" + targetCc + "\"")
                 .contains("\"skillId\":\"" + skillId + "\"")
-                .contains("\"pointBefore\":10")
-                .contains("\"pointAfter\":8");
+                .contains("\"costType\":\"PROFESSION\"")
+                .contains("\"before\":10")
+                .contains("\"after\":8");
     }
 
     /**
@@ -983,8 +987,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
         body.put("skillType", skillType);
         body.put("skillLevel", 1);
         if (pointType != null) {
-            body.put("costPointType", pointType);
-            body.put("costAmount", costAmount);
+            body.put("costs", List.of(Map.of("costType", pointType, "costAmount", costAmount)));
         }
         if (duration != null) {
             body.put("buffDurationRounds", duration);

@@ -825,10 +825,41 @@ export interface SaveItemBuffItem extends SaveSkillBuffItem {
 }
 
 /**
- * 技能定义（契约 **§36.3** `SkillView`，-a）：比天赋多**消耗点数类型 / 数量**与消耗说明。
+ * 一条**技能消耗明细**（契约 **§39.6** `SkillCostView`）：类型 + 数量 +（物品消耗时的）物品定位。
  *
- * `costPointType` 取字典 `POINT_TYPE`（`null` = 不消耗点数）；`costAmount` 0~999，
- * 且「`costPointType` 为空 ⇔ `costAmount` = 0」（否则 `40000`，§36.4）。
+ * - `costType` 取字典 `SKILL_COST_TYPE`：`HEALTH` 生命值 / `SPIRIT` 精神值 /
+ *   `PROFESSION` 职业点 / `MIND` 心灵点 / `ITEM` 物品；
+ * - `costAmount` 1~999；
+ * - `itemId` / `itemName` 只在「按具体物品」时有值；`itemType`（字典 `ITEM_TYPE`）
+ *   只在「按物品类型」时有值。两者同时为空 = 资源消耗；
+ * - `sortNo` 是行序，读侧按它升序返回。
+ */
+export interface SkillCostView {
+  skillCostId: string
+  costType: string
+  costAmount: number
+  itemId: string | null
+  itemName: string | null
+  itemType: string | null
+  sortNo: number
+}
+
+/**
+ * 保存技能时的一条消耗入参（契约 **§39.6** `SaveSkillCostItem`）：
+ * `costType` 必填、`costAmount` 1~999；`itemId` / `itemType` **只在 `ITEM` 时允许且二选一**。
+ */
+export interface SaveSkillCostItem {
+  costType: string
+  costAmount: number
+  itemId?: string | null
+  itemType?: string | null
+}
+
+/**
+ * 技能定义（契约 **§36.3** `SkillView`，-a）：比天赋多**消耗明细**（`costs`）与消耗说明。
+ *
+ * `costs` 是**多条消耗明细**（§39.6）：无消耗 = 空数组（不是 `null`），按 `sortNo` 升序。
+ * 旧的单条 `costPointType` / `costAmount` 已删除。
  *
  * （§39.2 / §39.3）加 `buffDurationRounds`：战斗内施放时生成的增益持续回合（0/空 = 不产生增益）。
  *
@@ -847,8 +878,11 @@ export interface SkillView {
   skillLevel: number
   effectDesc: string | null
   costDesc: string | null
-  costPointType: string | null
-  costAmount: number | null
+  /**
+   * **消耗明细**（契约 **§39.6**）：无消耗 = **空数组**（不是 `null`），按 `sortNo` 升序。
+   * 每条是 {@link SkillCostView}（类型 + 数量 + 物品定位）。
+   */
+  costs: SkillCostView[]
   /**
    * 施放后增益的持续回合（契约 **§39.2 / §39.3**）：`0` / `null` = 不产生增益；
    * `1~99`；**战斗内**施放按此值生成一条 `T_BATTLE_BUFF`（`remaining_rounds`）。
@@ -944,8 +978,10 @@ export interface SaveTalentRequest {
   effects?: AbilityEffectsView[]
 }
 
-/** 新建 / 修改技能请求体（契约 §36.3 `SaveSkillRequest`），除公共字段外多四个消耗字段；
+/** 新建 / 修改技能请求体（契约 §36.3 `SaveSkillRequest`），除公共字段外多**消耗明细** `costs`；
  *  （§39.2）再加 `buffDurationRounds`（0~99，`PUT` 整体替换时不传会退回 0）。
+ *
+ *  `costs` 可选：`null` / 不传 = 清空（`PUT` 是整体替换，所以前端始终显式提交，空数组 = 不消耗）。
  */
 export interface SaveSkillRequest {
   skillName: string
@@ -954,8 +990,8 @@ export interface SaveSkillRequest {
   skillLevel: number
   effectDesc?: string | null
   costDesc?: string | null
-  costPointType?: string | null
-  costAmount?: number | null
+  /** 消耗明细（§39.6）：每行必填 `costType` / `costAmount`；只有 `ITEM` 行带 `itemId` 或 `itemType`（二选一）。 */
+  costs?: SaveSkillCostItem[] | null
   buffDurationRounds?: number | null
   /**
    * **技能释放距离**（格；契约 **§59.1 / §59.2**，批次 80 起 **§77.2**）：`0~99` 的整数；空 / `null` = 1（后端口径）。
@@ -2130,7 +2166,7 @@ export interface CharacterTalentView {
  * 角色卡上的一条**技能**（`CharacterSkillView`，契约 §37.3，§94.2 加图标 / 描述 / 距离）。
  *
  * - `status` 取字典 **`SKILL_HOLD_STATUS`**：`EQUIPPED` 已授予（装配即授予）/ `UNEQUIPPED` 已解除授予；
- * - 消耗两字段与技能定义同口径（`costPointType` 为空 = 不消耗点数，`costAmount` 0）；
+ * - 消耗明细 `costs` 与技能定义同口径（§39.6）：无消耗 = 空数组，按 `sortNo` 升序；
  * - `iconUrl` 是**生效值**（没自定义就是默认技能图标，永不为 `null`）。
  */
 export interface CharacterSkillView {
@@ -2141,8 +2177,8 @@ export interface CharacterSkillView {
   skillType: string | null
   skillLevel: number | null
   effectDesc: string | null
-  costPointType: string | null
-  costAmount: number | null
+  /** 消耗明细（契约 §39.6）：无消耗 = 空数组，按 `sortNo` 升序。 */
+  costs: SkillCostView[]
   /**
    * 技能定义上的**增益持续回合**（契约 §39.3）：`0` / `null` = 不产生增益；
    * 面板据此显示「增益 N 回合」，战斗页「施放技能」也据此提示。
@@ -2871,13 +2907,30 @@ export interface CharacterStateView {
 }
 
 /**
+ * **一条消耗的结算结果**（契约 **§39.6** / `SkillCastView.costs`）：实际扣了多少、扣前 / 扣后各是多少。
+ *
+ * - 资源消耗（生命值 / 精神值 / 职业点 / 心灵点）：`before` / `after` 是该资源池的当前值；
+ * - 物品消耗：`before` / `after` 是**持有件数**，并带物品定义与持有行 id。
+ */
+export interface SkillCastCostResult {
+  costType: string
+  amount: number
+  before: number | null
+  after: number | null
+  itemId: string | null
+  itemName: string | null
+  characterItemId: string | null
+}
+
+/**
  * **战斗外施放技能**的响应（契约 **§39.3** `SkillCastView`；
- * §41.3 **行为变更**：不再「只扣点、无效果」）。
+ * §41.3 **行为变更**：不再「只扣消耗、无效果」）。
  *
- * - character-scoped 端点（`POST /api/characters/{id}/skills/{csId}/cast`）：扣点后为**该角色**生成角色状态；
+ * - character-scoped 端点（`POST /api/characters/{id}/skills/{csId}/cast`）：扣消耗后为**该角色**生成角色状态；
  * - campaign-scoped 端点（`POST /api/campaigns/{cid}/characters/{casterCcId}/skills/{csId}/cast`）：
- *   按施放者卡扣点，按技能效果给 **body 里的目标卡**生成角色状态。
+ *   按施放者卡扣消耗，按技能效果给 **body 里的目标卡**生成角色状态。
  *
+ * `costs` = 本次**实际扣减**的消耗明细（§39.6；没有消耗 = 空数组，不是 `null`）。
  * `states` = 本次生成的角色状态（数据来源，不是给前端重算用的）。
  */
 export interface SkillCastView {
@@ -2885,11 +2938,8 @@ export interface SkillCastView {
   characterSkillId: string
   skillId: string
   skillName: string | null
-  /** 字典 `POINT_TYPE`；为空 = 该技能不消耗点数（此时 `pointBefore` / `pointAfter` 也是 `null`）。 */
-  pointType: string | null
-  costAmount: number
-  pointBefore: number | null
-  pointAfter: number | null
+  /** 本次实际扣减的消耗明细（§39.6）：没消耗 = 空数组。 */
+  costs: SkillCastCostResult[]
   /** 本次生成的角色状态（契约 §41.3；没有则空数组）。 */
   states: CharacterStateView[]
 }

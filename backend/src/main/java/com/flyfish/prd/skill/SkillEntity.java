@@ -16,9 +16,9 @@ import java.time.LocalDateTime;
  * 1. `skill_type` 取字典 {@code SKILL_TYPE}，`skill_level` 从 1 起；
  *    **等级上限不在表上**：它是「类型字典项」的 `num_value`（为空 = 不限）——
  *    应用层校验第 51 条的落点（与天赋同一条规则）。
- * 2. `cost_point_type` / `cost_amount` 是**成对**的消耗字段（技能特有，§36.2）：
- *    `cost_point_type` 为空 = 不消耗点数，此时 `cost_amount` 必须为 0；
- *    非空时取字典 {@code POINT_TYPE} 的启用码值，`cost_amount` 1~999。
+ * 2. 消耗**不在本表**：一个技能可挂多条消耗（生命值 / 精神值 / 职业点 / 心灵点 / 物品），
+ *    存在 {@code T_SKILL_COST}（契约 §39.6，见 {@link SkillCostEntity}）。旧的两列
+ *    `cost_point_type` / `cost_amount` 已迁移并删除——**单一来源**。
  * 3. `effects`（技能固有数值修正）**不在这张表上**：写进 {@code T_ATTR_VALUE}
  *    （{@code owner_type = SKILL}、属性码取字典 {@code CHAR_ATTR}），见 {@link SkillService}。
  *
@@ -68,14 +68,6 @@ public class SkillEntity {
     /** 消耗说明（规则相关，先用文本描述；数值部分在下面两列）。 */
     @Column(name = "COST_DESC", length = 500)
     private String costDesc;
-
-    /** 施放消耗的点数类型，取字典 {@code POINT_TYPE}；为空 = 不消耗点数。 */
-    @Column(name = "COST_POINT_TYPE", length = 64)
-    private String costPointType;
-
-    /** 每次施放消耗的点数（0~999；`cost_point_type` 为空时必须为 0）。 */
-    @Column(name = "COST_AMOUNT")
-    private Integer costAmount;
 
     /**
      * 施放后增益的持续回合（D53，契约 §39.2 / 应用层校验第 58 条）：
@@ -240,22 +232,6 @@ public class SkillEntity {
 
     public void setCostDesc(String costDesc) {
         this.costDesc = costDesc;
-    }
-
-    public String getCostPointType() {
-        return costPointType;
-    }
-
-    public void setCostPointType(String costPointType) {
-        this.costPointType = costPointType;
-    }
-
-    public Integer getCostAmount() {
-        return costAmount;
-    }
-
-    public void setCostAmount(Integer costAmount) {
-        this.costAmount = costAmount;
     }
 
     public Integer getBuffDurationRounds() {

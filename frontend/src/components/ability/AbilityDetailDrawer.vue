@@ -1,7 +1,7 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed } from 'vue'
 import { dict } from '../../stores/dict'
-import { numText } from './abilityShared'
+import { numText, skillCostText } from './abilityShared'
 import type { CharacterSkillView, CharacterTalentView } from '../../api/types'
 
 /**
@@ -70,8 +70,8 @@ const description = computed(() =>
 const costLabel = computed(() => {
   const row = props.skill
   if (!row) return '—'
-  if (!row.costPointType) return '不消耗'
-  return `${dict.label('POINT_TYPE', row.costPointType) || row.costPointType} ${numText(row.costAmount)}`
+  // 契约 §39.6：多条消耗明细，与技能列表 / 战斗面板同一格式（无消耗 = 「不消耗」）
+  return skillCostText(row.costs)
 })
 
 const buffLabel = computed(() => {
@@ -151,7 +151,7 @@ function signed(v: number | null | undefined): string {
 
         <!-- 技能独有的字段（契约 §94.2） -->
         <template v-if="kind === 'skill'">
-          <el-descriptions-item label="消耗点数">
+          <el-descriptions-item label="消耗">
             <span data-testid="ability-detail-cost">{{ costLabel }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="增益回合">

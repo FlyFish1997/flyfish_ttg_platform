@@ -153,7 +153,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
 
         // PUT 整体替换：不传 = 0
         Map<String, Object> putBody = body("skillName", "改名技能_" + suffix, "skillType", "ACTIVE",
-                "skillLevel", 1, "costPointType", "PROFESSION", "costAmount", 2,
+                "skillLevel", 1,
+                "costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 2)),
                 "effects", List.of(effect("STRENGTH", 1)));
         Map<String, Object> replaced = ok(put("/api/skills/" + skillId, putBody, admin), "PUT 整体替换");
         assertThat(replaced.get("buffDurationRounds")).isEqualTo(0);
@@ -871,16 +872,17 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         Map<String, Object> view = ok(castSkillExternal(world.token(), characterId, rowId),
                 "战斗外施放技能");
         assertThat(view.keySet()).containsExactlyInAnyOrder(
-                "characterId", "characterSkillId", "skillId", "skillName", "pointType",
-                "costAmount", "pointBefore", "pointAfter", "states");
+                "characterId", "characterSkillId", "skillId", "skillName", "costs", "states");
         assertThat(view.get("characterId")).isEqualTo(characterId);
         assertThat(view.get("characterSkillId")).isEqualTo(rowId);
         assertThat(view.get("skillId")).isEqualTo(skillId);
         assertThat(view.get("skillName")).isEqualTo(skillName);
-        assertThat(view.get("pointType")).isEqualTo("PROFESSION");
-        assertThat(view.get("costAmount")).isEqualTo(2);
-        assertThat(view.get("pointBefore")).isEqualTo(10);
-        assertThat(view.get("pointAfter")).isEqualTo(8);
+        List<Map<String, Object>> castCosts = listOf(view, "costs");
+        assertThat(castCosts).hasSize(1);
+        assertThat(castCosts.get(0).get("costType")).isEqualTo("PROFESSION");
+        assertThat(castCosts.get(0).get("amount")).isEqualTo(2);
+        assertThat(castCosts.get(0).get("before")).isEqualTo(10);
+        assertThat(castCosts.get(0).get("after")).isEqualTo(8);
         assertThat(professionOf(characterId)).isEqualTo(8);
         assertThat(healthOf(characterId)).as("战斗外施放不改生命值").isEqualTo(10);
 
@@ -910,10 +912,10 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertThat(logCount(SKILL_CAST, characterId)).isEqualTo(1);
         assertThat(lastLogDetail(SKILL_CAST, characterId))
                 .contains("\"skillId\":\"" + skillId + "\"")
-                .contains("\"pointType\":\"PROFESSION\"")
-                .contains("\"costAmount\":2")
-                .contains("\"pointBefore\":10")
-                .contains("\"pointAfter\":8");
+                .contains("\"costType\":\"PROFESSION\"")
+                .contains("\"amount\":2")
+                .contains("\"before\":10")
+                .contains("\"after\":8");
         assertThat(jdbc.queryForObject("select target_type from public.t_operation_log"
                         + " where action_type = ? and target_id = ?", String.class,
                 SKILL_CAST, characterId)).isEqualTo(TARGET_CHARACTER);
@@ -935,10 +937,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         String freeRow = grantAndEquip(world.token(), characterId, freeSkill);
         Map<String, Object> free = ok(castSkillExternal(world.token(), characterId, freeRow),
                 "无消耗技能");
-        assertThat(free.get("pointType")).isNull();
-        assertThat(free.get("costAmount")).isEqualTo(0);
-        assertThat(free.get("pointBefore")).isNull();
-        assertThat(free.get("pointAfter")).isNull();
+        assertThat(listOf(free, "costs")).as("无消耗技能 → costs 空数组").isEmpty();
         assertThat(professionOf(characterId)).isEqualTo(10);
         assertThat(mindOf(characterId)).isEqualTo(5);
         assertThat(listOf(free, "states")).as("无消耗也能生成状态").hasSize(1);
@@ -948,11 +947,142 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         String mindRow = grantAndEquip(world.token(), characterId, mindSkill);
         Map<String, Object> mind = ok(castSkillExternal(world.token(), characterId, mindRow),
                 "心灵点技能");
-        assertThat(mind.get("pointType")).isEqualTo("MIND");
-        assertThat(mind.get("pointBefore")).isEqualTo(5);
-        assertThat(mind.get("pointAfter")).isEqualTo(2);
+        List<Map<String, Object>> mindCosts = listOf(mind, "costs");
+        assertThat(mindCosts).hasSize(1);
+        assertThat(mindCosts.get(0).get("costType")).isEqualTo("MIND");
+        assertThat(mindCosts.get(0).get("before")).isEqualTo(5);
+        assertThat(mindCosts.get(0).get("after")).isEqualTo(2);
         assertThat(mindOf(characterId)).isEqualTo(2);
         assertThat(listOf(mind, "states")).hasSize(1);
+    }
+
+    // ==================== 多类型消耗 / 物品消耗（契约 §39.6） ====================
+
+    /**
+     * 一个技能可同时挂多条消耗：施放时按行序逐条扣减，回执 `costs` 给出每条 before/after。
+     * 这里同时扣生命值 / 精神值 / 职业点三条。
+     */
+    @Test
+    void externalSkillCastDeductsMultipleCostsAtOnce() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "多消耗施法者");
+        // constitution=10、health=10、maxHealth=10、profession=10、mind=5
+        setVitals(characterId, 10, 10, 10, 10, 5);
+        jdbc.update("update public.t_character set spirit_point = 6 where character_id = ?", characterId);
+        String skillId = createdSkillWithCosts(admin, "多重消耗技能", List.of(
+                Map.of("costType", "HEALTH", "costAmount", 3),
+                Map.of("costType", "SPIRIT", "costAmount", 2),
+                Map.of("costType", "PROFESSION", "costAmount", 1)), 1,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
+        String rowId = grantAndEquip(world.token(), characterId, skillId);
+
+        Map<String, Object> view = ok(castSkillExternal(world.token(), characterId, rowId),
+                "多消耗施放");
+        List<Map<String, Object>> costs = listOf(view, "costs");
+        assertThat(costs).hasSize(3);
+        assertThat(costs.stream().map(c -> c.get("costType")).toList())
+                .containsExactly("HEALTH", "SPIRIT", "PROFESSION");
+        assertThat(costs.get(0).get("before")).isEqualTo(10);
+        assertThat(costs.get(0).get("after")).isEqualTo(7);
+        assertThat(costs.get(1).get("before")).isEqualTo(6);
+        assertThat(costs.get(1).get("after")).isEqualTo(4);
+        assertThat(costs.get(2).get("before")).isEqualTo(10);
+        assertThat(costs.get(2).get("after")).isEqualTo(9);
+        assertThat(healthOf(characterId)).as("生命值真的扣了").isEqualTo(7);
+        assertThat(spiritOf(characterId)).as("精神值真的扣了").isEqualTo(4);
+        assertThat(professionOf(characterId)).as("职业点真的扣了").isEqualTo(9);
+    }
+
+    /** 生命值消耗**扣后必须 ≥ 1**：不足 → `40937`，且整笔回滚（点数不白扣）。 */
+    @Test
+    void externalSkillCastRejectsHealthCostThatWouldKill() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "生命消耗施法者");
+        setVitals(characterId, 10, 5, 10, 10, 0);
+        String skillId = createdSkillWithCosts(admin, "燃血技能", List.of(
+                Map.of("costType", "HEALTH", "costAmount", 5),
+                Map.of("costType", "PROFESSION", "costAmount", 1)), 1,
+                List.of(effect("AGILITY", 1))).get("skillId").toString();
+        String rowId = grantAndEquip(world.token(), characterId, skillId);
+
+        assertCode(castSkillExternal(world.token(), characterId, rowId),
+                HttpStatus.CONFLICT, ErrorCode.POINT_NOT_ENOUGH);
+        assertThat(healthOf(characterId)).as("生命值不动").isEqualTo(5);
+        assertThat(professionOf(characterId)).as("同一条 casts 里的点数也不扣（整笔回滚）").isEqualTo(10);
+
+        // 生命值 6、消耗 5 → 扣后 1 合法
+        jdbc.update("update public.t_character set health_point = 6 where character_id = ?", characterId);
+        Map<String, Object> view = ok(castSkillExternal(world.token(), characterId, rowId), "扣后剩 1");
+        assertThat(healthOf(characterId)).isEqualTo(1);
+        assertThat(listOf(view, "costs").get(0).get("after")).isEqualTo(1);
+    }
+
+    /** 物品消耗：按 `itemId` 匹配持有行、按件数扣；只有一件候选自动选中。 */
+    @Test
+    void externalSkillCastConsumesItemCostByItemId() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "物品消耗施法者");
+        String itemId = createdItem(admin, "施法材料", ItemTypes.CONSUMABLE, 0, 1)
+                .get("itemId").toString();
+        String row = addCharacterItem(characterId, itemId, 5, null, "HELD");
+        String skillId = createdSkillWithCosts(admin, "材料消耗技能", List.of(
+                Map.of("costType", "ITEM", "costAmount", 2, "itemId", itemId)), 1,
+                List.of(effect("AGILITY", 1))).get("skillId").toString();
+        String rowId = grantAndEquip(world.token(), characterId, skillId);
+
+        Map<String, Object> view = ok(castSkillExternal(world.token(), characterId, rowId),
+                "物品消耗施放");
+        List<Map<String, Object>> costs = listOf(view, "costs");
+        assertThat(costs).hasSize(1);
+        assertThat(costs.get(0).get("costType")).isEqualTo("ITEM");
+        assertThat(costs.get(0).get("itemId")).isEqualTo(itemId);
+        assertThat(costs.get(0).get("characterItemId")).isEqualTo(row);
+        assertThat(costs.get(0).get("before")).isEqualTo(5);
+        assertThat(costs.get(0).get("after")).isEqualTo(3);
+        assertThat(itemQuantity(row)).as("堆叠行按件数扣").isEqualTo(3);
+
+        // 数量不够 → 40937
+        jdbc.update("update public.t_character_item set quantity = 1 where character_item_id = ?", row);
+        assertCode(castSkillExternal(world.token(), characterId, rowId),
+                HttpStatus.CONFLICT, ErrorCode.POINT_NOT_ENOUGH);
+        assertThat(itemQuantity(row)).isEqualTo(1);
+    }
+
+    /**
+     * 物品消耗按**物品类型**：候选多于一件时，不指定 → `40961`；指定后只扣那一件。
+     * 候选 = 持有中（HELD）、未装备、数量够、类型匹配的行。
+     */
+    @Test
+    void externalSkillCastItemTypeCostRequiresChoiceWhenMultiple() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "类型消耗施法者");
+        String itemA = createdItem(admin, "材料甲", ItemTypes.CONSUMABLE, 0, 1)
+                .get("itemId").toString();
+        String itemB = createdItem(admin, "材料乙", ItemTypes.CONSUMABLE, 0, 0)
+                .get("itemId").toString();
+        String rowA = addCharacterItem(characterId, itemA, 3, null, "HELD");
+        String rowB = addCharacterItem(characterId, itemB, 1, null, "HELD");
+        String skillId = createdSkillWithCosts(admin, "类型消耗技能", List.of(
+                Map.of("costType", "ITEM", "costAmount", 1, "itemType", "CONSUMABLE")), 1,
+                List.of(effect("AGILITY", 1))).get("skillId").toString();
+        String rowId = grantAndEquip(world.token(), characterId, skillId);
+
+        assertCode(castSkillExternal(world.token(), characterId, rowId),
+                HttpStatus.CONFLICT, ErrorCode.SKILL_COST_ITEM_REQUIRED);
+
+        Map<String, Object> choiceBody = body("costItems", List.of(Map.of(
+                "skillCostId", skillCostIdOf(skillId), "characterItemId", rowB)));
+        Map<String, Object> view = ok(post("/api/characters/" + characterId
+                        + "/skills/" + rowId + "/cast", choiceBody, world.token()),
+                "指定消耗物品后施放");
+        List<Map<String, Object>> costs = listOf(view, "costs");
+        assertThat(costs.get(0).get("characterItemId")).isEqualTo(rowB);
+        assertThat(itemQuantity(rowB)).isZero();
+        assertThat(itemQuantity(rowA)).as("另一件不动").isEqualTo(3);
     }
 
     /** 战斗外施放的错误码：`40424`（行不存在 / 不属于该卡）、`40423`（定义停用）、`40000`（未装配）、`40937`。 */
@@ -1291,8 +1421,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         body.put("skillType", "ACTIVE");
         body.put("skillLevel", 1);
         if (pointType != null) {
-            body.put("costPointType", pointType);
-            body.put("costAmount", costAmount);
+            body.put("costs", List.of(Map.of("costType", pointType, "costAmount", costAmount)));
         }
         if (duration != null) {
             body.put("buffDurationRounds", duration);
@@ -1305,6 +1434,40 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
                                              Integer costAmount, Integer duration,
                                              List<Map<String, Object>> effects) {
         return ok(createSkill(admin, name, pointType, costAmount, duration, effects), "建技能应当成功");
+    }
+
+    /** 建技能并直接给多条消耗（契约 §39.6）。 */
+    private Map<String, Object> createdSkillWithCosts(String admin, String name,
+                                                      List<Map<String, Object>> costs,
+                                                      Integer duration,
+                                                      List<Map<String, Object>> effects) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("skillName", name + "_" + suffix);
+        body.put("skillType", "ACTIVE");
+        body.put("skillLevel", 1);
+        body.put("costs", costs);
+        if (duration != null) {
+            body.put("buffDurationRounds", duration);
+        }
+        body.put("effects", effects);
+        return ok(post("/api/skills", body, admin), "建技能应当成功");
+    }
+
+    /** 技能的第一条消耗行 id（物品消耗指定用）。 */
+    private String skillCostIdOf(String skillId) {
+        return jdbc.queryForObject("select skill_cost_id from public.t_skill_cost"
+                        + " where skill_id = ? order by sort_no", String.class, skillId);
+    }
+
+    /** 持有行的件数（物品消耗扣减断言）。 */
+    private Integer itemQuantity(String characterItemId) {
+        return jdbc.queryForObject("select quantity from public.t_character_item"
+                + " where character_item_id = ?", Integer.class, characterItemId);
+    }
+
+    private Integer spiritOf(String characterId) {
+        return jdbc.queryForObject("select spirit_point from public.t_character"
+                + " where character_id = ?", Integer.class, characterId);
     }
 
     private String grantSkill(String token, String characterId, String skillId) {

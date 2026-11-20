@@ -55,7 +55,8 @@ public class CampaignUseController {
             @RequestBody(required = false) CampaignUseDtos.CampaignUseRequest request) {
         return ApiResponse.ok(skillCastService.castInCampaign(
                 campaignId, casterCampaignCharacterId, characterSkillId,
-                request == null ? null : request.targetCampaignCharacterId(), CurrentUser.id()));
+                request == null ? null : request.targetCampaignCharacterId(),
+                request == null ? null : request.costItems(), CurrentUser.id()));
     }
 
     /**

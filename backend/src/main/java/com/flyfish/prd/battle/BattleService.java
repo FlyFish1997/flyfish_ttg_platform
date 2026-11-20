@@ -1191,7 +1191,7 @@ public class BattleService {
 
         // 契约 §76.4 第 3 条：**点数只扣一次**（prepareCast 一次），逐对象生成增益行。
         SkillCastService.CastInfo cast = skillCastService.prepareCast(
-                actor.characterId(), skillId, actor.campaignCharacterId());
+                actor.characterId(), skillId, actor.campaignCharacterId(), request.costItems());
         int remainingRounds = cast.buffDurationRounds() == null ? 0 : cast.buffDurationRounds();
         // （契约 §78.6 / 业务规则 §35 R7）：有 `T_SKILL_BUFF` 行即放行——旧属性效果行 /
         // `buff_duration_rounds` 都可以为空；没有增减益行时旧口径逐字不变（40938）。
@@ -1929,7 +1929,7 @@ public class BattleService {
                 request.actionType(), request.actorCampaignCharacterId(), request.toRowNo(), request.toColNo(),
                 request.targetCampaignCharacterId(), request.skillId(), request.characterItemId(),
                 request.sayText(), request.hosting(), battleIdForRequest, request.pathCells(),
-                request.releaseRowNo(), request.releaseColNo());
+                request.releaseRowNo(), request.releaseColNo(), request.costItems());
         return executeCampaignAction(battle.getCampaignId(), viewerId, withBattle, ignorePendingDecisionId);
     }
 
@@ -2790,7 +2790,7 @@ public class BattleService {
         // 权限锚点 = 主目标；前置 + 扣点只做一次（契约 §76.4 第 3 条）。
         SkillCastService.CampaignCastPlan plan = skillCastService.prepareCampaignCast(
                 context.campaignId(), actor.campaignCharacterId(), rows.get(0),
-                primaryTarget.campaignCharacterId(), viewerId);      // 40423 / 40938 / 40000 / 40937 / 40302
+                primaryTarget.campaignCharacterId(), request.costItems(), viewerId);   // 40423 / 40938 / 40000 / 40937 / 40302 / 40961
         // （契约 §76.3 第 3~4 条）：释放点解析 + 释放距离。施放已扣点，抛出会回滚整笔事务。
         int useRange = skillUseRange(skillId);
         int effectRange = skillEffectRange(skillId);

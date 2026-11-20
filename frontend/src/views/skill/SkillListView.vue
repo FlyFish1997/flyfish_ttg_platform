@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { assetDefaults, skillApi } from '../../api/endpoints'
+import { assetDefaults, itemApi, skillApi } from '../../api/endpoints'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
@@ -16,6 +16,7 @@ import {
   effectsLabelOf,
   effectsPayload,
   firstStrikeOf,
+  skillCostText,
   levelCapOf,
   reviveEffectOf,
   skillBuffsPayload,
@@ -27,7 +28,7 @@ import {
   type BuffFormRow,
   type EffectFormRow
 } from '../../components/ability/abilityShared'
-import type { SaveSkillRequest, SkillView } from '../../api/types'
+import type { ItemView, SaveSkillCostItem, SaveSkillRequest, SkillCostView, SkillView } from '../../api/types'
 
 /**
  * 技能定义（`docs/接口契约.md` **§36.3 / §36.5**，-a；**§68.3 / §68.9** 提级为独立页）。
@@ -46,7 +47,7 @@ import type { SaveSkillRequest, SkillView } from '../../api/types'
  *    列表里，否则没有「启用」入口（§36.1 没有删除端点）。
  * 3. **新建恒 `status = ENABLED`**；`PUT` **整体替换**（可空字段传 null = 清空、`effects` 不传 = 清空），
  *    **不收 `status`**（启停走独立端点、幂等）；**没有删除**。
- * 4. **等级上限取类型字典项的 `num_value`**（为空 = 不限）；**消耗点类型为空 ⇔ 数量为 0**（§36.4）；
+ * 4. **等级上限取类型字典项的 `num_value`**（为空 = 不限）；**消耗明细**（§39.6）是多条行、类型取字典 `SKILL_COST_TYPE`；
  *    增益回合 0~99（0 = 不产生增益）；释放距离 **0~99**（**空 = 1**，后端口径；批次 80 起下界放开，见第 9 条）。
  * 5. **图标**（默认素材通用规则 §25 R3 / R4 / R5）：表单恒带 1:1 图标控件，**空串 = 用默认技能图标**
  *    （默认图地址绝不写进表单，否则保存一次就固化成自定义值）；列表显示服务端算出的生效值 + 「默认」角标。
@@ -97,7 +98,12 @@ function canManage(row: { creatorId: string | null }): boolean {
 // ---------- 字典 ----------
 
 const skillTypeItems = computed(() => dict.items('SKILL_TYPE'))
-const pointTypeItems = computed(() => dict.items('POINT_TYPE'))
+/** 消耗类型（契约 §39.6）：字典 `SKILL_COST_TYPE`。 */
+const costTypeItems = computed(() => dict.items('SKILL_COST_TYPE'))
+/** 物品消耗「按类型」时用的字典（契约 §39.6）：`ITEM_TYPE`。 */
+const itemTypeItems = computed(() => dict.items('ITEM_TYPE'))
+/** 物品消耗「按具体物品」的候选：物品库启用物品（`itemApi.list()` 默认只返回启用项）。 */
+const enabledItems = ref<ItemView[]>([])
 
 // ---------- 列表 ----------
 
@@ -107,13 +113,7 @@ const listError = ref('')
 /** 正在启用 / 停用的那一行（防连点）。 */
 const actingId = ref('')
 
-/** 消耗文案：不消耗点数时显示「不消耗」，否则「职业点 2」（中文取字典 POINT_TYPE）。 */
-function costLabelOf(costPointType: string | null, costAmount: number | null): string {
-  if (!costPointType) {
-    return '不消耗'
-  }
-  return `${dict.label('POINT_TYPE', costPointType) || costPointType} ${costAmount ?? 0}`
-}
+/** 列表「消耗」列：多条明细用「、」连接（与详情 / 战斗面板同一口径，契约 §39.6）。 */
 
 const rowViews = computed(() =>
   skills.value.map((s) => ({
@@ -124,7 +124,7 @@ const rowViews = computed(() =>
     statusLabel: statusCodeLabel(s.status),
     statusTag: statusTagOf(s.status),
     isEnabled: s.status === 'ENABLED',
-    costText: costLabelOf(s.costPointType, s.costAmount),
+    costText: skillCostText(s.costs),
     /** 增益持续回合（§39.2）：0 / 空 = 不产生增益。 */
     buffRoundsText: s.buffDurationRounds && s.buffDurationRounds > 0 ? String(s.buffDurationRounds) : '—',
     /**
@@ -177,14 +177,24 @@ async function load(): Promise<void> {
 
 // ---------- 建 / 改（同一张弹窗）----------
 
+/** 一条消耗行的表单状态（契约 §39.6）：类型 + 数量；`ITEM` 行再选「具体物品 / 物品类型」之一。 */
+interface CostFormRow {
+  costType: string
+  costAmount: number | undefined
+  /** `ITEM` = 具体物品 / `TYPE` = 物品类型（只在 `costType = ITEM` 时有意义）。 */
+  itemMode: 'ITEM' | 'TYPE'
+  itemId: string
+  itemType: string
+}
+
 interface SkillForm {
   skillName: string
   skillDesc: string
   effectDesc: string
   skillType: string
   skillLevel: number | undefined
-  costPointType: string
-  costAmount: number | undefined
+  /** 消耗明细（契约 §39.6）：无行 = 不消耗；`PUT` 整体替换，所以每次显式提交。 */
+  costs: CostFormRow[]
   costDesc: string
   /** 增益持续回合（§39.2 / §39.7）：0~99，0 = 不产生增益。 */
   buffDurationRounds: number | undefined
@@ -230,8 +240,7 @@ const form = reactive<SkillForm>({
   effectDesc: '',
   skillType: '',
   skillLevel: 1,
-  costPointType: '',
-  costAmount: 0,
+  costs: [],
   costDesc: '',
   buffDurationRounds: 0,
   useRange: undefined,
@@ -256,8 +265,7 @@ function resetForm(): void {
   form.effectDesc = ''
   form.skillType = ''
   form.skillLevel = 1
-  form.costPointType = ''
-  form.costAmount = 0
+  form.costs = []
   form.costDesc = ''
   form.buffDurationRounds = 0
   form.useRange = undefined
@@ -284,6 +292,127 @@ function customIconOf(row: SkillView): string {
   return row.iconIsDefault ? '' : (row.iconUrl ?? '')
 }
 
+// ---------- 消耗明细（契约 §39.6）----------
+
+/** 契约 §39.6：`costs` 最多 20 行。 */
+const MAX_COST_ROWS = 20
+
+function newCostRow(): CostFormRow {
+  return { costType: '', costAmount: 1, itemMode: 'ITEM', itemId: '', itemType: '' }
+}
+
+function addCostRow(): void {
+  if (form.costs.length >= MAX_COST_ROWS) {
+    formError.value = `消耗行最多 ${MAX_COST_ROWS} 条`
+    return
+  }
+  form.costs.push(newCostRow())
+}
+
+function removeCostRow(index: number): void {
+  form.costs.splice(index, 1)
+}
+
+/** 类型变化：非 `ITEM` 行必须清掉物品定位（后端对非 ITEM 带 itemId / itemType 回 40000）。 */
+function onCostRowTypeChange(row: CostFormRow): void {
+  if (row.costType !== 'ITEM') {
+    row.itemId = ''
+    row.itemType = ''
+  }
+}
+
+/** 重复行判据与后端同口径：同一 `(costType, itemId, itemType)` 只能出现一次。 */
+function costRowKey(row: CostFormRow): string {
+  if (row.costType !== 'ITEM') {
+    return row.costType
+  }
+  return row.itemMode === 'ITEM'
+    ? `${row.costType}|${row.itemId}`
+    : `${row.costType}|${row.itemType}`
+}
+
+/** 消耗行校验（镜像契约 §39.6 的 40000 口径）：类型必填、数量 1~999、ITEM 二选一、不重复、≤ 20 行。 */
+function validateCostRows(): string {
+  if (form.costs.length > MAX_COST_ROWS) {
+    return `消耗行最多 ${MAX_COST_ROWS} 条，当前 ${form.costs.length} 条`
+  }
+  const seen = new Set<string>()
+  for (const [index, row] of form.costs.entries()) {
+    const no = index + 1
+    if (!row.costType) {
+      return `第 ${no} 条消耗没选类型（取字典 SKILL_COST_TYPE）`
+    }
+    const amount = row.costAmount
+    if (
+      amount === undefined ||
+      amount === null ||
+      !Number.isInteger(amount) ||
+      amount < 1 ||
+      amount > 999
+    ) {
+      return `第 ${no} 条消耗的数量必须是 1~999 的整数：实际 ${JSON.stringify(amount)}`
+    }
+    if (row.costType === 'ITEM') {
+      if (row.itemMode === 'ITEM') {
+        if (!row.itemId) {
+          return `第 ${no} 条物品消耗没选具体物品（物品库启用物品）`
+        }
+      } else if (!row.itemType) {
+        return `第 ${no} 条物品消耗没选物品类型（字典 ITEM_TYPE）`
+      }
+    } else if (row.itemId || row.itemType) {
+      return `第 ${no} 条消耗不是物品类型，不能指定 itemId / itemType`
+    }
+    const key = costRowKey(row)
+    if (seen.has(key)) {
+      return `第 ${no} 条消耗与前面的行重复（同一类型 + 同一物品）`
+    }
+    seen.add(key)
+  }
+  return ''
+}
+
+/** 编辑回显：详情接口的 `costs` 是权威值（按 `sortNo` 升序）。 */
+function costRowsOfView(costs: SkillCostView[] | null | undefined): CostFormRow[] {
+  return [...(costs ?? [])]
+    .sort((a, b) => (a.sortNo ?? 0) - (b.sortNo ?? 0))
+    .map((cost) => ({
+      costType: cost.costType,
+      costAmount: cost.costAmount ?? 1,
+      itemMode: cost.itemId ? 'ITEM' : cost.itemType ? 'TYPE' : 'ITEM',
+      itemId: cost.itemId ?? '',
+      itemType: cost.itemType ?? ''
+    }))
+}
+
+/** 提交载荷：每行都带类型 + 数量；**只有 ITEM 行**才带 itemId 或 itemType（二选一）。 */
+function costPayload(rows: CostFormRow[]): SaveSkillCostItem[] {
+  return rows.map((row) => {
+    const payload: SaveSkillCostItem = {
+      costType: row.costType,
+      costAmount: Number(row.costAmount ?? 0)
+    }
+    if (row.costType === 'ITEM') {
+      if (row.itemMode === 'ITEM') {
+        payload.itemId = row.itemId
+      } else {
+        payload.itemType = row.itemType
+      }
+    }
+    return payload
+  })
+}
+
+/** 物品消耗的候选（具体物品）：物品库启用物品，label 用 `itemName`（契约 §39.6）。 */
+async function loadEnabledItems(): Promise<void> {
+  try {
+    enabledItems.value = (await itemApi.list()) ?? []
+  } catch {
+    // 物品库读不到不该挡住技能维护：物品下拉为空，用户改天再选（保存时后端仍会判）
+    enabledItems.value = []
+  }
+}
+
 function openCreate(): void {
   editingId.value = ''
   resetForm()
@@ -305,8 +434,7 @@ async function openEdit(row: SkillView): Promise<void> {
   form.effectDesc = row.effectDesc ?? ''
   form.skillType = row.skillType
   form.skillLevel = row.skillLevel
-  form.costPointType = row.costPointType ?? ''
-  form.costAmount = row.costAmount ?? 0
+  form.costs = costRowsOfView(row.costs)
   form.costDesc = row.costDesc ?? ''
   form.buffDurationRounds = row.buffDurationRounds ?? 0
   // §59.1 / §77.2：空 / null = 1（后端归一），表单用 undefined 表示「空」；
@@ -328,8 +456,7 @@ async function openEdit(row: SkillView): Promise<void> {
     form.effectDesc = fresh.effectDesc ?? ''
     form.skillType = fresh.skillType
     form.skillLevel = fresh.skillLevel
-    form.costPointType = fresh.costPointType ?? ''
-    form.costAmount = fresh.costAmount ?? 0
+    form.costs = costRowsOfView(fresh.costs)
     form.costDesc = fresh.costDesc ?? ''
     form.buffDurationRounds = fresh.buffDurationRounds ?? 0
     form.useRange = fresh.useRange ?? undefined
@@ -354,16 +481,6 @@ function onTypeChange(): void {
     form.skillLevel = 1
   } else if (cap !== null && level > cap) {
     form.skillLevel = cap
-  }
-}
-
-/** 消耗点类型变化：**清空类型时数量必须归 0**（§36.4「类型为空而数量非 0 → 40000」）；
- *  选上类型后数量从 0 补成 1（后端在「类型非空」分支要求 1~999，0 会被 `40000`）。 */
-function onCostTypeChange(): void {
-  if (!form.costPointType) {
-    form.costAmount = 0
-  } else if ((form.costAmount ?? 0) < 1) {
-    form.costAmount = 1
   }
 }
 
@@ -395,16 +512,10 @@ function validate(): string {
   if (cap !== null && level > cap) {
     return `等级不能超过类型「${dict.label('SKILL_TYPE', form.skillType)}」的上限 ${cap}（取字典 SKILL_TYPE 的 num_value）`
   }
-  if (!form.costPointType) {
-    if ((form.costAmount ?? 0) !== 0) {
-      return '不选消耗点类型时，消耗数量必须为 0（§36.4）'
-    }
-  } else {
-    const amount = form.costAmount
-    // 后端在「类型非空」分支要求 1~999（0 与「不消耗」重复，被 40000 拒），前端先按同一口径拦
-    if (amount === undefined || amount === null || !Number.isInteger(amount) || amount < 1 || amount > 999) {
-      return `选了消耗点类型时，消耗数量必须是 1~999 的整数：实际 ${JSON.stringify(amount)}`
-    }
+  // 消耗明细（契约 §39.6）：类型必填、数量 1~999、ITEM 二选一、不重复、最多 20 行
+  const costsError = validateCostRows()
+  if (costsError !== '') {
+    return costsError
   }
   // §39.2 / §39.7：增益持续回合 0~99 的整数（0 = 不产生增益）
   const rounds = form.buffDurationRounds ?? 0
@@ -455,9 +566,8 @@ async function submit(): Promise<void> {
     skillLevel: Number(form.skillLevel),
     effectDesc: form.effectDesc.trim() || null,
     costDesc: form.costDesc.trim() || null,
-    costPointType: form.costPointType || null,
-    // 契约：类型为空 ⇔ 数量为 0；0 是合法值，不能用 `|| 3` 那类写法吞掉
-    costAmount: form.costPointType ? Number(form.costAmount ?? 0) : 0,
+    // 契约 §39.6：消耗明细嵌在保存接口里；`PUT` 是**整体替换**，空数组 = 不消耗
+    costs: costPayload(form.costs),
     // §39.2：增益持续回合 0~99（0 = 不产生增益）；PUT 整体替换必须带上
     buffDurationRounds: Number(form.buffDurationRounds ?? 0),
     // §59.1 / §59.2 / §77.2：释放距离 **0~99**（批次 80 起下界放开；0 = 只可以作用于自身），空 = 1（后端归一）。
@@ -556,6 +666,7 @@ function openGrant(row: SkillView): void {
 
 onMounted(() => {
   void dict.load()
+  void loadEnabledItems()
   void load()
 })
 </script>
@@ -584,7 +695,7 @@ onMounted(() => {
 
       <el-text size="small" type="info" class="note">
         列表 = 启用 ∪ 停用（§36.3：维护列表要含停用项，否则没有「启用」入口）；可见范围按组过滤（§68.4）：
-        店家看到「自己建的 ∪ 历史 ∪ 同组店家建的」。消耗点类型取字典 POINT_TYPE（可空 = 不消耗）；增益回合 0~99。
+        店家看到「自己建的 ∪ 历史 ∪ 同组店家建的」。消耗明细类型取字典 SKILL_COST_TYPE（无行 = 不消耗，物品行二选一）；增益回合 0~99。
       </el-text>
 
       <el-table v-loading="loading" :data="rowViews" border data-testid="skill-table">
@@ -735,8 +846,9 @@ onMounted(() => {
 
       <el-text size="small" type="info" class="note">
         技能定义（`T_SKILL` + 效果写 `T_ATTR_VALUE`，owner_type = SKILL）：**只停用、不删除**；
-        消耗点类型 `POINT_TYPE`（可空）与数量 0~999 必须一致（类型为空 ⇔ 数量为 0）；
-        增益回合（§39.2）是**战斗内施放**生成的增益持续回合（0 = 不产生增益），战斗外施放只扣点、不产生战斗效果；
+        消耗明细（§39.6）是多条行（`T_SKILL_COST`）：类型取字典 `SKILL_COST_TYPE`、数量 1~999；
+        `ITEM` 行必须且只能指定「具体物品」或「物品类型」之一；同一类型 + 同一物品不能重复、最多 20 行；
+        增益回合（§39.2）是**战斗内施放**生成的增益持续回合（0 = 不产生增益），战斗外施放只扣消耗、不产生战斗效果；
         释放距离（§59.1，批次 80 起 §77.2 为 0~99 格、空 = 1；**0 = 只可以作用于自身**），超距后端回 40949；
         作用距离（§76.2）0~99 格（0 = 只作用释放点那一格），按以释放点为中心的切比雪夫距离命中范围内全部角色；
         图标（默认素材通用规则 §25 R1 / R4）不传就用默认技能图标，列表里显示的是服务端算出的**生效值**。
@@ -747,7 +859,7 @@ onMounted(() => {
       </el-text>
     </el-card>
 
-    <!-- 新建 / 编辑技能（比天赋多消耗点类型 / 数量 / 消耗说明，以及增益回合 / 释放距离） -->
+    <!-- 新建 / 编辑技能（比天赋多消耗明细 / 消耗说明，以及增益回合 / 释放距离） -->
     <el-dialog v-model="dialogVisible" :title="dialogTitle" width="700px" destroy-on-close>
       <el-form label-width="96px">
         <!--
@@ -805,40 +917,92 @@ onMounted(() => {
             {{ levelCap === null ? '该类型不限等级（类型字典项 num_value 为空）' : `该类型等级上限 ${levelCap}` }}
           </el-text>
         </el-form-item>
-        <el-form-item label="消耗点类型">
-          <el-select
-            v-model="form.costPointType"
-            clearable
-            placeholder="不消耗（可空）"
-            data-testid="skill-form-cost-type"
-            @change="onCostTypeChange"
-          >
-            <el-option v-for="o in pointTypeItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="消耗数量">
+        <el-form-item label="消耗">
           <!--
-            ⚠️ `:key` 不是装饰：Element Plus 2.14.5 的 `el-input-number` 只在 **onMounted** 里写
-            `aria-disabled`（onUpdated 只重写 `aria-valuenow`）。本字段「没选消耗点类型」时 disabled、
-            选了类型后变 enabled，但输入框上的 `aria-disabled` 会**停在 "true"**——原生 `disabled` 属性其实
-            已被移除、真人能输入，可读屏器与 Playwright 的 enabled 判定（role=spinbutton 认 `aria-disabled`）
-            会一直认为它是禁用态。按「有没有消耗点类型」重挂载这个输入，让 onMounted 写对 ARIA；
-            **disabled 语义保持不变**（没选类型仍然不可填，契约 §36.4）。
+            契约 §39.6：消耗从「单一类型 + 数量」升级为**多条明细**。每行 = 类型（字典 SKILL_COST_TYPE）
+            + 数量（1~999）；类型 = ITEM 时再选「具体物品 / 物品类型」二选一。无行 = 不消耗。
+            行数上限 20（后端同口径），前端在「添加」按钮上先拦。
           -->
-          <el-input-number
-            :key="form.costPointType ? 'cost-amount-on' : 'cost-amount-off'"
-            v-model="form.costAmount"
-            :min="form.costPointType ? 1 : 0"
-            :max="999"
-            :step="1"
-            :precision="0"
-            :disabled="!form.costPointType"
-            data-testid="skill-form-cost-amount"
-          />
-          <el-text size="small" type="info" class="tip">
-            不选消耗点类型时必须为 0；选了类型后 1~999（契约 §36.4 / 后端同一口径）
-          </el-text>
+          <div class="cost-editor">
+            <div
+              v-for="(row, index) in form.costs"
+              :key="index"
+              class="cost-row"
+              data-testid="skill-cost-row"
+            >
+              <el-select
+                v-model="row.costType"
+                placeholder="消耗类型"
+                data-testid="skill-cost-type"
+                class="cost-type"
+                @change="onCostRowTypeChange(row)"
+              >
+                <el-option v-for="o in costTypeItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
+              </el-select>
+              <el-input-number
+                v-model="row.costAmount"
+                :min="1"
+                :max="999"
+                :step="1"
+                :precision="0"
+                data-testid="skill-cost-amount"
+                class="cost-amount"
+              />
+              <template v-if="row.costType === 'ITEM'">
+                <el-select v-model="row.itemMode" data-testid="skill-cost-item-mode" class="cost-mode">
+                  <el-option label="具体物品" value="ITEM" />
+                  <el-option label="物品类型" value="TYPE" />
+                </el-select>
+                <el-select
+                  v-if="row.itemMode === 'ITEM'"
+                  v-model="row.itemId"
+                  filterable
+                  clearable
+                  placeholder="选具体物品（物品库启用物品）"
+                  data-testid="skill-cost-item"
+                  class="cost-target"
+                >
+                  <el-option
+                    v-for="item in enabledItems"
+                    :key="item.itemId"
+                    :label="item.itemName"
+                    :value="item.itemId"
+                  />
+                </el-select>
+                <el-select
+                  v-else
+                  v-model="row.itemType"
+                  clearable
+                  placeholder="选物品类型（字典 ITEM_TYPE）"
+                  data-testid="skill-cost-item-type"
+                  class="cost-target"
+                >
+                  <el-option
+                    v-for="o in itemTypeItems"
+                    :key="o.itemCode"
+                    :label="o.itemLabel"
+                    :value="o.itemCode"
+                  />
+                </el-select>
+              </template>
+              <el-button link type="danger" data-testid="skill-cost-remove" @click="removeCostRow(index)">
+                删除
+              </el-button>
+            </div>
+            <el-button
+              :disabled="form.costs.length >= MAX_COST_ROWS"
+              data-testid="skill-cost-add"
+              @click="addCostRow"
+            >
+              + 添加消耗
+            </el-button>
+            <el-text size="small" type="info" class="tip">
+              无行 = 不消耗；每行类型必填、数量 1~999；物品消耗必须二选一（具体物品 / 物品类型）；
+              同一类型 + 同一物品不能重复；最多 20 行。
+            </el-text>
+          </div>
         </el-form-item>
+
         <el-form-item label="消耗说明">
           <el-input
             v-model="form.costDesc"
@@ -1053,5 +1217,33 @@ onMounted(() => {
   bottom: 0;
   transform: scale(0.66);
   transform-origin: left bottom;
+}
+/* 消耗行编辑器（契约 §39.6）：一行 = 类型 + 数量 +（ITEM 时）物品定位 + 删除 */
+.cost-editor {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+.cost-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+.cost-type {
+  width: 130px;
+}
+.cost-amount {
+  width: 120px;
+}
+.cost-mode {
+  width: 120px;
+}
+.cost-target {
+  min-width: 200px;
+  flex: 1 1 200px;
 }
 </style>

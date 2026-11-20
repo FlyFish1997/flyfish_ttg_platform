@@ -138,9 +138,11 @@ public class CharacterAbilityController {
     @PostMapping("/{characterId}/skills/{characterSkillId}/cast")
     public ApiResponse<CharacterAbilityDtos.SkillCastView> castSkill(
             @PathVariable String characterId,
-            @PathVariable String characterSkillId) {
+            @PathVariable String characterSkillId,
+            @RequestBody(required = false) CharacterAbilityDtos.SkillCastRequest request) {
         return ApiResponse.ok(skillCastService.cast(
-                characterId, characterSkillId, CurrentUser.id()));
+                characterId, characterSkillId,
+                request == null ? null : request.costItems(), CurrentUser.id()));
     }
 
     /** 是否管理员（业务规则 §26 R8 的内部渠道之一）。裸字符串 `"ADMIN"`，与既有控制器同一写法。 */

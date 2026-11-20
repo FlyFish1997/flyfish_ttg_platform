@@ -5,6 +5,7 @@ import { characterAbilityApi, skillApi, talentApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import AbilityDetailDrawer from '../ability/AbilityDetailDrawer.vue'
+import { skillCostText } from '../ability/abilityShared'
 import type {
   CharacterAbilitiesView,
   CharacterSkillView,
@@ -110,7 +111,7 @@ function hintOf(code: number): string {
     case 40934:
       return '这张卡当前已授予该天赋 / 技能；要重新来时先「解除授予」'
     case 40937:
-      return '点数不足，不能施放这个技能：先看「消耗」列的消耗点类型与数量（点数不足时先恢复点数）'
+      return '资源 / 物品不足，不能施放这个技能：先看「消耗」列（message 会写明缺哪种）'
     case 40938:
       return '技能不可施放：被动技能授予即生效、不得施放；或技能定义没有「增益持续回合 ≥ 1 / 可施放效果行」'
     case 40960:
@@ -165,12 +166,9 @@ function sourceLabel(row: CharacterTalentView | CharacterSkillView): string {
   return row.sourceType ? dict.label('ABILITY_SOURCE', row.sourceType) || row.sourceType : '—'
 }
 
-/** 技能消耗文案：不消耗点数时显式写「不消耗」，否则「职业点 2」（中文取字典 POINT_TYPE）。 */
+/** 技能消耗文案：多条明细用「、」连接（契约 §39.6）；无消耗 = 「不消耗」。 */
 function costLabelOf(row: CharacterSkillView): string {
-  if (!row.costPointType) {
-    return '不消耗'
-  }
-  return `${dict.label('POINT_TYPE', row.costPointType) || row.costPointType} ${numText(row.costAmount)}`
+  return skillCostText(row.costs)
 }
 
 /** 增益持续回合（契约 §39.2 / §39.3）：`0` / `null` = 不产生增益。 */
@@ -631,7 +629,7 @@ onMounted(() => {
       skill_slot_limit（空 / 无职业按 3；0 = 一个都不能授）。已授予的主动技能可战斗外施放：
       自用走 POST /api/characters/{id}/skills/{characterSkillId}/cast，
       指名目标走 POST /api/campaigns/{cid}/characters/{casterCcId}/skills/{characterSkillId}/cast；
-      消耗（点数）始终从施放者卡扣。被动技能「授予即生效」（效果并入角色卡有效属性），
+      消耗（各资源点 / 物品）始终从施放者卡扣；物品消耗缺省自动扣，多件候选要在施放时指定。被动技能「授予即生效」（效果并入角色卡有效属性），
       不提供施放（直调施放接口回 40938）。
     </el-text>
 

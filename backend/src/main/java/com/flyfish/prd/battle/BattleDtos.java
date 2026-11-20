@@ -120,7 +120,15 @@ public final class BattleDtos {
             Integer releaseRowNo,
 
             /** **释放点列号**（契约 §76.3；与 {@link #releaseRowNo} 成对，同上）。 */
-            Integer releaseColNo) {
+            Integer releaseColNo,
+
+            /**
+             * **技能消耗的物品选择**（契约 §39.6；**仅 `SKILL_CAST`**）：技能有「物品」消耗行
+             * 且候选多于一件时，由行动者指定扣哪一件；其余行动忽略。
+             *
+             * 缺省 / `null` = 每行只有一件候选时自动选中；多件候选且没给 → `40961`。
+             */
+            List<com.flyfish.prd.characterability.CharacterAbilityDtos.CostItemChoice> costItems) {
 
         /**
          * 7 参构造器（不含 `sayText`）：留给**战斗内非对话**的程序化调用方
@@ -140,7 +148,8 @@ public final class BattleDtos {
                                    String targetCampaignCharacterId, String skillId,
                                    String characterItemId) {
             this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
-                    targetCampaignCharacterId, skillId, characterItemId, null, null, null, null, null, null);
+                    targetCampaignCharacterId, skillId, characterItemId, null, null, null, null, null,
+                    null, null);
         }
 
         /**
@@ -153,7 +162,8 @@ public final class BattleDtos {
                                    String targetCampaignCharacterId, String skillId,
                                    String characterItemId, String sayText) {
             this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
-                    targetCampaignCharacterId, skillId, characterItemId, sayText, null, null, null, null, null);
+                    targetCampaignCharacterId, skillId, characterItemId, sayText, null, null, null, null,
+                    null, null);
         }
     }
 

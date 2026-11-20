@@ -21,7 +21,8 @@ import type {
   CampaignBoardView,
   CampaignCharacterView,
   CharacterItemView,
-  CharacterSkillView
+  CharacterSkillView,
+  SkillCostView
 } from '../../api/types'
 import { dict } from '../../stores/dict'
 import { auth } from '../../stores/auth'
@@ -52,7 +53,7 @@ import type { PathStep } from './boardLogic'
 // （`effectTarget = ATTR` 显示属性名、否则显示目标名——各写一遍必然打脸）。
 import { categoryLabelOf, effectsSummaryOf } from '../buff/buffShared'
 // 批次 81 / 契约 §78.1：「无限回合」哨兵值 -1（业务规则契约 §35 R8：界面显示「无限」）。
-import { PERMANENT_ROUNDS } from '../../components/ability/abilityShared'
+import { PERMANENT_ROUNDS, skillCostRowLabel } from '../../components/ability/abilityShared'
 
 /**
  * **战役桌面**（`docs/接口契约.md` §54.10；原方案文档 `docs/战役管理重做方案.md` 已删除）。
@@ -1255,6 +1256,49 @@ const itemUseRange = computed<number | null>(() => {
 const selectedSkill = computed(
   () => skillOptions.value.find((row) => row.characterSkillId === selectedSkillId.value) ?? null
 )
+
+/**
+ * 选中技能里的**物品消耗行**（契约 §39.6）：资源消耗不用选，物品消耗要多件候选时由行动者指定。
+ *
+ * 另一类消耗（生命值 / 精神值 / 点数）不需要界面输入——施放时服务端按定义扣，不足回 `40937`。
+ */
+const selectedSkillItemCosts = computed<SkillCostView[]>(() =>
+  (selectedSkill.value?.costs ?? []).filter((cost) => cost.costType === 'ITEM')
+)
+
+/** 每条物品消耗行当前选中的持有行（skillCostId → characterItemId）。 */
+const skillCostChoices = ref<Record<string, string>>({})
+
+/** 某条物品消耗行的候选：持有中、未装备、数量够、匹配具体物品或物品类型。 */
+function skillCostCandidates(cost: SkillCostView): CharacterItemView[] {
+  return actorItems.value.filter(
+    (row) =>
+      row.status === 'HELD' &&
+      !row.equipSlot &&
+      (row.quantity ?? 0) >= (cost.costAmount ?? 0) &&
+      (cost.itemId
+        ? row.itemId === cost.itemId
+        : cost.itemType
+          ? row.itemType === cost.itemType
+          : false)
+  )
+}
+
+/** 选中技能 / 行动者物品变化时重置选择：只有一件候选就自动选中（与后端「一件自动」同口径）。 */
+watch(
+  [selectedSkillItemCosts, actorItems],
+  () => {
+    const next: Record<string, string> = {}
+    for (const cost of selectedSkillItemCosts.value) {
+      const candidates = skillCostCandidates(cost)
+      if (candidates.length === 1) {
+        next[cost.skillCostId] = candidates[0].characterItemId
+      }
+    }
+    skillCostChoices.value = next
+  },
+  { immediate: true }
+)
 /** 选中技能的**释放距离**（未选 → `null`；定义读不到按 1；**0 原样透出** = 只可以作用于自身）。 */
 const skillUseRange = computed<number | null>(() => {
   const skill = selectedSkill.value
@@ -2388,6 +2432,8 @@ async function submitAction(body: {
   targetCampaignCharacterId?: string
   skillId?: string
   characterItemId?: string
+  /** 契约 §39.6：物品消耗行指定扣哪一件（仅 SKILL_CAST）。 */
+  costItems?: { skillCostId: string; characterItemId: string }[]
   sayText?: string
   /** 契约 §76.2：释放点（成对、可空；只对 ITEM_USE / SKILL_CAST / SKILL_DAMAGE 生效）。 */
   releaseRowNo?: number
@@ -3076,12 +3122,30 @@ async function doSkillCast(): Promise<void> {
     return
   }
   const skill = skillOptions.value.find((row) => row.characterSkillId === selectedSkillId.value)
+  // 契约 §39.6：物品消耗行先在前端定好扣哪一件（多件候选必须选；一件候选已自动选中）
+  const costItems: { skillCostId: string; characterItemId: string }[] = []
+  for (const cost of selectedSkillItemCosts.value) {
+    const candidates = skillCostCandidates(cost)
+    if (candidates.length === 0) {
+      ElMessage.warning(
+        '缺少「' + skillCostRowLabel(cost) + '」：行动者身上没有符合条件的物品（持有中、未装备、数量够）'
+      )
+      return
+    }
+    const picked = skillCostChoices.value[cost.skillCostId]
+    if (!picked) {
+      ElMessage.warning('「' + skillCostRowLabel(cost) + '」有多件可消耗物品，请先指定用哪一件')
+      return
+    }
+    costItems.push({ skillCostId: cost.skillCostId, characterItemId: picked })
+  }
   await runAction(async () => {
     await submitAction({
       actionType: 'SKILL_CAST',
       actorCampaignCharacterId: actorId,
       targetCampaignCharacterId: selectedTargetId.value,
       skillId: skill?.skillId ?? '',
+      costItems: costItems.length > 0 ? costItems : undefined,
       // 契约 §76.2 / §76.5：选了释放点才带（成对）；「跟随目标角色」一个字段都不带
       ...releasePayload(),
       hosting: hostingOnce.value || undefined
@@ -4094,6 +4158,28 @@ const actionLogEmptyText = computed(() => {
               :value="skill.characterSkillId"
             />
           </el-select>
+          <!-- 契约 §39.6：物品消耗行由行动者指定扣哪一件（多件候选必选） -->
+          <div
+            v-for="cost in selectedSkillItemCosts"
+            :key="cost.skillCostId"
+            class="cost-row"
+            data-testid="board-cast-cost-row"
+          >
+            <el-text size="small" type="info">{{ skillCostRowLabel(cost) }}</el-text>
+            <el-select
+              v-model="skillCostChoices[cost.skillCostId]"
+              placeholder="选择要消耗的物品"
+              class="w-full"
+              :data-testid="'board-cast-cost-item-' + cost.skillCostId"
+            >
+              <el-option
+                v-for="candidate in skillCostCandidates(cost)"
+                :key="candidate.characterItemId"
+                :label="(candidate.itemName ?? candidate.itemId) + ' × ' + (candidate.quantity ?? 1)"
+                :value="candidate.characterItemId"
+              />
+            </el-select>
+          </div>
           <el-select
             v-model="selectedTargetId"
             :loading="skillRangesLoading"

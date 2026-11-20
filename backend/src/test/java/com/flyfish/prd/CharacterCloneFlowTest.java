@@ -1152,7 +1152,7 @@ class CharacterCloneFlowTest extends AbstractApiTest {
     private String createSkill(String adminToken, String name) {
         ResponseEntity<Map> resp = post("/api/skills",
                 body("skillName", name + "_" + suffix, "skillType", "ACTIVE", "skillLevel", 1,
-                        "costPointType", "PROFESSION", "costAmount", 2),
+                        "costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 2))),
                 adminToken);
         assertThat(resp.getStatusCode()).as("建技能应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         return data(resp).get("skillId").toString();

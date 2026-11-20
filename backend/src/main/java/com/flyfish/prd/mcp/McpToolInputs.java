@@ -212,9 +212,9 @@ public final class McpToolInputs {
             @McpToolParam(description = "技能说明（可选）", required = false) String skillDesc,
             @McpToolParam(description = "效果说明（可选）", required = false) String effectDesc,
             @McpToolParam(description = "消耗说明（可选）", required = false) String costDesc,
-            @McpToolParam(description = "消耗点类型（可选，如 ACTION_POINT）", required = false)
-            String costPointType,
-            @McpToolParam(description = "消耗点数量（可选）", required = false) Integer costAmount,
+            @McpToolParam(description = "消耗明细数组（可选）；每条 {costType, costAmount, itemId, itemType}",
+                    required = false)
+            List<SkillCostInput> costs,
             @McpToolParam(description = "增减益持续回合（可选；被动技能由服务端归一为无限回合）",
                     required = false) Integer buffDurationRounds,
             @McpToolParam(description = "是否必然先手：0 / 1（可选，缺省 0）", required = false)
@@ -280,6 +280,21 @@ public final class McpToolInputs {
             @McpToolParam(description = "作用目标类型（可选，缺省 SELF）", required = false) String targetType,
             @McpToolParam(description = "生效时机（可选，缺省 HOLD；取 USE_TARGET 时服务端归一为 USE）",
                     required = false) String timingType) {
+    }
+
+    /**
+     * 技能消耗一行（契约 §39.6 的 `SaveSkillCostItem`，**4 项**）。
+     *
+     * 一个技能可以挂多条；`itemId` / `itemType` 只在 `costType = ITEM` 时二选一。
+     */
+    public record SkillCostInput(
+            @McpToolParam(description = "消耗类型（必填）：HEALTH / SPIRIT / PROFESSION / MIND / ITEM",
+                    required = true) String costType,
+            @McpToolParam(description = "消耗数量（必填，1~999）", required = true) Integer costAmount,
+            @McpToolParam(description = "物品消耗：具体物品 id（可选，与 itemType 二选一）",
+                    required = false) String itemId,
+            @McpToolParam(description = "物品消耗：物品类型码（可选，与 itemId 二选一）",
+                    required = false) String itemType) {
     }
 
     /**

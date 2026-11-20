@@ -1197,6 +1197,43 @@
       ]
     },
     {
+      "_typeName": "技能消耗类型",
+      "_typeName注意": "技能施放消耗的资源种类（T_SKILL_COST.cost_type）。一个技能可以挂多条消耗，施放时逐条扣减（契约 §39.6 / 业务规则 §12.2）。生命值 / 精神值是角色卡当前值（扣到会低于 1 时拒绝施放）；职业点 / 心灵点是点数池；物品按「具体物品 + 件数」或「物品类型 + 件数」指定，施放时从持有行扣除。",
+      "dictType": "SKILL_COST_TYPE",
+      "items": [
+        {
+          "itemCode": "HEALTH",
+          "itemLabel": "生命值",
+          "sortNo": 1,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "SPIRIT",
+          "itemLabel": "精神值",
+          "sortNo": 2,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "PROFESSION",
+          "itemLabel": "职业点",
+          "sortNo": 3,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "MIND",
+          "itemLabel": "心灵点",
+          "sortNo": 4,
+          "colorValue": "#8E44AD"
+        },
+        {
+          "itemCode": "ITEM",
+          "itemLabel": "物品",
+          "sortNo": 5,
+          "colorValue": "#E6A23C"
+        }
+      ]
+    },
+    {
       "_typeName": "能力类型",
       "_typeName注意": "种族 / 职业自带能力清单与角色卡能力行的类型判别（T_RACE_ABILITY / T_PROFESSION_ABILITY 的 ability_type）。用一张关联表同时承载天赋与技能两种定义引用；ability_id 按它指向 T_TALENT 或 T_SKILL。",
       "dictType": "ABILITY_TYPE",

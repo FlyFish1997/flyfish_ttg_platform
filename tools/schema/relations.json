@@ -208,6 +208,13 @@
       "label": "被角色拥有"
     },
     {
+      "parent": "T_SKILL",
+      "child": "T_SKILL_COST",
+      "cardinality": "1:N",
+      "via": "T_SKILL_COST.skill_id",
+      "label": "包含消耗"
+    },
+    {
       "parent": "T_CAMPAIGN",
       "child": "T_CAMPAIGN_CHARACTER",
       "cardinality": "1:N",

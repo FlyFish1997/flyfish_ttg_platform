@@ -9,12 +9,12 @@ import java.util.List;
 /**
  * 技能定义接口的传输对象（契约 §36.3）。
  *
- * 与 {@code TalentDtos} 同形，多两个消耗字段与 `costDesc`；同样的纪律：
+ * 与 {@code TalentDtos} 同形，多一组消耗明细（`costs`）与 `costDesc`；同样的纪律：
  * 入参没有 `status` / `skillId`，不挂 Bean Validation（判定顺序由服务层掌握，
  * 理由见 {@code ItemDtos}），PUT 是整体替换（不传即清空）。
  *
- * `costPointType` / `costAmount` 是**成对的**（§36.4）：类型为空时不消耗点数、数量必须为 0；
- * 类型非空时数量 1~999。读响应里 `costAmount` 恒有值（不消耗时为 0，不是 null）。
+ * 消耗是**多条明细**（契约 §39.6 / 业务规则 §58）：一个技能可挂生命值 / 精神值 / 职业点 /
+ * 心灵点 / 物品，逐条 1~999；无行 = 不消耗（读响应里 `costs` 恒为数组，不是 `null`）。
  *
  * （D53，契约 §39.2 / 校验第 58 条）加 `buffDurationRounds`：**0 或空 = 不产生增益**
  * （归一化后落 0），1~99；只影响**战斗内施放**（§39.5 第 3 条：`≥ 1` 才可施放）。
@@ -59,6 +59,37 @@ public final class SkillDtos {
 
     /** 出参里的一项效果（与入参同形）。 */
     public record EffectView(String attrCode, Integer numValue) {
+    }
+
+    /**
+     * 技能消耗行视图（契约 §39.6）：一条消耗 = 类型 + 数量 +（物品消耗时的）物品定位。
+     *
+     * `itemId` / `itemName` 只在「按具体物品」时有值；`itemType` 只在「按物品类型」时有值。
+     * 两者同时为空 = 生命值 / 精神值 / 职业点 / 心灵点这四种资源消耗。
+     */
+    public record SkillCostView(
+            String skillCostId,
+            String costType,
+            Integer costAmount,
+            String itemId,
+            String itemName,
+            String itemType,
+            Integer sortNo) {
+    }
+
+    /**
+     * 保存技能时的一条消耗入参（契约 §39.6）：
+     *
+     * - `costType` 必填，取字典 `SKILL_COST_TYPE` 的启用码值；
+     * - `costAmount` 必填，1~999；
+     * - `itemId` / `itemType` **只在 `costType = ITEM` 时允许**，且**二选一**：
+     *   `itemId` = 指定具体物品；`itemType` = 指定物品类型（取字典 `ITEM_TYPE`）。
+     */
+    public record SaveSkillCostItem(
+            String costType,
+            Integer costAmount,
+            String itemId,
+            String itemType) {
     }
 
     /**
@@ -116,8 +147,8 @@ public final class SkillDtos {
             Integer skillLevel,
             String effectDesc,
             String costDesc,
-            String costPointType,
-            Integer costAmount,
+            /** 消耗明细（契约 §39.6）：**可选、缺省 / `null` = 空数组**；PUT 整体替换（不传 = 清空）。 */
+            List<SaveSkillCostItem> costs,
             Integer buffDurationRounds,
             Integer firstStrike,
             /** 是否拥有复活效果（契约 §75.3）：**可选、缺省 0**、只收 0 / 1（否则 `40000`）。 */
@@ -134,12 +165,12 @@ public final class SkillDtos {
         /** 兼容构造器：契约 §78 之前的调用方不传 `buffs`（= 没有增减益行）。 */
         public SaveSkillRequest(String skillName, String skillDesc, String skillType,
                                 Integer skillLevel, String effectDesc, String costDesc,
-                                String costPointType, Integer costAmount,
+                                List<SaveSkillCostItem> costs,
                                 Integer buffDurationRounds, Integer firstStrike,
                                 Integer reviveEffect, Integer useRange, Integer effectRange,
                                 String iconUrl, List<EffectInput> effects) {
             this(skillName, skillDesc, skillType, skillLevel, effectDesc, costDesc,
-                    costPointType, costAmount, buffDurationRounds, firstStrike, reviveEffect,
+                    costs, buffDurationRounds, firstStrike, reviveEffect,
                     useRange, effectRange, iconUrl, effects, null);
         }
     }
@@ -183,8 +214,8 @@ public final class SkillDtos {
             Integer skillLevel,
             String effectDesc,
             String costDesc,
-            String costPointType,
-            Integer costAmount,
+            /** 消耗明细（契约 §39.6）：**无行 = 空数组**，按 `sortNo` 升序；不返回 `null`。 */
+            List<SkillCostView> costs,
             Integer buffDurationRounds,
             List<EffectView> effects,
             Integer firstStrike,
@@ -203,13 +234,13 @@ public final class SkillDtos {
             /** 增减益行（契约 §78.2）：**无行 = 空数组**，不返回 `null`；按 `buffId` 升序。 */
             List<SkillBuffView> buffs) {
 
-        static SkillView of(SkillEntity skill, List<EffectView> effects,
-                            List<SkillBuffView> buffs) {
+        static SkillView of(SkillEntity skill, List<SkillCostView> costs,
+                            List<EffectView> effects, List<SkillBuffView> buffs) {
             return new SkillView(
                     skill.getSkillId(), skill.getCreatorId(),
                     skill.getSkillName(), skill.getSkillDesc(),
                     skill.getSkillType(), skill.getSkillLevel(), skill.getEffectDesc(),
-                    skill.getCostDesc(), skill.getCostPointType(), skill.getCostAmount(),
+                    skill.getCostDesc(), costs == null ? List.of() : costs,
                     skill.getBuffDurationRounds(), effects,
                     // 视图口径：NULL（历史行 / 未填）→ 0，前端不必区分 null 与 0（契约 §52.5）
                     skill.getFirstStrike() == null ? 0 : skill.getFirstStrike(),

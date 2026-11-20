@@ -698,14 +698,19 @@ class EffectRangeFlowTest extends AbstractApiTest {
     }
 
     private String newSkill(String name, int useRange, Integer effectRange, int buffRounds,
-                            String costPointType, int costAmount) {
+                            String costType, int costAmount) {
         String skillId = newId("s");
         LocalDateTime now = LocalDateTime.now();
         jdbc.update("insert into public.t_skill (skill_id, skill_name, skill_type, status, created_at, updated_at)"
                 + " values (?, ?, ?, ?, ?, ?)", skillId, name + "_" + suffix, "ACTIVE", "ENABLED", now, now);
-        jdbc.update("update public.t_skill set use_range = ?, effect_range = ?, buff_duration_rounds = ?,"
-                        + " cost_point_type = ?, cost_amount = ? where skill_id = ?",
-                useRange, effectRange, buffRounds, costPointType, costAmount, skillId);
+        jdbc.update("update public.t_skill set use_range = ?, effect_range = ?, buff_duration_rounds = ?"
+                        + " where skill_id = ?", useRange, effectRange, buffRounds, skillId);
+        if (costType != null && costAmount > 0) {
+            jdbc.update("insert into public.t_skill_cost (skill_cost_id, skill_id, cost_type,"
+                            + " cost_amount, item_id, item_type, sort_no, created_at, updated_at)"
+                            + " values (?, ?, ?, ?, null, null, 0, ?, ?)",
+                    newId("sc"), skillId, costType, costAmount, now, now);
+        }
         return skillId;
     }
 

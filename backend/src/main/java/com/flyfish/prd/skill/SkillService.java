@@ -67,8 +67,9 @@ import java.util.Set;
  * 5. `skillType` 必填，且必须是字典 {@code SKILL_TYPE} 的**启用**码值；
  * 6. `skillLevel` 必填、≥ 1，上限取该类型字典项的 `num_value`（为空 = 不限，校验第 51 条）；
  * 7. `effects`：`attrCode` 取字典 {@code CHAR_ATTR}、`numValue` 必填、同一 `attrCode` 不许重复；
- * 8. 消耗两字段联动：`costPointType` 空 → `costAmount` 必须为 0（或空）；
- *    非空 → 必须是字典 {@code POINT_TYPE} 启用码值且 `costAmount` 1~999；
+ * 8. 消耗明细（契约 §39.6）：`costs` 可空；≤ 20 行，每行 `costType` 取字典
+ *    {@code SKILL_COST_TYPE} 启用码值、`costAmount` 1~999，`ITEM` 行的
+ *    `itemId` / `itemType` 二选一；
  * 9. （D53，契约 §39.2 / 校验第 58 条）：`buffDurationRounds` 0~99（缺省按 0 读；
  *    0 = 不产生增益）。只影响战斗内施放，战斗外施放不读它（§39.5 第 6 条）；
  * 10. （契约 §52.2 / 应用层校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
@@ -124,9 +125,18 @@ public class SkillService {
     /** 技能图标地址上限（默认素材通用规则 §25 R5：`iconUrl` ≤ 500，与列宽同源）。 */
     private static final int MAX_ICON_URL_LENGTH = 500;
 
-    /** 消耗点数上限：契约 §36.2 / §36.4。 */
+    /** 单条消耗的数量上限：契约 §39.6（1~999）。 */
     private static final int MIN_COST_AMOUNT = 1;
     private static final int MAX_COST_AMOUNT = 999;
+
+    /** 一个技能最多挂多少条消耗（契约 §39.6）。 */
+    private static final int MAX_COST_ROWS = 20;
+
+    /** 消耗类型的字典编码（生命值 / 精神值 / 职业点 / 心灵点 / 物品）。 */
+    private static final String DICT_TYPE_SKILL_COST = "SKILL_COST_TYPE";
+
+    /** 消耗类型「物品」：只有它允许 `itemId` / `itemType`。 */
+    private static final String COST_TYPE_ITEM = "ITEM";
 
     /** 增益持续回合上限（契约 §39.2：`buff_duration_rounds` 0~99）。 */
     private static final int MAX_BUFF_DURATION_ROUNDS = 99;
@@ -148,9 +158,6 @@ public class SkillService {
 
     /** 技能类型的字典编码：类型项 `num_value` 就是该类型允许的最高等级（§36.2）。 */
     private static final String DICT_TYPE_SKILL_TYPE = "SKILL_TYPE";
-
-    /** 消耗点数类型的字典编码：`costPointType` 非空时必须取它的启用码值（§36.2）。 */
-    private static final String DICT_TYPE_POINT_TYPE = "POINT_TYPE";
 
     /** 增减益行上限（契约 §78.2 判序第 1 条）。 */
     private static final int MAX_BUFF_ROWS = 50;
@@ -179,6 +186,7 @@ public class SkillService {
     private final UserService userService;
     private final UserRepository userRepository;
     private final SkillBuffRepository skillBuffRepository;
+    private final SkillCostRepository skillCostRepository;
     private final BuffRepository buffRepository;
     private final BuffEffectRepository buffEffectRepository;
     private final BuffVisibility buffVisibility;
@@ -186,6 +194,7 @@ public class SkillService {
     public SkillService(SkillRepository skillRepository, DictService dictService,
                         JdbcTemplate jdbc, UserService userService,
                         UserRepository userRepository, SkillBuffRepository skillBuffRepository,
+                        SkillCostRepository skillCostRepository,
                         BuffRepository buffRepository, BuffEffectRepository buffEffectRepository,
                         BuffVisibility buffVisibility) {
         this.skillRepository = skillRepository;
@@ -194,6 +203,7 @@ public class SkillService {
         this.userService = userService;
         this.userRepository = userRepository;
         this.skillBuffRepository = skillBuffRepository;
+        this.skillCostRepository = skillCostRepository;
         this.buffRepository = buffRepository;
         this.buffEffectRepository = buffEffectRepository;
         this.buffVisibility = buffVisibility;
@@ -218,8 +228,10 @@ public class SkillService {
         List<String> skillIds = skills.stream().map(SkillEntity::getSkillId).toList();
         Map<String, List<SkillDtos.EffectView>> effects = effectsOf(skillIds);
         Map<String, List<SkillDtos.SkillBuffView>> buffs = buffsOf(skillIds);
+        Map<String, List<SkillDtos.SkillCostView>> costs = costsOf(skillIds);
         return skills.stream()
                 .map(skill -> SkillDtos.SkillView.of(skill,
+                        costs.getOrDefault(skill.getSkillId(), List.of()),
                         effects.getOrDefault(skill.getSkillId(), List.of()),
                         buffs.getOrDefault(skill.getSkillId(), List.of())))
                 .toList();
@@ -241,8 +253,10 @@ public class SkillService {
         List<String> skillIds = skills.stream().map(SkillEntity::getSkillId).toList();
         Map<String, List<SkillDtos.EffectView>> effects = effectsOf(skillIds);
         Map<String, List<SkillDtos.SkillBuffView>> buffs = buffsOf(skillIds);
+        Map<String, List<SkillDtos.SkillCostView>> costs = costsOf(skillIds);
         return skills.stream()
                 .map(skill -> SkillDtos.SkillView.of(skill,
+                        costs.getOrDefault(skill.getSkillId(), List.of()),
                         effects.getOrDefault(skill.getSkillId(), List.of()),
                         buffs.getOrDefault(skill.getSkillId(), List.of())))
                 .toList();
@@ -288,9 +302,11 @@ public class SkillService {
         List<String> ids = skills.stream().map(SkillEntity::getSkillId).toList();
         Map<String, List<SkillDtos.EffectView>> effects = effectsOf(ids);
         Map<String, List<SkillDtos.SkillBuffView>> buffs = buffsOf(ids);
+        Map<String, List<SkillDtos.SkillCostView>> costs = costsOf(ids);
         Map<String, SkillDtos.SkillView> views = new HashMap<>();
         for (SkillEntity skill : skills) {
             views.put(skill.getSkillId(), SkillDtos.SkillView.of(skill,
+                    costs.getOrDefault(skill.getSkillId(), List.of()),
                     effects.getOrDefault(skill.getSkillId(), List.of()),
                     buffs.getOrDefault(skill.getSkillId(), List.of())));
         }
@@ -319,6 +335,7 @@ public class SkillService {
 
         replaceEffects(skill.getSkillId(), valid.effects(), now);
         replaceBuffs(skill.getSkillId(), valid.buffs(), now);
+        replaceCosts(skill.getSkillId(), valid.costs(), now);
         return viewOf(skill);
     }
 
@@ -355,6 +372,7 @@ public class SkillService {
 
         replaceEffects(skillId, valid.effects(), skill.getUpdatedAt());
         replaceBuffs(skillId, valid.buffs(), skill.getUpdatedAt());
+        replaceCosts(skillId, valid.costs(), skill.getUpdatedAt());
         return viewOf(skill);
     }
 
@@ -465,7 +483,9 @@ public class SkillService {
                 .getOrDefault(skill.getSkillId(), List.of());
         List<SkillDtos.SkillBuffView> buffs = buffsOf(ids)
                 .getOrDefault(skill.getSkillId(), List.of());
-        return SkillDtos.SkillView.of(skill, effects, buffs);
+        List<SkillDtos.SkillCostView> costs = costsOf(ids)
+                .getOrDefault(skill.getSkillId(), List.of());
+        return SkillDtos.SkillView.of(skill, costs, effects, buffs);
     }
 
     // ---------- 给别的模块用的入口 ----------
@@ -534,8 +554,8 @@ public class SkillService {
         // 7. effects
         List<SkillDtos.EffectInput> effects = validateEffects(request.effects());
 
-        // 8. 消耗两字段联动
-        Cost cost = validateCost(request.costPointType(), request.costAmount());
+        // 8. 消耗明细（契约 §39.6）：可空；每条的类型 / 数量 / 物品定位逐条校验
+        List<ValidSkillCost> costs = validateCosts(request.costs());
 
         // 9. （D53，契约 §39.2 / 校验第 58 条）：增益持续回合 0~99，缺省按 0 读
         Integer buffDurationRounds = request.buffDurationRounds() == null
@@ -571,8 +591,7 @@ public class SkillService {
         List<ValidSkillBuff> buffs = validateBuffRows(request.buffs(), skillType);
 
         return new ValidSkill(skillName, request.skillDesc(), skillType, skillLevel,
-                request.effectDesc(), request.costDesc(), cost.costPointType(),
-                cost.costAmount(), buffDurationRounds,
+                request.effectDesc(), request.costDesc(), costs, buffDurationRounds,
                 // 10. （契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
                 validateFirstStrike(request.firstStrike()),
                 // 10.5 （契约 §75.3 / 业务规则 §32 R4）：复活效果，缺省按 0 读，只收 0 / 1
@@ -614,33 +633,80 @@ public class SkillService {
     }
 
     /**
-     * 消耗两字段的联动校验（契约 §36.4）。
+     * 消耗明细的统一校验（契约 §39.6；顺序本身是判据）：
      *
-     * 归一化的一条：`costPointType` 为空时把 `costAmount` 落成 **0**（DB 注释写明
-     * "cost_point_type 为空时必须为 0"）；这样读响应里 `costAmount` 恒是数字，
-     * 前端不需要把 null 与 0 当两种"不消耗"。
+     * 1. 行数 ≤ 20 → `40000`；`null` / 空数组 = 不消耗（合法）；
+     * 2. `costType` 必填且取字典 {@code SKILL_COST_TYPE} 的启用码值；
+     * 3. `costAmount` 必填、1~999；
+     * 4. `ITEM` 类型：`itemId` / `itemType` **二选一**——`itemId` 必须是存在的物品，
+     *    `itemType` 必须是字典 {@code ITEM_TYPE} 的启用码值；其它类型**不得**带这两项；
+     * 5. 同一 `(costType, itemId, itemType)` 不能出现两次。
      */
-    private Cost validateCost(String costPointType, Integer costAmount) {
-        String pointType = blankToNull(costPointType);
-        if (pointType == null) {
-            int amount = costAmount == null ? 0 : costAmount;
-            if (amount != 0) {
-                throw new BizException(ErrorCode.PARAM_INVALID,
-                        "costPointType 为空时 costAmount 必须为 0（当前 " + amount + "）");
+    private List<ValidSkillCost> validateCosts(List<SkillDtos.SaveSkillCostItem> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        if (rows.size() > MAX_COST_ROWS) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "costs 行数不能超过 " + MAX_COST_ROWS + "，当前 " + rows.size());
+        }
+        List<ValidSkillCost> checked = new ArrayList<>(rows.size());
+        Set<String> seen = new HashSet<>();
+        for (SkillDtos.SaveSkillCostItem row : rows) {
+            if (row == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "costs 里不能有 null 项");
             }
-            return new Cost(null, 0);
-        }
+            String costType = blankToNull(row.costType());
+            if (costType == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "costs[].costType 必填");
+            }
+            requireDictItem(DICT_TYPE_SKILL_COST, costType, "costs[].costType");
 
-        requireDictItem(DICT_TYPE_POINT_TYPE, pointType, "costPointType");
-        if (costAmount == null) {
-            throw new BizException(ErrorCode.PARAM_INVALID,
-                    "costPointType 非空时 costAmount 必填");
+            Integer amount = row.costAmount();
+            if (amount == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "costs[].costAmount 必填");
+            }
+            if (amount < MIN_COST_AMOUNT || amount > MAX_COST_AMOUNT) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "costs[].costAmount 必须在 " + MIN_COST_AMOUNT + ".."
+                                + MAX_COST_AMOUNT + " 之间，当前 " + amount);
+            }
+
+            String itemId = blankToNull(row.itemId());
+            String itemType = blankToNull(row.itemType());
+            if (COST_TYPE_ITEM.equals(costType)) {
+                if ((itemId == null) == (itemType == null)) {
+                    throw new BizException(ErrorCode.PARAM_INVALID,
+                            "物品消耗必须且只能指定「具体物品（itemId）」或「物品类型（itemType）」之一");
+                }
+                if (itemId != null && !itemExists(itemId)) {
+                    throw new BizException(ErrorCode.PARAM_INVALID, "物品不存在：" + itemId);
+                }
+                if (itemType != null) {
+                    dictService.requireCode(com.flyfish.prd.item.ItemTypes.DICT_TYPE,
+                            itemType, "costs[].itemType");
+                }
+            } else if (itemId != null || itemType != null) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "只有物品消耗（ITEM）才能指定 itemId / itemType，当前类型 " + costType);
+            }
+
+            String key = costType + "|" + (itemId == null ? "" : itemId)
+                    + "|" + (itemType == null ? "" : itemType);
+            if (!seen.add(key)) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "costs 里同一消耗类型 + 同一物品不能出现两次：" + costType);
+            }
+            checked.add(new ValidSkillCost(costType, amount, itemId, itemType));
         }
-        if (costAmount < MIN_COST_AMOUNT || costAmount > MAX_COST_AMOUNT) {
-            throw new BizException(ErrorCode.PARAM_INVALID,
-                    "costAmount 必须在 " + MIN_COST_AMOUNT + ".." + MAX_COST_AMOUNT + " 之间");
-        }
-        return new Cost(pointType, costAmount);
+        return checked;
+    }
+
+    /** 物品定义是否存在（只用于保存时拦下打错的 itemId）。 */
+    private boolean itemExists(String itemId) {
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_item where item_id = ?", Integer.class, itemId);
+        return count != null && count > 0;
     }
 
     /** `effects` 的统一校验（与物品 / 天赋定义同一套）。 */
@@ -786,8 +852,6 @@ public class SkillService {
         skill.setSkillLevel(valid.skillLevel());
         skill.setEffectDesc(valid.effectDesc());
         skill.setCostDesc(valid.costDesc());
-        skill.setCostPointType(valid.costPointType());
-        skill.setCostAmount(valid.costAmount());
         skill.setBuffDurationRounds(valid.buffDurationRounds());
         skill.setFirstStrike(valid.firstStrike());
         skill.setReviveEffect(valid.reviveEffect());
@@ -858,6 +922,71 @@ public class SkillService {
                     buff.durationRounds(), buff.targetType(), now));
         }
         skillBuffRepository.saveAll(rows);
+    }
+
+    /**
+     * 整体替换一个技能的消耗明细（写 `T_SKILL_COST`，契约 §39.6）。
+     *
+     * 先删后插、同事务；行顺序 = 提交顺序（`sort_no` 从 0 起），读侧按它升序回显。
+     */
+    private void replaceCosts(String skillId, List<ValidSkillCost> costs, LocalDateTime now) {
+        skillCostRepository.deleteAllOfSkill(skillId);
+        List<SkillCostEntity> rows = new ArrayList<>(costs.size());
+        for (int index = 0; index < costs.size(); index++) {
+            ValidSkillCost cost = costs.get(index);
+            rows.add(SkillCostEntity.create(UserService.newId(), skillId, cost.costType(),
+                    cost.costAmount(), cost.itemId(), cost.itemType(), index, now));
+        }
+        skillCostRepository.saveAll(rows);
+    }
+
+    /**
+     * 一次读出若干技能的消耗明细（契约 §39.6：按 `(skill_id, sort_no)` 升序）。
+     *
+     * 物品名称与消耗行**一次 join 取回**，不做逐行查物品（列表页可能几十个技能）。
+     */
+    private Map<String, List<SkillDtos.SkillCostView>> costsOf(Collection<String> skillIds) {
+        if (skillIds.isEmpty()) {
+            return Map.of();
+        }
+        List<SkillCostEntity> rows = skillCostRepository
+                .findBySkillIdInOrderBySkillIdAscSortNoAscSkillCostIdAsc(skillIds);
+        if (rows.isEmpty()) {
+            return Map.of();
+        }
+        Set<String> itemIds = new HashSet<>();
+        for (SkillCostEntity row : rows) {
+            if (row.getItemId() != null) {
+                itemIds.add(row.getItemId());
+            }
+        }
+        Map<String, String> itemNames = itemNames(itemIds);
+        Map<String, List<SkillDtos.SkillCostView>> bySkill = new HashMap<>();
+        for (SkillCostEntity row : rows) {
+            bySkill.computeIfAbsent(row.getSkillId(), key -> new ArrayList<>())
+                    .add(new SkillDtos.SkillCostView(
+                            row.getSkillCostId(), row.getCostType(), row.getCostAmount(),
+                            row.getItemId(),
+                            row.getItemId() == null ? null : itemNames.get(row.getItemId()),
+                            row.getItemType(), row.getSortNo()));
+        }
+        return bySkill;
+    }
+
+    /** 一批物品 id 的名称（物品被外力删除时缺省回落成 `null`，不把列表打成 500）。 */
+    private Map<String, String> itemNames(Collection<String> itemIds) {
+        if (itemIds.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(itemIds.size(), "?"));
+        Map<String, String> names = new HashMap<>();
+        for (Map<String, Object> row : jdbc.queryForList(
+                "select item_id, item_name from public.t_item where item_id in ("
+                        + placeholders + ")",
+                itemIds.toArray())) {
+            names.put((String) row.get("item_id"), (String) row.get("item_name"));
+        }
+        return names;
     }
 
     /**
@@ -1024,8 +1153,7 @@ public class SkillService {
             Integer skillLevel,
             String effectDesc,
             String costDesc,
-            String costPointType,
-            Integer costAmount,
+            List<ValidSkillCost> costs,
             Integer buffDurationRounds,
             int firstStrike,
             int reviveEffect,
@@ -1044,8 +1172,9 @@ public class SkillService {
     private record NormalizedSkillBuff(String buffId, Integer durationRounds, String targetType) {
     }
 
-    /** 归一化后的消耗两字段（`costPointType` 为 null 时 `costAmount` 恒 0）。 */
-    private record Cost(String costPointType, Integer costAmount) {
+    /** 校验通过的一条消耗（`itemId` / `itemType` 已按类型归一为 null 或值）。 */
+    private record ValidSkillCost(String costType, Integer costAmount,
+                                  String itemId, String itemType) {
     }
 
     /** 属性子表的一行（只取读响应要用的三列）。 */

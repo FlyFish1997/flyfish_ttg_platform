@@ -122,7 +122,7 @@ class CharacterAbilityFlowTest extends AbstractApiTest {
         Map<String, Object> row = data(granted);
         assertThat(row.keySet()).containsExactlyInAnyOrder(
                 "characterSkillId", "skillId", "skillName", "skillType", "skillLevel",
-                "effectDesc", "costPointType", "costAmount", "buffDurationRounds", "effects",
+                "effectDesc", "costs", "buffDurationRounds", "effects",
                 "sourceType", "sourceId", "status", "createdAt", "updatedAt",
                 "iconUrl", "iconIsDefault", "description", "useRange", "effectRange",
                 "firstStrike");
@@ -130,8 +130,10 @@ class CharacterAbilityFlowTest extends AbstractApiTest {
         assertThat(row.get("skillName")).isEqualTo("授予用技能-" + suffix);
         assertThat(row.get("skillType")).isEqualTo("ACTIVE");
         assertThat(row.get("skillLevel")).isEqualTo(1);
-        assertThat(row.get("costPointType")).isEqualTo("PROFESSION");
-        assertThat(row.get("costAmount")).isEqualTo(2);
+        List<Map<String, Object>> rowCosts = (List<Map<String, Object>>) row.get("costs");
+        assertThat(rowCosts).hasSize(1);
+        assertThat(rowCosts.get(0).get("costType")).isEqualTo("PROFESSION");
+        assertThat(rowCosts.get(0).get("costAmount")).isEqualTo(2);
         assertThat(row.get("sourceType")).isEqualTo("MANUAL");
         assertThat(row.get("sourceId")).isNull();
         assertThat(row.get("status")).as("契约 §94：授予即装配").isEqualTo("EQUIPPED");
@@ -913,8 +915,7 @@ class CharacterAbilityFlowTest extends AbstractApiTest {
         body.put("skillName", name);
         body.put("skillType", "ACTIVE");
         body.put("skillLevel", 1);
-        body.put("costPointType", "PROFESSION");
-        body.put("costAmount", 2);
+        body.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 2)));
         ResponseEntity<Map> resp = post("/api/skills", body, admin);
         assertThat(resp.getStatusCode()).as("建技能应当成功：%s", resp.getBody())
                 .isEqualTo(HttpStatus.OK);

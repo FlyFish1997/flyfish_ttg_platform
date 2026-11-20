@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * - **B4** 未知 skillId：4 个按 id 定位的端点都是 `40423`；
  * - **B5** 字段校验（名称 / 文本上限 / 类型 / 等级 / effects 全部 `40000`）；
  * - **B6** 等级上限取类型字典项的 `num_value`（校验第 51 条；null = 不限，需构造）；
- * - **B7** **消耗两字段联动**（`costPointType` 空 → `costAmount` 必须 0；非空 → POINT_TYPE 启用码值
+ * - **B7** **消耗明细校验**（契约 §39.6：多条消耗、每条 1~999、ITEM 行 itemId / itemType 二选一）
  *   且 1~999）；
  * - **B8** 多条效果 / 负数 / 清空；
  * - **B9** 读要登录，匿名 `401`。
@@ -48,8 +48,7 @@ class SkillFlowTest extends AbstractApiTest {
         body.put("skillLevel", 2);
         body.put("effectDesc", "精神 +2");
         body.put("costDesc", "消耗 2 点职业点");
-        body.put("costPointType", "PROFESSION");
-        body.put("costAmount", 2);
+        body.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 2)));
         body.put("effects", List.of(Map.of("attrCode", "SPIRIT", "numValue", 2)));
 
         Map<String, Object> created = createSkill(admin, body);
@@ -61,8 +60,11 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(created.get("skillLevel")).isEqualTo(2);
         assertThat(created.get("effectDesc")).isEqualTo("精神 +2");
         assertThat(created.get("costDesc")).isEqualTo("消耗 2 点职业点");
-        assertThat(created.get("costPointType")).isEqualTo("PROFESSION");
-        assertThat(created.get("costAmount")).isEqualTo(2);
+        List<Map<String, Object>> createdCosts = (List<Map<String, Object>>) created.get("costs");
+        assertThat(createdCosts).hasSize(1);
+        assertThat(createdCosts.get(0).get("costType")).isEqualTo("PROFESSION");
+        assertThat(createdCosts.get(0).get("costAmount")).isEqualTo(2);
+        assertThat(createdCosts.get(0).get("sortNo")).isEqualTo(0);
         assertThat(created.get("status")).as("新建恒启用").isEqualTo("ENABLED");
         // 视图字段形状是契约的一部分（§36.3 的 SkillView 13 项 + 的 buffDurationRounds；
         // §68.2 再加 creatorId，共 19 项；§75.3 加 reviveEffect，共 20 项；
@@ -70,7 +72,7 @@ class SkillFlowTest extends AbstractApiTest {
         // ——多一个少一个都算漂移）
         assertThat(created.keySet()).containsExactlyInAnyOrder(
                 "skillId", "creatorId", "skillName", "skillDesc", "skillType", "skillLevel",
-                "effectDesc", "costDesc", "costPointType", "costAmount", "buffDurationRounds",
+                "effectDesc", "costDesc", "costs", "buffDurationRounds",
                 "effects", "status", "createdAt", "updatedAt", "firstStrike", "reviveEffect", "useRange",
                 // （契约 §76.2）：作用距离在 useRange 之后、图标两项之前
                 "effectRange",
@@ -87,8 +89,7 @@ class SkillFlowTest extends AbstractApiTest {
         update.put("skillName", "改名技能-" + suffix);
         update.put("skillType", "PASSIVE");
         update.put("skillLevel", 3);
-        update.put("costPointType", "MIND");
-        update.put("costAmount", 4);
+        update.put("costs", List.of(Map.of("costType", "MIND", "costAmount", 4)));
         update.put("effects", List.of(Map.of("attrCode", "CONSTITUTION", "numValue", -1)));
         ResponseEntity<Map> updatedResp = put("/api/skills/" + skillId, update, admin);
         assertThat(updatedResp.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -99,21 +100,28 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(updated.get("skillDesc")).as("PUT 不传描述 = 清空").isNull();
         assertThat(updated.get("effectDesc")).as("PUT 不传效果说明 = 清空").isNull();
         assertThat(updated.get("costDesc")).as("PUT 不传消耗说明 = 清空").isNull();
-        assertThat(updated.get("costPointType")).isEqualTo("MIND");
-        assertThat(updated.get("costAmount")).isEqualTo(4);
+        List<Map<String, Object>> updatedCosts = (List<Map<String, Object>>) updated.get("costs");
+        assertThat(updatedCosts).hasSize(1);
+        assertThat(updatedCosts.get(0).get("costType")).isEqualTo("MIND");
+        assertThat(updatedCosts.get(0).get("costAmount")).isEqualTo(4);
         assertThat(updated.get("status")).as("PUT 不碰状态").isEqualTo("ENABLED");
         assertThat(effectsOf(updated))
                 .containsExactly(Map.of("attrCode", "CONSTITUTION", "numValue", -1));
 
         // 落库：定义列与效果行都真的改了
         Map<String, Object> row = jdbc.queryForMap(
-                "select skill_name, skill_type, skill_level, cost_point_type, cost_amount "
+                "select skill_name, skill_type, skill_level "
                         + "from public.t_skill where skill_id = ?", skillId);
         assertThat(row.get("SKILL_NAME")).isEqualTo("改名技能-" + suffix);
         assertThat(row.get("SKILL_TYPE")).isEqualTo("PASSIVE");
         assertThat(row.get("SKILL_LEVEL")).isEqualTo(3);
-        assertThat(row.get("COST_POINT_TYPE")).isEqualTo("MIND");
-        assertThat(row.get("COST_AMOUNT")).isEqualTo(4);
+        // 消耗是整体替换的子表：旧行删掉、新行按提交顺序重建
+        assertThat(jdbc.queryForList(
+                "select cost_type from public.t_skill_cost where skill_id = ? order by sort_no",
+                String.class, skillId)).containsExactly("MIND");
+        assertThat(jdbc.queryForObject(
+                "select cost_amount from public.t_skill_cost where skill_id = ?",
+                Integer.class, skillId)).isEqualTo(4);
         assertThat(jdbc.queryForObject(
                 "select count(*) from public.t_attr_value where owner_type = 'SKILL' and owner_id = ?",
                 Integer.class, skillId)).as("整体替换后旧效果不能残留").isEqualTo(1);
@@ -355,60 +363,92 @@ class SkillFlowTest extends AbstractApiTest {
         assertParamInvalid(post("/api/skills", disabledType, admin));
     }
 
-    // ==================== B7：消耗两字段联动 ====================
+    // ==================== B7：消耗明细校验（契约 §39.6） ====================
 
     /**
-     * `costPointType` / `costAmount` 是**成对**的（契约 §36.4）：
-     * 类型空 → 数量必须 0/空；类型非空 → 必须是 POINT_TYPE 启用码值且数量 1~999。
-     * 能区分"两个字段各自校验、不看联动"（错配组合会 200）、"不消耗时把 null 出成 null"
-     * （读响应应为 0）与"只判范围不判字典"（乱填类型会 200）。
+     * 一个技能可挂**多条**消耗（生命值 / 精神值 / 职业点 / 心灵点 / 物品）：
+     * 每条 `costType` 取字典 `SKILL_COST_TYPE` 的启用码值、数量 1~999；
+     * 只有 ITEM 行允许 `itemId` / `itemType` 且**二选一**；同一组合不能重复；最多 20 行。
      */
     @Test
-    void costFieldsAreLinked() {
+    void costRowsAreValidated() {
         String admin = adminToken();
 
-        // 类型空但数量非 0 → 40000
-        assertParamInvalid(post("/api/skills",
-                bodyWith(skillBody("错配一-" + suffix), "costAmount", 2), admin));
-        // 类型非空但数量缺省 → 40000
-        assertParamInvalid(post("/api/skills",
-                bodyWith(skillBody("错配二-" + suffix), "costPointType", "PROFESSION"), admin));
-        // 类型非空但数量 0 → 40000（有类型的消耗至少要 1 点）
-        Map<String, Object> zeroWithType = skillBody("错配三-" + suffix);
-        zeroWithType.put("costPointType", "PROFESSION");
-        zeroWithType.put("costAmount", 0);
-        assertParamInvalid(post("/api/skills", zeroWithType, admin));
-        // 数量越界 1000 → 40000
-        Map<String, Object> tooMuch = skillBody("越界数量-" + suffix);
-        tooMuch.put("costPointType", "PROFESSION");
-        tooMuch.put("costAmount", 1000);
-        assertParamInvalid(post("/api/skills", tooMuch, admin));
-        // 类型不是 POINT_TYPE 的启用码值 → 40000
-        Map<String, Object> badType = skillBody("错点数类型-" + suffix);
-        badType.put("costPointType", "NO_SUCH_POINT");
-        badType.put("costAmount", 1);
-        assertParamInvalid(post("/api/skills", badType, admin));
+        // 行内 costType 缺省 → 40000
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("缺类型-" + suffix),
+                "costs", List.of(Map.of("costAmount", 1))), admin));
+        // 行内 costAmount 缺省 → 40000
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("缺数量-" + suffix),
+                "costs", List.of(Map.of("costType", "PROFESSION"))), admin));
+        // 数量 0 / 1000 → 40000
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("零数量-" + suffix),
+                "costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 0))), admin));
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("越界数量-" + suffix),
+                "costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1000))), admin));
+        // 类型不是 SKILL_COST_TYPE 的启用码值 → 40000
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("错消耗类型-" + suffix),
+                "costs", List.of(Map.of("costType", "NO_SUCH_COST", "costAmount", 1))), admin));
 
-        // 停用的 POINT_TYPE 码值也不能用（构造临时字典项）
-        String disabledPointCode = seedTempPointType("PTOFF", 0);
-        Map<String, Object> disabledPoint = skillBody("停用点数-" + suffix);
-        disabledPoint.put("costPointType", disabledPointCode);
-        disabledPoint.put("costAmount", 1);
-        assertParamInvalid(post("/api/skills", disabledPoint, admin));
+        // 停用的 SKILL_COST_TYPE 码值也不能用（构造临时字典项）
+        String disabledCode = seedTempCostType("CTOFF", 0);
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("停用消耗-" + suffix),
+                "costs", List.of(Map.of("costType", disabledCode, "costAmount", 1))), admin));
 
-        // 合法：完全不消耗（两字段都不传）→ 读响应 costPointType null / costAmount 0
+        // ITEM 行：itemId / itemType 必须二选一
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("物品两选-" + suffix),
+                "costs", List.of(Map.of("costType", "ITEM", "costAmount", 1,
+                        "itemId", "itm-x", "itemType", "CONSUMABLE"))), admin));
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("物品都没选-" + suffix),
+                "costs", List.of(Map.of("costType", "ITEM", "costAmount", 1))), admin));
+        // 非 ITEM 行带 itemId → 40000
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("非物品带物品-" + suffix),
+                "costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1,
+                        "itemId", "itm-x"))), admin));
+        // ITEM 引用不存在的物品 / 物品类型码 → 40000
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("物品不存在-" + suffix),
+                "costs", List.of(Map.of("costType", "ITEM", "costAmount", 1,
+                        "itemId", "no-such-item"))), admin));
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("物品类型码错-" + suffix),
+                "costs", List.of(Map.of("costType", "ITEM", "costAmount", 1,
+                        "itemType", "NO_SUCH_ITEM_TYPE"))), admin));
+        // 同一 (costType, itemId, itemType) 重复 → 40000
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("重复消耗-" + suffix),
+                "costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1),
+                        Map.of("costType", "PROFESSION", "costAmount", 2))), admin));
+
+        // 合法：不传 costs → 空数组（不消耗）
         Map<String, Object> free = createSkill(admin, skillBody("不消耗技能-" + suffix));
-        assertThat(free.get("costPointType")).isNull();
-        assertThat(free.get("costAmount")).as("不消耗时数量恒为 0（不是 null）").isEqualTo(0);
+        assertThat((List<?>) free.get("costs")).isEmpty();
 
-        // 合法边界：数量 1 与 999 都能过
+        // 合法：多条消耗按提交顺序回显
+        Map<String, Object> multi = skillBody("多消耗技能-" + suffix);
+        multi.put("costs", List.of(
+                Map.of("costType", "HEALTH", "costAmount", 3),
+                Map.of("costType", "SPIRIT", "costAmount", 2),
+                Map.of("costType", "PROFESSION", "costAmount", 1)));
+        Map<String, Object> created = createSkill(admin, multi);
+        List<Map<String, Object>> costs = (List<Map<String, Object>>) created.get("costs");
+        assertThat(costs).hasSize(3);
+        assertThat(costs.stream().map(c -> c.get("costType")).toList())
+                .containsExactly("HEALTH", "SPIRIT", "PROFESSION");
+        assertThat(costs.stream().map(c -> c.get("costAmount")).toList())
+                .containsExactly(3, 2, 1);
+
+        // 合法边界：数量 1 与 999
         for (int amount : List.of(1, 999)) {
             Map<String, Object> paid = skillBody("消耗" + amount + "-" + suffix);
-            paid.put("costPointType", "PROFESSION");
-            paid.put("costAmount", amount);
+            paid.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", amount)));
             assertThat(post("/api/skills", paid, admin).getStatusCode())
                     .as("costAmount=%s 应当在 1..999 内合法", amount).isEqualTo(HttpStatus.OK);
         }
+
+        // 超过 20 行 → 40000
+        List<Map<String, Object>> tooMany = new java.util.ArrayList<>();
+        for (int i = 0; i < 21; i++) {
+            tooMany.add(Map.of("costType", "HEALTH", "costAmount", 1));
+        }
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("太多消耗-" + suffix),
+                "costs", tooMany), admin));
     }
 
     // ==================== B8：多条效果 + 负数 + 清空 ====================
@@ -574,6 +614,17 @@ class SkillFlowTest extends AbstractApiTest {
                         + " created_at, updated_at) "
                         + "values (?, 'SKILL_TYPE', ?, ?, 90, ?, ?, current_timestamp, current_timestamp)",
                 "itd_" + suffix + "_" + code, code, "临时技能类型-" + code, status, numValue);
+        return code;
+    }
+
+    /** 直接落一条**临时** SKILL_COST_TYPE 字典项（suffix 隔离，不动种子），返回码值。 */
+    private String seedTempCostType(String prefix, int status) {
+        String code = prefix + "_" + suffix.toUpperCase(Locale.ROOT);
+        jdbc.update("insert into public.t_dict_item "
+                        + "(dict_id, dict_type, item_code, item_label, sort_no, status, num_value,"
+                        + " created_at, updated_at) "
+                        + "values (?, 'SKILL_COST_TYPE', ?, ?, 90, ?, null, current_timestamp, current_timestamp)",
+                "itd_" + suffix + "_" + code, code, "临时消耗类型-" + code, status);
         return code;
     }
 

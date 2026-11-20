@@ -26,9 +26,11 @@ import type {
   CharacterSkillView,
   ExpAwardView,
   ItemView,
-  MapView
+  MapView,
+  SkillCostView
 } from '../../api/types'
 import { dict } from '../../stores/dict'
+import { skillCostRowLabel, skillCostText } from '../ability/abilityShared'
 import { levelUpLabel, professionLevelUpLabel } from '../../views/character/progressDisplay'
 
 /**
@@ -140,7 +142,9 @@ function hintOf(code: number): string {
     case 40018:
       return '该物品不能使用：只有启用的消耗品且治疗量 ≥ 1 才能用'
     case 40937:
-      return '点数不足，不能施放这个技能'
+      return '资源或物品不足，不能施放这个技能（后端 message 写明缺哪种：生命值 / 精神值 / 职业点 / 心灵点 / 物品）'
+    case 40961:
+      return '这个技能有多件可消耗的物品，请指定消耗哪一件（在「施放技能」区的物品消耗下拉里选）'
     case 40938:
       return '这个技能当前不能施放：战斗内施放要求定义增益持续回合 ≥ 1 且技能有可施放的效果行'
     case 40913:
@@ -366,11 +370,8 @@ const selectedWeaponDamage = computed(() =>
 )
 
 function skillCostLabel(skill: CharacterSkillView): string {
-  if (!skill.costPointType) {
-    return '不消耗点数'
-  }
-  const point = dict.label('POINT_TYPE', skill.costPointType) || skill.costPointType
-  return `${point} ${skill.costAmount ?? 0}`
+  // 契约 §39.6：多条消耗明细，与技能列表 / 详情抽屉同一格式（无消耗 = 「不消耗」）
+  return skillCostText(skill.costs)
 }
 
 function skillRoundsLabel(skill: CharacterSkillView): string {
@@ -391,6 +392,69 @@ const equippedSkillOptions = computed(() =>
 const selectedCastSkill = computed(
   () => castSkills.value.find((skill) => skill.characterSkillId === selectedSkillId.value) ?? null
 )
+
+// ---------- 施放技能的物品消耗（契约 §39.6）----------
+//
+// 技能里有 ITEM 消耗行时，每条行都要指定扣哪一件持有物品。候选规则与后端同口径：
+// `status = HELD`、`equipSlot` 为空（散放）、数量 ≥ 该行消耗量、匹配 `itemId` 或 `itemType`。
+// 候选只有 1 件自动选中；多件必须由用户选（未选 → 前端先拦，后端回 40961）。
+const castItemRows = ref<CharacterItemView[]>([])
+const castItemRowsLoading = ref(false)
+const castItemRowsError = ref('')
+/** 每条 ITEM 消耗行 → 选中的持有行 id（键 = `skillCostId`）。 */
+const castCostItemChoice = ref<Record<string, string>>({})
+
+const itemCostRows = computed<SkillCostView[]>(() =>
+  (selectedCastSkill.value?.costs ?? []).filter((cost) => cost.costType === 'ITEM')
+)
+
+/** 某条 ITEM 消耗行的候选持有行（规则见上方注释；与后端 `itemCandidates` 同一口径）。 */
+function castCostCandidates(cost: SkillCostView): CharacterItemView[] {
+  return castItemRows.value.filter(
+    (row) =>
+      row.status === 'HELD' &&
+      !row.equipSlot &&
+      (row.quantity ?? 1) >= cost.costAmount &&
+      (cost.itemId ? row.itemId === cost.itemId : cost.itemType ? row.itemType === cost.itemType : false)
+  )
+}
+
+/** 切换技能 / 行动者时重算：候选唯一就自动选中，多件留空等用户选。 */
+function resetCastCostChoices(): void {
+  const next: Record<string, string> = {}
+  for (const cost of itemCostRows.value) {
+    const candidates = castCostCandidates(cost)
+    next[cost.skillCostId] = candidates.length === 1 ? candidates[0].characterItemId : ''
+  }
+  castCostItemChoice.value = next
+}
+
+async function loadCastItemRows(): Promise<void> {
+  const characterId = characterIdOf(castActorId.value)
+  castItemRowsError.value = ''
+  if (!characterId) {
+    castItemRows.value = []
+    castCostItemChoice.value = {}
+    return
+  }
+  castItemRowsLoading.value = true
+  try {
+    const data = await characterItemApi.list(characterId)
+    castItemRows.value = (data?.items ?? []).filter((row) => row.status === 'HELD')
+  } catch (e) {
+    castItemRows.value = []
+    if (e instanceof ApiError && (e.code === 40406 || e.code === 40302)) {
+      castItemRowsError.value =
+        '读不到该行动者身上的物品（玩家卡的持有物品只有卡主本人能读，§26.3）：本面板无法替你选物品消耗；' +
+        '候选唯一时服务端会自动扣，多件候选请让卡主自行处理。'
+    } else {
+      castItemRowsError.value = errText(e)
+    }
+  } finally {
+    castItemRowsLoading.value = false
+    resetCastCostChoices()
+  }
+}
 
 function tagStyle(dictType: string, code: string | null | undefined): Record<string, string> {
   const color = dict.color(dictType, code)
@@ -658,7 +722,16 @@ watch(itemActorId, () => {
 watch(castActorId, () => {
   selectedSkillId.value = ''
   castSkills.value = []
+  castItemRows.value = []
+  castItemRowsError.value = ''
+  castCostItemChoice.value = {}
   void loadCastSkills()
+  void loadCastItemRows()
+})
+
+// 换技能时重算物品消耗候选（唯一候选自动选中；契约 §39.6）
+watch(selectedSkillId, () => {
+  resetCastCostChoices()
 })
 
 watch(weaponActorId, () => {
@@ -726,6 +799,9 @@ async function openBattle(row: BattleView): Promise<void> {
   castTargetId.value = ''
   selectedSkillId.value = ''
   castSkills.value = []
+  castItemRows.value = []
+  castItemRowsError.value = ''
+  castCostItemChoice.value = {}
   skillCastHint.value = ''
   weaponActorId.value = ''
   weaponRows.value = []
@@ -1018,20 +1094,51 @@ async function doCastSkill(): Promise<void> {
   }
   const skill = selectedCastSkill.value
   const targetId = castTargetId.value
+  // 物品消耗（契约 §39.6）：候选多件必须指定；候选唯一已在切换技能时自动选中。
+  // 持有物品读不到时不在这里拦（玩家卡的物品只有卡主能读），交给后端按候选数判定。
+  if (castItemRowsError.value === '') {
+    for (const cost of itemCostRows.value) {
+      const candidates = castCostCandidates(cost)
+      const chosen = castCostItemChoice.value[cost.skillCostId]
+      if (candidates.length === 0) {
+        ElMessage.warning(
+          `行动者没有可消耗的「${skillCostRowLabel(cost)}」：需要 ${cost.costAmount} 件、` +
+            '且必须是散放（未装备）且数量足够的持有物品'
+        )
+        return
+      }
+      if (candidates.length > 1 && !chosen) {
+        ElMessage.warning(`「${skillCostRowLabel(cost)}」有多件可消耗的物品，请指定消耗哪一件`)
+        return
+      }
+    }
+  }
+  const costItems = itemCostRows.value
+    .map((cost) => ({
+      skillCostId: cost.skillCostId,
+      characterItemId: castCostItemChoice.value[cost.skillCostId] ?? ''
+    }))
+    .filter((choice) => choice.characterItemId !== '')
+  const actBody: Parameters<typeof campaignApi.act>[1] = {
+    battleId,
+    actionType: 'SKILL_CAST',
+    actorCampaignCharacterId: castActorId.value,
+    targetCampaignCharacterId: targetId,
+    skillId: skill?.skillId ?? ''
+  }
+  if (costItems.length > 0) {
+    actBody.costItems = costItems
+  }
   skillCastHint.value = ''
   await run(async () => {
-    actionResult.value = await campaignApi.act(props.campaignId, {
-      battleId,
-      actionType: 'SKILL_CAST',
-      actorCampaignCharacterId: castActorId.value,
-      targetCampaignCharacterId: targetId,
-      skillId: skill?.skillId ?? ''
-    })
+    actionResult.value = await campaignApi.act(props.campaignId, actBody)
     skillCastHint.value =
       `已施放「${skill?.skillName ?? skill?.skillId ?? ''}」：目标 ${participantNameOf(targetId)}，` +
       `消耗 ${skill ? skillCostLabel(skill) : '—'}；增益持续 ${skill ? skillRoundsLabel(skill) : '—'}（不产伤害）`
     ElMessage.success(skillCastHint.value)
     await loadDetail()
+    // 扣完物品后重读持有行：数量 / 候选会变，选中的行也可能已被扣光（契约 §39.6）
+    await loadCastItemRows()
   })
 }
 
@@ -1444,14 +1551,56 @@ watch(
               :value="p.campaignCharacterId"
             />
           </el-select>
-          <el-button type="primary" :loading="acting" :disabled="finished" data-testid="board-host-cast-button" @click="doCastSkill">
+          <el-button
+            type="primary"
+            :loading="acting"
+            :disabled="finished || (itemCostRows.length > 0 && castItemRowsLoading)"
+            data-testid="board-host-cast-button"
+            @click="doCastSkill"
+          >
             施放技能
           </el-button>
         </div>
         <div v-if="selectedCastSkill" class="host-row">
           <el-text size="small" type="info" data-testid="board-host-cast-cost">
             消耗 <b>{{ skillCostLabel(selectedCastSkill) }}</b>；增益持续
-            <b>{{ skillRoundsLabel(selectedCastSkill) }}</b>（战斗内生成增益、不产伤害；点数不足 40937 / 技能不可施放 40938）
+            <b>{{ skillRoundsLabel(selectedCastSkill) }}</b>（战斗内生成增益、不产伤害；资源 / 物品不足 40937、
+            多件物品未指定 40961 / 技能不可施放 40938）
+          </el-text>
+        </div>
+        <!--
+          物品消耗（契约 §39.6）：技能每条 ITEM 消耗行一个下拉。候选 = 行动者持有行里
+          status = HELD、未装备（散放）、数量 ≥ 该行消耗量、匹配 itemId / itemType 的那些；
+          候选只有一件时切换技能即自动选中，多件必须由用户选（未选点「施放技能」会被拦下）。
+        -->
+        <div
+          v-for="cost in itemCostRows"
+          :key="cost.skillCostId"
+          class="host-row"
+          data-testid="board-cast-cost-row"
+        >
+          <el-text size="small" type="info">消耗物品：{{ skillCostRowLabel(cost) }}</el-text>
+          <el-select
+            v-model="castCostItemChoice[cost.skillCostId]"
+            :data-testid="`board-cast-cost-item-${cost.skillCostId}`"
+            filterable
+            clearable
+            :disabled="finished || castItemRowsLoading"
+            :loading="castItemRowsLoading"
+            placeholder="选要消耗的持有物品"
+            class="host-w360"
+          >
+            <el-option
+              v-for="candidate in castCostCandidates(cost)"
+              :key="candidate.characterItemId"
+              :label="`${candidate.itemName ?? candidate.itemId}（持有 ${candidate.quantity ?? 1} 件）`"
+              :value="candidate.characterItemId"
+            />
+          </el-select>
+        </div>
+        <div v-if="castItemRowsError" class="host-row">
+          <el-text size="small" type="warning" data-testid="board-host-cast-cost-note">
+            {{ castItemRowsError }}
           </el-text>
         </div>
 

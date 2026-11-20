@@ -2433,6 +2433,34 @@ create unique index if not exists uq_t_skill_buff on public.t_skill_buff (skill_
 
 create index if not exists idx_t_skill_buff_02 on public.t_skill_buff (skill_id);
 
+-- ======== t-skill-cost.json ========
+create table if not exists public.t_skill_cost (
+    skill_cost_id varchar(32) not null,
+    skill_id varchar(32),
+    cost_type varchar(64),
+    cost_amount int,
+    item_id varchar(32),
+    item_type varchar(64),
+    sort_no int,
+    created_at timestamp,
+    updated_at timestamp
+);
+
+comment on table public.t_skill_cost is '技能消耗明细（一个技能可以挂多条消耗：生命值 / 精神值 / 职业点 / 心灵点 / 物品；施放时逐条扣减；契约 §39.6）';
+comment on column public.t_skill_cost.skill_cost_id is '技能消耗行ID';
+comment on column public.t_skill_cost.skill_id is '技能ID（指向 T_SKILL.skill_id）';
+comment on column public.t_skill_cost.cost_type is '消耗类型（取字典 SKILL_COST_TYPE：生命值 / 精神值 / 职业点 / 心灵点 / 物品）';
+comment on column public.t_skill_cost.cost_amount is '每次施放消耗的数量（1~999；物品类型时是件数）';
+comment on column public.t_skill_cost.item_id is '按具体物品消耗时填的物品ID（指向 T_ITEM.item_id；cost_type = ITEM 且按具体物品时必填，其余为空）';
+comment on column public.t_skill_cost.item_type is '按物品类型消耗时填的类型（取字典 ITEM_TYPE；cost_type = ITEM 且按类型时必填，其余为空；与 item_id 二选一）';
+comment on column public.t_skill_cost.sort_no is '排序号（保存时按提交顺序重排 0 起；列表与详情按它升序展示）';
+comment on column public.t_skill_cost.created_at is '创建时间';
+comment on column public.t_skill_cost.updated_at is '最后修改时间';
+
+alter table public.t_skill_cost add constraint if not exists pk_t_skill_cost primary key (skill_cost_id);
+
+create index if not exists idx_t_skill_cost_01 on public.t_skill_cost (skill_id);
+
 -- ======== t-skill-price.json ========
 create table if not exists public.t_skill_price (
     skill_price_id varchar(32) not null,
@@ -2477,8 +2505,6 @@ create table if not exists public.t_skill (
     skill_level int,
     effect_desc varchar(2000),
     cost_desc varchar(500),
-    cost_point_type varchar(64),
-    cost_amount int,
     buff_duration_rounds int,
     first_strike int,
     revive_effect int,
@@ -2501,9 +2527,7 @@ comment on column public.t_skill.skill_desc is '技能描述';
 comment on column public.t_skill.skill_type is '技能类型码值（取字典 SKILL_TYPE；该类型项的 num_value 就是此类型允许的最高等级）';
 comment on column public.t_skill.skill_level is '技能等级（1 起；上限取类型字典项的 num_value，为空表示不限）';
 comment on column public.t_skill.effect_desc is '效果说明（规则相关，先用文本描述）';
-comment on column public.t_skill.cost_desc is '消耗说明（规则相关，先用文本描述）';
-comment on column public.t_skill.cost_point_type is '施放消耗的点数类型（取字典 POINT_TYPE：职业点 / 心灵点；为空 = 不消耗点数）';
-comment on column public.t_skill.cost_amount is '每次施放消耗的点数（0~999；cost_point_type 为空时必须为 0）';
+comment on column public.t_skill.cost_desc is '消耗说明（自由文本备注；数值消耗见 T_SKILL_COST，不参与自动扣除）';
 comment on column public.t_skill.buff_duration_rounds is '施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）';
 comment on column public.t_skill.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；契约 §52）';
 comment on column public.t_skill.revive_effect is '是否拥有复活效果：1 有 / 0 无（只有拥有复活效果的技能与物品能给生命值归 0 的角色增加生命值；业务规则 §32）';
@@ -3627,6 +3651,31 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_POINT_TYPE_MIND', 'POINT_TYPE', 'MIND', '心灵点', null, 2, 1, '#8E44AD', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'POINT_TYPE' and item_code = 'MIND');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_COST_TYPE_HEALTH', 'SKILL_COST_TYPE', 'HEALTH', '生命值', null, 1, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_COST_TYPE' and item_code = 'HEALTH');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_COST_TYPE_SPIRIT', 'SKILL_COST_TYPE', 'SPIRIT', '精神值', null, 2, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_COST_TYPE' and item_code = 'SPIRIT');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_COST_TYPE_PROFESSION', 'SKILL_COST_TYPE', 'PROFESSION', '职业点', null, 3, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_COST_TYPE' and item_code = 'PROFESSION');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_COST_TYPE_MIND', 'SKILL_COST_TYPE', 'MIND', '心灵点', null, 4, 1, '#8E44AD', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_COST_TYPE' and item_code = 'MIND');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_COST_TYPE_ITEM', 'SKILL_COST_TYPE', 'ITEM', '物品', null, 5, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_COST_TYPE' and item_code = 'ITEM');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)

@@ -27,6 +27,49 @@ export function numText(v: number | null | undefined): string {
   return v === null || v === undefined ? '—' : String(v)
 }
 
+// ---------- 技能消耗明细（契约 §39.6）----------
+
+/** 一条消耗行的展示来源：视图行（带物品名）与表单行（只有 itemId）都能传。 */
+export interface SkillCostLike {
+  costType: string
+  costAmount: number
+  itemId?: string | null
+  itemName?: string | null
+  itemType?: string | null
+  sortNo?: number
+}
+
+/**
+ * 一条技能消耗的中文文案（契约 **§39.6**，全站同一口径）：
+ *
+ * - 资源：`职业点 2` / `生命值 5`（中文取字典 `SKILL_COST_TYPE`）；
+ * - 物品：`物品 2 件（治疗药水）`（具体物品）/ `物品 2 件（消耗品）`（物品类型，中文取字典 `ITEM_TYPE`）。
+ */
+export function skillCostRowLabel(cost: SkillCostLike): string {
+  const typeLabel = dict.label('SKILL_COST_TYPE', cost.costType) || cost.costType
+  if (cost.costType !== 'ITEM') {
+    return `${typeLabel} ${cost.costAmount}`
+  }
+  const target = cost.itemId
+    ? cost.itemName ?? cost.itemId
+    : cost.itemType
+      ? dict.label('ITEM_TYPE', cost.itemType) || cost.itemType
+      : ''
+  return `${typeLabel} ${cost.costAmount} 件${target ? `（${target}）` : ''}`
+}
+
+/**
+ * 技能的消耗明细文案（多行用「、」连接，与列表 / 详情 / 战斗面板同一口径）：
+ * 无消耗 = `不消耗`（不是空串）。读侧后端已按 `sortNo` 升序，这里再按 `sortNo` 兜一层。
+ */
+export function skillCostText(costs: readonly SkillCostLike[] | null | undefined): string {
+  const rows = [...(costs ?? [])].sort((a, b) => (a.sortNo ?? 0) - (b.sortNo ?? 0))
+  if (rows.length === 0) {
+    return '不消耗'
+  }
+  return rows.map((row) => skillCostRowLabel(row)).join('、')
+}
+
 /** 时间戳展示（列表 / 表格里用）。后端给 `null` 时显示「—」。 */
 export function fmtTime(v: string | null | undefined): string {
   return v ? new Date(v).toLocaleString() : '—'

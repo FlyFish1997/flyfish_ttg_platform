@@ -43,7 +43,7 @@ import java.util.List;
  * `Roles.ADMIN.equals(CurrentUser.type())`（是否管理员）。请求体里没有 `creatorId`，
  * 所以客户端传不了别人的归属。
  *
- * 与天赋相比多两个消耗字段（`costPointType` / `costAmount`），联动规则见
+ * 与天赋相比多一组消耗明细（`costs`，契约 §39.6），校验规则见
  * {@link SkillService}；效果同样落 {@code T_ATTR_VALUE}（{@code owner_type = SKILL}）。
  */
 @RestController

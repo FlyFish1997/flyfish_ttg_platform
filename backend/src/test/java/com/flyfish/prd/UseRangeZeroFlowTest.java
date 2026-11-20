@@ -487,9 +487,8 @@ class UseRangeZeroFlowTest extends AbstractApiTest {
         LocalDateTime now = LocalDateTime.now();
         jdbc.update("insert into public.t_skill (skill_id, skill_name, skill_type, status, created_at, updated_at)"
                 + " values (?, ?, ?, ?, ?, ?)", skillId, name + "_" + suffix, "ACTIVE", "ENABLED", now, now);
-        jdbc.update("update public.t_skill set use_range = ?, effect_range = ?, buff_duration_rounds = ?,"
-                        + " cost_point_type = ?, cost_amount = ? where skill_id = ?",
-                useRange, effectRange, buffRounds, null, 0, skillId);
+        jdbc.update("update public.t_skill set use_range = ?, effect_range = ?, buff_duration_rounds = ?"
+                        + " where skill_id = ?", useRange, effectRange, buffRounds, skillId);
         return skillId;
     }
 
