@@ -43,21 +43,16 @@ import java.util.Set;
  * 1. `talentName` 必填（`null` / 空白 → `40000`）、≤ 200；
  * 2. `talentDesc` 可选、≤ 2000；
  * 3. `effectDesc` 可选、≤ 2000；
- * 4. `talentType` 必填，且必须是字典 {@code TALENT_TYPE} 的**启用**码值（否则 `40000`）；
- * 5. `talentLevel` 必填、≥ 1；**上限取该类型字典项的 `num_value`**（应用层校验第 51 条，
- *    `num_value` 为空 = 不限）——超上限 → `40000`；
- * 6. `effects`：`attrCode` 取字典 {@code CHAR_ATTR} 启用码值、`numValue` 必填、同一 `attrCode`
+ * 4. `effects`：`attrCode` 取字典 {@code CHAR_ATTR} 启用码值、`numValue` 必填、同一 `attrCode`
  *    不许重复（重复会撞 `uq_t_attr_value` 的唯一索引），全部 `40000`；
- * 7. （契约 §52.2 / 应用层校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
+ * 5. （契约 §52.2 / 应用层校验第 68 条）：`firstStrike` **可选、缺省 0**，只收 0 / 1，
  *    非 0 / 1 → `40000`。
- * 8. `iconUrl` **可选、≤ 500**，超长 → `40000`（默认素材通用规则 §25 R5）。它**不做必填、
+ * 6. `iconUrl` **可选、≤ 500**，超长 → `40000`（默认素材通用规则 §25 R5）。它**不做必填、
  *    也不做 URL 形态校验**：'必须上传图标或使用默认图标'由界面保证（§25 R5），
  *    后端一旦强制非空就把「使用默认天赋图标」这条兜底路堵死了。
  *
- * ## 等级上限为什么查字典而不是加列
- *
- * 决策 38 / §36.2：上限是「类型」的属性（战斗天赋最高 3 级、通用天赋最高 5 级），
- * 类型又是字典码值；把上限做成字典项的 `num_value`，改规则只改字典、不动表、不迁移数据。
+ * 批次 116 / 契约 §108 起天赋**没有类型、没有等级**：两条字段校验连同 `talent_type` /
+ * `talent_level` 两列一起删除；类型字典 {@code TALENT_TYPE} 仍在种子数据里，只是已无消费方。
  *
  * ## `effects` 写 `T_ATTR_VALUE`（`owner_type = TALENT`）
  *
@@ -75,9 +70,6 @@ public class TalentService {
 
     /** 天赋图标地址上限（默认素材通用规则 §25 R5：`iconUrl` ≤ 500，与列宽同源）。 */
     private static final int MAX_ICON_URL_LENGTH = 500;
-
-    /** 天赋类型的字典编码：类型项 `num_value` 就是该类型允许的最高等级（§36.2）。 */
-    private static final String DICT_TYPE_TALENT_TYPE = "TALENT_TYPE";
 
     private final TalentRepository talentRepository;
     private final DictService dictService;
@@ -389,7 +381,7 @@ public class TalentService {
     /**
      * 校验并按契约顺序整理成一个值对象（**只判不改**：失败时实体上一个字段都没动）。
      *
-     * 顺序见类注释的第 1–8 条。`effects` 已保证 `attrCode` 合法且不重复。
+     * 顺序见类注释的第 1–6 条。`effects` 已保证 `attrCode` 合法且不重复。
      */
     private ValidTalent validate(TalentDtos.SaveTalentRequest request) {
         // 1. 名称
@@ -403,39 +395,16 @@ public class TalentService {
         assertTextWithinLimit(request.talentDesc(), MAX_TEXT_LENGTH, "talentDesc");
         assertTextWithinLimit(request.effectDesc(), MAX_TEXT_LENGTH, "effectDesc");
 
-        // 4. 类型：必须是 TALENT_TYPE 的启用码值
-        String talentType = blankToNull(request.talentType());
-        if (talentType == null) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "talentType 必填");
-        }
-        DictDtos.DictItemView typeItem =
-                requireDictItem(DICT_TYPE_TALENT_TYPE, talentType, "talentType");
-
-        // 5. 等级：≥ 1，且不超过该类型字典项的 num_value（null = 不限）
-        Integer talentLevel = request.talentLevel();
-        if (talentLevel == null) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "talentLevel 必填");
-        }
-        if (talentLevel < 1) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "talentLevel 必须 ≥ 1");
-        }
-        if (typeItem.numValue() != null
-                && BigDecimal.valueOf(talentLevel).compareTo(typeItem.numValue()) > 0) {
-            throw new BizException(ErrorCode.PARAM_INVALID,
-                    "talentLevel 超过类型 " + talentType + " 允许的最高等级 "
-                            + plain(typeItem.numValue()));
-        }
-
-        // 6. effects
+        // 4. effects
         List<TalentDtos.EffectInput> effects = validateEffects(request.effects());
 
-        // 7. （契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
+        // 5. （契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
         int firstStrike = validateFirstStrike(request.firstStrike());
 
-        // 8. 天赋图标可选、≤ 500，超长 → 40000（默认素材通用规则 §25 R5）
+        // 6. 天赋图标可选、≤ 500，超长 → 40000（默认素材通用规则 §25 R5）
         assertTextWithinLimit(request.iconUrl(), MAX_ICON_URL_LENGTH, "iconUrl");
 
-        return new ValidTalent(talentName, request.talentDesc(), talentType, talentLevel,
+        return new ValidTalent(talentName, request.talentDesc(),
                 request.effectDesc(), firstStrike,
                 // 图标地址原样落库（空白也原样留着，等读侧解析成默认图标，§25 R3）。
                 // 这里**不**把空白归一成 null：`T_TALENT.icon_url` 存的就是"用户填了什么"，
@@ -510,8 +479,6 @@ public class TalentService {
     private static void apply(TalentEntity talent, ValidTalent valid) {
         talent.setTalentName(valid.talentName());
         talent.setTalentDesc(valid.talentDesc());
-        talent.setTalentType(valid.talentType());
-        talent.setTalentLevel(valid.talentLevel());
         talent.setEffectDesc(valid.effectDesc());
         talent.setFirstStrike(valid.firstStrike());
         talent.setIconUrl(valid.iconUrl());
@@ -585,11 +552,6 @@ public class TalentService {
         }
     }
 
-    /** `num_value` 是 `numeric(18,2)`，提示里去掉多余的 `.00`（`5.00` → `5`）。 */
-    private static String plain(BigDecimal value) {
-        return value.stripTrailingZeros().toPlainString();
-    }
-
     /**
      * 列表的 `status` 过滤口径（见 {@link #list}）。
      *
@@ -634,8 +596,6 @@ public class TalentService {
     private record ValidTalent(
             String talentName,
             String talentDesc,
-            String talentType,
-            Integer talentLevel,
             String effectDesc,
             int firstStrike,
             String iconUrl,

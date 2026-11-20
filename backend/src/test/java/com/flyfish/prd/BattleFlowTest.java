@@ -2435,9 +2435,9 @@ class BattleFlowTest extends AbstractApiTest {
         String talentId = newId("tal");
         LocalDateTime now = LocalDateTime.now();
         jdbc.update("insert into public.t_talent"
-                        + " (talent_id, talent_name, talent_type, talent_level, status, created_at, updated_at)"
-                        + " values (?, ?, ?, ?, ?, ?, ?)",
-                talentId, name + "_" + suffix, "GENERAL", 1, "ENABLED", now, now);
+                        + " (talent_id, talent_name, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?)",
+                talentId, name + "_" + suffix, "ENABLED", now, now);
         return talentId;
     }
 

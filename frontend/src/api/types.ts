@@ -711,8 +711,8 @@ export interface AbilityEffectsView {
 /**
  * 天赋定义（契约 **§36.3** `TalentView`，-a）。
  *
- * `talentType` 取字典 `TALENT_TYPE`（GENERAL 通用 / COMBAT 战斗）；`talentLevel` **1 起**，
- * 上限取该类型字典项的 `num_value`（为空 = 不限）。**只停用不删除**（§36.1 不做删除）。
+ * 批次 116 / 契约 §108 起天赋**没有类型、没有等级**：`talentType` / `talentLevel` 已删。
+ * **只停用不删除**（§36.1 不做删除）。
  */
 export interface TalentView {
   talentId: string
@@ -726,8 +726,6 @@ export interface TalentView {
   creatorId: string | null
   talentName: string
   talentDesc: string | null
-  talentType: string
-  talentLevel: number
   effectDesc: string | null
   effects: AbilityEffectsView[]
   /**
@@ -969,14 +967,13 @@ export interface SkillView {
 /**
  * 新建 / 修改天赋请求体（契约 §36.3 `SaveTalentRequest`：`POST` 与 `PUT` 同一套字段）。
  *
- * `PUT` 是**整体替换**：名称 / 描述 / 类型 / 等级 / 效果说明都必须传（可空字段传 `null` = 清空）；
+ * `PUT` 是**整体替换**：名称 / 描述 / 效果说明都必须传（可空字段传 `null` = 清空；
+ * 批次 116 起没有 `talentType` / `talentLevel`）；
  * **`effects` 不传 = 清空**；**不收 `status`**（启停走 `enable` / `disable`）。新建恒 `status = ENABLED`。
  */
 export interface SaveTalentRequest {
   talentName: string
   talentDesc?: string | null
-  talentType: string
-  talentLevel: number
   effectDesc?: string | null
   /**
    * 必然先手（契约 **§52.5**）：**可选、缺省 0**，只收 0 / 1（其它值 → `40000`）。
@@ -2174,8 +2171,6 @@ export interface CharacterTalentView {
   talentId: string
   /** 定义名（定义物理缺失时后端给 `null`——本批不提供删除，属数据问题；界面回退显示 `talentId`）。 */
   talentName: string | null
-  talentType: string | null
-  talentLevel: number | null
   effectDesc: string | null
   effects: AbilityEffectsView[]
   sourceType: string
@@ -3282,12 +3277,7 @@ export interface AbilityShopItemView {
   /** 生效图标地址（默认素材通用规则 §25 R4：没自定义就是默认图），可能为 `null`。 */
   iconUrl: string | null
   iconIsDefault: boolean
-  /**
-   * 定义等级（**只有天赋**有 `talentLevel`：技能自批次 115 / 契约 §107 起**已无等级**，
-   * 技能项的这里恒为 `null`）；定义缺失时也是 `null`。
-   */
-  abilityLevel: number | null
-  /** 类型码值：技能取 `SKILL_TYPE`、天赋取 `TALENT_TYPE`（字典没加载时退回码值原文）。 */
+  /** 技能类型码值（`SKILL_TYPE`：主动 / 被动；天赋自批次 116 起没有类型，恒为 `null`）。 */
   typeCode: string | null
   /** 本组各货币**最低价**；空数组不会出现（无价不出现），但类型上仍按数组处理。 */
   prices: { currencyItemId: string; currencyName: string | null; unitPrice: number }[]
@@ -3297,7 +3287,8 @@ export interface AbilityShopItemView {
  * 一条「我已拥有」记录（契约 **§68.7** `AbilityGrantView`；批次 106 / §98.2 起由「我的待授予」改名）。
  *
  * 购买产生 `PENDING` 行；玩家点「授予到卡」后置 `GRANTED` 并落 `grantedCharacterId` / `grantedAt`。
- * 定义被物理删除时名字 / 图标 / 等级 / 类型出 `null`（**不是错误**，只是回显不了）。
+ * 定义被物理删除时名字 / 图标 / 类型出 `null`（**不是错误**，只是回显不了）。
+ * 批次 116 / 契约 §108 起删 `abilityLevel`（所有能力都没有等级）。
  */
 export interface AbilityGrantView {
   grantId: string
@@ -3305,7 +3296,6 @@ export interface AbilityGrantView {
   abilityId: string
   abilityName: string | null
   iconUrl: string | null
-  abilityLevel: number | null
   typeCode: string | null
   /**
    * 字典 `ABILITY_GRANT_STATUS`（**批次 106 / 契约 §98.2 起语义变了**，码值不变）：

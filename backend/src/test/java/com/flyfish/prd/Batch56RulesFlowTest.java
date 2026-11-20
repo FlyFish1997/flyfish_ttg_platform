@@ -721,15 +721,15 @@ class Batch56RulesFlowTest extends AbstractApiTest {
 
     /**
      * 天赋定义 + 属性行 + 角色持有一行（状态由参数给，用来造 `INVALID` 失效行）。
-     * 定义恒 `ENABLED + GENERAL`（只验 board 的读取口径，不在这里验定义的启停）。
+     * 定义恒 `ENABLED`（只验 board 的读取口径，不在这里验定义的启停；批次 116 起没有类型 / 等级）。
      */
     private void grantTalentWithStatus(String characterId, String name, String attrCode, int value,
                                        String status) {
         String talentId = newId("tl");
         LocalDateTime now = LocalDateTime.now();
-        jdbc.update("insert into public.t_talent (talent_id, talent_name, talent_type, status,"
-                        + " created_at, updated_at) values (?, ?, ?, ?, ?, ?)",
-                talentId, name + "_" + suffix, "GENERAL", "ENABLED", now, now);
+        jdbc.update("insert into public.t_talent (talent_id, talent_name, status,"
+                        + " created_at, updated_at) values (?, ?, ?, ?, ?)",
+                talentId, name + "_" + suffix, "ENABLED", now, now);
         attrValue("TALENT", talentId, attrCode, value);
         jdbc.update("insert into public.t_character_talent"
                         + " (character_talent_id, character_id, talent_id, status, created_at, updated_at)"

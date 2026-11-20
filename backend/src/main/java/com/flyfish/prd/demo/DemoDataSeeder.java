@@ -511,23 +511,21 @@ public class DemoDataSeeder implements ApplicationRunner {
     /**
      * 五条验收天赋定义。
      *
-     * ⚠️ `talentType` **必须**取字典 `TALENT_TYPE` 的启用码值：`GENERAL` / `COMBAT`——
-     * 写成 `PASSIVE` 这类"想当然"的值会直接 `40000`（字典里没有这个码）。
-     * 类型项的 `num_value` 是等级上限（GENERAL 5 / COMBAT 3），所以 COMBAT 只给 1~2 级。
+     * 批次 116 / 契约 §108 起天赋**没有类型、没有等级**：这里不再传 `talentType` / `talentLevel`。
      *
      * `iconUrl` 一律传 `null`（= 用默认天赋图标，默认素材通用规则 §25 R3）：验收数据的用途是
      * "打开页面能看到东西"；给了自定义图就看不出「默认图标这条兜底路通不通」了。
      */
     private static final List<TalentDtos.SaveTalentRequest> ACCEPTANCE_TALENTS = List.of(
-            new TalentDtos.SaveTalentRequest("验收·夜眼", "在暗处也看得清。", "GENERAL", 2,
+            new TalentDtos.SaveTalentRequest("验收·夜眼", "在暗处也看得清。",
                     "敏捷 +1", 0, null, List.of(new TalentDtos.EffectInput("AGILITY", 1))),
-            new TalentDtos.SaveTalentRequest("验收·守誓", "立过誓的人不怕疼。", "GENERAL", 1,
+            new TalentDtos.SaveTalentRequest("验收·守誓", "立过誓的人不怕疼。",
                     "体质 +1", 0, null, List.of(new TalentDtos.EffectInput("CONSTITUTION", 1))),
-            new TalentDtos.SaveTalentRequest("验收·过目不忘", "翻过的书页都还在脑子里。", "GENERAL", 3,
+            new TalentDtos.SaveTalentRequest("验收·过目不忘", "翻过的书页都还在脑子里。",
                     "精神 +1", 0, null, List.of(new TalentDtos.EffectInput("SPIRIT", 1))),
-            new TalentDtos.SaveTalentRequest("验收·轻手轻脚", "落地没有声音。", "COMBAT", 1,
+            new TalentDtos.SaveTalentRequest("验收·轻手轻脚", "落地没有声音。",
                     "敏捷 +2", 0, null, List.of(new TalentDtos.EffectInput("AGILITY", 2))),
-            new TalentDtos.SaveTalentRequest("验收·顺手牵羊", "拿了就走。", "COMBAT", 2,
+            new TalentDtos.SaveTalentRequest("验收·顺手牵羊", "拿了就走。",
                     "力量 +1", 0, null, List.of(new TalentDtos.EffectInput("STRENGTH", 1))));
 
     /**
@@ -536,7 +534,6 @@ public class DemoDataSeeder implements ApplicationRunner {
      * ⚠️ 字典字段别写错：`skillType` 取 `SKILL_TYPE`（`ACTIVE` / `PASSIVE`），
      * 消耗行的 `costType` 取 `SKILL_COST_TYPE`（`HEALTH` / `SPIRIT` / `PROFESSION` / `MIND` / `ITEM`）——
      * 写成 `STAMINA` 会 `40000`。
-     * 技能类型项的 `num_value` 是等级上限（ACTIVE 5 / PASSIVE 3）。
      *
      * 契约 §66 起 `SaveSkillRequest` 多一个 `iconUrl`（在 `useRange` 之后、`effects` 之前）。
      * 这里六条**一律传 `null`**（= 用默认技能图标）：验收数据的用途是"打开页面能看到东西"，

@@ -2,7 +2,6 @@ import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import type {
   AbilityEffectsView,
-  DictItemView,
   ItemBuffView,
   ItemView,
   SaveItemBuffItem,
@@ -133,7 +132,7 @@ export function abilityHintOf(code: number): string {
   switch (code) {
     case 40000:
       return (
-        '参数不合法：请对照契约 §36.4 / §68.6 / §107 检查字段——名称必填、天赋等级 ≥ 1 且不超过类型字典项的 num_value、' +
+        '参数不合法：请对照契约 §36.4 / §68.6 / §107 检查字段——名称必填、' +
         '技能伤害 0~999、效果属性取字典 CHAR_ATTR 且同一属性不能重复、消耗类型取字典 SKILL_COST_TYPE、' +
         '数量口径取字典 SKILL_COST_MODE（FIXED 1~999 / PERCENT 1~100 且只有生命值 · 精神值）、' +
         '主动技能至少一条消耗 · 被动技能不能有消耗、单价 1~999999、货币物品必须启用且 is_currency = 1'
@@ -187,19 +186,6 @@ export function abilityErrText(e: unknown): string {
 export interface EffectFormRow {
   attrCode: string
   numValue: number | undefined
-}
-
-/** 类型字典项的等级上限（`num_value`，契约 §36.2；`null` = 不限）。 */
-export function levelCapOf(items: DictItemView[], code: string): number | null {
-  const cap = items.find((i) => i.itemCode === code)?.numValue
-  return cap === null || cap === undefined ? null : Number(cap)
-}
-
-/** 类型下拉文案：**显示该类型等级上限**（§36.5 明确要求）。 */
-export function typeOptionLabel(items: DictItemView[], code: string): string {
-  const label = items.find((i) => i.itemCode === code)?.itemLabel ?? code
-  const cap = levelCapOf(items, code)
-  return cap === null ? `${label}（不限等级）` : `${label}（等级上限 ${cap}）`
 }
 
 /** 效果行校验（镜像 §36.4：属性必须是 CHAR_ATTR 启用码值、数值必填、同一属性不能重复）。 */

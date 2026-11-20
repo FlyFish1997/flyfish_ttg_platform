@@ -63,8 +63,8 @@ import type {
  * - **新建码值恒启用**，且 `dictType` 必须已存在——本页**不提供「新增字典类型」**（§35.1 不做）；
  *   曲线行新增也**恒启用**（§50.2）。
  *
- * 枚举中文一律走字典（约定 6）：状态列用 `ENABLE_STATUS` 的文案，自带能力弹窗里的类型用
- * `TALENT_TYPE` / `SKILL_TYPE`。
+ * 枚举中文一律走字典（约定 6）：状态列用 `ENABLE_STATUS` 的文案，自带能力弹窗里技能类型用
+ * `SKILL_TYPE`（天赋自批次 116 / 契约 §108 起没有类型）。
  *
  * **字典类型下拉显示中文名 + 支持中文模糊查询**（2026-11-13）：`dictType` 是代码
  * （`AI_DECISION_STATUS` 这种）没人看得懂。中文名不在数据库里（字典是单表方案，没有
@@ -1265,8 +1265,7 @@ function abilitiesTestId(suffix: string): string {
 }
 
 function talentOptionLabel(t: TalentView): string {
-  const typeLabel = dict.label('TALENT_TYPE', t.talentType) || t.talentType
-  return `${t.talentName}（${typeLabel}）${t.status === 'ENABLED' ? '' : '·已停用'}`
+  return `${t.talentName}${t.status === 'ENABLED' ? '' : '·已停用'}`
 }
 
 function skillOptionLabel(s: SkillView): string {

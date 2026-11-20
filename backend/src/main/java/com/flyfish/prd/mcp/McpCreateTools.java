@@ -232,16 +232,15 @@ public class McpCreateTools {
 
     @McpTool(name = "create_talent",
             description = "新建一个天赋定义（一律以**启用**起步，创建者 = 当前身份）。返回天赋视图（含 talentId）。"
-                    + "只有 talentName / talentType / talentLevel 必填；天赋没有增减益行，只有 effects。"
+                    + "只有 talentName 必填（天赋没有类型 / 等级）；天赋没有增减益行，只有 effects。"
                     + "仅店家/管理员可用（与 REST 同一套权限）。",
             annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false,
                     idempotentHint = false, openWorldHint = false))
     public String createTalent(McpToolInputs.CreateTalentInput input) {
         assertShopRole();
         TalentDtos.SaveTalentRequest request = new TalentDtos.SaveTalentRequest(
-                input.talentName(), input.talentDesc(), input.talentType(), input.talentLevel(),
-                input.effectDesc(), input.firstStrike(), input.iconUrl(),
-                talentEffects(input.effects()));
+                input.talentName(), input.talentDesc(), input.effectDesc(),
+                input.firstStrike(), input.iconUrl(), talentEffects(input.effects()));
         return toJson(talentService.create(CurrentUser.id(), request));
     }
 

@@ -75,13 +75,11 @@ class CharacterAbilityFlowTest extends AbstractApiTest {
                 .isEqualTo(HttpStatus.OK);
         Map<String, Object> row = data(granted);
         assertThat(row.keySet()).containsExactlyInAnyOrder(
-                "characterTalentId", "talentId", "talentName", "talentType", "talentLevel",
+                "characterTalentId", "talentId", "talentName",
                 "effectDesc", "effects", "sourceType", "sourceId", "status",
                 "createdAt", "updatedAt", "iconUrl", "iconIsDefault", "description");
         assertThat(row.get("talentId")).isEqualTo(talentId);
         assertThat(row.get("talentName")).isEqualTo("授予用天赋-" + suffix);
-        assertThat(row.get("talentType")).isEqualTo("GENERAL");
-        assertThat(row.get("talentLevel")).isEqualTo(1);
         assertThat(row.get("effectDesc")).isEqualTo("力量 +1");
         assertThat(row.get("sourceType")).as("手动授予").isEqualTo("MANUAL");
         assertThat(row.get("sourceId")).as("MANUAL 留空").isNull();

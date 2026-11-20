@@ -228,7 +228,7 @@ class AbilityShopFlowTest extends AbstractApiTest {
                 .filter(row -> skillOfA1.equals(row.get("abilityId"))).findFirst().orElseThrow();
         assertThat(first.get("abilityType")).isEqualTo("SKILL");
         assertThat(first.get("abilityName")).isEqualTo("A1技能-" + suffix);
-        assertThat(first.get("abilityLevel")).as("技能已无等级（契约 §107）").isNull();
+        assertThat(first.keySet()).as("商城项不再有 abilityLevel（批次 116）").doesNotContain("abilityLevel");
         assertThat(first.get("typeCode")).isEqualTo("ACTIVE");
         assertThat(first.get("iconUrl")).isNotNull();
         assertThat(first.get("iconIsDefault")).isEqualTo(true);
@@ -323,10 +323,10 @@ class AbilityShopFlowTest extends AbstractApiTest {
         assertThat(mineRow.get("typeCode")).isEqualTo("ACTIVE");
         assertThat(mineRow.get("tradeId")).isEqualTo(tradeId);
         assertThat(mineRow.keySet()).containsExactlyInAnyOrder(
-                "grantId", "abilityType", "abilityId", "abilityName", "iconUrl", "abilityLevel",
+                "grantId", "abilityType", "abilityId", "abilityName", "iconUrl",
                 "typeCode", "status", "grantedCharacterId", "grantedAt", "tradeId", "createdAt",
                 "grantedCards");
-        // §98.2 第 13 项：还没授予过任何卡 → 空数组（不是 null，前端不必判空）
+        // §98.2 第 12 项：还没授予过任何卡 → 空数组（不是 null，前端不必判空）
         assertThat(grantedCardIdsOf(mineRow)).as("PENDING 凭据的 grantedCards 应为空数组").isEmpty();
     }
 

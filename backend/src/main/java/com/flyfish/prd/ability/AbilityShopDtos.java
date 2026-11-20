@@ -19,7 +19,7 @@ import java.util.List;
  *    两者都取自定义视图，商城不重新解析「空白就补默认图」——那正是 `DefaultAssets` 存在要消掉的东西。
  *
  * 定义**物理缺失**时（脏数据 / 定义被直接删库），行视图的 `abilityName` / `iconUrl` /
- * `abilityLevel` / `typeCode` 出 `null` 而不是抛 500（§68.7 明文）：那是一条历史凭据，
+ * `typeCode` 出 `null` 而不是抛 500（§68.7 明文）：那是一条历史凭据，
  * 不该让整张「我已拥有」表打不开。
  */
 public final class AbilityShopDtos {
@@ -63,8 +63,8 @@ public final class AbilityShopDtos {
     }
 
     /**
-     * 商城的一项（`AbilityShopItemView`，8 项）：
-     * `{abilityType, abilityId, abilityName, iconUrl, iconIsDefault, abilityLevel, typeCode, prices[]}`。
+     * 商城的一项（`AbilityShopItemView`，7 项；批次 116 删 `abilityLevel`）：
+     * `{abilityType, abilityId, abilityName, iconUrl, iconIsDefault, typeCode, prices[]}`。
      *
      * `abilityType` 取字典 {@code ABILITY_TYPE}（{@link AbilityTypes}）；`typeCode` 是该能力**自己的**
      * 类型码（技能取字典 {@code SKILL_TYPE}、天赋取 {@code TALENT_TYPE}）——两个不是一回事：
@@ -78,7 +78,6 @@ public final class AbilityShopDtos {
             String abilityName,
             String iconUrl,
             boolean iconIsDefault,
-            Integer abilityLevel,
             String typeCode,
             List<CurrencyPriceView> prices) {
     }
@@ -111,11 +110,11 @@ public final class AbilityShopDtos {
     }
 
     /**
-     * 我已拥有清单的一项（`AbilityGrantView`，**13 项**）：`{grantId, abilityType, abilityId,
-     * abilityName, iconUrl, abilityLevel, typeCode, status, grantedCharacterId, grantedAt, tradeId,
-     * createdAt, grantedCards}`。
+     * 我已拥有清单的一项（`AbilityGrantView`，**12 项**；批次 116 删 `abilityLevel`）：`{grantId,
+     * abilityType, abilityId, abilityName, iconUrl, typeCode, status, grantedCharacterId, grantedAt,
+     * tradeId, createdAt, grantedCards}`。
      *
-     * 前 12 项与 §68.7 原文逐字一致；第 13 项 `grantedCards` 是批次 106（§98.2）**追加**的：
+     * 前 11 项与 §68.7 原文逐字一致；第 12 项 `grantedCards` 是批次 106（§98.2）**追加**的：
      * 一份凭据可授予多张卡之后，界面要能显示「已授予 N 张卡」，光有最近一次的
      * `grantedCharacterId` 不够。
      *
@@ -133,7 +132,6 @@ public final class AbilityShopDtos {
             String abilityId,
             String abilityName,
             String iconUrl,
-            Integer abilityLevel,
             String typeCode,
             String status,
             String grantedCharacterId,

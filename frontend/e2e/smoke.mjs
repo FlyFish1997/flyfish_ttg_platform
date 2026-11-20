@@ -7807,7 +7807,7 @@ await check(
       await adminPage.goto(`${BASE}/admin/base-data`, { waitUntil: 'domcontentloaded' })
       await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
 
-      // ---------- ① 天赋页：新建（类型「通用」/ 等级 2 / 效果「力量 +1」）----------
+      // ---------- ① 天赋页：新建（名称 / 效果「力量 +1」；批次 116 起没有类型 / 等级）----------
       // 接口契约 §68.9：天赋已从「基础数据维护」页提级为独立路由 `/talents`
       await openTalentPage(adminPage)
       await adminPage.locator('[data-testid="talent-create-button"]').click()
@@ -7816,26 +7816,12 @@ await check(
       await talentDialog.locator('[data-testid="talent-form-name"]').fill(B29_TALENT_NAME)
       await talentDialog.locator('[data-testid="talent-form-desc"]').fill(B29_TALENT_DESC)
 
-      // 类型下拉文案必须**显示该类型等级上限**（§36.5）：GENERAL 的 num_value = 5
-      const talentTypeSelect = talentDialog.locator('[data-testid="talent-form-type"]')
-      const talentTypeOptions = await b27ReadSelectOptions(adminPage, talentTypeSelect, (texts) =>
-        texts.some((t) => t.includes(B29_TALENT_TYPE_LABEL))
-      )
+      // 批次 116 / 契约 §108：天赋没有类型 / 等级——表单不该再有这两个控件
       must(
-        talentTypeOptions.some((t) => t.includes(B29_TALENT_TYPE_LABEL) && t.includes('等级上限 5')),
-        `天赋类型下拉应显示等级上限（TALENT_TYPE/GENERAL 的 num_value = 5）：实际 ${JSON.stringify(talentTypeOptions)}`
+        (await talentDialog.locator('[data-testid="talent-form-type"]').count()) === 0 &&
+          (await talentDialog.locator('[data-testid="talent-form-level"]').count()) === 0,
+        '天赋表单不应再有类型 / 等级控件（批次 116 删除）'
       )
-      await pickSelectByText(adminPage, talentTypeSelect, B29_TALENT_TYPE_LABEL)
-      must(
-        (await talentTypeSelect.innerText()).includes(B29_TALENT_TYPE_LABEL),
-        `天赋类型应选中「${B29_TALENT_TYPE_LABEL}」：实际「${(await talentTypeSelect.innerText()).trim()}」`
-      )
-      const talentLevelHint = (await talentDialog.locator('[data-testid="talent-form-level-hint"]').innerText()).trim()
-      must(
-        talentLevelHint.includes('5'),
-        `等级上限提示应取类型字典项 num_value（5）：实际「${talentLevelHint}」`
-      )
-      await typeInto(talentDialog.locator('[data-testid="talent-form-level"] input'), '2')
 
       // 效果行编辑器：加一行「力量 +1」
       await talentDialog.locator('[data-testid="talent-effect-add"]').click()
@@ -7846,16 +7832,12 @@ await check(
       await waitForRowText(adminPage, B29_TALENT_NAME)
 
       const talentRow = b29Row(adminPage, 'talent-table', B29_TALENT_NAME)
-      const talentTypeCell = ((await talentRow.locator('[data-testid="talent-row-type"]').innerText()) ?? '').trim()
-      const talentLevelCell = ((await talentRow.locator('[data-testid="talent-row-level"]').innerText()) ?? '').trim()
       const talentStatusCell = await b27WaitRowCellText(
         adminPage,
         talentRow.locator('[data-testid="talent-row-status"]'),
         '启用'
       )
       const talentEffectCell = ((await talentRow.locator('[data-testid="talent-row-effect"]').innerText()) ?? '').trim()
-      must(talentTypeCell === B29_TALENT_TYPE_LABEL, `天赋列表类型列应显示字典中文「通用」：实际「${talentTypeCell}」`)
-      must(talentLevelCell === '2', `天赋列表等级列应显示 2：实际「${talentLevelCell}」`)
       must(talentStatusCell === '启用', `新建天赋应立刻是「启用」：实际「${talentStatusCell}」`)
       must(
         talentEffectCell.includes(B29_ATTR_LABEL) && talentEffectCell.includes('+1'),
@@ -7872,11 +7854,10 @@ await check(
         )}`
       )
       must(
-        talentProbe.talentType === 'GENERAL' && talentProbe.talentLevel === 2,
-        `天赋落库应是 type=GENERAL / level=2：实际 ${JSON.stringify({
-          talentType: talentProbe.talentType,
-          talentLevel: talentProbe.talentLevel
-        })}`
+        !('talentType' in talentProbe) && !('talentLevel' in talentProbe),
+        `天赋视图不应再有 talentType / talentLevel（批次 116 删除）：实际 ${JSON.stringify(
+          Object.keys(talentProbe)
+        )}`
       )
       must(
         (talentProbe.effects ?? []).some((e) => e.attrCode === 'STRENGTH' && e.numValue === 1),
@@ -8418,11 +8399,6 @@ await check('默认素材 §25：基础数据维护→天赋新建时图标控�
 
     // ---------- ② 不传图标直接保存 → 列表显示生效值 + 「默认」角标 ----------
     await talentDialog.locator('[data-testid="talent-form-name"]').fill(TALENT_ICON_NAME)
-    await pickSelectByText(
-      adminPage,
-      talentDialog.locator('[data-testid="talent-form-type"]'),
-      TALENT_ICON_TYPE_LABEL
-    )
     await talentDialog.locator('[data-testid="talent-submit"]').click()
     await talentDialog.waitFor({ state: 'hidden', timeout: 15000 })
     await waitForRowText(adminPage, TALENT_ICON_NAME)
@@ -8694,12 +8670,10 @@ const B30_PLAYER_CARD = `批次30冒烟玩家卡-${RUN}`
 const B30_PLAYER_SKILL = `批次30玩家技能-${RUN}`
 
 /** ：管理员经 API 建一条**启用**天赋定义，返回 talentId（定义接口已冻结）。 */
-async function b30CreateTalent(adminPage, name, typeCode = 'GENERAL', level = 1) {
+async function b30CreateTalent(adminPage, name) {
   const resp = await apiProbe(adminPage, '/api/talents', 'POST', {
     talentName: name,
     talentDesc: '批次30冒烟',
-    talentType: typeCode,
-    talentLevel: level,
     effectDesc: null,
     effects: []
   })
@@ -8848,13 +8822,9 @@ await check(
       await waitForRowText(panel, B30_TALENT_SELF)
       await waitForRowText(panel, B30_SKILL_SELF)
 
-      // 自带天赋：类型 / 等级 / 来源（契约 §94 起列表不再有「状态」列：行存在 = 已授予）
+      // 自带天赋：来源（契约 §94 起列表不再有「状态」列：行存在 = 已授予；批次 116 起没有类型 / 等级列）
       const selfTalentRow = b30Row(panel, 'talent-table', B30_TALENT_SELF)
-      const selfTalentType = (await selfTalentRow.locator('[data-testid="talent-row-type"]').innerText()).trim()
-      const selfTalentLevel = (await selfTalentRow.locator('[data-testid="talent-row-level"]').innerText()).trim()
       const selfTalentSource = (await selfTalentRow.locator('[data-testid="talent-row-source"]').innerText()).trim()
-      must(selfTalentType === '通用', `自带天赋类型应显示字典中文「通用」：实际「${selfTalentType}」`)
-      must(selfTalentLevel === '1', `自带天赋等级应显示 1：实际「${selfTalentLevel}」`)
       must(selfTalentSource === '种族自带', `自带天赋来源应是「种族自带」（字典 ABILITY_SOURCE）：实际「${selfTalentSource}」`)
 
       const selfSkillRow = b30Row(panel, 'skill-table', B30_SKILL_SELF)
@@ -10621,8 +10591,6 @@ async function b33CreateTalent(adminPage, name, effects) {
   const resp = await apiProbe(adminPage, '/api/talents', 'POST', {
     talentName: name,
     talentDesc: '批次33冒烟前置数据',
-    talentType: 'GENERAL',
-    talentLevel: 1,
     effectDesc: '批次33冒烟效果',
     effects
   })
@@ -16614,7 +16582,6 @@ await check(
       const talentDialog = adminPage.locator('.el-dialog').filter({ hasText: '新建天赋' }).first()
       await talentDialog.waitFor({ state: 'visible', timeout: 15000 })
       await talentDialog.locator('[data-testid="talent-form-name"]').fill(B47_TALENT_NAME)
-      await pickSelectByText(adminPage, talentDialog.locator('[data-testid="talent-form-type"]'), '通用')
       const talentSwitch = talentDialog.locator('[data-testid="talent-form-first-strike"]')
       await talentSwitch.waitFor({ state: 'visible', timeout: 15000 })
       await b47WaitSwitch(adminPage, talentSwitch, false, '新建天赋时「必然先手」缺省必须是关（§52.2 默认 0）')
@@ -19996,7 +19963,6 @@ await check(
     const talentDialog = page.locator('.el-dialog').filter({ hasText: '新建天赋' }).first()
     await talentDialog.waitFor({ state: 'visible', timeout: 15000 })
     await talentDialog.locator('[data-testid="talent-form-name"]').fill(B70_TALENT_NAME)
-    await pickSelectByText(page, talentDialog.locator('[data-testid="talent-form-type"]'), '通用')
     await talentDialog.locator('[data-testid="talent-submit"]').click()
     await talentDialog.waitFor({ state: 'hidden', timeout: 15000 })
     await waitForRowText(page, B70_TALENT_NAME)

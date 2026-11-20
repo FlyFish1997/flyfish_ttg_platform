@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { abilityGrantApi, abilityShopApi, characterApi } from '../../api/endpoints'
 import { dict } from '../../stores/dict'
-import { abilityErrText, fmtTime, numText } from '../../components/ability/abilityShared'
+import { abilityErrText, fmtTime } from '../../components/ability/abilityShared'
 import type { AbilityGrantView, AbilityShopItemView, PlayerCharacterView } from '../../api/types'
 
 /**
@@ -49,13 +49,16 @@ function abilityTypeLabel(code: string | null | undefined): string {
   return dict.label('ABILITY_TYPE', code) || code
 }
 
-/** 定义类型（技能 `SKILL_TYPE` / 天赋 `TALENT_TYPE`）→ 中文；字典没加载时退回码值原文。 */
-function typeLabelOf(row: { abilityType: 'SKILL' | 'TALENT'; typeCode: string | null }): string {
+/**
+ * 技能类型（字典 `SKILL_TYPE`：主动 / 被动）→ 中文；字典没加载时退回码值原文。
+ *
+ * 天赋自批次 116 / 契约 §108 起**没有类型**，所以只有技能卡片用得上这个函数。
+ */
+function skillTypeLabelOf(row: { typeCode: string | null }): string {
   if (!row.typeCode) {
     return '—'
   }
-  const dictType = row.abilityType === 'SKILL' ? 'SKILL_TYPE' : 'TALENT_TYPE'
-  return dict.label(dictType, row.typeCode) || row.typeCode
+  return dict.label('SKILL_TYPE', row.typeCode) || row.typeCode
 }
 
 // 「状态」列与状态筛选已在批次 109 删除：§98.2 起 `GRANTED` 不是终态（一份凭据可继续授予别的卡），
@@ -186,7 +189,6 @@ const grantRowViews = computed(() =>
     return {
       ...g,
       abilityTypeLabel: abilityTypeLabel(g.abilityType),
-      typeLabel: typeLabelOf(g),
       /** 已授予到几张卡 + 卡名（行内展示 / tooltip）。 */
       grantedCount: cards.length,
       grantedCardNames: cards.map((c) => c.characterName ?? c.characterId),
@@ -410,12 +412,8 @@ onMounted(() => {
               </div>
               <div class="card-meta">
                 <el-tag size="small" type="primary" effect="plain" data-testid="ability-shop-skill-type">
-                  {{ typeLabelOf(row) }}
+                  {{ skillTypeLabelOf(row) }}
                 </el-tag>
-                <span class="card-level" data-testid="ability-shop-skill-level">
-                  <!-- 契约 §107：技能没有等级；天赋才有 -->
-                  {{ row.abilityLevel == null ? '无等级' : '等级 ' + numText(row.abilityLevel) }}
-                </span>
               </div>
               <div class="card-prices" data-testid="ability-shop-skill-prices">{{ priceText(row) }}</div>
             </div>
@@ -463,14 +461,6 @@ onMounted(() => {
             <div class="card-body">
               <div class="card-name" :data-testid="`ability-shop-talent-name-${row.abilityId}`">
                 {{ row.abilityName ?? '—' }}
-              </div>
-              <div class="card-meta">
-                <el-tag size="small" type="success" effect="plain" data-testid="ability-shop-talent-type">
-                  {{ typeLabelOf(row) }}
-                </el-tag>
-                <span class="card-level" data-testid="ability-shop-talent-level">
-                  等级 {{ numText(row.abilityLevel) }}
-                </span>
               </div>
               <div class="card-prices" data-testid="ability-shop-talent-prices">{{ priceText(row) }}</div>
             </div>
@@ -530,13 +520,6 @@ onMounted(() => {
             <span data-testid="ability-grant-row-name">{{ row.abilityName ?? '—' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="等级" width="80">
-          <template #default="{ row }">
-            <span data-testid="ability-grant-row-level">{{
-          row.abilityLevel == null ? '—' : numText(row.abilityLevel)
-        }}</span>
-          </template>
-        </el-table-column>
         <el-table-column label="已授予卡" min-width="160">
           <template #default="{ row }">
             <el-tooltip
@@ -591,8 +574,8 @@ onMounted(() => {
       <el-form v-if="buyTarget" label-width="96px">
         <el-form-item label="类型">
           <el-text data-testid="ability-shop-buy-type">{{ abilityTypeLabel(buyTarget.abilityType) }}</el-text>
-          <el-text size="small" type="info" class="tip">
-            {{ typeLabelOf(buyTarget) }}{{ buyTarget.abilityLevel == null ? '' : ' · 等级 ' + numText(buyTarget.abilityLevel) }}
+          <el-text v-if="buyTarget.abilityType === 'SKILL'" size="small" type="info" class="tip">
+            {{ skillTypeLabelOf(buyTarget) }}
           </el-text>
         </el-form-item>
         <el-form-item label="计价货币" required>

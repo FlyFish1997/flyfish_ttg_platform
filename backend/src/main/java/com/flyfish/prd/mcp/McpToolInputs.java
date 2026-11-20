@@ -241,8 +241,6 @@ public final class McpToolInputs {
      */
     public record CreateTalentInput(
             @McpToolParam(description = "天赋名称（必填）", required = true) String talentName,
-            @McpToolParam(description = "天赋类型码（必填）", required = true) String talentType,
-            @McpToolParam(description = "天赋等级（必填，整数）", required = true) Integer talentLevel,
             @McpToolParam(description = "天赋说明（可选）", required = false) String talentDesc,
             @McpToolParam(description = "效果说明（可选）", required = false) String effectDesc,
             @McpToolParam(description = "是否必然先手：0 / 1（可选，缺省 0）", required = false)

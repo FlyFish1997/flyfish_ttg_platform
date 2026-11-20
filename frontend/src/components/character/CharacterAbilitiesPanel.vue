@@ -135,10 +135,6 @@ function numText(v: number | null | undefined): string {
   return v === null || v === undefined ? '—' : String(v)
 }
 
-function talentTypeLabel(row: CharacterTalentView): string {
-  return row.talentType ? dict.label('TALENT_TYPE', row.talentType) || row.talentType : '—'
-}
-
 function skillTypeLabel(row: CharacterSkillView): string {
   return row.skillType ? dict.label('SKILL_TYPE', row.skillType) || row.skillType : '—'
 }
@@ -449,7 +445,7 @@ onMounted(() => {
           <el-option
             v-for="t in talentOptions"
             :key="t.talentId"
-            :label="`${t.talentName}（${dict.label('TALENT_TYPE', t.talentType) || t.talentType}）`"
+            :label="t.talentName"
             :value="t.talentId"
           />
         </el-select>
@@ -479,16 +475,6 @@ onMounted(() => {
           <el-button link type="primary" data-testid="talent-row-name" @click="openTalent(row)">
             {{ row.talentName || row.talentId }}
           </el-button>
-        </template>
-      </el-table-column>
-      <el-table-column label="类型" width="110">
-        <template #default="{ row }">
-          <span data-testid="talent-row-type">{{ talentTypeLabel(row) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="等级" width="80">
-        <template #default="{ row }">
-          <span data-testid="talent-row-level">{{ numText(row.talentLevel) }}</span>
         </template>
       </el-table-column>
       <el-table-column label="来源" width="120">

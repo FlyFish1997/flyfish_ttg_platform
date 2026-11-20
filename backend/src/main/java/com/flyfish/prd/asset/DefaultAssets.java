@@ -93,7 +93,7 @@ public final class DefaultAssets {
     /**
      * 默认天赋图标（默认素材通用规则 §25 R2：默认图随程序分发、加文件 + 进白名单即可，不加表）。
      *
-     * 与技能图标同样只有**一张**兜底图，不按天赋类型分：`TALENT.talent_type` 不进选图规则。
+     * 与技能图标同样只有**一张**兜底图。天赋没有类型列（批次 116 已删），选图只看 `TALENT.icon_url`。
      */
     public static final String TALENT_ICON_FILE = "talent-icon.png";
 
@@ -306,7 +306,7 @@ public final class DefaultAssets {
      * 天赋图标的**生效值**（默认素材通用规则 §25 R3）：自定义非空白就用它，否则用默认天赋图标。
      *
      * 空白也算"没填"的理由与 {@link #skillIconUrl} 一字不差：表单里把图标撤掉之后提交的是空串。
-     * 天赋类型（`talent_type`）**不参与**选图：默认天赋图标只有一张。
+     * 天赋没有类型列（批次 116 已删）：默认天赋图标只有一张，不按类型分。
      */
     public static String talentIconUrl(String customUrl) {
         return hasText(customUrl) ? customUrl : defaultTalentIconUrl();

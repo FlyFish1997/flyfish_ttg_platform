@@ -103,7 +103,7 @@ MCP SDK 用 Jackson 3（`mcp-json-jackson3`），与 Boot 4 自带的一致。
 | `create_npc_character` | `characterName`、`gender`、`raceId` / `professionId`、`portraitUrl`、`background`、`level`、`professionLevel` 与五项属性 | **只建 NPC 卡**（玩家卡不开放）。批次 97 / 契约 §90.4：`level` 须 ≥ 0；五项属性合计**不得超过**额度 `10 + 5 × max(0, 等级 − 1)`（超出 → `400/40010`）；**无职业（不传 `professionId`）不得传 `professionLevel`**（`400/40000`） |
 | `create_item` | `itemName`、`itemType`、`volume` / 其余 17 项（`armorPart`、`capacity`、`weaponDamage`、`effects`、`buffs` …） | 新建物品定义 |
 | `create_skill` | `skillName`、`skillType`、`skillLevel` / 其余 13 项（`costPointType`、`useRange`、`effects`、`buffs` …） | 新建技能定义 |
-| `create_talent` | `talentName`、`talentType`、`talentLevel` / 其余 5 项（`effectDesc`、`firstStrike`、`iconUrl`、`effects`） | 新建天赋定义 |
+| `create_talent` | `talentName` / 其余 5 项（`talentDesc`、`effectDesc`、`firstStrike`、`iconUrl`、`effects`） | 新建天赋定义（批次 116 / 契约 §108：没有类型 / 等级） |
 
 入参用**专用 record**（`McpToolInputs`）而不是业务 DTO，硬约束见第 10 节。
 
@@ -557,7 +557,7 @@ create_building：buildingName、cells（每格 rowNo / colNo / cellType）
 create_npc_character：characterName、gender、raceId
 create_item：itemName、itemType、volume
 create_skill：skillName、skillType、skillLevel
-create_talent：talentName、talentType、talentLevel
+create_talent：talentName
 其余字段可选。不要传 creatorId / userId / ownerId / status / characterKind（由服务端定）。
 
 【四之二、create_npc_character 的数值口径】（批次 97 / 契约 §90.4）

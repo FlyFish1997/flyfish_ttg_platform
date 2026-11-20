@@ -348,8 +348,8 @@ class Batch66CampaignInitiativeFlowTest extends AbstractApiTest {
         String talentId = newId("tal");
         LocalDateTime now = LocalDateTime.now();
         jdbc.update("insert into public.t_talent"
-                        + " (talent_id, talent_name, talent_type, talent_level, first_strike, status,"
-                        + " created_at, updated_at) values (?, ?, 'GENERAL', 1, ?, ?, ?, ?)",
+                        + " (talent_id, talent_name, first_strike, status,"
+                        + " created_at, updated_at) values (?, ?, ?, ?, ?, ?)",
                 talentId, "批次66先手天赋_" + suffix, firstStrike, status, now, now);
         return talentId;
     }

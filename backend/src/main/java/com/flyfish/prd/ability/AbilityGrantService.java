@@ -345,14 +345,14 @@ public class AbilityGrantService {
         if (AbilityTypes.SKILL.equals(abilityType)) {
             SkillDtos.SkillView skill = skillService.detail(abilityId, callerId, isAdmin);
             assertEnabled(AbilityTypes.SKILL, skill.status());
-            return new DefinitionBrief(skill.skillName(), skill.iconUrl(), null,
+            return new DefinitionBrief(skill.skillName(), skill.iconUrl(),
                     skill.skillType(), skill.creatorId(), skill.status());
         }
         if (AbilityTypes.TALENT.equals(abilityType)) {
             TalentDtos.TalentView talent = talentService.detail(abilityId, callerId, isAdmin);
             assertEnabled(AbilityTypes.TALENT, talent.status());
-            return new DefinitionBrief(talent.talentName(), talent.iconUrl(), talent.talentLevel(),
-                    talent.talentType(), talent.creatorId(), talent.status());
+            return new DefinitionBrief(talent.talentName(), talent.iconUrl(),
+                    null, talent.creatorId(), talent.status());
         }
         // 两个控制器只会传上面两个码值；这里只是防内部误用（复用既有错误码，不新增枚举）
         throw new BizException(ErrorCode.PARAM_INVALID, "abilityType 只能是 SKILL 或 TALENT");
@@ -484,14 +484,14 @@ public class AbilityGrantService {
         for (Map.Entry<String, SkillDtos.SkillView> entry : skillService.viewsByIds(skillIds).entrySet()) {
             SkillDtos.SkillView view = entry.getValue();
             briefs.put(keyOf(AbilityTypes.SKILL, entry.getKey()), new DefinitionBrief(
-                    view.skillName(), view.iconUrl(), null, view.skillType(),
+                    view.skillName(), view.iconUrl(), view.skillType(),
                     view.creatorId(), view.status()));
         }
         for (Map.Entry<String, TalentDtos.TalentView> entry
                 : talentService.viewsByIds(talentIds).entrySet()) {
             TalentDtos.TalentView view = entry.getValue();
             briefs.put(keyOf(AbilityTypes.TALENT, entry.getKey()), new DefinitionBrief(
-                    view.talentName(), view.iconUrl(), view.talentLevel(), view.talentType(),
+                    view.talentName(), view.iconUrl(), null,
                     view.creatorId(), view.status()));
         }
         return briefs;
@@ -534,7 +534,6 @@ public class AbilityGrantService {
                 row.getGrantId(), row.getAbilityType(), row.getAbilityId(),
                 definition == null ? null : definition.name(),
                 definition == null ? null : definition.iconUrl(),
-                definition == null ? null : definition.level(),
                 definition == null ? null : definition.typeCode(),
                 row.getStatus(), row.getGrantedCharacterId(), row.getGrantedAt(),
                 row.getTradeId(), row.getCreatedAt(), grantedCards);
@@ -557,7 +556,6 @@ public class AbilityGrantService {
     private record DefinitionBrief(
             String name,
             String iconUrl,
-            Integer level,
             String typeCode,
             String creatorId,
             String status) {

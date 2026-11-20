@@ -2589,8 +2589,6 @@ create table if not exists public.t_talent (
     creator_id varchar(32),
     talent_name varchar(200),
     talent_desc varchar(2000),
-    talent_type varchar(64),
-    talent_level int,
     effect_desc varchar(2000),
     first_strike int,
     icon_url varchar(500),
@@ -2607,8 +2605,6 @@ comment on column public.t_talent.talent_id is '天赋ID';
 comment on column public.t_talent.creator_id is '创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史天赋，只有管理员能维护；店家只能维护自己创建的天赋）';
 comment on column public.t_talent.talent_name is '天赋名';
 comment on column public.t_talent.talent_desc is '天赋描述';
-comment on column public.t_talent.talent_type is '天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）';
-comment on column public.t_talent.talent_level is '天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）';
 comment on column public.t_talent.effect_desc is '效果说明（规则相关，先用文本描述）';
 comment on column public.t_talent.first_strike is '必然先手：0 不声明 / 1 必然先手（角色持有且生效时先手排序排前；契约 §52）';
 comment on column public.t_talent.icon_url is '天赋图标图片地址（可空；为空表示用默认天赋图标，读取时由服务端补默认图地址）';
@@ -2622,8 +2618,6 @@ comment on column public.t_talent.reserve_3 is '备用字段3（用途待定）'
 alter table public.t_talent add constraint if not exists pk_t_talent primary key (talent_id);
 
 create index if not exists idx_t_talent_01 on public.t_talent (creator_id);
-
-create index if not exists idx_t_talent_02 on public.t_talent (talent_type);
 
 -- ======== t-trade-detail.json ========
 create table if not exists public.t_trade_detail (

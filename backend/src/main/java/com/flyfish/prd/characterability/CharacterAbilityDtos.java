@@ -91,13 +91,11 @@ public final class CharacterAbilityDtos {
     public record SkippedSkillView(String skillId, String skillName) {
     }
 
-    /** 角色天赋行视图：契约 §37.3 的 12 项 + 图标两项 + 描述（契约 §94.2）。 */
+    /** 角色天赋行视图：契约 §37.3 的 10 项 + 图标两项 + 描述（契约 §94.2）；批次 116 删类型 / 等级两项。 */
     public record CharacterTalentView(
             String characterTalentId,
             String talentId,
             String talentName,
-            String talentType,
-            Integer talentLevel,
             String effectDesc,
             List<TalentDtos.EffectView> effects,
             String sourceType,
@@ -116,8 +114,6 @@ public final class CharacterAbilityDtos {
             return new CharacterTalentView(
                     row.getCharacterTalentId(), row.getTalentId(),
                     definition == null ? null : definition.talentName(),
-                    definition == null ? null : definition.talentType(),
-                    definition == null ? null : definition.talentLevel(),
                     definition == null ? null : definition.effectDesc(),
                     definition == null ? List.of() : definition.effects(),
                     row.getSourceType(), row.getSourceId(), row.getStatus(),

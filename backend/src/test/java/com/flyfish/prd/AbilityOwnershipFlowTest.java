@@ -209,9 +209,9 @@ class AbilityOwnershipFlowTest extends AbstractApiTest {
         // ④ 空归属历史行：店家 40302，管理员可改
         String legacyId = "it_legacy_tal_" + suffix;
         jdbc.update("insert into public.t_talent "
-                        + "(talent_id, creator_id, talent_name, talent_type, talent_level, status,"
+                        + "(talent_id, creator_id, talent_name, status,"
                         + " created_at, updated_at) "
-                        + "values (?, null, ?, 'GENERAL', 1, 'ENABLED', current_timestamp,"
+                        + "values (?, null, ?, 'ENABLED', current_timestamp,"
                         + " current_timestamp)",
                 legacyId, "历史天赋-" + suffix);
         assertError(put("/api/talents/" + legacyId, talentBody("店家想改历史-" + suffix), shopA),

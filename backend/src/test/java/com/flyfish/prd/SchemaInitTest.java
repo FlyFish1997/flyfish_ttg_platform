@@ -1577,9 +1577,7 @@ class SchemaInitTest {
                         // 契约 §68.2（技能 / 天赋归属）：创建者归属列（列顺序插在 talent_id 之后）
                         "创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史天赋，只有管理员能维护；店家只能维护自己创建的天赋）",
                         "天赋名", "天赋描述",
-                        // （D44-a，契约 §36.2）：类型 + 等级；上限不在表上，在类型字典项的 num_value
-                        "天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）",
-                        "天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）",
+                        // （批次 116 / 契约 §108）：天赋类型 + 等级两列已删
                         "效果说明（规则相关，先用文本描述）",
                         // （契约 §52.2）：必然先手列（列顺序在 effect_desc 之后、status 之前）
                         "必然先手：0 不声明 / 1 必然先手（角色持有且生效时先手排序排前；契约 §52）",
@@ -2947,13 +2945,14 @@ class SchemaInitTest {
      * （D44-a，契约 §36.2）：三张既有定义表加列的类型与可空性。
      *
      * **全部可空**是刻意的：加列之前建的行没有这些列的值，靠「读侧兜底」兼容——
-     * 技能类型/等级为空的历史行不参与类型上限判定，职业 `skill_slot_limit` 为空按 3 读。
+     * 技能类型为空的历史行不参与类型判定，职业 `skill_slot_limit` 为空按 3 读。
      * 一旦有人把它们改成 `not null`，"此前的行"就会在迁移时被拦下。
      */
     @Test
     void batch29DefinitionColumnsAreAdded() {
-        assertIntegerColumn("T_TALENT", "TALENT_LEVEL");
-        assertVarcharColumn("T_TALENT", "TALENT_TYPE", 64);
+        // （批次 116 / 契约 §108）：天赋等级 / 类型取消——两列必须不存在
+        assertThat(columnExists("T_TALENT", "TALENT_LEVEL")).isFalse();
+        assertThat(columnExists("T_TALENT", "TALENT_TYPE")).isFalse();
 
         assertIntegerColumn("T_SKILL", "DAMAGE_VALUE");
         assertVarcharColumn("T_SKILL", "SKILL_TYPE", 64);
@@ -3221,7 +3220,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(995);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(993);
     }
 
     /**

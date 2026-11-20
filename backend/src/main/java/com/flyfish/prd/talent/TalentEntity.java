@@ -13,9 +13,8 @@ import java.time.LocalDateTime;
  *
  * 三条要读的口径（契约 §36.2 / §36.3）：
  *
- * 1. `talent_type` 取字典 {@code TALENT_TYPE}，`talent_level` 从 1 起；
- *    **等级上限不在表上**：它是「类型字典项」的 `num_value`（为空 = 不限）——
- *    这是应用层校验第 51 条的落点，规则改上限只改字典，不改表（决策 38）。
+ * 1. 天赋**没有类型、没有等级**：批次 116 / 契约 §108 起 `talent_type` / `talent_level` 两列已删，
+ *    类型字典 {@code TALENT_TYPE} 只留在种子数据里，当前没有消费方。
  * 2. `effects`（天赋固有数值修正）**不在这张表上**：写进通用属性子表 {@code T_ATTR_VALUE}
  *    （{@code owner_type = TALENT}、属性码取字典 {@code CHAR_ATTR}），见 {@link TalentService}。
  * 3. 状态取字典 {@code ENABLE_STATUS}（{@link TalentStatuses}）；**没有删除**，只有启停。
@@ -50,14 +49,6 @@ public class TalentEntity {
 
     @Column(name = "TALENT_DESC", length = 2000)
     private String talentDesc;
-
-    /** 取字典 {@code TALENT_TYPE}；该项的 `num_value` 就是此类型允许的最高等级。 */
-    @Column(name = "TALENT_TYPE", length = 64)
-    private String talentType;
-
-    /** 1 起；上限取类型字典项的 `num_value`（为空 = 不限）。 */
-    @Column(name = "TALENT_LEVEL")
-    private Integer talentLevel;
 
     /** 效果说明（规则相关，先用文本描述；数值部分在 {@code T_ATTR_VALUE}）。 */
     @Column(name = "EFFECT_DESC", length = 2000)
@@ -143,22 +134,6 @@ public class TalentEntity {
 
     public void setTalentDesc(String talentDesc) {
         this.talentDesc = talentDesc;
-    }
-
-    public String getTalentType() {
-        return talentType;
-    }
-
-    public void setTalentType(String talentType) {
-        this.talentType = talentType;
-    }
-
-    public Integer getTalentLevel() {
-        return talentLevel;
-    }
-
-    public void setTalentLevel(Integer talentLevel) {
-        this.talentLevel = talentLevel;
     }
 
     public String getEffectDesc() {

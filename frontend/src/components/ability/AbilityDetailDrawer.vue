@@ -40,17 +40,13 @@ const iconUrl = computed(() =>
   props.kind === 'skill' ? props.skill?.iconUrl ?? '' : props.talent?.iconUrl ?? ''
 )
 
-const typeLabel = computed(() =>
-  props.kind === 'skill'
-    ? dict.label('SKILL_TYPE', props.skill?.skillType ?? '') || props.skill?.skillType || '—'
-    : dict.label('TALENT_TYPE', props.talent?.talentType ?? '') || props.talent?.talentType || '—'
-)
-
 /**
- * **天赋**有等级（`talentLevel`）；**技能没有等级**（契约 **§107**，批次 115 删掉 `skillLevel`），
- * 所以这里只留天赋等级，技能改用下面的 `skillDamage`。
+ * 技能类型（`SKILL_TYPE`：主动 / 被动）→ 中文。
+ * 天赋自批次 116 / 契约 §108 起**没有类型、没有等级**，所以这里只服务技能。
  */
-const talentLevel = computed(() => numText(props.talent?.talentLevel))
+const typeLabel = computed(
+  () => dict.label('SKILL_TYPE', props.skill?.skillType ?? '') || props.skill?.skillType || '—'
+)
 
 /** 技能**基础伤害**（契约 §107）：0~999；定义物理缺失时行字段是 `null` → 「—」。 */
 const skillDamage = computed(() => numText(props.skill?.damageValue))
@@ -121,21 +117,18 @@ function signed(v: number | null | undefined): string {
         />
         <div class="detail-title">
           <div class="detail-name" data-testid="ability-detail-name">{{ name }}</div>
-          <el-text size="small" type="info">
-            {{ typeLabel }} · {{ kind === 'skill' ? `伤害 ${skillDamage}` : `等级 ${talentLevel}` }}
+          <el-text v-if="kind === 'skill'" size="small" type="info">
+            {{ typeLabel }} · 伤害 {{ skillDamage }}
           </el-text>
         </div>
       </div>
 
       <el-descriptions :column="1" border size="small">
-        <el-descriptions-item label="类型">
+        <el-descriptions-item v-if="kind === 'skill'" label="类型">
           <span data-testid="ability-detail-type">{{ typeLabel }}</span>
         </el-descriptions-item>
-        <!-- 天赋保留「等级」；技能自 §107 起没有等级，改为「伤害」（0~999，只在「技能伤害」行动生效） -->
-        <el-descriptions-item v-if="kind === 'talent'" label="等级">
-          <span data-testid="ability-detail-level">{{ talentLevel }}</span>
-        </el-descriptions-item>
-        <el-descriptions-item v-else label="伤害">
+        <!-- 技能自 §107 起没有等级，改为「伤害」（0~999，只在「技能伤害」行动生效）；天赋两者都没有 -->
+        <el-descriptions-item v-if="kind === 'skill'" label="伤害">
           <span data-testid="ability-detail-damage">{{ skillDamage }}</span>
         </el-descriptions-item>
         <el-descriptions-item label="来源">

@@ -732,12 +732,11 @@ export const professionApi = {
  * - 列表默认只出**启用**项；{@link listDisabled} 给维护页看停用项；
  * - 新建恒 `status = ENABLED`；`PUT` **整体替换**（缺少的可空字段 = 清空、`effects` 不传 = 清空）；
  * - **不收 `status`**（启停走 {@link enable} / {@link disable}，幂等）；**没有删除**（§36.1）；
- * - `talentLevel` 1 起、上限取 `TALENT_TYPE` 字典项的 `num_value`（为空 = 不限）→ 越界 `40000`；
  * - 效果写 `T_ATTR_VALUE`（`owner_type = TALENT`，属性取字典 `CHAR_ATTR`），本批只存不算；
  * - 契约 **§52.5**：`SaveTalentRequest` / `TalentView` 多可选 `firstStrike`（0/1，缺省 0，非 0/1 → `40000`）；
  * - 契约 **§68.2**：`TalentView` 多 `creatorId`（按列顺序在 `talentId` 之后）；请求体**不变**。
  *
- * 错误码：`40422` 天赋不存在 / 不可见 / `40302` 改了别人建的 / `40000` 字段与等级上限。
+ * 错误码：`40422` 天赋不存在 / 不可见 / `40302` 改了别人建的 / `40000` 字段不合法。
  */
 export const talentApi = {
   list: () => http.get<TalentView[]>('/api/talents'),

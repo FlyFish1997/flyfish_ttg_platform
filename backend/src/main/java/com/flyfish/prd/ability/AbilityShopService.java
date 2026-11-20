@@ -171,7 +171,7 @@ public class AbilityShopService {
             prices.sort(PRICE_ORDER);
             items.add(new AbilityShopDtos.ShopItemView(
                     definition.abilityType(), definition.abilityId(), definition.name(),
-                    definition.iconUrl(), definition.iconIsDefault(), definition.level(),
+                    definition.iconUrl(), definition.iconIsDefault(),
                     definition.typeCode(), prices));
         }
         items.sort(SHOP_ORDER);
@@ -250,7 +250,7 @@ public class AbilityShopService {
             SkillDtos.SkillView view = entry.getValue();
             definitions.put(TYPE_SKILL + "|" + entry.getKey(), new AbilityDefinition(
                     TYPE_SKILL, view.skillId(), view.skillName(), view.iconUrl(),
-                    view.iconIsDefault(), null, view.skillType(),
+                    view.iconIsDefault(), view.skillType(),
                     view.creatorId(), view.status()));
         }
         return definitions;
@@ -267,7 +267,7 @@ public class AbilityShopService {
             TalentDtos.TalentView view = entry.getValue();
             definitions.put(TYPE_TALENT + "|" + entry.getKey(), new AbilityDefinition(
                     TYPE_TALENT, view.talentId(), view.talentName(), view.iconUrl(),
-                    view.iconIsDefault(), view.talentLevel(), view.talentType(),
+                    view.iconIsDefault(), null,
                     view.creatorId(), view.status()));
         }
         return definitions;
@@ -403,7 +403,6 @@ public class AbilityShopService {
             String name,
             String iconUrl,
             boolean iconIsDefault,
-            Integer level,
             String typeCode,
             String creatorId,
             String status) {

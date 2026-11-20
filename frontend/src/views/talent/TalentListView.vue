@@ -13,10 +13,8 @@ import {
   effectsLabelOf,
   effectsPayload,
   firstStrikeOf,
-  levelCapOf,
   statusCodeLabel,
   statusTagOf,
-  typeOptionLabel,
   validateEffects,
   type EffectFormRow
 } from '../../components/ability/abilityShared'
@@ -39,7 +37,7 @@ import type { SaveTalentRequest, TalentView } from '../../api/types'
  *    列表里，否则没有「启用」入口（§36.1 没有删除端点）。
  * 3. **新建恒 `status = ENABLED`**；`PUT` **整体替换**（可空字段传 null = 清空、`effects` 不传 = 清空），
  *    **不收 `status`**（启停走独立端点、幂等）；**没有删除**。
- * 4. **等级上限取类型字典项的 `num_value`**（为空 = 不限）——前端用 max 先拦一次，后端仍独立判 `40000`。
+ * 4. **天赋没有类型 / 等级**（批次 116 / 契约 §108）：表单不再有这两项，后端也不再校验。
  * 5. **图标**（默认素材通用规则 §25 R3 / R4 / R5）：表单恒带 1:1 图标控件，**空串 = 用默认天赋图标**
  *    （默认图地址绝不写进表单，否则保存一次就固化成自定义值）；列表显示服务端算出的生效值 + 「默认」角标。
  * 6. **定价在行内**（§68.9）：每行「定价」按钮打开价格弹窗（货币下拉只列 `is_currency = 1` 的启用物品 +
@@ -65,10 +63,6 @@ function canManage(row: { creatorId: string | null }): boolean {
   return row.creatorId !== null && row.creatorId !== '' && row.creatorId === myUserId.value
 }
 
-// ---------- 字典 ----------
-
-const talentTypeItems = computed(() => dict.items('TALENT_TYPE'))
-
 // ---------- 列表 ----------
 
 const talents = ref<TalentView[]>([])
@@ -82,7 +76,6 @@ const rowViews = computed(() =>
     ...t,
     /** §68.9：这一行能不能改 / 启停 / 定价（`isAdmin || creatorId === 我的 userId`）。 */
     manageable: canManage(t),
-    typeLabel: dict.label('TALENT_TYPE', t.talentType),
     statusLabel: statusCodeLabel(t.status),
     statusTag: statusTagOf(t.status),
     isEnabled: t.status === 'ENABLED',
@@ -122,8 +115,6 @@ interface TalentForm {
   talentName: string
   talentDesc: string
   effectDesc: string
-  talentType: string
-  talentLevel: number | undefined
   /** 必然先手（§52.2）：0 = 不声明（缺省）/ 1 = 声明。 */
   firstStrike: number
   /**
@@ -145,22 +136,17 @@ const form = reactive<TalentForm>({
   talentName: '',
   talentDesc: '',
   effectDesc: '',
-  talentType: '',
-  talentLevel: 1,
   firstStrike: 0,
   iconUrl: '',
   effects: []
 })
 
 const dialogTitle = computed(() => (editingId.value === '' ? '新建天赋' : '编辑天赋'))
-const levelCap = computed(() => levelCapOf(talentTypeItems.value, form.talentType))
 
 function resetForm(): void {
   form.talentName = ''
   form.talentDesc = ''
   form.effectDesc = ''
-  form.talentType = ''
-  form.talentLevel = 1
   form.firstStrike = 0
   // 空串 = 用默认天赋图标（默认图地址不进表单，见 `TalentForm.iconUrl` 的注释）
   form.iconUrl = ''
@@ -190,23 +176,10 @@ function openEdit(row: TalentView): void {
   form.talentName = row.talentName
   form.talentDesc = row.talentDesc ?? ''
   form.effectDesc = row.effectDesc ?? ''
-  form.talentType = row.talentType
-  form.talentLevel = row.talentLevel
   form.firstStrike = firstStrikeOf(row.firstStrike)
   form.iconUrl = customIconOf(row)
   form.effects = (row.effects ?? []).map((e) => ({ attrCode: e.attrCode, numValue: e.numValue }))
   dialogVisible.value = true
-}
-
-/** 类型变化：若当前等级超过新类型的上限，就压到上限（后端仍会独立判 40000）。 */
-function onTypeChange(): void {
-  const cap = levelCap.value
-  const level = form.talentLevel ?? 1
-  if (level < 1) {
-    form.talentLevel = 1
-  } else if (cap !== null && level > cap) {
-    form.talentLevel = cap
-  }
 }
 
 function validate(): string {
@@ -222,17 +195,6 @@ function validate(): string {
   }
   if (form.effectDesc.length > 2000) {
     return '效果说明最长 2000 个字符'
-  }
-  if (!form.talentType) {
-    return '天赋类型必填（取字典 TALENT_TYPE）'
-  }
-  const level = form.talentLevel
-  if (level === undefined || level === null || !Number.isInteger(level) || level < 1) {
-    return '等级必须是 ≥ 1 的整数'
-  }
-  const cap = levelCap.value
-  if (cap !== null && level > cap) {
-    return `等级不能超过类型「${dict.label('TALENT_TYPE', form.talentType)}」的上限 ${cap}（取字典 TALENT_TYPE 的 num_value）`
   }
   // 图标地址可选、≤ 500 字符（§25 R5：超长后端回 40000，前端先按同一口径拦）
   if (form.iconUrl.length > 500) {
@@ -251,8 +213,6 @@ async function submit(): Promise<void> {
   const body: SaveTalentRequest = {
     talentName: form.talentName.trim(),
     talentDesc: form.talentDesc.trim() || null,
-    talentType: form.talentType,
-    talentLevel: Number(form.talentLevel),
     effectDesc: form.effectDesc.trim() || null,
     // §52.2 / §52.5：只收 0 / 1；PUT 整体替换，始终显式提交
     firstStrike: firstStrikeOf(form.firstStrike),
@@ -273,7 +233,7 @@ async function submit(): Promise<void> {
     dialogVisible.value = false
     await load()
   } catch (e) {
-    // 40000 = 等级超类型上限 / 效果属性非法；40302 = 不是自己建的；40422 = 天赋没了 / 不可见
+    // 40000 = 字段不合法（名称 / 效果属性）；40302 = 不是自己建的；40422 = 天赋没了 / 不可见
     formError.value = abilityErrText(e)
   } finally {
     saving.value = false
@@ -368,7 +328,7 @@ onMounted(() => {
 
       <el-text size="small" type="info" class="note">
         列表 = 启用 ∪ 停用（§36.3：维护列表要含停用项，否则没有「启用」入口）；可见范围按组过滤（§68.4）：
-        店家看到「自己建的 ∪ 历史 ∪ 同组店家建的」。等级上限取类型字典项的 num_value（为空 = 不限）。
+        店家看到「自己建的 ∪ 历史 ∪ 同组店家建的」。
       </el-text>
 
       <el-table v-loading="loading" :data="rowViews" border data-testid="talent-table">
@@ -400,16 +360,6 @@ onMounted(() => {
         <el-table-column label="名称" min-width="180">
           <template #default="{ row }">
             <span data-testid="talent-row-name">{{ row.talentName }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="类型" width="120">
-          <template #default="{ row }">
-            <span data-testid="talent-row-type">{{ row.typeLabel }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="等级" width="80">
-          <template #default="{ row }">
-            <span data-testid="talent-row-level">{{ row.talentLevel }}</span>
           </template>
         </el-table-column>
         <el-table-column label="效果" min-width="200">
@@ -480,7 +430,7 @@ onMounted(() => {
 
       <el-text size="small" type="info" class="note">
         天赋定义（`T_TALENT` + 效果写 `T_ATTR_VALUE`，owner_type = TALENT）：**只停用、不删除**；
-        等级上限来自类型字典项 `num_value`（为空 = 不限）；效果本批只存不算（§36.6，D42 再改公式）。
+        效果本批只存不算（§36.6，D42 再改公式）。
         「定价」（§68.6）= 给这个天赋配「货币物品 + 单价」：定价权 = 定义写权，店家只能给自己建的天赋定价；
         下架只是 status = DISABLED，价格行不删除。商城里只出现**启用且有启用价格行**的天赋（§68.7）。
         「授予」（§100.5）= 把本行天赋发给玩家，落点是玩家的「我已拥有」凭据（PENDING，玩家自己再授予到卡）；
@@ -488,7 +438,7 @@ onMounted(() => {
       </el-text>
     </el-card>
 
-    <!-- 新建 / 编辑天赋（§36.3：类型下拉显示等级上限 + 效果行编辑器） -->
+    <!-- 新建 / 编辑天赋（§36.3：效果行编辑器） -->
     <el-dialog v-model="dialogVisible" :title="dialogTitle" width="700px" destroy-on-close>
       <el-form label-width="96px">
         <!--
@@ -514,37 +464,6 @@ onMounted(() => {
             placeholder="必填，≤ 200 字"
             data-testid="talent-form-name"
           />
-        </el-form-item>
-        <el-form-item label="类型" required>
-          <el-select
-            v-model="form.talentType"
-            placeholder="取字典 TALENT_TYPE"
-            data-testid="talent-form-type"
-            @change="onTypeChange"
-          >
-            <el-option
-              v-for="o in talentTypeItems"
-              :key="o.itemCode"
-              :label="typeOptionLabel(talentTypeItems, o.itemCode)"
-              :value="o.itemCode"
-            />
-          </el-select>
-          <el-text v-if="!talentTypeItems.length" size="small" type="warning" class="tip">
-            字典 TALENT_TYPE 未加载（刷新页面重试）
-          </el-text>
-        </el-form-item>
-        <el-form-item label="等级" required>
-          <el-input-number
-            v-model="form.talentLevel"
-            :min="1"
-            :max="levelCap ?? 9999"
-            :step="1"
-            :precision="0"
-            data-testid="talent-form-level"
-          />
-          <el-text size="small" type="info" class="tip" data-testid="talent-form-level-hint">
-            {{ levelCap === null ? '该类型不限等级（类型字典项 num_value 为空）' : `该类型等级上限 ${levelCap}` }}
-          </el-text>
         </el-form-item>
         <!-- §52.2：必然先手（0/1，缺省关）——角色持有该天赋且生效时先手结算排进「必然先手」组 -->
         <el-form-item label="必然先手">

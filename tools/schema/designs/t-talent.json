@@ -8,8 +8,6 @@
     { "name": "creator_id", "desc": "创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史天赋，只有管理员能维护；店家只能维护自己创建的天赋）", "type": "字符型", "length": 32 },
     { "name": "talent_name", "desc": "天赋名", "type": "字符型", "length": 200 },
     { "name": "talent_desc", "desc": "天赋描述", "type": "字符型", "length": 2000 },
-    { "name": "talent_type", "desc": "天赋类型码值（取字典 TALENT_TYPE；该类型项的 num_value 就是此类型允许的最高等级）", "type": "字符型", "length": 64 },
-    { "name": "talent_level", "desc": "天赋等级（1 起；上限取类型字典项的 num_value，为空表示不限）", "type": "整型" },
     { "name": "effect_desc", "desc": "效果说明（规则相关，先用文本描述）", "type": "字符型", "length": 2000 },
     { "name": "first_strike", "desc": "必然先手：0 不声明 / 1 必然先手（角色持有且生效时先手排序排前；契约 §52）", "type": "整型" },
     { "name": "icon_url", "desc": "天赋图标图片地址（可空；为空表示用默认天赋图标，读取时由服务端补默认图地址）", "type": "字符型", "length": 500 },
@@ -22,7 +20,6 @@
   ],
   "pk": { "fields": ["talent_id"] },
   "indexes": [
-    { "fields": ["creator_id"] },
-    { "fields": ["talent_type"] }
+    { "fields": ["creator_id"] }
   ]
 }

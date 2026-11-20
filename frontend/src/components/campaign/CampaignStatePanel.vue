@@ -382,10 +382,6 @@ function signedOf(value: number): string {
   return value > 0 ? `+${value}` : String(value)
 }
 
-function talentTypeLabel(row: CharacterTalentView): string {
-  return dictLabel('TALENT_TYPE', row.talentType)
-}
-
 /** 天赋状态：字典 `TALENT_HOLD_STATUS`（`EFFECTIVE` 生效 / `INVALID` 失效）。 */
 function talentStatusLabel(row: CharacterTalentView): string {
   return dictLabel('TALENT_HOLD_STATUS', row.status)
@@ -617,9 +613,6 @@ defineExpose({ reload: load })
             <span class="ability-name" data-testid="board-talent-name">
               {{ row.talentName || row.talentId }}
             </span>
-            <span class="ability-level" data-testid="board-talent-level">
-              等级 {{ nz(row.talentLevel) }}
-            </span>
             <el-tag size="small" :type="talentStatusTag(row)" data-testid="board-talent-status">
               {{ talentStatusLabel(row) }}
             </el-tag>
@@ -692,12 +685,6 @@ defineExpose({ reload: load })
         <el-descriptions v-if="detailTalent" :column="1" border size="small">
           <el-descriptions-item label="名称">
             <span data-testid="board-ability-name">{{ detailTalent.talentName || detailTalent.talentId }}</span>
-          </el-descriptions-item>
-          <el-descriptions-item label="类型">
-            <span data-testid="board-ability-type">{{ talentTypeLabel(detailTalent) }}</span>
-          </el-descriptions-item>
-          <el-descriptions-item label="等级">
-            <span data-testid="board-ability-level">{{ nz(detailTalent.talentLevel) }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="状态">
             <el-tag size="small" :type="talentStatusTag(detailTalent)">
