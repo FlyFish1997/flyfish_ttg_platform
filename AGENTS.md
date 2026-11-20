@@ -3,16 +3,12 @@
 > 本文件只记「不知道就会踩、踩了很贵」的机器级规则。项目口径与待办见
 > [`docs/待办事项.md`](docs/待办事项.md) 与 [`docs/环境约束清单.md`](docs/环境约束清单.md)。
 
-## 1. 不要用 `Invoke-WebRequest` / `Invoke-RestMethod`（本机是 PowerShell 5.1）
+## 1. 取 HTTP 的方式（PowerShell 7）
 
-2025-12 的 Windows 安全补丁（**KB5071546**）给 Windows PowerShell 5.1 的这两个命令加了
-「**安全提醒**」模态框。它会**挂住进程**，必须人工点「是」。
+本机 PowerShell 已升级到 **7**（`pwsh` 7.7.0）：`Invoke-WebRequest` / `Invoke-RestMethod` 可直接用。
 
-- 取 HTTP 一律用 **node**（`node -e "fetch(...)"`，或写 `.mjs` 脚本）——本机 node 的 TLS 正常。
+- 取 HTTP 推荐用 **node**（`node -e "fetch(...)"`，或写 `.mjs` 脚本）——跨 PowerShell 版本都稳。
 - 本机地址可用 `curl.exe`；**HTTPS 不要用系统 curl**（schannel 证书问题，实测失败）。
-- 万不得已必须用 `Invoke-WebRequest` 时，**每一处都必须带 `-UseBasicParsing`**。
-- 兜底：`tools/dev/dismiss-ps51-warning.ps1`（`-Once` 或 `-Watch -Minutes N`）会自动点掉该框。
-  **它是保险，不是许可**：仍然按上面三条做。
 
 ## 2. Maven 必须带 `-s`（本地仓库在项目内）
 
@@ -23,10 +19,10 @@
 - 本机 DSH 会把带 `2>&1 |` 的命令报成 exit code 1（真实退出码可能为 0）：
   **判成败看日志里的 `BUILD SUCCESS` 与 `Tests run:`**。
 
-## 3. PowerShell 5.1 的文本编码
+## 3. 文本编码与引用位置
 
-- 仓库里的 `.ps1` **必须带 UTF-8 BOM**，否则中文被当 ANSI 读、还会吞引号。
-- 一次性脚本（`.probe/` 下）建议 **ASCII-only**。
+- PowerShell 7 默认按 UTF-8 读写：仓库里的 `.ps1` 用 UTF-8 保存即可，**BOM 可有可无**。
+- 一次性脚本（`.probe/` 下）用 UTF-8 即可，不再要求 ASCII-only。
 - 「行数」在本机不可靠（同一份字节 node 与 PowerShell 数出来不同）：引用位置用
   **函数名 / 内容模式 + SHA256**，不要用行号。
 
@@ -61,16 +57,7 @@
 
 > 一句话记法：**「接口通了」和「人能用」是两件事，报告里必须分开写。**
 
-## 6. 执行策略与完整性标签（2026-10-18 已修，别退回）
-
-- 本机 PowerShell 5.1 执行策略已设 **`CurrentUser = RemoteSigned`**（待办 E1 已修）：`.ps1` 可直接跑，
-  `pnpm` / `npm` 的 `.ps1` 包装也能加载。**不要把执行策略改回 `Undefined`**，否则脚本与 `pnpm.ps1` 立刻被拒。
-- 若某个 `.ps1` 报 **`not digitally signed`**（不是「禁止运行脚本」），是**该文件带 Low 完整性标签**：
-  `icacls <文件>` 的 `Mandatory Label` 行会显示 `Low`（`-ExecutionPolicy Bypass` 能跑、`Unrestricted` 报
-  `AuthorizationManager check failed`）。**新建文件会继承所在目录的标签**，所以别在带 Low 标签的目录里新建 `.ps1`。
-  修法与清法见 [`docs/环境约束清单.md`](docs/环境约束清单.md) §4.2。
-
-## 7. 文档归档约定（2026-11-01 起）
+## 6. 文档归档约定（2026-11-01 起）
 
 - **批次过程性文档**（`批次N-验证报告.md` / `批次N-复验报告.md` / `复验记录` / `收尾验证记录` /
   `覆盖补强验证记录` / `冻结稿`）**一律放 [`docs/批次文档/`](docs/批次文档/README.md)**，不得再放 `docs/` 根。

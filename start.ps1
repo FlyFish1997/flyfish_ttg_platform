@@ -227,7 +227,7 @@ if ($WithFrontend) {
         Write-Host '      frontend/node_modules 不存在，跳过前端（后端照常起）。补救：' -ForegroundColor Yellow
         Write-Host '        cd frontend; pnpm.cmd install' -ForegroundColor Yellow
     } else {
-        # 用 pnpm.cmd（本机执行策略全为 Undefined，pnpm.ps1 会报「禁止运行脚本」）
+        # 用 pnpm.cmd：跨 shell 稳定（脚本里写死，不改）
         $pnpmExe = (Get-Command pnpm.cmd -ErrorAction SilentlyContinue).Source
         if (-not $pnpmExe) {
             Write-Host '      PATH 里找不到 pnpm.cmd，跳过前端（后端照常起）。补救：' -ForegroundColor Yellow

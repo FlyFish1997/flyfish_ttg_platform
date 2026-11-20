@@ -372,7 +372,7 @@ Spring AI 的 `createErrorMessage` 只做 `"Error invoking method: " + throwable
 手工令牌取自登录接口（代表该账号，所有工具按这个身份判权限）：
 
 ```powershell
-# 本机 PS 5.1 不要用 Invoke-RestMethod，会弹安全提示框
+# 取令牌（node fetch；PowerShell 7 下也可直接用 Invoke-RestMethod）
 node -e "fetch('http://localhost:8080/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({loginName:'demo_shop',password:'Demo12345'})}).then(r=>r.json()).then(j=>console.log(j.data.token))"
 ```
 

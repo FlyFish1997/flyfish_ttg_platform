@@ -408,15 +408,10 @@ flyfish_prd/
 
 ```powershell
 # 一键：生成 schema.sql → 重建开发库 → 起后端（带演示数据）
-# 2026-10-18 已修本机执行策略（CurrentUser=RemoteSigned，见待办 E1）→ 这行可直接跑
 .\start.ps1 -Demo -Reset
-
-# 其它机器若报「因为在此系统上禁止运行脚本」，用这行兜底
-powershell -ExecutionPolicy Bypass -File .\start.ps1 -Demo -Reset
 ```
 
-> ⚠️ `start.ps1` **必须带 UTF-8 BOM**：PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI 读，中文被毁的同时
-> **吞掉引号**导致解析失败（2026-10-11 实测并已修复）。改这个文件请保持带 BOM，详见 [`部署与启动.md`](docs/部署与启动.md) §3。
+> 本机 PowerShell 7 下直接运行；改过表结构必须 `-Reset`，手动分步与排错见 [`部署与启动.md`](docs/部署与启动.md) §3。
 
 起来后：**后端 API** 在 `http://localhost:8080`（`GET /api/health` 可直接验活）；
 **界面**在 `frontend/`，用 `pnpm.cmd run dev` 起（`http://127.0.0.1:5173`，`/api` 走 Vite 代理，见下面的前端一节）。
@@ -586,7 +581,7 @@ node frontend/e2e/smoke.mjs           # 13 条：登录/错密码/7 个页面无
   6. **顺带登记既有缺陷 D19（本批不修）**：`stores/auth.ts` 的 `refreshMe()` 对**任何**异常都 `clearToken()` —— `page.reload()` 打断在飞的 `GET /api/users/me` 造成的 `ERR_ABORTED` 也会被当成令牌失效而掉登录（验证者用「延迟 500ms + 在飞时 reload」确定性复现；原始 1/6 偶发路径未确认）→ **已在批次 13 修掉**。
 - **批次 13（两个小收口）已完成并独立验证通过，冻结提交 `b1e47d6`**（[`docs/批次文档/批次13-验证报告.md`](docs/批次文档/批次13-验证报告.md)，**v2** SHA256 `94C0419C…`：D19 自写探针当前 **6/6**、改前 worktree **1/6**、注入①退回 **1/6**；D20 默认路径/加开关/已占/降级四支实跑 + 定向复验 G1–G4 全 PASS；`mvn clean test` **497/497**、冒烟自跑 **3 次 × 26/26**、还原 5 文件 SHA256 全等）（[`docs/接口契约.md`](docs/接口契约.md) §21）：
   1. **D19**：`refreshMe()` 改为**只在 `ApiError.code === 40100`**（服务端明确拒绝令牌）时清令牌；**abort / 网络层失败 / `5xx` 一律保留令牌**。理由：清令牌是**破坏性**动作，把"网络抖了一下"升级成"掉登录"就是批次 12 那 1/6 次偶发红的来源。判据 = 冒烟第 26 条（延迟 `GET /api/users/me` 并在飞时 `reload()` → 令牌仍在、不停 `/login`）；改前红实录：令牌变 `null`、落点 `/login`。
-  2. **D20**：`start.ps1` 加 `[switch]$WithFrontend` —— **不加开关时行为一字未改**；加开关时用 `Start-Process` 在**后台**起前端（日志落 `.probe/frontend-dev.{out,err}.log`），后端仍在前台。5173 已在运行 → 跳过；`frontend/node_modules` 缺失 → 打印补救命令并**继续起后端**。⚠️ **改这个 `.ps1` 必须补回 UTF-8 BOM**（工具会剥 BOM，PS 5.1 立刻报 `The string is missing the terminator`）。
+  2. **D20**：`start.ps1` 加 `[switch]$WithFrontend` —— **不加开关时行为一字未改**；加开关时用 `Start-Process` 在**后台**起前端（日志落 `.probe/frontend-dev.{out,err}.log`），后端仍在前台。5173 已在运行 → 跳过；`frontend/node_modules` 缺失 → 打印补救命令并**继续起后端**。
   3. **新判据（25 → 26）**：冒烟加第 26 条；后端**未改**，基线仍 **497/497**；接口数 **82**、错误码 **58** 均不变。
 - **批次 14（D8 令牌主动吊销收尾 + D21 脚本可用性兜底）已完成并独立验证通过，冻结提交 `ce7da8f`**（[`docs/批次文档/批次14-验证报告.md`](docs/批次文档/批次14-验证报告.md)：D8 后端自写探针 **31/31**、D8 前端真浏览器 **22/22**、D21 契约四行逐行有日志；改前对照两个端点 **404**；注入 2 处各只打红对应判据；`mvn clean test` **505/505**、冒烟 **27/27**、`pnpm build` 退出码 0）（[`docs/接口契约.md`](docs/接口契约.md) §22）：
   1. **D8**：身份模块加两个端点 —— `POST /api/users/me/password`（改密：验原密码 `40103`、新旧相同 `40922`、强度不过 `40000`；**成功后 `token_version + 1`，全部设备（含当前会话）的令牌立刻失效**）与 `POST /api/auth/logout`（单设备登出，同样 +1；**幂等**：令牌已失效时仍 `40100`，前端据此也当登出成功）。**表结构零改动**（`T_USER.token_version` 是既有列）。
