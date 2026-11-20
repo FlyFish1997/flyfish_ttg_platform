@@ -90,13 +90,15 @@ import { PERMANENT_ROUNDS } from '../../components/ability/abilityShared'
  * ## 无战斗时的面板行动者（/ 业务规则契约 §18.1、接口契约 §57.7 第 3 条）
  *
  * 回合是**战役层**的统一概念，**不区分「战斗回合」与「非战斗回合」**；战斗只是回合内的一种行为场景。
- * **批次 112（契约 §103.6，用户 2026-11-19）起**：`turn_order` 全空（行动顺序未排）时**谁都不能动**——
- * 必须先由主持人「结算行动顺序」；结算后只有**当前行动者**能行动（「非角色回合时角色不可行动」）。
+ * **批次 112/113（契约 §103.6 / §105，用户 2026-11-19 两次追加）起**：`turn_order` 全空
+ * （行动顺序未排）时**玩家与 NPC 都不能动**——必须先由主持人「结算行动顺序」；结算后只有**当前行动者**
+ * 能行动（「按行动规则，非角色回合时角色不可行动」，NPC 侧同样受限）。
  * 旧口径「未结算 = 谁都能动」已废止（原待办 D85 的兜底一并删除）。
  *
  * 实现：面板行动者 `panelActor` = 有战斗 → 严格回合的当前行动者；无战斗 → 战役层当前行动者
- * （没有就是 null，**不再回落到任何一个「我的卡」**）。六类动作
+ * （没有就是 null，**不再回落到任何卡**）。六类动作
  * （移动 / 物品 / 技能 / 攻击 / 对话 / 结束回合）的可用性都按它判。
+ * 「状态 / 背包 / 装备」三块的**只读绑定**另有兜底（`inspectCharacter`）：那不是行动，不受回合限制。
  * **批次 77 起**「移动」**统一**走战役层 `POST /api/campaigns/{id}/actions`（`actionType = MOVE`）；
  * 有战斗只是把 `battleId` 当上下文带上。批次 65 局部 §1.6 的「无战斗走 `PUT position`」例外**已废止**。
  *
@@ -341,7 +343,7 @@ const transferColNo = ref(0)
 const transferActing = ref(false)
 const transferError = ref('')
 
-/** 要换章的角色 = **面板的行动者**（契约 §1.4：无战斗、先手未结算时回落到我可操作的那张卡）。 */
+/** 要换章的角色 = **当前行动者**（批次 113 起不再回落：没有当前行动者就不能换章）。 */
 const transferActor = computed<CampaignBoardCharacterView | null>(() => panelActor.value)
 
 /** 「换章落位」按钮能不能点；`''` = 能点，否则是**不能点的原因**（显示在按钮旁边，不做无声禁用）。 */
@@ -352,10 +354,10 @@ const transferBlockedReason = computed(() => {
   if (!board.value) {
     return '桌面还没加载出来'
   }
-  // 契约 §1.4：无战斗、先手未结算（turn_order 全空）时战役层没有「当前行动者」，
-  // 但这不是「不能换章」——只要面板有可操作的行动者就能换。只有**一张卡都没有**时才拦。
+  // 批次 113（契约 §105）：换章作用于**当前行动者**；行动顺序未排时没有当前行动者 → 不能换章。
   if (!panelActor.value) {
-    return '本战役没有可换章的角色卡'
+    const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
+    return anyTurnOrder ? '当前没有可换章的行动者' : '行动顺序未排：先点「结算行动顺序」（换章作用于当前行动者）'
   }
   return ''
 })
@@ -367,9 +369,11 @@ const transferChapterOptions = computed<BoardChapterView[]>(() => boardChapters.
  * **结算行动顺序**（契约 §2.2，主持人专用）。
  *
  * 为什么有这个入口：现行唯一写 `turn_order` 的路径是「建战斗 → 结算先手」，所以没打过仗的战役
- * （验收战役就是）永远停在「行动顺序未排 / 谁都能动」的兜底状态（待办 **D85**）。
- * 这里让主持人**不建战斗**也能排全场顺序；可重复点（每次重算并覆盖），
- * **不改**「顺序未排 → 谁都能动」的既有兜底（契约 §4 效力边界第 1 条）。
+ * （验收战役就是）会停在「行动顺序未排」；批次 113 起该状态下**谁都不能行动**（玩家与 NPC 同规则），
+ * 所以主持人必须先点这里把顺序排出来（契约 §105）。
+ * 这里让主持人**不建战斗**也能排全场顺序；可重复点（每次重算并覆盖）。
+ * **批次 113（契约 §105）起**：「顺序未排 → 谁都能动」的兜底已删除——玩家与 NPC 都必须先结算；
+ * 结算后只有当前行动者能行动。
  */
 const initiativeActing = ref(false)
 
@@ -417,9 +421,12 @@ const panelCharacter = computed<{ id: string | null; name: string | null }>(() =
   // 契约 §1.2：店家 / 管理员绑**面板行动者**（无战斗、先手未结算时它也非空，
   // 否则背包 / 状态 / 装备三块会在「无战斗」时永远空着）。
   if (!isPlayerMode.value) {
+    // 批次 113：行动面板严格按 panelActor 判；但「状态 / 背包 / 装备」是只读绑定，
+    // 未结算 / 非本回合时给一个默认卡（inspectCharacter），否则三块整片空白。
+    const actor = panelActor.value ?? inspectCharacter.value
     return {
-      id: panelActor.value?.characterId ?? null,
-      name: panelActor.value?.characterName ?? null
+      id: actor?.characterId ?? null,
+      name: actor?.characterName ?? null
     }
   }
   // 玩家：优先绑自己的面板行动者，否则绑我在本战役的第一张在用卡（既有玩家口径，修）。
@@ -568,45 +575,27 @@ const currentPosition = computed<{ rowNo: number | null; colNo: number | null }>
 }))
 
 /**
- * **没有进行中的战斗时**「可以动的那个角色」（🔒 只给**主持人模式**保留的兜底）。
+ * 「状态 / 背包 / 装备」三块**只读绑定**的兜底角色（批次 113）。
  *
- * 后备角色：我名下、在用、且在图上已放位的第一张卡；没有则在用卡里第一张能操作的。
- *
- * ⚠️ **批次 112（契约 §103.6，用户 2026-11-19）**：玩家模式下**不再有这条兜底**——
- * 「非角色回合时角色不可行动」，未结算行动顺序时玩家面板一律禁用（{@link campaignFallbackActor} 直接返回 null）。
- * 主持人模式保留：主持人在未结算时仍要能推动剧情 / 代管 NPC。
+ * 这三块不是「行动」：查状态、看背包不消耗回合，也不受「非角色回合不可行动」限制；
+ * 只给它们一个默认卡，避免行动顺序未排时整块空白（店家还能在这里手动升级 / 加点，那不是回合动作）。
+ * 行动面板本身仍严格按 {@link panelActor} 判（null = 全部禁用）。
  */
-const exploreActor = computed<CampaignBoardCharacterView | null>(() => {
-  const candidates = characters.value.filter(
-    (char) => mine(char) && char.status === 'ACTIVE' && char.rowNo !== null && char.colNo !== null
-  )
-  return candidates[0] ?? null
-})
-
-const campaignFallbackActor = computed<CampaignBoardCharacterView | null>(() => {
-  if (!shopMode.value) {
-    return null   // 批次 112：玩家模式下未结算 = 谁都不能动，必须先由主持人结算行动顺序
-  }
-  if (battle.value || campaignActor.value) {
-    return null
-  }
-  if (exploreActor.value) {
-    return exploreActor.value
-  }
-  return characters.value.find((char) => canOperateChar(char) && char.status === 'ACTIVE') ?? null
-})
+const inspectCharacter = computed<CampaignBoardCharacterView | null>(
+  () => characters.value.find((char) => char.status === 'ACTIVE') ?? null
+)
 
 /**
- * **面板 / 动作的行动者**（契约 §1.1，批次 112 收严）：面板的所有读点统一看它。
+ * **面板 / 动作的行动者**（契约 §1.1，批次 112 / 113 收严）：面板的所有读点统一看它。
  *
  * - 有战斗 → 严格回合的当前行动者 {@link currentCharacter}（既有逻辑一行不动）；
- * - 无战斗 → 战役层当前行动者 {@link campaignActor}；**玩家模式下没有就是 null**
- *   （行动顺序未排 / 本回合已全部行动）；主持人模式仍可回落到 {@link campaignFallbackActor}。
+ * - 无战斗 → 战役层当前行动者 {@link campaignActor}；**没有就是 null**（行动顺序未排 / 本回合已全部行动）。
  *
- * 用户口径「非角色回合时角色不可行动」——玩家先等主持人结算行动顺序，再按当前行动者放行。
+ * 用户口径「按行动规则，非角色回合时角色不可行动」——**玩家与 NPC 同一条**：
+ * 先由主持人结算行动顺序，再按当前行动者放行。旧实现回落到「我能操作的第一张卡」（谁都能动），已删除。
  */
 const panelActor = computed<CampaignBoardCharacterView | null>(() =>
-  battle.value ? currentCharacter.value : (campaignActor.value ?? campaignFallbackActor.value)
+  battle.value ? currentCharacter.value : campaignActor.value
 )
 
 /** 鬼魂态的一句话提示（契约 §75.4 第 2 条）：行动区提示条与「按钮被禁用」的 toast 共用同一句。 */
@@ -771,7 +760,8 @@ const panelBlockedReason = computed(() => {
  * ⚠️ 2026-11-01 用户纠错：原来这里写过「**探索站位模式**：桌面只读展示…」——
  * 那个词和「只读」都是本组件自己造的，没有用户口径依据；而且「只读」是错的
  * （点格子真的会发出移动请求）。
- * 现在只说**会发生什么**：行动顺序未排（`turn_order` 全空）时六类动作都在面板里，谁都能动。
+ * 现在只说**会发生什么**：行动顺序未排（`turn_order` 全空）时六类动作都在面板里、但全部禁用
+ * （批次 113 / 契约 §105：玩家与 NPC 同一条规则——先由主持人「结算行动顺序」，结算后只认当前行动者）。
  * 批次 77 起移动写口**统一**是战役层 `POST /campaigns/{id}/actions`（MOVE），
  * 不再是「站位」的位置接口（`PUT /characters/{id}/position` 只服务站位 / 放位 / 离场 / 地图编辑）。
  *
@@ -784,17 +774,11 @@ const exploreHint = computed(() => {
   }
   const round = boardRoundNo.value === null ? '—' : String(boardRoundNo.value)
   const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
-  const canMove = '轮到自己的角色时，点地面格子可移动它（走战役层「移动」，途经格的增减益会触发），绿色是可达格。'
+  const canMove = '点地面格子可移动当前行动者（走战役层「移动」，途经格的增减益会触发），绿色是可达格。'
   if (!campaignActor.value && !anyTurnOrder) {
-    if (shopMode.value) {
-      return `第 ${round} 回合 · 行动顺序未排：这个战役没有进行中的战斗，任何一张你能操作的卡都可以行动；点「结算行动顺序」可排出全场顺序。${canMove}`
-    }
-    return `第 ${round} 回合 · 行动顺序未排：请主持人先点「结算行动顺序」；结算后只有当前行动者能行动（非角色回合时不可行动）。`
+    return `第 ${round} 回合 · 行动顺序未排：这个战役没有进行中的战斗；请先点「结算行动顺序」，结算后只有当前行动者能行动（非角色回合时角色不可行动）。${canMove}`
   }
   if (!campaignActor.value) {
-    if (shopMode.value) {
-      return `第 ${round} 回合 · 本回合已全部行动：这个战役没有进行中的战斗，${canMove}`
-    }
     return `第 ${round} 回合 · 本回合已全部行动：等下一回合开始后再行动。${canMove}`
   }
   const who = campaignActor.value.characterName ?? campaignActor.value.campaignCharacterId
@@ -3826,7 +3810,7 @@ const actionLogEmptyText = computed(() => {
           data-testid="board-panel-blocked"
         />
         <el-alert
-          v-else-if="exploreHint"
+          v-if="exploreHint"
           :title="exploreHint"
           type="info"
           :closable="false"
