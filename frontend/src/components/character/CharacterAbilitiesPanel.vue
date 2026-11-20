@@ -583,9 +583,10 @@ onMounted(() => {
           </div>
         </template>
       </el-table-column>
-      <el-table-column label="等级" width="75">
+      <!-- 契约 §107：技能没有等级（skillLevel 已删除），这一列换成「伤害」（0 = 不产伤害） -->
+      <el-table-column label="伤害" width="75">
         <template #default="{ row }">
-          <span data-testid="skill-row-level">{{ numText(row.skillLevel) }}</span>
+          <span data-testid="skill-row-damage">{{ numText(row.damageValue) }}</span>
         </template>
       </el-table-column>
       <el-table-column label="消耗" width="130">

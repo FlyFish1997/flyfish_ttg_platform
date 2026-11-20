@@ -65,7 +65,7 @@ import java.util.Set;
  * 3. `effectDesc` 可选、≤ 2000；
  * 4. `costDesc` 可选、≤ 500；
  * 5. `skillType` 必填，且必须是字典 {@code SKILL_TYPE} 的**启用**码值；
- * 6. `skillLevel` 必填、≥ 1，上限取该类型字典项的 `num_value`（为空 = 不限，校验第 51 条）；
+ * 6. `damageValue` **可选、缺省 0**、0~999（契约 §107：技能基础伤害，只在「技能伤害」行动生效；技能已无等级）；
  * 7. `effects`：`attrCode` 取字典 {@code CHAR_ATTR}、`numValue` 必填、同一 `attrCode` 不许重复；
  * 8. 消耗明细（契约 §39.6）：`costs` 可空；≤ 20 行，每行 `costType` 取字典
  *    {@code SKILL_COST_TYPE} 启用码值、`costAmount` 1~999，`ITEM` 行的
@@ -137,6 +137,18 @@ public class SkillService {
 
     /** 消耗类型「物品」：只有它允许 `itemId` / `itemType`。 */
     private static final String COST_TYPE_ITEM = "ITEM";
+
+    /** 消耗类型「生命值 / 精神值」：只有这两种允许按上限比例消耗（契约 §107）。 */
+    private static final String COST_TYPE_HEALTH = "HEALTH";
+    private static final String COST_TYPE_SPIRIT = "SPIRIT";
+
+    /** 消耗数量口径的字典编码与两个码值（契约 §107）。 */
+    private static final String DICT_TYPE_SKILL_COST_MODE = "SKILL_COST_MODE";
+    private static final String COST_MODE_FIXED = "FIXED";
+    private static final String COST_MODE_PERCENT = "PERCENT";
+
+    /** 技能基础伤害上限（契约 §107：0~999）。 */
+    private static final int MAX_DAMAGE_VALUE = 999;
 
     /** 增益持续回合上限（契约 §39.2：`buff_duration_rounds` 0~99）。 */
     private static final int MAX_BUFF_DURATION_ROUNDS = 99;
@@ -533,29 +545,30 @@ public class SkillService {
         if (skillType == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "skillType 必填");
         }
-        DictDtos.DictItemView typeItem =
-                requireDictItem(DICT_TYPE_SKILL_TYPE, skillType, "skillType");
+        requireDictItem(DICT_TYPE_SKILL_TYPE, skillType, "skillType");
 
-        // 6. 等级：≥ 1，且不超过该类型字典项的 num_value（null = 不限）
-        Integer skillLevel = request.skillLevel();
-        if (skillLevel == null) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "skillLevel 必填");
-        }
-        if (skillLevel < 1) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "skillLevel 必须 ≥ 1");
-        }
-        if (typeItem.numValue() != null
-                && BigDecimal.valueOf(skillLevel).compareTo(typeItem.numValue()) > 0) {
+        // 6. 技能基础伤害（契约 §107）：可选、缺省 0、0~999
+        Integer damageValue = request.damageValue() == null ? 0 : request.damageValue();
+        if (damageValue < 0 || damageValue > MAX_DAMAGE_VALUE) {
             throw new BizException(ErrorCode.PARAM_INVALID,
-                    "skillLevel 超过类型 " + skillType + " 允许的最高等级 "
-                            + plain(typeItem.numValue()));
+                    "damageValue 必须在 0 ~ " + MAX_DAMAGE_VALUE + " 之间，当前 " + damageValue);
         }
 
         // 7. effects
         List<SkillDtos.EffectInput> effects = validateEffects(request.effects());
 
-        // 8. 消耗明细（契约 §39.6）：可空；每条的类型 / 数量 / 物品定位逐条校验
+        // 8. 消耗明细（契约 §39.6）：每条的类型 / 数量 / 物品定位逐条校验
         List<ValidSkillCost> costs = validateCosts(request.costs());
+
+        // 8.5 类型与消耗联动（契约 §107）：被动技能不需要消耗；主动技能必须有至少一条消耗
+        if (SKILL_TYPE_PASSIVE.equals(skillType) && !costs.isEmpty()) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "被动技能不需要消耗：costs 必须为空（当前 " + costs.size() + " 条）");
+        }
+        if (!SKILL_TYPE_PASSIVE.equals(skillType) && costs.isEmpty()) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "主动技能必须有至少一条消耗（costs 不能为空）");
+        }
 
         // 9. （D53，契约 §39.2 / 校验第 58 条）：增益持续回合 0~99，缺省按 0 读
         Integer buffDurationRounds = request.buffDurationRounds() == null
@@ -590,7 +603,7 @@ public class SkillService {
         // 13. 增减益行（批次 81，契约 §78.2 判序表 1~10）
         List<ValidSkillBuff> buffs = validateBuffRows(request.buffs(), skillType);
 
-        return new ValidSkill(skillName, request.skillDesc(), skillType, skillLevel,
+        return new ValidSkill(skillName, request.skillDesc(), skillType, damageValue,
                 request.effectDesc(), request.costDesc(), costs, buffDurationRounds,
                 // 10. （契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
                 validateFirstStrike(request.firstStrike()),
@@ -637,7 +650,7 @@ public class SkillService {
      *
      * 1. 行数 ≤ 20 → `40000`；`null` / 空数组 = 不消耗（合法）；
      * 2. `costType` 必填且取字典 {@code SKILL_COST_TYPE} 的启用码值；
-     * 3. `costAmount` 必填、1~999；
+     * 3. `costAmount` 必填：`FIXED` 1~999；`PERCENT` 1~100，且只有生命值 / 精神值允许；
      * 4. `ITEM` 类型：`itemId` / `itemType` **二选一**——`itemId` 必须是存在的物品，
      *    `itemType` 必须是字典 {@code ITEM_TYPE} 的启用码值；其它类型**不得**带这两项；
      * 5. 同一 `(costType, itemId, itemType)` 不能出现两次。
@@ -666,10 +679,21 @@ public class SkillService {
             if (amount == null) {
                 throw new BizException(ErrorCode.PARAM_INVALID, "costs[].costAmount 必填");
             }
-            if (amount < MIN_COST_AMOUNT || amount > MAX_COST_AMOUNT) {
+            String amountMode = blankToNull(row.amountMode());
+            if (amountMode == null) {
+                amountMode = COST_MODE_FIXED;
+            }
+            dictService.requireCode(DICT_TYPE_SKILL_COST_MODE, amountMode, "costs[].amountMode");
+            boolean percent = COST_MODE_PERCENT.equals(amountMode);
+            if (percent && !COST_TYPE_HEALTH.equals(costType) && !COST_TYPE_SPIRIT.equals(costType)) {
                 throw new BizException(ErrorCode.PARAM_INVALID,
-                        "costs[].costAmount 必须在 " + MIN_COST_AMOUNT + ".."
-                                + MAX_COST_AMOUNT + " 之间，当前 " + amount);
+                        "只有生命值 / 精神值允许按上限比例消耗，当前类型 " + costType);
+            }
+            int maxAmount = percent ? 100 : MAX_COST_AMOUNT;
+            if (amount < MIN_COST_AMOUNT || amount > maxAmount) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "costs[].costAmount 必须在 " + MIN_COST_AMOUNT + ".." + maxAmount
+                                + " 之间（" + amountMode + "），当前 " + amount);
             }
 
             String itemId = blankToNull(row.itemId());
@@ -697,7 +721,7 @@ public class SkillService {
                 throw new BizException(ErrorCode.PARAM_INVALID,
                         "costs 里同一消耗类型 + 同一物品不能出现两次：" + costType);
             }
-            checked.add(new ValidSkillCost(costType, amount, itemId, itemType));
+            checked.add(new ValidSkillCost(costType, amount, amountMode, itemId, itemType));
         }
         return checked;
     }
@@ -849,9 +873,9 @@ public class SkillService {
         skill.setSkillName(valid.skillName());
         skill.setSkillDesc(valid.skillDesc());
         skill.setSkillType(valid.skillType());
-        skill.setSkillLevel(valid.skillLevel());
         skill.setEffectDesc(valid.effectDesc());
         skill.setCostDesc(valid.costDesc());
+        skill.setDamageValue(valid.damageValue());
         skill.setBuffDurationRounds(valid.buffDurationRounds());
         skill.setFirstStrike(valid.firstStrike());
         skill.setReviveEffect(valid.reviveEffect());
@@ -935,7 +959,7 @@ public class SkillService {
         for (int index = 0; index < costs.size(); index++) {
             ValidSkillCost cost = costs.get(index);
             rows.add(SkillCostEntity.create(UserService.newId(), skillId, cost.costType(),
-                    cost.costAmount(), cost.itemId(), cost.itemType(), index, now));
+                    cost.costAmount(), cost.amountMode(), cost.itemId(), cost.itemType(), index, now));
         }
         skillCostRepository.saveAll(rows);
     }
@@ -966,6 +990,7 @@ public class SkillService {
             bySkill.computeIfAbsent(row.getSkillId(), key -> new ArrayList<>())
                     .add(new SkillDtos.SkillCostView(
                             row.getSkillCostId(), row.getCostType(), row.getCostAmount(),
+                            row.getAmountMode(),
                             row.getItemId(),
                             row.getItemId() == null ? null : itemNames.get(row.getItemId()),
                             row.getItemType(), row.getSortNo()));
@@ -1150,7 +1175,7 @@ public class SkillService {
             String skillName,
             String skillDesc,
             String skillType,
-            Integer skillLevel,
+            Integer damageValue,
             String effectDesc,
             String costDesc,
             List<ValidSkillCost> costs,
@@ -1173,7 +1198,7 @@ public class SkillService {
     }
 
     /** 校验通过的一条消耗（`itemId` / `itemType` 已按类型归一为 null 或值）。 */
-    private record ValidSkillCost(String costType, Integer costAmount,
+    private record ValidSkillCost(String costType, Integer costAmount, String amountMode,
                                   String itemId, String itemType) {
     }
 

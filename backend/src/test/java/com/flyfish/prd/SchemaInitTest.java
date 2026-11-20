@@ -1593,9 +1593,9 @@ class SchemaInitTest {
                         // 契约 §68.2（技能 / 天赋归属）：创建者归属列（列顺序插在 skill_id 之后）
                         "创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史技能，只有管理员能维护；店家只能维护自己创建的技能）",
                         "技能名", "技能描述",
-                        // （D44-a，契约 §36.2）：类型 / 等级 / 消耗两字段
-                        "技能类型码值（取字典 SKILL_TYPE；该类型项的 num_value 就是此类型允许的最高等级）",
-                        "技能等级（1 起；上限取类型字典项的 num_value，为空表示不限）",
+                        // （D44-a，契约 §36.2；批次 115 / §107）：类型保留、等级取消、新增基础伤害
+                        "技能类型码值（取字典 SKILL_TYPE：主动 / 被动；技能不再有等级）",
+                        "技能基础伤害（0~999；0 = 无基础伤害；只在「技能伤害」行动里作为基础伤害加入公式，施放增益不产伤害）",
                         "效果说明（规则相关，先用文本描述）",
                         "消耗说明（自由文本备注；数值消耗见 T_SKILL_COST，不参与自动扣除）",
                         // （D53，契约 §39.2）：增益持续回合列（列顺序在 cost_desc 之后）
@@ -1622,7 +1622,8 @@ class SchemaInitTest {
                         "技能消耗行ID",
                         "技能ID（指向 T_SKILL.skill_id）",
                         "消耗类型（取字典 SKILL_COST_TYPE：生命值 / 精神值 / 职业点 / 心灵点 / 物品）",
-                        "每次施放消耗的数量（1~999；物品类型时是件数）",
+                        "每次施放消耗的数量：amount_mode = FIXED 时 1~999；= PERCENT 时是百分比 1~100",
+                        "数量口径（取字典 SKILL_COST_MODE：FIXED 固定数量 / PERCENT 按上限比例；只有生命值 / 精神值允许 PERCENT，为空按 FIXED 读）",
                         "按具体物品消耗时填的物品ID（指向 T_ITEM.item_id；cost_type = ITEM 且按具体物品时必填，其余为空）",
                         "按物品类型消耗时填的类型（取字典 ITEM_TYPE；cost_type = ITEM 且按类型时必填，其余为空；与 item_id 二选一）",
                         "排序号（保存时按提交顺序重排 0 起；列表与详情按它升序展示）",
@@ -2954,8 +2955,10 @@ class SchemaInitTest {
         assertIntegerColumn("T_TALENT", "TALENT_LEVEL");
         assertVarcharColumn("T_TALENT", "TALENT_TYPE", 64);
 
-        assertIntegerColumn("T_SKILL", "SKILL_LEVEL");
+        assertIntegerColumn("T_SKILL", "DAMAGE_VALUE");
         assertVarcharColumn("T_SKILL", "SKILL_TYPE", 64);
+        // （批次 115 / 契约 §107）：技能等级取消——列必须不存在
+        assertThat(columnExists("T_SKILL", "SKILL_LEVEL")).isFalse();
         // （契约 §39.6）：消耗从 T_SKILL 的两列搬进 T_SKILL_COST——旧两列**必须不存在**
         assertThat(tableExists("T_SKILL_COST")).isTrue();
         assertThat(columnExists("T_SKILL", "COST_POINT_TYPE")).isFalse();
@@ -2964,6 +2967,7 @@ class SchemaInitTest {
         assertNewTableColumn("T_SKILL_COST", "SKILL_ID", "CHARACTER VARYING", 32, "YES");
         assertNewTableColumn("T_SKILL_COST", "COST_TYPE", "CHARACTER VARYING", 64, "YES");
         assertNewTableColumn("T_SKILL_COST", "COST_AMOUNT", "INTEGER", null, "YES");
+        assertNewTableColumn("T_SKILL_COST", "AMOUNT_MODE", "CHARACTER VARYING", 16, "YES");
         assertNewTableColumn("T_SKILL_COST", "ITEM_ID", "CHARACTER VARYING", 32, "YES");
         assertNewTableColumn("T_SKILL_COST", "ITEM_TYPE", "CHARACTER VARYING", 64, "YES");
         assertNewTableColumn("T_SKILL_COST", "SORT_NO", "INTEGER", null, "YES");
@@ -3217,7 +3221,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(994);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(995);
     }
 
     /**

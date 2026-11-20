@@ -345,7 +345,7 @@ public class AbilityGrantService {
         if (AbilityTypes.SKILL.equals(abilityType)) {
             SkillDtos.SkillView skill = skillService.detail(abilityId, callerId, isAdmin);
             assertEnabled(AbilityTypes.SKILL, skill.status());
-            return new DefinitionBrief(skill.skillName(), skill.iconUrl(), skill.skillLevel(),
+            return new DefinitionBrief(skill.skillName(), skill.iconUrl(), null,
                     skill.skillType(), skill.creatorId(), skill.status());
         }
         if (AbilityTypes.TALENT.equals(abilityType)) {
@@ -484,7 +484,7 @@ public class AbilityGrantService {
         for (Map.Entry<String, SkillDtos.SkillView> entry : skillService.viewsByIds(skillIds).entrySet()) {
             SkillDtos.SkillView view = entry.getValue();
             briefs.put(keyOf(AbilityTypes.SKILL, entry.getKey()), new DefinitionBrief(
-                    view.skillName(), view.iconUrl(), view.skillLevel(), view.skillType(),
+                    view.skillName(), view.iconUrl(), null, view.skillType(),
                     view.creatorId(), view.status()));
         }
         for (Map.Entry<String, TalentDtos.TalentView> entry

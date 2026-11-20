@@ -147,9 +147,9 @@ class AbilityOwnershipFlowTest extends AbstractApiTest {
         // ④ creator_id 为空的历史行：店家一律 40302（空不是公共内容），管理员可改
         String legacyId = "it_legacy_skl_" + suffix;
         jdbc.update("insert into public.t_skill "
-                        + "(skill_id, creator_id, skill_name, skill_type, skill_level, status,"
+                        + "(skill_id, creator_id, skill_name, skill_type, status,"
                         + " created_at, updated_at) "
-                        + "values (?, null, ?, 'ACTIVE', 1, 'ENABLED', current_timestamp,"
+                        + "values (?, null, ?, 'ACTIVE', 'ENABLED', current_timestamp,"
                         + " current_timestamp)",
                 legacyId, "历史技能-" + suffix);
         assertThat(jdbc.queryForObject(
@@ -427,6 +427,7 @@ class AbilityOwnershipFlowTest extends AbstractApiTest {
         body.put("skillName", skillName);
         body.put("skillType", "ACTIVE");
         body.put("skillLevel", 1);
+        body.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1)));
         return body;
     }
 

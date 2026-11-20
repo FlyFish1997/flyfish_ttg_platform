@@ -54,6 +54,11 @@ public final class CharacterAbilityDtos {
      */
     public record SkillCostResult(
             String costType,
+            /** 数量口径（契约 §107）：FIXED / PERCENT。 */
+            String amountMode,
+            /** 定义里填的数量：FIXED 是件数、PERCENT 是百分比。 */
+            Integer costAmount,
+            /** 本次实际扣减的数量（PERCENT 已按上限折算并至少 1）。 */
             Integer amount,
             Integer before,
             Integer after,
@@ -136,7 +141,8 @@ public final class CharacterAbilityDtos {
             String skillId,
             String skillName,
             String skillType,
-            Integer skillLevel,
+            /** 技能基础伤害（契约 §107）：0~999；历史 NULL → 0。 */
+            Integer damageValue,
             String effectDesc,
             /** 消耗明细（契约 §39.6）：无行 = 空数组，按 `sortNo` 升序。 */
             List<SkillDtos.SkillCostView> costs,
@@ -165,7 +171,7 @@ public final class CharacterAbilityDtos {
                     row.getCharacterSkillId(), row.getSkillId(),
                     definition == null ? null : definition.skillName(),
                     definition == null ? null : definition.skillType(),
-                    definition == null ? null : definition.skillLevel(),
+                    definition == null ? null : definition.damageValue(),
                     definition == null ? null : definition.effectDesc(),
                     definition == null ? List.of() : definition.costs(),
                     definition == null ? null : definition.buffDurationRounds(),

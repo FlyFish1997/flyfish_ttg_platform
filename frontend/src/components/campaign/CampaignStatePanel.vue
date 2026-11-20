@@ -644,8 +644,9 @@ defineExpose({ reload: load })
             <span class="ability-name" data-testid="board-skill-name">
               {{ row.skillName || row.skillId }}
             </span>
-            <span class="ability-level" data-testid="board-skill-level">
-              等级 {{ nz(row.skillLevel) }}
+            <!-- 契约 §107：技能没有等级（skillLevel 已删除），改为显示「伤害」 -->
+            <span class="ability-level" data-testid="board-skill-damage">
+              伤害 {{ nz(row.damageValue) }}
             </span>
             <el-tag size="small" :type="skillStatusTag(row)" data-testid="board-skill-status">
               {{ skillStatusLabel(row) }}
@@ -724,7 +725,7 @@ defineExpose({ reload: load })
           </el-descriptions-item>
         </el-descriptions>
 
-        <!-- 技能详情（比天赋多「消耗点数 / 增益回合」） -->
+        <!-- 技能详情（比天赋多「伤害 / 消耗 / 增益回合」，且**没有等级**——契约 §107） -->
         <el-descriptions v-else-if="detailSkill" :column="1" border size="small">
           <el-descriptions-item label="名称">
             <span data-testid="board-ability-name">{{ detailSkill.skillName || detailSkill.skillId }}</span>
@@ -732,8 +733,8 @@ defineExpose({ reload: load })
           <el-descriptions-item label="类型">
             <span data-testid="board-ability-type">{{ skillTypeLabel(detailSkill) }}</span>
           </el-descriptions-item>
-          <el-descriptions-item label="等级">
-            <span data-testid="board-ability-level">{{ nz(detailSkill.skillLevel) }}</span>
+          <el-descriptions-item label="伤害">
+            <span data-testid="board-ability-damage">{{ nz(detailSkill.damageValue) }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="状态">
             <el-tag size="small" :type="skillStatusTag(detailSkill)">

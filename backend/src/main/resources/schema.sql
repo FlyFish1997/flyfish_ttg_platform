@@ -2439,6 +2439,7 @@ create table if not exists public.t_skill_cost (
     skill_id varchar(32),
     cost_type varchar(64),
     cost_amount int,
+    amount_mode varchar(16),
     item_id varchar(32),
     item_type varchar(64),
     sort_no int,
@@ -2450,7 +2451,8 @@ comment on table public.t_skill_cost is '技能消耗明细（一个技能可以
 comment on column public.t_skill_cost.skill_cost_id is '技能消耗行ID';
 comment on column public.t_skill_cost.skill_id is '技能ID（指向 T_SKILL.skill_id）';
 comment on column public.t_skill_cost.cost_type is '消耗类型（取字典 SKILL_COST_TYPE：生命值 / 精神值 / 职业点 / 心灵点 / 物品）';
-comment on column public.t_skill_cost.cost_amount is '每次施放消耗的数量（1~999；物品类型时是件数）';
+comment on column public.t_skill_cost.cost_amount is '每次施放消耗的数量：amount_mode = FIXED 时 1~999；= PERCENT 时是百分比 1~100';
+comment on column public.t_skill_cost.amount_mode is '数量口径（取字典 SKILL_COST_MODE：FIXED 固定数量 / PERCENT 按上限比例；只有生命值 / 精神值允许 PERCENT，为空按 FIXED 读）';
 comment on column public.t_skill_cost.item_id is '按具体物品消耗时填的物品ID（指向 T_ITEM.item_id；cost_type = ITEM 且按具体物品时必填，其余为空）';
 comment on column public.t_skill_cost.item_type is '按物品类型消耗时填的类型（取字典 ITEM_TYPE；cost_type = ITEM 且按类型时必填，其余为空；与 item_id 二选一）';
 comment on column public.t_skill_cost.sort_no is '排序号（保存时按提交顺序重排 0 起；列表与详情按它升序展示）';
@@ -2502,7 +2504,7 @@ create table if not exists public.t_skill (
     skill_name varchar(200),
     skill_desc varchar(2000),
     skill_type varchar(64),
-    skill_level int,
+    damage_value int,
     effect_desc varchar(2000),
     cost_desc varchar(500),
     buff_duration_rounds int,
@@ -2524,8 +2526,8 @@ comment on column public.t_skill.skill_id is '技能ID';
 comment on column public.t_skill.creator_id is '创建人（存用户表的 user_id；为空 = 管理员创建、或本列之前的历史技能，只有管理员能维护；店家只能维护自己创建的技能）';
 comment on column public.t_skill.skill_name is '技能名';
 comment on column public.t_skill.skill_desc is '技能描述';
-comment on column public.t_skill.skill_type is '技能类型码值（取字典 SKILL_TYPE；该类型项的 num_value 就是此类型允许的最高等级）';
-comment on column public.t_skill.skill_level is '技能等级（1 起；上限取类型字典项的 num_value，为空表示不限）';
+comment on column public.t_skill.skill_type is '技能类型码值（取字典 SKILL_TYPE：主动 / 被动；技能不再有等级）';
+comment on column public.t_skill.damage_value is '技能基础伤害（0~999；0 = 无基础伤害；只在「技能伤害」行动里作为基础伤害加入公式，施放增益不产伤害）';
 comment on column public.t_skill.effect_desc is '效果说明（规则相关，先用文本描述）';
 comment on column public.t_skill.cost_desc is '消耗说明（自由文本备注；数值消耗见 T_SKILL_COST，不参与自动扣除）';
 comment on column public.t_skill.buff_duration_rounds is '施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）';
@@ -3676,6 +3678,16 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_SKILL_COST_TYPE_ITEM', 'SKILL_COST_TYPE', 'ITEM', '物品', null, 5, 1, '#E6A23C', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_COST_TYPE' and item_code = 'ITEM');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_COST_MODE_FIXED', 'SKILL_COST_MODE', 'FIXED', '固定数量', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_COST_MODE' and item_code = 'FIXED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_COST_MODE_PERCENT', 'SKILL_COST_MODE', 'PERCENT', '按上限比例', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_COST_MODE' and item_code = 'PERCENT');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)

@@ -487,6 +487,9 @@ class SkillItemBuffDefinitionFlowTest extends AbstractApiTest {
         body.put("skillName", skillName);
         body.put("skillType", skillType);
         body.put("skillLevel", skillLevel);
+        if ("ACTIVE".equals(skillType)) {
+            body.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1)));
+        }
         return body;
     }
 

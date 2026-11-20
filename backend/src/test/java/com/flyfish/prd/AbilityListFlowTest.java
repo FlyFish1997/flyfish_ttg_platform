@@ -358,6 +358,7 @@ class AbilityListFlowTest extends AbstractApiTest {
         body.put("skillName", skillName);
         body.put("skillType", "ACTIVE");
         body.put("skillLevel", 1);
+        body.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1)));
         ResponseEntity<Map> resp = post("/api/skills", body, admin);
         assertThat(resp.getStatusCode()).as("建技能应当成功：%s", resp.getBody())
                 .isEqualTo(HttpStatus.OK);

@@ -603,9 +603,13 @@ class EffectiveAttrsFlowTest extends AbstractApiTest {
 
     private Map<String, Object> createSkill(String admin, String name, String skillType,
                                             List<Map<String, Object>> effects) {
-        return ok(post("/api/skills", body(
+        Map<String, Object> request = body(
                 "skillName", name, "skillType", skillType, "skillLevel", 1,
-                "effects", effects), admin), "建技能应当成功");
+                "effects", effects);
+        if ("ACTIVE".equals(skillType)) {
+            request.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1)));
+        }
+        return ok(post("/api/skills", request, admin), "建技能应当成功");
     }
 
     private String grantSkill(String token, String characterId, String skillId) {

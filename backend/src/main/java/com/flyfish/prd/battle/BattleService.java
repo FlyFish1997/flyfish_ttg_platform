@@ -888,7 +888,7 @@ public class BattleService {
 
             if (hit.hit()) {
                 // ---- 第 3 步：伤害 ----
-                int damageValue = modifiers.skillBaseDamage()          // 技能情况（技能自身基础伤害，本批 0）
+                int damageValue = skillBaseDamage(skillId)              // 技能自身基础伤害（契约 §107；0 = 无）
                         + modifiers.talentModifier()                   // 天赋修正（本批 0）
                         + modifiers.weaponModifier()                   // 武器修正（本批 0）
                         + attacker.strength() + attacker.spirit()      // 力量修正 + 精神修正
@@ -2514,7 +2514,7 @@ public class BattleService {
             action.setHitRoll(hit.hitRoll());
             action.setIsHit(hit.hit() ? 1 : 0);
             if (hit.hit()) {
-                int damageValue = modifiers.skillBaseDamage()
+                int damageValue = skillBaseDamage(skillId)
                         + modifiers.talentModifier()
                         + modifiers.weaponModifier()
                         + attacker.strength() + attacker.spirit()
@@ -4270,6 +4270,22 @@ public class BattleService {
                                          String characterName, LocalDateTime createdAt,
                                          int agility, int strength, int constitution,
                                          int charm, int spirit) {
+    }
+
+    /**
+     * 技能基础伤害（契约 §107）：读 `T_SKILL.damage_value`，`NULL` / 缺列按 **0** 读。
+     *
+     * 只在 `SKILL_DAMAGE` 的伤害公式里替换原先恒为 0 的「技能自身基础伤害」；
+     * `SKILL_CAST`（增益型施放）**不读它、不产伤害**。
+     */
+    private int skillBaseDamage(String skillId) {
+        List<Integer> values = jdbc.query(
+                "select damage_value from public.t_skill where skill_id = ?",
+                (rs, rowNum) -> rs.getObject(1, Integer.class), skillId);
+        if (values.isEmpty() || values.get(0) == null) {
+            return 0;
+        }
+        return values.get(0);
     }
 
     /**

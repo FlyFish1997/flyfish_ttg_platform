@@ -1848,7 +1848,9 @@ watch(
       <div class="host-row">
         <el-button disabled data-testid="board-host-skill-damage">技能伤害（待伤害公式批次）</el-button>
         <el-text size="small" type="info" data-testid="board-host-skill-damage-note">
-          技能伤害需要 skillId，而该技能必须是角色已装配的技能；伤害公式的基础伤害仍取 0。武器伤害已由批次 37 落地为真实行动。
+          技能伤害需要 skillId，而该技能必须是角色已装配的技能；伤害公式的**基础伤害**自批次 115（契约 §107）起取
+          技能定义里的「伤害」（`damageValue`，0~999），不再是 0。本页仍未提供该动作的入口（「施放技能」不产伤害）。
+          武器伤害已由批次 37 落地为真实行动。
         </el-text>
       </div>
     </div>

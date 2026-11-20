@@ -1234,6 +1234,25 @@
       ]
     },
     {
+      "_typeName": "技能消耗数量口径",
+      "_typeName注意": "T_SKILL_COST.amount_mode：FIXED = cost_amount 是固定数量（1~999）；PERCENT = cost_amount 是百分比（1~100），按生命值 / 精神值的**上限**向下取整、至少 1。只有 HEALTH / SPIRIT 两种消耗类型允许 PERCENT（契约 §107）。",
+      "dictType": "SKILL_COST_MODE",
+      "items": [
+        {
+          "itemCode": "FIXED",
+          "itemLabel": "固定数量",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "PERCENT",
+          "itemLabel": "按上限比例",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        }
+      ]
+    },
+    {
       "_typeName": "能力类型",
       "_typeName注意": "种族 / 职业自带能力清单与角色卡能力行的类型判别（T_RACE_ABILITY / T_PROFESSION_ABILITY 的 ability_type）。用一张关联表同时承载天赋与技能两种定义引用；ability_id 按它指向 T_TALENT 或 T_SKILL。",
       "dictType": "ABILITY_TYPE",

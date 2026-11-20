@@ -413,7 +413,8 @@ onMounted(() => {
                   {{ typeLabelOf(row) }}
                 </el-tag>
                 <span class="card-level" data-testid="ability-shop-skill-level">
-                  等级 {{ numText(row.abilityLevel) }}
+                  <!-- 契约 §107：技能没有等级；天赋才有 -->
+                  {{ row.abilityLevel == null ? '无等级' : '等级 ' + numText(row.abilityLevel) }}
                 </span>
               </div>
               <div class="card-prices" data-testid="ability-shop-skill-prices">{{ priceText(row) }}</div>
@@ -531,7 +532,9 @@ onMounted(() => {
         </el-table-column>
         <el-table-column label="等级" width="80">
           <template #default="{ row }">
-            <span data-testid="ability-grant-row-level">{{ numText(row.abilityLevel) }}</span>
+            <span data-testid="ability-grant-row-level">{{
+          row.abilityLevel == null ? '—' : numText(row.abilityLevel)
+        }}</span>
           </template>
         </el-table-column>
         <el-table-column label="已授予卡" min-width="160">
@@ -589,7 +592,7 @@ onMounted(() => {
         <el-form-item label="类型">
           <el-text data-testid="ability-shop-buy-type">{{ abilityTypeLabel(buyTarget.abilityType) }}</el-text>
           <el-text size="small" type="info" class="tip">
-            {{ typeLabelOf(buyTarget) }} · 等级 {{ numText(buyTarget.abilityLevel) }}
+            {{ typeLabelOf(buyTarget) }}{{ buyTarget.abilityLevel == null ? '' : ' · 等级 ' + numText(buyTarget.abilityLevel) }}
           </el-text>
         </el-form-item>
         <el-form-item label="计价货币" required>

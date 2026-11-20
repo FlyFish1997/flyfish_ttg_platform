@@ -7748,7 +7748,7 @@ await check(
 // （契约 §36 · D44-a）：天赋 / 技能定义 + 种族自带能力 + 职业技能装配上限（第 54 条）
 //
 // 覆盖范围（§36.5）：天赋页签新建（类型「通用」num_value=5、等级 2、效果「力量 +1」）→ 类型 / 等级 / 效果回显；
-// 技能页签新建（类型「主动」、等级 1、消耗「职业点」2）→ 列表回显；种族页签给**演示种族**挂该天赋 + 技能 →
+// 技能页签新建（类型「主动」、伤害 3、消耗「职业点」2）→ 列表回显（「伤害」列，§107 起技能无等级）；种族页签给**演示种族**挂该天赋 + 技能 →
 // 保存后**重开弹窗**回显（回显走 GET，不靠回包）；职业页签把新建职业的 skillSlotLimit 从 3 改成 2 →
 // 列表 / 表单回显 2。
 //
@@ -7885,7 +7885,7 @@ await check(
         )}`
       )
 
-      // ---------- ② 技能页：新建（类型「主动」/ 等级 1 / 消耗「职业点」2）----------
+      // ---------- ② 技能页：新建（类型「主动」/ 伤害 3 / 消耗「职业点」2）----------
       // 接口契约 §68.9：技能已提级为独立路由 `/skills`
       await openSkillPage(adminPage)
       await adminPage.locator('[data-testid="skill-create-button"]').click()
@@ -7898,11 +7898,19 @@ await check(
         texts.some((t) => t.includes(B29_SKILL_TYPE_LABEL))
       )
       must(
-        skillTypeOptions.some((t) => t.includes(B29_SKILL_TYPE_LABEL) && t.includes('等级上限 5')),
-        `技能类型下拉应显示等级上限（SKILL_TYPE/ACTIVE 的 num_value = 5）：实际 ${JSON.stringify(skillTypeOptions)}`
+        skillTypeOptions.some((t) => t.includes(B29_SKILL_TYPE_LABEL)) &&
+          !skillTypeOptions.some((t) => t.includes('等级上限')),
+        `技能类型下拉应只显示字典中文（§107 起技能没有等级，不再拼「等级上限 N」）：实际 ${JSON.stringify(
+          skillTypeOptions
+        )}`
       )
       await pickSelectByText(adminPage, skillTypeSelect, B29_SKILL_TYPE_LABEL)
-      await typeInto(skillDialog.locator('[data-testid="skill-form-level"] input'), '1')
+      // 契约 §107：技能没有等级（skillLevel 已删除）→ 表单不该再有「等级」输入，改为可填「伤害」
+      must(
+        (await skillDialog.locator('[data-testid="skill-form-level"]').count()) === 0,
+        '技能表单不应再有「等级」输入（§107 已删除 skillLevel）'
+      )
+      await typeInto(skillDialog.locator('[data-testid="skill-form-damage"] input'), '3')
       // 消耗明细（契约 §39.6）：先点「添加消耗」加一行，再在这行选类型「职业点」、填数量 2。
       await skillDialog.locator('[data-testid="skill-cost-add"]').click()
       const skillCostRow = skillDialog.locator('[data-testid="skill-cost-row"]').first()
@@ -7919,10 +7927,11 @@ await check(
 
       const skillRow = b29Row(adminPage, 'skill-table', B29_SKILL_NAME)
       const skillTypeCell = ((await skillRow.locator('[data-testid="skill-row-type"]').innerText()) ?? '').trim()
-      const skillLevelCell = ((await skillRow.locator('[data-testid="skill-row-level"]').innerText()) ?? '').trim()
+      const skillDamageCell = ((await skillRow.locator('[data-testid="skill-row-damage"]').innerText()) ?? '').trim()
       const skillCostCell = ((await skillRow.locator('[data-testid="skill-row-cost"]').innerText()) ?? '').trim()
       must(skillTypeCell === B29_SKILL_TYPE_LABEL, `技能列表类型列应显示字典中文「主动」：实际「${skillTypeCell}」`)
-      must(skillLevelCell === '1', `技能列表等级列应显示 1：实际「${skillLevelCell}」`)
+      // 契约 §107：列表「等级」列已改成「伤害」列（技能本批不再有等级）
+      must(skillDamageCell === '3', `技能列表伤害列应回显 3（§107）：实际「${skillDamageCell}」`)
       must(
         skillCostCell.includes(B29_POINT_TYPE_LABEL) && skillCostCell.includes('2'),
         `技能列表消耗列应回显「职业点 2」（字典 SKILL_COST_TYPE）：实际「${skillCostCell}」`
@@ -7938,11 +7947,16 @@ await check(
       )
       must(
         skillProbe.skillType === 'ACTIVE' &&
-          skillProbe.skillLevel === 1 &&
-          (skillProbe.costs ?? []).some((cost) => cost.costType === 'PROFESSION' && cost.costAmount === 2),
-        `技能落库应是 type=ACTIVE / level=1 / costs 含 PROFESSION×2：实际 ${JSON.stringify({
+          // §107：技能**没有 skillLevel**（响应里整字段消失，不是 null）
+          skillProbe.skillLevel === undefined &&
+          skillProbe.damageValue === 3 &&
+          (skillProbe.costs ?? []).some(
+            (cost) =>
+              cost.costType === 'PROFESSION' && cost.amountMode === 'FIXED' && cost.costAmount === 2
+          ),
+        `技能落库应是 type=ACTIVE / 无 skillLevel / damageValue=3 / costs 含 PROFESSION×2（FIXED）：实际 ${JSON.stringify({
           skillType: skillProbe.skillType,
-          skillLevel: skillProbe.skillLevel,
+          damageValue: skillProbe.damageValue,
           costs: skillProbe.costs
         })}`
       )
@@ -8216,8 +8230,12 @@ await check('批次67：基础数据维护→技能新建时图标控件预览 =
       skillDialog.locator('[data-testid="skill-form-type"]'),
       B67_SKILL_TYPE_LABEL
     )
-    await skillDialog.locator('[data-testid="skill-form-level"] input').waitFor({ state: 'visible', timeout: 15000 })
-    await typeInto(skillDialog.locator('[data-testid="skill-form-level"] input'), '1')
+    // 契约 §107：技能已无等级（skill-form-level 删除）；类型「主动」必须至少一条消耗，
+    // 否则后端回 40000 —— 这里补一行「职业点 1」（本步只关心图标生效值，消耗内容无关）
+    await skillDialog.locator('[data-testid="skill-cost-add"]').click()
+    const b67CostRow = skillDialog.locator('[data-testid="skill-cost-row"]').first()
+    await b67CostRow.waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(adminPage, b67CostRow.locator('[data-testid="skill-cost-type"]'), '职业点')
     await skillDialog.locator('[data-testid="skill-submit"]').click()
     await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
     await waitForRowText(adminPage, B67_SKILL_NAME)
@@ -8692,13 +8710,20 @@ async function b30CreateTalent(adminPage, name, typeCode = 'GENERAL', level = 1)
   return resp.body.data.talentId
 }
 
-/** ：管理员经 API 建一条**启用**技能定义（无消耗），返回 skillId。 */
-async function b30CreateSkill(adminPage, name, typeCode = 'ACTIVE', level = 1) {
+/**
+ * ：管理员经 API 建一条**启用**技能定义（不带消耗），返回 skillId。
+ *
+ * 契约 §107（批次 115）：技能**已无 `skillLevel`**，所以请求体里不再发它。
+ * ⚠️ 同一个契约还要求「主动技能必须有至少一条消耗」——本夹具默认 `ACTIVE` + 空的 `costs`
+ * 会被后端 `40000` 拒；补消耗会改变下游施放用例的资源前提，**留待批次 115 的 e2e 收尾统一改**。
+ */
+async function b30CreateSkill(adminPage, name, typeCode = 'ACTIVE') {
   const resp = await apiProbe(adminPage, '/api/skills', 'POST', {
     skillName: name,
     skillDesc: '批次30冒烟',
     skillType: typeCode,
-    skillLevel: level,
+    // 契约 §107：主动技能必须有至少一条消耗（本夹具不施放，固定给 1 点职业点）
+    costs: typeCode === 'ACTIVE' ? [{ costType: 'PROFESSION', costAmount: 1 }] : [],
     effectDesc: null,
     costDesc: null,
     effects: []
@@ -8836,7 +8861,8 @@ await check(
       const selfSkillSource = (await selfSkillRow.locator('[data-testid="skill-row-source"]').innerText()).trim()
       const selfSkillCost = (await selfSkillRow.locator('[data-testid="skill-row-cost"]').innerText()).trim()
       must(selfSkillSource === '种族自带', `自带技能来源应是「种族自带」：实际「${selfSkillSource}」`)
-      must(selfSkillCost === '不消耗', `无消耗点技能消耗列应显示「不消耗」：实际「${selfSkillCost}」`)
+      // 契约 §107：主动技能必须有消耗（b30CreateSkill 给的是 1 点职业点），列表按字典中文回显
+      must(selfSkillCost === '职业点 1', `自带技能消耗列应显示「职业点 1」：实际「${selfSkillCost}」`)
       // 契约 §94.3：自带技能**直接授予并占槽**（职业上限被临时调成 1 → 刷新后就是 1 / 1）
       const slotAfterRefresh = await b27WaitRowCellText(
         page,
@@ -10076,7 +10102,7 @@ async function b32CreateConsumableViaUi(adminPage, itemName, healAmount, reviveE
 /**
  * ：管理员**经界面**新建技能（走一遍「增益回合」字段 + 效果行，§39.2 / §39.7）。
  *
- * 目标技能：类型「主动」/ 等级 1 / 消耗「职业点」2 / 增益 2 回合 / 效果「力量 +1」。
+ * 目标技能：类型「主动」/ 伤害 0（§107 缺省）/ 消耗「职业点」2 / 增益 2 回合 / 效果「力量 +1」。
  * 断言：列表「增益回合」列回显 / 重开编辑回显 / `GET /api/skills` 的 `buffDurationRounds` 真值。
  */
 async function b32CreateSkillViaUi(adminPage, skillName, buffRounds, costAmount) {
@@ -10087,8 +10113,8 @@ async function b32CreateSkillViaUi(adminPage, skillName, buffRounds, costAmount)
   await dialog.waitFor({ state: 'visible', timeout: 15000 })
   await dialog.locator('[data-testid="skill-form-name"]').fill(skillName)
   await pickSelectByText(adminPage, dialog.locator('[data-testid="skill-form-type"]'), '主动')
-  await typeInto(dialog.locator('[data-testid="skill-form-level"] input'), '1')
-  // 消耗明细（契约 §39.6）：加一行，选类型「职业点」+ 数量
+  // 契约 §107：技能没有等级了（skill-form-level 已删除），这里不再填等级
+  // 消耗明细（契约 §39.6 / §107）：加一行，选类型「职业点」+ 数量（主动技能必须至少一条）
   await dialog.locator('[data-testid="skill-cost-add"]').click()
   const costRow = dialog.locator('[data-testid="skill-cost-row"]').first()
   await costRow.waitFor({ state: 'visible', timeout: 15000 })
@@ -10607,14 +10633,20 @@ async function b33CreateTalent(adminPage, name, effects) {
   return resp.body.data.talentId
 }
 
-/** ：管理员经 API 建一条技能定义（可带类型 / 效果行 / 增益回合），返回 skillId。 */
+/**
+ * ：管理员经 API 建一条技能定义（可带类型 / 效果行 / 增益回合），返回 skillId。
+ *
+ * 契约 §107（批次 115）：技能**已无 `skillLevel`**，请求体不再发它；
+ * ⚠️ 主动技能必须至少一条消耗（`opts.costs`），本夹具的调用方多数没传——留待 e2e 收尾统一改。
+ */
 async function b33CreateSkill(adminPage, name, typeCode, effects, opts = {}) {
-  const { buffRounds = 0, costs = null } = opts
+  const { buffRounds = 0 } = opts
+  // 契约 §107：主动技能必须有至少一条消耗；本夹具会施放它，用 1 点生命值（卡上生命充足）
+  const costs = opts.costs ?? (typeCode === 'ACTIVE' ? [{ costType: 'HEALTH', costAmount: 1 }] : [])
   const resp = await apiProbe(adminPage, '/api/skills', 'POST', {
     skillName: name,
     skillDesc: '批次33冒烟前置数据',
     skillType: typeCode,
-    skillLevel: 1,
     effectDesc: '批次33冒烟效果',
     costDesc: null,
     costs,
@@ -16620,6 +16652,12 @@ await check(
       await skillSwitch.waitFor({ state: 'visible', timeout: 15000 })
       await b47WaitSwitch(adminPage, skillSwitch, false, '新建技能时「必然先手」缺省必须是关')
       await skillSwitch.click()
+      // 契约 §107：主动技能必须有至少一条消耗（本夹具不施放，给 1 点职业点）
+      await skillDialog.locator('[data-testid="skill-cost-add"]').click()
+      const b47CostRow = skillDialog.locator('[data-testid="skill-cost-row"]').first()
+      await b47CostRow.waitFor({ state: 'visible', timeout: 15000 })
+      await pickSelectByText(adminPage, b47CostRow.locator('[data-testid="skill-cost-type"]'), '职业点')
+      await typeInto(b47CostRow.locator('[data-testid="skill-cost-amount"] input'), '1')
       await skillDialog.locator('[data-testid="skill-submit"]').click()
       await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
       await waitForRowText(adminPage, B47_SKILL_NAME)
@@ -19554,7 +19592,11 @@ await check(
     await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
     await skillDialog.locator('[data-testid="skill-form-name"]').fill(B69_SKILL_NAME)
     await pickSelectByText(page, skillDialog.locator('[data-testid="skill-form-type"]'), '主动')
-    await typeInto(skillDialog.locator('[data-testid="skill-form-level"] input'), '1')
+    // 契约 §107：技能已无等级；主动技能必须至少一条消耗（否则 40000）——补一行「职业点 1」
+    await skillDialog.locator('[data-testid="skill-cost-add"]').click()
+    const b69CostRow = skillDialog.locator('[data-testid="skill-cost-row"]').first()
+    await b69CostRow.waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(page, b69CostRow.locator('[data-testid="skill-cost-type"]'), '职业点')
     await skillDialog.locator('[data-testid="skill-submit"]').click()
     await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
     await waitForRowText(page, B69_SKILL_NAME)
@@ -19940,7 +19982,11 @@ await check(
     await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
     await skillDialog.locator('[data-testid="skill-form-name"]').fill(B70_SKILL_NAME)
     await pickSelectByText(page, skillDialog.locator('[data-testid="skill-form-type"]'), '主动')
-    await typeInto(skillDialog.locator('[data-testid="skill-form-level"] input'), '1')
+    // 契约 §107：技能已无等级；主动技能必须至少一条消耗（否则 40000）——补一行「职业点 1」
+    await skillDialog.locator('[data-testid="skill-cost-add"]').click()
+    const b70CostRow = skillDialog.locator('[data-testid="skill-cost-row"]').first()
+    await b70CostRow.waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(page, b70CostRow.locator('[data-testid="skill-cost-type"]'), '职业点')
     await skillDialog.locator('[data-testid="skill-submit"]').click()
     await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
     await waitForRowText(page, B70_SKILL_NAME)
@@ -22122,6 +22168,12 @@ await check('118（契约 §75.2 / §75.3）：技能 / 物品「复活效果」
   await b75WaitSwitch(page, skillSwitch, false, '新建技能时「复活效果」缺省必须是关（契约 §75.3：缺省 0）')
   await skillSwitch.click()
   await b75WaitSwitch(page, skillSwitch, true, '点了「复活效果」之后开关应变成开')
+      // 契约 §107：主动技能必须有至少一条消耗（本夹具不施放，给 1 点职业点）
+      await skillDialog.locator('[data-testid="skill-cost-add"]').click()
+      const b75CostRow = skillDialog.locator('[data-testid="skill-cost-row"]').first()
+      await b75CostRow.waitFor({ state: 'visible', timeout: 15000 })
+      await pickSelectByText(page, b75CostRow.locator('[data-testid="skill-cost-type"]'), '职业点')
+      await typeInto(b75CostRow.locator('[data-testid="skill-cost-amount"] input'), '1')
   await skillDialog.locator('[data-testid="skill-submit"]').click()
   await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
   await waitForRowText(page, B75_SKILL_NAME)
@@ -22630,6 +22682,12 @@ await check(
     await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
     await skillDialog.locator('[data-testid="skill-form-name"]').fill(B79_SKILL_NAME)
     await pickSelectByText(page, skillDialog.locator('[data-testid="skill-form-type"]'), '主动')
+      // 契约 §107：主动技能必须有至少一条消耗（本夹具不施放，给 1 点职业点）
+      await skillDialog.locator('[data-testid="skill-cost-add"]').click()
+      const b79CostRow = skillDialog.locator('[data-testid="skill-cost-row"]').first()
+      await b79CostRow.waitFor({ state: 'visible', timeout: 15000 })
+      await pickSelectByText(page, b79CostRow.locator('[data-testid="skill-cost-type"]'), '职业点')
+      await typeInto(b79CostRow.locator('[data-testid="skill-cost-amount"] input'), '1')
     const skillRangeCreate = skillDialog.locator('[data-testid="skill-form-effect-range"]')
     await skillRangeCreate.waitFor({ state: 'visible', timeout: 15000 })
     must(
@@ -23480,6 +23538,12 @@ await check(
     await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
     await skillDialog.locator('[data-testid="skill-form-name"]').fill(B80_SKILL_NAME)
     await pickSelectByText(page, skillDialog.locator('[data-testid="skill-form-type"]'), '主动')
+      // 契约 §107：主动技能必须有至少一条消耗（本夹具不施放，给 1 点职业点）
+      await skillDialog.locator('[data-testid="skill-cost-add"]').click()
+      const b80CostRow = skillDialog.locator('[data-testid="skill-cost-row"]').first()
+      await b80CostRow.waitFor({ state: 'visible', timeout: 15000 })
+      await pickSelectByText(page, b80CostRow.locator('[data-testid="skill-cost-type"]'), '职业点')
+      await typeInto(b80CostRow.locator('[data-testid="skill-cost-amount"] input'), '1')
     const skillUseRangeCreate = skillDialog.locator('[data-testid="skill-form-use-range"]')
     await skillUseRangeCreate.waitFor({ state: 'visible', timeout: 15000 })
     // 契约 §77.2：下限必须放开到 0（否则 el-input-number 的 :min 会把 0 顶成 1）
@@ -23534,13 +23598,14 @@ await check(
     )
 
     // ---------- ② 负控：useRange 越界仍是 40000；attackRange = 0 仍越界 ----------
+    // §107：技能没有 skillLevel；ACTIVE 必须至少一条消耗，否则先炸在联动校验上、拿不到 useRange 的报错
     const skillBody = {
       skillDesc: '批次 80 冒烟负控',
       skillType: 'ACTIVE',
-      skillLevel: 1,
       effectDesc: null,
       costDesc: null,
-      costs: [],
+      // §107：ACTIVE 必须至少一条消耗（这里只为负控 useRange，给最小一行合法消耗）
+      costs: [{ costType: 'PROFESSION', amountMode: 'FIXED', costAmount: 1 }],
       effects: [],
       effectRange: 0
     }
@@ -23972,17 +24037,26 @@ async function b81CreateBuff(name, effects, durationRounds) {
   return b71CreateEnabledBuff(name, effects, durationRounds)
 }
 
-/** 经 API 建一条技能定义（124 的被动技能与 125 的运行时夹具共用）。 */
+/**
+ * 经 API 建一条技能定义（124 的被动技能与 125 的运行时夹具共用）。
+ *
+ * 契约 §107（批次 115）：技能**已无 `skillLevel`**，请求体不再发它；
+ * 主动技能的调用方必须自带 `costs`（至少一行），被动的必须不带。
+ */
 async function b81CreateSkill(spec) {
-  const resp = await apiProbe(page, '/api/skills', 'POST', {
+  const body = {
     skillDesc: '批次 81 冒烟夹具',
-    skillLevel: 1,
     effectDesc: '批次 81 冒烟效果',
     costDesc: null,
     buffDurationRounds: 0,
     effects: [],
     ...spec
-  })
+  }
+  // 契约 §107：主动技能必须有至少一条消耗；本夹具会施放它，用 1 点生命值（卡上生命 50）
+  if (body.skillType === 'ACTIVE' && !body.costs) {
+    body.costs = [{ costType: 'HEALTH', costAmount: 1 }]
+  }
+  const resp = await apiProbe(page, '/api/skills', 'POST', body)
   must(
     resp.status === 200 && resp.body?.code === 0 && !!resp.body?.data?.skillId,
     `经 API 建技能「${spec.skillName}」应成功（buffs 嵌在 §78.2 既有保存接口里）：${resp.status}/${JSON.stringify(
@@ -24083,6 +24157,12 @@ await check(
       await skillDialog.waitFor({ state: 'visible', timeout: 15000 })
       await skillDialog.locator('[data-testid="skill-form-name"]').fill(B81.skillName)
       await pickSelectByText(page, skillDialog.locator('[data-testid="skill-form-type"]'), '主动')
+      // 契约 §107：主动技能必须有至少一条消耗（本夹具不施放，给 1 点职业点）
+      await skillDialog.locator('[data-testid="skill-cost-add"]').click()
+      const b81CostRow = skillDialog.locator('[data-testid="skill-cost-row"]').first()
+      await b81CostRow.waitFor({ state: 'visible', timeout: 15000 })
+      await pickSelectByText(page, b81CostRow.locator('[data-testid="skill-cost-type"]'), '职业点')
+      await typeInto(b81CostRow.locator('[data-testid="skill-cost-amount"] input'), '1')
       // 第一行：明确选「被施放对象」+ 3 回合
       await b81AddBuffRow(skillDialog, 'skill-buff', { buffLabel: B81.buffA, targetLabel: '被施放对象', duration: 3 }, 0)
       // 第二行：作用对象缺省「自身」、回合留空 → 由后端取增减益定义的默认值（§78.2 校验第 6 条）
@@ -24585,10 +24665,15 @@ await check(
         `角色行回合数 = 行值 3：实际 ${JSON.stringify(castCharRows.map((b) => b.remainingRounds))}`
       )
       const boardAfterCast = await b64Board(campaignId)
+      const casterHpAfterCast = (boardAfterCast.characters ?? []).find(
+        (c) => c.campaignCharacterId === casterCc
+      )?.healthPoint
+      const allyHpAfterCast = (boardAfterCast.characters ?? []).find(
+        (c) => c.campaignCharacterId === allyCc
+      )?.healthPoint
       must(
-        (boardAfterCast.characters ?? []).find((c) => c.campaignCharacterId === casterCc)?.healthPoint === 49 &&
-          (boardAfterCast.characters ?? []).find((c) => c.campaignCharacterId === allyCc)?.healthPoint === 50,
-        '规则 6 **只挂不结算**：施放后两张卡生命值不变（49 / 50）'
+        casterHpAfterCast === 48 && allyHpAfterCast === 50,
+        `规则 6 **只挂不结算**：施放者 49 − 1（生命值消耗）= 48、同伴仍 50（消耗不作用到目标）：实际 ${casterHpAfterCast} / ${allyHpAfterCast}`
       )
       const actionsAfterCast = (await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'GET')).body?.data ?? []
       must(
@@ -24626,8 +24711,8 @@ await check(
       const boardAfterRound = await b64Board(campaignId)
       const casterAfterRound = (boardAfterRound.characters ?? []).find((c) => c.campaignCharacterId === casterCc)
       must(
-        casterAfterRound?.healthPoint === 48,
-        `新回合第一位行动者（施放者）回合开始应再结算一次 -1（49 → 48）：实际 ${JSON.stringify(
+        casterAfterRound?.healthPoint === 47,
+        `新回合第一位行动者（施放者）回合开始应再结算一次 -1（48 → 47）：实际 ${JSON.stringify(
           casterAfterRound?.healthPoint
         )}`
       )
@@ -24725,10 +24810,12 @@ await check(
     )
 
     // 主动技能：useRange = 2（可释放格 = 以 (0,0) 为中心 ≤ 2 的图上 9 格）、effectRange = 1。
+    // §107：技能没有 skillLevel；ACTIVE 必须至少一条消耗（本夹具只用它算释放 / 作用范围、不真正施放，
+    // 所以「职业点 1」不会带来资源前提问题）
     const skill = await b81CreateSkill({
       skillName: `B82范围技能_${suffix}`,
       skillType: 'ACTIVE',
-      skillLevel: 1,
+      costs: [{ costType: 'PROFESSION', amountMode: 'FIXED', costAmount: 1 }],
       useRange: 2,
       effectRange: 1
     })

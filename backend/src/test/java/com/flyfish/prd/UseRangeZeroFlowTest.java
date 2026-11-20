@@ -585,6 +585,7 @@ class UseRangeZeroFlowTest extends AbstractApiTest {
         body.put("skillName", name);
         body.put("skillType", "ACTIVE");
         body.put("skillLevel", 1);
+        body.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1)));
         return body;
     }
 

@@ -13,9 +13,8 @@ import java.time.LocalDateTime;
  *
  * 三条要读的口径（契约 §36.2 / §36.3）：
  *
- * 1. `skill_type` 取字典 {@code SKILL_TYPE}，`skill_level` 从 1 起；
- *    **等级上限不在表上**：它是「类型字典项」的 `num_value`（为空 = 不限）——
- *    应用层校验第 51 条的落点（与天赋同一条规则）。
+ * 1. `skill_type` 取字典 {@code SKILL_TYPE}（主动 / 被动）；**技能没有等级**（2026-11-20
+ *    批次 115 起取消：等级列已删，类型字典项的 `num_value` 不再作为技能等级上限）。
  * 2. 消耗**不在本表**：一个技能可挂多条消耗（生命值 / 精神值 / 职业点 / 心灵点 / 物品），
  *    存在 {@code T_SKILL_COST}（契约 §39.6，见 {@link SkillCostEntity}）。旧的两列
  *    `cost_point_type` / `cost_amount` 已迁移并删除——**单一来源**。
@@ -57,9 +56,12 @@ public class SkillEntity {
     @Column(name = "SKILL_TYPE", length = 64)
     private String skillType;
 
-    /** 1 起；上限取类型字典项的 `num_value`（为空 = 不限）。 */
-    @Column(name = "SKILL_LEVEL")
-    private Integer skillLevel;
+    /**
+     * 技能基础伤害（契约 §107）：**0~999**；`0` = 无基础伤害。只在「技能伤害」（`SKILL_DAMAGE`）
+     * 行动里作为基础伤害加入公式；「施放技能」（`SKILL_CAST`）仍只生成增益、不产伤害。
+     */
+    @Column(name = "DAMAGE_VALUE")
+    private Integer damageValue;
 
     /** 效果说明（规则相关，先用文本描述；数值部分在 {@code T_ATTR_VALUE}）。 */
     @Column(name = "EFFECT_DESC", length = 2000)
@@ -210,12 +212,12 @@ public class SkillEntity {
         this.skillType = skillType;
     }
 
-    public Integer getSkillLevel() {
-        return skillLevel;
+    public Integer getDamageValue() {
+        return damageValue;
     }
 
-    public void setSkillLevel(Integer skillLevel) {
-        this.skillLevel = skillLevel;
+    public void setDamageValue(Integer damageValue) {
+        this.damageValue = damageValue;
     }
 
     public String getEffectDesc() {

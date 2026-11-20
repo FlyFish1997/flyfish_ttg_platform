@@ -222,7 +222,7 @@ public class McpCreateTools {
     public String createSkill(McpToolInputs.CreateSkillInput input) {
         assertShopRole();
         SkillDtos.SaveSkillRequest request = new SkillDtos.SaveSkillRequest(
-                input.skillName(), input.skillDesc(), input.skillType(), input.skillLevel(),
+                input.skillName(), input.skillDesc(), input.skillType(), input.damageValue(),
                 input.effectDesc(), input.costDesc(), skillCosts(input.costs()),
                 input.buffDurationRounds(), input.firstStrike(), input.reviveEffect(),
                 input.useRange(), input.effectRange(), input.iconUrl(),
@@ -256,7 +256,7 @@ public class McpCreateTools {
     private static List<SkillDtos.SaveSkillCostItem> skillCosts(List<McpToolInputs.SkillCostInput> costs) {
         return costs == null ? null : costs.stream()
                 .map(cost -> new SkillDtos.SaveSkillCostItem(cost.costType(), cost.costAmount(),
-                        cost.itemId(), cost.itemType()))
+                        cost.amountMode(), cost.itemId(), cost.itemType()))
                 .toList();
     }
 

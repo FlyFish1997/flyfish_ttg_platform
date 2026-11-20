@@ -937,6 +937,17 @@ public class CampaignSnapshotManager {
     }
 
     /**
+     * （D95 双轨）读**精神值上限**：NPC 读副本 `max_spirit`、玩家读实际卡 `max_spirit_point`。
+     * 技能消耗的「按上限比例」用它（契约 §107），与 {@link #maxHealthOf} 同一分流点。
+     */
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
+    public Integer maxSpiritOf(String campaignCharacterId) {
+        EffectiveCard card = requireCard(campaignCharacterId);
+        return card.kind() == EffectiveCard.Kind.SNAPSHOT
+                ? card.snapshot().getMaxSpirit() : card.actual().getMaxSpiritPoint();
+    }
+
+    /**
      * （D95 双轨）读一类**点数**（`PROFESSION` / `SPIRIT` / `MIND`）：NPC 读副本、玩家读实际卡。
      *
      * 只有这三类经本方法——它们是「战役内会被扣 / 回满」的资源；基础五项属性不在此列

@@ -607,9 +607,13 @@ class CharacterCapFormulaFlowTest extends AbstractApiTest {
 
     private String createSkill(String adminToken, String name, String skillType,
                                List<Map<String, Object>> effects) {
-        ResponseEntity<Map> resp = post("/api/skills", body(
+        Map<String, Object> request = body(
                 "skillName", name + "_" + suffix, "skillType", skillType, "skillLevel", 1,
-                "effects", effects), adminToken);
+                "effects", effects);
+        if ("ACTIVE".equals(skillType)) {
+            request.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1)));
+        }
+        ResponseEntity<Map> resp = post("/api/skills", request, adminToken);
         assertThat(resp.getStatusCode()).as("建技能应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         return data(resp).get("skillId").toString();
     }

@@ -250,7 +250,7 @@ public class AbilityShopService {
             SkillDtos.SkillView view = entry.getValue();
             definitions.put(TYPE_SKILL + "|" + entry.getKey(), new AbilityDefinition(
                     TYPE_SKILL, view.skillId(), view.skillName(), view.iconUrl(),
-                    view.iconIsDefault(), view.skillLevel(), view.skillType(),
+                    view.iconIsDefault(), null, view.skillType(),
                     view.creatorId(), view.status()));
         }
         return definitions;

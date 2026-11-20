@@ -58,6 +58,12 @@ public class SkillCastService {
     /** 精神值也是可扣的当前值池（契约 §39.6；战役内走镜像双轨）。 */
     private static final String POINT_SPIRIT = "SPIRIT";
 
+    /** 消耗类型「生命值 / 精神值」（契约 §107：只有这两种允许按上限比例）。 */
+    private static final String COST_TYPE_HEALTH = "HEALTH";
+
+    /** 数量口径「按上限比例」（契约 §107）。 */
+    private static final String COST_MODE_PERCENT = "PERCENT";
+
     /**
      * 字典 {@code SKILL_TYPE} 的「被动」（§40.4 第 7 条）：
      * **被动技能装配即生效，不得施放**——放进来就 `40938`（`SKILL_NOT_CASTABLE`）。
@@ -390,6 +396,8 @@ public class SkillCastService {
         for (CharacterAbilityDtos.SkillCostResult cost : info.costs()) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("costType", cost.costType());
+            item.put("amountMode", cost.amountMode());
+            item.put("costAmount", cost.costAmount());
             item.put("amount", cost.amount());
             item.put("before", cost.before());
             item.put("after", cost.after());
@@ -495,9 +503,9 @@ public class SkillCastService {
         LocalDateTime now = LocalDateTime.now();
         List<CharacterAbilityDtos.SkillCostResult> results = new ArrayList<>(rows.size());
         for (CostRow row : rows) {
-            int amount = row.costAmount() == null ? 0 : row.costAmount();
+            int amount = resolveCostAmount(characterId, campaignCharacterId, row, inCampaign);
             if (amount <= 0) {
-                continue;   // 脏数据：0 数量不扣也不报（保存侧已拦 1~999）
+                continue;   // 脏数据：0 数量不扣也不报（保存侧已拦 1~999 / 1~100）
             }
             switch (row.costType()) {
                 case "PROFESSION", "MIND", "SPIRIT" -> {
@@ -513,7 +521,8 @@ public class SkillCastService {
                     int after = before - amount;
                     writePoint(characterId, campaignCharacterId, column, after, now);
                     results.add(new CharacterAbilityDtos.SkillCostResult(
-                            row.costType(), amount, before, after, null, null, null));
+                            row.costType(), row.amountMode(), row.costAmount(), amount,
+                            before, after, null, null, null));
                 }
                 case "HEALTH" -> {
                     int before = inCampaign
@@ -532,14 +541,16 @@ public class SkillCastService {
                                 + " where character_id = ?", after, now, characterId);
                     }
                     results.add(new CharacterAbilityDtos.SkillCostResult(
-                            row.costType(), amount, before, after, null, null, null));
+                            row.costType(), row.amountMode(), row.costAmount(), amount,
+                            before, after, null, null, null));
                 }
                 case "ITEM" -> {
                     ItemCandidate candidate = resolveItem(characterId, row, picked.get(row.skillCostId()));
                     int before = candidate.quantity();
                     consumeItem(candidate, amount, now);
                     results.add(new CharacterAbilityDtos.SkillCostResult(
-                            row.costType(), amount, before, before - amount,
+                            row.costType(), row.amountMode(), row.costAmount(), amount,
+                            before, before - amount,
                             candidate.itemId(), candidate.itemName(), candidate.characterItemId()));
                 }
                 default -> throw new BizException(ErrorCode.PARAM_INVALID,
@@ -563,12 +574,13 @@ public class SkillCastService {
     /** 一个技能的消耗行（按 `sort_no` 升序；没有行 = 不消耗）。 */
     private List<CostRow> costRows(String skillId) {
         return jdbc.query(
-                "select skill_cost_id, cost_type, cost_amount, item_id, item_type"
+                "select skill_cost_id, cost_type, cost_amount, amount_mode, item_id, item_type"
                         + " from public.t_skill_cost where skill_id = ?"
                         + " order by sort_no, skill_cost_id",
                 (rs, rowNum) -> new CostRow(rs.getString("skill_cost_id"),
                         rs.getString("cost_type"), rs.getObject("cost_amount", Integer.class),
-                        rs.getString("item_id"), rs.getString("item_type")),
+                        rs.getString("amount_mode"), rs.getString("item_id"),
+                        rs.getString("item_type")),
                 skillId);
     }
 
@@ -648,6 +660,33 @@ public class SkillCastService {
         }
     }
 
+    /**
+     * 一条消耗行的**实际扣减数量**（契约 §107）：
+     *
+     * - `FIXED`：定义值原样（1~999）；
+     * - `PERCENT`：按**上限**折算——`floor(上限 × 百分比 / 100)`，**至少 1**；
+     *   上限走双轨（NPC 读副本、玩家读实际卡），与扣减本身同一口径。
+     */
+    private int resolveCostAmount(String characterId, String campaignCharacterId, CostRow row,
+                                  boolean inCampaign) {
+        int raw = row.costAmount() == null ? 0 : row.costAmount();
+        if (!COST_MODE_PERCENT.equals(row.amountMode())) {
+            return raw;
+        }
+        String capColumn = COST_TYPE_HEALTH.equals(row.costType())
+                ? "max_health_point" : "max_spirit_point";
+        int max = inCampaign
+                ? (COST_TYPE_HEALTH.equals(row.costType())
+                        ? nz(campaignSnapshotManager.maxHealthOf(campaignCharacterId))
+                        : nz(campaignSnapshotManager.maxSpiritOf(campaignCharacterId)))
+                : nz(currentPoint(characterId, capColumn));
+        return Math.max(1, (int) Math.floor(max * raw / 100.0));
+    }
+
+    private static int nz(Integer value) {
+        return value == null ? 0 : value;
+    }
+
     /** 物品名（给「物品不足」的提示用；物品被外力删除时回落成 id）。 */
     private String itemNameOf(String itemId) {
         List<String> names = jdbc.query(
@@ -701,7 +740,7 @@ public class SkillCastService {
 
     /** 一条消耗行（`T_SKILL_COST`）。 */
     private record CostRow(String skillCostId, String costType, Integer costAmount,
-                           String itemId, String itemType) {
+                           String amountMode, String itemId, String itemType) {
     }
 
     /** 一件可消耗的持有行（物品消耗的候选）。 */

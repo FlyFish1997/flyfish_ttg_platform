@@ -64,6 +64,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
         String admin = adminToken();
         String characterId = newNpcCard(world.token(), "状态角色");
         setBase(characterId, 1, 0, 0, 0, 0);
+        setHealth(characterId, 10, 10);
         Map<String, Object> skill = createSkill(admin, "力量状态技能", "ACTIVE", null, null, 2,
                 List.of(effect("STRENGTH", 3)));
         String skillId = skill.get("skillId").toString();
@@ -117,6 +118,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
         String admin = adminToken();
         String characterId = newNpcCard(world.token(), "回滚角色");
         setBase(characterId, 1, 0, 0, 0, 0);
+        setHealth(characterId, 10, 10);
         setPoints(characterId, 5, 0);
 
         String noDuration = createSkill(admin, "无持续回合", "ACTIVE", "PROFESSION", 2, 0,
@@ -142,6 +144,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
         String admin = adminToken();
         String characterId = newNpcCard(world.token(), "叠加角色");
         setBase(characterId, 1, 0, 0, 0, 0);
+        setHealth(characterId, 10, 10);
         String skillId = createSkill(admin, "叠加状态技能", "ACTIVE", null, null, 1,
                 List.of(effect("STRENGTH", 2))).get("skillId").toString();
         String skillRowId = grantAndEquip(world.token(), characterId, skillId);
@@ -416,6 +419,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
         String player = createUserAndLogin("it_b34_round_p_" + suffix, Roles.PLAYER);
         String caster = newNpcCard(world.token(), "回合施法者");
         String target = newPlayerCard(player, "回合目标");
+        setHealth(caster, 10, 10);
         String casterCc = campaignCharacter(world.campaignId(), caster, "ACTIVE");
         String targetCc = campaignCharacter(world.campaignId(), target, "ACTIVE");
         setBase(target, 1, 0, 0, 0, 0);
@@ -450,6 +454,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
         String player = createUserAndLogin("it_b34_cp_owner_" + suffix, Roles.PLAYER);
         String memberPlayer = createUserAndLogin("it_b34_cp_member_" + suffix, Roles.PLAYER);
         String caster = newPlayerCard(player, "玩家施法卡");
+        setHealth(caster, 10, 10);
         String casterCc = campaignCharacter(world.campaignId(), caster, "ACTIVE");
         String target = newNpcCard(world.token(), "战役目标 NPC");
         String targetCc = campaignCharacter(world.campaignId(), target, "ACTIVE");
@@ -495,6 +500,7 @@ class CharacterStateFlowTest extends AbstractApiTest {
         String admin = adminToken();
         String caster = newNpcCard(world.token(), "校验施法者");
         String target = newNpcCard(world.token(), "校验目标");
+        setHealth(caster, 10, 10);
         String casterCc = campaignCharacter(world.campaignId(), caster, "ACTIVE");
         String targetCc = campaignCharacter(world.campaignId(), target, "ACTIVE");
         setBase(caster, 1, 0, 0, 0, 0);
@@ -986,8 +992,12 @@ class CharacterStateFlowTest extends AbstractApiTest {
         body.put("skillName", name + "_" + suffix);
         body.put("skillType", skillType);
         body.put("skillLevel", 1);
-        if (pointType != null) {
+        if ("PASSIVE".equals(skillType)) {
+            // 被动技能不需要消耗（契约 §107）
+        } else if (pointType != null) {
             body.put("costs", List.of(Map.of("costType", pointType, "costAmount", costAmount)));
+        } else {
+            body.put("costs", List.of(Map.of("costType", "HEALTH", "costAmount", 1)));
         }
         if (duration != null) {
             body.put("buffDurationRounds", duration);

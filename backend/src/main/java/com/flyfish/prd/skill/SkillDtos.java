@@ -71,6 +71,8 @@ public final class SkillDtos {
             String skillCostId,
             String costType,
             Integer costAmount,
+            /** 数量口径（契约 §107）：`FIXED` 固定数量 / `PERCENT` 按上限比例（只有生命值 / 精神值）。 */
+            String amountMode,
             String itemId,
             String itemName,
             String itemType,
@@ -88,6 +90,8 @@ public final class SkillDtos {
     public record SaveSkillCostItem(
             String costType,
             Integer costAmount,
+            /** 数量口径（契约 §107）：`FIXED`（缺省）/ `PERCENT`；只有生命值 / 精神值允许 `PERCENT`。 */
+            String amountMode,
             String itemId,
             String itemType) {
     }
@@ -144,7 +148,8 @@ public final class SkillDtos {
             String skillName,
             String skillDesc,
             String skillType,
-            Integer skillLevel,
+            /** 技能基础伤害（契约 §107）：**可选、缺省 0**、0~999；只在「技能伤害」行动生效。 */
+            Integer damageValue,
             String effectDesc,
             String costDesc,
             /** 消耗明细（契约 §39.6）：**可选、缺省 / `null` = 空数组**；PUT 整体替换（不传 = 清空）。 */
@@ -164,12 +169,12 @@ public final class SkillDtos {
 
         /** 兼容构造器：契约 §78 之前的调用方不传 `buffs`（= 没有增减益行）。 */
         public SaveSkillRequest(String skillName, String skillDesc, String skillType,
-                                Integer skillLevel, String effectDesc, String costDesc,
+                                Integer damageValue, String effectDesc, String costDesc,
                                 List<SaveSkillCostItem> costs,
                                 Integer buffDurationRounds, Integer firstStrike,
                                 Integer reviveEffect, Integer useRange, Integer effectRange,
                                 String iconUrl, List<EffectInput> effects) {
-            this(skillName, skillDesc, skillType, skillLevel, effectDesc, costDesc,
+            this(skillName, skillDesc, skillType, damageValue, effectDesc, costDesc,
                     costs, buffDurationRounds, firstStrike, reviveEffect,
                     useRange, effectRange, iconUrl, effects, null);
         }
@@ -211,7 +216,8 @@ public final class SkillDtos {
             String skillName,
             String skillDesc,
             String skillType,
-            Integer skillLevel,
+            /** 技能基础伤害（契约 §107）：**0~999**；历史 `NULL` 归一成 `0`。 */
+            Integer damageValue,
             String effectDesc,
             String costDesc,
             /** 消耗明细（契约 §39.6）：**无行 = 空数组**，按 `sortNo` 升序；不返回 `null`。 */
@@ -239,7 +245,10 @@ public final class SkillDtos {
             return new SkillView(
                     skill.getSkillId(), skill.getCreatorId(),
                     skill.getSkillName(), skill.getSkillDesc(),
-                    skill.getSkillType(), skill.getSkillLevel(), skill.getEffectDesc(),
+                    skill.getSkillType(),
+                    // 视图口径：NULL（历史行 / 未填）→ 0（契约 §107）
+                    skill.getDamageValue() == null ? 0 : skill.getDamageValue(),
+                    skill.getEffectDesc(),
                     skill.getCostDesc(), costs == null ? List.of() : costs,
                     skill.getBuffDurationRounds(), effects,
                     // 视图口径：NULL（历史行 / 未填）→ 0，前端不必区分 null 与 0（契约 §52.5）

@@ -33,6 +33,8 @@ export function numText(v: number | null | undefined): string {
 export interface SkillCostLike {
   costType: string
   costAmount: number
+  /** 数量口径（字典 `SKILL_COST_MODE`，契约 §107）：`FIXED` / `PERCENT`；空按 `FIXED` 读。 */
+  amountMode?: string | null
   itemId?: string | null
   itemName?: string | null
   itemType?: string | null
@@ -40,15 +42,21 @@ export interface SkillCostLike {
 }
 
 /**
- * 一条技能消耗的中文文案（契约 **§39.6**，全站同一口径）：
+ * 一条技能消耗的中文文案（契约 **§39.6 / §107**，全站同一口径）：
  *
- * - 资源：`职业点 2` / `生命值 5`（中文取字典 `SKILL_COST_TYPE`）；
+ * - 资源（固定数量）：`职业点 2` / `生命值 5`（中文取字典 `SKILL_COST_TYPE`）；
+ * - 资源（按上限比例，只有生命值 / 精神值）：`生命值 10%（按上限）`——`costAmount` 此时是百分比；
  * - 物品：`物品 2 件（治疗药水）`（具体物品）/ `物品 2 件（消耗品）`（物品类型，中文取字典 `ITEM_TYPE`）。
+ *   物品行恒为固定数量，`amountMode` 不影响文案。
+ *
+ * 判据只看 `amountMode === 'PERCENT'`（缺省 / 空 = `FIXED`，与后端同一口径）。
  */
 export function skillCostRowLabel(cost: SkillCostLike): string {
   const typeLabel = dict.label('SKILL_COST_TYPE', cost.costType) || cost.costType
   if (cost.costType !== 'ITEM') {
-    return `${typeLabel} ${cost.costAmount}`
+    return cost.amountMode === 'PERCENT'
+      ? `${typeLabel} ${cost.costAmount}%（按上限）`
+      : `${typeLabel} ${cost.costAmount}`
   }
   const target = cost.itemId
     ? cost.itemName ?? cost.itemId
@@ -125,9 +133,10 @@ export function abilityHintOf(code: number): string {
   switch (code) {
     case 40000:
       return (
-        '参数不合法：请对照契约 §36.4 / §68.6 检查字段——名称必填、等级 ≥ 1 且不超过类型字典项的 num_value、' +
-        '效果属性取字典 CHAR_ATTR 且同一属性不能重复、消耗点数量 0~999 与类型一致、单价 1~999999、' +
-        '货币物品必须启用且 is_currency = 1'
+        '参数不合法：请对照契约 §36.4 / §68.6 / §107 检查字段——名称必填、天赋等级 ≥ 1 且不超过类型字典项的 num_value、' +
+        '技能伤害 0~999、效果属性取字典 CHAR_ATTR 且同一属性不能重复、消耗类型取字典 SKILL_COST_TYPE、' +
+        '数量口径取字典 SKILL_COST_MODE（FIXED 1~999 / PERCENT 1~100 且只有生命值 · 精神值）、' +
+        '主动技能至少一条消耗 · 被动技能不能有消耗、单价 1~999999、货币物品必须启用且 is_currency = 1'
       )
     case 40300:
       return '需要店家 / 管理员账号（玩家不能维护技能 / 天赋定义）'

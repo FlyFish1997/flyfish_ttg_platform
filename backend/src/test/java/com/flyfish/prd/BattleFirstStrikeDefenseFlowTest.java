@@ -279,6 +279,36 @@ class BattleFirstStrikeDefenseFlowTest extends AbstractApiTest {
                 Integer.class, target)).as("扣血要落库").isEqualTo(17);
     }
 
+    /**
+     * 契约 §107：`T_SKILL.damage_value` 作为「技能自身基础伤害」加入公式。
+     * 同一组必中夹具下，基础伤害 7 → 伤害 3 + 7 = 10。
+     */
+    @Test
+    void skillDamageAddsDefinitionDamageValue() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 4708);
+        String actor = duel.actorCharacter();
+        String target = duel.targetCharacter();
+        String skillId = newSkillDefinition("ACTIVE", 0, "ENABLED");
+        jdbc.update("update public.t_skill set damage_value = 7 where skill_id = ?", skillId);
+        equipSkill(actor, skillId, "EQUIPPED");
+
+        setCharacter(actor, 1, 4, 0, 6, 11, 0, 10, 10, 0);
+        setCharacter(target, 1, 0, 2, 0, 0, 1, 20, 10, 0);
+        place(actor, world.mapId(), 1, 0);
+        place(target, world.mapId(), 1, 1);
+        setCellAttr("MAP_CELL", cellId(world.mapId(), 1, 0), "DAMAGE", 1);
+        setCellAttr("MAP_CELL", cellId(world.mapId(), 1, 1), "DAMAGE_REDUCTION", 2);
+        setCellAttr("MAP_CELL", cellId(world.mapId(), 1, 1), "DEFENSE", 3);
+
+        Map<String, Object> action = data(attackSkill(world.token(), duel.battleId(),
+                duel.actorCc(), duel.targetCc(), skillId));
+        assertThat(action.get("isHit")).as("必中").isEqualTo(1);
+        // 7 + 4 + 6 − 2 − 1 + 1 − (2 + 3) = 10
+        assertThat(action.get("damageValue")).as("技能基础伤害 7 已加入公式").isEqualTo(10);
+        assertThat(action.get("healthAfter")).isEqualTo(10);
+    }
+
     // ==================== DEFENSE：武器伤害 ====================
 
     /**
@@ -351,12 +381,14 @@ class BattleFirstStrikeDefenseFlowTest extends AbstractApiTest {
         // 技能
         Map<String, Object> skill = data(post("/api/skills", body(
                 "skillName", "先手技能_" + suffix, "skillType", "ACTIVE", "skillLevel", 1,
+                "costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1)),
                 "firstStrike", 1), admin));
         assertThat(skill.get("firstStrike")).as("技能视图回 firstStrike").isEqualTo(1);
         String skillId = skill.get("skillId").toString();
         assertThat(storedFirstStrike("T_SKILL", "skill_id", skillId)).isEqualTo(1);
         Map<String, Object> skillUpdated = data(put("/api/skills/" + skillId, body(
-                "skillName", "先手技能_" + suffix, "skillType", "ACTIVE", "skillLevel", 1), admin));
+                "skillName", "先手技能_" + suffix, "skillType", "ACTIVE", "skillLevel", 1,
+                "costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1))), admin));
         assertThat(skillUpdated.get("firstStrike")).as("PUT 不传 = 回到 0").isEqualTo(0);
         assertThat(storedFirstStrike("T_SKILL", "skill_id", skillId)).isEqualTo(0);
         assertParamInvalid(post("/api/skills", body(
@@ -549,8 +581,8 @@ class BattleFirstStrikeDefenseFlowTest extends AbstractApiTest {
         String skillId = newId("s");
         LocalDateTime now = LocalDateTime.now();
         jdbc.update("insert into public.t_skill"
-                        + " (skill_id, skill_name, skill_type, skill_level, first_strike, status,"
-                        + " created_at, updated_at) values (?, ?, ?, 1, ?, ?, ?, ?)",
+                        + " (skill_id, skill_name, skill_type, first_strike, status,"
+                        + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)",
                 skillId, "先手技能_" + suffix, skillType, firstStrike, status, now, now);
         return skillId;
     }

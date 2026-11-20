@@ -474,7 +474,7 @@ class McpFlowTest extends AbstractApiTest {
                         "{\"input\":{\"itemName\":\"物品\",\"itemType\":\"OTHER\",\"volume\":1}}"},
                 new String[]{"create_skill",
                         "{\"input\":{\"skillName\":\"技能\",\"skillType\":\"ACTIVE\","
-                                + "\"skillLevel\":1}}"},
+                                + "\"costs\":[{\"costType\":\"PROFESSION\",\"costAmount\":1}]}}"},
                 new String[]{"create_talent",
                         "{\"input\":{\"talentName\":\"天赋\",\"talentType\":\"ACTIVE\","
                                 + "\"talentLevel\":1}}"});

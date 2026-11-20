@@ -228,7 +228,7 @@ class AbilityShopFlowTest extends AbstractApiTest {
                 .filter(row -> skillOfA1.equals(row.get("abilityId"))).findFirst().orElseThrow();
         assertThat(first.get("abilityType")).isEqualTo("SKILL");
         assertThat(first.get("abilityName")).isEqualTo("A1技能-" + suffix);
-        assertThat(first.get("abilityLevel")).isEqualTo(1);
+        assertThat(first.get("abilityLevel")).as("技能已无等级（契约 §107）").isNull();
         assertThat(first.get("typeCode")).isEqualTo("ACTIVE");
         assertThat(first.get("iconUrl")).isNotNull();
         assertThat(first.get("iconIsDefault")).isEqualTo(true);
@@ -794,6 +794,7 @@ class AbilityShopFlowTest extends AbstractApiTest {
         body.put("skillName", skillName);
         body.put("skillType", "ACTIVE");
         body.put("skillLevel", 1);
+        body.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1)));
         ResponseEntity<Map> resp = post("/api/skills", body, token);
         assertThat(resp.getStatusCode()).as("建技能应当成功：%s", resp.getBody())
                 .isEqualTo(HttpStatus.OK);

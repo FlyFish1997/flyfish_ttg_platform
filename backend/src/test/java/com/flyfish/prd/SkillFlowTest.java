@@ -57,7 +57,7 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(created.get("skillName")).isEqualTo("测试技能-" + suffix);
         assertThat(created.get("skillDesc")).isEqualTo("技能说明");
         assertThat(created.get("skillType")).isEqualTo("ACTIVE");
-        assertThat(created.get("skillLevel")).isEqualTo(2);
+        assertThat(created.get("damageValue")).as("§107：缺省 0").isEqualTo(0);
         assertThat(created.get("effectDesc")).isEqualTo("精神 +2");
         assertThat(created.get("costDesc")).isEqualTo("消耗 2 点职业点");
         List<Map<String, Object>> createdCosts = (List<Map<String, Object>>) created.get("costs");
@@ -71,7 +71,7 @@ class SkillFlowTest extends AbstractApiTest {
         // §76.2 加 effectRange，共 21 项；批次 81（契约 §78.2）末尾加 buffs，共 22 项
         // ——多一个少一个都算漂移）
         assertThat(created.keySet()).containsExactlyInAnyOrder(
-                "skillId", "creatorId", "skillName", "skillDesc", "skillType", "skillLevel",
+                "skillId", "creatorId", "skillName", "skillDesc", "skillType", "damageValue",
                 "effectDesc", "costDesc", "costs", "buffDurationRounds",
                 "effects", "status", "createdAt", "updatedAt", "firstStrike", "reviveEffect", "useRange",
                 // （契约 §76.2）：作用距离在 useRange 之后、图标两项之前
@@ -84,19 +84,17 @@ class SkillFlowTest extends AbstractApiTest {
                 .isEqualTo(userIdOf(admin));
         assertThat(effectsOf(created)).containsExactly(Map.of("attrCode", "SPIRIT", "numValue", 2));
 
-        // PUT 整体替换：类型 PASSIVE（上限 3）、等级 3、消耗换心灵点、可空文本不传 = 清空
+        // PUT 整体替换：消耗换心灵点、可空文本不传 = 清空（技能没有等级，类型仍 ACTIVE）
         Map<String, Object> update = new HashMap<>();
         update.put("skillName", "改名技能-" + suffix);
-        update.put("skillType", "PASSIVE");
-        update.put("skillLevel", 3);
+        update.put("skillType", "ACTIVE");
         update.put("costs", List.of(Map.of("costType", "MIND", "costAmount", 4)));
         update.put("effects", List.of(Map.of("attrCode", "CONSTITUTION", "numValue", -1)));
         ResponseEntity<Map> updatedResp = put("/api/skills/" + skillId, update, admin);
         assertThat(updatedResp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> updated = data(updatedResp);
         assertThat(updated.get("skillName")).isEqualTo("改名技能-" + suffix);
-        assertThat(updated.get("skillType")).isEqualTo("PASSIVE");
-        assertThat(updated.get("skillLevel")).isEqualTo(3);
+        assertThat(updated.get("skillType")).isEqualTo("ACTIVE");
         assertThat(updated.get("skillDesc")).as("PUT 不传描述 = 清空").isNull();
         assertThat(updated.get("effectDesc")).as("PUT 不传效果说明 = 清空").isNull();
         assertThat(updated.get("costDesc")).as("PUT 不传消耗说明 = 清空").isNull();
@@ -110,11 +108,11 @@ class SkillFlowTest extends AbstractApiTest {
 
         // 落库：定义列与效果行都真的改了
         Map<String, Object> row = jdbc.queryForMap(
-                "select skill_name, skill_type, skill_level "
+                "select skill_name, skill_type, damage_value "
                         + "from public.t_skill where skill_id = ?", skillId);
         assertThat(row.get("SKILL_NAME")).isEqualTo("改名技能-" + suffix);
-        assertThat(row.get("SKILL_TYPE")).isEqualTo("PASSIVE");
-        assertThat(row.get("SKILL_LEVEL")).isEqualTo(3);
+        assertThat(row.get("SKILL_TYPE")).isEqualTo("ACTIVE");
+        assertThat(row.get("DAMAGE_VALUE")).as("PUT 不传伤害 = 回到 0").isEqualTo(0);
         // 消耗是整体替换的子表：旧行删掉、新行按提交顺序重建
         assertThat(jdbc.queryForList(
                 "select cost_type from public.t_skill_cost where skill_id = ? order by sort_no",
@@ -276,14 +274,7 @@ class SkillFlowTest extends AbstractApiTest {
         assertParamInvalid(post("/api/skills",
                 bodyWith(skillBody("混字典-" + suffix), "skillType", "GENERAL"), admin));
 
-        // 等级缺失 / < 1
-        Map<String, Object> noLevel = skillBody("占位");
-        noLevel.remove("skillLevel");
-        assertParamInvalid(post("/api/skills", noLevel, admin));
-        assertParamInvalid(post("/api/skills",
-                bodyWith(skillBody("零级-" + suffix), "skillLevel", 0), admin));
-        assertParamInvalid(post("/api/skills",
-                bodyWith(skillBody("负级-" + suffix), "skillLevel", -1), admin));
+        // 技能没有等级：skillLevel 不再参与校验（传任意值都被忽略，契约 §107）
 
         // effects 非法（技能与天赋共用同一套规则）
         assertParamInvalid(post("/api/skills", bodyWith(skillBody("错属性-" + suffix),
@@ -310,7 +301,7 @@ class SkillFlowTest extends AbstractApiTest {
         Map<String, Object> boundary = new HashMap<>();
         boundary.put("skillName", "边".repeat(200));
         boundary.put("skillType", "ACTIVE");
-        boundary.put("skillLevel", 5);
+        boundary.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1)));
         boundary.put("skillDesc", "字".repeat(2000));
         boundary.put("effectDesc", "字".repeat(2000));
         boundary.put("costDesc", "字".repeat(500));
@@ -319,41 +310,29 @@ class SkillFlowTest extends AbstractApiTest {
                 .isEqualTo(HttpStatus.OK);
     }
 
-    // ==================== B6：等级上限取字典 num_value ====================
+    // ==================== B6：技能基础伤害（契约 §107） ====================
 
     /**
-     * **等级上限取类型字典项的 `num_value`**（应用层校验第 51 条）。
-     * 种子：`ACTIVE` = 5、`PASSIVE` = 3；`num_value` 为空 = 不限需构造临时字典项；
-     * 停用的类型码必须 40000（能区分"只查存在、不看启用状态"）。
+     * 技能基础伤害（契约 §107）：**可选、缺省 0、0~999**；负数 / 1000 → `40000`。
+     * 技能已无等级：`skillLevel` 不再参与任何判定。
      */
     @Test
-    void levelLimitComesFromSkillTypeNumValue() {
+    void damageValueIsValidated() {
         String admin = adminToken();
 
-        // ACTIVE 上限 5：5 合法、6 越界
-        assertThat(post("/api/skills",
-                bodyWith(skillBody("主动五级-" + suffix), "skillLevel", 5), admin)
-                .getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map<String, Object> created = createSkill(admin, skillBody("无伤害技能-" + suffix));
+        assertThat(created.get("damageValue")).as("缺省 0").isEqualTo(0);
+
+        for (int damage : List.of(0, 999)) {
+            Map<String, Object> body = skillBody("伤害" + damage + "-" + suffix);
+            body.put("damageValue", damage);
+            assertThat(post("/api/skills", body, admin).getStatusCode())
+                    .as("damageValue=%s 应当在 0..999 内合法", damage).isEqualTo(HttpStatus.OK);
+        }
         assertParamInvalid(post("/api/skills",
-                bodyWith(skillBody("主动六级-" + suffix), "skillLevel", 6), admin));
-
-        // PASSIVE 上限 3：3 合法、4 越界
-        Map<String, Object> passive = skillBody("被动三级-" + suffix);
-        passive.put("skillType", "PASSIVE");
-        passive.put("skillLevel", 3);
-        assertThat(post("/api/skills", passive, admin).getStatusCode()).isEqualTo(HttpStatus.OK);
-        Map<String, Object> passiveTooHigh = skillBody("被动四级-" + suffix);
-        passiveTooHigh.put("skillType", "PASSIVE");
-        passiveTooHigh.put("skillLevel", 4);
-        assertParamInvalid(post("/api/skills", passiveTooHigh, admin));
-
-        // num_value 为空 = 不限（构造临时字典项，不动种子）
-        String unlimitedCode = seedTempSkillType("SKFREE", 1, null);
-        Map<String, Object> unlimited = skillBody("不限等级-" + suffix);
-        unlimited.put("skillType", unlimitedCode);
-        unlimited.put("skillLevel", 9999);
-        assertThat(post("/api/skills", unlimited, admin).getStatusCode())
-                .as("num_value 为空 = 不限，9999 级也应合法").isEqualTo(HttpStatus.OK);
+                bodyWith(skillBody("负伤害-" + suffix), "damageValue", -1), admin));
+        assertParamInvalid(post("/api/skills",
+                bodyWith(skillBody("超伤害-" + suffix), "damageValue", 1000), admin));
 
         // 类型码必须是启用码值
         String disabledCode = seedTempSkillType("SKOFF", 0, new BigDecimal("5"));
@@ -417,8 +396,37 @@ class SkillFlowTest extends AbstractApiTest {
                         Map.of("costType", "PROFESSION", "costAmount", 2))), admin));
 
         // 合法：不传 costs → 空数组（不消耗）
-        Map<String, Object> free = createSkill(admin, skillBody("不消耗技能-" + suffix));
+        // 契约 §107：被动技能不需要消耗（合法，costs 为空数组）
+        Map<String, Object> passive = skillBody("被动不消耗-" + suffix);
+        passive.put("skillType", "PASSIVE");
+        passive.remove("costs");
+        Map<String, Object> free = createSkill(admin, passive);
         assertThat((List<?>) free.get("costs")).isEmpty();
+
+        // 主动技能必须有至少一条消耗
+        Map<String, Object> activeNoCost = skillBody("主动没消耗-" + suffix);
+        activeNoCost.remove("costs");
+        assertParamInvalid(post("/api/skills", activeNoCost, admin));
+        // 被动技能不得有消耗
+        Map<String, Object> passiveWithCost = skillBody("被动带消耗-" + suffix);
+        passiveWithCost.put("skillType", "PASSIVE");
+        assertParamInvalid(post("/api/skills", passiveWithCost, admin));
+
+        // 契约 §107：只有生命值 / 精神值允许按上限比例；比例 1~100
+        Map<String, Object> percentHealth = skillBody("比例生命-" + suffix);
+        percentHealth.put("costs", List.of(Map.of("costType", "HEALTH",
+                "costAmount", 50, "amountMode", "PERCENT")));
+        Map<String, Object> percentCreated = createSkill(admin, percentHealth);
+        List<Map<String, Object>> percentCosts =
+                (List<Map<String, Object>>) percentCreated.get("costs");
+        assertThat(percentCosts.get(0).get("amountMode")).isEqualTo("PERCENT");
+        assertThat(percentCosts.get(0).get("costAmount")).isEqualTo(50);
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("比例越界-" + suffix),
+                "costs", List.of(Map.of("costType", "SPIRIT", "costAmount", 101,
+                        "amountMode", "PERCENT"))), admin));
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("点数按比例-" + suffix),
+                "costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 10,
+                        "amountMode", "PERCENT"))), admin));
 
         // 合法：多条消耗按提交顺序回显
         Map<String, Object> multi = skillBody("多消耗技能-" + suffix);
@@ -562,6 +570,7 @@ class SkillFlowTest extends AbstractApiTest {
         body.put("skillName", skillName);
         body.put("skillType", "ACTIVE");
         body.put("skillLevel", 1);
+        body.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1)));
         return body;
     }
 

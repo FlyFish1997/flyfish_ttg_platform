@@ -829,15 +829,19 @@ export interface SaveItemBuffItem extends SaveSkillBuffItem {
  *
  * - `costType` 取字典 `SKILL_COST_TYPE`：`HEALTH` 生命值 / `SPIRIT` 精神值 /
  *   `PROFESSION` 职业点 / `MIND` 心灵点 / `ITEM` 物品；
- * - `costAmount` 1~999；
+ * - `amountMode` 是**数量口径**（字典 `SKILL_COST_MODE`，契约 **§107**）：`FIXED` 固定数量 /
+ *   `PERCENT` 按上限比例；读侧空值已归一成 `FIXED`，历史行不会给 `null`；
+ * - `costAmount`：`FIXED` 时 1~999（件数 / 点数）；`PERCENT` 时 1~100（上限的百分比）。
+ *   `PERCENT` **只有** `HEALTH` / `SPIRIT` 允许（其它类型给了 → `40000`）；
  * - `itemId` / `itemName` 只在「按具体物品」时有值；`itemType`（字典 `ITEM_TYPE`）
- *   只在「按物品类型」时有值。两者同时为空 = 资源消耗；
+ *   只在「按物品类型」时有值。两者同时为空 = 资源消耗（物品行恒 `FIXED`）；
  * - `sortNo` 是行序，读侧按它升序返回。
  */
 export interface SkillCostView {
   skillCostId: string
   costType: string
   costAmount: number
+  amountMode: string | null
   itemId: string | null
   itemName: string | null
   itemType: string | null
@@ -846,11 +850,15 @@ export interface SkillCostView {
 
 /**
  * 保存技能时的一条消耗入参（契约 **§39.6** `SaveSkillCostItem`）：
- * `costType` 必填、`costAmount` 1~999；`itemId` / `itemType` **只在 `ITEM` 时允许且二选一**。
+ * `costType` 必填；`costAmount` 与 `amountMode` 联动（契约 **§107**）——
+ * `amountMode` **可空、缺省 / 空 = `FIXED`**；`FIXED` 时 `costAmount` 1~999、
+ * `PERCENT`（只有 `HEALTH` / `SPIRIT` 允许）时 `costAmount` 是 1~100 的百分比；
+ * `itemId` / `itemType` **只在 `ITEM` 时允许且二选一**。前端始终显式提交 `amountMode`。
  */
 export interface SaveSkillCostItem {
   costType: string
   costAmount: number
+  amountMode?: string | null
   itemId?: string | null
   itemType?: string | null
 }
@@ -864,6 +872,9 @@ export interface SaveSkillCostItem {
  * （§39.2 / §39.3）加 `buffDurationRounds`：战斗内施放时生成的增益持续回合（0/空 = 不产生增益）。
  *
  * 批次 **81**（§78.2）：末尾追加 `buffs`（21 → 22 项）——技能挂的增减益行。
+ *
+ * 批次 **115**（契约 **§107**）：**删除 `skillLevel`**（技能不再有等级、也不再套用类型字典的
+ * `num_value` 等级上限），同位置换成 `damageValue`（技能基础伤害，0~999 的整数，历史 `NULL` → `0`）。
  */
 export interface SkillView {
   skillId: string
@@ -875,7 +886,13 @@ export interface SkillView {
   skillName: string
   skillDesc: string | null
   skillType: string
-  skillLevel: number
+  /**
+   * **技能基础伤害**（契约 **§107**，批次 115）：**0~999** 的整数；读侧把历史 `NULL` 归一成 `0`。
+   *
+   * 只在战役内的「**技能伤害**」行动（`SKILL_DAMAGE`）生效；「施放技能」（`SKILL_CAST`）
+   * **不产伤害**（它只扣消耗、施加增减益 / 角色状态）。
+   */
+  damageValue: number
   effectDesc: string | null
   costDesc: string | null
   /**
@@ -982,15 +999,27 @@ export interface SaveTalentRequest {
  *  （§39.2）再加 `buffDurationRounds`（0~99，`PUT` 整体替换时不传会退回 0）。
  *
  *  `costs` 可选：`null` / 不传 = 清空（`PUT` 是整体替换，所以前端始终显式提交，空数组 = 不消耗）。
+ *
+ * 批次 **115**（契约 **§107**）：**删除 `skillLevel`**；新增 `damageValue`（可选、缺省 0、0~999）。
+ * 另加**类型与消耗联动**：`PASSIVE` 的 `costs` 必须为空；非 `PASSIVE`（主动）必须至少一条，
+ * 否则 `40000`。前端在提交前按同一口径先拦（见技能维护页的校验）。
  */
 export interface SaveSkillRequest {
   skillName: string
   skillDesc?: string | null
   skillType: string
-  skillLevel: number
+  /**
+   * **技能基础伤害**（契约 **§107**）：**可选、缺省 0**，0~999 的整数（越界 → `40000`）。
+   * `PUT` 是整体替换，所以前端始终显式提交（缺省发 `0`）。
+   */
+  damageValue?: number | null
   effectDesc?: string | null
   costDesc?: string | null
-  /** 消耗明细（§39.6）：每行必填 `costType` / `costAmount`；只有 `ITEM` 行带 `itemId` 或 `itemType`（二选一）。 */
+  /**
+   * 消耗明细（§39.6 / §107）：每行必填 `costType` / `costAmount`；
+   * `amountMode` 可空（缺省 `FIXED`），`PERCENT` 只有 `HEALTH` / `SPIRIT` 允许且数量 1~100；
+   * 只有 `ITEM` 行带 `itemId` 或 `itemType`（二选一）。**被动技能必须为空数组、主动技能不能为空**。
+   */
   costs?: SaveSkillCostItem[] | null
   buffDurationRounds?: number | null
   /**
@@ -2175,7 +2204,11 @@ export interface CharacterSkillView {
   /** 定义名（定义物理缺失时后端给 `null`；界面回退显示 `skillId`）。 */
   skillName: string | null
   skillType: string | null
-  skillLevel: number | null
+  /**
+   * **技能基础伤害**（契约 **§107**，批次 115 用本字段替换原 `skillLevel`）：0~999；
+   * 定义物理缺失时为 `null`。只在「技能伤害」行动生效，「施放技能」不产伤害。
+   */
+  damageValue: number | null
   effectDesc: string | null
   /** 消耗明细（契约 §39.6）：无消耗 = 空数组，按 `sortNo` 升序。 */
   costs: SkillCostView[]
@@ -2914,6 +2947,11 @@ export interface CharacterStateView {
  */
 export interface SkillCastCostResult {
   costType: string
+  /** 数量口径（契约 **§107**）：`FIXED` 固定数量 / `PERCENT` 按上限比例。 */
+  amountMode: string
+  /** **定义里填的数量**：`FIXED` 是件数 / 点数、`PERCENT` 是百分比（1~100）。 */
+  costAmount: number
+  /** **本次实际扣减量**（`PERCENT` 已按上限折算、且至少 1）——与 `costAmount` 不是一回事。 */
   amount: number
   before: number | null
   after: number | null
@@ -3244,7 +3282,10 @@ export interface AbilityShopItemView {
   /** 生效图标地址（默认素材通用规则 §25 R4：没自定义就是默认图），可能为 `null`。 */
   iconUrl: string | null
   iconIsDefault: boolean
-  /** 定义等级（技能 `skillLevel` / 天赋 `talentLevel`）；定义缺失时 `null`。 */
+  /**
+   * 定义等级（**只有天赋**有 `talentLevel`：技能自批次 115 / 契约 §107 起**已无等级**，
+   * 技能项的这里恒为 `null`）；定义缺失时也是 `null`。
+   */
   abilityLevel: number | null
   /** 类型码值：技能取 `SKILL_TYPE`、天赋取 `TALENT_TYPE`（字典没加载时退回码值原文）。 */
   typeCode: string | null

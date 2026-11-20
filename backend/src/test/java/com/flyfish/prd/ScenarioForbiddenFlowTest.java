@@ -501,7 +501,8 @@ class ScenarioForbiddenFlowTest extends AbstractApiTest {
 
     private String createSkill(String token, String name) {
         ResponseEntity<Map> resp = post("/api/skills",
-                Map.of("skillName", name + "_" + suffix, "skillType", "ACTIVE", "skillLevel", 1), token);
+                Map.of("skillName", name + "_" + suffix, "skillType", "ACTIVE", "skillLevel", 1,
+                        "costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1))), token);
         assertThat(resp.getStatusCode()).as("建技能应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         return data(resp).get("skillId").toString();
     }
@@ -525,8 +526,8 @@ class ScenarioForbiddenFlowTest extends AbstractApiTest {
         String skillId = newId("legacy_skl_");
         LocalDateTime now = LocalDateTime.now();
         jdbc.update("insert into public.t_skill"
-                        + " (skill_id, creator_id, skill_name, skill_type, skill_level, status,"
-                        + " created_at, updated_at) values (?, null, ?, 'ACTIVE', 1, 'ENABLED', ?, ?)",
+                        + " (skill_id, creator_id, skill_name, skill_type, status,"
+                        + " created_at, updated_at) values (?, null, ?, 'ACTIVE', 'ENABLED', ?, ?)",
                 skillId, name + "_" + suffix, now, now);
         return skillId;
     }

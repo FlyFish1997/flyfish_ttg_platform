@@ -35,9 +35,13 @@ public class SkillCostEntity {
     @Column(name = "COST_TYPE", length = 64)
     private String costType;
 
-    /** 每次施放消耗的数量（1~999；物品类型时是件数）。 */
+    /** 每次施放消耗的数量：`FIXED` 时 1~999；`PERCENT` 时是百分比 1~100。 */
     @Column(name = "COST_AMOUNT")
     private Integer costAmount;
+
+    /** 数量口径（字典 `SKILL_COST_MODE`：FIXED / PERCENT；契约 §107）。 */
+    @Column(name = "AMOUNT_MODE", length = 16)
+    private String amountMode;
 
     /** 按具体物品消耗时填的物品 id；其余情况为空（与 `item_type` 二选一）。 */
     @Column(name = "ITEM_ID", length = 32)
@@ -61,13 +65,14 @@ public class SkillCostEntity {
     }
 
     static SkillCostEntity create(String skillCostId, String skillId, String costType,
-                                  Integer costAmount, String itemId, String itemType,
-                                  Integer sortNo, LocalDateTime now) {
+                                  Integer costAmount, String amountMode, String itemId,
+                                  String itemType, Integer sortNo, LocalDateTime now) {
         SkillCostEntity row = new SkillCostEntity();
         row.skillCostId = skillCostId;
         row.skillId = skillId;
         row.costType = costType;
         row.costAmount = costAmount;
+        row.amountMode = amountMode;
         row.itemId = itemId;
         row.itemType = itemType;
         row.sortNo = sortNo;
@@ -90,6 +95,10 @@ public class SkillCostEntity {
 
     public Integer getCostAmount() {
         return costAmount;
+    }
+
+    public String getAmountMode() {
+        return amountMode;
     }
 
     public String getItemId() {

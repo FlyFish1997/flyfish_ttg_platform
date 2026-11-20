@@ -46,9 +46,14 @@ const typeLabel = computed(() =>
     : dict.label('TALENT_TYPE', props.talent?.talentType ?? '') || props.talent?.talentType || '—'
 )
 
-const level = computed(() =>
-  props.kind === 'skill' ? numText(props.skill?.skillLevel) : numText(props.talent?.talentLevel)
-)
+/**
+ * **天赋**有等级（`talentLevel`）；**技能没有等级**（契约 **§107**，批次 115 删掉 `skillLevel`），
+ * 所以这里只留天赋等级，技能改用下面的 `skillDamage`。
+ */
+const talentLevel = computed(() => numText(props.talent?.talentLevel))
+
+/** 技能**基础伤害**（契约 §107）：0~999；定义物理缺失时行字段是 `null` → 「—」。 */
+const skillDamage = computed(() => numText(props.skill?.damageValue))
 
 const sourceLabel = computed(() => {
   const code = props.kind === 'skill' ? props.skill?.sourceType : props.talent?.sourceType
@@ -117,7 +122,7 @@ function signed(v: number | null | undefined): string {
         <div class="detail-title">
           <div class="detail-name" data-testid="ability-detail-name">{{ name }}</div>
           <el-text size="small" type="info">
-            {{ typeLabel }} · 等级 {{ level }}
+            {{ typeLabel }} · {{ kind === 'skill' ? `伤害 ${skillDamage}` : `等级 ${talentLevel}` }}
           </el-text>
         </div>
       </div>
@@ -126,8 +131,12 @@ function signed(v: number | null | undefined): string {
         <el-descriptions-item label="类型">
           <span data-testid="ability-detail-type">{{ typeLabel }}</span>
         </el-descriptions-item>
-        <el-descriptions-item label="等级">
-          <span data-testid="ability-detail-level">{{ level }}</span>
+        <!-- 天赋保留「等级」；技能自 §107 起没有等级，改为「伤害」（0~999，只在「技能伤害」行动生效） -->
+        <el-descriptions-item v-if="kind === 'talent'" label="等级">
+          <span data-testid="ability-detail-level">{{ talentLevel }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item v-else label="伤害">
+          <span data-testid="ability-detail-damage">{{ skillDamage }}</span>
         </el-descriptions-item>
         <el-descriptions-item label="来源">
           <span data-testid="ability-detail-source">{{ sourceLabel }}</span>

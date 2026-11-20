@@ -7,6 +7,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -78,8 +79,8 @@ class ReviveEffectFlagFlowTest extends AbstractApiTest {
 
         String skillId = "it_rv_skl_" + suffix;
         jdbc.update("insert into public.t_skill "
-                        + "(skill_id, skill_name, skill_type, skill_level, status, revive_effect)"
-                        + " values (?, ?, 'ACTIVE', 1, 'ENABLED', null)",
+                        + "(skill_id, skill_name, skill_type, status, revive_effect)"
+                        + " values (?, ?, 'ACTIVE', 'ENABLED', null)",
                 skillId, "历史复活技能-" + suffix);
         assertThat(jdbc.queryForObject(
                 "select revive_effect from public.t_skill where skill_id = ?", Integer.class, skillId))
@@ -181,6 +182,7 @@ class ReviveEffectFlagFlowTest extends AbstractApiTest {
         body.put("skillName", skillName);
         body.put("skillType", "ACTIVE");
         body.put("skillLevel", 1);
+        body.put("costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1)));
         return body;
     }
 

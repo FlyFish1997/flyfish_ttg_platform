@@ -208,7 +208,8 @@ public final class McpToolInputs {
             @McpToolParam(description = "技能名称（必填）", required = true) String skillName,
             @McpToolParam(description = "技能类型码（必填，如 ACTIVE / PASSIVE）", required = true)
             String skillType,
-            @McpToolParam(description = "技能等级（必填，整数）", required = true) Integer skillLevel,
+            @McpToolParam(description = "技能基础伤害（可选，0~999，缺省 0；只在「技能伤害」行动生效）",
+                    required = false) Integer damageValue,
             @McpToolParam(description = "技能说明（可选）", required = false) String skillDesc,
             @McpToolParam(description = "效果说明（可选）", required = false) String effectDesc,
             @McpToolParam(description = "消耗说明（可选）", required = false) String costDesc,
@@ -290,7 +291,10 @@ public final class McpToolInputs {
     public record SkillCostInput(
             @McpToolParam(description = "消耗类型（必填）：HEALTH / SPIRIT / PROFESSION / MIND / ITEM",
                     required = true) String costType,
-            @McpToolParam(description = "消耗数量（必填，1~999）", required = true) Integer costAmount,
+            @McpToolParam(description = "消耗数量（必填；FIXED 1~999、PERCENT 1~100）", required = true)
+            Integer costAmount,
+            @McpToolParam(description = "数量口径（可选，缺省 FIXED；PERCENT 只允许生命值 / 精神值）",
+                    required = false) String amountMode,
             @McpToolParam(description = "物品消耗：具体物品 id（可选，与 itemType 二选一）",
                     required = false) String itemId,
             @McpToolParam(description = "物品消耗：物品类型码（可选，与 itemId 二选一）",

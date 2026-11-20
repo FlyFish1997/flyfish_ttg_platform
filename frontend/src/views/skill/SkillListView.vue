@@ -17,12 +17,10 @@ import {
   effectsPayload,
   firstStrikeOf,
   skillCostText,
-  levelCapOf,
   reviveEffectOf,
   skillBuffsPayload,
   statusCodeLabel,
   statusTagOf,
-  typeOptionLabel,
   validateBuffRows,
   validateEffects,
   type BuffFormRow,
@@ -47,8 +45,12 @@ import type { ItemView, SaveSkillCostItem, SaveSkillRequest, SkillCostView, Skil
  *    列表里，否则没有「启用」入口（§36.1 没有删除端点）。
  * 3. **新建恒 `status = ENABLED`**；`PUT` **整体替换**（可空字段传 null = 清空、`effects` 不传 = 清空），
  *    **不收 `status`**（启停走独立端点、幂等）；**没有删除**。
- * 4. **等级上限取类型字典项的 `num_value`**（为空 = 不限）；**消耗明细**（§39.6）是多条行、类型取字典 `SKILL_COST_TYPE`；
- *    增益回合 0~99（0 = 不产生增益）；释放距离 **0~99**（**空 = 1**，后端口径；批次 80 起下界放开，见第 9 条）。
+ * 4. **技能没有等级**（契约 **§107**，批次 115）：`skillLevel` 已从定义 / 保存请求 / 角色技能行三处删除，
+ *    「等级上限取类型字典项 `num_value`」的逻辑**整段删除**（类型下拉也不再显示等级上限）。
+ *    取而代之的是**技能基础伤害** `damageValue`（0~999 的整数，缺省 0）：它只在战役内的
+ *    「**技能伤害**」行动（`SKILL_DAMAGE`）生效，「施放技能」（`SKILL_CAST`）**不产伤害**。
+ *    **消耗明细**（§39.6）是多条行、类型取字典 `SKILL_COST_TYPE`；增益回合 0~99（0 = 不产生增益）；
+ *    释放距离 **0~99**（**空 = 1**，后端口径；批次 80 起下界放开，见第 9 条）。
  * 5. **图标**（默认素材通用规则 §25 R3 / R4 / R5）：表单恒带 1:1 图标控件，**空串 = 用默认技能图标**
  *    （默认图地址绝不写进表单，否则保存一次就固化成自定义值）；列表显示服务端算出的生效值 + 「默认」角标。
  * 6. **定价在行内**（§68.9）：每行「定价」按钮打开价格弹窗（货币下拉只列 `is_currency = 1` 的启用物品 +
@@ -74,6 +76,13 @@ import type { ItemView, SaveSkillCostItem, SaveSkillRequest, SkillCostView, Skil
  *    前端先拦：行数 ≤ 50、同一增减益 + 同一作用对象不能重复、**被动技能的行只允许自身**
  *    （作用回合显示「无限」，提交 `-1`；不给输入框）。编辑回显以 `GET /api/skills/{id}` 的 `buffs`
  *    为权威值（列表行可能不含子表）。
+ * 11. **数量口径**（契约 **§107**）：每条消耗行多一个 `amountMode`（字典 `SKILL_COST_MODE`：
+ *    `FIXED` 固定数量 / `PERCENT` 按上限比例，**可空、缺省 `FIXED`**）。`PERCENT` **只有**
+ *    `HEALTH`（生命值）/ `SPIRIT`（精神值）允许，此时 `costAmount` 是 **1~100 的百分比**；
+ *    `FIXED` 仍是 1~999。物品行恒 `FIXED`（不给口径下拉）。
+ * 12. **类型与消耗联动**（契约 **§107**，后端 `40000` 口径）：`PASSIVE` **不得有消耗**
+ *    （整块消耗区隐藏、显示提示、提交 `costs = []`）；非 `PASSIVE`（主动）**必须至少一条**，
+ *    前端先拦；从被动切到主动且一行都没有时**自动补一行**。
  *
  * 路由：`/skills`，`meta.shopOnly`（店家 / 管理员可进；玩家敲 URL 会被守卫挡回玩家首页）。
  */
@@ -102,6 +111,20 @@ const skillTypeItems = computed(() => dict.items('SKILL_TYPE'))
 const costTypeItems = computed(() => dict.items('SKILL_COST_TYPE'))
 /** 物品消耗「按类型」时用的字典（契约 §39.6）：`ITEM_TYPE`。 */
 const itemTypeItems = computed(() => dict.items('ITEM_TYPE'))
+/**
+ * 数量口径下拉（契约 **§107**）：中文取字典 `SKILL_COST_MODE`（`FIXED` 固定数量 / `PERCENT` 按上限比例）。
+ * 字典没加载时兜底成这两项（不让用户在没字典的环境里失去「按上限比例」这个能力）。
+ */
+const costModeOptions = computed<{ value: string; label: string }[]>(() => {
+  const items = dict.items('SKILL_COST_MODE')
+  if (items.length > 0) {
+    return items.map((item) => ({ value: item.itemCode, label: item.itemLabel }))
+  }
+  return [
+    { value: 'FIXED', label: '固定数量' },
+    { value: 'PERCENT', label: '按上限比例' }
+  ]
+})
 /** 物品消耗「按具体物品」的候选：物品库启用物品（`itemApi.list()` 默认只返回启用项）。 */
 const enabledItems = ref<ItemView[]>([])
 
@@ -124,6 +147,11 @@ const rowViews = computed(() =>
     statusLabel: statusCodeLabel(s.status),
     statusTag: statusTagOf(s.status),
     isEnabled: s.status === 'ENABLED',
+    /**
+     * 技能基础伤害（契约 §107）：0~999 的整数，读侧已把历史 NULL 归一成 0，
+     * 所以列表恒显示数字（不再有「—」，因为 0 是真实值 = 不产伤害）。
+     */
+    damageText: String(s.damageValue ?? 0),
     costText: skillCostText(s.costs),
     /** 增益持续回合（§39.2）：0 / 空 = 不产生增益。 */
     buffRoundsText: s.buffDurationRounds && s.buffDurationRounds > 0 ? String(s.buffDurationRounds) : '—',
@@ -177,9 +205,14 @@ async function load(): Promise<void> {
 
 // ---------- 建 / 改（同一张弹窗）----------
 
-/** 一条消耗行的表单状态（契约 §39.6）：类型 + 数量；`ITEM` 行再选「具体物品 / 物品类型」之一。 */
+/**
+ * 一条消耗行的表单状态（契约 §39.6 / §107）：类型 + 数量口径 + 数量；
+ * `ITEM` 行再选「具体物品 / 物品类型」之一。
+ */
 interface CostFormRow {
   costType: string
+  /** 数量口径（字典 `SKILL_COST_MODE`，§107）：`FIXED` 固定数量 / `PERCENT` 按上限比例。 */
+  amountMode: 'FIXED' | 'PERCENT'
   costAmount: number | undefined
   /** `ITEM` = 具体物品 / `TYPE` = 物品类型（只在 `costType = ITEM` 时有意义）。 */
   itemMode: 'ITEM' | 'TYPE'
@@ -192,8 +225,12 @@ interface SkillForm {
   skillDesc: string
   effectDesc: string
   skillType: string
-  skillLevel: number | undefined
-  /** 消耗明细（契约 §39.6）：无行 = 不消耗；`PUT` 整体替换，所以每次显式提交。 */
+  /**
+   * **技能基础伤害**（契约 **§107**）：0~999 的整数，缺省 0（表单用 0 而不是 `undefined`，
+   * 因为「没填」与「0 伤害」是同一个含义，`PUT` 整体替换时直接发 0）。
+   */
+  damageValue: number
+  /** 消耗明细（契约 §39.6）：主动技能至少一条；被动技能恒为空（`PUT` 整体替换，每次显式提交）。 */
   costs: CostFormRow[]
   costDesc: string
   /** 增益持续回合（§39.2 / §39.7）：0~99，0 = 不产生增益。 */
@@ -239,7 +276,7 @@ const form = reactive<SkillForm>({
   skillDesc: '',
   effectDesc: '',
   skillType: '',
-  skillLevel: 1,
+  damageValue: 0,
   costs: [],
   costDesc: '',
   buffDurationRounds: 0,
@@ -255,7 +292,6 @@ const form = reactive<SkillForm>({
 })
 
 const dialogTitle = computed(() => (editingId.value === '' ? '新建技能' : '编辑技能'))
-const levelCap = computed(() => levelCapOf(skillTypeItems.value, form.skillType))
 /** 技能类型 = 被动（契约 §78.2 校验第 7 条：增减益行只允许自身 + 无限回合；§40.4：被动不得施放）。 */
 const isPassive = computed(() => form.skillType === 'PASSIVE')
 
@@ -264,8 +300,11 @@ function resetForm(): void {
   form.skillDesc = ''
   form.effectDesc = ''
   form.skillType = ''
-  form.skillLevel = 1
+  // 伤害缺省 0（契约 §107：缺省 = 0，PUT 整体替换就显式发 0）
+  form.damageValue = 0
   form.costs = []
+  // 类型切换的「上一值」跟着表单复位（否则新建时会被上一张弹窗的类型带偏）
+  lastSkillType = ''
   form.costDesc = ''
   form.buffDurationRounds = 0
   form.useRange = undefined
@@ -298,7 +337,14 @@ function customIconOf(row: SkillView): string {
 const MAX_COST_ROWS = 20
 
 function newCostRow(): CostFormRow {
-  return { costType: '', costAmount: 1, itemMode: 'ITEM', itemId: '', itemType: '' }
+  return {
+    costType: '',
+    amountMode: 'FIXED',
+    costAmount: 1,
+    itemMode: 'ITEM',
+    itemId: '',
+    itemType: ''
+  }
 }
 
 function addCostRow(): void {
@@ -313,12 +359,45 @@ function removeCostRow(index: number): void {
   form.costs.splice(index, 1)
 }
 
+/** §107：只有生命值（`HEALTH`）/ 精神值（`SPIRIT`）允许「按上限比例」，物品行恒固定数量。 */
+function supportsPercent(row: CostFormRow): boolean {
+  return row.costType === 'HEALTH' || row.costType === 'SPIRIT'
+}
+
+/** 数量上限按口径取值（§107）：`PERCENT` 1~100（百分比）、`FIXED` 1~999。 */
+function costAmountMax(row: CostFormRow): number {
+  return row.amountMode === 'PERCENT' ? 100 : 999
+}
+
+/** 数量夹回当前口径的合法区间（点按有 min / max 管着，手输和切口径后要再兜一次）。 */
+function clampCostAmount(row: CostFormRow): void {
+  const amount = row.costAmount
+  if (amount === undefined || amount === null || !Number.isFinite(amount)) {
+    row.costAmount = 1
+    return
+  }
+  row.costAmount = Math.min(costAmountMax(row), Math.max(1, Math.trunc(amount)))
+}
+
+/** 口径切换（§107）：切到 `PERCENT` 时只有生命值 / 精神值合法，其它类型强制回 `FIXED`。 */
+function onCostModeChange(row: CostFormRow): void {
+  if (!supportsPercent(row)) {
+    row.amountMode = 'FIXED'
+  }
+  clampCostAmount(row)
+}
+
 /** 类型变化：非 `ITEM` 行必须清掉物品定位（后端对非 ITEM 带 itemId / itemType 回 40000）。 */
 function onCostRowTypeChange(row: CostFormRow): void {
   if (row.costType !== 'ITEM') {
     row.itemId = ''
     row.itemType = ''
   }
+  // §107：换到生命值 / 精神值以外的类型时，「按上限比例」不再合法 → 回到固定数量
+  if (!supportsPercent(row)) {
+    row.amountMode = 'FIXED'
+  }
+  clampCostAmount(row)
 }
 
 /** 重复行判据与后端同口径：同一 `(costType, itemId, itemType)` 只能出现一次。 */
@@ -331,7 +410,10 @@ function costRowKey(row: CostFormRow): string {
     : `${row.costType}|${row.itemType}`
 }
 
-/** 消耗行校验（镜像契约 §39.6 的 40000 口径）：类型必填、数量 1~999、ITEM 二选一、不重复、≤ 20 行。 */
+/**
+ * 消耗行校验（镜像契约 §39.6 / §107 的 40000 口径）：类型必填、数量按口径 1~999 / 1~100、
+ * `PERCENT` 只有生命值 / 精神值、ITEM 二选一、不重复、≤ 20 行。
+ */
 function validateCostRows(): string {
   if (form.costs.length > MAX_COST_ROWS) {
     return `消耗行最多 ${MAX_COST_ROWS} 条，当前 ${form.costs.length} 条`
@@ -342,15 +424,22 @@ function validateCostRows(): string {
     if (!row.costType) {
       return `第 ${no} 条消耗没选类型（取字典 SKILL_COST_TYPE）`
     }
+    // §107：口径与类型联动（后端口径同序：先判类型允不允许 PERCENT，再判数量区间）
+    if (row.amountMode === 'PERCENT' && !supportsPercent(row)) {
+      return `第 ${no} 条消耗只有生命值 / 精神值能「按上限比例」（PERCENT）：当前类型 ${row.costType}`
+    }
     const amount = row.costAmount
+    const max = costAmountMax(row)
     if (
       amount === undefined ||
       amount === null ||
       !Number.isInteger(amount) ||
       amount < 1 ||
-      amount > 999
+      amount > max
     ) {
-      return `第 ${no} 条消耗的数量必须是 1~999 的整数：实际 ${JSON.stringify(amount)}`
+      return row.amountMode === 'PERCENT'
+        ? `第 ${no} 条消耗的比例必须是 1~100 的整数（按上限比例）：实际 ${JSON.stringify(amount)}`
+        : `第 ${no} 条消耗的数量必须是 1~999 的整数：实际 ${JSON.stringify(amount)}`
     }
     if (row.costType === 'ITEM') {
       if (row.itemMode === 'ITEM') {
@@ -378,6 +467,11 @@ function costRowsOfView(costs: SkillCostView[] | null | undefined): CostFormRow[
     .sort((a, b) => (a.sortNo ?? 0) - (b.sortNo ?? 0))
     .map((cost) => ({
       costType: cost.costType,
+      // §107：读侧空值已归一成 FIXED；只有生命值 / 精神值的 PERCENT 才回显成比例（其它类型按固定数量编辑）
+      amountMode:
+        cost.amountMode === 'PERCENT' && (cost.costType === 'HEALTH' || cost.costType === 'SPIRIT')
+          ? ('PERCENT' as const)
+          : ('FIXED' as const),
       costAmount: cost.costAmount ?? 1,
       itemMode: cost.itemId ? 'ITEM' : cost.itemType ? 'TYPE' : 'ITEM',
       itemId: cost.itemId ?? '',
@@ -385,11 +479,15 @@ function costRowsOfView(costs: SkillCostView[] | null | undefined): CostFormRow[
     }))
 }
 
-/** 提交载荷：每行都带类型 + 数量；**只有 ITEM 行**才带 itemId 或 itemType（二选一）。 */
+/**
+ * 提交载荷：每行都带类型 + **数量口径**（§107，固定数量也显式发 `FIXED`）+ 数量；
+ * **只有 ITEM 行**才带 itemId 或 itemType（二选一），物品行恒 `FIXED`。
+ */
 function costPayload(rows: CostFormRow[]): SaveSkillCostItem[] {
   return rows.map((row) => {
     const payload: SaveSkillCostItem = {
       costType: row.costType,
+      amountMode: row.amountMode === 'PERCENT' && supportsPercent(row) ? 'PERCENT' : 'FIXED',
       costAmount: Number(row.costAmount ?? 0)
     }
     if (row.costType === 'ITEM') {
@@ -433,7 +531,9 @@ async function openEdit(row: SkillView): Promise<void> {
   form.skillDesc = row.skillDesc ?? ''
   form.effectDesc = row.effectDesc ?? ''
   form.skillType = row.skillType
-  form.skillLevel = row.skillLevel
+  lastSkillType = row.skillType
+  // §107：伤害缺省 0（读侧已把历史 NULL 归一成 0，这里再兜一层）
+  form.damageValue = Number(row.damageValue ?? 0)
   form.costs = costRowsOfView(row.costs)
   form.costDesc = row.costDesc ?? ''
   form.buffDurationRounds = row.buffDurationRounds ?? 0
@@ -455,7 +555,8 @@ async function openEdit(row: SkillView): Promise<void> {
     form.skillDesc = fresh.skillDesc ?? ''
     form.effectDesc = fresh.effectDesc ?? ''
     form.skillType = fresh.skillType
-    form.skillLevel = fresh.skillLevel
+    lastSkillType = fresh.skillType
+    form.damageValue = Number(fresh.damageValue ?? 0)
     form.costs = costRowsOfView(fresh.costs)
     form.costDesc = fresh.costDesc ?? ''
     form.buffDurationRounds = fresh.buffDurationRounds ?? 0
@@ -474,13 +575,28 @@ async function openEdit(row: SkillView): Promise<void> {
   }
 }
 
+/**
+ * 上一次的类型码值：类型下拉的 `change` 回调里 `form.skillType` **已经变了**，
+ * 想判断「被动 → 主动」这种**切换**就必须自己记一份上一值（见 {@link onTypeChange}）。
+ */
+let lastSkillType = ''
+
+/**
+ * 类型切换（契约 **§107** 的类型与消耗联动）：
+ *
+ * - 切到**被动**：消耗区整块隐藏、提交 `[]`；行本身**先留着不删**（切回主动时原样回来，
+ *   避免用户误点一下类型就把填好的消耗丢掉）；
+ * - **从被动切到主动**且一行都没有：自动补一行（后端要求主动技能至少一条消耗，否则 `40000`）。
+ *   新建时直接选「主动」不自动补——用户自己点「+ 添加消耗」，也免得把两条行混在一起。
+ */
 function onTypeChange(): void {
-  const cap = levelCap.value
-  const level = form.skillLevel ?? 1
-  if (level < 1) {
-    form.skillLevel = 1
-  } else if (cap !== null && level > cap) {
-    form.skillLevel = cap
+  const wasPassive = lastSkillType === 'PASSIVE'
+  lastSkillType = form.skillType
+  if (isPassive.value || !wasPassive) {
+    return
+  }
+  if (form.costs.length === 0) {
+    form.costs.push(newCostRow())
   }
 }
 
@@ -504,18 +620,20 @@ function validate(): string {
   if (!form.skillType) {
     return '技能类型必填（取字典 SKILL_TYPE）'
   }
-  const level = form.skillLevel
-  if (level === undefined || level === null || !Number.isInteger(level) || level < 1) {
-    return '等级必须是 ≥ 1 的整数'
+  // 契约 §107：技能**没有等级**了，取而代之的是基础伤害 0~999（缺省 0）
+  if (!Number.isInteger(form.damageValue) || form.damageValue < 0 || form.damageValue > 999) {
+    return `伤害必须是 0~999 的整数（缺省 0）：实际 ${JSON.stringify(form.damageValue)}`
   }
-  const cap = levelCap.value
-  if (cap !== null && level > cap) {
-    return `等级不能超过类型「${dict.label('SKILL_TYPE', form.skillType)}」的上限 ${cap}（取字典 SKILL_TYPE 的 num_value）`
+  // 契约 §107：类型与消耗联动——被动不需要消耗（隐藏且提交空数组），主动必须至少一条
+  if (!isPassive.value && form.costs.length === 0) {
+    return '主动技能必须有至少一条消耗：点「+ 添加消耗」加一行（被动技能才允许没有消耗）'
   }
-  // 消耗明细（契约 §39.6）：类型必填、数量 1~999、ITEM 二选一、不重复、最多 20 行
-  const costsError = validateCostRows()
-  if (costsError !== '') {
-    return costsError
+  // 消耗明细（契约 §39.6 / §107）：被动技能不校验（块已隐藏、提交空数组），主动技能逐行校验
+  if (!isPassive.value) {
+    const costsError = validateCostRows()
+    if (costsError !== '') {
+      return costsError
+    }
   }
   // §39.2 / §39.7：增益持续回合 0~99 的整数（0 = 不产生增益）
   const rounds = form.buffDurationRounds ?? 0
@@ -563,11 +681,12 @@ async function submit(): Promise<void> {
     skillName: form.skillName.trim(),
     skillDesc: form.skillDesc.trim() || null,
     skillType: form.skillType,
-    skillLevel: Number(form.skillLevel),
+    // 契约 §107：技能基础伤害 0~999（缺省 0）；PUT 整体替换，始终显式提交
+    damageValue: Number(form.damageValue ?? 0),
     effectDesc: form.effectDesc.trim() || null,
     costDesc: form.costDesc.trim() || null,
-    // 契约 §39.6：消耗明细嵌在保存接口里；`PUT` 是**整体替换**，空数组 = 不消耗
-    costs: costPayload(form.costs),
+    // 契约 §39.6 / §107：被动技能**不能有消耗**（提交空数组）；主动技能至少一条（已在上面的校验里拦）
+    costs: isPassive.value ? [] : costPayload(form.costs),
     // §39.2：增益持续回合 0~99（0 = 不产生增益）；PUT 整体替换必须带上
     buffDurationRounds: Number(form.buffDurationRounds ?? 0),
     // §59.1 / §59.2 / §77.2：释放距离 **0~99**（批次 80 起下界放开；0 = 只可以作用于自身），空 = 1（后端归一）。
@@ -695,7 +814,8 @@ onMounted(() => {
 
       <el-text size="small" type="info" class="note">
         列表 = 启用 ∪ 停用（§36.3：维护列表要含停用项，否则没有「启用」入口）；可见范围按组过滤（§68.4）：
-        店家看到「自己建的 ∪ 历史 ∪ 同组店家建的」。消耗明细类型取字典 SKILL_COST_TYPE（无行 = 不消耗，物品行二选一）；增益回合 0~99。
+        店家看到「自己建的 ∪ 历史 ∪ 同组店家建的」。技能**没有等级**（§107），列表「伤害」列 = 技能基础伤害（只在「技能伤害」行动生效）；
+        消耗明细类型取字典 SKILL_COST_TYPE、数量口径取 SKILL_COST_MODE（主动至少一条、被动不能有，物品行二选一）；增益回合 0~99。
       </el-text>
 
       <el-table v-loading="loading" :data="rowViews" border data-testid="skill-table">
@@ -744,9 +864,10 @@ onMounted(() => {
             <span data-testid="skill-row-type">{{ row.typeLabel }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="等级" width="80">
+        <!-- 契约 §107：技能没有等级了（skillLevel 已删除），这一列换成「伤害」（只在「技能伤害」行动生效） -->
+        <el-table-column label="伤害" width="80">
           <template #default="{ row }">
-            <span data-testid="skill-row-level">{{ row.skillLevel }}</span>
+            <span data-testid="skill-row-damage">{{ row.damageText }}</span>
           </template>
         </el-table-column>
         <el-table-column label="消耗" width="140">
@@ -846,7 +967,10 @@ onMounted(() => {
 
       <el-text size="small" type="info" class="note">
         技能定义（`T_SKILL` + 效果写 `T_ATTR_VALUE`，owner_type = SKILL）：**只停用、不删除**；
-        消耗明细（§39.6）是多条行（`T_SKILL_COST`）：类型取字典 `SKILL_COST_TYPE`、数量 1~999；
+        技能**已无等级**（§107 删掉 `skillLevel`、不再有等级上限）：改为「伤害」0~999，只在「技能伤害」行动生效，「施放技能」不产伤害；
+        消耗明细（§39.6 / §107）是多条行（`T_SKILL_COST`）：类型取字典 `SKILL_COST_TYPE`、数量口径取 `SKILL_COST_MODE`
+        （`FIXED` 固定数量 1~999 / `PERCENT` 按上限比例 1~100，**比例只有生命值 / 精神值允许**）；
+        **被动技能不得有消耗、主动技能必须至少一条**（否则后端 40000）；
         `ITEM` 行必须且只能指定「具体物品」或「物品类型」之一；同一类型 + 同一物品不能重复、最多 20 行；
         增益回合（§39.2）是**战斗内施放**生成的增益持续回合（0 = 不产生增益），战斗外施放只扣消耗、不产生战斗效果；
         释放距离（§59.1，批次 80 起 §77.2 为 0~99 格、空 = 1；**0 = 只可以作用于自身**），超距后端回 40949；
@@ -896,7 +1020,7 @@ onMounted(() => {
             <el-option
               v-for="o in skillTypeItems"
               :key="o.itemCode"
-              :label="typeOptionLabel(skillTypeItems, o.itemCode)"
+              :label="o.itemLabel"
               :value="o.itemCode"
             />
           </el-select>
@@ -904,26 +1028,34 @@ onMounted(() => {
             字典 SKILL_TYPE 未加载（刷新页面重试）
           </el-text>
         </el-form-item>
-        <el-form-item label="等级" required>
+        <!-- 契约 §107：技能没有等级（skillLevel 已删除），改为「伤害」0~999；只在「技能伤害」行动生效 -->
+        <el-form-item label="伤害">
           <el-input-number
-            v-model="form.skillLevel"
-            :min="1"
-            :max="levelCap ?? 9999"
+            v-model="form.damageValue"
+            :min="0"
+            :max="999"
             :step="1"
             :precision="0"
-            data-testid="skill-form-level"
+            data-testid="skill-form-damage"
           />
-          <el-text size="small" type="info" class="tip" data-testid="skill-form-level-hint">
-            {{ levelCap === null ? '该类型不限等级（类型字典项 num_value 为空）' : `该类型等级上限 ${levelCap}` }}
+          <el-text size="small" type="info" class="tip" data-testid="skill-form-damage-hint">
+            技能基础伤害 0~999（缺省 0）：只在战役内的「技能伤害」行动生效，「施放技能」不产伤害。
           </el-text>
         </el-form-item>
         <el-form-item label="消耗">
           <!--
-            契约 §39.6：消耗从「单一类型 + 数量」升级为**多条明细**。每行 = 类型（字典 SKILL_COST_TYPE）
-            + 数量（1~999）；类型 = ITEM 时再选「具体物品 / 物品类型」二选一。无行 = 不消耗。
+            契约 §39.6 / §107：消耗是**多条明细**。每行 = 类型（字典 SKILL_COST_TYPE）
+            +（生命值 / 精神值才有）数量口径（固定数量 / 按上限比例）+ 数量；
+            物品行排布 = 类型 → 物品方式 → 物品 / 物品类型选择 → 数量（最右）→ 删除。
             行数上限 20（后端同口径），前端在「添加」按钮上先拦。
+            §107 类型联动：**被动技能不得有消耗** → 整块隐藏、只留提示、提交 costs = []。
           -->
-          <div class="cost-editor">
+          <div v-if="isPassive" class="cost-editor">
+            <el-text size="small" type="info" data-testid="skill-cost-passive-note">
+              被动技能不需要消耗（契约 §107：PASSIVE 的 costs 必须为空，保存时提交空数组）。
+            </el-text>
+          </div>
+          <div v-else class="cost-editor">
             <div
               v-for="(row, index) in form.costs"
               :key="index"
@@ -939,15 +1071,7 @@ onMounted(() => {
               >
                 <el-option v-for="o in costTypeItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
               </el-select>
-              <el-input-number
-                v-model="row.costAmount"
-                :min="1"
-                :max="999"
-                :step="1"
-                :precision="0"
-                data-testid="skill-cost-amount"
-                class="cost-amount"
-              />
+              <!-- 物品行：类型 → 物品方式 → 物品 / 物品类型选择（数量统一放最右） -->
               <template v-if="row.costType === 'ITEM'">
                 <el-select v-model="row.itemMode" data-testid="skill-cost-item-mode" class="cost-mode">
                   <el-option label="具体物品" value="ITEM" />
@@ -985,6 +1109,35 @@ onMounted(() => {
                   />
                 </el-select>
               </template>
+              <!--
+                §107 数量口径：只有生命值 / 精神值允许「按上限比例」，所以只在这两种类型给下拉
+                （其它类型的行恒 FIXED，物品行也不给口径）。
+              -->
+              <el-select
+                v-if="row.costType === 'HEALTH' || row.costType === 'SPIRIT'"
+                v-model="row.amountMode"
+                data-testid="skill-cost-mode"
+                class="cost-mode"
+                @change="onCostModeChange(row)"
+              >
+                <el-option
+                  v-for="o in costModeOptions"
+                  :key="o.value"
+                  :label="o.label"
+                  :value="o.value"
+                />
+              </el-select>
+              <!-- 数量放最右（用户要求）：上限按口径取，比例 1~100、固定数量 1~999 -->
+              <el-input-number
+                v-model="row.costAmount"
+                :min="1"
+                :max="costAmountMax(row)"
+                :step="1"
+                :precision="0"
+                :placeholder="row.amountMode === 'PERCENT' ? '百分比 1~100' : '数量 1~999'"
+                data-testid="skill-cost-amount"
+                class="cost-amount"
+              />
               <el-button link type="danger" data-testid="skill-cost-remove" @click="removeCostRow(index)">
                 删除
               </el-button>
@@ -997,7 +1150,8 @@ onMounted(() => {
               + 添加消耗
             </el-button>
             <el-text size="small" type="info" class="tip">
-              无行 = 不消耗；每行类型必填、数量 1~999；物品消耗必须二选一（具体物品 / 物品类型）；
+              主动技能至少一条消耗（被动技能不需要消耗）；每行类型必填；数量口径「固定数量」填 1~999，
+              「按上限比例」只有生命值 / 精神值可选、填 1~100 的百分比；物品消耗必须二选一（具体物品 / 物品类型）；
               同一类型 + 同一物品不能重复；最多 20 行。
             </el-text>
           </div>

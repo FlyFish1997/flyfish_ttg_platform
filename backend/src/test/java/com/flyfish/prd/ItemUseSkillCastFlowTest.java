@@ -922,25 +922,15 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 不消耗点数（类型空 / 数量 0）→ 点数字段为 null、点数不变；`MIND` 扣心灵点。
-     * 两个技能都带持续回合与效果行（此前战斗外施放要求 `buff_duration_rounds ≥ 1`，否则 `40938`）。
+     * `MIND` 扣心灵点（契约 §39.6 / §107：主动技能必须有消耗，不再有「免费主动技能」）。
+     * 技能带持续回合与效果行（战斗外施放要求 `buff_duration_rounds ≥ 1`，否则 `40938`）。
      */
     @Test
-    void externalSkillCastNoCostAndMindPoint() {
+    void externalSkillCastDeductsMindPoint() {
         World world = newWorld();
         String admin = adminToken();
         String characterId = newNpcCard(world.token(), "战斗外点数角色");
         setVitals(characterId, 10, 10, 10, 10, 5);
-
-        String freeSkill = createdSkill(admin, "免费技能", null, null, 1,
-                List.of(effect("STRENGTH", 1))).get("skillId").toString();
-        String freeRow = grantAndEquip(world.token(), characterId, freeSkill);
-        Map<String, Object> free = ok(castSkillExternal(world.token(), characterId, freeRow),
-                "无消耗技能");
-        assertThat(listOf(free, "costs")).as("无消耗技能 → costs 空数组").isEmpty();
-        assertThat(professionOf(characterId)).isEqualTo(10);
-        assertThat(mindOf(characterId)).isEqualTo(5);
-        assertThat(listOf(free, "states")).as("无消耗也能生成状态").hasSize(1);
 
         String mindSkill = createdSkill(admin, "心灵消耗技能", "MIND", 3, 1,
                 List.of(effect("AGILITY", 1))).get("skillId").toString();
@@ -992,6 +982,46 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         assertThat(healthOf(characterId)).as("生命值真的扣了").isEqualTo(7);
         assertThat(spiritOf(characterId)).as("精神值真的扣了").isEqualTo(4);
         assertThat(professionOf(characterId)).as("职业点真的扣了").isEqualTo(9);
+    }
+
+    /**
+     * 契约 §107：生命值 / 精神值可按**上限比例**消耗——`floor(上限 × 百分比 / 100)`、至少 1，
+     * 上限走双轨（NPC 读副本、玩家读实际卡）。这里 10×50% = 5、20×25% = 5。
+     */
+    @Test
+    void externalSkillCastDeductsPercentCostFromMax() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "比例消耗施法者");
+        Map<String, Object> def = createdSkillWithCosts(admin, "比例消耗技能", List.of(
+                Map.of("costType", "HEALTH", "costAmount", 50, "amountMode", "PERCENT"),
+                Map.of("costType", "SPIRIT", "costAmount", 25, "amountMode", "PERCENT")), 1,
+                List.of(effect("STRENGTH", 1)));
+        List<Map<String, Object>> defCosts = listOf(def, "costs");
+        assertThat(defCosts.get(0).get("amountMode")).as("定义写库应保留 PERCENT").isEqualTo("PERCENT");
+        assertThat(defCosts.get(0).get("costAmount")).isEqualTo(50);
+        String skillId = def.get("skillId").toString();
+        String rowId = grantAndEquip(world.token(), characterId, skillId);
+
+        // 授予技能会重算上限（§89），所以数值夹具放在授予之后、施放之前
+        setVitals(characterId, 10, 10, 10, 5, 0);
+        jdbc.update("update public.t_character set spirit_point = 8, max_spirit_point = 20"
+                + " where character_id = ?", characterId);
+        assertThat(jdbc.queryForObject("select max_health_point from public.t_character"
+                + " where character_id = ?", Integer.class, characterId)).as("夹具生命上限").isEqualTo(10);
+        assertThat(jdbc.queryForObject("select max_spirit_point from public.t_character"
+                + " where character_id = ?", Integer.class, characterId)).as("夹具精神上限").isEqualTo(20);
+
+        Map<String, Object> view = ok(castSkillExternal(world.token(), characterId, rowId),
+                "比例消耗施放");
+        List<Map<String, Object>> costs = listOf(view, "costs");
+        assertThat(costs).hasSize(2);
+        assertThat(costs.get(0).get("amountMode")).isEqualTo("PERCENT");
+        assertThat(costs.get(0).get("costAmount")).as("定义值 = 百分比").isEqualTo(50);
+        assertThat(costs.get(0).get("amount")).as("生命上限 10 × 50% = 5").isEqualTo(5);
+        assertThat(healthOf(characterId)).isEqualTo(5);
+        assertThat(costs.get(1).get("amount")).as("精神上限 20 × 25% = 5").isEqualTo(5);
+        assertThat(spiritOf(characterId)).isEqualTo(3);
     }
 
     /** 生命值消耗**扣后必须 ≥ 1**：不足 → `40937`，且整笔回滚（点数不白扣）。 */
@@ -1422,6 +1452,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         body.put("skillLevel", 1);
         if (pointType != null) {
             body.put("costs", List.of(Map.of("costType", pointType, "costAmount", costAmount)));
+        } else {
+            body.put("costs", List.of(Map.of("costType", "HEALTH", "costAmount", 1)));
         }
         if (duration != null) {
             body.put("buffDurationRounds", duration);
