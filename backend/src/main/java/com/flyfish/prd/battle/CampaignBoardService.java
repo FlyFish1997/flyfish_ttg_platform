@@ -472,6 +472,8 @@ public class CampaignBoardService {
                         + " c.exp, c.profession_exp, c.health_point, c.max_health_point,"
                         + " c.spirit_point, c.max_spirit_point, c.profession_point, c.mind_point,"
                         + " c.portrait_url, c.gender, r.race_name,"
+                        // （批次 118）：角色介绍随同一次查询带出（NPC 读镜像、玩家卡读实际卡，见装配处）。
+                        + " c.background,"
                         + " u.nickname as owner_nickname"
                         + " from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
@@ -499,7 +501,8 @@ public class CampaignBoardService {
                         rs.getObject("max_spirit_point", Integer.class),
                         rs.getObject("profession_point", Integer.class),
                         rs.getObject("mind_point", Integer.class),
-                        rs.getString("portrait_url"), rs.getString("gender"), rs.getString("race_name")),
+                        rs.getString("portrait_url"), rs.getString("gender"), rs.getString("race_name"),
+                        rs.getString("background")),
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE);
         if (rows.isEmpty()) {
             return List.of();
@@ -552,6 +555,12 @@ public class CampaignBoardService {
                     levelValue, professionIdValue, professionLevelValue);
             Integer actionPointValue = stats != null && stats.actionPoint() != null
                     ? stats.actionPoint() : actionPointCapValue;
+            // （批次 118）角色介绍 = 生效值：NPC 读镜像行（拉卡那一刻的快照，与名字 / 数值段同源），
+            // 玩家卡读实际卡；空按空串（视图字段永不为 null）。
+            String backgroundValue = mirrored ? stats.mirror().getBackground() : row.background();
+            if (backgroundValue == null) {
+                backgroundValue = "";
+            }
             views.add(new CampaignBoardDtos.CharacterView(
                     row.campaignCharacterId(), row.characterId(),
                     // （D95 双轨）：NPC 的名字以镜像时刻为准（副本行不回实际卡刷新）
@@ -602,7 +611,9 @@ public class CampaignBoardService {
                     characterProgressService.professionLevelUpAvailable(
                             professionIdValue, professionLevelValue, professionExpValue),
                     // （批次 86，契约 §83.3）：当前行动点（NULL 已兜底为上限；这是 §88.2 的唯一例外）
-                    actionPointValue, actionPointCapValue));
+                    actionPointValue, actionPointCapValue,
+                    // （批次 118）：角色介绍（生效值；空按空串）
+                    backgroundValue));
         }
         return views;
     }
@@ -744,7 +755,9 @@ public class CampaignBoardService {
                                 // ---- （契约 §5）：立绘解析要用的三列 ----
                                 // portrait_url 是**用户填的值**（不是生效值），gender / race_name 供
                                 // DefaultAssets 挑默认图；三者一起算出视图里的 portraitUrl。
-                                String portraitUrl, String gender, String raceName) {
+                                String portraitUrl, String gender, String raceName,
+                                // ---- （批次 118）：角色介绍（玩家卡侧取 T_CHARACTER.background）----
+                                String background) {
     }
 
     private record ParticipantRow(String participantId, String campaignCharacterId, String characterId,

@@ -638,7 +638,7 @@ defineExpose({ reload: load })
               {{ row.skillName || row.skillId }}
             </span>
             <!-- 契约 §107：技能没有等级（skillLevel 已删除），改为显示「伤害」 -->
-            <span class="ability-level" data-testid="board-skill-damage">
+            <span class="ability-level" data-testid="board-state-skill-damage">
               伤害 {{ nz(row.damageValue) }}
             </span>
             <el-tag size="small" :type="skillStatusTag(row)" data-testid="board-skill-status">

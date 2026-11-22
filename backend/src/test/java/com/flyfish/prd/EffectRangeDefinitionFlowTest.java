@@ -213,6 +213,47 @@ class EffectRangeDefinitionFlowTest extends AbstractApiTest {
         assertThat(itemRow.get("effectRange")).as("详情与列表一致").isEqualTo(itemDetail.get("effectRange"));
     }
 
+    // ==================== ⑧：范围类型（契约 §109） ====================
+
+    /** §109.2：单体技能的作用距离只能为 0；显式 1 → 40000，message 点名字段。 */
+    @Test
+    void singleRangeTypeForbidsPositiveEffectRange() {
+        String admin = adminToken();
+        Map<String, Object> body = withEffectRange(skillBody("单体越距技能-" + suffix), 1);
+        body.put("rangeType", "SINGLE");
+        ResponseEntity<Map> resp = post("/api/skills", body, admin);
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+        assertThat(resp.getBody().get("message").toString()).contains("单体技能的作用距离只能为 0");
+    }
+
+    /** §109.1 / §109.4：显式类型原样保存；不传按作用距离推断；历史 NULL 行按作用距离读回。 */
+    @Test
+    void rangeTypeIsStoredInferredAndReadBack() {
+        String admin = adminToken();
+        Map<String, Object> single = createSkill(admin, skillBody("默认单体技能-" + suffix));
+        assertThat(single.get("rangeType")).as("作用距离 0 且不传类型 → 单体").isEqualTo("SINGLE");
+
+        Map<String, Object> areaBody = skillBody("显式范围技能-" + suffix);
+        areaBody.put("rangeType", "AREA");
+        Map<String, Object> area = createSkill(admin, areaBody);
+        assertThat(area.get("rangeType")).as("显式 AREA 原样保存").isEqualTo("AREA");
+
+        Map<String, Object> inferred = createSkill(admin,
+                withEffectRange(skillBody("推断范围技能-" + suffix), 2));
+        assertThat(inferred.get("rangeType")).as("作用距离 2 且不传类型 → 范围").isEqualTo("AREA");
+
+        String legacyId = "it-rt-skill-" + suffix;
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_skill (skill_id, skill_name, skill_type, status,"
+                        + " created_at, updated_at) values (?, ?, 'ACTIVE', 'ENABLED', ?, ?)",
+                legacyId, "历史范围技能-" + suffix, now, now);
+        jdbc.update("update public.t_skill set effect_range = 3, range_type = null where skill_id = ?",
+                legacyId);
+        assertThat(data(get("/api/skills/" + legacyId, admin)).get("rangeType"))
+                .as("历史行 NULL + 作用距离 3 → 范围").isEqualTo("AREA");
+    }
+
     // ==================== 辅助 ====================
 
     private String adminToken() {

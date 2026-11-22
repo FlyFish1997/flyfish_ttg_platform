@@ -1178,6 +1178,25 @@
       ]
     },
     {
+      "_typeName": "技能范围类型",
+      "_typeName注意": "技能定义用（T_SKILL.range_type）。单体 = 只能选角色作为施放目标、作用距离必须为 0、伤害由该目标全额承受；范围 = 可选地图格或角色作为施放点、伤害由作用范围内的全部目标分摊承受（向上取整）。空列按作用距离推断：0 视为单体、大于 0 视为范围。",
+      "dictType": "SKILL_RANGE_TYPE",
+      "items": [
+        {
+          "itemCode": "SINGLE",
+          "itemLabel": "单体",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "AREA",
+          "itemLabel": "范围",
+          "sortNo": 2,
+          "colorValue": "#E6A23C"
+        }
+      ]
+    },
+    {
       "_typeName": "点数类型",
       "_typeName注意": "技能施放消耗的点数种类（T_SKILL.cost_point_type）。职业点每回合回满、心灵点不回满——两者都是既有角色卡上的当前值列（口径见业务规则契约 §4.2）。",
       "dictType": "POINT_TYPE",

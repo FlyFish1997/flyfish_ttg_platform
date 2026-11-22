@@ -491,6 +491,8 @@ class CampaignBuffManagerFlowTest extends AbstractApiTest {
         String buffId = createBuff(world.token(), "原地增益", "BUFF", 3,
                 List.of(effect("HEALTH_POINT", null, 1)));
         String skillId = newSkillDirect(ACTIVE, null, 2, 0);
+        // 契约 §109：要用地图格作为施放点，必须是范围技能（作用距离 0 的范围技能合法）
+        jdbc.update("update public.t_skill set range_type = 'AREA' where skill_id = ?", skillId);
         equipSkill(card, skillId);
         insertSkillBuff(skillId, buffId, 2, CAST_TARGET);
 

@@ -935,6 +935,14 @@ export interface SkillView {
    */
   effectRange: number
   /**
+   * **范围类型**（契约 **§109**）：`SINGLE` 单体 / `AREA` 范围。
+   *
+   * 读侧恒有值：后端把历史行的 `NULL` 按作用距离推断（0 → 单体、> 0 → 范围）。
+   * 单体：只能选角色作为施放目标、作用距离恒 0、伤害由该目标全额承受；
+   * 范围：可选地图格或角色作为施放点，伤害由作用范围内全部目标分摊（向上取整）。
+   */
+  rangeType: 'SINGLE' | 'AREA'
+  /**
    * **技能图标**（默认素材通用规则 **§25 R3 / R4**，`DefaultAssets.skillIconUrl` 的解析结果；
    * 接口落点 接口契约 §66.3）：
    * 库里只存用户填的值，这里给的是**生效值**，**永不为 `null`**
@@ -1034,6 +1042,11 @@ export interface SaveSkillRequest {
    * `PUT` 是整体替换——不传会退回 `0`，所以前端**始终显式提交**（缺省就发 `0`）。
    */
   effectRange?: number | null
+  /**
+   * **范围类型**（契约 **§109**）：`SINGLE` / `AREA`，可选。
+   * 不传 = 按 `effectRange` 推断（0 → 单体、> 0 → 范围）；单体 + `effectRange > 0` → `40000`。
+   */
+  rangeType?: 'SINGLE' | 'AREA' | null
   /**
    * **技能图标**（默认素材通用规则 **§25 R3 / R5**）：**可选、≤ 500 字符**；空串与 `null` 同等视为「用默认图标」。
    *
@@ -1330,6 +1343,12 @@ export interface CampaignBoardCharacterView {
 
   /** 卡主昵称（`T_USER.nickname`；悬空 / 无卡主时 `null`）。 */
   ownerNickname?: string | null
+  /**
+   * 角色介绍 / 背景故事（`T_CHARACTER.background`；批次 118 起由 `/board` 直接带出）。
+   *
+   * 右键「查看详情（角色）」抽屉展示；空值 / 老后端字段未落地 → `null` / `undefined`，界面显示「—」。
+   */
+  background?: string | null
   /** 角色等级（字典外的整型列）。 */
   level?: number | null
   /** 职业 ID（`T_PROFESSION`；无职业 `null`）。 */
@@ -2826,6 +2845,10 @@ export interface CampaignActionView {
   staminaCost: number | null
   skillId: string | null
   itemId: string | null
+  /** 技能名（批次 120：`GET /campaigns/{id}/actions` 批量补；写动作的即时回执为 `null`）。 */
+  skillName?: string | null
+  /** 物品名（批次 120：物品使用 / 武器伤害用；读口批量补，即时回执为 `null`）。 */
+  itemName?: string | null
   hitValue: number | null
   hitRoll: number | null
   isHit: number | null

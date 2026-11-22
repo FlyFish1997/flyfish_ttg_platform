@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { assetDefaults, itemApi, skillApi } from '../../api/endpoints'
 import { auth } from '../../stores/auth'
@@ -166,6 +166,8 @@ const rowViews = computed(() =>
      */
     effectRangeText:
       typeof s.effectRange === 'number' && Number.isFinite(s.effectRange) ? String(s.effectRange) : '0',
+    /** 范围类型（契约 §109）：读侧恒有值（历史行按作用距离推断），列表只显示中文。 */
+    rangeTypeText: s.rangeType === 'AREA' ? '范围' : '单体',
     /** 复活效果（契约 §75.2）：0 = 无（缺省）/ 1 = 有；列表只给开着的行挂「复活」标签。 */
     reviveEffectOn: reviveEffectOf(s.reviveEffect) === 1,
     effectsText: effectsLabelOf(s.effects, s.effectDesc),
@@ -248,6 +250,11 @@ interface SkillForm {
    */
   effectRange: number
   /**
+   * **范围类型**（契约 §109）：`SINGLE` 单体 / `AREA` 范围。
+   * 单体技能的作用距离恒为 0，且只能选角色作为施放目标；范围技能可选地图格或角色作为施放点。
+   */
+  rangeType: string
+  /**
    * **技能图标**（默认素材通用规则 §25 R3 / R5）：**空串 = 用默认技能图标**
    * （与 `SkillView.iconUrl` 的生效值不是一回事）。
    *
@@ -283,6 +290,8 @@ const form = reactive<SkillForm>({
   useRange: undefined,
   // 作用距离缺省 0（契约 §76.5：0 = 只作用释放点那一格）
   effectRange: 0,
+  // 范围类型缺省单体（契约 §109：新建默认单体；改范围后再放开作用距离）
+  rangeType: 'SINGLE',
   iconUrl: '',
   firstStrike: 0,
   reviveEffect: 0,
@@ -294,6 +303,24 @@ const form = reactive<SkillForm>({
 const dialogTitle = computed(() => (editingId.value === '' ? '新建技能' : '编辑技能'))
 /** 技能类型 = 被动（契约 §78.2 校验第 7 条：增减益行只允许自身 + 无限回合；§40.4：被动不得施放）。 */
 const isPassive = computed(() => form.skillType === 'PASSIVE')
+
+/** 契约 §109：切回「单体」时作用距离归 0（单体技能不允许作用距离 > 0）。 */
+function onRangeTypeChange(value: string): void {
+  if (value === 'SINGLE') {
+    form.effectRange = 0
+  }
+}
+
+// 契约 §109：填了作用距离 > 0 就自动切到「范围」——单体不允许 > 0，
+// 这样用户先填数也不会在提交时被拦；也避免「作用距离输入被锁住」这种需要先理解规则的交互。
+watch(
+  () => form.effectRange,
+  (value) => {
+    if (typeof value === 'number' && value > 0 && form.rangeType === 'SINGLE') {
+      form.rangeType = 'AREA'
+    }
+  }
+)
 
 function resetForm(): void {
   form.skillName = ''
@@ -310,6 +337,8 @@ function resetForm(): void {
   form.useRange = undefined
   // 作用距离缺省 0（契约 §76.5；PUT 整体替换，缺省就显式发 0）
   form.effectRange = 0
+  // 范围类型缺省单体（契约 §109）
+  form.rangeType = 'SINGLE'
   // 空串 = 用默认技能图标（默认图地址不进表单，见 `SkillForm.iconUrl` 的注释）
   form.iconUrl = ''
   form.firstStrike = 0
@@ -458,6 +487,12 @@ function validateCostRows(): string {
     }
     seen.add(key)
   }
+  // （契约 §112 / 批次 119）不允许只消耗物品：物品消耗必须伴随至少一条其它类型消耗。
+  const hasItemCost = form.costs.some((row) => row.costType === 'ITEM')
+  const hasNonItemCost = form.costs.some((row) => !!row.costType && row.costType !== 'ITEM')
+  if (hasItemCost && !hasNonItemCost) {
+    return '技能消耗不能只有物品：有物品消耗时必须同时有至少一条其它类型消耗（生命值 / 精神值 / 职业点 / 心灵点）'
+  }
   return ''
 }
 
@@ -542,6 +577,8 @@ async function openEdit(row: SkillView): Promise<void> {
   form.useRange = row.useRange ?? undefined
   // §76.2：读侧后端已把 NULL 归一成 0；这里再兜一层，避免旧后端缺字段时表单变 undefined
   form.effectRange = typeof row.effectRange === 'number' && Number.isFinite(row.effectRange) ? row.effectRange : 0
+  // 契约 §109：读侧恒有值；只有 AREA 才算范围，其余按单体回填
+  form.rangeType = row.rangeType === 'AREA' ? 'AREA' : 'SINGLE'
   form.iconUrl = customIconOf(row)
   form.firstStrike = firstStrikeOf(row.firstStrike)
   // 复活效果（契约 §75.2）：后端读侧把 NULL 归一成 0，这里再折一次 0/1 回填
@@ -563,6 +600,7 @@ async function openEdit(row: SkillView): Promise<void> {
     form.useRange = fresh.useRange ?? undefined
     form.effectRange =
       typeof fresh.effectRange === 'number' && Number.isFinite(fresh.effectRange) ? fresh.effectRange : 0
+    form.rangeType = fresh.rangeType === 'AREA' ? 'AREA' : 'SINGLE'
     form.firstStrike = firstStrikeOf(fresh.firstStrike)
     form.reviveEffect = reviveEffectOf(fresh.reviveEffect)
     form.iconUrl = customIconOf(fresh)
@@ -657,6 +695,13 @@ function validate(): string {
   ) {
     return `作用距离必须是 0~99 的整数（0 = 只作用释放点那一格；§76.2）：实际 ${JSON.stringify(form.effectRange)}`
   }
+  // 契约 §109：范围类型只收两个码值；单体技能的作用距离只能为 0
+  if (form.rangeType !== 'SINGLE' && form.rangeType !== 'AREA') {
+    return `范围类型只接受 SINGLE / AREA：实际 ${JSON.stringify(form.rangeType)}`
+  }
+  if (form.rangeType === 'SINGLE' && form.effectRange !== 0) {
+    return '单体技能的作用距离只能为 0（§109）：要范围效果请把范围类型改为「范围」'
+  }
   // 图标地址可选、≤ 500 字符（§25 R5：超长后端回 40000，前端先按同一口径拦）
   if (form.iconUrl.length > 500) {
     return '技能图标地址最长 500 个字符'
@@ -694,6 +739,8 @@ async function submit(): Promise<void> {
     useRange: form.useRange === undefined || form.useRange === null ? null : Number(form.useRange),
     // §76.2 / §76.5：作用距离 0~99（0 = 只作用释放点那一格）；PUT 整体替换，始终显式提交
     effectRange: Number(form.effectRange ?? 0),
+    // §109：范围类型（单体 / 范围）；PUT 整体替换，始终显式提交
+    rangeType: form.rangeType === 'AREA' ? 'AREA' : 'SINGLE',
     // 图标地址可选、空串与 null 同等 = 用默认图标（§25 R3 / R5）。
     // `PUT` 是整体替换，所以**始终显式提交**（用户点「使用默认图」时发空串，不是省略字段）
     iconUrl: form.iconUrl.trim(),
@@ -862,6 +909,12 @@ onMounted(() => {
         <el-table-column label="类型" width="120">
           <template #default="{ row }">
             <span data-testid="skill-row-type">{{ row.typeLabel }}</span>
+          </template>
+        </el-table-column>
+        <!-- 契约 §109：单体 / 范围（单体：作用距离恒 0、只能选角色目标、伤害全额；范围：可选地图格/角色作为施放点、伤害分摊） -->
+        <el-table-column label="范围类型" width="100">
+          <template #default="{ row }">
+            <span data-testid="skill-row-range-type">{{ row.rangeTypeText }}</span>
           </template>
         </el-table-column>
         <!-- 契约 §107：技能没有等级了（skillLevel 已删除），这一列换成「伤害」（只在「技能伤害」行动生效） -->
@@ -1056,6 +1109,9 @@ onMounted(() => {
             </el-text>
           </div>
           <div v-else class="cost-editor">
+            <el-text size="small" type="info" class="tip" data-testid="skill-cost-item-rule">
+              物品消耗必须搭配至少一种其它消耗（生命值 / 精神值 / 职业点 / 心灵点）：不允许只消耗物品（契约 §112）。
+            </el-text>
             <div
               v-for="(row, index) in form.costs"
               :key="index"
@@ -1197,6 +1253,22 @@ onMounted(() => {
             超距后端回 40949（语义已改为「目标超出距离」）。
           </el-text>
         </el-form-item>
+        <!-- 契约 §109：范围类型（单体 / 范围）——单体锁死作用距离 0，且只能选角色作为施放目标 -->
+        <el-form-item label="范围类型">
+          <el-select
+            v-model="form.rangeType"
+            style="width: 160px"
+            data-testid="skill-form-range-type"
+            @change="onRangeTypeChange"
+          >
+            <el-option label="单体" value="SINGLE" />
+            <el-option label="范围" value="AREA" />
+          </el-select>
+          <el-text size="small" type="info" class="tip" data-testid="skill-form-range-type-tip">
+            单体：作用距离恒为 0、只能选角色作为施放目标、伤害由该目标全额承受；
+            范围：可选地图格或角色作为施放点，伤害由作用范围内全部目标分摊（向上取整）。
+          </el-text>
+        </el-form-item>
         <!-- §76.2 / §76.5：作用距离（0~99 格；0 = 只作用释放点那一格） -->
         <el-form-item label="作用距离">
           <el-input-number
@@ -1209,7 +1281,7 @@ onMounted(() => {
           />
           <el-text size="small" type="info" class="tip" data-testid="skill-form-effect-range-tip">
             以释放点为中心的切比雪夫距离（格）；**0 = 只作用释放点那一格**（= 单目标），1 = 3×3、2 = 5×5。
-            与上面的「释放距离」是两个字段（§76.2 / §76.5）。
+            范围类型为「单体」时只能为 0；填大于 0 会自动切为「范围」。与上面的「释放距离」是两个字段（§76.2 / §76.5 / §109）。
           </el-text>
         </el-form-item>
         <!-- §52.2：必然先手（0/1，缺省关）——已装配该技能时先手结算排进「必然先手」组 -->

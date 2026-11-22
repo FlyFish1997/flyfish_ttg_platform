@@ -2,7 +2,11 @@ package com.flyfish.prd;
 
 import com.flyfish.prd.battle.BattleDice;
 import com.flyfish.prd.battle.CombatStatuses;
+import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.damage.DamageManager;
+import com.flyfish.prd.damage.DamageSource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -14,6 +18,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 技能 / 物品「作用距离」的**结算层**端到端测试（批次 79 / D99）。
@@ -51,6 +56,10 @@ class EffectRangeFlowTest extends AbstractApiTest {
     private static final String SKILL_DAMAGE = "SKILL_DAMAGE";
     private static final String SKILL_CAST = "SKILL_CAST";
     private static final String ITEM_USE = "ITEM_USE";
+
+    /** 契约 §110：伤害结算管理器（本类直接验它的战役隔离与结算口径）。 */
+    @Autowired
+    private DamageManager damageManager;
 
     // ==================== 一、释放点判序与错误码（§76.3） ====================
 
@@ -116,6 +125,7 @@ class EffectRangeFlowTest extends AbstractApiTest {
     void explicitReleasePointOutsideMapIsOutOfRange() {
         World world = newWorld(3, 3);
         Fixture fixture = newSkillFixture(world, 7903, 1, 0, 1);
+        rangeType(fixture.skillId(), "AREA");   // 契约 §109：作用距离 0 的范围技能仍可用地图格作施放点
 
         assertCode(battleAction(world, fixture.battleId(), body(
                         "actionType", SKILL_CAST, "actorCampaignCharacterId", fixture.actorCc(),
@@ -130,6 +140,7 @@ class EffectRangeFlowTest extends AbstractApiTest {
     void explicitReleasePointMissingFromGridIsParamInvalid() {
         World world = newWorld(3, 3);
         Fixture fixture = newSkillFixture(world, 7904, 2, 0, 1);
+        rangeType(fixture.skillId(), "AREA");   // 契约 §109：范围技能才允许地图格释放点
         jdbc.update("delete from public.t_map_cell where map_id = ? and row_no = 2 and col_no = 2",
                 world.mapId());
 
@@ -257,6 +268,7 @@ class EffectRangeFlowTest extends AbstractApiTest {
         place(targetCharacter, world.mapId(), 0, 4);      // 主目标离释放点很远
         place(nearCharacter, world.mapId(), 0, 2);        // 释放点 (0,2) 上的角色
         String skillId = newSkill("空格施放", 2, 0, 1);
+        rangeType(skillId, "AREA");             // 契约 §109：地图格作施放点需要范围技能
         addSkillAttr(skillId, "SPIRIT", 1);
         equip(actorCharacter, skillId);
 
@@ -279,6 +291,7 @@ class EffectRangeFlowTest extends AbstractApiTest {
     void explicitReleaseCellWithNoCharacterInRangeIsRejected() {
         World world = newWorld(3, 3);
         Fixture fixture = newSkillFixture(world, 7909, 2, 0, 1);
+        rangeType(fixture.skillId(), "AREA");   // 契约 §109：范围技能 + 空格释放点 → 空集合 → 40000
         place(fixture.actorCharacter(), world.mapId(), 0, 0);
         place(fixture.targetCharacter(), world.mapId(), 0, 1);
 
@@ -645,6 +658,95 @@ class EffectRangeFlowTest extends AbstractApiTest {
         return new World(token, campaignId, mapId);
     }
 
+    // ==================== 四、单体 / 范围（契约 §109）与伤害结算管理器（§110） ====================
+
+    /** §109.3：范围技能把攻击侧伤害池按目标数分摊（向上取整），每目标一条行动记录。 */
+    @Test
+    void areaSkillDamageSplitsThePoolAcrossTargetsRoundedUp() {
+        World world = newWorld(3, 3);
+        String actorCharacter = newNpcCard(world.token(), "分摊甲");
+        String firstCharacter = newNpcCard(world.token(), "分摊乙");
+        String secondCharacter = newNpcCard(world.token(), "分摊丙");
+        String actorCc = campaignCharacter(world.campaignId(), actorCharacter);
+        String firstCc = campaignCharacter(world.campaignId(), firstCharacter);
+        String secondCc = campaignCharacter(world.campaignId(), secondCharacter);
+        String battleId = startBattle(world, 7914);
+        for (String cc : List.of(actorCc, firstCc, secondCc)) {
+            addParticipant(world, battleId, cc);
+        }
+        for (String character : List.of(actorCharacter, firstCharacter, secondCharacter)) {
+            ready(character);
+        }
+        stats(actorCharacter, 30, 100);
+        // 命中值 = 10 + 敏捷 + 力量 + 魅力 − 目标敏捷；拉高敏捷 / 魅力保证命中（1d20 ≤ 70）。
+        jdbc.update("update public.t_character set agility = 30, charm = 30 where character_id = ?",
+                actorCharacter);
+        stats(firstCharacter, 20, 100);
+        stats(secondCharacter, 20, 100);
+        place(actorCharacter, world.mapId(), 2, 2);       // 施放者离释放点 2 格，不在作用范围内
+        place(firstCharacter, world.mapId(), 0, 1);
+        place(secondCharacter, world.mapId(), 1, 1);
+        String skillId = newSkill("范围分摊技能", 2, 1, 0);
+        rangeType(skillId, "AREA");                        // 契约 §109：范围技能可只给地图格
+        jdbc.update("update public.t_skill set damage_value = 5 where skill_id = ?", skillId);
+        equip(actorCharacter, skillId);
+
+        Map<String, Object> view = data(battleAction(world, battleId, body(
+                "actionType", SKILL_DAMAGE, "actorCampaignCharacterId", actorCc,
+                "skillId", skillId, "releaseRowNo", 0, "releaseColNo", 1)));
+
+        List<Map<String, Object>> actions = actionsOf(world, SKILL_DAMAGE);
+        assertThat(actions).as("范围技能只给地图格也能施放：作用集合 = 两名目标").hasSize(2);
+        assertThat(view.get("targetCampaignCharacterId")).as("回执 = 排序第一条").isNotNull();
+        assertThat(actions).allSatisfy(row -> {
+            assertThat(((Number) row.get("damageValue")).intValue())
+                    .as("伤害池 5 ÷ 2 → 每个目标 ceil = 3").isEqualTo(3);
+            assertThat(((Number) row.get("healthAfter")).intValue()).isEqualTo(17);
+        });
+        assertThat(healthOf(firstCharacter)).isEqualTo(17);
+        assertThat(healthOf(secondCharacter)).isEqualTo(17);
+        assertThat(healthOf(actorCharacter)).as("施放者不在范围内，不被分摊").isEqualTo(30);
+    }
+
+    /** §109.2：单体技能不接受地图格释放点（只能选角色作为施放目标）。 */
+    @Test
+    void singleSkillRejectsGroundReleasePoint() {
+        World world = newWorld(3, 3);
+        Fixture fixture = newSkillFixture(world, 7915, 2, 0, 1);   // 作用距离 0 → 单体
+        place(fixture.actorCharacter(), world.mapId(), 0, 0);
+        place(fixture.targetCharacter(), world.mapId(), 0, 1);
+
+        ResponseEntity<Map> resp = battleAction(world, fixture.battleId(), body(
+                "actionType", SKILL_DAMAGE, "actorCampaignCharacterId", fixture.actorCc(),
+                "targetCampaignCharacterId", fixture.targetCc(), "skillId", fixture.skillId(),
+                "releaseRowNo", 0, "releaseColNo", 1));
+        assertCode(resp, HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertThat(String.valueOf(resp.getBody().get("message"))).contains("单体技能");
+        assertThat(actionsOf(world, SKILL_DAMAGE)).isEmpty();
+    }
+
+    /** §110：伤害结算管理器按战役隔离——别的战役的卡直接 40414，生命值不动。 */
+    @Test
+    void damageManagerRejectsCardFromAnotherCampaign() {
+        World first = newWorld(3, 3);
+        String character = newNpcCard(first.token(), "隔离甲");
+        String cc = campaignCharacter(first.campaignId(), character);
+        stats(character, 20, 100);
+
+        // 换一个不存在的战役 id：管理器必须按「卡确实属于该战役」判 40414，而不是照打。
+        assertThatThrownBy(() -> damageManager.apply(
+                "it-missing-campaign-" + suffix, cc, 5, DamageSource.SKILL, LocalDateTime.now()))
+                .isInstanceOf(BizException.class);
+        assertThat(healthOf(character)).as("跨战役被拒，生命值不动").isEqualTo(20);
+
+        DamageManager.DamageApplied applied = damageManager.apply(
+                first.campaignId(), cc, 5, DamageSource.WEAPON, LocalDateTime.now());
+        assertThat(applied.healthBefore()).isEqualTo(20);
+        assertThat(applied.healthAfter()).isEqualTo(15);
+        assertThat(applied.unfightable()).isFalse();
+        assertThat(healthOf(character)).isEqualTo(15);
+    }
+
     private String newNpcCard(String token, String name) {
         return data(post("/api/npc-characters",
                 body("characterName", name + "_" + suffix,
@@ -720,6 +822,11 @@ class EffectRangeFlowTest extends AbstractApiTest {
                         + " (attr_value_id, owner_type, owner_id, attr_code, num_value, status,"
                         + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
                 newId("av"), "SKILL", skillId, attrCode, value, "ENABLED", now, now);
+    }
+
+    /** 契约 §109：给夹具技能显式定范围类型（直接落库；作用距离 0 也可以是范围技能）。 */
+    private void rangeType(String skillId, String rangeType) {
+        jdbc.update("update public.t_skill set range_type = ? where skill_id = ?", rangeType, skillId);
     }
 
     private void equip(String characterId, String skillId) {

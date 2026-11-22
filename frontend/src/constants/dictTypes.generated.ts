@@ -48,6 +48,7 @@ export const DICT_TYPE_LABELS: Record<string, string> = {
   TRADE_DIRECTION: '交易明细方向',
   TALENT_TYPE: '天赋类型',
   SKILL_TYPE: '技能类型',
+  SKILL_RANGE_TYPE: '技能范围类型',
   POINT_TYPE: '点数类型',
   SKILL_COST_TYPE: '技能消耗类型',
   SKILL_COST_MODE: '技能消耗数量口径',

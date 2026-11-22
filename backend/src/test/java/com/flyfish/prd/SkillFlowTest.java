@@ -68,8 +68,8 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(created.get("status")).as("新建恒启用").isEqualTo("ENABLED");
         // 视图字段形状是契约的一部分（§36.3 的 SkillView 13 项 + 的 buffDurationRounds；
         // §68.2 再加 creatorId，共 19 项；§75.3 加 reviveEffect，共 20 项；
-        // §76.2 加 effectRange，共 21 项；批次 81（契约 §78.2）末尾加 buffs，共 22 项
-        // ——多一个少一个都算漂移）
+        // §76.2 加 effectRange，共 21 项；批次 81（契约 §78.2）末尾加 buffs，共 22 项；
+        // §109 末尾加 rangeType，共 23 项 ——多一个少一个都算漂移）
         assertThat(created.keySet()).containsExactlyInAnyOrder(
                 "skillId", "creatorId", "skillName", "skillDesc", "skillType", "damageValue",
                 "effectDesc", "costDesc", "costs", "buffDurationRounds",
@@ -78,8 +78,11 @@ class SkillFlowTest extends AbstractApiTest {
                 "effectRange",
                 // （契约 §2 第 2 条）：生效图标地址 + 是否默认，两项都在 useRange 与 status 之间
                 "iconUrl", "iconIsDefault",
-                // （批次 81，契约 §78.2）：增减益行在末尾（无行 = 空数组，不返回 null）
-                "buffs");
+                // （批次 81，契约 §78.2）：增减益行（无行 = 空数组，不返回 null）
+                "buffs",
+                // （契约 §109）：范围类型在末尾；缺省请求（effectRange 不传 = 0）按推断为单体
+                "rangeType");
+        assertThat(created.get("rangeType")).as("§109：effectRange 缺省 0 → 推断为单体").isEqualTo("SINGLE");
         assertThat(created.get("creatorId")).as("管理员建技能时创建者归属 = 管理员自身")
                 .isEqualTo(userIdOf(admin));
         assertThat(effectsOf(created)).containsExactly(Map.of("attrCode", "SPIRIT", "numValue", 2));
@@ -394,6 +397,17 @@ class SkillFlowTest extends AbstractApiTest {
         assertParamInvalid(post("/api/skills", bodyWith(skillBody("重复消耗-" + suffix),
                 "costs", List.of(Map.of("costType", "PROFESSION", "costAmount", 1),
                         Map.of("costType", "PROFESSION", "costAmount", 2))), admin));
+        // （契约 §112 / 批次 119）不允许只消耗物品：ITEM 必须伴随至少一条非 ITEM 消耗
+        assertParamInvalid(post("/api/skills", bodyWith(skillBody("只物品消耗-" + suffix),
+                "costs", List.of(Map.of("costType", "ITEM", "costAmount", 1,
+                        "itemType", "CONSUMABLE"))), admin));
+        // 合法：物品 + 精神值（两条都落库）
+        Map<String, Object> itemAndSpirit = bodyWith(skillBody("物品加精神-" + suffix),
+                "costs", List.of(
+                        Map.of("costType", "SPIRIT", "costAmount", 2),
+                        Map.of("costType", "ITEM", "costAmount", 1, "itemType", "CONSUMABLE")));
+        Map<String, Object> itemAndSpiritView = createSkill(admin, itemAndSpirit);
+        assertThat((List<?>) itemAndSpiritView.get("costs")).hasSize(2);
 
         // 合法：不传 costs → 空数组（不消耗）
         // 契约 §107：被动技能不需要消耗（合法，costs 为空数组）

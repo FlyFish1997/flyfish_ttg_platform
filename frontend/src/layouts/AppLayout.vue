@@ -24,71 +24,110 @@ interface MenuItem {
   audience: MenuAudience
 }
 
+/** 菜单分组：侧栏按组渲染，组标题来自 `title`（窄屏横排时退回平铺，见模板）。 */
+interface MenuGroup {
+  title: string
+  items: MenuItem[]
+}
+
 /**
- * 菜单表。§14.1 把剧本/章节/NPC/地图/建筑/书架/分享**全部收紧为 `SHOP_OR_ADMIN`**
- * （原来它们是"登录即可"）——所以玩家名下只剩自己那三项，店家侧九项 + 管理员一项。
- * 玩家侧页面本身是"登录即可进"（§14.2/§14.3），菜单只是不给店家显示。
+ * 菜单表（用户 2026-11-21 拍板：**按用途归成六组**）。
  *
- * 一处例外（§14.6 裁定）：「我的角色卡」用 `login`——玩家卡「玩家与店家都能建」（task-26），
- * 只给玩家看会让店家找不到自己建的卡；而「我的战役 / 历史对局」仍是 `player`（店家不会是成员）。
+ * 口径没动，仍以 §14.1 权限矩阵 + §14.6 裁定为准：§14.1 把剧本/章节/NPC/地图/建筑/书架/分享
+ * **全部收紧为 `SHOP_OR_ADMIN`**，玩家名下只剩自己的几项；§14.6 裁定「我的角色卡」用 `login`
+ * ——玩家卡「玩家与店家都能建」（task-26），只给玩家看会让店家找不到自己建的卡；而
+ * 「我的战役 / 历史对局」仍是 `player`（店家不会是成员）。
+ *
+ * 分组**只改显示**：某组在当前角色下一条都不剩时，整组标题也不渲染（见 {@link menuGroups}）。
  */
-const MENUS: MenuItem[] = [
-  // —— 店家侧（§14.1 全部 `SHOP_OR_ADMIN`）——
-  { index: '/scenarios', label: '剧本', audience: 'shop' },
-  { index: '/chapters', label: '独立章节', audience: 'shop' },
-  // 世界观管理（契约 §42.6）：店家自建的纯文本世界观；剧本可挂载，首次发布后冻结。
-  { index: '/worldviews', label: '世界观', audience: 'shop' },
-  { index: '/bookshelves', label: '书架', audience: 'shop' },
-  { index: '/shares', label: '别人分享给我的', audience: 'shop' },
-  { index: '/npc-characters', label: 'NPC 角色卡', audience: 'shop' },
-  { index: '/maps', label: '地图', audience: 'shop' },
-  { index: '/buildings', label: '建筑', audience: 'shop' },
-  { index: '/campaigns', label: '战役管理', audience: 'shop' },
-  { index: '/campaigns/history', label: '历史战役', audience: 'shop' },
-  // 物品定义（契约 §53.5）：**下放给店家**——写权限按创建者归属（店家只能改 / 启停自己建的，
-  // 管理员可维护全部；历史物品 `creatorId = null` 只有管理员能动），所以菜单给 `shop`（店家 + 管理员）。
-  { index: '/items', label: '物品定义', audience: 'shop' },
-  // 技能 / 天赋定义（契约 §68.1 / §68.9）：从「基础数据维护」页提级成两个独立页，**紧邻物品定义**
-  // ——三者同一套归属口径（§68.3 照 §53.3）：店家只能维护自己创建的，管理员不限。
-  // `shop` = 店家 + 管理员；玩家敲 URL 会被 `shopOnly` 守卫挡回玩家首页。
-  { index: '/skills', label: '技能', audience: 'shop' },
-  { index: '/talents', label: '天赋', audience: 'shop' },
-  // 增减益定义（契约 §70.3 / §70.10）：**紧邻技能 / 天赋**——三者同一套归属与可见范围
-  // 口径（§70.3 照 §68.3 / §68.4）：店家只能维护自己创建的，管理员不限；玩家敲 URL 被 `shopOnly` 挡回。
-  { index: '/buffs', label: '增减益', audience: 'shop' },
-  // 玩家仓库（契约 §53.4 / §53.5）：店家侧「本组全部玩家」名单，行上「仓库」弹窗复用
-  // `StaffWarehouseDialog`（调容量 / 发放）。与「战役详情 → 成员行 → 仓库」两个入口并存。
-  { index: '/player-warehouses', label: '玩家仓库', audience: 'shop' },
-  // 价格表（契约 §32.8）：店家维护自己的价格；管理员进同一页可切换 SHOP 账号。
-  { index: '/shop-prices', label: '价格表', audience: 'shop' },
-  // —— 玩家侧（§14.2 / §14.3）：放在店家项之后，店家看到的才是"自己的活 + 一张自己的玩家卡"——
-  { index: '/my-characters', label: '我的角色卡', audience: 'login' },
-  { index: '/my-campaigns', label: '我的战役', audience: 'player' },
-  { index: '/my-campaigns/history', label: '历史对局', audience: 'player' },
-  // 我的仓库（契约 §31.8）：**仅玩家**——每玩家一个仓库，店家 / 管理员没有自己的，
-  // 他们看玩家的仓库走「账号管理」「战役成员」行上的「仓库」弹窗。
-  { index: '/my-warehouse', label: '我的仓库', audience: 'player' },
-  // 商店 / 交易（契约 §32.8）：玩家浏览本组价、购买；玩家间发起 / 确认交易。
-  // 店家 / 管理员没有仓库、也不参与买卖，所以这两项都是 `player`。
-  { index: '/shop', label: '商店', audience: 'player' },
-  { index: '/trades', label: '交易', audience: 'player' },
-  // 技能天赋商城（契约 §68.7 / §68.9）：玩家用货币买技能 / 天赋 → 进「我已拥有」→ 自己授予到卡
-// （批次 106 / §98.2 起由「我的待授予」改名：一份凭据可以授予多张卡）。
-  // 端点全是 `hasRole('PLAYER')`，所以 `player`（店家 / 管理员没有仓库，也不参与买卖）。
-  { index: '/ability-shop', label: '技能天赋商城', audience: 'player' },
-  // —— 管理员额外 ——（路径保持 `/admin/shops`，同一路由另有别名 `/admin/users`，见 router）
-  { index: '/admin/shops', label: '账号管理', audience: 'admin' },
-  // 店家分组（契约 §29.3 / §29.7）：管理员专属 CRUD；账号管理里「改组」是它的唯一消费方
-  { index: '/admin/groups', label: '店家分组', audience: 'admin' },
-  // 基础数据维护（契约 §35.4）：管理员专属；字典码值 / 种族 / 职业 / 职业曲线 / 格类型体力
-  // **五个页签**（§50 、§59 各加一个页签；天赋 / 技能已提级成 `/skills`、`/talents`，§68.9）。
-  // 路径是 `/admin/base-data`，与「账号管理 / 店家分组」同在管理员区块（高亮按最长前缀匹配）。
-  { index: '/admin/base-data', label: '基础数据维护', audience: 'admin' },
-  // OAuth 客户端管控（契约 §87 / D112 后端 + D113 本页）：管理员专属。
-  // **为什么必须在菜单里**：本页 4 个端点全是 hasRole('ADMIN')，而「界面做完了但用户到不了」
-  // 正是批次 90 栽过的坑（D113 的由来）——只留 URL 可访问等于同样的错再犯一次。
-  // 管理员能禁用第三方客户端（级联解除该客户端全部用户的授权），店家 / 玩家不该有这个能力。
-  { index: '/admin/oauth-clients', label: 'OAuth 客户端', audience: 'admin' }
+const MENU_GROUPS: MenuGroup[] = [
+  // —— 第 1 组：内容创作。剧本 / 章节 / 世界观 / 书架 / 地图 / 建筑 / 别人分享的剧本，都在这条链上 ——
+  {
+    title: '内容创作',
+    items: [
+      { index: '/scenarios', label: '剧本', audience: 'shop' },
+      { index: '/chapters', label: '独立章节', audience: 'shop' },
+      // 世界观管理（契约 §42.6）：店家自建的纯文本世界观；剧本可挂载，首次发布后冻结。
+      { index: '/worldviews', label: '世界观', audience: 'shop' },
+      { index: '/bookshelves', label: '书架', audience: 'shop' },
+      { index: '/maps', label: '地图', audience: 'shop' },
+      { index: '/buildings', label: '建筑', audience: 'shop' },
+      { index: '/shares', label: '别人分享给我的', audience: 'shop' }
+    ]
+  },
+  // —— 第 2 组：角色与仓库。玩家 / 店家的卡，加上玩家自己的仓库 ——
+  {
+    title: '角色与仓库',
+    items: [
+      { index: '/npc-characters', label: 'NPC 角色卡', audience: 'shop' },
+      { index: '/my-characters', label: '我的角色卡', audience: 'login' },
+      // 我的仓库（契约 §31.8）：**仅玩家**——每玩家一个仓库，店家 / 管理员没有自己的，
+      // 他们看玩家的仓库走「玩家仓库」「战役成员」行上的「仓库」弹窗。
+      { index: '/my-warehouse', label: '我的仓库', audience: 'player' }
+    ]
+  },
+  // —— 第 3 组：战役。店家管战役 / 历史战役，玩家进自己的战役 / 历史对局 ——
+  {
+    title: '战役',
+    items: [
+      { index: '/campaigns', label: '战役管理', audience: 'shop' },
+      { index: '/campaigns/history', label: '历史战役', audience: 'shop' },
+      { index: '/my-campaigns', label: '我的战役', audience: 'player' },
+      { index: '/my-campaigns/history', label: '历史对局', audience: 'player' }
+    ]
+  },
+  // —— 第 4 组：定义与价格。物品 / 技能 / 天赋 / 增减益四类定义 + 价格表 ——
+  // 四类定义的归属口径一致（§53.3 / §68.3 / §70.3）：店家只能维护自己创建的，管理员不限；
+  // 玩家敲 URL 会被 `shopOnly` 守卫挡回玩家首页。
+  {
+    title: '定义与价格',
+    items: [
+      // 物品定义（契约 §53.5）：**下放给店家**——写权限按创建者归属（历史物品 `creatorId = null`
+      // 只有管理员能动）。
+      { index: '/items', label: '物品定义', audience: 'shop' },
+      // 技能 / 天赋定义（契约 §68.1 / §68.9）：从「基础数据维护」页提级成两个独立页。
+      { index: '/skills', label: '技能', audience: 'shop' },
+      { index: '/talents', label: '天赋', audience: 'shop' },
+      // 增减益定义（契约 §70.3 / §70.10）。
+      { index: '/buffs', label: '增减益', audience: 'shop' },
+      // 价格表（契约 §32.8）：店家维护自己的价格；管理员进同一页可切换 SHOP 账号。
+      { index: '/shop-prices', label: '价格表', audience: 'shop' }
+    ]
+  },
+  // —— 第 5 组：运营管理。店家的玩家仓库名单 + 管理员的后台四项 ——
+  {
+    title: '运营管理',
+    items: [
+      // 玩家仓库（契约 §53.4 / §53.5）：店家侧「本组全部玩家」名单，行上「仓库」弹窗复用
+      // `StaffWarehouseDialog`（调容量 / 发放）。与「战役详情 → 成员行 → 仓库」两个入口并存。
+      { index: '/player-warehouses', label: '玩家仓库', audience: 'shop' },
+      // 账号管理（路径保持 `/admin/shops`，同一路由另有别名 `/admin/users`，见 router）：
+      // 用户 2026-11-21 的分组清单里没点名它，但它是既有入口（**不能丢**），归到本组——
+      // 与「店家分组」同属账号 / 组织维护。
+      { index: '/admin/shops', label: '账号管理', audience: 'admin' },
+      // 店家分组（契约 §29.3 / §29.7）：管理员专属 CRUD；账号管理里「改组」是它的唯一消费方。
+      { index: '/admin/groups', label: '店家分组', audience: 'admin' },
+      // 基础数据维护（契约 §35.4）：管理员专属；字典码值 / 种族 / 职业 / 职业曲线 / 格类型体力
+      // **五个页签**（§50 、§59 各加一个页签；天赋 / 技能已提级成 `/skills`、`/talents`，§68.9）。
+      { index: '/admin/base-data', label: '基础数据维护', audience: 'admin' },
+      // OAuth 客户端管控（契约 §87 / D112 后端 + D113 本页）：管理员专属。
+      // **为什么必须在菜单里**：本页 4 个端点全是 hasRole('ADMIN')，而「界面做完了但用户到不了」
+      // 正是批次 90 栽过的坑（D113 的由来）——只留 URL 可访问等于同样的错再犯一次。
+      { index: '/admin/oauth-clients', label: 'OAuth 客户端', audience: 'admin' }
+    ]
+  },
+  // —— 第 6 组：商城与交易。玩家买东西的三条入口（§32.8 / §68.7）——
+  // 店家 / 管理员没有仓库、也不参与买卖，所以本组三项都是 `player`。
+  {
+    title: '商城与交易',
+    items: [
+      { index: '/shop', label: '商店', audience: 'player' },
+      { index: '/trades', label: '交易', audience: 'player' },
+      // 技能天赋商城（契约 §68.7 / §68.9）：玩家用货币买技能 / 天赋 → 进「我已拥有」→ 自己授予到卡
+      // （批次 106 / §98.2 起由「我的待授予」改名：一份凭据可以授予多张卡）。
+      { index: '/ability-shop', label: '技能天赋商城', audience: 'player' }
+    ]
+  }
 ]
 
 const route = useRoute()
@@ -100,22 +139,35 @@ const router = useRouter()
  */
 const isPlayer = computed(() => auth.state.user !== null && !auth.isShop.value)
 
-const menus = computed(() =>
-  MENUS.filter((m) => {
-    if (m.audience === 'admin') {
-      return auth.isAdmin.value
-    }
-    if (m.audience === 'shop') {
-      // 「管理员是特殊的店家」（跨表决策 24）：一律用 isShop，别在别处写 `=== 'SHOP'`
-      return auth.isShop.value
-    }
-    if (m.audience === 'player') {
-      return isPlayer.value
-    }
-    // 'login'：本布局只在登录后渲染，进来就是已登录
-    return true
-  })
+/** 单项可见性（§14.1 + §14.6 口径）。 */
+function isVisible(m: MenuItem): boolean {
+  if (m.audience === 'admin') {
+    return auth.isAdmin.value
+  }
+  if (m.audience === 'shop') {
+    // 「管理员是特殊的店家」（跨表决策 24）：一律用 isShop，别在别处写 `=== 'SHOP'`
+    return auth.isShop.value
+  }
+  if (m.audience === 'player') {
+    return isPlayer.value
+  }
+  // 'login'：本布局只在登录后渲染，进来就是已登录
+  return true
+}
+
+/**
+ * 分组后的菜单（宽屏侧栏渲染它）。
+ *
+ * 先过滤再丢空组：**空组连标题一起不渲染**——否则玩家会看到「运营管理」这种一个字都不属于他的标题。
+ */
+const menuGroups = computed(() =>
+  MENU_GROUPS.map((g) => ({ title: g.title, items: g.items.filter(isVisible) })).filter(
+    (g) => g.items.length > 0
+  )
 )
+
+/** 平铺版：窄屏（横排）退回平铺，高亮计算（{@link activeMenu}）也用它。 */
+const menus = computed(() => menuGroups.value.flatMap((g) => g.items))
 
 /**
  * 高亮 = **最长前缀匹配**。只取 path 第一段会漏掉 `/admin/shops` 这种两级路径（永远不高亮），
@@ -201,8 +253,29 @@ function goMyAuthorizations(): void {
   <el-container class="layout" :direction="layoutDirection">
     <el-aside :width="asideWidth" class="aside">
       <div class="brand">flyfish_prd</div>
-      <el-menu :default-active="activeMenu" :mode="menuMode" router class="menu">
-        <el-menu-item v-for="m in menus" :key="m.index" :index="m.index">{{ m.label }}</el-menu-item>
+      <!-- `data-testid` 给端到端脚本用：`el-sub-menu` 会再渲染出嵌套的 `.el-menu--inline`，
+           冒烟里 `page.locator('.el-menu')` 会命中 6 个元素（strict mode 报错），根菜单必须有稳定选择器。 -->
+      <el-menu :default-active="activeMenu" :mode="menuMode" router class="menu" data-testid="app-menu">
+        <!--
+          窄屏（`.el-menu--horizontal`）**退回平铺**：横排模式只认 `.el-menu > li`，
+          分组的 `<li>` 里再套一层 `<ul>` 会被压成两列，反而更难用。
+        -->
+        <template v-if="narrow">
+          <el-menu-item v-for="m in menus" :key="m.index" :index="m.index">{{ m.label }}</el-menu-item>
+        </template>
+        <!--
+          宽屏（竖排）按六组**折叠**渲染（用户 2026-11-21 拍板：分组默认折叠）：
+          `el-sub-menu` 的标题就是分组名，默认全部收起；点标题展开 / 收起。
+
+          当前页所在的那一组由 Element Plus 在挂载时自动展开（`initMenu` 会打开
+          `default-active` 的父级）——否则高亮项自己藏在收起的组里，用户找不到"我在哪"。
+        -->
+        <template v-else>
+          <el-sub-menu v-for="g in menuGroups" :key="g.title" :index="`group:${g.title}`">
+            <template #title>{{ g.title }}</template>
+            <el-menu-item v-for="m in g.items" :key="m.index" :index="m.index">{{ m.label }}</el-menu-item>
+          </el-sub-menu>
+        </template>
       </el-menu>
     </el-aside>
 
@@ -284,6 +357,11 @@ function goMyAuthorizations(): void {
 .menu {
   border-right: none;
   overflow-x: auto;
+}
+/* 分组标题（收起的六项）：加粗当"章标题"用，右侧箭头由 Element Plus 画 */
+.menu :deep(.el-sub-menu__title) {
+  font-weight: 600;
+  letter-spacing: 0.3px;
 }
 .header {
   display: flex;

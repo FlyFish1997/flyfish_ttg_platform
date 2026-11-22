@@ -1608,6 +1608,8 @@ class SchemaInitTest {
                         "技能释放距离（格；空 = 1；0~99；0 = 只可以作用于自身；对自身施放恒合法（距离 0）；契约 §59 / §77）",
                         // （契约 §76.2 / 业务规则 §33 R1）：作用距离列（列顺序在 use_range 之后、icon_url 之前）
                         "作用距离（格；0~99；空 = 0；作用范围 = 以释放点为中心的切比雪夫距离 ≤ 作用距离的地图格；业务规则 §33）",
+                        // （契约 §109 / 业务规则 §61）：技能范围类型列（列顺序在 effect_range 之后、icon_url 之前）
+                        "技能范围类型码值（取字典 SKILL_RANGE_TYPE：单体 / 范围；单体技能的作用距离只能为 0，且只能选角色作为施放目标；范围技能可选地图格或角色作为施放点，伤害由作用范围内目标分摊向上取整；空 = 按作用距离推断：0 视为单体、>0 视为范围）",
                         // 技能图标 `icon_url`（默认素材通用规则 §25 R3）：列顺序在 effect_range 之后、status 之前
                         "技能图标图片地址（可空；为空表示用默认技能图标，读取时由服务端补默认图地址）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
@@ -3220,7 +3222,7 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(993);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(994);
     }
 
     /**

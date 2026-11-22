@@ -226,7 +226,9 @@ public class McpCreateTools {
                 input.effectDesc(), input.costDesc(), skillCosts(input.costs()),
                 input.buffDurationRounds(), input.firstStrike(), input.reviveEffect(),
                 input.useRange(), input.effectRange(), input.iconUrl(),
-                skillEffects(input.effects()), skillBuffs(input.buffs()));
+                skillEffects(input.effects()), skillBuffs(input.buffs()),
+                // 契约 §109：MCP 暂不暴露 rangeType，由服务层按 effectRange 推断（0 = 单体、> 0 = 范围）。
+                null);
         return toJson(skillService.create(CurrentUser.id(), request));
     }
 

@@ -1058,15 +1058,19 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         String itemId = createdItem(admin, "施法材料", ItemTypes.CONSUMABLE, 0, 1)
                 .get("itemId").toString();
         String row = addCharacterItem(characterId, itemId, 5, null, "HELD");
+        // 伴随消耗要扣得动：给一份可行动基线生命值 10（批次 95 起空值按 0 读）。
+        setVitals(characterId, 0, 10, 10, 0, 0);
+        // （契约 §112 / 批次 119）物品消耗必须伴随至少一条非物品消耗：补一条生命值 1。
         String skillId = createdSkillWithCosts(admin, "材料消耗技能", List.of(
-                Map.of("costType", "ITEM", "costAmount", 2, "itemId", itemId)), 1,
+                Map.of("costType", "ITEM", "costAmount", 2, "itemId", itemId),
+                Map.of("costType", "HEALTH", "costAmount", 1)), 1,
                 List.of(effect("AGILITY", 1))).get("skillId").toString();
         String rowId = grantAndEquip(world.token(), characterId, skillId);
 
         Map<String, Object> view = ok(castSkillExternal(world.token(), characterId, rowId),
                 "物品消耗施放");
         List<Map<String, Object>> costs = listOf(view, "costs");
-        assertThat(costs).hasSize(1);
+        assertThat(costs).as("ITEM + HEALTH 两条消耗").hasSize(2);
         assertThat(costs.get(0).get("costType")).isEqualTo("ITEM");
         assertThat(costs.get(0).get("itemId")).isEqualTo(itemId);
         assertThat(costs.get(0).get("characterItemId")).isEqualTo(row);
@@ -1096,8 +1100,12 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
                 .get("itemId").toString();
         String rowA = addCharacterItem(characterId, itemA, 3, null, "HELD");
         String rowB = addCharacterItem(characterId, itemB, 1, null, "HELD");
+        // 伴随消耗要扣得动：给一份可行动基线生命值 10（批次 95 起空值按 0 读）。
+        setVitals(characterId, 0, 10, 10, 0, 0);
+        // （契约 §112 / 批次 119）物品消耗必须伴随至少一条非物品消耗：补一条生命值 1。
         String skillId = createdSkillWithCosts(admin, "类型消耗技能", List.of(
-                Map.of("costType", "ITEM", "costAmount", 1, "itemType", "CONSUMABLE")), 1,
+                Map.of("costType", "ITEM", "costAmount", 1, "itemType", "CONSUMABLE"),
+                Map.of("costType", "HEALTH", "costAmount", 1)), 1,
                 List.of(effect("AGILITY", 1))).get("skillId").toString();
         String rowId = grantAndEquip(world.token(), characterId, skillId);
 
@@ -1110,6 +1118,7 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
                         + "/skills/" + rowId + "/cast", choiceBody, world.token()),
                 "指定消耗物品后施放");
         List<Map<String, Object>> costs = listOf(view, "costs");
+        assertThat(costs).as("ITEM + HEALTH 两条消耗").hasSize(2);
         assertThat(costs.get(0).get("characterItemId")).isEqualTo(rowB);
         assertThat(itemQuantity(rowB)).isZero();
         assertThat(itemQuantity(rowA)).as("另一件不动").isEqualTo(3);
@@ -1485,10 +1494,10 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         return ok(post("/api/skills", body, admin), "建技能应当成功");
     }
 
-    /** 技能的第一条消耗行 id（物品消耗指定用）。 */
+    /** 技能里**物品消耗行**的 cost id（物品消耗指定用；批次 119 起物品必须伴随其它消耗，故按类型过滤）。 */
     private String skillCostIdOf(String skillId) {
         return jdbc.queryForObject("select skill_cost_id from public.t_skill_cost"
-                        + " where skill_id = ? order by sort_no", String.class, skillId);
+                        + " where skill_id = ? and cost_type = 'ITEM' order by sort_no", String.class, skillId);
     }
 
     /** 持有行的件数（物品消耗扣减断言）。 */

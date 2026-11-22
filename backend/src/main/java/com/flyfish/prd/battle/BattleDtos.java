@@ -311,16 +311,30 @@ public final class BattleDtos {
              * 一律 `null`（「不适用本行动的字段是 `null`」这条纪律）。前端据此拼
              * 「途经格触发增减益：A（剩 N 回合）」提示，不需要再单独请求 `/buffs`。
              */
-            List<MovementDtos.TriggeredBuffView> triggeredBuffs) {
+            List<MovementDtos.TriggeredBuffView> triggeredBuffs,
+            /**
+             * 技能名（批次 120）：`skill_id` 对应的 `T_SKILL.skill_name`；只有**行动流水读口**
+             * （`GET /campaigns/{id}/actions`）会批量补名，写动作的即时回执为 `null`（前端不靠回执拼历史）。
+             */
+            String skillName,
+            /** 物品名（批次 120）：`item_id` 对应的 `T_ITEM.item_name`（物品使用 / 武器伤害用）；读口补名。 */
+            String itemName) {
 
         /** 非 MOVE 行动 / 历史读回的装配（`triggeredBuffs = null`）。 */
         public static BattleActionView of(CampaignActionEntity entity) {
-            return of(entity, null);
+            return of(entity, null, null, null);
         }
 
-        /** MOVE 与其它的**唯一装配点**（`triggeredBuffs` 由调用方给：MOVE 给数组、其余给 null）。 */
+        /** MOVE 与其它的装配点（`triggeredBuffs` 由调用方给：MOVE 给数组、其余给 null）。 */
         public static BattleActionView of(CampaignActionEntity entity,
                                           List<MovementDtos.TriggeredBuffView> triggeredBuffs) {
+            return of(entity, triggeredBuffs, null, null);
+        }
+
+        /** 唯一装配点：`triggeredBuffs` + 读口批量补的技能名 / 物品名。 */
+        public static BattleActionView of(CampaignActionEntity entity,
+                                          List<MovementDtos.TriggeredBuffView> triggeredBuffs,
+                                          String skillName, String itemName) {
             return new BattleActionView(
                     entity.getActionId(), entity.getCampaignId(), entity.getBattleId(),
                     entity.getRoundNo(), entity.getActionType(),
@@ -329,7 +343,7 @@ public final class BattleDtos {
                     entity.getStaminaCost(), entity.getSkillId(), entity.getItemId(),
                     entity.getHitValue(), entity.getHitRoll(), entity.getIsHit(),
                     entity.getDamageValue(), entity.getHealthBefore(), entity.getHealthAfter(),
-                    entity.getCreatedAt(), entity.getSayText(), triggeredBuffs);
+                    entity.getCreatedAt(), entity.getSayText(), triggeredBuffs, skillName, itemName);
         }
     }
 

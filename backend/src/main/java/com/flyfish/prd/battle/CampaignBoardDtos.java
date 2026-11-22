@@ -322,7 +322,13 @@ public final class CampaignBoardDtos {
              * （等级空按 0、职业等级空 / 无职业按 0）。唯一公式实现在
              * {@code CharacterProgressService#actionPointCapOf}。
              */
-            Integer actionPointCap) {
+            Integer actionPointCap,
+            /**
+             * 角色介绍（批次 118；**生效值**）：NPC 读战役镜像行里的 `background`（拉卡那一刻的快照），
+             * 玩家卡读 `T_CHARACTER.background`（实际卡）。**空按空串**，不是 `null`——
+             * 桌面状态页直接渲染这段文本，不需要再为 `null` 写兜底。
+             */
+            String background) {
     }
 
     /**

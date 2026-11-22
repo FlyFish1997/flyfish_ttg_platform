@@ -2512,6 +2512,7 @@ create table if not exists public.t_skill (
     revive_effect int,
     use_range int,
     effect_range int,
+    range_type varchar(64),
     icon_url varchar(500),
     status varchar(64),
     created_at timestamp,
@@ -2535,6 +2536,7 @@ comment on column public.t_skill.first_strike is '必然先手：0 不声明 / 1
 comment on column public.t_skill.revive_effect is '是否拥有复活效果：1 有 / 0 无（只有拥有复活效果的技能与物品能给生命值归 0 的角色增加生命值；业务规则 §32）';
 comment on column public.t_skill.use_range is '技能释放距离（格；空 = 1；0~99；0 = 只可以作用于自身；对自身施放恒合法（距离 0）；契约 §59 / §77）';
 comment on column public.t_skill.effect_range is '作用距离（格；0~99；空 = 0；作用范围 = 以释放点为中心的切比雪夫距离 ≤ 作用距离的地图格；业务规则 §33）';
+comment on column public.t_skill.range_type is '技能范围类型码值（取字典 SKILL_RANGE_TYPE：单体 / 范围；单体技能的作用距离只能为 0，且只能选角色作为施放目标；范围技能可选地图格或角色作为施放点，伤害由作用范围内目标分摊向上取整；空 = 按作用距离推断：0 视为单体、>0 视为范围）';
 comment on column public.t_skill.icon_url is '技能图标图片地址（可空；为空表示用默认技能图标，读取时由服务端补默认图地址）';
 comment on column public.t_skill.status is '状态：启用 / 停用（取字典 ENABLE_STATUS）';
 comment on column public.t_skill.created_at is '创建时间';
@@ -3637,6 +3639,16 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_SKILL_TYPE_PASSIVE', 'SKILL_TYPE', 'PASSIVE', '被动', null, 2, 1, '#67C23A', 3, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_TYPE' and item_code = 'PASSIVE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_RANGE_TYPE_SINGLE', 'SKILL_RANGE_TYPE', 'SINGLE', '单体', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_RANGE_TYPE' and item_code = 'SINGLE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_SKILL_RANGE_TYPE_AREA', 'SKILL_RANGE_TYPE', 'AREA', '范围', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'SKILL_RANGE_TYPE' and item_code = 'AREA');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)

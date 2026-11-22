@@ -57,8 +57,9 @@ public class SkillEntity {
     private String skillType;
 
     /**
-     * 技能基础伤害（契约 §107）：**0~999**；`0` = 无基础伤害。只在「技能伤害」（`SKILL_DAMAGE`）
-     * 行动里作为基础伤害加入公式；「施放技能」（`SKILL_CAST`）仍只生成增益、不产伤害。
+     * 技能基础伤害（契约 §107）：**0~999**；`0` = 无基础伤害。在「技能伤害」（`SKILL_DAMAGE`）
+     * 行动里作为基础伤害加入公式；批次 118 起「施放技能」（`SKILL_CAST`）在该值 > 0 时
+     * **同一次施放也结算技能伤害**（同一公式、同一套命中骰序）。
      */
     @Column(name = "DAMAGE_VALUE")
     private Integer damageValue;
@@ -130,6 +131,18 @@ public class SkillEntity {
      */
     @Column(name = "EFFECT_RANGE")
     private Integer effectRange;
+
+    /**
+     * 技能范围类型（契约 §109 / 业务规则 §61）：取字典 {@code SKILL_RANGE_TYPE}
+     * （`SINGLE` 单体 / `AREA` 范围）；`NULL`（历史行 / 未填）= 按作用距离推断：
+     * `effect_range = 0` 视为单体、`> 0` 视为范围。
+     *
+     * 单体：只能选角色作为施放目标、作用距离必须为 0、伤害由该目标全额承受；
+     * 范围：可选地图格或角色作为施放点，伤害由作用范围内的全部目标分摊（向上取整）。
+     * 判定在 {@link com.flyfish.prd.battle.BattleService} 与伤害结算管理器。
+     */
+    @Column(name = "RANGE_TYPE", length = 64)
+    private String rangeType;
 
     /**
      * 技能图标地址：**只存用户填的值**，可空（默认素材通用规则 §25 R3）。
@@ -274,6 +287,14 @@ public class SkillEntity {
 
     public void setEffectRange(Integer effectRange) {
         this.effectRange = effectRange;
+    }
+
+    public String getRangeType() {
+        return rangeType;
+    }
+
+    public void setRangeType(String rangeType) {
+        this.rangeType = rangeType;
     }
 
     public String getIconUrl() {

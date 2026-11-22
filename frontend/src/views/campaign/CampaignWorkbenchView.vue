@@ -1142,11 +1142,15 @@ interface ItemRange {
   effectRange: number
 }
 
-/** 一个技能定义上的两个距离值（§59.1 / §77.2 释放距离、§76.2 作用距离）。 */
+/** 一个技能定义上的两个距离值（§59.1 / §77.2 释放距离、§76.2 作用距离）+ 范围类型 / 伤害。 */
 interface SkillRange {
   /** 释放距离（0~99，空 = 1；**0 = 只可以作用于自身**）。 */
   useRange: number
   effectRange: number
+  /** 契约 §109：单体 / 范围；读不到按单体兜底（与后端推断口径一致：作用距离 0 → 单体）。 */
+  rangeType: 'SINGLE' | 'AREA'
+  /** 契约 §107：技能基础伤害（0 = 不产伤害）；> 0 才显示「造成伤害」按钮。 */
+  damageValue: number
 }
 
 const itemRanges = ref<Record<string, ItemRange>>({})
@@ -1231,7 +1235,10 @@ async function ensureSkillRanges(rows: CharacterSkillView[]): Promise<void> {
     next[missing[index]] = {
       // §77.2：释放距离下界 0（0 = 只可以作用于自身）
       useRange: clampUseRange(definition?.useRange),
-      effectRange: clampEffectRange(definition?.effectRange)
+      effectRange: clampEffectRange(definition?.effectRange),
+      // §109：显式 AREA 才算范围；缺失按后端推断口径（作用距离 0 → 单体）
+      rangeType: definition?.rangeType === 'AREA' ? 'AREA' : 'SINGLE',
+      damageValue: Number.isFinite(definition?.damageValue) ? Number(definition?.damageValue) : 0
     }
   })
   skillRanges.value = next
@@ -1255,6 +1262,23 @@ const itemUseRange = computed<number | null>(() => {
 /** 选中的技能（决定「释放距离」）。 */
 const selectedSkill = computed(
   () => skillOptions.value.find((row) => row.characterSkillId === selectedSkillId.value) ?? null
+)
+/** 选中技能的定义距离 / 范围类型（未选或定义读不到 → null）。 */
+const selectedSkillRange = computed<SkillRange | null>(() => {
+  const skill = selectedSkill.value
+  return skill ? skillRanges.value[skill.skillId] ?? null : null
+})
+/** 选中技能是不是范围技能（契约 §109）；单体技能只能用角色作为施放目标。 */
+const skillIsArea = computed(() => selectedSkillRange.value?.rangeType === 'AREA')
+
+/** 选中技能的基础伤害（未选 / 定义读不到 → 0）；伤害公式悬浮提示用。 */
+const skillBaseDamageValue = computed(() => selectedSkillRange.value?.damageValue ?? 0)
+
+/** 伤害公式悬浮提示的最后一行：本技能基础伤害 / 纯增益技能说明。 */
+const skillFormulaBaseText = computed(() =>
+  skillBaseDamageValue.value > 0
+    ? `本技能基础伤害：${skillBaseDamageValue.value}`
+    : '本技能没有基础伤害：这次施放只施加增益，不结算伤害。'
 )
 
 /**
@@ -1435,6 +1459,10 @@ const targetCandidateList = computed<TargetCandidate[]>(() => {
 
 /** 目标高亮：选目标模式下圈出全部候选；已选目标时只圈它（画布只认 `campaignCharacterId`）。 */
 const targetCharacterIds = computed(() => {
+  // 契约 §109 / 批次 118：范围技能**不选目标角色**——不圈候选目标，只让用户在地图上点施放点
+  if (mode.value === 'skill' && skillIsArea.value) {
+    return []
+  }
   if (targetCandidateList.value.length === 0) {
     return []
   }
@@ -1527,6 +1555,15 @@ const releaseRangeCells = computed<Array<{ rowNo: number; colNo: number }>>(() =
 const effectRangePreviewCenter = computed<{ rowNo: number; colNo: number } | null>(() => {
   if (releasePoint.value) {
     return releasePoint.value
+  }
+  // 契约 §109 / 批次 118：范围技能没有目标角色——未选释放点时按行动者所在格预览
+  // （未选释放点前「施放」是禁用的，预览只负责让用户看清点哪里有效）。
+  if (mode.value === 'skill' && skillIsArea.value) {
+    const actor = panelActorPosition.value
+    if (typeof actor.rowNo === 'number' && typeof actor.colNo === 'number') {
+      return { rowNo: actor.rowNo, colNo: actor.colNo }
+    }
+    return null
   }
   const picked = selectedTargetId.value
   if (picked) {
@@ -1660,10 +1697,22 @@ const boardEffectCells = computed<Array<{ rowNo: number; colNo: number }>>(() =>
 /** 绿色那一层的图例文字：移动 =「可达格」，物品 / 技能 =「可释放格」。 */
 const boardReachableLabel = computed(() => (effectRangeMode.value ? '可释放格' : '可达格'))
 
-/** 释放点显示文案：`null` = 跟随目标角色（旧行为）。 */
-const releasePointLabel = computed(() =>
-  releasePoint.value ? `(${releasePoint.value.rowNo}, ${releasePoint.value.colNo})` : '跟随目标角色'
-)
+/**
+ * 释放点显示文案。
+ *
+ * - 已选释放点 → 坐标；
+ * - **范围技能**未选 → 「未选（点地图格选择施放点）」（它是必填的，不能写「跟随目标角色」）；
+ * - 物品 / 单体技能 → 「跟随目标角色」（旧行为；单体技能不渲染这一行）。
+ */
+const releasePointLabel = computed(() => {
+  if (releasePoint.value) {
+    return `(${releasePoint.value.rowNo}, ${releasePoint.value.colNo})`
+  }
+  if (mode.value === 'skill' && skillIsArea.value) {
+    return '未选（点地图格选择施放点）'
+  }
+  return '跟随目标角色'
+})
 
 /**
  * 释放点 / 作用范围的面板说明（无定义 / 未选释放点 / 超距各有说法）。
@@ -1672,14 +1721,23 @@ const releasePointLabel = computed(() =>
  * 行动者自己所在格。文案必须把这个限制说出来——否则用户会以为「0 格 = 没填」。
  */
 const releasePointHint = computed(() => {
+  // 契约 §109：单体技能不接受地图格释放点（只能选角色），先把这条说在前面
+  if (mode.value === 'skill' && selectedSkill.value && !skillIsArea.value) {
+    return '单体技能：只能选角色作为施放目标，不能选地图格作为施放点（作用距离恒为 0）。'
+  }
   const range = activeEffectRange.value
   const useRange = activeUseRange.value
   // `useRange === 0` 是**合法值**，不能写 `!useRange`（那会把 0 当「没填」）
   const selfOnly = useRange === 0
+  // 契约 §109 / 批次 118：范围技能没有目标角色，释放点是**必填**的，文案不能说「跟随目标角色」
+  const areaSkill = mode.value === 'skill' && skillIsArea.value
+  const pickPointText = areaSkill
+    ? '范围技能不选目标角色：在地图上点一格作为施放点'
+    : '点画布任意格可另选释放点'
   if (range === null) {
     return (
       '先选中物品 / 技能：绿色 = 可释放格（释放点可选范围，按「使用 / 释放距离」算）；' +
-      '橙色 = 作用范围（按「作用距离」算）。点画布任意格可另选释放点。'
+      `橙色 = 作用范围（按「作用距离」算）。${pickPointText}。`
     )
   }
   // 批次 82 / 契约 §79.1：绿色层 = 可释放格；橙色层 = 作用范围（两者同时显示）
@@ -1692,6 +1750,12 @@ const releasePointHint = computed(() => {
     const selfOnlyNote = selfOnly
       ? '⚠️ 释放距离 0 格：释放点只能是自己所在格（不传释放点字段时跟随的目标也必须是施放者本人）。'
       : ''
+    if (areaSkill) {
+      return (
+        `${releaseText}；橙色 = 作用范围（未选释放点，暂以${effectRangeCenterLabel.value}为中心、作用距离 ${range} 格预览）；` +
+        `${pickPointText}，选好释放点后「施放」按钮才可点。${selfOnlyNote}`
+      )
+    }
     return (
       `${releaseText}；橙色 = 作用范围（以${effectRangeCenterLabel.value}为中心、作用距离 ${range} 格预览）；` +
       `点画布任意格可另选释放点。${selfOnlyNote}`
@@ -1933,6 +1997,27 @@ function nz(value: number | null | undefined): string {
 }
 
 /** 一条行动流水的「细节」列：按类型给最有信息量的那几项。 */
+/** 技能 / 物品名（批次 120）：历史读口已批量补名；旧数据 / 即时回执没有名字时退回 id。 */
+function definitionNameOf(name: string | null | undefined, id: string | null | undefined, fallback: string): string {
+  return name || id || fallback
+}
+
+/** 命中 / 骰值 / 最终伤害（批次 120）：把「骰值 ≤ 命中值」与最终伤害一起标出来。 */
+function hitDetailOf(action: CampaignActionView): string {
+  const hitWord = action.isHit === 1 ? '命中' : action.isHit === 0 ? '未命中' : '—'
+  const dice =
+    action.hitRoll !== null && action.hitRoll !== undefined
+      ? `骰 ${action.hitRoll} ${action.isHit === 1 ? '≤' : '>'} 命中值 ${nz(action.hitValue)}`
+      : ''
+  if (action.isHit === 1) {
+    return `${hitWord}${dice ? `（${dice}）` : ''}：伤害 ${nz(action.damageValue)}（生命 ${nz(action.healthBefore)} → ${nz(action.healthAfter)}）`
+  }
+  if (action.isHit === 0) {
+    return `${hitWord}${dice ? `（${dice}）` : ''}：不扣生命`
+  }
+  return '命中信息缺失（历史行）'
+}
+
 function detailOf(action: CampaignActionView): string {
   if (action.actionType === 'SAY') {
     return action.sayText ?? '（空）'
@@ -1941,15 +2026,22 @@ function detailOf(action: CampaignActionView): string {
     return action.staminaCost === null ? '' : `消耗体力 ${action.staminaCost}`
   }
   if (action.actionType === 'ITEM_USE') {
-    return `生命 ${nz(action.healthBefore)} → ${nz(action.healthAfter)}`
+    // 批次 120：物品使用也把物品名写进行动记录。
+    return `使用「${definitionNameOf(action.itemName, action.itemId, '物品')}」：生命 ${nz(action.healthBefore)} → ${nz(action.healthAfter)}`
   }
   if (action.actionType === 'SKILL_CAST') {
-    return '施放技能'
+    // 批次 119：SKILL_CAST 已合并伤害——记录最终伤害；批次 120：补技能名与命中值 / 骰值。
+    const skill = `技能「${definitionNameOf(action.skillName, action.skillId, '技能')}」`
+    if (action.isHit === 1 || action.isHit === 0) {
+      return `${skill}：${hitDetailOf(action)}`
+    }
+    return `${skill}：施放技能（只施加增益）`
   }
-  if (action.actionType === 'WEAPON_DAMAGE' || action.actionType === 'SKILL_DAMAGE') {
-    const hit = action.isHit === 1 ? '命中' : action.isHit === 0 ? '未命中' : '—'
-    const damage = action.isHit === 1 ? `伤害 ${nz(action.damageValue)}` : '不扣生命'
-    return `${hit}：${damage}`
+  if (action.actionType === 'SKILL_DAMAGE') {
+    return `技能「${definitionNameOf(action.skillName, action.skillId, '技能')}」：${hitDetailOf(action)}`
+  }
+  if (action.actionType === 'WEAPON_DAMAGE') {
+    return `武器「${definitionNameOf(action.itemName, action.itemId, '空手')}」：${hitDetailOf(action)}`
   }
   return ''
 }
@@ -2379,12 +2471,18 @@ function setMode(next: PanelMode): void {
       '绿色的格子是本回合能走到的地方（8 邻 / 允许斜走，按剩余体力与地形消耗算）；点一格先预览路径（蓝色），再在下方确认。'
     void refreshStamina()
   }
-  if (next === 'item' || next === 'skill') {
-    // 契约 §76.5 / §79.1：物品 / 技能模式点画布任意格 = 选释放点；点棋子仍能选目标
+  if (next === 'item') {
+    // 契约 §76.5 / §79.1：物品模式点画布任意格 = 选释放点；点棋子仍能选目标
     panelHint.value =
-      '绿色 = 可释放格（距行动者不超过使用 / 释放距离，只有这些格能当释放点）；' +
+      '绿色 = 可释放格（距行动者不超过使用距离，只有这些格能当释放点）；' +
       '橙色 = 作用范围（以释放点为中心，缺省跟随目标角色）；面板会列出范围内的角色（含施放者、不分敌我）。' +
       '点画布任意格可另选释放点，点棋子仍能选目标。'
+  }
+  if (next === 'skill') {
+    // 契约 §109 / 批次 118：范围技能不选目标角色（只点施放点）；单体技能只选目标角色
+    panelHint.value =
+      '绿色 = 可释放格（距行动者不超过释放距离）；橙色 = 作用范围（以释放点为中心、按「作用距离」算）。' +
+      '范围技能不选目标角色：点地图格（或棋子所在格）选施放点；单体技能只能选角色作为施放目标，不能选地图格。'
   }
   if (next === 'item' || next === 'attack') {
     void loadActorItems()
@@ -2423,7 +2521,7 @@ function releasePayload(): { releaseRowNo?: number; releaseColNo?: number } {
 }
 
 async function submitAction(body: {
-  actionType: 'MOVE' | 'ITEM_USE' | 'SKILL_CAST' | 'WEAPON_DAMAGE' | 'SAY' | 'END_TURN'
+  actionType: 'MOVE' | 'ITEM_USE' | 'SKILL_CAST' | 'SKILL_DAMAGE' | 'WEAPON_DAMAGE' | 'SAY' | 'END_TURN'
   actorCampaignCharacterId: string
   toRowNo?: number
   toColNo?: number
@@ -2702,7 +2800,12 @@ function setReleasePoint(rowNo: number, colNo: number): void {
 /** 清除释放点 → 回到「跟随目标角色」（不传 `releaseRowNo` / `releaseColNo`，旧行为）。 */
 function clearReleasePoint(): void {
   releasePoint.value = null
-  ElMessage.info('释放点已清除：回到「跟随目标角色」')
+  // 契约 §109 / 批次 118：范围技能没有「跟随目标角色」这一说——清除后必须重新在地图上选点
+  ElMessage.info(
+    mode.value === 'skill' && skillIsArea.value
+      ? '释放点已清除：范围技能需重新在地图上点一格作为施放点'
+      : '释放点已清除：回到「跟随目标角色」'
+  )
 }
 
 /** 画布点格子：移动模式 = 选目标格；物品 / 技能模式 = 选释放点；其它模式给一句指路提示。 */
@@ -2718,6 +2821,11 @@ function onBoardCellClick(rowNo: number, colNo: number): void {
   }
   if (mode.value === 'move') {
     prepareMove(rowNo, colNo)
+    return
+  }
+  // 契约 §109：单体技能只能选角色作为施放目标，不接受地图格施放点
+  if (mode.value === 'skill' && selectedSkill.value && !skillIsArea.value) {
+    ElMessage.warning('单体技能只能选角色作为施放目标：请点棋子选目标，不能选地图格作为施放点。')
     return
   }
   // 契约 §76.5：物品 / 技能模式点任意格 = 把该格设为释放点（不再只弹「请点棋子选目标」）
@@ -2742,6 +2850,15 @@ function onBoardCellClick(rowNo: number, colNo: number): void {
  * 不新增任何请求：移动仍然只走「点格子 → 预览 → 确认」那一条。
  */
 function onTokenClick(campaignCharacterId: string): void {
+  // 契约 §109 / 批次 118：范围技能点棋子 = 把该棋子所在格设为施放点（不设目标角色）
+  if (mode.value === 'skill' && skillIsArea.value) {
+    const token = tokens.value.find((t) => t.campaignCharacterId === campaignCharacterId)
+    if (token && typeof token.rowNo === 'number' && typeof token.colNo === 'number') {
+      selectedTargetId.value = ''
+      setReleasePoint(token.rowNo, token.colNo)
+    }
+    return
+  }
   if (mode.value === 'item' || mode.value === 'skill' || mode.value === 'say' || mode.value === 'attack') {
     selectedTargetId.value = campaignCharacterId
     return
@@ -2863,6 +2980,19 @@ interface DetailRow {
   value: string
 }
 
+/** 可空整数 → 显示值（没有值就「—」）。 */
+function detailNumberText(value: number | null | undefined): string {
+  return value === null || value === undefined ? '—' : String(value)
+}
+
+/** 「当前 / 上限」形状的值（两边都没有 → 「—」；只有一边有值时另一边写「—」）。 */
+function detailPairText(current: number | null | undefined, max: number | null | undefined): string {
+  if (current === null || current === undefined) {
+    return max === null || max === undefined ? '—' : `— / ${max}`
+  }
+  return `${current} / ${max ?? '—'}`
+}
+
 function characterDetailRows(campaignCharacterId: string): DetailRow[] {
   const char = characters.value.find((c) => c.campaignCharacterId === campaignCharacterId) ?? null
   const participant =
@@ -2873,6 +3003,12 @@ function characterDetailRows(campaignCharacterId: string): DetailRow[] {
   return [
     { key: 'name', label: '名称', value: char?.characterName ?? campaignCharacterId },
     { key: 'kind', label: '类别', value: dict.label('CHARACTER_KIND', char?.characterKind) || '—' },
+    // 批次 118（用户 2026-11-22 第 4 条）：右键角色详情补齐等级 / 职业 / 数值 / 介绍；全部来自 `/board`
+    { key: 'level', label: '等级', value: detailNumberText(char?.level) },
+    { key: 'profession', label: '职业', value: char?.professionName || '—' },
+    { key: 'profession-level', label: '职业等级', value: detailNumberText(char?.professionLevel) },
+    { key: 'health', label: '生命值', value: detailPairText(char?.healthPoint, char?.maxHealthPoint) },
+    { key: 'spirit', label: '精神值', value: detailPairText(char?.spiritPoint, char?.maxSpiritPoint) },
     {
       key: 'position',
       label: '位置',
@@ -2895,7 +3031,8 @@ function characterDetailRows(campaignCharacterId: string): DetailRow[] {
       key: 'card-status',
       label: '卡状态',
       value: dict.label('CAMPAIGN_CHARACTER_STATUS', char?.status) || char?.status || '—'
-    }
+    },
+    { key: 'background', label: '角色介绍', value: char?.background || '—' }
   ]
 }
 
@@ -3031,6 +3168,19 @@ const detailRows = computed<DetailRow[]>(() => {
   return cellDetailRows(target.rowNo, target.colNo)
 })
 
+/**
+ * 角色详情抽屉顶部的立绘（批次 118 / 用户 2026-11-22 第 4 条）。
+ *
+ * 数据同样来自 `/board` 的 {@link CampaignBoardCharacterView.portraitUrl}（非角色目标 / 读不到 → 空串，不渲染 img）。
+ */
+const detailPortraitUrl = computed(() => {
+  const target = detailTarget.value
+  if (!target || target.kind !== 'character') {
+    return ''
+  }
+  return characters.value.find((c) => c.campaignCharacterId === target.campaignCharacterId)?.portraitUrl ?? ''
+})
+
 /** 点页面别处关右键菜单（单击事件在菜单项点击后冒泡到 window，此时菜单已经关了，无副作用）。 */
 function onWindowClick(): void {
   closeContextMenu()
@@ -3093,6 +3243,9 @@ async function doItemUse(): Promise<void> {
       `已使用「${item?.itemName ?? result.itemId}」：目标生命 ${nz(result.healthBefore)} → ${nz(result.healthAfter)}`
     ElMessage.success(panelHint.value)
     resetPanel()
+    // 批次 119：使用物品同样会改持有数量——背包 / 装备面板即时重读，不等手动刷新。
+    panelReloadKey.value += 1
+    void loadActorItems()
     await loadBoard()
   })
 }
@@ -3106,8 +3259,15 @@ async function doSkillCast(): Promise<void> {
     ElMessage.warning('请选要施放的技能（只列行动者「已装配」的技能）')
     return
   }
-  if (!selectedTargetId.value) {
-    ElMessage.warning('请选目标角色（自己，或技能释放距离内的角色）')
+  // 契约 §109 / 批次 118：范围技能只选释放点（不选目标角色）；单体技能只选目标角色（不带释放点）
+  const area = skillIsArea.value
+  if (area) {
+    if (!releasePoint.value) {
+      ElMessage.warning('范围技能必须先在地图上点一格作为施放点（范围技能不选目标角色）')
+      return
+    }
+  } else if (!selectedTargetId.value) {
+    ElMessage.warning('请选目标角色（单体技能只能选角色作为施放目标）')
     return
   }
   // 契约 §76.3 第 4 条 / §77.3：释放点距行动者 > useRange → 后端 40949；前端先拦（0 格同上）
@@ -3143,19 +3303,26 @@ async function doSkillCast(): Promise<void> {
     await submitAction({
       actionType: 'SKILL_CAST',
       actorCampaignCharacterId: actorId,
-      targetCampaignCharacterId: selectedTargetId.value,
+      // 范围技能不传目标角色（作用集合 = 释放点 + 作用距离决定）；单体技能必须传
+      ...(area ? {} : { targetCampaignCharacterId: selectedTargetId.value }),
       skillId: skill?.skillId ?? '',
       costItems: costItems.length > 0 ? costItems : undefined,
-      // 契约 §76.2 / §76.5：选了释放点才带（成对）；「跟随目标角色」一个字段都不带
-      ...releasePayload(),
+      // 契约 §76.2 / §109：范围技能必须带释放点（成对）；单体技能不带
+      ...(area ? releasePayload() : {}),
       hosting: hostingOnce.value || undefined
     })
-    panelHint.value = `已施放「${skill?.skillName ?? skill?.skillId ?? ''}」（增益型，不产伤害）`
+    // 批次 118：SKILL_CAST 已是「扣消耗 + 增益 + 伤害」一次动作
+    panelHint.value = `已施放「${skill?.skillName ?? skill?.skillId ?? ''}」（一次动作结算：扣消耗 + 增益 + 伤害）`
     ElMessage.success(panelHint.value)
     resetPanel()
+    // 批次 119：施放可能消耗物品 / 点数——背包、装备两块的只读面板按既有重挂载键重读，
+    // 行动面板的消耗候选 / 武器列表也同步（不能等用户手动点「刷新」）。
+    panelReloadKey.value += 1
+    void loadActorItems()
     await loadBoard()
   })
 }
+
 
 /**
  * 攻击（武器伤害；沿用 `WEAPON_DAMAGE` 语义）。
@@ -4180,7 +4347,9 @@ const actionLogEmptyText = computed(() => {
               />
             </el-select>
           </div>
+          <!-- 契约 §109 / 批次 118：单体技能才选目标角色；范围技能不渲染目标下拉 -->
           <el-select
+            v-if="!skillIsArea"
             v-model="selectedTargetId"
             :loading="skillRangesLoading"
             :placeholder="skillTargetPlaceholder"
@@ -4194,11 +4363,11 @@ const actionLogEmptyText = computed(() => {
               :value="char.campaignCharacterId"
             />
           </el-select>
-          <el-text size="small" type="info" data-testid="board-skill-target-hint">
+          <el-text v-if="!skillIsArea" size="small" type="info" data-testid="board-skill-target-hint">
             {{ skillTargetHint }}
           </el-text>
-          <!-- 契约 §76.5：释放点（缺省跟随目标角色；点画布任意格可另选） -->
-          <div class="release-row">
+          <!-- 契约 §109 / 批次 118：范围技能只选释放点（不选目标角色）；单体技能不渲染释放点行 -->
+          <div v-if="skillIsArea" class="release-row">
             <el-text size="small" type="primary" data-testid="board-release-point">
               释放点：{{ releasePointLabel }}
             </el-text>
@@ -4210,7 +4379,7 @@ const actionLogEmptyText = computed(() => {
               data-testid="board-release-clear"
               @click="clearReleasePoint"
             >
-              清除（回到跟随目标）
+              清除（重新选点）
             </el-button>
           </div>
           <el-text size="small" type="info" data-testid="board-effect-range-hint">{{ releasePointHint }}</el-text>
@@ -4234,10 +4403,40 @@ const actionLogEmptyText = computed(() => {
             data-testid="board-release-blocked"
             :title="releaseBlockedTitle"
           />
+          <!-- 批次 118：伤害公式提示（小图标 + 悬浮说明） -->
+          <div class="skill-formula-row">
+            <el-tooltip placement="top" effect="dark" :show-after="120">
+              <template #content>
+                <div class="skill-formula-tip" data-testid="board-skill-formula-tip">
+                  <p class="formula-title">技能伤害公式</p>
+                  <p>伤害池 = 技能基础伤害 + 力量 + 精神 + 出手格伤害加成</p>
+                  <p>单体：伤害 = 伤害池 − 目标体质 − 目标魅力 − 目标减伤（下限 0）</p>
+                  <p>范围：每个目标 = ceil(伤害池 ÷ 作用目标数) − 目标体质 − 目标魅力 − 目标减伤（下限 0）</p>
+                  <p>未命中不扣生命；生命 ≤ 0 → 不可战斗，并清空本战役增减益。</p>
+                  <p>{{ skillFormulaBaseText }}</p>
+                </div>
+              </template>
+              <span class="skill-formula-icon" data-testid="board-skill-formula-icon" tabindex="0" role="img" aria-label="伤害公式">
+                <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false">
+                  <circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.4" />
+                  <path
+                    d="M6.1 6.1a1.95 1.95 0 1 1 3.1 1.6c-.7.5-.95.8-.95 1.5v.3"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    stroke-linecap="round"
+                  />
+                  <circle cx="8" cy="11.7" r="0.8" fill="currentColor" />
+                </svg>
+              </span>
+            </el-tooltip>
+            <el-text size="small" type="info">伤害公式</el-text>
+          </div>
+          <!-- 批次 118：技能只留一个按钮——SKILL_CAST 已合并「扣消耗 + 增益 + 伤害」 -->
           <el-button
             type="primary"
             :loading="acting"
-            :disabled="!selectedSkillId || releaseOutOfRange"
+            :disabled="!selectedSkillId || releaseOutOfRange || (skillIsArea && !releasePoint)"
             data-testid="board-skill-confirm"
             @click="doSkillCast"
           >
@@ -4527,6 +4726,14 @@ const actionLogEmptyText = computed(() => {
       data-testid="board-detail-drawer"
     >
       <div :data-testid="`board-detail-${detailTarget?.kind ?? 'none'}`">
+        <!-- 批次 118：角色详情顶部展示立绘（来自 /board 的 portraitUrl） -->
+        <img
+          v-if="detailPortraitUrl"
+          :src="detailPortraitUrl"
+          alt="角色立绘"
+          class="detail-portrait"
+          data-testid="board-detail-character-portrait"
+        />
         <el-descriptions :column="1" border size="small">
           <el-descriptions-item v-for="row in detailRows" :key="row.key" :label="row.label">
             <span :data-testid="`board-detail-${row.key}`">{{ row.value }}</span>
@@ -4750,6 +4957,34 @@ const actionLogEmptyText = computed(() => {
 .w-full {
   width: 100%;
 }
+/* 批次 118：技能伤害公式提示（小图标 + 悬浮说明） */
+.skill-formula-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.skill-formula-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--el-color-primary);
+  cursor: help;
+}
+.skill-formula-icon:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+.skill-formula-tip p {
+  margin: 0 0 4px;
+  line-height: 1.5;
+}
+.skill-formula-tip .formula-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
 /* 物品 / 技能模式的「释放点」一行（契约 §76.5）：左坐标、右清除按钮 */
 .release-row {
   display: flex;
@@ -4760,6 +4995,13 @@ const actionLogEmptyText = computed(() => {
 }
 .note {
   display: block;
+}
+/* 批次 118：角色详情抽屉顶部的立绘（max-width: 100% 保证窄屏不撑破抽屉） */
+.detail-portrait {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto 12px;
+  border-radius: 8px;
 }
 .panel-roster {
   margin-top: 6px;

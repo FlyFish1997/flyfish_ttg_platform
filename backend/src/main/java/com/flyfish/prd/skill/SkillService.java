@@ -192,6 +192,11 @@ public class SkillService {
     /** 技能类型「被动」（字典 `SKILL_TYPE`）：被动技能的增减益行只允许作用对象 = 自身。 */
     private static final String SKILL_TYPE_PASSIVE = "PASSIVE";
 
+    /** 范围类型字典与两个码值（契约 §109 / 业务规则 §61）。 */
+    private static final String DICT_TYPE_SKILL_RANGE = "SKILL_RANGE_TYPE";
+    private static final String RANGE_SINGLE = "SINGLE";
+    private static final String RANGE_AREA = "AREA";
+
     private final SkillRepository skillRepository;
     private final DictService dictService;
     private final JdbcTemplate jdbc;
@@ -597,6 +602,21 @@ public class SkillService {
                             + " 之间，当前 " + effectRange);
         }
 
+        // 11.6 （契约 §109 / 业务规则 §61）：技能范围类型。可选；不传 = 按作用距离推断
+        // （0 → 单体、> 0 → 范围），这样契约 §109 之前的调用方与历史夹具不必逐处改。
+        // 单体技能的作用距离只能为 0——这是单体与范围的第一条硬约束。
+        String rangeType = blankToNull(request.rangeType());
+        if (rangeType == null) {
+            rangeType = effectRange > 0 ? RANGE_AREA : RANGE_SINGLE;
+        } else {
+            requireDictItem(DICT_TYPE_SKILL_RANGE, rangeType, "rangeType");
+            if (RANGE_SINGLE.equals(rangeType) && effectRange > 0) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "单体技能的作用距离只能为 0，当前 " + effectRange
+                                + "（要范围效果请把范围类型改为 AREA）");
+            }
+        }
+
         // 12. 技能图标可选、≤ 500，超长 → 40000（默认素材通用规则 §25 R5）
         assertTextWithinLimit(request.iconUrl(), MAX_ICON_URL_LENGTH, "iconUrl");
 
@@ -611,6 +631,7 @@ public class SkillService {
                 validateReviveEffect(request.reviveEffect()),
                 useRange,
                 effectRange,
+                rangeType,
                 // 12. 图标地址原样落库（空白也原样留着，等读侧解析成默认图标，§25 R3）。
                 // 这里**不**把空白归一成 null：`T_SKILL.icon_url` 存的就是"用户填了什么"，
                 // 空串与 null 在读侧同义（DefaultAssets.skillIconUrl 的 hasText 一并覆盖），
@@ -653,7 +674,8 @@ public class SkillService {
      * 3. `costAmount` 必填：`FIXED` 1~999；`PERCENT` 1~100，且只有生命值 / 精神值允许；
      * 4. `ITEM` 类型：`itemId` / `itemType` **二选一**——`itemId` 必须是存在的物品，
      *    `itemType` 必须是字典 {@code ITEM_TYPE} 的启用码值；其它类型**不得**带这两项；
-     * 5. 同一 `(costType, itemId, itemType)` 不能出现两次。
+     * 5. 同一 `(costType, itemId, itemType)` 不能出现两次；
+     * 6. **不允许只消耗物品**（契约 §112 / 批次 119）：出现 `ITEM` 行时，必须同时有至少一条非 `ITEM` 消耗。
      */
     private List<ValidSkillCost> validateCosts(List<SkillDtos.SaveSkillCostItem> rows) {
         if (rows == null || rows.isEmpty()) {
@@ -722,6 +744,14 @@ public class SkillService {
                         "costs 里同一消耗类型 + 同一物品不能出现两次：" + costType);
             }
             checked.add(new ValidSkillCost(costType, amount, amountMode, itemId, itemType));
+        }
+        // （契约 §112 / 批次 119）不允许「只消耗物品」：物品消耗必须伴随至少一条其它类型消耗。
+        // 判在逐行校验之后：形状 / 字典 / 数量 / 物品存在性先报，最后才报这条组合规则。
+        boolean hasItem = checked.stream().anyMatch(cost -> COST_TYPE_ITEM.equals(cost.costType()));
+        boolean hasNonItem = checked.stream().anyMatch(cost -> !COST_TYPE_ITEM.equals(cost.costType()));
+        if (hasItem && !hasNonItem) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "技能消耗不能只有物品：有物品消耗时必须同时有至少一条其它类型消耗（生命值 / 精神值 / 职业点 / 心灵点）");
         }
         return checked;
     }
@@ -881,6 +911,7 @@ public class SkillService {
         skill.setReviveEffect(valid.reviveEffect());
         skill.setUseRange(valid.useRange());
         skill.setEffectRange(valid.effectRange());
+        skill.setRangeType(valid.rangeType());
         skill.setIconUrl(valid.iconUrl());
     }
 
@@ -1184,6 +1215,7 @@ public class SkillService {
             int reviveEffect,
             Integer useRange,
             Integer effectRange,
+            String rangeType,
             String iconUrl,
             List<SkillDtos.EffectInput> effects,
             List<ValidSkillBuff> buffs) {

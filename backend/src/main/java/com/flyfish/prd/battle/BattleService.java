@@ -43,7 +43,9 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -313,7 +315,6 @@ public class BattleService {
      * 店家人工「恢复可战斗」会把状态置 `FIGHTABLE`，但生命值可能仍是 0。
      */
     private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader;
-
     /**
      * **移动管理器**（批次 77 / D97 契约 §1 的唯一实现）：解析 / 校验移动路径 + 按途经格触发增减益。
      *
@@ -330,6 +331,15 @@ public class BattleService {
      * 依赖方向单向：它只依赖 `CampaignBuffService` + `JdbcTemplate`，**不依赖本类**，注入不成环。
      */
     private final com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager;
+
+    /**
+     * **伤害结算管理器**（契约 §110，业务规则 §62）：扣血 / 归零 / 不可战斗 / 清增减益的唯一实现，
+     * 按战役隔离。本类只把「算好的伤害值」交给它，不再自己写生命值列。
+     *
+     * 依赖方向单向：它只依赖 `CampaignSnapshotManager` + `CampaignBuffService` + `JdbcTemplate`，
+     * **不依赖本类**，注入不成环。
+     */
+    private final com.flyfish.prd.damage.DamageManager damageManager;
 
     public BattleService(BattleRepository battleRepository,
                          BattleParticipantRepository participantRepository,
@@ -349,7 +359,8 @@ public class BattleService {
                          com.flyfish.prd.campaignbuff.CampaignBuffService campaignBuffService,
                          com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader,
                          MovementManager movementManager,
-                         com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager) {
+                         com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager,
+                         com.flyfish.prd.damage.DamageManager damageManager) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -369,6 +380,7 @@ public class BattleService {
         this.campaignSnapshotReader = campaignSnapshotReader;
         this.movementManager = movementManager;
         this.campaignBuffManager = campaignBuffManager;
+        this.damageManager = damageManager;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -827,29 +839,38 @@ public class BattleService {
      */
     private BattleDtos.BattleActionView skillDamage(BattleEntity battle, ParticipantRef actor,
                                                     BattleDtos.BattleActionRequest request) {
-        String targetCampaignCharacterId = request.targetCampaignCharacterId();
-        if (targetCampaignCharacterId == null || targetCampaignCharacterId.isBlank()) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 targetCampaignCharacterId");
-        }
-        ParticipantRef primaryTarget = requireParticipant(battle.getBattleId(), targetCampaignCharacterId);   // 40413
-        requireNotLeft(primaryTarget);                                                                        // 40935
         String skillId = request.skillId();
         if (skillId == null || skillId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 skillId");
         }
         requireEquippedSkill(actor.characterId(), skillId);                                          // 40400
-        // （契约 §76.3 第 3~4 条）：释放点解析 + 释放距离。旧口径「目标必须在 use_range 内」是它的
-        // 特例（释放点 = 目标所在格时距离与旧判据逐字一致）；显式释放点下改判释放点与行动者的距离。
-        // （契约 §77 / 业务规则 §34）`use_range = 0` 时该判据只剩「释放点 = 行动者所在格」：
-        // 目标 = 自己 → 距离 0 → 合法；目标是任何别的格 → 距离 ≥ 1 > 0 → 40949。
+        // （契约 §109）：单体技能只能选角色作为施放目标；范围技能可选地图格或角色作为施放点。
+        String rangeType = skillRangeType(skillId);
+        boolean area = "AREA".equals(rangeType);
+        String targetCampaignCharacterId = request.targetCampaignCharacterId();
+        boolean explicitRelease = request.releaseRowNo() != null && request.releaseColNo() != null;
+        if (!area && explicitRelease) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "单体技能不能指定地图格作为施放点：只能选择角色作为施放目标");
+        }
+        ParticipantRef primaryTarget = null;
+        if (targetCampaignCharacterId != null && !targetCampaignCharacterId.isBlank()) {
+            primaryTarget = requireParticipant(battle.getBattleId(), targetCampaignCharacterId);      // 40413
+            requireNotLeft(primaryTarget);                                                            // 40935
+        } else if (!area || !explicitRelease) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "SKILL_DAMAGE 必须给 targetCampaignCharacterId；范围技能也可以改给 releaseRowNo / releaseColNo");
+        }
+        // （契约 §76.3 第 3~4 条）：释放点解析 + 释放距离。单体技能的释放点恒为角色所在格。
         int useRange = skillUseRange(skillId);
-        int effectRange = skillEffectRange(skillId);
+        int effectRange = area ? skillEffectRange(skillId) : 0;
         ReleasePoint release = resolveReleasePoint(battle.getMapId(), "技能伤害", useRange,
-                actor.characterId(), positionOf(primaryTarget.characterId(), battle.getMapId()),
+                actor.characterId(),
+                primaryTarget == null ? null : positionOf(primaryTarget.characterId(), battle.getMapId()),
                 request.releaseRowNo(), request.releaseColNo());                                 // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(battle.getMapId(), false,
                 battle.getBattleId(), battle.getCampaignId(), release, effectRange,
-                effectTargetOfParticipant(primaryTarget));                                       // 40000（显式点空集合）
+                primaryTarget == null ? null : effectTargetOfParticipant(primaryTarget));        // 40000（显式点空集合）
 
         // 本批恒为 0 的修正项统一从这里进来（接口留位）
         BattleModifiers modifiers = BattleModifiers.ZERO;
@@ -859,9 +880,15 @@ public class BattleService {
                 new CampaignBuffScope(battle.getCampaignId(), actor.campaignCharacterId()));
         CellBonus attackerCell = cellBonus(actor.characterId(), battle.getMapId());
 
+        // 契约 §109.3：范围技能把「攻击侧伤害池」按作用目标数分摊（向上取整）；
+        // 单体技能目标数 = 1，池值全额。目标侧减伤在分摊值之后逐目标扣除，下限 0。
+        // （批次 118）整条公式收拢成三个 helper：SKILL_DAMAGE / SKILL_CAST 共用同一份实现。
+        int pool = skillDamagePool(skillId, modifiers, attacker, attackerCell);
+        int share = skillDamageShare(pool, area, targets.size());
+
         LocalDateTime now = LocalDateTime.now();
         BattleDtos.BattleActionView firstView = null;
-        // 契约 §76.4 第 1 条：每个作用对象**独立**走一遍命中 + 伤害公式（逐字不改）。
+        // 契约 §76.4 第 1 条：每个作用对象**独立**走一遍命中；伤害按 §109 的分摊值结算。
         for (int index = 0; index < targets.size(); index++) {
             EffectTarget target = targets.get(index);
             CharacterStats defenderStats = requireStats(target.characterId());
@@ -887,34 +914,17 @@ public class BattleService {
             action.setIsHit(hit.hit() ? 1 : 0);
 
             if (hit.hit()) {
-                // ---- 第 3 步：伤害 ----
-                int damageValue = skillBaseDamage(skillId)              // 技能自身基础伤害（契约 §107；0 = 无）
-                        + modifiers.talentModifier()                   // 天赋修正（本批 0）
-                        + modifiers.weaponModifier()                   // 武器修正（本批 0）
-                        + attacker.strength() + attacker.spirit()      // 力量修正 + 精神修正
-                        - defender.constitution() - defender.charm()   // 目标体质 / 魅力修正
-                        - modifiers.targetDamageReduction()            // 目标减伤（本批 0）
-                        + attackerCell.damage() - defenderCell.targetReduction();
+                // ---- 第 3 步：伤害（分摊值 − 目标侧减伤，下限 0）----
+                int damageValue = skillDamageOnTarget(share, modifiers, defender, defenderCell);
 
                 // ---- 第 4 步：扣血与不可战斗 ----
-                // （D95 双轨）：读 HP 与写 HP 都走唯一分流点——NPC 读副本、玩家读实际卡，写同理。
-                int healthBefore = campaignSnapshotManager.healthOf(target.campaignCharacterId());
-                int healthAfter = healthBefore - damageValue;
-                campaignSnapshotManager.writeHealth(target.campaignCharacterId(), healthAfter, now);
-                if (healthAfter <= 0) {
-                    // 「不可战斗」按**战役**记：只动 T_CAMPAIGN_CHARACTER.combat_status，
-                    // 不动 T_CHARACTER.status，也没有阵亡 / 退役码值（决策 34）
-                    jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
-                                    + " where campaign_character_id = ?",
-                            CombatStatuses.UNFIGHTABLE, now, target.campaignCharacterId());
-                    // （契约 §75.4 第 1 条 / 业务规则 §32 R2）生命归 0 → 同事务删掉该角色的全部
-                    // 角色级增减益实例行（唯一实现：CampaignBuffService#clearCharacterBuffs）
-                    campaignBuffService.clearCharacterBuffs(
-                            battle.getCampaignId(), target.campaignCharacterId());
-                }
+                // 扣血 / 归零 / 不可战斗 / 清增减益统一走伤害结算管理器（契约 §110），本类不再写 HP 列。
+                com.flyfish.prd.damage.DamageManager.DamageApplied applied = damageManager.apply(
+                        battle.getCampaignId(), target.campaignCharacterId(), damageValue,
+                        com.flyfish.prd.damage.DamageSource.SKILL, now);
                 action.setDamageValue(damageValue);
-                action.setHealthBefore(healthBefore);
-                action.setHealthAfter(healthAfter);
+                action.setHealthBefore(applied.healthBefore());
+                action.setHealthAfter(applied.healthAfter());
             }
 
             // 逐条 save：下一圈的骰序号 = 本次已落库条数 + 1（契约 §76.4 第 1 条）
@@ -924,6 +934,37 @@ public class BattleService {
             }
         }
         return firstView;
+    }
+
+    /**
+     * 技能伤害的**攻击侧伤害池**（契约 §44 第 3 步 / §109.3）：技能基础伤害 + 天赋修正 + 武器修正
+     * + 力量修正 + 精神修正 + 出手格 `DAMAGE`。
+     *
+     * 把式子从 `SKILL_DAMAGE` 里抽出来的理由只有一个：批次 118 起 `SKILL_CAST` 同一次施放也要结算
+     * 技能伤害，公式**不能出现第二份**（两份实现迟早会改岔，而且改的人不会知道另一份在哪）。
+     */
+    private int skillDamagePool(String skillId, BattleModifiers modifiers,
+                                EffectiveAttrs attacker, CellBonus attackerCell) {
+        return skillBaseDamage(skillId) + modifiers.talentModifier() + modifiers.weaponModifier()
+                + attacker.strength() + attacker.spirit() + attackerCell.damage();
+    }
+
+    /** 单体 / 范围技能的攻击侧分摊值（§109.3）：范围按目标数**向上取整**分摊，单体全额。 */
+    private int skillDamageShare(int pool, boolean area, int targetCount) {
+        return area ? com.flyfish.prd.damage.DamageManager.splitShare(pool, targetCount) : pool;
+    }
+
+    /**
+     * 命中后落到**单个目标**上的技能伤害（§44 第 3 步）：分摊值 − 目标体质 − 目标魅力
+     * − 目标减伤 − 目标格减免，下限 0。
+     */
+    private int skillDamageOnTarget(int share, BattleModifiers modifiers,
+                                    EffectiveAttrs defender, CellBonus defenderCell) {
+        int damageValue = share
+                - defender.constitution() - defender.charm()   // 目标体质 / 魅力修正
+                - modifiers.targetDamageReduction()            // 目标减伤（本批 0）
+                - defenderCell.targetReduction();
+        return Math.max(0, damageValue);
     }
 
     // ==================== 武器伤害（§44.3） ====================
@@ -996,22 +1037,13 @@ public class BattleService {
                     - modifiers.targetDamageReduction()                    // 目标减伤（本批 0）
                     + attackerCell.damage() - defenderCell.targetReduction();
 
-            // （D95 双轨）：读 HP 与写 HP 都走唯一分流点（与技能伤害同一段口径）。
-            int healthBefore = campaignSnapshotManager.healthOf(target.campaignCharacterId());
-            int healthAfter = healthBefore - damageValue;
-            String hitCharacterId = campaignSnapshotManager.writeHealth(
-                    target.campaignCharacterId(), healthAfter, now);
-            if (healthAfter <= 0) {
-                // 与技能伤害同口径：「不可战斗」按**战役**记（决策 34）
-                jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
-                                + " where campaign_character_id = ?",
-                        CombatStatuses.UNFIGHTABLE, now, target.campaignCharacterId());
-                // （契约 §75.4 第 1 条）与技能伤害同口径：归 0 → 同事务清空该角色增减益
-                campaignBuffService.clearCharacterBuffs(battle.getCampaignId(), target.campaignCharacterId());
-            }
+            // 与技能伤害同一条结算：统一走伤害结算管理器（契约 §110）。
+            com.flyfish.prd.damage.DamageManager.DamageApplied applied = damageManager.apply(
+                    battle.getCampaignId(), target.campaignCharacterId(), damageValue,
+                    com.flyfish.prd.damage.DamageSource.WEAPON, now);
             action.setDamageValue(damageValue);
-            action.setHealthBefore(healthBefore);
-            action.setHealthAfter(healthAfter);
+            action.setHealthBefore(applied.healthBefore());
+            action.setHealthAfter(applied.healthAfter());
         }
 
         actionRepository.save(action);
@@ -1177,17 +1209,32 @@ public class BattleService {
      * 3. 战斗内额外要求：`buff_duration_rounds ≥ 1` 且有可施放效果行，否则 `40938`；
      * 4. 按每条效果行生成一条 `T_BATTLE_BUFF`（`source_type = SKILL`、`source_id = skill_id`、
      *    `remaining_rounds` = 定义值；**同一技能重复施放叠加新行、不合并**）；
-     * 5. 写 `T_BATTLE_ACTION`：`action_type = SKILL_CAST`、`skill_id`、`actor/target`，伤害 / 生命留空。
+     * 5. 写 `T_BATTLE_ACTION`：`action_type = SKILL_CAST`、`skill_id`、`actor/target`；
+     *    （批次 118）技能 `damage_value > 0` 时**同一次施放**逐目标掷命中并结算技能伤害，
+     *    该目标的这一行再写 `hitValue` / `hitRoll` / `isHit` / `damageValue` / `healthBefore` / `healthAfter`
+     *    （未命中时伤害 / 生命留空，与 `SKILL_DAMAGE` 同形）。
      *
-     * **不触发胜负自动判定**（§38.6 / §44.3：只有技能伤害与武器伤害触发）。
+     * **胜负自动判定**（§38.6 / §44.3）：带伤害的 `SKILL_CAST` 由 `executeCampaignAction` 在动作后
+     * 触发（回执 `damageValue` 非空即视为攻击动作）；纯增益施放不触发。
      */
     private BattleDtos.BattleActionView skillCast(BattleEntity battle, ParticipantRef actor,
                                                   BattleDtos.BattleActionRequest request) {
-        String targetCampaignCharacterId = requireText(request.targetCampaignCharacterId(),
-                "targetCampaignCharacterId");                                                // 40000
+        String skillId = requireText(request.skillId(), "skillId");                          // 40000
+        // （批次 118 / 契约 §109）：范围技能可以只给释放点、不选目标角色——主目标锚点缺省为
+        // 施放者本人（与战役层 `campaignSkillCast` 同一口径）；单体技能仍必须给目标。
+        boolean explicitRelease = request.releaseRowNo() != null && request.releaseColNo() != null;
+        String targetCampaignCharacterId = request.targetCampaignCharacterId();
+        if (targetCampaignCharacterId == null || targetCampaignCharacterId.isBlank()) {
+            if ("AREA".equals(skillRangeType(skillId)) && explicitRelease) {
+                targetCampaignCharacterId = actor.campaignCharacterId();
+            } else {
+                throw new BizException(ErrorCode.PARAM_INVALID, "targetCampaignCharacterId 必填");   // 40000
+            }
+        }
         ParticipantRef primaryTarget = requireParticipant(battle.getBattleId(), targetCampaignCharacterId);  // 40413
         requireNotLeft(primaryTarget);                                                              // 40935
-        String skillId = requireText(request.skillId(), "skillId");                          // 40000
+        // （契约 §109）：单体技能只能选角色作为施放目标，不接受地图格释放点。
+        requireAreaForExplicitRelease(skillId, request);
 
         // 契约 §76.4 第 3 条：**点数只扣一次**（prepareCast 一次），逐对象生成增益行。
         SkillCastService.CastInfo cast = skillCastService.prepareCast(
@@ -1195,13 +1242,14 @@ public class BattleService {
         int remainingRounds = cast.buffDurationRounds() == null ? 0 : cast.buffDurationRounds();
         // （契约 §78.6 / 业务规则 §35 R7）：有 `T_SKILL_BUFF` 行即放行——旧属性效果行 /
         // `buff_duration_rounds` 都可以为空；没有增减益行时旧口径逐字不变（40938）。
+        // （批次 118）：`T_SKILL.damage_value > 0` 的纯伤害技能同样放行（同一次施放结算伤害）。
         List<SkillCastService.SkillEffect> effects;
         if (remainingRounds < MIN_BUFF_ROUNDS) {
-            if (!skillCastService.hasBuffRows(skillId)) {
+            if (!skillCastService.hasBuffRows(skillId) && !skillCastService.hasDamageValue(skillId)) {
                 throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
                         "技能定义没有配置增益持续回合（buff_duration_rounds ≤ 0）");            // 40938
             }
-            effects = List.of();   // 纯增减益技能：不生成 T_BATTLE_BUFF（没有就不生成）
+            effects = List.of();   // 纯增减益 / 纯伤害技能：不生成 T_BATTLE_BUFF（没有就不生成）
         } else {
             effects = skillCastService.requireBattleEffects(skillId);                        // 40938
         }
@@ -1215,6 +1263,26 @@ public class BattleService {
         List<EffectTarget> targets = resolveEffectTargets(battle.getMapId(), false,
                 battle.getBattleId(), battle.getCampaignId(), release, effectRange,
                 effectTargetOfParticipant(primaryTarget));                                   // 40000（显式点空集合）
+
+        // （批次 118）：`damage_value > 0` 的技能在**同一次施放**里逐目标结算技能伤害——
+        // 命中 / 伤害公式与 `SKILL_DAMAGE` 共用 {@link #resolveHit} 与三个 skillDamage* helper；
+        // 骰序仍按已落库 `hit_roll` 条数递增（循环内逐目标 save 保证）。
+        boolean dealsDamage = skillCastService.hasDamageValue(skillId);
+        BattleModifiers modifiers = BattleModifiers.ZERO;
+        EffectiveAttrs damageAttacker = null;
+        CellBonus damageAttackerCell = null;
+        int damageShare = 0;
+        if (dealsDamage) {
+            CharacterStats attackerStats = requireStats(actor.characterId());
+            damageAttacker = effectiveAttrs(battle.getBattleId(), actor.participantId(),
+                    actor.characterId(), attackerStats,
+                    new CampaignBuffScope(battle.getCampaignId(), actor.campaignCharacterId()));
+            damageAttackerCell = cellBonus(actor.characterId(), battle.getMapId());
+            // 契约 §109.3：范围技能按作用目标数分摊（向上取整）；单体技能目标数 = 1，池值全额。
+            damageShare = skillDamageShare(
+                    skillDamagePool(skillId, modifiers, damageAttacker, damageAttackerCell),
+                    "AREA".equals(skillRangeType(skillId)), targets.size());
+        }
 
         // （契约 §78.4 第 6 条 / 业务规则 §35 R5 / R6）：多目标结算之后、写行动记录之前——
         // 自身行挂施放者并立即结算一次；目标行挂主目标，或按显式释放点扩散到格 + 范围内角色。
@@ -1249,6 +1317,28 @@ public class BattleService {
                     now.plusNanos(1_000_000L * index));
             action.setTargetCampaignCharacterId(target.campaignCharacterId());
             action.setSkillId(skillId);
+            if (dealsDamage) {
+                // 契约 §76.4 第 1 条：每个作用对象**独立**掷一次命中；未命中时伤害 / 生命字段留空。
+                CharacterStats defenderStats = requireStats(target.characterId());
+                EffectiveAttrs defender = effectiveAttrs(battle.getBattleId(), target.participantId(),
+                        target.characterId(), defenderStats,
+                        new CampaignBuffScope(battle.getCampaignId(), target.campaignCharacterId()));
+                CellBonus defenderCell = cellBonus(target.characterId(), battle.getMapId());
+                HitResult hit = resolveHit(battle, damageAttacker, defender,
+                        damageAttackerCell, defenderCell);
+                action.setHitValue(hit.hitValue());
+                action.setHitRoll(hit.hitRoll());
+                action.setIsHit(hit.hit() ? 1 : 0);
+                if (hit.hit()) {
+                    int damageValue = skillDamageOnTarget(damageShare, modifiers, defender, defenderCell);
+                    com.flyfish.prd.damage.DamageManager.DamageApplied applied = damageManager.apply(
+                            battle.getCampaignId(), target.campaignCharacterId(), damageValue,
+                            com.flyfish.prd.damage.DamageSource.SKILL, now);
+                    action.setDamageValue(damageValue);
+                    action.setHealthBefore(applied.healthBefore());
+                    action.setHealthAfter(applied.healthAfter());
+                }
+            }
             actionRepository.save(action);
             if (firstView == null) {
                 firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
@@ -1595,9 +1685,14 @@ public class BattleService {
             }
             // 释放点来自目标所在格（非显式）：目标本身必在范围内；走到这里只能是脏数据
             // （例如目标参战者的角色卡缺失），按旧行为只作用主目标，不写空行动。
+            if (primaryTarget == null) {
+                // 范围技能只给了显式释放点（没有主目标）却解析不出集合：不能写空行动。
+                throw new BizException(ErrorCode.PARAM_INVALID, "释放点不可知，无法确定作用对象");
+            }
             return List.of(primaryTarget);
         }
-        return orderEffectTargets(inRange, primaryTarget.campaignCharacterId());
+        return orderEffectTargets(inRange,
+                primaryTarget == null ? null : primaryTarget.campaignCharacterId());
     }
 
     /** 位置在图中、且与释放点切比雪夫距离 ≤ `effectRange` → 收进作用集合（契约 §76.3 第 5 条）。 */
@@ -1625,7 +1720,8 @@ public class BattleService {
     private List<EffectTarget> orderEffectTargets(List<EffectTarget> targets, String primaryCcId) {
         List<EffectTarget> ordered = new ArrayList<>(targets);
         ordered.sort(Comparator
-                .<EffectTarget, Boolean>comparing(target -> !target.campaignCharacterId().equals(primaryCcId))
+                .<EffectTarget, Boolean>comparing(
+                        target -> primaryCcId != null && !target.campaignCharacterId().equals(primaryCcId))
                 .thenComparingInt(EffectTarget::distance)
                 .thenComparingInt(EffectTarget::rowNo)
                 .thenComparingInt(EffectTarget::colNo)
@@ -1650,6 +1746,32 @@ public class BattleService {
         Integer range = jdbc.queryForObject(
                 "select effect_range from public.t_skill where skill_id = ?", Integer.class, skillId);
         return range == null ? 0 : Math.max(0, range);
+    }
+
+    /**
+     * 技能范围类型（契约 §109）：`T_SKILL.range_type`；`NULL`（历史行 / 未填）按作用距离推断
+     * （`0` → 单体、`> 0` → 范围）。作用距离为 0 时单体技能不会再走范围扩散。
+     */
+    private String skillRangeType(String skillId) {
+        List<String> rows = jdbc.queryForList(
+                "select range_type from public.t_skill where skill_id = ?", String.class, skillId);
+        if (rows.isEmpty()) {
+            throw new BizException(ErrorCode.SKILL_NOT_FOUND);
+        }
+        String raw = rows.get(0);
+        if (raw != null && !raw.isBlank()) {
+            return raw;
+        }
+        return skillEffectRange(skillId) > 0 ? "AREA" : "SINGLE";
+    }
+
+    /** 单体技能不接受显式释放点（契约 §109.2）：只能选角色作为施放目标。 */
+    private void requireAreaForExplicitRelease(String skillId, BattleDtos.BattleActionRequest request) {
+        if (request.releaseRowNo() != null && request.releaseColNo() != null
+                && !"AREA".equals(skillRangeType(skillId))) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "单体技能不能指定地图格作为施放点：只能选择角色作为施放目标");
+        }
     }
 
     /** 物品的作用距离（契约 §76.1）：`T_ITEM.effect_range`，`NULL` / 负数按 0 读。 */
@@ -1884,8 +2006,15 @@ public class BattleService {
                 default -> throw new BizException(ErrorCode.PARAM_INVALID,
                         "actionType 只接受 " + BattleActionTypes.ALL + "，收到 " + actionType);
             };
-            if (BattleActionTypes.SKILL_DAMAGE.equals(actionType)
-                    || BattleActionTypes.WEAPON_DAMAGE.equals(actionType)) {
+            // （批次 118）：`SKILL_CAST` 一次施放可能带伤害——带伤害的技能即使本次多目标里第一条
+            // 未命中（回执 `damageValue` 为空）也要让胜负判定跑一遍，否则范围技能首目标未命中、
+            // 其余目标命中时战斗不会收尾；纯增益施放（damage_value = 0）仍不触发。
+            boolean skillCastDealsDamage = BattleActionTypes.SKILL_CAST.equals(actionType)
+                    && (view.damageValue() != null || skillCastService.hasDamageValue(request.skillId()));
+            boolean damageAction = BattleActionTypes.SKILL_DAMAGE.equals(actionType)
+                    || BattleActionTypes.WEAPON_DAMAGE.equals(actionType)
+                    || skillCastDealsDamage;
+            if (damageAction) {
                 tryAutoFinish(battle, viewerId);                                // §38.6 / §44.3
             }
             maybeAdvanceCampaignRound(campaignId);
@@ -1946,7 +2075,43 @@ public class BattleService {
                 + (roundNo == null ? "" : " and round_no = ?")
                 + " order by created_at, action_id";
         Object[] args = roundNo == null ? new Object[] {campaignId} : new Object[] {campaignId, roundNo};
-        return jdbc.query(sql, (rs, rowNum) -> BattleDtos.BattleActionView.of(mapActionRow(rs)), args);
+        List<CampaignActionEntity> actions = jdbc.query(sql, (rs, rowNum) -> mapActionRow(rs), args);
+        if (actions.isEmpty()) {
+            return List.of();
+        }
+        // （契约 §113 / 批次 120）历史读口批量补「技能名 / 物品名」：客户端不必再为每条记录
+        // 反查定义（玩家可能读不到别人创建的技能定义）；两条 `in (...)` 查询，不做 N+1。
+        Map<String, String> skillNames = definitionNames("t_skill", "skill_id", "skill_name",
+                actions.stream().map(CampaignActionEntity::getSkillId).filter(Objects::nonNull).collect(Collectors.toSet()));
+        Map<String, String> itemNames = definitionNames("t_item", "item_id", "item_name",
+                actions.stream().map(CampaignActionEntity::getItemId).filter(Objects::nonNull).collect(Collectors.toSet()));
+        List<BattleDtos.BattleActionView> views = new ArrayList<>(actions.size());
+        for (CampaignActionEntity action : actions) {
+            views.add(BattleDtos.BattleActionView.of(action, null,
+                    nameOrNull(skillNames, action.getSkillId()), nameOrNull(itemNames, action.getItemId())));
+        }
+        return views;
+    }
+
+    /** 从「id → 名字」表里取名字：**id 为空时直接返回 null**（`Map.of()` 不接受 null 键查询）。 */
+    private static String nameOrNull(Map<String, String> names, String id) {
+        return id == null ? null : names.get(id);
+    }
+
+    /** 按 id 集合批量取「定义名」（表 / 列都是内部常量，不接受外部输入；空集合直接返回空表）。 */
+    private Map<String, String> definitionNames(String table, String idColumn, String nameColumn,
+                                                java.util.Set<String> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
+        Map<String, String> names = new HashMap<>();
+        jdbc.query("select " + idColumn + ", " + nameColumn + " from public." + table
+                        + " where " + idColumn + " in (" + placeholders + ")",
+                rs -> {
+                    names.put(rs.getString(1), rs.getString(2));
+                }, ids.toArray());
+        return names;
     }
 
     // ==================== 跨章节换位（契约 §64.3） ====================
@@ -2467,32 +2632,48 @@ public class BattleService {
     private BattleDtos.BattleActionView campaignSkillDamage(CampaignActionContext context,
                                                            CampaignCharacterRef actor,
                                                            BattleDtos.BattleActionRequest request) {
-        String targetId = request.targetCampaignCharacterId();
-        if (targetId == null || targetId.isBlank()) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 targetCampaignCharacterId");
-        }
-        CampaignCharacterRef primaryTarget = requireCampaignActorTarget(context.campaignId(), targetId);  // 40414
         String skillId = request.skillId();
         if (skillId == null || skillId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 skillId");
         }
         requireEquippedSkill(actor.characterId(), skillId);                                    // 40000
+        // （契约 §109）：单体只能选角色；范围可选地图格或角色作为施放点。
+        String rangeType = skillRangeType(skillId);
+        boolean area = "AREA".equals(rangeType);
+        String targetId = request.targetCampaignCharacterId();
+        boolean explicitRelease = request.releaseRowNo() != null && request.releaseColNo() != null;
+        if (!area && explicitRelease) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "单体技能不能指定地图格作为施放点：只能选择角色作为施放目标");
+        }
+        CampaignCharacterRef primaryTarget = null;
+        if (targetId != null && !targetId.isBlank()) {
+            primaryTarget = requireCampaignActorTarget(context.campaignId(), targetId);          // 40414
+        } else if (!area || !explicitRelease) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "SKILL_DAMAGE 必须给 targetCampaignCharacterId；范围技能也可以改给 releaseRowNo / releaseColNo");
+        }
         // （契约 §76.3）：战役层与战斗内同一套释放点 / 距离 / 作用范围规则。
-        // （契约 §77 / 业务规则 §34）`use_range = 0` → 目标只能是施放者本人（距离 0）。
         int useRange = skillUseRange(skillId);
-        int effectRange = skillEffectRange(skillId);
+        int effectRange = area ? skillEffectRange(skillId) : 0;
         ReleasePoint release = resolveReleasePoint(context.mapId(), "技能伤害", useRange,
-                actor.characterId(), positionOf(primaryTarget.characterId(), context.mapId()),
+                actor.characterId(),
+                primaryTarget == null ? null : positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                            // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(context.mapId(), true, null,
                 context.campaignId(), release, effectRange,
-                effectTargetOfCard(primaryTarget));                                         // 40000（显式点空集合）
+                primaryTarget == null ? null : effectTargetOfCard(primaryTarget));          // 40000（显式点空集合）
 
         BattleModifiers modifiers = BattleModifiers.ZERO;
         CharacterStats attackerStats = requireStats(actor.characterId());
         EffectiveAttrs attacker = campaignEffectiveAttrs(
                 context.campaignId(), actor.campaignCharacterId(), actor.characterId());
         CellBonus attackerCell = campaignCellBonus(context, actor.characterId());
+
+        // 契约 §109.3：范围技能按作用目标数分摊攻击侧伤害池（向上取整）；单体 = 全额。
+        // （批次 118）与战斗内、与 SKILL_CAST 共用同一组 skillDamage* helper（公式只有一份）。
+        int pool = skillDamagePool(skillId, modifiers, attacker, attackerCell);
+        int share = skillDamageShare(pool, area, targets.size());
 
         LocalDateTime now = LocalDateTime.now();
         BattleDtos.BattleActionView firstView = null;
@@ -2514,14 +2695,9 @@ public class BattleService {
             action.setHitRoll(hit.hitRoll());
             action.setIsHit(hit.hit() ? 1 : 0);
             if (hit.hit()) {
-                int damageValue = skillBaseDamage(skillId)
-                        + modifiers.talentModifier()
-                        + modifiers.weaponModifier()
-                        + attacker.strength() + attacker.spirit()
-                        - defender.constitution() - defender.charm()
-                        - modifiers.targetDamageReduction()
-                        + attackerCell.damage() - defenderCell.targetReduction();
-                applyCampaignDamage(action, target.campaignCharacterId(), damageValue, now);
+                int damageValue = skillDamageOnTarget(share, modifiers, defender, defenderCell);
+                applyCampaignDamage(action, target.campaignCharacterId(), damageValue,
+                        com.flyfish.prd.damage.DamageSource.SKILL, now);
             }
             actionRepository.save(action);
             if (firstView == null) {
@@ -2575,7 +2751,8 @@ public class BattleService {
                     - defender.constitution() - defender.strength()
                     - modifiers.targetDamageReduction()
                     + attackerCell.damage() - defenderCell.targetReduction();
-            applyCampaignDamage(action, target.campaignCharacterId(), damageValue, now);
+            applyCampaignDamage(action, target.campaignCharacterId(), damageValue,
+                    com.flyfish.prd.damage.DamageSource.WEAPON, now);
         }
         actionRepository.save(action);
         return BattleDtos.BattleActionView.of(action);
@@ -2583,22 +2760,15 @@ public class BattleService {
 
     /** 命中后的扣血与「不可战斗」（与战斗内两条公式共用同一段写库口径）。 */
     private void applyCampaignDamage(CampaignActionEntity action, String targetCampaignCharacterId,
-                                     int damageValue, LocalDateTime now) {
-        // （D95 双轨）：读 HP 与写 HP 都走唯一分流点——NPC 读副本、玩家读实际卡，写同理。
-        int healthBefore = campaignSnapshotManager.healthOf(targetCampaignCharacterId);
-        int healthAfter = healthBefore - damageValue;
-        campaignSnapshotManager.writeHealth(targetCampaignCharacterId, healthAfter, now);
-        if (healthAfter <= 0) {
-            jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
-                            + " where campaign_character_id = ?",
-                    CombatStatuses.UNFIGHTABLE, now, targetCampaignCharacterId);
-            // （契约 §75.4 第 1 条）战役层伤害与战斗内两条路径同口径：归 0 → 同事务清空增减益。
-            // 战役 id 从这一行的行动记录取（newCampaignAction 已写好），不必再要一个参数。
-            campaignBuffService.clearCharacterBuffs(action.getCampaignId(), targetCampaignCharacterId);
-        }
+                                     int damageValue, com.flyfish.prd.damage.DamageSource source,
+                                     LocalDateTime now) {
+        // 扣血 / 归零 / 不可战斗 / 清增减益统一走伤害结算管理器（契约 §110）；
+        // 战役 id 从这一行的行动记录取（newCampaignAction 已写好），管理器按它做隔离校验。
+        com.flyfish.prd.damage.DamageManager.DamageApplied applied = damageManager.apply(
+                action.getCampaignId(), targetCampaignCharacterId, damageValue, source, now);
         action.setDamageValue(damageValue);
-        action.setHealthBefore(healthBefore);
-        action.setHealthAfter(healthAfter);
+        action.setHealthBefore(applied.healthBefore());
+        action.setHealthAfter(applied.healthAfter());
     }
 
     /** 无战斗命中判定：公式与战斗内**同一份**，只有种子与骰序改读战役层（§57.2 / §57.4）。 */
@@ -2766,6 +2936,10 @@ public class BattleService {
     /**
      * 无战斗施放技能（契约 §41 / §76.4 第 3 条）：**点数只扣一次**（`prepareCast` 一次），
      * 对作用集合内每个目标生成一套 `T_CHARACTER_STATE` 并各写一条行动记录；回执 = 排序第一条。
+     *
+     * （批次 118）技能 `damage_value > 0` 时**同一次施放**再逐目标掷命中并结算技能伤害，
+     * 该目标的这一行写 `hitValue` / `hitRoll` / `isHit` / `damageValue` / `healthBefore` / `healthAfter`
+     * （与 `SKILL_DAMAGE` 同一份公式、同一套骰序）。
      */
     private BattleDtos.BattleActionView campaignSkillCast(CampaignActionContext context,
                                                          CampaignCharacterRef actor,
@@ -2775,6 +2949,8 @@ public class BattleService {
         if (skillId == null || skillId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_CAST 必须给 skillId");
         }
+        // （契约 §109）：单体技能只能选角色作为施放目标，不接受地图格释放点。
+        requireAreaForExplicitRelease(skillId, request);
         String targetId = request.targetCampaignCharacterId();
         if (targetId == null || targetId.isBlank()) {
             targetId = actor.campaignCharacterId();     // 目标缺省 = 行动者本人（既有口径）
@@ -2801,6 +2977,23 @@ public class BattleService {
                 context.campaignId(), release, effectRange,
                 effectTargetOfCard(primaryTarget));                                     // 40000（显式点空集合）
 
+        // （批次 118）：`damage_value > 0` 时同一次施放逐目标结算技能伤害（公式与 `SKILL_DAMAGE` 共用）。
+        boolean dealsDamage = skillCastService.hasDamageValue(skillId);
+        BattleModifiers modifiers = BattleModifiers.ZERO;
+        EffectiveAttrs damageAttacker = null;
+        CellBonus damageAttackerCell = null;
+        int damageShare = 0;
+        if (dealsDamage) {
+            requireStats(actor.characterId());
+            damageAttacker = campaignEffectiveAttrs(context.campaignId(),
+                    actor.campaignCharacterId(), actor.characterId());
+            damageAttackerCell = campaignCellBonus(context, actor.characterId());
+            // 契约 §109.3：范围技能按作用目标数分摊（向上取整）；单体技能目标数 = 1，池值全额。
+            damageShare = skillDamageShare(
+                    skillDamagePool(skillId, modifiers, damageAttacker, damageAttackerCell),
+                    "AREA".equals(skillRangeType(skillId)), targets.size());
+        }
+
         List<SkillCastService.CastTarget> castTargets = new ArrayList<>(targets.size());
         for (EffectTarget target : targets) {
             castTargets.add(new SkillCastService.CastTarget(
@@ -2825,6 +3018,23 @@ public class BattleService {
                     now.plusNanos(1_000_000L * index));
             action.setTargetCampaignCharacterId(target.campaignCharacterId());
             action.setSkillId(skillId);
+            if (dealsDamage) {
+                // 契约 §76.4 第 1 条：每个作用对象**独立**掷一次命中；未命中时伤害 / 生命字段留空。
+                requireStats(target.characterId());     // 目标角色卡缺失 → 40400（与战斗内同判据）
+                EffectiveAttrs defender = campaignEffectiveAttrs(
+                        context.campaignId(), target.campaignCharacterId(), target.characterId());
+                CellBonus defenderCell = campaignCellBonus(context, target.characterId());
+                HitResult hit = resolveCampaignHit(context, damageAttacker, defender,
+                        damageAttackerCell, defenderCell);
+                action.setHitValue(hit.hitValue());
+                action.setHitRoll(hit.hitRoll());
+                action.setIsHit(hit.hit() ? 1 : 0);
+                if (hit.hit()) {
+                    int damageValue = skillDamageOnTarget(damageShare, modifiers, defender, defenderCell);
+                    applyCampaignDamage(action, target.campaignCharacterId(), damageValue,
+                            com.flyfish.prd.damage.DamageSource.SKILL, now);
+                }
+            }
             actionRepository.save(action);
             if (firstView == null) {
                 firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
@@ -4275,8 +4485,8 @@ public class BattleService {
     /**
      * 技能基础伤害（契约 §107）：读 `T_SKILL.damage_value`，`NULL` / 缺列按 **0** 读。
      *
-     * 只在 `SKILL_DAMAGE` 的伤害公式里替换原先恒为 0 的「技能自身基础伤害」；
-     * `SKILL_CAST`（增益型施放）**不读它、不产伤害**。
+     * 在 `SKILL_DAMAGE` 的伤害公式里替换原先恒为 0 的「技能自身基础伤害」；
+     * （批次 118 起）`SKILL_CAST` 在 `damage_value > 0` 时也用同一公式结算伤害，读的就是这一列。
      */
     private int skillBaseDamage(String skillId) {
         List<Integer> values = jdbc.query(

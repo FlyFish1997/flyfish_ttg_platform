@@ -70,6 +70,34 @@ function must(condition, message) {
   }
 }
 
+/**
+ * 侧栏根菜单（`AppLayout` 的 `el-menu`）的**全部**文字，含折叠组里被 `v-show` 藏起来的条目。
+ *
+ * 2026-11-21 起侧栏按组折叠（`el-sub-menu`）：`innerText` 只返回**展开组**的条目，判
+ * "菜单里有没有这个入口"必须读 `textContent`。根菜单用 `[data-testid="app-menu"]`——
+ * `el-sub-menu` 会额外渲染嵌套的 `.el-menu--inline`，`.el-menu` 选择器会命中多个（strict mode 报错）。
+ */
+async function menuTextOf(page) {
+  const menu = page.locator('[data-testid="app-menu"]')
+  await menu.waitFor({ state: 'visible', timeout: 15000 })
+  return String((await menu.evaluate((el) => el.textContent ?? '')) || '').trim()
+}
+
+/**
+ * 点侧栏条目：分组默认折叠，条目被 `v-show` 藏起时 Playwright 点不到——
+ * 先点开它所在那一组的标题（从条目反查 `el-sub-menu`，不写死分组名），再点条目。
+ */
+async function clickMenuItem(page, label) {
+  const item = page.locator('[data-testid="app-menu"] .el-menu-item').filter({ hasText: label }).first()
+  await item.waitFor({ state: 'attached', timeout: 15000 })
+  await item.evaluate((el) => {
+    const sub = el.closest('.el-sub-menu')
+    const title = sub ? sub.querySelector(':scope > .el-sub-menu__title') : null
+    if (title && !sub.classList.contains('is-opened')) title.click()
+  })
+  await page.getByRole('menuitem', { name: label, exact: true }).click()
+}
+
 const executablePath = browserCandidates.find((p) => existsSync(p))
 if (!executablePath) {
   console.error('找不到 Edge/Chrome 可执行文件。用 E2E_BROWSER=<路径> 指定。候选：')
@@ -314,7 +342,9 @@ await check('权限分离：玩家只有七项菜单（含「技能天赋商城�
     await playerPage.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
     await playerPage.waitForSelector('.el-menu', { timeout: 15000 })
 
-    const menuTexts = await playerPage.locator('.el-menu > .el-menu-item').allInnerTexts()
+    // 侧栏自 2026-11-21 起按六组折叠（`el-sub-menu`），条目不再是 `.el-menu` 的直接子元素，
+    // 所以这里用**后代**选择器；折叠组里的条目虽不可见，`innerText` 仍返回其文字，所以数量口径不变（仍是 7 项）。
+    const menuTexts = await playerPage.locator('.el-menu .el-menu-item').allInnerTexts()
     const joined = menuTexts.map((t) => t.trim()).join(' | ')
     must(
       menuTexts.length === 7,
@@ -1972,7 +2002,7 @@ await check('批次16：服务端吊销令牌后，同一文档里打一次受�
     await revokePage.evaluate(() => {
       window.__spaMark = '1'
     })
-    await revokePage.getByRole('menuitem', { name: '战役管理' }).click()
+    await clickMenuItem(revokePage, '战役管理')
     await revokePage.waitForURL((u) => u.pathname.startsWith('/campaigns'), { timeout: 15000 })
     await revokePage.waitForSelector('.el-menu', { timeout: 15000 })
     await revokePage.waitForTimeout(500)
@@ -2563,12 +2593,12 @@ await check('批次18+48：管理员建物品 → 店家可进物品页 / 可新
   try {
     await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
 
-    const menuText = await adminPage.locator('.el-menu').innerText()
+    const menuText = await menuTextOf(adminPage)
     must(menuText.includes('物品定义'), `管理员菜单里应有「物品定义」入口：实际菜单 ${JSON.stringify(menuText)}`)
     must(menuText.includes('账号管理'), '管理员菜单里仍应有「账号管理」（既有入口不能丢）')
 
-    // 从菜单进物品页（顺带验路由能通、菜单高亮得起来）
-    await adminPage.getByRole('menuitem', { name: '物品定义' }).click()
+    // 从菜单进物品页（顺带验路由能通、菜单高亮得起来；折叠组由 clickMenuItem 先展开）
+    await clickMenuItem(adminPage, '物品定义')
     await adminPage.waitForURL(/\/items$/, { timeout: 15000 })
     await adminPage.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
 
@@ -2736,12 +2766,12 @@ await check('批次18+48：管理员建物品 → 店家可进物品页 / 可新
   // 批次 48 把原判据「店家敲 /items 被 adminOnly 挡回、菜单里没有物品定义」**整条作废**：
   // 物品定义下放给店家（`/items` 路由改 `shopOnly`、菜单 audience 改 `shop`），写权限按创建者归属收窄。
   await ensureShopSession()
-  const shopMenuText = await page.locator('.el-menu').innerText()
+  const shopMenuText = await menuTextOf(page)
   must(
     shopMenuText.includes('物品定义'),
     `店家菜单里应有「物品定义」（批次 48 下放给店家，§53.5）：实际 ${JSON.stringify(shopMenuText)}`
   )
-  await page.getByRole('menuitem', { name: '物品定义' }).click()
+  await clickMenuItem(page, '物品定义')
   await page.waitForURL(/\/items$/, { timeout: 15000 })
   await page.locator('[data-testid="item-table"]').waitFor({ state: 'visible', timeout: 15000 })
   await page.locator('[data-testid="item-create-button"]').waitFor({ state: 'visible', timeout: 15000 })
@@ -2800,7 +2830,7 @@ await check('批次18+48：管理员建物品 → 店家可进物品页 / 可新
   const b48PlayerPage = await b48PlayerContext.newPage()
   try {
     await loginOn(b48PlayerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
-    const playerMenuText = await b48PlayerPage.locator('.el-menu').innerText()
+    const playerMenuText = await menuTextOf(b48PlayerPage)
     must(
       !playerMenuText.includes('物品定义'),
       `玩家菜单里不该有「物品定义」（店家 / 管理员专属，§53.5）：实际 ${JSON.stringify(playerMenuText)}`
@@ -4387,7 +4417,7 @@ await check('批次22：分组页建组、账号管理用组建店家、改组�
   try {
     await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
     // 菜单里有「店家分组」入口（新增，admin 专属）
-    const adminMenuText = await adminPage.locator('.el-menu').innerText()
+    const adminMenuText = await menuTextOf(adminPage)
     must(adminMenuText.includes('店家分组'), `管理员菜单应有「店家分组」：实际「${adminMenuText}」`)
 
     // ---------- ① 分组页：建两个组（界面上建，不是直打接口）----------
@@ -7399,9 +7429,7 @@ await check(
     try {
       // ---------- ① 管理员菜单有「基础数据维护」，点进去是可用的管理页（§35.4 第一条）----------
       await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
-      const menuItem = adminPage.locator('.el-menu-item').filter({ hasText: '基础数据维护' }).first()
-      await menuItem.waitFor({ state: 'visible', timeout: 15000 })
-      await menuItem.click()
+      await clickMenuItem(adminPage, '基础数据维护')
       await adminPage.waitForURL(/\/admin\/base-data$/, { timeout: 15000 })
       await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
 
@@ -9848,9 +9876,9 @@ await check(
 //     消耗 2 职业点）→ 店家给 NPC 卡发物品、装配技能 → 建战斗（攻 / 受两名 NPC）→
 //     把受方打到 HP ≤ 0（不可战斗）→ 攻方**使用物品**救受方（HP 0 → 10、状态回「可战斗」、
 //     行动记录含「使用物品」并显示物品名）→ 攻方**施放技能**（目标受方）→ 增益列表出现该技能
-//     2 回合的「力量 +1」、攻方职业点 −2、行动记录含「施放技能」。
+//     2 回合的「力量 +1」、攻方职业点 −1、行动记录含「施放技能」。
 //   60（战斗外 + 负控）：同一张受方 NPC **战斗外**再使用一次消耗品（HP 10 → 20、数量 −1）→
-//     战斗外施放技能（职业点再 −2、提示无战斗效果）→ 负控：玩家调该战斗 actions 端点 → 403/40300；
+//     战斗外施放技能（职业点再 −1、提示无战斗效果）→ 负控：玩家调该战斗 actions 端点 → 403/40300；
 //     使用非消耗品 → 40018；点数不足 → 40937（先把点数扣光，再在战斗页点「施放技能」看可见错误条）。
 //
 // 判据纪律与既有 58 条一致：真浏览器点击 + 接口真值双证据；失败信息带实测值；
@@ -11679,9 +11707,7 @@ await check(
     try {
       await loginOn(sessionA.page, B35_CREATOR_LOGIN, B35_CREATOR_PASSWORD)
       // 菜单入口（§42.6）：店家侧应有「世界观」，点进去落在 /worldviews
-      const wvMenu = sessionA.page.locator('.el-menu-item').filter({ hasText: '世界观' }).first()
-      await wvMenu.waitFor({ state: 'visible', timeout: 15000 })
-      await wvMenu.click()
+      await clickMenuItem(sessionA.page, '世界观')
       await sessionA.page.waitForURL((u) => u.pathname === '/worldviews', { timeout: 15000 })
 
       // ---------- ② 界面建世界观（标题 + 正文纯文本；正文带换行与 Markdown 记号） ----------
@@ -15873,7 +15899,7 @@ await check(
     const before = pageErrors.length
 
     // ---------- ① 负控（沿用既有判据）：非管理员菜单没有「基础数据维护」，直接敲 URL 被守卫挡回 ----------
-    const shopMenuText = await page.locator('.el-menu').innerText()
+    const shopMenuText = await menuTextOf(page)
     must(
       !shopMenuText.includes('基础数据维护'),
       `店家菜单里不该有「基础数据维护」（管理员专属）：实际 ${JSON.stringify(shopMenuText)}`
@@ -15891,9 +15917,7 @@ await check(
       const adminPage = adminSession.page
 
       // ---------- ② 管理员菜单有「基础数据维护」→ 职业曲线页签 ----------
-      const menuItem = adminPage.locator('.el-menu-item').filter({ hasText: '基础数据维护' }).first()
-      await menuItem.waitFor({ state: 'visible', timeout: 15000 })
-      await menuItem.click()
+      await clickMenuItem(adminPage, '基础数据维护')
       await adminPage.waitForURL(/\/admin\/base-data$/, { timeout: 15000 })
       const professionSelect = await b44OpenCurveTab(adminPage)
 
@@ -17015,12 +17039,12 @@ await check('批次48：店家「玩家仓库」页列出本组玩家 → 打开
   await ensureShopSession()
   const errBefore = pageErrors.length
 
-  const shopMenuText = await page.locator('.el-menu').innerText()
+  const shopMenuText = await menuTextOf(page)
   must(
     shopMenuText.includes('玩家仓库'),
     `店家菜单里应有「玩家仓库」入口（§53.5）：实际 ${JSON.stringify(shopMenuText)}`
   )
-  await page.getByRole('menuitem', { name: '玩家仓库' }).click()
+  await clickMenuItem(page, '玩家仓库')
   await page.waitForURL(/\/player-warehouses$/, { timeout: 15000 })
   await page.locator('[data-testid="shop-player-warehouse-page"]').waitFor({ state: 'visible', timeout: 15000 })
   const b48WarehouseTable = page.locator('[data-testid="shop-warehouse-table"]')
@@ -22660,6 +22684,12 @@ await check(
       (await b79NumberText(skillRangeCreate)) === '0',
       `新建技能时「作用距离」缺省必须是 0（契约 §76.5：缺省 0）：实际「${await b79NumberText(skillRangeCreate)}」`
     )
+    // 契约 §109：范围类型缺省单体（单体锁死作用距离 0）
+    const skillRangeTypeCreate = skillDialog.locator('[data-testid="skill-form-range-type"]')
+    must(
+      (await skillRangeTypeCreate.innerText()).includes('单体'),
+      `新建技能时「范围类型」缺省必须是单体（契约 §109）：实际「${await skillRangeTypeCreate.innerText()}」`
+    )
     await skillDialog.locator('[data-testid="skill-submit"]').click()
     await skillDialog.waitFor({ state: 'hidden', timeout: 15000 })
     await waitForRowText(page, B79_SKILL_NAME)
@@ -22686,6 +22716,8 @@ await check(
     await skillEditDialog.waitFor({ state: 'visible', timeout: 15000 })
     const skillRangeEdit = skillEditDialog.locator('[data-testid="skill-form-effect-range"]')
     await b79WaitNumberText(skillRangeEdit, '0', '编辑技能应回显作用距离 0')
+    // 契约 §109：单体技能不能有作用距离 > 0；先切成「范围」，输入框才可用
+    await pickSelectByText(page, skillEditDialog.locator('[data-testid="skill-form-range-type"]'), '范围')
     await typeInto(skillRangeEdit.locator('input').first(), '1')
     await skillEditDialog.locator('[data-testid="skill-submit"]').click()
     await skillEditDialog.waitFor({ state: 'hidden', timeout: 15000 })
@@ -22695,10 +22727,19 @@ await check(
       '1',
       '改成 1 后列表「作用距离」应为 1'
     )
+    await b79WaitText(
+      b29Row(page, 'skill-table', B79_SKILL_NAME).locator('[data-testid="skill-row-range-type"]'),
+      '范围',
+      '改成范围 + 作用距离 1 后列表「范围类型」应为 范围'
+    )
     const skillDetail1 = await b79DefinitionOf(`/api/skills/${skillView.skillId}`, '技能')
     must(
       skillDetail1.effectRange === 1,
       `技能详情 effectRange 应为 1：实际 ${JSON.stringify(skillDetail1.effectRange)}`
+    )
+    must(
+      skillDetail1.rangeType === 'AREA',
+      `技能详情 rangeType 应为 AREA（契约 §109）：实际 ${JSON.stringify(skillDetail1.rangeType)}`
     )
     await b29Row(page, 'skill-table', B79_SKILL_NAME).locator('[data-testid="skill-edit"]').click()
     const skillReopenDialog = page.locator('.el-dialog').filter({ hasText: '编辑技能' }).first()
@@ -24722,20 +24763,22 @@ await check(
 )
 
 // =====================================================================================
-// 判据 126（契约 §79.1 / §79.2，批次 82）：战役桌面选择技能释放时**同时显示两层范围**
+// 判据 126（契约 §79.1 / §79.2 / §109，批次 82 / 118）：战役桌面**范围技能只选施放点**
 //
 // 自包含夹具：剧本 → 章节 → 战役 → 4×4 图（无战斗）→ 施放者 (0,0) / 同伴 (0,1)
 // → 一条 `useRange = 2` / `effectRange = 1` 的主动技能（授予 + 装配）。
 //
-// 断言层次：
-//   ① 进入「使用技能」并选好技能 / 目标（同伴）→ 绿色 `data-reachable-count` = 9（可释放格：距施放者 ≤ 2）；
-//      橙色 `data-effect-count` = 6（作用范围：以目标角色格 (0,1) 为中心、≤ 1）；
+// 断言层次（批次 118 起范围技能不选目标角色、技能只剩一个「施放」按钮）：
+//   ① 选好技能 → **不渲染**目标下拉（board-skill-target count = 0）、**没有**「造成伤害」按钮
+//      （board-skill-damage count = 0）；释放点默认「未选」且「施放」禁用；
+//      绿色 `data-reachable-count` = 9（可释放格：距施放者 ≤ 2）；
+//      橙色 `data-effect-count` = 4（未选释放点：以施放者 (0,0) 为中心、≤ 1）；
 //      图例出现「可释放格」「作用范围」，面板说明同时写「绿色 = 可释放格」「橙色 = 作用范围」；
-//   ② 点画布空格 (1,1) → 橙色以该格为中心重新算（9 格），绿色不变（9 格）；
-//   ③ 清除释放点 → 橙色回到「目标角色所在格」（6 格），绿色仍 9。
+//   ② 点画布空格 (1,1) → 该格成为释放点，橙色以它为中心重新算（9 格），绿色不变（9 格），「施放」可点；
+//   ③ 清除释放点 → 橙色回到「以施放者格 (0,0) 为中心」（4 格），绿色仍 9，「施放」重新禁用。
 // =====================================================================================
 await check(
-  '126（契约 §79.1 / §79.2，批次 82）：选择技能释放时同时显示释放有效范围与作用范围——绿色可释放格 / 橙色作用范围 / 图例与面板说明 / 点格重算 / 清除回退',
+  '126（契约 §79.1 / §79.2 / §109，批次 82 / 118）：范围技能只选施放点——不渲染目标下拉、不出现「造成伤害」按钮 / 未选释放点「施放」禁用 / 橙色以施放者格预览 4 格 / 点格重算 9 格 / 清除回退 4 格',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -24821,7 +24864,25 @@ await check(
       undefined,
       { timeout: 20000 }
     )
-    await pickSelectByText(page, targetSelect, allyName)
+    // 批次 118：范围技能不选目标角色——目标下拉必须**不渲染**，「造成伤害」按钮已删除
+    must(
+      (await targetSelect.count()) === 0,
+      '范围技能不应渲染目标角色下拉（board-skill-target count 应为 0；用户 2026-11-22 第 2 条）'
+    )
+    must(
+      (await page.locator('[data-testid="board-skill-panel"] [data-testid="board-skill-damage"]').count()) === 0,
+      '技能面板不应再有「造成伤害」按钮（面板内 board-skill-damage count 应为 0；状态页的「伤害 X」不是按钮；用户 2026-11-22 第 1 条）'
+    )
+    const confirmButton = page.locator('[data-testid="board-skill-confirm"]')
+    must(
+      await confirmButton.isDisabled(),
+      '范围技能还没选释放点时「施放」必须禁用（不能提交必然失败的请求）'
+    )
+    await b79WaitText(
+      releasePointText,
+      '释放点：未选（点地图格选择施放点）',
+      '范围技能未选释放点时释放点行应显示「未选（点地图格选择施放点）」'
+    )
 
     // 两层范围等值 + 图例 + 面板说明（批次 82 / 契约 §79.1 / §79.2）
     const waitCount = async (attr, want, label) => {
@@ -24836,7 +24897,7 @@ await check(
       must(true, label)
     }
     await waitCount('reachableCount', 9, '绿色可释放格应 9（距施放者 (0,0) ≤ 2）')
-    await waitCount('effectCount', 6, '橙色作用范围应 6（以目标角色 (0,1) 为中心 ≤ 1）')
+    await waitCount('effectCount', 4, '未选释放点时橙色作用范围应 4（以施放者 (0,0) 为中心 ≤ 1）')
     const legendText = ((await page.locator('[data-testid="campaign-board-legend"]').innerText()) ?? '').replace(
       /\s+/g,
       ' '
@@ -24857,14 +24918,20 @@ await check(
     const geo = await b76Canvas2d(Number(boardView.rowCount), Number(boardView.colCount), 2)
     await geo.canvas.click({ position: b76CellPoint(geo, 1, 1, 0.9) })
     await b79WaitText(releasePointText, '释放点：(1, 1)', '点画布空格应把该格设为释放点并显示坐标')
+    must(await confirmButton.isEnabled(), '范围技能选了释放点后「施放」必须可点')
     await waitCount('reachableCount', 9, '换释放点后绿色可释放格不变（仍 9）')
     await waitCount('effectCount', 9, '橙色作用范围应以释放点 (1,1) 重算为 9 格')
 
-    // 清除 → 橙色回到「以目标角色格为中心」（6 格）
+    // 清除 → 橙色回到「以施放者格 (0,0) 为中心」（4 格），「施放」重新禁用
     await page.locator('[data-testid="board-release-clear"]').click()
-    await b79WaitText(releasePointText, '释放点：跟随目标角色', '清除后应回到「跟随目标角色」')
+    await b79WaitText(
+      releasePointText,
+      '释放点：未选（点地图格选择施放点）',
+      '清除后释放点应显示「未选（点地图格选择施放点）」'
+    )
     await waitCount('reachableCount', 9, '清除后绿色仍 9')
-    await waitCount('effectCount', 6, '清除后橙色回到目标角色所在格为中心的 6 格')
+    await waitCount('effectCount', 4, '清除后橙色回到以施放者 (0,0) 为中心的 4 格')
+    must(await confirmButton.isDisabled(), '清除释放点后范围技能「施放」应重新禁用')
 
     await page.screenshot({ path: path.join(OUT, '126-b82-release-and-effect-range.png') })
 
@@ -27164,9 +27231,7 @@ await check(
       await loginOn(adminPage, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
 
       // ---------- ① 管理员菜单「基础数据维护」→ 种族页签 ----------
-      const menuItem = adminPage.locator('.el-menu-item').filter({ hasText: '基础数据维护' }).first()
-      await menuItem.waitFor({ state: 'visible', timeout: 20000 })
-      await menuItem.click()
+      await clickMenuItem(adminPage, '基础数据维护')
       await adminPage.waitForURL(/\/admin\/base-data$/, { timeout: 15000 })
       await adminPage.locator('[data-testid="base-data-title"]').waitFor({ state: 'visible', timeout: 15000 })
       await adminPage.locator('[data-testid="base-data-tab-race"]').click()
@@ -31584,6 +31649,513 @@ await check(
 
     const errs = pageErrors.slice(before)
     must(errs.length === 0, '判据 150 的店家侧链路不该有未捕获异常：' + errs.join(' | '))
+  }
+)
+
+// =====================================================================================
+// 判据 151（批次 118 / 用户 2026-11-22 第 1–4 条 / 契约 §109 / §79.1 / §76.5）：
+// 技能面板只留一个「施放（算一次行动）」按钮 + 单体技能选角色 / 范围技能只选释放点 +
+// 右键角色详情展示立绘与等级 / 职业 / 职业等级 / 生命值 / 精神值 / 角色介绍。
+//
+// 自包含夹具：剧本 → 章节 → 战役 → 4×4 图（无战斗）→ 施放者 (0,0) / 同伴 (0,1)；
+// 两条主动技能（单体 useRange 1 / effectRange 0；范围 useRange 2 / effectRange 1），
+// 都授予并装配到施放者；消耗用 b81CreateSkill 的缺省「生命值 1」。
+//
+// 断言：
+//   ① 单体技能面板：有目标下拉，无释放点行 / 清除按钮 /「造成伤害」按钮；选同伴后点「施放」→
+//      请求 200 / actionType = SKILL_CAST，请求体带 targetCampaignCharacterId、不带 release 字段；
+//   ② 范围技能面板：不渲染目标下拉；释放点「未选」且「施放」禁用；点地图格 (1,1) → 释放点 = (1,1)、
+//      橙色 9 格、「施放」可点；点棋子（施放者所在格）→ 释放点变回 (0,0)；
+//   ③ 右键棋子 →「查看详情（角色）」→ 抽屉顶部有立绘，标签含等级 / 职业 / 职业等级 / 生命值 /
+//      精神值 / 角色介绍，值与 /board 真值一致（后端字段可空时跳过该字段值断言）。
+// =====================================================================================
+
+await check(
+  '151（批次 118 / 用户 2026-11-22 第 1–4 条，契约 §109 / §79.1 / §76.5）：技能面板只留一个「施放」按钮——单体技能选角色并施放成功（请求体无 release 字段）、范围技能不渲染目标下拉且未选释放点按钮禁用（点格 / 点棋子设释放点）；右键角色详情展示立绘 + 等级 / 职业 / 职业等级 / 生命值 / 精神值 / 角色介绍',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+
+    // ---------- ① 夹具：4×4 图 + 施放者 (0,0) / 同伴 (0,1) ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: 'B118技能剧本_' + suffix,
+      chapterName: 'B118技能章节_' + suffix,
+      campaignName: 'B118技能战役_' + suffix,
+      mapName: 'B118技能地图_' + suffix,
+      rowCount: 4,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, '本轮战役 / 4×4 图应已建好：' + JSON.stringify(fresh))
+    const campaignId = fresh.campaignId
+    const mapId = fresh.mapId
+    const casterName = 'B118施放者_' + suffix
+    const allyName = 'B118同伴_' + suffix
+    const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+    const casterNpcId = await b31CreateNpc(casterName, npcNumbers)
+    const allyNpcId = await b31CreateNpc(allyName, npcNumbers)
+    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
+    const allyCc = await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
+    await b31Ok(page, '/api/characters/' + casterNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 0 }, '施放者放到 (0,0)')
+    await b31Ok(page, '/api/characters/' + allyNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 1 }, '同伴放到 (0,1)')
+
+    // ---------- ② 两条主动技能：effectRange 0 → 单体；effectRange 1 → 范围 ----------
+    // 单体技能必须能真施放：给它一条「被施放对象」增减益行（§78.6：有增减益行才放行）
+    const singleBuffId = await b81CreateBuff(
+      'B118单体增益_' + suffix,
+      [{ effectTarget: 'HEALTH_POINT', attrCode: null, effectValue: 1 }],
+      2
+    )
+    const singleSkill = await b81CreateSkill({
+      skillName: 'B118单体技能_' + suffix,
+      skillType: 'ACTIVE',
+      useRange: 1,
+      effectRange: 0,
+      buffs: [{ buffId: singleBuffId, durationRounds: 2, targetType: 'CAST_TARGET' }]
+    })
+    const areaSkill = await b81CreateSkill({
+      skillName: 'B118范围技能_' + suffix,
+      skillType: 'ACTIVE',
+      useRange: 2,
+      effectRange: 1
+    })
+    const singleDef = await b79DefinitionOf('/api/skills/' + singleSkill.skillId, '单体技能')
+    const areaDef = await b79DefinitionOf('/api/skills/' + areaSkill.skillId, '范围技能')
+    must(
+      singleDef.rangeType !== 'AREA',
+      '单体技能定义 rangeType 不应是 AREA（effectRange 0 应推断为单体）：实际 ' + JSON.stringify(singleDef.rangeType)
+    )
+    must(
+      areaDef.rangeType === 'AREA',
+      '范围技能定义 rangeType 应是 AREA（effectRange 1）：实际 ' + JSON.stringify(areaDef.rangeType)
+    )
+    await b81GrantAndEquipSkill(casterNpcId, singleSkill.skillId)
+    await b81GrantAndEquipSkill(casterNpcId, areaSkill.skillId)
+    await b113MakeCurrent(campaignId, casterCc, 'B118 施放者')
+    const boardView = await b64Board(campaignId)
+    must(boardView.battle === null, '自建战役应没有进行中的战斗：实际 ' + JSON.stringify(boardView.battle))
+    const boardChar = (boardView.characters ?? []).find((c) => c.campaignCharacterId === casterCc)
+    must(
+      !!boardChar,
+      '应能在 /board 读到施放者角色块：实际 ' + JSON.stringify((boardView.characters ?? []).map((c) => c.characterName))
+    )
+
+    // ---------- ③ 单体技能：目标下拉有、释放点行 /「造成伤害」按钮都没有 ----------
+    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const skillButton = page.locator('[data-testid="board-skill-button"]')
+    await skillButton.waitFor({ state: 'visible', timeout: 20000 })
+    must(await skillButton.isEnabled(), '无战斗且面板行动者存在时「使用技能」按钮必须可点')
+    await skillButton.click()
+    const skillPanel = page.locator('[data-testid="board-skill-panel"]')
+    await skillPanel.waitFor({ state: 'visible', timeout: 15000 })
+    // 批次 118 追加：技能面板的「伤害公式」小图标——悬浮展示公式（含伤害池 / 范围 ceil 分摊）
+    const formulaIcon = page.locator('[data-testid="board-skill-formula-icon"]')
+    await formulaIcon.waitFor({ state: 'visible', timeout: 15000 })
+    await formulaIcon.hover()
+    const formulaTip = page.locator('[data-testid="board-skill-formula-tip"]')
+    await formulaTip.waitFor({ state: 'visible', timeout: 15000 })
+    const formulaText = ((await formulaTip.innerText()) ?? '').replace(/\s+/g, ' ')
+    must(
+      formulaText.includes('伤害池') && formulaText.includes('ceil') && formulaText.includes('目标体质'),
+      '悬浮「伤害公式」图标应展示公式（伤害池 / 范围 ceil 分摊 / 目标体质减免）：实际「' + formulaText + '」'
+    )
+    must(
+      await formulaIcon.isVisible(),
+      '技能面板应常驻「伤害公式」小图标（data-testid=board-skill-formula-icon）'
+    )
+    await page.mouse.move(0, 0)
+    await page.keyboard.press('Escape').catch(() => undefined)
+    const skillSelect = page.locator('[data-testid="board-skill-select"]')
+    const targetSelect = page.locator('[data-testid="board-skill-target"]')
+    const releasePointText = page.locator('[data-testid="board-release-point"]')
+    const confirmButton = page.locator('[data-testid="board-skill-confirm"]')
+
+    await pickSelectByText(page, skillSelect, 'B118单体技能_' + suffix)
+    await targetSelect.waitFor({ state: 'visible', timeout: 15000 })
+    const panelText = ((await skillPanel.innerText()) ?? '').replace(/\s+/g, ' ')
+    must(!panelText.includes('造成伤害'), '技能面板不应再出现「造成伤害」按钮 / 文案：实际「' + panelText + '」')
+    must(
+      (await skillPanel.locator('[data-testid="board-skill-damage"]').count()) === 0 &&
+        (await skillPanel.locator('[data-testid="board-skill-damage-hint"]').count()) === 0,
+      '技能面板不应再有 board-skill-damage / board-skill-damage-hint（面板内计数；批次 118：SKILL_CAST 一次结算）'
+    )
+    must(
+      (await releasePointText.count()) === 0 &&
+        (await page.locator('[data-testid="board-release-clear"]').count()) === 0,
+      '单体技能不应渲染释放点行 / 清除按钮（只能选角色作为施放目标）'
+    )
+    const singleTargetTexts = await selectOptionTexts(page, targetSelect)
+    must(
+      singleTargetTexts.some((t) => t.includes(allyName)),
+      '单体技能目标候选应含邻格同伴「' + allyName + '」：实际 ' + JSON.stringify(singleTargetTexts)
+    )
+    await pickSelectByText(page, targetSelect, allyName)
+    // effectRange 0 + 已选目标 → 橙色作用范围只有目标那一格（= 1）
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+        return !!el && Number(el.dataset.effectCount) === 1
+      },
+      undefined,
+      { timeout: 20000 }
+    )
+
+    // 点「施放」→ 请求 200 / actionType = SKILL_CAST，请求体不带 release 字段
+    const actionPath = '/api/campaigns/' + campaignId + '/actions'
+    const singleReqWait = page.waitForRequest(
+      (r) => r.method() === 'POST' && new URL(r.url()).pathname === actionPath
+    )
+    const singleRespWait = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === actionPath
+    )
+    const boardReloadWait = page.waitForResponse(
+      (r) =>
+        r.request().method() === 'GET' &&
+        new URL(r.url()).pathname === '/api/campaigns/' + campaignId + '/board',
+      { timeout: 20000 }
+    )
+    await confirmButton.click()
+    const singleBody = b79PostBody(await singleReqWait)
+    const singleResp = await singleRespWait
+    const singleRespBody = await singleResp.json()
+    must(
+      singleResp.status() === 200 && singleRespBody?.code === 0 && singleRespBody?.data?.actionType === 'SKILL_CAST',
+      '单体技能「施放」应成功（200 / code 0 / actionType = SKILL_CAST）：实际 ' +
+        singleResp.status() + '/' + JSON.stringify(singleRespBody)
+    )
+    must(
+      singleBody.targetCampaignCharacterId === allyCc,
+      '单体技能提交必须带所选目标（同伴 ' + allyCc + '）：实际 ' + JSON.stringify(singleBody)
+    )
+    must(
+      !('releaseRowNo' in singleBody) && !('releaseColNo' in singleBody),
+      '单体技能提交不应带 release 字段：实际 ' + JSON.stringify(singleBody)
+    )
+    await b76WaitToast('已施放')
+    await boardReloadWait.catch(() => undefined)
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="board-skill-panel"]'),
+      undefined,
+      { timeout: 15000 }
+    )
+    // 施放后重拉 /board：详情抽屉的数值断言按「施放后」真值核对（生命值消耗 1 点）
+    const boardAfterCast = await b64Board(campaignId)
+    const boardCharNow =
+      (boardAfterCast.characters ?? []).find((c) => c.campaignCharacterId === casterCc) ?? boardChar
+
+    // ---------- ④ 范围技能：不渲染目标下拉；未选释放点按钮禁用；点格 / 点棋子设释放点 ----------
+    await skillButton.click()
+    await skillPanel.waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(page, skillSelect, 'B118范围技能_' + suffix)
+    await page.waitForFunction(
+      () =>
+        Array.from(document.querySelectorAll('[data-testid="board-effect-range-hint"]')).some((el) =>
+          (el.textContent ?? '').includes('作用距离 1 格')
+        ),
+      undefined,
+      { timeout: 20000 }
+    )
+    must(
+      (await targetSelect.count()) === 0,
+      '范围技能不应渲染目标角色下拉（board-skill-target count 应为 0；用户 2026-11-22 第 2 条）'
+    )
+    await b79WaitText(
+      releasePointText,
+      '释放点：未选（点地图格选择施放点）',
+      '范围技能未选释放点时释放点行应显示「未选（点地图格选择施放点）」'
+    )
+    must(await confirmButton.isDisabled(), '范围技能未选释放点时「施放」必须禁用')
+    const waitEffectCount = async (want, label) => {
+      await page.waitForFunction(
+        (expected) => {
+          const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+          return !!el && Number(el.dataset.effectCount) === expected
+        },
+        want,
+        { timeout: 20000 }
+      )
+      must(true, label)
+    }
+    await waitEffectCount(4, '未选释放点时橙色作用范围应 4（以施放者 (0,0) 为中心 ≤ 1）')
+
+    const geo = await b76Canvas2d(4, 4, 2)
+    await geo.canvas.click({ position: b76CellPoint(geo, 1, 1, 0.9) })
+    await b79WaitText(releasePointText, '释放点：(1, 1)', '点地图格应把该格设为释放点')
+    await waitEffectCount(9, '释放点 (1,1) 时橙色作用范围应 9')
+    must(await confirmButton.isEnabled(), '范围技能选了释放点后「施放」必须可点')
+    must((await targetSelect.count()) === 0, '范围技能设置释放点后仍不应出现目标角色下拉')
+    // 点棋子 = 把该棋子所在格设为释放点（不设目标角色）
+    await geo.canvas.click({ position: b76TokenPoint(geo, 0, 0) })
+    await b79WaitText(releasePointText, '释放点：(0, 0)', '点棋子应把该棋子所在格设为释放点')
+    await waitEffectCount(4, '释放点回到施放者 (0,0) 时橙色作用范围应 4')
+
+    // ---------- ⑤ 右键棋子 → 角色详情抽屉（立绘 + 六个字段） ----------
+    await geo.canvas.click({ position: b76TokenPoint(geo, 0, 0), button: 'right' })
+    const menuItem = page.locator('[data-testid="board-context-menu-item"]')
+    await menuItem.waitFor({ state: 'visible', timeout: 15000 })
+    const menuText = ((await menuItem.innerText()) ?? '').replace(/\s+/g, ' ').trim()
+    must(menuText.includes('查看详情（角色）'), '右键棋子菜单应是「查看详情（角色）」：实际「' + menuText + '」')
+    await menuItem.click()
+    const drawer = page.locator('[data-testid="board-detail-drawer"]')
+    await drawer.waitFor({ state: 'visible', timeout: 15000 })
+    const portrait = page.locator('[data-testid="board-detail-character-portrait"]')
+    must(
+      await portrait.isVisible().catch(() => false),
+      '角色详情抽屉顶部应展示立绘（board-detail-character-portrait 可见）'
+    )
+    const portraitSrc = await portrait.getAttribute('src')
+    must(!!portraitSrc, '角色详情立绘应带 src（来自 /board 的 portraitUrl）：实际 ' + JSON.stringify(portraitSrc))
+    const labels = (
+      await page.locator('[data-testid="board-detail-drawer"] .el-descriptions__label').allInnerTexts()
+    ).map((t) => String(t).replace(/\s+/g, ' ').trim())
+    for (const want of ['等级', '职业', '职业等级', '生命值', '精神值', '角色介绍']) {
+      must(labels.includes(want), '角色详情抽屉缺少「' + want + '」标签：实际标签 ' + JSON.stringify(labels))
+    }
+    const rowText = async (key) =>
+      ((await page.locator('[data-testid="board-detail-' + key + '"]').innerText().catch(() => '')) ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    if (boardCharNow.level !== null && boardCharNow.level !== undefined) {
+      const got = await rowText('level')
+      must(got === String(boardCharNow.level), '详情「等级」应等于 /board 真值 ' + boardCharNow.level + '：实际「' + got + '」')
+    }
+    if (boardCharNow.professionName) {
+      const got = await rowText('profession')
+      must(
+        got === boardCharNow.professionName,
+        '详情「职业」应等于 /board 真值「' + boardCharNow.professionName + '」：实际「' + got + '」'
+      )
+    }
+    if (boardCharNow.healthPoint !== null && boardCharNow.healthPoint !== undefined) {
+      const want = boardCharNow.healthPoint + ' / ' + (boardCharNow.maxHealthPoint ?? '—')
+      const got = await rowText('health')
+      must(got === want, '详情「生命值」应是「' + want + '」：实际「' + got + '」')
+    }
+    if (boardCharNow.spiritPoint !== null && boardCharNow.spiritPoint !== undefined) {
+      const want = boardCharNow.spiritPoint + ' / ' + (boardCharNow.maxSpiritPoint ?? '—')
+      const got = await rowText('spirit')
+      must(got === want, '详情「精神值」应是「' + want + '」：实际「' + got + '」')
+    }
+    await page.screenshot({ path: path.join(OUT, '151-b118-skill-and-character-detail.png') })
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '本条链路不该有未捕获异常：' + errs.join(' | '))
+  }
+)
+
+// =====================================================================================
+// 判据 152（批次 119 / 用户 2026-11-22 第 1–3 条 / 契约 §112）：
+// ① 技能消耗不允许「只消耗物品」：ITEM 必须伴随至少一条非 ITEM → API 400 / 40000；
+// ② 施放带物品消耗 + 伤害的技能后，**背包页签不点刷新**也立刻显示新数量；
+// ③ 行动记录把 SKILL_CAST 的**最终伤害**标出来（命中：伤害 N / 未命中）。
+// =====================================================================================
+await check(
+  '152（批次 119 / 契约 §112）：只消耗物品的技能定义被拒（400/40000）；施放含物品消耗的技能后背包即时刷新 + 行动记录标注最终伤害',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+
+    // ---------- ① 只消耗物品 → 400 / 40000 ----------
+    const itemOnly = await apiProbe(page, '/api/skills', 'POST', {
+      skillName: 'B119只物品技能_' + suffix,
+      skillDesc: '批次 119 冒烟夹具',
+      skillType: 'ACTIVE',
+      effectDesc: '只消耗物品',
+      useRange: 1,
+      effectRange: 0,
+      damageValue: 0,
+      buffDurationRounds: 0,
+      effects: [],
+      costs: [{ costType: 'ITEM', costAmount: 1, amountMode: 'FIXED', itemType: 'CONSUMABLE' }]
+    })
+    must(
+      itemOnly.status === 400 && itemOnly.body?.code === 40000,
+      '只消耗物品的技能定义应被拒（400 / 40000）：实际 ' + itemOnly.status + '/' + JSON.stringify(itemOnly.body)
+    )
+
+    // ---------- ② 夹具：4×4 图 + 施放者 / 同伴 ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: 'B119刷新剧本_' + suffix,
+      chapterName: 'B119刷新章节_' + suffix,
+      campaignName: 'B119刷新战役_' + suffix,
+      mapName: 'B119刷新地图_' + suffix,
+      rowCount: 4,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, '本轮战役 / 4×4 图应已建好：' + JSON.stringify(fresh))
+    const campaignId = fresh.campaignId
+    const mapId = fresh.mapId
+    const casterName = 'B119施放者_' + suffix
+    const allyName = 'B119同伴_' + suffix
+    const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+    const casterNpcId = await b31CreateNpc(casterName, npcNumbers)
+    const allyNpcId = await b31CreateNpc(allyName, npcNumbers)
+    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
+    await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
+    await b31Ok(page, '/api/characters/' + casterNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 0 }, '施放者放到 (0,0)')
+    await b31Ok(page, '/api/characters/' + allyNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 1 }, '同伴放到 (0,1)')
+
+    // 背包 + 消耗品 ×2（散放物品要容量：契约 §26.3）
+    const backpackId = await b75CreateItem({ itemName: 'B119背包_' + suffix, itemType: 'BACKPACK', volume: 0, capacity: 10 })
+    const backpackRowId = await b79AddItemToCharacter(casterNpcId, backpackId, 1, '施放者')
+    await b31Ok(
+      page,
+      '/api/characters/' + casterNpcId + '/items/' + backpackRowId + '/equip',
+      'POST',
+      { equipSlot: 'BACKPACK' },
+      '施放者装备背包'
+    )
+    const ammoName = 'B119火油瓶_' + suffix
+    const ammoId = await b75CreateItem({
+      itemName: ammoName,
+      itemType: 'CONSUMABLE',
+      volume: 1,
+      stackable: 1,
+      healAmount: 5
+    })
+    await b79AddItemToCharacter(casterNpcId, ammoId, 2, '施放者')
+
+    // 技能：物品 + 精神两条消耗（符合新规则），damageValue 6 → 行动记录要标 伤害
+    const skill = await b81CreateSkill({
+      skillName: 'B119火焰技能_' + suffix,
+      skillType: 'ACTIVE',
+      useRange: 1,
+      effectRange: 0,
+      damageValue: 6,
+      costs: [
+        { costType: 'HEALTH', costAmount: 1, amountMode: 'FIXED' },
+        { costType: 'ITEM', costAmount: 1, amountMode: 'FIXED', itemType: 'CONSUMABLE' }
+      ]
+    })
+    await b81GrantAndEquipSkill(casterNpcId, skill.skillId)
+    await b113MakeCurrent(campaignId, casterCc, 'B119 施放者')
+    const boardView = await b64Board(campaignId)
+    must(boardView.battle === null, '自建战役应没有进行中的战斗：实际 ' + JSON.stringify(boardView.battle))
+
+    // ---------- ③ 施放前：背包页签读到 ×2 ----------
+    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const workbench = page.locator('[data-testid="campaign-workbench"]')
+    const bagTab = workbench.getByRole('tab', { name: '背包', exact: true })
+    const actionTab = workbench.getByRole('tab', { name: '行动', exact: true })
+    await bagTab.click()
+    const bagRow = page.locator('[data-testid="board-bag-item-row"]').filter({ hasText: ammoName }).first()
+    await bagRow.waitFor({ state: 'visible', timeout: 20000 })
+    must(((await bagRow.innerText()) ?? '').includes('× 2'), '施放前背包应显示 × 2：实际「' + (await bagRow.innerText()) + '」')
+    await actionTab.click()
+
+    // ---------- ④ 施放：单体技能选同伴 ----------
+    const skillButton = page.locator('[data-testid="board-skill-button"]')
+    await skillButton.waitFor({ state: 'visible', timeout: 20000 })
+    must(await skillButton.isEnabled(), '无战斗且面板行动者存在时「使用技能」按钮必须可点')
+    await skillButton.click()
+    await page.locator('[data-testid="board-skill-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(page, page.locator('[data-testid="board-skill-select"]'), skill.skillName)
+    const targetSelect = page.locator('[data-testid="board-skill-target"]')
+    await targetSelect.waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(page, targetSelect, allyName)
+    const castPath = '/api/campaigns/' + campaignId + '/actions'
+    const castRespPromise = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === castPath
+    )
+    await page.locator('[data-testid="board-skill-confirm"]').click()
+    const castResp = await castRespPromise
+    const castBody = await castResp.json()
+    must(
+      castResp.status() === 200 && castBody?.code === 0 && castBody?.data?.actionType === 'SKILL_CAST',
+      '含物品消耗的技能施放应成功（200 / SKILL_CAST）：' + castResp.status() + '/' + JSON.stringify(castBody)
+    )
+
+    // ---------- ⑤ 行动记录标注最终伤害 ----------
+    await page
+      .waitForFunction(
+        () =>
+          Array.from(document.querySelectorAll('[data-testid="board-action-row"]')).some((el) =>
+            /(命中（骰 \d+ ≤ 命中值 \d+）：伤害\s*\d+|未命中（骰 \d+ > 命中值 \d+）：不扣生命)/.test(el.textContent ?? '')
+          ),
+        undefined,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    const logText = (await page.locator('[data-testid="board-action-row"]').allInnerTexts())
+      .map((t) => String(t).replace(/\s+/g, ' '))
+      .join(' | ')
+    must(
+      /(命中（骰 \d+ ≤ 命中值 \d+）：伤害\s*\d+|未命中（骰 \d+ > 命中值 \d+）：不扣生命)/.test(logText),
+      '行动记录应标注 SKILL_CAST 的命中值 / 骰值 / 最终伤害：实际「' + logText + '」'
+    )
+    must(
+      logText.includes(skill.skillName),
+      '行动记录应写出施放的技能名「' + skill.skillName + '」：实际「' + logText + '」'
+    )
+    must(
+      logText.includes('命中值') && logText.includes('骰 '),
+      '行动记录应写出命中值 / 骰值：实际「' + logText + '」'
+    )
+
+    // ---------- ⑥ 背包即时刷新：不点「刷新」也应从 ×2 变 ×1 ----------
+    await bagTab.click()
+    const bagRowAfter = page.locator('[data-testid="board-bag-item-row"]').filter({ hasText: ammoName }).first()
+    await bagRowAfter.waitFor({ state: 'visible', timeout: 20000 })
+    await page
+      .waitForFunction(
+        (name) => {
+          const rows = Array.from(document.querySelectorAll('[data-testid="board-bag-item-row"]'))
+          const row = rows.find((el) => (el.textContent ?? '').includes(name))
+          return !!row && (row.textContent ?? '').includes('× 1')
+        },
+        ammoName,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    const afterText = (await bagRowAfter.innerText().catch(() => '')) ?? ''
+    must(afterText.includes('× 1'), '施放后背包应即时从 ×2 变 ×1（不点刷新）：实际「' + afterText + '」')
+
+    // ---------- ⑦ 物品使用记录物品名 ----------
+    await actionTab.click()
+    const itemButton = page.locator('[data-testid="board-item-button"]')
+    await itemButton.waitFor({ state: 'visible', timeout: 20000 })
+    must(await itemButton.isEnabled(), '使用物品按钮应可点')
+    await itemButton.click()
+    await page.locator('[data-testid="board-item-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(page, page.locator('[data-testid="board-item-select"]'), ammoName)
+    const itemTarget = page.locator('[data-testid="board-item-target"]')
+    await itemTarget.waitFor({ state: 'visible', timeout: 15000 })
+    await pickSelectByText(page, itemTarget, '自己')
+    const itemUsePath = '/api/campaigns/' + campaignId + '/actions'
+    const itemRespPromise = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === itemUsePath
+    )
+    await page.locator('[data-testid="board-item-confirm"]').click()
+    const itemResp = await itemRespPromise
+    const itemBody = await itemResp.json()
+    must(
+      itemResp.status() === 200 && itemBody?.code === 0 && itemBody?.data?.actionType === 'ITEM_USE',
+      '使用物品应成功（200 / ITEM_USE）：' + itemResp.status() + '/' + JSON.stringify(itemBody)
+    )
+    await page
+      .waitForFunction(
+        (name) =>
+          Array.from(document.querySelectorAll('[data-testid="board-action-row"]')).some((el) =>
+            (el.textContent ?? '').includes('使用「' + name + '」')
+          ),
+        ammoName,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    const itemLogText = (await page.locator('[data-testid="board-action-row"]').allInnerTexts())
+      .map((t) => String(t).replace(/\s+/g, ' '))
+      .join(' | ')
+    must(
+      itemLogText.includes('使用「' + ammoName + '」'),
+      '行动记录应写出物品使用的物品名「' + ammoName + '」：实际「' + itemLogText + '」'
+    )
+
+    await page.screenshot({ path: path.join(OUT, '152-b119-skill-cost-refresh-and-log.png') })
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '判据 152 链路不该有未捕获异常：' + errs.join(' | '))
   }
 )
 

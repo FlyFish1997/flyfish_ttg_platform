@@ -29,9 +29,11 @@ import java.util.Map;
  * 2. **战斗外（战役内指名目标）**（{@link #castInCampaign}，契约 §41 新增）：
  *    消耗从**施放者卡**扣、状态写在**目标卡**上；归属 / 权限判定见 {@link CharacterUseAccess#requireCampaignUse}。
  * 3. **战斗内**（`BattleService` 的 `SKILL_CAST` 行动）：调用 {@link #prepareCast} 后，
- *    再要求 `buff_duration_rounds ≥ 1` 且有可施放效果行（否则 `40938`），
+ *    再要求「有可施放效果行 / 有 `T_SKILL_BUFF` 行 / 技能基础伤害 > 0」三者之一（否则 `40938`），
  *    用 {@link #requireBattleEffects} 拿到效果行、由 `BattleService` 生成 `T_BATTLE_BUFF` 并写行动记录；
  *    **战斗内不写 `T_CHARACTER_STATE`**（§41.4 第 5 条）。
+ *    （批次 118）`damage_value > 0` 时同一次施放还要**逐目标结算技能伤害**，公式与 `SKILL_DAMAGE`
+ *    共用 `BattleService` 的那份实现；{@link #hasDamageValue} 是这道闸门的唯一读口。
  * 4. **战役内多目标施放**（批次 79 / D99 契约 §76.4 第 3 条）：{@link #prepareCampaignCast}
  *    （权限锚定 + 前置 + **点数只扣一次**）+ {@link #castInCampaignToMany}（**逐目标**生成角色状态 +
  *    逐目标审计）。{@link #cast} / {@link #castInCampaign} 保持原签名与原行为。
@@ -44,7 +46,8 @@ import java.util.Map;
  * 4. 按定义扣点：`cost_amount = 0` / 类型为空 → 不扣；`PROFESSION` → `profession_point`、
  *    `MIND` → `mind_point`；不足 → `40937`；扣到 0 为止，**不得为负**；
  * 5. 生成角色状态（战斗外）/ 战斗增益（战斗内）前：`buff_duration_rounds ≥ 1` 且有效果行，否则 `40938`；
- *    **点数已在第 4 步扣减，失败整笔回滚**（§41.4 第 1 条）。
+ *    **批次 118 起**再放行「有 `T_SKILL_BUFF` 行」与「`T_SKILL.damage_value > 0`」两种情况
+ *    （三者都空才 `40938`）；**点数已在第 4 步扣减，失败整笔回滚**（§41.4 第 1 条）。
  *
  * 「定义停用」也是 `40423` 而不是 `40000`：§39.5 第 1 条把两者写在同一句里
  * （与「授予 / 装配」时定义停用 → `40000` 的口径不同，那两条在 §37.4）。
@@ -295,11 +298,14 @@ public class SkillCastService {
      * **（契约 §78.6 / 业务规则 §35 R7）**：技能有增减益行（`T_SKILL_BUFF`）时**放行**——
      * 返回空列表 = 这个技能是「纯增减益技能」，`T_BATTLE_BUFF` 按实际效果行生成（没有就不生成）；
      * 没有增减益行时旧口径逐字不变。
+     *
+     * **（批次 118）**：`T_SKILL.damage_value > 0` 的**纯伤害技能**同样放行——它不生成增益，
+     * 同一次施放由 `BattleService` 逐目标结算技能伤害；三者都空才 `40938`。
      */
     @Transactional(readOnly = true)
     public List<SkillEffect> requireBattleEffects(String skillId) {
         List<SkillEffect> effects = effectRows(skillId);
-        if (effects.isEmpty() && !hasBuffRows(skillId)) {
+        if (effects.isEmpty() && !hasBuffRows(skillId) && !hasDamageValue(skillId)) {
             throw new BizException(ErrorCode.SKILL_NOT_CASTABLE);   // 40938
         }
         return effects;
@@ -325,6 +331,24 @@ public class SkillCastService {
     }
 
     /**
+     * **这个技能的技能基础伤害是否 > 0**（`T_SKILL.damage_value`；`NULL` / 缺列按 **0** 读）。
+     *
+     * 施放闸门的第三道放行条件（批次 118）：`damage_value > 0` 的技能即使没有属性效果行、
+     * 没有增减益行、`buff_duration_rounds ≤ 0` 也**可以施放**——同一次施放会结算技能伤害。
+     * 与 {@link #hasBuffRows} 同为「可放性」判据的唯一实现，`BattleService` 的战斗内分支也调它。
+     */
+    @Transactional(readOnly = true)
+    public boolean hasDamageValue(String skillId) {
+        if (skillId == null || skillId.isBlank()) {
+            return false;
+        }
+        List<Integer> values = jdbc.query(
+                "select damage_value from public.t_skill where skill_id = ?",
+                (rs, rowNum) -> rs.getObject(1, Integer.class), skillId);
+        return !values.isEmpty() && values.get(0) != null && values.get(0) > 0;
+    }
+
+    /**
      * 生成角色状态的前置（§41.4 第 1 条）：`buff_duration_rounds ≥ 1` 且**有效果行**，
      * 否则 `40938`。与战斗内 {@link #requireBattleEffects} 是同一组判据，只是错误信息按「状态」措辞。
      *
@@ -332,20 +356,25 @@ public class SkillCastService {
      * 返回空列表 = 不生成 `T_CHARACTER_STATE`（增减益由增减益管理器在战役内落地）；
      * 没有增减益行时旧口径逐字不变。
      *
+     * **（批次 118）**：`T_SKILL.damage_value > 0` 的纯伤害技能同样放行——
+     * 返回空列表 = 不生成角色状态，同一次施放的伤害由 `BattleService` 结算；三者都空才 `40938`。
+     *
      * 点数此时**已经扣减**（`prepareCast` 先执行）；抛异常时整笔事务回滚，点数不会白扣。
      */
     @Transactional(readOnly = true)
     public List<SkillEffect> requireStateEffects(String skillId, Integer buffDurationRounds) {
         boolean buffRows = hasBuffRows(skillId);
+        boolean damageValue = hasDamageValue(skillId);
         if (buffDurationRounds == null || buffDurationRounds < 1) {
-            if (!buffRows) {
+            if (!buffRows && !damageValue) {
                 throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
                         "技能定义没有配置增益持续回合（buff_duration_rounds ≤ 0），不能生成角色状态");   // 40938
             }
-            return List.of();   // 纯增减益技能：不生成角色状态（增减益由管理器挂载）
+            // 纯增减益 / 纯伤害技能：不生成角色状态（增减益由管理器挂载，伤害由行动结算）
+            return List.of();
         }
         List<SkillEffect> effects = effectRows(skillId);
-        if (effects.isEmpty() && !buffRows) {
+        if (effects.isEmpty() && !buffRows && !damageValue) {
             throw new BizException(ErrorCode.SKILL_NOT_CASTABLE,
                     "技能没有可施放的效果行，不能生成角色状态");                                    // 40938
         }

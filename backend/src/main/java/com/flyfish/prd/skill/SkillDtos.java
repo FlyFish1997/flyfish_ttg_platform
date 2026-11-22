@@ -148,7 +148,7 @@ public final class SkillDtos {
             String skillName,
             String skillDesc,
             String skillType,
-            /** 技能基础伤害（契约 §107）：**可选、缺省 0**、0~999；只在「技能伤害」行动生效。 */
+            /** 技能基础伤害（契约 §107）：**可选、缺省 0**、0~999；「技能伤害」与「施放技能」都读它。 */
             Integer damageValue,
             String effectDesc,
             String costDesc,
@@ -165,9 +165,15 @@ public final class SkillDtos {
             String iconUrl,
             List<EffectInput> effects,
             /** 增减益行（契约 §78.2）：**可选、缺省 / `null` = 空数组**；PUT 整体替换（不传 = 清空）。 */
-            List<SaveSkillBuffItem> buffs) {
+            List<SaveSkillBuffItem> buffs,
+            /**
+             * 技能范围类型（契约 §109）：`SINGLE` / `AREA`，可选。
+             * 不传 = 按 `effectRange` 推断（0 → 单体、> 0 → 范围），兼容旧调用方；
+             * 单体 + `effectRange > 0` → `40000`。
+             */
+            String rangeType) {
 
-        /** 兼容构造器：契约 §78 之前的调用方不传 `buffs`（= 没有增减益行）。 */
+        /** 兼容构造器：契约 §78 之前的调用方不传 `buffs` / `rangeType`。 */
         public SaveSkillRequest(String skillName, String skillDesc, String skillType,
                                 Integer damageValue, String effectDesc, String costDesc,
                                 List<SaveSkillCostItem> costs,
@@ -176,7 +182,7 @@ public final class SkillDtos {
                                 String iconUrl, List<EffectInput> effects) {
             this(skillName, skillDesc, skillType, damageValue, effectDesc, costDesc,
                     costs, buffDurationRounds, firstStrike, reviveEffect,
-                    useRange, effectRange, iconUrl, effects, null);
+                    useRange, effectRange, iconUrl, effects, null, null);
         }
     }
 
@@ -238,7 +244,9 @@ public final class SkillDtos {
             LocalDateTime createdAt,
             LocalDateTime updatedAt,
             /** 增减益行（契约 §78.2）：**无行 = 空数组**，不返回 `null`；按 `buffId` 升序。 */
-            List<SkillBuffView> buffs) {
+            List<SkillBuffView> buffs,
+            /** 技能范围类型（契约 §109）：历史行按作用距离推断，**永不为 `null`**。 */
+            String rangeType) {
 
         static SkillView of(SkillEntity skill, List<SkillCostView> costs,
                             List<EffectView> effects, List<SkillBuffView> buffs) {
@@ -264,7 +272,19 @@ public final class SkillDtos {
                     DefaultAssets.skillIconUrl(skill.getIconUrl()),
                     DefaultAssets.isDefaultSkillIcon(skill.getIconUrl()),
                     skill.getStatus(), skill.getCreatedAt(), skill.getUpdatedAt(),
-                    buffs == null ? List.of() : buffs);
+                    buffs == null ? List.of() : buffs,
+                    normalizeRangeType(skill.getRangeType(), skill.getEffectRange()));
+        }
+
+        /**
+         * 范围类型的读侧归一化（契约 §109）：显式值原样返回；`NULL` / 空白按作用距离推断
+         * （`effect_range = 0` → `SINGLE`、`> 0` → `AREA`），历史行因此总有一个确定类型。
+         */
+        static String normalizeRangeType(String rangeType, Integer effectRange) {
+            if (rangeType != null && !rangeType.isBlank()) {
+                return rangeType;
+            }
+            return effectRange != null && effectRange > 0 ? "AREA" : "SINGLE";
         }
     }
 }

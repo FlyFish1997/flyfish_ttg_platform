@@ -251,7 +251,15 @@ if (adminLogin.status === 200) {
   await page.waitForLoadState('networkidle')
 
   await check('管理员侧栏有「OAuth 客户端」菜单项', async () => {
-    await page.locator('text=OAuth 客户端').first().waitFor({ state: 'visible', timeout: 10000 })
+    // 2026-11-21 起侧栏分组默认折叠：先点开它所在的组，再断言条目可见。
+    const item = page.locator('[data-testid="app-menu"] .el-menu-item').filter({ hasText: 'OAuth 客户端' }).first()
+    await item.waitFor({ state: 'attached', timeout: 10000 })
+    await item.evaluate((el) => {
+      const sub = el.closest('.el-sub-menu')
+      const title = sub ? sub.querySelector(':scope > .el-sub-menu__title') : null
+      if (title && !sub.classList.contains('is-opened')) title.click()
+    })
+    await item.waitFor({ state: 'visible', timeout: 10000 })
   })
 
   await check('管理员页渲染出客户端列表（含刚注册的客户端）', async () => {
