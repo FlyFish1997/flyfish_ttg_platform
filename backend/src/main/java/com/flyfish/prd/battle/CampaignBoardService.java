@@ -586,7 +586,9 @@ public class CampaignBoardService {
                     zero(mirrored ? stats.spiritPoint() : row.spiritPoint()),
                     zero(mirrored ? stats.maxSpiritPoint() : row.maxSpiritPoint()),
                     zero(mirrored ? stats.professionPoint() : row.professionPoint()),
-                    maxProfessionPointOf(levelValue),
+                    // （批次 121）职业点上限 = floor(职业等级 / 10) + 1：入参是**职业等级**（不是角色等级），
+                    // 唯一公式实现在 CharacterCapService#professionCapOf（与战斗侧同源）。
+                    characterCapService.professionCapOf(professionLevelValue),
                     zero(mirrored ? stats.mindPoint() : row.mindPoint()),
                     // （批次 96，契约 §89.3 / 业务规则 §41 R3；批次 105 起）心灵点上限 = `floor(max(0, 生效等级) / 10)`
                     // （等级空按 0；**0 就是 0**，不表示无上限）。推导值、不建列；唯一公式实现在
@@ -626,18 +628,6 @@ public class CampaignBoardService {
         List<String> names = jdbc.queryForList(
                 "select race_name from public.t_race where race_id = ?", String.class, raceId);
         return names.isEmpty() ? null : names.get(0);
-    }
-
-    /**
-     * 职业点上限（推导值）：`等级 × 10`，`level = NULL` 按 **0** 读（批次 95 / 契约 §88.2）。
-     *
-     * 与 `BattleService#professionCap` 同一公式（那边还带天赋 / 物品修正，本批恒 0）；
-     * 之所以在这里重算一遍而不是借战斗类：那是私有实现，且职业点上限的公式本身就是
-     * 「等级 × 10 + 修正」这一条，没有两份会被改岔的过滤条件。
-     */
-    private static Integer maxProfessionPointOf(Integer level) {
-        int levelValue = zero(level);
-        return Math.max(0, levelValue * 10);
     }
 
     /** 角色数值列「读出空值按 0」（批次 95 / 契约 §88.2 第 2 条）；唯一例外是 actionPoint。 */

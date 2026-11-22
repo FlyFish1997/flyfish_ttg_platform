@@ -104,7 +104,10 @@ class GhostReviveRulesFlowTest extends AbstractApiTest {
                 "targetCampaignCharacterId", victimCc,
                 "skillId", skillId), world.token());
         Map<String, Object> action = ok(resp, "必中的技能伤害");
-        assertThat(((Number) action.get("healthAfter")).intValue()).as("5 − 100 = -95").isEqualTo(-95);
+        // （批次 121）生命值不可为负：5 − 100 的结算值夹到 0（原 -95 已废止）
+        assertThat(((Number) action.get("healthAfter")).intValue()).as("5 − 100 → 下限 0").isEqualTo(0);
+        assertThat(jdbc.queryForObject("select health_point from public.t_character where character_id = ?",
+                Integer.class, victimCard)).as("库里生命也不出现负数").isZero();
         assertThat(combatStatusOf(victimCc)).as("生命 ≤ 0 → 本战役不可战斗").isEqualTo(CombatStatuses.UNFIGHTABLE);
 
         assertThat(characterBuffRowCount(world.campaignId(), victimCc))

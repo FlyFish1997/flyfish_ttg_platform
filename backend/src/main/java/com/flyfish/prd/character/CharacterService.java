@@ -173,8 +173,9 @@ public class CharacterService {
                 actionPointCap,
                 // 批次 96 / 批次 105（契约 §89.3 / §97.2）：心灵点上限 = floor(max(0, 等级) / 10)，恒非空 ≥ 0
                 capService.mindCapOf(character.getLevel()),
-                // 批次 98（业务规则 §4.2 / Q-09）：职业点上限 = 等级 × 10（天赋 / 物品修正当前恒 0）
-                capService.professionCapOf(character.getLevel()),
+                // 批次 121（业务规则 §4.2 / Q-09 修订）：职业点上限 = floor(职业等级 / 10) + 1
+                // ——入参是**职业等级**（不是角色等级）；唯一公式在 CharacterCapService
+                capService.professionCapOf(character.getProfessionLevel()),
                 // 批次 99 第二部分（D122 / 契约 §91.9）：玩家卡在未结束战役里 ACTIVE → 战役外不得调整。
                 // 只有玩家卡会有这个值；NPC 卡恒 false（店家不受限，视图也就不用 false 之外的东西）。
                 CharacterKinds.PLAYER.equals(character.getCharacterKind())

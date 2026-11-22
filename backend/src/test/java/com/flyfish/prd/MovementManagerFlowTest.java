@@ -1,6 +1,7 @@
 package com.flyfish.prd;
 
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.map.MapCellTypes;
 import com.flyfish.prd.security.Roles;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -33,6 +34,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | {@link #brandNewCampaignWithoutFinishedSessionCanMove} | 9（§74 实现期修订 / 冒烟第 116 条回归）：新战役没有已结束场次也能走战役层 MOVE |
  * | {@link #npcMoveThroughBuffKeepsStaminaDeductionAndUsesSnapshotValues} | 10（D95 双轨 P1 回归）：NPC 移动触发的即时结算读/写**副本**——移动扣的体力不被退回、副本 HP 以副本值为基 |
  * | {@link #npcInstantBuffSettlesOnSnapshotWithoutResettingOtherColumns} | 11（D95 双轨 P1 回归）：即时结算不把副本其它列打回实际卡值；副本 HP 归零 → UNFIGHTABLE；实际卡不变 |
+ * | 批次 121 建筑入口 ×3 | 12：外→非入口建筑格 `40909`；外→入口→内部成功；内→非入口外 `40910`；A 内→B 内非双入口 `40911` |
+ * | 批次 121 回退路径 | 13：未传 `pathCells` 的最短路径也遵守进出建筑规则（绕到入口） |
+ * | 批次 121 正邻优先 | 14：同等总消耗时四正邻格优先（少斜走）——用途经格触发证明实际走的是正路 |
  *
  * # 夹具纪律
  *
@@ -587,14 +591,194 @@ class MovementManagerFlowTest extends AbstractApiTest {
         assertThat(columnOf(card, "profession_point")).isEqualTo(7);
     }
 
+    // ==================== 批次 121：进出建筑必须经过入口 ====================
+
+    /**
+     * 契约 §16 规则 1（批次 121 接到 MOVE）：**建筑外 → 非入口建筑格** → `40909`。
+     *
+     * <p>楼 A 是 2×1：落位 (1,0) 的 (1,0) 是普通格、(1,1) 是入口。角色在楼外 (0,0)，直接踩 (1,0)
+     * 必须被拒；位置 / 行动行一个都不写。
+     */
+    @Test
+    void moveOutsideCannotEnterNonEntranceBuildingCell() {
+        World shell = newWorldShell("bld_noentrance", 3, 3);
+        String buildingId = newBuilding(shell.token(), "无门楼",
+                List.of(shapeCell(0, 0, 0), shapeCell(0, 1, 1)));
+        placeBuilding(shell.token(), shell.mapId(), buildingId, 1, 0);   // (1,0) 非入口 / (1,1) 入口
+        World world = createCampaignOnly(shell, "建筑入口规则团");
+        String card = createNpcCard(world.token(), "楼外角色");
+        String cc = campaignCharacter(world.campaignId(), card);
+        setCharacter(card, 5, 0, 10, 10);
+        place(card, world.mapId(), 0, 0);
+
+        assertError(move(world.token(), world.campaignId(), body(
+                        "actionType", "MOVE", "actorCampaignCharacterId", cc,
+                        "toRowNo", 1, "toColNo", 0,
+                        "pathCells", List.of(cell(1, 0)))),
+                HttpStatus.CONFLICT, ErrorCode.OUTSIDE_CANNOT_WALK_BUILDING);
+        assertThat(positionOf(card, world.mapId())).as("被拒的移动不写位置").containsExactly(0, 0);
+        assertThat(actionCount(world.campaignId())).as("被拒的移动不落行动行").isZero();
+    }
+
+    /** 契约 §16 规则 3（批次 121 接到 MOVE）：**外 → 入口 → 内部** 允许，体力 = 两格 move_cost 和。 */
+    @Test
+    void moveMayEnterBuildingThroughEntranceAndWalkInside() {
+        World shell = newWorldShell("bld_enter", 3, 3);
+        String buildingId = newBuilding(shell.token(), "单门楼",
+                List.of(shapeCell(0, 0, 1), shapeCell(0, 1, 0)));
+        placeBuilding(shell.token(), shell.mapId(), buildingId, 1, 0);   // (1,0) 入口 / (1,1) 内部
+        World world = createCampaignOnly(shell, "进楼成功团");
+        String card = createNpcCard(world.token(), "进楼角色");
+        String cc = campaignCharacter(world.campaignId(), card);
+        setCharacter(card, 5, 0, 10, 10);
+        place(card, world.mapId(), 0, 0);
+
+        Map<String, Object> action = data(moveOk(world.token(), world.campaignId(), body(
+                "actionType", "MOVE", "actorCampaignCharacterId", cc,
+                "toRowNo", 1, "toColNo", 1,
+                "pathCells", List.of(cell(1, 0), cell(1, 1)))));
+
+        assertThat(action.get("staminaCost")).as("进入 (1,0)/(1,1) 各 1 点").isEqualTo(2);
+        assertThat(positionOf(card, world.mapId())).as("外→入口→内部：成功").containsExactly(1, 1);
+    }
+
+    /** 契约 §16 规则 3（批次 121 接到 MOVE）：**建筑内 → 非入口格出楼** → `40910`。 */
+    @Test
+    void moveInsideCannotLeaveThroughNonEntranceCell() {
+        World shell = newWorldShell("bld_leave", 3, 3);
+        String buildingId = newBuilding(shell.token(), "单门楼离场",
+                List.of(shapeCell(0, 0, 1), shapeCell(0, 1, 0)));
+        placeBuilding(shell.token(), shell.mapId(), buildingId, 1, 0);
+        World world = createCampaignOnly(shell, "出楼规则团");
+        String card = createNpcCard(world.token(), "楼内角色");
+        String cc = campaignCharacter(world.campaignId(), card);
+        setCharacter(card, 5, 0, 10, 10);
+        place(card, world.mapId(), 1, 1);   // 楼内非入口格
+
+        assertError(move(world.token(), world.campaignId(), body(
+                        "actionType", "MOVE", "actorCampaignCharacterId", cc,
+                        "toRowNo", 0, "toColNo", 0,
+                        "pathCells", List.of(cell(0, 0)))),
+                HttpStatus.CONFLICT, ErrorCode.INSIDE_CANNOT_LEAVE_BUILDING);
+        assertThat(positionOf(card, world.mapId())).as("被拒的移动仍留在楼内").containsExactly(1, 1);
+        assertThat(actionCount(world.campaignId())).as("被拒的移动不落行动行").isZero();
+    }
+
+    /**
+     * 契约 §16 规则 5（批次 121 接到 MOVE）：楼 A 内 → 楼 B 内、两侧不都是入口 → `40911`。
+     *
+     * <p>A 的内部格 (1,1) 与 B 的内部格 (1,2) 相邻；两边的入口分别是 (1,0) / (1,3)，
+     * 所以「从内部直接跨到另一栋内部」必须被拒。
+     */
+    @Test
+    void moveBetweenBuildingsInsideWithoutBothEntrancesIsRejected() {
+        World shell = newWorldShell("bld_cross", 3, 4);
+        String buildingA = newBuilding(shell.token(), "甲楼",
+                List.of(shapeCell(0, 0, 1), shapeCell(0, 1, 0)));
+        placeBuilding(shell.token(), shell.mapId(), buildingA, 1, 0);   // (1,0) 入口 / (1,1) 内部
+        String buildingB = newBuilding(shell.token(), "乙楼",
+                List.of(shapeCell(0, 0, 0), shapeCell(0, 1, 1)));
+        placeBuilding(shell.token(), shell.mapId(), buildingB, 1, 2);   // (1,2) 内部 / (1,3) 入口
+        World world = createCampaignOnly(shell, "跨楼规则团");
+        String card = createNpcCard(world.token(), "甲楼角色");
+        String cc = campaignCharacter(world.campaignId(), card);
+        setCharacter(card, 5, 0, 10, 10);
+        place(card, world.mapId(), 1, 1);   // 甲楼内部
+
+        assertError(move(world.token(), world.campaignId(), body(
+                        "actionType", "MOVE", "actorCampaignCharacterId", cc,
+                        "toRowNo", 1, "toColNo", 2,
+                        "pathCells", List.of(cell(1, 2)))),
+                HttpStatus.CONFLICT, ErrorCode.MUST_USE_ENTRANCE);
+        assertThat(positionOf(card, world.mapId())).containsExactly(1, 1);
+    }
+
+    /**
+     * 批次 121：**未传 `pathCells` 的回退最短路径也遵守进出建筑规则**。
+     *
+     * <p>楼 A 是 2×2（落位 (1,0)，唯一入口 (1,0)）。角色在楼外 (0,0)，目标楼内 (2,1)。
+     * 把非法直入格 (1,1) 的 `move_cost` 设成 0：无视规则时最短是 (0,0)→(1,1)→(2,1) 共 **1** 点；
+     * 遵守规则时只能先走入口 (1,0) 再斜进目标格，共 **2** 点。体力读数就是路径证据
+     * （回执不回传路径数组；两种走法的斜走步数相同，所以这条只由「进出建筑规则」决定）。
+     */
+    @Test
+    void fallbackShortestPathAlsoRespectsBuildingEntranceRules() {
+        World shell = newWorldShell("bld_fallback", 3, 3);
+        String buildingId = newBuilding(shell.token(), "双行楼", List.of(
+                shapeCell(0, 0, 1), shapeCell(0, 1, 0),
+                shapeCell(1, 0, 0), shapeCell(1, 1, 0)));
+        placeBuilding(shell.token(), shell.mapId(), buildingId, 1, 0);   // 唯一入口 (1,0)
+        setCell(shell.mapId(), 1, 1, 1, 0);   // 非法直入格做成「更便宜」，只有规则能拦住它
+        World world = createCampaignOnly(shell, "回退路径团");
+        String card = createNpcCard(world.token(), "回退角色");
+        String cc = campaignCharacter(world.campaignId(), card);
+        setCharacter(card, 5, 0, 10, 10);
+        place(card, world.mapId(), 0, 0);
+
+        Map<String, Object> action = data(moveOk(world.token(), world.campaignId(), body(
+                "actionType", "MOVE", "actorCampaignCharacterId", cc,
+                "toRowNo", 2, "toColNo", 1)));
+
+        assertThat(action.get("staminaCost"))
+                .as("必须绕到入口 (1,0)：2 点（无视规则会走便宜 1 点的非法直入）").isEqualTo(2);
+        assertThat(positionOf(card, world.mapId())).containsExactly(2, 1);
+    }
+
+    // ==================== 批次 121：同等消耗时四正邻格优先 ====================
+
+    /**
+     * 批次 121：Dijkstra 的**次级键 = 斜走步数少者优先**（主口径仍是最小体力消耗）。
+     *
+     * <p>构造三条总消耗都是 **0** 的走法（从 (0,0) 到 (0,2)）：
+     * <ul>
+     *   <li>四正路线：(0,0)→(0,1)[0]→(0,2)[0]，斜走 **0** 步；</li>
+     *   <li>纯斜路线：(0,0)→(1,1)[0]→(0,2)[0]，斜走 **2** 步；</li>
+     *   <li>绕斜格再走正路：(0,0)→(1,1)[0]→(0,1)[0]→(0,2)[0]，斜走 **1** 步。</li>
+     * </ul>
+     * 三种都等价于 0 点，所以「哪条被触发」就是次级排序的直接证据：必须只触发四正路线上的那个
+     * （斜路线上的格增减益在 (1,1)，四正路线上的是 (0,1)）。
+     */
+    @Test
+    void equalCostPrefersOrthogonalStepsOverDiagonal() {
+        World shell = newWorldShell("orth_first", 3, 3);
+        setCell(shell.mapId(), 0, 1, 1, 0);   // 四正路线进入 (0,1)
+        setCell(shell.mapId(), 0, 2, 1, 0);   // 目标格
+        setCell(shell.mapId(), 1, 1, 1, 0);   // 斜路线上的中继格
+        String straightBuff = createBuff(shell.token(), "正路标记", "DEBUFF", 1,
+                List.of(effect("HEALTH_POINT", null, -1)));
+        String diagonalBuff = createBuff(shell.token(), "斜路标记", "DEBUFF", 1,
+                List.of(effect("HEALTH_POINT", null, -1)));
+        attachOk(shell.token(), shell.mapId(), cellIdAt(shell.token(), shell.mapId(), 0, 1), straightBuff, 1);
+        attachOk(shell.token(), shell.mapId(), cellIdAt(shell.token(), shell.mapId(), 1, 1), diagonalBuff, 1);
+        World world = createCampaignOnly(shell, "正邻优先团");
+        String card = createNpcCard(world.token(), "正邻角色");
+        String cc = campaignCharacter(world.campaignId(), card);
+        setCharacter(card, 5, 0, 10, 10);
+        place(card, world.mapId(), 0, 0);
+
+        Map<String, Object> action = data(moveOk(world.token(), world.campaignId(), body(
+                "actionType", "MOVE", "actorCampaignCharacterId", cc,
+                "toRowNo", 0, "toColNo", 2)));
+
+        assertThat(action.get("staminaCost")).as("三条路线都是 0 点：取四正那条").isEqualTo(0);
+        List<Map<String, Object>> triggered = listOfMap(action, "triggeredBuffs");
+        assertThat(triggered).as("只经过四正路线 (0,1)，没走含斜步的路线 (1,1)").hasSize(1);
+        assertThat(triggered.get(0).get("buffId")).isEqualTo(straightBuff);
+    }
+
     // ==================== 夹具：世界 ====================
 
-    /** 一个「店家 + 已发布已上架的 1 章剧本 + 3×3 地图 +（可选）战役」的世界。 */
+    /** 一个「店家 + 已发布已上架的 1 章剧本 + 地图 +（可选）战役」的世界。 */
     private record World(String token, String scenarioId, String chapterId, String mapId, String campaignId) {
     }
 
-    /** 半成品世界：只有店 / 剧本 / 章节 / 地图，**还没有战役**（模板要在建战役之前挂）。 */
+    /** 半成品世界（3×3 地图）：只有店 / 剧本 / 章节 / 地图，**还没有战役**（模板要在建战役之前挂）。 */
     private World newWorldShell(String label) {
+        return newWorldShell(label, 3, 3);
+    }
+
+    /** 同上，地图尺寸可指定（建筑规则用例需要 3×4）。 */
+    private World newWorldShell(String label, int rowCount, int colCount) {
         String token = createShopAndLogin("it_b77_" + label + "_" + suffix);
         String scenarioId = data(post("/api/scenarios",
                 body("scenarioName", "批次77移动剧本_" + label + "_" + suffix, "scenarioSummary", "自动化测试"),
@@ -610,7 +794,8 @@ class MovementManagerFlowTest extends AbstractApiTest {
         post("/api/bookshelves/" + bookshelfId + "/scenarios", body("scenarioId", scenarioId), token);
         String mapId = data(post("/api/maps", body(
                 "chapterId", chapterId, "mapName", "批次77移动地图_" + label + "_" + suffix,
-                "rowCount", 3, "colCount", 3, "mapType", "OUTDOOR"), token)).get("mapId").toString();
+                "rowCount", rowCount, "colCount", colCount, "mapType", "OUTDOOR"), token))
+                .get("mapId").toString();
         return new World(token, scenarioId, chapterId, mapId, null);
     }
 
@@ -697,6 +882,40 @@ class MovementManagerFlowTest extends AbstractApiTest {
                 .map(cell -> cell.get("mapCellId").toString())
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("地图 " + mapId + " 上没有 (" + rowNo + "," + colNo + ")"));
+    }
+
+    // ==================== 夹具：建筑（走真实接口，物化格由 building 模块落） ====================
+
+    /** 建筑形状里的一格：局部坐标 + 类型 + 通行 / 消耗 + 是否入口。 */
+    private Map<String, Object> shapeCell(int rowNo, int colNo, int isEntrance) {
+        Map<String, Object> row = new HashMap<>();
+        row.put("rowNo", rowNo);
+        row.put("colNo", colNo);
+        row.put("cellType", MapCellTypes.FLOOR);
+        row.put("passable", 1);
+        row.put("moveCost", 1);
+        row.put("isEntrance", isEntrance);
+        return row;
+    }
+
+    /** 建建筑定义（形状 = 局部坐标格集合），返回 `buildingId`。 */
+    private String newBuilding(String token, String label, List<Map<String, Object>> cells) {
+        ResponseEntity<Map> resp = post("/api/buildings", body(
+                "buildingName", label + "_" + suffix,
+                "buildingDesc", "移动建筑规则用例",
+                "destructible", 1,
+                "cells", cells), token);
+        assertThat(resp.getStatusCode()).as("建建筑应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("buildingId").toString();
+    }
+
+    /** 把建筑摆到地图上（原点 + 形状），返回 `mapBuildingId`（物化格同时落库）。 */
+    private String placeBuilding(String token, String mapId, String buildingId,
+                                 int originRow, int originCol) {
+        ResponseEntity<Map> resp = post("/api/maps/" + mapId + "/buildings", body(
+                "buildingId", buildingId, "originRow", originRow, "originCol", originCol), token);
+        assertThat(resp.getStatusCode()).as("落位应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("mapBuildingId").toString();
     }
 
     private void attachOk(String token, String mapId, String mapCellId, String buffId, int durationRounds) {

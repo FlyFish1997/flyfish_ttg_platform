@@ -144,6 +144,17 @@ const TOKEN_MINE = '#0ea5e9'
 const TOKEN_BUSY = '#dc2626'
 /** 名字底的描边色（canvas 没有 text-shadow，用描边做出白晕效果）。 */
 const LABEL_HALO = 'rgba(255, 255, 255, 0.92)'
+/**
+ * 建筑出入口的显著标记（批次 121 / 用户反馈第 2 条）：亮青菱形 + 琥珀色光环 + 「入口」文字。
+ *
+ * 与 3D 画布同一套配色（3D 那边是亮青发光菱形 + 琥珀光环 + 悬浮「入口」sprite），
+ * 三处颜色一起改，别只改一边。
+ */
+const ENTRANCE_FILL = '#22d3ee'
+const ENTRANCE_STROKE = '#0e7490'
+const ENTRANCE_RING_FILL = 'rgba(245, 158, 11, 0.3)'
+const ENTRANCE_RING_STROKE = 'rgba(180, 83, 9, 0.95)'
+const ENTRANCE_TEXT = '#0f172a'
 
 // ---------- 状态 ----------
 
@@ -222,6 +233,24 @@ const effectKeys = computed(() => {
 /** 本次移动路径由页面算好传入（`props.path`，含起点）；绘制时逐格高亮 + 连成折线。 */
 
 const targetSet = computed(() => new Set(props.targetCharacterIds ?? []))
+
+/**
+ * 生效建筑里的**入口格数量**（批次 121；与 3D 同一口径）。
+ *
+ * 只用于图例显隐 + 画布上的 `data-entrance-count` 只读标尺（冒烟据此断言 2D 真画了入口），
+ * 不参与任何业务判定：进出建筑仍由后端 40909 / 40910 / 40911 判。
+ */
+const entranceCount = computed(() => {
+  let count = 0
+  for (const building of props.buildings ?? []) {
+    for (const cell of building.cells ?? []) {
+      if (cell.isEntrance === 1) {
+        count += 1
+      }
+    }
+  }
+  return count
+})
 
 /** 地形索引（4 万格也要每帧 O(1) 查；缺格按后端 `MapDefaults` 兜底）。 */
 const terrainByKey = computed(() => {
@@ -681,19 +710,53 @@ function drawBuildingBlock(
   }
 }
 
-/** 出入口 ▲（白底深色三角；画在抬高的顶面上）。 */
+/**
+ * 出入口显著标记（批次 121 / 用户反馈第 2 条）：**琥珀色光环 + 亮青菱形 + 「入口」文字**。
+ *
+ * 旧实现只是一个白色小三角——在浅色地形上几乎看不见（用户实测「看不出哪里能进门」）。
+ * 新版三层：① 半透明琥珀光环先把整格圈出来（远处可辨）；② 亮青菱形做实心标记
+ * （与地面 / 建筑 / 可达格 / 路径四套色都不撞）；③ 每格够大（halfW ≥ 22px）才写「入口」，
+ * 小图不糊。画在建筑**抬高后的顶面**上（调用方传 `cy = 格心 y - elevation`），不改变判定。
+ */
 function drawEntranceMark(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
-  const r = Math.max(3, Math.round(halfW.value * 0.32))
+  const r = Math.max(4, Math.round(halfW.value * 0.34))
+  // ① 琥珀光环：菱形外扩 1.35r（先把整格圈出来）
+  ctx.beginPath()
+  ctx.moveTo(cx, cy - r * 1.35)
+  ctx.lineTo(cx + r * 1.35, cy)
+  ctx.lineTo(cx, cy + r * 1.35)
+  ctx.lineTo(cx - r * 1.35, cy)
+  ctx.closePath()
+  ctx.fillStyle = ENTRANCE_RING_FILL
+  ctx.fill()
+  ctx.strokeStyle = ENTRANCE_RING_STROKE
+  ctx.lineWidth = Math.max(1, Math.round(r / 6))
+  ctx.stroke()
+  // ② 亮青菱形
   ctx.beginPath()
   ctx.moveTo(cx, cy - r)
-  ctx.lineTo(cx + r, cy + r * 0.8)
-  ctx.lineTo(cx - r, cy + r * 0.8)
+  ctx.lineTo(cx + r, cy)
+  ctx.lineTo(cx, cy + r)
+  ctx.lineTo(cx - r, cy)
   ctx.closePath()
-  ctx.fillStyle = '#ffffff'
+  ctx.fillStyle = ENTRANCE_FILL
   ctx.fill()
-  ctx.strokeStyle = '#1f2d3d'
-  ctx.lineWidth = Math.max(1, Math.round(r / 4))
+  ctx.strokeStyle = ENTRANCE_STROKE
+  ctx.lineWidth = Math.max(1, Math.round(r / 5))
   ctx.stroke()
+  // ③ 「入口」文字：缩放到可读时才写（白描边保证在任何地形色上都清楚）
+  if (halfW.value >= 22) {
+    const fontSize = Math.max(9, Math.min(12, Math.round(halfW.value / 1.7)))
+    ctx.font = `600 ${fontSize}px sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'top'
+    const textY = cy + r + Math.max(2, Math.round(r * 0.15))
+    ctx.lineWidth = 3
+    ctx.strokeStyle = LABEL_HALO
+    ctx.strokeText('入口', cx, textY)
+    ctx.fillStyle = ENTRANCE_TEXT
+    ctx.fillText('入口', cx, textY)
+  }
 }
 
 /** 一枚棋子：地面影 + 圆形棋子 + 名字（当前行动者加光环，目标角色加紫色环）。 */
@@ -1146,6 +1209,7 @@ defineExpose({
         :data-effect-count="effectKeys.size"
         :data-path-count="(path ?? []).length"
         :data-target-count="targetSet.size"
+        :data-entrance-count="entranceCount"
         :data-scale="Math.round(layoutScale * 1e6) / 1e6"
         :data-busy="busy ? '1' : '0'"
         :data-animating="animating ? '1' : '0'"
@@ -1166,6 +1230,9 @@ defineExpose({
         <i class="swatch swatch-effect" />■ 作用范围
       </span>
       <span class="legend-item"><i class="swatch swatch-path" />■ 本次路径</span>
+      <span v-if="entranceCount > 0" class="legend-item" data-testid="campaign-board-legend-entrance">
+        <i class="swatch swatch-entrance" />◆ 入口
+      </span>
       <span class="legend-item"><i class="swatch swatch-npc" />● NPC</span>
       <span class="legend-item"><i class="swatch swatch-player" />■ 玩家角色</span>
       <span class="legend-item"><i class="swatch swatch-current" />◯ 当前行动者</span>
@@ -1252,5 +1319,10 @@ defineExpose({
 .swatch-current {
   border-radius: 50%;
   border: 3px solid #f59e0b;
+}
+.swatch-entrance {
+  background: #22d3ee;
+  border-color: #b45309;
+  transform: rotate(45deg);
 }
 </style>

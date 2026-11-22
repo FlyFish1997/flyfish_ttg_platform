@@ -406,10 +406,11 @@ public class ItemUseService {
         int healAmount;
         int healthAfter;
         if (ghost && !prepared.reviveItem()) {
-            // 不复活：生命值**原样不变**（-3 还是 -3，不夹成 0）、回执 healAmount = 0；
+            // 不复活：不加血（回执 healAmount = 0）；历史脏数据里的负生命也折到 0
+            // （批次 121：生命值不可为负——写入口统一夹到 ≥ 0，回执与落库同值）。
             // 物品**照常消耗**（消耗已在 prepareUse 做完），战斗状态仍 UNFIGHTABLE（由 healthAfter ≤ 0 派生）。
             healAmount = 0;
-            healthAfter = healthBefore;
+            healthAfter = Math.max(0, healthBefore);
         } else {
             healAmount = baseHealAmount;
             int healed = Math.max(0, healthBefore) + baseHealAmount;

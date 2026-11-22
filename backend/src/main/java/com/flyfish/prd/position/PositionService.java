@@ -3,6 +3,7 @@ package com.flyfish.prd.position;
 import com.flyfish.prd.ai.AiPendingGuard;
 import com.flyfish.prd.building.BuildingEntity;
 import com.flyfish.prd.building.BuildingRepository;
+import com.flyfish.prd.building.BuildingEntranceRules;
 import com.flyfish.prd.building.MapBuildingCellEntity;
 import com.flyfish.prd.building.MapBuildingCellRepository;
 import com.flyfish.prd.building.MapBuildingEntity;
@@ -332,21 +333,26 @@ public class PositionService {
 
     /**
      * 判定表本身。只改 `mapBuildingId` / `enteredAt` 两个字段——行列号与状态由调用方统一落。
+     *
+     * <p>（批次 121）合法性判据收口到 {@link BuildingEntranceRules}（与战役桌面 MOVE 共用唯一实现）；
+     * 本方法只负责「合法之后怎么改两个字段」，错误码 / 文案 / 判定顺序与改造前逐字一致。
      */
     private void applyRules(PositionEntity position, PlacementRef current, PlacementRef target) {
+        // 统一判据：非法转移直接抛 40909 / 40910 / 40911（与 MovementManager 同一份规则）
+        BuildingEntranceRules.requireAllowed(
+                current == null ? null : current.placementId(),
+                current != null && current.entrance(),
+                target == null ? null : target.placementId(),
+                target != null && target.entrance());
+
         if (current == null) {
-            // ---- 现在在建筑外 ----
+            // ---- 现在在建筑外 —— 目标是建筑外（不动字段）或某栋楼的入口（进门） ----
             if (target == null) {
                 leaveBuildingFields(position);          // 建筑外 → 建筑外：允许
-                return;
-            }
-            if (target.entrance()) {
+            } else {
                 enterBuilding(position, target);        // 规则 3：从门口进去
-                return;
             }
-            // 规则 1：还没进门就想踩在建筑格上
-            throw new BizException(ErrorCode.OUTSIDE_CANNOT_WALK_BUILDING,
-                    "目标格属于一栋完好的建筑，而角色不在建筑内（要从出入口格进入）");
+            return;
         }
 
         // ---- 现在在建筑内 ----
@@ -359,20 +365,11 @@ public class PositionService {
             return;
         }
         if (target == null) {
-            if (current.entrance()) {
-                leaveBuildingFields(position);          // 规则 3：从自己这栋的出入口走出去
-                return;
-            }
-            throw new BizException(ErrorCode.INSIDE_CANNOT_LEAVE_BUILDING,
-                    "角色在建筑内且不在出入口格上，不能直接走到建筑外");
-        }
-        // 规则 5：楼与楼之间——两边的门对着门才让走
-        if (current.entrance() && target.entrance()) {
-            enterBuilding(position, target);
+            leaveBuildingFields(position);              // 规则 3：从自己这栋的出入口走出去
             return;
         }
-        throw new BizException(ErrorCode.MUST_USE_ENTRANCE,
-                "从建筑内换到另一栋建筑，必须两边的出入口格都对得上");
+        // 规则 5：楼与楼之间——两边的门对着门才让走
+        enterBuilding(position, target);
     }
 
     private void enterBuilding(PositionEntity position, PlacementRef target) {

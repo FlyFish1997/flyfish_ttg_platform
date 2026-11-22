@@ -123,6 +123,8 @@ class Batch56RulesFlowTest extends AbstractApiTest {
                 weaponRow).getStatusCode()).as("武器对角距离 1 合法").isEqualTo(HttpStatus.OK);
 
         // ② 对角 (3,3)：切比雪夫 2 = use_range(2) / attack_range(2) 的边界 → 放行
+        // （批次 121）每角色每战役回合最多一次武器攻击：① 已用掉本回合的武器攻击，先推进一回合。
+        nextRound(world.token(), duel.battleId());
         moveTargetTo(world, duel, 3, 3);
         assertThat(castSkill(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(),
                 rangeTwoSkill).getStatusCode()).as("技能对角距离 2 边界放行").isEqualTo(HttpStatus.OK);
@@ -144,6 +146,8 @@ class Batch56RulesFlowTest extends AbstractApiTest {
         moveTargetTo(world, duel, 4, 3);   // 切比雪夫 max(3,2) = 3
         assertCode(weaponAttack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), null),
                 HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+        // （批次 121）每角色每战役回合最多一次武器攻击：② 的武器攻击已用掉，推进一回合再打
+        nextRound(world.token(), duel.battleId());
         moveTargetTo(world, duel, 2, 2);   // 对角邻格
         assertThat(weaponAttack(world.token(), duel.battleId(), duel.actorCc(), duel.targetCc(), null)
                 .getStatusCode()).as("空手对角邻格放行").isEqualTo(HttpStatus.OK);
@@ -382,7 +386,8 @@ class Batch56RulesFlowTest extends AbstractApiTest {
         assertThat(view.get("spiritPoint")).isEqualTo(4);
         assertThat(view.get("maxSpiritPoint")).isEqualTo(9);
         assertThat(view.get("professionPoint")).isEqualTo(6);
-        assertThat(view.get("maxProfessionPoint")).as("职业点上限 = 等级 × 10 = 30").isEqualTo(30);
+        assertThat(view.get("maxProfessionPoint")).as("职业点上限 = floor(职业等级 2 / 10) + 1 = 1（批次 121 起）")
+                .isEqualTo(1);
         assertThat(view.get("mindPoint")).isEqualTo(2);
         assertThat(view.get("maxMindPoint")).as("心灵点上限 = floor(等级 / 10) = 3 / 10 = 0（批次 105 起）").isEqualTo(0);
         assertThat(view.get("maxStaminaPoint")).as("体力上限 = 3×2 + 敏捷 2 = 8").isEqualTo(8);
@@ -400,7 +405,8 @@ class Batch56RulesFlowTest extends AbstractApiTest {
 
         assertThat(view.get("professionId")).isNull();
         assertThat(view.get("professionName")).isNull();
-        assertThat(view.get("maxProfessionPoint")).as("等级 2 → 20").isEqualTo(20);
+        assertThat(view.get("maxProfessionPoint")).as("无职业 / 职业等级空按 0 → floor(0 / 10) + 1 = 1")
+                .isEqualTo(1);
         assertThat(view.get("maxStaminaPoint")).as("2×2 + 1 = 5").isEqualTo(5);
     }
 
@@ -844,6 +850,12 @@ class Batch56RulesFlowTest extends AbstractApiTest {
     private Integer itemQuantityOf(String characterItemId) {
         return jdbc.queryForObject("select quantity from public.t_character_item"
                 + " where character_item_id = ?", Integer.class, characterItemId);
+    }
+
+    /** 推进一个战役回合（`POST /api/battles/{id}/rounds/next`）：批次 121 起武器攻击每回合只能一次。 */
+    private void nextRound(String token, String battleId) {
+        ResponseEntity<Map> resp = post("/api/battles/" + battleId + "/rounds/next", null, token);
+        assertThat(resp.getStatusCode()).as("推进回合应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
     }
 
     private void assertCode(ResponseEntity<Map> resp, HttpStatus status, ErrorCode code) {

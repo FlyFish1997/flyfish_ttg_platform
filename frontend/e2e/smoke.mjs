@@ -50,14 +50,27 @@ const browserCandidates = [
 
 const results = []
 let failures = 0
+/** 调试用：E2E_ONLY=子串1,子串2 时只跑名字命中的判据（其余直接跳过并计为 pass；CI 不设该变量）。 */
+const ONLY = (process.env.E2E_ONLY ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean)
 
 async function check(name, fn) {
+  if (ONLY.length > 0 && !ONLY.some((keyword) => name.includes(keyword))) {
+    results.push({ name, ok: true, detail: 'skipped' })
+    return
+  }
   try {
     await fn()
     results.push({ name, ok: true, detail: '' })
     console.log(`PASS  ${name}`)
   } catch (e) {
     failures += 1
+    // 调试留证：失败判据也截图（文件名带判据名，便于定位被遮挡 / 状态不对的按钮）。
+    await page
+      .screenshot({ path: path.join(OUT, 'FAIL-' + name.slice(0, 24).replace(/[^\w\u4e00-\u9fa5-]+/g, '_') + '.png') })
+      .catch(() => undefined)
     const detail = e instanceof Error ? e.message : String(e)
     results.push({ name, ok: false, detail })
     console.error(`FAIL  ${name} :: ${detail}`)
@@ -9873,7 +9886,7 @@ await check(
 //
 // 覆盖范围（§39.7）：
 //   59（战斗内）：管理员**经界面**建消耗品（治疗量 10）与技能（效果「力量 +1」、增益 2 回合、
-//     消耗 2 职业点）→ 店家给 NPC 卡发物品、装配技能 → 建战斗（攻 / 受两名 NPC）→
+//     消耗 1 职业点（批次 121 新上限下无职业新卡只有 1 点））→ 店家给 NPC 卡发物品、装配技能 → 建战斗（攻 / 受两名 NPC）→
 //     把受方打到 HP ≤ 0（不可战斗）→ 攻方**使用物品**救受方（HP 0 → 10、状态回「可战斗」、
 //     行动记录含「使用物品」并显示物品名）→ 攻方**施放技能**（目标受方）→ 增益列表出现该技能
 //     2 回合的「力量 +1」、攻方职业点 −1、行动记录含「施放技能」。
@@ -10100,7 +10113,10 @@ async function b32CreateConsumableViaUi(adminPage, itemName, healAmount, reviveE
 /**
  * ：管理员**经界面**新建技能（走一遍「增益回合」字段 + 效果行，§39.2 / §39.7）。
  *
- * 目标技能：类型「主动」/ 伤害 0（§107 缺省）/ 消耗「职业点」2 / 增益 2 回合 / 效果「力量 +1」。
+ * 目标技能：类型「主动」/ 伤害 0（§107 缺省）/ 消耗「职业点」1 / 增益 2 回合 / 效果「力量 +1」。
+ *
+ * ⚠️ 批次 121：职业点上限改成 `floor(max(0, 职业等级) / 10) + 1`（无职业的新卡 = 1 点），
+ * 所以本条技能的消耗从 2 改成 **1**（否则新卡回满也只有 1 点，施放必被资源闸门拦下）。
  * 断言：列表「增益回合」列回显 / 重开编辑回显 / `GET /api/skills` 的 `buffDurationRounds` 真值。
  */
 async function b32CreateSkillViaUi(adminPage, skillName, buffRounds, costAmount) {
@@ -10129,7 +10145,7 @@ async function b32CreateSkillViaUi(adminPage, skillName, buffRounds, costAmount)
   await waitForRowText(adminPage, skillName)
 
   const row = b29Row(adminPage, 'skill-table', skillName)
-  // 新增判据（契约 §39.6）：保存后列表「消耗」列应出现「职业点 2」
+  // 新增判据（契约 §39.6）：保存后列表「消耗」列应出现「职业点 1」（批次 121：上限公式改动后的夹具值）
   const b32CostCell = ((await row.locator('[data-testid="skill-row-cost"]').innerText()) ?? '').trim()
   must(
     b32CostCell.includes('职业点') && b32CostCell.includes(String(costAmount)),
@@ -10212,7 +10228,7 @@ async function b32WaitSelectEnabled(testId, label, timeout = 15000) {
 
 // ---------- 第 59 条（§39.7 战斗内：使用物品救人 + 施放技能挂增益） ----------
 await check(
-  '批次32：管理员界面建消耗品（治疗量 10、复活效果开——0 血只能被复活效果物品加血，业务规则 §32 R4）/技能（力量+1、2 回合、职业点 2）→ 发物品+装配 → 战斗页使用物品救人（HP 0→10、回可战斗）+ 施放技能（增益 2 回合、职业点 −2、行动记录）（§39.2 / §39.4 / §39.5 / §39.7 / D53）',
+  '批次32：管理员界面建消耗品（治疗量 10、复活效果开——0 血只能被复活效果物品加血，业务规则 §32 R4）/技能（力量+1、2 回合、职业点 1）→ 发物品+装配 → 战斗页使用物品救人（HP 0→10、回可战斗）+ 施放技能（增益 2 回合、职业点 −1、行动记录）（§39.2 / §39.4 / §39.5 / §39.7 / D53 / 批次121 职业点上限）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -10227,7 +10243,8 @@ await check(
       // 契约 §75.2 / 业务规则 §32 R4：本条的判据是「用物品把生命 ≤ 0 的受方救回来」，
       // 所以这张消耗品必须带复活效果（reviveEffect = 1）；普通消耗品给 0 血目标加血会被拦住。
       b32.itemId = await b32CreateConsumableViaUi(adminPage, B32_ITEM_NAME, 10, 1)
-      b32.skillId = await b32CreateSkillViaUi(adminPage, B32_SKILL_NAME, 2, 2)
+      // 批次 121：消耗点数 2 → 1（新公式下无职业新卡上限 = 1，见本段开头说明）
+      b32.skillId = await b32CreateSkillViaUi(adminPage, B32_SKILL_NAME, 2, 1)
       b32.backpackDefId = await b32CreateItem(adminPage, {
         itemName: B32_BACKPACK_NAME,
         itemType: 'BACKPACK',
@@ -10288,8 +10305,9 @@ await check(
     b32.mapId = fresh.mapId
 
     // ---------- ③ 两张 NPC：攻方力量 60（种族 50 + 分配 10）、受方体质 20（种族 10 + 分配 10） ----------
-    // ⚠️ 等级必须显式给 1（批次 95 / §88.2：等级空按 0）——⑦ 的职业点上限 = 等级 × 10，
-    // 等级 0 时上限是 0（回满后断言「应是 10」会红）。
+    // ⚠️ 等级必须显式给 1（批次 95 / §88.2：等级空按 0）——生命 / 精神 / 行动点上限的等级项要用。
+    // 批次 121：职业点上限 = `floor(max(0, 职业等级) / 10) + 1`（下限 1），无职业的新卡上限是 **1**；
+    // 本条技能消耗随之从 2 改成 1（否则 1 点不够扣）。
     b32.attackerId = await b32CreateNpc(B32_NPC_ATTACKER, b32.raceAttackerId, {
       level: 1,
       strength: 60,
@@ -10373,13 +10391,13 @@ await check(
       `受方被打到生命 ≤ 0 后战役角色卡的战斗状态应是 UNFIGHTABLE：实际 ${JSON.stringify(victimStruck)}`
     )
 
-    // ---------- ⑦ 下一回合：回满职业点（新卡职业点为 NULL，施放技能前必须先有 10 点） ----------
+    // ---------- ⑦ 下一回合：回满职业点（新卡职业点为 NULL；批次 121 起上限 = floor(职业等级/10)+1 = 1） ----------
     await b31Ok(page, `/api/battles/${b32.battleId}/rounds/next`, 'POST', undefined, '进入下一回合（回满职业点）')
     // （D95 镜像）职业点回满写的是战役副本 → 从 /board 读生效值
     const attackerMirror = await b75BoardRow(b32.campaignId, b32.ccAttacker)
     must(
-      attackerMirror.professionPoint === 10,
-      `回满后攻方战役内职业点应是 10（等级 1 × 10，§3.5 / 契约 §72.4）：实际 ${attackerMirror.professionPoint}`
+      attackerMirror.professionPoint === 1,
+      `回满后攻方战役内职业点应是 1（批次 121 新公式：职业等级空按 0 → floor(0 / 10) + 1 = 1；§3.5 / 契约 §72.4）：实际 ${attackerMirror.professionPoint}`
     )
 
     // ---------- ⑧ 战斗页：使用物品（攻方 → 受方），断言响应 + 可见回执 + 行动记录 + 接口真值 ----------
@@ -10466,7 +10484,7 @@ await check(
       )}`
     )
 
-    // ---------- ⑨ 战斗页：施放技能（攻方 → 受方），断言响应 + 增益列表 + 职业点 −2 + 行动记录 ----------
+    // ---------- ⑨ 战斗页：施放技能（攻方 → 受方），断言响应 + 增益列表 + 职业点 −1 + 行动记录 ----------
     const castActorSelect = page.locator('[data-testid="board-host-cast-actor"]')
     await pickSelectByText(page, castActorSelect, B32_NPC_ATTACKER)
     await b32WaitSelectEnabled('board-host-cast-skill', '施放技能的技能下拉（行动者技能清单读回来后才可用）')
@@ -10478,8 +10496,8 @@ await check(
     await castCostTip.waitFor({ state: 'visible', timeout: 15000 })
     const castCostText = (await castCostTip.innerText()).replace(/\s+/g, ' ').trim()
     must(
-      castCostText.includes('职业点 2') && castCostText.includes('2 回合'),
-      `「施放技能」表单应显示点数消耗与持续回合（职业点 2 / 2 回合，§39.7）：实际「${castCostText}」`
+      castCostText.includes('职业点 1') && castCostText.includes('2 回合'),
+      `「施放技能」表单应显示点数消耗与持续回合（职业点 1 / 2 回合，§39.7 + 批次 121 职业点上限）：实际「${castCostText}」`
     )
 
     const castRespPromise = page.waitForResponse(
@@ -10533,8 +10551,8 @@ await check(
     // （D95 镜像）扣点落战役副本：从 /board 读生效值
     const attackerMirrorAfterCast = await b75BoardRow(b32.campaignId, b32.ccAttacker)
     must(
-      attackerMirrorAfterCast.professionPoint === 8,
-      `战斗内施放（消耗 2 职业点）后攻方**战役副本**职业点应是 8（10 − 2，§39.5 第 2 条 / 契约 §72.4）：实际 ${
+      attackerMirrorAfterCast.professionPoint === 0,
+      `战斗内施放（消耗 1 职业点）后攻方**战役副本**职业点应是 0（1 − 1，批次 121 新上限 / §39.5 第 2 条 / 契约 §72.4）：实际 ${
         attackerMirrorAfterCast.professionPoint
       }`
     )
@@ -18065,7 +18083,7 @@ await check('批次49：点「移动」高亮可达格（按体力与地形消�
 // 是**后代选择器**（元素不在容器里就永远匹配不到），于是行动记录实际是「整行宽 + 贴页面底部」。
 // 这类缺陷**类型检查 / 构建 / 后端测试全绿**，只有真实浏览器**量几何**才发现 → 必须常驻冒烟。
 // =====================================================================================
-await check('批次51：布局（行动记录在桌面右方小窗 / 四面板在下方横跨整行）+ 先手未结算标记 + 代打提示一致（§56.3 / §54.13 / §55.5）', async () => {
+await check('批次51：布局（行动记录在桌面右方小窗且与桌面等高 / 四面板在下方横跨整行）+ 先手未结算标记 + 代打提示一致（§56.3 / §54.13 / §55.5 / 批次121 用户反馈第 1 条）', async () => {
   await ensureShopSession()
   const before = pageErrors.length
 
@@ -18116,6 +18134,11 @@ await check('批次51：布局（行动记录在桌面右方小窗 / 四面板�
       `行动记录应与画布**顶对齐**（同一行）：log.y=${geo.log.y} vs canvas.y=${geo.canvas.y}`
     )
     must(geo.log.w <= 400, `行动记录应是**小窗**而非整行宽：log.w=${geo.log.w} 应 <= 400`)
+    // 批次 121 / 用户反馈第 1 条：右栏行动记录与左侧桌面**同一行等高**（旧实现按内容高度收缩，矮一截）
+    must(
+      Math.abs(geo.log.h - geo.canvas.h) <= 8,
+      `行动记录卡片应与左侧桌面卡片**等高**（容差 8px；批次 121 / §56.3）：log.h=${geo.log.h} vs canvas.h=${geo.canvas.h}（差 ${Math.abs(geo.log.h - geo.canvas.h)}px）`
+    )
   }
   if (geo.panel && geo.canvas) {
     must(
@@ -28399,6 +28422,8 @@ await check(
       '把 NPC 职业等级改成 5（奇数）'
     )
     const professionHalf = Math.floor(B96_PROF_LEVEL / 2)
+    // 批次 121：职业点上限 = floor(max(0, 职业等级) / 10) + 1（下限 1；职业等级空 / 负按 0 → 1）
+    const professionCap = Math.floor(B96_PROF_LEVEL / 10) + 1
     const capHealth1 = B96_ATTRS.constitution * 10 + B96_LEVEL + professionHalf + race.constitution
     const capSpirit1 = B96_ATTRS.spirit * 10 + B96_LEVEL + professionHalf + race.spirit
     const view1 = await b32Npc(npcId)
@@ -28445,12 +28470,12 @@ await check(
       String(mindCap0),
       `详情页心灵点上限应 = ${mindCap0}（§89.3；只显示上限）`
     )
-    // 2026-11-14 用户口径：职业点也只展示上限 = 等级 × 10（业务规则 §4.2 / Q-09）
+    // 批次 121：职业点也只展示上限 = floor(max(0, 职业等级) / 10) + 1（业务规则 §4.2 / Q-09；下限 1）
     await b84WaitStateText(
       page,
       'npc-profession-point',
-      String(B96_LEVEL * 10),
-      `详情页职业点上限应 = ${B96_LEVEL * 10}（等级 17 × 10；只显示上限）`
+      String(professionCap),
+      `详情页职业点上限应 = ${professionCap}（职业等级 ${B96_PROF_LEVEL} → floor(${B96_PROF_LEVEL} / 10) + 1；只显示上限）`
     )
 
     // ---------- ⑥ 改等级 20：心灵点上限 17/10 = 1 → 20/10 = 2（按十取整；若还是取余会是 7 / 0） ----------
@@ -28497,12 +28522,12 @@ await check(
       '2',
       '等级 20 → 心灵点上限 2：详情页应显示「2」（floor(20 / 10)，不是取余的 0）'
     )
-    // 职业点上限随等级：20 × 10 = 200（只显示上限）
+    // 批次 121：职业点上限只看**职业等级**（仍是 5）→ 1；角色等级改成 20 不影响它
     await b84WaitStateText(
       page,
       'npc-profession-point',
-      '200',
-      '等级 20 → 职业点上限 200（业务规则 §4.2：等级 × 10）'
+      String(professionCap),
+      `等级 20 后职业点上限仍 = ${professionCap}（公式只看职业等级 ${B96_PROF_LEVEL}；业务规则 §4.2 / 批次 121）`
     )
 
     const errs = pageErrors.slice(before)
@@ -29244,7 +29269,7 @@ const B100_PROF_LEVEL = 5
 /** 六个上限：testid + 标签文案 + 「?」悬浮文案里必须出现的关键词（与公式一一对应）。 */
 const B100_CAPS = [
   { testid: 'npc-mind-point', label: '心灵点上限', ruleKeyword: '/ 10' },
-  { testid: 'npc-profession-point', label: '职业点上限', ruleKeyword: '等级 × 10' },
+  { testid: 'npc-profession-point', label: '职业点上限', ruleKeyword: 'floor(max(0, 职业等级) / 10) + 1' },
   { testid: 'npc-health', label: '生命上限', ruleKeyword: '体质 × 10' },
   { testid: 'npc-spirit', label: '精神上限', ruleKeyword: '精神 × 10' },
   { testid: 'npc-stamina', label: '体力上限', ruleKeyword: '等级 × 2' },
@@ -32156,6 +32181,539 @@ await check(
     await page.screenshot({ path: path.join(OUT, '152-b119-skill-cost-refresh-and-log.png') })
     const errs = pageErrors.slice(before)
     must(errs.length === 0, '判据 152 链路不该有未捕获异常：' + errs.join(' | '))
+  }
+)
+
+// =====================================================================================
+// 批次 121 / 用户反馈第 2 条：战役桌面建筑入口显著标注（3D 为主、2D 同步加强）
+//
+// 3D 渲染层原先**完全没有**入口标记；2D 只有一个白色小三角（在浅色地形上几乎看不见）。
+// 本判据用「同一份 /board 真值 + 真浏览器」钉住三件事：
+//   ① 3D canvas 公布 data-entrance-count = /board 里的出入口格数（> 0 才算真画了）；
+//   ② 两个渲染器的图例都含独立的「入口」项（campaign-board-legend-entrance）；
+//   ③ 2D 画布上真的能取到亮青色入口菱形像素（#22d3ee；旧实现是白三角 → 取不到）。
+// =====================================================================================
+await check(
+  '批次121-153：战役桌面建筑入口显著标注——3D 画布 data-entrance-count = /board 出入口格数且图例含「入口」；2D 画布同样公布入口数、图例含「入口」且亮青菱形真的画在画布上（用户反馈第 2 条）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+
+    // ---------- ① 夹具：剧本 / 章节 / 发布 / 上架 + 4×4 图（先只有图） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: 'B121入口剧本_' + suffix,
+      chapterName: 'B121入口章节_' + suffix,
+      campaignName: null,
+      mapName: 'B121入口地图_' + suffix,
+      rowCount: 4,
+      colCount: 4
+    })
+    must(!!fresh.scenarioId && !!fresh.mapId, 'B121 入口夹具的剧本 / 章节 / 4×4 图应已建好：' + JSON.stringify(fresh))
+
+    // ---------- ② 摆 2×2 建筑（批次 23 同一模板：左上角那格是出入口）→ 再建战役 ----------
+    const buildingId = await b23EnsureBuilding()
+    const placed = await apiProbe(page, '/api/maps/' + fresh.mapId + '/buildings', 'POST', {
+      buildingId,
+      originRow: 0,
+      originCol: 0
+    })
+    must(
+      placed.status === 200 && placed.body?.code === 0,
+      '往 4×4 图上摆 2×2 建筑应成功：' + placed.status + '/' + JSON.stringify(placed.body)
+    )
+    const placedEntrances = (placed.body?.data?.cells ?? []).filter((c) => c.isEntrance === 1)
+    must(
+      placedEntrances.length === 1,
+      '摆上的 2×2 建筑应恰有 1 个出入口格（isEntrance=1）：实际 ' + JSON.stringify(placed.body?.data?.cells ?? [])
+    )
+    const campaign = await apiProbe(page, '/api/campaigns', 'POST', {
+      campaignName: 'B121入口战役_' + suffix,
+      scenarioId: fresh.scenarioId
+    })
+    must(
+      campaign.status === 200 && campaign.body?.code === 0,
+      '建战役应成功（地图先建、战役后建，桌面才读得到这张图）：' + campaign.status + '/' + JSON.stringify(campaign.body)
+    )
+    const campaignId = campaign.body.data.campaignId
+
+    // 接口真值：/board 的建筑块里出入口格数量（画布标记必须与它一致）
+    const board = await b49Board(campaignId)
+    const boardEntrances = []
+    for (const building of board.buildings ?? []) {
+      for (const cell of building.cells ?? []) {
+        if (cell.isEntrance === 1) {
+          boardEntrances.push({ rowNo: cell.rowNo, colNo: cell.colNo })
+        }
+      }
+    }
+    must(
+      boardEntrances.length >= 1,
+      '/board 应带回至少一个建筑入口格（否则 3D / 2D 都没有入口可画）：buildings=' + JSON.stringify(board.buildings ?? [])
+    )
+
+    // ---------- ③ 3D（默认渲染器）：data-entrance-count + 图例「入口」 ----------
+    await page.goto(BASE + '/campaigns/' + campaignId, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const threeCanvas = page.locator('[data-testid="campaign-board-3d"]')
+    await threeCanvas.waitFor({ state: 'visible', timeout: 30000 })
+    await page
+      .waitForFunction(
+        (want) => {
+          const el = document.querySelector('[data-testid="campaign-board-3d"]')
+          return !!el && Number(el.dataset.entranceCount) === want
+        },
+        boardEntrances.length,
+        { timeout: 30000 }
+      )
+      .catch(() => undefined)
+    const d3Raw = await threeCanvas.getAttribute('data-entrance-count')
+    const d3Count = Number(d3Raw)
+    must(
+      d3Count === boardEntrances.length,
+      '3D 画布 data-entrance-count 应 = /board 出入口格数 ' + boardEntrances.length + '（批次 121：3D 原先完全没有入口标记）：实际 ' + JSON.stringify(d3Raw)
+    )
+    const d3Legend = ((await page.locator('[data-testid="campaign-board-legend"]').innerText()) ?? '').replace(/\s+/g, ' ')
+    must(d3Legend.includes('入口'), '3D 图例应含「入口」项：实际「' + d3Legend + '」')
+    must(
+      (await page.locator('[data-testid="campaign-board-legend-entrance"]').count()) === 1,
+      '3D 图例应有独立的「入口」项（data-testid=campaign-board-legend-entrance）'
+    )
+    await page.screenshot({ path: path.join(OUT, '153-b121-entrance-3d.png') })
+
+    // ---------- ④ 2D：data-entrance-count + 图例「入口」+ 亮青色入口菱形真的画出来 ----------
+    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const geo = await b76Canvas2d(4, 4, 0)
+    await geo.canvas.waitFor({ state: 'visible', timeout: 15000 })
+    const c2Raw = await geo.canvas.getAttribute('data-entrance-count')
+    const c2Count = Number(c2Raw)
+    must(
+      c2Count === boardEntrances.length,
+      '2D 画布 data-entrance-count 应 = /board 出入口格数 ' + boardEntrances.length + '：实际 ' + JSON.stringify(c2Raw)
+    )
+    const c2Legend = ((await page.locator('[data-testid="campaign-board-legend"]').innerText()) ?? '').replace(/\s+/g, ' ')
+    must(c2Legend.includes('入口'), '2D 图例应含「入口」项：实际「' + c2Legend + '」')
+    must(
+      (await page.locator('[data-testid="campaign-board-legend-entrance"]').count()) === 1,
+      '2D 图例应有独立的「入口」项（data-testid=campaign-board-legend-entrance）'
+    )
+    // 等画布真的重绘出入口菱形（2D 重绘走 rAF，只读 dataset 可能早于这一帧）
+    await page
+      .waitForFunction(
+        () => {
+          const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+          if (!el) {
+            return false
+          }
+          const ctx = el.getContext('2d')
+          if (!ctx) {
+            return false
+          }
+          const data = ctx.getImageData(0, 0, el.width, el.height).data
+          let count = 0
+          for (let i = 0; i < data.length; i += 4) {
+            const r = data[i]
+            const g = data[i + 1]
+            const b = data[i + 2]
+            const a = data[i + 3]
+            if (a > 200 && r <= 80 && g >= 170 && b >= 200) {
+              count += 1
+            }
+            if (count > 20) {
+              return true
+            }
+          }
+          return false
+        },
+        null,
+        { timeout: 15000 }
+      )
+      .catch(() => undefined)
+    // 真浏览器取色：入口菱形填充 = #22d3ee（34, 211, 238）；旧实现是白三角 → 这个颜色一个像素都没有
+    const cyanPixels = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+      if (!el) {
+        return -1
+      }
+      const ctx = el.getContext('2d')
+      if (!ctx) {
+        return -2
+      }
+      const data = ctx.getImageData(0, 0, el.width, el.height).data
+      let count = 0
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i]
+        const g = data[i + 1]
+        const b = data[i + 2]
+        const a = data[i + 3]
+        if (a > 200 && r <= 80 && g >= 170 && b >= 200) {
+          count += 1
+        }
+      }
+      return count
+    })
+    must(
+      cyanPixels > 20,
+      '2D 画布上应画出亮青色入口菱形（#22d3ee 像素 > 20；旧实现是白色小三角，几乎看不见）：实际 ' + cyanPixels
+    )
+    await page.screenshot({ path: path.join(OUT, '153-b121-entrance-2d.png') })
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '建筑入口标注链路不该有未捕获异常：' + errs.join(' | '))
+  }
+)
+
+// =====================================================================================
+// 批次 121 / 用户反馈第 3 条：移动寻路「同消耗时四正优先」
+//
+// 夹具匠心：(0,1) 的进入消耗改成 0、(1,1) 改成 2，于是 (0,0)→(1,1) 有两条**总消耗都是 2** 的走法：
+//   A 斜走一步直接进 (1,1)（1 步 / 斜走 1 次）——旧实现选它；
+//   B 先四正到 (0,1)、再四正到 (1,1)（2 步 / 斜走 0 次）——新实现应选它。
+// 判据三处证据：界面预览「2 格 / 消耗 2」、请求体 pathCells 首步是四正邻、回执 staminaCost=2（总消耗不变）。
+// =====================================================================================
+await check(
+  '批次121-154：桌面移动寻路「同消耗时四正优先」——(0,1) 设 0 消耗后 (0,0)→(1,1) 两条走法总消耗同为 2，界面取「先四正」那条：预览 2 格 / 消耗 2、请求体 pathCells 首步是四正邻、总消耗仍 2（用户反馈第 3 条）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: 'B121正邻剧本_' + suffix,
+      chapterName: 'B121正邻章节_' + suffix,
+      campaignName: null,
+      mapName: 'B121正邻地图_' + suffix,
+      rowCount: 4,
+      colCount: 4
+    })
+    must(!!fresh.scenarioId && !!fresh.mapId, 'B121 正邻夹具的剧本 / 章节 / 4×4 图应已建好：' + JSON.stringify(fresh))
+
+    // 先改地图格（战役会物化一份章节格快照；改晚了 /board 读到的还是旧消耗）
+    const upsert = await apiProbe(page, '/api/maps/' + fresh.mapId + '/cells', 'PUT', {
+      cells: [
+        { rowNo: 0, colNo: 1, moveCost: 0 },
+        { rowNo: 1, colNo: 1, moveCost: 2 }
+      ]
+    })
+    must(
+      upsert.status === 200 && upsert.body?.code === 0,
+      '把 (0,1) 消耗改 0、(1,1) 消耗改 2 应成功（造「等消耗两条走法」）：' + upsert.status + '/' + JSON.stringify(upsert.body)
+    )
+
+    const campaign = await apiProbe(page, '/api/campaigns', 'POST', {
+      campaignName: 'B121正邻战役_' + suffix,
+      scenarioId: fresh.scenarioId
+    })
+    must(
+      campaign.status === 200 && campaign.body?.code === 0,
+      '建战役应成功（物化上面改过的地图格）：' + campaign.status + '/' + JSON.stringify(campaign.body)
+    )
+    const campaignId = campaign.body.data.campaignId
+    // 敏捷 2 → 体力上限 2×1+2 = 4（要够付本次移动的 2 点）
+    const npcId = await b31CreateNpc('B121正邻NPC_' + suffix, {
+      strength: 2,
+      constitution: 4,
+      spirit: 2,
+      agility: 2,
+      charm: 0
+    })
+    const ccId = await b31PlaceCard(page, campaignId, npcId, 'B121 正邻优先移动者')
+    const positioned = await apiProbe(page, '/api/characters/' + npcId + '/position', 'PUT', {
+      mapId: fresh.mapId,
+      rowNo: 0,
+      colNo: 0
+    })
+    must(
+      positioned.status === 200 && positioned.body?.code === 0,
+      '把 NPC 放到 (0,0) 应成功：' + positioned.status + '/' + JSON.stringify(positioned.body)
+    )
+    await b113MakeCurrent(campaignId, ccId, 'B121 正邻优先移动者')
+
+    // 真浏览器：移动模式 → 点 (1,1) → 预览 → 确认
+    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const moveButton = page.locator('[data-testid="board-move-button"]')
+    await moveButton.waitFor({ state: 'visible', timeout: 20000 })
+    must(await moveButton.isEnabled(), 'B121 正邻夹具：轮到自己时「移动」按钮应可用')
+    await moveButton.click()
+    await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+    const geo = await b76Canvas2d(4, 4, 1)
+    await geo.canvas.click({ position: b76CellPoint(geo, 1, 1) })
+    await page.locator('[data-testid="board-path-confirm-bar"]').waitFor({ state: 'visible', timeout: 15000 })
+    const preview = ((await page.locator('[data-testid="board-path-preview"]').innerText()) ?? '').replace(/\s+/g, ' ').trim()
+    must(
+      preview.includes('2 格'),
+      '等消耗两条走法里应选「先四正」的 2 步走法（斜走直接进 (1,1) 是 1 步，属旧行为）：实际预览「' + preview + '」'
+    )
+    must(
+      preview.includes('消耗 2'),
+      '四正优先只改同价时的走法、不改总消耗：两条走法都应是 2 点体力（实际预览「' + preview + '」）'
+    )
+
+    const actionPath = '/api/campaigns/' + campaignId + '/actions'
+    const moveRespPromise = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === actionPath,
+      { timeout: 25000 }
+    )
+    await page.locator('[data-testid="board-path-confirm"]').click()
+    const moveResp = await moveRespPromise
+    const payload = moveResp.request().postDataJSON() ?? {}
+    const moveBody = await moveResp.json()
+    must(
+      moveResp.status() === 200 && moveBody?.code === 0,
+      '确认移动应成功：' + moveResp.status() + '/' + JSON.stringify(moveBody)
+    )
+    const pathCells = Array.isArray(payload.pathCells) ? payload.pathCells : null
+    must(
+      !!pathCells && pathCells.length === 2,
+      '「先四正」的 pathCells 应是 2 步（(0,0)→(0,1)→(1,1)）：实际 ' + JSON.stringify(payload.pathCells)
+    )
+    must(
+      pathCells[0].rowNo === 0 && pathCells[0].colNo === 1,
+      'pathCells 首步应是**四正邻** (0,1)（斜走一步直接进 (1,1) 是缺次级键的旧行为）：实际 ' + JSON.stringify(pathCells[0])
+    )
+    must(
+      pathCells.every((step, index) => {
+        const prev = index === 0 ? { rowNo: 0, colNo: 0 } : pathCells[index - 1]
+        return Math.max(Math.abs(step.rowNo - prev.rowNo), Math.abs(step.colNo - prev.colNo)) === 1
+      }),
+      'pathCells 每一步都必须是相邻格（切比雪夫距离 1）：实际 ' + JSON.stringify(pathCells)
+    )
+    must(
+      moveBody.data?.staminaCost === 2,
+      '回执 staminaCost 应是两条走法共同的总消耗 2（四正优先不让路变贵）：实际 ' + JSON.stringify(moveBody.data?.staminaCost)
+    )
+    await page.screenshot({ path: path.join(OUT, '154-b121-orthogonal-first.png') })
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '四正优先移动链路不该有未捕获异常：' + errs.join(' | '))
+  }
+)
+
+// =====================================================================================
+// 批次 121 / 用户反馈第 4 条：一回合最多一次武器攻击（界面防呆 + 后端强制）
+//
+// 后端本批同时强制（第二次 400 / 40000，且不落行动行）；前端只是防呆——按钮禁用 + 原因提示。
+// 判据既验「界面不再给点」，也验「直调接口真的被拒」，再验「下一回合恢复」。
+// =====================================================================================
+await check(
+  '批次121-155：战役桌面武器攻击「一回合最多一次」——第一次 200 后「攻击」按钮禁用并显示「本回合已经进行过武器攻击」；同回合直调第二次 400/40000 且不落行动行（WEAPON_DAMAGE 仍 1 条）；推进下一回合并把回合交给攻方后按钮恢复、再攻击 200（用户反馈第 4 条）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: 'B121武器剧本_' + suffix,
+      chapterName: 'B121武器章节_' + suffix,
+      campaignName: null,
+      mapName: 'B121武器地图_' + suffix,
+      rowCount: 3,
+      colCount: 4
+    })
+    must(!!fresh.scenarioId && !!fresh.mapId, 'B121 武器夹具的剧本 / 章节 / 3×4 图应已建好：' + JSON.stringify(fresh))
+    const campaign = await apiProbe(page, '/api/campaigns', 'POST', {
+      campaignName: 'B121武器战役_' + suffix,
+      scenarioId: fresh.scenarioId
+    })
+    must(
+      campaign.status === 200 && campaign.body?.code === 0,
+      '建战役应成功：' + campaign.status + '/' + JSON.stringify(campaign.body)
+    )
+    const campaignId = campaign.body.data.campaignId
+
+    // 受方体质 5（属性和 5 ≤ 10 点额度）→ 生命 50；攻方力量 1 → 单次伤害被夹到 0（打不死，才验得到「下一回合还能再打」）
+    const targetName = 'B121武器受方_' + suffix
+    const attackerId = await b31CreateNpc('B121武器攻方_' + suffix, {
+      strength: 1,
+      constitution: 5,
+      spirit: 0,
+      agility: 2,
+      charm: 0
+    })
+    const targetId = await b31CreateNpc(targetName, {
+      strength: 0,
+      constitution: 5,
+      spirit: 0,
+      agility: 2,
+      charm: 0
+    })
+    const ccAttacker = await b31PlaceCard(page, campaignId, attackerId, 'B121 武器攻方')
+    const ccTarget = await b31PlaceCard(page, campaignId, targetId, 'B121 武器受方')
+    const positionsOf = [
+      { characterId: attackerId, rowNo: 0, colNo: 0 },
+      { characterId: targetId, rowNo: 0, colNo: 1 }
+    ]
+    for (const item of positionsOf) {
+      const positioned = await apiProbe(page, '/api/characters/' + item.characterId + '/position', 'PUT', {
+        mapId: fresh.mapId,
+        rowNo: item.rowNo,
+        colNo: item.colNo
+      })
+      must(
+        positioned.status === 200 && positioned.body?.code === 0,
+        '把角色放到 (' + item.rowNo + ',' + item.colNo + ') 应成功：' + positioned.status + '/' + JSON.stringify(positioned.body)
+      )
+    }
+    await b113EnsureOngoing(campaignId)
+    const battle = await b31Ok(
+      page,
+      '/api/campaigns/' + campaignId + '/battles',
+      'POST',
+      { mapId: fresh.mapId },
+      '建战斗（武器每回合一次判据）'
+    )
+    await b31Ok(
+      page,
+      '/api/battles/' + battle.battleId + '/participants',
+      'POST',
+      { campaignCharacterId: ccAttacker },
+      '加武器攻方参战'
+    )
+    await b31Ok(
+      page,
+      '/api/battles/' + battle.battleId + '/participants',
+      'POST',
+      { campaignCharacterId: ccTarget },
+      '加武器受方参战'
+    )
+    await b113MakeCurrent(campaignId, ccAttacker, 'B121 武器攻击者')
+    const roundBefore = (await b64Board(campaignId)).roundNo
+    must(
+      roundBefore !== null && roundBefore !== undefined,
+      '武器夹具的战役回合号应存在（「每回合一次」按它判）：实际 ' + JSON.stringify(roundBefore)
+    )
+
+    // ---------- ① 第一次攻击（真界面） ----------
+    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const attackButton = page.locator('[data-testid="board-attack-button"]')
+    await attackButton.waitFor({ state: 'visible', timeout: 20000 })
+    await page
+      .waitForFunction(
+        () => {
+          const el = document.querySelector('[data-testid="board-attack-button"]')
+          return !!el && !el.disabled
+        },
+        null,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    await attackButton.click()
+    await page.locator('[data-testid="board-attack-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+    const weaponSelect = page.locator('[data-testid="board-attack-weapon"]')
+    const targetSelect = page.locator('[data-testid="board-attack-target"]')
+    await b27ReadSelectOptions(page, targetSelect, (texts) => texts.some((t) => t.includes(targetName)))
+    await pickSelectByText(page, weaponSelect, '空手')
+    await pickSelectByText(page, targetSelect, targetName)
+    const actionPath = '/api/campaigns/' + campaignId + '/actions'
+    const firstRespPromise = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === actionPath,
+      { timeout: 25000 }
+    )
+    await page.locator('[data-testid="board-attack-confirm"]').click()
+    const firstResp = await firstRespPromise
+    const firstBody = await firstResp.json()
+    must(
+      firstResp.status() === 200 && firstBody?.code === 0 && firstBody?.data?.actionType === 'WEAPON_DAMAGE',
+      '第一次武器攻击应成功（200 / WEAPON_DAMAGE）：' + firstResp.status() + '/' + JSON.stringify(firstBody)
+    )
+
+    // ---------- ② 界面防呆：按钮禁用 + 明确提示（不能只靠后端 400） ----------
+    await page
+      .waitForFunction(
+        () => {
+          const el = document.querySelector('[data-testid="board-attack-button"]')
+          return !!el && el.disabled
+        },
+        null,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    must(
+      await attackButton.isDisabled(),
+      '本回合已经打过武器攻击后「攻击」按钮必须禁用（批次 121 前端防呆）：实际仍可点'
+    )
+    const usedHint = page.locator('[data-testid="board-attack-used-hint"]')
+    await usedHint.waitFor({ state: 'visible', timeout: 15000 })
+    const usedHintText = ((await usedHint.innerText()) ?? '').replace(/\s+/g, ' ').trim()
+    must(
+      usedHintText.includes('武器攻击') && usedHintText.includes('每回合最多一次'),
+      '提示应写明「本回合已经进行过武器攻击（每回合最多一次）」：实际「' + usedHintText + '」'
+    )
+
+    // ---------- ③ 后端强制：同回合直调第二次 → 400 / 40000，且不落行动行 ----------
+    const second = await apiProbe(page, actionPath, 'POST', {
+      actionType: 'WEAPON_DAMAGE',
+      actorCampaignCharacterId: ccAttacker,
+      targetCampaignCharacterId: ccTarget,
+      battleId: battle.battleId
+    })
+    must(
+      second.status === 400 && second.body?.code === 40000,
+      '同回合第二次武器攻击应被后端拒绝（400 / 40000，批次 121）：' + second.status + '/' + JSON.stringify(second.body)
+    )
+    const secondMessage = String(second.body?.message ?? second.body?.msg ?? '')
+    must(
+      secondMessage.includes('每回合') && secondMessage.includes('一次'),
+      '拒绝文案应写明「每个角色每回合最多一次」：实际「' + secondMessage + '」'
+    )
+    const actionsProbe = await apiProbe(page, actionPath, 'GET')
+    const weaponRows = (actionsProbe.body?.data ?? []).filter((a) => a.actionType === 'WEAPON_DAMAGE')
+    must(
+      weaponRows.length === 1,
+      '被拒的第二次攻击不该落行动行：WEAPON_DAMAGE 行应恰 1 条，实际 ' + weaponRows.length + ' 条'
+    )
+
+    // ---------- ④ 下一回合恢复：推进战役回合 → 回合交给攻方 → 按钮可用、提示消失、再攻击 200 ----------
+    await b31Ok(
+      page,
+      '/api/battles/' + battle.battleId + '/rounds/next',
+      'POST',
+      undefined,
+      '推进到下一回合（武器每回合一次判据）'
+    )
+    const roundAfter = (await b64Board(campaignId)).roundNo
+    must(
+      roundAfter === roundBefore + 1,
+      '推进后战役回合号应 +1（「每回合一次」按回合重置）：' + roundBefore + ' → ' + roundAfter
+    )
+    await b113MakeCurrent(campaignId, ccAttacker, 'B121 下一回合武器攻击者')
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    await attackButton.waitFor({ state: 'visible', timeout: 20000 })
+    await page
+      .waitForFunction(
+        () => {
+          const el = document.querySelector('[data-testid="board-attack-button"]')
+          return !!el && !el.disabled
+        },
+        null,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    must(
+      await attackButton.isEnabled(),
+      '下一回合、本回合还没攻击时「攻击」按钮应恢复可用（批次 121）：实际仍禁用'
+    )
+    must(
+      (await page.locator('[data-testid="board-attack-used-hint"]').count()) === 0,
+      '下一回合不该再显示「本回合已经进行过武器攻击」提示（按回合重置）'
+    )
+    const third = await apiProbe(page, actionPath, 'POST', {
+      actionType: 'WEAPON_DAMAGE',
+      actorCampaignCharacterId: ccAttacker,
+      targetCampaignCharacterId: ccTarget,
+      battleId: battle.battleId
+    })
+    must(
+      third.status === 200 && third.body?.code === 0,
+      '下一回合再发武器攻击应成功（证明「每回合一次」按战役回合重置）：' + third.status + '/' + JSON.stringify(third.body)
+    )
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '武器每回合一次链路不该有未捕获异常：' + errs.join(' | '))
   }
 )
 

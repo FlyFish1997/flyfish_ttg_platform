@@ -318,8 +318,8 @@ const capRules = computed<
     testid: 'my-card-detail-profession-point',
     value: detail.value?.maxProfessionPoint,
     ruleLines: [
-      '职业点上限 = 等级 × 10 + 天赋修正 + 物品修正（两项修正当前恒 0，即等级 × 10），下限 0',
-      '等级为空或负按 0 读。每战役回合推进时回满，也允许店家手动发放。'
+      '职业点上限 = floor(max(0, 职业等级) / 10) + 1 + 天赋修正 + 物品修正（两项修正当前恒 0，下限 1）',
+      '例：职业等级 1 → 1；9 → 1；10 → 2；20 → 3。职业等级空 / 负按 0 读（即上限 1）。每战役回合推进时回满，也允许店家手动发放。'
     ]
   },
   {

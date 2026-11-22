@@ -30,6 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 武器不合格 | §44.3 第 1 步 / §44.5：行不存在或不属于行动者 → `40416`；非武器 / 未装备 / 停用 / 非 HELD → `40000` |
  * | 目标 / 行动者边界 | §44.5：目标缺 → `40000`、不是参战者 → `40413`、已退出 → `40935`、行动者不可战斗 → `40916` |
  * | 击杀与自动判定 | §44.3 第 5–6 步：生命 ≤ 0 → 本战役 `UNFIGHTABLE`；自动判定因武器伤害触发（含击杀与未命中） |
+ * | 批次 121 生命下限 | 伤害超过剩余生命 → 行动行 `healthAfter = 0`、库里生命 0，**不出现负数** |
+ * | 批次 121 每回合一次 | 同角色同战役回合第二击 → `400 / 40000`、不落行、生命不变；下一回合可再击（战斗内 + 战役层两条路径） |
  *
  * # 夹具纪律
  *
@@ -330,7 +332,10 @@ class BattleWeaponDamageFlowTest extends AbstractApiTest {
 
         assertThat(action.get("isHit")).isEqualTo(1);
         assertThat(action.get("damageValue")).isEqualTo(12);
-        assertThat(action.get("healthAfter")).isEqualTo(-7);
+        // （批次 121）生命值不可为负：12 点伤害打在 5 点生命上 → 结算值夹到 0（原 -7 已废止）
+        assertThat(action.get("healthAfter")).isEqualTo(0);
+        assertThat(jdbc.queryForObject("select health_point from public.t_character where character_id = ?",
+                Integer.class, mixed.playerCharacter())).as("库里生命也不出现负数").isZero();
         assertThat(combatStatusOf(mixed.playerCc())).as("生命 ≤ 0 → 本战役不可战斗")
                 .isEqualTo(CombatStatuses.UNFIGHTABLE);
 
@@ -395,11 +400,116 @@ class BattleWeaponDamageFlowTest extends AbstractApiTest {
 
         int strongDamage = ((Number) data(attackWeapon(world, duel, duel.actorCc(), duel.targetCc(),
                 strongItemId)).get("damageValue")).intValue();
+        // （批次 121）每角色每战役回合最多一次武器攻击：两次数值比较必须跨回合
+        nextRound(world.token(), duel.battleId());
         int weakDamage = ((Number) data(attackWeapon(world, duel, duel.actorCc(), duel.targetCc(),
                 weakItemId)).get("damageValue")).intValue();
 
         // 两次都必中（命中值 36），只有武器修正不同：7 − 2 = 5
         assertThat(strongDamage - weakDamage).as("伤害差 = 两把武器的 weapon_damage 差").isEqualTo(5);
+    }
+
+    /**
+     * （批次 121）**生命值不可为负**：伤害超过剩余生命 → 行动行 `healthAfter = 0`、
+     * 库里生命 = 0，任何位置都不出现负数。
+     */
+    @Test
+    void overkillClampsHealthAtZeroInActionAndDatabase() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 3800);
+        String weaponId = newWeapon("过量伤害武器", 50, "ENABLED");
+        String characterItemId = heldItem(duel.actorCharacter(), weaponId, "RIGHT_HAND", "HELD");
+        setCharacter(duel.actorCharacter(), 1, 0, 0, 0, 11, 11, 100, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 5, 10, 0);   // 5 点生命
+
+        Map<String, Object> action = data(attackWeapon(world, duel, duel.actorCc(), duel.targetCc(),
+                characterItemId));
+
+        assertThat(action.get("isHit")).isEqualTo(1);
+        assertThat(((Number) action.get("healthBefore")).intValue()).isEqualTo(5);
+        assertThat(((Number) action.get("damageValue")).intValue()).as("50 > 5，超过剩余生命").isGreaterThan(5);
+        assertThat(action.get("healthAfter")).as("结算值下限 0，不是负数").isEqualTo(0);
+        assertThat(jdbc.queryForObject("select health_point from public.t_character where character_id = ?",
+                Integer.class, duel.targetCharacter())).as("库里生命也不出现负数").isZero();
+        assertThat(jdbc.queryForObject("select health_after from public.t_campaign_action where action_id = ?",
+                Integer.class, action.get("actionId"))).as("行动行 health_after 落 0").isZero();
+    }
+
+    /**
+     * （批次 121）**每角色每战役回合最多一次武器攻击**（战斗内路径）：同回合第二击 →
+     * `400 / 40000`，不落行动行、生命不变；推进到下一回合后可以再次攻击。
+     */
+    @Test
+    void secondWeaponAttackInSameRoundIsRejectedUntilNextRound() {
+        World world = newWorld();
+        Duel duel = newDuel(world, 3801);
+        String weaponId = newWeapon("每回合一次武器", 3, "ENABLED");
+        String characterItemId = heldItem(duel.actorCharacter(), weaponId, "RIGHT_HAND", "HELD");
+        setCharacter(duel.actorCharacter(), 1, 0, 0, 0, 11, 11, 100, 10, 0);
+        setCharacter(duel.targetCharacter(), 1, 0, 0, 0, 0, 0, 100, 10, 0);
+
+        data(attackWeapon(world, duel, duel.actorCc(), duel.targetCc(), characterItemId));
+        int healthAfterFirst = jdbc.queryForObject(
+                "select health_point from public.t_character where character_id = ?",
+                Integer.class, duel.targetCharacter());
+        int actionsAfterFirst = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_action where battle_id = ?",
+                Integer.class, duel.battleId());
+
+        ResponseEntity<Map> second = attackWeapon(world, duel, duel.actorCc(), duel.targetCc(), characterItemId);
+        assertCode(second, HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertThat(String.valueOf(second.getBody().get("message")))
+                .as("错误提示要说明每回合最多一次").contains("每回合").contains("一次");
+        assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_action where battle_id = ?",
+                Integer.class, duel.battleId())).as("被拒的第二击不落行动行").isEqualTo(actionsAfterFirst);
+        assertThat(jdbc.queryForObject("select health_point from public.t_character where character_id = ?",
+                Integer.class, duel.targetCharacter())).as("被拒的第二击不改生命").isEqualTo(healthAfterFirst);
+
+        // 推进到下一回合 → 同一角色可以再次武器攻击
+        nextRound(world.token(), duel.battleId());
+        assertThat(attackWeapon(world, duel, duel.actorCc(), duel.targetCc(), characterItemId).getStatusCode())
+                .as("新回合可以再次武器攻击").isEqualTo(HttpStatus.OK);
+        assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_action"
+                        + " where battle_id = ? and action_type = ?",
+                Integer.class, duel.battleId(), "WEAPON_DAMAGE")).as("两次成功攻击各落一行").isEqualTo(2);
+    }
+
+    /**
+     * （批次 121）同一限制对**战役层路径**（无进行中战斗 → `campaignWeaponDamage`）同样生效：
+     * 同回合第二击 → `400 / 40000`、不落行、生命不变；战役回合 +1 后可再次攻击。
+     */
+    @Test
+    void campaignWeaponAttackIsLimitedToOnePerCampaignRound() {
+        World world = newWorld();
+        String actorCharacter = newNpcCard(world.token(), "战役层攻击者");
+        String targetCharacter = newNpcCard(world.token(), "战役层目标");
+        setCharacter(actorCharacter, 1, 0, 0, 0, 0, 0, 100, 10, 0);
+        setCharacter(targetCharacter, 1, 0, 0, 0, 0, 0, 100, 10, 0);
+        String actorCc = campaignCharacter(world.campaignId(), actorCharacter, "ACTIVE");
+        String targetCc = campaignCharacter(world.campaignId(), targetCharacter, "ACTIVE");
+
+        Map<String, Object> first = data(campaignAttackWeapon(world.token(), world.campaignId(), actorCc, targetCc));
+        assertThat(first.get("battleId")).as("无进行中战斗 → 战役层行动").isNull();
+        int healthAfterFirst = jdbc.queryForObject("select health_point from public.t_character where character_id = ?",
+                Integer.class, targetCharacter);
+
+        ResponseEntity<Map> second = campaignAttackWeapon(world.token(), world.campaignId(), actorCc, targetCc);
+        assertCode(second, HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+        assertThat(String.valueOf(second.getBody().get("message"))).contains("每回合").contains("一次");
+        assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_action"
+                        + " where campaign_id = ? and action_type = ?",
+                Integer.class, world.campaignId(), "WEAPON_DAMAGE")).as("被拒的第二击不落行动行").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select health_point from public.t_character where character_id = ?",
+                Integer.class, targetCharacter)).as("被拒的第二击不改生命").isEqualTo(healthAfterFirst);
+
+        // 无战斗时没有 rounds/next 入口：直接推进战役回合（造「下一回合」状态）。
+        jdbc.update("update public.t_campaign set round_no = round_no + 1 where campaign_id = ?",
+                world.campaignId());
+        assertThat(campaignAttackWeapon(world.token(), world.campaignId(), actorCc, targetCc).getStatusCode())
+                .as("新回合可以再次武器攻击").isEqualTo(HttpStatus.OK);
+        assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_action"
+                        + " where campaign_id = ? and action_type = ?",
+                Integer.class, world.campaignId(), "WEAPON_DAMAGE")).isEqualTo(2);
     }
 
     /** 生命值**恰好归零**也算不可战斗（与技能伤害同口径，§44.3 第 5 步的「≤ 0」）。 */
@@ -643,6 +753,21 @@ class BattleWeaponDamageFlowTest extends AbstractApiTest {
         ResponseEntity<Map> resp = post("/api/battles/" + battleId + "/participants",
                 body("campaignCharacterId", campaignCharacterId), token);
         assertThat(resp.getStatusCode()).as("加参战者应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+    }
+
+    /** 推进一个战役回合（走真实端点：`T_CAMPAIGN.round_no + 1` 并同步进行中战斗的展示回合）。 */
+    private void nextRound(String token, String battleId) {
+        ResponseEntity<Map> resp = post("/api/battles/" + battleId + "/rounds/next", null, token);
+        assertThat(resp.getStatusCode()).as("推进回合应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+    }
+
+    /** 战役层武器攻击（无 `battleId`）：走 `/campaigns/{id}/actions`。 */
+    private ResponseEntity<Map> campaignAttackWeapon(String token, String campaignId,
+                                                     String actorCc, String targetCc) {
+        return post("/api/campaigns/" + campaignId + "/actions", body(
+                "actionType", "WEAPON_DAMAGE",
+                "actorCampaignCharacterId", actorCc,
+                "targetCampaignCharacterId", targetCc), token);
     }
 
     private ResponseEntity<Map> attackWeapon(World world, Duel duel, String actorCc, String targetCc,

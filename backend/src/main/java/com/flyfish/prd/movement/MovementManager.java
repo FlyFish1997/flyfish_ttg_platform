@@ -1,10 +1,13 @@
 package com.flyfish.prd.movement;
 
+import com.flyfish.prd.building.BuildingEntranceRules;
+import com.flyfish.prd.building.MapBuildingStatuses;
 import com.flyfish.prd.campaignbuff.CampaignBuffDtos;
 import com.flyfish.prd.campaignbuff.CampaignBuffService;
 import com.flyfish.prd.campaignbuff.CampaignBuffTypes;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.map.MapCellTypes;
 import com.flyfish.prd.map.MapDefaults;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -29,6 +32,15 @@ import java.util.Set;
  * 2. {@link #triggerCellBuffs}：按**本战役**已物化的 `T_CAMPAIGN_BUFF`（`target_type = MAP_CELL`）实例行，
  *    把路径经过的格子上的增减益挂到移动者身上（同次移动同一增减益去重、取最大剩余回合）；
  * 3. DTO 在 {@link MovementDtos}（`PathCell` / `TriggeredBuffView` / `MoveResolution`）。
+ *
+ * # （批次 121）新增两条规则
+ *
+ * - **进出建筑必须经过入口**：逐相邻步校验（外→建筑格只允许入口；内→外只允许从入口出楼；
+ *   楼→楼两侧都得是入口，否则 40909 / 40910 / 40911）。判据与 `PositionService` 共用同一份
+ *   {@link BuildingEntranceRules}（不改变站位端点既有行为）；未传 `pathCells` 的最短路径在
+ *   扩展邻居时**跳过非法转移**，回退路径因此也只能从入口进出。
+ * - **最短路径的次级排序**：主口径仍是「体力总消耗最小」；同等总消耗时优先**少斜走**
+ *   （四正邻格优先于四斜），再按行 / 列确定性排序。
  *
  * # 为什么要有这个类（而不是塞进 `BattleService`）
  *
@@ -85,6 +97,7 @@ public class MovementManager {
      * | 4 | 最后一格 = 请求的 `toRowNo/toColNo` | `40000` |
      * | 5 | 路径内不得重复同一格（禁止绕圈刷触发） | `40000` |
      * | 6 | 每格在图内且 `passable = 1` | `40000`（消息点名具体格） |
+     * | 6.5 | 逐相邻步遵守进出建筑规则（外→建筑格必须入口 / 内→外出楼必须从入口 / 楼→楼两侧入口） | `40909` / `40910` / `40911` |
      * | 7 | 路径中任一格不得被**其他角色**占用 | `40913` |
      * | 8 | 体力：总消耗由调用方对照剩余体力（不足 → `40915`，消息带总消耗） | `40915` |
      *
@@ -106,6 +119,7 @@ public class MovementManager {
         }
 
         Map<Long, CellRef> cells = cellsOf(mapId);
+        annotateBuildingCells(mapId, cells);   // （批次 121）寻路 / 路径校验都要按建筑身份判转移
         long targetKey = coordKey(toRow, toCol);
         if (!cells.containsKey(targetKey)) {
             // 目标格不在网格里：与改造前 shortestPathCost 返回 -1 被翻成 40000 同一口径
@@ -119,30 +133,40 @@ public class MovementManager {
                 toRow, toCol, requestedPath);
     }
 
-    /** 未传路径：8 邻 Dijkstra（占位角色不可穿过、不可通行格不可进），与改造前数值逐字一致。 */
+    /**
+     * 未传路径：8 邻 Dijkstra（占位角色不可穿过、不可通行格不可进）。
+     *
+     * <p>（批次 121）主口径「最小体力消耗」不变，新增两处：
+     * <ol>
+     *   <li>次级键「斜走步数少者优先」（同等总消耗时四正邻格优先），再按行 / 列确定性排序；</li>
+     *   <li>建筑进出规则：扩展邻居时跳过非法转移，回退路径也只能从入口进出建筑。</li>
+     * </ol>
+     */
     private MovementDtos.MoveResolution shortestPath(String mapId, Map<Long, CellRef> cells,
                                                      String movingCharacterId,
                                                      int fromRow, int fromCol, long targetKey) {
         long startKey = coordKey(fromRow, fromCol);
         Set<Long> occupied = occupiedOf(mapId, movingCharacterId);
 
-        Map<Long, Integer> best = new HashMap<>();
-        // 路径重建：Dijkstra 只在「找到更便宜的走法」时记前驱，结果确定可重放（与旧实现的 tie 处理一致）
+        Map<Long, SearchBest> best = new HashMap<>();
+        // 路径重建：Dijkstra 只在「找到更优（消耗更低，或同消耗但斜走更少）」时记前驱
         Map<Long, Long> previous = new HashMap<>();
-        PriorityQueue<PathStep> queue = new PriorityQueue<>(Comparator.comparingInt(PathStep::cost));
-        best.put(startKey, 0);
-        queue.add(new PathStep(0, fromRow, fromCol));
+        PriorityQueue<PathStep> queue = new PriorityQueue<>(PathStep.ORDER);
+        best.put(startKey, new SearchBest(0, 0));
+        queue.add(new PathStep(0, 0, fromRow, fromCol));
         while (!queue.isEmpty()) {
             PathStep current = queue.poll();
             long currentKey = coordKey(current.rowNo(), current.colNo());
-            Integer known = best.get(currentKey);
-            if (known == null || current.cost() > known) {
-                continue;   // 已找到更便宜的走法
+            SearchBest known = best.get(currentKey);
+            if (known == null || current.cost() > known.cost()
+                    || (current.cost() == known.cost() && current.diagonalSteps() > known.diagonalSteps())) {
+                continue;   // 已找到更优的走法（同等消耗时斜走更少也算更优）
             }
             if (currentKey == targetKey) {
                 return new MovementDtos.MoveResolution(
                         reconstructPath(previous, startKey, targetKey), current.cost());
             }
+            CellRef fromCell = cells.get(currentKey);
             for (int[] direction : NEIGHBOUR_DIRECTIONS) {
                 int nextRow = current.rowNo() + direction[0];
                 int nextCol = current.colNo() + direction[1];
@@ -151,12 +175,22 @@ public class MovementManager {
                 if (next == null || next.passable() != 1 || occupied.contains(nextKey)) {
                     continue;
                 }
-                int candidate = current.cost() + Math.max(0, next.moveCost());
-                Integer before = best.get(nextKey);
-                if (before == null || candidate < before) {
-                    best.put(nextKey, candidate);
+                // （批次 121）建筑进出规则：非法转移不扩展（回退路径也只能从入口进出）
+                if (!BuildingEntranceRules.allowed(
+                        fromCell == null ? null : fromCell.buildingId(),
+                        fromCell != null && fromCell.entrance(),
+                        next.buildingId(), next.entrance())) {
+                    continue;
+                }
+                boolean diagonal = direction[0] != 0 && direction[1] != 0;
+                int candidateCost = current.cost() + Math.max(0, next.moveCost());
+                int candidateDiagonals = current.diagonalSteps() + (diagonal ? 1 : 0);
+                SearchBest before = best.get(nextKey);
+                if (before == null || candidateCost < before.cost()
+                        || (candidateCost == before.cost() && candidateDiagonals < before.diagonalSteps())) {
+                    best.put(nextKey, new SearchBest(candidateCost, candidateDiagonals));
                     previous.put(nextKey, currentKey);
-                    queue.add(new PathStep(candidate, nextRow, nextCol));
+                    queue.add(new PathStep(candidateCost, candidateDiagonals, nextRow, nextCol));
                 }
             }
         }
@@ -244,6 +278,17 @@ public class MovementManager {
                         "移动路径第 " + (i + 1) + " 格 (" + cell[0] + "," + cell[1] + ") 不可通行");
             }
             staminaCost += Math.max(0, mapCell.moveCost());
+        }
+        // #6.5 （批次 121）建筑进出规则：逐相邻步校验。判据与 PositionService 共用
+        //      BuildingEntranceRules（唯一实现），起点取行动者所在格的建筑身份。
+        CellRef buildingFrom = cells.get(coordKey(fromRow, fromCol));
+        for (int[] cell : path) {
+            CellRef buildingTo = cells.get(coordKey(cell[0], cell[1]));   // #6 已保证非 null 且可通行
+            BuildingEntranceRules.requireAllowed(
+                    buildingFrom == null ? null : buildingFrom.buildingId(),
+                    buildingFrom != null && buildingFrom.entrance(),
+                    buildingTo.buildingId(), buildingTo.entrance());
+            buildingFrom = buildingTo;
         }
         // #7 途经格（含目标）不得被**其他角色**占用
         Set<Long> occupied = occupiedOf(mapId, movingCharacterId);
@@ -350,10 +395,14 @@ public class MovementManager {
     // ==================== 三、地图读取（本图一次查清，不逐格 SQL） ====================
 
     /**
-     * 本图全部格子：坐标键 → `CellRef`（`passable` / `move_cost` / `map_cell_id`）。
+     * 本图全部格子：坐标键 → `CellRef`（`passable` / `move_cost` / `map_cell_id` / 建筑身份）。
      *
      * 一次查回再内存寻路：Dijkstra 每步查库会把一张图变成上百次往返（与旧实现同一手法）。
      * `move_cost` 为空按 {@link MapDefaults#MOVE_COST} 读（历史行，与旧实现一致）。
+     *
+     * <p>（批次 121）再补一次建筑查询：**只算完好落位（INTACT）的非废墟物化格**——
+     * 口径与 {@code PositionService#buildingRefAt}、{@code BattleService} 换章判定一致
+     * （已摧毁 / 已撤下 / 废墟格都不算建筑格）。
      */
     private Map<Long, CellRef> cellsOf(String mapId) {
         Map<Long, CellRef> cells = new HashMap<>();
@@ -365,10 +414,40 @@ public class MovementManager {
                     cells.put(coordKey(rowNo, colNo), new CellRef(
                             rs.getString("map_cell_id"), rs.getInt("passable"),
                             rs.getObject("move_cost", Integer.class) == null
-                                    ? MapDefaults.MOVE_COST : rs.getInt("move_cost")));
+                                    ? MapDefaults.MOVE_COST : rs.getInt("move_cost"),
+                            null, false));
                 },
                 mapId);
         return cells;
+    }
+
+    /**
+     * 本图**完好的非废墟建筑格**：坐标键 → 所属建筑 id + 是否出入口。
+     *
+     * <p>只覆盖 `T_MAP_CELL` 里已存在的坐标（寻路本来就只走那些格）；物化格脏数据里有、
+     * 底色格没有的坐标不参与（走不过去）。
+     */
+    private void annotateBuildingCells(String mapId, Map<Long, CellRef> cells) {
+        jdbc.query("select c.row_no, c.col_no, c.is_entrance, c.cell_type, b.map_building_id"
+                        + " from public.t_map_building b"
+                        + " join public.t_map_building_cell c on c.map_building_id = b.map_building_id"
+                        + " where b.map_id = ? and b.status = ?"
+                        + " order by b.created_at, b.map_building_id, c.row_no, c.col_no",
+                rs -> {
+                    if (MapCellTypes.RUINS.equals(rs.getString("cell_type"))) {
+                        return;   // 规则 4：废墟格不算建筑格
+                    }
+                    long key = coordKey(rs.getInt("row_no"), rs.getInt("col_no"));
+                    CellRef base = cells.get(key);
+                    if (base == null) {
+                        return;   // 没有底色格：寻路不走它，不补
+                    }
+                    cells.put(key, new CellRef(base.mapCellId(), base.passable(), base.moveCost(),
+                            rs.getString("map_building_id"),
+                            rs.getObject("is_entrance", Integer.class) != null
+                                    && rs.getObject("is_entrance", Integer.class) == 1));
+                },
+                mapId, MapBuildingStatuses.INTACT);
     }
 
     /** 本图上「在图中」的其它角色坐标（排除移动者自己；起点不算被占，与旧实现一致）。 */
@@ -417,11 +496,31 @@ public class MovementManager {
         return ((long) rowNo << 32) | (colNo & 0xffffffffL);
     }
 
-    /** Dijkstra 队列里的一步：已累计消耗 + 所在格。 */
-    private record PathStep(int cost, int rowNo, int colNo) {
+    /**
+     * Dijkstra 队列里的一步：已累计消耗 + **斜走步数** + 所在格（批次 121 起斜走参与次级排序）。
+     *
+     * <p>排序 = 消耗升序 → 斜走步数升序（同消耗时四正优先）→ 行 / 列（确定性）。
+     * 邻居表本来就把四正方向放在四斜前面，这个排序再保证「先发现的不一定更优」时也能纠正。
+     */
+    private record PathStep(int cost, int diagonalSteps, int rowNo, int colNo) {
+
+        static final Comparator<PathStep> ORDER = Comparator
+                .comparingInt(PathStep::cost)
+                .thenComparingInt(PathStep::diagonalSteps)
+                .thenComparingInt(PathStep::rowNo)
+                .thenComparingInt(PathStep::colNo);
     }
 
-    /** 一格的寻路 / 触发所需列（`map_cell_id` 只在触发时用）。 */
-    private record CellRef(String mapCellId, int passable, int moveCost) {
+    /** Dijkstra 的已知最优（消耗, 斜走步数）——次级键只在消耗相同时比较。 */
+    private record SearchBest(int cost, int diagonalSteps) {
+    }
+
+    /**
+     * 一格的寻路 / 触发所需列（`map_cell_id` 只在触发时用）。
+     * 批次 121 起带建筑身份：`buildingId` 非空 = 这一格属于某栋**完好落位的非废墟**建筑；
+     * `entrance` = 它是不是那栋楼的出入口格。
+     */
+    private record CellRef(String mapCellId, int passable, int moveCost,
+                           String buildingId, boolean entrance) {
     }
 }

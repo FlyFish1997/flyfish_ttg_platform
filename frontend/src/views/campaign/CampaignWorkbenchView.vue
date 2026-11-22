@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ApiError } from '../../api/client'
@@ -148,6 +148,51 @@ const shopMode = computed(() => !isPlayerMode.value)
 const loading = ref(false)
 const errorText = ref('')
 const board = ref<CampaignBoardView | null>(null)
+
+/**
+ * （批次 121 / 用户反馈第 1 条）行动记录与桌面**同一行等高**。
+ *
+ * 实现方式：量**画布卡片**的实际高度，给行动记录卡片写内联 `height`。
+ * 为什么不用纯 CSS（`align-items: stretch` + `height: 0/min-height: 100%` 或 `contain: size`）：
+ * 实测会让 Element Plus 的 `v-loading` 遮罩 / 卡片尺寸进入抖动，点击按钮时遮罩一直拦截指针事件。
+ * 这里用 ResizeObserver 跟着画布卡片的高度走，日志卡内容区自己滚动。
+ */
+const canvasCardRef = ref<{ $el?: HTMLElement } | null>(null)
+const logCardHeight = ref<number | null>(null)
+const isWideLayout = ref(true)
+let canvasResizeObserver: ResizeObserver | null = null
+
+function syncLogCardHeight(): void {
+  if (!isWideLayout.value) {
+    logCardHeight.value = null
+    return
+  }
+  const el = (canvasCardRef.value as { $el?: HTMLElement } | null)?.$el
+  if (!el) {
+    logCardHeight.value = null
+    return
+  }
+  const height = Math.round(el.getBoundingClientRect().height)
+  logCardHeight.value = height > 0 ? height : null
+}
+
+function observeCanvasCard(): void {
+  canvasResizeObserver?.disconnect()
+  canvasResizeObserver = null
+  const el = (canvasCardRef.value as { $el?: HTMLElement } | null)?.$el
+  if (el && typeof ResizeObserver !== 'undefined') {
+    canvasResizeObserver = new ResizeObserver(() => syncLogCardHeight())
+    canvasResizeObserver.observe(el)
+  }
+  syncLogCardHeight()
+}
+
+function onWindowResize(): void {
+  isWideLayout.value = window.innerWidth > 1280
+  syncLogCardHeight()
+}
+
+watch(board, () => void nextTick(observeCanvasCard))
 
 /**
  * **章节选择器的值**（契约 §64.2 / §82，批次 85 D107）。
@@ -841,10 +886,19 @@ const actorOperable = computed(() => {
 })
 
 /**
- * 攻击（武器伤害）：看**目标**——本场参战者里除自己外，**切比雪夫距离 ≤ 已装备武器攻击距离**
- * 的还有没有（契约 §60.1 第 4 条；空手 = 1 格）。
+ * 武器攻击「每回合最多一次」的提示文案（批次 121 / 用户反馈第 4 条）。
+ *
+ * 与后端拒绝时的 message 同一口径（后端第二次直接 `400 / 40000`），前端只是**防呆**。
  */
-const canAttack = computed(() => actorOperable.value && attackTargetCandidates.value.length > 0)
+const ATTACK_ONCE_HINT = '本回合已经进行过武器攻击（每回合最多一次）'
+
+/**
+ * 攻击（武器伤害）：三个条件同时成立才可点——面板行动者可操作、攻击距离内有目标
+ * （契约 §60.1 第 4 条；空手 = 1 格）、**本回合还没进行过武器攻击**（批次 121）。
+ */
+const canAttack = computed(
+  () => actorOperable.value && attackTargetCandidates.value.length > 0 && !weaponUsedThisRound.value
+)
 
 /**
  * 对话（SAY）：**不再要求邻格**（修，冒烟第 85 条实测复现）。
@@ -1932,6 +1986,28 @@ const actionRows = computed(() =>
       timeLabel: fmtTime(action.createdAt)
     }))
 )
+
+/**
+ * 本回合**已经进行过武器攻击**吗（批次 121 / 用户反馈第 4 条：一回合最多一次）？
+ *
+ * 判据与后端逐字一致：`actionRows` 里存在
+ * `roundNo === 当前战役回合 && actorCampaignCharacterId === 当前行动者 && actionType === 'WEAPON_DAMAGE'`
+ * 的一行。数据源就是本页**已经加载**的行动流水（`loadActions`），所以切章 / 换人 /
+ * 回合推进后重拉即自动恢复，不需要额外状态。
+ */
+const weaponUsedThisRound = computed(() => {
+  const roundNo = boardRoundNo.value
+  const actorId = actorCampaignCharacterId.value
+  if (roundNo === null || !actorId) {
+    return false
+  }
+  return actionRows.value.some(
+    (row) =>
+      row.roundNo === roundNo &&
+      row.actorCampaignCharacterId === actorId &&
+      row.actionType === 'WEAPON_DAMAGE'
+  )
+})
 
 /** 角色状态行（位置 / 战斗状态 / 是否我的）。 */
 const characterRows = computed(() =>
@@ -3196,11 +3272,17 @@ function onWindowKeydown(event: KeyboardEvent): void {
 onMounted(() => {
   window.addEventListener('click', onWindowClick)
   window.addEventListener('keydown', onWindowKeydown)
+  isWideLayout.value = window.innerWidth > 1280
+  window.addEventListener('resize', onWindowResize)
+  void nextTick(observeCanvasCard)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('click', onWindowClick)
   window.removeEventListener('keydown', onWindowKeydown)
+  window.removeEventListener('resize', onWindowResize)
+  canvasResizeObserver?.disconnect()
+  canvasResizeObserver = null
 })
 
 async function doItemUse(): Promise<void> {
@@ -3336,6 +3418,12 @@ async function doSkillCast(): Promise<void> {
 async function doWeaponDamage(): Promise<void> {
   const actorId = actorCampaignCharacterId.value
   if (!actorId) {
+    return
+  }
+  // 批次 121 / 用户反馈第 4 条：一回合最多一次武器攻击（后端同样拒绝 400 / 40000）
+  if (weaponUsedThisRound.value) {
+    panelError.value = ATTACK_ONCE_HINT
+    ElMessage.warning(ATTACK_ONCE_HINT)
     return
   }
   if (!selectedTargetId.value) {
@@ -3881,7 +3969,7 @@ const actionLogEmptyText = computed(() => {
         画布卡片带 `data-chapter-no`：批次 64 冒烟用它断言"切章真的切了"（批次 85 起 = 本次展示的地图所在章节）。
         3D / 2D 两个渲染器内部也各自在 `<canvas>` 上公布同一个属性（冒烟选哪个渲染器都能读）。
       -->
-      <el-card class="canvas-card" data-testid="board-canvas-card" :data-chapter-no="boardChapterNo ?? ''">
+      <el-card ref="canvasCardRef" class="canvas-card" data-testid="board-canvas-card" :data-chapter-no="boardChapterNo ?? ''">
         <template #header>
           <div class="card-head">
             <span>{{ board.mapName ?? '地图' }}</span>
@@ -3953,7 +4041,13 @@ const actionLogEmptyText = computed(() => {
 
       <!-- 右侧行动面板：按「当前行动者是否属于我」启用 -->
       <!-- ---------------- 底部行动记录（§54.4 GET /actions） ---------------- -->
-      <el-card v-if="board" v-loading="actionsLoading" class="log-card">
+      <el-card
+        v-if="board"
+        v-loading="actionsLoading"
+        class="log-card"
+        data-testid="board-action-log-card"
+        :style="isWideLayout && logCardHeight ? { height: `${logCardHeight}px` } : undefined"
+      >
         <template #header>
           <div class="card-head">
             <span data-testid="board-action-log-title">行动记录</span>
@@ -4083,11 +4177,22 @@ const actionLogEmptyText = computed(() => {
           <el-button
             :type="mode === 'attack' ? 'primary' : 'default'"
             :disabled="!canAttack"
+            :title="weaponUsedThisRound ? ATTACK_ONCE_HINT : ''"
             data-testid="board-attack-button"
             @click="setMode('attack')"
           >
             攻击
           </el-button>
+          <!-- 批次 121 / 用户反馈第 4 条：本回合已打过 → 按钮禁用并说明原因（防呆，不是判定） -->
+          <el-text
+            v-if="weaponUsedThisRound"
+            class="attack-used-hint"
+            size="small"
+            type="warning"
+            data-testid="board-attack-used-hint"
+          >
+            {{ ATTACK_ONCE_HINT }}
+          </el-text>
           <el-button
             :type="mode === 'say' ? 'primary' : 'default'"
             :disabled="!canSay"
@@ -4864,6 +4969,11 @@ const actionLogEmptyText = computed(() => {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
   gap: 14px;
+  /*
+   * 批次 121 / 用户反馈第 1 条：**行动记录与桌面同一行等高**。
+   * 高度由脚本实测画布卡片后写内联 `height`（见 `syncLogCardHeight`）；这里保持 start，
+   * 不让纯 CSS 拉伸把 Element Plus 的 loading 遮罩尺寸带进抖动。
+   */
   align-items: start;
 }
 /* 桌面：左上（主区） */
@@ -4877,7 +4987,18 @@ const actionLogEmptyText = computed(() => {
   grid-column: 2;
   grid-row: 1;
   order: 2;
-  max-height: 640px;
+  /*
+   * 高度来自模板内联 style（脚本量画布卡片得到）；本卡只负责「撑满给定高度 + 内容区滚动」。
+   * 不写 `height: 0/min-height: 100%`、也不写 `contain: size`：实测这两种纯 CSS 等高写法会让
+   * Element Plus 的 v-loading 遮罩尺寸抖动，点击按钮时遮罩一直拦截指针事件（批次 121 冒烟实测）。
+   */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.board-grid .log-card :deep(.el-card__body) {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
 }
 /* 行动面板等四面板：下方整行 */
@@ -4897,7 +5018,14 @@ const actionLogEmptyText = computed(() => {
   .board-grid .log-card {
     grid-column: 1;
     grid-row: 2;
+    /* 窄屏折行成单列：回到「按内容高度 + 封顶 320px」，不参与等高 */
+    display: block;
+    height: auto !important;
     max-height: 320px;
+    overflow-y: auto;
+  }
+  .board-grid .log-card :deep(.el-card__body) {
+    overflow: visible;
   }
   .board-grid .panel-card {
     grid-row: 3;
@@ -4953,6 +5081,10 @@ const actionLogEmptyText = computed(() => {
   flex-direction: column;
   gap: 8px;
   margin-bottom: 12px;
+}
+/* 批次 121：「本回合已经进行过武器攻击」提示占整行（.panel-actions 是两列网格） */
+.attack-used-hint {
+  grid-column: 1 / -1;
 }
 .w-full {
   width: 100%;

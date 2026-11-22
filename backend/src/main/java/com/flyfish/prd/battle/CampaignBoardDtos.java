@@ -248,7 +248,10 @@ public final class CampaignBoardDtos {
             Integer maxSpiritPoint,
             /** 职业点（空 → 0）。 */
             Integer professionPoint,
-            /** 职业点上限（推导值：`等级 × 10`，等级空按 0；与战斗侧 `professionCap` 同一公式）。 */
+            /**
+             * 职业点上限（推导值：`floor(max(0, 职业等级) / 10) + 1`，职业等级空 / 负按 0 → 下限 1；
+             * 批次 121 起入参改为**职业等级**；与战斗侧 `professionCap` 同一公式实现）。
+             */
             Integer maxProfessionPoint,
             /** 心灵点（空 → 0）。 */
             Integer mindPoint,

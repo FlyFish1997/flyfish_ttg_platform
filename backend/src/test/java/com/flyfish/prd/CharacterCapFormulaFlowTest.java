@@ -45,6 +45,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | `equippedItemOnlyCountsWhileEquipped` | 物品只有装备才计入；装备 / 卸下 / 移除 → 重算 |
  * | `nullLevelAndProfessionLevelCountAsZero` | 等级空按 0（公式与心灵点上限同一读法） |
  * | `mindCapIsLevelDividedByTenFloored` | 心灵点上限 = floor(等级 / 10)（9 / 10 / 19 / 20 → 0 / 1 / 1 / 2，恒非空） |
+ * | `professionCapIsFloorProfessionLevelOverTenPlusOne` | 职业点上限 = floor(职业等级 / 10) + 1（0 / 9 / 10 / 19 / 20 → 1 / 1 / 2 / 2 / 3；**入参是职业等级**） |
  * | `levelUpAndAllocationRecomputeCaps` | 升级 / 加点两个落点（实际卡侧） |
  * | `npcNumericEditRecomputesCaps` | NPC 编辑数值落点（同一请求改种族 + 属性用**新**族值） |
  * | `noProfessionIgnoresLeftoverProfessionLevel` | **无职业时职业等级项按 0**，与行动点上限同一判据（批次 100 修独立验证 P3-2） |
@@ -300,29 +301,51 @@ class CharacterCapFormulaFlowTest extends AbstractApiTest {
         assertCaps(shop, cardId, 40, 40, "等级 20：2×10 + 20");
     }
 
-    // ==================== 八点五、职业点上限 = 等级 × 10 ====================
+    // ==================== 八点五、职业点上限 = floor(职业等级 / 10) + 1 ====================
 
     /**
-     * 职业点上限 = `等级 × 10 + 天赋修正 + 物品修正`（业务规则 **§4.2 / Q-09**），
-     * 两项修正当前恒 **0**，所以就是 `等级 × 10`；下限 0，等级 NULL / 负按 0（契约 §88.2）。
+     * 职业点上限 = `floor(max(0, 职业等级) / 10) + 1`（批次 121 用户口径修订；业务规则 **§4.2 / Q-09**）。
+     *
+     * <p>**入参是「职业等级」，不是角色等级**：职业等级 NULL / 负按 0 → 上限 **1**（下限来自 `+ 1`）。
+     * 边界逐点钉住：0 → 1、9 → 1、10 → 2、19 → 2、20 → 3；最后把**角色等级**改成 20，
+     * 证明它不参与公式（旧实现「等级 × 10」在这里必红）。
      *
      * <p>为什么钉在角色详情视图上：2026-11-13 用户要求详情页显示「职业点 当前 / 上限」——
-     * 之前只有当前值，看不出「这一级最多能有多少」。回满的落点仍由战斗 / 战役回合测试覆盖。
+     * 之前只有当前值，看不出「还能发多少」。回满的落点由战斗 / 战役回合测试覆盖
+     * （{@code BattleTurnFlowTest} / {@code BattleFlowTest}）。
      */
     @Test
-    void professionCapIsLevelTimesTen() {
-        String shop = createShopAndLogin("it_b98_prof_" + suffix);
-        String cardId = createNpc(shop, "职业点卡", body(
-                "level", 3, "strength", 2, "constitution", 2, "spirit", 2, "agility", 2, "charm", 2));
-        assertThat(getNpc(shop, cardId).get("maxProfessionPoint")).as("等级 3 → 30").isEqualTo(30);
+    void professionCapIsFloorProfessionLevelOverTenPlusOne() {
+        String admin = createUserAndLogin("it_b121_profadm_" + suffix, Roles.ADMIN);
+        String shop = createShopAndLogin("it_b121_prof_" + suffix);
+        String professionId = createProfession(admin, "职业点上限职业");
+        String cardId = createNpc(shop, "职业点上限卡", body(
+                "professionId", professionId,
+                "level", 1,
+                "strength", 3, "constitution", 2, "spirit", 2, "agility", 2, "charm", 1));
 
-        editOk(shop, cardId, body("level", 19));
-        assertThat(getNpc(shop, cardId).get("maxProfessionPoint")).as("等级 19 → 190").isEqualTo(190);
+        // 职业等级空（NULL）按 0 → floor(0 / 10) + 1 = 1
+        assertThat(getNpc(shop, cardId).get("maxProfessionPoint"))
+                .as("职业等级空按 0 → 0 / 10 + 1 = 1").isEqualTo(1);
 
-        // 等级 NULL 按 0：另建一张没给等级的卡（列仍 NULL）
-        String noLevel = createNpc(shop, "没给等级卡", body(
-                "strength", 2, "constitution", 5, "spirit", 3, "agility", 0, "charm", 0));
-        assertThat(getNpc(shop, noLevel).get("maxProfessionPoint")).as("等级空按 0 → 0").isEqualTo(0);
+        assertProfessionCap(shop, cardId, 0, 1);
+        assertProfessionCap(shop, cardId, 9, 1);
+        assertProfessionCap(shop, cardId, 10, 2);
+        assertProfessionCap(shop, cardId, 19, 2);
+        assertProfessionCap(shop, cardId, 20, 3);
+
+        // 公式只看职业等级：改角色等级（20）不改上限（仍是 3）
+        editOk(shop, cardId, body("level", 20));
+        assertThat(getNpc(shop, cardId).get("maxProfessionPoint"))
+                .as("角色等级不参与职业点上限公式").isEqualTo(3);
+    }
+
+    /** 改职业等级并断言职业点上限（视图；视图与库同源由本类其它用例覆盖）。 */
+    private void assertProfessionCap(String shopToken, String cardId, int professionLevel, int expected) {
+        editOk(shopToken, cardId, body("professionLevel", professionLevel));
+        assertThat(getNpc(shopToken, cardId).get("maxProfessionPoint"))
+                .as("职业等级 %s → floor(%s / 10) + 1 = %s", professionLevel, professionLevel, expected)
+                .isEqualTo(expected);
     }
 
     // ==================== 九、落点：升级 / 加点（实际卡） ====================

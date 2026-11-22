@@ -107,7 +107,9 @@ export function reachableCells(options: ReachableOptions): ReachableResult {
     const [rowNo, colNo] = queue[head]
     head += 1
     const base = cost.get(cellKey(rowNo, colNo)) ?? 0
-    // 8 邻（§60.1）：四正 + 四斜；斜走消耗同样只算「进入目标格」的 moveCost
+    // 8 邻（§60.1）：四正 + 四斜；斜走消耗同样只算「进入目标格」的 moveCost。
+    // 批次 121：**可达集合与累计消耗不变**——「同消耗时四正优先」只作用于 `findPath`
+    // 的次级键（路径决策），不改变哪些格可达、代价多少。
     const neighbours: Array<[number, number]> = [
       [rowNo - 1, colNo],
       [rowNo + 1, colNo],
@@ -235,11 +237,25 @@ export interface PathOptions {
  * - 被占格（`blocked`）不可进入——与移动的 `40913` 互斥口径一致；
  * - 返回 `{path, cost}`：`path` **不含起点**、最后一项是目标；`cost` 是累计消耗。
  *   起点 = 目标时返回 `{path: [], cost: 0}`；**没有路径**（含目标不可进入 / 越界）返回 `null`。
+ * - **同消耗时四正优先**（批次 121）：总消耗相同的两条路里，**斜走步数更少**者优先，
+ *   再按「行 → 列」确定性决胜；**总消耗更低者仍然优先**（见下节「次级排序」）。
  *
  * ## 为什么是 Dijkstra 而不是 BFS
  *
  * `moveCost` 可以是 0~99 的任意值（梯度地形 / 0 权格），边权不全是 1；普通 BFS 只在
  * 「边权全相同」时成立。这里用 **Dijkstra + 二叉堆**（非负权，0 权也正确）。
+ *
+ * ## 次级排序：总消耗相同 → 少斜走（四正优先，批次 121）
+ *
+ * 用户口径：**斜走不该在同价时与四正抢路线**——两条路径的**累计消耗完全相同**时，优先
+ * **斜走步数更少**的那条（「行列都变」的步数更少）；斜走步数也相同才按「行 → 列」确定性
+ * 决胜（同一张图每次都给同一条路径）。**总消耗更低者仍然优先**：四正优先只是同价决胜键，
+ * 绝不会选一条更贵的路。
+ *
+ * 实现口径：Dijkstra 的距离是二元组 `(cost, diagSteps)`，按**字典序**比较（边权
+ * `(moveCost, 0|1)` 两个分量都非负 → 二元组上的 Dijkstra 仍成立）；`cost` 相同而
+ * `diagSteps` 更少的松弛会覆盖旧值。所以本函数与 {@link reachableCells} 的**可达集合 /
+ * 累计消耗完全一致**，变的只是同价时的走法。
  *
  * ## 体力不在这里判
  *
@@ -280,10 +296,13 @@ export function findPath(options: PathOptions): PathResult | null {
   }
 
   const dist = new Map<string, number>()
+  /** 次级键：走到该格的**斜走步数**（只用于同消耗决胜，不参与累计消耗）。 */
+  const diagSteps = new Map<string, number>()
   const prev = new Map<string, string>()
-  const heap: Array<{ key: string; rowNo: number; colNo: number; cost: number }> = []
+  const heap: Array<{ key: string; rowNo: number; colNo: number; cost: number; diag: number }> = []
   dist.set(startKey, 0)
-  heapPush(heap, { key: startKey, rowNo: startRow, colNo: startCol, cost: 0 })
+  diagSteps.set(startKey, 0)
+  heapPush(heap, { key: startKey, rowNo: startRow, colNo: startCol, cost: 0, diag: 0 })
 
   while (heap.length > 0) {
     const current = heapPop(heap)
@@ -291,7 +310,13 @@ export function findPath(options: PathOptions): PathResult | null {
       break
     }
     const known = dist.get(current.key)
-    if (known === undefined || current.cost > known) {
+    const knownDiag = diagSteps.get(current.key)
+    if (
+      known === undefined ||
+      current.cost > known ||
+      // 同消耗但斜走更多 → 已被更优（四正优先）的松弛取代，同样是过期项
+      (current.cost === known && knownDiag !== undefined && current.diag > knownDiag)
+    ) {
       continue // 堆里的过期项
     }
     if (current.key === targetKey) {
@@ -321,13 +346,20 @@ export function findPath(options: PathOptions): PathResult | null {
         continue
       }
       const next = current.cost + Math.max(0, cell?.moveCost ?? DEFAULT_MOVE_COST)
+      // 次级键（批次 121）：本步行列都变 = 斜走一步；同消耗时优先斜走更少的走法
+      const nextDiag = current.diag + (nr !== current.rowNo && nc !== current.colNo ? 1 : 0)
       const seen = dist.get(key)
-      if (seen !== undefined && seen <= next) {
+      const seenDiag = diagSteps.get(key)
+      if (
+        seen !== undefined &&
+        (seen < next || (seen === next && seenDiag !== undefined && seenDiag <= nextDiag))
+      ) {
         continue
       }
       dist.set(key, next)
+      diagSteps.set(key, nextDiag)
       prev.set(key, current.key)
-      heapPush(heap, { key, rowNo: nr, colNo: nc, cost: next })
+      heapPush(heap, { key, rowNo: nr, colNo: nc, cost: next, diag: nextDiag })
     }
   }
 
@@ -350,13 +382,19 @@ export function findPath(options: PathOptions): PathResult | null {
   return { path: reversed, cost: total }
 }
 
-/** 最小堆：按 `cost` 升序，`cost` 相同按「行 → 列」稳定排序（同一张图每次给同一条路径）。 */
+/**
+ * 最小堆的序：`cost` 升序 → **斜走步数**升序（四正优先，批次 121）→「行 → 列」稳定排序
+ * （同一张图每次给同一条路径）。
+ */
 function heapLess(
-  a: { rowNo: number; colNo: number; cost: number },
-  b: { rowNo: number; colNo: number; cost: number }
+  a: { rowNo: number; colNo: number; cost: number; diag: number },
+  b: { rowNo: number; colNo: number; cost: number; diag: number }
 ): boolean {
   if (a.cost !== b.cost) {
     return a.cost < b.cost
+  }
+  if (a.diag !== b.diag) {
+    return a.diag < b.diag
   }
   if (a.rowNo !== b.rowNo) {
     return a.rowNo < b.rowNo
@@ -366,8 +404,8 @@ function heapLess(
 
 /** 往二叉堆里压入一项（原地修改）。 */
 function heapPush(
-  heap: Array<{ key: string; rowNo: number; colNo: number; cost: number }>,
-  entry: { key: string; rowNo: number; colNo: number; cost: number }
+  heap: Array<{ key: string; rowNo: number; colNo: number; cost: number; diag: number }>,
+  entry: { key: string; rowNo: number; colNo: number; cost: number; diag: number }
 ): void {
   heap.push(entry)
   let index = heap.length - 1
@@ -385,13 +423,13 @@ function heapPush(
 
 /** 弹出最小项（空堆返回 `undefined`）。 */
 function heapPop(
-  heap: Array<{ key: string; rowNo: number; colNo: number; cost: number }>
-): { key: string; rowNo: number; colNo: number; cost: number } | undefined {
+  heap: Array<{ key: string; rowNo: number; colNo: number; cost: number; diag: number }>
+): { key: string; rowNo: number; colNo: number; cost: number; diag: number } | undefined {
   if (heap.length === 0) {
     return undefined
   }
   const top = heap[0]
-  const last = heap.pop() as { key: string; rowNo: number; colNo: number; cost: number }
+  const last = heap.pop() as { key: string; rowNo: number; colNo: number; cost: number; diag: number }
   if (heap.length > 0) {
     heap[0] = last
     let index = 0

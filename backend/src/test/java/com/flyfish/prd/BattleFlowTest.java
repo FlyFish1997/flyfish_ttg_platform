@@ -911,14 +911,15 @@ class BattleFlowTest extends AbstractApiTest {
 
     /**
      * §3.5「每回合回满」：`round_no + 1`，体力点与职业点回满到**上限公式**
-     * （体力 = 等级×2 + 敏捷修正；职业 = 等级×10；本批天赋 / 物品修正为 0）；
+     * （体力 = 等级×2 + 敏捷修正；职业点 = `floor(职业等级 / 10) + 1`，批次 121 起；
+     * 两张夹具卡都没有职业 → 职业等级空按 0 → 上限 1）；
      * **心灵点不回满**（店家手动发放）。
      */
     @Test
     void roundBoundaryRefillsStaminaAndProfessionPointsButNotMindPoints() {
         World world = newWorld();
         Duel duel = newDuel(world, 18);
-        // 等级 3、敏捷 4 → 体力上限 = 3×2 + 4 = 10；职业点上限 = 3×10 = 30
+        // 等级 3、敏捷 4 → 体力上限 = 3×2 + 4 = 10；职业点上限 = floor(职业等级空按 0 / 10) + 1 = 1
         setCharacter(duel.actorCharacter(), 3, 0, 0, 0, 4, 0, 10, 0, 0);
         jdbc.update("update public.t_character set mind_point = 7 where character_id = ?", duel.actorCharacter());
         setCharacter(duel.targetCharacter(), 2, 0, 0, 0, 1, 0, 10, 0, 0);
@@ -931,7 +932,7 @@ class BattleFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject("select max_stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.actorCharacter())).as("上限落点列与公式一致").isEqualTo(10);
         assertThat(jdbc.queryForObject("select profession_point from public.t_character where character_id = ?",
-                Integer.class, duel.actorCharacter())).isEqualTo(30);
+                Integer.class, duel.actorCharacter())).as("职业点上限 = floor(0 / 10) + 1 = 1").isEqualTo(1);
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.targetCharacter())).as("全体参战者都回满").isEqualTo(5);
         assertThat(jdbc.queryForObject("select mind_point from public.t_character where character_id = ?",
@@ -940,12 +941,13 @@ class BattleFlowTest extends AbstractApiTest {
 
     /**
      * **`level` 为 NULL 一律按 0**（批次 95 / 契约 §88.2：原「NULL 按 1 读」已废止）——
-     * 于是职业点上限 = `0 × 10 = 0`，体力上限 = `0 × 2 + 敏捷 4 = 4`。
+     * 体力上限 = `0 × 2 + 敏捷 4 = 4`；职业点上限看的是**职业等级**（批次 121 起），
+     * 夹具卡无职业 → 职业等级空按 0 → `floor(0 / 10) + 1 = 1`（不再是 `等级 × 10`）。
      *
      * 本批不再区分「等级未初始化（NULL）」与「等级真的是 0」。
      */
     @Test
-    void nullLevelMeansZeroForProfessionPointCap() {
+    void nullLevelMeansZeroForStaminaAndBaseOneForProfessionCap() {
         World world = newWorld();
         Duel duel = newDuel(world, 23);
         jdbc.update("update public.t_character set level = null, agility = 4, stamina_point = 1,"
@@ -954,7 +956,8 @@ class BattleFlowTest extends AbstractApiTest {
         data(post("/api/battles/" + duel.battleId() + "/rounds/next", null, world.token()));
 
         assertThat(jdbc.queryForObject("select profession_point from public.t_character where character_id = ?",
-                Integer.class, duel.actorCharacter())).as("level 空按 0 → 上限 0×10").isEqualTo(0);
+                Integer.class, duel.actorCharacter())).as("无职业 → 职业等级空按 0 → 上限 floor(0 / 10) + 1 = 1")
+                .isEqualTo(1);
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.actorCharacter())).as("体力上限 = 0×2 + 敏捷 4 = 4").isEqualTo(4);
     }

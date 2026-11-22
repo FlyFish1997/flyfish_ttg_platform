@@ -193,7 +193,8 @@ class BattleTurnFlowTest extends AbstractApiTest {
      *
      * 的口径变更：**行动本身不推进回合**（一回合可多动作），推进只由 `END_TURN` 触发。
      *
-     * 体力上限 = 等级 3 × 2 + 敏捷 4 = 10；职业点上限 = 3 × 10 = 30（§3.5，天赋 / 物品修正为 0）。
+     * 体力上限 = 等级 3 × 2 + 敏捷 4 = 10；职业点上限 = floor(职业等级 / 10) + 1——
+     * 无职业（职业等级空按 0）→ **1**（批次 121 公式修订；与本类角色等级 3 无关）。
      */
     @Test
     void autoAdvancesRoundAndRefillsWhenEveryActorHasActed() {
@@ -222,7 +223,7 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.actorCharacter())).as("体力回满到 3×2+4 = 10").isEqualTo(10);
         assertThat(jdbc.queryForObject("select profession_point from public.t_character where character_id = ?",
-                Integer.class, duel.actorCharacter())).as("职业点回满到 3×10 = 30").isEqualTo(30);
+                Integer.class, duel.actorCharacter())).as("职业点回满到 floor(0 / 10) + 1 = 1（无职业）").isEqualTo(1);
         assertThat(jdbc.queryForObject("select stamina_point from public.t_character where character_id = ?",
                 Integer.class, duel.targetCharacter())).as("全体回满（上限 2×2+1 = 5）").isEqualTo(5);
         assertThat(jdbc.queryForObject("select remaining_rounds from public.t_battle_buff where battle_id = ?",
@@ -686,6 +687,8 @@ class BattleTurnFlowTest extends AbstractApiTest {
                 duel.targetCc(), weaponRowId), HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
 
         // 空手 = 1：邻格放行、距离 2 → 40949
+        // （批次 121）每角色每战役回合最多一次武器攻击：上面长枪那一击已用掉本回合，先推进一回合。
+        nextRound(world.token(), duel.battleId());
         moveTargetTo(world, duel, 1, 2);
         assertThat(weaponAttack(world.token(), duel.battleId(), duel.actorCc(),
                 duel.targetCc(), null).getStatusCode()).as("空手邻格放行").isEqualTo(HttpStatus.OK);
@@ -1424,6 +1427,12 @@ class BattleTurnFlowTest extends AbstractApiTest {
     private int actionCount(String battleId) {
         return jdbc.queryForObject("select count(*) from public.t_campaign_action where battle_id = ?",
                 Integer.class, battleId);
+    }
+
+    /** 推进一个战役回合（走真实端点 `POST /api/battles/{id}/rounds/next`）。 */
+    private void nextRound(String token, String battleId) {
+        ResponseEntity<Map> resp = post("/api/battles/" + battleId + "/rounds/next", null, token);
+        assertThat(resp.getStatusCode()).as("推进回合应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
     }
 
     private Integer roundNoOf(String battleId) {

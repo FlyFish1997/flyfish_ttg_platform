@@ -368,7 +368,8 @@ public final class CharacterDtos {
      * <p>（批次 96，契约 §89.3；批次 105 起改公式）再追加**心灵点上限 1 项**：`maxMindPoint`（推导值不建列，恒非空 ≥ 0）。
      * 唯一公式实现在 {@code CharacterCapService#mindCapOf}，同样由 `viewOf` 算好传进来。
      *
-     * <p>（批次 98）末尾再追加**职业点上限 1 项**：`maxProfessionPoint`（推导值不建列，恒非空、下限 0）。
+     * <p>（批次 98）末尾再追加**职业点上限 1 项**：`maxProfessionPoint`（推导值不建列，恒非空；
+     * 批次 121 起公式 = `floor(max(0, 职业等级) / 10) + 1`，下限 **1**）。
      * 唯一公式实现在 {@code CharacterCapService#professionCapOf}；加它是因为角色卡详情要显示
      * 「职业点 当前 / 上限」——之前界面只有当前值，看不出「还能发多少」。
      */
@@ -434,9 +435,9 @@ public final class CharacterDtos {
              */
             Integer maxMindPoint,
             /**
-             * 职业点上限（**推导值、不落库**，恒非空，下限 0）：
-             * `等级 × 10 + 天赋修正 + 物品修正`（业务规则 **§4.2 / Q-09**；两项修正当前恒 **0**，
-             * 与战斗侧 / 战役桌面侧同一个式子）；等级 NULL / 负按 **0**（契约 §88.2）。
+             * 职业点上限（**推导值、不落库**，恒非空，下限 **1**）：
+             * `floor(max(0, 职业等级) / 10) + 1`（批次 121 用户口径修订；业务规则 **§4.2 / Q-09**）。
+             * **入参是职业等级，不是角色等级**；职业等级 NULL / 负按 **0** → 上限 1。
              *
              * <p>唯一公式实现在 {@code CharacterCapService#professionCapOf}，由
              * {@code CharacterService#viewOf} 算好传进来——DTO 不碰数据库，保持纯形状。

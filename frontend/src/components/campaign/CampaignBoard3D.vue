@@ -228,6 +228,28 @@ const PORTRAIT_OFFSET_X = 0
 const worldWidth = computed(() => Math.max(1, props.colCount))
 const worldDepth = computed(() => Math.max(1, props.rowCount))
 
+/**
+ * 生效建筑里的**入口格**（批次 121 / 用户反馈第 2 条：桌面要显著标出入口）。
+ *
+ * 数据源与后端 MOVE 的建筑入口规则**同一份**（`/board.buildings[].cells[].isEntrance`）。
+ * 这里只负责画标记 + 在画布上公布 `data-entrance-count`（只读标尺，不参与任何业务判定）：
+ * 前端**不重复判定**进出建筑（后端 40909 / 40910 / 40911），所以漏画/多画只影响可读性。
+ */
+const entranceCells = computed<Array<{ rowNo: number; colNo: number }>>(() => {
+  const list: Array<{ rowNo: number; colNo: number }> = []
+  for (const building of props.buildings ?? []) {
+    for (const cell of building.cells ?? []) {
+      if (cell.isEntrance === 1) {
+        list.push({ rowNo: cell.rowNo, colNo: cell.colNo })
+      }
+    }
+  }
+  return list
+})
+
+/** 入口格数量（模板公布到 `data-entrance-count`；冒烟据此断言 3D 真画了入口）。 */
+const entranceCount = computed(() => entranceCells.value.length)
+
 // ---------- 坐标换算（与 2D 版本一致） ----------
 
 /** 行列 → 世界坐标（格中心；第 0 行在 -Z 远端）。 */
@@ -253,6 +275,24 @@ const COLOR_TOKEN_NPC = 0xef4444
 const COLOR_TOKEN_PLAYER = 0x3b82f6
 const COLOR_TOKEN_CURRENT = 0xf59e0b
 const COLOR_BG = 0xf4f6fa
+
+// ---------- 建筑入口标记（批次 121 / 用户反馈第 2 条）----------
+
+/** 入口菱形：亮青色（在偏蓝的建筑块上仍然跳出来）。 */
+const COLOR_ENTRANCE_DIAMOND = 0x22d3ee
+/** 入口光环：琥珀色（与菱形成对比，远处也看得见）。 */
+const COLOR_ENTRANCE_RING = 0xf59e0b
+/** 菱形边长（世界单位；1 格 = 1 单位，0.44 ≈ 半格，不会被邻格误读成地形）。 */
+const ENTRANCE_DIAMOND_SIZE = 0.44
+const ENTRANCE_RING_INNER = 0.3
+const ENTRANCE_RING_OUTER = 0.4
+/** 建筑块顶面在 y ≈ 0.56（块高 0.5、中心 0.31），标记全部再抬高一点，免得被块盖住。 */
+const ENTRANCE_MARK_Y = 0.62
+const ENTRANCE_RING_Y = 0.6
+/** 悬浮「入口」文字的高度（在菱形上方留一段空隙）。 */
+const ENTRANCE_LABEL_Y = 1.0
+/** 入口标签相对棋子名字 sprite 的放大倍数（名字按侧栏口径调得很小，入口要更大才好读）。 */
+const ENTRANCE_LABEL_SCALE = 1.6
 
 // ---------- ：地面几何 / 格类型色 / 明暗 ----------
 
@@ -417,6 +457,51 @@ function rebuildScene(): void {
       mesh.position.set(worldX(cell.colNo), 0.31, worldZ(cell.rowNo))
       scene.add(mesh)
     }
+  }
+
+  // 建筑入口显著标注（批次 121 / 用户反馈第 2 条）：亮青发光菱形 + 琥珀光环 + 悬浮「入口」文字。
+  // 画在建筑块顶面之上（顶面 y ≈ 0.56），所以 y 都抬到 0.6 以上，不会被块盖住；
+  // 每个入口的几何 / 材质各自释放（在下面循环里创建），重建结束时由 `disposeObject` 统一回收。
+  for (const cell of entranceCells.value) {
+    // 每个入口各自一份几何 / 材质：入口格很少，重建时由 `disposeObject` 逐个释放，不会漏
+    const entranceMat = new THREE_.MeshBasicMaterial({
+      color: COLOR_ENTRANCE_DIAMOND,
+      transparent: true,
+      opacity: 0.95,
+      side: THREE_.DoubleSide,
+      depthWrite: false
+    })
+    const entranceRingMat = new THREE_.MeshBasicMaterial({
+      color: COLOR_ENTRANCE_RING,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE_.DoubleSide,
+      depthWrite: false
+    })
+    const entranceGeo = new THREE_.PlaneGeometry(ENTRANCE_DIAMOND_SIZE, ENTRANCE_DIAMOND_SIZE)
+    const entranceRingGeo = new THREE_.RingGeometry(ENTRANCE_RING_INNER, ENTRANCE_RING_OUTER, 20)
+    const x = worldX(cell.colNo)
+    const z = worldZ(cell.rowNo)
+    // 菱形 = 平放的方形转 45°（比画三角形更容易在透视下辨认方向）
+    const diamond = new THREE_.Mesh(entranceGeo, entranceMat)
+    diamond.position.set(x, ENTRANCE_MARK_Y, z)
+    diamond.rotation.set(-Math.PI / 2, 0, Math.PI / 4)
+    scene.add(diamond)
+    const ring = new THREE_.Mesh(entranceRingGeo, entranceRingMat)
+    ring.position.set(x, ENTRANCE_RING_Y, z)
+    ring.rotation.set(-Math.PI / 2, 0, 0)
+    scene.add(ring)
+    // 悬浮「入口」：sprite 永远正对镜头，旋转/缩放后仍然可读
+    const label = buildLabelSprite(THREE_, '入口')
+    label.position.set(x, ENTRANCE_LABEL_Y, z)
+    const baseX = label.userData.baseScaleX
+    const baseY = label.userData.baseScaleY
+    label.scale.set(
+      (typeof baseX === 'number' ? baseX : 0) * ENTRANCE_LABEL_SCALE,
+      (typeof baseY === 'number' ? baseY : 0) * ENTRANCE_LABEL_SCALE,
+      1
+    )
+    scene.add(label)
   }
 
   // 角色：**立绘直接站在地图上** + 脚下薄底座 + 名字（返工）
@@ -1284,7 +1369,12 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="hostRef" class="board-3d" :data-busy="busy ? '1' : '0'">
+  <div
+    ref="hostRef"
+    class="board-3d"
+    :data-busy="busy ? '1' : '0'"
+    :data-entrance-count="entranceCount"
+  >
     <canvas
       ref="canvasRef"
       class="board-canvas"
@@ -1298,6 +1388,7 @@ defineExpose({
       :data-path-count="path.length"
       :data-animating="animating ? '1' : '0'"
       :data-portrait-count="portraitPlaneCount"
+      :data-entrance-count="entranceCount"
       :data-cell-centers="cellCenters.join(',')"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
@@ -1319,6 +1410,9 @@ defineExpose({
         <span class="dot effect" /> 作用范围
       </span>
       <span class="dot path" /> 本次路径
+      <span v-if="entranceCount > 0" class="legend-item" data-testid="campaign-board-legend-entrance">
+        <span class="dot entrance" /> 入口
+      </span>
       <span class="hint">地面色按地形（字典）· 拖拽旋转 · 滚轮缩放 · 点格移动 · 右键看详情</span>
     </div>
   </div>
@@ -1396,6 +1490,12 @@ defineExpose({
 }
 .dot.path {
   background: #2563eb;
+}
+.dot.entrance {
+  background: #22d3ee;
+  border: 1px solid #b45309;
+  border-radius: 2px;
+  transform: rotate(45deg);
 }
 .hint {
   margin-left: 6px;

@@ -71,7 +71,9 @@ public class DamageManager {
         requireCardInCampaign(campaignId, targetCampaignCharacterId);
         int amount = Math.max(0, damage);
         int healthBefore = campaignSnapshotManager.healthOf(targetCampaignCharacterId);
-        int healthAfter = healthBefore - amount;
+        // （批次 121）生命值不可为负：伤害超过剩余生命时，结算值（回执行 / 行动行）夹到 0，
+        // 与 writeHealth 的写入下限同一口径——不出现负数。
+        int healthAfter = Math.max(0, healthBefore - amount);
         campaignSnapshotManager.writeHealth(targetCampaignCharacterId, healthAfter, now);
         boolean unfightable = false;
         if (healthAfter <= 0) {

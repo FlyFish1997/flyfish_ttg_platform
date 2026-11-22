@@ -542,21 +542,32 @@ public class CampaignSnapshotManager {
     /**
      * 写生命值（NPC → 副本 {@code health}；玩家 → 实际卡 {@code health_point}）。
      *
+     * <p>（批次 121）**生命值不可为负**：本方法是生命值的唯一写口，写入前统一夹到 `>= 0`
+     * （NPC 副本与玩家实际卡两路同一口径）。调用方算出的「伤害后生命」即使为负，落库也只会是 0。
+     *
      * @return 实际角色卡 id（调用方写行动流水 / 日志用）
      */
     @Transactional(propagation = Propagation.REQUIRED)
     public String writeHealth(String campaignCharacterId, int healthAfter, LocalDateTime now) {
         EffectiveCard card = requireCard(campaignCharacterId);
+        int safeHealth = Math.max(0, healthAfter);
         if (card.kind() == EffectiveCard.Kind.SNAPSHOT) {
-            card.snapshot().setHealth(healthAfter);
+            card.snapshot().setHealth(safeHealth);
             card.snapshot().setUpdatedAt(now);
             snapshotRepository.save(card.snapshot());
         } else {
             // ⚠️ jdbc 单列 update（不用 JPA merge）：同事务里其它数值列可能刚被 jdbc 写过，
             // merge 会用加载时刻的旧值覆盖它们（见 writeProfessionPoint 的注）。
+            //
+            // （批次 121）同时同步**一级缓存里的实际卡实体**：本方法走 jdbc 绕开 JPA，但同一事务内
+            // 后续只要有 JPA flush（例：击杀后自动结算经验 save 玩家卡），就会用加载时刻的旧生命值
+            // 把本行覆盖回去（实测：过量击杀 → 自动结算经验后玩家卡生命写回受伤前的值）。
+            // 同步实体字段后，后续 flush 写出的也是新值；jdbc 这一条仍保证没有后续 flush 时也落库。
+            card.actual().setHealthPoint(safeHealth);
+            card.actual().setUpdatedAt(now);
             jdbc.update("update public.t_character set health_point = ?, updated_at = ?"
                             + " where character_id = ?",
-                    healthAfter, now, card.characterId());
+                    safeHealth, now, card.characterId());
         }
         return card.characterId();
     }
@@ -1045,7 +1056,8 @@ public class CampaignSnapshotManager {
         EffectiveCard card = requireCard(campaignCharacterId);
         Integer health = card.kind() == EffectiveCard.Kind.SNAPSHOT
                 ? card.snapshot().getHealth() : card.actual().getHealthPoint();
-        return health == null ? 0 : health;
+        // 历史负值按 0 读（批次 121：生命值不可为负数；旧数据由 LegacyHealthNormalizer 启动时折 0）。
+        return health == null ? 0 : Math.max(0, health);
     }
 
     /**

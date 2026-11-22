@@ -258,7 +258,8 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         setVitals(duel.targetCharacter(), 10, -5, 10, 0, 0);
         Map<String, Object> fromZero = ok(useItemAction(world, duel, duel.actorCc(), duel.targetCc(), rowId),
                 "负生命从 0 起算");
-        assertThat(fromZero.get("healthBefore")).as("视图给原始值（-5），不是折成 0").isEqualTo(-5);
+        // 批次 121 / 用户反馈第 2 条：生命值不可为负数——历史 -5 按 0 读与写，不再把原始负值透出。
+        assertThat(((Number) fromZero.get("healthBefore")).intValue()).as("负生命按 0 读（不再透出 -5）").isEqualTo(0);
         assertThat(fromZero.get("healthAfter")).as("max(0,-5)+10 = 10").isEqualTo(10);
         assertThat(healthOf(duel.targetCharacter())).isEqualTo(10);
     }
@@ -519,7 +520,9 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
         ok(post("/api/battles/" + duel.battleId() + "/rounds/next", null, world.token()), "下一回合");
         assertThat(dataList(get("/api/battles/" + duel.battleId() + "/buffs", world.token())))
                 .allSatisfy(buff -> assertThat(buff.get("remainingRounds")).isEqualTo(1));
-        assertThat(professionOf(duel.actorCharacter())).as("回合边界回满职业点（§3.5）").isEqualTo(10);
+        // （批次 121）职业点上限 = floor(职业等级 / 10) + 1；夹具角色无职业（职业等级空按 0）→ 1
+        assertThat(professionOf(duel.actorCharacter()))
+                .as("回合边界回满职业点：无职业 → floor(0 / 10) + 1 = 1").isEqualTo(1);
     }
 
     /** 多条效果行 → 每条生成一条增益，属性 / 数值各自对应（§39.5 第 4 条）。 */

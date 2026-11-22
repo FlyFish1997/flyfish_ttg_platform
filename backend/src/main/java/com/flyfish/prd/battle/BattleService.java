@@ -316,6 +316,12 @@ public class BattleService {
      */
     private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader;
     /**
+     * **职业点上限的唯一公式实现**（批次 121 收口）：本类只调用，不复制公式。
+     * 依赖方向 battle → character 单向（它只依赖 RaceAttrService + CharacterCapModifierSource）。
+     */
+    private final com.flyfish.prd.character.CharacterCapService capService;
+
+    /**
      * **移动管理器**（批次 77 / D97 契约 §1 的唯一实现）：解析 / 校验移动路径 + 按途经格触发增减益。
      *
      * 本类只负责「权限 / 目标检查 / 扣体力 / 写位置与行动」；路径与格触发都在这里。
@@ -360,7 +366,8 @@ public class BattleService {
                          com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader,
                          MovementManager movementManager,
                          com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager,
-                         com.flyfish.prd.damage.DamageManager damageManager) {
+                         com.flyfish.prd.damage.DamageManager damageManager,
+                         com.flyfish.prd.character.CharacterCapService capService) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -381,6 +388,7 @@ public class BattleService {
         this.movementManager = movementManager;
         this.campaignBuffManager = campaignBuffManager;
         this.damageManager = damageManager;
+        this.capService = capService;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -402,7 +410,10 @@ public class BattleService {
         battle.setCampaignId(campaignId);
         battle.setMapId(request.mapId());
         battle.setStatus(BattleStatuses.ONGOING);
-        battle.setRoundNo(1);
+        // （批次 121）展示回合同步「战役回合」真源（契约 §57.2：T_CAMPAIGN.round_no 是唯一真源）。
+        // 否则「战役已推进到第 N 回合后新建的战斗」会把 round_no=1 的武器行动写进流水，
+        // 让「每角色每战役回合最多一次武器攻击」按当前战役回合统计时漏拦。
+        battle.setRoundNo(campaignRoundNo(campaignId));
         battle.setRandomSeed(randomSeed);
         battle.setStartedAt(now);
         battle.setCreatedAt(now);
@@ -1005,6 +1016,10 @@ public class BattleService {
         // 判在「武器行 / 装备槽 / 启用」校验之后——可用性先于距离。
         requireTargetInRange(battle.getMapId(), "武器伤害",
                 weapon.attackRange(), actor.characterId(), target.characterId());                     // 40949
+
+        // （批次 121）每角色每战役回合最多一次武器攻击：本场战斗内与战役层同一口径。
+        // 排在伤害结算与行动落库之前——被拒时不写行动行、生命不变。
+        requireWeaponAttackAvailable(battle.getCampaignId(), actor.campaignCharacterId());
 
         // 天赋修正 / 目标减伤仍按本批口径取 0（接口留位）；武器修正从所选武器定义来，空手按 0
         BattleModifiers modifiers = BattleModifiers.ZERO;
@@ -1841,7 +1856,7 @@ public class BattleService {
      *
      * 上限公式（开工清单 §3.5 逐字，后三项本批取 0）：
      * 体力点上限 = `等级 × 2 + 敏捷修正 + 天赋修正 + 物品修正`（**由 `CharacterStaminaStore` 实现**）；
-     * 职业点上限 = `等级 × 10 + 天赋修正 + 物品修正`（职业点不是体力，仍在本类算）。
+     * 职业点上限 = `floor(职业等级 / 10) + 1`（批次 121 起；唯一公式在 CharacterCapService；职业点不是体力，仍在本类算）。
      * **心灵点不回满**（§3.5：店家手动发放、不回满）。
      *
      * 契约 §38 起**同事务**对本场**全部**增益 `remaining_rounds − 1`（下限 0，行保留不删，§38.4 第 3 条）。
@@ -1875,6 +1890,31 @@ public class BattleService {
         Integer roundNo = jdbc.queryForObject(
                 "select round_no from public.t_campaign where campaign_id = ?", Integer.class, campaignId);
         return roundNo == null ? 1 : roundNo;
+    }
+
+    /**
+     * （批次 121）**每角色每战役回合最多一次武器攻击**。
+     *
+     * <p>统计口径：`T_CAMPAIGN_ACTION` 上 `campaign_id + actor_campaign_character_id +
+     * round_no = 当前战役回合（T_CAMPAIGN.round_no，唯一真源）+ action_type = 'WEAPON_DAMAGE'`
+     * 的行数；≥ 1 → `40000`（不新增错误码）。
+     *
+     * <p>战斗内 `weaponDamage` 与战役层 `campaignWeaponDamage` **都调本方法**；两者都在
+     * 「参数 / 目标 / 距离 / 命中都已校验完、尚未写库」的位置调用，所以被拒的行动既不落行动行，
+     * 也不改生命值。战斗内行动的 `round_no` 由 `advanceCampaignRound` 与战役回合同步。
+     */
+    private void requireWeaponAttackAvailable(String campaignId, String actorCampaignCharacterId) {
+        int roundNo = campaignRoundNo(campaignId);
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_action"
+                        + " where campaign_id = ? and actor_campaign_character_id = ?"
+                        + " and round_no = ? and action_type = ?",
+                Integer.class, campaignId, actorCampaignCharacterId, roundNo,
+                BattleActionTypes.WEAPON_DAMAGE);
+        if (count != null && count >= 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "本回合已经进行过武器攻击：每个角色每回合最多一次");
+        }
     }
 
     /**
@@ -2735,6 +2775,9 @@ public class BattleService {
         CellBonus attackerCell = campaignCellBonus(context, actor.characterId());
         CellBonus defenderCell = campaignCellBonus(context, target.characterId());
         HitResult hit = resolveCampaignHit(context, attacker, defender, attackerCell, defenderCell);
+
+        // （批次 121）每角色每战役回合最多一次武器攻击（与战斗内 weaponDamage 同一口径）。
+        requireWeaponAttackAvailable(context.campaignId(), actor.campaignCharacterId());
 
         LocalDateTime now = LocalDateTime.now();
         CampaignActionEntity action = newCampaignAction(
@@ -4029,10 +4072,11 @@ public class BattleService {
             return null;
         }
         return jdbc.query(
-                "select level, strength, constitution, spirit, agility, charm, health_point"
-                        + " from public.t_character where character_id = ?",
+                "select level, strength, constitution, spirit, agility, charm, health_point,"
+                        + " profession_level from public.t_character where character_id = ?",
                 rs -> rs.next() ? new CharacterStats(
-                        nz(rs, "level"), nz(rs, "strength"), nz(rs, "constitution"),
+                        nz(rs, "level"), rs.getObject("profession_level", Integer.class),
+                        nz(rs, "strength"), nz(rs, "constitution"),
                         nz(rs, "spirit"), nz(rs, "agility"), nz(rs, "charm"),
                         rs.getObject("health_point", Integer.class)) : null,
                 characterId);
@@ -4211,15 +4255,14 @@ public class BattleService {
     // Lead 裁定 Q2）。本类只保留**职业点**这一项——它不是体力，不归那个仓管。
 
     /**
-     * 职业点上限 = `等级 × 10 + 天赋修正(0) + 物品修正(0)`（§3.5）；下限 0。
+     * 职业点上限 = `floor(max(0, 职业等级) / 10) + 1`（批次 121 用户口径修订；业务规则 §4.2 / Q-09）。
      *
-     * **`level` 为 NULL 一律按 0**（批次 95 / 契约 §88.2：等级空按 0，原按 1）——与
-     * {@code CharacterStaminaStore} 同一读法；`statsOf` 已把空值归一成 0，这里的兜底只为防脏数据。
+     * <p>**入参取职业等级**（`T_CHARACTER.profession_level`，NULL / 负按 0 → 上限 1），不再用角色等级；
+     * 唯一公式实现在 {@code CharacterCapService#professionCapOf}，本类只调用、不另写一份。
+     * 天赋 / 物品修正本批仍恒 0，不参与公式。
      */
     private int professionCap(CharacterStats stats) {
-        int level = stats.level() == null ? DEFAULT_LEVEL : stats.level();
-        return Math.max(0, level * 10
-                + BattleModifiers.ZERO.talentModifier() + BattleModifiers.ZERO.itemModifier());
+        return Math.max(0, capService.professionCapOf(stats.professionLevel()));
     }
 
     // ==================== 装配 ====================
@@ -4397,8 +4440,8 @@ public class BattleService {
      * 角色的公式输入。数值空值**读出时已归一成 0**（批次 95 / 契约 §88.2：空值一律按 0，
      * 「未初始化」与「显式 0」不再区分），所以 `level` 不会因为没初始化而变出别的等级。
      */
-    private record CharacterStats(Integer level, int strength, int constitution, int spirit, int agility, int charm,
-                                  Integer healthPoint) {
+    private record CharacterStats(Integer level, Integer professionLevel, int strength, int constitution,
+                                  int spirit, int agility, int charm, Integer healthPoint) {
     }
 
     /** 一次命中判定的结果：命中值 / 1d20 骰值 / 是否命中（技能伤害与武器伤害共用，见 {@link #resolveHit}）。 */
