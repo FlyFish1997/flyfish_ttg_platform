@@ -23,11 +23,53 @@
  * 也会让 SFC 越写越厚。这里是 `frontend/src/**` 内唯一允许被页面直接 import 的算法模块。
  */
 
-import type { BoardCanvasCell } from '../../components/campaign/boardTypes'
+import type { BoardCanvasBuilding, BoardCanvasCell } from '../../components/campaign/boardTypes'
 
 /** 后端 `MapDefaults`：一格默认可通行、进入消耗 1。 */
 const DEFAULT_PASSABLE = 1
 const DEFAULT_MOVE_COST = 1
+
+/** 建筑格索引项：这一格属于哪栋楼、是不是出入口（批次 122：寻路也要遵守「进出必须经入口」）。 */
+interface BuildingCellInfo {
+  buildingId: string
+  entrance: boolean
+}
+
+/** 建筑格索引：`row:col` → 建筑身份；不在 index 里的格 = 建筑外。 */
+function buildingCellIndex(buildings?: BoardCanvasBuilding[]): Map<string, BuildingCellInfo> {
+  const index = new Map<string, BuildingCellInfo>()
+  for (const building of buildings ?? []) {
+    for (const cell of building.cells ?? []) {
+      index.set(cellKey(cell.rowNo, cell.colNo), {
+        buildingId: building.mapBuildingId,
+        entrance: cell.isEntrance === 1
+      })
+    }
+  }
+  return index
+}
+
+/**
+ * 两相邻格之间能否走（与后端 `BuildingEntranceRules` 同口径）：
+ * 外→建筑格只允许出入口；建筑内→外只允许当前格是出入口；楼 A→楼 B 两侧都得是出入口；同一栋内部自由。
+ */
+function canStepBetween(prevKey: string, nextKey: string, index: Map<string, BuildingCellInfo>): boolean {
+  const prev = index.get(prevKey)
+  const next = index.get(nextKey)
+  if (!prev && !next) {
+    return true
+  }
+  if (!prev && next) {
+    return next.entrance
+  }
+  if (prev && !next) {
+    return prev.entrance
+  }
+  if (prev && next && prev.buildingId === next.buildingId) {
+    return true
+  }
+  return !!prev?.entrance && !!next?.entrance
+}
 
 export function cellKey(rowNo: number, colNo: number): string {
   return `${rowNo}:${colNo}`
@@ -54,6 +96,8 @@ export interface ReachableOptions {
    * 所以把它们挡在前面，避免高亮一堆"点了必然被拒"的格子。
    */
   blocked?: Set<string>
+  /** 生效建筑（批次 122）：可达集也要排除「从入口以外进出建筑」的边。 */
+  buildings?: BoardCanvasBuilding[]
 }
 
 export interface ReachableResult {
@@ -96,6 +140,7 @@ export function reachableCells(options: ReachableOptions): ReachableResult {
     byKey.set(cellKey(cell.rowNo, cell.colNo), cell)
   }
   const blocked = options.blocked ?? new Set<string>()
+  const buildingIndex = buildingCellIndex(options.buildings)
 
   const cost = new Map<string, number>()
   const startKey = cellKey(startRow, startCol)
@@ -131,6 +176,9 @@ export function reachableCells(options: ReachableOptions): ReachableResult {
       const cell = byKey.get(key)
       const passable = cell?.passable ?? DEFAULT_PASSABLE
       if (passable !== 1) {
+        continue
+      }
+      if (!canStepBetween(cellKey(rowNo, colNo), key, buildingIndex)) {
         continue
       }
       const moveCost = Math.max(0, cell?.moveCost ?? DEFAULT_MOVE_COST)
@@ -224,6 +272,8 @@ export interface PathOptions {
   targetCol: number
   /** 不可进入的格子（别的角色已占）：移动同格互斥（`40913`），所以路径不能穿过去。 */
   blocked?: Set<string>
+  /** 生效建筑（批次 122）：寻路必须从出入口进出建筑，不允许穿墙。 */
+  buildings?: BoardCanvasBuilding[]
 }
 
 /**
@@ -289,6 +339,7 @@ export function findPath(options: PathOptions): PathResult | null {
     byKey.set(cellKey(cell.rowNo, cell.colNo), cell)
   }
   const blocked = options.blocked ?? new Set<string>()
+  const buildingIndex = buildingCellIndex(options.buildings)
   /** 目标格本身不可进入（不可通行 / 被占）→ 没有可完成的移动。 */
   const targetCell = byKey.get(targetKey)
   if (blocked.has(targetKey) || (targetCell?.passable ?? DEFAULT_PASSABLE) !== 1) {
@@ -343,6 +394,9 @@ export function findPath(options: PathOptions): PathResult | null {
       }
       const cell = byKey.get(key)
       if ((cell?.passable ?? DEFAULT_PASSABLE) !== 1) {
+        continue
+      }
+      if (!canStepBetween(cellKey(current.rowNo, current.colNo), key, buildingIndex)) {
         continue
       }
       const next = current.cost + Math.max(0, cell?.moveCost ?? DEFAULT_MOVE_COST)

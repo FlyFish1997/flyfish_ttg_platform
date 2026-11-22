@@ -18105,7 +18105,7 @@ await check('批次51：布局（行动记录在桌面右方小窗且与桌面�
       const r = el.getBoundingClientRect()
       const cs = getComputedStyle(el)
       return {
-        x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+        x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), boxSizing: cs.boxSizing,
         right: Math.round(r.right), bottom: Math.round(r.bottom),
         gridColumn: cs.gridColumn, gridRow: cs.gridRow
       }
@@ -18134,10 +18134,14 @@ await check('批次51：布局（行动记录在桌面右方小窗且与桌面�
       `行动记录应与画布**顶对齐**（同一行）：log.y=${geo.log.y} vs canvas.y=${geo.canvas.y}`
     )
     must(geo.log.w <= 400, `行动记录应是**小窗**而非整行宽：log.w=${geo.log.w} 应 <= 400`)
-    // 批次 121 / 用户反馈第 1 条：右栏行动记录与左侧桌面**同一行等高**（旧实现按内容高度收缩，矮一截）
+    // 批次 121 / 用户反馈第 1 条：右栏行动记录与左侧桌面**同一行等高**；批次 122 起按 border-box 精确相等（±1px）。
     must(
-      Math.abs(geo.log.h - geo.canvas.h) <= 8,
-      `行动记录卡片应与左侧桌面卡片**等高**（容差 8px；批次 121 / §56.3）：log.h=${geo.log.h} vs canvas.h=${geo.canvas.h}（差 ${Math.abs(geo.log.h - geo.canvas.h)}px）`
+      Math.abs(geo.log.h - geo.canvas.h) <= 1,
+      `行动记录卡片应与左侧桌面卡片**等高**（批次 122 精确到 1px；§56.3）：log.h=${geo.log.h} vs canvas.h=${geo.canvas.h}（差 ${Math.abs(geo.log.h - geo.canvas.h)}px）`
+    )
+    must(
+      geo.log.boxSizing === 'border-box',
+      `行动记录卡片应使用 border-box（内联高度 = 画布边界框高度，否则上下边框会多 2px）：实际 ${JSON.stringify(geo.log.boxSizing)}`
     )
   }
   if (geo.panel && geo.canvas) {
@@ -32215,8 +32219,10 @@ await check(
     const buildingId = await b23EnsureBuilding()
     const placed = await apiProbe(page, '/api/maps/' + fresh.mapId + '/buildings', 'POST', {
       buildingId,
-      originRow: 0,
-      originCol: 0
+      // 批次 122：2×2 建筑移到 (1,1)，让左上角出入口格 (1,1) 有地图内的外侧邻格，
+      // 否则入口被建筑格 + 地图边缘包死，谁也无法合法进入（建筑规则本身正确）。
+      originRow: 1,
+      originCol: 1
     })
     must(
       placed.status === 200 && placed.body?.code === 0,
@@ -32358,6 +32364,74 @@ await check(
       '2D 画布上应画出亮青色入口菱形（#22d3ee 像素 > 20；旧实现是白色小三角，几乎看不见）：实际 ' + cyanPixels
     )
     await page.screenshot({ path: path.join(OUT, '153-b121-entrance-2d.png') })
+
+    // ---------- ⑤ 批次 122：进出建筑必须经入口（后端拒绝直穿 + 前端寻路绕到入口） ----------
+    const walkerName = 'B122入口行人_' + suffix
+    const walkerNpcId = await b31CreateNpc(walkerName, {
+      strength: 2,
+      constitution: 2,
+      spirit: 0,
+      agility: 4,
+      charm: 0
+    })
+    const walkerCc = await b31PlaceCard(page, campaignId, walkerNpcId, '入口行人')
+    const walkerPos = await apiProbe(page, '/api/characters/' + walkerNpcId + '/position', 'PUT', {
+      mapId: fresh.mapId,
+      rowNo: 3,
+      colNo: 0
+    })
+    must(
+      walkerPos.status === 200 && walkerPos.body?.code === 0,
+      '把入口行人放到 (3,0) 应成功：' + walkerPos.status + '/' + JSON.stringify(walkerPos.body)
+    )
+    await b113MakeCurrent(campaignId, walkerCc, 'B122 入口行人')
+
+    // 后端负控：从建筑外直踩非入口格 → 40909（用户实测到的「穿墙」必须被拒）
+    const illegalMove = await apiProbe(page, '/api/campaigns/' + campaignId + '/actions', 'POST', {
+      actionType: 'MOVE',
+      actorCampaignCharacterId: walkerCc,
+      toRowNo: 2,
+      toColNo: 2,
+      pathCells: [{ rowNo: 2, colNo: 1 }, { rowNo: 2, colNo: 2 }]
+    })
+    must(
+      illegalMove.status === 409 && illegalMove.body?.code === 40909,
+      '从建筑外踩非入口格必须 409 / 40909（进出建筑必须经入口）：' + illegalMove.status + '/' + JSON.stringify(illegalMove.body)
+    )
+
+    // 前端寻路：同样起点 → (1,1)，预览路径必须先绕到入口 (0,0)，不能 2 步直穿
+    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const moveButton122 = page.locator('[data-testid="board-move-button"]')
+    await moveButton122.waitFor({ state: 'visible', timeout: 20000 })
+    await moveButton122.click()
+    await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+    const geo122 = await b76Canvas2d(4, 4, 1)
+    await geo122.canvas.click({ position: b76CellPoint(geo122, 2, 2) })
+    await page.locator('[data-testid="board-path-confirm-bar"]').waitFor({ state: 'visible', timeout: 15000 })
+    const preview122 = ((await page.locator('[data-testid="board-path-preview"]').innerText()) ?? '').replace(/\s+/g, ' ').trim()
+    must(
+      preview122.includes('3 格'),
+      '建筑寻路必须绕到入口（(3,0)→(2,0)→(1,1)→(2,2) = 3 格），不能 2 步直穿：实际预览「' + preview122 + '」'
+    )
+    const actionPath122 = '/api/campaigns/' + campaignId + '/actions'
+    const moveRespPromise122 = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === actionPath122,
+      { timeout: 25000 }
+    )
+    await page.locator('[data-testid="board-path-confirm"]').click()
+    const moveResp122 = await moveRespPromise122
+    const payload122 = moveResp122.request().postDataJSON() ?? {}
+    const moveBody122 = await moveResp122.json()
+    must(
+      moveResp122.status() === 200 && moveBody122?.code === 0,
+      '经入口进入建筑应成功：' + moveResp122.status() + '/' + JSON.stringify(moveBody122)
+    )
+    const path122 = Array.isArray(payload122.pathCells) ? payload122.pathCells : []
+    must(
+      path122.some((p) => p.rowNo === 1 && p.colNo === 1),
+      '请求路径必须包含入口格 (1,1)（批次 122：前端寻路也遵守「进出必须经入口」）：实际 ' + JSON.stringify(path122)
+    )
 
     const errs = pageErrors.slice(before)
     must(errs.length === 0, '建筑入口标注链路不该有未捕获异常：' + errs.join(' | '))
@@ -32635,12 +32709,15 @@ await check(
       await attackButton.isDisabled(),
       '本回合已经打过武器攻击后「攻击」按钮必须禁用（批次 121 前端防呆）：实际仍可点'
     )
-    const usedHint = page.locator('[data-testid="board-attack-used-hint"]')
-    await usedHint.waitFor({ state: 'visible', timeout: 15000 })
-    const usedHintText = ((await usedHint.innerText()) ?? '').replace(/\s+/g, ' ').trim()
+    // 批次 122 / 用户反馈第 3 条：不可攻击的原因放在按钮的悬浮提示（title），不再占一行文字。
+    const usedTitle = (await attackButton.getAttribute('title')) ?? ''
     must(
-      usedHintText.includes('武器攻击') && usedHintText.includes('每回合最多一次'),
-      '提示应写明「本回合已经进行过武器攻击（每回合最多一次）」：实际「' + usedHintText + '」'
+      usedTitle.includes('武器攻击') && usedTitle.includes('每回合最多一次'),
+      '「攻击」按钮的悬浮提示应写明本回合已攻击（每回合最多一次）：实际「' + usedTitle + '」'
+    )
+    must(
+      (await page.locator('[data-testid="board-attack-used-hint"]').count()) === 0,
+      '不可攻击原因应只作悬浮提示，不再渲染固定提示行（board-attack-used-hint）'
     )
 
     // ---------- ③ 后端强制：同回合直调第二次 → 400 / 40000，且不落行动行 ----------
@@ -32698,8 +32775,8 @@ await check(
       '下一回合、本回合还没攻击时「攻击」按钮应恢复可用（批次 121）：实际仍禁用'
     )
     must(
-      (await page.locator('[data-testid="board-attack-used-hint"]').count()) === 0,
-      '下一回合不该再显示「本回合已经进行过武器攻击」提示（按回合重置）'
+      ((await attackButton.getAttribute('title')) ?? '') === '',
+      '下一回合、按钮可用时不该再带「不可攻击」的悬浮提示（按回合重置）：实际「' + ((await attackButton.getAttribute('title')) ?? '') + '」'
     )
     const third = await apiProbe(page, actionPath, 'POST', {
       actionType: 'WEAPON_DAMAGE',

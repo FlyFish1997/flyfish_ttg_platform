@@ -900,6 +900,26 @@ const canAttack = computed(
   () => actorOperable.value && attackTargetCandidates.value.length > 0 && !weaponUsedThisRound.value
 )
 
+/** 攻击按钮不可用的原因（批次 122 / 用户反馈第 3 条）：作为悬浮提示。 */
+const attackDisabledReason = computed(() => {
+  if (canAttack.value) {
+    return ''
+  }
+  if (ghostActor.value) {
+    return GHOST_ONLY_END_TURN_HINT
+  }
+  if (!actorOperable.value) {
+    return panelBlockedReason.value || '当前不能行动'
+  }
+  if (weaponUsedThisRound.value) {
+    return ATTACK_ONCE_HINT
+  }
+  if (attackTargetCandidates.value.length === 0) {
+    return `攻击距离内没有可选目标（当前攻击距离 ${attackRange.value} 格；空手 1 格）`
+  }
+  return '当前不能攻击'
+})
+
 /**
  * 对话（SAY）：**不再要求邻格**（修，冒烟第 85 条实测复现）。
  *
@@ -1037,7 +1057,9 @@ const reachable = computed(() => {
     startRow: pos.rowNo,
     startCol: pos.colNo,
     stamina,
-    blocked: occupiedKeys.value
+    blocked: occupiedKeys.value,
+    // 批次 122：可达集也不能高亮「从入口以外进出建筑」的格
+    buildings: canvasBuildings.value
   })
 })
 
@@ -2682,7 +2704,9 @@ function prepareMove(rowNo: number, colNo: number): void {
     startCol: pos.colNo,
     targetRow: rowNo,
     targetCol: colNo,
-    blocked: occupiedKeys.value
+    blocked: occupiedKeys.value,
+    // 批次 122：路径必须从出入口进出建筑（与后端 40909 / 40910 / 40911 同口径）
+    buildings: canvasBuildings.value
   })
   if (!found) {
     pendingMove.value = null
@@ -2719,6 +2743,11 @@ function prepareMove(rowNo: number, colNo: number): void {
         )
         return
       }
+      // 批次 122：忽略建筑能找到直穿路径、但遵守建筑规则找不到 → 说明是「没走入口」。
+      ElMessage.warning(
+        '没有可通行路径：进出建筑必须经过出入口格（亮青色 ◆ 标记），不能穿墙。'
+      )
+      return
     }
     ElMessage.warning(
       `从 (${pos.rowNo}, ${pos.colNo}) 到 (${rowNo}, ${colNo}) 没有可通行的路径（不可通行 / 已被占 / 越界）。`
@@ -4046,7 +4075,7 @@ const actionLogEmptyText = computed(() => {
         v-loading="actionsLoading"
         class="log-card"
         data-testid="board-action-log-card"
-        :style="isWideLayout && logCardHeight ? { height: `${logCardHeight}px` } : undefined"
+        :style="isWideLayout && logCardHeight ? { height: `${logCardHeight}px`, boxSizing: 'border-box' } : undefined"
       >
         <template #header>
           <div class="card-head">
@@ -4177,22 +4206,12 @@ const actionLogEmptyText = computed(() => {
           <el-button
             :type="mode === 'attack' ? 'primary' : 'default'"
             :disabled="!canAttack"
-            :title="weaponUsedThisRound ? ATTACK_ONCE_HINT : ''"
+            :title="attackDisabledReason"
             data-testid="board-attack-button"
             @click="setMode('attack')"
           >
             攻击
           </el-button>
-          <!-- 批次 121 / 用户反馈第 4 条：本回合已打过 → 按钮禁用并说明原因（防呆，不是判定） -->
-          <el-text
-            v-if="weaponUsedThisRound"
-            class="attack-used-hint"
-            size="small"
-            type="warning"
-            data-testid="board-attack-used-hint"
-          >
-            {{ ATTACK_ONCE_HINT }}
-          </el-text>
           <el-button
             :type="mode === 'say' ? 'primary' : 'default'"
             :disabled="!canSay"
@@ -4995,6 +5014,8 @@ const actionLogEmptyText = computed(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  /* 批次 122：内联 height 是画布卡片的 border-box 高度；本卡也按 border-box 算，上下边不额外加 2px。 */
+  box-sizing: border-box;
 }
 .board-grid .log-card :deep(.el-card__body) {
   flex: 1 1 auto;
