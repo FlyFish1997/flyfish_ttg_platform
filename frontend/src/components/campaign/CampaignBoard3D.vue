@@ -271,6 +271,15 @@ const COLOR_EFFECT = 0xf97316
 const COLOR_PATH = 0x2563eb
 const COLOR_BUILDING = 0xc7d2fe
 const COLOR_BUILDING_DESTROYED = 0xcbd5e1
+
+/**
+ * 建筑块**顶面**的世界高度（块高 0.5、中心 y = 0.31 -> 顶面 0.56）。
+ *
+ * 批次 123，2026-11-23 用户口径：「角色在建筑中时，不要让建筑格挡住角色」。
+ * 棋子原本一律站在 y = 0（地面），走进建筑格就会被那块 0.5 高的方块埋掉半个身子。
+ * 所以站在建筑格上的棋子整组抬到顶面（= 站在建筑上），与入口标记 0.62 同源。
+ */
+const BUILDING_TOP_Y = 0.56
 const COLOR_TOKEN_NPC = 0xef4444
 const COLOR_TOKEN_PLAYER = 0x3b82f6
 const COLOR_TOKEN_CURRENT = 0xf59e0b
@@ -446,6 +455,14 @@ function rebuildScene(): void {
     }
   }
 
+  // 建筑格集合（批次 123）：棋子站在这些格上时要抬到建筑顶面，否则会被方块挡住。
+  const buildingCellKeys = new Set<string>()
+  for (const building of props.buildings ?? []) {
+    for (const cell of building.cells ?? []) {
+      buildingCellKeys.add(cell.rowNo + ':' + cell.colNo)
+    }
+  }
+
   // 建筑：按落位格子抬高的方块
   for (const building of props.buildings) {
     const baseColor =
@@ -509,8 +526,14 @@ function rebuildScene(): void {
   //   所以这里不再画胶囊体与头部，只留一块很薄的底座片（拾取兜底 + 图例颜色落点）。
   for (const token of props.tokens) {
     const group = new THREE_.Group()
-    // 略高于地面，避免底座与地面格共面产生 z-fighting
-    group.position.set(worldX(token.colNo), BASE_DISC_THICKNESS / 2, worldZ(token.rowNo))
+    // 略高于地面，避免底座与地面格共面产生 z-fighting；
+    // 站在建筑格上的棋子再抬一个建筑顶面的高度（批次 123：别让方块挡住角色）。
+    const onBuilding = buildingCellKeys.has(token.rowNo + ':' + token.colNo)
+    group.position.set(
+      worldX(token.colNo),
+      BASE_DISC_THICKNESS / 2 + (onBuilding ? BUILDING_TOP_Y : 0),
+      worldZ(token.rowNo)
+    )
 
     const bodyColor = token.isCurrent
       ? COLOR_TOKEN_CURRENT

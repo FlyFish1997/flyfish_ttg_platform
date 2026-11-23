@@ -29018,7 +29018,8 @@ await check(
 // 本条判据（同一张卡、同一批接口，只差 `campaignId` 上下文）：
 //   ① 战役外「我的角色卡」：行上「战役中」标签 + 编辑 / 物品 / 天赋·技能三个写入口禁用；
 //   ② 绕过界面直调：管理写（刷新同步）与改立绘都 `409` / `40960`；
-//   ③ 战役桌面「管理物品 / 装备」：从仓库取货到卡**成功**（写接口带上了 campaignId）；
+//   ③ 战役桌面「管理物品 / 装备」：从仓库取货到卡**被拒**（批次 123：40962 —— 战役中一律不能取货，
+//      带不带 campaignId 都一样；旧口径「带上下文就放行」已废止）；
 //   ④ 战役桌面「技能 / 天赋」页签：刷新同步**成功**（同一张卡，战役内放行）。
 // 为什么用**全新玩家 + 全新卡**：演示账号的卡在上一轮可能已停用 / 仓库已堆满，判据要么假红要么
 // 依赖历史数据；新玩家每轮仓库都是空的，取货判据才确定。
@@ -29030,7 +29031,7 @@ const B99_CARD_NAME = `批次99锁定卡-${RUN}`
 const B99_BACKPACK_NAME = `批次99锁定背包-${RUN}`
 
 await check(
-  '139（批次 99 第二部分 / D122 / 契约 §91.9）：战役中玩家卡在「我的角色卡」被锁（战役中标签 + 编辑 / 物品 / 天赋·技能禁用；直调管理写与改立绘 409 / 40960），战役桌面「管理物品 / 装备」能带 campaignId 从仓库取货到卡、「技能 / 天赋」页签能刷新同步（战役外拒绝、战役内放行）',
+  '139（批次 99 第二部分 / D122 / 契约 §91.9 + 批次 123）：战役中玩家卡在「我的角色卡」被锁（战役中标签 + 编辑 / 物品 / 天赋·技能禁用；直调管理写与改立绘 409 / 40960），战役桌面「管理物品 / 装备」从仓库取货被拒（409 / 40962，带 campaignId 也不行）、「技能 / 天赋」页签能刷新同步（战役外拒绝、战役内放行）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -29091,6 +29092,12 @@ await check(
         granted.status === 200 && granted.body?.code === 0,
         `店家发背包到玩家仓库失败：${granted.status}/${JSON.stringify(granted.body)}`
       )
+      // 玩家仓库里那一行的 id（批次 123 直调取货判据要用它）
+      const myWarehouse = await apiProbe(playerPage, '/api/warehouse', 'GET')
+      must(myWarehouse.body?.code === 0, `读玩家仓库失败：${JSON.stringify(myWarehouse.body)}`)
+      const b99WarehouseRowId = (myWarehouse.body.data.items ?? [])
+        .find((row) => row.itemId === b99Backpack.itemId)?.warehouseItemId
+      must(!!b99WarehouseRowId, '玩家仓库里应有刚发的背包行（取货判据的前提）')
 
       // ---------- ③ 战役外「我的角色卡」：列表显示「战役中」标签；详情页三个写入口禁用 ----------
       await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
@@ -29194,24 +29201,29 @@ await check(
       const itemsPanel = manageDialog.locator('[data-testid="npc-items-panel"]')
       await itemsPanel.waitFor({ state: 'visible', timeout: 15000 })
 
-      await manageDialog.locator('[data-testid="player-items-from-warehouse"]').click()
-      const takeDialog = playerPage.locator('[data-testid="warehouse-take-dialog"]')
-      await takeDialog.waitFor({ state: 'visible', timeout: 15000 })
-      await takeDialog.locator('[data-testid="warehouse-take-item-select"]').click()
-      await pickDropdownItemByText(playerPage, b99Backpack.itemName)
-      await takeDialog.locator('[data-testid="warehouse-take-submit"]').click()
-      await playerPage
-        .locator('.el-message--success')
-        .filter({ hasText: '已从仓库取出' })
-        .first()
-        .waitFor({ state: 'visible', timeout: 15000 })
-      await takeDialog.waitFor({ state: 'hidden', timeout: 15000 })
-      // 成功标志：面板里出现这件物品（不带 campaignId 会在弹窗里报 40960、物品不落卡）
-      await itemsPanel
-        .locator('.npc-items-row')
-        .filter({ hasText: b99Backpack.itemName })
-        .first()
-        .waitFor({ state: 'visible', timeout: 15000 })
+      // 批次 123（2026-11-23 用户口径「角色处于战役中时，不允许从仓库取物品」）：
+      // 界面上这个入口在战役里是**灰的**，点不动；接口直调也必须被拒 40962。
+      const takeBtn = manageDialog.locator('[data-testid="player-items-from-warehouse"]')
+      must(
+        await takeBtn.isDisabled(),
+        '战役中「从仓库取出」按钮必须禁用（批次 123：战役里不允许从仓库取物品）'
+      )
+      const takeDirect = await apiProbe(
+        playerPage,
+        `/api/warehouse/items/${b99WarehouseRowId}/to-character?campaignId=${e2eCampaignId}`,
+        'POST',
+        { characterId: b99CardId, quantity: 1 }
+      )
+      must(
+        takeDirect.status === 409 && takeDirect.body?.code === 40962,
+        `战役中直调取货必须被拒 409/40962（带 campaignId 也不行）：实际 ${takeDirect.status}/${JSON.stringify(
+          takeDirect.body
+        )}`
+      )
+      must(
+        await takeBtn.isDisabled(),
+        '取货被拒后按钮仍应禁用（服务端拒绝不改变界面口径）'
+      )
 
       // 关掉管理弹窗（它会挡住页签）
       await manageDialog.locator('.el-dialog__headerbtn').first().click()

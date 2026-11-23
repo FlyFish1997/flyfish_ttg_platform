@@ -125,6 +125,10 @@ function hintOf(code: number): string {
       return '该装备槽已经有一件物品（一个槽最多一件，先卸下再换）'
     case 40960:
       return '这张卡在战役中：物品 / 装备只能在**战役桌面**里调整（战役页签里的「物品 / 装备」入口）'
+    case 40962:
+      return '角色在战役中不能从仓库取物品——只能用卡上已有的物品，战役结束后再取'
+    case 40963:
+      return '角色在战役中不能卸下 / 移除背包——只能换成容量大于等于当前的背包（在装备弹窗里选背包槽）'
     default:
       return ''
   }
@@ -379,6 +383,15 @@ async function submitEquip(): Promise<void> {
   }
 }
 
+/**
+ * 这张卡是不是**正处于战役中**（批次 123，2026-11-23 用户口径）。
+ *
+ * 判据就一条：调用方传了 \`campaignId\`（战役桌面里的「管理物品 / 装备」会传，
+ * 「我的角色卡」不传）。服务端才是最终防线（\`40962\` / \`40963\`），这里只负责把入口灰掉，
+ * 免得用户点下去才吃错误码。
+ */
+const inCampaign = computed(() => !!props.campaignId)
+
 // ---------- 卸下 / 移除（落点：NPC = 背包 / 丢弃；玩家 = 背包或回仓库，§31.5）----------
 
 /** 背包里的散放物品（面板当前已知的那份数据；用来决定要不要弹确认框、文案写几件）。 */
@@ -392,6 +405,17 @@ const equippedBackpackRow = computed(
 /** 这一行是不是「已装备的背包」——只有它会触发 §95.3 的确认。 */
 function isEquippedBackpack(row: CharacterItemView): boolean {
   return row.itemType === 'BACKPACK' && row.equipSlot === 'BACKPACK'
+}
+
+/**
+ * 战役中「卸下 / 移除已装备背包」两个按钮要灰掉（批次 123，用户原话「不允许卸下背包」）。
+ *
+ * 只拦**已装备的背包**：散放的背包本来就不提供容量，卸下 / 移除它没有语义，
+ * 而且那一行本来就没有「卸下」按钮（只有散放行才有「装备」）。
+ * 替代路径是装备弹窗里「换装」——新背包容量 ≥ 当前即可（§95.2 既有口径，不变）。
+ */
+function isDetachBlockedInCampaign(row: CharacterItemView): boolean {
+  return inCampaign.value && isEquippedBackpack(row)
 }
 
 /**
@@ -551,11 +575,19 @@ async function refresh(): Promise<void> {
 
     <!-- 从仓库取出（**玩家卡**）：物品只能来自本人仓库，「加物品」入口已废弃（§31.5） -->
     <div v-else class="add-row" data-testid="player-items-warehouse-row">
-      <el-button type="primary" data-testid="player-items-from-warehouse" @click="openTakeFromWarehouse">
+      <!-- 批次 123：战役中一律不能从仓库取物品（服务端 40962 兜底） -->
+      <el-button
+        type="primary"
+        data-testid="player-items-from-warehouse"
+        :disabled="inCampaign"
+        :title="inCampaign ? '角色在战役中不能从仓库取物品（战役结束后再取）' : ''"
+        @click="openTakeFromWarehouse"
+      >
         从仓库取出
       </el-button>
       <el-text size="small" type="info" class="tip">
-        玩家卡的物品**只能从本人仓库取出**（直接加物品会被后端拒绝 40000）；取出后是散放状态，装槽请点「装备」
+        <template v-if="inCampaign">角色在战役中：**不能从仓库取物品**，只能用卡上已有的物品（战役结束后再取）</template>
+        <template v-else>玩家卡的物品**只能从本人仓库取出**（直接加物品会被后端拒绝 40000）；取出后是散放状态，装槽请点「装备」</template>
       </el-text>
     </div>
 
@@ -601,8 +633,23 @@ async function refresh(): Promise<void> {
                         <el-button v-if="row.equipSlot === null" link type="primary" data-testid="npc-items-equip" @click="openEquip(row)">
               装备
             </el-button>
-            <el-button v-else link type="warning" data-testid="npc-items-unequip" @click="unequip(row)">卸下</el-button>
-            <el-button link type="danger" data-testid="npc-items-remove" @click="removeItem(row)">移除</el-button>
+            <el-button
+              v-else
+              link
+              type="warning"
+              data-testid="npc-items-unequip"
+              :disabled="isDetachBlockedInCampaign(row)"
+              :title="isDetachBlockedInCampaign(row) ? '角色在战役中不能卸下背包，只能换成容量 ≥ 当前的背包' : ''"
+              @click="unequip(row)"
+            >卸下</el-button>
+            <el-button
+              link
+              type="danger"
+              data-testid="npc-items-remove"
+              :disabled="isDetachBlockedInCampaign(row)"
+              :title="isDetachBlockedInCampaign(row) ? '角色在战役中不能移除背包，只能换成容量 ≥ 当前的背包' : ''"
+              @click="removeItem(row)"
+            >移除</el-button>
           </template>
           <el-text v-else size="small" type="info">—</el-text>
         </template>

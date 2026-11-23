@@ -1,5 +1,6 @@
 package com.flyfish.prd.item;
 
+import com.flyfish.prd.character.CharacterCampaignLockService;
 import com.flyfish.prd.character.CharacterCapService;
 import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterService;
@@ -115,6 +116,12 @@ public class CharacterItemService {
      * 装备 / 卸下 / 移除物品会改变「常驻三路修正（物品这一路）」→ 必须重算两列。
      */
     private final CharacterCapService capService;
+    /**
+     * 战役锁的**唯一判定实现**（{@code CharacterCampaignLockService}）。这里只用来判
+     * 「这张卡是不是在未结束战役里 ACTIVE」——批次 123 的「战役中不许卸下背包」需要它，
+     * 不另写一份 SQL。
+     */
+    private final CharacterCampaignLockService campaignLockService;
 
     public CharacterItemService(CharacterItemRepository repository,
                                 CharacterService characterService,
@@ -122,7 +129,8 @@ public class CharacterItemService {
                                 DictService dictService,
                                 UserService userService,
                                 WarehouseService warehouseService,
-                                CharacterCapService capService) {
+                                CharacterCapService capService,
+                                CharacterCampaignLockService campaignLockService) {
         this.repository = repository;
         this.characterService = characterService;
         this.itemService = itemService;
@@ -130,6 +138,7 @@ public class CharacterItemService {
         this.userService = userService;
         this.warehouseService = warehouseService;
         this.capService = capService;
+        this.campaignLockService = campaignLockService;
     }
 
     // ---------- 读 ----------
@@ -367,6 +376,9 @@ public class CharacterItemService {
         }
         ItemDtos.CharacterItemView view;
         if (ItemTypes.BACKPACK.equals(item.getItemType())) {
+            // 批次 123（2026-11-23 用户口径）：「角色处于战役中时……不允许卸下背包（可以按已有口径，
+            // 用容量 ≥ 当前背包的背包来替换）」。所以战役中这条分支直接拒绝，换装走 equip 的换装分支。
+            requireBackpackDetachableInCampaign(character, "卸下");
             // 卸下已装备的背包：卡上还有散放物品时，它们会失去容量真源 → 必须确认后搬走（§95.3）。
             clearLooseItemsBeforeDetachingBackpack(character, confirm, "卸下");
             view = moveToSlot(row, item, null);
@@ -420,7 +432,9 @@ public class CharacterItemService {
         }
         // 移除**已装备的**背包：卡上还有散放物品时按 §95.3 处置（确认 + 搬走）。
         // 移除散放的背包不受限：它本来就不提供容量（那些散放物品靠的是另一件背包）。
+        // 批次 123：战役中连「移除」也一起禁止——移除同样让角色失去容量来源，用户口径是「不允许卸下背包」。
         if (ItemTypes.BACKPACK.equals(item.getItemType()) && row.getEquipSlot() != null) {
+            requireBackpackDetachableInCampaign(character, "移除");
             clearLooseItemsBeforeDetachingBackpack(character, confirm, "移除");
         }
 
@@ -560,6 +574,28 @@ public class CharacterItemService {
             sum += (long) itemVolume(item) * quantityOf(row);
         }
         return sum;
+    }
+
+    /**
+     * **战役中不许卸下 / 移除已装备的背包**（批次 123，2026-11-23 用户口径）。
+     *
+     * <p>用户原话：「角色处于战役中时，……不允许卸下背包（可以按已有口径，用容量大于等于当前背包的
+     * 背包来替换）」。
+     *
+     * <p>为什么单给一个码（40963）而不复用 40960 / 40019：40960 说的是「战役外不许改」，这条是
+     * **战役内**干脆不许；40019 说的是「换小了」。三种情形的下一步动作各不相同（去战役桌面 /
+     * 脱战再卸 / 换大包），合成一个码前端就没法给出准确提示。
+     *
+     * <p>判据是「这张卡在**未结束战役**里 ACTIVE」（`CharacterCampaignLockService#isLocked`，
+     * 全项目唯一实现）：不看操作者是谁——店家在战役里同样不能把 NPC 的背包摘掉，容量来源一断，
+     * 战役内所有散放物品规则都会失去依据。
+     */
+    private void requireBackpackDetachableInCampaign(CharacterEntity character, String action) {
+        if (!campaignLockService.isLocked(character.getCharacterId())) {
+            return;
+        }
+        throw new BizException(ErrorCode.CAMPAIGN_BACKPACK_DETACH_FORBIDDEN,
+                "角色在战役中不能" + action + "背包：只能用容量 ≥ 当前的背包替换（战役结束后再" + action + "）");
     }
 
     /**

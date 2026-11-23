@@ -5018,9 +5018,17 @@ const actionLogEmptyText = computed(() => {
   box-sizing: border-box;
 }
 .board-grid .log-card :deep(.el-card__body) {
+  /*
+   * body 撑满卡片剩余高度，并**自己变成纵向 flex 容器**：
+   * 列表（.log-list）靠 flex: 1 吃满 body，滚动交给列表内部，body 不再按内容高度收缩。
+   * 批次 123：改成 flex 容器之前，列表的 flex: 1 没有生效（父级是 block），
+   * 加上列表自带 max-height 320px，于是卡片下半截一直是空白。
+   */
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
 }
 /* 行动面板等四面板：下方整行 */
 .board-grid .panel-card {
@@ -5203,12 +5211,30 @@ const actionLogEmptyText = computed(() => {
   gap: 8px;
   margin-top: 8px;
 }
+/*
+ * ⚠️ **不要在这里写 max-height**（批次 123 定位到的真凶）。
+ *
+ * 批次 121 / 122 把**卡片**高度拉成与桌面等高（内联 height + box-sizing），但那两批没动这里：
+ * 列表自己还卡着「max-height: 320px」，于是卡片虽是 553px，内容只占 320px，下面 200 多像素
+ * 全是空白 —— 用户看到的「行动记录依旧没有占满全部高度、与战役桌面不平齐」就是这个。
+ * 实测：卡片 553 / body 490 / 列表 320 / 列表内容 4232。
+ *
+ * 现在的分工：**卡片给高度、body 负责滚动、列表撑满 body**。窄屏那条规则
+ * （`max-width: 1280px` 里）仍按内容高度 + 封顶，所以不受影响。
+ */
 .log-list {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
   gap: 8px;
-  max-height: 320px;
-  overflow: auto;
+  /*
+   * 批次 123：卡片等高之后，**滚动必须落在列表自己身上**。
+   * 删掉 max-height 的同时不能把 overflow 也删掉——那会让超出的记录既看不见也滚不到
+   * （用户第二轮反馈：「没有滚动条，导致记录无法完全展示」）。
+   * 现在的分工：卡片给高度、body 只裁剪、列表滚动。
+   */
+  overflow-y: auto;
 }
 .log-item {
   border: 1px solid var(--el-border-color-lighter);

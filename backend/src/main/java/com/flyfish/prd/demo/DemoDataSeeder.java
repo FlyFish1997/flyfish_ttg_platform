@@ -1852,10 +1852,16 @@ public class DemoDataSeeder implements ApplicationRunner {
             log.warn("验收物品「{}」没能发到玩家 {} 的仓库", itemId, playerUserId);
             return null;
         }
-        warehouseTransferService.toCharacter(playerUserId, warehouseItemId,
-                new ItemDtos.TakeOutToCharacterRequest(characterId, 1),
-                // 种子路径不是用户操作：卡在验收战役里 ACTIVE 时，把那个战役当上下文（规则不变）
-                campaignLockService.activeCampaignIdOf(characterId));
+        // 批次 123 起「战役中不能从仓库取物品」是**用户路径**的规则（`40962`），种子装配不是用户操作。
+        // 卡已经在验收战役里 ACTIVE 时（老库重跑 / 补物品），走内部两段：扣仓库 + 落卡，
+        // 与 toCharacter 同一个事务语义，但不经那条对用户关闭的闸门。
+        if (campaignLockService.isLocked(characterId)) {
+            warehouseService.takeOut(playerUserId, warehouseItemId, 1);
+            characterItemService.addFromWarehouse(characterId, playerUserId, itemId, 1);
+        } else {
+            warehouseTransferService.toCharacter(playerUserId, warehouseItemId,
+                    new ItemDtos.TakeOutToCharacterRequest(characterId, 1), null);
+        }
         return heldAcceptanceItemRow(characterId, playerUserId, itemId);
     }
 

@@ -632,6 +632,7 @@ function draw(): void {
   }
 
   // ---- 7) 棋子（按 y 升序，靠前的后画） ----
+  // 批次 123：站在建筑格上的棋子按建筑顶面高度上移，别让方块把它压住（与 3D 同一口径）。
   const tokens = [...(props.tokens ?? [])].sort((a, b) => a.rowNo + a.colNo - (b.rowNo + b.colNo))
   for (const token of tokens) {
     // 移动动画中的棋子按插值坐标画（；其余棋子仍在自己的格心）
@@ -639,7 +640,8 @@ function draw(): void {
     if (!visible(x, y, elevation.value)) {
       continue
     }
-    drawToken(ctx, token, x, y)
+    const onBuilding = buildingIndex.value.has(token.rowNo + ':' + token.colNo)
+    drawToken(ctx, token, x, y - (onBuilding ? elevation.value : 0))
   }
 
   ctx.setTransform(1, 0, 0, 1, 0, 0)

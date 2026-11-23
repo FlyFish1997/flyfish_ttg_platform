@@ -227,7 +227,7 @@ class CampaignCharacterLockFlowTest extends AbstractApiTest {
     // ==================== 5. 仓库取货到卡 ====================
 
     @Test
-    void warehouseTakeToLockedCardRequiresCampaignContext() {
+    void warehouseTakeOutIsForbiddenWhileCardIsInCampaign() {
         World world = newWorld("warehouse");
         String backpackId = createBackpack(world.shopToken(), "锁定背包-" + suffix);
         grantToWarehouse(world.shopToken(), world.playerId(), backpackId);
@@ -235,31 +235,67 @@ class CampaignCharacterLockFlowTest extends AbstractApiTest {
         String warehouseItemId = warehouseItemIdOf(world.playerToken(), backpackId);
         Map<String, Object> takeBody = Map.of("characterId", world.characterId(), "quantity", 1);
 
-        // 不带战役上下文 → 40960，且仓库一行都没动（判序在扣减之前）
+        // ① 不带战役上下文 → 40962（不是 40960：40960 说的是「请进战役里改」）
         int before = warehouseQuantity(world.playerToken(), backpackId);
-        assertLocked(post("/api/warehouse/items/" + warehouseItemId + "/to-character", takeBody,
-                world.playerToken()));
+        ResponseEntity<Map> noContext = post("/api/warehouse/items/" + warehouseItemId
+                + "/to-character", takeBody, world.playerToken());
+        assertThat(noContext.getBody().get("code")).as("战役中取货 → 40962：%s", noContext.getBody())
+                .isEqualTo(ErrorCode.CAMPAIGN_WAREHOUSE_TAKEOUT_FORBIDDEN.code());
+
+        // ② 带匹配的战役上下文 → **仍然 40962**（旧口径的放行分支已在批次 123 废止）
+        ResponseEntity<Map> withContext = post("/api/warehouse/items/" + warehouseItemId
+                + "/to-character?campaignId=" + world.campaignId(), takeBody, world.playerToken());
+        assertThat(withContext.getBody().get("code"))
+                .as("带上战役上下文也不能取货：%s", withContext.getBody())
+                .isEqualTo(ErrorCode.CAMPAIGN_WAREHOUSE_TAKEOUT_FORBIDDEN.code());
         assertThat(warehouseQuantity(world.playerToken(), backpackId))
                 .as("被拒的取货不得扣仓库").isEqualTo(before);
 
-        // 带匹配上下文 → 200，落卡
-        ResponseEntity<Map> taken = post("/api/warehouse/items/" + warehouseItemId
-                + "/to-character?campaignId=" + world.campaignId(), takeBody, world.playerToken());
-        assertThat(taken.getStatusCode()).as("战役内取货应放行：%s", taken.getBody())
-                .isEqualTo(HttpStatus.OK);
-        String characterItemId = characterItemIdOf(taken, backpackId);
-
-        // 装备 / 卸下走的是**同一条**卡级写路径：带上下文放行、不带就 40960
-        // （证明「取货带了上下文」不是只对这一个端点生效的孤例）
+        // ③ 拿到一件「手上已有」的背包：先停用战役角色行 → 取货 → 再启用（真实可达状态）
+        String characterItemId = takeOutWhileDeactivated(world, warehouseItemId, backpackId);
         assertThat(post("/api/characters/" + world.characterId() + "/items/" + characterItemId
                         + "/equip?campaignId=" + world.campaignId(),
                 Map.of("equipSlot", "BACKPACK"), world.playerToken()).getStatusCode())
                 .as("战役内装备应放行").isEqualTo(HttpStatus.OK);
-        assertLocked(post("/api/characters/" + world.characterId() + "/items/" + characterItemId + "/unequip",
-                null, world.playerToken()));
-        assertThat(post("/api/characters/" + world.characterId() + "/items/" + characterItemId
-                        + "/unequip?campaignId=" + world.campaignId(), null, world.playerToken())
-                .getStatusCode()).as("战役内卸下应放行").isEqualTo(HttpStatus.OK);
+
+        // ④ 战役中**不许卸下背包**（批次 123；替代路径是换装，见 §95.2）
+        ResponseEntity<Map> detach = post("/api/characters/" + world.characterId() + "/items/"
+                + characterItemId + "/unequip?campaignId=" + world.campaignId(),
+                Map.of("confirm", true), world.playerToken());
+        assertThat(detach.getBody().get("code")).as("战役中卸下背包 → 40963：%s", detach.getBody())
+                .isEqualTo(ErrorCode.CAMPAIGN_BACKPACK_DETACH_FORBIDDEN.code());
+
+        // ⑤ 非背包物品不受这条影响：用「不存在行」做负控，断言不是 40963
+        ResponseEntity<Map> notBackpack = post("/api/characters/" + world.characterId()
+                + "/items/ci_missing_" + suffix + "/unequip?campaignId=" + world.campaignId(),
+                null, world.playerToken());
+        assertThat(notBackpack.getBody().get("code"))
+                .as("非背包物品不该命中 40963：%s", notBackpack.getBody())
+                .isNotEqualTo(ErrorCode.CAMPAIGN_BACKPACK_DETACH_FORBIDDEN.code());
+    }
+
+    /**
+     * 战役中的卡要拿到一件「手上已有」的背包：取货已被禁，所以先**停用战役角色行**（卡不再
+     * 「在战役中 ACTIVE」→ 取货解锁）→ 取货 → 再启用。这样造的是**真实可达状态**，
+     * 不是绕过规则直接写库。
+     */
+    private String takeOutWhileDeactivated(World world, String warehouseItemId, String itemId) {
+        String campaignCharacterId = campaignCharacterIdOf(
+                world.playerToken(), world.campaignId(), world.characterId());
+        // 停用 / 启用都只能由**卡主本人**做（§18.3 R9：店家对自己的玩家卡也一样拒 40302）
+        assertThat(post("/api/campaigns/" + world.campaignId() + "/characters/" + campaignCharacterId
+                + "/deactivate", null, world.playerToken()).getStatusCode())
+                .as("停用战役角色行应成功").isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<Map> taken = post("/api/warehouse/items/" + warehouseItemId + "/to-character",
+                Map.of("characterId", world.characterId(), "quantity", 1), world.playerToken());
+        assertThat(taken.getStatusCode()).as("退役期间的取货应放行：%s", taken.getBody())
+                .isEqualTo(HttpStatus.OK);
+
+        assertThat(post("/api/campaigns/" + world.campaignId() + "/characters/" + campaignCharacterId
+                + "/activate", null, world.playerToken()).getStatusCode())
+                .as("重新启用战役角色行应成功").isEqualTo(HttpStatus.OK);
+        return characterItemIdOf(taken, itemId);
     }
 
     /** 取货响应（`CharacterItemsView`）里这件物品的持有行 id。 */

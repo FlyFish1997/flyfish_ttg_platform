@@ -55,8 +55,12 @@ public class WarehouseTransferService {
     /**
      * 取货到卡：`POST /api/warehouse/items/{warehouseItemId}/to-character`（仅玩家本人）。
      *
-     * <p>批次 99 第二部分（D122 / 契约 §91.9）：这也是**往卡上加物品**，所以同样受战役锁约束——
-     * 卡在未结束战役里 ACTIVE 时，只有带匹配的 `campaignId`（战役桌面里取货）才放行，否则 `40960`。
+     * <p>批次 99 第二部分（D122 / 契约 §91.9）：这也是**往卡上加物品**，所以同样受战役锁约束。
+     *
+     * <p><b>批次 123（2026-11-23 用户口径）</b>：「角色处于战役中时，不允许从仓库取物品」——
+     * 卡在未结束战役里 ACTIVE 时**一律拒绝**（`40960`），**不再看带没带 `campaignId`**。
+     * 旧口径（带匹配上下文就放行）**已废止**：战役内要添物品，只能用卡上已有的；
+     * `campaignId` 查询参数仍被接收（不改已经冻结的接口形状），但只用于生成更准确的话术。
      * 判序放在**扣仓库之前**：被拒时仓库一行都没动，事务里不必依赖回滚。
      *
      * <p>返回与 `GET /api/characters/{id}/items` 同形状的 {@link ItemDtos.CharacterItemsView}
@@ -76,9 +80,12 @@ public class WarehouseTransferService {
         // 0. 先判卡归属再判锁：否则「这张卡在战役里」这个 40960 会对别人的卡也生效，等于泄露
         //    一张不可见卡的战役状态（既有读口对不可见卡的答复是 40406，不泄露存在性）。
         characterService.requireOwnedByAnyKind(characterId, playerUserId);
-        campaignLockService.assertAdjustable(characterId, campaignId);
+        // 1. 战役中的卡**一律不能从仓库取物品**（批次 123；带不带 campaignId 都一样）。
+        if (campaignLockService.isLocked(characterId)) {
+            throw new BizException(ErrorCode.CAMPAIGN_WAREHOUSE_TAKEOUT_FORBIDDEN);
+        }
 
-        // 1. 扣源：校验仓库行属本人且 HELD、数量在 1..行数量；归零 → REMOVED
+        // 2. 扣源：校验仓库行属本人且 HELD、数量在 1..行数量；归零 → REMOVED
         WarehouseDtos.TakenItem taken =
                 warehouseService.takeOut(playerUserId, warehouseItemId, quantity);
 
