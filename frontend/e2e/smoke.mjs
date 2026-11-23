@@ -56,7 +56,31 @@ const ONLY = (process.env.E2E_ONLY ?? '')
   .map((s) => s.trim())
   .filter(Boolean)
 
+/**
+ * **AI 中心相关判据的开关**（批次 123 追加；用户 2026-11-23：「与 AI 中心相关的冒烟测试先屏蔽掉」）。
+ *
+ * 默认**跳过**：这几条要求后端带 APP_AI_CENTER_ENABLED=true 且 APP_AI_CENTER_BASE_URL 指向本脚本
+ * 自己拉起的 stub；手工 `mvn spring-boot:run` 时很容易漏这两个变量，表现是 40941 / 50200 一片红，
+ * 看起来像回归、其实是环境前置缺失（批次 123 实测踩到过）。
+ *
+ * 要跑它们：E2E_AI=1 node frontend/e2e/smoke.mjs（配合 `start.ps1 -Smoke`，或手工设那两个变量）。
+ * 被屏蔽的判据**不计入 pass、也不计失败**，汇总里单列，退出码不受影响。
+ */
+const AI_DISABLED = (process.env.E2E_AI ?? '') !== '1'
+/** 名字含这些关键词的判据依赖 AI 中心（stub 协议 / 托管 / 待审队列 / 自动轮转）。 */
+const AI_CHECK_KEYWORDS = ['批次39', '批次45']
+const skipped = []
+
+function isAiCheck(name) {
+  return AI_CHECK_KEYWORDS.some((keyword) => name.includes(keyword))
+}
+
 async function check(name, fn) {
+  if (AI_DISABLED && isAiCheck(name)) {
+    skipped.push(name)
+    console.log('SKIP  ' + name.slice(0, 80) + '…（AI 中心判据已屏蔽；E2E_AI=1 可开启）')
+    return
+  }
   if (ONLY.length > 0 && !ONLY.some((keyword) => name.includes(keyword))) {
     results.push({ name, ok: true, detail: 'skipped' })
     return
@@ -138,7 +162,13 @@ console.log(`截图：  ${OUT}\n`)
 const aiCenterPort = Number(process.env.E2E_AI_CENTER_PORT ?? 18991)
 const aiStub = await startAiCenterStub({ port: aiCenterPort })
 console.log(`stub AI 中心：${aiStub.url}（端口 ${aiStub.port}，日志 ${aiStub.logPath}）`)
-console.log(`后端应带：APP_AI_CENTER_ENABLED=true APP_AI_CENTER_BASE_URL=${aiStub.url}\n`)
+if (!AI_DISABLED) {
+  console.log(`后端应带：APP_AI_CENTER_ENABLED=true APP_AI_CENTER_BASE_URL=${aiStub.url}\n`)
+}
+
+if (AI_DISABLED) {
+  console.log('AI 中心判据已屏蔽（E2E_AI=1 可开启）：本轮不要求后端配置 APP_AI_CENTER_*，上面那行提示忽略。')
+}
 
 const browser = await chromium.launch({ executablePath, headless: true })
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
@@ -32821,6 +32851,11 @@ if (consoleErrors.length > 0) {
 if (auth401.length > 0) {
   console.log(`\n（诊断）本轮出现 ${auth401.length} 次 401（只有业务码 40100 会清令牌、导致主 context 掉登录）：`)
   for (const a of auth401.slice(0, 10)) console.log(`  - ${a}`)
+}
+if (skipped.length > 0) {
+  console.log(`\n（已屏蔽）AI 中心判据 ${skipped.length} 条，不计入上面的条数与失败数：`)
+  for (const s of skipped) console.log('  - ' + s.slice(0, 90))
+  console.log('  开启方式：E2E_AI=1 node frontend/e2e/smoke.mjs（后端需带 APP_AI_CENTER_*）')
 }
 console.log(`\n共 ${results.length} 条，失败 ${failures} 条；截图在 ${OUT}`)
 process.exit(failures === 0 ? 0 : 1)
