@@ -573,21 +573,29 @@ async function refresh(): Promise<void> {
       </el-text>
     </div>
 
-    <!-- 从仓库取出（**玩家卡**）：物品只能来自本人仓库，「加物品」入口已废弃（§31.5） -->
+    <!--
+      从仓库取出（**玩家卡**）：物品只能来自本人仓库，「加物品」入口已废弃（§31.5）。
+
+      批次 123（2026-11-23 用户口径「角色处于战役中时，不允许从仓库取物品」+ 追加「既然这里不能从
+      仓库取东西，就把这个按钮去掉」）：**战役中整个按钮不渲染**，只留一行说明。
+      只「置灰」是不够的——用户看到按钮还在就会去点；入口既然在战役里永远不可用，就不该出现在那里。
+      服务端仍以 40962 兜底（界面隐藏不等于接口放开）。
+    -->
     <div v-else class="add-row" data-testid="player-items-warehouse-row">
-      <!-- 批次 123：战役中一律不能从仓库取物品（服务端 40962 兜底） -->
-      <el-button
-        type="primary"
-        data-testid="player-items-from-warehouse"
-        :disabled="inCampaign"
-        :title="inCampaign ? '角色在战役中不能从仓库取物品（战役结束后再取）' : ''"
-        @click="openTakeFromWarehouse"
-      >
-        从仓库取出
-      </el-button>
-      <el-text size="small" type="info" class="tip">
-        <template v-if="inCampaign">角色在战役中：**不能从仓库取物品**，只能用卡上已有的物品（战役结束后再取）</template>
-        <template v-else>玩家卡的物品**只能从本人仓库取出**（直接加物品会被后端拒绝 40000）；取出后是散放状态，装槽请点「装备」</template>
+      <template v-if="!inCampaign">
+        <el-button
+          type="primary"
+          data-testid="player-items-from-warehouse"
+          @click="openTakeFromWarehouse"
+        >
+          从仓库取出
+        </el-button>
+        <el-text size="small" type="info" class="tip">
+          玩家卡的物品**只能从本人仓库取出**（直接加物品会被后端拒绝 40000）；取出后是散放状态，装槽请点「装备」
+        </el-text>
+      </template>
+      <el-text v-else size="small" type="info" class="tip" data-testid="player-items-campaign-no-take">
+        角色在战役中：**不能从仓库取物品**，只能用卡上已有的物品（战役结束后再取）
       </el-text>
     </div>
 

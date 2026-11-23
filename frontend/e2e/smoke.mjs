@@ -29231,12 +29231,15 @@ await check(
       const itemsPanel = manageDialog.locator('[data-testid="npc-items-panel"]')
       await itemsPanel.waitFor({ state: 'visible', timeout: 15000 })
 
-      // 批次 123（2026-11-23 用户口径「角色处于战役中时，不允许从仓库取物品」）：
-      // 界面上这个入口在战役里是**灰的**，点不动；接口直调也必须被拒 40962。
-      const takeBtn = manageDialog.locator('[data-testid="player-items-from-warehouse"]')
+      // 批次 123（2026-11-23 用户口径「角色处于战役中时，不允许从仓库取物品」+ 追加「既然这里不能从
+      // 仓库取东西，就把这个按钮去掉」）：战役里这个入口**整个不渲染**（不是置灰），只留一行说明。
       must(
-        await takeBtn.isDisabled(),
-        '战役中「从仓库取出」按钮必须禁用（批次 123：战役里不允许从仓库取物品）'
+        (await manageDialog.locator('[data-testid="player-items-from-warehouse"]').count()) === 0,
+        '战役中「从仓库取出」按钮必须不存在（批次 123：战役里不允许从仓库取物品，入口直接不渲染）'
+      )
+      must(
+        (await manageDialog.locator('[data-testid="player-items-campaign-no-take"]').count()) === 1,
+        '战役中应显示「不能从仓库取物品」的说明文字（按钮去掉后仍要让人知道为什么没有入口）'
       )
       const takeDirect = await apiProbe(
         playerPage,
@@ -29251,8 +29254,8 @@ await check(
         )}`
       )
       must(
-        await takeBtn.isDisabled(),
-        '取货被拒后按钮仍应禁用（服务端拒绝不改变界面口径）'
+        (await manageDialog.locator('[data-testid="player-items-from-warehouse"]').count()) === 0,
+        '取货被拒后按钮仍不该出现（服务端拒绝不改变界面口径）'
       )
 
       // 关掉管理弹窗（它会挡住页签）
