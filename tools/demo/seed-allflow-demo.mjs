@@ -10,7 +10,8 @@
  *     → 剧本「万象·九城记」（5 章全部发布）→ 书架「万象·藏书阁」已上架
  *     → 10 个种族（种族值各不相同）/ 6 个职业（各自 10 级经验曲线）/ 10 张角色卡
  *     → 5 张地图（每章一张，尺寸 / 地形各不相同）+ 7 座建筑 + 7 处落位
- *     → 26 件物品 / 8 个天赋 / 8 个技能，每张卡一套互不相同的配装
+ *     → 26 件物品 / 8 个天赋 / 8 个技能 / 14 条增减益（6 种效果目标全覆盖），每张卡一套互不相同的配装
+ *     → 13 处地图格增减益挂靠 + 战役 A 内 13 条角色增减益实例（角色行 + 章节物化的格行）
  *     → 战役 A「万象·九城团」（4 个玩家 + 10 张战役角色卡，进行中）
  *     → 战役 B「万象·冷钟团」（2 个玩家 + 3 张卡，已完结，进历史）
  *
@@ -268,6 +269,49 @@ async function ensureSkillDef(token, body) {
   return must(await call('POST', '/api/skills', body, token), '建技能 ' + body.skillName)
 }
 
+// ---------------- 增减益（定义 / 地图格挂靠 / 战役施加） ----------------
+
+async function ensureBuffDef(token, body) {
+  const hit = await firstByName(async () => must(await call('GET', '/api/buffs', null, token), '读增减益定义'), 'buffName', body.buffName)
+  if (hit) {
+    const updated = await call('PUT', '/api/buffs/' + hit.buffId, body, token)
+    if (updated.status === 200 && updated.json?.code === 0) return updated.json.data
+    log('  · 更新增减益 ' + body.buffName + '：' + updated.status + ' / ' + JSON.stringify(updated.json) + '（沿用旧行）')
+    return hit
+  }
+  return must(await call('POST', '/api/buffs', body, token), '建增减益 ' + body.buffName)
+}
+
+async function mapCellsOf(token, mapId) {
+  return must(await call('GET', '/api/maps/' + mapId + '/cells', null, token), '读地图格')
+}
+
+/** 挂靠：`PUT` 幂等（已存在则只改持续回合），重复执行不新增行（契约 §70.6）。 */
+async function attachCellBuff(token, mapId, mapCellId, buffId, durationRounds) {
+  const r = await call('PUT', '/api/maps/' + mapId + '/cells/' + mapCellId + '/buffs/' + buffId, { durationRounds }, token)
+  if (!(r.status === 200 && r.json?.code === 0)) {
+    log('  · 挂靠增减益：' + r.status + ' / ' + JSON.stringify(r.json)); return null
+  }
+  return r.json.data ?? null
+}
+
+async function campaignBuffsOf(token, campaignId) {
+  return must(await call('GET', '/api/campaigns/' + campaignId + '/buffs', null, token), '读战役增减益')
+}
+
+/** 施加到战役角色：同一条增减益同一角色只有一份，已存在就跳过（重复施加会再结算一次即时效果）。 */
+async function applyBuffToCharacter(token, campaignId, ccId, buffId, durationRounds) {
+  const rows = await campaignBuffsOf(token, campaignId)
+  const hit = (rows ?? []).find((r) => r.targetType === 'CHARACTER' && r.targetId === ccId && r.buffId === buffId)
+  if (hit) return hit
+  const r = await call('POST', '/api/campaigns/' + campaignId + '/buffs',
+    { campaignCharacterId: ccId, buffId, durationRounds }, token)
+  if (!(r.status === 200 && r.json?.code === 0)) {
+    log('  · 施加增减益：' + r.status + ' / ' + JSON.stringify(r.json)); return null
+  }
+  return r.json.data
+}
+
 // ---------------- 角色卡 ----------------
 
 function attrsOf(race, add) {
@@ -477,6 +521,29 @@ async function currentLevelOf(characterId, kind, shopToken, ownerToken) {
     ? must(await call('GET', '/api/npc-characters', null, shopToken), '读 NPC 卡')
     : must(await call('GET', '/api/characters/mine', null, ownerToken), '读玩家卡')
   return Number((list ?? []).find((c) => c.characterId === characterId)?.level ?? 0)
+}
+
+/** 读一张卡当前的五项属性（NPC 看店家列表、玩家卡看自己的卡列表）。 */
+async function currentAttrsOf(characterId, kind, shopToken, ownerToken) {
+  const list = kind === 'NPC'
+    ? must(await call('GET', '/api/npc-characters', null, shopToken), '读 NPC 卡')
+    : must(await call('GET', '/api/characters/mine', null, ownerToken), '读玩家卡')
+  const hit = (list ?? []).find((c) => c.characterId === characterId) ?? {}
+  return {
+    strength: Number(hit.strength ?? 0), constitution: Number(hit.constitution ?? 0),
+    spirit: Number(hit.spirit ?? 0), agility: Number(hit.agility ?? 0), charm: Number(hit.charm ?? 0),
+  }
+}
+
+/**
+ * 这套加点方案是否**已经加过了**：期望值 = 种族值 + 建卡增量 + 加点方案，当前五项都不低于期望就跳过。
+ * 加点是「未分配点数」上的增量，点数一旦花掉就没了，但脚本重复执行时不能把同一套方案再加一遍
+ * （否则每跑一次属性就涨一档，造数结果不再确定）。
+ */
+function allocSatisfied(spec, current) {
+  const expected = attrsOf(raceByName[spec.race].attrs, spec.deltas)
+  for (const [k, v] of Object.entries(spec.alloc ?? {})) expected[k] = (expected[k] ?? 0) + v
+  return Object.entries(expected).every(([k, v]) => Number(current?.[k] ?? 0) >= v)
 }
 
 /** 读战役角色卡的未分配属性点（从桌面视图取；读不到按 0）。 */
@@ -698,6 +765,78 @@ const SKILL_SPECS = [
   }),
 ]
 
+function buffBody(name, category, durationRounds, effectDesc, effects) {
+  return {
+    buffName: TAG + '·增减益·' + name,
+    buffDesc: TAG + '·' + name + '：' + effectDesc,
+    buffCategory: category,
+    durationRounds,
+    effectDesc,
+    effects,
+  }
+}
+
+/**
+ * 14 条增减益定义（契约 §70.4）：6 种效果目标全覆盖（生命 / 精神 / 体力 / 心灵 / 职业点 / 五项属性），
+ * 增益与减益各 7 条，正负值与持续回合两两不同；「钟鸣」是唯一一条**双效果**定义。
+ */
+const BUFF_SPECS = [
+  buffBody('铁誓', 'BUFF', 3, '力量 +2，持续 3 回合', [{ effectTarget: 'ATTR', attrCode: 'STRENGTH', effectValue: 2 }]),
+  buffBody('潮息', 'BUFF', 2, '精神值 +4', [{ effectTarget: 'SPIRIT_POINT', attrCode: null, effectValue: 4 }]),
+  buffBody('定海', 'BUFF', 4, '体质 +3，持续 4 回合', [{ effectTarget: 'ATTR', attrCode: 'CONSTITUTION', effectValue: 3 }]),
+  buffBody('快帆', 'BUFF', 2, '体力点 +3', [{ effectTarget: 'STAMINA_POINT', attrCode: null, effectValue: 3 }]),
+  buffBody('醒神', 'BUFF', 1, '心灵点 +2', [{ effectTarget: 'MIND_POINT', attrCode: null, effectValue: 2 }]),
+  buffBody('匠火', 'BUFF', 3, '职业点 +2', [{ effectTarget: 'PROFESSION_POINT', attrCode: null, effectValue: 2 }]),
+  buffBody('钟鸣', 'BUFF', 3, '魅力 +2、精神 +1，持续 3 回合', [{ effectTarget: 'ATTR', attrCode: 'CHARM', effectValue: 2 }, { effectTarget: 'ATTR', attrCode: 'SPIRIT', effectValue: 1 }]),
+  buffBody('潮气', 'DEBUFF', 3, '敏捷 −2，持续 3 回合', [{ effectTarget: 'ATTR', attrCode: 'AGILITY', effectValue: -2 }]),
+  buffBody('盐霜', 'DEBUFF', 2, '生命值 −3', [{ effectTarget: 'HEALTH_POINT', attrCode: null, effectValue: -3 }]),
+  buffBody('蚀骨', 'DEBUFF', 2, '体质 −2，持续 2 回合', [{ effectTarget: 'ATTR', attrCode: 'CONSTITUTION', effectValue: -2 }]),
+  buffBody('疲潮', 'DEBUFF', 3, '体力点 −2', [{ effectTarget: 'STAMINA_POINT', attrCode: null, effectValue: -2 }]),
+  buffBody('失语', 'DEBUFF', 2, '心灵点 −1', [{ effectTarget: 'MIND_POINT', attrCode: null, effectValue: -1 }]),
+  buffBody('磨损', 'DEBUFF', 2, '职业点 −1', [{ effectTarget: 'PROFESSION_POINT', attrCode: null, effectValue: -1 }]),
+  buffBody('雾障', 'DEBUFF', 2, '魅力 −3，持续 2 回合', [{ effectTarget: 'ATTR', attrCode: 'CHARM', effectValue: -3 }]),
+]
+
+/**
+ * 地图格挂靠（契约 §70.6）：每张图挂 2~3 条，覆盖增益 / 减益与 6 种效果目标，
+ * 并且**能覆盖到所有已开放章节**（战役从第 1 章推进到第 3 章 → 第 1~3 章的地图都会物化）。
+ */
+const CELL_BUFF_SPECS = [
+  { mapIndex: 0, rowNo: 4, colNo: 2, buff: '潮气', rounds: 3 },
+  { mapIndex: 0, rowNo: 6, colNo: 11, buff: '铁誓', rounds: 4 },
+  { mapIndex: 0, rowNo: 9, colNo: 5, buff: '盐霜', rounds: 2 },
+  { mapIndex: 1, rowNo: 5, colNo: 4, buff: '定海', rounds: 4 },
+  { mapIndex: 1, rowNo: 8, colNo: 2, buff: '疲潮', rounds: 3 },
+  { mapIndex: 2, rowNo: 4, colNo: 4, buff: '快帆', rounds: 2 },
+  { mapIndex: 2, rowNo: 6, colNo: 8, buff: '蚀骨', rounds: 2 },
+  { mapIndex: 2, rowNo: 3, colNo: 6, buff: '钟鸣', rounds: 3 },
+  { mapIndex: 3, rowNo: 4, colNo: 4, buff: '醒神', rounds: 1 },
+  { mapIndex: 3, rowNo: 6, colNo: 9, buff: '失语', rounds: 2 },
+  { mapIndex: 4, rowNo: 5, colNo: 5, buff: '匠火', rounds: 3 },
+  { mapIndex: 4, rowNo: 2, colNo: 7, buff: '磨损', rounds: 2 },
+  { mapIndex: 4, rowNo: 7, colNo: 3, buff: '雾障', rounds: 2 },
+]
+
+/**
+ * 战役 A 里施加到角色的增减益（契约 §70.7）：十张卡各一条，其中三张卡各再叠一条，共 13 条实例行；
+ * 覆盖 6 种效果目标（属性 / 生命 / 精神 / 体力 / 心灵 / 职业点）、增益与减益都有，剩余回合 1~4 各不相同。
+ */
+const CHARACTER_BUFF_SPECS = [
+  { key: 'npc1', buff: '铁誓', rounds: 3 },
+  { key: 'npc2', buff: '潮气', rounds: 3 },
+  { key: 'npc2', buff: '盐霜', rounds: 2 },
+  { key: 'npc3', buff: '潮息', rounds: 2 },
+  { key: 'npc4', buff: '钟鸣', rounds: 3 },
+  { key: 'npc5', buff: '雾障', rounds: 2 },
+  { key: 'npc6', buff: '快帆', rounds: 2 },
+  { key: 'pc1', buff: '定海', rounds: 4 },
+  { key: 'pc1', buff: '疲潮', rounds: 3 },
+  { key: 'pc2', buff: '醒神', rounds: 1 },
+  { key: 'pc3', buff: '匠火', rounds: 3 },
+  { key: 'pc3', buff: '失语', rounds: 2 },
+  { key: 'pc4', buff: '蚀骨', rounds: 2 },
+]
+
 /** 每张卡一套互不相同的配装（武器 / 四件防具 / 背包 / 消耗品 / 2 天赋 / 2 技能都各不相同）。 */
 const CARD_SPECS = [
   {
@@ -886,6 +1025,27 @@ for (const body of SKILL_SPECS) {
 log('物品 ' + Object.keys(itemByName).length + ' 件，天赋 ' + Object.keys(talentByName).length
   + ' 个，技能 ' + Object.keys(skillByName).length + ' 个')
 
+step('14 条增减益定义 + 13 处地图格挂靠')
+const buffByName = {}
+for (const body of BUFF_SPECS) {
+  const buff = await ensureBuffDef(shop.token, body)
+  buffByName[body.buffName.replace(TAG + '·增减益·', '')] = buff
+}
+log('增减益定义：' + Object.keys(buffByName).length + ' 条（增益 '
+  + BUFF_SPECS.filter((b) => b.buffCategory === 'BUFF').length + ' / 减益 '
+  + BUFF_SPECS.filter((b) => b.buffCategory === 'DEBUFF').length + '）')
+const attachedBuffs = []
+const cellsByMap = []
+for (let i = 0; i < maps.length; i += 1) cellsByMap.push(await mapCellsOf(shop.token, maps[i].mapId))
+for (const spec of CELL_BUFF_SPECS) {
+  const map = maps[spec.mapIndex]
+  const cell = cellsByMap[spec.mapIndex].find((c) => Number(c.rowNo) === spec.rowNo && Number(c.colNo) === spec.colNo)
+  if (!cell) { log('  · 格挂靠找不到格子 ' + spec.mapIndex + '(' + spec.rowNo + ',' + spec.colNo + ')'); continue }
+  const row = await attachCellBuff(shop.token, map.mapId, cell.mapCellId, buffByName[spec.buff].buffId, spec.rounds)
+  if (row) attachedBuffs.push(row)
+}
+log('地图格挂靠：' + attachedBuffs.length + ' 处（' + MAP_SPECS.filter((_, i) => CELL_BUFF_SPECS.some((s) => s.mapIndex === i)).length + ' 张图上）')
+
 step('10 张角色卡（6 NPC + 4 玩家卡）')
 const cardByName = {}
 const cardOwnerToken = {}
@@ -937,6 +1097,7 @@ for (const spec of CARD_SPECS) {
 log('十张卡已配齐：每张 6 件物品（4 个装备槽 + 背包 + 消耗品）/ 2 天赋 / 2 技能')
 
 step('战役 A：4 个玩家 + 10 张战役角色卡')
+const campaignWasNew = (await findCampaign(shop.token, CAMPAIGN_NAME)) === null
 const campaign = await ensureCampaign(shop.token, CAMPAIGN_NAME, scenario.scenarioId, {
   summary: '万象全流程：四个玩家带着十张卡从渡口走到祭坛，回合与战斗都在进行中。',
   playerLimit: 6,
@@ -989,7 +1150,9 @@ for (const spec of playerSpecs) {
   const before = await currentLevelOf(cardByName[spec.key].characterId, 'PLAYER', shop.token, players[spec.owner].token)
   const level = await levelUpTo(campaign.campaignId, cc.campaignCharacterId, spec.targetLevel, shop.token, before)
   const budget = await attrPointOf(campaign.campaignId, cc.campaignCharacterId, shop.token)
-  const allocated = budget > 0 ? await allocate(campaign.campaignId, cc.campaignCharacterId, spec.alloc, shop.token) : null
+  const current = await currentAttrsOf(cardByName[spec.key].characterId, 'PLAYER', shop.token, players[spec.owner].token)
+  const allocated = budget > 0 && !allocSatisfied(spec, current)
+    ? await allocate(campaign.campaignId, cc.campaignCharacterId, spec.alloc, shop.token) : null
   log('  ' + spec.name + '：等级 ' + before + ' → ' + level + '（目标 ' + spec.targetLevel + '）'
     + (allocated ? '，加点后属性 ' + JSON.stringify(allocated.attrsAfter) : '，本次未加点'))
 }
@@ -997,7 +1160,9 @@ const npcAllocs = CARD_SPECS.filter((s) => s.kind === 'NPC' && Object.keys(s.all
 for (const spec of npcAllocs) {
   const cc = campaignCards[spec.key]
   const before = await attrPointOf(campaign.campaignId, cc.campaignCharacterId, shop.token)
+  const current = await currentAttrsOf(cardByName[spec.key].characterId, 'NPC', shop.token, shop.token)
   if (before <= 0) { log('  ' + spec.name + '：无未分配属性点，跳过加点'); continue }
+  if (allocSatisfied(spec, current)) { log('  ' + spec.name + '：该加点方案已加过，跳过'); continue }
   const allocated = await allocate(campaign.campaignId, cc.campaignCharacterId, spec.alloc, shop.token)
   if (allocated) log('  ' + spec.name + '：加点后属性 ' + JSON.stringify(allocated.attrsAfter))
 }
@@ -1117,6 +1282,22 @@ if (hasBattleDamage) {
   log('战斗后行动流水：' + (after ?? []).length + ' 条')
 }
 
+step('战役 A 施加增减益（13 条角色实例行）')
+// 放在所有「推进战役回合」的步骤之后：每推一回合，实例行 remaining_rounds −1、归零即物理删除（§70.8），
+// 先施加再推回合会把剩余回合少的行删掉（实测 13 条只剩 9 条）。这里施加后不再推回合，末态就是施加态。
+const appliedBuffs = []
+for (const spec of CHARACTER_BUFF_SPECS) {
+  const cc = campaignCards[spec.key]
+  const row = await applyBuffToCharacter(shop.token, campaign.campaignId, cc.campaignCharacterId,
+    buffByName[spec.buff].buffId, spec.rounds)
+  if (row) appliedBuffs.push(row)
+}
+const buffRows = await campaignBuffsOf(shop.token, campaign.campaignId)
+const cellBuffRows = (buffRows ?? []).filter((r) => r.targetType === 'MAP_CELL')
+const charBuffRows = (buffRows ?? []).filter((r) => r.targetType === 'CHARACTER')
+log('战役增减益实例：' + (buffRows ?? []).length + ' 行（角色 ' + charBuffRows.length
+  + ' / 地图格 ' + cellBuffRows.length + '，格行由章节开放时物化）')
+
 step('战役 B：已完结的两人团（进历史）')
 const campaign2 = await ensureCampaign(shop.token, CAMPAIGN2_NAME, scenario.scenarioId, {
   summary: '万象全流程：一场已经完结的两人团，用来验历史战役与历史对局。',
@@ -1167,6 +1348,13 @@ const finalActions = must(await call('GET', '/api/campaigns/' + campaign.campaig
 const finalBattles = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/battles', null, shop.token), '读战斗')
 const finalBoard = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/board', null, shop.token), '读桌面')
 const finalCamp2 = must(await call('GET', '/api/campaigns/' + campaign2.campaignId, null, shop.token), '读冷钟团')
+const finalBuffs = must(await call('GET', '/api/buffs', null, shop.token), '读增减益定义')
+const finalCampBuffList = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/buffs', null, shop.token), '读战役增减益')
+const finalCellBuffs = []
+for (const spec of MAP_SPECS) {
+  const map = maps.find((m) => m.mapName === spec.name)
+  finalCellBuffs.push(must(await call('GET', '/api/maps/' + map.mapId + '/cell-buffs', null, shop.token), '读格增减益'))
+}
 const placementLists = []
 for (const spec of MAP_SPECS) {
   const map = maps.find((m) => m.mapName === spec.name)
@@ -1222,6 +1410,12 @@ const tagBuildings = (myBuildings ?? []).filter((b) => b.buildingName.startsWith
 const tagItems = (myItems ?? []).filter((i) => i.itemName.startsWith(TAG + '·'))
 const tagTalents = (myTalents ?? []).filter((t) => t.talentName.startsWith(TAG + '·'))
 const tagSkills = (mySkills ?? []).filter((s) => s.skillName.startsWith(TAG + '·'))
+const tagBuffs = (finalBuffs ?? []).filter((b) => String(b.buffName ?? '').startsWith(TAG + '·'))
+const campCells = (finalCampBuffList ?? []).filter((r) => r.targetType === 'MAP_CELL')
+const campChars = (finalCampBuffList ?? []).filter((r) => r.targetType === 'CHARACTER')
+const campBuffTargets = new Set((finalCampBuffList ?? []).flatMap((r) => (r.effects ?? []).map((e) => e.effectTarget)))
+const campBuffCategories = new Set((finalCampBuffList ?? []).map((r) => r.buffCategory))
+const cellBuffTotal = finalCellBuffs.reduce((n, list) => n + (list ?? []).length, 0)
 const levels = cardRows.map((r) => Number(r.level))
 const attrKeys = cardRows.map((r) => r.attrs.join('-'))
 const checks = {
@@ -1246,6 +1440,16 @@ const checks = {
   '战役 A 行动流水 ≥ 20 条': (finalActions ?? []).length >= 20,
   '战役 A 战斗 1 场': (finalBattles ?? []).length >= 1,
   '战役 A 桌面有当前行动者': Boolean(finalBoard?.currentActorCampaignCharacterId),
+  '增减益定义 14 条': tagBuffs.length >= 14,
+  '增减益定义覆盖增益与减益': new Set(tagBuffs.map((b) => b.buffCategory)).size === 2,
+  '增减益定义覆盖 6 种效果目标': new Set(tagBuffs.flatMap((b) => (b.effects ?? []).map((e) => e.effectTarget))).size === 6,
+  '地图格挂靠 13 处': cellBuffTotal >= 13,
+  '战役角色增减益 12 条': campChars.length >= 12,
+  // 格增减益的实例行由「章节开放」时物化（§70.8）：只有本次新建的战役才会把本脚本刚挂的格增减益带上；
+  // 已有的旧战役（本脚本上一版造的）不会补物化——那属于「模板改动只向前生效」，不是失败。
+  '战役增减益含地图格实例（章节物化）': campCells.length >= 3 || !campaignWasNew,
+  '战役增减益覆盖 6 种效果目标': campBuffTargets.size === 6,
+  '战役增减益覆盖增益与减益': campBuffCategories.size === 2,
   '战役 B 已完结（进历史）': ['COMPLETED', 'CANCELLED'].includes(finalCamp2.status),
 }
 for (const [k, v] of Object.entries(checks)) log((v ? 'PASS ' : 'FAIL ') + k)
