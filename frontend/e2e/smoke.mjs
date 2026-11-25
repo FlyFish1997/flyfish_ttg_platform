@@ -6821,8 +6821,8 @@ await check(
       await panelBlocked.waitFor({ state: 'visible', timeout: 15000 })
       const blockedText = (await panelBlocked.innerText()).trim()
       must(
-        blockedText.includes('行动顺序还没有结算'),
-        '未结算时玩家面板应提示「行动顺序还没有结算：请主持人先点「结算行动顺序」」：实际「' + blockedText + '」'
+        blockedText.includes('战役还没有开始'),
+        '未开始战役时玩家面板应提示「战役还没有开始：请主持人先点「开始战役」」：实际「' + blockedText + '」'
       )
       must(
         await playerPage.locator('[data-testid="board-move-button"]').isDisabled(),
@@ -19309,8 +19309,8 @@ await check('批次65+113：无战斗、行动顺序未排时面板不可行动�
   await blocked.waitFor({ state: 'visible', timeout: 20000 })
   const blockedText = ((await blocked.innerText()) ?? '').replace(/\s+/g, ' ').trim()
   must(
-    blockedText.includes('行动顺序还没有结算'),
-    '行动顺序未排时面板应提示「行动顺序还没有结算：请主持人先点「结算行动顺序」」：实际「' + blockedText + '」'
+    blockedText.includes('战役还没有开始'),
+    '行动顺序未排时面板应提示「战役还没有开始：请主持人先点「开始战役」」：实际「' + blockedText + '」'
   )
   const moveButton = page.locator('[data-testid="board-move-button"]')
   await moveButton.waitFor({ state: 'visible', timeout: 20000 })
@@ -19341,8 +19341,8 @@ await check('批次65+113：无战斗、行动顺序未排时六类动作按钮�
   const blocked = page.locator('[data-testid="board-panel-blocked"]')
   await blocked.waitFor({ state: 'visible', timeout: 20000 })
   must(
-    (((await blocked.innerText()) ?? '').replace(/\s+/g, ' ').trim()).includes('行动顺序还没有结算'),
-    '行动顺序未排时面板应提示先结算行动顺序'
+    (((await blocked.innerText()) ?? '').replace(/\s+/g, ' ').trim()).includes('战役还没有开始'),
+    '行动顺序未排时面板应提示先开始战役'
   )
   for (const [testid, label] of [
     ['board-move-button', '移动'],
@@ -19387,7 +19387,7 @@ await check('批次65+113：无战斗面板说明陈述实际行为，未排时�
     (dataBoard.characters ?? []).every((c) => c.turnOrder === null || c.turnOrder === undefined)
   if (unresolved) {
     must(hintText.includes('行动顺序未排'), '行动顺序未排时面板说明应点名「行动顺序未排」：实际「' + hintText + '」')
-    must(hintText.includes('结算行动顺序'), '行动顺序未排时面板说明应指引先点「结算行动顺序」：实际「' + hintText + '」')
+    must(hintText.includes('开始战役'), '行动顺序未排时面板说明应指引先点「开始战役」：实际「' + hintText + '」')
     must(!hintText.includes('先手未结算'), '无战斗的面板说明不该再用战斗词「先手未结算」：实际「' + hintText + '」')
   }
 
@@ -19429,8 +19429,8 @@ await check('批次65+113：行动顺序未排时「换章落位」禁用并说�
   await blockedNote.waitFor({ state: 'visible', timeout: 15000 })
   const noteText = ((await blockedNote.innerText()) ?? '').replace(/\s+/g, ' ').trim()
   must(
-    noteText.includes('行动顺序未排') && noteText.includes('结算行动顺序'),
-    '禁用原因应点名「行动顺序未排 + 先结算行动顺序」：实际「' + noteText + '」'
+    noteText.includes('行动顺序未排') && noteText.includes('开始战役'),
+    '禁用原因应点名「行动顺序未排 + 先点开始战役」：实际「' + noteText + '」'
   )
   await transferButton.click({ force: true }).catch(() => {})
   must(
@@ -19445,7 +19445,7 @@ await check('批次65+113：行动顺序未排时「换章落位」禁用并说�
 
 // =====================================================================================
 // 契约 §18.1 #4 / 待办 D85：
-// 主持人「结算行动顺序」——**不建战斗**也能把战役层 `turn_order` 排出来。
+// 主持人「开始战役」（原「结算行动顺序」，批次 124 改名）——**不建战斗**也能把战役层 `turn_order` 排出来。
 //
 // 为什么它是本批的收口判据：`验收·三章战役`**没有战斗**、`turn_order` 全空（先手未结算）；
 // 旧实现唯一写 `turn_order` 的路径是「建战斗 → 结算先手」，所以这张桌面永远停在「行动顺序未排」。
@@ -19455,7 +19455,7 @@ await check('批次65+113：行动顺序未排时「换章落位」禁用并说�
 //    跑完请用 `.\start.ps1 -Smoke -Reset -WithFrontend` 重建冒烟库。
 // =====================================================================================
 
-await check('批次66：主持人「结算行动顺序」→ 回合条从「行动顺序未排」变「轮到：」，/board 当前行动者非空且全场 turnOrder 非空（契约 §2.2 / §2.3 / §2.4）——本条会改冒烟库数据，排最后', async () => {
+await check('批次66+124：主持人「开始战役」（原「结算行动顺序」）→ 回合条从「行动顺序未排」变「轮到：」，/board 当前行动者非空且全场 turnOrder 非空；点完按钮立即禁用（只在不存在行动顺序时可点，契约 §2.2 修订 / §117）——本条会改冒烟库数据，排最后', async () => {
   await ensureShopSession()
   const before = pageErrors.length
   const campaignId = await b64AcceptanceCampaignId()
@@ -19480,7 +19480,7 @@ await check('批次66：主持人「结算行动顺序」→ 回合条从「行�
       JSON.stringify(boardBefore.currentActorCampaignCharacterId)
   )
 
-  // ---------- ② 打开桌面：回合条应写「行动顺序未排（点「结算行动顺序」）」 ----------
+  // ---------- ② 打开桌面：回合条应写「行动顺序未排（点「开始战役」）」 ----------
   await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
   await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
   const roundTextBefore = await b35WaitText(
@@ -19490,26 +19490,34 @@ await check('批次66：主持人「结算行动顺序」→ 回合条从「行�
     '无战斗且 turn_order 全空时回合条应写「行动顺序未排」（契约 §2.3）'
   )
   must(
-    roundTextBefore.includes('结算行动顺序'),
-    `回合条应提示去点「结算行动顺序」：实际「${roundTextBefore}」`
+    roundTextBefore.includes('开始战役'),
+    `回合条应提示去点「开始战役」：实际「${roundTextBefore}」`
   )
   must(!roundTextBefore.includes('轮到：'), `还没结算时回合条不该写「轮到：」：实际「${roundTextBefore}」`)
 
-  // ---------- ③ 主持区入口：按钮可点 + 说明条写「可用」口径（不是不可用原因）----------
-  const settleButton = page.locator('[data-testid="board-settle-initiative"]')
-  await settleButton.waitFor({ state: 'visible', timeout: 20000 })
+  // ---------- ③ 主持区入口：按钮叫「开始战役」+ 未开始时可点 + 说明条写「可用」口径 ----------
+  const startButton = page.locator('[data-testid="board-start-campaign"]')
+  await startButton.waitFor({ state: 'visible', timeout: 20000 })
   must(
-    await settleButton.isEnabled(),
-    '无战斗 / 有在用角色卡时「结算行动顺序」必须可点（settleInitiativeBlockedReason 只看店家 / 桌面 / ONGOING / 角色卡，契约 §2.2）'
+    (await startButton.innerText()).replace(/\s+/g, '') === '开始战役',
+    '按钮名字应是「开始战役」（批次 124 改名）：实际「' + (await startButton.innerText()) + '」'
+  )
+  must(
+    (await page.locator('[data-testid="board-settle-initiative"]').count()) === 0,
+    '旧 testid board-settle-initiative 应已下线（按钮改名「开始战役」）'
+  )
+  must(
+    await startButton.isEnabled(),
+    '无战斗 / 有在用角色卡 / 还没有行动顺序时「开始战役」必须可点（startCampaignBlockedReason 只看店家 / 桌面 / ONGOING / 角色卡 / 行动顺序已排，契约 §2.2 / §117）'
   )
   const noteText = (
-    (await page.locator('[data-testid="board-settle-initiative-note"]').innerText().catch(() => '')) ?? ''
+    (await page.locator('[data-testid="board-start-campaign-note"]').innerText().catch(() => '')) ?? ''
   )
     .replace(/\s+/g, ' ')
     .trim()
   must(
-    noteText.includes('重新排全场行动顺序') && noteText.includes('可重复点'),
-    `可用时说明条应写「按敏捷 → 力量 → 体质 → 魅力 → 精神重新排全场行动顺序；可重复点」：实际「${noteText}」`
+    noteText.includes('排出全场行动顺序') && noteText.includes('按行动顺序轮流行动'),
+    `可用时说明条应写「按敏捷 → 力量 → 体质 → 魅力 → 精神排出全场行动顺序（战役开始后按行动顺序轮流行动）」：实际「${noteText}」`
   )
 
   // ---------- ④ 点按钮 → `POST /campaigns/{id}/initiative` 200 ----------
@@ -19518,12 +19526,12 @@ await check('批次66：主持人「结算行动顺序」→ 回合条从「行�
     (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === initiativePath,
     { timeout: 25000 }
   )
-  await settleButton.click()
+  await startButton.click()
   const settleResp = await waitSettle
   const settleBody = await settleResp.json()
   must(
     settleResp.status() === 200 && settleBody?.code === 0,
-    `结算行动顺序应成功（200 / code 0）：${settleResp.status()} / ${JSON.stringify(settleBody)}` +
+    `开始战役应成功（200 / code 0）：${settleResp.status()} / ${JSON.stringify(settleBody)}` +
       '——40902 = 战役非 ONGOING / 没有在用角色卡；40942 = 待审窗口；40302 = 不是本战役店家；40411 = 战役不可见'
   )
   const settled = settleBody.data ?? {}
@@ -19537,19 +19545,19 @@ await check('批次66：主持人「结算行动顺序」→ 回合条从「行�
     `响应 order 的 turnOrder 应是 1..${settled.order.length} 且不重复：实际 ${JSON.stringify(settledOrders)}`
   )
 
-  // 成功 toast（契约 §2.2）：「已结算行动顺序：轮到 X」——桌面是异步装配的，轮询一小会儿再读
+  // 成功 toast（契约 §2.2 / §117）：「战役已开始：轮到 X」——桌面是异步装配的，轮询一小会儿再读
   let settleToastText = ''
   for (let i = 0; i < 50 && !settleToastText; i += 1) {
     const messages = (await page.locator('.el-message').allInnerTexts().catch(() => [])) ?? []
     settleToastText =
-      messages.map((t) => t.replace(/\s+/g, ' ').trim()).find((t) => t.includes('已结算行动顺序')) ?? ''
+      messages.map((t) => t.replace(/\s+/g, ' ').trim()).find((t) => t.includes('战役已开始')) ?? ''
     if (!settleToastText) {
       await page.waitForTimeout(100)
     }
   }
   must(
-    /已结算行动顺序：轮到\s*\S/.test(settleToastText),
-    `成功后应有 toast「已结算行动顺序：轮到 X」（契约 §2.2）：实际「${settleToastText}」`
+    /战役已开始：轮到\s*\S/.test(settleToastText),
+    `成功后应有 toast「战役已开始：轮到 X」（契约 §2.2 / §117）：实际「${settleToastText}」`
   )
 
   // ---------- ⑤ 界面真值：回合条变「轮到：X」 ----------
@@ -19561,8 +19569,37 @@ await check('批次66：主持人「结算行动顺序」→ 回合条从「行�
   )
   must(
     !roundTextAfter.includes('行动顺序未排'),
-    `结算成功后回合条不该再写「行动顺序未排」：实际「${roundTextAfter}」`
+    `开始战役成功后回合条不该再写「行动顺序未排」：实际「${roundTextAfter}」`
   )
+
+  // ---------- ⑤b 批次 124（契约 §117）：只在不存在行动顺序时可点 → 点完立即禁用 ----------
+  must(
+    await startButton.isDisabled(),
+    '行动顺序排出后「开始战役」必须禁用（只能在还不存在行动顺序时点）'
+  )
+  let disabledNote = ''
+  for (let i = 0; i < 30; i += 1) {
+    disabledNote = (
+      (await page.locator('[data-testid="board-start-campaign-note"]').innerText().catch(() => '')) ?? ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (disabledNote.includes('行动顺序已排')) break
+    await page.waitForTimeout(100)
+  }
+  must(
+    disabledNote.includes('行动顺序已排'),
+    `已排时说明条应写「行动顺序已排（开始战役只能点一次）」：实际「${disabledNote}」`
+  )
+  let extraPost = 0
+  const countPost = (r) => {
+    if (r.request().method() === 'POST' && new URL(r.url()).pathname === initiativePath) extraPost += 1
+  }
+  page.on('response', countPost)
+  await startButton.click({ force: true }).catch(() => {})
+  await page.waitForTimeout(500)
+  page.off('response', countPost)
+  must(extraPost === 0, '行动顺序已排后再点「开始战役」不该发 POST /initiative：实际 ' + extraPost + ' 次')
 
   // ---------- ⑥ 接口真值：/board 与响应同源 ----------
   const boardAfter = await b64Board(campaignId)
@@ -19603,7 +19640,7 @@ await check('批次66：主持人「结算行动顺序」→ 回合条从「行�
   }
 
   const errs = pageErrors.slice(before)
-  must(errs.length === 0, `结算行动顺序这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  must(errs.length === 0, `开始战役这条链路不该有未捕获异常：${errs.join(' | ')}`)
   await page.screenshot({ path: path.join(OUT, '100-b66-settle-initiative.png') })
 })
 

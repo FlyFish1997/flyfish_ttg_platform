@@ -92,7 +92,7 @@ import { PERMANENT_ROUNDS, skillCostRowLabel } from '../../components/ability/ab
  *
  * 回合是**战役层**的统一概念，**不区分「战斗回合」与「非战斗回合」**；战斗只是回合内的一种行为场景。
  * **批次 112/113（契约 §103.6 / §105，用户 2026-11-19 两次追加）起**：`turn_order` 全空
- * （行动顺序未排）时**玩家与 NPC 都不能动**——必须先由主持人「结算行动顺序」；结算后只有**当前行动者**
+ * （行动顺序未排）时**玩家与 NPC 都不能动**——必须先由主持人「开始战役」；开始后只有**当前行动者**
  * 能行动（「按行动规则，非角色回合时角色不可行动」，NPC 侧同样受限）。
  * 旧口径「未结算 = 谁都能动」已废止（原待办 D85 的兜底一并删除）。
  *
@@ -403,7 +403,7 @@ const transferBlockedReason = computed(() => {
   // 批次 113（契约 §105）：换章作用于**当前行动者**；行动顺序未排时没有当前行动者 → 不能换章。
   if (!panelActor.value) {
     const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
-    return anyTurnOrder ? '当前没有可换章的行动者' : '行动顺序未排：先点「结算行动顺序」（换章作用于当前行动者）'
+    return anyTurnOrder ? '当前没有可换章的行动者' : '行动顺序未排：先点「开始战役」（换章作用于当前行动者）'
   }
   return ''
 })
@@ -412,35 +412,47 @@ const transferBlockedReason = computed(() => {
 const transferChapterOptions = computed<BoardChapterView[]>(() => boardChapters.value)
 
 /**
- * **结算行动顺序**（契约 §2.2，主持人专用）。
+ * **开始战役**（原「结算行动顺序」；契约 §2.2 修订 / §117，主持人专用）。
  *
  * 为什么有这个入口：现行唯一写 `turn_order` 的路径是「建战斗 → 结算先手」，所以没打过仗的战役
  * （验收战役就是）会停在「行动顺序未排」；批次 113 起该状态下**谁都不能行动**（玩家与 NPC 同规则），
  * 所以主持人必须先点这里把顺序排出来（契约 §105）。
- * 这里让主持人**不建战斗**也能排全场顺序；可重复点（每次重算并覆盖）。
- * **批次 113（契约 §105）起**：「顺序未排 → 谁都能动」的兜底已删除——玩家与 NPC 都必须先结算；
- * 结算后只有当前行动者能行动。
+ * 这里让主持人**不建战斗**也能排全场顺序。
+ *
+ * **批次 124（契约 §117）**：按钮改名为「开始战役」，并且**只允许在还没有行动顺序时点**
+ * （`turn_order` 全空）。顺序一旦排出，按钮就禁用并说明原因——之后再想调整回合，走「结束回合」，
+ * 不再靠反复重算顺序（旧的「可重复点、每次重算覆盖」口径废止）。
  */
-const initiativeActing = ref(false)
+const startCampaignActing = ref(false)
+
+/** 全场是否已经有行动顺序（`turn_order` 有任一非空 = 已排）。 */
+const anyTurnOrderSettled = computed(() =>
+  characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined),
+)
 
 /**
- * 「结算行动顺序」按钮能不能点；`''` = 能点，否则是**不能点的原因**
- * （显示在按钮旁边，不做无声禁用；契约 §2.2 的三个原因：桌面未加载 / 战役非 ONGOING / 没有在用角色卡）。
+ * 「开始战役」按钮能不能点；`''` = 能点，否则是**不能点的原因**
+ * （显示在按钮旁边，不做无声禁用；契约 §2.2 的五个原因：非店家 / 桌面未加载 / 战役非 ONGOING /
+ * 没有在用角色卡 / **行动顺序已排**）。
  */
-const settleInitiativeBlockedReason = computed(() => {
+const startCampaignBlockedReason = computed(() => {
   if (!shopMode.value) {
-    return '只有店家 / 管理员能结算行动顺序'
+    return '只有店家 / 管理员能开始战役'
   }
   const b = board.value
   if (!b) {
-    return '桌面还没加载出来，无法结算行动顺序'
+    return '桌面还没加载出来，无法开始战役'
   }
   if (b.status !== 'ONGOING') {
-    return '战役不是进行中（只有进行中的战役才能结算行动顺序）'
+    return '战役不是进行中（只有进行中的战役才能开始战役）'
   }
   // `/board` 的 `characters[]` 只含**在用（ACTIVE）**的卡；空 = 后端会回 `40902`（契约 §1.1 第 5 条）
   if (characters.value.length === 0) {
-    return '本战役没有在用的角色卡，无法结算行动顺序'
+    return '本战役没有在用的角色卡，无法开始战役'
+  }
+  // 批次 124（契约 §117）：只在**还不存在行动顺序**时可点；已排过就不能再重算。
+  if (anyTurnOrderSettled.value) {
+    return '行动顺序已排（开始战役只能点一次）：之后的行动轮换请用「结束回合」'
   }
   return ''
 })
@@ -645,7 +657,7 @@ const inspectCharacter = computed<CampaignBoardCharacterView | null>(
  * - 无战斗 → 战役层当前行动者 {@link campaignActor}；**没有就是 null**（行动顺序未排 / 本回合已全部行动）。
  *
  * 用户口径「按行动规则，非角色回合时角色不可行动」——**玩家与 NPC 同一条**：
- * 先由主持人结算行动顺序，再按当前行动者放行。旧实现回落到「我能操作的第一张卡」（谁都能动），已删除。
+ * 先由主持人「开始战役」（排行动顺序），再按当前行动者放行。旧实现回落到「我能操作的第一张卡」（谁都能动），已删除。
  */
 const panelActor = computed<CampaignBoardCharacterView | null>(() =>
   battle.value ? currentCharacter.value : campaignActor.value
@@ -828,7 +840,7 @@ const panelBlockedReason = computed(() => {
     if (!actor) {
       const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
       if (!anyTurnOrder) {
-        return '行动顺序还没有结算：请主持人先点「结算行动顺序」；结算后只有当前行动者能行动。'
+        return '战役还没有开始：请主持人先点「开始战役」；开始后只有当前行动者能行动。'
       }
       return '本回合所有角色都已行动（或当前没有可行动的卡）。'
     }
@@ -874,7 +886,8 @@ const panelBlockedReason = computed(() => {
  * 那个词和「只读」都是本组件自己造的，没有用户口径依据；而且「只读」是错的
  * （点格子真的会发出移动请求）。
  * 现在只说**会发生什么**：行动顺序未排（`turn_order` 全空）时六类动作都在面板里、但全部禁用
- * （批次 113 / 契约 §105：玩家与 NPC 同一条规则——先由主持人「结算行动顺序」，结算后只认当前行动者）。
+ * （批次 113 / 契约 §105：玩家与 NPC 同一条规则——先由主持人「开始战役」，开始后只认当前行动者）。
+ * 批次 124（契约 §117）：按钮已改名为「开始战役」，且只在还没有行动顺序时可点。
  * 批次 77 起移动写口**统一**是战役层 `POST /campaigns/{id}/actions`（MOVE），
  * 不再是「站位」的位置接口（`PUT /characters/{id}/position` 只服务站位 / 放位 / 离场 / 地图编辑）。
  *
@@ -889,7 +902,7 @@ const exploreHint = computed(() => {
   const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
   const canMove = '点地面格子可移动当前行动者（走战役层「移动」，途经格的增减益会触发），绿色是可达格。'
   if (!campaignActor.value && !anyTurnOrder) {
-    return `第 ${round} 回合 · 行动顺序未排：这个战役没有进行中的战斗；请先点「结算行动顺序」，结算后只有当前行动者能行动（非角色回合时角色不可行动）。${canMove}`
+    return `第 ${round} 回合 · 行动顺序未排：这个战役没有进行中的战斗；请先点「开始战役」，开始后只有当前行动者能行动（非角色回合时角色不可行动）。${canMove}`
   }
   if (!campaignActor.value) {
     return `第 ${round} 回合 · 本回合已全部行动：等下一回合开始后再行动。${canMove}`
@@ -1024,7 +1037,7 @@ const isMyTurn = computed(() => {
  * 有战斗：保持战斗词「先手未结算」（契约 §2.3：这一支不改）；
  * 没有进行中的战斗（契约 §2.3）：
  * - 有当前行动者 → 「第 N 回合 · 轮到：X」（不变）；
- * - 没有当前行动者且全场 `turnOrder` 都空 → 「第 N 回合 · 行动顺序未排（点「结算行动顺序」）」；
+ * - 没有当前行动者且全场 `turnOrder` 都空 → 「第 N 回合 · 行动顺序未排（点「开始战役」）」；
  * - 没有当前行动者但已有 `turnOrder` → 「第 N 回合 · 本回合已全部行动」。
  */
 const roundText = computed(() => {
@@ -1044,7 +1057,7 @@ const roundText = computed(() => {
   if (actor) {
     return `第 ${round} 回合 · 轮到：${actor.characterName ?? actor.campaignCharacterId}`
   }
-  return `第 ${round} 回合 · ${anyTurnOrder ? '本回合已全部行动' : '行动顺序未排（点「结算行动顺序」）'}`
+  return `第 ${round} 回合 · ${anyTurnOrder ? '本回合已全部行动' : '行动顺序未排（点「开始战役」）'}`
 })
 
 /** 画布棋子：**全部角色都画**（用户原话「NPC 与玩家角色都应该在地图上」）。 */
@@ -3733,22 +3746,24 @@ async function submitTransfer(): Promise<void> {
 
 
 /**
- * 结算行动顺序（契约 §2.2）：`POST /campaigns/{id}/initiative` → 成功回执 → 重拉 `/board`。
+ * 开始战役（契约 §2.2 修订 / §117）：`POST /campaigns/{id}/initiative` → 成功回执 → 重拉 `/board`。
+ *
+ * 批次 124：接口不变（后端零改动），前端只是**改名字 + 收紧可点条件**——只在还没有行动顺序时点得动。
  *
  * 回执里的 X 取**响应** `order` 里当前行动者的名字——那是服务端结算后重算的行动者，
  * 不是前端猜的顺序（排序口径只有服务端一处）。当前行动者为空（本回合全员都已行动）时
  * 不说「轮到 X」，改成明说本回合已结束。
  * 真值必须从服务端回来：桌面（回合条 / 当前行动者 / 行动顺序）整体重拉，不在前端拼。
  */
-async function settleInitiative(): Promise<void> {
-  if (initiativeActing.value) {
+async function startCampaign(): Promise<void> {
+  if (startCampaignActing.value) {
     return
   }
-  if (settleInitiativeBlockedReason.value) {
-    ElMessage.warning(settleInitiativeBlockedReason.value)
+  if (startCampaignBlockedReason.value) {
+    ElMessage.warning(startCampaignBlockedReason.value)
     return
   }
-  initiativeActing.value = true
+  startCampaignActing.value = true
   try {
     const view = await campaignApi.settleInitiative(campaignId.value)
     const current = (view.order ?? []).find(
@@ -3756,13 +3771,13 @@ async function settleInitiative(): Promise<void> {
     )
     const who = current?.characterName ?? view.currentActorCampaignCharacterId
     ElMessage.success(
-      who ? `已结算行动顺序：轮到 ${who}` : '已结算行动顺序：本回合所有角色都已行动'
+      who ? `战役已开始：轮到 ${who}` : '战役已开始：本回合所有角色都已行动'
     )
     await loadBoard()
   } catch (e) {
     ElMessage.error(errText(e))
   } finally {
-    initiativeActing.value = false
+    startCampaignActing.value = false
   }
 }
 
@@ -4029,32 +4044,33 @@ const actionLogEmptyText = computed(() => {
         </el-text>
       </div>
       <!--
-        批次 66（契约 §2.2）：主持人「结算行动顺序」入口，就在换章落位旁边。
-        为什么需要它：没打过仗的战役（没有战斗可结算先手）永远停在「行动顺序未排 / 谁都能动」的
+        批次 66（契约 §2.2）：主持人「开始战役」入口，就在换章落位旁边。
+        为什么需要它：没打过仗的战役（没有战斗可结算先手）永远停在「行动顺序未排」的
         兜底状态（待办 D85）；这个按钮让主持人**不建战斗**也能把全场顺序排出来。
-        可重复点（每次重算并覆盖），排完仍可再点。
+        批次 124（契约 §117）：按钮改名为「开始战役」，并且**只在还没有行动顺序时可点**——
+        顺序一旦排出就禁用（之后的行动轮换走「结束回合」），不再「可重复点、每次重算覆盖」。
       -->
       <div class="host-tools">
         <el-button
           type="primary"
           plain
-          :loading="initiativeActing"
-          :disabled="!!settleInitiativeBlockedReason"
-          data-testid="board-settle-initiative"
-          @click="settleInitiative"
+          :loading="startCampaignActing"
+          :disabled="!!startCampaignBlockedReason"
+          data-testid="board-start-campaign"
+          @click="startCampaign"
         >
-          结算行动顺序
+          开始战役
         </el-button>
         <el-text
-          v-if="settleInitiativeBlockedReason"
+          v-if="startCampaignBlockedReason"
           size="small"
           type="info"
-          data-testid="board-settle-initiative-note"
+          data-testid="board-start-campaign-note"
         >
-          {{ settleInitiativeBlockedReason }}
+          {{ startCampaignBlockedReason }}
         </el-text>
-        <el-text v-else size="small" type="info" data-testid="board-settle-initiative-note">
-          按敏捷 → 力量 → 体质 → 魅力 → 精神重新排全场行动顺序；可重复点
+        <el-text v-else size="small" type="info" data-testid="board-start-campaign-note">
+          按敏捷 → 力量 → 体质 → 魅力 → 精神排出全场行动顺序（战役开始后按行动顺序轮流行动）
         </el-text>
       </div>
       <el-tabs data-testid="board-host-tabs">
