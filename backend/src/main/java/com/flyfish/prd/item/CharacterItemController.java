@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
- * | GET | `/api/characters/{characterId}/items` | 卡主 |
+ * | GET | `/api/characters/{characterId}/items` | 卡主，或该角色未结束战役的店家 / 管理员（只读） |
  * | POST | `/api/characters/{characterId}/items` | 卡主 |
  * | POST | `/api/characters/{characterId}/items/{characterItemId}/equip` | 卡主 |
  * | POST | `/api/characters/{characterId}/items/{characterItemId}/unequip` | 卡主 |

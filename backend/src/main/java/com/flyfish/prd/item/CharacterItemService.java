@@ -144,14 +144,16 @@ public class CharacterItemService {
     // ---------- 读 ----------
 
     /**
-     * 持有列表 + 汇总（GET，卡主）。
+     * 持有列表 + 汇总（GET）：**卡主，或该角色未结束战役的店家 / 管理员**（2026-11-25 用户反馈）。
      *
-     * 非卡主走**读入口** → `40406`：别人的角色卡上的东西对当前调用方不可见
+     * 其它人走**读入口** → `40406`：别人的角色卡上的东西对当前调用方不可见
      * （§26.1「不可见 → 40406」；与 {@code CharacterService} 的读 / 写两个入口同一条分工）。
+     * 放宽只为「战役桌面查看玩家卡」：店家切到自己战役里的玩家卡时背包 / 装备要能显示；
+     * 写入口不变（仍是卡主）。
      */
     @Transactional(readOnly = true)
     public ItemDtos.CharacterItemsView list(String characterId, String userId) {
-        characterService.requireVisibleToAnyKind(characterId, userId);
+        characterService.requireItemReadableByAnyKind(characterId, userId);
 
         List<CharacterItemEntity> rows = heldRows(characterId);
         Map<String, ItemEntity> items = itemService.itemsById(

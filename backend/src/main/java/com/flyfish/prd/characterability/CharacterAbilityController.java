@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * | 方法 | 路径 | 谁 |
  * |---|---|---|
- * | GET | `/abilities` | 卡主 |
+ * | GET | `/abilities` | 卡主，或该角色未结束战役的店家 / 管理员（只读） |
  * | POST | `/talents` | 卡主（授予天赋） |
  * | POST | `/talents/{characterTalentId}/revoke` | 卡主（**解除授予**） |
  * | POST | `/skills` | 卡主（授予技能 = 装配，判槽位上限） |

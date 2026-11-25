@@ -120,6 +120,13 @@ public class CharacterService {
      */
     private final CharacterCampaignLockService campaignLockService;
 
+    /**
+     * **只读查看**的第二条放行轴（该角色未结束战役的店家 / 管理员，2026-11-25 用户反馈）。
+     * 只在 {@link #requireItemReadableByAnyKind} / {@link #requireAbilityReadableByAnyKind} 用；
+     * 写入口仍只认卡主。
+     */
+    private final CharacterUseAccess characterUseAccess;
+
     public CharacterService(CharacterRepository repository,
                             UserService userService,
                             ReferenceValidator referenceValidator,
@@ -129,7 +136,8 @@ public class CharacterService {
                             CharacterStaminaStore staminaStore,
                             RaceRepository raceRepository,
                             CharacterCapService capService,
-                            CharacterCampaignLockService campaignLockService) {
+                            CharacterCampaignLockService campaignLockService,
+                            CharacterUseAccess characterUseAccess) {
         this.repository = repository;
         this.userService = userService;
         this.referenceValidator = referenceValidator;
@@ -140,6 +148,7 @@ public class CharacterService {
         this.raceRepository = raceRepository;
         this.capService = capService;
         this.campaignLockService = campaignLockService;
+        this.characterUseAccess = characterUseAccess;
     }
 
     /**
@@ -534,6 +543,42 @@ public class CharacterService {
             throw new BizException(ErrorCode.NOT_OWNER);
         }
         return character;
+    }
+
+    /**
+     * **物品 / 装备列表的只读入口**（2026-11-25 用户反馈）：卡主，或该角色**未结束战役**
+     * （`PREPARING / ONGOING`）的店家 / 管理员；其它人仍按读入口口径 → `40406`（不泄露存在性）。
+     *
+     * <p>为什么读要放宽：战役桌面「查看角色」切到本战役的**玩家卡**时，背包 / 装备要能显示；
+     * 此前读入口只认卡主，店家一选玩家卡就 `40406`。**写不放开**——装备 / 卸下 / 移除仍走
+     * {@link #requireOwnedByAnyKind}（`40302`）。
+     */
+    @Transactional(readOnly = true)
+    public CharacterEntity requireItemReadableByAnyKind(String characterId, String viewerId) {
+        CharacterEntity character = requireKnownKind(characterId);
+        if (!isOwnerOrCampaignShop(character, viewerId)) {
+            throw new BizException(ErrorCode.CHARACTER_NOT_FOUND);
+        }
+        return character;
+    }
+
+    /**
+     * **天赋 / 技能列表的只读入口**：放行轴与 {@link #requireItemReadableByAnyKind} 相同
+     * （卡主，或该角色未结束战役的店家 / 管理员）；无权沿用能力端点的既有口径 → `40302`。
+     */
+    @Transactional(readOnly = true)
+    public CharacterEntity requireAbilityReadableByAnyKind(String characterId, String viewerId) {
+        CharacterEntity character = requireKnownKind(characterId);
+        if (!isOwnerOrCampaignShop(character, viewerId)) {
+            throw new BizException(ErrorCode.NOT_OWNER);
+        }
+        return character;
+    }
+
+    /** 卡主，或「这张卡所在未结束战役」的店家 / 管理员（判定只有 {@link CharacterUseAccess} 一份）。 */
+    private boolean isOwnerOrCampaignShop(CharacterEntity character, String viewerId) {
+        return character.getUserId().equals(viewerId)
+                || characterUseAccess.isCampaignShopOf(character.getCharacterId(), viewerId);
     }
 
     /**

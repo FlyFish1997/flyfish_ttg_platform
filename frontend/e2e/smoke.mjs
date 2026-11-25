@@ -14468,7 +14468,7 @@ await check(
     // ---------- ⑥b 店家在战役桌面「状态」页给**玩家卡**手动升级（批次 84 / 契约 §81.1 / §81.4 / §81.5） ----------
     // 玩家卡写**实际卡**（不是副本）：升级后 ⑦ 的「我的角色卡」详情应看到 2 级。
     await b84OpenStatePanel(page, '/campaigns', b38.campaign2Id)
-    const shopRoleSelect = page.locator('[data-testid="board-state-role-select"]')
+    const shopRoleSelect = page.locator('[data-testid="board-panel-role-select"]')
     await shopRoleSelect.waitFor({ state: 'visible', timeout: 15000 })
     const shopRoleOptions = await selectOptionTexts(page, shopRoleSelect)
     must(
@@ -25642,7 +25642,12 @@ await check(
 
     // ---------- ⑤ 战役桌面「状态」页：选角色 → 升级 → 加点 ----------
     await b84OpenStatePanel(page, '/campaigns', b84a.campaignId)
-    const roleSelect = page.locator('[data-testid="board-state-role-select"]')
+    // 2026-11-24 用户反馈：「查看角色」入口在**面板标题栏**，不在状态页内部。
+    must(
+      (await page.locator('[data-testid="board-state-panel"] [data-testid="board-panel-role-select"]').count()) === 0,
+      '「查看角色」下拉应已移出状态页内部（2026-11-24 用户反馈）'
+    )
+    const roleSelect = page.locator('[data-testid="board-panel-role-select"]')
     await roleSelect.waitFor({ state: 'visible', timeout: 15000 })
     const roleOptions = await selectOptionTexts(page, roleSelect)
     must(
@@ -25653,6 +25658,26 @@ await check(
     await pickSelectByText(page, roleSelect, B84_NPC_B_NAME)
     await b84WaitStateText(page, 'board-growth-attr-STRENGTH', '3 / 10', '选 B 后力量应显示「3 / 10」')
     await b84WaitStateText(page, 'board-state-level', '1', '选 B 后等级应 1')
+    // 2026-11-24 用户反馈：切换「查看角色」时背包 / 装备页签**同步切换**。
+    await page.getByRole('tab', { name: '背包' }).click()
+    await b35WaitText(
+      page,
+      page.locator('[data-testid="board-bag-summary"]'),
+      (t) => t.includes(B84_NPC_B_NAME),
+      '切换查看角色后「背包」页签应同步切到 B'
+    )
+    await page.getByRole('tab', { name: '装备' }).click()
+    await b35WaitText(
+      page,
+      page.locator('[data-testid="board-equip-panel-summary"]'),
+      (t) => t.includes(B84_NPC_B_NAME),
+      '切换查看角色后「装备」页签应同步切到 B'
+    )
+    must(
+      await page.locator('[data-testid="board-panel-role-select"]').isVisible(),
+      '「查看角色」下拉在非状态页签也应可见（面板级入口，批次 129）'
+    )
+    await page.getByRole('tab', { name: '状态' }).click()
     // 再选 A，并断言 A 的初始读数
     await pickSelectByText(page, roleSelect, B84_NPC_A_NAME)
     await b84WaitStateText(page, 'board-growth-attr-STRENGTH', '1 / 10', '选 A 后力量应显示「1 / 10」')
@@ -25996,7 +26021,7 @@ await check(
       // ---------- ④ 玩家在自己的战役桌面「状态」页：无下拉 → 升级 → 加点 ----------
       await b84OpenStatePanel(playerSession.page, '/my-campaigns', b84b.campaignId)
       must(
-        (await playerSession.page.locator('[data-testid="board-state-role-select"]').count()) === 0,
+        (await playerSession.page.locator('[data-testid="board-panel-role-select"]').count()) === 0,
         '玩家模式状态页**不得**有角色下拉（§81.6：固定自己的卡）'
       )
       // 力量「1 / 10」= 绑定的是玩家自己的卡；店家 NPC 是「3 / 10」（若绑错会在这里红）
@@ -27023,7 +27048,7 @@ await check(
       )
       const ccPlayer = await b31PlaceCard(playerPage, campaignId, playerCardId, '玩家卡')
       await b84OpenStatePanel(page, '/campaigns', campaignId)
-      const roleSelect = page.locator('[data-testid="board-state-role-select"]')
+      const roleSelect = page.locator('[data-testid="board-panel-role-select"]')
       await roleSelect.waitFor({ state: 'visible', timeout: 20000 })
       const roleOptions = await selectOptionTexts(page, roleSelect)
       must(
@@ -27032,6 +27057,33 @@ await check(
       )
       await pickSelectByText(page, roleSelect, B86A_PLAYER_CARD_NAME)
       await b86WaitPairText(page, 'board-state-action-point', 1, 1, '状态页选玩家卡后的行动点')
+      // 2026-11-25 用户反馈：店家查看玩家卡时——① 背包不再报「角色卡不存在（40406）」；② 店家也有「技能 / 天赋」页签
+      await page.getByRole('tab', { name: '背包' }).click()
+      await b35WaitText(
+        page,
+        page.locator('[data-testid="board-bag-summary"]'),
+        (t) => t.includes(B86A_PLAYER_CARD_NAME),
+        '背包页签应跟着切到玩家卡'
+      )
+      await page.waitForTimeout(800)
+      must(
+        (await page.locator('[data-testid="board-bag-panel"] .el-alert').count()) === 0,
+        '店家查看玩家卡背包不应显示错误条（旧实现报「角色卡不存在（40406）」）'
+      )
+      const abilitiesTab = page.getByRole('tab', { name: '技能 / 天赋' })
+      await abilitiesTab.waitFor({ state: 'visible', timeout: 10000 })
+      await abilitiesTab.click()
+      await page.locator('[data-testid="ability-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+      await page.waitForTimeout(800)
+      must(
+        (await page.locator('[data-testid="ability-error"]').count()) === 0,
+        '店家查看玩家卡「技能 / 天赋」不应报错（旧实现 40302 / 缺页签）'
+      )
+      must(
+        (await page.locator('[data-testid="ability-panel"]').innerText()).includes('技能槽'),
+        '「技能 / 天赋」面板应正常渲染（技能槽）'
+      )
+      await page.getByRole('tab', { name: '状态' }).click()
       const boardPlayer = await b84BoardRow(page, campaignId, ccPlayer)
       must(
         boardPlayer.level === 1 && boardPlayer.actionPoint === 1 && boardPlayer.actionPointCap === 1,

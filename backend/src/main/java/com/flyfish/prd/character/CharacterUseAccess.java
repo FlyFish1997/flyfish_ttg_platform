@@ -67,11 +67,24 @@ public class CharacterUseAccess {
         if (card.ownerId() != null && card.ownerId().equals(userId)) {
             return card;                                             // 卡主
         }
-        if (isShopOrAdmin(userId) && isShopOfOpenCampaignOfCharacter(characterId, userId)) {
-            return card;                                             // 该角色进行中战役的店家
+        if (isCampaignShopOf(characterId, userId)) {
+            return card;                                             // 该角色进行中战役的店家 / 管理员
         }
         throw new BizException(ErrorCode.NOT_OWNER,
                 "只能" + action + "自己的角色卡，或该角色进行中战役的店家");   // 40302
+    }
+
+    /**
+     * 调用方是不是「这张卡所在**未结束战役**」的店家 / 管理员（只读查看的放行轴，2026-11-25）。
+     *
+     * <p>与 {@link #requireUsable} 的战役分支同一条判据——抽出来给只读入口复用，
+     * 免得「使用」与「只读查看」两处各写一份 SQL。管理员不特殊：本身是该战役 `shop_id` 才放行。
+     *
+     * <p>用途：战役桌面新增「查看角色」后，店家切到自己战役里的**玩家卡**时，背包 / 装备 /
+     * 天赋 / 技能要能读（写仍只认卡主）。
+     */
+    public boolean isCampaignShopOf(String characterId, String userId) {
+        return isShopOrAdmin(userId) && isShopOfOpenCampaignOfCharacter(characterId, userId);
     }
 
     // ==================== 战役内 use / cast 的上下文（§41.3） ====================

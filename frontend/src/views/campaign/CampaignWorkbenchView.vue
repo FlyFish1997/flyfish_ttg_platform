@@ -455,7 +455,8 @@ const myCards = ref<CampaignCharacterView[] | null>(null)
  * 于是三块面板拿那张卡去读 → `40406` / `40302`（用户实测截图）。
  *
  * 口径：
- * - **店家 / 管理员**：仍是当前行动者（那是他这一回合要主持的对象，读权限由战役店家身份放行）；
+ * - **店家 / 管理员**：默认当前行动者（那是他这一回合要主持的对象，读权限由战役店家身份放行）；
+ *   2026-11-24 用户反馈起可在面板标题栏「查看角色」亲手切换，**背包 / 状态 / 装备一起切**；
  * - **玩家**：优先绑「当前行动者，且它确实是我的卡」，否则绑我在本战役的第一张在用卡。
  *   玩家永远看不到别人的背包，这既符合权限，也符合「面板是给我用的」这一直觉。
  */
@@ -469,7 +470,8 @@ const panelCharacter = computed<{ id: string | null; name: string | null }>(() =
   if (!isPlayerMode.value) {
     // 批次 113：行动面板严格按 panelActor 判；但「状态 / 背包 / 装备」是只读绑定，
     // 未结算 / 非本回合时给一个默认卡（inspectCharacter），否则三块整片空白。
-    const actor = panelActor.value ?? inspectCharacter.value
+    // 2026-11-24 用户反馈：店家在面板标题栏亲手选过「查看角色」后，三块一起跟着切。
+    const actor = viewedBoardCharacter.value
     return {
       id: actor?.characterId ?? null,
       name: actor?.characterName ?? null
@@ -495,6 +497,11 @@ const panelTitleText = computed(() => (isPlayerMode.value ? '我的角色卡面�
  * 状态页各字段显示「—」。
  */
 const panelBoardCharacter = computed<CampaignBoardCharacterView | null>(() => {
+  // 2026-11-24 用户反馈：店家模式选中的就是 `/board` 的 `characters[]` 行本身
+  // （按战役角色行 ID 精确匹配——同名角色卡 / 镜像副本不会串行）；玩家模式仍按 `characterId` 找自己的卡。
+  if (!isPlayerMode.value) {
+    return viewedBoardCharacter.value
+  }
   const id = panelCharacter.value.id
   if (!id) {
     return null
@@ -642,6 +649,66 @@ const inspectCharacter = computed<CampaignBoardCharacterView | null>(
  */
 const panelActor = computed<CampaignBoardCharacterView | null>(() =>
   battle.value ? currentCharacter.value : campaignActor.value
+)
+
+// ---------- （2026-11-24 用户反馈）：店家「查看角色」 ----------
+//
+// 用户口径：切换角色的入口放在「当前行动者面板」标题栏（如图），并且切换时
+// **背包 / 状态 / 装备三个页签同步切换**。此前下拉只在状态页内部、只影响状态页。
+// 这里只切「看哪张卡」，**不改行动者**：行动仍严格按 {@link panelActor} 判。
+
+/** 下拉选中的**战役角色行** ID（空 = 跟随面板绑定卡）。 */
+const viewRoleSelection = ref('')
+
+/** 店家是否**亲手**选过角色：选过就保持，不随回合切换跳走（选中的卡失效则回落）。 */
+const userPickedViewRole = ref(false)
+
+/** 面板默认绑定的那张卡 = 当前行动者；未结算 / 非本回合时退回第一张在用卡。 */
+const boundViewCharacter = computed<CampaignBoardCharacterView | null>(
+  () => panelActor.value ?? inspectCharacter.value ?? null
+)
+
+/** 三个页签**正在查看**的角色：用户选中的卡优先（失效自动回落），否则绑定卡。 */
+const viewedBoardCharacter = computed<CampaignBoardCharacterView | null>(() => {
+  const id = viewRoleSelection.value
+  if (id) {
+    const picked = characters.value.find((c) => c.campaignCharacterId === id)
+    if (picked) {
+      return picked
+    }
+  }
+  return boundViewCharacter.value
+})
+
+/** 店家亲手选角色（`el-select` 只在用户交互时抛 `change`，程序赋值不会触发本函数）。 */
+function onViewRolePicked(): void {
+  userPickedViewRole.value = true
+}
+
+// 默认选择：店家 = 绑定卡（亲手选过就保持；选中的卡被停用 / 移出后回落绑定卡）；玩家 = 自己的卡。
+watch(
+  () => [
+    isPlayerMode.value,
+    boundViewCharacter.value?.campaignCharacterId ?? '',
+    characters.value.map((c) => c.campaignCharacterId).join(',')
+  ] as const,
+  () => {
+    if (isPlayerMode.value) {
+      userPickedViewRole.value = false
+      viewRoleSelection.value = ''
+      return
+    }
+    if (!userPickedViewRole.value) {
+      viewRoleSelection.value = boundViewCharacter.value?.campaignCharacterId ?? ''
+      return
+    }
+    const ids = characters.value.map((c) => c.campaignCharacterId)
+    if (!viewRoleSelection.value || !ids.includes(viewRoleSelection.value)) {
+      userPickedViewRole.value = false
+      viewRoleSelection.value = boundViewCharacter.value?.campaignCharacterId ?? ''
+    }
+  },
+  { immediate: true }
 )
 
 /** 鬼魂态的一句话提示（契约 §75.4 第 2 条）：行动区提示条与「按钮被禁用」的 toast 共用同一句。 */
@@ -2322,6 +2389,11 @@ function boardMaxStaminaOf(campaignCharacterId: string): number | null | undefin
  * 面板绑定那张卡的 board 值。第二段兜底只为了让"还没放位 / 读不到位置"时头部不至于空着。
  */
 const staminaDisplay = computed<{ current: number | null; max: number | null }>(() => {
+  // 2026-11-24 用户反馈：店家亲手切到别的卡查看时，头部体力跟着**正在查看的卡**走（否则名字换了、体力还是行动者的）。
+  const picked = userPickedViewRole.value ? viewedBoardCharacter.value : null
+  if (picked && picked.staminaPoint !== undefined) {
+    return { current: picked.staminaPoint ?? null, max: picked.maxStaminaPoint ?? null }
+  }
   if (actorStamina.value !== null) {
     return { current: actorStamina.value, max: actorMaxStamina.value }
   }
@@ -4111,12 +4183,41 @@ const actionLogEmptyText = computed(() => {
       <el-card class="panel-card" :class="{ 'is-my-turn': isMyTurn }">
         <template #header>
           <div class="card-head">
-            <span data-testid="board-panel-title">
-              {{ panelTitleText }}
-              <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" class="inline-tag" data-testid="board-panel-my-turn">
-                轮到你了
-              </el-tag>
-            </span>
+            <div class="card-head-left">
+              <span data-testid="board-panel-title">
+                {{ panelTitleText }}
+                <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" class="inline-tag" data-testid="board-panel-my-turn">
+                  轮到你了
+                </el-tag>
+              </span>
+              <!--
+                2026-11-24 用户反馈：店家切换查看角色的入口从「状态」页内部搬到面板标题栏；
+                一次选择同时驱动「背包 / 状态 / 装备」三个页签（此前只影响状态页）。
+                玩家模式**没有**这个下拉（固定自己的卡）。
+              -->
+              <div
+                v-if="!isPlayerMode && characters.length > 0"
+                class="role-picker"
+                data-testid="board-panel-role-picker"
+              >
+                <span class="role-picker-label">查看角色</span>
+                <el-select
+                  v-model="viewRoleSelection"
+                  size="small"
+                  class="role-picker-select"
+                  placeholder="选择本战役角色（在用）"
+                  data-testid="board-panel-role-select"
+                  @change="onViewRolePicked"
+                >
+                  <el-option
+                    v-for="row in characters"
+                    :key="row.campaignCharacterId"
+                    :label="row.characterName ?? row.characterId"
+                    :value="row.campaignCharacterId"
+                  />
+                </el-select>
+              </div>
+            </div>
             <div class="card-head-right">
               <el-text v-if="panelCharacter.name" size="small" type="info" data-testid="board-panel-actor">{{ panelCharacter.name }}</el-text>
               <!--
@@ -4633,8 +4734,8 @@ const actionLogEmptyText = computed(() => {
           </el-tab-pane>
           <el-tab-pane label="状态" name="state">
             <!--
-              批次 84（契约 §81.6）：把 `/board` 的角色数组与 isPlayerMode 传给状态面板——
-              店家模式下顶部才有角色下拉（只影响本状态页），玩家模式固定自己的卡。
+              批次 84（契约 §81.6）；2026-11-24 用户反馈修订：状态页不再自带角色下拉——
+              看哪张卡由面板标题栏的「查看角色」统一决定（背包 / 状态 / 装备同步）。
               「升级 / 加点」成功后面板 emit `changed`，这里**复用页面已有的** `loadBoard` 重拉 `/board`
               （不新造第二套刷新逻辑）。
             -->
@@ -4644,8 +4745,6 @@ const actionLogEmptyText = computed(() => {
               :map-id="board?.mapId ?? null"
               :board-character="panelBoardCharacter"
               :campaign-id="campaignId"
-              :characters="characters"
-              :is-player-mode="isPlayerMode"
               @changed="loadBoard"
             />
           </el-tab-pane>
@@ -4671,20 +4770,23 @@ const actionLogEmptyText = computed(() => {
             />
           </el-tab-pane>
           <!--
-            批次 99 第二部分（D122 / 契约 §91.9）：「技能 / 天赋」管理入口（玩家模式）。
+            批次 99 第二部分（D122 / 契约 §91.9）：「技能 / 天赋」页签；2026-11-25 用户反馈起
+            **店家模式也有**（此前只在玩家模式渲染）——店家查看自己的 NPC 卡可直接授予 / 解除授予，
+            查看玩家卡时面板自动隐藏授予控件、并禁用「解除授予」（§102）。
             与「我的角色卡」共用同一个面板；写接口带 `campaignId` 上下文，服务端才放行。
           -->
-          <el-tab-pane v-if="isPlayerMode" label="技能 / 天赋" name="abilities">
+          <el-tab-pane label="技能 / 天赋" name="abilities">
             <el-empty
               v-if="!panelCharacter.id"
-              description="我在本战役里没有在用的角色卡"
+              :description="isPlayerMode ? '我在本战役里没有在用的角色卡' : '本战役没有可查看的角色卡'"
               data-testid="board-abilities-empty"
             />
             <CharacterAbilitiesPanel
               v-else
+              :key="`${panelCharacter.id}-${panelBoardCharacter?.campaignCharacterId ?? ''}`"
               :character-id="panelCharacter.id"
               :character-name="panelCharacter.name ?? undefined"
-              character-kind="PLAYER"
+              :character-kind="panelBoardCharacter?.characterKind ?? (isPlayerMode ? 'PLAYER' : 'NPC')"
               :campaign-id="campaignId"
               @changed="loadBoard"
             />
@@ -5082,6 +5184,25 @@ const actionLogEmptyText = computed(() => {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+}
+.card-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+/* 2026-11-24 用户反馈：面板标题栏的「查看角色」——切换后背包 / 状态 / 装备同步（店家模式） */
+.role-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.role-picker-label {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.role-picker-select {
+  width: 200px;
 }
 .card-head-right {
   display: inline-flex;

@@ -118,10 +118,14 @@ public class CharacterAbilityService {
 
     // ---------- 读 ----------
 
-    /** 能力面板（卡主）。行按 `created_at` 升序；`skillSlotLimit` 取卡当前职业（空 / 无职业 → 3）。 */
+    /**
+     * 能力面板：**卡主，或该角色未结束战役的店家 / 管理员**（2026-11-25 用户反馈：
+     * 战役桌面「技能 / 天赋」页签在店家模式下也要能查看玩家卡）。
+     * 行按 `created_at` 升序；`skillSlotLimit` 取卡当前职业（空 / 无职业 → 3）。
+     */
     @Transactional(readOnly = true)
     public CharacterAbilityDtos.CharacterAbilitiesView abilities(String characterId, String userId) {
-        return buildView(characterService.requireOwnedByAnyKind(characterId, userId));
+        return buildView(characterService.requireAbilityReadableByAnyKind(characterId, userId));
     }
 
     /**

@@ -39,7 +39,9 @@ import {
  * （契约 §81 / 批次 84）另有两处**写**入口，都落在这张卡上：**手动升级** `POST .../level-up`
  * 与**属性点加点** `POST .../attributes`；成功后 `emit('changed')` 让父层重拉 `/board`
  * （真值仍以 `/board` 为准，面板不在前端自己拼升级后的数值）。
- * 店家模式可在本页顶部切换查看 / 操作本战役**全部在用卡**；玩家模式固定自己的卡。
+ * **查看角色**（2026-11-24 用户反馈）：店家切换「看哪张卡」的入口已搬到父层
+ * 「当前行动者面板」标题栏，一次选择同时驱动「背包 / 状态 / 装备」三个页签；
+ * 本组件只消费父层传进来的 `boardCharacter`，不再自己持有选择状态。玩家模式固定自己的卡。
  *
  * 为什么资源点不并进有效属性接口：那要改后端契约（§40.3 冻结了形状）；
  * 前端多读一次是只读、可接受。
@@ -63,19 +65,6 @@ const props = defineProps<{
    * 为空时「升级 / 加点」按钮禁用（只读展示）。
    */
   campaignId?: string | null
-  /**
-   * **本战役全部在用（ACTIVE）角色卡** = `/board` 的 `characters[]`（契约 §81.6 店家模式）。
-   *
-   * 店家模式下是**顶部角色下拉**的候选（含 NPC 与玩家卡）；玩家模式**不用**它
-   * （固定 {@link boardCharacter} 那张自己的卡）。缺省 / 空数组时退化为「只有绑定卡」。
-   */
-  characters?: CampaignBoardCharacterView[]
-  /**
-   * 玩家模式（路由 `/my-campaigns/:id` 的战役桌面）：**没有角色下拉**，固定面板绑定的卡。
-   * 店家模式（`/campaigns/:id`）可以切本战役全部在用卡——**只影响本状态页**，
-   * 不动背包 / 装备页签（那两块仍按父层传入的 `characterId` 读）。
-   */
-  isPlayerMode?: boolean
 }>()
 
 /**
@@ -93,45 +82,18 @@ const positionStamina = ref<{ current: number | null; max: number | null }>({ cu
 const loading = ref(false)
 const errorText = ref('')
 
-// ---------- （契约 §81.6 / 批次 84）：店家模式状态页的「角色选择」 ----------
+// ---------- （2026-11-24 用户反馈）：看哪张卡由父层决定 ----------
 //
-// 口径：店家在他自己的战役桌面可以查看 / 操作**本战役全部角色**（NPC + 玩家卡）；
-// 玩家只能看自己的卡。下拉**只影响本状态页**（角色详情 / 天赋技能 / 有效属性 / 升级与属性点），
-// 不动父层的背包 / 装备页签——那两块的数据源仍是父层传入的 `characterId`。
+// 口径变更：店家「查看角色」下拉从本状态页搬到父层「当前行动者面板」标题栏，
+// 一次选择同时驱动「背包 / 状态 / 装备」三个页签。本组件不再持有选择状态，
+// `boardCharacter` 就是父层选中的那张卡；玩家模式仍是自己的卡（父层固定）。
 
-/** 下拉选中的**战役角色行** ID（空 = 跟随父层绑定卡；玩家模式恒等于绑定卡）。 */
-const selectedCampaignCharacterId = ref('')
+/** 当前状态页**正在看**的角色 = 父层选中的那张卡（玩家模式也是它）。 */
+const activeBoardCharacter = computed<CampaignBoardCharacterView | null>(
+  () => props.boardCharacter ?? null
+)
 
-/**
- * 店家是否**亲手**选过角色。
- *
- * 为什么需要这个标记：父层绑定卡（当前行动者）会随回合切换，而「默认 = 当前绑定角色」只该在
- * 用户没选过时跟随；用户亲手选过就保持他的选择（否则一换行动者状态页就跳走）。
- */
-const userPickedRole = ref(false)
-
-/** 父层绑定那张卡在**本战役的行 ID**（店家模式的默认值 / 玩家模式的固定值）。 */
-const boundCampaignCharacterId = computed(() => props.boardCharacter?.campaignCharacterId ?? '')
-
-/** 下拉候选 = `/board` 的 `characters[]`（后端只返回在用卡；这里不再二次过滤）。 */
-const characterOptions = computed<CampaignBoardCharacterView[]>(() => props.characters ?? [])
-
-/**
- * 当前状态页**正在看**的角色：下拉选择优先，未选 / 已失效 → 父层绑定卡。
- *
- * 玩家模式强制用绑定卡（没有下拉，也不允许通过状态页看别人的卡）。
- */
-const activeBoardCharacter = computed<CampaignBoardCharacterView | null>(() => {
-  if (props.isPlayerMode) {
-    return props.boardCharacter ?? null
-  }
-  const picked = characterOptions.value.find(
-    (c) => c.campaignCharacterId === selectedCampaignCharacterId.value
-  )
-  return picked ?? props.boardCharacter ?? null
-})
-
-/** 状态页实际读数据的角色卡主键；两者都没有时退回父层 `characterId`（老后端 / 空 board）。 */
+/** 状态页实际读数据的角色卡主键；没有 board 聚合时退回父层 `characterId`（老后端 / 空 board）。 */
 const activeCharacterId = computed(
   () => activeBoardCharacter.value?.characterId ?? props.characterId ?? null
 )
@@ -246,38 +208,6 @@ watch(
     growthError.value = ''
   }
 )
-
-// 默认选择（契约 §81.6）：店家模式 = 父层绑定卡（用户亲手选过就保持）；玩家模式恒 = 自己的卡。
-watch(
-  () => [
-    props.isPlayerMode,
-    boundCampaignCharacterId.value,
-    characterOptions.value.map((c) => c.campaignCharacterId).join(',')
-  ] as const,
-  () => {
-    if (props.isPlayerMode) {
-      userPickedRole.value = false
-      selectedCampaignCharacterId.value = boundCampaignCharacterId.value
-      return
-    }
-    if (!userPickedRole.value) {
-      selectedCampaignCharacterId.value = boundCampaignCharacterId.value
-      return
-    }
-    // 亲手选过：候选里还有它就保持；它被停用 / 移出后回落绑定卡
-    const ids = characterOptions.value.map((c) => c.campaignCharacterId)
-    if (!selectedCampaignCharacterId.value || !ids.includes(selectedCampaignCharacterId.value)) {
-      userPickedRole.value = false
-      selectedCampaignCharacterId.value = boundCampaignCharacterId.value
-    }
-  },
-  { immediate: true }
-)
-
-/** 店家亲手选角色（`el-select` 只在用户交互时抛 `change`，程序赋值不会触发本函数）。 */
-function onRolePicked(): void {
-  userPickedRole.value = true
-}
 
 /** 五项属性（契约 §3.5 的顺序：力量 / 体质 / 精神 / 敏捷 / 魅力）。 */
 const attrRows = computed(() => {
@@ -529,36 +459,6 @@ defineExpose({ reload: load })
       </el-button>
     </div>
 
-    <!--
-      批次 84（契约 §81.6）：**店家模式**状态页顶部的角色下拉。
-      候选 = 本战役全部在用（ACTIVE）角色（NPC + 玩家卡）；默认 = 父层绑定的当前行动者。
-      选择**只影响本状态页**（角色详情 / 天赋技能 / 有效属性 / 升级与属性点），不动背包 / 装备页签；
-      玩家模式**没有**这个下拉（固定自己的卡）。
-    -->
-    <div
-      v-if="!isPlayerMode && characterOptions.length > 0"
-      class="actor-picker"
-      data-testid="board-state-role-picker"
-    >
-      <span class="picker-label">查看角色</span>
-      <el-select
-        v-model="selectedCampaignCharacterId"
-        size="small"
-        class="picker-select"
-        placeholder="选择本战役角色（在用）"
-        data-testid="board-state-role-select"
-        @change="onRolePicked"
-      >
-        <el-option
-          v-for="row in characterOptions"
-          :key="row.campaignCharacterId"
-          :label="row.characterName ?? row.characterId"
-          :value="row.campaignCharacterId"
-        />
-      </el-select>
-      <el-text size="small" type="info">只影响「状态」页</el-text>
-    </div>
-
     <el-alert v-if="errorText" :title="errorText" type="warning" :closable="false" class="alert" />
 
     <!-- 批次 56（契约 §60.1 第 3 条 / §21.3）：角色详情区，数据全部来自 `/board` 的角色聚合 -->
@@ -780,20 +680,6 @@ defineExpose({ reload: load })
 }
 .detail-grid {
   margin-top: 4px;
-}
-/* ：店家模式状态页顶部的角色下拉（只影响本状态页；玩家模式不渲染） */
-.actor-picker {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-.picker-label {
-  font-size: 12px;
-  color: #64748b;
-}
-.picker-select {
-  width: 220px;
 }
 /* ：升级与属性点块的样式已随组件搬到 components/character/CharacterGrowthBlock.vue（scoped） */
 /* ：天赋 / 技能只读列表（横向排布，窄屏自然折行） */
