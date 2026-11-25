@@ -695,6 +695,10 @@ public class BattleService {
                         + " from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " where cc.campaign_id = ? and cc.status = ?"
+                        // （批次 125 / 契约 §118）**候选集不按位置过滤**：开始战役给全部在用卡排序号，
+                        // 「谁在这一轮里」由读侧按当时位置动态过滤（见 campaignActors）。这样 NPC 走进
+                        // 已解锁章节时不必重排也能加入轮转——这正是用户口径「动态判定」的实现方式。
+
                         + " order by cc.created_at, cc.campaign_character_id",
                 (rs, rowNum) -> new CampaignInitiativeBaseRow(
                         rs.getString("campaign_character_id"), rs.getString("character_id"),
@@ -1955,19 +1959,62 @@ public class BattleService {
     }
 
     /**
-     * 回合顺序候选集：`status = 在用` 且 `turn_order` 非空的战役角色卡，按 `turn_order` 升序；
+     * 回合顺序候选集（契约 §118 / 批次 125 的口径变更点）。
+     *
+     * 候选 = `status = 在用`、`turn_order` 非空，**并且参与行动排序**的战役角色卡，按 `turn_order` 升序；
      * 同值兜底用创建时间 + 主键（确定性，与先手结算同一条做法）。
+     *
+     * 「参与行动排序」的范围（用户 2026-11-26 口径）：
+     * 1. **全部玩家角色**（`T_CHARACTER.character_kind = PLAYER`）——不看站位，永远参与；
+     * 2. **NPC**——只有「现在位置在**已解锁章节**（`chapter_no <= current_chapter_no`）的地图上」才参与；
+     *    不在图上 / 站未解锁章节的图 → 不参与（它既不是当前行动者，也不会被算作「本回合待行动」）。
+     *
+     * 这是**读侧动态过滤**：`turn_order` 仍是「开始战役」那一刻排出的 1..N（不因进出地图重排），
+     * 但「谁在这一轮里」每次读都按当时位置算——NPC 走进已解锁章节即自动加入，走出即自动退出。
+     * 排序键与写入时机都不变，只收窄了「谁算数」。
      */
     private List<CampaignActorRow> campaignActors(String campaignId) {
+        CampaignTurnScope scope = campaignTurnScope(campaignId);
         return jdbc.query(
-                "select campaign_character_id, character_id, combat_status, turn_order"
-                        + " from public.t_campaign_character"
-                        + " where campaign_id = ? and status = ? and turn_order is not null"
-                        + " order by turn_order, created_at, campaign_character_id",
+                "select cc.campaign_character_id, cc.character_id, cc.combat_status, cc.turn_order"
+                        + " from public.t_campaign_character cc"
+                        + " left join public.t_character c on c.character_id = cc.character_id"
+                        + " where cc.campaign_id = ? and cc.status = ? and cc.turn_order is not null"
+                        // ① 玩家角色：全部参与（不看站位）
+                        + " and (coalesce(c.character_kind, '') = ?"
+                        // ② NPC：看**现在的位置**——还没有任何位置行（还没上岗）时放行；有位置行时，
+                        //    必须有一条落在**已解锁章节**（本剧本、chapter_no <= 当前进度章）的 ON_MAP 行上；
+                        //    位置全在未解锁章 / 别组剧本 → 不参与本轮行动。
+                        + "   or not exists (select 1 from public.t_character_position p0"
+                        + "                   where p0.character_id = cc.character_id)"
+                        + "   or exists (select 1 from public.t_character_position p"
+                        + "                join public.t_map m on m.map_id = p.map_id"
+                        + "                join public.t_chapter ch on ch.chapter_id = m.chapter_id"
+                        + "               where p.character_id = cc.character_id"
+                        + "                 and p.status = ?"
+                        + "                 and ch.scenario_id = ?"
+                        + "                 and ch.chapter_no <= ?))"
+                        + " order by cc.turn_order, cc.created_at, cc.campaign_character_id",
                 (rs, rowNum) -> new CampaignActorRow(
                         rs.getString("campaign_character_id"), rs.getString("character_id"),
                         rs.getString("combat_status"), rs.getObject("turn_order", Integer.class)),
-                campaignId, CAMPAIGN_CHARACTER_ACTIVE);
+                campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.PLAYER,
+                POSITION_ON_MAP, scope.scenarioId(), scope.currentChapterNo());
+    }
+
+    /**
+     * 行动排序范围的两个解析输入：战役的剧本（图归属靠它过滤）与当前进度章节号（「已解锁」的上界）。
+     * 战役行不存在时降级为「没有剧本 + 第 1 章」——此时只有玩家角色参与排序，不抛新错误码。
+     */
+    private CampaignTurnScope campaignTurnScope(String campaignId) {
+        return jdbc.query(
+                "select scenario_id, current_chapter_no from public.t_campaign where campaign_id = ?",
+                rs -> rs.next()
+                        ? new CampaignTurnScope(rs.getString("scenario_id"),
+                                rs.getObject("current_chapter_no", Integer.class) == null
+                                        ? 1 : rs.getObject("current_chapter_no", Integer.class))
+                        : new CampaignTurnScope(null, 1),
+                campaignId);
     }
 
     // ==================== 战役层行动端点（契约 §57.4） ====================
@@ -3168,6 +3215,34 @@ public class BattleService {
             return;     // 没有人在战：不该推进
         }
         advanceCampaignRound(campaignId);
+    }
+
+    /**
+     * 本战役**当前参与行动排序**的战役角色卡 ID 集合（契约 §118 / 批次 125）。
+     *
+     * 只给读侧用（桌面把「不参与者」的 `turnOrder` 显示成空）：口径与 {@link #campaignActors} 完全同一份 SQL
+     * 的前半段——`status = 在用` + `turn_order` 非空 + （玩家角色 或 NPC 在已解锁章节图上）。
+     * 不复用 {@code campaignActors} 是因为这里只要 ID，不需要属性 / 战斗状态。
+     */
+    public Set<String> campaignTurnParticipantIds(String campaignId) {
+        CampaignTurnScope scope = campaignTurnScope(campaignId);
+        return new LinkedHashSet<>(jdbc.queryForList(
+                "select cc.campaign_character_id from public.t_campaign_character cc"
+                        + " left join public.t_character c on c.character_id = cc.character_id"
+                        + " where cc.campaign_id = ? and cc.status = ? and cc.turn_order is not null"
+                        + " and (coalesce(c.character_kind, '') = ?"
+                        + "   or not exists (select 1 from public.t_character_position p0"
+                        + "                   where p0.character_id = cc.character_id)"
+                        + "   or exists (select 1 from public.t_character_position p"
+                        + "                join public.t_map m on m.map_id = p.map_id"
+                        + "                join public.t_chapter ch on ch.chapter_id = m.chapter_id"
+                        + "               where p.character_id = cc.character_id"
+                        + "                 and p.status = ?"
+                        + "                 and ch.scenario_id = ?"
+                        + "                 and ch.chapter_no <= ?))",
+                String.class,
+                campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.PLAYER,
+                POSITION_ON_MAP, scope.scenarioId(), scope.currentChapterNo()));
     }
 
     /** 本战役有没有任何角色卡结算过战役层行动顺序。 */
@@ -4381,6 +4456,15 @@ public class BattleService {
     /** 战役层回合候选（契约 §57.3）：战役角色卡 + 可战斗状态 + 行动顺序。 */
     private record CampaignActorRow(String campaignCharacterId, String characterId,
                                     String combatStatus, Integer turnOrder) {
+    }
+
+    /**
+     * 行动排序范围的解析输入（契约 §118 / 批次 125）：本战役剧本 + 当前进度章节号。
+     *
+     * 「已解锁章节」= `chapter_no <= currentChapterNo` 且图属于本剧本；两个值同一条查询取出，
+     * 不为此多查一次战役行（调用方 `campaignActors` 每回合都会走这条）。
+     */
+    private record CampaignTurnScope(String scenarioId, int currentChapterNo) {
     }
 
     /**

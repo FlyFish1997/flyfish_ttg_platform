@@ -19535,6 +19535,8 @@ await check('批次66+124：主持人「开始战役」（原「结算行动顺�
       '——40902 = 战役非 ONGOING / 没有在用角色卡；40942 = 待审窗口；40302 = 不是本战役店家；40411 = 战役不可见'
   )
   const settled = settleBody.data ?? {}
+  // 批次 125（契约 §118）：开始战役给**全部在用卡**排序号（快照），「谁在这一轮里」由读侧按
+  // 当时位置动态过滤——所以 order 仍是全场在用卡。
   must(
     Array.isArray(settled.order) && settled.order.length === charsBefore.length,
     `响应 order 应覆盖全场在用角色卡（${charsBefore.length} 张）：实际 ${JSON.stringify(settled.order)}`
@@ -19618,16 +19620,19 @@ await check('批次66+124：主持人「开始战役」（原「结算行动顺�
       JSON.stringify(boardAfter.currentActorCampaignCharacterId)
   )
   const charsAfter = boardAfter.characters ?? []
-  must(charsAfter.length > 0, '结算后 /board.characters 不应为空')
+  must(charsAfter.length > 0, '开始战役后 /board.characters 不应为空')
+  // （批次 125 / 契约 §118）：玩家角色永远参与；不参与的只可能是 NPC（站在未解锁章节图上）。
   must(
-    charsAfter.every((c) => typeof c.turnOrder === 'number'),
-    '结算后所有角色都应带 turnOrder（1..n）：实际 ' +
-      JSON.stringify(charsAfter.map((c) => `${c.characterName}=${c.turnOrder}`))
+    charsAfter.every((c) => typeof c.turnOrder === 'number' || c.characterKind === 'NPC'),
+    '不参与行动排序的卡只可能是 NPC（玩家角色永远参与）：实际 ' +
+      JSON.stringify(charsAfter.map((c) => `${c.characterName}(${c.characterKind})=${c.turnOrder}`))
   )
-  const ordersAfter = charsAfter.map((c) => c.turnOrder).sort((a, b) => a - b)
+  const participantChars = charsAfter.filter((c) => typeof c.turnOrder === 'number')
+  must(participantChars.length >= 1, '至少要有一张卡参与行动排序')
+  const ordersAfter = participantChars.map((c) => c.turnOrder).sort((a, b) => a - b)
   must(
     ordersAfter.every((v, i) => v === i + 1),
-    `结算后 turn_order 应恰好是 1..${charsAfter.length}：实际 ${JSON.stringify(ordersAfter)}`
+    `参与排序的卡 turn_order 应恰好是 1..${participantChars.length}：实际 ${JSON.stringify(ordersAfter)}`
   )
   // 回合条里的 X 必须是**当前行动者的名字**（不是 id / 占位）
   const currentActorRow =

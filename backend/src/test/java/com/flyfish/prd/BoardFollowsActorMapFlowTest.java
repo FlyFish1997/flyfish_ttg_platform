@@ -177,7 +177,12 @@ class BoardFollowsActorMapFlowTest extends AbstractApiTest {
 
     // ==================== 6 / 7. 脏数据：别组图 / 未来章图 → 回退 ====================
 
-    /** kickoff §2.1 第 3 条：行动者站位指向**本战役剧本之外**的图（脏数据直插）→ 回退，不 500、不报错。 */
+    /**
+     * kickoff §2.1 第 3 条：行动者站位指向**本战役剧本之外**的图（脏数据直插）→ 回退，不 500、不报错。
+     *
+     * （批次 125 / 契约 §118）：这类 NPC 的位置不在本剧本任何地图上 → **不参与行动排序**，
+     * 所以桌面不再把它当当前行动者；地图仍按批次 85 的口径回退当前进度章节图，且整张桌面不报错。
+     */
     @Test
     void actorPositionOnForeignScenarioMapFallsBack() {
         World world = newWorld();
@@ -191,12 +196,19 @@ class BoardFollowsActorMapFlowTest extends AbstractApiTest {
         ResponseEntity<Map> resp = get(boardPath(world), world.token());
         assertThat(resp.getStatusCode()).as("脏数据不该让桌面 500：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         Map<String, Object> board = data(resp);
-        assertThat(board.get("currentActorCampaignCharacterId")).isEqualTo(cc);
+        assertThat(board.get("currentActorCampaignCharacterId"))
+                .as("（批次 125 / §118）位置在别组剧本图上 → 不参与行动排序，不是当前行动者").isNull();
         assertThat(board.get("mapSource")).as("别组图不算 → 回退").isEqualTo("ACTOR_FALLBACK");
         assertThat(board.get("mapId")).isEqualTo(world.mapId(2));
+        assertThat(characterRow(board, cc).get("turnOrder")).as("不参与者不展示行动顺序").isNull();
     }
 
-    /** kickoff §2.1 第 3 条：行动者站在 `chapter_no > current_chapter_no` 的**未来章图**上 → 回退。 */
+    /**
+     * kickoff §2.1 第 3 条：行动者站在 `chapter_no > current_chapter_no` 的**未来章图**上 → 回退。
+     *
+     * （批次 125 / 契约 §118）：未解锁章节图上的 NPC **不参与行动排序** → 不是当前行动者；
+     * 地图仍回退当前进度章节图，桌面不报错。
+     */
     @Test
     void actorPositionOnFutureChapterMapFallsBack() {
         World world = newWorld();
@@ -209,7 +221,8 @@ class BoardFollowsActorMapFlowTest extends AbstractApiTest {
         place(character, futureMap, 0, 0);   // 直插：进度未到第 3 章
 
         Map<String, Object> board = defaultBoard(world);
-        assertThat(board.get("currentActorCampaignCharacterId")).isEqualTo(cc);
+        assertThat(board.get("currentActorCampaignCharacterId"))
+                .as("（批次 125 / §118）位置在未解锁章节图上 → 不参与行动排序").isNull();
         assertThat(board.get("mapSource")).as("未来章图不算 → 回退").isEqualTo("ACTOR_FALLBACK");
         assertThat(board.get("mapId")).as("回退当前进度章节（第 2 章）图").isEqualTo(world.mapId(2));
         assertThat(board.get("chapterNo")).isEqualTo(2);

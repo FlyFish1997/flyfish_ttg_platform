@@ -315,6 +315,9 @@ class Batch66CampaignInitiativeFlowTest extends AbstractApiTest {
      */
     private String campaignCharacterAt(World world, String characterId, Integer turnOrder,
                                        LocalDateTime createdAt) {
+        // （批次 125 / 契约 §118）：NPC 只有「现在位置在已解锁章节地图上」才参与行动排序，
+        // 所以夹具必须把卡放到第 1 章图上（该图的章节号 = 1 ≤ 当前进度章）。
+        place(characterId, world.mapId(), 0, placedCount++);
         String id = newId("cc");
         jdbc.update("insert into public.t_campaign_character"
                         + " (campaign_character_id, campaign_id, character_id, status, combat_status,"
@@ -324,6 +327,18 @@ class Batch66CampaignInitiativeFlowTest extends AbstractApiTest {
     }
 
     /** 指定 `status` 的战役角色卡（负控「无在用角色卡」用 `INACTIVE`）。 */
+    /** 把角色放到指定地图的一格（直插库：位置没有「开局摆放」之外的夹具需求）。 */
+    private void place(String characterId, String mapId, int rowNo, int colNo) {
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("insert into public.t_character_position"
+                        + " (position_id, character_id, map_id, row_no, col_no, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, 'ON_MAP', ?, ?)",
+                newId("p"), characterId, mapId, rowNo, colNo, now, now);
+    }
+
+    /** 夹具自增列号：同一张图上多个角色不重叠（桌面的占位判定会用到）。 */
+    private int placedCount = 0;
+
     private String campaignCharacterWithStatus(World world, String characterId, String status) {
         String id = newId("cc");
         LocalDateTime now = LocalDateTime.now();

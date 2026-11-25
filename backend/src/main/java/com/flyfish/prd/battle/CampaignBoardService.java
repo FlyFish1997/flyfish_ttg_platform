@@ -199,8 +199,12 @@ public class CampaignBoardService {
 
         List<CampaignBoardDtos.CellView> cells = map == null ? List.of() : cellsOf(map.mapId());
         List<CampaignBoardDtos.BuildingView> buildings = map == null ? List.of() : buildingsOf(map.mapId());
+        // （批次 125 / 契约 §118）：参与行动排序的卡集合——不在集合里的卡 `turnOrder` 按空读，
+        // 与回合引擎的当前行动者判定（`BattleService#campaignActors`）同一口径，避免「面板写着 3、
+        // 但回合永远轮不到它」这种两套真源。
+        java.util.Set<String> turnParticipants = battleService.campaignTurnParticipantIds(campaignId);
         List<CampaignBoardDtos.CharacterView> characters =
-                charactersOf(campaignId, map == null ? null : map.mapId());
+                charactersOf(campaignId, map == null ? null : map.mapId(), turnParticipants);
         // 契约 §73：格增减益是**稀疏顶层数组**（不塞进 cells[]，守住桌面画布的体积纪律）
         List<CampaignBoardDtos.CellBuffView> cellBuffs =
                 cellBuffsOf(campaignId, map == null ? null : map.mapId());
@@ -464,7 +468,8 @@ public class CampaignBoardService {
      * 判定用的是**同一次查询已经读到的 `stats`**（NPC 副本 / 玩家实际卡），
      * 所以鬼魂态与数值段不可能各算各的；读侧派生，一个字节都不回写。
      */
-    private List<CampaignBoardDtos.CharacterView> charactersOf(String campaignId, String mapId) {
+    private List<CampaignBoardDtos.CharacterView> charactersOf(String campaignId, String mapId,
+                                                               java.util.Set<String> turnParticipants) {
         List<CharacterRow> rows = jdbc.query(
                 "select cc.campaign_character_id, cc.character_id, cc.status, cc.combat_status,"
                         + " cc.turn_order, c.character_name, c.character_kind, c.user_id,"
@@ -569,7 +574,8 @@ public class CampaignBoardService {
                     portraitUrl,
                     portraitIsDefault,
                     row.ownerUserId(), row.combatStatus(), row.status(),
-                    row.turnOrder(),
+                    // （批次 125 / 契约 §118）：不参与行动排序的卡不展示行动顺序（null = 不参与 / 未结算）
+                    turnParticipants.contains(row.campaignCharacterId()) ? row.turnOrder() : null,
                     position == null ? null : position.rowNo(),
                     position == null ? null : position.colNo(),
                     stamina.current(), stamina.cap(),
