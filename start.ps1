@@ -262,6 +262,8 @@ if ($WithFrontend) {
                     Remove-Item Env:\VITE_PROXY_TARGET -ErrorAction SilentlyContinue
                 }
                 Write-Host "      前端已在后台启动：$frontendUrl（PID $($fe.Id)，首次要几秒才可访问）" -ForegroundColor Green
+                # 关窗口只停后端；把停前端的准确命令直接打在屏幕上，省得去翻文档。
+                Write-Host "      停前端：Stop-Process -Id $($fe.Id) -Force（或按端口：Stop-Process -Id (Get-NetTCPConnection -State Listen -LocalPort $FrontendPort).OwningProcess -Force）" -ForegroundColor DarkGray
                 Write-Host "      代理目标：$proxyTarget" -ForegroundColor DarkGray
                 Write-Host "      日志：$outLog / $errLog" -ForegroundColor DarkGray
             } catch {
