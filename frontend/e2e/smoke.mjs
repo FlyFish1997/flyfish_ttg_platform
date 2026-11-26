@@ -13748,6 +13748,8 @@ await check(
     // 「第 N 回合」（先手未结算时写明原因）；旧的「探索模式」文案已随契约 §57 作废。
     await playerPage.reload({ waitUntil: 'domcontentloaded' })
     await playerPage.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
+    // 批次 127（契约 §120）：回合条拆成「回合数（board-round-text） + 角色立绘带（board-turn-roster）」，
+    // 回合号只看 board-round-text；「轮到谁 / 未排 / 已全部行动」改由立绘带表达（当前行动者立绘 + board-turn-hint）。
     const roundText = await b35WaitText(
       playerPage,
       playerPage.locator('[data-testid="board-round-text"]'),
@@ -13755,8 +13757,8 @@ await check(
       '自动判定后战役桌面的回合条（战役层回合号）'
     )
     must(
-      /第 \d+ 回合/.test(roundText) && /轮到|未结算|行动顺序未排|已全部行动/.test(roundText),
-      `无进行中战斗时回合条也应显示战役层「第 N 回合 · 轮到谁 / 行动顺序未排」（§57.7 第 4 点）：实际「${roundText}」`
+      /第 \d+ 回合/.test(roundText),
+      `无进行中战斗时回合条也应显示战役层「第 N 回合」（§57.7 第 4 点）：实际「${roundText}」`
     )
 
     await playerPage.screenshot({ path: path.join(OUT, '70-weapon-damage-barehand-autofinish.png') })
@@ -17821,18 +17823,30 @@ await check('批次49：回合条给出「第 N 回合 · 轮到谁」且与 /bo
       )}`
     )
     const actorName = actor.characterName ?? actor.campaignCharacterId
-    must(roundText.includes('轮到'), `有当前行动者时回合条应写「轮到：…」：实际「${roundText}」`)
-    must(roundText.includes(actorName), `回合条里的行动者应是「${actorName}」：实际「${roundText}」`)
-    const actorTag = (await page.locator('[data-testid="board-current-actor"]').innerText()).replace(/\s+/g, ' ')
-    must(actorTag.includes(actorName), `「当前行动者」标签应是「${actorName}」：实际「${actorTag}」`)
+    // 批次 127（契约 §120）：盒式回合条换成立绘带——「轮到谁」不再是一句话，
+    // 而是「当前行动者那枚立绘更大、名称高亮」（board-current-actor）。
+    const actorToken = page.locator('[data-testid="board-current-actor"]').first()
+    await actorToken.waitFor({ state: 'visible', timeout: 15000 })
+    const actorTokenName = ((await actorToken.locator('.name').innerText()) ?? '').replace(/\s+/g, ' ').trim()
+    must(
+      actorTokenName === actorName,
+      `立绘带上当前行动者的名称应是「${actorName}」：实际「${actorTokenName}」`
+    )
+    must(
+      (await actorToken.getAttribute('data-cc-id')) === (actor.campaignCharacterId ?? ''),
+      `当前行动者立绘应绑定角色卡 ${actor.campaignCharacterId}：实际 ${JSON.stringify(
+        await actorToken.getAttribute('data-cc-id')
+      )}`
+    )
     // 面板顶部也要指出操作的是谁（否则多角色战役里容易点错人）
     const panelActor = (await page.locator('[data-testid="board-panel-actor"]').innerText()).trim()
     must(panelActor.includes(actorName), `行动面板应显示当前行动者「${actorName}」：实际「${panelActor}」`)
   } else {
     // 先手未结算 / 全员已行动：界面必须明说原因，不能空着
+    const stripNote = ((await page.locator('[data-testid="board-turn-hint"]').innerText().catch(() => '')) ?? '').trim()
     must(
-      /未结算|已全部行动|未轮到/.test(roundText),
-      `没有当前行动者时回合条要说明原因（先手未结算 / 已全部行动）：实际「${roundText}」`
+      /未结算|已全部行动|未轮到/.test(stripNote),
+      `没有当前行动者时回合条要说明原因（先手未结算 / 已全部行动）：实际「${stripNote}」`
     )
   }
 
@@ -18293,15 +18307,16 @@ await check('批次51：布局（行动记录在桌面右方小窗且与桌面�
   await page.goto(`${BASE}/campaigns/${vCampaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
   await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
   // 等回合条文案真的带上「先手未结算」（桌面是异步装配的，不等会抢跑）
+  // 批次 127（契约 §120）：一行文案拆开后，「先手未结算」由回合条上的独立标记表达（board-initiative-note）。
   await page
     .waitForFunction(
-      () => (document.querySelector('[data-testid="board-round-text"]')?.textContent ?? '').includes('先手未结算'),
+      () => !!document.querySelector('[data-testid="board-initiative-note"]'),
       null,
       { timeout: 20000 }
     )
     .catch(() => undefined)
-  const vRoundText = ((await page.locator('[data-testid="board-round-text"]').innerText()) ?? '').trim()
-  must(vRoundText.includes('先手未结算'), `先手未结算时回合条文案应带「先手未结算」：实际「${vRoundText}」`)
+  const vNote = ((await page.locator('[data-testid="board-initiative-note"]').innerText().catch(() => '')) ?? '').trim()
+  must(vNote.includes('先手未结算'), `先手未结算时回合条上应带「先手未结算」标记：实际「${vNote}」`)
   must(
     (await page.locator('[data-testid="board-initiative-note"]').count()) === 1,
     '先手未结算时回合条上应有独立标记（[data-testid="board-initiative-note"]）——面板回落成「轮到某张卡」后，只有这条能表达「先手未结算」（验证者 P2-1）'
@@ -19533,9 +19548,10 @@ await check('批次66+124：主持人「开始战役」（原「结算行动顺�
   // ---------- ② 打开桌面：回合条应写「行动顺序未排（点「开始战役」）」 ----------
   await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
   await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  // 批次 127（契约 §120）：未排顺序的说明从一行文案搬到立绘带的提示（board-turn-hint）。
   const roundTextBefore = await b35WaitText(
     page,
-    page.locator('[data-testid="board-round-text"]'),
+    page.locator('[data-testid="board-turn-hint"]'),
     (t) => t.includes('行动顺序未排'),
     '无战斗且 turn_order 全空时回合条应写「行动顺序未排」（契约 §2.3）'
   )
@@ -19543,7 +19559,12 @@ await check('批次66+124：主持人「开始战役」（原「结算行动顺�
     roundTextBefore.includes('开始战役'),
     `回合条应提示去点「开始战役」：实际「${roundTextBefore}」`
   )
-  must(!roundTextBefore.includes('轮到：'), `还没结算时回合条不该写「轮到：」：实际「${roundTextBefore}」`)
+  const roundNoBefore = ((await page.locator('[data-testid="board-round-text"]').innerText()) ?? '').trim()
+  must(/第 \d+ 回合/.test(roundNoBefore), `回合条左侧应照旧显示回合数（第 N 回合）：实际「${roundNoBefore}」`)
+  must(
+    (await page.locator('[data-testid="board-turn-token"], [data-testid="board-current-actor"]').count()) === 0,
+    '还没排行动顺序时立绘带不该有角色'
+  )
 
   // ---------- ③ 主持区入口：按钮叫「开始战役」+ 未开始时可点 + 说明条写「可用」口径 ----------
   const startButton = page.locator('[data-testid="board-start-campaign"]')
@@ -19612,16 +19633,18 @@ await check('批次66+124：主持人「开始战役」（原「结算行动顺�
     `成功后应有 toast「战役已开始：轮到 X」（契约 §2.2 / §117）：实际「${settleToastText}」`
   )
 
-  // ---------- ⑤ 界面真值：回合条变「轮到：X」 ----------
-  const roundTextAfter = await b35WaitText(
-    page,
-    page.locator('[data-testid="board-round-text"]'),
-    (t) => t.includes('轮到：'),
-    '结算成功后回合条应写「轮到：X」（契约 §2.3）'
-  )
+  // ---------- ⑤ 界面真值：立绘带出现当前行动者（批次 127 / 契约 §120） ----------
+  await page.locator('[data-testid="board-current-actor"]').waitFor({ state: 'visible', timeout: 20000 })
   must(
-    !roundTextAfter.includes('行动顺序未排'),
-    `开始战役成功后回合条不该再写「行动顺序未排」：实际「${roundTextAfter}」`
+    (await page.locator('[data-testid="board-current-actor"]').count()) === 1,
+    '开始战役成功后立绘带里应恰有 1 个当前行动者（board-current-actor）'
+  )
+  const roundTextAfter = (
+    (await page.locator('[data-testid="board-current-actor"] .name').innerText().catch(() => '')) ?? ''
+  ).trim()
+  must(
+    (await page.locator('[data-testid="board-turn-hint"]').count()) === 0,
+    '开始战役成功后立绘带不该再显示「行动顺序未排」这类提示'
   )
 
   // ---------- ⑤b 批次 124（契约 §117）：只在不存在行动顺序时可点 → 点完立即禁用 ----------
@@ -19690,7 +19713,7 @@ await check('批次66+124：主持人「开始战役」（原「结算行动顺�
   if (currentActorRow?.characterName) {
     must(
       roundTextAfter.includes(currentActorRow.characterName),
-      `回合条「轮到：X」的 X 应是当前行动者「${currentActorRow.characterName}」：实际「${roundTextAfter}」`
+      `立绘带上当前行动者的名称应是「${currentActorRow.characterName}」：实际「${roundTextAfter}」`
     )
   }
 
@@ -32982,6 +33005,214 @@ await check(
     must(errs.length === 0, '武器每回合一次链路不该有未捕获异常：' + errs.join(' | '))
   }
 )
+
+// =====================================================================================
+// 判据 153（批次 127 / 用户 2026-11-26 / 契约 §120、业务规则 §72）：
+// 回合条 = 回合数 + **全部参与行动排序角色**的立绘与名称；玩家卡 / NPC 卡有区分度；
+// 当前行动者立绘更大、名称高亮；右键立绘打开**与桌面画布同一个**角色详情模块。
+// =====================================================================================
+await check('批次127：回合条显示回合数 + 参与排序角色的立绘与名称（玩家/NPC 有区分、当前行动者更大且高亮），右键立绘打开与桌面同模块的角色详情（契约 §120）', async () => {
+  // 自包含：先落到本站再读登录态（否则 localStorage 在 about:blank 上取不到；E2E_ONLY 单跑时尤其明显）
+  if (!page.url().startsWith(BASE)) {
+    await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  }
+  await ensureShopSession()
+  const before = pageErrors.length
+  const campaignId = await b49OpenDemoBoard()
+  const boardView = await b49Board(campaignId)
+
+  // 夹具前提：演示战役已排出行动顺序（契约 §118：turnOrder 非空 = 参与本轮排序）
+  const chars = boardView.characters ?? []
+  const settled = chars.filter((c) => c.turnOrder !== null && c.turnOrder !== undefined)
+  must(
+    settled.length > 0,
+    '演示战役应已排出行动顺序（回合条立绘带的前提）：实际 turnOrder=' +
+      JSON.stringify(chars.map((c) => [c.characterName, c.turnOrder]))
+  )
+
+  const strip = page.locator('[data-testid="board-turn-roster"]')
+  await strip.waitFor({ state: 'visible', timeout: 20000 })
+
+  // ---------- ① 左侧回合数（唯一真源 = board.roundNo，契约 §57.6） ----------
+  const roundLabel = ((await page.locator('[data-testid="board-round-text"]').innerText()) ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  must(
+    roundLabel.includes('第 ' + boardView.roundNo + ' 回合'),
+    '回合条左侧应显示「第 ' + boardView.roundNo + ' 回合」：实际「' + roundLabel + '」'
+  )
+
+  // ---------- ② 立绘数量 / 成员 = 全部参与排序的角色（不参与者不得出现） ----------
+  const tokens = page.locator('[data-testid="board-turn-token"], [data-testid="board-current-actor"]')
+  const tokenCount = await tokens.count()
+  must(
+    tokenCount === settled.length,
+    '立绘数量应等于参与行动排序的角色数 ' + settled.length + '：实际 ' + tokenCount
+  )
+  const tokenIds = await tokens.evaluateAll((els) => els.map((el) => el.getAttribute('data-cc-id')))
+  const wantIds = settled.map((c) => c.campaignCharacterId)
+  const sortedTokenIds = tokenIds.slice().sort()
+  const sortedWantIds = wantIds.slice().sort()
+  must(
+    JSON.stringify(sortedTokenIds) === JSON.stringify(sortedWantIds),
+    '立绘带的成员应是「参与排序的全部角色」：期望 ' + JSON.stringify(sortedWantIds) + '，实际 ' + JSON.stringify(sortedTokenIds)
+  )
+  const excluded = chars
+    .filter((c) => c.turnOrder === null || c.turnOrder === undefined)
+    .map((c) => c.campaignCharacterId)
+  for (const id of excluded) {
+    must(!tokenIds.includes(id), '不参与排序的角色不该出现在立绘带里：' + id)
+  }
+
+  // ---------- ③ 每个立绘：有图 / 名称在下方 / 类别与 /board 一致 / 顺序号 = turnOrder ----------
+  for (const char of settled) {
+    const tokenEl = page.locator('[data-cc-id="' + char.campaignCharacterId + '"]').first()
+    const info = await tokenEl.evaluate((el) => {
+      const img = el.querySelector('img')
+      const nameEl = el.querySelector('.name')
+      const frame = el.querySelector('.frame')
+      const orderEl = el.querySelector('.order-chip')
+      const box = frame ? frame.getBoundingClientRect() : null
+      return {
+        name: nameEl ? (nameEl.textContent ?? '').trim() : '',
+        hasImg: !!img,
+        imgLoaded: img ? img.complete && img.naturalWidth > 0 : false,
+        imgSrc: img ? img.getAttribute('src') : null,
+        order: orderEl ? (orderEl.textContent ?? '').trim() : '',
+        height: box ? box.height : 0,
+        className: el.className,
+        kindAttr: el.getAttribute('data-kind'),
+        nameWeight: nameEl ? getComputedStyle(nameEl).fontWeight : '',
+        // 名称必须在立绘**下面**（DOM 顺序 + 视觉 y 坐标两条都要成立）
+        nameBelowFrame: !!(frame && nameEl && nameEl.getBoundingClientRect().top >= box.bottom - 1)
+      }
+    })
+    const name = char.characterName ?? char.campaignCharacterId
+    must(info.name === name, '立绘下方名称应是「' + name + '」：实际「' + info.name + '」')
+    must(info.nameBelowFrame, '角色名称应显示在立绘下方（「' + name + '」）')
+    must(info.hasImg, '角色「' + name + '」的立绘应渲染 img（/board 的 portraitUrl）')
+    must(info.imgLoaded, '角色「' + name + '」的立绘应真的加载成功：src=' + JSON.stringify(info.imgSrc))
+    must(
+      info.order === String(char.turnOrder),
+      '立绘上的行动顺序号应等于 turnOrder ' + char.turnOrder + '：实际「' + info.order + '」'
+    )
+    must(
+      info.kindAttr === char.characterKind,
+      '立绘 data-kind 应等于 /board 的 characterKind（' + char.characterKind + '）：实际 ' + JSON.stringify(info.kindAttr)
+    )
+    // ---------- ④ 玩家卡 / NPC 卡区分度（类名 + 边框粗细两种证据，不靠"看起来不一样"） ----------
+    const isPlayer = char.characterKind === 'PLAYER'
+    must(
+      info.className.includes(isPlayer ? 'is-player' : 'is-npc'),
+      '角色「' + name + '」应按类别带 ' + (isPlayer ? 'is-player' : 'is-npc') + ' 类：实际 class=' + JSON.stringify(info.className)
+    )
+    must(
+      !info.className.includes(isPlayer ? 'is-npc' : 'is-player'),
+      '角色「' + name + '」不该同时带另一类别的样式类：实际 class=' + JSON.stringify(info.className)
+    )
+  }
+
+  // ---------- ⑤ 当前行动者：立绘更大 + 名称高亮（字重 > 其它角色） ----------
+  const currentId = boardView.currentActorCampaignCharacterId ?? null
+  if (currentId) {
+    const currentEl = page.locator('[data-current="1"]').first()
+    await currentEl.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await page.locator('[data-current="1"]').count()) === 1,
+      '当前行动者应恰好有 1 个（其余角色 data-current 必须是 0）'
+    )
+    must(
+      (await currentEl.getAttribute('data-cc-id')) === currentId,
+      'data-current=1 的立绘应就是 /board 的当前行动者 ' + currentId
+    )
+    must(
+      (await currentEl.getAttribute('data-testid')) === 'board-current-actor',
+      '当前行动者立绘应带 board-current-actor（旧回合条上的行动者标签沿用同一 testid）'
+    )
+    const currentFrameH = await currentEl.evaluate((el) => {
+      const frame = el.querySelector('.frame')
+      return frame ? frame.getBoundingClientRect().height : 0
+    })
+    const othersH = await page.locator('[data-current="0"]').evaluateAll((els) =>
+      els.map((el) => {
+        const frame = el.querySelector('.frame')
+        return frame ? frame.getBoundingClientRect().height : 0
+      })
+    )
+    for (const h of othersH) {
+      must(
+        currentFrameH > h + 4,
+        '当前行动者的立绘应明显更大：当前 ' + currentFrameH + 'px vs 其它 ' + h + 'px'
+      )
+    }
+    const currentNameStyle = await currentEl.evaluate((el) => {
+      const nameEl = el.querySelector('.name')
+      return nameEl ? getComputedStyle(nameEl) : null
+    })
+    must(!!currentNameStyle, '当前行动者的名称元素应存在')
+    const currentWeight = Number(currentNameStyle.fontWeight)
+    must(currentWeight >= 700, '当前行动者名称应加粗高亮（font-weight ≥ 700）：实际 ' + currentWeight)
+    const otherWeights = await page.locator('[data-current="0"]').evaluateAll((els) =>
+      els.map((el) => {
+        const nameEl = el.querySelector('.name')
+        return nameEl ? Number(getComputedStyle(nameEl).fontWeight) : 0
+      }),
+    )
+    for (const w of otherWeights) {
+      must(currentWeight > w, '当前行动者名称的字重应高于其它角色：' + currentWeight + ' vs ' + w)
+    }
+  } else {
+    // 没有当前行动者：立绘带必须写明原因，不能空着
+    const hint = ((await page.locator('[data-testid="board-turn-hint"]').innerText().catch(() => '')) ?? '').trim()
+    must(
+      /行动顺序未排|本回合已全部行动|先手未结算/.test(hint),
+      '没有当前行动者时立绘带应说明原因（未排 / 已全部行动 / 先手未结算）：实际「' + hint + '」'
+    )
+  }
+
+  // ---------- ⑥ 右键立绘 → 同一个右键菜单 → 同一个角色详情抽屉 ----------
+  const targetId = currentId ?? settled[0].campaignCharacterId
+  await page.locator('[data-cc-id="' + targetId + '"]').first().click({ button: 'right' })
+  const menuItem = page.locator('[data-testid="board-context-menu-item"]')
+  await menuItem.waitFor({ state: 'visible', timeout: 15000 })
+  const menuText = ((await menuItem.innerText()) ?? '').replace(/\s+/g, ' ').trim()
+  must(
+    menuText.includes('查看详情（角色）'),
+    '右键立绘的菜单应与桌面画布同一个（「查看详情（角色）」）：实际「' + menuText + '」'
+  )
+  await menuItem.click()
+  const drawer = page.locator('[data-testid="board-detail-drawer"]')
+  await drawer.waitFor({ state: 'visible', timeout: 15000 })
+  // 「共用同一模块」的硬证据：抽屉里就是桌面右键那一个详情块（board-detail-character）
+  must(
+    (await page.locator('[data-testid="board-detail-character"]').count()) === 1,
+    '右键立绘打开的详情应复用桌面右键的同一个模块（board-detail-character）'
+  )
+  const drawerName = ((await page.locator('[data-testid="board-detail-name"]').innerText().catch(() => '')) ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const targetChar = chars.find((c) => c.campaignCharacterId === targetId)
+  must(
+    drawerName === (targetChar?.characterName ?? targetId),
+    '详情抽屉里的姓名应是被右键的那个角色：期望「' + (targetChar?.characterName ?? targetId) + '」实际「' + drawerName + '」'
+  )
+  await page.keyboard.press('Escape')
+  await drawer.waitFor({ state: 'hidden', timeout: 15000 }).catch(() => undefined)
+
+  // ---------- ⑦ 左键立绘：直达**同一个**详情模块（不必先右键） ----------
+  await page.locator('[data-cc-id="' + targetId + '"]').first().click()
+  await drawer.waitFor({ state: 'visible', timeout: 15000 })
+  must(
+    (await page.locator('[data-testid="board-detail-character"]').count()) === 1,
+    '左键立绘打开的详情也应复用同一模块（board-detail-character）'
+  )
+  await page.keyboard.press('Escape')
+  await drawer.waitFor({ state: 'hidden', timeout: 15000 }).catch(() => undefined)
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, '回合条立绘带链路不该有未捕获异常：' + errs.join(' | '))
+  await page.screenshot({ path: path.join(OUT, '153-board-turn-roster.png') })
+})
 
 await aiStub.close()
 

@@ -34,6 +34,8 @@ import CampaignBagPanel from '../../components/campaign/CampaignBagPanel.vue'
 import CampaignStatePanel from '../../components/campaign/CampaignStatePanel.vue'
 import CampaignEquipPanel from '../../components/campaign/CampaignEquipPanel.vue'
 import CampaignBuffPanel from '../../components/campaign/CampaignBuffPanel.vue'
+// 批次 127（契约 §120 / 业务规则 §72）：回合条改成「回合数 + 参与排序角色立绘带」。
+import CampaignTurnOrderStrip from '../../components/campaign/CampaignTurnOrderStrip.vue'
 // 批次 99 第二部分（D122 / 契约 §91.9）：战役桌面里的两个管理入口——
 // 「物品 / 装备」用与「我的角色卡」同一个面板（写接口带 campaignId 上下文），
 // 「技能 / 天赋」用同一个天赋/技能面板（同样带上下文）。
@@ -638,6 +640,35 @@ const campaignActor = computed<CampaignBoardCharacterView | null>(() => {
   return characters.value.find((c) => c.campaignCharacterId === id) ?? null
 })
 
+/**
+ * 回合条上要展示**立绘**的角色 = 参与本次行动排序的全部角色（批次 127 / 契约 §120）。
+ *
+ * 口径直接复用契约 §118 的读侧判据：`turn_order` 非空 = 参与本轮排序；
+ * 站在未解锁章地图上的 NPC / 已停用的卡 `turnOrder` 为空，天然不在这条带子里。
+ * 顺序按 `turnOrder` 升序（服务端排好的顺序，前端**不重排**）。
+ */
+const settledTurnActors = computed<CampaignBoardCharacterView[]>(() => {
+  const list = characters.value
+    .filter((c) => c.turnOrder !== null && c.turnOrder !== undefined)
+    .slice()
+    .sort((a, b) => (a.turnOrder as number) - (b.turnOrder as number))
+  // 当前行动者**恒在带子里**：正常口径它本来就有顺序号；只有历史脏数据（战斗内行动者
+  // 但战役层没排过顺序）才会缺，这时补在最前面，避免「看不见当前该谁动」。
+  const actor = campaignActor.value
+  if (actor && !list.some((c) => c.campaignCharacterId === actor.campaignCharacterId)) {
+    list.unshift(actor)
+  }
+  return list
+})
+
+/** 立绘带为空时的说明（与旧的回合条文案同口径：未排顺序 / 本回合已全部行动 / 先手未结算）。 */
+const turnStripHint = computed(() => {
+  if (anyTurnOrderSettled.value) {
+    return '本回合已全部行动'
+  }
+  return battle.value ? '先手未结算' : '行动顺序未排（点「开始战役」）'
+})
+
 /** 我能操作**某一战役角色卡**的判据（§55.4 与后端 `requireActionPermission` 逐字对齐）。 */
 function canOperateChar(char: CampaignBoardCharacterView | null | undefined): boolean {
   if (!char) {
@@ -1049,34 +1080,12 @@ const isMyTurn = computed(() => {
   return !!actor.ownerUserId && actor.ownerUserId === myUserId.value
 })
 
-/**
- * 回合条文案（§57.7 第 4 点：读 `board.roundNo`）。
- *
- * 有战斗：保持战斗词「先手未结算」（契约 §2.3：这一支不改）；
- * 没有进行中的战斗（契约 §2.3）：
- * - 有当前行动者 → 「第 N 回合 · 轮到：X」（不变）；
- * - 没有当前行动者且全场 `turnOrder` 都空 → 「第 N 回合 · 行动顺序未排（点「开始战役」）」；
- * - 没有当前行动者但已有 `turnOrder` → 「第 N 回合 · 本回合已全部行动」。
+/*
+ * 批次 127（契约 §120）起，回合条不再是一行文案：左边回合数、其后角色立绘带。
+ * 旧的一行文案（第 N 回合 · 轮到 X / 未排 / 已全部行动）拆成两处：
+ * - 回合数 → 组件里的 `board-round-text`（只读 `board.roundNo`）；
+ * - 「轮到谁 / 未排 / 已全部行动 / 先手未结算」 → 立绘带（`board-current-actor` 角标 + `board-turn-hint` 文案）。
  */
-const roundText = computed(() => {
-  const round = boardRoundNo.value === null ? '—' : String(boardRoundNo.value)
-  const actor = campaignActor.value
-  // 战役层「当前行动者」= board.currentActorCampaignCharacterId；turn_order 全空（未结算）时为 null
-  const suffix = initiativeUnresolved.value ? ' · 先手未结算' : ''
-  const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
-  if (battle.value) {
-    // 有战斗：保持战斗词「先手未结算」（契约 §2.3：这一支不改，逐字沿用旧行为）
-    if (actor) {
-      return `第 ${round} 回合 · 轮到：${actor.characterName ?? actor.campaignCharacterId}${suffix}`
-    }
-    return `第 ${round} 回合 · ${anyTurnOrder ? '本回合已全部行动' : '先手未结算'}`
-  }
-  // 无战斗：这里说的是**战役层行动顺序**，不用战斗词「先手」（契约 §2.3）
-  if (actor) {
-    return `第 ${round} 回合 · 轮到：${actor.characterName ?? actor.campaignCharacterId}`
-  }
-  return `第 ${round} 回合 · ${anyTurnOrder ? '本回合已全部行动' : '行动顺序未排（点「开始战役」）'}`
-})
 
 /** 画布棋子：**全部角色都画**（用户原话「NPC 与玩家角色都应该在地图上」）。 */
 const tokens = computed<BoardCanvasToken[]>(() => {
@@ -3176,6 +3185,33 @@ function openContextDetail(): void {
   detailVisible.value = true
 }
 
+/**
+ * 回合条右键立绘（批次 127 / 用户第 5 条）：**复用**桌面画布那一个右键菜单模块，
+ * 不另造第二个详情实现。行列为空（立绘带上的角色可能没放位），菜单里只有「查看详情（角色）」。
+ */
+function openTurnRosterContextMenu(payload: {
+  campaignCharacterId: string
+  clientX: number
+  clientY: number
+}): void {
+  detailVisible.value = false
+  contextMenu.value = {
+    x: payload.clientX,
+    y: payload.clientY,
+    kind: 'character',
+    campaignCharacterId: payload.campaignCharacterId,
+    rowNo: null,
+    colNo: null
+  }
+}
+
+/** 回合条左键立绘：直达角色详情抽屉（与菜单里的「查看详情」同一个模块、同一份数据）。 */
+function openTurnRosterDetail(campaignCharacterId: string): void {
+  contextMenu.value = null
+  detailTarget.value = { x: 0, y: 0, kind: 'character', campaignCharacterId, rowNo: null, colNo: null }
+  detailVisible.value = true
+}
+
 /** 点页面其它地方 / 按 Esc 都用它关菜单（不关抽屉——抽屉有自己的关闭按钮）。 */
 function closeContextMenu(): void {
   contextMenu.value = null
@@ -3956,49 +3992,66 @@ const actionLogEmptyText = computed(() => {
         </div>
       </template>
 
-      <!-- 回合条：第 N 回合 · 轮到谁（§57.7 第 4 点：读 board.roundNo，无战斗也显示；轮到我时整条变绿） -->
+      <!--
+        回合条（批次 127 / 契约 §120 改造）：左侧回合数，其后是**所有参与行动排序的角色立绘**，
+        立绘下面写角色名；玩家卡 / NPC 卡有区分度；当前行动者立绘更大、名称高亮。
+        右键立绘沿用桌面画布那**同一个**右键菜单 + 详情抽屉模块（不另造第二份详情）。
+        轮到我时整条变绿（§57.7 第 4 点沿用）。
+      -->
       <div
         class="turn-bar"
         :class="{ 'is-my-turn': isMyTurn }"
         data-testid="board-turn-bar"
         :data-my-turn="isMyTurn ? '1' : '0'"
       >
-        <span class="turn-main" data-testid="board-round-text">{{ roundText }}</span>
-        <!--
-          先手未结算的**独立**标记（§54.13 / §56.5 修订 4）。
-          为什么不能只靠回合条文案：那时 `currentParticipant` 会回落到一张可操作的卡，
-          回合条恒显示「轮到 X」——「先手未结算」这件事就只能靠这条 tag 表达出来
-          （验证者 P2-1：首版这句提示永远不显示）。
-        -->
-        <el-tag v-if="battle && initiativeUnresolved" size="small" type="info" data-testid="board-initiative-note">
-          先手未结算（不强制顺序）
-        </el-tag>
-        <!-- 「轮到我」的强提示（玩家模式专用；店家恒可操作，所以不对店家亮） -->
-        <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" data-testid="board-my-turn">
-          轮到你了，请行动
-        </el-tag>
-        <el-tag v-if="battle" size="small" :type="battle.status === 'ONGOING' ? 'success' : 'info'" data-testid="board-battle-status">
-          {{ dict.label('BATTLE_STATUS', battle.status) || battle.status }}
-        </el-tag>
-        <el-tag v-if="campaignActor" size="small" type="warning" data-testid="board-current-actor">
-          当前行动者：{{ campaignActor.characterName ?? campaignActor.campaignCharacterId }}
-        </el-tag>
-        <!--
-          批次 85（契约 §82 / D107）：这张地图是**怎么选出来的**。
-          - 默认「跟随当前行动者」；行动者还停在旧章时文案里带章节号（用户拍板「旧章也跟随」）；
-          - 行动者为空 / 没有位置 → 「地图回退：当前进度章节」；
-          - 章节下拉手动选了具体章 → 「手动查看第 N 章」。
-          `data-map-source` 给冒烟直接读三值（不解析中文），`board-map-source` 读文案。
-        -->
-        <el-text
-          v-if="mapSourceLabel"
-          size="small"
-          type="info"
-          data-testid="board-map-source"
-          :data-map-source="board?.mapSource ?? ''"
+        <CampaignTurnOrderStrip
+          :actors="settledTurnActors"
+          :round-no="boardRoundNo"
+          :current-id="board?.currentActorCampaignCharacterId ?? null"
+          :empty-text="turnStripHint"
+          @context-menu="openTurnRosterContextMenu"
+          @open-detail="openTurnRosterDetail"
         >
-          {{ mapSourceLabel }}
-        </el-text>
+          <template #trailing>
+            <!--
+              先手未结算的**独立**标记（§54.13 / §56.5 修订 4）。
+              为什么不能只靠回合条文案：那时 `currentParticipant` 会回落到一张可操作的卡，
+              回合条恒显示「轮到 X」——「先手未结算」这件事就只能靠这条 tag 表达出来
+              （验证者 P2-1：首版这句提示永远不显示）。
+            -->
+            <el-tag v-if="battle && initiativeUnresolved" size="small" type="info" data-testid="board-initiative-note">
+              先手未结算（不强制顺序）
+            </el-tag>
+            <!-- 「轮到我」的强提示（玩家模式专用；店家恒可操作，所以不对店家亮） -->
+            <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" data-testid="board-my-turn">
+              轮到你了，请行动
+            </el-tag>
+            <el-tag
+              v-if="battle"
+              size="small"
+              :type="battle.status === 'ONGOING' ? 'success' : 'info'"
+              data-testid="board-battle-status"
+            >
+              {{ dict.label('BATTLE_STATUS', battle.status) || battle.status }}
+            </el-tag>
+            <!--
+              批次 85（契约 §82 / D107）：这张地图是**怎么选出来的**。
+              - 默认「跟随当前行动者」；行动者还停在旧章时文案里带章节号（用户拍板「旧章也跟随」）；
+              - 行动者为空 / 没有位置 → 「地图回退：当前进度章节」；
+              - 章节下拉手动选了具体章 → 「手动查看第 N 章」。
+              `data-map-source` 给冒烟直接读三值（不解析中文），`board-map-source` 读文案。
+            -->
+            <el-text
+              v-if="mapSourceLabel"
+              size="small"
+              type="info"
+              data-testid="board-map-source"
+              :data-map-source="board?.mapSource ?? ''"
+            >
+              {{ mapSourceLabel }}
+            </el-text>
+          </template>
+        </CampaignTurnOrderStrip>
       </div>
 
       <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" data-testid="board-error" />
@@ -5082,13 +5135,16 @@ const actionLogEmptyText = computed(() => {
 .inline-note {
   margin-left: 10px;
 }
+/*
+ * 回合条（批次 127 / 契约 §120）：左边回合数、中间参与排序的角色立绘带、右端状态标签。
+ * 立绘带自己带 `flex: 1` 与横向滚动，所以这里**不**设 `flex-wrap`、也不写 gap（间隙在带内）。
+ */
 .turn-bar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 10px;
-  border-radius: 6px;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
   background: var(--el-color-warning-light-9);
   border: 1px solid var(--el-color-warning-light-5);
 }
