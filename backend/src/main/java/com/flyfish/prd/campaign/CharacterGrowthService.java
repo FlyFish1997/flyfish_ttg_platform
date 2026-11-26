@@ -3,6 +3,7 @@ package com.flyfish.prd.campaign;
 import com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager;
 import com.flyfish.prd.character.CharacterAttributeDeltaParser;
 import com.flyfish.prd.character.CharacterEntity;
+import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.character.CharacterGrowthModels;
 import com.flyfish.prd.character.CharacterProgressService;
 import com.flyfish.prd.character.CharacterRepository;
@@ -173,16 +174,40 @@ public class CharacterGrowthService {
                 campaignSnapshotManager.requireCard(campaignCharacterId);
         String cardOwnerId = ownerOf(card);
         boolean isCampaignShop = campaign.getShopId() != null && campaign.getShopId().equals(operatorId);
-        if (!isCampaignShop && !operatorId.equals(cardOwnerId)) {
+        boolean isCardOwner = operatorId.equals(cardOwnerId);
+        if (!isCampaignShop && !isCardOwner) {
             if (isShopOrAdmin(operatorId)) {
                 throw new BizException(ErrorCode.NOT_OWNER, "只能操作自己开的战役下的角色卡");  // 40302
             }
             throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);                          // 40411
         }
+        // （批次 126 / 契约 §119，用户 2026-11-26 口径）：**成长归卡主**——玩家角色的升级 / 加点只能由卡主本人做。
+        // 店家在行动者面板把「查看角色」切到玩家卡时，只能看，不能替玩家升级 / 加点（本码 40964）；
+        // NPC 卡仍按既有口径（店家不但是查看者，也是它的操作者）。
+        if (isPlayerCard(card) && !isCardOwner) {
+            throw new BizException(ErrorCode.PLAYER_CARD_GROWTH_OWNER_ONLY);              // 40964
+        }
         String characterName = card.kind() == CampaignSnapshotManager.EffectiveCard.Kind.SNAPSHOT
                 ? card.snapshot().getCharacterName()
                 : card.actual().getCharacterName();
         return new GrowthTarget(card, card.characterId(), characterName);
+    }
+
+    /**
+     * 这张生效卡面是不是**玩家角色卡**（`T_CHARACTER.character_kind = PLAYER`）。
+     *
+     * <p>玩家卡没有副本行，所以永远走 `ACTUAL` 分支；但这里不靠 `kind` 判——判断依据只能有
+     * 「实际卡的类别」这一份，否则「玩家卡将来也可能有副本」时口径会分叉。
+     */
+    private boolean isPlayerCard(CampaignSnapshotManager.EffectiveCard card) {
+        if (card.kind() == CampaignSnapshotManager.EffectiveCard.Kind.ACTUAL) {
+            return card.actual() != null
+                    && CharacterKinds.PLAYER.equals(card.actual().getCharacterKind());
+        }
+        return characterRepository.findById(card.characterId())
+                .map(CharacterEntity::getCharacterKind)
+                .map(CharacterKinds.PLAYER::equals)
+                .orElse(false);
     }
 
     /**

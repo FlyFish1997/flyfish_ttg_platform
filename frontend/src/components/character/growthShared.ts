@@ -165,6 +165,12 @@ export function growthErrText(e: unknown, lockHint?: string): string {
     if (e.code === 40958) {
       return '经验不足，没有可升级的等级（40958）'
     }
+    if (e.code === 40964) {
+      // （批次 126 / 契约 §119）成长归卡主：店家查看玩家卡时不能升级 / 加点。
+      // 文案直接用后端 message —— 线上口径只有一处。
+      return '这是玩家的角色卡：升级与加点只能由卡主本人操作，店家只能查看（40964）'
+    }
+
     if (e.code === 40959) {
       return '未分配属性点不足，请减少加点数量（40959）'
     }

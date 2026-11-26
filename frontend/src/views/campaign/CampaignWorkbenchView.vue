@@ -502,6 +502,24 @@ const panelCharacter = computed<{ id: string | null; name: string | null }>(() =
 const panelTitleText = computed(() => (isPlayerMode.value ? '我的角色卡面板' : '当前行动者面板'))
 
 /**
+ * **「升级 / 加点」在本次查看下能不能做**（契约 §119 / 批次 126，用户 2026-11-26 口径）：
+ * 成长归卡主——店家在「查看角色」里切到**玩家卡**时只能看，不能替玩家升级 / 加点。
+ * NPC 卡与玩家自己看自己的卡都不受影响（保持既有行为）。
+ *
+ * 返回空串 = 可操作；非空 = **禁用原因**（原样显示在成长区块里，与后端 40964 文案同义）。
+ */
+const growthLockedReason = computed<string>(() => {
+  if (!shopMode.value) {
+    return ''
+  }
+  const card = viewedBoardCharacter.value
+  if (!card || card.characterKind !== 'PLAYER') {
+    return ''
+  }
+  return '这是玩家的角色卡：升级与加点只能由卡主本人操作，店家只能查看（40964）'
+})
+
+/**
  * **面板绑定那张卡的 `/board` 角色聚合**（契约 §60.1 第 3 条）。
  *
  * 状态页的角色详情（等级 / 职业 / 生命 / 精神 / 点数）全部取这里——**不新增接口**，
@@ -4761,6 +4779,7 @@ const actionLogEmptyText = computed(() => {
               :map-id="board?.mapId ?? null"
               :board-character="panelBoardCharacter"
               :campaign-id="campaignId"
+              :growth-locked-reason="growthLockedReason"
               @changed="loadBoard"
             />
           </el-tab-pane>

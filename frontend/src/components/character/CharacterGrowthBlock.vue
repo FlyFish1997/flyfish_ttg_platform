@@ -64,6 +64,11 @@ const props = withDefaults(
     locked?: boolean
     /** 战役锁的提示文案（调用方给，与页内其它入口同一句）。 */
     lockHint?: string
+    /**
+     * 禁用原因的**完整一句话**（可选）。给了就用它，不再走 growthLockedText——
+     * 有些锁定原因不是「战役中」（例：店家查看玩家卡时成长归卡主），两种原因不能共用一句文案。
+     */
+    lockedText?: string
     /** 请求进行中（按钮转圈 + 禁止重复提交）。 */
     busy?: boolean
     /** 错误文案（调用方用 {@link growthShared.growthErrText} 生成后传入）。 */
@@ -78,6 +83,7 @@ const props = withDefaults(
     editable: true,
     locked: false,
     lockHint: '',
+    lockedText: '',
     busy: false,
     error: ''
   }
@@ -145,7 +151,7 @@ const canLevelUp = computed(
  * - 请求中 → 不给额外提示（按钮自己在转圈）。
  */
 /** 「战役中」的唯一一句话（与后端 40960 的错误文案同源，见 growthShared#growthLockedText）。 */
-const lockedText = computed(() => growthLockedText(props.lockHint))
+const lockedText = computed(() => props.lockedText || growthLockedText(props.lockHint))
 
 const levelUpTitle = computed(() => {
   if (props.locked) {

@@ -14465,8 +14465,9 @@ await check(
       `补负数应 400/40000（§45.6 修订「可为负」旧口径）：${negativeProbe.status}/${JSON.stringify(negativeProbe.body)}`
     )
 
-    // ---------- ⑥b 店家在战役桌面「状态」页给**玩家卡**手动升级（批次 84 / 契约 §81.1 / §81.4 / §81.5） ----------
-    // 玩家卡写**实际卡**（不是副本）：升级后 ⑦ 的「我的角色卡」详情应看到 2 级。
+    // ---------- ⑥b 店家在「状态」页查看玩家卡：**只能看，不能升级 / 加点**（批次 126 / 契约 §119） ----------
+    // 用户原话：「店家在行动者面板切换玩家角色进行查看时，不能对玩家角色进行升级和加点」。
+    // 成长归卡主：店家侧两个按钮禁用 + 说明原因；直调接口 → 40964。玩家本人稍后仍能升级（⑦ 需要 2 级）。
     await b84OpenStatePanel(page, '/campaigns', b38.campaign2Id)
     const shopRoleSelect = page.locator('[data-testid="board-panel-role-select"]')
     await shopRoleSelect.waitFor({ state: 'visible', timeout: 15000 })
@@ -14479,43 +14480,39 @@ await check(
     await b84WaitStateText(page, 'board-state-level', '1', '玩家卡升级前等级应 1（补 100 经验未自动升级）')
     await b84WaitStateText(page, 'board-growth-attr-point', '0', '玩家卡升级前未分配属性点应 0')
     await b84WaitStateText(page, 'board-growth-attr-STRENGTH', '1 / 10', '玩家卡升级前力量应 1 / 上限 10')
-    await b84WaitButtonState(page, 'board-level-up', false, '玩家卡 exp 105 ≥ 门槛 100 → 店家在状态页可点「升级」（§81.4：店家可操作本战役全部角色）')
-    const playerCardLevelUp = await b84ClickGrowth(
+    // （批次 126 / 契约 §119）成长归卡主：店家侧两个按钮都禁用，并给出原因。
+    await b84WaitButtonState(page, 'board-level-up', true, '店家查看玩家卡时「升级」必须禁用（§119：成长归卡主）')
+    await b84WaitButtonState(page, 'board-attr-submit', true, '店家查看玩家卡时「确定加点」必须禁用（§119）')
+    const lockedNote = page.locator('[data-testid="board-growth-locked"]')
+    await lockedNote.waitFor({ state: 'visible', timeout: 15000 })
+    const lockedText = ((await lockedNote.innerText()) ?? '').replace(/\s+/g, ' ')
+    must(
+      lockedText.includes('只能由卡主本人操作'),
+      `店家查看玩家卡时应说明「升级与加点只能由卡主本人操作」：实际「${lockedText}」`
+    )
+    const shopLevelProbe = await apiProbe(
       page,
-      'board-level-up',
-      /\/characters\/[^/]+\/level-up$/,
-      '店家给玩家卡点升级'
+      `/api/campaigns/${b38.campaign2Id}/characters/${b38.ccPlayer}/level-up`,
+      'POST',
+      undefined
     )
     must(
-      playerCardLevelUp.levelBefore === 1 &&
-        playerCardLevelUp.levelAfter === 2 &&
-        playerCardLevelUp.levelsGained === 1 &&
-        playerCardLevelUp.attrPointBefore === 0 &&
-        playerCardLevelUp.attrPointAfter === 5,
-      `店家给玩家卡升级：等级 1 → 2、属性点 0 → 5（§81.1 / §81.2）：实际 ${JSON.stringify({
-        levelBefore: playerCardLevelUp.levelBefore,
-        levelAfter: playerCardLevelUp.levelAfter,
-        levelsGained: playerCardLevelUp.levelsGained,
-        attrPointBefore: playerCardLevelUp.attrPointBefore,
-        attrPointAfter: playerCardLevelUp.attrPointAfter
-      })}`
+      shopLevelProbe.status === 409 && shopLevelProbe.body?.code === 40964,
+      `店家直调玩家卡升级应 409/40964（§119）：${shopLevelProbe.status}/${JSON.stringify(shopLevelProbe.body)}`
+    )
+    const shopAllocProbe = await apiProbe(
+      page,
+      `/api/campaigns/${b38.campaign2Id}/characters/${b38.ccPlayer}/attributes`,
+      'POST',
+      { strength: 1 }
     )
     must(
-      playerCardLevelUp.attrCap === 20 &&
-        playerCardLevelUp.maxStaminaPoint === 10 &&
-        playerCardLevelUp.maxHealthPoint === 53 &&
-        playerCardLevelUp.maxSpiritPoint === 12,
-      `等级 2 后 attrCap 20、体力上限 2×2 + 敏捷 6 = 10、生命 / 精神上限按 §89 公式重算为 53 / 12：实际 ${JSON.stringify({
-        attrCap: playerCardLevelUp.attrCap,
-        maxStaminaPoint: playerCardLevelUp.maxStaminaPoint,
-        maxHealthPoint: playerCardLevelUp.maxHealthPoint,
-        maxSpiritPoint: playerCardLevelUp.maxSpiritPoint
-      })}`
+      shopAllocProbe.status === 409 && shopAllocProbe.body?.code === 40964,
+      `店家直调玩家卡加点应 409/40964（§119）：${shopAllocProbe.status}/${JSON.stringify(shopAllocProbe.body)}`
     )
-    await b84WaitStateText(page, 'board-state-level', '2', '玩家卡升级后状态页等级应同步为 2')
-    await b84WaitStateText(page, 'board-growth-attr-point', '5', '玩家卡升级后未分配属性点应同步为 5')
-    await b84WaitStateText(page, 'board-growth-attr-cap', '20', '玩家卡升级后属性上限应同步为 20')
-    await page.screenshot({ path: path.join(OUT, '72b-b84-shop-levelup-player-card.png') })
+    // 店家侧升级被拒 → 等级仍是 1（成长归卡主）；⑦ 里由**玩家本人**升级到 2 级。
+    await b84WaitStateText(page, 'board-state-level', '1', '店家查看玩家卡时等级应仍为 1（升级被拒，§119）')
+    await page.screenshot({ path: path.join(OUT, '72b-b126-shop-cannot-grow-player-card.png') })
 
     // ---------- ⑦ 玩家「我的角色卡」详情：等级 / 经验进度 / 属性「值 / 上限」；无职业不显示职业行 ----------
     // ⚠️ `/my-characters` 是**玩家页**：主 `page` 是 demo_shop 店家会话，拿它打开只会被路由守卫送回店家首页，
@@ -14531,8 +14528,61 @@ await check(
       await cardsLoaded
       // 批次 104：详情改为独立页面（列表点角色名进入），读数 testid 不变
       const drawer = await b104OpenPlayerCardDetail(playerPageSession.page, B38_PLAYER_CARD)
-      const drawerLevel = (await drawer.locator('[data-testid="my-card-detail-level"]').innerText()).trim()
-      must(drawerLevel === '2', `「我的角色卡」详情等级应显示 2：实际「${drawerLevel}」`)
+      const drawerLevelBefore = (await drawer.locator('[data-testid="my-card-detail-level"]').innerText()).trim()
+      must(
+        drawerLevelBefore === '1',
+        `店家升级被拒后「我的角色卡」详情等级应仍为 1：实际「${drawerLevelBefore}」`
+      )
+      // 卡在未结束战役里 → 详情页的成长区块按 §91.9 战役锁禁用（这仍然是既有口径，没被本批改掉）。
+      await b84WaitButtonState(playerPageSession.page, 'my-card-level-up', true, '卡在战役中时详情页「升级」应禁用（§91.9 战役锁）')
+      const lockedInDetail = ((await playerPageSession.page
+        .locator('[data-testid="my-card-progress-locked"]')
+        .innerText()) ?? '').replace(/\s+/g, ' ')
+      must(
+        lockedInDetail.includes('这张卡在战役中'),
+        `详情页应说明「这张卡在战役中：请到战役桌面调整」：实际「${lockedInDetail}」`
+      )
+      // （批次 126 / 契约 §119）成长归卡主：**玩家本人**在战役桌面「状态」页升级到 2 级（店家做不了这件事）。
+      await b84OpenStatePanel(playerPageSession.page, '/my-campaigns', b38.campaign2Id)
+      await b84WaitStateText(playerPageSession.page, 'board-state-level', '1', '玩家自己的卡升级前等级应 1')
+      await b84WaitButtonState(playerPageSession.page, 'board-level-up', false, '玩家本人查看自己的卡时「升级」应可点（§119：成长归卡主）')
+      const selfLevelUp = await b84ClickGrowth(
+        playerPageSession.page,
+        'board-level-up',
+        /\/characters\/[^/]+\/level-up$/,
+        '玩家给自己的卡点升级'
+      )
+      must(
+        selfLevelUp.levelBefore === 1 &&
+          selfLevelUp.levelAfter === 2 &&
+          selfLevelUp.levelsGained === 1 &&
+          selfLevelUp.attrPointBefore === 0 &&
+          selfLevelUp.attrPointAfter === 5,
+        `玩家给自己卡升级：等级 1 → 2、属性点 0 → 5（§81.1 / §81.2）：实际 ${JSON.stringify({
+          levelBefore: selfLevelUp.levelBefore,
+          levelAfter: selfLevelUp.levelAfter,
+          levelsGained: selfLevelUp.levelsGained,
+          attrPointBefore: selfLevelUp.attrPointBefore,
+          attrPointAfter: selfLevelUp.attrPointAfter
+        })}`
+      )
+      must(
+        selfLevelUp.attrCap === 20 &&
+          selfLevelUp.maxStaminaPoint === 10 &&
+          selfLevelUp.maxHealthPoint === 53 &&
+          selfLevelUp.maxSpiritPoint === 12,
+        `等级 2 后 attrCap 20、体力上限 2×2 + 敏捷 6 = 10、生命 / 精神上限按 §89 公式重算为 53 / 12：实际 ${JSON.stringify({
+          attrCap: selfLevelUp.attrCap,
+          maxStaminaPoint: selfLevelUp.maxStaminaPoint,
+          maxHealthPoint: selfLevelUp.maxHealthPoint,
+          maxSpiritPoint: selfLevelUp.maxSpiritPoint
+        })}`
+      )
+      await b84WaitStateText(playerPageSession.page, 'board-state-level', '2', '玩家本人升级后战役桌面状态页等级应 2')
+      // 回详情页复核：升级写的是**实际卡**，详情页应显示 2 级
+      const drawerAfter = await b104OpenPlayerCardDetail(playerPageSession.page, B38_PLAYER_CARD)
+      const drawerLevel = (await drawerAfter.locator('[data-testid="my-card-detail-level"]').innerText()).trim()
+      must(drawerLevel === '2', `「我的角色卡」详情等级应显示 2（玩家本人升级后）：实际「${drawerLevel}」`)
       const drawerExpText = (await drawer.locator('[data-testid="my-card-detail-exp"]').innerText()).trim()
       must(
         drawerExpText.startsWith('105 '),

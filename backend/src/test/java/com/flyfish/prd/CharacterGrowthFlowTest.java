@@ -87,7 +87,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         PlayerActor actor = addPlayerCard(world, "手动升级玩家");
         awardExp(world, actor.campaignCharacterId(), 300);
 
-        Map<String, Object> result = data(levelUp(world.token(), world.campaignId(), actor.campaignCharacterId()));
+        Map<String, Object> result = data(levelUp(actor.token(), world.campaignId(), actor.campaignCharacterId()));
 
         assertThat(result.get("level")).isEqualTo(2);
         assertThat(result.get("levelBefore")).isEqualTo(1);
@@ -123,9 +123,9 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         World world = newWorld();
         PlayerActor actor = addPlayerCard(world, "连点升级玩家");
         awardExp(world, actor.campaignCharacterId(), 300);
-        data(levelUp(world.token(), world.campaignId(), actor.campaignCharacterId()));
+        data(levelUp(actor.token(), world.campaignId(), actor.campaignCharacterId()));
 
-        Map<String, Object> second = data(levelUp(world.token(), world.campaignId(), actor.campaignCharacterId()));
+        Map<String, Object> second = data(levelUp(actor.token(), world.campaignId(), actor.campaignCharacterId()));
 
         assertThat(second.get("levelBefore")).isEqualTo(2);
         assertThat(second.get("levelAfter")).isEqualTo(3);
@@ -137,7 +137,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
                 .as("等级 3 → 3×2 + 2").isEqualTo(8);
 
         // 第三次：经验 300 < 升到 4 级的累计门槛 600 → 40958，一个字段都不写
-        assertCode(levelUp(world.token(), world.campaignId(), actor.campaignCharacterId()),
+        assertCode(levelUp(actor.token(), world.campaignId(), actor.campaignCharacterId()),
                 HttpStatus.CONFLICT, ErrorCode.LEVEL_UP_NOT_AVAILABLE);
         assertThat(characterColumn(actor.characterId(), "level")).isEqualTo(3);
         assertThat(characterColumn(actor.characterId(), "attr_point")).isEqualTo(10);
@@ -149,7 +149,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         World world = newWorld();
         PlayerActor actor = addPlayerCard(world, "经验不足玩家");
 
-        assertCode(levelUp(world.token(), world.campaignId(), actor.campaignCharacterId()),
+        assertCode(levelUp(actor.token(), world.campaignId(), actor.campaignCharacterId()),
                 HttpStatus.CONFLICT, ErrorCode.LEVEL_UP_NOT_AVAILABLE);
 
         assertThat(characterColumn(actor.characterId(), "level")).isEqualTo(1);
@@ -207,7 +207,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         PlayerActor actor = addPlayerCard(world, "无职业玩家");
         awardExp(world, actor.campaignCharacterId(), 100);
 
-        Map<String, Object> result = data(levelUp(world.token(), world.campaignId(), actor.campaignCharacterId()));
+        Map<String, Object> result = data(levelUp(actor.token(), world.campaignId(), actor.campaignCharacterId()));
 
         assertThat(result.get("levelAfter")).isEqualTo(2);
         assertThat(result.get("professionLevelBefore")).isNull();
@@ -275,9 +275,9 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         World world = newWorld();
         PlayerActor actor = addPlayerCard(world, "加点玩家");
         awardExp(world, actor.campaignCharacterId(), 100);
-        data(levelUp(world.token(), world.campaignId(), actor.campaignCharacterId()));   // 2 级 + 5 点
+        data(levelUp(actor.token(), world.campaignId(), actor.campaignCharacterId()));   // 2 级 + 5 点
 
-        data(allocate(world.token(), world.campaignId(), actor.campaignCharacterId(),
+        data(allocate(actor.token(), world.campaignId(), actor.campaignCharacterId(),
                 body("strength", 2, "agility", 1)));
 
         assertThat(characterColumn(actor.characterId(), "strength")).as("力量 3 + 2").isEqualTo(5);
@@ -295,10 +295,10 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         World world = newWorld();
         PlayerActor actor = addPlayerCard(world, "上限联动玩家");
         awardExp(world, actor.campaignCharacterId(), 100);
-        data(levelUp(world.token(), world.campaignId(), actor.campaignCharacterId()));
+        data(levelUp(actor.token(), world.campaignId(), actor.campaignCharacterId()));
 
         // 5 点全用：体质 +3 / 精神 +1 / 敏捷 +1
-        Map<String, Object> result = data(allocate(world.token(), world.campaignId(),
+        Map<String, Object> result = data(allocate(actor.token(), world.campaignId(),
                 actor.campaignCharacterId(), body("constitution", 3, "spirit", 1, "agility", 1)));
 
         assertThat(result.get("attrPointBefore")).isEqualTo(5);
@@ -319,7 +319,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         World world = newWorld();
         PlayerActor actor = addPlayerCard(world, "点数不足玩家");
 
-        assertCode(allocate(world.token(), world.campaignId(), actor.campaignCharacterId(),
+        assertCode(allocate(actor.token(), world.campaignId(), actor.campaignCharacterId(),
                         body("strength", 1)),
                 HttpStatus.CONFLICT, ErrorCode.ATTRIBUTE_POINT_NOT_ENOUGH);
 
@@ -341,7 +341,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         World world = newWorld();
         PlayerActor actor = addPlayerCardWithAttrs(world, "超上限玩家", 9, 1, 0, 0, 0);
 
-        ResponseEntity<Map> resp = allocate(world.token(), world.campaignId(),
+        ResponseEntity<Map> resp = allocate(actor.token(), world.campaignId(),
                 actor.campaignCharacterId(), body("strength", 2));
 
         assertCode(resp, HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
@@ -357,25 +357,25 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         World world = newWorld();
         PlayerActor actor = addPlayerCard(world, "非法增量玩家");
         awardExp(world, actor.campaignCharacterId(), 100);
-        data(levelUp(world.token(), world.campaignId(), actor.campaignCharacterId()));   // 有 5 点可花
+        data(levelUp(actor.token(), world.campaignId(), actor.campaignCharacterId()));   // 有 5 点可花
 
-        assertCode(allocate(world.token(), world.campaignId(), actor.campaignCharacterId(), null),
+        assertCode(allocate(actor.token(), world.campaignId(), actor.campaignCharacterId(), null),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
-        assertCode(allocate(world.token(), world.campaignId(), actor.campaignCharacterId(), Map.of()),
+        assertCode(allocate(actor.token(), world.campaignId(), actor.campaignCharacterId(), Map.of()),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
-        assertCode(allocate(world.token(), world.campaignId(), actor.campaignCharacterId(),
+        assertCode(allocate(actor.token(), world.campaignId(), actor.campaignCharacterId(),
                         body("strength", 0)),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
-        assertCode(allocate(world.token(), world.campaignId(), actor.campaignCharacterId(),
+        assertCode(allocate(actor.token(), world.campaignId(), actor.campaignCharacterId(),
                         body("strength", -1)),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
-        assertCode(allocate(world.token(), world.campaignId(), actor.campaignCharacterId(),
+        assertCode(allocate(actor.token(), world.campaignId(), actor.campaignCharacterId(),
                         body("strength", 1.5)),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
-        assertCode(allocate(world.token(), world.campaignId(), actor.campaignCharacterId(),
+        assertCode(allocate(actor.token(), world.campaignId(), actor.campaignCharacterId(),
                         body("strength", "abc")),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
-        assertCode(allocate(world.token(), world.campaignId(), actor.campaignCharacterId(),
+        assertCode(allocate(actor.token(), world.campaignId(), actor.campaignCharacterId(),
                         body("strength", 2147483648L)),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
 
@@ -389,7 +389,7 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         World world = newWorld();
         PlayerActor actor = addPlayerCardWithoutNumbers(world, "无数值玩家");
 
-        ResponseEntity<Map> playerResp = allocate(world.token(), world.campaignId(),
+        ResponseEntity<Map> playerResp = allocate(actor.token(), world.campaignId(),
                 actor.campaignCharacterId(), body("strength", 1));
         assertCode(playerResp, HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
         assertThat(String.valueOf(playerResp.getBody().get("message"))).contains("没有数值");
@@ -425,11 +425,16 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         awardExp(world, player2Cc, 100);
         awardExp(world, npcCc, 100);
 
-        // 店家：NPC 与玩家卡都能升
+        // 店家：NPC 能升；**玩家卡不能**（批次 126 / 契约 §119：成长归卡主，店家只能查看）
         assertThat(levelUp(world.token(), world.campaignId(), npcCc).getStatusCode())
                 .as("店家可操作本战役 NPC").isEqualTo(HttpStatus.OK);
-        assertThat(levelUp(world.token(), world.campaignId(), player1Cc).getStatusCode())
-                .as("店家可操作本战役玩家卡").isEqualTo(HttpStatus.OK);
+        assertCode(levelUp(world.token(), world.campaignId(), player1Cc),
+                HttpStatus.CONFLICT, ErrorCode.PLAYER_CARD_GROWTH_OWNER_ONLY);
+        assertCode(allocate(world.token(), world.campaignId(), player1Cc, body("strength", 1)),
+                HttpStatus.CONFLICT, ErrorCode.PLAYER_CARD_GROWTH_OWNER_ONLY);
+        // 玩家卡主本人仍可升级（既有口径不变）
+        assertThat(levelUp(player1Token, world.campaignId(), player1Cc).getStatusCode())
+                .as("玩家卡主可升级自己的卡").isEqualTo(HttpStatus.OK);
 
         // 玩家操作自己的卡：给玩家一张第二张玩家卡（同战役会落 INACTIVE，但权限只看卡主）
         String player1OwnCard = newPlayerCard(player1Token, "权限玩家一的自留卡");
@@ -526,8 +531,8 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         World world = newWorld();
         PlayerActor actor = addPlayerCard(world, "日志玩家");
         awardExp(world, actor.campaignCharacterId(), 100);
-        data(levelUp(world.token(), world.campaignId(), actor.campaignCharacterId()));
-        data(allocate(world.token(), world.campaignId(), actor.campaignCharacterId(), body("strength", 1)));
+        data(levelUp(actor.token(), world.campaignId(), actor.campaignCharacterId()));
+        data(allocate(actor.token(), world.campaignId(), actor.campaignCharacterId(), body("strength", 1)));
 
         List<LogRow> levelUpLogs = logsOf("CHAR_LEVEL_UP", actor.campaignCharacterId());
         assertThat(levelUpLogs).as("升级一行日志").hasSize(1);

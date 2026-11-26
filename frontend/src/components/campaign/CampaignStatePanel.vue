@@ -65,6 +65,13 @@ const props = defineProps<{
    * 为空时「升级 / 加点」按钮禁用（只读展示）。
    */
   campaignId?: string | null
+  /**
+   * **禁用「升级 / 加点」的原因**（空串 = 可操作）。
+   *
+   * （批次 126 / 契约 §119）店家把「查看角色」切到**玩家卡**时，成长归卡主：店家只能看。
+   * 原因由父层给（只有它知道当前是店家模式还是玩家模式），本组件只负责禁用并原样显示这句话。
+   */
+  growthLockedReason?: string
 }>()
 
 /**
@@ -148,6 +155,11 @@ const growthError = ref('')
 async function doLevelUp(): Promise<void> {
   const campaignId = props.campaignId
   const row = activeBoardCharacter.value
+  // （批次 126 / 契约 §119）成长归卡主：店家查看玩家卡时按钮已禁用，这里再兜一层，不发请求。
+  if (props.growthLockedReason) {
+    growthError.value = props.growthLockedReason
+    return
+  }
   if (!campaignId || !row || !canLevelUp.value || growthActing.value) {
     return
   }
@@ -176,6 +188,10 @@ async function doLevelUp(): Promise<void> {
 async function doAllocateAttrs(deltas: Partial<Record<GrowthAttrKey, number>>): Promise<void> {
   const campaignId = props.campaignId
   const row = activeBoardCharacter.value
+  if (props.growthLockedReason) {
+    growthError.value = props.growthLockedReason
+    return
+  }
   if (!campaignId || !row || growthActing.value || Object.keys(deltas).length === 0) {
     return
   }
@@ -487,6 +503,8 @@ defineExpose({ reload: load })
       :attr-cap="growthAttrCap"
       :level-up-enabled="canLevelUp"
       :editable="!!campaignId && !!activeBoardCharacter"
+      :locked="!!growthLockedReason"
+      :locked-text="growthLockedReason ?? ''"
       :busy="growthActing"
       :error="growthError"
       @level-up="doLevelUp"
