@@ -739,6 +739,36 @@ class Batch56RulesFlowTest extends AbstractApiTest {
         assertThat(String.valueOf(otherMap.getBody())).contains("地图");
     }
 
+    /**
+     * 2026-11-28（用户手测）：战役桌面切到非行动者所在图后，行动者不能与本图任何对象交互。
+     */
+    @Test
+    void actorOnAnotherMapCannotInteractWithThisMapTargets() {
+        World world = newWorldWith(6, 6);
+        finishSessionAtChapter(world);
+        String actorCard = newNpcCard(world.token(), "他图行动者");
+        String targetCard = newNpcCard(world.token(), "本图目标");
+        String actorCc = campaignCharacter(world.campaignId(), actorCard);
+        String targetCc = campaignCharacter(world.campaignId(), targetCard);
+        setVitals(actorCard, 10, 10, 10, 0, 0);
+        setVitals(targetCard, 10, 10, 10, 0, 0);
+        // 行动者只站在**别的地图**上；本图（进度章节图）没有位置行
+        jdbc.update("insert into public.t_character_position"
+                        + " (position_id, character_id, map_id, row_no, col_no, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?, ?, ?)",
+                newId("p"), actorCard, "other_map_" + suffix, 0, 0, "ON_MAP",
+                java.time.LocalDateTime.now(), java.time.LocalDateTime.now());
+        place(targetCard, world.mapId(), 2, 2);
+
+        ResponseEntity<Map> say = campaignAction(world, "SAY", actorCc,
+                Map.of("sayText", "跨图", "targetCampaignCharacterId", targetCc));
+        assertCode(say, HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+        assertThat(String.valueOf(say.getBody())).contains("地图");
+        assertCode(campaignAction(world, "WEAPON_DAMAGE", actorCc,
+                Map.of("targetCampaignCharacterId", targetCc)),
+                HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+    }
+
     // ==================== 夹具：位置 / 地形 / 数值 ====================
 
     private void place(String characterId, String mapId, int rowNo, int colNo) {

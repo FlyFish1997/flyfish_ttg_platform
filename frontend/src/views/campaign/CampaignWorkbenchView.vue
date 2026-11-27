@@ -830,6 +830,12 @@ const moverPosition = computed<{ rowNo: number | null; colNo: number | null }>((
  */
 const panelActorPosition = computed<{ rowNo: number | null; colNo: number | null }>(() => {
   if (battle.value) {
+    // 战斗内位置以**参战者块**为准（与 moverPosition 同口径）：角色块可能没有坐标，
+    // 参战者块才带本场地图上的行列。
+    const pc = currentPosition.value
+    if (typeof pc.rowNo === 'number' && typeof pc.colNo === 'number') {
+      return { rowNo: pc.rowNo, colNo: pc.colNo }
+    }
     return {
       rowNo: campaignActor.value?.rowNo ?? null,
       colNo: campaignActor.value?.colNo ?? null
@@ -1296,8 +1302,16 @@ const actorBuildingZone = computed<{ mapBuildingId: string; entrance: boolean } 
  * - 入口格：本建筑格 ∪ 切比雪夫 ≤ 1 且不属于任何完好建筑的格子（建筑外邻格）。
  */
 function interactionAllowed(rowNo: number | null, colNo: number | null): boolean {
-  // 规则 3（2026-11-27）：跨图对象不可交互。没有位置行时**判不了不判**（与后端同口径；
-  // 真正的跨图拦截在后端按「别的图有 ON_MAP」判定）。
+  // 规则 3（2026-11-28）：行动者不在这张图上 → 本图任何对象都不可交互
+  //（切到别的图只能查看；后端同样回 40949）。
+  const actorPos = panelActorPosition.value
+  const actorHasPos = typeof actorPos.rowNo === 'number' && typeof actorPos.colNo === 'number'
+  // 无战斗时：行动者不在这张图上 → 本图对象全不可交互。
+  // 有战斗时保留既有口径（战斗内位置以参战者块为准，缺失时「判不了不判」）。
+  if (!actorHasPos && !battle.value) {
+    return false
+  }
+  // 目标没有位置行 → 判不了不判（与后端同口径；跨图由后端按「别的图有 ON_MAP」判定）。
   if (rowNo === null || colNo === null) {
     return true
   }

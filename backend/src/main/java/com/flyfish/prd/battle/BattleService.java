@@ -1472,6 +1472,23 @@ public class BattleService {
                 && chebyshev(actorPos.rowNo(), actorPos.colNo(), rowNo, colNo) <= 1;
     }
 
+    /**
+     * 行动者不在本图、但在**别的图**上有 `ON_MAP` 行 → 不能与本图对象交互（规则 3 的另一半）。
+     * 完全没有任何位置行时仍按「判不了不判」放行（与既有夹具兼容）。
+     */
+    private void requireActorOnMap(String mapId, String actorCharacterId, String actionLabel) {
+        if (mapId == null || mapId.isBlank() || actorCharacterId == null) {
+            return;
+        }
+        if (positionOf(actorCharacterId, mapId) != null) {
+            return;
+        }
+        if (hasPositionOnOtherMap(actorCharacterId, mapId)) {
+            throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
+                    actionLabel + "当前行动者不在这张地图上（不能与本图对象交互）");   // 40949
+        }
+    }
+
     /** 目标在本图没有位置行、但在**别的**地图上有 ON_MAP 行 → 视为「不在所处地图」。 */
     private boolean hasPositionOnOtherMap(String characterId, String mapId) {
         if (characterId == null || mapId == null || mapId.isBlank()) {
@@ -1516,6 +1533,7 @@ public class BattleService {
      * 错误码沿用 **40949**（枚举名从「不在邻格」改成「超出距离」）。
      */
     private void requireAdjacentTarget(BattleEntity battle, ParticipantRef actor, ParticipantRef target) {
+        requireActorOnMap(battle.getMapId(), actor.characterId(), "对话");
         PositionRef from = positionOf(actor.characterId(), battle.getMapId());
         PositionRef to = positionOf(target.characterId(), battle.getMapId());
         if (from == null) {
@@ -1561,6 +1579,7 @@ public class BattleService {
         if (mapId == null || mapId.isBlank()) {
             return;
         }
+        requireActorOnMap(mapId, actorCharacterId, actionLabel);
         PositionRef from = positionOf(actorCharacterId, mapId);
         PositionRef to = positionOf(targetCharacterId, mapId);
         if (from == null) {
@@ -1679,6 +1698,7 @@ public class BattleService {
                                              String primaryTargetCharacterId,
                                              PositionRef primaryTargetPosition,
                                              Integer releaseRowNo, Integer releaseColNo) {
+        requireActorOnMap(mapId, actorCharacterId, actionLabel);
         // 规则 3（2026-11-27）：目标在本图没有位置、但在别的图上有位置 → 40949。
         if (primaryTargetCharacterId != null && primaryTargetPosition == null
                 && hasPositionOnOtherMap(primaryTargetCharacterId, mapId)) {
@@ -3277,6 +3297,7 @@ public class BattleService {
         if (context.mapId() == null) {
             return;
         }
+        requireActorOnMap(context.mapId(), actor.characterId(), "对话");
         PositionRef from = positionOf(actor.characterId(), context.mapId());
         PositionRef to = positionOf(target.characterId(), context.mapId());
         if (from == null) {
