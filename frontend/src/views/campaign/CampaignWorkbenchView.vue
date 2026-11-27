@@ -1296,16 +1296,23 @@ const actorBuildingZone = computed<{ mapBuildingId: string; entrance: boolean } 
  * - 入口格：本建筑格 ∪ 切比雪夫 ≤ 1 且不属于任何完好建筑的格子（建筑外邻格）。
  */
 function interactionAllowed(rowNo: number | null, colNo: number | null): boolean {
-  const zone = actorBuildingZone.value
-  if (!zone) {
+  // 规则 3（2026-11-27）：跨图对象不可交互。没有位置行时**判不了不判**（与后端同口径；
+  // 真正的跨图拦截在后端按「别的图有 ON_MAP」判定）。
+  if (rowNo === null || colNo === null) {
     return true
   }
-  if (rowNo === null || colNo === null) {
-    return false
-  }
+  const zone = actorBuildingZone.value
   const target = buildingAt(rowNo, colNo)
-  if (target && target.status === 'INTACT') {
-    return target.mapBuildingId === zone.mapBuildingId
+  const targetIsIntactBuilding = !!target && target.status === 'INTACT'
+  const targetIsEntrance =
+    targetIsIntactBuilding &&
+    (target!.cells ?? []).some((c) => c.rowNo === rowNo && c.colNo === colNo && c.isEntrance === 1)
+  if (!zone) {
+    // 规则 2（2026-11-27）：建筑外的角色不能与建筑内（非入口格）的对象交互；入口格可交互。
+    return !targetIsIntactBuilding || targetIsEntrance
+  }
+  if (targetIsIntactBuilding) {
+    return target!.mapBuildingId === zone.mapBuildingId
   }
   const actor = panelActorPosition.value
   if (typeof actor.rowNo !== 'number' || typeof actor.colNo !== 'number') {
@@ -1325,7 +1332,10 @@ function targetLabel(char: TargetCandidate): string {
 /** 物品候选：行动者持有中（`HELD`）的消耗品。 */
 const itemOptions = computed(() => actorItems.value.filter((row) => row.status === 'HELD' && row.itemType === 'CONSUMABLE'))
 /** 技能候选：已装配（`EQUIPPED`）的技能。 */
-const skillOptions = computed(() => actorSkills.value.filter((row) => row.status === 'EQUIPPED'))
+// 行动面板只列**主动**技能：被动技能不能施放（后端也会回 40938），列表里不留可点项。
+const skillOptions = computed(() =>
+  actorSkills.value.filter((row) => row.status === 'EQUIPPED' && row.skillType !== 'PASSIVE')
+)
 
 /**
  * 武器候选：行动者**装备在手上**的武器（契约 §44.3 第 1 步）。

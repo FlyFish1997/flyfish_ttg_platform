@@ -880,7 +880,7 @@ public class BattleService {
         int useRange = skillUseRange(skillId);
         int effectRange = area ? skillEffectRange(skillId) : 0;
         ReleasePoint release = resolveReleasePoint(battle.getMapId(), "技能伤害", useRange,
-                actor.characterId(),
+                actor.characterId(), primaryTarget == null ? null : primaryTarget.characterId(),
                 primaryTarget == null ? null : positionOf(primaryTarget.characterId(), battle.getMapId()),
                 request.releaseRowNo(), request.releaseColNo());                                 // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(battle.getMapId(), false,
@@ -1171,7 +1171,7 @@ public class BattleService {
         int useRange = itemUseRange(prepared.itemId());
         int effectRange = itemEffectRange(prepared.itemId());
         ReleasePoint release = resolveReleasePoint(battle.getMapId(), "使用物品", useRange,
-                actor.characterId(), positionOf(primaryTarget.characterId(), battle.getMapId()),
+                actor.characterId(), primaryTarget.characterId(), positionOf(primaryTarget.characterId(), battle.getMapId()),
                 request.releaseRowNo(), request.releaseColNo());                        // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(battle.getMapId(), false,
                 battle.getBattleId(), battle.getCampaignId(), actor.characterId(), release, effectRange,
@@ -1277,7 +1277,7 @@ public class BattleService {
         int useRange = skillUseRange(skillId);
         int effectRange = skillEffectRange(skillId);
         ReleasePoint release = resolveReleasePoint(battle.getMapId(), "施放技能", useRange,
-                actor.characterId(), positionOf(primaryTarget.characterId(), battle.getMapId()),
+                actor.characterId(), primaryTarget.characterId(), positionOf(primaryTarget.characterId(), battle.getMapId()),
                 request.releaseRowNo(), request.releaseColNo());                             // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(battle.getMapId(), false,
                 battle.getBattleId(), battle.getCampaignId(), actor.characterId(), release, effectRange,
@@ -1461,11 +1461,27 @@ public class BattleService {
     private boolean buildingInteractionAllowed(String mapId, PositionRef actorPos, BuildingZone zone,
                                                int rowNo, int colNo) {
         BuildingZone target = buildingZoneAt(mapId, rowNo, colNo);
+        if (zone == null) {
+            // 规则 2（2026-11-27）：建筑外的角色不能与建筑内（非入口格）的对象交互；入口格可交互。
+            return target == null || target.entrance();
+        }
         if (target != null && target.mapBuildingId().equals(zone.mapBuildingId())) {
             return true;
         }
         return zone.entrance() && target == null
                 && chebyshev(actorPos.rowNo(), actorPos.colNo(), rowNo, colNo) <= 1;
+    }
+
+    /** 目标在本图没有位置行、但在**别的**地图上有 ON_MAP 行 → 视为「不在所处地图」。 */
+    private boolean hasPositionOnOtherMap(String characterId, String mapId) {
+        if (characterId == null || mapId == null || mapId.isBlank()) {
+            return false;
+        }
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_character_position"
+                        + " where character_id = ? and status = ? and map_id <> ?",
+                Integer.class, characterId, POSITION_ON_MAP, mapId);
+        return count != null && count > 0;
     }
 
     /** 建筑交互闸门：不在范围内 → `40949`（message 写清建筑规则；错误码沿用 §60.1）。 */
@@ -1479,17 +1495,15 @@ public class BattleService {
             return;   // 判不了就不判（与距离同一条「能判才判」）
         }
         BuildingZone zone = buildingZoneAt(mapId, actorPos.rowNo(), actorPos.colNo());
-        if (zone == null) {
-            return;   // 行动者不在建筑内：既有规则
-        }
         if (buildingInteractionAllowed(mapId, actorPos, zone, rowNo, colNo)) {
             return;
         }
-        throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
-                actionLabel + "目标不在建筑可交互范围："
-                        + (zone.entrance()
-                                ? "角色在建筑入口格，只能交互本建筑内对象、或入口格的建筑外邻格对象"
-                                : "角色在建筑内，只能交互本建筑内对象"));   // 40949
+        String rule = zone == null
+                ? "角色在建筑外，不能与建筑内（非入口格）的对象交互"
+                : zone.entrance()
+                        ? "角色在建筑入口格，只能交互本建筑内对象、或入口格的建筑外邻格对象"
+                        : "角色在建筑内，只能交互本建筑内对象";
+        throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE, actionLabel + "目标不在可交互范围：" + rule);   // 40949
     }
 
     /**
@@ -1504,9 +1518,15 @@ public class BattleService {
     private void requireAdjacentTarget(BattleEntity battle, ParticipantRef actor, ParticipantRef target) {
         PositionRef from = positionOf(actor.characterId(), battle.getMapId());
         PositionRef to = positionOf(target.characterId(), battle.getMapId());
-        if (from == null || to == null) {
-            // 判不了就不判：沿用（契约 §54）之前的行为（本类注释第 1 条）
-            return;
+        if (from == null) {
+            return;   // 行动者没有这张图的位置：判不了就不判
+        }
+        if (to == null) {
+            if (hasPositionOnOtherMap(target.characterId(), battle.getMapId())) {
+                throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
+                        "对话目标不在所处地图上（不能与其它地图的对象交互）");   // 40949
+            }
+            return;   // 没有位置行：判不了就不判
         }
         int distance = chebyshev(from.rowNo(), from.colNo(), to.rowNo(), to.colNo());
         if (distance > 1) {
@@ -1543,8 +1563,15 @@ public class BattleService {
         }
         PositionRef from = positionOf(actorCharacterId, mapId);
         PositionRef to = positionOf(targetCharacterId, mapId);
-        if (from == null || to == null) {
-            return;   // 判不了就不判
+        if (from == null) {
+            return;   // 行动者没有这张图的位置：判不了就不判
+        }
+        if (to == null) {
+            if (hasPositionOnOtherMap(targetCharacterId, mapId)) {
+                throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
+                        "目标不在所处地图上（不能与其它地图的对象交互）");   // 40949
+            }
+            return;   // 没有位置行：判不了就不判（既有「能判才判」）
         }
         int distance = chebyshev(from.rowNo(), from.colNo(), to.rowNo(), to.colNo());
         if (distance > range) {
@@ -1649,8 +1676,15 @@ public class BattleService {
      */
     private ReleasePoint resolveReleasePoint(String mapId, String actionLabel, int useRange,
                                              String actorCharacterId,
+                                             String primaryTargetCharacterId,
                                              PositionRef primaryTargetPosition,
                                              Integer releaseRowNo, Integer releaseColNo) {
+        // 规则 3（2026-11-27）：目标在本图没有位置、但在别的图上有位置 → 40949。
+        if (primaryTargetCharacterId != null && primaryTargetPosition == null
+                && hasPositionOnOtherMap(primaryTargetCharacterId, mapId)) {
+            throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
+                    actionLabel + "目标不在所处地图上（不能与其它地图的对象交互）");   // 40949
+        }
         if (releaseRowNo != null && releaseColNo != null) {
             MapRef map = findMap(mapId);
             if (map == null) {
@@ -1770,7 +1804,7 @@ public class BattleService {
         PositionRef actorPos = actorCharacterId == null ? null : positionOf(actorCharacterId, mapId);
         BuildingZone zone = actorPos == null ? null
                 : buildingZoneAt(mapId, actorPos.rowNo(), actorPos.colNo());
-        if (zone != null) {
+        if (actorPos != null) {
             inRange.removeIf(target -> !buildingInteractionAllowed(mapId, actorPos, zone,
                     target.rowNo(), target.colNo()));
         }
@@ -2820,7 +2854,7 @@ public class BattleService {
         int useRange = skillUseRange(skillId);
         int effectRange = area ? skillEffectRange(skillId) : 0;
         ReleasePoint release = resolveReleasePoint(context.mapId(), "技能伤害", useRange,
-                actor.characterId(),
+                actor.characterId(), primaryTarget == null ? null : primaryTarget.characterId(),
                 primaryTarget == null ? null : positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                            // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(context.mapId(), true, null,
@@ -3058,7 +3092,7 @@ public class BattleService {
         int useRange = itemUseRange(plan.prepared().itemId());
         int effectRange = itemEffectRange(plan.prepared().itemId());
         ReleasePoint release = resolveReleasePoint(context.mapId(), "使用物品", useRange,
-                actor.characterId(), positionOf(primaryTarget.characterId(), context.mapId()),
+                actor.characterId(), primaryTarget.characterId(), positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                        // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(context.mapId(), true, null,
                 context.campaignId(), actor.characterId(), release, effectRange,
@@ -3137,7 +3171,7 @@ public class BattleService {
         int useRange = skillUseRange(skillId);
         int effectRange = skillEffectRange(skillId);
         ReleasePoint release = resolveReleasePoint(context.mapId(), "施放技能", useRange,
-                actor.characterId(), positionOf(primaryTarget.characterId(), context.mapId()),
+                actor.characterId(), primaryTarget.characterId(), positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                        // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(context.mapId(), true, null,
                 context.campaignId(), actor.characterId(), release, effectRange,
@@ -3245,8 +3279,15 @@ public class BattleService {
         }
         PositionRef from = positionOf(actor.characterId(), context.mapId());
         PositionRef to = positionOf(target.characterId(), context.mapId());
-        if (from == null || to == null) {
-            return;
+        if (from == null) {
+            return;   // 行动者没有这张图的位置：判不了就不判
+        }
+        if (to == null) {
+            if (hasPositionOnOtherMap(target.characterId(), context.mapId())) {
+                throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
+                        "对话目标不在所处地图上（不能与其它地图的对象交互）");   // 40949
+            }
+            return;   // 没有位置行：判不了就不判
         }
         int distance = chebyshev(from.rowNo(), from.colNo(), to.rowNo(), to.colNo());
         if (distance > 1) {

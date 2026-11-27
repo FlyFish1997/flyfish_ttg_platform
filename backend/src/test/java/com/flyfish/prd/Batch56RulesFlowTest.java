@@ -690,6 +690,55 @@ class Batch56RulesFlowTest extends AbstractApiTest {
                 .as("入口格仍可对话本建筑内对象").isEqualTo(HttpStatus.OK);
     }
 
+    /**
+     * 2026-11-27 补充口径：① 建筑外的角色不能与建筑内（非入口格）的对象交互；
+     * ③ 角色不能与非所处地图的对象交互（目标没有本图位置 → 40949）。
+     */
+    @Test
+    void outsideActorCannotInteractWithDeepInsideBuildingOrOtherMap() {
+        World world = newWorldWith(6, 6);
+        finishSessionAtChapter(world);
+        String actorCard = newNpcCard(world.token(), "建筑外行动者");
+        String entranceCard = newNpcCard(world.token(), "入口格目标");
+        String insideCard = newNpcCard(world.token(), "建筑内非入口格目标");
+        String otherMapCard = newNpcCard(world.token(), "他图目标");
+        String actorCc = campaignCharacter(world.campaignId(), actorCard);
+        String entranceCc = campaignCharacter(world.campaignId(), entranceCard);
+        String insideCc = campaignCharacter(world.campaignId(), insideCard);
+        String otherMapCc = campaignCharacter(world.campaignId(), otherMapCard);
+        setVitals(actorCard, 10, 10, 10, 0, 0);
+        setVitals(entranceCard, 10, 10, 10, 0, 0);
+        setVitals(insideCard, 10, 10, 10, 0, 0);
+        setVitals(otherMapCard, 10, 10, 10, 0, 0);
+        place(actorCard, world.mapId(), 3, 1);      // 建筑外，紧邻入口格 (2,2) 与建筑格 (3,2)
+        place(entranceCard, world.mapId(), 2, 2);   // 入口格
+        place(insideCard, world.mapId(), 3, 2);     // 建筑内非入口格
+        // otherMapCard 在**别的地图**上有一行 ON_MAP：目标不在所处地图
+        jdbc.update("insert into public.t_character_position"
+                        + " (position_id, character_id, map_id, row_no, col_no, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?, ?, ?)",
+                newId("p"), otherMapCard, "other_map_" + suffix, 0, 0, "ON_MAP",
+                java.time.LocalDateTime.now(), java.time.LocalDateTime.now());
+        String buildingId = newBuilding(world.token(), "批次129外建筑", List.of(
+                entranceCell(0, 0), buildingCell(0, 1), buildingCell(1, 0), buildingCell(1, 1)));
+        placeBuilding(world.token(), world.mapId(), buildingId, 2, 2);
+
+        // ① 建筑外 ↔ 入口格：允许
+        assertThat(campaignAction(world, "SAY", actorCc,
+                Map.of("sayText", "门口", "targetCampaignCharacterId", entranceCc)).getStatusCode())
+                .as("建筑外可与入口格对象交互").isEqualTo(HttpStatus.OK);
+        // ② 建筑外 ↔ 建筑内非入口格：拒绝
+        ResponseEntity<Map> deepInside = campaignAction(world, "SAY", actorCc,
+                Map.of("sayText", "隔墙", "targetCampaignCharacterId", insideCc));
+        assertCode(deepInside, HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+        assertThat(String.valueOf(deepInside.getBody())).contains("建筑");
+        // ③ 目标不在本图（没有位置行）：拒绝
+        ResponseEntity<Map> otherMap = campaignAction(world, "SAY", actorCc,
+                Map.of("sayText", "跨图", "targetCampaignCharacterId", otherMapCc));
+        assertCode(otherMap, HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+        assertThat(String.valueOf(otherMap.getBody())).contains("地图");
+    }
+
     // ==================== 夹具：位置 / 地形 / 数值 ====================
 
     private void place(String characterId, String mapId, int rowNo, int colNo) {
