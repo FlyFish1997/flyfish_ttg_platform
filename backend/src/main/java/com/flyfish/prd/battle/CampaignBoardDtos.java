@@ -331,7 +331,12 @@ public final class CampaignBoardDtos {
              * 玩家卡读 `T_CHARACTER.background`（实际卡）。**空按空串**，不是 `null`——
              * 桌面状态页直接渲染这段文本，不需要再为 `null` 写兜底。
              */
-            String background) {
+            String background,
+            /**
+             * 该角色**当前所在地图**（`T_CHARACTER_POSITION` 最近一条 `ON_MAP` 行的 `map_id`；
+             * 没有位置行 → `null`）。批次 132：前端据此拦截「切到别的图后仍能交互」。
+             */
+            String mapId) {
     }
 
     /**

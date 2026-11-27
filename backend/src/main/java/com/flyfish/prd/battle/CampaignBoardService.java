@@ -479,7 +479,11 @@ public class CampaignBoardService {
                         + " c.portrait_url, c.gender, r.race_name,"
                         // （批次 118）：角色介绍随同一次查询带出（NPC 读镜像、玩家卡读实际卡，见装配处）。
                         + " c.background,"
-                        + " u.nickname as owner_nickname"
+                        + " u.nickname as owner_nickname,"
+                        // （批次 132 / 契约 §125）：角色当前所在地图——前端据此判「不在本图不可交互」。
+                        + " (select p.map_id from public.t_character_position p"
+                        + "    where p.character_id = cc.character_id and p.status = 'ON_MAP'"
+                        + "    order by p.updated_at desc, p.position_id limit 1) as on_map_id"
                         + " from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " left join public.t_profession p on p.profession_id = c.profession_id"
@@ -507,7 +511,7 @@ public class CampaignBoardService {
                         rs.getObject("profession_point", Integer.class),
                         rs.getObject("mind_point", Integer.class),
                         rs.getString("portrait_url"), rs.getString("gender"), rs.getString("race_name"),
-                        rs.getString("background")),
+                        rs.getString("background"), rs.getString("on_map_id")),
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE);
         if (rows.isEmpty()) {
             return List.of();
@@ -621,7 +625,7 @@ public class CampaignBoardService {
                     // （批次 86，契约 §83.3）：当前行动点（NULL 已兜底为上限；这是 §88.2 的唯一例外）
                     actionPointValue, actionPointCapValue,
                     // （批次 118）：角色介绍（生效值；空按空串）
-                    backgroundValue));
+                    backgroundValue, row.onMapId()));
         }
         return views;
     }
@@ -753,7 +757,9 @@ public class CampaignBoardService {
                                 // DefaultAssets 挑默认图；三者一起算出视图里的 portraitUrl。
                                 String portraitUrl, String gender, String raceName,
                                 // ---- （批次 118）：角色介绍（玩家卡侧取 T_CHARACTER.background）----
-                                String background) {
+                                String background,
+                                // （批次 132）：角色当前所在地图（最近一条 ON_MAP 行）
+                                String onMapId) {
     }
 
     private record ParticipantRow(String participantId, String campaignCharacterId, String characterId,

@@ -1284,6 +1284,8 @@ export interface CampaignBoardBuildingView {
 export interface CampaignBoardCharacterView {
   campaignCharacterId: string
   characterId: string
+  /** 该角色当前所在地图（批次 132）；没有位置行 → null。 */
+  mapId?: string | null
   characterName: string | null
   /** 字典 `CHARACTER_KIND`：`NPC` / `PLAYER`。 */
   characterKind: string | null

@@ -1304,11 +1304,11 @@ const actorBuildingZone = computed<{ mapBuildingId: string; entrance: boolean } 
 function interactionAllowed(rowNo: number | null, colNo: number | null): boolean {
   // 规则 3（2026-11-28）：行动者不在这张图上 → 本图任何对象都不可交互
   //（切到别的图只能查看；后端同样回 40949）。
-  const actorPos = panelActorPosition.value
-  const actorHasPos = typeof actorPos.rowNo === 'number' && typeof actorPos.colNo === 'number'
-  // 无战斗时：行动者不在这张图上 → 本图对象全不可交互。
-  // 有战斗时保留既有口径（战斗内位置以参战者块为准，缺失时「判不了不判」）。
-  if (!actorHasPos && !battle.value) {
+  // 规则 3（2026-11-28）：行动者**当前所在地图**不是桌面这张图 → 本图对象全不可交互。
+  // 用 `/board` 新增的 `characters[].mapId` 判（切图后行动者仍在原图，四类动作都不可选）。
+  const actorChar = panelActor.value
+  const boardMapId = board.value?.mapId
+  if (actorChar?.mapId && boardMapId && actorChar.mapId !== boardMapId) {
     return false
   }
   // 目标没有位置行 → 判不了不判（与后端同口径；跨图由后端按「别的图有 ON_MAP」判定）。
