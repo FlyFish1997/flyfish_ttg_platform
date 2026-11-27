@@ -19559,7 +19559,14 @@ await check('批次66+124：主持人「开始战役」（原「结算行动顺�
     roundTextBefore.includes('开始战役'),
     `回合条应提示去点「开始战役」：实际「${roundTextBefore}」`
   )
-  const roundNoBefore = ((await page.locator('[data-testid="board-round-text"]').innerText()) ?? '').trim()
+  // 判据加固（批次 128）：桌面是异步装配的，首次渲染可能先出「第 — 回合」——轮询到回合数落地再断言，
+  // 断言本身不变（仍要求「第 N 回合」）。
+  let roundNoBefore = ''
+  for (let i = 0; i < 50; i += 1) {
+    roundNoBefore = ((await page.locator('[data-testid="board-round-text"]').innerText().catch(() => '')) ?? '').trim()
+    if (/第 \d+ 回合/.test(roundNoBefore)) break
+    await page.waitForTimeout(100)
+  }
   must(/第 \d+ 回合/.test(roundNoBefore), `回合条左侧应照旧显示回合数（第 N 回合）：实际「${roundNoBefore}」`)
   must(
     (await page.locator('[data-testid="board-turn-token"], [data-testid="board-current-actor"]').count()) === 0,
@@ -19720,6 +19727,99 @@ await check('批次66+124：主持人「开始战役」（原「结算行动顺�
   const errs = pageErrors.slice(before)
   must(errs.length === 0, `开始战役这条链路不该有未捕获异常：${errs.join(' | ')}`)
   await page.screenshot({ path: path.join(OUT, '100-b66-settle-initiative.png') })
+})
+
+// =====================================================================================
+// 批次 128 / D157（用户 2026-11-27 报告）：店家代打玩家卡后「结束回合」按钮不可点。
+//
+// 用户口径「不存在战斗、非战斗的区别」：代打入口与「结束回合」判据统一看**战役层当前行动者**，
+// 无进行中战斗时同样可用。本条接在上一条「开始战役」之后（该战役此刻无战斗、行动顺序已排）。
+// ⚠️ 会改冒烟库数据（推进回合 / 写代打审计），排最后。
+// =====================================================================================
+await check('批次128：无战斗时店家代打玩家卡 → 「结束回合」可点且真的推进回合（D157 / 契约 §55.5）——本条会改冒烟库数据，排最后', async () => {
+  // 自包含：先落到本站再读登录态（E2E_ONLY 单跑时 localStorage 在 about:blank 上取不到）。
+  await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' }).catch(() => undefined)
+  await ensureShopSession()
+  const before = pageErrors.length
+  const campaignId = await b64AcceptanceCampaignId()
+  const actionsPath = `/api/campaigns/${campaignId}/actions`
+
+  // ---------- ① 用 API 代打 END_TURN，把当前行动者推到一张玩家卡 ----------
+  let board = await b64Board(campaignId)
+  must(!board.battle, `本条断的是无战斗分支：验收战役此刻不该有进行中战斗（${JSON.stringify(board.battle)}）`)
+  // 自包含：单跑时前一条「开始战役」不会执行，这里补一次。
+  if (!(board.characters ?? []).some((c) => typeof c.turnOrder === 'number')) {
+    const settle = await apiProbe(page, `/api/campaigns/${campaignId}/initiative`, 'POST')
+    must(
+      settle.status === 200 && settle.body?.code === 0,
+      `单跑时补「开始战役」应成功：${settle.status} / ${JSON.stringify(settle.body)}`
+    )
+    board = await b64Board(campaignId)
+  }
+  let hops = 0
+  let actor = null
+  while (hops < 8) {
+    const actorId = board.currentActorCampaignCharacterId
+    must(!!actorId, '开始战役之后应有当前行动者；没有说明上一条判据的前提不成立')
+    actor = (board.characters ?? []).find((c) => c.campaignCharacterId === actorId) ?? null
+    if (actor && actor.characterKind === 'PLAYER') break
+    const resp = await apiProbe(page, actionsPath, 'POST', {
+      actionType: 'END_TURN', actorCampaignCharacterId: actorId, hosting: true
+    })
+    must(
+      resp.status === 200 && resp.body?.code === 0,
+      `API 代打结束回合应成功：${resp.status} / ${JSON.stringify(resp.body)}`
+    )
+    board = await b64Board(campaignId)
+    hops += 1
+  }
+  must(
+    actor && actor.characterKind === 'PLAYER',
+    `应能把当前行动者推到玩家卡（最多 8 次 END_TURN）；实际当前 ${JSON.stringify(actor)}`
+  )
+
+  // ---------- ② 桌面：代打入口在无战斗时也应渲染 ----------
+  await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  const hostButton = page.locator('[data-testid="board-host-button"]')
+  await hostButton.waitFor({ state: 'visible', timeout: 20000 })
+  const endTurn = page.locator('[data-testid="board-end-turn"]')
+  must(!(await endTurn.isEnabled()), '代打开启前「结束回合」不该可点（店家不能直接操作玩家卡，§55.4）')
+
+  // ---------- ③ 点代打 → 结束回合可点 → 点击 → 200 且回合推进 ----------
+  await hostButton.click()
+  await page.waitForTimeout(400)
+  must(await endTurn.isEnabled(), '代打开启后「结束回合」必须可点（D157：旧实现只看 canOperateChar，代打没有例外）')
+
+  const roundBefore = Number(board.roundNo ?? 0)
+  const actorBefore = board.currentActorCampaignCharacterId
+  const waitEnd = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === actionsPath,
+    { timeout: 25000 }
+  )
+  await endTurn.click()
+  const endResp = await waitEnd
+  const endBody = await endResp.json()
+  must(
+    endResp.status() === 200 && endBody?.code === 0,
+    `代打结束回合应成功（200 / code 0）：${endResp.status()} / ${JSON.stringify(endBody)}`
+  )
+
+  const after = await b64Board(campaignId)
+  must(
+    after.currentActorCampaignCharacterId !== actorBefore || Number(after.roundNo ?? 0) > roundBefore,
+    '结束回合必须推进「轮到谁」：当前行动者与回合号都没变，' +
+      JSON.stringify({
+        before: actorBefore,
+        roundBefore,
+        after: after.currentActorCampaignCharacterId,
+        roundAfter: after.roundNo
+      })
+  )
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, `代打结束回合这条链路不该有未捕获异常：${errs.join(' | ')}`)
+  await page.screenshot({ path: path.join(OUT, '128-b128-host-end-turn.png') })
 })
 
 // ---------- 契约 §68 / 业务规则 §26：技能 / 天赋提级 + 归属 + 行内定价 + 商城 ----------

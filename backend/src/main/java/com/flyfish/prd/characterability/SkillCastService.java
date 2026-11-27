@@ -63,6 +63,8 @@ public class SkillCastService {
 
     /** 消耗类型「生命值 / 精神值」（契约 §107：只有这两种允许按上限比例）。 */
     private static final String COST_TYPE_HEALTH = "HEALTH";
+    /** 体力点（批次 128 / D159）：只允许固定数量，按上限比例在保存侧即被拒。 */
+    private static final String COST_TYPE_STAMINA = "STAMINA";
 
     /** 数量口径「按上限比例」（契约 §107）。 */
     private static final String COST_MODE_PERCENT = "PERCENT";
@@ -464,6 +466,7 @@ public class SkillCastService {
             case POINT_PROFESSION -> "profession_point";
             case POINT_MIND -> "mind_point";
             case POINT_SPIRIT -> "spirit_point";
+            case COST_TYPE_STAMINA -> "stamina_point";
             default -> throw new BizException(ErrorCode.PARAM_INVALID,
                     "技能消耗类型不是已知码值：" + costType);
         };
@@ -475,6 +478,7 @@ public class SkillCastService {
             case "profession_point" -> com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager.POINT_PROFESSION;
             case "mind_point" -> com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager.POINT_MIND;
             case "spirit_point" -> com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager.POINT_SPIRIT;
+            case "stamina_point" -> com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager.POINT_STAMINA;
             default -> throw new IllegalArgumentException("未知点数池列：" + column);
         };
     }
@@ -537,7 +541,7 @@ public class SkillCastService {
                 continue;   // 脏数据：0 数量不扣也不报（保存侧已拦 1~999 / 1~100）
             }
             switch (row.costType()) {
-                case "PROFESSION", "MIND", "SPIRIT" -> {
+                case "PROFESSION", "MIND", "SPIRIT", COST_TYPE_STAMINA -> {
                     String column = pointColumn(row.costType());                     // 40000
                     Integer current = inCampaign
                             ? campaignSnapshotManager.pointOf(campaignCharacterId, pointKindOf(column))
@@ -702,6 +706,10 @@ public class SkillCastService {
         if (!COST_MODE_PERCENT.equals(row.amountMode())) {
             return raw;
         }
+        if (!COST_TYPE_HEALTH.equals(row.costType()) && !"SPIRIT".equals(row.costType())) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "只有生命值 / 精神值允许按上限比例消耗，当前类型 " + row.costType());
+        }
         String capColumn = COST_TYPE_HEALTH.equals(row.costType())
                 ? "max_health_point" : "max_spirit_point";
         int max = inCampaign
@@ -731,6 +739,7 @@ public class SkillCastService {
             case "SPIRIT" -> "精神值";
             case POINT_PROFESSION -> "职业点";
             case POINT_MIND -> "心灵点";
+            case COST_TYPE_STAMINA -> "体力点";
             case "ITEM" -> "物品";
             default -> costType;
         };

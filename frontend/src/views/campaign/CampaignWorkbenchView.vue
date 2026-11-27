@@ -893,7 +893,7 @@ const panelBlockedReason = computed(() => {
       }
       return '本回合所有角色都已行动（或当前没有可行动的卡）。'
     }
-    if (!canOperateChar(actor)) {
+    if (!canOperatePanelActor.value) {
       const who = actor.characterName ?? actor.campaignCharacterId
       return `还没轮到你（当前行动者：${who}）。`
     }
@@ -966,12 +966,23 @@ const exploreHint = computed(() => {
  * 判据在前端只是为了「不把注定失败的按钮摆出来」——真正的闸门在后端。
  */
 const canHostForCurrent = computed(() => {
-  const p = currentParticipant.value
+  // 判据看**战役层当前行动者**（`panelActor`）：有战斗时它就是参战者，无战斗时是战役当前行动者——
+  // 用户 2026-11-27 再次强调「不存在战斗、非战斗的区别」。
+  const p = panelActor.value
   if (!p || !auth.isShop.value) {
     return false
   }
-  return p.ownerUserId !== myUserId.value
+  return !!p.ownerUserId && p.ownerUserId !== myUserId.value
 })
+
+/**
+ * 面板行动者是否可操作（**含代打例外**）：有无战斗同一条判据。
+ *
+ * 真正的闸门在后端（`hosting: true` → 放行 + 写审计）；前端只负责不把注定失败的按钮摆出来。
+ */
+const canOperatePanelActor = computed(
+  () => canOperateChar(panelActor.value) || (hostingOnce.value && canHostForCurrent.value)
+)
 
 /**
  * 面板整体是否可用。
@@ -1011,7 +1022,7 @@ const actorOperable = computed(() => {
   if (battle.value) {
     return panelEnabled.value
   }
-  return canOperateChar(panelActor.value)
+  return canOperatePanelActor.value
 })
 
 /**
@@ -1061,7 +1072,7 @@ const canSay = computed(() => actorOperable.value)
 
 /** 结束回合（§57.7 第 3 点）：**恒可用**（当前行动者的操作者才可见）——看**面板行动者**能否由我操作。
  *  契约 §1.2：无战斗、先手未结算时面板行动者回落到我的卡，所以这里也不再恒灰。 */
-const canEndTurn = computed(() => canOperateChar(panelActor.value))
+const canEndTurn = computed(() => canOperatePanelActor.value)
 
 /**
  * **「轮到我」**：当前行动者（战役层）是**我的卡**、且我能操作它。

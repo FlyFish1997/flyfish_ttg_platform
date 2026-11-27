@@ -68,6 +68,8 @@ public class CampaignSnapshotManager {
     public static final String POINT_PROFESSION = "PROFESSION";
     public static final String POINT_SPIRIT = "SPIRIT";
     public static final String POINT_MIND = "MIND";
+    /** 体力点（批次 128 / D159：技能消耗的第五种资源）。 */
+    public static final String POINT_STAMINA = "STAMINA";
 
     /** 生效落位状态：完好（与 PositionService / BattleService 同一口径）。 */
     private static final String PLACEMENT_INTACT = "INTACT";
@@ -972,6 +974,7 @@ public class CampaignSnapshotManager {
                 case POINT_PROFESSION -> card.snapshot().getProfessionPoint();
                 case POINT_SPIRIT -> card.snapshot().getSpirit();
                 case POINT_MIND -> card.snapshot().getMind();
+                case POINT_STAMINA -> card.snapshot().getStamina();
                 default -> throw new IllegalArgumentException("未知点数类型：" + pointKind);
             };
         }
@@ -979,6 +982,7 @@ public class CampaignSnapshotManager {
             case POINT_PROFESSION -> card.actual().getProfessionPoint();
             case POINT_SPIRIT -> card.actual().getSpiritPoint();
             case POINT_MIND -> card.actual().getMindPoint();
+            case POINT_STAMINA -> card.actual().getStaminaPoint();
             default -> throw new IllegalArgumentException("未知点数类型：" + pointKind);
         };
     }
@@ -999,6 +1003,7 @@ public class CampaignSnapshotManager {
                 case POINT_PROFESSION -> mirror.setProfessionPointInternal(value);
                 case POINT_SPIRIT -> mirror.setSpirit(value);
                 case POINT_MIND -> mirror.setMind(clampMindPoint(value, mirror.getMind(), card));
+                case POINT_STAMINA -> mirror.setStamina(value);
                 default -> throw new IllegalArgumentException("未知点数类型：" + pointKind);
             }
             mirror.setUpdatedAt(now);
@@ -1009,6 +1014,7 @@ public class CampaignSnapshotManager {
             case POINT_PROFESSION -> "profession_point";
             case POINT_SPIRIT -> "spirit_point";
             case POINT_MIND -> "mind_point";
+            case POINT_STAMINA -> "stamina_point";
             default -> throw new IllegalArgumentException("未知点数类型：" + pointKind);
         };
         // 心灵点：与副本路径同一封顶口径（增加封顶 / 扣减只保底 0）

@@ -414,9 +414,10 @@ public class ItemUseService {
         } else {
             healAmount = baseHealAmount;
             int healed = Math.max(0, healthBefore) + baseHealAmount;
-            // 上限 = T_CHARACTER.max_health_point；历史行上限为 NULL 时按「无上限」处理（不封顶也不出错）
-            healthAfter = target.maxHealthPoint() == null
-                    ? healed : Math.min(target.maxHealthPoint(), healed);
+            // 上限空按 0（批次 95 / 契约 §88.2 第 3 条：资源上限空值同样按 0 参与封顶；
+            // 批次 128 / D118 收口：旧的「NULL = 无上限」读法已废止）。
+            int maxHealth = target.maxHealthPoint() == null ? 0 : target.maxHealthPoint();
+            healthAfter = Math.min(maxHealth, healed);
         }
 
         // 写回生命值（§39.4 第 4 条）——（D95 双轨）有战役上下文 → 经唯一分流点写；

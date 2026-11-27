@@ -132,7 +132,7 @@ public class SkillService {
     /** 一个技能最多挂多少条消耗（契约 §39.6）。 */
     private static final int MAX_COST_ROWS = 20;
 
-    /** 消耗类型的字典编码（生命值 / 精神值 / 职业点 / 心灵点 / 物品）。 */
+    /** 消耗类型的字典编码（生命值 / 精神值 / 职业点 / 心灵点 / 体力点 / 物品）。 */
     private static final String DICT_TYPE_SKILL_COST = "SKILL_COST_TYPE";
 
     /** 消耗类型「物品」：只有它允许 `itemId` / `itemType`。 */
@@ -751,7 +751,7 @@ public class SkillService {
         boolean hasNonItem = checked.stream().anyMatch(cost -> !COST_TYPE_ITEM.equals(cost.costType()));
         if (hasItem && !hasNonItem) {
             throw new BizException(ErrorCode.PARAM_INVALID,
-                    "技能消耗不能只有物品：有物品消耗时必须同时有至少一条其它类型消耗（生命值 / 精神值 / 职业点 / 心灵点）");
+                    "技能消耗不能只有物品：有物品消耗时必须同时有至少一条其它类型消耗（生命值 / 精神值 / 职业点 / 心灵点 / 体力点）");
         }
         return checked;
     }

@@ -1280,6 +1280,111 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
     // ==================== 夹具 ====================
 
     /** 一套「店家 + 已发布且已上架的剧本 + 战役 + 3×3 地图」。 */
+    /**
+     * D118（批次 128）：治疗封顶的上限**空按 0**——旧读法「上限 NULL = 不封顶」已废止。
+     * 未初始化的卡（health / max_health 都 NULL）用复活药水：从 0 起算、封顶 0，不能刷成 7。
+     */
+    @Test
+    void externalItemUseWithNullMaxHealthCapsHealAtZero() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "空上限角色");
+        jdbc.update("update public.t_character set health_point = null, max_health_point = null"
+                + " where character_id = ?", characterId);
+        String itemId = createdReviveItem(admin, "空上限复活药", 7, 1);
+        String rowId = addCharacterItem(characterId, itemId, 1, null, HoldStatuses.HELD);
+
+        Map<String, Object> view = ok(useItemExternal(world.token(), characterId, rowId),
+                "空上限也能使用");
+        assertThat(((Number) view.get("healthBefore")).intValue()).as("空生命按 0 读").isZero();
+        assertThat(((Number) view.get("healthAfter")).intValue())
+                .as("上限空按 0 → 封顶 0（D118）").isZero();
+        assertThat(((Number) view.get("healAmount")).intValue()).as("回执治疗量沿用定义值").isEqualTo(7);
+        assertThat(healthOf(characterId)).as("落库生命按 0 读").isZero();
+    }
+
+    /**
+     * D100（批次 128）：空生命与 0 生命是同一件事（批次 95 / 契约 §88.2 第 4 条）。
+     * 空生命 + 普通物品 → 鬼魂态不加血；不再存在「先写成 0 再撞 40916」的另一条路径。
+     */
+    @Test
+    void externalItemUseWithNullHealthIsGhostAndNormalItemDoesNotHeal() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "空生命角色");
+        jdbc.update("update public.t_character set health_point = null, max_health_point = 10"
+                + " where character_id = ?", characterId);
+        String itemId = createdItem(admin, "空生命普通药", ItemTypes.CONSUMABLE, 5, 1)
+                .get("itemId").toString();
+        String rowId = addCharacterItem(characterId, itemId, 1, null, HoldStatuses.HELD);
+
+        Map<String, Object> view = ok(useItemExternal(world.token(), characterId, rowId),
+                "空生命按鬼魂态处理");
+        assertThat(((Number) view.get("healAmount")).intValue()).as("鬼魂态不加血").isZero();
+        assertThat(((Number) view.get("healthAfter")).intValue()).as("生命值原样按 0").isZero();
+        assertThat(healthOf(characterId)).isZero();
+    }
+
+    /**
+     * D159（批次 128）：技能消耗类型新增「体力点」，只允许固定数量，按资源池扣减。
+     */
+    @Test
+    void externalSkillCastDeductsStaminaCost() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "体力消耗施法者");
+        String skillId = createdSkillWithCosts(admin, "体力消耗技能", List.of(
+                Map.of("costType", "STAMINA", "costAmount", 2)), 1,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
+        String rowId = grantAndEquip(world.token(), characterId, skillId);
+        setVitals(characterId, 10, 10, 10, 0, 0);
+        jdbc.update("update public.t_character set stamina_point = 5, max_stamina_point = 10"
+                + " where character_id = ?", characterId);
+
+        Map<String, Object> view = ok(castSkillExternal(world.token(), characterId, rowId),
+                "体力消耗施放");
+        List<Map<String, Object>> costs = listOf(view, "costs");
+        assertThat(costs).hasSize(1);
+        assertThat(costs.get(0).get("costType")).isEqualTo("STAMINA");
+        assertThat(costs.get(0).get("amount")).isEqualTo(2);
+        assertThat(costs.get(0).get("after")).isEqualTo(3);
+        assertThat(staminaOf(characterId)).isEqualTo(3);
+    }
+
+    /** D159：体力不足 → `40937`，点数一行都不扣（整笔回滚）。 */
+    @Test
+    void externalSkillCastRejectsInsufficientStamina() {
+        World world = newWorld();
+        String admin = adminToken();
+        String characterId = newNpcCard(world.token(), "体力不足施法者");
+        String skillId = createdSkillWithCosts(admin, "体力不足技能", List.of(
+                Map.of("costType", "STAMINA", "costAmount", 2)), 1,
+                List.of(effect("STRENGTH", 1))).get("skillId").toString();
+        String rowId = grantAndEquip(world.token(), characterId, skillId);
+        setVitals(characterId, 10, 10, 10, 0, 0);
+        jdbc.update("update public.t_character set stamina_point = 1, max_stamina_point = 10"
+                + " where character_id = ?", characterId);
+
+        assertCode(castSkillExternal(world.token(), characterId, rowId),
+                HttpStatus.CONFLICT, ErrorCode.POINT_NOT_ENOUGH);
+        assertThat(staminaOf(characterId)).as("体力不扣").isEqualTo(1);
+    }
+
+    /** D159：体力只允许固定数量——按上限比例的定义在保存侧即拒（`40000`）。 */
+    @Test
+    void skillDefinitionRejectsPercentStaminaCost() {
+        World world = newWorld();
+        String admin = adminToken();
+        Map<String, Object> body = new HashMap<>();
+        body.put("skillName", "比例体力技能_" + suffix);
+        body.put("skillType", "ACTIVE");
+        body.put("costs", List.of(Map.of("costType", "STAMINA", "costAmount", 50,
+                "amountMode", "PERCENT")));
+        body.put("effects", List.of(effect("STRENGTH", 1)));
+
+        assertCode(post("/api/skills", body, admin), HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
+    }
+
     private record World(String token, String campaignId, String scenarioId, String mapId) {
     }
 
@@ -1507,6 +1612,11 @@ class ItemUseSkillCastFlowTest extends AbstractApiTest {
     private Integer itemQuantity(String characterItemId) {
         return jdbc.queryForObject("select quantity from public.t_character_item"
                 + " where character_item_id = ?", Integer.class, characterItemId);
+    }
+
+    private Integer staminaOf(String characterId) {
+        return jdbc.queryForObject("select stamina_point from public.t_character"
+                + " where character_id = ?", Integer.class, characterId);
     }
 
     private Integer spiritOf(String characterId) {
