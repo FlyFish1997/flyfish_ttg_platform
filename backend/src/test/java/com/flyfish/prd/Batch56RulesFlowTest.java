@@ -558,6 +558,31 @@ class Batch56RulesFlowTest extends AbstractApiTest {
         return data(get("/api/npc-characters/" + cardId, token));
     }
 
+    /** 建一栋建筑（单位形状，原点由落位决定）。 */
+    private String newBuilding(String token, String name, List<Map<String, Object>> cells) {
+        ResponseEntity<Map> resp = post("/api/buildings", Map.of(
+                "buildingName", name + "_" + suffix, "buildingDesc", "批次129",
+                "destructible", 1, "cells", cells), token);
+        assertThat(resp.getStatusCode()).as("建建筑应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("buildingId").toString();
+    }
+
+    private void placeBuilding(String token, String mapId, String buildingId, int originRow, int originCol) {
+        ResponseEntity<Map> resp = post("/api/maps/" + mapId + "/buildings",
+                Map.of("buildingId", buildingId, "originRow", originRow, "originCol", originCol), token);
+        assertThat(resp.getStatusCode()).as("落位应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+    }
+
+    private static Map<String, Object> entranceCell(int rowNo, int colNo) {
+        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", "FLOOR",
+                "passable", 1, "isEntrance", 1);
+    }
+
+    private static Map<String, Object> buildingCell(int rowNo, int colNo) {
+        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", "FLOOR",
+                "passable", 1, "isEntrance", 0);
+    }
+
     private String createProfession(String admin, String name) {
         return data(post("/api/professions",
                 body("professionName", name + "_" + suffix), admin)).get("professionId").toString();
@@ -609,6 +634,60 @@ class Batch56RulesFlowTest extends AbstractApiTest {
 
     private Map<String, Object> me(String token) {
         return data(get("/api/users/me", token));
+    }
+
+    /**
+     * D149（批次 129 / 契约 §122）：建筑内行动者的可交互对象。
+     * 非入口格 → 只能交互本建筑内；入口格 → 本建筑内 + 入口格的建筑外邻格。
+     */
+    @Test
+    void buildingInteractionRangeRestrictsSayAndWeaponAttack() {
+        World world = newWorldWith(6, 6);
+        finishSessionAtChapter(world);
+        String actorCard = newNpcCard(world.token(), "建筑内行动者");
+        String insideCard = newNpcCard(world.token(), "建筑内目标");
+        String outsideCard = newNpcCard(world.token(), "建筑外邻格目标");
+        String entranceNbrCard = newNpcCard(world.token(), "入口外邻格目标");
+        String actorCc = campaignCharacter(world.campaignId(), actorCard);
+        String insideCc = campaignCharacter(world.campaignId(), insideCard);
+        String outsideCc = campaignCharacter(world.campaignId(), outsideCard);
+        String entranceNbrCc = campaignCharacter(world.campaignId(), entranceNbrCard);
+        setVitals(actorCard, 10, 10, 10, 0, 0);
+        setVitals(insideCard, 10, 10, 10, 0, 0);
+        setVitals(outsideCard, 10, 10, 10, 0, 0);
+        setVitals(entranceNbrCard, 10, 10, 10, 0, 0);
+        place(actorCard, world.mapId(), 3, 3);        // 建筑内非入口格
+        place(insideCard, world.mapId(), 2, 3);       // 本建筑内（相邻）
+        place(outsideCard, world.mapId(), 4, 4);      // 建筑外（与行动者相邻）
+        place(entranceNbrCard, world.mapId(), 1, 1);  // 入口格 (2,2) 的建筑外邻格
+        String buildingId = newBuilding(world.token(), "批次129建筑", List.of(
+                entranceCell(0, 0), buildingCell(0, 1), buildingCell(1, 0), buildingCell(1, 1)));
+        placeBuilding(world.token(), world.mapId(), buildingId, 2, 2);
+
+        // ① 非入口格：本建筑内可对话
+        assertThat(campaignAction(world, "SAY", actorCc,
+                Map.of("sayText", "在屋里", "targetCampaignCharacterId", insideCc)).getStatusCode())
+                .as("本建筑内对象应可对话").isEqualTo(HttpStatus.OK);
+        // ② 非入口格：建筑外相邻目标（距离 1）也被建筑规则挡住
+        ResponseEntity<Map> blockedSay = campaignAction(world, "SAY", actorCc,
+                Map.of("sayText", "对外喊", "targetCampaignCharacterId", outsideCc));
+        assertCode(blockedSay, HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+        assertThat(String.valueOf(blockedSay.getBody())).contains("建筑");
+        // ③ 非入口格：武器攻击建筑外相邻目标 → 40949（距离够，建筑规则挡）
+        assertCode(campaignAction(world, "WEAPON_DAMAGE", actorCc,
+                Map.of("targetCampaignCharacterId", outsideCc)),
+                HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
+
+        // ④ 入口格：入口格的建筑外邻格可对话
+        jdbc.update("update public.t_character_position set row_no = 2, col_no = 2"
+                + " where character_id = ? and status = 'ON_MAP'", actorCard);
+        assertThat(campaignAction(world, "SAY", actorCc,
+                Map.of("sayText", "在门口", "targetCampaignCharacterId", entranceNbrCc)).getStatusCode())
+                .as("入口格的建筑外邻格应可对话").isEqualTo(HttpStatus.OK);
+        // ⑤ 入口格：本建筑内仍可对话
+        assertThat(campaignAction(world, "SAY", actorCc,
+                Map.of("sayText", "回头", "targetCampaignCharacterId", insideCc)).getStatusCode())
+                .as("入口格仍可对话本建筑内对象").isEqualTo(HttpStatus.OK);
     }
 
     // ==================== 夹具：位置 / 地形 / 数值 ====================

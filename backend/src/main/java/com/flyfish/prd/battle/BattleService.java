@@ -884,7 +884,7 @@ public class BattleService {
                 primaryTarget == null ? null : positionOf(primaryTarget.characterId(), battle.getMapId()),
                 request.releaseRowNo(), request.releaseColNo());                                 // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(battle.getMapId(), false,
-                battle.getBattleId(), battle.getCampaignId(), release, effectRange,
+                battle.getBattleId(), battle.getCampaignId(), actor.characterId(), release, effectRange,
                 primaryTarget == null ? null : effectTargetOfParticipant(primaryTarget));        // 40000（显式点空集合）
 
         // 本批恒为 0 的修正项统一从这里进来（接口留位）
@@ -1174,7 +1174,7 @@ public class BattleService {
                 actor.characterId(), positionOf(primaryTarget.characterId(), battle.getMapId()),
                 request.releaseRowNo(), request.releaseColNo());                        // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(battle.getMapId(), false,
-                battle.getBattleId(), battle.getCampaignId(), release, effectRange,
+                battle.getBattleId(), battle.getCampaignId(), actor.characterId(), release, effectRange,
                 effectTargetOfParticipant(primaryTarget));                              // 40000（显式点空集合）
 
         // 逐目标治疗：被作用但治疗量为 0 的对象也写一条行动记录（healthBefore = healthAfter）。
@@ -1280,7 +1280,7 @@ public class BattleService {
                 actor.characterId(), positionOf(primaryTarget.characterId(), battle.getMapId()),
                 request.releaseRowNo(), request.releaseColNo());                             // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(battle.getMapId(), false,
-                battle.getBattleId(), battle.getCampaignId(), release, effectRange,
+                battle.getBattleId(), battle.getCampaignId(), actor.characterId(), release, effectRange,
                 effectTargetOfParticipant(primaryTarget));                                   // 40000（显式点空集合）
 
         // （批次 118）：`damage_value > 0` 的技能在**同一次施放**里逐目标结算技能伤害——
@@ -1430,6 +1430,68 @@ public class BattleService {
         return BattleDtos.BattleActionView.of(action);
     }
 
+    // ==================== 建筑交互范围（D149 / 契约 §122） ====================
+
+    /** 行动者脚下那一格所属的完好落位（`INTACT` 且不是废墟格）；不在建筑内 → `null`。 */
+    private record BuildingZone(String mapBuildingId, boolean entrance) {
+    }
+
+    /** 这一格属于哪一栋**完好**落位（与 40909 的「建筑格」同口径：非 RUINS 物化格）；不在建筑内 → `null`。 */
+    private BuildingZone buildingZoneAt(String mapId, int rowNo, int colNo) {
+        if (mapId == null || mapId.isBlank()) {
+            return null;
+        }
+        List<BuildingZone> rows = jdbc.query(
+                "select b.map_building_id, c.is_entrance from public.t_map_building b"
+                        + " join public.t_map_building_cell c on c.map_building_id = b.map_building_id"
+                        + " where b.map_id = ? and b.status = ? and c.row_no = ? and c.col_no = ?"
+                        + "   and (c.cell_type is null or c.cell_type <> ?)"
+                        + " order by b.created_at, b.map_building_id",
+                (rs, i) -> new BuildingZone(rs.getString("map_building_id"), nz(rs, "is_entrance") == 1),
+                mapId, MapBuildingStatuses.INTACT, rowNo, colNo, MapCellTypes.RUINS);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /**
+     * 建筑交互范围内？**行动者不在建筑内 → 恒 `true`**（既有距离规则不变）。
+     *
+     * - 非入口格：只允许**本建筑**的格子（含角色站的那一格）；
+     * - 入口格：本建筑格 ∪ 与入口格**切比雪夫 ≤ 1 且不属于任何完好建筑**的格子（建筑外邻格）。
+     */
+    private boolean buildingInteractionAllowed(String mapId, PositionRef actorPos, BuildingZone zone,
+                                               int rowNo, int colNo) {
+        BuildingZone target = buildingZoneAt(mapId, rowNo, colNo);
+        if (target != null && target.mapBuildingId().equals(zone.mapBuildingId())) {
+            return true;
+        }
+        return zone.entrance() && target == null
+                && chebyshev(actorPos.rowNo(), actorPos.colNo(), rowNo, colNo) <= 1;
+    }
+
+    /** 建筑交互闸门：不在范围内 → `40949`（message 写清建筑规则；错误码沿用 §60.1）。 */
+    private void requireBuildingInteraction(String mapId, String actorCharacterId, String actionLabel,
+                                            int rowNo, int colNo) {
+        if (mapId == null || mapId.isBlank() || actorCharacterId == null) {
+            return;
+        }
+        PositionRef actorPos = positionOf(actorCharacterId, mapId);
+        if (actorPos == null) {
+            return;   // 判不了就不判（与距离同一条「能判才判」）
+        }
+        BuildingZone zone = buildingZoneAt(mapId, actorPos.rowNo(), actorPos.colNo());
+        if (zone == null) {
+            return;   // 行动者不在建筑内：既有规则
+        }
+        if (buildingInteractionAllowed(mapId, actorPos, zone, rowNo, colNo)) {
+            return;
+        }
+        throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
+                actionLabel + "目标不在建筑可交互范围："
+                        + (zone.entrance()
+                                ? "角色在建筑入口格，只能交互本建筑内对象、或入口格的建筑外邻格对象"
+                                : "角色在建筑内，只能交互本建筑内对象"));   // 40949
+    }
+
     /**
      * **邻格**校验，只给 `SAY` 用（契约 §54.6 的「给了目标就必须邻格」）。
      *
@@ -1451,6 +1513,7 @@ public class BattleService {
             throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
                     "目标超出距离（对话目标必须在邻格=8 邻，切比雪夫距离 ≤ 1），实际距离 " + distance);   // 40949
         }
+        requireBuildingInteraction(battle.getMapId(), actor.characterId(), "对话", to.rowNo(), to.colNo());
     }
 
     /**
@@ -1488,6 +1551,7 @@ public class BattleService {
             throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
                     actionLabel + "目标超出距离：实际距离 " + distance + "，允许 " + range);   // 40949
         }
+        requireBuildingInteraction(mapId, actorCharacterId, actionLabel, to.rowNo(), to.colNo());
     }
 
     /**
@@ -1606,12 +1670,15 @@ public class BattleService {
             }
             PositionRef release = new PositionRef(releaseRowNo, releaseColNo);
             requireReleaseInRange(actionLabel, useRange, mapId, actorCharacterId, release);  // 40949
+            requireBuildingInteraction(mapId, actorCharacterId, actionLabel, release.rowNo(), release.colNo());
             return new ReleasePoint(release, true);
         }
         if (primaryTargetPosition == null) {
             return ReleasePoint.unknown();
         }
         requireReleaseInRange(actionLabel, useRange, mapId, actorCharacterId, primaryTargetPosition);
+        requireBuildingInteraction(mapId, actorCharacterId, actionLabel,
+                primaryTargetPosition.rowNo(), primaryTargetPosition.colNo());
         return new ReleasePoint(primaryTargetPosition, false);
     }
 
@@ -1679,6 +1746,7 @@ public class BattleService {
      */
     private List<EffectTarget> resolveEffectTargets(String mapId, boolean campaignBranch,
                                                     String battleId, String campaignId,
+                                                    String actorCharacterId,
                                                     ReleasePoint release, int effectRange,
                                                     EffectTarget primaryTarget) {
         if (release.cell() == null) {
@@ -1697,6 +1765,14 @@ public class BattleService {
                 includeIfInRange(inRange, mapId, release.cell(), effectRange,
                         effectTargetOfParticipant(participant));
             }
+        }
+        // D149 / 契约 §122：建筑内行动者的作用集合**只保留允许交互的对象**（用户 2026-11-27 拍板）。
+        PositionRef actorPos = actorCharacterId == null ? null : positionOf(actorCharacterId, mapId);
+        BuildingZone zone = actorPos == null ? null
+                : buildingZoneAt(mapId, actorPos.rowNo(), actorPos.colNo());
+        if (zone != null) {
+            inRange.removeIf(target -> !buildingInteractionAllowed(mapId, actorPos, zone,
+                    target.rowNo(), target.colNo()));
         }
         if (inRange.isEmpty()) {
             if (release.explicit()) {
@@ -2748,7 +2824,7 @@ public class BattleService {
                 primaryTarget == null ? null : positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                            // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(context.mapId(), true, null,
-                context.campaignId(), release, effectRange,
+                context.campaignId(), actor.characterId(), release, effectRange,
                 primaryTarget == null ? null : effectTargetOfCard(primaryTarget));          // 40000（显式点空集合）
 
         BattleModifiers modifiers = BattleModifiers.ZERO;
@@ -2985,7 +3061,7 @@ public class BattleService {
                 actor.characterId(), positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                        // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(context.mapId(), true, null,
-                context.campaignId(), release, effectRange,
+                context.campaignId(), actor.characterId(), release, effectRange,
                 effectTargetOfCard(primaryTarget));                                     // 40000（显式点空集合）
 
         List<ItemUseService.UseTarget> useTargets = new ArrayList<>(targets.size());
@@ -3064,7 +3140,7 @@ public class BattleService {
                 actor.characterId(), positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                        // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(context.mapId(), true, null,
-                context.campaignId(), release, effectRange,
+                context.campaignId(), actor.characterId(), release, effectRange,
                 effectTargetOfCard(primaryTarget));                                     // 40000（显式点空集合）
 
         // （批次 118）：`damage_value > 0` 时同一次施放逐目标结算技能伤害（公式与 `SKILL_DAMAGE` 共用）。
@@ -3177,6 +3253,7 @@ public class BattleService {
             throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
                     "目标超出距离（对话目标必须在邻格=8 邻，切比雪夫距离 ≤ 1），实际距离 " + distance);   // 40949
         }
+        requireBuildingInteraction(context.mapId(), actor.characterId(), "对话", to.rowNo(), to.colNo());
     }
 
     /**

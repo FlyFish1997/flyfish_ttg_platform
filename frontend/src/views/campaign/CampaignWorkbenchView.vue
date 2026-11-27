@@ -1275,6 +1275,44 @@ function withinRange(char: { rowNo: number | null; colNo: number | null }, range
   const distance = distanceTo(char)
   return distance === null || distance <= range
 }
+/**
+ * 行动者脚下那一格所属的**完好建筑**（D149 / 契约 §122）：`INTACT` 的落位格；不在建筑内 → `null`。
+ * `entrance` = 站的那一格是否入口格。
+ */
+const actorBuildingZone = computed<{ mapBuildingId: string; entrance: boolean } | null>(() => {
+  const pos = panelActorPosition.value
+  const building = buildingAt(pos.rowNo, pos.colNo)
+  if (!building || building.status !== 'INTACT') {
+    return null
+  }
+  const cell = (building.cells ?? []).find((c) => c.rowNo === pos.rowNo && c.colNo === pos.colNo)
+  return { mapBuildingId: building.mapBuildingId, entrance: cell?.isEntrance === 1 }
+})
+
+/**
+ * 建筑交互范围（D149）：**行动者不在建筑内 → 恒 true**（既有距离规则不变）。
+ *
+ * - 建筑内：只允许本建筑的格子；
+ * - 入口格：本建筑格 ∪ 切比雪夫 ≤ 1 且不属于任何完好建筑的格子（建筑外邻格）。
+ */
+function interactionAllowed(rowNo: number | null, colNo: number | null): boolean {
+  const zone = actorBuildingZone.value
+  if (!zone) {
+    return true
+  }
+  if (rowNo === null || colNo === null) {
+    return false
+  }
+  const target = buildingAt(rowNo, colNo)
+  if (target && target.status === 'INTACT') {
+    return target.mapBuildingId === zone.mapBuildingId
+  }
+  const actor = panelActorPosition.value
+  if (typeof actor.rowNo !== 'number' || typeof actor.colNo !== 'number') {
+    return false
+  }
+  return zone.entrance && Math.max(Math.abs(actor.rowNo - rowNo), Math.abs(actor.colNo - colNo)) <= 1
+}
 
 /** 下拉文案：施放者本人显示为「自己」（用户第 1 条的口径），其他人显示角色名。 */
 function targetLabel(char: TargetCandidate): string {
@@ -1572,7 +1610,9 @@ const itemTargetCandidates = computed<TargetCandidate[]>(() => {
   }
   // `?? 1` 只在 null / undefined 生效：定义读不到才按「空 = 1」，0 必须原样进过滤
   const range = itemUseRange.value ?? 1
-  return targetPool.value.filter((char) => withinRange(char, range))
+  return targetPool.value.filter(
+    (char) => withinRange(char, range) && interactionAllowed(char.rowNo, char.colNo)
+  )
 })
 
 /** 技能「施放」目标：距离 ≤ 选中技能 `useRange`，**含自己**（`useRange = 0` 时只剩施放者本人）。 */
@@ -1582,7 +1622,9 @@ const skillTargetCandidates = computed<TargetCandidate[]>(() => {
   }
   // 同上：`?? 1` 只在 null / undefined 生效，0 原样进过滤
   const range = skillUseRange.value ?? 1
-  return targetPool.value.filter((char) => withinRange(char, range))
+  return targetPool.value.filter(
+    (char) => withinRange(char, range) && interactionAllowed(char.rowNo, char.colNo)
+  )
 })
 
 /**
@@ -1594,7 +1636,10 @@ const skillTargetCandidates = computed<TargetCandidate[]>(() => {
 const sayTargetCandidates = computed<TargetCandidate[]>(() => {
   const selfId = selfCampaignCharacterId.value
   return targetPool.value.filter(
-    (char) => char.campaignCharacterId !== selfId && withinRange(char, 1)
+    (char) =>
+      char.campaignCharacterId !== selfId &&
+      withinRange(char, 1) &&
+      interactionAllowed(char.rowNo, char.colNo)
   )
 })
 
@@ -1630,7 +1675,10 @@ const attackTargetCandidates = computed<TargetCandidate[]>(() => {
   const range = attackRange.value
   const selfId = selfCampaignCharacterId.value
   return attackPool.value.filter(
-    (char) => char.campaignCharacterId !== selfId && withinRange(char, range)
+    (char) =>
+      char.campaignCharacterId !== selfId &&
+      withinRange(char, range) &&
+      interactionAllowed(char.rowNo, char.colNo)
   )
 })
 
@@ -1734,7 +1782,8 @@ const releaseRangeCells = computed<Array<{ rowNo: number; colNo: number }>>(() =
   }
   const cells: Array<{ rowNo: number; colNo: number }> = []
   for (const cell of canvasCells.value) {
-    if (Math.max(Math.abs(cell.rowNo - actor.rowNo), Math.abs(cell.colNo - actor.colNo)) <= range) {
+    if (Math.max(Math.abs(cell.rowNo - actor.rowNo), Math.abs(cell.colNo - actor.colNo)) <= range
+        && interactionAllowed(cell.rowNo, cell.colNo)) {
       cells.push({ rowNo: cell.rowNo, colNo: cell.colNo })
     }
   }
