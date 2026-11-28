@@ -372,7 +372,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     /**
      * 三张卡在**第一章地图**上的落位（相邻三格，曼哈顿距离 1——「邻格」判定读位置行）。
      *
-     * 坐标在 8×8 图的内部区域（外圈是 `WALL`），三格都落在 `FLOOR` 上；
+     * 坐标在 8×8 图的内部区域（外圈是 `OBSTACLE`），三格都落在 `GRASS` 上；
      * 第二章地图**只建不站人**（用户口径：只证明"可以进入"）。
      */
     private static final int ACCEPTANCE_NPC_ROW_NO = 2;
@@ -1598,7 +1598,7 @@ public class DemoDataSeeder implements ApplicationRunner {
 
     /**
      * 第 `chapterNo` 章的地图：**一章一张**（`uq_t_map_chapter`）——按 `chapterId` 命中就复用，
-     * 没有再按名建，建完把外圈铺成 `WALL`、内部铺成 `FLOOR`。
+     * 没有再按名建，建完把外圈铺成 `OBSTACLE`、内部铺成 `GRASS`。
      */
     private MapEntity ensureAcceptanceMap(String shopId, ScenarioEntity scenario, int chapterNo) {
         ChapterEntity chapter = acceptanceChapter(shopId, scenario, chapterNo);
@@ -1621,7 +1621,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     }
 
     /**
-     * 铺格：外圈 `WALL`（`passable = 0`）、内部 `FLOOR`（`passable = 1`、`move_cost = 1`）。
+     * 铺格：外圈 `OBSTACLE`（`passable = 0`）、内部 `GRASS`（`passable = 1`、`move_cost = 1`）。
      *
      * **只在"还没铺过"时铺**（这张图上已有任何一格 `passable = 0` 就算铺过）：重复启动是空转，
      * 也不把用户在演示里改过的格子洗回去（与「已存在的绝不覆盖」同一条纪律）。
@@ -1641,7 +1641,7 @@ public class DemoDataSeeder implements ApplicationRunner {
                 boolean edge = rowNo == 0 || colNo == 0
                         || rowNo == rowCount - 1 || colNo == colCount - 1;
                 upserts.add(new MapDtos.CellUpsert(rowNo, colNo,
-                        edge ? MapCellTypes.WALL : MapCellTypes.FLOOR,
+                        edge ? MapCellTypes.OBSTACLE : MapCellTypes.GRASS,
                         edge ? 0 : 1, 1, null));
             }
         }

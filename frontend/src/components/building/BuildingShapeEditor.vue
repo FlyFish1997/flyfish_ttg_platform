@@ -39,8 +39,12 @@ interface GridCell {
   title: string
 }
 
-/** 与后端 `BuildingService` 的缺省格同口径；`passable` 的缺省值来自 `./shapeRules`（与校验共用）。 */
-const DEFAULT_CELL_TYPE = 'FLOOR'
+/**
+ * 与后端 `BuildingService` 的缺省格同口径；`passable` 的缺省值来自 `./shapeRules`（与校验共用）。
+ *
+ * 批次 134 / D158：字典 `MAP_CELL_TYPE` 改成 8 码值后，缺省格 = **GRASS**（FLOOR 与 WALL 已废止）。
+ */
+const DEFAULT_CELL_TYPE = 'GRASS'
 const DEFAULT_MOVE_COST = 1
 /** 字典没给 colorValue 时的兜底（刻意不用任何字典色值）。 */
 const FALLBACK_COLOR = '#e8eaed'

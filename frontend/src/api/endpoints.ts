@@ -67,6 +67,7 @@ import type {
   MapBuildingDetailView,
   MapBuildingView,
   MapCellBuffView,
+  MapCellTypeImageMap,
   MapCellView,
   MapCharacterView,
   MapView,
@@ -1396,8 +1397,9 @@ export const adminDictApi = {
  * 语义（照抄契约，别在页面里另解释）：
  * - `GET /api/admin/cell-type-stamina`：**店家 / 管理员可读**（放宽——地图编辑器要自动带入消耗）；
  *   返回字典 `MAP_CELL_TYPE` 的**全部码值**（含停用）`{cellType, cellTypeLabel, status, staminaCost}`，
- *   按字典 `sortNo` 排序；库中无行的类型由后端补**默认值**（FLOOR/WALL/OBSTACLE/RUINS = 1、WATER = 2、
- *   其它新增码值 = 1），**新增类型自动出现**；
+ *   按字典 `sortNo` 排序；库中无行的类型由后端补**默认值**（1；WATER = 2 是种子行值），
+ *   **新增类型自动出现**（批次 134 / D158：字典改为 GRASS / SOIL / STONE / WOOD / SWAMP /
+ *   WATER / RUINS / OBSTACLE 8 类，FLOOR 与 WALL 已废止）；
  * - `PUT /api/admin/cell-type-stamina/{cellType}` body `{staminaCost}`（0~99）：**仍仅 ADMIN**；
  *   upsert 一行并回 `{cellType, cellTypeLabel, status, staminaCost}`；码值不在字典（含停用）→ `40000`；
  *   非管理员 → `40300`。
@@ -1416,6 +1418,25 @@ export const cellTypeStaminaApi = {
       `/api/admin/cell-type-stamina/${encodeURIComponent(cellType)}`,
       { staminaCost }
     )
+}
+
+/**
+ * **地图格类型的默认图片**（批次 **134 / D158**）。
+ *
+ * 契约：`GET /api/assets/defaults/cell-types` → `{ "GRASS": "/api/assets/defaults/cell-grass.png", ... }`。
+ *
+ * 三个要点：
+ * 1. **匿名端点**（同 `GET /api/assets/defaults/{fileName}` 一族，§1.2）——所以走 `noAuth`，
+ *    陈旧令牌不会把公共素材请求打成 401（§20.2 / D17 那个坑）；
+ * 2. 返回的是**码值 → 地址**的全表，不是「一张图」：图片挂**格类型**（字典级、全图共用）；
+ * 3. **失败不是错误**：调用方（`stores/cellImages.ts`）吞掉异常并回退字典色——
+ *    默认素材缺失不该让地图画不出来。
+ *
+ * 只应当由 `stores/cellImages.ts` 调用（它负责去重 / 缓存 / 预解码）；页面里不要直接调。
+ */
+export const mapCellTypeAssetApi = {
+  /** 字典 `MAP_CELL_TYPE` 各码值的默认图地址；拿不到就抛（由 store 静默降级）。 */
+  cellTypes: () => http.get<MapCellTypeImageMap>('/api/assets/defaults/cell-types', true)
 }
 
 /**

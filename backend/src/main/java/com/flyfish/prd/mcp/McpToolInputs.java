@@ -113,7 +113,7 @@ public final class McpToolInputs {
     public record CellInput(
             @McpToolParam(description = "行号（必填，0 起的局部坐标）", required = true) Integer rowNo,
             @McpToolParam(description = "列号（必填，0 起的局部坐标）", required = true) Integer colNo,
-            @McpToolParam(description = "格子类型（必填，如 FLOOR / WALL）", required = true) String cellType,
+            @McpToolParam(description = "格子类型（必填，如 GRASS / STONE / WATER）", required = true) String cellType,
             @McpToolParam(description = "是否可通行：0 / 1（可选，缺省 1）", required = false) Integer passable,
             @McpToolParam(description = "移动消耗（可选，缺省 1）", required = false) Integer moveCost,
             @McpToolParam(description = "格子效果说明（可选）", required = false) String effectDesc,

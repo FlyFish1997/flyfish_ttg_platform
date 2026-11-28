@@ -4,7 +4,7 @@ package com.flyfish.prd.map;
  * 建图相关的**默认值常量**，对应 §6.2「建图默认格」。
  *
  * 为什么单独放一个类而不是散在建图代码里：这些值是**占位常量、不是规则**——
- * `cell_type=FLOOR` / `passable=1` / `move_cost=1` / `status=ENABLED` 都是
+ * `cell_type=GRASS` / `passable=1` / `move_cost=1` / `status=ENABLED` 都是
  * 「Q-67（战斗规则）还没定稿」时先填上的东西。集中在一处，等规则定稿后
  * **只改这一个文件**，不用去翻服务层每一个 `new MapCellEntity()`。
  *
@@ -27,7 +27,17 @@ public final class MapDefaults {
 
     // ---- 建图生成的默认格 ----
 
-    public static final String CELL_TYPE = MapCellTypes.FLOOR;
+    /** 建图默认格类型：D158 / 批次 134 起是草地（旧口径的 `FLOOR` 已废止）。 */
+    public static final String CELL_TYPE = MapCellTypes.GRASS;
+
+    /**
+     * 默认通行性（草地可通行）。
+     *
+     * ⚠️ 建图**不再**用它取默认格：{@link MapService#defaultCell} 改用
+     * {@link MapCellTypes#defaultPassable(String)}，因为通行性默认值本来就随类型走
+     * （水域 / 障碍物 = 0）。这个常量保留，是给「读不到格子时的兜底」那些地方用的
+     * （{@code PositionService} / {@code AiSnapshotBuilder}：格子行缺失时按可通行算）。
+     */
     public static final int PASSABLE = 1;
     public static final int MOVE_COST = 1;
     public static final String CELL_STATUS = MapStatuses.ENABLED;

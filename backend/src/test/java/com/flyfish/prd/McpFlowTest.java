@@ -466,7 +466,7 @@ class McpFlowTest extends AbstractApiTest {
                                 + "\"rowCount\":2,\"colCount\":2,\"mapType\":\"PLAIN\"}}"},
                 new String[]{"create_building",
                         "{\"input\":{\"buildingName\":\"屋\",\"cells\":[{\"rowNo\":0,\"colNo\":0,"
-                                + "\"cellType\":\"FLOOR\",\"isEntrance\":1}]}}"},
+                                + "\"cellType\":\"GRASS\",\"isEntrance\":1}]}}"},
                 new String[]{"create_npc_character",
                         "{\"input\":{\"characterName\":\"NPC\",\"gender\":\"MALE\","
                                 + "\"raceId\":\"missing\"}}"},

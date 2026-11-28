@@ -70,9 +70,9 @@ class MapFlowTest extends AbstractApiTest {
                         "1,0", "1,1", "1,2", "1,3",
                         "2,0", "2,1", "2,2", "2,3");
 
-        // 默认格：FLOOR / passable=1 / moveCost=1 / ENABLED / effectDesc=null
+        // 默认格：GRASS / passable=1 / moveCost=1 / ENABLED / effectDesc=null
         for (Map<String, Object> cell : cells) {
-            assertThat(cell.get("cellType")).isEqualTo(MapCellTypes.FLOOR);
+            assertThat(cell.get("cellType")).isEqualTo(MapCellTypes.GRASS);
             assertThat(cell.get("passable")).isEqualTo(MapDefaults.PASSABLE);
             assertThat(cell.get("moveCost")).isEqualTo(MapDefaults.MOVE_COST);
             assertThat(cell.get("status")).isEqualTo(MapStatuses.ENABLED);
@@ -188,7 +188,7 @@ class MapFlowTest extends AbstractApiTest {
         String mapId = createMap(token, chapterId, "2×2", 2, 2);
 
         ResponseEntity<Map> updated = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
-                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.WALL,
+                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.OBSTACLE,
                         "passable", 0, "moveCost", 0, "effectDesc", "石墙"),
                 Map.of("rowNo", 1, "colNo", 1, "passable", 0))), token);
 
@@ -196,14 +196,14 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(data(updated).get("updated")).isEqualTo(2);
 
         Map<String, Object> wall = cellAt(token, mapId, 0, 0);
-        assertThat(wall.get("cellType")).isEqualTo(MapCellTypes.WALL);
+        assertThat(wall.get("cellType")).isEqualTo(MapCellTypes.OBSTACLE);
         assertThat(wall.get("passable")).isEqualTo(0);
         assertThat(wall.get("moveCost")).isEqualTo(0);
         assertThat(wall.get("effectDesc")).isEqualTo("石墙");
         // 只给 passable 的条目：其余列不动
         Map<String, Object> corner = cellAt(token, mapId, 1, 1);
         assertThat(corner.get("passable")).isEqualTo(0);
-        assertThat(corner.get("cellType")).isEqualTo(MapCellTypes.FLOOR);
+        assertThat(corner.get("cellType")).isEqualTo(MapCellTypes.GRASS);
         assertThat(corner.get("moveCost")).isEqualTo(MapDefaults.MOVE_COST);
 
         // 造一个"洞"（正常流程下建图已铺满，所以"不存在则建"是兜底路径）：
@@ -235,13 +235,13 @@ class MapFlowTest extends AbstractApiTest {
         String mapId = createMap(token, createStandaloneChapter(token, "越界"), "2×2", 2, 2);
 
         ResponseEntity<Map> tooFar = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
-                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.WALL),
-                Map.of("rowNo", 2, "colNo", 0, "cellType", MapCellTypes.WALL))), token);
+                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.OBSTACLE),
+                Map.of("rowNo", 2, "colNo", 0, "cellType", MapCellTypes.OBSTACLE))), token);
 
         assertThat(tooFar.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(tooFar.getBody().get("code")).isEqualTo(ErrorCode.CELL_COORD_OUT_OF_RANGE.code());
         // 第 1 条虽然合法，但整批回滚——不能留半截状态
-        assertThat(cellAt(token, mapId, 0, 0).get("cellType")).isEqualTo(MapCellTypes.FLOOR);
+        assertThat(cellAt(token, mapId, 0, 0).get("cellType")).isEqualTo(MapCellTypes.GRASS);
 
         ResponseEntity<Map> negative = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
                 Map.of("rowNo", -1, "colNo", 0))), token);
@@ -261,11 +261,11 @@ class MapFlowTest extends AbstractApiTest {
         String token = createShopAndLogin("it_map_b55_" + suffix);
         String admin = createUserAndLogin("it_map_b55_admin_" + suffix, Roles.ADMIN);
         try {
-            // ① 建图：每格默认类型 FLOOR，先把 FLOOR 的默认消耗改成 3 → 新图每格 move_cost = 3
-            assertThat(put("/api/admin/cell-type-stamina/FLOOR",
+            // ① 建图：每格默认类型 GRASS，先把 GRASS 的默认消耗改成 3 → 新图每格 move_cost = 3
+            assertThat(put("/api/admin/cell-type-stamina/GRASS",
                     Map.of("staminaCost", 3), admin).getStatusCode()).isEqualTo(HttpStatus.OK);
             String mapId = createMap(token, createStandaloneChapter(token, "表值默认图"), "3×3", 3, 3);
-            assertThat(cellAt(token, mapId, 0, 0).get("moveCost")).as("建图取 FLOOR 表值").isEqualTo(3);
+            assertThat(cellAt(token, mapId, 0, 0).get("moveCost")).as("建图取 GRASS 表值").isEqualTo(3);
             assertThat(cellAt(token, mapId, 2, 2).get("moveCost")).isEqualTo(3);
 
             // ② 补建缺失格：WATER = 3 时，用 cellType=WATER 补建且不给 moveCost → 新格取表值 3
@@ -285,7 +285,7 @@ class MapFlowTest extends AbstractApiTest {
                             "moveCost", 7))), token).getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(cellAt(token, mapId, 0, 0).get("moveCost")).as("请求体优先").isEqualTo(7);
         } finally {
-            // 基础数据是全局共享的：恢复成「五行都无行 = 默认值」，避免污染同库其它用例
+            // 基础数据是全局共享的：恢复成「八行都无行 = 默认值」，避免污染同库其它用例
             jdbc.update("delete from public.t_cell_type_stamina");
         }
     }
@@ -341,7 +341,7 @@ class MapFlowTest extends AbstractApiTest {
 
         // ② 一格合法 (0,0) + 一格被占用 (1,1) → 40908，**合法那格一格都没被写**
         ResponseEntity<Map> mixed = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
-                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.WALL,
+                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.OBSTACLE,
                         "passable", 0, "moveCost", 0, "effectDesc", "不该被写进去"),
                 Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.WATER))), token);
 
@@ -349,19 +349,19 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(mixed.getBody().get("code")).isEqualTo(ErrorCode.CELL_OCCUPIED_BY_BUILDING.code());
 
         Map<String, Object> legal = cellAt(token, mapId, 0, 0);
-        assertThat(legal.get("cellType")).as("被拒时一格都不许写").isEqualTo(MapCellTypes.FLOOR);
+        assertThat(legal.get("cellType")).as("被拒时一格都不许写").isEqualTo(MapCellTypes.GRASS);
         assertThat(legal.get("passable")).isEqualTo(MapDefaults.PASSABLE);
         assertThat(legal.get("moveCost")).isEqualTo(MapDefaults.MOVE_COST);
         assertThat(legal.get("effectDesc")).isNull();
-        // 占用格自己也没被改：物化不动 T_MAP_CELL，所以它还是建图时的 FLOOR（若写成功会变 WATER）
-        assertThat(cellAt(token, mapId, 1, 1).get("cellType")).isEqualTo(MapCellTypes.FLOOR);
+        // 占用格自己也没被改：物化不动 T_MAP_CELL，所以它还是建图时的 GRASS（若写成功会变 WATER）
+        assertThat(cellAt(token, mapId, 1, 1).get("cellType")).isEqualTo(MapCellTypes.GRASS);
 
         // ③ 没被占用的格子照旧能写（拒绝不能连累正常编辑）
         ResponseEntity<Map> freeCell = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
-                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.WALL, "passable", 0, "moveCost", 0))), token);
+                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.OBSTACLE, "passable", 0, "moveCost", 0))), token);
         assertThat(freeCell.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(data(freeCell).get("updated")).isEqualTo(1);
-        assertThat(cellAt(token, mapId, 0, 0).get("cellType")).isEqualTo(MapCellTypes.WALL);
+        assertThat(cellAt(token, mapId, 0, 0).get("cellType")).isEqualTo(MapCellTypes.OBSTACLE);
 
         // ④ 全或无也要盖住"不存在则建"那条路径：先挖掉一格，再用「被占用格」把整批打回，
         //    被挖掉的那格**不许**被悄悄建回来（只回滚更新、放过新建的实现会在这里露馅）
@@ -370,7 +370,7 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(countCells(mapId)).isEqualTo(8);
 
         ResponseEntity<Map> createBlocked = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
-                Map.of("rowNo", 2, "colNo", 2, "cellType", MapCellTypes.WALL),
+                Map.of("rowNo", 2, "colNo", 2, "cellType", MapCellTypes.OBSTACLE),
                 Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.WATER))), token);
 
         assertThat(createBlocked.getBody().get("code")).isEqualTo(ErrorCode.CELL_OCCUPIED_BY_BUILDING.code());
@@ -421,7 +421,7 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(destroyed.getStatusCode()).as("摧毁应当成功：%s", destroyed.getBody()).isEqualTo(HttpStatus.OK);
 
         ResponseEntity<Map> write = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
-                Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.FLOOR))), token);
+                Map.of("rowNo", 1, "colNo", 1, "cellType", MapCellTypes.GRASS))), token);
 
         assertThat(write.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(write.getBody().get("code")).isEqualTo(ErrorCode.CELL_OCCUPIED_BY_BUILDING.code());
@@ -486,7 +486,7 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(put("/api/maps/" + mapId, Map.of("mapName", "改名"), other).getBody().get("code"))
                 .isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
         assertThat(put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
-                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.WALL))), other)
+                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.OBSTACLE))), other)
                 .getBody().get("code")).isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
 
         // 不存在的 mapId 也是同一个答案——否则 404/403 的差别就成了一条探测通道
@@ -494,7 +494,7 @@ class MapFlowTest extends AbstractApiTest {
                 .isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
 
         // 数据没被改动
-        assertThat(cellAt(owner, mapId, 0, 0).get("cellType")).isEqualTo(MapCellTypes.FLOOR);
+        assertThat(cellAt(owner, mapId, 0, 0).get("cellType")).isEqualTo(MapCellTypes.GRASS);
     }
 
     /** 玩家调地图接口（**读写都算**）一律 40300（2026-10-11 起读接口也收紧）。 */
@@ -516,7 +516,7 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(update.getBody().get("code")).isEqualTo(ErrorCode.FORBIDDEN.code());
 
         ResponseEntity<Map> cells = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
-                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.WALL))), player);
+                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.OBSTACLE))), player);
         assertThat(cells.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(cells.getBody().get("code")).isEqualTo(ErrorCode.FORBIDDEN.code());
 
@@ -580,7 +580,7 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(asOld.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(asOld.getBody().get("code")).isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
         assertThat(put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
-                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.WALL))), from)
+                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.OBSTACLE))), from)
                 .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         // 转让后「我的地图」里也是新店主的
         assertThat(dataList(get("/api/maps/mine", to)).stream()
@@ -603,7 +603,7 @@ class MapFlowTest extends AbstractApiTest {
         put("/api/maps/" + mapId, Map.of("mapName", "改个名", "effectDesc", "也没属性"), token);
 
         ResponseEntity<Map> resp = put("/api/maps/" + mapId + "/cells", Map.of("cells", List.of(
-                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.WALL,
+                Map.of("rowNo", 0, "colNo", 0, "cellType", MapCellTypes.OBSTACLE,
                         "passable", 0, "moveCost", 0, "effectDesc", "石墙"))), token);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -743,9 +743,9 @@ class MapFlowTest extends AbstractApiTest {
         return data(resp).get("buildingId").toString();
     }
 
-    /** 形状里的一格：默认 FLOOR / passable=1 / moveCost=1，只区分是否出入口。 */
+    /** 形状里的一格：默认 GRASS / passable=1 / moveCost=1，只区分是否出入口。 */
     private Map<String, Object> shapeCell(int rowNo, int colNo, int isEntrance) {
-        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", MapCellTypes.FLOOR,
+        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", MapCellTypes.GRASS,
                 "passable", 1, "moveCost", 1, "isEntrance", isEntrance);
     }
 

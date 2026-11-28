@@ -774,30 +774,30 @@ log(`店 B 书架 = ${shelfB.bookshelfId}（共享剧本已上架）`)
 step('地图 / 建筑 / 落位')
 const map1 = await ensureMap(shopA.token, ch1.chapterId, `${TAG}·青石镇主街`, 14, 10, 'INDOOR')
 const wallCells = []
-for (let r = 0; r < 14; r += 1) wallCells.push({ rowNo: r, colNo: 0, cellType: 'WALL', passable: 0 })
-for (let c = 0; c < 10; c += 1) wallCells.push({ rowNo: 13, colNo: c, cellType: 'WALL', passable: 0 })
+for (let r = 0; r < 14; r += 1) wallCells.push({ rowNo: r, colNo: 0, cellType: 'OBSTACLE', passable: 0 })
+for (let c = 0; c < 10; c += 1) wallCells.push({ rowNo: 13, colNo: c, cellType: 'OBSTACLE', passable: 0 })
 wallCells.push({ rowNo: 4, colNo: 4, cellType: 'OBSTACLE', passable: 0, effectDesc: '倒塌的货箱' })
 await call('PUT', `/api/maps/${map1.mapId}/cells`, { cells: wallCells }, shopA.token)
 const map2 = await ensureMap(shopA.token, ch2.chapterId, `${TAG}·灯塔后巷`, 10, 8, 'OUTDOOR')
 log(`地图 = ${map1.mapId} ${map1.mapName} / ${map2.mapId} ${map2.mapName}`)
 
 const towerCells = [
-  { rowNo: 0, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 0, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 0, colNo: 2, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 2, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 2, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 2, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1, isEntrance: 1 },
-  { rowNo: 2, colNo: 2, cellType: 'FLOOR', passable: 1, moveCost: 1 },
+  { rowNo: 0, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 0, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 0, colNo: 2, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 2, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 2, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 2, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1, isEntrance: 1 },
+  { rowNo: 2, colNo: 2, cellType: 'GRASS', passable: 1, moveCost: 1 },
 ]
 const buildingTower = await ensureBuilding(shopA.token, `${TAG}·钟楼`, '3×3，底边中部为出入口', towerCells)
 const buildingHut = await ensureBuilding(shopA.token, `${TAG}·渔屋`, '2×2，左上角为出入口', [
-  { rowNo: 0, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1, isEntrance: 1 },
-  { rowNo: 0, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 },
+  { rowNo: 0, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1, isEntrance: 1 },
+  { rowNo: 0, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1 },
 ])
 const placedTower = await ensurePlacement(shopA.token, map1.mapId, buildingTower.buildingId, 2, 3)
 const placedHut = await ensurePlacement(shopA.token, map2.mapId, buildingHut.buildingId, 3, 2)

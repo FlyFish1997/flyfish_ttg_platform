@@ -48,8 +48,9 @@ import type {
  *    职业下拉（取**启用**职业）→ 表格（等级 / 所需经验 / 状态 / 操作）→「新增行」弹窗 + 行内
  *    「编辑」（只改所需经验）/「停用」/「启用」。**没有删除**（删除一律用停用表达，§50.1 口径 3）。
  * 4. **格类型体力**：新增（§59.1 第 5 条）——`GET/PUT /api/admin/cell-type-stamina` 两个端点。
- *    五行（字典 `MAP_CELL_TYPE`：FLOOR / WALL / OBSTACLE / WATER / RUINS），库中没有的行按默认值
- *    （1 / 1 / 1 / 2 / 1）返回；**建图**时每格的 `move_cost` 取这里（既有地图不回填）。
+ *    行 = 字典 `MAP_CELL_TYPE` 的**全部码值**（批次 134 / D158 起 8 类：GRASS / SOIL / STONE /
+ *    WOOD / SWAMP / WATER / RUINS / OBSTACLE；FLOOR 与 WALL 已废止），库中没有的行按默认值
+ *    （1；WATER = 2 是种子行值）返回；**建图**时每格的 `move_cost` 取这里（既有地图不回填）。
  *
  * ⚠️ **天赋 / 技能定义不在本页**（§68.1 口径 1）：把它们**提级成独立页**
  * `/talents`、`/skills`，菜单各一项（`audience: 'shop'`），因为店家也要能维护它们，而本页是

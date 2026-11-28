@@ -216,7 +216,9 @@ public class MapService {
         cell.setRowNo(rowNo);
         cell.setColNo(colNo);
         cell.setCellType(cellType);
-        cell.setPassable(MapDefaults.PASSABLE);
+        // 通行性默认值随类型走（WATER / OBSTACLE 不可通行，其余可通行）；
+        // 逐格显式 passable 仍以请求体为准（upsertCells 的第二段覆盖）。
+        cell.setPassable(MapCellTypes.defaultPassable(cellType));
         cell.setMoveCost(cellTypeStaminaService.costOf(cellType));
         cell.setStatus(MapDefaults.CELL_STATUS);
         cell.setCreatedAt(now);

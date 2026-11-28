@@ -653,38 +653,56 @@
     },
     {
       "_typeName": "地图格子类型",
-      "_typeName注意": "格子的「类型」是给人和规则看的标签：可不可到达由同一行的 `passable` 单独表达，不靠类型推（类型与可通行性不是一回事：水域可能可涉水、也可能不可）。**这 5 个码值已是正式清单**（Q-61 于 2026-10-16 拍板：先用现有值、保留扩展可能，规则正本见 docs/业务规则契约.md §3.4.1）。",
+      "_typeName注意": "格子的「类型」是给人和规则看的**显示标签**：它决定地图上这一格显示哪张底图（默认图按码值挑，见 `DefaultAssets#cellTypeImageUrl` 与 `GET /api/assets/defaults/cell-types`），也是「格类型体力」基础数据（T_CELL_TYPE_STAMINA）的键。**这 8 个码值已是正式清单**（D158 / 批次 134 拍板：GRASS 草地 / SOIL 泥土地 / STONE 石头地 / WOOD 木板地 / SWAMP 沼泽 / WATER 水域 / RUINS 废墟 / OBSTACLE 障碍物；**废止 FLOOR / WALL**，旧库必须 -Reset 重建）。「可不可到达」仍由同一行的 `passable` 单独表达，默认值见 `MapCellTypes#defaultPassable`（WATER / OBSTACLE 不可通行，其余可通行）——但那是**默认值**，不是类型本身的性质（水域可能可涉水、也可能不可，逐格可覆盖）。",
       "dictType": "MAP_CELL_TYPE",
       "items": [
         {
-          "itemCode": "FLOOR",
-          "itemLabel": "地面",
+          "itemCode": "GRASS",
+          "itemLabel": "草地",
           "sortNo": 1,
           "colorValue": "#67C23A"
         },
         {
-          "itemCode": "WALL",
-          "itemLabel": "墙",
+          "itemCode": "SOIL",
+          "itemLabel": "泥土地",
           "sortNo": 2,
+          "colorValue": "#A97B4F"
+        },
+        {
+          "itemCode": "STONE",
+          "itemLabel": "石头地",
+          "sortNo": 3,
           "colorValue": "#909399"
         },
         {
-          "itemCode": "OBSTACLE",
-          "itemLabel": "障碍",
-          "sortNo": 3,
-          "colorValue": "#E6A23C"
+          "itemCode": "WOOD",
+          "itemLabel": "木板地",
+          "sortNo": 4,
+          "colorValue": "#C89B6A"
+        },
+        {
+          "itemCode": "SWAMP",
+          "itemLabel": "沼泽",
+          "sortNo": 5,
+          "colorValue": "#5B7A52"
         },
         {
           "itemCode": "WATER",
           "itemLabel": "水域",
-          "sortNo": 4,
+          "sortNo": 6,
           "colorValue": "#409EFF"
         },
         {
           "itemCode": "RUINS",
           "itemLabel": "废墟",
-          "sortNo": 5,
-          "colorValue": "#909399"
+          "sortNo": 7,
+          "colorValue": "#7A6A58"
+        },
+        {
+          "itemCode": "OBSTACLE",
+          "itemLabel": "障碍物",
+          "sortNo": 8,
+          "colorValue": "#E6A23C"
         }
       ]
     },

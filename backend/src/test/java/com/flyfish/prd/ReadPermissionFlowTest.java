@@ -77,8 +77,8 @@ class ReadPermissionFlowTest extends AbstractApiTest {
                 "buildingName", "权限用例建筑",
                 "buildingDesc", "权限用例",
                 "cells", List.of(
-                        Map.of("rowNo", 0, "colNo", 0, "cellType", "FLOOR", "isEntrance", 1),
-                        Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "isEntrance", 0))), shop);
+                        Map.of("rowNo", 0, "colNo", 0, "cellType", "GRASS", "isEntrance", 1),
+                        Map.of("rowNo", 0, "colNo", 1, "cellType", "GRASS", "isEntrance", 0))), shop);
         assertThat(building.getStatusCode()).isEqualTo(HttpStatus.OK);
         buildingId = data(building).get("buildingId").toString();
 

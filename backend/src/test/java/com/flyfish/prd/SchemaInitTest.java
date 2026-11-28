@@ -391,9 +391,10 @@ class SchemaInitTest {
                 String.class)).containsExactly("室内", "室外", "地下", "其他");
 
         // 「废墟」是 Q-62/Q-63 的落点：建筑被摧毁后落位格子降到这个类型
+        // D158 / 批次 134：地图格类型改为 8 个码值（废止 FLOOR / WALL），顺序 = sortNo 1..8
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' order by sort_no",
-                String.class)).containsExactly("地面", "墙", "障碍", "水域", "废墟");
+                String.class)).containsExactly("草地", "泥土地", "石头地", "木板地", "沼泽", "水域", "废墟", "障碍物");
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'MAP_BUILDING_STATUS' order by sort_no",
@@ -642,7 +643,10 @@ class SchemaInitTest {
     //          + OAUTH_TOKEN_STATUS 2（ACTIVE / REVOKED）+ OAUTH_CONSENT_ACTION 4
     //          （GRANT / USER_REVOKE / ADMIN_REVOKE / CLIENT_DISABLED）
     //          → 204 + 14 = 218（类型数 62 → 68）
-    assertThat(n).isEqualTo(218);
+    // （D158 / 批次 134）：MAP_CELL_TYPE 由 5 个码值改为 8 个（废止 FLOOR / WALL，
+    //          新增 GRASS / SOIL / STONE / WOOD / SWAMP，标签与顺序见上面的逐项断言）
+    //          → 218 + 3 = 221（类型数仍 68）
+    assertThat(n).isEqualTo(221);
     }
 
     /**
@@ -1673,7 +1677,7 @@ class SchemaInitTest {
                         "地图格类型 → 体力消耗的基础数据（键 = 字典 MAP_CELL_TYPE 的码值；管理员维护；新建地图的格子默认按它写 move_cost；契约 §59）",
                         List.of(
                         "记录ID",
-                        "地图格类型（取字典 MAP_CELL_TYPE 的码值：FLOOR / WALL / OBSTACLE / WATER / RUINS）",
+                        "地图格类型（取字典 MAP_CELL_TYPE 的码值：GRASS / SOIL / STONE / WOOD / SWAMP / WATER / RUINS / OBSTACLE）",
                         "进入该类型格子的默认体力消耗（0~99；新建地图写格子时用它填 move_cost）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -2249,9 +2253,9 @@ class SchemaInitTest {
     /** 「地图是 n×m 的格子」：同一张地图里同一个坐标只能有一格。 */
     @Test
     void oneCellPerCoordinateOnAMap() {
-        insertMapCell("it-mc-1", "it-mc-map", 0, 0, "FLOOR", 1, 1);
+        insertMapCell("it-mc-1", "it-mc-map", 0, 0, "GRASS", 1, 1);
 
-        assertThatThrownBy(() -> insertMapCell("it-mc-2", "it-mc-map", 0, 0, "WALL", 0, 0))
+        assertThatThrownBy(() -> insertMapCell("it-mc-2", "it-mc-map", 0, 0, "OBSTACLE", 0, 0))
                 .isInstanceOf(DataIntegrityViolationException.class);
 
         jdbc.update("delete from public.t_map_cell where map_id = ?", "it-mc-map");
@@ -2260,8 +2264,8 @@ class SchemaInitTest {
     /** 反过来的守卫：同一个坐标在不同地图上各有一格，互不影响。 */
     @Test
     void sameCoordinateOnDifferentMapsIsIndependent() {
-        insertMapCell("it-mc-3", "it-mc-mapa", 0, 0, "FLOOR", 1, 1);
-        insertMapCell("it-mc-4", "it-mc-mapb", 0, 0, "WALL", 0, 0);
+        insertMapCell("it-mc-3", "it-mc-mapa", 0, 0, "GRASS", 1, 1);
+        insertMapCell("it-mc-4", "it-mc-mapb", 0, 0, "OBSTACLE", 0, 0);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from public.t_map_cell where row_no = 0 and col_no = 0 "
@@ -2431,7 +2435,7 @@ class SchemaInitTest {
     private void insertBuildingCell(String id, String buildingId, int row, int col, int entrance) {
         jdbc.update("insert into public.t_building_cell "
                         + "(building_cell_id, building_id, row_no, col_no, cell_type, passable, move_cost,"
-                        + " is_entrance, status) values (?, ?, ?, ?, 'FLOOR', 1, 1, ?, 'ENABLED')",
+                        + " is_entrance, status) values (?, ?, ?, ?, 'GRASS', 1, 1, ?, 'ENABLED')",
                 id, buildingId, row, col, entrance);
     }
 
@@ -2445,7 +2449,7 @@ class SchemaInitTest {
     private void insertMapBuildingCell(String id, String mapBuildingId, int row, int col) {
         jdbc.update("insert into public.t_map_building_cell "
                         + "(map_building_cell_id, map_building_id, row_no, col_no, cell_type, passable,"
-                        + " move_cost, is_entrance, status) values (?, ?, ?, ?, 'FLOOR', 1, 1, 0, 'ENABLED')",
+                        + " move_cost, is_entrance, status) values (?, ?, ?, ?, 'GRASS', 1, 1, 0, 'ENABLED')",
                 id, mapBuildingId, row, col);
     }
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { dict } from '../../stores/dict'
+import { cellImages } from '../../stores/cellImages'
 import type {
   BoardCanvasBuilding,
   BoardCanvasCell,
@@ -116,7 +117,8 @@ const emit = defineEmits<{
 
 /** 字典没给色值时的兜底（刻意不用任何枚举色，免得和字典色混淆）。 */
 const FALLBACK_COLOR = '#e9edf2'
-const DEFAULT_CELL_TYPE = 'FLOOR'
+/** 批次 134 / D158：字典 `MAP_CELL_TYPE` 改成 8 码值后，默认格 = GRASS（草地）。 */
+const DEFAULT_CELL_TYPE = 'GRASS'
 const DEFAULT_PASSABLE = 1
 const DEFAULT_MOVE_COST = 1
 /** canvas 单边硬上限（与 `MapCanvasEditor.CANVAS_MAX_CSS` 同值，两处别分叉）。 */
@@ -155,6 +157,21 @@ const ENTRANCE_STROKE = '#0e7490'
 const ENTRANCE_RING_FILL = 'rgba(245, 158, 11, 0.3)'
 const ENTRANCE_RING_STROKE = 'rgba(180, 83, 9, 0.95)'
 const ENTRANCE_TEXT = '#0f172a'
+/**
+ * 批次 134 / D158：菱形地面贴类型图片的**性能闸**。
+ *
+ * 菱形贴图必须「clip 成菱形 + drawImage」，而 clip 是**逐格**的状态操作
+ * （一个 clip 只能管一次绘制，没法像纯色那样一次 `beginPath` 攒一片再 `fill`），
+ * 所以它比纯色路径贵不少。两道闸把它限制在「看得清」的档位：
+ * - 半宽 < {@link MIN_IMAGE_HALF_W}：菱形只有十几个像素，贴图的纹理完全是噪点，纯色更清楚；
+ * - 可见格数 > {@link MAX_IMAGE_CELLS}：一屏塞满小菱形时逐格 clip 会明显拖慢滚动重绘。
+ *
+ * 权衡（写在这里免得以后有人「优化」掉）：纯色批填充是 O(切换次数)，
+ * 贴图是 O(可见格数)，所以**只在放大到能看清纹理时才付这笔钱**；
+ * 缩小看全图时退回纯色，信息量一点不少（图例仍说明「地面按地形」）。
+ */
+const MIN_IMAGE_HALF_W = 10
+const MAX_IMAGE_CELLS = 6000
 
 // ---------- 状态 ----------
 
@@ -438,8 +455,16 @@ function draw(): void {
     cy + halfH.value + extra >= winY &&
     cy - halfH.value - extra <= winB
 
-  // ---- 1) 地面菱形（同色批处理） ----
-  const buckets = new Map<string, Array<[number, number]>>()
+  // ---- 1) 地面菱形（**图片优先、字典色兜底**；批次 134 / D158）----
+  // 按**格类型**分组（图片与颜色都以码值为键）：每组先整片铺字典色（一次 beginPath 攒一片再 fill），
+  // 再在性能闸放行时逐格 clip 成菱形 drawImage。顺序保证「图没到 / 无图 / 加载失败」时
+  // 下面是真实的地形色——不会出现空白菱形或碎图。
+  const typeGroups = new Map<
+    string,
+    { color: string; cells: Array<[number, number]> }
+  >()
+  /** 本帧真正画出来的可见格数（贴图的性能闸按它判，见 {@link MAX_IMAGE_CELLS}）。 */
+  let visibleCells = 0
   const blocked: Array<[number, number]> = []
   const reachable: Array<[number, number]> = []
   const effectCells: Array<[number, number]> = []
@@ -464,11 +489,12 @@ function draw(): void {
         color = cellColor(cellType)
         colorCache.set(cellType, color)
       }
-      const list = buckets.get(color)
-      if (list) {
-        list.push([x, y])
+      visibleCells += 1
+      const group = typeGroups.get(cellType)
+      if (group) {
+        group.cells.push([x, y])
       } else {
-        buckets.set(color, [[x, y]])
+        typeGroups.set(cellType, { color, cells: [[x, y]] })
       }
       if (passable !== 1) {
         blocked.push([x, y])
@@ -485,13 +511,40 @@ function draw(): void {
     }
   }
 
-  for (const [color, list] of buckets) {
-    ctx.fillStyle = color
+  /**
+   * 贴图放行条件（两道闸的推导见 {@link MIN_IMAGE_HALF_W} / {@link MAX_IMAGE_CELLS}）。
+   * 在收集循环之后判，因为要等可见格数出来。
+   */
+  const useTypeImages = halfW.value >= MIN_IMAGE_HALF_W && visibleCells <= MAX_IMAGE_CELLS
+  const hw = halfW.value
+  const hh = halfH.value
+
+  for (const [cellType, group] of typeGroups) {
+    // ① 字典色底：永远先铺满（图片只是叠在它上面的一层）
+    ctx.fillStyle = group.color
     ctx.beginPath()
-    for (const [x, y] of list) {
+    for (const [x, y] of group.cells) {
       diamondPath(ctx, x, y)
     }
     ctx.fill()
+
+    // ② 该类型有图且放行 → 逐格 clip 成菱形再 drawImage（菱形外不溢出到邻格）
+    if (!useTypeImages) {
+      continue
+    }
+    const image = cellImages.imageFor(cellType)
+    if (!image) {
+      continue
+    }
+    for (const [x, y] of group.cells) {
+      ctx.save()
+      ctx.beginPath()
+      diamondPath(ctx, x, y)
+      ctx.clip()
+      // 图片按菱形的**外接框**（2hw × 2hh）铺满，clip 只保留菱形内部
+      ctx.drawImage(image, x - hw, y - hh, hw * 2, hh * 2)
+      ctx.restore()
+    }
   }
 
   // ---- 2) 菱形描边（网格）：halfW 太小就省掉（会糊成一片） ----
@@ -499,8 +552,8 @@ function draw(): void {
     ctx.strokeStyle = GRID_COLOR
     ctx.lineWidth = 1
     ctx.beginPath()
-    for (const list of buckets.values()) {
-      for (const [x, y] of list) {
+    for (const group of typeGroups.values()) {
+      for (const [x, y] of group.cells) {
         diamondPath(ctx, x, y)
       }
     }
@@ -1117,6 +1170,11 @@ watch(
   () => dict.state.loaded,
   () => scheduleDraw()
 )
+/** 批次 134 / D158：格类型图片每张到货都会 +1（晚一帧也还是字典色，不会闪白）。 */
+watch(
+  () => cellImages.state.revision,
+  () => scheduleDraw()
+)
 watch(
   viewportRef,
   (el) => {
@@ -1128,6 +1186,8 @@ watch(
 
 onMounted(() => {
   void dict.load()
+  // 批次 134 / D158：格类型地面贴图（进页面拉一次；失败静默降级为字典色）
+  void cellImages.load()
   observeViewport(viewportRef.value)
   scheduleDraw()
 })
@@ -1225,7 +1285,7 @@ defineExpose({
     </el-text>
 
     <div class="legend" data-testid="campaign-board-legend">
-      <span class="legend-item"><i class="swatch swatch-ground" />地面（色取地形字典）</span>
+      <span class="legend-item"><i class="swatch swatch-ground" />地面（按地形贴图，缺图用字典色）</span>
       <span class="legend-item"><i class="swatch swatch-blocked" />✕ 不可通行</span>
       <span class="legend-item"><i class="swatch swatch-reachable" />■ {{ reachableLabel }}</span>
       <span v-if="effectKeys.size > 0" class="legend-item" data-testid="campaign-board-legend-effect">

@@ -122,6 +122,39 @@ public final class DefaultAssets {
     /** 货币默认图标（`itemType = CURRENCY`）。 */
     public static final String ITEM_CURRENCY_ICON_FILE = "item-currency-icon.png";
 
+    // ---------- 地图格类型默认底图（D158 / 批次 134）----------
+    //
+    // 八张一一对应字典 {@code MAP_CELL_TYPE} 的八个码值（真源 tools/schema/seeds/dict.json）。
+    // 地图编辑器 / 桌面按格子类型挑底图时只调 {@link #cellTypeImageUrl(String)}，不自己拼文件名——
+    // 与技能 / 物品图标同一条纪律：换默认图只改这个类。
+    //
+    // 与「用户没填 → 补默认图」的那几处**不是同一种规则**：格类型没有用户自定义图片这一说，
+    // 底图恒由类型派生（库里的 T_MAP_CELL.cell_type 就是全部输入，§25 R3 的读侧派生）。
+
+    /** 草地默认底图。 */
+    public static final String CELL_GRASS_FILE = "cell-grass.png";
+
+    /** 泥土地默认底图。 */
+    public static final String CELL_SOIL_FILE = "cell-soil.png";
+
+    /** 石头地默认底图。 */
+    public static final String CELL_STONE_FILE = "cell-stone.png";
+
+    /** 木板地默认底图。 */
+    public static final String CELL_WOOD_FILE = "cell-wood.png";
+
+    /** 沼泽默认底图。 */
+    public static final String CELL_SWAMP_FILE = "cell-swamp.png";
+
+    /** 水域默认底图。 */
+    public static final String CELL_WATER_FILE = "cell-water.png";
+
+    /** 废墟默认底图。 */
+    public static final String CELL_RUINS_FILE = "cell-ruins.png";
+
+    /** 障碍物默认底图。 */
+    public static final String CELL_OBSTACLE_FILE = "cell-obstacle.png";
+
     /**
      * 默认图**文件名白名单**（接口契约 §63.3：读端点只认白名单里的名字）。
      *
@@ -153,7 +186,17 @@ public final class DefaultAssets {
             ITEM_BACKPACK_ICON_FILE,
             ITEM_CONSUMABLE_ICON_FILE,
             ITEM_MATERIAL_ICON_FILE,
-            ITEM_CURRENCY_ICON_FILE);
+            ITEM_CURRENCY_ICON_FILE,
+            // 地图格类型底图（D158 / 批次 134）：八张一次加齐。漏一个的表现与其它默认图一样——
+            // 读端点对它回 404、地图上那一格是碎图，而接口响应里的 URL 完全正确。
+            CELL_GRASS_FILE,
+            CELL_SOIL_FILE,
+            CELL_STONE_FILE,
+            CELL_WOOD_FILE,
+            CELL_SWAMP_FILE,
+            CELL_WATER_FILE,
+            CELL_RUINS_FILE,
+            CELL_OBSTACLE_FILE);
 
     /**
      * 物品类型码值 → 默认图标文件名（默认素材通用规则 §25 R3 的选图规则）。
@@ -350,6 +393,61 @@ public final class DefaultAssets {
     /** 该物品是否**没有**自定义图标（`true` = 用的是默认物品图标；§25 R4 的布尔来源）。 */
     public static boolean isDefaultItemIcon(String customUrl) {
         return !hasText(customUrl);
+    }
+
+    /**
+     * 地图格类型码值 → 默认底图文件名的**规范顺序**（= 字典 {@code MAP_CELL_TYPE} 的 sortNo 1..8）。
+     *
+     * 用 `LinkedHashMap` 而不是 `Map.of`：{@link #cellTypeImageUrls()} 与
+     * `GET /api/assets/defaults/cell-types` 的**响应顺序就是这个顺序**，
+     * 前端 / 测试按它断言不必自己排序；`Map.of` 的迭代顺序未定义，会随机漂。
+     *
+     * 键必须与种子里的 itemCode 逐字一致（改名 = 断图，不报错）。新增码值要一张新图：
+     * 加常量 + 进白名单 + 加到这里，三处都在本类里。
+     */
+    private static final Map<String, String> CELL_TYPE_IMAGE_FILES = cellTypeImageFiles();
+
+    private static Map<String, String> cellTypeImageFiles() {
+        Map<String, String> byType = new java.util.LinkedHashMap<>();
+        byType.put("GRASS", CELL_GRASS_FILE);
+        byType.put("SOIL", CELL_SOIL_FILE);
+        byType.put("STONE", CELL_STONE_FILE);
+        byType.put("WOOD", CELL_WOOD_FILE);
+        byType.put("SWAMP", CELL_SWAMP_FILE);
+        byType.put("WATER", CELL_WATER_FILE);
+        byType.put("RUINS", CELL_RUINS_FILE);
+        byType.put("OBSTACLE", CELL_OBSTACLE_FILE);
+        return java.util.Collections.unmodifiableMap(byType);
+    }
+
+    /**
+     * 格类型码值 → 默认底图的**生效 URL**；没有内置底图的码值返回 `null`。
+     *
+     * 为什么这里允许 `null`（其它默认图都保证非 null）：格类型是**管理员可扩的字典**，
+     * 新增一个码值时程序里还没有对应图片，编不出一个"正确"的 URL。返回 `null` 让调用方
+     * 回落到字典里那一项的 `colorValue` 纯色填充，比给一张**错误的**图（比如一律给草地）诚实。
+     * 八个内置码值恒有图——它们与 {@link #DEFAULT_FILE_NAMES} 一一对应。
+     */
+    public static String cellTypeImageUrl(String cellType) {
+        if (cellType == null) {
+            return null;
+        }
+        String fileName = CELL_TYPE_IMAGE_FILES.get(cellType.trim());
+        return fileName == null ? null : DEFAULTS_PREFIX + fileName;
+    }
+
+    /**
+     * 八个格类型码值 → 默认底图 URL，**顺序 = 字典 sortNo 升序**（见 {@link #CELL_TYPE_IMAGE_FILES}）。
+     *
+     * 返回不可变的有序 Map：`GET /api/assets/defaults/cell-types` 直接把它放进响应 `data`，
+     * 前端拿到就能按顺序渲染字典页 / 调色板，不必再取一次字典。
+     */
+    public static Map<String, String> cellTypeImageUrls() {
+        Map<String, String> urls = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : CELL_TYPE_IMAGE_FILES.entrySet()) {
+            urls.put(entry.getKey(), DEFAULTS_PREFIX + entry.getValue());
+        }
+        return java.util.Collections.unmodifiableMap(urls);
     }
 
     /** 文件名是否在白名单里（读默认图端点的唯一判据，接口契约 §63.3）。 */

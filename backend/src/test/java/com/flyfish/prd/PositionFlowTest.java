@@ -306,7 +306,7 @@ class PositionFlowTest extends AbstractApiTest {
 
     /**
      * 已撤下的落位**不算建筑格**——这条只能靠"看落位状态"才判得出来：
-     * 撤下不动格子数据，所以那些格子的 `cell_type` 还是 FLOOR，光看格子会误判成楼里。
+     * 撤下不动格子数据，所以那些格子的 `cell_type` 还是 GRASS，光看格子会误判成楼里。
      */
     @Test
     void rule4_removedPlacementDoesNotCountAsBuilding() {
@@ -1069,7 +1069,7 @@ class PositionFlowTest extends AbstractApiTest {
                     .as("cells 必须按行列升序：(%s,%s) 之后是 (%s,%s)", prevRow, prevCol, row, col)
                     .isTrue();
         }
-        assertThat(cells.get(0).get("cellType")).isEqualTo(MapCellTypes.FLOOR);
+        assertThat(cells.get(0).get("cellType")).isEqualTo(MapCellTypes.GRASS);
         assertThat(cells.get(0).get("passable")).isEqualTo(1);
         assertThat(cells.get(0).get("moveCost")).isEqualTo(1);
 
@@ -1340,7 +1340,7 @@ class PositionFlowTest extends AbstractApiTest {
     }
 
     private Map<String, Object> shapeCell(int rowNo, int colNo, int isEntrance) {
-        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", MapCellTypes.FLOOR,
+        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", MapCellTypes.GRASS,
                 "passable", 1, "moveCost", 1, "isEntrance", isEntrance);
     }
 

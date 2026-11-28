@@ -1123,7 +1123,7 @@ create table if not exists public.t_cell_type_stamina (
 
 comment on table public.t_cell_type_stamina is '地图格类型 → 体力消耗的基础数据（键 = 字典 MAP_CELL_TYPE 的码值；管理员维护；新建地图的格子默认按它写 move_cost；契约 §59）';
 comment on column public.t_cell_type_stamina.cell_type_stamina_id is '记录ID';
-comment on column public.t_cell_type_stamina.cell_type is '地图格类型（取字典 MAP_CELL_TYPE 的码值：FLOOR / WALL / OBSTACLE / WATER / RUINS）';
+comment on column public.t_cell_type_stamina.cell_type is '地图格类型（取字典 MAP_CELL_TYPE 的码值：GRASS / SOIL / STONE / WOOD / SWAMP / WATER / RUINS / OBSTACLE）';
 comment on column public.t_cell_type_stamina.stamina_cost is '进入该类型格子的默认体力消耗（0~99；新建地图写格子时用它填 move_cost）';
 comment on column public.t_cell_type_stamina.created_at is '创建时间';
 comment on column public.t_cell_type_stamina.updated_at is '最后修改时间';
@@ -3292,28 +3292,43 @@ where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_TYPE' 
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_MAP_CELL_TYPE_FLOOR', 'MAP_CELL_TYPE', 'FLOOR', '地面', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'FLOOR');
+select 'SEED_MAP_CELL_TYPE_GRASS', 'MAP_CELL_TYPE', 'GRASS', '草地', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'GRASS');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_MAP_CELL_TYPE_WALL', 'MAP_CELL_TYPE', 'WALL', '墙', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'WALL');
+select 'SEED_MAP_CELL_TYPE_SOIL', 'MAP_CELL_TYPE', 'SOIL', '泥土地', null, 2, 1, '#A97B4F', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'SOIL');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_MAP_CELL_TYPE_OBSTACLE', 'MAP_CELL_TYPE', 'OBSTACLE', '障碍', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'OBSTACLE');
+select 'SEED_MAP_CELL_TYPE_STONE', 'MAP_CELL_TYPE', 'STONE', '石头地', null, 3, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'STONE');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_MAP_CELL_TYPE_WATER', 'MAP_CELL_TYPE', 'WATER', '水域', null, 4, 1, '#409EFF', null, current_timestamp, current_timestamp
+select 'SEED_MAP_CELL_TYPE_WOOD', 'MAP_CELL_TYPE', 'WOOD', '木板地', null, 4, 1, '#C89B6A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'WOOD');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_CELL_TYPE_SWAMP', 'MAP_CELL_TYPE', 'SWAMP', '沼泽', null, 5, 1, '#5B7A52', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'SWAMP');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_CELL_TYPE_WATER', 'MAP_CELL_TYPE', 'WATER', '水域', null, 6, 1, '#409EFF', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'WATER');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_MAP_CELL_TYPE_RUINS', 'MAP_CELL_TYPE', 'RUINS', '废墟', null, 5, 1, '#909399', null, current_timestamp, current_timestamp
+select 'SEED_MAP_CELL_TYPE_RUINS', 'MAP_CELL_TYPE', 'RUINS', '废墟', null, 7, 1, '#7A6A58', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'RUINS');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_CELL_TYPE_OBSTACLE', 'MAP_CELL_TYPE', 'OBSTACLE', '障碍物', null, 8, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'OBSTACLE');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)

@@ -23,7 +23,9 @@ import java.util.Map;
  * 1. **码值唯一真源 = 字典 `MAP_CELL_TYPE`**：`GET` 返回该字典的**全部**行（含停用，
  *    按 `sortNo` 升序、同值再按 `itemCode`），每行带 `cellType` / `cellTypeLabel` / `status` /
  *    `staminaCost`。不再硬编码「五行」——管理员在字典页签新增类型，这里自动出现（§62.1 第 1、2 条）。
- * 2. **库中无行时返回默认值**：`WATER` = 2，**其余码值（含新增类型）= 1**；
+ * 2. **库中无行时返回默认值**：`SWAMP` = 2，**其余码值（含新增类型）= 1**
+ *    （D158 / 批次 134 拍板：沼泽难走、消耗 2；`WATER` 不再特判——它默认不可通行，
+ *    走不进去，再给它单列一个消耗值没有意义）；
  *    所以「表里没有这一行」与「它的消耗是默认值」对调用方是同一件事，管理员不必先初始化。
  * 3. **PUT 是 upsert**：`(cellType)` 上有唯一索引，存在则改、不存在则建；
  *    范围 0~99（**0 合法**：穿越该格不耗体力），越界 → `40000`。
@@ -41,11 +43,16 @@ public class CellTypeStaminaService {
     /** 格类型码值所属字典（契约 §62.1 第 1 条：唯一真源）。 */
     private static final String MAP_CELL_TYPE_DICT = "MAP_CELL_TYPE";
 
-    /** 体力消耗默认值：除 `WATER` 外的全部码值（含管理员新增的类型）都是 1（§62.1 第 2 条）。 */
+    /** 体力消耗默认值：除 `SWAMP` 外的全部码值（含管理员新增的类型）都是 1（§62.1 第 2 条）。 */
     private static final int DEFAULT_STAMINA_COST = 1;
 
-    /** `WATER` 的默认消耗（§59 起冻结的 2，§62 保留）。 */
-    private static final int WATER_DEFAULT_STAMINA_COST = 2;
+    /**
+     * `SWAMP`（沼泽）的默认消耗 = 2（D158 / 批次 134 拍板）。
+     *
+     * 这个位置此前放的是 `WATER`，批次 134 把水域改成**默认不可通行**之后，
+     * 「难走但能走」的那一类变成沼泽，2 点消耗跟着换到它身上。
+     */
+    private static final int SWAMP_DEFAULT_STAMINA_COST = 2;
 
     /** 体力消耗范围（契约 §59：0~99，含两端）。 */
     private static final int MIN_STAMINA_COST = 0;
@@ -71,7 +78,7 @@ public class CellTypeStaminaService {
 
     /**
      * 字典 `MAP_CELL_TYPE` 的全部码值（含停用），每行带上体力消耗：
-     * 库中有行用行值，无行用默认值（`WATER` = 2、其余 = 1）。
+     * 库中有行用行值，无行用默认值（`SWAMP` = 2、其余 = 1）。
      *
      * 顺序由仓储方法名保证（`sortNo` 升序、同值 `itemCode` 升序）；码值为空的历史坏行直接跳过，
      * 不让一个 null 码值出现在列表里。
@@ -141,9 +148,9 @@ public class CellTypeStaminaService {
         return defaultCostOf(cellType);
     }
 
-    /** 无行时的默认消耗：`WATER` = 2，其余（含新增码值）= 1。 */
+    /** 无行时的默认消耗：`SWAMP` = 2，其余（含新增码值）= 1。 */
     private static int defaultCostOf(String cellType) {
-        return MapCellTypes.WATER.equals(cellType) ? WATER_DEFAULT_STAMINA_COST : DEFAULT_STAMINA_COST;
+        return MapCellTypes.SWAMP.equals(cellType) ? SWAMP_DEFAULT_STAMINA_COST : DEFAULT_STAMINA_COST;
     }
 
     /**

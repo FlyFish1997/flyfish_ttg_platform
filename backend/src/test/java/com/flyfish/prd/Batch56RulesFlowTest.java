@@ -574,12 +574,12 @@ class Batch56RulesFlowTest extends AbstractApiTest {
     }
 
     private static Map<String, Object> entranceCell(int rowNo, int colNo) {
-        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", "FLOOR",
+        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", "GRASS",
                 "passable", 1, "isEntrance", 1);
     }
 
     private static Map<String, Object> buildingCell(int rowNo, int colNo) {
-        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", "FLOOR",
+        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", "GRASS",
                 "passable", 1, "isEntrance", 0);
     }
 

@@ -10,7 +10,8 @@ import java.time.LocalDateTime;
 /**
  * 地图格子。对应 {@code T_MAP_CELL}——**一格一行**，指落位建筑之前的地形。
  *
- * 建图时一次性生成 n×m 行，默认值见 {@link MapDefaults}（`FLOOR / passable=1 / move_cost=1 / ENABLED`）。
+ * 建图时一次性生成 n×m 行，默认值见 {@link MapDefaults}（`GRASS / passable=1 / move_cost=1 / ENABLED`；
+ * 通行性的默认值随类型走，见 {@link MapCellTypes#defaultPassable(String)}）。
  * `(map_id, row_no, col_no)` 上有唯一约束 `uq_t_map_cell_coord`——所以批量写格子是
  * **upsert（存在则更新、不存在则建）**，不是无脑 insert。
  *

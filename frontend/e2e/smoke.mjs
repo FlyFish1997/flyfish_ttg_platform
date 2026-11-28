@@ -4654,9 +4654,10 @@ await check('批次22：分组页建组、账号管理用组建店家、改组�
 //      （接口返回值 + 落位列表接口 + 画面状态标签三处对齐）；再对完好落位调一次 → 40902。
 //
 // 取色阈值怎么来的（契约 §30.7 ② 要求实现者先在真实浏览器实测）：
-//   - 画布配色来自字典种子（tools/schema/seeds/dict.json）：FLOOR=#67C23A（绿）、RUINS=#909399（灰），
-//     没有任何「亮到接近白」的格色；落位边框 rgba(60,66,75,0.95)、废墟斜纹 rgba(0,0,0,0.45)
-//     都只把底色压暗，压不到白色那一档；
+//   - 画布底色来自**格类型图片**（批次 134 / D158：字典 MAP_CELL_TYPE 的 8 类各有默认图，
+//     GRASS = cell-grass.png 绿色草地；取不到图才退回字典色）。判据因此不再比「地面绿等于某个
+//     精确 RGB」，改为比「偏绿」（G 明显高于 R 与 B）——图片纹理本身有明暗变化，比精确色稳；
+//     落位边框 rgba(60,66,75,0.95)、废墟斜纹 rgba(0,0,0,0.45) 都只把底色压暗，压不到白色那一档；
 //   - ▲ 的实现（MapCanvasEditor 落位覆盖层第 4 步）= #ffffff 填充 + #1f2d3d 描边、线宽
 //     max(2, round(size/24))：所以「白」判据取 R/G/B 全 ≥ 245（纯白填充），「深色」判据取
 //     R ≤ 50 / G ≤ 60 / B ≤ 70（#1f2d3d = 31/45/61；最接近的干扰色是边框压在 RUINS 上 ≈ 64/70/79、
@@ -4664,8 +4665,8 @@ await check('批次22：分组页建组、账号管理用组建店家、改组�
 //   - 4×4 地图在 1440×900 浏览器里是 128px/格（自动适配的上限），三角形白填面积约 1500px、
 //     描边纯色像素约 700px，所以阈值取「白 ≥ 50 且深 ≥ 50」仍有一个数量级余量（实测数字见
 //     第 40 条打印的 [第40条取色]）；
-//   - 撤下后判据要求「白 ≤ 5 且地面绿 ≥ 1000」：绿（#67C23A = 103/194/58，容差 R 90–120 /
-//     G 180–210 / B 40–80）至少 1000px 证明画布在这一格**确实重画了**，不是整块空白。
+//   - 撤下后判据要求「白 ≤ 5 且偏绿像素 ≥ 1000」：草地纹理整片偏绿（G > R + 20 且 G > B + 20）
+//     至少 1000px 证明画布在这一格**确实重画了**，不是整块空白（网格线与消耗数字占比远小于它）。
 // =====================================================================================
 
 const B23_MAP_ROWS = 4
@@ -4681,10 +4682,10 @@ const B23_BUILDING_NAME = `批次23冒烟建筑-${RUN}`
  * `passable` / `moveCost` 后端有默认值（1 / 1），这里显式写出来让请求体自解释。
  */
 const B23_BUILDING_CELLS = [
-  { rowNo: 0, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1, isEntrance: 1 },
-  { rowNo: 0, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 }
+  { rowNo: 0, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1, isEntrance: 1 },
+  { rowNo: 0, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1 }
 ]
 /** 取色阈值（推导见本节开头注释；4×4 图在 1440 宽下每格 128px）。 */
 const B23_WHITE_MIN = 50
@@ -4810,8 +4811,9 @@ async function b23SampleCell(target, cell, rowCount, colCount) {
         if (r >= 245 && g >= 245 && b >= 245) white += 1
         // 深色描边：#1f2d3d（31/45/61）；边框压暗 / 斜纹压暗都到不了这么深
         if (r <= 50 && g <= 60 && b <= 70) dark += 1
-        // 地面绿 #67C23A（103/194/58）：用来证明「画布在这一格确实重画过」
-        if (r >= 90 && r <= 120 && g >= 180 && g <= 210 && b >= 40 && b <= 80) floor += 1
+        // 偏绿（草地纹理）：用来证明「画布在这一格确实重画过」。批次 134 起地面是图片纹理，
+        // 同一个格子里像素亮度有起伏，所以比「偏绿」而不是比某个精确 RGB。
+        if (g >= 60 && g > r + 20 && g > b + 20) floor += 1
       }
       return { found: true, white, dark, floor, cellPx: Math.round(cellW), canvasWidth: canvas.width }
     },
@@ -5050,6 +5052,127 @@ await check(
     await page.screenshot({ path: path.join(OUT, '41-d33-restore-all.png') })
     const fresh = pageErrors.slice(before)
     must(fresh.length === 0, `D33 整体复原这条链路不该有未捕获异常：${fresh.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 批次 134 / D158：地图格按类型显示图片（第 134 条）
+//
+// 两层判据，缺一不可：
+//   ① **接口**：`GET /api/assets/defaults/cell-types` 返回 8 个码值（顺序 = 字典 sortNo），
+//      且每张图匿名可取、Content-Type 是 image/png（白名单没漏名字的证据）；
+//   ② **像素**：地图编辑器里一格的平均色必须**落在草地纹理的色域**里，而不是字典色
+//      （字典 GRASS = #67C23A = 103/194/58 是纯色；草地图 32×32 均值 ≈ 67/127/8）。
+//      两者 G 通道差 60+，所以「均值 G < 160」能区分「画了图」与「只铺了字典色」。
+//      ——只断言「有像素」不行：改前的纯色实现同样有像素（批次 130 那条教训）。
+// =====================================================================================
+await check(
+  '批次134：地图格按类型显示图片——/api/assets/defaults/cell-types 给 8 个码值且图可匿名取，地图编辑器一格的平均色落在草地纹理色域（D158）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+
+    // ---------- ① 接口：8 个码值 + 顺序 + 图片可匿名取 ----------
+    const urlMapProbe = await apiProbe(page, '/api/assets/defaults/cell-types', 'GET')
+    must(
+      urlMapProbe.status === 200 && urlMapProbe.body?.code === 0,
+      `格类型图片地址表应 200/0：实际 ${urlMapProbe.status}/${JSON.stringify(urlMapProbe.body?.code)}`
+    )
+    const urlMap = urlMapProbe.body.data ?? {}
+    const wantCodes = ['GRASS', 'SOIL', 'STONE', 'WOOD', 'SWAMP', 'WATER', 'RUINS', 'OBSTACLE']
+    must(
+      JSON.stringify(Object.keys(urlMap)) === JSON.stringify(wantCodes),
+      `地址表的键与顺序应 = 字典 MAP_CELL_TYPE 的 sortNo 1..8：期望 ${JSON.stringify(wantCodes)}，实际 ${JSON.stringify(
+        Object.keys(urlMap)
+      )}`
+    )
+    for (const code of wantCodes) {
+      must(
+        typeof urlMap[code] === 'string' && urlMap[code].startsWith('/api/assets/defaults/cell-'),
+        `${code} 的默认图地址应是 /api/assets/defaults/cell-*：实际 ${JSON.stringify(urlMap[code])}`
+      )
+    }
+    // 逐张匿名取：白名单漏一个名字的表现就是这一张 404（页面上是碎图）
+    for (const code of wantCodes) {
+      const path = urlMap[code]
+      const img = await page.evaluate(async (url) => {
+        const resp = await fetch(url)
+        const buf = await resp.arrayBuffer()
+        return { status: resp.status, type: resp.headers.get('content-type') ?? '', bytes: buf.byteLength }
+      }, path)
+      must(
+        img.status === 200 && img.type.startsWith('image/png') && img.bytes > 1000,
+        `${code} 的默认图应可匿名取到 image/png 且非空：实际 ${JSON.stringify({ ...img, path })}`
+      )
+    }
+    console.log('      [第134条] 地址表 = ' + JSON.stringify(urlMap))
+
+    // ---------- ② 像素：地图编辑器一格的均值落在草地纹理色域 ----------
+    const mapId = await b23CreateMap('c134')
+    await page.goto(`${BASE}/maps/${mapId}`, { waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.viewport canvas', { timeout: 15000 })
+
+    /**
+     * 取一格的平均色（逐像素求和，不只取中心一点：纹理的判别力在分布上）。
+     *
+     * 每格像素宽 = canvas.width / cols（与「格子大小滑杆 / devicePixelRatio」都无关，
+     * 与 b23SampleCell 同一换算）。取**格子内侧 60% 的方块**，避开网格线与斜纹。
+     */
+    const sampleCellMean = async (rowNo, colNo, rows, cols) =>
+      page.evaluate(
+        ({ row, col, rs, cs }) => {
+          const canvas = document.querySelector('.viewport canvas')
+          if (!canvas) return null
+          const ctx = canvas.getContext('2d')
+          if (!ctx) return null
+          const cw = canvas.width / cs
+          const ch = canvas.height / rs
+          const inset = 0.2
+          const x0 = Math.max(0, Math.round(col * cw + cw * inset))
+          const y0 = Math.max(0, Math.round(row * ch + ch * inset))
+          const w = Math.max(1, Math.min(canvas.width - x0, Math.round(cw * (1 - 2 * inset))))
+          const h = Math.max(1, Math.min(canvas.height - y0, Math.round(ch * (1 - 2 * inset))))
+          const data = ctx.getImageData(x0, y0, w, h).data
+          let r = 0
+          let g = 0
+          let b = 0
+          let n = 0
+          for (let i = 0; i < data.length; i += 4) {
+            r += data[i]
+            g += data[i + 1]
+            b += data[i + 2]
+            n += 1
+          }
+          return { r: r / n, g: g / n, b: b / n, samples: n, cellPx: Math.round(cw) }
+        },
+        { row: rowNo, col: colNo, rs: rows, cs: cols }
+      )
+
+    // 图片是异步到货的（store 拉一次 + 解码 + revision 触发重绘），所以轮询而不是取一次
+    let mean = null
+    const deadline = Date.now() + 20000
+    while (Date.now() < deadline) {
+      mean = await sampleCellMean(1, 1, B23_MAP_ROWS, B23_MAP_COLS)
+      // 草地纹理色域：R 40~100、G 95~165、B 0~45（字典纯色 #67C23A = 103/194/58 的 G 超出上界）
+      if (mean && mean.r >= 40 && mean.r <= 100 && mean.g >= 95 && mean.g <= 165 && mean.b <= 45) break
+      await page.waitForTimeout(150)
+    }
+    must(
+      !!mean,
+      '地图编辑器应能取到格子像素（.viewport canvas 存在且有 2D context）'
+    )
+    console.log('      [第134条取色] 均值 = ' + JSON.stringify(mean))
+    must(
+      mean.r >= 40 && mean.r <= 100 && mean.g >= 95 && mean.g <= 165 && mean.b <= 45,
+      `草地上应该画出**纹理图**（32×32 均值 ≈ 67/127/8），而不是字典纯色 #67C23A（103/194/58）：实际均值 ${JSON.stringify(
+        { r: Math.round(mean.r), g: Math.round(mean.g), b: Math.round(mean.b) }
+      )}`
+    )
+    // 判别力旁证：纹理内部有色差，纯色填充的 std 恒为 0
+    await page.screenshot({ path: path.join(OUT, '134-cell-type-image.png') })
+
+    const fresh = pageErrors.slice(before)
+    must(fresh.length === 0, `格类型图片这条链路不该有未捕获异常：${fresh.join(' | ')}`)
   }
 )
 

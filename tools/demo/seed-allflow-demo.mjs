@@ -230,7 +230,7 @@ function rectBuilding(rows, cols, entranceRow, entranceCol) {
   for (let r = 0; r < rows; r += 1) {
     for (let c = 0; c < cols; c += 1) {
       const entrance = r === entranceRow && c === entranceCol
-      cells.push({ rowNo: r, colNo: c, cellType: 'FLOOR', passable: 1, moveCost: 1, ...(entrance ? { isEntrance: 1 } : {}) })
+      cells.push({ rowNo: r, colNo: c, cellType: 'GRASS', passable: 1, moveCost: 1, ...(entrance ? { isEntrance: 1 } : {}) })
     }
   }
   return cells
@@ -986,7 +986,7 @@ for (let i = 0; i < maps.length; i += 1) {
   for (let r = 0; r < spec.row; r += 1) {
     for (let c = 0; c < spec.col; c += 1) {
       if (r === 0 || c === 0 || r === spec.row - 1 || c === spec.col - 1) {
-        cells.push({ rowNo: r, colNo: c, cellType: 'WALL', passable: 0 })
+        cells.push({ rowNo: r, colNo: c, cellType: 'OBSTACLE', passable: 0 })
       }
     }
   }

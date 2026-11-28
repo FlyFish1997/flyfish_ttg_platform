@@ -891,7 +891,7 @@ class MovementManagerFlowTest extends AbstractApiTest {
         Map<String, Object> row = new HashMap<>();
         row.put("rowNo", rowNo);
         row.put("colNo", colNo);
-        row.put("cellType", MapCellTypes.FLOOR);
+        row.put("cellType", MapCellTypes.GRASS);
         row.put("passable", 1);
         row.put("moveCost", 1);
         row.put("isEntrance", isEntrance);

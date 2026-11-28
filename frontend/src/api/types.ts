@@ -1643,17 +1643,33 @@ export interface UpsertCellsResponse {
 }
 
 /**
+ * **格类型默认图片**地址表（批次 **134 / D158**；接口契约 §63.5 / §66.4 同一套「默认素材」口径）。
+ *
+ * `GET /api/assets/defaults/cell-types`（**匿名**）的 data：`{ "GRASS": "/api/assets/defaults/cell-grass.png", ... }`。
+ *
+ * - 键 = 字典 `MAP_CELL_TYPE` 的码值（批次 134 起 8 类：GRASS / SOIL / STONE / WOOD / SWAMP /
+ *   WATER / RUINS / OBSTACLE）；
+ * - 值 = 该类型默认图的**服务端地址**（前端直接 `drawImage` / 当贴图用，不拼路径、不 import 图片）。
+ *
+ * 前端**必须**把它当「锦上添花」：请求失败、某个码值没有条目、图片本身 404，
+ * 都要静默回退到字典色（见 `stores/cellImages.ts`），不得留空洞或碎图。
+ */
+export type MapCellTypeImageMap = Record<string, string>
+
+/**
  * **格类型体力**一行（契约 **§59.1 第 5 条 / §59.2**；**§62.1** 改为**按字典动态列出**）：
  * `T_CELL_TYPE_STAMINA`（键 = 字典 `MAP_CELL_TYPE` 码值，唯一）的 `{cellType, cellTypeLabel, status, staminaCost}`。
  *
  * - 行 = 字典 `MAP_CELL_TYPE` 的**全部码值**（含停用；停用的也返回，维护页要能看到），
- *   按字典 `sortNo` 排序；**不再硬编码 5 类**——新增类型自动出现；
- * - 消耗取值：库中有行用行值；无行按默认（`FLOOR` / `WALL` / `OBSTACLE` / `RUINS` = 1、`WATER` = 2、
- *   **其它新增码值 = 1**）；
+ *   按字典 `sortNo` 排序；**不硬编码类型清单**——新增类型自动出现
+ *   （批次 134 / D158 把字典改成 8 码值：GRASS / SOIL / STONE / WOOD / SWAMP / WATER / RUINS / OBSTACLE，
+ *   FLOOR 与 WALL 已废止）；
+ * - 消耗取值：库中有行用行值；无行按默认（**1**；`WATER` = 2 是种子数据里的行值），
+ *   **其它新增码值 = 1**；
  * - `staminaCost` 0~99：**建图 / 地图编辑器落笔**时每格 `move_cost` 取这个值（§62.1 第 4 条）。
  */
 export interface CellTypeStaminaView {
-  /** 字典 `MAP_CELL_TYPE` 的码值（动态，如 `FLOOR` / `WATER` / 新增的 `LAVA`）。 */
+  /** 字典 `MAP_CELL_TYPE` 的码值（动态，如 `GRASS` / `WATER` / 新增的 `LAVA`）。 */
   cellType: string
   /**
    * 字典里该码值的**中文标签**（后端带出，含停用类型）。

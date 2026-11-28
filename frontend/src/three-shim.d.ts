@@ -112,6 +112,11 @@ declare module 'three' {
   export class Texture {
     needsUpdate: boolean
     /**
+     * 贴图的色彩空间（追加）。批次 134 的格类型 PNG 是 **sRGB** 素材，
+     * 不声明就会被当线性色用、贴到地上偏暗。取值为 {@link SRGBColorSpace}。
+     */
+    colorSpace: string
+    /**
      * 已解码的位图（追加，`CampaignBoard3D` 的立绘平面按它算宽高比）。
      *
      * `TextureLoader` 载入后是 `HTMLImageElement`（有 `width` / `height`）；
@@ -144,7 +149,19 @@ declare module 'three' {
   /** 材质双面渲染（`DoubleSide` 的常量值是 2；写成常量是为了不硬编码魔法数字）。 */
   export const DoubleSide: number
 
+  /**
+   * sRGB 色彩空间（`'srgb'`）。批次 134：默认素材是 sRGB PNG，
+   * 贴图要显式声明这个空间才不会整体偏暗（see {@link Texture.colorSpace}）。
+   */
+  export const SRGBColorSpace: string
+
   export class Material {
+    /**
+     * 材质参数变了要让渲染器重编译 / 重传 uniform 时置真（追加）：
+     * 批次 134 的格类型贴图是**异步**到的，到货后就地给 `material.map` 赋值并置这个标记，
+     * 不清空场景、不重建实例缓冲。three 是惰性的，不置真则贴图不会生效。
+     */
+    needsUpdate: boolean
     dispose(): void
   }
 
@@ -155,6 +172,17 @@ declare module 'three' {
 
   export class MeshLambertMaterial extends Material {
     constructor(params?: Record<string, unknown>)
+    /**
+     * 材质底色（追加）。批次 134：格类型分组后**由它承担「字典色兜底」**——
+     * 贴图到货前 `color` = 该类型的字典色，到货后改 `0xffffff` 让贴图本色透出来
+     * （最终颜色 = `color × 实例色 × map`）。
+     */
+    color: Color
+    /**
+     * 颜色贴图（追加）。**可为空**：没有 / 未加载完 / 加载失败时保持 `null`，
+     * 画面就是纯 `color`（静态降级，不留白板）。
+     */
+    map: Texture | null
   }
 
   export class SpriteMaterial extends Material {

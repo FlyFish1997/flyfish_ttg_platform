@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { dict } from '../../stores/dict'
+import { cellImages } from '../../stores/cellImages'
 import type { CellUpsert, MapBuildingDetailView, MapCellView } from '../../api/types'
 
 /**
@@ -30,7 +31,7 @@ export interface MapCharacterMark {
  * 口径（都不在这里改契约）：
  * - 颜色/文案全部走 `dict.color` / `dict.label`（`MAP_CELL_TYPE`），组件里不写死枚举色；
  * - `update:pending` 只发**与原始值不同**的格子（null/不传 = 这一项不改，所以字段级 diff）；
- * - 擦除 = 恢复默认格（FLOOR / 可通行 / 消耗 1），口径同后端 `MapDefaults`；
+ * - 擦除 = 恢复默认格（GRASS / 可通行 / 消耗 1），口径同后端 `MapDefaults`；
  * - 落位覆盖层：`INTACT` 半透明底 + 描边 + 出入口 ▲；`DESTROYED` 用 RUINS 字典色 + 深色斜纹；
  *   `REMOVED` 只画虚线轮廓（不填充 = 让位给地图底色），且**默认由父层过滤掉、根本不传进来**；
  *   ▲ 与落位状态**解耦**：该格 `isEntrance === 1` 且落位不是 `REMOVED` 就画，
@@ -61,8 +62,8 @@ interface CellValues {
   effectDesc: string
 }
 
-/** 与后端 `MapDefaults` 同口径：擦除就是恢复这三项。 */
-const DEFAULT_CELL_TYPE = 'FLOOR'
+/** 与后端 `MapDefaults` 同口径：擦除就是恢复这三项（批次 134 / D158：默认格 = GRASS 草地）。 */
+const DEFAULT_CELL_TYPE = 'GRASS'
 const DEFAULT_PASSABLE = 1
 const DEFAULT_MOVE_COST = 1
 /** 字典没给 colorValue 时的兜底（刻意不用任何字典色值，避免和枚举色混淆）。 */
@@ -74,6 +75,12 @@ const HOVER_COLOR = 'rgba(64,158,255,0.95)'
 const SELECT_COLOR = '#7c3aed'
 /** canvas 后备存储的像素上限：大图 + 大格子时也不能把显存/内存打爆。 */
 const MAX_BACKING_PIXELS = 40_000_000
+/**
+ * 格类型图片的**性能闸**（批次 134 / D158；阈值推导见 `draw()` 里 `useTypeImages` 的注释）：
+ * 格宽小于它不贴图（糊成噪点），可见格数超过上限也不贴图（逐格 drawImage 会拖慢滚动）。
+ */
+const MIN_IMAGE_CELL_SIZE = 8
+const MAX_IMAGE_CELLS = 20_000
 
 // ---- 格子大小（用户验收：原来的 12px 默认 / 32px 上限在大屏上太小，没法点）----
 
@@ -198,6 +205,19 @@ const hasCells = computed(() => (props.cells ?? []).length > 0)
 const cellTypeItems = computed(() => dict.items('MAP_CELL_TYPE'))
 const ruinLabel = computed(() => dict.label('MAP_CELL_TYPE', 'RUINS'))
 const ruinColor = computed(() => dict.color('MAP_CELL_TYPE', 'RUINS') ?? FALLBACK_COLOR)
+
+/**
+ * 图例色块的样式：**有类型图片就用图片，没有就用字典色**（与画布同一口径）。
+ * 图片以小缩略块铺满色块，看不出接缝（`background-size: cover`）。
+ */
+function legendSwatchStyle(cellType: string): Record<string, string> {
+  const url = cellImages.urlFor(cellType)
+  const color = dict.color('MAP_CELL_TYPE', cellType) ?? FALLBACK_COLOR
+  if (url) {
+    return { backgroundColor: color, backgroundImage: `url("${url}")`, backgroundSize: 'cover' }
+  }
+  return { backgroundColor: color }
+}
 
 // ---------- 格子大小：默认「自动适配容器宽度」 ----------
 
@@ -658,7 +678,7 @@ function paintMany(list: Array<{ row: number; col: number }>, mode: 'brush' | 'e
     const cur = valuesAt(pos.row, pos.col)
     if (mode === 'erase') {
       // 口径：擦除只恢复默认的「类型 / 通行 / 消耗」，说明列不动（不丢已有文本）。
-      // ：默认格的消耗也按基础数据带入（FLOOR 的配置值；读不到 = 1）。
+      // ：默认格的消耗也按基础数据带入（GRASS 的配置值；读不到 = 1）。
       next.set(key, {
         ...cur,
         cellType: DEFAULT_CELL_TYPE,
@@ -1143,15 +1163,38 @@ function draw(): void {
   const r0 = Math.max(0, Math.floor(winY / size))
   const r1 = Math.min(rowCount, Math.ceil((winY + winH) / size))
 
-  const buckets = new Map<string, Array<[number, number]>>()
+  /**
+   * 按**格类型**分桶（不是按颜色）：批次 134 / D158 起一格要先铺字典色再叠类型图片，
+   * 两者都以「码值」为键，所以直接按码值分组，一次循环里既攒颜色也攒图片。
+   *
+   * 图片是否真的画，取决于下面 `useTypeImages` 的两道性能闸（见常量注释）；
+   * 不管画不画图，**字典色底座一定会先铺满**——所以关掉图片只会让画面「素」，
+   * 不会出现空洞 / 白格 / 碎图。
+   */
+  const typeGroups = new Map<string, { color: string; cells: Array<[number, number]> }>()
   const blocked: Array<[number, number]> = []
   const costs: Array<[number, number, number]> = []
   const changed: Array<[number, number]> = []
   const pending = pendingRaw.value
   const base = baseByKey.value
   const diff = pendingCells.value
-  // 每帧的颜色缓存：4 万格时 dict.color 的线性查找不该按格重复做
+  /**
+   * 每帧的类型缓存：4 万格时 `dict.color` 的线性查找、`cellImages.imageFor` 的 Map 查询
+   * 不该按格重复做。值 = 该类型的字典色（图片另外查，因为图片会随加载进度变化）。
+   */
   const colorCache = new Map<string, string>()
+  /**
+   * 这一帧画不画类型图片。两道闸：
+   * 1. 格宽 < {@link MIN_IMAGE_CELL_SIZE}：纹理缩到 8px 以下已经糊成噪点，纯色反而更易读，
+   *    也没必要为看不见的细节付 4 万次 `drawImage`；
+   * 2. 可见格数 > {@link MAX_IMAGE_CELLS}：这是「一屏塞满小格」的极端档，逐格 `drawImage`
+   *    会明显拖慢滚动重绘（实测比纯色慢一个量级），而这时图片本来也看不清 → 退回纯色。
+   *
+   * 阈值是按「1080p 上一屏」定的：8px 格 × 1920×960 ≈ 2.8 万格，取 2 万作上限，
+   * 再大的图就只在放大后才贴图（用户放大 → 格宽变大 + 可见格数变少，两道闸自然放行）。
+   */
+  const useTypeImages =
+    size >= MIN_IMAGE_CELL_SIZE && (c1 - c0) * (r1 - r0) <= MAX_IMAGE_CELLS
 
   for (let r = r0; r < r1; r++) {
     for (let c = c0; c < c1; c++) {
@@ -1172,12 +1215,12 @@ function draw(): void {
         color = dict.color('MAP_CELL_TYPE', cellType) ?? FALLBACK_COLOR
         colorCache.set(cellType, color)
       }
-      let list = buckets.get(color)
-      if (!list) {
-        list = []
-        buckets.set(color, list)
+      let group = typeGroups.get(cellType)
+      if (!group) {
+        group = { color, cells: [] }
+        typeGroups.set(cellType, group)
       }
-      list.push([x, y])
+      group.cells.push([x, y])
       if (passable === 0) {
         blocked.push([x, y])
       }
@@ -1190,11 +1233,26 @@ function draw(): void {
     }
   }
 
-  // 1) 底色（按颜色分组批填充，减少 fillStyle 切换）
-  for (const [color, list] of buckets) {
-    ctx.fillStyle = color
-    for (const [x, y] of list) {
+  // 1) 底色：**图片优先、字典色兜底**（批次 134 / D158）
+  //    - 同一类型的格子先整片铺字典色（一次 fillStyle 切换、一段 fillRect 循环）；
+  //    - 图片可用且过得了性能闸，再逐格 drawImage 盖上去。
+  //    顺序保证「图片没加载完 / 该码值没图 / 加载失败」时下面是真实的地形色，
+  //    不会出现白格或空洞；图片若是半透明（草地的边缘羽化），字典色正好透出来当底色。
+  for (const [cellType, group] of typeGroups) {
+    ctx.fillStyle = group.color
+    for (const [x, y] of group.cells) {
       ctx.fillRect(x, y, size, size)
+    }
+    if (!useTypeImages) {
+      continue
+    }
+    const image = cellImages.imageFor(cellType)
+    if (!image) {
+      continue
+    }
+    // 铺满整格：图片按格宽等比拉伸（素材是正方形，格子也是正方形，不会变形）
+    for (const [x, y] of group.cells) {
+      ctx.drawImage(image, x, y, size, size)
     }
   }
 
@@ -1578,6 +1636,14 @@ watch(
   () => dict.state.loaded,
   () => scheduleDraw()
 )
+/**
+ * 批次 134 / D158：格类型图片是异步到的（每张到货 `revision` +1）。
+ * 一到货就重画一帧——图片是「锦上添花」，晚一帧也照样是字典色，不会闪白。
+ */
+watch(
+  () => cellImages.state.revision,
+  () => scheduleDraw()
+)
 watch(
   viewportRef,
   (el) => {
@@ -1591,6 +1657,8 @@ watch(
 
 onMounted(() => {
   void dict.load()
+  // 批次 134 / D158：格类型图片（与字典同一个「进页面拉一次」的时机；失败静默降级为字典色）
+  void cellImages.load()
   window.addEventListener('mouseup', onWindowMouseUp)
   observeViewport(viewportRef.value)
   // 首帧就用自动适配的值画（否则会先闪一下 12px 的占位值）
@@ -1649,7 +1717,7 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
         </el-text>
       </template>
       <el-text v-else-if="tool === 'erase'" size="small" type="info">
-        擦除 = 恢复默认格（FLOOR / 可通行 / 按基础数据带入的消耗）
+        擦除 = 恢复默认格（GRASS / 可通行 / 按基础数据带入的消耗）
       </el-text>
       <el-text v-else-if="tool === 'place'" size="small" :type="placeShape ? 'info' : 'warning'">
         {{
@@ -1687,7 +1755,7 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
 
     <div class="legend">
       <span v-for="item in cellTypeItems" :key="item.itemCode" class="legend-item">
-        <i class="swatch" :style="{ backgroundColor: dict.color('MAP_CELL_TYPE', item.itemCode) ?? FALLBACK_COLOR }" />
+        <i class="swatch" :style="legendSwatchStyle(item.itemCode)" />
         {{ item.itemLabel }}
       </span>
       <span class="legend-item"><i class="swatch swatch-cross" />不可通行（叉）</span>

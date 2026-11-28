@@ -8,6 +8,7 @@ import type {
 } from './boardTypes'
 import type { PathStep } from '../../views/campaign/boardLogic'
 import { dict } from '../../stores/dict'
+import { cellImages } from '../../stores/cellImages'
 
 /**
  * 战役桌面的 **3D 渲染层**（契约 §56.2）。
@@ -19,6 +20,33 @@ import { dict } from '../../stores/dict'
  * **props / emits 逐一相同**，所以页面可以在两套渲染器之间直接替换；2D 版本保留作回退
  * （`?renderer=2d` 或本机没有 WebGL2 时）。两版共享 `boardTypes.ts` 的三个类型，
  * 坐标语义也一致：`rowNo ∈ [0, rowCount)`、`colNo ∈ [0, colCount)`，第 0 行在最远端。
+ *
+ * ## 批次 134 / D158：地面**按格类型贴图**（图片优先、字典色兜底）
+ *
+ * 用户口径（D158）：「地图格按类型显示图片」——图片挂**格类型**（字典级、全图共用），
+ * 来源 = `GET /api/assets/defaults/cell-types`（`stores/cellImages.ts` 负责拉取 / 缓存 / 预解码）。
+ *
+ * **分组策略**：地面薄板从「一个 InstancedMesh 全员上色」改成
+ * **每个格类型一个 InstancedMesh + 各自一份 `MeshLambertMaterial`**：
+ *
+ * - 一个类型一个材质是硬要求——`map` 是**材质**属性，同一材质上的所有实例只能共用一张贴图；
+ * - 而**实例数不涨**：每个格的 matrix 仍只 set 一次，总实例数还是 `rowCount × colCount`，
+ *   draw call 数从 1 变成「1 + 出现的格类型数」（8 类封顶，实际一屏通常 2~4 类）。
+ *   绝不逐格建 Mesh（4 万格 = 4 万个 draw call，那条路不能走）；
+ * - 被高亮覆盖的格（路径 / 作用范围 / 可达 / 不可通行）**不参与分组**，仍集中在一个
+ *   纯色 InstancedMesh 里按原有优先级上色——高亮层的观感与改造前逐像素一致。
+ *
+ * **纹理缓存与更新路径**（为什么不是每次重建都重新下载）：
+ *
+ * - 缓存 = `cellTextures`（码值 → `Texture`，**跨场景重建复用**）；
+ * - 加载 = `TextureLoader` 异步，**同一码值只发一次**（`pendingCellTextures` 去重）；
+ * - 到货后的更新 = `applyCellTexture()` **就地**改现有材质：`material.map = texture`、
+ *   `material.color` 改白（让贴图本色透出来）、`material.needsUpdate = true`，再置
+ *   `needsRender`。**不重建场景、不重传实例缓冲**——只有 shader / uniform 会重编译一次；
+ * - 贴图未到货 / 该码值没图 / 加载失败：材质保持 `map = null` 且 `color` = 该类型字典色，
+ *   画面就是改造前的纯色地面（**静态降级，不留白板、不闪**）；
+ * - 释放：缓存里的贴图**不由 `disposeObject` 释放**（那是共享的，重建时释放会让新场景拿到
+ *   死纹理），统一在 `teardown()` 里释放并清空缓存。
  *
  * ## ：地面**按格类型上色** + 立体感
  *
@@ -166,6 +194,33 @@ const tokenMeshes = new Map<string, import('three').Object3D>()
 const portraitPlanes = new Map<string, import('three').Mesh>()
 
 /**
+ * 批次 134 / D158：格类型贴图的**共享缓存**（码值 → `Texture`）。
+ *
+ * - **跨场景重建复用**：切战役 / 改尺寸 / 字典到位都会 `rebuildScene()`，
+ *   每次都重新下载 8 张 PNG 是不可接受的，所以贴图挂在这里而不是挂在网格上；
+ * - **不能在重建时释放**：`disposeObject` 会遍历旧场景并释放材质上的 `map`，
+ *   那会把这份共享缓存一起释放掉（新场景拿到死纹理 → 地面变黑）。
+ *   所以 `disposeMaterial` 用 `sharedCellTextures` 跳过它们，统一在 `teardown()` 里释放。
+ */
+const cellTextures = new Map<string, import('three').Texture>()
+/** 共享贴图的身份集合（`disposeMaterial` 据此跳过，见上）。 */
+const sharedCellTextures = new Set<import('three').Texture>()
+/** 在途的贴图请求（同一码值只发一次；重复重建不会重复下载）。 */
+const pendingCellTextures = new Set<string>()
+/** 当前场景里「格类型 → 地面材质」（`syncCellTextures` 就地贴图用；重建时清空）。 */
+const cellMaterials = new Map<string, import('three').MeshLambertMaterial>()
+/** 当前场景里「格类型 → 地面 InstancedMesh」（仅调试 / 释放用）。 */
+const typeMeshes = new Map<string, import('three').InstancedMesh>()
+/**
+ * 贴图**代**：`teardown()` 时 +1。
+ *
+ * 用途与 `buildGeneration` 不同——代数是「这次构建还算不算数」，纹理代是「组件还在不在」：
+ * 贴图缓存是跨构建共享的，所以回调回来时不该因为「场景重建过」就丢弃，
+ * 但**组件卸载后**必须丢弃并就地释放，否则漏 GPU 纹理。
+ */
+let cellTextureEpoch = 0
+
+/**
  * 每个格心在 canvas CSS 盒子里的坐标（row-major 的 `[x0,y0,x1,y1,…]`）。
  *
  * 只在格数 ≤ `MAX_PUBLISHED_CELL_CENTERS` 时算；模板把它序列化成 `data-cell-centers`。
@@ -262,7 +317,10 @@ function worldZ(rowNo: number): number {
 
 // ---------- 颜色（界面 chrome，不是字典枚举色） ----------
 
+/** 缺格 / 缺字典色时的地面兜底色（界面 chrome，不是枚举色）。 */
 const COLOR_FLOOR = 0xe9edf2
+/** 批次 134 / D158：字典 `MAP_CELL_TYPE` 改成 8 码值后，默认格 = GRASS（草地）。 */
+const DEFAULT_CELL_TYPE = 'GRASS'
 const COLOR_BLOCKED = 0xb9c2cf
 const COLOR_REACHABLE = 0x22c55e
 /** 作用范围（批次 82 / 契约 §79）：橙色，与「可释放格」的绿分开。 */
@@ -347,8 +405,8 @@ function parseHexColor(value: string | undefined | null): number | null {
 }
 
 /** 按格类型取字典色（与 2D 的 `cellColor()` **同一真源**）；取不到用 `COLOR_FLOOR` 兜底。 */
-function cellTypeColor(cell: BoardCanvasCell | undefined): number {
-  const fromDict = parseHexColor(dict.color('MAP_CELL_TYPE', cell?.cellType ?? 'FLOOR'))
+function cellTypeColor(cellType: string | null | undefined): number {
+  const fromDict = parseHexColor(dict.color('MAP_CELL_TYPE', cellType ?? DEFAULT_CELL_TYPE))
   return fromDict ?? COLOR_FLOOR
 }
 
@@ -359,6 +417,89 @@ function shadeColor(hex: number, factor: number): number {
   const g = clamp(((hex >> 8) & 0xff) * factor)
   const b = clamp((hex & 0xff) * factor)
   return (r << 16) | (g << 8) | b
+}
+
+// ---------- 批次 134 / D158：格类型贴图（加载 / 缓存 / 就地更新） ----------
+
+/**
+ * 把一张贴图**就地**贴到某类型的材质上。
+ *
+ * 三个动作缺一不可：`map` 换成贴图、`color` 改白（最终色 = `color × 实例色 × map`，
+ * 底色留着字典色会把贴图整体染色）、`needsUpdate` 置真（three 是惰性的，不置真不重编 shader）。
+ * 之后再 `needsRender = true`，让按需渲染的循环画下一帧。
+ */
+function applyCellTexture(
+  material: import('three').MeshLambertMaterial,
+  texture: import('three').Texture
+): void {
+  material.map = texture
+  material.color.setHex(0xffffff)
+  material.needsUpdate = true
+  needsRender = true
+}
+
+/**
+ * 异步拉一张格类型贴图（**同一码值只拉一次**）。
+ *
+ * 静默降级的三种情形（都不抛异常、不弹提示）：
+ * 1. 地址表里没有这个码值 → 调用方压根不会进来；
+ * 2. `TextureLoader` 失败（404 / 网络断 / 图损坏）→ 什么都不做，材质保持字典色；
+ * 3. 回调回来时组件已卸载（纹理代对不上）→ 就地 `dispose()` 并丢弃。
+ */
+function loadCellTexture(cellType: string, url: string): void {
+  if (cellTextures.has(cellType) || pendingCellTextures.has(cellType) || !THREE) {
+    return
+  }
+  const THREE_ = THREE
+  const loader = new THREE_.TextureLoader()
+  const epoch = cellTextureEpoch
+  pendingCellTextures.add(cellType)
+  loader.load(
+    url,
+    (texture) => {
+      pendingCellTextures.delete(cellType)
+      if (epoch !== cellTextureEpoch) {
+        // 组件已卸载：缓存已清空，这张贴图没人要了
+        texture.dispose()
+        return
+      }
+      // 默认素材是 sRGB PNG：不声明的话贴到地上会整体偏暗
+      texture.colorSpace = THREE_.SRGBColorSpace
+      texture.needsUpdate = true
+      cellTextures.set(cellType, texture)
+      sharedCellTextures.add(texture)
+      // 场景可能已重建过：给**当前**那一份材质贴（没有就等下次 rebuild 时按缓存贴）
+      const material = cellMaterials.get(cellType)
+      if (material) {
+        applyCellTexture(material, texture)
+      }
+    },
+    undefined,
+    () => {
+      // 载入失败：静默保持字典色（格类型图片只是好看，缺了地图照常可读可点）
+      pendingCellTextures.delete(cellType)
+    }
+  )
+}
+
+/**
+ * 让当前场景的地面材质与贴图缓存对齐：有缓存就地贴，没有就发起一次加载。
+ *
+ * 在 `rebuildScene()` 末尾调用一次；贴图异步到货后**不再重建场景**（见 {@link loadCellTexture}）。
+ */
+function syncCellTextures(): void {
+  const urls = cellImages.state.urls
+  for (const [cellType, material] of cellMaterials) {
+    const cached = cellTextures.get(cellType)
+    if (cached) {
+      applyCellTexture(material, cached)
+      continue
+    }
+    const url = urls[cellType]
+    if (url) {
+      loadCellTexture(cellType, url)
+    }
+  }
 }
 
 // ---------- 场景搭建 ----------
@@ -377,6 +518,10 @@ function rebuildScene(): void {
   tokenMeshes.clear()
   portraitPlanes.clear()
   portraitPlaneCount.value = 0
+  // 批次 134：这两个 Map 指向的是**旧场景**的材质 / 网格（下面 `disposeObject` 会释放它们），
+  // 必须先清空，否则「贴图到货」的回调会往已释放的材质上写 map。贴图缓存本身不清（跨场景复用）。
+  cellMaterials.clear()
+  typeMeshes.clear()
   // 旧一代的贴图回调若还在路上，回来时会发现代数对不上 → 自行释放并丢弃
   buildGeneration += 1
   const generation = buildGeneration
@@ -389,12 +534,13 @@ function rebuildScene(): void {
   dir.position.set(6, 12, 8)
   scene.add(dir)
 
-  // 格子：InstancedMesh（：薄板 + 按字典 `MAP_CELL_TYPE` 上色 + 棋盘格明暗）
+  // 格子：**按格类型分组**的 InstancedMesh（批次 134 / D158：图片优先、字典色兜底）
+  //   - 每类型一个 InstancedMesh + 一份 MeshLambertMaterial（`map` 是材质属性，同材质只能共用一张图）；
+  //   - 实例数不涨：总实例仍是 rowCount × colCount；draw call = 1 + 出现的格类型数（≤ 8）；
+  //   - 被高亮覆盖的格不分组，集中进一个纯色 InstancedMesh，按原有优先级上色（观感不变）。
   const cellGeo = new THREE_.BoxGeometry(CELL_BOX_WIDTH, CELL_BOX_HEIGHT, CELL_BOX_DEPTH)
-  const cellMat = new THREE_.MeshLambertMaterial()
   const total = props.rowCount * props.colCount
   if (total > 0) {
-    const instanced = new THREE_.InstancedMesh(cellGeo, cellMat, total)
     const dummy = new THREE_.Object3D()
     const color = new THREE_.Color()
     const reachableSet = new Set(props.reachable.map((c) => `${c.rowNo}:${c.colNo}`))
@@ -404,40 +550,127 @@ function rebuildScene(): void {
     for (const cell of props.cells) {
       cellMap.set(`${cell.rowNo}:${cell.colNo}`, cell)
     }
-    let i = 0
+
+    /**
+     * 高亮层的覆盖色（优先级与改造前**逐条一致**）：本次路径 > 作用范围 > 可达格/可释放格 > 不可通行。
+     * 返回 `null` = 这一格没有高亮，按**格类型**画（贴图 / 字典色）。
+     *
+     * 抽成函数是因为要跑两遍：第一遍数格子定 InstancedMesh 的 count，第二遍才填矩阵与颜色。
+     */
+    function highlightColorOf(key: string, passable: number): number | null {
+      if (pathSet.has(key)) {
+        // 路径优先于可达格（同一格可能两色都命中；用户当前关心的是「要走这条」）
+        return COLOR_PATH
+      }
+      if (effectSet.has(key)) {
+        // 批次 82 / 契约 §79：作用范围覆盖绿色那一层（橙色更醒目，且它才是「打到哪里」）
+        return COLOR_EFFECT
+      }
+      if (reachableSet.has(key)) {
+        return COLOR_REACHABLE
+      }
+      if (passable !== 1) {
+        return COLOR_BLOCKED
+      }
+      return null
+    }
+
+    // ① 先数一遍：每个格类型各几格、被高亮的共几格（InstancedMesh 的 count 建时就要定死）
+    const typeCounts = new Map<string, number>()
+    let highlightCount = 0
+    for (let rowNo = 0; rowNo < props.rowCount; rowNo++) {
+      for (let colNo = 0; colNo < props.colCount; colNo++) {
+        const key = `${rowNo}:${colNo}`
+        const cell = cellMap.get(key)
+        if (highlightColorOf(key, cell?.passable ?? 1) !== null) {
+          highlightCount += 1
+          continue
+        }
+        const cellType = cell?.cellType ?? DEFAULT_CELL_TYPE
+        typeCounts.set(cellType, (typeCounts.get(cellType) ?? 0) + 1)
+      }
+    }
+
+    // ② 每个格类型一个 InstancedMesh：材质底色 = 该类型的**字典色**（贴图到货后再改白 + 贴图）
+    const typeCursor = new Map<string, number>()
+    /**
+     * 棋盘格明暗：**乘在实例色上**（材质底色已承担「字典色 / 贴图」），
+     * 所以「纯色兜底」与「贴图」两种状态都带同一点明暗，不会一边死平一边有起伏。
+     *
+     * 亮格取纯白（`×1`），暗格取 `CELL_SHADE_ODD / CELL_SHADE_EVEN`——
+     * 这样两档的**比值**恰好等于改造前 `±4%` 的对比度（≈ 8%），不会因为
+     * 「把绝对亮度搬到材质上」而把棋盘格压得几乎看不见。
+     */
+    const shadeEven = 0xffffff
+    const shadeOdd = shadeColor(0xffffff, CELL_SHADE_ODD / CELL_SHADE_EVEN)
+    for (const [cellType, count] of typeCounts) {
+      const material = new THREE_.MeshLambertMaterial({ color: cellTypeColor(cellType) })
+      const mesh = new THREE_.InstancedMesh(cellGeo, material, count)
+      mesh.userData.cellType = cellType
+      typeCursor.set(cellType, 0)
+      cellMaterials.set(cellType, material)
+      typeMeshes.set(cellType, mesh)
+      scene.add(mesh)
+    }
+
+    // ③ 高亮格：一个纯色 InstancedMesh（颜色走实例色，与改造前同一套色值与优先级）
+    let highlightMesh: import('three').InstancedMesh | null = null
+    if (highlightCount > 0) {
+      highlightMesh = new THREE_.InstancedMesh(
+        cellGeo,
+        new THREE_.MeshLambertMaterial({ color: 0xffffff }),
+        highlightCount
+      )
+      scene.add(highlightMesh)
+    }
+    let highlightCursor = 0
+
+    // ④ 填矩阵 / 颜色：每格只 set 一次 matrix（实例数 = 格数，没有额外开销）
     for (let rowNo = 0; rowNo < props.rowCount; rowNo++) {
       for (let colNo = 0; colNo < props.colCount; colNo++) {
         dummy.position.set(worldX(colNo), 0, worldZ(rowNo))
         dummy.updateMatrix()
-        instanced.setMatrixAt(i, dummy.matrix)
         const key = `${rowNo}:${colNo}`
         const cell = cellMap.get(key)
-        const passable = cell?.passable ?? 1
-        // 覆盖优先级（明确）：本次路径 > 作用范围 > 可达格/可释放格 > 不可通行 > 格类型色
-        if (pathSet.has(key)) {
-          // 路径优先于可达格（同一格可能两色都命中；用户当前关心的是「要走这条」）
-          color.setHex(COLOR_PATH)
-        } else if (effectSet.has(key)) {
-          // 批次 82 / 契约 §79：作用范围覆盖绿色那一层（橙色更醒目，且它才是「打到哪里」）
-          color.setHex(COLOR_EFFECT)
-        } else if (reachableSet.has(key)) {
-          color.setHex(COLOR_REACHABLE)
-        } else if (passable !== 1) {
-          color.setHex(COLOR_BLOCKED)
-        } else {
-          // ：地面按格类型上色（字典 `MAP_CELL_TYPE`，与 2D 同源）+ 棋盘格轻微明暗
-          const base = cellTypeColor(cell)
-          color.setHex(shadeColor(base, (rowNo + colNo) % 2 === 0 ? CELL_SHADE_EVEN : CELL_SHADE_ODD))
+        const highlight = highlightColorOf(key, cell?.passable ?? 1)
+        if (highlight !== null) {
+          if (highlightMesh) {
+            highlightMesh.setMatrixAt(highlightCursor, dummy.matrix)
+            color.setHex(highlight)
+            highlightMesh.setColorAt(highlightCursor, color)
+            highlightCursor += 1
+          }
+          continue
         }
-        instanced.setColorAt(i, color)
-        i++
+        const cellType = cell?.cellType ?? DEFAULT_CELL_TYPE
+        const mesh = typeMeshes.get(cellType)
+        if (!mesh) {
+          // 理论上不会发生（typeCounts 与 cellMap 同源）；真发生就跳过这一格，不崩
+          continue
+        }
+        const index = typeCursor.get(cellType) ?? 0
+        typeCursor.set(cellType, index + 1)
+        mesh.setMatrixAt(index, dummy.matrix)
+        color.setHex((rowNo + colNo) % 2 === 0 ? shadeEven : shadeOdd)
+        mesh.setColorAt(index, color)
       }
     }
-    instanced.instanceMatrix.needsUpdate = true
-    if (instanced.instanceColor) {
-      instanced.instanceColor.needsUpdate = true
+
+    for (const mesh of typeMeshes.values()) {
+      mesh.instanceMatrix.needsUpdate = true
+      if (mesh.instanceColor) {
+        mesh.instanceColor.needsUpdate = true
+      }
     }
-    scene.add(instanced)
+    if (highlightMesh) {
+      highlightMesh.instanceMatrix.needsUpdate = true
+      if (highlightMesh.instanceColor) {
+        highlightMesh.instanceColor.needsUpdate = true
+      }
+    }
+
+    // ⑤ 贴图：缓存命中就地贴、没缓存就异步拉（**不重建场景**，见文件头「更新路径」）
+    syncCellTextures()
   }
 
   // 拾取平面：每格一个不可见四边形（点击 → 世界坐标 → 行列）
@@ -807,7 +1040,9 @@ function disposeObject(obj: import('three').Object3D): void {
 
 function disposeMaterial(material: import('three').Material): void {
   const withMap = material as import('three').Material & { map?: import('three').Texture | null }
-  if (withMap.map) {
+  // 批次 134：格类型贴图是**跨场景共享**的缓存，重建时不能释放（否则新场景拿到死纹理），
+  // 它们的生命周期归 `teardown()` 管。立绘贴图是每颗棋子独有的，照旧就地释放。
+  if (withMap.map && !sharedCellTextures.has(withMap.map)) {
     // ：立绘贴图必须自己释放——`material.dispose` **不会**连带释放 `map`。
     // 不释放的后果是「切换战役 / 离开桌面后，浏览器仍持有一整张 512×512 的解码位图」，
     // 多切几次就是可见的内存增长（GPU 侧纹理也要显式 dispose 才回收）。
@@ -1321,10 +1556,22 @@ function teardown(): void {
   cellPickers = []
   tokenMeshes.clear()
   portraitPlanes.clear()
+  cellMaterials.clear()
+  typeMeshes.clear()
+  // 批次 134：格类型贴图缓存归组件所有 → 卸载时就地释放（共享的，重建时不释放）
+  cellTextureEpoch += 1
+  for (const texture of cellTextures.values()) {
+    texture.dispose()
+  }
+  cellTextures.clear()
+  sharedCellTextures.clear()
+  pendingCellTextures.clear()
   THREE = null
 }
 
 onMounted(() => {
+  // 批次 134 / D158：格类型贴图的地址表（与字典同一时机；失败静默降级为字典色）
+  void cellImages.load()
   void init()
 })
 
@@ -1368,6 +1615,21 @@ watch(
   () => [dict.state.loaded, dict.state.groups.length] as const,
   () => {
     rebuildScene()
+  }
+)
+
+/**
+ * 批次 134 / D158：格类型图片地址表到位 / 每张图下完 `revision` 都会 +1。
+ *
+ * 这里**不重建场景**（贴图到货只是换一张 map，重建反而把实例缓冲全重传一遍），
+ * 只做两件事：① 把已缓存的贴图就地贴到材质上；② 对还没缓存的类型发起加载。
+ * 地址表没到位时 `syncCellTextures()` 什么都不做（`urls` 为空），所以这个 watch
+ * 天然覆盖「先建场景、后拿到地址」的顺序。
+ */
+watch(
+  () => cellImages.state.revision,
+  () => {
+    syncCellTextures()
   }
 )
 
@@ -1436,7 +1698,7 @@ defineExpose({
       <span v-if="entranceCount > 0" class="legend-item" data-testid="campaign-board-legend-entrance">
         <span class="dot entrance" /> 入口
       </span>
-      <span class="hint">地面色按地形（字典）· 拖拽旋转 · 滚轮缩放 · 点格移动 · 右键看详情</span>
+      <span class="hint">地面按地形贴图（缺图用字典色）· 拖拽旋转 · 滚轮缩放 · 点格移动 · 右键看详情</span>
     </div>
   </div>
 </template>

@@ -475,7 +475,7 @@ for (let i = 0; i < maps.length; i += 1) {
   for (let r = 0; r < rowCount; r += 1) {
     for (let c = 0; c < colCount; c += 1) {
       const edge = r === 0 || c === 0 || r === rowCount - 1 || c === colCount - 1
-      if (edge) cells.push({ rowNo: r, colNo: c, cellType: 'WALL', passable: 0 })
+      if (edge) cells.push({ rowNo: r, colNo: c, cellType: 'OBSTACLE', passable: 0 })
     }
   }
   if (mapSpecs[i].type === 'OUTDOOR') {
@@ -491,34 +491,34 @@ for (let i = 0; i < maps.length; i += 1) {
 }
 const buildings = []
 buildings.push(await ensureBuilding(shop.token, TAG + '·渡口客栈', '3×3，底边中部为出入口。', [
-  { rowNo: 0, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 0, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 0, colNo: 2, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 2, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 2, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 2, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1, isEntrance: 1 },
-  { rowNo: 2, colNo: 2, cellType: 'FLOOR', passable: 1, moveCost: 1 },
+  { rowNo: 0, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 0, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 0, colNo: 2, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 2, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 2, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 2, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1, isEntrance: 1 },
+  { rowNo: 2, colNo: 2, cellType: 'GRASS', passable: 1, moveCost: 1 },
 ]))
 buildings.push(await ensureBuilding(shop.token, TAG + '·灯塔钟楼', '3×3，底边中部为出入口。', [
-  { rowNo: 0, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 0, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 0, colNo: 2, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 2, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 2, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 2, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1, isEntrance: 1 },
-  { rowNo: 2, colNo: 2, cellType: 'FLOOR', passable: 1, moveCost: 1 },
+  { rowNo: 0, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 0, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 0, colNo: 2, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 2, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 2, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 2, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1, isEntrance: 1 },
+  { rowNo: 2, colNo: 2, cellType: 'GRASS', passable: 1, moveCost: 1 },
 ]))
 buildings.push(await ensureBuilding(shop.token, TAG + '·码头货栈', '2×3，左上角为出入口。', [
-  { rowNo: 0, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1, isEntrance: 1 },
-  { rowNo: 0, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 0, colNo: 2, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 0, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 1, cellType: 'FLOOR', passable: 1, moveCost: 1 },
-  { rowNo: 1, colNo: 2, cellType: 'FLOOR', passable: 1, moveCost: 1 },
+  { rowNo: 0, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1, isEntrance: 1 },
+  { rowNo: 0, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 0, colNo: 2, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 0, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 1, cellType: 'GRASS', passable: 1, moveCost: 1 },
+  { rowNo: 1, colNo: 2, cellType: 'GRASS', passable: 1, moveCost: 1 },
 ]))
 const pl1 = await ensurePlacement(shop.token, maps[0].mapId, buildings[0].buildingId, 2, 3)
 const pl2 = await ensurePlacement(shop.token, maps[1].mapId, buildings[1].buildingId, 2, 3)

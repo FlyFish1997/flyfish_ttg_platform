@@ -22,15 +22,17 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 资源接口（接口契约 **§63.3**，3 个端点）。业务口径：默认素材通用规则 §25 R5 / R6。
+ * 资源接口（接口契约 **§63.3**，4 个端点）。业务口径：默认素材通用规则 §25 R5 / R6。
  *
  * <table>
  *   <caption>端点与权限</caption>
  *   <tr><th>方法</th><th>路径</th><th>权限</th></tr>
  *   <tr><td>GET</td><td>`/api/assets/defaults/{fileName}`</td><td><b>匿名</b></td></tr>
+ *   <tr><td>GET</td><td>`/api/assets/defaults/cell-types`</td><td><b>匿名</b></td></tr>
  *   <tr><td>GET</td><td>`/api/assets/uploads/{fileId}`</td><td><b>匿名</b></td></tr>
  *   <tr><td>POST</td><td>`/api/assets/images`</td><td>登录即可（任意角色）</td></tr>
  * </table>
@@ -93,6 +95,25 @@ public class AssetController {
             throw new BizException(ErrorCode.NOT_FOUND, "默认图不存在");
         }
         return imageResponse(resource, MediaType.IMAGE_PNG);
+    }
+
+    /**
+     * 地图格类型 → 默认底图 URL（匿名，D158 / 批次 134）。
+     *
+     * 响应 `data` 是八个码值到 URL 的映射，**顺序 = 字典 {@code MAP_CELL_TYPE} 的 sortNo 升序**
+     * （{@code {"GRASS": "/api/assets/defaults/cell-grass.png", ...}}）。形状与来源见
+     * {@link DefaultAssets#cellTypeImageUrls()}：那是唯一真源，本方法只做搬用。
+     *
+     * 为什么要有这个端点而不是让前端自己拼八条 URL：拼 URL 等于在第二处重抄「码值 → 文件名」，
+     * 换图 / 改名时前端会静默碎图；而这条读路径与其它默认图一样是**只读、无归属、无隐私**的内置素材，
+     * 所以同样匿名（{@code /api/assets/defaults/**} 已在 SecurityConfig 的 permitAll 名单里）。
+     *
+     * ⚠️ 与 `/defaults/{fileName}` 的路径不冲突：那个映射只吃一段路径、且白名单里没有
+     * `cell-types` 这个名字；Spring 也会优先匹配字面量段。
+     */
+    @GetMapping("/defaults/cell-types")
+    public ApiResponse<Map<String, String>> cellTypeImages() {
+        return ApiResponse.ok(DefaultAssets.cellTypeImageUrls());
     }
 
     /**

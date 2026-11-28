@@ -424,7 +424,7 @@ async function main() {
         cells.push({
           rowNo: r,
           colNo: c,
-          cellType: edge ? 'WALL' : 'FLOOR',
+          cellType: edge ? 'OBSTACLE' : 'GRASS',
           passable: edge ? 0 : 1,
           moveCost: 1,
         })

@@ -45,7 +45,7 @@ class MapBuildingRestoreAllFlowTest extends AbstractApiTest {
      * 整栋复原成功：物化格五项回到模板值、状态回 INTACT、日志恰 1 行且字段值正确。
      *
      * 形状：门口（`WATER` / `passable=1` / `moveCost=7` / `涉水门口` / `isEntrance=1`）
-     * + 内室（`FLOOR` / `passable=1` / `moveCost=3` / `大厅` / `isEntrance=0`）。
+     * + 内室（`GRASS` / `passable=1` / `moveCost=3` / `大厅` / `isEntrance=0`）。
      * 数值刻意各不相同，这样"抄错列 / 抄错格"能被断言抓到。
      */
     @Test
@@ -54,7 +54,7 @@ class MapBuildingRestoreAllFlowTest extends AbstractApiTest {
         String buildingId = newBuilding(token, "整栋复原楼", 1, List.of(
                 Map.of("rowNo", 0, "colNo", 0, "cellType", "WATER", "passable", 1, "moveCost", 7,
                         "effectDesc", "涉水门口", "isEntrance", 1),
-                Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "passable", 1, "moveCost", 3,
+                Map.of("rowNo", 0, "colNo", 1, "cellType", "GRASS", "passable", 1, "moveCost", 3,
                         "effectDesc", "大厅", "isEntrance", 0)));
         String mapName = "复原图_" + suffix;
         String mapId = newMap(token, mapName, 4, 4);
@@ -91,7 +91,7 @@ class MapBuildingRestoreAllFlowTest extends AbstractApiTest {
         // 抽两格逐项断言：cellType / passable / moveCost / effectDesc / isEntrance 全部回到模板值；
         // 其中门口格的 passable 复原前被落成 0、内室格的其余列被注入，说明"真的抄回来了"。
         assertCell(placementId, 1, 1, "WATER", 1, 7, "涉水门口", 1);
-        assertCell(placementId, 1, 2, "FLOOR", 1, 3, "大厅", 0);
+        assertCell(placementId, 1, 2, "GRASS", 1, 3, "大厅", 0);
 
         // 落位行：状态回完好、updated_at 刷新
         assertThat(jdbc.queryForObject(
@@ -268,9 +268,9 @@ class MapBuildingRestoreAllFlowTest extends AbstractApiTest {
 
     // ==================== 辅助 ====================
 
-    /** 形状里的一格：默认 FLOOR / passable=1 / moveCost=1，只区分是否出入口。 */
+    /** 形状里的一格：默认 GRASS / passable=1 / moveCost=1，只区分是否出入口。 */
     private Map<String, Object> cell(int rowNo, int colNo, int isEntrance) {
-        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", "FLOOR",
+        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", "GRASS",
                 "passable", 1, "moveCost", 1, "isEntrance", isEntrance);
     }
 

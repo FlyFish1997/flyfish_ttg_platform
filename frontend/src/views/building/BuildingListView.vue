@@ -74,12 +74,17 @@ const rows = ref<ShapeRow[]>([])
 /** 新建弹窗里形状区域的页签（点格子编辑器 / 坐标表）。 */
 const shapeTab = ref('grid')
 
-/** 形状格子的默认值：与后端 `BuildingService` 的缺省常量同口径（FLOOR / 1 / 1）。 */
+/**
+ * 形状格子的默认值：与后端 `BuildingService` 的缺省常量同口径（1 / 1）。
+ *
+ * 批次 134 / D158：字典 `MAP_CELL_TYPE` 改成 8 码值后，缺省格类型 = **GRASS**
+ * （FLOOR 与 WALL 已废止，再写 FLOOR 会撞后端「码值不在字典」的 40000）。
+ */
 function newShapeRow(rowNo: number, colNo: number): ShapeRow {
   return {
     rowNo,
     colNo,
-    cellType: 'FLOOR',
+    cellType: 'GRASS',
     passable: 1,
     moveCost: 1,
     isEntrance: 0,
@@ -117,7 +122,7 @@ const shapeCells = computed<CellSpec[]>({
       .map((cell) => ({
         rowNo: cell.rowNo,
         colNo: cell.colNo,
-        cellType: cell.cellType || 'FLOOR',
+        cellType: cell.cellType || 'GRASS',
         passable: cell.passable ?? 1,
         moveCost: cell.moveCost ?? 1,
         isEntrance: cell.isEntrance ?? 0,

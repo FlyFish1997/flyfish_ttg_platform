@@ -196,7 +196,7 @@ class BuildingFlowTest extends AbstractApiTest {
         String buildingId = newBuilding(token, "带涉水门口的门厅", 1, List.of(
                 Map.of("rowNo", 0, "colNo", 0, "cellType", "WATER", "passable", 1, "moveCost", 3,
                         "effectDesc", "涉水门口", "isEntrance", 1),
-                Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "passable", 1, "moveCost", 2,
+                Map.of("rowNo", 0, "colNo", 1, "cellType", "GRASS", "passable", 1, "moveCost", 2,
                         "effectDesc", "门厅", "isEntrance", 0)));
         String mapId = newMap(token, 5, 5);
 
@@ -275,7 +275,7 @@ class BuildingFlowTest extends AbstractApiTest {
         assertThat(cells).hasSize(2);
         assertThat(cells).extracting(c -> c.get("rowNo") + ":" + c.get("colNo"))
                 .containsExactlyInAnyOrder("2:1", "2:2");
-        assertThat(cells).extracting(c -> c.get("cellType")).containsOnly("FLOOR");
+        assertThat(cells).extracting(c -> c.get("cellType")).containsOnly("GRASS");
         // 出入口标记跟着物化格走到绝对坐标 (2,1)
         Map<String, Object> entrance = cells.stream()
                 .filter(c -> Integer.valueOf(1).equals(c.get("isEntrance")))
@@ -445,7 +445,7 @@ class BuildingFlowTest extends AbstractApiTest {
         String buildingId = newBuilding(token, "能拆的楼", 1, List.of(
                 Map.of("rowNo", 0, "colNo", 0, "cellType", "WATER", "passable", 1, "moveCost", 7,
                         "effectDesc", "涉水门口", "isEntrance", 1),
-                Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "passable", 1, "moveCost", 3,
+                Map.of("rowNo", 0, "colNo", 1, "cellType", "GRASS", "passable", 1, "moveCost", 3,
                         "effectDesc", "大厅", "isEntrance", 0)));
         String mapId = newMap(token, 4, 4);
         String placementId = placeBuilding(token, mapId, buildingId, 1, 1);
@@ -505,7 +505,7 @@ class BuildingFlowTest extends AbstractApiTest {
                 String.class, placementId)).isEqualTo("INTACT");
         assertThat(jdbc.queryForObject(
                 "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
-                String.class, placementId)).isEqualTo("FLOOR");
+                String.class, placementId)).isEqualTo("GRASS");
     }
 
     /**
@@ -513,7 +513,7 @@ class BuildingFlowTest extends AbstractApiTest {
      *
      * 「露出地图底色」在数据上的两层含义：① 落位状态是 REMOVED（读取时不再采用，跨表决策 29）；
      * ② 地图自己的格子（T_MAP_CELL）从头到尾没被落位改过。**查库与走接口各验一遍**：
-     * 落位列表（带 `cells`）证明格子还在、还是 FLOOR，map 的格子接口给出合成底色所需的底图。
+     * 落位列表（带 `cells`）证明格子还在、还是 GRASS，map 的格子接口给出合成底色所需的底图。
      * 撤下之后它自己就是终态：再撤一次、或撤下后摧毁，都 40902。
      * （**已摧毁**的落位现在也允许撤下，见 `removeDestroyedPlacementIsAllowed`。）
      */
@@ -535,7 +535,7 @@ class BuildingFlowTest extends AbstractApiTest {
                 "select count(*) from public.t_map_building_cell where map_building_id = ?",
                 Integer.class, placementId)).isEqualTo(2);
         assertThat(jdbc.queryForObject(
-                "select count(*) from public.t_map_building_cell where map_building_id = ? and cell_type = 'FLOOR'",
+                "select count(*) from public.t_map_building_cell where map_building_id = ? and cell_type = 'GRASS'",
                 Integer.class, placementId)).isEqualTo(2);
         assertThat(jdbc.queryForObject(
                 "select is_entrance from public.t_map_building_cell where map_building_id = ? and row_no = 2 and col_no = 2",
@@ -544,23 +544,23 @@ class BuildingFlowTest extends AbstractApiTest {
         // 地图底色（T_MAP_CELL）没被落位动过
         assertThat(jdbc.queryForObject(
                 "select cell_type from public.t_map_cell where map_id = ? and row_no = 2 and col_no = 2",
-                String.class, mapId)).isEqualTo("FLOOR");
+                String.class, mapId)).isEqualTo("GRASS");
 
-        // **接口层**：落位列表里这一项是 REMOVED，`cells` 一格没少、仍是 FLOOR
+        // **接口层**：落位列表里这一项是 REMOVED，`cells` 一格没少、仍是 GRASS
         // （"露出地图底色"由读取端按状态合成——底色来自 map 的格子接口，见下一条断言）
         Map<String, Object> listed = placementRow(token, mapId, placementId);
         assertThat(listed.get("status")).isEqualTo("REMOVED");
         assertThat(cellsOf(listed)).hasSize(2);
-        assertThat(cellsOf(listed)).extracting(c -> c.get("cellType")).containsOnly("FLOOR");
+        assertThat(cellsOf(listed)).extracting(c -> c.get("cellType")).containsOnly("GRASS");
         assertThat(jdbc.queryForObject(
                 "select count(*) from public.t_map_building_cell where map_building_id = ?",
                 Integer.class, placementId)).isEqualTo(2);
 
-        // 底色由 **map 模块的格子接口**给出：那一格仍是 FLOOR（跨表决策 29 的合成材料）
+        // 底色由 **map 模块的格子接口**给出：那一格仍是 GRASS（跨表决策 29 的合成材料）
         Map<String, Object> background = dataList(get("/api/maps/" + mapId + "/cells", token)).stream()
                 .filter(c -> Integer.valueOf(2).equals(c.get("rowNo")) && Integer.valueOf(2).equals(c.get("colNo")))
                 .findFirst().orElseThrow();
-        assertThat(background.get("cellType")).as("撤下后露出的底色").isEqualTo("FLOOR");
+        assertThat(background.get("cellType")).as("撤下后露出的底色").isEqualTo("GRASS");
 
         // 终态：重复撤下 → 40902
         ResponseEntity<Map> again = post(
@@ -872,7 +872,7 @@ class BuildingFlowTest extends AbstractApiTest {
                 Integer.class, placementId)).isEqualTo(2);
         assertThat(jdbc.queryForObject(
                 "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 1 and col_no = 1",
-                String.class, placementId)).isEqualTo("FLOOR");
+                String.class, placementId)).isEqualTo("GRASS");
 
         // 原所有者已经不是建筑所有者了、也没拿到这栋楼的授权 → 建筑对他不可见 → 40408
         ResponseEntity<Map> rejected = post("/api/maps/" + mapId + "/buildings",
@@ -1260,8 +1260,8 @@ class BuildingFlowTest extends AbstractApiTest {
         ResponseEntity<Map> resp = post("/api/buildings", Map.of(
                 "buildingName", "只给类型",
                 "cells", List.of(
-                        Map.of("rowNo", 0, "colNo", 0, "cellType", "FLOOR", "isEntrance", 1),
-                        Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "isEntrance", 0))), token);
+                        Map.of("rowNo", 0, "colNo", 0, "cellType", "GRASS", "isEntrance", 1),
+                        Map.of("rowNo", 0, "colNo", 1, "cellType", "GRASS", "isEntrance", 0))), token);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         String buildingId = data(resp).get("buildingId").toString();
@@ -1291,7 +1291,7 @@ class BuildingFlowTest extends AbstractApiTest {
         String buildingId = newBuilding(token, "逐格废墟", 1, List.of(
                 Map.of("rowNo", 0, "colNo", 0, "cellType", "WATER", "passable", 1, "moveCost", 7,
                         "effectDesc", "涉水门口", "isEntrance", 1),
-                Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "passable", 1, "moveCost", 2,
+                Map.of("rowNo", 0, "colNo", 1, "cellType", "GRASS", "passable", 1, "moveCost", 2,
                         "effectDesc", "门厅", "isEntrance", 0)));
         String mapId = newMap(token, 3, 3);
         String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
@@ -1321,7 +1321,7 @@ class BuildingFlowTest extends AbstractApiTest {
         // 另一格没被牵连
         assertThat(jdbc.queryForObject(
                 "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 1",
-                String.class, placementId)).isEqualTo("FLOOR");
+                String.class, placementId)).isEqualTo("GRASS");
         // 接口层：列表里也还是完好（状态与 cells 一起给）
         assertThat(placementRow(token, mapId, placementId).get("status")).isEqualTo("INTACT");
     }
@@ -1370,7 +1370,7 @@ class BuildingFlowTest extends AbstractApiTest {
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
         assertThat(jdbc.queryForObject(
                 "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
-                String.class, placementId)).as("参数不合法时不该已经变废墟").isEqualTo("FLOOR");
+                String.class, placementId)).as("参数不合法时不该已经变废墟").isEqualTo("GRASS");
         assertThat(jdbc.queryForObject(
                 "select passable from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
                 Integer.class, placementId)).isEqualTo(1);
@@ -1392,7 +1392,7 @@ class BuildingFlowTest extends AbstractApiTest {
         String buildingId = newBuilding(token, "逐格恢复", 1, List.of(
                 Map.of("rowNo", 0, "colNo", 0, "cellType", "WATER", "passable", 1, "moveCost", 7,
                         "effectDesc", "涉水门口", "isEntrance", 1),
-                Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "passable", 1, "moveCost", 2,
+                Map.of("rowNo", 0, "colNo", 1, "cellType", "GRASS", "passable", 1, "moveCost", 2,
                         "effectDesc", "门厅", "isEntrance", 0)));
         String mapId = newMap(token, 3, 3);
         String placementId = placeBuilding(token, mapId, buildingId, 0, 0);
@@ -1502,7 +1502,7 @@ class BuildingFlowTest extends AbstractApiTest {
         // 这几下都没改到那一格
         assertThat(jdbc.queryForObject(
                 "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
-                String.class, placementId)).isEqualTo("FLOOR");
+                String.class, placementId)).isEqualTo("GRASS");
     }
 
     /**
@@ -1530,7 +1530,7 @@ class BuildingFlowTest extends AbstractApiTest {
         assertThat(data(restored).get("status")).isEqualTo("REMOVED");
         assertThat(jdbc.queryForObject(
                 "select cell_type from public.t_map_building_cell where map_building_id = ? and row_no = 0 and col_no = 0",
-                String.class, placementId)).isEqualTo("FLOOR");
+                String.class, placementId)).isEqualTo("GRASS");
     }
 
     // ==================== ：出入口相邻校验（§13.1）====================
@@ -1548,7 +1548,7 @@ class BuildingFlowTest extends AbstractApiTest {
                 "buildingName", "门口被墙堵死",
                 "cells", List.of(
                         cell(0, 0, 1),
-                        Map.of("rowNo", 0, "colNo", 1, "cellType", "WALL", "passable", 0,
+                        Map.of("rowNo", 0, "colNo", 1, "cellType", "OBSTACLE", "passable", 0,
                                 "isEntrance", 0))), token);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
@@ -1612,7 +1612,7 @@ class BuildingFlowTest extends AbstractApiTest {
 
         ResponseEntity<Map> single = post("/api/buildings", Map.of(
                 "buildingName", "门自己就过不去",
-                "cells", List.of(Map.of("rowNo", 0, "colNo", 0, "cellType", "WALL",
+                "cells", List.of(Map.of("rowNo", 0, "colNo", 0, "cellType", "OBSTACLE",
                         "passable", 0, "isEntrance", 1))), token);
         assertThat(single.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(single.getBody().get("code"))
@@ -1623,7 +1623,7 @@ class BuildingFlowTest extends AbstractApiTest {
                 "buildingName", "包在中间又不可通行的门",
                 "cells", List.of(
                         cell(0, 0, 0), cell(0, 1, 0), cell(0, 2, 0),
-                        cell(1, 0, 0), Map.of("rowNo", 1, "colNo", 1, "cellType", "WALL",
+                        cell(1, 0, 0), Map.of("rowNo", 1, "colNo", 1, "cellType", "OBSTACLE",
                                 "passable", 0, "isEntrance", 1), cell(1, 2, 0),
                         cell(2, 0, 0), cell(2, 1, 0), cell(2, 2, 0))), token);
         assertThat(walled.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
@@ -1650,8 +1650,8 @@ class BuildingFlowTest extends AbstractApiTest {
         ResponseEntity<Map> resp = post("/api/buildings", Map.of(
                 "buildingName", "门口没写 passable",
                 "cells", List.of(
-                        Map.of("rowNo", 0, "colNo", 0, "cellType", "FLOOR", "isEntrance", 1),
-                        Map.of("rowNo", 0, "colNo", 1, "cellType", "FLOOR", "isEntrance", 0))), token);
+                        Map.of("rowNo", 0, "colNo", 0, "cellType", "GRASS", "isEntrance", 1),
+                        Map.of("rowNo", 0, "colNo", 1, "cellType", "GRASS", "isEntrance", 0))), token);
 
         assertThat(resp.getStatusCode()).as("缺省按 1：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         String buildingId = data(resp).get("buildingId").toString();
@@ -1756,9 +1756,9 @@ class BuildingFlowTest extends AbstractApiTest {
 
     // ==================== 辅助 ====================
 
-    /** 形状里的一格：默认 FLOOR / passable=1 / moveCost=1，只区分是否出入口。 */
+    /** 形状里的一格：默认 GRASS / passable=1 / moveCost=1，只区分是否出入口。 */
     private Map<String, Object> cell(int rowNo, int colNo, int isEntrance) {
-        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", "FLOOR",
+        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", "GRASS",
                 "passable", 1, "moveCost", 1, "isEntrance", isEntrance);
     }
 
