@@ -12,11 +12,11 @@
 | 依赖 | `spring-ai-starter-mcp-server-webmvc`（2.0.1，随 Spring AI BOM） |
 | 传输 | `STREAMABLE`（Streamable HTTP；**不是** SSE，SSE 自 Spring AI 2.0 起已弃用） |
 | 端点 | `POST /mcp` |
-| 工具 | **20 个** = 12 个只读（3 个既有 + 9 个发现类）+ 8 个新建写入（`create_*`） |
+| 工具 | **21 个** = 13 个只读（`whoami` + 3 个既有 + 9 个发现类）+ 8 个新建写入（`create_*`） |
 | 鉴权 | 必须带令牌：匿名 **401**，伪造令牌 **401**，玩家令牌 **40300**（工具只对店家 / 管理员开放） |
 | 身份 | 一律取**调用者令牌**，不引入服务账号（见第 5 节） |
 | 写能力 | **只有新建**；改 / 删 / 启停 / 转让 / 发布 / 上架 / 分享都不开放（见第 6 节） |
-| 测试 | `McpFlowTest` **12 条**端到端 + `tools/smoke/mcp-handshake.mjs` **17 项**断言（不依赖 SDK） |
+| 测试 | `McpFlowTest` **13 条**端到端 + `tools/smoke/mcp-handshake.mjs` **18 项**断言（不依赖 SDK） |
 
 ## 2. 依赖与版本
 
@@ -235,7 +235,7 @@ node tools/smoke/mcp-handshake.mjs
 ```
 
 它手写 Streamable-HTTP 的 JSON-RPC，不引任何 MCP 客户端 SDK，退出码 0 表示全过。
-**18 项断言**：21 个工具都在且逐个点名 + 13 个只读工具（含 `whoami`）的只读标注 + 8 个 `create_*` 非破坏性标注 +
+**18 项断言**（脚本里 `check(` 调用 18 处）：21 个工具都在且逐个点名 + 13 个只读工具（含 `whoami`）的只读标注 + 8 个 `create_*` 非破坏性标注 +
 `whoami` 返回当前账号 + 真建一个剧本 / 章节并用 `list_my_scenarios` 读回。
 
 **注意两种响应形状**（详见第 12 节）：`initialize` 回 `application/json`，
@@ -406,7 +406,7 @@ npx -y @modelcontextprotocol/inspector
 ```
 
 浏览器打开它给的地址 → Transport 选 **`Streamable HTTP`** → URL 填 `http://localhost:8080/mcp` →
-**Headers** 里加 `Authorization: Bearer <令牌>` → Connect → `List Tools` 应看到 20 个。
+**Headers** 里加 `Authorization: Bearer <令牌>` → Connect → `List Tools` 应看到 21 个。
 
 **C. 命令行一次跑完**（脚本化 / CI）
 
