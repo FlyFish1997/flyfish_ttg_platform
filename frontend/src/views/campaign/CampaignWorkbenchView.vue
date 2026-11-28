@@ -1249,6 +1249,8 @@ interface TargetCandidate {
   characterName: string | null
   rowNo: number | null
   colNo: number | null
+  /** 该角色当前所在地图（`/board.characters[].mapId`；战斗参战者 / 无位置 → 空）。 */
+  mapId?: string | null
 }
 
 /** 行动者（施放者）的战役角色卡 ID：目标 = 自己时跳过距离判定。
@@ -1264,7 +1266,8 @@ const targetPool = computed<TargetCandidate[]>(() =>
     campaignCharacterId: char.campaignCharacterId,
     characterName: char.characterName,
     rowNo: char.rowNo,
-    colNo: char.colNo
+    colNo: char.colNo,
+    mapId: char.mapId ?? null
   }))
 )
 
@@ -1301,15 +1304,20 @@ const actorBuildingZone = computed<{ mapBuildingId: string; entrance: boolean } 
  * - 建筑内：只允许本建筑的格子；
  * - 入口格：本建筑格 ∪ 切比雪夫 ≤ 1 且不属于任何完好建筑的格子（建筑外邻格）。
  */
-function interactionAllowed(rowNo: number | null, colNo: number | null): boolean {
-  // 规则 3（2026-11-28）：行动者不在这张图上 → 本图任何对象都不可交互
+function interactionAllowed(rowNo: number | null, colNo: number | null,
+                            targetMapId?: string | null): boolean {
+  // 规则 3（2026-11-28）：行动者 / 目标**当前所在地图**不是桌面这张图 → 不可交互
   //（切到别的图只能查看；后端同样回 40949）。
-  // 规则 3（2026-11-28）：行动者**当前所在地图**不是桌面这张图 → 本图对象全不可交互。
-  // 用 `/board` 新增的 `characters[].mapId` 判（切图后行动者仍在原图，四类动作都不可选）。
   const actorChar = panelActor.value
   const boardMapId = board.value?.mapId
-  if (actorChar?.mapId && boardMapId && actorChar.mapId !== boardMapId) {
-    return false
+  if (boardMapId) {
+    if (actorChar?.mapId && actorChar.mapId !== boardMapId) {
+      return false
+    }
+    // 目标在别的图：即使它在本图没有坐标，也不允许被选中。
+    if (targetMapId && targetMapId !== boardMapId) {
+      return false
+    }
   }
   // 目标没有位置行 → 判不了不判（与后端同口径；跨图由后端按「别的图有 ON_MAP」判定）。
   if (rowNo === null || colNo === null) {
@@ -1635,7 +1643,7 @@ const itemTargetCandidates = computed<TargetCandidate[]>(() => {
   // `?? 1` 只在 null / undefined 生效：定义读不到才按「空 = 1」，0 必须原样进过滤
   const range = itemUseRange.value ?? 1
   return targetPool.value.filter(
-    (char) => withinRange(char, range) && interactionAllowed(char.rowNo, char.colNo)
+    (char) => withinRange(char, range) && interactionAllowed(char.rowNo, char.colNo, char.mapId)
   )
 })
 
@@ -1647,7 +1655,7 @@ const skillTargetCandidates = computed<TargetCandidate[]>(() => {
   // 同上：`?? 1` 只在 null / undefined 生效，0 原样进过滤
   const range = skillUseRange.value ?? 1
   return targetPool.value.filter(
-    (char) => withinRange(char, range) && interactionAllowed(char.rowNo, char.colNo)
+    (char) => withinRange(char, range) && interactionAllowed(char.rowNo, char.colNo, char.mapId)
   )
 })
 
@@ -1663,7 +1671,7 @@ const sayTargetCandidates = computed<TargetCandidate[]>(() => {
     (char) =>
       char.campaignCharacterId !== selfId &&
       withinRange(char, 1) &&
-      interactionAllowed(char.rowNo, char.colNo)
+      interactionAllowed(char.rowNo, char.colNo, char.mapId)
   )
 })
 
@@ -1690,7 +1698,8 @@ const attackPool = computed<TargetCandidate[]>(() => {
       campaignCharacterId: c.campaignCharacterId,
       characterName: c.characterName,
       rowNo: c.rowNo,
-      colNo: c.colNo
+      colNo: c.colNo,
+      mapId: c.mapId ?? null
     }))
 })
 
@@ -1702,7 +1711,7 @@ const attackTargetCandidates = computed<TargetCandidate[]>(() => {
     (char) =>
       char.campaignCharacterId !== selfId &&
       withinRange(char, range) &&
-      interactionAllowed(char.rowNo, char.colNo)
+      interactionAllowed(char.rowNo, char.colNo, char.mapId)
   )
 })
 
