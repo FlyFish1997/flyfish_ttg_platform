@@ -554,6 +554,25 @@ const panelBoardCharacter = computed<CampaignBoardCharacterView | null>(() => {
   return characters.value.find((char) => char.characterId === id) ?? null
 })
 
+/**
+ * 战役内 **NPC 卡**的战役角色行 ID（批次 138 / D161 续，契约 §130.5 展示口径）。
+ *
+ * 用途：把「当前查看角色」的 `campaignCharacterId` 传给下面的**物品 / 天赋技能 / 状态**三块，
+ * 让它们在**战役内 NPC 卡**上读该战役的**镜像副本**（NPC 卡在战役内会变的那份：物品被用掉 /
+ * 技能消耗扣数量、角色状态随回合递减），而不是实际卡。
+ *
+ * 取值来源 = {@link panelBoardCharacter}（店家模式 = 标题栏「查看角色」选中的 `/board` 行；
+ * 玩家模式 = 自己那张卡按 `characterId` 匹配到的 `/board` 行），判据是 `characterKind === 'NPC'`。
+ * **玩家卡（玩家看自己的卡、店家查看玩家卡）与战役外 → `null`**：面板据此读实际卡（旧行为）。
+ */
+const viewedNpcCampaignCharacterId = computed<string | null>(() => {
+  const card = panelBoardCharacter.value
+  if (!card?.campaignCharacterId || card.characterKind !== 'NPC') {
+    return null
+  }
+  return card.campaignCharacterId
+})
+
 // ---------- 派生 ----------
 
 const battle = computed(() => board.value?.battle ?? null)
@@ -5038,6 +5057,7 @@ const actionLogEmptyText = computed(() => {
               :key="panelReloadKey"
               :character-id="panelCharacter.id"
               :character-name="panelCharacter.name"
+              :campaign-character-id="viewedNpcCampaignCharacterId"
             />
           </el-tab-pane>
           <el-tab-pane label="状态" name="state">
@@ -5053,6 +5073,7 @@ const actionLogEmptyText = computed(() => {
               :map-id="board?.mapId ?? null"
               :board-character="panelBoardCharacter"
               :campaign-id="campaignId"
+              :campaign-character-id="viewedNpcCampaignCharacterId"
               :growth-locked-reason="growthLockedReason"
               @changed="loadBoard"
             />
@@ -5076,6 +5097,7 @@ const actionLogEmptyText = computed(() => {
               :key="panelReloadKey"
               :character-id="panelCharacter.id"
               :character-name="panelCharacter.name"
+              :campaign-character-id="viewedNpcCampaignCharacterId"
             />
           </el-tab-pane>
           <!--
@@ -5097,6 +5119,7 @@ const actionLogEmptyText = computed(() => {
               :character-name="panelCharacter.name ?? undefined"
               :character-kind="panelBoardCharacter?.characterKind ?? (isPlayerMode ? 'PLAYER' : 'NPC')"
               :campaign-id="campaignId"
+              :campaign-character-id="viewedNpcCampaignCharacterId"
               @changed="loadBoard"
             />
           </el-tab-pane>
@@ -5298,6 +5321,7 @@ const actionLogEmptyText = computed(() => {
         :character-name="panelCharacter.name ?? undefined"
         character-kind="PLAYER"
         :campaign-id="campaignId"
+        :campaign-character-id="viewedNpcCampaignCharacterId"
         @changed="onManagedItemsChanged"
       />
     </el-dialog>

@@ -66,8 +66,15 @@ const props = defineProps<{
    * → `40960`（那里的按钮本来就禁用）。
    */
   campaignId?: string
-  /** 固定战役时，**施放者**在本战役的角色卡行 ID（战役内端点要用它）。 */
-  campaignCharacterId?: string
+  /**
+   * 本战役**角色行 ID**（缺省 / `null` = 不在战役内）。两个用途：
+   * 1. 战役内端点的**施放者卡**；
+   * 2. （批次 138 / D161 续，契约 §130.5）**战役内 NPC 卡**读本面板时带它 → 读该战役的
+   *    **天赋 / 技能镜像副本**（战役内会变的那份）；不传 = 读实际卡（旧行为）。
+   *
+   * 只有战役内的 NPC 卡才由调用方传；玩家卡 / 战役外一律 `null`（读实际卡）。
+   */
+  campaignCharacterId?: string | null
   /** 固定战役的战役名（只用于目标下拉文案，可缺省）。 */
   campaignName?: string
 }>()
@@ -229,11 +236,17 @@ function openSkill(row: CharacterSkillView): void {
 
 // ---------- 读 ----------
 
+/**
+ * 战役镜像读的角色行 ID（批次 138 / D161 续）：`null` = 读实际卡（玩家卡 / 战役外，旧行为）。
+ * 只有战役内的 NPC 卡由调用方传非空值；写接口（授予 / 解除 / 刷新）本批不变。
+ */
+const mirrorCampaignCharacterId = computed(() => props.campaignCharacterId ?? null)
+
 async function load(): Promise<void> {
   loading.value = true
   errorText.value = ''
   try {
-    data.value = await characterAbilityApi.get(props.characterId)
+    data.value = await characterAbilityApi.get(props.characterId, mirrorCampaignCharacterId.value)
   } catch (e) {
     data.value = null
     errorText.value = errText(e)

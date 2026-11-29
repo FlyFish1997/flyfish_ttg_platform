@@ -26,6 +26,8 @@ const props = defineProps<{
   characterId: string | null
   /** 角色名（面板标题用）。 */
   characterName: string | null
+  /** （批次 138 / D161 续）战役内 NPC 卡：读镜像副本的持有行；玩家卡 / 战役外传空。 */
+  campaignCharacterId?: string | null
 }>()
 
 const rows = ref<CharacterItemView[]>([])
@@ -54,7 +56,7 @@ async function load(): Promise<void> {
   loading.value = true
   errorText.value = ''
   try {
-    const view = await characterItemApi.list(props.characterId)
+    const view = await characterItemApi.list(props.characterId, props.campaignCharacterId ?? null)
     rows.value = view?.items ?? []
   } catch (e) {
     rows.value = []

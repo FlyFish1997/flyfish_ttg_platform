@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -38,6 +39,11 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * 前缀与玩家卡 / 角色物品两条线共用 `/api/characters`：这是**卡主自己的东西**，
  * NPC 卡主是店家、玩家卡主是玩家，两类卡共用同一套规则（§37.3 权限末段）。
+ *
+ * <p><b>D161 续：战役内展示读镜像。</b>`GET /abilities` 与 `GET /effective-attrs` 多一个
+ * **可选**查询参数 `campaignCharacterId`（战役角色卡 id）：传了且该战役角色卡是启用中的
+ * NPC 镜像副本时，读副本表（实际卡不动）；不传 / 玩家卡 / 未镜像 / 副本不属于这张卡 → 行为与以前
+ * 完全一致。只加查询参数，不新增端点，`40406` / `40302` 口径不变。
  */
 @RestController
 @RequestMapping("/api/characters")
@@ -55,11 +61,19 @@ public class CharacterAbilityController {
         this.effectiveAttributeService = effectiveAttributeService;
     }
 
-    /** 能力面板：`{characterId, skillSlotLimit, equippedSkillCount, talents, skills}`。 */
+    /**
+     * 能力面板：`{characterId, skillSlotLimit, equippedSkillCount, talents, skills}`。
+     *
+     * <p>**D161 续：战役内展示读镜像**——可选 `campaignCharacterId`（战役角色卡 id）：
+     * 传了且该战役角色卡是启用中的 NPC 镜像副本 → 读天赋 / 技能副本表（行 id 返回副本的
+     * `source_character_talent_id` / `source_character_skill_id`）；否则走实际卡，行为不变。
+     */
     @GetMapping("/{characterId}/abilities")
     public ApiResponse<CharacterAbilityDtos.CharacterAbilitiesView> abilities(
-            @PathVariable String characterId) {
-        return ApiResponse.ok(characterAbilityService.abilities(characterId, CurrentUser.id()));
+            @PathVariable String characterId,
+            @RequestParam(value = "campaignCharacterId", required = false) String campaignCharacterId) {
+        return ApiResponse.ok(characterAbilityService.abilities(
+                characterId, CurrentUser.id(), campaignCharacterId));
     }
 
     /**
@@ -69,11 +83,17 @@ public class CharacterAbilityController {
      * （`PREPARING / ONGOING`）的店家 / 管理员；其它人 → `40302`，角色不可见 → `40406`
      * （判定复用契约 §39 的 {@code CharacterUseAccess}）。**只读、无副作用**；
      * 不含本场战斗增益（临时来源只体现在战斗公式里）。
+     *
+     * <p>**D161 续：战役内展示读镜像**——可选 `campaignCharacterId`：传了且该战役角色卡是
+     * 启用中的 NPC 镜像副本 → 基础五项与四路修正都读副本表（`characterId` 仍返回原角色卡 id）；
+     * 否则走实际卡，行为不变。
      */
     @GetMapping("/{characterId}/effective-attrs")
     public ApiResponse<EffectiveAttrsDtos.EffectiveAttrsView> effectiveAttrs(
-            @PathVariable String characterId) {
-        return ApiResponse.ok(effectiveAttributeService.view(characterId, CurrentUser.id()));
+            @PathVariable String characterId,
+            @RequestParam(value = "campaignCharacterId", required = false) String campaignCharacterId) {
+        return ApiResponse.ok(effectiveAttributeService.viewForCampaign(
+                characterId, campaignCharacterId, CurrentUser.id()));
     }
 
     /** 刷新同步：按种族 / 职业自带清单对齐（§37.4），返回与 GET 同一形状。 */

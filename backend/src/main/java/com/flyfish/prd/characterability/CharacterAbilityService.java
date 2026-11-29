@@ -23,6 +23,8 @@ import com.flyfish.prd.talent.TalentDtos;
 import com.flyfish.prd.talent.TalentService;
 import com.flyfish.prd.talent.TalentStatuses;
 import com.flyfish.prd.user.UserService;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -93,6 +95,11 @@ public class CharacterAbilityService {
      * 授予 / 禁用天赋、装配 / 拆下被动技能都会改变「常驻三路修正」→ 必须重算两列。
      */
     private final CharacterCapService capService;
+    /**
+     * 战役内展示读镜像（D161 续）用：四张副本表没有 JPA 实体，只能直接读表。
+     * 本类仍然只读（读副本行拼视图），写路径只走两个持有仓。
+     */
+    private final JdbcTemplate jdbc;
 
     public CharacterAbilityService(CharacterService characterService,
                                    CharacterTalentRepository characterTalentRepository,
@@ -103,7 +110,8 @@ public class CharacterAbilityService {
                                    ProfessionAbilityRepository professionAbilityRepository,
                                    ProfessionRepository professionRepository,
                                    AbilityGroupGate groupGate,
-                                   CharacterCapService capService) {
+                                   CharacterCapService capService,
+                                   JdbcTemplate jdbc) {
         this.characterService = characterService;
         this.characterTalentRepository = characterTalentRepository;
         this.characterSkillRepository = characterSkillRepository;
@@ -114,6 +122,7 @@ public class CharacterAbilityService {
         this.professionRepository = professionRepository;
         this.groupGate = groupGate;
         this.capService = capService;
+        this.jdbc = jdbc;
     }
 
     // ---------- 读 ----------
@@ -126,6 +135,35 @@ public class CharacterAbilityService {
     @Transactional(readOnly = true)
     public CharacterAbilityDtos.CharacterAbilitiesView abilities(String characterId, String userId) {
         return buildView(characterService.requireAbilityReadableByAnyKind(characterId, userId));
+    }
+
+    /**
+     * 能力面板（**战役内展示读镜像**，D161 续）：`campaignCharacterId`（战役角色卡 id）非空、
+     * 且它是**启用中的 NPC 镜像副本、副本归属这张卡**时，天赋 / 技能行改读
+     * `T_CAMPAIGN_CHARACTER_TALENT_SNAPSHOT` / `T_CAMPAIGN_CHARACTER_SKILL_SNAPSHOT`；
+     * 否则原样回 {@link #abilities(String, String)}——参数为空 / 玩家卡 / 未镜像 NPC /
+     * 副本不属于这张卡时，行为与以前完全一致（404 / 403 口径也完全不变）。
+     *
+     * <p>视图形状与 {@link #abilities(String, String)} 相同：`characterTalentId` /
+     * `characterSkillId` 取副本的 `source_character_talent_id` / `source_character_skill_id`，
+     * `status` 原样返回，行按 `created_at` 升序；定义按 `talent_id` / `skill_id` 查
+     * `T_TALENT` / `T_SKILL`（定义缺失时视图字段为 `null`，与实卡读口同一容错）；
+     * `skillSlotLimit` / `equippedSkillCount` 沿用实卡读口口径，`skippedSkills` 恒空列表。
+     *
+     * <p>判权沿用 {@link CharacterService#requireAbilityReadableByAnyKind}（与单参读口同一入口）。
+     */
+    @Transactional(readOnly = true)
+    public CharacterAbilityDtos.CharacterAbilitiesView abilities(String characterId, String userId,
+                                                                 String campaignCharacterId) {
+        // 判权沿用单参读口（卡主 / 该角色未结束战役的店家），副本参数不放宽也不收紧权限
+        CharacterEntity character = characterService.requireAbilityReadableByAnyKind(characterId, userId);
+
+        String campaignId = campaignCharacterId == null || campaignCharacterId.isBlank()
+                ? null : campaignCharacterId;
+        if (campaignId == null || !hasEnabledSnapshotOf(campaignId, characterId)) {
+            return abilities(characterId, userId);
+        }
+        return buildViewFromSnapshot(character, campaignId);
     }
 
     /**
@@ -519,6 +557,119 @@ public class CharacterAbilityService {
     private static List<String> distinctSkillIds(List<CharacterSkillEntity> rows) {
         return rows.stream().map(CharacterSkillEntity::getSkillId)
                 .filter(id -> id != null && !id.isBlank()).distinct().toList();
+    }
+
+    // ---------- 战役内读镜像（D161 续） ----------
+
+    /**
+     * 战役内能力面板：一次查两类副本行 + 一次批量读定义（与 {@link #buildRows} 同一做法，
+     * 不做 N+1），槽位上限 / 已授予数沿用 {@link #buildView} 的口径。
+     */
+    private CharacterAbilityDtos.CharacterAbilitiesView buildViewFromSnapshot(
+            CharacterEntity character, String campaignCharacterId) {
+        String characterId = character.getCharacterId();
+        // 副本行 join T_CAMPAIGN_CHARACTER 再校一次归属（归属真源是 cc.character_id）
+        List<SnapshotAbilityRow> talentRows = jdbc.query(
+                "select ct.source_character_talent_id as source_row_id,"
+                        + " ct.talent_id as definition_id, ct.source_type, ct.source_id, ct.status,"
+                        + " ct.created_at, ct.updated_at"
+                        + " from public.t_campaign_character_talent_snapshot ct"
+                        + " join public.t_campaign_character cc"
+                        + "   on cc.campaign_character_id = ct.campaign_character_id"
+                        + " where ct.campaign_character_id = ? and cc.character_id = ?"
+                        + " order by ct.created_at asc, ct.source_character_talent_id asc",
+                snapshotRowMapper(), campaignCharacterId, characterId);
+        List<SnapshotAbilityRow> skillRows = jdbc.query(
+                "select cs.source_character_skill_id as source_row_id,"
+                        + " cs.skill_id as definition_id, cs.source_type, cs.source_id, cs.status,"
+                        + " cs.created_at, cs.updated_at"
+                        + " from public.t_campaign_character_skill_snapshot cs"
+                        + " join public.t_campaign_character cc"
+                        + "   on cc.campaign_character_id = cs.campaign_character_id"
+                        + " where cs.campaign_character_id = ? and cc.character_id = ?"
+                        + " order by cs.created_at asc, cs.source_character_skill_id asc",
+                snapshotRowMapper(), campaignCharacterId, characterId);
+
+        Map<String, TalentDtos.TalentView> talentDefinitions =
+                talentService.viewsByIds(distinctSnapshotIds(talentRows));
+        Map<String, SkillDtos.SkillView> skillDefinitions =
+                skillService.viewsByIds(distinctSnapshotIds(skillRows));
+
+        List<CharacterAbilityDtos.CharacterTalentView> talents = talentRows.stream()
+                .map(row -> CharacterAbilityDtos.CharacterTalentView.of(
+                        transientTalentRow(row, characterId),
+                        talentDefinitions.get(row.definitionId())))
+                .toList();
+        List<CharacterAbilityDtos.CharacterSkillView> skills = skillRows.stream()
+                .map(row -> CharacterAbilityDtos.CharacterSkillView.of(
+                        transientSkillRow(row, characterId),
+                        skillDefinitions.get(row.definitionId())))
+                .toList();
+
+        // 装配计数与实卡读口同一口径：从行视图的 status 里数 EQUIPPED
+        long equippedSkillCount = skillRows.stream()
+                .filter(row -> SkillHoldStatuses.EQUIPPED.equals(row.status()))
+                .count();
+        return new CharacterAbilityDtos.CharacterAbilitiesView(
+                characterId, skillSlotLimit(character), (int) equippedSkillCount,
+                talents, skills, List.of());
+    }
+
+    /** 两类副本行共用同一个映射（select 里已把来源行 / 定义 id 别名成同名列）。 */
+    private static RowMapper<SnapshotAbilityRow> snapshotRowMapper() {
+        return (rs, rowNum) -> new SnapshotAbilityRow(
+                rs.getString("source_row_id"), rs.getString("definition_id"),
+                rs.getString("source_type"), rs.getString("source_id"), rs.getString("status"),
+                rs.getObject("created_at", LocalDateTime.class),
+                rs.getObject("updated_at", LocalDateTime.class));
+    }
+
+    private static List<String> distinctSnapshotIds(List<SnapshotAbilityRow> rows) {
+        return rows.stream().map(SnapshotAbilityRow::definitionId)
+                .filter(id -> id != null && !id.isBlank()).distinct().toList();
+    }
+
+    /**
+     * 把副本行拼成**内存里的** {@link CharacterTalentEntity}：只为复用
+     * {@link CharacterAbilityDtos.CharacterTalentView#of} 的展示口径（定义缺失容错 / 默认图标），
+     * **不落库、不回写**——它从未被 JPA 托管，只是视图构造的原料。
+     */
+    private static CharacterTalentEntity transientTalentRow(SnapshotAbilityRow row, String characterId) {
+        CharacterTalentEntity transientRow = CharacterTalentEntity.create(
+                row.sourceRowId(), row.createdAt(), characterId, row.definitionId(),
+                row.sourceType(), row.sourceId(), row.status());
+        transientRow.setUpdatedAt(row.updatedAt());
+        return transientRow;
+    }
+
+    /** 技能副本行同理（复用 {@link CharacterAbilityDtos.CharacterSkillView#of}，不落库）。 */
+    private static CharacterSkillEntity transientSkillRow(SnapshotAbilityRow row, String characterId) {
+        CharacterSkillEntity transientRow = CharacterSkillEntity.create(
+                row.sourceRowId(), row.createdAt(), characterId, row.definitionId(),
+                row.sourceType(), row.sourceId(), row.status());
+        transientRow.setUpdatedAt(row.updatedAt());
+        return transientRow;
+    }
+
+    /**
+     * 一份**启用中的镜像副本**（`T_CAMPAIGN_CHARACTER_SNAPSHOT`）是否**归属这张实际卡**（D161 续）：
+     * 归属真源是 `T_CAMPAIGN_CHARACTER.character_id`，副本表只按 `campaign_character_id` 关联。
+     * 玩家卡没有副本行（镜像只给 NPC 卡），所以这条同时就是「是不是 NPC 镜像」的开关。
+     */
+    private boolean hasEnabledSnapshotOf(String campaignCharacterId, String characterId) {
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_character_snapshot s"
+                        + " join public.t_campaign_character cc"
+                        + "   on cc.campaign_character_id = s.campaign_character_id"
+                        + " where s.campaign_character_id = ? and s.status = ? and cc.character_id = ?",
+                Integer.class, campaignCharacterId, "ENABLED", characterId);
+        return count != null && count > 0;
+    }
+
+    /** 一行天赋 / 技能副本（D161 续；status 原样返回，定义 id 可能为空的历史坏行也不在这里过滤）。 */
+    private record SnapshotAbilityRow(String sourceRowId, String definitionId, String sourceType,
+                                      String sourceId, String status,
+                                      LocalDateTime createdAt, LocalDateTime updatedAt) {
     }
 
     /** 单行回显用的定义视图（定义物理缺失时返回 null，由 DTO 出 null 字段而不是 500）。 */

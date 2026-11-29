@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -34,6 +35,12 @@ import org.springframework.web.bind.annotation.RestController;
  * （§5.4 第 4 条）。路径末段不同（`/{characterId}/items` vs `/{characterId}`），路由不冲突。
  *
  * 玩家卡本批**没有界面**，但接口已可用（§26.5 / §26.7）——所以这里不区分卡类别。
+ *
+ * <p><b>D161 续：战役内展示读镜像。</b>读取列表多一个**可选**查询参数
+ * `campaignCharacterId`（战役角色卡 id）：传了且该战役角色卡是**启用中的 NPC 镜像副本**时，
+ * 列表改读 `T_CAMPAIGN_CHARACTER_ITEM_SNAPSHOT`（镜像副本，实际卡不动）；
+ * 不传 / 玩家卡 / 未镜像 / 副本不属于这张卡 → 行为与以前完全一致。
+ * 只加查询参数，不新增端点，404 / 403 口径不变。
  */
 @RestController
 @RequestMapping("/api/characters")
@@ -48,10 +55,19 @@ public class CharacterItemController {
         this.itemUseService = itemUseService;
     }
 
-    /** 持有列表 + 汇总 `{ backpackCapacity, looseVolume }`。非卡主 → `40406`（不可见）。 */
+    /**
+     * 持有列表 + 汇总 `{ backpackCapacity, looseVolume }`。非卡主 → `40406`（不可见）。
+     *
+     * <p>**D161 续：战役内展示读镜像**——可选 `campaignCharacterId`（战役角色卡 id）：
+     * 传了且该战役角色卡是启用中的 NPC 镜像副本 → 读物品副本表（`characterItemId` 返回
+     * 副本的 `source_character_item_id`，前端后续动作按它映射）；否则走实际卡，行为不变。
+     */
     @GetMapping("/{characterId}/items")
-    public ApiResponse<ItemDtos.CharacterItemsView> list(@PathVariable String characterId) {
-        return ApiResponse.ok(characterItemService.list(characterId, CurrentUser.id()));
+    public ApiResponse<ItemDtos.CharacterItemsView> list(
+            @PathVariable String characterId,
+            @RequestParam(value = "campaignCharacterId", required = false) String campaignCharacterId) {
+        return ApiResponse.ok(characterItemService.list(
+                characterId, CurrentUser.id(), campaignCharacterId));
     }
 
     /** 加物品 `{ itemId, quantity }`：新行一律散放，装备是另一个动作。 */

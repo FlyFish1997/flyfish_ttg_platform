@@ -66,6 +66,14 @@ const props = defineProps<{
    */
   campaignId?: string | null
   /**
+   * （批次 138 / D161 续，契约 §130.5 展示口径）父层给的**本战役角色行 ID**（可缺省）。
+   *
+   * 读有效属性时，若正在看的是**战役内 NPC 卡**，带上它就读该战役的**镜像副本**
+   * （NPC 卡在战役内会变的那份，物品 / 状态都动不了实际卡）；玩家卡 / 战役外不带 = 读实际卡。
+   * 缺省时按 {@link activeBoardCharacter} 的 `campaignCharacterId` 推导——两条路都过同一道 NPC 判据。
+   */
+  campaignCharacterId?: string | null
+  /**
    * **禁用「升级 / 加点」的原因**（空串 = 可操作）。
    *
    * （批次 126 / 契约 §119）店家把「查看角色」切到**玩家卡**时，成长归卡主：店家只能看。
@@ -104,6 +112,23 @@ const activeBoardCharacter = computed<CampaignBoardCharacterView | null>(
 const activeCharacterId = computed(
   () => activeBoardCharacter.value?.characterId ?? props.characterId ?? null
 )
+
+/**
+ * 战役内 **NPC 卡**的战役角色行 ID（批次 138 / D161 续，契约 §130.5 展示口径）：
+ * 有效属性要读本战役的**镜像副本**，而不是实际卡。
+ *
+ * 判据只有一条：正在看的卡是**战役内 NPC 卡**（`boardCharacter.characterKind === 'NPC'`
+ * 且有 `campaignCharacterId`）才传；**玩家卡**（含店家查看玩家卡）与战役外一律 `null`
+ * = 读实际卡（旧行为，一字不改）。父层显式给的 `campaignCharacterId` 也要过同一道判据，
+ * 避免调用方误把玩家卡的行 ID 传下来。
+ */
+const mirrorCampaignCharacterId = computed<string | null>(() => {
+  const card = activeBoardCharacter.value
+  if (card?.characterKind !== 'NPC') {
+    return null
+  }
+  return card.campaignCharacterId ?? props.campaignCharacterId ?? null
+})
 
 // ---------- （契约 §81 / 批次 84；§98.3 抽公共实现）：升级与属性点 ----------
 //
@@ -412,7 +437,8 @@ async function load(): Promise<void> {
   loading.value = true
   errorText.value = ''
   try {
-    attrs.value = await characterApi.effectiveAttrs(characterId)
+    // 战役内 NPC 卡读**镜像副本**（批次 138）；玩家卡 / 战役外 mirror 为 null → 读实际卡（旧行为）。
+    attrs.value = await characterApi.effectiveAttrs(characterId, mirrorCampaignCharacterId.value)
   } catch (e) {
     attrs.value = null
     errorText.value =
@@ -435,7 +461,11 @@ async function load(): Promise<void> {
   }
 }
 
-watch(() => [activeCharacterId.value, props.mapId], () => void load(), { immediate: true })
+watch(
+  () => [activeCharacterId.value, mirrorCampaignCharacterId.value, props.mapId],
+  () => void load(),
+  { immediate: true }
+)
 
 /**
  * 状态面板头部「刷新」（批次 84 补）：**先重拉本页有效属性，再让父层重拉 `/board`**。

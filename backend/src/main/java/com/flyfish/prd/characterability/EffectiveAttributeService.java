@@ -1,5 +1,6 @@
 package com.flyfish.prd.characterability;
 
+import com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader;
 import com.flyfish.prd.character.CharacterCapModifierSource;
 import com.flyfish.prd.character.CharacterUseAccess;
 import com.flyfish.prd.item.AttrOwnerTypes;
@@ -89,10 +90,18 @@ public class EffectiveAttributeService implements CharacterCapModifierSource {
 
     private final JdbcTemplate jdbc;
     private final CharacterUseAccess characterUseAccess;
+    /**
+     * 战役镜像的**唯一读口**（D161 续）：基础五项在副本表里「精神属性」叫 `spirit_attr`
+     * （`spirit` 是当前精神值），这个映射只在 Reader 里有一份，战斗内展示面板用它取 base，
+     * 不在这里再写一遍列名映射。
+     */
+    private final CampaignSnapshotReader campaignSnapshotReader;
 
-    public EffectiveAttributeService(JdbcTemplate jdbc, CharacterUseAccess characterUseAccess) {
+    public EffectiveAttributeService(JdbcTemplate jdbc, CharacterUseAccess characterUseAccess,
+                                     CampaignSnapshotReader campaignSnapshotReader) {
         this.jdbc = jdbc;
         this.characterUseAccess = characterUseAccess;
+        this.campaignSnapshotReader = campaignSnapshotReader;
     }
 
     /**
@@ -118,6 +127,41 @@ public class EffectiveAttributeService implements CharacterCapModifierSource {
         characterUseAccess.requireUsable(characterId, viewerId, "查看");   // 40406 / 40302
         EffectiveAttrsDtos.AttrValues base = baseAttributes(characterId);
         List<Modifier> rows = modifiers(characterId);
+        return new EffectiveAttrsDtos.EffectiveAttrsView(
+                characterId,
+                base,
+                rows.stream()
+                        .map(row -> new EffectiveAttrsDtos.EffectiveAttrModifierView(
+                                row.sourceType(), row.sourceId(), row.sourceName(),
+                                row.attrCode(), row.value(), row.remainingRounds()))
+                        .toList(),
+                base.plus(sums(rows)));
+    }
+
+    /**
+     * 角色卡有效属性（**战役内展示读镜像**，D161 续）：`campaignCharacterId`（战役角色卡 id）非空、
+     * 且它是**启用中的 NPC 镜像副本、副本归属这张卡**时，基础五项取
+     * `T_CAMPAIGN_CHARACTER_SNAPSHOT` 的 strength / constitution / spirit_attr / agility / charm
+     * （空按 0），四路修正取副本表（天赋 / 被动技能 / 物品 / 角色状态，与
+     * {@link #residentSumsForCampaign} 同一份明细）；否则原样回 {@link #view(String, String)}——
+     * 参数为空 / 玩家卡 / 未镜像 NPC / 副本不属于这张卡时，行为与以前完全一致。
+     *
+     * <p>返回仍是 {@link EffectiveAttrsDtos.EffectiveAttrsView}：`characterId` 填**原角色卡 id**
+     * （前端上下文不变），`effective = base + Σmodifiers`（不封顶、不取整，与实卡读口同一口径）。
+     *
+     * <p>权限沿用 {@link CharacterUseAccess#requireUsable}（与 {@link #view} 同一入口），
+     * 副本参数不放宽也不收紧 404 / 403。
+     */
+    @Transactional(readOnly = true)
+    public EffectiveAttrsDtos.EffectiveAttrsView viewForCampaign(String characterId,
+                                                                 String campaignCharacterId,
+                                                                 String viewerId) {
+        characterUseAccess.requireUsable(characterId, viewerId, "查看");   // 40406 / 40302
+        if (isBlank(campaignCharacterId) || !hasEnabledSnapshotOf(campaignCharacterId, characterId)) {
+            return view(characterId, viewerId);
+        }
+        EffectiveAttrsDtos.AttrValues base = campaignBaseAttributes(campaignCharacterId);
+        List<Modifier> rows = campaignModifiers(campaignCharacterId);
         return new EffectiveAttrsDtos.EffectiveAttrsView(
                 characterId,
                 base,
@@ -223,14 +267,7 @@ public class EffectiveAttributeService implements CharacterCapModifierSource {
         if (isBlank(campaignCharacterId) || !hasCampaignSnapshot(campaignCharacterId)) {
             return residentSums(characterId);
         }
-        List<Modifier> rows = new ArrayList<>();
-        rows.addAll(talentSnapshotModifiers(campaignCharacterId));
-        rows.addAll(passiveSkillSnapshotModifiers(campaignCharacterId));
-        rows.addAll(itemSnapshotModifiers(campaignCharacterId));
-        rows.addAll(stateSnapshotModifiers(campaignCharacterId));
-        rows.removeIf(row -> row.value() == 0);
-        rows.sort(MODIFIER_ORDER);
-        return sums(rows);
+        return sums(campaignModifiers(campaignCharacterId));
     }
 
     /** 战役内**常驻三路**之和（不含角色状态；体力上限推导用，D161）。 */
@@ -261,6 +298,53 @@ public class EffectiveAttributeService implements CharacterCapModifierSource {
                         + " where campaign_character_id = ? and status = ?",
                 Integer.class, campaignCharacterId, "ENABLED");
         return count != null && count > 0;
+    }
+
+    /**
+     * 一份**启用中的镜像副本**（`T_CAMPAIGN_CHARACTER_SNAPSHOT`）是否**归属这张实际卡**（D161 续）：
+     * 归属真源是 `T_CAMPAIGN_CHARACTER.character_id`，副本表只按 `campaign_character_id` 关联。
+     * 玩家卡没有副本行（镜像只给 NPC 卡），所以这条同时就是「是不是 NPC 镜像」的开关。
+     */
+    private boolean hasEnabledSnapshotOf(String campaignCharacterId, String characterId) {
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_character_snapshot s"
+                        + " join public.t_campaign_character cc"
+                        + "   on cc.campaign_character_id = s.campaign_character_id"
+                        + " where s.campaign_character_id = ? and s.status = ? and cc.character_id = ?",
+                Integer.class, campaignCharacterId, "ENABLED", characterId);
+        return count != null && count > 0;
+    }
+
+    /**
+     * 副本行的基础五项（D161 续）：复用 {@link CampaignSnapshotReader} 的生效卡面读数——
+     * 副本表的「精神属性」列叫 `spirit_attr`（`spirit` 是当前精神值），这个映射只在 Reader 里有一份；
+     * 空值按 0、读不到时全 0。
+     */
+    private EffectiveAttrsDtos.AttrValues campaignBaseAttributes(String campaignCharacterId) {
+        CampaignSnapshotReader.EffectiveStats stats =
+                campaignSnapshotReader.statsOf(campaignCharacterId);
+        if (stats == null) {
+            return EffectiveAttrsDtos.AttrValues.ZERO;
+        }
+        return new EffectiveAttrsDtos.AttrValues(
+                stats.strength(), stats.constitution(), stats.spirit(),
+                stats.agility(), stats.charm());
+    }
+
+    /**
+     * 副本侧四路明细（D161 续）：天赋 / 被动技能 / 物品 / 角色状态，`value = 0` 过滤 +
+     * {@link #MODIFIER_ORDER} 排序——与实卡 {@link #modifiers(String)} 同一口径。
+     * 战役内求和与 `viewForCampaign` 的明细共用这一份，不各拼一遍。
+     */
+    private List<Modifier> campaignModifiers(String campaignCharacterId) {
+        List<Modifier> rows = new ArrayList<>();
+        rows.addAll(talentSnapshotModifiers(campaignCharacterId));
+        rows.addAll(passiveSkillSnapshotModifiers(campaignCharacterId));
+        rows.addAll(itemSnapshotModifiers(campaignCharacterId));
+        rows.addAll(stateSnapshotModifiers(campaignCharacterId));
+        rows.removeIf(row -> row.value() == 0);
+        rows.sort(MODIFIER_ORDER);
+        return rows;
     }
 
     // ---------- 副本侧四路 SQL（与实际卡四路逐条对应，只换表与过滤列） ----------

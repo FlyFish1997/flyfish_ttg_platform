@@ -924,9 +924,16 @@ export const characterApi = {
    *
    * 路径是 `/api/characters/...`：**NPC 卡与玩家卡同一套**（与 `characterAbilityApi` 同口径，
    * NPC 卡主 = 店家），所以放在这里而不是 `npcApi` 里。
+   *
+   * （批次 138 / D161 续，契约 §130.5 展示口径）可选第二参 `campaignCharacterId` = **本战役角色行 ID**：
+   * 传了就按该战役的**镜像副本**取数（NPC 卡在战役内会变的那份），不传 = 旧行为（实际卡）；
+   * 参数由 {@link withCampaignCharacterId} 拼查询串，返回形状不变。
+   * **只有战役内的 NPC 卡才该传**（玩家卡 / 战役外一律不传，读实际卡）。
    */
-  effectiveAttrs: (characterId: string) =>
-    http.get<EffectiveAttrsView>(`/api/characters/${characterId}/effective-attrs`),
+  effectiveAttrs: (characterId: string, campaignCharacterId?: string | null) =>
+    http.get<EffectiveAttrsView>(
+      withCampaignCharacterId(`/api/characters/${characterId}/effective-attrs`, campaignCharacterId)
+    ),
 
   update: (
     characterId: string,
@@ -1756,9 +1763,35 @@ function withCampaign(path: string, campaignId?: string): string {
   return `${path}${sep}campaignId=${encodeURIComponent(campaignId)}`
 }
 
+/**
+ * **战役镜像读**的上下文（批次 138 / D161 续，契约 §130.5 展示口径）。
+ *
+ * `campaignCharacterId` = **本战役角色行 ID**：只读端点（物品列表 / 天赋技能 / 有效属性）
+ * 带上它就按该战役的**镜像副本**取数（NPC 卡在战役内会变的那份），不带 = 旧行为（实际卡）。
+ * 只用于**战役内的 NPC 卡**；玩家卡与战役外一律不带。
+ * （写接口的战役上下文是 {@link withCampaign}，两者不是一回事，别混用。）
+ * 参数是**查询参数**，不改变返回形状。
+ */
+function withCampaignCharacterId(path: string, campaignCharacterId?: string | null): string {
+  if (!campaignCharacterId) {
+    return path
+  }
+  const sep = path.includes('?') ? '&' : '?'
+  return `${path}${sep}campaignCharacterId=${encodeURIComponent(campaignCharacterId)}`
+}
+
 export const characterItemApi = {
-  /** 持有列表 + 汇总（汇总由后端算：`backpackCapacity` / `looseVolume`）。 */
-  list: (characterId: string) => http.get<CharacterItemsView>(`/api/characters/${characterId}/items`),
+  /**
+   * 持有列表 + 汇总（汇总由后端算：`backpackCapacity` / `looseVolume`）。
+   *
+   * （批次 138 / D161 续，契约 §130.5）可选第二参 `campaignCharacterId` = 本战役角色行 ID：
+   * 传了就读该战役的**物品镜像副本**（战役内 NPC 卡的持有行），不传 = 旧行为（实际卡）。
+   * 只有战役内的 NPC 卡才该传；写接口（加 / 装备 / 卸下 / 移除 / 使用）本批不变。
+   */
+  list: (characterId: string, campaignCharacterId?: string | null) =>
+    http.get<CharacterItemsView>(
+      withCampaignCharacterId(`/api/characters/${characterId}/items`, campaignCharacterId)
+    ),
 
   /**
    * 加物品：新加的行**一律散放**（`equipSlot = null`）。校验顺序见契约 §26.3（`40013` / `40014` 等）。
@@ -1841,9 +1874,14 @@ export const characterAbilityApi = {
   /**
    * 面板读：`{characterId, skillSlotLimit, equippedSkillCount, talents, skills, skippedSkills}`（行按 `createdAt` 升序；
    * `skippedSkills` 只有 refresh 会填，这里恒空数组）。
+   *
+   * （批次 138 / D161 续，契约 §130.5）可选第二参 `campaignCharacterId` = 本战役角色行 ID：
+   * 传了就读该战役的**天赋 / 技能镜像副本**，不传 = 旧行为（实际卡）；只有战役内的 NPC 卡才该传。
    */
-  get: (characterId: string) =>
-    http.get<CharacterAbilitiesView>(`/api/characters/${characterId}/abilities`),
+  get: (characterId: string, campaignCharacterId?: string | null) =>
+    http.get<CharacterAbilitiesView>(
+      withCampaignCharacterId(`/api/characters/${characterId}/abilities`, campaignCharacterId)
+    ),
 
   /**
    * 授予天赋：定义必须启用（否则 `40000`）；**当前已授予** → `40934`；

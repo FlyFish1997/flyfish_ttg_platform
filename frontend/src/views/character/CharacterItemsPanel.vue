@@ -62,8 +62,15 @@ const props = defineProps<{
    * 服务端才放行；战役外的管理界面（「我的角色卡」）不传 → `40960`，且那里的按钮本来就禁用。
    */
   campaignId?: string
-  /** 固定战役时，**消耗物品的施放者卡**在本战役的角色卡行 ID（战役内端点要用它）。 */
-  campaignCharacterId?: string
+  /**
+   * 本战役**角色行 ID**（缺省 / `null` = 不在战役内）。两个用途：
+   * 1. 战役内端点的**施放者卡**；
+   * 2. （批次 138 / D161 续，契约 §130.5）**战役内 NPC 卡**读列表时带它 → 读该战役的
+   *    **物品镜像副本**（战役内会变的那份）；不传 = 读实际卡（旧行为）。
+   *
+   * 只有战役内的 NPC 卡才由调用方传；玩家卡 / 战役外一律 `null`（读实际卡）。
+   */
+  campaignCharacterId?: string | null
   /** 固定战役的战役名（只用于目标下拉文案，可缺省）。 */
   campaignName?: string
 }>()
@@ -216,11 +223,17 @@ async function loadEnabledItems(): Promise<void> {
   }
 }
 
+/**
+ * 战役镜像读的角色行 ID（批次 138 / D161 续）：`null` = 读实际卡（玩家卡 / 战役外，旧行为）。
+ * 只有战役内的 NPC 卡由调用方传非空值。
+ */
+const mirrorCampaignCharacterId = computed(() => props.campaignCharacterId ?? null)
+
 async function load(): Promise<void> {
   loading.value = true
   errorText.value = ''
   try {
-    data.value = await characterItemApi.list(props.characterId)
+    data.value = await characterItemApi.list(props.characterId, mirrorCampaignCharacterId.value)
   } catch (e) {
     data.value = null
     errorText.value = errText(e)

@@ -629,6 +629,69 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
                 + " where character_item_id = ?", String.class, itemRowId))
                 .as("实际卡已移除，战役内仍按副本可用，证明读的是副本").isEqualTo("REMOVED");
     }
+    /**
+     * （批次 138 / D161 续）战役内**展示面板**对 NPC 卡读镜像：物品 / 天赋技能 / 有效属性。
+     * 三个只读端点在不传 campaignCharacterId 时仍读实际卡（旧行为）。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void campaignPanelsReadSnapshotForNpc() {
+        World world = newWorld("panels");
+        String npc = newNpcCard(world.token(), "面板镜像NPC");
+        LocalDateTime now = LocalDateTime.now();
+        String talentId = newId("tal");
+        String skillId = newId("skl");
+        String itemId = newId("itm");
+        String talentRowId = newId("ct");
+        String skillRowId = newId("cs");
+        String itemRowId = newId("ci");
+        jdbc.update("insert into public.t_talent (talent_id, talent_name, status, created_at, updated_at)"
+                + " values (?, ?, 'ENABLED', ?, ?)", talentId, "面板天赋_" + talentId, now, now);
+        jdbc.update("insert into public.t_character_talent (character_talent_id, character_id, talent_id,"
+                + " source_type, source_id, status, created_at, updated_at)"
+                + " values (?, ?, ?, 'MANUAL', null, 'EFFECTIVE', ?, ?)",
+                talentRowId, npc, talentId, now, now);
+        jdbc.update("insert into public.t_skill (skill_id, skill_name, status, created_at, updated_at)"
+                + " values (?, ?, 'ENABLED', ?, ?)", skillId, "面板技能_" + skillId, now, now);
+        jdbc.update("insert into public.t_character_skill (character_skill_id, character_id, skill_id,"
+                + " status, created_at, updated_at) values (?, ?, ?, 'EQUIPPED', ?, ?)",
+                skillRowId, npc, skillId, now, now);
+        jdbc.update("insert into public.t_item (item_id, item_name, item_type, volume, status,"
+                + " created_at, updated_at) values (?, ?, 'CONSUMABLE', 1, 'ENABLED', ?, ?)",
+                itemId, "面板物品_" + itemId, now, now);
+        jdbc.update("insert into public.t_character_item (character_item_id, character_id, item_id,"
+                + " equip_slot, quantity, status, created_at, updated_at)"
+                + " values (?, ?, ?, null, 2, 'HELD', ?, ?)", itemRowId, npc, itemId, now, now);
+
+        String ccid = ccidOf(addCardOk(world.token(), world.campaignId(), npc));
+        // 副本力量 7、实际力量 0；拉卡后把实际卡物品移除、技能解除——展示仍看副本
+        jdbc.update("update public.t_campaign_character_snapshot set strength = 7 where campaign_character_id = ?", ccid);
+        jdbc.update("update public.t_character_item set status = 'REMOVED' where character_item_id = ?", itemRowId);
+        jdbc.update("update public.t_character_skill set status = 'UNEQUIPPED' where character_skill_id = ?", skillRowId);
+
+        Map<String, Object> items = data(get("/api/characters/" + npc + "/items?campaignCharacterId=" + ccid,
+                world.token()));
+        List<Map<String, Object>> itemRows = (List<Map<String, Object>>) items.get("items");
+        assertThat(itemRows).as("物品面板读副本").hasSize(1);
+        assertThat(itemRows.get(0).get("characterItemId")).as("返回来源持有行 id").isEqualTo(itemRowId);
+        assertThat(((Number) itemRows.get(0).get("quantity")).intValue()).isEqualTo(2);
+
+        Map<String, Object> abilities = data(get("/api/characters/" + npc + "/abilities?campaignCharacterId=" + ccid,
+                world.token()));
+        assertThat((List<Object>) abilities.get("talents")).as("天赋读副本").hasSize(1);
+        assertThat((List<Object>) abilities.get("skills")).as("技能读副本").hasSize(1);
+
+        Map<String, Object> attrs = data(get(
+                "/api/characters/" + npc + "/effective-attrs?campaignCharacterId=" + ccid, world.token()));
+        Map<String, Object> base = (Map<String, Object>) attrs.get("base");
+        assertThat(((Number) base.get("strength")).intValue()).as("基础五项读副本").isEqualTo(7);
+        assertThat(jdbc.queryForObject("select coalesce(strength, 0) from public.t_character"
+                + " where character_id = ?", Integer.class, npc)).as("实际卡未变").isZero();
+
+        // 不带参数 = 旧行为（实际卡）：物品已移除 → 空
+        Map<String, Object> actualItems = data(get("/api/characters/" + npc + "/items", world.token()));
+        assertThat((List<Object>) actualItems.get("items")).as("不传参数仍读实际卡").isEmpty();
+    }
     // ==================== 夹具 ====================
 
     /** 「店家 + 已发布双章剧本 + 两个战役（同剧本）+ 第 1 章地图」+ 可选玩家。 */

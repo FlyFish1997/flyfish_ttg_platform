@@ -18,6 +18,8 @@ import EquippedSlotsPanel from '../item/EquippedSlotsPanel.vue'
 const props = defineProps<{
   characterId: string | null
   characterName: string | null
+  /** （批次 138 / D161 续）战役内 NPC 卡：读镜像副本的持有行；玩家卡 / 战役外传空。 */
+  campaignCharacterId?: string | null
 }>()
 
 const panelRef = ref<InstanceType<typeof EquippedSlotsPanel> | null>(null)
@@ -41,6 +43,7 @@ const hasCharacter = computed(() => !!props.characterId)
       ref="panelRef"
       :character-id="props.characterId"
       :character-name="props.characterName"
+      :campaign-character-id="props.campaignCharacterId ?? null"
       panel-testid="board-equip-panel"
       slot-testid-prefix="board-slot-"
       item-testid="board-equip-item"

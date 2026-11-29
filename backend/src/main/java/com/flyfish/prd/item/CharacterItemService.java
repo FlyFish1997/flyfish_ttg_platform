@@ -12,10 +12,12 @@ import com.flyfish.prd.user.UserEntity;
 import com.flyfish.prd.user.UserService;
 import com.flyfish.prd.warehouse.WarehouseService;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -122,6 +124,11 @@ public class CharacterItemService {
      * 不另写一份 SQL。
      */
     private final CharacterCampaignLockService campaignLockService;
+    /**
+     * 战役内展示读镜像（D161 续）用：四张副本表没有 JPA 实体，只能直接读表。
+     * 写路径仍然只走 {@link CharacterItemRepository}，这里不写任何东西。
+     */
+    private final JdbcTemplate jdbc;
 
     public CharacterItemService(CharacterItemRepository repository,
                                 CharacterService characterService,
@@ -130,7 +137,8 @@ public class CharacterItemService {
                                 UserService userService,
                                 WarehouseService warehouseService,
                                 CharacterCapService capService,
-                                CharacterCampaignLockService campaignLockService) {
+                                CharacterCampaignLockService campaignLockService,
+                                JdbcTemplate jdbc) {
         this.repository = repository;
         this.characterService = characterService;
         this.itemService = itemService;
@@ -139,6 +147,7 @@ public class CharacterItemService {
         this.warehouseService = warehouseService;
         this.capService = capService;
         this.campaignLockService = campaignLockService;
+        this.jdbc = jdbc;
     }
 
     // ---------- 读 ----------
@@ -169,6 +178,111 @@ public class CharacterItemService {
                 equippedBackpack == null ? null : equippedBackpack.getCapacity(),
                 looseVolume,
                 views);
+    }
+
+    /**
+     * 持有列表（**战役内展示读镜像**，D161 续）：`campaignCharacterId`（战役角色卡 id）非空、
+     * 且它是**启用中的 NPC 镜像副本、副本归属这张卡**时，读
+     * `T_CAMPAIGN_CHARACTER_ITEM_SNAPSHOT`（镜像副本，实际卡不动）；否则原样回
+     * {@link #list(String, String)}——参数为空 / 玩家卡 / 未镜像 NPC / 副本不属于这张卡时，
+     * 行为与以前完全一致（404 / 403 口径也完全不变）。
+     *
+     * <p>视图形状与 {@link #list(String, String)} 相同，唯一差别是 `characterItemId` 取副本的
+     * `source_character_item_id`（前端后续动作按它映射回实际持有行）；物品定义仍按 `item_id`
+     * 查 `T_ITEM`（{@link ItemService#itemsById}）；`backpackCapacity` / `looseVolume` 与
+     * {@link #list(String, String)} 共用同一份口径（{@link #equippedBackpackOf} /
+     * {@link #looseVolumeOf}），不复制第二份业务口径。
+     */
+    @Transactional(readOnly = true)
+    public ItemDtos.CharacterItemsView list(String characterId, String userId,
+                                            String campaignCharacterId) {
+        // 判权沿用单参读口（卡主 / 该角色未结束战役的店家），副本参数不放宽也不收紧权限
+        characterService.requireItemReadableByAnyKind(characterId, userId);
+
+        String campaignId = blankToNull(campaignCharacterId);
+        if (campaignId == null || !hasEnabledSnapshotOf(campaignId, characterId)) {
+            return list(characterId, userId);
+        }
+        return campaignItemView(campaignId, characterId);
+    }
+
+    /**
+     * 战役内物品列表：读副本表（`status = HELD`，并 join `T_CAMPAIGN_CHARACTER` 再校一次归属），
+     * 按 `created_at` 升序——与 {@link #heldRows} 的「只出持有中、按创建时间升序」同一口径。
+     */
+    private ItemDtos.CharacterItemsView campaignItemView(String campaignCharacterId,
+                                                         String characterId) {
+        List<SnapshotItemRow> rows = jdbc.query(
+                "select ci.source_character_item_id, ci.item_id, ci.equip_slot, ci.quantity,"
+                        + " ci.status, ci.created_at, ci.updated_at"
+                        + " from public.t_campaign_character_item_snapshot ci"
+                        + " join public.t_campaign_character cc"
+                        + "   on cc.campaign_character_id = ci.campaign_character_id"
+                        + " where ci.campaign_character_id = ? and ci.status = ? and cc.character_id = ?"
+                        + " order by ci.created_at asc, ci.source_character_item_id asc",
+                (rs, rowNum) -> new SnapshotItemRow(
+                        rs.getString("source_character_item_id"), rs.getString("item_id"),
+                        rs.getString("equip_slot"), rs.getObject("quantity", Integer.class),
+                        rs.getString("status"),
+                        rs.getObject("created_at", LocalDateTime.class),
+                        rs.getObject("updated_at", LocalDateTime.class)),
+                campaignCharacterId, HoldStatuses.HELD, characterId);
+
+        Map<String, ItemEntity> items = itemService.itemsById(
+                rows.stream().map(SnapshotItemRow::itemId).toList());
+        List<HeldShape> shapes = rows.stream()
+                .map(row -> new HeldShape(row.itemId(), row.equipSlot(),
+                        row.quantity() == null ? 0 : row.quantity()))
+                .toList();
+        ItemEntity equippedBackpack = equippedBackpackOf(shapes, items);
+        long looseVolume = looseVolumeOf(shapes, items);
+        List<ItemDtos.CharacterItemView> views = rows.stream()
+                .map(row -> ItemDtos.CharacterItemView.of(
+                        transientItemRow(row, characterId), items.get(row.itemId())))
+                .toList();
+
+        return new ItemDtos.CharacterItemsView(
+                equippedBackpack == null ? null : equippedBackpack.getCapacity(),
+                looseVolume,
+                views);
+    }
+
+    /**
+     * 把副本行拼成一个**内存里的** {@link CharacterItemEntity}（D161 续）：只为复用
+     * {@link ItemDtos.CharacterItemView#of} 的展示口径（图标生效值 / 默认图判定 / 定义缺失容错），
+     * **不落库、不回写**——它从未被 JPA 托管，只是视图构造的原料。
+     */
+    private static CharacterItemEntity transientItemRow(SnapshotItemRow row, String characterId) {
+        CharacterItemEntity transientRow = CharacterItemEntity.create(
+                row.sourceCharacterItemId(), row.createdAt());
+        transientRow.setCharacterId(characterId);
+        transientRow.setItemId(row.itemId());
+        transientRow.setEquipSlot(row.equipSlot());
+        transientRow.setQuantity(row.quantity());
+        transientRow.setStatus(row.status());
+        transientRow.setUpdatedAt(row.updatedAt());
+        return transientRow;
+    }
+
+    /**
+     * 一份**启用中的镜像副本**（`T_CAMPAIGN_CHARACTER_SNAPSHOT`）是否**归属这张实际卡**（D161 续）：
+     * 归属真源是 `T_CAMPAIGN_CHARACTER.character_id`，副本表只按 `campaign_character_id` 关联。
+     * 玩家卡没有副本行（镜像只给 NPC 卡），所以这条同时就是「是不是 NPC 镜像」的开关。
+     */
+    private boolean hasEnabledSnapshotOf(String campaignCharacterId, String characterId) {
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_character_snapshot s"
+                        + " join public.t_campaign_character cc"
+                        + "   on cc.campaign_character_id = s.campaign_character_id"
+                        + " where s.campaign_character_id = ? and s.status = ? and cc.character_id = ?",
+                Integer.class, campaignCharacterId, "ENABLED", characterId);
+        return count != null && count > 0;
+    }
+
+    /** 一行物品副本（D161 续；id / 数量 / 状态原样读出，展示口径不在这里改写）。 */
+    private record SnapshotItemRow(String sourceCharacterItemId, String itemId, String equipSlot,
+                                   Integer quantity, String status,
+                                   LocalDateTime createdAt, LocalDateTime updatedAt) {
     }
 
     // ---------- 加物品 ----------
@@ -550,12 +664,35 @@ public class CharacterItemService {
         }
     }
 
+    /**
+     * 一行「持有」的容量口径原料（D161 续）：实际卡行是 JPA 实体、副本行是 jdbc 读数，形状不同，
+     * 但「装备中的背包容量 / 散放物品体积」的业务口径只有一份——统一投影成这个 record 后调
+     * {@link #equippedBackpackOf} / {@link #looseVolumeOf}，战役内列表不复制第二份口径。
+     */
+    private record HeldShape(String itemId, String equipSlot, int quantity) {
+    }
+
+    /** 把实际卡持有行投影成容量口径原料（只读）。 */
+    private static List<HeldShape> heldShapes(List<CharacterItemEntity> heldRows) {
+        List<HeldShape> shapes = new ArrayList<>(heldRows.size());
+        for (CharacterItemEntity row : heldRows) {
+            shapes.add(new HeldShape(row.getItemId(), row.getEquipSlot(), quantityOf(row)));
+        }
+        return shapes;
+    }
+
     /** 已装备的背包（容量真源）；没有装备背包 → `null`。 */
     private ItemEntity equippedBackpack(List<CharacterItemEntity> heldRows,
                                         Map<String, ItemEntity> items) {
+        return equippedBackpackOf(heldShapes(heldRows), items);
+    }
+
+    /** 已装备的背包（实际卡行与副本行共用这一份实现，D161 续）。 */
+    private ItemEntity equippedBackpackOf(List<HeldShape> heldRows,
+                                          Map<String, ItemEntity> items) {
         return heldRows.stream()
-                .filter(row -> EquipSlots.BACKPACK.equals(row.getEquipSlot()))
-                .map(row -> items.get(row.getItemId()))
+                .filter(row -> EquipSlots.BACKPACK.equals(row.equipSlot()))
+                .map(row -> items.get(row.itemId()))
                 .filter(item -> item != null)
                 .findFirst()
                 .orElse(null);
@@ -563,17 +700,22 @@ public class CharacterItemService {
 
     /** 散放物品体积之和 `Σ(volume × quantity)`；背包类散放物品也算（它们同样占地方）。 */
     private long looseVolume(List<CharacterItemEntity> heldRows, Map<String, ItemEntity> items) {
+        return looseVolumeOf(heldShapes(heldRows), items);
+    }
+
+    /** 散放物品体积之和（实际卡行与副本行共用这一份实现，D161 续）。 */
+    private long looseVolumeOf(List<HeldShape> heldRows, Map<String, ItemEntity> items) {
         long sum = 0;
-        for (CharacterItemEntity row : heldRows) {
-            if (row.getEquipSlot() != null) {
+        for (HeldShape row : heldRows) {
+            if (row.equipSlot() != null) {
                 continue;
             }
-            ItemEntity item = items.get(row.getItemId());
+            ItemEntity item = items.get(row.itemId());
             if (item == null) {
                 // 引用的物品定义不在了（数据被外力改坏）：体积无从判定 → 按 0 算，不让列表炸
                 continue;
             }
-            sum += (long) itemVolume(item) * quantityOf(row);
+            sum += (long) itemVolume(item) * row.quantity();
         }
         return sum;
     }
